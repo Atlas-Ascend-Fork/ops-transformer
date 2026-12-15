@@ -63,8 +63,9 @@ attention/chunk_gated_delta_rule/tests/assets/
 - **e2e适配器**`cpu_chunk_gated_delta_rule`：使用`*args, **kwargs`签名，按`_PARAM_ORDER`兼容位置参数与关键字参数，返回`[out, final_state]`。
 - **aclnn适配器**`aclnn_chunk_gated_delta_rule_golden`：参数顺序对齐`aclnnChunkGatedDeltaRuleGetWorkspaceSize`函数签名，返回`[out_golden, finalState_golden]`，与`output_tensor_indexes`顺序一致。
 - golden和benchmark在同一函数`_compute_and_store`中计算，benchmark结果存入`_GOLDEN_CONTEXT`供compare取用。
-- **prepare持久化**`_save_bench`：`--dump in,golden`存golden时，benchmark同步存到manual-data目录的`<用例名>.bench/`兄弟目录（TTK的case目录schema固定，不允许放额外文件）；格式与TTK golden bin一致——裸字节、dtype/shape编码进文件名（`bench_<i>_<dtype>__shape_<DxN>.bin`，复用`dump_to_file`/`load_numpy_data`）。
-- **replay加载**`resolve_bench`：全量存bin回放时golden函数被跳过、`_GOLDEN_CONTEXT`为空，此时从`.bench/`目录加载benchmark，与golden从bin加载的行为一致，均不重算；旧数据无`.bench`目录时回退为经`compare_context`（TTK注入的replay-safe输入上下文）从bin恢复的输入重算（日志有warning）。均按`testcase_name`缓存防止跨用例串数据。
+- **精度基准**：各芯片共用高精度CPU golden和四项比较阈值。低精度benchmark模拟不同芯片的舍入位置。Ascend 950PR&950DT系列产品按输入形状选择streaming或chunk；Ascend 960PR&960DT系列产品对非空序列统一使用chunk，即使序列只有一个token。空序列直接返回初始状态。
+- **目标芯片**：板上测试根据TTK提供的目标SoC元数据选择策略，不根据CPU golden输入张量所在的设备判断。使用Ascend 960PR&960DT系列产品时，日志应包含`[CGDR benchmark] arch=arch92 policy=chunk-only`。在CPU上离线准备数据时，可在命令前加`CGDR_BENCHMARK_SOC=Ascend960DT`。未指定且无法识别目标芯片时沿用原策略。
+- **持久化与回放**：使用`--dump in,golden`时，benchmark写入用例的同级目录。Ascend 960PR&960DT系列产品使用`<用例名>.arch92.bench/`，原策略使用`<用例名>.bench/`。回放只读取当前策略的目录，找不到结果时用恢复的输入重新计算benchmark。
 
 #### impl/inputs.py
 
@@ -180,7 +181,7 @@ python3 -m ttk aclnn \
 ```
 
 - prepare 成功状态为 `MANUAL_DATA_PREPARED`，replay 命中后跳过随机输入生成，从 bin 恢复 input（及 golden），日志可见 `OnLoadManualData: loaded prepared input/scalar data from $MANUAL_DIR/...`。
-- **三方benchmark随golden一起持久化、回放不重算**：`--dump in,golden` prepare 时 benchmark 存到 `$MANUAL_DIR/<用例名>.bench/bench_<i>_<dtype>__shape_<DxN>.bin`；replay 时 golden 从 bin 加载、benchmark 从该目录加载，行为一致。旧数据无 `.bench` 目录时回退为从 bin 输入重算（日志 warning）；仅 input 模式与直连模式的 benchmark 照常在 golden 阶段计算。
+- **三方benchmark回放**：prepare将`bench_<i>_<dtype>__shape_<DxN>.bin`写入上述策略对应的目录，replay仅在该文件存在时复用结果。仅保存input和直接运行这两种模式仍在golden阶段计算benchmark。
 - `--pc 1` 单进程串行执行，本算子建议单进程。
 - 两个阶段须使用同一份 CSV 与 assets；修改 input shape/view 或 attributes 后需重新 prepare。
 - **`--plugin` 必传**：两阶段都依赖 spec.py 提供 golden/inputs/compare 适配器。

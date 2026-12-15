@@ -2,6 +2,9 @@
 
 ## 产品支持情况
 
+<!-- npu="960" id7 -->
+- <term>Ascend 960PR&960DT系列产品</term>：支持
+<!-- end id7 -->
 <!-- npu="950" id1 -->
 - <term>Ascend 950PR&950DT系列产品</term>：支持
 <!-- end id1 -->
@@ -307,7 +310,9 @@ aclnnStatus aclnnChunkGatedDeltaRule(
   - $-1 \le key[i][j][k] \le 1$，且key需要归一化处理
   - $-1 \le g[i][j] \le 0$
   - $0 < beta[i][j] < 1$
-- initialState、finalState FLOAT32数据类型仅在Ascend 950PR&950DT系列产品支持。
+<!-- npu="950,960" id8 -->
+- 仅Ascend 950PR&950DT系列产品和Ascend 960PR&960DT系列产品支持initialState和finalState使用FLOAT32数据类型。
+<!-- end id8 -->
 
 ## 调用示例
 

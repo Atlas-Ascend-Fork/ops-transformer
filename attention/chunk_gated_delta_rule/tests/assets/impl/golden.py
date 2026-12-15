@@ -162,8 +162,24 @@ def _run_cpu_golden(
     return o_out, state_out
 
 
+def _benchmark_arch(short_soc_version=None):
+    """Resolve the target from TTK metadata, not the device of the CPU golden."""
+    try:
+        from ttk.utilities import get_global_storage
+    except ImportError:
+        switches = None
+    else:
+        # The compare hook does not receive short_soc_version in CompareContext.
+        switches = get_global_storage()
+    return load_pytest_benchmark_module().resolve_benchmark_arch(
+        short_soc_version,
+        getattr(switches, "short_soc_version", None),
+        getattr(switches, "dev_plat", None),
+    )
+
+
 def _run_benchmark(
-    query, key, value, beta, initial_state, actual_seq_lengths, scale, g
+    query, key, value, beta, initial_state, actual_seq_lengths, scale, g, benchmark_arch
 ):
     """Run the third-party benchmark and return (out_bench, state_bench).
 
@@ -195,6 +211,7 @@ def _run_benchmark(
         asl_list,
         g=g,
         chunk_size=64,
+        benchmark_arch=benchmark_arch,
     )
     return o_bench, state_bench
 
@@ -275,6 +292,7 @@ def _compute_and_store(
     g,
     testcase_name=None,
     tensor_dtypes=None,
+    short_soc_version=None,
 ):
     """Compute both golden and benchmark, store benchmark in _GOLDEN_CONTEXT.
 
@@ -312,6 +330,13 @@ def _compute_and_store(
         tensor_dtypes,
     )
 
+    arch = _benchmark_arch(short_soc_version)
+    logger.info(
+        "[%s] CGDR benchmark_arch=%s (short_soc_version=%s)",
+        testcase_name,
+        arch,
+        short_soc_version,
+    )
     o_b, state_b = _run_benchmark(
         query,
         key,
@@ -321,13 +346,15 @@ def _compute_and_store(
         actual_seq_lengths,
         scale,
         g,
+        arch,
     )
 
     _GOLDEN_CONTEXT["bench_out"] = o_b
     _GOLDEN_CONTEXT["bench_state"] = state_b
     _GOLDEN_CONTEXT["bench_case"] = testcase_name
+    _GOLDEN_CONTEXT["bench_arch"] = arch
 
-    _save_bench(testcase_name, (o_b, state_b))
+    _save_bench(testcase_name, (o_b, state_b), arch)
 
     return o_g, state_g
 
@@ -354,6 +381,7 @@ def cpu_chunk_gated_delta_rule(query, key, value, *args, **kwargs):
         p["g"],
         testcase_name=kwargs.get("testcase_name"),
         tensor_dtypes=kwargs.get("tensor_dtypes"),
+        short_soc_version=kwargs.get("short_soc_version"),
     )
     return [o, state]
 
@@ -388,6 +416,7 @@ def aclnn_chunk_gated_delta_rule_golden(
         gOptional,
         testcase_name=kwargs.get("testcase_name"),
         tensor_dtypes=kwargs.get("tensor_dtypes"),
+        short_soc_version=kwargs.get("short_soc_version"),
     )
     return [o, state]
 
@@ -405,8 +434,8 @@ def _bench_to_numpy(value):
     return numpy.asarray(value)
 
 
-def _manual_bench_dirs(testcase_name, mode):
-    """Sibling bench dirs (<case_dir>.bench) matching the manual-data mode."""
+def _manual_bench_dirs(testcase_name, mode, arch):
+    """Keep legacy .bench data readable; never use it as an arch92 reference."""
     try:
         from ttk.core_modules.manual_data import case_directory_name
         from ttk.utilities import get_global_storage
@@ -416,7 +445,8 @@ def _manual_bench_dirs(testcase_name, mode):
     if getattr(switches, "manual_data_mode", None) != mode:
         return []
     roots = tuple(getattr(switches, "manual_data_dirs", ()) or ())
-    stem = case_directory_name(testcase_name) + _BENCH_DIR_SUFFIX
+    suffix = ".arch92" if arch == "arch92" else ""
+    stem = case_directory_name(testcase_name) + suffix + _BENCH_DIR_SUFFIX
     return [Path(root) / stem for root in roots]
 
 
@@ -425,7 +455,7 @@ def _encode_shape(shape):
     return "scalar" if not shape else "x".join(str(dimension) for dimension in shape)
 
 
-def _save_bench(testcase_name, bench_outputs):
+def _save_bench(testcase_name, bench_outputs, arch):
     """Persist benchmark outputs beside the manual-data case dir at prepare.
 
     The TTK manual-data case dir has a strict file schema (input/scalar/golden
@@ -436,7 +466,7 @@ def _save_bench(testcase_name, bench_outputs):
     """
     if testcase_name is None:
         return
-    bench_dirs = _manual_bench_dirs(testcase_name, "prepare")
+    bench_dirs = _manual_bench_dirs(testcase_name, "prepare", arch)
     if not bench_dirs:
         return
     try:
@@ -455,7 +485,7 @@ def _save_bench(testcase_name, bench_outputs):
     logger.info("[%s] persisted benchmark data at %s", testcase_name, bench_dir)
 
 
-def _load_bench(testcase_name):
+def _load_bench(testcase_name, arch):
     """Load benchmark outputs persisted at prepare; None when unavailable."""
     if testcase_name is None:
         return None
@@ -463,7 +493,7 @@ def _load_bench(testcase_name):
         from ttk.utilities import load_numpy_data
     except ImportError:
         return None
-    for bench_dir in _manual_bench_dirs(testcase_name, "replay"):
+    for bench_dir in _manual_bench_dirs(testcase_name, "replay", arch):
         entries = {}
         for path in sorted(bench_dir.glob("bench_*.bin")):
             match = _BENCH_FILE_PATTERN.fullmatch(path.name)
@@ -515,7 +545,7 @@ def _scalar_to_float(value):
     return float(value)
 
 
-def _recompute_bench_from_context(compare_context):
+def _recompute_bench_from_context(compare_context, arch):
     """Recompute the benchmark from inputs restored by manual-data replay.
 
     Both CSV layouts (e2e and aclnn) place q, k, v, beta, initial_state,
@@ -544,32 +574,33 @@ def _recompute_bench_from_context(compare_context):
                 break
 
     o_b, state_b = _run_benchmark(
-        query, key, value, beta, initial_state, actual_seq_lengths, scale, g
+        query, key, value, beta, initial_state, actual_seq_lengths, scale, g, arch
     )
     return o_b, state_b
 
 
-def resolve_bench(compare_context=None):
+def resolve_bench(compare_context=None, *, short_soc_version=None):
     """Return (bench_out, bench_state) for the three-party compare hook.
 
     Prefers the in-memory benchmark computed alongside the golden function for
     the current testcase (direct and input-only replay). Full-mode manual-data
     replay skips the golden function, so the benchmark persisted at prepare is
-    loaded from the <case_dir>.bench sibling of the manual-data directory —
+    loaded from the architecture-specific sibling of the manual-data directory —
     mirroring how the golden itself is restored from bin. Recomputing from the
     restored inputs remains a fallback for datasets prepared without it.
     """
     name = getattr(compare_context, "testcase_name", None)
-    if name is None or _GOLDEN_CONTEXT.get("bench_case") != name:
-        if name is None:
-            return _GOLDEN_CONTEXT.get("bench_out"), _GOLDEN_CONTEXT.get("bench_state")
-        loaded = _load_bench(name)
+    if name is not None and _GOLDEN_CONTEXT.get("bench_case") != name:
+        # Only replay without this case's generated benchmark needs a target lookup.
+        arch = _benchmark_arch(short_soc_version)
+        loaded = _load_bench(name, arch)
         if loaded is None:
             logger.warning(
                 "[%s] persisted benchmark not found, recomputing from restored inputs",
                 name,
             )
-            loaded = list(_recompute_bench_from_context(compare_context))
+            loaded = _recompute_bench_from_context(compare_context, arch)
         _GOLDEN_CONTEXT["bench_out"], _GOLDEN_CONTEXT["bench_state"] = loaded
         _GOLDEN_CONTEXT["bench_case"] = name
+        _GOLDEN_CONTEXT["bench_arch"] = arch
     return _GOLDEN_CONTEXT.get("bench_out"), _GOLDEN_CONTEXT.get("bench_state")

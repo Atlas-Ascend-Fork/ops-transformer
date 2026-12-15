@@ -158,7 +158,7 @@ aclnnStatus aclnnChunkGatedDeltaRuleGetWorkspaceSize(const aclTensor* query, con
     CHECK_RET(value_ != nullptr, ACLNN_ERR_INNER_NULLPTR);
     auto beta_ = l0op::Contiguous(beta, uniqueExecutor.get());
     CHECK_RET(beta_ != nullptr, ACLNN_ERR_INNER_NULLPTR);
-    // 仅在Ascend950支持initialState 0或1轴非连续时传入非连续tensor，使用CreateView设置stride信息
+    // Ascend950/Ascend960 共用 initialState 的 0/1 轴非连续支持；后两轴密集时保留 view 和 stride。
     const auto& stateShape = initialState->GetViewShape();
     const auto& stateStrides = initialState->GetViewStrides();
     CHECK_COND(stateShape.GetDimNum() == INITIAL_STATE_DIMS_NUM && stateStrides.size() == INITIAL_STATE_DIMS_NUM,
@@ -167,13 +167,16 @@ aclnnStatus aclnnChunkGatedDeltaRuleGetWorkspaceSize(const aclTensor* query, con
                INITIAL_STATE_DIMS_NUM, stateShape.GetDimNum(), stateStrides.size());
     auto initialState_ = initialState;
 
-    bool isAscend950 = GetCurrentPlatformInfo().GetCurNpuArch() == NpuArch::DAV_3510;
-    if (isAscend950 && stateStrides[stateStrides.size() - 1] == 1 &&
+    const auto npuArch = GetCurrentPlatformInfo().GetCurNpuArch();
+    const bool supportsStateView =
+        npuArch == NpuArch::DAV_3510 || npuArch == NpuArch::DAV_9201 || npuArch == NpuArch::DAV_9202;
+    if (supportsStateView && stateStrides[stateStrides.size() - 1] == 1 &&
         stateStrides[stateStrides.size() - 2] == stateShape.GetDim(stateShape.GetDimNum() - 1)) {
         initialState_ = uniqueExecutor.get()->CreateView(initialState, initialState->GetViewShape(),
                                                          initialState->GetStorageShape(),
                                                          initialState->GetViewStrides(), initialState->GetViewOffset());
     } else {
+        // 内层不连续或其他产品继续走原有物化路径，不将原 view 的 stride 配给新的连续地址。
         initialState_ = l0op::Contiguous(initialState, uniqueExecutor.get());
     }
     CHECK_RET(initialState_ != nullptr, ACLNN_ERR_INNER_NULLPTR);

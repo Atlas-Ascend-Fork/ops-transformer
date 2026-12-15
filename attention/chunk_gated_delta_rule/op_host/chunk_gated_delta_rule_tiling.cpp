@@ -13,6 +13,10 @@
  * \brief
  */
 
+#include <algorithm>
+#include <initializer_list>
+#include <limits>
+
 #include "chunk_gated_delta_rule_tiling.h"
 #include "op_host/tiling_templates_registry.h"
 #include "register/op_def_registry.h"
@@ -21,6 +25,7 @@
 #include "log/log.h"
 #include "tiling/platform/platform_ascendc.h"
 #include "../op_kernel/chunk_gated_delta_rule_tiling_key.h"
+#include "../op_kernel/chunk_gated_delta_rule_paired_config.h"
 
 namespace optiling {
 REGISTER_OPS_TILING_TEMPLATE(ChunkGatedDeltaRule, ChunkGatedDeltaRuleTiling, 0);
@@ -61,9 +66,30 @@ constexpr uint32_t STAGE_ONE_PARA_NUM = 4;
 constexpr uint32_t MASK_NUM = 4;
 constexpr int64_t P_NUM = 2;
 
+namespace {
+bool IsA6Arch(NpuArch arch)
+{
+    return arch == NpuArch::DAV_9201 || arch == NpuArch::DAV_9202;
+}
+
+bool FitsSignedTensorBytes(std::initializer_list<uint64_t> factors)
+{
+    uint64_t product = 1;
+    constexpr uint64_t limit = static_cast<uint64_t>(std::numeric_limits<int64_t>::max());
+    for (const uint64_t factor : factors) {
+        if (factor != 0 && product > limit / factor) {
+            return false;
+        }
+        product *= factor;
+    }
+    return true;
+}
+} // namespace
+
 // 初始化编译信息，读取平台资源，并缓存核数到 tilingData_
 void ChunkGatedDeltaRuleTiling::InitCompileInfo()
 {
+    npuArch_ = static_cast<NpuArch>(0);
     auto platformInfoPtr = context_->GetPlatformInfo();
     if (platformInfoPtr == nullptr) {
         OP_LOGE(context_->GetNodeName(), "platformInfoPtr is null");
@@ -85,6 +111,9 @@ void ChunkGatedDeltaRuleTiling::InitCompileInfo()
 
 ge::graphStatus ChunkGatedDeltaRuleTiling::GetPlatformInfo()
 {
+    OP_CHECK_IF(npuArch_ == static_cast<NpuArch>(0) ||
+                    (IsA6Arch(npuArch_) && (compileInfo_.aivNum == 0 || compileInfo_.aicNum == 0)),
+                OP_LOGE(inputParams_.opName, "CGDR platform initialization failed"), return ge::GRAPH_FAILED);
     return ge::GRAPH_SUCCESS;
 };
 
@@ -117,6 +146,9 @@ ge::graphStatus ChunkGatedDeltaRuleTiling::GetShapeAttrsInfo()
 
 ge::graphStatus ChunkGatedDeltaRuleTiling::DoOpTiling()
 {
+    if (IsA6Arch(npuArch_)) {
+        return DoA6OpTiling();
+    }
     int64_t c = 64;    // chunk size 取 64
     int64_t p = P_NUM; // 一个 chunk 组中，单核最大处理 chunk 数
     tilingData_.chunkSize = c;
@@ -155,6 +187,39 @@ ge::graphStatus ChunkGatedDeltaRuleTiling::DoOpTiling()
         sizeLow * c * (STAGE_ONE_TWO * c + STAGE_ONE_THREE * dk + dv) * tilingData_.stageOneParaNum;
     tilingData_.stageWorkspaceSz *= tilingData_.aiCoreNum;
 
+    PrintTilingData();
+    return ge::GRAPH_SUCCESS;
+}
+
+ge::graphStatus ChunkGatedDeltaRuleTiling::DoA6OpTiling()
+{
+    using ChunkGatedDeltaRuleArch92::PairedConfig;
+    if (CheckTensorByteSizes() != ge::GRAPH_SUCCESS) {
+        return ge::GRAPH_FAILED;
+    }
+    const uint64_t batchCount = static_cast<uint64_t>(tilingData_.b);
+    const uint64_t valueHeads = static_cast<uint64_t>(tilingData_.nv);
+    // Dv is split only when both slices fit in one wave. The kernel decodes
+    // exactly 2*B*Nv groups as this mode; keep that shared-tiling ABI unchanged.
+    const uint64_t headTaskCount = batchCount * valueHeads;
+    const uint64_t availableGroups = std::min(compileInfo_.aicNum, compileInfo_.aivNum);
+    const bool splitValue = tilingData_.dk == PairedConfig::HEAD_DIM && tilingData_.dv == PairedConfig::HEAD_DIM &&
+                            headTaskCount <= availableGroups / PairedConfig::VALUE_SLICES;
+    const uint32_t valueSlices = splitValue ? PairedConfig::VALUE_SLICES : 1U;
+    const uint64_t taskCount = headTaskCount * valueSlices;
+    const uint64_t launchGroups = std::min(taskCount, availableGroups);
+    OP_CHECK_IF(launchGroups > std::numeric_limits<uint32_t>::max(),
+                OP_LOGE(inputParams_.opName, "A6 launch-group count is not representable by SetBlockDim"),
+                return ge::GRAPH_FAILED);
+    tilingData_.aiCoreNum = static_cast<int64_t>(launchGroups);
+    tilingData_.chunkSize = PairedConfig::CHUNK_SIZE;
+    // Only the one-wave paired path needs the two-slot preparation workspace.
+    tilingData_.maxGroupLength = 0;
+    tilingData_.stageOneParaNum = 0;
+    tilingData_.interWorkspaceSz = splitValue ? PairedConfig::WorkspaceBytes(static_cast<uint32_t>(launchGroups)) : 0;
+    tilingData_.stageWorkspaceSz = 0;
+    OP_LOGD(inputParams_.opName, "A6 valueSlices=%u, headTasks=%lu, launchGroups=%lu", valueSlices, headTaskCount,
+            launchGroups);
     PrintTilingData();
     return ge::GRAPH_SUCCESS;
 }
@@ -231,10 +296,14 @@ ge::graphStatus ChunkGatedDeltaRuleTiling::DoMatmulTiling()
 
 ge::graphStatus ChunkGatedDeltaRuleTiling::DoLibApiTiling()
 {
-    if (npuArch_ == NpuArch::DAV_3510) {
+    if (npuArch_ == NpuArch::DAV_3510 || IsA6Arch(npuArch_)) {
         tilingKey_ = (tilingData_.stateIsFp32 ? 1UL : 0UL) + (tilingData_.hasGamma != 0 ? 10UL : 0UL);
     } else {
         tilingKey_ = 0UL;
+    }
+
+    if (IsA6Arch(npuArch_)) {
+        return ge::GRAPH_SUCCESS;
     }
 
     // 执行 matmul tiling
@@ -255,6 +324,12 @@ uint64_t ChunkGatedDeltaRuleTiling::GetTilingKey() const
 // 计算 workspace 大小
 ge::graphStatus ChunkGatedDeltaRuleTiling::GetWorkspaceSize()
 {
+    if (IsA6Arch(npuArch_)) {
+        const auto platform = platform_ascendc::PlatformAscendC(context_->GetPlatformInfo());
+        workspaceSize_ = platform.GetLibApiWorkSpaceSize();
+        workspaceSize_ += tilingData_.interWorkspaceSz;
+        return ge::GRAPH_SUCCESS;
+    }
     // 融合实现版本将阶段中间量和递推状态保留在 UB/L1，仅申请 16 MiB 系统工作区。
     // interWorkspaceSz/stageWorkspaceSz 仍由公共 tiling 计算，只有其他架构的分阶段实现需要申请。
     workspaceSize_ = SYS_WORKSPACE_SIZE;
@@ -377,10 +452,10 @@ ge::graphStatus ChunkGatedDeltaRuleTiling::AnalyzeDtype()
                                                       ge::TypeUtils::DataTypeToSerialString(stateDtype).c_str(),
                                                       "the dtype of initial_state must be bfloat16 or float32"),
                 return ge::GRAPH_FAILED);
-    if (stateDtype == ge::DT_FLOAT && npuArch_ != NpuArch::DAV_3510) {
+    if (stateDtype == ge::DT_FLOAT && npuArch_ != NpuArch::DAV_3510 && !IsA6Arch(npuArch_)) {
         OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
             context_->GetNodeName(), "initial_state", "float32",
-            "When the dtype of initial_state is float32, it is only supported on Ascend950");
+            "When the dtype of initial_state is float32, it is only supported on Ascend950/Ascend960");
         return ge::GRAPH_FAILED;
     }
     tilingData_.stateIsFp32 = (stateDtype == ge::DT_FLOAT) ? 1 : 0;
@@ -533,6 +608,26 @@ ge::graphStatus ChunkGatedDeltaRuleTiling::CheckDerivedDimConstraints()
     OP_CHECK_IF(tilingData_.nv % tilingData_.nk != 0,
                 OP_LOGE(inputParams_.opName, "nv should be an integer multiple of nk, but nv is %ld, nk is %ld",
                         tilingData_.nv, tilingData_.nk),
+                return ge::GRAPH_FAILED);
+
+    return ge::GRAPH_SUCCESS;
+}
+
+ge::graphStatus ChunkGatedDeltaRuleTiling::CheckTensorByteSizes() const
+{
+    // Validate A6 tensor and task addressing before multiplying head counts.
+    const uint64_t t = static_cast<uint64_t>(tilingData_.t);
+    const uint64_t b = static_cast<uint64_t>(tilingData_.b);
+    const uint64_t nk = static_cast<uint64_t>(tilingData_.nk);
+    const uint64_t nv = static_cast<uint64_t>(tilingData_.nv);
+    const uint64_t dk = static_cast<uint64_t>(tilingData_.dk);
+    const uint64_t dv = static_cast<uint64_t>(tilingData_.dv);
+    const uint64_t stateBytes = tilingData_.stateIsFp32 != 0 ? 4UL : 2UL;
+    const bool sizesFit = FitsSignedTensorBytes({t, nk, dk, 2UL}) && FitsSignedTensorBytes({t, nv, dv, 2UL}) &&
+                          FitsSignedTensorBytes({t, nv, 2UL}) && FitsSignedTensorBytes({b, nv, dv, dk, stateBytes}) &&
+                          FitsSignedTensorBytes({b, 4UL}) &&
+                          (tilingData_.hasGamma == 0 || FitsSignedTensorBytes({t, nv, 4UL}));
+    OP_CHECK_IF(!sizesFit, OP_LOGE(inputParams_.opName, "Tensor byte size exceeds signed 64-bit addressing"),
                 return ge::GRAPH_FAILED);
 
     return ge::GRAPH_SUCCESS;

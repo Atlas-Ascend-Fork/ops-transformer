@@ -7,6 +7,9 @@
 # INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 # See LICENSE in the root of the software repository for the full text of the License.
 # -----------------------------------------------------------------------------------------------------------
+import logging
+import os
+import re
 from typing import NamedTuple
 
 import torch
@@ -59,6 +62,38 @@ class ChunkPrefix(NamedTuple):
 def _bf16(x):
     """显式落地 BF16，再升 FP32 供 NPU 运算；升精度不恢复丢失的位。"""
     return x.bfloat16().float()
+
+
+def resolve_benchmark_arch(*soc_names):
+    """Classify the target NPU, not the CPU on which a reference may execute."""
+
+    def classify(name):
+        if not name:
+            return None
+        label = str(name).strip().lower()
+        if re.match(r"^(?:ascend\s*)?960(?:dt|pr)?(?:$|[\s_-])", label):
+            return "arch92"
+        if re.match(
+            r"^(?:ascend\s*)?(?:950(?:dt|pr)?|(?:910|310)[a-z]?\d*)(?:$|[\s_-])", label
+        ):
+            return "legacy"
+        return None
+
+    targets = {arch for name in soc_names if (arch := classify(name)) is not None}
+    override = os.environ.get("CGDR_BENCHMARK_SOC", "").strip()
+    if override:
+        arch = classify(override)
+        if arch is None:
+            raise ValueError(
+                f"Unknown CGDR_BENCHMARK_SOC={override!r}; use a target SoC such as Ascend960DT"
+            )
+        targets.add(arch)
+    if len(targets) > 1:
+        raise ValueError(
+            f"Conflicting CGDR benchmark targets: reported={soc_names!r}, override={override!r}"
+        )
+    # CPU-only callers with no target keep the historical routing, as do older chips.
+    return next(iter(targets), "legacy")
 
 
 def uses_streaming(seq_len, dk, dv, C=CHUNK_SIZE):
@@ -275,6 +310,8 @@ def chunk_gdn_benchmark_opt(
     actual_seq_lengths,  # (B,)
     g=None,  # (T, Nv)
     chunk_size=CHUNK_SIZE,
+    *,
+    benchmark_arch=None,
 ):
     """
     actual_seq_lengths 保存各序列长度（非累积终点），总和等于 T，可含空序列。
@@ -289,6 +326,12 @@ def chunk_gdn_benchmark_opt(
         raise ValueError("initial_state 必须是 BF16 或 FP32")
     if q.device.type not in ("npu", "cpu"):
         raise ValueError("benchmark 只支持 NPU 或 CPU tensor")
+    if benchmark_arch is None:
+        # Direct pytest already has a real NPU tensor. Never open an NPU from a CPU golden worker.
+        soc = torch.npu.get_device_name(q.device) if q.device.type == "npu" else None
+        benchmark_arch = resolve_benchmark_arch(soc)
+    if benchmark_arch not in ("legacy", "arch92"):
+        raise ValueError(f"Unknown CGDR benchmark architecture: {benchmark_arch!r}")
     if any(t.device != q.device for t in (k, v, beta, initial_state)) or (
         g is not None and g.device != q.device
     ):
@@ -314,15 +357,25 @@ def chunk_gdn_benchmark_opt(
     output = torch.empty_like(v, dtype=torch.bfloat16)
     states = torch.empty_like(initial_state, dtype=state_dtype)
 
+    logging.getLogger(__name__).info(
+        "[CGDR benchmark] arch=%s policy=%s",
+        benchmark_arch,
+        "chunk-only" if benchmark_arch == "arch92" else "shape-based",
+    )
     token_start = 0
     for batch, seq_len in enumerate(lengths):
+        if seq_len == 0:
+            states[batch] = initial_state[batch]
+            continue  # No tokens consumed and no chunk to construct.
         token_end = token_start + seq_len
         state = initial_state[batch].clone()  # [Nv,Dv,Dk]，空序列原样返回
         cur_q, cur_k, cur_v, cur_beta, cur_g = [
             tensor[token_start:token_end] for tensor in (q, k, v, beta, g)
         ]
-        if uses_streaming(seq_len, k.shape[-1], v.shape[-1]):
-            # 小数据量走逐token计算分支
+        if benchmark_arch != "arch92" and uses_streaming(
+            seq_len, k.shape[-1], v.shape[-1]
+        ):
+            # arch35 小工作量可走逐 token；arch92 的非空序列始终走 chunk。
             sequence_output, state = _stream_sequence(
                 cur_q,
                 cur_k,

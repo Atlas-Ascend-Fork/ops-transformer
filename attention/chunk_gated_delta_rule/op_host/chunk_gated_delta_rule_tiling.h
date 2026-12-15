@@ -78,12 +78,14 @@ protected:
     ge::graphStatus AnalyzeShapes();
     ge::graphStatus AnalyzeEmptyTensor();
     ge::graphStatus CheckDerivedDimConstraints();
+    ge::graphStatus CheckTensorByteSizes() const;
     ge::graphStatus GetScale();
     ge::graphStatus GetStrides();
     ge::graphStatus GetOptionalInput();
     ge::graphStatus AnalyzeFormat();
     ge::graphStatus DoMatmulTiling();
     ge::graphStatus SetScheduleConfig();
+    ge::graphStatus DoA6OpTiling();
     ge::graphStatus CheckExpectedShapes(const gert::Shape& queryShape, const gert::Shape& keyShape,
                                         const gert::Shape& valueShape, const gert::Shape& betaShape,
                                         const gert::Shape& stateShape, const gert::Shape& actualSeqLengthsShape,
@@ -93,9 +95,9 @@ protected:
     bool CheckFormat(const gert::CompileTimeTensorDesc* desc, const std::string& name);
 
     ChunkGatedDeltaRuleCompileInfo compileInfo_;
-    ChunkGatedDeltaRule::ChunkGatedDeltaRuleTilingData tilingData_;
+    ChunkGatedDeltaRule::ChunkGatedDeltaRuleTilingData tilingData_{};
     ChunkGatedDeltaRuleInfo inputParams_;
-    NpuArch npuArch_;
+    NpuArch npuArch_{static_cast<NpuArch>(0)};
 };
 
 } // namespace optiling

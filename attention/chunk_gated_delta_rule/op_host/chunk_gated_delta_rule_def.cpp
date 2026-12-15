@@ -88,6 +88,8 @@ public:
             .ExtendCfgInfo("softsync.flag", "true")
             .ExtendCfgInfo("opFile.value", "chunk_gated_delta_rule_apt");
         this->AICore().AddConfig("ascend950", config_950);
+        this->AICore().AddConfig("ascend960dt", config_950);
+        this->AICore().AddConfig("ascend960pr", config_950);
     }
 };
 OP_ADD(ChunkGatedDeltaRule); // 添加算子信息库
