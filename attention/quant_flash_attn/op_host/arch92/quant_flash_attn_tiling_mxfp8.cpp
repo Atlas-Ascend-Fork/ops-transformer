@@ -468,5 +468,7 @@ void QuantFlashAttnTilingArch92::PrintAllTilingData()
 using quant_flash_attn::QuantFlashAttnTilingArch92;
 
 REGISTER_TILING_TEMPLATE_FIA(QuantFlashAttn, QuantFlashAttnTilingArch92,
-                             std::vector<int32_t>({static_cast<int32_t>(NpuArch::DAV_9201)}), 1);
+                             std::vector<int32_t>({static_cast<int32_t>(NpuArch::DAV_9201),
+                                                   static_cast<int32_t>(NpuArch::DAV_9202)}),
+                             1);
 } // namespace optiling

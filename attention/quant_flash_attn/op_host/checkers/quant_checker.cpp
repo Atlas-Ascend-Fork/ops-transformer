@@ -76,15 +76,16 @@ ge::graphStatus QuantChecker::CheckSingleParaQuantMode(const QfaTilingInfo& qfaI
                                                   "The value of quant_mode must be 1 (MxFP8) or 10 (HiF4)"),
             return ge::GRAPH_FAILED);
     } else if (qfaInfo.npuArch == NpuArch::DAV_9202) {
-        // 支持输入范围为 7
+        // 支持输入范围为 1、7
         const std::vector<uint32_t> supportedQuantModes = {
+            static_cast<uint32_t>(QfaQuantMode::A8C8_QKV_MXFP8_P_FP8_E4M3_PER_TENSOR_SOFTMAX_FP32),
             static_cast<uint32_t>(QfaQuantMode::A4C4_QKV_HIF4_P_HIF4_LEVEL1_SOFTMAX_FP16)};
-        OP_CHECK_IF(
-            std::find(supportedQuantModes.begin(), supportedQuantModes.end(), quantModeVal) ==
-                supportedQuantModes.end(),
-            OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(qfaInfo.opName, "quant_mode", std::to_string(quantModeVal).c_str(),
-                                                  "The value of quant_mode must be 7 (HiF4_P_HIF4_LEVEL1)"),
-            return ge::GRAPH_FAILED);
+        OP_CHECK_IF(std::find(supportedQuantModes.begin(), supportedQuantModes.end(), quantModeVal) ==
+                        supportedQuantModes.end(),
+                    OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
+                        qfaInfo.opName, "quant_mode", std::to_string(quantModeVal).c_str(),
+                        "The value of quant_mode must be 1 (MxFP8) or 7 (HiF4_P_HIF4_LEVEL1)"),
+                    return ge::GRAPH_FAILED);
     }
     return ge::GRAPH_SUCCESS;
 }
@@ -171,7 +172,7 @@ ge::graphStatus QuantChecker::CheckSingleParaQDescale(const QfaTilingInfo& qfaIn
             OP_LOGE_FOR_INVALID_DTYPE(qfaInfo.opName, Q_DESCALE_NAME.c_str(),
                                       DataTypeToSerialString(desc->GetDataType()).c_str(), "FLOAT8_E8M0/FLOAT32"),
             return ge::GRAPH_FAILED);
-    } else if (qfaInfo.npuArch == NpuArch::DAV_9201) {
+    } else if (qfaInfo.npuArch == NpuArch::DAV_9201 || qfaInfo.npuArch == NpuArch::DAV_9202) {
         const std::vector<ge::DataType> supportedDtypes = {Ops::Transformer::DT_FLOAT8_E8M0,
                                                            Ops::Transformer::DT_HIFLOAT4_SCALE};
         OP_CHECK_IF(
@@ -276,7 +277,7 @@ ge::graphStatus QuantChecker::CheckSingleParaKDescale(const QfaTilingInfo& qfaIn
             OP_LOGE_FOR_INVALID_DTYPE(qfaInfo.opName, K_DESCALE_NAME.c_str(),
                                       DataTypeToSerialString(desc->GetDataType()).c_str(), "FLOAT8_E8M0/FLOAT32"),
             return ge::GRAPH_FAILED);
-    } else if (qfaInfo.npuArch == NpuArch::DAV_9201) {
+    } else if (qfaInfo.npuArch == NpuArch::DAV_9201 || qfaInfo.npuArch == NpuArch::DAV_9202) {
         const std::vector<ge::DataType> supportedDtypes = {Ops::Transformer::DT_FLOAT8_E8M0,
                                                            Ops::Transformer::DT_HIFLOAT4_SCALE};
         OP_CHECK_IF(
@@ -381,7 +382,7 @@ ge::graphStatus QuantChecker::CheckSingleParaVDescale(const QfaTilingInfo& qfaIn
             OP_LOGE_FOR_INVALID_DTYPE(qfaInfo.opName, V_DESCALE_NAME.c_str(),
                                       DataTypeToSerialString(desc->GetDataType()).c_str(), "FLOAT8_E8M0/FLOAT32"),
             return ge::GRAPH_FAILED);
-    } else if (qfaInfo.npuArch == NpuArch::DAV_9201) {
+    } else if (qfaInfo.npuArch == NpuArch::DAV_9201 || qfaInfo.npuArch == NpuArch::DAV_9202) {
         const std::vector<ge::DataType> supportedDtypes = {Ops::Transformer::DT_FLOAT8_E8M0,
                                                            Ops::Transformer::DT_HIFLOAT4_SCALE};
         OP_CHECK_IF(
@@ -980,7 +981,8 @@ ge::graphStatus QuantChecker::CheckDescaleDtype(const QfaTilingInfo& qfaInfo) co
             return ge::GRAPH_SUCCESS;
         }
     } else if (qfaInfo.npuArch == NpuArch::DAV_9202) {
-        if (qfaInfo.quantMode != QfaQuantMode::A4C4_QKV_HIF4_P_HIF4_LEVEL1_SOFTMAX_FP16) {
+        if (qfaInfo.quantMode != QfaQuantMode::A8C8_QKV_MXFP8_P_FP8_E4M3_PER_TENSOR_SOFTMAX_FP32 &&
+            qfaInfo.quantMode != QfaQuantMode::A4C4_QKV_HIF4_P_HIF4_LEVEL1_SOFTMAX_FP16) {
             return ge::GRAPH_SUCCESS;
         }
     }
@@ -1083,7 +1085,7 @@ ge::graphStatus QuantChecker::CheckLayoutConstraint(const QfaTilingInfo& qfaInfo
                         qfaInfo.opName, "quant_mode", std::to_string(static_cast<uint32_t>(qfaInfo.quantMode)).c_str(),
                         "The value of quant_mode must be 0 or 1 or 6"),
                     return ge::GRAPH_FAILED);
-    } else if (qfaInfo.npuArch == NpuArch::DAV_9201) {
+    } else if (qfaInfo.npuArch == NpuArch::DAV_9201 || qfaInfo.npuArch == NpuArch::DAV_9202) {
         OP_CHECK_IF(it == QFA_LAYOUT_CONSTRAINT_TABLE.end(),
                     OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
                         qfaInfo.opName, "quant_mode", std::to_string(static_cast<uint32_t>(qfaInfo.quantMode)).c_str(),

@@ -25,7 +25,7 @@
 using namespace AscendC;
 namespace fa_base_matmul {
 __BLOCK_LOCAL__ __inline__ uint32_t idCounterNum;
-#if __NPU_ARCH__ == 9201
+#if (__NPU_ARCH__ == 9201) || (__NPU_ARCH__ == 9202)
 #define MAKE_ID ((++idCounterNum) % 16)
 #else
 #define MAKE_ID ((++idCounterNum) % 11)
