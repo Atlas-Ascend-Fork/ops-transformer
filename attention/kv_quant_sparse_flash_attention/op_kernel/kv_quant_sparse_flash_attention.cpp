@@ -19,7 +19,9 @@
 #include "kernel_operator.h"
 #endif
 #include "kv_quant_sparse_flash_attention_template_tiling_key.h"
-#if (__CCE_AICORE__ == 310)
+#if (__NPU_ARCH__ == 9201) || (__NPU_ARCH__ == 9202)
+#include "arch92/kv_quant_sparse_flash_attention_kernel_mla_arch92.h"
+#elif (__NPU_ARCH__ == 3510)
 #include "arch35/kv_quant_sparse_flash_attention_kernel_mla_arch35.h"
 #else
 #include "arch22/kv_quant_sparse_flash_attention_kernel_mla.h"
@@ -27,7 +29,7 @@
 
 using namespace AscendC;
 
-#if (__CCE_AICORE__ == 310)
+#if (__NPU_ARCH__ == 3510) || (__NPU_ARCH__ == 9201) || (__NPU_ARCH__ == 9202)
 #if defined(__DAV_C310_CUBE__)
 #define QSFA_OP_IMPL(templateClass, tilingdataClass, ...) \
     do { \
@@ -72,7 +74,7 @@ using namespace AscendC;
     } while (0)
 #endif
 
-#if (__CCE_AICORE__ == 310)
+#if (__NPU_ARCH__ == 3510) || (__NPU_ARCH__ == 9201) || (__NPU_ARCH__ == 9202)
 template <int FLASH_DECODE, int PAGE_ATTENTION, int LAYOUT_T, int KV_LAYOUT_T, int TEMPLATE_MODE, int IS_SPLIT_G,
           int IS_VEC_S2PHYADDR>
 __aicore__ inline void DispatchKernelDtype310(__gm__ uint8_t* query, __gm__ uint8_t* key, __gm__ uint8_t* value,
@@ -130,11 +132,15 @@ __global__ __aicore__ void kv_quant_sparse_flash_attention(
     __gm__ uint8_t* actualSeqLengthsQuery, __gm__ uint8_t* actualSeqLengthsKV, __gm__ uint8_t* attentionOut,
     __gm__ uint8_t* workspace, __gm__ uint8_t* tiling)
 {
+#if (__NPU_ARCH__ == 9201) || (__NPU_ARCH__ == 9202)
+    KERNEL_TASK_TYPE_DEFAULT(KERNEL_TYPE_MIX_AIC_1_1);
+#else
     KERNEL_TASK_TYPE_DEFAULT(KERNEL_TYPE_MIX_AIC_1_2);
+#endif
 
     TPipe tPipe;
     __gm__ uint8_t* user = GetUserWorkspace(workspace);
-#if (__CCE_AICORE__ == 310)
+#if (__NPU_ARCH__ == 3510) || (__NPU_ARCH__ == 9201) || (__NPU_ARCH__ == 9202)
     DispatchKernelDtype310<FLASH_DECODE, PAGE_ATTENTION, LAYOUT_T, KV_LAYOUT_T, TEMPLATE_MODE, IS_SPLIT_G,
                            IS_VEC_S2PHYADDR>(query, key, value, sparseIndices, keyScale, valueScale, blocktable,
                                              actualSeqLengthsQuery, actualSeqLengthsKV, attentionOut, user, tiling,
