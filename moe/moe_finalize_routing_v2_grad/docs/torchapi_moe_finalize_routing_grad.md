@@ -122,7 +122,7 @@ cann_ops_transformer.moe_finalize_routing_grad(
 
 该算子为[moe\_finalize\_routing](../../moe_finalize_routing_v2/docs/torchapi_moe_finalize_routing.md)的反向算子。
 
-> **说明**：当正向 `moe_finalize_routing` 中 `expanded_x`、`scales` 等可微输入的 `requires_grad` 为True，且未使用aclnnMoeFinalizeRoutingV4特有特性（`x`、`alpha1`、`alpha2`、`v`、`zero_expert_range`等）时，`loss.backward()` 会自动触发本算子，无需手动调用。仅在需要显式控制梯度的场景下保留手动调用路径。注意：`x1`、`x2`、`bias`的梯度不会被计算，如需对`x1`/`x2`求梯度，建议使用外部残差加法替代将其作为正向输入。
+> **说明**：当正向 `moe_finalize_routing` 中 `expanded_x`、`scales` 等可微输入的 `requires_grad` 为True，且未使用aclnnMoeFinalizeRoutingV4特有特性（`x`、`alpha1`、`alpha2`、`v`、`zero_expert_range`等）时，`loss.backward()` 会自动触发本算子，无需手动调用。仅在需要显式控制梯度的场景下保留手动调用路径。注意：`x1`、`x2`、`bias`的梯度不会被计算，如需对`x1`/`x2`求梯度，建议使用外部残差加法替代，而非将其作为正向输入。
 
 ## 调用示例
 

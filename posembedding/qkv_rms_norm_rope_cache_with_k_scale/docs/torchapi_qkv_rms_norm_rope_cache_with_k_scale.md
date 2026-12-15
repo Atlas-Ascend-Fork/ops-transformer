@@ -67,7 +67,7 @@
 
 - RoPE场景的位置：
 
-  第`b`个batch中第`i`个token的RoPE位置由`query_start_loc`和`seq_lens`确定：
+  第`b`个Batch中第`i`个token的RoPE位置由`query_start_loc`和`seq_lens`确定：
 
   $$
   position = seq\_lens[b] - (query\_start\_loc[b + 1] - query\_start\_loc[b]) + i

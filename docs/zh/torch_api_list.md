@@ -101,7 +101,7 @@
 |[qkv_rms_norm_rope_cache_with_k_scale](../../posembedding/qkv_rms_norm_rope_cache_with_k_scale/docs/torchapi_qkv_rms_norm_rope_cache_with_k_scale.md)|融合Q/K/V拆分、Q/K RMSNorm、RoPE/M-RoPE、量化和KV Cache更新，支持原地与函数式接口及M-RoPE MX场景。|-|默认支持确定性计算|-|
 |[quant_all_reduce](../../mc2/quant_all_reduce/docs/torchapi_quant_all_reduce.md)|实现低比特数据的AllReduce通信，在通信的过程中对数据进行反量化，并输出通信结果。|-|-|-|
 |[quant_compressor](../../attention/quant_compressor/docs/torchapi_quant_compressor.md)|Compressor的量化版本，将每4或128个token的KV cache压缩成一个，然后每个token与这些压缩的KV cache进行DSA计算。|-|默认支持确定性计算|默认支持确定性计算|
-|[quant_flash_attn](../../attention/quant_flash_attn/docs/torchapi_quant_flash_attn.md)| 调用`QuantFlashAttn`算子完成MxFP8/HiF8/MxFP4量化场景下的全量化注意力计算，训练推理归一化。|-|默认支持确定性计算|-|
+|[quant_flash_attn](../../attention/quant_flash_attn/docs/torchapi_quant_flash_attn.md)| 调用`QuantFlashAttn`算子完成MXFP8/HiF8/MxFP4量化场景下的全量化注意力计算，训练推理归一化。|-|默认支持确定性计算|-|
 |[quant_flash_attn_grad](../../attention/quant_flash_attn_grad/docs/torchapi_quant_flash_attn_grad.md)| 调用`QuantFlashAttnGrad`算子完成HiF8量化场景下的全量化注意力计算，训练推理归一化。|-|默认支持确定性计算|-|
 |[quant_flash_mla](../../attention/quant_flash_mla/docs/torchapi_quant_flash_mla.md)| 调用`QuantFlashMla`算子完成MLA全量化KV-cache的Paged Attention注意力计算，须与`quant_flash_mla_metadata`配套使用。|-|默认支持确定性计算|-|
 |[quant_lightning_indexer](../../attention/quant_lightning_indexer_v2/docs/torchapi_quant_lightning_indexer.md)| 基于量化输入得到每个token对应的TopK位置，并支持输出候选逻辑块及每行有效候选数；DCP（cpWorld>1）场景返回位置级TopK两输出。|默认支持确定性计算。|默认支持确定性计算。|-|
@@ -117,7 +117,7 @@
 |[sparse_flash_mla_grad](../../attention/sparse_flash_mla_grad/docs/torchapi_sparse_flash_mla_grad.md)|计算`SparseFlashMla`训练场景下注意力的反向输出，支持Sliding Window Attention、Compressed Attention以及Sparse Compressed Attention。需与`sparse_flash_mla_grad_metadata`配套使用。 |-|默认支持确定性计算|-|
 |[sparse_lightning_indexer](../../attention/sparse_lightning_indexer/docs/torchapi_sparse_lightning_indexer.md)|`lightning_indexer`候选模式（candidate consumer）的torch接口，消费source输出的候选块索引，对候选外可达位置做leak降级TopK。需与`lightning_indexer`配对使用。|默认支持确定性计算|-|-|
 |[sparse_lightning_indexer_kl_loss_grad](../../attention/sparse_lightning_indexer_kl_loss_grad/docs/torchapi_sparse_lightning_indexer_kl_loss_grad.md)| Lightning Indexer KL Loss训练场景下的反向输出。需与`sparse_lightning_indexer_kl_loss_grad_metadata`配套使用。|默认支持确定性计算|默认支持确定性计算|-|
-|[stem_oam_prep_varlen_q](../../attention/stem_oam_prep_varlen_q/docs/torchapi_stem_oam_prep_varlen_q.md)|完成Stem OAM block-sparse attention中Q侧预处理计算，将变长Q tensor转化为按stem block分组的flattened qFlat输出。|-|默认支持确定性计算|-|
+|[stem_oam_prep_varlen_q](../../attention/stem_oam_prep_varlen_q/docs/torchapi_stem_oam_prep_varlen_q.md)|完成Stem OAM block-sparse attention中Q侧预处理计算，将变长Q Tensor转化为按stem block分组的flattened qFlat输出。|-|默认支持确定性计算|-|
 |[dense_lightning_indexer_kl_loss_grad](../../attention/dense_lightning_indexer_kl_loss_grad/docs/torchapi_dense_lightning_indexer_kl_loss_grad.md)| Lightning Indexer KL Loss训练Dense场景下的反向输出。需与`dense_lightning_indexer_kl_loss_grad_metadata`配套使用。| - |默认支持确定性计算|-|
 |[sparse_flash_mla_softmax_l1_norm](../../attention/sparse_flash_mla_softmax_l1_norm/docs/torchapi_sparse_flash_mla_softmax_l1_norm.md)|`dense_lightning_indexer_kl_loss_grad`的前置接口，生成attn_softmax_l1_norm。需与`sparse_flash_mla_softmax_l1_norm_metadata`配套使用。 |-|默认支持确定性计算|-|
 |[stem_oam_prep_paged_kv](../../attention/stem_oam_prep_paged_kv/docs/torchapi_stem_oam_prep_paged_kv.md)| 大模型推理动态稀疏注意力机制的前置评分模块，为block-sparse-attention提供前置评分。| - |默认支持确定性计算|-|

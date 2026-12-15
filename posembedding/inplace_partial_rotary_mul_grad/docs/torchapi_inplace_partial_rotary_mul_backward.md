@@ -80,7 +80,7 @@ cann_ops_transformer.inplace_partial_rotary_mul_backward(grad_output, r1, r2, *,
 
 ## 参数说明
 
-| 参数名 | 参数类型 | 可选/必选 | 描述 | 数据类型 | 维度(shape) |
+| 参数名 | 参数类型 | 可选/必选 | 描述 | 数据类型 | 维度（shape） |
 |--------|----------|-----------|------|----------|-------------|
 | grad_output | Tensor | 必选 | 正向输出y的梯度，对应正向算子`inplace_partial_rotary_mul`的`x`的梯度。Inplace模式下，计算结果直接写回该Tensor，成为正向输入`x`的梯度`dx`。 | bfloat16、float16、float32 | (B, S, N, D) |
 | r1 | Tensor | 必选 | 位置编码张量，对应正向计算中的cos分量。 | bfloat16、float16、float32 | 4维，需与grad_output满足广播关系 |

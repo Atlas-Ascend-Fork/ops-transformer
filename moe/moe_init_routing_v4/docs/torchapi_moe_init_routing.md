@@ -238,7 +238,7 @@ cann_ops_transformer.moe_init_routing(
 
 - 非量化场景下，当`scale`输入时，shape为[NUM_ROWS*K]，前availableIdxNum个元素为有效数据，输出`float32`类型。当输入x数据类型为`float8_e5m2`、`float8_e4m3fn`或`float4_e2m1`时，如果`scale`输入，则shape为[NUM_ROWS*K, CeilDiv(H, 64), 2]，输出`float8_e8m0`类型。
 - 动态量化场景下，当`scale`输入时，前availableIdxNum个元素为有效数据。
-- 静态量化场景下、HIF8直转量化场景下、HIF8 PERTENSOR量化场景下，输出为空tensor。
+- 静态量化场景下、HIF8直转量化场景下、HIF8 PERTENSOR量化场景下，输出为空Tensor。
 - HIF8 PERTOKEN量化场景下，shape为[NUM_ROWS*K]，输出`float32`类型。
 - MXFP8量化场景下（quantMode为2、3、16、17），输出`float8_e8m0`类型，shape为[NUM_ROWS*K, M]，其中M=CeilAlign(CeilDiv(H, 32), 2)，前availableIdxNum行为有效数据。
 - MXFP4量化场景下，输出`float8_e8m0`类型，Shape为[NUM_ROWS*K, M, 2]，其中M=CeilDiv(H, 64)，前availableIdxNum行为有效数据。

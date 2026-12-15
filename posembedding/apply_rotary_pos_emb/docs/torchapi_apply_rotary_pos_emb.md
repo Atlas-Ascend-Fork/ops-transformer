@@ -70,10 +70,10 @@ cann_ops_transformer.apply_rotary_pos_emb(query, key, cos, sin, layout="BSND", r
 ## 返回值说明
 
 - **query_out**（`Tensor`）：旋转位置编码后的query输出张量，为新分配的张量，shape和数据类型与输入`query`一致，输入`query`不被修改。
-- **key_out**（`Tensor`）：旋转位置编码后的key输出张量，为新分配张量，shape和数据类型与输入`key`一致，输入`key`不被修改。
+- **key_out**（`Tensor`）：旋转位置编码后的key输出张量，为新分配的张量，shape和数据类型与输入`key`一致，输入`key`不被修改。
 
 <!-- npu="950" id8 -->
-> **自动微分说明**：仅支持<term>Ascend 950PR&950DT系列产品</term>。当`query`、`key`、`cos`、`sin`中任一输入`requires_grad=True`且`rotary_mode="half"`时，该接口支持自动微分，对loss执行`.backward()`时自动调用`apply_rotary_pos_emb_grad`计算`query`、`key`、`cos`、`sin`四路梯度。`rotary_mode`为`"quarter"`或`"interleave"`时不支持自动微分。
+> **自动微分说明**：仅支持<term>Ascend 950PR&950DT系列产品</term>。当`query`、`key`、`cos`、`sin`中任一输入`requires_grad=True`且`rotary_mode="half"`时，该接口支持自动微分，对Loss执行`.backward()`时自动调用`apply_rotary_pos_emb_grad`计算`query`、`key`、`cos`、`sin`四路梯度。`rotary_mode`为`"quarter"`或`"interleave"`时不支持自动微分。
 <!-- end id8 -->
 
 ## 约束说明

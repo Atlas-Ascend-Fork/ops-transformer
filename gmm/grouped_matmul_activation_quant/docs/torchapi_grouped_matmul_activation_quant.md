@@ -88,7 +88,7 @@ cann_ops_transformer.grouped_matmul_activation_quant(
 
 以下表格列出不同量化场景下的参数类型和 shape 约束，公共参数描述见上表。
 
-MXFP8量化场景：输入x为`torch.float8_e4m3fn`、`torch.float8_e5m2`，weight仅支持`torch.float8_e4m3fn`的MX量化场景；
+MXFP8量化场景：输入x为`torch.float8_e4m3fn`、`torch.float8_e5m2`，weight仅支持`torch.float8_e4m3fn`的MX量化场景。
 
 MXFP4量化场景：输入x和weight均为`torch_npu.float4_e2m1fn_x2`、`torch_npu.float4_e1m2fn_x2`的MX量化场景。
 
@@ -143,7 +143,7 @@ MX A8W4场景使用`torch.float8_e4m3fn`输入和FLOAT4_E2M1权重。仅支持�
 - `K`必须为偶数且不能为2。
 - `scale_alg=0`支持FLOAT4、FLOAT8输出；`scale_alg=1`仅支持FLOAT8输出；`scale_alg=2`仅支持FLOAT4_E2M1输出，且`dst_type_max`只能取0.0或`[6.0, 12.0]`。
 - 支持M为0或N为0的空Tensor场景，此时允许K为0。
-- 当`group_list_type=0`时表示每个group在M轴上的累计结束位置，最后一个值不大于M轴大小；`group_list_type=1`时表示每个group的M轴长度，数值总和不大于M轴大小。当`group_list_type=0`时，最后一个值不大于x中Tensor的第一维，当`group_list_type`=1时，数值的总和不大于x中tensor的第一维。group_list中的值约束了输出数据的有效部分，group_list中未指定的部分将不会参与更新。
+- 当`group_list_type=0`时表示每个group在M轴上的累计结束位置，最后一个值不大于M轴大小；`group_list_type=1`时表示每个group的M轴长度，数值总和不大于M轴大小。当`group_list_type=0`时，最后一个值不大于x中Tensor的第一维，当`group_list_type`=1时，数值的总和不大于x中Tensor的第一维。group_list中的值约束了输出数据的有效部分，group_list中未指定的部分将不会参与更新。
 
 ## 确定性计算
 

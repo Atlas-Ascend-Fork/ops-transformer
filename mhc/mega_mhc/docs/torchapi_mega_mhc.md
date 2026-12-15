@@ -117,7 +117,7 @@
 
      传入的`shifted_prev_mix`不再经过上述Pre分支的Sigmoid和`hc_pre_eps`处理；它仅替换加权合并所用的`pre_mix`，不改变Post、Res分支系数的生成。合并结果`h_in`仍在第5阶段执行`rms_norm_1`。本次`pre_mix`与外部`shifted_prev_mix`使用独立UB区域；外部系数可提前载入，本次系数写回后，其UB区域方可再次生成新值。
 
-     MhcPre算子的Res分支Sinkhorn归一化阶段
+     MhcPre算子的Res分支Sinkhorn归一化阶段：
 
      令$L=num\_sinkhorn\_iters$。当前版本支持$L=0$或$L=20$。$L=0$时直接返回MhcPre算子的Res分支系数生成阶段的logits，不执行指数变换或Sinkhorn归一化：
 
@@ -238,7 +238,7 @@ $N=hc\_mult$，当前为4；$Q=N(N+2)=24$，$K=N\cdot D$。
 | inner_precise | int | 可选 | 指定MhcPre算子的矩阵乘阶段的计算模式，作用于公式中的x_2_rs与proj_w相乘。默认值为0。0：使用float32计算；1：使用HF32计算。2（3BF16）为预留取值，本版不支持。 | - | - |
 | hc_mult | int | 可选 | 默认值为4，对应公式中的N，须与residual的head维一致；本版仅支持4，其他取值为预留取值。 | - | - |
 | hc_post_scale | float | 可选 | MhcPre算子的Post分支Sigmoid阶段的输出倍率，对应公式中的hc_post_scale；默认值为2.0，转换为float32后须有限。 | - | - |
-| sinkhorn_eps | float | 可选 | Sinkhorn归一化的epsilon，默认值为1e-6，转换为FLOAT32后须有限且大于0。 | - | - |
+| sinkhorn_eps | float | 可选 | Sinkhorn归一化的epsilon，默认值为1e-6，转换为float32后须有限且大于0。 | - | - |
 | num_sinkhorn_iters | int | 可选 | Sinkhorn迭代次数，默认值为0，当前仅支持0或20。取0时不执行Sinkhorn迭代，直接输出logits；取20时执行20次Sinkhorn迭代并输出归一化结果。 | - | - |
 | rms_norm_scale | float | 可选 | 预留参数，默认值为1.0，本版仅支持1.0。 | - | - |
 | output_mode | int | 可选 | 指定输出模式，默认值为0。0：仅输出原精度y；1：仅输出MXFP8的y_quant和y_scale。2（同时输出量化和非量化结果）为预留取值，本版不支持；其他取值非法。 | - | - |
@@ -260,7 +260,7 @@ $N=hc\_mult$，当前为4；$Q=N(N+2)=24$，$K=N\cdot D$。
 ## 约束说明
 
 - `x`与`residual`的数据类型必须相同，仅支持FLOAT16和BFLOAT16。
-- `rms_norm_1_weight`与非空的`rms_norm_0_weight`、`rms_norm_mid_weight`的数据类型必须一致，且必须与`x`相同或为FLOAT32；权重转为FLOAT32参与归一化计算。
+- `rms_norm_1_weight`与非空的`rms_norm_0_weight`、`rms_norm_mid_weight`的数据类型必须一致，且必须与`x`相同或为float32；权重转为float32参与归一化计算。
 - `output_mode`仅支持0和1。模式0返回原精度`y`，`y_quant`和`y_scale`为`None`；模式1返回`y_quant`和`y_scale`，`y`为`None`。模式2为预留取值。
 - `shifted_prev_mix`非`None`时返回本次计算的`new_prev_mix`，为`None`时该输出返回`None`；该规则同时适用于两种输出模式。
 - 支持推理场景下的MHC前向计算，暂不支持反向梯度。
@@ -269,9 +269,9 @@ $N=hc\_mult$，当前为4；$Q=N(N+2)=24$，$K=N\cdot D$。
 - T、B、S须为正整数，T或B*S不超过UINT32_MAX；本版不支持零元素Tensor。
 - N=4，D的取值范围为[16,16384]，且为16的倍数。
 
-支持的组合如下，RMSNorm权重列表示所有非空RMSNorm权重的统一数据类型：
+支持的组合如下，RmsNorm权重列表示所有非空RmsNorm权重的统一数据类型：
 
-| x | RMSNorm权重 |
+| x | RmsNorm权重 |
 | --- | --- |
 | FLOAT16 | FLOAT16或FLOAT32 |
 | BFLOAT16 | BFLOAT16或FLOAT32 |

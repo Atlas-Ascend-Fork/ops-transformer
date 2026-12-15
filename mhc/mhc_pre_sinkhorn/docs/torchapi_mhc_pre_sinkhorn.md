@@ -31,7 +31,7 @@
   基于一系列计算得到MHC架构中hidden层的$\mathbf{{H}'_{\text{res}}}$和$\mathbf{{H}_{\text{post}}}$投影矩阵以及Attention或MLP层的输入矩阵$\mathbf{{h}_{\text{in}}}$。对$\mathbf{{H}'_{\text{res}}}$矩阵执行Sinkhorn迭代归一化变换，最终得到近似双随机矩阵$\mathbf{{H}_{\text{res}}}$；自动保存中间计算结果，用于反向梯度计算。其中，该接口在Cube中默认使用HF32计算模式。
 
   <!-- npu="A3,910b" id14 -->
-  <term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>：HF32模式由全局开关`torch_npu.npu.aclnn.allow_hf32`控制（缺省true），python封装不单独暴露该参数，每次调用自动读取并随调用下发，传入false语义时切换为FP32计算模式。
+  <term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>：HF32模式由全局开关`torch_npu.npu.aclnn.allow_hf32`控制（缺省true），Python封装不单独暴露该参数，每次调用自动读取并随调用下发，传入false语义时切换为FP32计算模式。
   <!-- end id14 -->
 
 - **计算公式**：
@@ -59,7 +59,7 @@
 
   $$
   \begin{aligned}
-      {normOut}[0] &= \text{softmax}({H^{res}_l},  \dim=-1) + \epsilon_{hc}, \\
+      {normOut}[0] &= \text{softmax}({H^{res}_l}, \dim=-1) + \epsilon_{hc}, \\
       {sumOut}[1] &= \sum_{\dim=-2,\text{keepdim}=\text{True}} {normOut}[0] + \epsilon_{hc}, \\
       {normOut}[1] &= \frac{{normOut}[0]}{{sumOut}[1]}, \\
   \end{aligned}
@@ -190,7 +190,7 @@ def mhc_pre_sinkhorn(
         <td>pre_mix</td>
         <td>Tensor</td>
         <td>可选</td>
-        <td><ul><li>premix加权系数（通常填上一个折叠点输出的hPre）。传入时hin的y折叠加权使用pre_mix而非内部计算的hPre；不传时行为与原接口完全一致；</li><li>Shape须与 `x.shape[:-1]` 匹配，默认值为None。</li></ul></td>
+        <td><ul><li>premix加权系数（通常填上一个折叠点输出的hPre）。传入时hin的y折叠加权使用pre_mix而非内部计算的hPre；不传时行为与原接口完全一致。</li><li>Shape须与 `x.shape[:-1]` 匹配，默认值为None。</li></ul></td>
         <td>FLOAT32</td>
         <td>2-3</td>
     </tr>
@@ -302,7 +302,7 @@ def mhc_pre_sinkhorn(
   <!-- end id10 -->
   <!-- npu="950" id11 -->
   - <term>Ascend 950PR&950DT系列产品</term>：
-    - 默认不支持Batch一致性，可通过PyTorch开关（[《TorchNPU自定义API》](https://www.hiascend.com/document/detail/zh/Pytorch/latest/apiref/customapi/docs/zh/custom_APIs/overview.md)中torch_npu.npu.set_deterministic_level）支持。开启Batch一致性后性能可能会有一定程度的劣化。
+    - 默认不支持Batch一致性，可通过PyTorch开关（《[TorchNPU自定义API](https://www.hiascend.com/document/detail/zh/Pytorch/latest/apiref/customapi/docs/zh/custom_APIs/overview.md)》中torch_npu.npu.set_deterministic_level）支持。开启Batch一致性后性能可能会有一定程度的劣化。
   <!-- end id11 -->
 
 ## 调用说明

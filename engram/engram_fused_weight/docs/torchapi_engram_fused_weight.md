@@ -28,7 +28,7 @@
 
 - **接口功能**：
 
-  Engram 门控的权重融合接口。将两个BFLOAT16/FLOAT16权重逐元素相乘并升精度输出 FLOAT32：`weight_fused = fp32(weight_hidden) * fp32(weight_embed)`。
+  Engram 门控的权重融合接口，将两个BFLOAT16/FLOAT16权重逐元素相乘并升精度输出 FLOAT32：`weight_fused = fp32(weight_hidden) * fp32(weight_embed)`。
 
 - **计算公式**：对展平后的每个元素 $i$（$i = 0, 1, \dots, hcMult \times hiddenSize - 1$）：
 
@@ -69,7 +69,7 @@ cann_ops_transformer.engram_fused_weight(weight_hidden, weight_embed) -> Tensor
         <td>weight_hidden</td>
         <td>Tensor</td>
         <td>必选</td>
-        <td>Engram 门控的第一个权重（q_weight）。对应公式中$x1_i$。</td>
+        <td>Engram 门控的第一个权重（q_weight），对应公式中$x1_i$。</td>
         <td>BFLOAT16、FLOAT16</td>
         <td>(hcMult, hiddenSize)</td>
     </tr>
@@ -77,7 +77,7 @@ cann_ops_transformer.engram_fused_weight(weight_hidden, weight_embed) -> Tensor
         <td>weight_embed</td>
         <td>Tensor</td>
         <td>必选</td>
-        <td>Engram 门控的第二个权重（k_weight），shape和数据类型需与weight_hidden相同。对应公式中$x2_i$。</td>
+        <td>Engram 门控的第二个权重（k_weight），shape和数据类型需与weight_hidden相同，对应公式中$x2_i$。</td>
         <td>BFLOAT16、FLOAT16</td>
         <td>(hcMult, hiddenSize)</td>
     </tr>
@@ -109,7 +109,7 @@ cann_ops_transformer.engram_fused_weight(weight_hidden, weight_embed) -> Tensor
         <td>weight_fused</td>
         <td>Tensor</td>
         <td>必选</td>
-        <td>融合权重，为新分配张量，shape需与输入相同。对应公式中$y_i$。</td>
+        <td>融合权重，为新分配张量，shape需与输入相同，对应公式中$y_i$。</td>
         <td>FLOAT32</td>
         <td>(hcMult, hiddenSize)</td>
     </tr>

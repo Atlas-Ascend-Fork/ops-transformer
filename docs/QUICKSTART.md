@@ -67,7 +67,7 @@ bash build.sh --pkg --soc=${soc_version} --ops=add_example -j16
 
 若提示如下信息，说明编译成功。
 
-```output
+```text
 Self-extractable archive "cann-ops-transformer-custom_linux-${arch}.run" successfully created.
 ```
 
@@ -106,11 +106,11 @@ bash build.sh --run_example add_example eager cust --vendor_name=custom --soc=${
 - <算子名>：add_example
 - <运行模式>：eager
 - <包模式>：cust
-- --vendor_name（可选）：vendor_name表示构建的自定义算子包名，默认名为custom
+- --vendor_name（可选）：--vendor_name表示构建的自定义算子包名，默认名为custom
 
 预期输出：打印算子`AddExample`的加法计算结果，表明算子已成功部署并正确执行。
 
-```output
+```text
 add_example first input[0] is: 1.000000, second input[0] is: 1.000000, result[0] is: 2.000000
 add_example first input[1] is: 1.000000, second input[1] is: 1.000000, result[1] is: 2.000000
 add_example first input[2] is: 1.000000, second input[2] is: 1.000000, result[2] is: 2.000000
@@ -149,7 +149,7 @@ __aicore__ inline void AddExample<T>::Compute(int32_t progress)
 
 重复[编译运行](#一编译运行)章节中的步骤：
 
-1. **重新编译**：
+1. **重新编译：**
     先回到项目根目录，编译命令如下：
 
     ```bash
@@ -158,21 +158,21 @@ __aicore__ inline void AddExample<T>::Compute(int32_t progress)
 
     产品名对应的${soc_version}取值参考[SoC 取值映射表](#soc-version-mapping)，请按实际场景传参。
 
-2. **重新安装**：
+2. **重新安装：**
 
     ```bash
     ./build_out/cann-ops-transformer-*linux*.run
     ```
 
-3. **重新验证**：
+3. **重新验证：**
 
     ```bash
     bash build.sh --run_example add_example eager cust --vendor_name=custom --soc=${soc_version}
     ```
 
-4. **成功标志**：输出结果变成乘法结果。
+4. **成功标志：**输出结果变成乘法结果。
 
-    ```bash
+    ```text
     add_example first input[0] is: 1.000000, second input[0] is: 1.000000, result[0] is: 1.000000
     add_example first input[1] is: 1.000000, second input[1] is: 1.000000, result[1] is: 1.000000
     add_example first input[2] is: 1.000000, second input[2] is: 1.000000, result[2] is: 1.000000
@@ -198,7 +198,7 @@ __aicore__ inline void AddExample<T>::Compute(int32_t progress)
 
   该接口支持打印Scalar类型数据，如整数、字符型、布尔型等，详细介绍请参见《[Ascend C API](https://hiascend.com/document/redirect/CannCommunityAscendCApi)》中“Ascend C算子开发接口 > SIMD API > 基础API > 调试接口 > 上板打印 > printf”。
 
-  ```c++
+  ```cpp
   blockLength_ = tilingData->totalLength / AscendC::GetBlockNum();
   tileNum_ = tilingData->tileNum;
   tileLength_ = blockLength_ / tileNum_ / BUFFER_NUM;
@@ -210,7 +210,7 @@ __aicore__ inline void AddExample<T>::Compute(int32_t progress)
 
   该接口支持Dump指定Tensor的内容，同时支持打印自定义附加信息，比如当前行号等，详细介绍请参见《[Ascend C API](https://hiascend.com/document/redirect/CannCommunityAscendCApi)》中“Ascend C算子开发接口 > SIMD API > 基础API > 调试接口 > 上板打印 > DumpTensor”。
 
-  ```c++
+  ```cpp
   // 在Compute函数中，Add之后、EnQue之前调用
   DumpTensor(zLocal, 0, 128);
   ```
@@ -243,7 +243,7 @@ __aicore__ inline void AddExample<T>::Compute(int32_t progress)
 
 本阶段通过修改AddExample算子example样例中的输入数据，验证该算子在多种场景下的功能正确性。
 
-> **说明**：顺序完成第二节后，已安装的算子包执行Mul，验证时应按乘法判断结果。例如，第二输入全为1时，输出与第一个输入相同。如需验证加法，请将Kernel改回Add，并按[第二节](#2-编译与验证)重新编译和安装算子包。
+> **说明**：顺序完成第二节后，已安装的算子包执行Mul，验证时应按乘法判断结果。例如，第二个输入全为1时，输出与第一个输入相同。如需验证加法，请将Kernel改回Add，并按[第二节](#2-编译与验证)重新编译和安装算子包。
 
 ### 1. 修改测试输入
 
@@ -251,7 +251,7 @@ __aicore__ inline void AddExample<T>::Compute(int32_t progress)
 
 **修改输入/输出数据**：修改输入、输出的shape信息，以及初始化数据，构造相应的输入、输出Tensor。
 
-```c++
+```cpp
 int main() {
     // ... 初始化代码 ...
 
@@ -270,7 +270,7 @@ int main() {
 }
 ```
 
-> **注意**：修改shape时需同步修改对应Host侧数据Vector的长度（本例`selfX`、`selfY`、`out`三者的vector长度都要从默认的2048改为4096 = 8×8×8×8），并保证三者shape一致，否则会出现数据越界或结果不匹配。
+> **注意**：修改shape时需同步修改对应Host侧数据Vector的长度（本例`selfX`、`selfY`、`out`三者的Vector长度都要从默认的2048改为4096 = 8×8×8×8），并保证三者shape一致，否则会出现数据越界或结果不匹配。
 
 ### 2. 重新编译并验证
 

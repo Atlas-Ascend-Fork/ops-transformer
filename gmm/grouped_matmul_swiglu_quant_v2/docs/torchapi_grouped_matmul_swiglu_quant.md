@@ -43,7 +43,7 @@
 
   $$S_i=x_{glu}\cdot sigmoid(gluAlpha\cdot x_{glu})\cdot(x_{linear}+gluBias)$$
 
-  MX A8W4可选传入FP32平滑因子`(E,N/2)`，此时令$T_i[m,j]=S_i[m,j]\times smooth\_scale[i,j]$；未传入时令$T_i=S_i$。MX A8W8分支不支持smooth。
+  MX A8W4可选传入FP32平滑量化因子`(E,N/2)`，此时令$T_i[m,j]=S_i[m,j]\times smooth\_scale[i,j]$；未传入时令$T_i=S_i$。MX A8W8分支不支持smooth。
 
   最后将$T_i$按最近偶数舍入转为BF16，沿输出N轴每32个元素构成一组并执行MXFP8动态量化，输出`y`和`y_scale`；每64个元素存储两个E8M0 scale。设组内BF16值为$V_j$，最大绝对值为$a=\max_j|V_j|$。输出类型固定为`torch.float8_e4m3fn`，其最大有限值为448。对处于正常可表示范围的非零有限$a$，`scale_alg`决定共享scale的计算方式：
 

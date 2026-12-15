@@ -71,9 +71,9 @@ cann_ops_transformer.inplace_partial_rotary_mul(x, r1, r2, *, rotary_mode="inter
 
 ## 返回值说明
 
-该接口无返回值（`None`）。计算结果直接inplace写回输入张量`x`，`x`在计算后shape和数据类型保持不变，`partial_slice`指定范围以外的数据保持原值。
+该接口无返回值（`None`）。计算结果直接Inplace写回输入张量`x`，`x`在计算后shape和数据类型保持不变，`partial_slice`指定范围以外的数据保持原值。
 
-> **自动微分说明**：当 `x.requires_grad` 为True时，对loss执行 `.backward()` 即自动触发 `inplace_partial_rotary_mul_backward`，无需手动调用反向算子。`r1`（cos）、`r2`（sin）的梯度**不计算**，始终为None。反向算子 `inplace_partial_rotary_mul_backward` 支持空Tensor和切片长度为零的场景（执行no-op），自动微分可正常使用。
+> **自动微分说明**：当 `x.requires_grad` 为True时，对Loss执行 `.backward()` 即自动触发 `inplace_partial_rotary_mul_backward`，无需手动调用反向算子。`r1`（cos）、`r2`（sin）的梯度**不计算**，始终为None。反向算子 `inplace_partial_rotary_mul_backward` 支持空Tensor和切片长度为零的场景（执行no-op），自动微分可正常使用。
 
 ## 约束说明
 
@@ -91,7 +91,7 @@ cann_ops_transformer.inplace_partial_rotary_mul(x, r1, r2, *, rotary_mode="inter
   <!-- npu="A3,910b" id9 -->
   - <term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>：`r1`、`r2`的shape当前只支持BS1D、B11D排布。
   <!-- end id9 -->
-- `x`的各维度值必须大于0；当`partial_slice`不是空切片时，`r1`、`r2`参与计算的维度值必须大于0。
+- `x`的各维度值必须大于0；当`partial_slice`切片长度不为零时，`r1`、`r2`参与计算的维度值必须大于0。
 - **自动微分约束**：仅计算 `x` 的梯度；`r1`、`r2` 的梯度不计算，始终为None。因算子为输入输出同地址操作，`x` 不能是 `requires_grad=True` 的叶子张量。
 
 ## 确定性计算

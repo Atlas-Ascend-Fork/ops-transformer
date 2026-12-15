@@ -28,7 +28,7 @@
 
 - **接口功能**：
 
-  Engram 门控的 n-gram 哈希索引计算接口。对每层 `l`、每个 token `t`、每个输出列 `c`，按 n-gram 长度逐级计算 int64 多项式 hash 并取模 vocab，加上 embedding 表偏移，输出 INT32 索引。
+  Engram门控的n-gram哈希索引计算接口。对每层 `l`、每个token `t`、每个输出列 `c`，按n-gram长度逐级计算int64多项式hash并取模vocab，加上embedding表偏移，输出int32索引。
 
 - **计算公式**（对每个输出元素 `[l, t, c]`，`last = c / tables + 1`，`tb = c % tables`）：
 
@@ -82,7 +82,7 @@ cann_ops_transformer.engram_hash(ngram_token_ids, multipliers, vocab_sizes, offs
         <td>multipliers</td>
         <td>Tensor</td>
         <td>必选</td>
-        <td>每层的哈希乘子。对应公式中$mult[l, k]$。</td>
+        <td>每层的哈希乘子，对应公式中$mult[l, k]$。</td>
         <td>int64</td>
         <td>(L, N)</td>
     </tr>
@@ -90,7 +90,7 @@ cann_ops_transformer.engram_hash(ngram_token_ids, multipliers, vocab_sizes, offs
         <td>vocab_sizes</td>
         <td>Tensor</td>
         <td>必选</td>
-        <td>每层每个 n-gram 长度每张 embedding 表的大小（素数桶）。对应公式中$vocab[l, last-1, tb]$。</td>
+        <td>每层每个n-gram长度每张embedding表的大小（素数桶），对应公式中$vocab[l, last-1, tb]$。</td>
         <td>int32</td>
         <td>(L, N-1, tables)</td>
     </tr>
@@ -98,7 +98,7 @@ cann_ops_transformer.engram_hash(ngram_token_ids, multipliers, vocab_sizes, offs
         <td>offsets</td>
         <td>Tensor</td>
         <td>必选</td>
-        <td>每层各哈希桶的 embedding 表偏移（词表大小前缀和）。对应公式中$offsets[l, c]$。</td>
+        <td>每层各哈希桶的embedding表偏移（词表大小前缀和），对应公式中$offs[l, c]$。</td>
         <td>int32</td>
         <td>(L, C)</td>
     </tr>
@@ -130,7 +130,7 @@ cann_ops_transformer.engram_hash(ngram_token_ids, multipliers, vocab_sizes, offs
         <td>hash_indices</td>
         <td>Tensor</td>
         <td>必选</td>
-        <td>哈希后的 embedding 索引，为新分配张量。对应公式中$out[l, t, c]$。</td>
+        <td>哈希后的 embedding 索引，为新分配张量，对应公式中$out[l, t, c]$。</td>
         <td>int32</td>
         <td>(L, T, C)</td>
     </tr>

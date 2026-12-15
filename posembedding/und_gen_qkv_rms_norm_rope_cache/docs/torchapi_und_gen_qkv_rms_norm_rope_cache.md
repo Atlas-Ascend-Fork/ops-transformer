@@ -71,8 +71,8 @@ cann_ops_transformer.und_gen_qkv_rms_norm_rope_cache(
 | cos_sin_cache | Tensor | 必选 | 位置编码表，前`D/2`列为cos，后`D/2`列为sin。 | torch.float32 | `[max_pos,D]` |
 | k_cache | Tensor | 必选 | K Cache，原地更新。必须内存连续。 | torch.bfloat16 | `[Bn,Bs,Hk,D]` |
 | v_cache | Tensor | 必选 | V Cache，原地更新。必须内存连续。 | torch.bfloat16 | `[Bn,Bs,Hv,D]` |
-| slot_mapping | Tensor | 必选 | 每个输出token写入cache的slot索引，`slot = block_idx * Bs + row_idx`。 | torch.int64 | `[T]` |
-| positions | Tensor | 必选 | MRoPE的T/H/W三轴位置索引，逐行对应一个轴。 | torch.int64 | `[3,T]` |
+| slot_mapping | Tensor | 必选 | 每个输出token写入Cache的slot索引，`slot = block_idx * Bs + row_idx`。 | torch.int64 | `[T]` |
+| positions | Tensor | 必选 | M-RoPE的T/H/W三轴位置索引，逐行对应一个轴。 | torch.int64 | `[3,T]` |
 | gen_qkv | Optional[Tensor] | 可选 | 生成阶段的Q/K/V融合输入，N和D维必须与`und_qkv`一致。当前版本必须传入，且`gen_len`为正数，传入`None`（纯prefill）暂不支持。 | torch.bfloat16 | `[gen_len,N,D]` |
 | gen_weights_q | Optional[Tensor] | 可选 | 生成阶段Q分支的RMSNorm权重。当前版本必须传入，且需与`gen_weights_k`成对传入。 | torch.bfloat16 | `[D]` |
 | gen_weights_k | Optional[Tensor] | 可选 | 生成阶段K分支的RMSNorm权重。当前版本必须传入，且需与`gen_weights_q`成对传入。 | torch.bfloat16 | `[D]` |
@@ -81,7 +81,7 @@ cann_ops_transformer.und_gen_qkv_rms_norm_rope_cache(
 | num_heads_k | int | 可选 | K头数`Hk`，默认值为`1`。 | int | - |
 | num_heads_v | int | 可选 | V头数`Hv`，默认值为`1`。 | int | - |
 | norm_eps | float | 可选 | RMSNorm防除零参数，默认值为`1e-6`，必须为正数。 | float | - |
-| mrope_section | List[int] | 可选 | MRoPE的T/H/W section参数`[t,h,w]`，默认值为`()`。传入空列表时退化为标准RoPE（三轴同源）。 | int | 长度为0或3 |
+| mrope_section | List[int] | 可选 | M-RoPE的T/H/W section参数`[t,h,w]`，默认值为`()`。传入空列表时退化为标准RoPE（三轴同源）。 | int | 长度为0或3 |
 
 ## 返回值说明
 
