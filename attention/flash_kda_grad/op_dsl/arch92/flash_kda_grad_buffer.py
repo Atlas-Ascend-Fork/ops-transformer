@@ -171,6 +171,20 @@ def _sync_cube_vector_handoff(
     _rewind_grad_buffers(reset_sync_id)
 
 
+def _sync_completed_cube_epilogue(flag_id: int, reset_sync_id: bool = False):
+    """Publish local AIV writes after the caller has retired all Cube work.
+
+    A6 has one AIV per Cube: this interval has no paired-AIV consumer. The
+    caller must retain the next Cube handoff before shared scratch is reused.
+    Multi-AIV targets keep the original complete handoff.
+    """
+    if _single_aiv():
+        vec_sync_all()
+        _rewind_grad_buffers(reset_sync_id)
+    else:
+        _sync_cube_vector_handoff(flag_id, reset_sync_id=reset_sync_id)
+
+
 def _sync_vector_partials(flag_id):
     vec_sync_all()
     if not _single_aiv():
@@ -286,6 +300,8 @@ class _ChunkScratchScope:
         self.fp32_rows = 15 + 3 * half
         self.fp32_rows += half if resident_dr is None else 0
         self.fp32_rows += half if resident_dw is None else 0
+        # Four 32-row FP32 head-gradient planes and two padded rstd arrays.
+        self.head_scratch_rows = 132 if _single_aiv() else 0
 
     def __enter__(self):
         half = CHUNK_SIZE // 2
@@ -293,10 +309,11 @@ class _ChunkScratchScope:
             # The Stage 2 handoff rewinds address allocation, including live
             # plain Buffer reservations. Re-declare the identical three leading
             # slots in the new epoch before allocating any Stage 1 scratch.
-            # These aliases retain the bytes at 0/16/32 KiB; no copy or cast is
-            # needed. Keep their order identical to run_persistent_flash_kda_grad.
+            # These aliases retain 0/32/64 KiB on A6 (0/16/32 KiB on A5).
+            # Keep their order identical to the producer's reservations.
+            rows = CHUNK_SIZE if _single_aiv() else half
             self.resident_dqg, self.resident_dr, self.resident_dw = tuple(
-                Buffer(MemLoc.UB, dtypes.float32, make_layout((half, KEY_DIM)))
+                Buffer(MemLoc.UB, dtypes.float32, make_layout((rows, KEY_DIM)))
                 for _ in range(3)
             )
         fields = [
@@ -309,7 +326,10 @@ class _ChunkScratchScope:
             (
                 "value_gradient",
                 dtypes.float32,
-                (max(3 * half, 12 * CAUSAL_BATCH_ROWS), VALUE_DIM),
+                (
+                    max(3 * half, 12 * CAUSAL_BATCH_ROWS, self.head_scratch_rows),
+                    VALUE_DIM,
+                ),
             ),
             ("value_output", dtypes.bfloat16, (2 * CHUNK_SIZE, VALUE_DIM)),
         ]
@@ -355,9 +375,15 @@ def _cube_scratch_view(mem_loc, dtype, layout, physical_layout, data_format, slo
         return None
     maximum = SUPPORTED_HEAD_DIM
     shape = layout.shape
-    if len(shape) != 2 or any(not 0 < width <= maximum for width in shape):
+    extent = maximum
+    elements = maximum * extent
+    if (
+        len(shape) != 2
+        or any(not 0 < width <= extent for width in shape)
+        or shape[0] * shape[1] > elements
+    ):
         raise ValueError(
-            f"Shared scratch view needs a 2-D shape with extents in (0, {maximum}], "
+            f"Shared scratch view exceeds the {elements}-element {mem_loc} slot: "
             f"got {tuple(shape)}"
         )
     expected_dtype = dtypes.float32 if mem_loc == MemLoc.L0C else dtypes.bfloat16
@@ -443,17 +469,24 @@ class _MatrixSlotView:
 class StateMatmulResources:
     """Share state publication and result handoff across reverse products."""
 
-    def __init__(self, value_rows, *, single_aiv=False):
+    def __init__(self, value_rows, *, single_aiv=False, operand_l1=None):
         capacity_rows = max(value_rows, CHUNK_SIZE)
         aiv_rows = capacity_rows // 2
-        self.operand_l1 = RingBuffer(
-            MemLoc.L1, dtypes.bfloat16, make_layout((capacity_rows, KEY_DIM)), depth=2
-        )
+        self.operand_l1 = operand_l1
+        if operand_l1 is None:
+            self.operand_l1 = RingBuffer(
+                MemLoc.L1,
+                dtypes.bfloat16,
+                make_layout((capacity_rows, KEY_DIM)),
+                # A6 retires this state operand at every local handoff. One slot
+                # also avoids allocating an unused cross-core synchronization ID.
+                depth=1 if single_aiv else 2,
+            )
         self.token_gm_l1 = RingBuffer(
             MemLoc.L1, dtypes.bfloat16, make_layout((CHUNK_SIZE, KEY_DIM)), depth=2
         )
         if single_aiv:
-            # A6 staged reverse uses GM for both cross-core exchanges.
+            # A6 uses its shared owning result Buffer and reverse-scan NZ window.
             self.result_to_vector = None
             self.operand_nz = None
             self.row_scratch = None
@@ -508,11 +541,14 @@ class ChunkWorkspace:
             self.fused_terminal = _chunk_scratch(
                 "terminal", dtypes.float32, (1, SUPPORTED_HEAD_DIM)
             )
-        # 16-row batches fit the 32-KiB direct-result pool only when dQ/dK stay
+        # A6 reserves four 32-row head planes plus padded rstd arrays.
+        # A5 16-row batches fit the direct-result pool only when dQ/dK stay
         # resident (two feature planes). The non-resident direct epilogue needs
         # four planes, so it keeps the eight-row batch.
         self.head_batch_rows = (
-            32 if fuse_base else (16 if direct_results else CAUSAL_BATCH_ROWS)
+            32
+            if fuse_base or _single_aiv()
+            else (16 if direct_results else CAUSAL_BATCH_ROWS)
         )
         self.causal_results = None
         if direct_results:
@@ -639,10 +675,21 @@ class ChunkWorkspace:
             _chunk_scratch(
                 "value_gradient",
                 dtypes.float32,
-                (max(3 * CHUNK_SIZE // 2, 12 * CAUSAL_BATCH_ROWS), VALUE_DIM),
+                (
+                    max(
+                        3 * CHUNK_SIZE // 2,
+                        12 * CAUSAL_BATCH_ROWS,
+                        132 if _single_aiv() else 0,
+                    ),
+                    VALUE_DIM,
+                ),
             )
         )
-        output_rows = 2 * CHUNK_SIZE if direct_results or fuse_base else CHUNK_SIZE
+        output_rows = (
+            2 * CHUNK_SIZE
+            if direct_results or fuse_base or _single_aiv()
+            else CHUNK_SIZE
+        )
         self.value_output = _FixedScratchSlot(
             _chunk_scratch(
                 "value_output", dtypes.bfloat16, (2 * CHUNK_SIZE, VALUE_DIM)

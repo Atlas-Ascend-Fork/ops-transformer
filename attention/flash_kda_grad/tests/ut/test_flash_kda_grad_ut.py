@@ -535,13 +535,22 @@ class _FlashKDATrain(torch.autograd.Function):
         metadata = flash_kda_grad_metadata(
             **_metadata_arguments(q, v, ctx.layout, offsets)
         )
+        reference_lengths = _reference_sequence_lengths(q, ctx.layout, ctx.cu_seqlens)
         dq, dk, dv, dh0, dg, dbeta, dA, dBias = _reference_backward(
-            _reference_qk_to_input_layout(saved.q_norm, q, metadata, ctx.layout)
-            if ctx.use_qk_l2norm_in_kernel
-            else q,
-            _reference_qk_to_input_layout(saved.k_norm, k, metadata, ctx.layout)
-            if ctx.use_qk_l2norm_in_kernel
-            else k,
+            (
+                _reference_qk_to_input_layout(
+                    saved.q_norm, q, ctx.layout, reference_lengths=reference_lengths
+                )
+                if ctx.use_qk_l2norm_in_kernel
+                else q
+            ),
+            (
+                _reference_qk_to_input_layout(
+                    saved.k_norm, k, ctx.layout, reference_lengths=reference_lengths
+                )
+                if ctx.use_qk_l2norm_in_kernel
+                else k
+            ),
             v,
             g,
             beta,
@@ -558,6 +567,7 @@ class _FlashKDATrain(torch.autograd.Function):
             saved.qg,
             saved.kg,
             saved.g_cumsum,
+            reference_lengths=reference_lengths,
             disable_recompute=True,
             q_rstd=saved.q_rstd,
             k_rstd=saved.k_rstd,
@@ -1012,21 +1022,38 @@ def _reference_forward_arguments(arguments, lengths):
     return values
 
 
-def _reference_backward(*args, **kwargs):
+def _reference_sequence_lengths(q, layout, cu_seqlens=None, seqused=None):
+    """Read lengths owned by the test fixture, never from device metadata."""
+    if cu_seqlens is not None:
+        offsets = cu_seqlens.detach().cpu().tolist()
+        return [end - start for start, end in zip(offsets, offsets[1:])]
+    if seqused is not None:
+        return seqused.detach().cpu().tolist()
+    if layout == "TND":
+        raise ValueError("TND reference helper requires fixture sequence lengths")
+    return [q.shape[2 if layout == "BNSD" else 1]] * q.shape[0]
+
+
+def _reference_backward(*args, reference_lengths=None, **kwargs):
     bound = inspect.signature(integration.flash_kda_grad_npu).bind(*args, **kwargs)
     values = bound.arguments
-    metadata = integration._resolve_backward_metadata(
-        values["q"],
-        values["v"],
-        values.get("layout", "TND"),
-        values.get("metadata"),
-        values.get("cu_seqlens"),
-        values.get("seqused"),
+    layout = values.get("layout", "TND")
+    lengths = (
+        reference_lengths
+        if reference_lengths is not None
+        else _reference_sequence_lengths(
+            values["q"], layout, values.get("cu_seqlens"), values.get("seqused")
+        )
     )
-    lengths = [
-        length
-        for _, length, _, _ in metadata_module.metadata_host_info(metadata).sequences
-    ]
+    # The fixed metadata ABI carries plans and a header, not per-sequence
+    # contents. Pass the fixture's independent length input to the real kernel.
+    if layout == "TND" and values.get("cu_seqlens") is None:
+        offsets = [0]
+        for length in lengths:
+            offsets.append(offsets[-1] + length)
+        values["cu_seqlens"] = values["q"].new_tensor(offsets, dtype=torch.int32)
+    elif layout != "TND" and values.get("seqused") is None:
+        values["seqused"] = values["q"].new_tensor(lengths, dtype=torch.int32)
     values = _reference_forward_arguments(values, lengths)
     if values.get("disable_recompute") and values.get("initial_state") is None:
         # Saved-cache reference comparisons expect all eight gradients.
@@ -1034,13 +1061,16 @@ def _reference_backward(*args, **kwargs):
     return integration._flash_kda_grad_kernel_entry(**values)
 
 
-def _reference_qk_to_input_layout(cache, reference, metadata, layout, *, scalar=False):
+def _reference_qk_to_input_layout(
+    cache, reference, layout, *, reference_lengths=None, scalar=False
+):
     if cache.shape == (reference.shape[:-1] if scalar else reference.shape):
         return cache
-    lengths = [
-        length
-        for _, length, _, _ in metadata_module.metadata_host_info(metadata).sequences
-    ]
+    lengths = (
+        reference_lengths
+        if reference_lengths is not None
+        else _reference_sequence_lengths(reference, layout)
+    )
     name = "q_rstd" if scalar else "q_norm"
     converted = _reference_forward_arguments(
         dict(q=reference, v=reference, layout=layout, **{name: cache}), lengths
@@ -1067,6 +1097,79 @@ def _metadata_arguments(q, v, layout, cu_seqlens=None, *, seqused=None):
         headdim_v=v.shape[-1],
         layout=layout,
     )
+
+
+@pytest.mark.parametrize("layout", ["TND", "BNSD", "BSND"])
+@pytest.mark.parametrize("lengths", [(0, 1, 65), (0, 0)])
+@pytest.mark.parametrize("explicit", [False, True])
+def test_reference_helpers_use_fixture_lengths_without_metadata_reads(
+    monkeypatch, layout, lengths, explicit
+):
+    storage = sum(lengths) if layout == "TND" else max(lengths)
+    shape = (
+        (storage, 1, 128)
+        if layout == "TND"
+        else (
+            (len(lengths), 1, storage, 128)
+            if layout == "BNSD"
+            else (len(lengths), storage, 1, 128)
+        )
+    )
+    q = torch.zeros(shape, dtype=torch.bfloat16)
+    offsets = [0]
+    for length in lengths:
+        offsets.append(offsets[-1] + length)
+    key, expected = (
+        ("cu_seqlens", offsets) if layout == "TND" else ("seqused", list(lengths))
+    )
+    sequence_input = q.new_tensor(expected, dtype=torch.int32)
+    metadata = object()
+    monkeypatch.setattr(
+        metadata_module,
+        "metadata_host_info",
+        lambda _: pytest.fail("reference helpers must not read device metadata"),
+    )
+    monkeypatch.setattr(integration, "_flash_kda_grad_kernel_entry", lambda **kw: kw)
+    result = _reference_backward(
+        q,
+        q,
+        q,
+        q,
+        q[..., 0],
+        q,
+        None,
+        None,
+        None,
+        metadata,
+        layout=layout,
+        reference_lengths=lengths,
+        **({key: sequence_input} if explicit else {}),
+    )
+    assert result["metadata"] is metadata
+    assert result[key].dtype == torch.int32
+    assert result[key].tolist() == expected
+    assert "reference_lengths" not in result
+    if explicit:
+        assert result[key] is sequence_input
+    assert _reference_sequence_lengths(q, layout, **{key: sequence_input}) == list(
+        lengths
+    )
+    cache = torch.arange(sum(lengths) * 128, dtype=torch.float32).reshape(
+        sum(lengths), 1, 128
+    )
+    converted = _reference_qk_to_input_layout(
+        cache, q, layout, reference_lengths=lengths
+    )
+    if layout == "TND":
+        torch.testing.assert_close(converted, cache)
+    else:
+        physical = converted if layout == "BNSD" else converted.transpose(1, 2)
+        for sequence, length in enumerate(lengths):
+            torch.testing.assert_close(
+                physical[sequence, :, :length],
+                cache[offsets[sequence] : offsets[sequence + 1]].transpose(0, 1),
+            )
+            assert not physical[sequence, :, length:].count_nonzero()
 
 
 def _reserve_tnd_forward_chunks(tensor, lengths):
@@ -5149,6 +5252,7 @@ def test_empty_forward_caches_with_padded_storage_npu(
     offsets = torch.tensor([0, 0], dtype=torch.int32)
     metadata = _metadata(inputs["q"], inputs["v"], layout, offsets)
     gradients = _reference_backward(
+        reference_lengths=(0,),
         disable_recompute=True,
         **inputs,
         metadata=metadata,
@@ -5236,8 +5340,12 @@ def test_zero_upstream_gradients_return_zero(layout):
     )
     metadata = _metadata(inputs[0], inputs[2], layout, offsets)
     gradients = _reference_backward(
-        _reference_qk_to_input_layout(cache.q_norm, inputs[0], metadata, layout),
-        _reference_qk_to_input_layout(cache.k_norm, inputs[1], metadata, layout),
+        _reference_qk_to_input_layout(
+            cache.q_norm, inputs[0], layout, reference_lengths=(2,)
+        ),
+        _reference_qk_to_input_layout(
+            cache.k_norm, inputs[1], layout, reference_lengths=(2,)
+        ),
         inputs[2],
         inputs[3],
         inputs[4],
@@ -5254,6 +5362,7 @@ def test_zero_upstream_gradients_return_zero(layout):
         cache.qg,
         cache.kg,
         cache.g_cumsum,
+        reference_lengths=(2,),
         disable_recompute=True,
         q_rstd=cache.q_rstd,
         k_rstd=cache.k_rstd,
@@ -5315,8 +5424,8 @@ def test_public_backward_dispatches_one_compute_kernel(monkeypatch):
 
     monkeypatch.setattr(integration.cannbotdsl, "compile", counted_compile)
     gradients = _reference_backward(
-        _reference_qk_to_input_layout(cache.q_norm, q, metadata, "TND"),
-        _reference_qk_to_input_layout(cache.k_norm, k, metadata, "TND"),
+        _reference_qk_to_input_layout(cache.q_norm, q, "TND", reference_lengths=(2,)),
+        _reference_qk_to_input_layout(cache.k_norm, k, "TND", reference_lengths=(2,)),
         v,
         g,
         beta,
@@ -5333,6 +5442,7 @@ def test_public_backward_dispatches_one_compute_kernel(monkeypatch):
         cache.qg,
         cache.kg,
         cache.g_cumsum,
+        reference_lengths=(2,),
         disable_recompute=True,
         q_rstd=cache.q_rstd,
         k_rstd=cache.k_rstd,
@@ -5408,8 +5518,12 @@ def test_strong_softplus_decay_across_causal_tile_matches_autograd():
     )
     metadata = _metadata(q_npu, v_npu, "TND", offsets)
     actual = _reference_backward(
-        _reference_qk_to_input_layout(cache.q_norm, q_npu, metadata, "TND"),
-        _reference_qk_to_input_layout(cache.k_norm, k_npu, metadata, "TND"),
+        _reference_qk_to_input_layout(
+            cache.q_norm, q_npu, "TND", reference_lengths=(length,)
+        ),
+        _reference_qk_to_input_layout(
+            cache.k_norm, k_npu, "TND", reference_lengths=(length,)
+        ),
         v_npu,
         g_npu,
         beta_npu,
@@ -5426,6 +5540,7 @@ def test_strong_softplus_decay_across_causal_tile_matches_autograd():
         cache.qg,
         cache.kg,
         cache.g_cumsum,
+        reference_lengths=(length,),
         disable_recompute=True,
         q_rstd=cache.q_rstd,
         k_rstd=cache.k_rstd,
@@ -5525,8 +5640,12 @@ def test_padded_bnsd_gradient_rows_are_zero(heads, storage_length, lower_bound):
     dht = torch.randn((1, heads, 128, 128), dtype=torch.float32).npu()
     metadata = _metadata(q_pad, v_pad, "BNSD", torch.tensor([0, 1], dtype=torch.int32))
     gradients = _reference_backward(
-        _reference_qk_to_input_layout(cache.q_norm, q_pad, metadata, "BNSD"),
-        _reference_qk_to_input_layout(cache.k_norm, k_pad, metadata, "BNSD"),
+        _reference_qk_to_input_layout(
+            cache.q_norm, q_pad, "BNSD", reference_lengths=(1,)
+        ),
+        _reference_qk_to_input_layout(
+            cache.k_norm, k_pad, "BNSD", reference_lengths=(1,)
+        ),
         v_pad,
         g_pad,
         beta_pad,
@@ -5543,6 +5662,7 @@ def test_padded_bnsd_gradient_rows_are_zero(heads, storage_length, lower_bound):
         cache.qg,
         cache.kg,
         cache.g_cumsum,
+        reference_lengths=(1,),
         disable_recompute=True,
         q_rstd=cache.q_rstd,
         k_rstd=cache.k_rstd,
@@ -5565,8 +5685,7 @@ def test_padded_bnsd_gradient_rows_are_zero(heads, storage_length, lower_bound):
 @pytest.mark.whitebox
 @pytest.mark.npu
 @pytest.mark.parametrize("layout", ["BNSD", "BSND"])
-@pytest.mark.parametrize("length_source", ["metadata", "both"])
-def test_padded_ragged_backward_matches_token_autograd(layout, length_source):
+def test_padded_ragged_backward_matches_token_autograd(layout):
     """Compact caches address valid rows across tails and empty sequences."""
     pytest.importorskip("torch_npu")
     torch.manual_seed(927)
@@ -5674,14 +5793,16 @@ def test_padded_ragged_backward_matches_token_autograd(layout, length_source):
         layout="TND",
     )
     metadata = _metadata(device_inputs[0], device_inputs[2], layout, offsets)
-    explicit_lengths = (
-        torch.tensor(lengths, dtype=torch.int32, device=device_inputs[0].device)
-        if length_source != "metadata"
-        else None
+    explicit_lengths = torch.tensor(
+        lengths, dtype=torch.int32, device=device_inputs[0].device
     )
     actual = _reference_backward(
-        _reference_qk_to_input_layout(cache.q_norm, device_inputs[0], metadata, layout),
-        _reference_qk_to_input_layout(cache.k_norm, device_inputs[1], metadata, layout),
+        _reference_qk_to_input_layout(
+            cache.q_norm, device_inputs[0], layout, reference_lengths=lengths
+        ),
+        _reference_qk_to_input_layout(
+            cache.k_norm, device_inputs[1], layout, reference_lengths=lengths
+        ),
         device_inputs[2],
         device_inputs[3],
         device_inputs[4],
@@ -5698,6 +5819,7 @@ def test_padded_ragged_backward_matches_token_autograd(layout, length_source):
         cache.qg,
         cache.kg,
         cache.g_cumsum,
+        reference_lengths=lengths,
         disable_recompute=True,
         q_rstd=cache.q_rstd,
         k_rstd=cache.k_rstd,
@@ -5799,14 +5921,24 @@ def test_fused_stage_one_workspace_reuse_matches_saved_cache_golden(
     }
     metadata = _metadata(device_arguments["q"], device_arguments["v"], layout)
     device_arguments["q"] = _reference_qk_to_input_layout(
-        device_arguments.pop("q_norm"), device_arguments["q"], metadata, layout
+        device_arguments.pop("q_norm"),
+        device_arguments["q"],
+        layout,
+        reference_lengths=(length,),
     )
     device_arguments["k"] = _reference_qk_to_input_layout(
-        device_arguments.pop("k_norm"), device_arguments["k"], metadata, layout
+        device_arguments.pop("k_norm"),
+        device_arguments["k"],
+        layout,
+        reference_lengths=(length,),
     )
     device_arguments["q_rstd"] = device_arguments.pop("q_rstd")
     actual = _reference_backward(
-        disable_recompute=True, **device_arguments, metadata=metadata, **attrs
+        reference_lengths=(length,),
+        disable_recompute=True,
+        **device_arguments,
+        metadata=metadata,
+        **attrs,
     )
     for name, got, want in zip(
         ("dq", "dk", "dv", "dh0", "dg", "dbeta", "dA", "dBias"),
@@ -5876,8 +6008,12 @@ def test_explicit_cache_backward_matches_token_autograd():
     assert cache.chunk_states.dtype == torch.float32
     assert cache.final_state.dtype == torch.float32
     actual = _reference_backward(
-        _reference_qk_to_input_layout(cache.q_norm, q_npu, metadata, "TND"),
-        _reference_qk_to_input_layout(cache.k_norm, k_npu, metadata, "TND"),
+        _reference_qk_to_input_layout(
+            cache.q_norm, q_npu, "TND", reference_lengths=(2,)
+        ),
+        _reference_qk_to_input_layout(
+            cache.k_norm, k_npu, "TND", reference_lengths=(2,)
+        ),
         v_npu,
         g_npu,
         beta_npu,
@@ -5894,6 +6030,7 @@ def test_explicit_cache_backward_matches_token_autograd():
         cache.qg,
         cache.kg,
         cache.g_cumsum,
+        reference_lengths=(2,),
         disable_recompute=True,
         q_rstd=cache.q_rstd,
         k_rstd=cache.k_rstd,
@@ -5918,8 +6055,12 @@ def test_explicit_cache_backward_matches_token_autograd():
     bad_metadata[HEADER_STATUS] = STATUS_BAD_LENGTH
     with pytest.raises(ValueError, match="backward metadata status"):
         _reference_backward(
-            _reference_qk_to_input_layout(cache.q_norm, q_npu, metadata, "TND"),
-            _reference_qk_to_input_layout(cache.k_norm, k_npu, metadata, "TND"),
+            _reference_qk_to_input_layout(
+                cache.q_norm, q_npu, "TND", reference_lengths=(2,)
+            ),
+            _reference_qk_to_input_layout(
+                cache.k_norm, k_npu, "TND", reference_lengths=(2,)
+            ),
             v_npu,
             g_npu,
             beta_npu,
@@ -5936,6 +6077,7 @@ def test_explicit_cache_backward_matches_token_autograd():
             cache.qg,
             cache.kg,
             cache.g_cumsum,
+            reference_lengths=(2,),
             disable_recompute=True,
             q_rstd=cache.q_rstd,
             k_rstd=cache.k_rstd,
@@ -6458,7 +6600,15 @@ def test_public_metadata_is_required_before_generation(
 def test_public_sequence_lengths_reach_compute_preparation(
     monkeypatch, host_sequence_metadata, layout, from_forward, supplied_metadata
 ):
-    args = _make_host_abi_inputs(torch.float32, layout=layout)
+    args = _make_forward_layout_inputs(
+        host_sequence_metadata, layout, (2,), qk_heads=1, value_heads=1
+    )
+    if from_forward:
+        # Isolate sequence routing with kernel-entry cache layouts; public
+        # tensor-layout conversion has its own contract tests below.
+        monkeypatch.setattr(
+            integration, "flash_kda_grad_npu", integration._flash_kda_grad_kernel_entry
+        )
     options = (
         dict(cu_seqlens=torch.tensor([0, 2], dtype=torch.int32))
         if layout == "TND"
@@ -6478,13 +6628,21 @@ def test_public_sequence_lengths_reach_compute_preparation(
 
     def prepare(**values):
         info = host_sequence_metadata.metadata_host_info(values["metadata"])
-        assert info.sequences == ((0, 2 if layout == "TND" else 1, 1, 0),)
+        assert len(info.header) == HEADER_WORDS
+        assert info.header[metadata_module.HEADER_BATCH] == 1
+        assert info.header[metadata_module.HEADER_CHUNK_COUNT] == 1
+        assert info.header[metadata_module.HEADER_FLAGS] == (
+            3 if layout == "TND" else 1
+        )
+        torch.testing.assert_close(
+            values["sequence_lengths"], next(iter(options.values()))
+        )
         if supplied_metadata:
             assert values["metadata"] is metadata
         raise Prepared
 
     monkeypatch.setattr(integration, "_reap_backward_workspaces", lambda: None)
-    monkeypatch.setattr(integration, "_device_block_num", lambda q: 1)
+    monkeypatch.setattr(integration, "_device_block_num", lambda q: 32)
     monkeypatch.setattr(
         integration._BACKWARD_SCRATCH, "acquire", lambda *a: nullcontext(None)
     )
@@ -6501,11 +6659,7 @@ def test_public_sequence_lengths_reach_compute_preparation(
                 for name in (
                     "out",
                     "final_state",
-                    "q_norm",
-                    "k_norm",
-                    "q_rstd",
-                    "k_rstd",
-                    "beta_sigmoid",
+                    "chunk_states",
                     "Aqk",
                     "Akk",
                     "w",
@@ -6514,16 +6668,13 @@ def test_public_sequence_lengths_reach_compute_preparation(
                     "kg",
                     "v_new",
                     "g_cumsum",
-                    "chunk_states",
+                    "q_norm",
+                    "q_rstd",
+                    "k_norm",
+                    "k_rstd",
+                    "beta_sigmoid",
                 )
             )
-            if layout == "BSND":
-                saved = (
-                    *saved[:2],
-                    saved[2].transpose(1, 2),
-                    saved[3].transpose(1, 2),
-                    *saved[4:],
-                )
             integration.flash_kda_grad_from_forward(
                 *(args[name] for name in ("q", "k", "v", "g", "beta", "do", "dht")),
                 saved,
@@ -7773,7 +7924,11 @@ def test_fused_phases_publish_caches_for_the_selected_owners():
     assert isinstance(scope, ast.With)
     assert ast.unparse(scope.items[0].context_expr) == "_SharedCubeScope()"
     assert ast.unparse(scope.body[0].value.func) == "_initialize_backward_gradients"
-    assert ast.unparse(scope.body[0].value.args[-1]) == "has_dht"
+    init_args = scope.body[0].value.args
+    if ast.unparse(init_args[-1]) == "staged":
+        assert ast.unparse(init_args[-2]) == "has_dht"
+    else:
+        assert ast.unparse(init_args[-1]) == "has_dht"
     assert (
         ast.unparse(method.body[-2].value.func)
         == "_finish_deterministic_gate_gradients"
@@ -8842,9 +8997,11 @@ def test_dynamic_export_matches_pooled_workspace_abi(
 def test_chunk_plan_preserves_full_tiles_in_tail_and_padded_sequences(
     monkeypatch, layout, nq, nv, lengths, storage, block_size, expected
 ):
-    info = SimpleNamespace(
-        sequences=tuple((0, length, (length + 63) // 64, 0) for length in lengths)
+    header = [0] * HEADER_WORDS
+    header[metadata_module.HEADER_HAS_MASKED] = int(
+        any(length == 0 or length % CHUNK_SIZE for length in lengths)
     )
+    info = SimpleNamespace(header=tuple(header))
     monkeypatch.setattr(
         integration._metadata, "metadata_host_info", lambda metadata: info
     )
@@ -9417,7 +9574,7 @@ def test_dynamic_export_verifies_frontend_and_lowering(
 @pytest.mark.ascendc_toolchain
 @pytest.mark.usefixtures("_uncached_compiler_validation")
 @pytest.mark.parametrize("recompute", [False, True], ids=["saved", "recompute"])
-def test_a6_saved_staged_reverse_translates(monkeypatch, recompute):
+def test_a6_saved_staged_reverse_translates(monkeypatch, tmp_path, recompute):
     """Translate the full staged entry without the A5 half-tile replay."""
     from cannbotdsl.core.compiler import kernel_materialize
 
@@ -9427,6 +9584,8 @@ def test_a6_saved_staged_reverse_translates(monkeypatch, recompute):
     monkeypatch.setattr(kernel_materialize, "_replay_device_entry", reject_replay)
     monkeypatch.setenv("CANNBOTDSL_NPU_ARCH", "dav-9201")
     monkeypatch.setenv("CANNBOTDSL_PIPE_STAGE", "translate")
+    monkeypatch.setenv("CANNBOTDSL_DUMP_ASCENDC", "1")
+    monkeypatch.setenv("CANNBOTDSL_DUMP_DIR", str(tmp_path))
     request = (
         integration._recompute_dynamic_compile_request
         if recompute
@@ -9445,6 +9604,27 @@ def test_a6_saved_staged_reverse_translates(monkeypatch, recompute):
     )
     program = integration.cannbotdsl.compile(launcher.run, *specs, *scalars)
     program.close()
+    source = (tmp_path / "run.asc").read_text()
+    prefix = "// CANNBOTDSL_DIAGNOSTIC_SCHEMA "
+    schema = json.loads(
+        next(line.split(prefix, 1)[1] for line in source.splitlines() if prefix in line)
+    )
+    allocations = schema["tiling"]["resources"]["allocations"]
+    ub_allocations = [a for a in allocations if a["memory_space"] == "ub"]
+    ub_peak = max(a["planned_offset"] + a["size_bytes"] for a in ub_allocations)
+    # A6 has 384 KiB UB; reserve 8 KiB and check the complete compiled entry,
+    # including forward reconstruction when recompute is enabled.
+    ub_budget = 376 * 1024
+    assert ub_peak <= ub_budget, (
+        f"A6 staged UB peak {ub_peak} exceeds budget {ub_budget}"
+    )
+    # Producer and consumer must reserve the same live prefix across rewind.
+    resident_prefix = [(0, 32768), (32768, 32768), (65536, 32768)]
+    windows = [
+        [(a["planned_offset"], a["size_bytes"]) for a in ub_allocations[i : i + 3]]
+        for i in range(len(ub_allocations) - 2)
+    ]
+    assert windows.count(resident_prefix) >= 2
 
 
 @pytest.mark.whitebox
@@ -10318,7 +10498,6 @@ def _check_tnd_b31_t8192_n96_d128_ragged():
 CHUNK_SIZE = metadata_module.CHUNK_SIZE
 HEAD_DIM = metadata_module.SUPPORTED_HEAD_DIM
 HEADER_WORDS = metadata_module.HEADER_WORDS
-TASK_WORDS = metadata_module.TASK_WORDS
 STATUS_OK = metadata_module.STATUS_OK
 STATUS_BAD_CU_START = metadata_module.STATUS_BAD_CU_START
 STATUS_BAD_PADDED_LENGTH = metadata_module.STATUS_BAD_PADDED_LENGTH
@@ -10329,21 +10508,41 @@ STATUS_BAD_PACKED_END = metadata_module.STATUS_BAD_PACKED_END
 def metadata_x86(tmp_path_factory):
     if not (shutil.which("c++") or shutil.which("g++")):
         pytest.skip("metadata cross-check requires a host C++ compiler")
-    from cannbotdsl.aicpu.toolchain import CompiledAicpuKernel, compile_x86
+    from cannbotdsl.aicpu.toolchain import CompiledAicpuKernel
+
+    try:
+        from cannbotdsl.aicpu.toolchain import compile_host_lib as compile_validation
+    except ImportError:
+        # CANNBot-DSL 0.8.4 used x86 names for the portable validation API.
+        from cannbotdsl.aicpu.toolchain import compile_x86 as compile_validation
+
+        library_field, address_field, runner = "x86_so_path", "x86_addr", "run_x86"
+    else:
+        library_field, address_field, runner = (
+            "host_lib_path",
+            "host_addr",
+            "run_host_lib",
+        )
 
     module = load_sample("flash_kda_grad/flash_kda_grad_metadata.py")
     kernel = module.flash_kda_grad_meta
     directory = tmp_path_factory.mktemp("kda_metadata_x86")
     for name, source in kernel.generate_sources().items():
         (directory / name).write_text(source)
-    binary = compile_x86(kernel, str(directory))
+    binary = compile_validation(kernel, str(directory))
     compiled = CompiledAicpuKernel(
         binary,
         kernel.spec,
         name=kernel.fn.__name__,
         launch_mode="interface",
-        x86_so_path=binary,
+        **{library_field: binary},
     )
+    run_validation = getattr(compiled, runner)
+
+    def pointer(tensor):
+        return SimpleNamespace(
+            **{address_field: 0 if tensor is None else tensor.data_ptr()}
+        )
 
     def launch(
         device,
@@ -10361,14 +10560,10 @@ def metadata_x86(tmp_path_factory):
         if n_heads_qk is None:
             n_heads_qk = value_heads
         metadata = torch.empty(capacity, dtype=torch.int32)
-        compiled.run_x86(
-            cu_seqlens=SimpleNamespace(
-                x86_addr=0 if cu_seqlens is None else cu_seqlens.data_ptr()
-            ),
-            seqused=SimpleNamespace(
-                x86_addr=0 if seqused is None else seqused.data_ptr()
-            ),
-            metadata=SimpleNamespace(x86_addr=metadata.data_ptr()),
+        run_validation(
+            cu_seqlens=pointer(cu_seqlens),
+            seqused=pointer(seqused),
+            metadata=pointer(metadata),
             capacity=capacity,
             batch=batch,
             query_heads=n_heads_qk,
@@ -10392,17 +10587,62 @@ def host_sequence_metadata(monkeypatch, metadata_x86):
     device = SimpleNamespace(type="npu", index=0)
     monkeypatch.setattr(torch.Tensor, "device", property(lambda tensor: device))
     monkeypatch.setattr(
-        torch, "npu", SimpleNamespace(current_device=lambda: 0), raising=False
+        torch,
+        "npu",
+        SimpleNamespace(current_device=lambda: 0, device=lambda _: nullcontext()),
+        raising=False,
+    )
+    monkeypatch.setattr(
+        integration.cannbotdsl,
+        "get_platform_info",
+        lambda **kw: SimpleNamespace(
+            npu_arch="dav-9201" if module.ABI_VERSION == 3 else "dav-3510",
+            cube_core_num=32,
+            vector_core_num=32,
+        ),
     )
     monkeypatch.setattr(module, "_TENSOR_CACHE", module.MetadataTensorCache())
     monkeypatch.setattr(module, "_launch_metadata", metadata_x86)
+    monkeypatch.setattr(module, "_metadata_core_num", lambda device: 32)
     monkeypatch.setattr(module, "wait_metadata_ready", lambda metadata: None)
     monkeypatch.setattr(integration, "wait_metadata_ready", lambda metadata: None)
     return module
 
 
-def test_metadata_capacity_has_one_record_per_sequence_and_value_head():
-    assert metadata_capacity(3, 2) == HEADER_WORDS + 3 * 2 * TASK_WORDS
+def test_metadata_host_info_reads_and_caches_only_the_fixed_header(
+    monkeypatch, host_sequence_metadata
+):
+    metadata = flash_kda_grad_metadata(
+        batch_size=2, n_heads_qk=1, n_heads_v=3, seqlens=65, layout="BNSD"
+    )
+    cpu = torch.Tensor.cpu
+    reads = []
+
+    def read(tensor, *args, **kwargs):
+        reads.append(tensor.numel())
+        return cpu(tensor, *args, **kwargs)
+
+    monkeypatch.setattr(torch.Tensor, "cpu", read)
+    info = metadata_module.metadata_host_info(metadata)
+    assert len(info.header) == HEADER_WORDS
+    assert not hasattr(info, "sequences")
+    assert metadata_module.metadata_host_info(metadata) is info
+    assert reads == [HEADER_WORDS]
+
+
+def test_metadata_capacity_is_fixed_across_sequence_and_head_counts():
+    expected = (
+        HEADER_WORDS
+        + metadata_module.PLAN_COUNT
+        * metadata_module.MAX_AIC_CORES
+        * metadata_module.CORE_WORDS
+    )
+    for batch, heads in (
+        (1, 1),
+        (3, 2),
+        (metadata_module.INT32_MAX, metadata_module.INT32_MAX),
+    ):
+        assert metadata_capacity(batch, heads) == expected
 
 
 def test_metadata_default_tnd_uses_explicit_dimensions(host_sequence_metadata):
@@ -10416,10 +10656,7 @@ def test_metadata_default_tnd_uses_explicit_dimensions(host_sequence_metadata):
     _assert_metadata_header(
         metadata, batch=2, value_heads=3, storage=65, chunk_count=2, flags=3
     )
-    assert metadata_module.metadata_host_info(metadata).sequences == (
-        (0, 0, 0, 0),
-        (0, 65, 2, 0),
-    )
+    _assert_metadata_plan(metadata_module, metadata.numpy(), [0, 65], 1, 3, 32)
 
 
 @pytest.mark.parametrize("layout", ("BNSD", "BSND"))
@@ -10450,10 +10687,7 @@ def test_metadata_without_lengths_uses_current_device_and_full_storage(
     _assert_metadata_header(
         second, batch=2, value_heads=3, storage=storage, chunk_count=2 * chunks, flags=0
     )
-    assert metadata_module.metadata_host_info(second).sequences == (
-        (0, storage, chunks, 0),
-        (storage, storage, chunks, chunks),
-    )
+    _assert_metadata_plan(metadata_module, second.numpy(), [storage, storage], 1, 3, 32)
 
 
 def test_metadata_lengths_select_device_and_attributes_invalidate_cache(
@@ -10513,32 +10747,15 @@ def test_explicit_lengths_generate_exact_records(
         layout=layout,
         **options,
     )
-    chunks = [(length + 63) // 64 for length in lengths]
-    expected = [
-        metadata_module.MAGIC,
-        metadata_module.ABI_VERSION,
-        STATUS_OK,
-        batch,
-        heads,
-        storage,
-        sum(chunks),
-        3 if layout == "TND" else 1,
-    ]
-    for sequence, (length, count) in enumerate(zip(lengths, chunks)):
-        first = sum(chunks[:sequence])
-        for head in range(heads):
-            expected.extend(
-                [
-                    sequence,
-                    prefix[sequence],
-                    first,
-                    count,
-                    length,
-                    head,
-                    first * heads + head * count,
-                ]
-            )
-    assert metadata.tolist() == expected
+    _assert_metadata_header(
+        metadata,
+        batch=batch,
+        value_heads=heads,
+        storage=storage,
+        chunk_count=sum((length + 63) // 64 for length in lengths),
+        flags=3 if layout == "TND" else 1,
+    )
+    _assert_metadata_plan(metadata_module, metadata.numpy(), lengths, 1, heads, 32)
 
 
 @pytest.mark.parametrize(
@@ -10638,8 +10855,17 @@ def test_sequence_cache_tracks_mutation_and_tensor_identity(
     lengths[1 if layout == "TND" else 0] = 1
     updated = prepare(lengths)
     assert updated is not original
-    assert metadata_module.metadata_host_info(original).sequences[0][1] == 0
-    assert metadata_module.metadata_host_info(updated).sequences[0][1] == 1
+    before = metadata_module.metadata_host_info(original).header
+    after = metadata_module.metadata_host_info(updated).header
+    assert len(before) == len(after) == HEADER_WORDS
+    assert (
+        before[metadata_module.HEADER_LENGTHS_HASH]
+        != after[metadata_module.HEADER_LENGTHS_HASH]
+    )
+    assert (
+        before[metadata_module.HEADER_LENGTHS_HASH2]
+        != after[metadata_module.HEADER_LENGTHS_HASH2]
+    )
 
 
 @pytest.mark.parametrize("batch,value_heads", [(0, 1), (1, 0), (-1, 1), (1, -1)])
@@ -10649,10 +10875,12 @@ def test_metadata_capacity_rejects_nonpositive_dimensions(batch, value_heads):
 
 
 def test_metadata_capacity_checks_int32_boundary_without_allocating():
-    max_tasks = (metadata_module.INT32_MAX - HEADER_WORDS) // TASK_WORDS
-    assert metadata_capacity(1, max_tasks) <= metadata_module.INT32_MAX
-    with pytest.raises(ValueError, match="exceeds the int32 ABI"):
-        metadata_capacity(1, max_tasks + 1)
+    assert (
+        metadata_capacity(1, metadata_module.INT32_MAX)
+        == metadata_module.METADATA_WORDS
+    )
+    with pytest.raises(ValueError, match="positive int32"):
+        metadata_capacity(1, metadata_module.INT32_MAX + 1)
 
 
 def test_clear_metadata_cache_accepts_compiled_kernel_without_close(monkeypatch):
@@ -10708,9 +10936,9 @@ def _assert_metadata_header(
 ):
     assert metadata.dtype == torch.int32
     assert metadata.numel() == metadata_capacity(batch, value_heads)
-    words = metadata.cpu().tolist()
-    # Assert the complete serialized ABI, including magic, version and flags.
-    assert words[:HEADER_WORDS] == [
+    header = metadata_module.metadata_host_info(metadata).header
+    assert len(header) == HEADER_WORDS
+    assert header[:8] == (
         metadata_module.MAGIC,
         metadata_module.ABI_VERSION,
         STATUS_OK,
@@ -10719,8 +10947,10 @@ def _assert_metadata_header(
         storage,
         chunk_count,
         flags,
-    ]
-    return words
+    )
+    assert header[metadata_module.HEADER_CAPACITY] == metadata_module.METADATA_WORDS
+    assert header[metadata_module.HEADER_CORE_CAPACITY] == metadata_module.MAX_AIC_CORES
+    return header
 
 
 @pytest.mark.npu
@@ -10792,23 +11022,14 @@ def test_backward_metadata_records(layout, lengths, query_heads, value_heads):
         chunk_count=sum((length + CHUNK_SIZE - 1) // CHUNK_SIZE for length in lengths),
         flags=0b11 if layout == "TND" else 0b01,
     )
-    token_start = first_chunk = flat_chunk_start = 0
-    for sequence, length in enumerate(lengths):
-        chunks = (length + CHUNK_SIZE - 1) // CHUNK_SIZE
-        for head in range(value_heads):
-            record = HEADER_WORDS + (sequence * value_heads + head) * TASK_WORDS
-            assert actual[record : record + TASK_WORDS] == [
-                sequence,
-                token_start,
-                first_chunk,
-                chunks,
-                length,
-                head,
-                flat_chunk_start,
-            ]
-            flat_chunk_start += chunks
-        token_start += length
-        first_chunk += chunks
+    _assert_metadata_plan(
+        metadata_module,
+        metadata.cpu().numpy(),
+        lengths,
+        query_heads,
+        value_heads // query_heads,
+        actual[metadata_module.HEADER_CORE_NUM],
+    )
 
 
 @pytest.mark.whitebox
@@ -10833,18 +11054,14 @@ def test_backward_metadata_without_offsets_uses_physical_batch_start(layout):
         chunk_count=batch * chunks,
         flags=0,
     )
-    for sequence in range(batch):
-        for head in range(heads):
-            record = HEADER_WORDS + (sequence * heads + head) * TASK_WORDS
-            assert words[record : record + TASK_WORDS] == [
-                sequence,
-                sequence * storage,
-                sequence * chunks,
-                chunks,
-                storage,
-                head,
-                (sequence * heads + head) * chunks,
-            ]
+    _assert_metadata_plan(
+        metadata_module,
+        metadata.cpu().numpy(),
+        [storage] * batch,
+        heads,
+        1,
+        words[metadata_module.HEADER_CORE_NUM],
+    )
 
 
 @pytest.mark.whitebox
@@ -10872,7 +11089,8 @@ def test_backward_metadata_handoff_between_nondefault_streams():
         chunk_count=2,
         flags=0,
     )
-    assert words[HEADER_WORDS : HEADER_WORDS + TASK_WORDS] == [0, 0, 0, 2, 65, 0, 0]
+    torch.testing.assert_close(consumed.cpu(), metadata.cpu(), rtol=0, atol=0)
+    assert words == metadata_module.metadata_host_info(metadata).header
 
 
 @pytest.mark.parametrize(

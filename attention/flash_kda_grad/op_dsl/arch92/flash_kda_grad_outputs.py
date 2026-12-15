@@ -65,6 +65,7 @@ from cannbotdsl.ops.sync import (
     vec_sync_notify,
     vec_sync_wait,
 )
+from cannbotdsl.ring_buffer import RingBuffer
 from cannbotdsl.tensor import tile_slice
 
 _STAGE4_INPUT_MTE2_TO_V_EVENT = 1
@@ -86,6 +87,7 @@ if __package__:
         _full_token_tile,
         _grad_gm_to_ub_options,
         _load_zero_padded,
+        _single_aiv,
         _token_rows_tile,
     )
     from .flash_kda_grad_metadata import (
@@ -108,6 +110,7 @@ else:
         _full_token_tile,
         _grad_gm_to_ub_options,
         _load_zero_padded,
+        _single_aiv,
         _token_rows_tile,
     )
     from flash_kda_grad_metadata import (
@@ -133,6 +136,65 @@ def _private_a6_gate_bins(dA):
         npu_arch_mix_aiv_per_aic() == 1
         and dA.shape[1] == 2 * GATE_SCALAR_TRANSFER_WIDTH
     )
+
+
+def _allocate_staged_gate_bins():
+    """Reserve the same leading UB addresses in the two chunk epochs."""
+    return Buffer(
+        MemLoc.UB,
+        dtypes.float32,
+        make_layout((1, SUPPORTED_HEAD_DIM + GATE_SCALAR_TRANSFER_WIDTH)),
+    )
+
+
+@jit
+def _clear_staged_gate_bins(bins):
+    with vf(mode="simd"):
+        full = create_mask(pattern="all")
+        zero = vdups(0.0, dtypes.float32, mask=full)
+        vstore(bins, 0, zero, full)
+        vstore(bins, D_HALF, zero, full)
+        scalar, _ = update_mask(GATE_SCALAR_TRANSFER_WIDTH, elem_bits=32)
+        vstore(bins, SUPPORTED_HEAD_DIM, zero, scalar)
+
+
+@jit
+def _accumulate_staged_gate_bins(
+    bins, bias, alog, gm_dA, gm_dBias, head, has_bias, publish
+):
+    if has_bias:
+        with vf(mode="simd"):
+            full = create_mask(pattern="all")
+            for offset in range(0, SUPPORTED_HEAD_DIM, D_HALF):
+                vstore(
+                    bins,
+                    offset,
+                    vadd(vload(bins, offset), vload(bias, offset), mask=full),
+                    full,
+                )
+    with vf(mode="simd"):
+        scalar, _ = update_mask(GATE_SCALAR_TRANSFER_WIDTH, elem_bits=32)
+        vstore(
+            bins,
+            SUPPORTED_HEAD_DIM,
+            vadd(vload(bins, SUPPORTED_HEAD_DIM), vload(alog, 0), mask=scalar),
+            scalar,
+        )
+    if publish:
+        row = _gate_parameter_row(gm_dA, head)
+        if has_bias:
+            mem_copy(
+                tile_slice(gm_dBias, (1, SUPPORTED_HEAD_DIM), (row, 0)),
+                tile_slice(bins, (1, SUPPORTED_HEAD_DIM), (0, 0)),
+            )
+        mem_copy(
+            tile_slice(gm_dA, (1, GATE_SCALAR_TRANSFER_WIDTH), (row, 0)),
+            tile_slice(
+                bins,
+                (1, GATE_SCALAR_TRANSFER_WIDTH),
+                (0, SUPPORTED_HEAD_DIM // GATE_SCALAR_TRANSFER_WIDTH),
+            ),
+        )
 
 
 @jit
@@ -169,73 +231,121 @@ def _reduce_deterministic_parameter_bins(partials, alog_partials, total, alog, w
 
 
 @jit
+def _finish_a6_parameter_bins(dA, dBias, has_bias):
+    # One AIV owns a complete 64-byte public-output block. Reduce and pack its
+    # 16 heads locally, without publishing intermediate per-head sums to GM.
+    writers = dtypes.int64(get_block_num())
+    heads = dtypes.int64(dA.shape[0] // (1 + 2 * get_block_num()))
+    partials = Buffer(MemLoc.UB, dtypes.float32, make_layout((MAX_AIC_CORES, 128)))
+    # vload reads 64 lanes even though only the first eight are accumulated.
+    alog_partials = Buffer(
+        MemLoc.UB, dtypes.float32, make_layout((MAX_AIC_CORES + 7, 8))
+    )
+    total = Buffer(MemLoc.UB, dtypes.float32, make_layout((1, 128)))
+    alog = Buffer(MemLoc.UB, dtypes.float32, make_layout((1, 8)))
+    compact = Buffer(MemLoc.UB, dtypes.float32, make_layout((64,)))
+    for start in range(get_block_idx() * 16, heads, get_block_num() * 16):
+        with vf(mode="simd"):
+            full = create_mask(pattern="all")
+            vstore(compact, 0, vdups(0.0, dtypes.float32, mask=full), full)
+        for lane in range(16):
+            head = start + lane
+            if head < heads:
+                # A6 writes the first of the two ABI rows per block. Copy
+                # the writer axis into UB in ascending order for the FP32 fold.
+                first = heads + head
+                stride = 2 * heads
+                end = first + (writers - 1) * stride + 1
+                mem_copy(
+                    alog_partials[:writers, None],
+                    dA[first:end:stride, :GATE_SCALAR_TRANSFER_WIDTH],
+                )
+                mem_copy(partials[:writers, None], dBias[first:end:stride, None])
+                _reduce_deterministic_parameter_bins(
+                    partials, alog_partials, total, alog, writers
+                )
+                if has_bias:
+                    mem_copy(tile_slice(dBias, (1, 128), (head, 0)), total)
+                with vf(mode="simd"):
+                    vmem_bar("vst_vld")
+                    vstore_first(compact, lane, vload_broadcast(alog, 0))
+                    vmem_bar("vst_vld")
+        mem_copy(dA.view(dA.shape[0] * dA.shape[1])[start : start + 16], compact[:16])
+
+
+@jit
 def _finish_deterministic_gate_gradients(dA, dBias, fused_gate, has_bias):
     if const_expr(dA.shape[1] == 2 * GATE_SCALAR_TRANSFER_WIDTH):
         _sync_cube_vector_handoff(0, grid=True, reset_sync_id=True)
         if fused_gate:
-            total = Buffer(MemLoc.UB, dtypes.float32, make_layout((1, 128)))
-            partials = Buffer(
-                MemLoc.UB, dtypes.float32, make_layout((2 * MAX_AIC_CORES, 128))
-            )
-            alog = Buffer(MemLoc.UB, dtypes.float32, make_layout((1, 8)))
-            alog_partials = Buffer(
-                MemLoc.UB, dtypes.float32, make_layout((2 * MAX_AIC_CORES, 8))
-            )
-            heads = dtypes.int64(dA.shape[0] // (1 + 2 * get_block_num()))
-            writers = dtypes.int64(2 * get_block_num())
-            first = get_subblock_dim() * get_block_idx() + get_subblock_id()
-            for head in range(first, heads, get_subblock_dim() * get_block_num()):
-                for writer in range(writers):
-                    row = (writer + 1) * heads + head
-                    mem_copy(
-                        tile_slice(alog_partials, (1, 8), (writer, 0)),
-                        tile_slice(dA, (1, 8), (row, 0)),
-                    )
-                    mem_copy(
-                        tile_slice(partials, (1, 128), (writer, 0)),
-                        tile_slice(dBias, (1, 128), (row, 0)),
-                    )
-                _reduce_deterministic_parameter_bins(
-                    partials, alog_partials, total, alog, writers
+            if const_expr(_private_a6_gate_bins(dA)):
+                _finish_a6_parameter_bins(dA, dBias, has_bias)
+            else:
+                total = Buffer(MemLoc.UB, dtypes.float32, make_layout((1, 128)))
+                partials = Buffer(
+                    MemLoc.UB, dtypes.float32, make_layout((2 * MAX_AIC_CORES, 128))
                 )
-                mem_copy(tile_slice(dA, (1, 8), (heads + head, 0)), alog)
-                if has_bias:
-                    mem_copy(tile_slice(dBias, (1, 128), (head, 0)), total)
+                alog = Buffer(MemLoc.UB, dtypes.float32, make_layout((1, 8)))
+                alog_partials = Buffer(
+                    MemLoc.UB, dtypes.float32, make_layout((2 * MAX_AIC_CORES, 8))
+                )
+                heads = dtypes.int64(dA.shape[0] // (1 + 2 * get_block_num()))
+                writers = dtypes.int64(2 * get_block_num())
+                first = get_subblock_dim() * get_block_idx() + get_subblock_id()
+                for head in range(first, heads, get_subblock_dim() * get_block_num()):
+                    for writer in range(writers):
+                        row = (writer + 1) * heads + head
+                        mem_copy(
+                            tile_slice(alog_partials, (1, 8), (writer, 0)),
+                            tile_slice(dA, (1, 8), (row, 0)),
+                        )
+                        mem_copy(
+                            tile_slice(partials, (1, 128), (writer, 0)),
+                            tile_slice(dBias, (1, 128), (row, 0)),
+                        )
+                    _reduce_deterministic_parameter_bins(
+                        partials, alog_partials, total, alog, writers
+                    )
+                    mem_copy(tile_slice(dA, (1, 8), (heads + head, 0)), alog)
+                    if has_bias:
+                        mem_copy(tile_slice(dBias, (1, 128), (head, 0)), total)
 
-            # Keep the original per-head parallel reduction. Its finished values
-            # occupy the first partial-bin rows, outside the public output prefix.
-            # All producers must finish before another AIV reads their bins.
-            _sync_cube_vector_handoff(0, grid=True, reset_sync_id=True)
-            compact = Buffer(MemLoc.UB, dtypes.float32, make_layout((64,)))
-            scalar = Buffer(MemLoc.UB, dtypes.float32, make_layout((1, 8)))
-            first_head = (get_subblock_dim() * get_block_idx() + get_subblock_id()) * 16
-            # A whole 64-byte block belongs to one AIV: adjacent writers never
-            # share a GM write block, even for a final group with fewer heads.
-            for start in range(
-                first_head, heads, 16 * get_subblock_dim() * get_block_num()
-            ):
-                with vf(mode="simd"):
-                    full = create_mask(pattern="all")
-                    vstore(compact, 0, vdups(0.0, dtypes.float32, mask=full), full)
-                for lane in range(16):
-                    head = start + lane
-                    if head < heads:
-                        mem_copy(scalar, tile_slice(dA, (1, 8), (heads + head, 0)))
-                        with vf(mode="simd"):
-                            vmem_bar()
-                            full = create_mask(pattern="all")
-                            before, _ = update_mask(lane, elem_bits=32)
-                            through, _ = update_mask(lane + 1, elem_bits=32)
-                            previous = vload(compact, 0)
-                            value = vload_broadcast(scalar, 0)
-                            packed = vselect(value, previous, cond_mask=through)
-                            packed = vselect(previous, packed, cond_mask=before)
-                            vstore(compact, 0, packed, full)
-                # Padding stays inside the workspace; callers see only [heads].
-                mem_copy(
-                    dA.view(dA.shape[0] * dA.shape[1])[start : start + 16],
-                    compact[:16],
-                )
+                # Keep the original per-head parallel reduction. Its finished values
+                # occupy the first partial-bin rows, outside the public output prefix.
+                # All producers must finish before another AIV reads their bins.
+                _sync_cube_vector_handoff(0, grid=True, reset_sync_id=True)
+                compact = Buffer(MemLoc.UB, dtypes.float32, make_layout((64,)))
+                scalar = Buffer(MemLoc.UB, dtypes.float32, make_layout((1, 8)))
+                first_head = (
+                    get_subblock_dim() * get_block_idx() + get_subblock_id()
+                ) * 16
+                # A whole 64-byte block belongs to one AIV: adjacent writers never
+                # share a GM write block, even for a final group with fewer heads.
+                for start in range(
+                    first_head, heads, 16 * get_subblock_dim() * get_block_num()
+                ):
+                    with vf(mode="simd"):
+                        full = create_mask(pattern="all")
+                        vstore(compact, 0, vdups(0.0, dtypes.float32, mask=full), full)
+                    for lane in range(16):
+                        head = start + lane
+                        if head < heads:
+                            mem_copy(scalar, tile_slice(dA, (1, 8), (heads + head, 0)))
+                            with vf(mode="simd"):
+                                vmem_bar()
+                                full = create_mask(pattern="all")
+                                before, _ = update_mask(lane, elem_bits=32)
+                                through, _ = update_mask(lane + 1, elem_bits=32)
+                                previous = vload(compact, 0)
+                                value = vload_broadcast(scalar, 0)
+                                packed = vselect(value, previous, cond_mask=through)
+                                packed = vselect(previous, packed, cond_mask=before)
+                                vstore(compact, 0, packed, full)
+                    # Padding stays inside the workspace; callers see only [heads].
+                    mem_copy(
+                        dA.view(dA.shape[0] * dA.shape[1])[start : start + 16],
+                        compact[:16],
+                    )
 
 
 @jit
@@ -250,18 +360,28 @@ def _zero_parameter_tile(zeros):
 
 @jit
 def _initialize_backward_gradients(
-    dA, dBias, dht, fused_gate: dtypes.int64, has_dht: dtypes.int64
+    dA,
+    dBias,
+    dht,
+    fused_gate: dtypes.int64,
+    has_dht: dtypes.int64,
+    staged: Constexpr[bool] = False,
 ):
-    if has_dht == 0:
-        zeros = Buffer(MemLoc.UB, dtypes.float32, make_layout((16, SUPPORTED_HEAD_DIM)))
-        _zero_parameter_tile(zeros)
-        heads = dht.shape[1]
-        first = get_block_idx() * get_subblock_dim() + get_subblock_id()
-        step = get_block_num() * get_subblock_dim()
-        for task in range(first, dht.shape[0] * heads, step):
-            state = dht[task // heads, task % heads, None, None]
-            for tile in range(SUPPORTED_HEAD_DIM // 16):
-                mem_copy(tile_slice(state, (16, SUPPORTED_HEAD_DIM), (tile, 0)), zeros)
+    if const_expr(not staged):
+        if has_dht == 0:
+            zeros = Buffer(
+                MemLoc.UB, dtypes.float32, make_layout((16, SUPPORTED_HEAD_DIM))
+            )
+            _zero_parameter_tile(zeros)
+            heads = dht.shape[1]
+            first = get_block_idx() * get_subblock_dim() + get_subblock_id()
+            step = get_block_num() * get_subblock_dim()
+            for task in range(first, dht.shape[0] * heads, step):
+                state = dht[task // heads, task % heads, None, None]
+                for tile in range(SUPPORTED_HEAD_DIM // 16):
+                    mem_copy(
+                        tile_slice(state, (16, SUPPORTED_HEAD_DIM), (tile, 0)), zeros
+                    )
     # Clear the gate parameter gradients before accumulating them. Constructing ChunkGradientVector
     # here carries all of its channels through the following recurrent scan.
     # A single plain buffer also gives each head exactly one AIV writer.
@@ -294,8 +414,10 @@ def _initialize_backward_gradients(
                     tile_slice(dA, (1, GATE_SCALAR_TRANSFER_WIDTH), (value_head, 0)),
                     tile_slice(zeros, (1, GATE_SCALAR_TRANSFER_WIDTH), (0, 0)),
                 )
-    # Publish the terminal state and parameter-gradient zeroing before use.
-    _sync_cube_vector_handoff(0, grid=True)
+    # Staged initializes absent terminal gradients in each reverse owner's UB.
+    # Its reverse/chunk boundary publishes parameter bins before accumulation.
+    # Persistent has no such boundary, so it retains the initialization grid.
+    _sync_cube_vector_handoff(0, grid=not staged)
 
 
 class ChunkGradientVector(ChunkWorkspace):
@@ -2447,13 +2569,20 @@ class ChunkGradientVector(ChunkWorkspace):
 class BaseGradientVector:
     """Own UB rows for the FP32 value, query, key, and gate gradients."""
 
-    def __init__(self, shared: ChunkWorkspace):
-        self.batch_rows = CAUSAL_BATCH_ROWS
+    def __init__(self, shared: ChunkWorkspace, prefetch=False):
+        self.batch_rows = 16 if _single_aiv() else CAUSAL_BATCH_ROWS
         self.batch_float = shared.value_gradient
         self.batch_low = shared.value_output
         self.last_gamma, self.dgamma = shared.fp32_rows[4:6]
         self.beta = shared.beta_values
         self.terminal_sum = shared.terminal_sum
+        self.prefetch = prefetch
+        if prefetch:
+            # Separate from the general-purpose pool so output writes do not
+            # block MTE2 from using the other input slot.
+            layout = make_layout((3 * CAUSAL_BATCH_ROWS, LANES))
+            self.prefetch_low = RingBuffer(MemLoc.UB, dtypes.bfloat16, layout, depth=2)
+            self.prefetch_float = RingBuffer(MemLoc.UB, dtypes.float32, layout, depth=2)
 
     @jit
     def process_chunk(
@@ -2489,32 +2618,104 @@ class BaseGradientVector:
             last_gamma = self.last_gamma
             dgamma = self.dgamma
             self._reset_terminal()
-            self._process_chunk_batch(
-                gm_key,
-                gm_qg,
-                gm_kg,
-                gm_gamma,
-                gm_dkbeta,
-                gm_dqg,
-                gm_dkg,
-                gm_out_q,
-                gm_out_k,
-                gm_out_g,
-                beta,
-                last_gamma,
-                dgamma,
-                chunk,
-                col,
-                length,
-            )
+            prefetched = 0
+            if const_expr(self.prefetch):
+                if length == CHUNK_SIZE:
+                    self._process_chunk_batch(
+                        gm_key,
+                        gm_qg,
+                        gm_kg,
+                        gm_gamma,
+                        gm_dkbeta,
+                        gm_dqg,
+                        gm_dkg,
+                        gm_out_q,
+                        gm_out_k,
+                        gm_out_g,
+                        beta,
+                        last_gamma,
+                        dgamma,
+                        chunk,
+                        col,
+                        length,
+                        prefetch=True,
+                    )
+                    prefetched = 1
+            if not prefetched:
+                self._process_chunk_batch(
+                    gm_key,
+                    gm_qg,
+                    gm_kg,
+                    gm_gamma,
+                    gm_dkbeta,
+                    gm_dqg,
+                    gm_dkg,
+                    gm_out_q,
+                    gm_out_k,
+                    gm_out_g,
+                    beta,
+                    last_gamma,
+                    dgamma,
+                    chunk,
+                    col,
+                    length,
+                )
 
     @jit
-    def _batch_plane(self, slot, plane: Constexpr[int], element_bytes: Constexpr[int]):
+    def _batch_plane(
+        self,
+        slot,
+        plane: Constexpr[int],
+        element_bytes: Constexpr[int],
+        rows: Constexpr[int],
+    ):
         # Compact batch-by-64 planes do not inherit the slot's 128-column stride.
         return from_tensor(
             slot,
-            offset=plane * self.batch_rows * LANES * element_bytes,
-            layout=make_layout((self.batch_rows, LANES)),
+            offset=plane * rows * LANES * element_bytes,
+            layout=make_layout((rows, LANES)),
+        )
+
+    @jit
+    def _load_batch(
+        self,
+        low,
+        fp,
+        gm_key,
+        gm_qg,
+        gm_kg,
+        gm_gamma,
+        gm_dkbeta,
+        gm_dkg,
+        row_tile,
+        col,
+        rows: Constexpr[int],
+        dkg_plane: Constexpr[int],
+    ):
+        shape = (rows, LANES)
+        mem_copy(
+            self._batch_plane(low, 0, BF16_ELEMENT_BYTES, rows),
+            tile_slice(gm_key, shape, (row_tile, col)),
+        )
+        mem_copy(
+            self._batch_plane(low, 1, BF16_ELEMENT_BYTES, rows),
+            tile_slice(gm_qg, shape, (row_tile, col)),
+        )
+        mem_copy(
+            self._batch_plane(low, 2, BF16_ELEMENT_BYTES, rows),
+            tile_slice(gm_kg, shape, (row_tile, col)),
+        )
+        mem_copy(
+            self._batch_plane(fp, 0, FP32_ELEMENT_BYTES, rows),
+            tile_slice(gm_gamma, shape, (row_tile, col)),
+        )
+        mem_copy(
+            self._batch_plane(fp, 1, FP32_ELEMENT_BYTES, rows),
+            tile_slice(gm_dkbeta, shape, (row_tile, col)),
+        )
+        mem_copy(
+            self._batch_plane(fp, dkg_plane, FP32_ELEMENT_BYTES, rows),
+            tile_slice(gm_dkg, shape, (row_tile, col)),
         )
 
     @jit
@@ -2536,86 +2737,100 @@ class BaseGradientVector:
         chunk,
         col,
         length,
+        prefetch: Constexpr[bool] = False,
     ):
-        # Each AIV still owns one 64-feature half and visits tokens 0..63 in
-        # order. Batching the DMA must not change terminal_sum's FP32 recurrence.
-        # At eight rows, four input plus three output FP32 planes use 14 KiB;
-        # three BF16 input planes use 3 KiB of the existing Channels.
-        for group in range(CHUNK_SIZE // self.batch_rows):
-            token_start = group * self.batch_rows
-            row_tile = chunk * (CHUNK_SIZE // self.batch_rows) + group
-            shape = (self.batch_rows, LANES)
-            low_write = self.batch_low.next_write()
-            mem_copy(
-                self._batch_plane(low_write, 0, BF16_ELEMENT_BYTES),
-                tile_slice(gm_key, shape, (row_tile, col)),
+        rows = CAUSAL_BATCH_ROWS if prefetch else self.batch_rows
+        batches = CHUNK_SIZE // rows
+        first_tile = chunk * batches
+        shape = (rows, LANES)
+        if const_expr(prefetch):
+            self._load_batch(
+                self.prefetch_low.next_write(),
+                self.prefetch_float.next_write(),
+                gm_key,
+                gm_qg,
+                gm_kg,
+                gm_gamma,
+                gm_dkbeta,
+                gm_dkg,
+                first_tile,
+                col,
+                rows,
+                2,
             )
-            mem_copy(
-                self._batch_plane(low_write, 1, BF16_ELEMENT_BYTES),
-                tile_slice(gm_qg, shape, (row_tile, col)),
-            )
-            mem_copy(
-                self._batch_plane(low_write, 2, BF16_ELEMENT_BYTES),
-                tile_slice(gm_kg, shape, (row_tile, col)),
-            )
-            fp_write = self.batch_float.next_write()
-            mem_copy(
-                self._batch_plane(fp_write, 0, FP32_ELEMENT_BYTES),
-                tile_slice(gm_gamma, shape, (row_tile, col)),
-            )
-            mem_copy(
-                self._batch_plane(fp_write, 1, FP32_ELEMENT_BYTES),
-                tile_slice(gm_dkbeta, shape, (row_tile, col)),
-            )
-            mem_copy(
-                self._batch_plane(fp_write, 2, FP32_ELEMENT_BYTES),
-                tile_slice(gm_dqg, shape, (row_tile, col)),
-            )
-            mem_copy(
-                self._batch_plane(fp_write, 3, FP32_ELEMENT_BYTES),
-                tile_slice(gm_dkg, shape, (row_tile, col)),
-            )
-            low_read = self.batch_low.next_read()
-            fp_read = self.batch_float.next_read()
-            key = self._batch_plane(low_read, 0, BF16_ELEMENT_BYTES)
-            qg = self._batch_plane(low_read, 1, BF16_ELEMENT_BYTES)
-            kg = self._batch_plane(low_read, 2, BF16_ELEMENT_BYTES)
-            gamma = self._batch_plane(fp_read, 0, FP32_ELEMENT_BYTES)
-            dkbeta = self._batch_plane(fp_read, 1, FP32_ELEMENT_BYTES)
-            dqg = self._batch_plane(fp_read, 2, FP32_ELEMENT_BYTES)
-            dkg = self._batch_plane(fp_read, 3, FP32_ELEMENT_BYTES)
-            out_q = self._batch_plane(fp_read, 4, FP32_ELEMENT_BYTES)
-            out_k = self._batch_plane(fp_read, 5, FP32_ELEMENT_BYTES)
-            out_g = self._batch_plane(fp_read, 6, FP32_ELEMENT_BYTES)
+        for group in range(batches):
+            row_tile = first_tile + group
+            if const_expr(prefetch):
+                # Next batch DMA is submitted before the current batch's VF.
+                if group + 1 < batches:
+                    self._load_batch(
+                        self.prefetch_low.next_write(),
+                        self.prefetch_float.next_write(),
+                        gm_key,
+                        gm_qg,
+                        gm_kg,
+                        gm_gamma,
+                        gm_dkbeta,
+                        gm_dkg,
+                        row_tile + 1,
+                        col,
+                        rows,
+                        2,
+                    )
+                low = self.prefetch_low.next_read()
+                fp = self.prefetch_float.next_read()
+                dqg = tile_slice(gm_dqg, shape, (row_tile, col))
+                dkg = self._batch_plane(fp, 2, FP32_ELEMENT_BYTES, rows)
+                output = self.batch_float.next_write()
+            else:
+                fp_write = self.batch_float.next_write()
+                self._load_batch(
+                    self.batch_low.next_write(),
+                    fp_write,
+                    gm_key,
+                    gm_qg,
+                    gm_kg,
+                    gm_gamma,
+                    gm_dkbeta,
+                    gm_dkg,
+                    row_tile,
+                    col,
+                    rows,
+                    3,
+                )
+                mem_copy(
+                    self._batch_plane(fp_write, 2, FP32_ELEMENT_BYTES, rows),
+                    tile_slice(gm_dqg, shape, (row_tile, col)),
+                )
+                low = self.batch_low.next_read()
+                fp = self.batch_float.next_read()
+                dqg = self._batch_plane(fp, 2, FP32_ELEMENT_BYTES, rows)
+                dkg = self._batch_plane(fp, 3, FP32_ELEMENT_BYTES, rows)
+                output = fp
+            out_q = self._batch_plane(output, 4, FP32_ELEMENT_BYTES, rows)
+            out_k = self._batch_plane(output, 5, FP32_ELEMENT_BYTES, rows)
+            out_g = self._batch_plane(output, 6, FP32_ELEMENT_BYTES, rows)
             self._compute_batch(
-                key,
-                qg,
-                kg,
-                gamma,
-                dkbeta,
+                self._batch_plane(low, 0, BF16_ELEMENT_BYTES, rows),
+                self._batch_plane(low, 1, BF16_ELEMENT_BYTES, rows),
+                self._batch_plane(low, 2, BF16_ELEMENT_BYTES, rows),
+                self._batch_plane(fp, 0, FP32_ELEMENT_BYTES, rows),
+                self._batch_plane(fp, 1, FP32_ELEMENT_BYTES, rows),
                 dqg,
                 dkg,
                 beta,
                 last_gamma,
                 dgamma,
-                token_start,
+                group * rows,
                 length,
                 out_q,
                 out_k,
                 out_g,
+                rows,
             )
-            mem_copy(
-                tile_slice(gm_out_q, shape, (row_tile, col)),
-                self._batch_plane(fp_read, 4, FP32_ELEMENT_BYTES),
-            )
-            mem_copy(
-                tile_slice(gm_out_k, shape, (row_tile, col)),
-                self._batch_plane(fp_read, 5, FP32_ELEMENT_BYTES),
-            )
-            mem_copy(
-                tile_slice(gm_out_g, shape, (row_tile, col)),
-                self._batch_plane(fp_read, 6, FP32_ELEMENT_BYTES),
-            )
+            mem_copy(tile_slice(gm_out_q, shape, (row_tile, col)), out_q)
+            mem_copy(tile_slice(gm_out_k, shape, (row_tile, col)), out_k)
+            mem_copy(tile_slice(gm_out_g, shape, (row_tile, col)), out_g)
 
     @jit
     def _reset_terminal(self):
@@ -2642,11 +2857,12 @@ class BaseGradientVector:
         out_q,
         out_k,
         out_g,
+        rows: Constexpr[int],
     ):
         with vf(mode="simd"):
             full_mask = create_mask(pattern="all")
             terminal = vload(self.terminal_sum, 0)
-            for row in range(self.batch_rows):
+            for row in range(rows):
                 token = token_start + row
                 offset = row * LANES
                 qgrad = vdups(0.0, dtypes.float32, mask=full_mask)
@@ -2679,7 +2895,7 @@ class BaseGradientVector:
                 gk_lane = vload(gamma, offset)
                 beta_lane = vload_broadcast(beta, token)
                 dkbeta_lane = vload(dkbeta, offset)
-                dqg_lane = vload(dqg, offset)
+                dqg_lane = vload(dqg, row * dqg.physical_layout.stride[-2])
                 dkg_lane = vload(dkg, offset)
                 exp_gk = vexp(gk_lane, mask=full_mask)
                 key_exp_gk = vmul(exp_gk, key_f32, mask=full_mask)

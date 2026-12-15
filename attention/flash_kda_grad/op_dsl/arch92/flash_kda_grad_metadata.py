@@ -29,7 +29,7 @@ os.environ.setdefault("TORCH_DEVICE_BACKEND_AUTOLOAD", "0")
 
 import torch
 
-from cannbotdsl import Constexpr, ProfileSpec, dtypes, get_platform_info
+from cannbotdsl import Constexpr, ProfileSpec, const_expr, dtypes, get_platform_info
 from cannbotdsl.lang.jit import jit
 from cannbotdsl.ops.arch import get_block_idx, get_block_num
 
@@ -649,16 +649,14 @@ def _scheduled_owner(gm_owner_schedule, slot):
 
 
 @jit
-def _staged_chunk_bounds(metadata, gm_sequence_lengths, task, heads_per_key_head):
-    (
-        sequence,
-        token_start,
-        first_chunk,
-        chunks,
-        length,
-        head,
-        flat,
-    ) = _task_info(metadata, gm_sequence_lengths, task)
+def _staged_chunk_bounds(
+    metadata, gm_sequence_lengths, task, heads_per_key_head, task_context=None
+):
+    if const_expr(task_context is None):
+        context = _task_info(metadata, gm_sequence_lengths, task)
+    else:
+        context = task_context
+    sequence, token_start, first_chunk, chunks, length, head, flat = context
     record = HEADER_WORDS + (PLAN_CHUNK * MAX_AIC_CORES + get_block_idx()) * CORE_WORDS
     valid_prefix = dtypes.int64(metadata[record + CORE_VALID_CHUNK_PREFIX])
     anchor = dtypes.int64(metadata[record + CORE_BEGIN_B])

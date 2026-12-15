@@ -25,6 +25,7 @@ from cannbotdsl.lang.vf import vf
 from cannbotdsl.ops.arch import get_block_idx, get_subblock_dim, get_subblock_id
 from cannbotdsl.ops.matmul import matmul
 from cannbotdsl.ops.memcpy import mem_copy
+from cannbotdsl.ops.sync import PIPE, vec_sync_all, vec_sync_notify, vec_sync_wait
 from cannbotdsl.ops.reg import (
     PackMode,
     UnpackMode,
@@ -141,41 +142,95 @@ class BackwardCastVector:
     rows=16 to amortize DMA without changing casts.
     """
 
-    def __init__(self, width: int, rows: int = 1):
+    def __init__(
+        self,
+        width: int,
+        rows: int = 1,
+        stage_fp32: bool = True,
+        split_output: bool = True,
+    ):
         self.width = width
         self.rows = rows
-        self.source = RingBuffer(
-            MemLoc.UB, dtypes.float32, make_layout((rows, width)), depth=1
-        )
+        self.source = None
+        if stage_fp32:
+            self.source = RingBuffer(
+                MemLoc.UB, dtypes.float32, make_layout((rows, width)), depth=1
+            )
         low_storage = RingBuffer(
-            MemLoc.UB, dtypes.bfloat16, make_layout((2 * rows, width)), depth=1
+            MemLoc.UB,
+            dtypes.bfloat16,
+            make_layout(((2 if split_output else 1) * rows, width)),
+            depth=1,
         ).next_write()
         self.destination = _FixedScratchSlot(low_storage[:rows, None])
-        self.residual_destination = _FixedScratchSlot(
-            low_storage[rows : 2 * rows, None]
+        self.residual_destination = (
+            _FixedScratchSlot(low_storage[rows : 2 * rows, None])
+            if split_output
+            else None
         )
 
     @jit
-    def run(self, gm_source, gm_destination):
+    def run(self, gm_source, gm_destination, resident_source=None):
         if const_expr(gm_source.dtype == dtypes.bfloat16):
-            for row in range(
-                get_subblock_id(), gm_source.shape[-2], get_subblock_dim()
-            ):
-                low = tile_slice(self.destination.next_write(), (1, self.width), (0, 0))
-                mem_copy(low, tile_slice(gm_source, (1, self.width), (row, 0)))
-                mem_copy(
-                    tile_slice(gm_destination, (1, self.width), (row, 0)),
-                    tile_slice(self.destination.next_read(), (1, self.width), (0, 0)),
-                )
+            # Keep a private, contiguous Cube operand even when the saved
+            # forward cache is a strided view. Batch the identity copy without
+            # promoting or rounding BF16, using the same slot for both DMAs.
+            if gm_source.shape[-2] % self.rows == 0:
+                for group in range(
+                    get_subblock_id(),
+                    gm_source.shape[-2] // self.rows,
+                    get_subblock_dim(),
+                ):
+                    mem_copy(
+                        self.destination.next_write(),
+                        tile_slice(gm_source, (self.rows, self.width), (group, 0)),
+                    )
+                    mem_copy(
+                        tile_slice(gm_destination, (self.rows, self.width), (group, 0)),
+                        self.destination.next_read(),
+                    )
+            else:
+                for row in range(
+                    get_subblock_id(), gm_source.shape[-2], get_subblock_dim()
+                ):
+                    low = tile_slice(
+                        self.destination.next_write(), (1, self.width), (0, 0)
+                    )
+                    mem_copy(low, tile_slice(gm_source, (1, self.width), (row, 0)))
+                    mem_copy(
+                        tile_slice(gm_destination, (1, self.width), (row, 0)),
+                        tile_slice(
+                            self.destination.next_read(), (1, self.width), (0, 0)
+                        ),
+                    )
         elif self.rows > 1 and gm_source.shape[-2] % self.rows == 0:
             for group in range(
                 get_subblock_id(), gm_source.shape[-2] // self.rows, get_subblock_dim()
             ):
-                mem_copy(
-                    self.source.next_write(),
-                    tile_slice(gm_source, (self.rows, self.width), (group, 0)),
-                )
-                self._cast(self.source.next_read(), self.destination.next_write())
+                if const_expr(self.source is None):
+                    # The FP32 resident is the DMA destination and cast input;
+                    # no temporary source or UB-to-resident copy is needed.
+                    source_read = tile_slice(
+                        resident_source, (self.rows, self.width), (group, 0)
+                    )
+                    mem_copy(
+                        source_read,
+                        tile_slice(gm_source, (self.rows, self.width), (group, 0)),
+                    )
+                else:
+                    mem_copy(
+                        self.source.next_write(),
+                        tile_slice(gm_source, (self.rows, self.width), (group, 0)),
+                    )
+                    source_read = self.source.next_read()
+                    if const_expr(resident_source is not None):
+                        mem_copy(
+                            tile_slice(
+                                resident_source, (self.rows, self.width), (group, 0)
+                            ),
+                            source_read,
+                        )
+                self._cast(source_read, self.destination.next_write())
                 mem_copy(
                     tile_slice(gm_destination, (self.rows, self.width), (group, 0)),
                     self.destination.next_read(),
@@ -184,12 +239,26 @@ class BackwardCastVector:
             for row in range(
                 get_subblock_id(), gm_source.shape[-2], get_subblock_dim()
             ):
-                mem_copy(
-                    tile_slice(self.source.next_write(), (1, self.width), (0, 0)),
-                    tile_slice(gm_source, (1, self.width), (row, 0)),
-                )
+                if const_expr(self.source is None):
+                    source_read = tile_slice(resident_source, (1, self.width), (row, 0))
+                    mem_copy(
+                        source_read, tile_slice(gm_source, (1, self.width), (row, 0))
+                    )
+                else:
+                    mem_copy(
+                        tile_slice(self.source.next_write(), (1, self.width), (0, 0)),
+                        tile_slice(gm_source, (1, self.width), (row, 0)),
+                    )
+                    source_read = tile_slice(
+                        self.source.next_read(), (1, self.width), (0, 0)
+                    )
+                    if const_expr(resident_source is not None):
+                        mem_copy(
+                            tile_slice(resident_source, (1, self.width), (row, 0)),
+                            source_read,
+                        )
                 self._cast(
-                    tile_slice(self.source.next_read(), (1, self.width), (0, 0)),
+                    source_read,
                     tile_slice(self.destination.next_write(), (1, self.width), (0, 0)),
                 )
                 mem_copy(
@@ -673,7 +742,14 @@ class PersistentStateBackward(_StateUpdate):
 class StagedStateBackward(_StateUpdate):
     """Keep a value shard of FP32 dH resident throughout the reverse scan."""
 
-    def __init__(self, scale, value_shard_rows):
+    def __init__(
+        self,
+        scale,
+        value_shard_rows,
+        result_buffer=None,
+        shared_vector=None,
+        shared_operand=None,
+    ):
         from cannbotdsl.core.toolchain.ascendc import npu_arch_mix_aiv_per_aic
 
         self.single_aiv = npu_arch_mix_aiv_per_aic() == 1
@@ -686,7 +762,9 @@ class StagedStateBackward(_StateUpdate):
         # State is sharded by value; token-major dR is sharded by token.
         # Cube/FIXP changes ownership at the two products without a VF transpose.
         self.value_rows = value_shard_rows
-        resources = StateMatmulResources(value_shard_rows, single_aiv=self.single_aiv)
+        resources = StateMatmulResources(
+            value_shard_rows, single_aiv=self.single_aiv, operand_l1=shared_operand
+        )
         self.d_v_new_state_matmul = StatePipelineMatmul(
             value_shard_rows, True, resources
         )
@@ -696,10 +774,28 @@ class StagedStateBackward(_StateUpdate):
         self.state_gradient = Buffer(
             MemLoc.UB, dtypes.float32, make_layout((self.aiv_rows, KEY_DIM))
         )
-        self.output_state_gradient = Buffer(
-            MemLoc.UB, dtypes.float32, make_layout((self.aiv_rows, KEY_DIM))
-        )
+        self.output_state_gradient = result_buffer
+        if result_buffer is None:
+            self.output_state_gradient = Buffer(
+                MemLoc.UB, dtypes.float32, make_layout((self.aiv_rows, KEY_DIM))
+            )
+        self.shared_vector = shared_vector
+        self.direct_reverse = self.single_aiv and result_buffer is not None
         self.gate_last = Buffer(MemLoc.UB, dtypes.float32, make_layout((1, KEY_DIM)))
+
+    @jit
+    def _load_terminal_state(self, terminal, has_dht):
+        destination = tile_slice(self.state_gradient, (self.live_rows, KEY_DIM), (0, 0))
+        if has_dht:
+            mem_copy(destination, terminal)
+        else:
+            # Each reverse owner initializes its own value shard. It never
+            # reads a dht row that another core still needs to clear.
+            with vf(mode="simd"):
+                full = create_mask(pattern="all")
+                zero = vdups(0.0, dtypes.float32, mask=full)
+                for offset in range(0, self.live_rows * KEY_DIM, D_HALF):
+                    vstore(destination, offset, zero, full)
 
     @jit
     def run(
@@ -726,9 +822,26 @@ class StagedStateBackward(_StateUpdate):
         write_dh0: dtypes.int64,
         selected_task=None,
         selected_chunk=None,
+        gm_qg=None,
+        has_dht: dtypes.int64 = 1,
     ):
-        vector = StateGradientVector(window_rows=CHUNK_SIZE // self.aiv_parts)
-        if const_expr(self.single_aiv):
+        vector = self.shared_vector
+        if const_expr(vector is None):
+            vector = StateGradientVector(window_rows=CHUNK_SIZE // self.aiv_parts)
+        state_high_ub = None
+        if const_expr(self.direct_reverse):
+            state_high_ub = RingBuffer(
+                MemLoc.UB,
+                dtypes.bfloat16,
+                make_layout((self.live_rows, KEY_DIM)),
+                depth=1,
+                data_format="nz",
+                physical_layout=make_layout(
+                    (KEY_DIM // 16, self.live_rows // 16, 16, 16),
+                    stride=(self.live_rows * 16 + 16, 256, 16, 1),
+                ),
+            )
+        elif const_expr(self.single_aiv):
             state_high_ub = RingBuffer(
                 MemLoc.UB,
                 dtypes.bfloat16,
@@ -745,7 +858,10 @@ class StagedStateBackward(_StateUpdate):
             depth=1,
         )
         aqk_l0a = _cube_ring(
-            MemLoc.L0A, dtypes.bfloat16, make_layout((CHUNK_SIZE, CHUNK_SIZE)), depth=1
+            MemLoc.L0A,
+            dtypes.bfloat16,
+            make_layout((CHUNK_SIZE, CHUNK_SIZE)),
+            depth=1,
         )
         do_l0b = _cube_ring(
             MemLoc.L0B,
@@ -795,7 +911,7 @@ class StagedStateBackward(_StateUpdate):
                 (value_tile, 0),
             )
             if const_expr(selected_task is None):
-                mem_copy(state_rows, terminal)
+                self._load_terminal_state(terminal, has_dht)
             else:
                 if selected_chunk + 1 < chunks:
                     mem_copy(
@@ -807,7 +923,7 @@ class StagedStateBackward(_StateUpdate):
                         ),
                     )
                 else:
-                    mem_copy(state_rows, terminal)
+                    self._load_terminal_state(terminal, has_dht)
             storage_batch = seq_idx
             source_token_start = 0
             if not padded_layout:
@@ -828,9 +944,7 @@ class StagedStateBackward(_StateUpdate):
             for reverse_index in range(iterations):
                 if const_expr(selected_task is None):
                     chunk = chunks - reverse_index - 1
-                    gradient_slot = _gradient_slot(
-                        gm_task_metadata, gm_sequence_lengths, task, chunk, True
-                    )
+                    gradient_slot = flat_chunk_start + task + chunk
                 else:
                     chunk = selected_chunk
                     gradient_slot = get_block_idx()
@@ -881,13 +995,16 @@ class StagedStateBackward(_StateUpdate):
                     (CHUNK_SIZE, VALUE_DIM),
                     (get_block_idx(), 0),
                 )
+                if const_expr(gm_qg is not None):
+                    if gm_qg.physical_layout.stride[-1] != 1:
+                        direct = 0
+                window_rows = CHUNK_SIZE // self.aiv_parts
+                if const_expr(self.single_aiv):
+                    row = 0
+                else:
+                    row = get_subblock_id() * window_rows
+                valid = max(0, min(window_rows, valid_rows - row))
                 if direct == 0:
-                    window_rows = CHUNK_SIZE // self.aiv_parts
-                    if const_expr(self.single_aiv):
-                        row = 0
-                    else:
-                        row = get_subblock_id() * window_rows
-                    valid = max(0, min(window_rows, valid_rows - row))
                     vector.copy_window(
                         kg_source,
                         source_row_start + row,
@@ -914,6 +1031,7 @@ class StagedStateBackward(_StateUpdate):
                         valid,
                         CHUNK_SIZE,
                         False,
+                        column_limit=valid_rows,
                     )
                     vector.copy_window(
                         output_source,
@@ -925,8 +1043,8 @@ class StagedStateBackward(_StateUpdate):
                         False,
                     )
                     _sync_cube_vector_handoff(0)
-                # QTerm/gate are ready after the phase handoff and independent
-                # of dH packing. Launch their DMA before that VF.
+                # Persistent callers retain their precomputed QTerm. Staged
+                # callers form it below from the already loaded dO shard.
                 output_state_gradient_tile = tile_slice(
                     gm_state_gradients,
                     (self.live_rows, KEY_DIM),
@@ -936,7 +1054,8 @@ class StagedStateBackward(_StateUpdate):
                         0,
                     ),
                 )
-                mem_copy(output_state_gradient_rows, output_state_gradient_tile)
+                if const_expr(gm_qg is None):
+                    mem_copy(output_state_gradient_rows, output_state_gradient_tile)
                 mem_copy(
                     self.gate_last,
                     tile_slice(
@@ -946,7 +1065,19 @@ class StagedStateBackward(_StateUpdate):
                     ),
                 )
                 product = self.d_v_new_state_matmul
-                if const_expr(self.single_aiv):
+                if const_expr(self.direct_reverse):
+                    _cast_reverse_state_nz(
+                        tile_slice(
+                            self.state_gradient, (self.live_rows, KEY_DIM), (0, 0)
+                        ),
+                        state_high_ub.next_write(),
+                    )
+                    mem_copy(
+                        product.operand_l1.next_write()[: self.live_rows, None],
+                        state_high_ub.next_read(),
+                    )
+                    _sync_cube_vector_handoff(0)
+                elif const_expr(self.single_aiv):
                     state_high = tile_slice(
                         gm_state_high, (VALUE_DIM, KEY_DIM), (get_block_idx(), 0)
                     )[: self.live_rows, None]
@@ -971,6 +1102,9 @@ class StagedStateBackward(_StateUpdate):
                     )
                 else:
                     mem_copy(product.token_gm_l1.next_write(), kg_tile)
+                # Keep the two dependent products in the A6 operand shapes
+                # already used by the original reverse scan. L0 stays packed:
+                # no partial K=192 concatenation and no enlarged L0B view.
                 mem_copy(product.left_l0a.next_write(), product.token_gm_l1.next_read())
                 mem_copy(
                     product.right_l0b.next_write(),
@@ -1037,6 +1171,46 @@ class StagedStateBackward(_StateUpdate):
                         summed,
                     )
                 state_product = self.d_state_value_matmul
+                if const_expr(gm_qg is not None):
+                    qg_source = gm_qg[storage_batch, value_head, None, None]
+                    if direct == 1:
+                        mem_copy(
+                            state_product.token_gm_l1.next_write(),
+                            _full_token_tile(qg_source, source_row_start, KEY_DIM),
+                        )
+                    else:
+                        # Kg has been consumed. Reuse its private padded tile.
+                        vector.copy_window(
+                            qg_source,
+                            source_row_start + row,
+                            kg_tile,
+                            row,
+                            valid,
+                            KEY_DIM,
+                            False,
+                        )
+                        _sync_cube_vector_handoff(2)
+                        mem_copy(state_product.token_gm_l1.next_write(), kg_tile)
+                    qterm = state_product._matmul(
+                        do_l1.next_read(), state_product.token_gm_l1.next_read()
+                    )
+                    if const_expr(self.direct_reverse):
+                        # This independent UB Buffer owns its FIXPIPE channel.
+                        # Publish before prepare_state_update consumes QTerm.
+                        mem_copy(output_state_gradient_rows, qterm)
+                        _sync_cube_vector_handoff(2)
+                    elif const_expr(self.single_aiv):
+                        # Use the same full-shard FIXPIPE->GM->UB exchange as
+                        # the state contribution. The first local handoff
+                        # publishes Cube's store before AIV reloads the tile.
+                        mem_copy(output_state_gradient_tile, qterm)
+                        _sync_cube_vector_handoff(2)
+                        mem_copy(output_state_gradient_rows, output_state_gradient_tile)
+                        # Complete this MTE2 read before Cube can reuse the
+                        # even state slot for dR.T @ W later in the iteration.
+                        _sync_cube_vector_handoff(2)
+                    else:
+                        mem_copy(output_state_gradient_rows, qterm.partition(dim=0))
                 if direct == 1:
                     mem_copy(
                         state_product.token_gm_l1.next_write(),
@@ -1054,7 +1228,7 @@ class StagedStateBackward(_StateUpdate):
                         first_row, row_step = 0, 1
                     else:
                         first_row, row_step = get_subblock_id(), get_subblock_dim()
-                    for row in range(first_row, valid_rows, row_step):
+                    for output_row in range(first_row, valid_rows, row_step):
                         # Copy this value shard through the existing FP32 row channel.
                         mem_copy(
                             tile_slice(
@@ -1065,14 +1239,14 @@ class StagedStateBackward(_StateUpdate):
                             tile_slice(
                                 gm_value_scratch,
                                 (1, self.value_rows),
-                                (get_block_idx() * CHUNK_SIZE + row, 0),
+                                (get_block_idx() * CHUNK_SIZE + output_row, 0),
                             ),
                         )
                         mem_copy(
                             tile_slice(
                                 d_v_new_destination,
                                 (1, self.value_rows),
-                                (compact_row_start + row, value_part),
+                                (compact_row_start + output_row, value_part),
                             ),
                             tile_slice(
                                 vector.state_row.next_read(),
@@ -1082,10 +1256,21 @@ class StagedStateBackward(_StateUpdate):
                         )
                     _sync_cube_vector_handoff(3)
                 self.prepare_state_update()
-                if const_expr(self.single_aiv):
-                    # Only this reverse owner reads the QTerm tile. Its DMA
-                    # completed before the BF16 state was published, and its
-                    # UB copy has already been consumed by prepare_state_update.
+                if const_expr(self.direct_reverse):
+                    # The same ownership channel prevents FIXPIPE from replacing
+                    # QTerm until prepare_state_update's Vector read is complete.
+                    mem_copy(
+                        output_state_gradient_rows,
+                        state_product._matmul(
+                            value_l1.next_read(), state_product.token_gm_l1.next_read()
+                        ),
+                    )
+                    _sync_cube_vector_handoff(3)
+                    self.finish_state_update(output_state_gradient_rows)
+                elif const_expr(self.single_aiv):
+                    # QTerm has already been consumed by prepare_state_update.
+                    # Reuse its per-chunk GM slot for the state contribution;
+                    # the explicit read-completion handoff above precedes this store.
                     mem_copy(
                         output_state_gradient_tile,
                         state_product._matmul(
@@ -1364,14 +1549,16 @@ class FullChunkStateBackward:
             init=True,
         )
         mem_copy(
-            from_tensor(
-                self.result.next_write(),
-                data_format="nd",
-                layout=make_layout((VALUE_DIM, D_HALF)),
-            )
-            if self.dqg_cache is not None
-            else from_tensor(
-                self.result.next_write(), layout=make_layout((VALUE_DIM, D_HALF))
+            (
+                from_tensor(
+                    self.result.next_write(),
+                    data_format="nd",
+                    layout=make_layout((VALUE_DIM, D_HALF)),
+                )
+                if self.dqg_cache is not None
+                else from_tensor(
+                    self.result.next_write(), layout=make_layout((VALUE_DIM, D_HALF))
+                )
             ),
             from_tensor(
                 self.state_c.next_read(), layout=make_layout((VALUE_DIM, KEY_DIM))
@@ -1381,14 +1568,17 @@ class FullChunkStateBackward:
     @jit
     def _store_token_result(self, result, destination, resident=None):
         mem_copy(
-            from_tensor(
-                self.result.next_write(),
-                data_format="nd",
-                layout=make_layout((CHUNK_SIZE // 2, KEY_DIM)),
-            )
-            if self.dqg_cache is not None
-            else from_tensor(
-                self.result.next_write(), layout=make_layout((CHUNK_SIZE // 2, KEY_DIM))
+            (
+                from_tensor(
+                    self.result.next_write(),
+                    data_format="nd",
+                    layout=make_layout((CHUNK_SIZE // 2, KEY_DIM)),
+                )
+                if self.dqg_cache is not None
+                else from_tensor(
+                    self.result.next_write(),
+                    layout=make_layout((CHUNK_SIZE // 2, KEY_DIM)),
+                )
             ),
             from_tensor(result, layout=make_layout((CHUNK_SIZE, KEY_DIM))).partition(
                 dim=0
@@ -1428,14 +1618,17 @@ class FullChunkStateBackward:
             init=True,
         )
         mem_copy(
-            from_tensor(
-                self.result.next_write(),
-                data_format="nd",
-                layout=make_layout((CHUNK_SIZE // 2, KEY_DIM)),
-            )
-            if self.dqg_cache is not None
-            else from_tensor(
-                self.result.next_write(), layout=make_layout((CHUNK_SIZE // 2, KEY_DIM))
+            (
+                from_tensor(
+                    self.result.next_write(),
+                    data_format="nd",
+                    layout=make_layout((CHUNK_SIZE // 2, KEY_DIM)),
+                )
+                if self.dqg_cache is not None
+                else from_tensor(
+                    self.result.next_write(),
+                    layout=make_layout((CHUNK_SIZE // 2, KEY_DIM)),
+                )
             ),
             from_tensor(
                 self.token_c.next_read(), layout=make_layout((CHUNK_SIZE, KEY_DIM))
@@ -1870,6 +2063,7 @@ def _prepare_track_chunk(
     selected_task: dtypes.int64,
     selected_chunk: dtypes.int64,
     staged: Constexpr[bool] = False,
+    task_context=None,
 ):
     """Prepare the current owner chunk before its recurrent state update.
 
@@ -1890,9 +2084,13 @@ def _prepare_track_chunk(
     else:
         row_part = get_subblock_id()
     task = selected_task
-    gradient_slot = _gradient_slot(
-        gm_task_metadata, gm_sequence_lengths, task, selected_chunk, staged
-    )
+    if const_expr(task_context is None):
+        context = _metadata._task_info(gm_task_metadata, gm_sequence_lengths, task)
+    else:
+        context = task_context
+    gradient_slot = get_block_idx()
+    if const_expr(staged):
+        gradient_slot = context[6] + task + selected_chunk
     (
         seq_idx,
         compact_token_start,
@@ -1901,7 +2099,7 @@ def _prepare_track_chunk(
         seq_len,
         value_head,
         flat_chunk_start,
-    ) = _metadata._task_info(gm_task_metadata, gm_sequence_lengths, task)
+    ) = context
     storage_batch = seq_idx
     source_token_start = 0
     if not padded_layout:
@@ -2047,6 +2245,36 @@ def _prepare_track_chunk(
 
 
 @jit
+def _prepare_saved_state_operand(
+    saved_state,
+    private_operand,
+    caster,
+    cached_bf16=None,
+    publish_private: Constexpr[bool] = True,
+):
+    """Retain the private Cube operand and cache a contiguous BF16 tile in UB."""
+    if const_expr(cached_bf16 is not None):
+        if (
+            saved_state.physical_layout.stride[-2] == KEY_DIM
+            and saved_state.physical_layout.stride[-1] == 1
+        ):
+            source = from_tensor(saved_state, layout=make_layout((VALUE_DIM, KEY_DIM)))
+            mem_copy(cached_bf16, source)
+            if const_expr(publish_private):
+                mem_copy(private_operand, cached_bf16)
+        else:
+            # Preserve the general-stride staging route. Drain its MTE3 writes
+            # before reloading the private tile into the per-core UB cache.
+            caster.run(saved_state, private_operand)
+            vec_sync_all()
+            mem_copy(cached_bf16, private_operand)
+    elif const_expr(caster is not None):
+        caster.run(saved_state, private_operand)
+    # A6 FP32 saved state is cast by the fused gate preparation below.
+    return private_operand
+
+
+@jit
 def _finish_track_chunk(
     gm_v_new,
     gm_chunk_states,
@@ -2074,28 +2302,62 @@ def _finish_track_chunk(
     selected_task: dtypes.int64,
     selected_chunk: dtypes.int64,
     staged: Constexpr[bool] = False,
+    resident_dqg=None,
+    resident_dr=None,
+    resident_dw=None,
+    task_context=None,
+    gm_d_Aqk=None,
 ):
     """Finish the current chunk using the two live per-core state slots."""
     from cannbotdsl.core.toolchain.ascendc import npu_arch_mix_aiv_per_aic
 
     single_aiv = npu_arch_mix_aiv_per_aic() == 1
     window_rows = CHUNK_SIZE if single_aiv else CHUNK_SIZE // 2
-    matmul = StateGradientMatmul()
+    matmul = StateGradientMatmul(split_fixpipe=not single_aiv)
     vector = StateGradientVector(window_rows=window_rows)
-    pre_vector = StateReductionVector(rows=16)
+    # A6's 376-KiB usable UB budget admits 64-row state reductions alongside
+    # the three live gradient tiles. Keep A5's smaller batch specialization.
+    pre_vector = StateReductionVector(
+        rows=64 if single_aiv else 16,
+        stage_bf16=not single_aiv or gm_chunk_states.dtype == dtypes.float32,
+        direct_l1=single_aiv,
+    )
     post_vector = StateReductionResultVector(window_rows)
-    state_cast = BackwardCastVector(KEY_DIM, rows=16)
-    saved_state_cast = BackwardCastVector(KEY_DIM, rows=16)
-    d_v_new_cast = BackwardCastVector(VALUE_DIM, rows=16)
+    if const_expr(gm_d_Aqk is not None):
+        output_vector = StateOutputVector(window_rows)
+    state_cast = None
+    if const_expr(not single_aiv):
+        state_cast = BackwardCastVector(KEY_DIM, rows=16)
+    saved_bf16_cache = None
+    if const_expr(single_aiv and gm_chunk_states.dtype == dtypes.bfloat16):
+        saved_bf16_cache = Buffer(
+            MemLoc.UB, dtypes.bfloat16, make_layout((VALUE_DIM, KEY_DIM))
+        )
+    saved_state_cast = None
+    if const_expr(not single_aiv or gm_chunk_states.dtype == dtypes.bfloat16):
+        saved_state_cast = BackwardCastVector(
+            KEY_DIM, rows=16, stage_fp32=not single_aiv
+        )
+    direct_resident_cast = single_aiv and resident_dr is not None
+    d_v_new_cast = BackwardCastVector(
+        VALUE_DIM,
+        rows=CHUNK_SIZE if direct_resident_cast else 16,
+        stage_fp32=not direct_resident_cast,
+        split_output=not direct_resident_cast,
+    )
     block_idx = get_block_idx()
     if const_expr(single_aiv):
         row_part = 0
     else:
         row_part = get_subblock_id()
     task = selected_task
-    gradient_slot = _gradient_slot(
-        gm_task_metadata, gm_sequence_lengths, task, selected_chunk, staged
-    )
+    if const_expr(task_context is None):
+        context = _metadata._task_info(gm_task_metadata, gm_sequence_lengths, task)
+    else:
+        context = task_context
+    gradient_slot = get_block_idx()
+    if const_expr(staged):
+        gradient_slot = context[6] + task + selected_chunk
     (
         seq_idx,
         compact_token_start,
@@ -2104,7 +2366,7 @@ def _finish_track_chunk(
         seq_len,
         value_head,
         flat_chunk_start,
-    ) = _metadata._task_info(gm_task_metadata, gm_sequence_lengths, task)
+    ) = context
     storage_batch = seq_idx
     source_token_start = 0
     if not padded_layout:
@@ -2170,84 +2432,124 @@ def _finish_track_chunk(
             saved_state = gm_chunk_states[
                 state_batch, value_head, state_chunk, None, None
             ]
-            state_cast.run_split(
-                current_state,
-                tile_slice(
-                    gm_state_high,
-                    (SUPPORTED_HEAD_DIM, SUPPORTED_HEAD_DIM),
-                    (block_idx, 0),
-                ),
-                tile_slice(
-                    gm_state_residual,
-                    (SUPPORTED_HEAD_DIM, SUPPORTED_HEAD_DIM),
-                    (block_idx, 0),
-                ),
+            cached_output_l1 = None
+            cached_value_l1 = None
+            if const_expr(gm_d_Aqk is not None):
+                cached_output_l1, cached_value_l1 = matmul.compute_d_Aqk(
+                    output_tile, value_tile, output_vector.matrix_in.next_write()
+                )
+            if const_expr(not single_aiv):
+                state_cast.run_split(
+                    current_state,
+                    tile_slice(
+                        gm_state_high,
+                        (SUPPORTED_HEAD_DIM, SUPPORTED_HEAD_DIM),
+                        (block_idx, 0),
+                    ),
+                    tile_slice(
+                        gm_state_residual,
+                        (SUPPORTED_HEAD_DIM, SUPPORTED_HEAD_DIM),
+                        (block_idx, 0),
+                    ),
+                )
+            # Keep a private contiguous Cube operand. BF16 also remains in UB
+            # for gate reduction; recomputed FP32 retains its original cast.
+            saved_state_operand = tile_slice(
+                gm_saved_state_high,
+                (SUPPORTED_HEAD_DIM, SUPPORTED_HEAD_DIM),
+                (block_idx, 0),
             )
-            saved_state_cast.run(
+            saved_state_operand = _prepare_saved_state_operand(
                 saved_state,
-                tile_slice(
-                    gm_saved_state_high,
-                    (SUPPORTED_HEAD_DIM, SUPPORTED_HEAD_DIM),
-                    (block_idx, 0),
-                ),
+                saved_state_operand,
+                saved_state_cast,
+                saved_bf16_cache,
+                publish_private=not single_aiv,
             )
             d_v_new_cast.run(
                 d_value_tile,
                 tile_slice(
                     gm_d_v_new_low, (CHUNK_SIZE, SUPPORTED_HEAD_DIM), (block_idx, 0)
                 ),
+                resident_source=resident_dr,
             )
             d_gate_last = tile_slice(
                 d_gate_destination, (1, KEY_DIM), (gradient_slot, 0)
             )
-            _sync_cube_vector_handoff(0)
             if const_expr(single_aiv):
-                pre_vector.reduce_gate_last(current_state, saved_state, d_gate_last, 0)
-                pre_vector.reduce_gate_last(current_state, saved_state, d_gate_last, 1)
-            else:
+                saved_state_operand = pre_vector.saved_l1
+                pre_vector.prepare_state_operands_l1(
+                    current_state,
+                    saved_state,
+                    pre_vector.high_l1,
+                    pre_vector.low_l1,
+                    d_gate_last,
+                    cached_saved=saved_bf16_cache,
+                    prepared_saved=saved_state_operand,
+                )
+            _sync_cube_vector_handoff(0)
+            if const_expr(gm_d_Aqk is not None):
+                output_vector.mask_matrix(
+                    tile_slice(gm_d_Aqk, (CHUNK_SIZE, CHUNK_SIZE), (gradient_slot, 0)),
+                    valid_rows,
+                    row_part,
+                )
+            if const_expr(not single_aiv):
                 pre_vector.reduce_gate_last(
                     current_state, saved_state, d_gate_last, row_part
                 )
+            saved_state_l1 = matmul.load_saved_state(saved_state_operand)
+            saved_state_l0b = matmul.load_saved_state_right(saved_state_l1, True)
             matmul.compute_token_state(
                 output_tile,
-                tile_slice(
-                    gm_saved_state_high,
-                    (SUPPORTED_HEAD_DIM, SUPPORTED_HEAD_DIM),
-                    (block_idx, 0),
-                ),
+                saved_state_operand,
                 post_vector.result.next_write(),
                 True,
                 split_result=not single_aiv,
+                saved_state_l1=saved_state_l1,
+                saved_state_l0b=saved_state_l0b,
+                token_l1=cached_output_l1 if single_aiv else None,
             )
-            post_vector.finish_token_gradient(d_qg_tile, scale, row_part)
-            matmul.compute_token_state_split(
-                value_tile,
-                tile_slice(
-                    gm_state_high,
-                    (SUPPORTED_HEAD_DIM, SUPPORTED_HEAD_DIM),
-                    (block_idx, 0),
-                ),
-                tile_slice(
-                    gm_state_residual,
-                    (SUPPORTED_HEAD_DIM, SUPPORTED_HEAD_DIM),
-                    (block_idx, 0),
-                ),
-                d_kg_tile,
+            post_vector.finish_token_gradient(
+                d_qg_tile, scale, row_part, resident=resident_dqg
             )
             matmul.compute_token_state(
                 tile_slice(
                     gm_d_v_new_low, (CHUNK_SIZE, SUPPORTED_HEAD_DIM), (block_idx, 0)
                 ),
-                tile_slice(
-                    gm_saved_state_high,
-                    (SUPPORTED_HEAD_DIM, SUPPORTED_HEAD_DIM),
-                    (block_idx, 0),
-                ),
+                saved_state_operand,
                 post_vector.result.next_write(),
                 True,
                 split_result=not single_aiv,
+                saved_state_l1=saved_state_l1,
+                saved_state_l0b=saved_state_l0b,
             )
-            post_vector.finish_token_gradient(d_w_tile, -1.0, row_part)
+            post_vector.finish_token_gradient(
+                d_w_tile, -1.0, row_part, resident=resident_dw
+            )
+            matmul.compute_token_state_split(
+                value_tile,
+                (
+                    pre_vector.high_l1
+                    if single_aiv
+                    else tile_slice(
+                        gm_state_high,
+                        (SUPPORTED_HEAD_DIM, SUPPORTED_HEAD_DIM),
+                        (block_idx, 0),
+                    )
+                ),
+                (
+                    pre_vector.low_l1
+                    if single_aiv
+                    else tile_slice(
+                        gm_state_residual,
+                        (SUPPORTED_HEAD_DIM, SUPPORTED_HEAD_DIM),
+                        (block_idx, 0),
+                    )
+                ),
+                d_kg_tile,
+                token_l1=cached_value_l1 if single_aiv else None,
+            )
             _sync_cube_vector_handoff(3)
         else:
             row = row_part * window_rows
@@ -2304,27 +2606,35 @@ def _finish_track_chunk(
             saved_state = gm_chunk_states[
                 state_batch, value_head, state_chunk, None, None
             ]
-            state_cast.run_split(
-                current_state,
-                tile_slice(
-                    gm_state_high,
-                    (SUPPORTED_HEAD_DIM, SUPPORTED_HEAD_DIM),
-                    (block_idx, 0),
-                ),
-                tile_slice(
-                    gm_state_residual,
-                    (SUPPORTED_HEAD_DIM, SUPPORTED_HEAD_DIM),
-                    (block_idx, 0),
-                ),
+            if const_expr(not single_aiv):
+                state_cast.run_split(
+                    current_state,
+                    tile_slice(
+                        gm_state_high,
+                        (SUPPORTED_HEAD_DIM, SUPPORTED_HEAD_DIM),
+                        (block_idx, 0),
+                    ),
+                    tile_slice(
+                        gm_state_residual,
+                        (SUPPORTED_HEAD_DIM, SUPPORTED_HEAD_DIM),
+                        (block_idx, 0),
+                    ),
+                )
+            # Keep a private contiguous Cube operand. BF16 also remains in UB
+            # for gate reduction; recomputed FP32 retains its original cast.
+            saved_state_operand = tile_slice(
+                gm_saved_state_high,
+                (SUPPORTED_HEAD_DIM, SUPPORTED_HEAD_DIM),
+                (block_idx, 0),
             )
-            saved_state_cast.run(
-                saved_state,
-                tile_slice(
-                    gm_saved_state_high,
-                    (SUPPORTED_HEAD_DIM, SUPPORTED_HEAD_DIM),
-                    (block_idx, 0),
-                ),
+            saved_state_operand = _prepare_saved_state_operand(
+                saved_state, saved_state_operand, saved_state_cast, saved_bf16_cache
             )
+            if const_expr(single_aiv):
+                if valid_rows < CHUNK_SIZE:
+                    # Both persistent and staged reload the padded dR tile from GM.
+                    vec_sync_notify(PIPE.MTE3, PIPE.MTE2, 0)
+                    vec_sync_wait(PIPE.MTE3, PIPE.MTE2, 0)
             d_v_new_cast.run(
                 tile_slice(
                     gm_d_v_new_scratch,
@@ -2334,37 +2644,88 @@ def _finish_track_chunk(
                 tile_slice(
                     gm_d_v_new_low, (CHUNK_SIZE, SUPPORTED_HEAD_DIM), (block_idx, 0)
                 ),
+                resident_source=resident_dr,
             )
             d_gate_last = tile_slice(
                 d_gate_destination, (1, KEY_DIM), (gradient_slot, 0)
             )
-            _sync_cube_vector_handoff(0)
             if const_expr(single_aiv):
-                pre_vector.reduce_gate_last(current_state, saved_state, d_gate_last, 0)
-                pre_vector.reduce_gate_last(current_state, saved_state, d_gate_last, 1)
-            else:
+                pre_vector.prepare_state_operands(
+                    current_state,
+                    saved_state,
+                    tile_slice(
+                        gm_state_high,
+                        (SUPPORTED_HEAD_DIM, SUPPORTED_HEAD_DIM),
+                        (block_idx, 0),
+                    ),
+                    tile_slice(
+                        gm_state_residual,
+                        (SUPPORTED_HEAD_DIM, SUPPORTED_HEAD_DIM),
+                        (block_idx, 0),
+                    ),
+                    d_gate_last,
+                    cached_saved=saved_bf16_cache,
+                    prepared_saved=saved_state_operand,
+                )
+            _sync_cube_vector_handoff(0)
+            if const_expr(gm_d_Aqk is not None):
+                matmul.compute_d_Aqk(
+                    tile_slice(
+                        gm_masked_output_gradient,
+                        (CHUNK_SIZE, VALUE_DIM),
+                        (block_idx, 0),
+                    ),
+                    tile_slice(
+                        gm_masked_v_new, (CHUNK_SIZE, VALUE_DIM), (block_idx, 0)
+                    ),
+                    output_vector.matrix_in.next_write(),
+                )
+                output_vector.mask_matrix(
+                    tile_slice(gm_d_Aqk, (CHUNK_SIZE, CHUNK_SIZE), (gradient_slot, 0)),
+                    valid_rows,
+                    row_part,
+                )
+            if const_expr(not single_aiv):
                 pre_vector.reduce_gate_last(
                     current_state, saved_state, d_gate_last, row_part
                 )
+            saved_state_l1 = matmul.load_saved_state(saved_state_operand)
+            saved_state_l0b = matmul.load_saved_state_right(saved_state_l1, True)
             matmul.compute_token_state(
                 tile_slice(
                     gm_masked_output_gradient,
                     (CHUNK_SIZE, SUPPORTED_HEAD_DIM),
                     (block_idx, 0),
                 ),
-                tile_slice(
-                    gm_saved_state_high,
-                    (SUPPORTED_HEAD_DIM, SUPPORTED_HEAD_DIM),
-                    (block_idx, 0),
-                ),
+                saved_state_operand,
                 post_vector.result.next_write(),
                 True,
                 split_result=not single_aiv,
+                saved_state_l1=saved_state_l1,
+                saved_state_l0b=saved_state_l0b,
             )
             post_vector.finish_token_gradient(
                 tile_slice(gm_d_qg_scratch, (CHUNK_SIZE, KEY_DIM), (block_idx, 0)),
                 scale,
                 row_part,
+                resident=resident_dqg,
+            )
+            matmul.compute_token_state(
+                tile_slice(
+                    gm_d_v_new_low, (CHUNK_SIZE, SUPPORTED_HEAD_DIM), (block_idx, 0)
+                ),
+                saved_state_operand,
+                post_vector.result.next_write(),
+                True,
+                split_result=not single_aiv,
+                saved_state_l1=saved_state_l1,
+                saved_state_l0b=saved_state_l0b,
+            )
+            post_vector.finish_token_gradient(
+                tile_slice(gm_d_w_scratch, (CHUNK_SIZE, KEY_DIM), (block_idx, 0)),
+                -1.0,
+                row_part,
+                resident=resident_dw,
             )
             matmul.compute_token_state_split(
                 tile_slice(
@@ -2388,41 +2749,24 @@ def _finish_track_chunk(
                     (block_idx, 0),
                 ),
             )
-            matmul.compute_token_state(
-                tile_slice(
-                    gm_d_v_new_low, (CHUNK_SIZE, SUPPORTED_HEAD_DIM), (block_idx, 0)
-                ),
-                tile_slice(
-                    gm_saved_state_high,
-                    (SUPPORTED_HEAD_DIM, SUPPORTED_HEAD_DIM),
-                    (block_idx, 0),
-                ),
-                post_vector.result.next_write(),
-                True,
-                split_result=not single_aiv,
-            )
-            post_vector.finish_token_gradient(
-                tile_slice(gm_d_w_scratch, (CHUNK_SIZE, KEY_DIM), (block_idx, 0)),
-                -1.0,
-                row_part,
-            )
             _sync_cube_vector_handoff(2)
             row = row_part * window_rows
             valid = max(0, min(window_rows, valid_rows - row))
             compact_row = compact_row_start + row
-            vector.copy_window(
-                tile_slice(
-                    gm_d_qg_scratch,
-                    (CHUNK_SIZE, SUPPORTED_HEAD_DIM),
-                    (block_idx, 0),
-                ),
-                row,
-                d_qg_destination,
-                compact_row,
-                valid,
-                KEY_DIM,
-                True,
-            )
+            if const_expr(resident_dqg is None):
+                vector.copy_window(
+                    tile_slice(
+                        gm_d_qg_scratch,
+                        (CHUNK_SIZE, SUPPORTED_HEAD_DIM),
+                        (block_idx, 0),
+                    ),
+                    row,
+                    d_qg_destination,
+                    compact_row,
+                    valid,
+                    KEY_DIM,
+                    True,
+                )
             vector.copy_window(
                 tile_slice(
                     gm_d_kg_scratch,
@@ -2436,19 +2780,20 @@ def _finish_track_chunk(
                 KEY_DIM,
                 True,
             )
-            vector.copy_window(
-                tile_slice(
-                    gm_d_w_scratch,
-                    (CHUNK_SIZE, SUPPORTED_HEAD_DIM),
-                    (block_idx, 0),
-                ),
-                row,
-                d_w_destination,
-                compact_row,
-                valid,
-                KEY_DIM,
-                True,
-            )
+            if const_expr(resident_dw is None):
+                vector.copy_window(
+                    tile_slice(
+                        gm_d_w_scratch,
+                        (CHUNK_SIZE, SUPPORTED_HEAD_DIM),
+                        (block_idx, 0),
+                    ),
+                    row,
+                    d_w_destination,
+                    compact_row,
+                    valid,
+                    KEY_DIM,
+                    True,
+                )
             _sync_cube_vector_handoff(3)
 
 
@@ -2459,18 +2804,44 @@ def _finish_track_chunk(
 class StateReductionVector:
     """Reduce each AIV's 64 key channels in the original value-row order."""
 
-    def __init__(self, rows: int = 1):
+    def __init__(self, rows: int = 1, stage_bf16: bool = True, direct_l1=False):
         self.rows = rows
         storage = RingBuffer(
             MemLoc.UB, dtypes.float32, make_layout((2 * rows + 2, D_HALF)), depth=1
         ).next_write()
         self.state = _FixedScratchSlot(storage[:rows, None])
         self.saved_state = _FixedScratchSlot(storage[rows : 2 * rows, None])
-        self.saved_low = RingBuffer(
-            MemLoc.UB, dtypes.bfloat16, make_layout((1, D_HALF)), depth=1
-        ).next_write()
+        self.saved_low = None
+        if stage_bf16:
+            self.saved_low = RingBuffer(
+                MemLoc.UB, dtypes.bfloat16, make_layout((rows, D_HALF)), depth=1
+            ).next_write()
         self.gate_accumulator = storage[2 * rows : 2 * rows + 1, None]
         self.gate_result = _FixedScratchSlot(storage[2 * rows + 1 : 2 * rows + 2, None])
+        self.packed_nz = None
+        if direct_l1:
+            # One padded NZ window is reused after each UB-to-L1 publication.
+            # RingBuffer tracks the producer/consumer dependencies of that slot.
+            self.packed_nz = RingBuffer(
+                MemLoc.UB,
+                dtypes.bfloat16,
+                make_layout((3 * rows, D_HALF)),
+                depth=1,
+                data_format="nz",
+                physical_layout=make_layout(
+                    (D_HALF // 16, 3 * rows // 16, 16, 16),
+                    stride=(3 * rows * 16 + 16, 256, 16, 1),
+                ),
+            )
+            self.high_l1, self.low_l1, self.saved_l1 = tuple(
+                Buffer(
+                    MemLoc.L1,
+                    dtypes.bfloat16,
+                    make_layout((VALUE_DIM, KEY_DIM)),
+                    data_format="nz",
+                )
+                for _ in range(3)
+            )
 
     @jit
     def reduce_gate_last(
@@ -2485,19 +2856,16 @@ class StateReductionVector:
                 tile_slice(gm_d_state, (self.rows, D_HALF), (group, subblock_idx)),
             )
             if const_expr(gm_saved_state.dtype == dtypes.bfloat16):
-                for row in range(self.rows):
-                    mem_copy(
-                        self.saved_low,
-                        tile_slice(
-                            gm_saved_state,
-                            (1, D_HALF),
-                            (group * self.rows + row, subblock_idx),
-                        ),
-                    )
-                    dst = tile_slice(
-                        self.saved_state.next_write(), (1, D_HALF), (row, 0)
-                    )
-                    _promote_state_row(dst, self.saved_low)
+                # Both key halves keep the original value-row reduction order.
+                # Batch only the lossless BF16 load/promotion: one DMA and VF
+                # replace self.rows separate row transfers and VF launches.
+                mem_copy(
+                    self.saved_low,
+                    tile_slice(
+                        gm_saved_state, (self.rows, D_HALF), (group, subblock_idx)
+                    ),
+                )
+                _promote_state_row(self.saved_state.next_write(), self.saved_low)
             else:
                 mem_copy(
                     self.saved_state.next_write(),
@@ -2515,6 +2883,221 @@ class StateReductionVector:
             tile_slice(gm_d_gate_last, (1, D_HALF), (0, subblock_idx)),
             self.gate_result.next_read(),
         )
+
+    @jit
+    def _store_state_nz(self, destination, row, value, cast_result: Constexpr[bool]):
+        active, _ = update_mask(D_HALF, elem_bits=16)
+        if const_expr(cast_result):
+            value = vreinterpret(
+                vpack(vreinterpret_lanes(value, dtypes.uint32), dtypes.uint16),
+                dtypes.bfloat16,
+            )
+        vstore_strided(
+            destination,
+            row * NZ_BLOCK_WIDTH,
+            value,
+            active,
+            block_stride=destination.physical_layout.stride[0] // NZ_BLOCK_WIDTH,
+            repeat_stride=0,
+        )
+
+    @jit
+    def prepare_state_operands_l1(
+        self,
+        gm_d_state,
+        gm_saved_state,
+        high_l1,
+        low_l1,
+        gm_gate,
+        cached_saved=None,
+        prepared_saved=None,
+    ):
+        """Fuse ordered gate FMAs and three state casts into one NZ publication."""
+        for half in range(2):
+            self._clear_gate()
+            for group in range(VALUE_DIM // self.rows):
+                mem_copy(
+                    self.state.next_write(),
+                    tile_slice(gm_d_state, (self.rows, D_HALF), (group, half)),
+                )
+                cached_tile = None
+                if const_expr(gm_saved_state.dtype == dtypes.bfloat16):
+                    cached_tile = tile_slice(
+                        cached_saved, (self.rows, D_HALF), (group, half)
+                    )
+                    _promote_state_row(self.saved_state.next_write(), cached_tile)
+                else:
+                    mem_copy(
+                        self.saved_state.next_write(),
+                        tile_slice(gm_saved_state, (self.rows, D_HALF), (group, half)),
+                    )
+                current, saved = self.state.next_read(), self.saved_state.next_read()
+                packed = self.packed_nz.next_write()
+                upper = tile_slice(packed, (self.rows, D_HALF), (0, 0))
+                residual = tile_slice(packed, (self.rows, D_HALF), (1, 0))
+                saved_low = tile_slice(packed, (self.rows, D_HALF), (2, 0))
+                with vf(mode="simd"):
+                    full = create_mask(pattern="all")
+                    total = vload(self.gate_accumulator, 0)
+                    for row in range(self.rows):
+                        value = vload(current, row * current.physical_layout.stride[0])
+                        state = vload(saved, row * saved.physical_layout.stride[0])
+                        if const_expr(gm_saved_state.dtype == dtypes.float32):
+                            # Keep the gate's original default cast and the
+                            # Cube operand's explicit RN rounding separately.
+                            rounded = vcast(state, dtypes.bfloat16, mask=full)
+                            gate_state = vcast(rounded, dtypes.float32, mask=full)
+                            saved_bits = vcast(
+                                state,
+                                dtypes.bfloat16,
+                                mask=full,
+                                rounding=RoundingMode.RN,
+                            )
+                        else:
+                            gate_state = state
+                            saved_bits = vload(
+                                cached_tile, row * cached_tile.physical_layout.stride[0]
+                            )
+                        total = vmadd(value, gate_state, total, mask=full)
+                        high = vcast(value, dtypes.bfloat16, mask=full)
+                        low = vcast(
+                            vsub(
+                                value, vcast(high, dtypes.float32, mask=full), mask=full
+                            ),
+                            dtypes.bfloat16,
+                            mask=full,
+                        )
+                        self._store_state_nz(upper, row, high, True)
+                        self._store_state_nz(residual, row, low, True)
+                        self._store_state_nz(
+                            saved_low,
+                            row,
+                            saved_bits,
+                            gm_saved_state.dtype == dtypes.float32,
+                        )
+                    vstore(self.gate_accumulator, 0, total, full)
+                    vmem_bar("vst_vld")
+                # All three planes belong to one selected RingBuffer version.
+                # The following write waits for every UB-to-L1 reader.
+                selected = self.packed_nz.next_read()
+                mem_copy(
+                    tile_slice(high_l1, (self.rows, D_HALF), (group, half)),
+                    tile_slice(selected, (self.rows, D_HALF), (0, 0)),
+                )
+                mem_copy(
+                    tile_slice(low_l1, (self.rows, D_HALF), (group, half)),
+                    tile_slice(selected, (self.rows, D_HALF), (1, 0)),
+                )
+                mem_copy(
+                    tile_slice(prepared_saved, (self.rows, D_HALF), (group, half)),
+                    tile_slice(selected, (self.rows, D_HALF), (2, 0)),
+                )
+            mem_copy(self.gate_result.next_write(), self.gate_accumulator)
+            mem_copy(
+                tile_slice(gm_gate, (1, D_HALF), (0, half)),
+                self.gate_result.next_read(),
+            )
+
+    @jit
+    def prepare_state_operands(
+        self,
+        gm_d_state,
+        gm_saved_state,
+        gm_high,
+        gm_residual,
+        gm_gate,
+        cached_saved=None,
+        prepared_saved=None,
+    ):
+        """Load dH once for ordered gate reduction and both BF16 operands."""
+        for half in range(2):
+            self._clear_gate()
+            for group in range(VALUE_DIM // self.rows):
+                mem_copy(
+                    self.state.next_write(),
+                    tile_slice(gm_d_state, (self.rows, D_HALF), (group, half)),
+                )
+                if const_expr(gm_saved_state.dtype == dtypes.bfloat16):
+                    if const_expr(cached_saved is None):
+                        mem_copy(
+                            self.saved_low,
+                            tile_slice(
+                                gm_saved_state, (self.rows, D_HALF), (group, half)
+                            ),
+                        )
+                        _promote_state_row(
+                            self.saved_state.next_write(), self.saved_low
+                        )
+                    else:
+                        _promote_state_row(
+                            self.saved_state.next_write(),
+                            tile_slice(
+                                cached_saved, (self.rows, D_HALF), (group, half)
+                            ),
+                        )
+                else:
+                    mem_copy(
+                        self.saved_state.next_write(),
+                        tile_slice(gm_saved_state, (self.rows, D_HALF), (group, half)),
+                    )
+                self._accumulate_gate(
+                    self.state.next_read(),
+                    self.saved_state.next_read(),
+                    gm_saved_state.dtype == dtypes.float32,
+                )
+                if const_expr(
+                    gm_saved_state.dtype == dtypes.float32
+                    and prepared_saved is not None
+                ):
+                    # Publish RN-rounded H through an independent BF16 plane;
+                    # its source stays FP32 until the cast has consumed it.
+                    _cast_state_operand_nd(self.saved_state.next_read(), self.saved_low)
+                    mem_copy(
+                        tile_slice(prepared_saved, (self.rows, D_HALF), (group, half)),
+                        self.saved_low,
+                    )
+                # The saved-state rows have been consumed by the reduction.
+                # Reuse their FP32 reservation for two disjoint BF16 planes.
+                packed = from_tensor(
+                    self.saved_state.next_write(),
+                    dtype=dtypes.bfloat16,
+                    layout=make_layout((2 * self.rows, D_HALF)),
+                )
+                high = tile_slice(packed, (self.rows, D_HALF), (0, 0))
+                low = tile_slice(packed, (self.rows, D_HALF), (1, 0))
+                self._split_current(self.state.next_read(), high, low)
+                mem_copy(tile_slice(gm_high, (self.rows, D_HALF), (group, half)), high)
+                mem_copy(
+                    tile_slice(gm_residual, (self.rows, D_HALF), (group, half)), low
+                )
+            mem_copy(self.gate_result.next_write(), self.gate_accumulator)
+            mem_copy(
+                tile_slice(gm_gate, (1, D_HALF), (0, half)),
+                self.gate_result.next_read(),
+            )
+
+    @jit
+    def _split_current(self, source, high_destination, residual_destination):
+        with vf(mode="simd"):
+            full = create_mask(pattern="all")
+            for row in range(self.rows):
+                offset = row * D_HALF
+                value = vload(source, offset)
+                high = vcast(value, dtypes.bfloat16, mask=full)
+                restored = vcast(high, dtypes.float32, mask=full)
+                low = vcast(
+                    vsub(value, restored, mask=full), dtypes.bfloat16, mask=full
+                )
+                vstore_pack(
+                    high_destination, offset, high, full, pack_mode=PackMode.B32_TO_B16
+                )
+                vstore_pack(
+                    residual_destination,
+                    offset,
+                    low,
+                    full,
+                    pack_mode=PackMode.B32_TO_B16,
+                )
 
     @jit
     def _clear_gate(self):
@@ -2560,7 +3143,9 @@ class StateReductionResultVector:
         )
 
     @jit
-    def finish_token_gradient(self, gm_destination, scale: dtypes.float32, row_part):
+    def finish_token_gradient(
+        self, gm_destination, scale: dtypes.float32, row_part, resident=None
+    ):
         result = self.result.next_read()
         with vf(mode="simd"):
             full = create_mask(pattern="all")
@@ -2569,10 +3154,13 @@ class StateReductionResultVector:
                 vstore(
                     result, offset, vmuls(vload(result, offset), scale, mask=full), full
                 )
-        mem_copy(
-            tile_slice(gm_destination, (self.rows, KEY_DIM), (row_part, 0)),
-            result,
-        )
+        if const_expr(resident is None):
+            mem_copy(
+                tile_slice(gm_destination, (self.rows, KEY_DIM), (row_part, 0)),
+                result,
+            )
+        else:
+            mem_copy(resident, result)
 
 
 class StateOutputVector:
@@ -2777,8 +3365,10 @@ class StateGradientMatmul:
     def compute_d_Aqk(self, gm_d_output, gm_v_new, ub_result):
         mem_copy(self.token_left_l1.next_write(), gm_d_output)
         mem_copy(self.token_right_l1.next_write(), gm_v_new)
-        mem_copy(self.token_l0a.next_write(), self.token_left_l1.next_read())
-        mem_copy(self.token_l0b.next_write(), self.token_right_l1.next_read())
+        left = self.token_left_l1.next_read()
+        right = self.token_right_l1.next_read()
+        mem_copy(self.token_l0a.next_write(), left)
+        mem_copy(self.token_l0b.next_write(), right)
         matmul(
             self.matrix_result_l0c.next_write(),
             self.token_l0a.next_read(),
@@ -2788,6 +3378,20 @@ class StateGradientMatmul:
         mem_copy(
             ub_result, self._l0c_fixpipe_source(self.matrix_result_l0c.next_read())
         )
+        return left, right
+
+    def load_saved_state(self, gm_state):
+        if gm_state.memloc == MemLoc.L1:
+            return gm_state
+        mem_copy(self.state_l1.next_write(), gm_state)
+        return self.state_l1.next_read()
+
+    def load_saved_state_right(self, state, transpose_state):
+        mem_copy(
+            self.state_l0b.next_write(),
+            state.permute((1, 0)) if transpose_state else state,
+        )
+        return self.state_l0b.next_read()
 
     def compute_token_state(
         self,
@@ -2797,20 +3401,24 @@ class StateGradientMatmul:
         transpose_state: bool,
         *,
         split_result=True,
+        saved_state_l1=None,
+        saved_state_l0b=None,
+        token_l1=None,
     ):
-        mem_copy(self.token_left_l1.next_write(), gm_token)
-        mem_copy(self.state_l1.next_write(), gm_state_high)
-        mem_copy(self.token_l0a.next_write(), self.token_left_l1.next_read())
-        mem_copy(
-            self.state_l0b.next_write(),
-            self.state_l1.next_read().permute((1, 0))
-            if transpose_state
-            else self.state_l1.next_read(),
-        )
+        if token_l1 is None:
+            mem_copy(self.token_left_l1.next_write(), gm_token)
+            token_l1 = self.token_left_l1.next_read()
+        right = saved_state_l0b
+        if right is None:
+            state = saved_state_l1
+            if state is None:
+                state = self.load_saved_state(gm_state_high)
+            right = self.load_saved_state_right(state, transpose_state)
+        mem_copy(self.token_l0a.next_write(), token_l1)
         matmul(
             self.token_result_l0c.next_write(),
             self.token_l0a.next_read(),
-            self.state_l0b.next_read(),
+            right,
             init=True,
         )
         result = self.token_result_l0c.next_read()
@@ -2819,18 +3427,26 @@ class StateGradientMatmul:
         mem_copy(gm_result, result)
 
     def compute_token_state_split(
-        self, gm_token, gm_state_high, gm_state_residual, gm_result
+        self,
+        gm_token,
+        gm_state_high,
+        gm_state_residual,
+        gm_result,
+        *,
+        token_l1=None,
     ):
         """Accumulate BF16 high and residual state products in FP32 L0C."""
         result = self.token_result_l0c.next_write()
-        mem_copy(self.token_left_l1.next_write(), gm_token)
-        mem_copy(self.state_l1.next_write(), gm_state_high)
-        mem_copy(self.token_l0a.next_write(), self.token_left_l1.next_read())
-        mem_copy(self.state_l0b.next_write(), self.state_l1.next_read().permute((1, 0)))
+        if token_l1 is None:
+            mem_copy(self.token_left_l1.next_write(), gm_token)
+            token_l1 = self.token_left_l1.next_read()
+        high = self.load_saved_state(gm_state_high)
+        mem_copy(self.token_l0a.next_write(), token_l1)
+        mem_copy(self.state_l0b.next_write(), high.permute((1, 0)))
         token_left = self.token_l0a.next_read()
         matmul(result, token_left, self.state_l0b.next_read(), init=True)
-        mem_copy(self.state_l1.next_write(), gm_state_residual)
-        mem_copy(self.state_l0b.next_write(), self.state_l1.next_read().permute((1, 0)))
+        low = self.load_saved_state(gm_state_residual)
+        mem_copy(self.state_l0b.next_write(), low.permute((1, 0)))
         matmul(result, token_left, self.state_l0b.next_read(), init=False)
         mem_copy(gm_result, self.token_result_l0c.next_read())
 
@@ -2899,6 +3515,39 @@ def _cast_state_operand_nz(dst, src, scratch, rows, cols):
                         repeat_stride=0,
                     )
                 vmem_bar("vst_vld")
+
+
+@jit
+def _cast_reverse_state_nz(source, destination):
+    """RN-cast the live A6 reverse state directly into its padded NZ window."""
+    rows, columns = source.shape
+    with vf(mode="simd"):
+        full = create_mask(pattern="all")
+        active, _ = update_mask(D_HALF, elem_bits=16)
+        for row in range(rows):
+            for column in range(0, columns, D_HALF):
+                high = vcast(
+                    vload(source, row * source.physical_layout.stride[0] + column),
+                    dtypes.bfloat16,
+                    mask=full,
+                    rounding=RoundingMode.RN,
+                )
+                bits = vreinterpret(
+                    vpack(vreinterpret_lanes(high, dtypes.uint32), dtypes.uint16),
+                    dtypes.bfloat16,
+                )
+                vstore_strided(
+                    destination,
+                    row * NZ_BLOCK_WIDTH
+                    + (column // NZ_BLOCK_WIDTH)
+                    * destination.physical_layout.stride[0],
+                    bits,
+                    active,
+                    block_stride=destination.physical_layout.stride[0]
+                    // NZ_BLOCK_WIDTH,
+                    repeat_stride=0,
+                )
+        vmem_bar("vst_vld")
 
 
 class StatePipelineMatmul:
@@ -2999,7 +3648,18 @@ class StatePipelineMatmul:
 def _promote_state_row(dst, src):
     with vf(mode="simd"):
         full = create_mask(pattern="all")
-        for column in range(dst.shape[-1] // D_HALF):
-            offset = column * D_HALF
-            value = vload_unpack(src, offset, unpack_mode=UnpackMode.B16_TO_B32)
-            vstore(dst, offset, vcast(value, dtypes.float32, mask=full), full)
+        for row in range(dst.shape[-2]):
+            for column in range(dst.shape[-1] // D_HALF):
+                source_offset = row * src.physical_layout.stride[-2] + column * D_HALF
+                destination_offset = (
+                    row * dst.physical_layout.stride[-2] + column * D_HALF
+                )
+                value = vload_unpack(
+                    src, source_offset, unpack_mode=UnpackMode.B16_TO_B32
+                )
+                vstore(
+                    dst,
+                    destination_offset,
+                    vcast(value, dtypes.float32, mask=full),
+                    full,
+                )

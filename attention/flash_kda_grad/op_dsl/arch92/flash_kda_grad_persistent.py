@@ -185,6 +185,7 @@ def run_persistent_flash_kda_grad(
     stage_one_inverse_factor: dtypes.float32,
     stage_one_lower_bound: dtypes.float32,
     has_initial_state: dtypes.int64,
+    has_dht: dtypes.int64,
     recomputed: Constexpr[bool],
 ):
     task_count = dtypes.int64(stage_two_gm_task_metadata[HEADER_BATCH]) * dtypes.int64(
@@ -368,9 +369,12 @@ def run_persistent_flash_kda_grad(
                             )
                             # Both stages use the same (sequence, head, chunk) owner; all Stage 1
                             # inputs produced here need only this block's Cube/AIV handoff.
-                            _sync_cube_vector_handoff(0, reset_sync_id=True)
+                            if const_expr(not single_aiv):
+                                _sync_cube_vector_handoff(0, reset_sync_id=True)
 
                 # Join the full/tail Stage 2 lifetimes before reserving Stage 1 UB.
+                # On A6 this also covers the preceding generic finish; the
+                # READY/RELEASE pair needs only one handshake at this boundary.
                 _sync_cube_vector_handoff(2, reset_sync_id=True)
                 with _ChunkScratchScope(
                     resident_dr=resident_dr,

@@ -217,6 +217,7 @@ class FlashKDAGradKernel:
                 stage_two_gm_final_state_gradient,
                 stage_one_fused_gate,
                 has_dht,
+                staged,
             )
             if const_expr(recompute):
                 rebuild = _recompute_implementation(
@@ -368,6 +369,7 @@ class FlashKDAGradKernel:
                 stage_one_inverse_factor,
                 stage_one_lower_bound,
                 has_initial_state,
+                has_dht,
                 recompute,
             )
 
