@@ -410,43 +410,56 @@ def _smla_kv_dtypes_match(call):
     )
 
 
-def _can_use_smla_dsl(call):
+def _smla_dsl_arch(call):
     supported_query = (
         call.q.ndim >= 2
-        and 1 <= call.q.shape[-2] <= 64
+        and 1 <= call.q.shape[-2] <= 128
         and call.q.dtype in (torch.float16, torch.bfloat16)
     )
     if not supported_query:
-        return False
+        return None
     matching_dtype = _smla_kv_dtypes_match(call)
     if not matching_dtype:
-        return False
-    if call.ori_sparse_indices is None and call.cmp_sparse_indices is None:
-        return False
-    if call.topk_value_mode != 1:
-        return False
+        return None
     device = torch.device(call.q.device)
     if device.type != "npu":
-        return False
+        return None
     try:
         device_name = torch.npu.get_device_name(device.index)
     except (AssertionError, AttributeError, RuntimeError):
-        return False
-    return (
-        "Ascend950" in device_name
+        return None
+    if "Ascend960" in device_name:
+        if (
+            call.cmp_kv is not None
+            and call.ori_sparse_indices is not None
+            and call.cmp_sparse_indices is None
+        ):
+            return None
+        return "arch92"
+    if "Ascend950" not in device_name or call.q.shape[-2] > 64:
+        return None
+    if call.ori_sparse_indices is None and call.cmp_sparse_indices is None:
+        return None
+    if (
+        call.topk_value_mode == 1
         and torch.npu._get_deterministic_level() != _BATCH_CONSISTENCY_LEVEL
-    )
+    ):
+        return "arch35"
+    return None
 
 
 def _dispatch_sparse_flash_mla(call):
-    use_dsl = _can_use_smla_dsl(call)
-    cubes, vectors = _get_available_core_counts(call.q.device) if use_dsl else (0, 0)
-    if cubes > 0 and vectors >= 2:
-        from .op_dsl.sparse_flash_mla import sparse_flash_mla as run_dsl
-
-        kwargs = vars(call).copy()
-        query = kwargs.pop("q")
-        return run_dsl(query, **kwargs, _core_counts=(cubes, vectors))
+    arch = _smla_dsl_arch(call)
+    cubes, vectors = _get_available_core_counts(call.q.device) if arch else (0, 0)
+    if cubes > 0 and vectors > 0:
+        if arch == "arch92":
+            from .op_dsl.arch92.sparse_flash_mla import sparse_flash_mla as run_dsl
+        elif vectors >= 2:
+            from .op_dsl.sparse_flash_mla import sparse_flash_mla as run_dsl
+        else:
+            run_dsl = None
+        if run_dsl is not None:
+            return run_dsl(**vars(call), _core_counts=(cubes, vectors))
     op_module = sparse_flash_mla_op_builder.load()
     return op_module.sparse_flash_mla(
         call.q,
