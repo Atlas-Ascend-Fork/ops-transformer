@@ -12,6 +12,7 @@
 #define MOE_EP_EXCEPTION_DUMP_H
 
 #include <array>
+#include <cstddef>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -52,7 +53,9 @@ inline void MoeEpExceptionImpl(aclrtExceptionInfo* args, void* userdata, const c
     }
 
     Mc2Aclnn::MoeCommContext context{};
-    ret = aclrtMemcpy(&context, sizeof(context), reinterpret_cast<void*>(contextAddr), sizeof(context),
+    // Both context layouts share the rank/window prefix; their remaining fields differ.
+    constexpr size_t contextCopyBytes = offsetof(Mc2Aclnn::MoeCommContext, epHcclBuffer) + sizeof(context.epHcclBuffer);
+    ret = aclrtMemcpy(&context, sizeof(context), reinterpret_cast<void*>(contextAddr), contextCopyBytes,
                       ACL_MEMCPY_DEVICE_TO_HOST);
     if (ret != ACL_SUCCESS) {
         OP_LOGE_WITHOUT_REPORT(OP_NAME, "aclrtMemcpy MoeCommContext failed for %s. ret=%d", op, ret);
@@ -91,8 +94,8 @@ inline void MoeEpExceptionImpl(aclrtExceptionInfo* args, void* userdata, const c
     }
 
     static constexpr std::array<const char*, MOE_EP_DUMP_REGION_COUNT> REGION_NAMES = {
-        "per_core_diag",       "count_notify",        "expert_count",
-        "dispatch_slot_state", "combine_token_state", "hybrid_scaleout_status"};
+        "per_core_diag",         "count_notify", "expert_count", "dispatch_slot_state", "combine_completion_state",
+        "hybrid_scaleout_status"};
     for (uint32_t regionIndex = 0U; regionIndex < MOE_EP_DUMP_REGION_COUNT; ++regionIndex) {
         const MoeEpDumpRegion& region = metadata.regions[regionIndex];
         if (region.size == 0UL) {

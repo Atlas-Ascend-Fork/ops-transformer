@@ -79,7 +79,7 @@ ge::graphStatus CalcMoeEpWindowLayout(const MoeEpWindowLayoutParams& params, Moe
             epWorldSize * MOE_EP_JETTY_COUNT :
             (epWorldSize > MOE_EP_FULLMESH_COMBINE_CHANNEL_HANDLE_COUNT ? epWorldSize :
                                                                           MOE_EP_FULLMESH_COMBINE_CHANNEL_HANDLE_COUNT);
-    const uint64_t combineReceiveStateSize = nmt * topK * MOE_EP_WIN_ALIGN + combineFlagCount * MOE_EP_WIN_ALIGN;
+    const uint64_t combineReceiveStateSize = combineFlagCount * MOE_EP_WIN_ALIGN;
     layout.combineFlagSourceWinOffset = layout.combineStateWinOffset + combineReceiveStateSize;
     // The non-inline asynchronous completion write must read from persistent window storage, not op workspace.
     // This source is separate from the receive flags cleared by Combine Epilogue.
@@ -140,16 +140,17 @@ MoeEpDumpMetadata BuildMoeEpDumpMetadata(const MoeEpWindowLayoutParams& params, 
     metadata.networkMode = params.networkMode;
     metadata.serverNum = params.serverNum;
     metadata.rankNumPerServer = params.rankNumPerServer;
+    metadata.commAlg = params.commAlg;
 
     const uint64_t countNotifySize = static_cast<uint64_t>(params.epWorldSize) * MOE_EP_WIN_ALIGN;
-    const uint64_t combineTokenStateSize = static_cast<uint64_t>(params.nmt) * params.topK * MOE_EP_WIN_ALIGN;
     metadata.regions[MOE_EP_DUMP_REGION_PER_CORE_DIAG] = {layout.perCoreDiagOffset, layout.perCoreDiagSize};
     metadata.regions[MOE_EP_DUMP_REGION_COUNT_NOTIFY] = {layout.cntWinStateOffset, countNotifySize};
     metadata.regions[MOE_EP_DUMP_REGION_EXPERT_COUNT] = {layout.cntWinStateOffset + countNotifySize,
                                                          layout.cntWinStateSize - countNotifySize};
     metadata.regions[MOE_EP_DUMP_REGION_DISPATCH_SLOT_STATE] = {layout.slotWinStateOffset,
                                                                 layout.dispatchSlotStateSize};
-    metadata.regions[MOE_EP_DUMP_REGION_COMBINE_TOKEN_STATE] = {layout.combineStateWinOffset, combineTokenStateSize};
+    metadata.regions[MOE_EP_DUMP_REGION_COMBINE_COMPLETION_STATE] = {
+        layout.combineStateWinOffset, layout.combineFlagSourceWinOffset - layout.combineStateWinOffset};
     metadata.regions[MOE_EP_DUMP_REGION_HYBRID_SCALEOUT_STATUS] = {layout.scaleoutRecvStatusOffset,
                                                                    layout.scaleoutRecvStatusSize};
     return metadata;

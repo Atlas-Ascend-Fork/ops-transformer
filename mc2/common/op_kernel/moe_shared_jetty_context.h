@@ -25,9 +25,9 @@ constexpr uint32_t MOE_SHARED_JETTY_MAX_RANK_SIZE = 1024;
 struct MoeSharedJettyContext {
     uint32_t epRankId = 0;
     uint32_t epRankSize = 0;
+    uint64_t epHcclBuffer[MOE_SHARED_JETTY_MAX_RANK_SIZE] = {};
     uint32_t sharedJettyNum = 0;
     uint32_t reserved = 0;
-    uint64_t epHcclBuffer[MOE_SHARED_JETTY_MAX_RANK_SIZE] = {};
     uint64_t multiChannelHandles[MOE_SHARED_JETTY_NUM] = {};
 };
 } // namespace Mc2Kernel

@@ -75,7 +75,7 @@ enum MoeEpDumpRegionIndex : uint32_t {
     MOE_EP_DUMP_REGION_COUNT_NOTIFY,
     MOE_EP_DUMP_REGION_EXPERT_COUNT,
     MOE_EP_DUMP_REGION_DISPATCH_SLOT_STATE,
-    MOE_EP_DUMP_REGION_COMBINE_TOKEN_STATE,
+    MOE_EP_DUMP_REGION_COMBINE_COMPLETION_STATE,
     MOE_EP_DUMP_REGION_HYBRID_SCALEOUT_STATUS,
 };
 
@@ -92,6 +92,7 @@ struct MoeEpDumpMetadata {
     uint32_t epWorldSize;
     uint32_t localExpertNum;
     uint32_t aivNum;
+    uint32_t commAlg;
     uint32_t networkMode;
     uint32_t serverNum;
     uint32_t rankNumPerServer;

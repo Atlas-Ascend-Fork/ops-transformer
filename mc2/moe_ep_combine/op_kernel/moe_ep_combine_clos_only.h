@@ -141,7 +141,6 @@ private:
     uint32_t rankId_{0};
     uint32_t epWorldSize_{0};
     uint32_t combineJettyCount_{1};
-    uint32_t numMaxTokensPerRank_{0};
     uint32_t topK_{0};
     uint32_t axisH_{0};
     uint64_t combineStateWinOffset_{0};
@@ -202,7 +201,6 @@ __aicore__ inline void MoeEpCombine<TemplateMoeEpCombineTypeFunc>::Init(
     tilingData_ = tilingData;
     aivId_ = GetBlockIdx();
     epWorldSize_ = tilingData_->cfg.epWorldSize;
-    numMaxTokensPerRank_ = tilingData_->cfg.numMaxTokensPerRank;
     topK_ = tilingData_->cfg.topK;
     axisH_ = tilingData_->cfg.hidden;
     perSlotBytes_ = tilingData_->cfg.perSlotBytes;
@@ -369,8 +367,7 @@ template <TemplateMoeEpCombineTypeClass>
 __aicore__ inline void MoeEpCombine<TemplateMoeEpCombineTypeFunc>::SendJettyFlag(uint32_t dstRank, uint32_t jettyIndex)
 {
     uint64_t flagIndex = static_cast<uint64_t>(rankId_) * combineJettyCount_ + jettyIndex;
-    uint64_t flagOffset =
-        static_cast<uint64_t>(numMaxTokensPerRank_) * topK_ * WIN_ADDR_ALIGN + flagIndex * WIN_ADDR_ALIGN;
+    uint64_t flagOffset = flagIndex * WIN_ADDR_ALIGN;
     GM_ADDR flagAddr = GetUrmaStateAddrByRankId(dstRank, combineStateWinOffset_) + flagOffset;
     if (dstRank == rankId_) {
         GlobalTensor<uint64_t> localFlag;
