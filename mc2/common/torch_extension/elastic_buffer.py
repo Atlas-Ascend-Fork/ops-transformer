@@ -39,6 +39,68 @@ _MOE_CLOS_ONLY_MIN_WORLD_SIZE = 2
 _MOE_EP_METADATA_ALIGN_ELEMENTS = 128  # 512 bytes, int32 elements
 
 
+def _moe_ep_scale_width(hidden: int, dtype: torch.dtype) -> int:
+    if dtype == torch.float32:
+        return (int(hidden) + 127) // 128
+    return ((int(hidden) + 31) // 32 + 1) // 2 * 2
+
+
+def _validate_moe_ep_fp8_input(x: Tuple[torch.Tensor, torch.Tensor]) -> None:
+    x_main, x_scales = x
+    torch._check(
+        x_main.dtype in (torch.float8_e4m3fn, torch.float8_e5m2),
+        lambda: (
+            f"FP8 x must be float8_e4m3fn or float8_e5m2, but got {x_main.dtype}."
+        ),
+    )
+    torch._check(
+        x_main.dim() == 2,
+        lambda: f"FP8 x must be 2D, but got {x_main.dim()}D.",
+    )
+    torch._check(
+        x_main.is_contiguous(),
+        lambda: "FP8 x must be contiguous.",
+    )
+    torch._check(
+        x_scales.dtype in (torch.float32, torch.float8_e8m0fnu, torch.uint8),
+        lambda: (
+            "FP8 scales must be float32, float8_e8m0fnu or uint8 "
+            f"(one e8m0 scale per byte), but got {x_scales.dtype}."
+        ),
+    )
+    torch._check(
+        x_scales.dim() == 2,
+        lambda: f"FP8 scales must be 2D, but got {x_scales.dim()}D.",
+    )
+    torch._check(
+        x_scales.is_contiguous(),
+        lambda: "FP8 scales must be contiguous.",
+    )
+    torch._check(
+        x_main.device == x_scales.device,
+        lambda: (
+            "FP8 x and scales must be on the same device, "
+            f"but got {x_main.device} and {x_scales.device}."
+        ),
+    )
+    torch._check(
+        x_main.shape[0] == x_scales.shape[0],
+        lambda: (
+            "FP8 x and scales token counts must match, "
+            f"but got {x_main.shape[0]} and {x_scales.shape[0]}."
+        ),
+    )
+    expected_scale_width = _moe_ep_scale_width(x_main.shape[1], x_scales.dtype)
+    torch._check(
+        x_scales.shape[1] == expected_scale_width,
+        lambda: (
+            "FP8 scales width must be "
+            f"{expected_scale_width} for hidden={x_main.shape[1]} "
+            f"and dtype={x_scales.dtype}, but got {x_scales.shape[1]}."
+        ),
+    )
+
+
 def _metadata_buffer_layout(capacity: int, ep_world_size: int, route_slots: int):
     torch._check(
         0 <= capacity <= 2147483647,
@@ -1163,6 +1225,16 @@ class ElasticBuffer:
             ),
             lambda: f"x must be a tensor or a tuple of two tensors, but got {type(x).__name__}.",
         )
+        if isinstance(x, tuple):
+            _validate_moe_ep_fp8_input(x)
+        else:
+            torch._check(
+                x.dtype not in (torch.float8_e4m3fn, torch.float8_e5m2),
+                lambda: (
+                    "FP8 x must be passed as an (x, scales) tuple, "
+                    f"but got a plain {x.dtype} tensor."
+                ),
+            )
         torch._check(
             topk_idx is None or isinstance(topk_idx, torch.Tensor),
             lambda: f"topk_idx must be a tensor or None, but got {type(topk_idx).__name__}.",

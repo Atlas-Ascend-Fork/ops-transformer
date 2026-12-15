@@ -4181,6 +4181,13 @@ private:
 
 } // namespace OpApi
 
+static aclDataType ResolveMoeEpScalesAclDtype(const at::ScalarType& dtype)
+{
+    TORCH_CHECK(dtype == at::kFloat || dtype == at::kByte || dtype == at::kFloat8_e8m0fnu,
+                "scales dtype must be float32, uint8 (one e8m0 scale per byte) or float8_e8m0fnu, but got ", dtype);
+    return dtype == at::kByte ? aclDataType::ACL_FLOAT8_E8M0 : ConvertToAclDataType(dtype);
+}
+
 Mc2Api::ElasticBuffer::DispatchTensorList Mc2Api::ElasticBuffer::MoeEpDispatch(
     const at::Tensor& x, const at::Tensor& topkIdx, const c10::optional<at::Tensor>& topkWeights,
     const c10::optional<at::Tensor>& scales, const c10::optional<at::Tensor>& cachedDstSlotIdx,
@@ -4229,9 +4236,7 @@ Mc2Api::ElasticBuffer::DispatchTensorList Mc2Api::ElasticBuffer::MoeEpDispatch(
         cachedRouteScaleoutSlot.has_value() ? *cachedRouteScaleoutSlot : at::Tensor();
 
     at::Tensor scalesTensor = scales.has_value() ? *scales : at::Tensor();
-    aclDataType scalesDtype = (scales.has_value() && scalesTensor.scalar_type() == at::kByte) ?
-                                  aclDataType::ACL_FLOAT8_E8M0 :
-                                  ConvertToAclDataType(scales.has_value() ? scalesTensor.scalar_type() : at::kFloat);
+    aclDataType scalesDtype = ResolveMoeEpScalesAclDtype(scales.has_value() ? scalesTensor.scalar_type() : at::kFloat);
     TensorWrapper scalesWrapper = TensorWrapper{scalesTensor, scalesDtype};
     ACLNN_CMD(aclnnMoeEpDispatch, moeContextTensor_, x, topkIdx, topkWeightsTensor, scalesWrapper, cachedSlotTensor,
               cachedRouteCountTensor, cachedRouteDstScaleoutTensor, cachedRouteScaleoutSlotTensor, epWorldSize,
@@ -4264,13 +4269,10 @@ Mc2Api::ElasticBuffer::DispatchEpilogueTensorList Mc2Api::ElasticBuffer::MoeEpDi
 
     at::Tensor cachedRecvSrcMetadataTensor = cachedRecvSrcMetadata.has_value() ? *cachedRecvSrcMetadata : at::Tensor();
 
-    aclDataType recvScalesDtype = aclDataType::ACL_FLOAT;
     at::Tensor recvScalesTensor =
         recvScalesOpt.has_value() ? *recvScalesOpt : at::empty({1}, recvX.options().dtype(at::kFloat));
-    if (recvScalesOpt.has_value() && recvScalesTensor.scalar_type() == at::kByte) {
-        recvScalesDtype = aclDataType::ACL_FLOAT8_E8M0;
-    }
-
+    aclDataType recvScalesDtype =
+        ResolveMoeEpScalesAclDtype(recvScalesOpt.has_value() ? recvScalesTensor.scalar_type() : at::kFloat);
     TensorWrapper recvScalesWrapper = TensorWrapper{recvScalesTensor, recvScalesDtype};
 
     at::Tensor recvTopkWeightsTensor =
