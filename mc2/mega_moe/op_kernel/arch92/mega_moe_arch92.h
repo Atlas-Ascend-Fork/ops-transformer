@@ -790,17 +790,15 @@ __aicore__ inline void MegaMoe<TemplateMegaMoeTypeFunc>::ProcessSharedExpertGmm2
 template <TemplateMegaMoeTypeClass>
 __aicore__ inline void MegaMoe<TemplateMegaMoeTypeFunc>::QuantizeInputTokens(const WorkRange& tokenRange)
 {
-    const bool topkWeightsPrefetch = params_.tilingData->isTopkWeightsPrefetch;
-    const TokenQuantParams<MoeQuantMode, QuantOutType, ActivationType> moeQuant{quantProcessConfig_, quantScratch_};
+    const TokenQuantParams<QuantOutType, ActivationType> moeQuant{quantProcessConfig_, quantScratch_};
     auto quantize = [&](const auto& moeQuant, const auto&... sharedQuant) __attribute__((cce_aicore))
     {
-        QuantizeLocalTokens<TopkWeightsType>(topkWeightsPrefetch, tokenRange, commonConfig_, params_.probsGmAddr,
-                                             moeQuant, sharedQuant...);
+        QuantizeLocalTokens<TopkWeightsType>(params_, tokenRange, commonConfig_, moeQuant, sharedQuant...);
     };
 
     if (sharedExpertNum_ > 0U && !SHARED_INPUT_REUSES_MOE_QUANT) {
-        const TokenQuantParams<SharedQuantMode, typename SharedQuantConfig::QuantOutType, SharedActivationType>
-            sharedQuant{sharedQuantProcessConfig_, sharedQuantScratch_};
+        const TokenQuantParams<typename SharedQuantConfig::QuantOutType, SharedActivationType> sharedQuant{
+            sharedQuantProcessConfig_, sharedQuantScratch_};
         quantize(moeQuant, sharedQuant);
     } else {
         quantize(moeQuant);

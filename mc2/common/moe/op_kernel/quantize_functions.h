@@ -248,7 +248,9 @@ __aicore__ inline void ComputeScale(__ubuf__ uint16_t* maxExpAddr, __ubuf__ uint
     }
 }
 
-template <typename T, typename U>
+// ApplyEpsClamp=true 时对块内 max_abs 做 1e-4 下限 clamp（抑制小 max 的 scale 噪声）；
+// 对齐 DynamicMxQuant scale_alg=1 需传 false——该算子的 max_low_bound 缺省为 0，不做下限钳位。
+template <typename T, typename U, bool ApplyEpsClamp = true>
 __aicore__ inline void ComputeScaleClip(__ubuf__ uint16_t* maxExpAddr, __ubuf__ uint16_t* mxScaleLocalAddr,
                                         __ubuf__ uint16_t* halfScaleLocalAddr, uint32_t totalScaleInUB)
 {
@@ -316,8 +318,10 @@ __aicore__ inline void ComputeScaleClip(__ubuf__ uint16_t* maxExpAddr, __ubuf__ 
 
             // 1e-4 下限 clamp：抑制 block 内 max_abs 过小导致 scale 噪声放大
             // 注意：cmpResult/zeroMask 已在 clamp 前用原始 max32 算好，特殊路径不受影响
-            Reg::Max((Reg::RegTensor<float>&)max32, (Reg::RegTensor<float>&)max32, (Reg::RegTensor<float>&)epsTensor,
-                     maskFloat);
+            if constexpr (ApplyEpsClamp) {
+                Reg::Max((Reg::RegTensor<float>&)max32, (Reg::RegTensor<float>&)max32,
+                         (Reg::RegTensor<float>&)epsTensor, maskFloat);
+            }
             // 等价的整数 Max 版本（max32 来自 |x|，非负 IEEE 浮点 bit pattern 与值序一致）：
             // Reg::Max(max32, max32, epsTensor, maskFloat);
 

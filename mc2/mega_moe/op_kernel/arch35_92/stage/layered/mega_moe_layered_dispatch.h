@@ -12,6 +12,7 @@
 #define MEGA_MOE_LAYERED_DISPATCH_H
 
 #include "../../mega_moe_vf/mega_moe_layered_vf.h"
+#include "../../mega_moe_vf/mega_moe_dispatch_mx_quant.h"
 
 // Internal member definitions; included by mega_moe_layered.h after the class declaration.
 namespace MegaMoeImpl {
@@ -251,21 +252,12 @@ template <TemplateMegaMoeLayeredTypeClass>
 __aicore__ inline void MegaMoeLayered<TemplateMegaMoeLayeredTypeFunc>::QuantizeTokenInUb(
     __ubuf__ bfloat16_t* input, __ubuf__ ActivationType* output, __ubuf__ uint16_t* scratch)
 {
-    __ubuf__ bfloat16_t* srcAddr = reinterpret_cast<__ubuf__ bfloat16_t*>(input);
-    __ubuf__ uint16_t* maxExpAddr = reinterpret_cast<__ubuf__ uint16_t*>(scratch);
-    __ubuf__ uint16_t* halfScaleAddr = reinterpret_cast<__ubuf__ uint16_t*>(
-        (scratch + (Ops::Base::CeilAlign(mxQuantScaleNumAlignPerToken_, static_cast<uint32_t>(ALIGN_32)))));
-    __ubuf__ int8_t* outDataAddr = reinterpret_cast<__ubuf__ int8_t*>(output);
-    __ubuf__ uint16_t* mxScaleAddr = reinterpret_cast<__ubuf__ uint16_t*>((output + (mxQuantTokenAlignBytes_)));
-    Quant::ComputeMaxExp(srcAddr, maxExpAddr, k_);
-    Quant::ComputeScale<QuantOutType>(maxExpAddr, mxScaleAddr, halfScaleAddr, mxQuantScaleNumAlignPerToken_);
-    if constexpr (QuantMode == E2M1_QUANT) {
-        Quant::ComputeFp4Data<bfloat16_t, QuantOutType, AscendC::RoundMode::CAST_TRUNC, AscendC::RoundMode::CAST_RINT>(
-            srcAddr, halfScaleAddr, outDataAddr, k_);
-    } else {
-        Quant::ComputeFp8Data<bfloat16_t, QuantOutType, AscendC::RoundMode::CAST_TRUNC, AscendC::RoundMode::CAST_RINT>(
-            srcAddr, halfScaleAddr, outDataAddr, k_);
-    }
+    const bool useScaleAlg = params_.tilingData->dispatchQuantMode == DISPATCH_QUANT_MODE_MXFP_SCALE_ALG;
+    auto* reciprocal = scratch + Ops::Base::CeilAlign(mxQuantScaleNumAlignPerToken_, static_cast<uint32_t>(ALIGN_32));
+    auto* scale = reinterpret_cast<__ubuf__ uint16_t*>(output + mxQuantTokenAlignBytes_);
+    ComputeDispatchGroupMax(input, scratch, k_, useScaleAlg);
+    QuantizeDispatchMxInUb<QuantOutType>(input, scratch, scale, reciprocal, reinterpret_cast<__ubuf__ int8_t*>(output),
+                                         k_, mxQuantScaleNumAlignPerToken_, useScaleAlg);
 }
 
 template <TemplateMegaMoeLayeredTypeClass>

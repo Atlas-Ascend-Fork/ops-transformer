@@ -83,7 +83,7 @@ static ge::graphStatus CheckAndSetIndependentAttrs(const gert::TilingContext* co
                     OP_LOGE_WITHOUT_REPORT(nodeName, "topology type is invalid."), return ge::GRAPH_FAILED);
     OP_TILING_CHECK(CheckAndSetEpWorldSizeAttr(context, config, tilingData, nodeName) != ge::GRAPH_SUCCESS,
                     OP_LOGE_WITHOUT_REPORT(nodeName, "EP world size is invalid."), return ge::GRAPH_FAILED);
-    OP_TILING_CHECK(CheckAndSetQuantModeAttrs(context, config, tilingData, nodeName) != ge::GRAPH_SUCCESS,
+    OP_TILING_CHECK(CheckAndSetQuantModeAttrs(context, config, tilingData, nodeName, true) != ge::GRAPH_SUCCESS,
                     OP_LOGE_WITHOUT_REPORT(nodeName, "quantization mode attributes are invalid."),
                     return ge::GRAPH_FAILED);
     OP_TILING_CHECK(

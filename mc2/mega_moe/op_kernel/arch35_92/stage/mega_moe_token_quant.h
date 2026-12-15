@@ -14,7 +14,7 @@
 #include "../common/mega_moe_sync.h"
 #include "../common/mega_moe_utils.h"
 #include "../common/mega_moe_copy.h"
-#include "../../../../common/moe/op_kernel/quantize_functions.h"
+#include "../mega_moe_vf/mega_moe_dispatch_mx_quant.h"
 
 namespace MegaMoeImpl {
 
@@ -117,33 +117,26 @@ __aicore__ inline void PrefetchTopkWeights(GM_ADDR tokenTopkWeightsAddr, uint32_
 }
 
 // MoE 和共享专家使用相同的参数结构，量化类型在编译期确定。
-template <int32_t Mode, typename OutType, typename StorageType>
+template <typename OutType, typename StorageType>
 struct TokenQuantParams {
-    static constexpr int32_t QUANT_MODE = Mode;
     using QuantOutType = OutType;
     const QuantProcessConfig& config;
     QuantProcessScratch<StorageType>& scratch;
 };
 
-// maxExp 已由公共流程计算；这里只按目标格式计算 scale 和量化数据。
-template <int32_t QuantMode, typename QuantOutType, typename ActivationType>
+// 分组统计由两路复用，按目标格式计算 scale 和量化数据。
+template <typename QuantOutType, typename ActivationType>
 __aicore__ inline void QuantizeTokenInUb(__ubuf__ bfloat16_t* input, __ubuf__ ActivationType* xOutTensor,
                                          __ubuf__ uint16_t* mxTemp, const QuantProcessConfig& config,
-                                         uint32_t hiddenDim)
+                                         uint32_t hiddenDim, bool useScaleAlg)
 {
     auto* halfScaleAddr =
         mxTemp + Ops::Base::CeilAlign(config.quantScaleValidCountPerToken, static_cast<uint32_t>(ALIGN_32));
     auto* outDataAddr = reinterpret_cast<__ubuf__ int8_t*>(xOutTensor);
     auto* mxScaleAddr = reinterpret_cast<__ubuf__ uint16_t*>(xOutTensor + config.quantTokenAlignBytes);
 
-    Quant::ComputeScale<QuantOutType>(mxTemp, mxScaleAddr, halfScaleAddr, config.quantScaleValidCountPerToken);
-    if constexpr (QuantMode == E2M1_QUANT) {
-        Quant::ComputeFp4Data<bfloat16_t, QuantOutType, AscendC::RoundMode::CAST_TRUNC, AscendC::RoundMode::CAST_RINT>(
-            input, halfScaleAddr, outDataAddr, hiddenDim);
-    } else {
-        Quant::ComputeFp8Data<bfloat16_t, QuantOutType, AscendC::RoundMode::CAST_TRUNC, AscendC::RoundMode::CAST_RINT>(
-            input, halfScaleAddr, outDataAddr, hiddenDim);
-    }
+    QuantizeDispatchMxInUb<QuantOutType>(input, mxTemp, mxScaleAddr, halfScaleAddr, outDataAddr, hiddenDim,
+                                         config.quantScaleValidCountPerToken, useScaleAlg);
 }
 
 // 装载一个 token 的输入到 xInTensor；记录带权重段（topk 提前乘权或 tkw=0 combine 去重）时随后
@@ -171,10 +164,13 @@ __aicore__ inline void LoadTokenInputAndWeights(bool topkWeightsPrefetch, const 
 
 // 仅由 AIV 调用，tokenRange 非空；量化指定范围的本卡 token，按逐 token 交织布局写入数据与 scale。
 template <typename TopkWeightsType, typename MoeQuantParams, typename... SharedQuantParams>
-__aicore__ inline void QuantizeLocalTokens(bool topkWeightsPrefetch, const WorkRange& tokenRange,
-                                           const MoeStageCommonConfig& common, GM_ADDR topkWeightsAddr,
-                                           const MoeQuantParams& moeQuant, const SharedQuantParams&... sharedQuant)
+__aicore__ inline void QuantizeLocalTokens(const Params& params, const WorkRange& tokenRange,
+                                           const MoeStageCommonConfig& common, const MoeQuantParams& moeQuant,
+                                           const SharedQuantParams&... sharedQuant)
 {
+    const bool useScaleAlg = params.tilingData->dispatchQuantMode == DISPATCH_QUANT_MODE_MXFP_SCALE_ALG;
+    const bool topkWeightsPrefetch = params.tilingData->isTopkWeightsPrefetch;
+    auto topkWeightsAddr = params.probsGmAddr;
     auto& scratch = moeQuant.scratch;
     const auto& config = moeQuant.config;
     uint32_t hiddenDim = common.tokenHiddenDim;
@@ -190,17 +186,16 @@ __aicore__ inline void QuantizeLocalTokens(bool topkWeightsPrefetch, const WorkR
         uint32_t tokenIndex = tokenRange.start + index;
         LoadTokenInputAndWeights<TopkWeightsType>(topkWeightsPrefetch, common, config, scratch, topkWeightsAddr,
                                                   tokenIndex, xInTensor, xOutTensor, event);
-        // 同一 token 的输入与分组方式相同，最大指数只统计一次。
-        Quant::ComputeMaxExp(reinterpret_cast<__ubuf__ bfloat16_t*>(xInTensor),
-                             reinterpret_cast<__ubuf__ uint16_t*>(scratch.mxTempTensor), hiddenDim);
+        // 同一 token 的输入与分组方式相同，分组最大值只统计一次。
+        ComputeDispatchGroupMax(xInTensor, scratch.mxTempTensor, hiddenDim, useScaleAlg);
         // 每个目标使用相同的量化和搬出流程；空参数包不生成共享量化代码。
         auto processQuantOutput = [&](auto quant) __attribute__((cce_aicore))
         {
             using QuantParams = decltype(quant);
             const auto& outputConfig = quant.config;
             auto outputTensor = useFirstBuffer ? quant.scratch.xOutTensor0 : quant.scratch.xOutTensor1;
-            QuantizeTokenInUb<QuantParams::QUANT_MODE, typename QuantParams::QuantOutType>(
-                xInTensor, outputTensor, scratch.mxTempTensor, outputConfig, hiddenDim);
+            QuantizeTokenInUb<typename QuantParams::QuantOutType>(xInTensor, outputTensor, scratch.mxTempTensor,
+                                                                  outputConfig, hiddenDim, useScaleAlg);
             PipeNotify<PIPE_V, PIPE_MTE3>(event);
             PipeWait<PIPE_V, PIPE_MTE3>(event);
             auto outputBytes = reinterpret_cast<__ubuf__ uint8_t*>(outputTensor);

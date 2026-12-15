@@ -148,7 +148,9 @@ __global__ __aicore__ void mega_moe(GM_ADDR context, GM_ADDR x, GM_ADDR topkIds,
         op.Process();
     } else if constexpr (CommModeType == TILINGKEY_TPL_URMA) {
 #if defined(ENABLE_MEGA_MOE_LAYERED_KERNEL) && (ORIG_DTYPE_X == DT_BF16)
-        if (tilingData.dispatchQuantMode == DISPATCH_QUANT_MODE_MXFP) {
+        // mode 4 与 mode 5 都是算子内 MX 量化，两者走同一条 layered 执行路径，只在量化处选 scale 算法。
+        if (tilingData.dispatchQuantMode == DISPATCH_QUANT_MODE_MXFP ||
+            tilingData.dispatchQuantMode == MegaMoeImpl::DISPATCH_QUANT_MODE_MXFP_SCALE_ALG) {
             const auto runOp = [&](auto& op) __attribute__((cce_aicore))
             {
                 op.Init(x, topkIds, topkWeights, weight1, weight2, xActiveMask, weightScales1, weightScales2, scales,

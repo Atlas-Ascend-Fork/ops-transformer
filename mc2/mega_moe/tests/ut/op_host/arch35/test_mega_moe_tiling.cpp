@@ -395,7 +395,9 @@ static void ExpectCclBufferCapacity(const TilingInfo& tilingInfo, int64_t cclBuf
 
 static bool RunMteCclBufferCase(int64_t cclBufferSize, TilingInfo& tilingInfo, int64_t maxRecvTokenNum = 0,
                                 int64_t numMaxTokensPerRank = 0, int64_t combineCommMode = 0, int64_t topoType = 0,
-                                bool includeCombineCommMode = true, int64_t moeExpertPerRank = 4)
+                                bool includeCombineCommMode = true, int64_t moeExpertPerRank = 4,
+                                int64_t dispatchQuantMode = 4,
+                                int64_t dispatchQuantOutDtype = static_cast<int64_t>(ge::DT_FLOAT8_E4M3FN))
 {
     struct MegaMoeCompileInfo {
     } compileInfo;
@@ -431,8 +433,8 @@ static bool RunMteCclBufferCase(int64_t cclBufferSize, TilingInfo& tilingInfo, i
             {"ep_world_size", Ops::Transformer::AnyValue::CreateFrom<int64_t>(4)},
             {"ccl_buffer_size", Ops::Transformer::AnyValue::CreateFrom<int64_t>(cclBufferSize)},
             {"max_recv_token_num", Ops::Transformer::AnyValue::CreateFrom<int64_t>(maxRecvTokenNum)},
-            {"dispatch_quant_mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(4)},
-            {"dispatch_quant_out_dtype", Ops::Transformer::AnyValue::CreateFrom<int64_t>(36)},
+            {"dispatch_quant_mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(dispatchQuantMode)},
+            {"dispatch_quant_out_dtype", Ops::Transformer::AnyValue::CreateFrom<int64_t>(dispatchQuantOutDtype)},
             {"shared_expert_quant_out_dtype",
              Ops::Transformer::AnyValue::CreateFrom<int64_t>(static_cast<int64_t>(ge::DT_UNDEFINED))},
             {"combine_quant_mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
@@ -503,6 +505,46 @@ TEST_F(MegaMoeArch35TilingTest, H4096_BS128_FP8E4M3FN)
     ASSERT_TRUE(RunMteCclBufferCase(ARCH35_CCL_BUFFER_SIZE, tilingInfo));
     EXPECT_EQ(tilingInfo.tilingKey, 336932UL);
     ExpectCclBufferCapacity(tilingInfo);
+}
+
+// dispatch_quant_mode=5 与 4 走同一条执行路径，只换 scale 的求法，tilingKey 不应变化。
+TEST_F(MegaMoeArch35TilingTest, DispatchQuantModeScaleAlgAcceptedAndKeepsTilingKey)
+{
+    constexpr int64_t capacity = 8LL * ARCH35_CCL_BUFFER_SIZE;
+    constexpr int64_t kScaleAlgMode = 5;
+    TilingInfo ocpInfo;
+    TilingInfo scaleAlgInfo;
+    ASSERT_TRUE(RunMteCclBufferCase(capacity, ocpInfo, 0, 128, 0, MegaMoeImpl::TOPO_TYPE_MTE, true, 4, 4));
+    ASSERT_TRUE(
+        RunMteCclBufferCase(capacity, scaleAlgInfo, 0, 128, 0, MegaMoeImpl::TOPO_TYPE_MTE, true, 4, kScaleAlgMode));
+    ASSERT_GE(scaleAlgInfo.tilingDataSize, sizeof(MegaMoeTilingData));
+    MegaMoeTilingData scaleAlgData{};
+    std::memcpy(&scaleAlgData, scaleAlgInfo.tilingData.get(), sizeof(scaleAlgData));
+    EXPECT_EQ(scaleAlgData.dispatchQuantMode, static_cast<uint32_t>(kScaleAlgMode));
+    EXPECT_EQ(scaleAlgInfo.tilingKey, ocpInfo.tilingKey);
+}
+
+// mode 5 必须给出 fp8/fp4 的量化输出类型：BF16 直通由 mode 0 表达，缺省值与 BF16 都要被拒。
+TEST_F(MegaMoeArch35TilingTest, DispatchQuantModeScaleAlgRejectsNonQuantOutDtype)
+{
+    constexpr int64_t capacity = 8LL * ARCH35_CCL_BUFFER_SIZE;
+    for (const int64_t outDtype : {static_cast<int64_t>(ge::DT_UNDEFINED), static_cast<int64_t>(ge::DT_BF16)}) {
+        SCOPED_TRACE(testing::Message() << "dispatch_quant_out_dtype=" << outDtype);
+        TilingInfo tilingInfo;
+        EXPECT_FALSE(
+            RunMteCclBufferCase(capacity, tilingInfo, 0, 128, 0, MegaMoeImpl::TOPO_TYPE_MTE, true, 4, 5, outDtype));
+    }
+}
+
+// 放行 5 不等于放行任意值：未定义的 dispatch_quant_mode 仍必须在 tiling 阶段报错。
+TEST_F(MegaMoeArch35TilingTest, DispatchQuantModeRejectsUndefinedValues)
+{
+    constexpr int64_t capacity = 8LL * ARCH35_CCL_BUFFER_SIZE;
+    for (const int64_t mode : {1LL, 2LL, 3LL, 6LL}) {
+        SCOPED_TRACE(testing::Message() << "dispatch_quant_mode=" << mode);
+        TilingInfo tilingInfo;
+        EXPECT_FALSE(RunMteCclBufferCase(capacity, tilingInfo, 0, 128, 0, MegaMoeImpl::TOPO_TYPE_MTE, true, 4, mode));
+    }
 }
 
 TEST_F(MegaMoeArch35TilingTest, MteCommunicationDedupUsesNaturalDispatchBenefitGate)

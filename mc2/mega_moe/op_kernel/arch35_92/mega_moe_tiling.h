@@ -236,6 +236,10 @@ struct MegaMoeBf16GmmConfig {
     static constexpr uint32_t GMM1_UB_SLOT_BYTES = TILE_M * TILE_N * sizeof(uint16_t);
 };
 
+namespace MegaMoeImpl {
+constexpr uint32_t DISPATCH_QUANT_MODE_MXFP_SCALE_ALG = 5U;
+} // namespace MegaMoeImpl
+
 struct MegaMoeTilingData {
     // 通信布局和本地计算布局直接供 host 与 kernel 共用；修改本结构后需配套更新算子包。
     MegaMoeImpl::CclCommLayoutParams comm;

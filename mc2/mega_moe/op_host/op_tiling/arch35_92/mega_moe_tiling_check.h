@@ -484,16 +484,34 @@ static std::string BuildSupportedExpertGmmModeHint(ge::DataType quantOutDtype, g
  * 校验 dispatch 和 combine 阶段的量化模式，并将两种模式写入 tiling data。
  * dispatch_quant_mode 为 0 表示不在算子内部量化，为 4 表示算子内部执行 MX 量化。
  */
+// allowMxScaleAlgMode 为 true 的架构才接受 dispatch_quant_mode=5；缺省拒绝，未适配的架构无需改动。
 static ge::graphStatus CheckAndSetQuantModeAttrs(const gert::TilingContext* context, const MegaMoeConfig& config,
-                                                 MegaMoeTilingData* tilingData, const char* nodeName)
+                                                 MegaMoeTilingData* tilingData, const char* nodeName,
+                                                 bool allowMxScaleAlgMode = false)
 {
     auto attrs = context->GetAttrs();
     auto dispatchQuantModePtr = attrs->GetAttrPointer<int64_t>((config.attrDispatchQuantModeIndex));
-    OP_TILING_CHECK(
-        *dispatchQuantModePtr != DISPATCH_QUANT_MODE_PASSTHROUGH && *dispatchQuantModePtr != DISPATCH_QUANT_MODE_MXFP,
-        OP_LOGE_FOR_INVALID_VALUE(nodeName, "dispatch_quant_mode", std::to_string(*dispatchQuantModePtr).c_str(),
-                                  "0 (no internal quantization) or 4 (internal MXFP quantization)"),
-        return ge::GRAPH_FAILED);
+    const bool isMxScaleAlgMode = *dispatchQuantModePtr == MegaMoeImpl::DISPATCH_QUANT_MODE_MXFP_SCALE_ALG;
+    OP_TILING_CHECK(*dispatchQuantModePtr != DISPATCH_QUANT_MODE_PASSTHROUGH &&
+                        *dispatchQuantModePtr != DISPATCH_QUANT_MODE_MXFP && !(isMxScaleAlgMode && allowMxScaleAlgMode),
+                    OP_LOGE_FOR_INVALID_VALUE(
+                        nodeName, "dispatch_quant_mode", std::to_string(*dispatchQuantModePtr).c_str(),
+                        allowMxScaleAlgMode ? "0 (no internal quantization), 4 (internal MXFP quantization) or "
+                                              "5 (internal MXFP quantization with DynamicMxQuant scale_alg)" :
+                                              "0 (no internal quantization) or 4 (internal MXFP quantization)"),
+                    return ge::GRAPH_FAILED);
+    // mode 5 只改 scale 的求法，其余约束与 mode 4 相同；BF16 直通由 mode 0 表达，故这里拒绝 BF16 输出类型。
+    // x 必须为 BF16 一条由 CheckAndSetQuantOutDtypes 的非预量化分支统一校验，不在此重复。
+    if (isMxScaleAlgMode) {
+        const auto dispatchQuantOutDtype =
+            static_cast<ge::DataType>(*attrs->GetAttrPointer<int64_t>(config.attrDispatchQuantOutDtypeIndex));
+        OP_TILING_CHECK(!IsPreQuantizedXType(dispatchQuantOutDtype),
+                        OP_LOGE_FOR_INVALID_DTYPE_WITH_REASON(
+                            nodeName, "dispatch_quant_out_dtype", Ops::Base::ToString(dispatchQuantOutDtype).c_str(),
+                            "DT_FLOAT8_E5M2, DT_FLOAT8_E4M3FN or DT_FLOAT4_E2M1 when dispatch_quant_mode=5 "
+                            "(scale_alg=1 for FP8 output, scale_alg=2 for FP4 output)"),
+                        return ge::GRAPH_FAILED);
+    }
 
     auto combineQuantModePtr = attrs->GetAttrPointer<int64_t>((config.attrCombineQuantModeIndex));
     OP_TILING_CHECK(

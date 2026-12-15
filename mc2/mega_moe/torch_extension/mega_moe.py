@@ -34,6 +34,7 @@ _BF16_DTYPE_VALUE = 15
 _FLOAT8_E5M2_DTYPE_VALUE = 23
 _FLOAT8_E4M3FN_DTYPE_VALUE = 24
 _FLOAT4_E2M1_DTYPE_VALUE = 296
+_DISPATCH_QUANT_MODE_MXFP_SCALE_ALG = 5
 
 
 def _is_packed_fp4_x(
@@ -407,17 +408,26 @@ class SymmBuffer:
         soc_name = torch.npu.get_device_name()
         if "Ascend950" in soc_name or "Ascend960DT" in soc_name:
             _check_int_type(self.dispatch_quant_mode, "dispatch_quant_mode")
-            if self.dispatch_quant_mode not in (0, 4):
+            # 5 与 4 同为算子内 MX 逐组量化，只是 scale 改按 DynamicMxQuant 的 scale_alg 求
+            # （输出 fp8 对应 scale_alg=1、fp4 对应 scale_alg=2）；只有 Ascend950 系列支持。
+            is_ascend950 = "Ascend950" in soc_name
+            allowed_modes = (
+                (0, 4, _DISPATCH_QUANT_MODE_MXFP_SCALE_ALG) if is_ascend950 else (0, 4)
+            )
+            if self.dispatch_quant_mode not in allowed_modes:
+                allowed_text = "0 (passthrough) or 4 (MXFP)"
+                if is_ascend950:
+                    allowed_text += f" or {_DISPATCH_QUANT_MODE_MXFP_SCALE_ALG} (MXFP with DynamicMxQuant scale_alg)"
                 raise ValueError(
-                    "dispatch_quant_mode only supports 0 (passthrough) "
-                    f"or 4 (MXFP) on {soc_name}, "
+                    f"dispatch_quant_mode only supports {allowed_text} on {soc_name}, "
                     f"got {self.dispatch_quant_mode!r} (type: {type(self.dispatch_quant_mode).__name__})."
                 )
             quant_dtype = _dtype_to_int(self.dispatch_quant_out_dtype)
             if quant_dtype is None:
                 if self.dispatch_quant_mode != 0:
                     raise ValueError(
-                        "dispatch_quant_out_dtype must be specified when dispatch_quant_mode=4."
+                        "dispatch_quant_out_dtype must be specified when "
+                        f"dispatch_quant_mode={self.dispatch_quant_mode}."
                     )
             elif quant_dtype not in (
                 _FLOAT8_E5M2_DTYPE_VALUE,
