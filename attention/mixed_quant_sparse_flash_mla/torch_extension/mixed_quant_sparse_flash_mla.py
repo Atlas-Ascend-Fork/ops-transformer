@@ -17,6 +17,12 @@ from cann_ops_transformer.op_builder import OpBuilder, get_as_library
 MQSMLA_METADATA_OP_NAME = "mixed_quant_sparse_flash_mla_metadata"
 
 
+def _is_ascend960_dt(properties):
+    return getattr(
+        properties, "npu_arch", None
+    ) == 9201 and properties.name.upper().startswith("ASCEND960DT")
+
+
 def _get_metadata_device(*tensors):
     return next(
         (tensor.device for tensor in tensors if tensor is not None), torch.device("npu")
@@ -43,8 +49,10 @@ def _get_available_core_counts(device):
     )
 
 
-def _get_smla_metadata_size(device):
-    cubes, vectors = _get_available_core_counts(device)
+def _get_smla_metadata_size(device, core_counts=None):
+    cubes, vectors = (
+        core_counts if core_counts is not None else _get_available_core_counts(device)
+    )
     return ((9 * cubes + 8 * vectors + 1023) // 1024) * 1024
 
 
@@ -225,10 +233,8 @@ class MixedQuantSparseFlashMlaOpBuilder(OpBuilder):
                         dtype=torch.float32,
                         device=q.device,
                     )
-            elif quant_mode in (3, 4):
-                softmax_lse = torch.empty((0,), dtype=torch.float32, device=q.device)
             else:
-                softmax_lse = torch.empty([], dtype=torch.float32, device=q.device)
+                softmax_lse = torch.empty((0,), dtype=torch.float32, device=q.device)
             return (attn_out, softmax_lse)
 
 
@@ -301,6 +307,13 @@ def mixed_quant_sparse_flash_mla_metadata(
         ori_topk_length,
         cmp_topk_length,
     )
+    core_counts = _get_available_core_counts(device)
+    # A single 960DT DSL MIX block runs two sequential head tiles. Both consume
+    # the same unsplit query schedule, even when the final tile is shorter.
+    grouped_mqa = quant_mode in (1, 2) and num_heads_kv == 1
+    serial_heads = grouped_mqa and 64 < num_heads_q <= 128 and min(core_counts) == 1
+    if serial_heads and _is_ascend960_dt(torch.npu.get_device_properties(device)):
+        num_heads_q = 64
     op_module = mixed_quant_sparse_flash_mla_op_builder.load()
     return op_module.mixed_quant_sparse_flash_mla_metadata(
         num_heads_q,
@@ -332,7 +345,7 @@ def mixed_quant_sparse_flash_mla_metadata(
         layout_kv,
         has_ori_kv,
         has_cmp_kv,
-        _get_smla_metadata_size(device),
+        _get_smla_metadata_size(device, core_counts),
     )
 
 
@@ -406,14 +419,21 @@ def mixed_quant_sparse_flash_mla_metadata_fallback(
 torch.compiler.allow_in_graph(mixed_quant_sparse_flash_mla_metadata)
 
 
-def _get_dsl_module(device=None):
+def _get_dsl_module(device=None, quant_mode=4):
+    if quant_mode not in (1, 2, 4):
+        return None
     npu = torch.npu
     device = npu.current_device() if device is None else device
-    name = npu.get_device_properties(device).name.upper()
-    if name.startswith("ASCEND950"):
-        selected = "arch35"
-    elif name.startswith("ASCEND960"):
+    properties = npu.get_device_properties(device)
+    name = properties.name.upper()
+    if name.startswith("ASCEND960"):
+        if not _is_ascend960_dt(properties):
+            return None
         selected = "arch92"
+    elif quant_mode in (1, 2):
+        return None
+    elif name.startswith("ASCEND950"):
+        selected = "arch35"
     else:
         raise ValueError(f"MixedQuantSparseFlashMla DSL does not support device {name}")
     return import_module(
@@ -460,9 +480,10 @@ def mixed_quant_sparse_flash_mla(
     dispatcher implementation for NPU
     'PrivateUse1' is the combine key for custom NPU backends.
     """
-    if quant_mode == 4:
-        with torch.npu.device(q.device):
-            return _get_dsl_module(q.device).mixed_quant_sparse_flash_mla(
+    with torch.npu.device(q.device):
+        dsl_module = _get_dsl_module(q.device, quant_mode)
+        if dsl_module is not None:
+            return dsl_module.mixed_quant_sparse_flash_mla(
                 q=q,
                 quant_mode=quant_mode,
                 ori_kv=ori_kv,

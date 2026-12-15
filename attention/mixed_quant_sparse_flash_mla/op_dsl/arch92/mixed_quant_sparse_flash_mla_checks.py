@@ -10,6 +10,7 @@
 import ctypes
 import math
 from dataclasses import dataclass, fields
+from typing import Optional
 
 import cannbotdsl
 import torch
@@ -153,7 +154,7 @@ def check_query_from_wrapper(q, layout_q):
         )
 
 
-@dataclass(kw_only=True)
+@dataclass
 class MixedQuantRawInputs:
     q: torch.Tensor
     quant_mode: int
@@ -161,25 +162,25 @@ class MixedQuantRawInputs:
     layout_kv: str
     attention_out: torch.Tensor
     softmax_lse: torch.Tensor
-    ori_kv: torch.Tensor | None = None
-    cmp_kv: torch.Tensor | None = None
-    ori_sparse_indices: torch.Tensor | None = None
-    cmp_sparse_indices: torch.Tensor | None = None
-    ori_block_table: torch.Tensor | None = None
-    cmp_block_table: torch.Tensor | None = None
-    cu_seqlens_q: torch.Tensor | None = None
-    cu_seqlens_ori_kv: torch.Tensor | None = None
-    cu_seqlens_cmp_kv: torch.Tensor | None = None
-    seqused_q: torch.Tensor | None = None
-    seqused_ori_kv: torch.Tensor | None = None
-    seqused_cmp_kv: torch.Tensor | None = None
-    cmp_residual_kv: torch.Tensor | None = None
-    ori_topk_length: torch.Tensor | None = None
-    cmp_topk_length: torch.Tensor | None = None
-    sinks: torch.Tensor | None = None
-    metadata: torch.Tensor | None = None
-    rope_head_dim: int | None = None
-    softmax_scale: float | None = None
+    ori_kv: Optional[torch.Tensor] = None
+    cmp_kv: Optional[torch.Tensor] = None
+    ori_sparse_indices: Optional[torch.Tensor] = None
+    cmp_sparse_indices: Optional[torch.Tensor] = None
+    ori_block_table: Optional[torch.Tensor] = None
+    cmp_block_table: Optional[torch.Tensor] = None
+    cu_seqlens_q: Optional[torch.Tensor] = None
+    cu_seqlens_ori_kv: Optional[torch.Tensor] = None
+    cu_seqlens_cmp_kv: Optional[torch.Tensor] = None
+    seqused_q: Optional[torch.Tensor] = None
+    seqused_ori_kv: Optional[torch.Tensor] = None
+    seqused_cmp_kv: Optional[torch.Tensor] = None
+    cmp_residual_kv: Optional[torch.Tensor] = None
+    ori_topk_length: Optional[torch.Tensor] = None
+    cmp_topk_length: Optional[torch.Tensor] = None
+    sinks: Optional[torch.Tensor] = None
+    metadata: Optional[torch.Tensor] = None
+    rope_head_dim: Optional[int] = None
+    softmax_scale: Optional[float] = None
     cmp_ratio: int = 1
     ori_mask_mode: int = 0
     cmp_mask_mode: int = 0
@@ -187,9 +188,9 @@ class MixedQuantRawInputs:
     ori_win_right: int = -1
     topk_value_mode: int = 1
     return_softmax_lse: bool = False
-    key_dtype: int | None = None
-    value_dtype: int | None = None
-    kv_batch_strides: tuple | None = None
+    key_dtype: Optional[int] = None
+    value_dtype: Optional[int] = None
+    kv_batch_strides: Optional[tuple] = None
 
     def __post_init__(self):
         if self.quant_mode == 4:
