@@ -576,8 +576,9 @@ static ge::graphStatus CheckWeight1InterleaveAttr(gert::TilingContext* context, 
         return GRAPH_FAILED);
     auto w1Tensor = context->GetDynamicInputTensor(WEIGHT1_INDEX, 0);
     OP_TILING_CHECK(w1Tensor == nullptr, OP_LOGE_WITH_INVALID_INPUT(K_OP_NAME, "weight1"), return GRAPH_FAILED);
-    uint32_t w1TensorDims = w1Tensor->GetOriginShape().GetDimNum();
-    uint32_t N = w1Tensor->GetStorageShape().GetDim(w1TensorDims - 1);
+    const auto& w1OriginShape = w1Tensor->GetOriginShape();
+    uint32_t w1TensorDims = w1OriginShape.GetDimNum();
+    uint32_t N = static_cast<uint32_t>(w1OriginShape.GetDim(w1TensorDims - 1));
     uint32_t maxInterleave = N / 2;
     OP_TILING_CHECK(static_cast<uint32_t>(*ptr) > maxInterleave,
                     OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(K_OP_NAME, "weight1_interleave", std::to_string(*ptr).c_str(),
@@ -1091,14 +1092,16 @@ static ge::graphStatus CheckWeight1Input(gert::TilingContext* context, int64_t h
                                                           "The dtype of weight1 must be DT_BF16, DT_INT8 or DT_INT4."),
                     return GRAPH_FAILED);
     ge::Format w1Format = static_cast<ge::Format>(ge::GetPrimaryFormat(w1Desc->GetStorageFormat()));
-    OP_TILING_CHECK(((w1Format != ge::FORMAT_ND && w1DataType == ge::DT_BF16) ||
-                     (w1Format != ge::FORMAT_FRACTAL_NZ && (w1DataType == ge::DT_INT8 || w1DataType == ge::DT_INT4))),
-                    OP_LOGE_FOR_INVALID_FORMAT(K_OP_NAME, "weight1", Ops::Base::ToString(w1Format).c_str(),
-                                               "FORMAT_ND for BF16 or FORMAT_FRACTAL_NZ for INT8/INT4"),
-                    return GRAPH_FAILED);
+    OP_TILING_CHECK(
+        (((w1Format != ge::FORMAT_ND && w1Format != ge::FORMAT_FRACTAL_NZ) && w1DataType == ge::DT_BF16) ||
+         (w1Format != ge::FORMAT_FRACTAL_NZ && (w1DataType == ge::DT_INT8 || w1DataType == ge::DT_INT4))),
+        OP_LOGE_FOR_INVALID_FORMAT(K_OP_NAME, "weight1", Ops::Base::ToString(w1Format).c_str(),
+                                   "FORMAT_ND or FORMAT_FRACTAL_NZ for BF16, or FORMAT_FRACTAL_NZ for INT8/INT4"),
+        return GRAPH_FAILED);
 
-    uint32_t w1TensorDims = w1Tensor->GetOriginShape().GetDimNum();
-    uint32_t N = w1Tensor->GetStorageShape().GetDim(w1TensorDims - 1);
+    const auto& w1OriginShape = w1Tensor->GetOriginShape();
+    uint32_t w1TensorDims = w1OriginShape.GetDimNum();
+    uint32_t N = static_cast<uint32_t>(w1OriginShape.GetDim(w1TensorDims - 1));
 
     uint32_t expertPerRank = GetDynamicInputTensorListLen(context, WEIGHT1_INDEX);
     for (uint32_t i = 0; i < expertPerRank; i++) {
@@ -1106,15 +1109,15 @@ static ge::graphStatus CheckWeight1Input(gert::TilingContext* context, int64_t h
         auto wTensorI = context->GetDynamicInputTensor(WEIGHT1_INDEX, i);
         OP_TILING_CHECK(wTensorI == nullptr, OP_LOGE_WITH_INVALID_INPUT(K_OP_NAME, tensorName.c_str()),
                         return GRAPH_FAILED);
-        OP_TILING_CHECK(
-            wTensorI->GetOriginShape().GetDimNum() != TWO_DIMS,
-            OP_LOGE_FOR_INVALID_SHAPEDIM(K_OP_NAME, tensorName.c_str(),
-                                         std::to_string(wTensorI->GetOriginShape().GetDimNum()).c_str(), "2D"),
-            return GRAPH_FAILED);
-        int64_t w1IDim0 = wTensorI->GetStorageShape().GetDim(0);
+        const auto& originShapeI = wTensorI->GetOriginShape();
+        OP_TILING_CHECK(originShapeI.GetDimNum() != TWO_DIMS,
+                        OP_LOGE_FOR_INVALID_SHAPEDIM(K_OP_NAME, tensorName.c_str(),
+                                                     std::to_string(originShapeI.GetDimNum()).c_str(), "2D"),
+                        return GRAPH_FAILED);
+        int64_t w1IDim0 = originShapeI.GetDim(0);
         OP_TILING_CHECK(w1IDim0 != hiddenSize,
                         OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
-                            K_OP_NAME, tensorName.c_str(), Ops::Base::ToString(wTensorI->GetStorageShape()).c_str(),
+                            K_OP_NAME, tensorName.c_str(), Ops::Base::ToString(originShapeI).c_str(),
                             ("dim0 must equal hidden_size (" + std::to_string(hiddenSize) + ")").c_str()),
                         return GRAPH_FAILED);
     }
@@ -1134,21 +1137,21 @@ static ge::graphStatus CheckWeight2TensorShapes(gert::TilingContext* context, in
         auto wTensorI = context->GetDynamicInputTensor(WEIGHT2_INDEX, i);
         OP_TILING_CHECK(wTensorI == nullptr, OP_LOGE_WITH_INVALID_INPUT(K_OP_NAME, tensorName.c_str()),
                         return GRAPH_FAILED);
-        OP_TILING_CHECK(
-            wTensorI->GetOriginShape().GetDimNum() != TWO_DIMS,
-            OP_LOGE_FOR_INVALID_SHAPEDIM(K_OP_NAME, tensorName.c_str(),
-                                         std::to_string(wTensorI->GetOriginShape().GetDimNum()).c_str(), "2D"),
-            return GRAPH_FAILED);
-        int64_t w2IDim0 = wTensorI->GetStorageShape().GetDim(0);
-        int64_t w2IDim1 = wTensorI->GetStorageShape().GetDim(1);
+        const auto& originShapeI = wTensorI->GetOriginShape();
+        OP_TILING_CHECK(originShapeI.GetDimNum() != TWO_DIMS,
+                        OP_LOGE_FOR_INVALID_SHAPEDIM(K_OP_NAME, tensorName.c_str(),
+                                                     std::to_string(originShapeI.GetDimNum()).c_str(), "2D"),
+                        return GRAPH_FAILED);
+        int64_t w2IDim0 = originShapeI.GetDim(0);
+        int64_t w2IDim1 = originShapeI.GetDim(1);
         OP_TILING_CHECK(w2IDim0 != n2,
                         OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
-                            K_OP_NAME, tensorName.c_str(), Ops::Base::ToString(wTensorI->GetStorageShape()).c_str(),
+                            K_OP_NAME, tensorName.c_str(), Ops::Base::ToString(originShapeI).c_str(),
                             ("dim0 must equal intermediate_hidden (" + std::to_string(n2) + ")").c_str()),
                         return GRAPH_FAILED);
         OP_TILING_CHECK(w2IDim1 != hiddenSize,
                         OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
-                            K_OP_NAME, tensorName.c_str(), Ops::Base::ToString(wTensorI->GetStorageShape()).c_str(),
+                            K_OP_NAME, tensorName.c_str(), Ops::Base::ToString(originShapeI).c_str(),
                             ("dim1 must equal hidden_size (" + std::to_string(hiddenSize) + ")").c_str()),
                         return GRAPH_FAILED);
     }
@@ -1212,13 +1215,13 @@ static ge::graphStatus CheckWeight2Input(gert::TilingContext* context, int64_t h
     uint32_t n2 = N / 2;
     OP_TILING_CHECK(n2 % INTERMEDIATE_HIDDEN_ALIGN != 0,
                     OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(K_OP_NAME, "weight2",
-                                                          Ops::Base::ToString(w2Tensor->GetStorageShape()).c_str(),
+                                                          Ops::Base::ToString(w2Tensor->GetOriginShape()).c_str(),
                                                           "dim0 (intermediate_hidden) must be aligned to 128"),
                     return GRAPH_FAILED);
 
     OP_TILING_CHECK(n2 < MIN_INTERMEDIATE_HIDDEN || n2 > MAX_INTERMEDIATE_HIDDEN,
                     OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(K_OP_NAME, "weight2",
-                                                          Ops::Base::ToString(w2Tensor->GetStorageShape()).c_str(),
+                                                          Ops::Base::ToString(w2Tensor->GetOriginShape()).c_str(),
                                                           "dim0 (intermediate_hidden) must be in [256, 4096]"),
                     return GRAPH_FAILED);
 
