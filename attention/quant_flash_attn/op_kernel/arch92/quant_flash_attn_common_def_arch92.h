@@ -172,9 +172,6 @@ static constexpr ConfigParams ConfigValue[] = {{inferS1TemplateType::Aligned128,
 #define QFA_HIFP4_FP16_PREFILL 10
 #define QFA_HIFP4_FP16_DECODE 11
 
-#define false 0
-#define true 1
-
 struct FDparamsX {
     uint32_t fdCoreEnable;
     uint32_t fdBN2Idx;

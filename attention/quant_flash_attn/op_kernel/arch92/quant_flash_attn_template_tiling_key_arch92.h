@@ -43,8 +43,8 @@ ASCENDC_TPL_ARGS_DECL(QuantFlashAttn,
                       //    2: QFA_MXFP8_FP32_DECODE
                       ASCENDC_TPL_UINT_DECL(QuantMode, ASCENDC_TPL_5_BW, ASCENDC_TPL_UI_RANGE, 1, 0, 31),
                       //    HasAttenMask
-                      //    false / true
-                      ASCENDC_TPL_BOOL_DECL(HasAttenMask, false, true),
+                      //    0 / 1
+                      ASCENDC_TPL_BOOL_DECL(HasAttenMask, 0, 1),
                       //    KvLayoutType (2-bit)
                       //    0: KvLayoutType_NO_PA
                       //    1: KvLayoutType_PA_BBND
@@ -52,10 +52,10 @@ ASCENDC_TPL_ARGS_DECL(QuantFlashAttn,
                       //    3: KvLayoutType_PA_NZ
                       ASCENDC_TPL_UINT_DECL(KvLayoutType, ASCENDC_TPL_2_BW, ASCENDC_TPL_UI_RANGE, 1, 0, 3),
                       //    IsFd
-                      //    公共声明保留 false/true：HiFP4 选择 false，MXFP8 统一选择 true。
-                      ASCENDC_TPL_BOOL_DECL(IsFd, false, true),
+                      //    公共声明保留 0/1：HiFP4 选择 0，MXFP8 统一选择 1。
+                      ASCENDC_TPL_BOOL_DECL(IsFd, 0, 1),
                       //    HasVTail：独立控制尾窗特化，与 arch35 保持一致。
-                      ASCENDC_TPL_BOOL_DECL(HasVTail, false, true));
+                      ASCENDC_TPL_BOOL_DECL(HasVTail, 0, 1));
 
 ASCENDC_TPL_SEL(
     // MXFP8 DN 完整头，D64/128/256，普通主段。
@@ -66,10 +66,10 @@ ASCENDC_TPL_SEL(
                                               Config_S1Aligned128_S2Aligned512_DAligned128_DVAligned128,
                                               Config_S1Aligned128_S2Aligned256_DAligned256_DVAligned256),
                          ASCENDC_TPL_UINT_SEL(QuantMode, ASCENDC_TPL_UI_LIST, QFA_MXFP8_FP32_PREFILL),
-                         ASCENDC_TPL_BOOL_SEL(HasAttenMask, false, true),
+                         ASCENDC_TPL_BOOL_SEL(HasAttenMask, 0, 1),
                          ASCENDC_TPL_UINT_SEL(KvLayoutType, ASCENDC_TPL_UI_LIST, KvLayoutType_NO_PA,
                                               KvLayoutType_PA_BBND, KvLayoutType_PA_BNBD, KvLayoutType_PA_NZ),
-                         ASCENDC_TPL_BOOL_SEL(IsFd, true), ASCENDC_TPL_BOOL_SEL(HasVTail, false),
+                         ASCENDC_TPL_BOOL_SEL(IsFd, 1), ASCENDC_TPL_BOOL_SEL(HasVTail, 0),
                          ASCENDC_TPL_TILING_STRUCT_SEL(QuantFlashAttnTilingData)),
     // MXFP8 DN 完整头，D72 排除 NZ，普通主段。
     ASCENDC_TPL_ARGS_SEL(ASCENDC_TPL_UINT_SEL(InOutLayoutType, ASCENDC_TPL_UI_LIST, InOutLayoutType_TND,
@@ -77,10 +77,10 @@ ASCENDC_TPL_SEL(
                          ASCENDC_TPL_UINT_SEL(Config, ASCENDC_TPL_UI_LIST,
                                               Config_S1Aligned128_S2Aligned512_DAligned72_DVAligned72),
                          ASCENDC_TPL_UINT_SEL(QuantMode, ASCENDC_TPL_UI_LIST, QFA_MXFP8_FP32_PREFILL),
-                         ASCENDC_TPL_BOOL_SEL(HasAttenMask, false, true),
+                         ASCENDC_TPL_BOOL_SEL(HasAttenMask, 0, 1),
                          ASCENDC_TPL_UINT_SEL(KvLayoutType, ASCENDC_TPL_UI_LIST, KvLayoutType_NO_PA,
                                               KvLayoutType_PA_BBND, KvLayoutType_PA_BNBD),
-                         ASCENDC_TPL_BOOL_SEL(IsFd, true), ASCENDC_TPL_BOOL_SEL(HasVTail, false),
+                         ASCENDC_TPL_BOOL_SEL(IsFd, 1), ASCENDC_TPL_BOOL_SEL(HasVTail, 0),
                          ASCENDC_TPL_TILING_STRUCT_SEL(QuantFlashAttnTilingData)),
     // MXFP8 ND 合轴，D64/128/256，普通主段。
     ASCENDC_TPL_ARGS_SEL(
@@ -89,20 +89,20 @@ ASCENDC_TPL_SEL(
                              Config_S1Aligned64_S2Aligned512_DAligned128_DVAligned128,
                              Config_S1Aligned64_S2Aligned512_DAligned256_DVAligned256),
         ASCENDC_TPL_UINT_SEL(QuantMode, ASCENDC_TPL_UI_LIST, QFA_MXFP8_FP32_DECODE),
-        ASCENDC_TPL_BOOL_SEL(HasAttenMask, false, true),
+        ASCENDC_TPL_BOOL_SEL(HasAttenMask, 0, 1),
         ASCENDC_TPL_UINT_SEL(KvLayoutType, ASCENDC_TPL_UI_LIST, KvLayoutType_NO_PA, KvLayoutType_PA_BBND,
                              KvLayoutType_PA_BNBD, KvLayoutType_PA_NZ),
-        ASCENDC_TPL_BOOL_SEL(IsFd, true), ASCENDC_TPL_BOOL_SEL(HasVTail, false),
+        ASCENDC_TPL_BOOL_SEL(IsFd, 1), ASCENDC_TPL_BOOL_SEL(HasVTail, 0),
         ASCENDC_TPL_TILING_STRUCT_SEL(QuantFlashAttnTilingData)),
     // MXFP8 ND 合轴，D72 排除 NZ，普通主段。
     ASCENDC_TPL_ARGS_SEL(
         ASCENDC_TPL_UINT_SEL(InOutLayoutType, ASCENDC_TPL_UI_LIST, InOutLayoutType_TND, InOutLayoutType_BSND),
         ASCENDC_TPL_UINT_SEL(Config, ASCENDC_TPL_UI_LIST, Config_S1Aligned64_S2Aligned512_DAligned72_DVAligned72),
         ASCENDC_TPL_UINT_SEL(QuantMode, ASCENDC_TPL_UI_LIST, QFA_MXFP8_FP32_DECODE),
-        ASCENDC_TPL_BOOL_SEL(HasAttenMask, false, true),
+        ASCENDC_TPL_BOOL_SEL(HasAttenMask, 0, 1),
         ASCENDC_TPL_UINT_SEL(KvLayoutType, ASCENDC_TPL_UI_LIST, KvLayoutType_NO_PA, KvLayoutType_PA_BBND,
                              KvLayoutType_PA_BNBD),
-        ASCENDC_TPL_BOOL_SEL(IsFd, true), ASCENDC_TPL_BOOL_SEL(HasVTail, false),
+        ASCENDC_TPL_BOOL_SEL(IsFd, 1), ASCENDC_TPL_BOOL_SEL(HasVTail, 0),
         ASCENDC_TPL_TILING_STRUCT_SEL(QuantFlashAttnTilingData)),
     // MXFP8 DN 完整头，D64/128/256，尾窗仅支持 PA。
     ASCENDC_TPL_ARGS_SEL(ASCENDC_TPL_UINT_SEL(InOutLayoutType, ASCENDC_TPL_UI_LIST, InOutLayoutType_TND,
@@ -112,10 +112,10 @@ ASCENDC_TPL_SEL(
                                               Config_S1Aligned128_S2Aligned512_DAligned128_DVAligned128,
                                               Config_S1Aligned128_S2Aligned256_DAligned256_DVAligned256),
                          ASCENDC_TPL_UINT_SEL(QuantMode, ASCENDC_TPL_UI_LIST, QFA_MXFP8_FP32_PREFILL),
-                         ASCENDC_TPL_BOOL_SEL(HasAttenMask, false, true),
+                         ASCENDC_TPL_BOOL_SEL(HasAttenMask, 0, 1),
                          ASCENDC_TPL_UINT_SEL(KvLayoutType, ASCENDC_TPL_UI_LIST, KvLayoutType_PA_BBND,
                                               KvLayoutType_PA_BNBD, KvLayoutType_PA_NZ),
-                         ASCENDC_TPL_BOOL_SEL(IsFd, true), ASCENDC_TPL_BOOL_SEL(HasVTail, true),
+                         ASCENDC_TPL_BOOL_SEL(IsFd, 1), ASCENDC_TPL_BOOL_SEL(HasVTail, 1),
                          ASCENDC_TPL_TILING_STRUCT_SEL(QuantFlashAttnTilingData)),
     // MXFP8 DN 完整头，D72 排除 NZ，尾窗仅支持 PA。
     ASCENDC_TPL_ARGS_SEL(
@@ -123,9 +123,9 @@ ASCENDC_TPL_SEL(
                              InOutLayoutType_BNSD),
         ASCENDC_TPL_UINT_SEL(Config, ASCENDC_TPL_UI_LIST, Config_S1Aligned128_S2Aligned512_DAligned72_DVAligned72),
         ASCENDC_TPL_UINT_SEL(QuantMode, ASCENDC_TPL_UI_LIST, QFA_MXFP8_FP32_PREFILL),
-        ASCENDC_TPL_BOOL_SEL(HasAttenMask, false, true),
+        ASCENDC_TPL_BOOL_SEL(HasAttenMask, 0, 1),
         ASCENDC_TPL_UINT_SEL(KvLayoutType, ASCENDC_TPL_UI_LIST, KvLayoutType_PA_BBND, KvLayoutType_PA_BNBD),
-        ASCENDC_TPL_BOOL_SEL(IsFd, true), ASCENDC_TPL_BOOL_SEL(HasVTail, true),
+        ASCENDC_TPL_BOOL_SEL(IsFd, 1), ASCENDC_TPL_BOOL_SEL(HasVTail, 1),
         ASCENDC_TPL_TILING_STRUCT_SEL(QuantFlashAttnTilingData)),
     // MXFP8 ND 合轴，D64/128/256，尾窗仅支持 PA。
     ASCENDC_TPL_ARGS_SEL(
@@ -134,44 +134,44 @@ ASCENDC_TPL_SEL(
                              Config_S1Aligned64_S2Aligned512_DAligned128_DVAligned128,
                              Config_S1Aligned64_S2Aligned512_DAligned256_DVAligned256),
         ASCENDC_TPL_UINT_SEL(QuantMode, ASCENDC_TPL_UI_LIST, QFA_MXFP8_FP32_DECODE),
-        ASCENDC_TPL_BOOL_SEL(HasAttenMask, false, true),
+        ASCENDC_TPL_BOOL_SEL(HasAttenMask, 0, 1),
         ASCENDC_TPL_UINT_SEL(KvLayoutType, ASCENDC_TPL_UI_LIST, KvLayoutType_PA_BBND, KvLayoutType_PA_BNBD,
                              KvLayoutType_PA_NZ),
-        ASCENDC_TPL_BOOL_SEL(IsFd, true), ASCENDC_TPL_BOOL_SEL(HasVTail, true),
+        ASCENDC_TPL_BOOL_SEL(IsFd, 1), ASCENDC_TPL_BOOL_SEL(HasVTail, 1),
         ASCENDC_TPL_TILING_STRUCT_SEL(QuantFlashAttnTilingData)),
     // MXFP8 ND 合轴，D72 排除 NZ，尾窗仅支持 PA。
     ASCENDC_TPL_ARGS_SEL(
         ASCENDC_TPL_UINT_SEL(InOutLayoutType, ASCENDC_TPL_UI_LIST, InOutLayoutType_TND, InOutLayoutType_BSND),
         ASCENDC_TPL_UINT_SEL(Config, ASCENDC_TPL_UI_LIST, Config_S1Aligned64_S2Aligned512_DAligned72_DVAligned72),
         ASCENDC_TPL_UINT_SEL(QuantMode, ASCENDC_TPL_UI_LIST, QFA_MXFP8_FP32_DECODE),
-        ASCENDC_TPL_BOOL_SEL(HasAttenMask, false, true),
+        ASCENDC_TPL_BOOL_SEL(HasAttenMask, 0, 1),
         ASCENDC_TPL_UINT_SEL(KvLayoutType, ASCENDC_TPL_UI_LIST, KvLayoutType_PA_BBND, KvLayoutType_PA_BNBD),
-        ASCENDC_TPL_BOOL_SEL(IsFd, true), ASCENDC_TPL_BOOL_SEL(HasVTail, true),
+        ASCENDC_TPL_BOOL_SEL(IsFd, 1), ASCENDC_TPL_BOOL_SEL(HasVTail, 1),
         ASCENDC_TPL_TILING_STRUCT_SEL(QuantFlashAttnTilingData)),
     // HiF4 level1 dynamic quant(sOuterBase=256, sInnerBase=128)
     ASCENDC_TPL_ARGS_SEL(ASCENDC_TPL_UINT_SEL(InOutLayoutType, ASCENDC_TPL_UI_LIST, InOutLayoutType_BNSD_BNSD),
                          ASCENDC_TPL_UINT_SEL(Config, ASCENDC_TPL_UI_LIST,
                                               Config_S1Aligned256_S2Aligned128_DAligned128_DVAligned128),
                          ASCENDC_TPL_UINT_SEL(QuantMode, ASCENDC_TPL_UI_LIST, QFA_HIF4_LEVEL1_FP16_PREFILL),
-                         ASCENDC_TPL_BOOL_SEL(HasAttenMask, false, true),
+                         ASCENDC_TPL_BOOL_SEL(HasAttenMask, 0, 1),
                          ASCENDC_TPL_UINT_SEL(KvLayoutType, ASCENDC_TPL_UI_LIST, KvLayoutType_NO_PA),
-                         ASCENDC_TPL_BOOL_SEL(IsFd, false), ASCENDC_TPL_BOOL_SEL(HasVTail, false),
+                         ASCENDC_TPL_BOOL_SEL(IsFd, 0), ASCENDC_TPL_BOOL_SEL(HasVTail, 0),
                          ASCENDC_TPL_TILING_STRUCT_SEL(QuantFlashAttnTilingData)),
     // HiF4 static quant(sOuterBase=128, sInnerBase=1024)
     ASCENDC_TPL_ARGS_SEL(ASCENDC_TPL_UINT_SEL(InOutLayoutType, ASCENDC_TPL_UI_LIST, InOutLayoutType_BNSD_BNSD),
                          ASCENDC_TPL_UINT_SEL(Config, ASCENDC_TPL_UI_LIST,
                                               Config_S1Aligned128_S2Aligned1024_DAligned128_DVAligned128),
                          ASCENDC_TPL_UINT_SEL(QuantMode, ASCENDC_TPL_UI_LIST, QFA_HIFP4_FP16_PREFILL),
-                         ASCENDC_TPL_BOOL_SEL(HasAttenMask, false),
+                         ASCENDC_TPL_BOOL_SEL(HasAttenMask, 0),
                          ASCENDC_TPL_UINT_SEL(KvLayoutType, ASCENDC_TPL_UI_LIST, KvLayoutType_NO_PA),
-                         ASCENDC_TPL_BOOL_SEL(IsFd, false), ASCENDC_TPL_BOOL_SEL(HasVTail, false),
+                         ASCENDC_TPL_BOOL_SEL(IsFd, 0), ASCENDC_TPL_BOOL_SEL(HasVTail, 0),
                          ASCENDC_TPL_TILING_STRUCT_SEL(QuantFlashAttnTilingData)),
     ASCENDC_TPL_ARGS_SEL(ASCENDC_TPL_UINT_SEL(InOutLayoutType, ASCENDC_TPL_UI_LIST, InOutLayoutType_TND_TND),
                          ASCENDC_TPL_UINT_SEL(Config, ASCENDC_TPL_UI_LIST,
                                               Config_S1Aligned64_S2Aligned1024_DAligned128_DVAligned128),
                          ASCENDC_TPL_UINT_SEL(QuantMode, ASCENDC_TPL_UI_LIST, QFA_HIFP4_FP16_DECODE),
-                         ASCENDC_TPL_BOOL_SEL(HasAttenMask, false, true),
+                         ASCENDC_TPL_BOOL_SEL(HasAttenMask, 0, 1),
                          ASCENDC_TPL_UINT_SEL(KvLayoutType, ASCENDC_TPL_UI_LIST, KvLayoutType_PA_NZ),
-                         ASCENDC_TPL_BOOL_SEL(IsFd, true), ASCENDC_TPL_BOOL_SEL(HasVTail, false),
+                         ASCENDC_TPL_BOOL_SEL(IsFd, 1), ASCENDC_TPL_BOOL_SEL(HasVTail, 0),
                          ASCENDC_TPL_TILING_STRUCT_SEL(QuantFlashAttnTilingData)));
 #endif // QUANT_FLASH_ATTN_TEMPLATE_TILING_KEY_ARCH92_H_

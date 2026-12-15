@@ -748,7 +748,6 @@ public:
         constexpr uint32_t singleProcessSOuterSize = mBaseSize >> 1;
         constexpr uint32_t actCopyCount = (singleProcessSOuterSize + elementSize - 1) / elementSize;
         constexpr uint32_t actVec0Align32 = mBaseSize >> 1;
-        uint32_t s2RealSizeAlign = (((runInfo.actSingleLoopS2Size + 63) >> 6) << 6);
         for (uint32_t i = 0; i < actCopyCount; i++) {
             uint32_t dstOffset = 32 * s2BaseSizeCur * i + subLoopOffset;
             if (constInfo_.subBlockIdx == 1) {
@@ -1095,7 +1094,6 @@ public:
         uint64_t pScaleSubLoopOffset = pScaleDataLen * 2;
         uint16_t copyCount = actVecMSizeAlign16 / 16;
         uint64_t vecOffset = constInfo_.subBlockIdx * pScaleDataLen;
-        uint16_t dstStride = s2BaseSizeCur / MXFP_GROUP_SIZE / 2 - 1;
         constexpr uint32_t copyTimes = s2BaseSizeCur / MXFP_GROUP_SIZE / 2;
         if ((runInfo.actSingleLoopS2Size > s2SplitSize) && (subLoop % 2 == 1)) {
             for (uint16_t i = 0; i < copyTimes; i++) {
@@ -1118,8 +1116,8 @@ public:
             int64_t dstOffset = constInfo_.subBlockIdx * (blockBytes / sizeof(INPUT_T)) * actVecMSizeAlign16 +
                                 s2BaseSizeCur * mBaseSize * subLoop;
             DataCopy(mm2AL1Tensor[dstOffset], stage1CastTensor,
-                     {s2BaseSizeCur / 32, (uint16_t)actVecMSizeAlign16, (uint16_t)(vec1Srcstride - actVecMSizeAlign16),
-                      (uint16_t)(mBaseSize - actVecMSizeAlign16)});
+                     {s2BaseSizeCur / MXFP_GROUP_SIZE, (uint16_t)actVecMSizeAlign16,
+                      (uint16_t)(vec1Srcstride - actVecMSizeAlign16), (uint16_t)(mBaseSize - actVecMSizeAlign16)});
         }
         SetFlag<HardEvent::MTE3_V>(MTE3_V_EVENT2 + static_cast<uint32_t>(stage1Offset));
 
@@ -1661,6 +1659,7 @@ public:
                     LocalTensor<uint8_t>(TPosition::VECCALC, addr, 256U);
                 addr += 256U;
                 LocalTensor<uint8_t> indexes = vselrIndexesBuf_[static_cast<int>(VselrIndexEnum::DN_INDEX)];
+                // 256: 256 个 uint8 索引按 4 路解交织排列: 第 i 组(64 个)取模 4 余 i 的元素(i + 4*j)，供 vselr 使用
                 for (int i = 0; i < 4; i++) {
                     for (int j = 0; j < (256 >> 2); j++) {
                         indexes.SetValue(i * (256 >> 2) + j, i + (j << 2));
@@ -1676,7 +1675,7 @@ public:
                 addr += 64U;
                 LocalTensor<uint8_t> indexes =
                     vselrIndexesBuf_[static_cast<int>(VselrIndexEnum::GT_64_AND_LTE_128_INDEX)];
-                indexes.SetValue(0, 0x7f);
+                // 128: 128 个 uint8 索引按步长 2 交错排列(0,2,...,254)，供 vselr 按该模式取数
                 for (int i = 0; i < 128; i++) {
                     indexes.SetValue(i, i * 2);
                 }

@@ -20,9 +20,6 @@
 #include "err/ops_err.h"
 #include "qfa_tiling_info_parser.h"
 
-using std::map;
-using std::pair;
-using std::string;
 using namespace ge;
 using namespace Ops::Base;
 namespace optiling {

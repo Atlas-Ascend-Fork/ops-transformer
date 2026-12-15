@@ -903,11 +903,11 @@ public:
         fixpipeParams.nSize = (constInfo_.dSizeV + 7) >> 3 << 3;
 
         if constexpr (!USE_DN) {
-            fixpipeParams.mSize = ((runInfo.actMSize + 15) / 16) * 16;
-            fixpipeParams.srcStride = ((runInfo.actMSize + 15) / 16) * 16;
+            fixpipeParams.mSize = (runInfo.actMSize + 15) >> 4 << 4;
+            fixpipeParams.srcStride = (runInfo.actMSize + 15) >> 4 << 4;
         } else {
             fixpipeParams.mSize = mBaseSize;
-            fixpipeParams.srcStride = ((mBaseSize + 15) / 16) * 16;
+            fixpipeParams.srcStride = (mBaseSize + 15) >> 4 << 4;
         }
 
         fixpipeParams.dstStride = ((uint32_t)dVTemplateType + 15) >> 4 << 4;

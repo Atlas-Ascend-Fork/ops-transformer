@@ -157,7 +157,7 @@ void QuantFlashAttnTilingImpl::UpdateTilingKeyConfig()
 
     if (dSize <= DSIZE_64) {
         dSize = DSIZE_64;
-    } else if (dSize <= 72) {
+    } else if (dSize <= DSIZE_72) {
         dSize = DSIZE_72;
     } else if (dSize <= DSIZE_128) {
         dSize = DSIZE_128;
@@ -173,7 +173,7 @@ void QuantFlashAttnTilingImpl::UpdateTilingKeyConfig()
 
     if (dVsize <= DSIZE_64) {
         dVsize = DSIZE_64;
-    } else if (dVsize <= 72) {
+    } else if (dVsize <= DSIZE_72) {
         dVsize = DSIZE_72;
     } else if (dVsize <= DSIZE_128) {
         dVsize = DSIZE_128;
@@ -269,7 +269,6 @@ void QuantFlashAttnTilingImpl::CalcWorkspaceSize()
     size_t sysWorkspaceSize = platformInfo_.defaultSysWorkspaceSize;
     uint32_t mSize = sOuterFactor_ * platformInfo_.cvRatio;
     uint32_t dSize = qfaInfo_->vHeadDim;
-    uint32_t dVBasicBlock = 0;
     workspaceSize_ = sysWorkspaceSize;
 
     if (qfaInfo_->pageAttentionFlag) {
@@ -278,11 +277,14 @@ void QuantFlashAttnTilingImpl::CalcWorkspaceSize()
     }
 
     if (flashDecodeFlag_) {
-        uint32_t faTmpAttenGmSize = numBlocks_ * 2 * mSize * dSize;
-        uint32_t fatmpResLseGmSize = numBlocks_ * 2 * mSize * 8;
+        // 32 位乘法在大 shape 下先溢出再转 size_t，用 uint64_t 承接乘积（与 HIF8/arch92 对齐）
+        constexpr uint32_t fdBroadcastElements = 8U; // 每行统计量复制为 8 个 float
+        const uint64_t faTmpAttenGmSize = static_cast<uint64_t>(numBlocks_) * 2 * mSize * dSize;
+        const uint64_t fatmpResLseGmSize = static_cast<uint64_t>(numBlocks_) * 2 * mSize * fdBroadcastElements;
         workspaceSize_ += (faTmpAttenGmSize + 2 * fatmpResLseGmSize) * sizeof(float);
-        tilingData_.baseTiling.quantFlashAttnWorkspaceParams.accumOutSize = faTmpAttenGmSize;
-        tilingData_.baseTiling.quantFlashAttnWorkspaceParams.logSumExpSize = fatmpResLseGmSize;
+        // tiling 字段为 uint32，此处显式转换
+        tilingData_.baseTiling.quantFlashAttnWorkspaceParams.accumOutSize = static_cast<uint32_t>(faTmpAttenGmSize);
+        tilingData_.baseTiling.quantFlashAttnWorkspaceParams.logSumExpSize = static_cast<uint32_t>(fatmpResLseGmSize);
     }
 
     OP_LOGI(qfaInfo_->opName, "Workspaces: %lu", workspaceSize_);
@@ -448,8 +450,8 @@ void QuantFlashAttnTilingImpl::PrintAllTilingData()
     OP_LOGD(qfaInfo_->opName, "blockSize:%d", paParams.blockSize);
     OP_LOGD(qfaInfo_->opName, "maxBlockNumPerBatch:%d", paParams.maxBlockNumPerBatch);
 
-    OP_LOGD(qfaInfo_->opName, "accumOutSize:%d", wsParams.accumOutSize);
-    OP_LOGD(qfaInfo_->opName, "logSumExpSize:%d", wsParams.logSumExpSize);
+    OP_LOGD(qfaInfo_->opName, "accumOutSize:%u", wsParams.accumOutSize);
+    OP_LOGD(qfaInfo_->opName, "logSumExpSize:%u", wsParams.logSumExpSize);
 
     OP_LOGD(qfaInfo_->opName, "hasVTail:%d", tilingData_.baseTiling.quantFlashAttnVTailParams.hasVTail);
     OP_LOGD(qfaInfo_->opName, "seqUsedKvTailSize:%d",

@@ -167,9 +167,6 @@ static constexpr ConfigParams ConfigValue[] = {
 #define QFA_GQA_FP8_FULLQUANT 6
 #define QFA_HIF8_FP32 0
 
-#define false 0
-#define true 1
-
 struct FDparamsX {
     uint32_t fdCoreEnable;
     uint32_t fdBN2Idx;
