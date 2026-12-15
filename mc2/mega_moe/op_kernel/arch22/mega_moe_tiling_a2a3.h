@@ -18,6 +18,9 @@
 
 #include "moe_permute_prologue/moe_permute_prologue_tiling.h"
 #include <cstdint>
+#ifndef __CCE__
+#include <cstdlib>
+#endif
 
 #ifdef __CCE__
 #define MEGA_MOE_POLICY_HOST_DEVICE __forceinline__[host, aicore]
@@ -60,8 +63,23 @@ enum class Platform : uint32_t {
     A3
 };
 
+// DeepSeek-V4.1-Flash W4A8 @ Atlas A2, single server: hidden 5120, gate/up 2 * 2304 = 4608,
+// 384 routed experts, topK 6, EP8. The sender-side MSD preprocess sizes its UB by hidden, so
+// this shape additionally relies on SelectMsdBatchRows (a2_a3_copy_helpers.hpp) to fit 192 KB UB.
+MEGA_MOE_POLICY_HOST_DEVICE constexpr bool MatchesDs41W4A8Shape(Platform platform, int64_t hiddenSize,
+                                                                int64_t firstProjectionWidth, int64_t expertCount,
+                                                                int64_t topK, int64_t epSize)
+{
+    return platform == Platform::A2 && hiddenSize == 5120 && firstProjectionWidth == 4608 && expertCount == 384 &&
+           topK == 6 && epSize == 8;
+}
+
 // The operator input checker validates BF16 input before either host or kernel uses this policy.
 // firstProjectionWidth is the gate/up output width (2 * intermediate size).
+// The list is keyed on platform and shape only: it tells whether a shape may take the batched dispatch
+// with some weight type, which is what a caller without weight information (the window estimate in the
+// torch extension) needs in order to reserve for the largest chunk. Whether a particular call may take
+// the batched dispatch is decided by SupportsBatchedDispatch below.
 MEGA_MOE_POLICY_HOST_DEVICE constexpr bool MatchesBatchedDispatchShape(Platform platform, int64_t hiddenSize,
                                                                        int64_t firstProjectionWidth,
                                                                        int64_t expertCount, int64_t topK,
@@ -71,20 +89,57 @@ MEGA_MOE_POLICY_HOST_DEVICE constexpr bool MatchesBatchedDispatchShape(Platform 
                        (epSize == 2 || epSize == 4 || epSize == 8);
     const bool large = hiddenSize == 2560 && firstProjectionWidth == 1280 && expertCount == 512 && topK == 10 &&
                        (epSize == 8 || (platform == Platform::A3 && epSize == 16));
-    return small || large;
+    return small || large ||
+           MatchesDs41W4A8Shape(platform, hiddenSize, firstProjectionWidth, expertCount, topK, epSize);
 }
 
+// Rollback switch of the Atlas A2 W4A8 batched dispatch: MEGA_MOE_DISABLE_BATCHED_DISPATCH=1 keeps the
+// legacy (non-batched) dispatch on the same build. It is read on every tiling call and only matters for
+// the A2 + W4A8 shapes that the whitelist above admits to the batched dispatch.
+#ifndef __CCE__
+inline bool BatchedDispatchDisabledByEnv()
+{
+    const char* env = std::getenv("MEGA_MOE_DISABLE_BATCHED_DISPATCH");
+    return env != nullptr && env[0] == '1' && env[1] == '\0';
+}
+#endif
+
+// Whether a call may take the batched dispatch: a listed shape together with the types it was validated
+// for. The BF16 output is required for every shape. The DeepSeek-V4.1-Flash entry on Atlas A2 is open to
+// W4A8 weights only (isW4A8): only that combination was validated, and the rollback switch
+// MEGA_MOE_DISABLE_BATCHED_DISPATCH covers A2 W4A8 shapes only. With other weights the shape keeps the
+// standard dispatch. The other entries do not depend on the weight type.
 MEGA_MOE_POLICY_HOST_DEVICE constexpr bool SupportsBatchedDispatch(Platform platform, int64_t hiddenSize,
                                                                    int64_t firstProjectionWidth, int64_t expertCount,
-                                                                   int64_t topK, int64_t epSize, bool bf16Output)
+                                                                   int64_t topK, int64_t epSize, bool bf16Output,
+                                                                   bool isW4A8)
 {
-    return bf16Output &&
-           MatchesBatchedDispatchShape(platform, hiddenSize, firstProjectionWidth, expertCount, topK, epSize);
+    if (!bf16Output) {
+        return false;
+    }
+    if (MatchesDs41W4A8Shape(platform, hiddenSize, firstProjectionWidth, expertCount, topK, epSize)) {
+        return isW4A8;
+    }
+    return MatchesBatchedDispatchShape(platform, hiddenSize, firstProjectionWidth, expertCount, topK, epSize);
 }
 
 MEGA_MOE_POLICY_HOST_DEVICE constexpr int64_t GetPermuteChunk(bool useBatchedDispatch)
 {
     return useBatchedDispatch ? BATCHED_PERMUTE_CHUNK_TOKENS : DEFAULT_PERMUTE_CHUNK_TOKENS;
+}
+
+// Largest batch in [0, 4] of the sender-MSD int8 -> int4 preprocess that fits ubBudgetBytes. One layout
+// takes 10 * batchRows * hiddenSize + 64 * batchRows + 320 bytes. 0 means that not even one row fits; the
+// caller then uses the row-wise preprocess.
+MEGA_MOE_POLICY_HOST_DEVICE constexpr uint32_t SelectMsdBatchRows(uint32_t hiddenSize, uint32_t ubBudgetBytes)
+{
+    for (uint32_t rows = 4; rows > 0; --rows) {
+        const uint64_t bytes = 10ULL * rows * hiddenSize + 64ULL * rows + 320ULL;
+        if (bytes <= ubBudgetBytes) {
+            return rows;
+        }
+    }
+    return 0;
 }
 constexpr uint32_t SMALL_DISPATCH_EXPERTS = 16;
 constexpr uint32_t DEFAULT_DISPATCH_EXPERTS = 8;

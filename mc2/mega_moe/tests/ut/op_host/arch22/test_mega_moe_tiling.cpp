@@ -8,6 +8,9 @@
  * See LICENSE in the root of the software repository for the full text of the License.
  */
 
+#include <algorithm>
+#include <array>
+#include <cstdlib>
 #include <iostream>
 #include <map>
 #include <vector>
@@ -58,6 +61,38 @@ void CheckFormalReport(const Reports& reports, const std::string& errorId,
         EXPECT_NE(fields.at(item.first).find(item.second), std::string::npos) << item.first;
     }
 }
+
+// Sets an environment variable for the lifetime of the object and restores the previous value afterwards.
+class ScopedEnv {
+public:
+    ScopedEnv(const char* name, const char* value)
+        : name_(name)
+    {
+        const char* old = std::getenv(name);
+        hadValue_ = old != nullptr;
+        oldValue_ = hadValue_ ? old : "";
+        Set(value);
+    }
+    ~ScopedEnv()
+    {
+        Set(hadValue_ ? oldValue_.c_str() : nullptr);
+    }
+    ScopedEnv(const ScopedEnv&) = delete;
+    ScopedEnv& operator=(const ScopedEnv&) = delete;
+
+private:
+    void Set(const char* value)
+    {
+        if (value != nullptr) {
+            (void)setenv(name_.c_str(), value, 1);
+        } else {
+            (void)unsetenv(name_.c_str());
+        }
+    }
+    std::string name_;
+    bool hadValue_{false};
+    std::string oldValue_;
+};
 
 } // namespace
 
@@ -576,7 +611,7 @@ TEST_F(MegaMoeArch22TilingTest, ActivationParamValidationWithLargeIntermediateHi
 
 static std::vector<gert::TilingContextPara::TensorDescription> BuildBf16Inputs(
     int64_t kBs, int64_t kHiddenSize, int64_t kIntermediateHidden, uint32_t kExpertPerRank,
-    uint32_t kSharedExpertNum = 0, int64_t sharedIntermediate = 0, bool withRankMask = false)
+    uint32_t kSharedExpertNum = 0, int64_t sharedIntermediate = 0, bool withRankMask = false, int64_t topK = 8)
 {
     const int64_t kN = 2 * kIntermediateHidden;
     const int64_t sharedN = sharedIntermediate > 0 ? sharedIntermediate * 2 : kN;
@@ -584,8 +619,8 @@ static std::vector<gert::TilingContextPara::TensorDescription> BuildBf16Inputs(
     std::vector<gert::TilingContextPara::TensorDescription> inputs;
     inputs.push_back({{{64}, {64}}, ge::DT_INT32, ge::FORMAT_ND});
     inputs.push_back({{{kBs, kHiddenSize}, {kBs, kHiddenSize}}, ge::DT_BF16, ge::FORMAT_ND});
-    inputs.push_back({{{kBs, 8}, {kBs, 8}}, ge::DT_INT32, ge::FORMAT_ND});
-    inputs.push_back({{{kBs, 8}, {kBs, 8}}, ge::DT_FLOAT, ge::FORMAT_ND});
+    inputs.push_back({{{kBs, topK}, {kBs, topK}}, ge::DT_INT32, ge::FORMAT_ND});
+    inputs.push_back({{{kBs, topK}, {kBs, topK}}, ge::DT_FLOAT, ge::FORMAT_ND});
     for (uint32_t i = 0; i < kExpertPerRank; ++i) {
         inputs.push_back({{{kHiddenSize, kN}, {kHiddenSize, kN}}, ge::DT_BF16, ge::FORMAT_ND});
     }
@@ -696,15 +731,17 @@ TEST_F(MegaMoeArch22TilingTest, MixedSharedExpertsWithIndependentIntermediate)
     }
 }
 
-static bool ExecuteA3Bf16Tiling(TilingInfo& info, int64_t bs, int64_t hidden, int64_t intermediate,
-                                uint32_t expertsPerRank, int64_t maxRecvTokens)
+// BF16 weights, EP8, no shared experts. On Atlas A2 max_recv_token_num is left to the operator (0).
+static bool ExecuteBf16Tiling(TilingInfo& info, int64_t bs, int64_t hidden, int64_t intermediate,
+                              uint32_t expertsPerRank, int64_t maxRecvTokens, const char* socVersion = "Ascend910_93",
+                              int64_t topK = 8, int64_t cclBufferSize = 2LL * 1024 * 1024 * 1024)
 {
     struct MegaMoeCompileInfo {};
     MegaMoeCompileInfo compileInfo;
     constexpr uint64_t coreNum = 24;
     constexpr uint64_t ubSize = 196608;
     constexpr int64_t ep = 8;
-    auto inputs = BuildBf16Inputs(bs, hidden, intermediate, expertsPerRank);
+    auto inputs = BuildBf16Inputs(bs, hidden, intermediate, expertsPerRank, 0, 0, false, topK);
     gert::TilingContextPara tilingContextPara(
         "MegaMoe", inputs,
         {
@@ -713,7 +750,7 @@ static bool ExecuteA3Bf16Tiling(TilingInfo& info, int64_t bs, int64_t hidden, in
         },
         {{"moe_expert_num", Ops::Transformer::AnyValue::CreateFrom<int64_t>(expertsPerRank * ep)},
          {"ep_world_size", Ops::Transformer::AnyValue::CreateFrom<int64_t>(ep)},
-         {"ccl_buffer_size", Ops::Transformer::AnyValue::CreateFrom<int64_t>(2LL * 1024 * 1024 * 1024)},
+         {"ccl_buffer_size", Ops::Transformer::AnyValue::CreateFrom<int64_t>(cclBufferSize)},
          {"max_recv_token_num", Ops::Transformer::AnyValue::CreateFrom<int64_t>(maxRecvTokens)},
          {"dispatch_quant_mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
          {"dispatch_quant_out_dtype",
@@ -730,7 +767,7 @@ static bool ExecuteA3Bf16Tiling(TilingInfo& info, int64_t bs, int64_t hidden, in
          {"transpose_weight2", Ops::Transformer::AnyValue::CreateFrom<bool>(false)},
          {"weight1_interleave", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)}},
         {1, 1, 1, 1, expertsPerRank, expertsPerRank, 1, 1, 1, 1, 0, 0, 1, 1, 1, 1, 1, 1}, {1, 1}, &compileInfo,
-        "Ascend910_93", coreNum, ubSize);
+        socVersion, coreNum, ubSize);
 
     Mc2Hcom::MC2HcomTopologyMocker::GetInstance().SetValues({{"rankNum", ep}});
     return ExecuteTiling(tilingContextPara, info);
@@ -739,7 +776,7 @@ static bool ExecuteA3Bf16Tiling(TilingInfo& info, int64_t bs, int64_t hidden, in
 TEST_F(MegaMoeArch22TilingTest, Bf16NoSharedExpertsWithAclnnPlaceholdersOnAscend910_93)
 {
     TilingInfo info;
-    ASSERT_TRUE(ExecuteA3Bf16Tiling(info, 32, 7168, 3072, 8, 64));
+    ASSERT_TRUE(ExecuteBf16Tiling(info, 32, 7168, 3072, 8, 64));
     ASSERT_EQ(info.tilingDataSize, sizeof(MegaMoeTilingDataNonQuant));
     const auto& data = reinterpret_cast<const MegaMoeTilingDataNonQuant*>(info.tilingData.get())->common;
     EXPECT_EQ(data.sharedExpertNum, 0U);
@@ -761,7 +798,7 @@ TEST_F(MegaMoeArch22TilingTest, A3Bf16CompactReceiveBudgetAndWorkspace)
     for (const auto& test : cases) {
         SCOPED_TRACE(testing::Message() << "max_recv_token_num=" << test.maxRecvTokens);
         TilingInfo batched;
-        ASSERT_TRUE(ExecuteA3Bf16Tiling(batched, tokens, hidden, 512, expertsPerRank, test.maxRecvTokens));
+        ASSERT_TRUE(ExecuteBf16Tiling(batched, tokens, hidden, 512, expertsPerRank, test.maxRecvTokens));
         ASSERT_EQ(batched.tilingDataSize, sizeof(MegaMoeTilingDataNonQuant));
         const auto& data = reinterpret_cast<const MegaMoeTilingDataNonQuant*>(batched.tilingData.get())->common;
         EXPECT_EQ(data.useBatchedDispatch, 1U);
@@ -771,7 +808,7 @@ TEST_F(MegaMoeArch22TilingTest, A3Bf16CompactReceiveBudgetAndWorkspace)
 
         // I = 1024 selects standard dispatch with the same two H-wide GMM buffers.
         TilingInfo standard;
-        ASSERT_TRUE(ExecuteA3Bf16Tiling(standard, tokens, hidden, 1024, expertsPerRank, test.maxRecvTokens));
+        ASSERT_TRUE(ExecuteBf16Tiling(standard, tokens, hidden, 1024, expertsPerRank, test.maxRecvTokens));
         ASSERT_EQ(standard.tilingDataSize, sizeof(MegaMoeTilingDataNonQuant));
         const auto& ref = reinterpret_cast<const MegaMoeTilingDataNonQuant*>(standard.tilingData.get())->common;
         EXPECT_EQ(ref.useBatchedDispatch, 0U);
@@ -1254,11 +1291,12 @@ static std::vector<gert::TilingContextPara::TensorDescription> BuildW4A8TilingIn
 
 static bool ExecuteW4A8Tiling(TilingInfo& info, const char* socVersion, int64_t hiddenSize, int64_t intermediateHidden,
                               uint32_t expertsPerRank, int64_t epWorldSize, int64_t topK, const std::string& activation,
-                              const std::vector<float>& activationParams, int64_t combineCommMode = 0)
+                              const std::vector<float>& activationParams, int64_t combineCommMode = 0,
+                              int64_t tokens = 8193)
 {
     struct MegaMoeCompileInfo {};
     MegaMoeCompileInfo compileInfo;
-    constexpr int64_t bs = 8193;
+    const int64_t bs = tokens;
     constexpr uint64_t coreNum = 32;
     constexpr uint64_t ubSize = 196608;
     constexpr int64_t kSufficientCclBuffer = 64LL * 1024 * 1024 * 1024;
@@ -1310,6 +1348,179 @@ TEST_F(MegaMoeArch22TilingTest, IntermediateHiddenValidation)
         SCOPED_TRACE(socVersion);
         EXPECT_TRUE(ExecuteW4A8Tiling(info, socVersion, 2048, 4096, 128, 2, 8, "swiglu", params));
         EXPECT_FALSE(ExecuteW4A8Tiling(info, socVersion, 2048, 4224, 128, 2, 8, "swiglu", params));
+    }
+}
+
+// Whether the tiling selected the batched dispatch. A failed tiling leaves info.tilingData empty, so the
+// check reports that and returns false instead of reading it.
+static bool UsesBatchedDispatch(const TilingInfo& info)
+{
+    if (info.tilingDataSize < sizeof(MegaMoeA2A3TilingData) || info.tilingData == nullptr) {
+        ADD_FAILURE() << "unexpected tiling data: size " << info.tilingDataSize;
+        return false;
+    }
+    return reinterpret_cast<const MegaMoeA2A3TilingData*>(info.tilingData.get())->useBatchedDispatch != 0U;
+}
+
+// DeepSeek-V4.1-Flash W4A8 on Atlas A2: hidden 5120, gate/up 2 * 2304 = 4608, 384 experts, topK 6, EP8.
+TEST_F(MegaMoeArch22TilingTest, A2W4A8LargeHiddenBatchedDispatch)
+{
+    using MegaMoeConfig::Platform;
+    EXPECT_TRUE(MegaMoeConfig::SupportsBatchedDispatch(Platform::A2, 5120, 4608, 384, 6, 8, true, true));
+    // The BF16 output and the exact shape are both required.
+    EXPECT_FALSE(MegaMoeConfig::SupportsBatchedDispatch(Platform::A2, 5120, 4608, 384, 6, 8, false, true));
+    EXPECT_FALSE(MegaMoeConfig::SupportsBatchedDispatch(Platform::A2, 5120, 4608, 384, 8, 8, true, true));
+    EXPECT_FALSE(MegaMoeConfig::SupportsBatchedDispatch(Platform::A2, 5120, 4608, 384, 6, 4, true, true));
+    EXPECT_FALSE(MegaMoeConfig::SupportsBatchedDispatch(Platform::A2, 4096, 4608, 384, 6, 8, true, true));
+    // On Atlas A2 this entry is open to W4A8 weights only, while the shape itself stays on the list.
+    EXPECT_FALSE(MegaMoeConfig::SupportsBatchedDispatch(Platform::A2, 5120, 4608, 384, 6, 8, true, false));
+    EXPECT_TRUE(MegaMoeConfig::MatchesBatchedDispatchShape(Platform::A2, 5120, 4608, 384, 6, 8));
+
+    ScopedEnv clearSwitch("MEGA_MOE_DISABLE_BATCHED_DISPATCH", "0");
+    const std::vector<float> params{std::numeric_limits<float>::max()};
+    TilingInfo info;
+    ASSERT_TRUE(ExecuteW4A8Tiling(info, "Ascend910B", 5120, 2304, 48, 8, 6, "swiglu", params));
+    ASSERT_EQ(info.tilingDataSize, sizeof(MegaMoeA2A3TilingData));
+    const auto* data = reinterpret_cast<const MegaMoeA2A3TilingData*>(info.tilingData.get());
+    EXPECT_TRUE(data->useBatchedDispatch);
+    ASSERT_EQ(info.workspaceSizes.size(), 1U);
+    EXPECT_GT(info.workspaceSizes[0], 0U);
+
+    // The batched layout is sized for chunks of BATCHED_PERMUTE_CHUNK_TOKENS (8192): 8192 tokens are one
+    // chunk and 8193 are two, so the two token counts below make the tiling check the batched layout on
+    // both sides of that chunk boundary. The expected values are the workspace sizes the tiling reports
+    // for this shape at these two token counts. Both token counts are tiled with and without the rollback
+    // switch, and the selected dispatch is read back each time, so that the comparison of the two
+    // workspaces is known to be made between the two paths.
+    struct WorkspaceAtTokens {
+        int64_t tokens;
+        uint64_t workspaceBytes;
+    };
+    constexpr WorkspaceAtTokens kExpected[]{{8192, 10086609408ULL}, {8193, 10087854976ULL}};
+    for (const auto& expected : kExpected) {
+        SCOPED_TRACE(expected.tokens);
+        TilingInfo batchedInfo;
+        ASSERT_TRUE(
+            ExecuteW4A8Tiling(batchedInfo, "Ascend910B", 5120, 2304, 48, 8, 6, "swiglu", params, 0, expected.tokens));
+        EXPECT_TRUE(UsesBatchedDispatch(batchedInfo));
+        ASSERT_EQ(batchedInfo.workspaceSizes.size(), 1U);
+        EXPECT_EQ(batchedInfo.workspaceSizes[0], expected.workspaceBytes);
+
+        // With the rollback switch the same shape takes the standard dispatch. With the batched dispatch
+        // on, the host also sizes the workspace for the standard dispatch and reports that size; the
+        // batched layout has to fit into it, otherwise the tiling fails. The reported workspace is
+        // therefore the same with and without the switch.
+        ScopedEnv on("MEGA_MOE_DISABLE_BATCHED_DISPATCH", "1");
+        TilingInfo legacyInfo;
+        ASSERT_TRUE(
+            ExecuteW4A8Tiling(legacyInfo, "Ascend910B", 5120, 2304, 48, 8, 6, "swiglu", params, 0, expected.tokens));
+        EXPECT_FALSE(UsesBatchedDispatch(legacyInfo));
+        ASSERT_EQ(legacyInfo.workspaceSizes.size(), 1U);
+        EXPECT_EQ(legacyInfo.workspaceSizes[0], batchedInfo.workspaceSizes[0]);
+    }
+}
+
+// Only the DeepSeek-V4.1-Flash entry on Atlas A2 depends on the weight type. The earlier entries take the
+// batched dispatch with any weight type, on both platforms.
+TEST_F(MegaMoeArch22TilingTest, BatchedDispatchWeightTypeGate)
+{
+    using MegaMoeConfig::Platform;
+    for (const bool isW4A8 : {false, true}) {
+        SCOPED_TRACE(isW4A8 ? "W4A8 weights" : "other weights");
+        EXPECT_TRUE(MegaMoeConfig::SupportsBatchedDispatch(Platform::A2, 2048, 1024, 256, 8, 2, true, isW4A8));
+        EXPECT_TRUE(MegaMoeConfig::SupportsBatchedDispatch(Platform::A2, 2048, 1024, 256, 8, 8, true, isW4A8));
+        EXPECT_TRUE(MegaMoeConfig::SupportsBatchedDispatch(Platform::A2, 2560, 1280, 512, 10, 8, true, isW4A8));
+        EXPECT_TRUE(MegaMoeConfig::SupportsBatchedDispatch(Platform::A3, 2048, 1024, 256, 8, 2, true, isW4A8));
+        EXPECT_TRUE(MegaMoeConfig::SupportsBatchedDispatch(Platform::A3, 2560, 1280, 512, 10, 16, true, isW4A8));
+    }
+    EXPECT_TRUE(MegaMoeConfig::SupportsBatchedDispatch(Platform::A2, 5120, 4608, 384, 6, 8, true, true));
+    EXPECT_FALSE(MegaMoeConfig::SupportsBatchedDispatch(Platform::A2, 5120, 4608, 384, 6, 8, true, false));
+}
+
+// The DeepSeek-V4.1-Flash shape with BF16 or INT8 weights keeps the standard dispatch on Atlas A2. The
+// Qwen3.6 entry, which was on the list before, takes the batched dispatch with BF16 weights as well.
+TEST_F(MegaMoeArch22TilingTest, A2BatchedDispatchWithOtherWeightTypes)
+{
+    constexpr int64_t tokens = 8193;
+    constexpr int64_t cclBytes = 64LL * 1024 * 1024 * 1024;
+    TilingInfo bf16;
+    ASSERT_TRUE(ExecuteBf16Tiling(bf16, tokens, 5120, 2304, 48, 0, "Ascend910B", 6, cclBytes));
+    EXPECT_FALSE(UsesBatchedDispatch(bf16));
+
+    TilingInfo int8;
+    RunQuantSharedExpertCase(ge::DT_INT8, false, false, ge::GRAPH_SUCCESS, 1024, 1024, false, false, false,
+                             ge::FORMAT_FRACTAL_NZ, "Ascend910B", tokens, false, 5120, 2304, 6, 8, 48, 0U,
+                             ge::DT_UNDEFINED, 0, false, false, 0, ge::DT_FLOAT, &int8, cclBytes, 4);
+    EXPECT_FALSE(UsesBatchedDispatch(int8));
+
+    TilingInfo qwen36Bf16;
+    ASSERT_TRUE(ExecuteBf16Tiling(qwen36Bf16, tokens, 2048, 512, 32, 0, "Ascend910B", 8, cclBytes));
+    EXPECT_TRUE(UsesBatchedDispatch(qwen36Bf16));
+}
+
+// A MoE shape in the terms used by the tiling: hidden size, gate/up output width per expert divided by two,
+// experts per rank, EP world size and topK.
+struct Shape {
+    int64_t hidden;
+    int64_t intermediate;
+    uint32_t expertsPerRank;
+    int64_t ep;
+    int64_t topK;
+};
+
+// One batch row of the sender-MSD int8 -> int4 preprocess takes 10 * hidden + 64 bytes, plus a fixed
+// 320 bytes: for hidden 2048 one row needs 20,864 bytes and four rows 82,496; for hidden 5120 three rows
+// need 154,112 bytes and four rows 205,376, more than the 192 KB UB of an Atlas A2 vector core.
+TEST_F(MegaMoeArch22TilingTest, MsdBatchRowsFitTheUbBudget)
+{
+    EXPECT_EQ(MegaMoeConfig::SelectMsdBatchRows(2048U, 20863U), 0U);
+    EXPECT_EQ(MegaMoeConfig::SelectMsdBatchRows(2048U, 20864U), 1U);
+    EXPECT_EQ(MegaMoeConfig::SelectMsdBatchRows(2048U, 82495U), 3U);
+    EXPECT_EQ(MegaMoeConfig::SelectMsdBatchRows(2048U, 82496U), 4U);
+    EXPECT_EQ(MegaMoeConfig::SelectMsdBatchRows(5120U, 154111U), 2U);
+    EXPECT_EQ(MegaMoeConfig::SelectMsdBatchRows(5120U, 154112U), 3U);
+    EXPECT_EQ(MegaMoeConfig::SelectMsdBatchRows(5120U, 205375U), 3U);
+    EXPECT_EQ(MegaMoeConfig::SelectMsdBatchRows(5120U, 205376U), 4U);
+}
+
+TEST_F(MegaMoeArch22TilingTest, A2W4A8BatchedDispatchRollbackSwitch)
+{
+    const std::vector<float> params{std::numeric_limits<float>::max()};
+    auto batched = [&params](const char* soc, const Shape& shape) {
+        TilingInfo info;
+        // A failed tiling leaves info.tilingData empty, so return before reading it.
+        if (!ExecuteW4A8Tiling(info, soc, shape.hidden, shape.intermediate, shape.expertsPerRank, shape.ep, shape.topK,
+                               "swiglu", params)) {
+            ADD_FAILURE() << "tiling failed: soc=" << soc << " hidden=" << shape.hidden;
+            return false;
+        }
+        EXPECT_EQ(info.tilingDataSize, sizeof(MegaMoeA2A3TilingData));
+        if (info.tilingDataSize != sizeof(MegaMoeA2A3TilingData) || info.tilingData == nullptr) {
+            ADD_FAILURE() << "unexpected tiling data: soc=" << soc << " hidden=" << shape.hidden;
+            return false;
+        }
+        return reinterpret_cast<const MegaMoeA2A3TilingData*>(info.tilingData.get())->useBatchedDispatch != 0U;
+    };
+    // DeepSeek-V4.1-Flash W4A8 and the already supported Qwen3.6 shape, both A2 + W4A8.
+    constexpr Shape kA2Shapes[]{{5120, 2304, 48, 8, 6}, {2048, 512, 32, 8, 8}};
+    {
+        ScopedEnv off("MEGA_MOE_DISABLE_BATCHED_DISPATCH", "0");
+        for (const auto& shape : kA2Shapes) {
+            EXPECT_TRUE(batched("Ascend910B", shape)) << "hidden=" << shape.hidden;
+        }
+    }
+    {
+        // =1 keeps the legacy dispatch for every A2 W4A8 shape; A3 is not affected.
+        ScopedEnv on("MEGA_MOE_DISABLE_BATCHED_DISPATCH", "1");
+        for (const auto& shape : kA2Shapes) {
+            EXPECT_FALSE(batched("Ascend910B", shape)) << "hidden=" << shape.hidden;
+        }
+        EXPECT_TRUE(batched("Ascend910_93", {2048, 512, 128, 2, 8}));
+    }
+    {
+        // Any other value leaves the batched dispatch on.
+        ScopedEnv other("MEGA_MOE_DISABLE_BATCHED_DISPATCH", "true");
+        EXPECT_TRUE(batched("Ascend910B", kA2Shapes[0]));
     }
 }
 
