@@ -35,7 +35,7 @@ if("${CONDITION_UNIT}" STREQUAL "ascend950")
         COMPUTE_UNIT Ascend950PR_9599
         OPTIONS -DENABLE_CV_COMM_VIA_SSBUF=true
     )
-elseif("${CONDITION_UNIT}" STREQUAL "ascend960dt")
+elseif("${CONDITION_UNIT}" STREQUAL "ascend960dt" OR "${CONDITION_UNIT}" STREQUAL "ascend960pr")
     set(quant_flash_mla_depends attention/common CACHE INTERNAL "Dependencies for quant_flash_mla")
 endif()
 

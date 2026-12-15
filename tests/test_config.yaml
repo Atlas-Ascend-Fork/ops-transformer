@@ -375,6 +375,7 @@ attention:
       - attention/quant_flash_mla/torch_extension
       - attention/quant_flash_mla/docs
       - attention/quant_flash_mla/op_host/arch92
+      - attention/quant_flash_mla/op_host/quant_flash_mla_def.cpp
     test:
       examples: False
       ut: True
