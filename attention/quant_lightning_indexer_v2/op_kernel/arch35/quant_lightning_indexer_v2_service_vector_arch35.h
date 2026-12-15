@@ -35,10 +35,13 @@ constexpr uint32_t LD_UB_TARGET_BYTES = 248 * 1024;
 #else
 constexpr uint32_t LD_UB_TARGET_BYTES = 376 * 1024;
 #endif
+constexpr uint32_t TRUNK_LEN_14K = 14336;
 constexpr uint32_t TRUNK_LEN_12K = 12288;
-constexpr uint32_t TRUNK_LEN_8K = 8192;
+constexpr uint32_t TRUNK_LEN_11K = 11264;
+constexpr uint32_t TRUNK_LEN_7P5K = 7680;
 constexpr uint32_t TRUNK_LEN_4K = 4096;
-constexpr uint32_t TRUNK_LEN_2K = 2048;
+constexpr uint32_t TRUNK_LEN_512 = 512;
+constexpr uint32_t TOPK_1P5K = 1536;
 constexpr uint32_t TOPK_2K = 2048;
 constexpr uint32_t TOPK_3K = 3072;
 constexpr uint32_t TOPK_4K = 4096;
@@ -305,12 +308,13 @@ __aicore__ inline void QLIV2Vector<QLIV2T>::InitParams(const struct QLIV2Common:
     maxBlockNumPerBatch_ = constInfo.maxBlockNumPerBatch;
     returnValueFlag = constInfo.returnValue;
     blockId_ = GetBlockIdx();
-    trunkLen_ = constInfo.sparseCount <= TOPK_2K ? TRUNK_LEN_16K :
-                constInfo.sparseCount <= TOPK_3K ? TRUNK_LEN_12K :
-                constInfo.sparseCount <= TOPK_4K ? TRUNK_LEN_8K :
-                constInfo.sparseCount <= TOPK_5K ? TRUNK_LEN_4K :
-                constInfo.sparseCount <= TOPK_6K ? TRUNK_LEN_2K :
-                                                   TRUNK_LEN_12K;
+    trunkLen_ = constInfo.sparseCount <= TOPK_1P5K ? TRUNK_LEN_16K :
+                constInfo.sparseCount <= TOPK_2K   ? TRUNK_LEN_14K :
+                constInfo.sparseCount <= TOPK_3K   ? TRUNK_LEN_11K :
+                constInfo.sparseCount <= TOPK_4K   ? TRUNK_LEN_7P5K :
+                constInfo.sparseCount <= TOPK_5K   ? TRUNK_LEN_4K :
+                constInfo.sparseCount <= TOPK_6K   ? TRUNK_LEN_512 :
+                                                     TRUNK_LEN_12K;
     topkCount_ = constInfo.sparseCount;
     topkCountAlign256_ = QLIV2Common::Align(constInfo.sparseCount, (uint64_t)256); // topkCount对齐到256
     topkCountAlign16_ = QLIV2Common::Align(constInfo.sparseCount, (uint64_t)16);   // topkCount对齐到16

@@ -816,14 +816,14 @@ __aicore__ inline void QLIV2Matmul<QLIV2T>::Fixp(uint64_t qliV2S1GmOffset, uint6
         fixpipeParams.mSize = mSize / CVRATIO; // M方向每个AIV一半
         fixpipeParams.srcStride = srcStride;
         fixpipeParams.dstStride = UB_BANK_DEPTH_STRIDE / sizeof(QK_T); // 落到同一个bank
-        fixpipeParams.params.ndNum = 1;
-        fixpipeParams.params.srcNdStride = 0;
-        fixpipeParams.params.dstNdStride = 0;
         // F322BF16和ReLU属于随路功能，不能与dualDstCtl同时使用，分别写入两个SUB BLOCK。
         fixpipeParams.dualDstCtl = 0;
         fixpipeParams.quantPre = F322BF16;
         fixpipeParams.reluEn = true;
 #if CVRATIO > 1
+        fixpipeParams.params.ndNum = 1;       // 两次 Fixpipe 分别写入两个子核，每次只搬一个 ND 块
+        fixpipeParams.params.srcNdStride = 0; // 单块搬运不使用 L0C 块间步长
+        fixpipeParams.params.dstNdStride = 0; // 单块搬运不使用 UB 块间步长
         fixpipeParams.subBlockId = 0;
         Fixpipe<QK_T, CL0_T, QLIV2_CFG_ROW_MAJOR_UB>(
             mm1ResUB_[(qliV2CubeRunInfo.loop % 2) * (UB_BANK_STRIDE / sizeof(QK_T))],
@@ -841,11 +841,11 @@ __aicore__ inline void QLIV2Matmul<QLIV2T>::Fixp(uint64_t qliV2S1GmOffset, uint6
                                  (UB_BANK_DEPTH_STRIDE / sizeof(QK_T)); // ping:bank0/1, pong:bank2/3
         fixpipeParams.mSize = blockM;
         fixpipeParams.dstStride = UB_BANK_DEPTH_STRIDE_1K / sizeof(QK_T); // 同bank下一depth
+        fixpipeParams.params.ndNum = 2;            // 一次搬两个 ND 块，分别对应 M 维的前半和后半
+        fixpipeParams.params.srcNdStride = blockM; // 两个半 M 块的起点间隔，单位为 16 个 L0C 元素
+        fixpipeParams.params.dstNdStride = UB_BANK_STRIDE / sizeof(QK_T); // 相邻 UB bank 的间距，单位为 QK_T 元素
         Fixpipe<QK_T, CL0_T, QLIV2_CFG_ROW_MAJOR_UB>(mm1ResUB_[dstBaseOffset],
                                                      cL0_[(l0BufIdx_ % L0_BUF_NUM) * l0cBufferOffset_], fixpipeParams);
-        Fixpipe<QK_T, CL0_T, QLIV2_CFG_ROW_MAJOR_UB>(mm1ResUB_[dstBaseOffset + UB_BANK_STRIDE / sizeof(QK_T)],
-                                                     cL0_[(l0BufIdx_ % L0_BUF_NUM) * l0cBufferOffset_ + blockM * 16],
-                                                     fixpipeParams);
 #endif
     }
 }

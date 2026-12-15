@@ -280,7 +280,7 @@ def reduce_mxfp4_weighted_qk(weight_matrix, qk_matrix):
     return acc_bf16
 
 
-def reduce_mxfp8_weighted_qk(weight_matrix, qk_matrix):
+def _accumulate_heads_fp32(weight_matrix, qk_matrix):
     output_shape = (weight_matrix.shape[0], weight_matrix.shape[1], qk_matrix.shape[2])
     acc_fp32 = torch.zeros(
         output_shape, dtype=torch.float32, device=weight_matrix.device
@@ -296,22 +296,25 @@ def reduce_mxfp8_weighted_qk(weight_matrix, qk_matrix):
     return acc_fp32
 
 
-def _reduce_fp8_weighted_qk_950(
-    weights, scores, sparse_count, fast=False, unpaired_rows=None
-):
-    # The normal four-query tile gives the unpaired tail rows their own even/odd head sums.
-    if sparse_count > 6144:
-        unpaired = weights.shape[0]
-    elif unpaired_rows is not None:
-        unpaired = unpaired_rows
-    else:
-        unpaired = (0, 1, 2, 1)[weights.shape[0] % 4]
-    if fast or not unpaired:
-        return reduce_mxfp8_weighted_qk(weights, scores)
+def _single_query_rows(query_count, tile_size, vector_ratio):
+    """Count trailing rows handled by one-query vector calls in the normal template."""
+    query_count = int(query_count)
+    if tile_size <= vector_ratio:
+        return query_count
+    rows, extra = divmod(query_count % tile_size, vector_ratio)
+    if rows == 0:
+        return extra
+    return vector_ratio - extra if rows == 1 else 0
+
+
+def _reduce_weighted_qk(weights, scores, unpaired):
+    """Single-query vector calls accumulate even and odd heads separately."""
+    if not unpaired:
+        return _accumulate_heads_fp32(weights, scores)
     paired = weights.shape[0] - unpaired
-    ordered = reduce_mxfp8_weighted_qk(weights[:paired], scores[:paired])
-    even = reduce_mxfp8_weighted_qk(weights[paired:, :, ::2], scores[paired:, ::2, :])
-    odd = reduce_mxfp8_weighted_qk(weights[paired:, :, 1::2], scores[paired:, 1::2, :])
+    ordered = _accumulate_heads_fp32(weights[:paired], scores[:paired])
+    even = _accumulate_heads_fp32(weights[paired:, :, ::2], scores[paired:, ::2, :])
+    odd = _accumulate_heads_fp32(weights[paired:, :, 1::2], scores[paired:, 1::2, :])
     return torch.cat((ordered, even + odd))
 
 
@@ -556,7 +559,21 @@ class GeneralizedQLIV2:
         self.w_dtype = weight_dtype
         self.return_value = return_value
         self._fast_reference = False
-        self._reference_unpaired_rows = None
+        self._reference_unpaired_rows = 0
+        # CVRATIO is a kernel build constant. Resolve it from the target even for CPU-only golden runs.
+        soc = _qliv2_soc_name().lower()
+        self._vector_ratio = next(
+            (
+                ratio
+                for name, ratio in (
+                    ("ascend950", 2),
+                    ("ascend350", 2),
+                    ("ascend960", 1),
+                )
+                if name in soc
+            ),
+            None,
+        )
         self._reference_950 = (
             self.quant_mode
             in (
@@ -663,7 +680,12 @@ class GeneralizedQLIV2:
             self.cur_actseq_k = curr_actualSeq_k
 
             self.cur_b_idx = b_idx
-            tail_rows = (0, 1, 2, 1)[curr_actualSeq_q % 4]
+            tail_rows = 0
+            if self._vector_ratio is not None:
+                tile_size = 2 if self.sparse_count > 6144 else 4
+                tail_rows = _single_query_rows(
+                    curr_actualSeq_q, tile_size, self._vector_ratio
+                )
             self._reference_unpaired_rows = tail_rows
 
             if self.split_s1:
@@ -1088,36 +1110,18 @@ class GeneralizedQLIV2:
                 )
         return list_new
 
-    def _replace_risky_head_reduction(self, weights, scores, previous):
-        if scores.size(-1) == 0:
-            return previous
-        w_abs = weights.abs().squeeze(1).double()
-        w_max = w_abs.amax(dim=1)
-        w_min = w_abs.masked_fill(w_abs == 0, torch.inf).amin(dim=1)
-        head_max = w_abs * scores.amax(dim=2).double()
-        largest = head_max.amax(dim=1)
-        smallest = head_max.masked_fill(head_max == 0, torch.inf).amin(dim=1)
-        mixed = (weights > 0).any(dim=(1, 2)) & (weights < 0).any(dim=(1, 2))
-        # A much larger FP32 term can distort an INT8 residual before it disappears completely.
-        gap = 22 if self.quant_mode == QUANT_MODE_INT8 else 24
-        risk = (
-            ~torch.isfinite(largest)
-            | (largest * scores.shape[1] > torch.finfo(torch.float32).max)
-            | (mixed & ((w_max >= w_min * 2**gap) | (largest >= smallest * 2**gap)))
-        )
-        if risk.any():
-            fast = self._select_950_fast_reference()
-            corrected = _reduce_fp8_weighted_qk_950(
-                weights,
-                scores,
-                self.sparse_count,
-                fast=fast,
-                unpaired_rows=self._reference_unpaired_rows,
-            )
-            previous[risk] = corrected[risk]
-        return previous
+    def _reduce_heads(self, weights, scores):
+        if self._vector_ratio is None:
+            # Other architectures use a different kernel. Preserve their reference arithmetic.
+            if self.quant_mode == QUANT_MODE_MXFP8:
+                return _accumulate_heads_fp32(weights, scores)
+            return torch.bmm(weights, scores)
+        unpaired = self._reference_unpaired_rows
+        if unpaired and self._select_fast_reference():
+            unpaired = 0
+        return _reduce_weighted_qk(weights, scores, unpaired)
 
-    def _select_950_fast_reference(self):
+    def _select_fast_reference(self):
         if self._fast_reference is not None:
             return self._fast_reference
         args, q_scale, k_scale, key_lengths = self._fast_reference_inputs
@@ -1246,11 +1250,7 @@ class GeneralizedQLIV2:
             qk_relu_out = qk_bmm_res.to(dtype=torch.float32).clamp_min(0.0)
             weight_matrix = cur_wt.permute(0, 2, 3, 1).squeeze(0)
             qk_matrix = qk_relu_out.permute(0, 2, 1, 3).squeeze(0)
-            brc_vmul = reduce_mxfp8_weighted_qk(weight_matrix, qk_matrix)
-            if "ascend950" in _qliv2_soc_name().lower():
-                brc_vmul = self._replace_risky_head_reduction(
-                    weight_matrix, qk_matrix, brc_vmul
-                )
+            brc_vmul = self._reduce_heads(weight_matrix, qk_matrix)
             brc_vmul = brc_vmul.unsqueeze(0)
         temp_b, temp_s1, temp_n1, temp_s2 = brc_vmul.shape
         temp_n2 = self.k_head_num
@@ -1319,9 +1319,7 @@ class GeneralizedQLIV2:
         qk_relu_out = (qk_bmm_res.to(dtype=torch.float32)).clamp_min(0.0)
         weights = cur_w.permute(0, 2, 3, 1).to(dtype=torch.float32).squeeze(0)
         scores = qk_relu_out.permute(0, 2, 1, 3).to(dtype=torch.float32).squeeze(0)
-        brc_vmul = torch.bmm(weights, scores)
-        if "ascend950" in _qliv2_soc_name().lower():
-            brc_vmul = self._replace_risky_head_reduction(weights, scores, brc_vmul)
+        brc_vmul = self._reduce_heads(weights, scores)
         brc_vmul = brc_vmul.unsqueeze(0)
         temp_b, temp_s1, temp_n1, temp_s2 = brc_vmul.shape
         temp_g = self.group_size
@@ -1483,9 +1481,7 @@ class GeneralizedQLIV2:
         )
         weights = cur_w.permute(0, 2, 3, 1).to(dtype=torch.float32).squeeze(0)
         scores = qk_relu_out.permute(0, 2, 1, 3).to(dtype=torch.float32).squeeze(0)
-        brc_vmul = torch.bmm(weights, scores)
-        if normal_950:
-            brc_vmul = self._replace_risky_head_reduction(weights, scores, brc_vmul)
+        brc_vmul = self._reduce_heads(weights, scores)
         brc_vmul = brc_vmul.unsqueeze(0)
         temp_b, temp_s1, temp_n1, temp_s2 = brc_vmul.shape
         temp_g = self.group_size
@@ -1563,9 +1559,7 @@ class GeneralizedQLIV2:
         )
         weights = cur_w.permute(0, 2, 3, 1).to(dtype=torch.float32).squeeze(0)
         scores = qk_relu_out.permute(0, 2, 1, 3).to(dtype=torch.float32).squeeze(0)
-        brc_vmul = torch.bmm(weights, scores)
-        if "ascend950" in _qliv2_soc_name().lower():
-            brc_vmul = self._replace_risky_head_reduction(weights, scores, brc_vmul)
+        brc_vmul = self._reduce_heads(weights, scores)
         brc_vmul = brc_vmul.unsqueeze(0)
         temp_b, temp_s1, temp_n1, temp_s2 = brc_vmul.shape
         temp_g = self.group_size
