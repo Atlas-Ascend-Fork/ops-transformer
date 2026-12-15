@@ -38,7 +38,7 @@ extern "C" {
  * @param [in] group: 通信域名，字符串长度要求（0，128）。
  * @param [in] commMode: 通信引擎参数，用于启动不同的通信引擎。
  * @param [in] alltoAllAxesOptional:
- * 可选输入，AlltoAll和Permute数据交换的方向，支持配置空或[-2,-1]，传入空时默认按[-2,-1]处理。
+ * 可选输入，AlltoAll和Permute数据交换的方向，支持配置空或[-1,-2]，传入空时默认按[-1,-2]处理。
  * @param [in] x1QuantMode: 左矩阵的量化模式，支持以下模式：
  *        - 0：无量化
  *        - 1：PerTensor量化
