@@ -26,9 +26,32 @@
 - **接口功能**：MoE计算中，最后处理合并MoE FFN的输出结果。本接口针对V3接口aclnnMoeFinalizeRoutingV3做出如下变更：在V3基础上新增属性k，支持在scalesOptional为空时自定义top-K值。
 - **计算公式**：
 
+其中，`i`为token行下标，`k`为该行内的路由下标，`j`为隐藏维下标。每条路由单独计算贡献，再对该行的K条路由求和。
+
 $$
-\begin{aligned} &\mathrm{expertId} = \mathrm{expertIdx}[i,k] \\ &\text{if } \mathrm{expertId} \in \mathrm{zero\_expert\_range}:\\&\quad \text{skip}; \\&\text{elif } \mathrm{expertId} \in \mathrm{copy\_expert\_range}: \\ &\quad x = x[i] \\ &\quad \mathrm{out}(i, j) = x1_{i, j} + x2_{i, j} + \sum_{k=1}^{K}\mathrm{scales}_{i,k} \cdot \left(x + \mathrm{bias}_{\mathrm{expertId},j}\right) \\ &\text{elif } \mathrm{expertId} \in \mathrm{constant\_expert\_range}: \\&\quad x = \alpha_1 \cdot x[i] + \alpha_2 \cdot v \\ &\quad \mathrm{out}(i, j) = x1_{i, j} + x2_{i, j} + \sum_{k=1}^{K}\mathrm{scales}_{i,k} \cdot \left(x + \mathrm{bias}_{\mathrm{expertId},j}\right) \\ &\text{else}: \\ &\quad \mathrm{out}(i, j) = x1_{i, j} + x2_{i, j} + \sum_{k=0}^{K-1}\mathrm{scales}_{i,k} \cdot\big(\mathrm{expandedX}_{\mathrm{expandedRowIdx}_{i\cdot K+k},j} + \mathrm{bias}_{\mathrm{expertIdx}[i,k],j}\big) \end{aligned}
+\begin{aligned}
+t_{ik} &=
+\begin{cases}
+i+k\cdot\mathrm{NUM\_ROWS} & \text{dropPadMode }0,1,\\
+i\cdot K+k & \text{dropPadMode }2,3,
+\end{cases}\\
+r_{ik} &= \mathrm{expandedRowIdx}[t_{ik}],\qquad
+e_{ik}=\mathrm{expertIdx}[i,k],\qquad
+q=e_{ik}-\mathrm{constantExpertStart},\\
+c_{ikj} &=
+\begin{cases}
+0 & \text{丢弃的路由或零计算专家},\\
+\mathrm{scales}_{i,k}(x_{i,j}+\mathrm{bias}_{e_{ik},j}) & \text{拷贝专家},\\
+\mathrm{scales}_{i,k}(\alpha_{1,q,j}x_{i,j}+\alpha_{2,q,j}v_{q,j}+\mathrm{bias}_{e_{ik},j})
+  & \text{常量专家},\\
+\mathrm{scales}_{i,k}(\mathrm{expandedX}_{r_{ik},j}+\mathrm{bias}_{e_{ik},j})
+  & \text{普通专家},
+\end{cases}\\
+\mathrm{out}_{i,j} &= x1_{i,j}+x2_{i,j}+\sum_{k=0}^{K-1} c_{ikj}.
+\end{aligned}
 $$
+
+drop pad模式下，将专家维和容量维展平后按物理行号取值。未传入的共享专家输出和bias按0计算，未传入的路由权重按1计算。
 
 ## 函数原型
 
@@ -214,8 +237,8 @@ aclnnStatus aclnnMoeFinalizeRoutingV4(
   <tr>
     <td>zeroExpertRange(aclIntArray*)</td>
     <td>输入</td>
-    <td>可选参数。表示zero expert的范围，数组内的值为[zeroExpertStart, zeroExpertEnd]，左闭右开，要求值大于0，并且zeroExpertEnd大于zeroExpertStart，zeroExpertEnd不大于expertIdxOptional的最大值。</td>
-    <td>取值范围与expertIdxOptional一致</td>
+    <td>可选参数。表示零计算专家的区间，数组的两个元素分别为<code>zeroExpertStart</code>和<code>zeroExpertEnd</code>。</td>
+    <td>区间取值要求见下方约束说明。</td>
     <td>-</td>
     <td>2</td>
     <td>-</td>
@@ -224,8 +247,8 @@ aclnnStatus aclnnMoeFinalizeRoutingV4(
   <tr>
     <td>copyExpertRange(aclIntArray*)</td>
     <td>输入</td>
-    <td>可选参数。表示copy expert的范围。数组内的值为[copyExpertStart, copyExpertEnd]，左闭右开，要求值大于0，并且copyExpertEnd大于copyExpertStart，copyExpertEnd不大于expertIdxOptional的最大值。</td>
-    <td>取值范围与expertIdxOptional一致</td>
+    <td>可选参数。表示拷贝专家的区间，数组的两个元素分别为<code>copyExpertStart</code>和<code>copyExpertEnd</code>。</td>
+    <td>区间取值要求见下方约束说明。</td>
     <td>-</td>
     <td>2</td>
     <td>-</td>
@@ -234,8 +257,8 @@ aclnnStatus aclnnMoeFinalizeRoutingV4(
     <tr>
     <td>constantExpertRange(aclIntArray*)</td>
     <td>输入</td>
-    <td>可选参数。表示constant expert的范围。数组内的值为[constantExpertStart, constantExpertEnd]，左闭右开，要求值大于0，并且constantExpertEnd大于constantExpertStart，constantExpertEnd不大于expertIdxOptional的最大值。</td>
-    <td>取值范围与expertIdxOptional一致</td>
+    <td>可选参数。表示常量专家的区间，数组的两个元素分别为<code>constantExpertStart</code>和<code>constantExpertEnd</code>。</td>
+    <td>区间取值要求见下方约束说明。</td>
     <td>-</td>
     <td>2</td>
     <td>-</td>
@@ -412,7 +435,11 @@ aclnnStatus aclnnMoeFinalizeRoutingV4(
 
     <!-- npu="950" id10 -->
 8. <term>Ascend 950PR&950DT系列产品</term>：支持零计算专家、拷贝专家、常量专家特性，xOptional、alpha1Optional、alpha2Optional、vOptional、zeroExpertRange、copyExpertRange、constantExpertRange支持传入非空值，zeroExpertRange、copyExpertRange、constantExpertRange专家范围不能重叠。
+    - 三个专家区间均为左闭右开的`[start, end)`，要求`0 <= start < end`。当E可确定时，还要求`end <= E`。传入`biasOptional`时，E取其第0维。drop pad模式下，E取`expandedX`的第0维，与`biasOptional`的第0维一致（若传入`biasOptional`）。
+    - 启用常量专家计算时，传入`constantExpertRange`、`expertIdxOptional`、`xOptional`、`alpha1Optional`、`alpha2Optional`和`vOptional`。后三项的第0维均为区间长度`end - start`。未设置该区间时，后三项可传入`nullptr`或形状为`(0, H)`的空张量。
     <!-- end id10 -->
+
+9. 如果`NUM_ROWS`或`H`为0，请传入形状为`(NUM_ROWS, H)`的空`out`。参数校验通过后，ACLNN跳过算子内核执行。
 
 ## 调用示例
 
