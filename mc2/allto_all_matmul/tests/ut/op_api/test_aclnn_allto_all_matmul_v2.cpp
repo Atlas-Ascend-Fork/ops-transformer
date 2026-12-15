@@ -17,6 +17,7 @@
 #include "../../../op_api/aclnn_allto_all_matmul_v2.h"
 #include "op_api_ut_common/tensor_desc.h"
 #include "op_api_ut_common/op_api_ut.h"
+#include "opdev/op_errno.h"
 #include "opdev/platform.h"
 
 using namespace op;
@@ -1310,6 +1311,48 @@ TEST_F(TestAclnnAlltoAllMatmulV2, casesParams)
             TestV2OneParamCase(casesParamsV2[idx]);
         }
     }
+}
+
+// Phase-2 must succeed as a no-op after the empty-tensor phase-1 early exit.
+TEST_F(TestAclnnAlltoAllMatmulV2, EmptyTensorM0Phase2Noop)
+{
+    op::SetPlatformNpuArch(Ops::Base::DAV_3510);
+    TensorDesc x1Desc = TensorDesc({0, 64}, ACL_BF16, ACL_FORMAT_ND);
+    TensorDesc x2Desc = TensorDesc({128, 256}, ACL_BF16, ACL_FORMAT_ND);
+    TensorDesc biasDesc = TensorDesc({256}, ACL_BF16, ACL_FORMAT_ND);
+    TensorDesc outputDesc = TensorDesc({0, 256}, ACL_BF16, ACL_FORMAT_ND);
+    TensorDesc alltoAllOutDesc = TensorDesc({0, 128}, ACL_BF16, ACL_FORMAT_ND);
+    vector<int64_t> axesData = {-2, -1};
+    aclIntArray* alltoAllAxesOptional = aclCreateIntArray(axesData.data(), axesData.size());
+    aclTensor* x1 = DescToAclContainer(x1Desc);
+    aclTensor* x2 = DescToAclContainer(x2Desc);
+    aclTensor* bias = DescToAclContainer(biasDesc);
+    aclTensor* output = DescToAclContainer(outputDesc);
+    aclTensor* alltoAllOut = DescToAclContainer(alltoAllOutDesc);
+    uint64_t workspaceSize = 0;
+    aclOpExecutor* executor = nullptr;
+    aclnnStatus aclRet =
+        aclnnAlltoAllMatmulV2GetWorkspaceSize(x1, x2, bias, alltoAllAxesOptional, "ut_test_allto_all_matmul", "ai_cpu",
+                                              false, false, output, alltoAllOut, &workspaceSize, &executor);
+    EXPECT_EQ(aclRet, ACLNN_SUCCESS);
+    EXPECT_EQ(workspaceSize, 0U);
+    EXPECT_NE(executor, nullptr);
+    if (executor != nullptr) {
+        EXPECT_EQ(aclnnAlltoAllMatmulV2(nullptr, workspaceSize, executor, nullptr), ACLNN_SUCCESS);
+    }
+    delete executor;
+    Release(x1);
+    Release(x2);
+    Release(bias);
+    Release(output);
+    Release(alltoAllOut);
+    aclDestroyIntArray(alltoAllAxesOptional);
+}
+
+// workspaceSize 为 0 且 executor 为空时，第二段应报错，不能按空 tensor no-op 处理。
+TEST_F(TestAclnnAlltoAllMatmulV2, MissingExecutorReturnsInner)
+{
+    EXPECT_EQ(aclnnAlltoAllMatmulV2(nullptr, 0, nullptr, nullptr), ACLNN_ERR_INNER);
 }
 
 // 960dt(ascend960dt/DAV_9201) commMode合法域为{ai_cpu, ccu}(门禁1放开, 对齐950双模),
