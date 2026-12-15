@@ -13,6 +13,7 @@
 """Input adapter that delegates SparseFlashAttention data construction to pytest."""
 
 import logging
+import random
 
 import torch
 
@@ -148,10 +149,14 @@ class SparseFlashAttentionInputAdapter:
             return_softmax_lse,
             int(kwargs["rope_head_dim"]),
         )
-        generated = pytest_golden.generate_input_tensors(params)
-        outputs, generated, _ = pytest_golden.compute_cpu(
-            generated, params, return_bench=False
-        )
+        # TTK seeds Python per case. Pytest also uses the CPU torch RNG for
+        # RoPE and sinks, then for sparse indices and pages inside compute_cpu.
+        with torch.random.fork_rng(devices=[]):
+            torch.random.default_generator.manual_seed(random.getrandbits(32))
+            generated = pytest_golden.generate_input_tensors(params)
+            outputs, generated, _ = pytest_golden.compute_cpu(
+                generated, params, return_bench=False
+            )
         if outputs is None:
             raise RuntimeError("SparseFlashAttention pytest compute_cpu failed")
 

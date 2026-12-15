@@ -26,12 +26,12 @@ import torch
 if __package__.endswith(".assets.impl"):
     from ...pytest.sparse_flash_attention_golden import (
         compute_golden_row,
-        uses_arch35_reference,
+        softmax_reference_arch,
     )
 else:
     from .sparse_flash_attention_golden import (
         compute_golden_row,
-        uses_arch35_reference,
+        softmax_reference_arch,
     )
 
 
@@ -536,9 +536,7 @@ def reference_from_inputs(
             scale,
         )
     q_dtype = str(dtype).removeprefix("torch.")
-    preserve_overflow = not promote and uses_arch35_reference(
-        kwargs.get("short_soc_version")
-    )
+    arch = "" if promote else softmax_reference_arch(kwargs.get("short_soc_version"))
     for q, k, v, sink, out_index, stat_index in rows():
         if not k.shape[0]:
             if sink is not None:
@@ -552,7 +550,7 @@ def reference_from_inputs(
             sink,
             q_dtype,
             promote=promote,
-            preserve_overflow=preserve_overflow,
+            reference_arch=arch,
         )
         output[out_index] = result
         statistics[0][stat_index], statistics[1][stat_index] = (
@@ -567,7 +565,7 @@ def reference_from_inputs(
             output.dtype,
         )
     if not promote:
-        if not preserve_overflow:
+        if arch != "arch35":
             finite = torch.isfinite(output)
             limit = torch.finfo(dtype).max
             output = torch.where(finite, output.clamp(-limit, limit), output)

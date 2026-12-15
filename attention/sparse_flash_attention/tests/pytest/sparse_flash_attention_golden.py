@@ -75,9 +75,10 @@ def _soc_from_device(visible_devices):
             _read_soc_tool(command, "info", "-r=status", f"-d={device_id}"),
             re.IGNORECASE | re.MULTILINE,
         )
-        if match and match[1].lower() not in ("910", "960"):
+        if match and match[1].lower() != "910":
             return "ascend" + match[1].lower()
-    return "ascend950" if chip == "950" else ""
+    # Both 960 variants use the same SFA softmax when only the family is reported.
+    return "ascend" + chip if chip in ("950", "960") else ""
 
 
 def _soc_from_cann():
@@ -132,9 +133,18 @@ def _reference_soc(soc_hint=None):
     return "" if soc == "cpu" else soc
 
 
-def uses_arch35_reference(soc_hint=None):
+def softmax_reference_arch(soc_hint=None):
+    """Identify SFA kernels with architecture-specific FP32 overflow handling."""
     soc = _reference_soc(soc_hint)
-    return soc in ("a5", "arch35") or soc.startswith("ascend950")
+    if soc in ("a5", "arch35", "dav_3510") or soc.startswith("ascend950"):
+        return "arch35"
+    if soc in ("a6", "arch92", "dav_9201", "dav_9202") or soc.startswith("ascend960"):
+        return "arch92"
+    return ""
+
+
+def uses_arch35_reference(soc_hint=None):
+    return softmax_reference_arch(soc_hint) == "arch35"
 
 
 def concat_tensor(tensor1, shape1, tensor2, shape2, n, tnd_flag=False):
@@ -897,10 +907,17 @@ def bmm1(q_curr, k_sparse, calc_dtype):
     return torch.matmul(q_curr.float(), k_sparse.float().T)
 
 
-def _repair_qk_cancellation(q, k, scores):
-    """Recover finite QK residuals after the usual FP32 accumulation."""
-    # If accumulated roundoff could account for the whole dot product, retry
-    # with compensation spanning the full dot, including across Cube groups.
+def _ordered_fp32_dot(q, k):
+    """Round each addition in K order, independent of the host BLAS reduction."""
+    products = q.float() * k.float()
+    acc = products.new_zeros(products.shape[:-1])
+    for term in products.unbind(dim=-1):
+        acc.add_(term)
+    return acc
+
+
+def _repair_qk_cancellation(q, k, scores, bf16_arch):
+    """Recompute finite dots when roundoff could explain the entire result."""
     magnitude = q.abs() @ k.abs().T
     roundoff = magnitude * (q.shape[-1] * torch.finfo(torch.float32).eps)
     affected = (
@@ -908,11 +925,36 @@ def _repair_qk_cancellation(q, k, scores):
     ).nonzero()
     for start in range(0, affected.shape[0], 256):
         heads, tokens = affected[start : start + 256].unbind(dim=1)
-        repaired = _compensated_fp32_dot(q[heads], k[tokens], q.shape[-1])
+        if bf16_arch == "arch92":
+            # Host GEMM can retain a small residual that A6 loses during accumulation.
+            repaired = _ordered_fp32_dot(q[heads], k[tokens])
+        else:
+            group_size = SFA_CUBE_K_GROUP if bf16_arch == "arch35" else q.shape[-1]
+            repaired = _compensated_fp32_dot(q[heads], k[tokens], group_size)
         scores[heads, tokens] = torch.where(
             repaired.isfinite(), repaired, scores[heads, tokens]
         )
     return scores
+
+
+def _retry_overflow_dots(q, k, q_dtype, arch, original_dots):
+    """Recover the QK overflow sign at the ordinary reference's rounding points."""
+    q, k = q.double(), k.double()
+    fp32_acc = arch in ("arch35", "arch92")
+    if fp32_acc and q_dtype == "bfloat16":
+        # A5/A6 BF16 can overflow before the full dot cancels. Sum each K group
+        # wide so that individual products do not overflow before that group.
+        acc = q.new_zeros((q.shape[0], k.shape[0]), dtype=torch.float32)
+        for start in range(0, q.shape[1], SFA_CUBE_K_GROUP):
+            group = slice(start, start + SFA_CUBE_K_GROUP)
+            acc = (acc.double() + q[:, group] @ k[:, group].T).float()
+        # One overflowing KV must not undo cancellation repair for finite neighbors.
+        # Retry the full row if the first overflow occurred during scaling.
+        finite = original_dots.isfinite()
+        keep = finite & ~finite.all(dim=-1, keepdim=True)
+        return torch.where(keep, original_dots, acc)
+    dots = q @ k.T
+    return dots.float() if fp32_acc else dots
 
 
 def compute_golden_row(
@@ -925,7 +967,7 @@ def compute_golden_row(
     *,
     promote=False,
     quantize_exp=True,
-    preserve_overflow=False,
+    reference_arch="",
 ):
     """Score the selected KV tokens for one query and its group of heads."""
     if promote:
@@ -933,16 +975,20 @@ def compute_golden_row(
     else:
         dtype = torch.bfloat16 if q_dtype == "bfloat16" else torch.float16
         dots = bmm1(q, k, dtype)
-    scores = _repair_qk_cancellation(q, k, dots) * scale
+    arch = "" if promote else reference_arch
+    bf16_arch = arch if q_dtype == "bfloat16" else ""
+    dots = _repair_qk_cancellation(q, k, dots, bf16_arch)
+    scores = dots * scale
     result, maximum, total = _attention_from_scores(
         scores, v, sink, q_dtype, promote, quantize_exp
     )
-    overflow = ~scores.isfinite().all(dim=-1) | ~result.isfinite().all(dim=-1)
+    overflow = ~scores.isfinite().all(dim=-1)
+    # On A5/A6 BF16, PV overflow alone must not change QK or softmax statistics.
+    if bf16_arch not in ("arch35", "arch92"):
+        overflow |= ~result.isfinite().all(dim=-1)
     if overflow.any():
-        wide_scores = (q[overflow].double() @ k.double().T) * scale
-        if not promote and preserve_overflow:
-            # Recover the dot product sign, then apply ordinary FP32 softmax.
-            wide_scores = wide_scores.float()
+        retry_dots = _retry_overflow_dots(q[overflow], k, q_dtype, arch, dots[overflow])
+        wide_scores = retry_dots * scale
         wide_sink = None if sink is None else sink[overflow]
         recovered, wide_max, wide_sum = _attention_from_scores(
             wide_scores, v, wide_sink, q_dtype, promote, quantize_exp
@@ -979,7 +1025,7 @@ def _t_increattention_bnsd(fa_param, quantize_exp=True, *, promote=False):
     y = torch.zeros(out_shape_bnsd, dtype=torch.float32)
     softmax_max = torch.zeros(fa_param["softmax_max_shape"], dtype=torch.float32)
     softmax_sum = torch.zeros(fa_param["softmax_sum_shape"], dtype=torch.float32)
-    preserve_overflow = not promote and uses_arch35_reference()
+    arch = "" if promote else softmax_reference_arch()
 
     def set_softmax_lse(
         batch_idx, n2_idx, s1_idx, q_last_prefill, max_value, sum_value
@@ -1042,7 +1088,7 @@ def _t_increattention_bnsd(fa_param, quantize_exp=True, *, promote=False):
                     fa_param["q_dtype"],
                     promote=promote,
                     quantize_exp=quantize_exp,
-                    preserve_overflow=preserve_overflow,
+                    reference_arch=arch,
                 )
                 y[batch, n2Idx * g : (n2Idx + 1) * g, s1Idx, :] = bmm2Res
                 set_softmax_lse(
