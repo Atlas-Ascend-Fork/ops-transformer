@@ -71,15 +71,8 @@ ge::graphStatus RopeGradRegBaseTilingClassAB::DoOpTiling()
     }
     usedCoreNum_ = blockNumBS_ * blockNumN_;
     int64_t baseBufferSize = dAlign_ * typeSize;
-    // A5：扣输入队列尾部容量余量（见 RopeGradInputQueueOverheadBytes）；实例数 = 3 队列 × DB_FLAG(2)；
-    // 非 A5 保持 master 算式（不扣）
-    int64_t overheadBytes = Ops::Transformer::OpTiling::IsRegbaseSocVersion(context_) ?
-                                RopeGradInputQueueOverheadBytes(d_, dAlign_, typeSize, blockSize_ / typeSize,
-                                                                vLength_ / static_cast<int64_t>(sizeof(float))) *
-                                    6 :
-                                0;
-    const int64_t availableUbSize = Ops::Base::FloorAlign(
-        static_cast<int64_t>((aicoreParams_.ubSize - overheadBytes) / CONST_TWO / DB_FLAG), blockSize_);
+    const int64_t availableUbSize =
+        Ops::Base::FloorAlign(static_cast<int64_t>(aicoreParams_.ubSize / CONST_TWO / DB_FLAG), blockSize_);
     int64_t baseBlockInUb = availableUbSize / baseBufferSize;
     if (baseBlockInUb < 1) {
         // The failure is caused by the D axis of input dy, so it is reported as a user error with the shape.

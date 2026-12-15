@@ -123,19 +123,7 @@ ge::graphStatus RopeGradRegBaseTilingClassABAAndBA::ComputeUbFactor()
         dSplitCoef = QUARTER_MODE_COEF;
     }
     int64_t dSize = Ops::Base::CeilAlign(d_ * GetSizeByDataType(dtype_) / dSplitCoef, this->blockSize_) * dSplitCoef;
-    int64_t numOfDAvailable;
-    if (Ops::Transformer::OpTiling::IsRegbaseSocVersion(context_)) {
-        // A5：扣输入队列尾部容量余量（见 RopeGradInputQueueOverheadBytes）；实例数 = 3 队列 × DOUBLE_BUFFER(2)
-        int64_t typeSize = GetSizeByDataType(dtype_);
-        int64_t overheadBytes = RopeGradInputQueueOverheadBytes(d_, dSize / typeSize, typeSize, blockSize_ / typeSize,
-                                                                vLength_ / static_cast<int64_t>(sizeof(float))) *
-                                6;
-        numOfDAvailable =
-            Ops::Base::FloorDiv(static_cast<int64_t>(aicoreParams_.ubSize) - overheadBytes, UB_FACTOR * dSize);
-    } else {
-        // 非 A5：master 算式
-        numOfDAvailable = Ops::Base::FloorDiv(static_cast<int64_t>(aicoreParams_.ubSize), UB_FACTOR * dSize);
-    }
+    int64_t numOfDAvailable = Ops::Base::FloorDiv(static_cast<int64_t>(aicoreParams_.ubSize), UB_FACTOR * dSize);
     if (numOfDAvailable < ubFactorB_ + 1) {
         // The failure is caused by the D axis of input dy, so it is reported as a user error with the shape.
         std::string reasonMsg = "The D axis of input dy is too large to load in UB: loading requires " +
