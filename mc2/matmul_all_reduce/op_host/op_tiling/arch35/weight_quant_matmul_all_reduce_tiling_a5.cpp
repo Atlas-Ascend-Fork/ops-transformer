@@ -204,9 +204,12 @@ ge::graphStatus WeightQuantMatmulAllReduceTilingA5::DoOpTiling()
 uint64_t WeightQuantMatmulAllReduceTilingA5::GetTilingKey() const
 {
     if (unlikely(isKZero_)) {
+        const uint64_t commMode = GetCommMode();
         const uint64_t tilingKey =
-            GET_TPL_TILING_KEY(MMTYPE_WEIQUANT_NULL_TENSOR, false, false, false, SET_NOT_USE_FP_MM_TILING,
+            GET_TPL_TILING_KEY(MMTYPE_WEIQUANT_NULL_TENSOR, false, false, false, commMode, SET_NOT_USE_FP_MM_TILING,
                                SET_NOT_USE_QUANT_MM_TILING, SET_NOT_USE_WEIGHT_QUANT_MM_TILING);
+        OP_LOGI(opName_, "WeightQuantMatmulAllReduceTilingA5 empty tensor tilingKey %lu, commMode %lu.", tilingKey,
+                commMode);
         return tilingKey;
     }
     bool isUseA2APath = IsUseA2APathWithA6(args_.rankDim, npuArch_);

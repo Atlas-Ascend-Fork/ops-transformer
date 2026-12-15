@@ -33,6 +33,7 @@ class MatmulAllReduceEmptyTensorKGeneral {
 public:
     __aicore__ inline MatmulAllReduceEmptyTensorKGeneral(MC2GmAddrs* addrs, MC2TilingHeader* tilingData, TPipe* tPipe)
         : addrs_(addrs),
+          tilingData_(tilingData),
           tPipe_(tPipe)
     {
         param_ = &(tilingData->param);
