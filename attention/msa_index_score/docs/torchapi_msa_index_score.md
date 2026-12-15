@@ -30,7 +30,9 @@ $$
 score = Maxpool[(scale\cdot)Q_{idx}@K_{idx}^{T}+atten\_mask]+local\_mask
 $$
 
-`return_choice=0`时只返回上面的`score`。`return_choice`为1或2时，对每个$(h,t)$在有效列上继续取TopK。`sparse_mode=3`时$visibleEnd=\mathrm{clamp}(kv-q+t_{off}+1,0,kv)$，`sparse_mode=0`时$visibleEnd=kv$。$BlockCap$在PageAttention下取`block_table`宽度与逻辑块上限的较小值，否则为逻辑块上限。
+`return_choice=0`时只返回上面的`score`。`return_choice`为1或2时，对每个$(h,t)$在有效列上继续取TopK。
+
+对每条请求，$kv$ 和 $q$ 分别表示有效KV长度和有效query长度，$t_{off}$ 表示当前query token在该请求内从0开始的位置。可见KV token数记为 $visibleEnd$。`sparse_mode=3`时$visibleEnd=\mathrm{clamp}(kv-q+t_{off}+1,0,kv)$，`sparse_mode=0`时$visibleEnd=kv$。$BlockCap$在PageAttention下取`block_table`宽度与逻辑块上限的较小值，否则为逻辑块上限。
 
 $$
 validBlocks=\min(\lceil visibleEnd/128\rceil,BlockCap),\quad m=\min(topk,validBlocks),\quad tailStart=\lfloor validBlocks/1024\rfloor\times 1024
@@ -48,7 +50,7 @@ $$
 
   1. 将每个query token的$Q_{idx}$与KV sparse block内因果可见的$K_{idx}$做矩阵乘，得到token级相关性。
   2. 按`sparse_mode`叠加$atten\_mask$：`sparse_mode=0`不做因果截断，`sparse_mode=3`按rightDownCausal屏蔽不可见位置。
-  3. 在每个逻辑块内做Maxpool，得到该块的重要性分数。逻辑块长固定为128个token。
+  3. 在每个逻辑块内做Maxpool，得到该块的重要性分数。逻辑块长固定为128个token，接口不接受`pool_block_size`参数。
   4. 用`start_loc`、`init_blocks`、`local_blocks`生成$local\_mask$，对强制保留的block写入高分，得到输出`score`。
   5. `return_choice`为1或2时做TopK。前缀列号从小到大写出，尾块列号接在后面。尾块是有效列数按1024取余。不足k的索引为-1，值为`-inf`。TopK支持的数据类型因产品而异。
     <!-- npu="950" id9 -->
@@ -193,6 +195,20 @@ cann_ops_transformer.msa_index_score(
     <td>-</td>
   </tr>
   <tr>
+    <td>return_choice</td>
+    <td>可选</td>
+    <td>输出模式。0（默认）返回完整分数，1返回TopK块号和有效块数，2额外返回对应分数。</td>
+    <td>int</td>
+    <td>-</td>
+  </tr>
+  <tr>
+    <td>topk</td>
+    <td>可选</td>
+    <td>每个query token在每个head上选取的块数。return_choice为1或2时生效，取值范围为[1, 128]，默认16。</td>
+    <td>int</td>
+    <td>-</td>
+  </tr>
+  <tr>
     <td>compress_factor</td>
     <td>可选</td>
     <td>key压缩倍数，默认1。当前只支持1</td>
@@ -220,6 +236,11 @@ cann_ops_transformer.msa_index_score(
 | sparse_indices（`return_choice=1`或`2`） | int32 | `[N1, T1, topk]` |
 | sparse_values（`return_choice=2`） | float32 | `[N1, T1, topk]` |
 | sparse_count（`return_choice=1`或`2`） | int32 | `[N1, T1]` |
+
+`score` 的 `maxBlockNumPerSeq` 表示对齐前为每条序列分配的块列数。`RoundUp(x, 16)` 表示将 x 向上取整到16的倍数。
+
+- **BBND / BNBD**：`maxBlockNumPerSeq = block_table.size(1)`。
+- **TND / BSND / BNSD**：`maxBlockNumPerSeq = max(1, ceil(L / 128))`。通常，`L` 取整个batch中最大的有效KV长度，即 `actual_seq_klen` 相邻元素之差的最大值。对于BSND / BNSD，若 `actual_seq_klen` 位于NPU上或输入为MXFP4，则 `L` 取 `key` 的序列维大小 `S2`。
 
 ## 约束说明
 

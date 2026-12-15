@@ -1283,6 +1283,7 @@ int main()
          false,
          false},
         {"L1-decode-speculative", 8, 128, 16, {4, 2}, {1024, 260}, {7, 2}, false, false},
+        // The KV sequence spans multiple tiles along the sequence dimension (S-tiles).
         {"L1-long-seq-multi-stile", 8, 128, 40, {8}, {4096}, {31}, false, false},
         {"L1-bf16", 8, 128, 8, {32, 17}, {300, 130}, {2, 0}, true, false},
         {"L1-head-dim-64", 8, 64, 8, {32, 17}, {300, 130}, {2, 0}, false, false},
