@@ -5462,7 +5462,8 @@ class _QuerySpec(NamedTuple):
 
 
 def _attention_tensor_specs(
-    query: _QuerySpec, layout_kv, consistent, bytes_per_core, ori_config, cmp_config, grouped, split_heads=False):
+    query: _QuerySpec, layout_kv, consistent, bytes_per_core, ori_config, cmp_config, grouped,
+    split_heads=False, has_sinks=True):
     query_axes, heads, lse_axes, batch, boundaries, seqused_size = query
 
     def side_specs(side, config):
@@ -5487,7 +5488,7 @@ def _attention_tensor_specs(
         q_gm=TensorSpec(query_shape, dtypes.bfloat16),
         ori_kv_gm=ori[0], ori_idx_gm=ori[1], ori_bt_gm=ori[2], ori_len_gm=ori[3],
         out_gm=TensorSpec(query_shape, dtypes.bfloat16),
-        sinks_gm=TensorSpec((heads,), dtypes.float32),
+        sinks_gm=TensorSpec((heads,), dtypes.float32) if has_sinks else None,
         cu_seqlens_q=TensorSpec((boundaries,), i32) if len(query_axes) == 1 else None,
         metadata_gm=TensorSpec((Dim("METADATA_SIZE", min=1024),), i32),
         workspace_gm=TensorSpec(workspace_shape, dtypes.uint8),
@@ -6027,13 +6028,14 @@ def _run_mqsmla(
 @cache
 def _compile_ascend960_variant(
     has_cmp, has_lse, layout_kv="PA_BBND", consistent=False, inline_pa=False,
-    has_ori=True, layout_q="TND"):
+    has_ori=True, layout_q="TND", has_sinks=True):
     """Reuse a compiled packed provider for each static configuration."""
     return _compile_mqsmla_variant(
-        MIXED_QUANT_MODE, has_cmp, has_lse, layout_kv, consistent, inline_pa, has_ori, layout_q)
+        MIXED_QUANT_MODE, has_cmp, has_lse, layout_kv, consistent, inline_pa, has_ori, layout_q,
+        has_sinks=has_sinks)
 
 
-def _build_packed_variant(has_cmp, has_lse, layout_kv, consistent, inline_pa, has_ori, layout_q):
+def _build_packed_variant(has_cmp, has_lse, layout_kv, consistent, inline_pa, has_ori, layout_q, has_sinks):
     """Build a dynamic signature for the supplied KV pools and address layout."""
     heads = Dim("N1", min=1, max=N1)
     if layout_q == "BSND":
@@ -6053,7 +6055,7 @@ def _build_packed_variant(has_cmp, has_lse, layout_kv, consistent, inline_pa, ha
         layout_kv, consistent, WS_BYTES_PER_CORE,
         (KV_ROW_BYTES_ORI, has_ori, has_ori),
         (KV_ROW_BYTES_CMP, has_cmp, has_cmp),
-        False)
+        False, has_sinks=has_sinks)
     return cannbotdsl.compile(
         _run_mqsmla, **specs, layout_kv=layout_kv, consistent=consistent, inline_pa=inline_pa)
 
@@ -6062,11 +6064,11 @@ def _build_packed_variant(has_cmp, has_lse, layout_kv, consistent, inline_pa, ha
 def _compile_mqsmla_variant(
     quant_mode, has_cmp, has_lse, layout_kv, consistent, inline_pa, has_ori,
     layout_q, *, head_bucket=N1, ori_sparse=True, cmp_sparse=True, cached_fd_tiles=0,
-    whole_decode=False):
+    whole_decode=False, has_sinks=True):
     """Submit one Provider so AOT can batch the tiling keys across workers."""
     if quant_mode == MIXED_QUANT_MODE:
         return _build_packed_variant(
-            has_cmp, has_lse, layout_kv, consistent, inline_pa, has_ori, layout_q)
+            has_cmp, has_lse, layout_kv, consistent, inline_pa, has_ori, layout_q, has_sinks)
     variant = _Variant(
         quant_mode, has_cmp, has_lse, layout_kv, consistent, inline_pa, has_ori, layout_q,
         head_bucket, ori_sparse, cmp_sparse, cached_fd_tiles, whole_decode)
@@ -6089,6 +6091,7 @@ def _mixed_quant_sparse_flash_mla_out(call: _AttentionInputs, out, lse, kv_batch
         _grouped_attention_out(call, out, lse, scale, kv_batch_strides)
         return
 
+    call.sinks = raw.sinks
     has_ori, has_cmp = call.ori_kv is not None, call.cmp_kv is not None
     ori_gather_aligned = _pa_gather_aligned(call.ori_kv)
     cmp_gather_aligned = _pa_gather_aligned(call.cmp_kv)
@@ -6127,7 +6130,8 @@ def _mixed_quant_sparse_flash_mla_out(call: _AttentionInputs, out, lse, kv_batch
         consistent,
         inline_pa,
         has_ori,
-        call.layout_q)
+        call.layout_q,
+        has_sinks=call.sinks is not None)
     args = _attention_launch_args(
         call, out, lse, workspace, scale, call.metadata,
         (ori_offsets, cmp_offsets), (ori_gather_aligned, cmp_gather_aligned))
@@ -6184,4 +6188,9 @@ mixed_quant_sparse_flash_mla.__signature__ = signature(_AttentionInputs).replace
 def export_mqsmla():
     """Compile the supported configurations for AOT publication."""
     for args in chain(_packed_variant_calls(), _grouped_variant_calls()):
-        _compile_mqsmla_variant(**_Variant(*args)._asdict())
+        variant = _Variant(*args)
+        if variant.quant_mode == MIXED_QUANT_MODE:
+            for has_sinks in (True, False):
+                _compile_mqsmla_variant(**variant._asdict(), has_sinks=has_sinks)
+        else:
+            _compile_mqsmla_variant(**variant._asdict())

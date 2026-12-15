@@ -773,7 +773,7 @@ class SinksChecker(BaseChecker):
             self.check_no_empty_dim(call, "sinks")
 
     def check_para_existence(self, call):
-        if call.sinks is None:
+        if call.sinks is None and call.quant_mode != 4:
             call.reject(
                 cannbotdsl.log.error_for_invalid_argument_with_reason,
                 "sinks",
@@ -782,7 +782,7 @@ class SinksChecker(BaseChecker):
 
     def check_multi_para(self, call):
         heads = call.q.shape[-2]
-        if call.sinks.shape[0] != heads:
+        if call.sinks is not None and call.sinks.shape[0] != heads:
             call.reject(
                 cannbotdsl.log.error_for_invalid_shape_with_reason,
                 "sinks",
