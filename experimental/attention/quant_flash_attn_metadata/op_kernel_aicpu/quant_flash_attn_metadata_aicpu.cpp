@@ -245,10 +245,20 @@ bool QuantFlashAttnMetadataCpuKernel::ParamsInitDefault()
     param.mBaseSize = mBaseSize_;
     param.s2BaseSize = s2BaseSize_;
     param.l2Byte = 96U * 1024U * 1024U;
-    // 仅 MxFP4 DN (mode 5) 开启 FD 候选, 是否真的切 S2 由分核代价比较决定;
-    // tolerance 以 128 行满块代价为单位, decode 任务 M 行数小, 取 0 (严格更优才切)
+    // 仅 MxFP4 DN/ND (mode 5) 开启 FD 候选，是否切 S2 由分核代价比较决定：
+    //   - tolerance 以 128 行满块代价为单位；
+    //   - prefill/大 M（effectiveMaxM > 64）沿用主线容差 10，避免可分满核的 case 误走 FD 引入 SyncAll/workspace 劣化；
+    //   - decode/小 M（effectiveMaxM <= 64）单块代价远小于 128 行满块，取 0 以保留 decode 长 KV 的 FD 收益。
+    constexpr int64_t mxfp4FdTolerancePrefill = 10;
+    constexpr int64_t mxfp4FdToleranceDecode = 0;
+    constexpr uint64_t mxfp4DecodeMaxMRows = 64U;
+    const bool isMxfp4S1g = (quantMode_ == 5 && layoutQ_ == "TND" && layoutQDescale_ == "N2TGD");
+    const uint64_t effectiveMaxM = isMxfp4S1g ?
+                                       (static_cast<uint64_t>(maxSeqlenQ_) * static_cast<uint64_t>(groupSize_)) :
+                                       static_cast<uint64_t>(maxSeqlenQ_);
     param.fdOn = (quantMode_ == 5);
-    param.fdTolerance = 0;
+    param.fdTolerance =
+        (quantMode_ == 5 && effectiveMaxM <= mxfp4DecodeMaxMRows) ? mxfp4FdToleranceDecode : mxfp4FdTolerancePrefill;
     return true;
 }
 

@@ -76,7 +76,7 @@ public:
     // 两段 overlay 用于避让 cube 侧 UB 写入区与常驻索引表, 具体偏移见 kernel 侧定义
     static __aicore__ inline constexpr uint32_t GetFdAUbBytes()
     {
-        return FD_RES_BYTES + 2U * FD_CHUNK_BYTES + 2U * FD_TMP_BYTES;
+        return FD_RES_BYTES + 2U * FD_CHUNK_BYTES + 2U * BUFFER_SIZE_BYTE_256B;
     }
 
     static __aicore__ inline constexpr uint32_t GetFdBUbBytes()
@@ -85,14 +85,10 @@ public:
     }
 
 private:
-    static constexpr uint32_t FD_TMP_BYTES = 256U;
-    static constexpr uint32_t FD_D = 128U;
-    static constexpr uint32_t FD_M = 64U;
     static constexpr uint32_t FD_CHUNK = 16U; // 单批 split 数; split 总数不受限, 按批滚动
-    static constexpr uint32_t FD_RES_BYTES = FD_D * FD_M * sizeof(float);
-    static constexpr uint32_t FD_ACC_BYTES = (FD_D / 2U) * FD_M * sizeof(float);
-    static constexpr uint32_t FD_CHUNK_BYTES = FD_CHUNK * FD_M * sizeof(float);
-    static constexpr uint32_t mBaseSize = 128U;
+    static constexpr uint32_t FD_RES_BYTES = D_BASE_SIZE * S1_SUB_BLOCK_SIZE * sizeof(float);
+    static constexpr uint32_t FD_ACC_BYTES = (D_BASE_SIZE / 2U) * S1_SUB_BLOCK_SIZE * sizeof(float);
+    static constexpr uint32_t FD_CHUNK_BYTES = FD_CHUNK * S1_SUB_BLOCK_SIZE * sizeof(float);
     static constexpr float FD_NEG_INIT = -3.402823466e+38F; // M 初值, 保证全掩蔽行差值为有限数
 
     // Mutex 协议: 同 id 上生产者 Unlock 与消费者 Lock 构成跨 pipe 依赖 (信号量初值 0)
@@ -109,12 +105,12 @@ private:
     FaGmTensor<OUT_T, OUT_FORMAT, uint32_t, OUT_IS_TND> outGmTensor_;
     CopyAttenOutUbToGm<OUT_T, OUT_FORMAT, UB_FORMAT> AttenOutUbToGmFd_;
 
-    LocalTensor<float> fdRes_; // [FD_D][FD_M] 归约分子 (行距 FD_M)
-    LocalTensor<float> fdAcc_; // [FD_D/2][FD_M] 单 d 半区 acc 暂存 (行距 FD_M)
-    LocalTensor<float> fdMc_;  // [FD_CHUNK][FD_M]: 批次内各行 max, 原地覆写为重标定因子 e_i
-    LocalTensor<float> fdLc_;  // [FD_CHUNK][FD_M] 批次内各行 sum
-    LocalTensor<float> fdMx_;  // [FD_M] 全局行 max M
-    LocalTensor<float> fdSum_; // [FD_M] 全局分母 S
+    LocalTensor<float> fdRes_; // [D_BASE_SIZE][S1_SUB_BLOCK_SIZE] 归约分子 (行距 S1_SUB_BLOCK_SIZE)
+    LocalTensor<float> fdAcc_; // [D_BASE_SIZE/2][S1_SUB_BLOCK_SIZE] 单 d 半区 acc 暂存 (行距 S1_SUB_BLOCK_SIZE)
+    LocalTensor<float> fdMc_;  // [FD_CHUNK][S1_SUB_BLOCK_SIZE]: 批次内各行 max, 原地覆写为重标定因子 e_i
+    LocalTensor<float> fdLc_;  // [FD_CHUNK][S1_SUB_BLOCK_SIZE] 批次内各行 sum
+    LocalTensor<float> fdMx_;  // [S1_SUB_BLOCK_SIZE] 全局行 max M
+    LocalTensor<float> fdSum_; // [S1_SUB_BLOCK_SIZE] 全局分母 S
 
 public:
     __aicore__ inline QuantFlashAttnBlockVecFdDn(const ConstInfo& constInfo)
@@ -146,14 +142,14 @@ public:
             constexpr uint32_t OFF_MC = OFF_RES + FD_RES_BYTES;
             constexpr uint32_t OFF_LC = OFF_MC + FD_CHUNK_BYTES;
             constexpr uint32_t OFF_MX = OFF_LC + FD_CHUNK_BYTES;
-            constexpr uint32_t OFF_SUM = OFF_MX + FD_TMP_BYTES;
+            constexpr uint32_t OFF_SUM = OFF_MX + BUFFER_SIZE_BYTE_256B;
             constexpr uint32_t OFF_ACC = UB_FD_B_OFFSET;
 
             fdRes_ = LocalTensor<float>(TPosition::VECIN, OFF_RES, FD_RES_BYTES / sizeof(float));
             fdMc_ = LocalTensor<float>(TPosition::VECIN, OFF_MC, FD_CHUNK_BYTES / sizeof(float));
             fdLc_ = LocalTensor<float>(TPosition::VECIN, OFF_LC, FD_CHUNK_BYTES / sizeof(float));
-            fdMx_ = LocalTensor<float>(TPosition::VECIN, OFF_MX, FD_TMP_BYTES / sizeof(float));
-            fdSum_ = LocalTensor<float>(TPosition::VECIN, OFF_SUM, FD_TMP_BYTES / sizeof(float));
+            fdMx_ = LocalTensor<float>(TPosition::VECIN, OFF_MX, BUFFER_SIZE_BYTE_256B / sizeof(float));
+            fdSum_ = LocalTensor<float>(TPosition::VECIN, OFF_SUM, BUFFER_SIZE_BYTE_256B / sizeof(float));
             fdAcc_ = LocalTensor<float>(TPosition::VECIN, OFF_ACC, FD_ACC_BYTES / sizeof(float));
         }
     }
@@ -164,7 +160,7 @@ private:
         return (__ubuf__ float*)t.GetPhyAddr();
     }
 
-    // mx = max(mx, mc); FD_M lanes
+    // mx = max(mx, mc); S1_SUB_BLOCK_SIZE lanes
     __simd_vf__ static inline void FdMaxVf(__ubuf__ float* mxUb, __ubuf__ float* mcUb)
     {
         RegTensor<float> vmx;
@@ -176,7 +172,7 @@ private:
         StoreAlign(mxUb, vmx, pregAll);
     }
 
-    // e = exp(mc - mx) 原地覆写 mc; sum += l·e; FD_M lanes
+    // e = exp(mc - mx) 原地覆写 mc; sum += l·e; S1_SUB_BLOCK_SIZE lanes
     __simd_vf__ static inline void FdExpAccVf(__ubuf__ float* eUb, __ubuf__ float* lUb, __ubuf__ float* sumUb,
                                               __ubuf__ float* mcUb, __ubuf__ float* mxUb)
     {
@@ -198,7 +194,7 @@ private:
         StoreAlign(sumUb, vs, pregAll);
     }
 
-    // res[r][:] += e[:] · acc[r][:]; 行距 FD_M, 行数编译期
+    // res[r][:] += e[:] · acc[r][:]; 行距 S1_SUB_BLOCK_SIZE, 行数编译期
     template <uint32_t ROWS>
     __simd_vf__ static inline void FdAccAddVf(__ubuf__ float* resUb, __ubuf__ float* accUb, __ubuf__ float* eUb)
     {
@@ -208,15 +204,15 @@ private:
         for (uint32_t r = 0; r < ROWS; ++r) {
             RegTensor<float> vAcc;
             RegTensor<float> vRes;
-            LoadAlign(vAcc, accUb + r * FD_M);
-            LoadAlign(vRes, resUb + r * FD_M);
+            LoadAlign(vAcc, accUb + r * S1_SUB_BLOCK_SIZE);
+            LoadAlign(vRes, resUb + r * S1_SUB_BLOCK_SIZE);
             Mul(vAcc, vAcc, ve, pregAll);
             Add(vRes, vRes, vAcc, pregAll);
-            StoreAlign(resUb + r * FD_M, vRes, pregAll);
+            StoreAlign(resUb + r * S1_SUB_BLOCK_SIZE, vRes, pregAll);
         }
     }
 
-    // 从 GM [slot][rowLen] 布局批量取 count 个 slot 的 [rowStart, rowStart+sz8) 段到 dst [count][FD_M]
+    // 从 GM [slot][rowLen] 布局批量取 count 个 slot 的 [rowStart, rowStart+sz8) 段到 dst [count][S1_SUB_BLOCK_SIZE]
     __aicore__ inline void CopyStridedRows(LocalTensor<float> dst, const GlobalTensor<float>& srcGm, uint64_t startOff,
                                            uint32_t count, uint32_t sz8, uint32_t rowLen)
     {
@@ -224,35 +220,37 @@ private:
         params.blockCount = static_cast<uint16_t>(count);
         params.blockLen = static_cast<uint32_t>(sz8 * sizeof(float));
         params.srcStride = static_cast<uint32_t>((rowLen - sz8) * sizeof(float)); // GM 侧单位: 字节
-        params.dstStride = (FD_M - sz8) / 8U;                                     // UB 侧单位: 32B
+        params.dstStride = (S1_SUB_BLOCK_SIZE - sz8) >> 3U;                       // UB 侧单位: 32B
         DataCopyPadExtParams<float> padParams{false, 0, 0, 0};
         DataCopyPad(dst, srcGm[startOff], params, padParams);
     }
 
-    // 取 slot 段 [slotBase, slotBase+count) 的行向量 (max 或 sum): 槽内行连续, 槽 stride = mBaseSize
+    // 取 slot 段 [slotBase, slotBase+count) 的行向量 (max 或 sum): 槽内行连续, 槽 stride = M_BASE_SIZE
     __aicore__ inline void CopyLseRows(LocalTensor<float> dst, const GlobalTensor<float>& srcGm, uint64_t slotBase,
                                        uint32_t count, uint32_t rowStart, uint32_t sz8)
     {
-        CopyStridedRows(dst, srcGm, slotBase * mBaseSize + rowStart, count, sz8, mBaseSize);
+        CopyStridedRows(dst, srcGm, slotBase * M_BASE_SIZE + rowStart, count, sz8, M_BASE_SIZE);
     }
 
     // 取 acc 的 [d0, d0+64) 行、m 列 [blkStart, blkStart+sz8) 到紧凑 [64][64] (行距 256B)
     __aicore__ inline void CopyAccumBlock(uint64_t slot, uint32_t dHalf, uint32_t blkStart, uint32_t sz8)
     {
-        uint64_t startOff = slot * mBaseSize * FD_D + (uint64_t)dHalf * (FD_D / 2U) * mBaseSize + blkStart;
-        CopyStridedRows(fdAcc_, accumOutGm_, startOff, FD_D / 2U, sz8, mBaseSize);
+        uint64_t startOff =
+            slot * M_BASE_SIZE * D_BASE_SIZE + (uint64_t)dHalf * (D_BASE_SIZE / 2U) * M_BASE_SIZE + blkStart;
+        CopyStridedRows(fdAcc_, accumOutGm_, startOff, D_BASE_SIZE / 2U, sz8, M_BASE_SIZE);
     }
 
-    // 单块归约: slot 段 [slotBase, slotBase+splitNum) 内 m 行 [blkStart, blkStart+blkRows) (blkRows <= FD_M)
+    // 单块归约: slot 段 [slotBase, slotBase+splitNum) 内 m 行 [blkStart, blkStart+blkRows) (blkRows <=
+    // S1_SUB_BLOCK_SIZE)
     __aicore__ inline void ReduceBlock(uint64_t slotBase, uint32_t blkStart, uint32_t blkRows,
                                        LocalTensor<float> transUb)
     {
-        uint32_t sz8 = ((blkRows + 7U) / 8U) * 8U;
+        uint32_t sz8 = AlignUp8(blkRows);
         uint32_t splitNum = taskInfo_.actualCombineLoopSize;
 
         // ① M = max_i m_i, 分块滚动: 每批读入 FD_CHUNK 个 split 的行 max 折进 fdMx_
         Mutex::Lock<PIPE_V>(SYNC_FD_LSE_ID);
-        Duplicate(fdMx_, FD_NEG_INIT, FD_M);
+        Duplicate(fdMx_, FD_NEG_INIT, S1_SUB_BLOCK_SIZE);
         Mutex::Unlock<PIPE_V>(SYNC_FD_LSE_ID);
         for (uint32_t base = 0; base < splitNum; base += FD_CHUNK) {
             uint32_t cnt = (splitNum - base) < FD_CHUNK ? (splitNum - base) : FD_CHUNK;
@@ -261,7 +259,7 @@ private:
             Mutex::Unlock<PIPE_MTE2>(SYNC_FD_LSE_ID);
             Mutex::Lock<PIPE_V>(SYNC_FD_LSE_ID);
             for (uint32_t k = 0; k < cnt; ++k) {
-                FdMaxVf(BufPtr(fdMx_), BufPtr(fdMc_[k * FD_M]));
+                FdMaxVf(BufPtr(fdMx_), BufPtr(fdMc_[k * S1_SUB_BLOCK_SIZE]));
             }
             Mutex::Unlock<PIPE_V>(SYNC_FD_LSE_ID);
         }
@@ -269,8 +267,8 @@ private:
         // ② 分块重标定并累加: e_i = exp(m_i - M) 原地覆写 fdMc_, S = Σ_i l_i·e_i,
         //    res = Σ_i e_i·O_i (acc 按 d 半区暂存 [64][64])
         Mutex::Lock<PIPE_V>(SYNC_FD_LSE_ID);
-        Duplicate(fdSum_, 0.0f, FD_M);
-        Duplicate(fdRes_, 0.0f, FD_D * FD_M);
+        Duplicate(fdSum_, 0.0f, S1_SUB_BLOCK_SIZE);
+        Duplicate(fdRes_, 0.0f, D_BASE_SIZE * S1_SUB_BLOCK_SIZE);
         Mutex::Unlock<PIPE_V>(SYNC_FD_LSE_ID);
         for (uint32_t base = 0; base < splitNum; base += FD_CHUNK) {
             uint32_t cnt = (splitNum - base) < FD_CHUNK ? (splitNum - base) : FD_CHUNK;
@@ -280,8 +278,8 @@ private:
             Mutex::Unlock<PIPE_MTE2>(SYNC_FD_LSE_ID);
             Mutex::Lock<PIPE_V>(SYNC_FD_LSE_ID);
             for (uint32_t k = 0; k < cnt; ++k) {
-                FdExpAccVf(BufPtr(fdMc_[k * FD_M]), BufPtr(fdLc_[k * FD_M]), BufPtr(fdSum_), BufPtr(fdMc_[k * FD_M]),
-                           BufPtr(fdMx_));
+                FdExpAccVf(BufPtr(fdMc_[k * S1_SUB_BLOCK_SIZE]), BufPtr(fdLc_[k * S1_SUB_BLOCK_SIZE]), BufPtr(fdSum_),
+                           BufPtr(fdMc_[k * S1_SUB_BLOCK_SIZE]), BufPtr(fdMx_));
             }
             Mutex::Unlock<PIPE_V>(SYNC_FD_LSE_ID);
 
@@ -291,8 +289,8 @@ private:
                     CopyAccumBlock(slotBase + base + k, dHalf, blkStart, sz8);
                     Mutex::Unlock<PIPE_MTE2>(SYNC_FD_ACC_ID);
                     Mutex::Lock<PIPE_V>(SYNC_FD_ACC_ID);
-                    FdAccAddVf<FD_M>(BufPtr(fdRes_[(dHalf * (FD_D / 2U)) * FD_M]), BufPtr(fdAcc_),
-                                     BufPtr(fdMc_[k * FD_M]));
+                    FdAccAddVf<S1_SUB_BLOCK_SIZE>(BufPtr(fdRes_[(dHalf * (D_BASE_SIZE / 2U)) * S1_SUB_BLOCK_SIZE]),
+                                                  BufPtr(fdAcc_), BufPtr(fdMc_[k * S1_SUB_BLOCK_SIZE]));
                     Mutex::Unlock<PIPE_V>(SYNC_FD_ACC_ID);
                 }
             }
@@ -330,18 +328,18 @@ public:
         }
         taskInfo_.bIdx = fd.fdBN2Idx / constInfo_.n2Size;
         taskInfo_.n2Idx = fd.fdBN2Idx % constInfo_.n2Size;
-        taskInfo_.gS1Idx = fd.fdMIdx * mBaseSize;
+        taskInfo_.gS1Idx = fd.fdMIdx * M_BASE_SIZE;
         taskInfo_.actualCombineLoopSize = splitNum;
 
         uint32_t mDone = 0;
         while (mDone < fd.mLen) {
             uint32_t blkStart = fd.mStart + mDone;
             uint32_t blkRows = fd.mLen - mDone;
-            if (blkRows > FD_M) {
-                blkRows = FD_M;
+            if (blkRows > S1_SUB_BLOCK_SIZE) {
+                blkRows = S1_SUB_BLOCK_SIZE;
             }
-            if (blkStart + blkRows > mBaseSize) {
-                blkRows = mBaseSize - blkStart;
+            if (blkStart + blkRows > M_BASE_SIZE) {
+                blkRows = M_BASE_SIZE - blkStart;
             }
             ReduceBlock(fd.fdWorkspaceIdx, blkStart, blkRows, transUb);
             mDone += blkRows;

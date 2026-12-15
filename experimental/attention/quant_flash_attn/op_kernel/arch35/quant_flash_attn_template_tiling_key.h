@@ -58,7 +58,7 @@
 
 // ============================== Config（10bit）：切分配置编码 ==============================
 #define Config_DN_FIXED 0 // mxfp4 DN 不使用切分配置，固定 0
-#define Config_DN_ND 1    // mxfp4 ND（S 行主序，lane=s2）：仅 TND + 无 mask
+#define Config_DN_ND 1    // mxfp4 ND（S 行主序，lane=s2）：TND + 连续/PA KV + mask 0/3，S1*G <= 64
 #define Config_S1Aligned128_S2Aligned512_DAligned64_DVAligned64 0
 #define Config_S1Aligned128_S2Aligned512_DAligned128_DVAligned128 1
 #define Config_S1Aligned128_S2Aligned256_DAligned128_DVAligned128 2

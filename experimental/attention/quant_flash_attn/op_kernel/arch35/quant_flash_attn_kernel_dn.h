@@ -46,12 +46,6 @@ public:
     static constexpr QFA_LAYOUT LAYOUT_Q = QFAT::qLayout;
     static constexpr QFA_LAYOUT LAYOUT_KV = QFAT::kvLayout;
 
-    static constexpr uint32_t mBaseSize = 128;
-    static constexpr uint32_t s2BaseSize = 256;
-    static constexpr uint32_t dBaseSize = 128;
-    static constexpr uint32_t dVBaseSize = 128;
-
-    static constexpr uint8_t SYNC_MODE_2 = 2;
     static constexpr uint8_t SYNC_MODE_4 = 4;
     static constexpr uint16_t CROSS_CORE_SYNC_V1_C1[2] = {9, 10};
     static constexpr uint16_t CROSS_CORE_SYNC_BUF0_GMAX_UB_TO_L1 = 5;
@@ -64,16 +58,16 @@ public:
     static constexpr uint16_t CROSS_CORE_SYNC_V2_C2 = 1;
     static constexpr uint16_t CROSS_CORE_SYNC_UB_L1 = 0;
 
-    static constexpr uint32_t PRELOAD_N = 20;
+    static constexpr uint32_t PRELOAD_N = L1_P_BUFCNT;
     static constexpr uint32_t DELAY_P_SCALE_N = 3;
     static constexpr uint32_t PRELOAD_TASK_CACHE_SIZE = PRELOAD_N + 1;
-    static constexpr uint32_t TILE_N = 16;
-    static constexpr uint32_t SUB_S2_BASE_SIZE = s2BaseSize / 2;
+    static constexpr uint32_t TILE_N = S2_LOOP_BATCH;
 
     ConstInfo constInfo;
     const FlashAttnTilingData* __restrict tilingData;
 
     // metadata
+    GlobalTensor<uint32_t> metaHeadGm;
     GlobalTensor<uint32_t> faMetaDataGm;
     GlobalTensor<uint32_t> fdMetaDataGm;
     uint32_t sectionNum_ = 0;
@@ -102,10 +96,10 @@ public:
     uint32_t curS2Start = 0;
     uint32_t curS2End = 0;
     // m-tile 级常量: 只依赖 gS1/batch, 提到 s2 循环外算一次
-    uint32_t actM_ = mBaseSize;
-    uint32_t actMAlign128_ = mBaseSize;
+    uint32_t actM_ = M_BASE_SIZE;
+    uint32_t actMAlign128_ = M_BASE_SIZE;
     int32_t maskBase0_ = 0;
-    // CAUSAL: tile 起始行号 = gS1*mBaseSize, 对 gSize 取余 ⇒ 逐行阈值的补偿 (S1G 合轴, gSize 不能整除时非 0)
+    // CAUSAL: tile 起始行号 = gS1*M_BASE_SIZE, 对 gSize 取余 ⇒ 逐行阈值的补偿 (S1G 合轴, gSize 不能整除时非 0)
     int32_t maskRem_ = 0;
     uint32_t pscaleNum = 0;
     uint32_t incBIdx_ = 0;
@@ -136,16 +130,18 @@ public:
     {
         this->tilingData = tiling;
 
-        sectionNum_ = ((__gm__ uint32_t*)fiaMetaData)[0];
+        // GlobalTensor 视图读 metadata 头：GetValue 自带 DCCI，避免裸解引用 __gm__ 指针风险
+        metaHeadGm.SetGlobalBuffer(reinterpret_cast<__gm__ uint32_t*>(fiaMetaData), META_HEAD_U32_NUM);
+        sectionNum_ = metaHeadGm.GetValue(META_HEAD_SECTION_NUM_INDEX);
         // header[1]: 任一 section 存在 FD 归并任务时 AICPU 置 1
-        enableFlashDecode_ = ((__gm__ uint32_t*)fiaMetaData)[1] != 0;
+        enableFlashDecode_ = metaHeadGm.GetValue(META_HEAD_IS_FD_INDEX) != 0U;
 
         faMetaDataGm.SetGlobalBuffer((__gm__ uint32_t*)(fiaMetaData + FA_METADATA_HEADER_OFFSET),
-                                     FA_AIC_CORE_NUM * 16U * sectionNum_);
+                                     FA_AIC_CORE_NUM * FLASH_ATTN_METADATA_SIZE * sectionNum_);
         fdMetaDataGm.SetGlobalBuffer(
             (__gm__ uint32_t*)(fiaMetaData + FA_METADATA_HEADER_OFFSET +
                                FLASH_ATTN_METADATA_SIZE * FA_AIC_CORE_NUM * sectionNum_ * sizeof(uint32_t)),
-            FA_AIV_CORE_NUM * 16U * sectionNum_);
+            FA_AIV_CORE_NUM * FA_FD_METADATA_SIZE * sectionNum_);
 
         // ND 的 FA 段很小, FD B 区在 228K 以上, 用 UB 总容量(248K)作为上界
 
@@ -183,7 +179,7 @@ public:
             vectorBlock.ClearOutput();
             vecFdBlock.InitGlobalTensor(workspace, attentionOut, qSeqLensTool);
             vecFdBlock.template InitBuffers<VectorBlock::FD_UB_A_OFFSET, VectorBlock::FD_UB_B_OFFSET>();
-            vectorBlock.InitFdMaxStage(VectorBlock::UB_FD_MAX_STAGE_OFFSET);
+            vectorBlock.InitFdMaxStage(VectorBlock::MemLayout::UB_FD_MAX_STAGE_BASE);
         }
     }
 
@@ -290,44 +286,43 @@ public:
                 actSeqLensQ = qSeqLensTool.GetActualSeqLength(incBIdx_);
                 actSeqLensKv = kvSeqLensTool.GetActualSeqLength(incBIdx_);
                 gS1Size_ = actSeqLensQ * constInfo.gSize;
-                s2LoopTimes_ = (actSeqLensKv + s2BaseSize - 1) / s2BaseSize;
-                gS1LoopTimes_ = (gS1Size_ + mBaseSize - 1) / mBaseSize;
+                s2LoopTimes_ = (actSeqLensKv + S2_BASE_SIZE - 1) / S2_BASE_SIZE;
+                gS1LoopTimes_ = (gS1Size_ + M_BASE_SIZE - 1) / M_BASE_SIZE;
             }
             if (s2LoopTimes_ != 0 && gS1LoopTimes_ != 0) {
                 uint32_t gS1Begin = (bN2 == bN2Start_) ? gS1OStart_ : 0U;
                 uint32_t gS1Last = (bN2 == bN2End_) ? gS1OEnd_ : static_cast<uint32_t>(gS1LoopTimes_) - 1U;
                 for (uint32_t gS1 = gS1Begin; gS1 <= gS1Last; ++gS1) {
                     // m-tile 常量: 与 s2 无关, 每 loop 复用
-                    actM_ = mBaseSize;
-                    if (((gS1 + 1) * mBaseSize) > gS1Size_) {
-                        uint64_t tailM = (gS1Size_ > gS1 * mBaseSize) ? (gS1Size_ - gS1 * mBaseSize) : mBaseSize;
-                        actM_ = (tailM < mBaseSize) ? static_cast<uint32_t>(tailM) : mBaseSize;
+                    actM_ = M_BASE_SIZE;
+                    if (((gS1 + 1) * M_BASE_SIZE) > gS1Size_) {
+                        uint64_t tailM = (gS1Size_ > gS1 * M_BASE_SIZE) ? (gS1Size_ - gS1 * M_BASE_SIZE) : M_BASE_SIZE;
+                        actM_ = (tailM < M_BASE_SIZE) ? static_cast<uint32_t>(tailM) : M_BASE_SIZE;
                     }
-                    // ND: n 只需对齐到 16(ND_M_ROWS 内), 不再按 128 列白算, 也没有 112 个垃圾 lane;
-                    // DN: PV/Fixpipe 的 N 约束要求 128 对齐
-                    actMAlign128_ = (actM_ + 127) >> 7 << 7;
+                    // PV/Fixpipe 的 N 约束要求 128 对齐（ND/DN 一致，ND 通过 dualDstCtl=2 落在 subblock0）
+                    actMAlign128_ = AlignUp128(actM_);
                     if (unlikely(constInfo.sparseMode == 3)) {
                         uint32_t qTileStart =
-                            (constInfo.gSize > 1) ? (gS1 * mBaseSize) / constInfo.gSize : gS1 * mBaseSize;
+                            (constInfo.gSize > 1) ? (gS1 * M_BASE_SIZE) / constInfo.gSize : gS1 * M_BASE_SIZE;
                         maskBase0_ = -(static_cast<int32_t>(qTileStart)) -
                                      (static_cast<int32_t>(actSeqLensKv) - static_cast<int32_t>(actSeqLensQ));
-                        // S1G 合轴: 逐行 s1 号 t = r/gSize (r = gS1*mBaseSize + lane), 故阈值需再减
-                        // rem = (gS1*mBaseSize) % gSize; gSize 整除 tile 起点时 rem=0, 与旧口径一致.
+                        // S1G 合轴: 逐行 s1 号 t = r/gSize (r = gS1*M_BASE_SIZE + lane), 故阈值需再减
+                        // rem = (gS1*M_BASE_SIZE) % gSize; gSize 整除 tile 起点时 rem=0, 与旧口径一致.
                         maskRem_ =
-                            static_cast<int32_t>((constInfo.gSize > 1) ? ((gS1 * mBaseSize) % constInfo.gSize) : 0U);
+                            static_cast<int32_t>((constInfo.gSize > 1) ? ((gS1 * M_BASE_SIZE) % constInfo.gSize) : 0U);
                     }
                     curS2Start = (bN2 == bN2Start_ && gS1 == gS1OStart_) ? s2OStart_ : 0U;
                     curS2End = (bN2 == bN2End_ && gS1 == gS1OEnd_) ? s2OEnd_ : static_cast<uint32_t>(s2LoopTimes_);
                     if (HAS_MASK && unlikely(constInfo.sparseMode == 3)) {
                         // CAUSAL: 行块最大可见 key 之后的 s2 tile 全被 mask, 截断(输出已由 ClearOutput 预置 0);
                         // 只收缩非空区间, 保证 FD 分核时每个核仍写出 partial
-                        uint64_t rowLast = static_cast<uint64_t>(mBaseSize) * (gS1 + 1) - 1;
+                        uint64_t rowLast = static_cast<uint64_t>(M_BASE_SIZE) * (gS1 + 1) - 1;
                         rowLast = (rowLast < gS1Size_) ? rowLast : (gS1Size_ - 1);
                         uint64_t tokenLast = (constInfo.gSize > 1) ? rowLast / constInfo.gSize : rowLast;
                         int64_t lastKey = static_cast<int64_t>(actSeqLensKv) - static_cast<int64_t>(actSeqLensQ) +
                                           static_cast<int64_t>(tokenLast);
                         if (lastKey >= 0) {
-                            uint32_t s2Need = static_cast<uint32_t>((lastKey + s2BaseSize) / s2BaseSize);
+                            uint32_t s2Need = static_cast<uint32_t>((lastKey + S2_BASE_SIZE) / S2_BASE_SIZE);
                             if (s2Need > curS2Start && s2Need < curS2End) {
                                 curS2End = s2Need;
                             }
@@ -481,29 +476,30 @@ public:
         info.bIdx = incBIdx_;
         info.n2Idx = curN2Idx_;
         info.kvHeadIdx = curKvHeadIdx_;
-        info.gS1Idx = gS1Cur * mBaseSize;
-        info.s2Idx = s2Cur * s2BaseSize;
+        info.gS1Idx = gS1Cur * M_BASE_SIZE;
+        info.s2Idx = s2Cur * S2_BASE_SIZE;
 
         info.actMSize = actM_;
-        info.actSingleLoopS2Size = s2BaseSize;
-        info.actSingleLoopS2SizeAlign = s2BaseSize; // s2BaseSize 天然对齐 32/16/64
-        info.actSingleLoopS2SizeAlign16 = s2BaseSize;
-        info.actSingleLoopS2SizeAlign64 = s2BaseSize;
-        if (((s2Cur + 1) * s2BaseSize) > actSeqLensKv) {
+        info.actSingleLoopS2Size = S2_BASE_SIZE;
+        info.actSingleLoopS2SizeAlign = S2_BASE_SIZE; // S2_BASE_SIZE 天然对齐 32/16/64
+        info.actSingleLoopS2SizeAlign16 = S2_BASE_SIZE;
+        info.actSingleLoopS2SizeAlign64 = S2_BASE_SIZE;
+        if (((s2Cur + 1) * S2_BASE_SIZE) > actSeqLensKv) {
             info.actSingleLoopS2Size =
-                (actSeqLensKv > (uint64_t)s2Cur * s2BaseSize) ? (actSeqLensKv - (uint64_t)s2Cur * s2BaseSize) : 0;
+                (actSeqLensKv > (uint64_t)s2Cur * S2_BASE_SIZE) ? (actSeqLensKv - (uint64_t)s2Cur * S2_BASE_SIZE) : 0;
             uint32_t actS2 = static_cast<uint32_t>(info.actSingleLoopS2Size);
-            info.actSingleLoopS2SizeAlign = Align(actS2, (uint32_t)AttentionCommon::BYTE_BLOCK); // 统一对齐到32
-            info.actSingleLoopS2SizeAlign16 = Align(actS2, (uint32_t)16);                        // 统一对齐到16
-            info.actSingleLoopS2SizeAlign64 = Align(actS2, (uint32_t)BUFFER_SIZE_BYTE_64B);      // 统一对齐到64
+            info.actSingleLoopS2SizeAlign = AlignUp32(actS2);   // 统一对齐到32
+            info.actSingleLoopS2SizeAlign16 = AlignUp16(actS2); // 统一对齐到16
+            info.actSingleLoopS2SizeAlign64 = AlignUp64(actS2); // 统一对齐到64
         }
-        // 按绝对 tile 奇偶配对(而不是相对起点): 让"2 块一次搬"的窗口对齐到 2*s2BaseSize,
+        // 按绝对 tile 奇偶配对(而不是相对起点): 让"2 块一次搬"的窗口对齐到 2*S2_BASE_SIZE,
         // PA 下 bs>=512 时窗口即整页, 避免跨页拆成两次 DMA. 首 tile 强制非预取, 保证配对交替成立.
         info.prefetched = ((s2Cur & 1U) == 1U) && (s2Cur != curS2Start);
         info.pairKVCopyS2Size = info.actSingleLoopS2Size;
         if (!info.prefetched && (s2Cur + 1) < curS2End) {
-            uint64_t nextSize = actSeqLensKv - (uint64_t)(s2Cur + 1) * s2BaseSize;
-            info.pairKVCopyS2Size = s2BaseSize + static_cast<uint32_t>(nextSize > s2BaseSize ? s2BaseSize : nextSize);
+            uint64_t nextSize = actSeqLensKv - (uint64_t)(s2Cur + 1) * S2_BASE_SIZE;
+            info.pairKVCopyS2Size =
+                S2_BASE_SIZE + static_cast<uint32_t>(nextSize > S2_BASE_SIZE ? S2_BASE_SIZE : nextSize);
         }
 
         info.isFirstS2Loop = ((loop == 0) || (s2Cur == curS2Start));
@@ -513,12 +509,12 @@ public:
         info.isUpdatePScale = (info.isLastS2Loop || (phase + 1 == TILE_N));
         info.isC2Sync = (phase == 0);
         if (info.isC2Sync) {
-            tileMaxIdx = (tileMaxIdx + 1) % 4;
-            pscaleNum = (pscaleNum + 1) % 20;
+            tileMaxIdx = (tileMaxIdx + 1U) % TILE_MAX_BUFCNT;
+            pscaleNum = (pscaleNum + 1U) % L1_P_BUFCNT;
         }
         info.actMSizeAlign128 = actMAlign128_;
         info.tileMaxIdx = tileMaxIdx;
-        info.pscaleNum = (pscaleNum >= 10) ? 1 : 0;
+        info.pscaleNum = (pscaleNum >= (L1_P_BUFCNT / 2U)) ? 1U : 0U;
     }
 
     __aicore__ inline void CalcVecParams(uint64_t loop, uint32_t bN2Cur, uint32_t gS1Cur, uint32_t s2Cur,
@@ -527,19 +523,19 @@ public:
         info.loop = loop;
         info.bIdx = incBIdx_;
         info.n2Idx = curN2Idx_;
-        info.gS1Idx = gS1Cur * mBaseSize;
+        info.gS1Idx = gS1Cur * M_BASE_SIZE;
         info.curS2LoopIdx = s2Cur - curS2Start; // 在当前核处理的S2的循环下标
 
         info.actMSize = actM_;
-        info.actSingleLoopS2Size = s2BaseSize;
-        info.actSingleLoopS2SizeAlign = s2BaseSize; // s2BaseSize 天然对齐 32/64
-        info.actSingleLoopS2SizeAlign64 = s2BaseSize;
-        if (((s2Cur + 1) * s2BaseSize) > actSeqLensKv) {
+        info.actSingleLoopS2Size = S2_BASE_SIZE;
+        info.actSingleLoopS2SizeAlign = S2_BASE_SIZE; // S2_BASE_SIZE 天然对齐 32/64
+        info.actSingleLoopS2SizeAlign64 = S2_BASE_SIZE;
+        if (((s2Cur + 1) * S2_BASE_SIZE) > actSeqLensKv) {
             info.actSingleLoopS2Size =
-                (actSeqLensKv > (uint64_t)s2Cur * s2BaseSize) ? (actSeqLensKv - (uint64_t)s2Cur * s2BaseSize) : 0;
+                (actSeqLensKv > (uint64_t)s2Cur * S2_BASE_SIZE) ? (actSeqLensKv - (uint64_t)s2Cur * S2_BASE_SIZE) : 0;
             uint32_t actS2 = static_cast<uint32_t>(info.actSingleLoopS2Size);
-            info.actSingleLoopS2SizeAlign = Align(actS2, (uint32_t)AttentionCommon::BYTE_BLOCK); // 统一对齐到32
-            info.actSingleLoopS2SizeAlign64 = Align(actS2, (uint32_t)BUFFER_SIZE_BYTE_64B);      // 统一对齐到64
+            info.actSingleLoopS2SizeAlign = AlignUp32(actS2);   // 统一对齐到32
+            info.actSingleLoopS2SizeAlign64 = AlignUp64(actS2); // 统一对齐到64
         }
 
         info.isFirstS2Loop = ((loop == 0) || (s2Cur == curS2Start));
@@ -548,7 +544,7 @@ public:
         info.isUpdatePScale = (info.isLastS2Loop || (phase + 1 == TILE_N));
         info.isC2Sync = (phase == 0);
         if (unlikely(constInfo.sparseMode == 3)) { // CAUSAL: maskBase = k_tile - q_tile - (sk-sq)
-            info.maskBase = static_cast<int32_t>(s2Cur * s2BaseSize) + maskBase0_;
+            info.maskBase = static_cast<int32_t>(s2Cur * S2_BASE_SIZE) + maskBase0_;
             info.maskRem = maskRem_;
         } else {
             info.maskBase = 0;
@@ -559,16 +555,16 @@ public:
         }
         info.s2FirstStartVecCore = s2FirstStartVecCore;
         if (info.isC2Sync) {
-            tileMaxIdx = (tileMaxIdx + 1) % 4;
-            pscaleNum = (pscaleNum + 1) % 20;
+            tileMaxIdx = (tileMaxIdx + 1U) % TILE_MAX_BUFCNT;
+            pscaleNum = (pscaleNum + 1U) % L1_P_BUFCNT;
         }
-        if (info.isUpdatePScale && info.curS2LoopIdx / 16 != 0) {
-            updateScaleNum = (updateScaleNum + 1) % 4;
+        if (info.isUpdatePScale && info.curS2LoopIdx / TILE_N != 0U) {
+            updateScaleNum = (updateScaleNum + 1U) % UPDATE_SCALE_BUFCNT;
         }
         info.updateScaleNum = updateScaleNum;
         info.tileMaxIdx = tileMaxIdx;
-        info.isS2FirstTilePerCore = (phase < 2);
-        info.pscaleNum = (pscaleNum >= 10) ? 1 : 0;
+        info.isS2FirstTilePerCore = (phase < AIV_SUB_BLOCK_NUM);
+        info.pscaleNum = (pscaleNum >= (L1_P_BUFCNT / 2U)) ? 1U : 0U;
         // FD: 本核该行 S2 区间是完整 S2 的真子区间 ⇒ 该行 partial 写 workspace;
         // 头行用核首槽, 尾行在头行也被切时用第二槽
         if (enableFlashDecode_) {

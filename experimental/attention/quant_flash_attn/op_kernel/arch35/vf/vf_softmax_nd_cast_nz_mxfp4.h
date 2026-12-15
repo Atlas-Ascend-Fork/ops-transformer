@@ -23,14 +23,16 @@ using namespace AscendC;
 using namespace Reg;
 
 // ND 索引区 (相对索引基址的字节偏移), 索引按 16bit 元素存放
-constexpr uint32_t ND_IDX_XOR_OFFSET = 256;   // 5 * 256B: lane ^ k (k = 16,8,4,2,1), 32 lane 组内全规约
-constexpr uint32_t ND_IDX_T_OFFSET = 1536;    // 4 * 256B: [M][4] 组标量转置成 [4][M] 的索引
-constexpr uint32_t ND_IDX_SEL_OFFSET = 2560;  // 256B: 组内 4 个组标量抽取索引
-constexpr uint32_t ND_IDX_PERM_OFFSET = 2816; // 256B: fp4 打包结果的字节置换索引
-constexpr uint32_t ND_IDX_HI_OFFSET = 3072;   // 256B: 取打包结果的高 128B 到低 lane
-constexpr uint32_t ND_IDX_TOTAL = 3328;
-constexpr uint32_t ND_S2_LANES = 128;   // 单次 VF 处理的 s2 列数 = 寄存器 lane 数
-constexpr uint32_t ND_P_ROW_BYTES = 64; // 每 M 行 128 个 fp4 = 64B
+constexpr uint32_t ND_IDX_STRIDE_BYTES = 256U; // 单张 128x16b 或 256x8b 索引表字节数
+constexpr uint32_t ND_IDX_XOR_OFFSET = 256U;   // 5 * 256B: lane ^ k (k = 16,8,4,2,1), 32 lane 组内全规约
+constexpr uint32_t ND_IDX_T_OFFSET = 1536U;    // 4 * 256B: [M][4] 组标量转置成 [4][M] 的索引
+constexpr uint32_t ND_IDX_SEL_OFFSET = 2560U;  // 256B: 组内 4 个组标量抽取索引
+constexpr uint32_t ND_IDX_PERM_OFFSET = 2816U; // 256B: fp4 打包结果的字节置换索引
+constexpr uint32_t ND_IDX_HI_OFFSET = 3072U;   // 256B: 取打包结果的高 128B 到低 lane
+constexpr uint32_t ND_IDX_TOTAL = 3328U;
+constexpr uint32_t ND_S2_LANES = 128U;         // 单次 VF 处理的 s2 列数 = 寄存器 lane 数
+constexpr uint32_t ND_GMAX_GROUP_ELEMS = 128U; // 每组 groupMax 的 M 维元素数
+constexpr uint32_t ND_P_ROW_BYTES = 64U;       // 每 M 行 128 个 fp4 = 64B
 
 template <typename T>
 __simd_vf__ inline void init_nd_indexes_vf(__ubuf__ int16_t* idxXor, __ubuf__ int16_t* idxT, __ubuf__ int16_t* idxSel,
@@ -125,10 +127,10 @@ __simd_vf__ inline void softmax_nd_cast_nz_mxfp4_vf(__ubuf__ T2* pDest, __ubuf__
 
     RegTensor<uint16_t> idxX16, idxX8, idxX4, idxX2, idxX1, idxSel;
     LoadAlign<uint16_t>(idxX16, (__ubuf__ uint16_t*)(idxUb + ND_IDX_XOR_OFFSET));
-    LoadAlign<uint16_t>(idxX8, (__ubuf__ uint16_t*)(idxUb + ND_IDX_XOR_OFFSET + 256));
-    LoadAlign<uint16_t>(idxX4, (__ubuf__ uint16_t*)(idxUb + ND_IDX_XOR_OFFSET + 512));
-    LoadAlign<uint16_t>(idxX2, (__ubuf__ uint16_t*)(idxUb + ND_IDX_XOR_OFFSET + 768));
-    LoadAlign<uint16_t>(idxX1, (__ubuf__ uint16_t*)(idxUb + ND_IDX_XOR_OFFSET + 1024));
+    LoadAlign<uint16_t>(idxX8, (__ubuf__ uint16_t*)(idxUb + ND_IDX_XOR_OFFSET + ND_IDX_STRIDE_BYTES));
+    LoadAlign<uint16_t>(idxX4, (__ubuf__ uint16_t*)(idxUb + ND_IDX_XOR_OFFSET + 2U * ND_IDX_STRIDE_BYTES));
+    LoadAlign<uint16_t>(idxX2, (__ubuf__ uint16_t*)(idxUb + ND_IDX_XOR_OFFSET + 3U * ND_IDX_STRIDE_BYTES));
+    LoadAlign<uint16_t>(idxX1, (__ubuf__ uint16_t*)(idxUb + ND_IDX_XOR_OFFSET + 4U * ND_IDX_STRIDE_BYTES));
     LoadAlign<uint16_t>(idxSel, (__ubuf__ uint16_t*)(idxUb + ND_IDX_SEL_OFFSET));
     RegTensor<uint8_t> idxPerm, idxHi;
     LoadAlign<uint8_t>(idxPerm, (__ubuf__ uint8_t*)(idxUb + ND_IDX_PERM_OFFSET));
@@ -227,9 +229,9 @@ __simd_vf__ inline void softmax_nd_gmax_transpose_vf(__ubuf__ T* ulmaxStage, __u
     MaskReg pregAll16 = CreateMask<uint16_t, MaskPattern::ALL>();
     RegTensor<uint16_t> idxT0, idxT1, idxT2, idxT3;
     LoadAlign<uint16_t>(idxT0, (__ubuf__ uint16_t*)(idxUb + ND_IDX_T_OFFSET));
-    LoadAlign<uint16_t>(idxT1, (__ubuf__ uint16_t*)(idxUb + ND_IDX_T_OFFSET + 256));
-    LoadAlign<uint16_t>(idxT2, (__ubuf__ uint16_t*)(idxUb + ND_IDX_T_OFFSET + 512));
-    LoadAlign<uint16_t>(idxT3, (__ubuf__ uint16_t*)(idxUb + ND_IDX_T_OFFSET + 768));
+    LoadAlign<uint16_t>(idxT1, (__ubuf__ uint16_t*)(idxUb + ND_IDX_T_OFFSET + ND_IDX_STRIDE_BYTES));
+    LoadAlign<uint16_t>(idxT2, (__ubuf__ uint16_t*)(idxUb + ND_IDX_T_OFFSET + 2U * ND_IDX_STRIDE_BYTES));
+    LoadAlign<uint16_t>(idxT3, (__ubuf__ uint16_t*)(idxUb + ND_IDX_T_OFFSET + 3U * ND_IDX_STRIDE_BYTES));
     RegTensor<half> g0, g1, g2, g3, gOld;
     Gather(g0, ulmaxStage, idxT0, pregAll16);
     Gather(g1, ulmaxStage, idxT1, pregAll16);
@@ -249,13 +251,13 @@ __simd_vf__ inline void softmax_nd_gmax_transpose_vf(__ubuf__ T* ulmaxStage, __u
     Gather(g2, ulmaxStage, idxT2, pregAll16);
     Gather(g3, ulmaxStage, idxT3, pregAll16);
     StoreAlign<T, Reg::StoreDist::DIST_NORM_B16>(ulmax, g0, pregAll16);
-    StoreAlign<T, Reg::StoreDist::DIST_NORM_B16>(ulmax + 128, g1, pregAll16);
-    StoreAlign<T, Reg::StoreDist::DIST_NORM_B16>(ulmax + 256, g2, pregAll16);
-    StoreAlign<T, Reg::StoreDist::DIST_NORM_B16>(ulmax + 384, g3, pregAll16);
+    StoreAlign<T, Reg::StoreDist::DIST_NORM_B16>(ulmax + ND_GMAX_GROUP_ELEMS, g1, pregAll16);
+    StoreAlign<T, Reg::StoreDist::DIST_NORM_B16>(ulmax + 2U * ND_GMAX_GROUP_ELEMS, g2, pregAll16);
+    StoreAlign<T, Reg::StoreDist::DIST_NORM_B16>(ulmax + 3U * ND_GMAX_GROUP_ELEMS, g3, pregAll16);
 }
 
 template <bool clear_gmax, bool hasAtten, typename T, typename T2>
-__aicore__ inline void softmaxNdCastNzMxfp4CallVF(const LocalTensor<T2>& dstTensor, const LocalTensor<T>& srcTensor,
+__aicore__ inline void SoftmaxNdCastNzMxfp4CallVF(const LocalTensor<T2>& dstTensor, const LocalTensor<T>& srcTensor,
                                                   const LocalTensor<T>& ulmaxStage, const LocalTensor<T>& ulmaxTensor,
                                                   const LocalTensor<T>& globalMaxTensor,
                                                   const LocalTensor<uint8_t>& indexesBuf, uint32_t actM, uint32_t actS2,
@@ -265,6 +267,7 @@ __aicore__ inline void softmaxNdCastNzMxfp4CallVF(const LocalTensor<T2>& dstTens
         (__ubuf__ T2*)dstTensor.GetPhyAddr(), (__ubuf__ T*)srcTensor.GetPhyAddr(), (__ubuf__ T*)ulmaxStage.GetPhyAddr(),
         (__ubuf__ T*)ulmaxTensor.GetPhyAddr(), (__ubuf__ T*)globalMaxTensor.GetPhyAddr(),
         (__ubuf__ uint8_t*)indexesBuf.GetPhyAddr(), actM, actS2, maskBase, causalScale, s2ChunkOff);
+    PipeBarrier<PIPE_V>();
     softmax_nd_gmax_transpose_vf<clear_gmax, T>(
         (__ubuf__ T*)ulmaxStage.GetPhyAddr(), (__ubuf__ T*)ulmaxTensor.GetPhyAddr(),
         (__ubuf__ T*)globalMaxTensor.GetPhyAddr(), (__ubuf__ uint8_t*)indexesBuf.GetPhyAddr());

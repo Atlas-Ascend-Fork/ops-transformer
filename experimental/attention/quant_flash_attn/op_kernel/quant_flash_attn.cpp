@@ -122,11 +122,18 @@ __global__ __aicore__ void quant_flash_attn(
         using QFA_T = QFAType<fp4x2_e2m1_t, fp8_e8m0_t, bfloat16_t, IsPageAttention<KV_STORAGE_MODE>(),
                               GetQueryLayout<Q_OUT_LAYOUT_T>(), GetKvLayout<Q_OUT_LAYOUT_T, KV_STORAGE_MODE>(),
                               GetOutLayout<Q_OUT_LAYOUT_T>(), HAS_MASK>;
-        using CubBlock = QuantFlashAttnBlockCubeDn<QFA_T, CONFIG_T == Config_DN_ND>;
+        using CubeBlock = QuantFlashAttnBlockCubeDn<QFA_T, CONFIG_T == Config_DN_ND>;
         using VectorBlock = QuantFlashAttnBlockVectorDn<QFA_T, CONFIG_T == Config_DN_ND>;
-        QuantFlashAttnKernelDn<QFA_T, CubBlock, VectorBlock> op;
+        if (workspace == nullptr) {
+            return;
+        }
+        __gm__ uint8_t* userWorkspace = GetUserWorkspace(workspace);
+        if (userWorkspace == nullptr) {
+            return;
+        }
+        QuantFlashAttnKernelDn<QFA_T, CubeBlock, VectorBlock> op;
         op.Init(query, key, value, q_descale, k_descale, v_descale, blockTable, cuSeqlensQ, cuSeqlensKv, sequsedQ,
-                sequsedKv, attnMask, learnableSink, softmaxLse, attnOut, workspace, metadata, tilingData);
+                sequsedKv, attnMask, learnableSink, softmaxLse, attnOut, userWorkspace, metadata, tilingData);
         op.Process();
         PipeBarrier<PIPE_ALL>();
     }
