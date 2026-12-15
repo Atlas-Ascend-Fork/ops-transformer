@@ -74,6 +74,7 @@ class QuantSparseFlashMlaMetadataSpec:
 
 __spec__ = {
     "torch.ops.cann_ops_transformer.quant_sparse_flash_mla": "QuantSparseFlashMlaSpec",
+    "torch.ops.cann_ops_transformer.quant_sparse_flash_mla_dsl": "QuantSparseFlashMlaSpec",
     "torch.ops.cann_ops_transformer.quant_sparse_flash_mla_metadata": (
         "QuantSparseFlashMlaMetadataSpec"
     ),

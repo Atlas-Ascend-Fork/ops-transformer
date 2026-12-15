@@ -26,7 +26,10 @@ def _get_available_core_counts(device):
     if device is None or torch.device(device).type != "npu":
         device = torch.device("npu")
     try:
-        limits = torch.npu.get_stream_limit(torch.npu.current_stream(device))
+        index = torch.device(device).index
+        limits = torch.npu.get_device_limit(
+            torch.npu.current_device() if index is None else index
+        )
     except (AttributeError, RuntimeError):
         # Older runtimes can report only the physical core counts.
         limits = {}
@@ -427,38 +430,44 @@ def quant_sparse_flash_mla(
     dispatcher implementation for NPU
     'PrivateUse1' is the combine key for custom NPU backends.
     """
-    op_module = quant_sparse_flash_mla_op_builder.load()
-    return op_module.quant_sparse_flash_mla(
-        q,
-        quant_mode,
-        ori_kv,
-        cmp_kv,
-        q_descale,
-        ori_kv_descale,
-        cmp_kv_descale,
-        ori_sparse_indices,
-        cmp_sparse_indices,
-        ori_block_table,
-        cmp_block_table,
-        cu_seqlens_q,
-        cu_seqlens_ori_kv,
-        cu_seqlens_cmp_kv,
-        seqused_q,
-        seqused_ori_kv,
-        seqused_cmp_kv,
-        cmp_residual_kv,
-        ori_topk_length,
-        cmp_topk_length,
-        sinks,
-        metadata,
-        softmax_scale,
-        cmp_ratio,
-        ori_mask_mode,
-        cmp_mask_mode,
-        ori_win_left,
-        ori_win_right,
-        layout_q,
-        layout_kv,
-        topk_value_mode,
-        return_softmax_lse,
+    # Keep these fields in the same order as the positional AscendC binding.
+    options = dict(
+        ori_kv=ori_kv,
+        cmp_kv=cmp_kv,
+        q_descale=q_descale,
+        ori_kv_descale=ori_kv_descale,
+        cmp_kv_descale=cmp_kv_descale,
+        ori_sparse_indices=ori_sparse_indices,
+        cmp_sparse_indices=cmp_sparse_indices,
+        ori_block_table=ori_block_table,
+        cmp_block_table=cmp_block_table,
+        cu_seqlens_q=cu_seqlens_q,
+        cu_seqlens_ori_kv=cu_seqlens_ori_kv,
+        cu_seqlens_cmp_kv=cu_seqlens_cmp_kv,
+        seqused_q=seqused_q,
+        seqused_ori_kv=seqused_ori_kv,
+        seqused_cmp_kv=seqused_cmp_kv,
+        cmp_residual_kv=cmp_residual_kv,
+        ori_topk_length=ori_topk_length,
+        cmp_topk_length=cmp_topk_length,
+        sinks=sinks,
+        metadata=metadata,
+        softmax_scale=softmax_scale,
+        cmp_ratio=cmp_ratio,
+        ori_mask_mode=ori_mask_mode,
+        cmp_mask_mode=cmp_mask_mode,
+        ori_win_left=ori_win_left,
+        ori_win_right=ori_win_right,
+        layout_q=layout_q,
+        layout_kv=layout_kv,
+        topk_value_mode=topk_value_mode,
+        return_softmax_lse=return_softmax_lse,
     )
+    if torch.npu.get_device_properties(q.device).name.upper().startswith("ASCEND960"):
+        from .op_dsl.quant_sparse_flash_mla import quant_sparse_flash_mla as dsl_kernel
+
+        with torch.npu.device(q.device):
+            return dsl_kernel(q, quant_mode, **options)
+
+    op_module = quant_sparse_flash_mla_op_builder.load()
+    return op_module.quant_sparse_flash_mla(q, quant_mode, *options.values())
