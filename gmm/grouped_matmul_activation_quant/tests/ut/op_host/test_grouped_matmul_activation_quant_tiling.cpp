@@ -44,7 +44,7 @@ struct TensorDescParam {
 constexpr size_t INPUT_TENSOR_COUNT = 6U;
 constexpr size_t OUTPUT_TENSOR_COUNT = 2U;
 constexpr size_t TENSOR_FIELD_COUNT = 4U;
-constexpr size_t SCALAR_FIELD_COUNT = 19U;
+constexpr size_t SCALAR_FIELD_COUNT = 18U;
 constexpr size_t CSV_COLUMN_COUNT =
     SCALAR_FIELD_COUNT + (INPUT_TENSOR_COUNT + OUTPUT_TENSOR_COUNT) * TENSOR_FIELD_COUNT;
 constexpr uint32_t DEFAULT_L1_SIZE = 512288U;
