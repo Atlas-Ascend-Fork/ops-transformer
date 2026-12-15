@@ -6,6 +6,7 @@ English | [简体中文](./README.md)
 
 | Product                                                      | Supported |
 | :----------------------------------------------------------- | :------: |
+| <term>Ascend 960DT products</term>                     |    √     |
 | <term>Ascend 950PR&950DT products</term>                     |    √     |
 | <term>Atlas A3 products</term>                               |    ×     |
 | <term>Atlas A2 products</term>                               |    ×     |
@@ -210,12 +211,12 @@ English | [简体中文](./README.md)
 
 ## Constraints
 
-- Only <term>Ascend 950PR&950DT products</term> are supported (DAV_3510, arch35).
+- Only <term>Ascend 950PR&950DT products</term> and <term>Ascend 960DT products</term> are supported (DAV_3510/DAV_9201, arch35).
 - Q and K are processed in float32; V is copied directly in BF16, and the KV Cache is stored in BF16. FP8/INT8 quantization is not supported.
 - headDim is fixed to 128.
 - (Hq, Hk, Hv) supports the two combinations (8, 1, 1) and (16, 2, 2).
-- The cache block_size has no limit: Bs does not participate in any addressing or splitting (the cache is forced to be contiguous BBND, and a slot is directly used as a flattened row number). The only constraint is the capacity. Bs ∈ {16, 64, 100, 128, 256, 512}, including non-powers of 2, has been verified on the device.
-- T = und_len + gen_len has no upper limit, and it only needs to be positive. The actual upper limit is the KV Cache capacity (`Bn * Bs >= T` is required). T = 64K has been verified on the device.
+- The cache block_size has no limit: Bs does not participate in any addressing or splitting (the cache is forced to be contiguous BBND, and a slot is directly used as a flattened row number). The only constraint is the capacity. Bs ∈ {16, 64, 100, 128, 256, 512}, including non-powers of 2, has been verified on the device on Ascend 950.
+- T = und_len + gen_len has no upper limit, and it only needs to be positive. The actual upper limit is the KV Cache capacity (`Bn * Bs >= T` is required). On-device verification on Ascend 950 has been performed up to T = 64K.
 - The values in `slot_mapping` must be unique and within [0, Bn*Bs). Duplicate slots lead to non-deterministic results in multi-core scenarios.
 - The values in `positions` must be within [0, max_pos), and the values in `cat_indices` must be within [0, T). These three types of values are runtime data. The host side cannot see the tensor content and cannot validate them, so the caller must guarantee them.
 - The first-stage ACLNN API checks pointers, optional input combinations, cache contiguity, and output format, dtype and shape, including input rank. Tiling validates the remaining execution constraints. In particular, non-positive `num_heads_q`/`num_heads_k`/`num_heads_v` (0 or negative) are inference-prerequisite errors and are rejected in the InferShape phase with a host-side log (in graph mode this happens during graph construction; in the aclnn single-operator path it happens inside the first-phase API `aclnnUndGenQkvRmsNormRopeCacheGetWorkspaceSize`).

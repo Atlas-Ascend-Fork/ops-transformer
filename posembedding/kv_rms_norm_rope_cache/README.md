@@ -4,6 +4,7 @@
 
 |产品             |  是否支持  |
 |:-------------------------|:----------:|
+|  <term>Ascend 960DT系列产品</term>   |     √    |
 |  <term>Ascend 950PR&950DT系列产品</term>   |     √    |
 |  <term>Atlas A3系列产品</term>   |     √    |
 |  <term>Atlas A2系列产品</term>     |     √    |
@@ -24,7 +25,7 @@
     |V1|rms_size=Dv=512<br>rope_size=Dk=64<br>vOptional=None|kv合轴模式：对输入张量kv的尾轴，拆分出左半边用于rms_norm计算，右半边用于rope计算，再将计算结果分别scatter到两块cache中。<li>与DeepSeekV3网络结构强相关，仅支持N=1的场景。</li><li>rms_norm计算所需数据Dv和rope计算所需数据Dk由输入kv的D切分而来，Dk、Dv大小需满足Dk+Dv=Dkv。|
     |V2|Dv=128<br>rms_size=Dk=Dkv=192<br>rope_size=64<br>vOptional的shape为[Bkv, Nkv, Skv, Dv]|kv分离模式：对输入张量kv进行rms_norm计算，之后对尾轴前64维进行rope计算并覆盖写回对应元素，最终结果scatter写入到k_cache中；对输入张量vOptional进行中间处理，最终结果scatter写入到ckv_cache中。</li><li>支持N=1/2/4/8</li><li>此场景下k与v尾轴分离，kv仅存储k分量尾轴，vOptional则存储v分量尾轴。</li>|
 
-    * <term>Ascend 950PR&950DT系列产品</term>：仅支持V1场景。
+    * <term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：仅支持V1场景。
     * <term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>：支持V1和V2场景。
 
 - 计算公式：
@@ -274,11 +275,11 @@
 * cache的数据类型支持：
 
   * 非量化模式：cache类型必须与kv保持一致。
-    * <term>Ascend 950PR&950DT系列产品</term>、<term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>：可支持BFLOAT16、FLOAT16。
+    * <term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term>、<term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>：可支持BFLOAT16、FLOAT16。
     * <term><term>Kirin X90处理器系列产品</term>、<term>Kirin 9030处理器系列产品</term></term>：仅支持FLOAT16。
 
   * 量化模式：
-    * <term>Ascend 950PR&950DT系列产品</term>：可支持INT8、HIFLOAT8、FLOAT8E5M2、FLOAT8E4M3FN。
+    * <term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：可支持INT8、HIFLOAT8、FLOAT8E5M2、FLOAT8E4M3FN。
     * <term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>、<term><term>Kirin X90处理器系列产品</term>、<term>Kirin 9030处理器系列产品</term></term>：仅支持INT8。
 
 ## 约束说明
@@ -387,7 +388,7 @@
     </table>
 
     * 静态量化模式支持细节：
-      * Ascend 950PR&950DT系列产品：仅支持V1场景，支持<b>静态对称量化</b>和<b>静态非对称量化</b>。
+      * Ascend 950PR&950DT系列产品、Ascend 960DT系列产品：仅支持V1场景，支持<b>静态对称量化</b>和<b>静态非对称量化</b>。
       * <term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>：
         - V1场景：对除`Norm`以外的cachemode，仅支持<b>静态对称量化</b>。即使传入合法的offset，也不会被算子处理，仍视为<b>静态对称量化</b>。对`Norm`模式的cachemode，不支持任何静态量化。
         - V2场景：对所有cachemode，支持<b>静态对称量化</b>和<b>静态非对称量化</b>。
@@ -412,7 +413,7 @@
 
     * 当cache_mode为Norm时：
       * index的shape为2维[Bkv, Skv]，要求index的value值范围为[-1, Scache)。不同的Bkv下，value数值可以重复。
-      * Atlas A2/A3系列产品要求Bcache=Bkv且Ncache=N。Ascend 950PR&950DT系列产品要求Bcache×Ncache≥Bkv×N。
+      * Atlas A2/A3系列产品要求Bcache=Bkv且Ncache=N。Ascend 950PR&950DT系列产品、Ascend 960DT系列产品要求Bcache×Ncache≥Bkv×N。
       * Scache为输入cache的sequence length，大小由用户输入场景决定，无明确限制。
     * FRACTAL_NZ模式下，上表为cache的逻辑shape，下文的分块形状为物理排布。
     * 当cache_mode为PA_BNSD、PA_NZ、PA_BLK_BNSD、PA_BLK_NZ时，cache中的数据排布方式为：
@@ -480,7 +481,7 @@
     * 该参数仅限<b>Atlas A3系列产品</b>、<b>Atlas A2系列产品</b>。
       * 该参数仅在<b>kv分离场景(V2)</b>中作为必须入参，在其他类型中会作为无效参数被忽略。
       * 当vOptional存在时，它的类型必须与kv一致，`[B, N, S]`维度也必须与kv一致。
-    * Ascend 950PR&950DT系列产品：不会拦截该参数，但实际功能不支持，也不会处理该参数。
+    * Ascend 950PR&950DT系列产品、Ascend 960DT系列产品：不会拦截该参数，但实际功能不支持，也不会处理该参数。
 
 ## 调用说明
 

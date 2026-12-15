@@ -4,6 +4,7 @@
 
 | 产品                                                         | 是否支持 |
 | :----------------------------------------------------------- | :------: |
+| <term>Ascend 960DT系列产品</term>                 |    √     |
 | <term>Ascend 950PR&950DT系列产品</term>                 |    √     |
 | <term>Atlas A3系列产品</term> |    ×     |
 | <term>Atlas A2系列产品</term> |    ×     |
@@ -210,14 +211,14 @@
 
 ## 约束说明
 
-- 仅支持<term>Ascend 950PR&950DT系列产品</term>（DAV_3510, arch35）。
+- 仅支持<term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term>（DAV_3510/DAV_9201, arch35）。
 - Q/K使用float32计算，V按BF16直接写入，KV Cache以BF16存储，不支持FP8/INT8量化。
 - headDim固定为128。
 - (Hq, Hk, Hv)支持(8, 1, 1)与(16, 2, 2)两种组合。
 - cache block_size不设限：Bs不参与任何寻址与切分（cache强制连续BBND，slot直接当扁平行号用），
-  唯一约束是容量。上板已验证Bs ∈ {16, 64, 100, 128, 256, 512}，含非2的幂。
+  唯一约束是容量。在Ascend 950上板已验证Bs ∈ {16, 64, 100, 128, 256, 512}，含非2的幂。
 - T = und_len + gen_len不设上限，只要求为正，真实上限是KV Cache容量（要求`Bn * Bs >= T`）。
-  上板已验证到T = 64K。
+  在Ascend 950上板已验证到T = 64K。
 - `slot_mapping`的取值必须唯一且落在[0, Bn*Bs)，重复slot在多核下结果不确定。
 - `positions`取值须落在[0, max_pos)、`cat_indices`取值须落在[0, T)。这三类取值属运行期数据，
   Host侧看不到tensor内容、无法校验，由调用方保证。

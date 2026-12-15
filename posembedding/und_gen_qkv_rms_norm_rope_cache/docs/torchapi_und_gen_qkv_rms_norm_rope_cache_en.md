@@ -4,6 +4,9 @@
 
 ## Applicable Products
 
+<!-- npu="960" id7 -->
+- <term>Ascend 960DT products</term>: Supported
+<!-- end id7 -->
 <!-- npu="950" id1 -->
 - <term>Ascend 950PR&950DT products</term>: Supported
 <!-- end id1 -->
@@ -94,7 +97,7 @@ Let `T = und_len + gen_len` be the total number of output tokens, `N = Hq + Hk +
 - Only `D=128` is supported; `(num_heads_q, num_heads_k, num_heads_v)` supports only the `(8,1,1)` and `(16,2,2)` combinations, and the sum of the three values must equal the N dimension of `und_qkv`.
 - The current version requires that all four parameters `gen_qkv`, `gen_weights_q`, `gen_weights_k`, and `cat_indices` must be passed, and `gen_len` must be positive. The degraded path where `None` is passed in (pure prefill, single-sequence identity mapping) is not supported yet, and the call returns a failure. Support will be provided in a later version.
 - `Bs` has no restriction. It is not involved in addressing or splitting. The only constraint is the capacity `Bn * Bs >= T`.
-- `T` has no upper limit and only needs to be positive. The actual upper limit is determined by the KV Cache capacity `Bn * Bs >= T`. `T = 64K` has been verified on board.
+- `T` has no upper limit and only needs to be positive. The actual upper limit is determined by the KV Cache capacity `Bn * Bs >= T`. `T = 64K` has been verified on board on Ascend 950.
 - The three items of `mrope_section` must be non-negative, and their sum must not exceed `D/2`.
 - `k_cache` and `v_cache` must be continuous in memory, and their `Bn` and `Bs` must be consistent.
 - The following values are runtime data and cannot be verified on the Host side. The caller must guarantee them: the value of `slot_mapping` must fall in `[0, Bn*Bs)` and be unique, the value of `positions` must fall in `[0, max_pos)`, and the value of `cat_indices` must fall in `[0, T)`.

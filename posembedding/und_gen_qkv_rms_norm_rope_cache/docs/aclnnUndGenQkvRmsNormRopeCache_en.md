@@ -4,6 +4,9 @@
 
 ## Applicable Products
 
+<!-- npu="960" id8 -->
+- <term>Ascend 960DT products</term>: Supported
+<!-- end id8 -->
 <!-- npu="950" id1 -->
 - <term>Ascend 950PR&950DT products</term>: Supported
 <!-- end id1 -->
@@ -443,8 +446,8 @@ aclnnStatus aclnnUndGenQkvRmsNormRopeCache(
 
 - Deterministic computation: aclnnUndGenQkvRmsNormRopeCache defaults to a deterministic implementation.
 
-<!-- npu="950" id7 -->
-- <term>Ascend 950PR&950DT products</term>:
+<!-- npu="950,960" id7 -->
+- <term>Ascend 950PR&950DT products</term> and <term>Ascend 960DT products</term>:
 
   - **General Constraints**
     <a id="general-constraints"></a>
@@ -453,8 +456,8 @@ aclnnStatus aclnnUndGenQkvRmsNormRopeCache(
     - `(numHeadsQ, numHeadsK, numHeadsV)` supports only two combinations: `(8,1,1)` and `(16,2,2)`.
     - numHeadsQ + numHeadsK + numHeadsV must equal the second dimension N of `undQkv`.
     - und_len must be a positive number; T = und_len + gen_len must be a positive number.
-    - No artificial upper limit is set for T. The actual upper limit is determined by the KV Cache capacity, requiring blockNum × blockSize ≥ T. On-device verification has been performed up to T = 64K.
-    - No limit is set for blockSize: cache is forced to be contiguous BBND, and `[Bn, Bs, N, D]` is equivalent to `[Bn*Bs, N, D]` after flattening. The slot number is directly used as the flattened row number. Bs is not involved in address computation, multi-core partitioning, or UB tiling. On-device verification has covered Bs ∈ {16, 64, 100, 128, 256, 512}, including non-powers of two.
+    - No artificial upper limit is set for T. The actual upper limit is determined by the KV Cache capacity, requiring blockNum × blockSize ≥ T. On-device verification on Ascend 950 has been performed up to T = 64K.
+    - No limit is set for blockSize: cache is forced to be contiguous BBND, and `[Bn, Bs, N, D]` is equivalent to `[Bn*Bs, N, D]` after flattening. The slot number is directly used as the flattened row number. Bs is not involved in address computation, multi-core partitioning, or UB tiling. On-device verification on Ascend 950 has covered Bs ∈ {16, 64, 100, 128, 256, 512}, including non-powers of two.
     - The Bn and Bs of `vCacheRef` must be consistent with those of `kCacheRef`.
     - The third dimension of `kCacheRef` must equal numHeadsK, and the fourth dimension must equal headDim (128).
     - The third dimension of `vCacheRef` must equal numHeadsV, and the fourth dimension must equal headDim (128).

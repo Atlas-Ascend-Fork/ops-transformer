@@ -2,6 +2,9 @@
 
 ## 产品支持情况
 
+<!-- npu="960" id7 -->
+- <term>Ascend 960DT系列产品</term>：支持
+<!-- end id7 -->
 <!-- npu="950" id1 -->
 - <term>Ascend 950PR&950DT系列产品</term>：支持
 <!-- end id1 -->
@@ -425,7 +428,7 @@ aclnnStatus aclnnKvRmsNormRopeCache(
 
   * Norm模式约束：kCacheRef和ckvCacheRef的前两维均须满足以下要求。
       * 在<term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>上，须满足Bcache=Bkv且Ncache=N。
-      * 在<term>Ascend 950PR&950DT系列产品</term>上，须满足Bcache×Ncache≥Bkv×N。
+      * 在<term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term>上，须满足Bcache×Ncache≥Bkv×N。
 
   * index相关约束：
 
@@ -442,9 +445,9 @@ aclnnStatus aclnnKvRmsNormRopeCache(
   * cache的数据类型支持：
 
     * 非量化模式：cache类型必须与kv保持一致。
-      * <term>Ascend 950PR&950DT系列产品</term>、<term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>：可支持BFLOAT16、FLOAT16。
+      * <term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term>、<term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>：可支持BFLOAT16、FLOAT16。
     * 量化模式：
-      * <term>Ascend 950PR&950DT系列产品</term>：可支持INT8、HIFLOAT8、FLOAT8E5M2、FLOAT8E4M3FN。
+      * <term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：可支持INT8、HIFLOAT8、FLOAT8E5M2、FLOAT8E4M3FN。
       * <term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>：仅支持INT8。
 
 ## 调用示例

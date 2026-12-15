@@ -6,6 +6,7 @@ English | [简体中文](./README.md)
 
 |Product             |  Supported  |
 |:-------------------------|:----------:|
+|  <term>Ascend 960DT products</term>   |     √    |
 |  <term>Ascend 950PR&950DT products</term>   |     √    |
 |  <term>Atlas A3 products</term>   |     √    |
 |  <term>Atlas A2 products</term>     |     √    |
@@ -26,7 +27,7 @@ English | [简体中文](./README.md)
     |V1|rms_size=Dv=512<br>rope_size=Dk=64<br>vOptional=None|kv merged-axis mode: splits the trailing axis of the input tensor kv into a left half for the rms_norm computation and a right half for the rope computation, and then scatters the computation results into two caches respectively.<li>It is strongly related to the DeepSeekV3 network structure and supports only the scenario where N=1.</li><li>The data Dv required by the rms_norm computation and the data Dk required by the rope computation are split from the D of the input kv, and the sizes of Dk and Dv must satisfy Dk+Dv=Dkv.|
     |V2|Dv=128<br>rms_size=Dk=Dkv=192<br>rope_size=64<br>The shape of vOptional is [Bkv, Nkv, Skv, Dv]|kv separated-axis mode: performs the rms_norm computation on the input tensor kv, then performs the rope computation on the first 64 dimensions of the trailing axis and overwrites the corresponding elements, and finally scatters the result into k_cache. It performs intermediate processing on the input tensor vOptional and finally scatters the result into ckv_cache.</li><li>N=1/2/4/8 is supported</li><li>In this scenario, the trailing axes of k and v are separated. kv stores only the trailing axis of the k component, and vOptional stores the trailing axis of the v component.</li>|
 
-    * <term>Ascend 950PR&950DT products</term>: only the V1 scenario is supported.
+    * <term>Ascend 950PR&950DT products</term>, <term>Ascend 960DT products</term>: only the V1 scenario is supported.
     * <term>Atlas A3 products</term>, <term>Atlas A2 products</term>: the V1 and V2 scenarios are supported.
 
 - Computation formula:
@@ -276,11 +277,11 @@ English | [简体中文](./README.md)
 * Supported data types of the cache:
 
   * Non-quantization mode: the cache type must be the same as kv.
-    * <term>Ascend 950PR&950DT products</term>, <term>Atlas A3 products</term>, <term>Atlas A2 products</term>: BFLOAT16 and FLOAT16 are supported.
+    * <term>Ascend 950PR&950DT products</term>, <term>Ascend 960DT products</term>, <term>Atlas A3 products</term>, <term>Atlas A2 products</term>: BFLOAT16 and FLOAT16 are supported.
     * <term><term>Kirin X90 processor products</term>, <term>Kirin 9030 processor products</term></term>: only FLOAT16 is supported.
 
   * Quantization mode:
-    * <term>Ascend 950PR&950DT products</term>: INT8, HIFLOAT8, FLOAT8E5M2, and FLOAT8E4M3FN are supported.
+    * <term>Ascend 950PR&950DT products</term>, <term>Ascend 960DT products</term>: INT8, HIFLOAT8, FLOAT8E5M2, and FLOAT8E4M3FN are supported.
     * <term>Atlas A3 products</term>, <term>Atlas A2 products</term>, <term><term>Kirin X90 processor products</term>, <term>Kirin 9030 processor products</term></term>: only INT8 is supported.
 
 ## Constraints
@@ -389,7 +390,7 @@ English | [简体中文](./README.md)
     </table>
 
     * Static quantization mode support details:
-      * Ascend 950PR&950DT products: only the V1 scenario is supported, and <b>static symmetric quantization</b> and <b>static asymmetric quantization</b> are supported.
+      * Ascend 950PR&950DT products and Ascend 960DT products: only the V1 scenario is supported, and <b>static symmetric quantization</b> and <b>static asymmetric quantization</b> are supported.
       * <term>Atlas A3 products</term>, <term>Atlas A2 products</term>:
         - V1 scenario: for cachemode values other than `Norm`, only <b>static symmetric quantization</b> is supported. Even if a valid offset is passed in, the operator does not process it and still treats it as <b>static symmetric quantization</b>. For cachemode `Norm`, no static quantization is supported.
         - V2 scenario: for all cachemode values, <b>static symmetric quantization</b> and <b>static asymmetric quantization</b> are supported.
@@ -414,7 +415,7 @@ English | [简体中文](./README.md)
 
     * When cache_mode is Norm:
       * The shape of index is 2-dimensional [Bkv, Skv]. The value range of index values is [-1, Scache). Under different Bkv values, the values can be repeated.
-      * On Atlas A2/A3, Bcache = Bkv and Ncache = N are required. On Ascend 950PR/950DT, Bcache × Ncache ≥ Bkv × N is required.
+      * On Atlas A2/A3, Bcache = Bkv and Ncache = N are required. On Ascend 950PR/950DT and Ascend 960DT, Bcache × Ncache ≥ Bkv × N is required.
       * Scache is the sequence length of the input cache. Its size is determined by the user input scenario and has no explicit limit.
     * For FRACTAL_NZ, the table gives logical cache shapes; the blocked shapes below describe storage layout.
     * When cache_mode is PA_BNSD, PA_NZ, PA_BLK_BNSD, or PA_BLK_NZ, the data layout in the cache is as follows:
@@ -482,7 +483,7 @@ English | [简体中文](./README.md)
     * This parameter is limited to <b>Atlas A3 products</b> and <b>Atlas A2 products</b>.
       * This parameter is a required input only in the <b>kv separated-axis scenario (V2)</b>, and is ignored as an invalid parameter in other types.
       * When vOptional exists, its type must be the same as kv, and its `[B, N, S]` dimensions must also be the same as kv.
-    * Ascend 950PR&950DT products: this parameter is not intercepted, but the actual function does not support it and the parameter is not processed.
+    * Ascend 950PR&950DT products and Ascend 960DT products: this parameter is not intercepted, but the actual function does not support it and the parameter is not processed.
 
 ## Calling Instructions
 

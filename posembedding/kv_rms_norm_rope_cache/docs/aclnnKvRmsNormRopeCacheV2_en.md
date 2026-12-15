@@ -4,6 +4,9 @@
 
 ## Applicable Products
 
+<!-- npu="960" id7 -->
+- <term>Ascend 960DT products</term>: Supported
+<!-- end id7 -->
 <!-- npu="950" id1 -->
 - <term>Ascend 950PR&950DT products</term>: Supported
 <!-- end id1 -->
@@ -34,7 +37,7 @@
     |V1|rms_size=Dv=512<br>rope_size=Dk=64<br>vOptional=None|kv axis fusion mode: The trailing axis of the input tensor kv is split into a left half for rms_norm computation and a right half for rope computation. The computation results are then scattered into the two caches, respectively.<li>Closely related to the DeepSeekV3 network structure. Only the use case with N=1 is supported.</li><li>Dv, the data required for rms_norm computation, and Dk, the data required for rope computation, are split from D of the input kv. Dk and Dv must satisfy Dk+Dv=Dkv.</li>|
     |V2|Dv=128<br>rms_size=Dk=Dkv=192<br>rope_size=64<br>vOptional has a shape of [Bkv, Nkv, Skv, Dv]|kv axis separation mode: rms_norm computation is performed on the input tensor kv. Then rope computation is performed on the first 64 dimensions of the trailing axis, and the results overwrite the corresponding elements. The final result is scattered into kCacheRef. The input tensor vOptional undergoes intermediate processing, and the final result is scattered into ckvCacheRef.<li>N=1/2/4/8 is supported.</li><li>In this use case, the trailing axes of k and v are separated. kv stores only the trailing axis of the k component, and vOptional stores the trailing axis of the v component.</li>|
 
-    - <term>Ascend 950PR&950DT products</term>: Only the V1 use case is supported.
+    - <term>Ascend 950PR&950DT products</term>, <term>Ascend 960DT products</term>: Only the V1 use case is supported.
     - <term>Atlas A3 products</term>, <term>Atlas A2 products</term>: Support the V1 and V2 use cases.
 
 - Formula:
@@ -257,7 +260,7 @@ aclnnStatus aclnnKvRmsNormRopeCacheV2(
       <td>kCacheRef</td>
       <td>Input/Output</td>
       <td>Cache applied for in advance. Input and output reuse the same address.</td>
-      <td><ul><li>In non-quantized use cases, the data type is the same as that of input kv.</li><li>In quantized use cases, the data type is INT8, HIFLOAT8, FLOAT8E5M2, or FLOAT8E4M3FN.</li><li>When cacheModeOptional is a PA use case (cacheModeOptional is PA, PA_BNSD, PA_NZ, PA_BLK_BNSD, or PA_BLK_NZ), the shape is 4D [BlockNum,BlockSize,N,Dk].</li><li>When cacheModeOptional is a Norm use case, the shape is 4D [Bcache,N,Scache,Dk].</li><li>Empty tensors are not supported.</li></ul></td>
+      <td><ul><li>In non-quantized use cases, the data type is the same as that of input kv.</li><li>In quantized use cases, the data type is INT8, HIFLOAT8, FLOAT8E5M2, or FLOAT8E4M3FN.</li><li>When cacheModeOptional is a PA use case (cacheModeOptional is PA, PA_BNSD, PA_NZ, PA_BLK_BNSD, or PA_BLK_NZ), the shape is 4D [BlockNum,BlockSize,N,Dk].</li><li>When cacheModeOptional is a Norm use case, the shape is 4D [Bcache,Ncache,Scache,Dk]. On <term>Ascend 950PR&950DT products</term> and <term>Ascend 960DT products</term>, Bcache × Ncache ≥ Bkv × N. On <term>Atlas A2 products</term> and <term>Atlas A3 products</term>, Bcache = Bkv and Ncache = N.</li><li>Empty tensors are not supported.</li></ul></td>
       <td>FLOAT16, BFLOAT16, INT8, HIFLOAT8, FLOAT8E5M2, FLOAT8E4M3FN</td>
       <td>ND</td>
       <td>4</td>
@@ -267,7 +270,7 @@ aclnnStatus aclnnKvRmsNormRopeCacheV2(
       <td>ckvCacheRef</td>
       <td>Input/Output</td>
       <td>Cache applied for in advance. Input and output reuse the same address.</td>
-      <td><ul><li>In non-quantization use cases, the data type is the same as that of input kv.</li><li>In quantization use cases, the data type is INT8, HIFLOAT8, FLOAT8E5M2, or FLOAT8E4M3FN.</li><li>When cacheModeOptional is a PA use case (cacheModeOptional is PA, PA_BNSD, PA_NZ, PA_BLK_BNSD, or PA_BLK_NZ), the shape is 4D [BlockNum,BlockSize,N,Dv].</li><li>When cacheModeOptional is a Norm use case, the shape is 4D [Bcache,N,Scache,Dv].</li><li>Empty tensors are not supported.</li></ul></td>
+      <td><ul><li>In non-quantization use cases, the data type is the same as that of input kv.</li><li>In quantization use cases, the data type is INT8, HIFLOAT8, FLOAT8E5M2, or FLOAT8E4M3FN.</li><li>When cacheModeOptional is a PA use case (cacheModeOptional is PA, PA_BNSD, PA_NZ, PA_BLK_BNSD, or PA_BLK_NZ), the shape is 4D [BlockNum,BlockSize,N,Dv].</li><li>When cacheModeOptional is a Norm use case, the shape is 4D [Bcache,Ncache,Scache,Dv]. On <term>Ascend 950PR&950DT products</term> and <term>Ascend 960DT products</term>, Bcache × Ncache ≥ Bkv × N. On <term>Atlas A2 products</term> and <term>Atlas A3 products</term>, Bcache = Bkv and Ncache = N.</li><li>Empty tensors are not supported.</li></ul></td>
       <td>FLOAT16, BFLOAT16, INT8, HIFLOAT8, FLOAT8E5M2, FLOAT8E4M3FN</td>
       <td>ND</td>
       <td>4</td>
@@ -515,10 +518,10 @@ aclnnStatus aclnnKvRmsNormRopeCacheV2(
   - Supported data types of cache:
 
     - Non-quantization mode: The type of cache must be the same as that of kv.
-      - <term>Ascend 950PR&950DT products</term>, <term>Atlas A3 products</term>, and <term>Atlas A2 products</term>: BFLOAT16 and FLOAT16 are supported.
+      - <term>Ascend 950PR&950DT products</term>, <term>Ascend 960DT products</term>, <term>Atlas A3 products</term>, and <term>Atlas A2 products</term>: BFLOAT16 and FLOAT16 are supported.
       - <term>Kirin X90/Kirin 9030 processors</term>: Only FLOAT16 is supported.
     - Quantization mode:
-      - <term>Ascend 950PR&950DT products</term>: INT8, HIFLOAT8, FLOAT8E5M2, and FLOAT8E4M3FN are supported.
+      - <term>Ascend 950PR&950DT products</term>, <term>Ascend 960DT products</term>: INT8, HIFLOAT8, FLOAT8E5M2, and FLOAT8E4M3FN are supported.
       - <term>Atlas A3 products</term>, <term>Atlas A2 products</term>, <term>Kirin X90/Kirin 9030 processor products</term>: only INT8 is supported.
 
   - Parameters:
@@ -598,7 +601,7 @@ aclnnStatus aclnnKvRmsNormRopeCacheV2(
     </table>
 
     - Static quantization mode support details:
-      - Ascend 950PR&950DT products: Only the V1 use case is supported, with <b>static symmetric quantization</b> and <b>static asymmetric quantization</b> supported.
+      - Ascend 950PR&950DT products and Ascend 960DT products: Only the V1 use case is supported, with <b>static symmetric quantization</b> and <b>static asymmetric quantization</b> supported.
       - <term>Atlas A3 products</term>, <term>Atlas A2 products</term>:
         - V1 use case: For cachemodes other than `Norm`, only <b>static symmetric quantization</b> is supported. Even if a valid offset is passed in, it is not processed by the operator, and <b>static symmetric quantization</b> still applies. For the `Norm` cachemode, no static quantization is supported.
         - V2 use case: For all cachemodes, <b>static symmetric quantization</b> and <b>static asymmetric quantization</b> are supported.
@@ -607,7 +610,7 @@ aclnnStatus aclnnKvRmsNormRopeCacheV2(
 
     | cachemode| kCacheRef Shape | ckvCacheRef Shape | index Shape | Description |
     | :------: | :------: | :------: | :------: | :------ |
-    |Norm|[Bkv, N, Scache, Dk]|[Bkv, N, Scache, Dv]|[Bkv, Skv]|KV-Cache update mode. index indicates the offset of each batch.<br>The value range of index is [-1,Scache). Values can be duplicated across different Bkv.<br>$Scache \ge Skv$|
+    |Norm|[Bcache, Ncache, Scache, Dk]|[Bcache, Ncache, Scache, Dv]|[Bkv, Skv]|KV-Cache update mode. index indicates the offset of each batch.<br>The value range of index is [-1,Scache). Values can be duplicated across different Bkv.<br>$Scache \ge Skv$|
     |PA/PA_BNSD|[block_num, block_size, N, Dk]|[block_num, block_size, N, Dv]|[Bkv × Skv]|PagedAttention mode. index indicates the offset of each token.<br>The value range of index is [-1,block_num * block_size). Values must not be duplicated.<br>$block\_size>1,\\ block\_num \ge Ceil(Skv * Bkv / block\_size)$|
     |PA_NZ|[block_num, block_size, N, Dk]|[block_num, block_size, N, Dv]|[Bkv × Skv]|PagedAttention mode where the cache data format is FRACTAL_NZ. index indicates the offset of each token.<br>The value range of index is [-1,block_num * block_size). Values must not be duplicated.<br>$block\_size>1,\\ block\_num \ge Ceil(Skv * Bkv / block\_size)$|
     |PA_BLK_BNSD|[block_num, block_size, N, Dk]|[block_num, block_size, N, Dv]|[Bkv × ceil(Skv / block_size)]|Special PagedAttention mode. index indicates the start offset of each block (not one-to-one mapped to tokens).<br>The value range of index is [-1,block_num * block_size). value/block_size must not be duplicated.<br>$block\_size>1,\\ block\_num \ge Ceil(Skv / block\_size) * Bkv$|
@@ -692,7 +695,7 @@ aclnnStatus aclnnKvRmsNormRopeCacheV2(
       - This parameter is mandatory only in the <b>KV separation use case (V2)</b>. In other types, it is ignored as an invalid parameter.
       - If vOptional exists, its type must be the same as kv, and its `[B, N, S]` dimensions must also be the same as kv.
 
-    - Ascend 950PR&950DT products: This parameter is not checked, but the actual function does not support it and does not process it.
+    - Ascend 950PR&950DT products and Ascend 960DT products: This parameter is not checked, but the actual function does not support it and does not process it.
 
 ## Example
 

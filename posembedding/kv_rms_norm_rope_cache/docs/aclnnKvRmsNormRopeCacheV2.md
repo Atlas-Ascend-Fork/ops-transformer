@@ -2,6 +2,9 @@
 
 ## 产品支持情况
 
+<!-- npu="960" id7 -->
+- <term>Ascend 960DT系列产品</term>：支持
+<!-- end id7 -->
 <!-- npu="950" id1 -->
 - <term>Ascend 950PR&950DT系列产品</term>：支持
 <!-- end id1 -->
@@ -32,7 +35,7 @@
     |V1|rms_size=Dv=512<br>rope_size=Dk=64<br>vOptional=None|kv合轴模式：对输入张量kv的尾轴，拆分出左半边用于rms_norm计算，右半边用于RoPE计算，再将计算结果分别scatter到两块cache中。<li>与DeepSeekV3网络结构强相关，仅支持N=1的场景。</li><li>rms_norm计算所需数据Dv和rope计算所需数据Dk由输入kv的D切分而来，Dk、Dv大小需满足Dk+Dv=Dkv。</li>|
     |V2|Dv=128<br>rms_size=Dk=Dkv=192<br>rope_size=64<br>vOptional的shape为[Bkv, Nkv, Skv, Dv]|kv分离模式：对输入张量kv进行rms_norm计算，之后对尾轴前64维进行rope计算并覆盖写回对应元素，最终结果scatter写入到kCacheRef中；对输入张量vOptional进行中间处理，最终结果scatter写入到ckvCacheRef中。<li>支持N=1/2/4/8</li><li>此场景下k与v尾轴分离，kv仅存储k分量尾轴，vOptional则存储v分量尾轴。</li>|
 
-    * <term>Ascend 950PR&950DT系列产品</term>：仅支持V1场景。
+    * <term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：仅支持V1场景。
     * <term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>：支持V1和V2场景。
 
 - 计算公式：
@@ -255,7 +258,7 @@ aclnnStatus aclnnKvRmsNormRopeCacheV2(
       <td>kCacheRef</td>
       <td>输入/输出</td>
       <td>提前申请的cache，输入输出同地址复用。</td>
-      <td><ul><li>非量化场景下，数据类型与输入kv一致。</li><li>量化场景下，数据类型为INT8、HIFLOAT8、FLOAT8E5M2、FLOAT8E4M3FN。</li><li>当cacheModeOptional为PA场景（cacheModeOptional为PA、PA_BNSD、PA_NZ、PA_BLK_BNSD、PA_BLK_NZ）时，shape为4维[BlockNum,BlockSize,N,Dk]。</li><li>当cacheModeOptional为Norm场景时，shape为4维[Bcache,Ncache,Scache,Dk]；在<term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>上须满足Bcache=Bkv且Ncache=N，在<term>Ascend 950PR&950DT系列产品</term>上Bcache与Ncache可按需拆分或合并、须满足Bcache×Ncache不小于kv的Bkv×N。</li><li>不支持空Tensor。</li></ul></td>
+      <td><ul><li>非量化场景下，数据类型与输入kv一致。</li><li>量化场景下，数据类型为INT8、HIFLOAT8、FLOAT8E5M2、FLOAT8E4M3FN。</li><li>当cacheModeOptional为PA场景（cacheModeOptional为PA、PA_BNSD、PA_NZ、PA_BLK_BNSD、PA_BLK_NZ）时，shape为4维[BlockNum,BlockSize,N,Dk]。</li><li>当cacheModeOptional为Norm场景时，shape为4维[Bcache,Ncache,Scache,Dk]；在<term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>上须满足Bcache=Bkv且Ncache=N，在<term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term>上Bcache与Ncache可按需拆分或合并、须满足Bcache×Ncache不小于kv的Bkv×N。</li><li>不支持空Tensor。</li></ul></td>
       <td>FLOAT16、BFLOAT16、INT8、HIFLOAT8、FLOAT8E5M2、FLOAT8E4M3FN</td>
       <td>ND</td>
       <td>4</td>
@@ -265,7 +268,7 @@ aclnnStatus aclnnKvRmsNormRopeCacheV2(
       <td>ckvCacheRef</td>
       <td>输入/输出</td>
       <td>提前申请的cache，输入输出同地址复用。</td>
-      <td><ul><li>非量化场景下，数据类型与输入kv一致。</li><li>量化场景下，数据类型为INT8、HIFLOAT8、FLOAT8E5M2、FLOAT8E4M3FN。</li><li>当cacheModeOptional为PA场景（cacheModeOptional为PA、PA_BNSD、PA_NZ、PA_BLK_BNSD、PA_BLK_NZ）时，shape为4维[BlockNum,BlockSize,N,Dv]。</li><li>当cacheModeOptional为Norm场景时，shape为4维[Bcache,Ncache,Scache,Dv]；在<term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>上须满足Bcache=Bkv且Ncache=N，在<term>Ascend 950PR&950DT系列产品</term>上Bcache与Ncache可按需拆分或合并、须满足Bcache×Ncache不小于kv的Bkv×N。</li><li>不支持空Tensor。</li></ul></td>
+      <td><ul><li>非量化场景下，数据类型与输入kv一致。</li><li>量化场景下，数据类型为INT8、HIFLOAT8、FLOAT8E5M2、FLOAT8E4M3FN。</li><li>当cacheModeOptional为PA场景（cacheModeOptional为PA、PA_BNSD、PA_NZ、PA_BLK_BNSD、PA_BLK_NZ）时，shape为4维[BlockNum,BlockSize,N,Dv]。</li><li>当cacheModeOptional为Norm场景时，shape为4维[Bcache,Ncache,Scache,Dv]；在<term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>上须满足Bcache=Bkv且Ncache=N，在<term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term>上Bcache与Ncache可按需拆分或合并、须满足Bcache×Ncache不小于kv的Bkv×N。</li><li>不支持空Tensor。</li></ul></td>
       <td>FLOAT16、BFLOAT16、INT8、HIFLOAT8、FLOAT8E5M2、FLOAT8E4M3FN</td>
       <td>ND</td>
       <td>4</td>
@@ -513,9 +516,9 @@ aclnnStatus aclnnKvRmsNormRopeCacheV2(
   * cache的数据类型支持：
 
     * 非量化模式：cache类型必须与kv保持一致。
-      * <term>Ascend 950PR&950DT系列产品</term>、<term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>：可支持BFLOAT16、FLOAT16。
+      * <term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term>、<term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>：可支持BFLOAT16、FLOAT16。
     * 量化模式：
-      * <term>Ascend 950PR&950DT系列产品</term>：可支持INT8、HIFLOAT8、FLOAT8E5M2、FLOAT8E4M3FN。
+      * <term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：可支持INT8、HIFLOAT8、FLOAT8E5M2、FLOAT8E4M3FN。
       * <term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>：仅支持INT8。
 
   * 参数说明：
@@ -595,7 +598,7 @@ aclnnStatus aclnnKvRmsNormRopeCacheV2(
     </table>
 
     * 静态量化模式支持细节：
-      * Ascend 950PR&950DT系列产品：仅支持V1场景，支持<b>静态对称量化</b>和<b>静态非对称量化</b>。
+      * Ascend 950PR&950DT系列产品、Ascend 960DT系列产品：仅支持V1场景，支持<b>静态对称量化</b>和<b>静态非对称量化</b>。
       * <term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>：
         - V1场景：对除`Norm`以外的cacheModeOptional，仅支持<b>静态对称量化</b>。即使传入合法的offset，也不会被算子处理，仍视为<b>静态对称量化</b>。对`Norm`模式的cacheMode，不支持任何静态量化。
         - V2场景：对所有cacheMode，支持<b>静态对称量化</b>和<b>静态非对称量化</b>。
@@ -688,7 +691,7 @@ aclnnStatus aclnnKvRmsNormRopeCacheV2(
       * 该参数仅在<b>kv分离场景(V2)</b>中作为必需入参，在其他类型中会作为无效参数被忽略。
       * 当vOptional存在时，它的类型必须与kv一致，`[B, N, S]`维度也必须与kv一致。
 
-    * Ascend 950PR&950DT系列产品：不会拦截该参数，但实际功能不支持，也不会处理该参数。
+    * Ascend 950PR&950DT系列产品、Ascend 960DT系列产品：不会拦截该参数，但实际功能不支持，也不会处理该参数。
 
 ## 调用示例
 

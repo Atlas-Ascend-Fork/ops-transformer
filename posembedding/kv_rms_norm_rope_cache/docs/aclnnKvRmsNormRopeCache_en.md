@@ -4,6 +4,9 @@
 
 ## Applicable Products
 
+<!-- npu="960" id7 -->
+- <term>Ascend 960DT products</term>: Supported
+<!-- end id7 -->
 <!-- npu="950" id1 -->
 - <term>Ascend 950PR&950DT products</term>: Supported
 <!-- end id1 -->
@@ -192,7 +195,7 @@ aclnnStatus aclnnKvRmsNormRopeCache(
       <td>kCacheRef</td>
       <td>input/output</td>
       <td>Cache allocated in advance. The input and output reuse the same address.</td>
-      <td><ul><li>In non-quantization scenarios, the data type is consistent with that of input kv.</li><li>In quantization scenarios, the data type is INT8, HIFLOAT8, FLOAT8E5M2, or FLOAT8E4M3FN.</li><li>When cacheModeOptional indicates the PA scenario (cacheModeOptional is PA, PA_BNSD, PA_NZ, PA_BLK_BNSD, or PA_BLK_NZ), the shape is 4D [BlockNum,BlockSize,N,Dk].</li><li>When cacheModeOptional indicates the Norm scenario, the shape is 4D [Bcache,N,Scache,Dk].</li><li>Empty tensors are not supported.</li></ul></td>
+      <td><ul><li>In non-quantization scenarios, the data type is consistent with that of input kv.</li><li>In quantization scenarios, the data type is INT8, HIFLOAT8, FLOAT8E5M2, or FLOAT8E4M3FN.</li><li>When cacheModeOptional indicates the PA scenario (cacheModeOptional is PA, PA_BNSD, PA_NZ, PA_BLK_BNSD, or PA_BLK_NZ), the shape is 4D [BlockNum,BlockSize,N,Dk].</li><li>When cacheModeOptional indicates the Norm scenario, the shape is 4D [Bcache,Ncache,Scache,Dk]. On <term>Ascend 950PR&950DT products</term> and <term>Ascend 960DT products</term>, Bcache × Ncache ≥ Bkv × N. On <term>Atlas A2 products</term> and <term>Atlas A3 products</term>, Bcache = Bkv and Ncache = N.</li><li>Empty tensors are not supported.</li></ul></td>
       <td>FLOAT16, BFLOAT16, INT8, HIFLOAT8, FLOAT8E5M2, FLOAT8E4M3FN</td>
       <td>ND</td>
       <td>4</td>
@@ -202,7 +205,7 @@ aclnnStatus aclnnKvRmsNormRopeCache(
       <td>ckvCacheRef</td>
       <td>input/output</td>
       <td>Cache allocated in advance. The input and output reuse the same address.</td>
-      <td><ul><li>In non-quantization scenarios, the data type is consistent with input kv.</li><li>In quantization scenarios, the data type is INT8, HIFLOAT8, FLOAT8E5M2, or FLOAT8E4M3FN.</li><li>When cacheModeOptional is the PA scenario (cacheModeOptional is PA, PA_BNSD, PA_NZ, PA_BLK_BNSD, or PA_BLK_NZ), the shape is 4-dimensional [BlockNum,BlockSize,N,Dv].</li><li>When cacheModeOptional is the Norm scenario, the shape is 4-dimensional [Bcache,N,Scache,Dv].</li><li>Empty tensors are not supported.</li></ul></td>
+      <td><ul><li>In non-quantization scenarios, the data type is consistent with input kv.</li><li>In quantization scenarios, the data type is INT8, HIFLOAT8, FLOAT8E5M2, or FLOAT8E4M3FN.</li><li>When cacheModeOptional is the PA scenario (cacheModeOptional is PA, PA_BNSD, PA_NZ, PA_BLK_BNSD, or PA_BLK_NZ), the shape is 4-dimensional [BlockNum,BlockSize,N,Dv].</li><li>When cacheModeOptional is the Norm scenario, the shape is 4-dimensional [Bcache,Ncache,Scache,Dv]. On <term>Ascend 950PR&950DT products</term> and <term>Ascend 960DT products</term>, Bcache × Ncache ≥ Bkv × N. On <term>Atlas A2 products</term> and <term>Atlas A3 products</term>, Bcache = Bkv and Ncache = N.</li><li>Empty tensors are not supported.</li></ul></td>
       <td>FLOAT16, BFLOAT16, INT8, HIFLOAT8, FLOAT8E5M2, FLOAT8E4M3FN</td>
       <td>ND</td>
       <td>4</td>
@@ -419,7 +422,7 @@ aclnnStatus aclnnKvRmsNormRopeCache(
       - D is the head dim of input kv. Dv required for the rms_norm computation and Dk required for the RoPE computation are split from D of input kv. Therefore, the sizes of Dk and Dv must satisfy Dk+Dv=D. In addition, Dk must satisfy the rope rule. According to the rope rule, Dk must be an even number. If cacheModeOptional is an NZ use case (cacheModeOptional is PA_NZ or PA_BLK_NZ), Dk and Dv must be 32 Byte aligned.
       - If cacheModeOptional is a PA scenario (cacheModeOptional is PA, PA_BNSD, PA_NZ, PA_BLK_BNSD, or PA_BLK_NZ), BlockSize must be 32B-aligned.
       - For the 32B-alignment cases above, the alignment value is determined by the data type of the cache. Taking BlockSize as an example, if the data type of the cache is INT8, HIFLOAT8, FLOAT8E5M2, or FLOAT8E4M3FN, BlockSize%32=0 is required. If the data type of the cache is float16 or bfloat16, BlockSize%16=0 is required. If the dtype of the kCacheRef and ckvCacheRef parameters is inconsistent, BlockSize must satisfy both BlockSize%32=0 and BlockSize%16=0.
-      - Bcache is the batch size of the input cache, and Scache is the sequence length of the input cache. Their sizes are determined by the user input scenario, with no explicit limit.
+      - Bcache is the batch size of the input cache, and Scache is the sequence length of the input cache. Scache is determined by the user input scenario, with no explicit limit.
       - BlockNum is the number of memory blocks written to the cache. Its size is determined by the user input scenario, with no explicit limit.
       - None of the input tensors can be empty.
       - All inputs do not support invalid values, including but not limited to ±inf and nan.
@@ -439,10 +442,10 @@ aclnnStatus aclnnKvRmsNormRopeCache(
   - Supported data types of cache:
 
     - Non-quantization mode: The cache type must be consistent with that of kv.
-      - <term>Ascend 950PR&950DT products</term>, <term>Atlas A3 products</term>, and <term>Atlas A2 products</term>: BFLOAT16 and FLOAT16 are supported.
+      - <term>Ascend 950PR&950DT products</term>, <term>Ascend 960DT products</term>, <term>Atlas A3 products</term>, and <term>Atlas A2 products</term>: BFLOAT16 and FLOAT16 are supported.
       - <term>Kirin X90/Kirin 9030 processors</term>: Only FLOAT16 is supported.
     - Quantization mode:
-      - <term>Ascend 950PR&950DT products</term>: INT8, HIFLOAT8, FLOAT8E5M2, and FLOAT8E4M3FN are supported.
+      - <term>Ascend 950PR&950DT products</term>, <term>Ascend 960DT products</term>: INT8, HIFLOAT8, FLOAT8E5M2, and FLOAT8E4M3FN are supported.
       - <term>Atlas A3 products</term>, <term>Atlas A2 products</term>, and <term>Kirin X90/Kirin 9030 processors</term>: Only INT8 is supported.
 
 ## Example
