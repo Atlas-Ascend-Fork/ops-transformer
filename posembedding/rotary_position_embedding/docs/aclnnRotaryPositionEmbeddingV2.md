@@ -273,13 +273,6 @@ aclnnStatus aclnnRotaryPositionEmbeddingV2(
       <td>161002</td>
       <td>传入的x、cos、sin、rotate、out的数据类型和格式不在支持的范围内。</td>
     </tr>
-    <!-- npu="950" id16 -->
-    <tr>
-      <td>ACLNN_ERR_PARAM_INVALID</td>
-      <td>161002</td>
-      <td>传入的rotate为有效Tensor（该平台不支持rotate参数）。</td>
-    </tr>
-    <!-- end id16 -->
     <tr>
       <td rowspan="2">ACLNN_ERR_INNER_TILING_ERROR</td>
       <td rowspan="2">561002</td>
@@ -290,6 +283,10 @@ aclnnStatus aclnnRotaryPositionEmbeddingV2(
     </tr>
   </tbody>
   </table>
+
+  <!-- npu="950" id16 -->
+  - <term>Ascend 950PR&950DT系列产品</term>：传入的rotate为有效Tensor时报ACLNN_ERR_PARAM_INVALID（161002），该平台不支持rotate参数。
+  <!-- end id16 -->
 
 ## aclnnRotaryPositionEmbeddingV2
 
@@ -743,7 +740,9 @@ aclnnStatus aclnnRotaryPositionEmbeddingV2(
   ```
 <!-- end id18 -->
 
+<!-- npu="A3,910b" id19 -->
 - 辅助矩阵rotate生成示例（仅在<term>Atlas A3系列产品</term>、  <term>Atlas A2系列产品</term>上使用）：
+<!-- end id19 -->
 
   ```python
   import torch

@@ -192,7 +192,7 @@ aclnnStatus aclnnAlltoAllvGroupedMatMulV2(
         <td>commMode(char*)</td>
         <td>输入</td>
         <td>指定当前通信类型。</td>
-        <td><term>Atlas A2系列产品</term>支持输入"aiv"；<br><term>Atlas A3系列产品</term>支持输入"aiv"和"ai_cpu"；<br><term>Ascend 950DT系列产品</term>支持输入"ai_cpu"和"ccu"。</td>
+        <td>-</td>
         <td>STRING</td>
         <td>-</td>
         <td>-</td>
@@ -202,7 +202,7 @@ aclnnStatus aclnnAlltoAllvGroupedMatMulV2(
         <td>epWorldSize（int64_t）</td>
         <td>输入</td>
         <td>ep通信域的大小。</td>
-        <td><term>Atlas A2系列产品</term>在commMode为"aiv"时支持2、4、8；<br><term>Atlas A3系列产品</term>支持2、4、8、16、32、64、128；<br><term>Ascend 950DT系列产品</term>支持2、4、8、16、32、64。</td>
+        <td>-</td>
         <td>INT64</td>
         <td>-</td>
         <td>-</td>
@@ -309,6 +309,22 @@ aclnnStatus aclnnAlltoAllvGroupedMatMulV2(
         <td>-</td>
     </tr>
     </tbody></table>
+
+  <!-- npu="910b" id15 -->
+  - <term>Atlas A2系列产品</term>：
+    - commMode：支持输入"aiv"。
+    - epWorldSize：在commMode为"aiv"时支持2、4、8。
+  <!-- end id15 -->
+  <!-- npu="A3" id16 -->
+  - <term>Atlas A3系列产品</term>：
+    - commMode：支持输入"aiv"和"ai_cpu"。
+    - epWorldSize：支持2、4、8、16、32、64、128。
+  <!-- end id16 -->
+  <!-- npu="950" id17 -->
+  - <term>Ascend 950DT系列产品</term>：
+    - commMode：支持输入"ai_cpu"和"ccu"。
+    - epWorldSize：支持2、4、8、16、32、64。
+  <!-- end id17 -->
 
 - **返回值**
 

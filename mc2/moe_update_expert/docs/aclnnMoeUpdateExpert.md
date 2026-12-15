@@ -337,7 +337,9 @@ aclnnStatus aclnnMoeUpdateExpert(
    调用过程中使用的`worldSize`、`moeExpertNum`参数取值，所有卡需保持一致，网络不同层中也需保持一致，且需与`aclnnMoeDistributeDispatchV2`、`aclnnMoeDistributeCombineV2`/`aclnnMoeDistributeCombineAddRmsNorm`的对应参数一致。
 
 4. **硬件相关定义**：
+<!-- npu="A3" id7 -->
    <term>Atlas A3系列产品</term>  ：单卡包含双DIE（“晶粒”或“裸片”），因此参数说明中的“本卡”均指**单DIE**。
+<!-- end id7 -->
 
 5. **参数shape格式约束**：
    - **BS**：本卡最终输出的token数量，取值范围( 0 < BS ≤ 512 )。
@@ -349,7 +351,9 @@ aclnnStatus aclnnMoeUpdateExpert(
 
 ## 调用示例
 
+<!-- npu="A3,950" id8 -->
 以<term>Atlas A3系列产品</term>  以及<term>Ascend 950PR&950DT系列产品</term>为例，调用MoeUpdateExpert，MoeDistributeDispatchV2和MoeDistributeCombineAddRmsNorm算子。
+<!-- end id8 -->
 
 示例代码如下，仅供参考，具体编译和执行过程请参考[编译与运行样例](../../../docs/zh/context/compile_and_run_sample.md)。
 

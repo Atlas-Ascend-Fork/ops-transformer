@@ -405,6 +405,7 @@ aclnnStatus aclnnWeightQuantMatmulAllReduce(
   </table>
 
 <!-- end id13 -->
+<!-- npu="950" id15 -->
 - Ascend 950PR&950DT系列产品
   <table style="undefined;table-layout: fixed; width: 600px">
     <col style="width: 90px">
@@ -470,6 +471,8 @@ aclnnStatus aclnnWeightQuantMatmulAllReduce(
       </tr>
     </tbody>
   </table>
+
+<!-- end id15 -->
 
 ## 调用示例
 

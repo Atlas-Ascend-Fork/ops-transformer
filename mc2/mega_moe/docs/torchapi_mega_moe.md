@@ -641,7 +641,9 @@ sym_buffer.get_local_buffer_tensor(dtype, size=None, offset=0) -> Tensor
 sym_buffer.update_group(group) -> None
 ```
 
+<!-- npu="A3" id24 -->
 `mask_buffer` 及以上五个 `SymmBuffer` 弹性扩缩容接口当前仅支持 <term>Atlas A3系列产品</term>。`SymmBuffer` 默认不创建 `mask_buffer`，因此各代际默认均不会向算子传入该参数。第一次调用 `query_mask_buffer`、`update_mask_buffer` 或 `clean_mask_buffer` 时，才会在 NPU 上创建 shape 为 `[ep_world_size]` 的全 0 int32 掩码；0 表示正常 rank，1 表示失能 rank，失能 rank 会在后续计算和卡间通信中被跳过。
+<!-- end id24 -->
 
 - `query_mask_buffer` 接收调用者预先创建的 `mask_status`，其 dtype 必须为 `torch.int32`，shape、所在 NPU 必须与内部 `mask_buffer` 一致。接口通过 D2D 拷贝将当前掩码写入 `mask_status`，不返回 Tensor。
 - `update_mask_buffer` 只更新当前进程中的本地掩码，各 rank 的掩码一致性由调用者保证。当恢复 rank，即 `masked` 输入为 `False` 时，必须调用 `get_local_buffer_tensor` 清空算子现存通信缓存区标志位。样例如下：
@@ -692,7 +694,7 @@ sym_buffer.update_group(group) -> None
         <td>num_max_tokens_per_rank</td>
         <td>int</td>
         <td>必选</td>
-        <td>通信域内各Rank可能出现的最大单卡token数。<term>Ascend 950PR&950DT系列产品</term>支持各Rank的实际token数不同，每次调用需满足x.shape[0]不大于该值；所有Rank必须配置相同的上界。</td>
+        <td>通信域内各Rank可能出现的最大单卡token数。每次调用需满足x.shape[0]不大于该值；所有Rank必须配置相同的上界。</td>
     </tr>
     <tr>
         <td>num_topk</td>
@@ -750,6 +752,11 @@ sym_buffer.update_group(group) -> None
     </tr>
 </tbody>
 </table>
+
+<!-- npu="950" id26 -->
+- <term>Ascend 950PR&950DT系列产品</term>：
+  - num_max_tokens_per_rank支持各Rank的实际token数不同。
+<!-- end id26 -->
 
 ### mega_moe
 
@@ -967,26 +974,6 @@ sym_buffer.update_group(group) -> None
         <td>不涉及</td>
         <td>不涉及</td>
     </tr>
-    <!-- npu="950" id22 -->
-    <tr>
-        <td>weight1_type</td>
-        <td>int</td>
-        <td>可选</td>
-        <td>权重1的逻辑数据类型。A8W8-FP场景可选，默认从l1_weights的Tensor数据类型推导；A8W4-FP和A4W4-FP场景必须设置为float4_e2m1fn_x2对应的类型枚举。取值必须与weight2_type一致。</td>
-        <td>int</td>
-        <td>不涉及</td>
-        <td>不涉及</td>
-    </tr>
-    <tr>
-        <td>weight2_type</td>
-        <td>int</td>
-        <td>可选</td>
-        <td>权重2的逻辑数据类型。A8W8-FP场景可选，默认从l2_weights的Tensor数据类型推导；A8W4-FP和A4W4-FP场景必须设置为float4_e2m1fn_x2对应的类型枚举。取值必须与weight1_type一致。</td>
-        <td>int</td>
-        <td>不涉及</td>
-        <td>不涉及</td>
-    </tr>
-    <!-- end id22 -->
     <tr>
         <td rowspan="3">shared_l1_weights<sup>1</sup></td>
         <td rowspan="3">list[Tensor]</td>
@@ -1071,6 +1058,12 @@ sym_buffer.update_group(group) -> None
 </tr>
 </tfoot>
 </table>
+
+<!-- npu="950" id22 -->
+- <term>Ascend 950PR&950DT系列产品</term>：
+  - weight1_type：权重1的逻辑数据类型。A8W8-FP场景可选，默认从l1_weights的Tensor数据类型推导；A8W4-FP和A4W4-FP场景必须设置为float4_e2m1fn_x2对应的类型枚举。取值必须与weight2_type一致。
+  - weight2_type：权重2的逻辑数据类型。A8W8-FP场景可选，默认从l2_weights的Tensor数据类型推导；A8W4-FP和A4W4-FP场景必须设置为float4_e2m1fn_x2对应的类型枚举。取值必须与weight1_type一致。
+<!-- end id22 -->
 
 ## 返回值说明
 
@@ -1185,25 +1178,25 @@ sym_buffer.update_group(group) -> None
         </tr>
         <tr>
             <td>l1_weights</td>
-            <td>Atlas A2系列产品、Atlas A3系列产品为num_experts_per_rank；Ascend 950PR&950DT系列产品的逐专家布局为local_moe_expert_num，堆叠布局为1</td>
+            <td></td>
             <td>否（bfloat16/int8/int4场景）/是（float8_e5m2/float8_e4m3fn/float4_E2M1场景）</td>
             <td>不支持</td>
         </tr>
         <tr>
             <td>l2_weights</td>
-            <td>Atlas A2系列产品、Atlas A3系列产品为num_experts_per_rank；Ascend 950PR&950DT系列产品的逐专家布局为local_moe_expert_num，堆叠布局为1</td>
+            <td></td>
             <td>否（bfloat16/int8/int4场景）/是（float8_e5m2/float8_e4m3fn/float4_E2M1场景）</td>
             <td>不支持</td>
         </tr>
         <tr>
             <td>l1_weights_sf</td>
-            <td>与对应权重的TensorList长度和布局一致；Atlas A2系列产品、Atlas A3系列产品为num_experts_per_rank；Ascend 950PR&950DT系列产品的逐专家布局为local_moe_expert_num，堆叠布局为1</td>
+            <td>与对应权重的TensorList长度和布局一致。</td>
             <td>否</td>
             <td>不支持</td>
         </tr>
         <tr>
             <td>l2_weights_sf</td>
-            <td>与对应权重的TensorList长度和布局一致；Atlas A2系列产品、Atlas A3系列产品为num_experts_per_rank；Ascend 950PR&950DT系列产品的逐专家布局为local_moe_expert_num，堆叠布局为1</td>
+            <td>与对应权重的TensorList长度和布局一致。</td>
             <td>否</td>
             <td>不支持</td>
         </tr>
@@ -1228,6 +1221,15 @@ sym_buffer.update_group(group) -> None
     </tbody>
     </table>
 
+<!-- npu="A3,910b" id27 -->
+- <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：
+  - l1_weights、l2_weights的list[Tensor]长度为num_experts_per_rank。
+<!-- end id27 -->
+<!-- npu="950" id28 -->
+- <term>Ascend 950PR&950DT系列产品</term>：
+  - l1_weights、l2_weights的逐专家布局为local_moe_expert_num，堆叠布局为1。
+<!-- end id28 -->
+
   <!-- npu="950" id21 -->
   - Ascend 950PR&950DT系列产品的MXFP场景支持两种TensorList布局。对于`l1_weights`、`l2_weights`、`l1_weights_sf`和`l2_weights_sf`，逐专家布局下四个TensorList的长度均为`local_moe_expert_num`，权重列表中的Tensor为二维，权重缩放因子列表中的Tensor为三维；堆叠布局下四个TensorList的长度均为1，权重Tensor为三维，权重缩放因子Tensor为四维，且各Tensor的dim0均为`local_moe_expert_num`。四个输入必须采用同一种布局；启用共享专家时，对应的四个共享专家输入也必须采用与MoE专家相同的布局。
   <!-- end id21 -->
@@ -1238,9 +1240,11 @@ sym_buffer.update_group(group) -> None
 
 - **通信域约束**：
     - 所有卡的`ep_world_size`参数取值需保持一致。
+    <!-- npu="A3,910b" id29 -->
     - Atlas A2系列产品、Atlas A3系列产品的通信域缓存区大小应当一致。`ccl_buffer_size` 为 HBM 上分配的 CCL 通信缓冲区**总大小**（Bytes），包含等大小的 **windowIn** 和 **windowOut** 两块空间，校验时以单个空间 `ccl_buffer_size / 2` 为准，需满足：
 
         $$ccl\_buffer\_size\ /\ 2 \ge \mathrm{offsetTokenPerExpert} + \mathrm{offsetTensor} + \mathrm{offsetFlag} + 10\,\mathrm{MB}$$
+    <!-- end id29 -->
     <!-- npu="910b" id11 -->
      **Atlas A2系列产品：**
 

@@ -773,7 +773,7 @@ aclnnStatus aclnnFusedInferAttentionScoreV3(
 
   - actualSeqLengths和actualSeqLengthsKv必须传入，且以该入参元素的数量作为Batch值。该入参中每个元素的值表示当前Batch与之前所有Batch的Sequence Length和，因此后一个元素的值必须大于等于前一个元素的值；
 
-  <!-- npu="910b" id6 -->
+  <!-- npu="910b" id53 -->
   - <term>Atlas A2系列产品</term>：
     - sparse模式仅支持sparse=0且attenMask为nullptr，或sparse=3且attenMask不为nullptr，或sparse=4且传入attenMask不为nullptr；
     - 当query的d等于512时：
@@ -802,7 +802,7 @@ aclnnStatus aclnnFusedInferAttentionScoreV3(
       - 当sparse=3时，要求每个batch单独的actualSeqLengths < actualSeqLengthsKv；
       - 不支持左padding、tensorlist、pse、page attention、prefix、伪量化、全量化、后量化；
       - actualSeqLengths和actualSeqLengthsKv的元素个数不大于4096。
-  <!-- end id6 -->
+  <!-- end id53 -->
   <!-- npu="950" id7 -->
   - Ascend 950PR&950DT系列产品：
     - 支持TND;
@@ -1275,7 +1275,7 @@ aclnnStatus aclnnFusedInferAttentionScoreV3(
       - keyAntiquantScale与valueAntiquantScale非空场景，要求query的dtype为BFLOAT16,key、value的dtype为INT8，输出的dtype为BFLOAT16。
       - keyAntiquantScale与valueAntiquantScale非空场景，不支持tensorlist、左padding、page attention特性。
     <!-- end id31 -->
-    <!-- npu="950" id32 -->
+    <!-- npu="950,910b" id32 -->
     - <term>Ascend 950PR&950DT系列产品</term>：
       - 除了keyAntiquantMode为0并且valueAntiquantMode为1的场景外，keyAntiquantMode和valueAntiquantMode需要保持一致
       - keyAntiquantScale和valueAntiquantScale要么都为空，要么都不为空；keyAntiquantOffset和valueAntiquantOffset要么都为空，要么都不为空

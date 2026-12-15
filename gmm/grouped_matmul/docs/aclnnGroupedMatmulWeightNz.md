@@ -1830,6 +1830,7 @@ int main()
 }
 ```
 
+<!-- npu="950" id13 -->
 - <term>Ascend 950PR&950DT系列产品</term>：
 
   MxA8W4伪量化（单多单场景）调用示例
@@ -2206,3 +2207,4 @@ int main()
     return 0;
 }
 ```
+<!-- end id13 -->

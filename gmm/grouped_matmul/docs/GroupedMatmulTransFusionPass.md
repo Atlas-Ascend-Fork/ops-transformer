@@ -31,9 +31,9 @@ Atlas A2系列产品
 Atlas A3系列产品
 <!-- end id3 -->
 
-<!-- npu="950" id4 -->
+<!-- npu="950" id6 -->
 Ascend 950PR&950DT系列产品
-<!-- end id4 -->
+<!-- end id6 -->
 
 **场景一**：
 
@@ -45,13 +45,15 @@ Ascend 950PR&950DT系列产品
 
 <!-- end id1 -->
 <!-- npu="950" id5 -->
+
 ### 融合模式三：
+
 Ascend 950PR&950DT系列产品的伪量化场景下，将weight/antiquantScale前的Reshape+Transpose/TransposeD+Reshape从图中删除，并将weight转置信息打在算子属性上。如下图所示。
 
 该融合模式支持的产品如下：
-<!-- npu="950" id4 -->
+<!-- npu="950" id7 -->
 Ascend 950PR&950DT系列产品
-<!-- end id4 -->
+<!-- end id7 -->
 
 ![](../../../docs/zh/figures/GroupedMatmulTransFusionPass_5.png)
 
@@ -59,9 +61,9 @@ Ascend 950PR&950DT系列产品
 Ascend 950PR&950DT系列产品的MX/GB量化场景下，融合模式是：将Transpose或TransposeD从图中删除，并将x和weight的转置信息打在算子属性上。如下图所示：
 
 该融合模式支持的产品如下：
-<!-- npu="950" id4 -->
+<!-- npu="950" id8 -->
 Ascend 950PR&950DT系列产品
-<!-- end id4 -->
+<!-- end id8 -->
 
 ![](../../../docs/zh/figures/GroupedMatmulTransFusionPass_6.png)
 

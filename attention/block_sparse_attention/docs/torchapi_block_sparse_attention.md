@@ -23,12 +23,12 @@
 
 > [!NOTE]
 >
-> <!-- npu="950" id10 -->
+<!-- npu="950" id10 -->
 > <term>Ascend 950PR&950DT系列产品</term>支持`quant_mode=0`（非量化的float16/bfloat16）、`quant_mode=1`（FP8量化）、`quant_mode=2/3`（MXFP4量化）。
-> <!-- end id10 -->
-> <!-- npu="910b,A3" id11 -->
+<!-- end id10 -->
+<!-- npu="910b,A3" id11 -->
 > <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>仅支持`quant_mode=0`（非量化的float16/bfloat16输入）。
-> <!-- end id11 -->
+<!-- end id11 -->
 
 ## 功能说明
 
@@ -166,7 +166,9 @@ cann_ops_transformer.block_sparse_attention(
 
 ### quant_mode=1（FP8量化）相关约束
 
+<!-- npu="950" id12 -->
 - 仅<term>Ascend 950PR&950DT系列产品</term>支持。
+<!-- end id12 -->
 - query、key、value必须同时为float8_e4m3fn，且必须同时提供q_dequant_scale、k_dequant_scale、v_dequant_scale三个反量化缩放因子。
 - 反量化缩放因子的数据类型必须为float32：
   - q_dequant_scale：shape为[Batch, HeadNum, ceilDiv(maxQSeqLength, 128), 1]，在QK矩阵乘法时对query进行反量化；
@@ -176,7 +178,9 @@ cann_ops_transformer.block_sparse_attention(
 
 ### quant_mode=2/3（MXFP4量化）相关约束
 
+<!-- npu="950" id13 -->
 - 仅<term>Ascend 950PR&950DT系列产品</term>支持。
+<!-- end id13 -->
 - query、key、value为float4_e2m1fn_x2（以uint8伪装传入，D轴为uint8元素个数，逻辑headDim为2*D），需要提供float8_e8m0fnu类型的descale张量：
   - q_dequant_scale：MX量化模式，仅支持Rowwise E8M0 Micro Scaling，shape为：
     - BNSD: [B, Nq, Sq, ceilDiv(D, 64), 2]；

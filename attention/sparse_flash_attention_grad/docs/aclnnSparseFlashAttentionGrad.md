@@ -158,8 +158,7 @@ aclnnStatus aclnnSparseFlashAttentionGrad(
             <td>BFLOAT16、FLOAT16</td>
             <td>ND</td>
             <td>(B,S1,N1,D)、(T1,N1,D)<br>
-            B：支持泛化；S1：支持泛化；N1：支持128、64、32、16、8、4、2、1；D：512；T1：B × S1<br>
-            <term>Ascend 950PR&950DT系列产品</term>的N1额外还支持48、24、12、6、3
+            B：支持泛化；S1：支持泛化；N1：支持128、64、32、16、8、4、2、1；D：512；T1：B × S1
             </td>
             <td>√</td>
         </tr>
@@ -325,10 +324,7 @@ aclnnStatus aclnnSparseFlashAttentionGrad(
             <td>sparseBlockSize</td>
             <td>输入</td>
             <td>选择的块的大小。</td>
-            <td>
-            <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>支持1、8、16、32、64<br>
-            <term>Ascend 950PR&950DT系列产品</term>支持1
-            </td>
+            <td>-</td>
             <td>INT64</td>
             <td>-</td>
             <td>-</td>
@@ -472,6 +468,19 @@ aclnnStatus aclnnSparseFlashAttentionGrad(
         </tr>
         </tbody>
     </table>
+
+<!-- npu="950" id7 -->
+- <term>Ascend 950PR&950DT系列产品</term>：
+  - query的N1额外还支持48、24、12、6、3。
+<!-- end id7 -->
+<!-- npu="A3,910b" id8 -->
+- <term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>：
+  - sparseBlockSize支持1、8、16、32、64。
+<!-- end id8 -->
+<!-- npu="950" id9 -->
+- <term>Ascend 950PR&950DT系列产品</term>：
+  - sparseBlockSize支持1。
+<!-- end id9 -->
 
 - **返回值**
 
@@ -661,8 +670,7 @@ aclnnStatus aclnnSparseFlashAttentionGrad(
         </tr>
         <tr>
             <td>N1</td>
-            <td>1、2、4、8、16、32、64、128<br>
-            <term>Ascend 950PR&950DT系列产品</term>额外还支持48、24、12、6、3
+            <td>1、2、4、8、16、32、64、128
             </td>
             <td>SparseFA为MQA。</td>
         </tr>
@@ -694,8 +702,14 @@ aclnnStatus aclnnSparseFlashAttentionGrad(
         </tbody>
     </table>
 
+<!-- npu="950" id10 -->
+- <term>Ascend 950PR&950DT系列产品</term>：
+  - N1额外还支持48、24、12、6、3。
+<!-- end id10 -->
+
 ## 调用示例
 
+<!-- npu="910b" id11 -->
 调用示例代码如下（以<term>Atlas A2系列产品</term>为例），仅供参考，具体编译和执行过程请参考[编译与运行样例](../../../docs/zh/context/compile_and_run_sample.md)。
 
 ```c++
@@ -975,3 +989,5 @@ int main() {
   return 0;
 }
 ```
+
+<!-- end id11 -->

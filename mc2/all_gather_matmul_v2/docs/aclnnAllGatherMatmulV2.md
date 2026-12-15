@@ -167,7 +167,7 @@ aclnnStatus aclnnAllGatherMatmulV2(
         <td>bias (aclTensor*)</td>
         <td>输入</td>
         <td>即计算公式中的bias。</td>
-        <td><ul><li><term>Ascend 950PR&950DT系列产品</term>：支持传入一维输入或者空指针。</li><li><term>Atlas A2系列产品</term>：当前版本仅支持传入空指针。</li></ul></td>
+        <td>-</td>
         <td>FLOAT16、BFLOAT16、FLOAT</td>
         <td>ND</td>
         <td>1</td>
@@ -277,7 +277,7 @@ aclnnStatus aclnnAllGatherMatmulV2(
         <td>output (aclTensor*)</td>
         <td>输出</td>
         <td>AllGather通信与MatMul计算的结果，即计算公式中的output。</td>
-        <td><ul><li><term>Ascend 950PR&950DT系列产品</term>：支持空Tensor。</li><li><term>Atlas A2系列产品</term>：不支持空Tensor。</li></ul></td>
+        <td>-</td>
         <td>FLOAT16、BFLOAT16、FLOAT</td>
         <td>ND</td>
         <td>2</td>
@@ -287,7 +287,7 @@ aclnnStatus aclnnAllGatherMatmulV2(
         <td>gatherOut (aclTensor*)</td>
         <td>输出</td>
         <td>仅输出all_gather通信后的结果。即公式中的gatherOut。</td>
-        <td><ul><li><term>Ascend 950PR&950DT系列产品</term>：支持空Tensor。</li><li><term>Atlas A2系列产品</term>：不支持空Tensor。</li><li>数据类型与x1的数据类型保持一致。</li></ul></td>
+        <td>数据类型与x1的数据类型保持一致。</td>
         <td>FLOAT16、BFLOAT16、FLOAT8_E4M3FN、FLOAT8_E5M2、HIFLOAT8、FLOAT4_E2M1、INT8、INT4</td>
         <td>ND</td>
         <td>2</td>
@@ -324,6 +324,19 @@ aclnnStatus aclnnAllGatherMatmulV2(
         <td>-</td>
     </tr>
     </tbody></table>
+
+    <!-- npu="950" id15 -->
+    - <term>Ascend 950PR&950DT系列产品</term>：
+        - bias：支持传入一维输入或者空指针。
+        - output：支持空Tensor。
+        - gatherOut：支持空Tensor。
+    <!-- end id15 -->
+    <!-- npu="910b" id16 -->
+    - <term>Atlas A2系列产品</term>：
+        - bias：当前版本仅支持传入空指针。
+        - output：不支持空Tensor。
+        - gatherOut：不支持空Tensor。
+    <!-- end id16 -->
 
     <!-- npu="A3,910b" id9 -->
     - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>  ：

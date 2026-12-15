@@ -176,7 +176,7 @@ aclnnStatus aclnnAlltoAllvGroupedMatMul(
         <td>epWorldSize（int64_t）</td>
         <td>输入</td>
         <td>ep通信域的大小。</td>
-        <td><br><term>Atlas A3系列产品</term>支持8、16、32、64、128；<br><term>Ascend 950DT系列产品</term>支持2、4、8、16、32、64。</td>
+        <td>-</td>
         <td>INT64</td>
         <td>-</td>
         <td>-</td>
@@ -283,6 +283,15 @@ aclnnStatus aclnnAlltoAllvGroupedMatMul(
         <td>-</td>
     </tr>
     </tbody></table>
+
+<!-- npu="A3" id11 -->
+- <term>Atlas A3系列产品</term>：
+  - epWorldSize：支持8、16、32、64、128。
+<!-- end id11 -->
+<!-- npu="950" id12 -->
+- <term>Ascend 950DT系列产品</term>：
+  - epWorldSize：支持2、4、8、16、32、64。
+<!-- end id12 -->
 
 - **返回值**
 

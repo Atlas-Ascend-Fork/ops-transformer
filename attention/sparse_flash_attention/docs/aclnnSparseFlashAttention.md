@@ -516,14 +516,18 @@ aclnnStatus aclnnSparseFlashAttention(
 - blockSize为一个block的token数，blockSize取值为16的倍数，且最大支持1024。
 - 参数query中的D和key、value的D值相等为512，参数queryRope中的Dr和keyRope的Dr值相等为64。
 - 参数query、key、value的数据类型必须保持一致。
+<!-- npu="950" id7 -->
 - <term>Ascend 950PR&950DT系列产品</term>：
   - N1支持1~128。
   - 仅支持sparseBlockSize为1。
   - 当layoutKv为PA_BBND时，key、value和key_rope支持0轴非连续，非连续Tensor的每一维的stride均不能为0。不支持其他非连续。
+<!-- end id7 -->
+<!-- npu="A3,910b" id8 -->
 - <term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>：
   - N1支持1/2/4/8/16/32/64/128。
   - sparseBlockSize支持[1,128]，且要求是2的幂次方，在PageAttention场景下要求sparseBlockSize整除blockSize。
   - key、value和key_rope不支持非连续。
+<!-- end id8 -->
 
 ## 调用示例
 

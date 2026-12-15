@@ -553,7 +553,9 @@ aclnnStatus aclnnSparseFlashAttentionV2(
     - 支持[1,128]，且要求是2的幂次方，在PageAttention场景下要求sparse_block_size整除block_size
   <!-- end id10 -->
 
+<!-- npu="950" id11 -->
 - 参数sinks仅支持Ascend 950PR&950DT系列产品。
+<!-- end id11 -->
 
 ## 调用示例
 

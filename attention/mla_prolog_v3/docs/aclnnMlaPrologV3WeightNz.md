@@ -774,12 +774,12 @@ aclnnStatus aclnnMlaPrologV3WeightNz(
       </tr>
   </table>
 
-<!-- npu="A3,910b" id4 -->
+<!-- npu="A3,910b" id7 -->
 - <term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>：
   - tokenX、weightDq、weightUqQr、weightDkvKr、kvCacheRef、queryOut、queryNormOutOptional不支持FLOAT8_E4M3FN、HIFLOAT8数据类型。
   - dequantScaleXOptional、dequantScaleWDqOptional、dequantScaleWUqQrOptional、dequantScaleWDkvKrOptional、dequantScaleQNormOutOptional不支持FLOAT8_E8M0数据类型。
 
-<!-- end id4 -->
+<!-- end id7 -->
 - **返回值**
 
   aclnnStatus：返回状态码，具体参见[aclnn返回码](../../../docs/zh/context/aclnn_return_code.md)。
@@ -1020,8 +1020,12 @@ aclnnStatus aclnnMlaPrologV3WeightNz(
   <details>
   <summary><a id="SupportScenes"></a>aclnnMlaPrologV3WeightNz接口支持场景</summary>
   <ul>
+<!-- npu="A3,910b" id8 -->
     <li><term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：当前不支持fp8/hif8/mxfp8全量化场景</li>
+<!-- end id8 -->
+<!-- npu="950" id9 -->
     <li><term>Ascend 950PR&950DT系列产品</term>：当前支持所有量化场景</li>
+<!-- end id9 -->
   </ul>
   <table style="table-layout: auto;" border="1">
     <tr>
@@ -1644,7 +1648,9 @@ aclnnStatus aclnnMlaPrologV3WeightNz(
 
 ## 调用示例
 
+<!-- npu="A3,910b" id10 -->
 <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>示例代码如下，仅供参考，具体编译和执行过程请参考[编译与运行样例](../../../docs/zh/context/compile_and_run_sample.md)。
+<!-- end id10 -->
 
   ```Cpp
   #include <iostream>
@@ -2038,7 +2044,9 @@ aclnnStatus aclnnMlaPrologV3WeightNz(
   }
   ```
 
+<!-- npu="950" id11 -->
 <term>Ascend 950PR&950DT系列产品</term>示例代码如下，仅供参考。
+<!-- end id11 -->
 
   ```Cpp
 #include <iostream>

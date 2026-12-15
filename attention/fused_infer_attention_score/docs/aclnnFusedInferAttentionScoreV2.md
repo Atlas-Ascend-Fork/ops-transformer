@@ -706,9 +706,9 @@ aclnnStatus aclnnFusedInferAttentionScoreV2(
 
 - 参数key、value使用限制：
 
-  <!-- npu="910b" id6 -->
+  <!-- npu="910b" id44 -->
   - <term>Atlas A2系列产品</term>：数据类型支持FLOAT16、BFLOAT16、INT8、INT4(INT32)。
-  <!-- end id6 -->
+  <!-- end id44 -->
   <!-- npu="950" id7 -->
   - <term>Ascend 950PR&950DT系列产品</term>：数据类型支持FLOAT16、BFLOAT16、INT8、HIFLOAT8、FLOAT8_E4M3FN、INT4(INT32)、FLOAT4_E2M1。
 
@@ -1196,7 +1196,7 @@ aclnnStatus aclnnFusedInferAttentionScoreV2(
       - keyAntiquantScale与valueAntiquantScale非空场景，要求query的dtype为BFLOAT16,key、value的dtype为INT8，输出的dtype为BFLOAT16。
       - keyAntiquantScale与valueAntiquantScale非空场景，不支持tensorlist、左padding、page attention特性。
     <!-- end id34 -->
-    <!-- npu="950" id35 -->
+    <!-- npu="950,910b" id35 -->
     - <term>Ascend 950PR&950DT系列产品</term>：
       - 除了keyAntiquantMode为0并且valueAntiquantMode为1的场景外，keyAntiquantMode和valueAntiquantMode需要保持一致
       - keyAntiquantScale和valueAntiquantScale要么都为空，要么都不为空；keyAntiquantOffset和valueAntiquantOffset要么都为空，要么都不为空

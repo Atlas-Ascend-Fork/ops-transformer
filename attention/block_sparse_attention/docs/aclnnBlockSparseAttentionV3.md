@@ -43,9 +43,11 @@
 
   - qInputLayout: "TND" "BNSD" "BSND"
   - kvInputLayout: "TND" "BNSD" "BSND"
+<!-- npu="950" id10 -->
 - **MXFP4特性说明(仅Ascend 950PR&950DT系列产品支持)**
 
   本接口新增支持MXFP4数据类型(FLOAT4_E2M1)的输入，以提供计算效率并降低显存占用。当使用MXFP4输入时，需要提供相应的量化缩放因子用于反量化计算。
+<!-- end id10 -->
 - <summary><a id="MXFP4量化模式的量化缩放因子"></a><strong>MXFP4量化模式的量化缩放因子</strong></summary>
 
   - qDequantScaleOptional：
@@ -685,7 +687,9 @@ aclnnStatus aclnnBlockSparseAttentionV3(
 - preTokens和nextTokens当前只支持输入2147483647，表示当前token的前后所有token都参与attention运算，即不支持滑窗attention。
 - **quantMode=1(FP8静态量化模式)相关约束**：
 
+  <!-- npu="950" id11 -->
   - 仅Ascend 950PR&950DT系列产品支持。
+  <!-- end id11 -->
   - 输入的query、key、value采用FLOAT8_E4M3FN数据类型，需要提供以下量化缩放因子参数：
     - qDequantScale（query量化缩放因子）
 
@@ -712,7 +716,9 @@ aclnnStatus aclnnBlockSparseAttentionV3(
   - q和kv的量化块大小必须与blockShapeOptional的两个元素大小分别保持一致。
 - **quantMode=2/3 (MXFP4量化模式)相关约束（新增）**
 
+  <!-- npu="950" id12 -->
   - 仅Ascend 950PR&950DT系列产品支持
+  <!-- end id12 -->
   - D仅支持64/128;
   - attentionOut数据类型仅支持FLOAT16或BFLOAT16；
   - 暂不支持attenMaskOptional、PagedAttention、softmaxLse等高阶特性。
