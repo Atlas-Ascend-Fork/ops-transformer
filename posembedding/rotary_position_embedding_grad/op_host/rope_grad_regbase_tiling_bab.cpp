@@ -132,20 +132,13 @@ ge::graphStatus RopeGradRegBaseTilingClassBAB::SplitUb()
     uint32_t typeSize = ge::GetSizeByDataType(dtype_);
     int64_t dAlign = Ops::Base::CeilAlign(d_ * typeSize / dSplitCoef_, blockSize_) * dSplitCoef_;
     // interleave模式需要补pad, D对齐
-    // A5：扣输入队列尾部容量余量（整宽加载终点超行部分，见 RopeGradInputQueueOverheadBytes）；
-    // 非 A5 保持 master 算式（不扣）
-    int64_t overheadBytes = Ops::Transformer::OpTiling::IsRegbaseSocVersion(context_) ?
-                                RopeGradInputQueueOverheadBytes(d_, dAlign / typeSize, typeSize, blockSize_ / typeSize,
-                                                                vLength_ / static_cast<int64_t>(sizeof(float))) *
-                                    6 :
-                                0;
-    int64_t canLoadDNum = Ops::Base::FloorDiv(ubSize_ - overheadBytes, dAlign);
+    int64_t canLoadDNum = Ops::Base::FloorDiv(ubSize_, dAlign);
     if (canLoadDNum < MIN_UB_LOAD_D_NUM + MIN_UB_LOAD_D_NUM) {
         // The failure is caused by the D axis of input dy, so it is reported as a user error with the shape.
-        std::string reasonMsg =
-            "The D axis of input dy is too large to load in UB: one line of D occupies " + std::to_string(dAlign) +
-            " bytes, and at least " + std::to_string(MIN_UB_LOAD_D_NUM + MIN_UB_LOAD_D_NUM) +
-            " lines should fit in the available UB size " + std::to_string(ubSize_ - overheadBytes) + " bytes";
+        std::string reasonMsg = "The D axis of input dy is too large to load in UB: one line of D occupies " +
+                                std::to_string(dAlign) + " bytes, and at least " +
+                                std::to_string(MIN_UB_LOAD_D_NUM + MIN_UB_LOAD_D_NUM) +
+                                " lines should fit in the available UB size " + std::to_string(ubSize_) + " bytes";
         std::string dyShapeStr = Ops::Base::ToString(dyShape_);
         OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(context_->GetNodeName(), "dy", dyShapeStr.c_str(), reasonMsg.c_str());
         return ge::GRAPH_FAILED;
