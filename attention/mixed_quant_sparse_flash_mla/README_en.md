@@ -415,3 +415,7 @@ The following constraints apply to the `quant_mode=3` scenario of <term>Atlas A2
 `sinks` and Softmax LSE continue to use the original parameters and return forms.
 
 The parameter validation conditions of `quant_mode=1` and `quant_mode=2` of <term>Ascend 950PR&950DT products</term> remain unchanged.
+
+### Performance Samples
+
+The highest mean MFU measured for MixedQuantSparseFlashMla in DeepSeek V4.1 sparse scenarios with FP8 ORI KV + FP4 CMP KV on the Ascend 950DT was **95%**. See the [pytest performance samples](./tests/perf_benchmark/README_en.md) for test case settings, instructions, and output files.

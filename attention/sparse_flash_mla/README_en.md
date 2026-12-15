@@ -320,3 +320,7 @@ English | [简体中文](./README.md)
 | --------- | ------------------------------------------------------------ | ------------------------------------------------------------ |
 | aclnn API | [test_aclnnSparseFlashMla](./examples/test_aclnn_sparse_flash_mla.cpp) | Calls the SparseFlashMla operator through [aclnnSparseFlashMla](docs/aclnnSparseFlashMla_en.md) |
 | PyTorch API | [sparse_flash_mla](docs/torchapi_sparse_flash_mla_en.md) | Calls the SparseFlashMla operator through `cann_ops_transformer.sparse_flash_mla` |
+
+### Performance Samples
+
+The highest mean MFU measured for SparseFlashMla in sparse scenarios on the Ascend 950DT was **96%**. See the [pytest performance samples](./tests/perf_benchmark/README_en.md) for test case settings, instructions, and output files.

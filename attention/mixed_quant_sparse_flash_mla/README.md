@@ -413,3 +413,7 @@
 `sinks`和Softmax LSE继续使用原有参数及返回形式。
 
 <term>Ascend 950PR&950DT系列产品</term>的`quant_mode=1`和`quant_mode=2`参数校验条件保持不变。
+
+### 性能样例
+
+根据950DT测试结果，本算子使用deepseek v4.1 FP8 ORI KV + FP4 CMP KV的稀疏场景最高Mean MFU达到**95%**。运行性能测试的用例配置、运行方式和产物说明见[pytest性能样例](./tests/perf_benchmark/README.md)。

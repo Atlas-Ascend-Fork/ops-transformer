@@ -318,3 +318,6 @@
 | --------- | ------------------------------------------------------------ | ------------------------------------------------------------ |
 | aclnn API | [test_aclnnSparseFlashMla](./examples/test_aclnn_sparse_flash_mla.cpp) | 通过[aclnnSparseFlashMla](./docs/aclnnSparseFlashMla.md)调用SparseFlashMla算子 |
 | PyTorch API | [sparse_flash_mla](../../attention/sparse_flash_mla/docs/torchapi_sparse_flash_mla.md) | 通过`cann_ops_transformer.sparse_flash_mla`调用SparseFlashMla算子 |
+
+### 性能样例
+根据950DT测试结果，本算子稀疏场景最高Mean MFU达到**96%**。运行性能测试的用例配置、运行方式和产物说明见[pytest性能样例](./tests/perf_benchmark/README.md)。
