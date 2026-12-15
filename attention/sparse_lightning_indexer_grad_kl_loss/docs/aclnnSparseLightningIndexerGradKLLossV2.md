@@ -2,30 +2,35 @@
 
 ## 产品支持情况
 
-<!-- npu="950" id1 -->
-- <term>Ascend 950PR&950DT系列产品</term>：支持
+<!-- npu="960" id1 -->
+- <term>Ascend 960DT系列产品</term>：支持
 <!-- end id1 -->
-<!-- npu="A3" id2 -->
-- <term>Atlas A3系列产品</term>：不支持
+<!-- npu="950" id2 -->
+- <term>Ascend 950PR&950DT系列产品</term>：支持
 <!-- end id2 -->
-<!-- npu="910b" id3 -->
-- <term>Atlas A2系列产品</term>：不支持
+<!-- npu="A3" id3 -->
+- <term>Atlas A3系列产品</term>：不支持
 <!-- end id3 -->
-<!-- npu="310b" id4 -->
-- <term>Atlas 200I/500 A2推理产品</term>：不支持
+<!-- npu="910b" id4 -->
+- <term>Atlas A2系列产品</term>：不支持
 <!-- end id4 -->
-<!-- npu="310p" id5 -->
-- <term>Atlas推理系列产品</term>：不支持
+<!-- npu="310b" id5 -->
+- <term>Atlas 200I/500 A2推理产品</term>：不支持
 <!-- end id5 -->
-<!-- npu="910" id6 -->
-- <term>Atlas训练系列产品</term>：不支持
+<!-- npu="310p" id6 -->
+- <term>Atlas推理系列产品</term>：不支持
 <!-- end id6 -->
+<!-- npu="910" id7 -->
+- <term>Atlas训练系列产品</term>：不支持
+<!-- end id7 -->
 
 ## 功能说明
 
 - 接口功能：SparseLightningIndexerGradKLLoss算子是LightningIndexer的反向算子，额外融合了Loss计算功能。LightningIndexer算子将QueryToken和KeyToken之间的内在联系最高的TopK个筛选出来，存放在sparseIndices中，从而减少长序列场景下Attention的计算量，加速长序列网络的推理和训练。
 
-- aclnnSparseLightningIndexerGradKLLossV2在aclnnSparseLightningIndexerGradKLLoss的基础上新增了sinks参数，sinks用于修正target distribution（p）归一化因子，仅Ascend 950PR&950DT系列产品支持。
+- aclnnSparseLightningIndexerGradKLLossV2在aclnnSparseLightningIndexerGradKLLoss的基础上新增了sinks参数，sinks用于修正target distribution（p）归一化因子，Ascend 950PR&950DT系列产品支持。
+
+- aclnnSparseLightningIndexerGradKLLossV2在aclnnSparseLightningIndexerGradKLLoss的基础上新增了sinks参数，sinks用于修正target distribution（p）归一化因子，Ascend 960DT系列产品支持。
 
 - 计算公式：
    用于取Top-k的value的计算公式可以表示为：
@@ -377,7 +382,8 @@ aclnnStatus aclnnSparseLightningIndexerGradKLLossV2(
               <ul>
                 <li>需为1维且长度等于query的N维度。</li>
                 <li>该参数可选，不传入时与aclnnSparseLightningIndexerGradKLLoss接口行为一致。</li>
-                <li>仅Ascend 950PR&950DT系列产品支持。</li>
+                <li>Ascend 950PR&950DT系列产品支持。</li>
+                <li>Ascend 960DT系列产品支持。</li>
               </ul>
         </td>
         <td>FLOAT32</td>
@@ -680,9 +686,13 @@ aclnnStatus aclnnSparseLightningIndexerGradKLLossV2(
         </tr>
         </tbody>
     </table>
-<!-- npu="950" id8 -->
-    <term>Ascend 950PR&950DT系列产品</term>：N1额外支持48，Nidx1额外支持24，二者仅允许(48,24)组合，禁止其余数值配对；B、S1、S2均支持泛化。
+<!-- npu="960" id8 -->
+    <term>Ascend 960DT系列产品</term>：N1额外支持48，Nidx1额外支持24，二者仅允许(48,24)组合，禁止其余数值配对；B、S1、S2均支持泛化。
 <!-- end id8 -->
+
+<!-- npu="950" id9 -->
+    <term>Ascend 950PR&950DT系列产品</term>：N1额外支持48，Nidx1额外支持24，二者仅允许(48,24)组合，禁止其余数值配对；B、S1、S2均支持泛化。
+<!-- end id9 -->
 ## 调用示例
 
 调用示例代码如下，仅供参考，具体编译和执行过程请参考[编译与运行样例](../../../docs/zh/context/compile_and_run_sample.md)。
@@ -799,7 +809,8 @@ int main() {
   std::vector<int64_t> dWeightShape = {1,32};
   std::vector<int64_t> lossShape = {1};
 
-  // sinks为1维float张量，长度与query的N维度保持一致，仅Ascend 950PR&950DT系列产品支持
+  // sinks为1维float张量，长度与query的N维度保持一致，Ascend 950PR&950DT系列产品支持
+  // sinks为1维float张量，长度与query的N维度保持一致，Ascend 960DT系列产品支持
   std::vector<int64_t> sinksShape = {64};
 
   void* qDeviceAddr = nullptr;

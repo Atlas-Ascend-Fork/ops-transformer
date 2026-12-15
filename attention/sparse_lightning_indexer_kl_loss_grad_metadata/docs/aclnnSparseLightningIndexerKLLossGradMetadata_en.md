@@ -4,24 +4,27 @@
 
 ## Applicable Products
 
-<!-- npu="950" id1 -->
-- <term>Ascend 950PR&950DT products</term>: Supported
+<!-- npu="960" id1 -->
+- <term>Ascend 960DT products</term>: Supported
 <!-- end id1 -->
-<!-- npu="A3" id2 -->
-- <term>Atlas A3 products</term>: Supported
+<!-- npu="950" id2 -->
+- <term>Ascend 950PR&950DT products</term>: Supported
 <!-- end id2 -->
-<!-- npu="910b" id3 -->
-- <term>Atlas A2 products</term>: Supported
+<!-- npu="A3" id3 -->
+- <term>Atlas A3 products</term>: Supported
 <!-- end id3 -->
-<!-- npu="310b" id4 -->
-- <term>Atlas 200I/500 A2 inference products</term>: Not supported
+<!-- npu="910b" id4 -->
+- <term>Atlas A2 products</term>: Supported
 <!-- end id4 -->
-<!-- npu="310p" id5 -->
-- <term>Atlas inference products</term>: Not supported
+<!-- npu="310b" id5 -->
+- <term>Atlas 200I/500 A2 inference products</term>: Not supported
 <!-- end id5 -->
-<!-- npu="910" id6 -->
-- <term>Atlas training products</term>: Not supported
+<!-- npu="310p" id6 -->
+- <term>Atlas inference products</term>: Not supported
 <!-- end id6 -->
+<!-- npu="910" id7 -->
+- <term>Atlas training products</term>: Not supported
+<!-- end id7 -->
 
 ## Function
 
@@ -287,15 +290,18 @@ aclnnStatus aclnnSparseLightningIndexerKLLossGradMetadata(
   </table>
 
   <ul>
-    <!-- npu="950" id7 -->
-    <li><term>Ascend 950PR&950DT products</term>: topk only supports [1, 2048].</li>
-    <!-- end id7 -->
-    <!-- npu="A3" id8 -->
-    <li><term>Atlas A3 products</term>: seqUsedQOptional, seqUsedKOptional, and cmpResidualKOptional are not supported; numHeadsQ only supports 8/16/32/64; topk only supports 512/1024/2048/4096/8192.</li>
+    <!-- npu="960" id8 -->
+    <li><term>Ascend 960DT products</term>: topk only supports [1, 2048].</li>
     <!-- end id8 -->
-    <!-- npu="910b" id9 -->
-    <li><term>Atlas A2 products</term>: seqUsedQOptional, seqUsedKOptional, and cmpResidualKOptional are not supported; numHeadsQ only supports 8/16/32/64; topk only supports 512/1024/2048/4096/8192.</li>
+    <!-- npu="950" id9 -->
+    <li><term>Ascend 950PR&950DT products</term>: topk only supports [1, 2048].</li>
     <!-- end id9 -->
+    <!-- npu="A3" id10 -->
+    <li><term>Atlas A3 products</term>: seqUsedQOptional, seqUsedKOptional, and cmpResidualKOptional are not supported; numHeadsQ only supports 8/16/32/64; topk only supports 512/1024/2048/4096/8192.</li>
+    <!-- end id10 -->
+    <!-- npu="910b" id11 -->
+    <li><term>Atlas A2 products</term>: seqUsedQOptional, seqUsedKOptional, and cmpResidualKOptional are not supported; numHeadsQ only supports 8/16/32/64; topk only supports 512/1024/2048/4096/8192.</li>
+    <!-- end id11 -->
   </ul>
 
 - **Return value**
@@ -386,29 +392,36 @@ aclnnStatus aclnnSparseLightningIndexerKLLossGradMetadata(
   - Parameter cmpResidualKOptional must satisfy cmpResidualKOptional[i] < cmpRatio.
   - layoutQOptional and layoutKOptional must be the same.
   - numHeadsQ must be divisible by numHeadsK.
-  <!-- npu="950" id10 -->
+  <!-- npu="960" id12 -->
+  - Ascend 960DT products constraints:
+    - layoutQOptional=BSND scenario
+      - The value of S1 must be passed to maxSeqlenQ.
+    - layoutQOptional=TND scenario
+      - cuSeqlensQOptional is mandatory.
+  <!-- end id12 -->
+  <!-- npu="950" id13 -->
   - Ascend 950PR&950DT products constraints:
     - layoutQOptional=BSND scenario
       - The value of S1 must be passed to maxSeqlenQ.
     - layoutQOptional=TND scenario
       - cuSeqlensQOptional is mandatory.
-  <!-- end id10 -->
-  <!-- npu="A3" id11 -->
+  <!-- end id13 -->
+  <!-- npu="A3" id14 -->
   - <term>Atlas A3 products</term> constraints:
     - BSND scenario
       - batchSize, maxSeqlenQ, maxSeqlenK, and topk are mandatory to obtain shape information.
     - TND scenario
       - cuSeqLensQOptional, cuSeqLensKOptional, and topk are mandatory to obtain correct shape information.
       - When batchSize is 0, the batch is derived via the shape of cuSeqLensQOptional.
-  <!-- end id11 -->
-  <!-- npu="910b" id12 -->
+  <!-- end id14 -->
+  <!-- npu="910b" id15 -->
   - <term>Atlas A2 products</term> constraints:
     - BSND scenario
       - batchSize, maxSeqlenQ, maxSeqlenK, and topk are mandatory to obtain shape information.
     - TND scenario
       - cuSeqLensQOptional, cuSeqLensKOptional, and topk are mandatory to obtain correct shape information.
       - When batchSize is 0, derive the batch from the shape of cuSeqLensQOptional.
-  <!-- end id12 -->
+  <!-- end id15 -->
 
 <details>
 <summary><a id="Mask"></a>Mask</summary>
@@ -442,7 +455,16 @@ aclnnStatus aclnnSparseLightningIndexerKLLossGradMetadata(
 <details>
 <summary><a id="special-constraints"></a>Special Constraints</summary>
 
-  <!-- npu="950" id13 -->
+  <!-- npu="960" id16 -->
+  - Ascend 960DT products constraints:
+      - Batch value rules
+        - When layoutQOptional is BSND, prefer to use the shape of sequsedQOptional to derive the batch; if sequsedQOptional is not passed, obtain the number of batches from batch_size.
+        - When layoutQOptional is TND, prefer to use the shape of sequsedQOptional to derive the batch; if sequsedQOptional is not passed, derive the batch from the shape of cuSeqlensQOptional.
+      - q Seqlen value rules
+        - When layoutQOptional is BSND, prefer to use the elements in sequsedQOptional to obtain the seqlen; if sequsedQOptional is not passed, obtain the seqlen from maxSeqlenQ.
+        - When layoutQOptional is TND, prefer to use the elements in sequsedQOptional to obtain the seqlen; if sequsedQOptional is not passed, obtain the seqlen from the elements in cuSeqlensQOptional.
+  <!-- end id16 -->
+  <!-- npu="950" id17 -->
   - Ascend 950PR&950DT products constraints:
       - Batch value rules
         - When layoutQOptional is BSND, prefer to use the shape of sequsedQOptional to derive the batch; if sequsedQOptional is not passed, obtain the number of batches from batch_size.
@@ -450,8 +472,8 @@ aclnnStatus aclnnSparseLightningIndexerKLLossGradMetadata(
       - q Seqlen value rules
         - When layoutQOptional is BSND, prefer to use the elements in sequsedQOptional to obtain the seqlen; if sequsedQOptional is not passed, obtain the seqlen from maxSeqlenQ.
         - When layoutQOptional is TND, prefer to use the elements in sequsedQOptional to obtain the seqlen; if sequsedQOptional is not passed, obtain the seqlen from the elements in cuSeqlensQOptional.
-  <!-- end id13 -->
-  <!-- npu="A3" id14 -->
+  <!-- end id17 -->
+  <!-- npu="A3" id18 -->
   - Atlas A3 products constraints:
     - Batch value rules
       - If batchSize is greater than 0, prefer to use batchSize.
@@ -470,8 +492,8 @@ aclnnStatus aclnnSparseLightningIndexerKLLossGradMetadata(
       - topk must be positive.
       - The value range of cmpRatio is [0, 128].
       - maskMode currently only supports 0 and 3.
-  <!-- end id14 -->
-  <!-- npu="910b" id15 -->
+  <!-- end id18 -->
+  <!-- npu="910b" id19 -->
   - Atlas A2 products constraints:
     - Batch value rules
       - If batchSize is greater than 0, prefer to use batchSize.
@@ -490,7 +512,7 @@ aclnnStatus aclnnSparseLightningIndexerKLLossGradMetadata(
       - topk must be positive.
       - The value range of cmpRatio is [0, 128].
       - maskMode currently only supports 0 and 3.
-  <!-- end id15 -->
+  <!-- end id19 -->
 
 </details>
 
@@ -499,7 +521,51 @@ aclnnStatus aclnnSparseLightningIndexerKLLossGradMetadata(
 
   The metadata output is an INT32 tensor whose shape is fixed to (64,). The field layout is as follows.
   <ul>
-  <!-- npu="950" id16 -->
+  <!-- npu="960" id20 -->
+  <li><term>Ascend 960DT products</term>:
+  <table style="undefined;table-layout: fixed; width: 1150px"><colgroup>
+    <col style="width: 180px">
+    <col style="width: 150px">
+    <col style="width: 820px">
+    </colgroup>
+    <thead>
+        <tr>
+        <th>Field</th>
+        <th>Index</th>
+        <th>Description</th>
+        </tr>
+    </thead>
+    <tbody>
+        <tr>
+        <td>totalNum</td>
+        <td>0</td>
+        <td>Total number of task rows with post-axis-aligned B/S1, that is, the sum of q sequence lengths across all batches.</td>
+        </tr>
+        <tr>
+        <td>formerCoreProcessNum</td>
+        <td>1</td>
+        <td>Number of task rows processed by each fully loaded core (front core), equal to ceil(totalNum / aicCoreNum).</td>
+        </tr>
+        <tr>
+        <td>remainCoreProcessNum</td>
+        <td>2</td>
+        <td>Number of task rows processed by each tail core, equal to formerCoreProcessNum - 1.</td>
+        </tr>
+        <tr>
+        <td>remainCoreNum</td>
+        <td>3</td>
+        <td>Number of tail cores, that is, the number of cores processing fewer tasks, equal to formerCoreProcessNum × aicCoreNum - totalNum.</td>
+        </tr>
+        <tr>
+        <td>usedCoreNum</td>
+        <td>4</td>
+        <td>Number of AIC cores actually used, set to totalNum when totalNum < aicCoreNum, otherwise set to aicCoreNum.</td>
+        </tr>
+    </tbody>
+  </table>
+  </li>
+  <!-- end id20 -->
+  <!-- npu="950" id21 -->
   <li><term>Ascend 950PR&950DT products</term>:
   <table style="undefined;table-layout: fixed; width: 1150px"><colgroup>
     <col style="width: 180px">
@@ -542,8 +608,8 @@ aclnnStatus aclnnSparseLightningIndexerKLLossGradMetadata(
     </tbody>
   </table>
   </li>
-  <!-- end id16 -->
-  <!-- npu="A3" id17 -->
+  <!-- end id21 -->
+  <!-- npu="A3" id22 -->
   <li><term>Atlas A3 products</term>:
   <table style="undefined;table-layout: fixed; width: 1150px"><colgroup>
     <col style="width: 180px">
@@ -586,8 +652,8 @@ aclnnStatus aclnnSparseLightningIndexerKLLossGradMetadata(
     </tbody>
   </table>
   </li>
-  <!-- end id17 -->
-  <!-- npu="910b" id18 -->
+  <!-- end id22 -->
+  <!-- npu="910b" id23 -->
   <li><term>Atlas A2 products</term>:
   <table style="undefined;table-layout: fixed; width: 1150px"><colgroup>
     <col style="width: 180px">
@@ -630,7 +696,7 @@ aclnnStatus aclnnSparseLightningIndexerKLLossGradMetadata(
     </tbody>
   </table>
   </li>
-  <!-- end id18 -->
+  <!-- end id23 -->
   </ul>
 
 </details>

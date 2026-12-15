@@ -2,24 +2,27 @@
 
 ## 产品支持情况
 
-<!-- npu="950" id1 -->
-- <term>Ascend 950PR&950DT系列产品</term>：支持
+<!-- npu="960" id1 -->
+- <term>Ascend 960DT系列产品</term>：支持
 <!-- end id1 -->
-<!-- npu="A3" id2 -->
-- <term>Atlas A3系列产品</term>：支持
+<!-- npu="950" id2 -->
+- <term>Ascend 950PR&950DT系列产品</term>：支持
 <!-- end id2 -->
-<!-- npu="910b" id3 -->
-- <term>Atlas A2系列产品</term>：支持
+<!-- npu="A3" id3 -->
+- <term>Atlas A3系列产品</term>：支持
 <!-- end id3 -->
-<!-- npu="310b" id4 -->
-- <term>Atlas 200I/500 A2推理产品</term>：不支持
+<!-- npu="910b" id4 -->
+- <term>Atlas A2系列产品</term>：支持
 <!-- end id4 -->
-<!-- npu="310p" id8 -->
+<!-- npu="310b" id5 -->
+- <term>Atlas 200I/500 A2推理产品</term>：不支持
+<!-- end id5 -->
+<!-- npu="310p" id6 -->
 - <term>Atlas推理系列产品</term>：不支持
-<!-- end id8 -->
-<!-- npu="910" id9 -->
+<!-- end id6 -->
+<!-- npu="910" id7 -->
 - <term>Atlas训练系列产品</term>：不支持
-<!-- end id9 -->
+<!-- end id7 -->
 
 ## 功能说明
 
@@ -143,9 +146,9 @@ cann_ops_transformer.sparse_lightning_indexer_kl_loss_grad(
 | mask_mode | 可选属性 | sparse mask模式。 | `int` | 当前支持 `0` 和 `3`，默认 `3`。 |
 | cmp_ratio | 可选属性 | key压缩比例。 | `int` | 取值范围 `[1, 128]`，默认 `1`。 |
 
-<!-- npu="A3,910b" id5 -->
+<!-- npu="A3,910b" id8 -->
 - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：支持`seqused_q`、`seqused_k`、`cmp_residual_k`，传入时均须为shape为(B,)的一维INT32张量。传入`seqused_q`或`seqused_k`时，必须同时传入配套metadata算子生成的`metadata`。
-<!-- end id5 -->
+<!-- end id8 -->
 
 ### sparse_lightning_indexer_kl_loss_grad_metadata
 
@@ -168,16 +171,20 @@ cann_ops_transformer.sparse_lightning_indexer_kl_loss_grad(
 | mask_mode | int | 可选 | sparse mask模式。0表示No mask，3表示rightDownCausal模式，默认值为0。 | int32 | - |
 | cmp_ratio | int | 可选 | key压缩比例，当前支持[1, 128]，默认值为1。 | int32 | - |
 
-<!-- npu="950" id6 -->
+<!-- npu="960" id9 -->
+- <term>Ascend 960DT系列产品</term>：`topk`仅支持[1,2048]。
+<!-- end id9 -->
+
+<!-- npu="950" id10 -->
 - <term>Ascend 950PR&950DT系列产品</term>：`topk`仅支持[1,2048]。
-<!-- end id6 -->
-<!-- npu="A3,910b" id7 -->
+<!-- end id10 -->
+<!-- npu="A3,910b" id11 -->
 - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：支持`seqused_q`、`seqused_k`、`cmp_residual_k`，`num_heads_q`仅支持8/16/32/64，`topk`仅支持512/1024/2048/4096/8192。
 - `seqused_q`、`seqused_k`、`cmp_residual_k`传入时均须为shape为(B,)的一维INT32张量，长度必须等于实际Batch数B。
 - `cmp_ratio!=1`且`mask_mode=3`时，必须传入非空`cmp_residual_k`。
 - Batch取值规则：`batch_size>0`时优先使用`batch_size`；`batch_size=0`时优先通过`seqused_q`的shape推导，未传入且`layout_q="TND"`时通过`cu_seqlens_q`的shape推导；无法推导出正数batch时，报错。
 - `seqused_q`、`seqused_k`传入时，分别使用其对应元素作为实际q/k有效长度，取值不得超过对应Batch的分配长度。
-<!-- end id7 -->
+<!-- end id11 -->
 
 ## 返回值说明
 
@@ -223,23 +230,32 @@ cann_ops_transformer.sparse_lightning_indexer_kl_loss_grad(
     | cmp_ratio | 1~128 | - |
     | mask_mode | 0、3 | - |
 
-  <!-- npu="A3,910b" id10 -->
+  <!-- npu="A3,910b" id12 -->
   - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：
 
     - B：支持1~256。
     - S1、S2：S1支持1~8192，S2支持1~524288。
     - N1：支持8、16、32、64。
     - K：支持1~8192。
-  <!-- end id10 -->
+  <!-- end id12 -->
 
-  <!-- npu="950" id11 -->
+  <!-- npu="960" id13 -->
+  - <term>Ascend 960DT系列产品</term>：
+
+    - B：B>0。
+    - S1、S2：S1>0，S2>0。
+    - N1：支持1~128。
+    - K：支持1~2048。
+  <!-- end id13 -->
+
+  <!-- npu="950" id14 -->
   - <term>Ascend 950PR&950DT系列产品</term>：
 
     - B：B>0。
     - S1、S2：S1>0，S2>0。
     - N1：支持1~128。
     - K：支持1~2048。
-  <!-- end id11 -->
+  <!-- end id14 -->
 
 ## 确定性计算
 

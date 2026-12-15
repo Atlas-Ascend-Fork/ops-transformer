@@ -2,33 +2,40 @@
 
 ## 产品支持情况
 
-<!-- npu="950" id1 -->
-- <term>Ascend 950PR&950DT系列产品</term>：支持
+<!-- npu="960" id1 -->
+- <term>Ascend 960DT系列产品</term>：支持
 <!-- end id1 -->
-<!-- npu="A3" id2 -->
-- <term>Atlas A3系列产品</term>：不支持
+<!-- npu="950" id2 -->
+- <term>Ascend 950PR&950DT系列产品</term>：支持
 <!-- end id2 -->
-<!-- npu="910b" id3 -->
-- <term>Atlas A2系列产品</term>：不支持
+<!-- npu="A3" id3 -->
+- <term>Atlas A3系列产品</term>：不支持
 <!-- end id3 -->
-<!-- npu="310b" id4 -->
-- <term>Atlas 200I/500 A2推理产品</term>：不支持
+<!-- npu="910b" id4 -->
+- <term>Atlas A2系列产品</term>：不支持
 <!-- end id4 -->
-<!-- npu="310p" id5 -->
-- <term>Atlas推理系列产品</term>：不支持
+<!-- npu="310b" id5 -->
+- <term>Atlas 200I/500 A2推理产品</term>：不支持
 <!-- end id5 -->
-<!-- npu="910" id6 -->
-- <term>Atlas训练系列产品</term>：不支持
+<!-- npu="310p" id6 -->
+- <term>Atlas推理系列产品</term>：不支持
 <!-- end id6 -->
+<!-- npu="910" id7 -->
+- <term>Atlas训练系列产品</term>：不支持
+<!-- end id7 -->
 
 ## 功能说明
 
 - 接口功能：训练场景下计算注意力的反向输出，即[FlashAttentionScoreV4](../../flash_attention_score/docs/aclnnFlashAttentionScoreV4.md)的反向计算。**该接口query、key、value参数支持多个长度相等或者长度不相等的sequence**
   - **该接口合并了[FlashAttentionScoreGradV2](./aclnnFlashAttentionScoreGradV2.md)接口和[FlashAttentionUnpaddingScoreGradV2](./aclnnFlashAttentionUnpaddingScoreGradV2.md)接口，并调整了Dropout功能**：
 
-    <!-- npu="950" id7 -->
+    <!-- npu="960" id8 -->
+    - <term>Ascend 960DT系列产品</term>：keepProb小于1.0时，若没有外部传入的DropoutMask，则使用新增参数生成DropoutMask；若有外部传入的DropoutMask，则使用外部传入的DropoutMask
+    <!-- end id8 -->
+
+    <!-- npu="950" id9 -->
     - <term>Ascend 950PR&950DT系列产品</term>：keepProb小于1.0时，若没有外部传入的DropoutMask，则使用新增参数生成DropoutMask；若有外部传入的DropoutMask，则使用外部传入的DropoutMask
-    <!-- end id7 -->
+    <!-- end id9 -->
 
 - pseType表示pse（位置编码）的使用方式：取值为0、1时使用外部传入的pseShiftOptional，取值为2、3时由算子内部生成pse。各取值含义与配套约束参见[约束说明](#1)。
 
@@ -765,13 +772,21 @@ aclnnStatus aclnnFlashAttentionScoreGradV4(
 - inputLayout为TND时，T为各batch段的query长度之和。softmaxInLayout为"same_as_input"时，softmaxMaxOptional和softmaxSumOptional的shape为[T, N, 8]。默认取值""对应的实际数据排布见softmaxInLayout参数说明。其他inputLayout对应的shape见softmaxMaxOptional和softmaxSumOptional参数说明。
 - headNum的取值必须和传入的Query中的N值保持一致。
 
-<!-- npu="950" id8 -->
+<!-- npu="960" id10 -->
+- <term>Ascend 960DT系列产品</term>：
+
+    - queryRopeOptional和keyRopeOptional非空时，query和keyIn的每头D必须为128，value和dy的每头D必须为128，queryRopeOptional和keyRopeOptional的每头D必须为64。
+    - seedOptional和offsetOptional只在keepProbOptional小于1.0时生效，否则不生效。
+    - keepProbOptional小于1.0时，若dropMaskOptional非nullptr，则使用输入的dropMask；否则使用seed和offset生成的dropMask。
+<!-- end id10 -->
+
+<!-- npu="950" id11 -->
 - <term>Ascend 950PR&950DT系列产品</term>：
 
     - queryRopeOptional和keyRopeOptional非空时，query和keyIn的每头D必须为128，value和dy的每头D必须为128，queryRopeOptional和keyRopeOptional的每头D必须为64。
     - seedOptional和offsetOptional只在keepProbOptional小于1.0时生效，否则不生效。
     - keepProbOptional小于1.0时，若dropMaskOptional非nullptr，则使用输入的dropMask；否则使用seed和offset生成的dropMask。
-<!-- end id8 -->
+<!-- end id11 -->
 - TND格式下，支持尾部部分Batch不参与计算，此时actual_seq_q_len和actual_seq_kv_len尾部传入对应个数的0即可。假设真实S长度为[2, 3, 4, 5, 6]，若希望最后两个Batch不参与计算，则传入的actual_seq_q_len为[2, 3, 4, 0, 0]。此时若需要传入prefixOptional，其尾部也需要传入同等数量的0，例如[1, 1, 1, 0, 0]。
 - TND场景下，每个batch段内部仍按[N, Sq_i, Skv_i]生成，但存储与传参时统一flatten。若第i个batch段的真实query长度为Sq_i、真实key/value长度为Skv_i，则该段PSE元素个数为N *Sq_i* Skv_i，整段PSE总长度pseTotalLen为sum_i(N *Sq_i* Skv_i)。
 - sinkInOptional不为None时，query与key等输入tensor仅支持FLOAT16和BFLOAT16两种类型，sinkInOptional维度为1，长度需要与query的headNum相同。

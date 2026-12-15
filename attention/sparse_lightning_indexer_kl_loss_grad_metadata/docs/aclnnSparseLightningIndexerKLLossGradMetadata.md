@@ -2,24 +2,27 @@
 
 ## 产品支持情况
 
-<!-- npu="950" id1 -->
-- <term>Ascend 950PR&950DT系列产品</term>：支持
+<!-- npu="960" id1 -->
+- <term>Ascend 960DT系列产品</term>：支持
 <!-- end id1 -->
-<!-- npu="A3" id2 -->
-- <term>Atlas A3系列产品</term>：支持
+<!-- npu="950" id2 -->
+- <term>Ascend 950PR&950DT系列产品</term>：支持
 <!-- end id2 -->
-<!-- npu="910b" id3 -->
-- <term>Atlas A2系列产品</term>：支持
+<!-- npu="A3" id3 -->
+- <term>Atlas A3系列产品</term>：支持
 <!-- end id3 -->
-<!-- npu="310b" id4 -->
-- <term>Atlas 200I/500 A2推理产品</term>：不支持
+<!-- npu="910b" id4 -->
+- <term>Atlas A2系列产品</term>：支持
 <!-- end id4 -->
-<!-- npu="310p" id5 -->
-- <term>Atlas推理系列产品</term>：不支持
+<!-- npu="310b" id5 -->
+- <term>Atlas 200I/500 A2推理产品</term>：不支持
 <!-- end id5 -->
-<!-- npu="910" id6 -->
-- <term>Atlas训练系列产品</term>：不支持
+<!-- npu="310p" id6 -->
+- <term>Atlas推理系列产品</term>：不支持
 <!-- end id6 -->
+<!-- npu="910" id7 -->
+- <term>Atlas训练系列产品</term>：不支持
+<!-- end id7 -->
 
 ## 功能说明
 
@@ -285,15 +288,18 @@ aclnnStatus aclnnSparseLightningIndexerKLLossGradMetadata(
   </table>
 
   <ul>
-    <!-- npu="950" id7 -->
-    <li><term>Ascend 950PR&950DT系列产品</term>：topk仅支持[1, 2048]。</li>
-    <!-- end id7 -->
-    <!-- npu="A3" id8 -->
-    <li><term>Atlas A3系列产品</term>：支持sequsedQOptional、sequsedKOptional、cmpResidualKOptional，numHeadsQ仅支持8/16/32/64，topk仅支持512/1024/2048/4096/8192。</li>
+    <!-- npu="960" id8 -->
+    <li><term>Ascend 960DT系列产品</term>：topk仅支持[1, 2048]。</li>
     <!-- end id8 -->
-    <!-- npu="910b" id9 -->
-    <li><term>Atlas A2系列产品</term>：支持sequsedQOptional、sequsedKOptional、cmpResidualKOptional，numHeadsQ仅支持8/16/32/64，topk仅支持512/1024/2048/4096/8192。</li>
+    <!-- npu="950" id9 -->
+    <li><term>Ascend 950PR&950DT系列产品</term>：topk仅支持[1, 2048]。</li>
     <!-- end id9 -->
+    <!-- npu="A3" id10 -->
+    <li><term>Atlas A3系列产品</term>：支持sequsedQOptional、sequsedKOptional、cmpResidualKOptional，numHeadsQ仅支持8/16/32/64，topk仅支持512/1024/2048/4096/8192。</li>
+    <!-- end id10 -->
+    <!-- npu="910b" id11 -->
+    <li><term>Atlas A2系列产品</term>：支持sequsedQOptional、sequsedKOptional、cmpResidualKOptional，numHeadsQ仅支持8/16/32/64，topk仅支持512/1024/2048/4096/8192。</li>
+    <!-- end id11 -->
   </ul>
 
 - **返回值：**
@@ -387,29 +393,36 @@ aclnnStatus aclnnSparseLightningIndexerKLLossGradMetadata(
   - 参数cmpResidualKOptional传入时，每个值必须满足0 <= cmpResidualKOptional[b] < cmpRatio。
   - layoutQOptional、layoutKOptional须相同。
   - numHeadsQ必须能被numHeadsK整除。
-  <!-- npu="950" id10 -->
+  <!-- npu="960" id12 -->
+  - Ascend 960DT系列产品约束：
+    - layoutQOptional=BSND场景
+      - maxSeqlenQ必须传入S1的值。
+    - layoutQOptional=TND场景
+      - cuSeqlensQOptional必须传入。
+  <!-- end id12 -->
+  <!-- npu="950" id13 -->
   - Ascend 950PR&950DT系列产品约束：
     - layoutQOptional=BSND场景
       - maxSeqlenQ必须传入S1的值。
     - layoutQOptional=TND场景
       - cuSeqlensQOptional必须传入。
-  <!-- end id10 -->
-  <!-- npu="A3" id11 -->
+  <!-- end id13 -->
+  <!-- npu="A3" id14 -->
   - <term>Atlas A3系列产品</term>约束：
     - BSND场景
       - 必传maxSeqlenQ、maxSeqlenK和topk参数；batchSize大于0，或通过sequsedQOptional的shape推导batch。
     - TND场景
       - 必传cuSeqlensQOptional、cuSeqlensKOptional和topk参数，以获取正确shape信息。
       - 当batchSize为0时，优先通过sequsedQOptional的shape推导batch，未传入时通过cuSeqlensQOptional的shape推导batch。
-  <!-- end id11 -->
-  <!-- npu="910b" id12 -->
+  <!-- end id14 -->
+  <!-- npu="910b" id15 -->
   - <term>Atlas A2系列产品</term>约束：
     - BSND场景
       - 必传maxSeqlenQ、maxSeqlenK和topk参数；batchSize大于0，或通过sequsedQOptional的shape推导batch。
     - TND场景
       - 必传cuSeqlensQOptional、cuSeqlensKOptional和topk参数，以获取正确shape信息。
       - 当batchSize为0时，优先通过sequsedQOptional的shape推导batch，未传入时通过cuSeqlensQOptional的shape推导batch。
-  <!-- end id12 -->
+  <!-- end id15 -->
 
 <details>
 <summary><a id="Mask"></a>Mask</summary>
@@ -443,7 +456,16 @@ aclnnStatus aclnnSparseLightningIndexerKLLossGradMetadata(
 <details>
 <summary><a id="特殊约束"></a>特殊约束</summary>
 
-  <!-- npu="950" id13 -->
+  <!-- npu="960" id16 -->
+  - Ascend 960DT系列产品约束：
+      - Batch取值规则：
+        - layoutQOptional为BSND时，优先通过sequsedQOptional的shape推导batch，sequsedQOptional未传入则通过batchSize获取batch数。
+        - layoutQOptional为TND时，优先通过sequsedQOptional的shape推导batch，sequsedQOptional未传入则通过cuSeqlensQOptional的shape推导batch。
+      - q Seqlen取值规则：
+        - layoutQOptional为BSND时，优先通过sequsedQOptional中的元素获取seqlen，sequsedQOptional未传入则通过maxSeqlenQ获取seqlen。
+        - layoutQOptional为TND时，优先通过sequsedQOptional中的元素获取seqlen，sequsedQOptional未传入则通过cuSeqlensQOptional中的元素获取seqlen。
+  <!-- end id16 -->
+  <!-- npu="950" id17 -->
   - Ascend 950PR&950DT系列产品约束：
       - Batch取值规则：
         - layoutQOptional为BSND时，优先通过sequsedQOptional的shape推导batch，sequsedQOptional未传入则通过batchSize获取batch数。
@@ -451,8 +473,8 @@ aclnnStatus aclnnSparseLightningIndexerKLLossGradMetadata(
       - q Seqlen取值规则：
         - layoutQOptional为BSND时，优先通过sequsedQOptional中的元素获取seqlen，sequsedQOptional未传入则通过maxSeqlenQ获取seqlen。
         - layoutQOptional为TND时，优先通过sequsedQOptional中的元素获取seqlen，sequsedQOptional未传入则通过cuSeqlensQOptional中的元素获取seqlen。
-  <!-- end id13 -->
-  <!-- npu="A3" id14 -->
+  <!-- end id17 -->
+  <!-- npu="A3" id18 -->
   - Atlas A3系列产品约束：
     - Batch取值规则：
       - 如果batchSize大于0，优先使用batchSize。
@@ -472,8 +494,8 @@ aclnnStatus aclnnSparseLightningIndexerKLLossGradMetadata(
       - topk必须为正数。
       - cmpRatio取值范围为[0, 128]。
       - maskMode当前仅支持0和3。
-  <!-- end id14 -->
-  <!-- npu="910b" id15 -->
+  <!-- end id18 -->
+  <!-- npu="910b" id19 -->
   - Atlas A2系列产品约束：
     - Batch取值规则：
       - 如果batchSize大于0，优先使用batchSize。
@@ -493,7 +515,7 @@ aclnnStatus aclnnSparseLightningIndexerKLLossGradMetadata(
       - topk必须为正数。
       - cmpRatio取值范围为[0, 128]。
       - maskMode当前仅支持0和3。
-  <!-- end id15 -->
+  <!-- end id19 -->
 
 </details>
 
@@ -502,7 +524,51 @@ aclnnStatus aclnnSparseLightningIndexerKLLossGradMetadata(
 
   metadata输出为INT32 Tensor，当前shape固定为(64,)，字段布局如下：
   <ul>
-  <!-- npu="950" id16 -->
+  <!-- npu="960" id20 -->
+  <li><term>Ascend 960DT系列产品</term>：
+  <table style="undefined;table-layout: fixed; width: 1150px"><colgroup>
+    <col style="width: 180px">
+    <col style="width: 150px">
+    <col style="width: 820px">
+    </colgroup>
+    <thead>
+        <tr>
+        <th>字段</th>
+        <th>index</th>
+        <th>说明</th>
+        </tr>
+    </thead>
+    <tbody>
+        <tr>
+        <td>totalNum</td>
+        <td>0</td>
+        <td>B/S1合轴后的任务总行数，即所有batch中q的sequence length之和。</td>
+        </tr>
+        <tr>
+        <td>formerCoreProcessNum</td>
+        <td>1</td>
+        <td>满载核（前部核）每个核处理的任务行数，等于ceil(totalNum / aicCoreNum)。</td>
+        </tr>
+        <tr>
+        <td>remainCoreProcessNum</td>
+        <td>2</td>
+        <td>尾部核每个核处理的任务行数，等于formerCoreProcessNum - 1。</td>
+        </tr>
+        <tr>
+        <td>remainCoreNum</td>
+        <td>3</td>
+        <td>尾部核数量，即处理较少任务的核数，等于formerCoreProcessNum × aicCoreNum - totalNum。</td>
+        </tr>
+        <tr>
+        <td>usedCoreNum</td>
+        <td>4</td>
+        <td>实际使用的AIC核数，当totalNum < aicCoreNum时取totalNum，否则取aicCoreNum。</td>
+        </tr>
+    </tbody>
+  </table>
+  </li>
+  <!-- end id20 -->
+  <!-- npu="950" id21 -->
   <li><term>Ascend 950PR&950DT系列产品</term>：
   <table style="undefined;table-layout: fixed; width: 1150px"><colgroup>
     <col style="width: 180px">
@@ -545,8 +611,8 @@ aclnnStatus aclnnSparseLightningIndexerKLLossGradMetadata(
     </tbody>
   </table>
   </li>
-  <!-- end id16 -->
-  <!-- npu="A3" id17 -->
+  <!-- end id21 -->
+  <!-- npu="A3" id22 -->
   <li><term>Atlas A3系列产品</term>：
   <table style="undefined;table-layout: fixed; width: 1150px"><colgroup>
     <col style="width: 180px">
@@ -589,8 +655,8 @@ aclnnStatus aclnnSparseLightningIndexerKLLossGradMetadata(
     </tbody>
   </table>
   </li>
-  <!-- end id17 -->
-  <!-- npu="910b" id18 -->
+  <!-- end id22 -->
+  <!-- npu="910b" id23 -->
   <li><term>Atlas A2系列产品</term>：
   <table style="undefined;table-layout: fixed; width: 1150px"><colgroup>
     <col style="width: 180px">
@@ -633,7 +699,7 @@ aclnnStatus aclnnSparseLightningIndexerKLLossGradMetadata(
     </tbody>
   </table>
   </li>
-  <!-- end id18 -->
+  <!-- end id23 -->
   </ul>
 
 </details>

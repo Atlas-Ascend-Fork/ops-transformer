@@ -4,30 +4,35 @@
 
 ## Applicable Products
 
-<!-- npu="950" id1 -->
-- <term>Ascend 950PR&950DT products</term>: Supported
+<!-- npu="960" id1 -->
+- <term>Ascend 960DT products</term>: Supported
 <!-- end id1 -->
-<!-- npu="A3" id2 -->
-- <term>Atlas A3 products</term>: Not supported
+<!-- npu="950" id2 -->
+- <term>Ascend 950PR&950DT products</term>: Supported
 <!-- end id2 -->
-<!-- npu="910b" id3 -->
-- <term>Atlas A2 products</term>: Not supported
+<!-- npu="A3" id3 -->
+- <term>Atlas A3 products</term>: Not supported
 <!-- end id3 -->
-<!-- npu="310b" id4 -->
-- <term>Atlas 200I/500 A2 inference products</term>: Not supported
+<!-- npu="910b" id4 -->
+- <term>Atlas A2 products</term>: Not supported
 <!-- end id4 -->
-<!-- npu="310p" id5 -->
-- <term>Atlas inference products</term>: Not supported
+<!-- npu="310b" id5 -->
+- <term>Atlas 200I/500 A2 inference products</term>: Not supported
 <!-- end id5 -->
-<!-- npu="910" id6 -->
-- <term>Atlas training products</term>: Not supported
+<!-- npu="310p" id6 -->
+- <term>Atlas inference products</term>: Not supported
 <!-- end id6 -->
+<!-- npu="910" id7 -->
+- <term>Atlas training products</term>: Not supported
+<!-- end id7 -->
 
 ## Function
 
 - Description: The SparselightningIndexerGradKlLoss operator is the backward operator of LightningIndexer, with an additional fused loss computation function. The LightningIndexer operator selects the TopK highest intrinsic connections between QueryToken and KeyToken and stores them in SparseIndices, thereby reducing the computation workload of Attention in long-sequence scenarios and accelerating the inference and training performance of long-sequence networks.
 
-- aclnnSparseLightningIndexerGradKLLossV2 adds the sinksOptional parameter to aclnnSparseLightningIndexerGradKLLoss. The sinksOptional parameter is used to correct the normalization factor of the target distribution (p). Supported only on Ascend 950PR&950DT products.
+- aclnnSparseLightningIndexerGradKLLossV2 adds the sinksOptional parameter to aclnnSparseLightningIndexerGradKLLoss. The sinksOptional parameter is used to correct the normalization factor of the target distribution (p). Supported on Ascend 950PR&950DT products.
+
+- aclnnSparseLightningIndexerGradKLLossV2 adds the sinksOptional parameter to aclnnSparseLightningIndexerGradKLLoss. The sinksOptional parameter is used to correct the normalization factor of the target distribution (p). Supported on Ascend 960DT products.
 
 - Formula:
    The formula for computing the value used to obtain Top-k can be expressed as:
@@ -364,7 +369,8 @@ aclnnStatus aclnnSparseLightningIndexerGradKLLossV2(
         <td>              <ul>
                 <li>Must be 1D and its length must equal the N dimension of query.</li>
                 <li>This parameter is optional. If not passed, the behavior is the same as that of the aclnnSparseLightningIndexerGradKLLoss API.</li>
-                <li>Supported only on Ascend 950PR&950DT products.</li>
+                <li>Supported on Ascend 950PR&950DT products.</li>
+                <li>Supported on Ascend 960DT products.</li>
               </ul>
         </td>
         <td>FLOAT32</td>
@@ -664,9 +670,13 @@ aclnnStatus aclnnSparseLightningIndexerGradKLLossV2(
         </tr>
         </tbody>
     </table>
-<!-- npu="950" id8 -->
-    <term>Ascend 950PR&950DT products</term>: N1 additionally supports 48, and Nidx1 additionally supports 24. Only the (48,24) combination is allowed, and other pairings are prohibited. B, S1, and S2 support generalization.
+<!-- npu="960" id8 -->
+    <term>Ascend 960DT products</term>: N1 additionally supports 48, and Nidx1 additionally supports 24. Only the (48,24) combination is allowed, and other pairings are prohibited. B, S1, and S2 support generalization.
 <!-- end id8 -->
+
+<!-- npu="950" id9 -->
+    <term>Ascend 950PR&950DT products</term>: N1 additionally supports 48, and Nidx1 additionally supports 24. Only the (48,24) combination is allowed, and other pairings are prohibited. B, S1, and S2 support generalization.
+<!-- end id9 -->
 ## Example
 
 The sample code for the call is as follows, for reference only. For details about compilation and execution, see [Compile and Run Samples](../../../docs/en/context/compile_and_run_sample.md).
@@ -783,7 +793,8 @@ int main() {
   std::vector<int64_t> dWeightShape = {1,32};
   std::vector<int64_t> lossShape = {1};
 
-  // sinks is a 1D float tensor whose length must be the same as the N dimension of query. It is supported only on Ascend 950PR&950DT products.
+  // sinks is a 1D float tensor whose length must be the same as the N dimension of query. It is supported on Ascend 950PR&950DT products.
+  // sinks is a 1D float tensor whose length must be the same as the N dimension of query. It is supported on Ascend 960DT products.
   std::vector<int64_t> sinksShape = {64};
 
   void* qDeviceAddr = nullptr;

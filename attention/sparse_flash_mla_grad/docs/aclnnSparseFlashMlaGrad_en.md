@@ -4,24 +4,27 @@
 
 ## Applicable Products
 
-<!-- npu="950" id1 -->
-- <term>Ascend 950PR&950DT products</term>: Supported
+<!-- npu="960" id1 -->
+- <term>Ascend 960DT products</term>: Supported
 <!-- end id1 -->
-<!-- npu="A3" id2 -->
-- <term>Atlas A3 products</term>: Supported
+<!-- npu="950" id2 -->
+- <term>Ascend 950PR&950DT products</term>: Supported
 <!-- end id2 -->
-<!-- npu="910b" id3 -->
-- <term>Atlas A2 products</term>: Supported
+<!-- npu="A3" id3 -->
+- <term>Atlas A3 products</term>: Supported
 <!-- end id3 -->
-<!-- npu="310b" id4 -->
-- <term>Atlas 200I/500 A2 inference products</term>: Not supported
+<!-- npu="910b" id4 -->
+- <term>Atlas A2 products</term>: Supported
 <!-- end id4 -->
-<!-- npu="310p" id5 -->
-- <term>Atlas inference products</term>: Not supported
+<!-- npu="310b" id5 -->
+- <term>Atlas 200I/500 A2 inference products</term>: Not supported
 <!-- end id5 -->
-<!-- npu="910" id6 -->
-- <term>Atlas training products</term>: Not supported
+<!-- npu="310p" id6 -->
+- <term>Atlas inference products</term>: Not supported
 <!-- end id6 -->
+<!-- npu="910" id7 -->
+- <term>Atlas training products</term>: Not supported
+<!-- end id7 -->
 
 ## Function
 
@@ -579,15 +582,19 @@ aclnnStatus aclnnSparseFlashMlaGrad(
         </tbody>
     </table>
 
-    <!-- npu="950" id14 -->
+    <!-- npu="950" id18 -->
     - <term>Ascend 950PR&950DT products</term>: metadataOptional is required. When oriMaskMode=4, oriWinLeft accepts 127 or -1 and oriWinRight accepts 0 or -1. The default value of -1 means the window is unbounded on that side.
-    <!-- end id14 -->
+    <!-- end id18 -->
 
-    <!-- npu="A3,910b" id7 -->
+    <!-- npu="960" id19 -->
+    - <term>Ascend 960DT products</term>: metadataOptional is required. When oriMaskMode=4, oriWinLeft accepts 127 or -1 and oriWinRight accepts 0 or -1. The default value of -1 means the window is unbounded on that side.
+    <!-- end id19 -->
+
+    <!-- npu="A3,910b" id8 -->
     - <term>Atlas A2 products</term>, <term>Atlas A3 products</term>: The cmpTopkLengthOptional and metadataOptional fields are not supported currently.
     - <term>Atlas A3 products</term>, <term>Atlas A2 products</term>: For SWA, CFA, and SCFA, oriWinLeft must be 127 and oriWinRight must be 0.
     - <term>Atlas A3 products</term>, <term>Atlas A2 products</term>: When oriMaskMode=0, Topk sparse computation is supported for oriKvOptional. In this case, oriTopkLengthOptional must be passed in, and cmpKvOptional, cmpSparseIndicesOptional, cmpTopkLengthOptional, and cmpResidualKvOptional must be empty. The shape of dOriKvOutOptional must be the same as that of oriKvOptional. This use case does not produce oriSoftmaxL1NormOptional, which must be empty.
-    <!-- end id7 -->
+    <!-- end id8 -->
 
 - **Return value**
 
@@ -676,13 +683,16 @@ aclnnStatus aclnnSparseFlashMlaGrad(
 
 - Deterministic computation:
 
-    <!-- npu="A3,910b" id8 -->
+    <!-- npu="A3,910b" id9 -->
     - <term>Atlas A2 products</term>, <term>Atlas A3 products</term>: aclnnSparseFlashMlaGrad defaults to a non-deterministic implementation. Enabling determinism through aclrtSetSysParamOpt is supported.
 
-    <!-- end id8 -->
-    <!-- npu="950" id9 -->
-    - <term>Ascend 950PR&950DT products</term>: aclnnSparseFlashMlaGrad defaults to a non-deterministic implementation. Enabling determinism through aclrtSetSysParamOpt is supported.
     <!-- end id9 -->
+    <!-- npu="950" id10 -->
+    - <term>Ascend 950PR&950DT products</term>: aclnnSparseFlashMlaGrad defaults to a non-deterministic implementation. Enabling determinism through aclrtSetSysParamOpt is supported.
+    <!-- end id10 -->
+    <!-- npu="960" id11 -->
+    - <term>Ascend 960DT products</term>: aclnnSparseFlashMlaGrad defaults to a non-deterministic implementation. Enabling determinism through aclrtSetSysParamOpt is supported.
+    <!-- end id11 -->
 
 - General Constraints
     - This API does not support non-contiguous output.
@@ -770,23 +780,31 @@ aclnnStatus aclnnSparseFlashMlaGrad(
 
   - Supported values of cmpMaskMode:
 
-    <!-- npu="A3,910b" id10 -->
+    <!-- npu="A3,910b" id12 -->
     - <term>Atlas A2 products</term> and <term>Atlas A3 products</term>: cmpMaskMode supports 3.
-    <!-- end id10 -->
-    <!-- npu="950" id11 -->
+    <!-- end id12 -->
+    <!-- npu="950" id13 -->
     - <term>Ascend 950PR&950DT products</term>: cmpMaskMode supports 0 and 3.
 
-    <!-- end id11 -->
+    <!-- end id13 -->
+    <!-- npu="960" id14 -->
+    - <term>Ascend 960DT products</term>: cmpMaskMode supports 0 and 3.
+
+    <!-- end id14 -->
 
   - Supported values of oriMaskMode:
 
-    <!-- npu="A3,910b" id12 -->
+    <!-- npu="A3,910b" id15 -->
     - <term>Atlas A2 products</term> and <term>Atlas A3 products</term>: For SWA, CFA, and SCFA, oriMaskMode supports 4. For ori sparse, oriMaskMode supports 0.
-    <!-- end id12 -->
-    <!-- npu="950" id13 -->
+    <!-- end id15 -->
+    <!-- npu="950" id16 -->
     - <term>Ascend 950PR&950DT products</term>: oriMaskMode supports 0, 3, and 4.
 
-    <!-- end id13 -->
+    <!-- end id16 -->
+    <!-- npu="960" id17 -->
+    - <term>Ascend 960DT products</term>: oriMaskMode supports 0, 3, and 4.
+
+    <!-- end id17 -->
 
 ## Example
 

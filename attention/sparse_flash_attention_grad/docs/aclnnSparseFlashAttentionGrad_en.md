@@ -4,24 +4,27 @@
 
 ## Applicable Products
 
-<!-- npu="950" id1 -->
-- <term>Ascend 950PR&950DT products</term>: Supported
+<!-- npu="960" id1 -->
+- <term>Ascend 960DT products</term>: Supported
 <!-- end id1 -->
-<!-- npu="A3" id2 -->
-- <term>Atlas A3 products</term>: Supported
+<!-- npu="950" id2 -->
+- <term>Ascend 950PR&950DT products</term>: Supported
 <!-- end id2 -->
-<!-- npu="910b" id3 -->
-- <term>Atlas A2 products</term>: Supported
+<!-- npu="A3" id3 -->
+- <term>Atlas A3 products</term>: Supported
 <!-- end id3 -->
-<!-- npu="310b" id4 -->
-- <term>Atlas 200I/500 A2 inference products</term>: Not supported
+<!-- npu="910b" id4 -->
+- <term>Atlas A2 products</term>: Supported
 <!-- end id4 -->
-<!-- npu="310p" id5 -->
-- <term>Atlas inference products</term>: Not supported
+<!-- npu="310b" id5 -->
+- <term>Atlas 200I/500 A2 inference products</term>: Not supported
 <!-- end id5 -->
-<!-- npu="910" id6 -->
-- <term>Atlas training products</term>: Not supported
+<!-- npu="310p" id6 -->
+- <term>Atlas inference products</term>: Not supported
 <!-- end id6 -->
+<!-- npu="910" id7 -->
+- <term>Atlas training products</term>: Not supported
+<!-- end id7 -->
 
 ## Function
 
@@ -161,7 +164,7 @@ aclnnStatus aclnnSparseFlashAttentionGrad(
             <td>ND</td>
             <td>(B,S1,N1,D), (T1,N1,D)<br>
             B: generalized; S1: generalized; D: 512; T1: B × S1<br>
-            N1: <term>Atlas A2 products</term> and <term>Atlas A3 products</term> support 1 to 128; <term>Ascend 950PR&950DT products</term> support 1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64, and 128
+            N1: <term>Atlas A2 products</term> and <term>Atlas A3 products</term> support 1 to 128; <term>Ascend 950PR&950DT products</term> support 1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64, and 128；<term>Ascend 960DT products</term> support 1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64, and 128
             </td>
             <td>√</td>
         </tr>
@@ -324,7 +327,8 @@ aclnnStatus aclnnSparseFlashAttentionGrad(
             <td>Input</td>
             <td>Size of the selected block.</td>
             <td>            <term>Atlas A2 products</term>, <term>Atlas A3 products</term> support 1, 8, 16, 32, 64<br>
-            <term>Ascend 950PR&950DT products</term> supports 1
+            <term>Ascend 950PR&950DT products</term> supports 1<br>
+            <term>Ascend 960DT products</term> supports 1
             </td>
             <td>INT64</td>
             <td>-</td>
@@ -653,7 +657,8 @@ aclnnStatus aclnnSparseFlashAttentionGrad(
             <td>N1</td>
             <td>
             <term>Atlas A2 products</term> and <term>Atlas A3 products</term>: 1 to 128<br>
-            <term>Ascend 950PR&950DT products</term>: 1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64, 128
+            <term>Ascend 950PR&950DT products</term>: 1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64, 128<br>
+            <term>Ascend 960DT products</term>: 1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64, 128
             </td>
             <td>SparseFA is MQA.</td>
         </tr>

@@ -4,24 +4,27 @@
 
 ## Applicable Products
 
-<!-- npu="950" id1 -->
-- <term>Ascend 950PR&950DT products</term>: Supported
+<!-- npu="960" id1 -->
+- <term>Ascend 960DT products</term>: Supported
 <!-- end id1 -->
-<!-- npu="A3" id2 -->
-- <term>Atlas A3 products</term>: Supported
+<!-- npu="950" id2 -->
+- <term>Ascend 950PR&950DT products</term>: Supported
 <!-- end id2 -->
-<!-- npu="910b" id3 -->
-- <term>Atlas A2 products</term>: Supported
+<!-- npu="A3" id3 -->
+- <term>Atlas A3 products</term>: Supported
 <!-- end id3 -->
-<!-- npu="310b" id4 -->
-- <term>Atlas 200I/500 A2 inference products</term>: Not supported
+<!-- npu="910b" id4 -->
+- <term>Atlas A2 products</term>: Supported
 <!-- end id4 -->
-<!-- npu="310p" id8 -->
+<!-- npu="310b" id5 -->
+- <term>Atlas 200I/500 A2 inference products</term>: Not supported
+<!-- end id5 -->
+<!-- npu="310p" id9 -->
 - <term>Atlas inference products</term>: Not supported
-<!-- end id8 -->
-<!-- npu="910" id9 -->
-- <term>Atlas training products</term>: Not supported
 <!-- end id9 -->
+<!-- npu="910" id10 -->
+- <term>Atlas training products</term>: Not supported
+<!-- end id10 -->
 
 ## Function
 
@@ -215,9 +218,9 @@ cann_ops_transformer.sparse_flash_mla_grad(
 
 - **layout_kv** (`str`): Optional parameter. Data layout format of ori_kv and cmp_kv. Supports "BSND" and "TND". Currently must keep consistent with layout_q. Data type `str` is supported.
 
-<!-- npu="A3,910b" id5 -->
+<!-- npu="A3,910b" id6 -->
 - <term>Atlas A2 products</term>, <term>Atlas A3 products</term>: The seqused_q, seqused_ori_kv, seqused_cmp_kv, cmp_topk_length, and metadata parameters are not supported yet.
-<!-- end id5 -->
+<!-- end id6 -->
 
 ### sparse_flash_mla_grad_metadata
 
@@ -251,9 +254,9 @@ cann_ops_transformer.sparse_flash_mla_grad(
 | has_ori_kv | bool | Optional | Indicates whether ori_kv is passed in. Default value is true. | bool | - |
 | has_cmp_kv | bool | Optional | Indicates whether cmp_kv is passed in. Default value is true. | bool | - |
 
-<!-- npu="A3,910b" id6 -->
+<!-- npu="A3,910b" id7 -->
 - <term>Atlas A3 products</term> and <term>Atlas A2 products</term>: seqused_q, seqused_ori_kv, seqused_cmp_kv, and cmp_topk_length are not supported. For SWA, CFA, and SCFA, ori_mask_mode only supports 4, ori_win_left only supports 127, and ori_win_right only supports 0; for ori sparse, ori_mask_mode only supports 0 and the sliding window is not checked. cmp_mask_mode only supports 3.
-<!-- end id6 -->
+<!-- end id7 -->
 
 ## Return Values
 
@@ -310,61 +313,85 @@ cann_ops_transformer.sparse_flash_mla_grad(
     | cmp_ratio | 1-128 | - |
 
   - Support situation for passing None to `ori_kv`/`cmp_kv`:
-    <!-- npu="A3,910b" id7 -->
+    <!-- npu="A3,910b" id8 -->
     - <term>Atlas A2 products</term>, <term>Atlas A3 products</term>: ori_kv cannot be None. cmp_kv must be None in the SWA and ori sparse use cases, and cannot be None in the CFA and SCFA use cases.
-    <!-- end id7 -->
-    <!-- npu="950" id10 -->
+    <!-- end id8 -->
+    <!-- npu="950" id11 -->
     - <term>Ascend 950PR&950DT products</term>: Supported.
-    <!-- end id10 -->
-  - Support situation for `ori_sparse_indices`:
-    <!-- npu="A3,910b" id11 -->
-    - <term>Atlas A2 products</term>, <term>Atlas A3 products</term>: Supported when ori_mask_mode=0. This parameter is not used in the SWA, CFA, and SCFA use cases and None must be passed.
     <!-- end id11 -->
-    <!-- npu="950" id12 -->
-    - <term>Ascend 950PR&950DT products</term>: Supported.
+    <!-- npu="960" id12 -->
+    - <term>Ascend 960DT products</term>: Supported.
     <!-- end id12 -->
-  - Support situation of `seqused_q`:
+  - Support situation for `ori_sparse_indices`:
     <!-- npu="A3,910b" id13 -->
-    - <term>Atlas A2 products</term> and <term>Atlas A3 products</term>: Not supported (None must be passed).
+    - <term>Atlas A2 products</term>, <term>Atlas A3 products</term>: Supported when ori_mask_mode=0. This parameter is not used in the SWA, CFA, and SCFA use cases and None must be passed.
     <!-- end id13 -->
     <!-- npu="950" id14 -->
     - <term>Ascend 950PR&950DT products</term>: Supported.
     <!-- end id14 -->
-  - Support situation of `ori_topk_length`/`cmp_topk_length`:
-    <!-- npu="A3,910b" id15 -->
-    - <term>Atlas A2 products</term> and <term>Atlas A3 products</term>: Not supported (None must be passed).
+    <!-- npu="960" id15 -->
+    - <term>Ascend 960DT products</term>: Supported.
     <!-- end id15 -->
-    <!-- npu="950" id16 -->
-    - <term>Ascend 950PR&950DT products</term>: Supported.
+  - Support situation of `seqused_q`:
+    <!-- npu="A3,910b" id16 -->
+    - <term>Atlas A2 products</term> and <term>Atlas A3 products</term>: Not supported (None must be passed).
     <!-- end id16 -->
-  - Support situation of passing None to `sinks`:
-    <!-- npu="A3,910b" id17 -->
-    - <term>Atlas A2 products</term> and <term>Atlas A3 products</term>: Not supported.
-    <!-- end id17 -->
-    <!-- npu="950" id18 -->
+    <!-- npu="950" id17 -->
     - <term>Ascend 950PR&950DT products</term>: Supported.
+    <!-- end id17 -->
+    <!-- npu="960" id18 -->
+    - <term>Ascend 960DT products</term>: Supported.
     <!-- end id18 -->
-  - Support situation of `metadata`:
+  - Support situation of `ori_topk_length`/`cmp_topk_length`:
     <!-- npu="A3,910b" id19 -->
-    - <term>Atlas A2 products</term>, <term>Atlas A3 products</term>: Only supports passing None.
+    - <term>Atlas A2 products</term> and <term>Atlas A3 products</term>: Not supported (None must be passed).
     <!-- end id19 -->
     <!-- npu="950" id20 -->
-    - <term>Ascend 950PR&950DT products</term>: Must be passed.
+    - <term>Ascend 950PR&950DT products</term>: Supported.
     <!-- end id20 -->
-  - Support situation of `ori_mask_mode`:
-    <!-- npu="A3,910b" id21 -->
-    - <term>Atlas A2 products</term>, <term>Atlas A3 products</term>: For SWA, CFA, and SCFA, only mode 4 is supported; for ori sparse, only mode 0 is supported.
+    <!-- npu="960" id21 -->
+    - <term>Ascend 960DT products</term>: Supported.
     <!-- end id21 -->
-    <!-- npu="950" id22 -->
-    - <term>Ascend 950PR&950DT products</term>: Supports modes 0, 3, and 4.
+  - Support situation of passing None to `sinks`:
+    <!-- npu="A3,910b" id22 -->
+    - <term>Atlas A2 products</term> and <term>Atlas A3 products</term>: Not supported.
     <!-- end id22 -->
-  - Support situation of `cmp_mask_mode`:
-    <!-- npu="A3,910b" id23 -->
-    - <term>Atlas A2 products</term>, <term>Atlas A3 products</term>: Only supports mode 3.
+    <!-- npu="950" id23 -->
+    - <term>Ascend 950PR&950DT products</term>: Supported.
     <!-- end id23 -->
-    <!-- npu="950" id24 -->
-    - <term>Ascend 950PR&950DT products</term>: Supports modes 0 and 3.
+    <!-- npu="960" id24 -->
+    - <term>Ascend 960DT products</term>: Supported.
     <!-- end id24 -->
+  - Support situation of `metadata`:
+    <!-- npu="A3,910b" id25 -->
+    - <term>Atlas A2 products</term>, <term>Atlas A3 products</term>: Only supports passing None.
+    <!-- end id25 -->
+    <!-- npu="950" id26 -->
+    - <term>Ascend 950PR&950DT products</term>: Must be passed.
+    <!-- end id26 -->
+    <!-- npu="960" id27 -->
+    - <term>Ascend 960DT products</term>: Must be passed.
+    <!-- end id27 -->
+  - Support situation of `ori_mask_mode`:
+    <!-- npu="A3,910b" id28 -->
+    - <term>Atlas A2 products</term>, <term>Atlas A3 products</term>: For SWA, CFA, and SCFA, only mode 4 is supported; for ori sparse, only mode 0 is supported.
+    <!-- end id28 -->
+    <!-- npu="950" id29 -->
+    - <term>Ascend 950PR&950DT products</term>: Supports modes 0, 3, and 4.
+    <!-- end id29 -->
+    <!-- npu="960" id30 -->
+    - <term>Ascend 960DT products</term>: Supports modes 0, 3, and 4.
+    <!-- end id30 -->
+  - Support situation of `cmp_mask_mode`:
+    <!-- npu="A3,910b" id31 -->
+    - <term>Atlas A2 products</term>, <term>Atlas A3 products</term>: Only supports mode 3.
+    <!-- end id31 -->
+    <!-- npu="950" id32 -->
+    - <term>Ascend 950PR&950DT products</term>: Supports modes 0 and 3.
+    <!-- end id32 -->
+    <!-- npu="960" id33 -->
+    - <term>Ascend 960DT products</term>: Supports modes 0 and 3.
+    <!-- end id33 -->
 
 ## Deterministic Computation
 

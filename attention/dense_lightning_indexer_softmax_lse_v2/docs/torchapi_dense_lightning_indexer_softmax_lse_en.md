@@ -4,24 +4,27 @@
 
 ## Applicable Products
 
-<!-- npu="950" id1 -->
-- <term>Ascend 950PR&950DT products</term>: supports
+<!-- npu="960" id1 -->
+- <term>Ascend 960DT products</term>: Supported
 <!-- end id1 -->
-<!-- npu="A3" id2 -->
-- <term>Atlas A3 products</term>: Not supported
+<!-- npu="950" id2 -->
+- <term>Ascend 950PR&950DT products</term>: Supported
 <!-- end id2 -->
-<!-- npu="910b" id3 -->
-- <term>Atlas A2 products</term>: Not supported
+<!-- npu="A3" id3 -->
+- <term>Atlas A3 products</term>: Not supported
 <!-- end id3 -->
-<!-- npu="310b" id4 -->
-- <term>Atlas 200I/500 A2 inference products</term>: Not supported
+<!-- npu="910b" id4 -->
+- <term>Atlas A2 products</term>: Not supported
 <!-- end id4 -->
-<!-- npu="310p" id5 -->
-- <term>Atlas inference products</term>: Not supported
+<!-- npu="310b" id5 -->
+- <term>Atlas 200I/500 A2 inference products</term>: Not supported
 <!-- end id5 -->
-<!-- npu="910" id6 -->
-- <term>Atlas training products</term>: Not supported
+<!-- npu="310p" id6 -->
+- <term>Atlas inference products</term>: Not supported
 <!-- end id6 -->
+<!-- npu="910" id7 -->
+- <term>Atlas training products</term>: Not supported
+<!-- end id7 -->
 
 ## Function
 
@@ -197,6 +200,10 @@ dense_lightning_indexer_softmax_lse(
 - When cmp_ratio > 1 and mask_mode = 3, cmp_residual_k must be passed in; otherwise, it is not required.
 - x1 is INT8, x2 is INT8, x1Scale is FLOAT32, and x2Scale is FLOAT32.
   - The seqused_q, seqused_k, and metadata functions are currently not supported. It is not recommended to pass in these parameters.
+- <term>Ascend 960DT products</term>:
+  - When layout_q is BSND, passing in cu_seqlens_q is not supported; when layout_k is BSND, passing in cu_seqlens_k is not supported.
+  - When layout_q is TND, cu_seqlens_q must be passed in. If seqused_q is also passed in, ensure that the query length of each batch specified by seqused_q does not exceed the query length of each batch calculated based on cu_seqlens_q. When the seqused_q of a batch is smaller than the actual length, the TND Padding function is enabled and the excess part of the batch output is filled with invalid values.
+  - When cmp_ratio > 1 and mask_mode = 3, cmp_residual_k must be passed in.
 - <term>Ascend 950PR&950DT products</term>:
   - When layout_q is BSND, passing in cu_seqlens_q is not supported; when layout_k is BSND, passing in cu_seqlens_k is not supported.
   - When layout_q is TND, cu_seqlens_q must be passed in. If seqused_q is also passed in, ensure that the query length of each batch specified by seqused_q does not exceed the query length of each batch calculated based on cu_seqlens_q. When the seqused_q of a batch is smaller than the actual length, the TND Padding function is enabled and the excess part of the batch output is filled with invalid values.

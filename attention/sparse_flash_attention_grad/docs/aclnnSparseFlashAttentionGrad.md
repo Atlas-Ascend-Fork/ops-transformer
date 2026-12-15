@@ -2,24 +2,27 @@
 
 ## 产品支持情况
 
-<!-- npu="950" id1 -->
-- <term>Ascend 950PR&950DT系列产品</term>：支持
+<!-- npu="960" id1 -->
+- <term>Ascend 960DT系列产品</term>：支持
 <!-- end id1 -->
-<!-- npu="A3" id2 -->
-- <term>Atlas A3系列产品</term>：支持
+<!-- npu="950" id2 -->
+- <term>Ascend 950PR&950DT系列产品</term>：支持
 <!-- end id2 -->
-<!-- npu="910b" id3 -->
-- <term>Atlas A2系列产品</term>：支持
+<!-- npu="A3" id3 -->
+- <term>Atlas A3系列产品</term>：支持
 <!-- end id3 -->
-<!-- npu="310b" id4 -->
-- <term>Atlas 200I/500 A2推理产品</term>：不支持
+<!-- npu="910b" id4 -->
+- <term>Atlas A2系列产品</term>：支持
 <!-- end id4 -->
-<!-- npu="310p" id5 -->
-- <term>Atlas推理系列产品</term>：不支持
+<!-- npu="310b" id5 -->
+- <term>Atlas 200I/500 A2推理产品</term>：不支持
 <!-- end id5 -->
-<!-- npu="910" id6 -->
-- <term>Atlas训练系列产品</term>：不支持
+<!-- npu="310p" id6 -->
+- <term>Atlas推理系列产品</term>：不支持
 <!-- end id6 -->
+<!-- npu="910" id7 -->
+- <term>Atlas训练系列产品</term>：不支持
+<!-- end id7 -->
 
 ## 功能说明
 
@@ -160,7 +163,7 @@ aclnnStatus aclnnSparseFlashAttentionGrad(
             <td>ND</td>
             <td>(B,S1,N1,D)、(T1,N1,D)<br>
             B：支持泛化；S1：支持泛化；D：512；T1：B × S1<br>
-            N1：<term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>支持1~128；<term>Ascend 950PR&950DT系列产品</term>支持1、2、3、4、6、8、12、16、24、32、48、64、128
+            N1：<term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>支持1~128；<term>Ascend 950PR&950DT系列产品</term>支持1、2、3、4、6、8、12、16、24、32、48、64、128；<term>Ascend 960DT系列产品</term>支持1、2、3、4、6、8、12、16、24、32、48、64、128
             </td>
             <td>√</td>
         </tr>
@@ -333,7 +336,8 @@ aclnnStatus aclnnSparseFlashAttentionGrad(
             <td>选择的块的大小。</td>
             <td>
             <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>支持1、8、16、32、64<br>
-            <term>Ascend 950PR&950DT系列产品</term>支持1
+            <term>Ascend 950PR&950DT系列产品</term>支持1<br>
+            <term>Ascend 960DT系列产品</term>支持1
             </td>
             <td>INT64</td>
             <td>-</td>
@@ -672,7 +676,8 @@ aclnnStatus aclnnSparseFlashAttentionGrad(
             <td>N1</td>
             <td>
             <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：1~128<br>
-            <term>Ascend 950PR&950DT系列产品</term>：1、2、3、4、6、8、12、16、24、32、48、64、128
+            <term>Ascend 950PR&950DT系列产品</term>：1、2、3、4、6、8、12、16、24、32、48、64、128<br>
+            <term>Ascend 960DT系列产品</term>：1、2、3、4、6、8、12、16、24、32、48、64、128
             </td>
             <td>SparseFA为MQA。</td>
         </tr>

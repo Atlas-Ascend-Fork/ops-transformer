@@ -2,24 +2,27 @@
 
 ## 产品支持情况
 
-<!-- npu="950" id1 -->
-- <term>Ascend 950PR&950DT系列产品</term>：支持
+<!-- npu="960" id1 -->
+- <term>Ascend 960DT系列产品</term>：支持
 <!-- end id1 -->
-<!-- npu="A3" id2 -->
-- <term>Atlas A3系列产品</term>：支持
+<!-- npu="950" id2 -->
+- <term>Ascend 950PR&950DT系列产品</term>：支持
 <!-- end id2 -->
-<!-- npu="910b" id3 -->
-- <term>Atlas A2系列产品</term>：支持
+<!-- npu="A3" id3 -->
+- <term>Atlas A3系列产品</term>：支持
 <!-- end id3 -->
-<!-- npu="310b" id4 -->
-- <term>Atlas 200I/500 A2推理产品</term>：不支持
+<!-- npu="910b" id4 -->
+- <term>Atlas A2系列产品</term>：支持
 <!-- end id4 -->
-<!-- npu="310p" id5 -->
-- <term>Atlas推理系列产品</term>：不支持
+<!-- npu="310b" id5 -->
+- <term>Atlas 200I/500 A2推理产品</term>：不支持
 <!-- end id5 -->
-<!-- npu="910" id6 -->
-- <term>Atlas训练系列产品</term>：不支持
+<!-- npu="310p" id6 -->
+- <term>Atlas推理系列产品</term>：不支持
 <!-- end id6 -->
+<!-- npu="910" id7 -->
+- <term>Atlas训练系列产品</term>：不支持
+<!-- end id7 -->
 
 ## 功能说明
 
@@ -603,15 +606,19 @@ aclnnStatus aclnnSparseFlashMlaGrad(
         </tbody>
     </table>
 
-    <!-- npu="950" id14 -->
+    <!-- npu="950" id18 -->
     - <term>Ascend 950PR&950DT系列产品</term>：必须传入metadataOptional。oriMaskMode=4时，oriWinLeft支持127或-1，oriWinRight支持0或-1。默认值-1表示对应一侧的窗口无界。
-    <!-- end id14 -->
+    <!-- end id18 -->
 
-    <!-- npu="A3,910b" id7 -->
+    <!-- npu="960" id19 -->
+    - <term>Ascend 960DT系列产品</term>：必须传入metadataOptional。oriMaskMode=4时，oriWinLeft支持127或-1，oriWinRight支持0或-1。默认值-1表示对应一侧的窗口无界。
+    <!-- end id19 -->
+
+    <!-- npu="A3,910b" id8 -->
     - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：暂不支持cmpTopkLengthOptional、metadataOptional字段。
     - <term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>：在SWA、CFA、SCFA场景下，oriWinLeft仅支持127，oriWinRight仅支持0。
     - <term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>：oriMaskMode=0时支持对oriKvOptional做Topk稀疏计算。此时必须传入oriTopkLengthOptional，cmpKvOptional、cmpSparseIndicesOptional、cmpTopkLengthOptional和cmpResidualKvOptional须为空，dOriKvOutOptional与oriKvOptional的shape相同。该场景不产出oriSoftmaxL1NormOptional，需传空。
-    <!-- end id7 -->
+    <!-- end id8 -->
 
 - **返回值：**
 
@@ -700,13 +707,16 @@ aclnnStatus aclnnSparseFlashMlaGrad(
 
 - 确定性计算：
 
-    <!-- npu="A3,910b" id8 -->
+    <!-- npu="A3,910b" id9 -->
     - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：aclnnSparseFlashMlaGrad默认非确定性实现，支持通过aclrtSetSysParamOpt开启确定性。
 
-    <!-- end id8 -->
-    <!-- npu="950" id9 -->
-    - <term>Ascend 950PR&950DT系列产品</term>：aclnnSparseFlashMlaGrad默认非确定性实现，支持通过aclrtSetSysParamOpt开启确定性。
     <!-- end id9 -->
+    <!-- npu="950" id10 -->
+    - <term>Ascend 950PR&950DT系列产品</term>：aclnnSparseFlashMlaGrad默认非确定性实现，支持通过aclrtSetSysParamOpt开启确定性。
+    <!-- end id10 -->
+    <!-- npu="960" id11 -->
+    - <term>Ascend 960DT系列产品</term>：aclnnSparseFlashMlaGrad默认非确定性实现，支持通过aclrtSetSysParamOpt开启确定性。
+    <!-- end id11 -->
 
 - 公共约束
     - 本接口不支持非连续输出。
@@ -794,23 +804,31 @@ aclnnStatus aclnnSparseFlashMlaGrad(
 
   - 参数cmpMaskMode的支持情况：
 
-    <!-- npu="A3,910b" id10 -->
+    <!-- npu="A3,910b" id12 -->
     - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：cmpMaskMode支持3。
-    <!-- end id10 -->
-    <!-- npu="950" id11 -->
+    <!-- end id12 -->
+    <!-- npu="950" id13 -->
     - <term>Ascend 950PR&950DT系列产品</term>：cmpMaskMode支持0、3。
 
-    <!-- end id11 -->
+    <!-- end id13 -->
+    <!-- npu="960" id14 -->
+    - <term>Ascend 960DT系列产品</term>：cmpMaskMode支持0、3。
+
+    <!-- end id14 -->
 
   - 参数oriMaskMode的支持情况：
 
-    <!-- npu="A3,910b" id12 -->
+    <!-- npu="A3,910b" id15 -->
     - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：SWA、CFA、SCFA的oriMaskMode支持4；ori sparse的oriMaskMode支持0。
-    <!-- end id12 -->
-    <!-- npu="950" id13 -->
+    <!-- end id15 -->
+    <!-- npu="950" id16 -->
     - <term>Ascend 950PR&950DT系列产品</term>：oriMaskMode支持0、3、4。
 
-    <!-- end id13 -->
+    <!-- end id16 -->
+    <!-- npu="960" id17 -->
+    - <term>Ascend 960DT系列产品</term>：oriMaskMode支持0、3、4。
+
+    <!-- end id17 -->
 
 ## 调用示例
 

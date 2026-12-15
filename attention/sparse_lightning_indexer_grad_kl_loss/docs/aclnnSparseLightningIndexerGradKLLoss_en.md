@@ -4,24 +4,27 @@
 
 ## Applicable Products
 
-<!-- npu="950" id1 -->
-- <term>Ascend 950PR&950DT products</term>: Supported
+<!-- npu="960" id1 -->
+- <term>Ascend 960DT products</term>: Supported
 <!-- end id1 -->
-<!-- npu="A3" id2 -->
-- <term>Atlas A3 products</term>: Supported
+<!-- npu="950" id2 -->
+- <term>Ascend 950PR&950DT products</term>: Supported
 <!-- end id2 -->
-<!-- npu="910b" id3 -->
-- <term>Atlas A2 products</term>: Supported
+<!-- npu="A3" id3 -->
+- <term>Atlas A3 products</term>: Supported
 <!-- end id3 -->
-<!-- npu="310b" id4 -->
-- <term>Atlas 200I/500 A2 inference products</term>: Not supported
+<!-- npu="910b" id4 -->
+- <term>Atlas A2 products</term>: Supported
 <!-- end id4 -->
-<!-- npu="310p" id5 -->
-- <term>Atlas inference products</term>: Not supported
+<!-- npu="310b" id5 -->
+- <term>Atlas 200I/500 A2 inference products</term>: Not supported
 <!-- end id5 -->
-<!-- npu="910" id6 -->
-- <term>Atlas training products</term>: Not supported
+<!-- npu="310p" id6 -->
+- <term>Atlas inference products</term>: Not supported
 <!-- end id6 -->
+<!-- npu="910" id7 -->
+- <term>Atlas training products</term>: Not supported
+<!-- end id7 -->
 
 ## Function
 
@@ -429,11 +432,11 @@ aclnnStatus aclnnSparseLightningIndexerGradKLLoss(
         </tbody>
     </table>
 
-<!-- npu="A3,910b" id7 -->
+<!-- npu="A3,910b" id8 -->
 - <term>Atlas A2 products</term>, <term>Atlas A3 products</term>:
   - T1 must be greater than or equal to the accumulated sum of actualSeqLengthsQueryOptional, and T2 must be greater than or equal to the accumulated sum of actualSeqLengthsKeyOptional.
 
-<!-- end id7 -->
+<!-- end id8 -->
 - **Return value**
 
     aclnnStatus: return status code. For details, see [aclnn Return Codes](../../../docs/en/context/aclnn_return_code.md).
@@ -657,9 +660,13 @@ aclnnStatus aclnnSparseLightningIndexerGradKLLoss(
         </tr>
         </tbody>
     </table>
-    <!-- npu="950" id8 -->
+    <!-- npu="960" id9 -->
+    <term>Ascend 960DT products</term>: N1 supports only 32, 48, 64, and 128, and Nidx1 additionally supports 24. Only the (48,24) combination is allowed between the two; other pairings are prohibited. B, S1, and S2 support generalization.
+    <!-- end id9 -->
+
+    <!-- npu="950" id10 -->
     <term>Ascend 950PR&950DT products</term>: N1 supports only 32, 48, 64, and 128, and Nidx1 additionally supports 24. Only the (48,24) combination is allowed between the two; other pairings are prohibited. B, S1, and S2 support generalization.
-    <!-- end id8 -->
+    <!-- end id10 -->
 
 ## Example
 

@@ -2,24 +2,27 @@
 
 ## 产品支持情况
 
-<!-- npu="950" id1 -->
-- <term>Ascend 950PR&950DT系列产品</term>：支持
+<!-- npu="960" id1 -->
+- <term>Ascend 960DT系列产品</term>：支持
 <!-- end id1 -->
-<!-- npu="A3" id2 -->
-- <term>Atlas A3系列产品</term>：支持
+<!-- npu="950" id2 -->
+- <term>Ascend 950PR&950DT系列产品</term>：支持
 <!-- end id2 -->
-<!-- npu="910b" id3 -->
-- <term>Atlas A2系列产品</term>：支持
+<!-- npu="A3" id3 -->
+- <term>Atlas A3系列产品</term>：支持
 <!-- end id3 -->
-<!-- npu="310b" id4 -->
-- <term>Atlas 200I/500 A2推理产品</term>：不支持
+<!-- npu="910b" id4 -->
+- <term>Atlas A2系列产品</term>：支持
 <!-- end id4 -->
-<!-- npu="310p" id8 -->
+<!-- npu="310b" id5 -->
+- <term>Atlas 200I/500 A2推理产品</term>：不支持
+<!-- end id5 -->
+<!-- npu="310p" id9 -->
 - <term>Atlas推理系列产品</term>：不支持
-<!-- end id8 -->
-<!-- npu="910" id9 -->
-- <term>Atlas训练系列产品</term>：不支持
 <!-- end id9 -->
+<!-- npu="910" id10 -->
+- <term>Atlas训练系列产品</term>：不支持
+<!-- end id10 -->
 
 ## 功能说明
 
@@ -213,9 +216,9 @@ cann_ops_transformer.sparse_flash_mla_grad(
 
 - **layout_kv**（`str`）：可选参数，ori_kv、cmp_kv的数据排布格式。支持 "BSND"、"TND"，当前必须与layout_q保持一致。数据类型支持`string`。
 
-<!-- npu="A3,910b" id5 -->
+<!-- npu="A3,910b" id6 -->
 - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：暂不支持seqused_q、seqused_ori_kv、seqused_cmp_kv、cmp_topk_length、metadata参数。
-<!-- end id5 -->
+<!-- end id6 -->
 
 ### sparse_flash_mla_grad_metadata
 
@@ -249,9 +252,9 @@ cann_ops_transformer.sparse_flash_mla_grad(
 | has_ori_kv | bool | 可选 | 表示是否传入ori_kv，默认值为true。 | bool | - |
 | has_cmp_kv | bool | 可选 | 表示是否传入cmp_kv，默认值为true。 | bool | - |
 
-<!-- npu="A3,910b" id6 -->
+<!-- npu="A3,910b" id7 -->
 - <term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>：暂不支持seqused_q、seqused_ori_kv、seqused_cmp_kv、cmp_topk_length。SWA、CFA、SCFA 的 ori_mask_mode 仅支持 4，ori_win_left 仅支持 127，ori_win_right 仅支持 0；ori sparse 的 ori_mask_mode 仅支持 0，不校验滑窗。cmp_mask_mode 仅支持 3。
-<!-- end id6 -->
+<!-- end id7 -->
 
 ## 返回值说明
 
@@ -308,61 +311,85 @@ cann_ops_transformer.sparse_flash_mla_grad(
     | cmp_ratio | 1~128 | - |
 
   - `ori_kv`/`cmp_kv`传None的支持情况：
-    <!-- npu="A3,910b" id7 -->
+    <!-- npu="A3,910b" id8 -->
     - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：ori_kv 不能为 None。cmp_kv 在 SWA 与 ori sparse 时必须为 None，在 CFA、SCFA 时不能为 None。
-    <!-- end id7 -->
-    <!-- npu="950" id10 -->
+    <!-- end id8 -->
+    <!-- npu="950" id11 -->
     - <term>Ascend 950PR&950DT系列产品</term>：支持。
-    <!-- end id10 -->
-  - `ori_sparse_indices`的支持情况：
-    <!-- npu="A3,910b" id11 -->
-    - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：ori_mask_mode=0 时支持。SWA、CFA、SCFA场景不使用该参数，需传 None。
     <!-- end id11 -->
-    <!-- npu="950" id12 -->
-    - <term>Ascend 950PR&950DT系列产品</term>：支持。
+    <!-- npu="960" id12 -->
+    - <term>Ascend 960DT系列产品</term>：支持。
     <!-- end id12 -->
-  - `seqused_q`的支持情况：
+  - `ori_sparse_indices`的支持情况：
     <!-- npu="A3,910b" id13 -->
-    - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：不支持（需传None）。
+    - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：ori_mask_mode=0 时支持。SWA、CFA、SCFA场景不使用该参数，需传 None。
     <!-- end id13 -->
     <!-- npu="950" id14 -->
     - <term>Ascend 950PR&950DT系列产品</term>：支持。
     <!-- end id14 -->
-  - `ori_topk_length`/`cmp_topk_length`的支持情况：
-    <!-- npu="A3,910b" id15 -->
-    - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：不支持（需传None）。
+    <!-- npu="960" id15 -->
+    - <term>Ascend 960DT系列产品</term>：支持。
     <!-- end id15 -->
-    <!-- npu="950" id16 -->
-    - <term>Ascend 950PR&950DT系列产品</term>：支持。
+  - `seqused_q`的支持情况：
+    <!-- npu="A3,910b" id16 -->
+    - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：不支持（需传None）。
     <!-- end id16 -->
-  - `sinks` 传None的支持情况：
-    <!-- npu="A3,910b" id17 -->
-    - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：不支持。
-    <!-- end id17 -->
-    <!-- npu="950" id18 -->
+    <!-- npu="950" id17 -->
     - <term>Ascend 950PR&950DT系列产品</term>：支持。
+    <!-- end id17 -->
+    <!-- npu="960" id18 -->
+    - <term>Ascend 960DT系列产品</term>：支持。
     <!-- end id18 -->
-  - `metadata`的支持情况：
+  - `ori_topk_length`/`cmp_topk_length`的支持情况：
     <!-- npu="A3,910b" id19 -->
-    - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：仅支持传None。
+    - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：不支持（需传None）。
     <!-- end id19 -->
     <!-- npu="950" id20 -->
-    - <term>Ascend 950PR&950DT系列产品</term>：必须传。
+    - <term>Ascend 950PR&950DT系列产品</term>：支持。
     <!-- end id20 -->
-  - `ori_mask_mode`的支持情况：
-    <!-- npu="A3,910b" id21 -->
-    - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：SWA、CFA、SCFA 仅支持模式 4；ori sparse 仅支持模式 0。
+    <!-- npu="960" id21 -->
+    - <term>Ascend 960DT系列产品</term>：支持。
     <!-- end id21 -->
-    <!-- npu="950" id22 -->
-    - <term>Ascend 950PR&950DT系列产品</term>：支持模式0、3、4。
+  - `sinks` 传None的支持情况：
+    <!-- npu="A3,910b" id22 -->
+    - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：不支持。
     <!-- end id22 -->
-  - `cmp_mask_mode`的支持情况：
-    <!-- npu="A3,910b" id23 -->
-    - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：仅支持模式3。
+    <!-- npu="950" id23 -->
+    - <term>Ascend 950PR&950DT系列产品</term>：支持。
     <!-- end id23 -->
-    <!-- npu="950" id24 -->
-    - <term>Ascend 950PR&950DT系列产品</term>：支持模式0、3。
+    <!-- npu="960" id24 -->
+    - <term>Ascend 960DT系列产品</term>：支持。
     <!-- end id24 -->
+  - `metadata`的支持情况：
+    <!-- npu="A3,910b" id25 -->
+    - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：仅支持传None。
+    <!-- end id25 -->
+    <!-- npu="950" id26 -->
+    - <term>Ascend 950PR&950DT系列产品</term>：必须传。
+    <!-- end id26 -->
+    <!-- npu="960" id27 -->
+    - <term>Ascend 960DT系列产品</term>：必须传。
+    <!-- end id27 -->
+  - `ori_mask_mode`的支持情况：
+    <!-- npu="A3,910b" id28 -->
+    - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：SWA、CFA、SCFA 仅支持模式 4；ori sparse 仅支持模式 0。
+    <!-- end id28 -->
+    <!-- npu="950" id29 -->
+    - <term>Ascend 950PR&950DT系列产品</term>：支持模式0、3、4。
+    <!-- end id29 -->
+    <!-- npu="960" id30 -->
+    - <term>Ascend 960DT系列产品</term>：支持模式0、3、4。
+    <!-- end id30 -->
+  - `cmp_mask_mode`的支持情况：
+    <!-- npu="A3,910b" id31 -->
+    - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：仅支持模式3。
+    <!-- end id31 -->
+    <!-- npu="950" id32 -->
+    - <term>Ascend 950PR&950DT系列产品</term>：支持模式0、3。
+    <!-- end id32 -->
+    <!-- npu="960" id33 -->
+    - <term>Ascend 960DT系列产品</term>：支持模式0、3。
+    <!-- end id33 -->
 
 ## 确定性计算
 

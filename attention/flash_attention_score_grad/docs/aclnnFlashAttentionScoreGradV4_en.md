@@ -4,33 +4,40 @@
 
 ## Applicable Products
 
-<!-- npu="950" id1 -->
-- <term>Ascend 950PR&950DT products</term>: Supported
+<!-- npu="960" id1 -->
+- <term>Ascend 960DT products</term>: Supported
 <!-- end id1 -->
-<!-- npu="A3" id2 -->
-- <term>Atlas A3 products</term>: Not supported
+<!-- npu="950" id2 -->
+- <term>Ascend 950PR&950DT products</term>: Supported
 <!-- end id2 -->
-<!-- npu="910b" id3 -->
-- <term>Atlas A2 products</term>: Not supported
+<!-- npu="A3" id3 -->
+- <term>Atlas A3 products</term>: Not supported
 <!-- end id3 -->
-<!-- npu="310b" id4 -->
-- <term>Atlas 200I/500 A2 inference products</term>: Not supported
+<!-- npu="910b" id4 -->
+- <term>Atlas A2 products</term>: Not supported
 <!-- end id4 -->
-<!-- npu="310p" id5 -->
-- <term>Atlas inference products</term>: Not supported
+<!-- npu="310b" id5 -->
+- <term>Atlas 200I/500 A2 inference products</term>: Not supported
 <!-- end id5 -->
-<!-- npu="910" id6 -->
-- <term>Atlas training products</term>: Not supported
+<!-- npu="310p" id6 -->
+- <term>Atlas inference products</term>: Not supported
 <!-- end id6 -->
+<!-- npu="910" id7 -->
+- <term>Atlas training products</term>: Not supported
+<!-- end id7 -->
 
 ## Function
 
 - Description: Computes the backward output of attention in the training task, that is, the backward computation of [FlashAttentionScoreV4](../../flash_attention_score/docs/aclnnFlashAttentionScoreV4_en.md). **The query, key, and value parameters of this API support multiple sequences of equal or unequal lengths**
   - **This API combines the [FlashAttentionScoreGradV2](./aclnnFlashAttentionScoreGradV2_en.md) API and the [FlashAttentionUnpaddingScoreGradV2](./aclnnFlashAttentionUnpaddingScoreGradV2_en.md) API, and adjusts the Dropout functionality**:
 
-    <!-- npu="950" id7 -->
+    <!-- npu="960" id8 -->
+    - <term>Ascend 960DT products</term>: When keepProb is less than 1.0, if no external DropoutMask is passed in, the newly added parameter is used to generate the DropoutMask; if an external DropoutMask is passed in, the external DropoutMask is used.
+    <!-- end id8 -->
+
+    <!-- npu="950" id9 -->
     - <term>Ascend 950PR&950DT products</term>: When keepProb is less than 1.0, if no external DropoutMask is passed in, the newly added parameter is used to generate the DropoutMask; if an external DropoutMask is passed in, the external DropoutMask is used.
-    <!-- end id7 -->
+    <!-- end id9 -->
 
 - pseType indicates how pse (positional encoding) is used: when it is set to 0 or 1, the externally passed pseShiftOptional is used; when it is set to 2 or 3, pse is generated inside the operator. For the meaning of each value and the matching constraints, see [Constraints](#1).
 
@@ -766,13 +773,21 @@ aclnnStatus aclnnFlashAttentionScoreGradV4(
 - For TND inputLayout, T is the sum of the query lengths of all batch segments. When softmaxInLayout is "same_as_input", softmaxMaxOptional and softmaxSumOptional have shape [T, N, 8]. For the default layout (""), see the memory order in the softmaxInLayout parameter description. For non-TND inputLayout, see the shapes in the softmaxMaxOptional and softmaxSumOptional parameter descriptions.
 - The value of headNum must be consistent with the N value in the input query.
 
-<!-- npu="950" id8 -->
+<!-- npu="960" id10 -->
+- <term>Ascend 960DT products</term>:
+
+    - When queryRopeOptional and keyRopeOptional are not empty, the per-head D of query and keyIn must be 128, the per-head D of value and dy must be 128, and the per-head D of queryRopeOptional and keyRopeOptional must be 64.
+    - seedOptional and offsetOptional take effect only when keepProbOptional is less than 1.0; otherwise, they do not take effect.
+    - When keepProbOptional is less than 1.0, if dropMaskOptional is not nullptr, the input dropMask is used; otherwise, the dropMask generated from seed and offset is used.
+<!-- end id10 -->
+
+<!-- npu="950" id11 -->
 - <term>Ascend 950PR&950DT products</term>:
 
     - When queryRopeOptional and keyRopeOptional are not empty, the per-head D of query and keyIn must be 128, the per-head D of value and dy must be 128, and the per-head D of queryRopeOptional and keyRopeOptional must be 64.
     - seedOptional and offsetOptional take effect only when keepProbOptional is less than 1.0; otherwise, they do not take effect.
     - When keepProbOptional is less than 1.0, if dropMaskOptional is not nullptr, the input dropMask is used; otherwise, the dropMask generated from seed and offset is used.
-<!-- end id8 -->
+<!-- end id11 -->
 - In TND format, trailing batches that do not participate in computation are supported. In this case, pass the corresponding number of zeros at the end of actual_seq_q_len and actual_seq_kv_len. Assume the actual S length is [2, 3, 4, 5, 6]. If you want the last two batches to not participate in computation, pass actual_seq_q_len as [2, 3, 4, 0, 0]. In this case, if prefixOptional needs to be passed, its trailing part must also contain the same number of zeros, for example, [1, 1, 1, 0, 0].
 - In TND use cases, each batch segment is still generated as [N, Sq_i, Skv_i] internally, but is uniformly flattened for storage and parameter passing. If the actual query length of the i-th batch segment is Sq_i and the actual key/value length is Skv_i, the number of PSE elements in this segment is N *Sq_i* Skv_i, and the total length pseTotalLen of the entire PSE is sum_i(N *Sq_i* Skv_i).
 - When sinkInOptional is not None, input tensors such as query and key only support two data types: float16 and bfloat16. The dimension of sinkInOptional is 1, and its length must be the same as the headnum of query.
