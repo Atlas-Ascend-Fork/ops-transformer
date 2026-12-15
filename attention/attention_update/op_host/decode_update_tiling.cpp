@@ -115,7 +115,7 @@ ge::graphStatus DecodeUpdateTiling(gert::TilingContext* context)
 
     uint32_t blockDims = 0;
     uint32_t coreNum = compileInfo->coreNum;
-    blockDims = std::min<uint32_t>((totalLength + MIN_BLOCK_LENGTH - 1UL) / MIN_BLOCK_LENGTH, coreNum);
+    blockDims = std::min<uint32_t>((totalLength - 1U) / MIN_BLOCK_LENGTH + 1U, coreNum);
 
     DecodeUpdateTilingData tilingData;
     if (blockDims > 0) {

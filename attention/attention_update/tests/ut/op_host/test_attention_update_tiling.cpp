@@ -11,6 +11,7 @@
 #include <gtest/gtest.h>
 #include <iostream>
 #include <cstring>
+#include <limits>
 
 #include "../../../op_host/decode_update_tiling.h"
 #include "tiling_case_executor.h"
@@ -205,6 +206,18 @@ TEST_F(AttentionUpdateTilingTest, LegacyFloatUpdateType0Sp128LargeTotalLength)
     auto tilingContextPara = BuildCase(compileInfo, ge::DT_FLOAT, 0, 128, {{128000}, {128000}},
                                        {{128000, 128}, {128000, 128}}, {{128000, 128}, {128000, 128}});
     ExecuteTestCase(tilingContextPara, ge::GRAPH_SUCCESS, 10010);
+}
+
+TEST_F(AttentionUpdateTilingTest, LegacyTotalLengthNearUint32Max)
+{
+    auto compileInfo = LegacyCompileInfo();
+    constexpr int64_t maxLength = std::numeric_limits<uint32_t>::max();
+    for (int64_t t : {maxLength - 1, maxLength}) {
+        auto context = BuildCase(compileInfo, ge::DT_FLOAT16, 0, 1, {{t}, {t}}, {{t, 8}, {t, 8}}, {{t, 8}, {t, 8}});
+        TilingInfo info;
+        ASSERT_TRUE(ExecuteTiling(context, info));
+        EXPECT_EQ(info.blockNum, compileInfo.coreNum) << "T=" << t;
+    }
 }
 
 // ==================== OP_LOGE 分支覆盖用例（错误码整改配套） ====================
