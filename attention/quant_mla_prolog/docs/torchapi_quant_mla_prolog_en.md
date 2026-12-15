@@ -4,6 +4,9 @@
 
 ## Applicable Products
 
+<!-- npu="960" id7 -->
+- <term>Ascend 960DT products</term>: Supported
+<!-- end id7 -->
 <!-- npu="950" id1 -->
 - <term>Ascend 950PR&950DT products</term>: Supported
 <!-- end id1 -->
@@ -27,7 +30,15 @@
 
 Multi-Head Latent Attention (MLA) preprocessing uses Root Mean Square Normalization (RMSNorm) and Rotary Positional Embedding (RoPE). Q indicates Query, KV indicates the shared low-rank Key/Value vector, and KR indicates the rotary sub-segment of Key. QA/QB/KVA correspond to three projection paths, and Wkb absorbs the non-position-encoding (NoPE) part of Q into 512 dimensions. ND is the linear dense layout, NZ is the FRACTAL_NZ tiled format, BF16/FP32 indicate bfloat16/float32 respectively, and HiF8 uses raw uint8 encoding.
 
-Completes the Multi-Head Latent Attention (MLA) inference preprocessing by fusing projection, Root Mean Square Normalization (RMSNorm), Rotary Positional Embedding (RoPE), optional quantization, and in-place cache update. The input/projection weights use MXFP8 or HiF8. For the formulas and conversion points, see [Operator Description](../README_en.md#description).
+Completes the Multi-Head Latent Attention (MLA) inference preprocessing by fusing projection, Root Mean Square Normalization (RMSNorm), Rotary Positional Embedding (RoPE), optional quantization, and in-place cache update.
+
+<!-- npu="960" id8 -->
+- <term>Ascend 960DT products</term>: The input/projection weights use MXFP8, HiF8, or HiF4.
+<!-- end id8 -->
+
+<!-- npu="950" id9 -->
+- <term>Ascend 950PR&950DT products</term>: The input/projection weights use MXFP8 or HiF8. HiF4 is not supported.
+<!-- end id9 -->
 
 ## Prototype
 
@@ -67,6 +78,15 @@ cann_ops_transformer.quant_mla_prolog(
 
 Parameters before `*` are required and can be passed by position or keyword. Parameters after `*` are optional and can be passed by keyword only. The mandatory conditions of `quant_scale_kv` and the RoPE parameters in specific modes are described in the following table.
 
+The input and return tables describe MXFP8 and HiF8.
+
+<!-- npu="960" id10 -->
+- <term>Ascend 960DT products</term>: For HiF4, the following packed shapes apply.
+  - `x`, `wqa`, `wqb` and `wkva` use uint8 or int8. Each byte holds two E1M2 values, the first in the low four bits. The shapes of `x` and `descale_x` are `(T,dim/2)` and `(T,dim/64)`.
+  - For a projection with input width K and output width O, the weight and its descale share the same format. ND packs along K and uses `(O,K/2)` and `(O,K/128,2)`. NZ packs along O and uses `(K,O/2)` and `(K/128,O,2)`.
+  - With `return_qr=True`, `qr` is uint8 with shape `(T,q_lora/2)` and `descale_qr` has shape `(T,q_lora/64)`. When `return_qr=False`, both outputs have shape `(0,)`. Both `x` and `qr` pack along the last axis. HiF4 descales store one 32-bit word per 64 values along the reduction axis. Preserve the float32 bit patterns.
+<!-- end id10 -->
+
 | Parameter | Type | Required/Optional | Description | Data Type | Dimension (shape) |
 | --- | --- | --- | --- | --- | --- |
 | `x` | Tensor | Required | Input hidden state in ND format. | MXFP8:float8_e4m3fn; HiF8:uint8 | `(T,dim)` |
@@ -82,7 +102,7 @@ Parameters before `*` are required and can be passed by position or keyword. Par
 | `norm_weight_kva` | Tensor | Required | Gamma of the KV RMSNorm. Format: ND. | float32 | `(512,)` |
 | `kv_cache` | Tensor | Required | KV/KR combined cache updated in place. Only the slots corresponding to valid indexes are written. Format: ND carrier. `block_num` is the total number of cache pages. The start of page `p` is offset by `p * kv_cache.stride(0)` elements from the first element of `kv_cache`, including the gap between pages. | qkv_quant_mode=0:bfloat16; qkv_quant_mode=1/2:float8_e4m3fn; qkv_quant_mode=3:uint8 | `(block_num,block_size,1,Dcache)` |
 | `cache_index` | Tensor | Required | Linear cache index of each token. When `cache_index[t]` is non-negative, the page number is `cache_index[t] // block_size` and the position within the page is `cache_index[t] % block_size`. A negative value skips the cache write. Format: ND. | int64 | `(T,)` |
-| `w_qr_quant_mode` | int or WQrQuantMode | Required | Input/weight/QR quantization mode. Supports integer 1 (MXFP8), 2 (HiFloat8), or the corresponding WQrQuantMode enumeration. Required. | - | - |
+| `w_qr_quant_mode` | int or WQrQuantMode | Required | Input/weight/QR quantization mode. Supports integer 1 (MXFP8), 2 (HiFloat8), 3 (HiF4), or the corresponding WQrQuantMode enumeration. Required. | - | - |
 | `qkv_quant_mode` | int or QkvQuantMode | Required | Q/Cache output mode. Supports integers 0/1/2/3 or the corresponding QkvQuantMode enumeration. See the mode table. | - | - |
 | `quant_scale_kv` | Tensor \| None | Optional | Default None. Required when qkv_quant_mode=2/3, must be finite, and allows 0 and negative values. Must be None when qkv_quant_mode=0/1. The cache is quantized by value*quant_scale_kv. Format: ND. | float32 | `(1,)` |
 | `rope_sin` | Tensor \| None | Optional | Default None. Required when RoPE is enabled and passed in pairs with rope_cos. Format: ND. | bfloat16 | `(T,Dr)` |
@@ -113,6 +133,7 @@ T is the number of tokens, N is the number of heads, block_num is the number of 
 | --- | --- | --- |
 | `w_qr_quant_mode` | `WQrQuantMode.A8W8_MXFP8` | 1 |
 | `w_qr_quant_mode` | `WQrQuantMode.A8W8_HIFLOAT8_PER_TENSOR` | 2 |
+| `w_qr_quant_mode` | `WQrQuantMode.A4W4_HIFLOAT4` | 3 |
 | `qkv_quant_mode` | `QkvQuantMode.A16C16` | 0 |
 | `qkv_quant_mode` | `QkvQuantMode.A16C8_KV_NOPE_FP8_E4M3_PER_TOKEN_GROUP_GROUP_SIZE_128_ROPE_BF16_SCALE_FLOAT_KV_CACHE_LAYOUT_N_NOPE_ROPE_SCALE` | 1 |
 | `qkv_quant_mode` | `QkvQuantMode.A8C8_Q_FP8_E4M3_PER_TOKEN_HEAD_KV_FP8_E4M3_PER_TENSOR` | 2 |
@@ -127,11 +148,12 @@ T is the number of tokens, N is the number of heads, block_num is the number of 
 | --- | --- |
 | MXFP8 (1) | 0, 1, and 2 |
 | HiF8 (2) | 0 and 3 |
+| HiF4 (3) | 0 and 2 |
 
 ## Constraints
 
 - `T >= 0`; `dim` is a multiple of 256 within 1024 to 8192; `q_lora` is 640, 1024, 1536, or 2048; `N` is 1 to 128; `(Dn,Dr)` is `(128,64)`, `(192,64)`, or `(256,0)`; and the KV low-rank dimension is fixed at 512.
-- The shape of `kv_cache` is `(block_num,block_size,1,Dcache)`: `block_num` is the number of cache blocks and must be a positive integer; `block_size` is the number of tokens that each cache block holds, with valid values 16, 32, 48, ..., 1024 (inclusive). qkv_quant_mode=1 supports PA_BSND (0) only, and qkv_quant_mode=0/2/3 support PA_BSND/PA_NZ. The input accepts the combined-axis `(T,dim)` only.
+- The shape of `kv_cache` is `(block_num,block_size,1,Dcache)`: `block_num` is the number of cache blocks and must be a positive integer; `block_size` is the number of tokens that each cache block holds, with valid values 16, 32, 48, ..., 1024 (inclusive). qkv_quant_mode=1 supports PA_BSND (0) only, and qkv_quant_mode=0/2/3 support PA_BSND/PA_NZ. The input shape is `(T,dim)` for MXFP8 and HiF8 and `(T,dim/2)` for HiF4.
 - All inputs are on the same NPU. All inputs except the cache must be contiguous. The inner stride of the cache is `(Dcache,Dcache,1)`, `stride(0) >= block_size*Dcache`, and the first-axis gap and non-zero storage offset are supported. The bytes of missed slots and inter-page gaps remain unchanged.
 - When `qkv_quant_mode=1`, the FP8 dtype of the cache Tensor is used as a byte carrier. Each slot stores 512 bytes of E4M3FN NoPE, `2 * Dr` bytes of BF16 RoPE, and 16 bytes of FP32 descale in sequence. NoPE is grouped by 128 elements, and when reading, the decoded FP8 value is multiplied by the corresponding group descale.
 - The caller must ensure that non-negative cache indexes are less than `block_num*block_size` and unique. The operator does not read back or check the index values. A negative index only skips the cache write, and the corresponding token still participates in Q/QR and global quantization statistics.

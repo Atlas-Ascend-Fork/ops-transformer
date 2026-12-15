@@ -26,15 +26,16 @@ def _rewrite_cache_index(cache_index, kv_cache, rule):
     tokens = int(cache_index.numel())
     block_number, block_size = int(kv_cache.shape[0]), int(kv_cache.shape[1])
     capacity = block_number * block_size
-    if rule in (None, "", "unique"):
+    if rule in (None, "", "unique", "last"):
         if tokens > capacity:
-            return
-        cache_index.copy_(torch.arange(tokens, dtype=torch.int64))
-    elif rule == "last":
-        if tokens > capacity:
-            return
-        slots = torch.arange(tokens, dtype=torch.int64)
-        slots[0] = capacity - 1
+            raise ValueError(
+                f"cannot allocate {tokens} distinct Cache indices in {capacity} slots"
+            )
+        slots = torch.arange(tokens, dtype=torch.int64, device=cache_index.device)
+        if rule == "last" and tokens:
+            if tokens == capacity:
+                slots[-1] = 0
+            slots[0] = capacity - 1
         cache_index.copy_(slots)
     elif rule == "negative":
         cache_index.fill_(-1)
@@ -66,6 +67,8 @@ def customize_inputs(
     import mla_prolog_v4_ttk_ops as adapter
 
     transport = adapter._transport()
+    mode = adapter._mode_int("qkv_quant_mode", kwargs.get("qkv_quant_mode", 0))
+    adapter.validate_cache_scale(quant_scale_kv, mode)
     # 语义 HiF8 经 CPU 参考编码后，以 uint8 载体传入 Cache 接口。
     if transport.is_hif8(kv_cache):
         transport.normalize_hif8(kv_cache)

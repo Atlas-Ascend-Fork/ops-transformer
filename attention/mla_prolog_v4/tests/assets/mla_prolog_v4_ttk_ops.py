@@ -16,6 +16,7 @@ import importlib.util
 import math
 import os
 import sys
+from importlib import import_module
 
 import torch
 
@@ -31,42 +32,12 @@ def _transport():
     return sys.modules[name]
 
 
-_THIS_DIR = os.path.dirname(os.path.abspath(__file__))
+def _load_under_test(x=None):
+    """复用 Torch 分派使用的实现模块及其枚举类型。"""
+    from cann_ops_transformer.ops import mla_prolog_v2
 
-
-# 只加载当前仓库中该算子的 op_dsl 源码。
-def _resolve_sample_file():
-    path = os.path.join(
-        os.path.dirname(os.path.dirname(_THIS_DIR)), "op_dsl", "mla_prolog_v4.py"
-    )
-    if not os.path.isfile(path):
-        raise ImportError(f"operator source not found: {path}")
-    return path
-
-
-_UNDER_TEST_MODULE = "_mla_prolog_v4_under_test"
-
-
-def _load_under_test():
-    """每个进程只加载一次被测算子模块。
-
-    模块导入会注册 torch.library schema；使用固定 sys.modules 键避免以不同模块名重复注册。
-    """
-    module = sys.modules.get(_UNDER_TEST_MODULE)
-    if module is not None:
-        return module
-    sample_file = _resolve_sample_file()
-    import torch_npu  # noqa: F401  # 注册算子模块需要的 torch.npu
-
-    spec = importlib.util.spec_from_file_location(_UNDER_TEST_MODULE, sample_file)
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[_UNDER_TEST_MODULE] = module
-    try:
-        spec.loader.exec_module(module)
-    except BaseException:
-        sys.modules.pop(_UNDER_TEST_MODULE, None)
-        raise
-    return module
+    frontend = import_module(mla_prolog_v2.__module__)
+    return frontend._dsl_module(x)
 
 
 # 模式属性映射为整数值，CSV 可使用整数或受支持的枚举成员名称。
@@ -193,6 +164,32 @@ _MODE_NAMES = {
 }
 
 
+def validate_cache_index(index, cache):
+    """Validate the caller's contract before dispatch, including manual replay."""
+    slots = index.detach().cpu()
+    valid = slots[slots >= 0]
+    if (
+        valid >= cache.shape[0] * cache.shape[1]
+    ).any() or valid.unique().numel() != valid.numel():
+        raise ValueError("nonnegative cache indices must be unique and within capacity")
+
+
+def validate_cache_scale(scale, mode):
+    """Check the value outside device timing and graph capture, also for manual replay."""
+    if mode not in (2, 3):
+        if scale is not None:
+            raise ValueError("quant_scale_kv must be None in modes 0 and 1")
+        return
+    if scale is None:
+        raise ValueError("quant_scale_kv is required in modes 2 and 3")
+    value = _transport().to_torch(scale)
+    if value.shape != (1,) or value.dtype != torch.float32:
+        raise ValueError("quant_scale_kv must be FP32 with shape (1,)")
+    scalar = value.item()
+    if not math.isfinite(scalar):
+        raise ValueError(f"quant_scale_kv must be finite in FP32, got {scalar}")
+
+
 def _finite_scalar(name, value, positive=False):
     """校验实数标量，拒绝 bool、非标量、非有限值和 FP32 溢出。"""
     if not (isinstance(value, (int, float)) and not isinstance(value, bool)):
@@ -207,7 +204,7 @@ def _finite_scalar(name, value, positive=False):
     return scalar
 
 
-def _mode_int(name, value):
+def _mode_int(name, value, sample=None):
     """解析 CSV 整数或模式名称，不截断数值，也不接受其他类型的枚举。
 
     枚举遵循公开接口契约；CSV 名称是显式传输形式，不作为任意数字字符串处理。
@@ -217,17 +214,29 @@ def _mode_int(name, value):
     if type(value) is int:
         return value
     if isinstance(value, Enum):
-        sample = _load_under_test()
         enum_names = {
             "qkv_quant_mode": "QkvQuantMode",
             "cache_mode": "CacheMode",
             "rope_mode": "RopeMode",
-            "w_qr_quant_mode": "WQrQuantMode",
         }
-        expected = getattr(sample, enum_names[name])
-        if type(value) is not expected:
-            raise TypeError(f"{name} must use the operator's {expected.__name__} enum")
-        return value.value
+        enum_name = enum_names[name]
+        if sample is not None and type(value) is getattr(sample, enum_name):
+            return value.value
+        from cann_ops_transformer.ops import mla_prolog_v2
+
+        if type(value) is getattr(mla_prolog_v2, enum_name):
+            return value.value
+        if sample is None:
+            # CPU Golden may receive an implementation enum without a current NPU.
+            frontend = import_module(mla_prolog_v2.__module__)
+            prefix = importlib.util.resolve_name(
+                frontend._DSL_PREFIX, frontend.__package__
+            )
+            for arch in ("arch35", "arch92"):
+                module = sys.modules.get(f"{prefix}.{arch}.mla_prolog_v4")
+                if type(value) is getattr(module, enum_name, None):
+                    return value.value
+        raise TypeError(f"{name} must use the operator's {enum_name} enum")
     if type(value) is str:
         key = value.strip().upper()
         if key in _MODE_NAMES.get(name, {}):

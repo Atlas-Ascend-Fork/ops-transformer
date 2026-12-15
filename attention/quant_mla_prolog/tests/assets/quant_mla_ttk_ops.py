@@ -17,6 +17,7 @@ import math
 import os
 import struct
 import sys
+from importlib import import_module
 
 import numpy as np
 import torch
@@ -33,20 +34,9 @@ def _transport():
     return sys.modules[name]
 
 
-_THIS_DIR = os.path.dirname(os.path.abspath(__file__))
-
-
-# 固定加载当前仓库中的算子源码。
 def _resolve_sample_file():
-    path = os.path.join(
-        os.path.dirname(os.path.dirname(_THIS_DIR)), "op_dsl", "quant_mla_prolog.py"
-    )
-    if not os.path.isfile(path):
-        raise ImportError(f"operator source not found: {path}")
-    return path
+    return _load_under_test().__file__
 
-
-_UNDER_TEST_MODULE = "_quant_mla_prolog_under_test"
 
 # 模式属性名称映射为成员名称，接受 CSV 的枚举名或原始整数。
 
@@ -90,30 +80,15 @@ _ENUM_ATTRS = {
 }
 
 
-def _load_under_test():
-    """每个进程只加载一次被测算子模块。
+def _load_under_test(x=None):
+    """复用公开 Torch 算子的架构选择和模块实例。"""
+    from cann_ops_transformer.ops import quant_mla_prolog
 
-    模块导入会注册 torch.library schema；使用固定 sys.modules 键避免以不同模块名重复注册。
-    """
-    module = sys.modules.get(_UNDER_TEST_MODULE)
-    if module is not None:
-        return module
-    sample_file = _resolve_sample_file()
-    import torch_npu  # noqa: F401  # 注册算子模块需要的 torch.npu
-
-    spec = importlib.util.spec_from_file_location(_UNDER_TEST_MODULE, sample_file)
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[_UNDER_TEST_MODULE] = module
-    try:
-        spec.loader.exec_module(module)
-    except BaseException:
-        sys.modules.pop(_UNDER_TEST_MODULE, None)
-        raise
-    return module
+    return import_module(quant_mla_prolog.__module__)._dsl_module(x)
 
 
 # 公开接口支持的 (qkv_quant_mode,w_qr_quant_mode) 组合。
-_VALID_MODE_PAIRS = {(0, 1), (0, 2), (1, 1), (2, 1), (3, 2)}
+_VALID_MODE_PAIRS = {(0, 1), (0, 2), (1, 1), (2, 1), (3, 2), (0, 3), (2, 3)}
 
 
 def _mode_int(name, value):
@@ -126,14 +101,15 @@ def _mode_int(name, value):
     if type(value) is int:
         return value
     if isinstance(value, Enum):
-        sample = _load_under_test()
+        from cann_ops_transformer.ops import quant_mla_prolog
+
         enum_names = {
             "qkv_quant_mode": "QkvQuantMode",
             "cache_mode": "CacheMode",
             "rope_mode": "RopeMode",
             "w_qr_quant_mode": "WQrQuantMode",
         }
-        expected = getattr(sample, enum_names[name])
+        expected = getattr(quant_mla_prolog, enum_names[name])
         if type(value) is not expected:
             raise TypeError(f"{name} must use the operator's {expected.__name__} enum")
         return value.value
@@ -144,6 +120,41 @@ def _mode_int(name, value):
     raise TypeError(
         f"{name} must be a plain integer, a named CSV mode, or its public enum"
     )
+
+
+def validate_cache_index(index, cache, tokens):
+    """Reject a broadcastable but invalid mask before computing written Cache rows."""
+    slots = _ensure_torch(index)
+    if slots is None or slots.dtype != torch.int64 or slots.shape != (tokens,):
+        raise ValueError(f"cache_index must be int64 with shape ({tokens},)")
+    slots = slots.detach().cpu()
+    valid = slots[slots >= 0]
+    if (
+        valid >= cache.shape[0] * cache.shape[1]
+    ).any() or valid.unique().numel() != valid.numel():
+        raise ValueError("nonnegative cache indices must be unique and within capacity")
+
+
+def validate_cache_scale(scale, mode, *, promoted=False):
+    """Check the value outside device timing and graph capture, also for manual replay."""
+    if mode not in (2, 3):
+        if scale is not None:
+            raise ValueError("quant_scale_kv must be None in modes 0 and 1")
+        return
+    if scale is None:
+        raise ValueError("quant_scale_kv is required in modes 2 and 3")
+    value = _ensure_torch(scale)
+    allowed = (torch.float32, torch.float64) if promoted else (torch.float32,)
+    if value.shape != (1,) or value.dtype not in allowed:
+        raise ValueError(
+            "quant_scale_kv must be FP32 with shape (1,) before Golden promotion"
+        )
+    # TTK may promote FP32 inputs on the Golden leg. Check after the public FP32 conversion.
+    scalar = value.detach().float().item()
+    if not math.isfinite(scalar):
+        raise ValueError(
+            f"quant_scale_kv must be finite in FP32, got {scalar!r} in qkv_quant_mode={mode}"
+        )
 
 
 def _validate_scalars(norm_eps, qr_scale, kvr_scale):
@@ -257,7 +268,14 @@ _TTK_INJECTED_KWARGS = frozenset(
         "batch_seed",
     }
 )
-_ASSET_KWARGS = frozenset({"cache_index_rule", "hif8_input_style", "e8m0_input_style"})
+_ASSET_KWARGS = frozenset(
+    {
+        "cache_index_rule",
+        "hif8_input_style",
+        "e8m0_input_style",
+        "hif4_scale_input_style",
+    }
+)
 
 
 def _validate_unknown_attributes(kwargs, allowed=_ASSET_KWARGS):
@@ -376,7 +394,7 @@ def _validate_device_formats(weights, descales, descale_x, mode, weight_format):
             f"{'FRACTAL_NZ (29)' if configured else 'ND'} to match weight_format="
             f"{weight_format!r}, got {actual}"
         )
-    if mode == 1:
+    if mode in (1, 3):
         for name, scale in zip(
             ("descale_wqa", "descale_wqb", "descale_wkva"), descales
         ):

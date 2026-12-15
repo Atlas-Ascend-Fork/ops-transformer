@@ -4,6 +4,7 @@
 
 | 产品 | 是否支持 |
 | --- | --- |
+| <term>Ascend 960DT系列产品</term> | √ |
 | <term>Ascend 950PR&950DT系列产品</term> | √ |
 | <term>Atlas A3系列产品</term> | × |
 | <term>Atlas A2系列产品</term> | × |
@@ -40,7 +41,9 @@ $$
 
 输出编码前的Q为Q-NoPE与Q-RoPE拼接。两路归一化共用epsilon；KR不参与归一化或kvr_scale缩放；Wkb只作用于Q-NoPE。
 
-矩阵投影使用FP32累加；BF16输入实现保留投影及归一化结果的BF16中间转换。量化实现的Q-NoPE在Wkb前后转换为BF16，RoPE结果转换为BF16。不能用不含这些转换的一条实数矩阵链替代数值路径。
+矩阵投影使用FP32累加。QA投影按BF16舍入后进入RMSNorm，归一化结果乘以`qr_scale`并转为BF16，供QB投影使用。`return_qr=True`时返回这份BF16结果。实现保留投影与归一化各阶段的类型转换。
+
+Ascend 960DT的RMSNorm在均方项过大时使用缩放后的平方和计算分母，并在开方后恢复量级，以规避大幅值有限输入在平方和计算中溢出。
 
 ## 参数说明
 
@@ -53,23 +56,23 @@ $$
 | `wkb` | 输入 | 每头Q-NoPE吸收权重，不参与Cache生成。Shape为`(N,Dn,512)`。 | BFLOAT16 | ND |
 | `norm_weight_qa` | 输入 | QA均方根归一化的gamma。Shape为`(q_lora,)`。 | FLOAT | ND |
 | `norm_weight_kva` | 输入 | KV均方根归一化的gamma。Shape为`(512,)`。 | FLOAT | ND |
-| `kv_cache` | 输入/输出 | 原地更新的KV/KR合并Cache；仅写入有效索引对应的槽位。Shape为`(block_num,block_size,1,Dcache)`。`block_num` 是 Cache 的总页数。第 `p` 页的起点相对于 `kv_cache` 的首元素偏移 `p * kv_cache.stride(0)` 个元素，包含页间间隙。 | qkv_quant_mode=0:BFLOAT16; qkv_quant_mode=1/2:FLOAT8_E4M3FN; qkv_quant_mode=3:UINT8 | ND carrier |
-| `cache_index` | 输入 | 每个 token 对应的线性 Cache 索引。当 `cache_index[t]` 非负时，页号为 `cache_index[t] // block_size`，页内位置为 `cache_index[t] % block_size`。负值跳过 Cache 写入。Shape 为 `(T,)`。 | INT64 | ND |
-| `qkv_quant_mode` | 必选属性 | Q/Cache输出模式，支持整数0/1/2/3或对应QkvQuantMode枚举，见模式表。必填，无默认值。 | 枚举 | - |
+| `kv_cache` | 输入/输出 | 原地更新的KV/KR合并Cache；仅写入有效索引对应的槽位。Shape为`(block_num,block_size,1,Dcache)`。`block_num`是Cache的总页数。第`p`页的起点相对于`kv_cache`的首元素偏移`p * kv_cache.stride(0)`个元素，包含页间间隙。 | qkv_quant_mode=0:BFLOAT16; qkv_quant_mode=1/2:FLOAT8_E4M3FN; qkv_quant_mode=3:UINT8 | ND carrier |
+| `cache_index` | 输入 | 每个token对应的线性Cache索引。当`cache_index[t]`非负时，页号为`cache_index[t] // block_size`，页内位置为`cache_index[t] % block_size`。负值跳过Cache写入。Shape为`(T,)`。 | INT64 | ND |
+| `qkv_quant_mode` | 必选属性 | Q/Cache输出模式，支持整数0/1/2/3或对应QkvQuantMode枚举，见模式表。必填，无默认值。 | 整数或枚举 | - |
 | `quant_scale_kv` | 可选输入 | 默认None；qkv_quant_mode=2/3必填，须为有限值，允许0和负数；qkv_quant_mode=0/1必须为None。Cache按value*quant_scale_kv量化。Shape为`(1,)`。 | FLOAT | ND |
 | `rope_sin` | 可选输入 | 默认None；启用RoPE时必填，与rope_cos成对传入。Shape为`(T,Dr)`。 | BFLOAT16 | ND |
 | `rope_cos` | 可选输入 | 默认None；RoPE余弦参数，与rope_sin成对传入。Shape为`(T,Dr)`。 | BFLOAT16 | ND |
 | `norm_eps` | 可选属性 | 默认1e-5；两路RMSNorm共用，转FP32后有限且大于0，拒绝bool。 | FLOAT | - |
-| `cache_mode` | 可选属性 | Cache 页内布局与权重格式独立。`PA_BSND`（0）按 token 连续存放载荷。`PA_NZ`（1）在页内按 `(32 字节分片, token, 分片内字节)` 排列，读取一个 token 时按分片顺序拼接其字节。默认为 `PA_BSND`（0）。`qkv_quant_mode=1` 仅支持 `PA_BSND`。 | 枚举 | - |
+| `cache_mode` | 可选属性 | Cache页内布局与权重格式独立。`PA_BSND`（0）按token连续存放载荷。`PA_NZ`（1）在页内按`(32字节分片, token, 分片内字节)`排列，读取一个token时按分片顺序拼接其字节。默认为`PA_BSND`（0）。`qkv_quant_mode=1`仅支持`PA_BSND`。 | 枚举 | - |
 | `qr_scale` | 可选属性 | 默认1.0；QA归一化后的乘子，FP32有限，允许0和负数，拒绝bool。 | FLOAT | - |
 | `kvr_scale` | 可选属性 | 默认1.0；KV归一化后的乘子，不缩放KR；数值要求与qr_scale一致。 | FLOAT | - |
-| `rope_mode` | 可选属性 | 默认RopeMode.ROPE_INTERLEAVE_HALF（1）；支持NO_ROPE（0）、ROPE_INTERLEAVE_HALF（1）和ROPE_HALF（2）。 | 枚举 | - |
+| `rope_mode` | 可选属性 | 默认RopeMode.ROPE_INTERLEAVE_HALF（1）；支持NO_ROPE（0）、ROPE_INTERLEAVE_HALF（1）和ROPE_HALF（2）。 | 整数或枚举 | - |
 | `return_qr` | 可选属性 | 默认False；为True时填充qr输出槽位。 | BOOL | - |
 | `q` | 输出 | Q-NoPE与Q-RoPE拼接，每头512+Dr个值。Shape为`(T,N,512+Dr)`。 | qkv_quant_mode=0/1:BFLOAT16; qkv_quant_mode=2:FLOAT8_E4M3FN; qkv_quant_mode=3:UINT8 | ND |
 | `descale_q` | 输出 | Q反量化乘子；qkv_quant_mode=2且T=0时返回形状为`(0,N,1)`的空Tensor。qkv_quant_mode=0/1，或qkv_quant_mode=3且T=0时，返回形状为`(0,)`的空Tensor。Shape为`qkv_quant_mode=2:(T,N,1); qkv_quant_mode=3,T>0:(1,); otherwise:(0,)`。 | FLOAT | ND |
 | `qr` | 输出 | 仅return_qr=True时填充，否则Shape为(0,)。Shape为`return_qr=True:(T,q_lora); otherwise:(0,)`。 | BFLOAT16 | ND |
 
-表中`wqa`、`wqb`、`wkva`的Shape均指Python可见的逻辑形状（`Tensor.shape`），三者须全部使用ND或全部使用FRACTAL_NZ。ND按`(输出维度,输入维度)`传入；NZ按`(输入维度,输出维度)`传入转置后的同一组权重，并采用实际的FRACTAL_NZ存储。仅转置或reshape不能完成NZ格式转换。
+表中`wqa`、`wqb`、`wkva`的Shape均指Python可见的逻辑形状（`Tensor.shape`），三者须全部使用ND或全部使用FRACTAL_NZ。ND按`(输出维度,输入维度)`传入；NZ按`(输入维度,输出维度)`传入转置后的同一组权重，并采用实际的FRACTAL_NZ存储。仅转置或reshape不能完成NZ格式转换。Ascend 960DT要求直接传入原始FRACTAL_NZ张量，禁止传入视图，且`storage_offset()`必须为0。
 
 Cache为单一合并Buffer，Q-NoPE和Q-RoPE拼为一个q输出。
 
@@ -92,13 +95,13 @@ Cache为单一合并Buffer，Q-NoPE和Q-RoPE拼为一个q输出。
 - `T >= 0`；`dim`为1024～8192内的256倍数；`q_lora`为640、1024、1536或2048；`N`为1～128；`(Dn,Dr)`为`(128,64)`、`(192,64)`或`(256,0)`；KV低秩维度固定为512。
 - `kv_cache`的Shape为`(block_num,block_size,1,Dcache)`：`block_num`为Cache块数，须为正整数；`block_size`为每个Cache块容纳的token数，合法取值为16、32、48、…、1024（含两端）。qkv_quant_mode=1仅支持PA_BSND（0），qkv_quant_mode=0/2/3支持PA_BSND/PA_NZ。输入只接受合轴的`(T,dim)`。
 - 所有输入位于同一NPU。除Cache外均须连续；Cache内侧stride为`(Dcache,Dcache,1)`，且`stride(0) >= block_size*Dcache`，支持首轴间隙及非零storage offset。未命中槽位和页间空隙的字节保持不变。
-- `qkv_quant_mode=1` 时，Cache Tensor 的 FP8 dtype 用作字节载体。每个槽位依次存放 512 字节 E4M3FN NoPE、`2 * Dr` 字节 BF16 RoPE 和 16 字节 FP32 descale。NoPE 每 128 个元素为一组，读取时把解码后的 FP8 值乘以对应的组 descale。
-- 调用方需自行保证非负Cache索引小于`block_num*block_size`且唯一，算子不回读或检查索引值，越界可能会触发AICore error。负索引仅跳过Cache写入，对应token仍参与Q/QR及全局量化统计。
+- `qkv_quant_mode=1`时，Cache Tensor的FP8 dtype用作字节载体。每个槽位依次存放512字节E4M3FN NoPE、`2 * Dr`字节BF16 RoPE和16字节FP32 descale。NoPE每128个元素为一组，读取时把解码后的FP8值乘以对应的组descale。
+- 调用方须保证所有非负`cache_index`互不重复且小于`block_num * block_size`。负索引只跳过Cache写入，对应token仍参与Q和QR计算，以及模式3的Q全局量化统计。主机端不回读索引值。对超出容量的索引，Ascend 960DT的内核会跳过写入，Ascend 950PR/950DT可能触发AICore错误。两种平台均要求索引合法。
 - `Dr=0`必须指定`NO_ROPE`；执行RoPE时sin/cos必须成对传入。禁用时可同时为None，若传入仍检查Shape及类型。
-- `ROPE_INTERLEAVE_HALF (1)` 按索引 `(2i, 2i+1)` 配对，旋转后的两个分量分别写入输出的前半区和后半区。`ROPE_HALF (2)` 按索引 `(i, i+Dr/2)` 配对，旋转结果仍按前后半区存放。两种模式的 `rope_sin` 和 `rope_cos` 均为 `(T, Dr)`，系数的列与输出的列对应。
+- `ROPE_INTERLEAVE_HALF (1)`按索引`(2i, 2i+1)`配对，旋转后的两个分量分别写入输出的前半区和后半区。`ROPE_HALF (2)`按索引`(i, i+Dr/2)`配对，旋转结果仍按前后半区存放。两种模式的`rope_sin`和`rope_cos`均为`(T, Dr)`，系数的列与输出的列对应。
 - `norm_eps`转FP32后须有限且大于0；`qr_scale/kvr_scale`须为有限FP32，允许0和负数，均拒绝bool。qkv_quant_mode=2/3时，调用方须保证`quant_scale_kv`为有限值，允许0和负数。qkv_quant_mode=0/1时必须为None。算子只检查Tensor元数据。
 - `T=0`仍校验元信息，按接口返回空输出，不启动计算Kernel，Cache不变。qkv_quant_mode=0、2、3的Cache宽度为`512+Dr`，qkv_quant_mode=1为`512+2*Dr+16`。
-- 支持 Decode 和 Prefill 推理。Eager、ACLGraph 和 NPUGraph-EX 均原地更新调用方传入的 `kv_cache`。不提供自动求导。输出和按阶段复用的临时空间由内部申请，无外部out/workspace参数；非空调用要求当前Stream具有有效MIX核资源。
+- 支持Decode和Prefill推理。Eager、ACLGraph和NPUGraph-EX均原地更新调用方传入的`kv_cache`。不提供自动求导。输出和按阶段复用的临时空间由内部申请，无外部out/workspace参数；非空调用要求当前Stream具有有效MIX核资源。
 
 ## 调用说明
 
@@ -106,7 +109,7 @@ Cache为单一合并Buffer，Q-NoPE和Q-RoPE拼为一个q输出。
 | --- | --- | --- |
 | PyTorch API | [Eager/ACLGraph/NPUGraph-EX](docs/torchapi_mla_prolog_v2.md#调用示例) | [mla_prolog_v2](docs/torchapi_mla_prolog_v2.md) |
 
-通过`cann_ops_transformer.mla_prolog_v2`调用，显式指定`qkv_quant_mode`。输入与Cache须位于同一NPU，`kv_cache`原地更新。
+通过`cann_ops_transformer.ops.mla_prolog_v2`调用Python接口，显式指定`qkv_quant_mode`。`cann_ops_transformer.mla_prolog_v2`指向已注册的Torch算子`torch.ops.cann_ops_transformer.mla_prolog_v2`。两种入口均要求输入与Cache位于同一NPU，并原地更新`kv_cache`。
 
 ## 参考资源
 

@@ -8,6 +8,8 @@
 
 import reprlib
 from enum import IntEnum
+from importlib import import_module
+from pathlib import Path
 from typing import Optional, Tuple, Union
 
 import torch
@@ -271,7 +273,8 @@ def mla_prolog_v2_fake(
     _require_rank("wkb", wkb, 3, "(N, Dn, 512)")
     if return_qr:
         _require_rank("norm_weight_qa", norm_weight_qa, 1, "(q_lora,)")
-    t, heads, dr = x.shape[0], wkb.shape[0], 0 if wkb.shape[1] == 256 else 64
+    # T and Dn can be symbolic during graph tracing.
+    t, heads, dr = x.shape[0], wkb.shape[0], torch.sym_ite(wkb.shape[1] == 256, 0, 64)
     q_dtype = (
         torch.bfloat16
         if qkv_quant_mode < 2
@@ -281,10 +284,10 @@ def mla_prolog_v2_fake(
     )
     scale_shape = (
         (0,)
-        if qkv_quant_mode < 2 or (t == 0 and qkv_quant_mode == 3)
+        if qkv_quant_mode < 2
         else (t, heads, 1)
         if qkv_quant_mode == 2
-        else (1,)
+        else (torch.sym_min(t, 1),)
     )
     return (
         x.new_empty((t, heads, 512 + dr), dtype=q_dtype),
@@ -293,6 +296,14 @@ def mla_prolog_v2_fake(
             (t, norm_weight_qa.shape[0]) if return_qr else (0,), dtype=torch.bfloat16
         ),
     )
+
+
+def _is_graph_capturing(device):
+    npu = torch.npu
+    if device.index is None or device.index == npu.current_device():
+        return npu.is_current_stream_capturing()
+    with npu.device(device):
+        return npu.is_current_stream_capturing()
 
 
 def mla_prolog_v2(
@@ -352,7 +363,7 @@ def mla_prolog_v2(
         or (
             isinstance(x, torch.Tensor)
             and x.device.type in ("npu", "privateuseone")
-            and torch.npu.is_current_stream_capturing()
+            and _is_graph_capturing(x.device)
         )
         else torch.ops.cann_ops_transformer.mla_prolog_v2.default
     )
@@ -392,12 +403,31 @@ impl(get_as_library(), "mla_prolog_v2", "Meta")(mla_prolog_v2_fake)
 impl(get_as_library(), "_mla_prolog_v2_graph", "Meta")(mla_prolog_v2_fake)
 
 
-@impl(get_as_library(), "mla_prolog_v2", "PrivateUse1")
-def _dispatch_eager(*values, **attributes):
-    from .op_dsl import mla_prolog_v4 as implementation
+_DSL_PREFIX = ".op_dsl" if Path(__file__).with_name("op_dsl").is_dir() else "..op_dsl"
 
+
+def _architecture(x=None):
+    """Select the architecture of the input NPU or the current NPU."""
+    device = getattr(x, "device", None)
+    if device is None or device.type not in ("npu", "privateuseone"):
+        device = torch.npu.current_device()
+    name = torch.npu.get_device_properties(device).name.upper()
+    if name.startswith("ASCEND950"):
+        return "arch35"
+    if name.startswith("ASCEND960"):
+        return "arch92"
+    raise ValueError(f"mla_prolog_v4 DSL does not support device {name}")
+
+
+def _dsl_module(x=None):
+    return import_module(f"{_DSL_PREFIX}.{_architecture(x)}.mla_prolog_v4", __package__)
+
+
+@impl(get_as_library(), "mla_prolog_v2", "PrivateUse1")
+def _dispatch_eager(x, *values, **attributes):
+    implementation = _dsl_module(x)
     return implementation.call_torch_with_dfx(
-        implementation.mla_prolog_v2_npu, *values, **attributes
+        implementation.mla_prolog_v2_npu, x, *values, **attributes
     )
 
 
@@ -416,11 +446,10 @@ def _dispatch_cache_layout(*values, cache_mode, **attributes):
 
 
 @impl(get_as_library(), "_mla_prolog_v2_graph", "PrivateUse1")
-def _dispatch_graph(*values, **attributes):
-    from .op_dsl import mla_prolog_v4 as implementation
-
+def _dispatch_graph(x, *values, **attributes):
+    implementation = _dsl_module(x)
     return implementation.call_torch_with_dfx(
-        implementation.mla_prolog_v2_graph_npu, *values, **attributes
+        implementation.mla_prolog_v2_graph_npu, x, *values, **attributes
     )
 
 

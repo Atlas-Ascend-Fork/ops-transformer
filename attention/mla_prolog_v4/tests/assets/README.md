@@ -1,53 +1,53 @@
 # mla_prolog_v4 TTK
 
-assets 是该算子的 TTK 端到端测试资源目录，包含用例、接口适配、输入准备、CPU Golden、精度比较和图执行支持。
+assets是该算子的TTK端到端测试资源目录，包含用例、接口适配、输入准备、CPU Golden、精度比较和图执行支持。
 
-使用 [ops-test-kit](https://gitcode.com/cann/ops-test-kit) 的 E2E 模式测试本仓库的 `mla_prolog_v2` 公开算子。支持未量化权重，以及 `qkv_quant_mode` 为 0、1、2、3 的配置。
-TTK 输出槽为 `q`、`descale_q`、`qr` 和 `kv_cache`，其中 `kv_cache` 由算子原位更新。
+使用[ops-test-kit](https://gitcode.com/cann/ops-test-kit)的E2E模式测试本仓库的`mla_prolog_v2`公开算子。支持未量化权重，以及`qkv_quant_mode`为0、1、2、3的配置。
+算子返回`q`、`descale_q`和`qr`，并原位更新`kv_cache`。TTK在模式0比较这三个输出和完整Cache，在模式1–3比较插件生成的七个输出槽，见[精度判据](#精度判据)。
 
-支持芯片：昇腾 950，构建目标为 `ascend950`。
+支持Ascend 950PR/950DT和Ascend 960DT，构建目标分别为`ascend950`和`ascend960dt`。
 
 ## 被测源码定位
 
-`mla_prolog_v4_ttk_ops.py` 根据自身所在目录定位并加载
-`attention/mla_prolog_v4/op_dsl/mla_prolog_v4.py`，调用公开接口 `mla_prolog_v2`。
-模块加载时注册 Torch 算子接口，同一进程复用已加载的模块。
+两份CSV的`api_name`均为`torch.ops.cann_ops_transformer.mla_prolog_v2`，`inplace_input_indexes`为`(7,)`。安装的`cann_ops_transformer`包通过`torch_extension`根据NPU型号选择`arch35`或`arch92`实现。
 
-当前测试入口直接加载仓库内的实现模块；运行时可根据环境配置匹配已安装的 Native 产物。
-该入口不经过已安装 wheel 的 `torch_extension` 接口。
-
-设置下文的 `ASSETS` 和 `PYTHONPATH` 后，可检查解析到的源码路径：
+设置下文的`ASSETS`和`PYTHONPATH`后，可检查解析到的源码路径：
 
 ```bash
-python3 -c "import mla_prolog_v4_ttk_ops as adapter; print(adapter._resolve_sample_file())"
+python3 -c "import mla_prolog_v4_ttk_ops as adapter; print(adapter._load_under_test().__file__)"
 ```
 
 ## 目录结构
 
-下图仅列出说明文档和实现文件，用例由同目录的 CSV 文件提供。
+下图仅列出说明文档和实现文件，用例由同目录的CSV文件提供。
 
 ```text
 attention/mla_prolog_v4/tests/assets/
-├── mla_prolog_v4_ttk_ops.py  # 被测接口适配与源码加载
-├── spec.py  # TTK 插件及钩子注册
+├── mla_prolog_v4_ttk_ops.py  # 接口参数校验和张量转换
+├── spec.py  # TTK插件及钩子注册
 ├── impl/
 │   ├── audit.py  # 计时前的契约检查与输入恢复
 │   ├── audit_reference.py  # 契约检查参考实现
-│   ├── compare.py  # 精度比较、接受判定与结果展示
-│   ├── golden.py  # CPU Golden 的输入与输出适配
+│   ├── eager_compat.py  # 兼容未提供eager_outputs的TTK
+│   ├── golden.py  # CPU Golden的输入与输出适配
 │   ├── golden_reference.py  # 普通与高精度参考实现的访问入口
-│   ├── graph.py  # ACLGraph 执行入口
+│   ├── graph.py  # ACLGraph执行入口
 │   ├── inputs.py  # 输入生成后的数据准备
+│   ├── l2_views.py  # L2比较槽生成
 │   ├── npu_preprocess.py  # 计时与图捕获前的设备预处理
+│   ├── numerics.py  # 数值计算辅助函数
 │   ├── pytest_reference.py  # 独立数值参考与接受规则
-│   └── transport.py  # 数据载体与存储布局传输
-└── README.md
+│   ├── transport.py  # 数据载体与存储布局传输
+│   └── xpu_reference.py  # XPU参考计算
+├── README.md
+└── README_en.md
 ```
 
 ## 环境准备
 
-准备与设备及 CANN 配套的 Python、PyTorch、torch_npu 和 cannbotdsl 环境，
-并确保 PyTorch 支持用例所需的浮点数据类型。使用虚拟环境时，先激活自行创建的环境。
+准备与设备及CANN配套的Python、PyTorch、torch_npu和cannbotdsl环境，
+并确保PyTorch支持用例所需的浮点数据类型。使用虚拟环境时，先激活自行创建的环境。
+NPU端安装与待测版本一致的`cann_ops_transformer`包。三路比对时，NPU和XPU两端使用相同版本的ops-test-kit和`tests/assets`，并安装PyTorch、`ml-dtypes`和`en-dtypes`。
 
 以下路径均需替换为本机实际路径：
 
@@ -65,22 +65,38 @@ python3 -m pip install -r requirements.txt
 python3 -m ttk info
 ```
 
-可设置 `CANNBOTDSL_CACHE_DIR` 复用编译缓存：
+可设置`CANNBOTDSL_CACHE_DIR`复用编译缓存：
 
 ```bash
 export CANNBOTDSL_CACHE_DIR="$HOME/.cache/cannbotdsl_compile"
 ```
 
-未命中已安装的 Native 产物或编译缓存时，运行可能包含编译耗时。
+未命中已安装的Native产物或编译缓存时，运行可能包含编译耗时。
+
+在线L2比对需启动XPU服务。以下以远端CPU为例，在XPU端设置本机的`ASSETS`、`TTK_REPO`和NPU可访问的`XPU_HOST`后执行。
+
+```bash
+export PYTHONPATH="$ASSETS:$TTK_REPO${PYTHONPATH:+:$PYTHONPATH}"
+python3 -m ttk.remote.server.xpu_server --bind "$XPU_HOST" --port 9090 --devices cpu
+```
+
+在NPU端将`TTK_CONFIG`设为以下配置文件的路径，并把`xpu-host`替换为XPU地址。
+
+```yaml
+remote:
+  endpoints:
+    - host: xpu-host
+      port: 9090
+```
 
 ## 运行
 
-以下命令在 ops-test-kit 仓库根目录执行，并沿用环境准备中的变量。
-默认启用 CPU Golden 和插件精度比较；通常无需额外指定 `--compare`。
+以下命令在ops-test-kit仓库根目录执行，并沿用环境准备中的变量。
+在线L2比对使用CPU Golden和远端`torch`参考，保留TTK对各输出的默认判据。
 
 ### 校验用例
 
-仅检查 CSV 和接口声明，不执行设备计算：
+仅检查CSV和接口声明，不执行设备计算：
 
 ```bash
 python3 -m ttk e2e -i "$ASSETS/mla_prolog_v4.csv" \
@@ -91,28 +107,30 @@ python3 -m ttk e2e -i "$ASSETS/mla_prolog_v4.csv" \
 
 ```bash
 python3 -m ttk e2e -i "$ASSETS/mla_prolog_v4.csv" \
+    --config "$TTK_CONFIG" --provider torch \
     --plugin "$ASSETS" --devices 0 --run 1 --warmup false \
     -o mla_prolog_v4_result.csv
 ```
 
-### ACLGraph 模式
+### ACLGraph模式
 
-追加 `--aclgraph`，通过 `torch.compile` 的 `npugraph_ex` 后端执行
-`impl/graph.py::MlaPrologV4AclGraph`。默认同时执行 eager 和图分支，
-两者分别与 CPU Golden 比较。
+追加`--aclgraph`，通过`torch.compile`的`npugraph_ex`后端执行
+`impl/graph.py::MlaPrologV4NumericalGraph`。默认同时执行eager和图分支，
+两者分别使用CPU Golden和XPU参考进行比对。
 
 ```bash
 python3 -m ttk e2e -i "$ASSETS/mla_prolog_v4.csv" \
+    --config "$TTK_CONFIG" --provider torch \
     --plugin "$ASSETS" --devices 0 --aclgraph --run 1 --warmup false \
     -o mla_prolog_v4_aclgraph_result.csv
 ```
 
-仅执行图分支时，在上述命令中追加 `--eager=false`。
+仅执行图分支时，在上述命令中追加`--eager=false`。
 
-### 关闭 Golden
+### 关闭Golden
 
-`--golden-mode Disable` 跳过 Golden 生成和精度比较，可用于观察设备执行情况。
-成功执行不代表精度通过，精度判定显示为 `SKIP`。
+`--golden-mode Disable`跳过Golden生成和精度比较，可用于观察设备执行情况。
+成功执行不代表精度通过，精度判定显示为`SKIP`。
 
 ```bash
 python3 -m ttk e2e -i "$ASSETS/mla_prolog_v4.csv" \
@@ -120,31 +138,34 @@ python3 -m ttk e2e -i "$ASSETS/mla_prolog_v4.csv" \
     -o mla_prolog_v4_execution_result.csv
 ```
 
-该选项也可与 `--aclgraph` 组合使用。
+该选项也可与`--aclgraph`组合使用。在Ascend 960DT上单独采集算子性能时，保留与`tests/assets`同级的`tests/abi`目录，使用`--plugin "$ASSETS/../abi"`和`--golden-mode Disable`，避免计入L2比较槽的处理开销。
 
 ### 选卡
 
-使用 `--devices` 指定 TTK 设备白名单，例如 `--devices 1` 使用设备 1。
-`--device` 表示使用的设备数量，不能用来指定设备编号。
+使用`--devices`指定TTK设备白名单，例如`--devices 1`使用设备1。
+`--device`表示使用的设备数量，不能用来指定设备编号。
 
 其他常用参数：
 
 - `-t <用例名>`：筛选用例。
 - `--seed 42`：固定随机输入种子。
-- `--dump-on-fail`：失败时保存输入、输出和 Golden。
+- `--dump-on-fail`：失败时保存输入、输出和Golden。
 
-## 复用已保存的输入与 Golden
+复测Ascend 960DT红线用例时，将`-i`的参数换为`"$ASSETS/mla_prolog_v4_redline.csv"`。追加`--ti=1,9`可选中模式2的`…000002`和`…000008_stride_nc_gap_64elem`，追加`--ti=6,11`可选中两条HiF8 Q用例。复现原输入时使用原运行种子。
 
-先生成并保存数据，再使用相同的 CSV 从文件加载，避免重复生成输入和计算 CPU Golden。
-以下 `MANUAL_DATA` 应指向当前用例集专用的数据目录。
+## 复用已保存的输入与Golden
+
+先生成并保存数据，再使用相同的CSV从文件加载，避免重复生成输入和计算CPU Golden。
+以下`MANUAL_DATA`应指向当前用例集专用的数据目录。
 
 ```bash
 export MANUAL_DATA="$PWD/manual_data/mla_prolog_v4"
 
 # 准备数据，不执行设备计算
 python3 -m ttk e2e -i "$ASSETS/mla_prolog_v4.csv" \
+    --config "$TTK_CONFIG" --provider torch \
     --plugin "$ASSETS" --no-prof --manual-data-dirs "$MANUAL_DATA" \
-    --dump in,golden --dump-format pt
+    --dump in,golden,xpu --dump-format pt
 
 # 加载数据并执行设备计算
 python3 -m ttk e2e -i "$ASSETS/mla_prolog_v4.csv" \
@@ -152,27 +173,23 @@ python3 -m ttk e2e -i "$ASSETS/mla_prolog_v4.csv" \
     -o mla_prolog_v4_manual_result.csv
 ```
 
-加载数据时保持默认 `--golden-mode Enable`，不与 `--validate` 或 `--cpu` 同用。
-数据准备只指定一个输出目录；加载时按 CSV 的 shape 和 dtype 校验文件。
+加载数据时保持默认`--golden-mode Enable`，不与`--validate`或`--backend cpu`同用。
+数据准备只指定一个输出目录；加载时按CSV的shape和dtype校验文件。
 加载已有数据时不再执行输入定制钩子，随机种子和造数参数不会改变已保存的输入。
 用例输入定义或参考计算发生变化后，应使用新的数据目录重新生成。
 
 ## 精度判据
 
-精度比较由 `impl/compare.py` 调用 `impl/pytest_reference.py` 中的
-`compare_numeric_outputs`。双方比较失败时，按参考规则调用 `fallback_segments`，
-最终由 `accept_output_comparisons` 组织整体和分段接受判定。
-
-日志中的“数值验收结果”给出各输出的接受状态。
-`accepted_by` 可为 `TWO_WAY`、`THREE_WAY`、`SPLIT_FALLBACK`、`FAIL` 或 `UNVERIFIED`。
+`spec.py`为非空BF16和FP32输出指定`cross_check/L2`，分别比较NPU和XPU相对CPU Golden的误差。仅在被测设备为ascend950且XPU为CPU时，XPU参考的QA和KVA投影沿归约维每16项更新一次FP32累加值。
 
 | 输出 | 判据 |
 |---|---|
-| Q | qkv 模式 0、1 使用 BF16 混合误差判据；模式 2 使用 E4M3FN 码距；模式 3 使用 HiFloat8 量化前参考 |
-| descale_q | FP32 scale 混合误差判据；不启用时验证空输出 |
-| QR | 使用 BF16 判据；关闭时验证空输出 |
-| kv_cache | 按有效索引比较更新区域；模式 1 分别检查 KV、KR 和 descale；未更新逻辑区域逐字节核对 |
+| Q | 模式0、1比较BF16，模式2按每个token、每个head的descale反量化后比较。模式3使用`requant`比较NPU和Golden的HiF8有符号编码，码距大于1的元素占比不超过0.1% |
+| descale_q | 非空时按FP32比较 |
+| QR | 非空时按BF16比较 |
+| kv_cache | 模式0比较完整Cache。模式1–3分为已写CKV、已写KR、分组descale（仅模式1非空）和存储保护结果。逐字节检查未写区域和页间空隙是否保持不变，检查结果按`binary_equal`比较 |
 
-形状和 dtype 必须满足输出契约。缺少比较上下文、比较异常或未验证的结果不能作为精度通过。
-TTK 展示的匹配率与最终接受状态分别记录；双方匹配率不等于三方接受结果。
-`--compare close` 不会替换插件内定义的接受规则。
+形状和dtype必须满足输出契约。缺少比较上下文、比较异常或未验证的结果不能作为精度通过。
+模式2、3按`quant_scale_kv`反量化Cache，scale为0时直接将解码值与0比较。测试插件在计时和图捕获前检查scale的有限性，允许0和负数。算子主机端仅校验该张量的元数据。
+
+在`*_compare_detail.csv`中查看各非空L2槽的`standard`、`level`和`pass`，在主结果表的`precision_metrics`中查看`requant`和`binary_equal`结果。

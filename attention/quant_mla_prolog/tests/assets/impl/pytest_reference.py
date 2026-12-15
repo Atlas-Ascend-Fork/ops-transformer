@@ -30,9 +30,6 @@ import logging
 import math
 
 
-import os
-
-
 from pathlib import Path
 
 
@@ -76,7 +73,7 @@ VALID_Q_LORA = {640, 1024, 1536, 2048}
 VALID_DN_DR = {(128, 64), (192, 64), (256, 0)}
 
 
-VALID_MODE_PAIRS = {(0, 1), (0, 2), (1, 1), (2, 1), (3, 2)}
+VALID_MODE_PAIRS = {(0, 1), (0, 2), (1, 1), (2, 1), (3, 2), (0, 3), (2, 3)}
 
 
 def _native_dtype(name: str):
@@ -195,7 +192,7 @@ def _e4m3fn_encode_raw(value: torch.Tensor) -> torch.Tensor:
     tie = low_distance == high_distance
     choose_high = (high_distance < low_distance) | (tie & ((high & 1) == 0))
     magnitude = torch.where(choose_high, high, low).to(torch.uint8)
-    raw = magnitude | (sign.to(torch.uint8) << 7)
+    raw = torch.where(sign, magnitude + 128, magnitude)
     # 量化饱和将 NaN 映射为零，这与解码输入 NaN 的语义不同。
     raw = torch.where(torch.isnan(value), torch.zeros_like(raw), raw)
     return raw.contiguous()
@@ -315,7 +312,7 @@ def _hif8_encode_raw(value: torch.Tensor) -> torch.Tensor:
     high_distance = table[high] - finite
     choose_high = high_distance <= low_distance
     magnitude = torch.where(choose_high, codes[high], codes[low]).to(torch.uint8)
-    raw = magnitude | (sign.to(torch.uint8) << 7)
+    raw = torch.where(sign, magnitude + 128, magnitude)
     raw = torch.where(torch.isnan(value), torch.zeros_like(raw), raw)
     # HiF8 的 0x80 保留为 NaN；有限值舍入至零时，即使原符号为负也使用 0x00。
 
@@ -327,6 +324,276 @@ def _hif8_encode_raw(value: torch.Tensor) -> torch.Tensor:
 
 def _hif8_quantize(value: torch.Tensor) -> torch.Tensor:
     return _hif8_encode_raw(value)
+
+
+HIF4_GROUP = 64
+HIF4_E1M2_MAX = 1.75
+HIF4_E6M2_MAX = 1.5 * 2.0**15  # 0xFE, the last finite base scale
+HIF4_QR_ABS_MAX = HIF4_E1M2_MAX * HIF4_E6M2_MAX * 4.0
+
+
+def _is_hif4_scale(carrier) -> bool:
+    name = _dtype_name(carrier)
+    return "float32" in name or "hifloat4_scale" in name or "hif4_scale" in name
+
+
+def _fp4_e1m2_decode(code: torch.Tensor) -> torch.Tensor:
+    code = code.to(torch.int64) & 15
+    values = torch.tensor(
+        (0.0, 0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75), dtype=torch.float64
+    )
+    magnitude = values[(code & 7).to(torch.long)]
+    return torch.where(code & 8 != 0, -magnitude, magnitude).float()
+
+
+def _fp4_e1m2_encode(value: torch.Tensor) -> torch.Tensor:
+    src = value.float().clamp(-HIF4_E1M2_MAX, HIF4_E1M2_MAX)
+    magnitude = src.abs()
+    codes = torch.bucketize(
+        magnitude,
+        torch.tensor(
+            (0.0, 0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 1.75 + 1), dtype=torch.float32
+        ),
+        right=True,
+    ).clamp_max(7)
+    lower = (codes - 1).clamp_min(0)
+    upper = codes.clamp_max(7)
+    low_values = torch.tensor(
+        (0.0, 0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75), dtype=torch.float32
+    )
+    choose_upper = low_values[upper] - magnitude <= magnitude - low_values[lower]
+    index = torch.where(choose_upper, upper, lower).to(torch.int64)
+    return torch.where(torch.signbit(src), index | 8, index).to(torch.uint8)
+
+
+def _e6m2_decode_value(code: torch.Tensor) -> torch.Tensor:
+    code = code.to(torch.int64)
+    value = torch.pow(2.0, (code >> 2).float() - 48.0) * (
+        1.0 + (code & 3).float() / 4.0
+    )
+    return torch.where(code == 0xFF, torch.nan, value)
+
+
+def _e6m2_encode_ge(value: torch.Tensor) -> torch.Tensor:
+    value = torch.nan_to_num(value.float(), nan=0.0).clamp(2.0**-48, HIF4_E6M2_MAX)
+    exponent = torch.log2(value).floor().to(torch.int64) + 48
+    exponent = exponent.clamp(0, 63)
+    base = torch.pow(2.0, (exponent - 48).float())
+    mantissa = ((value / base - 1.0) * 4.0).ceil().to(torch.int64)
+    overflow = mantissa > 3
+    exponent = torch.where(overflow, exponent + 1, exponent).clamp(0, 63)
+    mantissa = torch.where(overflow, torch.zeros_like(mantissa), mantissa)
+    return (exponent * 4 + mantissa).to(torch.uint8)
+
+
+def _hif4_scale_dequant(packed: torch.Tensor) -> torch.Tensor:
+    u32 = (
+        packed.view(torch.int32).to(torch.int64)
+        if packed.dtype.is_floating_point
+        else packed.to(torch.int64)
+    )
+    code = u32 & 255
+    e1_8 = u32 >> 8 & 255
+    e1_16 = u32 >> 16 & 65535
+    e6m2_val = _e6m2_decode_value(code)
+    g4 = torch.arange(16, dtype=torch.int64)
+    incr = (e1_16.unsqueeze(-1) >> g4 & 1) + (e1_8.unsqueeze(-1) >> g4 // 2 & 1)
+    factor = e6m2_val.unsqueeze(-1) * torch.pow(2.0, incr.float())
+    return factor.repeat_interleave(4, dim=-1)
+
+
+def _unpack_hif4_payload(data: torch.Tensor) -> torch.Tensor:
+    data = data.to(torch.int64)
+    low = data & 15
+    high = data >> 4 & 15
+    return torch.stack((low, high), -1).reshape(*data.shape[:-1], data.shape[-1] * 2)
+
+
+def _pack_hif4_payload(codes: torch.Tensor) -> torch.Tensor:
+    codes = codes.to(torch.int64)
+    return (codes[..., 0::2] | codes[..., 1::2] << 4).to(torch.uint8)
+
+
+def dequantize_hif4_cpu(data: torch.Tensor, scale: torch.Tensor) -> torch.Tensor:
+    codes = _unpack_hif4_payload(data)
+    value = _fp4_e1m2_decode(codes)
+    factor = _hif4_scale_dequant(scale).reshape(*scale.shape[:-1], -1)[
+        ..., : codes.shape[-1]
+    ]
+    return (value * factor).float()
+
+
+def _pack_bits(bits: torch.Tensor) -> torch.Tensor:
+    width = bits.shape[-1]
+    weights = 2 ** torch.arange(width, dtype=torch.int64)
+    return (bits.to(torch.int64) * weights).sum(-1)
+
+
+def quantize_hif4_cpu(value: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    value = value.float().contiguous()
+    value = torch.where(torch.isnan(value), torch.zeros_like(value), value)
+    value.clamp_(-HIF4_QR_ABS_MAX, HIF4_QR_ABS_MAX)
+    k = value.shape[-1]
+    _require(k % HIF4_GROUP == 0, "HiF4 K must be divisible by 64")
+    groups = k // HIF4_GROUP
+    flat = value.reshape(-1, groups, HIF4_GROUP)
+    n = flat.shape[0]
+    data = torch.empty((*value.shape[:-1], k // 2), dtype=torch.uint8)
+    scale = torch.empty((*value.shape[:-1], groups), dtype=torch.uint32)
+    for g in range(groups):
+        block = flat[:, g, :]
+        absmax = block.abs().amax(-1, keepdim=True).clamp_min(1e-38)
+        e6m2_code = _e6m2_encode_ge(absmax / 7.0)
+        e6m2_val = _e6m2_decode_value(e6m2_code)
+        per8 = block.reshape(n, 8, 8).abs().amax(-1)
+        per4 = block.reshape(n, 16, 4).abs().amax(-1)
+        e1_8 = (per8 / e6m2_val >= 4.0).to(torch.uint8)
+        base8 = e6m2_val * torch.pow(2.0, e1_8.float())
+        base4 = base8.repeat_interleave(2, dim=-1)
+        e1_16 = (per4 / base4 >= 2.0).to(torch.uint8)
+        factor = (base4 * torch.pow(2.0, e1_16.float())).repeat_interleave(4, dim=-1)
+        code = _fp4_e1m2_encode(block / factor)
+        data[..., g * 32 : (g + 1) * 32] = _pack_hif4_payload(code)
+        this_scale = (
+            e6m2_code.to(torch.int64)[:, 0]
+            | _pack_bits(e1_8) << 8
+            | _pack_bits(e1_16) << 16
+        )
+        scale[..., g] = this_scale.to(torch.uint32)
+    return (data, scale.view(torch.float32))
+
+
+def _hif4_golden_qr(value: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    """Replay the QR encoding only where the ideal FP32 group is out of range."""
+    payload, scale = quantize_hif4_cpu(value)
+    groups = value.unflatten(-1, (-1, HIF4_GROUP))
+    exceptional = ~(groups.abs().amax(-1) <= HIF4_QR_ABS_MAX)
+    if exceptional.any():
+        groups = groups.clone()
+        packed = payload.unflatten(-1, (-1, HIF4_GROUP // 2))
+        groups[exceptional] = dequantize_hif4_cpu(
+            packed[exceptional], scale[exceptional].unsqueeze(-1)
+        )
+    return groups.flatten(-2), scale
+
+
+def _hif4_descale_rows(
+    name: str, scale: torch.Tensor, outputs: int, groups: int, weight_format: str
+) -> torch.Tensor:
+    if weight_format == "ND":
+        _require_shape(name, scale, (outputs, groups // 2, 2))
+        return scale.reshape(outputs, groups)
+    _require_shape(name, scale, (groups // 2, outputs, 2))
+    return scale.permute(1, 0, 2).contiguous().reshape(outputs, groups)
+
+
+def _hif4_split_kva(left: torch.Tensor, right: torch.Tensor) -> torch.Tensor:
+    """Arch92 full ND windows use four K partitions for the 576-column KVA."""
+    a = left.unflatten(1, (4, -1)).transpose(0, 1)
+    b = right.unflatten(1, (4, -1)).permute(1, 2, 0)
+    partial = torch.bmm(a[..., :HIF4_GROUP], b[:, :HIF4_GROUP])
+    for start in range(HIF4_GROUP, a.shape[-1], HIF4_GROUP):
+        k = slice(start, start + HIF4_GROUP)
+        partial.add_(torch.bmm(a[..., k], b[:, k]))
+    return (partial[0] + partial[1]) + (partial[2] + partial[3])
+
+
+def _hif4_matmul(
+    activation: torch.Tensor,
+    activation_descale: torch.Tensor,
+    weight: torch.Tensor,
+    weight_descale: torch.Tensor,
+    weight_format: str,
+    *,
+    split_kva: bool = False,
+) -> torch.Tensor:
+    right = weight if weight_format == "ND" else _unpack_hif4_nz_weight(weight)
+    left = dequantize_hif4_cpu(activation, activation_descale)
+    right_deq = dequantize_hif4_cpu(right, weight_descale)
+    if split_kva:
+        return _hif4_split_kva(left, right_deq)
+    return left @ right_deq.T
+
+
+def hif4_ko_bytes(weight: torch.Tensor) -> torch.Tensor:
+    outputs, packed = weight.shape
+    elements = torch.stack((weight & 15, weight >> 4), dim=-1)
+    elements = elements.reshape(outputs, 2 * packed).t().contiguous()
+    return elements[:, 0::2] | elements[:, 1::2] << 4
+
+
+def pack_hif4_weight(weight: torch.Tensor) -> torch.Tensor:
+    outputs, packed = weight.shape
+    ko = hif4_ko_bytes(weight)
+    return ko.view(packed // 8, 16, outputs // 64, 32).permute(2, 0, 1, 3).contiguous()
+
+
+def hif4_nz_weight_rows(ko: torch.Tensor) -> torch.Tensor:
+    reduction, packed = ko.shape
+    ko = ko.view(torch.uint8)
+    elements = torch.stack((ko & 15, ko >> 4), dim=-1)
+    elements = elements.reshape(reduction, 2 * packed).t().contiguous()
+    return elements[:, 0::2] | elements[:, 1::2] << 4
+
+
+def _unpack_hif4_nz_weight(weight: torch.Tensor) -> torch.Tensor:
+    blocks, kblocks, rows, width = weight.shape
+    _require(rows == 16 and width == 32, "NZ HiF4 weight tail must be (16,32)")
+    ko = weight.permute(1, 2, 0, 3).reshape(kblocks * rows, blocks * width)
+    return hif4_nz_weight_rows(ko)
+
+
+def _hif4_steps(chunk, scale):
+    if scale:
+        # Each E8/E16 flag doubles the effective scale: four E6M2 steps.
+        words = chunk.view(torch.int32).to(torch.int64).unsqueeze(-1)
+        groups = torch.arange(16)
+        pair_raise = (words >> (8 + groups // 2)) & 1
+        group_raise = (words >> (16 + groups)) & 1
+        return (words & 255) + 4 * (pair_raise + group_raise)
+    codes = _unpack_hif4_payload(chunk)
+    magnitude = codes & 7
+    return torch.where((codes & 8) != 0, -magnitude, magnitude)
+
+
+def _hif4_requant(actual, expected, name, *, scale=False):
+    """Apply the HiFloat8 requant limits to distances in native HiF4 steps."""
+    dtype = torch.float32 if scale else torch.uint8
+    if (
+        actual.shape != expected.shape
+        or actual.dtype != dtype
+        or expected.dtype != dtype
+    ):
+        raise ValueError(f"{name}: incompatible HiF4 shape or carrier dtype")
+
+    left = actual.detach().cpu().contiguous().reshape(-1)
+    right = expected.detach().cpu().contiguous().reshape(-1)
+    total = left.numel() * (HIF4_GROUP if scale else 2)
+    failed = 0
+    diff_indices = []
+    steps_per_carrier = 16 if scale else 2
+    for start in range(0, left.numel(), 16384):
+        stop = start + 16384
+        a = _hif4_steps(left[start:stop], scale)
+        b = _hif4_steps(right[start:stop], scale)
+        # Each subgroup multiplier applies to four logical payload elements.
+        mismatch = (a - b).abs() > 1
+        failed += int(mismatch.sum()) * (4 if scale else 1)
+        if len(diff_indices) < 16:
+            first = mismatch.flatten().nonzero(as_tuple=True)[0][
+                : 16 - len(diff_indices)
+            ]
+            diff_indices.extend((first + start * steps_per_carrier).tolist())
+    precision = (total - failed) / total if total else 1.0
+    return dict(
+        name=name,
+        method="hif4_native_steps",
+        elements=total,
+        failed_elements=failed,
+        passed=(1 - precision) <= 0.001,
+        diff_indices=diff_indices,
+        metrics=dict(max_step_distance=1, ptol=0.001),
+    )
 
 
 def _empty_quantized(w_qr_quant_mode: int, *, scale: bool) -> torch.Tensor:
@@ -476,7 +743,9 @@ def _finite_abs_peak(value, dim):
     return torch.where(peak.isfinite(), peak, 0).double()
 
 
-def _bf16_wkb(q_nope, wkb, *, saturate):
+def _bf16_wkb(
+    q_nope, wkb, *, saturate, group_size=BF16_CUBE_GROUP_SIZE, replay_inf=False
+):
     """Model the BF16 Cube accumulation for reductions that can overflow."""
     fp32_limit = torch.finfo(torch.float32).max
     if saturate:
@@ -495,6 +764,10 @@ def _bf16_wkb(q_nope, wkb, *, saturate):
     # A non-finite operand only excludes the dot products that consume it.
     row_peak = _finite_abs_peak(q_nope, dim=-1)
     column_limit = fp32_limit / (_finite_abs_peak(wkb, dim=1) * width)
+    if replay_inf:
+        # A finite K16 partial can overflow before a later Inf of the opposite
+        # sign. The resulting NaN becomes zero at HiF4's BF16 output cast.
+        column_limit.masked_fill_(wkb.isinf().any(dim=1), 0.0)
     indices = (
         (row_peak > column_limit.min(dim=-1).values).any(dim=-1).nonzero().flatten()
     )
@@ -506,8 +779,8 @@ def _bf16_wkb(q_nope, wkb, *, saturate):
         values = q_nope[rows].double()
         result = projected[rows]
         accumulator = torch.zeros_like(result)
-        for start in range(0, width, BF16_CUBE_GROUP_SIZE):
-            group = slice(start, start + BF16_CUBE_GROUP_SIZE)
+        for start in range(0, width, group_size):
+            group = slice(start, start + group_size)
             partial = torch.einsum("tnd,ndk->tnk", values[..., group], wkb[:, group, :])
             accumulated = accumulator.double() + partial
             if saturate:
@@ -515,12 +788,32 @@ def _bf16_wkb(q_nope, wkb, *, saturate):
             accumulator = accumulated.float()
 
         replace = row_peak[rows, :, None] > column_limit
-        if not saturate:
+        if replay_inf:
+            replace &= ~torch.isfinite(accumulator) | ~torch.isfinite(result)
+        elif not saturate:
             replace &= accumulator.isinf() | (
                 ~torch.isfinite(result) & accumulator.isfinite()
             )
         projected[rows] = torch.where(replace, accumulator, result)
     return projected
+
+
+def _hif4_e4m3_wkb(q_nope, wkb, *, high_precision):
+    if not high_precision:
+        # MM4 loads K64 panels but accumulates BF16 dots at K16 boundaries.
+        return _bf16_wkb(q_nope, wkb, saturate=False, replay_inf=True)
+
+    # The independently accumulated reference is compared in the device's
+    # output domain. Saturate the magnitude before conversion to FP32 so the
+    # sign comes from the complete FP64 dot product. Preserve genuine NaNs.
+    bf16_max = torch.finfo(torch.bfloat16).max
+    result = q_nope.new_empty((q_nope.shape[0], q_nope.shape[1], wkb.shape[-1]))
+    weight = wkb.double()
+    for start in range(0, q_nope.shape[0], 64):
+        rows = slice(start, start + 64)
+        dots = torch.einsum("tnd,ndk->tnk", q_nope[rows].double(), weight)
+        result[rows] = dots.clamp(-bf16_max, bf16_max)
+    return result
 
 
 def _mxfp8_dynamic_quant(
@@ -593,10 +886,18 @@ def _e4_per_cache_group_quant(value: torch.Tensor) -> tuple[torch.Tensor, torch.
     return quantized, scale.to(torch.float32)
 
 
-def _rms_norm(value: torch.Tensor, gamma: torch.Tensor, epsilon: float) -> torch.Tensor:
+def _rms_norm(
+    value: torch.Tensor, gamma: torch.Tensor, epsilon: float, *, split_kva=False
+) -> torch.Tensor:
     value = value.float()
-    # 此处为 Torch 数学参考，不模拟硬件通道或归约树。
-    mean_square = value.square().mean(dim=-1, keepdim=True)
+    if split_kva:
+        # Reduce each vector pairwise, then add its scalar sum in vector order.
+        squares = value.square().unflatten(-1, (-1, 64))
+        while squares.shape[-1] > 1:
+            squares = squares[..., ::2] + squares[..., 1::2]
+        mean_square = sum(squares.unbind(-2)) / value.shape[-1]
+    else:
+        mean_square = value.square().mean(dim=-1, keepdim=True)
     return value / torch.sqrt(mean_square + epsilon) * gamma.float()
 
 
@@ -849,6 +1150,7 @@ def quant_mla_prolog_golden(
     rope_mode: int = 1,
     return_qr: bool = False,
     action_type: str = "bm_output",
+    _hif4_nd_prefill: bool | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
     """返回 (q, descale_q, qr, descale_qr)，并原地更新 kv_cache。
 
@@ -917,6 +1219,8 @@ def quant_mla_prolog_golden(
     _require(x.ndim == 2, "x must be (T,dim)")
 
     t, dim = x.shape
+    if w_qr_quant_mode == 3:
+        dim *= 2
     q_lora = norm_weight_qa.numel()
     kv_lora = norm_weight_kva.numel()
     _require(
@@ -936,20 +1240,15 @@ def quant_mla_prolog_golden(
         "wqa/wqb/wkva must be uniformly ND or uniformly NZ",
     )
     weight_format = "ND" if ranks[0] == 2 else "NZ"
-    logical_wqa_shape = (
-        tuple(wqa.shape)
-        if weight_format == "ND"
-        else (wqa.shape[0] * 32, wqa.shape[1] * 16)
-    )
-    logical_wqb_shape = (
-        tuple(wqb.shape)
-        if weight_format == "ND"
-        else (wqb.shape[0] * 32, wqb.shape[1] * 16)
-    )
-    logical_wkva_shape = (
-        tuple(wkva.shape)
-        if weight_format == "ND"
-        else (wkva.shape[0] * 32, wkva.shape[1] * 16)
+
+    def logical_shape(weight):
+        factor = 2 if w_qr_quant_mode == 3 else 1
+        if weight_format == "ND":
+            return weight.shape[0], weight.shape[1] * factor
+        return weight.shape[0] * 32 * factor, weight.shape[1] * 16
+
+    logical_wqa_shape, logical_wqb_shape, logical_wkva_shape = map(
+        logical_shape, (wqa, wqb, wkva)
     )
     _require(logical_wqa_shape == (q_lora, dim), "wqa logical shape mismatch")
     _require(
@@ -1052,6 +1351,42 @@ def quant_mla_prolog_golden(
             _require_shape(
                 "descale_wkva", descale_wkva, ((kv_lora + dr) // 16, dim // 64, 16, 2)
             )
+    elif w_qr_quant_mode == 3:
+        _require(
+            all(
+                tensor.dtype in (torch.uint8, torch.int8)
+                for tensor in (x, wqa, wqb, wkva)
+            ),
+            "mode 3 x/wqa/wqb/wkva must be uint8/int8 E1M2 byte carriers",
+        )
+        _require(
+            _is_hif4_scale(descale_x),
+            "mode 3 descale_x must be a hif4_scale word carrier",
+        )
+        _require(
+            all(
+                _is_hif4_scale(tensor)
+                for tensor in (descale_wqa, descale_wqb, descale_wkva)
+            ),
+            "mode 3 weight descales must be hif4_scale word carriers shaped "
+            "(O, K/128, 2) for ND weights or (K/128, O, 2) for NZ weights",
+        )
+        _require_shape("descale_x", descale_x, (t, dim // HIF4_GROUP))
+        # Interface constraint table: ND (O, K/128, 2), NZ (O/16, K/128, 16, 2);
+        # normalize the carriers to the (O, K/64) word view.
+        descale_wqa = _hif4_descale_rows(
+            "descale_wqa", descale_wqa, q_lora, dim // HIF4_GROUP, weight_format
+        )
+        descale_wqb = _hif4_descale_rows(
+            "descale_wqb",
+            descale_wqb,
+            n * (dn + dr),
+            q_lora // HIF4_GROUP,
+            weight_format,
+        )
+        descale_wkva = _hif4_descale_rows(
+            "descale_wkva", descale_wkva, kv_lora + dr, dim // HIF4_GROUP, weight_format
+        )
     else:
         _require(
             all(_is_hif8_carrier(tensor) for tensor in (x, wqa, wqb, wkva)),
@@ -1106,14 +1441,21 @@ def quant_mla_prolog_golden(
         qr = _empty_quantized(w_qr_quant_mode, scale=False)
         descale_qr = _empty_quantized(w_qr_quant_mode, scale=True)
         if return_qr:
-            qr = qr.reshape(0, q_lora)
+            qr = qr.reshape(0, q_lora // 2 if w_qr_quant_mode == 3 else q_lora)
             descale_qr = (
                 descale_qr.reshape(0, q_lora // 32)
                 if w_qr_quant_mode == 1
+                else descale_qr.reshape(0, q_lora // 64)
+                if w_qr_quant_mode == 3
                 else torch.empty((0,), dtype=torch.float32)
             )
         return q, descale_q, qr, descale_qr
 
+    if _hif4_nd_prefill is None:
+        _hif4_nd_prefill = weight_format == "ND" and t >= 1024
+    split_kva = (
+        not high_precision and w_qr_quant_mode == 3 and dr == 64 and _hif4_nd_prefill
+    )
     if high_precision:
         if w_qr_quant_mode == 1:
             x_real = _dequant_mxfp8_activation(x, descale_x)
@@ -1125,6 +1467,16 @@ def quant_mla_prolog_golden(
                     (wkva, descale_wkva),
                 )
             ]
+        elif w_qr_quant_mode == 3:
+            x_real = dequantize_hif4_cpu(x, descale_x)
+            weights_real = []
+            for w, scale in (
+                (wqa, descale_wqa),
+                (wqb, descale_wqb),
+                (wkva, descale_wkva),
+            ):
+                right = w if weight_format == "ND" else _unpack_hif4_nz_weight(w)
+                weights_real.append(dequantize_hif4_cpu(right, scale))
         else:
             x_real = _hif8_decode_raw(x, saturate=True) * descale_x.float()
             weights_real = [
@@ -1142,8 +1494,10 @@ def quant_mla_prolog_golden(
         # 所有高精度模式在解码后使用 FP64 进行 KVA 累加。
         kva_proj = high_precision_projection(x_real, weights_real[2])
         qa_scaled = _apply_norm_scale(_rms_norm(qa, norm_weight_qa, norm_eps), qr_scale)
-        q_proj = qa_scaled @ weights_real[1].T
         qr_all = qa_scaled
+        if w_qr_quant_mode == 3:
+            qr_all, descale_qr_all = _hif4_golden_qr(qa_scaled)
+        q_proj = qr_all @ weights_real[1].T
         if w_qr_quant_mode == 1:
             amax = qa_scaled.reshape(t, -1, MXFP8_GROUP_SIZE).abs().amax(dim=-1)
             special = ~torch.isfinite(amax)
@@ -1154,7 +1508,7 @@ def quant_mla_prolog_golden(
             codes = torch.where(tiny, torch.zeros_like(codes), codes)
             codes = torch.where(special, torch.full_like(codes, 255), codes)
             descale_qr_all = _e8m0_decode(codes)
-        else:
+        elif w_qr_quant_mode == 2:
             descale_qr_all = (qa_scaled.abs().amax() / HIF8_QMAX).reshape(1)
     else:
         if w_qr_quant_mode == 1:
@@ -1166,6 +1520,11 @@ def quant_mla_prolog_golden(
                 descale_wkva,
                 weight_format,
                 preserve_group_overflow=True,
+            )
+        elif w_qr_quant_mode == 3:
+            qa = _hif4_matmul(x, descale_x, wqa, descale_wqa, weight_format)
+            kva_proj = _hif4_matmul(
+                x, descale_x, wkva, descale_wkva, weight_format, split_kva=split_kva
             )
         else:
             qa = _hif8_matmul_dequant(x, wqa, descale_x, descale_wqa, weight_format)
@@ -1184,6 +1543,11 @@ def quant_mla_prolog_golden(
                 weight_format,
                 preserve_group_overflow=True,
             )
+        elif w_qr_quant_mode == 3:
+            qr_all, descale_qr_all = quantize_hif4_cpu(qa_scaled)
+            q_proj = _hif4_matmul(
+                qr_all, descale_qr_all, wqb, descale_wqb, weight_format
+            )
         else:
             qr_all, descale_qr_all, _ = _hif8_dynamic_quant(qa_scaled)
             q_proj = _hif8_matmul_dequant(
@@ -1193,29 +1557,43 @@ def quant_mla_prolog_golden(
     q_proj = q_proj.reshape(t, n, dn + dr)
     q_nope = q_proj[..., :dn]
     if not high_precision:
+        if w_qr_quant_mode == 3:
+            q_nope = _bf16_sat_input(q_nope)
         q_nope = q_nope.to(torch.bfloat16).to(torch.float32)
     wkb_fp = wkb.to(torch.float32)
     hif8_bf16_query = w_qr_quant_mode == 2 and qkv_quant_mode == 0
-    q_nope = (
-        torch.einsum("tnd,ndk->tnk", q_nope, wkb_fp)
-        if high_precision or qkv_quant_mode >= 2
-        else _bf16_wkb(q_nope, wkb_fp, saturate=hif8_bf16_query)
-    )
+    if w_qr_quant_mode == 3 and qkv_quant_mode == 2:
+        q_nope = _hif4_e4m3_wkb(q_nope, wkb_fp, high_precision=high_precision)
+    elif high_precision or qkv_quant_mode >= 2:
+        q_nope = torch.einsum("tnd,ndk->tnk", q_nope, wkb_fp)
+    else:
+        q_nope = _bf16_wkb(
+            q_nope, wkb_fp, saturate=hif8_bf16_query, replay_inf=w_qr_quant_mode == 3
+        )
     if hif8_bf16_query:
         # Match the BF16 WKB Cube result before Q NoPE is written out.
         limit = torch.finfo(torch.bfloat16).max
         q_nope = torch.nan_to_num(q_nope, nan=0.0, posinf=limit, neginf=-limit)
         q_nope = q_nope.clamp(min=-limit, max=limit)
     if not high_precision:
+        if w_qr_quant_mode == 3:
+            q_nope = _bf16_sat_input(q_nope)
         q_nope = q_nope.to(torch.bfloat16).to(torch.float32)
     q_rope = _apply_rope(
-        q_proj[..., dn:], rope_sin, rope_cos, rope_mode, high_precision=high_precision
+        q_proj[..., dn:],
+        rope_sin,
+        rope_cos,
+        rope_mode,
+        cache_sat=w_qr_quant_mode == 3,
+        high_precision=high_precision,
     )
     q_fp = torch.cat((q_nope, q_rope), dim=-1)
 
     kv_raw = kva_proj[..., :kv_lora]
     kr_raw = kva_proj[..., kv_lora:]
-    kv_fp = _apply_norm_scale(_rms_norm(kv_raw, norm_weight_kva, norm_eps), kvr_scale)
+    kv_fp = _apply_norm_scale(
+        _rms_norm(kv_raw, norm_weight_kva, norm_eps, split_kva=split_kva), kvr_scale
+    )
     kr_fp = _apply_rope(
         kr_raw,
         rope_sin,
@@ -1227,15 +1605,30 @@ def quant_mla_prolog_golden(
 
     if high_precision:
         q = q_fp.float()
+        if w_qr_quant_mode == 3:
+            q = _bf16_sat_input(q)
+            kr_fp = _bf16_sat_input(kr_fp)
+            if qkv_quant_mode == 0:
+                kv_fp = _bf16_sat_input(kv_fp)
         if qkv_quant_mode in (0, 1):
             descale_q = torch.empty((0,), dtype=torch.float32)
         elif qkv_quant_mode == 2:
-            _, descale_q = _e4_per_row_quant(q_fp)
+            _, descale_q = _e4_per_row_quant(q)
         else:
             descale_q = (q_fp.abs().amax() / HIF8_QMAX).reshape(1)
-        _store_cache_rows(
-            kv_cache, cache_index, torch.cat((kv_fp, kr_fp), dim=-1), cache_mode
-        )
+        cache_rows = torch.cat((kv_fp, kr_fp), dim=-1)
+        if w_qr_quant_mode == 3 and qkv_quant_mode == 2:
+            scale = quant_scale_kv.to(torch.float32)
+            scale_value = scale.item()
+            if scale_value != 0:
+                limit = torch.finfo(torch.float32).max / abs(scale_value)
+                lo, hi = cache_rows.aminmax()
+                if not (-limit <= lo.item() and hi.item() <= limit):
+                    scaled = cache_rows * scale
+                    exceptional = ~torch.isfinite(scaled)
+                    decoded = _e4m3fn_decode(_e4m3fn_quantize(scaled[exceptional]))
+                    cache_rows[exceptional] = decoded / scale
+        _store_cache_rows(kv_cache, cache_index, cache_rows, cache_mode)
         return (
             q,
             descale_q,
@@ -1900,7 +2293,10 @@ def compare_outputs(
     if qm in (2, 3):
         results.append(mixed(sq, esq, "descale_q", scale=True))
     if attrs["return_qr"]:
-        if wm == 1:
+        if wm == 3:
+            results.append(_hif4_requant(qr, eqr, "QR"))
+            results.append(_hif4_requant(sqr, esqr, "descale_qr", scale=True))
+        elif wm == 1:
             results.append(encoded(qr, eqr, "QR"))
         else:
             results.append(
@@ -1958,10 +2354,18 @@ def compare_outputs(
     return results
 
 
-def aligned_three_way_outputs(
-    actual, expected, actual_cache, reference_cache, args, attrs, *, observe_high=None
+def aligned_reference_parts(
+    actual,
+    expected,
+    actual_cache,
+    reference_cache,
+    args,
+    attrs,
+    *,
+    observe_high=None,
+    include_qr=True,
 ):
-    """分别用 D/C 自身 scale 重构数值，并与独立的 FP32 G 比较。"""
+    """Build aligned device, ordinary and high-precision reference tensors."""
     mode, wm = attrs["qkv_quant_mode"], attrs["w_qr_quant_mode"]
     cache_mode = attrs["cache_mode"]
     dr = expected[0].shape[-1] - KV_LORA
@@ -1992,6 +2396,8 @@ def aligned_three_way_outputs(
         qr, scale = values[2:]
         if not qr.numel():
             return qr.float()
+        if wm == 3:
+            return dequantize_hif4_cpu(qr, scale)
         return (
             _dequant_mxfp8_activation(qr, scale)
             if wm == 1
@@ -2075,7 +2481,7 @@ def aligned_three_way_outputs(
             )
     if mode >= 2:
         add("descale_q", actual[1], expected[1], high[1])
-    if attrs["return_qr"]:
+    if include_qr and attrs["return_qr"]:
         add("QR", qr_real(actual), qr_real(expected), high[2])
     if wm == 1:
         add(
@@ -2084,7 +2490,7 @@ def aligned_three_way_outputs(
             _e8m0_decode(expected[3]),
             high[3],
         )
-    elif attrs["return_qr"]:
+    elif include_qr and attrs["return_qr"] and wm != 3:
         add("descale_qr", actual[3], expected[3], high[3])
     if observe_high is not None:
         references = {part["name"]: part["cpu_gold"] for part in parts}
@@ -2098,7 +2504,23 @@ def aligned_three_way_outputs(
             ),
             scale_g,
         )
-    return evaluate_segments(parts)
+    return parts
+
+
+def aligned_three_way_outputs(
+    actual, expected, actual_cache, reference_cache, args, attrs, *, observe_high=None
+):
+    return evaluate_segments(
+        aligned_reference_parts(
+            actual,
+            expected,
+            actual_cache,
+            reference_cache,
+            args,
+            attrs,
+            observe_high=observe_high,
+        )
+    )
 
 
 def compare_for_acceptance(
@@ -2131,6 +2553,9 @@ def compare_for_acceptance(
     three = {record["name"]: record for record in three_way["segments"]}
     for record in list(decisions):
         name = record["name"]
+        if attrs["w_qr_quant_mode"] == 3 and name in ("QR", "descale_qr"):
+            # HiF4 two-way evidence uses the decoded HiFloat8 requant results.
+            three.pop(name, None)
         if name in (
             "QR",
             "descale_q",

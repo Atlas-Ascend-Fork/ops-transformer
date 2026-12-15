@@ -2,18 +2,18 @@
 
 The assets directory contains the TTK end-to-end test resources for this operator: test cases, API adapters, input preparation, CPU Golden references, precision comparison, and graph execution support.
 
-Use the E2E mode of [ops-test-kit](https://gitcode.com/cann/ops-test-kit) to test the public `quant_mla_prolog` operator in this repository. Supports MXFP8 and HiFloat8 weight quantization, with `qkv_quant_mode` values 0, 1, 2, and 3.
-The TTK output slots are `q`, `descale_q`, `qr`, `descale_qr`, and `kv_cache`. The operator updates `kv_cache` in place.
+Use the E2E mode of [ops-test-kit](https://gitcode.com/cann/ops-test-kit) to test the public `quant_mla_prolog` operator in this repository.
+TTK calls `torch.ops.cann_ops_transformer.quant_mla_prolog`. The operator updates `kv_cache` in place. The eight L2 comparison slots are `q`, `descale_q`, `qr`, `descale_qr`, written KV, written KR, KV group descales and the storage guard, in that order.
 
-Supported hardware: Ascend 950. The build target is `ascend950`.
+| Weight quantization | `w_qr_quant_mode` | Supported `qkv_quant_mode` values |
+| --- | --- | --- |
+| MXFP8 | 1 | 0, 1, 2 |
+| HiF8 | 2 | 0, 3 |
+| HiF4 | 3 | 0, 2 |
 
 ## Source location
 
-`quant_mla_ttk_ops.py` resolves and loads `attention/quant_mla_prolog/op_dsl/quant_mla_prolog.py` relative to its own directory, then calls the public `quant_mla_prolog` API.
-Loading the module registers the Torch operator. The same process reuses the loaded module.
-
-The test entry loads the implementation directly from the repository. Depending on the runtime environment, it can match installed Native artifacts.
-It does not use the `torch_extension` entry from an installed wheel.
+Install the Torch extension wheel built from the checkout under test. `quant_mla_ttk_ops.py` uses the installed operator to select the DSL implementation for the input device.
 
 After setting `ASSETS` and `PYTHONPATH` as described below, check the resolved source path:
 
@@ -33,12 +33,15 @@ attention/quant_mla_prolog/tests/assets/
 │   ├── audit.py  # Contract checks and input restoration before timing
 │   ├── audit_reference.py  # Contract check reference helpers
 │   ├── compare.py  # Precision comparison, acceptance, and reporting
+│   ├── eager_compat.py  # Support for TTK versions without an eager output hook
 │   ├── golden.py  # CPU Golden input and output adapter
 │   ├── golden_reference.py  # Access to ordinary and high-precision references
 │   ├── graph.py  # ACLGraph execution entry
 │   ├── inputs.py  # Input preparation after generation
 │   ├── npu_preprocess.py  # Device preprocessing before timing and capture
 │   ├── pytest_reference.py  # Independent numeric references and acceptance rules
+│   ├── quant_l2_reference.py  # Mathematical Golden and torch peer for L2
+│   ├── quant_l2_views.py  # Device numerical views, HiF8 codes and storage guard
 │   └── transport.py  # Data carriers and storage-layout transport
 ├── README.md
 └── README_en.md
@@ -82,7 +85,7 @@ Execution can include compilation when neither an installed Native artifact nor 
 ## Running tests
 
 Run the commands below from the ops-test-kit repository root, using the environment variables defined above.
-CPU Golden generation and plugin precision comparison are enabled by default. An explicit `--compare` option is usually unnecessary.
+For L2 comparisons, configure the Torch XPU service in `remote.endpoints` in `ttk.conf.yaml`, or pass `--config "$TTK_CONFIG" --provider torch`. Both ends need the same plugin and low-precision data types.
 
 ### Validate cases
 
@@ -91,6 +94,23 @@ Check CSV and API declarations without device computation:
 ```bash
 python3 -m ttk e2e -i "$ASSETS/quant_mla_prolog.csv" \
     --plugin "$ASSETS" --validate
+```
+
+### Redline cases
+
+`quant_mla_prolog_redline.csv` contains 25 cases. TTK's `--ti` uses zero-based data row indices, excludes the header, and includes both endpoints. Check the indices again if you reorder the cases.
+
+| Cases | Filter | Supported devices |
+| --- | --- | --- |
+| 15 MXFP8 and 4 HiF8 cases | `--ti=0-18` | Ascend 950PR, 950DT and 960DT |
+| 6 HiF4 cases | `--ti=19-24` | Ascend 960DT only |
+
+On Ascend 950PR/950DT, specify `--ti=0-18` to exclude HiF4 cases. On Ascend 960DT, run the following command to select only the six HiF4 cases.
+
+```bash
+python3 -m ttk e2e -i "$ASSETS/quant_mla_prolog_redline.csv" \
+    --plugin "$ASSETS" --ti=19-24 --devices 0 --run 1 --warmup false \
+    -o quant_mla_prolog_hif4_redline_result.csv
 ```
 
 ### Eager mode
@@ -103,8 +123,8 @@ python3 -m ttk e2e -i "$ASSETS/quant_mla_prolog.csv" \
 
 ### ACLGraph mode
 
-Add `--aclgraph` to execute `impl/graph.py::QuantMlaPrologAclGraph` through the `npugraph_ex` backend of `torch.compile`.
-By default, both eager and graph branches run, and each is compared with the CPU Golden.
+Add `--aclgraph` to execute `impl/graph.py::QuantMlaPrologNumericalGraph` through the `npugraph_ex` backend of `torch.compile`.
+By default, both eager and graph branches run with the same L2 comparison criteria.
 
 ```bash
 python3 -m ttk e2e -i "$ASSETS/quant_mla_prolog.csv" \
@@ -149,7 +169,7 @@ export MANUAL_DATA="$PWD/manual_data/quant_mla_prolog"
 # Prepare data without device execution
 python3 -m ttk e2e -i "$ASSETS/quant_mla_prolog.csv" \
     --plugin "$ASSETS" --no-prof --manual-data-dirs "$MANUAL_DATA" \
-    --dump in,golden --dump-format pt
+    --dump in,golden,xpu --dump-format pt
 
 # Load data and execute on the device
 python3 -m ttk e2e -i "$ASSETS/quant_mla_prolog.csv" \
@@ -163,6 +183,17 @@ Loading saved data does not run the input customization hook; random seeds and g
 Use a new data directory after changing the case input definitions or reference computation.
 
 ## Precision criteria
+
+For HiF4 with `return_qr=True`, the L2 plugin checks the following two slots. Slot numbers start at 0. With `return_qr=False`, the plugin skips both empty slots.
+
+- Slot 2 (`qr`) unpacks each byte into two signed HiF4 results, low nibble first. The plugin maps the results to comparison codes and applies TTK's HiFloat8 `requant` criterion without requantizing QR to HiFloat8.
+- Slot 3 (`descale_qr`) compares dequantized QR values. The NPU and XPU paths each decode their own QR and scale bit patterns in FP32 and cast the result to BF16. The plugin compares both results with the high-precision FP32 CPU reference using three-way `cross_check/L2`. It does not score the scale bit patterns in the FP32 carrier separately.
+
+The plugin uses `requant` for HiF8 Q (`qkv_quant_mode=3`), `binary_equal` for the storage guard and `cross_check/L2` for other nonempty numerical outputs.
+
+In the high-precision CPU Golden path, MXFP8 and HiF8 use FP64 for projections and normalization. HiF4 uses FP32 for the QA and QB projections and for normalization. Its KVA projection accumulates in FP64 and converts the result back to FP32.
+
+## MXFP8 and HiF8 raw output criteria (`--plugin "$ASSETS/../abi"`)
 
 `impl/compare.py` calls `compare_for_acceptance` in `impl/pytest_reference.py` to organize two-way comparison, three-way comparison, and acceptance decisions.
 The `descale_qr` criteria use E8M0 raw codes or FP32 scales according to the weight quantization mode.

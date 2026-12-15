@@ -49,9 +49,7 @@ def run(
     kv_cache = adapter._transport().prepare_device_cache(
         kv_cache, kwargs.get("testcase_name"), cache_dtype
     )
-    # 在首次解析即时或图模式算子前加载模块，完成 torch.library schema 注册。
-
-    adapter._load_under_test()
+    sample = adapter._load_under_test(x)
     adapter._validate_weight_format(weight_format)
     qkv_quant_mode = kwargs.get("qkv_quant_mode", 0)
     qr_scale = kwargs.get("qr_scale", 1.0)
@@ -78,15 +76,15 @@ def run(
         rope_mode=rope_mode,
         return_qr=return_qr,
     )
-    entry = adapter._load_under_test().mla_prolog_v2
+    entry = sample.mla_prolog_v2
     for key, enum in (
         ("qkv_quant_mode", "QkvQuantMode"),
         ("cache_mode", "CacheMode"),
         ("rope_mode", "RopeMode"),
     ):
-        attrs[key] = getattr(entry, enum)(adapter._mode_int(key, attrs[key]))
+        attrs[key] = getattr(entry, enum)(adapter._mode_int(key, attrs[key], sample))
     audit.run(
-        adapter,
+        sample,
         [
             x,
             wqa,

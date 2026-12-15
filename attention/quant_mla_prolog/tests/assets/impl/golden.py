@@ -23,7 +23,6 @@ import importlib.util
 import os
 import sys
 
-import numpy as np
 import torch
 
 _IMPL_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -92,47 +91,26 @@ _CACHE_MODE = {"PA_BSND": 0, "PA_NZ": 1}
 _ROPE_MODE = {"NONE": 0, "INTERLEAVE_HALF": 1, "HALF": 2}
 
 
-def _ensure_torch(value):
-    """将 NumPy 输入及语义 HiF8 载体适配为 Torch，已有 Torch 张量直接传递。"""
-    if value is None:
-        return value
-    if torch.is_tensor(value):
-        # 原生 HiF8 以 uint8/int8 单字节载体暴露给公开接口，不进行数值转换。
-
-        return value.view(torch.uint8) if "hifloat" in str(value.dtype) else value
-    arr = np.asarray(value)
-    name = str(arr.dtype)
-    if "hifloat8" in name:
-        return torch.from_numpy(arr.view(np.uint8))
-    if "bfloat16" in name:
-        return torch.from_numpy(arr.view(np.uint16)).view(torch.bfloat16)
-    if "float8_e4m3fn" in name:
-        return torch.from_numpy(arr.view(np.uint8)).view(torch.float8_e4m3fn)
-    if "float8_e5m2" in name:
-        return torch.from_numpy(arr.view(np.uint8)).view(torch.float8_e5m2)
-    if "e8m0" in name:
-        native = getattr(torch, "float8_e8m0fnu", None)
-        raw = torch.from_numpy(arr.view(np.uint8))
-        return raw.view(native) if native is not None else raw
-    return torch.from_numpy(arr)
-
-
 def _golden_cache_snapshot(cache):
     """创建独立、连续的 CPU Cache 影子副本，保留 dtype 和各页字节。"""
     return cache.detach().cpu().contiguous().clone()
 
 
-def reference_weights(weights, weight_format):
+def reference_weights(weights, weight_format, mode=1):
     """将公开接口的 NZ (K,O) 权重映射为 CPU 参考使用的 (O,K)。"""
     if str(weight_format).strip().upper() in ("NZ", "FRACTAL_NZ", "29"):
+        if mode == 3:
+            return tuple(
+                _load_reference().hif4_nz_weight_rows(weight) for weight in weights
+            )
         return tuple(weight.t().contiguous() for weight in weights)
     return tuple(weights)
 
 
 def descale_logical(descale, weight_format, output_size=None):
-    """将声明为 NZ 的 MXFP8 权重 descale 映射为 CPU 参考的 ND 顺序。
+    """将 NZ 权重 descale 映射为 CPU 参考的 ND 顺序。
 
-    设备逻辑形状 (K//64,O,2) 转为 (O,K//64,2)，只改变索引顺序，不改变载荷字节。
+    分组对数为 MXFP8 的 K//64 或 HiF4 的 K//128，只交换前两轴。
     """
     if descale is None or not torch.is_tensor(descale) or descale.dim() != 3:
         return descale
@@ -170,6 +148,8 @@ def quant_mla_prolog_golden(
     rope_mode=1,
     return_qr=False,
     weight_format=None,
+    _action_type="bm_output",
+    _hif4_total_tokens=None,
     **kwargs,
 ):
     """使用与设备调用相同的参数规划执行 CPU Golden。"""
@@ -178,6 +158,9 @@ def quant_mla_prolog_golden(
     import quant_mla_ttk_ops as _adapter
 
     _adapter._validate_unknown_attributes(kwargs)
+    _adapter.validate_cache_scale(
+        quant_scale_kv, _adapter._mode_int("qkv_quant_mode", qkv_quant_mode)
+    )
     weight_format = _adapter._resolve_weight_format(
         (wqa, wqb, wkva), kwargs.get("tensor_formats"), weight_format
     )
@@ -187,6 +170,7 @@ def quant_mla_prolog_golden(
         qkv_quant_mode, w_qr_quant_mode, cache_mode, rope_mode, return_qr
     )
     reference = _load_reference()
+    transport = _adapter._transport()
     (
         x,
         wqa,
@@ -205,7 +189,7 @@ def quant_mla_prolog_golden(
         rope_sin,
         rope_cos,
     ) = (
-        _ensure_torch(t)
+        transport.to_torch(t)
         for t in (
             x,
             wqa,
@@ -225,13 +209,13 @@ def quant_mla_prolog_golden(
             rope_cos,
         )
     )
-    wqa, wqb, wkva = reference_weights((wqa, wqb, wkva), weight_format)
+    w_qr_quant_mode = _mode_int(w_qr_quant_mode, _W_QR_QUANT_MODE)
+    wqa, wqb, wkva = reference_weights((wqa, wqb, wkva), weight_format, w_qr_quant_mode)
     # 还原可选的 BF16 类型提升，使参考计算使用声明的输入类型。
 
     wkva, wkb = (_as_bf16(t) for t in (wkva, wkb))
     rope_sin, rope_cos = (_as_bf16(t) for t in (rope_sin, rope_cos))
-    w_qr_quant_mode = _mode_int(w_qr_quant_mode, _W_QR_QUANT_MODE)
-    # CSV 的 NZ descale 逻辑形状为 (K//64,O,2)，CPU 参考使用 (O,K//64,2)；只转置索引顺序，不改变数值或 dtype。
+    # NZ scale 的前两轴为分组对和输出通道，CPU 参考按输出通道优先读取。
 
     descale_wqa, descale_wqb, descale_wkva = (
         descale_logical(t, weight_format, weight.shape[0])
@@ -239,7 +223,14 @@ def quant_mla_prolog_golden(
     )
     # Golden 使用独立的 CPU Cache，按既有 PA_BSND/PA_NZ 字节顺序整理各页，不修改 TTK 输入及底层存储。
 
-    kv_cache = _golden_cache_snapshot(kv_cache)
+    if _action_type == "bm_output_gold":
+        kv_cache = torch.zeros(
+            kv_cache.shape, dtype=torch.float32, device=kv_cache.device
+        )
+    else:
+        kv_cache = _golden_cache_snapshot(kv_cache)
+    # Preserve the original window size and format across CPU chunking and NZ unpacking.
+    total_tokens = len(x) if _hif4_total_tokens is None else _hif4_total_tokens
     q, descale_q, qr, descale_qr = reference.quant_mla_prolog_golden(
         x,
         wqa,
@@ -265,6 +256,8 @@ def quant_mla_prolog_golden(
         kvr_scale=float(kvr_scale),
         rope_mode=_mode_int(rope_mode, _ROPE_MODE),
         return_qr=bool(return_qr),
+        action_type=_action_type,
+        _hif4_nd_prefill=weight_format == "ND" and total_tokens >= 1024,
     )
     # descale_qr 保留原生 E8M0 语义 dtype，不降为 uint8；HiF8/E8M0 CSV 使用 en-dtypes 完成 NumPy 传输。
 

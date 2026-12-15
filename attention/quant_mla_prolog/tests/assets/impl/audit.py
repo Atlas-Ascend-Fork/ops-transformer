@@ -30,12 +30,12 @@ def sibling(stem):
 
 def run(adapter, args, attrs):
     helper = sibling("audit_reference")
-    sample = adapter._load_under_test()
+    sample = adapter._load_under_test(args[0])
     entry = sample.quant_mla_prolog
     key = id(sample)
     if key not in _DONE:
         helper.check_enum_contract(sample)
-        helper.check_return_qr_contract(entry)
+        helper.check_return_qr_contract(entry, sample)
         _DONE.add(key)
     cache = args[11]
     logging.info(

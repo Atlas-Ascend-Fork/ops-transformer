@@ -11,6 +11,7 @@
 """与 pytest 解耦的参数契约检查辅助函数。"""
 
 from enum import Enum
+import hashlib
 import inspect
 
 from unittest.mock import patch
@@ -76,7 +77,10 @@ def check_enum_contract(module):
             for bad in (0, 1, 2, 3, True, 1.0, "1", None, foreign):
                 with pytest.raises(CANNBotError, match=attr):
                     entry(*inputs, **dict(attrs, **{attr: bad}))
-    namespace = torch.ops.cannbot_dsl_mla_prolog_v4
+    namespace_name = "cannbot_dsl_mla_prolog_v4"
+    if module.__package__.endswith(".arch92"):
+        namespace_name += "_arch92"
+    namespace = getattr(torch.ops, namespace_name)
     with (
         patch.object(torch.compiler, "is_compiling", return_value=False),
         patch.object(getattr(namespace, name), "default") as dispatch,
@@ -184,7 +188,7 @@ def audit_trace(trace, execution):
     )
 
 
-def run_entry(actual, attrs, execution, trace_dir):
+def run_entry(actual, attrs, execution, trace_dir, *, op):
     # 预检查和编译在图捕获前完成，回放不得向 CPU 读取数值。
     result = op.mla_prolog_v2(**actual, **attrs)
     torch.npu.synchronize()
@@ -250,8 +254,8 @@ def run_entry(actual, attrs, execution, trace_dir):
     return result, replay, audit_trace(trace, execution)
 
 
-def check_zero_cache_scale(cpu, actual, attrs, outputs, before):
-    """直接检查零乘数；普通 Golden 要求正 scale。
+def check_zero_cache_scale(cpu, actual, attrs, outputs, before, *, op, golden):
+    """直接检查零乘数对应的缓存编码。
 
     Q、对应 descale 和 QR 应与已经验证的正 scale 调用一致。
     Cache 的零值在编码域检查，不执行除以 scale 的运算。

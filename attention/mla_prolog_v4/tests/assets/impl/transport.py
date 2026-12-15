@@ -117,10 +117,12 @@ def loaded_cache_host(value, key):
     from ttk.core_modules.common.backend.torch_backend import np_to_torch_inputs
 
     matches = []
-    for path in Path(__file__).parents[1].glob("*.csv"):
-        for row in csv.DictReader(path.open(encoding="utf-8-sig")):
-            if row.get("testcase_name") == key:
-                matches.append(row)
+    assets = Path(__file__).parents[1]
+    for path in (*assets.glob("*.csv"), *assets.glob("raw/*.csv")):
+        with path.open(encoding="utf-8-sig", newline="") as source:
+            matches.extend(
+                row for row in csv.DictReader(source) if row.get("testcase_name") == key
+            )
     if len(matches) != 1:
         raise ValueError("Cannot resolve unique CSV layout for loaded HiF8 cache")
     row = matches[0]

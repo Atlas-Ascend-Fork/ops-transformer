@@ -28,9 +28,8 @@ def sibling(stem):
     return module
 
 
-def run(adapter, args, attrs):
+def run(sample, args, attrs):
     helper = sibling("audit_reference")
-    sample = adapter._load_under_test()
     key = id(sample)
     if key not in _DONE:
         helper.check_enum_contract(sample)

@@ -53,7 +53,11 @@ def run(
 ):
     """Prepare inputs. DFX fixtures may preserve an intentionally invalid input."""
     adapter = _adapter()
+    adapter.validate_cache_scale(
+        quant_scale_kv, adapter._mode_int("qkv_quant_mode", qkv_quant_mode)
+    )
     if not dfx_skip_format_validation:
+        adapter.validate_cache_index(cache_index, kv_cache, len(x))
         weight_format = adapter._resolve_weight_format(
             (wqa, wqb, wkva), kwargs.get("tensor_formats"), weight_format
         )

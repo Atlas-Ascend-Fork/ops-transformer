@@ -89,24 +89,9 @@ def _as_torch(value):
     if value is None:
         return None
     if torch.is_tensor(value):
-        return value.detach().cpu()
-    arr = np.asarray(value)
-    name = str(arr.dtype)
-    arr = np.ascontiguousarray(arr)
-    if "bfloat16" in name:
-        return torch.from_numpy(arr.view(np.uint16)).view(torch.bfloat16)
-    if "float8_e4m3fn" in name:
-        return torch.from_numpy(arr.view(np.uint8)).view(torch.float8_e4m3fn)
-    if name.startswith("float8_e5m2"):
-        return torch.from_numpy(arr.view(np.uint8)).view(torch.float8_e5m2)
-    if "hifloat8" in name:
-        # 没有对应 Torch dtype 时保留字节载荷，遵循接口的 HiF8 载体契约。
-        return torch.from_numpy(arr.view(np.uint8))
-    if "e8m0" in name:
-        native = getattr(torch, "float8_e8m0fnu", None)
-        raw = torch.from_numpy(arr.view(np.uint8))
-        return raw.view(native) if native is not None else raw
-    return torch.from_numpy(arr)
+        value = value.detach().cpu()
+        return value.view(torch.uint8) if "float4_e1m2" in str(value.dtype) else value
+    return _load_sibling("transport").to_torch(np.ascontiguousarray(value))
 
 
 def _mode_int(value, names):
@@ -174,7 +159,7 @@ _TWO_WAY_ALIAS = {
 _DISPLAY_SLOTS = ("q", "descale_q", "qr", "descale_qr", "kv_cache")
 
 
-def _display_records(records, w_qr_quant_mode, return_qr):
+def _display_records(records, w_qr_quant_mode, qkv_quant_mode, return_qr):
     """将输出和原地更新的 Cache 的分段记录汇总到测试结果。"""
     by_name = {}
     for record in records:
@@ -215,9 +200,16 @@ def _display_records(records, w_qr_quant_mode, return_qr):
         }
 
     scale_name = "descale_qr E8M0" if w_qr_quant_mode == 1 else "descale_qr"
+    required = ["Q"]
+    if qkv_quant_mode in (2, 3):
+        required.append("descale_q")
+    if return_qr:
+        required.append("QR")
     if w_qr_quant_mode == 1 or return_qr:
-        if scale_name not in by_name or scale_name + " acceptance" not in by_name:
-            raise ValueError("missing descale_qr comparison/acceptance records")
+        required.append(scale_name)
+    for name in required:
+        if name not in by_name or name + " acceptance" not in by_name:
+            raise ValueError(f"missing {name} comparison/acceptance records")
     display = [
         _slot("q", ("Q",), "Q acceptance"),
         _slot("descale_q", ("descale_q",), "descale_q acceptance"),
@@ -267,7 +259,7 @@ def _reference_context(context):
     return ref, args, attrs
 
 
-def _cache_for_comparison(actual, expected, index, mode):
+def _cache_for_comparison(actual, expected, index, mode, *, initial=None):
     """Check unwritten bytes and gather written rows in token order for MLA comparison."""
     if actual is None or expected is None:
         raise ValueError("missing kv_cache readback or Golden")
@@ -283,8 +275,20 @@ def _cache_for_comparison(actual, expected, index, mode):
         return raw.reshape(pages, block_size, row_bytes)
 
     a, b = _bytes_by_slot(actual), _bytes_by_slot(expected)
+    before = b
     valid = index >= 0
     hits = index[valid]
+    if initial is not None:
+        if initial.shape != actual.shape or initial.dtype != actual.dtype:
+            raise ValueError("initial kv_cache shape/dtype differs from readback")
+        if hits.numel() and (
+            int(hits.max()) >= pages * block_size
+            or hits.unique().numel() != hits.numel()
+        ):
+            raise ValueError(
+                "nonnegative cache indices must be unique and within capacity"
+            )
+        before = _bytes_by_slot(initial)
     page, row = hits // block_size, hits % block_size
     untouched = torch.ones((pages, block_size), dtype=torch.bool)
     untouched[page, row] = False
@@ -294,7 +298,9 @@ def _cache_for_comparison(actual, expected, index, mode):
     for start in range(0, pages, pages_per_chunk):
         stop = start + pages_per_chunk
         mask = untouched[start:stop]
-        failed += int(torch.count_nonzero(a[start:stop][mask] != b[start:stop][mask]))
+        failed += int(
+            torch.count_nonzero(a[start:stop][mask] != before[start:stop][mask])
+        )
     untouched_check = dict(
         name="Cache untouched",
         elements=(pages * block_size - hits.numel()) * row_bytes,
@@ -316,6 +322,169 @@ def _cache_for_comparison(actual, expected, index, mode):
         dense_index,
         untouched_check,
     )
+
+
+def _native_qr_record(actual, expected):
+    from quant_l2_views import HiF4Output
+    from ttk.core_modules.common.comparison.comparison import compare
+    from ttk.core_modules.common.comparison.resolve import resolve_tolerance
+
+    output, target = (np.asarray(HiF4Output(value)) for value in (actual, expected))
+    dtypes = (output.dtype,)
+    standards = resolve_tolerance({}, None, None, dtypes, None)
+    precision, log, passed, report = compare(
+        [output], [target], dtypes, standards=standards
+    )
+    metrics = report.get(0) or {}
+    if metrics.get("standard") != "requant" or passed is None:
+        raise ValueError("TTK did not apply HiFloat8 requant to QR")
+    if not passed:
+        logging.error("HiF4 QR requant comparison:\n%s", log)
+    return {
+        "name": _DISPLAY_SLOTS[2],
+        "precision": precision,
+        "pass": passed,
+        "error_info": None if passed else metrics.get("reason") or "TTK requant failed",
+        "metrics": {**metrics, "comparison_standard": "requant", "output_slot": 2},
+    }
+
+
+def _native_l2_record(slot, part):
+    from ml_dtypes import bfloat16
+    from ttk.core_modules.common.comparison.comparison import compare
+    from ttk.core_modules.common.comparison.resolve import resolve_tolerance
+
+    dtype = np.dtype(bfloat16 if part["dtype"] == "bf16" else np.float32)
+    standards = resolve_tolerance(
+        {dtype.name: {"standard": "cross_check", "level": "L2"}},
+        None,
+        None,
+        (dtype,),
+        None,
+    )
+    actual, high, ordinary = (part[key] for key in ("npu", "cpu_gold", "cpu"))
+    if actual is None or any(
+        t is None or t.shape != actual.shape for t in (high, ordinary)
+    ):
+        raise ValueError(
+            f"missing or mismatched L2 references for {_DISPLAY_SLOTS[slot]}"
+        )
+    precision, log, passed, report = compare(
+        [actual.float().numpy()],
+        [high.float().numpy()],
+        (dtype,),
+        standards=standards,
+        third_parties=[ordinary.float().numpy()],
+    )
+    metrics = report.get(0) or {}
+    if (
+        metrics.get("standard") != "cross_check"
+        or metrics.get("level") != "L2"
+        or passed is None
+    ):
+        raise ValueError(f"TTK did not apply cross_check L2 to {_DISPLAY_SLOTS[slot]}")
+    if not passed:
+        logging.error(
+            "HiF4 slot %d (%s) L2 comparison:\n%s", slot, _DISPLAY_SLOTS[slot], log
+        )
+    return {
+        "name": _DISPLAY_SLOTS[slot],
+        "precision": precision,
+        "pass": passed,
+        "error_info": None
+        if passed
+        else metrics.get("reason") or "TTK cross_check L2 failed",
+        "metrics": {
+            **metrics,
+            "comparison_standard": "cross_check",
+            "output_slot": slot,
+        },
+    }
+
+
+def _compare_hif4(
+    ref,
+    actual,
+    expected,
+    cache,
+    cache_ref,
+    args,
+    attrs,
+    untouched,
+    *,
+    observe_high=None,
+):
+    tokens = args[0].shape[0]
+    include_qr = attrs["return_qr"] and tokens > 0
+    qr_shapes = ()
+    if include_qr:
+        rank = args[9].numel()
+        qr_shapes = ((tokens, rank // 2), (tokens, rank // ref.HIF4_GROUP))
+    for slot in (2, 3):
+        name = _DISPLAY_SLOTS[slot]
+        for outputs, source in ((actual, "NPU"), (expected, "CPU golden")):
+            tensor = outputs[slot]
+            if include_qr:
+                shape = qr_shapes[slot - 2]
+                if tensor.shape != shape or not tensor.numel():
+                    raise ValueError(
+                        f"invalid {source} {name} shape {tuple(tensor.shape)}, expected nonempty {shape}"
+                    )
+            elif tensor.numel():
+                raise ValueError(f"unexpected nonempty {source} {name}")
+
+    parts = {
+        part["name"]: part
+        for part in ref.aligned_reference_parts(
+            actual,
+            expected,
+            cache,
+            cache_ref,
+            args,
+            attrs,
+            observe_high=observe_high,
+            include_qr=include_qr,
+        )
+    }
+    display = [
+        {"name": name, "precision": "SUPPRESSED", "pass": True, "error_info": None}
+        for name in _DISPLAY_SLOTS
+    ]
+    for slot, name, required in (
+        (0, "Q", tokens > 0),
+        (1, "descale_q", attrs["qkv_quant_mode"] == 2 and tokens > 0),
+        (4, "Cache", args[12].ge(0).any().item()),
+    ):
+        if required:
+            if name not in parts or not parts[name]["npu"].numel():
+                raise ValueError(f"missing nonempty {name} for TTK cross_check L2")
+            display[slot] = _native_l2_record(slot, parts[name])
+        elif name in parts and parts[name]["npu"].numel():
+            raise ValueError(f"unexpected nonempty {name}")
+
+    if include_qr:
+        qr = parts["QR"]
+        display[2] = _native_qr_record(actual[2], expected[2])
+        display[3] = _native_l2_record(
+            3,
+            {
+                **qr,
+                "npu": qr["npu"].to(torch.bfloat16),
+                "cpu": qr["cpu"].to(torch.bfloat16),
+                "dtype": "bf16",
+            },
+        )
+
+    if not untouched["passed"]:
+        display[4]["pass"] = False
+        reason = display[4]["error_info"]
+        guard = f"Cache write boundary: {untouched['failed_elements']} unwritten bytes changed"
+        display[4]["error_info"] = f"{reason}. {guard}" if reason else guard
+    logging.info(
+        "HiF4 precision slots: %s",
+        [(x["name"], x["precision"], x["pass"]) for x in display],
+    )
+    return display
 
 
 def quant_mla_prolog_compare(
@@ -358,7 +527,9 @@ def quant_mla_prolog_compare(
         fields.get("tensor_formats"),
         raw.get("weight_format"),
     )
-    args[1:4] = _load_sibling("golden").reference_weights(args[1:4], weight_format)
+    args[1:4] = _load_sibling("golden").reference_weights(
+        args[1:4], weight_format, attrs["w_qr_quant_mode"]
+    )
     for i in (6, 7, 8):
         args[i] = _load_sibling("golden").descale_logical(
             args[i], weight_format, args[i - 5].shape[0]
@@ -371,8 +542,16 @@ def quant_mla_prolog_compare(
         if a.shape != b.shape or a.dtype != b.dtype:
             raise ValueError("output shape/dtype differs from pytest Golden")
     source_index = args[12]
+    hif4 = attrs["w_qr_quant_mode"] == 3
+    initial_cache = _as_torch(compare_context.input_tensors[11]) if hif4 else None
+    if hif4 and initial_cache is None:
+        raise ValueError("missing pre-execution kv_cache snapshot")
     cache, cache_ref, index, untouched = _cache_for_comparison(
-        _as_torch(kv_cache), _as_torch(kv_cache_ref), source_index, attrs["cache_mode"]
+        _as_torch(kv_cache),
+        _as_torch(kv_cache_ref),
+        source_index,
+        attrs["cache_mode"],
+        initial=initial_cache,
     )
     args[11:13] = [cache, index]
     attrs["cache_mode"] = 0
@@ -382,6 +561,19 @@ def quant_mla_prolog_compare(
         # The saved Cache contains only the logical rows written in token order.
         # Nonnegative entries in source_index map the rows to original slots.
         dump_high_golden((*outputs, source_index, cache_descale))
+
+    if hif4:
+        return _compare_hif4(
+            ref,
+            actual,
+            expected,
+            cache,
+            cache_ref,
+            args,
+            attrs,
+            untouched,
+            observe_high=observe_high if dump_high_golden is not None else None,
+        )
 
     metrics = ref.compare_for_acceptance(
         actual,
@@ -405,7 +597,9 @@ def quant_mla_prolog_compare(
     gating = [m for m in metrics if m.get("gating", True) and "passed" in m]
     if not gating:
         raise ValueError("pytest produced no verified acceptance records")
-    display = _display_records(records, attrs["w_qr_quant_mode"], attrs["return_qr"])
+    display = _display_records(
+        records, attrs["w_qr_quant_mode"], attrs["qkv_quant_mode"], attrs["return_qr"]
+    )
     if any(not m["passed"] for m in gating) and all(r["pass"] for r in display):
         raise ValueError("unmapped pytest acceptance failure")
     cache_record = display[-1]

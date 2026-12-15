@@ -4,6 +4,7 @@
 
 | 产品 | 是否支持 |
 | --- | --- |
+| <term>Ascend 960DT系列产品</term> | √ |
 | <term>Ascend 950PR&950DT系列产品</term> | √ |
 | <term>Atlas A3系列产品</term> | × |
 | <term>Atlas A2系列产品</term> | × |
@@ -13,7 +14,7 @@
 
 ## 功能说明
 
-多头潜在注意力（Multi-Head Latent Attention，MLA）前处理使用均方根归一化（Root Mean Square Normalization，RMSNorm）和旋转位置编码（Rotary Positional Embedding，RoPE）。Q表示Query，KV表示共享Key/Value低秩向量，KR表示Key的旋转子段；QA/QB/KVA对应三路投影，Wkb将Q的非位置编码（NoPE）部分吸收到512维。ND为线性密排存储，NZ为FRACTAL_NZ分块格式；BF16/FP32分别表示bfloat16/float32，HiF8使用uint8原始编码。
+多头潜在注意力（Multi-Head Latent Attention，MLA）前处理使用均方根归一化（Root Mean Square Normalization，RMSNorm）和旋转位置编码（Rotary Positional Embedding，RoPE）。Q表示Query，KV表示共享Key/Value低秩向量，KR表示Key的旋转子段；QA/QB/KVA对应三路投影，Wkb将Q的非位置编码（NoPE）部分吸收到512维。ND为线性密排存储，NZ为FRACTAL_NZ分块格式；BF16/FP32分别表示bfloat16/float32，HiF8使用uint8原始编码。HiF4每个字节打包两个4位E1M2值。
 
 完成多头潜在注意力（Multi-Head Latent Attention，MLA）推理前处理，包含投影、均方根归一化（Root Mean Square Normalization，RMSNorm）、旋转位置编码（Rotary Positional Embedding，RoPE）、可选Q/Cache量化及Cache原地更新。
 
@@ -58,42 +59,51 @@ $$
 
 MX QR保留局部BF16预舍入/饱和及归一化后的BF16舍入。全零、次正规及特殊值分组按实现显式处理指数，全零分组不直接求log。MX投影结果中的有限非零FP32次正规数置为正零。
 
-矩阵投影使用FP32累加；BF16输入实现保留投影及归一化结果的BF16中间转换。量化实现的Q-NoPE在Wkb前后转换为BF16，RoPE结果转换为BF16。不能用不含这些转换的一条实数矩阵链替代数值路径。
+HiF4投影沿K轴每64个元素使用一个32位scale字。低8位为E6M2基准步长`2^(e-48)*(1+m/4)`，其中`e`为6位指数，`m`为2位尾数。第8–15位和第16–31位分别是8个八元素子组和16个四元素子组的倍步标志。每个四元素子组的有效步长为基准步长乘以`2^(b8+b4)`，其中`b8`和`b4`为对应标志。投影按四元素子组计算点积，再乘以激活和权重各自的有效步长并累加。
+
+$$
+P(A,W)_{t,o}=\sum_g\sum_{j=0}^{15} s_A[t,16g+j]s_W[o,16g+j]
+\sum_{k=64g+4j}^{64g+4j+3}\operatorname{Decode}(A_{t,k})\operatorname{Decode}(W_{o,k}).
+$$
+
+矩阵投影使用FP32累加。量化实现的Q-NoPE在Wkb前后转换为BF16，RoPE结果转换为BF16。不能用不含这些转换的一条实数矩阵链替代数值路径。
 
 ## 参数说明
 
 | 参数名 | 输入/输出/属性 | 描述 | 数据类型 | 数据格式 |
 | --- | --- | --- | --- | --- |
-| `x` | 输入 | 输入隐状态。Shape为`(T,dim)`。 | MXFP8:FLOAT8_E4M3FN; HiF8:UINT8 | ND |
-| `wqa` | 输入 | Query低秩投影权重，将dim维输入投影到q_lora维。逻辑Shape为`ND:(q_lora,dim); NZ:(dim,q_lora)`。 | MXFP8:FLOAT8_E4M3FN; HiF8:UINT8 | ND/FRACTAL_NZ |
-| `wqb` | 输入 | Q上投影权重。逻辑Shape为`ND:(N*(Dn+Dr),q_lora); NZ:(q_lora,N*(Dn+Dr))`。 | MXFP8:FLOAT8_E4M3FN; HiF8:UINT8 | ND/FRACTAL_NZ |
-| `wkva` | 输入 | KVA投影权重。逻辑Shape为`ND:(512+Dr,dim); NZ:(dim,512+Dr)`。 | MXFP8:FLOAT8_E4M3FN; HiF8:UINT8 | ND/FRACTAL_NZ |
+| `x` | 输入 | 输入隐状态。Shape为`MXFP8/HiF8:(T,dim); HiF4:(T,dim/2)`。 | MXFP8:FLOAT8_E4M3FN; HiF8:UINT8，HiF4:UINT8/INT8 | ND |
+| `wqa` | 输入 | Query低秩投影权重，将dim维输入投影到q_lora维。逻辑Shape为`ND:(q_lora,dim); NZ:(dim,q_lora)`；HiF4为`ND:(q_lora,dim/2); NZ:(dim,q_lora/2)`。 | MXFP8:FLOAT8_E4M3FN; HiF8:UINT8，HiF4:UINT8/INT8 | ND/FRACTAL_NZ |
+| `wqb` | 输入 | Q上投影权重。逻辑Shape为`ND:(N*(Dn+Dr),q_lora); NZ:(q_lora,N*(Dn+Dr))`；HiF4为`ND:(N*(Dn+Dr),q_lora/2); NZ:(q_lora,N*(Dn+Dr)/2)`。 | MXFP8:FLOAT8_E4M3FN; HiF8:UINT8，HiF4:UINT8/INT8 | ND/FRACTAL_NZ |
+| `wkva` | 输入 | KVA投影权重。逻辑Shape为`ND:(512+Dr,dim); NZ:(dim,512+Dr)`；HiF4为`ND:(512+Dr,dim/2); NZ:(dim,(512+Dr)/2)`。 | MXFP8:FLOAT8_E4M3FN; HiF8:UINT8，HiF4:UINT8/INT8 | ND/FRACTAL_NZ |
 | `wkb` | 输入 | 每头Q-NoPE吸收权重，不参与Cache生成。Shape为`(N,Dn,512)`。 | BFLOAT16 | ND |
-| `descale_x` | 输入 | 激活反量化乘子。Shape为`MXFP8:(T,dim/32); HiF8:(1,)`。 | MXFP8:FLOAT8_E8M0; HiF8:FLOAT | ND |
-| `descale_wqa` | 输入 | Wqa反量化乘子。Shape为`MXFP8 ND:(q_lora,dim/64,2); MXFP8 NZ:(dim/64,q_lora,2); HiF8:(1,q_lora)`。 | MXFP8:FLOAT8_E8M0; HiF8:FLOAT | MXFP8：与对应权重一致（ND/FRACTAL_NZ）。HiF8：ND。 |
-| `descale_wqb` | 输入 | Wqb反量化乘子。Shape为`MXFP8 ND:(N*(Dn+Dr),q_lora/64,2); MXFP8 NZ:(q_lora/64,N*(Dn+Dr),2); HiF8:(1,N*(Dn+Dr))`。 | MXFP8:FLOAT8_E8M0; HiF8:FLOAT | MXFP8：与对应权重一致（ND/FRACTAL_NZ）。HiF8：ND。 |
-| `descale_wkva` | 输入 | Wkva反量化乘子。Shape为`MXFP8 ND:(512+Dr,dim/64,2); MXFP8 NZ:(dim/64,512+Dr,2); HiF8:(1,512+Dr)`。 | MXFP8:FLOAT8_E8M0; HiF8:FLOAT | MXFP8：与对应权重一致（ND/FRACTAL_NZ）。HiF8：ND。 |
+| `descale_x` | 输入 | 激活反量化乘子。Shape为`MXFP8:(T,dim/32); HiF8:(1,); HiF4:(T,dim/64)`。 | MXFP8:FLOAT8_E8M0; HiF8/HiF4:FLOAT | ND |
+| `descale_wqa` | 输入 | Wqa反量化乘子。Shape为`MXFP8 ND:(q_lora,dim/64,2); MXFP8 NZ:(dim/64,q_lora,2); HiF8:(1,q_lora); HiF4 ND:(q_lora,dim/128,2); HiF4 NZ:(dim/128,q_lora,2)`。 | MXFP8:FLOAT8_E8M0; HiF8/HiF4:FLOAT | MXFP8/HiF4：与对应权重一致（ND/FRACTAL_NZ）。HiF8：ND。 |
+| `descale_wqb` | 输入 | Wqb反量化乘子。Shape为`MXFP8 ND:(N*(Dn+Dr),q_lora/64,2); MXFP8 NZ:(q_lora/64,N*(Dn+Dr),2); HiF8:(1,N*(Dn+Dr)); HiF4 ND:(N*(Dn+Dr),q_lora/128,2); HiF4 NZ:(q_lora/128,N*(Dn+Dr),2)`。 | MXFP8:FLOAT8_E8M0; HiF8/HiF4:FLOAT | MXFP8/HiF4：与对应权重一致（ND/FRACTAL_NZ）。HiF8：ND。 |
+| `descale_wkva` | 输入 | Wkva反量化乘子。Shape为`MXFP8 ND:(512+Dr,dim/64,2); MXFP8 NZ:(dim/64,512+Dr,2); HiF8:(1,512+Dr); HiF4 ND:(512+Dr,dim/128,2); HiF4 NZ:(dim/128,512+Dr,2)`。 | MXFP8:FLOAT8_E8M0; HiF8/HiF4:FLOAT | MXFP8/HiF4：与对应权重一致（ND/FRACTAL_NZ）。HiF8：ND。 |
 | `norm_weight_qa` | 输入 | QA均方根归一化的gamma。Shape为`(q_lora,)`。 | FLOAT | ND |
 | `norm_weight_kva` | 输入 | KV均方根归一化的gamma。Shape为`(512,)`。 | FLOAT | ND |
-| `kv_cache` | 输入/输出 | 原地更新的KV/KR合并Cache；仅写入有效索引对应的槽位。Shape为`(block_num,block_size,1,Dcache)`。`block_num` 是 Cache 的总页数。第 `p` 页的起点相对于 `kv_cache` 的首元素偏移 `p * kv_cache.stride(0)` 个元素，包含页间间隙。 | qkv_quant_mode=0:BFLOAT16; qkv_quant_mode=1/2:FLOAT8_E4M3FN; qkv_quant_mode=3:UINT8 | ND carrier |
-| `cache_index` | 输入 | 每个 token 对应的线性 Cache 索引。当 `cache_index[t]` 非负时，页号为 `cache_index[t] // block_size`，页内位置为 `cache_index[t] % block_size`。负值跳过 Cache 写入。Shape 为 `(T,)`。 | INT64 | ND |
-| `w_qr_quant_mode` | 属性 | 输入/权重/QR量化模式，支持整数1（MXFP8）、2（HiFloat8）或对应WQrQuantMode枚举；必填。 | 枚举 | - |
+| `kv_cache` | 输入/输出 | 原地更新的KV/KR合并Cache；仅写入有效索引对应的槽位。Shape为`(block_num,block_size,1,Dcache)`。`block_num`是Cache的总页数。第`p`页的起点相对于`kv_cache`的首元素偏移`p * kv_cache.stride(0)`个元素，包含页间间隙。 | qkv_quant_mode=0:BFLOAT16; qkv_quant_mode=1/2:FLOAT8_E4M3FN; qkv_quant_mode=3:UINT8 | ND carrier |
+| `cache_index` | 输入 | 每个token对应的线性Cache索引。当`cache_index[t]`非负时，页号为`cache_index[t] // block_size`，页内位置为`cache_index[t] % block_size`。负值跳过Cache写入。Shape为`(T,)`。 | INT64 | ND |
+| `w_qr_quant_mode` | 属性 | 输入/权重/QR量化模式，支持整数1（MXFP8）、2（HiFloat8）、3（HiFloat4）或对应WQrQuantMode枚举；必填。 | 枚举 | - |
 | `qkv_quant_mode` | 属性 | Q/Cache输出模式，支持整数0/1/2/3或对应QkvQuantMode枚举，见模式表。 | 枚举 | - |
 | `quant_scale_kv` | 可选输入 | 默认None；qkv_quant_mode=2/3必填，须为有限值，允许0和负数；qkv_quant_mode=0/1必须为None。Cache按value*quant_scale_kv量化。Shape为`(1,)`。 | FLOAT | ND |
 | `rope_sin` | 可选输入 | 默认None；启用RoPE时必填，与rope_cos成对传入。Shape为`(T,Dr)`。 | BFLOAT16 | ND |
 | `rope_cos` | 可选输入 | 默认None；RoPE余弦参数，与rope_sin成对传入。Shape为`(T,Dr)`。 | BFLOAT16 | ND |
 | `norm_eps` | 可选属性 | 默认1e-5；两路RMSNorm共用，转FP32后有限且大于0，拒绝bool。 | FLOAT | - |
-| `cache_mode` | 可选属性 | Cache 页内布局与权重格式独立。`PA_BSND`（0）按 token 连续存放载荷。`PA_NZ`（1）在页内按 `(32 字节分片, token, 分片内字节)` 排列，读取一个 token 时按分片顺序拼接其字节。默认为 `PA_BSND`（0）。`qkv_quant_mode=1` 仅支持 `PA_BSND`。 | 枚举 | - |
+| `cache_mode` | 可选属性 | Cache页内布局与权重格式独立。`PA_BSND`（0）按token连续存放载荷。`PA_NZ`（1）在页内按`(32字节分片, token, 分片内字节)`排列，读取一个token时按分片顺序拼接其字节。默认为`PA_BSND`（0）。`qkv_quant_mode=1`仅支持`PA_BSND`。 | 枚举 | - |
 | `qr_scale` | 可选属性 | 默认1.0；QA归一化后的乘子，FP32有限，允许0和负数，拒绝bool。 | FLOAT | - |
 | `kvr_scale` | 可选属性 | 默认1.0；KV归一化后的乘子，不缩放KR；数值要求与qr_scale一致。 | FLOAT | - |
 | `rope_mode` | 可选属性 | 默认RopeMode.ROPE_INTERLEAVE_HALF（1）；支持NO_ROPE（0）、ROPE_INTERLEAVE_HALF（1）和ROPE_HALF（2）。 | 枚举 | - |
 | `return_qr` | 可选属性 | 默认False；为True时填充qr输出槽位。 | BOOL | - |
 | `q` | 输出 | Q-NoPE与Q-RoPE拼接，每头512+Dr个值。Shape为`(T,N,512+Dr)`。 | qkv_quant_mode=0/1:BFLOAT16; qkv_quant_mode=2:FLOAT8_E4M3FN; qkv_quant_mode=3:UINT8 | ND |
 | `descale_q` | 输出 | Q反量化乘子；qkv_quant_mode=2且T=0时返回形状为`(0,N,1)`的空Tensor。qkv_quant_mode=0/1，或qkv_quant_mode=3且T=0时，返回形状为`(0,)`的空Tensor。Shape为`qkv_quant_mode=2:(T,N,1); qkv_quant_mode=3,T>0:(1,); otherwise:(0,)`。 | FLOAT | ND |
-| `qr` | 输出 | 仅return_qr=True时填充，否则Shape为(0,)。Shape为`return_qr=True:(T,q_lora); otherwise:(0,)`。 | MXFP8:FLOAT8_E4M3FN; HiF8:UINT8 | ND |
-| `descale_qr` | 输出 | QR反量化乘子；未输出QR或HiF8空输入时为空。Shape为`QR+MXFP8:(T,q_lora/32); QR+HiF8,T>0:(1,); otherwise:(0,)`。 | MXFP8:FLOAT8_E8M0; HiF8:FLOAT | ND |
+| `qr` | 输出 | 仅return_qr=True时填充，否则Shape为(0,)。Shape为`return_qr=True:MXFP8/HiF8:(T,q_lora); HiF4:(T,q_lora/2); otherwise:(0,)`。 | MXFP8:FLOAT8_E4M3FN; HiF8/HiF4:UINT8 | ND |
+| `descale_qr` | 输出 | QR反量化乘子；未输出QR或HiF8空输入时为空。Shape为`QR+MXFP8:(T,q_lora/32); QR+HiF4:(T,q_lora/64); QR+HiF8,T>0:(1,); otherwise:(0,)`。 | MXFP8:FLOAT8_E8M0; HiF8/HiF4:FLOAT | ND |
 
 表中`wqa`、`wqb`、`wkva`的Shape均指Python可见的逻辑形状（`Tensor.shape`），三者须全部使用ND或全部使用FRACTAL_NZ。ND按`(输出维度,输入维度)`传入；NZ按`(输入维度,输出维度)`传入转置后的同一组权重，并采用实际的FRACTAL_NZ存储。仅转置或reshape不能完成NZ格式转换。
+
+HiF4的激活、权重和`qr`形状均为打包后的字节载体形状。ND权重沿K轴打包，NZ权重在同一K位置沿输出通道打包。激活及`qr`沿最后一维打包。每对值中的第一个值位于低4位。HiF4的`descale_x`、`descale_wqa`、`descale_wqb`、`descale_wkva`和`descale_qr`以FLOAT按位存放scale字，读取时须保留原始位模式。
 
 Cache为单一合并Buffer，Q-NoPE和Q-RoPE拼为一个q输出。
 
@@ -103,6 +113,7 @@ Cache为单一合并Buffer，Q-NoPE和Q-RoPE拼为一个q输出。
 | --- | --- | --- |
 | `w_qr_quant_mode` | `WQrQuantMode.A8W8_MXFP8` | 1 |
 | `w_qr_quant_mode` | `WQrQuantMode.A8W8_HIFLOAT8_PER_TENSOR` | 2 |
+| `w_qr_quant_mode` | `WQrQuantMode.A4W4_HIFLOAT4` | 3 |
 | `qkv_quant_mode` | `QkvQuantMode.A16C16` | 0 |
 | `qkv_quant_mode` | `QkvQuantMode.A16C8_KV_NOPE_FP8_E4M3_PER_TOKEN_GROUP_GROUP_SIZE_128_ROPE_BF16_SCALE_FLOAT_KV_CACHE_LAYOUT_N_NOPE_ROPE_SCALE` | 1 |
 | `qkv_quant_mode` | `QkvQuantMode.A8C8_Q_FP8_E4M3_PER_TOKEN_HEAD_KV_FP8_E4M3_PER_TENSOR` | 2 |
@@ -113,24 +124,26 @@ Cache为单一合并Buffer，Q-NoPE和Q-RoPE拼为一个q输出。
 | `rope_mode` | `RopeMode.ROPE_INTERLEAVE_HALF` | 1 |
 | `rope_mode` | `RopeMode.ROPE_HALF` | 2 |
 
-| `w_qr_quant_mode` | 支持的 `qkv_quant_mode` 值 |
+| `w_qr_quant_mode` | 支持的`qkv_quant_mode`值 |
 | --- | --- |
 | MXFP8（1） | 0、1、2 |
 | HiF8（2） | 0、3 |
+| HiF4（3） | 0、2 |
 
 ## 约束说明
 
 - `T >= 0`；`dim`为1024～8192内的256倍数；`q_lora`为640、1024、1536或2048；`N`为1～128；`(Dn,Dr)`为`(128,64)`、`(192,64)`或`(256,0)`；KV低秩维度固定为512。
-- `kv_cache`的Shape为`(block_num,block_size,1,Dcache)`：`block_num`为Cache块数，须为正整数；`block_size`为每个Cache块容纳的token数，合法取值为16、32、48、…、1024（含两端）。qkv_quant_mode=1仅支持PA_BSND（0），qkv_quant_mode=0/2/3支持PA_BSND/PA_NZ。输入只接受合轴的`(T,dim)`。
+- `kv_cache`的Shape为`(block_num,block_size,1,Dcache)`：`block_num`为Cache块数，须为正整数；`block_size`为每个Cache块容纳的token数，合法取值为16、32、48、…、1024（含两端）。qkv_quant_mode=1仅支持PA_BSND（0），qkv_quant_mode=0/2/3支持PA_BSND/PA_NZ。输入形状见参数表。
 - 所有输入位于同一NPU。除Cache外均须连续；Cache内侧stride为`(Dcache,Dcache,1)`，且`stride(0) >= block_size*Dcache`，支持首轴间隙及非零storage offset。未命中槽位和页间空隙的字节保持不变。
-- `qkv_quant_mode=1` 时，Cache Tensor 的 FP8 dtype 用作字节载体。每个槽位依次存放 512 字节 E4M3FN NoPE、`2 * Dr` 字节 BF16 RoPE 和 16 字节 FP32 descale。NoPE 每 128 个元素为一组，读取时把解码后的 FP8 值乘以对应的组 descale。
+- `qkv_quant_mode=1`时，Cache Tensor的FP8 dtype用作字节载体。每个槽位依次存放512字节E4M3FN NoPE、`2 * Dr`字节BF16 RoPE和16字节FP32 descale。NoPE每128个元素为一组，读取时把解码后的FP8值乘以对应的组descale。
 - 调用方需自行保证非负Cache索引小于`block_num*block_size`且唯一，算子不回读或检查索引值，越界可能会触发AICore error。负索引仅跳过Cache写入，对应token仍参与Q/QR及全局量化统计。
 - `Dr=0`必须指定`NO_ROPE`；执行RoPE时sin/cos必须成对传入。禁用时可同时为None，若传入仍检查Shape及类型。
-- `ROPE_INTERLEAVE_HALF (1)` 按索引 `(2i, 2i+1)` 配对，旋转后的两个分量分别写入输出的前半区和后半区。`ROPE_HALF (2)` 按索引 `(i, i+Dr/2)` 配对，旋转结果仍按前后半区存放。两种模式的 `rope_sin` 和 `rope_cos` 均为 `(T, Dr)`，系数的列与输出的列对应。
+- `ROPE_INTERLEAVE_HALF (1)`按索引`(2i, 2i+1)`配对，旋转后的两个分量分别写入输出的前半区和后半区。`ROPE_HALF (2)`按索引`(i, i+Dr/2)`配对，旋转结果仍按前后半区存放。两种模式的`rope_sin`和`rope_cos`均为`(T, Dr)`，系数的列与输出的列对应。
 - `norm_eps`转FP32后须有限且大于0；`qr_scale/kvr_scale`须为有限FP32，允许0和负数，均拒绝bool。qkv_quant_mode=2/3时，调用方须保证`quant_scale_kv`为有限值，允许0和负数。qkv_quant_mode=0/1时必须为None。算子只检查Tensor元数据。
 - `T=0`仍校验元信息，按接口返回空输出，不启动计算Kernel，Cache不变。qkv_quant_mode=0、2、3的Cache宽度为`512+Dr`，qkv_quant_mode=1为`512+2*Dr+16`。
 - 支持Decode/Prefill推理，原地更新`kv_cache`，不提供自动求导。输出和按阶段复用的临时空间由内部申请，无外部out/workspace参数；非空调用要求当前Stream具有有效MIX核资源。
-- MXFP8 激活和权重的 descale 必须为 E8M0，不支持 UINT8。权重 descale 的格式须与对应权重一致。NZ descale 须为独立分配的 FRACTAL_NZ Tensor，storage offset 为 0，底层存储大小须与 descale 数据量一致。HiF8 权重无论使用 ND 还是 NZ，权重 descale 均为 ND FP32。
+- MXFP8激活和权重的descale必须为E8M0，不支持UINT8。权重descale的格式须与对应权重一致。NZ descale须为独立分配的FRACTAL_NZ Tensor，storage offset为0，底层存储大小须与descale数据量一致。HiF8权重无论使用ND还是NZ，权重descale均为ND FP32。
+- HiF4（`w_qr_quant_mode=3`）仅支持Ascend 960DT，且`qkv_quant_mode`仅可取0或2。
 
 ## 调用说明
 
@@ -138,7 +151,7 @@ Cache为单一合并Buffer，Q-NoPE和Q-RoPE拼为一个q输出。
 | --- | --- | --- |
 | PyTorch API | [Eager/ACLGraph/NPUGraph-EX](docs/torchapi_quant_mla_prolog.md#调用示例) | [quant_mla_prolog](docs/torchapi_quant_mla_prolog.md) |
 
-通过`cann_ops_transformer.quant_mla_prolog`调用，显式指定`w_qr_quant_mode`和`qkv_quant_mode`。输入与Cache须位于同一NPU，`kv_cache`原地更新。 两种调用入口均可传给 `torch.compile` 的 `npugraph_ex` 后端，包括 `cann_ops_transformer.ops.quant_mla_prolog`。
+通过`cann_ops_transformer.quant_mla_prolog`调用，显式指定`w_qr_quant_mode`和`qkv_quant_mode`。输入与Cache须位于同一NPU，`kv_cache`原地更新。两种调用入口均可传给`torch.compile`的`npugraph_ex`后端，包括`cann_ops_transformer.ops.quant_mla_prolog`。
 
 ## 参考资源
 

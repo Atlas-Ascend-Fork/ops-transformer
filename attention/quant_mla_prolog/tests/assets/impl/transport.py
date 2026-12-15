@@ -45,15 +45,30 @@ def to_torch(value):
     if value is None:
         return None
     if torch.is_tensor(value):
-        return value.view(torch.uint8) if is_hif8(value) else value
+        if is_hif8(value) or "float4_e1m2" in str(value.dtype):
+            return value.view(torch.uint8)
+        return value
     arr = np.asarray(value)
     name = str(arr.dtype)
+    if name in ("float4_e1m2", "hifloat4"):
+        # TTK NumPy stores one E1M2 code per element. The even element is low.
+        if not arr.ndim or arr.shape[-1] % 2:
+            raise ValueError(f"HiF4 needs an even last dimension, got {arr.shape}")
+        codes = np.ascontiguousarray(arr).view(np.uint8)
+        packed = (codes[..., ::2] & 0x0F) | ((codes[..., 1::2] & 0x0F) << 4)
+        return torch.from_numpy(packed)
     if "hifloat8" in name:
         return torch.from_numpy(arr.view(np.uint8))
     if "bfloat16" in name:
         return torch.from_numpy(arr.view(np.uint16)).view(torch.bfloat16)
-    if name == "float8_e4m3fn":
+    if "float8_e4m3fn" in name:
         return torch.from_numpy(arr.view(np.uint8)).view(torch.float8_e4m3fn)
+    if "float8_e5m2" in name:
+        return torch.from_numpy(arr.view(np.uint8)).view(torch.float8_e5m2)
+    if "e8m0" in name:
+        native = getattr(torch, "float8_e8m0fnu", None)
+        raw = torch.from_numpy(arr.view(np.uint8))
+        return raw.view(native) if native is not None else raw
     return torch.from_numpy(arr)
 
 
@@ -64,17 +79,19 @@ def normalize_hif8(value):
     """
     if not is_hif8(value):
         return
-    if torch.is_tensor(value):
-        real = value.detach().cpu().float().contiguous()
-    else:
-        real = torch.from_numpy(
-            np.ascontiguousarray(np.asarray(value).astype(np.float32))
-        )
-    codes = reference()._hif8_encode_raw(real).reshape(real.shape)
-    if torch.is_tensor(value):
-        value.view(torch.uint8).copy_(codes.to(value.device))
-    else:
-        np.asarray(value).view(np.uint8)[...] = codes.numpy()
+    # All finite encodings round-trip exactly. Avoid materializing a full
+    # FP32 copy and the encoder scratch space for multi-GiB weights/cache.
+    raw = (
+        value.view(torch.uint8)
+        if torch.is_tensor(value)
+        else np.asarray(value).view(np.uint8)
+    )
+    rows = max(1, (1 << 22) // max(1, int(np.prod(raw.shape[1:]))))
+    for start in range(0, len(raw), rows):
+        part = raw[start : start + rows]
+        part[part == 0x80] = 0
+        part[part == 0x6F] = 0x6E
+        part[part == 0xEF] = 0xEE
 
 
 def remember_cache(value, key):
@@ -85,25 +102,25 @@ def remember_cache(value, key):
     if torch.is_tensor(value):
         host = to_torch(value)
     else:
-        from ttk.core_modules.common.backend.torch_backend import np_to_torch_inputs
-
         arr = np.asarray(value)
-        root = arr
-        while isinstance(root.base, np.ndarray):
-            root = root.base
-        raw = root.view(np.uint8) if is_hif8(arr) else root
-        offset = (arr.ctypes.data - root.ctypes.data) // arr.dtype.itemsize
-        strides = tuple(s // arr.dtype.itemsize for s in arr.strides)
-        meta = SimpleNamespace(
-            np_storages=[raw],
-            flat_tensor_view_shapes=[arr.shape],
-            flat_tensor_dtypes=["uint8" if is_hif8(arr) else str(arr.dtype)],
-            flat_view_stride=lambda _: strides,
-            flat_view_offset=lambda _: offset,
-        )
-        host = np_to_torch_inputs(meta, [arr.view(np.uint8) if is_hif8(arr) else arr])[
-            0
-        ]
+        # numpy.as_strided inserts a DummyArray between the view and the
+        # original storage. Follow it as well as NumPy's dtype proxy views.
+        root = base = arr
+        while getattr(base, "base", None) is not None:
+            base = base.base
+            if isinstance(base, np.ndarray):
+                root = base
+        if not root.flags.c_contiguous:
+            raise ValueError("expected a contiguous backing store for the Cache")
+        offset = (arr.ctypes.data - root.ctypes.data) // arr.itemsize
+        strides = tuple(s // arr.itemsize for s in arr.strides)
+        raw = torch.from_numpy(root.view(np.uint8).reshape(-1))
+        if "bfloat16" in str(arr.dtype):
+            raw = raw.view(torch.bfloat16)
+        elif arr.itemsize != 1:
+            raise ValueError(f"unexpected HiF8-path Cache dtype {arr.dtype}")
+        host = raw.as_strided(arr.shape, strides, offset)
+    _HOST_CACHE.clear()
     _HOST_CACHE[key] = host
 
 
@@ -144,7 +161,7 @@ def loaded_cache_host(value, key):
     stride = (
         strides[11]
         if strides and strides[11] is not None
-        else tuple(np.empty(shape, dtype=np.uint8).strides)
+        else (shape[1] * shape[3], shape[3], shape[3], 1)
     )
     offset = (offsets[11] or 0) if offsets else 0
     # 保护区按参考字节哨兵初始化；逻辑行从已加载输入复制，不重新采样或编码。
@@ -163,6 +180,7 @@ def loaded_cache_host(value, key):
     )
     host = np_to_torch_inputs(meta, [storage])[0]
     host.copy_(to_torch(value).detach().cpu())
+    _HOST_CACHE.clear()
     _HOST_CACHE[key] = host
     return host
 
@@ -182,6 +200,7 @@ def prepare_device_cache(value, key, declared_dtype=None):
     prepared = NpuTorchBackend()._clone_full_storage(host, value.device)
     # 保留 TTK 绑定的同一参数对象，仅调整接口 dtype 与底层存储表示。
     value.data = prepared
+    _HOST_CACHE.pop(key, None)
     return value
 
 

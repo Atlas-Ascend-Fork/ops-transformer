@@ -7,7 +7,9 @@
 # See LICENSE in the root of the software repository for the full text of the License.
 
 from enum import IntEnum as _IntEnum
+from importlib import import_module
 import math as _math
+from pathlib import Path
 import reprlib as _reprlib
 import struct as _struct
 from typing import Optional as _Optional
@@ -56,7 +58,7 @@ _W_QR_QUANT_MODE_VALUES = tuple((_m.value for _m in WQrQuantMode))
 _QKV_QUANT_MODE_VALUES = tuple((_m.value for _m in QkvQuantMode))
 _CACHE_MODE_VALUES = tuple((_m.value for _m in CacheMode))
 _ROPE_MODE_VALUES = tuple((_m.value for _m in RopeMode))
-_VALID_PAIRS = {(0, 1), (0, 2), (1, 1), (2, 1), (3, 2)}
+_VALID_PAIRS = {(0, 1), (0, 2), (1, 1), (2, 1), (3, 2), (0, 3), (2, 3)}
 _SUPPORTED_W_QR_MODE_LABELS = ", ".join(
     _mode_label(WQrQuantMode(mode))
     for mode in sorted({weight for _, weight in _VALID_PAIRS})
@@ -242,20 +244,6 @@ def _validate_modes(w_qr_quant_mode, qkv_quant_mode, cache_mode, rope_mode):
             for query_mode, weight_mode in sorted(_VALID_PAIRS)
             if query_mode == qkv_quant_mode
         )
-        if w_qr_quant_mode == WQrQuantMode.A4W4_HIFLOAT4.value:
-            reason = (
-                f"A4W4_HIFLOAT4 is not implemented. Use {allowed} with "
-                f"qkv_quant_mode={_mode_label(QkvQuantMode(qkv_quant_mode))}"
-            )
-            raise _validation_error(
-                NotImplementedError,
-                parameter="w_qr_quant_mode",
-                diagnostic=(
-                    "error_for_invalid_value_with_reason",
-                    _mode_label(WQrQuantMode.A4W4_HIFLOAT4),
-                    reason,
-                ),
-            )
         raise _validation_error(
             "INVALID_ARGUMENT",
             parameter="w_qr_quant_mode/qkv_quant_mode",
@@ -296,12 +284,16 @@ def _output_specs(T, N, q_lora, Dr, w_qr_quant_mode, qkv_quant_mode, return_qr):
         if qkv_quant_mode == 3
         else (0,)
     )
-    qr_shape = (T, q_lora) if return_qr else (0,)
-    descale_qr_shape = (
-        ((T, q_lora // 32) if w_qr_quant_mode == 1 else (int(T != 0),))
-        if return_qr
-        else (0,)
-    )
+    if not return_qr:
+        qr_shape = descale_qr_shape = (0,)
+    elif w_qr_quant_mode == WQrQuantMode.A4W4_HIFLOAT4.value:
+        qr_shape = (T, q_lora // 2)
+        descale_qr_shape = (T, q_lora // 64)
+    else:
+        qr_shape = (T, q_lora)
+        descale_qr_shape = (
+            (T, q_lora // MX_GROUP_ELEMENTS) if w_qr_quant_mode == 1 else (int(T != 0),)
+        )
     return (
         ((T, N, KV_ELEMENTS + Dr), q_dtype),
         (descale_q_shape, _torch.float32),
@@ -453,7 +445,7 @@ def _validate_mx_descale_dtypes(x, descales, dtype):
             expected = f"Expected a Tensor with dtype {dtype}"
             if name == "descale_x" and isinstance(x, _torch.Tensor) and x.ndim == 2:
                 T, dim = x.shape
-                expected = f"Expected a Tensor of shape {(T, dim // MX_GROUP_ELEMENTS)} with dtype {_E8}"
+                expected = f"Expected a Tensor of shape {(T, dim // MX_GROUP_ELEMENTS)} with dtype {dtype}"
             raise _validation_error(
                 "INVALID_TYPE",
                 parameter=name,
@@ -474,6 +466,181 @@ def _validate_mx_descale_dtypes(x, descales, dtype):
 def _mx_descale_byte_views(x, descales):
     _validate_mx_descale_dtypes(x, descales, _E8)
     return tuple(scale.view(_torch.uint8) for scale in descales)
+
+
+def _require_size(condition, name, actual, expected):
+    if not condition:
+        raise _validation_error(
+            "INVALID_ARGUMENT",
+            parameter=name,
+            diagnostic=("error_for_invalid_shapesize", str(actual), expected),
+        )
+
+
+def _validate_fake_tensor(name, tensor, shape, dtype, device, *, cache=False):
+    _require_rank(name, tensor, len(shape), shape)
+    if tuple(tensor.shape) != shape:
+        raise _validation_error(
+            "INVALID_ARGUMENT",
+            parameter=name,
+            diagnostic=(
+                "error_for_invalid_shape",
+                str(tuple(tensor.shape)),
+                str(shape),
+            ),
+        )
+    if tensor.dtype not in (dtype if isinstance(dtype, tuple) else (dtype,)):
+        raise _validation_error(
+            "INVALID_TYPE",
+            parameter=name,
+            diagnostic=("error_for_invalid_dtype", str(tensor.dtype), str(dtype)),
+        )
+    if tensor.device != device:
+        raise _validation_error(
+            "INVALID_ARGUMENT",
+            parameter=name,
+            diagnostic=(
+                "error_for_invalid_value_with_reason",
+                str(tensor.device),
+                f"Expected the same device as x ({device})",
+            ),
+        )
+    if cache:
+        width = shape[-1]
+        stride = tensor.stride()
+        if tuple(stride[1:]) == (width, width, 1) and stride[0] >= shape[1] * width:
+            return
+        expected = f"(s, {width}, {width}, 1) with s >= {shape[1] * width}"
+    elif tensor.is_contiguous():
+        return
+    else:
+        expected = "contiguous strides"
+    raise _validation_error(
+        "INVALID_ARGUMENT",
+        parameter=name,
+        diagnostic=("error_for_invalid_stride", str(tensor.stride()), expected),
+    )
+
+
+def _validate_fake_projections(
+    x,
+    wqa,
+    wqb,
+    wkva,
+    wkb,
+    descale_x,
+    descale_wqa,
+    descale_wqb,
+    descale_wkva,
+    norm_weight_qa,
+    norm_weight_kva,
+    w_qr_quant_mode,
+    mx_scale_dtype,
+):
+    _require_rank("x", x, 2, "(T, dim)")
+    _require_rank("wkb", wkb, 3, "(N, Dn, 512)")
+    _require_rank("norm_weight_qa", norm_weight_qa, 1, "(q_lora,)")
+    packed = w_qr_quant_mode == WQrQuantMode.A4W4_HIFLOAT4.value
+    factor = 2 if packed else 1
+    T, width = x.shape
+    dim = width * factor
+    N, Dn, _ = wkb.shape
+    q_lora = norm_weight_qa.shape[0]
+    _require_size(
+        1024 <= dim <= 8192 and dim % 256 == 0,
+        "x.shape[1]",
+        dim,
+        "in [1024, 8192] and divisible by 256",
+    )
+    _require_size(
+        q_lora in (640, 1024, 1536, 2048),
+        "norm_weight_qa.shape[0]",
+        q_lora,
+        "one of 640, 1024, 1536, 2048",
+    )
+    _require_size(1 <= N <= 128, "wkb.shape[0]", N, "in [1, 128]")
+    _require_rank("wkva", wkva, 2, "(512 + Dr, dim) in ND or (dim, 512 + Dr) in NZ")
+    # wkva distinguishes the two logical layouts even when wqa or wqb is square.
+    weight_is_nz = wkva.shape[0] == dim
+    Dr = (wkva.shape[1] * factor if weight_is_nz else wkva.shape[0]) - KV_ELEMENTS
+    if (Dn, Dr) not in ((128, 64), (192, 64), (256, 0)):
+        raise _validation_error(
+            "INVALID_ARGUMENT",
+            parameter="wkb/wkva (Dn, Dr)",
+            diagnostic=(
+                "error_for_invalid_shapesizes_with_reason",
+                str((Dn, Dr)),
+                "Supported (Dn, Dr) pairs are (128, 64), (192, 64), and (256, 0)",
+            ),
+        )
+    mx = w_qr_quant_mode == WQrQuantMode.A8W8_MXFP8.value
+    dtype = (_torch.int8, _torch.uint8) if packed else _E4 if mx else _torch.uint8
+    scale_dtype = mx_scale_dtype if mx else _torch.float32
+    device = x.device
+    _validate_fake_tensor("x", x, (T, width), dtype, device)
+    # HiF4 packs 64 values into the same 32 bytes used by one MXFP8 group.
+    x_scale_shape = (T, width // MX_GROUP_ELEMENTS) if mx or packed else (1,)
+    _validate_fake_tensor("descale_x", descale_x, x_scale_shape, scale_dtype, device)
+    for name, weight, scale, outputs, reduction in (
+        ("wqa", wqa, descale_wqa, q_lora, dim),
+        ("wqb", wqb, descale_wqb, N * (Dn + Dr), q_lora),
+        ("wkva", wkva, descale_wkva, KV_ELEMENTS + Dr, dim),
+    ):
+        shape = (
+            (reduction, outputs // factor)
+            if weight_is_nz
+            else (outputs, reduction // factor)
+        )
+        _validate_fake_tensor(name, weight, shape, dtype, device)
+        scale_shape = (1, outputs)
+        if mx or packed:
+            pair_groups = reduction // (2 * MX_GROUP_ELEMENTS * factor)
+            scale_shape = (
+                (pair_groups, outputs, 2) if weight_is_nz else (outputs, pair_groups, 2)
+            )
+        _validate_fake_tensor(
+            f"descale_{name}", scale, scale_shape, scale_dtype, device
+        )
+    _validate_fake_tensor("wkb", wkb, (N, Dn, KV_ELEMENTS), _torch.bfloat16, device)
+    _validate_fake_tensor(
+        "norm_weight_qa", norm_weight_qa, (q_lora,), _torch.float32, device
+    )
+    _validate_fake_tensor(
+        "norm_weight_kva", norm_weight_kva, (KV_ELEMENTS,), _torch.float32, device
+    )
+    return T, N, q_lora, Dr
+
+
+def _validate_fake_cache(kv_cache, cache_index, quant_scale_kv, T, Dr, mode, device):
+    _require_rank("kv_cache", kv_cache, 4, "(block_number, block_size, 1, Dtile)")
+    blocks, block_size = kv_cache.shape[:2]
+    _require_size(blocks > 0, "kv_cache.shape[0]", blocks, "positive")
+    _require_size(
+        16 <= block_size <= 1024 and block_size % 16 == 0,
+        "kv_cache.shape[1]",
+        block_size,
+        "in [16, 1024] and divisible by 16",
+    )
+    width = KV_ELEMENTS + 2 * Dr + 16 if mode == 1 else KV_ELEMENTS + Dr
+    dtype = (_torch.bfloat16, _E4, _E4, _torch.uint8)[mode]
+    _validate_fake_tensor(
+        "kv_cache", kv_cache, (blocks, block_size, 1, width), dtype, device, cache=True
+    )
+    _validate_fake_tensor("cache_index", cache_index, (T,), _torch.int64, device)
+    if mode in (2, 3):
+        _validate_fake_tensor(
+            "quant_scale_kv", quant_scale_kv, (1,), _torch.float32, device
+        )
+    elif quant_scale_kv is not None:
+        raise _validation_error(
+            "INVALID_ARGUMENT",
+            parameter="quant_scale_kv",
+            diagnostic=(
+                "error_for_invalid_value_with_reason",
+                _describe_received_value(quant_scale_kv),
+                f"Expected None when qkv_quant_mode is {mode}",
+            ),
+        )
 
 
 def _fake(
@@ -505,11 +672,12 @@ def _fake(
     _graph_byte_scales=False,
 ):
     _validate_modes(w_qr_quant_mode, qkv_quant_mode, cache_mode, rope_mode)
+    mx_scale_dtype = _torch.uint8 if _graph_byte_scales else _E8
     if w_qr_quant_mode == WQrQuantMode.A8W8_MXFP8.value:
         _validate_mx_descale_dtypes(
             x,
             (descale_x, descale_wqa, descale_wqb, descale_wkva),
-            _torch.uint8 if _graph_byte_scales else _E8,
+            mx_scale_dtype,
         )
     if type(return_qr) is not bool:
         raise _validation_error(
@@ -522,28 +690,24 @@ def _fake(
             ),
         )
     _validate_scalars(norm_eps, qr_scale, kvr_scale)
-    _require_rank("x", x, 2, "(T, dim)")
-    _require_rank("wkb", wkb, 3, "(N, Dn, 512)")
-    _require_rank("norm_weight_qa", norm_weight_qa, 1, "(q_lora,)")
-    if kv_cache is None:
-        _require_rank("kv_cache", kv_cache, 4, "(block_number, block_size, 1, Dtile)")
-    T, dim = x.shape
-    N, Dn, _ = wkb.shape
-    Dr = 0 if Dn == 256 else 64
-    # wkva is (512 + Dr, dim) in ND and (dim, 512 + Dr) in FRACTAL_NZ.
-    if isinstance(wkva, _torch.Tensor) and wkva.ndim == 2 and dim in wkva.shape:
-        Dr = wkva.shape[0 if wkva.shape[1] == dim else 1] - KV_ELEMENTS
-        if (Dn, Dr) not in ((128, 64), (192, 64), (256, 0)):
-            raise _validation_error(
-                "INVALID_ARGUMENT",
-                parameter="wkb/wkva (Dn, Dr)",
-                diagnostic=(
-                    "error_for_invalid_shapesizes_with_reason",
-                    str((Dn, Dr)),
-                    "Supported (Dn, Dr) pairs are (128, 64), (192, 64), and (256, 0)",
-                ),
-            )
-    q_lora = norm_weight_qa.shape[0]
+    T, N, q_lora, Dr = _validate_fake_projections(
+        x,
+        wqa,
+        wqb,
+        wkva,
+        wkb,
+        descale_x,
+        descale_wqa,
+        descale_wqb,
+        descale_wkva,
+        norm_weight_qa,
+        norm_weight_kva,
+        w_qr_quant_mode,
+        mx_scale_dtype,
+    )
+    _validate_fake_cache(
+        kv_cache, cache_index, quant_scale_kv, T, Dr, qkv_quant_mode, x.device
+    )
     if Dr == 0 and rope_mode != RopeMode.NO_ROPE.value:
         raise _validation_error(
             "INVALID_ARGUMENT",
@@ -571,6 +735,14 @@ def _graph_fake(*args, **attrs):
     if weight_mode == WQrQuantMode.A8W8_MXFP8.value:
         descale_qr = descale_qr.view(_torch.uint8)
     return (q, descale_q, qr, descale_qr)
+
+
+def _is_graph_capturing(device):
+    npu = _torch.npu
+    if device.index is None or device.index == npu.current_device():
+        return npu.is_current_stream_capturing()
+    with npu.device(device):
+        return npu.is_current_stream_capturing()
 
 
 def quant_mla_prolog(
@@ -628,12 +800,18 @@ def quant_mla_prolog(
     cache_mode = _mode_value("cache_mode", cache_mode, CacheMode)
     rope_mode = _mode_value("rope_mode", rope_mode, RopeMode)
     _validate_modes(w_qr_quant_mode, qkv_quant_mode, cache_mode, rope_mode)
+    if (
+        w_qr_quant_mode == WQrQuantMode.A4W4_HIFLOAT4.value
+        and not _torch.compiler.is_compiling()
+        and _architecture(x) != "arch92"
+    ):
+        raise NotImplementedError("A4W4_HIFLOAT4 requires Ascend960")
     graph_execution = _torch.compiler.is_compiling() or (
         isinstance(x, _torch.Tensor)
         and x.device.type in ("npu", "privateuseone")
         and x.ndim > 0
         and x.shape[0] != 0
-        and _torch.npu.is_current_stream_capturing()
+        and _is_graph_capturing(x.device)
     )
     if graph_execution and w_qr_quant_mode == WQrQuantMode.A8W8_MXFP8.value:
         descale_x, descale_wqa, descale_wqb, descale_wkva = _mx_descale_byte_views(
@@ -695,21 +873,40 @@ impl(get_as_library(), "quant_mla_prolog", "Meta")(_fake)
 impl(get_as_library(), "_quant_mla_prolog_graph", "Meta")(_graph_fake)
 
 
-@impl(get_as_library(), "quant_mla_prolog", "PrivateUse1")
-def _dispatch_eager(*values, **attributes):
-    from .op_dsl import quant_mla_prolog as implementation
+_DSL_PREFIX = ".op_dsl" if Path(__file__).with_name("op_dsl").is_dir() else "..op_dsl"
 
+
+def _architecture(x=None):
+    device = getattr(x, "device", None)
+    if device is None or device.type not in ("npu", "privateuseone"):
+        device = _torch.npu.current_device()
+    name = _torch.npu.get_device_properties(device).name.upper()
+    if name.startswith("ASCEND950"):
+        return "arch35"
+    if name.startswith("ASCEND960"):
+        return "arch92"
+    raise ValueError(f"quant_mla_prolog DSL does not support device {name}")
+
+
+def _dsl_module(x=None):
+    return import_module(
+        f"{_DSL_PREFIX}.{_architecture(x)}.quant_mla_prolog", __package__
+    )
+
+
+@impl(get_as_library(), "quant_mla_prolog", "PrivateUse1")
+def _dispatch_eager(x, *values, **attributes):
+    implementation = _dsl_module(x)
     return implementation.call_torch_with_dfx(
-        implementation.execute_async, *values, **attributes
+        implementation.execute_async, x, *values, **attributes
     )
 
 
 @impl(get_as_library(), "_quant_mla_prolog_graph", "PrivateUse1")
-def _dispatch_graph(*values, **attributes):
-    from .op_dsl import quant_mla_prolog as implementation
-
+def _dispatch_graph(x, *values, **attributes):
+    implementation = _dsl_module(x)
     return implementation.call_torch_with_dfx(
-        implementation.execute_graph, *values, **attributes
+        implementation.execute_graph, x, *values, **attributes
     )
 
 
@@ -720,11 +917,10 @@ def _functional_fake(*args, **attrs):
 
 
 @impl(get_as_library(), "_quant_mla_prolog_functional", "PrivateUse1")
-def _dispatch_functional(*args, **attrs):
-    from .op_dsl import quant_mla_prolog as implementation
-
+def _dispatch_functional(x, *args, **attrs):
+    implementation = _dsl_module(x)
     return implementation.call_torch_with_dfx(
-        implementation.execute_graph, *args, functional=True, **attrs
+        implementation.execute_graph, x, *args, functional=True, **attrs
     )
 
 

@@ -73,21 +73,55 @@ def _pytest_hif8(tensor, sigma, salt):
     values = torch.randn(tuple(tensor.shape), dtype=torch.float32, generator=generator)
     codes = g._hif8_encode_raw(values * sigma).reshape(tuple(tensor.shape))
     if torch.is_tensor(tensor):
-        tensor.copy_(codes.view(torch.uint8).reshape(tuple(tensor.shape)))
+        tensor.view(torch.uint8).copy_(codes)
     else:
-        tensor.view(np.uint8)[...] = codes.numpy().view(np.uint8)
+        tensor.view(np.uint8)[...] = codes.numpy()
 
 
 def _pytest_hif8_descales(descale_x, descale_wqa, descale_wqb, descale_wkva):
     """激活 descale 为 [0.5]，权重 descale 为 linspace(0.5,1.5,O) 的 (1,O) 视图。"""
-    descale_x.fill_(0.5)
+    _assign(descale_x, 0.5)
     for scale in (descale_wqa, descale_wqb, descale_wkva):
         width = int(scale.shape[-1])
-        scale.copy_(
-            torch.linspace(0.5, 1.5, width, dtype=torch.float32)
-            .reshape(1, width)
-            .expand_as(scale)
+        _assign(
+            scale,
+            torch.linspace(0.5, 1.5, width, dtype=torch.float32).reshape(1, width),
         )
+
+
+def _legacy_hif8_inputs(tensors, ranges, formats, dtypes):
+    """旧 PA 表用 uint8 保存 HiF8 字节，实数区间按整数生成会使整块权重变为零。"""
+    if not formats or len(formats) <= 11 or formats[11] not in ("PA_BSND", "PA_NZ"):
+        return
+    if (
+        not dtypes
+        or tuple(dtypes[:4]) != ("uint8",) * 4
+        or not ranges
+        or len(ranges) < 4
+    ):
+        return
+    bounds = ranges[:4]
+    if not all(isinstance(pair, (tuple, list)) and len(pair) == 2 for pair in bounds):
+        return
+    if not all(
+        v is not None and np.isfinite(float(v)) for pair in bounds for v in pair
+    ):
+        return
+    if all(0 <= v <= 255 and int(v) == v for pair in bounds for v in pair):
+        return  # 显式字节区间保留 TTK 原值。
+
+    # 复用 TTK 用例级播种，不推进全局随机流。按行分块，写回原始视图。
+    rng = np.random.RandomState(0)
+    rng.set_state(np.random.get_state())
+    encode = _golden_reference()._hif8_encode_raw
+    for tensor, (low, high) in zip(tensors, bounds):
+        rows = max(1, (1 << 20) // tensor.shape[1])
+        for start in range(0, len(tensor), rows):
+            part = tensor[start : start + rows]
+            values = rng.uniform(low, high, tuple(part.shape)).astype(np.float32)
+            if start == 0 and values.size >= 2:
+                values.flat[:2] = low, high
+            _assign(part, encode(torch.from_numpy(values)))
 
 
 def _assign(target, values):
@@ -100,10 +134,12 @@ def _assign(target, values):
 
 # 按激活及三个权重的抽样顺序设置参考编码范围。
 # 激活编码 randint(124,128)，即 124..127，不含 NaN。
-# 权重编码 randint(125,129)，即 125..128，包含 NaN 编码 0x80。
+# 权重编码 randint(125,129)，即 125..128，0x80 表示 2.0。
 _E8M0_CODE_RANGES_PYTEST = ((124, 127), (125, 128), (125, 128), (125, 128))
 _E8M0_CODE_RANGES_UNIFORM = ((120, 128),) * 4
 _E8M0_CODE_RANGES_FIXED = ((120, 128),) * 4  # 四个 descale 的统一编码范围为 120..128。
+# 旧表以 FP32 极值标记 E8M0 的有限边界，最大有限编码 254 表示 2^127。
+_E8M0_REAL_BOUNDS = {2.0**-127: 0, 2.0**127: 254, float(np.finfo(np.float32).max): 254}
 
 
 def _is_e8m0_like(tensor):
@@ -121,8 +157,15 @@ def _e8m0_ranges_from(input_ranges, fallback):
         if input_ranges and index < len(input_ranges):
             declared = input_ranges[index]
         if isinstance(declared, (list, tuple)) and len(declared) >= 2:
-            low, high = int(declared[0]), int(declared[1])
-            ranges.append((low, high))
+            low, high = declared[:2]
+            if low == high and low > 0:
+                # CSV 十进制端点先舍入到 FP32，普通字节范围仍走原来的严格校验。
+                low = high = _E8M0_REAL_BOUNDS.get(float(np.float32(low)), low)
+            if not (0 <= low <= high <= 255 and int(low) == low and int(high) == high):
+                raise ValueError(
+                    f"Expected E8M0 byte range for descale slot {index}, got {declared}"
+                )
+            ranges.append((int(low), int(high)))
         else:
             ranges.append(fallback[offset])
     return tuple(ranges)
@@ -132,7 +175,7 @@ def _rewrite_e8m0_codes(descales, ranges):
     """向原生 E8M0 descale 张量写入原始字节编码。
 
     TTK 将 input_data_ranges 解释为 scale 数值，编码范围 (120,128) 会被量化到 2^6 附近。
-    此钩子按形状生成确定性、幂等的字节编码，覆盖已生成的 scale，得到 0x78..0x80 载荷。
+    此钩子按声明的闭区间生成确定性、幂等的字节编码，包括 E8M0 的边界码。
     """
     for salt, (tensor, (low, high)) in enumerate(zip(descales, ranges)):
         if not _is_e8m0_like(tensor):
@@ -144,6 +187,29 @@ def _rewrite_e8m0_codes(descales, ranges):
             tensor.view(torch.uint8)[...] = torch.as_tensor(codes)
         else:
             tensor.view(np.uint8)[...] = codes
+
+
+def _rewrite_hif4_scales(descales, reference):
+    for slot, scale in enumerate(descales, start=5):
+        shape = tuple(scale.shape)
+        valid = len(shape) == 2 if slot == 5 else len(shape) == 3 and shape[-1] == 2
+        if not valid or not reference._is_hif4_scale(scale):
+            raise ValueError(
+                f"Invalid HiF4 descale at slot {slot}: {scale.dtype} {shape}"
+            )
+        # Match the arch92 reference's E6M2, E8 and E16 fields in logical order.
+        logical = (shape[0], int(np.prod(shape[1:])))
+        rng = np.random.default_rng(zlib.crc32(str((slot, logical)).encode()))
+        words = (
+            rng.integers(43, 52, size=logical, dtype=np.uint32) * 4
+            + rng.integers(0, 4, size=logical, dtype=np.uint32)
+            | (rng.integers(0, 256, size=logical, dtype=np.uint32) << 8)
+            | (rng.integers(0, 65536, size=logical, dtype=np.uint32) << 16)
+        ).reshape(shape)
+        if torch.is_tensor(scale):
+            scale.view(torch.int32).copy_(torch.from_numpy(words.view(np.int32)))
+        else:
+            scale.view(np.uint32)[...] = words
 
 
 def _rewrite_cache_index(cache_index, kv_cache, rule):
@@ -214,6 +280,7 @@ def customize_inputs(
     cache_index_rule="unique",
     hif8_input_style="range",
     e8m0_input_style="fixed",
+    hif4_scale_input_style="fixed",
     **kwargs,
 ):
     """按规则准备 cache_index、HiF8 输入及 E8M0 descale。
@@ -224,12 +291,17 @@ def customize_inputs(
 
     e8m0_input_style：fixed 默认对四个 descale 写入编码 120..128；csv 使用 5..8 槽位范围；
     ttk 保留框架结果，仅适用于框架按编码采样的情形；pytest 对激活使用 124..127，
-    对权重使用 125..128，后者包含 NaN 编码 0x80；code 对四槽使用统一编码范围 120..128；
+    对权重使用 125..128，其中 0x80 表示 2.0；code 对四槽使用统一编码范围 120..128；
     scale 保留框架按实数 scale 生成的结果，例如范围 (0.0078125,2.0)。
     编码通过 uint8 视图写入，dtype 保持为原生 float8_e8m0。
+
+    hif4_scale_input_style：fixed 生成确定性的打包 scale；preserve 保留输入的原始位。
     """
     import quant_mla_ttk_ops as adapter
 
+    qkv_quant_mode = adapter._mode_int("qkv_quant_mode", qkv_quant_mode)
+    w_qr_quant_mode = adapter._mode_int("w_qr_quant_mode", w_qr_quant_mode)
+    adapter.validate_cache_scale(quant_scale_kv, qkv_quant_mode)
     transport = adapter._transport()
     for value in (x, wqa, wqb, wkva, kv_cache):
         if transport.is_hif8(value):
@@ -243,13 +315,29 @@ def customize_inputs(
     if _is_tensor(cache_index) and _is_tensor(kv_cache):
         _rewrite_cache_index(cache_index, kv_cache, cache_index_rule)
 
+    if w_qr_quant_mode == 3:
+        if hif4_scale_input_style == "fixed":
+            _rewrite_hif4_scales(
+                (descale_x, descale_wqa, descale_wqb, descale_wkva),
+                transport.reference(),
+            )
+        elif hif4_scale_input_style != "preserve":
+            raise ValueError("hif4_scale_input_style must be fixed or preserve")
+
     e8m0_style, hif8_style = _validate_styles(e8m0_input_style, hif8_input_style)
+    if w_qr_quant_mode == 2 and hif8_style == "range":
+        _legacy_hif8_inputs(
+            (x, wqa, wqb, wkva),
+            kwargs.get("input_ranges"),
+            kwargs.get("tensor_formats"),
+            kwargs.get("tensor_dtypes"),
+        )
     if e8m0_style in ("fixed", "csv", "pytest", "code") and w_qr_quant_mode == 1:
         if e8m0_style == "fixed":
             ranges = _E8M0_CODE_RANGES_FIXED
         elif e8m0_style == "csv":
             ranges = _e8m0_ranges_from(
-                kwargs.get("input_ranges"), _E8M0_CODE_RANGES_PYTEST
+                kwargs.get("input_ranges"), _E8M0_CODE_RANGES_FIXED
             )
         elif e8m0_style == "pytest":
             ranges = _E8M0_CODE_RANGES_PYTEST
@@ -268,9 +356,9 @@ def customize_inputs(
             if _is_tensor(tensor):
                 _pytest_hif8(tensor, sigma, salt + 1)
         if all(
-            torch.is_tensor(t)
-            for t in (descale_x, descale_wqa, descale_wqb, descale_wkva)
+            _is_tensor(t) for t in (descale_x, descale_wqa, descale_wqb, descale_wkva)
         ):
             _pytest_hif8_descales(descale_x, descale_wqa, descale_wqb, descale_wkva)
-        if qkv_quant_mode == 3 and torch.is_tensor(kv_cache):
-            kv_cache.fill_(_HIF8_CACHE_FILL)
+        if qkv_quant_mode == 3 and _is_tensor(kv_cache):
+            # Fill the code, not the floating-point value 53, also for semantic HiF8.
+            transport.to_torch(kv_cache).view(torch.uint8).fill_(_HIF8_CACHE_FILL)

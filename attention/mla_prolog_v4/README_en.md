@@ -4,6 +4,7 @@
 
 | Product | Supported |
 | --- | --- |
+| <term>Ascend 960DT products</term> | √ |
 | <term>Ascend 950PR&950DT products</term> | √ |
 | <term>Atlas A3 products</term> | × |
 | <term>Atlas A2 products</term> | × |
@@ -40,7 +41,9 @@ $$
 
 Before output encoding, Q concatenates Q-NoPE and Q-RoPE. Both normalization paths share epsilon. KR is neither normalized nor multiplied by `kvr_scale`; Wkb applies only to Q-NoPE.
 
-Matrix projections accumulate in FP32. The BF16 input implementation retains intermediate BF16 conversions of projection and normalization results. In the quantized implementation, Q-NoPE is converted to BF16 before and after Wkb, and RoPE results are converted to BF16. A real-valued matrix chain without these conversions does not reproduce the numerical path.
+Matrix projections accumulate in FP32. The QA projection is rounded to BF16 before RMSNorm. The normalized result is multiplied by `qr_scale` and converted to BF16 for the QB projection. With `return_qr=True`, the operator also returns that BF16 result. The implementation preserves intermediate conversions in projection and normalization.
+
+On Ascend 960DT, when the mean square is large, RMSNorm uses a scaled sum of squares for the denominator and restores the magnitude after the square root. This avoids overflow in the sum of squares for large finite values.
 
 ## Parameters
 
@@ -60,16 +63,16 @@ Matrix projections accumulate in FP32. The BF16 input implementation retains int
 | `rope_sin` | Optional input | Default: None. Required with rope_cos when RoPE is enabled. Shape: `(T,Dr)`. | BFLOAT16 | ND |
 | `rope_cos` | Optional input | Default: None. RoPE cosine values, paired with rope_sin. Shape: `(T,Dr)`. | BFLOAT16 | ND |
 | `norm_eps` | Optional attribute | Default: 1e-5. Shared by both RMSNorm paths; must be finite and positive after FP32 conversion. Bool is rejected. | FLOAT | - |
-| `cache_mode` | Optional attribute | The Cache page layout is independent of the weight format. `PA_BSND` (0) stores each token's payload contiguously. `PA_NZ` (1) orders each page as `(32-byte chunk, token, byte within chunk)`. Read a token by gathering its bytes from each chunk in order. The default is `PA_BSND` (0). `qkv_quant_mode=1` requires `PA_BSND`. | Enum | - |
+| `cache_mode` | Optional attribute | The Cache page layout is independent of the weight format. `PA_BSND` (0) stores each token's payload contiguously. `PA_NZ` (1) orders each page as `(32-byte chunk, token, byte within chunk)`. Read a token by gathering its bytes from each chunk in order. The default is `PA_BSND` (0). `qkv_quant_mode=1` requires `PA_BSND`. | enum | - |
 | `qr_scale` | Optional attribute | Default: 1.0. Multiplier after QA normalization. Must be finite in FP32; zero and negative values are allowed. Bool is rejected. | FLOAT | - |
 | `kvr_scale` | Optional attribute | Default: 1.0. Multiplier after KV normalization; does not scale KR. Same value constraints as qr_scale. | FLOAT | - |
-| `rope_mode` | Optional attribute | The default is `RopeMode.ROPE_INTERLEAVE_HALF` (1). Supported values are `NO_ROPE` (0), `ROPE_INTERLEAVE_HALF` (1), and `ROPE_HALF` (2). | Enum | - |
+| `rope_mode` | Optional attribute | The default is `RopeMode.ROPE_INTERLEAVE_HALF` (1). Supported values are `NO_ROPE` (0), `ROPE_INTERLEAVE_HALF` (1), and `ROPE_HALF` (2). | int or enum | - |
 | `return_qr` | Optional attribute | Default: False. Fills the qr output slot when True. | BOOL | - |
 | `q` | Output | Concatenated Q-NoPE and Q-RoPE, with 512+Dr values per head. Shape: `(T,N,512+Dr)`. | `qkv_quant_mode=0/1`: BFLOAT16. `qkv_quant_mode=2`: FLOAT8_E4M3FN. `qkv_quant_mode=3`: UINT8. | ND |
 | `descale_q` | Output | Q dequantization multiplier. For `qkv_quant_mode=2`, the shape is `(T,N,1)`, including `(0,N,1)` when `T=0`. For `qkv_quant_mode=3` with `T>0`, the shape is `(1,)`. Otherwise, the shape is `(0,)`. | FLOAT | ND |
 | `qr` | Output | Filled only when return_qr=True. Shape: `return_qr=True:(T,q_lora); otherwise:(0,)`. | BFLOAT16 | ND |
 
-Weight shapes in this table are Python-visible logical shapes (`Tensor.shape`). All three weights must use ND, or all must use FRACTAL_NZ. Pass ND weights as `(output dimension,input dimension)`. For NZ, pass the transposed weights as `(input dimension,output dimension)` with actual FRACTAL_NZ storage. Transpose or reshape alone does not perform NZ format conversion.
+Weight shapes in this table are Python-visible logical shapes (`Tensor.shape`). All three weights must use ND, or all must use FRACTAL_NZ. Pass ND weights as `(output dimension,input dimension)`. For NZ, pass the transposed weights as `(input dimension,output dimension)` with actual FRACTAL_NZ storage. Transpose or reshape alone does not perform NZ format conversion. Ascend 960DT requires the original FRACTAL_NZ tensors with `storage_offset()` equal to zero. Views are unsupported for these weights.
 
 Cache uses one combined buffer. Q-NoPE and Q-RoPE form one q output.
 
@@ -93,7 +96,7 @@ Cache uses one combined buffer. Q-NoPE and Q-RoPE form one q output.
 - `kv_cache` has shape `(block_num,block_size,1,Dcache)`. `block_num` must be positive and `block_size` must be a multiple of 16 in [16,1024]. `qkv_quant_mode=1` supports PA_BSND (0) only. Values 0, 2, and 3 support PA_BSND and PA_NZ. The input shape is `(T,dim)`.
 - All inputs must be on the same NPU. All inputs except Cache must be contiguous. Cache inner strides must be `(Dcache,Dcache,1)`, with `stride(0) >= block_size*Dcache`. Gaps along axis 0 and nonzero storage offsets are supported. Unwritten slots and page gaps remain byte-for-byte unchanged.
 - With `qkv_quant_mode=1`, the FP8 Cache dtype acts as a byte carrier. Each slot stores 512 bytes of E4M3FN NoPE, `2 * Dr` bytes of BF16 RoPE, and 16 bytes of FP32 descales, in that order. Each group of 128 NoPE elements has one descale. Multiply the decoded FP8 values by their group descale.
-- The caller must ensure that nonnegative Cache indices are unique and less than `block_num*block_size`. The operator does not read back or validate index values; out-of-bounds may trigger an AICore error. A negative index skips only the Cache write; the token still contributes to Q/QR and global quantization statistics.
+- The caller must ensure that all nonnegative `cache_index` values are unique and less than `block_num * block_size`. Negative indices skip cache writes only. These tokens still contribute to Q, QR, and the global Q quantization statistics in mode 3. The host does not read back indices. For indices beyond capacity, the Ascend 960DT kernel skips the write and Ascend 950PR/950DT may raise an AICore error. The index requirements apply on both platforms.
 - `Dr=0` requires `NO_ROPE`. RoPE requires paired sin/cos inputs. When disabled, both may be None; supplied tensors still undergo shape and type checks.
 - `ROPE_INTERLEAVE_HALF (1)` pairs indices `(2i, 2i+1)` and writes the two rotated components into the first and second output halves. `ROPE_HALF (2)` pairs indices `(i, i+Dr/2)` and keeps the two-half layout in the output. In both modes, `rope_sin` and `rope_cos` have shape `(T, Dr)`, with coefficient columns corresponding to output columns.
 - `norm_eps` must be finite and positive after FP32 conversion. `qr_scale/kvr_scale` must be finite FP32 values; zero and negative values are allowed. All three reject bool. For `qkv_quant_mode` 2 or 3, the caller must supply a finite `quant_scale_kv`. Zero and negative values are allowed. For `qkv_quant_mode` 0 or 1, the scale must be None. The operator validates tensor metadata only.
@@ -104,10 +107,10 @@ Cache uses one combined buffer. Q-NoPE and Q-RoPE form one q output.
 
 | Method | Example | Description |
 | --- | --- | --- |
-| PyTorch API | [Eager/ACLGraph/NPUGraph-EX](docs/torchapi_mla_prolog_v2.md#调用示例) | [mla_prolog_v2](docs/torchapi_mla_prolog_v2.md) |
+| PyTorch API | [Eager/ACLGraph/NPUGraph-EX](docs/torchapi_mla_prolog_v2_en.md#examples) | [mla_prolog_v2](docs/torchapi_mla_prolog_v2_en.md) |
 
-Call `cann_ops_transformer.mla_prolog_v2` with an explicit `qkv_quant_mode`. Inputs and Cache must be on the same NPU. `kv_cache` is updated in place.
+Call the Python wrapper `cann_ops_transformer.ops.mla_prolog_v2` with an explicit `qkv_quant_mode`. The package also exposes the registered Torch operator `torch.ops.cann_ops_transformer.mla_prolog_v2` as `cann_ops_transformer.mla_prolog_v2`. Both entry points require all inputs on the same NPU and update `kv_cache` in place.
 
 ## References
 
-- [PyTorch API](docs/torchapi_mla_prolog_v2.md)
+- [PyTorch API](docs/torchapi_mla_prolog_v2_en.md)

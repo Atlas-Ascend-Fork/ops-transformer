@@ -144,8 +144,8 @@ def _weight_logical(weight):
 
 
 def _rms_norm(value, gamma, epsilon):
-    """独立于硬件归约顺序的 FP32 RMSNorm 数学参考。"""
-    value = value.float()
+    """普通路径使用 FP32，FP64 数学参考在归一化完成前保持其精度。"""
+    value = value if value.dtype == torch.float64 else value.float()
     _require(value.shape[-1] > 0, "RMSNorm width must be positive")
     mean_square = value.square().mean(dim=-1, keepdim=True)
     return value / torch.sqrt(mean_square + epsilon) * gamma.float()
@@ -233,12 +233,13 @@ def _hif8(value):
 
 
 def _dynamic_descale(maximum, limit):
-    return maximum.float() / limit
+    return (maximum if maximum.dtype == torch.float64 else maximum.float()) / limit
 
 
 def _dynamic_q(value, mode, *, high_precision=False):
-    # 统计使用公开输出转换前的 FP32 数学 Query。
-    value = value.float()
+    # 在公开输出转换之前，以本路的工作精度统计最大值。
+    if not high_precision:
+        value = value.float()
     if mode in (0, 1):
         return (value if high_precision else value.to(torch.bfloat16)), torch.empty(
             0, dtype=torch.float32
@@ -261,7 +262,7 @@ def _dynamic_q(value, mode, *, high_precision=False):
 
 def _cache_payload(ckv, kr, mode, quant_scale_kv, *, high_precision=False):
     if high_precision:
-        return torch.cat((ckv, kr), dim=-1).float()
+        return torch.cat((ckv, kr), dim=-1)
     if mode in (0, 1):
         limit = torch.finfo(torch.bfloat16).max
         kr = kr.nan_to_num(nan=0.0, posinf=limit, neginf=-limit).clamp(-limit, limit)
@@ -461,8 +462,8 @@ def _wkb_projection(q_nope, weight, projected):
     return projected
 
 
-def high_precision_projection(x, weight, *, rows_per_chunk=8192):
-    """对完整 K 维使用 FP64 累加，再输出 FP32。
+def high_precision_projection(x, weight, *, rows_per_chunk=8192, dtype=torch.float32):
+    """对完整 K 维使用 FP64 累加，按数学参考的工作类型落盘。
 
     仅对相互独立的 token 行分批，限制扩展精度输入副本的大小。
     不拆分 K 维，不引入中间 BF16 舍入，也不模拟设备分块。
@@ -474,13 +475,11 @@ def high_precision_projection(x, weight, *, rows_per_chunk=8192):
         raise ValueError("expected x[T,K] and weight[O,K]")
     if rows_per_chunk <= 0:
         raise ValueError("rows_per_chunk must be positive")
-    result = torch.empty((x.shape[0], weight.shape[0]), dtype=torch.float32)
+    result = torch.empty((x.shape[0], weight.shape[0]), dtype=dtype)
     weight_fp64 = weight.to(torch.float64)
     for start in range(0, x.shape[0], rows_per_chunk):
         stop = min(start + rows_per_chunk, x.shape[0])
-        result[start:stop] = (x[start:stop].to(torch.float64) @ weight_fp64.T).to(
-            torch.float32
-        )
+        result[start:stop] = x[start:stop].to(torch.float64) @ weight_fp64.T
     return result
 
 
@@ -511,9 +510,8 @@ def golden_mla_prolog(
     """返回 (q, descale_q, qr)，并原地更新 kv_cache。
 
     计算输入均为 CPU 张量；设备测试使用独立 NPU 副本。
-    bm_output 保留中间 BF16 舍入；bm_output_gold 保留 FP32 中间值，
-    KVA 使用 FP64 累加，并返回未量化的 FP32 Q/QR。
-    高精度 Cache 必须为 FP32，逻辑宽度为 512+Dr，混合载荷模式 1 也遵循此约定。
+    bm_output 保留中间 BF16 舍入。bm_output_gold 以浮点 Cache 的类型执行数学参考，
+    KVA 至少使用 FP64 累加。高精度 Cache 的逻辑宽度为 512+Dr。
     """
     _require(
         action_type in ("bm_output", "bm_output_gold"),
@@ -591,8 +589,12 @@ def golden_mla_prolog(
         else torch.float8_e4m3fn
     )
     if high_precision:
-        cache_dtype = torch.float32
-    qr_dtype = torch.float32 if high_precision else torch.bfloat16
+        _require(
+            kv_cache.dtype in (torch.float32, torch.float64),
+            "expected FP32 or FP64 math cache",
+        )
+        cache_dtype = kv_cache.dtype
+    qr_dtype = cache_dtype if high_precision else torch.bfloat16
     _require(
         kv_cache.dtype == cache_dtype,
         f"CPU cache dtype for mode {qkv_quant_mode} must be {cache_dtype}",
@@ -607,7 +609,7 @@ def golden_mla_prolog(
         _require(quant_scale_kv is None, "mode 0/1 does not take quant_scale_kv")
     if t == 0:
         q_dtype = (
-            torch.float32
+            cache_dtype
             if high_precision
             else (cache_dtype if qkv_quant_mode != 1 else torch.bfloat16)
         )
@@ -630,8 +632,8 @@ def golden_mla_prolog(
     _require(
         sys.byteorder == "little", "packed Cache golden requires little-endian CPU"
     )
-    if action_type == "bm_output_gold":
-        cq_raw = x.float() @ qa.float().T
+    if high_precision:
+        cq_raw = x.to(cache_dtype) @ qa.to(cache_dtype).T
     else:
         cq_raw = (x.float() @ qa.float().T).to(torch.bfloat16).float()
     if action_type == "bm_output_gold":
@@ -640,18 +642,18 @@ def golden_mla_prolog(
         cq = _scale(_rms_norm(cq_raw, norm_weight_qa, norm_eps), qr_scale).to(
             torch.bfloat16
         )
-    qb_fp32 = qb.float()
     if high_precision:
-        q_projected = cq @ qb_fp32.T
+        q_projected = cq @ qb.to(cache_dtype).T
     else:
+        qb_fp32 = qb.float()
         cq_fp32 = cq.float()
         q_projected = (cq_fp32 @ qb_fp32.T).to(torch.bfloat16).float()
         q_projected = _preserve_bf16_cube_overflow(cq_fp32, qb_fp32, q_projected)
     q_projected = q_projected.reshape(t, n, dn + dr)
-    q_nope_input, wkb_fp32 = q_projected[..., :dn], wkb.float()
-    q_nope = torch.einsum("tnd,ndk->tnk", q_nope_input, wkb_fp32)
+    q_nope_input, wkb_math = q_projected[..., :dn], wkb.to(q_projected.dtype)
+    q_nope = torch.einsum("tnd,ndk->tnk", q_nope_input, wkb_math)
     if not high_precision:
-        q_nope = _wkb_projection(q_nope_input, wkb_fp32, q_nope)
+        q_nope = _wkb_projection(q_nope_input, wkb_math, q_nope)
     q_rope = _rope(q_projected[..., dn:], rope_sin, rope_cos, rope_mode)
     q, descale_q = _dynamic_q(
         torch.cat((q_nope, q_rope), dim=-1),
@@ -659,7 +661,7 @@ def golden_mla_prolog(
         high_precision=high_precision,
     )
     if action_type == "bm_output_gold":
-        kva_raw = high_precision_projection(x, kva)
+        kva_raw = high_precision_projection(x, kva, dtype=cache_dtype)
     else:
         kva_raw = (x.float() @ kva.float().T).to(torch.bfloat16).float()
     kv_projection = kva_raw[:, :_KV_LORA]
@@ -1503,7 +1505,7 @@ def compare_outputs(cpu, actual, attrs, outputs, before):
     return report
 
 
-_FROZEN_NUMERIC_AST = "17bceaa764edc84989ed196c6f8a727fee986e9c6c26243d1652cdc4b97aba70"
+_FROZEN_NUMERIC_AST = "7c4bad5e4b1807056d04c10b827648e84d9ad0e1445e8d29c275a9556f68be8b"
 
 
 _FROZEN_NUMERIC_NAMES = (

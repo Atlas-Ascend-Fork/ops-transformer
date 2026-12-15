@@ -13,6 +13,8 @@
 """使用公开算子入口的 TTK 图执行适配，静态缓冲区在捕获前准备。"""
 
 import importlib
+import logging
+
 import torch
 
 
@@ -29,6 +31,8 @@ class MlaPrologV4AclGraph(torch.nn.Module):
     必须保留全部控制属性，尤其不能将 PA_NZ 固定为 PA_BSND。
     """
 
+    numerical_views = False
+
     def __init__(
         self,
         wqa,
@@ -38,6 +42,7 @@ class MlaPrologV4AclGraph(torch.nn.Module):
         norm_weight_qa,
         norm_weight_kva,
         *,
+        kv_cache=None,
         norm_eps=1e-5,
         qkv_quant_mode=0,
         cache_mode="PA_BSND",
@@ -83,7 +88,45 @@ class MlaPrologV4AclGraph(torch.nn.Module):
         self.kvr_scale = kvr_scale
         self.rope_mode = rope_mode
         self.return_qr = return_qr
-        self._mla_op = torch.ops.cann_ops_transformer._mla_prolog_v2_graph.default
+        # The public Python entry selects the registered graph overload during capture.
+        from cann_ops_transformer.ops import mla_prolog_v2
+
+        self._mla_op = mla_prolog_v2
+        if self.numerical_views and qkv_mode:
+            from .l2_views import hif8_table
+
+            self.storage_size = kv_cache.untyped_storage().nbytes()
+            self.offset = kv_cache.storage_offset()
+            # TTK passes the same Cache to __init__ and forward. Expose the
+            # entire allocation before capture so a numel-sized graph input
+            # includes the prefix, page gaps and trailing bytes.
+            storage = None
+            self._cache_owner = None
+            if (
+                self.offset
+                or self.storage_size != kv_cache.numel() * kv_cache.element_size()
+            ):
+                count = self.storage_size // kv_cache.element_size()
+                storage = kv_cache.as_strided((count,), (1,), 0).detach()
+                self._cache_owner = kv_cache
+                logging.info(
+                    "MLA v4 graph Cache: dtype=%s shape=%s stride=%s offset=%d storage_bytes=%d "
+                    "flat_elements=%d FP32_buffer_bytes=%s",
+                    kv_cache.dtype,
+                    tuple(kv_cache.shape),
+                    kv_cache.stride(),
+                    self.offset,
+                    self.storage_size,
+                    count,
+                    {
+                        name: t.untyped_storage().nbytes()
+                        for name, t in self.named_buffers()
+                        if t.dtype == torch.float32
+                    },
+                )
+            self.register_buffer("cache_storage", storage, persistent=False)
+            table = hif8_table().to(wkb.device) if qkv_mode == 3 else None
+            self.register_buffer("hif8_table", table)
 
     def forward(
         self,
@@ -94,6 +137,37 @@ class MlaPrologV4AclGraph(torch.nn.Module):
         rope_sin=None,
         rope_cos=None,
     ):
+        if self.numerical_views and self.qkv_quant_mode:
+            from .l2_views import run_views
+
+            # Direct callers may pass a different Cache between calls.
+            storage = self.cache_storage if kv_cache is self._cache_owner else None
+            return run_views(
+                self._mla_op,
+                x,
+                self.wqa,
+                self.wqb,
+                self.wkva,
+                self.wkb,
+                self.norm_weight_qa,
+                self.norm_weight_kva,
+                kv_cache,
+                cache_index,
+                self.qkv_quant_mode,
+                cache_mode=self.cache_mode,
+                storage_size=self.storage_size,
+                offset=self.offset,
+                cache_storage=storage,
+                table=self.hif8_table,
+                quant_scale_kv=quant_scale_kv,
+                rope_sin=rope_sin,
+                rope_cos=rope_cos,
+                norm_eps=self.norm_eps,
+                qr_scale=self.qr_scale,
+                kvr_scale=self.kvr_scale,
+                rope_mode=self.rope_mode,
+                return_qr=self.return_qr,
+            )
         outputs = self._mla_op(
             x,
             self.wqa,
@@ -116,3 +190,7 @@ class MlaPrologV4AclGraph(torch.nn.Module):
             return_qr=self.return_qr,
         )
         return (*outputs, kv_cache)
+
+
+class MlaPrologV4NumericalGraph(MlaPrologV4AclGraph):
+    numerical_views = True

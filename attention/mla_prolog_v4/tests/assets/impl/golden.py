@@ -12,12 +12,8 @@
 
 """MLA v4 的独立 CPU Golden 适配。
 
-普通参考遵循单 BF16 数值契约，数值定义位于本地 pytest_reference.py，
-不依赖 pytest 目录。三方比较使用独立的 FP32 数学参考。
-Q 根据模式使用 BF16、E4M3FN 或 uint8 HiF8；descale_q 为 FP32，
-QR 为 BF16 或空张量，Cache 保留各模式的存储类型。
-模式 3 的语义 HiF8 输入仅按 uint8 字节查看，普通参考不将其数值转换为 BF16/FP32。
-PA_NZ 保留物理打包布局。
+L2 使用 FP64 数学参考。HiF8 Q 的两方比较使用普通精度参考的量化字节。
+两者均在 Cache 的独立副本或暂存区上计算。
 """
 
 import importlib.util
@@ -94,6 +90,281 @@ def reference_weights(weights, weight_format):
     return tuple(weights)
 
 
+_MATH_CHUNK_BYTES = 64 * 1024**2
+
+
+def _ftz(value):
+    """Round a subnormal FP32 instruction result to zero, retaining NaN and Inf."""
+    return torch.where(value.abs() < torch.finfo(torch.float32).tiny, 0.0, value)
+
+
+def _replay_tiny(left, right, projected, parts=None):
+    """Replay only suspect dots, independently of neighbouring tokens and heads."""
+
+    def peaks(value, axis):
+        lo, hi = value.aminmax(dim=axis)
+        return torch.maximum(lo.abs(), hi.abs()).double()
+
+    rows = peaks(left, -1)
+    cols = peaks(right, -2)
+    # The bound is evaluated in FP64 so even a subnormal product is visible.
+    # Avoid allocating a token x head x output mask for ordinary GEMMs.
+    if left.ndim == 3:
+        for head in range(len(left)):
+            _repair_dots(
+                left[head], right[head], projected[head], rows[head], cols[head], parts
+            )
+    else:
+        _repair_dots(left, right, projected, rows, cols, parts)
+
+
+def _repair_dots(left, right, projected, rows, cols, parts):
+    def smallest(peaks):
+        return torch.where(peaks > 0, peaks, torch.inf).amin()
+
+    if (
+        not rows.numel()
+        or not cols.numel()
+        or smallest(rows) * smallest(cols) >= 2.0**-111
+    ):
+        return
+    bounds = rows[:, None] * cols
+    tiny = (bounds > 0) & (bounds < 2.0**-111)
+    ri = tiny.any(1).nonzero().flatten()
+    ci = tiny.any(0).nonzero().flatten()
+    if ri.numel():
+        repaired = _cube_ftz(left[ri], right[:, ci], 1 if parts is None else parts())
+        idx = (ri[:, None], ci)
+        projected[idx] = torch.where(tiny[idx], repaired, projected[idx])
+
+
+def _qa_partitions(tokens, dim, rank, options):
+    # Only scheduling metadata is shared with the installed package. No
+    # numerical input, intermediate or output is obtained from the operator.
+    import cannbotdsl
+    import mla_prolog_v4_ttk_ops as adapter
+
+    kernel = adapter._load_under_test()
+    info = cannbotdsl.get_platform_info(
+        force_refresh=True, stream=torch.npu.current_stream()
+    )
+    cores = min(int(info.cube_core_num), int(info.vector_core_num))
+    if not info.available or cores <= 0:
+        raise RuntimeError("Cannot determine the arch92 MIX core count for HiF8 QA")
+    rows = min(tokens, kernel.PREFILL_ROWS)
+    short = (
+        options["weight_format"] == "ND"
+        and options["return_qr"]
+        and rows == kernel.PREFILL_ROWS
+    )
+    _, parts = kernel._select_front_kn(
+        rank,
+        dim,
+        rows,
+        2,
+        False,
+        cores,
+        max_partial_k=kernel.QR_MAX_PARTIAL_K if short else None,
+    )
+    return parts
+
+
+def _cube_ftz(left, right, parts=1):
+    """Arch92 BF16 dot products with FP32 K=16 updates and split-K pair reduction."""
+    partials = []
+    for lhs, rhs in zip(left.chunk(parts, -1), right.chunk(parts, -2)):
+        acc = 0.0
+        for k in range(0, lhs.shape[-1], 16):
+            group = slice(k, k + 16)
+            dot = lhs[..., group].double() @ rhs[..., group, :].double()
+            acc = _ftz((acc + dot).float())
+        partials.append(acc)
+    result = 0.0
+    for j in range(0, len(partials), 2):
+        pair = partials[j]
+        if j + 1 < len(partials):
+            pair = _ftz(pair + partials[j + 1])
+        result = _ftz(result + pair)
+    return result
+
+
+def _ordinary_query(ref, x, weights, gamma, sin, cos, options, arch92, tokens):
+    from .numerics import rms_norm
+
+    wqa, wqb, wkb = weights
+    heads, dn = wkb.shape[:2]
+    qa = x.float() @ wqa.T
+    if arch92:
+        _replay_tiny(
+            x, wqa.T, qa, lambda: _qa_partitions(tokens, x.shape[1], len(wqa), options)
+        )
+    qa = qa.bfloat16().float()
+    # Div flushes subnormal inputs. The following multiplication by gamma
+    # can produce a representable BF16 subnormal and must preserve it.
+    cq = rms_norm(_ftz(qa) if arch92 else qa, gamma, options["norm_eps"])
+    cq = (cq * options["qr_scale"]).bfloat16().float()
+    qb = cq @ wqb.T
+    if arch92:
+        _replay_tiny(cq, wqb.T, qb)
+    qb = ref._preserve_bf16_cube_overflow(cq, wqb, qb.bfloat16().float())
+    qb = qb.reshape(len(x), heads, -1)
+    latent, rotary = qb[..., :dn], qb[..., dn:]
+    nope = torch.einsum("tnd,ndk->tnk", latent, wkb)
+    if arch92:
+        _replay_tiny(latent.transpose(0, 1), wkb, nope.transpose(0, 1))
+    nope = ref._wkb_projection(latent, wkb, nope)
+    rope = ref._rope(rotary, sin, cos, options["rope_mode"])
+    values = torch.cat((nope, rope), dim=-1)
+    return _ftz(values) if arch92 else values
+
+
+def _hif8_query(ref, x, wqa, wqb, wkb, gamma, sin, cos, options, *, arch92=False):
+    """Ordinary Golden Q with one global scale and bounded HiF8 encoding scratch."""
+    tokens, heads, dn = len(x), len(wkb), wkb.shape[1]
+    dr = wqb.shape[0] // heads - dn
+    codes = torch.empty((tokens, heads, 512 + dr), dtype=torch.uint8)
+    if not tokens:
+        return codes
+    weights = wqa.float(), wqb.float(), wkb.float()
+    chunk = max(1, (1 << 20) // max(x.shape[1], heads * (512 + dr)))
+
+    def project(section):
+        return _ordinary_query(
+            ref,
+            x[section],
+            weights,
+            gamma,
+            sin[section] if sin is not None else None,
+            cos[section] if cos is not None else None,
+            options,
+            arch92,
+            tokens,
+        )
+
+    # Multi-chunk queries require one global peak, including NaN propagation.
+    peak = torch.zeros(())
+    for start in range(0, tokens, chunk):
+        values = project(slice(start, start + chunk))
+        peak = torch.maximum(peak, values.abs().amax())
+    if arch92:
+        denominator = torch.where(peak == 0, 1.0, peak)
+        gain = ref._HIF8_MAX
+    else:
+        denominator = torch.where(
+            peak == 0, 1.0, ref._dynamic_descale(peak, ref._HIF8_MAX)
+        )
+        gain = 1.0
+    for start in range(0, tokens, chunk):
+        section = slice(start, start + chunk)
+        if tokens > chunk:
+            values = project(section)
+        codes[section] = ref._hif8((values / denominator) * gain)
+    return codes
+
+
+def _store_reference(target, section, values, protect_bf16):
+    # TTK subtracts before accumulating errors in FP64. A finite reference can
+    # overflow on conversion to FP32 or when subtracting an opposite-sign BF16.
+    if protect_bf16 and target.dtype == torch.float32:
+        headroom = torch.finfo(torch.float32).max - torch.finfo(torch.bfloat16).max
+        if (values.abs() > headroom).any():
+            wide = torch.empty_like(target, dtype=torch.float64)
+            wide[: section.start].copy_(target[: section.start])
+            target = wide
+    target[section] = values
+    return target
+
+
+def _math_outputs(
+    ref,
+    x,
+    weights,
+    gamma_q,
+    gamma_kv,
+    scale,
+    sin,
+    cos,
+    options,
+    numeric_views,
+    *,
+    arch92,
+):
+    """Evaluate the mathematical reference in bounded FP64 token chunks."""
+    wqa, wqb, wkva, wkb = weights
+    tokens, heads, width, rank = len(x), len(wkb), len(wkva), len(wqa)
+    mode = options["qkv_quant_mode"]
+    protect_bf16 = arch92 and mode == 0
+    if options["rope_mode"] and width > 512:
+        for trig in (sin, cos):
+            if trig is None or trig.shape != (tokens, width - 512):
+                raise ValueError("expected one sine and cosine row per token")
+    # The numerical comparator selects its L2 preset by DUT dtype. Keep its
+    # reference in FP64 so a finite projection cannot become Inf on publication.
+    dtype = torch.float64 if numeric_views else torch.float32
+    q = None if mode == 3 else torch.empty((tokens, heads, width), dtype=dtype)
+    qr = torch.empty((tokens, rank) if options["return_qr"] else (0,), dtype=dtype)
+    rows = torch.empty((tokens, width), dtype=dtype)
+    groups = torch.empty(
+        (tokens, 4) if numeric_views and mode == 1 else (0,), dtype=dtype
+    )
+    scale_shape = (
+        (tokens, heads, 1) if mode == 2 else (1,) if mode == 3 and tokens else (0,)
+    )
+    descale = torch.zeros(scale_shape, dtype=dtype)
+    zero_static_scale = numeric_views and mode in (2, 3) and scale.item() == 0
+    # Limit each FP64 token-dependent intermediate to 64 MiB, including wide Q.
+    widest = max(x.shape[1], rank, wqb.shape[0], heads * width)
+    chunk = max(1, _MATH_CHUNK_BYTES // (8 * widest))
+    for start in range(0, max(tokens, 1), chunk):
+        stop = min(tokens, start + chunk)
+        count = stop - start
+        scratch = torch.empty(
+            (max(1, (count + 15) // 16), 16, 1, width), dtype=torch.float64
+        )
+        section = slice(start, stop)
+        high_q, high_descale, high_qr = ref.mla_prolog_v4(
+            x[section],
+            wqa,
+            wqb,
+            wkva,
+            wkb,
+            gamma_q,
+            gamma_kv,
+            scratch,
+            torch.arange(count),
+            scale,
+            sin[section] if sin is not None else None,
+            cos[section] if cos is not None else None,
+            cache_mode=ref.CacheMode.PA_BSND,
+            action_type="bm_output_gold",
+            **options,
+        )
+        if q is not None:
+            q = _store_reference(q, section, high_q, protect_bf16)
+        if options["return_qr"]:
+            qr = _store_reference(qr, section, high_qr, protect_bf16)
+        if mode == 2:
+            descale[section] = high_descale
+        elif mode == 3 and count:
+            descale = torch.maximum(descale, high_descale.to(descale.dtype))
+        payload = scratch.reshape(-1, width)[:count]
+        if mode in (0, 1):
+            # These modes store KR with a saturating BF16 cast. Apply its range
+            # in FP64 so that publishing the FP32 reference cannot overflow first.
+            kr = payload[:, 512:]
+            limit = torch.finfo(torch.bfloat16).max
+            kr.nan_to_num_(nan=0.0, posinf=limit, neginf=-limit).clamp_(-limit, limit)
+        if numeric_views and mode == 1:
+            maxima = payload[:, :512].reshape(count, 4, 128).abs().amax(-1)
+            groups[section] = maxima.clamp_min(ref._GROUP_AMAX_FLOOR) / ref._FP8_MAX
+        if zero_static_scale:
+            # A zero static scale defines a zero decoded Cache, even for a
+            # non-finite mathematical projection. Preserve the independent DUT check.
+            payload = torch.zeros_like(payload)
+        rows = _store_reference(rows, section, payload, protect_bf16)
+    return q, descale, qr, rows, groups
+
+
 def mla_prolog_v4_golden(
     x,
     wqa,
@@ -116,6 +387,7 @@ def mla_prolog_v4_golden(
     rope_mode=1,
     return_qr=False,
     weight_format=None,
+    numeric_views=False,
     **kwargs,
 ):
     """使用与设备调用相同的参数规划执行 CPU Golden。"""
@@ -174,15 +446,95 @@ def mla_prolog_v4_golden(
 
     x, wqa, wqb, wkva, wkb = (_as_bf16(t) for t in (x, wqa, wqb, wkva, wkb))
     wqa, wqb, wkva = reference_weights((wqa, wqb, wkva), weight_format)
-    # 只有模式 0 的 Cache 使用 BF16，不转换量化载体的数值类型。
-    if qkv_mode == 0:
-        kv_cache = _as_bf16(kv_cache)
     rope_sin, rope_cos = (_as_bf16(t) for t in (rope_sin, rope_cos))
-    # CPU Golden 使用独立的连续 Cache，隔离 CSV 底层存储及设备步长，避免原地写入影响设备输入。
-
-    kv_cache = kv_cache.contiguous().clone()
+    norm_weight_qa, norm_weight_kva = norm_weight_qa.float(), norm_weight_kva.float()
+    # TTK promotes FP32 to FP64 for Golden. Preserve other dtypes for validation.
+    if quant_scale_kv is not None and quant_scale_kv.dtype == torch.float64:
+        quant_scale_kv = quant_scale_kv.float()
     cache_mode_enum = _golden_cache_mode(reference, cache_mode_id)
-    q_ref, descale_q_ref, qr_ref = reference.mla_prolog_v4(
+    _adapter.validate_cache_scale(quant_scale_kv, qkv_mode)
+    _adapter.validate_cache_index(cache_index, kv_cache)
+    valid = cache_index[cache_index >= 0]
+    # A compact BSND scratch gives each token one independent high-precision row,
+    # even when the public input skips that token or stores the page in NZ order.
+    width = wkva.shape[0]
+    options = dict(
+        norm_eps=norm_eps,
+        qkv_quant_mode=qkv_mode,
+        qr_scale=qr_scale,
+        kvr_scale=kvr_scale,
+        rope_mode=rope_mode,
+        return_qr=return_qr,
+    )
+    soc = str(kwargs.get("short_soc_version", "")).lower()
+    arch92 = soc.startswith(("ascend960", "dav-9201", "arch92", "9201"))
+    q_ref, descale_q_ref, qr_ref, rows, groups = _math_outputs(
+        reference,
+        x,
+        (wqa, wqb, wkva, wkb),
+        norm_weight_qa,
+        norm_weight_kva,
+        quant_scale_kv,
+        rope_sin,
+        rope_cos,
+        options,
+        numeric_views,
+        arch92=arch92,
+    )
+    if numeric_views:
+        from .l2_views import HiF8Output, mask_rows
+
+        if qkv_mode == 1:
+            groups = mask_rows(groups, cache_index)
+        elif qkv_mode == 3:
+            code_options = dict(options, weight_format=weight_format)
+            q_ref = HiF8Output(
+                _hif8_query(
+                    reference,
+                    x,
+                    wqa,
+                    wqb,
+                    wkb,
+                    norm_weight_qa,
+                    rope_sin,
+                    rope_cos,
+                    code_options,
+                    arch92=arch92,
+                )
+            )
+        elif qkv_mode != 2:
+            raise ValueError("quantized numerical views require mode 1, 2 or 3")
+        return [
+            q_ref,
+            descale_q_ref,
+            qr_ref,
+            mask_rows(rows[:, :512], cache_index),
+            mask_rows(rows[:, 512:], cache_index),
+            groups,
+            torch.ones(1, dtype=torch.bool),
+        ]
+
+    if qkv_mode == 0:
+        # Keep the original BF16 layout (16 elements per NZ lane).
+        cache = kv_cache.to(
+            dtype=rows.dtype, memory_format=torch.contiguous_format, copy=True
+        )
+        keep = cache_index >= 0
+        if cache_mode_id == 0:
+            cache.reshape(-1, width)[valid] = rows[keep]
+        else:
+            blocks, size = cache.shape[:2]
+            lanes = cache.reshape(blocks, width // 16, size, 16).transpose(1, 2)
+            lanes[valid // size, valid % size] = rows[keep].reshape(-1, width // 16, 16)
+        return [q_ref, descale_q_ref, qr_ref, cache]
+
+    # The public ABI regression also checks the exact mixed/encoded cache layout.
+    if qkv_mode == 3 and kv_cache.dtype != torch.uint8:
+        kv_cache = reference._hif8(kv_cache)
+    elif qkv_mode in (1, 2):
+        kv_cache = kv_cache.to(torch.float8_e4m3fn)
+    cache = kv_cache.contiguous().clone()
+    packed_q, _, _ = reference.mla_prolog_v4(
         x,
         wqa,
         wqb,
@@ -190,19 +542,12 @@ def mla_prolog_v4_golden(
         wkb,
         norm_weight_qa,
         norm_weight_kva,
-        kv_cache,
+        cache,
         cache_index,
         quant_scale_kv,
         rope_sin,
         rope_cos,
-        norm_eps=norm_eps,
-        qkv_quant_mode=qkv_mode,
         cache_mode=cache_mode_enum,
-        qr_scale=qr_scale,
-        kvr_scale=kvr_scale,
-        rope_mode=rope_mode,
-        return_qr=return_qr,
+        **options,
     )
-    # 参考在相同物理布局中原地更新 Cache，与包装器的第四个输出槽位对应。
-
-    return [q_ref, descale_q_ref, qr_ref, kv_cache]
+    return [q_ref if qkv_mode == 1 else packed_q, descale_q_ref, qr_ref, cache]

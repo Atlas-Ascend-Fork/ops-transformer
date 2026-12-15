@@ -17,10 +17,11 @@
 
 import importlib.util
 import sys
+from functools import wraps
 from pathlib import Path
 
 __spec__ = {
-    "torch.ops.cann_ops_transformer.quant_mla_prolog": "QuantMlaPrologTorchSpec",
+    "torch.ops.cann_ops_transformer.quant_mla_prolog": "QuantMlaPrologTargetSpec",
 }
 
 _ASSETS_DIR = str(Path(__file__).resolve().parent)
@@ -47,12 +48,16 @@ def _load_impl_module(stem):
 
 def _call_torch_hook(hook, args, kwargs):
     # Torch places the two required modes after the 13 mandatory tensors.
+    if len(args) > 15:
+        raise TypeError(
+            "Optional tensors must be passed by keyword after the two quantization modes"
+        )
     tensors = args[:13]
     modes = dict(zip(("w_qr_quant_mode", "qkv_quant_mode"), args[13:]))
     return hook(*tensors, **modes, **kwargs)
 
 
-class QuantMlaPrologTorchSpec:
+class QuantMlaPrologRawSpec:
     """TTK hooks for the installed Torch operator."""
 
     compare = _load_impl_module("compare").quant_mla_prolog_compare
@@ -71,3 +76,175 @@ class QuantMlaPrologTorchSpec:
     @staticmethod
     def npu_preprocess(*args, **kwargs):
         return _call_torch_hook(_load_impl_module("npu_preprocess").run, args, kwargs)
+
+
+def _reference(args, kwargs, *, high):
+    import torch
+
+    from quant_l2_reference import reference
+
+    # Keep ordinary FP32 projections reproducible, including the HiF8 requant
+    # target computed on the Golden worker. Restore the worker's prior setting.
+    previous = torch.get_float32_matmul_precision()
+    try:
+        torch.set_float32_matmul_precision("highest")
+        return _call_torch_hook(reference, args, dict(kwargs, high=high))
+    finally:
+        torch.set_float32_matmul_precision(previous)
+
+
+def _ordinary_reference(
+    x,
+    wqa,
+    wqb,
+    wkva,
+    wkb,
+    descale_x,
+    descale_wqa,
+    descale_wqb,
+    descale_wkva,
+    norm_weight_qa,
+    norm_weight_kva,
+    kv_cache,
+    cache_index,
+    w_qr_quant_mode,
+    qkv_quant_mode,
+    *,
+    input_formats=None,
+    **kwargs,
+):
+    from quant_mla_ttk_ops import _mode_int
+
+    if input_formats is not None:
+        kwargs.setdefault("tensor_formats", input_formats)
+    if (
+        _mode_int("w_qr_quant_mode", w_qr_quant_mode) == 3
+        and kwargs.get("tensor_formats") is None
+        and kwargs.get("weight_format") is None
+    ):
+        # E2E XPU requests can omit CSV formats. Match the packed WKVA and its
+        # paired scale against the HiF4 activation reduction size.
+        packed_k = x.shape[-1]
+        groups = packed_k // 64
+        if wkva.shape[1] == packed_k and descale_wkva.shape == (
+            wkva.shape[0],
+            groups,
+            2,
+        ):
+            kwargs["weight_format"] = "ND"
+        elif wkva.shape[0] == 2 * packed_k and descale_wkva.shape == (
+            groups,
+            2 * wkva.shape[1],
+            2,
+        ):
+            kwargs["weight_format"] = "FRACTAL_NZ"
+    args = (
+        x,
+        wqa,
+        wqb,
+        wkva,
+        wkb,
+        descale_x,
+        descale_wqa,
+        descale_wqb,
+        descale_wkva,
+        norm_weight_qa,
+        norm_weight_kva,
+        kv_cache,
+        cache_index,
+        w_qr_quant_mode,
+        qkv_quant_mode,
+    )
+    return _reference(args, kwargs, high=False)
+
+
+class QuantMlaPrologTorchSpec:
+    """Let TTK select cross_check/L2, HiF8 requant and boolean binary_equal by dtype."""
+
+    tolerance = {
+        "bfloat16": {"standard": "cross_check", "level": "L2"},
+        "float32": {"standard": "cross_check", "level": "L2"},
+        "bool": {"standard": "binary_equal"},
+    }
+    third_party = {"torch": _ordinary_reference}
+    torch_graph = _load_impl_module("graph").QuantMlaPrologNumericalGraph
+
+    # TTK can dispatch the Spec itself as a remote Torch callable.
+    __call__ = staticmethod(_ordinary_reference)
+
+    @staticmethod
+    def customize_inputs(*args, **kwargs):
+        # CSV MX descale ranges are exponent codes, including 0 and 254.
+        kwargs.setdefault("e8m0_input_style", "csv")
+        QuantMlaPrologRawSpec.customize_inputs(*args, **kwargs)
+
+    @staticmethod
+    def golden(*args, **kwargs):
+        return _reference(args, kwargs, high=True)
+
+    @staticmethod
+    def npu_preprocess(*args, **kwargs):
+        from ttk.core_modules.framework_api.torch.api_loader import ensure_registered
+
+        ensure_registered("torch.ops.cann_ops_transformer.quant_mla_prolog")
+        result = QuantMlaPrologRawSpec.npu_preprocess(*args, **kwargs)
+        _load_impl_module("eager_compat").enable(QuantMlaPrologTorchSpec)
+        return result
+
+    @staticmethod
+    def eager_outputs(result, args, kwargs, original_args, original_kwargs):
+        from quant_l2_views import eager_outputs
+
+        return eager_outputs(result, args, kwargs, original_args[11])
+
+
+@wraps(_ordinary_reference, assigned=())
+def _arch92_mix64_reference(*args, **kwargs):
+    return _ordinary_reference(*args, _mx_qb_cores=64, **kwargs)
+
+
+class QuantMlaPrologArch92Mix64Spec(QuantMlaPrologTorchSpec):
+    third_party = {"torch": _arch92_mix64_reference}
+    __call__ = staticmethod(_arch92_mix64_reference)
+
+
+def _target_spec():
+    # TTK sends the resolved class name to the XPU, without the DUT's core quota.
+    switches = sys.modules.get("ttk.switches")
+    config = switches.get_global_storage() if switches else None
+    soc = str(getattr(config, "short_soc_version", "")).lower()
+    if not soc.startswith(("ascend960", "dav-9201", "arch92", "9201")):
+        return QuantMlaPrologTorchSpec
+    npu = getattr(sys.modules.get("torch"), "npu", None)
+    try:
+        if npu is not None and npu.is_initialized():
+            props = npu.get_device_properties(npu.current_device())
+            quota = npu.get_stream_limit(npu.current_stream())
+            cores = min(
+                props.cube_core_num,
+                props.vector_core_num,
+                quota["cube_core_num"],
+                quota["vector_core_num"],
+            )
+        else:
+            # Avoid opening a device context while the launcher indexes the plugin.
+            from ttk.core_modules.common.device import get_npu_hw_info
+
+            info = get_npu_hw_info(config.dev_plat)
+            cores = min(info["cube_core_cnt"], info["vector_core_cnt"])
+    except (
+        ImportError,
+        AttributeError,
+        LookupError,
+        OSError,
+        RuntimeError,
+        ValueError,
+    ):
+        return QuantMlaPrologTorchSpec
+    limits = getattr(config, "core_limit", None) or ()
+    if min([cores] + [limit for limit in limits if limit is not None]) == 64:
+        return QuantMlaPrologArch92Mix64Spec
+    return QuantMlaPrologTorchSpec
+
+
+QuantMlaPrologTargetSpec = _target_spec()

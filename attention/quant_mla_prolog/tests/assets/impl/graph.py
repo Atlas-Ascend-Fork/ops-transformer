@@ -13,6 +13,7 @@
 """使用公开算子入口的 TTK 图执行适配，静态缓冲区在捕获前准备。"""
 
 import importlib
+import logging
 
 import torch
 
@@ -30,6 +31,8 @@ class QuantMlaPrologAclGraph(torch.nn.Module):
     必须保留全部控制属性，尤其不能将 PA_NZ 固定为 PA_BSND。
     """
 
+    numerical_views = False
+
     def __init__(
         self,
         wqa,
@@ -42,6 +45,7 @@ class QuantMlaPrologAclGraph(torch.nn.Module):
         norm_weight_qa,
         norm_weight_kva,
         *,
+        kv_cache=None,
         norm_eps=1e-5,
         w_qr_quant_mode=1,
         qkv_quant_mode=0,
@@ -92,6 +96,41 @@ class QuantMlaPrologAclGraph(torch.nn.Module):
             weight_format,
         )
         self._quant_op = quant_mla_prolog
+        if self.numerical_views:
+            from quant_l2_views import qr_decode_table
+
+            self.storage_size = kv_cache.untyped_storage().nbytes()
+            self.offset = kv_cache.storage_offset()
+            # TTK passes the same Cache to __init__ and forward. A graph backend
+            # may copy only the logical elements of a strided input. Expose the
+            # full allocation to the graph instead, without copying its bytes.
+            storage = None
+            self._cache_owner = None
+            if (
+                self.offset
+                or self.storage_size != kv_cache.numel() * kv_cache.element_size()
+            ):
+                count = self.storage_size // kv_cache.element_size()
+                storage = kv_cache.as_strided((count,), (1,), 0).detach()
+                self._cache_owner = kv_cache
+                logging.info(
+                    "Quant MLA graph Cache: dtype=%s shape=%s stride=%s offset=%d storage_bytes=%d "
+                    "flat_elements=%d FP32_buffer_bytes=%s",
+                    kv_cache.dtype,
+                    tuple(kv_cache.shape),
+                    kv_cache.stride(),
+                    self.offset,
+                    self.storage_size,
+                    count,
+                    {
+                        name: t.untyped_storage().nbytes()
+                        for name, t in self.named_buffers()
+                        if t.dtype == torch.float32
+                    },
+                )
+            self.register_buffer("cache_storage", storage, persistent=False)
+            table = qr_decode_table(self.w_qr_quant_mode, wkb.device, self.return_qr)
+            self.register_buffer("qr_table", table)
 
     def forward(
         self,
@@ -103,7 +142,7 @@ class QuantMlaPrologAclGraph(torch.nn.Module):
         rope_sin=None,
         rope_cos=None,
     ):
-        outputs = self._quant_op(
+        args = (
             x,
             self.wqa,
             self.wqb,
@@ -117,6 +156,8 @@ class QuantMlaPrologAclGraph(torch.nn.Module):
             self.norm_weight_kva,
             kv_cache,
             cache_index,
+        )
+        options = dict(
             quant_scale_kv=quant_scale_kv,
             rope_sin=rope_sin,
             rope_cos=rope_cos,
@@ -129,4 +170,23 @@ class QuantMlaPrologAclGraph(torch.nn.Module):
             rope_mode=self.rope_mode,
             return_qr=self.return_qr,
         )
+        if self.numerical_views:
+            from quant_l2_views import run_views
+
+            # A direct caller may pass a different Cache on a later call.
+            storage = self.cache_storage if kv_cache is self._cache_owner else None
+            return run_views(
+                self._quant_op,
+                *args,
+                storage_size=self.storage_size,
+                cache_storage=storage,
+                offset=self.offset,
+                table=self.qr_table,
+                **options,
+            )
+        outputs = self._quant_op(*args, **options)
         return (*outputs, kv_cache)
+
+
+class QuantMlaPrologNumericalGraph(QuantMlaPrologAclGraph):
+    numerical_views = True

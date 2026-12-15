@@ -44,6 +44,13 @@ WEIGHT_MODES = {
 }
 
 
+def _dsl_namespace(module):
+    name = "cannbotdsl_quant_mla_prolog"
+    if module.__package__.endswith(".arch92"):
+        name += "_arch92"
+    return getattr(torch.ops, name)
+
+
 def check_enum_contract(module):
     name = "quant_mla_prolog"
     operator = getattr(module, name)
@@ -85,7 +92,7 @@ def check_enum_contract(module):
             for bad in (-1, 99, True, 1.0, "1", None, foreign):
                 with pytest.raises(CANNBotError, match=attr):
                     entry(*inputs, **dict(attrs, **{attr: bad}))
-    namespace = torch.ops.cannbotdsl_quant_mla_prolog
+    namespace = _dsl_namespace(module)
     with (
         patch.object(torch.compiler, "is_compiling", return_value=False),
         patch.object(getattr(namespace, name), "default") as dispatch,
@@ -190,14 +197,12 @@ def check_weight_descale_format_contract(module, torch_npu, device_args, attrs, 
         program.assert_not_called()
 
 
-def check_return_qr_contract(operator):
+def check_return_qr_contract(operator, module):
     inputs = [None] * 13
     attrs = public_attributes(
         operator, dict(w_qr_quant_mode=1, qkv_quant_mode=0, cache_mode=0)
     )
-    with patch.object(
-        torch.ops.cannbotdsl_quant_mla_prolog.quant_mla_prolog, "default"
-    ) as dispatch:
+    with patch.object(_dsl_namespace(module).quant_mla_prolog, "default") as dispatch:
         for value in (0, 1, -1, 0.0, 1.0, None, "true", [], torch.tensor(True)):
             with pytest.raises(CANNBotError, match="return_qr must be bool"):
                 operator(*inputs, **attrs, return_qr=value)
