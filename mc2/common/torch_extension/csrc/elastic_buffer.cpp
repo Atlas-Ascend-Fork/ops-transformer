@@ -239,6 +239,14 @@ constexpr int64_t RAIL_CTX_ELEMS =
     static_cast<int64_t>(RAIL_CTX_TOTAL_BYTES / sizeof(int32_t)); // 12292 = tiling CTX_RAIL_ELEMS
 static_assert(RAIL_CTX_TOTAL_BYTES % sizeof(int32_t) == 0, "rail ctx must be int32-flat");
 constexpr uint64_t RAIL_WIN_SLOT_BYTES = 32ULL; // 窗头写者槽/epoch 槽步长（与 kernel 侧 STATE_OFFSET 一致）
+constexpr uint64_t BARRIER_SLOT_BYTES = 512ULL;
+
+inline uint64_t BarrierWindowTailReserve(uint32_t worldSize)
+{
+    const uint64_t maxPeers = static_cast<uint64_t>(worldSize) + 1ULL;
+    const uint64_t windowBytes = 2ULL * maxPeers * BARRIER_SLOT_BYTES + 2ULL * BARRIER_SLOT_BYTES;
+    return (windowBytes + BARRIER_SLOT_BYTES - 1ULL) / BARRIER_SLOT_BYTES * BARRIER_SLOT_BYTES + BARRIER_SLOT_BYTES;
+}
 
 struct MoeCommContext {
     uint32_t epRankId = 0;
@@ -2542,7 +2550,10 @@ private:
         TORCH_CHECK(localBuffer != nullptr && localBufferSize > 0,
                     "HCCL default buffer is null or empty, size=", localBufferSize);
 
-        resources.commBufferSize = static_cast<int64_t>(localBufferSize);
+        const uint64_t barrierReserve = BarrierWindowTailReserve(resources.context.rankSize);
+        TORCH_CHECK(localBufferSize > barrierReserve, "HCCL default buffer size ", localBufferSize,
+                    " is not larger than the barrier tail reserve ", barrierReserve, "; please increase HCCL_BUFFSIZE");
+        resources.commBufferSize = static_cast<int64_t>(localBufferSize - barrierReserve);
         resources.context.virtualAddrList[rankId] = reinterpret_cast<uint64_t>(localBuffer);
 
         for (uint32_t i = 0; i < resources.context.rankSize; ++i) {

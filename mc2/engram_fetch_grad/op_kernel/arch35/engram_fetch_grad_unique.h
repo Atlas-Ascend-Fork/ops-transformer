@@ -1552,9 +1552,17 @@ __aicore__ inline void EngramFetchGradUnique::FlushDirectRun(AscendC::LocalTenso
     AscendC::GlobalTensor<uint8_t> dstGM;
     dstGM.SetGlobalBuffer((__gm__ uint8_t*)(gradUniqueOutGM + gmByteOffset));
     if (inRowStride_ == hb) {
-        uint32_t totalBytes = runLen * hb;
-        AscendC::DataCopyParams params{1U, static_cast<uint16_t>(totalBytes), 0U, 0U};
-        AscendC::DataCopyPad(dstGM, gradRaw[runStart * inRowStride_], params);
+        uint64_t totalBytes = static_cast<uint64_t>(runLen) * static_cast<uint64_t>(hb);
+        uint64_t srcBase = static_cast<uint64_t>(runStart) * static_cast<uint64_t>(inRowStride_);
+        uint64_t off = 0;
+        while (off < totalBytes) {
+            uint64_t remain = totalBytes - off;
+            uint32_t chunkBytes =
+                (remain > Mc2Kernel::MAX_BLOCK_BYTES) ? Mc2Kernel::MAX_BLOCK_BYTES : static_cast<uint32_t>(remain);
+            AscendC::DataCopyExtParams params{1U, chunkBytes, 0U, 0U, 0U};
+            AscendC::DataCopyPad(dstGM[off], gradRaw[srcBase + off], params);
+            off += chunkBytes;
+        }
         return;
     }
     constexpr uint32_t kMaxBatch = 32U;

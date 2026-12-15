@@ -15,7 +15,7 @@
 #ifndef OP_STATE_DUMP_STRUCT_H
 #define OP_STATE_DUMP_STRUCT_H
 
-#include <cstdint>
+#include <stdint.h>
 
 #ifndef MC2_DFX_ENABLE
 #define MC2_DFX_ENABLE 1

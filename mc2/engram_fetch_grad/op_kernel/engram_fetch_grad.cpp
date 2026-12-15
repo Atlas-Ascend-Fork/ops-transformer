@@ -31,10 +31,10 @@
 #include "kernel_tiling/kernel_tiling.h"
 #include "engram_fetch_grad_tiling_data.h"
 #include "engram_fetch_grad_tiling_key.h"
-#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 3510)
+#if defined(__NPU_ARCH__) && ((__NPU_ARCH__ == 3510) || (__NPU_ARCH__ == 9201) || (__NPU_ARCH__ == 9202))
 #include "arch35/engram_fetch_grad_arch35.h"
 #include "arch35/railaligned/engram_fetch_grad_railaligned_arch35.h"
-#endif // __NPU_ARCH__ == 3510
+#endif // __NPU_ARCH__ == 3510 || __NPU_ARCH__ == 9201 || __NPU_ARCH__ == 9202
 #include "engram_fetch_grad_utils.h"
 
 using namespace Mc2Kernel;

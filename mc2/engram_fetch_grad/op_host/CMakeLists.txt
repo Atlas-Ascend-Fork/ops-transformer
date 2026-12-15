@@ -28,6 +28,11 @@ if (BUILD_OPEN_PROJECT)  # custom
             COMPUTE_UNIT Ascend950PR_9599
             OPTIONS --cce-auto-sync=off
         )
+    elseif("${CONDITION_UNIT}" STREQUAL "ascend960dt")
+        add_ops_compile_options(
+            OP_NAME EngramFetchGrad
+            OPTIONS --cce-auto-sync=off
+        )
     endif()
 else()
     add_mc2_modules_sources(OPTYPE engram_fetch_grad engram_fetch_grad ACLNNTYPE aclnn aclnn_inner)
