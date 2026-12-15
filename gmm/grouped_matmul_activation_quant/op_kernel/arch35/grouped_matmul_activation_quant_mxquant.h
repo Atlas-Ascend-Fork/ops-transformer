@@ -19,8 +19,10 @@
 #include "blaze/epilogue/block/block_epilogue_gelu_tanh_mx_quant.h"
 #include "blaze/gemm/block/block_mmad_qgmm_mx.h"
 #include "blaze/gemm/block/block_scheduler_gmm_swat_with_tail_split.h"
+#include "blaze/gemm/block/block_scheduler_wqgmm_n_resplit.h"
 #include "blaze/gemm/kernel/kernel_qgmm_mx_activation_quant.h"
 #include "blaze/gemm/policy/dispatch_policy.h"
+#include "blaze/gemm/kernel/kernel_wqgmm_mx_mix_finalize_routing.h"
 #include "grouped_matmul_activation_quant_tiling_data.h"
 
 namespace {
@@ -37,6 +39,48 @@ __aicore__ inline __gm__ T* GetFirstTensorAddr(GM_ADDR tensorListAddr)
 } // namespace
 
 namespace GroupedMatmulActivationQuant {
+template <typename OutputType>
+__aicore__ inline void GmmActivationWeightMxQuant(GM_ADDR x, GM_ADDR weight, GM_ADDR weightScale, GM_ADDR xScale,
+                                                  GM_ADDR groupList, GM_ADDR y, GM_ADDR yScale, GM_ADDR tiling)
+{
+    GET_TILING_DATA_WITH_STRUCT(GMMActivationQuantTilingDataParams, data, tiling);
+    using namespace Blaze::Gemm;
+    using Scale = AscendC::fp8_e8m0_t;
+    using Nd = asc::te::nd_ext_layout_ptn;
+    using Mmad = Block::BlockMmad<
+        GroupedMatmulFinalizeRoutingWithWeightQuantMx, AscendC::Std::tuple<DTYPE_X, Scale>,
+        AscendC::Std::tuple<Nd, asc::te::scalea_nd_layout_ptn>, AscendC::Std::tuple<DTYPE_WEIGHT, Scale>,
+        AscendC::Std::tuple<asc::te::zn_layout_ptn, asc::te::scaleb_dn_layout_ptn>, float, Nd, bfloat16_t, Nd>;
+    using Prologue = Kernel::GmmWqgmmFrWeightPrologue<DTYPE_X, DTYPE_WEIGHT, bfloat16_t>;
+    using Epilogue = Blaze::Epilogue::Block::BlockEpilogueGeluTanhMxQuant<OutputType, float>;
+    using ProblemShape = decltype(asc::te::make_shape(0UL, 0UL, 0UL));
+    using Scheduler = Kernel::BlockSchedulerWqgmmNResplit<ProblemShape>;
+    using Op = Kernel::GmmWeightQuantMxEpilogueKernel<ProblemShape, Mmad, Scheduler, Prologue, Epilogue,
+                                                      Kernel::GmmWqgmmFrOutputInit, true>;
+    typename Op::Params params{};
+    params.problemShape = {data.mmTilingData.k, data.mmTilingData.n, data.gmmActivationQuantParams.groupNum};
+    params.mmad.aGmAddr = x;
+    params.mmad.scaleAGmAddr = xScale;
+    params.mmad.scaleBGmAddr = reinterpret_cast<GM_ADDR>(GetFirstTensorAddr<Scale>(weightScale));
+    params.prologue.ptrB = reinterpret_cast<__gm__ DTYPE_WEIGHT*>(GetFirstTensorAddr<DTYPE_WEIGHT>(weight));
+    params.scheduler.mainBlockCount = CeilDiv(data.mmTilingData.n, data.mmTilingData.baseN);
+    params.scheduler.mainBlockSize = data.mmTilingData.baseN;
+    params.scheduler.coreNum = AscendC::GetBlockNum();
+    params.scheduler.baseM = static_cast<int32_t>(data.mmTilingData.baseM);
+    params.scheduler.nSize = data.mmTilingData.n;
+    params.scheduler.mAlignment = BLOCK_CUBE;
+    params.epilogue = {y,
+                       yScale,
+                       data.mmTilingData.baseM,
+                       data.mmTilingData.baseN,
+                       data.gmmActivationQuantParams.scaleAlg,
+                       data.gmmActivationQuantParams.dstTypeMax};
+    params.ptrGroupList = groupList;
+    params.groupListType = data.gmmActivationQuantParams.groupListType;
+    Op op;
+    op(params);
+}
+
 template <typename layoutA, typename layoutB>
 __aicore__ inline void GmmActivationMxQuant(GM_ADDR x, GM_ADDR weight, GM_ADDR weightScale, GM_ADDR xScale,
                                             GM_ADDR groupList, GM_ADDR y, GM_ADDR yScale, GM_ADDR workspace,

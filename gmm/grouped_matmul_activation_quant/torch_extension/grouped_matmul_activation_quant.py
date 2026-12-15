@@ -307,8 +307,9 @@ def grouped_matmul_activation_quant(
             当前E取值范围为[1, 1024]。
         weight (List[Tensor]): 右矩阵dynamic input，当前MX仅支持长度为1。
             元素为3D逻辑Tensor；MXFP4使用 ``torch.uint8`` 存放打包数据并通过 ``weight_dtype``
-            指定逻辑FLOAT4类型。转置场景应先将源Weight通过
-            ``torch_npu.npu_format_cast(weight, 29)`` 转为FRACTAL_NZ格式，再对末两维执行transpose。
+            指定逻辑FLOAT4类型。MX A8W4 使用 ``npu_format_cast(weight, 29, customize_dtype=torch.float8_e4m3fn,
+            input_dtype=torch.float4_e2m1fn_x2)`` 生成逻辑 C0=32 的权重，再转置末两维。
+            其他转置场景可通过 ``torch_npu.npu_format_cast(weight, 29)`` 转为 FRACTAL_NZ，再转置末两维。
         weight_scale (List[Tensor]): weight的MX量化scale，当前MX仅支持长度为1。
             传入算子的shape为 ``(E, ceil(K / 64), N, 2)``；转置场景由源shape
             ``(E, N, ceil(K / 64), 2)`` 对中间两维执行transpose得到。

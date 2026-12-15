@@ -39,6 +39,7 @@ constexpr int64_t NZ_C0_DIM = 16L;
 constexpr int64_t NZ_LAST_DIM_FP8 = 32L;
 constexpr int64_t NZ_LAST_DIM_FP4 = 64L;
 constexpr int64_t MXFP4_PACK_FACTOR = 2L;
+constexpr int64_t A8W4_ALIGNMENT = 128L;
 } // namespace gmaq
 
 #endif // OP_API_GROUPED_MATMUL_ACTIVATION_QUANT_COMMON_H_

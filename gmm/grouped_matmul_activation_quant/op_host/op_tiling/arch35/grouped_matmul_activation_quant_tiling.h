@@ -108,6 +108,7 @@ private:
     uint8_t scaleAlg_ = DEFAULT_SCALE_ALG_OCP;
     uint8_t activationType_ = DEFAULT_ACTIVATION_TYPE_GELU_TANH;
     float dstTypeMax_ = DEFAULT_DST_TYPE_MAX;
+    bool isA8W4_{false};
     ge::DataType yDtype_ = ge::DT_FLOAT8_E4M3FN;
 };
 } // namespace optiling

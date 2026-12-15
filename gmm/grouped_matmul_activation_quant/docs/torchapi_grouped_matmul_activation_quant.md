@@ -69,7 +69,7 @@ cann_ops_transformer.grouped_matmul_activation_quant(
 | --- | --- | --- | --- | --- | --- |
 | `x` | Tensor | 必选 | 左矩阵。MXFP4场景使用`torch.uint8`承载FLOAT4数据，并通过`x_dtype`指定对应类型。 | `torch.float8_e4m3fn`、`torch.float8_e5m2`、`torch_npu.float4_e2m1fn_x2`、`torch_npu.float4_e1m2fn_x2` | 2维 |
 | `group_list` | Tensor | 必选 | 分组信息。 | `torch.int64` | `(E,)` |
-| `weight` | List[Tensor] | 必选 | 右矩阵TensorList，长度仅支持1。调用者必须传入FRACTAL_NZ格式的`weight`；MXFP4场景使用`torch.uint8`承载FLOAT4数据，并通过`weight_dtype`指定对应类型。转置场景先对源`weight`执行`npu_format_cast(..., 29)`，再对末两维执行transpose并传入该view。 | `torch.float8_e4m3fn`、`torch_npu.float4_e2m1fn_x2`、`torch_npu.float4_e1m2fn_x2` | 3维 |
+| `weight` | List[Tensor] | 必选 | 右矩阵TensorList，长度仅支持1。调用者必须传入FRACTAL_NZ格式的`weight`；MXFP4场景使用`torch.uint8`承载FLOAT4数据，并通过`weight_dtype`指定对应类型。MX A8W4 传入预排布的 C0=32 权重，FP4 字节载体的物理形状为 `(E, K / 32, N / 16, 16, 16)`，并传入末两维的转置 view。将连续的 `(E, N, K / 2)` 打包权重通过 `npu_format_cast(weight, 29, customize_dtype=torch.float8_e4m3fn, input_dtype=torch.float4_e2m1fn_x2)` 转换，再转置末两维。其他转置场景先执行 `npu_format_cast(..., 29)` 再转置。 | `torch.uint8`（FP4 承载类型）、`torch.float8_e4m3fn`、`torch_npu.float4_e2m1fn_x2`、`torch_npu.float4_e1m2fn_x2` | 3维 |
 | `weight_scale` | List[Tensor] | 必选 | `weight`的量化scale，TensorList长度仅支持1。转置场景由源scale对中间两维执行transpose后传入。 | 通过`weight_scale_dtype`按`torch_npu.float8_e8m0fnu`解析 | 4维 |
 | `activation_type` | str | 必选 | 激活函数类型，当前仅支持`"gelu_tanh"`。 | string | - |
 | `bias` | List[Tensor] | 可选 | bias TensorList，默认值为`None`。当前MX场景必须为空，支持`None`、空TensorList或单个空Tensor。 | `torch.float32` | - |
@@ -91,6 +91,10 @@ cann_ops_transformer.grouped_matmul_activation_quant(
 MXFP8量化场景：输入x为`torch.float8_e4m3fn`、`torch.float8_e5m2`，weight仅支持`torch.float8_e4m3fn`的MX量化场景；
 
 MXFP4量化场景：输入x和weight均为`torch_npu.float4_e2m1fn_x2`、`torch_npu.float4_e1m2fn_x2`的MX量化场景。
+
+### MX A8W4量化场景
+
+MX A8W4场景使用`torch.float8_e4m3fn`输入和FLOAT4_E2M1权重。仅支持左矩阵非转置、右矩阵转置，K和N均需128对齐。权重先转换为FRACTAL_NZ格式，再对末两维转置；weight_scale使用配套转置view。使用int8或uint8承载打包权重时，`weight_dtype`传入`256 + 40`。输出支持`torch.float8_e4m3fn`和`torch.float8_e5m2`，`scale_alg`支持0和1，激活仍为`gelu_tanh`，输出shape为`(M, N)`。
 
 ### MXFP8量化场景
 

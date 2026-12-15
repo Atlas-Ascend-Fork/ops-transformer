@@ -10,6 +10,7 @@
 
 #include <cstdio>
 #include <cstdint>
+#include <cstring>
 #include <memory>
 #include <vector>
 
@@ -122,7 +123,7 @@ int CreateAclTensorListWithStorageShape(const std::vector<std::vector<T>>& hostD
     int size = static_cast<int>(storageShapes.size());
     std::vector<aclTensor*> tensors(size, nullptr);
     for (int i = 0; i < size; ++i) {
-        auto storageSize = GetShapeSize(storageShapes[i]) * sizeof(T);
+        auto storageSize = hostData[i].size() * sizeof(T);
         auto ret = aclrtMalloc(deviceAddr + i, storageSize, ACL_MEM_MALLOC_HUGE_FIRST);
         CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclrtMalloc failed. ERROR: %d\n", ret); return ret);
 
@@ -136,33 +137,55 @@ int CreateAclTensorListWithStorageShape(const std::vector<std::vector<T>>& hostD
     return ACL_SUCCESS;
 }
 
-int RunGroupedMatmulActivationQuantWeightNz(int32_t deviceId, aclrtStream& stream)
+int RunGroupedMatmulActivationQuantWeightNz(int32_t deviceId, aclrtStream& stream, bool a8w4)
 {
     auto ret = Init(deviceId, &stream);
     CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("Init acl failed. ERROR: %d\n", ret); return ret);
 
-    int64_t e = 2;
-    int64_t m = 4;
-    int64_t k = 64;
-    int64_t n = 128;
-    int64_t kScaleBlock = CeilDiv(k, 64);
-    int64_t nScaleBlock = CeilDiv(n, 64);
+    constexpr int64_t EXPERT_COUNT = 2L;
+    constexpr int64_t ROWS_PER_EXPERT = 2L;
+    const int64_t e = EXPERT_COUNT;
+    const int64_t m = EXPERT_COUNT * ROWS_PER_EXPERT;
+    constexpr int64_t MXFP8_K = 64L;
+    constexpr int64_t A8W4_K = 128L;
+    constexpr int64_t OUTPUT_N = 128L;
+    constexpr int64_t NZ_C0 = 32L;
+    constexpr int64_t NZ_INNER_N = 16L;
+    constexpr int64_t MX_SCALE_BLOCK = 64L;
+    constexpr int64_t MX_SCALE_PAIR = 2L;
+    constexpr int64_t FP4_VALUES_PER_BYTE = 2L;
+    constexpr uint8_t FP8_ONE = 0x38U;
+    constexpr uint8_t PACKED_FP4_ONES = 0x22U;
+    constexpr uint8_t E8M0_ONE = 127U;
+    const int64_t k = a8w4 ? A8W4_K : MXFP8_K;
+    const int64_t n = OUTPUT_N;
+    const int64_t kScaleBlock = CeilDiv(k, MX_SCALE_BLOCK);
+    const int64_t nScaleBlock = CeilDiv(n, MX_SCALE_BLOCK);
 
     std::vector<int64_t> xShape = {m, k};
     std::vector<int64_t> groupListShape = {e};
     std::vector<std::vector<int64_t>> weightViewShapes = {{e, k, n}};
-    std::vector<std::vector<int64_t>> weightStorageShapes = {{e, CeilDiv(n, 32), CeilDiv(k, 16), 16, 32}};
+    std::vector<std::vector<int64_t>> weightStorageShapes = {
+        {e, CeilDiv(n, NZ_C0), CeilDiv(k, NZ_INNER_N), NZ_INNER_N, NZ_C0}};
     std::vector<std::vector<int64_t>> weightStrides = {{k * n, n, 1}};
-    std::vector<std::vector<int64_t>> weightScaleShapes = {{e, kScaleBlock, n, 2}};
-    std::vector<int64_t> xScaleShape = {m, kScaleBlock, 2};
+    std::vector<std::vector<int64_t>> weightScaleShapes = {{e, kScaleBlock, n, MX_SCALE_PAIR}};
+    const std::vector<std::vector<int64_t>> weightScaleStorageShapes = {{e, n, kScaleBlock, MX_SCALE_PAIR}};
+    const std::vector<std::vector<int64_t>> weightScaleStrides = {
+        {n * kScaleBlock * MX_SCALE_PAIR, MX_SCALE_PAIR, kScaleBlock * MX_SCALE_PAIR, 1}};
+    if (a8w4) {
+        weightStorageShapes = {{e, k / NZ_C0, n / NZ_INNER_N, NZ_INNER_N, NZ_C0}};
+        weightStrides = {{k * n, 1, k}};
+    }
+    std::vector<int64_t> xScaleShape = {m, kScaleBlock, MX_SCALE_PAIR};
     std::vector<int64_t> yShape = {m, n};
-    std::vector<int64_t> yScaleShape = {m, nScaleBlock, 2};
+    std::vector<int64_t> yScaleShape = {m, nScaleBlock, MX_SCALE_PAIR};
 
-    std::vector<uint8_t> xHostData(GetShapeSize(xShape), 1);
-    std::vector<int64_t> groupListHostData = {2, 2};
-    std::vector<uint8_t> weightHostData(GetShapeSize(weightStorageShapes[0]), 1);
-    std::vector<uint8_t> weightScaleHostData(GetShapeSize(weightScaleShapes[0]), 1);
-    std::vector<uint8_t> xScaleHostData(GetShapeSize(xScaleShape), 1);
+    std::vector<uint8_t> xHostData(GetShapeSize(xShape), a8w4 ? FP8_ONE : 1);
+    std::vector<int64_t> groupListHostData(EXPERT_COUNT, ROWS_PER_EXPERT);
+    const auto weightBytes = GetShapeSize(weightStorageShapes[0]) / (a8w4 ? FP4_VALUES_PER_BYTE : 1);
+    std::vector<uint8_t> weightHostData(weightBytes, a8w4 ? PACKED_FP4_ONES : 1);
+    std::vector<uint8_t> weightScaleHostData(GetShapeSize(weightScaleShapes[0]), a8w4 ? E8M0_ONE : 1);
+    std::vector<uint8_t> xScaleHostData(GetShapeSize(xScaleShape), a8w4 ? E8M0_ONE : 1);
     std::vector<uint8_t> yHostData(GetShapeSize(yShape), 0);
     std::vector<uint8_t> yScaleHostData(GetShapeSize(yScaleShape), 0);
 
@@ -196,17 +219,23 @@ int RunGroupedMatmulActivationQuantWeightNz(int32_t deviceId, aclrtStream& strea
     CHECK_RET(ret == ACL_SUCCESS, return ret);
 
     std::vector<std::vector<uint8_t>> weightHostDataList = {weightHostData};
-    ret = CreateAclTensorListWithStorageShape<uint8_t>(weightHostDataList, weightViewShapes, weightStorageShapes,
-                                                       weightStrides, &weightDeviceAddr, aclDataType::ACL_FLOAT8_E4M3FN,
-                                                       aclFormat::ACL_FORMAT_FRACTAL_NZ, &weight);
+    ret = CreateAclTensorListWithStorageShape<uint8_t>(
+        weightHostDataList, weightViewShapes, weightStorageShapes, weightStrides, &weightDeviceAddr,
+        a8w4 ? ACL_FLOAT4_E2M1 : ACL_FLOAT8_E4M3FN, aclFormat::ACL_FORMAT_FRACTAL_NZ, &weight);
     std::unique_ptr<aclTensorList, aclnnStatus (*)(const aclTensorList*)> weightTensorListPtr(weight,
                                                                                               aclDestroyTensorList);
     std::unique_ptr<void, aclError (*)(void*)> weightDeviceAddrPtr(weightDeviceAddr, aclrtFree);
     CHECK_RET(ret == ACL_SUCCESS, return ret);
 
     std::vector<std::vector<uint8_t>> weightScaleHostDataList = {weightScaleHostData};
-    ret = CreateAclTensorList<uint8_t>(weightScaleHostDataList, weightScaleShapes, &weightScaleDeviceAddr,
-                                       aclDataType::ACL_FLOAT8_E8M0, aclFormat::ACL_FORMAT_ND, &weightScale);
+    if (a8w4) {
+        ret = CreateAclTensorListWithStorageShape<uint8_t>(
+            weightScaleHostDataList, weightScaleShapes, weightScaleStorageShapes, weightScaleStrides,
+            &weightScaleDeviceAddr, ACL_FLOAT8_E8M0, ACL_FORMAT_ND, &weightScale);
+    } else {
+        ret = CreateAclTensorList<uint8_t>(weightScaleHostDataList, weightScaleShapes, &weightScaleDeviceAddr,
+                                           ACL_FLOAT8_E8M0, ACL_FORMAT_ND, &weightScale);
+    }
     std::unique_ptr<aclTensorList, aclnnStatus (*)(const aclTensorList*)> weightScaleTensorListPtr(
         weightScale, aclDestroyTensorList);
     std::unique_ptr<void, aclError (*)(void*)> weightScaleDeviceAddrPtr(weightScaleDeviceAddr, aclrtFree);
@@ -268,11 +297,12 @@ int RunGroupedMatmulActivationQuantWeightNz(int32_t deviceId, aclrtStream& strea
     return ACL_SUCCESS;
 }
 
-int main()
+int main(int argc, char** argv)
 {
+    const bool a8w4 = argc > 1 && std::strcmp(argv[1], "--a8w4") == 0;
     int32_t deviceId = 0;
     aclrtStream stream = nullptr;
-    auto ret = RunGroupedMatmulActivationQuantWeightNz(deviceId, stream);
+    auto ret = RunGroupedMatmulActivationQuantWeightNz(deviceId, stream, a8w4);
     CHECK_FREE_RET(ret == ACL_SUCCESS, LOG_PRINT("RunGroupedMatmulActivationQuantWeightNz failed. ERROR: %d\n", ret);
                    return ret);
 

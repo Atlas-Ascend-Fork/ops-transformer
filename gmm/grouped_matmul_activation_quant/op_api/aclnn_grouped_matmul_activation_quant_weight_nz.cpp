@@ -72,9 +72,15 @@ bool IsFp4(DataType dtype)
     return dtype == DataType::DT_FLOAT4_E2M1 || dtype == DataType::DT_FLOAT4_E1M2;
 }
 
+bool IsMxA8W4InputPair(DataType xDtype, DataType weightDtype)
+{
+    return xDtype == DataType::DT_FLOAT8_E4M3FN && weightDtype == DataType::DT_FLOAT4_E2M1;
+}
+
 bool IsSupportedMxInputPair(DataType xDtype, DataType weightDtype)
 {
-    return (IsFp8(xDtype) && weightDtype == DataType::DT_FLOAT8_E4M3FN) || (IsFp4(xDtype) && IsFp4(weightDtype));
+    return (IsFp8(xDtype) && weightDtype == DataType::DT_FLOAT8_E4M3FN) || (IsFp4(xDtype) && IsFp4(weightDtype)) ||
+           IsMxA8W4InputPair(xDtype, weightDtype);
 }
 
 bool IsMxOutputDtypeValue(int64_t dtype)
@@ -97,14 +103,13 @@ aclnnStatus CheckMxQuantDtype(const aclTensor* x, const aclTensor* weight, const
                               const aclTensor* weightScale, const aclTensor* y, const aclTensor* yScale,
                               int64_t effectiveYDtype)
 {
-    GMMAQ_CHECK_WITH_LOG(
-        IsSupportedMxInputPair(x->GetDataType(), weight->GetDataType()), ACLNN_ERR_PARAM_INVALID,
-        OP_LOGE_FOR_INVALID_DTYPES_WITH_REASON(
-            OP_NAME, "x, weight",
-            FormatString("{%s, %s}", op::ToString(x->GetDataType()).GetString(),
-                         op::ToString(weight->GetDataType()).GetString())
-                .c_str(),
-            "when the quantization mode is mx, x and weight must be a supported FP8 pair or both be FLOAT4"));
+    GMMAQ_CHECK_WITH_LOG(IsSupportedMxInputPair(x->GetDataType(), weight->GetDataType()), ACLNN_ERR_PARAM_INVALID,
+                         OP_LOGE_FOR_INVALID_DTYPES_WITH_REASON(
+                             OP_NAME, "x, weight",
+                             FormatString("{%s, %s}", op::ToString(x->GetDataType()).GetString(),
+                                          op::ToString(weight->GetDataType()).GetString())
+                                 .c_str(),
+                             "MX supports FP8 x with E4M3FN weight, two FLOAT4 inputs, or E4M3FN x with E2M1 weight"));
     GMMAQ_CHECK_WITH_LOG(IsMxScaleDtype(xScaleOptional->GetDataType()), ACLNN_ERR_PARAM_INVALID,
                          OP_LOGE_FOR_INVALID_DTYPE_WITH_REASON(
                              OP_NAME, "xScaleOptional", op::ToString(xScaleOptional->GetDataType()).GetString(),
@@ -358,6 +363,26 @@ aclnnStatus CheckMXTranspose(const aclTensor* x, const aclTensor* xScaleOptional
     const aclTensor* wScale = (*weightScale)[gmaq::FIRST_TENSOR_INDEX];
     bool transposeWeightScale = IsTransposeForMxShape(wScale);
     bool transposeWeightByStride = IsTransposeLastTwoDims(w);
+    if (IsMxA8W4InputPair(x->GetDataType(), w->GetDataType())) {
+        const auto& shape = w->GetViewShape();
+        const int64_t k = shape.GetDim(gmaq::DIM_1);
+        const int64_t n = shape.GetDim(gmaq::DIM_2);
+        if (k == 0 || n == 0) {
+            // Torch uses a factor of one for zero extents in contiguous strides.
+            // The packed weight descriptor expands the batch stride from bytes to FP4 elements.
+            const auto& weightStrides = w->GetViewStrides();
+            const auto& scaleStrides = wScale->GetViewStrides();
+            int64_t batchStride = 0;
+            transposeWeightByStride =
+                transposeWeightByStride ||
+                (TryMultiplyInt64(k == 0 ? gmaq::MXFP4_PACK_FACTOR : k, n == 0 ? 1 : n, batchStride) &&
+                 weightStrides[gmaq::DIM_0] == batchStride && weightStrides[gmaq::DIM_1] == 1 &&
+                 weightStrides[gmaq::DIM_2] == (k == 0 ? 1 : k));
+            transposeWeightScale = transposeWeightScale ||
+                                   (k == 0 && scaleStrides[gmaq::DIM_1] == gmaq::MX_SCALE_PAIR &&
+                                    scaleStrides[gmaq::DIM_2] == gmaq::MX_SCALE_PAIR && scaleStrides[gmaq::DIM_3] == 1);
+        }
+    }
     bool transposeX = IsTransposeLastTwoDims(x);
     bool transposeXScale = IsTransposeForMxShape(xScaleOptional);
     GMMAQ_CHECK_WITH_LOG(transposeWeightScale == transposeWeightByStride, ACLNN_ERR_PARAM_INVALID,
@@ -442,7 +467,8 @@ aclnnStatus CheckMxQuantShape(const aclTensor* x, const aclTensor* groupList, co
 
     op::Shape weightExpectShape;
     op::Shape weightScaleExpectShape;
-    const int64_t nzLastDim = isMxfp4 ? gmaq::NZ_LAST_DIM_FP4 : gmaq::NZ_LAST_DIM_FP8;
+    const bool usesC032 = IsMxA8W4InputPair(x->GetDataType(), weight->GetDataType());
+    const int64_t nzLastDim = IsFp4(weight->GetDataType()) && !usesC032 ? gmaq::NZ_LAST_DIM_FP4 : gmaq::NZ_LAST_DIM_FP8;
     if (transposeWeight) {
         weightExpectShape = {e, Ops::Base::CeilDiv(k, nzLastDim), Ops::Base::CeilDiv(n, gmaq::NZ_C0_DIM),
                              gmaq::NZ_C0_DIM, nzLastDim};
@@ -671,10 +697,14 @@ aclnnStatus CheckMxQuantFormat(const aclTensor* x, const aclTensor* groupList, c
         !op::IsPrivateFormat(yScale->GetStorageFormat()), ACLNN_ERR_PARAM_INVALID,
         OP_LOGE_FOR_INVALID_FORMAT_WITH_REASON(OP_NAME, "yScale", op::ToString(yScale->GetStorageFormat()).GetString(),
                                                "when the quantization mode is mx, the format of yScale must be ND"));
-    GMMAQ_CHECK_WITH_LOG(IsNzFormat(weight), ACLNN_ERR_PARAM_INVALID,
+    const bool isA8W4 = IsMxA8W4InputPair(x->GetDataType(), weight->GetDataType());
+    const auto weightFormat = ge::GetPrimaryFormat(weight->GetStorageFormat());
+    const bool isA8W4C032 = isA8W4 && weightFormat == ge::FORMAT_FRACTAL_NZ_C0_32;
+    GMMAQ_CHECK_WITH_LOG(IsNzFormat(weight) || isA8W4C032, ACLNN_ERR_PARAM_INVALID,
                          OP_LOGE_FOR_INVALID_FORMAT_WITH_REASON(
                              OP_NAME, "weight", op::ToString(weight->GetStorageFormat()).GetString(),
-                             "when the quantization mode is mx, the format of weight must be FRACTAL_NZ"));
+                             isA8W4 ? "MX A8W4 requires FRACTAL_NZ or FRACTAL_NZ_C0_32 weight" :
+                                      "when the quantization mode is mx, the format of weight must be FRACTAL_NZ"));
     return ACLNN_SUCCESS;
 }
 
@@ -714,6 +744,16 @@ aclnnStatus CheckMxQuantParams(const aclTensor* x, const aclTensor* groupList, c
     CHECK_RET(checkRet == ACLNN_SUCCESS, checkRet);
     checkRet = CheckMXTranspose(x, xScaleOptional, weight, weightScale, transposeWeight);
     CHECK_RET(checkRet == ACLNN_SUCCESS, checkRet);
+    const bool isA8W4 = IsMxA8W4InputPair(x->GetDataType(), w->GetDataType());
+    GMMAQ_CHECK_WITH_LOG(
+        !isA8W4 || (transposeWeight && x->GetViewShape().GetDim(gmaq::DIM_1) % gmaq::A8W4_ALIGNMENT == 0 &&
+                    y->GetViewShape().GetDim(gmaq::DIM_1) % gmaq::A8W4_ALIGNMENT == 0),
+        ACLNN_ERR_PARAM_INVALID,
+        OP_LOGE_FOR_INVALID_VALUES_WITH_REASON(
+            OP_NAME, "weight, x, y",
+            FormatString("{transposeWeight=%s, K=%ld, N=%ld}", transposeWeight ? "true" : "false",
+                         x->GetViewShape().GetDim(gmaq::DIM_1), y->GetViewShape().GetDim(gmaq::DIM_1)),
+            FormatString("MX A8W4 requires transposed WeightNZ and K/N divisible by %ld", gmaq::A8W4_ALIGNMENT)));
     checkRet = NormalizeMXTranspose(weight, weightScale, transposeWeight, executor);
     CHECK_RET(checkRet == ACLNN_SUCCESS, checkRet);
     w = (*weight)[gmaq::FIRST_TENSOR_INDEX];

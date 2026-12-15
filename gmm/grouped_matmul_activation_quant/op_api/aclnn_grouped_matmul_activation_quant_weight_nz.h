@@ -31,9 +31,10 @@ extern "C" {
  * 最后一个值不大于M；groupListType为1时，数值必须为非负数，数值总和不大于M。groupList为运行时Tensor时，
  * 第一段接口只校验其指针、dtype和shape，不读取设备侧数据，调用方需要保证上述值域约束。
  * @param [in] weight:
- * 表示公式中的weight，tensorList长度当前仅支持1。调用者必须传入FRACTAL_NZ格式的weight，
+ * 表示公式中的weight，tensorList长度当前仅支持1。weight支持FRACTAL_NZ，MX A8W4还支持FRACTAL_NZ_C0_32，
  * 当前MX场景下数据类型支持FLOAT8_E4M3FN、FLOAT4_E2M1、FLOAT4_E1M2，viewShape要求为3维，
- * storageShape要求为5维。
+ * storageShape要求为5维。MX A8W4使用FLOAT8_E4M3FN的x和FLOAT4_E2M1的weight，
+ * 仅支持右矩阵转置，K和N均需128对齐，输出支持两种FLOAT8类型，scaleAlg支持0和1。
  * @param [in] weightScale:
  * 表示weight矩阵的量化因子，tensorList长度当前仅支持1。当前MX场景下数据类型支持FLOAT8_E8M0，
  * 数据格式支持ND。

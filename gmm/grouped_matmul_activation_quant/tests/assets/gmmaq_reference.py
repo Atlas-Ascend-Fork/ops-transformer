@@ -95,6 +95,10 @@ def grouped_matmul_activation_quant_golden(
         raise ValueError(
             "N must be a multiple of {}, actual is {}.".format(N_ALIGN_SIZE, n)
         )
+    if m == 0 or n == 0:
+        y = np.empty((m, n), dtype=np.float32)
+        y_scale = np.empty((m, n // MXFP_GROUP_SIZE, MXFP_SCALE_PAIR), dtype=np.uint8)
+        return _cast_mx(y, y_dtype), _astype(y_scale, y_scale_dtype)
 
     x_dequant = _dequant_x(x_fp32, x_scale_fp32)
     mm_out = np.zeros((m, n), dtype=np.float32)

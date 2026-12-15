@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <string>
 #include <vector>
 #include <graph/utils/type_utils.h>
@@ -21,6 +22,7 @@
 #include "platform/platform_infos_def.h"
 #include "register/op_def_registry.h"
 #include "util/math_util.h"
+#include "../../../op_api/grouped_matmul_activation_quant_common.h"
 #include "../../../op_kernel/arch35/grouped_matmul_activation_quant_tiling_key.h"
 
 using namespace Ops::Transformer::OpTiling;
@@ -106,6 +108,7 @@ std::string ShapeToDebugString(const gert::Shape& shape)
 void GroupedMatmulActivationQuantTiling950::Reset()
 {
     tilingData_ = {};
+    isA8W4_ = false;
     roundMode_ = DEFAULT_ROUND_MODE_RINT;
     scaleAlg_ = DEFAULT_SCALE_ALG_OCP;
     activationType_ = DEFAULT_ACTIVATION_TYPE_GELU_TANH;
@@ -236,12 +239,12 @@ bool GroupedMatmulActivationQuantTiling950::CheckDtype() const
 {
     const bool isSupportedFp8 = IsFp8(inputParams_.aDtype) && inputParams_.bDtype == ge::DT_FLOAT8_E4M3FN;
     const bool isSupportedFp4 = IsFp4(inputParams_.aDtype) && IsFp4(inputParams_.bDtype);
-    OP_CHECK_IF(!(isSupportedFp8 || isSupportedFp4),
+    OP_CHECK_IF(!(isSupportedFp8 || isSupportedFp4 || isA8W4_),
                 OP_LOGE_FOR_INVALID_DTYPES_WITH_REASON(
                     context_->GetNodeName(), "x, weight",
                     FormatString("{%s, %s}", ge::TypeUtils::DataTypeToSerialString(inputParams_.aDtype).c_str(),
                                  ge::TypeUtils::DataTypeToSerialString(inputParams_.bDtype).c_str()),
-                    "when the quantization mode is mx, x and weight must be a supported FP8 pair or both be FLOAT4"),
+                    "MX supports FP8 x with E4M3FN weight, two FLOAT4 inputs, or E4M3FN x with E2M1 weight"),
                 return false);
     OP_CHECK_IF(inputParams_.scaleDtype != ge::DT_FLOAT8_E8M0 || inputParams_.perTokenScaleDtype != ge::DT_FLOAT8_E8M0,
                 OP_LOGE_FOR_INVALID_DTYPES_WITH_REASON(
@@ -293,7 +296,11 @@ bool GroupedMatmulActivationQuantTiling950::AnalyzeDtype()
     OP_CHECK_IF(yDtypePtr == nullptr, OP_LOGE(context_->GetNodeName(), "y_dtype must not be nullptr."), return false);
     inputParams_.aDtype = xDesc->GetDataType();
     yDtype_ = static_cast<ge::DataType>(*yDtypePtr);
+    if (yDtype_ == ge::DT_UNDEFINED) {
+        yDtype_ = inputParams_.aDtype;
+    }
     inputParams_.bDtype = wDesc->GetDataType();
+    isA8W4_ = inputParams_.aDtype == ge::DT_FLOAT8_E4M3FN && inputParams_.bDtype == ge::DT_FLOAT4_E2M1;
     inputParams_.scaleDtype = wScaleDesc->GetDataType();
     inputParams_.perTokenScaleDtype = xScaleDesc->GetDataType();
     inputParams_.outDataDtype = yDesc->GetDataType();
@@ -349,7 +356,8 @@ bool GroupedMatmulActivationQuantTiling950::CheckWeightNzShape(const gert::Shape
                     context_->GetNodeName(), "weight storageShape", std::to_string(wStorageShape.GetDimNum()),
                     "when the quantization mode is mx, the dim num of weight storageShape must be 5"),
                 return false);
-    const int64_t expectedNzLastDim = IsFp4(inputParams_.bDtype) ? WEIGHT_NZ_LAST_DIM_FP4 : WEIGHT_NZ_LAST_DIM_FP8;
+    const int64_t expectedNzLastDim =
+        IsFp4(inputParams_.bDtype) && !isA8W4_ ? WEIGHT_NZ_LAST_DIM_FP4 : WEIGHT_NZ_LAST_DIM_FP8;
     OP_CHECK_IF(wStorageShape.GetDim(WEIGHT_NZ_C0_DIM_INDEX) != WEIGHT_NZ_C0_DIM ||
                     wStorageShape.GetDim(WEIGHT_NZ_LAST_DIM_INDEX) != expectedNzLastDim,
                 OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
@@ -408,6 +416,14 @@ bool GroupedMatmulActivationQuantTiling950::AnalyzeInputs()
     const auto& wScaleShape = wScaleStorageShape->GetOriginShape();
     const auto& weightScaleStorageShape = wScaleStorageShape->GetStorageShape();
     OP_CHECK_IF(!SetMKN(xShape, wShape), OP_LOGE(inputParams_.opName, "SetMKN failed."), return false);
+    constexpr uint64_t maxTilingDim = std::numeric_limits<uint32_t>::max();
+    OP_CHECK_IF(isA8W4_ && (inputParams_.mSize > maxTilingDim || inputParams_.nSize > maxTilingDim ||
+                            inputParams_.kSize > maxTilingDim),
+                OP_LOGE_FOR_INVALID_VALUES_WITH_REASON(
+                    inputParams_.opName, "x, weight",
+                    FormatString("{M=%lu, N=%lu, K=%lu}", inputParams_.mSize, inputParams_.nSize, inputParams_.kSize),
+                    "MX A8W4 requires M, N and K to fit in uint32 tiling fields"),
+                return false);
     OP_CHECK_IF(IsFp4(inputParams_.aDtype) &&
                     (inputParams_.kSize % MXFP4_PACK_FACTOR != 0 || inputParams_.kSize == MXFP4_PACK_FACTOR),
                 OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(inputParams_.opName, "K", std::to_string(inputParams_.kSize),
@@ -434,6 +450,15 @@ bool GroupedMatmulActivationQuantTiling950::AnalyzeInputs()
     OP_CHECK_IF(!CheckWeightNzShape(wStorageShape->GetStorageShape()),
                 OP_LOGE(inputParams_.opName, "CheckWeightNzShape failed."), return false);
     OP_CHECK_IF(!CheckCoreNum(), OP_LOGE(inputParams_.opName, "CheckCoreNum failed."), return false);
+    constexpr uint64_t a8w4Alignment = static_cast<uint64_t>(gmaq::A8W4_ALIGNMENT);
+    OP_CHECK_IF(isA8W4_ && (!inputParams_.transB || inputParams_.kSize % a8w4Alignment != 0 ||
+                            inputParams_.nSize % a8w4Alignment != 0),
+                OP_LOGE_FOR_INVALID_VALUES_WITH_REASON(
+                    inputParams_.opName, "weight, x",
+                    FormatString("{transposeWeight=%s, K=%lu, N=%lu}", inputParams_.transB ? "true" : "false",
+                                 inputParams_.kSize, inputParams_.nSize),
+                    FormatString("MX A8W4 requires transposed WeightNZ and K/N divisible by %lu", a8w4Alignment)),
+                return false);
     return true;
 }
 
@@ -462,6 +487,24 @@ ge::graphStatus GroupedMatmulActivationQuantTiling950::DoLibApiTiling()
     // Reuse GMM common tiling helpers and keep the output aligned with GroupedQmmBasicApiTiling::DoLibApiTiling.
     // The kernel consumes compact low-level BasicAPI fields instead of TCubeTiling, so scaleKAL1 and scaleKBL1
     // must be identical.
+    if (isA8W4_) {
+        constexpr uint32_t A8W4_BASE_M = 256U;
+        constexpr uint32_t A8W4_BASE_N = 128U;
+        constexpr uint32_t A8W4_WIDE_BASE_N = 256U;
+        constexpr uint32_t A8W4_WIDE_BASE_M = A8W4_BASE_M * A8W4_BASE_N / A8W4_WIDE_BASE_N;
+        const bool useWideTile = inputParams_.nSize % A8W4_WIDE_BASE_N == 0;
+        constexpr uint32_t A8W4_BASE_K = 128U;
+        auto& mm = tilingData_.mmTilingData;
+        mm.m = inputParams_.mSize;
+        mm.n = inputParams_.nSize;
+        mm.k = inputParams_.kSize;
+        mm.baseM = useWideTile ? A8W4_WIDE_BASE_M : A8W4_BASE_M;
+        mm.baseN = useWideTile ? A8W4_WIDE_BASE_N : A8W4_BASE_N;
+        mm.baseK = A8W4_BASE_K;
+        // The mixed A8W4 kernel computes its L1 K windows per tile. These windows and
+        // the L0C buffering mode do not come from the ordinary MX tiling fields.
+        return ge::GRAPH_SUCCESS;
+    }
     GroupedQmmTiling::CalBasicBlock();
     const uint64_t alignedBaseM = GroupedMatmul::CeilAlign(basicTiling_.baseM, GmmConstant::CUBE_BLOCK);
     OP_CHECK_IF(basicTiling_.baseN == 0, OP_LOGE(context_->GetNodeName(), "baseN must be greater than zero."),

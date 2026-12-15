@@ -13,7 +13,7 @@
 
 ## 功能说明
 
-- 算子功能：融合GroupedMatmul、activation和quant计算。当前版本支持WeightNz路径下的MXFP8和MXFP4输入场景，激活函数仅支持gelu_tanh，量化输出支持FP8和FP4。
+- 算子功能：融合GroupedMatmul、activation和quant计算。当前版本支持WeightNz路径下的MXFP8、MXFP4和MX A8W4输入场景，激活函数仅支持gelu_tanh。MXFP8和MX A8W4输出为FP8，MXFP4输出支持FP8和FP4。
 
 - 计算公式：
   - <term>Ascend 950PR&950DT系列产品</term>：
@@ -23,7 +23,7 @@
 
     - 定义：
       - $E$ 表示专家数，$M$ 表示总token数，$K$ 表示输入特征维度，$N$ 表示输出特征维度。
-      - $blocksize$ 表示MX量化时共享指数的分组大小，当前仅支持64。
+      - 每个存储块覆盖64个元素，包含两个MX量化组，每组32个元素共享一个指数。
       - **·** 表示矩阵乘法，**⊙** 表示逐元素乘法。
 
     - 根据group_list确定每个group对应的token范围。
@@ -47,7 +47,7 @@
       \frac{x}{1 + \exp\left(-1.595769121 \times \left(x + 0.044715 \times x^3\right)\right)}
       $$
 
-    - 对激活结果在N轴按$blocksize=32$分组执行MX动态量化，输出量化结果$y$和量化因子$y\_scale$。
+    - 对激活结果沿N轴每32个元素执行MX动态量化，输出量化结果$y$和量化因子$y\_scale$。
 
     </details>
 
@@ -79,6 +79,7 @@
 - `N`必须为64的整数倍，非空场景下最小有效N为64；`group_list`第一维取值范围为[1, 1024]。
 - `group_list_type=0`时，`group_list`必须为非负单调非递减序列且最后一个值不大于M；`group_list_type=1`时，元素必须为非负数且总和不大于M。运行时Tensor的元素值由调用方保证，第一段接口不读取设备侧数据。
 - MXFP4场景下`K`必须为偶数且不能为2，weight的NZ storageShape尾维为64；MXFP8场景尾维为32。
+- MX A8W4场景下，`x`为FLOAT8_E4M3FN，`weight`为FLOAT4_E2M1，`xScale`和`weightScale`为FLOAT8_E8M0。仅支持左矩阵非转置、右矩阵转置，`K`和`N`均需128对齐，weight的NZ storageShape为`(E, K / 32, N / 16, 16, 32)`。输出为FLOAT8_E4M3FN或FLOAT8_E5M2，`scale_alg`支持0和1；不支持smooth_scale。
 - 非空场景下K必须大于0。
 - `scale_alg=1`仅支持FLOAT8输出；`scale_alg=2`仅支持FLOAT4_E2M1输出；FLOAT4_E1M2输出仅支持`scale_alg=0`。
 - `bias`为空时，支持nullptr、空tensorList或长度为1且元素shape为(0)的空tensorList。
@@ -89,3 +90,5 @@
 | -------- | -------- | ---- |
 | aclnn API | [test_aclnn_grouped_matmul_activation_quant_weight_nz](examples/arch35/test_aclnn_grouped_matmul_activation_quant_weight_nz.cpp) | 通过[aclnnGroupedMatmulActivationQuantWeightNz](docs/aclnnGroupedMatmulActivationQuantWeightNz.md)方式调用GroupedMatmulActivationQuant算子。 |
 | PyTorch API | - | 通过[grouped_matmul_activation_quant](../../gmm/grouped_matmul_activation_quant/docs/torchapi_grouped_matmul_activation_quant.md)接口调用grouped_matmul_activation_quant算子。 |
+
+运行生成的 ACLNN 示例程序时，传入 `--a8w4` 可验证非空 MX A8W4 场景。该示例构造 E4M3FN 输入、E2M1 转置 WeightNZ 和配套 E8M0 scale，并执行算子及流同步。省略参数时运行原 MXFP8 示例。

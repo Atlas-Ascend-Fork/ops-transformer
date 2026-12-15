@@ -25,7 +25,7 @@
 
 ## Function
 
-- Description: Fuses GroupedMatmul, activation, and quant. For details, see Formula. This API is a WeightNz-specific version. The caller must pass weight in FRACTAL_NZ format, which the API parses accordingly. The current version supports only the MX quantization scenario, and the activation function supports only gelu_tanh.
+- Description: Fuses GroupedMatmul, activation, and quant. For details, see Formula. This API accepts FRACTAL_NZ weights. MX A8W4 also accepts FRACTAL_NZ_C0_32. The current version supports only the MX quantization scenario, and the activation function supports only gelu_tanh.
 
 - Formula:
   <details>
@@ -106,7 +106,7 @@
             | FLOAT8_E4M3FN | 8 |
             | FLOAT8_E5M2 | 15 |
 
-        - Use case 2: when scaleAlg is 1, the cuBLAS implementation is used, and only FP8 types are involved. Group the activation result $S_i$ along the N axis by the storage $blocksize=64$, and compute a block scaling factor $S_{fp32}^b$ for each block independently. Then map all elements in the block to the target FP8 type using the same $S_{fp32}^b$. If the last block contains fewer than $blocksize$ elements, treat the missing values as 0 and process the block as a complete one.
+        - Use case 2: when scaleAlg is 1, the cuBLAS implementation is used, and only FP8 types are involved. Compute a scaling factor $S_{fp32}^b$ for each group of 32 activations along the N axis, and use it to map the group to the target FP8 type. Each storage block of 64 elements holds two scaling factors. Zero-pad a final partial group.
 
           Find the maximum absolute value of the elements in the block:
 
@@ -257,9 +257,9 @@ aclnnStatus aclnnGroupedMatmulActivationQuantWeightNz(
       <td>weight (const aclTensorList *)</td>
       <td rowspan="1">Input</td>
       <td>Represents the weight matrix, corresponding to weight in the formula.</td>
-      <td>Currently, only tensorList length 1 is supported. The caller must pass weight in FRACTAL_NZ format, which the API parses accordingly. viewShape must have 3 dimensions, and storageShape must have 5 dimensions.</td>
+      <td>Currently, only tensorList length 1 is supported. viewShape must have 3 dimensions, and storageShape must have 5 dimensions. MX A8W4 requires the C0=32 physical layout with either accepted format tag.</td>
       <td>FLOAT8_E4M3FN, FLOAT4_E2M1, FLOAT4_E1M2</td>
-      <td>FRACTAL_NZ</td>
+      <td>FRACTAL_NZ, FRACTAL_NZ_C0_32 (MX A8W4 only)</td>
       <td>3 (storageShape is 5)</td>
       <td>×</td>
     </tr>
@@ -552,6 +552,16 @@ aclnnStatus aclnnGroupedMatmulActivationQuantWeightNz(
           <td>FLOAT8_E8M0</td>
         </tr>
         <tr>
+          <td>MX A8W4</td>
+          <td>gelu_tanh</td>
+          <td>FLOAT8_E4M3FN</td>
+          <td>FLOAT4_E2M1</td>
+          <td>FLOAT8_E8M0</td>
+          <td>FLOAT8_E8M0</td>
+          <td>FLOAT8_E4M3FN, FLOAT8_E5M2</td>
+          <td>FLOAT8_E8M0</td>
+        </tr>
+        <tr>
           <td>MXFP4</td>
           <td>gelu_tanh</td>
           <td>FLOAT4_E2M1, FLOAT4_E1M2</td>
@@ -621,6 +631,7 @@ aclnnStatus aclnnGroupedMatmulActivationQuantWeightNz(
      - In the table, the last dimension of the shapes of xScale, weightScale, and outputScale is 2, indicating that each 64-element storage block contains 2 MX quantization groups, and each group covers 32 elements.
 
      - In non-empty use cases, N must be a multiple of 64 and at least 64.
+     - For MX A8W4, use non-transposed x and transposed weight. K and N must be multiples of 128. The source shapes of weight and weightScale are `(E, N, K)` and `(E, N, K / 64, 2)`. Pass the transposed views of both tensors. The WeightNZ storage shape is `(E, K / 32, N / 16, 16, 32)`. MX A8W4 supports FP8 output and scaleAlg values 0 and 1.
      - In non-empty use cases, K must be greater than 0. In MXFP4 use cases, x and weight must both be FLOAT4, and each can be FLOAT4_E2M1 or FLOAT4_E1M2. K must be an even number and cannot be 2.
 
 ## Example

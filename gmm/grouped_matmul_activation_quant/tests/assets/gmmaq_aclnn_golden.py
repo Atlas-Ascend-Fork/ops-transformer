@@ -23,12 +23,23 @@ grouped_matmul_activation_quant_golden = _REFERENCE[
 ]
 _make_valid_group_list = run_path(str(_ASSETS / "inputs.py"))["_make_valid_group_list"]
 as_numpy = _REFERENCE["as_numpy"]
+_WEIGHT_INPUT_INDEX = 2
+_WEIGHT_NZ_ROW_BLOCK = 16
+_MXFP8_NZ_C0 = 32
+_MXFP4_NZ_C0 = 64
+_LAST_MATRIX_ROW_AXIS = -2
+_LAST_MATRIX_COL_AXIS = -1
+_SCALE_K_AXIS = -3
+_SCALE_N_AXIS = -2
+_OUTPUT_COUNT = 2
+_GMM_PARENT_INDEX = 2
 
 
-def _nz_storage(weight, transpose, c0=32):
+def _nz_storage(weight, transpose, c0=_MXFP8_NZ_C0):
     e, k, n = weight.shape
     rows, cols = (n, k) if transpose else (k, n)
-    shape = (e, (cols + c0 - 1) // c0, (rows + 15) // 16, 16, c0)
+    row_blocks = (rows + _WEIGHT_NZ_ROW_BLOCK - 1) // _WEIGHT_NZ_ROW_BLOCK
+    shape = (e, (cols + c0 - 1) // c0, row_blocks, _WEIGHT_NZ_ROW_BLOCK, c0)
     if hasattr(weight, "untyped_storage"):
         size = weight.untyped_storage().nbytes() // weight.element_size()
         return as_numpy(weight.as_strided((size,), (1,), 0)).reshape(shape)
@@ -87,34 +98,44 @@ class AclnnGroupedMatmulActivationQuantWeightNzTestSpec:
         (w,) = weight
         (ws,) = weightScale
         transpose = (
-            w.stride(-2) == 1 if hasattr(w, "stride") else w.strides[-2] == w.itemsize
+            w.stride(_LAST_MATRIX_ROW_AXIS) == 1
+            if hasattr(w, "stride")
+            else w.strides[_LAST_MATRIX_ROW_AXIS] == w.itemsize
         )
         transpose = kwargs.get("ttk_transpose", transpose)
         scale = as_numpy(ws)
         if transpose:
-            scale = scale.swapaxes(-3, -2)
-        dense = _nz_storage(
-            w, transpose, 64 if "float4" in str(tensor_dtypes[2]) else 32
-        )
-        if "float4" in str(tensor_dtypes[2]):
+            scale = scale.swapaxes(_SCALE_K_AXIS, _SCALE_N_AXIS)
+        x_dtype = str(tensor_dtypes[0]).lower()
+        weight_dtype = str(tensor_dtypes[_WEIGHT_INPUT_INDEX]).lower()
+        if "float4" in weight_dtype:
             codec = run_path(
-                str(_ASSETS.parents[2] / "common/tests/ttk/tensor_codec.py")
+                str(
+                    _ASSETS.parents[_GMM_PARENT_INDEX]
+                    / "common/tests/ttk/tensor_codec.py"
+                )
             )
             e, k, n = w.shape
-            shape = (
-                (e, k // 64, n // 16, 16, 64)
-                if transpose
-                else (e, n // 64, k // 16, 16, 64)
-            )
+            # TTK Promote converts FP8 X to FP32 while preserving FP4 inputs.
+            # With FP4 weight, only the two-FP4 path uses the C0=64 layout.
+            c0 = _MXFP4_NZ_C0 if "float4" in x_dtype else _MXFP8_NZ_C0
+            rows, cols = (n, k) if transpose else (k, n)
+            row_blocks = (rows + _WEIGHT_NZ_ROW_BLOCK - 1) // _WEIGHT_NZ_ROW_BLOCK
+            shape = (e, (cols + c0 - 1) // c0, row_blocks, _WEIGHT_NZ_ROW_BLOCK, c0)
+            storage = codec["_whole"](w)
+            if isinstance(w, np.ndarray):
+                storage = storage.view(w.dtype)
             dense = codec["_nd"](
-                codec["_whole"](w).reshape(shape),
+                storage.reshape(shape),
                 "FRACTAL_NZ",
                 (e, n, k) if transpose else (e, k, n),
             )
             if transpose:
-                dense = dense.swapaxes(-1, -2)
+                dense = dense.swapaxes(_LAST_MATRIX_COL_AXIS, _LAST_MATRIX_ROW_AXIS)
             transpose = False
             scale = as_numpy(ws)
+        else:
+            dense = _nz_storage(w, transpose)
         return grouped_matmul_activation_quant_golden(
             as_numpy(x),
             as_numpy(groupList),
@@ -129,7 +150,7 @@ class AclnnGroupedMatmulActivationQuantWeightNzTestSpec:
             round_mode=roundMode,
             scale_alg=scaleAlg,
             dst_type_max=dstTypeMax,
-            output_dtypes=tensor_dtypes[-2:],
+            output_dtypes=tensor_dtypes[-_OUTPUT_COUNT:],
         )
 
 

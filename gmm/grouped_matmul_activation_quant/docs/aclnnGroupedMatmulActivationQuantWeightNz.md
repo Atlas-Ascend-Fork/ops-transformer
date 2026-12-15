@@ -23,7 +23,7 @@
 
 ## 功能说明
 
-- 接口功能：融合GroupedMatmul、activation和quant，详细解释见计算公式。此接口为WeightNz特化版本，调用者必须传入FRACTAL_NZ格式的weight，接口按该格式解析该参数。当前版本仅支持MX量化场景，激活函数仅支持gelu_tanh。
+- 接口功能：融合GroupedMatmul、activation和quant，详细解释见计算公式。此接口为WeightNz特化版本。weight支持FRACTAL_NZ，MX A8W4还支持FRACTAL_NZ_C0_32。当前版本仅支持MX量化场景，激活函数仅支持gelu_tanh。
 
 - 计算公式：
   <details>
@@ -104,7 +104,7 @@
             | FLOAT8_E4M3FN | 8 |
             | FLOAT8_E5M2 | 15 |
 
-        - 场景2，当scaleAlg为1时，表示cuBLAS实现，只涉及FP8类型。将激活结果$S_i$在N轴按存储$blocksize=64$分组，每块单独计算一个块缩放因子$S_{fp32}^b$，再把块内所有元素用同一个$S_{fp32}^b$映射到目标FP8类型。如果最后一块不足$blocksize$个元素，缺失值视为0并按完整块处理。
+        - 场景2，当scaleAlg为1时，表示cuBLAS实现，只涉及FP8类型。沿N轴每32个元素独立计算一个缩放因子$S_{fp32}^b$，并将组内元素映射到目标FP8类型。每个64元素存储块记录两组缩放因子，尾组不足32个元素时按零补齐。
 
           取该块中数值的最大绝对值：
 
@@ -255,9 +255,9 @@ aclnnStatus aclnnGroupedMatmulActivationQuantWeightNz(
       <td>weight（const aclTensorList *）</td>
       <td rowspan="1">输入</td>
       <td>表示weight矩阵，对应公式中的weight。</td>
-      <td>tensorList长度当前仅支持1。调用者必须传入FRACTAL_NZ格式的weight，接口按该格式解析该参数；viewShape要求为3维，storageShape要求为5维。</td>
+      <td>tensorList长度当前仅支持1。viewShape要求为3维，storageShape要求为5维。MX A8W4接受两种格式标记，均需使用C0=32的物理排布。</td>
       <td>FLOAT8_E4M3FN、FLOAT4_E2M1、FLOAT4_E1M2</td>
-      <td>FRACTAL_NZ</td>
+      <td>FRACTAL_NZ、FRACTAL_NZ_C0_32（仅MX A8W4）</td>
       <td>3（storageShape为5）</td>
       <td>×</td>
     </tr>
@@ -540,6 +540,16 @@ aclnnStatus aclnnGroupedMatmulActivationQuantWeightNz(
         </tr></thead>
       <tbody>
         <tr>
+          <td>MX A8W4</td>
+          <td>gelu_tanh</td>
+          <td>FLOAT8_E4M3FN</td>
+          <td>FLOAT4_E2M1</td>
+          <td>FLOAT8_E8M0</td>
+          <td>FLOAT8_E8M0</td>
+          <td>FLOAT8_E4M3FN、FLOAT8_E5M2</td>
+          <td>FLOAT8_E8M0</td>
+        </tr>
+        <tr>
           <td>MXFP8</td>
           <td>gelu_tanh</td>
           <td>FLOAT8_E4M3FN、FLOAT8_E5M2</td>
@@ -616,9 +626,10 @@ aclnnStatus aclnnGroupedMatmulActivationQuantWeightNz(
        </tbody>
        </table>
 
-    - 表中xScale、weightScale、outputScale的shape最后一维为2，表示每个64元素的存储block中包含2个MX量化group，每个group覆盖32个元素。
-    - 非空场景下N必须为64的整数倍，且N至少为64。
-    - 非空场景下K必须大于0；MXFP4场景下x和weight必须同时为FLOAT4，二者可分别选择FLOAT4_E2M1或FLOAT4_E1M2，且K必须为偶数且不能为2。
+     - 表中xScale、weightScale、outputScale的shape最后一维为2，表示每个64元素的存储block中包含2个MX量化group，每个group覆盖32个元素。
+     - 非空场景下N必须为64的整数倍，且N至少为64。
+     - 非空场景下K必须大于0；MXFP4场景下x和weight必须同时为FLOAT4，二者可分别选择FLOAT4_E2M1或FLOAT4_E1M2，且K必须为偶数且不能为2。
+     - MX A8W4仅支持左矩阵非转置、右矩阵转置。K和N必须为128整数倍；weight和weightScale的源shape分别为`(E, N, K)`和`(E, N, K / 64, 2)`，配套使用转置view，weight的 NZ storageShape 为 `(E, K / 32, N / 16, 16, 32)`。输出仅支持FP8，scaleAlg支持0和1，不支持smooth_scale。
 
 ## 调用示例
 

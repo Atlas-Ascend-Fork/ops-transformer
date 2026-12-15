@@ -15,7 +15,7 @@ English | [简体中文](./README.md)
 
 ## Function Description
 
-- Operator function: fuses GroupedMatmul, activation, and quant computation. The current version supports the MXFP8 and MXFP4 input scenarios on the WeightNz path. The activation function supports only gelu_tanh, and the quantized output supports FP8 and FP4.
+- Operator function: fuses GroupedMatmul, activation, and quant computation. The WeightNz path supports MXFP8, MXFP4, and MX A8W4 inputs, with GELU-Tanh activation. MXFP8 and MX A8W4 produce FP8 output. MXFP4 supports FP8 and FP4 outputs.
 
 - Calculation formula:
   - <term>Ascend 950PR&950DT products</term>:
@@ -25,7 +25,7 @@ English | [简体中文](./README.md)
 
     - Definitions:
       - $E$ denotes the number of experts, $M$ denotes the total number of tokens, $K$ denotes the input feature dimension, and $N$ denotes the output feature dimension.
-      - $blocksize$ denotes the group size that shares the exponent in MX quantization. Currently, only 64 is supported.
+      - Each storage block covers 64 elements and contains two MX groups. Each group of 32 elements shares one exponent.
       - **·** denotes matrix multiplication, and **⊙** denotes element-wise multiplication.
 
     - Determine the token range corresponding to each group according to group_list.
@@ -49,7 +49,7 @@ English | [简体中文](./README.md)
       \frac{x}{1 + \exp\left(-1.595769121 \times \left(x + 0.044715 \times x^3\right)\right)}
       $$
 
-    - Perform MX dynamic quantization on the activation result in groups of $blocksize=32$ along the N axis, and output the quantized result $y$ and the quantization factor $y\_scale$.
+    - Quantize the activation result in MX groups of 32 elements along the N axis. Return the quantized result $y$ and the scale $y\_scale$.
 
     </details>
 
@@ -59,7 +59,7 @@ English | [简体中文](./README.md)
 | ------ | -------------- | ---- | -------- | -------- | ----------- |
 | x | Input | Left matrix, corresponding to $X$ in the formula. | FLOAT8_E4M3FN, FLOAT8_E5M2, FLOAT4_E2M1, FLOAT4_E1M2 | ND | 2D, in the format `(M, K)` |
 | group_list | Input | Grouping information, corresponding to `group_list` in the formula. | INT64 | ND | 1D, in the format `(E,)` |
-| weight | Dynamic input | Dynamic tensorList of the right matrix. Only a length of 1 is supported. For MXFP8, the type is FLOAT8_E4M3FN; for MXFP4, any FLOAT4 type is allowed, and x and weight must both be of FLOAT4 types. | FLOAT8_E4M3FN, FLOAT4_E2M1, FLOAT4_E1M2 | FRACTAL_NZ | viewShape is 3D, and storageShape is 5D |
+| weight | Dynamic input | Dynamic tensorList of the right matrix. Only a length of 1 is supported. MXFP8 uses FLOAT8_E4M3FN weights. MXFP4 uses FLOAT4 inputs and weights. MX A8W4 uses FLOAT8_E4M3FN x and FLOAT4_E2M1 weights. | FLOAT8_E4M3FN, FLOAT4_E2M1, FLOAT4_E1M2 | FRACTAL_NZ | viewShape is 3D, and storageShape is 5D |
 | weight_scale | Dynamic input | MX quantization factor of `weight`, a dynamic tensorList. Only a length of 1 is supported. | FLOAT8_E8M0 | ND | 4D |
 | bias | Dynamic input | bias dynamic tensorList. This parameter must be empty in the current MX scenario. | FLOAT | ND | - |
 | x_scale | Optional input | MX quantization factor of `x`. This parameter must be passed in the current MX scenario. | FLOAT8_E8M0 | ND | 3D, in the format `(M, ceil(K / 64), 2)` |
@@ -80,7 +80,8 @@ English | [简体中文](./README.md)
 - `x` supports only non-transposed input; `weight` supports non-transposed and transposed input, and the transpose attribute of `weight_scale` must be consistent with that of `weight`.
 - `N` must be an integer multiple of 64, and the minimum valid value of N is 64 in non-empty scenarios; the value range of the first dimension of `group_list` is [1, 1024].
 - When `group_list_type=0`, `group_list` must be a non-negative, monotonically non-decreasing sequence, and the last value must not be greater than M; when `group_list_type=1`, all elements must be non-negative, and the sum must not be greater than M. The caller must ensure the element values of the Tensor at runtime, and the first-stage interface does not read device-side data.
-- In the MXFP4 scenario, `K` must be an even number and cannot be 2, and the trailing dimension of the NZ storageShape of weight is 64; in the MXFP8 scenario, the trailing dimension is 32.
+- In the MXFP4 scenario, `K` must be an even number and cannot be 2. The trailing NZ storage dimension is 64 for MXFP4 and 32 for MXFP8.
+- MX A8W4 uses non-transposed x, transposed WeightNZ, and FLOAT8_E8M0 scales. `K` and `N` must be multiples of 128. The NZ storage shape is `(E, K / 32, N / 16, 16, 32)`. y uses FLOAT8_E4M3FN or FLOAT8_E5M2 with `scale_alg` set to 0 or 1.
 - In non-empty scenarios, K must be greater than 0.
 - `scale_alg=1` supports only the FLOAT8 output; `scale_alg=2` supports only the FLOAT4_E2M1 output; the FLOAT4_E1M2 output supports only `scale_alg=0`.
 - When `bias` is empty, nullptr, an empty tensorList, or an empty tensorList of length 1 whose element shape is (0) is supported.
