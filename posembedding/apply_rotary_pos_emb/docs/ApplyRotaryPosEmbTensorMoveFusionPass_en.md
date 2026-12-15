@@ -12,7 +12,7 @@ During fusion, the input/output control edges of the TensorMove nodes are transf
 
 ## Constraints
 
-- No platform gating. It takes effect on all platforms that support the ApplyRotaryPosEmb graph mode.
+- No platform gating. It takes effect on all platforms that support the ApplyRotaryPosEmb graph mode (for example, Ascend 950PR&950DT and Ascend 960DT products).
 - Only the TensorMove nodes before the query (input 0) and key (input 1) inputs of ApplyRotaryPosEmb are processed. The cos/sin inputs are not processed.
 - The output of TensorMove can only be consumed by this ApplyRotaryPosEmb node (single consumer). Otherwise no fusion is performed.
 - The corresponding output of the TensorMove upstream producer can only be consumed by this TensorMove node (single consumer). Otherwise no fusion is performed.

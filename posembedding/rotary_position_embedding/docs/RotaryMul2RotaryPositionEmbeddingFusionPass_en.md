@@ -12,8 +12,8 @@ Input mapping: x/r1/r2 of RotaryMul map to x/cos/sin of RotaryPositionEmbedding 
 
 ## Applicable Products
 
-<!-- npu="950" id1 -->
-Ascend 950PR&950DT products
+<!-- npu="950,960" id1 -->
+Ascend 950PR&950DT products, Ascend 960DT products
 <!-- end id1 -->
 
 ## Constraints

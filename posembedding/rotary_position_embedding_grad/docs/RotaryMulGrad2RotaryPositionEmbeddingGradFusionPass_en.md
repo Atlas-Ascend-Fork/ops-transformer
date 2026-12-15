@@ -12,8 +12,8 @@ Input mapping: dy/r1/r2/x of RotaryMulGrad map to dy/cos/sin/x of RotaryPosition
 
 ## Applicable Products
 
-<!-- npu="950" id1 -->
-Ascend 950PR&950DT products
+<!-- npu="950,960" id1 -->
+Ascend 950PR&950DT products, Ascend 960DT products
 <!-- end id1 -->
 
 ## Constraints

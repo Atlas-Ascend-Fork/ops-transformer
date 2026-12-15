@@ -10,7 +10,7 @@
 
 ## 使用约束
 
-- 无平台门控，所有支持ApplyRotaryPosEmb图模式的平台上均可生效。
+- 无平台门控，所有支持ApplyRotaryPosEmb图模式的平台（如Ascend 950PR&950DT、Ascend 960DT系列产品等）上均可生效。
 - 仅处理ApplyRotaryPosEmb的query（输入0）和key（输入1）两路输入前的TensorMove节点，cos/sin输入不做处理。
 - TensorMove的输出只能被该ApplyRotaryPosEmb节点消费（单消费者），否则不融合。
 - TensorMove上游生产者的对应输出只能被该TensorMove节点消费（单消费者），否则不融合。
