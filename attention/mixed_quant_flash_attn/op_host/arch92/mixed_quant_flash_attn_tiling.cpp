@@ -171,6 +171,15 @@ void MixedQuantFlashAttnTilingImpl::UpdateTilingKeyConfig()
     } else if (sOuter == arch35FA::SOUTER_64 && sInner == arch35FA::SINNER_512 && dSize == arch35FA::DSIZE_128 &&
                dVsize == arch35FA::DSIZE_128) {
         tilingKeyInfo_.config = Config_S1Aligned64_S2Aligned512_DAligned128_DVAligned128; // qkvd不等长
+    } else if (sOuter == arch35FA::SOUTER_32 && sInner == arch35FA::SINNER_256 && dSize == arch35FA::DSIZE_256 &&
+               dVsize == arch35FA::DSIZE_256) {
+        tilingKeyInfo_.config = Config_S1Aligned32_S2Aligned256_DAligned256_DVAligned256;
+    } else if (sOuter == arch35FA::SOUTER_48 && sInner == arch35FA::SINNER_256 && dSize == arch35FA::DSIZE_256 &&
+               dVsize == arch35FA::DSIZE_256) {
+        tilingKeyInfo_.config = Config_S1Aligned48_S2Aligned256_DAligned256_DVAligned256;
+    } else if (sOuter == arch35FA::SOUTER_64 && sInner == arch35FA::SINNER_256 && dSize == arch35FA::DSIZE_256 &&
+               dVsize == arch35FA::DSIZE_256) {
+        tilingKeyInfo_.config = Config_S1Aligned64_S2Aligned256_DAligned256_DVAligned256;
     }
 }
 
@@ -205,7 +214,6 @@ void MixedQuantFlashAttnTilingImpl::UpdateTilingKeyInfo()
     UpdateTilingKeyLayout();
     UpdateTilingKeyKvLayout();
     UpdateTilingKeyConfig();
-    tilingKeyInfo_.hasAttenMask = (faInfo_->maskMode == static_cast<int64_t>(MaskMode::NO_MASK)) ? 0 : 1;
     tilingKeyInfo_.quantComputeMode = static_cast<uint64_t>(faInfo_->quantComputeMode);
 }
 void MixedQuantFlashAttnTilingImpl::GenTilingKey()
@@ -269,8 +277,12 @@ void MixedQuantFlashAttnTilingImpl::FillTiling()
 
 void MixedQuantFlashAttnTilingImpl::ComputeTilingData()
 {
-    tilingData_.baseTiling.mixedQuantFlashAttnAttenMaskParams.sparseMode = faInfo_->maskMode;
-    tilingKeyInfo_.hasAttenMask = (faInfo_->maskMode == static_cast<int64_t>(MaskMode::NO_MASK)) ? 0 : 1;
+    // q_s=1, mask_mode=3优化为q_s=1, mask_mode=0来处理
+    const bool singleQueryCausal = faInfo_->maskMode == static_cast<int64_t>(MaskMode::CAUSAL) &&
+                                   faInfo_->qLayout != FaLayout::TND && faInfo_->s1Size == 1;
+    const auto maskMode = singleQueryCausal ? static_cast<int64_t>(MaskMode::NO_MASK) : faInfo_->maskMode;
+    tilingData_.baseTiling.mixedQuantFlashAttnAttenMaskParams.sparseMode = static_cast<uint8_t>(maskMode);
+    tilingKeyInfo_.hasAttenMask = maskMode != static_cast<int64_t>(MaskMode::NO_MASK);
 
     if (tilingKeyInfo_.hasAttenMask) {
         uint64_t maskBatch = 1;

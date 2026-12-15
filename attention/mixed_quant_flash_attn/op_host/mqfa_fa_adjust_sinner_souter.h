@@ -38,8 +38,9 @@ constexpr uint32_t DSIZE_256 = 256;
  * @brief 根据算子参数决定 sOuter / sInner 切块大小，纯函数，不依赖任何类。
  *
  * @param vHeadDim   V 的 head dim
- * @param s1Size     Q 的序列长度
- * @param s2Size     KV 的序列长度
+ * @param gSize      GQA 的 group size
+ * @param maxSeqQ    Q 的序列长度最大值
+ * @param maxSeqKv   KV 的序列长度最大值
  * @param maskMode   mask 模式（0/2/4 等）
  * @param winLeft    左侧窗口
  * @param winRight   右侧窗口
@@ -51,23 +52,25 @@ inline void AdjustSinnerAndSouter(uint32_t vHeadDim, uint32_t gSize, int64_t max
                                   int32_t maskMode, int64_t winLeft, int64_t winRight, uint32_t qLayout,
                                   uint32_t& sOuterFactor, uint32_t& sInnerFactor)
 {
+    // D>128时 S2 块取 256，其余维持 512；
+    const uint32_t sInnerSelect = (vHeadDim > DSIZE_128) ? SINNER_256 : SINNER_512;
     if (maxSeqQ != -1) {
         if (maxSeqQ * gSize <= SOUTER_32) {
             sOuterFactor = SOUTER_32;
-            sInnerFactor = SINNER_512;
+            sInnerFactor = sInnerSelect;
         } else if (maxSeqQ * gSize <= SOUTER_48) {
             sOuterFactor = SOUTER_48;
-            sInnerFactor = SINNER_512;
+            sInnerFactor = sInnerSelect;
         } else if (maxSeqQ * gSize <= SOUTER_64) {
             sOuterFactor = SOUTER_64;
-            sInnerFactor = SINNER_512;
+            sInnerFactor = sInnerSelect;
         } else {
             sOuterFactor = SOUTER_48;
-            sInnerFactor = SINNER_512;
+            sInnerFactor = sInnerSelect;
         }
     } else {
         sOuterFactor = SOUTER_48;
-        sInnerFactor = SINNER_512;
+        sInnerFactor = sInnerSelect;
     }
 }
 

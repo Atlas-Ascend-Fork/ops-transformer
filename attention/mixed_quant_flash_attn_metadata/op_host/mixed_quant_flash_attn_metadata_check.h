@@ -36,6 +36,8 @@ constexpr int64_t MQFA_MAX_SEQLEN_UPPER_BOUND = std::numeric_limits<int32_t>::ma
 // win_left / win_right 上限
 constexpr int64_t MQFA_WIN_LOWER_BOUND = -1;
 constexpr int64_t MQFA_WIN_UPPER_BOUND = std::numeric_limits<int32_t>::max();
+constexpr int64_t MQFA_HEAD_DIM_128 = 128;
+constexpr int64_t MQFA_HEAD_DIM_256 = 256;
 
 enum class MaskModeMqfa : uint8_t {
     NO_MASK = 0,
@@ -234,10 +236,10 @@ aclnnStatus CheckSingleParamMqfa(const aclTensor* sequsedQOptional, int64_t batc
                                               "The value of num_heads_kv must be greater than 0");
         return ACLNN_ERR_PARAM_INVALID;
     }
-    // head_dim = 128
-    if (headDim != 128) {
+    // head_dim = 128/256
+    if (headDim != MQFA_HEAD_DIM_128 && headDim != MQFA_HEAD_DIM_256) {
         OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(MQFA_ACLNN_OP_NAME, "head_dim", std::to_string(headDim),
-                                              "The value of head_dim must be 128");
+                                              "The value of head_dim must be 128 or 256");
         return ACLNN_ERR_PARAM_INVALID;
     }
     // quant_mode: 1 or 2

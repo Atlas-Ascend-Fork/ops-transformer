@@ -15,6 +15,8 @@
 #ifndef SEL_SOFTMAXFLASHV2_ALIGN512_ND_H_
 #define SEL_SOFTMAXFLASHV2_ALIGN512_ND_H_
 
+#include "vf_basic_block_aligned256_no_update.h"
+#include "vf_basic_block_aligned256_update.h"
 #include "vf_basic_block_aligned512_no_update.h"
 #include "vf_basic_block_aligned512_update.h"
 #include "mqfa_vf_basic_block_aligned128_no_update.h"
@@ -36,6 +38,7 @@ enum OriginNRange {
     EQ_128,                 // originN == 128, better performance than GT_64_AND_LTE_128 (s2BaseSize=128)
     GT_0_AND_LTE_64,        // 0 < originN <= 64 (s2BaseSize <= 64 or tail s2)
     GT_256_AND_LTE_512,     // 256 < originN <= 512 (s2BaseSize <= 512 or tail s2)
+    EQ_256,
     EQ_512,
     GT_512_AND_LTE_1024, // 512 < originN <= 1024 (s2BaseSize <= 1024 or tail s2)
     GT_0_AND_LTE_256,    // 0 < originN <= 256 (s2BaseSize <= 256 or tail s2)
@@ -60,6 +63,12 @@ __aicore__ inline void ProcessVec1NoUpdate(
         ProcessVec1NoUpdateAlignImpl512<T, T2, pseShiftType, s1BaseSize, s2BaseSize, hasAtten, pseMode, hasDrop>(
             dstTensor, expSumTensor, maxTensor, srcTensor, expMaxTensor, inExpSumTensor, inMaxTensor, maskTensor,
             pseTensor, dropTensor, sharedTmpBuffer, m, originN, pseStride, slopes, posShift, scale, minValue);
+    } else if constexpr (oriNRange == EQ_256) {
+        ProcessVec1NoUpdateAlignImpl256<T, T2, pseShiftType, s1BaseSize, s2BaseSize, hasAtten, pseMode, hasDrop,
+                                        hasSink>(dstTensor, expSumTensor, maxTensor, srcTensor, expMaxTensor,
+                                                 inExpSumTensor, inMaxTensor, maskTensor, pseTensor, dropTensor,
+                                                 sharedTmpBuffer, m, originN, pseStride, slopes, posShift, scale,
+                                                 minValue, keepProb, sinkValue);
     } else if constexpr (oriNRange == GT_128_AND_LTE_256) {
         ProcessVec1NoUpdateGeneralImpl256<T, T2, pseShiftType, s1BaseSize, s2BaseSize, hasAtten, pseMode, hasDrop,
                                           hasSink>(dstTensor, expSumTensor, maxTensor, srcTensor, expMaxTensor,
@@ -127,6 +136,11 @@ __aicore__ inline void ProcessVec1Update(
         ProcessVec1UpdateAlignImpl512<T, T2, pseShiftType, s1BaseSize, s2BaseSize, hasAtten, pseMode, hasDrop>(
             dstTensor, expSumTensor, maxTensor, srcTensor, expMaxTensor, inExpSumTensor, inMaxTensor, maskTensor,
             pseTensor, dropTensor, sharedTmpBuffer, m, originN, pseStride, slopes, posShift, scale, minValue);
+    } else if constexpr (oriNRange == EQ_256) {
+        ProcessVec1UpdateAlignImpl256<T, T2, pseShiftType, s1BaseSize, s2BaseSize, hasAtten, pseMode, hasDrop, hasSink>(
+            dstTensor, expSumTensor, maxTensor, srcTensor, expMaxTensor, inExpSumTensor, inMaxTensor, maskTensor,
+            pseTensor, dropTensor, sharedTmpBuffer, m, originN, pseStride, slopes, posShift, scale, minValue, keepProb,
+            sinkValue);
     } else if constexpr (oriNRange == GT_128_AND_LTE_256) {
         ProcessVec1UpdateGeneralImpl256<T, T2, pseShiftType, s1BaseSize, s2BaseSize, hasAtten, pseMode, hasDrop,
                                         hasSink>(dstTensor, expSumTensor, maxTensor, srcTensor, expMaxTensor,

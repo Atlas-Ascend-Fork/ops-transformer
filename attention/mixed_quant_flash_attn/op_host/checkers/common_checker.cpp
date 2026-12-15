@@ -35,6 +35,9 @@ using namespace arch35FA;
 using namespace Ops::Base;
 
 namespace {
+constexpr int64_t MQFA_HEAD_DIM_128 = 128;
+constexpr int64_t MQFA_HEAD_DIM_256 = 256;
+
 // 非连续校验日志的轴序号描述
 struct StridedViewAxisMqfa {
     int32_t index;
@@ -295,20 +298,20 @@ ge::graphStatus CommonChecker::CheckAxis(const FaTilingInfo& faInfo)
                                                       "Sequence length of k/v must be greater than or equal to 0"),
                 return ge::GRAPH_FAILED);
 
-    const std::vector<int64_t> supportedHeadDims = {128};
+    const std::vector<int64_t> supportedHeadDims = {MQFA_HEAD_DIM_128, MQFA_HEAD_DIM_256};
     OP_CHECK_IF(ge::GRAPH_SUCCESS != CheckValueSupport(faInfo.qkHeadDim, supportedHeadDims),
                 OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
                     faInfo.opName, "q", ToString(faInfo.opParamInfo.query.shape->GetStorageShape()).c_str(),
                     ("When layout_q is " + LayoutToSerialString(faInfo.qLayout) +
-                     ", the size of the tail axis (head dimension) of q must be 128")
+                     ", the size of the tail axis (head dimension) of q must be 128 or 256")
                         .c_str()),
                 return ge::GRAPH_FAILED);
     const std::string kHeadDimReason =
         faInfo.kvLayout == FaLayout::PA_NZ ?
             "When layout_kv is PA_NZ, the product (head dimension) of the size of the 2nd axis and the size "
-            "of the 4th axis of k must be 128" :
+            "of the 4th axis of k must be 128 or 256" :
             "When layout_kv is " + LayoutToSerialString(faInfo.kvLayout) +
-                ", the size of the tail axis (head dimension) of k must be 128";
+                ", the size of the tail axis (head dimension) of k must be 128 or 256";
     OP_CHECK_IF(ge::GRAPH_SUCCESS != CheckValueSupport(faInfo.kHeadDim, supportedHeadDims),
                 OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(faInfo.opName, "k",
                                                       ToString(faInfo.opParamInfo.key.shape->GetStorageShape()).c_str(),
@@ -317,14 +320,23 @@ ge::graphStatus CommonChecker::CheckAxis(const FaTilingInfo& faInfo)
     const std::string vHeadDimReason =
         faInfo.kvLayout == FaLayout::PA_NZ ?
             "When layout_kv is PA_NZ, the product (head dimension) of the size of the 2nd axis and the size "
-            "of the 4th axis of v must be 128" :
+            "of the 4th axis of v must be 128 or 256" :
             "When layout_kv is " + LayoutToSerialString(faInfo.kvLayout) +
-                ", the size of the tail axis (head dimension) of v must be 128";
+                ", the size of the tail axis (head dimension) of v must be 128 or 256";
     OP_CHECK_IF(ge::GRAPH_SUCCESS != CheckValueSupport(faInfo.vHeadDim, supportedHeadDims),
                 OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
                     faInfo.opName, "v", ToString(faInfo.opParamInfo.value.shape->GetStorageShape()).c_str(),
                     vHeadDimReason.c_str()),
                 return ge::GRAPH_FAILED);
+    OP_CHECK_IF(
+        faInfo.qkHeadDim != faInfo.kHeadDim || faInfo.qkHeadDim != faInfo.vHeadDim,
+        OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(faInfo.opName, "q, k and v",
+                                               (ToString(faInfo.opParamInfo.query.shape->GetStorageShape()) + ", " +
+                                                ToString(faInfo.opParamInfo.key.shape->GetStorageShape()) + " and " +
+                                                ToString(faInfo.opParamInfo.value.shape->GetStorageShape()))
+                                                   .c_str(),
+                                               "The head dimension of q, k and v must be the same"),
+        return ge::GRAPH_FAILED);
 
     return ge::GRAPH_SUCCESS;
 }

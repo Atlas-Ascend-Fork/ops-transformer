@@ -54,12 +54,14 @@ ASCENDC_TPL_ARGS_DECL(MixedQuantFlashAttn,
                       //    config=1: sOuter=32, sInner=256 → D=64,  DV=64
                       //    config=2: sOuter=64, sInner=128 → D=128, DV=128
                       //    config=3: sOuter=32, sInner=256 → D=128, DV=128
-                      //    config=4: sOuter=32, sInner=256 → D=256, DV=256
+                      //    config=4: sOuter=64, sInner=256 → D=256, DV=256
                       //    config=5: sOuter=32, sInner=256 → D=128, DV=128
                       //    config=6: sOuter=32, sInner=512 → D=128, DV=128
                       //    config=7: sOuter=64, sInner=512 → D=128, DV=128
                       //    config=8: sOuter=48, sInner=512 → D=128, DV=128
-                      ASCENDC_TPL_UINT_DECL(Config, ASCENDC_TPL_4_BW, ASCENDC_TPL_UI_RANGE, 1, 0, 8),
+                      //    config=9: sOuter=32, sInner=256 → D=256, DV=256
+                      //    config=10: sOuter=48, sInner=256 → D=256, DV=256
+                      ASCENDC_TPL_UINT_DECL(Config, ASCENDC_TPL_4_BW, ASCENDC_TPL_UI_RANGE, 1, 0, 10),
                       // quantComputeMode
                       ASCENDC_TPL_UINT_DECL(QuantComputeMode, ASCENDC_TPL_4_BW, ASCENDC_TPL_UI_RANGE, 1, 0, 2), );
 
@@ -73,7 +75,10 @@ ASCENDC_TPL_SEL(
                          ASCENDC_TPL_UINT_SEL(Config, ASCENDC_TPL_UI_LIST,
                                               Config_S1Aligned32_S2Aligned512_DAligned128_DVAligned128,
                                               Config_S1Aligned48_S2Aligned512_DAligned128_DVAligned128,
-                                              Config_S1Aligned64_S2Aligned512_DAligned128_DVAligned128),
+                                              Config_S1Aligned64_S2Aligned512_DAligned128_DVAligned128,
+                                              Config_S1Aligned32_S2Aligned256_DAligned256_DVAligned256,
+                                              Config_S1Aligned48_S2Aligned256_DAligned256_DVAligned256,
+                                              Config_S1Aligned64_S2Aligned256_DAligned256_DVAligned256),
                          ASCENDC_TPL_UINT_SEL(QuantComputeMode, ASCENDC_TPL_UI_LIST, A16C4_KV_MXFP4_SOFTMAX_FP32,
                                               A16C4_KV_HIF4_SOFTMAX_FP32),
                          ASCENDC_TPL_TILING_STRUCT_SEL(MixedQuantFlashAttnTilingData)),

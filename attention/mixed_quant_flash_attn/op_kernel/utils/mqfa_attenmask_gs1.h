@@ -421,36 +421,33 @@ __simd_vf__ void MaskUbCopyGS1VF(__ubuf__ T* maskUb, __ubuf__ T* maskSecUb, uint
             StoreAlign(dstTailBase + i * 512 + halfStride, vreg_tail2, preg_all);
         }
     } else {
-        constexpr uint32_t repeatStride = s2BaseSize >> 5;
+        // s2BaseSize == 128 or 256
+        RegTensor<T> vreg;
+
         // head
-        RegTensor<T> vreg_head;
         __ubuf__ T* srcHead = maskSecUb + (midRowCount - headLoop) * s2BaseSize;
         __ubuf__ T* dstHead = maskUb;
         for (uint16_t i = 0; i < headLoop; ++i) {
-            LoadAlign<T, DataCopyMode::DATA_BLOCK_COPY>(vreg_head, srcHead + i * s2BaseSize, 1, repeatStride, preg_all);
-            StoreAlign<T, DataCopyMode::DATA_BLOCK_COPY>(dstHead + i * s2BaseSize, vreg_head, 1, repeatStride,
-                                                         preg_all);
+            LoadAlign(vreg, srcHead + i * s2BaseSize);
+            StoreAlign(dstHead + i * s2BaseSize, vreg, preg_all);
         }
 
         // mid
-        RegTensor<T> vreg_mid;
         for (uint16_t row = 0; row < midRowCount; ++row) {
             __ubuf__ T* srcRow = maskSecUb + row * s2BaseSize;
-            LoadAlign<T, DataCopyMode::DATA_BLOCK_COPY>(vreg_mid, srcRow, 1, repeatStride, preg_all);
-            for (uint16_t sg = 0; sg < midGLoop; ++sg) {
+            LoadAlign(vreg, srcRow);
+            for (uint16_t sg = 1; sg < midGLoop; ++sg) {
                 __ubuf__ T* dstRow = maskUb + (headLoop + sg * midRowCount + row) * s2BaseSize;
-                StoreAlign<T, DataCopyMode::DATA_BLOCK_COPY>(dstRow, vreg_mid, 1, repeatStride, preg_all);
+                StoreAlign(dstRow, vreg, preg_all);
             }
         }
 
         // tail
-        RegTensor<T> vreg_tail;
         __ubuf__ T* srcTail = maskSecUb;
         __ubuf__ T* dstTailBase = maskUb + (headLoop + midGLoop * midRowCount) * s2BaseSize;
         for (uint16_t i = 0; i < tailLoop; ++i) {
-            LoadAlign<T, DataCopyMode::DATA_BLOCK_COPY>(vreg_tail, srcTail + i * s2BaseSize, 1, repeatStride, preg_all);
-            StoreAlign<T, DataCopyMode::DATA_BLOCK_COPY>(dstTailBase + i * s2BaseSize, vreg_tail, 1, repeatStride,
-                                                         preg_all);
+            LoadAlign(vreg, srcTail + i * s2BaseSize);
+            StoreAlign(dstTailBase + i * s2BaseSize, vreg, preg_all);
         }
     }
 }

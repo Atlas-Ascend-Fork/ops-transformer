@@ -28,9 +28,7 @@ __simd_vf__ void ProcessVec1NoUpdateAlignImpl256VF(
     __ubuf__ T* maxUbStart, __ubuf__ T* srcUb, __ubuf__ uint32_t* maskUb1, __ubuf__ uint32_t* maskUb2,
     __ubuf__ uint32_t* maskUb3, __ubuf__ uint32_t* maskUb4, __ubuf__ uint32_t* dropMaskUb1,
     __ubuf__ uint32_t* dropMaskUb2, const uint32_t nPadding, const uint32_t blockStride, const uint32_t repeatStride,
-    const uint32_t oriTailN1, const uint32_t oriTailN2, const uint32_t tailN1, const uint32_t tailN2,
-    uint32_t pltOriTailN1, uint32_t pltOriTailN2, uint32_t pltTailN1, uint32_t pltTailN2, float divValue,
-    const uint16_t m, const uint32_t pseStride, const float slopes, const float posShift, const T scale,
+    float divValue, const uint16_t m, const uint32_t pseStride, const float slopes, const float posShift, const T scale,
     const T minValue, const float sinkValue)
 {
     RegTensor<float> vreg_min;
@@ -78,7 +76,6 @@ __simd_vf__ void ProcessVec1NoUpdateAlignImpl256VF(
 
     MaskReg preg_all = CreateMask<float, MaskPattern::ALL>();
     MaskReg preg_all_b16 = CreateMask<uint16_t, MaskPattern::ALL>();
-    MaskReg preg_reduce_n = CreateMask<float, MaskPattern::VL8>();
 
     MaskReg preg_compare1;
     MaskReg preg_compare2;
@@ -225,7 +222,7 @@ __simd_vf__ void ProcessVec1NoUpdateAlignImpl256VF(
     StoreUnAlignPost<float, MicroAPI::PostLiteral::POST_MODE_UPDATE>(((__ubuf__ T*&)expSumUb), ureg_exp_sum, 0);
 }
 
-// no update, 128 < originN <= 256
+// no update, originN == 256
 template <typename T, typename T2, typename pseShiftType, uint32_t s1BaseSize = 64, uint32_t s2BaseSize = 256,
           bool hasAtten = 0, PseTypeEnum pseMode = PseTypeEnum::PSE_NONE_TYPE, bool hasDrop = 0, bool hasSink = false>
 __aicore__ inline void ProcessVec1NoUpdateAlignImpl256(
@@ -255,21 +252,13 @@ __aicore__ inline void ProcessVec1NoUpdateAlignImpl256(
     __ubuf__ uint32_t* dropMaskUb2 = (__ubuf__ uint32_t*)(dropTensor.GetPhyAddr() + s2BaseSize / 16);
 
     const uint32_t nPadding = (s2BaseSize + blockBytesU8 - 1) / blockBytesU8 * blockBytesU8;
-    const uint32_t oriTailN1 = originN - floatRepSize * 2 < floatRepSize ? originN - floatRepSize * 2 : floatRepSize;
-    const uint32_t oriTailN2 = static_cast<int32_t>(originN - floatRepSize * 3) <= 0 ? 0 : originN - floatRepSize * 3;
-    const uint32_t tailN1 = s2BaseSize - floatRepSize * 2;
-    const uint32_t tailN2 = s2BaseSize - floatRepSize * 3;
-    uint32_t pltOriTailN1 = oriTailN1;
-    uint32_t pltOriTailN2 = oriTailN2;
-    uint32_t pltTailN1 = tailN1;
-    uint32_t pltTailN2 = tailN2;
-    float divValue = 1.0f / keepProb;
+    const float divValue = hasDrop ? 1.0f / keepProb : 1.0f;
 
     ProcessVec1NoUpdateAlignImpl256VF<T, T2, pseShiftType, s1BaseSize, s2BaseSize, hasAtten, pseMode, hasDrop, hasSink>(
         expUb1, expUb2, pseUb, expSumUb, maxUb, maxUbStart, srcUb, maskUb1, maskUb2, maskUb3, maskUb4, dropMaskUb1,
-        dropMaskUb2, nPadding, blockStride, repeatStride, oriTailN1, oriTailN2, tailN1, tailN2, pltOriTailN1,
-        pltOriTailN2, pltTailN1, pltTailN2, divValue, m, pseStride, slopes, posShift, scale, minValue, sinkValue);
+        dropMaskUb2, nPadding, blockStride, repeatStride, divValue, m, pseStride, slopes, posShift, scale, minValue,
+        sinkValue);
 }
 } // namespace FaVectorApi
 
-#endif // VF_BASIC_BLOCK_UNALIGNED256_NO_UPDATE_H
+#endif // VF_BASIC_BLOCK_ALIGNED256_NO_UPDATE_H

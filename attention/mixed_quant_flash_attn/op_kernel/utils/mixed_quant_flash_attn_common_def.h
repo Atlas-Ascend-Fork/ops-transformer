@@ -185,6 +185,12 @@ static constexpr ConfigParams ConfigValue[] = {
      inferDTemplateType::Aligned128}, // config=7
     {inferS1TemplateType::Aligned48, inferS2TemplateType::Aligned512, inferDTemplateType::Aligned128,
      inferDTemplateType::Aligned128}, // config=8
+
+    // D=256, S2=256 configurations
+    {inferS1TemplateType::Aligned32, inferS2TemplateType::Aligned256, inferDTemplateType::Aligned256,
+     inferDTemplateType::Aligned256}, // config=9
+    {inferS1TemplateType::Aligned48, inferS2TemplateType::Aligned256, inferDTemplateType::Aligned256,
+     inferDTemplateType::Aligned256}, // config=10
 };
 
 // Config macro definitions for D=64
@@ -203,6 +209,10 @@ static constexpr ConfigParams ConfigValue[] = {
 #define Config_S1Aligned32_S2Aligned512_DAligned128_DVAligned128 6
 #define Config_S1Aligned64_S2Aligned512_DAligned128_DVAligned128 7
 #define Config_S1Aligned48_S2Aligned512_DAligned128_DVAligned128 8
+
+// Config macro definitions for D=256, S2=256
+#define Config_S1Aligned32_S2Aligned256_DAligned256_DVAligned256 9
+#define Config_S1Aligned48_S2Aligned256_DAligned256_DVAligned256 10
 
 // PseMode
 #define PSE_MODE_PSE_OUTER_MUL_ADD_TYPE 0
@@ -271,7 +281,7 @@ struct RunInfoX {
     uint32_t bIdx = 0;
     uint32_t n2Idx = 0;
     uint32_t gS1Idx = 0;
-    uint32_t gIdx = 0;
+    int32_t fullPageBlockIdx = -1; // 满足整页搬运时，记录kv以及scale可复用的blockId
     uint32_t s1Idx = 0;
     uint32_t s2Idx = 0;
     uint64_t actS1Size = 1;   // 当前处理head的S1轴实际大小

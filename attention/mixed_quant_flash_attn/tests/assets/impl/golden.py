@@ -111,9 +111,10 @@ def run_mixed_quant_flash_attn(
         "layout_kv": layout_kv,
         "layout_attn_out": layout_attn_out,
         "return_softmax_lse": bool(return_softmax_lse),
-        "sinner": int(kwargs.get("sinner", 512)),
-        "souter": int(kwargs.get("souter", 32)),
     }
+    for key in ("sinner", "souter"):
+        if key in kwargs:
+            input_kwargs[key] = int(kwargs[key])
 
     result = run_cpu_golden(input_kwargs, mode=mode)
     return result["attn_out"], result["softmax_lse"]

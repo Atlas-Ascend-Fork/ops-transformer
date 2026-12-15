@@ -80,7 +80,7 @@ public:
         (std::is_same_v<KV_T, fp4x2_e2m1_t> || std::is_same_v<KV_T, hifloat4x2_t>) ?
             dBaseSize * s2BaseSize * sizeof(KV_T) / 2 :
             dBaseSize * s2BaseSize * sizeof(KV_T);
-    static constexpr uint32_t L1_KVSCALE_SLOT_BYTES = 512 * dBaseSize * sizeof(KV_SCALE_T) / GROUP_SIZE;
+    static constexpr uint32_t L1_KVSCALE_SLOT_BYTES = s2BaseSize * dBaseSize * sizeof(KV_SCALE_T) / GROUP_SIZE;
     static constexpr uint32_t L0AB_BUF_SIZE = 32 * 1024;
     static constexpr uint32_t L0C_SLOT_BYTES = 128 * 1024;
     using ConstInfoX = ConstInfo_t<FiaKernelType::ANTI_QUANT>;
@@ -193,7 +193,7 @@ public:
         (std::is_same_v<KV_T, fp4x2_e2m1_t> || std::is_same_v<KV_T, hifloat4x2_t>) ?
             dBaseSize * s2BaseSize * sizeof(KV_T) / 2 :
             dBaseSize * s2BaseSize * sizeof(KV_T);
-    static constexpr uint32_t L1_KVSCALE_SLOT_BYTES = 512 * dBaseSize * sizeof(KV_SCALE_T) / GROUP_SIZE;
+    static constexpr uint32_t L1_KVSCALE_SLOT_BYTES = s2BaseSize * dBaseSize * sizeof(KV_SCALE_T) / GROUP_SIZE;
 
     /* ==================== GM变量 ==================== */
     static constexpr bool IS_Q_TND = (GmLayoutParams<Q_FORMAT>::CATEGORY == FormatCategory::GM_Q_OUT_TND);
@@ -461,6 +461,48 @@ public:
         copyQueryGmToL1(l1Tensor, queryGm, gmCoord);
     }
 
+    template <bool isKey, GmFormat scaleFormat>
+    __aicore__ inline void CopyKvAndScale(const LocalTensor<KV_T>& kvDstTensor,
+                                          const LocalTensor<KV_SCALE_T>& scaleDstTensor,
+                                          FaGmTensor<KV_T, KV_FORMAT, int32_t>& kvSrcTensor,
+                                          FaGmTensor<KV_SCALE_T, scaleFormat, int32_t>& scaleSrcTensor,
+                                          RunInfoX& runInfo)
+    {
+        // kv以及scale在PA_NZ且满足整页搬运时的快速搬运路径
+        if constexpr (KV_FORMAT == GmFormat::PA_NZ && IS_PTG_PCG) {
+            if constexpr (isKey) {
+                runInfo.fullPageBlockIdx = -1;
+                // 满足整页搬运的条件
+                if (constInfo.blockSize == s2BaseSize && runInfo.actSingleLoopS2Size == s2BaseSize) {
+                    runInfo.fullPageBlockIdx =
+                        keyGm.offsetCalculator.blockTableParser.GetBlockIdx(runInfo.bIdx, runInfo.s2Idx / s2BaseSize);
+                }
+            }
+            if (runInfo.fullPageBlockIdx >= 0) {
+                const uint64_t blockIdx = static_cast<uint64_t>(runInfo.fullPageBlockIdx);
+                const uint64_t n2Idx = runInfo.n2Idx;
+                const uint64_t kvGmOffset = blockIdx * kvSrcTensor.offsetCalculator.GetStrideBlockNum() +
+                                            n2Idx * kvSrcTensor.offsetCalculator.GetStrideN2();
+                const uint64_t scaleGmOffset = blockIdx * scaleSrcTensor.offsetCalculator.GetStrideBlockNum() +
+                                               n2Idx * scaleSrcTensor.offsetCalculator.GetStrideN2();
+                constexpr uint16_t kvBlockLen = L1_KV_SLOT_BYTES / MQFA_BYTE_BLOCK;
+                constexpr uint16_t scaleBlockLen = L1_KVSCALE_SLOT_BYTES / MQFA_BYTE_BLOCK;
+                DataCopy(kvDstTensor, kvSrcTensor.gmTensor[kvGmOffset], DataCopyParams{1, kvBlockLen, 0, 0});
+                DataCopy(scaleDstTensor, scaleSrcTensor.gmTensor[scaleGmOffset],
+                         DataCopyParams{1, scaleBlockLen, 0, 0});
+                return;
+            }
+        }
+        // kv以及scale的通用搬运路径
+        if constexpr (isKey) {
+            CopyKeyTile(kvDstTensor, runInfo);
+            CopyKeyScaleTile(scaleDstTensor, runInfo);
+        } else {
+            CopyValueTile(kvDstTensor, runInfo);
+            CopyValueScaleTile(scaleDstTensor, runInfo);
+        }
+    }
+
     // 全量拷贝
     __aicore__ inline void CopyKeyTile(const LocalTensor<KV_T>& dstTensor, RunInfoX& runInfo)
     {
@@ -675,10 +717,8 @@ public:
         // 搬运 key
         LocalTensor<KV_T> mm1BTensor = l1KVBuffers[kvBufId].template ReinterpretCast<KV_T>();
         Mutex::Lock<PIPE_MTE2>(L1KV_EVENT_0 + kvBufId);
-        CopyKeyTile(mm1BTensor, runInfo);
-        // 搬运key scale
         LocalTensor<KV_SCALE_T> mm1BScaleTensor = l1KVScaleBuffers[kvScaleBufId].template ReinterpretCast<KV_SCALE_T>();
-        CopyKeyScaleTile(mm1BScaleTensor, runInfo);
+        CopyKvAndScale<true>(mm1BTensor, mm1BScaleTensor, keyGm, kScaleGm, runInfo);
         Mutex::Unlock<PIPE_MTE2>(L1KV_EVENT_0 + kvBufId);
         Mutex::Lock<PIPE_MTE1>(L1KV_EVENT_0 + kvBufId);
         {
@@ -693,7 +733,7 @@ public:
             uint32_t l0CBufOffset = l0CBufId * L0C_SLOT_BYTES;
             LocalTensor<MM_T> mm1ResL0C = l0CBuffers[l0CBufOffset].template ReinterpretCast<MM_T>();
             Mutex::Lock<PIPE_M>(L0C_EVENT_0 + l0CBufId);
-            if constexpr (dBaseSize <= 128) {
+            if constexpr (dBaseSize <= 256) {
                 MatmulFull<Q_T, KV_T, MM_T, mBaseSize, s2BaseSize, dBaseSize, ABLayout::MK, ABLayout::KN>(
                     mm1ATensor, mm1BTensor, l0ABuffers, l0BBuffers, mm1ResL0C, param, mm1BScaleTensor);
             }
@@ -788,10 +828,8 @@ public:
         // 搬运value
         LocalTensor<KV_T> mm2BTensor = l1KVBuffers[kvBufId].template ReinterpretCast<KV_T>();
         Mutex::Lock<PIPE_MTE2>(L1KV_EVENT_0 + kvBufId);
-        CopyValueTile(mm2BTensor, runInfo);
-        // 搬运vscale
         LocalTensor<KV_SCALE_T> mm2BScaleTensor = l1KVScaleBuffers[kvScaleBufId].template ReinterpretCast<KV_SCALE_T>();
-        CopyValueScaleTile(mm2BScaleTensor, runInfo);
+        CopyKvAndScale<false>(mm2BTensor, mm2BScaleTensor, valueGm, vScaleGm, runInfo);
         Mutex::Unlock<PIPE_MTE2>(L1KV_EVENT_0 + kvBufId);
         Mutex::Lock<PIPE_MTE1>(L1KV_EVENT_0 + kvBufId);
         {
@@ -805,7 +843,7 @@ public:
             uint32_t l0CBufOffset = l0CBufId * L0C_SLOT_BYTES;
             LocalTensor<MM_T> mm2ResL0C = l0CBuffers[l0CBufOffset].template ReinterpretCast<MM_T>();
             Mutex::Lock<PIPE_M>(L0C_EVENT_0 + l0CBufId);
-            if constexpr (dBaseSize <= 128 && mBaseSize <= 32) {
+            if constexpr ((dBaseSize <= 128 && mBaseSize <= 32) || dBaseSize == 256) {
                 MatmulFull<SOFTMAX_OUT_T, KV_T, MM_T, mBaseSize, dBaseSize, s2BaseSize, ABLayout::MK, ABLayout::KN>(
                     mm2ATensor, mm2BTensor, l0ABuffers, l0BBuffers, mm2ResL0C, param, mm2BScaleTensor);
             } else {

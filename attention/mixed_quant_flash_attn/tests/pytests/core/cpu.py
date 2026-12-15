@@ -1415,7 +1415,10 @@ def finalize_softmax_lse(lse, input_data):
 
 def run_cpu_golden(input_data, mode="cpu"):
     """Run golden in cpu (default), npu or cpu_high mode."""
-    sinner = input_data.get("sinner", 512)
+    default_sinner = 512
+    if input_data["q"].shape[-1] > 128:
+        default_sinner = 256
+    sinner = input_data.get("sinner", default_sinner)
     souter = input_data.get("souter", 32)
     input_data = {k: v for k, v in input_data.items() if k not in ("sinner", "souter")}
     out_cpu, x_max, x_sum = tforward(sinner, souter, mode=mode, **input_data)

@@ -247,6 +247,18 @@ def run(
     return ``{"metadata": generated}`` for TTK to back-fill the main call.
     Static slot (existing placeholder tensor): resize_/copy_ in place and return None.
     """
+
+    # 把只读、地址固定的 KV cache 及 k/v descale 归入 npugraph_ex 的静态/参数桶（parameter_user_inputs），
+    # 使其在 aclgraph capture 时不被 empty_like 替换、replay 时不被 _foreach_copy_ 整块拷贝。
+    try:
+        import torch._dynamo as _dynamo
+
+        for _kv in (k, v, k_descale, v_descale):
+            if torch.is_tensor(_kv) and _kv.device.type == "npu":
+                _dynamo.mark_static_address(_kv)
+    except Exception:
+        pass
+
     # 位置标量参数桥接进 kwargs，供 build_metadata_arguments 统一读取。
     hook_kwargs = dict(kwargs)
     hook_kwargs.setdefault("quant_mode", quant_mode)
