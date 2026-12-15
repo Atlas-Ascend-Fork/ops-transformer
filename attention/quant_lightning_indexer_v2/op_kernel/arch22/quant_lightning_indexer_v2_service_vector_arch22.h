@@ -1132,8 +1132,10 @@ __aicore__ inline void QLIV2Vector<QLIV2T>::ProcessVec1(const QLIV2Common::RunIn
                 InitSortOutBuf(globalTopkUb_[innerS1Idx * topkPairWidth_], topkPairWidth_);
                 PipeBarrier<PIPE_V>();
                 if (constInfo_.candidateOn) {
+                    SetWaitFlag<HardEvent::V_MTE3>(HardEvent::V_MTE3);
                     QLIV2ServiceVec::CopyOut(candidateResGm[wsOffsetCand],
                                              globalBlockTopkUb_[innerS1Idx * BASE_TOPK_VALUE_IDX_SIZE], candPairWidth_);
+                    SetWaitFlag<HardEvent::MTE3_V>(HardEvent::MTE3_V);
                     InitSortOutBuf(globalBlockTopkUb_[innerS1Idx * BASE_TOPK_VALUE_IDX_SIZE], BASE_TOPK_VALUE_IDX_SIZE);
                     PipeBarrier<PIPE_V>();
                 }
