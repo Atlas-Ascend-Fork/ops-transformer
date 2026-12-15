@@ -17,6 +17,7 @@
 #include "log/log.h"
 #include "platform/platform_info.h"
 #include "op_host/tiling_templates_registry.h"
+#include "op_host/tiling_util.h"
 using namespace Ops::Transformer::OpTiling;
 using namespace AscendC;
 using namespace ge;
@@ -47,17 +48,17 @@ static ge::graphStatus CheckOutContiguous(gert::TilingContext* context, const si
                                    std::to_string(outShape.GetDimNum()).c_str());
         return ge::GRAPH_PARAM_INVALID;
     }
-    int64_t expectedStride = 1;
+    uint64_t expectedStride = 1;
     for (size_t i = outShape.GetDimNum(); i > 0; --i) {
         const size_t dim = i - 1;
         const int64_t actualStride = outStrides->GetStride(dim);
-        if (outShape.GetDim(dim) != 1 && actualStride != expectedStride) {
+        if (outShape.GetDim(dim) != 1 && static_cast<uint64_t>(actualStride) != expectedStride) {
             OP_LOGE_FOR_INVALID_STRIDE(context->GetNodeName(),
                                        (std::string(tag) + " stride[" + std::to_string(dim) + "]").c_str(),
                                        std::to_string(actualStride).c_str(), std::to_string(expectedStride).c_str());
             return ge::GRAPH_PARAM_INVALID;
         }
-        expectedStride *= outShape.GetDim(dim);
+        expectedStride *= static_cast<uint64_t>(outShape.GetDim(dim));
     }
     return ge::GRAPH_SUCCESS;
 }
@@ -184,6 +185,13 @@ ge::graphStatus MoeGatingTopKSoftmaxBaseTiling::CheckKAttr()
         OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context_->GetNodeName(), "k", std::to_string(k).c_str(),
                                               ("must be less than or equal to " + std::to_string(MAX_K)).c_str()),
         return ge::GRAPH_FAILED);
+    OP_CHECK_IF((Ops::Transformer::OpTiling::IsRegbaseSocVersion(context_) &&
+                 k * static_cast<int64_t>(row) > static_cast<int64_t>(MAX_INT32)),
+                OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context_->GetNodeName(), "k", std::to_string(k).c_str(),
+                                                      ("The product of attr k and rows should be no greater than " +
+                                                       std::to_string(MAX_INT32) + ", because row_idx is int32")
+                                                          .c_str()),
+                return ge::GRAPH_FAILED);
     return ge::SUCCESS;
 }
 
@@ -229,13 +237,21 @@ ge::graphStatus MoeGatingTopKSoftmaxBaseTiling::GetShapeAttrsInfo()
         return ret;
     }
 
+    int64_t rows = 0;
     if (gatingShape.GetDimNum() == 2U) {
-        row = gatingShape.GetDim(0);
+        rows = gatingShape.GetDim(0);
         col = gatingShape.GetDim(1);
     } else {
-        row = gatingShape.GetDim(0) * gatingShape.GetDim(1);
+        rows = gatingShape.GetDim(0) * gatingShape.GetDim(1);
         col = gatingShape.GetDim(2U);
     }
+    OP_CHECK_IF(
+        (Ops::Transformer::OpTiling::IsRegbaseSocVersion(context_) && rows > static_cast<int64_t>(MAX_INT32)),
+        OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
+            context_->GetNodeName(), "x", Ops::Base::ToString(gatingShape).c_str(),
+            ("The product of dims except the last dim should be no greater than " + std::to_string(MAX_INT32)).c_str()),
+        return ge::GRAPH_FAILED);
+    row = static_cast<uint32_t>(rows);
 
     ret = CheckKAttr();
     if (ret != ge::SUCCESS) {

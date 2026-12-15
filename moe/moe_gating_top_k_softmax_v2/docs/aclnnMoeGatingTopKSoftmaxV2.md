@@ -284,6 +284,11 @@ aclnnStatus aclnnMoeGatingTopKSoftmaxV2(
 - 确定性计算：
   - aclnnMoeGatingTopKSoftmaxV2默认确定性实现。
 
+<!-- npu="950" id7 -->
+- <term>Ascend 950PR&950DT系列产品</term>：
+  - x除最后一维外各维乘积应不大于int32的最大值2147483647。
+<!-- end id7 -->
+
 ## 调用示例
 
 示例代码如下，仅供参考，具体编译和执行过程请参考[编译与运行样例](../../../docs/zh/context/compile_and_run_sample.md)。

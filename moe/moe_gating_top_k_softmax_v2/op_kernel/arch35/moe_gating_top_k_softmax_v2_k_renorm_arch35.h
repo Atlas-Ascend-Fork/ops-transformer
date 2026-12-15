@@ -32,17 +32,20 @@ public:
     {
         ParesTiling(tilingData);
         //  计算核块大小，获取当前核的起始索引
-        int64_t formerblockLength = blockFormer * col;
-        int64_t blockLength = (GetBlockIdx() != blockNum - 1) ? formerblockLength : blockTail * col;
+        int64_t formerblockLength = static_cast<int64_t>(blockFormer) * col;
+        int64_t blockLength =
+            (GetBlockIdx() != blockNum - 1) ? formerblockLength : static_cast<int64_t>(blockTail) * col;
         gatingTensorGM.SetGlobalBuffer((__gm__ T*)gating + formerblockLength * GetBlockIdx(), blockLength);
         if (finished != nullptr) {
             int64_t blockLengthFinished = (GetBlockIdx() != blockNum - 1) ? blockFormer : blockTail;
-            finishedTensorGM.SetGlobalBuffer((__gm__ bool*)finished + blockFormer * GetBlockIdx(), blockLengthFinished);
+            finishedTensorGM.SetGlobalBuffer((__gm__ bool*)finished + static_cast<int64_t>(blockFormer) * GetBlockIdx(),
+                                             blockLengthFinished);
             exitFinished = true;
         }
 
-        int64_t outFormerBlockLength = blockFormer * k;
-        int64_t outBlockLength = (GetBlockIdx() != blockNum - 1) ? outFormerBlockLength : blockTail * k;
+        int64_t outFormerBlockLength = static_cast<int64_t>(blockFormer) * k;
+        int64_t outBlockLength =
+            (GetBlockIdx() != blockNum - 1) ? outFormerBlockLength : static_cast<int64_t>(blockTail) * k;
         outTensorGM.SetGlobalBuffer((__gm__ T*)out + outFormerBlockLength * GetBlockIdx(), outBlockLength);
         indicesOutTensorGM.SetGlobalBuffer((__gm__ int32_t*)indicesOut + outFormerBlockLength * GetBlockIdx(),
                                            outBlockLength);
@@ -145,9 +148,12 @@ private:
 
         if constexpr (IsSameType<T, bfloat16_t>::value) {
             DataCopyPad(gatingLocal.template ReinterpretCast<bfloat16_t>()[kAlign * 2 + ubFormerAlign],
-                        gatingTensorGM[col * progress + ubFormer * ubIdx], intriParams, padParams);
+                        gatingTensorGM[static_cast<int64_t>(col) * progress + static_cast<int64_t>(ubFormer) * ubIdx],
+                        intriParams, padParams);
         } else {
-            DataCopyPad(gatingLocal[kAlign], gatingTensorGM[col * progress + ubFormer * ubIdx], intriParams, padParams);
+            DataCopyPad(gatingLocal[kAlign],
+                        gatingTensorGM[static_cast<int64_t>(col) * progress + static_cast<int64_t>(ubFormer) * ubIdx],
+                        intriParams, padParams);
         }
         gatingQueue.EnQue(gatingLocal);
     }
@@ -207,7 +213,7 @@ private:
         LocalTensor<T> newOutLocal = outQueue.template DeQue<T>();
         LocalTensor<int32_t> newIndicesOutLocal = indicesOutQueue.template DeQue<int32_t>();
 
-        int64_t gmIndex = k * progress;
+        int64_t gmIndex = static_cast<int64_t>(k) * progress;
         DataCopyParams intriParams;
         intriParams.blockCount = 1;
         intriParams.blockLen = k * sizeof(T);
