@@ -404,7 +404,7 @@ aclnnStatus aclnnBlockSparseAttentionGrad(
 </table>
 
   <!-- npu="A3,910b" id10 -->
-  - <term>Atlas A3 training products/Atlas A3 inference products</term>, <term>Atlas A2 training products/Atlas A2 inference products</term>:
+  - <term>Atlas A3 products</term>, <term>Atlas A2 products</term>:
     FLOAT8_E5M2 and FLOAT8_E4M3FN are not supported.
    <!-- end id10 -->
 

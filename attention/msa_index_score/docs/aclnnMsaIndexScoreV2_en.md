@@ -58,7 +58,7 @@
 
 ## Function Prototype
 
-Each operator uses a [two-phase API](https://atomgit.com/cann/ops-transformer/blob/master/docs/en/context/two_phase_api.md). You must first call the `aclnnMsaIndexScoreV2GetWorkspaceSize` API to obtain the input parameters and calculate the required workspace size, and then call the `aclnnMsaIndexScoreV2` API to execute the computation.
+Each operator uses a [two-phase API](../../../docs/en/context/two_phase_api.md). You must first call the `aclnnMsaIndexScoreV2GetWorkspaceSize` API to obtain the input parameters and calculate the required workspace size, and then call the `aclnnMsaIndexScoreV2` API to execute the computation.
 
 ACLNN is a C API. When calling it, you must provide an actual argument for each formal parameter in the prototype. Tensors that may be omitted below must be explicitly passed in as `nullptr`, and layout and value attributes must be explicitly passed in with supported values.
 

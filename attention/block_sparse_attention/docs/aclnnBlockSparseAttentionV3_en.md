@@ -676,7 +676,7 @@ aclnnStatus aclnnBlockSparseAttentionV3(
 - actualSeqLengthsOptional and actualSeqLengthsKvOptional currently must be configured together or not configured together. Configuring only one of them will be intercepted by the operator.
 - blockTableOptional currently only supports passing nullptr, which indicates that the PagedAttention feature is not enabled.
 <!-- npu="950,A3,910b" id9 -->
-- innerPrecise must be 0, 1, or 4. On <term>Ascend 950PR&950DT products</term>, 0 or 4 can be configured for FLOAT16/BFLOAT16 inputs, only 4 is supported for FP8/MX quantization (quantMode=1/2/3/4/6/7), and only 0 is supported for HIF8 quantization (quantMode=5). <term>Atlas A2 training products/Atlas A2 inference products</term> and <term>Atlas A3 training products/Atlas A3 inference products</term> support only the values 0 or 1.
+- innerPrecise must be 0, 1, or 4. On <term>Ascend 950PR&950DT products</term>, 0 or 4 can be configured for FLOAT16/BFLOAT16 inputs, only 4 is supported for FP8/MX quantization (quantMode=1/2/3/4/6/7), and only 0 is supported for HIF8 quantization (quantMode=5). <term>Atlas A2 products</term> and <term>Atlas A3 products</term> support only the values 0 or 1.
 <!-- end id9 -->
 - softmaxLseFlag supports only the values 0 or 1, indicating that the softmaxLse output is disabled or enabled, respectively.
 - qSeqlen and kvSeqlen do not need to be divisible by blockShape. Non-aligned scenarios are supported, and the actual number of blocks is calculated by rounding up.

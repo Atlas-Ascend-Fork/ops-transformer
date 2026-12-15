@@ -440,10 +440,9 @@ aclnnStatus aclnnKvRmsNormRopeCache(
 
     - Non-quantization mode: The cache type must be consistent with that of kv.
       - <term>Ascend 950PR&950DT products</term>, <term>Atlas A3 products</term>, and <term>Atlas A2 products</term>: BFLOAT16 and FLOAT16 are supported.
-      - <term>Kirin X90/Kirin 9030 processors</term>: Only FLOAT16 is supported.
     - Quantization mode:
       - <term>Ascend 950PR&950DT products</term>: INT8, HIFLOAT8, FLOAT8E5M2, and FLOAT8E4M3FN are supported.
-      - <term>Atlas A3 products</term>, <term>Atlas A2 products</term>, and <term>Kirin X90/Kirin 9030 processors</term>: Only INT8 is supported.
+      - <term>Atlas A3 products</term>, <term>Atlas A2 products</term>: Only INT8 is supported.
 
 ## Example
 

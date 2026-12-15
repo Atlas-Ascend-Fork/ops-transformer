@@ -243,7 +243,7 @@ The following constraints apply to MX A8W8 and MX A8W4. The stricter dimension a
 ### MX A8W4
 
   <!-- npu="950" id9 -->
-  - <term>The following constraints must be met in the MX A8W4 quantization scenario</term>:
+  - The following constraints must be met in the MX A8W4 quantization scenario:
     - The data types must meet the requirements in the following table:
           <table style="undefined;table-layout: fixed; width: 1134px"><colgroup>
           <col style="width: 130px">

@@ -280,7 +280,7 @@ MoeDistributeBuffer.low_latency_combine(x, topk_idx, topk_weights, assist_info_f
         <td>enable_pre_reduce</td>
         <td>bool</td>
         <td>可选</td>
-        <td>表示是否使能通信前pre-reduce。默认值为None，等价于True（使能）。当前版本仅支持None或True，传入False会报错。</td>
+        <td>表示是否启用通信前pre-reduce。默认值为None，等价于True（启用）。当前版本仅支持None或True，传入False会报错。</td>
         <td>bool</td>
         <td>-</td>
     </tr>

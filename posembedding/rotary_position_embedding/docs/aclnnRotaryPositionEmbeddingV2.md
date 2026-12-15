@@ -230,9 +230,11 @@ aclnnStatus aclnnRotaryPositionEmbeddingV2(
     <!-- end id8 -->
     <!-- npu="950" id9 -->
     - <term>Ascend 950PR&950DT系列产品</term>：0=half，1=interleave，2=quarter，3=interleave-half。
-
     <!-- end id9 -->
+
+    <!-- npu="950,A3,910b" id12 -->
     - 兼容性说明：在 <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term> 上传入 `2=quarter` 或 `3=interleave-half` 时，接口**不返回错误码**，而是打印 **warning** 日志，提示该mode仅 <term>Ascend 950PR&950DT系列产品</term> 支持，并按照half语义计算。
+    <!-- end id12 -->
 
   - 参数rotate约束：
 
@@ -758,6 +760,7 @@ aclnnStatus aclnnRotaryPositionEmbeddingV2(
 
 <!-- end id18 -->
 
+<!-- npu="A3,910b" id13 -->
 - 辅助矩阵rotate生成示例（仅在<term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>上使用）：
 
   ```python
@@ -801,3 +804,5 @@ aclnnStatus aclnnRotaryPositionEmbeddingV2(
       r2 = torch.rand(1, 2, 1, 128).npu()
       out = torch_npu.npu_rotary_mul(x, r1, r2, "interleave", inter_mat_128.npu())
   ```
+
+<!-- end id13 -->

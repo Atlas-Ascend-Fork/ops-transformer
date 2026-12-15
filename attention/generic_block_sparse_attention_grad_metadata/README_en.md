@@ -20,7 +20,7 @@ English | [简体中文](./README.md)
   - <term>Ascend 950PR/Ascend 950DT</term>:
     Expands the `(b, n2, j, g)` task list in the order of B → N2 → J → G, balances the load across AIC cores, and provides the result for the subsequent GenericBlockSparseAttentionGrad operator to consume.
 
-  - <term>Atlas A3 training products/Atlas A3 inference products</term>, <term>Atlas A2 training products/Atlas A2 inference products</term>:
+  - <term>Atlas A3 products</term>, <term>Atlas A2 products</term>:
     Expands the `(b, n2, j)` task list in the order of B → N2 → J, balances the load across AIC cores, and provides the result for the subsequent GenericBlockSparseAttentionGrad operator to consume.
 
 + This operator is not recommended for standalone use. It is recommended to use it together with aclnnGenericBlockSparseAttentionGrad.

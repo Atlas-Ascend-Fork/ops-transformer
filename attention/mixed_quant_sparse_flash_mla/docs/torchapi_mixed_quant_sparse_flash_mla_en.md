@@ -1036,7 +1036,7 @@ See [INT8 CSA Parameter Constraints in the README](../README_en.md#int8-csa-para
 The existing FP8 examples below apply to Ascend 950PR&950DT products. For A2/A3 INT8 CSA, prepare the packed INT8 records and inputs specified above.
 
 <!-- npu="950" id15 -->
-The following three FP8 examples apply to Ascend 950PR and Ascend 950DT products.
+The following three FP8 examples apply to Ascend 950PR&950DT products.
 
 ### SWA, BSND Input
 

@@ -243,7 +243,7 @@ aclnnGroupedMatmulSwigluQuantWeightNzV3默认为确定性实现。
 ### MX A8W4场景
 
   <!-- npu="950" id9 -->
-  - <term>MX A8W4量化场景下需满足以下约束条件</term>：
+  - MX A8W4量化场景下需满足以下约束条件：
     - 数据类型需要满足下表：
           <table style="undefined;table-layout: fixed; width: 1134px"><colgroup>
           <col style="width: 130px">

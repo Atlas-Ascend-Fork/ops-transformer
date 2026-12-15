@@ -586,7 +586,7 @@ aclnnStatus aclnnSparseFlashAttentionGradV2(
 <!-- end id13 -->
 <!-- npu="910b" id14 -->
 - <term>Atlas A2系列产品</term>
-  - KV merge场景下需传入空指针，dValue不单独输出，其梯度合入dKey，Atlas A2系列产支持
+  - KV merge场景下需传入空指针，dValue不单独输出，其梯度合入dKey，Atlas A2系列产品支持
 <!-- end id14 -->
 
 - **返回值**
