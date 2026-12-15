@@ -353,7 +353,7 @@ aclnnStatus aclnnPromptFlashAttention(
 
   - 输入shape限制：
 
-    <!-- npu="910b" id6 -->
+    <!-- npu="910b" id24 -->
     - <term>Atlas A2系列产品</term>：
 
       - 支持B轴小于等于65536（64K），输入类型包含INT8时D轴非32对齐或输入类型为FLOAT16或BFLOAT16时D轴非16对齐时，B轴仅支持到128。
@@ -414,7 +414,7 @@ aclnnStatus aclnnPromptFlashAttention(
         </table>
 
       - 支持D轴小于等于512。inputLayout为BSH或者BSND时，要求N*D小于65535。
-    <!-- end id6 -->
+    <!-- end id24 -->
     <!-- npu="910b" id7 -->
     - <term>Atlas A2系列产品</term>：TND场景下query、key、value输入的综合限制：
         - T小于等于65536。

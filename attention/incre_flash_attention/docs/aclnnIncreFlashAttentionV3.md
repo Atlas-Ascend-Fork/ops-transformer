@@ -435,14 +435,14 @@ aclnnStatus aclnnIncreFlashAttentionV3(
 - 确定性计算：
   - aclnnIncreFlashAttentionV3默认确定性实现。
 
-<!-- npu="910b" id6 -->
+<!-- npu="910b" id7 -->
 - <term>Atlas A2系列产品</term>：
   - 支持B轴小于等于65536，N轴小于等于256，D轴小于等于512。
   - query数据类型支持FLOAT16、BFLOAT16，attentionOut、key和value数据类型支持FLOAT16、INT8、BFLOAT16。
   - dequantScale1、dequantScale2数据类型支持UINT64、FLOAT32。
   - quantScale1、quantScale2和quantOffset2数据类型支持FLOAT32。
   - numKeyValueHeads数据类型支持INT64。
-<!-- end id6 -->
+<!-- end id7 -->
 - <term>Atlas推理系列产品</term>：
   - 支持B轴小于等于256，N轴小于等于256，D轴小于等于512。
   - 支持key、value的S轴小于等于65536。

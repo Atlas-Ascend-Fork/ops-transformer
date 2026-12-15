@@ -461,7 +461,7 @@ aclnnStatus aclnnBlitzSparseAttention(
 
 - query，key，value输入，功能使用限制如下：
 
-  <!-- npu="910b" id3 -->
+  <!-- npu="910b" id19 -->
   - <term>Atlas A2系列产品</term>：
 
     - 支持B轴小于等于65536（64k），输入类型包含INT8时D轴非32对齐或输入类型为FLOAT16或BFLOAT16时D轴非16对齐时，B轴仅支持到128。
@@ -523,8 +523,8 @@ aclnnStatus aclnnBlitzSparseAttention(
 
     - 支持D轴小于等于512。inputLayout为BSH或者BSND时，要求N*D小于65535。
 
-  <!-- end id3 -->
-  <!-- npu="910b" id4 -->
+  <!-- end id19 -->
+  <!-- npu="910b" id20 -->
   - <term>Atlas A2系列产品</term>： TND场景下query，key，value输入的综合限制：
       - T小于等于65536。
       - N等于8/16/32/64/128，且Q_N、K_N、V_N相等。
@@ -533,11 +533,11 @@ aclnnStatus aclnnBlitzSparseAttention(
       - sparse模式仅支持sparse=0且不传mask，或sparse=3且传入mask。
       - 当sparse=3时，要求每个batch单独的actualSeqLengths < actualSeqLengthsKv。
 
-  <!-- end id4 -->
-  <!-- npu="910b" id5 -->
+  <!-- end id20 -->
+  <!-- npu="910b" id21 -->
   - <term>Atlas A2系列产品</term>：数据类型支持FLOAT16、BFLOAT16、INT8。
 
-  <!-- end id5 -->
+  <!-- end id21 -->
 
 - pseShift功能使用限制如下：
 
@@ -545,10 +545,10 @@ aclnnStatus aclnnBlitzSparseAttention(
   - Q_S需大于等于query的S长度，KV_S需大于等于key的S长度。
   - 对于pseShift的KV_S为非32对齐的场景，建议padding到32字节来提高性能，多余部分的填充值不做要求。如不使用该功能时可传入nullptr。
 
-  <!-- npu="910b" id6 -->
+  <!-- npu="910b" id22 -->
   - <term>Atlas A2系列产品</term>：数据类型支持FLOAT16、BFLOAT16，且在pseShift为FLOAT16类型时，要求此时的query为FLOAT16或INT8类型，而在pseShift为BFLOAT16类型时，要求此时的query为BFLOAT16类型。在query、key、value为FLOAT16且pseShift存在的情况下，默认走高精度模式，对应的限制继承自高精度模式的限制。
 
-  <!-- end id6 -->
+  <!-- end id22 -->
 
 - attenMask功能使用限制如下：
 

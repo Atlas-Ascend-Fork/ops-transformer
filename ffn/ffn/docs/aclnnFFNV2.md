@@ -447,7 +447,7 @@ N2表示第二个matmul的输出通道数，对应transformer中的H。
   - aclnnFFNV2默认非确定性实现，支持通过aclrtSetSysParamOpt开启确定性。
 - 所有场景下需满足K1=N2，K1<65536，K2<65536，M轴在32Byte对齐后小于INT32的最大值。
 
-<!-- npu="910b" id6 -->
+<!-- npu="910b" id9 -->
 - <term>Atlas A2系列产品</term>：
   - 有专家时，专家数据的总数需要与x的M保持一致。
   - 激活层为geglu/swiglu/reglu时，仅支持无专家分组时的FLOAT16高性能场景（FLOAT16场景指类型为aclTensor的必选参数数据类型都为FLOAT16的场景），且N1=2\*K2。
@@ -469,7 +469,7 @@ N2表示第二个matmul的输出通道数，对应transformer中的H。
   - innerPrecise参数在BFLOAT16非量化场景，只能配置为0；FLOAT16非量化场景，可以配置为0或者1；量化或者伪量化场景，0和1都可配置，但是配置后不生效。
   - tokensIndexFlag为true且有专家（expertTokens不为空）时，expertTokens中的数值必须满足：如果i和j都是expertTokens中有效的数组索引，且j大于i，那么expertTokens中第j个元素的数值大于或者等于expertTokens中第i个元素的数值。
 
-<!-- end id6 -->
+<!-- end id9 -->
 - <term>Atlas推理系列产品</term>：
   - 只支持无专家场景。
   - 需满足N1=K2。

@@ -101,10 +101,6 @@ out = mhc_pre_ext.forward(x, h)             # [batch, seq, dim]
 | mhc_post | 2x ~ 5x |
 | mhc_res | 24x ~ 50x |
 
-## KernelCAT内测申请
-
-KernelCAT限时免费内测中，欢迎体验：https://kernelcat.autokernel.cn
-
 ## 参考文献
 
 本算子实现参考了mHC论文：

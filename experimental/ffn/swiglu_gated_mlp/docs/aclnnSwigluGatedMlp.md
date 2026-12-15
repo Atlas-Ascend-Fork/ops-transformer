@@ -3,7 +3,7 @@
 ## 产品支持情况
 <!-- npu="950" id6 -->
 - <term>Ascend 950PR&950DT系列产品</term>：不支持
-<!-- end id5 -->
+<!-- end id6 -->
 <!-- npu="A3" id1 -->
 - <term>Atlas A3系列产品</term>：支持
 <!-- end id1 -->

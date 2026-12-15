@@ -323,12 +323,12 @@ aclnnStatus aclnnIncreFlashAttention(
   - aclnnIncreFlashAttention默认确定性实现。
 - 输入shape中的B表示Batch大小，S表示序列长度，H表示隐藏层大小，N表示注意力头数，D表示每个注意力头的维度，且满足H=N*D。
 
-<!-- npu="910b" id6 -->
+<!-- npu="910b" id7 -->
 - <term>Atlas A2系列产品</term>：
   - 支持B轴小于等于65536，N轴小于等于256，D轴小于等于512。
   - query数据类型支持FLOAT16、BFLOAT16，attentionOut、key和value数据类型支持FLOAT16和BFLOAT16。
   - numKeyValueHeads数据类型支持INT64。
-<!-- end id6 -->
+<!-- end id7 -->
 - <term>Atlas推理系列产品</term>：
   - 支持B轴小于等于256，N轴小于等于256，D轴小于等于512。
   - 支持key、value的S轴小于等于65536。
