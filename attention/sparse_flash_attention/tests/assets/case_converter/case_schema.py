@@ -595,6 +595,8 @@ def parameter_case(row):
         attention_mode=attributes["attention_mode"],
         block_size=block,
         block_num=blocks,
+        key_stride=number(row, "key_stride", default=0),
+        key_rope_stride=number(row, "key_rope_stride", default=0),
         actual_seq_q=aq,
         actual_seq_kv=ak,
         T1=aq[-1] if lq == "TND" else b * s1,

@@ -217,7 +217,8 @@ struct RunInfo {
     uint32_t maxBlockNumPerBatch; \
     uint32_t sparseBlockSize; \
     float softmaxScale; \
-    uint32_t keyStride0
+    uint32_t keyStride0; \
+    uint32_t keyRopeStride0
 
 #define SFA_CV_SHARED_PARAM_FIELDS \
     /* base params */ \

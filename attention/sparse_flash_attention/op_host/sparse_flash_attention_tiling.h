@@ -163,7 +163,7 @@ BEGIN_TILING_DATA_DEF(SparseFlashAttentionBaseParamsMla)
 TILING_DATA_FIELD_DEF(uint32_t, batchSize)
 TILING_DATA_FIELD_DEF(uint32_t, seqSize)
 TILING_DATA_FIELD_DEF(uint32_t, qSeqSize)
-// Arch22 RoPE page pitch in token rows. Reuse the alignment gap before blockSize.
+// RoPE page pitch in token rows. Reuse the alignment gap before blockSize.
 TILING_DATA_FIELD_DEF(uint32_t, keyRopeStride0)
 TILING_DATA_FIELD_DEF(int64_t, blockSize)
 TILING_DATA_FIELD_DEF(uint32_t, maxBlockNumPerBatch)
@@ -574,14 +574,13 @@ public:
     ge::graphStatus GetGSize();
     ge::graphStatus GetSparseBlockCount();
     ge::graphStatus GetActualseqInfo();
-    uint32_t GetPageStride(uint32_t inputIndex, uint64_t headDim) const;
     void GenerateInfo(SFATilingInfo& sfaInfo);
     void FillTilingInfoAttrsAndLayouts(SFATilingInfo& sfaInfo);
     ge::graphStatus Parse(SFATilingInfo& sfaInfo);
     ge::graphStatus CheckContiguous() const;
-    bool IsAxis0NonContiguous(uint32_t inputIndex, uint64_t headDim) const;
+    bool IsAxis0NonContiguous(uint32_t inputIndex, int64_t headDim) const;
     ge::graphStatus CheckCacheStride(uint32_t inputIndex, const gert::Shape& shape, const char* name,
-                                     uint64_t& sharedPagePitch) const;
+                                     int64_t& sharedPagePitch) const;
 
     const gert::TilingContext* context_ = nullptr;
 
@@ -638,8 +637,8 @@ public:
     gert::Shape keyRopeShape_{};
     gert::Shape sparseIndicesShape_{};
 
-    uint32_t keyStride0_ = 0;
-    uint32_t keyStride1_ = 0;
+    int64_t keyStride0_ = 0;
+    int64_t keyRopeStride0_ = 0;
 };
 } // namespace optiling
 #endif // SPARSE_FLASH_ATTENTION_TILING_H

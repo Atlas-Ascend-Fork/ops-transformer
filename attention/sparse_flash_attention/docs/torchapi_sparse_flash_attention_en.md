@@ -145,6 +145,7 @@ cann_ops_transformer.sparse_flash_attention(
 - The data types of the query, key, and value parameters must remain consistent.
 - When `layout_kv` is PA_BSND, `layout_query` and `layout_kv` do not need to be consistent. When `layout_kv` is BSND or TND, `layout_query` and `layout_kv` must remain consistent.
 - Only when `layout_kv` is PA_BSND, key, value, and key_rope support a non-contiguous axis 0.
+- When `layout_kv` is PA_BSND, each cache axis-0 stride must be divisible by its number of elements per token. The physical page pitches, measured in token rows, must be at least the logical page size.
 - Currently only query_rope and key_rope can be passed in. An empty rope is not supported.
 
 ## Deterministic Computation

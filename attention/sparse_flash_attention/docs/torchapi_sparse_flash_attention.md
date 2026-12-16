@@ -143,6 +143,7 @@ cann_ops_transformer.sparse_flash_attention(
 - 参数 query、key、value 的数据类型必须保持一致。
 - `layout_kv` 为 PA_BSND 时，`layout_query` 和 `layout_kv` 无需一致；`layout_kv` 为 BSND 或 TND 时，`layout_query` 和 `layout_kv` 需保持一致。
 - 仅在 `layout_kv` 为 PA_BSND 时，key、value 和 key_rope 支持 0 轴非连续。
+- `layout_kv` 为 PA_BSND 时，key、value 和传入的 key_rope 的首轴 stride 须为各自每个 token 元素数的整数倍，换算成 token 行数后的物理页间距不得小于逻辑页大小。
 - 当前只支持 query_rope 和 key_rope 传入，不支持 rope 为空。
 
 ## 确定性计算

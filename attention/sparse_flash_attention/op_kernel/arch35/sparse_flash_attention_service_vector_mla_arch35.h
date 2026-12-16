@@ -100,6 +100,7 @@ private:
                                            Buffer<BufferType::GM, SyncType::CROSS_CORE_SYNC_BACKWARD>& v0ResGm,
                                            const RunInfo& runInfo, ConstInfo& constInfo, int32_t startPos);
     __aicore__ inline int64_t GetkeyOffset(int64_t s2Idx, const RunInfo& runInfo, ConstInfo& constInfo);
+    __aicore__ inline int64_t GetKeyRopeOffset(int64_t s2Idx, const RunInfo& runInfo, ConstInfo& constInfo);
     __aicore__ inline void GetRealCmpS2Idx(int64_t& token0Idx, int64_t& token1Idx, int64_t s2IdxInBase,
                                            const RunInfo& runInfo, ConstInfo& constInfo);
     __aicore__ inline void CopyInKvNotSparse(LocalTensor<KV_T> kvMergUb, int64_t v0Loop, int64_t dealRow,
@@ -111,7 +112,7 @@ private:
                                           LocalTensor<Q_T> kvOutUb, int64_t dealRow, int64_t s2StartIdx,
                                           const RunInfo& runInfo, ConstInfo& constInfo);
     __aicore__ inline void CopyInSingleKv(LocalTensor<KV_T> kvInUb, int64_t startRow, int64_t keyOffset,
-                                          ConstInfo& constInfo);
+                                          int64_t keyRopeOffset, ConstInfo& constInfo);
     /* VEC2_RES_T 表示bmm2ResUb当前的类型，VEC2_RES_T = Q_T那么不需要做Cast。另外，无效行场景当前默认需要做Cast */
     using VEC2_RES_T = T;
     template <typename VEC2_RES_T>
@@ -228,8 +229,40 @@ TEMPLATES_DEF_NO_DEFAULT __aicore__ inline int64_t SFAVectorService<TEMPLATE_ARG
     return realkeyOffset;
 }
 
+TEMPLATES_DEF_NO_DEFAULT __aicore__ inline int64_t SFAVectorService<TEMPLATE_ARGS>::GetKeyRopeOffset(
+    int64_t s2Idx, const RunInfo& runInfo, ConstInfo& constInfo)
+{
+    if constexpr (!HAS_ROPE) {
+        (void)s2Idx;
+        (void)runInfo;
+        (void)constInfo;
+        return -1;
+    } else {
+        if (s2Idx < 0) {
+            return -1;
+        }
+        int64_t realKeyRopeOffset = 0;
+        if constexpr (isPa) {
+            int64_t sfaBlkTableIdx = s2Idx / blockSize;
+            int64_t blkTableOffset = s2Idx % blockSize;
+            realKeyRopeOffset =
+                static_cast<int64_t>(blockTableGm.GetValue(runInfo.boIdx * maxBlockNumPerBatch + sfaBlkTableIdx)) *
+                    constInfo.keyRopeStride0 +
+                blkTableOffset;
+        } else {
+            if constexpr (LAYOUT_T == SFA_LAYOUT::BSND) {
+                realKeyRopeOffset = (runInfo.boIdx * constInfo.s2Size + s2Idx);
+            } else if constexpr (LAYOUT_T == SFA_LAYOUT::TND) {
+                int64_t batchKvStart = (runInfo.boIdx == 0) ? 0 : actualSeqLengthsKVGm.GetValue(runInfo.boIdx - 1);
+                realKeyRopeOffset = (batchKvStart + s2Idx);
+            }
+        }
+        return realKeyRopeOffset;
+    }
+}
+
 TEMPLATES_DEF_NO_DEFAULT __aicore__ inline void SFAVectorService<TEMPLATE_ARGS>::CopyInSingleKv(
-    LocalTensor<KV_T> kvInUb, int64_t startRow, int64_t keyOffset, ConstInfo& constInfo)
+    LocalTensor<KV_T> kvInUb, int64_t startRow, int64_t keyOffset, int64_t keyRopeOffset, ConstInfo& constInfo)
 {
     if (keyOffset < 0) {
         return;
@@ -256,7 +289,7 @@ TEMPLATES_DEF_NO_DEFAULT __aicore__ inline void SFAVectorService<TEMPLATE_ARGS>:
         sfaIntriParams.blockLen = constInfo.sparseBlockSize * 64 * sizeof(KV_T); // 64：RoPE索引数据的每token元素个数
         sfaIntriParams.dstStride = 512 / BUFFER_SIZE_BYTE_32B;                   // 512: 模型特征维度(dSize)
         // 576: 局部Buffer行跨度 512: Key特征维度 64：RoPE索引数据每Token/块的行跨度（Stride）
-        DataCopyPad(kvInUb[startRow * 576 + 512], keyRopeGm[keyOffset * 64], sfaIntriParams, padParams);
+        DataCopyPad(kvInUb[startRow * 576 + 512], keyRopeGm[keyRopeOffset * 64], sfaIntriParams, padParams);
     }
 }
 
@@ -269,19 +302,32 @@ TEMPLATES_DEF_NO_DEFAULT __aicore__ inline uint32_t SFAVectorService<TEMPLATE_AR
     if (unlikely(keyOffset0 < 0 && keyOffset1 < 0)) {
         return 0;
     }
+    int64_t keyRopeOffset0 = -1;
+    int64_t keyRopeOffset1 = -1;
+    if constexpr (HAS_ROPE) {
+        keyRopeOffset0 = GetKeyRopeOffset(token0Idx, runInfo, constInfo);
+        keyRopeOffset1 = GetKeyRopeOffset(token1Idx, runInfo, constInfo);
+    }
     int64_t blkTableSrcStride =
         ((keyOffset0 > keyOffset1 ? (keyOffset0 - keyOffset1) : (keyOffset1 - keyOffset0)) - constInfo.sparseBlockSize);
     int64_t keySrcStride = blkTableSrcStride * 512 * sizeof(KV_T); // 512: Key特征维度
     int64_t keyRopeSrcStride = 0;
+    bool keyRopeStrideInvalid = false;
     if constexpr (HAS_ROPE) {
-        keyRopeSrcStride = blkTableSrcStride * 64 * sizeof(KV_T); // 64：RoPE索引数据的每token元素个数
+        if (keyRopeOffset0 >= 0 && keyRopeOffset1 >= 0) {
+            int64_t ropeBlkTableSrcStride = ((keyRopeOffset0 > keyRopeOffset1 ? (keyRopeOffset0 - keyRopeOffset1) :
+                                                                                (keyRopeOffset1 - keyRopeOffset0)) -
+                                             constInfo.sparseBlockSize);
+            keyRopeSrcStride = ropeBlkTableSrcStride * 64 * sizeof(KV_T); // 64：RoPE索引数据的每token元素个数
+        }
+        keyRopeStrideInvalid = (keyRopeSrcStride >= INT32_MAX || keyRopeSrcStride < 0);
     }
     if (unlikely(keyOffset1 < 0)) {
-        CopyInSingleKv(kvInUb, startRow, keyOffset0, constInfo);
-    } else if (keySrcStride >= INT32_MAX || keySrcStride < 0 || constInfo.sparseBlockSize > 1) {
+        CopyInSingleKv(kvInUb, startRow, keyOffset0, keyRopeOffset0, constInfo);
+    } else if (keySrcStride >= INT32_MAX || keySrcStride < 0 || keyRopeStrideInvalid || constInfo.sparseBlockSize > 1) {
         // stride溢出、stride为负数、s2超长等异常场景，还原成2条搬运指令
-        CopyInSingleKv(kvInUb, startRow, keyOffset0, constInfo);
-        CopyInSingleKv(kvInUb, startRow + 1, keyOffset1, constInfo);
+        CopyInSingleKv(kvInUb, startRow, keyOffset0, keyRopeOffset0, constInfo);
+        CopyInSingleKv(kvInUb, startRow + 1, keyOffset1, keyRopeOffset1, constInfo);
     } else {
         DataCopyExtParams intriParams;
         intriParams.blockCount = (keyOffset0 >= 0) + (keyOffset1 >= 0);
@@ -293,6 +339,10 @@ TEMPLATES_DEF_NO_DEFAULT __aicore__ inline uint32_t SFAVectorService<TEMPLATE_AR
             keyOffset = keyOffset1;
         }
         if constexpr (HAS_ROPE) {
+            int64_t keyRopeOffset = keyRopeOffset0 > -1 ? keyRopeOffset0 : keyRopeOffset1;
+            if (keyRopeOffset1 > -1 && keyRopeOffset1 < keyRopeOffset0) {
+                keyRopeOffset = keyRopeOffset1;
+            }
             intriParams.dstStride = 64 * sizeof(KV_T) / BUFFER_SIZE_BYTE_32B; // 64：RoPE索引数据的每token元素个数
             intriParams.srcStride = keySrcStride;
             DataCopyPad(kvInUb[startRow * 576], keyGm[keyOffset * 512], // 576: 局部Buffer行跨度；512: Key特征维度
@@ -302,7 +352,7 @@ TEMPLATES_DEF_NO_DEFAULT __aicore__ inline uint32_t SFAVectorService<TEMPLATE_AR
             intriParams.dstStride = 512 * sizeof(KV_T) / BUFFER_SIZE_BYTE_32B; // 512: Key特征维度
             intriParams.srcStride = keyRopeSrcStride;
             // {576, 512, 64}：同上
-            DataCopyPad(kvInUb[startRow * 576 + 512], keyRopeGm[keyOffset * 64], intriParams,
+            DataCopyPad(kvInUb[startRow * 576 + 512], keyRopeGm[keyRopeOffset * 64], intriParams,
                         padParams); // combineDimAlign
         } else {
             intriParams.dstStride = 0;

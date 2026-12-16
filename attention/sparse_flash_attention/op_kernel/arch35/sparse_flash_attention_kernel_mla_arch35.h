@@ -461,6 +461,7 @@ __aicore__ inline void SparseFlashAttentionKernelMla<CubeBlockType, VecBlockType
 
     if ASCEND_IS_AIV {
         sfaConstInfo.keyStride0 = this->tilingData->baseParams.keyStride0;
+        sfaConstInfo.keyRopeStride0 = this->tilingData->baseParams.keyRopeStride0;
     }
 
     InitUniqueConstInfo();

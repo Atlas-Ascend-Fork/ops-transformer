@@ -259,6 +259,8 @@ def combin_params(enabled_params, pytest_paramset=True):
         "use_sinks",
         "block_size",
         "block_num",
+        "key_stride",
+        "key_rope_stride",
         "actual_seq_q",
         "actual_seq_kv",
     ]
@@ -497,6 +499,8 @@ def convert_param_combination_to_cs_format(param_combination):
         "D": D,
         "K": K,
         "block_num": block_num,
+        "key_stride": param_combination.get("key_stride") or 0,
+        "key_rope_stride": param_combination.get("key_rope_stride") or 0,
         "actual_seq_q": actual_seq_q,
         "actual_seq_kv": actual_seq_kv,
         # range 参数，保存实际使用的值

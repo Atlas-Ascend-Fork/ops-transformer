@@ -1185,16 +1185,16 @@ def kv_pa_preprocessing(input_tensor_dict, fa_param, params):
     input_tensor_dict["value_cache"] = k_cache_base
     input_tensor_dict["key_rope_cache"] = k_cache_rope
 
-    # kv_cache 0轴非连续
-    key_stride = params.get("key_stride", 0)  # 0轴非连续增加stride
+    # kv_cache 0轴非连续；key/value 与 key_rope 可分别指定页间距增量
+    key_stride = params.get("key_stride", 0)
+    key_rope_stride = params.get("key_rope_stride", 0)
+    block_num = params["block_num"]
     if key_stride != 0:
-        block_num = params["block_num"]
-        base_kv = k_cache_base
         blocksize_with_stride = blockSize + key_stride
         blockFusion = torch.zeros(
             (block_num, blocksize_with_stride * N * D), dtype=k_dtype
         )
-        base_flat = base_kv.reshape(block_num, blockSize * N * D)
+        base_flat = k_cache_base.reshape(block_num, blockSize * N * D)
         blockFusion[:, : blockSize * N * D] = base_flat
         base_kv_nc = blockFusion[:, : blockSize * N * D].view(
             block_num, blockSize, N, D
@@ -1202,11 +1202,13 @@ def kv_pa_preprocessing(input_tensor_dict, fa_param, params):
         input_tensor_dict["key_cache"] = base_kv_nc
         input_tensor_dict["value_cache"] = base_kv_nc
 
-        base_rope = k_cache_rope
+    if key_rope_stride != 0:
+        blocksize_with_stride_rope = blockSize + key_rope_stride
         blockFusion_rope = torch.zeros(
-            (block_num, blocksize_with_stride * N * rope_head_dim), dtype=k_dtype
+            (block_num, blocksize_with_stride_rope * N * rope_head_dim),
+            dtype=k_dtype,
         )
-        rope_flat = base_rope.reshape(block_num, blockSize * N * rope_head_dim)
+        rope_flat = k_cache_rope.reshape(block_num, blockSize * N * rope_head_dim)
         blockFusion_rope[:, : blockSize * N * rope_head_dim] = rope_flat
         base_kvrope_nc = blockFusion_rope[:, : blockSize * N * rope_head_dim].view(
             block_num, blockSize, N, rope_head_dim

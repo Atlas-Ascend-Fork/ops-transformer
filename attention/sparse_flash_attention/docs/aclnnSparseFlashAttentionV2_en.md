@@ -555,6 +555,7 @@ aclnnStatus aclnnSparseFlashAttentionV2(
   <!-- end id12 -->
 
 - key, value, and keyRopeOptional support axis-0 non-contiguity only when layoutKvOptional is PA_BSND; all other axes must be contiguous.
+- For PA_BSND on <term>Ascend 950PR&950DT products</term>, each cache axis-0 stride must be divisible by its number of elements per token. The physical page pitches, measured in token rows, must be at least the logical page size.
 - For PA_BSND on Atlas A2/A3 products, each cache axis-0 stride must be divisible by its number of elements per token. The physical page pitches, measured in token rows, must be at least the logical page size. The pitches of key and value must match. The pitch of keyRopeOptional may differ.
 - The sinks parameter is supported only on Ascend 950PR&950DT products.
 

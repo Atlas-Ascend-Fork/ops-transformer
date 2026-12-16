@@ -474,9 +474,7 @@ void SFAMlaTiling::FillTilingBaseParamsMla()
     tilingData_.baseParams.set_isActualLenDimsNull(sfaInfo_->actualQSeqLenFlag ? 0U : 1U);
     tilingData_.baseParams.set_isActualLenDimsKVNull(sfaInfo_->actualSeqLenFlag ? 0U : 1U);
     tilingData_.baseParams.set_keyStride0(sfaInfo_->keyStride0);
-    if (!sfaInfo_->isA5 && !sfaInfo_->isA6) {
-        tilingData_.baseParams.set_keyRopeStride0(sfaInfo_->keyRopeStride0);
-    }
+    tilingData_.baseParams.set_keyRopeStride0(sfaInfo_->keyRopeStride0);
 }
 
 // for flash decode
@@ -2004,7 +2002,13 @@ ge::graphStatus SFAInfoParser::GetAttrParaInfo()
     auto keyStrides = context_->GetDynamicInputStride(KEY_INPUT_INDEX, 0);
     if (keyStrides != nullptr && keyStrides->GetDimNum() > 1) {
         keyStride0_ = keyStrides->GetStride(0);
-        keyStride1_ = keyStrides->GetStride(1);
+    }
+
+    if (opParamInfo_.keyRope.tensor != nullptr) {
+        auto keyRopeStrides = context_->GetDynamicInputStride(KEY_ROPE_INPUT_INDEX, 0);
+        if (keyRopeStrides != nullptr && keyRopeStrides->GetDimNum() > 1) {
+            keyRopeStride0_ = keyRopeStrides->GetStride(0);
+        }
     }
 
     return ge::GRAPH_SUCCESS;
@@ -2344,6 +2348,9 @@ void SFAInfoParser::SetSFAShape()
     if (IsOptionalRopePresent(opParamInfo_.queryRope)) {
         queryRopeShape_ = opParamInfo_.queryRope.tensor->GetStorageShape();
     }
+    if (IsOptionalRopePresent(opParamInfo_.keyRope)) {
+        keyRopeShape_ = opParamInfo_.keyRope.tensor->GetStorageShape();
+    }
 }
 
 ge::graphStatus SFAInfoParser::GetGSize()
@@ -2370,12 +2377,14 @@ ge::graphStatus SFAInfoParser::GetActualseqInfo()
 }
 
 ge::graphStatus SFAInfoParser::CheckCacheStride(uint32_t inputIndex, const gert::Shape& shape, const char* name,
-                                                uint64_t& sharedPagePitch) const
+                                                int64_t& sharedPagePitch) const
 {
     const bool isPa = kvLayout_ == SFALayout::PA_BSND;
     const size_t rank = shape.GetDimNum();
     if (rank == 0 || (isPa && rank != DIM_NUM_FOUR)) {
-        OP_LOGE(opName_, "%s has an invalid rank for stride validation", name);
+        const std::string expectedRank = isPa ? "4 for PA_BSND" : "greater than 0";
+        OP_LOGE_FOR_INVALID_SHAPEDIM_WITH_REASON(opName_, name, std::to_string(rank).c_str(),
+                                                 "rank should be " + expectedRank);
         return ge::GRAPH_FAILED;
     }
 
@@ -2386,66 +2395,107 @@ ge::graphStatus SFAInfoParser::CheckCacheStride(uint32_t inputIndex, const gert:
 
     const auto* strides = context_->GetDynamicInputStride(inputIndex, 0);
     if (strides != nullptr && strides->GetDimNum() != rank) {
-        OP_LOGE(opName_, "%s stride rank does not match its shape", name);
+        const std::string actualStrideRank = std::to_string(strides->GetDimNum());
+        const std::string expectedStrideRank = "stride rank should equal shape rank(" + std::to_string(rank) + ")";
+        OP_LOGE_FOR_INVALID_STRIDE(opName_, name, actualStrideRank.c_str(), expectedStrideRank.c_str());
         return ge::GRAPH_FAILED;
     }
 
-    uint64_t dense = 1;
-    uint64_t stride0 = 0;
+    int64_t dense = 1;
+    int64_t stride0 = 0;
 
     for (size_t axis = rank; axis > 0;) {
         --axis;
 
         const int64_t dim = shape.GetDim(axis);
-        const int64_t actual = strides == nullptr ? static_cast<int64_t>(dense) : strides->GetStride(axis);
-        if (dim < 0 || actual <= 0) {
-            OP_LOGE(opName_, "%s requires non-negative dimensions and positive strides", name);
+        const int64_t actual = strides == nullptr ? dense : strides->GetStride(axis);
+        if (dim < 0) {
+            OP_LOGE_FOR_INVALID_SHAPEDIM_WITH_REASON(
+                opName_, name, std::to_string(dim).c_str(),
+                "dimension on axis " + std::to_string(axis) + " should be non-negative");
+            return ge::GRAPH_FAILED;
+        }
+        if (actual <= 0) {
+            const std::string expectedStride = "stride on axis " + std::to_string(axis) + " should be greater than 0";
+            OP_LOGE_FOR_INVALID_STRIDE(opName_, name, std::to_string(actual).c_str(), expectedStride.c_str());
             return ge::GRAPH_FAILED;
         }
 
         if (axis == 0) {
-            stride0 = static_cast<uint64_t>(actual);
+            stride0 = actual;
         }
 
         // PA: only axis 0 may be non-contiguous.
         // Non-PA: all effective dimensions must be contiguous.
-        if ((!isPa || axis != 0) && dim > 1 && static_cast<uint64_t>(actual) != dense) {
-            OP_LOGE(opName_, "%s supports only axis-0 non-contiguity in PA_BSND", name);
+        if ((!isPa || axis != 0) && dim > 1 && actual != dense) {
+            const std::string expectedStride = "axis " + std::to_string(axis) + " stride should be " +
+                                               std::to_string(dense) + "; only axis 0 may be non-contiguous in PA_BSND";
+            OP_LOGE_FOR_INVALID_STRIDE(opName_, name, std::to_string(actual).c_str(), expectedStride.c_str());
             return ge::GRAPH_FAILED;
         }
 
-        if (isPa && axis == 0 && (dim <= 0 || stride0 < dense)) {
-            OP_LOGE(opName_, "%s PA pages must be non-empty and must not overlap", name);
+        if (isPa && axis == 0 && dim <= 0) {
+            OP_LOGE_FOR_INVALID_SHAPEDIM_WITH_REASON(opName_, name, std::to_string(dim).c_str(),
+                                                     "PA page dim0 should be greater than 0");
             return ge::GRAPH_FAILED;
         }
 
-        if (dim > 0 &&
-            dense > static_cast<uint64_t>(std::numeric_limits<int64_t>::max()) / static_cast<uint64_t>(dim)) {
-            OP_LOGE(opName_, "%s shape is too large for stride calculation", name);
+        if (isPa && axis == 0 && stride0 < dense) {
+            const std::string expectedStride =
+                "PA page stride0 should be >= dense elements(" + std::to_string(dense) + ")";
+            OP_LOGE_FOR_INVALID_STRIDE(opName_, name, std::to_string(stride0).c_str(), expectedStride.c_str());
             return ge::GRAPH_FAILED;
         }
 
-        dense *= static_cast<uint64_t>(dim);
+        if (dim > 0 && dense > std::numeric_limits<int64_t>::max() / dim) {
+            const std::string overflowReason = "stride calculation overflow: dense(" + std::to_string(dense) +
+                                               ") * dim(" + std::to_string(dim) + ") should not exceed int64 max(" +
+                                               std::to_string(std::numeric_limits<int64_t>::max()) + ")";
+            OP_LOGE_FOR_INVALID_SHAPEDIM_WITH_REASON(opName_, name, std::to_string(dim).c_str(),
+                                                     overflowReason.c_str());
+            return ge::GRAPH_FAILED;
+        }
+
+        dense *= dim;
     }
 
     if (isPa) {
-        const uint64_t rowElements = static_cast<uint64_t>(shape.GetDim(2)) * static_cast<uint64_t>(shape.GetDim(3));
-        if (rowElements == 0 || stride0 % rowElements != 0) {
-            OP_LOGE(opName_, "%s page stride must be a whole number of token rows", name);
+        const int64_t rowElements = shape.GetDim(2) * shape.GetDim(3);
+        if (rowElements == 0) {
+            OP_LOGE_FOR_INVALID_SHAPEDIM_WITH_REASON(opName_, name, "0",
+                                                     "elements per token(dim2 * dim3) should be greater than 0");
+            return ge::GRAPH_FAILED;
+        }
+        if (stride0 % rowElements != 0) {
+            const std::string actualStride =
+                std::to_string(stride0) + " (remainder " + std::to_string(stride0 % rowElements) + ")";
+            const std::string expectedStride = "a multiple of elements per token(" + std::to_string(rowElements) + ")";
+            OP_LOGE_FOR_INVALID_STRIDE(opName_, name, actualStride.c_str(), expectedStride.c_str());
             return ge::GRAPH_FAILED;
         }
 
-        const uint64_t pagePitch = stride0 / rowElements;
+        const int64_t pagePitch = stride0 / rowElements;
 
-        if (pagePitch > std::numeric_limits<uint32_t>::max() ||
-            (sharedPagePitch != 0 && pagePitch != sharedPagePitch)) {
-            OP_LOGE(opName_, "%s has an incompatible or oversized page pitch", name);
+        if (pagePitch > std::numeric_limits<uint32_t>::max()) {
+            const std::string expectedPagePitch =
+                "page pitch should not exceed uint32 max(" + std::to_string(std::numeric_limits<uint32_t>::max()) + ")";
+            OP_LOGE_FOR_INVALID_STRIDE(opName_, name, std::to_string(pagePitch).c_str(), expectedPagePitch.c_str());
             return ge::GRAPH_FAILED;
         }
 
-        if (static_cast<uint64_t>(shape.GetDim(0)) >
-            static_cast<uint64_t>(std::numeric_limits<int64_t>::max()) / stride0) {
-            OP_LOGE(opName_, "%s PA storage span is too large", name);
+        if (sharedPagePitch != 0 && pagePitch != sharedPagePitch) {
+            const std::string expectedPagePitch = "page pitch should equal the previously validated cache page pitch(" +
+                                                  std::to_string(sharedPagePitch) + ")";
+            OP_LOGE_FOR_INVALID_STRIDE(opName_, name, std::to_string(pagePitch).c_str(), expectedPagePitch.c_str());
+            return ge::GRAPH_FAILED;
+        }
+
+        if (shape.GetDim(0) > std::numeric_limits<int64_t>::max() / stride0) {
+            const std::string actualStride =
+                "stride0(" + std::to_string(stride0) + ") with dim0(" + std::to_string(shape.GetDim(0)) + ")";
+            const std::string expectedStride = "PA storage span should not exceed int64 max(" +
+                                               std::to_string(std::numeric_limits<int64_t>::max()) + ")";
+            OP_LOGE_FOR_INVALID_STRIDE(opName_, name, actualStride.c_str(), expectedStride.c_str());
             return ge::GRAPH_FAILED;
         }
 
@@ -2455,15 +2505,15 @@ ge::graphStatus SFAInfoParser::CheckCacheStride(uint32_t inputIndex, const gert:
     return ge::GRAPH_SUCCESS;
 }
 
-bool SFAInfoParser::IsAxis0NonContiguous(uint32_t inputIndex, uint64_t headDim) const
+bool SFAInfoParser::IsAxis0NonContiguous(uint32_t inputIndex, int64_t headDim) const
 {
     const auto* strides = context_->GetDynamicInputStride(inputIndex, 0);
     if (strides == nullptr) {
         return false;
     }
 
-    const uint64_t contiguousStride0 = static_cast<uint64_t>(blockSize_) * n2Size_ * headDim;
-    return static_cast<uint64_t>(strides->GetStride(0)) != contiguousStride0;
+    const int64_t contiguousStride0 = blockSize_ * n2Size_ * headDim;
+    return strides->GetStride(0) != contiguousStride0;
 }
 
 // 非连续校验：通过shape计算expected stride进行校验
@@ -2478,16 +2528,16 @@ ge::graphStatus SFAInfoParser::CheckContiguous() const
             const bool valueNonContiguous = IsAxis0NonContiguous(VALUE_INPUT_INDEX, vHeadDim_);
             const bool keyRopeNonContiguous = hasRope && IsAxis0NonContiguous(KEY_ROPE_INPUT_INDEX, ropeHeadDim_);
             if (keyNonContiguous || valueNonContiguous || keyRopeNonContiguous) {
-                uint64_t keyPitch = 0;
-                uint64_t ropePitch = 0;
+                int64_t keyPitch = 0;
+                int64_t ropePitch = 0;
 
                 if (CheckCacheStride(KEY_INPUT_INDEX, keyShape_, "key", keyPitch) != ge::GRAPH_SUCCESS ||
                     CheckCacheStride(VALUE_INPUT_INDEX, valueShape_, "value", keyPitch) != ge::GRAPH_SUCCESS) {
                     return ge::GRAPH_FAILED;
                 }
 
-                if (hasRope && CheckCacheStride(KEY_ROPE_INPUT_INDEX, opParamInfo_.keyRope.tensor->GetStorageShape(),
-                                                "key_rope", ropePitch) != ge::GRAPH_SUCCESS) {
+                if (hasRope &&
+                    CheckCacheStride(KEY_ROPE_INPUT_INDEX, keyRopeShape_, "key_rope", ropePitch) != ge::GRAPH_SUCCESS) {
                     return ge::GRAPH_FAILED;
                 }
             }
@@ -2496,41 +2546,18 @@ ge::graphStatus SFAInfoParser::CheckContiguous() const
         return ge::GRAPH_SUCCESS;
     }
 
-    bool sfaKeyNonContiguous = false;
-    if (keyStride0_ != 0 && keyShape_.GetDimNum() > 0) {
-        uint64_t sfaTotalElements = 0;
-        uint64_t sfaShapeSize = 0;
-
-        if (kvLayout_ == SFALayout::PA_BSND) {
-            sfaTotalElements = keyStride1_ * static_cast<uint64_t>(keyShape_.GetDim(DIM_IDX_ONE));
-            sfaShapeSize = static_cast<uint64_t>(keyShape_.GetDim(DIM_IDX_ONE)) *
-                           static_cast<uint64_t>(keyShape_.GetDim(DIM_IDX_TWO)) *
-                           static_cast<uint64_t>(keyShape_.GetDim(DIM_IDX_THREE));
-        } else {
-            sfaTotalElements = keyStride0_ * static_cast<uint64_t>(keyShape_.GetDim(0));
-            sfaShapeSize = static_cast<uint64_t>(context_->GetOptionalInputTensor(KEY_INPUT_INDEX)->GetShapeSize());
-        }
-        sfaKeyNonContiguous = (sfaShapeSize != sfaTotalElements);
+    // A5/A6 path does not use value stride, so value is intentionally not validated here.
+    int64_t keyPitch = 0;
+    int64_t ropePitch = 0;
+    if (CheckCacheStride(KEY_INPUT_INDEX, keyShape_, "key", keyPitch) != ge::GRAPH_SUCCESS) {
+        return ge::GRAPH_FAILED;
     }
-
-    OP_CHECK_IF(sfaKeyNonContiguous,
-                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
-                    opName_, "key", "Key only supports non-contiguous tensor on the 0-axis in PA scenarios"),
-                return ge::GRAPH_FAILED);
+    if (IsOptionalRopePresent(opParamInfo_.keyRope) &&
+        CheckCacheStride(KEY_ROPE_INPUT_INDEX, keyRopeShape_, "key_rope", ropePitch) != ge::GRAPH_SUCCESS) {
+        return ge::GRAPH_FAILED;
+    }
 
     return ge::GRAPH_SUCCESS;
-}
-
-uint32_t SFAInfoParser::GetPageStride(uint32_t inputIndex, uint64_t headDim) const
-{
-    const auto* strides = context_->GetDynamicInputStride(inputIndex, 0);
-    const uint64_t stride0 = strides != nullptr ? strides->GetStride(0) : 0;
-    const uint64_t elementsPerToken = static_cast<uint64_t>(n2Size_) * headDim;
-    if (stride0 == 0 || elementsPerToken == 0) {
-        return static_cast<uint32_t>(blockSize_);
-    }
-    // Convert the element stride to token rows before narrowing to 32 bits.
-    return static_cast<uint32_t>(stride0 / elementsPerToken);
 }
 
 void SFAInfoParser::GenerateInfo(SFATilingInfo& sfaInfo)
@@ -2572,22 +2599,24 @@ void SFAInfoParser::GenerateInfo(SFATilingInfo& sfaInfo)
     sfaInfo.blockTypeSize = sizeof(float);
     sfaInfo.maxBlockNumPerBatch = maxBlockNumPerBatch_;
 
-    if (npuArch_ != NpuArch::DAV_3510 && npuArch_ != NpuArch::DAV_9201 && npuArch_ != NpuArch::DAV_9202) {
-        sfaInfo.keyStride0 = 0;
-        sfaInfo.keyRopeStride0 = 0;
-        if (kvLayout_ == SFALayout::PA_BSND) {
-            sfaInfo.keyStride0 = GetPageStride(KEY_INPUT_INDEX, qkHeadDim_);
-            if (IsOptionalRopePresent(opParamInfo_.keyRope)) {
-                sfaInfo.keyRopeStride0 = GetPageStride(KEY_ROPE_INPUT_INDEX, ropeHeadDim_);
-            }
-        }
-    } else {
-        if ((keyStride0_ != 0) && (n2Size_ != 0) && (qkHeadDim_ != 0)) {
-            sfaInfo.keyStride0 = keyStride0_ / (n2Size_ * qkHeadDim_);
-        } else if (kvLayout_ == SFALayout::PA_BSND) {
-            sfaInfo.keyStride0 = static_cast<uint32_t>(blockSize_);
+    sfaInfo.keyStride0 = 0;
+    sfaInfo.keyRopeStride0 = 0;
+    if (kvLayout_ == SFALayout::PA_BSND) {
+        const int64_t keyElementsPerToken = n2Size_ * qkHeadDim_;
+        if (keyStride0_ > 0 && keyElementsPerToken > 0) {
+            const int64_t keyPagePitch = keyStride0_ / keyElementsPerToken;
+            sfaInfo.keyStride0 = static_cast<uint32_t>(keyPagePitch);
         } else {
-            sfaInfo.keyStride0 = 0; // 非PA无需使用stride
+            sfaInfo.keyStride0 = static_cast<uint32_t>(blockSize_);
+        }
+        if (IsOptionalRopePresent(opParamInfo_.keyRope)) {
+            const int64_t ropeElementsPerToken = n2Size_ * ropeHeadDim_;
+            if (keyRopeStride0_ > 0 && ropeElementsPerToken > 0) {
+                const int64_t keyRopePagePitch = keyRopeStride0_ / ropeElementsPerToken;
+                sfaInfo.keyRopeStride0 = static_cast<uint32_t>(keyRopePagePitch);
+            } else {
+                sfaInfo.keyRopeStride0 = static_cast<uint32_t>(blockSize_);
+            }
         }
     }
 

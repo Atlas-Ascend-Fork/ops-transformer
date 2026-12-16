@@ -517,6 +517,7 @@ aclnnStatus aclnnSparseFlashAttention(
   - Only sparseBlockSizeOptional 1 is supported.
   - When returnSoftmaxLse is True, layoutKvOptional is supported as PA_BSND.
   - When layoutKvOptional is PA_BSND, key, value, and keyRopeOptional support axis-0 non-contiguity, and the stride of each dimension of a non-contiguous tensor must not be 0. Other non-contiguity is not supported.
+  - When layoutKvOptional is PA_BSND, each cache axis-0 stride must be divisible by its number of elements per token. The physical page pitches, measured in token rows, must be at least the logical page size.
 - <term>Atlas A3 products</term>, <term>Atlas A2 products</term>:
   - N1 supports any integer from 1 to 128.
   - sparseBlockSizeOptional supports [1,128] and must be a power of 2. In the PageAttention use case, sparseBlockSizeOptional must be divisible by blockSize.
