@@ -974,6 +974,40 @@ TEST_F(TestAclnnMatmulAlltoAllV2, CasesParamsTestA5)
     op::SetPlatformSocVersion(op::SocVersion::ASCEND910B);
 }
 
+// BS=0 early exit must make V2 phase-2 a no-op success instead of 561000.
+TEST_F(TestAclnnMatmulAlltoAllV2, EmptyTensorM0Phase2Noop)
+{
+    op::ScopedPlatformNpuArch archScope(Ops::Base::DAV_3510);
+    TensorDesc x1Desc = TensorDesc({0, 128}, ACL_BF16, ACL_FORMAT_ND);
+    TensorDesc x2Desc = TensorDesc({128, 256}, ACL_BF16, ACL_FORMAT_ND);
+    TensorDesc biasDesc = TensorDesc({256}, ACL_BF16, ACL_FORMAT_ND);
+    TensorDesc outputDesc = TensorDesc({0, 128}, ACL_BF16, ACL_FORMAT_ND);
+    vector<int64_t> axesData = {-1, -2};
+    aclIntArray* alltoAllAxesOptional = aclCreateIntArray(axesData.data(), axesData.size());
+    aclTensor* x1 = DescToAclContainer(x1Desc);
+    aclTensor* x2 = DescToAclContainer(x2Desc);
+    aclTensor* bias = DescToAclContainer(biasDesc);
+    aclTensor* output = DescToAclContainer(outputDesc);
+    uint64_t workspaceSize = 0;
+    aclOpExecutor* executor = nullptr;
+    aclnnStatus aclRet =
+        aclnnMatmulAlltoAllV2GetWorkspaceSize(x1, x2, bias, alltoAllAxesOptional, "ut_test_matmul_allto_all", "ai_cpu",
+                                              false, false, output, &workspaceSize, &executor);
+    EXPECT_EQ(aclRet, ACLNN_SUCCESS);
+    EXPECT_EQ(workspaceSize, 0U);
+    EXPECT_NE(executor, nullptr);
+    if (executor != nullptr) {
+        // Phase-2 must succeed as a no-op after the empty-tensor phase-1 early exit.
+        EXPECT_EQ(aclnnMatmulAlltoAllV2(nullptr, workspaceSize, executor, nullptr), ACLNN_SUCCESS);
+    }
+    delete executor;
+    Release(x1);
+    Release(x2);
+    Release(bias);
+    Release(output);
+    aclDestroyIntArray(alltoAllAxesOptional);
+}
+
 static MatmulAlltoAllV2AclnnTestParam g_v2_casesParams_910B[] = {
     // ========================910B 正常用例 ========================
     // BF16 + bias=FLOAT32

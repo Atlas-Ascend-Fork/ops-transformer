@@ -321,7 +321,7 @@ aclnnStatus aclnnMatmulAlltoAllBaseGetWorkspaceSize(const aclTensor* x1, const a
     aclnnStatus retParam = CheckAndHandleParams(x1, transX2, biasOptional, alltoAllAxesOptional, group, commMode,
                                                 transposeX1, transposeX2, output);
     CHECK_RET(retParam == ACLNN_SUCCESS, retParam);
-    // 处理空tensor，目前非量化matmulalltoall只支持x1第一维度bs为0，空tensor作异常处理
+    // 空tensor：DAV_3510/DAV_9201 支持 x1 BS=0，第一段提前返回 workspaceSize=0，第二段直接返回成功。
     if (x1->GetViewShape().GetDim(0) == 0 && (GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_3510 ||
                                               GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_9201)) {
         return DealWithEmptyTensor(workspaceSize, executor);
@@ -355,6 +355,12 @@ aclnnStatus aclnnMatmulAlltoAllBase(void* workspace, uint64_t workspaceSize, acl
     if (executor == nullptr) {
         Mc2Aclnn::ReportRequiredApiPointer(__func__, "executor");
         return ACLNN_ERR_INNER;
+    }
+    // 空tensor场景第一段返回 workspaceSize=0，第二段直接返回成功，
+    // 避免空 executor 下发到 L0 返回 561000。
+    if (workspaceSize == 0UL) {
+        OP_LOGD("MatmulAlltoAll: skip the api for empty tensor, workspace size %lu.", workspaceSize);
+        return ACLNN_SUCCESS;
     }
     if (NnopbaseSetHcclServerType) {
         if (GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_3510 ||
