@@ -288,8 +288,8 @@ public:
                                         __gm__ uint8_t* softmaxLse, __gm__ uint8_t* attentionOut,
                                         __gm__ uint8_t* workspace)
     {
-        uint32_t tmp1 = NEGATIVE_MIN_VALUE_FP32_LN2;
-        this->negativeFloatScalar_ = *((T*)&tmp1);
+        uint32_t negativeMinValueBits = NEGATIVE_MIN_VALUE_FP32_LN2;
+        this->negativeFloatScalar_ = *((T*)&negativeMinValueBits);
 
         InitVecInput(actualSeqQlenAddr, actualSeqKvlenAddr, pScale, sinks, attenMask, softmaxLse, attentionOut,
                      workspace);

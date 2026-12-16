@@ -220,8 +220,8 @@ public:
                                         __gm__ uint8_t* workspace, QSeqParserType& qParser)
     {
         this->qActSeqLensParser_ = &qParser;
-        uint32_t tmp1 = NEGATIVE_MIN_VALUE_FP32;
-        this->negativeFloatScalar_ = *((T*)&tmp1);
+        uint32_t negativeMinValueBits = NEGATIVE_MIN_VALUE_FP32;
+        this->negativeFloatScalar_ = *((T*)&negativeMinValueBits);
 
         InitVecInput(actualSeqQlenAddr, actualSeqKvlenAddr, pScale, sinks, blockTable, deqScaleQ, deqScaleK, deqScaleV,
                      softmaxLse, attentionOut, workspace);

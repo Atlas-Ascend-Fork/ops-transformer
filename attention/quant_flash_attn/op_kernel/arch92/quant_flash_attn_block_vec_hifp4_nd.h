@@ -202,8 +202,8 @@ public:
                                      __gm__ uint8_t* pScale, __gm__ uint8_t* attenMask, __gm__ uint8_t* attentionOut,
                                      __gm__ uint8_t* workspace)
     {
-        uint32_t tmp1 = NEGATIVE_MIN_VALUE_FP16;
-        this->negativeFloatScalar = *((T*)&tmp1);
+        uint32_t negativeMinValueBits = NEGATIVE_MIN_VALUE_FP16;
+        this->negativeFloatScalar = *((T*)&negativeMinValueBits);
 
         InitVecInput(actualSeqQlenAddr, actualSeqKvlenAddr, pScale, attenMask, attentionOut, workspace);
     }

@@ -236,8 +236,8 @@ public:
                                         __gm__ uint8_t* sinks, __gm__ uint8_t* attenMask, __gm__ uint8_t* softmaxLse,
                                         __gm__ uint8_t* attentionOut, __gm__ uint8_t* workspace)
     {
-        uint32_t tmp1 = NEGATIVE_MIN_VALUE_FP32;
-        this->negativeFloatScalar_ = *((T*)&tmp1);
+        uint32_t negativeMinValueBits = NEGATIVE_MIN_VALUE_FP32;
+        this->negativeFloatScalar_ = *((T*)&negativeMinValueBits);
 
         float qScale = 1.0f;
         float kScale = 1.0f;
