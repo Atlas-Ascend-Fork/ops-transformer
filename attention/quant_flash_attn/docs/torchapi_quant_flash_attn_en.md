@@ -4,6 +4,12 @@
 
 ## Applicable Products
 
+<!-- npu="960" id25 -->
+
+- <term>Ascend 960DT products</term>: Supported
+
+<!-- end id25 -->
+
 <!-- npu="950" id1 -->
 
 - <term>Ascend 950PR&950DT products</term>: Supported
@@ -45,6 +51,13 @@
 - **Description**:
 
   `quant_flash_attn` is an extension API of `cann_ops_transformer` based on `torch_npu`, used to call the `QuantFlashAttn` operator to perform full-quantization attention computation in quantization use cases, unifying training and inference.
+
+  <!-- npu="960" id26 -->
+  <term>Ascend 960DT products</term>:
+
+  - MXFP8 use case: Q, K, and V use MXFP8 quantization (`quant_mode=1`). During Paged Attention decode and prefill, you can keep the V values for the remaining tokens (fewer than 64) in BFLOAT16. Pass the tail block using `v_tail`, `block_table_tail`, and `seqused_v_tail`.
+
+  <!-- end id26 -->
 
   <!-- npu="950" id7 -->
   <term>Ascend 950PR&950DT products</term> support three quantization use cases.
@@ -102,7 +115,7 @@
 
 ## Function Prototype
 
-<!-- npu="950,A3,910b" id9 -->
+<!-- npu="960,950,A3,910b" id9 -->
 Before calling the quant_flash_attn API, call the prerequisite API quant_flash_attn_metadata to complete the load balancing computation for quant_flash_attn.
 
 ```python
@@ -206,13 +219,17 @@ In the document constraints, common fields are defined as follows:
 |  Q_T |                                                                  Cumulative sum of sequence lengths of all batches in the input q tensor.                                                                  |
 | KV_T |                                                                 Cumulative sum of sequence lengths of all batches in the input k/v tensor.                                                                 |
 |   D   |                                                        Minimum hidden layer unit size (headdim) of the input q/k.                                        |
-|   D_v   |        Minimum hidden layer unit size (headdim) of the input v tensors and the output attn_out. (Defaults to the same as D; only one unequal-length case is supported: D=192, D_v=128.)                                       |
+|   D_v   | Head dimension of the input `v` and output `attn_out`. Defaults to `D`. |
 |   Bs  |                                                               Block size of the KV cache in the Paged Attention use case.                                                              |
 |   Bn  | Number of blocks of the KV cache in the Paged Attention use case. In the shape of k/v, Bn is the total number of physically stored blocks in the KV cache, Bn = Σ ⌈KV sequence length of each batch / Bs⌉; in the shape of block_table, Bn is the maximum number of blocks for a single batch, Bn = max ⌈KV sequence length of each batch / Bs⌉. |
 
 ## Parameters
 
 The tables list the combined support across products. Use values that satisfy the constraints for the selected product and quantization mode.
+
+<!-- npu="960,950" id27 -->
+<term>Ascend 960DT products</term> and <term>Ascend 950PR&950DT products</term>: For supported combinations of `D` and `D_v` (`head_dim` and `head_dim_v`) and the allowed values of `sinks` in MXFP8 mode (`quant_mode=1`), see [MXFP8 Specification Differences](#mxfp8-specification-differences).
+<!-- end id27 -->
 
 ### quant_flash_attn_metadata
 
@@ -229,7 +246,7 @@ The tables list the combined support across products. Use values that satisfy th
 | batch_size        | int           | Optional    | Batch size. If not passed, it is derived from cu_seqlens_q or seqused_q. The default value is None.                               | int32  | -    | -      | -         |
 | max_seqlen_q     | int           | Optional    | Specifies the upper limit of the query q sequence length.                                                                      | int32  | -    | -      | -         |
 | max_seqlen_kv    | int           | Optional    | Specifies the upper limit of the sequence lengths of key k and value v.                                                                    | int32  | -    | -      | -         |
-| head_dim_v       | int           | Optional    | Dimension of each attention head of v. The default value is None (equivalent to head_dim). Currently, only None, a value equal to head_dim, or 128 when head_dim is 192 can be passed. Other values will be intercepted.                     | int32  | -    | -      | -         |
+| head_dim_v       | int           | Optional    | Head dimension `D_v` of V. The default value `None` means that the dimension is the same as `head_dim`. | int32  | -    | -      | -         |
 | mask_mode         | int/MaskMode  | Optional    | Mask mode. Supports passing the enumeration or the corresponding int value. For the enumeration definition, see "mask_mode Enumeration". The current version only supports 0/3                              | int32  | -    | -      | -         |
 | win_left          | int           | Optional    | Left boundary of the window.                                                                         | int32  | -    | -      | -         |
 | win_right         | int           | Optional    | Right boundary of the window.                                                                         | int32  | -    | -      | -         |
@@ -256,7 +273,7 @@ The tables list the combined support across products. Use values that satisfy th
 | seqused_q           | Tensor        | Optional | Specifies the actual sequence length used in each batch to truncate redundant computation. | int32                   | ND   | (B,)                                                                                                               | ×         |
 | seqused_kv          | Tensor        | Optional | Specifies the actual sequence length used in each batch to truncate redundant computation. | int32                   | ND   | (B,)                                                                                                               | ×         |
 | p_scale             | Tensor        | Optional | Quantization parameter of P. | float32                 | ND   | (1,)                                                                                                               | ×         |
-| sinks                | Tensor        | Optional | Learnable sink tensor. Supported only on DAV_3510 with MXFP8/GQA FP8/HIF8 quant modes. Pass None to disable sink. | float32                 | ND   | (Q_N,)                                                                                                            | ×         |
+| sinks                | Tensor        | Optional | Learnable input tensor for Attention Sink. Omit `sinks` or pass `None` to disable Attention Sink. For product-specific support, see [Constraints](#constraints). | float32                 | ND   | (Q_N,)                                                                                                            | ×         |
 | attn_mask           | Tensor        | Optional | Mask matrix. | int8                    | ND   | (2048, 2048)                                                                                                       | ×         |
 | metadata             | Tensor        | Optional    | Task splitting result generated by `quant_flash_attn_metadata`. Passing it optimizes scheduling. | int32                   | ND   | (2, max_schedule_size) | ×         |
 | v_tail               | Tensor        | Optional    | BF16 high-precision V tail block. Defaults to None. When enabled, it is passed in together with the other two tail-block parameters. | bfloat16                | ND   | See "V high-precision tail block parameter group". | See below. |
@@ -291,17 +308,42 @@ The tables list the combined support across products. Use values that satisfy th
 
 ## Constraints
 
-<!-- npu="950" id17 -->
-**<term>Ascend 950PR&950DT products</term>**
+<!-- npu="960" id36 -->
+- <term>Ascend 960DT products</term>: The following general constraints apply.
+<!-- end id36 -->
 
-- Parameters cu_seqlens_q, cu_seqlens_kv, seqused_q, seqused_kv, block_table, and attn_mask are tensors. Since the operator cannot obtain the specific values of tensors in the Tiling phase, the tiling side does not validate the values, and users must ensure correctness. If invalid values are passed for the preceding parameters, undefined behavior occurs (such as precision issues and program crashes caused by invalid memory access).
-- The input parameters of quant_flash_attn_metadata and quant_flash_attn must be consistent during the call. Since the operator is divided into two APIs for a two-phase call, it cannot perform the check itself, and customers must ensure correctness. If the parameters passed to the APIs are inconsistent, undefined behavior occurs (such as precision issues and program crashes caused by invalid memory access).
+<!-- npu="950" id37 -->
+- <term>Ascend 950PR&950DT products</term>: The following general constraints apply.
+<!-- end id37 -->
+
+<!-- npu="960,950" id17 -->
+
+- During tiling, `quant_flash_attn` does not check individual element values in `cu_seqlens_q`, `cu_seqlens_kv`, `seqused_q`, `seqused_kv`, `block_table`, `block_table_tail`, `seqused_v_tail`, or `attn_mask`. The caller must ensure that these values are valid. Invalid element values cause undefined behavior, such as incorrect results or a program crash due to invalid memory access.
+- The caller must use the same values for parameters shared by `quant_flash_attn_metadata` and `quant_flash_attn`. The operator does not check consistency between the two calls. Inconsistent values for shared parameters cause undefined behavior, such as incorrect results or a program crash due to invalid memory access.
 
 > [!NOTE]
 >
-> k/v/k_descale/v_descale support non-contiguous tensors only in the Paged Attention use case. For the axis constraints supported in the non-contiguous case, see the feature cross validation in <a href="#paged-attention-parameter-group">Paged Attention Parameter Group</a>.<br>Note: The stride of each dimension of a non-contiguous tensor cannot be 0. When quant_mode=6, v_descale does not support non-contiguous tensors.
+> Only Paged Attention supports non-contiguous `k`, `v`, `k_descale`, and `v_descale` tensors. Each dimension of these four tensors must have a nonzero `stride`. For the axes that can be non-contiguous, see <a href="#paged-attention-parameter-group">Paged Attention Parameter Group</a>.
 
 <!-- end id17 -->
+
+<!-- npu="950" id31 -->
+- <term>Ascend 950PR&950DT products</term>: In Paged Attention, when `quant_mode=6`, `v_descale` must be contiguous.
+<!-- end id31 -->
+
+<!-- npu="960,950" id28 -->
+### MXFP8 Specification Differences
+
+The following differences apply to MXFP8 (`quant_mode=1`) during prefill and decode, including when a high-precision V tail block is used. `D` and `D_v` correspond to `head_dim` and `head_dim_v` in `quant_flash_attn_metadata`, respectively.
+<!-- end id28 -->
+
+<!-- npu="960" id29 -->
+- <term>Ascend 960DT products</term>: `D` and `D_v` must be equal and set to 64, 72, 128, or 256. The combination `D=192` and `D_v=128` is unsupported. Set `head_dim_v` to `None` or the same value as `head_dim`. Attention Sink is unsupported. Omit `sinks` or pass `None` to `quant_flash_attn`.
+<!-- end id29 -->
+
+<!-- npu="950" id30 -->
+- <term>Ascend 950PR&950DT products</term>: `D` and `D_v` can both be 64, 72, 128, or 256. The asymmetric combination `D=192` and `D_v=128` is also supported. `sinks` is optional.
+<!-- end id30 -->
 
 ### Version Matching Requirements
 
@@ -320,7 +362,7 @@ When upgrading, you must rebuild and install the custom package and the `cann_op
 >
 > Updating only the custom package or the Torch extension causes parameter misalignment in the underlying calls, which may lead to a segmentation fault. Passing `None` for all three tail-block parameters still occupies the parameter positions and cannot replace the version-matching update.
 
-<!-- npu="950,A3,910b" id21 -->
+<!-- npu="960,950,A3,910b" id21 -->
 ### Feature Parameter Group
 
 |       Feature Parameter Group       | Parameter Field Name |  Field Grouping  | Field Type |
@@ -362,10 +404,20 @@ When upgrading, you must rebuild and install the custom package and the `cann_op
 
 ### Parameter Group Constraints
 
-<!-- npu="950" id23 -->
-**<term>Ascend 950PR&950DT products</term>**
+<!-- npu="960" id34 -->
+- <term>Ascend 960DT products</term>: When using MXFP8 (`quant_mode=1`), only the general constraints and the entries marked MXFP8 in the tables below apply.
+<!-- end id34 -->
+
+<!-- npu="950" id35 -->
+- <term>Ascend 950PR&950DT products</term>: Follow the general constraints and those for the selected quantization mode.
+<!-- end id35 -->
+
+<!-- npu="960,950" id23 -->
+For the quantization modes supported by each product, see [Function](#function). For supported head dimension combinations and `sinks` values in MXFP8 mode, see [MXFP8 Specification Differences](#mxfp8-specification-differences).
 
 #### Common Parameter Group
+
+- For MXFP8, call `quant_flash_attn_metadata` on the target device to generate `metadata`; `is_grad_enabled` accepts only `False` (the default). Do not reuse `metadata` across products because their core scheduling policies can differ.
 
 - Handling of empty input parameters:
   - An empty Tensor refers to a required input or output whose shape size is 0, i.e., any axis is 0.
@@ -411,7 +463,7 @@ When upgrading, you must rebuild and install the custom package and the `cann_op
                         <li>65536 > B > 0</li>
                         <li>Q_S > 0; KV_S > 0</li>
                         <li>Q_T > 0, KV_T > 0</li>
-                        <li>D only supports 64, 72, 128, 192, or 256; the HIF8 use case only supports D=128; the FP8 use case only supports D=128.</li>
+                        <li>D only supports 64, 72, 128, 192, or 256 (for head dimension combinations supported by each product in MXFP8 mode, see <a href="#mxfp8-specification-differences">MXFP8 Specification Differences</a>); the HIF8 use case only supports D=128; the FP8 use case only supports D=128.</li>
                         <li>Q_N % KV_N == 0 and Q_N / KV_N > 0</li>
                         <li>Q_N ≤ 256; KV_N ≤ 256; Q_N / KV_N ≤ 64</li>
                     </ul>
@@ -1225,8 +1277,7 @@ Paged Attention is enabled when block_table is not empty.
             <td>                <ul>
                     <li>If layout_kv is PA, seqused_kv must be passed.</li>
                     <li>If layout_kv is PA, block_table must not be empty.</li>
-                    <li>In the Paged Attention use case, k/v/k_descale/v_descale support non-contiguous tensors. The supported non-contiguous axes depend on layout_kv: when layout_kv is PA_BNBD/PA_NZ, axis 0 or axes 0 and 1 can be non-contiguous; when layout_kv is PA_BBND, only axis 0 can be non-contiguous.</li>
-                    <li>When quant_mode=6, v_descale does not support non-contiguous tensors.</li>
+                    <li>In the Paged Attention use case, k/v/k_descale/v_descale support non-contiguous tensors. The supported non-contiguous axes depend on layout_kv: when layout_kv is PA_BNBD/PA_NZ, axis 0 or axes 0 and 1 can be non-contiguous; when layout_kv is PA_BBND, only axis 0 can be non-contiguous. For product- and mode-specific exceptions, see <a href="#constraints">Constraints</a>.</li>
                     <li>Block size is supported only in the MxFP8 use case. The value can be 64, 128, 256, 512, or 1024.</li>
                     <li>FP8 (quant_mode=6) enforces the PA use case. block_table is required, and Bs is fixed to 128.</li>
                 </ul>
@@ -1235,7 +1286,12 @@ Paged Attention is enabled when block_table is not empty.
     </tbody>
 </table>
 
+<!-- end id23 -->
+
+<!-- npu="960,950" id32 -->
 #### V high-precision tail block parameter group
+
+<term>Ascend 960DT products</term> and <term>Ascend 950PR&950DT products</term>: The table lists head dimensions across products. For the combinations supported on each product, see [MXFP8 Specification Differences](#mxfp8-specification-differences).
 
 The high-precision tail block is supported only in the Paged Attention use case with `quant_mode=1`. `layout_kv` supports `PA_BNBD`, `PA_BBND`, and `PA_NZ`, and can be used for both decode and prefill. `layout_q` and `layout_out` support `TND`, `BNSD`, or `BSND` as in the MxFP8 use case (`layout_out` must be the same as `layout_q`); other parameters continue to follow the constraints of the main API.
 
@@ -1348,7 +1404,12 @@ The tail block pool must be able to contain at least one 64-token window and pro
 >
 > The values in the tail length and the block table must be guaranteed to be valid by the caller; the Host-side shape/dtype checks cannot be relied on to validate all device-side values.
 
+<!-- end id32 -->
+
+<!-- npu="950" id33 -->
 #### Sinks parameter group
+
+<term>Ascend 950PR&950DT products</term>: `sinks` is supported only in MXFP8, GQA FP8, and HIF8 modes.
 
 <table style="undefined;table-layout: fixed; width:1625px">
     <colgroup>
@@ -1380,16 +1441,16 @@ The tail block pool must be able to contain at least one 64-token window and pro
             <td>None</td>
             <td>
                 <ul>
-                    <li>Supported only on DAV_3510 with MXFP8/GQA FP8/HIF8 quant modes; passing it on other architectures or other quant modes is intercepted.</li>
+                    <li>If <code>sinks</code> is provided, <code>quant_mode</code> must be 0, 1, or 6.</li>
                 </ul>
             </td>
         </tr>
     </tbody>
 </table>
 
-<!-- end id23 -->
+<!-- end id33 -->
 
-<!-- npu="950,A3,910b" id24 -->
+<!-- npu="960,950,A3,910b" id24 -->
 #### SoftmaxLSE Parameter Group
 
 <table style="undefined;table-layout: fixed; width:1625px">
@@ -1496,8 +1557,10 @@ When `layout_kv` is BNSD/BSND/TND, individual sequences may have an effective Q 
 
 ## Example
 
-<!-- npu="950" id19 -->
-### Ascend 950 Examples
+<!-- npu="960,950" id19 -->
+### MXFP8 Examples
+
+<term>Ascend 960DT products</term> and <term>Ascend 950PR&950DT products</term>: The following examples use `quant_mode=1` and `D=D_v=128` and omit `sinks`.
 
 - quant_flash_attn_metadata + quant_flash_attn joint call example (TND, non-PA use case)
 
@@ -1561,6 +1624,8 @@ When `layout_kv` is BNSD/BSND/TND, individual sequences may have an effective Q 
       quant_mode=1,
       cu_seqlens_q=cu_seqlens_q,
       cu_seqlens_kv=cu_seqlens_kv,
+      max_seqlen_q=Q_S,
+      max_seqlen_kv=KV_S,
       metadata=metadata,
       softmax_scale=1.0 / (D ** 0.5),
       mask_mode=0,
@@ -1650,6 +1715,8 @@ When `layout_kv` is BNSD/BSND/TND, individual sequences may have an effective Q 
       cu_seqlens_q=cu_seqlens_q,
       seqused_kv=seqused_kv,
       attn_mask=attn_mask,
+      max_seqlen_q=Q_S,
+      max_seqlen_kv=KV_S,
       metadata=metadata,
       softmax_scale=1.0 / (D ** 0.5),
       mask_mode=3,
@@ -1689,6 +1756,8 @@ When `layout_kv` is BNSD/BSND/TND, individual sequences may have an effective Q 
       cu_seqlens_q=cu_seqlens_q,
       seqused_kv=seqused_kv,
       attn_mask=attn_mask,
+      max_seqlen_q=Q_S,
+      max_seqlen_kv=KV_S,
       metadata=metadata,
       v_tail=v_tail,
       block_table_tail=block_table_tail,
@@ -1764,6 +1833,8 @@ When `layout_kv` is BNSD/BSND/TND, individual sequences may have an effective Q 
       quant_mode=1,
       seqused_q=seqused_q,
       seqused_kv=seqused_kv,
+      max_seqlen_q=Q_S,
+      max_seqlen_kv=KV_S,
       metadata=metadata,
       softmax_scale=1.0 / (D ** 0.5),
       mask_mode=0,

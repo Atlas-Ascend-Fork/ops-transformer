@@ -2,20 +2,26 @@
 
 ## 产品支持情况
 
-| 产品 | 是否支持 | 本算子支持的量化模式 |
-|:-----|:--------|:---------------------|
-| Ascend 950PR&950DT系列产品 | √ | HIF8、MXFP8、FP8 |
-| Atlas A3系列产品 | √ | INT8 |
-| Atlas A2系列产品 | √ | INT8 |
-| Atlas 200I/500 A2推理产品 | × | - |
-| Atlas推理系列产品 | × | - |
-| Atlas训练系列产品 | × | - |
+| 产品 | 是否支持 |
+|:-----|:--------:|
+| <term>Ascend 960DT系列产品</term> | √ |
+| <term>Ascend 950PR&950DT系列产品</term> | √ |
+| <term>Atlas A3系列产品</term> | √ |
+| <term>Atlas A2系列产品</term> | √ |
+| <term>Atlas 200I/500 A2推理产品</term> | × |
+| <term>Atlas推理系列产品</term> | × |
+| <term>Atlas训练系列产品</term> | × |
 
-产品与量化模式的对应关系、参数与约束的完整说明见[接口文档](./docs/torchapi_quant_flash_attn.md)。
+各产品支持的量化模式见[功能说明](#功能说明)，完整参数与约束见[接口文档](./docs/torchapi_quant_flash_attn.md)。
 
 ## 功能说明
 
-- 算子功能：基于FlashAttention算法实现量化self-attention（自注意力）计算，支持MXFP8、HIF8、FP8（Q/K为per-token-head、V为per-head）三种量化模式，以及Atlas A2/A3的INT8模式。算子不单独使用，须与`quant_flash_attn_metadata`配套：metadata完成分核调度与逐核任务区间编码，主算子按metadata执行计算。两者入参必须保持一致，否则行为未定义。
+- 算子功能：基于FlashAttention算法实现量化self-attention（自注意力）计算。算子不单独使用，须与`quant_flash_attn_metadata`配套：metadata完成分核调度与逐核任务区间编码，主算子按metadata执行计算。两者入参必须保持一致，否则行为未定义。
+
+- 各产品支持的量化模式：
+  - <term>Ascend 960DT系列产品</term>：支持[MXFP8](#mxfp8规格差异)（`quant_mode=1`）。
+  - <term>Ascend 950PR&950DT系列产品</term>：支持HIF8、MXFP8和FP8。FP8场景下，Q/K采用per-token-head量化，V采用per-head量化。
+  - <term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>：支持INT8。
 
 - 计算公式：
 
@@ -47,7 +53,7 @@
 | B | batch size |
 | Q_S、Q_N、Q_T | Q的序列长度、head数，以及变长拼接后（TND）的总token数 |
 | KV_S、KV_N、KV_T | KV的序列长度、head数，以及变长拼接后（TND）的总token数 |
-| D、DV | QK的head dim与V的head dim，本算子两者可取不同值 |
+| D、DV | QK的head dim与V的head dim，MXFP8场景下的取值组合见[MXFP8规格差异](#mxfp8规格差异) |
 | g | Q_N / KV_N，即每个KV head共享的Q head数 |
 | Q方向、KV方向 | 注意力矩阵的行、列方向，对应tile_M与tile_N的切分方向 |
 
@@ -58,7 +64,7 @@
 | quant_mode | 枚举 | Q/K/V量化粒度与系数量 | P量化 | 模板 | 架构 |
 |:-----------|:-----|:---------------------|:-------|:-----|:-----|
 | 0 | `A8C8_QKV_HIF8_P_PER_TENSOR_SOFTMAX_FP32` | HIF8，per-tensor；系数FLOAT32，q/k/v_descale均为1D | per-tensor，softmax中间量FP32 | `op_kernel/arch35/quant_flash_attn_kernel_hif8.h` | arch35 |
-| 1 | `A8C8_QKV_MXFP8_P_FP8_E4M3_PER_TENSOR_SOFTMAX_FP32` | MXFP8，分块e8m0；系数FLOAT8_E8M0，每64元素一组（4D~6D） | per-tensor FP8_E4M3 | `op_kernel/arch35/quant_flash_attn_kernel_mxfp8.h` | arch35 |
+| 1 | `A8C8_QKV_MXFP8_P_FP8_E4M3_PER_TENSOR_SOFTMAX_FP32` | MXFP8，分块e8m0；系数FLOAT8_E8M0，每64元素一组（4D~6D） | per-tensor FP8_E4M3 | `op_kernel/arch35/quant_flash_attn_kernel_mxfp8.h`<br>`op_kernel/arch92/quant_flash_attn_kernel_mxfp8_arch92.h`<br>`op_kernel/arch92/quant_flash_attn_kernel_mxfp8_nd_arch92.h` | arch35、arch92 |
 | 6 | `A8C8_QK_FP8_E4M3_PER_TOKEN_HEAD_V_FP8_E4M3_PER_HEAD_P_FP8_E4M3_PER_TENSOR_SOFTMAX_FP32` | Q/K为FP8_E4M3 per-token-head，V为FP8_E4M3 per-head；系数FLOAT32，q/k_descale为2D/3D，v_descale为1D | per-tensor FP8_E4M3 | `op_kernel/arch35/quant_flash_attn_kernel_fp8.h` | arch35 |
 | 12 | `A8C8_QK_INT8_PER_TOKEN_HEAD_V_INT8_PER_HEAD_P_INT8_PER_TENSOR` | Q/K为INT8 per-token-head，V为INT8 per-head；系数FLOAT，q/k_scale比输入少一维，v_scale为(KV_N,) | per-tensor INT8 | `op_kernel/arch22/quant_flash_attn_kernel_int8.h` | arch22 |
 
@@ -71,12 +77,17 @@
 | `layout_q` / `layout_out` | BSND、BNSD、TND、NTD | 输入与输出的排布，`layout_out`须与`layout_q`匹配 |
 | `layout_kv` | BSND、BNSD、TND、PA_BBND、PA_BNBD、PA_NZ | 前四种为连续KV，后三种为分页KV；各模式支持范围不同，见[§1.2](#12-pagedattention场景及layout_kv取值) |
 | `mask_mode` | 0（NO_MASK）、3（CAUSAL） | 当前版本仅支持该两种；启用3时须传`attn_mask` |
-| `sinks` | 可选 | 传入时参与softmax分母的max与sum计算 |
+| `sinks` | 可选（受产品和量化模式限制） | 传入时参与softmax分母的max与sum计算。MXFP8场景下各产品的支持情况见[MXFP8规格差异](#mxfp8规格差异) |
 | `return_softmax_lse` | 可选 | 输出每行的log-sum-exp |
 | `v_tail`参数组 | 可选 | 高精V尾块，用于V分段精度补偿 |
 | 量化数据类型 | HIF8、MXFP8、FP8_E4M3、INT8 | 由`quant_mode`决定 |
 
 - 前置依赖：调用本算子前必须先调用`quant_flash_attn_metadata`生成metadata并传入。metadata记录AICore/AIVCore的任务切分结果；在TND排布或传入`seqused_q`/`seqused_kv`的变长场景下，metadata还携带逐batch的调度信息。
+
+### MXFP8规格差异
+
+- <term>Ascend 960DT系列产品</term>：MXFP8（`quant_mode=1`）对应arch92。Q/K和V的头维度必须相同（`D=DV`），取值为64、72、128或256。不支持Attention Sink，`sinks`须为`None`。
+- <term>Ascend 950PR&950DT系列产品</term>：MXFP8（`quant_mode=1`）对应arch35。除上述等维组合外，还支持`D=192`、`DV=128`的非对称组合。`sinks`为可选参数。
 
 ## Quick Start
 

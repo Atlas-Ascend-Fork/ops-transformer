@@ -2,6 +2,12 @@
 
 ## 产品支持情况
 
+<!-- npu="960" id25 -->
+
+- <term>Ascend 960DT系列产品</term>：支持
+
+<!-- end id25 -->
+
 <!-- npu="950" id1 -->
 
 - <term>Ascend 950PR&950DT系列产品</term>：支持
@@ -44,8 +50,15 @@
 
   `quant_flash_attn`是基于`torch_npu`的`cann_ops_transformer`扩展接口，用于调用`QuantFlashAttn`算子完成量化场景下的全量化注意力计算，训练推理归一化。
 
+  <!-- npu="960" id26 -->
+  <term>Ascend 960DT系列产品</term>：
+
+  - MXFP8场景：Q/K/V均采用MXFP8量化（`quant_mode=1`）。在Paged Attention的decode/prefill场景下，可将最后不足64个token的V保留为BFLOAT16高精尾块，通过`v_tail`、`block_table_tail`和`seqused_v_tail`三个参数传入。
+
+  <!-- end id26 -->
+
   <!-- npu="950" id7 -->
-  <term>Ascend 950PR&950DT系列产品</term>当前支持四类量化场景：
+  <term>Ascend 950PR&950DT系列产品</term>当前支持三类量化场景：
 
   - HIF8场景：Q/K/V 均采用 HIFLOAT8 per-tensor 量化。
   - MxFP8场景：Q/K/V 均采用 MXFP8 量化。支持在Paged Attention的decode/prefill场景下，将最后不足64个token的V保留为BFLOAT16高精尾块，通过三个新增尾块参数传入。
@@ -101,7 +114,7 @@
 
 ## 函数原型
 
-<!-- npu="950,A3,910b" id9 -->
+<!-- npu="960,950,A3,910b" id9 -->
 调用quant_flash_attn接口之前，请先调用前置接口quant_flash_attn_metadata，完成quant_flash_attn负载均衡的计算。
 
 ```python
@@ -208,13 +221,17 @@ cann_ops_transformer.ops.quant_flash_attn(
 |  Q_T |                                                                  输入q tensor所有Batch序列长度的累加和                                                                 |
 | KV_T |                                                                 输入k/v tensor所有Batch序列长度的累加和                                                                |
 |   D   |                                                        输入q/k tensor最小的单元尺寸headdim                                                        |
-|   D_v   |     输入v tensor以及输出attn_out隐藏层最小的单元尺寸headdim（默认与D相同，仅支持D=192，D_v=128一种不等长场景）          |
+|   D_v   | 输入`v`和输出`attn_out`的头维度，默认与`D`相同 |
 |   Bs  |                                                               Paged Attention场景下的KV cache的块大小                                                              |
 |   Bn  | Paged Attention场景下KV cache的块数。在k/v的shape中Bn为KV cache物理存储的总块数，Bn = Σ ⌈各Batch KV序列长度 / Bs⌉；在block_table的shape中Bn为单个batch的最大块数，Bn = max ⌈各Batch KV序列长度 / Bs⌉ |
 
 ## 参数说明
 
 下表列出各产品支持范围的并集，取值须满足对应产品和量化模式的约束。
+
+<!-- npu="960,950" id27 -->
+<term>Ascend 960DT系列产品</term>、<term>Ascend 950PR&950DT系列产品</term>：MXFP8（`quant_mode=1`）支持的头维度组合`(D, D_v)`（对应`head_dim`和`head_dim_v`）及`sinks`的取值见[MXFP8规格差异](#mxfp8规格差异)。
+<!-- end id27 -->
 
 ### quant_flash_attn_metadata
 
@@ -231,7 +248,7 @@ cann_ops_transformer.ops.quant_flash_attn(
 | batch_size        | int           | 可选    | Batch大小。若未传入，则从cu_seqlens_q或seqused_q推导。默认值为None                               | INT32  | -    | -      | -         |
 | max_seqlen_q     | int           | 可选    | 指定查询q序列的长度上限                                                                      | INT32  | -    | -      | -         |
 | max_seqlen_kv    | int           | 可选    | 指定键k和值v序列的长度上限                                                                    | INT32  | -    | -      | -         |
-| head_dim_v       | int           | 可选    | v的每个注意力头维度，默认值为None（等价于head_dim）。当前仅支持传None、与head_dim相等的值，或当head_dim=192时传128（即D=192、D_v=128的非对称组合）；其余值会拦截                    | INT32  | -    | -      | -         |
+| head_dim_v       | int           | 可选    | V的头维度`D_v`。默认值为`None`，表示与`head_dim`相同 | INT32  | -    | -      | -         |
 | mask_mode         | int/MaskMode  | 可选    | 掩码模式，支持传入枚举或对应 int 值，枚举定义见「mask_mode 枚举」。当前版本仅支持0/3                              | INT32  | -    | -      | -         |
 | win_left          | int           | 可选    | window左界限                                                                         | INT32  | -    | -      | -         |
 | win_right         | int           | 可选    | window右界限                                                                         | INT32  | -    | -      | -         |
@@ -258,7 +275,7 @@ cann_ops_transformer.ops.quant_flash_attn(
 | seqused_q           | Tensor        | 可选    | 指定每Batch中实际使用的序列长度，截断冗余运算                            | int32                   | ND   | (B,)                                                                                                               | ×         |
 | seqused_kv          | Tensor        | 可选    | 指定每Batch中实际使用的序列长度，截断冗余运算                            | int32                   | ND   | (B,)                                                                                                               | ×         |
 | p_scale             | Tensor        | 可选    | P的量化参数                                               | float32                 | ND   | (1,)                                                                                                               | ×         |
-| sinks                | Tensor        | 可选    | sink场景下的可学习输入tensor。仅DAV_3510且quant_mode为MXFP8/GQA FP8/HIF8时支持；传None表示不启用sink | float32                 | ND   | (Q_N,)                                                                                                            | ×         |
+| sinks                | Tensor        | 可选    | Attention Sink的可学习输入张量。省略或传入`None`表示不启用Attention Sink。各产品的支持情况见[约束说明](#约束说明) | float32                 | ND   | (Q_N,)                                                                                                            | ×         |
 | attn_mask           | Tensor        | 可选    | 掩码矩阵                                                 | int8                    | ND   | (2048, 2048)                                                                                                       | ×         |
 | metadata             | Tensor        | 可选    | `quant_flash_attn_metadata`生成的任务切分数据，传入后可优化调度        | int32                   | ND   | (2, max_schedule_size)                                                                                             | ×         |
 | v_tail               | Tensor        | 可选    | BFLOAT16高精V尾块；默认None，启用时与另外两个尾块参数一起传入                    | bfloat16                | ND   | 见「V高精尾块参数组」                                                                                                        | 见下文       |
@@ -293,17 +310,42 @@ cann_ops_transformer.ops.quant_flash_attn(
 
 ## 约束说明
 
-<!-- npu="950" id17 -->
-**<term>Ascend 950PR&950DT系列产品</term>**
+<!-- npu="960" id36 -->
+- <term>Ascend 960DT系列产品</term>：适用以下通用约束。
+<!-- end id36 -->
 
-- 参数cu_seqlens_q、cu_seqlens_kv、seqused_q、seqused_kv、block_table、block_table_tail、seqused_v_tail及attn_mask属于tensor。由于算子在Tiling阶段无法获取tensor的具体数值，Tiling侧不对值进行校验，正确性需要用户自行保证。若上述参数传入非法值，会触发未定义行为（精度问题、非法内存访问导致的程序崩溃等）。
-- quant_flash_attn_metadata和quant_flash_attn的入参在调用时应该保持一致。由于算子分为两个接口分段调用，算子无法自行校验，正确性需要用户自行保证。若接口传入参数不一致，会发生未定义行为（精度问题、非法内存访问导致的程序崩溃等）。
+<!-- npu="950" id37 -->
+- <term>Ascend 950PR&950DT系列产品</term>：适用以下通用约束。
+<!-- end id37 -->
+
+<!-- npu="960,950" id17 -->
+
+- 在Tiling阶段，`quant_flash_attn`不逐项校验`cu_seqlens_q`、`cu_seqlens_kv`、`seqused_q`、`seqused_kv`、`block_table`、`block_table_tail`、`seqused_v_tail`和`attn_mask`的元素值。调用方须保证这些值合法。若元素值无效，算子行为未定义，可能导致计算结果错误或程序因访问无效内存而崩溃。
+- 调用方须保证`quant_flash_attn_metadata`和`quant_flash_attn`的公共参数取值一致。算子不会自动校验两次调用的参数是否一致。若公共参数取值不一致，算子行为未定义，可能导致计算结果错误或程序因访问无效内存而崩溃。
 
 > [!NOTE]
 >
-> k/v/k_descale/v_descale仅在Paged Attention场景下支持非连续Tensor，非连续时支持的轴约束见<a href="#Paged Attention参数组">Paged Attention参数组</a>特性交叉校验。<br>注：非连续Tensor每一维的stride均不能为0。quant_mode=6时v_descale不支持非连续Tensor。
+> 仅在Paged Attention场景下，`k`、`v`、`k_descale`和`v_descale`支持非连续张量。这四个张量各维的`stride`均不能为0。允许非连续的轴见<a href="#Paged Attention参数组">Paged Attention参数组</a>。
 
 <!-- end id17 -->
+
+<!-- npu="950" id31 -->
+- <term>Ascend 950PR&950DT系列产品</term>：Paged Attention场景下，`quant_mode=6`时，`v_descale`必须连续。
+<!-- end id31 -->
+
+<!-- npu="960,950" id28 -->
+### MXFP8规格差异
+
+以下差异适用于MXFP8（`quant_mode=1`）的prefill和decode场景（含V高精尾块）；`D`和`D_v`分别对应`quant_flash_attn_metadata`的`head_dim`和`head_dim_v`。
+<!-- end id28 -->
+
+<!-- npu="960" id29 -->
+- <term>Ascend 960DT系列产品</term>：仅支持`D=D_v`，取值为64、72、128或256，不支持`D=192`、`D_v=128`的组合。`head_dim_v`须为`None`或与`head_dim`相同。不支持Attention Sink，调用`quant_flash_attn`时须省略`sinks`或传入`None`。
+<!-- end id29 -->
+
+<!-- npu="950" id30 -->
+- <term>Ascend 950PR&950DT系列产品</term>：支持`D=D_v`且取值为64、72、128或256，也支持`D=192`、`D_v=128`的非对称组合。`sinks`为可选参数。
+<!-- end id30 -->
 
 ### 版本配套要求
 
@@ -322,7 +364,7 @@ aclnnQuantFlashAttnGetWorkspaceSize(..., attn_mask, metadata, v_tail, block_tabl
 >
 > 仅更新custom包或Torch扩展会造成底层调用参数错位，可能导致段错误。三个尾块参数均传`None`仍会占用参数位置，不能替代版本配套更新。
 
-<!-- npu="950,A3,910b" id21 -->
+<!-- npu="960,950,A3,910b" id21 -->
 ### 特性参数组
 
 |        特性参数组       |        参数字段名称        |       字段分组       |  字段类型  |
@@ -364,10 +406,20 @@ aclnnQuantFlashAttnGetWorkspaceSize(..., attn_mask, metadata, v_tail, block_tabl
 
 ### 参数组约束
 
-<!-- npu="950" id23 -->
-**<term>Ascend 950PR&950DT系列产品</term>**
+<!-- npu="960" id34 -->
+- <term>Ascend 960DT系列产品</term>：使用MXFP8（`quant_mode=1`）时，以下各表中仅通用约束和标注为MXFP8的条目适用。
+<!-- end id34 -->
+
+<!-- npu="950" id35 -->
+- <term>Ascend 950PR&950DT系列产品</term>：请遵循通用约束和所用量化模式对应的约束。
+<!-- end id35 -->
+
+<!-- npu="960,950" id23 -->
+各产品支持的量化模式见[功能说明](#功能说明)。MXFP8场景下的头维度组合和`sinks`的取值见[MXFP8规格差异](#mxfp8规格差异)。
 
 #### 公共参数组
+
+- MXFP8场景下，须在目标设备上调用`quant_flash_attn_metadata`生成`metadata`，且`is_grad_enabled`仅支持`False`（默认值）。不同产品的分核策略可能不同，不得跨产品复用`metadata`。
 
 - 入参为空的场景处理：
   - 空Tensor指必选输入和输出的shape size为0，即有任意轴为0。
@@ -417,7 +469,7 @@ aclnnQuantFlashAttnGetWorkspaceSize(..., attn_mask, metadata, v_tail, block_tabl
                         <li>65536 > B > 0</li>
                         <li>Q_S > 0；KV_S > 0</li>
                         <li>Q_T > 0、KV_T > 0</li>
-                        <li>D仅支持64、72、128、192或256；HIF8场景仅支持D=128；FP8场景仅支持D=128；HiF4场景仅支持D=128</li>
+                        <li>D仅支持64、72、128、192或256（MXFP8场景各产品支持的头维度组合见<a href="#mxfp8规格差异">MXFP8规格差异</a>）；HIF8场景仅支持D=128；FP8场景仅支持D=128；HiF4场景仅支持D=128</li>
                         <li>Q_N % KV_N == 0且Q_N / KV_N > 0</li>
                         <li>Q_N ≤ 256；KV_N ≤ 256；Q_N / KV_N ≤ 64</li>
                     </ul>
@@ -1367,8 +1419,7 @@ mask_mode参数解释：
                 <ul>
                     <li>当layout_kv为PA场景时，必须传入seqused_kv</li>
                     <li>当layout_kv为PA场景时，block_table必须不为空</li>
-                    <li>Paged Attention场景下k/v/k_descale/v_descale支持非连续Tensor，支持的轴非连续与layout_kv相关：layout_kv为PA_BNBD/PA_NZ时，支持0轴或0轴1轴非连续；layout_kv为PA_BBND时，仅支持0轴非连续</li>
-                    <li>quant_mode=6时v_descale不支持非连续Tensor</li>
+                    <li>Paged Attention场景下k/v/k_descale/v_descale支持非连续Tensor，支持的轴非连续与layout_kv相关：layout_kv为PA_BNBD/PA_NZ时，支持0轴或0轴1轴非连续；layout_kv为PA_BBND时，仅支持0轴非连续；具体产品和模式的例外约束见<a href="#约束说明">约束说明</a></li>
                     <li>块大小仅MxFP8场景支持，取值为64、128、256、512或1024</li>
                     <li>FP8（quant_mode=6）强制PA场景，block_table必选，且Bs固定为128</li>
                     <li>HiF4 decode（quant_mode=10）强制PA场景（layout_kv为PA_NZ），block_table必选；k_descale要求Bs为16的整数倍、v_descale要求Bs为64的整数倍</li>
@@ -1378,7 +1429,12 @@ mask_mode参数解释：
     </tbody>
 </table>
 
+<!-- end id23 -->
+
+<!-- npu="960,950" id32 -->
 #### V高精尾块参数组
+
+<term>Ascend 960DT系列产品</term>、<term>Ascend 950PR&950DT系列产品</term>：下表列出各产品支持的头维度取值的并集，实际取值须满足[MXFP8规格差异](#mxfp8规格差异)中的约束。
 
 高精尾块仅支持`quant_mode=1`的Paged Attention场景，`layout_kv`支持`PA_BNBD`、`PA_BBND`和`PA_NZ`，可用于decode和prefill。`layout_q`、`layout_out`按MxFP8场景支持`TND`、`BNSD`或`BSND`（`layout_out`须与`layout_q`一致）；其他参数继续遵循主接口约束。
 
@@ -1491,7 +1547,12 @@ mask_mode参数解释：
 >
 > 尾长和块表中的数值由调用方保证有效，不能依赖Host侧shape/dtype检查验证device上的全部数值。
 
+<!-- end id32 -->
+
+<!-- npu="950" id33 -->
 #### Sinks参数组
+
+<term>Ascend 950PR&950DT系列产品</term>：仅在MXFP8、GQA FP8和HIF8场景下支持`sinks`。
 
 <table style="undefined;table-layout: fixed; width:1625px">
     <colgroup>
@@ -1524,16 +1585,16 @@ mask_mode参数解释：
             <td>无</td>
             <td>
                 <ul>
-                    <li>仅DAV_3510且quant_mode为MXFP8/GQA FP8/HIF8时支持；其他架构或其他量化模式传入会拦截</li>
+                    <li>传入<code>sinks</code>时，<code>quant_mode</code>须为0、1或6</li>
                 </ul>
             </td>
         </tr>
     </tbody>
 </table>
 
-<!-- end id23 -->
+<!-- end id33 -->
 
-<!-- npu="950,A3,910b" id24 -->
+<!-- npu="960,950,A3,910b" id24 -->
 #### SoftmaxLSE参数组
 
 <table style="undefined;table-layout: fixed; width:1625px">
@@ -1642,8 +1703,10 @@ mask_mode参数解释：
 
 ## 调用示例
 
-<!-- npu="950" id19 -->
-### Ascend 950 示例
+<!-- npu="960,950" id19 -->
+### MXFP8示例
+
+<term>Ascend 960DT系列产品</term>、<term>Ascend 950PR&950DT系列产品</term>：以下示例均使用`quant_mode=1`，`D=D_v=128`，不传入`sinks`。
 
 - quant_flash_attn_metadata + quant_flash_attn联合调用示例（TND，非PA场景）
 
@@ -1707,6 +1770,8 @@ mask_mode参数解释：
       quant_mode=1,
       cu_seqlens_q=cu_seqlens_q,
       cu_seqlens_kv=cu_seqlens_kv,
+      max_seqlen_q=Q_S,
+      max_seqlen_kv=KV_S,
       metadata=metadata,
       softmax_scale=1.0 / (D ** 0.5),
       mask_mode=0,
@@ -1796,6 +1861,8 @@ mask_mode参数解释：
       cu_seqlens_q=cu_seqlens_q,
       seqused_kv=seqused_kv,
       attn_mask=attn_mask,
+      max_seqlen_q=Q_S,
+      max_seqlen_kv=KV_S,
       metadata=metadata,
       softmax_scale=1.0 / (D ** 0.5),
       mask_mode=3,
@@ -1835,6 +1902,8 @@ mask_mode参数解释：
       cu_seqlens_q=cu_seqlens_q,
       seqused_kv=seqused_kv,
       attn_mask=attn_mask,
+      max_seqlen_q=Q_S,
+      max_seqlen_kv=KV_S,
       metadata=metadata,
       v_tail=v_tail,
       block_table_tail=block_table_tail,
@@ -1910,6 +1979,8 @@ mask_mode参数解释：
       quant_mode=1,
       seqused_q=seqused_q,
       seqused_kv=seqused_kv,
+      max_seqlen_q=Q_S,
+      max_seqlen_kv=KV_S,
       metadata=metadata,
       softmax_scale=1.0 / (D ** 0.5),
       mask_mode=0,

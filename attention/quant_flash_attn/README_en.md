@@ -2,20 +2,26 @@
 
 ## Product Support
 
-| Product | Support | Quantization modes supported by this operator |
-|:-----|:--------|:---------------------|
-| Ascend 950PR&950DT products | √ | HIF8, MXFP8, and FP8 |
-| Atlas A3 products | √ | INT8 |
-| Atlas A2 products | √ | INT8 |
-| Atlas 200I/500 A2 inference products | × | - |
-| Atlas inference products | × | - |
-| Atlas training products | × | - |
+| Product | Support |
+|:-----|:--------:|
+| <term>Ascend 960DT products</term> | √ |
+| <term>Ascend 950PR&950DT products</term> | √ |
+| <term>Atlas A3 products</term> | √ |
+| <term>Atlas A2 products</term> | √ |
+| <term>Atlas 200I/500 A2 inference products</term> | × |
+| <term>Atlas inference products</term> | × |
+| <term>Atlas training products</term> | × |
 
-For the mapping between products and quantization modes and the complete description of parameters and constraints, see the [API document](./docs/torchapi_quant_flash_attn_en.md).
+For the quantization modes supported by each product, see [Function Description](#function-description). For parameters and constraints, see the [API document](./docs/torchapi_quant_flash_attn_en.md).
 
 ## Function Description
 
-- Operator function: Implements quantized self-attention computation based on the FlashAttention algorithm. It supports three quantization modes (MXFP8, HIF8, and FP8 with Q/K in per-token-head and V in per-head) and the INT8 mode on Atlas A2/A3. The operator does not work standalone and must be used with `quant_flash_attn_metadata`. The metadata performs core scheduling and encodes the task range of each core. The main operator executes computation according to the metadata. The input parameters of the two operators must be consistent; otherwise, the behavior is undefined.
+- Operator function: Implements quantized self-attention computation based on the FlashAttention algorithm. The operator does not work standalone and must be used with `quant_flash_attn_metadata`. The metadata performs core scheduling and encodes the task range of each core. The main operator executes computation according to the metadata. The input parameters of the two operators must be consistent; otherwise, the behavior is undefined.
+
+- Quantization modes by product:
+  - <term>Ascend 960DT products</term>: [MXFP8](#mxfp8-specification-differences) (`quant_mode=1`).
+  - <term>Ascend 950PR&950DT products</term>: HIF8, MXFP8, and FP8. In FP8 mode, Q and K use per-token-head quantization, and V uses per-head quantization.
+  - <term>Atlas A3 products</term>, <term>Atlas A2 products</term>: INT8.
 
 - Computation formula:
 
@@ -47,7 +53,7 @@ Symbol description:
 | B | batch size |
 | Q_S, Q_N, Q_T | Sequence length and number of heads of Q, and the total number of tokens after variable-length concatenation (TND) |
 | KV_S, KV_N, KV_T | Sequence length and number of heads of KV, and the total number of tokens after variable-length concatenation (TND) |
-| D, DV | Head dim of QK and head dim of V, which can differ in this operator |
+| D, DV | Head dimensions of Q/K and V, respectively. For supported combinations in MXFP8 mode, see [MXFP8 Specification Differences](#mxfp8-specification-differences). |
 | g | Q_N / KV_N, that is, the number of Q heads shared by each KV head |
 | Q direction, KV direction | Row and column directions of the attention matrix, which correspond to the splitting directions of tile_M and tile_N |
 
@@ -58,7 +64,7 @@ Some figures and code fields still use S1 and S2, which refer to Q_S and KV_S, r
 | quant_mode | Enumeration | Q/K/V quantization granularity and scales | P quantization | Template | Architecture |
 |:-----------|:-----|:---------------------|:-------|:-----|:-----|
 | 0 | `A8C8_QKV_HIF8_P_PER_TENSOR_SOFTMAX_FP32` | HIF8, per-tensor; FLOAT32 scales, and q/k/v_descale are all 1D | per-tensor, FP32 softmax intermediate | `op_kernel/arch35/quant_flash_attn_kernel_hif8.h` | arch35 |
-| 1 | `A8C8_QKV_MXFP8_P_FP8_E4M3_PER_TENSOR_SOFTMAX_FP32` | MXFP8, block-wise e8m0; FLOAT8_E8M0 scales, one group per 64 elements (4D to 6D) | per-tensor FP8_E4M3 | `op_kernel/arch35/quant_flash_attn_kernel_mxfp8.h` | arch35 |
+| 1 | `A8C8_QKV_MXFP8_P_FP8_E4M3_PER_TENSOR_SOFTMAX_FP32` | MXFP8, block-wise e8m0; FLOAT8_E8M0 scales, one group per 64 elements (4D to 6D) | per-tensor FP8_E4M3 | `op_kernel/arch35/quant_flash_attn_kernel_mxfp8.h`<br>`op_kernel/arch92/quant_flash_attn_kernel_mxfp8_arch92.h`<br>`op_kernel/arch92/quant_flash_attn_kernel_mxfp8_nd_arch92.h` | arch35, arch92 |
 | 6 | `A8C8_QK_FP8_E4M3_PER_TOKEN_HEAD_V_FP8_E4M3_PER_HEAD_P_FP8_E4M3_PER_TENSOR_SOFTMAX_FP32` | Q/K are FP8_E4M3 per-token-head and V is FP8_E4M3 per-head; FLOAT32 scales, q/k_descale are 2D/3D and v_descale is 1D | per-tensor FP8_E4M3 | `op_kernel/arch35/quant_flash_attn_kernel_fp8.h` | arch35 |
 | 12 | `A8C8_QK_INT8_PER_TOKEN_HEAD_V_INT8_PER_HEAD_P_INT8_PER_TENSOR` | Q/K are INT8 per-token-head and V is INT8 per-head; FLOAT scales, q/k_scale has one dimension fewer than the input and v_scale is (KV_N,) | per-tensor INT8 | `op_kernel/arch22/quant_flash_attn_kernel_int8.h` | arch22 |
 
@@ -71,12 +77,17 @@ Some figures and code fields still use S1 and S2, which refer to Q_S and KV_S, r
 | `layout_q` / `layout_out` | BSND, BNSD, TND, and NTD | Arrangement of the input and output; `layout_out` must match `layout_q` |
 | `layout_kv` | BSND, BNSD, TND, PA_BBND, PA_BNBD, and PA_NZ | The first four are contiguous KV and the last three are paged KV; the supported scope varies by mode, see [§1.2](#12-pagedattention-scenarios-and-layout_kv-values) |
 | `mask_mode` | 0 (NO_MASK) and 3 (CAUSAL) | Only these two values are supported in the current version; when this parameter is set to 3, you must pass `attn_mask` |
-| `sinks` | Optional | When passed, participates in the max and sum computation of the softmax denominator |
+| `sinks` | Optional (depends on the product and quantization mode) | When provided, `sinks` contributes to the maximum and sum used to compute the softmax denominator. For product-specific support in MXFP8 mode, see [MXFP8 Specification Differences](#mxfp8-specification-differences). |
 | `return_softmax_lse` | Optional | Outputs the log-sum-exp of each row |
 | `v_tail` parameter group | Optional | High-precision V tail blocks for V segment accuracy compensation |
 | Quantized data types | HIF8, MXFP8, FP8_E4M3, and INT8 | Determined by `quant_mode` |
 
 - Prerequisite: Before you call this operator, you must call `quant_flash_attn_metadata` to generate metadata and pass it in. The metadata records the task partitioning result of AICore/AIVCore. In variable-length scenarios with the TND layout or with `seqused_q`/`seqused_kv` passed in, the metadata also carries per-batch scheduling information.
+
+### MXFP8 Specification Differences
+
+- <term>Ascend 960DT products</term>: MXFP8 (`quant_mode=1`) uses arch92. The Q/K and V head dimensions must match (`D=DV`) and be 64, 72, 128, or 256. Attention Sink is unsupported. Set `sinks` to `None`.
+- <term>Ascend 950PR&950DT products</term>: MXFP8 (`quant_mode=1`) uses arch35. In addition to the equal head dimensions listed above, `D=192` with `DV=128` is supported. `sinks` is optional.
 
 ## Quick Start
 

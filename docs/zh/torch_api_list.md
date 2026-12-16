@@ -101,7 +101,7 @@
 |[qkv_rms_norm_rope_cache_with_k_scale](../../posembedding/qkv_rms_norm_rope_cache_with_k_scale/docs/torchapi_qkv_rms_norm_rope_cache_with_k_scale.md)|融合Q/K/V拆分、Q/K RMSNorm、RoPE/M-RoPE、量化和KV Cache更新，支持原地与函数式接口及M-RoPE MX场景。|-|默认支持确定性计算|-|
 |[quant_all_reduce](../../mc2/quant_all_reduce/docs/torchapi_quant_all_reduce.md)|实现低比特数据的AllReduce通信，在通信的过程中对数据进行反量化，并输出通信结果。|-|-|-|
 |[quant_compressor](../../attention/quant_compressor/docs/torchapi_quant_compressor.md)|Compressor的量化版本，将每4或128个token的KV cache压缩成一个，然后每个token与这些压缩的KV cache进行DSA计算。|-|默认支持确定性计算|默认支持确定性计算|
-|[quant_flash_attn](../../attention/quant_flash_attn/docs/torchapi_quant_flash_attn.md)| 调用`QuantFlashAttn`算子完成MXFP8/HiF8/MxFP4量化场景下的全量化注意力计算，训练推理归一化。|-|默认支持确定性计算|-|
+|[quant_flash_attn](../../attention/quant_flash_attn/docs/torchapi_quant_flash_attn.md)| 调用`QuantFlashAttn`算子完成MXFP8/HiF8/MxFP4量化场景下的全量化注意力计算，训练推理归一化。|-|默认支持确定性计算|默认支持确定性计算|
 |[quant_flash_attn_grad](../../attention/quant_flash_attn_grad/docs/torchapi_quant_flash_attn_grad.md)| 调用`QuantFlashAttnGrad`算子完成HiF8量化场景下的全量化注意力计算，训练推理归一化。|-|默认支持确定性计算|-|
 |[quant_flash_mla](../../attention/quant_flash_mla/docs/torchapi_quant_flash_mla.md)| 调用`QuantFlashMla`算子完成MLA全量化KV-cache的Paged Attention注意力计算，须与`quant_flash_mla_metadata`配套使用。|-|默认支持确定性计算|-|
 |[quant_lightning_indexer](../../attention/quant_lightning_indexer_v2/docs/torchapi_quant_lightning_indexer.md)| 基于量化输入得到每个token对应的TopK位置，并支持输出候选逻辑块及每行有效候选数；DCP（cpWorld>1）场景返回位置级TopK两输出。|默认支持确定性计算。|默认支持确定性计算。|-|
