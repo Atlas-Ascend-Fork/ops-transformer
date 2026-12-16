@@ -52,7 +52,7 @@ public:
     __aicore__ inline void InitBuffer(TPipe* inputPipe);
     __aicore__ inline void Process();
     __aicore__ inline void CopyInAddNum();
-    __aicore__ inline void CopyInX(const int32_t loop);
+    __aicore__ inline void CopyInX(const int64_t loop);
     __aicore__ inline void ActivateAndAdd();
     __aicore__ inline void GroupTopkImpl();
     __aicore__ inline void GroupReduceSumInternelImpl();
@@ -60,7 +60,7 @@ public:
     __aicore__ inline void NormImpl();
     __aicore__ inline void CopyFromWorkspace();
     __aicore__ inline void CopyToWorkspace();
-    __aicore__ inline void CopyOut(const int32_t loop);
+    __aicore__ inline void CopyOut(const int64_t loop);
     __aicore__ inline void CopyInMappingNum();
 
     template <typename T1, typename T2>
@@ -101,7 +101,7 @@ private:
     uint32_t tableDim_ = 0;
     int64_t outBatchStride_ = 0;
     int64_t batchOffset_ = 0;
-    uint32_t loopBatch_ = 0;
+    int64_t loopBatch_ = 0;
 
     uint32_t groupElesAlignBlockCountFp32_ = 0;
     uint32_t groupElesAlignSortCount_ = 0;
@@ -149,7 +149,7 @@ __aicore__ inline void MoeFusedTopkArch35<inputT, calT, enableExpertMapping>::In
     topkMinValue_ = tilingData->topkMinValue;
     topkTilingData_ = tilingData->topkTilingData;
 
-    uint32_t batchPerCore = tilingData->batchPerCore;
+    int64_t batchPerCore = tilingData->batchPerCore;
     uint32_t tailBatch = tilingData->tailBatch;
     uint32_t blockIdx = GetBlockIdx();
     uint64_t workspacePerCore = tilingData->workspacePerCore / sizeof(float);
@@ -217,10 +217,10 @@ __aicore__ inline void MoeFusedTopkArch35<inputT, calT, enableExpertMapping>::Co
 }
 
 template <typename inputT, typename calT, uint32_t enableExpertMapping>
-__aicore__ inline void MoeFusedTopkArch35<inputT, calT, enableExpertMapping>::CopyInX(const int32_t loop)
+__aicore__ inline void MoeFusedTopkArch35<inputT, calT, enableExpertMapping>::CopyInX(const int64_t loop)
 {
     LocalTensor<float> xLocal = xInBuf_.Get<float>();
-    int64_t xOffset = loop * secondDimSize_ + batchOffset_ * static_cast<int64_t>(secondDimSize_);
+    int64_t xOffset = (batchOffset_ + loop) * secondDimSize_;
     uint32_t secondDimSizeInputBytes = secondDimSize_ * sizeof(inputT);
     if constexpr (IsSameType<inputT, float>::value) {
         DataCopyPad(xLocal, mGmX_[xOffset], {1, secondDimSizeInputBytes, 0, 0, 0}, {false, 0, 0, 0});
@@ -531,7 +531,7 @@ __aicore__ inline void MoeFusedTopkArch35<inputT, calT, enableExpertMapping>::Co
 }
 
 template <typename inputT, typename calT, uint32_t enableExpertMapping>
-__aicore__ inline void MoeFusedTopkArch35<inputT, calT, enableExpertMapping>::CopyOut(const int32_t loop)
+__aicore__ inline void MoeFusedTopkArch35<inputT, calT, enableExpertMapping>::CopyOut(const int64_t loop)
 {
     int64_t offset = loop * k_;
     LocalTensor<float> yLocal = yOutBuf_.Get<float>();
@@ -572,7 +572,7 @@ __aicore__ inline void MoeFusedTopkArch35<inputT, calT, enableExpertMapping>::Pr
     if constexpr (enableExpertMapping) {
         CopyInMappingNum();
     }
-    for (size_t loop = 0; loop < loopBatch_; ++loop) {
+    for (int64_t loop = 0; loop < loopBatch_; ++loop) {
         CopyInX(loop);
         ActivateAndAdd();
         CopyToWorkspace();

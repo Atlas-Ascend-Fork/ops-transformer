@@ -20,7 +20,7 @@
 #include "kernel_tiling/kernel_tiling.h"
 
 struct MoeFusedTopkArch35TilingData {
-    uint32_t firstDimSize{0};
+    int64_t firstDimSize{0};
     uint32_t secondDimSize{0};
     uint32_t addNumDimSize{0};
     uint32_t groupNum{0};
@@ -34,7 +34,7 @@ struct MoeFusedTopkArch35TilingData {
     uint32_t groupEles{0};
     uint32_t blockNum{0};
     uint32_t ubFactorElement{0};
-    uint32_t batchPerCore{0};
+    int64_t batchPerCore{0};
     uint32_t tailBatch{0};
 
     uint32_t expertNum{0};

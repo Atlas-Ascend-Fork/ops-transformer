@@ -18,9 +18,14 @@
 #include <vector>
 
 #include <gtest/gtest.h>
+// Match the C linkage used by opbase for the unified logging API.
+extern "C" {
+#include "toolchain/slog.h"
+}
 #include "log/log.h"
 
 #include "../../../op_host/moe_fused_topk_tiling.h"
+#include "../../../op_kernel/arch35/moe_fused_topk_arch35_tiling_def.h"
 #include "tiling_context_faker.h"
 #include "tiling_case_executor.h"
 #include "op_tiling_parse_context_builder.h"
@@ -215,6 +220,73 @@ TEST_F(MoeFusedTopkTiling, test_tiling_float16_large_batch)
                                               DefaultTopkAttrs(), &compileInfo);
     std::vector<size_t> expectWorkspaces = {16 * 1024 * 1024 + 8 * 512};
     ExecuteTestCase(tilingContextPara, ge::GRAPH_SUCCESS, 0, "", expectWorkspaces);
+}
+
+static void CheckAscend950BatchTiling(int64_t batch, uint32_t cores)
+{
+    SCOPED_TRACE(testing::Message() << "batch=" << batch << ", cores=" << cores);
+    optiling::MoeFusedTopkCompileInfo compileInfo = {cores, 256 * 1024};
+    gert::TilingContextPara para("MoeFusedTopk",
+                                 {
+                                     {{{batch, 128}, {batch, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                     {{{128}, {128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                 },
+                                 {
+                                     {{{batch, 8}, {batch, 8}}, ge::DT_FLOAT, ge::FORMAT_ND},
+                                     {{{batch, 8}, {batch, 8}}, ge::DT_INT32, ge::FORMAT_ND},
+                                 },
+                                 DefaultTopkAttrs(), &compileInfo, "Ascend950");
+    TilingInfo info;
+    ASSERT_TRUE(ExecuteTiling(para, info));
+    ASSERT_EQ(info.tilingDataSize, sizeof(MoeFusedTopkArch35TilingData));
+    const auto* data = reinterpret_cast<const MoeFusedTopkArch35TilingData*>(info.tilingData.get());
+    const uint32_t activeCores = static_cast<uint32_t>(std::min<int64_t>(batch, cores));
+    EXPECT_EQ(info.blockNum, activeCores);
+    EXPECT_EQ(data->blockNum, activeCores);
+    EXPECT_EQ(data->firstDimSize, batch);
+    EXPECT_EQ(data->secondDimSize, 128U);
+    EXPECT_EQ(data->topK, 8U);
+    EXPECT_EQ(data->workspacePerCore, 128U * sizeof(float));
+    ASSERT_EQ(info.workspaceSizes.size(), 1U);
+    EXPECT_EQ(info.workspaceSizes[0], activeCores * data->workspacePerCore);
+    EXPECT_EQ(data->batchPerCore, batch / activeCores);
+    EXPECT_EQ(data->tailBatch, batch % activeCores);
+    EXPECT_EQ(data->batchPerCore * data->blockNum + data->tailBatch, batch);
+}
+
+TEST_F(MoeFusedTopkTiling, test_tiling_ascend950_batch_core_boundary)
+{
+    for (int64_t batch : {39, 40, 41}) {
+        CheckAscend950BatchTiling(batch, 40);
+    }
+}
+
+TEST_F(MoeFusedTopkTiling, test_tiling_ascend950_large_batch_tail)
+{
+    constexpr uint32_t cores = 3;
+    constexpr int64_t rowsPerCore = (1LL << 32) + 1;
+    for (uint32_t tail = 0; tail < cores; ++tail) {
+        CheckAscend950BatchTiling(rowsPerCore * cores + tail, cores);
+    }
+}
+
+TEST_F(MoeFusedTopkTiling, test_tiling_ascend950_large_batch)
+{
+    constexpr int64_t boundary = 1LL << 32;
+    constexpr uint32_t multiCore = 40;
+    // Exercise the 64-bit tiling diagnostics as well as the serialized kernel fields.
+    int32_t enableEvent = 0;
+    const int32_t level = dlog_getlevel(OP_MODULE_ID, &enableEvent);
+    ASSERT_GE(level, 0);
+    ASSERT_EQ(dlog_setlevel(OP_MODULE_ID, DLOG_DEBUG, enableEvent), 0);
+    EXPECT_EQ(CheckLogLevel(OP_MODULE_ID, DLOG_DEBUG), 1);
+    for (int64_t batch : {boundary - 1, boundary, boundary + 16, boundary * multiCore - 1, boundary * multiCore,
+                          boundary * multiCore + multiCore + 1}) {
+        for (uint32_t cores : {1U, multiCore}) {
+            CheckAscend950BatchTiling(batch, cores);
+        }
+    }
+    EXPECT_EQ(dlog_setlevel(OP_MODULE_ID, level, enableEvent), 0);
 }
 
 TEST_F(MoeFusedTopkTiling, test_tiling_ascend950_fp16_non_16_aligned_expert_num)

@@ -23,10 +23,33 @@
 
 namespace optiling {
 
-// Reuse the registered tiling-data class so nested TopkTiling data is
-// serialized into its device-side POD layout instead of copying the host-side
-// TilingDef object (which contains pointers and bookkeeping fields).
-using MoeFusedTopkArch35TilingData = MoeFusedTopkTilingData;
+// Keep the arch35 device layout independent of the 32-bit mainline tiling data.
+BEGIN_TILING_DATA_DEF(MoeFusedTopkArch35TilingData)
+TILING_DATA_FIELD_DEF(int64_t, firstDimSize);
+TILING_DATA_FIELD_DEF(uint32_t, secondDimSize);
+TILING_DATA_FIELD_DEF(uint32_t, addNumDimSize);
+TILING_DATA_FIELD_DEF(uint32_t, groupNum);
+TILING_DATA_FIELD_DEF(uint32_t, groupTopk);
+TILING_DATA_FIELD_DEF(uint32_t, topN);
+TILING_DATA_FIELD_DEF(uint32_t, topK);
+
+TILING_DATA_FIELD_DEF(uint32_t, activateType);
+TILING_DATA_FIELD_DEF(uint32_t, isNorm);
+TILING_DATA_FIELD_DEF(float, scale);
+TILING_DATA_FIELD_DEF(uint32_t, groupEles);
+TILING_DATA_FIELD_DEF(uint32_t, blockNum);
+TILING_DATA_FIELD_DEF(uint32_t, ubFactorElement);
+TILING_DATA_FIELD_DEF(int64_t, batchPerCore);
+TILING_DATA_FIELD_DEF(uint32_t, tailBatch);
+
+TILING_DATA_FIELD_DEF(uint32_t, expertNum);
+TILING_DATA_FIELD_DEF(uint32_t, tableDim);
+TILING_DATA_FIELD_DEF(uint32_t, topkMaxValue);
+TILING_DATA_FIELD_DEF(uint32_t, topkMinValue);
+TILING_DATA_FIELD_DEF(uint32_t, reserved);
+TILING_DATA_FIELD_DEF(uint64_t, workspacePerCore);
+TILING_DATA_FIELD_DEF_STRUCT(TopkTiling, topkTilingData);
+END_TILING_DATA_DEF;
 
 ge::graphStatus TilingMoeFusedTopkArch35(gert::TilingContext* context);
 

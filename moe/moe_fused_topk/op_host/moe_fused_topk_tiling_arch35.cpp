@@ -82,7 +82,6 @@ private:
     ge::graphStatus GetPlatformInfo();
     ge::graphStatus GetShapeAttrsInfo();
     void GetTilingKey();
-    void GetUsedCore();
     ge::graphStatus GetTopKTiling();
     void GetTmpBuffSize();
     ge::graphStatus SplitUb();
@@ -90,7 +89,7 @@ private:
     void TilingDataPrint();
 
     gert::TilingContext* context_ = nullptr;
-    uint32_t firstDimSize_ = 0;
+    int64_t firstDimSize_ = 0;
     uint32_t secondDimSize_ = 0;
     uint32_t addNumDimSize_ = 0;
     uint32_t groupNum_ = 0;
@@ -105,10 +104,7 @@ private:
     uint32_t expertNum_ = 0;
     uint32_t tableDim_ = 0;
     uint64_t ubSize_ = 0;
-    uint32_t usedCoreNum_ = 0;
     uint32_t coreNum_ = 0;
-    uint32_t batchPerCore_ = 1;
-    uint32_t tailBatch_ = 0;
     uint32_t ubFactorElement_ = 0;
     uint32_t topkMaxValue_ = 0;
     uint32_t topkMinValue_ = 0;
@@ -147,7 +143,7 @@ ge::graphStatus MoeFusedTopkTilingArch35::GetShapeAttrsInfo()
     OP_CHECK_NULL_WITH_CONTEXT(context_, addNumShapePtr);
     auto xShape = xShapePtr->GetStorageShape();
     auto addNumShape = addNumShapePtr->GetStorageShape();
-    firstDimSize_ = static_cast<uint32_t>(xShape.GetDim(DIM_INDEX0));
+    firstDimSize_ = xShape.GetDim(DIM_INDEX0);
     secondDimSize_ = static_cast<uint32_t>(xShape.GetDim(DIM_INDEX1));
     addNumDimSize_ = static_cast<uint32_t>(addNumShape.GetDim(DIM_INDEX0));
 
@@ -192,19 +188,6 @@ ge::graphStatus MoeFusedTopkTilingArch35::GetShapeAttrsInfo()
 void MoeFusedTopkTilingArch35::GetTilingKey()
 {
     tilingKey_ = enableExpertMapping_ ? 1U : 0U;
-}
-
-void MoeFusedTopkTilingArch35::GetUsedCore()
-{
-    if (firstDimSize_ <= coreNum_) {
-        batchPerCore_ = 1;
-        usedCoreNum_ = firstDimSize_;
-        tailBatch_ = 0;
-        return;
-    }
-    batchPerCore_ = firstDimSize_ / coreNum_;
-    tailBatch_ = firstDimSize_ % coreNum_;
-    usedCoreNum_ = coreNum_;
 }
 
 ge::graphStatus MoeFusedTopkTilingArch35::GetTopKTiling()
@@ -294,8 +277,18 @@ ge::graphStatus MoeFusedTopkTilingArch35::SplitUb()
 
 ge::graphStatus MoeFusedTopkTilingArch35::SetKernelTiling()
 {
+    uint32_t usedCoreNum = coreNum_;
+    int64_t batchPerCore = 1;
+    uint32_t tailBatch = 0;
+    if (firstDimSize_ <= coreNum_) {
+        usedCoreNum = static_cast<uint32_t>(firstDimSize_);
+    } else {
+        batchPerCore = firstDimSize_ / coreNum_;
+        tailBatch = static_cast<uint32_t>(firstDimSize_ % coreNum_);
+    }
+
     workspacePerCore_ = secondDimSize_ * FP32_DTYPE_SIZE;
-    size_t usedWorkspaceSize = SYS_WORKSPACE_SIZE + usedCoreNum_ * workspacePerCore_;
+    size_t usedWorkspaceSize = SYS_WORKSPACE_SIZE + usedCoreNum * workspacePerCore_;
 
     tilingData_.set_firstDimSize(firstDimSize_);
     tilingData_.set_secondDimSize(secondDimSize_);
@@ -308,10 +301,10 @@ ge::graphStatus MoeFusedTopkTilingArch35::SetKernelTiling()
     tilingData_.set_isNorm(isNorm_);
     tilingData_.set_scale(scale_);
     tilingData_.set_groupEles(groupEles_);
-    tilingData_.set_blockNum(usedCoreNum_);
+    tilingData_.set_blockNum(usedCoreNum);
     tilingData_.set_ubFactorElement(ubFactorElement_);
-    tilingData_.set_batchPerCore(batchPerCore_);
-    tilingData_.set_tailBatch(tailBatch_);
+    tilingData_.set_batchPerCore(batchPerCore);
+    tilingData_.set_tailBatch(tailBatch);
     tilingData_.set_expertNum(expertNum_);
     tilingData_.set_tableDim(tableDim_);
     tilingData_.set_topkMaxValue(topkMaxValue_);
@@ -330,7 +323,7 @@ ge::graphStatus MoeFusedTopkTilingArch35::SetKernelTiling()
     size_t* workspaces = context_->GetWorkspaceSizes(1);
     OP_CHECK_NULL_WITH_CONTEXT(context_, workspaces);
     context_->SetTilingKey(tilingKey_);
-    context_->SetBlockDim(usedCoreNum_);
+    context_->SetBlockDim(usedCoreNum);
     workspaces[0] = usedWorkspaceSize;
     rawTilingData->SetDataSize(tilingData_.GetDataSize());
     TilingDataPrint();
@@ -340,8 +333,8 @@ ge::graphStatus MoeFusedTopkTilingArch35::SetKernelTiling()
 void MoeFusedTopkTilingArch35::TilingDataPrint()
 {
     OP_LOGD(context_->GetNodeName(), "arch35 tilingKey:           %lu", tilingKey_);
-    OP_LOGD(context_->GetNodeName(), "arch35 usedCoreNum:         %u", usedCoreNum_);
-    OP_LOGD(context_->GetNodeName(), "arch35 firstDimSize:        %u", tilingData_.get_firstDimSize());
+    OP_LOGD(context_->GetNodeName(), "arch35 usedCoreNum:         %u", tilingData_.get_blockNum());
+    OP_LOGD(context_->GetNodeName(), "arch35 firstDimSize:        %ld", tilingData_.get_firstDimSize());
     OP_LOGD(context_->GetNodeName(), "arch35 secondDimSize:       %u", tilingData_.get_secondDimSize());
     OP_LOGD(context_->GetNodeName(), "arch35 groupNum:            %u", tilingData_.get_groupNum());
     OP_LOGD(context_->GetNodeName(), "arch35 groupEles:           %u", tilingData_.get_groupEles());
@@ -359,7 +352,6 @@ ge::graphStatus MoeFusedTopkTilingArch35::Run()
                 OP_LOGE_WITHOUT_REPORT(context_->GetNodeName(), "GetShapeAttrsInfo failed."), return ge::GRAPH_FAILED);
 
     GetTilingKey();
-    GetUsedCore();
     OP_CHECK_IF(GetTopKTiling() != ge::GRAPH_SUCCESS,
                 OP_LOGE_WITHOUT_REPORT(context_->GetNodeName(), "GetTopKTiling failed."), return ge::GRAPH_FAILED);
     GetTmpBuffSize();
