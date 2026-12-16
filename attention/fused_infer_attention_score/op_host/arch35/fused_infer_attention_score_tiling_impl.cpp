@@ -1551,10 +1551,19 @@ ge::graphStatus FusedInferAttentionScoreTilingImpl::SetWorkspaceNormal(const Fia
     size_t sysWorkspaceSize = platformInfo_.defaultSysWorkspaceSize;
     size_t accumOutSize = 0;
     size_t logSumExpSize = 0;
+    uint32_t workspaceSOuter = sOuterFactor_;
     if (fiaInfo.isMaxWorkspace) { // 计算maxWorkSpaceSize时默认开启FD且使用最大核数进行归约
+        size_t fdRows = platformInfo_.aicNum;
+        if (fiaInfo.quantMode == FiaQuantMode::NO_QUANT && fiaInfo.ropeMode == RopeMode::NO_ROPE &&
+            fiaInfo.kvStorageMode == KvStorageMode::PAGE_ATTENTION &&
+            (fiaInfo.qLayout == FiaLayout::TND || (fiaInfo.pseShiftFlag && fiaInfo.s1Size == 1))) {
+            // TND 下沉时按最大 S1 分块预留。单 token 带 PSE 时也可能走 SplitS2，按 G 预留归约空间。
+            workspaceSOuter = SOUTER_64;
+            fdRows *= std::min(fiaInfo.gSize, SOUTER_64);
+        }
         auto vHeadSize = AlignUp(fiaInfo.vHeadDim, NUM_64);
-        accumOutSize = platformInfo_.aicNum * vHeadSize * sizeof(float);
-        logSumExpSize = platformInfo_.aicNum * BYTE_BLOCK * platformInfo_.cvRatio;
+        accumOutSize = fdRows * vHeadSize * sizeof(float);
+        logSumExpSize = fdRows * BYTE_BLOCK * platformInfo_.cvRatio;
     } else if (flashDecodeFlag_) {
         accumOutSize = faRunTilingAdapter_.inputParamsRegbase.get_accumOutSize() * sizeof(float);
         logSumExpSize = faRunTilingAdapter_.inputParamsRegbase.get_logSumExpSize() * sizeof(float);
@@ -1577,7 +1586,7 @@ ge::graphStatus FusedInferAttentionScoreTilingImpl::SetWorkspaceNormal(const Fia
     if (dVBasicBlock > DSIZE_256) {
         bmm2ResBlockSize = DSIZE_512;
     }
-    uint32_t s1BasicBlock = sOuterFactor_ * platformInfo_.cvRatio;
+    uint32_t s1BasicBlock = workspaceSOuter * platformInfo_.cvRatio;
     uint32_t calcTypeSize = sizeof(float);
     if ((!dnFlag_ && dSize > DSIZE_128) || (dnFlag_ && dSize > DSIZE_192)) {
         bmm2Bytes = s1BasicBlock * bmm2ResBlockSize * calcTypeSize;

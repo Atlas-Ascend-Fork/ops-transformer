@@ -112,13 +112,17 @@ ge::graphStatus PSEChecker::CheckPseShiftShape(const FiaTilingInfo& fiaInfo)
             actualSharedPrefixLen = fiaInfo.opParamInfo.actualSharedPrefixLen.tensor->GetData<int64_t>()[0];
         }
     }
+    // 下沉预估时 s2Size 为页表容量，PSE 末维下限留到实际 tiling 时校验。
+    const bool skipPseS2Check = fiaInfo.isMaxWorkspace && fiaInfo.kvStorageMode == KvStorageMode::PAGE_ATTENTION &&
+                                fiaInfo.quantMode == FiaQuantMode::NO_QUANT;
     if (pseShiftS1 > 1) {
         // P_S1 > 1分支
         if ((pseShiftBatch != 1 && pseShiftBatch != batchSize) || (pseShiftN != n1Size) || (pseShiftS1 < s1Size) ||
-            (pseShiftS2 < s2Size + actualSharedPrefixLen)) {
-            std::string reason = "The shape of pse_shift must be [1 or " + std::to_string(batchSize) + ", " +
-                                 std::to_string(n1Size) + ", >=" + std::to_string(s1Size) +
-                                 ", >=" + std::to_string(s2Size + actualSharedPrefixLen) + "]";
+            (!skipPseS2Check && pseShiftS2 < s2Size + actualSharedPrefixLen)) {
+            std::string reason =
+                "The shape of pse_shift must be [1 or " + std::to_string(batchSize) + ", " + std::to_string(n1Size) +
+                ", >=" + std::to_string(s1Size) +
+                (skipPseS2Check ? ", S2]" : ", >=" + std::to_string(s2Size + actualSharedPrefixLen) + "]");
             OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(fiaInfo.opName, "pse_shift", ToStringRaw(pseShiftShape).c_str(),
                                                   reason.c_str());
             return ge::GRAPH_FAILED;
@@ -126,10 +130,10 @@ ge::graphStatus PSEChecker::CheckPseShiftShape(const FiaTilingInfo& fiaInfo)
     } else {
         // P_S1 = 1分支
         if ((pseShiftBatch != 1 && pseShiftBatch != batchSize) || (pseShiftN != n1Size) || (pseShiftS1 != 1) ||
-            (pseShiftS2 < s2Size + actualSharedPrefixLen)) {
-            std::string reason = "The shape of pse_shift must be [1 or " + std::to_string(batchSize) + ", " +
-                                 std::to_string(n1Size) + ", 1, >=" + std::to_string(s2Size + actualSharedPrefixLen) +
-                                 "]";
+            (!skipPseS2Check && pseShiftS2 < s2Size + actualSharedPrefixLen)) {
+            std::string reason =
+                "The shape of pse_shift must be [1 or " + std::to_string(batchSize) + ", " + std::to_string(n1Size) +
+                ", 1" + (skipPseS2Check ? ", S2]" : ", >=" + std::to_string(s2Size + actualSharedPrefixLen) + "]");
             OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(fiaInfo.opName, "pse_shift", ToStringRaw(pseShiftShape).c_str(),
                                                   reason.c_str());
             return ge::GRAPH_FAILED;
