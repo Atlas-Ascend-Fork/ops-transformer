@@ -143,9 +143,20 @@ TEST_F(BlockSparseAttentionGradTilingTest, tiling_arch35_hif8_block64)
     RunArch35BnsdTilingCase(128, 128, 64, 64, ge::GRAPH_SUCCESS, 2, true);
 }
 
-TEST_F(BlockSparseAttentionGradTilingTest, tiling_arch35_hif8_block16)
+TEST_F(BlockSparseAttentionGradTilingTest, tiling_arch35_hif8_block32_96_128)
 {
-    RunArch35BnsdTilingCase(96, 96, 16, 16, ge::GRAPH_SUCCESS, 2, true);
+    RunArch35BnsdTilingCase(128, 128, 32, 32, ge::GRAPH_SUCCESS, 2, true);
+    RunArch35BnsdTilingCase(128, 128, 96, 96, ge::GRAPH_SUCCESS, 2, true);
+    RunArch35BnsdTilingCase(128, 128, 128, 128, ge::GRAPH_SUCCESS, 2, true);
+}
+
+TEST_F(BlockSparseAttentionGradTilingTest, tiling_arch35_hif8_rejects_block_not_multiple_of_32)
+{
+    // Kernel aligns HiF8 tiles to 32; 16-multiples that are not 32-multiples overrun baseM/baseN buffers.
+    const int64_t blocks[][2] = {{16, 16}, {48, 48}, {80, 80}, {112, 112}, {48, 64}, {64, 48}};
+    for (const auto& block : blocks) {
+        RunArch35BnsdTilingCase(96, 96, block[0], block[1], ge::GRAPH_FAILED, 2, true);
+    }
 }
 
 TEST_F(BlockSparseAttentionGradTilingTest, tiling_arch35_hif8_rejects_truncated_block_shape)

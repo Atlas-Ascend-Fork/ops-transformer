@@ -460,7 +460,7 @@ aclnnStatus aclnnBlockSparseAttentionGradV2(
 
 - **返回值**
 
-  返回aclnnStatus状态码，具体参见[aclnn返回码](../../../docs/zh/context/aclnn_return_code.md)。下表列出ACLNN层直接返回的参数错误。布局支持范围和Ascend 950 的块大小对齐要求会在ACLNN层校验，headDim、HiF8块大小限制和序列长度等条件还会在Tiling阶段校验。
+  返回aclnnStatus状态码，具体参见[aclnn返回码](../../../docs/zh/context/aclnn_return_code.md)。下表列出ACLNN层直接返回的参数错误。布局支持范围、headDim、HiF8块大小限制、序列长度及Ascend 950 的块大小对齐要求均在ACLNN层校验。
 
   <table>
     <thead>
@@ -553,6 +553,7 @@ aclnnStatus aclnnBlockSparseAttentionGradV2(
 - attentionOut和softmaxLse须来自同一次前向计算。反向使用相同的Q、K、V、缩放系数和掩码设置。
 - 在 <term>Ascend 950PR&950DT系列产品</term>上，BNSD/BSND的Q、K、V序列长度须相等，TND的Q、K、V总token数须相等。
 - TND布局时，两个长度数组均须包含batch个元素，各样本按batch顺序沿token轴拼接。例如，某一侧的两个样本分别有64、96 个token，Atlas A2/A3训练系列产品传 [64, 96]，Ascend 950PR&950DT系列产品传 [64, 160]。950 的数组恰好包含B个累计结束位置，省略起始偏移0；Q、KV数组的末项分别须等于query、key的T轴长度。BNSD/BSND布局直接使用shape中的S轴长度。
+- HiF8路径中blockShapeOptional的blockShapeX和blockShapeY均须为 32 的倍数，且在 [32, 128] 范围内。
 - 块稀疏掩码的qBlockNum = ceilDiv(maxQSeqLength, blockShapeX)，kvBlockNum = ceilDiv(maxKvSeqLength, blockShapeY)。BNSD/BSND取各自shape的S轴作为最大序列长度，TND取对应方向的最大单样本长度，累计长度须先差分。序列长度无需整除块大小，尾块只覆盖剩余token。
 
 - 原接口与V2的块稀疏mask的shape、0/1 语义及Q头维一致；HiF8不要求更换mask规格。原接口与V2均只接受BOOL、UINT8，不接受INT8；BOOL输入在Host调度中转换为UINT8，底层算子注册类型保持UINT8。
@@ -796,9 +797,9 @@ int main() {
     }
 
     // 10. 调用第二段接口: 执行计算
-    LOG_PRINT("Calling aclnnBlockSparseAttentionGrad...\n");
+    LOG_PRINT("Calling aclnnBlockSparseAttentionGradV2...\n");
     ret = aclnnBlockSparseAttentionGradV2(workspaceAddr, workspaceSize, executor, stream);
-    CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclnnBlockSparseAttentionGrad failed. ERROR: %d\n", ret); return ret);
+    CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclnnBlockSparseAttentionGradV2 failed. ERROR: %d\n", ret); return ret);
 
     // 11. 同步Stream，等待任务执行结束
     ret = aclrtSynchronizeStream(stream);
