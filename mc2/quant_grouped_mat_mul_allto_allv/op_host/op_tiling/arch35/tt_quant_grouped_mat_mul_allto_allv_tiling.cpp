@@ -58,10 +58,10 @@ ge::graphStatus TTQuantGroupedMatmulAllToAllvTiling::GetWorkspaceSize()
 
 uint64_t TTQuantGroupedMatmulAllToAllvTiling::GetTilingKey() const
 {
-    uint8_t commMode = 0;
-    if (QuantGroupedMatmulAllToAllvTilingCommon::QuantGetAndConvertCommMode(context_, commMode) != ge::GRAPH_SUCCESS) {
-        return ge::GRAPH_FAILED;
-    }
+    // 框架在各校验阶段全部成功后调用本接口，返回值直接 SetTilingKey 且不做错误检查，
+    // 原 return GRAPH_FAILED(-1) 会被当作合法 tiling key 使用；comm_mode 统一经
+    // GetCommModeOrDefault 取值（入口缓存优先，失败按引擎默认 ai_cpu 兜底）
+    const uint8_t commMode = GetCommModeOrDefault();
     // TT 量化实例恒走原通路（MIX_AIC_1_2，AIC 计算 + AIV 通信）
     const uint64_t tilingKey = GET_TPL_TILING_KEY(localParams_.hasSharedMm, localParams_.isGmmWeightTrans,
                                                   localParams_.isMmWeightTrans, commMode, false);

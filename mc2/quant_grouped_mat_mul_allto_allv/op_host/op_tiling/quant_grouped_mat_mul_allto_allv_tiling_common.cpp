@@ -835,6 +835,18 @@ bool QuantGroupedMatmulAllToAllvTilingCommon::IsCcuCommEngine() const
     return (ResolveCommMode(commMode) == ge::GRAPH_SUCCESS) && (commMode == Mc2Comm::COMM_MODE_CCU);
 }
 
+// GetTilingKey 专用取值入口：DoOpTiling 入口缓存优先；未缓存的独立调用与 SetHcclTiling/
+// IsCcuCommEngine 同口径容忍解析；仅解析失败因 GetTilingKey 无报错通道（返回值直接
+// SetTilingKey 且框架不检查错误）按引擎默认 ai_cpu 兜底，保证永不返回 GRAPH_FAILED(-1)
+uint8_t QuantGroupedMatmulAllToAllvTilingCommon::GetCommModeOrDefault() const
+{
+    uint8_t commMode = resolvedCommMode_;
+    if (!commModeResolved_ && ResolveCommMode(commMode) != ge::GRAPH_SUCCESS) {
+        commMode = Mc2Comm::COMM_MODE_AICPU;
+    }
+    return commMode;
+}
+
 namespace {
 // 按expertNum将本地ep个专家分批，逐轮逐peer计算AlltoAllv通信字节数并取最大值：
 // 单次(卡对卡)发送量／接收量 = yRowBytes × 该批[start, end)专家对单个peer的发送／接收token行数；
@@ -953,9 +965,6 @@ ge::graphStatus QuantGroupedMatmulAllToAllvTilingCommon::DoQuantGMMTiling()
         expertNum_ == 0,
         OP_LOGE_FOR_INVALID_VALUE(opName_, "expertNum_", std::to_string(expertNum_).c_str(), "positive value"),
         return ge::GRAPH_FAILED);
-    expertNum_ = Ops::Base::CeilDiv(localParams_.ep, expertNum_) > MAX_HCCL_HANDLE_NUM ?
-                     Ops::Base::CeilDiv(localParams_.ep, static_cast<uint64_t>(MAX_HCCL_HANDLE_NUM)) :
-                     expertNum_;
     MC2_CHECK_LOG_RET(opName_, gmmTile.SetGroupExpertInputParameters(localParams_, mMaxSize, expertNum_));
     MC2_CHECK_LOG_RET(opName_, gmmTile.Process());
     localTilingData_.gmmBaseTiling = gmmTile.GetGmmQuantTilingAdapterData();
@@ -1215,19 +1224,6 @@ ge::graphStatus QuantGroupedMatmulAllToAllvTilingCommon::GetWorkspaceSize()
     OP_LOGD(opName_, "Workspaces[0] size=%ld", workspaces[0]);
 
     return ge::GRAPH_SUCCESS;
-}
-
-uint64_t QuantGroupedMatmulAllToAllvTilingCommon::GetTilingKey() const
-{
-    uint8_t commMode = 0;
-    if (QuantGetAndConvertCommMode(context_, commMode) != ge::GRAPH_SUCCESS) {
-        return ge::GRAPH_FAILED;
-    }
-    const uint64_t tilingKey = GET_TPL_TILING_KEY(localParams_.hasSharedMm, localParams_.isGmmWeightTrans,
-                                                  localParams_.isMmWeightTrans, commMode);
-    OP_LOGD(opName_, "GET_TPL_TILING_KEY: [%d,%d,%d,%d], TilingKey is [%lu].", localParams_.hasSharedMm,
-            localParams_.isGmmWeightTrans, localParams_.isMmWeightTrans, commMode, tilingKey);
-    return tilingKey;
 }
 
 } // namespace Mc2Tiling

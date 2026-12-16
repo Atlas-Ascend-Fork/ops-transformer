@@ -714,10 +714,10 @@ ge::graphStatus MxQuantGroupedMatmulAllToAllvTiling::SetGmmA2avWorkspaceInfo()
 
 uint64_t MxQuantGroupedMatmulAllToAllvTiling::GetTilingKey() const
 {
-    uint8_t commMode = 0;
-    if (QuantGroupedMatmulAllToAllvTilingCommon::QuantGetAndConvertCommMode(context_, commMode) != ge::GRAPH_SUCCESS) {
-        return ge::GRAPH_FAILED;
-    }
+    // 框架在各校验阶段全部成功后调用本接口，返回值直接 SetTilingKey 且不做错误检查，
+    // 原 return GRAPH_FAILED(-1) 会被当作合法 tiling key 使用；comm_mode 统一经
+    // GetCommModeOrDefault 取值（入口缓存优先，失败按引擎默认 ai_cpu 兜底）
+    const uint8_t commMode = GetCommModeOrDefault();
     // apace 融合通路按 CheckApaceImplCapable 动态选路：命中时编码 USING=1，
     // 对应 kernel 组合经 tiling key 的 ASCENDC_TPL_KERNEL_TYPE_SEL 声明 AIC_ONLY
     // 任务类型（GMM 走 GroupedMatmulKernel，AllToAllV 在 AIC 核内经 Hccl 提交）

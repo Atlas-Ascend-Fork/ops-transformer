@@ -112,7 +112,6 @@ protected:
     ge::graphStatus DoOpTiling() override;
     ge::graphStatus PostTiling() override;
     ge::graphStatus GetWorkspaceSize() override;
-    uint64_t GetTilingKey() const override;
     virtual ge::graphStatus CheckAndSetInputOutputInfo();
     ge::graphStatus InitTilingContextParameters(); // set默认值，当前不支持功能参数
     ge::graphStatus SetTilingCommonInfo();
@@ -124,6 +123,7 @@ protected:
     // 未经过入口缓存的路径（如MTE的SetTilingCommonInfo）由IsCcuCommEngine容忍解析
     ge::graphStatus ResolveCommMode(uint8_t& commMode) const;
     bool IsCcuCommEngine() const; // 是否CCU引擎：优先用入口缓存，否则容忍解析（失败视为非CCU）
+    uint8_t GetCommModeOrDefault() const; // GetTilingKey 取值入口：缓存优先，容忍解析，失败兜底
     // CCU引擎下逐轮逐peer校验本卡与对端卡AlltoAllv发送量与接收量均不超过256MB，超限报错拦截；
     // 切分为rank无关的固定均分（见SetTilingCommonInfo），非CCU引擎直接放行
     ge::graphStatus CheckCcuCommSizeLimit();
