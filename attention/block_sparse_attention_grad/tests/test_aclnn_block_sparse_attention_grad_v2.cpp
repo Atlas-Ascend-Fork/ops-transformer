@@ -145,6 +145,62 @@ int main()
                 result = 1;
             }
         }
+        auto callV2 = [&](const aclTensor* q, const aclTensor* k, const aclTensor* v, aclTensor* out,
+                          const aclTensor* lseArg, const aclTensor* maskArg, const aclIntArray* blockArg, char* qLayout,
+                          char* kvLayout, const aclIntArray* qSeqs, const aclIntArray* kvSeqs, int64_t maskType,
+                          int64_t mode, const std::array<const aclTensor*, 6>& scaleArgs) {
+            uint64_t ws = 0;
+            aclOpExecutor* exec = nullptr;
+            return aclnnBlockSparseAttentionGradV2GetWorkspaceSize(
+                q, q, k, v, out, lseArg, maskArg, nullptr, blockArg, qSeqs, kvSeqs, scaleArgs[0], scaleArgs[1],
+                scaleArgs[2], scaleArgs[3], scaleArgs[4], scaleArgs[5], qLayout, kvLayout, 4, maskType, 0.125,
+                2147483647, 2147483647, mode, out, out, out, &ws, &exec);
+        };
+        auto expectInvalid = [&](const char* name, aclnnStatus status) {
+            if (status == ACLNN_ERR_PARAM_INVALID) {
+                ++passed;
+            } else {
+                std::fprintf(stderr, "%s: expected 161002, got %d\n", name, status);
+                result = 1;
+            }
+        };
+        int64_t block32Dims[] = {32, 32};
+        auto* block32 = aclCreateIntArray(block32Dims, 2);
+        auto* q64 = descriptors.Make(ACL_FLOAT16, {1, 4, 64, 128});
+        auto* kv96 = descriptors.Make(ACL_FLOAT16, {1, 4, 96, 128});
+        auto* lse64 = descriptors.Make(ACL_FLOAT, {1, 4, 64});
+        expectInvalid(
+            "BNSD unequal query/kv sequence length",
+            callV2(q64, kv96, kv96, q64, lse64, mask, block32, layout, layout, nullptr, nullptr, 0, 0, noScales));
+        auto* headDim64 = descriptors.Make(ACL_FLOAT16, {1, 4, 64, 64});
+        expectInvalid("headDim must be 128 on Ascend 950",
+                      callV2(headDim64, headDim64, headDim64, headDim64, lse64, mask, block32, layout, layout, nullptr,
+                             nullptr, 0, 0, noScales));
+        expectInvalid("maskType=1 on Ascend 950", callV2(fp16, fp16, fp16, fp16, lse, mask, block, layout, layout,
+                                                         nullptr, nullptr, 1, 0, noScales));
+        for (int64_t badBlock : {16, 48, 80, 112}) {
+            int64_t dims[] = {badBlock, badBlock};
+            auto* badBlockArray = aclCreateIntArray(dims, 2);
+            expectInvalid("HiF8 blockShape not multiple of 32", callV2(hif8, hif8, hif8, bf16, lse, mask, badBlockArray,
+                                                                       layout, layout, nullptr, nullptr, 0, 5, scales));
+            aclDestroyIntArray(badBlockArray);
+        }
+        auto* tndQ = descriptors.Make(ACL_FLOAT16, {160, 1, 128});
+        auto* tndLse = descriptors.Make(ACL_FLOAT, {160, 1});
+        char tnd[] = "TND";
+        int64_t cumulativeBadDims[] = {64, 128};
+        int64_t sampleLengthDims[] = {32, 96};
+        auto* cumulativeBad = aclCreateIntArray(cumulativeBadDims, 2);
+        auto* sampleLengths = aclCreateIntArray(sampleLengthDims, 2);
+        expectInvalid("TND cumulative array last element != T",
+                      callV2(tndQ, tndQ, tndQ, tndQ, tndLse, mask, block32, tnd, tnd, cumulativeBad, cumulativeBad, 0,
+                             0, noScales));
+        expectInvalid("TND per-sample lengths instead of cumulative",
+                      callV2(tndQ, tndQ, tndQ, tndQ, tndLse, mask, block32, tnd, tnd, sampleLengths, sampleLengths, 0,
+                             0, noScales));
+        aclDestroyIntArray(cumulativeBad);
+        aclDestroyIntArray(sampleLengths);
+        aclDestroyIntArray(block32);
         aclDestroyIntArray(block);
     } catch (const std::exception& error) {
         std::fprintf(stderr, "%s\n", error.what());
@@ -152,6 +208,6 @@ int main()
     }
     aclrtResetDevice(0);
     aclFinalize();
-    std::printf("API rejection checks passed: %d/41\n", passed);
-    return result == 0 && passed == 41 ? 0 : 1;
+    std::printf("API rejection checks passed: %d/50\n", passed);
+    return result == 0 && passed == 50 ? 0 : 1;
 }

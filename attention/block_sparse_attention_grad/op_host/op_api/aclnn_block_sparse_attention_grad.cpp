@@ -81,7 +81,7 @@ static aclnnStatus CheckMandatoryTensors(const aclTensor* dout, const aclTensor*
     return ACLNN_SUCCESS;
 }
 
-static aclnnStatus ParseBlockShape(const aclIntArray* blockShapeOptional)
+static aclnnStatus ParseBlockShape(const aclIntArray* blockShapeOptional, bool isHif8)
 {
     if (blockShapeOptional == nullptr) {
         OP_LOGE(ACLNN_ERR_PARAM_NULLPTR, "blockShapeOptional is null.");
@@ -113,6 +113,17 @@ static aclnnStatus ParseBlockShape(const aclIntArray* blockShapeOptional)
                 "Ascend 950 requires blockShapeOptional values to be multiples of 16, got [%ld, %ld].", data[0],
                 data[1]);
         return ACLNN_ERR_PARAM_INVALID;
+    }
+
+    // HiF8 kernels align tiles to 32, so larger 16-multiples (16/48/80/112) overrun the baseM/baseN buffers.
+    if (isHif8) {
+        auto validHif8Block = [](int64_t value) { return value >= 32 && value <= 128 && value % 32 == 0; };
+        if (!validHif8Block(data[0]) || !validHif8Block(data[1])) {
+            OP_LOGE(ACLNN_ERR_PARAM_INVALID,
+                    "For HiF8, blockShapeOptional values must be multiples of 32 in [32, 128], got [%ld, %ld].",
+                    data[0], data[1]);
+            return ACLNN_ERR_PARAM_INVALID;
+        }
     }
 
     return ACLNN_SUCCESS;
@@ -271,6 +282,25 @@ static aclnnStatus ValidateParams(const BSAGParams& params)
                    "The dim 3 of value and dvOut must be the same.");
     }
 
+    // Ascend 950 (arch35) constraints; reject them here instead of letting the tiling fail later.
+    const bool isAscend950 = op::GetCurrentPlatformInfo().GetCurNpuArch() == NpuArch::DAV_3510;
+    if (isAscend950) {
+        // Head dim is the last axis for BNSD/BSND (D in [B,N,S,D] / [B,S,N,D]) and axis 2 for TND ([T,N,D]).
+        const int64_t headDimAxis = qLayout == "TND" ? 2 : 3;
+        constexpr int64_t supportedHeadDim = 128;
+        CHECK_COND(queryShape.GetDim(headDimAxis) == supportedHeadDim &&
+                       keyShape.GetDim(headDimAxis) == supportedHeadDim &&
+                       valueShape.GetDim(headDimAxis) == supportedHeadDim,
+                   ACLNN_ERR_PARAM_INVALID, "Ascend 950 requires headDim to be 128 for query, key and value.");
+        // Per-sample sequence axis: S for BNSD/BSND, total token count (T) for TND.
+        const int64_t seqAxis = qLayout == "TND" ? 0 : (qLayout == "BNSD" ? 2 : 1);
+        CHECK_COND(
+            queryShape.GetDim(seqAxis) == keyShape.GetDim(seqAxis) &&
+                queryShape.GetDim(seqAxis) == valueShape.GetDim(seqAxis),
+            ACLNN_ERR_PARAM_INVALID,
+            "Ascend 950 requires query, key and value to have the same sequence length (TND: total token count).");
+    }
+
     if (params.maskType == 0) {
         CHECK_COND(params.attenMaskOptional == nullptr, ACLNN_ERR_PARAM_INVALID,
                    "attenMaskOptional must be nullptr when maskType=0.");
@@ -315,7 +345,22 @@ static aclnnStatus ValidateParams(const BSAGParams& params)
         return ACLNN_ERR_PARAM_INVALID;
     }
 
-    return ParseBlockShape(params.blockShapeOptional);
+    // Ascend 950 (A5) TND length arrays are cumulative end positions, so the last entry must be the full token
+    // count. A2/A3 behavior stays unchanged.
+    if (isAscend950 && qLayout == "TND") {
+        const uint64_t qLenSize = params.actualSeqLengthsOptional->Size();
+        const uint64_t kvLenSize = params.actualSeqLengthsKvOptional->Size();
+        CHECK_COND(qLenSize > 0 && kvLenSize > 0, ACLNN_ERR_PARAM_INVALID,
+                   "actualSeqLengths arrays must not be empty for TND layout on Ascend 950.");
+        CHECK_COND((*params.actualSeqLengthsOptional)[qLenSize - 1] == queryShape.GetDim(0), ACLNN_ERR_PARAM_INVALID,
+                   "The last element of actualSeqLengthsOptional (%ld) must equal the total query token count (%ld).",
+                   (*params.actualSeqLengthsOptional)[qLenSize - 1], queryShape.GetDim(0));
+        CHECK_COND((*params.actualSeqLengthsKvOptional)[kvLenSize - 1] == keyShape.GetDim(0), ACLNN_ERR_PARAM_INVALID,
+                   "The last element of actualSeqLengthsKvOptional (%ld) must equal the total key token count (%ld).",
+                   (*params.actualSeqLengthsKvOptional)[kvLenSize - 1], keyShape.GetDim(0));
+    }
+
+    return ParseBlockShape(params.blockShapeOptional, isHif8);
 }
 
 static aclnnStatus MakeContiguous(const aclTensor*& dout, const aclTensor*& query, const aclTensor*& key,
