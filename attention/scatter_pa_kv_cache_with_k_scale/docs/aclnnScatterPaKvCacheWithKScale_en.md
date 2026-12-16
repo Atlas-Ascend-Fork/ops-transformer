@@ -4,6 +4,9 @@
 
 ## Applicable Products
 
+<!-- npu="960" id9 -->
+- <term>Ascend 960DT products</term>: Supported
+<!-- end id9 -->
 <!-- npu="950" id1 -->
 - <term>Ascend 950PR&950DT products</term>: Supported
 <!-- end id1 -->
@@ -61,8 +64,8 @@
     - block_idx: index of the block that slot_mapping maps to.
     - block_offset: offset within the block.
 
-<!-- npu="950" id7 -->
-- <term>Ascend 950PR&950DT products</term>: Only use case 1 is supported.
+<!-- npu="950,960" id7 -->
+- <term>Ascend 960DT products</term> and <term>Ascend 950PR&950DT products</term>: Only use case 1 is supported.
 
 <!-- end id7 -->
 
@@ -70,7 +73,7 @@
 
 Each operator uses a [two-phase API](../../../docs/en/context/two_phase_api.md). First call the "aclnnScatterPaKvCacheWithKScaleGetWorkspaceSize" API to obtain the workspace size required for the computation and the executor that contains the operator computation process, and then call the "aclnnScatterPaKvCacheWithKScale" API to execute the computation.
 
-```Cpp
+```cpp
 aclnnStatus aclnnScatterPaKvCacheWithKScaleGetWorkspaceSize(
   const aclTensor   *key,
   const aclTensor   *value,
@@ -84,7 +87,7 @@ aclnnStatus aclnnScatterPaKvCacheWithKScaleGetWorkspaceSize(
   aclOpExecutor    **executor)
 ```
 
-```Cpp
+```cpp
 aclnnStatus aclnnScatterPaKvCacheWithKScale(
   void          *workspace,
   uint64_t       workspaceSize,
@@ -324,8 +327,8 @@ aclnnStatus aclnnScatterPaKvCacheWithKScale(
 
 The following sample code is for reference only. For details about compilation and execution, see [Compile and Run Samples](../../../docs/en/context/compile_and_run_sample.md).
 
-<!-- npu="950" id8 -->
-- <term>Ascend 950PR&950DT products</term>:
+<!-- npu="950,960" id8 -->
+- <term>Ascend 950PR&950DT products</term> and <term>Ascend 960DT products</term>:
 
   ```c++
   #include <iostream>

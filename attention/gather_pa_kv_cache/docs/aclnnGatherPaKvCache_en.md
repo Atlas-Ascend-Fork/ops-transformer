@@ -4,6 +4,9 @@
 
 ## Applicable Products
 
+<!-- npu="960" id9 -->
+- <term>Ascend 960DT products</term>: Supported
+<!-- end id9 -->
 <!-- npu="950" id1 -->
 - <term>Ascend 950PR&950DT products</term>: Supported
 <!-- end id1 -->
@@ -32,7 +35,7 @@
   - If isSeqLensCumsum is false, the cumulative sum of all values in seqLens is the size of the first dimension of keyRef/valueRef: keyRef[dim0] = sum(seqLens)
 
   The constraints on **keyRef** and **valueRef** are as follows:
-  - Keep the size of each token within 148k. For example, for the fp16/bf16 data type, set num_heads *head_size(keyRef/valueRef) to 128*576.
+  - Keep the size of each token within 148KB. For example, for the fp16/bf16 data type, set num_heads * head_size(keyRef/valueRef) to 128 * 576.
   - To ensure that keyRef/valueRef come entirely from the actual elements in the Cache, blockTables must satisfy the coverage condition: for each batch `i`, let `length[i]` denote the sequence length of that batch (`length[i] = seqLens[i]` when isSeqLensCumsum is false; `length[i] = seqLens[i + 1] - seqLens[i]` when isSeqLensCumsum is true), and let `tableStart[i]` denote the starting table column offset (0 when seqOffsetOptional is not passed in; `seqOffsetOptional[i] / block_size` using integer division when passed in). `tableStart[i] >= 0` and `tableStart[i] + ceil(length[i] / block_size) <= block_indices` must be satisfied.
 
 - Example:
@@ -53,7 +56,7 @@
 
 Each operator uses a [two-phase API](../../../docs/en/context/two_phase_api.md). Call the "aclnnGatherPaKvCacheGetWorkspaceSize" API first to obtain the workspace size required for the computation and the executor that contains the computation flow of the operator, and then call the "aclnnGatherPaKvCache" API to execute the computation.
 
-```Cpp
+```cpp
 aclnnStatus aclnnGatherPaKvCacheGetWorkspaceSize(
   const aclTensor *keyCache,
   const aclTensor *valueCache,
@@ -68,7 +71,7 @@ aclnnStatus aclnnGatherPaKvCacheGetWorkspaceSize(
   aclOpExecutor  **executor)
 ```
 
-```Cpp
+```cpp
 aclnnStatus aclnnGatherPaKvCache(
   void          *workspace,
   uint64_t       workspaceSize,
@@ -107,7 +110,7 @@ aclnnStatus aclnnGatherPaKvCache(
       <td class="tg-0pky">Input</td>
       <td class="tg-0pky">Indicates the key vector cache stored in the current layer.</td>
       <td class="tg-0pky">When cacheMode is "Norm", the shape is [num_blocks, block_size, num_heads, head_size_k], and the data format must be ND.<br>When cacheMode is "PA_NZ", the shape is [num_blocks, num_heads * head_size_k // elenum_aligned, block_size, elenum_aligned] (b8 case: elenum_aligned=32; b16 case: 16; b32 case: 8. b8 indicates that the bit width of each data element is 8bit, such as INT8; b16 indicates that the bit width of each data element is 16bit, such as INT16; b32 indicates that the bit width of each data element is 32bit, such as INT32), and the data format must be FRACTAL_NZ.</td>
-      <td class="tg-0pky">INT8, FLOAT16, BFLOAT16, FLOAT, UINT8, INT16, UINT16, INT32, UINT32, HIFLOAT8, FLOAT8_E5M2, FLOAT8_E4M3FN</td>
+      <td class="tg-0pky">INT8, FLOAT16, BFLOAT16, FLOAT, UINT8, INT16, UINT16, INT32, UINT32, HIFLOAT8, FLOAT8_E5M2, FLOAT8_E4M3FN, FLOAT4_E1M2, FLOAT4_E2M1, HIFLOAT4</td>
       <td class="tg-0pky">ND, FRACTAL_NZ</td>
       <td class="tg-0pky">4</td>
       <td class="tg-0pky">√</td>
@@ -117,7 +120,7 @@ aclnnStatus aclnnGatherPaKvCache(
       <td class="tg-0pky">Input</td>
       <td class="tg-0pky">Indicates the value vector cache stored in the current layer.</td>
       <td class="tg-0pky">When cacheMode is "Norm", shape is [num_blocks, block_size, num_heads, head_size_v], and the data format must be ND.<br>When cacheMode is "PA_NZ", shape is [num_blocks, num_heads * head_size_v // elenum_aligned, block_size, elenum_aligned] (In the b8 use case, elenum_aligned=32; in the b16 use case, elenum_aligned=16; in the b32 use case, elenum_aligned=8. b8 indicates that the bit width of each data element is 8 bit, such as INT8; b16 indicates that the bit width of each data element is 16 bit, such as INT16; b32 indicates that the bit width of each data element is 32 bit, such as INT32), and the data format must be FRACTAL_NZ.</td>
-      <td class="tg-0pky">INT8, FLOAT16, BFLOAT16, FLOAT, UINT8, INT16, UINT16, INT32, UINT32, HIFLOAT8, FLOAT8_E5M2, FLOAT8_E4M3FN</td>
+      <td class="tg-0pky">INT8, FLOAT16, BFLOAT16, FLOAT, UINT8, INT16, UINT16, INT32, UINT32, HIFLOAT8, FLOAT8_E5M2, FLOAT8_E4M3FN, FLOAT4_E1M2, FLOAT4_E2M1, HIFLOAT4</td>
       <td class="tg-0pky">ND, FRACTAL_NZ</td>
       <td class="tg-0pky">4</td>
       <td class="tg-0pky">√</td>
@@ -215,15 +218,17 @@ aclnnStatus aclnnGatherPaKvCache(
   </tbody>
   </table>
 
-  <!-- npu="950" id7 -->
-  - <term>Ascend 950PR&950DT products</term>:
+  <!-- npu="950,960" id7 -->
+  - <term>Ascend 960DT products</term> and <term>Ascend 950PR&950DT products</term>:
     - The combination of keyCache in FLOAT8_E4M3FN and valueCache in FLOAT16 or BFLOAT16 is supported.
+    - <term>Ascend 960DT products</term>: The FLOAT4_E1M2, FLOAT4_E2M1, and HIFLOAT4 data types are supported for keyCache, valueCache, keyRef, and valueRef. When these three data types are used, the last dimension of keyRef and valueRef (head_size) must be an even number, and when cacheMode is "PA_NZ", the last dimension of keyCache and valueCache (elenum_aligned) must be 64.
+    - <term>Ascend 950PR&950DT products</term>: The FLOAT4_E1M2, FLOAT4_E2M1, and HIFLOAT4 data types are not supported for keyCache, valueCache, keyRef, and valueRef.
     - When the blockTables width does not satisfy the coverage condition in the feature description (the starting table column offset plus the number of blocks required by the batch exceeds the blockTables width), tokens corresponding to logical blocks beyond the blockTables width will be zero-filled and written to keyRef/valueRef; blocks whose blockId is out of range (beyond [0, num_blocks)) are also zero-filled. This behavior is undefined on other product paths. Ensure that blockTables satisfies the coverage condition.
   <!-- end id7 -->
   <!-- npu="A3,910b" id8 -->
   - <term>Atlas A2 products</term>, <term>Atlas A3 products</term>:
     - cacheMode supports only "Norm", and keyCache and valueCache support only the ND format.
-    - The input keyCache, valueCache, keyRef, and valueRef do not support the FLOAT, UINT8, INT16, UINT16, INT32, UINT32, HIFLOAT8, FLOAT8_E5M2, and FLOAT8_E4M3FN data types.
+    - The input keyCache, valueCache, keyRef, and valueRef do not support the FLOAT, UINT8, INT16, UINT16, INT32, UINT32, HIFLOAT8, FLOAT8_E5M2, FLOAT8_E4M3FN, FLOAT4_E1M2, FLOAT4_E2M1, and HIFLOAT4 data types.
     - The input blockTables, seqLens, and seqOffsetOptional do not support the INT64 data type.
 
   <!-- end id8 -->
@@ -313,7 +318,7 @@ aclnnStatus aclnnGatherPaKvCache(
 
 The following sample code is for reference only. For details about compilation and execution, see [Compile and Run Samples](../../../docs/en/context/compile_and_run_sample.md).
 
-```Cpp
+```cpp
 #include <iostream>
 #include <vector>
 #include "acl/acl.h"

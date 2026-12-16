@@ -2,6 +2,9 @@
 
 ## 产品支持情况
 
+<!-- npu="960" id13 -->
+- <term>Ascend 960DT系列产品</term>：支持
+<!-- end id13 -->
 <!-- npu="950" id1 -->
 - <term>Ascend 950PR&950DT系列产品</term>：支持
 <!-- end id1 -->
@@ -128,8 +131,8 @@
 <!-- npu="A3,910b" id7 -->
 - <term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>：仅支持场景一、二、四、五、六、七。
 <!-- end id7 -->
-<!-- npu="950" id8 -->
-- <term>Ascend 950PR&950DT系列产品</term>：仅支持场景一、二、三、四、五。
+<!-- npu="950,960" id8 -->
+- <term>Ascend 960DT系列产品</term>、<term>Ascend 950PR&950DT系列产品</term>：仅支持场景一、二、三、四、五。
 
 <!-- end id8 -->
 
@@ -194,7 +197,7 @@ aclnnStatus aclnnScatterPaKvCache(
       <td class="tg-0pky">输入</td>
       <td class="tg-0pky">待更新的key值，当前step多个token的key。</td>
       <td class="tg-0pky">不支持空Tensor（例外情况见约束说明）。</td>
-      <td class="tg-0pky">FLOAT16、FLOAT、BFLOAT16、INT8、UINT8、INT16、UINT16、INT32、UINT32、HIFLOAT8、FLOAT8_E5M2、FLOAT8_E4M3FN、FLOAT4_E1M2、FLOAT4_E2M1</td>
+      <td class="tg-0pky">FLOAT16、FLOAT、BFLOAT16、INT8、UINT8、INT16、UINT16、INT32、UINT32、HIFLOAT8、FLOAT8_E5M2、FLOAT8_E4M3FN、FLOAT4_E1M2、FLOAT4_E2M1、HIFLOAT4</td>
       <td class="tg-0pky">ND</td>
       <td class="tg-0pky">3-4</td>
       <td class="tg-0pky">√</td>
@@ -334,11 +337,15 @@ aclnnStatus aclnnScatterPaKvCache(
   <!-- npu="A3,910b" id9 -->
   - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：
 
-    - 输入key、keyCacheRef、value、valueCacheRef仅支持FLOAT16、BFLOAT16、INT8数据类型，不支持FLOAT、UINT8、INT16、UINT16、INT32、UINT32、HIFLOAT8、FLOAT8_E5M2、FLOAT8_E4M3FN、FLOAT4_E1M2、FLOAT4_E2M1。
+    - 输入key、keyCacheRef、value、valueCacheRef仅支持FLOAT16、BFLOAT16、INT8数据类型，不支持FLOAT、UINT8、INT16、UINT16、INT32、UINT32、HIFLOAT8、FLOAT8_E5M2、FLOAT8_E4M3FN、FLOAT4_E1M2、FLOAT4_E2M1、HIFLOAT4。
 
   <!-- end id9 -->
+  <!-- npu="960" id15 -->
+  - <term>Ascend 960DT系列产品</term>：支持参数表中列出的全部数据类型；其中FLOAT4_E1M2、FLOAT4_E2M1、HIFLOAT4仅场景一、场景二且scatterMode为"None"时支持，且k_head_size和v_head_size必须为偶数。
+
+  <!-- end id15 -->
   <!-- npu="950" id10 -->
-  - <term>Ascend 950PR&950DT系列产品</term>：支持参数表中列出的全部数据类型；其中FLOAT4_E1M2、FLOAT4_E2M1仅场景一、场景二且scatterMode为"None"时支持。
+  - <term>Ascend 950PR&950DT系列产品</term>：不支持HIFLOAT4数据类型；支持参数表中列出的其他数据类型，其中FLOAT4_E1M2、FLOAT4_E2M1仅场景一、场景二且scatterMode为"None"时支持，且k_head_size和v_head_size必须为偶数。
 
   <!-- end id10 -->
 
@@ -430,7 +437,7 @@ aclnnStatus aclnnScatterPaKvCache(
 - 确定性计算：
   - aclnnScatterPaKvCache默认确定性实现。
 - key、value、keyCacheRef、valueCacheRef的数据类型必须一致。
-- 当cacheModeOptional为“PA_NZ”时key、keyCacheRef和value、valueCacheRef的数据类型可以不一致。
+- 当cacheModeOptional为"PA_NZ"时key、keyCacheRef和value、valueCacheRef的数据类型可以不一致。
 - slotMapping、compressLensOptional、compressSeqOffsetOptional、seqLensOptional的数据类型必须一致（对应场景一）。
 - slotMapping的取值范围[0,num_blocks*block_size-1]，且slotMapping内的元素值保证不重复，重复时不保证正确性。
 - 当key和value都是3维，则key和value的前两维shape必须相同。
@@ -443,14 +450,14 @@ aclnnStatus aclnnScatterPaKvCache(
   - 场景三、场景五（scatterModeOptional为"Rope"时）：每个batch/head的写入长度为seqLensOptional[i] - compressLensOptional[i] + 1（含1个均值token），元素值必须满足公式：reduceSum(seqLensOptional[i] - compressLensOptional[i] + 1) <= num_blocks * block_size。
   - 场景四（scatterModeOptional为"Alibi"时）：每个batch/head的写入长度为compressLensOptional[i]，元素值必须满足公式：reduceSum(compressLensOptional[i]) <= num_blocks * block_size。
   - 场景五（scatterModeOptional为"Omni"时）：每个batch/head的写入长度为seqLensOptional[i] - compressLensOptional[i]，元素值必须满足公式：reduceSum(seqLensOptional[i] - compressLensOptional[i]) <= num_blocks * block_size。
-- 当cacheModeOptional为“PA_NZ”时，keyCacheRef和valueCacheRef的倒数第二维必须小于UINT16_MAX（对应场景一）。
+- 当cacheModeOptional为"PA_NZ"时，keyCacheRef和valueCacheRef的倒数第二维必须小于UINT16_MAX（对应场景一）。
 - k_head_size和v_head_size的32字节对齐约束如下：
   - 场景七：必须满足`(k_head_size * sizeof(dtypeKey)) % 32 == 0`与`(v_head_size * sizeof(dtypeValue)) % 32 == 0`。
   <!-- npu="A3,910b" id12 -->
   - 场景四、五：<term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>必须满足上述32字节对齐约束。
   <!-- end id12 -->
 - num_head必须小于4095（对应场景七）。
-- block_size \* k_head_size和block_size * v_head_size必须小于UINT32_MAX（对应场景七）。
+- block_size * k_head_size和block_size * v_head_size必须小于UINT32_MAX（对应场景七）。
 - 空Tensor支持说明：在所有必选参数指针均非空、executor创建成功的前提下，aclnnScatterPaKvCacheGetWorkspaceSize存在以下空输入提前成功返回分支，此时workspaceSize为0，不进入后续shape/dtype校验与算子计算，第二段接口同样返回成功且不更新缓存内容：key与keyCacheRef至少一个为空Tensor，且value为空Tensor（或valueCacheRef为空Tensor）。其余空Tensor组合不属于该成功分支，将被视为不支持空Tensor。
 - （num_head \* k_head_size + num_head \* v_head_size）* sizeof(dtypeKey)必须小于196608（对应场景七）。
 
@@ -458,8 +465,8 @@ aclnnStatus aclnnScatterPaKvCache(
 
 示例代码如下，仅供参考，具体编译和执行过程请参考[编译与运行样例](../../../docs/zh/context/compile_and_run_sample.md)。
 
-<!-- npu="950,A3,910b" id11 -->
-- <term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>、<term>Ascend 950PR&950DT系列产品</term>：
+<!-- npu="950,A3,910b,960" id11 -->
+- <term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>、<term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：
 
   ```c++
   #include <iostream>

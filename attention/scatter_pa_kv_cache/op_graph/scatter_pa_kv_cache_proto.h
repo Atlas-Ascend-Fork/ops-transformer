@@ -31,6 +31,7 @@ namespace ge {
 * int64.
 * @li value: Key values to be updated.
 * @li value_cache: Tensors that need to be updated by value.
+* In Ascend 960DT products, hifloat4 is also supported for key, value, key_cache and value_cache. \n
 * @li compress_lens: Compression amount. Must be one of the following types: int32 or int64.
 * @li compress_seq_offset: Compression starting point for each batch and head. Must be one of the following types: int32
 * or int64.
@@ -39,13 +40,13 @@ namespace ge {
 * @par Attributes:
 * @li cache_mode: An optional attribute. Describing the format of cache. Defaults to "Norm".
 * This attribute field is only applicable to the Atlas A2 products,
-* Atlas A3 products, and Ascend 950PR&950DT products.
+* Atlas A3 products, Ascend 950PR&950DT products, and Ascend 960DT products.
 * other products can only take the default value.
 - If "PA_NZ"(Paged Attention NZ Format), the format of key_cache and value_cache is NZ.
 - If "Norm" or None, the format of key_cache and value_cache is ND.
 * @li scatter_mode: An optional attribute. Describing the format of cache. Defaults to "None".
 * This attribute field is only applicable to the Atlas A2 products,
-* Atlas A3 products, and Ascend 950PR&950DT products.
+* Atlas A3 products, Ascend 950PR&950DT products, and Ascend 960DT products.
 * other products can only take the default value.
 - If "Alibi", key and value will compress by alibi mode.
 - If "Rope", key and value will compress by Rope mode.
@@ -55,12 +56,12 @@ namespace ge {
 * @li strides: An optional attribute. A list of 2 integers. The stride of the key and value,
 * its' shape is [stride_k, stride_v].
 * This attribute field is only applicable to the Atlas A2 products,
-* Atlas A3 products, and Ascend 950PR&950DT products.
+* Atlas A3 products, Ascend 950PR&950DT products, and Ascend 960DT products.
 * other products can only take the default value.
 * @li offsets: An optional attribute. A list of 2 integers. The offsets of the key and value,
 * its' shape is [offset_k, offset_v].
 * This attribute field is only applicable to the Atlas A2 products,
-* Atlas A3 products, and Ascend 950PR&950DT products.
+* Atlas A3 products, Ascend 950PR&950DT products, and Ascend 960DT products.
 * other products can only take the default value.
 
 * @par Outputs:

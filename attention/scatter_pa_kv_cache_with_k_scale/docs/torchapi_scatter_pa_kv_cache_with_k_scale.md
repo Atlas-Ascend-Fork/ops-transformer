@@ -2,6 +2,9 @@
 
 ## 产品支持情况
 
+<!-- npu="960" id10 -->
+- <term>Ascend 960DT系列产品</term>：支持
+<!-- end id10 -->
 <!-- npu="950" id1 -->
 - <term>Ascend 950PR&950DT系列产品</term>：支持
 <!-- end id1 -->
@@ -90,7 +93,7 @@ cann_ops_transformer.scatter_pa_kv_cache_with_k_scale(
 | slot_mapping | Tensor | 必选 | 每个token key或value在cache中的存储偏移。不支持空Tensor（例外情况见约束说明）。 | int32、int64 | (num_tokens,) |
 | key_scale | Tensor | 必选 | 待更新的key scale值，当前step多个token的key scale，尾轴可以不连续。不支持空Tensor（例外情况见约束说明）。 | float | (num_tokens, num_head) |
 | key_scale_cache | Tensor | 必选 | 需要更新的key scale cache，当前layer的key scale cache，最后一维为1，尾轴必须连续。不支持空Tensor（例外情况见约束说明）。 | float | (num_blocks, num_head, block_size, 1) |
-| cache_layout | str | 可选 | 表示key_cache和value_cache的内存排布格式。当传"BNBD"时，表示格式为[num_blocks, num_head, block_size, head_size]。默认值为"BNBD"。 | STRING | - |
+| cache_layout | str | 可选 | 表示key_cache和value_cache的内存排布格式。当传"BNBD"时，表示格式为[num_blocks, num_head, block_size, head_size]。默认值为"BNBD"。 | str | - |
 
 ## 返回值说明
 
@@ -98,15 +101,15 @@ cann_ops_transformer.scatter_pa_kv_cache_with_k_scale(
 
 ## 约束说明
 
-- 声明：参数slot_mapping属于Tensor。由于算子在Tiling阶段无法获取Tensor的具体数值，Tiling侧不对值进行校验，正确性需要用户自行保证。若传入非法值，会触发未定义行为（精度问题、非法内存访问导致的程序崩溃等）。
+- 声明：参数slot_mapping属于Tensor。由于算子在Tiling阶段无法获取Tensor的具体数值，Tiling侧不对值进行校验，正确性需要用户自行保证。若传入无效值，会触发未定义行为（精度问题、内存越界访问导致的程序崩溃等）。
 - 该接口支持推理场景下使用。
-- 该接口支持单算子模式和图模式（torchair）调用。
+- 该接口支持单算子模式和图模式（TorchAir）调用。
 - key、value、key_cache、value_cache的数据类型必须一致，且必须为float8_e5m2或float8_e4m3fn。
 - key_scale和key_scale_cache的数据类型必须为float。
 - key和value的前两维shape必须相同。
 - slot_mapping的取值范围为\[0, num_blocks\*block_size-1\]，且slot_mapping内的元素值保证不重复，重复时不保证正确性。
-- key_scale是两维tensor，shape为\[num_tokens, num_head\]，尾轴可以不连续。
-- key_scale_cache是四维tensor，shape为\[num_blocks, num_head, block_size, 1\]，最后一维必须为1，尾轴必须连续。
+- key_scale是两维Tensor，shape为\[num_tokens, num_head\]，尾轴可以不连续。
+- key_scale_cache是四维Tensor，shape为\[num_blocks, num_head, block_size, 1\]，最后一维必须为1，尾轴必须连续。
 - num_tokens表示当前需要更新到cache中的token数量，num_tokens = batch * seq_len。
 - num_blocks表示KV cache分块的总数，block_size表示每个分块包含的token数。
 - num_head表示注意力头数，k_head_size和v_head_size分别表示key和value的头维度大小。

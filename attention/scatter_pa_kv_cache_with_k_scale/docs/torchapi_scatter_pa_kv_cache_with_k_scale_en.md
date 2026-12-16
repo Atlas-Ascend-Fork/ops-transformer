@@ -4,6 +4,9 @@
 
 ## Applicable Products
 
+<!-- npu="960" id10 -->
+- <term>Ascend 960DT products</term>: Supported
+<!-- end id10 -->
 <!-- npu="950" id1 -->
 - <term>Ascend 950PR&950DT products</term>: Supported
 <!-- end id1 -->
@@ -91,7 +94,7 @@ cann_ops_transformer.scatter_pa_kv_cache_with_k_scale(
 | slot_mapping | Tensor | Required | Storage offset of each token key or value in the cache. Empty tensors are not supported (for exceptions, see Constraints). | int32, int64 | (num_tokens,) |
 | key_scale | Tensor | Required | Key scale values to be updated, namely the key scale of multiple tokens in the current step. The trailing axis can be non-contiguous. Empty tensors are not supported (for exceptions, see Constraints). | float | (num_tokens, num_head) |
 | key_scale_cache | Tensor | Required | Key scale cache that needs update, namely the key scale cache of the current layer. The last dimension is 1, and the trailing axis must be contiguous. Empty tensors are not supported (for exceptions, see Constraints). | float | (num_blocks, num_head, block_size, 1) |
-| cache_layout | str | Optional | Indicates the memory layout of key_cache and value_cache. If "BNBD" is passed, the format is [num_blocks, num_head, block_size, head_size]. Default value: "BNBD". | STRING | - |
+| cache_layout | str | Optional | Indicates the memory layout of key_cache and value_cache. If "BNBD" is passed, the format is [num_blocks, num_head, block_size, head_size]. Default value: "BNBD". | str | - |
 
 ## Return Values
 
@@ -101,7 +104,7 @@ No return value. This API updates data in place. After the call, `key_cache`, `v
 
 - Declaration: The slot_mapping parameter is a tensor. The operator cannot obtain the actual values of the tensor in the Tiling phase, so the tiling side does not validate the values. You must ensure the correctness. If an invalid value is passed in, undefined behavior will occur (such as precision issues or program crashes caused by invalid memory access).
 - This API supports use in inference scenarios.
-- This API can be called in single-operator mode and graph mode (torchair).
+- This API can be called in single-operator mode and graph mode (TorchAir).
 - The data types of key, value, key_cache, and value_cache must be the same and must be float8_e5m2 or float8_e4m3fn.
 - The data type of key_scale and key_scale_cache must be float.
 - The shapes of the first two dimensions of key and value must be the same.
@@ -111,7 +114,7 @@ No return value. This API updates data in place. After the call, `key_cache`, `v
 - num_tokens indicates the number of tokens to be updated to the cache, and num_tokens = batch * seq_len.
 - num_blocks indicates the total number of KV cache blocks, and block_size indicates the number of tokens in each block.
 - num_head indicates the number of attention heads, and k_head_size and v_head_size indicate the head dimensions of key and value respectively.
-- Empty tensor support: on the premise that preceding checks such as dimensions, dtypes, and cache_layout pass, the workspace query stage of the underlying ACLNN API has the following early-success branches for empty inputs. In these cases, the call returns success without updating the cache contents:
+- Empty tensor support: on the premise that preceding checks such as dimensions, dtypes, and cache_layout pass, the workspace query stage of the underlying aclnn API has the following early-success branches for empty inputs. In these cases, the call returns success without updating the cache contents:
   - slot_mapping is an empty tensor;
   - in each of the three groups (key and key_cache, value and value_cache, key_scale and key_scale_cache), at least one of the input or its corresponding cache is an empty tensor.
   Other empty-tensor combinations do not belong to this success branch and are regarded as not supporting empty tensors.

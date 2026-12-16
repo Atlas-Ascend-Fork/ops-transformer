@@ -4,6 +4,9 @@
 
 ## Applicable Products
 
+<!-- npu="960" id9 -->
+- <term>Ascend 960DT products</term>: Supported
+<!-- end id9 -->
 <!-- npu="950" id1 -->
 - <term>Ascend 950PR&950DT products</term>: Supported
 <!-- end id1 -->
@@ -123,7 +126,7 @@ aclnnStatus aclnnMoeTokenPermuteGrad(
       <td>paddedMode</td>
       <td>Input</td>
       <td>Whether to enable paddedMode mode.</td>
-      <td>The default is false. On Ascend 950 products, only false is supported and maps to dropPadMode = 0.</td>
+      <td>The default is false.</td>
       <td>bool</td>
       <td>-</td>
       <td>-</td>
@@ -245,13 +248,14 @@ aclnnStatus aclnnMoeTokenPermuteGrad(
 <!-- npu="A3,910b" id7 -->
 - <term>Atlas A2 products</term>, <term>Atlas A3 products</term>: numTopk <= 512.
 <!-- end id7 -->
-<!-- npu="950" id8 -->
-- <term>Ascend 950PR&950DT products</term>:
+<!-- npu="950,960" id8 -->
+- <term>Ascend 960DT products</term> and <term>Ascend 950PR&950DT products</term>:
   When this API is called, the framework internally calls [aclnnMoeInitRoutingV2Grad](../../moe_init_routing_v2_grad/docs/aclnnMoeInitRoutingV2Grad_en.md). If a parameter error message is displayed, see the following parameter mapping:
-  - The permutedOutputGrad input equivalence is the gradExpandedX input of the aclnnMoeInitRoutingV2Grad API.
-  - The sortedIndices input equivalence is the expandedRowIdx input of the aclnnMoeInitRoutingV2Grad API.
-  - The numTopk input equivalence is the topK input of the aclnnMoeInitRoutingV2Grad API.
-  - The paddedMode input equivalence is the dropPadMode input of the aclnnMoeInitRoutingV2Grad API.
+  - The permutedOutputGrad input is equivalent to the gradExpandedX input of the aclnnMoeInitRoutingV2Grad API.
+  - The sortedIndices input is equivalent to the expandedRowIdx input of the aclnnMoeInitRoutingV2Grad API.
+  - The numTopk input is equivalent to the topK input of the aclnnMoeInitRoutingV2Grad API.
+  - The paddedMode input is equivalent to the dropPadMode input of the aclnnMoeInitRoutingV2Grad API.
+  - paddedMode supports only false, which maps to dropPadMode = 0 of the aclnnMoeInitRoutingV2Grad API.
   - The out output is equivalent to the out output of the aclnnMoeInitRoutingV2Grad API.
 
 <!-- end id8 -->
@@ -260,7 +264,7 @@ aclnnStatus aclnnMoeTokenPermuteGrad(
 
 The following sample code is for reference only. For details about how to compile and run the code, see [Compile and Run Samples](../../../docs/en/context/compile_and_run_sample.md).
 
-```Cpp
+```cpp
 
 #include "acl/acl.h"
 #include "aclnnop/aclnn_moe_token_permute_grad.h"

@@ -4,6 +4,9 @@
 
 ## Applicable Products
 
+<!-- npu="960" id13 -->
+- <term>Ascend 960DT products</term>: Supported
+<!-- end id13 -->
 <!-- npu="950" id1 -->
 - <term>Ascend 950PR&950DT products</term>: Supported
 <!-- end id1 -->
@@ -130,8 +133,8 @@
 <!-- npu="A3,910b" id7 -->
 - <term>Atlas A3 products</term>, <term>Atlas A2 products</term>: only supports scenarios 1, 2, 4, 5, 6, and 7.
 <!-- end id7 -->
-<!-- npu="950" id8 -->
-- <term>Ascend 950PR&950DT products</term>: only supports scenarios 1, 2, 3, 4, and 5.
+<!-- npu="950,960" id8 -->
+- <term>Ascend 960DT products</term> and <term>Ascend 950PR&950DT products</term>: only supports scenarios 1, 2, 3, 4, and 5.
 
 <!-- end id8 -->
 
@@ -139,7 +142,7 @@
 
 Each operator uses a [two-phase API](../../../docs/en/context/two_phase_api.md). You must first call the "aclnnScatterPaKvCacheGetWorkspaceSize" API to obtain the workspace size required for computation and the executor that includes the operator computation process, and then call the "aclnnScatterPaKvCache" API to perform the computation.
 
-```Cpp
+```cpp
 aclnnStatus aclnnScatterPaKvCacheGetWorkspaceSize(
   const aclTensor   *key,
   aclTensor         *keyCacheRef,
@@ -157,7 +160,7 @@ aclnnStatus aclnnScatterPaKvCacheGetWorkspaceSize(
   aclOpExecutor    **executor)
 ```
 
-```Cpp
+```cpp
 aclnnStatus aclnnScatterPaKvCache(
   void          *workspace,
   uint64_t       workspaceSize,
@@ -196,7 +199,7 @@ aclnnStatus aclnnScatterPaKvCache(
       <td class="tg-0pky">Input</td>
       <td class="tg-0pky">Key values to be updated, that is, the keys of multiple tokens at the current step.</td>
       <td class="tg-0pky">Does not support null tensors (see Constraints for exceptions).</td>
-      <td class="tg-0pky">FLOAT16, FLOAT, BFLOAT16, INT8, UINT8, INT16, UINT16, INT32, UINT32, HIFLOAT8, FLOAT8_E5M2, FLOAT8_E4M3FN, FLOAT4_E1M2, FLOAT4_E2M1</td>
+      <td class="tg-0pky">FLOAT16, FLOAT, BFLOAT16, INT8, UINT8, INT16, UINT16, INT32, UINT32, HIFLOAT8, FLOAT8_E5M2, FLOAT8_E4M3FN, FLOAT4_E1M2, FLOAT4_E2M1, HIFLOAT4</td>
       <td class="tg-0pky">ND</td>
       <td class="tg-0pky">3-4</td>
       <td class="tg-0pky">√</td>
@@ -336,11 +339,15 @@ aclnnStatus aclnnScatterPaKvCache(
   <!-- npu="A3,910b" id9 -->
   - <term>Atlas A2 products</term>, <term>Atlas A3 products</term>:
 
-    - The input key, keyCacheRef, value, and valueCacheRef only support the FLOAT16, BFLOAT16, and INT8 data types, and do not support FLOAT, UINT8, INT16, UINT16, INT32, UINT32, HIFLOAT8, FLOAT8_E5M2, FLOAT8_E4M3FN, FLOAT4_E1M2, or FLOAT4_E2M1.
+    - The input key, keyCacheRef, value, and valueCacheRef only support the FLOAT16, BFLOAT16, and INT8 data types, and do not support FLOAT, UINT8, INT16, UINT16, INT32, UINT32, HIFLOAT8, FLOAT8_E5M2, FLOAT8_E4M3FN, FLOAT4_E1M2, FLOAT4_E2M1, or HIFLOAT4.
 
   <!-- end id9 -->
+  <!-- npu="960" id15 -->
+  - <term>Ascend 960DT products</term>: supports all data types listed in the parameter table; among them, FLOAT4_E1M2, FLOAT4_E2M1, and HIFLOAT4 are supported only in scenario 1 and scenario 2 when scatterMode is "None", and k_head_size and v_head_size must be even numbers.
+
+  <!-- end id15 -->
   <!-- npu="950" id10 -->
-  - <term>Ascend 950PR&950DT products</term>: supports all data types listed in the parameter table; among them, FLOAT4_E1M2 and FLOAT4_E2M1 are supported only in scenario 1 and scenario 2 when scatterMode is "None".
+  - <term>Ascend 950PR&950DT products</term>: does not support the HIFLOAT4 data type; supports the other data types listed in the parameter table, among which FLOAT4_E1M2 and FLOAT4_E2M1 are supported only in scenario 1 and scenario 2 when scatterMode is "None", and k_head_size and v_head_size must be even numbers.
 
   <!-- end id10 -->
 
@@ -460,8 +467,8 @@ aclnnStatus aclnnScatterPaKvCache(
 
 The following sample code is for reference only. For details about the compilation and execution process, see [Compile and Run Samples](../../../docs/en/context/compile_and_run_sample.md).
 
-<!-- npu="950,A3,910b" id11 -->
-- <term>Atlas A3 products</term>, <term>Atlas A2 products</term>, and <term>Ascend 950PR&950DT products</term>:
+<!-- npu="950,A3,910b,960" id11 -->
+- <term>Atlas A3 products</term>, <term>Atlas A2 products</term>, <term>Ascend 950PR&950DT products</term>, and <term>Ascend 960DT products</term>:
 
   ```c++
   #include <iostream>

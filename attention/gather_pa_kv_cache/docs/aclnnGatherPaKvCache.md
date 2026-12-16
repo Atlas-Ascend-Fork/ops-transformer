@@ -2,6 +2,9 @@
 
 ## 产品支持情况
 
+<!-- npu="960" id9 -->
+- <term>Ascend 960DT系列产品</term>：支持
+<!-- end id9 -->
 <!-- npu="950" id1 -->
 - <term>Ascend 950PR&950DT系列产品</term>：支持
 <!-- end id1 -->
@@ -30,7 +33,7 @@
   - 如果isSeqLensCumsum为false，则seqLens中所有值的累加和即为keyRef/valueRef的第一个维度大小：keyRef[dim0] = sum(seqLens)
 
   关于**keyRef**、**valueRef**的一些限制条件如下：
-  - 每个token大小控制在148KB以内，例如，对于FLOAT16/BFLOAT16类型，num_heads *head_size(keyRef/valueRef)取128*576。
+  - 每个token大小控制在148KB以内，例如，对于FLOAT16/BFLOAT16类型，num_heads * head_size(keyRef/valueRef)取128 * 576。
   - 为保证keyRef/valueRef全部来自Cache中的实际元素，blockTables需满足覆盖条件：对每个batch `i`，设该batch的请求序列长度`length[i]`（isSeqLensCumsum为false时，`length[i] = seqLens[i]`；isSeqLensCumsum为true时，`length[i] = seqLens[i + 1] - seqLens[i]`），并设表列起始偏移`tableStart[i]`（不传入seqOffsetOptional时为0；传入时为`seqOffsetOptional[i] / block_size`，整数除法取商），需满足`tableStart[i] >= 0`且`tableStart[i] + ceil(length[i] / block_size) <= block_indices`。
 
 - 示例：
@@ -105,7 +108,7 @@ aclnnStatus aclnnGatherPaKvCache(
       <td class="tg-0pky">输入</td>
       <td class="tg-0pky">表示在当前层存储的key向量缓存。</td>
       <td class="tg-0pky">当cacheMode为"Norm"时，shape为[num_blocks, block_size, num_heads, head_size_k]，数据格式必须是ND。<br>当cacheMode为"PA_NZ"时，shape为[num_blocks, num_heads * head_size_k // elenum_aligned, block_size, elenum_aligned] (b8场景：elenum_aligned=32，b16场景为16，b32场景为8。b8表示每个数据元素位宽是8bit，如INT8；b16表示每个数据元素位宽是16bit，如INT16；b32表示每个数据元素位宽是32bit，如INT32)，数据格式必须是FRACTAL_NZ。</td>
-      <td class="tg-0pky">INT8、FLOAT16、BFLOAT16、FLOAT、UINT8、INT16、UINT16、INT32、UINT32、HIFLOAT8、FLOAT8_E5M2、FLOAT8_E4M3FN</td>
+      <td class="tg-0pky">INT8、FLOAT16、BFLOAT16、FLOAT、UINT8、INT16、UINT16、INT32、UINT32、HIFLOAT8、FLOAT8_E5M2、FLOAT8_E4M3FN、FLOAT4_E1M2、FLOAT4_E2M1、HIFLOAT4</td>
       <td class="tg-0pky">ND、FRACTAL_NZ</td>
       <td class="tg-0pky">4</td>
       <td class="tg-0pky">√</td>
@@ -115,7 +118,7 @@ aclnnStatus aclnnGatherPaKvCache(
       <td class="tg-0pky">输入</td>
       <td class="tg-0pky">表示在当前层存储的value向量缓存。</td>
       <td class="tg-0pky">当cacheMode为"Norm"时，shape为[num_blocks, block_size, num_heads, head_size_v]，数据格式必须是ND。<br>当cacheMode为"PA_NZ"时，shape为[num_blocks, num_heads * head_size_v // elenum_aligned, block_size, elenum_aligned] (b8场景：elenum_aligned=32，b16场景为16，b32场景为8。b8表示每个数据元素位宽是8bit，如INT8；b16表示每个数据元素位宽是16bit，如INT16；b32表示每个数据元素位宽是32bit，如INT32)，数据格式必须是FRACTAL_NZ。</td>
-      <td class="tg-0pky">INT8、FLOAT16、BFLOAT16、FLOAT、UINT8、INT16、UINT16、INT32、UINT32、HIFLOAT8、FLOAT8_E5M2、FLOAT8_E4M3FN</td>
+      <td class="tg-0pky">INT8、FLOAT16、BFLOAT16、FLOAT、UINT8、INT16、UINT16、INT32、UINT32、HIFLOAT8、FLOAT8_E5M2、FLOAT8_E4M3FN、FLOAT4_E1M2、FLOAT4_E2M1、HIFLOAT4</td>
       <td class="tg-0pky">ND、FRACTAL_NZ</td>
       <td class="tg-0pky">4</td>
       <td class="tg-0pky">√</td>
@@ -213,15 +216,17 @@ aclnnStatus aclnnGatherPaKvCache(
   </tbody>
   </table>
 
-  <!-- npu="950" id7 -->
-  - <term>Ascend 950PR&950DT系列产品</term>：
+  <!-- npu="950,960" id7 -->
+  - <term>Ascend 960DT系列产品</term>、<term>Ascend 950PR&950DT系列产品</term>：
     - 允许keyCache为FLOAT8_E4M3FN、valueCache为FLOAT16或BFLOAT16的组合。
+    - <term>Ascend 960DT系列产品</term>：keyCache、valueCache、keyRef、valueRef支持FLOAT4_E1M2、FLOAT4_E2M1、HIFLOAT4数据类型；使用这三种数据类型时，keyRef和valueRef的最后一维（head_size）必须为偶数，cacheMode为"PA_NZ"时keyCache和valueCache的最后一维（elenum_aligned）必须为64。
+    - <term>Ascend 950PR&950DT系列产品</term>：keyCache、valueCache、keyRef、valueRef不支持FLOAT4_E1M2、FLOAT4_E2M1、HIFLOAT4数据类型。
     - 当blockTables宽度不满足功能说明中的覆盖条件（表列起始偏移加上该batch所需块数后超过blockTables列宽）时，超出的逻辑块对应的token将被填零后写入keyRef/valueRef；blockId越界（超出[0, num_blocks)范围）的块同样填零。其他产品路径未定义该行为，调用方应保证blockTables满足覆盖条件。
   <!-- end id7 -->
   <!-- npu="A3,910b" id8 -->
   - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：
     - cacheMode仅支持"Norm"，keyCache和valueCache仅支持ND格式。
-    - 输入keyCache、valueCache、keyRef、valueRef不支持FLOAT、UINT8、INT16、UINT16、INT32、UINT32、HIFLOAT8、FLOAT8_E5M2、FLOAT8_E4M3FN数据类型。
+    - 输入keyCache、valueCache、keyRef、valueRef不支持FLOAT、UINT8、INT16、UINT16、INT32、UINT32、HIFLOAT8、FLOAT8_E5M2、FLOAT8_E4M3FN、FLOAT4_E1M2、FLOAT4_E2M1、HIFLOAT4数据类型。
     - 输入keyCache与valueCache的数据类型必须一致。
     - 输入blockTables、seqLens、seqOffsetOptional不支持INT64数据类型。
   <!-- end id8 -->

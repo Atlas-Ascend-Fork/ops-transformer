@@ -4,6 +4,9 @@
 
 ## Applicable Products
 
+<!-- npu="960" id7 -->
+- <term>Ascend 960DT products</term>: Supported
+<!-- end id7 -->
 <!-- npu="950" id1 -->
 - <term>Ascend 950PR&950DT products</term>: Supported
 <!-- end id1 -->
@@ -148,7 +151,7 @@ aclnnStatus aclnnMoeTokenPermuteWithEpGrad(
       <td>permutedProbsOutputGradOptional</td>
       <td>Optional input</td>
       <td>Gradient of the forward output permutedProbs.</td>
-      <td>      • The shape supports 1D dimension.<br>
+      <td>• The shape supports 1D dimension.<br>
       • Corresponds to the computation output probsGradOut. If an empty tensor is passed in, probsGradOut is not output.</td>
       <td>BFLOAT16, FLOAT16, FLOAT32</td>
       <td>ND</td>
@@ -288,7 +291,7 @@ aclnnStatus aclnnMoeTokenPermuteWithEpGrad(
           </tr>
           <tr>
           <td>executor</td>
-          <td>Input</td><td> op executor that contains the operator computation flow.</td>
+          <td>Input</td><td>op executor that contains the operator computation flow.</td>
           </tr>
           <tr>
           <td>stream</td>
@@ -304,7 +307,7 @@ aclnnStatus aclnnMoeTokenPermuteWithEpGrad(
 
 ## Constraints
 
-- deterministic computation:
+- Deterministic computation:
   - aclnnMoeTokenPermuteWithEpGrad defaults to a deterministic implementation.
 
 - 1 <= numTopk <= 512.
@@ -317,7 +320,7 @@ aclnnStatus aclnnMoeTokenPermuteWithEpGrad(
 
 The following sample code is for reference only. For details about how to compile and run the code, see [Compile and Run Samples](../../../docs/en/context/compile_and_run_sample.md).
 
-```Cpp
+```cpp
 
 #include "acl/acl.h"
 #include "aclnnop/aclnn_moe_token_permute_with_ep_grad.h"

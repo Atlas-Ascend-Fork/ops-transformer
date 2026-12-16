@@ -2,6 +2,9 @@
 
 ## 产品支持情况
 
+<!-- npu="960" id7 -->
+- <term>Ascend 960DT系列产品</term>：支持
+<!-- end id7 -->
 <!-- npu="950" id1 -->
 - <term>Ascend 950PR&950DT系列产品</term>：支持
 <!-- end id1 -->
@@ -146,8 +149,7 @@ aclnnStatus aclnnMoeTokenPermuteWithEpGrad(
       <td>permutedProbsOutputGradOptional</td>
       <td>可选输入</td>
       <td>正向输出permutedProbs的梯度。</td>
-      <td>
-      • shape支持1D维度。<br>
+      <td>• shape支持1D维度。<br>
       • 与输出probsGradOut对应，传入空则不输出probsGradOut。</td>
       <td>BFLOAT16、FLOAT16、FLOAT32</td>
       <td>ND</td>
@@ -287,7 +289,7 @@ aclnnStatus aclnnMoeTokenPermuteWithEpGrad(
           </tr>
           <tr>
           <td>executor</td>
-          <td>输入</td><td> op执行器，包含了算子计算流程。</td>
+          <td>输入</td><td>op执行器，包含了算子计算流程。</td>
           </tr>
           <tr>
           <td>stream</td>
