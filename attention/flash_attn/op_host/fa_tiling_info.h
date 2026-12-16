@@ -114,8 +114,6 @@ constexpr int64_t MASK_MODE_INT_MAX = 2147483647;
 using MaskMode = FAMaskMode;
 
 using FaLayout = FiaLayout;
-using FaAxis = FiaAxis;
-using FaCompareType = FiaCompareType;
 using FaTilingShapeCompareParam = FiaTilingShapeCompareParam;
 using FaTilingShape = FiaTilingShape;
 using FaTilingShapeCompare = FiaTilingShapeCompare;
@@ -123,12 +121,6 @@ using FaTilingShapeCompare = FiaTilingShapeCompare;
 const std::map<std::string, FaLayout> layoutMap = {{"BSND", FaLayout::BSND},       {"BNSD", FaLayout::BNSD},
                                                    {"TND", FaLayout::TND},         {"PA_BBND", FaLayout::PA_BBND},
                                                    {"PA_BNBD", FaLayout::PA_BNBD}, {"PA_NZ", FaLayout::PA_NZ}};
-
-enum class FaQuantMode : uint32_t {
-    NO_QUANT = 0,
-    ANTI_QUANT,
-    FULL_QUANT
-};
 
 enum class KvStorageMode : uint32_t {
     BATCH_CONTINUOUS = 0,
@@ -139,12 +131,6 @@ enum class FaTilingInOutMode : uint32_t {
     FP16_FP16 = 0,
     BF16_BF16 = 1
 };
-
-// ============================================================
-// Function declarations
-// ============================================================
-
-std::string QuantModeToSerialString(FaQuantMode faQuantMode);
 
 // ============================================================
 // Structs
@@ -296,79 +282,20 @@ constexpr uint32_t DIM_NUM_4 = 4;
 constexpr uint32_t DIM_NUM_5 = 5;
 
 // PA
-constexpr uint32_t BLOCK_SIZE_MAX = 512;
 constexpr uint32_t BLOCK_SIZE_MAX_FOR_NO_QUANT = 1024;
 constexpr uint32_t BLOCK_SIZE_ALIGN_SIZE_16 = 16;
-constexpr uint32_t BLOCK_SIZE_ALIGN_SIZE_128 = 128;
 
 // sparse mode
 constexpr uint32_t SPARSE_OPTIMIZE_ATTENTION_SIZE = 2048;
 
 // mask
 constexpr uint32_t MASK_DIM_SS = 2;
-constexpr uint32_t MASK_DIM_BSS = 3;
-constexpr uint32_t MASK_DIM_B1SS = 4;
 
-// dequant mode
-constexpr uint32_t PER_CHANNEL_MODE = 0;
-constexpr uint32_t PER_TOKEN_MODE = 1;
-constexpr uint32_t PER_TENSOR_HEAD_MODE = 2;
-constexpr uint32_t PER_TOKEN_HEAD_MODE = 3;
-constexpr uint32_t PER_TOKEN_PA_MODE = 4;
-constexpr uint32_t PER_TOKEN_HEAD_PA_MODE = 5;
-constexpr uint32_t PER_TOKEN_GROUP_MODE = 6;
-constexpr uint32_t PER_BLOCK_MODE = 7;
-
-// ROPE MLA
+// MLA head dims
 constexpr uint32_t MLA_QKD_SIZE = 192;
 constexpr uint32_t MLA_VD_SIZE = 128;
-constexpr uint32_t MLA_D_DIM_512 = 512;
-constexpr uint32_t MLA_ROPE_D_DIM_64 = 64;
-
-// inner precise
-constexpr uint32_t INNER_PRECISE_LIMIT = 4;
-constexpr uint32_t HIGH_PRECISION = 0;
-constexpr uint32_t HIGH_PERFORMANCE = 1;
 
 constexpr uint32_t BYTE_BLOCK = 32;
-constexpr int64_t SHAPE_PARAMS_CONST = 1;
-constexpr int64_t SHAPE_NUM_ONE = 1;
-
-// datatype size
-constexpr uint32_t FLOAT16SIZE = 2;
-constexpr uint32_t BFLOAT16SIZE = 2;
-constexpr uint32_t INT8SIZE = 1;
-constexpr uint32_t FLOAT8SIZE = 1;
-constexpr float INT4SIZE = 0.5f;
-constexpr float FLOAT4SIZE = 0.5f;
-
-constexpr uint32_t SOUTER_32 = 32;
-constexpr uint32_t SOUTER_64 = 64;
-constexpr uint32_t SOUTER_128 = 128;
-constexpr uint32_t SINNER_64 = 64;
-constexpr uint32_t SINNER_128 = 128;
-constexpr uint32_t SINNER_256 = 256;
-constexpr uint32_t DSIZE_64 = 64;
-constexpr uint32_t DSIZE_128 = 128;
-constexpr uint32_t DSIZE_192 = 192;
-constexpr uint32_t DSIZE_256 = 256;
-constexpr uint32_t DSIZE_512 = 512;
-constexpr uint32_t DSIZE_576 = 576;
-
-constexpr uint32_t DOUBLE_BUFFER_NUM = 2;
-
-// num
-constexpr uint32_t NUM1 = 1;
-constexpr uint32_t NUM8 = 8;
-constexpr uint32_t NUM_16 = 16;
-constexpr uint32_t NUM_32 = 32;
-constexpr uint32_t NUM_64 = 64;
-constexpr uint32_t NUM_128 = 128;
-constexpr uint32_t NUM_192 = 192;
-constexpr uint32_t NUM_256 = 256;
-constexpr uint32_t NUM_512 = 512;
-constexpr uint32_t NUM_1024 = 1024;
-constexpr uint32_t NUM_2048 = 2048;
 
 const std::map<ge::DataType, std::string> DATATYPE_TO_STRING_MAP = {{ge::DT_UNDEFINED, "DT_UNDEFINED"},
                                                                     {ge::DT_FLOAT, "DT_FLOAT"},
