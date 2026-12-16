@@ -89,7 +89,6 @@ from moonep_comm import (
     ctx_field_u64,
     make_urma_pack_table,
     make_wqe_rb,
-    marshal_ctx,
     urma_cover_nop,
     urma_ctx_open_addr,
     urma_drain,
@@ -103,6 +102,17 @@ from moonep_comm import (
     urma_submit,
 )
 from _moonep_errors import _moonep_error
+
+try:
+    _current_stream_fn = torch.npu.current_stream
+except Exception:  # noqa: BLE001
+    _current_stream_fn = None
+try:
+    _raw_stream_fn = torch_npu._C._npu_getCurrentStream
+    _current_device_fn = torch_npu._C._npu_getDeviceWithoutSet
+except Exception:  # noqa: BLE001
+    _raw_stream_fn = None
+    _current_device_fn = None
 from moonep_epoch import (
     _EPOCH_FLAG_BYTES,
     epoch_slot_advance_addr,
@@ -157,10 +167,9 @@ def resident_blocks(cap: int = 64) -> int:
 
 
 def finish_op(context, async_finish=False, stream=None):
-    """记录传输事件；异步模式返回完成事件，否则检查待处理溢出。"""
+    """记录传输事件；异步模式返回完成事件。"""
     if not async_finish:
         record_transport_event(context, stream)
-        check_pending_overflow(context)
         return None
     event = torch.npu.Event()
     event.record(stream if stream is not None else torch.npu.current_stream())
@@ -309,12 +318,12 @@ class MoonepContext:
 
         self.rank = dist.get_rank() if rank is None else rank
         self.rank_size = dist.get_world_size() if rank_size is None else rank_size
-        if self.rank_size > MAX_R:
+        if self.rank_size < 2 or self.rank_size > MAX_R:
             # MAX_R 由布局定宽区域决定；引擎侧上限尚未在 >64 卡环境实机验证。
             raise ValueError(
                 _moonep_error(
-                    f"moonep supports EP group rank count <= MAX_R={MAX_R}, currently {self.rank_size}",
-                    "Create the EP group with at most MAX_R ranks",
+                    f"moonep supports EP group rank count in [2, MAX_R={MAX_R}], currently {self.rank_size}",
+                    "Create the EP group with between 2 and MAX_R ranks",
                 ),
             )
         # 各 rank 按同一布局独立分配私有注册 workspace。
@@ -336,50 +345,40 @@ class MoonepContext:
         # 初始化双槽及 host 视图；消费 kernel 读当前槽，block 0 预推进配偶槽。
         init_epoch_state(self)
         self.workspace_bytes = workspace_bytes
-        # 单 rank 无需交换副本，不建立连接；算子在 R==1 时提前返回。
-        if self.rank_size >= 2:
-            # 建连前执行通信域内 barrier，确保所有 rank 就绪；
-            # EP 子组禁止使用 WORLD barrier。
-            if dist.is_available() and dist.is_initialized():
-                if self.group is None:
-                    dist.barrier()
-                else:
-                    dist.barrier(group=self.group)
-            (
-                self.ctx_tensor,
-                self.urma_connections,
-                self.connection_table,
-                self.mesh_connections,
-                self.mesh_connection_table,
-            ) = connect_moonep_comm(
-                group_name,
-                self.rank,
-                self.rank_size,
-                self.workspace,
-                tag=op_name,
-                comm_alg=self.comm_alg,
-                group=self.group,
-            )
-        else:
-            self.ctx_tensor = marshal_single_rank_ctx(self.rank, self.rank_size)
-            self.urma_connections = []
-            self.connection_table = None
-            self.mesh_connections = []
-            self.mesh_connection_table = None
+        # 建连前执行通信域内 barrier，确保所有 rank 就绪；
+        # EP 子组禁止使用 WORLD barrier。
+        if dist.is_available() and dist.is_initialized():
+            if self.group is None:
+                dist.barrier()
+            else:
+                dist.barrier(group=self.group)
+        (
+            self.ctx_tensor,
+            self.urma_connections,
+            self.connection_table,
+            self.mesh_connections,
+            self.mesh_connection_table,
+        ) = connect_moonep_comm(
+            group_name,
+            self.rank,
+            self.rank_size,
+            self.workspace,
+            tag=op_name,
+            comm_alg=self.comm_alg,
+            group=self.group,
+        )
         self.plan_workspace = None
         self.transport_stream = None
         self.transport_event = None
         self.last_plan_shape = None
-        self.reduce_copy_plan_token = 0
         self.layout_groups = None
         self.layout_widths = None
         self.layout_scale_widths = None
         self.weight_dtype = None
         self.grad_dtype = None
-        self.pending_overflow = None
-        self.pending_probe = None
         self.weight_views = {}
         self.barrier_epoch = 0
+        self.plan_shape_cache = None
 
     def close(self):
         """幂等断开全部 URMA 连接；workspace 及其视图由张量引用管理生命周期。"""
@@ -397,16 +396,11 @@ class MoonepContext:
     @property
     def effective_comm_model(self):
         """返回拓扑与端口策略确定的有效传输形态。"""
-        if self.mesh_connection_table is not None and self.rank_size >= 2:
+        if self.mesh_connection_table is not None:
             if self.urma_connections:
                 return "CLOS_FULLMESH_DUALPLANE"
             return "FULLMESH_ONLY"
         return "CLOS_ONLY"
-
-
-def marshal_single_rank_ctx(rank, rank_size):
-    """构造 R==1 的无连接占位上下文；算子在该模式下不访问通信面。"""
-    return marshal_ctx(rank, rank_size, 0)
 
 
 def workspace_base(context):
@@ -422,65 +416,6 @@ def check_heap_capacity(context, need_bytes, what):
             _moonep_error(
                 f"{what} exceeds the workspace: needs {need_bytes} B ({need_bytes / 2**20:.1f} MiB), available {heap_bytes} B ({heap_bytes / 2**20:.1f} MiB). Please explicitly pass a shape-computed workspace_bytes (same formula as Buffer._workspace_need()).",
                 "Size the workspace from the exact layout formulas (Buffer._workspace_need()), or reduce the problem shape",
-            ),
-        )
-
-
-def arm_pending_overflow_probe(context, cu_seqlens, bad_topk, stream):
-    """在 plan 发射后发起异步 D2H 读回并记录完成事件，用于溢出检查。"""
-    probe = context.pending_probe
-    if probe is None:
-        try:
-            probe = (
-                torch.npu.Event(),
-                torch.empty(1, dtype=torch.int32, pin_memory=True),
-                torch.empty(1, dtype=torch.bool, pin_memory=True),
-            )
-        except Exception:  # noqa: BLE001 - 不支持 pinned memory 时降级为同步路径
-            context.pending_probe = False
-            return
-        context.pending_probe = probe
-    if probe is False:
-        return
-    event, cu_pin, bad_pin = probe
-    cu_pin.copy_(cu_seqlens[-1:], non_blocking=True)
-    bad_pin.copy_(bad_topk.reshape(1), non_blocking=True)
-    event.record(stream)
-
-
-def check_pending_overflow(context):
-    """校验待处理的布局容量与路由状态。"""
-    pending = context.pending_overflow
-    if pending is None:
-        return
-    context.pending_overflow = None
-    cu_seqlens, num_rows, *extra = pending
-    cu_tail = None
-    bad_value = None
-    probe = getattr(context, "pending_probe", None)
-    if probe and probe is not False and probe[0].query():
-        cu_tail = int(probe[1][0])
-        if extra:
-            bad_value = bool(probe[2][0])
-    if cu_tail is None:
-        cu_tail = int(cu_seqlens[-1].item())
-    if cu_tail != num_rows:
-        raise RuntimeError(
-            _moonep_error(
-                "The current routing assigns this rank more replicated experts "
-                "than its reserved space (experts per rank = E / R)",
-                "Make sure topk_experts_sk and tokens_per_expert were computed "
-                "with the same E and EP group size as this Buffer, then call "
-                "dispatch() again",
-            ),
-        )
-    if extra and (bad_value if bad_value is not None else bool(extra[0].item())):
-        raise RuntimeError(
-            _moonep_error(
-                "topk_experts_sk contains expert ids outside [0, E); the ids were "
-                "clamped, so this plan cannot be used",
-                "Make sure every routed expert id is in [0, E), then call "
-                "dispatch() again",
             ),
         )
 
@@ -673,10 +608,6 @@ def _get_barrier_program(world_size, transport):
 
 def sym_barrier(context, *, sync=True, gm_epoch=None):
     """通过 workspace flag 执行 rank 自旋屏障；sync=True 时同步当前流。"""
-    if context.rank_size < 2:
-        if sync:
-            torch.npu.current_stream().synchronize()
-        return
     if context.effective_comm_model == "CLOS_ONLY":
         # CLOS_ONLY barrier 仅支持共享单连接，显式拒绝分组兜底形态。
         shared_form = (
@@ -704,14 +635,37 @@ def sym_barrier(context, *, sync=True, gm_epoch=None):
 
 
 def sync_transport_stream(context):
-    """建立跨流依赖，确保算子握手状态机严格按发起顺序执行。"""
-    cur = torch.npu.current_stream()
+    """建立跨流依赖，确保算子握手状态机严格按发起顺序执行。
+
+    同一流直接返回（无需 record/wait）；换流时在旧流上记录完成事件并由
+    新流等待，等价于原先“每拍 record、换流 wait”的协议但同流零发射。
+    """
     transport_stream = context.transport_stream
+    if transport_stream is not None and _raw_stream_fn is not None:
+        dev = _current_device_fn()
+        if dev >= 0:
+            raw = _raw_stream_fn(dev)
+            if (
+                raw[0] == transport_stream.stream_id
+                and raw[1] == transport_stream.device_index
+                and raw[2] == transport_stream.device_type
+            ):
+                return transport_stream
+    cur = (
+        _current_stream_fn()
+        if _current_stream_fn is not None
+        else torch.npu.current_stream()
+    )
+    if transport_stream is cur:
+        return cur
     if transport_stream is None or transport_stream == cur:
         context.transport_stream = cur
         return cur
-    if context.transport_event is not None:
-        cur.wait_event(context.transport_event)
+    event = context.transport_event
+    if event is None:
+        event = context.transport_event = torch.npu.Event()
+    event.record(transport_stream)
+    cur.wait_event(event)
     context.transport_stream = cur
     return cur
 

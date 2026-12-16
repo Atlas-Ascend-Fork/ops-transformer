@@ -297,12 +297,6 @@ def reduce_grad(
     # 与前序通信算子共用 epoch 握手，先同步传输流以保持发起顺序。
     op_stream = sync_transport_stream(context)
 
-    if context.rank_size == 1:
-        home_views = tuple(t[:epn] for t in local_grads)
-        if async_finish:
-            return home_views, None
-        return home_views
-
     scale_widths, weight_bytes = _grad_region_params(context)
     rank_size = context.rank_size
     transport = context.effective_comm_model

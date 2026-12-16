@@ -68,10 +68,7 @@ from moonep_context import (
     HEAP_BASE,
     MAX_E,
     MAX_R,
-    arm_pending_overflow_probe,
-    check_pending_overflow,
     next_barrier_epoch,
-    record_transport_event,
     resident_blocks,
     sync_transport_stream,
 )
@@ -95,14 +92,6 @@ from moonep_comm import (
     load_urma_pack_table_ub,
     urma_submit,
 )
-
-try:
-    from cannbotdsl.ops.reg import vstore_unalign_begin
-except ImportError:
-    vstore_unalign_begin = None
-
-
-_HAS_LEGACY_SQUEEZE_STORE = vstore_unalign_begin is not None
 
 # ---------------------------------------------------------------------------
 # 常量
@@ -148,6 +137,7 @@ _INT32_BYTES = 4  # int32 字节宽（计数换算与字节偏移共用）
 _SLOTS_PER_RANK = 2  # 每 rank 两组槽位：本地专家 + 预取副本
 _WS_ALIGN = 16  # workspace 每段按 16 元素（64B）对齐
 _PLAN_WS_SLOTS = 8  # per-plan workspace 槽位上限（覆盖多层交错）
+_INT32 = torch.int32
 
 
 # ---------------------------------------------------------------------------
@@ -310,16 +300,14 @@ class _PlanKernel:
         )
 
         ub_sq_state = Buffer(MemLoc.UB, dtypes.uint64, make_layout((4,)))
-        # 单 rank 无对端且可能未建连，跳过 exchange 发送。
-        if const_expr(rank_size > 1):
-            if block_id < dtypes.int64(rank_size):
-                self._exchange_put_peer(ctx, gm_tpe, gm_flag, block_id, ub_sq_state)
+        if block_id < dtypes.int64(rank_size):
+            self._exchange_put_peer(ctx, gm_tpe, gm_flag, block_id, ub_sq_state)
         if const_expr(self._token_blocks == 1):
             if block_id == dtypes.int64(0):
                 self._count(dtypes.int64(0), 1, gm_topk, views.counts)
         if block_id == (dtypes.int64(0)):
             self._exchange(ctx, gm_tpe, gm_flag, views.dem, ub_demand)
-            if const_expr(self._urma and not self._urma_pair and rank_size > 1):
+            if const_expr(self._urma and not self._urma_pair):
                 self._exchange_put_finish(ctx, ub_sq_state)
         if const_expr(self._token_blocks > 1):
             if block_id > dtypes.int64(0) and block_id < dtypes.int64(
@@ -1339,41 +1327,20 @@ class _PlanKernel:
             if has_cross > dtypes.int32(0):
                 with vf(mode="simd"):
                     mask = full_mask(32)
-                    if const_expr(_HAS_LEGACY_SQUEEZE_STORE):
-                        cursor = vstore_unalign_begin(ub_cross_idx)
-                        for off in range_constexpr(0, vec_end, _I32_LANES):
-                            idx_i = vload(ub_topk, off)
-                            idx_i = vmaxs(idx_i, dtypes.int32(0), mask=mask)
-                            idx_i = vmins(
-                                idx_i, dtypes.int32(num_experts - 1), mask=mask
-                            )
-                            vstore(ub_topk, off, idx_i, mask)
-                            indices = vreinterpret(idx_i, dtypes.uint32)
-                            values = vgather(self._ub_vid, indices, mask=mask)
-                            vstore(ub_vtopk, off, values, mask)
-                            cross = vlts(values, 0, mask=mask)
-                            positions = varange(off, dtypes.int32)
-                            squeezed = vsqueeze_and_storeunalign_init(
-                                positions, mask=cross
-                            )
-                            vsqueeze_and_storeunalign(ub_cross_idx, 0, squeezed, cursor)
-                    else:
-                        cursor = vsqueeze_and_storeunalign_init(ub_cross_idx)
-                        for off in range_constexpr(0, vec_end, _I32_LANES):
-                            idx_i = vload(ub_topk, off)
-                            idx_i = vmaxs(idx_i, dtypes.int32(0), mask=mask)
-                            idx_i = vmins(
-                                idx_i, dtypes.int32(num_experts - 1), mask=mask
-                            )
-                            vstore(ub_topk, off, idx_i, mask)
-                            indices = vreinterpret(idx_i, dtypes.uint32)
-                            values = vgather(self._ub_vid, indices, mask=mask)
-                            vstore(ub_vtopk, off, values, mask)
-                            cross = vlts(values, 0, mask=mask)
-                            positions = varange(off, dtypes.int32)
-                            vsqueeze_and_storeunalign(
-                                ub_cross_idx, 0, positions, cursor, mask=cross
-                            )
+                    cursor = vsqueeze_and_storeunalign_init(ub_cross_idx)
+                    for off in range_constexpr(0, vec_end, _I32_LANES):
+                        idx_i = vload(ub_topk, off)
+                        idx_i = vmaxs(idx_i, dtypes.int32(0), mask=mask)
+                        idx_i = vmins(idx_i, dtypes.int32(num_experts - 1), mask=mask)
+                        vstore(ub_topk, off, idx_i, mask)
+                        indices = vreinterpret(idx_i, dtypes.uint32)
+                        values = vgather(self._ub_vid, indices, mask=mask)
+                        vstore(ub_vtopk, off, values, mask)
+                        cross = vlts(values, 0, mask=mask)
+                        positions = varange(off, dtypes.int32)
+                        vsqueeze_and_storeunalign(
+                            ub_cross_idx, 0, positions, cursor, mask=cross
+                        )
                     vsqueeze_and_storeunalign_finalize(ub_cross_idx, 0, cursor)
                     # squeeze 返回状态字节数，后续右移 2 得到跨段 token 数。
                     vstorealign_squeeze_status(ub_num_cross_bytes, 0)
@@ -1491,6 +1458,7 @@ def _plan_chunking(num_rows, block_limit=None):
         chunk = _VF_SAFE_CHUNK
     # 末块可不足一个 chunk，host 将输入补齐到整块。
     num_chunks = max(1, ceil_div(num_rows, chunk))
+    # 各 block 按跨步分担 chunk，不要求 num_chunks 能被 block 数整除。
     return chunk, num_chunks, min(num_chunks, cap)
 
 
@@ -1551,7 +1519,7 @@ def _plan_ub_bytes(rank_size, num_experts, num_rows, block_limit, transport):
     transport = str(transport).strip().upper()
     if transport not in URMA_TRANSPORTS:
         raise ValueError(f"single-launch plan does not support transport {transport}")
-    # URMA pack table、WQE ring 等额外资源在 R=1 时也保守计入。
+    # URMA/PAIR：pack table + 四个 WQE ring slot。
     return (
         common
         + align_up(MAX_R * _URMA_PACK_WORDS * 8, 32)
@@ -1809,7 +1777,7 @@ def moonep_plan(context, tokens_per_expert, topk_experts_sk):
         MoonepPlan：可按 5-tuple 解包；dst_n/src_n 为零占位，其余输出由 kernel 生成。
 
     Notes:
-        - 返回路径零同步：溢出与布局不变量延迟到下一个 moonep 算子尾部校验。
+        - 返回路径零同步。
         - 形状约束：E <= 1024、R <= MAX_R、E % R == 0；各 rank 的 N=S*K 相同，
           tokens_per_expert 与 clamp 后的 topk 一致，且 R*N 不超过 int32 上限。
         - UB 约束：单 launch 全部声明按 32B 对齐后的保守总量不超过 256KiB；
@@ -1817,24 +1785,24 @@ def moonep_plan(context, tokens_per_expert, topk_experts_sk):
         - 规划结果可跨调用、跨前反向复用。
     """
 
-    if tokens_per_expert.dtype != torch.int32:
+    if tokens_per_expert.dtype != _INT32:
         raise TypeError(
             _moonep_error(
                 f"tokens_per_expert must be int32 (bincount defaults to int64, need .to(torch.int32)): got {tokens_per_expert.dtype}",
                 "bincount returns int64 by default; call .to(torch.int32) on tokens_per_expert before dispatch()/moonep_plan()",
             ),
         )
-    if topk_experts_sk.dtype != torch.int32:
+    if topk_experts_sk.dtype != _INT32:
         raise TypeError(
             _moonep_error(
                 f"topk_experts_sk must be int32 (topk defaults to int64, need .to(torch.int32)): got {topk_experts_sk.dtype}",
                 "topk returns int64 by default; call .to(torch.int32) on topk_experts_sk before dispatch()/moonep_plan()",
             ),
         )
-    transport = str(context.effective_comm_model).strip().upper()
+    transport = context.effective_comm_model
     if transport not in URMA_TRANSPORTS:
         raise ValueError(f"single-launch plan does not support transport {transport}")
-    if transport in ("CLOS_ONLY", "CLOS_FULLMESH_DUALPLANE") and context.rank_size > 1:
+    if transport in ("CLOS_ONLY", "CLOS_FULLMESH_DUALPLANE"):
         # 批量 exchange 仅支持共享单连接（ctx.urmaConnection），不兼容逐 peer
         # 或分组 connectionTable；FULLMESH_ONLY 由 _exchange_put_pair 处理。
         shared_form = (
@@ -1846,7 +1814,7 @@ def moonep_plan(context, tokens_per_expert, topk_experts_sk):
                 "URMA 形态仅支持共享单连接建连（ctx.urmaConnection "
                 "承载全部 peers）；当前建连为分组兜底形态——请确认共享建连成功"
             )
-    cur_stream = sync_transport_stream(context)  # 握手状态机要求跨流调用有序
+    sync_transport_stream(context)  # 跨流护栏：握手状态机要求调用按发起序执行
     world_size = context.rank_size
     # 硬约束：dem_all 固定为 [MAX_R,MAX_E]，MAX_R=128 时交换区为 512KB。
     if world_size > MAX_R:
@@ -1871,48 +1839,72 @@ def moonep_plan(context, tokens_per_expert, topk_experts_sk):
             f"全局 token 数 R*N={global_rows} 超过 int32 上限；"
             "planner 的全局计数/前缀使用 int32，请减小单 rank N 或 EP 规模"
         )
-    # pack table 与 Buffer、prefetch、reduce 共用；已建表时不重复创建。
-    with _PLAN_LOCK:
-        if world_size > 1 and not getattr(context, "pack_tables_valid", False):
-            launch_urma_pack_tables(context.ctx_tensor, world_size)
-            context.pack_tables_valid = True
+    # 打包表标记与 Buffer、prefetch、reduce 共用：Buffer 已在构造期建表时不再重建。
+    if not getattr(context, "pack_tables_valid", False):
+        with _PLAN_LOCK:
+            if not getattr(context, "pack_tables_valid", False):
+                launch_urma_pack_tables(context.ctx_tensor, world_size)
+                context.pack_tables_valid = True
     block_limit = resident_blocks(_MAX_PLAN_BLOCKS)
-    ub_need = _plan_ub_bytes(
-        world_size,
-        num_experts,
-        num_rows,
-        block_limit,
-        transport,
-    )
-    if ub_need > _PLAN_UB_BUDGET:
-        raise ValueError(
-            f"plan 单 launch 的保守 UB 需求 {ub_need}B 超过 {_PLAN_UB_BUDGET}B："
-            f"R={world_size}, E={num_experts}, N={num_rows}, "
-            f"transport={context.effective_comm_model}"
+    _pk = (num_tokens, top_k, num_experts, world_size, transport, block_limit)
+    _pc = context.plan_shape_cache
+    if _pc is not None and _pc[0] == _pk:
+        _padded_rows = _pc[2]
+        _program = _pc[3]
+        _ws_lay = _pc[4]
+    else:
+        ub_need = _plan_ub_bytes(
+            world_size,
+            num_experts,
+            num_rows,
+            block_limit,
+            transport,
         )
-    topk_flat = topk_experts_sk.reshape(-1)
-    topk_safe = topk_flat.clamp(0, num_experts - 1)
-    bad_topk = (topk_safe != topk_flat).any()
-    # kernel 按完整 chunk 读写 topk；N 不整除 chunk 时将输入补齐。
-    chunk, padded_chunks, _ = _plan_chunking(num_rows, block_limit)
-    padded_rows = chunk * padded_chunks
-    if padded_rows != num_rows:
-        topk_padded = torch.zeros(padded_rows, dtype=torch.int32, device="npu")
-        topk_padded[:num_rows].copy_(topk_safe)
-        topk_safe = topk_padded
-    dims = _PlanDims(num_tokens, top_k, num_experts, world_size)
+        if ub_need > _PLAN_UB_BUDGET:
+            raise ValueError(
+                f"plan 单 launch 的保守 UB 需求 {ub_need}B 超过 {_PLAN_UB_BUDGET}B："
+                f"R={world_size}, E={num_experts}, N={num_rows}, "
+                f"transport={transport}"
+            )
+        _chunk, _padded_chunks, _ = _plan_chunking(num_rows, block_limit)
+        _padded_rows = _chunk * _padded_chunks
+        _program = _get_plan_program(
+            num_tokens,
+            top_k,
+            num_experts,
+            world_size,
+            block_limit,
+            transport=transport,
+        )
+        # workspace 布局随形状（_pk 含 block_limit）固定，随 program 一起缓存：
+        # 每次 plan 都新建 gm_io 视图（ws 槽按 experts_to_copy 身份每拍新建），
+        # 缓存后省去每拍的 _ws_layout/_plan_blocks 重算。
+        _ws_lay = _ws_layout(world_size, num_experts, _padded_chunks)
+        context.plan_shape_cache = (
+            _pk,
+            _chunk,
+            _padded_rows,
+            _program,
+            _ws_lay,
+        )
+    topk_flat = topk_experts_sk.reshape(-1).contiguous()
+    # kernel 按整块读写 topk：N 不是 chunk 整数倍时，把输入补齐到整块。
+    if _padded_rows != num_rows:
+        topk_padded = torch.zeros(_padded_rows, dtype=torch.int32, device="npu")
+        topk_padded[:num_rows].copy_(topk_flat)
+        topk_flat = topk_padded
 
     dst_n = _zero_placeholder(num_rows)
-    # 三项有效输出共享一次分配；kernel 全量覆写，无需初始化。
+    src_n = dst_n
+    # 三份输出共享一次分配；kernel 全量覆写，empty 即可
     cu_elems = _SLOTS_PER_RANK * epn
     etc_elems = world_size * epn
     gm_io = torch.empty(
-        cu_elems + etc_elems + padded_rows, dtype=torch.int32, device="npu"
+        cu_elems + etc_elems + _padded_rows, dtype=torch.int32, device="npu"
     )
     cu_seqlens = gm_io[:cu_elems]
     etc_end = cu_elems + etc_elems
     experts_to_copy = gm_io[cu_elems:etc_end].view(world_size, epn)
-    src_n = _zero_placeholder(num_rows)
     vtopk = gm_io[etc_end : etc_end + num_rows].view(num_tokens, top_k)
     # epoch 是跨算子单调计数器，用于区分不同算子的通知。
     gm_flag = next_barrier_epoch(context)
@@ -1929,15 +1921,11 @@ def moonep_plan(context, tokens_per_expert, topk_experts_sk):
         ws_slots.pop(etc_key, None)
         ws_entry = None
     if ws_entry is None:
-        ws_layout = _ws_layout(
-            dims.world_size,
-            dims.num_experts,
-            _plan_blocks(num_rows, dims.num_experts, block_limit).num_chunks,
-        )
+        ws_layout = _ws_lay
         # 所有读取均有先行写入；无效区域不初始化，无需清零。
         gm_ws = torch.empty(ws_layout["total"], dtype=torch.int32, device="npu")
         ws_entry = (
-            dims,
+            _PlanDims(num_tokens, top_k, num_experts, world_size),
             gm_ws,
             ws_layout["order"],
             ws_layout["rep_slot"],
@@ -1951,28 +1939,14 @@ def moonep_plan(context, tokens_per_expert, topk_experts_sk):
                 if ws_slots[stale_key][4]() is None:
                     ws_slots.pop(stale_key)
     gm_ws = ws_entry[1]
-    # Count/Assign 仅消费本 rank 数据，传入 [S,K] 的展平视图。
-    _get_plan_program(
-        dims.num_tokens,
-        dims.top_k,
-        dims.num_experts,
-        dims.world_size,
-        block_limit,
-        transport=context.effective_comm_model,
-    )(
+    # Count/Assign 只消费本 rank 的行，直接传 [S,K] 展平视图
+    _program(
         tokens_per_expert,
         gm_flag,
         gm_ws,
-        topk_safe,
+        topk_flat,
         gm_io,
         context.ctx_tensor,
     )
-    # 跨流 fork 仅等待本算子，不等待主流尾部。
-    record_transport_event(context, stream=cur_stream)
-    # 结算上一轮的延迟溢出检查；本轮检查延迟到下一个算子，保持返回路径零同步。
-    check_pending_overflow(context)
-    context.pending_overflow = (cu_seqlens, num_rows, bad_topk)
-    arm_pending_overflow_probe(context, cu_seqlens, bad_topk, cur_stream)
     context.last_plan_shape = (num_tokens, top_k)  # 供 prefetch/reduce 的调用顺序守卫
-    context.reduce_copy_plan_token += 1
     return MoonepPlan(dst_n, cu_seqlens, experts_to_copy, src_n, vtopk)

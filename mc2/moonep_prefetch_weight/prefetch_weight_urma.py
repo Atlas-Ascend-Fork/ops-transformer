@@ -295,7 +295,7 @@ class _MoonepPrefetchPushKernel:
                 sq_tail,
             )
             cannbotdsl.scalar.vec_store_bypass(jq[_JQ_HEAD_T].ptr(0), head)
-        elif const_expr(world_size > 1):
+        else:
             if const_expr(not self._pair_form):
                 # head/游标跨 peer 累积并在 kernel 尾写回；jq/pack_table 的解包与使用须位于同一 const_expr 分支（FE201）。
                 jq, head, cq_tail, sq_tail = urma_ctx_open_addr(urma_conn)

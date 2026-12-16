@@ -669,7 +669,7 @@ def prefetch_weight(
             ),
         )
     urma_batch = ecm in ("CLOS_ONLY", "CLOS_FULLMESH_DUALPLANE")
-    if urma_batch and rank_size > 1:
+    if urma_batch:
         # URMA batch push 要求共享单连接；per-pair 表或分组回退与 kernel 寻址不兼容。
         shared_form = (
             context.connection_table is None
@@ -714,7 +714,6 @@ def prefetch_weight(
             _PREFETCH_WEIGHTED
             and ecm == "CLOS_ONLY"
             and urma_batch
-            and rank_size > 1
             and push_nblk >= rank_size - 1
         )
         context._pfw_weighted_active = weighted_active
