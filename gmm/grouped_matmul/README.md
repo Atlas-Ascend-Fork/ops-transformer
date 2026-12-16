@@ -103,7 +103,7 @@ $$
 | <abbr title="代表 groupList输入的分组方式：0=累积和；1=各组大小；2=[组索引, 组大小] 对">groupListType</abbr> | 可选属性 | 代表 groupList输入的分组方式，默认值为0（累积和） | INT64 | - |
 | <abbr title="代表激活函数类型：0=NONE/1=ReLU/2=GELU_TANH/4=FAST_GELU/5=SILU">actType</abbr> | 可选属性 | 代表激活函数类型，默认值为0（不启用激活函数） | INT64 | - |
 | tuningConfigOptional | 可选属性 | 默认值为`[0]`，aclnn接口不使用时可传入 nullptr。第一个数代表各个专家处理的 token数的预期值；第二个数置1时，A8W4可选开启离线按`[E,N,K]`排布并转换为NZ的特殊weight格式（不表示`transposeWeight=true`）；第三个数代表允许额外使用的内存空间 | INT64 | - |
-| out | 输出 | 公式中的输出 $y$ | FLOAT、FLOAT16、INT32、INT8、BFLOAT16 | ND |
+| out | 输出 | 公式中的输出 $y$ | FLOAT、FLOAT16、INT32、INT8、BFLOAT16、HIFLOAT8<sup>2</sup> | ND |
 | activationFeatureOutOptional | 输出 | 激活函数的输入数据，当前只支持传入 nullptr | - | - |
 | dynQuantScaleOutOptional | 输出 | 动态量化缩放因子，当前只支持传入 nullptr | - | - |
 

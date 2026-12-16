@@ -95,7 +95,7 @@ struct GroupedMatmulOpApiCase {
         GroupedMatmulInferShapeStubEnabled() =
             caseName.rfind("v5_nonquant_group_list_", 0) == 0 || caseName.rfind("v5_nonquant_fp32_", 0) == 0 ||
             caseName.rfind("legacy_", 0) == 0 || caseName.rfind("weightnz_mxa8w4_sms_", 0) == 0 ||
-            caseName.rfind("ascend960dt_weightnz_mx", 0) == 0;
+            caseName.rfind("ascend960dt_weightnz_mx", 0) == 0 || outDtype == "HIFLOAT8";
         SetupPlatformForCase(socVersion);
         TensorListDesc x = BuildAclTensorListDesc(xShape, xDtype, xFormat);
         TensorListDesc weight = BuildAclTensorListDesc(weightShape, weightDtype, weightFormat);

@@ -1644,8 +1644,12 @@ class TorchNpuGroupedMatmulTestSpec:
             if weight[0].dtype == torch.float32:
                 wd = "float4_e2m1"
         bd = _dtype(_first(bias))
+        hifloat8_output = (
+            output_dtype == "torch_npu.hifloat8"
+            or _HINTS.get(output_dtype) == "hifloat8"
+        )
         od = _output_dtype(output_dtype, x[0].dtype)
-        output_name = str(od).removeprefix("torch.")
+        output_name = "hifloat8" if hifloat8_output else str(od).removeprefix("torch.")
         args = [
             _convert(x, xd),
             _convert(weight, wd),
@@ -1713,6 +1717,8 @@ class TorchNpuGroupedMatmulTestSpec:
         return [
             torch.from_numpy(np.asarray(v, dtype=np.float32)).to(od)
             if output_name == "bfloat16"
-            else torch.from_numpy(np.asarray(v))
+            else torch.from_numpy(
+                np.asarray(v).view(np.uint8) if hifloat8_output else np.asarray(v)
+            )
             for v in outputs
         ]

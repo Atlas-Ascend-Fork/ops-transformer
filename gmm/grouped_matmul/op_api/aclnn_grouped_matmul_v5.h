@@ -18,6 +18,10 @@ extern "C" {
 /**
  * @brief aclnnGroupedMatmulV5的第一段接口，根据具体的计算流程，计算workspace大小。
  * @domain aclnn_ops_infer
+ * @note Ascend 950PR/950DT supports HIFLOAT8 output for M grouping with HIFLOAT8 x and weight.
+ * X is non-transposed ND. Three-dimensional weight uses ND, NCL or NCHW and may be transposed.
+ * Pass one FP32 ND tensor of shape [E] or [E, 1] in scaleOptional, with one combined multiplier per expert.
+ * Pass biasOptional, perTokenScaleOptional, activationQuantScaleOptional and dynQuantScaleOutOptional as nullptr.
  *
  * @param [in] x:
  * 表示公式中的x，数据类型支持FLOAT16、BFLOAT16、INT8、FLOAT32、INT4、FLOAT8_E4M3FN、FLOAT8_E5M2、HIFLOAT8、FLOAT4_E2M1数据类型，数据格式支持ND。

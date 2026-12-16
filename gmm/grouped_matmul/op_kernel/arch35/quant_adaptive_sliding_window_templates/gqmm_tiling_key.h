@@ -26,7 +26,9 @@
 #define GMM_PERGROUP_PERBLOCK 2
 #define GMM_S4S4_MIX 3
 
-#if defined(ORIG_DTYPE_X) && defined(ORIG_DTYPE_WEIGHT) && defined(DT_INT4) && ORIG_DTYPE_X == DT_INT4 && \
+#if defined(ORIG_DTYPE_Y) && defined(DT_HIFLOAT8) && ORIG_DTYPE_Y == DT_HIFLOAT8
+#define V310_GMM_QUANT_CUBE
+#elif defined(ORIG_DTYPE_X) && defined(ORIG_DTYPE_WEIGHT) && defined(DT_INT4) && ORIG_DTYPE_X == DT_INT4 && \
     ORIG_DTYPE_WEIGHT == DT_INT4
 #define V310_GMM_QUANT_S4S4
 #elif defined(ORIG_DTYPE_SCALE) && defined(DT_FLOAT8_E8M0) && ORIG_DTYPE_SCALE == DT_FLOAT8_E8M0

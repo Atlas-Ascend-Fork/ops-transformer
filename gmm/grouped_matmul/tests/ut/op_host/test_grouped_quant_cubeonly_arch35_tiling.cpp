@@ -177,7 +177,9 @@ public:
         gert::StorageShape weightShape = ops::ut::MakeGertStorageShape(weightOriginDims, weightStorageDims);
 
         gert::StorageShape scaleShape = MakeEmptyShape();
-        if (scaleMode == "PERTENSOR" || scaleMode == "PERTENSOR_DOUBLE") {
+        if (!scaleDimsOverride.empty()) {
+            scaleShape = ops::ut::MakeGertStorageShape(scaleDimsOverride, scaleDimsOverride);
+        } else if (scaleMode == "PERTENSOR" || scaleMode == "PERTENSOR_DOUBLE") {
             scaleShape = ops::ut::MakeGertStorageShape({groupNum}, {groupNum});
         } else if (scaleMode == "PERCHANNEL") {
             scaleShape = ops::ut::MakeGertStorageShape({groupNum, n}, {groupNum, n});
@@ -324,6 +326,7 @@ public:
     bool hasBias = false;
     string scaleMode = "PERTENSOR";    // PERTENSOR / PERCHANNEL / PERTENSOR_DOUBLE
     string perTokenScaleMode = "NONE"; // NONE / PERTENSOR
+    vector<int64_t> scaleDimsOverride;
     bool result = false;
     uint64_t expectBlockDim = 0;
     uint64_t expectTilingKey = 0;
@@ -490,6 +493,40 @@ TEST(TestGroupedQuantCubeBasicApi, HiFloat8Routing)
             }
         }
     }
+}
+
+TEST(TestGroupedQuantCubeBasicApi, HiFloat8OutputUsesCubeFixpipe)
+{
+    auto p = MakeCubeCase();
+    p.xDtype = p.weightDtype = p.yDtype = ge::DT_HIFLOAT8;
+    p.scaleDtype = ge::DT_FLOAT;
+    for (bool transposeWeight : {false, true}) {
+        p.transposeWeight = transposeWeight;
+        for (const auto& scaleDims : {vector<int64_t>{p.groupNum}, vector<int64_t>{p.groupNum, 1L}}) {
+            SCOPED_TRACE(testing::Message()
+                         << "transposeWeight=" << transposeWeight << ", scale rank=" << scaleDims.size());
+            p.scaleDimsOverride = scaleDims;
+            p.Test();
+        }
+    }
+}
+
+TEST(TestGroupedQuantCubeBasicApi, HiFloat8OutputRejectsInvalidScale)
+{
+    auto p = MakeCubeCase();
+    p.xDtype = p.weightDtype = p.yDtype = ge::DT_HIFLOAT8;
+    p.scaleDtype = ge::DT_FLOAT;
+    p.result = false;
+    const vector<vector<int64_t>> invalidScaleDims = {{p.groupNum, p.n}, {p.groupNum + 1L, 1L}};
+    for (const auto& scaleDims : invalidScaleDims) {
+        SCOPED_TRACE(testing::Message() << "scale shape=" << testing::PrintToString(scaleDims));
+        p.scaleDimsOverride = scaleDims;
+        p.Test();
+    }
+    p.scaleDimsOverride.clear();
+    p.perTokenScaleMode = "PERTENSOR";
+    p.perTokenScaleDtype = ge::DT_FLOAT;
+    p.Test();
 }
 
 TEST(TestGroupedQuantCubeBasicApi, NativeBiasAndKTail)

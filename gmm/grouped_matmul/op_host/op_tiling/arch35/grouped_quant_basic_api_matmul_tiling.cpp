@@ -42,9 +42,10 @@ bool GroupedQmmBasicApiTiling::IsCubeBasicApi() const
     // Match KernelGroupedMmadFixpipeQuant's input type assertions.
     const bool isHiFloat8 = inputParams_.aDtype == ge::DT_HIFLOAT8 && inputParams_.bDtype == ge::DT_HIFLOAT8;
     const auto isFp8 = [](ge::DataType dtype) { return dtype == ge::DT_FLOAT8_E4M3FN || dtype == ge::DT_FLOAT8_E5M2; };
-    const bool outputSupported = inputParams_.cDtype == ge::DT_FLOAT16 || inputParams_.cDtype == ge::DT_BF16 ||
-                                 (isInt8 ? (inputParams_.cDtype == ge::DT_INT8 || inputParams_.cDtype == ge::DT_INT32) :
-                                           inputParams_.cDtype == ge::DT_FLOAT);
+    const bool outputSupported =
+        inputParams_.cDtype == ge::DT_FLOAT16 || inputParams_.cDtype == ge::DT_BF16 ||
+        (isInt8 ? (inputParams_.cDtype == ge::DT_INT8 || inputParams_.cDtype == ge::DT_INT32) :
+                  (inputParams_.cDtype == ge::DT_FLOAT || (isHiFloat8 && inputParams_.cDtype == ge::DT_HIFLOAT8)));
     const bool scaleSupported = inputParams_.cDtype == ge::DT_INT32 || inputParams_.scaleDtype == ge::DT_UINT64 ||
                                 inputParams_.scaleDtype == ge::DT_INT64 || inputParams_.scaleDtype == ge::DT_BF16 ||
                                 inputParams_.scaleDtype == ge::DT_FLOAT;
@@ -68,8 +69,29 @@ bool GroupedQmmBasicApiTiling::IsCubeBasicApi() const
     constexpr int32_t minorUnit = 100000;
     const int32_t major = version / majorUnit;
     const int32_t minor = version % majorUnit / minorUnit;
-    // 9 is the minimum asc-devkit major version required by the kernel IS_BLAZE predicate.
-    return major >= 9 && minor > 0;
+    constexpr int32_t minBlazeMajorVersion = 9;
+    const bool supportsCubeBasicApi = major >= minBlazeMajorVersion && minor > 0;
+    if (inputParams_.cDtype == ge::DT_HIFLOAT8) {
+        const auto* scaleStorageShape = context_->GetDynamicInputShape(SCALE_INDEX, 0);
+        if (scaleStorageShape == nullptr) {
+            return false;
+        }
+        const auto& scaleShape = scaleStorageShape->GetStorageShape();
+        const auto scaleRank = scaleShape.GetDimNum();
+        const bool isExpertScale = (scaleRank == 1UL || (scaleRank == MIN_ND_DIM && scaleShape.GetDim(1UL) == 1L)) &&
+                                   static_cast<uint64_t>(scaleShape.GetDim(0UL)) == inputParams_.groupNum;
+        const auto* xScale = context_->GetOptionalInputShape(PER_TOKEN_SCALE_INDEX);
+        const auto* offset = context_->GetDynamicInputShape(OFFSET_INDEX, 0);
+        return supportsCubeBasicApi && !inputParams_.hasBias && inputParams_.groupType == GroupedMatmul::SPLIT_M &&
+               inputParams_.isSingleX && inputParams_.isSingleW && inputParams_.isSingleY &&
+               (offset == nullptr || offset->GetStorageShape().GetShapeSize() == 0L) &&
+               context_->GetDynamicInputDesc(SCALE_INDEX, 1) == nullptr && isExpertScale &&
+               (xScale == nullptr || xScale->GetStorageShape().GetShapeSize() == 0L) &&
+               inputParams_.aQuantMode == optiling::QuantMode::DEFAULT &&
+               inputParams_.bQuantMode == optiling::QuantMode::PERTENSOR_MODE &&
+               inputParams_.scaleDtype == ge::DT_FLOAT;
+    }
+    return supportsCubeBasicApi;
 }
 
 ge::graphStatus GroupedQmmBasicApiTiling::CalCubeL1Tiling()

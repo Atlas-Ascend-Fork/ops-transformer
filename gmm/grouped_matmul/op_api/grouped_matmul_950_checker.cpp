@@ -1847,6 +1847,57 @@ aclnnStatus AclnnGroupedMatmulDAV3510Checker<T>::CheckFp8Hif8QuantParams() const
                                                    op::ToString(scaleDtype).GetString(), "FLOAT32"));
     }
     DataType yDtype = GetInputTensor(gmmParams_.y)->GetDataType();
+    if (yDtype == DataType::DT_HIFLOAT8) {
+        const auto* x = GetInputTensor(gmmParams_.x);
+        const auto* weight = GetInputTensor(gmmParams_.weight);
+        const auto xDtype = x->GetDataType();
+        const auto weightDtype = weight->GetDataType();
+        const auto weightFormat = weight->GetStorageFormat();
+        const bool isSplitM = gmmParams_.groupType == SPLIT_M && !gmmParams_.transposeX;
+        const bool isSupportedWeightFormat = weightFormat == op::Format::FORMAT_ND ||
+                                             weightFormat == op::Format::FORMAT_NCL ||
+                                             weightFormat == op::Format::FORMAT_NCHW;
+        GMM_CHECK_REPORT(xDtype == DataType::DT_HIFLOAT8 && weightDtype == DataType::DT_HIFLOAT8 &&
+                             isSupportedWeightFormat && gmmParams_.apiVersion == gmm::GMMApiVersion::V5 && isSplitM,
+                         {
+                             std::ostringstream actual;
+                             actual << std::boolalpha << "x dtype=" << op::ToString(xDtype).GetString()
+                                    << ", weight dtype=" << op::ToString(weightDtype).GetString()
+                                    << ", weight storage format=" << op::ToString(weightFormat).GetString()
+                                    << ", groupType=" << gmmParams_.groupType
+                                    << ", transposeX=" << gmmParams_.transposeX
+                                    << ", apiVersion=" << static_cast<uint32_t>(gmmParams_.apiVersion);
+                             OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
+                                 GetAclnnOpName(), "HiFloat8 output configuration", actual.str(),
+                                 "Expected x dtype=HIFLOAT8, weight dtype=HIFLOAT8, weight storage format=ND/NCL/NCHW, "
+                                 "groupType=0 (M-split), transposeX=false and apiVersion=5 (V5)");
+                         });
+        const auto experts = weight->GetViewShape().GetDim(0UL);
+        GMM_CHECK_REPORT(gmmParams_.perTokenScaleOptional == nullptr,
+                         OP_LOGE_FOR_INVALID_VALUE(GetAclnnOpName(), perTokenScaleName_.c_str(), "nonnull", "nullptr"));
+        const auto* combinedScale = GetInputTensor(gmmParams_.scaleOptional);
+        const auto scaleCount = GetInputTensorSize(gmmParams_.scaleOptional);
+        GMM_CHECK_REPORT(scaleCount == 1UL && combinedScale != nullptr,
+                         OP_LOGE_FOR_INVALID_TENSORNUMS_WITH_REASON(
+                             GetAclnnOpName(), scaleName_.c_str(), std::to_string(scaleCount).c_str(),
+                             "HiFloat8 output requires one non-null scale tensor"));
+        GMM_CHECK_REPORT(combinedScale->GetDataType() == DataType::DT_FLOAT,
+                         OP_LOGE_FOR_INVALID_DTYPE(GetAclnnOpName(), scaleName_.c_str(),
+                                                   op::ToString(combinedScale->GetDataType()).GetString(), "FLOAT32"));
+        constexpr size_t EXPERT_SCALE_COLUMN_RANK = 2UL;
+        const auto& scaleShape = combinedScale->GetViewShape();
+        const auto scaleRank = scaleShape.GetDimNum();
+        const bool isExpertScale =
+            (scaleRank == 1UL || (scaleRank == EXPERT_SCALE_COLUMN_RANK && scaleShape.GetDim(1UL) == 1L)) &&
+            scaleShape.GetDim(0UL) == experts;
+        GMM_CHECK_REPORT(isExpertScale, {
+            const auto expertCount = std::to_string(experts);
+            OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
+                GetAclnnOpName(), scaleName_.c_str(), ViewShapeToString(combinedScale),
+                "HiFloat8 output requires scale shape [" + expertCount + "] or [" + expertCount + ", 1]");
+        });
+        return ACLNN_SUCCESS;
+    }
     GMM_CHECK_REPORT(yDtype == DataType::DT_FLOAT || yDtype == DataType::DT_BF16 || yDtype == DataType::DT_FLOAT16,
                      OP_LOGE_FOR_INVALID_DTYPE(GetAclnnOpName(), yName_.c_str(), op::ToString(yDtype).GetString(),
                                                "FLOAT32, FLOAT16 or BFLOAT16"));

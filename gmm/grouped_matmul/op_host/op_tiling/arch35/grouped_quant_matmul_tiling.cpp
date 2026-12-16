@@ -59,7 +59,7 @@ GroupedQmmTiling::GroupedQmmTiling(gert::TilingContext* context)
 
 bool GroupedQmmTiling::IsCapable()
 {
-    return true;
+    return inputParams_.cDtype != ge::DT_HIFLOAT8;
 }
 
 void GroupedQmmTiling::Reset()

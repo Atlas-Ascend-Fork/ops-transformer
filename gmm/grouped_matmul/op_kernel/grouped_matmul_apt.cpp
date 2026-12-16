@@ -303,6 +303,24 @@ __global__ __aicore__ void grouped_matmul(GM_ADDR x, GM_ADDR weight, GM_ADDR bia
                                           GM_ADDR antiquantScale, GM_ADDR antiquantOffset, GM_ADDR groupList,
                                           GM_ADDR perTokenScale, GM_ADDR y, GM_ADDR workspace, GM_ADDR tiling)
 {
+#if defined(ORIG_DTYPE_Y) && defined(DT_HIFLOAT8) && ORIG_DTYPE_Y == DT_HIFLOAT8
+    KERNEL_TASK_TYPE_DEFAULT(KERNEL_TYPE_AIC_ONLY);
+#ifndef __CCE_KT_TEST__
+#if IS_BLAZE && (defined(V310_GMM_QUANT_CUBE) || defined(V310_GMM_QUANT_PERTENSOR_CUBE))
+    REGISTER_TILING_DEFAULT(GMMQuantCubeBasicApiTilingData);
+    if constexpr (QUANT_A_TRANS == GMM_NO_TRANS && KERNEL_TYPE == GMM_DEQUANT_FIXP) {
+        if ASCEND_IS_AIC {
+            AscendC::InitSocState();
+            using LayoutA = AscendC::Te::NDExtLayoutPtn;
+            using LayoutB = AscendC::Std::conditional_t<QUANT_B_TRANS == GMM_TRANS, AscendC::Te::DNExtLayoutPtn,
+                                                        AscendC::Te::NDExtLayoutPtn>;
+            GmmCubeTensorApiKernel<hifloat8_t, hifloat8_t, float, float, hifloat8_t, LayoutA, LayoutB, LayoutA>(
+                x, weight, bias, scale, groupList, perTokenScale, y, nullptr, tiling);
+        }
+    }
+#endif
+#endif
+#else
     // Low-level MX/HiF4 and PerTile kernels manage their own M_MTE1 events.
 #if (!defined(V310_GMM_QUANT) && !defined(V310_GMM_ANTI_QUANT) && !defined(V9201_GMM_ANTI_QUANT_CUBE)) || \
     defined(V9201_GMM_QUANT_HIFP4) || (defined(V310_GMM_QUANT_MX) && !IS_BLAZE) || defined(V310_GMM_QUANT_PERTILE)
@@ -440,7 +458,7 @@ __global__ __aicore__ void grouped_matmul(GM_ADDR x, GM_ADDR weight, GM_ADDR bia
                         AscendC::Std::conditional_t<QUANT_B_TRANS == GMM_TRANS, AscendC::Te::ZNLayoutPtn,
                                                     AscendC::Te::NZLayoutPtn>,
                         AscendC::Std::conditional_t<QUANT_B_TRANS == GMM_TRANS, AscendC::Te::DNExtLayoutPtn,
-                                                    AscendC::Te::NDExtLayoutPtn>>;
+                                                    AscendC::Te::NDExtLayoutPtn> >;
                     GmmCubeTensorApiKernel<DTYPE_X, DTYPE_WEIGHT, DTYPE_BIAS, DTYPE_SCALE, DTYPE_Y,
                                            AscendC::Te::NDExtLayoutPtn, CubeWLayout, AscendC::Te::NDExtLayoutPtn>(
                         x, weight, bias, scale, groupList, perTokenScale, y, user1, tiling);
@@ -752,6 +770,7 @@ __global__ __aicore__ void grouped_matmul(GM_ADDR x, GM_ADDR weight, GM_ADDR bia
                                                                                                  groupList, y, tiling);
         }
     }
+#endif
 #endif
 #endif
 }

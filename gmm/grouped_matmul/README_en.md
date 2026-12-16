@@ -105,7 +105,7 @@ For the detailed computation formulas (classified by scenario: non-quantization,
 | <abbr title="Indicates the grouping mode of the groupList input: 0 = cumulative sum; 1 = size of each group; 2 = [group index, group size] pairs">groupListType</abbr> | Optional attribute | Indicates the grouping mode of the groupList input. The default value is 0 (cumulative sum) | INT64 | - |
 | <abbr title="Indicates the activation function type: 0 = NONE/1 = ReLU/2 = GELU_TANH/4 = FAST_GELU/5 = SILU">actType</abbr> | Optional attribute | Indicates the activation function type. The default value is 0 (the activation function is not enabled) | INT64 | - |
 | tuningConfigOptional | Optional attribute | The default value is `[0]`. When the aclnn API is not used, nullptr can be passed in. The first number indicates the expected number of tokens processed by each expert; when the second number is set to 1, A8W4 can optionally enable the offline special weight format arranged as `[E,N,K]` and converted to NZ (this does not mean `transposeWeight=true`); the third number indicates the extra memory space allowed | INT64 | - |
-| out | Output | Output $y$ in the formula | FLOAT, FLOAT16, INT32, INT8, BFLOAT16 | ND |
+| out | Output | Output $y$ in the formula | FLOAT, FLOAT16, INT32, INT8, BFLOAT16, HIFLOAT8<sup>2</sup> | ND |
 | activationFeatureOutOptional | Output | Input data of the activation function. Currently, only nullptr can be passed in | - | - |
 | dynQuantScaleOutOptional | Output | Dynamic quantization scaling factor. Currently, only nullptr can be passed in | - | - |
 

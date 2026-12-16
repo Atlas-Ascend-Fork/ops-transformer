@@ -209,7 +209,7 @@ aclnnStatus aclnnGroupedMatmulV5(
   | groupListType（int64_t） | 输入 | 代表groupList输入的分组方式 | `0` = 累积和（cumsum）；`1` = 各组大小；`2` = [组索引, 组大小] 对。详见 [约束说明](#7-约束说明) | - | - | - | - |
   | actType（int64_t） | 输入 | 代表激活函数类型 | `0`=GMM_ACT_TYPE_NONE / `1`=GMM_ACT_TYPE_RELU / `2`=GMM_ACT_TYPE_GELU_TANH / `3`=GMM_ACT_TYPE_GELU_ERR_FUNC（不支持） / `4`=GMM_ACT_TYPE_FAST_GELU / `5`=GMM_ACT_TYPE_SILU | - | - | - | - |
   | tuningConfigOptional（aclIntArray *） | 可选输入 | 第一个数代表各个专家处理的token数的预期值；第二个数代表 <abbr title="A8表示Activation采用8bit量化，W4表示weight采用4bit量化，同理还有A8W8、A4W4">A8W4</abbr> 可选开启weight先转置的NZ格式；第三个数代表允许额外使用的内存空间。详见 [约束说明](#7-约束说明) | 兼容历史版本，用户如不使用该参数，不传（即为nullptr）即可 | INT64 | - | 3 | - |
-  | out（aclTensorList *） | 输出 | 公式中的输出 $y$ | TensorList长度 [1,128] 或 [1,1024] | FLOAT、FLOAT16、INT32、INT8、BFLOAT16 | ND | 2~3 | - |
+  | out（aclTensorList *） | 输出 | 公式中的输出$y$ | TensorList长度为[1,128]或[1,1024] | FLOAT、FLOAT16、INT32、INT8、BFLOAT16、HIFLOAT8 | ND | 2~3 | - |
   | activationFeatureOutOptional（aclTensorList *） | 输出 | 激活函数的输入数据，当前只支持传入nullptr | - | - | - | - | - |
   | dynQuantScaleOutOptional（aclTensorList *） | 输出 | 动态量化缩放因子，当前只支持传入nullptr | - | - | - | - | - |
   | workspaceSize（uint64_t *） | 输出 | 返回需要在Device侧申请的workspace大小（字节） | - | - | - | - | - |
@@ -313,10 +313,12 @@ aclnnGroupedMatmulV5默认确定性实现。
 <!-- npu="950" id9 -->
 ### Ascend 950PR&950DT系列产品
 
+本接口支持M轴分组的HiFloat8输出，`biasOptional`传空。X和W均为HiFloat8。X使用ND格式，三维W支持ND、NCL或NCHW存储格式。`scaleOptional`只传一个FP32 ND张量，形状为`(g,)`或`(g, 1)`，其中`g`为专家数。每个专家的缩放系数由调用方预先将X反量化乘数、W反量化乘数和输出量化乘数相乘得到。Fixpipe使用合并后的乘数缩放一次并写回HiFloat8输出`y`。`perTokenScaleOptional`、`activationQuantScaleOptional`和`dynQuantScaleOutOptional`传空。
+
 #### 平台约束
 
 - groupType：支持M轴分组（0）和不分组（-1）。非量化/全量化额外支持K轴分组（2）。
-- 通过本接口传入的weight仅支持ND格式；NZ格式请使用[aclnnGroupedMatmulWeightNz](aclnnGroupedMatmulWeightNz.md)。
+- 通过本接口传入的weight默认使用ND格式；M轴分组且输出HiFloat8时，三维weight也支持NCL和NCHW存储格式；NZ格式请使用[aclnnGroupedMatmulWeightNz](aclnnGroupedMatmulWeightNz.md)。
 - groupListType：支持0、1、2。
   - groupListType=0：groupList须为非负单调非递减数列（累积和），最后一个值不大于x中tensor的第一维。以M=256、E=4（各组大小依次为64、0、128、64）为例：`[64, 64, 192, 256]`。
   - groupListType=1：groupList须为非负数列（各组大小），数值总和不大于x中tensor的第一维。例如：`[64, 0, 128, 64]`。
@@ -335,7 +337,7 @@ aclnnGroupedMatmulV5默认确定性实现。
 | groupType | x | weight | y | splitItem | groupListOptional | 转置 | 其余场景限制 |
 |:---:|:---:|:---:|:---:|:---:|:---|:---|:---|
 | -1 | 多 | 多 | 多 | 0/1 | 必须传空 | x不转置；weight可转置（统一） | 1）非量化x，out中tensor需为2维，shape分别为（$m_i$, $k_i$）和（$m_i$, $n_i$）；伪量化场景x中tensor要求维度一致，支持2-6维，y中tensor维度和x保持一致；weight中tensor需为2维，shape为（$n_i$, $k_i$）或（$k_i$, $n_i$）；bias中tensor需为1维，shape为（$n_i$）<br>2）仅支持非量化和伪量化<br>3）仅支持ND进ND出 |
-| 0 | 单 | 单 | 单 | 2/3 | 必须传；groupListType=0 末值 ≤ x第一维；groupListType=1 总和 ≤ x第一维；groupListType=2 第二列总和 ≤ x第一维；最大1024组 | x不转置；weight可转置 | 1）weight中tensor需为3维，shape为（$g$, $N$, $K$）或（$g$, $K$, $N$）；x，out中tensor需为2维，shape分别为（$M$, $K$）和（$M$, $N$）；bias中tensor需为2维，shape为（$g$, $N$）<br>2）仅支持ND进ND出 |
+| 0 | 单 | 单 | 单 | 2/3 | 必须传；groupListType=0时末值≤x第一维；groupListType=1时总和≤x第一维；groupListType=2时第二列总和≤x第一维；最大1024组 | x不转置；weight可转置 | 1）weight中tensor需为3维，shape为（$g$, $N$, $K$）或（$g$, $K$, $N$）；x，out中tensor需为2维，shape分别为（$M$, $K$）和（$M$, $N$）；bias中tensor需为2维，shape为（$g$, $N$）<br>2）X和输出使用ND格式，weight默认使用ND格式；HiFloat8输出时weight也支持NCL和NCHW存储格式 |
 | 0 | 单 | 多 | 单 | 2/3 | 必须传；groupListType=0 末值 ≤ x第一维；groupListType=1 总和 ≤ x第一维；groupListType=2 第二列总和 ≤ x第一维；最大128组 | x不转置；weight可转置（统一） | 1）x，out中tensor需为2维，shape分别为（$M$, $K$）和（$M$, $N$）；weight中tensor需为2维，shape为（$N$, $K$）或（$K$, $N$）；bias中tensor需为1维，shape为（$N$）<br>2）weight中每个tensor的N轴必须相等<br>3）仅支持非量化<br>4）仅支持ND进ND出 |
 | 0 | 多 | 多 | 单 | 2 | 可选；若传入，groupListType=0 的相邻累计值差、groupListType=1 的分组大小或groupListType=2 的第二列分组大小，须分别与x中各tensor的第一维一一对应；最大128组 | x不转置；weight可转置（统一） | 1）x，out中tensor需为2维，shape分别为（$M$, $K$）和（$M$, $N$）；weight中tensor需为2维，shape为（$N$, $K$）或（$K$, $N$）；bias中tensor需为1维，shape为（$N$）<br>2）weight中每个tensor的N轴必须相等<br>3）仅支持非量化<br>4）仅支持ND进ND出 |
 | 2 | 单 | 单 | 单 | 2/3 | 必须传；groupListType=0 末值 ≤ x第一维；groupListType=1 总和 ≤ x第一维；最大1024组 | x必须转置；weight不转置 | 1）x，weight中tensor需为2维，shape分别为（$K$, $M$）和（$K$, $N$）；out中tensor需为3维，shape为（$g$, $M$, $N$）<br>2）仅支持非量化和量化<br>3）不支持bias<br>4）仅支持ND进ND出 |
@@ -347,6 +349,7 @@ aclnnGroupedMatmulV5默认确定性实现。
 |--------|:---:|:---:|:---|------|
 | 非量化 | FLOAT32/FLOAT16/BFLOAT16 | FLOAT32/FLOAT16/BFLOAT16 | FLOAT32/FLOAT16/BFLOAT16 | [非量化场景约束](#ascend950-非量化场景约束) |
 | 静态量化 | INT8 | INT8 | BFLOAT16/FLOAT16/INT32/INT8 | [静态量化场景约束](#ascend950-静态量化场景约束) |
+| 静态量化（HiFloat8输出） | HIFLOAT8 | HIFLOAT8 | HIFLOAT8 | [静态量化场景约束](#ascend950-静态量化场景约束) |
 | 静态量化 | HIFLOAT8 / FLOAT8_E5M2 / FLOAT8_E4M3FN | HIFLOAT8 / FLOAT8_E5M2 / FLOAT8_E4M3FN | BFLOAT16/FLOAT16/FLOAT32 | [静态量化场景约束](#ascend950-静态量化场景约束) |
 | 动态量化（<abbr title="左矩阵pertensor，右矩阵pertensor">T-T</abbr>/T-C/<abbr title="左矩阵pertoken，右矩阵pertensor">K-T</abbr>/K-C） | INT8 | INT8 | BFLOAT16/FLOAT16 | [动态量化（T-T/T-C/K-T/K-C）场景约束](#ascend950-动态量化-ttck) |
 | 动态量化（T-T/T-C/K-T/K-C） | HIFLOAT8 / FLOAT8_E5M2 / FLOAT8_E4M3FN / INT4 | HIFLOAT8 / FLOAT8_E5M2 / FLOAT8_E4M3FN / INT4 | BFLOAT16/FLOAT16/FLOAT32 | [动态量化（T-T/T-C/K-T/K-C）场景约束](#ascend950-动态量化-ttck) |
@@ -389,9 +392,11 @@ aclnnGroupedMatmulV5默认确定性实现。
 | 0 | INT8 | INT8 | INT32/FLOAT16/FLOAT32/null | FLOAT32 | FLOAT16 |
 | 0 | HIFLOAT8 | HIFLOAT8 | null | UINT64/INT64 | BFLOAT16/FLOAT16/FLOAT32 |
 | 0/2 | HIFLOAT8 | HIFLOAT8 | null | FLOAT32 | BFLOAT16/FLOAT16/FLOAT32 |
+| 0 | HIFLOAT8 | HIFLOAT8 | null | FLOAT32（每专家一个预合并乘数） | HIFLOAT8 |
 | 0 | FLOAT8_E5M2/FLOAT8_E4M3FN | FLOAT8_E5M2/FLOAT8_E4M3FN | null | UINT64/INT64 | BFLOAT16/FLOAT16/FLOAT32 |
 | 0/2 | FLOAT8_E5M2/FLOAT8_E4M3FN | FLOAT8_E5M2/FLOAT8_E4M3FN | null | FLOAT32 | BFLOAT16/FLOAT16/FLOAT32 |
 
+- HiFloat8输出场景中，`scaleOptional`只接收一个FP32 ND张量，形状为`(g,)`或`(g, 1)`，X不转置，权重可转置。每个专家的缩放系数由调用方预先合并。
 - **scaleOptional shape**（$g$=分组数）：
 
 | groupType | 子场景 | shape |
@@ -873,6 +878,7 @@ aclnnGroupedMatmulV5默认确定性实现。
 | 伪量化-A16W8 | ALL | [test_aclnn_grouped_matmul_a16w8.cpp](../examples/test_aclnn_grouped_matmul_a16w8.cpp) | x=BFLOAT16, weight=INT8, antiquantScale=BFLOAT16, antiquantOffset=BFLOAT16 |
 | 伪量化-A16W4 | ALL | [test_aclnn_grouped_matmul_a16w4.cpp](../examples/test_aclnn_grouped_matmul_a16w4.cpp) | x=BFLOAT16, weight=INT4, antiquantScale=BFLOAT16, antiquantOffset=BFLOAT16 |
 | MX量化 | Ascend 950 | [arch35/test_aclnn_grouped_matmul_mx_quant.cpp](../examples/arch35/test_aclnn_grouped_matmul_mx_quant.cpp) | Ascend 950 MX量化示例 |
+| HiFloat8输出量化 | Ascend 950 | [arch35/test_aclnn_grouped_matmul_hifloat8.cpp](../examples/arch35/test_aclnn_grouped_matmul_hifloat8.cpp) | 每个专家一个FP32乘数，输出HiFloat8类型的`y` |
 | MX量化（K轴分组） | Ascend 950 | [arch35/test_aclnn_grouped_matmul_v5_mxfp4_splitk.cpp](../examples/arch35/test_aclnn_grouped_matmul_v5_mxfp4_splitk.cpp) | 双侧FLOAT4_E2M1 + 双侧E8M0，groupType=2 |
 | 全量化（动态K-C） | Ascend 950 | [arch35/test_aclnn_grouped_matmul_quant_dynamic.cpp](../examples/arch35/test_aclnn_grouped_matmul_quant_dynamic.cpp) | x=INT8, weight=INT8, scale=FLOAT32, perTokenScale=FLOAT |
 | G-B量化 | Ascend 950 | [arch35/test_aclnn_grouped_matmul_quant_gb.cpp](../examples/arch35/test_aclnn_grouped_matmul_quant_gb.cpp) | x/w=FLOAT8_E5M2, scale=FLOAT32 (3维), perTokenScale=FLOAT32 (2维) |

@@ -53,6 +53,7 @@ constexpr int64_t GMM_OUT_DTYPE_BF16 = 1L;
 constexpr int64_t GMM_OUT_DTYPE_INT32 = 2L;
 constexpr int64_t GMM_OUT_DTYPE_FLOAT = 3L;
 constexpr int64_t GMM_OUT_DTYPE_INT8 = 4L;
+constexpr int64_t GMM_OUT_DTYPE_HIFLOAT8 = 5L;
 
 constexpr int64_t GMM_MAX_GROUP_LIST_SIZE_ARRAY = 128L;
 constexpr int64_t GMM_MAX_GROUP_LIST_SIZE_TENSOR = 1024L;

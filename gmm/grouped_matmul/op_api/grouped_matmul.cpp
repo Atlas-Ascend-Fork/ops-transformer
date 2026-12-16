@@ -34,6 +34,8 @@ static int64_t GetOutputDtypeAttr(DataType yDtype)
             return ::ops::GMM_OUT_DTYPE_FLOAT;
         case DataType::DT_INT8:
             return ::ops::GMM_OUT_DTYPE_INT8;
+        case DataType::DT_HIFLOAT8:
+            return ::ops::GMM_OUT_DTYPE_HIFLOAT8;
         default:
             return ::ops::GMM_OUT_DTYPE_DEFAULT;
     }
