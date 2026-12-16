@@ -15,7 +15,9 @@ import json
 import logging
 import os
 import platform
+import re
 import shutil
+import subprocess
 import sysconfig
 from abc import ABC, abstractmethod
 from typing import List, Union
@@ -28,6 +30,86 @@ ASCEND_HOME_PATH = "ASCEND_HOME_PATH"
 _as_library = None
 
 logger = logging.getLogger(__name__)
+
+# PyTorch 2.12's cpp_extension passes -std=c++20. GCC 9 only accepts -std=c++2a.
+_CXX20_TORCH = (2, 12)
+_MIN_GCC_MAJOR_FOR_CXX20 = 10
+
+
+def _numeric_version(version_text, width):
+    raw = version_text.split("+", 1)[0].strip()
+    parts = []
+    for piece in raw.split("."):
+        digits = ""
+        for char in piece:
+            if char.isdigit():
+                digits += char
+            else:
+                break
+        if not digits:
+            break
+        parts.append(int(digits))
+        if len(parts) == width:
+            break
+    return tuple(parts)
+
+
+def _cxx_compiler():
+    """Return the C++ compiler torch.utils.cpp_extension.load will invoke."""
+    return os.environ.get("CXX", "c++")
+
+
+def _command_output(command):
+    env = os.environ.copy()
+    env["LC_ALL"] = "C"
+    try:
+        return subprocess.check_output(
+            command,
+            stderr=subprocess.STDOUT,
+            env=env,
+            text=True,
+            timeout=10,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+def _gcc_major(compiler):
+    """Return the GCC major version, or None when the compiler is not GCC."""
+    info = _command_output([compiler, "-v"])
+    if not info:
+        return None
+    if not re.search(r"^COLLECT_GCC=", info, re.MULTILINE):
+        return None
+    match = re.search(r"\bgcc version\s+(\d+)(?:\.\d+)*", info)
+    return int(match.group(1)) if match else None
+
+
+def _ensure_compiler_supports_torch_cxx_standard():
+    """Fail before ninja when this PyTorch's -std= flag is too new for GCC.
+
+    The flag is inserted by torch itself, ahead of extra_cflags, so cxx_args()
+    cannot replace it. A cache hit never reaches this check.
+    """
+    if _numeric_version(torch.__version__, 2) < _CXX20_TORCH:
+        return
+    compiler = _cxx_compiler()
+    major = _gcc_major(compiler)
+    if major is None or major >= _MIN_GCC_MAJOR_FOR_CXX20:
+        return
+    raise RuntimeError(
+        "PyTorch %s JIT-compiles extensions with -std=c++20, which GCC %s "
+        "does not support (it rejects -std=c++20). Use GCC >= %s "
+        "(GCC 11.3+ recommended), or use PyTorch < %s.%s. Compiler: %s"
+        % (
+            torch.__version__,
+            major,
+            _MIN_GCC_MAJOR_FOR_CXX20,
+            _CXX20_TORCH[0],
+            _CXX20_TORCH[1],
+            compiler,
+        )
+    )
 
 
 def get_as_library():
@@ -256,6 +338,7 @@ class OpBuilder(ABC):
                 if op_module is not None:
                     return op_module
 
+            _ensure_compiler_supports_torch_cxx_standard()
             op_module = load(
                 name=self.name,
                 sources=self.get_absolute_paths(self.sources()),
