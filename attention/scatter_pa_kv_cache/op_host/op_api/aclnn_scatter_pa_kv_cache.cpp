@@ -299,6 +299,29 @@ static bool IsLastAxisContiguous(const aclTensor* tensor)
     return viewStrides[dimNum - 1] == 1;
 }
 
+// Membase Norm and NHSD only use the block stride. Each block must be compact.
+static bool IsMembaseCacheLayoutSupported(const aclTensor* cache)
+{
+    const auto& shape = cache->GetViewShape();
+    const auto rank = shape.GetDimNum();
+    if (rank != 4 || !IsAxesContiguous(cache, 1, rank)) {
+        return false;
+    }
+    const int64_t blocks = shape.GetDim(0);
+    return blocks == 1 || (blocks > 1 && cache->GetViewStrides()[0] >= shape.GetShapeSize() / blocks);
+}
+
+static bool UseMembaseCacheView(const aclTensor* keyCache, const aclTensor* value, const aclTensor* valueCache,
+                                const char* cacheMode)
+{
+    const bool isNorm = cacheMode == nullptr || cacheMode[0] == '\0' || strcmp(cacheMode, "Norm") == 0;
+    if (!isNorm || value == nullptr || valueCache == nullptr || value->GetViewShape().GetDimNum() != 3) {
+        return false;
+    }
+    return (!IsContiguous(keyCache) || !IsContiguous(valueCache)) && IsMembaseCacheLayoutSupported(keyCache) &&
+           IsMembaseCacheLayoutSupported(valueCache);
+}
+
 static bool IsSupportNonContiguousCache(const aclTensor* key, const aclTensor* keyCacheRef, const aclTensor* value,
                                         const aclTensor* valueCacheRef)
 {
@@ -535,11 +558,16 @@ aclnnStatus aclnnScatterPaKvCacheGetWorkspaceSize(const aclTensor* key, aclTenso
     auto uniqueExecutor = CREATE_EXECUTOR();
 
     bool isKey3Dim = (key->GetViewShape().GetDimNum() == 3);
-    bool isScatterModeEmpty = (scatterModeOptional == nullptr || strlen(scatterModeOptional) == 0 ||
-                               strcmp(scatterModeOptional, "None") == 0 || strcmp(scatterModeOptional, "NHSD") == 0);
-    if (isKey3Dim && isScatterModeEmpty) {
-        bool isCacheNonContiguous = IsSupportNonContiguousCache(key, keyCacheRef, value, valueCacheRef);
-        bool isKeyAndCacheNonContiguous = IsSupportNonContiguousKeyAndCache(key, keyCacheRef, value, valueCacheRef);
+    bool isViewScatterMode = (scatterModeOptional == nullptr || strlen(scatterModeOptional) == 0 ||
+                              strcmp(scatterModeOptional, "None") == 0 || strcmp(scatterModeOptional, "NHSD") == 0);
+    if (isKey3Dim && isViewScatterMode) {
+        const bool isArch22 = (op::GetCurrentPlatformInfo().GetCurNpuArch() == NpuArch::DAV_2201);
+        // On Arch22, ProcessNonContiguous makes K/V contiguous independently of the cache views.
+        const bool isCacheNonContiguous =
+            isArch22 ? UseMembaseCacheView(keyCacheRef, value, valueCacheRef, cacheModeOptional) :
+                       IsSupportNonContiguousCache(key, keyCacheRef, value, valueCacheRef);
+        const bool isKeyAndCacheNonContiguous =
+            !isArch22 && IsSupportNonContiguousKeyAndCache(key, keyCacheRef, value, valueCacheRef);
         if (isCacheNonContiguous || isKeyAndCacheNonContiguous) {
             return ProcessNonContiguous(key, keyCacheRef, slotMapping, value, valueCacheRef, compressLensOptional,
                                         compressSeqOffsetOptional, seqLensOptional, cacheModeOptional,
