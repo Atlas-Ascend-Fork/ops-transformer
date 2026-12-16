@@ -81,7 +81,14 @@ MEGA_MOE_POLICY_HOST_DEVICE constexpr bool MatchesBatchedDispatchShape(Platform 
     // this shape additionally relies on SelectMsdBatchRows (a2_a3_copy_helpers.hpp) to fit 192 KB UB.
     const bool ds41W4A8A2 = platform == Platform::A2 && hiddenSize == 5120 && firstProjectionWidth == 4608 &&
                             expertCount == 384 && topK == 6 && epSize == 8;
-    return small || large || ds41W4A8A2;
+    // Hidden 6144 MoE shape on Atlas A2: gate/up 6144, 128 routed experts, topK 4, EP8 (one server)
+    // or EP16 (two servers of eight ranks). The gate does not look at the weight dtype, so it admits
+    // the W4A8 and the W8A8 weights alike. With W4A8 weights the sender-side MSD preprocess sizes
+    // its UB by hidden, so this shape relies on SelectMsdBatchRows (a2_a3_copy_helpers.hpp) to fit
+    // 192 KB UB as well.
+    const bool a2Hidden6144E128TopK4 = platform == Platform::A2 && hiddenSize == 6144 && firstProjectionWidth == 6144 &&
+                                       expertCount == 128 && topK == 4 && (epSize == 8 || epSize == 16);
+    return small || large || ds41W4A8A2 || a2Hidden6144E128TopK4;
 }
 
 // Rollback switch of the Atlas A2 W4A8 batched dispatch: MEGA_MOE_DISABLE_BATCHED_DISPATCH=1 keeps the

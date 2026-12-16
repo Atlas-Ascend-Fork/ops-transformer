@@ -1393,6 +1393,30 @@ private:
                                params.problemShape.k(), dstEpIdx, groupIdx, static_cast<int32_t>(rowStart), params);
     }
 
+    // Sends one cell (destination rank, expert group) of the batched dispatch, or slice `worker` of `workers` of it.
+    CATLASS_DEVICE void SendExpertBatchCell(Params const& params, uint32_t peer, uint32_t group, uint32_t workers,
+                                            uint32_t worker, uint32_t stride, AscendC::GlobalTensor<ElementA>& src)
+    {
+        const uint32_t index = peer * params.expertPerRank + group;
+        const uint32_t base = ubBatchSendBase.GetValue(index);
+        if (base >= params.maxOutputSize) {
+            return;
+        }
+        const uint32_t rows = min(static_cast<uint32_t>(ubTpeSendCache.GetValue(index)),
+                                  static_cast<uint32_t>(params.maxOutputSize - base));
+        uint32_t first;
+        const uint32_t workerRows = Detail::PartitionDispatchRows(rows, workers, worker, first);
+        if (first >= rows) {
+            return;
+        }
+        const uint32_t source = ubPreSumDispatchCache.GetValue(index) + first;
+        AscendC::GlobalTensor<ElementA> dst;
+        dst.SetGlobalBuffer(reinterpret_cast<__gm__ ElementA*>(shmem(0, peer) + peermemInfo.offsetA));
+        SendTokensV3<ElementA>(dst[static_cast<int64_t>(base + first) * stride],
+                               src[static_cast<int64_t>(source) * stride], workerRows, params.problemShape.k(), peer,
+                               group, base + first, params, false);
+    }
+
     CATLASS_DEVICE void SendExpertBatch(Params const& params, uint32_t firstGroup, uint32_t groups)
     {
         const uint32_t tasks = groups * params.EP;
@@ -1400,28 +1424,31 @@ private:
             Detail::DispatchWorkerCount(params.decodeFastPath, coreNum, tasks, DISPATCH_PEER_WORKERS);
         const uint32_t worker = coreIdx % workers;
         const uint32_t stride = params.problemShape.k() + (IS_INT8 ? RoutingPadding(params) : 0);
-        AscendC::GlobalTensor<ElementA> src, dst;
+        AscendC::GlobalTensor<ElementA> src;
         src.SetGlobalBuffer(reinterpret_cast<__gm__ ElementA*>(shmem.windowsOutAddr() + peermemInfo.offsetWinOutA));
+        // Ranks on another server are reached through RDMA. AIVRDMAPostSend (utils/hccl_shmem.hpp) reads the head of
+        // the destination queue, writes one request and publishes the next head without any mutual exclusion, so two
+        // cores posting to the same queue at the same time overwrite each other's request, and the receiver waits for
+        // a flag that never arrives. The legacy dispatch, the allgather and the combine each let one core own every
+        // destination rank; the task loop below interleaves the destination ranks across cores, so the ranks on other
+        // servers are sent here with the same single-owner rule (measured on Atlas A2 with 16 ranks on two servers:
+        // with the task loop alone the first call did not return, and after the flag wait got a timeout it failed on
+        // that timeout).
+        for (uint32_t peer = coreIdx; peer < params.EP; peer += coreNum) {
+            if ((peer / SERVER_RANK_SIZE_A2) == static_cast<uint32_t>(serverId_)) {
+                continue;
+            }
+            for (uint32_t group = firstGroup; group < firstGroup + groups; ++group) {
+                SendExpertBatchCell(params, peer, group, 1U, 0U, stride, src);
+            }
+        }
         for (uint32_t task = coreIdx / workers; task < tasks; task += coreNum / workers) {
             const uint32_t peer = task % params.EP;
+            if ((peer / SERVER_RANK_SIZE_A2) != static_cast<uint32_t>(serverId_)) {
+                continue; // Sent above by the core that owns this destination rank.
+            }
             const uint32_t group = firstGroup + task / params.EP;
-            const uint32_t index = peer * params.expertPerRank + group;
-            const uint32_t base = ubBatchSendBase.GetValue(index);
-            if (base >= params.maxOutputSize) {
-                continue;
-            }
-            const uint32_t rows = min(static_cast<uint32_t>(ubTpeSendCache.GetValue(index)),
-                                      static_cast<uint32_t>(params.maxOutputSize - base));
-            uint32_t first;
-            const uint32_t workerRows = Detail::PartitionDispatchRows(rows, workers, worker, first);
-            if (first >= rows) {
-                continue;
-            }
-            const uint32_t source = ubPreSumDispatchCache.GetValue(index) + first;
-            dst.SetGlobalBuffer(reinterpret_cast<__gm__ ElementA*>(shmem(0, peer) + peermemInfo.offsetA));
-            SendTokensV3<ElementA>(dst[static_cast<int64_t>(base + first) * stride],
-                                   src[static_cast<int64_t>(source) * stride], workerRows, params.problemShape.k(),
-                                   peer, group, base + first, params, false);
+            SendExpertBatchCell(params, peer, group, workers, worker, stride, src);
         }
     }
 

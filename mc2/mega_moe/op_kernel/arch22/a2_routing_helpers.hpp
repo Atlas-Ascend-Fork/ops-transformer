@@ -254,45 +254,45 @@ template <bool BatchedDispatch, class ArchTag>
 CATLASS_DEVICE bool WaitA2DispatchFlag(Arch::Resource<ArchTag>& resource, __gm__ int32_t* flagAddr,
                                        uint32_t flagPayloadI32)
 {
-    if constexpr (BatchedDispatch) {
-        while (true) {
-            gm_dcci(flagAddr);
-            if (gm_load(flagAddr) == FLAG_VALUE_MAGIC) {
-                break;
-            }
+    // flag 由对端核（同 server gm_store / 跨 server RDMA）写入本 rank GM。
+    // 这里用 MTE2 DMA 读轮询，而不是 scalar dcci+load：后者会在 NIC 正在写的
+    // 同一条 cache line 上持续做 clean/invalidate，A2 跨 server 场景下会把发送端
+    // AI-RDMA QP 的完成拖住（HW tail 长时间不推进，flag WQE 一直不执行）。
+    // 产品 A2 dispatch 算子（moe_distribute_dispatch_a2_layered.h）的 flag 等待
+    // 同样使用 MTE2 读。
+    // 批量分发（BatchedDispatch）在 EP 跨 server 时同样靠 RDMA 递送 dispatch flag，
+    // 所以也必须走这条 MTE2 读的路径。原先批量分发用 scalar dcci+load 轮询且没有超时，
+    // 在 Atlas A2 的 16 卡（跨两台机器）专家并行下，第一次调用就卡死不返回
+    // （2026-12-15，hidden 6144 的 W8A8 形状，每个 rank 8 个 token 即可复现）。
+    // 等待按经过时间设上限，不用轮询次数：A2 的 GetSystemCycle() 为 50 cycles/us，
+    // 5s 远大于正常 flag 到达延迟，且远小于 234s 设备看门狗；每 1024 轮检查一次。
+    constexpr uint32_t kFlagWaitCheckMask = 1024U - 1U;
+    constexpr uint64_t kFlagWaitTimeoutCycles = 5ULL * 1000ULL * 1000ULL * 50ULL;
+    const int64_t flagWaitStart = AscendC::GetSystemCycle();
+    uint32_t flagWaitPoll = 0;
+    AscendC::LocalTensor<int32_t> flagPollUb = resource.ubBuf.template GetBufferByByte<int32_t>(4 * UB_ALIGN);
+    AscendC::GlobalTensor<int32_t> flagSlotGm;
+    flagSlotGm.SetGlobalBuffer(flagAddr);
+    while (true) {
+        AscendC::DataCopy(flagPollUb, flagSlotGm, flagPayloadI32);
+        AscendC::SetFlag<AscendC::HardEvent::MTE2_S>(EVENT_ID0);
+        AscendC::WaitFlag<AscendC::HardEvent::MTE2_S>(EVENT_ID0);
+        const int32_t flagVal = flagPollUb.GetValue(0);
+        if (flagVal == FLAG_VALUE_MAGIC) {
+            break;
         }
-    } else {
-        // flag 由对端核（同 server gm_store / 跨 server RDMA）写入本 rank GM。
-        // 这里用 MTE2 DMA 读轮询，而不是 scalar dcci+load：后者会在 NIC 正在写的
-        // 同一条 cache line 上持续做 clean/invalidate，A2 跨 server 场景下会把发送端
-        // AI-RDMA QP 的完成拖住（HW tail 长时间不推进，flag WQE 一直不执行）。
-        // 产品 A2 dispatch 算子（moe_distribute_dispatch_a2_layered.h）的 flag 等待
-        // 同样使用 MTE2 读。
-        // 等待按经过时间设上限，不用轮询次数：A2 的 GetSystemCycle() 为 50 cycles/us，
-        // 5s 远大于正常 flag 到达延迟，且远小于 234s 设备看门狗；每 1024 轮检查一次。
-        constexpr uint32_t kFlagWaitCheckMask = 1024U - 1U;
-        constexpr uint64_t kFlagWaitTimeoutCycles = 5ULL * 1000ULL * 1000ULL * 50ULL;
-        const int64_t flagWaitStart = AscendC::GetSystemCycle();
-        uint32_t flagWaitPoll = 0;
-        AscendC::LocalTensor<int32_t> flagPollUb = resource.ubBuf.template GetBufferByByte<int32_t>(4 * UB_ALIGN);
-        AscendC::GlobalTensor<int32_t> flagSlotGm;
-        flagSlotGm.SetGlobalBuffer(flagAddr);
-        while (true) {
-            AscendC::DataCopy(flagPollUb, flagSlotGm, flagPayloadI32);
-            AscendC::SetFlag<AscendC::HardEvent::MTE2_S>(EVENT_ID0);
-            AscendC::WaitFlag<AscendC::HardEvent::MTE2_S>(EVENT_ID0);
-            const int32_t flagVal = flagPollUb.GetValue(0);
-            if (flagVal == FLAG_VALUE_MAGIC) {
-                break;
-            }
-            if (flagVal == FLAG_VALUE_MAGIC + 1) {
-                return false;
-            }
-            if ((++flagWaitPoll & kFlagWaitCheckMask) == 0U &&
-                static_cast<uint64_t>(AscendC::GetSystemCycle() - flagWaitStart) >= kFlagWaitTimeoutCycles) {
+        if (flagVal == FLAG_VALUE_MAGIC + 1) {
+            if constexpr (BatchedDispatch) {
+                // 批量分发的收发两侧按同一份路由表跳过 0 行的 (源 rank, 专家组)，不写跳过标记。
+                // 读到跳过标记说明两侧对路由表的理解不一致，数据不完整，不能带着它继续算。
                 AscendC::Trap();
-                return false;
             }
+            return false;
+        }
+        if ((++flagWaitPoll & kFlagWaitCheckMask) == 0U &&
+            static_cast<uint64_t>(AscendC::GetSystemCycle() - flagWaitStart) >= kFlagWaitTimeoutCycles) {
+            AscendC::Trap();
+            return false;
         }
     }
     return true;

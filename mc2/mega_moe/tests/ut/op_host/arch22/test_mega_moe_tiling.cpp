@@ -1413,6 +1413,52 @@ TEST_F(MegaMoeArch22TilingTest, A2W4A8LargeHiddenBatchedDispatch)
     }
 }
 
+// Hidden 6144 on Atlas A2: gate/up 6144, 128 routed experts, topK 4, EP8 (one server) or EP16
+// (two servers of eight ranks). The shape gate does not look at the weight dtype, so it admits the
+// W4A8 and the W8A8 weights alike.
+TEST_F(MegaMoeArch22TilingTest, A2Hidden6144BatchedDispatch)
+{
+    using MegaMoeConfig::Platform;
+    for (const int64_t ep : {8, 16}) {
+        SCOPED_TRACE(ep);
+        EXPECT_TRUE(MegaMoeConfig::SupportsBatchedDispatch(Platform::A2, 6144, 6144, 128, 4, ep, true));
+        // The BF16 output and the exact shape are both required, and A3 keeps its own clauses.
+        EXPECT_FALSE(MegaMoeConfig::SupportsBatchedDispatch(Platform::A2, 6144, 6144, 128, 4, ep, false));
+        EXPECT_FALSE(MegaMoeConfig::SupportsBatchedDispatch(Platform::A3, 6144, 6144, 128, 4, ep, true));
+    }
+    EXPECT_FALSE(MegaMoeConfig::SupportsBatchedDispatch(Platform::A2, 6144, 6144, 128, 8, 16, true));
+    EXPECT_FALSE(MegaMoeConfig::SupportsBatchedDispatch(Platform::A2, 6144, 6144, 256, 4, 16, true));
+    EXPECT_FALSE(MegaMoeConfig::SupportsBatchedDispatch(Platform::A2, 6144, 6144, 128, 4, 4, true));
+    EXPECT_FALSE(MegaMoeConfig::SupportsBatchedDispatch(Platform::A2, 5120, 6144, 128, 4, 16, true));
+    EXPECT_FALSE(MegaMoeConfig::SupportsBatchedDispatch(Platform::A2, 6144, 4608, 128, 4, 16, true));
+
+    // The host tiling selects the batched dispatch for this shape, at EP8 and at EP16 alike.
+    ScopedEnv clearSwitch("MEGA_MOE_DISABLE_BATCHED_DISPATCH", "0");
+    const std::vector<float> params{std::numeric_limits<float>::max()};
+    for (const int64_t ep : {8, 16}) {
+        SCOPED_TRACE(ep);
+        TilingInfo info;
+        ASSERT_TRUE(ExecuteW4A8Tiling(info, "Ascend910B", 6144, 3072, 128 / ep, ep, 4, "swiglu", params));
+        ASSERT_EQ(info.tilingDataSize, sizeof(MegaMoeA2A3TilingData));
+        const auto* data = reinterpret_cast<const MegaMoeA2A3TilingData*>(info.tilingData.get());
+        EXPECT_TRUE(data->useBatchedDispatch);
+        ASSERT_EQ(info.workspaceSizes.size(), 1U);
+        EXPECT_GT(info.workspaceSizes[0], 0U);
+    }
+    {
+        // The rollback switch keeps the legacy dispatch on the same build, at EP8 and at EP16 alike.
+        ScopedEnv disable("MEGA_MOE_DISABLE_BATCHED_DISPATCH", "1");
+        for (const int64_t ep : {8, 16}) {
+            SCOPED_TRACE(ep);
+            TilingInfo info;
+            ASSERT_TRUE(ExecuteW4A8Tiling(info, "Ascend910B", 6144, 3072, 128 / ep, ep, 4, "swiglu", params));
+            ASSERT_EQ(info.tilingDataSize, sizeof(MegaMoeA2A3TilingData));
+            const auto* data = reinterpret_cast<const MegaMoeA2A3TilingData*>(info.tilingData.get());
+            EXPECT_FALSE(data->useBatchedDispatch);
+        }
+    }
+}
+
 // A MoE shape in the terms used by the tiling: hidden size, gate/up output width per expert divided by two,
 // experts per rank, EP world size and topK.
 struct Shape {

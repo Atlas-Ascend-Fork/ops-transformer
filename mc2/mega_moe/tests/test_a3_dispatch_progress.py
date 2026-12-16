@@ -310,6 +310,11 @@ void selector() {
         assert(MegaMoeConfig::SupportsBatchedDispatch(platform, 2560, 1280, 512, 10, 8, true));
         assert(!MegaMoeConfig::SupportsBatchedDispatch(platform, 4096, 2048, 512, 10, 8, false));
         assert(!MegaMoeConfig::SupportsBatchedDispatch(platform, 4096, 2048, 512, 10, 4, true));
+        // The hidden 6144 shape is an Atlas A2 shape, at EP8 and at EP16 alike.
+        assert(MegaMoeConfig::SupportsBatchedDispatch(platform, 6144, 6144, 128, 4, 8, true) ==
+               (platform == Platform::A2));
+        assert(MegaMoeConfig::SupportsBatchedDispatch(platform, 6144, 6144, 128, 4, 16, true) ==
+               (platform == Platform::A2));
     }
 }
 
