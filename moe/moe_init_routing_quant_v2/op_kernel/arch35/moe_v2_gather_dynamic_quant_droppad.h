@@ -188,7 +188,7 @@ __aicore__ inline void MoeV2GatherDynamicQuantDroppad<T>::CopyOutXQuant1H(int64_
             int32_t outIndex = indicesLocal.GetValue(curLoopRow);
             curLoopRow++;
             initialRow++;
-            if (outIndex == -1) {
+            if (outIndex < 0) {
                 continue;
             }
             DataCopyPad(expandedXGm_[outIndex * cols_], outLocal, copyOutParams);
@@ -415,7 +415,7 @@ __aicore__ inline void MoeV2GatherDynamicQuantDroppad<T>::CopyOutPartialXQuant1H
             int32_t outIndex = indicesLocal.GetValue(curLoopRow);
             curLoopRow++;
             initialRow++;
-            if (outIndex == -1) {
+            if (outIndex < 0) {
                 continue;
             }
             DataCopyPad(dynamicQuantScaleGm_[outIndex], quantScaleLocal, {1, 4, 0, 0, 0});

@@ -447,6 +447,9 @@ aclnnStatus aclnnMoeInitRoutingQuantV2(
 
 - 确定性计算：
   - aclnnMoeInitRoutingQuantV2默认确定性实现。
+- 输入规模约束：
+  - `N × K`不得超过`INT32_MAX`（2147483647），否则`expandedRowIdx`等int32行索引会发生截断。
+  - Drop/Pad场景（`dropPadMode=1`）下`expertNum × expertCapacity`不得超过`INT32_MAX`，否则专家偏移会发生截断。
 
 ## 调用示例
 

@@ -13,6 +13,7 @@
  * \brief
  */
 #include "log/log.h"
+#include <limits>
 #include <string>
 #include "tiling/platform/platform_ascendc.h"
 #include "moe_init_routing_quant_v2_tiling_base.h"
@@ -78,7 +79,12 @@ inline static int64_t GetPerOrLastValue(int64_t x, int64_t y)
     if (y == 0) {
         return 0;
     }
-    return x <= y ? x : x % y;
+    if (x <= y) {
+        return x;
+    }
+    const int64_t remainder = x % y;
+    // 整除时尾轮仍是完整的一轮，不能返回 0；否则 kernel 最后一轮会少处理 y 行
+    return remainder == 0 ? y : remainder;
 }
 
 void InnerMoeInitRoutingV2TilingBase::Reset()
@@ -98,6 +104,7 @@ ge::graphStatus InnerMoeInitRoutingV2TilingBase::GetPlatformInfo()
     aicoreParams_.numBlocks = aivNum;
     uint64_t ubSizePlatForm;
     ascendcPlatform.GetCoreMemSize(platform_ascendc::CoreMemType::UB, ubSizePlatForm);
+    ubSizePlatForm_ = static_cast<int64_t>(ubSizePlatForm);
     aicoreParams_.ubSize = ubSizePlatForm;
     regBase = false;
     if (Ops::Transformer::OpTiling::IsRegbaseSocVersion(context_)) {
@@ -342,7 +349,27 @@ ge::graphStatus InnerMoeInitRoutingV2TilingBase::GetShapeAttrsInfo()
     moeInitRoutingTilingData.set_dropPadMode(dropPadMode);
     moeInitRoutingTilingData.set_expertTokensCountOrCumsumFlag(expertTokensCountOrCumsumFlag);
     moeInitRoutingTilingData.set_expertTokensBeforeCapacityFlag(expertTokensBeforeCapacityFlag);
-    totalLength = moeInitRoutingTilingData.get_n() * moeInitRoutingTilingData.get_k();
+    // expandedRowIdx / srcToDst / gather 等索引在内核中均按 int32 计算与存储，超出范围会发生截断并产生非法地址访问。
+    const int64_t int32MaxValue = static_cast<int64_t>(std::numeric_limits<int32_t>::max());
+    const int64_t n = moeInitRoutingTilingData.get_n();
+    const int64_t k = moeInitRoutingTilingData.get_k();
+    // 先做除法判断，避免 n*k 在极端 shape 下先发生 int64 有符号溢出；k==0 保留空输入路径
+    CHECK_FAIL(context_, k > 0 && n > int32MaxValue / k,
+               OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
+                   context_->GetNodeName(), "n*k", (std::to_string(n) + "*" + std::to_string(k)).c_str(),
+                   "The sorted element count (n*k) must not exceed INT32_MAX, otherwise int32 row index overflows"));
+    totalLength = (k == 0) ? 0 : n * k;
+    CHECK_FAIL(context_, totalLength > int32MaxValue,
+               OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
+                   context_->GetNodeName(), "n*k", std::to_string(totalLength).c_str(),
+                   "The sorted element count (n*k) must not exceed INT32_MAX, otherwise int32 row index overflows"));
+    CHECK_FAIL(context_,
+               dropPadMode > 0 && expertNum > 0 && expertCapacity > 0 && expertNum > int32MaxValue / expertCapacity,
+               OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
+                   context_->GetNodeName(), "expertNum*expertCapacity",
+                   (std::to_string(expertNum) + "*" + std::to_string(expertCapacity)).c_str(),
+                   "The expert offset range (expertNum*expertCapacity) must not exceed INT32_MAX, otherwise int32 "
+                   "expert offset overflows"));
 
     auto ret = CheckOutShape();
     inuptXDtypeSize_ = static_cast<int64_t>(ge::GetSizeByDataType(context_->GetInputDesc(0)->GetDataType()));
@@ -425,7 +452,9 @@ ge::graphStatus InnerMoeInitRoutingV2TilingBase::DoOpTiling()
     if (!regBase) {
         isFullLoad = IsFullLoad();
     }
-    Tiling4VBSCompute();
+    if (Tiling4VBSCompute() != ge::GRAPH_SUCCESS) {
+        return ge::GRAPH_FAILED;
+    }
     Tiling4VMSMiddleCompute();
     Tiling4SortOutCompute();
     Tiling4SrcToDstCompute();
@@ -494,13 +523,14 @@ void InnerMoeInitRoutingV2TilingBase::Tiling4VBSOneCoreCompute(InnerMoeV2VBSComp
     tilingData->set_lastCoreLastLoopElements(tilingData->get_perCoreElements());
 }
 
-void InnerMoeInitRoutingV2TilingBase::Tiling4VBSMultiCoreCompute(InnerMoeV2VBSComputeTilingData* tilingData)
+ge::graphStatus InnerMoeInitRoutingV2TilingBase::Tiling4VBSMultiCoreCompute(InnerMoeV2VBSComputeTilingData* tilingData)
 {
     int64_t needCoreNum = Ops::Base::CeilDiv(totalLength, sortLoopMaxElement); // 向上取整
     needCoreNum = static_cast<int64_t>(std::pow(4, CeilLog4(needCoreNum)));    // 用到多核时，核数最多是4^x
     needCoreNum = std::min(needCoreNum, aivNum);                               // 不能超过物理核数
     if (needCoreNum == 0) {
-        return;
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(opName, "vbs needCoreNum", "0", "vbs tiling failed, needCoreNum is 0");
+        return ge::GRAPH_FAILED;
     }
     int64_t perCoreElements = totalLength / needCoreNum; // 每个核处理的元素数
     int64_t alineFloorPerCoreElements = perCoreElements - perCoreElements % SORT32_ALIGN_ELEMENT;
@@ -539,18 +569,19 @@ void InnerMoeInitRoutingV2TilingBase::Tiling4VBSMultiCoreCompute(InnerMoeV2VBSCo
     } while (tilingData->get_lastCoreLastLoopElements() <= 0 && perCoreElements > 0);
     OP_CHECK_IF(tilingData->get_lastCoreLastLoopElements() <= 0,
                 OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(opName, "vbs tiling", "failed", "vbs tiling failed"),
-                ;);
+                return ge::GRAPH_FAILED);
+    return ge::GRAPH_SUCCESS;
 }
 
-void InnerMoeInitRoutingV2TilingBase::Tiling4VBSCompute()
+ge::graphStatus InnerMoeInitRoutingV2TilingBase::Tiling4VBSCompute()
 {
     auto tilingData = &moeInitRoutingTilingData.vbsComputeParamsOp;
     tilingData->set_oneLoopMaxElements(sortLoopMaxElement);
     if (totalLength <= sortLoopMaxElement) { // 只用到一个核
         Tiling4VBSOneCoreCompute(tilingData);
-        return;
+        return ge::GRAPH_SUCCESS;
     }
-    Tiling4VBSMultiCoreCompute(tilingData);
+    return Tiling4VBSMultiCoreCompute(tilingData);
 }
 
 void InnerMoeInitRoutingV2TilingBase::Tiling4VMSMiddleCompute()

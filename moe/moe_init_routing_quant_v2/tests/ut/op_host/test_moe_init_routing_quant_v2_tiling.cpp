@@ -279,9 +279,11 @@ TEST_F(MoeInitRoutingQuantV2Tiling, moe_init_routing_quant_v2_tiling_09)
         /*optionalDt=*/ge::DT_FLOAT, /*optionalDtypePosi=*/0);
 
     uint64_t expectTilingKey = 11110;
+    // 本 UT 默认平台（64 核、256KB）下，大列 shape 的实际 UB 预算超过平台上限，封顶后为 8 行/35 轮；
+    // 950DT（56 核、208KB tiling 预算 + 40KB SIMT 预留）的同类 shape 按 320 行/1 轮运行（已上板验证）。
     string expectTilingData = "64 320 30000 56 200 32 1 0 1 2 0 0 4 4480 1 4480 4480 4480 1 4480 4480 8160 0 2040 64 0 "
                               "280 280 280 280 280 280 0 0 0 0 0 64 0 280 280 280 280 280 280 1 1 17156 12844 2 64 "
-                              "17920 280 280 280 280 280 280 1 1 12352 5296 3 ";
+                              "17920 280 8 8 280 8 8 35 35 12352 5296 3 ";
     std::vector<size_t> expectWorkspaces = {25031296};
 
     ExecuteTestCase(tilingContextPara, ge::GRAPH_SUCCESS, expectTilingKey, expectTilingData, expectWorkspaces);
@@ -820,4 +822,67 @@ TEST_F(MoeInitRoutingQuantV2Tiling, moe_init_routing_quant_v2_tiling_empty_token
                     "64 0 32752 4 2 8 1 0 1 0 0 0 1 0 1 0 0 0 1 0 0 8160 0 2040 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 1 1 1 "
                     "1 1 0 0 16376 16376 2 0 0 0 0 0 0 0 0 0 0 0 0 0 ",
                     {});
+}
+
+// N*K > INT32_MAX：expandedRowIdx 等 int32 行索引会截断，tiling 应拒绝
+TEST_F(MoeInitRoutingQuantV2Tiling, moe_init_routing_quant_v2_tiling_25_nk_int32_overflow)
+{
+    auto tilingContextPara = RunNormalCase(
+        /*N=*/300000, /*H=*/128, /*K=*/8000,
+        /*activeNum=*/0, /*C=*/0, /*E=*/8,
+        /*dropPadMode=*/0, /*countFlag=*/1, /*tokenFlag=*/false,
+        /*quantMode=*/0, /*dqFlag=*/0,
+        /*optionalDt=*/ge::DT_FLOAT, /*optionalDtypePosi=*/0);
+    ExecuteTestCase(tilingContextPara, ge::GRAPH_FAILED, 0, "", {});
+}
+
+// Drop/Pad 下 expertNum * expertCapacity > INT32_MAX：专家偏移会截断，tiling 应拒绝
+TEST_F(MoeInitRoutingQuantV2Tiling, moe_init_routing_quant_v2_tiling_26_expert_capacity_int32_overflow)
+{
+    auto tilingContextPara = RunNormalCase(
+        /*N=*/2048, /*H=*/128, /*K=*/8,
+        /*activeNum=*/0, /*C=*/1024, /*E=*/2097153,
+        /*dropPadMode=*/1, /*countFlag=*/0, /*tokenFlag=*/true,
+        /*quantMode=*/0, /*dqFlag=*/0,
+        /*optionalDt=*/ge::DT_FLOAT, /*optionalDtypePosi=*/0);
+    ExecuteTestCase(tilingContextPara, ge::GRAPH_FAILED, 0, "", {});
+}
+
+// A5(regBase) 超大 shape + 动态量化：gather tiling 的 perLoopRows 需受行索引缓冲预算约束，tiling 应成功
+TEST_F(MoeInitRoutingQuantV2Tiling, moe_init_routing_quant_v2_tiling_27_a5_large_shape_gather_cap)
+{
+    auto tilingContextPara = RunNormalCase(
+        /*N=*/100000, /*H=*/128, /*K=*/16,
+        /*activeNum=*/0, /*C=*/0, /*E=*/64,
+        /*dropPadMode=*/0, /*countFlag=*/1, /*tokenFlag=*/false,
+        /*quantMode=*/1, /*dqFlag=*/0,
+        /*optionalDt=*/ge::DT_FLOAT, /*optionalDtypePosi=*/0);
+    // A5：NpuArch 3510(regbase)，56 AIV、UB 208KB；N*K=1,600,000 进入 gather else 分支。
+    // quantMode=1 才会走 Tiling4GatherDynamicQuant，覆盖新增的行索引预算封顶代码。
+    tilingContextPara.socVersion_ = "Ascend950";
+    tilingContextPara.coreNum_ = 56;
+    tilingContextPara.ubSize_ = 212992;
+    // 全量期望值中 gather 段满足：
+    // perCorePerLoopRows*(perCoreLoops-1)+perCoreLastLoopRows == perCoreRows
+    // 10064*(3-1)+8444 == 28572，lastCore 同理，避免整除时尾轮被算成 0
+    string expectTilingData =
+        "56 100000 128 16 0 64 0 1 0 2 1 0 56 28576 6 5376 1696 28320 6 4736 4640 5376 14 2048 56 0 "
+        "28572 1322 810 28540 1322 778 0 0 0 0 0 56 0 28572 21440 7132 28540 21440 7100 2 2 128 128 1 "
+        "56 1600000 28572 10064 8444 28540 10064 8412 3 3 128 128 1 ";
+    ExecuteTestCase(tilingContextPara, ge::GRAPH_SUCCESS, UINT64_MAX, expectTilingData, {});
+}
+
+// 异常平台（aivNum=0）：needCoreNum 为 0，tiling 应明确失败而不是继续下发
+TEST_F(MoeInitRoutingQuantV2Tiling, moe_init_routing_quant_v2_tiling_28_zero_aiv)
+{
+    auto tilingContextPara = RunNormalCase(
+        /*N=*/2000, /*H=*/128, /*K=*/8,
+        /*activeNum=*/0, /*C=*/0, /*E=*/8,
+        /*dropPadMode=*/0, /*countFlag=*/1, /*tokenFlag=*/false,
+        /*quantMode=*/0, /*dqFlag=*/0,
+        /*optionalDt=*/ge::DT_FLOAT, /*optionalDtypePosi=*/0);
+    tilingContextPara.socVersion_ = "Ascend950";
+    tilingContextPara.coreNum_ = 0;
+    tilingContextPara.ubSize_ = 212992;
+    ExecuteTestCase(tilingContextPara, ge::GRAPH_FAILED, 0, "", {});
 }

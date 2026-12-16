@@ -446,6 +446,9 @@ aclnnStatus aclnnMoeInitRoutingQuantV2(
 
 - Deterministic computation:
   - aclnnMoeInitRoutingQuantV2 defaults to a deterministic implementation.
+- Input scale constraints:
+  - `N × K` must not exceed `INT32_MAX` (2147483647); otherwise int32 row indices such as `expandedRowIdx` may be truncated.
+  - In Drop/Pad mode (`dropPadMode=1`), `expertNum × expertCapacity` must not exceed `INT32_MAX`; otherwise expert offsets may be truncated.
 
 ## Example
 

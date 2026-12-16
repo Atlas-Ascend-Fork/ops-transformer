@@ -128,13 +128,14 @@ protected:
                                         int64_t maxColsPerLoop);
     void Tiling4SortOutCompute();
     void Tiling4VMSMiddleCompute();
-    void Tiling4VBSCompute();
+    ge::graphStatus Tiling4VBSCompute();
     void ShowTilingData();
-    void Tiling4VBSMultiCoreCompute(InnerMoeV2VBSComputeTilingData* tilingData);
+    ge::graphStatus Tiling4VBSMultiCoreCompute(InnerMoeV2VBSComputeTilingData* tilingData);
     void Tiling4VBSOneCoreCompute(InnerMoeV2VBSComputeTilingData* tilingData);
     virtual bool IsFullLoad() = 0;
 
     int64_t aivNum;
+    int64_t ubSizePlatForm_ = 0; // 平台 UB（未扣 SIMT 预留），用于 gather 实际 UB 预算判断
     int64_t sortLoopMaxElement = 0;
     int64_t mrgSortListMaxElement = 2040;
     int64_t totalLength = 0;
