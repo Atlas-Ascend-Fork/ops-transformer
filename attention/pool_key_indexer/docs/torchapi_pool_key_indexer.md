@@ -2,6 +2,12 @@
 
 ## 产品支持情况
 
+<!-- npu="960" id9 -->
+
+- <term>Ascend 960DT系列产品</term>：支持
+
+<!-- end id9 -->
+
 <!-- npu="950" id1 -->
 
 - <term>Ascend 950PR&950DT系列产品</term>：支持
@@ -154,9 +160,9 @@ cann_ops_transformer.pool_key_indexer(
 
 <!-- end id7 -->
 
-<!-- npu="950" id8 -->
+<!-- npu="950,960" id8 -->
 
-- <term>Ascend 950PR&950DT系列产品</term>：
+- <term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：
   - 当layout_q为BSND时，不支持传入actual_seq_q；当layout_k为BSND时，不支持传入actual_seq_k；当layout_k为PA_BBND时必须传入actual_seq_k（每个元素为该Batch的有效pool数，采用非前缀和形式）。
   - 当layout_q为TND时，必须传入actual_seq_q。
   - quant_mode支持-1（不量化）、0（FP8 per-token-head量化）、1（mxFP8量化）、2（int8量化）。

@@ -6,6 +6,7 @@ English | [简体中文](./README.md)
 
 |Product      | Supported |
 |:----------------------------|:-----------:|
+|<term>Ascend 960DT products</term>|      √     |
 |<term>Ascend 950PR&950DT products</term>|      √     |
 |<term>Atlas A3 products</term>|      ×     |
 |<term>Atlas A2 products</term>|      ×     |
@@ -123,7 +124,7 @@ English | [简体中文](./README.md)
 - The input h_res must be a 3D (T, n, n) or 4D (B, S, n, n) matrix, the last two dimensions must be equal, and n supports only 4, 6, or 8. 2D matrix input is not supported.
 - The value range of num_iters is 1~100 (recommended value: 20). The iteration is performed a fixed number of times, without an early stop mechanism based on the error. eps is the anti-zero-division parameter (recommended value: 1e-6), not the convergence threshold.
 - When out_flag=1, norm_out/sum_out are 1D tensors, and the numbers of elements are 2\*num\_iters\*n\*n\_align\*T and 2\*num\_iters\*n\_align\*T respectively (n_align is n aligned up to a multiple of 8, and T is dimension 0 of the 3D input or B\*S of the 4D input); when out_flag=0, the shapes of norm_out/sum_out must be {1}.
-- Only the hardware environment of Ascend 950PR&950DT products is supported. Other Atlas products are not supported yet.
+- Only the hardware environment of Ascend 950PR&950DT products and Ascend 960DT products is supported. Other Atlas products are not supported yet.
 
 ## Calling Instructions
 

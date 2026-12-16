@@ -4,6 +4,7 @@
 
 |产品      | 是否支持 |
 |:----------------------------|:-----------:|
+|<term>Ascend 960DT系列产品</term>|      √     |
 |<term>Ascend 950PR&950DT系列产品</term>|      √     |
 |<term>Atlas A3系列产品</term>|      ×     |
 |<term>Atlas A2系列产品</term>|      ×     |
@@ -121,7 +122,7 @@
 - 输入h_res需为3D (T, n, n) 或 4D (B, S, n, n) 矩阵，最后两维须相等，且n仅支持4、6或8；不支持二维矩阵输入。
 - num_iters取值范围1~100（建议值20），迭代次数固定执行，无按误差提前停止机制；eps为防除零参数（建议值1e-6），非收敛阈值。
 - out_flag=1时，norm_out/sum_out为一维Tensor，元素个数分别为2\*num\_iters\*n\*n\_align\*T和2\*num\_iters\*n\_align\*T（n_align为n按8向上对齐，T为3D输入的第0维或4D输入的B\*S）；out_flag=0时，norm_out/sum_out的shape须为{1}。
-- 仅支持Ascend 950PR&950DT系列产品硬件环境，其他Atlas系列产品暂不支持。
+- 仅支持Ascend 950PR&950DT系列产品、Ascend 960DT系列产品硬件环境，其他Atlas系列产品暂不支持。
 
 ## 调用说明
 

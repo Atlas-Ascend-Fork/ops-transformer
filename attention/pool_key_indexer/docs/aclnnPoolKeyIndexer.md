@@ -2,6 +2,9 @@
 
 ## 产品支持情况
 
+<!-- npu="960" id9 -->
+- <term>Ascend 960DT系列产品</term>：支持
+<!-- end id9 -->
 <!-- npu="950" id1 -->
 - <term>Ascend 950PR&950DT系列产品</term>：支持
 <!-- end id1 -->
@@ -1104,8 +1107,8 @@ aclnnStatus aclnnPoolKeyIndexer(
 - 输入数据类型限制：
   - 参数query、poolKey的数据类型应保持一致。
   - 非量化场景（quantMode为-1）下，参数weights的数据类型应与query、poolKey保持一致；量化场景（quantMode为0或1）下，参数weights为FLOAT16或BFLOAT16；INT8量化场景（quantMode为2）下，参数weights仅支持FLOAT16。
-  <!-- npu="950" id8 -->
-  - <term>Ascend 950PR&950DT系列产品</term>：支持FLOAT8_E4M3FN（query、poolKey）数据类型，并支持量化场景（quantMode为0时反量化系数为FLOAT，quantMode为1时反量化系数为FLOAT8_E8M0）；支持INT8量化场景（quantMode为2时query、poolKey为INT8，反量化系数为FLOAT16）。
+  <!-- npu="950,960" id8 -->
+  - <term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：支持FLOAT8_E4M3FN（query、poolKey）数据类型，并支持量化场景（quantMode为0时反量化系数为FLOAT，quantMode为1时反量化系数为FLOAT8_E8M0）；支持INT8量化场景（quantMode为2时query、poolKey为INT8，反量化系数为FLOAT16）。
   <!-- end id8 -->
   <!-- npu="A3,910b" id7 -->
   - <term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>：不支持FLOAT8_E4M3FN与FLOAT8_E8M0数据类型，不支持FP8量化场景（quantMode为0或1）；支持INT8量化场景（quantMode为2时query、poolKey为INT8，weights、反量化系数为FLOAT16）。

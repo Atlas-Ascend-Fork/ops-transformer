@@ -2,6 +2,9 @@
 
 ## 产品支持情况
 
+<!-- npu="960" id11 -->
+- <term>Ascend 960DT系列产品</term>：支持
+<!-- end id11 -->
 <!-- npu="950" id1 -->
 - <term>Ascend 950PR&950DT系列产品</term>：支持
 <!-- end id1 -->
@@ -49,7 +52,7 @@
   grad\_h\_post=({grad\_output} * (h_{l}^{out}.unsqueeze(-2))).sum(dim=-1)
   $$
 
-  > 注：hRes作为可选参数（支持置为nullptr）仅在 <term>Ascend 950PR&950DT系列产品</term> 上支持。
+  > 注：hRes作为可选参数（支持置为nullptr）仅在 <term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term> 上支持。
 
 ## 函数原型
 
@@ -324,16 +327,16 @@ aclnnStatus aclnnMhcPostBackward(
 <!-- npu="A3,910b" id7 -->
 - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：参数说明中维度N的取值目前仅支持4，维度D的取值需要128对齐并且取值范围为[1,100000]。
 <!-- end id7 -->
-<!-- npu="950" id8 -->
-- <term>Ascend 950PR&950DT系列产品</term>：参数说明中维度N的取值目前仅支持4、6和8。
+<!-- npu="950,960" id8 -->
+- <term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：参数说明中维度N的取值目前仅支持4、6和8。
 
 <!-- end id8 -->
 
 <!-- npu="A3,910b" id9 -->
 - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：hRes为必传参数，不支持传入nullptr，传入空指针时返回错误码161001。
 <!-- end id9 -->
-<!-- npu="950" id10 -->
-- <term>Ascend 950PR&950DT系列产品</term>：hRes支持传入nullptr，此时gradX与gradOutput相等，gradHRes必须为FLOAT32。
+<!-- npu="950,960" id10 -->
+- <term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：hRes支持传入nullptr，此时gradX与gradOutput相等，gradHRes必须为FLOAT32。
 <!-- end id10 -->
 
 ## 调用示例

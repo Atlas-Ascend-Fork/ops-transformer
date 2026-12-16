@@ -6,6 +6,7 @@ English | [简体中文](./README.md)
 
 | Product                                                 | Supported |
 | :------------------------------------------------------- | :-------: |
+| <term>Ascend 960DT products</term>                 |    √     |
 | <term>Ascend 950PR&950DT products</term>                 |    √     |
 | <term>Atlas A3 products</term> |    √     |
 | <term>Atlas A2 products</term> |    √     |
@@ -146,7 +147,7 @@ English | [简体中文](./README.md)
 - T is greater than or equal to 0, H is greater than or equal to 1, and the value range of N is 1 to 100.
 - The data types of partialBlock, blockRes, projWeight, normWeight, and hiddenStates must be the same.
 - validBlockNum must be -1 (default, uses N) or equal to the N of blockRes.
-- The computation semantics are consistent on <term>Ascend 950PR&950DT products</term>, <term>Atlas A3 products</term>, and <term>Atlas A2 products</term>.
+- The computation semantics are consistent on <term>Ascend 950PR&950DT products</term> and <term>Ascend 960DT products</term>, <term>Atlas A3 products</term>, and <term>Atlas A2 products</term>.
 
 ## Invocation Description
 
