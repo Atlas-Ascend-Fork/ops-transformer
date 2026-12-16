@@ -215,6 +215,8 @@ private:
     {
         // 清零表示尚未发布。错过较早通知的 AIV 仍可由绝对序号恢复首块。
         GmWrite(progress, static_cast<int32_t>(tile + 1U));
+        // 同一地址反复发布绝对进度，下一次发布前须完成本次 GM 写入。
+        GmDataBarrier();
     }
     __aicore__ inline void PublishRow(uint32_t row)
     {
