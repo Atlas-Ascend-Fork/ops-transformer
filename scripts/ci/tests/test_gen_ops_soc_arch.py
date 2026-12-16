@@ -10,6 +10,7 @@ import importlib.util
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 script = Path(__file__).resolve().parents[1] / "gen_ops_soc.py"
 spec = importlib.util.spec_from_file_location("gen_ops_soc", script)
@@ -84,6 +85,30 @@ class ArchRegistrationTest(unittest.TestCase):
                 with self.subTest(soc=soc):
                     self.assertIn("example", module.grouped_def(root, soc, 1)[0])
             self.assertNotIn("example", module.grouped_def(root, "ascend960dt", 1)[0])
+
+    def test_grouped_def_routes_configured_dsl_shards(self):
+        soc = "ascend950"
+        with tempfile.TemporaryDirectory() as root:
+            (Path(root) / "mixed_op_def.cpp").write_text(
+                'this->AICore().AddConfig("ascend950");', encoding="utf-8"
+            )
+            with (
+                patch.object(
+                    module, "get_dsl_ops", return_value={"mixed_op", "dsl_only_op"}
+                ),
+                patch.dict(
+                    module.dsl_group_op_dict, {soc: {"mixed_op": 2, "dsl_only_op": 2}}
+                ),
+            ):
+                (tasks,) = module.grouped_def(root, soc, 1)
+
+        for op in ("mixed_op", "dsl_only_op"):
+            with self.subTest(op=op):
+                op_tasks = [task for task in tasks if op in task.split(",")]
+                expected = [f"__dsl_op__,{op},2-0", f"__dsl_op__,{op},2-1"]
+                if op == "mixed_op":
+                    expected.append(f"__asc_op__,{op}")
+                self.assertCountEqual(op_tasks, expected)
 
 
 if __name__ == "__main__":

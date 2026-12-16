@@ -10,7 +10,6 @@
 """Build split DSL resources and describe the consumer's existing Host library."""
 
 import argparse
-import errno
 import fcntl
 import hashlib
 import json
@@ -27,7 +26,6 @@ from pathlib import Path
 
 
 _NATIVE_ARCHIVE_INDEX = "host/config/archive_info_config.json"
-_EMPTY_SHARD_KIND = "empty_dsl_shard"
 
 
 def kernel_shard(value):
@@ -459,136 +457,6 @@ def build_device_shard(*, group, **options):
         return opkit.build(group=(variants, index), **options)
 
 
-def prepare_ir(source, output, target, soc, inputs, jobs, shard, timing_dir=None):
-    inputs = dict(inputs)
-    # Lowering does not invoke the Host C++ compiler or archiver.
-    if "environment" in inputs:
-        inputs["environment"] = {
-            key: value
-            for key, value in inputs["environment"].items()
-            if key not in {"CXX", "AR"}
-        }
-    record = dict(inputs=inputs, shard=list(shard) if shard else None)
-    with file_lock(output.with_name(output.name + ".check.lock")):
-        state = output.parent / ".prepare-build.json"
-        cached = json.loads(state.read_text()) if state.is_file() else {}
-        timing_path = phase_timing_path(timing_dir, source.stem, "prepare", shard)
-        if (
-            (output / "manifest.json").is_file()
-            and cached.get("record") == record
-            and cached.get("files") == package_files(output)
-        ):
-            print(f"[cannbotdsl] Prepare cache hit: {output}", file=sys.stderr)
-            write_timing(timing_path, None)
-            return
-        print(
-            f"[cannbotdsl] Prepare cache miss; running prepare: {output}",
-            file=sys.stderr,
-        )
-        with publication(output) as stage:
-            started, clock = time.time(), time.monotonic()
-            package = build_device_shard(
-                collectors=source.parent,
-                pattern=collector_pattern(source, None),
-                target=target,
-                soc=soc,
-                out_dir=stage.parent / "opkit",
-                mode="prepare",
-                jobs=jobs,
-                native=True,
-                group=shard,
-            )
-            elapsed = time.monotonic() - clock
-            if package is None:
-                write_json(stage / "manifest.json", {"kind": _EMPTY_SHARD_KIND})
-            else:
-                Path(package).rename(stage)
-        write_json(state, dict(record=record, files=package_files(output)))
-        write_timing(
-            timing_path,
-            dsl_timing(soc, source.stem, shard, "prepare", started, elapsed),
-        )
-
-
-def prepared_ir_dir(inputs, shard):
-    # CMake writes inputs.json under <build>/cannbot_dsl/<op>.
-    op_root = Path(inputs).absolute().parent
-    if shard is not None:
-        count, index = shard
-        op_root = op_root.parent / "shards" / f"{count}-{index}" / op_root.name
-    return op_root / "prepared_lowering_ir"
-
-
-def select_prepared_ir(full, output, source, shard):
-    """Create the OpKit view of a complete Prepare package for one Device group."""
-    manifest = json.loads((full / "manifest.json").read_text())
-    raw = (full / "ir.json").read_bytes()
-    if (
-        manifest.get("schema") != 1
-        or manifest.get("kind") != "opkit_native_ir"
-        or hashlib.sha256(raw).hexdigest() != manifest["files"].get("ir.json")
-    ):
-        raise ValueError("Invalid shared Prepare manifest")
-    data = json.loads(raw)
-    selection = dict(
-        collectors=str(source.parent), operators=None, pattern=source.name, group=None
-    )
-    if (
-        data["selection"] != selection
-        or len(data["tasks"]) != 1
-        or data["tasks"][0]["name"] != source.stem
-    ):
-        raise ValueError(
-            "Shared Prepare requires the complete Native export for this operator"
-        )
-    task = data["tasks"][0]
-    # OpKit records factory bindings in export order, even with worker batches.
-    bindings = task.get("factory_bindings", [])
-    keys_in_order = [binding["binary_key"] for binding in bindings]
-    if (
-        len(keys_in_order) != task["requests"]
-        or len(keys_in_order) != len(set(keys_in_order))
-        or set(keys_in_order) != set(task["keys"])
-    ):
-        raise ValueError(
-            "Shared Prepare requires one ordered binding per Device variant"
-        )
-    count, index = shard
-    selected = bindings[index::count]
-    if not selected:
-        return False
-    keys = {binding["binary_key"] for binding in selected}
-    task.update(keys=sorted(keys), requests=len(selected), factory_bindings=selected)
-    if "mla_dispatch" in task:
-        task["mla_dispatch"] = [
-            entry for entry in task["mla_dispatch"] if entry["binary_key"] in keys
-        ]
-    data["records"] = [
-        record for record in data["records"] if record["artifact"]["binary_key"] in keys
-    ]
-    data["selection"]["group"] = list(shard)
-    files = {}
-    output.mkdir()
-    for key in sorted(keys):
-        if not re.fullmatch(r"[0-9a-f]{64}", key):
-            raise ValueError("Invalid binary key in shared Prepare")
-        name = key + ".mlirbc"
-        files[name] = manifest["files"][name]
-        try:
-            os.link(full / name, output / name, follow_symlinks=False)
-        except OSError as error:
-            if error.errno != errno.EXDEV:
-                raise
-            shutil.copyfile(full / name, output / name, follow_symlinks=False)
-    write_json(output / "ir.json", data)
-    files["ir.json"] = digest(output / "ir.json")
-    # Keep the producer's digests so OpKit validates the original selected bytecode.
-    write_json(
-        output / "manifest.json", dict(schema=1, kind="opkit_native_ir", files=files)
-    )
-    return True
-
-
 def build(
     source,
     output,
@@ -613,40 +481,9 @@ def build(
         mode=mode,
         aclnn_type=aclnn_type,
     )
-    prepared_ir = None
-    shared_prepare = False
-    empty_shard = False
-    if aclnn_type is None and mode != "prepare":
-        ir = Path(output).absolute().parent / "prepared_lowering_ir"
-        if shard is not None and inputs is not None:
-            full_ir = prepared_ir_dir(inputs, None)
-            if (full_ir / "ir.json").is_file():
-                ir = full_ir
-                shared_prepare = True
-        if (ir / "ir.json").is_file():
-            prepared_ir = ir
-        elif shard is not None and (ir / "manifest.json").is_file():
-            manifest = json.loads((ir / "manifest.json").read_text())
-            empty_shard = manifest.get("kind") == _EMPTY_SHARD_KIND
-    if empty_shard:
-        record["empty_shard"] = True
     if shard is not None:
         record["kernel_shard"] = list(shard)
-    if mode == "prepare":
-        prepare_ir(
-            source,
-            prepared_ir_dir(inputs, shard),
-            target,
-            soc,
-            record["inputs"],
-            jobs,
-            shard,
-            timing_dir,
-        )
-        return
     output = Path(output).absolute()
-    if prepared_ir is not None:
-        record["prepared_ir"] = digest(prepared_ir / "manifest.json")
     if mode == "host":
         plan = json.loads(Path(layout).read_text())
         record["layout"] = plan
@@ -664,54 +501,26 @@ def build(
                     l2=aclnn_type == "aclnn",
                 )
             )
-            if prepared_ir is not None:
-                # A cold Prepare may have retried with fewer groups. Use the
-                # saved selection for OpKit, while retaining the CI task identity.
-                effective_group = shard
-                if shard is not None and not shared_prepare:
-                    ir = json.loads((prepared_ir / "ir.json").read_text())
-                    group = ir["selection"]["group"]
-                    effective_group = tuple(group) if group is not None else None
-                workspace = stage.parent / "opkit"
-                ir_root = workspace
-                if effective_group is not None:
-                    count, index = effective_group
-                    ir_root = workspace / "shards" / f"{count}-{index}"
-                ir_root.mkdir(parents=True)
-                ir_view = ir_root / prepared_ir.name
-                if shared_prepare:
-                    empty_shard = not select_prepared_ir(
-                        prepared_ir, ir_view, source, shard
-                    )
-                else:
-                    ir_view.symlink_to(prepared_ir, target_is_directory=True)
-                options.update(soc=soc, group=effective_group, out_dir=workspace)
-            else:
-                options["output"] = stage
-                if shard is not None:
-                    options.update(soc=soc, group=shard)
+            options["output"] = stage
+            if shard is not None or (aclnn_type is None and soc != "ascend950"):
+                options["soc"] = soc
+            publish = opkit.build
+            if shard is not None:
+                publish = build_device_shard
+                options["group"] = shard
             if mode == "kernel" or timing_dir:
                 start_time = time.time()
                 start_clock = time.monotonic()
-            if not empty_shard:
-                publish = (
-                    build_device_shard
-                    if shard is not None and prepared_ir is None
-                    else opkit.build
-                )
-                package = publish(
-                    collectors=source.parent,
-                    # Only ACLNN Host publication collects the L2 declaration.
-                    pattern=collector_pattern(source, aclnn_type),
-                    target=target,
-                    mode=mode,
-                    jobs=jobs,
-                    **options,
-                )
-                empty_shard = package is None
-                if prepared_ir is not None and not empty_shard:
-                    Path(package).rename(stage)
-            if empty_shard:
+            package = publish(
+                collectors=source.parent,
+                # Only ACLNN Host publication collects the L2 declaration.
+                pattern=collector_pattern(source, aclnn_type),
+                target=target,
+                mode=mode,
+                jobs=jobs,
+                **options,
+            )
+            if package is None:
                 # CMake copies this directory even when a task has no binaries.
                 (stage / "kernel" / soc).mkdir(parents=True)
                 print(
@@ -764,7 +573,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--mode",
-        choices=("host", "kernel", "prepare", "inputs", "layout", "clean"),
+        choices=("host", "kernel", "inputs", "layout", "clean"),
         required=True,
     )
     parser.add_argument("--source", type=Path)
@@ -783,21 +592,14 @@ def main():
         "--aclnn-type", choices=("aclnn", "aclnn_inner", "aclnn_exclude")
     )
     args = parser.parse_args()
-    if args.kernel_shard is not None and args.mode not in ("kernel", "prepare"):
-        parser.error("--kernel-shard requires --mode kernel or prepare")
+    if args.kernel_shard is not None and args.mode != "kernel":
+        parser.error("--kernel-shard requires --mode kernel")
     if args.kernel_shard not in (None, (1, 0)) and args.aclnn_type is not None:
         parser.error("Device sharding requires a Native export")
-    if args.mode == "prepare":
-        if args.inputs is None or args.output is not None:
-            parser.error(
-                "--mode prepare requires --inputs and derives its output directory"
-            )
-    elif args.output is None:
+    if args.output is None:
         parser.error("--output is required for publication modes")
     if args.mode == "host" and args.layout is None:
         parser.error("--layout is required for Host publication")
-    if args.mode == "prepare" and args.aclnn_type is not None:
-        parser.error("--mode prepare requires Native publication")
     if args.mode == "inputs":
         record = input_record(args.source, args.soc, args.aclnn_type, args.target)
         write_json(args.output, record)

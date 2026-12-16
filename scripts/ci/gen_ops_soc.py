@@ -606,9 +606,14 @@ def grouped_def(repository_path, soc, group_size):
 
                 if soc in ai_core_configs:
                     init_oplist.append(op_name)
-    dsl_only_ops = get_dsl_ops(repository_path, soc).difference(init_oplist)
-    init_oplist.extend(dsl_only_ops)
-    dsl_groups = dsl_group_op_dict.get(soc, {})
+    dsl_ops = get_dsl_ops(repository_path, soc)
+    dsl_only_ops = dsl_ops.difference(init_oplist)
+    dsl_groups = {
+        op: count
+        for op, count in dsl_group_op_dict.get(soc, {}).items()
+        if op in dsl_ops and op not in black_list
+    }
+    init_oplist.extend(dsl_only_ops.difference(dsl_groups))
     init_oplist.sort()
     special_task = ""
     special_task_moe_distribute = ""
@@ -628,9 +633,6 @@ def grouped_def(repository_path, soc, group_size):
             special_task_barrier = special_task_barrier + str(op_name) + ","
             continue
         op_group_size = group_op_dict[soc].get(op_name)
-        if op_name in dsl_only_ops:
-            # A pure DSL shard can use the same standalone task format as ASC.
-            op_group_size = dsl_groups.get(op_name, op_group_size)
         if op_group_size is not None:
             if group_size > 1 and op_group_size > group_size:
                 op_group_size = group_size
@@ -651,6 +653,15 @@ def grouped_def(repository_path, soc, group_size):
     if len(special_task_barrier) != 0:
         special_task_barrier = special_task_barrier[:-1]
         op_list.append(special_task_barrier)
+
+    # Scope the ASC side of operators with separate DSL Device tasks.
+    for index, row in enumerate(op_list):
+        op_list[index] = ",".join(
+            f"__asc_op__,{token}" if token in dsl_groups else token
+            for token in row.split(",")
+        )
+    for op, count in dsl_groups.items():
+        op_list.extend(f"__dsl_op__,{op},{count}-{index}" for index in range(count))
 
     op_list.sort()
     for idx, row in enumerate(op_list):
