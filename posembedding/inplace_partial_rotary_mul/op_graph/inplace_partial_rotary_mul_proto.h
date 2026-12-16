@@ -42,14 +42,14 @@ namespace ge {
  * @li The D of "x" must not exceed 1024.
  * @li In interleave mode (rotary_mode=1), D of "x" must be a multiple of 2.
  * @li The last dimension sizes of "cos" and "sin" must be equal, and must equal the partialSlice length
- * (partialSlice[1] - partialSlice[0]).
+ * (partialSlice[1] - partialSlice[0]) when the slice length is greater than zero.
  * @li partialSlice constraints: sliceStart >= 0, sliceEnd >= 0, sliceEnd <= D of "x",
  * sliceLength = sliceEnd - sliceStart >= 0.
  * @li Only interleave mode (rotary_mode=1) is supported.
  * @li Inplace execution: input "x" and output "x" share the same tensor, results are written back to input "x".
  * @li cos/sin shapes must satisfy broadcast relationship with "x".
- * @li On Ascend 950PR&950DT products: input "x" supports only BSND, B1ND, B11D, 111D layouts.
- * @li On Atlas A3 products and Atlas A2 products: input "x" supports only BS1D, B11D layouts.
+ * @li On Ascend 950PR&950DT products: inputs "cos" and "sin" support only BSND, B1ND, B11D, 111D layouts.
+ * @li On Atlas A3 products and Atlas A2 products: inputs "cos" and "sin" support only BS1D, B11D layouts.
  */
 REG_OP(InplacePartialRotaryMul)
     .INPUT(x, TensorType({DT_FLOAT16, DT_FLOAT, DT_BFLOAT16}))

@@ -97,7 +97,7 @@
 - 输入张量xRef仅支持连续Tensor，不支持非连续Tensor（xRef为Inplace模式原地写回，非连续时无法正确写回结果）；cos、sin支持非连续Tensor。
 - 输入张量xRef最后一维（D）大小不超过1024。
 - interleave模式（rotary_mode = 1）下，xRef最后一维（D）大小必须为2的倍数。
-- 输入张量cos、sin最后一维大小必须相同，且必须等于partialSlice的切片长度（即partialSlice[1] - partialSlice[0]）。
+- 输入张量cos、sin最后一维大小必须相同，当切片长度大于0时，必须等于partialSlice的切片长度（即partialSlice[1] - partialSlice[0]）。
 - partialSlice约束：sliceStart ≥ 0，sliceEnd ≥ 0，sliceEnd ≤ xRef最后一维（D）大小，sliceLength = sliceEnd - sliceStart >= 0，当sliceEnd和sliceStart相同时，不做旋转位置编码，直接返回。
 - 仅支持interleave模式（rotary_mode = 1）。
 - Inplace执行：输入xRef和输出共享同一个Tensor，计算结果直接写回输入xRef。

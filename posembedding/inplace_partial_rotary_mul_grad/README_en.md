@@ -179,6 +179,7 @@ English | [简体中文](./README.md)
   - In half, interleave, and interleave-half modes, when the slice length (end - start) is greater than 0, the slice length must be divisible by 2.
   - In quarter mode, when the slice length (end - start) is greater than 0, the slice length must be divisible by 4.
   - The input tensors cos and sin must have the same data type. The data type of dy can be different from that of cos/sin.
+- The slice must satisfy `0 ≤ start ≤ end ≤ D`, where `D` is the size of the last dimension of dy.
 - **Empty input support**: when the slice length is 0 (the start of `partial_slice` equals end, such as `[0, 0]`), or an empty tensor exists in dy, cos, or sin (a dimension size is 0), the operator performs a no-op operation, does not compute rotary position encoding, and returns directly.
 
 

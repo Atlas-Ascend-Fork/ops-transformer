@@ -99,7 +99,7 @@ English | [简体中文](./README.md)
 - Input tensor xRef supports only contiguous tensors. Non-contiguous tensors are not supported (xRef is written back in place in Inplace mode; a non-contiguous xRef cannot be written back correctly). cos and sin support non-contiguous tensors.
 - The last dimension (D) of the input tensor xRef must not exceed 1024.
 - In interleave mode (rotary_mode = 1), the last dimension (D) of xRef must be a multiple of 2.
-- The last dimensions of the input tensors cos and sin must be the same size, and the size must equal the slice length of partialSlice (that is, partialSlice[1] - partialSlice[0]).
+- The last dimensions of cos and sin must have the same size. If the slice is nonempty, this size must equal the slice length (`partialSlice[1] - partialSlice[0]`).
 - partialSlice constraints: sliceStart ≥ 0, sliceEnd ≥ 0, sliceEnd ≤ the size of the last dimension (D) of xRef, sliceLength = sliceEnd - sliceStart >= 0. When sliceEnd equals sliceStart, rotary position encoding is not performed and the function returns directly.
 - Only the interleave mode (rotary_mode = 1) is supported.
 - In-place execution: the input xRef and the output share the same tensor, and the computation result is written back to the input xRef directly.

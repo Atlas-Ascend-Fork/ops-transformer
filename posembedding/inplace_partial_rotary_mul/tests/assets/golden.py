@@ -199,3 +199,53 @@ class TorchInplacePartialRotaryMulTestSpec:
         if rotary_mode != "interleave":
             raise ValueError("rotary_mode only supports interleave")
         return _torch_rotary_golden(x, r1, r2, 1, partial_slice)
+
+
+def _torch_forward_third_party(
+    x, cos, sin, rotary_mode=0, partial_slice=(0, 0), **kwargs
+):
+    """Torch composition using indexed pairs, independent of apply_rotary."""
+    import torch
+
+    start, end = partial_slice
+    result = x.clone()
+    if start == end:
+        return [result]
+    if int(rotary_mode) != 1:
+        raise ValueError("third-party reference only supports interleave")
+    # BF16 products can overflow a float32 intermediate before cancellation.
+    compute_dtype = (
+        torch.float64 if x.dtype in (torch.bfloat16, torch.float64) else torch.float32
+    )
+    part = x[..., start:end].to(compute_dtype)
+    indexes = torch.arange(end - start, device=x.device) ^ 1
+    signs = torch.ones(end - start, dtype=part.dtype, device=x.device)
+    signs[::2] = -1
+    rotated = torch.index_select(part, -1, indexes) * signs
+    result[..., start:end] = (
+        part * cos.to(compute_dtype) + rotated * sin.to(compute_dtype)
+    ).to(x.dtype)
+    return [result]
+
+
+def _aclnn_forward_third_party(
+    xRef, cos, sin, rotary_mode=0, partialSlice=None, **kwargs
+):
+    return _torch_forward_third_party(
+        xRef, cos, sin, rotary_mode, (0, 0) if partialSlice is None else partialSlice
+    )
+
+
+def _e2e_forward_third_party(
+    x, r1, r2, *, rotary_mode="interleave", partial_slice=None, **kwargs
+):
+    if rotary_mode != "interleave":
+        raise ValueError("rotary_mode only supports interleave")
+    return _torch_forward_third_party(
+        x, r1, r2, 1, (0, 0) if partial_slice is None else partial_slice
+    )
+
+
+InplacePartialRotaryMulTestSpec.third_party = {"torch": _torch_forward_third_party}
+AclnnInplacePartialRotaryMulTestSpec.third_party = {"torch": _aclnn_forward_third_party}
+TorchInplacePartialRotaryMulTestSpec.third_party = {"torch": _e2e_forward_third_party}

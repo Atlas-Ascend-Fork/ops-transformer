@@ -351,6 +351,7 @@ aclnnStatus aclnnInplacePartialRotaryMulGrad(
   - half、interleave和interleave-half模式下，当切片长度(end - start)大于0时，切片长度必须能被2整除。
   - quarter模式下，当切片长度(end - start)大于0时，切片长度必须能被4整除。
   - 输入张量cos和sin的数据类型必须相同，dyRef与cos/sin的数据类型可以不同。
+- `partialSliceOptional` 必须包含两个整数，且满足 `0 ≤ start ≤ end ≤ D`，D 为 dyRef 最后一维大小。
 - **空输入支持**：当切片长度为0（`partial_slice`的start等于end，如`[0, 0]`），或dyRef、cos、sin中存在空Tensor（某维大小为0）时，算子执行no-op操作，不做旋转位置编码计算，直接返回。
 
 ## 调用示例

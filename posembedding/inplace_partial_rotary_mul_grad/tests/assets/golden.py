@@ -44,6 +44,15 @@ _TORCH_MODE_INT = {"half": 0, "interleave": 1, "quarter": 2, "interleave-half": 
 _BF16_NP = None
 
 
+def _torch_mode(rotary_mode):
+    if isinstance(rotary_mode, str):
+        key = rotary_mode.lower()
+        if key not in _TORCH_MODE_INT:
+            raise ValueError("invalid rotary_mode: %s" % rotary_mode)
+        return _TORCH_MODE_INT[key]
+    return int(rotary_mode)
+
+
 def _bf16_np():
     """ml_dtypes.bfloat16 惰性解析（torch bf16 张量无法直接 .numpy()）。"""
     global _BF16_NP
@@ -115,7 +124,7 @@ class InplacePartialRotaryMulGradTestSpec:
     def golden(dy, cos, sin, rotary_mode=0, partial_slice=(0, 0), **kwargs):
         def _from_numpy(t):
             if t.dtype == _bf16_np():
-                return torch.from_numpy(t.view(np.float32))
+                return torch.from_numpy(t.view(np.int16)).view(torch.bfloat16).float()
             return torch.from_numpy(t).float()
 
         result_f32 = _rotary_grad_compute(
@@ -248,11 +257,7 @@ class CannOpsInplacePartialRotaryMulBackwardTestSpec:
     def golden(
         grad_output, r1, r2, *, rotary_mode="interleave", partial_slice=None, **kwargs
     ):
-        mode = (
-            _TORCH_MODE_INT.get(rotary_mode.lower(), 1)
-            if isinstance(rotary_mode, str)
-            else int(rotary_mode)
-        )
+        mode = _torch_mode(rotary_mode)
         start, end = (
             (0, 0)
             if partial_slice is None
@@ -287,11 +292,7 @@ class CannOpsInplacePartialRotaryMulBackwardTestSpec:
             partial_slice=None,
             **kwargs,
         ):
-            mode = (
-                _TORCH_MODE_INT.get(rotary_mode.lower(), 1)
-                if isinstance(rotary_mode, str)
-                else int(rotary_mode)
-            )
+            mode = _torch_mode(rotary_mode)
             start, end = (
                 (0, 0)
                 if partial_slice is None
