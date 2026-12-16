@@ -18,6 +18,7 @@
 
 #include "kernel_tiling/kernel_tiling.h"
 #include "kernel_operator.h"
+#include "gather_pa_kv_cache_common.h"
 
 namespace GatherPaKvCacheV35 {
 using namespace AscendC;
@@ -201,12 +202,12 @@ public:
             }
             T_INDEX blockStart = 0;
 
-            uint32_t blockCount = CeilDivision(seqLen, blockSize_);
+            uint64_t blockCount = GetTileCount(seqLen, blockSize_);
 
             // 搬运key
             uint64_t keyOffset = (nonContiguousFlag_ & (1 << 2)) ? (batchOffset * keyOutStride0_ * sizeof(DTYPE_KEY)) :
                                                                    (batchOffset * hiddenSizeK_);
-            for (int j = 0; j < blockCount; j++) {
+            for (uint64_t j = 0; j < blockCount; j++) {
                 uint32_t curLen = blockSize_; // 4
                 if (j == blockCount - 1) {
                     curLen = seqLen - (blockCount - 1) * blockSize_;
@@ -249,7 +250,7 @@ public:
                                        (batchOffset * valueOutStride0_ * sizeof(DTYPE_VALUE)) :
                                        (batchOffset * hiddenSizeV_);
 
-            for (int j = 0; j < blockCount; j++) {
+            for (uint64_t j = 0; j < blockCount; j++) {
                 uint32_t curLen = blockSize_;
                 if (j == blockCount - 1) {
                     curLen = seqLen - (blockCount - 1) * blockSize_;
@@ -293,7 +294,7 @@ private:
     __aicore__ inline T_INDEX CalcKvCoreOffset(uint32_t batchStart)
     {
         LocalTensor<T_INDEX> sumLocal = sumBuffer.Get<T_INDEX>();
-        uint32_t reduceLoops = CeilDivision(batchStart, seqLenAccumSize_);
+        uint32_t reduceLoops = GetTileCount(batchStart, seqLenAccumSize_);
         DataCopyPadExtParams<T_INDEX> padParams = {false, 0, 0, 0};
         DataCopyExtParams seqLensCopyParams;
         seqLensCopyParams.blockCount = 1;
@@ -385,7 +386,7 @@ private:
     __aicore__ inline void RestoreFromCache(GlobalTensor<T> dstGm, GlobalTensor<T> scrGm, uint64_t hiddenSize,
                                             uint32_t curblockSize, bool isFulledWithZero, uint64_t dstTokenStrideBytes)
     {
-        uint32_t fracBlockSize = hiddenSize / eleNumPerBlk;
+        uint64_t fracBlockSize = hiddenSize / eleNumPerBlk;
         // 每轮最多搬运的32B块数: 既受UB buffer容量(maxUbHiddenSize_/BLOCK_SIZE)约束, 也受硬件
         // blockCount字段上限(MAX_BLOCK_CNT)约束。大hiddenSize时若仅按MAX_BLOCK_CNT切, 单次
         // DataCopy(inBlkCnt*32B)会超过UB buffer导致越界, 故取二者较小值。
@@ -402,8 +403,8 @@ private:
             uint64_t scroffset = i * eleNumPerBlk;
             uint64_t dstoffset = i * dstTokenStrideBytes;
 
-            uint32_t ubLoops = CeilDivision(fracBlockSize, maxBlkPerLoop);
-            for (int j = 0; j < ubLoops; j++) {
+            uint64_t ubLoops = GetTileCount(fracBlockSize, maxBlkPerLoop);
+            for (uint64_t j = 0; j < ubLoops; j++) {
                 inBlkCnt = maxBlkPerLoop;
                 if (j == (ubLoops - 1)) {
                     inBlkCnt = fracBlockSize - maxBlkPerLoop * j;

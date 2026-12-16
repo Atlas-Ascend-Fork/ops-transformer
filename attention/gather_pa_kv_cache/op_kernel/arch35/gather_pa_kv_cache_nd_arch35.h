@@ -17,6 +17,7 @@
 #define GATHER_PA_KV_CACHE_ND_H__ARCH35
 
 #include "kernel_operator.h"
+#include "gather_pa_kv_cache_common.h"
 
 namespace GatherPaKvCacheV35 {
 using namespace AscendC;
@@ -59,7 +60,6 @@ public:
                                                 bool isFilledWithZero);
     __aicore__ inline T_INDEX CalcKvCoreOffset(int64_t reduceLen);
 
-private:
 private:
     TPipe* pipe_;
     TQueBind<QuePosition::VECIN, QuePosition::VECOUT, 1> cacheQueue_;
@@ -224,11 +224,11 @@ __aicore__ inline void GatherPaKvCacheNd<T, T_INDEX, isSeqLensCumsum, hasSeqOffs
         }
 
         // 当前batch关联到几个block
-        uint64_t blockCount = CeilDivision(seqLen, cacheBlockSize_);
+        uint64_t blockCount = GetTileCount(seqLen, cacheBlockSize_);
         uint64_t keyOffset = batchOffset * hiddenSizeK_;
         uint64_t valueOffset = batchOffset * hiddenSizeV_;
         // 对blockIdx（用来从block_tables中取blockId）循环
-        for (uint32_t blockIdx = 0; blockIdx < blockCount; blockIdx++) {
+        for (uint64_t blockIdx = 0; blockIdx < blockCount; blockIdx++) {
             uint64_t blockTableOffset = blockIdx + seqOffset;
             bool isFilledWithZero;
             int64_t blockId;
@@ -255,8 +255,8 @@ __aicore__ inline void GatherPaKvCacheNd<T, T_INDEX, isSeqLensCumsum, hasSeqOffs
             uint64_t keyCacheStart = blockId * cacheBlockSize_ * hiddenSizeK_;
             uint64_t valueCacheStart = blockId * cacheBlockSize_ * hiddenSizeV_;
             // key
-            uint32_t fracBlockCount = CeilDivision(curBlockSize * hiddenSizeK_, maxUbHiddenSizeK_);
-            for (uint32_t fracBlockId = 0; fracBlockId < fracBlockCount; fracBlockId++) {
+            uint64_t fracBlockCount = GetTileCount(curBlockSize * hiddenSizeK_, maxUbHiddenSizeK_);
+            for (uint64_t fracBlockId = 0; fracBlockId < fracBlockCount; fracBlockId++) {
                 uint64_t curFracBlockLen = maxUbHiddenSizeK_;
                 if (fracBlockId == fracBlockCount - 1) {
                     curFracBlockLen = curBlockSize * hiddenSizeK_ - (fracBlockCount - 1) * maxUbHiddenSizeK_;
@@ -266,8 +266,8 @@ __aicore__ inline void GatherPaKvCacheNd<T, T_INDEX, isSeqLensCumsum, hasSeqOffs
                 keyOffset += curFracBlockLen;
             }
             // value
-            fracBlockCount = CeilDivision(curBlockSize * hiddenSizeV_, maxUbHiddenSizeV_);
-            for (uint32_t fracBlockId = 0; fracBlockId < fracBlockCount; fracBlockId++) {
+            fracBlockCount = GetTileCount(curBlockSize * hiddenSizeV_, maxUbHiddenSizeV_);
+            for (uint64_t fracBlockId = 0; fracBlockId < fracBlockCount; fracBlockId++) {
                 uint64_t curFracBlockLen = maxUbHiddenSizeV_;
                 if (fracBlockId == fracBlockCount - 1) {
                     curFracBlockLen = curBlockSize * hiddenSizeV_ - (fracBlockCount - 1) * maxUbHiddenSizeV_;
@@ -318,7 +318,7 @@ __aicore__ inline void GatherPaKvCacheNd<T, T_INDEX, isSeqLensCumsum, hasSeqOffs
             seqOffset = seqOffsetGm_.GetValue(i) / cacheBlockSize_;
         }
 
-        uint64_t blockCount = CeilDivision(seqLen, cacheBlockSize_);
+        uint64_t blockCount = GetTileCount(seqLen, cacheBlockSize_);
         for (uint64_t blockIdx = 0; blockIdx < blockCount; blockIdx++) {
             // 全局block轮询分核: 非本核负责的block跳过(但globalBlk仍要在batch末尾累加)
             if ((globalBlk + blockIdx) % coreNum != coreIdx) {
@@ -365,8 +365,8 @@ __aicore__ inline void GatherPaKvCacheNd<T, T_INDEX, isSeqLensCumsum, hasSeqOffs
 
             if (!isKSlotNC && !isKOutNC) {
                 // Case A: 仅blockNum轴非连续, block内连续
-                uint32_t fracBlockCount = CeilDivision(curBlockSize * hiddenSizeK_, maxUbHiddenSizeK_);
-                for (uint32_t fracBlockId = 0; fracBlockId < fracBlockCount; fracBlockId++) {
+                uint64_t fracBlockCount = GetTileCount(curBlockSize * hiddenSizeK_, maxUbHiddenSizeK_);
+                for (uint64_t fracBlockId = 0; fracBlockId < fracBlockCount; fracBlockId++) {
                     uint64_t curFracBlockLen = maxUbHiddenSizeK_;
                     if (fracBlockId == fracBlockCount - 1) {
                         curFracBlockLen = curBlockSize * hiddenSizeK_ - (fracBlockCount - 1) * maxUbHiddenSizeK_;
@@ -382,8 +382,8 @@ __aicore__ inline void GatherPaKvCacheNd<T, T_INDEX, isSeqLensCumsum, hasSeqOffs
             }
 
             if (!isVSlotNC && !isVOutNC) {
-                uint32_t fracBlockCount = CeilDivision(curBlockSize * hiddenSizeV_, maxUbHiddenSizeV_);
-                for (uint32_t fracBlockId = 0; fracBlockId < fracBlockCount; fracBlockId++) {
+                uint64_t fracBlockCount = GetTileCount(curBlockSize * hiddenSizeV_, maxUbHiddenSizeV_);
+                for (uint64_t fracBlockId = 0; fracBlockId < fracBlockCount; fracBlockId++) {
                     uint64_t curFracBlockLen = maxUbHiddenSizeV_;
                     if (fracBlockId == fracBlockCount - 1) {
                         curFracBlockLen = curBlockSize * hiddenSizeV_ - (fracBlockCount - 1) * maxUbHiddenSizeV_;
@@ -408,13 +408,14 @@ __aicore__ inline T_INDEX GatherPaKvCacheNd<T, T_INDEX, isSeqLensCumsum, hasSeqO
     int64_t reduceLen)
 {
     LocalTensor<T_INDEX> prefixSumLocal = prefixSumBuffer_.Get<T_INDEX>();
-    uint64_t loopTimes = CeilDivision(reduceLen, seqLenAccSize_);
+    uint64_t loopTimes = GetTileCount(reduceLen, seqLenAccSize_);
     DataCopyPadExtParams<T_INDEX> padParams = {false, 0, 0, 0};
     DataCopyExtParams seqLensCopyParams;
     seqLensCopyParams.blockCount = 1;
     seqLensCopyParams.srcStride = 0;
     seqLensCopyParams.dstStride = 0; // 通用设置
-    uint32_t seqOffset, seqLength;
+    uint64_t seqOffset;
+    uint32_t seqLength;
 
     T_INDEX coreOffset = 0;
     for (uint64_t i = 0; i < loopTimes; i++) {
