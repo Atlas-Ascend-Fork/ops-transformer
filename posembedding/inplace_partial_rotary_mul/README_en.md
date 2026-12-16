@@ -14,6 +14,8 @@ English | [简体中文](./README.md)
 | <term>Atlas inference products</term>                             |    ×     |
 | <term>Atlas training products</term>                              |    ×     |
 
+- Compared with previous chips, <term>Ascend 960DT products</term> use the fused FMA instruction, which provides higher computation precision and better performance.
+
 ## Description
 
 - **Operator function**: performs in-place computation of single-path rotary position encoding. It directly modifies the input tensor and does not produce a new output tensor. The `partial_slice` parameter enables partial rotary position encoding on the last dimension of the input tensor, so rotary position encoding applies only to the data in the specified range.

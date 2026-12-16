@@ -14,6 +14,8 @@ English | [简体中文](./README.md)
 | <term>Atlas inference products</term>                             |    ×    |
 | <term>Atlas training products</term>                              |    ×    |
 
+- Compared with previous chips, <term>Ascend 960DT products</term> use the fused FMA instruction, which provides higher computation precision and better performance.
+
 ## Description
 
 - **Operator function**: performs the backward computation of the partial rotary position encoding operator InplacePartialRotaryMul. The operator computes rotary position encoding gradients on the [start, end) slice of the D dimension of the input dy, and writes the dx' result in place back to the [start, end) range of dy. Data outside [start, end) of dy remains unchanged.

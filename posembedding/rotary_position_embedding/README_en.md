@@ -16,6 +16,8 @@ English | [简体中文](./README.md)
 | <term>Kirin X90 processor products</term> | √ |
 | <term>Kirin 9030 processor products</term> | √ |
 
+- Compared with previous chips, <term>Ascend 960DT products</term> use the fused FMA instruction, which provides higher computation precision and better performance.
+
 ## Description
 
 - **Operator function**: Performs single-path rotary position embedding computation.

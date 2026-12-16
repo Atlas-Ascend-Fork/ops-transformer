@@ -14,6 +14,8 @@ English | [简体中文](./README.md)
 | <term>Atlas inference products</term>                        |    ×    |
 | <term>Atlas training products</term>                         |    ×    |
 
+- Compared with previous chips, <term>Ascend 960DT products</term> use the fused FMA instruction, which provides higher computation precision and better performance.
+
 ## Description
 
 - **Operator function**: Performs the backward computation of the single-path rotary position embedding [RotaryPositionEmbedding](../rotary_position_embedding/README_en.md).

@@ -12,6 +12,8 @@
 | <term>Atlas推理系列产品</term>                             |    ×    |
 | <term>Atlas训练系列产品</term>                              |    ×    |
 
+- <term>Ascend 960DT系列产品</term>：相比之前的芯片使用了融合指令FMA，计算精度更高，性能更好。
+
 ## 功能说明
 
 - **算子功能**：执行局部旋转位置编码InplacePartialRotaryMul的反向计算。该算子对输入dy的D维度上切片[start, end)区域执行旋转位置编码梯度计算，dx'的结果inplace写回dy的[start, end)区间。dy的[start, end)之外的数据保持不变。

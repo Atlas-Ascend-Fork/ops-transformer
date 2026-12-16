@@ -12,6 +12,8 @@
 | <term>Atlas推理系列产品</term>                             |    ×    |
 | <term>Atlas训练系列产品</term>                              |    ×    |
 
+- <term>Ascend 960DT系列产品</term>：相比之前的芯片使用了融合指令FMA，计算精度更高，性能更好。
+
 ## 功能说明
 
 - **算子功能**：执行单路旋转位置编码[RotaryPositionEmbedding](../rotary_position_embedding/README.md)的反向计算。
