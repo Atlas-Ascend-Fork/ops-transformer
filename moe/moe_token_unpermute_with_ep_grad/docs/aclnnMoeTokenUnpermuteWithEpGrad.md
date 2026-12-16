@@ -137,7 +137,7 @@ aclnnStatus aclnnMoeTokenUnpermuteWithEpGrad(
       <td>sortedIndices（aclTensor）</td>
       <td>输入</td>
       <td>公式中的sortedIndices。</td>
-      <td>索引取值范围[0, tokens_num * topK - 1]，设置rangeOptional时仅处理range范围内元素。Device侧索引值由调用侧保证合法，接口入参校验不涉及其具体取值。</td>
+      <td>索引取值范围[0, tokens_num * topK - 1]，设置rangeOptional时仅处理range范围内元素。参与写入的索引值必须互不重复。Device侧索引值由调用侧保证合法，接口入参校验不涉及其具体取值。</td>
       <td>INT32</td>
       <td>ND</td>
       <td>(tokens_num * topK)</td>
@@ -345,6 +345,8 @@ aclnnStatus aclnnMoeTokenUnpermuteWithEpGrad(
 ## 约束说明
 
 - 确定性说明：aclnnMoeTokenUnpermuteWithEpGrad默认确定性实现。
+
+- `sortedIndices` 中参与写入的索引值必须互不重复。若存在重复索引，多个核可能写入 `permutedTokensGradOut` 的同一行，导致相同输入多次执行的结果不一致。
 
 - Shape匹配约束：不支持Broadcast。默认使用全量布局(N, hidden_size)，N为sortedIndices长度。设置rangeOptional时，允许permutedTokensOptional与permutedTokensGradOut同时使用局部布局(L, hidden_size)，L为归一化区间长度且L>0；两者行数必须相同，不支持全量/局部混搭。数据按sortedIndices[i]-start存放。permutedTokensOptional不传入时输出仍须为全量布局。probsOptional第0维等于tokens_num，probsGradOut的shape与probsOptional一致。参数表列出的是全量布局。
 

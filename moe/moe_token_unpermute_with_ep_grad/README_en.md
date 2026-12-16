@@ -138,6 +138,7 @@ English | [简体中文](./README.md)
 ## Constraints
 
 - topkNum <= 512.
+- The values in `sortedIndices` used for writes must be unique. Duplicate indices may cause multiple cores to write to the same row of `permutedTokensGradOut`, so repeated runs with identical inputs may produce different results.
 
 ## Invocation Description
 
