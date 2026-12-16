@@ -7,16 +7,15 @@
 # See LICENSE in the root of the software repository for the full text of the License.
 # ============================================================================
 
-"""MoonEP expert-grad reduce：契约归一化、编译键与 URMA 派发。
+"""reduce_grad：将各 rank 的副本梯度 pull 到 owner 并归并到 home 段。
 
-reduce_grad 把各 rank 的副本梯度归并回 home（full-dW 形态）：输入为
-2/3 组 ``[2*epn, Wg]`` 梯度（前 epn 行 home 种子、后 epn 行副本 dW）。
-本模块负责参数/形状/dtype 校验、调用序守卫与 ``_ReduceSpec`` 编译键，
-kernel 实现在 ``reduce_grad_urma.py``。
+输入为 2/3 组 ``[2*epn, Wg]`` 梯度，前 ``epn`` 行为 home seed，后 ``epn``
+行为副本 dW（full-dW 形态）。host 侧负责参数校验、调用序守卫、workspace
+派生表和 ``_ReduceSpec`` 编译键；kernel 实现在 ``reduce_grad_urma.py``。
 
-URMA 形态下发送端零拷贝（贡献段留在原张量），owner 以绝对地址直读；
-加权 tile 分区、落点环与 CQE 批到达证明等数据面细节见 kernel 文件。
-本模块要求 E % R == 0，梯度行序与 prefetch 权重视图一致。
+URMA pull 采用贡献段原位零拷贝和基址表发布。加权 tile 分区、落点环、
+CQE window、covered-head 账本及通信完成语义见 kernel 文件。本模块要求
+``E % R == 0``，梯度行序与 prefetch 权重视图一致。
 """
 
 __all__ = ["reduce_grad"]
@@ -58,16 +57,14 @@ from _moonep_errors import _moonep_error
 _VL = 64
 _MAX_GRAD_GROUPS = 3
 
-# 本模块导入须在 op_dsl 注入 sys.path 之后，否则会被平铺模块抢先命中。
+# 延迟导入，避免 op_dsl 的 sys.path 平铺模块遮蔽同名模块。
 from reduce_grad_urma import get_urma_program  # noqa: E402
 
 _HEADER_BARRIER_CAP = 64
 
-# 加权 tile 分区按各行的 MTE2 拉取字节加权（热 tile 摊到所有块），R=64 为板上标定值，改动需重新测量。
-
 
 def _acc_depth(rank_size):
-    """Pipeline depth for a rank group (归并流水环槽深)."""
+    """返回 reduce 流水环的槽深。"""
     return 16
 
 
@@ -128,7 +125,6 @@ def _normalize_grad_views(context, local_grads, epn):
                 ),
             )
         if t.dim() == 2:
-            # 已是目标 [2*epn, Wg] 连续 2D 时直接透传，省一次 reshape 派发。
             flats.append(t)
         else:
             flats.append(t.reshape(2 * int(epn), widths[g]))
@@ -165,7 +161,7 @@ class _ReduceSpec(NamedTuple):
 
 
 def _get_acc_program(spec):
-    """按 spec.transport 派发 URMA program 缓存（锁内原子烘焙）。"""
+    """按 ``_ReduceSpec`` 缓存并返回 reduce pull program。"""
     return get_urma_program(spec)
 
 
@@ -181,7 +177,7 @@ def _weighted_block_bounds(
     valid=None,
     n_valid=None,
 ):
-    """host 侧加权 tile 分区界表（(blocks+1,) int64，逐值预计算）。"""
+    """预计算 host 侧加权 tile 分区边界，形状为 ``(blocks + 1,)``。"""
     device = order_view.device
     epn = int(epn)
     e_lo = int(rank) * epn
@@ -209,7 +205,7 @@ def _weighted_block_bounds(
     bounds = rows * int(tiles_per_row) + offsets
     k = int(wqe_merge_k)
     if k >= 2:
-        # K 合并组必须整组落在同一块内，块界取整到 K 的倍数，否则组槽布局与块界错位。
+        # K 合并组不得跨 block，块界须对齐到 K 的倍数。
         bounds = (bounds + k - 1) // k * k
     bounds[0] = 0
     return bounds.clamp(max=int(total_tiles))
@@ -231,7 +227,7 @@ def _dualplane_split_params(
     ratio_den,
     n_valid=None,
 ):
-    """双平面段级配比表：etc_inv → V 矩阵 → per-pair 水位 → Bresenham。"""
+    """计算双平面 segment 配比表，按等完成时间预算分配 mesh/Clos 流量。"""
     device = etc_inv.device
     segs_g = [int(sizes[g]) // (int(chunks[g]) * int(wqe_merge_k)) for g in range(3)]
     table = torch.zeros((int(epn), 3, 2), dtype=torch.int32, device=device)
@@ -292,13 +288,13 @@ def reduce_grad(
     *,
     async_finish=False,
 ):
-    """owner 直累 reduce_grad：副本梯度归并回 home（full-dW 直入形态）。"""
+    """将副本梯度 pull 到 owner，并确定性归并到 home 段（full-dW）。"""
     local_grads, widths, grad_bf16, grad_fp16 = _normalize_grad_views(
         context, local_grads, epn
     )
 
     elem_bytes = 2 if (grad_bf16 or grad_fp16) else 4
-    # 本算子与前序通信算子共用 epoch 握手机制，必须按发起序执行，故先同步传输流。
+    # 与前序通信算子共用 epoch 握手，先同步传输流以保持发起顺序。
     op_stream = sync_transport_stream(context)
 
     if context.rank_size == 1:
@@ -310,7 +306,7 @@ def reduce_grad(
     scale_widths, weight_bytes = _grad_region_params(context)
     rank_size = context.rank_size
     transport = context.effective_comm_model
-    # pack 表是唯一装载形态；构造期未写入时显式报错，不能退化为逐 peer 打包。
+    # pack 表在 Buffer 构造期写入；缺失时不得退化为逐 peer 打包。
     if not getattr(context, "pack_tables_valid", False):
         raise RuntimeError(
             _moonep_error(
@@ -322,7 +318,7 @@ def reduce_grad(
         )
     blocks = resident_blocks(_HEADER_BARRIER_CAP)
     acc_depth = _acc_depth(rank_size)
-    # R 上限由全局 MAX_R 约束，超出会越界写穿布局，故入口处提前校验。
+    # rank 数超过 MAX_R 会越出紧凑布局，须在入口拒绝。
     if rank_size > MAX_R:
         raise ValueError(
             _moonep_error(
@@ -330,7 +326,7 @@ def reduce_grad(
                 "Use an EP group size within the supported range",
             ),
         )
-    # 基址表环必须完整落在直读控制面容量内，否则越界写穿相邻区域。
+    # 基址表环必须完整位于 pull 控制区内，防止越界写相邻区域。
     if _TABLE_STRIDE * (rank_size + _TABLE_RING) > _RING_HEAD_BYTES:
         raise RuntimeError(
             _moonep_error(
@@ -373,11 +369,11 @@ def reduce_grad(
                     "Use comm_alg='auto' so the per-pair mesh fallback is allowed, or fix the mesh setup",
                 ),
             )
-    # 批路径下 block i 独占 jetty i（一 jetty 一 SQ），block 数超限会取到未分配队列。
+    # reduce pull 的每个 block 独占 jetty/SQ，block 数不得超过已分配队列。
     blocks = check_urma_block_limit(blocks, "reduce_grad URMA 归并")
-    # 贡献数超过暂存槽时走批次接力，保证逐元素加法序不变。
+    # 贡献数超过暂存槽时分批折叠，保持既定加法顺序。
     fold_staging_slots = min(_FOLD_STAGING_SLOTS, rank_size - 1)
-    # 布局派生结果按完整键缓存，稳态零重算；派生失败会逐调重验，不落缓存。
+    # 布局派生结果按完整键缓存；失败结果不缓存。
     ring_plan = None
     bounds_tpr = None
     layout_cache = getattr(context, "_pull_layout_cache", None)
@@ -425,7 +421,7 @@ def reduce_grad(
         chunks = ring_plan.chunks
         wqe_merge_k = ring_plan.wqe_merge_k
         blocks = min(blocks, ring_avail // ring_plan.ring_need)
-        # 屏障写者按 range_constexpr 展开，分管数超过 32 会耗尽 VEC buf_id。
+        # 头部屏障写者按 range_constexpr 展开，每块分管数超过 32 会耗尽 VEC buf_id。
         per_writer = (rank_size - 1 + blocks - 1) // blocks
         if per_writer > 32:
             raise ValueError(
@@ -492,6 +488,8 @@ def reduce_grad(
         fold_staging_slots=int(fold_staging_slots),
     )
     reals3 = tuple(local_grads) + (local_grads[-1],) * (_MAX_GRAD_GROUPS - ngroups)
+    # plan workspace 条目按 experts_to_copy 的身份和版本校验；弱引用失效后拒绝复用，
+    # 防止 plan/workspace 生命周期错位。后续视图缓存保留 gm_ws 引用。
     ws_slots = getattr(context, "plan_ws_slots", None)
     ws_entry = (
         None
@@ -601,7 +599,7 @@ def reduce_grad(
                 etc_inv,
                 experts_to_copy,
             )
-    # epoch 取号必须紧邻发射；发射前任何异常都不能推进计数，否则重试会读到旧槽或提前放行陈旧数据。
+    # epoch 取号尽量靠近发射，缩短取号到发射的准备窗口，降低重试使用旧槽或提前接受陈旧数据的风险。
     if transport != "FULLMESH_ONLY":
         gm_epoch = next_barrier_epoch_fold(context)
     else:
@@ -644,7 +642,8 @@ def reduce_grad(
             context.ctx_tensor,
             gm_bounds,
         )
-    # 尾部屏障保证全组读完本 rank 数据后，下一轮 host 覆写才入队，否则对端会读到新旧混合行。
+    # FULLMESH_ONLY 在 host 侧执行尾屏障；共享/双平面形态由 kernel 折入。
+    # 尾屏障确保全组读完本 rank 数据后才允许下一轮 host 覆写，避免新旧数据混读。
     if transport == "FULLMESH_ONLY":
         sym_barrier(context, sync=False)
 

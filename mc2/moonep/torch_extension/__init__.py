@@ -8,20 +8,14 @@
 
 """MoonEP operator adapter.
 
-The implementation is split: shared infrastructure lives in ``op_dsl/``
-(``moonep_buffer`` / ``moonep_context`` / ``moonep_comm`` / ``moonep_layout`` /
-``npu_blob``), while the per-operator modules live in sibling directories under
-``mc2/`` (``moonep_plan`` / ``moonep_prefetch_weight`` / ``moonep_reduce_grad``).
-All use flat module imports (``import moonep_plan``), so a direct source import
-needs every one of these directories on ``PYTHONPATH``, e.g.
-``PYTHONPATH=mc2/moonep/op_dsl:mc2/moonep_plan:mc2/moonep_prefetch_weight:mc2/moonep_reduce_grad``.
-The Torch Extension wheel copies ``op_dsl/`` and the operator dirs next to this
-file (``ops/mc2/moonep/op_dsl/``) and this adapter exposes each on ``sys.path``
-before importing, so the wheel layout needs no manual ``PYTHONPATH``.
+Shared infrastructure lives in ``op_dsl/``; operator implementations live in
+sibling ``mc2/moonep_*`` directories. Both use flat module imports.
+Direct source imports must add these directories to ``PYTHONPATH``;
+the wheel adapter locates them automatically through ``sys.path``.
 
-Imports are lazy (PEP 562): ``import cann_ops_transformer.ops`` must stay cheap
-and must not fail on hosts without torch_npu — only touching a MoonEP API
-pulls in the accelerator runtime.
+Imports are lazy (PEP 562): importing ``cann_ops_transformer.ops``
+remains lightweight and does not require ``torch_npu``;
+accessing a MoonEP API loads the accelerator runtime.
 """
 
 import os
@@ -43,12 +37,8 @@ for _impl_dir in _IMPL_DIRS:
         _OP_DSL_DIR = _impl_dir
         break
 
-# Per-operator implementation dirs (plan / prefetch_weight / reduce_grad) are
-# split out of op_dsl into sibling operator directories under mc2/. They share
-# the flat module namespace with op_dsl (e.g. ``import moonep_prefetch_weight``), so
-# they must be importable alongside it. Source layout places them as siblings of
-# moonep/ (mc2/<op>, two levels up); the wheel packages them under
-# moonep/op_dsl/<opdir>/ (see torch_extension setup.py), so both roots are probed.
+# Operator modules share op_dsl's flat namespace. Probe the wheel root,
+# source root, and fallback sibling root for each implementation directory.
 _OP_DIRS = (
     "moonep_plan",
     "moonep_prefetch_weight",
@@ -59,7 +49,8 @@ _OP_IMPL_ROOTS = (
     os.path.dirname(_HERE),  # fallback sibling of moonep/
 )
 if _OP_DSL_DIR is not None:
-    _OP_IMPL_ROOTS = (_OP_DSL_DIR,) + _OP_IMPL_ROOTS  # wheel: moonep/op_dsl/<opdir>
+    # wheel: moonep/op_dsl/<opdir>
+    _OP_IMPL_ROOTS = (_OP_DSL_DIR,) + _OP_IMPL_ROOTS
 for _op_dir in _OP_DIRS:
     for _root in _OP_IMPL_ROOTS:
         _op_impl_dir = os.path.join(_root, _op_dir)
@@ -68,7 +59,7 @@ for _op_dir in _OP_DIRS:
                 sys.path.insert(0, _op_impl_dir)
             break
 
-# Public attribute -> (module, attribute).  ``None`` exposes the module itself.
+# Public attribute -> (module, attribute); None exposes the module itself.
 _EXPORTS = {
     "Buffer": ("moonep_buffer", "Buffer"),
     "MoonepPlan": ("moonep_buffer", "MoonepPlan"),
@@ -79,10 +70,6 @@ _EXPORTS = {
     "moonep_context": ("moonep_context", None),
     "moonep_layout": ("moonep_layout", None),
     "moonep_plan_module": ("moonep_plan", None),
-    # moonep_topology removed: the distributed connection-setup hook it relied on was
-    # dropped in the dependency upgrade, so the module has no runtime meaning (URMA
-    # connection setup handles layer selection natively) and nothing on the runtime path
-    # references it.
     "moonep_comm": ("moonep_comm", None),
     "npu_blob": ("npu_blob", None),
     "prefetch_weight_module": ("moonep_prefetch_weight", None),
@@ -91,6 +78,7 @@ _EXPORTS = {
 
 
 def __getattr__(name):
+    """Lazily import and cache an exported MoonEP attribute."""
     target = _EXPORTS.get(name)
     if target is None:
         raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
@@ -104,6 +92,7 @@ def __getattr__(name):
 
 
 def __dir__():
+    """Return module attributes including lazily exported MoonEP names."""
     return sorted(set(globals()) | set(_EXPORTS))
 
 

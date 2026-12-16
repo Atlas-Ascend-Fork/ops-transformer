@@ -6,16 +6,16 @@
 # INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 # See LICENSE in the root of the software repository for the full text of the License.
 
-"""prefetch_weight：把本地专家权重（可选 MX scale）推到各 rank 的预取槽。
+"""prefetch_weight：将本地专家权重及可选 MX scale push 到各 rank 的预取槽。
 
-权重按命名参数成组传入（gate/up/down 或 fused gate_up/down），形状
-``[epn, ...]``；fp8 权重必须成对提供 float8_e8m0fnu 的 block scale
-（行宽 32B 对齐）。返回 ``(weights, scales)``：前 epn 行为本地专家，
-后 epn 行为预取槽。
+输入为 2/3 组 ``[epn, ...]`` 权重；fp8 权重须配对提供
+``float8_e8m0fnu`` block scale，scale 行宽按 32B 对齐。返回
+``(weights, scales)``，其中前 ``epn`` 行为 home 段，后 ``epn`` 行为预取槽。
 
-本模块是 host 侧单一真源：参数/布局校验、workspace 视图、加权块分配、
-编译键与 program 缓存；实际推送 kernel 在 ``prefetch_weight_urma.py``。
-推送目标由 experts_to_copy 决定，到达证明依赖对端 per-sender flag。
+host 侧负责参数与布局校验、workspace 视图、block 分配和 program 缓存；
+URMA push kernel 位于 ``prefetch_weight_urma.py``。workspace 视图由 context
+缓存并随 Buffer 复用，首次调用固定布局。``experts_to_copy`` 决定 push 目标，
+对端 per-sender flag 提供本批 push 的通信完成与数据可见性证明。
 """
 
 from typing import NamedTuple, Union
@@ -56,36 +56,35 @@ _PrefetchResult = Union[
 ]
 
 _MAX_PUSH_BLOCKS = 64
-# 本 memo 只缓存 program 查找；真正的编译键缓存仍在 get_urma_program。
+# program 查询缓存；编译缓存由 get_urma_program 维护。
 _PROGRAM_MEMO = {}
-# URMA 批路径按数据量加权分配 block（每 peer 至少一块）；等数布局仅用于非批形态，模式位进编译键。
+# URMA batch push 使用加权 block 分配（每 peer 至少一块）；其他形态使用等数布局。
 _PREFETCH_WEIGHTED = True
-# 每个 peer 最多用 8 个 block 并发驱动链路；跨 supernode 单核约 26 GB/s，需要多核聚合。
+# 每 peer 的 push 并发上限；跨 supernode 单核带宽约 26 GB/s。
 _PUSH_SPLIT = 8
 
 
 def _push_block_limit():
-    """并发负载下的 push block 上限。"""
+    """返回当前资源约束下的 push block 上限。"""
     return resident_blocks(_MAX_PUSH_BLOCKS)
 
 
-_MAX_WEIGHT_GROUPS = 3  # 权重组槽上限（2 组时第 3 槽不参与推送）
-_MAX_SCALE_GROUPS = 3  # scale 组槽上限（fp8 形态每组权重配一个 scale 组）
-_MAX_GROUPS = _MAX_WEIGHT_GROUPS + _MAX_SCALE_GROUPS  # kernel 入口固定 6 张量槽
+_MAX_WEIGHT_GROUPS = 3
+_MAX_SCALE_GROUPS = 3
+_MAX_GROUPS = (
+    _MAX_WEIGHT_GROUPS + _MAX_SCALE_GROUPS
+)  # kernel 固定接收 3 组权重 + 3 组 scale。
 _MIN_GROUPS = 2
 _BITS_PER_BYTE = 8
-# UB 扫描缓冲按最坏 epn（E=MAX_E、R=2）静态分配，运行期用动态 tile 收窄到实际 epn。
+# UB 扫描缓冲按最大 epn 静态分配，运行期 tile 使用实际 epn。
 _MAX_EPN = MAX_E // 2
 
 
 def _etc_row_capacity(rank_size):
-    """etc 行表每行专家容量上限（编译期值）。
+    """返回 etc 行表的编译期行容量。
 
-    行表行数即 rank 数、每行承载一个 peer 的 etc 条目，运行期 epn
-    上界为 ceil(MAX_E / rank_size)（E 取域内最大、分片最不均衡）。
-    rank 数进编译键，故容量编译期可算；按 rank 数取容量使高 rank
-    形态的行表体积从定值 512 列（R=128 时 128×512×4B=256KiB，超出
-    kernel UB 预算）收窄到 rank 比例规模（R=128 时 8 列）。
+    行容量为 ``ceil(MAX_E / rank_size)``；``rank_size`` 已进入编译键，
+    按实际 rank 数分配可避免固定 512 列超出 kernel UB 预算。
     """
     return (MAX_E + int(rank_size) - 1) // int(rank_size)
 
@@ -99,12 +98,12 @@ _WEIGHT_DTYPES = (
 
 
 def _is_fp8_weight(dtype):
-    """是否 fp8 权重。"""
+    """判断权重 dtype 是否为支持的 FP8 类型。"""
     return dtype in (torch.float8_e4m3fn, torch.float8_e5m2)
 
 
 def _push_layout(rank_size, block_limit=None):
-    """块布局：(nblk, per_block, n_slices)。"""
+    """返回 push block 布局 ``(nblk, per_block, n_slices)``。"""
     n_rem = max(rank_size - 1, 0)
     if n_rem <= 0:
         return 1, 1, 1
@@ -118,23 +117,23 @@ def _push_layout(rank_size, block_limit=None):
 
 
 def make_ub_scan(epn):
-    """(1, epn) int32 UB 扫描缓冲（etc 行与行号映射）。"""
+    """创建 etc 行与行号映射的 int32 UB 扫描缓冲。"""
     return Buffer(MemLoc.UB, dtypes.int32, make_layout((1, int(epn))))
 
 
 def make_ub_scan_rows(rank_size, epn):
-    """(rank_size, 32B 对齐行距) int32 UB 表（etc 全表一次进 UB 的统计"""
+    """创建 etc 全表的 int32 UB 缓冲区，行距按 32B 对齐。"""
     row_elems = ((int(epn) * 4 + 31) // 32) * 8
     return Buffer(MemLoc.UB, dtypes.int32, make_layout((int(rank_size), row_elems)))
 
 
 def make_ub_epoch():
-    """(1,) uint32 UB 标量（epoch 单读快照）。"""
+    """创建单个 epoch 快照的 uint32 UB 标量。"""
     return Buffer(MemLoc.UB, dtypes.uint32, make_layout((1,)))
 
 
 def make_ub_assign(n):
-    """(n,) int64 UB（加权分派 kernel 侧直出的计数/余数/配额表）。"""
+    """创建加权分配使用的 int64 UB 表。"""
     return Buffer(MemLoc.UB, dtypes.int64, make_layout((int(n),)))
 
 
@@ -148,7 +147,7 @@ class _PushConfig(NamedTuple):
     transport: str
     n_slices: int = 1  # 每 peer 行分片数（1 = block-per-peer）
     weighted: bool = False
-    epn: int = 0  # local experts per rank; part of compile key
+    epn: int = 0  # 每 rank 的本地专家数，计入编译键
 
 
 def _get_push_program(
@@ -162,9 +161,8 @@ def _get_push_program(
     weighted=False,
     transport,
 ):
-    """按配置编译/复用推送程序；sizes/elem_bytes 进键，rank 不进键。"""
+    """编译或复用与 ``_PushConfig`` 对应的 prefetch push program。"""
     norm_transport = str(transport).strip().upper()
-    # memo 键只含编译期派生输入；epn/window_bytes 是运行期值，不进键。
     sizes_t = tuple(int(s) for s in weight_sizes)
     scales_t = tuple(int(s) for s in scale_sizes) if scale_sizes else ()
     wb_i = int(weight_bytes)
@@ -227,7 +225,7 @@ def _dsl_dtype(elem_bytes):
     return dtypes.uint8
 
 
-# 延迟导入：op_dsl 的同名平铺模块可能已在 sys.path 前部，放在使用前可避免导入顺序问题。
+# 延迟导入，避免 op_dsl 的 sys.path 平铺模块遮蔽同名模块。
 from prefetch_weight_urma import get_urma_program  # noqa: E402
 
 
@@ -271,7 +269,7 @@ def _as_sizes(sizes):
 
 
 def _freeze_layout(context, widths, scale_widths, *, what):
-    """首调定型组数、各组行宽和 scale 行宽；后续变化立即报错。"""
+    """固定首次调用的组数及权重/scale 行宽，后续调用必须保持一致。"""
     if context.layout_groups is None:
         context.layout_groups = len(widths)
     elif context.layout_groups != len(widths):
@@ -306,7 +304,7 @@ def _freeze_layout(context, widths, scale_widths, *, what):
 
 
 def _create_weight_views(context, epn, sizes, scale_sizes, *, dtype):
-    """创建（或复用）权重视图 ``[2*epn, Wg]``。"""
+    """创建或复用 workspace 中的权重视图 ``[2*epn, Wg]``。"""
     key = ("views", int(epn), tuple(sizes), dtype)
     cached = context.weight_views.get(key)
     if cached is not None:
@@ -345,13 +343,13 @@ def _create_weight_views(context, epn, sizes, scale_sizes, *, dtype):
         )
         addr += ROWS_PER_EXPERT * epn * w * weight_bytes
     views = tuple(views)
-    # 副本段不做本地初始化：空槽不参与计算，整段 fill 会与对端晚到的推送行竞态，把已到达的行抹掉。
+    # 不初始化 prefetch 槽：整段填充会与对端 push 竞态，覆盖已到达数据。
     context.weight_views[key] = views
     return views
 
 
 def _create_scale_views(context, epn, weight_sizes, scale_sizes, *, weight_bytes=2):
-    """创建（或复用）scale 视图 ``[2*epn, Sg]``。"""
+    """创建或复用 workspace 中的 scale 视图 ``[2*epn, Sg]``。"""
     key = (
         "scale_views",
         int(epn),
@@ -395,7 +393,7 @@ def _sync_transport(local_weights, views, epn):
 
 
 def _window_bytes(epn, sizes, scale_sizes, weight_bytes):
-    """发布窗口总字节数（单槽 LCM 对齐步长——与 kernel SymBuffer 同式）。"""
+    """返回权重发布区的单槽 LCM 对齐步长（字节），与 kernel 布局一致。"""
     return window_stride_bytes(epn, sizes, scale_sizes or None, weight_bytes)
 
 
@@ -482,7 +480,6 @@ def _normalize_groups(local_weights, epn, context=None):
             )
         w = int(weight.numel() // int(epn))
         if weight.dim() == 2:
-            # 已是 (epn, w) 连续 2D 时直接透传，省一次 reshape 派发，结果逐位等价。
             flats.append(weight)
         else:
             flats.append(weight.reshape(int(epn), w))
@@ -583,6 +580,7 @@ def _normalize_scales(local_scales, epn, num_weight_groups, weight_dtype):
 
 
 def _require_npu(tensors, name):
+    """校验权重或 scale 张量均位于 NPU。"""
     if name == "local_weights":
         names = (
             ("local_gate_weight", "local_up_weight", "local_down_weight")
@@ -609,6 +607,7 @@ def _require_npu(tensors, name):
 
 
 def _validate_etc(context, experts_to_copy, epn):
+    """校验 experts_to_copy 的类型、dtype、形状、设备与连续性。"""
     if not isinstance(experts_to_copy, torch.Tensor):
         raise TypeError(
             _moonep_error(
@@ -656,11 +655,10 @@ def prefetch_weight(
     local_scales=None,
     async_finish=False,
 ) -> _PrefetchResult:
-    # per-pair 形态走 mesh 连接解析 + WQE 编码器；加权分区只在批路径生效。
-    """按 experts_to_copy 把本地权重（+ 可选 scale）推到各 rank 的预取槽。"""
+    """按 experts_to_copy 将本地权重及可选 scale push 到各 rank 的预取槽。"""
     ecm = context.effective_comm_model
     rank_size = context.rank_size
-    # SQE 不变字表在 Buffer 构造期写入；表未就绪时必须显式报错，不能退化为逐 peer 打包。
+    # pack 表在 Buffer 构造期写入；缺失时不得退化为逐 peer 打包。
     if not getattr(context, "pack_tables_valid", False):
         raise RuntimeError(
             _moonep_error(
@@ -672,7 +670,7 @@ def prefetch_weight(
         )
     urma_batch = ecm in ("CLOS_ONLY", "CLOS_FULLMESH_DUALPLANE")
     if urma_batch and rank_size > 1:
-        # 批路径只认共享单连接；逐 peer 表或分组兜底形态会与 kernel 寻址方式冲突。
+        # URMA batch push 要求共享单连接；per-pair 表或分组回退与 kernel 寻址不兼容。
         shared_form = (
             context.connection_table is None
             and len(context.urma_connections or ()) == 1
@@ -696,7 +694,7 @@ def prefetch_weight(
         _require_npu(scale_flats, "local_scales")
     weight_bytes = int(weight_dtype.itemsize)
     if ecm in ("CLOS_ONLY", "FULLMESH_ONLY", "CLOS_FULLMESH_DUALPLANE"):
-        # 按实际行宽（含 W13 的 2W 行与 scale 行）计算行内切片数，超过编译期展开上限就在发核前拒绝。
+        # 按实际权重/scale 行宽计算行内分片数，并在发射前检查编译期展开上限。
         row_bytes = max(
             [int(s) * weight_bytes for s in sizes] + [int(s) for s in scale_sizes]
         )
@@ -708,7 +706,7 @@ def prefetch_weight(
                     "Reduce H/Hp so that one weight row fits the URMA single-write slice limit",
                 ),
             )
-    # 加权布局要求每 peer 至少一块，保证对端到达 flag 的写者不缺位；该判定在连接生命周期内固定，首调缓存。
+    # 加权分配须为每 peer 保留至少一个 block，确保 per-sender flag 有写者；判定在连接生命周期内固定并缓存。
     weighted_active = getattr(context, "_pfw_weighted_active", None)
     if weighted_active is None:
         push_nblk, _, _ = _push_layout(rank_size, _push_block_limit())

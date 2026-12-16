@@ -6,21 +6,19 @@
 # INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 # See LICENSE in the root of the software repository for the full text of the License.
 
-"""moonep_comm：MoonEP 跨 rank 数据面原语与 URMA 建连。
+"""MoonEP 跨 rank 数据面原语与 URMA 建连。
 
-本模块同时承担 host 控制面与设备侧原语：
+host 侧注册各 rank 的私有 workspace，并按 ``comm_alg`` 建连：
+``auto`` 优先共享单连接，失败时回退 per-pair mesh；
+``clos_only`` 仅使用 Clos 端口且不回退。
+设备侧提供 GM→UB→远端 GM 搬运和 URMA Write/Read WQE 编码。
 
-- 建连：每 rank 分配并注册私有 workspace，按 ``comm_alg`` 建 URMA 连接。
-  ``auto`` 优先共享单连接（全部 peer 同层），共享失败时回退 per-pair
-  mesh；``clos_only`` 只用 Clos 端口、失败直接报错。实际形态记录在
-  MoonepContext，供算子分流。
-- 搬运：设备侧提供 GM→UB→远端 GM 的字节搬运与 URMA Write/Read WQE
-  编码。block i 独占 jetty i（SQ 单提交者），批末 FINAL WQE
-  （Strong+fence+CQE）保证 flag 落地即此前数据全部可见。
-- 到达证明：每轮末笔写对端 per-sender 到达槽（4B epoch），接收侧
-  ``spin_u32_ge`` 自旋等本端槽 ≥ epoch。
+block i 独占 jetty i，保证每个 SQ 只有一个提交者。
+批内 INNER WQE 使用 Relax 且不产生 CQE；批末 FINAL WQE 使用 Strong+fence+CQE，
+flag 可见即此前数据全部可见。
+每轮末笔写对端 per-sender 到达槽（4B epoch），接收侧以 ``spin_u32_ge`` 等待对应 epoch。
 
-布局与偏移公式统一由 moonep_layout 提供，epoch 取号见 moonep_epoch。
+布局与偏移公式由 moonep_layout 提供，epoch 取号见 moonep_epoch。
 """
 
 from __future__ import annotations
@@ -77,7 +75,7 @@ def marshal_ctx(
     comm_model=0,
     mesh_connection_table=0,
 ):
-    """构造设备上下文字节 → uint8 NPU 张量（kernel 的 StructRef 实参）。"""
+    """将设备上下文序列化为 uint8 NPU 张量，供 kernel 的 StructRef 使用。"""
     value = MoonepCommCtx(
         rankId=rank_id,
         rankSize=rank_size,
@@ -124,14 +122,15 @@ URMA_MESH_FLAG_OFF = 4
 
 
 def make_wqe_rb():
-    """URMA WQE staging ring（fill/submit 解耦——fill 纯 UB 写，submit 单 burst）。"""
+    """返回 fill/submit 解耦的 URMA WQE UB 暂存环。"""
     return RingBuffer(
         MemLoc.UB, dtypes.uint64, make_layout((SQE_U64_WORDS_MAX,)), depth=SQE_RB_DEPTH
     )
 
 
-# jq 五元组 = (sq_base, sq_depth, bb_bytes, head_t, jetty)；head_t 是
-# SQ head 的 GM 写回槽，kernel 尾通过 jq[_JQ_HEAD_T] 落盘，供下次 open 续读。
+# jq 五元组 = (sq_base, sq_depth, bb_bytes, head_t, jetty)；
+# head_t 是 SQ head 的 GM 写回槽，kernel 尾通过 jq[_JQ_HEAD_T] 落盘，
+# 供下次 open 续读。
 _JQ_SQ_BASE = 0
 _JQ_SQ_DEPTH = 1
 _JQ_BB_BYTES = 2
@@ -192,8 +191,8 @@ def urma_read_pre(jetty, peer):
     )
 
 
-# URMA 批量 WQE 编码器：fill 只写 UB，submit 一次 burst 入 SQ；pack_table
-# 存每个 peer 的 SQE 不变字，head 为本笔 WQE 的 SQ 槽位序号。
+# URMA 批量 WQE 编码器：fill 只写 UB，submit 一次 burst 入 SQ；
+# pack_table 存每个 peer 的 SQE 不变字，head 为本笔 WQE 的 SQ 槽位序号。
 @jit
 def urma_fill_write(
     wqe_ub,
@@ -206,7 +205,7 @@ def urma_fill_write(
     jq,
     flag: Constexpr[int],
 ):
-    """Fill one single-SGE Write WQE into UB; no GM write, no cursor update."""
+    """在 UB 填充单 SGE Write WQE；不写 SQ，也不推进游标。"""
     _sq_base, sq_depth, _bb_bytes, _head_t, _jetty = jq
     row = dtypes.int64(peer_rank)
     owner = dtypes.uint64(1) - ((head // sq_depth) & dtypes.uint64(1))
@@ -237,7 +236,7 @@ def urma_read_fill(
     flag: Constexpr[int],
     absolute: Constexpr[bool],
 ):
-    """Fill one single-SGE Read WQE into UB; no GM write, no cursor update."""
+    """在 UB 填充单 SGE Read WQE；不写 SQ，也不推进游标。"""
     _sq_base, sq_depth, _bb_bytes, _head_t, _jetty = jq
     row = dtypes.int64(peer_rank)
     owner = dtypes.uint64(1) - ((head // sq_depth) & dtypes.uint64(1))
@@ -260,7 +259,7 @@ def urma_read_fill(
 
 @jit
 def urma_submit(jq, wqe_ub, head):
-    """Copy one staged WQE from UB into its SQ slot (single burst copy)."""
+    """将 UB 中暂存的 WQE 单次突发写入目标 SQ 槽。"""
     sq_base, sq_depth, bb_bytes, _head_t, _jetty = jq
     slot = sq_base + (head % sq_depth) * bb_bytes
     cbd.mem_copy(
@@ -272,7 +271,7 @@ def urma_submit(jq, wqe_ub, head):
 
 @jit
 def urma_cover_nop(jq, wqe_ub, head):
-    """Append and submit a one-BB NOP WQE carrying the FINAL flag set."""
+    """向 SQ 追加带 FINAL 标志的 NOP WQE，以单个 CQE 覆盖整批。"""
     _sq_base, sq_depth, _bb_bytes, _head_t, _jetty = jq
     owner = dtypes.uint64(1) - ((head // sq_depth) & dtypes.uint64(1))
     wqe_ub[0] = dtypes.uint64(
@@ -286,7 +285,7 @@ def urma_cover_nop(jq, wqe_ub, head):
 
 @jit
 def urma_drain_cover(jq, covered_head, cq_tail, sq_tail):
-    """Reclaim one covered batch: poll its single CQE, then jump sq_tail to the batch end."""
+    """轮询整批唯一的 CQE，回收后将 SQ tail 跳至批末。"""
     _sq_base, _sq_depth, _bb_bytes, _head_t, jetty = jq
     cq_tail, _sq_tail = urma_drain(jetty, 1, cq_tail, sq_tail)
     sq_tail_tensor = make_tensor(jetty.get_sq_tail_ptr(), make_layout((1,)))
@@ -296,7 +295,7 @@ def urma_drain_cover(jq, covered_head, cq_tail, sq_tail):
 
 @jit
 def urma_ensure_space(jq, wqe_rb, head, cq_tail, sq_tail):
-    """Close and reclaim the open batch when free SQ space runs low."""
+    """SQ 空闲不足时封批、发布并回收，返回更新后的游标。"""
     _sq_base, sq_depth, _bb_bytes, _head_t, jetty = jq
     if (head - sq_tail) >= (sq_depth - dtypes.uint64(_URMA_BATCH_MARGIN)):
         head = urma_cover_nop(jq, wqe_rb.next_write(), head)
@@ -320,7 +319,7 @@ def urma_fill_write_row(
     sq_tail,
     limit: Constexpr[int] = URMA_MAX_WRITE_BYTES,
 ):
-    """Fill and submit one row, slicing in-row under the single-write cap."""
+    """将一行拆为 INNER Write WQE，按需发布 SQ 并回收空间。"""
     slices = (nbytes + limit - 1) // limit
     tail = nbytes - (slices - 1) * limit
     for i in range_constexpr(slices):
@@ -356,13 +355,14 @@ def urma_fill_write_row(
 
 @jit
 def urma_drain(jetty, count, cq_tail, sq_tail):
-    """回收 ``count`` 笔完成项并更新队列游标。"""
+    """轮询并回收 count 个 CQE，推进 CQ/SQ tail 并写回 doorbell。"""
     cq_base = dtypes.uint64(jetty.get_cq_base_addr())
     cq_depth = dtypes.uint64(jetty.get_cq_depth())
     cqe_bytes = dtypes.uint64(jetty.get_cqe_size())
     cq_tail_tensor = make_tensor(jetty.get_cq_tail_ptr(), make_layout((1,)))
     sq_tail_tensor = make_tensor(jetty.get_sq_tail_ptr(), make_layout((1,)))
-    # CQE 的 phase 位与状态位必须同时匹配；只看 phase 会把上一圈旧 CQE 误判为本批完成。
+    # CQE 的 phase 位与状态位必须同时匹配；
+    # 只看 phase 会把上一圈旧 CQE 误判为本批完成。
     for _ in cbd.range(dtypes.int64(count)):
         completion = _gm_view(
             cq_base + (cq_tail % cq_depth) * cqe_bytes, 1, dtypes.uint32
@@ -396,16 +396,18 @@ def urma_cursors(jetty):
 
 
 def make_urma_pack_table():
-    """(MAX_R, 5) u64 UB 表：每 peer 的 Write SQE 不变字（热路径查表）。"""
+    """创建 (MAX_R, _URMA_PACK_WORDS) u64 UB pack table；
+    前 5 个 word 为 SQE 不变字，其余为对齐填充。
+    """
     return Buffer(MemLoc.UB, dtypes.uint64, make_layout((MAX_R, _URMA_PACK_WORDS)))
 
 
 @jit
 def load_urma_pack_table_ub(pack_table, ws_addr, rank_size, mesh):
-    """构造期打包表 GM→UB 一次装载（MTE2——主/mesh 平面同式）。
+    """将构造期生成的 pack table 从 GM 整表装载到 UB，主/mesh 平面同式。
 
-    每行 40B，rank_size 非 4 的倍数时总搬运量不是 32B 的整倍，
-    须用 pad_val=0 显式补齐；补齐字节落在行号 >= rank_size 的区域，消费方不读。
+    每行 64B（8 个 u64），前 5 个为有效 SQE 字段，其余 3 个为对齐填充。
+    pad_val=0 仅将未写入的尾部清零，rank_size 行之外的区域不被消费。
     """
     ws_base = dtypes.uint64(ws_addr)
     if const_expr(mesh):
@@ -429,7 +431,7 @@ def load_urma_pack_table_ub(pack_table, ws_addr, rank_size, mesh):
 
 @jit
 def urma_pack_peers(ctx, pack_table, rank_size: Constexpr[int]):
-    """全 peer SQE 不变字一次进 UB（kernel 序；热路径免逐字段 getter）。"""
+    """从共享连接提取各 peer 的 SQE 不变字并写入 UB pack table。"""
     conn = comm.UrmaConnection.from_address(dtypes.uint64(ctx.urmaConnection))
     my_rank = dtypes.uint64(ctx.rankId)
     for p in range_constexpr(MAX_R):
@@ -456,7 +458,7 @@ def urma_pack_peers(ctx, pack_table, rank_size: Constexpr[int]):
 
 @jit
 def urma_pack_mesh_peers(ctx, mesh_pack_table, rank_size: Constexpr[int]):
-    """mesh 平面全 peer SQE 不变字一次进 UB（kernel 序；双平面第二表）。"""
+    """从 per-pair 连接提取 mesh 平面的 SQE 不变字并写入 UB pack table。"""
     my_rank = dtypes.uint64(ctx.rankId)
     table = make_tensor(
         make_pointer(dtypes.int64, dtypes.int64(ctx.meshConnectionTable), MemLoc.GM),
@@ -489,7 +491,7 @@ def urma_pack_mesh_peers(ctx, mesh_pack_table, rank_size: Constexpr[int]):
 
 @jit
 def urma_ctx_open(ctx):
-    """共享单连接解析：本 block 独占 jetty + 队列游标。"""
+    """打开共享连接中本 block 独占的 jetty，并读取 SQ/CQ 游标。"""
     conn = comm.UrmaConnection.from_address(dtypes.uint64(ctx.urmaConnection))
     jetty = conn.get_jetty(dtypes.uint32(get_block_idx()))
     head_t = make_tensor(jetty.get_sq_head_ptr(), make_layout((1,)))
@@ -517,14 +519,14 @@ _CTX_MESH_TABLE = 48
 
 @jit
 def ctx_field_u64(ctx, byte_off):
-    """u8 上下文视图按字节偏移读 u64 字段（load_bypass——DCache 旁路）。"""
+    """从 u8 上下文视图按字节偏移旁路读取 u64 字段。"""
     view = _gm_view(tensor_address(ctx) + dtypes.uint64(byte_off), 1, dtypes.uint64)
     return dtypes.uint64(cbd.scalar.load_bypass(view.ptr(0)))
 
 
 @jit
 def ctx_load_view(ctx):
-    """u8 上下文视图四字段一次提取（prefetch 推送 kernel 序首调用）。"""
+    """提取 prefetch kernel 所需的 rank、workspace 与连接字段。"""
     my_rank = ctx_field_u64(ctx, _CTX_RANK_ID)
     ws_addr = ctx_field_u64(ctx, _CTX_LOCAL_WS)
     urma_conn = ctx_field_u64(ctx, _CTX_URMA_CONN)
@@ -534,7 +536,7 @@ def ctx_load_view(ctx):
 
 @jit
 def urma_ctx_open_addr(urma_conn):
-    """urma_ctx_open 的显式连接地址形态（u8 ctx 视图配套）。"""
+    """按显式连接地址打开本 block 独占的 jetty，并读取 SQ/CQ 游标。"""
     conn = comm.UrmaConnection.from_address(dtypes.uint64(urma_conn))
     jetty = conn.get_jetty(dtypes.uint32(get_block_idx()))
     head_t = make_tensor(jetty.get_sq_head_ptr(), make_layout((1,)))
@@ -552,7 +554,7 @@ def urma_ctx_open_addr(urma_conn):
 
 @jit
 def urma_pack_peers_addr(urma_conn, my_rank, pack_table, rank_size: Constexpr[int]):
-    """urma_pack_peers 的显式值形态（u8 ctx 视图配套）。"""
+    """按显式连接地址填充主平面 UB pack table。"""
     conn = comm.UrmaConnection.from_address(dtypes.uint64(urma_conn))
     for p in range_constexpr(MAX_R):
         if p < rank_size and dtypes.uint64(p) != my_rank:
@@ -580,7 +582,7 @@ def urma_pack_peers_addr(urma_conn, my_rank, pack_table, rank_size: Constexpr[in
 def urma_pack_mesh_peers_addr(
     mesh_table, my_rank, mesh_pack_table, rank_size: Constexpr[int]
 ):
-    """urma_pack_mesh_peers 的显式表地址形态（u8 ctx 视图配套）。"""
+    """按显式连接表地址填充 mesh 平面 UB pack table。"""
     table = make_tensor(
         make_pointer(dtypes.int64, dtypes.int64(mesh_table), MemLoc.GM),
         make_layout((MAX_R,)),
@@ -612,7 +614,7 @@ def urma_pack_mesh_peers_addr(
 
 @jit
 def urma_mesh_open_addr(mesh_table, peer_rank):
-    """mesh 平面 per-pair 连接解析：本 block 独占该连接的 jetty。"""
+    """打开 peer 的 per-pair 连接、本 block 独占的 jetty 及 SQ/CQ 游标。"""
     table = make_tensor(
         make_pointer(dtypes.int64, dtypes.int64(mesh_table), MemLoc.GM),
         make_layout((MAX_R,)),
@@ -636,7 +638,7 @@ def urma_mesh_open_addr(mesh_table, peer_rank):
 
 @jit
 def urma_mesh_open(ctx, peer_rank):
-    """urma_mesh_open_addr 的 ctx 形态薄转发（StructRef 字段取表基址）。"""
+    """从上下文读取 mesh 连接表并打开对应 peer 的队列。"""
     return urma_mesh_open_addr(dtypes.int64(ctx.meshConnectionTable), peer_rank)
 
 
@@ -650,7 +652,7 @@ def urma_pair_pack_state_addr(
     ub_pair_sq_tail,
     rank_size: Constexpr[int],
 ):
-    """per-pair 连接族状态装载（kernel 序一次，行 = 原始 rank）。"""
+    """按原始 rank 缓存各 per-pair jetty 的队列地址和 SQ/CQ 游标。"""
     table = make_tensor(
         make_pointer(dtypes.int64, dtypes.int64(mesh_table), MemLoc.GM),
         make_layout((MAX_R,)),
@@ -692,7 +694,7 @@ def urma_pair_pack_state_addr(
 def urma_pair_head_writeback_addr(
     mesh_table, my_rank, ub_pair_q, ub_pair_head, rank_size: Constexpr[int]
 ):
-    """per-pair head 游标写回（kernel 尾）。"""
+    """将各 per-pair SQ head 游标写回对应 jetty。"""
     for p in range_constexpr(MAX_R):
         if p < rank_size and dtypes.int64(p) != my_rank:
             if dtypes.uint64(ub_pair_q[p, 1]) != dtypes.uint64(0):
@@ -704,14 +706,14 @@ def urma_pair_head_writeback_addr(
                 )
 
 
-# 构造期把每个 peer 的 SQE 不变字写成 GM 打包表，push kernel 头整表 MTE2
-# 装载，避免每块逐 peer 解析连接对象。
+# 构造期把每个 peer 的 SQE 不变字写成 GM 打包表，
+# push kernel 头整表 MTE2 装载，避免每块逐 peer 解析连接对象。
 _PACK_ROW_BYTES = _URMA_PACK_WORDS * 8
 
 
 @jit
 def _pack_peer_words(peer):
-    """单 peer SQE 不变字 5 元组（urma_pack_peers 的 word 公式同式）。"""
+    """返回单个 peer 的 5 个 SQE 不变字。"""
     word1 = (
         (dtypes.uint64(peer.get_tp_id()) & dtypes.uint64(0xFFFFFF))
         + dtypes.uint64(1 << 24)
@@ -728,7 +730,7 @@ def _pack_peer_words(peer):
 
 @jit
 def _pack_table_store_row(row_addr, w0, w1, w2, w3, w4):
-    """单行 5 word bypass 直写 GM（构造期打包表；可见性由调用方发射后"""
+    """将单行的 5 个 SQE 不变字旁路写入 GM；调用方负责发射后的数据可见性。"""
     cbd.scalar.vec_store_bypass(_gm_view(row_addr, 1, dtypes.uint64).ptr(0), w0)
     cbd.scalar.vec_store_bypass(
         _gm_view(row_addr + dtypes.uint64(8), 1, dtypes.uint64).ptr(0), w1
@@ -747,9 +749,11 @@ def _pack_table_store_row(row_addr, w0, w1, w2, w3, w4):
 @kernel
 class _MoonepUrmaPackTableKernel:
     def __init__(self, rank_size):
+        """保存生成 URMA pack table 所需的 rank 数。"""
         self._r = int(rank_size)
 
     def __call__(self, ctx: StructRef[MoonepCommCtx]):
+        """按 rank 生成并写入主平面及 mesh 平面的 GM SQE pack table。"""
         rank_size = self._r
         blk = dtypes.int64(get_block_idx())
         my_rank = dtypes.uint64(ctx.rankId)
@@ -835,15 +839,18 @@ _PACK_LOCK = threading.Lock()
 
 
 def _make_pack_table_host(rank_size):
+    """创建启动 URMA pack table kernel 的 host program。"""
+
     @host
     def _pack_table_host(ctx: StructRef[MoonepCommCtx]):
+        """启动按 rank_size 配置的 URMA pack table kernel。"""
         _MoonepUrmaPackTableKernel(rank_size)[rank_size](ctx)
 
     return _pack_table_host
 
 
 def get_urma_pack_table_program(rank_size):
-    """(rank_size) 键控的打包表 program 缓存（host-only 可预编译）。"""
+    """返回按 rank_size 缓存的 pack table host program。"""
     key = int(rank_size)
     if key < 2 or key > PACK_TABLE_MAX_RANKS:
         raise ValueError(
@@ -862,14 +869,15 @@ def get_urma_pack_table_program(rank_size):
 
 
 def launch_urma_pack_tables(ctx_tensor, rank_size):
-    """构造期 SQE 不变字打包表一次写入 + 发射后流同步。"""
+    """写入 SQE pack table，并同步当前流以保证后续数据可见。"""
     get_urma_pack_table_program(rank_size)(ctx_tensor)
     torch.npu.current_stream().synchronize()
 
 
 # per-pair 连接状态：ub_pair_q 行 = 原始 rank，10 列依次为 SQ/CQ 基址与
-# 深度、doorbell、CQE 大小、tail 指针地址；ub_pair_{head,cq_tail,sq_tail}
-# 为运行期游标，块 i 与各连接的 get_jetty(i) 一一对应，保证每 SQ 单提交者。
+# 深度、doorbell、CQE 大小、tail 指针地址；
+# ub_pair_{head,cq_tail,sq_tail} 为运行期游标，
+# 块 i 与各连接的 get_jetty(i) 一一对应，保证每 SQ 单提交者。
 @jit
 def urma_pair_read_fill(
     wqe_ub,
@@ -883,7 +891,7 @@ def urma_pair_read_fill(
     flag: Constexpr[int],
     absolute: Constexpr[bool],
 ):
-    """在 per-pair SQ 填充一笔单 SGE Read WQE；不写 GM、不推进游标。"""
+    """在 UB 填充 per-pair 单 SGE Read WQE；不写 SQ，也不推进游标。"""
     row = dtypes.int64(peer_rank)
     owner = dtypes.uint64(1) - ((head // sq_depth) & dtypes.uint64(1))
     w0 = dtypes.uint64((flag << 16) | (3 << 28) | (6 << 40)) + owner * dtypes.uint64(
@@ -905,7 +913,7 @@ def urma_pair_read_fill(
 
 @jit
 def urma_pair_submit(ub_pair_q, peer_rank, wqe_ub, head):
-    """把暂存 WQE 拷入其 per-pair SQ 槽（单笔突发拷贝）。"""
+    """将暂存 WQE 单次突发写入 per-pair SQ 槽。"""
     sq_base = dtypes.uint64(ub_pair_q[peer_rank, 0])
     sq_depth = dtypes.uint64(ub_pair_q[peer_rank, 1])
     bb_bytes = dtypes.uint64(ub_pair_q[peer_rank, 2])
@@ -919,14 +927,14 @@ def urma_pair_submit(ub_pair_q, peer_rank, wqe_ub, head):
 
 @jit
 def urma_pair_doorbell(ub_pair_q, peer_rank, head):
-    """经该连接的发送 doorbell 发布一笔 per-pair SQ head。"""
+    """通过对应连接的 doorbell 发布 per-pair SQ head。"""
     doorbell = _gm_view(dtypes.uint64(ub_pair_q[peer_rank, 3]), 1, dtypes.uint32)
     cbd.scalar.vec_store_bypass(doorbell.ptr(0), dtypes.uint32(head))
 
 
 @jit
 def urma_pair_drain_one(ub_pair_q, peer_rank, cq_tail, sq_tail):
-    """回收一笔 per-pair 完成项；两 tail 各推进一笔 WQE。"""
+    """回收一个 per-pair CQE，推进并写回 CQ/SQ tail。"""
     cq_base = dtypes.uint64(ub_pair_q[peer_rank, 4])
     cq_depth = dtypes.uint64(ub_pair_q[peer_rank, 5])
     cqe_bytes = dtypes.uint64(ub_pair_q[peer_rank, 6])
@@ -953,7 +961,7 @@ def urma_pair_drain_one(ub_pair_q, peer_rank, cq_tail, sq_tail):
 
 @jit
 def urma_pair_cover_nop(ub_pair_q, peer_rank, wqe_ub, head):
-    """per-pair SQ 追加一笔 NOP 盖帽 WQE（FINAL 头单 CQE 覆盖批内前序"""
+    """向 per-pair SQ 追加 FINAL NOP WQE，以单个 CQE 覆盖前序整批。"""
     sq_depth = dtypes.uint64(ub_pair_q[peer_rank, 1])
     owner = dtypes.uint64(1) - ((head // sq_depth) & dtypes.uint64(1))
     wqe_ub[0] = dtypes.uint64(
@@ -973,12 +981,14 @@ _REG_LOCK = threading.Lock()
 
 
 def _register_connection(conn):
+    """将连接加入活动连接注册表并返回该连接。"""
     with _REG_LOCK:
         _LIVE_CONNECTIONS.append(conn)
     return conn
 
 
 def _unregister_connection(conn):
+    """从活动连接注册表中移除指定连接。"""
     with _REG_LOCK:
         try:
             _LIVE_CONNECTIONS.remove(conn)
@@ -988,6 +998,7 @@ def _unregister_connection(conn):
 
 @atexit.register
 def _disconnect_all():
+    """在进程退出时逆序断开并清空所有活动连接。"""
     with _REG_LOCK:
         conns = list(reversed(_LIVE_CONNECTIONS))
         _LIVE_CONNECTIONS.clear()
@@ -1002,25 +1013,31 @@ def _disconnect_all():
 # aarch64 只有逐 peer 的 get_peer_protocols；按可用面选择适配器。
 class _TopoNative:
     def __init__(self, domain, handle):
+        """保存通信域及 native 拓扑查询句柄。"""
         self._domain = domain
         self._handle = handle
 
     def protocols(self, layer, peer):
+        """通过 native 句柄返回指定 layer 的协议值列表。"""
         return [_proto_value(x) for x in self._handle.get_protocols(layer)]
 
     def reachable(self, layer, peer, proto):
+        """检查本 rank 是否可通过指定 layer 和协议到达 peer。"""
         my_rank = self._domain.get_rank_id()
         return bool(self._handle.check_reachable(my_rank, peer, layer, proto))
 
 
 class _TopoPeerProto:
     def __init__(self, handle):
+        """保存逐 peer 拓扑查询句柄。"""
         self._handle = handle
 
     def protocols(self, layer, peer):
+        """返回指定 layer 上与 peer 通信可用的协议值列表。"""
         return [_proto_value(x) for x in self._handle.get_peer_protocols(layer, peer)]
 
     def reachable(self, layer, peer, proto):
+        """根据 peer 的协议列表判断指定协议是否可达。"""
         return proto in self.protocols(layer, peer)
 
 
@@ -1041,13 +1058,14 @@ def _topo_surface(domain):
 
 
 def _proto_value(x):
+    """将带名称的协议枚举转换为 runtime 整数值，其余值原样返回。"""
     if hasattr(x, "name"):
         return int(getattr(comm._native(), x.name))
     return x
 
 
 def _full_coverage_layers(domain, peers, proto_enum):
-    """全部 peer 均可达目标协议的全部 layer（层序升序，空列表 = 无全覆盖层）。"""
+    """返回所有 peer 均以目标协议可达的 layer，按层序升序排列。"""
     surface = _topo_surface(domain)
     layers = domain.get_layers()
     if not layers:
@@ -1070,12 +1088,12 @@ def _full_coverage_layers(domain, peers, proto_enum):
 
 
 def _full_coverage_layers_urma(domain, peers):
-    """全部 peer 均 UB_CTP 可达的全部 layer（升序；共享建连的候选层集）。"""
+    """返回所有 peer 均 UB_CTP 可达的共享建连候选层。"""
     return _full_coverage_layers(domain, peers, comm.UrmaProtocol.UB_CTP)
 
 
 def _group_peers_by_layer(domain, peers, proto_enum):
-    """逐 peer 分组：{layer: [peers]}——任意拓扑建链的数据源。"""
+    """按首个可达 layer 对 peer 分组，不可达 peer 归入 None。"""
     surface = _topo_surface(domain)
     layers = domain.get_layers()
     if not layers:
@@ -1115,7 +1133,7 @@ def check_urma_block_limit(blocks, what):
 
 
 def _connect_urma_shared(domain, rank, peers, memories, unique_tag):
-    """建共享 URMA 连接（jetty_count=_URMA_MAX_BLOCKS，多 jetty）。"""
+    """优先建立全 peer 共享 URMA 连接，必要时按 layer 分组。"""
     layer_failures = []
     for layer in _full_coverage_layers_urma(domain, peers):
         try:
@@ -1179,14 +1197,14 @@ def _connect_urma_shared(domain, rank, peers, memories, unique_tag):
 
 
 def _compact_connection_table(mesh_table, peers):
-    """per-peer 算子路径（urma_open）用的紧凑序连接表。"""
+    """生成按 peer 紧凑排序的 per-pair 连接地址表。"""
     compact_addresses = [int(mesh_table[peer].item()) for peer in sorted(peers)]
     compact_addresses += [0] * (MAX_R - len(compact_addresses))
     return torch.tensor(compact_addresses, dtype=torch.int64).npu()
 
 
 def _local_mesh_peers(domain, peers, exclude_layer):
-    """mesh 第二平面的本机 peer 集合（L0 mesh 不跨机的物理约束收窄）。"""
+    """返回可用于 mesh 第二平面的本机 peer；L0 mesh 不跨机。"""
     layers = [layer for layer in domain.get_layers() if layer != exclude_layer]
     if not layers:
         return []
@@ -1204,7 +1222,7 @@ def _local_mesh_peers(domain, peers, exclude_layer):
 def _connect_urma_mesh_table(
     domain, rank, peers, memories, unique_tag, exclude_layer, allow_partial=False
 ):
-    """mesh per-pair 连接表（FULLMESH_ONLY 主平面 / 双平面第二平面）。"""
+    """建立 per-pair mesh 连接表，用作 FULLMESH_ONLY 主平面或第二平面。"""
     surface = _topo_surface(domain)
     layers = [layer for layer in domain.get_layers() if layer != exclude_layer]
     if not layers:
@@ -1283,7 +1301,7 @@ def _connect_urma_mesh_table(
 
 
 def _dualplane_requested(comm_alg):
-    """双平面（FullMesh 第二平面）是否按端口策略启用。"""
+    """返回端口策略是否启用 FullMesh 第二平面。"""
     return comm_alg == "auto"
 
 
@@ -1295,14 +1313,14 @@ _FORM_DUALPLANE = 2
 
 
 def _local_transport_form(urma_connections, mesh_table):
-    """本 rank 建连结果 → 形态 token（纯函数）。"""
+    """将本地建连结果编码为传输形态 token。"""
     if urma_connections:
         return _FORM_DUALPLANE if mesh_table is not None else _FORM_SHARED
     return _FORM_PAIR
 
 
 def _unified_transport_form(forms):
-    """组内形态集合 → 统一目标形态（纯函数；None = 已一致无需折算）。"""
+    """返回全组统一传输形态；无需折算时返回 None。"""
     forms = tuple(forms)
     if not forms:
         return None
@@ -1317,7 +1335,7 @@ def _unified_transport_form(forms):
 
 
 def _disconnect_all_in(connections):
-    """断开并注销一组连接（幂等；close 路径同款）。"""
+    """幂等断开连接并从活动连接注册表移除。"""
     for connection in connections:
         try:
             connection.disconnect()
@@ -1469,7 +1487,8 @@ def connect_moonep_comm(
                         "main connection",
                     ),
                 ) from exc
-            # 共享建连失败（含端点一致性拒绝）时回退 per-pair mesh；失败原因随告警可见。
+            # 共享建连失败（含端点一致性拒绝）时回退 per-pair mesh；
+            # 失败原因随告警可见。
             warnings.warn(
                 f"URMA shared connection setup failed ({exc}) -- falling back to "
                 f"per-pair mesh connection setup (transport form adaptively "
@@ -1483,7 +1502,8 @@ def connect_moonep_comm(
             )
             connection_table = _compact_connection_table(mesh_table, peers)
         _TAG_SEQ += 1
-    # 各 rank 独立回退会让到达槽协议错配，建连末尾用 all_gather 统一折算形态。
+    # 各 rank 独立回退会让到达槽协议错配，
+    # 建连末尾用 all_gather 统一折算形态。
     urma_connections, urma_shared, connection_table, mesh_connections, mesh_table = (
         _negotiate_transport_form(
             domain,
