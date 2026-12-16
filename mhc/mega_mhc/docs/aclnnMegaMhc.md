@@ -23,15 +23,19 @@
 
 ## 功能说明
 
-- 接口功能：MegaMhc融合多阶段RmsNorm、MhcPost和MhcPre计算，支持可选的输入RmsNorm和中间RmsNorm，更新多路残差状态与Post/Res混合系数，并将各路残差加权合并、归一化为下一子层的输入。最终结果可按输出模式返回原精度结果或进行MXFP8量化。传入外部Pre混合系数时，还输出本次计算的Pre系数。
+- 接口功能：MegaMhc默认依次执行MhcPost、MhcPre和RmsNorm，更新残差和混合系数，生成下一子层的输入。`outputMode=0`时返回原精度结果，`outputMode=1`时返回MXFP8量化结果和量化尺度。
+
+  输入归一化（`rms_norm_0`）和中间归一化（`rms_norm_mid`）默认不开启。默认路径将`rmsNorm0WeightOptional`和`rmsNormMidWeightOptional`设为`nullptr`。传入对应权重可开启相应阶段。当前版本取`numSinkhornIters=0`，跳过Sinkhorn迭代。
 
 - 计算公式：
 
-  以下公式按照RmsNorm、MhcPost、MhcPre及可选MXFP8量化的计算顺序，分阶段说明算子功能。$B$为批大小，$S$为序列长度，$T=B\times S$为展平后的token数，$N$为残差head数，$D$为每个head的隐藏维度。使用BS布局时按下式计算；T布局等价于将$B$、$S$折叠为$T$。$\operatorname{FP32}$表示转换为FLOAT32，$\operatorname{Cast}_{dtype(x)}$表示转换为输入x的数据类型。
+  $B$为批大小，$S$为序列长度，$T=B\times S$为展平后的token数，$N$为残差head数，$D$为每个head的隐藏维度。使用BS布局时按下式计算；T布局等价于将$B$、$S$折叠为$T$。$\operatorname{FP32}$表示转换为float32，$\operatorname{Cast}_{dtype(x)}$表示转换为输入x的数据类型。以下`Cast`操作均按`CAST_RINT`舍入，后续计算使用舍入后的值。
 
   系数下标`[b,s,n,0]`中的最后一维对应单个混合系数，公式中的nullptr表示未传入对应可选Tensor。
 
-  1. 可选执行RmsNorm算子功能，对输入x进行均方根归一化，简称rms_norm_0阶段。仅当`rms_norm_0_weight`非空时执行下式；为空时跳过本阶段，直接令$x\_1=x$。
+  1. **`rms_norm_0`（可选）**
+
+     传入`rmsNorm0WeightOptional`时，沿`x`的最后一维对每个token执行均方根归一化。权重为空时跳过此阶段，令$x\_1=x$。
 
      $$
      \begin{aligned}
@@ -41,37 +45,42 @@
      \end{aligned}
      $$
 
-  2. 执行MhcPost算子功能，将上一阶段的`x_1`与映射后的残差融合，简称mhc_post阶段。
+  2. **MhcPost**
+
+     将`x_1`与映射后的残差融合，得到`x_fused`。
 
      $$
      \begin{aligned}
      term1_{b,s,n,d} &= \operatorname{FP32}(post\_mix_{b,s,n,0})\cdot \operatorname{FP32}(x\_1_{b,s,d}), \\
      term2_{b,s,n,d} &= \sum_{j=0}^{N-1}\operatorname{FP32}(comb\_res\_mix_{b,s,j,n})\cdot \operatorname{FP32}(residual_{b,s,j,d}), \\
-     x\_2_{b,s,n,d} &= \operatorname{Cast}_{dtype(x)}\left(term1_{b,s,n,d}+term2_{b,s,n,d}\right).
+     x\_fused_{b,s,n,d} &= \operatorname{Cast}_{dtype(x)}\left(term1_{b,s,n,d}+term2_{b,s,n,d}\right).
      \end{aligned}
      $$
 
-     $j$为归约head，$n$为输出head。当前版本要求`comb_res_mix`非空。
+     $j$为归约head，$n$为输出head。当前版本要求`combResMixOptional`非空。
 
-  3. 可选执行RmsNorm算子功能，对融合后的完整残差行进行均方根归一化，简称rms_norm_mid阶段。
+  3. **`rms_norm_mid`（可选）**
 
-     当`rms_norm_mid_weight`非空时：
+     传入`rmsNormMidWeightOptional`时，将每个token的融合残差按head顺序展平为长度$ND$的向量，对整行执行均方根归一化。权重为空时跳过此阶段，令$x\_2=x\_fused$。
 
      $$
      \begin{aligned}
-     x\_2\_flat &= \operatorname{reshape}(\operatorname{FP32}(x\_2),[B,S,N\cdot D]), \\
-     inv\_rms\_mid_{b,s} &= \operatorname{rsqrt}\left(\frac{1}{N D}\sum_{k=0}^{ND-1}x\_2\_flat_{b,s,k}^{2}+rms\_norm\_eps\right), \\
-     x\_2_{b,s,n,d} &= \operatorname{Cast}_{dtype(x)}\left(\operatorname{reshape}\left(x\_2\_flat\cdot inv\_rms\_mid\cdot \operatorname{FP32}(rms\_norm\_mid\_weight),[B,S,N,D]\right)_{b,s,n,d}\right).
+     x\_flat &= \operatorname{reshape}(\operatorname{FP32}(x\_fused),[B,S,N\cdot D]), \\
+     inv\_rms\_mid_{b,s} &= \operatorname{rsqrt}\left(\frac{1}{ND}\sum_{k=0}^{ND-1}x\_flat_{b,s,k}^{2}+rms\_norm\_eps\right), \\
+     v_{b,s,k} &= x\_flat_{b,s,k}\cdot inv\_rms\_mid_{b,s}\cdot \operatorname{FP32}(rms\_norm\_mid\_weight_k), \\
+     x\_2 &= \operatorname{Cast}_{dtype(x)}\left(\operatorname{reshape}(v,[B,S,N,D])\right).
      \end{aligned}
      $$
 
-     当`rms_norm_mid_weight`为空时，跳过本阶段，`x_2`保持MhcPost算子的输出融合阶段的输出。无论是否执行本阶段，均保存：
+     将`x_2`作为`newResidualOut`输出，并送入MhcPre。
 
      $$
      new\_residual=x\_2.
      $$
 
-  4. 执行MhcPre算子功能，计算混合系数并对各路残差加权合并，简称mhc_pre阶段。
+  4. **MhcPre**
+
+     将每个token的残差展平为长度为$N\cdot D$的向量，计算投影结果和混合系数。
 
      $$
      \begin{aligned}
@@ -82,7 +91,7 @@
      \end{aligned}
      $$
 
-     先执行矩阵乘$x\_2\_rs\cdot proj\_w$，再乘$inv\_rms\_pre$，用于生成本次混合系数；该RMS缩放不改变后续加权合并使用的`x_2`。按照`[N,N,N*N]`切分：
+     矩阵乘$x\_2\_rs\cdot proj\_w$在`opImplMode=0`时采用FLOAT32计算，在`opImplMode=1`时采用HF32计算。再将投影结果乘以$inv\_rms\_pre$。该缩放不改变后续加权合并使用的`x_2`。将投影结果和偏置分别按`[N,N,N*N]`切分。
 
      $$
      (x\_pre,x\_post,x\_comb)=\operatorname{split}(x\_hat,[N,N,N^2]),
@@ -92,7 +101,7 @@
      (bias\_pre,bias\_post,bias\_res)=\operatorname{split}(mix\_bases,[N,N,N^2]).
      $$
 
-     MhcPre算子的Pre、Post和Res三个分支的系数生成阶段计算如下：
+     计算Pre、Post和Res三个分支的混合系数。Res分支直接输出`comb_logits`。
 
      $$
      \begin{aligned}
@@ -100,13 +109,12 @@
      new\_post\_mix_{b,s,n,0} &= hc\_post\_scale\cdot\operatorname{sigmoid}(mix\_scales_1\cdot x\_post_{b,s,n}+bias\_post_n), \\
      x\_comb &= \operatorname{reshape}(x\_comb,[B,S,N,N]), \\
      bias\_res &= \operatorname{reshape}(bias\_res,[N,N]), \\
-     comb\_logits_{b,s,i,j} &= mix\_scales_2\cdot x\_comb_{b,s,i,j}+bias\_res_{i,j}.
+     comb\_logits_{b,s,i,j} &= mix\_scales_2\cdot x\_comb_{b,s,i,j}+bias\_res_{i,j}, \\
+     new\_comb\_res\_mix &= comb\_logits.
      \end{aligned}
      $$
 
-     `pre_mix`是本次MhcPre计算的混合系数。`shifted_prev_mix`非空时，通过`new_prev_mix`返回本次计算的`pre_mix`；为空时不输出`new_prev_mix`。该输出不回传外部传入的`shifted_prev_mix`。公式中的new_post_mix是MhcPre算子的Post分支系数生成阶段的新系数，comb_logits是MhcPre算子的Res分支系数生成阶段的新logits，均不覆盖输入post_mix、comb_res_mix。bias_res由长度为N²的一维偏置按行优先顺序还原为[N,N]，再与MhcPre算子的Res分支投影阶段的结果逐元素相加。
-
-     `shifted_prev_mix`为空时使用本次计算的`pre_mix`，非空时使用传入值替代`pre_mix`。将选中的系数与`x_2`相乘，并沿head维求和：
+     默认使用本次计算的`pre_mix`对各路残差加权求和。传入`shiftedPrevMixOptional`时，直接使用该值作为权重，不再执行Sigmoid或加上`hcPreEps`，并通过`newPrevMixOut`返回本次计算的`pre_mix`。权重的选择不影响`newPostMixOut`和`newCombResMixOut`。
 
      $$
      \begin{aligned}
@@ -115,38 +123,9 @@
      \end{aligned}
      $$
 
-     传入的`shifted_prev_mix`不再经过上述Pre分支的Sigmoid和`hc_pre_eps`处理；它仅替换加权合并所用的`pre_mix`，不改变Post、Res分支系数的生成。合并结果`h_in`仍在第5阶段执行`rms_norm_1`。
+  5. **RmsNorm**
 
-     MhcPre算子的Res分支Sinkhorn归一化阶段
-
-     令$L=num\_sinkhorn\_iters$。当前版本支持$L=0$或$L=20$。$L=0$时直接返回MhcPre算子的Res分支系数生成阶段的logits，不执行指数变换或Sinkhorn归一化：
-
-     $$
-     new\_comb\_res\_mix=comb\_logits.
-     $$
-
-     当$L=20$时，执行20次Sinkhorn迭代，不进行动态收敛判定或提前退出。对每个token的$N\times N$矩阵独立计算，第一次迭代先沿最后一维执行softmax，再执行列归一化：
-
-     $$
-     \begin{aligned}
-     A^{(0)}_{b,s,i,j} &= \operatorname{softmax}_{j}(comb\_logits_{b,s,i,j})+sinkhorn\_eps, \\
-     H^{(0)}_{b,s,i,j} &= \frac{A^{(0)}_{b,s,i,j}}{\displaystyle\sum_{p=0}^{N-1}A^{(0)}_{b,s,p,j}+sinkhorn\_eps}.
-     \end{aligned}
-     $$
-
-     随后再执行19次迭代（$r=1,\ldots,L-1$），每次依次执行行归一化和列归一化：
-
-     $$
-     \begin{aligned}
-     R^{(r)}_{b,s,i,j} &= \frac{H^{(r-1)}_{b,s,i,j}}{\displaystyle\sum_{q=0}^{N-1}H^{(r-1)}_{b,s,i,q}+sinkhorn\_eps}, \\
-     H^{(r)}_{b,s,i,j} &= \frac{R^{(r)}_{b,s,i,j}}{\displaystyle\sum_{p=0}^{N-1}R^{(r)}_{b,s,p,j}+sinkhorn\_eps}, \\
-     new\_comb\_res\_mix_{b,s,i,j} &= H^{(L-1)}_{b,s,i,j}.
-     \end{aligned}
-     $$
-
-     其中$i$为行索引，$j$为列索引；当前支持的非零迭代数为20。`sinkhorn_eps`仅用于上述Sinkhorn计算，与MhcPre算子的Pre分支Sigmoid阶段的`hc_pre_eps`及均方根归一化阶段的`hc_norm_eps`分别独立。
-
-  5. 执行RmsNorm算子功能，对加权合并结果进行均方根归一化，得到与x类型一致的结果，简称rms_norm_1阶段。
+     使用`rmsNorm1Weight`对加权合并结果`h_in`进行均方根归一化，并将结果转换为`x`的数据类型。
 
      $$
      \begin{aligned}
@@ -156,17 +135,15 @@
      \end{aligned}
      $$
 
-     $y\_rms$为原精度归一化结果，作为第6阶段的输入。
-
-  6. 根据`outputMode`选择输出形式，简称输出阶段。该模式不改变前述残差更新和混合系数计算。
-
-     当`outputMode=0`时，返回原精度结果：
+     当`outputMode=0`时，直接返回原精度结果。
 
      $$
      y=y\_rms.
      $$
 
-     当`outputMode=1`时，对第5阶段已转换为`dtype(x)`的$y\_rms$沿D轴进行动态MX量化，返回量化结果`y_quant`和量化尺度`y_scale`。量化方式固定为OCP，目标类型为FLOAT8_E4M3FN，舍入方式为`rint`。
+  6. **MXFP8量化（可选）**
+
+     仅当`outputMode=1`时，对$y\_rms$沿D轴进行动态MX量化，返回量化结果`yQuantOut`和量化尺度`yScaleOut`。量化方式固定为OCP，目标类型为FLOAT8_E4M3FN，舍入方式为`rint`。
 
      将每个token的$y\_rms$沿尾轴按$k=32$个连续元素分组，一组输入$\{V_i\}_{i=1}^{k}$量化为$\{mxscale,\{P_i\}_{i=1}^{k}\}$。对于最大绝对值非零、有限且未触及尺度编码边界的分组，共享指数与量化尺度计算如下：
 
@@ -184,7 +161,11 @@
      P_i=\operatorname{cast\_to\_dst\_type}\left(\frac{V_i}{mxscale},\mathrm{rint}\right),\qquad i=1,\ldots,k.
      $$
 
-     各组的$P_i$按原顺序组成`y_quant`，每组的$mxscale$以FLOAT8_E8M0编码存入`y_scale`。全零分组及尺度指数边界按OCP量化规则处理。量化输入分组中含NaN、+Inf或-Inf时，该组的`y_scale`编码为`0xff`；默认浮点转换模式下，该组的`y_quant`元素均为0。尾组不足32个元素时补0，量化结果仅保留有效D个元素；相邻两组的scale成对存储，多出的scale槽位填入编码0。各输出的shape见参数说明。
+     各组的$P_i$按原顺序组成`yQuantOut`，每组的$mxscale$以FLOAT8_E8M0编码存入`yScaleOut`。特殊分组和尾组按以下规则处理。
+
+     - 分组全为0，或有限非零分组的共享指数$shared\_exp\leq -127$时，该组的`yScaleOut`编码为`0x00`，`yQuantOut`元素均为0。
+     - 分组含NaN、+Inf或-Inf时，该组的`yScaleOut`编码为`0xff`，默认浮点转换模式下该组的`yQuantOut`元素均为0。
+     - 尾组不足32个元素时补0，量化结果仅保留有效的D个元素。相邻两组的scale成对存储，未使用的scale槽位填入编码`0x00`。
 
 ## 函数原型
 
@@ -236,7 +217,7 @@ aclnnStatus aclnnMegaMhc(
 
 - **参数说明**
 
-  N=`hcMult`，Q=N*(N+2)，K=N*D。表中变量均对应功能说明中的公式。
+  N=4，Q=N×(N+2)=24，K=N×D。表中变量均对应功能说明中的公式。
 
   <table style="table-layout: fixed; width: 1500px">
   <colgroup>
@@ -294,7 +275,7 @@ aclnnStatus aclnnMegaMhc(
   <tr>
     <td>mixScales（const aclTensor*）</td>
     <td>输入</td>
-    <td>MhcPre算子的投影阶段的三路缩放系数，对应公式中的mix_scales，依次对应Pre、Post、Res。</td>
+    <td>MhcPre生成Pre、Post、Res三路系数时使用的缩放系数，对应公式中的mix_scales。</td>
     <td>不支持空Tensor。</td>
     <td>FLOAT32</td>
     <td>ND</td>
@@ -314,7 +295,7 @@ aclnnStatus aclnnMegaMhc(
   <tr>
     <td>rmsNorm1Weight（const aclTensor*）</td>
     <td>输入</td>
-    <td>RmsNorm算子的rms_norm_1阶段的逐通道权重，对应公式中的rms_norm_1_weight。</td>
+    <td>RmsNorm的逐通道权重，对应公式中的rms_norm_1_weight。</td>
     <td>不支持空Tensor。</td>
     <td>与x相同或FLOAT32</td>
     <td>ND</td>
@@ -339,13 +320,13 @@ aclnnStatus aclnnMegaMhc(
     <td>FLOAT32</td>
     <td>ND</td>
     <td>[B,S,N,1]或[T,N,1]</td>
-    <td>-</td>
+    <td>√</td>
   </tr>
   <tr>
     <td>rmsNorm0WeightOptional（const aclTensor*）</td>
     <td>可选输入</td>
-    <td>RmsNorm算子的rms_norm_0阶段的逐通道权重，对应公式中的rms_norm_0_weight。</td>
-    <td>nullptr时跳过rms_norm_0阶段，直接将x送入MhcPost；非空时不支持空Tensor。</td>
+    <td>输入RmsNorm的逐通道权重。</td>
+    <td>默认路径传入nullptr。传入权重时开启rms_norm_0。</td>
     <td>与rmsNorm1Weight相同</td>
     <td>ND</td>
     <td>[D]</td>
@@ -354,8 +335,8 @@ aclnnStatus aclnnMegaMhc(
   <tr>
     <td>rmsNormMidWeightOptional（const aclTensor*）</td>
     <td>可选输入</td>
-    <td>RmsNorm算子的rms_norm_mid阶段的逐通道权重，对应公式中的rms_norm_mid_weight。</td>
-    <td>nullptr时跳过RmsNorm算子的rms_norm_mid阶段；非空时不支持空Tensor。</td>
+    <td>中间RmsNorm的逐通道权重。</td>
+    <td>默认路径传入nullptr。传入权重时开启rms_norm_mid。</td>
     <td>与rmsNorm1Weight相同</td>
     <td>ND</td>
     <td>[K]</td>
@@ -364,7 +345,7 @@ aclnnStatus aclnnMegaMhc(
   <tr>
     <td>rmsNormEps（double）</td>
     <td>输入</td>
-    <td>RmsNorm算子的rms_norm_0、rms_norm_mid和rms_norm_1阶段的稳定项，对应公式中的rms_norm_eps。</td>
+    <td>各均方根归一化阶段使用的epsilon，对应公式中的rms_norm_eps。</td>
     <td>建议值为1e-6；转换为FLOAT32后须有限且大于0。</td>
     <td>-</td>
     <td>-</td>
@@ -404,8 +385,8 @@ aclnnStatus aclnnMegaMhc(
   <tr>
     <td>hcMult（int64_t）</td>
     <td>输入</td>
-    <td>对应公式中的N，须与residual的head维一致。</td>
-    <td>本版仅支持4。</td>
+    <td>残差head数，对应公式中的N。</td>
+    <td>仅支持4。接口分别校验hcMult和residual的head维，两者均须为4。</td>
     <td>-</td>
     <td>-</td>
     <td>-</td>
@@ -424,8 +405,8 @@ aclnnStatus aclnnMegaMhc(
   <tr>
     <td>sinkhornEps（double）</td>
     <td>输入</td>
-    <td>Sinkhorn归一化的epsilon。</td>
-    <td>转换为FLOAT32后须有限且大于0，默认值为1e-6。</td>
+    <td>当前版本不参与计算。</td>
+    <td>建议传入1e-6。转换为FLOAT32后仍须有限且大于0。</td>
     <td>-</td>
     <td>-</td>
     <td>-</td>
@@ -435,7 +416,7 @@ aclnnStatus aclnnMegaMhc(
     <td>numSinkhornIters（int64_t）</td>
     <td>输入</td>
     <td>Sinkhorn迭代次数。</td>
-    <td>默认值为0，当前仅支持0或20。取0时不执行Sinkhorn迭代，直接输出logits；取20时执行20次Sinkhorn迭代并输出归一化结果。</td>
+    <td>当前版本仅支持0，直接输出comb_logits。</td>
     <td>-</td>
     <td>-</td>
     <td>-</td>
@@ -464,7 +445,7 @@ aclnnStatus aclnnMegaMhc(
   <tr>
     <td>newResidualOut（aclTensor*）</td>
     <td>输出</td>
-    <td>更新后的多head残差，对应公式中的new_residual。</td>
+    <td>默认返回MhcPost融合结果。开启rms_norm_mid时，返回归一化后的残差。两种情况下均对应x_2。</td>
     <td>不支持空Tensor。</td>
     <td>与x相同</td>
     <td>ND</td>
@@ -484,7 +465,7 @@ aclnnStatus aclnnMegaMhc(
   <tr>
     <td>newCombResMixOut（aclTensor*）</td>
     <td>输出</td>
-    <td>MhcPre算子的Res分支系数生成阶段的新系数，对应公式中的new_comb_res_mix；numSinkhornIters为0时输出comb_logits，为20时输出执行20次Sinkhorn迭代后的归一化结果。</td>
+    <td>MhcPre的Res分支输出，对应公式中的new_comb_res_mix，值为comb_logits。</td>
     <td>不支持空Tensor。</td>
     <td>FLOAT32</td>
     <td>ND</td>
@@ -499,7 +480,7 @@ aclnnStatus aclnnMegaMhc(
     <td>FLOAT32</td>
     <td>ND</td>
     <td>[B,S,N,1]或[T,N,1]</td>
-    <td>-</td>
+    <td>√</td>
   </tr>
   <tr>
     <td>yOut（aclTensor*）</td>
@@ -519,7 +500,7 @@ aclnnStatus aclnnMegaMhc(
     <td>FLOAT8_E4M3FN</td>
     <td>ND</td>
     <td>[B,S,D]或[T,D]</td>
-    <td>-</td>
+    <td>√</td>
   </tr>
   <tr>
     <td>yScaleOut（aclTensor*）</td>
@@ -529,7 +510,7 @@ aclnnStatus aclnnMegaMhc(
     <td>FLOAT8_E8M0</td>
     <td>ND</td>
     <td>[B,S,ceil(D/64),2]或[T,ceil(D/64),2]</td>
-    <td>-</td>
+    <td>√</td>
   </tr>
   <tr>
       <td>workspaceSize（uint64_t*）</td>
@@ -576,7 +557,7 @@ aclnnStatus aclnnMegaMhc(
   <tr>
     <td>ACLNN_ERR_PARAM_INVALID</td>
     <td>161002</td>
-    <td>数据类型、格式、shape或输出布局不符合参数规格；RMSNorm权重的数据类型既不与x相同也非FLOAT32，或非空RMSNorm权重的数据类型不一致；系数最后一维不为1；hcMult不为4；opImplMode不为0或1；numSinkhornIters不为0或20；sinkhornEps转换为FLOAT32后非有限或不大于0；参与计算的epsilon转换为FLOAT32后非有限或不大于0；hcPostScale转换为FLOAT32后非有限；预留参数rmsNormScale不为1.0；outputMode不为0或1（2为预留取值）；输出指针组合与outputMode不匹配；shiftedPrevMixOptional为空时newPrevMixOut非空。</td>
+    <td>输入输出的形状、数据类型、格式或输出指针组合不符合要求。hcMult不为4，opImplMode或outputMode不为0或1，rmsNormScale不为1.0，或numSinkhornIters取值非法。任一epsilon转换为FLOAT32后非有限或不大于0，或hcPostScale转换为FLOAT32后非有限。</td>
   </tr>
   </tbody>
   </table>
@@ -606,26 +587,23 @@ aclnnStatus aclnnMegaMhc(
 
 ## 约束说明
 
-- 确定性说明：aclnnMegaMhc默认确定性实现。
-- Batch一致性说明：默认非Batch一致性实现，不支持通过aclrtSetSysParamOpt开启Batch一致性。
-- 支持推理场景的前向计算，暂不支持反向梯度。
-- 输入均位于同一设备，带前导维的Tensor采用相同BS或T布局，不支持广播。
-- T、B、S须为正整数，T或B*S不超过UINT32_MAX。
-- N=4，Q=24，K=4D。D的取值范围为[16,16384]，且为16的倍数。
-- `x`与`residual`的数据类型必须相同，仅支持FLOAT16和BFLOAT16。
-- `rmsNorm1Weight`与非空的`rmsNorm0WeightOptional`、`rmsNormMidWeightOptional`的数据类型必须一致，且必须与`x`相同或为FLOAT32；权重转为FLOAT32参与归一化计算。
-- outputMode仅支持0和1。模式0要求yOut非空，yQuantOut和yScaleOut为nullptr；模式1要求yOut为nullptr，yQuantOut和yScaleOut非空。模式2为预留取值。
-
-支持的组合如下，RMSNorm权重列表示所有非空RMSNorm权重的统一数据类型：
-
-| x | RMSNorm权重 |
-| --- | --- |
-| FLOAT16 | FLOAT16或FLOAT32 |
-| BFLOAT16 | BFLOAT16或FLOAT32 |
+- 当前版本仅支持前向计算，不支持反向梯度。
+- `x`的shape须为`[T,D]`或`[B,S,D]`。T、B、S须为正整数，T或B×S不得超过`UINT32_MAX`。D须为[16,16384]内16的倍数。N=4，Q=24，K=4D。
+- 所有输入须位于同一NPU。输入输出均使用ND格式，支持非连续Tensor。带前导维的Tensor须与`x`采用相同的前导维，不支持广播、私有格式或零元素Tensor。
+- `x`与`residual`须同为FLOAT16或同为BFLOAT16。`rmsNorm1Weight`的数据类型须与`x`相同或为FLOAT32。
+- `combResMixOptional`必须传入。
+- 默认路径中，`rmsNorm0WeightOptional`和`rmsNormMidWeightOptional`均传`nullptr`，跳过对应阶段。传入时，shape分别为`[D]`和`[K]`，且数据类型须与`rmsNorm1Weight`一致。
+- `hcMult`和`residual`的head维分别校验，均须为4。`opImplMode`仅支持0（FLOAT32）和1（HF32）。`rmsNormScale`仅支持1.0。
+- `numSinkhornIters`仅支持0。`sinkhornEps`不参与计算，仍须与`rmsNormEps`、`hcNormEps`、`hcPreEps`一样，在转换为FLOAT32后有限且大于0。`hcPostScale`转换为FLOAT32后须有限。
+- `newResidualOut`、`newPostMixOut`和`newCombResMixOut`必须传入。传入`shiftedPrevMixOptional`时，须提供`newPrevMixOut`以接收本次计算的`pre_mix`。否则两者均传`nullptr`。
+- `outputMode`仅支持0和1。取0时须提供`yOut`，`yQuantOut`和`yScaleOut`传`nullptr`。取1时须提供`yQuantOut`和`yScaleOut`，`yOut`传`nullptr`。
+- 算子默认采用确定性实现。默认不保证Batch一致性，且不支持通过`aclrtSetSysParamOpt`开启Batch一致性。
 
 ## 调用示例
 
 具体编译与执行过程参见[编译与运行样例](../../../docs/zh/context/compile_and_run_sample.md)。
+
+本示例传入`rmsNorm0WeightOptional`以开启输入归一化。将`withMid`设为`true`可开启中间归一化。
 
 ```cpp
 /**
@@ -759,7 +737,7 @@ int Run()
     const int64_t outputMode = 0;
 
     // 创建输入和输出Tensor。
-    auto* x = CreateTensor(resources, {t, d}, ACL_FLOAT16);
+    auto* x = CreateTensor(resources, {t, d}, ACL_FLOAT16, true);
     auto* residual = CreateTensor(resources, {t, n, d}, ACL_FLOAT16);
     auto* postMix = CreateTensor(resources, {t, n, 1}, ACL_FLOAT, true);
     auto* fn = CreateTensor(resources, {q, n * d}, ACL_FLOAT);
@@ -775,7 +753,7 @@ int Run()
     auto* newCombResMixOut = CreateTensor(resources, {t, n, n}, ACL_FLOAT);
     auto* newResidualOut = CreateTensor(resources, {t, n, d}, ACL_FLOAT16);
     aclTensor* newPrevMixOut = nullptr;
-    // outputMode=0输出原精度结果，量化输出传入nullptr。
+    // outputMode=0时输出原精度结果，量化输出传入nullptr。
     aclTensor* yQuantOut = nullptr;
     aclTensor* yScaleOut = nullptr;
     if (x == nullptr || residual == nullptr || postMix == nullptr || fn == nullptr || mixScales == nullptr ||
@@ -811,7 +789,7 @@ int Run()
         return 1;
     }
     std::cout << "MegaMhc completed: " << (withMid ? "with_mid" : "no_mid") << ", T=" << t << ", N=" << n << ", D=" << d
-              << std::endl;
+              << ", outputMode=" << outputMode << std::endl;
     return 0;
 }
 

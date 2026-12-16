@@ -25,55 +25,64 @@
 
 ## Function
 
-- Description: MegaMhc fuses multi-phase RmsNorm, MhcPost, and MhcPre calculations. It supports optional input RmsNorm and intermediate RmsNorm, updates multi-branch residual states and Post/Res mixed coefficients, and performs weighted merge and normalization of each residual branch into the input of the next sublayer. The final result can return the original precision result or perform MXFP8 quantization according to the output mode. When an external Pre mixed coefficient is passed in, it also outputs the Pre coefficient of this calculation.
+- Description: By default, MegaMhc runs MhcPost, MhcPre, and RmsNorm in sequence to update the residuals and mixing coefficients and produce the input to the next sublayer. With `outputMode=0`, it returns the result at its original precision. With `outputMode=1`, it returns the MXFP8 quantized result and its scales.
+
+  Input normalization (`rms_norm_0`) and intermediate normalization (`rms_norm_mid`) are disabled by default. `rmsNorm0WeightOptional` and `rmsNormMidWeightOptional` are `nullptr` for the default path. Supplying either weight enables the corresponding stage. The current version uses `numSinkhornIters=0` and skips Sinkhorn iterations.
 
 - Formula:
 
-  The following formulas describe the operator function phase by phase in the calculation order of RmsNorm, MhcPost, MhcPre, and optional MXFP8 quantization. $B$ is the batch size, $S$ is the sequence length, $T=B\times S$ is the number of tokens after flattening, $N$ is the number of residual heads, and $D$ is the hidden dimension of each head. When the BS layout is used, the calculation follows the following formula. The T layout is equivalent to folding $B$ and $S$ into $T$. $\operatorname{FP32}$ indicates conversion to float32, and $\operatorname{Cast}_{dtype(x)}$ indicates conversion to the data type of input x.
+  $B$ is the batch size, $S$ is the sequence length, $T=B\times S$ is the number of tokens after flattening, $N$ is the number of residual heads, and $D$ is the hidden dimension of each head. The BS layout is calculated using the following formulas. The T layout is equivalent to folding $B$ and $S$ into $T$. $\operatorname{FP32}$ indicates conversion to float32, and $\operatorname{Cast}_{dtype(x)}$ indicates conversion to the data type of input x. The `Cast` operations below use `CAST_RINT`. Subsequent computations use the rounded values.
 
-  The last dimension in the coefficient subscript `[b,s,n,0]` corresponds to a single mixed coefficient. nullptr in the formula indicates that the corresponding optional Tensor is not passed in.
+  The last dimension in the coefficient subscript `[b,s,n,0]` corresponds to a single mixing coefficient. nullptr in the formula indicates that the corresponding optional tensor is not passed in.
 
-  1. Optionally execute the RmsNorm operator function to perform root mean square normalization on input x, abbreviated as the rms_norm_0 phase. Execute the following formula only when `rms_norm_0_weight` is non-empty. When empty, skip this phase and directly set $x\_1=x$.
+  1. **`rms_norm_0` (optional)**
+
+     When `rmsNorm0WeightOptional` is supplied, apply RMS normalization along the last dimension of `x` for each token. If the weight is omitted, skip this stage and set $x\_1=x$.
 
      $$
      \begin{aligned}
      x\_fp32_{b,s,d} &= \operatorname{FP32}(x_{b,s,d}), \\
      inv\_rms\_0_{b,s} &= \operatorname{rsqrt}\left(\frac{1}{D}\sum_{i=0}^{D-1}x\_fp32_{b,s,i}^{2}+rms\_norm\_eps\right), \\
-     x\_1_{b,s,d} &= \operatorname{Cast}_{dtype(x)}\left(x\_fp32_{b,s,d}\cdot inv\_rms\_0_{b,s}\cdot rms\_norm\_0\_weight_d\right).
+     x\_1_{b,s,d} &= \operatorname{Cast}_{dtype(x)}\left(x\_fp32_{b,s,d}\cdot inv\_rms\_0_{b,s}\cdot \operatorname{FP32}(rms\_norm\_0\_weight_d)\right).
      \end{aligned}
      $$
 
-  2. Execute the MhcPost operator function to fuse `x_1` of the previous phase with the mapped residual, abbreviated as the mhc_post phase.
+  2. **MhcPost**
+
+     Combine `x_1` with the mapped residuals to produce `x_fused`.
 
      $$
      \begin{aligned}
      term1_{b,s,n,d} &= \operatorname{FP32}(post\_mix_{b,s,n,0})\cdot \operatorname{FP32}(x\_1_{b,s,d}), \\
      term2_{b,s,n,d} &= \sum_{j=0}^{N-1}\operatorname{FP32}(comb\_res\_mix_{b,s,j,n})\cdot \operatorname{FP32}(residual_{b,s,j,d}), \\
-     x\_2_{b,s,n,d} &= \operatorname{Cast}_{dtype(x)}\left(term1_{b,s,n,d}+term2_{b,s,n,d}\right).
+     x\_fused_{b,s,n,d} &= \operatorname{Cast}_{dtype(x)}\left(term1_{b,s,n,d}+term2_{b,s,n,d}\right).
      \end{aligned}
      $$
 
-     $j$ is the reduction head, and $n$ is the output head. The current version requires `comb_res_mix` to be non-empty.
+     $j$ is the reduction head, and $n$ is the output head. This version requires `combResMixOptional` to be non-empty.
 
-  3. Optionally execute the RmsNorm operator function to perform root mean square normalization on the fused complete residual row, abbreviated as the rms_norm_mid phase.
+  3. **`rms_norm_mid` (optional)**
 
-     When `rms_norm_mid_weight` is non-empty:
+     When `rmsNormMidWeightOptional` is supplied, flatten the head and hidden dimensions of each token's fused residual in head order and normalize the full row of length $ND$. If the weight is omitted, skip this stage and set $x\_2=x\_fused$.
 
      $$
      \begin{aligned}
-     x\_2\_flat &= \operatorname{reshape}(\operatorname{FP32}(x\_2),[B,S,N\cdot D]), \\
-     inv\_rms\_mid_{b,s} &= \operatorname{rsqrt}\left(\frac{1}{N D}\sum_{k=0}^{ND-1}x\_2\_flat_{b,s,k}^{2}+rms\_norm\_eps\right), \\
-     x\_2_{b,s,n,d} &= \operatorname{Cast}_{dtype(x)}\left(\operatorname{reshape}\left(x\_2\_flat\cdot inv\_rms\_mid\cdot rms\_norm\_mid\_weight,[B,S,N,D]\right)_{b,s,n,d}\right).
+     x\_flat &= \operatorname{reshape}(\operatorname{FP32}(x\_fused),[B,S,N\cdot D]), \\
+     inv\_rms\_mid_{b,s} &= \operatorname{rsqrt}\left(\frac{1}{ND}\sum_{k=0}^{ND-1}x\_flat_{b,s,k}^{2}+rms\_norm\_eps\right), \\
+     v_{b,s,k} &= x\_flat_{b,s,k}\cdot inv\_rms\_mid_{b,s}\cdot \operatorname{FP32}(rms\_norm\_mid\_weight_k), \\
+     x\_2 &= \operatorname{Cast}_{dtype(x)}\left(\operatorname{reshape}(v,[B,S,N,D])\right).
      \end{aligned}
      $$
 
-     When `rms_norm_mid_weight` is empty, skip this phase, and `x_2` maintains the output of the output fusion phase of the MhcPost operator. Regardless of whether this phase is executed, save:
+     Return `x_2` as `newResidualOut` and use it as the input to MhcPre.
 
      $$
      new\_residual=x\_2.
      $$
 
-  4. Execute the MhcPre operator function to calculate mixed coefficients and perform weighted merge of each residual branch, abbreviated as the mhc_pre phase.
+  4. **MhcPre**
+
+     Flatten each token's residuals into a vector of length $N\cdot D$ to compute the projection and mixing coefficients.
 
      $$
      \begin{aligned}
@@ -84,7 +93,7 @@
      \end{aligned}
      $$
 
-     First execute matrix multiplication $x\_2\_rs\cdot proj\_w$, then multiply by $inv\_rms\_pre$ to generate the mixed coefficient of this calculation. This RMS scaling does not change `x_2` used by the subsequent weighted merge. Split according to `[N,N,N*N]`:
+     The matrix multiplication $x\_2\_rs\cdot proj\_w$ uses FLOAT32 for `opImplMode=0` and HF32 for `opImplMode=1`. Multiply the result by $inv\_rms\_pre$. This scaling leaves `x_2` intact for the weighted sum. Split the scaled projection and bias into sections of length `[N,N,N*N]`.
 
      $$
      (x\_pre,x\_post,x\_comb)=\operatorname{split}(x\_hat,[N,N,N^2]),
@@ -94,7 +103,7 @@
      (bias\_pre,bias\_post,bias\_res)=\operatorname{split}(mix\_bases,[N,N,N^2]).
      $$
 
-     The coefficient generation phase of the Pre, Post, and Res branches of the MhcPre operator is calculated as follows:
+     Compute the Pre, Post, and Res mixing coefficients. The Res branch returns `comb_logits` directly.
 
      $$
      \begin{aligned}
@@ -102,13 +111,12 @@
      new\_post\_mix_{b,s,n,0} &= hc\_post\_scale\cdot\operatorname{sigmoid}(mix\_scales_1\cdot x\_post_{b,s,n}+bias\_post_n), \\
      x\_comb &= \operatorname{reshape}(x\_comb,[B,S,N,N]), \\
      bias\_res &= \operatorname{reshape}(bias\_res,[N,N]), \\
-     comb\_logits_{b,s,i,j} &= mix\_scales_2\cdot x\_comb_{b,s,i,j}+bias\_res_{i,j}.
+     comb\_logits_{b,s,i,j} &= mix\_scales_2\cdot x\_comb_{b,s,i,j}+bias\_res_{i,j}, \\
+     new\_comb\_res\_mix &= comb\_logits.
      \end{aligned}
      $$
 
-     `pre_mix` is the mixed coefficient of this MhcPre calculation. When `shifted_prev_mix` is non-empty, return the `pre_mix` of this calculation through `new_prev_mix`. When empty, do not output `new_prev_mix`. This output is not passed back to the external `shifted_prev_mix`. In the formula, new_post_mix is the new coefficient of the Post branch coefficient generation phase of the MhcPre operator, and comb_logits is the new logits of the Res branch coefficient generation phase of the MhcPre operator. Neither overwrites the inputs post_mix and comb_res_mix. bias_res is restored from a one-dimensional bias of length N² to [N,N] in row-major order, then added element-wise to the result of the Res branch projection phase of the MhcPre operator.
-
-     When `shifted_prev_mix` is empty, use the `pre_mix` of this calculation. When non-empty, use the passed-in value instead of `pre_mix`. Multiply the selected coefficient by `x_2` and sum along the head dimension:
+     By default, use the computed `pre_mix` to weight and sum the residuals across heads. If `shiftedPrevMixOptional` is supplied, use it directly as the weights without applying sigmoid or adding `hcPreEps`, and return the computed `pre_mix` in `newPrevMixOut`. The choice of weights does not affect `newPostMixOut` or `newCombResMixOut`.
 
      $$
      \begin{aligned}
@@ -117,38 +125,9 @@
      \end{aligned}
      $$
 
-     The passed-in `shifted_prev_mix` no longer goes through the Sigmoid and `hc_pre_eps` processing of the above Pre branch. It only replaces the `pre_mix` used for weighted merge and does not change the generation of the Post and Res branch coefficients. The merged result `h_in` still executes `rms_norm_1` in phase 5.
+  5. **RmsNorm**
 
-     Sinkhorn normalization stage of the Res branch of the MhcPre operator
-
-     Let $L=num\_sinkhorn\_iters$. The current version supports $L=0$ or $L=20$. When $L=0$, directly return the logits of the Res branch coefficient generation phase of the MhcPre operator, without performing exponential transform or Sinkhorn normalization:
-
-     $$
-     new\_comb\_res\_mix=comb\_logits.
-     $$
-
-     When $L=20$, execute 20 Sinkhorn iterations without dynamic convergence determination or early exit. For each token, the $N\times N$ matrix is calculated independently. In the first iteration, first execute softmax along the last dimension, then execute column normalization:
-
-     $$
-     \begin{aligned}
-     A^{(0)}_{b,s,i,j} &= \operatorname{softmax}_{j}(comb\_logits_{b,s,i,j})+sinkhorn\_eps, \\
-     H^{(0)}_{b,s,i,j} &= \frac{A^{(0)}_{b,s,i,j}}{\displaystyle\sum_{p=0}^{N-1}A^{(0)}_{b,s,p,j}+sinkhorn\_eps}.
-     \end{aligned}
-     $$
-
-     Then execute 19 more iterations ($r=1,\ldots,L-1$), each performing row normalization and column normalization in sequence:
-
-     $$
-     \begin{aligned}
-     R^{(r)}_{b,s,i,j} &= \frac{H^{(r-1)}_{b,s,i,j}}{\displaystyle\sum_{q=0}^{N-1}H^{(r-1)}_{b,s,i,q}+sinkhorn\_eps}, \\
-     H^{(r)}_{b,s,i,j} &= \frac{R^{(r)}_{b,s,i,j}}{\displaystyle\sum_{p=0}^{N-1}R^{(r)}_{b,s,p,j}+sinkhorn\_eps}, \\
-     new\_comb\_res\_mix_{b,s,i,j} &= H^{(L-1)}_{b,s,i,j}.
-     \end{aligned}
-     $$
-
-     Here $i$ is the row index and $j$ is the column index. The currently supported non-zero iteration count is 20. `sinkhorn_eps` is used only for the above Sinkhorn calculation and is independent of `hc_pre_eps` of the Pre branch Sigmoid stage and `hc_norm_eps` of the root mean square normalization stage of the MhcPre operator.
-
-  5. Execute the RmsNorm operator function to perform root mean square normalization on the weighted merge result, obtaining a result consistent with the type of x, abbreviated as the rms_norm_1 phase.
+     Apply RMS normalization to the weighted sum `h_in` using `rmsNorm1Weight`, then cast the result to the data type of `x`.
 
      $$
      \begin{aligned}
@@ -158,19 +137,17 @@
      \end{aligned}
      $$
 
-     $y\_rms$ is the original precision normalization result, used as the input of phase 6.
-
-  6. Select the output form according to `outputMode`, abbreviated as the output phase. This mode does not change the preceding residual update and mixed coefficient calculation.
-
-     When `outputMode=0`, return the original precision result:
+     With `outputMode=0`, return the result at its original precision.
 
      $$
      y=y\_rms.
      $$
 
-     When `outputMode=1`, perform dynamic MX quantization along the D axis on $y\_rms$ that has been converted to `dtype(x)` in phase 5, and return the quantization result `y_quant` and the quantization scale `y_scale`. The quantization method is fixed to OCP, the target type is FLOAT8_E4M3FN, and the rounding method is `rint`.
+  6. **MXFP8 quantization (optional)**
 
-     Group the $y\_rms$ of each token along the last axis by $k=32$ continuous elements. One group of input $\{V_i\}_{i=1}^{k}$ is quantized to $\{mxscale,\{P_i\}_{i=1}^{k}\}$. For a group whose maximum absolute value is non-zero, finite, and does not touch the scale encoding boundary, the shared exponent and quantization scale are calculated as follows:
+     Only when `outputMode=1`, apply dynamic MX quantization to $y\_rms$ along D and return the quantized values `yQuantOut` and scales `yScaleOut`. The quantization algorithm is OCP, the destination type is FLOAT8_E4M3FN, and the rounding mode is `rint`.
+
+     For each token, divide $y\_rms$ along the last axis into groups of $k=32$ consecutive elements. Each input group $\{V_i\}_{i=1}^{k}$ is quantized to $\{mxscale,\{P_i\}_{i=1}^{k}\}$. For nonzero finite groups away from the scale encoding limits, compute the shared exponent and quantization scale as follows:
 
      $$
      shared\_exp=\left\lfloor\log_2\left(\max_{1\leq i\leq k}|V_i|\right)\right\rfloor-emax,
@@ -180,13 +157,17 @@
      mxscale=2^{shared\_exp}.
      $$
 
-     $emax$ is the exponent of the maximum normal number of the target type. FLOAT8_E4M3FN corresponds to $emax=8$. Each element in the group is divided by the shared $mxscale$, then rounded by `rint` and saturated-converted to the target type:
+     $emax$ is the exponent of the largest normal value in the destination type; FLOAT8_E4M3FN uses $emax=8$. Divide each group element by the shared $mxscale$, then convert to the destination type using `rint` rounding and saturation:
 
      $$
      P_i=\operatorname{cast\_to\_dst\_type}\left(\frac{V_i}{mxscale},\mathrm{rint}\right),\qquad i=1,\ldots,k.
      $$
 
-     The $P_i$ of each group is composed in the original order into `y_quant`, and the $mxscale$ of each group is encoded as FLOAT8_E8M0 and stored in `y_scale`. All-zero groups and scale exponent boundaries are processed according to the OCP quantization rules. When the quantization input group contains NaN, +Inf, or -Inf, the `y_scale` of that group is encoded as `0xff`. In the default floating-point conversion mode, the `y_quant` elements of that group are all 0. When the last group has fewer than 32 elements, pad with 0, and the quantization result retains only the valid D elements. The scales of two adjacent groups are stored pairwise, and the extra scale slots are filled with encoding 0. See Parameters for the shape of each output.
+     The values $P_i$ form `yQuantOut` in their original order. Each group stores its $mxscale$ in `yScaleOut` using FLOAT8_E8M0 encoding. The following rules apply to special values and partial groups.
+
+     - If all values are zero, or if a finite group with a nonzero maximum absolute value has $shared\_exp\leq -127$, the `yScaleOut` code is `0x00` and all `yQuantOut` values in the group are zero.
+     - If a group contains NaN, +Inf, or -Inf, its `yScaleOut` code is `0xff`. In the default floating-point conversion mode, all `yQuantOut` values in that group are zero.
+     - Pad a final group of fewer than 32 elements with zeros and retain only the D valid quantized elements. Store adjacent scales in pairs and fill an unused scale slot with `0x00`.
 
 ## Prototype
 
@@ -238,7 +219,7 @@ aclnnStatus aclnnMegaMhc(
 
 - **Parameters**
 
-  N=`hcMult`, Q=N*(N+2), K=N*D. All variables in the table correspond to the formulas in Function.
+  N=4, Q=N×(N+2)=24, and K=N×D. The variables correspond to the formulas above.
 
   <table style="table-layout: fixed; width: 1500px">
   <colgroup>
@@ -296,7 +277,7 @@ aclnnStatus aclnnMegaMhc(
   <tr>
     <td>mixScales (const aclTensor*)</td>
     <td>Input</td>
-    <td>Scaling coefficients of the three paths of the projection phase of the MhcPre operator, corresponding to mix_scales in the formula. They correspond to Pre, Post, and Res in sequence.</td>
+    <td>Scale factors for the Pre, Post, and Res branches of MhcPre, corresponding to mix_scales in the formula.</td>
     <td>Does not support empty tensor.</td>
     <td>FLOAT32</td>
     <td>ND</td>
@@ -316,9 +297,9 @@ aclnnStatus aclnnMegaMhc(
   <tr>
     <td>rmsNorm1Weight (const aclTensor*)</td>
     <td>Input</td>
-    <td>Per-channel weight of the rms_norm_1 phase of the RmsNorm operator, corresponding to rms_norm_1_weight in the formula.</td>
+    <td>Per-channel RmsNorm weight, corresponding to rms_norm_1_weight in the formula.</td>
     <td>Does not support empty tensor.</td>
-    <td>FLOAT32</td>
+    <td>Same as x or FLOAT32</td>
     <td>ND</td>
     <td>[D]</td>
     <td>√</td>
@@ -341,14 +322,14 @@ aclnnStatus aclnnMegaMhc(
     <td>FLOAT32</td>
     <td>ND</td>
     <td>[B,S,N,1] or [T,N,1]</td>
-    <td>-</td>
+    <td>√</td>
   </tr>
   <tr>
     <td>rmsNorm0WeightOptional (const aclTensor*)</td>
     <td>Optional input</td>
-    <td>Per-channel weight of the rms_norm_0 phase of the RmsNorm operator, corresponding to rms_norm_0_weight in the formula.</td>
-    <td>When nullptr, skip the rms_norm_0 phase and pass x directly to MhcPost. When non-empty, empty tensor is not supported.</td>
-    <td>FLOAT32</td>
+    <td>Per-channel weight for input RmsNorm.</td>
+    <td>Pass nullptr for the default path. Supplying a weight enables rms_norm_0.</td>
+    <td>Same as rmsNorm1Weight</td>
     <td>ND</td>
     <td>[D]</td>
     <td>√</td>
@@ -356,9 +337,9 @@ aclnnStatus aclnnMegaMhc(
   <tr>
     <td>rmsNormMidWeightOptional (const aclTensor*)</td>
     <td>Optional input</td>
-    <td>Per-channel weight of the rms_norm_mid phase of the RmsNorm operator, corresponding to rms_norm_mid_weight in the formula.</td>
-    <td>When nullptr, skip the rms_norm_mid phase of the RmsNorm operator. When non-empty, empty tensor is not supported.</td>
-    <td>FLOAT32</td>
+    <td>Per-channel weight for intermediate RmsNorm.</td>
+    <td>Pass nullptr for the default path. Supplying a weight enables rms_norm_mid.</td>
+    <td>Same as rmsNorm1Weight</td>
     <td>ND</td>
     <td>[K]</td>
     <td>√</td>
@@ -366,7 +347,7 @@ aclnnStatus aclnnMegaMhc(
   <tr>
     <td>rmsNormEps (double)</td>
     <td>Input</td>
-    <td>Stability term of the rms_norm_0, rms_norm_mid, and rms_norm_1 phases of the RmsNorm operator, corresponding to rms_norm_eps in the formula.</td>
+    <td>Epsilon for all RMS normalization stages, corresponding to rms_norm_eps in the formula.</td>
     <td>Recommended value is 1e-6. After conversion to FLOAT32, it must be finite and greater than 0.</td>
     <td>-</td>
     <td>-</td>
@@ -406,8 +387,8 @@ aclnnStatus aclnnMegaMhc(
   <tr>
     <td>hcMult (int64_t)</td>
     <td>Input</td>
-    <td>Corresponds to N in the formula. It must be consistent with the head dimension of residual.</td>
-    <td>This version only supports 4.</td>
+    <td>Number of residual heads N.</td>
+    <td>The API checks hcMult and the head dimension of residual independently. Both must be 4.</td>
     <td>-</td>
     <td>-</td>
     <td>-</td>
@@ -426,8 +407,8 @@ aclnnStatus aclnnMegaMhc(
   <tr>
     <td>sinkhornEps (double)</td>
     <td>Input</td>
-    <td>The epsilon of Sinkhorn normalization.</td>
-    <td>After conversion to FLOAT32, it must be finite and greater than 0. The default value is 1e-6.</td>
+    <td>Unused in this version.</td>
+    <td>Use 1e-6 by default. The value must be finite and positive after conversion to FLOAT32.</td>
     <td>-</td>
     <td>-</td>
     <td>-</td>
@@ -437,7 +418,7 @@ aclnnStatus aclnnMegaMhc(
     <td>numSinkhornIters (int64_t)</td>
     <td>Input</td>
     <td>Sinkhorn iteration count.</td>
-    <td>The default value is 0. This version only supports 0 or 20. When the value is 0, Sinkhorn iteration is not executed and logits are output directly. When the value is 20, 20 Sinkhorn iterations are executed and the normalization result is output.</td>
+    <td>Only 0 is supported. The Res branch returns comb_logits directly.</td>
     <td>-</td>
     <td>-</td>
     <td>-</td>
@@ -466,7 +447,7 @@ aclnnStatus aclnnMegaMhc(
   <tr>
     <td>newResidualOut (aclTensor*)</td>
     <td>Output</td>
-    <td>Updated multi-head residual, corresponding to new_residual in the formula.</td>
+    <td>Defaults to the fused MhcPost result. When rms_norm_mid is enabled, returns the normalized residual. Both correspond to x_2.</td>
     <td>Does not support empty Tensor.</td>
     <td>Same as x</td>
     <td>ND</td>
@@ -486,7 +467,7 @@ aclnnStatus aclnnMegaMhc(
   <tr>
     <td>newCombResMixOut (aclTensor*)</td>
     <td>Output</td>
-    <td>New coefficient of the Res branch coefficient generation phase of the MhcPre operator, corresponding to new_comb_res_mix in the formula. When numSinkhornIters is 0, comb_logits is output. When it is 20, the normalization result after 20 Sinkhorn iterations is output.</td>
+    <td>Res branch output of MhcPre, corresponding to new_comb_res_mix. Returns comb_logits directly.</td>
     <td>Does not support empty Tensor.</td>
     <td>FLOAT32</td>
     <td>ND</td>
@@ -501,7 +482,7 @@ aclnnStatus aclnnMegaMhc(
     <td>FLOAT32</td>
     <td>ND</td>
     <td>[B,S,N,1] or [T,N,1]</td>
-    <td>-</td>
+    <td>√</td>
   </tr>
   <tr>
     <td>yOut (aclTensor*)</td>
@@ -521,7 +502,7 @@ aclnnStatus aclnnMegaMhc(
     <td>FLOAT8_E4M3FN</td>
     <td>ND</td>
     <td>[B,S,D] or [T,D]</td>
-    <td>-</td>
+    <td>√</td>
   </tr>
   <tr>
     <td>yScaleOut (aclTensor*)</td>
@@ -531,7 +512,7 @@ aclnnStatus aclnnMegaMhc(
     <td>FLOAT8_E8M0</td>
     <td>ND</td>
     <td>[B,S,ceil(D/64),2] or [T,ceil(D/64),2]</td>
-    <td>-</td>
+    <td>√</td>
   </tr>
   <tr>
       <td>workspaceSize (uint64_t*)</td>
@@ -578,7 +559,7 @@ aclnnStatus aclnnMegaMhc(
   <tr>
     <td>ACLNN_ERR_PARAM_INVALID</td>
     <td>161002</td>
-    <td>The data type, format, shape, or output layout does not meet the parameter specification; the last dimension of the coefficient is not 1; hcMult is not 4; opImplMode is not 0 or 1; numSinkhornIters is not 0 or 20; sinkhornEps is non-finite or not greater than 0 after conversion to FLOAT32; the epsilon involved in the calculation is non-finite or not greater than 0 after conversion to FLOAT32; hcPostScale is non-finite after conversion to FLOAT32; the reserved parameter rmsNormScale is not 1.0; outputMode is not 0 or 1 (2 is a reserved value); the output pointer combination does not match outputMode; when shiftedPrevMixOptional is empty, newPrevMixOut is non-empty.</td>
+    <td>Invalid tensor shape, data type, format, or combination of output pointers. Invalid hcMult, opImplMode, outputMode, rmsNormScale, or numSinkhornIters. After conversion to FLOAT32, an epsilon is non-finite or non-positive, or hcPostScale is non-finite.</td>
   </tr>
   </tbody>
   </table>
@@ -608,17 +589,23 @@ aclnnStatus aclnnMegaMhc(
 
 ## Constraints
 
-- Deterministic computation: aclnnMegaMhc defaults to a deterministic implementation.
-- Batch consistency: it defaults to a non-Batch-consistency implementation and does not support enabling Batch consistency through aclrtSetSysParamOpt.
-- It supports forward computation in inference use cases and does not support backward gradient for now.
-- All inputs are on the same device. Tensors with a leading dimension use the same BS or T layout. Broadcasting is not supported.
-- T, B, and S must be positive integers. T or B*S must not exceed UINT32_MAX.
-- N=4, Q=24, K=4D. D ranges from 16 to 16384 and is a multiple of 16.
-- outputMode supports only 0 and 1. In mode 0, yOut must be non-empty, and yQuantOut and yScaleOut must be nullptr. In mode 1, yOut must be nullptr, and yQuantOut and yScaleOut must be non-empty. Mode 2 is a reserved value.
+- This version supports forward computation only. Backward gradients are unsupported.
+- The shape of `x` must be `[T,D]` or `[B,S,D]`. T, B, and S must be positive integers. T or B × S must not exceed `UINT32_MAX`. D must be a multiple of 16 in [16,16384]. N=4, Q=24, and K=4D.
+- All inputs must be on the same NPU. Inputs and outputs use ND format and may be non-contiguous. Leading dimensions must match those of `x` exactly. Broadcasting, private formats, and zero-element tensors are unsupported.
+- `x` and `residual` must both be FLOAT16 or both be BFLOAT16. The data type of `rmsNorm1Weight` must match `x` or be FLOAT32.
+- Supply `combResMixOptional`.
+- For the default path, pass `nullptr` for both `rmsNorm0WeightOptional` and `rmsNormMidWeightOptional` to skip the corresponding stages. If supplied, their shapes must be `[D]` and `[K]`, respectively, and their data types must match `rmsNorm1Weight`.
+- The API checks `hcMult` and the head dimension of `residual` independently. Both must equal 4. Only 0 (FLOAT32) and 1 (HF32) are supported for `opImplMode`. Set `rmsNormScale` to 1.0.
+- Set `numSinkhornIters` to 0. Although unused in the computation, `sinkhornEps` must be finite and positive after conversion to FLOAT32, as must `rmsNormEps`, `hcNormEps`, and `hcPreEps`. The converted `hcPostScale` must be finite.
+- Always supply `newResidualOut`, `newPostMixOut`, and `newCombResMixOut`. When supplying `shiftedPrevMixOptional`, also supply `newPrevMixOut` to receive the computed `pre_mix`. Otherwise, pass `nullptr` for both.
+- Only 0 and 1 are supported for `outputMode`. For mode 0, supply `yOut` and pass `nullptr` for `yQuantOut` and `yScaleOut`. For mode 1, supply `yQuantOut` and `yScaleOut` and pass `nullptr` for `yOut`.
+- Computation is deterministic by default. Batch consistency is not guaranteed by default and cannot be enabled via `aclrtSetSysParamOpt`.
 
 ## Examples
 
 For the compilation and execution process, see [Compile and Run Samples](../../../docs/en/context/compile_and_run_sample.md).
+
+This example supplies `rmsNorm0WeightOptional` to enable input normalization. Set `withMid` to `true` to enable intermediate normalization.
 
 ```cpp
 /**
@@ -752,7 +739,7 @@ int Run()
     const int64_t outputMode = 0;
 
     // Create the input and output tensors.
-    auto* x = CreateTensor(resources, {t, d}, ACL_FLOAT16);
+    auto* x = CreateTensor(resources, {t, d}, ACL_FLOAT16, true);
     auto* residual = CreateTensor(resources, {t, n, d}, ACL_FLOAT16);
     auto* postMix = CreateTensor(resources, {t, n, 1}, ACL_FLOAT, true);
     auto* fn = CreateTensor(resources, {q, n * d}, ACL_FLOAT);
@@ -804,7 +791,7 @@ int Run()
         return 1;
     }
     std::cout << "MegaMhc completed: " << (withMid ? "with_mid" : "no_mid") << ", T=" << t << ", N=" << n << ", D=" << d
-              << std::endl;
+              << ", outputMode=" << outputMode << std::endl;
     return 0;
 }
 

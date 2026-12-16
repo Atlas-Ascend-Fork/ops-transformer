@@ -129,7 +129,7 @@ int Run()
     const int64_t outputMode = 0;
 
     // 创建输入和输出Tensor。
-    auto* x = CreateTensor(resources, {t, d}, ACL_FLOAT16);
+    auto* x = CreateTensor(resources, {t, d}, ACL_FLOAT16, true);
     auto* residual = CreateTensor(resources, {t, n, d}, ACL_FLOAT16);
     auto* postMix = CreateTensor(resources, {t, n, 1}, ACL_FLOAT, true);
     auto* fn = CreateTensor(resources, {q, n * d}, ACL_FLOAT);
@@ -145,7 +145,7 @@ int Run()
     auto* newCombResMixOut = CreateTensor(resources, {t, n, n}, ACL_FLOAT);
     auto* newResidualOut = CreateTensor(resources, {t, n, d}, ACL_FLOAT16);
     aclTensor* newPrevMixOut = nullptr;
-    // 输出原精度结果，预留量化输出必须传入nullptr。
+    // outputMode=0时输出原精度结果，量化输出传入nullptr。
     aclTensor* yQuantOut = nullptr;
     aclTensor* yScaleOut = nullptr;
     if (x == nullptr || residual == nullptr || postMix == nullptr || fn == nullptr || mixScales == nullptr ||
@@ -181,7 +181,7 @@ int Run()
         return 1;
     }
     std::cout << "MegaMhc completed: " << (withMid ? "with_mid" : "no_mid") << ", T=" << t << ", N=" << n << ", D=" << d
-              << std::endl;
+              << ", outputMode=" << outputMode << std::endl;
     return 0;
 }
 
