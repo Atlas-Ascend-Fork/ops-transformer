@@ -299,10 +299,9 @@ protected:
 
     bool IsMxWeightNzMultiTensorSupported() const
     {
-        return op::GetCurrentPlatformInfo().GetCurNpuArch() != NpuArch::DAV_9201 &&
-               op::GetCurrentPlatformInfo().GetCurNpuArch() != NpuArch::DAV_9202 &&
-               gmmDsqParams_.quantMode == QUNAT_MODE_MX && !gmmDsqParams_.isMxA8W4 && gmmDsqParams_.weight != nullptr &&
-               gmmDsqParams_.weight->Size() > 0 && (*gmmDsqParams_.weight)[0] != nullptr &&
+        return gmmDsqParams_.quantMode == QUNAT_MODE_MX && !gmmDsqParams_.isMxA8W4 && !gmmDsqParams_.isMxA8Hif4 &&
+               gmmDsqParams_.weight != nullptr && gmmDsqParams_.weight->Size() > 0 &&
+               (*gmmDsqParams_.weight)[0] != nullptr &&
                op::IsPrivateFormat((*gmmDsqParams_.weight)[0]->GetStorageFormat()) &&
                ((*gmmDsqParams_.weight)[0])->GetViewShape().GetDimNum() == MX_MULTI_WEIGHT_DIM;
     }
@@ -532,6 +531,31 @@ protected:
         return true;
     }
 
+    bool CheckMxWeightNzMultiTensorTranspose(bool transposeWeight) const
+    {
+        for (size_t i = 1; i < gmmDsqParams_.weight->Size(); ++i) {
+            const auto* weight = (*gmmDsqParams_.weight)[i];
+            const auto* weightScale = (*gmmDsqParams_.weightScale)[i];
+            // Empty weights have no storage traversal. Their shapes are validated separately.
+            if (weight->IsEmpty()) {
+                continue;
+            }
+            if (IsTransposeLastTwoDims(weight) != transposeWeight) {
+                OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(apiName_.c_str(), "weight[" + std::to_string(i) + "]",
+                                                      transposeWeight ? "false" : "true",
+                                                      "the transposition of each weight must match weight[0]");
+                return false;
+            }
+            if (IsTransposeForMxShape(weightScale) != transposeWeight) {
+                OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
+                    apiName_.c_str(), "weightScale[" + std::to_string(i) + "]", transposeWeight ? "false" : "true",
+                    "the transposition of each weightScale must match the corresponding weight");
+                return false;
+            }
+        }
+        return true;
+    }
+
     bool CheckMXTranspose()
     {
         bool hif4Weight = (*gmmDsqParams_.weight)[0]->GetDataType() == Ops::Transformer::DT_HIFLOAT4;
@@ -592,6 +616,10 @@ protected:
                 "weightScale=" + ViewShapeToString((*gmmDsqParams_.weightScale)[0]) +
                     ", weight=" + ViewShapeToString((*gmmDsqParams_.weight)[0]),
                 "the transposition of weightScale must be equal to the transposition of weight");
+            return false;
+        }
+
+        if (IsMxWeightNzMultiTensorSupported() && !CheckMxWeightNzMultiTensorTranspose(transposeWeight)) {
             return false;
         }
 
@@ -1600,12 +1628,6 @@ protected:
         }
 
         if (IsMultiTensorWeight()) {
-            if (op::GetCurrentPlatformInfo().GetCurNpuArch() == NpuArch::DAV_9201 ||
-                op::GetCurrentPlatformInfo().GetCurNpuArch() == NpuArch::DAV_9202) {
-                OP_LOGE_FOR_INVALID_VALUE(apiName_.c_str(), "weight", "multiple tensors",
-                                          "a single tensor on Ascend 9201/9202");
-                return false;
-            }
             if (!gmmDsqParams_.isMxA8W4 && !IsMxWeightNzMultiTensorSupported()) {
                 OP_LOGE_FOR_INVALID_SHAPEDIM(apiName_.c_str(), "weight", std::to_string(MX_MULTI_WEIGHT_DIM),
                                              std::to_string(MX_WEIGHT_DIM));

@@ -742,17 +742,23 @@ static bool IsMultiTensorWeight(const gmm::GroupedMatmulParams& gmmParams);
 
 static bool IsWeightNzMultiTensorCase(const gmm::GroupedMatmulParams& gmmParams)
 {
-    // DAV_3510 + WeightNz + 单 x / 单 y + weight 首 tensor 为 2 维时，按「多 tensor」路径校验。
+    // Split-M WeightNz treats a 2D weight as separated even with one expert.
     // 量化 / 伪量化 dtype 组合已由 quant / weight-quant checker 提前分流；bias 仅在非量化场景放开
     // （量化 kernel 在该布局下不消费 bias）。
-    if (op::GetCurrentPlatformInfo().GetCurNpuArch() != NpuArch::DAV_3510 || gmmParams.x == nullptr ||
-        gmmParams.y == nullptr || gmmParams.weight == nullptr || gmmParams.weight->Size() == 0UL ||
-        (*gmmParams.weight)[0] == nullptr || gmmParams.apiVersion != gmm::GMMApiVersion::WeightNz ||
-        gmmParams.groupType != gmm::SPLIT_M || gmmParams.x->Size() != 1UL || gmmParams.y->Size() != 1UL ||
-        !IsMultiTensorWeight(gmmParams)) {
+    const auto arch = op::GetCurrentPlatformInfo().GetCurNpuArch();
+    if ((arch != NpuArch::DAV_3510 && arch != NpuArch::DAV_9201 && arch != NpuArch::DAV_9202) ||
+        gmmParams.x == nullptr || gmmParams.y == nullptr || gmmParams.weight == nullptr ||
+        gmmParams.weight->Size() == 0UL || (*gmmParams.weight)[0] == nullptr ||
+        gmmParams.apiVersion != gmm::GMMApiVersion::WeightNz || gmmParams.groupType != gmm::SPLIT_M ||
+        gmmParams.x->Size() != 1UL || gmmParams.y->Size() != 1UL || !IsMultiTensorWeight(gmmParams)) {
         return false;
     }
     const bool isQuantDtype = IsQuant(gmmParams.xDtype, (*gmmParams.weight)[0]->GetDataType());
+    if (arch == NpuArch::DAV_9201 || arch == NpuArch::DAV_9202) {
+        return isQuantDtype && gmmParams.biasOptional == nullptr && gmmParams.scaleOptional != nullptr &&
+               gmmParams.scaleOptional->Size() > 0 && (*gmmParams.scaleOptional)[0] != nullptr &&
+               (*gmmParams.scaleOptional)[0]->GetDataType() == DataType::DT_FLOAT8_E8M0;
+    }
     return !isQuantDtype || gmmParams.biasOptional == nullptr;
 }
 
@@ -2869,12 +2875,11 @@ static aclnnStatus SetTransposedScaleTensorListContiguous(gmm::GroupedMatmulPara
         }
     }
     // 伪量化场景antiquantscale为3维或4维时，需要手动转置为正确shape
+    const auto arch = op::GetCurrentPlatformInfo().GetCurNpuArch();
     if ((*params.antiquantScaleOptional)[0] != nullptr &&
         ((*params.antiquantScaleOptional)[0]->GetViewShape().GetDimNum() == ANTIQUANT_SCALE_3D_DIMS ||
          (*params.antiquantScaleOptional)[0]->GetViewShape().GetDimNum() == ANTIQUANT_SCALE_4D_DIMS) &&
-        (op::GetCurrentPlatformInfo().GetCurNpuArch() == NpuArch::DAV_3510 ||
-         op::GetCurrentPlatformInfo().GetCurNpuArch() == NpuArch::DAV_9201 ||
-         op::GetCurrentPlatformInfo().GetCurNpuArch() == NpuArch::DAV_9202) &&
+        (arch == NpuArch::DAV_3510 || arch == NpuArch::DAV_9201 || arch == NpuArch::DAV_9202) &&
         params.apiVersion == gmm::GMMApiVersion::WeightNz) {
         std::vector<aclTensor*> antiSTensorList;
         const auto* antiScale = (*params.antiquantScaleOptional)[0];
@@ -2882,9 +2887,12 @@ static aclnnStatus SetTransposedScaleTensorListContiguous(gmm::GroupedMatmulPara
         const bool isFourDimMxScale =
             antiScale->GetViewShape().GetDimNum() == ANTIQUANT_SCALE_4D_DIMS &&
             (antiScaleDtype == DataType::DT_FLOAT8_E8M0 || antiScaleDtype == Ops::Transformer::DT_HIFLOAT4_SCALE);
-        bool useMxScaleView = isFourDimMxScale;
+        const bool isSeparatedMxA8W4Scale = (arch == NpuArch::DAV_9201 || arch == NpuArch::DAV_9202) &&
+                                            params.xDtype == DataType::DT_FLOAT8_E4M3FN &&
+                                            antiScaleDtype == DataType::DT_FLOAT8_E8M0 && IsMultiTensorWeight(params);
+        bool useMxScaleView = isFourDimMxScale || isSeparatedMxA8W4Scale;
         if (!useMxScaleView && antiScaleDtype == DataType::DT_FLOAT8_E8M0) {
-            if (op::GetCurrentPlatformInfo().GetCurNpuArch() == NpuArch::DAV_3510) {
+            if (arch == NpuArch::DAV_3510) {
                 useMxScaleView = true;
             } else if ((*params.x)[0]->GetDataType() == DataType::DT_FLOAT8_E4M3FN) {
                 const auto* weight = (*params.weight)[0];

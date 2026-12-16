@@ -33,6 +33,7 @@
 #include "../../../op_host/op_tiling/grouped_matmul_swiglu_quant_v2_fusion_tiling.h"
 #include "../../../op_host/op_tiling/grouped_matmul_swiglu_quant_v2_tiling.h"
 #include "../../../op_kernel/arch35/grouped_matmul_swiglu_quant_v2_tensor_api_tiling_data.h"
+#include "../../../op_kernel/arch35/weight_quant_asw/grouped_matmul_swiglu_quant_v2_weight_quant_asw_tiling_data.h"
 #include "../../../op_kernel/arch35/weight_quant_basic_block/grouped_matmul_swiglu_quant_v2_weight_quant_tiling_data.h"
 #include "../../../op_kernel/arch35/weight_quant_basic_block/grouped_matmul_swiglu_quant_v2_weight_quant_tiling_key.h"
 #include "securec.h"
@@ -399,6 +400,95 @@ TEST(TestGroupedMatmulSwigluQuantV2Tiling950WhiteBox, NonSmsTilingKeyAndDataFiel
     EXPECT_EQ(tilingData->groupSize, 32U);
     EXPECT_EQ(tilingData->kSize, 32U);
     EXPECT_EQ(tilingData->nSize, 128U);
+}
+
+void ConfigureAscend960Dt(GroupedMatmulSwigluQuantV2TilingCase& testCase)
+{
+    testCase.socVersion = "Ascend960DT";
+    testCase.compileInfo.npuArch_ = static_cast<int32_t>(NpuArch::DAV_9201);
+    testCase.compileInfo.aivNum_ = testCase.compileInfo.aicNum_;
+    testCase.compileInfo.l0CSize_ = 256 * 1024;
+}
+
+TEST(TestGroupedMatmulSwigluQuantV2Tiling960Dt, MxA8W4AswWritesSeparatedWeight)
+{
+    const auto* baseCase = FindAscend950Case("test_mxa8w4_sms_wb009_n256_y_half");
+    ASSERT_NE(baseCase, nullptr);
+    auto testCase = *baseCase;
+    ConfigureAscend960Dt(testCase);
+    using namespace optiling::GroupedMatmulSwigluQuantV2Tiling;
+    for (auto& weight : testCase.inputs[WEIGHT_INDEX]) {
+        weight.storageDims = {2, 16, 16, 64};
+    }
+
+    auto compileInfo = testCase.compileInfo;
+    auto context = testCase.BuildContext(&compileInfo);
+    TilingInfo tilingInfo;
+    ASSERT_TRUE(ExecuteTiling(context, tilingInfo));
+    using AswTilingData = GMMSQArch35Tiling::GMMSQWeightQuantAswTilingData;
+    ASSERT_EQ(tilingInfo.tilingDataSize, sizeof(AswTilingData));
+    const auto* tilingData = reinterpret_cast<const AswTilingData*>(tilingInfo.tilingData.get());
+    ASSERT_NE(tilingData, nullptr);
+    EXPECT_EQ(tilingData->gmmWeightQuantAswParam.separatedWeight, 1U);
+    EXPECT_EQ(tilingData->gmmWeightQuantAswParam.groupNum, 2U);
+}
+
+TEST(TestGroupedMatmulSwigluQuantV2Tiling960Dt, MxFp8ChecksEachSeparatedWeightAndScale)
+{
+    const auto* baseCase = FindAscend950Case("mxfp8_weightnz_separated_storage_valid");
+    ASSERT_NE(baseCase, nullptr);
+    auto validCase = *baseCase;
+    ConfigureAscend960Dt(validCase);
+    using namespace optiling::GroupedMatmulSwigluQuantV2Tiling;
+    validCase.transposeWeight = true;
+    for (auto& weight : validCase.inputs[WEIGHT_INDEX]) {
+        weight.originDims = {128, 256};
+        weight.storageDims = {8, 8, 16, 32};
+    }
+    for (auto& scale : validCase.inputs[WEIGHT_SCALE_INDEX]) {
+        scale.originDims = {128, 4, 2};
+        scale.storageDims = scale.originDims;
+    }
+    validCase.outputs[Y_INDEX][0].originDims = {512, 64};
+    validCase.outputs[Y_INDEX][0].storageDims = {512, 64};
+
+    auto compileInfo = validCase.compileInfo;
+    auto context = validCase.BuildContext(&compileInfo);
+    TilingInfo tilingInfo;
+    ASSERT_TRUE(ExecuteTiling(context, tilingInfo));
+
+    auto badWeight = validCase;
+    badWeight.inputs[WEIGHT_INDEX][1].dtype = ge::DT_FLOAT8_E5M2;
+    ExecuteTestCase(badWeight.BuildContext(&compileInfo), ge::GRAPH_FAILED);
+    badWeight = validCase;
+    badWeight.inputs[WEIGHT_INDEX][1].storageDims = {4, 16, 16, 32};
+    ExecuteTestCase(badWeight.BuildContext(&compileInfo), ge::GRAPH_FAILED);
+
+    auto badScale = validCase;
+    badScale.inputs[WEIGHT_SCALE_INDEX][1].dtype = ge::DT_FLOAT;
+    ExecuteTestCase(badScale.BuildContext(&compileInfo), ge::GRAPH_FAILED);
+    badScale = validCase;
+    badScale.inputs[WEIGHT_SCALE_INDEX][1].storageDims = {128, 2, 4};
+    ExecuteTestCase(badScale.BuildContext(&compileInfo), ge::GRAPH_FAILED);
+}
+
+TEST(TestGroupedMatmulSwigluQuantV2Tiling960Dt, MxFp8RejectsMultiplePackedWeights)
+{
+    const auto* baseCase = FindAscend950Case("mxfp8_weightnz_separated_storage_valid");
+    ASSERT_NE(baseCase, nullptr);
+    auto testCase = *baseCase;
+    ConfigureAscend960Dt(testCase);
+    using namespace optiling::GroupedMatmulSwigluQuantV2Tiling;
+    for (auto& weight : testCase.inputs[WEIGHT_INDEX]) {
+        weight.originDims = {2, 256, 128};
+        weight.storageDims = {2, 4, 16, 16, 32};
+    }
+    for (auto& scale : testCase.inputs[WEIGHT_SCALE_INDEX]) {
+        scale.originDims = {2, 4, 128, 2};
+        scale.storageDims = scale.originDims;
+    }
+    auto compileInfo = testCase.compileInfo;
+    ExecuteTestCase(testCase.BuildContext(&compileInfo), ge::GRAPH_FAILED);
 }
 
 class TestGroupedMatmulSwigluQuantV2Tiling910B : public testing::TestWithParam<GroupedMatmulSwigluQuantV2TilingCase> {

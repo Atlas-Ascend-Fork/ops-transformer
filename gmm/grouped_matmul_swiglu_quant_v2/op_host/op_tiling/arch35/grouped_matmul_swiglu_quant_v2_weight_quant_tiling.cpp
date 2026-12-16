@@ -17,6 +17,7 @@
 #include "../../../op_kernel/arch35/weight_quant_basic_block/grouped_matmul_swiglu_quant_v2_weight_quant_tiling_key.h"
 #include "op_host/tiling_templates_registry.h"
 #include "common/include/err/ops_err.h"
+#include "gmm/common/op_host/log_format_util.h"
 #include "common/include/op_host/op_const_def_transformer.h"
 #include "../../../../grouped_matmul/op_host/grouped_matmul_host_util.h"
 using namespace Ops::Transformer::OpTiling;
@@ -43,6 +44,7 @@ constexpr uint64_t DIM_NUM_WEIGHT_ND = 3;
 constexpr uint64_t DIM_NUM_WSCALE = 4;
 
 constexpr int64_t C0_SIZE = 32;
+constexpr int64_t B4_NZ_C0_SIZE = 64;
 constexpr int64_t CUBE_BLOCK = 16;
 
 constexpr int64_t MIN_M_SIZE = 1;
@@ -177,7 +179,10 @@ bool CheckWeightAndScaleListSize(const gert::TilingContext& context, GMMSQWeight
 {
     uint32_t weightListSize = GetDynamicInputTensorListSize(context, WEIGHT_INDEX);
     uint32_t weightScaleListSize = GetDynamicInputTensorListSize(context, WEIGHT_SCALE_INDEX);
-    params.isSingleMultiSingle = weightListSize > 1;
+    const auto* weightShape = context.GetDynamicInputShape(WEIGHT_INDEX, 0);
+    params.isSingleMultiSingle =
+        weightListSize > 1 ||
+        (weightShape != nullptr && weightShape->GetOriginShape().GetDimNum() == DIM_NUM_WEIGHT_ND - 1);
     OP_CHECK_IF((weightListSize > 1 || weightScaleListSize > 1) && weightListSize != weightScaleListSize,
                 OP_LOGE(OP_NAME, "weight and weightScale tensor list size should be equal, got %u and %u.",
                         weightListSize, weightScaleListSize),
@@ -540,11 +545,11 @@ bool IsInputShapeValid([[maybe_unused]] gert::TilingContext& context, const GMMS
 }
 
 bool CheckSingleMultiSingleInputs(gert::TilingContext& context, const GMMSQWeightQuantInputParams& params,
-                                  int64_t scaleKSize)
+                                  int64_t scaleKSize, int64_t c0Size)
 {
-    const std::vector<int64_t> expectedWeightShape = {GroupedMatmul::CeilDiv<int64_t>(params.kSize, C0_SIZE),
+    const std::vector<int64_t> expectedWeightShape = {GroupedMatmul::CeilDiv<int64_t>(params.kSize, c0Size),
                                                       GroupedMatmul::CeilDiv<int64_t>(params.nSize, CUBE_BLOCK),
-                                                      CUBE_BLOCK, C0_SIZE};
+                                                      CUBE_BLOCK, c0Size};
     const std::vector<int64_t> expectedWeightScaleShape = {params.nSize, scaleKSize, MX_INNER_DIM};
     for (int64_t i = 0; i < params.groupNum; ++i) {
         uint32_t tensorIndex = static_cast<uint32_t>(i);
@@ -564,7 +569,8 @@ bool CheckSingleMultiSingleInputs(gert::TilingContext& context, const GMMSQWeigh
                     OP_LOGE(params.opName, "Check weight[%ld] format failed.", i), return false);
         OP_CHECK_IF(!CheckWeightScaleFormat(context, tensorIndex, params.opName.c_str()),
                     OP_LOGE(params.opName, "Check weightScale[%ld] format failed.", i), return false);
-        if (!CheckInputShape("weight", curWeightShapePtr->GetStorageShape(), expectedWeightShape)) {
+        if (!CheckInputShape("weight origin", curWeightShapePtr->GetOriginShape(), {params.nSize, params.kSize}) ||
+            !CheckInputShape("weight", curWeightShapePtr->GetStorageShape(), expectedWeightShape)) {
             return false;
         }
         if (!CheckInputShape("weightScale", curWeightScaleShapePtr->GetOriginShape(), expectedWeightScaleShape)) {
@@ -630,16 +636,13 @@ bool CheckInputs(gert::TilingContext& context, const GMMSQWeightQuantInputParams
         return false;
     }
 
+    const int64_t c0Size = isAsw && params.wFormat == ge::FORMAT_FRACTAL_NZ ? B4_NZ_C0_SIZE : C0_SIZE;
     if (params.isSingleMultiSingle) {
-        return CheckSingleMultiSingleInputs(context, params, scaleKSize);
+        return CheckSingleMultiSingleInputs(context, params, scaleKSize, c0Size);
     }
 
     if (params.wFormat == ge::FORMAT_FRACTAL_NZ || params.wFormat == ge::FORMAT_FRACTAL_NZ_C0_32) {
         const gert::Shape& wStorageShape = weightShapePtr->GetStorageShape();
-        int64_t c0Size = C0_SIZE;
-        if (isAsw && params.wFormat == ge::FORMAT_FRACTAL_NZ) {
-            c0Size <<= 1; // FP4 and HIF4 store two values per byte.
-        }
         const std::vector<int64_t> expectedWeightShape = {
             static_cast<int64_t>(params.groupNum), GroupedMatmul::CeilDiv<int64_t>(params.kSize, c0Size),
             GroupedMatmul::CeilDiv<int64_t>(params.nSize, CUBE_BLOCK), CUBE_BLOCK, c0Size};
@@ -689,10 +692,14 @@ ge::graphStatus ValidateWeightQuantAsw(gert::TilingContext& context, GMMSQWeight
         !CheckAttrs(context, params) || !CheckDtypes(context, true, npuArch) || !GetInputs(params, context)) {
         return ge::GRAPH_FAILED;
     }
-    // The ASW kernel consumes one tensor-list element with an explicit expert axis.
-    OP_CHECK_IF(params.isSingleMultiSingle || GetDynamicInputTensorListSize(context, WEIGHT_INDEX) != 1 ||
-                    GetDynamicInputTensorListSize(context, WEIGHT_SCALE_INDEX) != 1,
-                OP_LOGE(OP_NAME, "ASW requires one weight and one weightScale tensor-list element."),
+    OP_CHECK_IF(!params.isSingleMultiSingle && (GetDynamicInputTensorListSize(context, WEIGHT_INDEX) != 1 ||
+                                                GetDynamicInputTensorListSize(context, WEIGHT_SCALE_INDEX) != 1),
+                OP_LOGE_FOR_INVALID_TENSORNUMS_WITH_REASON(
+                    OP_NAME, "weight, weightScale",
+                    Ops::Transformer::Gmm::FormatString("%u, %u", GetDynamicInputTensorListSize(context, WEIGHT_INDEX),
+                                                        GetDynamicInputTensorListSize(context, WEIGHT_SCALE_INDEX))
+                        .c_str(),
+                    "weight and weightScale must each contain one tensor for a packed expert axis"),
                 return ge::GRAPH_FAILED);
     return CheckInputs(context, params, true, npuArch) ? ge::GRAPH_SUCCESS : ge::GRAPH_FAILED;
 }

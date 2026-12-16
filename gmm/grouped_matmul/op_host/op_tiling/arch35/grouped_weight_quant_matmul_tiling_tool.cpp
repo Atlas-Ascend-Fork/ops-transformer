@@ -35,6 +35,16 @@ bool AnalyzeInputs(const gert::TilingContext* context, GMMWeightQuantInputInfo& 
                    GMMWeightQuantInputNum& inputNum)
 {
     GetNumOfInputs(context, inputNum);
+    OP_CHECK_IF(
+        inputNum.numWeight > GmmConstants::MAX_TENSOR_CONT ||
+            inputNum.numAntiquantScale > GmmConstants::MAX_TENSOR_CONT ||
+            inputNum.numBias > GmmConstants::MAX_TENSOR_CONT ||
+            inputNum.numAntiquantOffset > GmmConstants::MAX_TENSOR_CONT,
+        OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
+            context->GetNodeName(), "weight, antiquantScale, bias, antiquantOffset",
+            ("each parameter list must contain at most " + std::to_string(GmmConstants::MAX_TENSOR_CONT) + " tensors")
+                .c_str()),
+        return false);
 
     OP_CHECK_IF(!AnalyzeAttrs(context, inputParams, inputNum), OP_LOGE(inputParams.opName, "Failed to AnalyzeAttrs."),
                 return false);
@@ -85,7 +95,7 @@ void GetNumOfInputs(const gert::TilingContext* context, GMMWeightQuantInputNum& 
 uint16_t GetTensorListSize(const gert::TilingContext* context, size_t inputIdx)
 {
     uint16_t count = 0;
-    for (uint16_t i = 0; i < GmmConstants::MAX_TENSOR_CONT; i++) {
+    for (uint16_t i = 0; i <= GmmConstants::MAX_TENSOR_CONT; i++) {
         auto shapePtr = context->GetDynamicInputShape(inputIdx, count);
         if (shapePtr == nullptr) {
             break;

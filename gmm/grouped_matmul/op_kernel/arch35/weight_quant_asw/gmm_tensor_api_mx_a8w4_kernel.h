@@ -47,12 +47,16 @@ __aicore__ inline void GmmTensorApiMxA8W4Kernel(GM_ADDR x, GM_ADDR weight, GM_AD
     typename Kernel::Params params{};
     params.problemShape = {mmParams->M, mmParams->N, mmParams->Ka, 1};
     params.mmadParams.aGmAddr = reinterpret_cast<GM_ADDR>(GetTensorAddr<AType>(0, x));
-    params.mmadParams.bGmAddr = reinterpret_cast<GM_ADDR>(GetTensorAddr<BType>(0, weight));
+    const bool singleWeight = gmmParams->singleW == 1;
+    params.mmadParams.bGmAddr = singleWeight ? reinterpret_cast<GM_ADDR>(GetTensorAddr<BType>(0, weight)) : weight;
     params.mmadParams.cGmAddr = reinterpret_cast<GM_ADDR>(GetTensorAddr<CType>(0, y));
-    params.mmadParams.biasGmAddr =
-        mmParams->isBias ? reinterpret_cast<GM_ADDR>(GetTensorAddr<BiasType>(0, bias)) : nullptr;
+    if (mmParams->isBias) {
+        params.mmadParams.biasGmAddr =
+            singleWeight ? reinterpret_cast<GM_ADDR>(GetTensorAddr<BiasType>(0, bias)) : bias;
+    }
     params.mmadParams.scaleAGmAddr = perTokenScale;
-    params.mmadParams.scaleBGmAddr = reinterpret_cast<GM_ADDR>(GetTensorAddr<ScaleBType>(0, antiquantScale));
+    params.mmadParams.scaleBGmAddr =
+        singleWeight ? reinterpret_cast<GM_ADDR>(GetTensorAddr<ScaleBType>(0, antiquantScale)) : antiquantScale;
     params.groupListGmAddr = groupList;
 
     constexpr auto bufferConfig =
@@ -83,8 +87,9 @@ __aicore__ inline void GmmTensorApiMxA8W4Kernel(GM_ADDR x, GM_ADDR weight, GM_AD
     tiling.l1BufferStage = static_cast<uint8_t>(Blaze::Gemm::DOUBLE_BUFFER_COUNT);
     tiling.groupType = gmmParams->groupType;
     tiling.groupListType = gmmParams->groupListType;
-    // A6 ASW checker requires one concatenated weight tensor; all list descriptors were unwrapped above.
-    tiling.singleW = 1;
+    // Separated weights retain their TensorList descriptors for per-expert addressing.
+    tiling.singleW = gmmParams->singleW;
+    tiling.singleBias = static_cast<uint8_t>(singleWeight);
 
     Kernel kernel;
     kernel(params);

@@ -23,8 +23,9 @@ namespace GMMSQArch35Tiling {
 #pragma pack(push, 8)
 struct GMMSQWeightQuantAswParams {
     uint8_t groupListType = 0;
-    // 7：补齐前面的 uint8_t 字段，保持后续字段 8 字节对齐。
-    uint8_t reserved[7] = {0};
+    uint8_t separatedWeight = 0;
+    // The two 1-byte fields above and 6 bytes of padding keep groupNum at byte offset 8.
+    uint8_t reserved[6] = {0};
     uint32_t groupNum = 0;
     uint32_t l0cSize = 0;
 };

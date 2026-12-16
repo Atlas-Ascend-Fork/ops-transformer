@@ -77,6 +77,12 @@ bool GroupedWeightQuantMatmulAswTiling::AnalyzeInputs()
 {
     OP_CHECK_IF(!GmmTilingTool::AnalyzeInputs(context_, inputParams_, inputNum_),
                 OP_LOGE(inputParams_.opName, "Failed to AnalyzeInputs."), return false);
+    if (IsMxA8W4(inputParams_) && inputParams_.isWeightNz && inputParams_.groupType == GmmConstants::SPLIT_M) {
+        const auto* weightShape = context_->GetDynamicInputShape(GmmConstants::WEIGHT_INDEX, 0);
+        if (weightShape != nullptr && weightShape->GetOriginShape().GetDimNum() == GmmConstants::DIM_NUM_2) {
+            inputParams_.isSingleW = false;
+        }
+    }
     // 入参校验，之后调用GetDynamicInputShape不再需要校验空指针
     OP_CHECK_IF(!GMMWeightQuantTilingChecker(context_, inputParams_, inputNum_).CheckGroupedMatmulWeightQuant(),
                 OP_LOGE(inputParams_.opName, "Failed to check grouped_matmul inputs."), return false);

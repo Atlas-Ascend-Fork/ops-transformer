@@ -14,6 +14,7 @@
  */
 #include "common/include/op_host/op_const_def_transformer.h"
 #include "grouped_matmul_infershape_common_util.h"
+#include "gmm/common/op_host/log_format_util.h"
 #include "grouped_matmul_infershape_quant_checker.h"
 
 namespace ops {
@@ -184,19 +185,44 @@ nDimValue is [%ld].",
     return ge::GRAPH_SUCCESS;
 }
 
-ge::graphStatus GroupedMatmulQuantChecker::CheckScenarioValidForShape(const gert::InferShapeContext* context,
-                                                                      const GMMAttrs& gmmAttrs) const
+bool GroupedMatmulQuantChecker::IsSeparatedMxWeightNz(const gert::InferShapeContext* context,
+                                                      const GMMAttrs& gmmAttrs) const
 {
-    // only support for single/single/single Scenario
+    if (gmmAttrs.groupType != GMM_SPLIT_M || weightdimNum_ != GMM_SEPARATED_WEIGHT_DIM) {
+        return false;
+    }
+
+    const auto* xDesc = context->GetDynamicInputDesc(GMM_INDEX_IN_X, 0);
+    const auto* weightDesc = context->GetDynamicInputDesc(GMM_INDEX_IN_WEIGHT, 0);
+    const auto* scaleDesc = context->GetDynamicInputDesc(GMM_INDEX_IN_SCALE, 0);
+    if (xDesc == nullptr || weightDesc == nullptr || scaleDesc == nullptr) {
+        return false;
+    }
+
+    const auto xDtype = xDesc->GetDataType();
+    const auto weightDtype = weightDesc->GetDataType();
+    const bool fp8Pair = (xDtype == ge::DT_FLOAT8_E4M3FN || xDtype == ge::DT_FLOAT8_E5M2) &&
+                         (weightDtype == ge::DT_FLOAT8_E4M3FN || weightDtype == ge::DT_FLOAT8_E5M2);
+    const bool fp4Pair = (xDtype == ge::DT_FLOAT4_E2M1 || xDtype == ge::DT_FLOAT4_E1M2) &&
+                         (weightDtype == ge::DT_FLOAT4_E2M1 || weightDtype == ge::DT_FLOAT4_E1M2);
+    return (fp8Pair || fp4Pair) && scaleDesc->GetDataType() == ge::DT_FLOAT8_E8M0 &&
+           ge::GetPrimaryFormat(weightDesc->GetStorageFormat()) == ge::FORMAT_FRACTAL_NZ;
+}
+
+ge::graphStatus GroupedMatmulQuantChecker::CheckScenarioValidForShape(const gert::InferShapeContext* context,
+                                                                      const GMMAttrs& gmmAttrs,
+                                                                      bool separatedMxWeight) const
+{
     auto xSecondTensorShape = context->GetDynamicInputShape(GMM_INDEX_IN_X, 1);
     auto weightSecondTensorShape = context->GetDynamicInputShape(GMM_INDEX_IN_WEIGHT, 1);
-    OP_CHECK_IF(IsNonEmpty(xSecondTensorShape),
-                OP_LOGE(context->GetNodeName(), "Only support single/single/single scenario for now, but the second \
-tensor of tensor list x is not empty."),
-                return ge::GRAPH_FAILED);
-    OP_CHECK_IF(IsNonEmpty(weightSecondTensorShape),
-                OP_LOGE(context->GetNodeName(), "Only support single/single/single scenario for now, but the second \
-tensor of tensor list weight is not empty."),
+    OP_CHECK_IF(
+        IsNonEmpty(xSecondTensorShape),
+        OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context->GetNodeName(), "x[1]", "the second x tensor must be empty"),
+        return ge::GRAPH_FAILED);
+    OP_CHECK_IF(!separatedMxWeight && IsNonEmpty(weightSecondTensorShape),
+                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
+                    context->GetNodeName(), "weight[1]",
+                    "the second weight tensor can only be nonempty for separated MX WeightNz in Split-M mode"),
                 return ge::GRAPH_FAILED);
     // check split item value valid
     OP_CHECK_IF(gmmAttrs.splitItem != GMM_X_SEPARATED && gmmAttrs.splitItem != GMM_NO_SEPARATED,
@@ -208,7 +234,7 @@ tensor of tensor list weight is not empty."),
                         gmmAttrs.groupType),
                 return ge::GRAPH_FAILED);
     // non split axis cannot be empty tensor
-    OP_CHECK_IF(CheckNotZeroValueForNoneSplitAxis(context, gmmAttrs) != ge::GRAPH_SUCCESS,
+    OP_CHECK_IF(!separatedMxWeight && CheckNotZeroValueForNoneSplitAxis(context, gmmAttrs) != ge::GRAPH_SUCCESS,
                 OP_LOGE(context->GetNodeName(), "CheckNotZeroValueForNoneSplitAxis Failed."), return ge::GRAPH_FAILED);
 
     return ge::GRAPH_SUCCESS;
@@ -544,8 +570,50 @@ ge::graphStatus GroupedMatmulQuantChecker::CheckShapeForGrouplist(const gert::In
     return ge::GRAPH_SUCCESS;
 }
 
+ge::graphStatus GroupedMatmulQuantChecker::CheckSeparatedMxWeightShapes(const gert::InferShapeContext* context,
+                                                                        const gert::Shape& firstWeight) const
+{
+    OP_CHECK_IF(xdimNum_ != X_SHAPE_DIM_SPLIT_M || xKDim_ == 0,
+                OP_LOGE_FOR_INVALID_VALUES_WITH_REASON(
+                    context->GetNodeName(), "x rank, x K",
+                    Ops::Transformer::Gmm::FormatString("%zuD, %ld", xdimNum_, xKDim_).c_str(),
+                    "x must be 2D with nonzero K for separated MX WeightNz"),
+                return ge::GRAPH_FAILED);
+    OP_CHECK_IF(IsNonEmpty(context->GetDynamicInputShape(GMM_INDEX_IN_BIAS, 0)),
+                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context->GetNodeName(), "bias",
+                                                         "bias must be empty for separated MX WeightNz"),
+                return ge::GRAPH_FAILED);
+
+    const size_t groupCount = static_cast<size_t>(groupNum_);
+    OP_CHECK_IF(
+        context->GetDynamicInputShape(GMM_INDEX_IN_WEIGHT, groupCount) != nullptr ||
+            context->GetDynamicInputShape(GMM_INDEX_IN_SCALE, groupCount) != nullptr,
+        OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context->GetNodeName(), "weight, scale, groupList",
+                                                 ("weight and scale must each contain " + std::to_string(groupCount) +
+                                                  " tensors to match the groupList length")
+                                                     .c_str()),
+        return ge::GRAPH_FAILED);
+
+    for (size_t i = 0; i < groupCount; ++i) {
+        const auto* weight = context->GetDynamicInputShape(GMM_INDEX_IN_WEIGHT, i);
+        const auto* scale = context->GetDynamicInputShape(GMM_INDEX_IN_SCALE, i);
+        OP_CHECK_IF(weight == nullptr || weight->GetDimNum() != GMM_SEPARATED_WEIGHT_DIM ||
+                        weight->GetDim(0) != firstWeight.GetDim(0) || weight->GetDim(1) != firstWeight.GetDim(1),
+                    OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context->GetNodeName(),
+                                                             ("weight[" + std::to_string(i) + "]").c_str(),
+                                                             "each weight must be 2D with K and N matching weight[0]"),
+                    return ge::GRAPH_FAILED);
+        OP_CHECK_IF(scale == nullptr || scale->GetDimNum() != MXFP_TYPEM_SCALE_DIM_NUM - 1,
+                    OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
+                        context->GetNodeName(), ("scale[" + std::to_string(i) + "]").c_str(),
+                        "each scale must be present and 3D for separated MX WeightNz"),
+                    return ge::GRAPH_FAILED);
+    }
+    return ge::GRAPH_SUCCESS;
+}
+
 ge::graphStatus GroupedMatmulQuantChecker::CheckShapeValid(const gert::InferShapeContext* context,
-                                                           const GMMAttrs& gmmAttrs) const
+                                                           const GMMAttrs& gmmAttrs, bool separatedMxWeight) const
 {
     auto weightShape = context->GetDynamicInputShape(GMM_INDEX_IN_WEIGHT, 0);
     OP_CHECK_IF(
@@ -556,6 +624,9 @@ ge::graphStatus GroupedMatmulQuantChecker::CheckShapeValid(const gert::InferShap
         return ge::GRAPH_FAILED);
     OP_CHECK_IF(CheckShapeForGrouplist(context) != ge::GRAPH_SUCCESS,
                 OP_LOGE(context->GetNodeName(), "CheckShapeForGrouplist failed."), return ge::GRAPH_FAILED);
+    if (separatedMxWeight) {
+        return CheckSeparatedMxWeightShapes(context, *weightShape);
+    }
     if (gmmAttrs.groupType == GMM_SPLIT_M) {
         OP_CHECK_IF(xdimNum_ != X_SHAPE_DIM_SPLIT_M || weightdimNum_ != W_SHAPE_DIM_SPLIT_M,
                     OP_LOGE(context->GetNodeName(),
@@ -659,9 +730,10 @@ ge::graphStatus GroupedMatmulQuantChecker::CheckShape(const gert::InferShapeCont
     if (CheckDataContainsNegativeValue() || CheckNonDataInputContainsNegativeValue(context)) {
         return ge::GRAPH_SUCCESS;
     }
-    OP_CHECK_IF(CheckScenarioValidForShape(context, commonUtil.attrsInfo) != ge::GRAPH_SUCCESS,
+    const bool separatedMxWeight = IsSeparatedMxWeightNz(context, commonUtil.attrsInfo);
+    OP_CHECK_IF(CheckScenarioValidForShape(context, commonUtil.attrsInfo, separatedMxWeight) != ge::GRAPH_SUCCESS,
                 OP_LOGE(context->GetNodeName(), "CheckScenarioValidForShape failed."), return ge::GRAPH_FAILED);
-    OP_CHECK_IF(CheckShapeValid(context, commonUtil.attrsInfo) != ge::GRAPH_SUCCESS,
+    OP_CHECK_IF(CheckShapeValid(context, commonUtil.attrsInfo, separatedMxWeight) != ge::GRAPH_SUCCESS,
                 OP_LOGE(context->GetNodeName(), "CheckShapeValid failed."), return ge::GRAPH_FAILED);
     OP_CHECK_IF(CheckFormatValid(context) != ge::GRAPH_SUCCESS,
                 OP_LOGE(context->GetNodeName(), "CheckFormatValid failed."), return ge::GRAPH_FAILED);

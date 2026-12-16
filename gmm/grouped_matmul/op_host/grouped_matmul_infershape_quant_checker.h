@@ -34,10 +34,15 @@ public:
 private:
     ge::graphStatus CheckFormatValid(const gert::InferShapeContext* context) const;
     ge::graphStatus CheckDtypeValid(const gert::InferDataTypeContext* context) const;
-    ge::graphStatus CheckScenarioValidForShape(const gert::InferShapeContext* context, const GMMAttrs& gmmAttrs) const;
+    ge::graphStatus CheckScenarioValidForShape(const gert::InferShapeContext* context, const GMMAttrs& gmmAttrs,
+                                               bool separatedMxWeight) const;
     ge::graphStatus CheckScenarioValidForDtype(const gert::InferDataTypeContext* context,
                                                const GMMAttrs& gmmAttrs) const;
-    ge::graphStatus CheckShapeValid(const gert::InferShapeContext* context, const GMMAttrs& gmmAttrs) const;
+    ge::graphStatus CheckShapeValid(const gert::InferShapeContext* context, const GMMAttrs& gmmAttrs,
+                                    bool separatedMxWeight) const;
+    bool IsSeparatedMxWeightNz(const gert::InferShapeContext* context, const GMMAttrs& gmmAttrs) const;
+    ge::graphStatus CheckSeparatedMxWeightShapes(const gert::InferShapeContext* context,
+                                                 const gert::Shape& firstWeight) const;
     ge::graphStatus CheckShapeForBias(const gert::InferShapeContext* context) const;
     ge::graphStatus CheckShapeForQuantParam(const gert::InferShapeContext* context, const GMMAttrs& gmmAttrs) const;
     ge::graphStatus CheckNotZeroValueForNoneSplitAxis(const gert::InferShapeContext* context,

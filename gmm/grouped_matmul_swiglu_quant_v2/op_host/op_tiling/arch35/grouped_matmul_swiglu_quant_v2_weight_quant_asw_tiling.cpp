@@ -56,6 +56,7 @@ bool GroupedMatmulSwigluQuantV2WeightQuantASWTiling::IsCapable()
 ge::graphStatus GroupedMatmulSwigluQuantV2WeightQuantASWTiling::DoOpTiling()
 {
     tilingData_.gmmWeightQuantAswParam.groupListType = static_cast<uint8_t>(inputParams_.groupListType);
+    tilingData_.gmmWeightQuantAswParam.separatedWeight = static_cast<uint8_t>(inputParams_.isSingleMultiSingle);
     tilingData_.gmmWeightQuantAswParam.groupNum = static_cast<uint32_t>(inputParams_.groupNum);
     tilingData_.gmmWeightQuantAswParam.l0cSize = static_cast<uint32_t>(compileInfoPtr_->l0CSize_ / KB_UNIT);
 

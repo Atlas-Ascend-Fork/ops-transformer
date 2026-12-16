@@ -17,6 +17,7 @@
 #include <vector>
 #include <gtest/gtest.h>
 #include "../../../op_host/grouped_matmul_host_util.h"
+#include "../../../op_host/op_tiling/arch35/grouped_weight_quant_matmul_asw_tiling.h"
 #include "../../../op_host/op_tiling/arch35/grouped_weight_quant_batch_matmul_tiling.h"
 #include "tiling_context_faker.h"
 #include "tiling_case_executor.h"
@@ -51,6 +52,7 @@ struct MxA8W4SmsTilingParam {
     size_t k = 128;
     size_t n = 256;
     size_t groupNum = 2;
+    size_t weightK0 = GroupedMatmul::MX_C032_NZ_K0;
     int64_t splitItem = 3;
     int64_t groupListType = 1;
     int64_t groupType = 0;
@@ -142,7 +144,9 @@ TensorDescription MakeTensorDesc(const std::vector<int64_t>& shape, ge::DataType
 
 std::vector<int64_t> MakeDefaultWeightShape(const MxA8W4SmsTilingParam& param)
 {
-    return {static_cast<int64_t>(param.k / 32), static_cast<int64_t>(param.n / 16), 16, 32};
+    constexpr int64_t n0 = GroupedMatmul::MX_C032_NZ_N0;
+    return {static_cast<int64_t>(param.k / param.weightK0), static_cast<int64_t>(param.n / n0), n0,
+            static_cast<int64_t>(param.weightK0)};
 }
 
 std::vector<int64_t> MakeDefaultAntiquantScaleShape(const MxA8W4SmsTilingParam& param)
@@ -485,6 +489,26 @@ TEST_F(GroupedWeightQuantBatchMatmulTilingTest, test_tiling_mxa8w4_c032_sms)
     constexpr uint64_t MX_C032_SMS_TILING_KEY = 85016577;
     EXPECT_EQ(tilingInfo.tilingKey, MX_C032_SMS_TILING_KEY);
     ExpectMxA8W4SmsTilingData(tilingInfo, param);
+}
+
+TEST_F(GroupedWeightQuantBatchMatmulTilingTest, test_tiling_mxa8w4_c064_sms)
+{
+    auto compileInfo = MakeArch35CompileInfo();
+    compileInfo.socVersion = platform_ascendc::SocVersion::ASCEND960DT;
+    compileInfo.npuArch = NpuArch::DAV_9201;
+    compileInfo.aivNum = compileInfo.aicNum;
+    MxA8W4SmsTilingParam param;
+    param.weightK0 = optiling::GMMWeightQuantConstants::C0_64;
+    auto context = MakeMxA8W4SmsContext(param, &compileInfo);
+    TilingInfo tilingInfo;
+    ASSERT_TRUE(ExecuteTiling(context, tilingInfo));
+
+    using AswTilingData = GroupedMatmulTilingData::GMMWeightQuantAswTilingData;
+    ASSERT_EQ(tilingInfo.tilingDataSize, sizeof(AswTilingData));
+    const auto* tilingData = reinterpret_cast<const AswTilingData*>(tilingInfo.tilingData.get());
+    ASSERT_NE(tilingData, nullptr);
+    EXPECT_EQ(tilingData->gmmWeightQuantAswParams.singleW, 0U);
+    EXPECT_EQ(tilingData->gmmWeightQuantAswParams.groupNum, param.groupNum);
 }
 
 // MxA8W4 NZ场景 - 单多单模式, x必须是单tensor

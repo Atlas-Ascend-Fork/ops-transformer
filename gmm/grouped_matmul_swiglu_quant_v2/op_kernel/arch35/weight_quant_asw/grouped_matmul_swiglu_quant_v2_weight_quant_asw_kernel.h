@@ -51,7 +51,7 @@ public:
 
 protected:
     __aicore__ inline void ProcessSingleBlock(uint64_t roundIdx, bool enablePreAlloc);
-    __aicore__ inline void UpdateGlobalAddr();
+    __aicore__ inline void UpdateGlobalAddr(uint32_t groupIdx);
     __aicore__ inline void SetMNK(uint32_t groupIdx, uint64_t& mSize, uint64_t& nSize, uint64_t& kSize);
     __aicore__ inline bool EnablePreAlloc();
     __aicore__ inline void NotifyVector();
@@ -69,9 +69,11 @@ protected:
     LocalTensor<float> yF32Buffer_;
 
     __gm__ xType* xGmAddr_;
-    __gm__ wType* weightGmAddr_;
+    GM_ADDR weightList_;
+    __gm__ wType* weightBase_ = nullptr;
     __gm__ xScaleType* xScaleGmAddr_;
-    __gm__ weightScaleType* weightScaleGmAddr_;
+    GM_ADDR weightScaleList_;
+    __gm__ weightScaleType* weightScaleBase_ = nullptr;
     __gm__ yType* yGmAddr_;
     __gm__ yScaleType* yScaleGmAddr_;
 
@@ -80,6 +82,7 @@ protected:
     uint32_t blockIdx_ = 0;
     uint32_t groupNum_ = 0;
     uint8_t groupListType_ = 0;
+    bool separatedWeight_ = false;
     uint64_t preOffset_ = 0;
     AscendC::GlobalTensor<int64_t> groupListGlobal_;
 };
@@ -93,11 +96,12 @@ __aicore__ inline void GMMSQWeightQuantASWKernel<GMMSQ_WQ_ASW_TEMPLATE_FUNC_PARA
     mmTilingData_ = tilingData;
     groupNum_ = params->groupNum;
     groupListType_ = params->groupListType;
+    separatedWeight_ = params->separatedWeight != 0;
 
     xGmAddr_ = reinterpret_cast<__gm__ xType*>(x);
-    weightGmAddr_ = GetTensorAddr<wType>(0, weight);
+    weightList_ = weight;
     xScaleGmAddr_ = reinterpret_cast<__gm__ xScaleType*>(xScale);
-    weightScaleGmAddr_ = GetTensorAddr<weightScaleType>(0, weightScale);
+    weightScaleList_ = weightScale;
     yGmAddr_ = reinterpret_cast<__gm__ yType*>(y);
     yScaleGmAddr_ = reinterpret_cast<__gm__ yScaleType*>(yScale);
 
@@ -108,6 +112,10 @@ __aicore__ inline void GMMSQWeightQuantASWKernel<GMMSQ_WQ_ASW_TEMPLATE_FUNC_PARA
     yF32Buffer_ = LocalTensor<float>(AscendC::TPosition::LCM, UB_Y_F32_OFFSET, UB_Y_F32_SIZE);
 
     if ASCEND_IS_AIC {
+        if (!separatedWeight_) {
+            weightBase_ = GetTensorAddr<wType>(0, weightList_);
+            weightScaleBase_ = GetTensorAddr<weightScaleType>(0, weightScaleList_);
+        }
         cubeCompute_.Init(yF32Buffer_, params->l0cSize, mmTilingData_);
     }
 
@@ -129,15 +137,15 @@ __aicore__ inline void GMMSQWeightQuantASWKernel<GMMSQ_WQ_ASW_TEMPLATE_FUNC_PARA
 }
 
 GMMSQ_WQ_ASW_TEMPLATE_CLASS_PARAMS
-__aicore__ inline void GMMSQWeightQuantASWKernel<GMMSQ_WQ_ASW_TEMPLATE_FUNC_PARAMS>::UpdateGlobalAddr()
+__aicore__ inline void GMMSQWeightQuantASWKernel<GMMSQ_WQ_ASW_TEMPLATE_FUNC_PARAMS>::UpdateGlobalAddr(uint32_t groupIdx)
 {
     if ASCEND_IS_AIC {
-        cubeCompute_.UpdateGlobalAddr(
-            reinterpret_cast<__gm__ xType*>(xGmAddr_ + block_.params_.xGroupAddrOffset),
-            reinterpret_cast<__gm__ wType*>(weightGmAddr_ + block_.params_.wGroupAddrOffset),
-            reinterpret_cast<__gm__ xScaleType*>(xScaleGmAddr_ + block_.params_.pertokenScaleGroupAddrOffset),
-            reinterpret_cast<__gm__ weightScaleType*>(weightScaleGmAddr_ +
-                                                      block_.params_.antiquantScaleGroupAddrOffset));
+        auto* weightAddr = separatedWeight_ ? GetTensorAddr<wType>(groupIdx, weightList_) :
+                                              weightBase_ + block_.params_.wGroupAddrOffset;
+        auto* scaleAddr = separatedWeight_ ? GetTensorAddr<weightScaleType>(groupIdx, weightScaleList_) :
+                                             weightScaleBase_ + block_.params_.antiquantScaleGroupAddrOffset;
+        cubeCompute_.UpdateGlobalAddr(xGmAddr_ + block_.params_.xGroupAddrOffset, weightAddr,
+                                      xScaleGmAddr_ + block_.params_.pertokenScaleGroupAddrOffset, scaleAddr);
     }
 
     if ASCEND_IS_AIV {
@@ -190,7 +198,7 @@ __aicore__ inline void GMMSQWeightQuantASWKernel<GMMSQ_WQ_ASW_TEMPLATE_FUNC_PARA
         }
 
         // 更新每个group的GM地址
-        UpdateGlobalAddr();
+        UpdateGlobalAddr(groupIdx);
 
         for (uint64_t roundIdx = 0; roundIdx < block_.params_.round; ++roundIdx) {
             bool isLastGroupRound = IsLastGroupAndRound(groupIdx, roundIdx);

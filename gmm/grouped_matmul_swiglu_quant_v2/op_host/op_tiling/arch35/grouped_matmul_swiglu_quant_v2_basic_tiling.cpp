@@ -36,6 +36,7 @@ constexpr size_t PERTOKEN_WEIGHT_ORIGIN_DIM = 3;
 constexpr size_t PERTOKEN_WEIGHT_NZ_STORAGE_DIM = 5;
 constexpr int64_t NZ_INNER_SIZE = 16;
 constexpr int64_t B8_NZ_C0_SIZE = 32;
+constexpr int64_t B4_NZ_C0_SIZE = 64;
 constexpr uint64_t MXFP_BASEK_FACTOR = 64UL;
 constexpr size_t WEIGHT_ORIGIN_LAST_DIM_OFFSET = 1;
 constexpr size_t WEIGHT_ORIGIN_LAST_SECOND_DIM_OFFSET = 2;
@@ -64,7 +65,6 @@ constexpr int64_t V3_MX_SCALE_PAIR = 2;
 constexpr int64_t V3_MXFP8_N_ALIGN = 64;
 constexpr uint64_t V3_MAX_BASE_N = 256;
 constexpr int64_t V3_NZ_C0_SIZE_B8 = 32;
-constexpr int64_t V3_NZ_C0_SIZE_B4 = 64;
 constexpr int64_t V3_NZ_K0_SIZE = 16;
 constexpr int64_t V3_SWIGLU_SPLIT = 2;
 // This iteration intentionally exposes only the mode-2 SwiGLU formula.
@@ -671,6 +671,10 @@ bool GroupedMatmulSwigluQuantV2Tiling950::CheckMxPerGroupShape(const gert::Shape
         uint64_t expectedWeightDim1 = inputParams_.transB ? inputParams_.kSize : inputParams_.nSize;
         uint64_t expectedScaleDim0 = inputParams_.transB ? inputParams_.nSize : expectedKDimValue;
         uint64_t expectedScaleDim1 = inputParams_.transB ? expectedKDimValue : inputParams_.nSize;
+        const int64_t nzC0Size = IsFp4(inputParams_.bDtype) ? B4_NZ_C0_SIZE : B8_NZ_C0_SIZE;
+        const int64_t outerC0Blocks = GroupedMatmul::CeilDiv(static_cast<int64_t>(expectedWeightDim1), nzC0Size);
+        const int64_t outerN0Blocks = GroupedMatmul::CeilDiv(static_cast<int64_t>(expectedWeightDim0), NZ_INNER_SIZE);
+        const gert::Shape expectedWeightStorage{outerC0Blocks, outerN0Blocks, NZ_INNER_SIZE, nzC0Size};
         for (size_t i = 0; i < weightCount; ++i) {
             auto curWStorageShape = context_->GetDynamicInputShape(WEIGHT_INDEX, i);
             auto curScaleStorageShape = context_->GetDynamicInputShape(SCALE_INDEX, i);
@@ -678,8 +682,33 @@ bool GroupedMatmulSwigluQuantV2Tiling950::CheckMxPerGroupShape(const gert::Shape
                         OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(inputParams_.opType, "weight/weight_scale", "nullptr",
                                                               "dynamic weight and weightScale cannot be nullptr"),
                         return false);
+            const auto* weightDesc = context_->GetDynamicInputDesc(WEIGHT_INDEX, i);
+            const auto* scaleDesc = context_->GetDynamicInputDesc(SCALE_INDEX, i);
+            OP_CHECK_IF(weightDesc == nullptr || weightDesc->GetDataType() != inputParams_.bDtype ||
+                            ge::GetPrimaryFormat(weightDesc->GetStorageFormat()) != ge::FORMAT_FRACTAL_NZ,
+                        OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
+                            context_->GetNodeName(), ("weight[" + std::to_string(i) + "]").c_str(),
+                            "each weight must use the same dtype as weight[0] and use NZ storage"),
+                        return false);
+            OP_CHECK_IF(
+                scaleDesc == nullptr || scaleDesc->GetDataType() != ge::DT_FLOAT8_E8M0 ||
+                    !IsDenseFormat(static_cast<ge::Format>(ge::GetPrimaryFormat(scaleDesc->GetStorageFormat()))),
+                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context_->GetNodeName(),
+                                                         ("weightScale[" + std::to_string(i) + "]").c_str(),
+                                                         "each weightScale must use FLOAT8_E8M0 and dense storage"),
+                return false);
             const gert::Shape& curWShape = curWStorageShape->GetOriginShape();
             const gert::Shape& curScaleShape = curScaleStorageShape->GetOriginShape();
+            OP_CHECK_IF(curWStorageShape->GetStorageShape() != expectedWeightStorage,
+                        OP_LOGE_FOR_INVALID_SHAPE(
+                            context_->GetNodeName(), ("weight[" + std::to_string(i) + "] storage shape").c_str(),
+                            ShapeToString(curWStorageShape->GetStorageShape()), ShapeToString(expectedWeightStorage)),
+                        return false);
+            OP_CHECK_IF(curScaleStorageShape->GetStorageShape() != curScaleShape,
+                        OP_LOGE_FOR_INVALID_SHAPE(
+                            context_->GetNodeName(), ("weightScale[" + std::to_string(i) + "] storage shape").c_str(),
+                            ShapeToString(curScaleStorageShape->GetStorageShape()), ShapeToString(curScaleShape)),
+                        return false);
             OP_CHECK_IF(curWShape.GetDimNum() != MIN_WEIGHT_ORIGIN_SHAPE_DIM ||
                             static_cast<uint64_t>(curWShape.GetDim(0)) != expectedWeightDim0 ||
                             static_cast<uint64_t>(curWShape.GetDim(BATCHED_MATRIX_ROW_DIM)) != expectedWeightDim1,
@@ -744,9 +773,11 @@ bool GroupedMatmulSwigluQuantV2Tiling950::AnalyzeInputs()
     size_t weightCount = GetDynamicInputCount(context_, WEIGHT_INDEX);
     size_t scaleCount = GetDynamicInputCount(context_, SCALE_INDEX);
     bool isMultiWeightNz = IsMxWeightNzMultiTensor(*wShape);
-    OP_CHECK_IF(is9201 && (weightCount != 1 || scaleCount != 1 || isMultiWeightNz),
-                OP_LOGE(inputParams_.opName,
-                        "On 9201/9202, MX requires one weight and one weightScale tensor with an expert axis."),
+    OP_CHECK_IF(is9201 && !isMultiWeightNz && (weightCount != 1 || scaleCount != 1),
+                OP_LOGE_FOR_INVALID_TENSORNUMS_WITH_REASON(
+                    inputParams_.opName, "weight, weightScale",
+                    ListToString(std::to_string(weightCount), std::to_string(scaleCount)),
+                    "weight and weightScale must each contain one tensor for a packed expert axis"),
                 return false);
     isMxWeightNzMultiTensor_ = isMultiWeightNz;
     size_t expectedScaleDim = isMultiWeightNz ? MX_MULTI_WEIGHT_SCALE_DIM : MX_WEIGHT_SCALE_DIM;
@@ -1798,7 +1829,7 @@ bool GroupedMatmulSwigluQuantV2Tiling950::CheckV3DtypeAndFormat() const
 bool GroupedMatmulSwigluQuantV2Tiling950::CheckV3WeightStorageShape(const gert::Shape& weightStorageShape, int64_t e,
                                                                     int64_t k, int64_t n) const
 {
-    const int64_t nzC0Size = IsFp4(inputParams_.bDtype) ? V3_NZ_C0_SIZE_B4 : V3_NZ_C0_SIZE_B8;
+    const int64_t nzC0Size = IsFp4(inputParams_.bDtype) ? B4_NZ_C0_SIZE : V3_NZ_C0_SIZE_B8;
     // FRACTAL_NZ uses C0=32 for FP8 and C0=64 for FP4. Non-transposed
     // (E, K, N) views use storage (E, ceil(N/C0), ceil(K/16), 16, C0).
     const int64_t expectedStorageDim1 =

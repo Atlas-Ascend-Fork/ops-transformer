@@ -188,11 +188,15 @@ bool GMMWeightQuantTilingChecker::CheckTensorListSize() const
                     inputNum_.numX, inputNum_.numWeight),
             return false);
     } else {
-        OP_CHECK_IF(inputNum_.numX != 1 || inputNum_.numWeight != 1,
-                    OP_LOGE(inputParams_.opName,
-                            "When groupType is 0 (split M), the sizes of x and weight should all be 1, but the actual "
-                            "sizes are [%hu] and [%hu].",
-                            inputNum_.numX, inputNum_.numWeight),
+        const bool separatedWeight = IsMxA8W4(inputParams_) && !inputParams_.isSingleW;
+        const auto expectedWeights = separatedWeight ? inputParams_.groupNum : 1U;
+        OP_CHECK_IF(inputNum_.numX != 1 || inputNum_.numWeight == 0 || inputNum_.numWeight != expectedWeights,
+                    OP_LOGE_FOR_INVALID_TENSORNUMS_WITH_REASON(
+                        inputParams_.opName, "x, weight",
+                        Ops::Transformer::Gmm::FormatString("%hu, %hu", inputNum_.numX, inputNum_.numWeight).c_str(),
+                        ("x must contain one tensor and weight must contain " + std::to_string(expectedWeights) +
+                         " tensors in Split-M mode")
+                            .c_str()),
                     return false);
     }
 
@@ -328,19 +332,31 @@ bool GMMWeightQuantTilingChecker::CheckInputDtype() const
 
 bool GMMWeightQuantTilingChecker::CheckEveryTensor()
 {
-    for (size_t i = 0; i < inputNum_.numX; i++) {
+    int64_t firstN = 0;
+    for (size_t i = 0; i < inputNum_.numWeight; ++i) {
         OP_CHECK_IF(!CheckNotNull(i), OP_LOGE(inputParams_.opName, "CheckNotNull failed."), return false);
         OP_CHECK_IF(!CheckEveryTensorDtype(i), OP_LOGE(inputParams_.opName, "CheckEveryTensorDtype failed."),
                     return false);
         OP_CHECK_IF(!CheckEveryTensorShape(i), OP_LOGE(inputParams_.opName, "CheckEveryTensorShape failed."),
                     return false);
+        if (i == 0) {
+            firstN = dimInfo_.nDim;
+        }
+        OP_CHECK_IF(
+            inputParams_.isSingleX && dimInfo_.nDim != firstN,
+            OP_LOGE_FOR_INVALID_VALUES_WITH_REASON(
+                inputParams_.opName, Ops::Transformer::Gmm::FormatString("weight[%zu] N, weight[0] N", i).c_str(),
+                Ops::Transformer::Gmm::FormatString("%ld, %ld", dimInfo_.nDim, firstN).c_str(),
+                "the N dimension of each weight must match that of weight[0]"),
+            return false);
     }
     return true;
 }
 
 bool GMMWeightQuantTilingChecker::CheckNotNull(size_t tensorIdx) const
 {
-    OP_CHECK_IF(!CheckNotNullDesc(GmmConstants::X_INDEX, tensorIdx), OP_LOGE(inputParams_.opName, "x Desc is nullptr."),
+    const size_t xIndex = inputParams_.isSingleX ? 0 : tensorIdx;
+    OP_CHECK_IF(!CheckNotNullDesc(GmmConstants::X_INDEX, xIndex), OP_LOGE(inputParams_.opName, "x Desc is nullptr."),
                 return false);
     OP_CHECK_IF(!CheckNotNullDesc(GmmConstants::WEIGHT_INDEX, tensorIdx),
                 OP_LOGE(inputParams_.opName, "weight Desc is nullptr."), return false);
@@ -369,7 +385,8 @@ bool GMMWeightQuantTilingChecker::CheckNotNullDesc(size_t inputIdx, size_t tenso
 
 bool GMMWeightQuantTilingChecker::CheckEveryTensorDtype(size_t tensorIdx) const
 {
-    OP_CHECK_IF(!CheckTensorDtype(GmmConstants::X_INDEX, tensorIdx, inputParams_.xDtype, GmmConstants::X),
+    const size_t xIndex = inputParams_.isSingleX ? 0 : tensorIdx;
+    OP_CHECK_IF(!CheckTensorDtype(GmmConstants::X_INDEX, xIndex, inputParams_.xDtype, GmmConstants::X),
                 OP_LOGE(inputParams_.opName, "Check Tensor x Dtype failed."), return false);
     OP_CHECK_IF(
         !CheckTensorDtype(GmmConstants::WEIGHT_INDEX, tensorIdx, inputParams_.weightDtype, GmmConstants::WEIGHT),
@@ -495,12 +512,15 @@ bool GMMWeightQuantTilingChecker::CheckEveryTensorDim(size_t tensorIdx) const
 
 bool GMMWeightQuantTilingChecker::CheckTensorDimSingleXSingleWeightSingleY(size_t tensorIdx) const
 {
-    OP_CHECK_IF(!CheckTensorDim(GmmConstants::X_INDEX, tensorIdx, GmmConstants::DIM_NUM_2, GmmConstants::X),
+    OP_CHECK_IF(!CheckTensorDim(GmmConstants::X_INDEX, 0, GmmConstants::DIM_NUM_2, GmmConstants::X),
                 OP_LOGE(inputParams_.opName, "Invalid x dimension."), return false);
 
     size_t targetWeightDim = inputParams_.isWeightNz ?
                                  GmmConstants::DIM_NUM_5 :
                                  GmmConstants::DIM_NUM_3; // NZ (g, n1, k1, k0, n0) 5维 ND (g, k, n) 3维
+    if (!inputParams_.isSingleW) {
+        --targetWeightDim;
+    }
     OP_CHECK_IF(!CheckTensorDim(GmmConstants::WEIGHT_INDEX, tensorIdx, targetWeightDim, GmmConstants::WEIGHT),
                 OP_LOGE(inputParams_.opName, "Invalid weight dimension."), return false);
 
@@ -521,12 +541,17 @@ bool GMMWeightQuantTilingChecker::CheckTensorDimSingleXSingleWeightSingleY(size_
     if (IsA16MxFp4(inputParams_) || IsA16MxHiF4(inputParams_)) {
         targetAntiquantParamsDim = GmmConstants::DIM_NUM_3;
     }
+    if (!inputParams_.isSingleW) {
+        --targetAntiquantParamsDim;
+    }
     OP_CHECK_IF(!CheckTensorDim(GmmConstants::ANTIQUANT_SCALE_INDEX, tensorIdx, targetAntiquantParamsDim,
                                 GmmConstants::ANTIQUANT_SCALE),
                 OP_LOGE(inputParams_.opName, "Invalid antiquantScale dimension."), return false);
 
     if (inputParams_.hasBias) {
-        OP_CHECK_IF(!CheckTensorDim(GmmConstants::BIAS_INDEX, tensorIdx, GmmConstants::DIM_NUM_2, GmmConstants::BIAS),
+        OP_CHECK_IF(!CheckTensorDim(GmmConstants::BIAS_INDEX, tensorIdx,
+                                    inputParams_.isSingleW ? GmmConstants::DIM_NUM_2 : GmmConstants::DIM_NUM_1,
+                                    GmmConstants::BIAS),
                     OP_LOGE(inputParams_.opName, "Invalid bias dimension."), return false);
     }
 
@@ -556,7 +581,8 @@ bool GMMWeightQuantTilingChecker::CheckTensorDim(size_t inputIdx, size_t tensorI
 
 bool GMMWeightQuantTilingChecker::GetMKN(size_t tensorIdx)
 {
-    auto xShape = context_->GetDynamicInputShape(GmmConstants::X_INDEX, tensorIdx)->GetStorageShape();
+    const size_t xIndex = inputParams_.isSingleX ? 0 : tensorIdx;
+    auto xShape = context_->GetDynamicInputShape(GmmConstants::X_INDEX, xIndex)->GetStorageShape();
     auto xDimNum = xShape.GetDimNum();
 
     // 校验batch轴和M轴大于等于0，不考虑X转置的情况
@@ -635,7 +661,7 @@ bool GMMWeightQuantTilingChecker::CheckXAndWeightShape(size_t tensorIdx) const
             return false);
     }
 
-    if (inputParams_.groupType == GmmConstants::SPLIT_M) {
+    if (inputParams_.groupType == GmmConstants::SPLIT_M && inputParams_.isSingleW) {
         OP_CHECK_IF(dimInfo_.gDim != static_cast<int64_t>(inputParams_.groupNum),
                     OP_LOGE(inputParams_.opName,
                             "The length of groupList must match the value of first dimension of weight, but actual "
@@ -682,7 +708,7 @@ bool GMMWeightQuantTilingChecker::CheckTensorShape(size_t inputIdx, size_t tenso
     auto tensorShape = tensorShapePtr->GetStorageShape();
     size_t tensorDimNum = tensorShape.GetDimNum();
 
-    if (inputParams_.groupType == GmmConstants::SPLIT_M) {
+    if (inputParams_.groupType == GmmConstants::SPLIT_M && inputParams_.isSingleW) {
         // 校验bias、antiquantScale和antiquantOffset的G轴
         int64_t tensorGDim = tensorShape.GetDim(0);
         OP_CHECK_IF(tensorGDim != dimInfo_.gDim,

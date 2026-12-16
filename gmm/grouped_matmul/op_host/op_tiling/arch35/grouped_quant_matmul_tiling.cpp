@@ -239,9 +239,10 @@ bool GroupedQmmTiling::AnalyzeAttrs()
                     OP_LOGE(inputParams_.opName, "CheckTransposeAndFormatByGroupType failed."), return false);
     }
     inputParams_.isSingleX = (context_->GetDynamicInputDesc(X_INDEX, 1) == nullptr);
-    inputParams_.isSingleW = (context_->GetDynamicInputDesc(WEIGHT_INDEX, 1) == nullptr);
     // 2: when x is multi-tensor, y is single-tensor; 3: when x is single-tensor, y is single-tensor
     inputParams_.isSingleY = (inputParams_.splitItem == 2 || inputParams_.splitItem == 3);
+    inputParams_.isSingleW = context_->GetDynamicInputDesc(WEIGHT_INDEX, 1) == nullptr &&
+                             !(IsMicroScaling() && IsWeightNzMultiTensorLayout());
     return true;
 }
 
