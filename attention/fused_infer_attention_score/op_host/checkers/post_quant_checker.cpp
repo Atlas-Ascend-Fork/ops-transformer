@@ -147,7 +147,7 @@ ge::graphStatus PostQuantChecker::CheckFeatureLayout(const FiaTilingInfo& fiaInf
                 if (fiaInfo.opParamInfo.quantScale2.tensor->GetStorageShape() !=
                     gert::Shape({numHeads, fiaInfo.vHeadDim})) {
                     std::string quantScale2ShapeStr =
-                        ToStringRaw(fiaInfo.opParamInfo.quantScale2.tensor->GetStorageShape());
+                        ToString(fiaInfo.opParamInfo.quantScale2.tensor->GetStorageShape());
                     std::string reasonMsg = "In post quant per-channel scenario, when layout is " + layoutString +
                                             ", "
                                             "the shape of quantScale2 should be [numHeads(" +

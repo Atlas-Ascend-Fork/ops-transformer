@@ -154,8 +154,7 @@ ge::graphStatus MaskChecker::CheckFullQuantIFAMLA(const FiaTilingInfo& fiaInfo)
 
                 if (fiaInfo.attenMaskFlag) {
                     const gert::Tensor* maskTensor = fiaInfo.opParamInfo.attenMask.tensor;
-                    std::string shapeStr =
-                        (maskTensor != nullptr) ? ToStringRaw(maskTensor->GetStorageShape()) : "null";
+                    std::string shapeStr = (maskTensor != nullptr) ? ToString(maskTensor->GetStorageShape()) : "null";
                     std::string reasonMsg =
                         "In MLA FullQuant Scenario, attenMask must be empty, when the dtype of "
                         "query is INT8, inputLayout is not TND or TND_NTD and the S axis of query = 1";
@@ -176,8 +175,7 @@ ge::graphStatus MaskChecker::CheckFullQuantIFAMLA(const FiaTilingInfo& fiaInfo)
 
                 if (!fiaInfo.attenMaskFlag) {
                     const gert::Tensor* maskTensor = fiaInfo.opParamInfo.attenMask.tensor;
-                    std::string shapeStr =
-                        (maskTensor != nullptr) ? ToStringRaw(maskTensor->GetStorageShape()) : "null";
+                    std::string shapeStr = (maskTensor != nullptr) ? ToString(maskTensor->GetStorageShape()) : "null";
 
                     std::string reasonMsg =
                         "In MLA FullQuant Scenario, attenMask cannot be empty, when "
@@ -380,7 +378,7 @@ ge::graphStatus MaskChecker::CheckIFAMask3DShape(const FiaTilingInfo& fiaInfo, c
           maskShape->GetStorageShape().GetDim(DIM_NUM_0) != 1) ||
          maskShape->GetStorageShape().GetDim(DIM_NUM_1) < fiaInfo.s1Size ||
          maskShape->GetStorageShape().GetDim(DIM_NUM_2) < minAttenMaskSize)) {
-        std::string shapeStr = ToStringRaw(maskShape->GetStorageShape());
+        std::string shapeStr = ToString(maskShape->GetStorageShape());
         std::string reasonMsg = "The shape of atten_mask must be [B or 1, >=Q_S, >=(KV_S + systemPrefixLen)]";
         OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(fiaInfo.opName, "atten_mask", shapeStr.c_str(), reasonMsg.c_str());
         return ge::GRAPH_FAILED;
@@ -397,7 +395,7 @@ ge::graphStatus MaskChecker::CheckIFAMask4DShape(const FiaTilingInfo& fiaInfo, c
          maskShape->GetStorageShape().GetDim(DIM_NUM_1) != 1 ||
          maskShape->GetStorageShape().GetDim(DIM_NUM_2) < fiaInfo.s1Size ||
          maskShape->GetStorageShape().GetDim(DIM_NUM_3) < minAttenMaskSize)) {
-        std::string shapeStr = ToStringRaw(maskShape->GetStorageShape());
+        std::string shapeStr = ToString(maskShape->GetStorageShape());
         std::string reasonMsg = "The shape of atten_mask must be [B or 1, 1, >=Q_S, >=(KV_S + systemPrefixLen)]";
         OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(fiaInfo.opName, "atten_mask", shapeStr.c_str(), reasonMsg.c_str());
         return ge::GRAPH_FAILED;
@@ -568,7 +566,7 @@ ge::graphStatus MaskChecker::ValidateMaskDimAndShape(const FiaTilingInfo& fiaInf
     if (fiaInfo.sparseMode == SPARSE_MODE_NO_MASK || fiaInfo.sparseMode == SPARSE_MODE_ALL_MASK) {
         if (!checkMask) {
             const gert::Tensor* maskShape = fiaInfo.opParamInfo.attenMask.tensor;
-            std::string shapeStr = ToStringRaw(maskShape->GetStorageShape());
+            std::string shapeStr = ToString(maskShape->GetStorageShape());
             std::string reasonMsg = "The shape of atten_mask must be [B(" + std::to_string(fiaInfo.bSize) +
                                     ") or 1, >=Q_S(" + std::to_string(fiaInfo.s1Size) + "), >=KV_S(" +
                                     std::to_string(fiaInfo.s2Size) + ") + systemPrefixLen(" +
@@ -581,7 +579,7 @@ ge::graphStatus MaskChecker::ValidateMaskDimAndShape(const FiaTilingInfo& fiaInf
          (fiaInfo.sparseMode == SPARSE_MODE_BAND)) &&
         !checkMask) {
         const gert::Tensor* maskShape = fiaInfo.opParamInfo.attenMask.tensor;
-        std::string shapeStr = ToStringRaw(maskShape->GetStorageShape());
+        std::string shapeStr = ToString(maskShape->GetStorageShape());
         std::string reasonMsg = "The shape of atten_mask must be [2048, 2048], [1, 2048, 2048] or [1, 1, 2048, "
                                 "2048] when the sparse_mode is " +
                                 std::to_string(fiaInfo.sparseMode);

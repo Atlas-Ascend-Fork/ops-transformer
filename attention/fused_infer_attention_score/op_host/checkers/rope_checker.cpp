@@ -56,9 +56,9 @@ ge::graphStatus RopeChecker::CheckRopeDSizeSupport(const FiaTilingInfo& fiaInfo)
     }
     OP_CHECK_IF(
         (fiaInfo.ropeHeadDim != NUM_64),
-        OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
-            fiaInfo.opName, "query_rope", ToStringRaw(fiaInfo.opParamInfo.queryRope.tensor->GetStorageShape()).c_str(),
-            "When rope exists, the d axis of rope must be 64"),
+        OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(fiaInfo.opName, "query_rope",
+                                              ToString(fiaInfo.opParamInfo.queryRope.tensor->GetStorageShape()).c_str(),
+                                              "When rope exists, the d axis of rope must be 64"),
         return ge::GRAPH_FAILED);
     return ge::GRAPH_SUCCESS;
 }
@@ -207,7 +207,7 @@ ge::graphStatus RopeChecker::CheckQKAndQKRopeShapeConsistency(const FiaTilingInf
         uint32_t tmpN = static_cast<uint32_t>(shape.GetDim(dimNum - 1) / fiaInfo.qkHeadDim);
         uint32_t ropeN = static_cast<uint32_t>(ropeShape.GetDim(ropeDimNum - 1) / fiaInfo.ropeHeadDim);
         OP_CHECK_IF(tmpN != ropeN,
-                    OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(fiaInfo.opName, inputRopeName.c_str(), ToStringRaw(ropeShape),
+                    OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(fiaInfo.opName, inputRopeName.c_str(), ToString(ropeShape),
                                                           "The N axis of " + inputRopeName + "(" +
                                                               std::to_string(ropeN) + ") must be equal to " +
                                                               inputName + "(" + std::to_string(tmpN) + ")"),
@@ -506,7 +506,7 @@ ge::graphStatus RopeChecker::CheckQSSize(const FiaTilingInfo& fiaInfo) const
     constexpr uint32_t maxQuerySeqLenForMLAFullquant = 16U;
 
     if (fiaInfo.s1Size < NUM1) {
-        std::string shapeStr = ToStringRaw(fiaInfo.opParamInfo.query.shape->GetStorageShape());
+        std::string shapeStr = ToString(fiaInfo.opParamInfo.query.shape->GetStorageShape());
         OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(fiaInfo.opName, "query", shapeStr.c_str(),
                                               "In Decode MLA scenario, query sequence length must be positive");
         return ge::GRAPH_FAILED;
@@ -514,7 +514,7 @@ ge::graphStatus RopeChecker::CheckQSSize(const FiaTilingInfo& fiaInfo) const
 
     OP_CHECK_IF(enableFullQuant_ && (fiaInfo.s1Size > maxQuerySeqLenForMLAFullquant),
                 OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
-                    fiaInfo.opName, "query", ToStringRaw(fiaInfo.opParamInfo.query.shape->GetStorageShape()).c_str(),
+                    fiaInfo.opName, "query", ToString(fiaInfo.opParamInfo.query.shape->GetStorageShape()).c_str(),
                     "In MLA decode fullquant scenario, the sequence length of query must be within the range [1, 16]"),
                 return ge::GRAPH_FAILED);
     return ge::GRAPH_SUCCESS;
@@ -533,32 +533,31 @@ ge::graphStatus RopeChecker::CheckNSize(const FiaTilingInfo& fiaInfo) const
     const string inputLayout = fiaInfo.opParamInfo.layOut;
     const bool isMLAFullQuantNewTemplate = (inputLayout == "TND" && fiaInfo.inputQType == ge::DT_FLOAT8_E4M3FN);
     if (isNonQuant) {
-        OP_CHECK_IF(
-            (fiaInfo.n1Size < 1U || fiaInfo.n1Size > 128U),
-            OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
-                fiaInfo.opName, "query", ToStringRaw(fiaInfo.opParamInfo.query.shape->GetStorageShape()).c_str(),
-                "In MLA decode scenario, the N axis of query must be in [1, 128]"),
-            return ge::GRAPH_FAILED);
+        OP_CHECK_IF((fiaInfo.n1Size < 1U || fiaInfo.n1Size > 128U),
+                    OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
+                        fiaInfo.opName, "query", ToString(fiaInfo.opParamInfo.query.shape->GetStorageShape()).c_str(),
+                        "In MLA decode scenario, the N axis of query must be in [1, 128]"),
+                    return ge::GRAPH_FAILED);
     } else {
         OP_CHECK_IF(
             (isMLAFullQuantNewTemplate &&
              supportNumHeadForMLAFP8TND.find(fiaInfo.n1Size) == supportNumHeadForMLAFP8TND.end()),
             OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
-                fiaInfo.opName, "query", ToStringRaw(fiaInfo.opParamInfo.query.shape->GetStorageShape()).c_str(),
+                fiaInfo.opName, "query", ToString(fiaInfo.opParamInfo.query.shape->GetStorageShape()).c_str(),
                 "In MLA TND decode scenario, the N axis of query must be in {1, 2, 4, 6, 8, 12, 16, 24, 32, 48, 64, "
                 "96, 128}"),
             return ge::GRAPH_FAILED);
         OP_CHECK_IF(
             (!isMLAFullQuantNewTemplate && supportNumHeadForMLA.find(fiaInfo.n1Size) == supportNumHeadForMLA.end()),
             OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
-                fiaInfo.opName, "query", ToStringRaw(fiaInfo.opParamInfo.query.shape->GetStorageShape()).c_str(),
+                fiaInfo.opName, "query", ToString(fiaInfo.opParamInfo.query.shape->GetStorageShape()).c_str(),
                 "In MLA non-TND decode scenario, the N axis of query must be in {1, 2, 4, 8, 16, 32, 64, 128}"),
             return ge::GRAPH_FAILED);
     }
 
     OP_CHECK_IF((*fiaInfo.opParamInfo.kvHeadNums != NUM1),
                 OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
-                    fiaInfo.opName, "key", ToStringRaw(fiaInfo.opParamInfo.key.shape->GetStorageShape()).c_str(),
+                    fiaInfo.opName, "key", ToString(fiaInfo.opParamInfo.key.shape->GetStorageShape()).c_str(),
                     "In MLA decode scenario, the N axis of key must be 1"),
                 return ge::GRAPH_FAILED);
     return ge::GRAPH_SUCCESS;
