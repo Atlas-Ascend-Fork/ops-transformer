@@ -4,6 +4,7 @@
 
 | 产品                                                         | 是否支持 |
 | :----------------------------------------------------------- | :------: |
+| <term>Ascend 960DT系列产品</term>                             |    √     |
 | <term>Ascend 950PR&950DT系列产品</term>                             |    √     |
 | <term>Atlas A3系列产品</term>     |    √     |
 | <term>Atlas A2系列产品</term> |    √     |
@@ -17,10 +18,10 @@
 
 计算公式：
 
-  设 rangeOptional = [start, end)，numTokens = sortedIndices.numel / numTopk：
+  设rangeOptional = [start, end)，numTokens = sortedIndices.numel / numTopk：
 
   - 首先计算tokenGradOut：
-    - 当 start <= sortedIndices[i] < end 时：
+    - 当start <= sortedIndices[i] < end时：
 
       $$
       tokenGradOut[i] = permutedTokensOutputGrad[sortedIndices[i] - start]
@@ -43,7 +44,7 @@
     $$
 
   - 然后计算probsGradOut：
-    - 当 start <= sortedIndices[i] < end 时：
+    - 当start <= sortedIndices[i] < end时：
 
       $$
       probsGradOut[i] = permutedProbsOutputGradOptional[sortedIndices[i] - start]
@@ -137,8 +138,8 @@
 ## 约束说明
 
  - 1 <= numTopk <= 512。
- - permutedTokensOutputGrad、permutedProbsOutputGradOptional、tokenGradOut、probsGradOut 的数据类型必须一致，同时为 BFLOAT16、FLOAT16 或 FLOAT32 之一。
- - sortedIndices 的元素取值表示全局 permuted 位置，取值范围为 [0, num_tokens * numTopk)。
+ - permutedTokensOutputGrad、permutedProbsOutputGradOptional、tokenGradOut、probsGradOut的数据类型必须一致，同时为BFLOAT16、FLOAT16或FLOAT32之一。
+ - sortedIndices的元素取值表示全局permuted位置，取值范围为[0, num_tokens * numTopk)。
  - 不支持paddedMode为`True`。
  - aclnn调用时rangeOptional仅支持长度为2的整型数组，传入空指针时默认取[0, 0]（对应空区间[0, 0)，所有非负sortedIndices均不在有效范围内，梯度输出全0，且不会忽略permutedProbsOutputGradOptional和probsGradOut）；如需处理全量sortedIndices，请显式传入[0, sortedIndices.numel]，或使用[aclnnMoeTokenPermuteGrad](../moe_token_permute_grad/docs/aclnnMoeTokenPermuteGrad.md)。
 

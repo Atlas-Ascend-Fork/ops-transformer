@@ -4,6 +4,7 @@
 
 | 产品                                                         | 是否支持 |
 | :----------------------------------------------------------- | :------: |
+| <term>Ascend 960DT系列产品</term>                 |    √     |
 | <term>Ascend 950PR&950DT系列产品</term>                 |    √     |
 | <term>Atlas A3系列产品</term> |    ×     |
 | <term>Atlas A2系列产品</term> |    ×     |
@@ -49,7 +50,7 @@
     - block_idx：slot_mapping映射到的block索引
     - block_offset：block内的偏移量
 
-- <term>Ascend 950PR&950DT系列产品</term>：仅支持场景一。
+- <term>Ascend 960DT系列产品</term>、<term>Ascend 950PR&950DT系列产品</term>：仅支持场景一。
 
 ## 参数说明
 
@@ -120,8 +121,8 @@
     </tr>
     <tr>
       <td>cache_layout</td>
-      <td>属性</td>
-      <td>表示key_cache和value_cache的内存排布格式。当传空指针或"BNBD"时，表示格式为[num_blocks, num_head, block_size, head_size]。</td>
+      <td>可选属性</td>
+      <td>表示key_cache和value_cache的内存排布格式，默认值为BNBD，表示格式为[num_blocks, num_head, block_size, head_size]。</td>
       <td>STRING</td>
       <td>-</td>
     </tr>
@@ -129,13 +130,11 @@
 
 ## 约束说明
 
-- 确定性计算：
-  - 默认确定性实现。
 - key、value、key_cache、value_cache的数据类型必须一致；
 - slot_mapping的取值范围[0, num_blocks*block_size-1]，且slot_mapping内的元素值保证不重复，重复时不保证正确性；
 - key和value的前两维shape必须相同；
-- key_scale是两维tensor，shape为[batch * seq_len, num_head]，尾轴可以不连续；
-- key_scale_cache是四维tensor，shape为[num_blocks, num_head, block_size, 1]，最后一维必须为1，尾轴必须连续。
+- key_scale是两维Tensor，shape为[batch * seq_len, num_head]，尾轴可以不连续；
+- key_scale_cache是四维Tensor，shape为[num_blocks, num_head, block_size, 1]，最后一维必须为1，尾轴必须连续。
 
 ## 调用说明
 
@@ -143,4 +142,4 @@
 | --------- | ------------------------------------------------------------ | ------------------------------------------------------------ |
 | aclnn接口 | [test_aclnn_ScatterPaKvCacheWithKScale](./examples/test_aclnn_scatter_pa_kv_cache_with_k_scale.cpp) | 通过[aclnnScatterPaKvCacheWithKScale](./docs/aclnnScatterPaKvCacheWithKScale.md)调用ScatterPaKvCacheWithKScale算子 |
 | 图模式 | [test_geir_ScatterPaKvCacheWithKScale](./examples/test_geir_scatter_pa_kv_cache_with_k_scale.cpp) | 通过[算子IR](./op_graph/scatter_pa_kv_cache_with_k_scale_proto.h)调用ScatterPaKvCacheWithKScale算子 |
-| PyTorch API | - | 通过[scatter_pa_kv_cache_with_k_scale](../../attention/scatter_pa_kv_cache_with_k_scale/docs/torchapi_scatter_pa_kv_cache_with_k_scale.md)接口调用scatter_pa_kv_cache_with_k_scale算子。 |
+| PyTorch API | - | 通过[scatter_pa_kv_cache_with_k_scale](./docs/torchapi_scatter_pa_kv_cache_with_k_scale.md)接口调用ScatterPaKvCacheWithKScale算子 |

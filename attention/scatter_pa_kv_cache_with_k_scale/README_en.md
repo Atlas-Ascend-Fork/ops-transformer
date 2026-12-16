@@ -6,6 +6,7 @@ English | [简体中文](./README.md)
 
 | Product                                                         | Supported |
 | :----------------------------------------------------------- | :------: |
+| <term>Ascend 960DT products</term>                 |    √     |
 | <term>Ascend 950PR&950DT products</term>                 |    √     |
 | <term>Atlas A3 products</term> |    ×     |
 | <term>Atlas A2 products</term> |    ×     |
@@ -51,7 +52,7 @@ English | [简体中文](./README.md)
     - block_idx: index of the block to which slot_mapping is mapped
     - block_offset: offset within the block
 
-- <term>Ascend 950PR&950DT products</term>: support scenario 1 only.
+- <term>Ascend 960DT products</term> and <term>Ascend 950PR&950DT products</term>: support scenario 1 only.
 
 ## Parameter Description
 
@@ -122,8 +123,8 @@ English | [简体中文](./README.md)
     </tr>
     <tr>
       <td>cache_layout</td>
-      <td>Attribute</td>
-      <td>Indicates the memory layout format of key_cache and value_cache. When a null pointer or "BNBD" is passed, the format is [num_blocks, num_head, block_size, head_size].</td>
+      <td>Optional attribute</td>
+      <td>Indicates the memory layout format of key_cache and value_cache. The default value is BNBD, which indicates the format [num_blocks, num_head, block_size, head_size].</td>
       <td>STRING</td>
       <td>-</td>
     </tr>
@@ -131,8 +132,6 @@ English | [简体中文](./README.md)
 
 ## Constraints
 
-- Deterministic computation:
-  - The implementation is deterministic by default.
 - The data types of key, value, key_cache, and value_cache must be the same;
 - The value range of slot_mapping is [0, num_blocks*block_size-1]. The values of elements in slot_mapping must be unique. If values are duplicated, correctness is not guaranteed;
 - The shapes of the first two dimensions of key and value must be the same;
@@ -145,4 +144,4 @@ English | [简体中文](./README.md)
 | --------- | ------------------------------------------------------------ | ------------------------------------------------------------ |
 | aclnn API | [test_aclnn_ScatterPaKvCacheWithKScale](./examples/test_aclnn_scatter_pa_kv_cache_with_k_scale.cpp) | Calls the ScatterPaKvCacheWithKScale operator through [aclnnScatterPaKvCacheWithKScale](docs/aclnnScatterPaKvCacheWithKScale_en.md) |
 | Graph mode | [test_geir_ScatterPaKvCacheWithKScale](./examples/test_geir_scatter_pa_kv_cache_with_k_scale.cpp) | Calls the ScatterPaKvCacheWithKScale operator through [operator IR](./op_graph/scatter_pa_kv_cache_with_k_scale_proto.h) |
-| PyTorch API | - | Calls the scatter_pa_kv_cache_with_k_scale operator through the [scatter_pa_kv_cache_with_k_scale](docs/torchapi_scatter_pa_kv_cache_with_k_scale_en.md) API. |
+| PyTorch API | - | Calls the ScatterPaKvCacheWithKScale operator through the [scatter_pa_kv_cache_with_k_scale](docs/torchapi_scatter_pa_kv_cache_with_k_scale_en.md) API. |

@@ -4,12 +4,15 @@
 
 | 产品                                                         | 是否支持 |
 | :----------------------------------------------------------- | :------: |
+| <term>Ascend 960DT系列产品</term>                             |    √     |
 | <term>Ascend 950PR&950DT系列产品</term>                             |    √     |
 | <term>Atlas A3系列产品</term>     |    √     |
 | <term>Atlas A2系列产品</term> |    √     |
 | <term>Atlas 200I/500 A2推理产品</term>                      |    ×     |
 | <term>Atlas推理系列产品</term>                             |    ×     |
 | <term>Atlas训练系列产品</term>                              |    ×     |
+
+<term>Ascend 960DT系列产品</term>目前通过[aclnnMoeTokenPermuteGrad](docs/aclnnMoeTokenPermuteGrad.md)接口支持：调用该接口时，框架内部会转调用[aclnnMoeInitRoutingV2Grad](../moe_init_routing_v2_grad/docs/aclnnMoeInitRoutingV2Grad.md)接口，参数映射关系见下文约束说明。MoeTokenPermuteGrad算子本体的配置尚未注册Ascend 960DT，暂不支持图模式调用。
 
 ## 功能说明
 
@@ -42,37 +45,37 @@
   </thead>
  <tbody>
   <tr>
-   <td>permutedOutputGrad</td>
+   <td>permuted_output_grad</td>
    <td>输入</td>
-   <td>正向输出permutedTokens的梯度。</td>
+   <td>正向输出permutedTokens的梯度，对应公式中的`permutedOutputGrad`。</td>
    <td>BFLOAT16、FLOAT16、FLOAT32</td>
    <td>ND</td>
   </tr>
   <tr>
-   <td>sortedIndices</td>
+   <td>sorted_indices</td>
    <td>输入</td>
-   <td>排序的索引值。</td>
+   <td>排序的索引值，对应公式中的`sortedIndices`。</td>
    <td>INT32</td>
    <td>ND</td>
   </tr>
   <tr>
-   <td>numTopk</td>
+   <td>num_topk</td>
    <td>属性</td>
-   <td>被选中的专家个数。</td>
-   <td>INT64</td>
+   <td>被选中的专家个数，对应公式中的`numTopk`。</td>
+   <td>INT</td>
    <td>-</td>
   </tr>
   <tr>
-   <td>paddedMode</td>
-   <td>属性</td>
-   <td>pad模式的开关。</td>
+   <td>padded_mode</td>
+   <td>可选属性</td>
+   <td>pad模式的开关，默认值为`false`。</td>
    <td>BOOL</td>
    <td>-</td>
   </tr>
   <tr>
-   <td>out</td>
+   <td>input_grad</td>
    <td>输出</td>
-   <td>输出token的梯度。</td>
+   <td>输出token的梯度，对应公式中的`inputGrad`。</td>
    <td>BFLOAT16、FLOAT16、FLOAT32</td>
    <td>ND</td>
   </tr>
@@ -80,17 +83,15 @@
 
 ## 约束说明
 
-- permutedOutputGrad和out的数据类型需相同。
-- <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：numTopk <= 512。
-- <term>Ascend 950PR&950DT系列产品</term>：
-  在调用本接口时，框架内部会转调用[aclnnMoeInitRoutingV2Grad](../moe_init_routing_v2_grad/docs/aclnnMoeInitRoutingV2Grad.md)接口，如果出现参数错误提示，请参考以下参数映射关系：
-  - permutedOutputGrad输入等同于aclnnMoeInitRoutingV2Grad接口的gradExpandedX输入。
-  - sortedIndices输入等同于aclnnMoeInitRoutingV2Grad接口的expandedRowIdx输入。
-  - numTopk输入等同于aclnnMoeInitRoutingV2Grad接口的topK输入。
-  - paddedMode输入等同于aclnnMoeInitRoutingV2Grad接口的dropPadMode输入。
-  - out输出等同于aclnnMoeInitRoutingV2Grad接口的out输出。
-
-- <term>Atlas A3系列产品</term>: 单卡通信量取值范围[2MB，100MB]。
+- permuted_output_grad和input_grad的数据类型需相同。
+- <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：num_topk <= 512。
+- <term>Ascend 960DT系列产品</term>、<term>Ascend 950PR&950DT系列产品</term>：
+  在调用本接口时，框架内部会转调用[aclnnMoeInitRoutingV2Grad](../moe_init_routing_v2_grad/docs/aclnnMoeInitRoutingV2Grad.md)接口，如果出现参数错误提示，请参考以下参数映射关系（括号里是aclnnMoeTokenPermuteGrad接口的参数名）：
+  - `permuted_output_grad`（permutedOutputGrad）输入等同于aclnnMoeInitRoutingV2Grad接口的gradExpandedX输入。
+  - `sorted_indices`（sortedIndices）输入等同于aclnnMoeInitRoutingV2Grad接口的expandedRowIdx输入。
+  - `num_topk`（numTopk）输入等同于aclnnMoeInitRoutingV2Grad接口的topK输入。
+  - `padded_mode`（paddedMode）仅支持false，对应aclnnMoeInitRoutingV2Grad接口的dropPadMode取值为0。
+  - `input_grad`（out）输出等同于aclnnMoeInitRoutingV2Grad接口的out输出。
 
 ## 调用说明
 

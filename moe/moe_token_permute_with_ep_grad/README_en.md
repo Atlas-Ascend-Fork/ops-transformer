@@ -6,6 +6,7 @@ English | [简体中文](./README.md)
 
 | Product                                                         | Supported |
 | :----------------------------------------------------------- | :------: |
+| <term>Ascend 960DT products</term>                             |    √     |
 | <term>Ascend 950PR&950DT products</term>                             |    √     |
 | <term>Atlas A3 products</term>     |    √     |
 | <term>Atlas A2 products</term> |    √     |
@@ -144,7 +145,7 @@ Computation formula:
  - paddedMode set to `True` is not supported.
  - In aclnn calls, rangeOptional only supports an integer array of length 2. Passing nullptr defaults to [0, 0] (an empty interval [0, 0), so no non-negative sortedIndices fall in the valid range, output gradients are all zeros, and permutedProbsOutputGradOptional and probsGradOut are not ignored). To process the full sortedIndices range, explicitly pass [0, sortedIndices.numel], or use [aclnnMoeTokenPermuteGrad](../moe_token_permute_grad/docs/aclnnMoeTokenPermuteGrad_en.md).
 
-## Invocation Description
+## Calling Instructions
 
 | Invocation Method  | Sample Code                                  | Description                                                     |
 | :--------: | :----------------------------------------: | :-------------------------------------------------------: |
