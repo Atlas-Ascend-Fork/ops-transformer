@@ -49,6 +49,9 @@ constexpr uint32_t MAX_INDEX_COPY_BLOCK_COUNT = 16U;
 // rsw_buffer: 每个slot(一个bs的专家结果)单独分配一个rsw_buffer, 尾部特殊区头8B为实时字节数计数
 constexpr uint32_t SLOT_TRAILER_SIZE = 128U;  // rsw_buffer尾部特殊区大小
 constexpr uint32_t SLOT_COUNT_BLK_SIZE = 32U; // count按32B块读写(头8B有效, 保DMA对齐)
+// rsw 计数位的最小页: 任意挡位(16K~2M, 2的幂)的计数位都落在 16K 页尾 - SLOT_TRAILER_SIZE 处,
+// 与 dispatch 侧 RSW_BUFFER_MIN_SIZE 口径一致, 用于跨协议/跨挡位清理时按 16K 步长扫计数位。
+constexpr uint32_t RSW_COUNTER_PAGE = 16U * 1024U;
 // rsw_buffer 挡位(字节数), 与 tiling 侧 RSW_BUFFER_TIER_LIST 保持一致
 enum class RswBufferTier : uint64_t {
     SIZE_16K = 16UL << 10,
@@ -1508,6 +1511,14 @@ __aicore__ inline void MoeDistributeCombineV2A6Mte<A6MteCombineTypeFunc>::ClearP
     GlobalTensor<float> dstFlagGlobal;
     dstFlagGlobal.SetGlobalBuffer((__gm__ float*)(wAddr + SPLIT_BLOCK_DATA_SIZE));
     DataCopyPad(dstFlagGlobal, flagTensor, clearFlagParams);
+    LocalTensor<uint8_t> counterZeros = flagTensor.template ReinterpretCast<uint8_t>();
+    const uint64_t counterSpan = static_cast<uint64_t>(flagRcvCount_) * hAlignWinSize_;
+    const uint32_t counterOffset = GetRswCounterOffset(wAddr, RSW_COUNTER_PAGE, SLOT_TRAILER_SIZE);
+    if (counterSpan > counterOffset) {
+        SyncFunc<AscendC::HardEvent::MTE2_MTE3>();
+        ClearWindowRecords(counterZeros, clearBlockCount, wAddr, counterSpan, counterOffset, sizeof(uint64_t),
+                           RSW_COUNTER_PAGE);
+    }
 }
 
 template <A6MteCombineTypeClass>
@@ -1517,11 +1528,20 @@ __aicore__ inline void MoeDistributeCombineV2A6Mte<A6MteCombineTypeFunc>::ClearS
     LocalTensor<float> zeroTensor = packedClearFlagBuf_.Get<float>();
     const DataCopyExtParams clearParams{static_cast<uint16_t>(flagRcvCount_), SLOT_TRAILER_SIZE, 0U,
                                         static_cast<uint32_t>(rswBufferSize_ - SLOT_TRAILER_SIZE), 0U};
-    GM_ADDR wAddr = (__gm__ uint8_t*)(epWindowGM_) +
-                    static_cast<uint64_t>(tokenIndex * flagRcvCount_) * hAlignWinSize_ + slotCountOffset_;
+    GM_ADDR tokenBase =
+        (__gm__ uint8_t*)(epWindowGM_) + static_cast<uint64_t>(tokenIndex * flagRcvCount_) * hAlignWinSize_;
+    GM_ADDR wAddr = tokenBase + slotCountOffset_;
     GlobalTensor<float> dstGlobal;
     dstGlobal.SetGlobalBuffer((__gm__ float*)wAddr);
     DataCopyPad(dstGlobal, zeroTensor, clearParams);
+    if (hAlignWinSize_ > RSW_COUNTER_PAGE) {
+        SyncFunc<AscendC::HardEvent::MTE2_MTE3>();
+        LocalTensor<uint8_t> counterZeros = zeroTensor.template ReinterpretCast<uint8_t>();
+        ClearWindowRecords(counterZeros, flagRcvCount_ * (SLOT_TRAILER_SIZE / UB_ALIGN), tokenBase,
+                           static_cast<uint64_t>(flagRcvCount_) * hAlignWinSize_,
+                           GetRswCounterOffset(tokenBase, RSW_COUNTER_PAGE, SLOT_TRAILER_SIZE), sizeof(uint64_t),
+                           RSW_COUNTER_PAGE);
+    }
 }
 
 template <A6MteCombineTypeClass>
