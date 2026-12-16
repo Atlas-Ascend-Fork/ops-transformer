@@ -224,7 +224,8 @@ __aicore__ inline void MoeV2GatherDynamicQuantDropless<T>::CopyOutXQuantEH(int64
     DataCopyExtParams copyOutParams{1, static_cast<uint32_t>(perLoopCols_ * sizeof(int8_t)), 0, 0, 0};
 
     int32_t lastExpertIdx = -1;
-    LocalTensor<float> smoothLocal = smoothInQueue_.AllocTensor<float>();
+    bool hasSmooth = false;
+    LocalTensor<float> smoothLocal;
     int64_t rowOffset = gatherOutTilingData_.perCoreRows * blockIdx_ + perLoopRows_ * progress;
     for (int64_t i = 0; i < currentLoopRows_; i++) {
         if (rowOffset + i >= activateRows_) {
@@ -242,9 +243,17 @@ __aicore__ inline void MoeV2GatherDynamicQuantDropless<T>::CopyOutXQuantEH(int64
         inputXInQueue_.EnQue<T>(inLocal);
 
         if (expertIdx != lastExpertIdx) {
+            // 换专家时重新加载平滑权重：smooth 队列深度为 2，相邻两次加载使用不同缓冲，
+            // 分配/释放由队列补齐 V→MTE2 同步，避免新数据覆盖仍在被向量计算读取的旧数据
+            LocalTensor<float> prevSmooth = smoothLocal;
+            smoothLocal = smoothInQueue_.AllocTensor<float>();
             DataCopyPad(smoothLocal, quantSmoothGm_[expertIdx * cols_], smoothParams, {false, 0, 0, 0});
             smoothInQueue_.EnQue(smoothLocal);
             smoothLocal = smoothInQueue_.DeQue<float>();
+            if (hasSmooth) {
+                smoothInQueue_.FreeTensor(prevSmooth);
+            }
+            hasSmooth = true;
             lastExpertIdx = expertIdx;
         }
 
@@ -260,7 +269,9 @@ __aicore__ inline void MoeV2GatherDynamicQuantDropless<T>::CopyOutXQuantEH(int64
         scaleOutQueue_.FreeTensor(quantScaleLocal);
     }
 
-    smoothInQueue_.FreeTensor(smoothLocal);
+    if (hasSmooth) {
+        smoothInQueue_.FreeTensor(smoothLocal);
+    }
     expandRowIdxInQueue_.FreeTensor(indicesLocal);
 }
 

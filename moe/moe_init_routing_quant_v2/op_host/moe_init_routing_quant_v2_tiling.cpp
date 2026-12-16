@@ -115,7 +115,12 @@ inline static int64_t GetPerOrLastValue(int64_t x, int64_t y)
     if (y == 0) {
         return 0;
     }
-    return x <= y ? x : x % y;
+    if (x <= y) {
+        return x;
+    }
+    const int64_t remainder = x % y;
+    // 整除时尾轮仍是完整的一轮，不能返回 0；否则 kernel 最后一轮会少处理 y 行
+    return remainder == 0 ? y : remainder;
 }
 
 inline static int64_t AlignOneBlockByte(int64_t x)
@@ -569,6 +574,21 @@ void MoeInitRoutingQuantV2TilingBase::Tiling4GatherDynamicQuant()
         } else if (perCoreRows < basePerLoopMaxRows) {
             baseMaxCols =
                 AlignOneBlockByteCeil((ubSize - rowSize - scaleSize) / DYNAMIC_QUANT_COLS_BUFFER); // aligin ub
+        }
+        // 按实际每轮 UB 预算判断是否需要封顶：else 分支只按 8 B/行估算行缓冲，
+        // 未计 dropless 行索引缓冲（16 B/行）与列方向缓冲；只要实际占用超过平台 UB 就封顶。
+        // 这样既覆盖小列 26,624 以下的缝隙，也覆盖大列在更小 T 上进入 else 的情况；
+        // 列多行少、实际占用仍在平台 UB 内的 shape（如 950DT 上 H=30000、perCoreRows=320）保持原 tiling。
+        int64_t loopCols = std::min(baseMaxCols, cols);
+        int64_t actualRows = std::min(perCoreRows, basePerLoopMaxRows);
+        int64_t rowIdxBytes = (dropPadMode == 0 ? NUM_TWO * NUM_TWO * SIZE_INT32 : NUM_TWO * SIZE_INT32) * actualRows;
+        int64_t colBufBytes = AlignOneBlockByte(loopCols * SIZE_INT8) * DYNAMIC_QUANT_COLS_BUFFER;
+        int64_t hwUbSize = ubSizePlatForm_ > 0 ? ubSizePlatForm_ : static_cast<int64_t>(aicoreParams_.ubSize);
+        if (isInt4) {
+            hwUbSize -= INT4_USED_BYTE;
+        }
+        if (rowIdxBytes + colBufBytes + scaleSize + ONE_BLOCK_BYTE * NUM_FOUR * NUM_FOUR > hwUbSize) {
+            basePerLoopMaxRows = std::min(basePerLoopMaxRows, CalcDqRowsPerLoop(loopCols));
         }
         SetGatherTilingDataCols(tilingData, baseMaxCols, cols);
         SetGatherTilingDataRows(tilingData, perCoreRows, lastCoreRows, basePerLoopMaxRows);
