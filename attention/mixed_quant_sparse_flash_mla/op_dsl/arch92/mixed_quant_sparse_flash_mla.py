@@ -189,9 +189,12 @@ _SHORT_PA_PAGE_TOKENS = 128
 _SHORT_PA_PAGE_BITS = _SHORT_PA_PAGE_TOKENS.bit_length() - 1
 _DENSE_SMALL_PAGE_TOKENS = 2
 _DENSE_PREFILL_ORI_PAGE_BITS = 8
+_DENSE_DECODE_PAGE_BITS = 4
 _INLINE_ADDR_COLUMNS = 4 * TILE_N
 # A row of candidates and its compacted byte offsets stay in UB until gather.
 _INLINE_CMP_CAPACITY = 2 * _INLINE_ADDR_COLUMNS
+_SHARED_CMP_CAPACITY = _INLINE_CMP_CAPACITY + TILE_N
+_WHOLE_ROW_GRID = 2
 _WHOLE_ROW_BATCHES_PER_CORE = 4
 _WHOLE_ROW_QUERIES_PER_CORE = 8
 _BYTE_OFFSET_LOW_MASK = (1 << 32) - 1
@@ -777,16 +780,17 @@ class Vector:
         full_heads=True,
         num_heads=64,
         has_sinks=True,
-        grouped_inline=False,
-        zero_empty_lse=False,
+        quant_mode=MIXED_QUANT_MODE,
         paired_p=False,
-        short_tiles=False):
+        short_tiles=False,
+        p_storage=None):
         self.has_sinks = has_sinks
         self.full_heads = full_heads
         self.num_heads = num_heads
         self.paired_p = paired_p
-        self.grouped_inline = grouped_inline
-        self.zero_empty_lse = zero_empty_lse
+        self.grouped_inline = quant_mode == GROUP_QUANT_MODE_1
+        # Mode 4 keeps sink-only LSE for empty rows. TND padding is zeroed separately.
+        self.zero_empty_lse = quant_mode != MIXED_QUANT_MODE
         self.short_tiles = short_tiles
         self.tile_vec_m = tile_vec_m
         self.tile_n = tile_n
@@ -805,7 +809,10 @@ class Vector:
         p_elems = (tile_n + 1) * tile_vec_m
         if const_expr(self.paired_p):
             p_elems = (tile_n + 2) * tile_vec_m
-        self.p_out = Buffer(MemLoc.UB, dtypes.bfloat16, make_layout((p_elems,)))
+        if const_expr(p_storage is None):
+            self.p_out = Buffer(MemLoc.UB, dtypes.bfloat16, make_layout((p_elems,)))
+        else:
+            self.p_out = from_tensor(p_storage, layout=make_layout((p_elems,)), data_format="nd")
         # Partial weights are needed only after the main-loop rewind.
         self.fd_mp_tb = []
 
@@ -1689,6 +1696,7 @@ class _KernelSchedule(NamedTuple):
     whole_decode: bool = False
     swa_window: bool = False
     check_swa_prefix: bool = False
+    direct_swa: bool = False
     hca_prefetch: bool = False
 
 
@@ -1702,6 +1710,7 @@ class MqsmlaKernel:
         split_heads = head_bucket > N1
         self.packed = quant_mode == MIXED_QUANT_MODE
         self.check_swa_prefix = schedule.check_swa_prefix
+        self.direct_swa = schedule.direct_swa
         self.hca_prefetch = schedule.hca_prefetch
         self.whole_decode = schedule.whole_decode
         self.defer_last_tile = schedule.cached_fd_tiles == _DEFER_LAST_FD_TILE
@@ -1847,6 +1856,7 @@ class MqsmlaKernel:
             and self.has_cmp
             and self._cmp_idx is not None
             and not self.consistent)
+        self._local_mode1 = self.quant_mode == GROUP_QUANT_MODE_1 and not self.split_heads
         self._shared_v0 = self.split_heads
         if const_expr(self._shared_v0 and self.cached_fd):
             self._cache_dense_window = False
@@ -1894,16 +1904,56 @@ class MqsmlaKernel:
                 (cu_seqlens_q.shape[1] - 1) * _KV_L2_PREFILL_MIN_QUERIES)
         self._wave_start = wave_start
         self._has_compact_rows = self._compact_side(False) or self._compact_side(True)
-        if const_expr(self._can_filter_inline):
-            self._local_cmp = self._cmp_mask == 3 and self._cmp_offsets.shape[1] == 1
-        self._prepare_pa_offsets(wave_start, ori_used, cmp_used, has_ori_used, has_cmp_used)
+        # The short CSA grid owns entire rows and filters directly in UB.
+        if const_expr(self.whole_decode and self._split_csa and self._can_filter_inline):
+            self._local_cmp = True
+        else:
+            if const_expr(self._can_filter_inline):
+                self._local_cmp = self._cmp_mask == 3 and self._cmp_offsets.shape[1] == 1
+            self._prepare_pa_offsets(wave_start, ori_used, cmp_used, has_ori_used, has_cmp_used)
         if const_expr(self.cached_fd):
             self._run_cached_fd()
             return
         if const_expr(self.consistent):
             self._run_consistent(metadata_gm, wave_start)
             return
+        if const_expr(self.split_heads and self.whole_decode and self._uses_row_grid()):
+            self._run_row_grid(metadata_gm)
+            return
         self._run_fa_schedule(metadata_gm)
+
+    def _uses_row_grid(self):
+        return self._split_csa or self.swa_window or self.dense_ori_page_bits == _DENSE_DECODE_PAGE_BITS
+
+    @jit
+    def _run_row_grid(self, metadata_gm):
+        blocks = dtypes.int64(get_block_num())
+        owners = blocks // 2
+        owner = self.block_idx // 2
+        if const_expr(self._split_csa or self.swa_window):
+            start = self._query_rows * owner // owners
+            end = self._query_rows * (owner + 1) // owners
+        else:
+            # Keep adjacent HCA queries together for rolling ORI/CMP reuse.
+            span = (self._query_rows + owners - 1) // owners
+            start = min(self._query_rows, owner * span)
+            end = min(self._query_rows, start + span)
+        self._m_start = start
+        # Use the uniform batch estimate only after checking both boundaries.
+        batches = self._cu_q.shape[1] - 1
+        batch = min(batches - 1, start * batches // max(self._query_rows, dtypes.int64(1)))
+        if start < self._batch_query_start(batch) or start >= self._batch_query_start(batch + 1):
+            batch = self._row_batch(start)
+        self._fa_batch_start = batch
+        self._s2_start = dtypes.int64(0)
+        self._first_fd = dtypes.int64(0)
+        self._joint_cut = dtypes.int64(-1)
+        self._joint_slot = dtypes.int64(-1)
+        self._first_split_row = dtypes.int64(-1)
+        self._last_split_row = dtypes.int64(-1)
+        self._fa_span = end - start
+        self._reuse_dense_kv = True
+        self._run_fa(end - start, dtypes.int64(0), owner, owners, blocks, True, metadata_gm)
 
     @jit
     def _run_fa_schedule(self, metadata_gm):
@@ -2058,6 +2108,7 @@ class MqsmlaKernel:
             self._cmp_cacheable = (
                 self._query_rows >= self._batch * _KV_L2_PREFILL_MIN_QUERIES)
         self._dense_ori = self._dense_cmp = False
+        self._local_mode1 = False
         self._short_tiles = self._split_csa = self._shared_v0 = False
         self._grouped_schedule = self._pair_capable = False
         self._xor_fp8_sign = self._refresh_kv_rows = False
@@ -2217,7 +2268,7 @@ class MqsmlaKernel:
         # Drain the pipeline first: finalize_empty reuses its output buffers.
         empty_begin = self._query_rows * row_block // row_blocks
         empty_end = self._query_rows * (row_block + 1) // row_blocks
-        if const_expr(self.whole_decode):
+        if const_expr(self.whole_decode and self._dense_cmp):
             if not is_aic():
                 self._finish_dense_decode_empty(empty_begin, min(empty_end, self._query_rows))
             return
@@ -2241,6 +2292,9 @@ class MqsmlaKernel:
                             o_tile, self._sinks, self._lse, lse_base, True)
                 else:
                     vector.finalize_empty(o_tile, self._sinks, self._lse, lse_base)
+
+        if const_expr(self.whole_decode):
+            return
 
         # The FD records follow one FA record per launched MIX block.
         # The first FD enable bit is a uniform gate for the barrier.
@@ -2342,7 +2396,10 @@ class MqsmlaKernel:
     @jit
     def _first_possible_empty_sliding_row(self, row, end):
         if row < end:
-            batch = self._row_batch(row)
+            if const_expr(self.whole_decode and (self._split_csa or self.swa_window)):
+                batch = self._fa_batch_start
+            else:
+                batch = self._row_batch(row)
             stop = end
             while row < stop:
                 batch_end = self._batch_query_start(batch + 1)
@@ -2521,10 +2578,7 @@ class MqsmlaKernel:
             for half in range_constexpr(2):
                 self.gather_quantized(task, half, geometry)
                 raw = self.raw_kv.next_read()
-                self.stage_antiquant(
-                    task, raw, left, half, 0, -1, self.kv_first_block[0])
-                self.stage_antiquant(
-                    task, raw, right, half, 1, -1, self.kv_first_block[1])
+                self._dequant_local_half(task, raw, (left, right), half, -1, save_first=True)
         if is_aic():
             self.matmul_qk(0, self._cached_tile_kv(), task.valid <= _TILE_ROWS)
         if not is_aic():
@@ -2586,8 +2640,7 @@ class MqsmlaKernel:
                     for half in range_constexpr(2):
                         self.gather_quantized(final_task, half, geometry)
                         raw = self.raw_kv.next_read()
-                        self.stage_antiquant(final_task, raw, left, half, 0)
-                        self.stage_antiquant(final_task, raw, right, half, 1)
+                        self._dequant_local_half(final_task, raw, (left, right), half, -1)
         if is_aic():
             kv = self._cached_tile_kv()
             self.cube_pv(kv, 0, task.n, task.first, task.valid <= _TILE_ROWS)
@@ -2802,16 +2855,20 @@ class MqsmlaKernel:
             make_layout(score_shape),
             depth=1,
             data_format="nd")
+        if const_expr(self._local_mode1):
+            # V1 publishes P before V0 reuses slot 1. A full tile writes 0,1,0,1.
+            self._local_nz = [
+                Buffer(MemLoc.UB, dtypes.bfloat16, make_layout((D // _NZ_ROW, _GROUP_V0_ROWS + 1, _NZ_ROW)))
+                for _ in range(2)]
         self.vector = Vector(
             self.tile_cube_m,
             tile_n,
             full_heads=self.full_heads,
             num_heads=self.num_heads(),
             has_sinks=(self._sinks is not None),
-            grouped_inline=self.quant_mode == GROUP_QUANT_MODE_1,
-            # Mode 4 keeps sink-only LSE for empty rows. TND padding is zeroed separately.
-            zero_empty_lse=not self.packed,
+            quant_mode=self.quant_mode,
             short_tiles=self._short_tiles,
+            p_storage=self._local_nz[1] if const_expr(self._local_mode1) else None,
             paired_p=(self._split_csa and not self.cached_fd))
         if const_expr(self._sinks is not None):
             self.vector.load_sinks(self._sinks)
@@ -2844,12 +2901,22 @@ class MqsmlaKernel:
                 _GROUP_INLINE_ADDR_PAGE_ENTRIES
                 if const_expr(self.quant_mode == GROUP_QUANT_MODE_1)
                 else _INLINE_ADDR_PAGE_ENTRIES)
-            self._inline_pages = Buffer(MemLoc.UB, dtypes.int32, make_layout((page_entries,)))
+            if const_expr(self._local_mode1):
+                # Page table and indices are transient. The int64 offsets stay live.
+                scratch = from_tensor(
+                    self._local_nz[0], dtype=dtypes.int32,
+                    layout=make_layout((page_entries + _INLINE_CMP_CAPACITY,)), data_format="nd")
+                self._inline_pages = scratch[0:page_entries,]
+            else:
+                self._inline_pages = Buffer(MemLoc.UB, dtypes.int32, make_layout((page_entries,)))
             capacity = _INLINE_ADDR_COLUMNS
             if const_expr(self._can_filter_inline):
-                capacity = _INLINE_CMP_CAPACITY
+                capacity = _SHARED_CMP_CAPACITY if const_expr(self._shared_v0) else _INLINE_CMP_CAPACITY
                 self._inline_stats = Buffer(MemLoc.UB, dtypes.int32, make_layout((8,)))
-            self._inline_indices = Buffer(MemLoc.UB, dtypes.int32, make_layout((capacity,)))
+            if const_expr(self._local_mode1):
+                self._inline_indices = scratch[page_entries:page_entries + capacity,]
+            else:
+                self._inline_indices = Buffer(MemLoc.UB, dtypes.int32, make_layout((capacity,)))
             offset_dtype = (
                 dtypes.int64
                 if const_expr(self.quant_mode == GROUP_QUANT_MODE_1)
@@ -2866,11 +2933,12 @@ class MqsmlaKernel:
             _GROUP_V0_ROWS
             if const_expr(self.quant_mode == GROUP_QUANT_MODE_1 or self._shared_v0)
             else _TILE_ROWS)
-        self._v0_out = RingBuffer(
-            MemLoc.UB,
-            dtypes.bfloat16,
-            make_layout(((D if self._shared_v0 else _KV_FEATURES) // 16, v0_rows + 1, 16)),
-            depth=1 if const_expr(self.quant_mode == GROUP_QUANT_MODE_2 and not self._shared_v0) else 2)
+        if const_expr(not self._local_mode1):
+            self._v0_out = RingBuffer(
+                MemLoc.UB,
+                dtypes.bfloat16,
+                make_layout(((D if self._shared_v0 else _KV_FEATURES) // 16, v0_rows + 1, 16)),
+                depth=1 if const_expr(self.quant_mode == GROUP_QUANT_MODE_2 and not self._shared_v0) else 2)
 
     @jit
     def _ordered_local_row(self, ordinal):
@@ -3070,12 +3138,8 @@ class MqsmlaKernel:
                 rr.vstore(self.fp8_lut, start, bits, mask)
 
     @jit
-    def _antiquant_inline_scale_fp8(
-        self, raw, out, feature_half, row_start, valid_rows, output_rows):
-        feature_start = (
-            0 if const_expr(feature_half is None) else feature_half * _KV_FEATURES)
-        features = D if const_expr(feature_half is None) else _KV_FEATURES
-        pairs = features // (2 * GROUP_SIZE)
+    def _antiquant_inline_scale_fp8(self, raw, out, row_start, valid_rows, output_rows):
+        pairs = D // (2 * GROUP_SIZE)
         raw_rows = _GROUP_V0_ROWS if const_expr(self._shared_v0) else _TILE_ROWS
         bf16 = from_tensor(
             raw,
@@ -3098,20 +3162,15 @@ class MqsmlaKernel:
                     scale_index = (byte_base + GROUP_PAYLOAD_BYTES) // 2
                     scales16 = rr.vload_broadcast(bf16, scale_index, mode="elem2datablock")
                     lower, upper = rr.vinterleave(scales16, scales16)
-                    if const_expr(feature_half is None):
-                        scales0, scales1 = rr.vinterleave(lower, lower)
-                        scales2, scales3 = rr.vinterleave(upper, upper)
-                        scales = (scales0, scales1, scales2, scales3)
-                    else:
-                        scales32 = lower if const_expr(feature_half == 0) else upper
-                        scales = rr.vinterleave(scales32, scales32)
+                    scales0, scales1 = rr.vinterleave(lower, lower)
+                    scales2, scales3 = rr.vinterleave(upper, upper)
+                    scales = (scales0, scales1, scales2, scales3)
                     for pair in range_constexpr(pairs):
                         col = pair * (2 * GROUP_SIZE)
-                        nope_col = feature_start + col
-                        tail = nope_col + GROUP_SIZE == NOPE_WIDTH
+                        tail = col + GROUP_SIZE == NOPE_WIDTH
                         mask = half_mask if const_expr(tail) else full_mask
                         encoded = rr.vreinterpret_lanes(
-                            rr.vload_unpack(raw, byte_base + ROPE_BYTES + nope_col, unpack_mode="b8_to_b16"),
+                            rr.vload_unpack(raw, byte_base + ROPE_BYTES + col, unpack_mode="b8_to_b16"),
                             dtypes.uint16)
                         # A 16-bit register gather wraps indices modulo its 128 lanes.
                         magnitude = rr.vgather_reg(magnitude_lut, encoded)
@@ -3138,7 +3197,7 @@ class MqsmlaKernel:
                 for pair in range_constexpr(pairs):
                     self._v0_store(
                         out, row, pair * (2 * GROUP_SIZE), zero, full_mask, _GROUP_V0_ROWS)
-            if const_expr(feature_half is None and self.cached_fd):
+            if const_expr(self.cached_fd):
                 # Cached FD also reads the first NZ blocks on the vector pipe.
                 rr.vmem_bar("vst_vld")
 
@@ -3243,7 +3302,7 @@ class MqsmlaKernel:
                 base = batch * page_stride
                 if const_expr(self.layout_kv == "TND"):
                     base = _i64(table, batch) * row_bytes
-                if const_expr(self.layout_kv == "TND" and self.swa_window):
+                if const_expr(self.layout_kv == "TND" and (self.swa_window or self._dense_cmp)):
                     if replacement_row >= 0:
                         address = base + (first + length - 2) * row_bytes
                         mem_copy(raw_half[0:2, None], storage[address : address + 2 * row_bytes].view(2, row_bytes))
@@ -3252,9 +3311,13 @@ class MqsmlaKernel:
                         mem_copy(
                             raw_half,
                             storage[address : address + half_tokens * row_bytes].view(half_tokens, row_bytes))
-                    else:
-                        self._gather_dense_rows(
-                            raw_half, storage, base, first, start, length, row_bytes, is_cmp, half_tokens)
+                    elif start < length:
+                        # TND rows are contiguous. Copy only the valid prefix and let V0 pad NZ.
+                        rows = length - start
+                        address = base + (first + start) * row_bytes
+                        mem_copy(
+                            raw_half[0:rows, None],
+                            storage[address : address + rows * row_bytes].view(rows, row_bytes))
                 else:
                     self._gather_dense_rows(
                         raw_half, storage, base, first, start, length, row_bytes, is_cmp, half_tokens)
@@ -3295,8 +3358,8 @@ class MqsmlaKernel:
                     # Only the cached tile's initial row needs a new publish.
                     length = start + 1
             if const_expr(self.dense_ori_page_bits != 0):
-                if const_expr(is_cmp or self.dense_ori_page_bits == 1):
-                    # HCA uses two-token CMP pages and either two- or 256-token ORI pages.
+                if const_expr(is_cmp or self.dense_ori_page_bits != _DENSE_PREFILL_ORI_PAGE_BITS):
+                    # Only the large ORI pages need per-token offsets.
                     token = first + start
                     rows = min(half_tokens, length - start)
                     if replacement_row >= 0:
@@ -3326,8 +3389,15 @@ class MqsmlaKernel:
                 self._cmp_gather_aligned
                 if const_expr(is_cmp)
                 else self._ori_gather_aligned)
+            # Full chunks take the contiguous path below. Only a nonempty ORI
+            # remainder shorter than this producer's gather width needs the tail VF.
             aligned_ori = not is_cmp and aligned != 0
-            if self._dense_ori and self._dense_cmp and pool.shape[1] == _DENSE_SMALL_PAGE_TOKENS:
+            power_of_two_page = pool.shape[1] >= 2 and (pool.shape[1] & (pool.shape[1] - 1)) == 0
+            # The local 64-row path can batch two-token pages into a single Gather.
+            # Keep page copies for shared V0 and the existing special schedules.
+            local_gather = self._local_mode1 and not self.serial_heads and not self.consistent and not self.cached_fd
+            copy_pages = self._dense_ori and self._dense_cmp and not local_gather
+            if copy_pages and pool.shape[1] == _DENSE_SMALL_PAGE_TOKENS:
                 # Only valid rows are decoded. Split the copy at each physical page boundary.
                 self._gather_contiguous_pa(
                     pool, storage, raw_half, table, batch, first + start, min(half_tokens, length - start))
@@ -3344,7 +3414,7 @@ class MqsmlaKernel:
             elif start + half_tokens <= length:
                 self._gather_contiguous_pa(
                     pool, storage, raw_half, table, batch, first + start, half_tokens)
-            elif aligned_ori and pool.shape[1] >= 2 and (pool.shape[1] & (pool.shape[1] - 1)) == 0:
+            elif aligned_ori and start < length and power_of_two_page:
                 first_token = first + min(start, length - 1)
                 offsets = self._dense_page_offsets(
                     table, batch, first_token, first + length - 1, page_stride, tail_page_size=pool.shape[1])
@@ -3660,55 +3730,8 @@ class MqsmlaKernel:
                     burst_len=row_bytes, dst_stride=self.raw_row_bytes)
 
     @jit
-    def _dequant_half(
-        self,
-        raw,
-        destination,
-        token_half,
-        feature_half,
-        valid_rows=_TILE_ROWS,
-        replacement_row=-1,
-        first_block=None,
-        fp4=False):
+    def _dequant_half(self, raw, destination, token_half, feature_half, fp4=False):
         l1_rows = from_tensor(destination, layout=make_layout((_KV_FEATURES // 16, self.tile_n * 16)), data_format="nd")
-        if const_expr(self.quant_mode == GROUP_QUANT_MODE_1):
-            chunks = _TILE_ROWS // _GROUP_V0_ROWS
-            fill_tail = not self._short_tiles or token_half == 0 or valid_rows > 0
-            if const_expr(self._cache_dense_window or self._refresh_kv_rows):
-                # Each stage always writes a first chunk before handing off L1.
-                self._dequant_inline_chunk(
-                    raw,
-                    l1_rows,
-                    0,
-                    token_half,
-                    feature_half,
-                    valid_rows,
-                    fill_tail,
-                    replacement_row,
-                    first_block)
-                if replacement_row < 0:
-                    self._dequant_inline_chunk(
-                        raw,
-                        l1_rows,
-                        1,
-                        token_half,
-                        feature_half,
-                        valid_rows,
-                        fill_tail,
-                        -1)
-            else:
-                for chunk in range_constexpr(chunks):
-                    self._dequant_inline_chunk(
-                        raw,
-                        l1_rows,
-                        chunk,
-                        token_half,
-                        feature_half,
-                        valid_rows,
-                        fill_tail,
-                        replacement_row,
-                        first_block)
-            return
         nz = self._v0_out.next_write()
         if const_expr(not self.packed):
             self._antiquant_page_scale_fp8(raw, nz, feature_half)
@@ -3721,63 +3744,7 @@ class MqsmlaKernel:
         mem_copy(tile_slice(l1_rows, shape, (0, token_half)), source)
 
     @jit
-    def _dequant_inline_chunk(
-        self,
-        raw,
-        l1_rows,
-        chunk,
-        token_half,
-        feature_half,
-        valid_rows,
-        fill_tail,
-        replacement_row,
-        first_block=None):
-        shape = (_KV_FEATURES // _NZ_ROW, _GROUP_V0_ROWS * _NZ_ROW)
-        stride = ((_GROUP_V0_ROWS + 1) * _NZ_ROW, 1)
-        nz = self._v0_out.next_write()
-        start = chunk * _GROUP_V0_ROWS
-        count = min(_GROUP_V0_ROWS, max(0, valid_rows - start))
-        output_rows = _GROUP_V0_ROWS if fill_tail else 0
-        copy_rows = _GROUP_V0_ROWS if fill_tail else 1
-        if const_expr(self._cache_dense_window or self._refresh_kv_rows):
-            start = dtypes.int64(start)
-            target_row = dtypes.int64(token_half * _TILE_ROWS + start)
-            if replacement_row >= 0:
-                start = dtypes.int64(0)
-                # A cached tile uses one staging slot per feature half. The
-                # left half has already initialized both slots for these rows.
-                replace_count = 1 if const_expr(self.has_cmp) else 2
-                decode_rows = dtypes.int64(replace_count if const_expr(token_half == 0) else 0)
-                count, output_rows = decode_rows, decode_rows
-                target_row, copy_rows = replacement_row, dtypes.int64(replace_count)
-        self._antiquant_inline_scale_fp8(
-            raw, nz, feature_half, start, count, output_rows)
-        source = from_tensor(nz, layout=make_layout(shape, stride=stride))
-        if const_expr(first_block is not None and token_half == 0 and chunk == 0):
-            mem_copy(first_block, source[0:1, 0:_NZ_ROW])
-        if const_expr(not self._shared_v0 and (self._cache_dense_window or self._refresh_kv_rows)):
-            columns = copy_rows * _NZ_ROW
-            begin = target_row * _NZ_ROW
-            mem_copy(l1_rows[None, begin : begin + columns], source[None, 0:columns])
-        else:
-            chunks = _TILE_ROWS // _GROUP_V0_ROWS
-            target = tile_slice(l1_rows, shape, (0, token_half * chunks + chunk))
-            if const_expr(not self._shared_v0 and self._short_tiles and token_half != 0):
-                columns = copy_rows * _NZ_ROW
-                mem_copy(target[None, 0:columns], source[None, 0:columns])
-            else:
-                mem_copy(target, source)
-
-    @jit
-    def stage_antiquant(
-        self,
-        task,
-        raw,
-        destination,
-        token_half,
-        feature_half,
-        replacement_row=-1,
-        first_block=None):
+    def stage_antiquant(self, task, raw, destination, token_half, feature_half):
         if const_expr(self.packed):
             if const_expr(not self.has_ori):
                 self._dequant_half(raw, destination, token_half, feature_half, fp4=True)
@@ -3787,16 +3754,6 @@ class MqsmlaKernel:
                 self._dequant_half(raw, destination, token_half, feature_half, fp4=True)
             else:
                 self._dequant_half(raw, destination, token_half, feature_half)
-        elif const_expr(self.quant_mode == GROUP_QUANT_MODE_1):
-            valid_rows = min(_TILE_ROWS, max(0, task.valid - token_half * _TILE_ROWS))
-            self._dequant_half(
-                raw,
-                destination,
-                token_half,
-                feature_half,
-                valid_rows,
-                replacement_row,
-                first_block)
         else:
             self._dequant_half(raw, destination, token_half, feature_half)
 
@@ -3810,54 +3767,23 @@ class MqsmlaKernel:
         gather_tail = task.valid > _TILE_ROWS and replacement_row < 0
         if self.quant_mode != GROUP_QUANT_MODE_1 or gather_first or gather_tail:
             self._gather_quantized_side(
-                task, half, raw_half, geometry, replacement_row, gather_tile)
+                task, raw_half, half * _TILE_ROWS, half == 0, _TILE_ROWS, geometry, replacement_row, gather_tile)
 
     @jit
     def _gather_quantized_side(
-        self, task, half, raw_half, geometry, replacement_row, gather_tile):
+        self, task, raw, offset, first_half, rows, geometry, replacement_row=-1, gather_tile=None):
         row = self._m_idx(task.m)
         tile = task.n if const_expr(gather_tile is None) else gather_tile
-        start = tile * self.tile_n + half * (self.tile_n // 2)
+        start = tile * self.tile_n + offset
         if const_expr(not self.has_ori):
-            self._gather_side(
-                row,
-                start,
-                raw_half,
-                True,
-                half == 0,
-                task.first != 0,
-                geometry)
+            self._gather_side(row, start, raw, True, first_half, task.first != 0, geometry, token_count=rows)
         elif const_expr(not self.has_cmp):
-            self._gather_side(
-                row,
-                start,
-                raw_half,
-                False,
-                half == 0,
-                task.first != 0,
-                geometry,
-                replacement_row)
+            self._gather_side(row, start, raw, False, first_half, task.first != 0, geometry, replacement_row, rows)
         elif task.n >= task.ori_tiles:
             start = start - task.ori_tiles * self.tile_n
-            self._gather_side(
-                row,
-                start,
-                raw_half,
-                True,
-                half == 0 or self._shared_v0,
-                task.first != 0,
-                geometry,
-                replacement_row)
+            self._gather_side(row, start, raw, True, first_half, task.first != 0, geometry, replacement_row, rows)
         else:
-            self._gather_side(
-                row,
-                start,
-                raw_half,
-                False,
-                half == 0,
-                task.first != 0,
-                geometry,
-                replacement_row)
+            self._gather_side(row, start, raw, False, first_half, task.first != 0, geometry, replacement_row, rows)
 
     def lse_base(self, row):
         if const_expr(self._lse is None):
@@ -4014,28 +3940,12 @@ class MqsmlaKernel:
         return words[start : start + panel]
 
     @jit
-    def _gather_shared_ori(self, task, row, offset, raw, geometry, count=_GROUP_V0_ROWS):
-        start = task.n * self.tile_n + offset
-        self._gather_side(
-            row, start, raw,
-            False, False, task.first != 0, geometry, token_count=count)
-
-    @jit
     def _prefetch_shared_kv_chunk(self, task, half, chunk, geometry):
         raw = self.raw_kv.next_write()
         raw = from_tensor(raw, layout=make_layout((_GROUP_V0_ROWS, GROUP_ROW_BYTES)))
         offset = half * _TILE_ROWS + chunk * _GROUP_V0_ROWS
-        row = self._m_idx(task.m)
         if task.valid > offset:
-            if const_expr(not self.has_cmp):
-                self._gather_shared_ori(task, row, offset, raw, geometry, _GROUP_V0_ROWS)
-            elif task.n >= task.ori_tiles:
-                start = (task.n - task.ori_tiles) * self.tile_n + offset
-                self._gather_side(
-                    row, start, raw,
-                    True, chunk == 0, task.first != 0, geometry, token_count=_GROUP_V0_ROWS)
-            elif const_expr(self.has_ori):
-                self._gather_shared_ori(task, row, offset, raw, geometry, _GROUP_V0_ROWS)
+            self._gather_quantized_side(task, raw, offset, chunk == 0, _GROUP_V0_ROWS, geometry)
 
     @jit
     def _refresh_shared_kv(self, task, tick, geometry, replacement_row):
@@ -4050,14 +3960,16 @@ class MqsmlaKernel:
                         row, task.valid - 1, raw,
                         True, False, False, geometry, token_count=count)
                 else:
-                    self._gather_shared_ori(task, row, task.valid - 1, raw, geometry, count)
+                    self._gather_side(
+                        row, task.n * self.tile_n + task.valid - 1, raw,
+                        False, False, task.first != 0, geometry, token_count=count)
             else:
                 self._gather_side(
                     row, 0, raw, False, False, False,
                     geometry, replacement_row, token_count=count)
             raw = self.raw_kv.next_read()
             nz = self._v0_out.next_write()
-            self._antiquant_inline_scale_fp8(raw, nz, None, 0, count, count)
+            self._antiquant_inline_scale_fp8(raw, nz, 0, count, count)
             shape = (D // _NZ_ROW, count * _NZ_ROW)
             stride = ((_GROUP_V0_ROWS + 1) * _NZ_ROW, 1)
             source = from_tensor(nz, layout=make_layout(shape, stride=stride))
@@ -4072,7 +3984,7 @@ class MqsmlaKernel:
             self._wait_shared_v0_credit(credit)
             if replacement_row >= 0:
                 self._refresh_shared_kv(task, tick, geometry, replacement_row)
-            elif const_expr(self.whole_decode):
+            elif const_expr(self.whole_decode and self.has_cmp):
                 # An unchanged prefix needs no refresh. Both producers still
                 # return their credits, even on a skipped or half-sized load.
                 if replacement_row != _KV_UNCHANGED and (task.valid > _TILE_ROWS or self._head_group == 0):
@@ -4119,7 +4031,7 @@ class MqsmlaKernel:
             if const_expr(self.quant_mode == GROUP_QUANT_MODE_2):
                 self._antiquant_page_scale_fp8(raw, nz, None, count)
             else:
-                self._antiquant_inline_scale_fp8(raw, nz, None, 0, count, _GROUP_V0_ROWS)
+                self._antiquant_inline_scale_fp8(raw, nz, 0, count, _GROUP_V0_ROWS)
             source = from_tensor(nz, layout=make_layout(shape, stride=stride))
             mem_copy(tile_slice(rows, shape, (0, half * chunks + chunk)), source)
 
@@ -4135,7 +4047,7 @@ class MqsmlaKernel:
 
     def _use_swa_geometry(self):
         dense_swa = self.quant_mode == GROUP_QUANT_MODE_1 and self._dense_ori and not self.has_cmp
-        return dense_swa and (self.swa_window or self.split_heads)
+        return dense_swa and (self.swa_window or self.split_heads or self.direct_swa)
 
     def _rolling_l1(self):
         return self._shared_v0 and self._cache_dense_window and (self.swa_window or self.whole_decode)
@@ -4524,6 +4436,44 @@ class MqsmlaKernel:
         return replacement_row
 
     @jit
+    def _dequant_local_half(self, kv, raw, kv_l1, half, row, save_first=False):
+        # Dequantize an entire feature row, then publish to the two existing L1 panels.
+        panel = _KV_FEATURES // _NZ_ROW
+        shape = (panel, _GROUP_V0_ROWS * _NZ_ROW)
+        stride = ((_GROUP_V0_ROWS + 1) * _NZ_ROW, 1)
+        chunks = _TILE_ROWS // _GROUP_V0_ROWS
+        for chunk in range_constexpr(chunks):
+            start = chunk * _GROUP_V0_ROWS
+            target = half * _TILE_ROWS + start
+            count = min(_GROUP_V0_ROWS, max(0, kv.valid - target))
+            width = _GROUP_V0_ROWS
+            if const_expr(self._cache_dense_window):
+                width = dtypes.int64(width)
+                target = dtypes.int64(target)
+                if row >= 0:
+                    width = dtypes.int64(1 if const_expr(self.has_cmp) else 2)
+                    count = width
+                    target = row
+            first_chunk = half == 0 and chunk == 0
+            if not self._cache_dense_window or first_chunk or row < 0:
+                nz = self._local_nz[chunk]
+                self._antiquant_inline_scale_fp8(raw, nz, start, count, width)
+                source = from_tensor(nz, layout=make_layout((2 * panel, shape[1]), stride=stride))
+                for feature in range_constexpr(2):
+                    dest = from_tensor(
+                        kv_l1[feature], layout=make_layout((panel, self.tile_n * _NZ_ROW)), data_format="nd")
+                    part = tile_slice(source, shape, (feature, 0))
+                    if const_expr(save_first and first_chunk):
+                        # Cached FD restores the first NZ block of each L1 panel before PV.
+                        mem_copy(self.kv_first_block[feature], part[0:1, 0:_NZ_ROW])
+                    if const_expr(self._cache_dense_window):
+                        columns = width * _NZ_ROW
+                        begin = target * _NZ_ROW
+                        mem_copy(dest[None, begin : begin + columns], part[None, 0:columns])
+                    else:
+                        mem_copy(tile_slice(dest, shape, (0, half * chunks + chunk)), part)
+
+    @jit
     def run_vector_pipeline_step(
         self, delay, tick, draining, kv_l1, geometry=None, gather_tile=None, page_owner=None):
         gather = delay.tap(0)
@@ -4568,18 +4518,18 @@ class MqsmlaKernel:
         if tick >= 1 and kv.n >= 0:
             raw0 = self.raw_kv.next_read()
             raw1 = self.raw_kv.next_read()
-            self.stage_antiquant(kv, raw0, kv_l1[0], 0, 0, replacement_row)
-            if const_expr(self.quant_mode == GROUP_QUANT_MODE_1):
-                self.stage_antiquant(kv, raw0, kv_l1[1], 0, 1, replacement_row)
+            if const_expr(self._local_mode1):
+                self._dequant_local_half(kv, raw0, kv_l1, 0, replacement_row)
                 if not draining:
                     self.gather_quantized(gather, 0, geometry, gather_row, gather_tile)
-                self.stage_antiquant(kv, raw1, kv_l1[0], 1, 0, replacement_row)
+                self._dequant_local_half(kv, raw1, kv_l1, 1, replacement_row)
             else:
+                self.stage_antiquant(kv, raw0, kv_l1[0], 0, 0)
                 self.stage_antiquant(kv, raw1, kv_l1[0], 1, 0)
                 self.stage_antiquant(kv, raw0, kv_l1[1], 0, 1)
                 if not draining:
                     self.gather_quantized(gather, 0, geometry)
-            self.stage_antiquant(kv, raw1, kv_l1[1], 1, 1, replacement_row)
+                self.stage_antiquant(kv, raw1, kv_l1[1], 1, 1)
             kv_l1 = self.next_kv(True)
         elif not draining:
             self.gather_quantized(gather, 0, geometry, gather_row, gather_tile)
@@ -4590,7 +4540,8 @@ class MqsmlaKernel:
 
     @jit
     def _start_inline_row(self, row, batch, limit, cached_batch):
-        # Reuse the table only within a batch on the same AIV.
+        # Local Mode 1 overwrites the table after producing offsets. Its
+        # caller keeps cached_batch invalid so each row reloads the table.
         table, indices = self._cmp_bt, self._cmp_idx
         width = table.shape[1]
         if cached_batch != batch:
@@ -4602,7 +4553,7 @@ class MqsmlaKernel:
         width = self._cmp_bt.shape[1]
         pool = self._pa_phys_cmp
         words = from_tensor(
-            self._inline_offsets, dtype=dtypes.uint32, layout=make_layout((2 * _INLINE_CMP_CAPACITY,)))
+            self._inline_offsets, dtype=dtypes.uint32, layout=make_layout((2 * self._inline_offsets.shape[1],)))
         full = dtypes.int64(0)
         contiguous_pages = pool.shape[1] == 64 and pool.stride[0] == 64 * pool.shape[3]
         offset_fits = pool.shape[0] <= (1 << 26) and width > 0
@@ -4662,7 +4613,8 @@ class MqsmlaKernel:
                         else:
                             self._start_inline_row(m_idx, next_batch, cmp_length, cached_batch)
                         cmp_length = self._finish_inline_row(cmp_length, stop)
-                        cached_batch = next_batch
+                        if const_expr(not self._local_mode1):
+                            cached_batch = next_batch
                         geometry = (next_batch, ori_first, ori_length, cmp_length)
                 physical_tile = n
                 valid = min(self.tile_n, ori_length - n * self.tile_n)
@@ -5216,7 +5168,7 @@ def _run_grouped_mqsmla(
 
     def kernel_for(
         swa_window=False, check_swa_prefix=False, csa_fd_tiles=0, hca_page_bits=0,
-        hca_prefetch=False):
+        hca_prefetch=False, direct_swa=False, row_grid=False):
         cu_q = cu_seqlens_q.view(1, cu_seqlens_q.shape[0])
         cmp_lengths = cmp_len_gm if const_expr(cmp_idx_gm is not None) else None
         views = _query_kernel_views(q_gm, out_gm, sinks_gm, lse_gm, q_gm.shape[0], q_gm.shape[1])
@@ -5233,9 +5185,10 @@ def _run_grouped_mqsmla(
         schedule = _KernelSchedule(
             dense_ori_page_bits=hca_page_bits,
             cached_fd_tiles=cached_fd_tiles or csa_fd_tiles,
-            whole_decode=whole_decode,
+            whole_decode=whole_decode or row_grid,
             swa_window=swa_window,
             check_swa_prefix=check_swa_prefix,
+            direct_swa=direct_swa,
             hca_prefetch=hca_prefetch)
         op = MqsmlaKernel(
             has_cmp=cmp_kv_gm is not None,
@@ -5265,7 +5218,15 @@ def _run_grouped_mqsmla(
                 rows = q_gm.shape[0]
                 batches = cu_seqlens_q.shape[0] - 1
                 row_blocks = blocks // 2 if const_expr(head_bucket > N1) else blocks
-                if batches == 1 and row_blocks < rows and rows <= 2 * (TILE_N - 1) * row_blocks:
+                # Two KV slots cannot amortize a rolling update on a short local schedule.
+                # Retain the SWA geometry and the ordinary vector tail without tracking a window.
+                if head_bucket == N1 and rows <= 2 * row_blocks:
+                    op, args = kernel_for(direct_swa=True)
+                    op[blocks](**args)
+                elif runtime_schedule == _WHOLE_ROW_GRID:
+                    op, args = kernel_for(True, row_grid=True)
+                    op[blocks](**args)
+                elif batches == 1 and row_blocks < rows and rows <= 2 * (TILE_N - 1) * row_blocks:
                     op, args = kernel_for(True, check_swa_prefix=True)
                     op[blocks](**args)
                 else:
@@ -5276,14 +5237,20 @@ def _run_grouped_mqsmla(
             op[blocks](**args)
     elif const_expr(paged_ori and cmp_idx_gm is not None):
         # The exported CSA signature also covers one cached tile per FD owner.
-        if runtime_schedule == 1:
+        if inline_pa and head_bucket > N1 and runtime_schedule == _WHOLE_ROW_GRID:
+            op, args = kernel_for(row_grid=True)
+            op[blocks](**args)
+        elif runtime_schedule == 1:
             op, args = kernel_for(csa_fd_tiles=1)
             op[blocks](**args)
         else:
             op, args = kernel_for()
             op[blocks](**args)
     elif const_expr(paged_ori and cmp_kv_gm is not None and cmp_idx_gm is None):
-        if dense_ori_page_bits == 1:
+        if whole_decode and head_bucket > N1 and dense_ori_page_bits == _DENSE_DECODE_PAGE_BITS:
+            op, args = kernel_for(hca_page_bits=_DENSE_DECODE_PAGE_BITS)
+            op[blocks](**args)
+        elif dense_ori_page_bits == 1:
             op, args = kernel_for(hca_page_bits=1)
             op[blocks](**args)
         elif dense_ori_page_bits == _DENSE_PREFILL_ORI_PAGE_BITS:
@@ -5670,9 +5637,10 @@ def _grouped_workspace(
             return None
         # A single owner can compact a whole candidate row before its first
         # CMP gather. Small decodes may instead take the cached FD route.
+        capacity = _SHARED_CMP_CAPACITY if split_heads else _INLINE_CMP_CAPACITY
         local_cmp = (
             inline_pa and has_ori and not consistent and rows > 8
-            and mask == 3 and indices.shape[-1] <= _INLINE_CMP_CAPACITY)
+            and mask == 3 and indices.shape[-1] <= capacity)
         if mode2 or (mask != 0 and not local_cmp):
             # Reserve the final 32-byte block for the count. Keep DMA rows aligned.
             columns = (indices.shape[-1] + TILE_N - 1) // TILE_N * TILE_N
@@ -5786,6 +5754,20 @@ def _grouped_schedule(call: _AttentionInputs, blocks, split_heads, consistent, i
             call.cmp_block_table.shape[1] * cmp_kv.shape[1],
             ori_win_left,
             ori_win_right))
+    # For short, causal decode the cost of reducing partial rows exceeds
+    # the benefit of spreading a row over more than one pair of blocks.
+    sliding_window = call.ori_mask_mode == 4 and bounded_window and window_size == TILE_N
+    if paged_hca and split_heads and sliding_window:
+        small_pages = ori_kv.shape[1] == cmp_kv.shape[1] == (1 << _DENSE_DECODE_PAGE_BITS)
+        short_decode = q.shape[0] <= min(16 * batches, row_blocks * _WHOLE_ROW_QUERIES_PER_CORE)
+        capacity = cmp_kv.shape[1] * call.cmp_block_table.shape[1]
+        # Keep FD for very small batches when the CMP side spans many tiles.
+        fits = capacity <= (_TILE_ROWS if q.shape[0] < row_blocks else 8 * TILE_N)
+        if small_pages and short_decode and fits:
+            cached_fd_tiles = 0
+            whole_decode = True
+            if q.shape[0] >= row_blocks and capacity <= _TILE_ROWS:
+                dense_ori_page_bits = _DENSE_DECODE_PAGE_BITS
     if n1 > N1 and not split_heads:
         cached_fd_tiles, whole_decode = 0, False
     variant = _Variant(
@@ -5805,7 +5787,6 @@ def _grouped_schedule(call: _AttentionInputs, blocks, split_heads, consistent, i
     # Two alternating KV slots can first reuse a window on the third query.
     # TND pools are validated as contiguous and use physical token prefixes.
     dense_swa = quant_mode == GROUP_QUANT_MODE_1 and dense_ori and not has_cmp
-    sliding_window = call.ori_mask_mode == 4 and bounded_window and window_size == TILE_N
     use_swa_window = (
         dense_swa and not consistent and sliding_window
         and q.shape[0] >= 3 * batches
@@ -5824,6 +5805,21 @@ def _grouped_schedule(call: _AttentionInputs, blocks, split_heads, consistent, i
         dense_ori_page_bits,
         cached_fd_tiles if runtime_csa_fd else int(use_swa_window or use_hca_prefetch))
 
+    # A short multi-batch window has a single ORI tile per query. Leave the
+    # single-batch growing prefix and long prefill on their existing paths.
+    balanced = row_blocks <= q.shape[0] <= row_blocks * _WHOLE_ROW_QUERIES_PER_CORE
+    if split_heads and balanced and layout_kv == "PA_BBND":
+        if use_swa_window and batches > 1:
+            return compiled, (dense_ori_page_bits, _WHOLE_ROW_GRID)
+
+    # Local causal compaction already assigns the complete row to one pair.
+    # Omit FD bookkeeping while keeping the sparse empty-row checks.
+    if runtime_csa_fd and split_heads and inline_pa:
+        local_row = call.cmp_mask_mode == 3 and call.cmp_sparse_indices.shape[-1] <= _SHARED_CMP_CAPACITY
+        eligible = call.ori_mask_mode == 4 and bounded_window and not consistent
+        compact = local_row and q.shape[0] > 8
+        if eligible and balanced and compact:
+            schedule = (dense_ori_page_bits, _WHOLE_ROW_GRID)
     return compiled, schedule
 
 
