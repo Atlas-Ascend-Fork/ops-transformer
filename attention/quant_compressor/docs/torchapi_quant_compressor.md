@@ -120,7 +120,7 @@ cann_ops_transformer.quant_compressor(
 | state_cache | Tensor | 必选 | kv_state和score_state的历史数据，对应公式中的 $\left[kv\_state, score\_state\right]$。支持0轴非连续，数据格式支持ND。计算后 kv_state 和 score_state 会原位更新到此 Tensor。 | FLOAT32 | [block_num, block_size, 2\*coff\*D]，要求block_num>0 |
 | ape | Tensor | 必选 | positional biases，对应公式中的 $Ape$。不支持非连续，数据格式支持ND。 | FLOAT32 | [cmp_ratio,coff\*D] |
 | quant_mode | int | 必选 | 量化模式。取值范围为[1]，1表示A8W8_A_HIFP8_PER_TENSOR_W_HIFP8_PER_CHANNEL（HIFLOAT8输入，x按per-tensor缩放、wkv/wgate按per-channel缩放反量化）。 | - | - |
-| cmp_ratio | int | 必选 | 数据压缩率。取值范围为[2, 128]内的整数。 | - | - |
+| cmp_ratio | int | 必选 | 数据压缩比。取值范围为[2, 128]内的整数。 | - | - |
 | x_descale | Tensor | 可选 | x的反量化缩放因子，per-tensor缩放。quant_mode=1时必选。不支持非连续，数据格式支持ND。 | FLOAT32 | [1,] |
 | wkv_descale | Tensor | 可选 | wkv的反量化缩放因子，per-channel缩放，通道数为coff\*D。quant_mode=1时必选。不支持非连续，数据格式支持ND。 | FLOAT32 | [coff\*D,] |
 | wgate_descale | Tensor | 可选 | wgate的反量化缩放因子，per-channel缩放，通道数为coff\*D。quant_mode=1时必选。不支持非连续，数据格式支持ND。 | FLOAT32 | [coff\*D,] |
@@ -135,7 +135,7 @@ cann_ops_transformer.quant_compressor(
 
 | 参数名 | 参数类型 | 可选/必选 | 描述 | 数据类型 | 维度（shape） |
 | ---- | ---- | ---- | ---- | ---- | ---- |
-| cmp_kv | Tensor | 必选 | 压缩后的数据。不支持非连续，数据格式支持ND；尾部不足一个完整压缩组的pad行内容未定义（算子不写入，保留调用前内存内容），调用方应只消费有效的压缩行。<br>当x的shape为[B,S,H]时，输出拼接：(\<batch0\>compressed_tokens+pad0) + (\<batch1\>compressed_tokens+pad1) + ... +  (\<batchN\>compressed_tokens+padN)；<br>当x的shape为[T,H]时，输出拼接：\<batch0\>compressed_tokens + \<batch1\>compressed_tokens + ... + \<batchN\>compressed_tokens + pad。<br>输出有效范围：compressed_tokens[n]=(start_pos[n]+Seqlen[n])/cmp_ratio-start_pos[n]/cmp_ratio，其中，Seqlen表示不同Batch中的有效token数。BSH 布局时，每 batch 的有效结果位于输出的前 compressed_tokens[n] 行；TH 布局时，按 batch 顺序连续拼接，总有效范围为前 sum(compressed_tokens[n]) 行。输出分配容量中其余尾行算子不写入。 | bfloat16 | x=[B,S,H]：[B,ceil(S/cmp_ratio),D]<br>x=[T,H]：[min(T,T//cmp_ratio+B),D] |
+| cmp_kv | Tensor | 必选 | 压缩后的数据。不支持非连续，数据格式支持ND；尾部不足一个完整压缩组的pad行内容未定义（算子不写入，保留调用前内存内容），调用方应只消费有效的压缩行。<br>当x的shape为[B,S,H]时，输出拼接：(\<batch0\>compressed_tokens+pad0) + (\<batch1\>compressed_tokens+pad1) + ... +  (\<batchN\>compressed_tokens+padN)；<br>当x的shape为[T,H]时，输出拼接：\<batch0\>compressed_tokens + \<batch1\>compressed_tokens + ... + \<batchN\>compressed_tokens + pad。<br>输出有效范围：compressed_tokens[n]=(start_pos[n]+Seqlen[n])/cmp_ratio-start_pos[n]/cmp_ratio，其中，Seqlen表示不同Batch中的有效token数。BSH 布局时，每Batch的有效结果位于输出的前 compressed_tokens[n] 行；TH布局时，按Batch顺序连续拼接，总有效范围为前 sum(compressed_tokens[n]) 行。输出分配容量中其余尾行算子不写入。 | bfloat16 | x=[B,S,H]：[B,ceil(S/cmp_ratio),D]<br>x=[T,H]：[min(T,T//cmp_ratio+B),D] |
 
 ## 约束说明
 
@@ -143,7 +143,7 @@ cann_ops_transformer.quant_compressor(
 
 - 该接口支持单算子模式和npugraph_ex图模式（aclgraph）调用。
 
-- x参数维度含义：B（Batch Size）表示输入样本批量大小；S（Sequence Length）表示输入样本序列长度、H（Head Size）表示hidden层的大小、D（Head Dim）表示hidden层的最小单元大小、T表示所有Batch输入样本序列长度的累加和。
+- x参数维度含义：B（Batch size）表示输入样本批量大小、S（Sequence Length）表示输入样本序列长度、H（Head Size）表示hidden层的大小、D（Head Dim）表示hidden层的最小单元大小、T表示所有Batch输入样本序列长度的累加和。
 
 - 该接口支持B、S泛化，且存在如下场景限制：
   - 部分长序列场景下，如果计算量过大可能会导致出现超过NPU内存的报错，注：这里计算量会受x输入shape的影响，值越大计算量越大。典型的长序列（即B、S的乘积或T较大）场景包括但不限于：
@@ -189,14 +189,14 @@ cann_ops_transformer.quant_compressor(
 - 支持block_size为1~1024。
 - quant_mode取值为1（A8W8_A_HIFP8_PER_TENSOR_W_HIFP8_PER_CHANNEL），此时x_descale、wkv_descale、wgate_descale为必选输入。其中x_descale shape为[1,]（per-tensor缩放），wkv_descale、wgate_descale shape为[coff\*D,]（per-channel缩放）。
 - 支持如下三种典型组合场景：
-  - C4A: D=512, coff=2, cmp_ratio=4;
-  - C4Li: D=128, coff=2, cmp_ratio=4;
-  - C128A: D=512, coff=1, cmp_ratio=128;
+  - C4A: D=512, coff=2, cmp_ratio=4。
+  - C4Li: D=128, coff=2, cmp_ratio=4。
+  - C128A: D=512, coff=1, cmp_ratio=128。
 
 ## 确定性计算
 
 - 默认支持确定性计算。
-- batch一致性：通过torch_npu.npu.set_deterministic_level()设置确定性级别为3开启batch一致性，开启后可以满足计算结果和所在批次大小和所在批次位置无关。
+- batch一致性：通过torch_npu.npu.set_deterministic_level()设置确定性级别为3开启batch一致性，开启后可以保证计算结果和所在批次大小和所在批次位置无关。
 
 ## 调用示例
 

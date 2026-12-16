@@ -57,7 +57,7 @@
   output=\sum_{0}^{\left \lfloor \frac{K}{blockSize=32} \right \rfloor}(AllGather(x1)@x2*(AllGather(x1\_scale)*x2\_scale)) + bias
   $$
 
-  `bias`为可选累加项，输出形状为`(M * rank_size, N)`，其中 rankSize 为参与allgather matmul计算的卡数。
+  `bias`为可选累加项，输出形状为`(M * rank_size, N)`，其中 rankSize 为参与AllGather MatMul计算的卡数。
 
 ## 函数原型
 
@@ -85,7 +85,7 @@ cann_ops_transformer.all_gather_quant_matmul(
 
 | 参数名             | 参数类型     | 可选/必选 | 描述                                                                                                                                                                                                                                                                                  | 数据类型                                                                                 | 数据格式       | 维度（shape）              |
 | ------------------ | ------------ | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- | -------------- | ------------------------ |
-| `x1`             | Tensor       | 必选      | 左矩阵，对应各卡本地的`x1[M, K]`，不支持`.t()`等转置视图。MXFP4场景以uint8打包存储（2个fp4占1字节），实际传入的K轴大小为`K/2`，需配合`x1_dtype=296`（`float4_e2m1`）。                                                                                                                                                   | `float8_e4m3fn`、`float8_e5m2`、`float4_e2m1` | ND             | `(M, K)`               |
+| `x1`             | Tensor       | 必选      | 左矩阵，对应各卡本地的`x1[M, K]`，不支持`.t()`等转置视图。MXFP4场景以uint8打包存储（2个FP4占1字节），实际传入的K轴大小为`K/2`，需配合`x1_dtype=296`（`float4_e2m1`）。                                                                                                                                                   | `float8_e4m3fn`、`float8_e5m2`、`float4_e2m1` | ND             | `(M, K)`               |
 | `x2`             | Tensor       | 必选      | 右矩阵，对应公式中X2，需以转置视图（非连续Tensor）传入，即先构造`(N, K)`再`.t()`。MXFP4场景以uint8打包存储，实际传入的K轴大小为`K/2`，需配合`x2_dtype=296`（`float4_e2m1`），且`x1`/`x2`必须同为FP4。                                                                                                                                | `float8_e4m3fn`、`float8_e5m2`、`float4_e2m1` | ND             | `(N, K)`               |
 | `group`          | ProcessGroup | 必选      | distributed通信域，用于AllGather通信。                                                                                                                                                                                                                                          | -                                                                                        | -              | -                        |
 | `bias`           | Tensor       | 可选      | 偏置项，矩阵乘后累加；默认值为`None`，传入`None`时不叠加偏置。                                                                                                                                                                                                                    | `float32`                                                                        | ND             | `(N,)`                 |
@@ -125,7 +125,7 @@ cann_ops_transformer.all_gather_quant_matmul(
 - `group_sizes`在MX场景仅支持`[1, 1, 32]`（显式传入或自动推导结果均须满足）。`group_sizes`可以表示为`[groupSizeM, groupSizeN, groupSizeK]`。当该list中有1个或多个为0时，会根据x1/x2/x1Scale/x2Scale输入shape重新设置groupSizeM、groupSizeN、groupSizeK用于计算。设置原理：`x1_scale`/`x2_scale`为3维，shape为`(dim0, ceil(K/64), 2)`，其中第0维（dim0）对应M（或N）轴，第1维（dim1，即`ceil(K/64)`）为K轴分组数，第2维（dim2，即`2`）为每组内scale数。如果groupSizeM=0，表示m方向量化分组值由接口推导，推导公式为`groupSizeM = x1.M / x1_scale.dim0`（需保证x1.M能被x1_scale.dim0整除），其中x1.M与x1 shape中的M一致，x1_scale.dim0为x1Scale shape第0维（其值为M）；如果groupSizeK=0，表示k方向量化分组值由接口推导，推导公式为`groupSizeK = x1.K / (x1_scale.dim1 × x1_scale.dim2)`（需保证x1.K能被`x1_scale.dim1 × x1_scale.dim2`整除），其中x1.K与x1 shape中的K一致，`x1_scale.dim1 × x1_scale.dim2`为x1Scale shape第1维与第2维的乘积（即`ceil(K/64) × 2`，表示k方向scale元素总数）；如果groupSizeN=0，表示n方向量化分组值由接口推导，推导公式为`groupSizeN = x2.N / x2_scale.dim0`（需保证x2.N能被x2_scale.dim0整除），其中x2.N与x2 shape中的N一致，x2_scale.dim0为x2Scale shape第0维（其值为N）。
 - 通信域`group`名称长度需在`[1, 128)`范围内。
 - 通信buffer大小约束：本算子使用HCCL内置通信buffer完成AllGather通信，该buffer大小由环境变量`HCCL_BUFFSIZE`（单位MB，不配置时默认200MB，传入到框架层时会分配两倍，为400MB）控制。要求`通信数据总量 + 2MB <= HCCL_BUFFSIZE * 2`，其中通信数据总量为`rank_size * M * (K*sizeof(x1_dtype) + ceil(K / 64) * 2) + 2MB`，其中`sizeof(x1_dtype)`在FP8场景为1字节、FP4场景为0.5字节。可通过`export HCCL_BUFFSIZE=<取值>`设置所需`HCCL_BUFFSIZE`环境变量。
-- 当前仅支持MX量化场景
+- 当前仅支持MX量化场景。
 
 ## 确定性计算
 

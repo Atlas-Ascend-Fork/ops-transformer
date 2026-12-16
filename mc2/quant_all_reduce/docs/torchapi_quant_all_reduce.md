@@ -228,6 +228,7 @@ cann_ops_transformer.ops.quant_all_reduce(
             nprocs=world_size,
         )
     ```
+
   <!-- end id7 -->
 
 - 图模式调用：
@@ -307,4 +308,5 @@ cann_ops_transformer.ops.quant_all_reduce(
             nprocs=world_size,
         )
     ```
+
   <!-- end id8 -->

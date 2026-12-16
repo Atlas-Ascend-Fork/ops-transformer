@@ -112,7 +112,7 @@ cann_ops_transformer.flash_kda(
 | --- | --- | --- | --- | --- | --- | --- |
 | cu_seqlens | Tensor | 可选 | 序列长度累积和，默认`None`。TND布局必传，首项为0、严格递增且末项等于总token数`T`；BNSD/BSND布局必须为`None`。 | int32 | ND | `(B+1,)` |
 | seqused | Tensor | 可选 | 每条序列的有效长度，默认`None`。BNSD/BSND布局可省略或传`None`，表示各序列使用完整存储长度`S`（`seqlens`）；提供时须满足`0 < seqused[i] <= S`。TND布局必须为`None`，不能与`cu_seqlens`同时传入。 | int32 | ND | `(B,)` |
-| batch_size | int | 必选 | 序列数`B`，无默认值。定长布局为Q/K/V的batch维大小；TND布局为`cu_seqlens.numel()-1`。 | - | - | - |
+| batch_size | int | 必选 | 序列数`B`，无默认值。定长布局为Q/K/V的Batch维大小；TND布局为`cu_seqlens.numel()-1`。 | - | - | - |
 | nheads_qk | int | 必选 | Q/K的head数`Nqk`，无默认值，须满足`1 <= Nqk <= Nv`。 | - | - | - |
 | nheads_v | int | 必选 | V的head数`Nv`，无默认值，须满足`Nv <= 96`且`Nv % Nqk == 0`。 | - | - | - |
 | seqlens | int | 必选 | 存储长度，无默认值。BNSD、BSND布局传定长存储长度`S`，TND布局传紧凑存储总长度`T`；不能用最大有效序列长度替代存储长度。 | - | - | - |
@@ -184,7 +184,7 @@ cann_ops_transformer.flash_kda(
 - 空张量支持情况：所有参与计算的输入张量（包括`flash_kda_metadata`与`flash_kda`的张量输入）均不支持空张量（任意维度为0或元素数为0），传入空张量会校验报错。未提供可选张量参数时应传入`None`。
 - 在同一NPU上准备输入和metadata，调用前设置当前设备；Meta张量仅用于输出规格推导。
 - 长度参数按布局互斥。TND必须提供`cu_seqlens`，首项为0、严格递增且末项等于`T`，`seqused`必须为`None`。BNSD/BSND的`cu_seqlens`必须为`None`；`seqused=None`表示各序列使用完整存储长度`S`，提供时须满足`0 < seqused[i] <= S`。
-- metadata必须与本次调用的布局、存储维度、head数、有效长度、运行模式和设备一致。上述条件变化后重新生成；不得跨设备或跨实现版本复用。定长布局的`seqlens`始终传`S`，TND始终传`T`。
+- metadata必须与本次调用的布局、存储长度、head数、有效长度、运行模式和设备一致。上述条件变化后重新生成；不得跨设备或跨实现版本复用。定长布局的`seqlens`始终传`S`，TND始终传`T`。
 - 前向输出及缓存的训练/推理协议由`torch.is_inference_mode_enabled()`决定。推理应使用`torch.inference_mode()`并设置`enable_grad=False`；`torch.no_grad()`不会切换为推理协议。训练使用`enable_grad=True`，`disable_recompute=False`保存必要缓存并在反向时重计算，取`True`时保存额外缓存。
 - 自动求导使用`flash_kda`：开启梯度记录且至少一个输入需要梯度时，其内部保存反向缓存并调用FlashKDAGrad；不支持二阶梯度。训练场景的反向相关约束请参考[FlashKDAGrad约束说明](../../flash_kda_grad/docs/torchapi_flash_kda_grad.md#约束说明)。
 - 未启用`use_gate_in_kernel`（即`use_gate_in_kernel=False`）时，`g`必须为`float32`且直接表示单步log gate，不支持传入`A_log`、`dt_bias`或`lower_bound`（传入非`None`值会被校验拦截报错）。未启用`use_beta_sigmoid_in_kernel`（即`use_beta_sigmoid_in_kernel=False`）时，`beta`必须为`float32`且直接表示更新系数，此时`allow_neg_eigval`必须为`False`。

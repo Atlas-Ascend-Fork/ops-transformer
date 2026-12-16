@@ -63,8 +63,8 @@
 
 > [!NOTE]
 >
-> B（Batch）表示输入样本批量大小、S（Seq-Length）表示输入样本序列长度、N（Head-Num）表示多头数、D（Head-Dim）表示隐藏层最小的单元尺寸head_dim，num_tokens = B × S。
-> num_blocks表示KV cache分块总数，block_size表示每个分块包含的token数，num_slots = num_blocks × block_size表示cache可容纳的总token数。
+> B（Batch）表示输入样本批量大小、S（Seq-Length）表示输入样本序列长度、N（Head-Num）表示注意力头数、D（Head-Dim）表示隐藏层最小的单元尺寸head_dim，num_tokens = B × S。
+> num_blocks表示KV Cache分块总数，block_size表示每个分块包含的token数，num_slots = num_blocks × block_size表示cache可容纳的总token数。
 
 ## 函数原型
 
@@ -111,10 +111,10 @@ cann_ops_transformer.scatter_pa_kv_cache_with_k_scale(
 - key_scale是两维Tensor，shape为\[num_tokens, num_head\]，尾轴可以不连续。
 - key_scale_cache是四维Tensor，shape为\[num_blocks, num_head, block_size, 1\]，最后一维必须为1，尾轴必须连续。
 - num_tokens表示当前需要更新到cache中的token数量，num_tokens = batch * seq_len。
-- num_blocks表示KV cache分块的总数，block_size表示每个分块包含的token数。
+- num_blocks表示KV Cache分块的总数，block_size表示每个分块包含的token数。
 - num_head表示注意力头数，k_head_size和v_head_size分别表示key和value的头维度大小。
 - 空Tensor支持说明：在维度、dtype、cache_layout等前置检查通过的前提下，底层aclnn接口的workspace查询阶段存在以下空输入提前成功返回分支，此时调用返回成功且不更新缓存内容：
-  - slot_mapping为空Tensor；
+  - slot_mapping为空Tensor。
   - key与key_cache、value与value_cache、key_scale与key_scale_cache三组中，每组输入或对应缓存至少一个为空Tensor。
   其余空Tensor组合不属于该成功分支，将被视为不支持空Tensor。
 

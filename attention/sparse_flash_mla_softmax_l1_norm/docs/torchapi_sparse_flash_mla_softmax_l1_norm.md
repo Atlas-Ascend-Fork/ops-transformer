@@ -122,9 +122,9 @@ cann_ops_transformer.sparse_flash_mla_softmax_l1_norm(
 | sparse_indices | Tensor | 可选 | 稀疏场景下选择的k中权重较高的注意力索引。与q的B/S1保持一致，N2=1，K支持泛化。 | int32 | (B,S1,N2,K)、(T1,N2,K) |
 | cu_seqlens_q | Tensor | 可选 | 每个Batch中q的有效token数的累加和形式。`layout_q`为TND时该参数必传，长度与B+1保持一致，累加和与T1保持一致。 | int32 | (B+1,) |
 | cu_seqlens_k | Tensor | 可选 | 每个Batch中k的有效token数的累加和形式。`layout_k`为TND时该参数必传，长度与B+1保持一致，累加和与T2保持一致。 | int32 | (B+1,) |
-| seqused_q | Tensor | 可选 | 表示不同batch中q实际参与运算的token数。 | int32 | (B,) |
-| seqused_k | Tensor | 可选 | 表示不同batch中k实际参与运算的token数。 | int32 | (B,) |
-| cmp_residual_k | Tensor | 可选 | 表示每个batch S2 // cmp_ratio后的余数。当k不为空且mask_mode=3时必须传入。 | int32 | (B,) |
+| seqused_q | Tensor | 可选 | 表示不同Batch中q实际参与运算的token数。 | int32 | (B,) |
+| seqused_k | Tensor | 可选 | 表示不同Batch中k实际参与运算的token数。 | int32 | (B,) |
+| cmp_residual_k | Tensor | 可选 | 表示每个Batch S2 // cmp_ratio后的余数。当k不为空且mask_mode=3时必须传入。 | int32 | (B,) |
 | topk_length | Tensor | 可选 | 表示每行q对应的k实际可选的topk长度。mask_mode=0且sparse_indices不为空时需要传，且必须为准确值。 | int32 | (B,S1,N2)、(T1,N2) |
 | metadata | Tensor | 必选 | 表示tiling下沉的AI CPU算子输出结果，由`sparse_flash_mla_softmax_l1_norm_metadata`算子生成。 | int32 | (64,) |
 | softmax_scale | float | 可选 | 表示缩放系数，默认值为1.0。推荐值：sqrt(head_dim)的倒数。 | float32 | - |
@@ -143,9 +143,9 @@ cann_ops_transformer.sparse_flash_mla_softmax_l1_norm(
 | head_dim | int | 必选 | 表示头的维度（即D）。A2/A3支持256或512，A5仅支持512。 | int | - |
 | cu_seqlens_q | Tensor | 可选 | 表示每个Batch中q的有效token数的累加和形式，当`layout_q`为TND时该参数必传，累加和与T1保持一致。 | int32 | (B+1,) |
 | cu_seqlens_k | Tensor | 可选 | 表示每个Batch中k的有效token数的累加和形式，当`layout_k`为TND时该参数必传，累加和与T2保持一致。 | int32 | (B+1,) |
-| seqused_q | Tensor | 可选 | 表示不同batch中q实际参与运算的token数。 | int32 | (B,) |
-| seqused_k | Tensor | 可选 | 预留接口参数，表示不同batch中k实际参与运算的token数，当前kernel路径暂不使用。 | int32 | (B,) |
-| cmp_residual_k | Tensor | 可选 | 预留接口参数，表示不同batch中k的sequence length与cmpRatio相关的残差，当前kernel路径暂不使用。 | int32 | (B,) |
+| seqused_q | Tensor | 可选 | 表示不同Batch中q实际参与运算的token数。 | int32 | (B,) |
+| seqused_k | Tensor | 可选 | 预留接口参数，表示不同Batch中k实际参与运算的token数，当前kernel路径暂不使用。 | int32 | (B,) |
+| cmp_residual_k | Tensor | 可选 | 预留接口参数，表示不同Batch中k的sequence length与cmpRatio相关的残差，当前kernel路径暂不使用。 | int32 | (B,) |
 | topk_length | Tensor | 可选 | 表示每行q对应的k实际可选的topk长度。 | int32 | (B,S1,N2)、(T1,N2) |
 | batch_size | int | 可选 | 表示输入样本批量大小（即B），默认值为None（BSND场景需传正数，TND场景可为None自动推导）。 | int | - |
 | max_seqlen_q | int | 可选 | 表示q的最大序列长度，默认值为None，BSND场景必须为正数。 | int | - |

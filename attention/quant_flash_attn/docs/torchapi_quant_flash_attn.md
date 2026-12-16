@@ -57,7 +57,7 @@
   <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>支持 INT8 全量化 MHA/GQA，输入 Q/K/V 为 INT8，输出为 BFLOAT16，KV 支持 BNSD、BSND、TND 和分页布局。
   <!-- end id8 -->
 
-  `quant_flash_attn_metadata`是`quant_flash_attn`的元数据生成接口，用于在主算子执行前生成metadata。metadata记录AI Core/AIV Core的任务切分结果，使用metadata时的典型调用流程如下：
+  `quant_flash_attn_metadata`是`quant_flash_attn`的元数据生成接口，用于在主算子执行前生成metadata。metadata记录AI Core/AIV Core的任务切分数据，使用metadata时的典型调用流程如下：
 
   1. 准备`q`、`k`、`v`等输入。
   2. 调用`quant_flash_attn_metadata`生成`metadata`。
@@ -130,6 +130,7 @@ cann_ops_transformer.ops.quant_flash_attn_metadata(
     is_grad_enabled=False
 ) -> Tensor
 ```
+
 <!-- end id9 -->
 
 ```python
@@ -204,12 +205,12 @@ cann_ops_transformer.ops.quant_flash_attn(
 | KV_N |                                                               输入k/v tensor的头数，对应k/v shape中的N                                                               |
 |  Q_S |                                                                输入q tensor的序列长度，对应q shape中的S                                                                |
 | KV_S |                                                              输入k/v tensor的序列长度，对应k/v shape中的S                                                              |
-|  Q_T |                                                                  输入q tensor所有batch序列长度的累加和                                                                 |
-| KV_T |                                                                 输入k/v tensor所有batch序列长度的累加和                                                                |
+|  Q_T |                                                                  输入q tensor所有Batch序列长度的累加和                                                                 |
+| KV_T |                                                                 输入k/v tensor所有Batch序列长度的累加和                                                                |
 |   D   |                                                        输入q/k tensor最小的单元尺寸headdim                                                        |
 |   D_v   |     输入v tensor以及输出attn_out隐藏层最小的单元尺寸headdim（默认与D相同，仅支持D=192，D_v=128一种不等长场景）          |
 |   Bs  |                                                               Paged Attention场景下的KV cache的块大小                                                              |
-|   Bn  | Paged Attention场景下KV cache的块数。在k/v的shape中Bn为KV cache物理存储的总块数，Bn = Σ ⌈各batch KV序列长度 / Bs⌉；在block_table的shape中Bn为单个batch的最大块数，Bn = max ⌈各batch KV序列长度 / Bs⌉ |
+|   Bn  | Paged Attention场景下KV cache的块数。在k/v的shape中Bn为KV cache物理存储的总块数，Bn = Σ ⌈各Batch KV序列长度 / Bs⌉；在block_table的shape中Bn为单个batch的最大块数，Bn = max ⌈各Batch KV序列长度 / Bs⌉ |
 
 ## 参数说明
 
@@ -225,9 +226,9 @@ cann_ops_transformer.ops.quant_flash_attn(
 | quant_mode        | int/QuantMode | 必选    | 量化模式，支持传入枚举或对应 int 值，枚举定义见「quant_mode 枚举」                                        | INT32  | -    | -      | -         |
 | cu_seqlens_q     | Tensor        | 可选    | Q的累积序列长度，用于处理变长序列，第一个元素必须为0                                                       | INT32  | ND   | (B+1,) | ×         |
 | cu_seqlens_kv    | Tensor        | 可选    | KV的累积序列长度，用于处理变长序列，第一个元素必须为0                                                      | INT32  | ND   | (B+1,) | ×         |
-| seqused_q         | Tensor        | 可选    | 指定q中每batch实际使用的序列长度，截断冗余运算                                                          | INT32  | ND   | (B,)   | ×         |
-| seqused_kv        | Tensor        | 可选    | 指定kv中每batch实际使用的序列长度，截断冗余运算                                                         | INT32  | ND   | (B,)   | ×         |
-| batch_size        | int           | 可选    | batch大小。若未传入，则从cu_seqlens_q或seqused_q推导。默认值为None                               | INT32  | -    | -      | -         |
+| seqused_q         | Tensor        | 可选    | 指定q中每Batch实际使用的序列长度，截断冗余运算                                                          | INT32  | ND   | (B,)   | ×         |
+| seqused_kv        | Tensor        | 可选    | 指定kv中每Batch实际使用的序列长度，截断冗余运算                                                         | INT32  | ND   | (B,)   | ×         |
+| batch_size        | int           | 可选    | Batch大小。若未传入，则从cu_seqlens_q或seqused_q推导。默认值为None                               | INT32  | -    | -      | -         |
 | max_seqlen_q     | int           | 可选    | 指定查询q序列的长度上限                                                                      | INT32  | -    | -      | -         |
 | max_seqlen_kv    | int           | 可选    | 指定键k和值v序列的长度上限                                                                    | INT32  | -    | -      | -         |
 | head_dim_v       | int           | 可选    | v的每个注意力头维度，默认值为None（等价于head_dim）。当前仅支持传None、与head_dim相等的值，或当head_dim=192时传128（即D=192、D_v=128的非对称组合）；其余值会拦截                    | INT32  | -    | -      | -         |
@@ -254,13 +255,13 @@ cann_ops_transformer.ops.quant_flash_attn(
 | block_table         | Tensor        | 可选    | 用于分块注意力计算中的块索引映射                                     | int32                   | ND   | (B, Bn)                                                                                                            | ×         |
 | cu_seqlens_q       | Tensor        | 可选    | Q的累积序列长度，用于处理变长序列，第一个元素必须为0                          | int32                   | ND   | (B+1,)                                                                                                             | ×         |
 | cu_seqlens_kv      | Tensor        | 可选    | KV的累积序列长度，用于处理变长序列，第一个元素必须为0                         | int32                   | ND   | (B+1,)                                                                                                             | ×         |
-| seqused_q           | Tensor        | 可选    | 指定每batch中实际使用的序列长度，截断冗余运算                            | int32                   | ND   | (B,)                                                                                                               | ×         |
-| seqused_kv          | Tensor        | 可选    | 指定每batch中实际使用的序列长度，截断冗余运算                            | int32                   | ND   | (B,)                                                                                                               | ×         |
+| seqused_q           | Tensor        | 可选    | 指定每Batch中实际使用的序列长度，截断冗余运算                            | int32                   | ND   | (B,)                                                                                                               | ×         |
+| seqused_kv          | Tensor        | 可选    | 指定每Batch中实际使用的序列长度，截断冗余运算                            | int32                   | ND   | (B,)                                                                                                               | ×         |
 | p_scale             | Tensor        | 可选    | P的量化参数                                               | float32                 | ND   | (1,)                                                                                                               | ×         |
 | sinks                | Tensor        | 可选    | sink场景下的可学习输入tensor。仅DAV_3510且quant_mode为MXFP8/GQA FP8/HIF8时支持；传None表示不启用sink | float32                 | ND   | (Q_N,)                                                                                                            | ×         |
 | attn_mask           | Tensor        | 可选    | 掩码矩阵                                                 | int8                    | ND   | (2048, 2048)                                                                                                       | ×         |
-| metadata             | Tensor        | 可选    | `quant_flash_attn_metadata`生成的任务切分结果，传入后可优化调度        | int32                   | ND   | (2, max_schedule_size)                                                                                             | ×         |
-| v_tail               | Tensor        | 可选    | BF16高精V尾块；默认None，启用时与另外两个尾块参数一起传入                    | bfloat16                | ND   | 见「V高精尾块参数组」                                                                                                        | 见下文       |
+| metadata             | Tensor        | 可选    | `quant_flash_attn_metadata`生成的任务切分数据，传入后可优化调度        | int32                   | ND   | (2, max_schedule_size)                                                                                             | ×         |
+| v_tail               | Tensor        | 可选    | BFLOAT16高精V尾块；默认None，启用时与另外两个尾块参数一起传入                    | bfloat16                | ND   | 见「V高精尾块参数组」                                                                                                        | 见下文       |
 | block_table_tail     | Tensor        | 可选    | 高精尾块独立块表，索引v_tail的第0维；默认None                         | int32                   | ND   | (B, Bt)                                                                                                            | ×         |
 | seqused_v_tail       | Tensor        | 可选    | 每个batch的有效V尾块长度；默认None                               | int32                   | ND   | (B,)                                                                                                               | ×         |
 | softmax_scale       | float         | 可选    | 可显式设置缩放因子，覆盖默认计算                                     | float32                 | -    | -                                                                                                                  | -         |
@@ -295,8 +296,8 @@ cann_ops_transformer.ops.quant_flash_attn(
 <!-- npu="950" id17 -->
 **<term>Ascend 950PR&950DT系列产品</term>**
 
-- 参数cu_seqlens_q、cu_seqlens_kv、seqused_q、seqused_kv、block_table、block_table_tail、seqused_v_tail及attn_mask属于tensor。由于算子在Tiling阶段无法获取tensor的具体数值，tiling侧不对值进行校验，正确性需要用户自行保证。若上述参数传入非法值，会触发未定义行为（精度问题、非法内存访问导致的程序崩溃等）。
-- quant_flash_attn_metadata和quant_flash_attn的入参在调用时应该保持一致。由于算子分为两个接口分段调用，算子无法自行校验，正确性需要由客户自行保证。若接口传入参数不一致，会发生未定义行为（精度问题、非法内存访问导致的程序崩溃等）。
+- 参数cu_seqlens_q、cu_seqlens_kv、seqused_q、seqused_kv、block_table、block_table_tail、seqused_v_tail及attn_mask属于tensor。由于算子在Tiling阶段无法获取tensor的具体数值，Tiling侧不对值进行校验，正确性需要用户自行保证。若上述参数传入非法值，会触发未定义行为（精度问题、非法内存访问导致的程序崩溃等）。
+- quant_flash_attn_metadata和quant_flash_attn的入参在调用时应该保持一致。由于算子分为两个接口分段调用，算子无法自行校验，正确性需要用户自行保证。若接口传入参数不一致，会发生未定义行为（精度问题、非法内存访问导致的程序崩溃等）。
 
 > [!NOTE]
 >
@@ -703,7 +704,7 @@ layout匹配关系表：<a name="layout匹配关系表"></a>
 >
 > HIF8场景（`quant_mode=0`）下，layout_q、layout_kv、layout_out三者必须相同。
 >
-> MxFP8场景（`quant_mode=1`）下：layout_out必须与layout_q相同；layout_kv为非PA布局时必须与layout_q相同；layout_q=BNSD时，layout_q_descale仅支持BNSD(prefill场景下性能更优，decode场景推荐其他layout_q)；layout_q=BSND时，layout_q_descale为BSND（prefill场景推荐）或BN2SGD（decode场景推荐）；layout_q=TND时，layout_q_descale为TND（prefill场景推荐）或N2TGD（decode场景推荐）。
+> MxFP8场景（`quant_mode=1`）下：layout_out必须与layout_q相同；layout_kv为非PA布局时必须与layout_q相同；layout_q=BNSD时，layout_q_descale仅支持BNSD（prefill场景下性能更优，decode场景推荐其他layout_q）；layout_q=BSND时，layout_q_descale为BSND（prefill场景推荐）或BN2SGD（decode场景推荐）；layout_q=TND时，layout_q_descale为TND（prefill场景推荐）或N2TGD（decode场景推荐）。
 >
 > MxFP8场景（`quant_mode=1`）下：出于性能优先考虑，推荐`layout_q`和`layout_out`使用`TND`。
 > HiF4场景（`quant_mode=10`）下：prefill场景layout_q、layout_kv、layout_out均为BNSD且不支持Paged Attention，layout_q_descale为BNSD，mask_mode仅支持0；decode场景layout_q与layout_out为TND、layout_kv为PA_NZ、layout_q_descale为N2TGD，此时强制Paged Attention（block_table与seqused_kv必选），mask_mode支持0和3，layout_q_descale用于G*Q_S较小的decode场景（如自回归解码）。
@@ -807,11 +808,11 @@ q_descale shape匹配关系表：<a name="descale_shape匹配关系表"></a>
             <td rowspan="5">1</td>
             <td rowspan="5">q_descale</td>
             <td>TND</td>
-            <td>(Q_T, Q_N, ⌈D/64⌉, 2)<br>layout_q=TND时使用，用于Prefill场景，推荐G*Q_S > 80时传入</td>
+            <td>(Q_T, Q_N, ⌈D/64⌉, 2)<br>layout_q=TND时使用，用于prefill场景，推荐G*Q_S > 80时传入</td>
         </tr>
         <tr>
             <td>N2TGD</td>
-            <td>(KV_N, Q_T, G, ⌈D/64⌉, 2)<br>layout_q=TND时使用，用于Decode场景，推荐G*Q_S <= 80时传入</td>
+            <td>(KV_N, Q_T, G, ⌈D/64⌉, 2)<br>layout_q=TND时使用，用于decode场景，推荐G*Q_S <= 80时传入</td>
         </tr>
         <tr>
             <td>BNSD</td>
@@ -1424,7 +1425,7 @@ mask_mode参数解释：
             <td rowspan="3">
                 <ul>
                     <li>仅支持quant_mode=1的Paged Attention场景。</li>
-                    <li>Q/Khead dimension需分别属于<code>{64, 72, 128, 192, 256}</code>，Vhead dimension需分别属于<code>{64, 72, 128, 256}</code>，并满足主接口的维度匹配约束；<code>PA_NZ</code>另外要求D能被16整除，因此不支持D=72。</li>
+                    <li>Q/K head dimension需分别属于<code>{64, 72, 128, 192, 256}</code>，V head dimension需分别属于<code>{64, 72, 128, 256}</code>，并满足主接口的维度匹配约束；<code>PA_NZ</code>另外要求D能被16整除，因此不支持D=72。</li>
                 </ul>
             </td>
         </tr>
@@ -1484,7 +1485,7 @@ mask_mode参数解释：
     </tbody>
 </table>
 
-尾块池至少能容纳一个64-token窗口，并为所有被引用的尾块提供实际存储；不同batch的数据不应意外共用同一个物理块。当前支持的`Bs >= 64`，每个batch一列尾块表即可。
+尾块池至少能容纳一个64-token窗口，并为所有被引用的尾块提供实际存储；不同batch的数据不应意外共用同一个物理块。当前支持`Bs >= 64`，每个batch一列尾块表即可。
 
 > [!NOTE]
 >
@@ -1602,7 +1603,7 @@ mask_mode参数解释：
 | mask_mode | 仅支持 `0`（`NO_MASK`）和 `3`（`CAUSAL`），均不传 `attn_mask`。 |
 | sinks、attn_mask、v_tail、block_table_tail、seqused_v_tail | 均传 `None`。 |
 | is_grad_enabled | 仅支持 `False`。 |
-| metadata | 必传由 `quant_flash_attn_metadata(..., quant_mode=12)` 生成的同设备、连续 INT32 ND 调度表。生成和使用时的 head 数、D、layout、长度上界、mask/window 和设备核数配置须一致；实际有效长度改变后须重新生成。 |
+| metadata | 必传由 `quant_flash_attn_metadata(..., quant_mode=12)` 生成的同设备、连续 INT32 ND 任务切分数据。生成和使用时的 head 数、D、layout、长度上界、mask/window 和设备核数配置须一致；实际有效长度改变后须重新生成。 |
 
 **布局与形状**
 
@@ -1622,7 +1623,7 @@ mask_mode参数解释：
 | 参数 | layout_kv 为 BNSD、BSND 或 TND | layout_kv 为 PA_BNBD、PA_BBND 或 PA_NZ |
 | :--- | :--- | :--- |
 | layout_q_descale | 按 Q 的布局读取，可省略；`q_descale` 的形状为 Q 去掉 D 轴。 | 必须显式传 `"NT"`。 |
-| metadata 形状 | `(2, max_schedule_size)`，第 0 行为调度数据，第 1 行预留。 | `(2, max_schedule_size)`，每行至少 4096 个元素，第 1 行预留。 |
+| metadata 形状 | `(2, max_schedule_size)`，第 0 行为任务切分数据，第 1 行预留。 | `(2, max_schedule_size)`，每行至少 4096 个元素，第 1 行预留。 |
 | block_table | 传 `None`。 | 必传连续 INT32 `(B, Bn)` Tensor；索引须指向有效 KV 块。 |
 | cu_seqlens_q | `layout_q="TND"` 时必传，否则传 `None`。 | 必传。 |
 | cu_seqlens_kv | `layout_kv="TND"` 时必传，否则传 `None`。 | 传 `None`。 |
@@ -1925,6 +1926,7 @@ mask_mode参数解释：
   assert attn_out.dtype == out_dtype
   assert torch.isfinite(attn_out.float()).all().item()
   ```
+
 <!-- end id19 -->
 
 <!-- npu="A3,910b" id20 -->
@@ -1959,6 +1961,7 @@ attn_out, softmax_lse = quant_flash_attn(
     p_scale=p_scale, metadata=metadata, softmax_scale=head_dim ** -0.5, **options,
 )
 ```
+
 <!-- end id20 -->
 
 <!-- npu="A3,910b" id22 -->
@@ -1995,4 +1998,5 @@ attn_out, softmax_lse = quant_flash_attn(
     return_softmax_lse=True, **options,
 )
 ```
+
 <!-- end id22 -->

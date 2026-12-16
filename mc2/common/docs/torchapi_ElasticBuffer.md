@@ -139,7 +139,7 @@ class ElasticBuffer:
 - **num_topk** (`int`)：可选参数，表示选取topK个专家。
 - **with_grad** (`bool`)：可选参数，是否开启训练。默认为 `False`（推理）。设为 `True` 时，前向 [engram_fetch](#engram_fetch) 会额外保存反向所需的通信元数据（封装为 [EngramFetchCtx](#engramfetchctx)），并可通过 [engram_fetch_grad](#engram_fetch_grad) 执行反向。
 - **explicitly_destroy** (`bool`)：可选参数，是否需要显式调用 [destroy](#destroy) 释放资源。默认为 `False`，实例被垃圾回收时会自动调用 `destroy` 释放资源；设为 `True` 时，调用方需要显式调用 `destroy` 释放资源。推荐设置为 `True` 并在使用结束后手动调用 `destroy` 释放资源，以确保资源释放时机确定。
-- **netlayer** (`str`)：可选参数，HCCL网络分层（netlayer）选择，仅作用于Engram建链。取值：`"auto"`（默认）自netlayer 0起逐层探测尝试建链；非负整数字符串（如 `"1"`）表示netlayer编号，仅在该分层内建链，失败则报错返回。建议按“d2d与h2d同die”的原则选择分层建链：使对端访问本卡host映射内存的d2d链路，与本卡NPU访问该内存的h2d路径位于同一die，避免跨die转发，获得更优通信带宽与时延。
+- **netlayer** (`str`)：可选参数，HCCL网络分层（netlayer）选择，仅作用于Engram建链。取值：`"auto"`（默认）自netlayer 0起逐层探测尝试建链；非负整数字符串（如 `"1"`）表示netlayer编号，仅在该分层内建链，失败则报错返回。建议按“d2d与h2d同Die”的原则选择分层建链：使对端访问本卡host映射内存的d2d链路，与本卡NPU访问该内存的h2d路径位于同一die，避免跨Die转发，获得更优通信带宽与时延。
 - **comm_alg** (`str`)：可选参数，指定Dispatch/Combine使用的通信端口策略。仅支持 `"auto"` 和 `"clos_only"`，默认值为 `"auto"`。`"auto"` 表示组网中的FullMesh端口和Clos端口都会使用；`"clos_only"` 表示只使用Clos端口、不使用FullMesh端口。在clos_only下，不支持UBG（UB_RTP）协议链路。
 - **allow_hybrid_mode** (`int`)：可选参数，分轨（rail-aligned）建链开关。默认 `0` 表示Engram使用默认建链与通信路径；设为 `1` 表示分轨通信：超节点内各rank fullmesh直连，跨超节点仅同卡号（轨道）建链（见[约束说明](#约束说明)）。支持slice模式（`group != None`）的推理与训练；推理分轨要求显式传入2MB对齐且大于0的 `num_cpu_bytes`。同一通信域的所有rank必须使用相同取值。
 
@@ -197,7 +197,7 @@ ElasticBuffer.engram_write(storage, sf=None, *, zero_copy=None) -> None
 **功能**：根据输入的全局索引，从对应rank抓取Engram数据。推理和训练的行为由构造时的 `with_grad` 决定：
 
 - **推理**（`with_grad=False`）：通过URMA one-sided read从远端rank的Engram storage抓取数据，可读取远端 [engram_write](#engram_write) 写入内部host pinned共享内存段的数据，也可读取远端以 `zero_copy=True` 原地注册的调用方内存，两种注册方式对抓取侧透明。接口采用异步设计：调用后立即返回一个callable，执行该callable时阻塞等待URMA传输完成并返回结果tensor。[engram_write](#engram_write) 传入过 `sf` 时，callable额外返回每token对应的SF数据 `fetched_sf`，即返回 `(fetched, fetched_sf)`。
-- **分轨推理**（`allow_hybrid_mode=1`，`with_grad=False`）：通过分轨拓扑建链后抓取数据：同机器内各rank（含本rank）的数据直接从共享内存读取，不经过URMA；跨机器的远端rank数据通过URMA one-sided read从远端共享内存抓取，其中本super内各远端rank使用独立链路、跨super的每个远端机器使用一条共享链路。接口采用异步设计，索引映射与返回值规格均与推理模式一致。
+- **分轨推理**（`allow_hybrid_mode=1`，`with_grad=False`）：通过分轨拓扑建链后抓取数据：同机器内各rank（含本rank）的数据直接从共享内存读取，不经过URMA；跨机器的远端rank数据通过URMA one-sided read从远端共享内存抓取，其中本超节点内各远端rank使用独立链路、跨超节点的每个远端机器使用一条共享链路。接口采用异步设计，索引映射与返回值规格均与推理模式一致。
 - **训练**（`with_grad=True`）：通过all-to-all通信从远端rank抓取数据（桶排序 → a2a交换indices → 本地gather → a2a交换data → 还原），返回一个callable，执行该callable时等待传输完成并返回 `(fetched, fetch_ctx)` 二元组，其中 `fetch_ctx` 为save-for-backward上下文 [EngramFetchCtx](#engramfetchctx)。[engram_write](#engram_write) 传入过 `sf` 时，callable额外返回每token对应的SF数据 `fetched_sf`，即返回 `(fetched, fetched_sf, fetch_ctx)`；SF数据与hidden数据同行存放、随token一起交换，反向无SF梯度。
 - **分轨训练**（`allow_hybrid_mode=1`，`with_grad=True`）：建链走分轨拓扑，a2a交换经由分轨链路执行（超节点内对端直连、跨超节点仅同号卡轨道）；桶排序、索引映射、SF同行存放与返回值规格均与训练模式一致。单超节点拓扑自动回退训练模式路径。
 
@@ -532,7 +532,7 @@ ElasticBuffer.get_moe_ep_ccl_buffer_size(world_size, num_max_tokens_per_rank, hi
 - **Engram SF量化约束**：
   - `sf` 与 `storage.dtype` 必须配套：`storage` 为 `float8_e4m3fn`/`float8_e5m2` 时必须传入 `sf`；`storage` 为 `bfloat16`/`float16`/`float32` 时不得传入 `sf`。
   - `sf` 必须为2维张量，`sf.dtype` 仅支持 `float32`、`float8_e8m0`。
-  - 训练模式：`sf` shape为 `(storage.size(0), num_sf_packs)`，列数 `num_sf_packs = ceil(hidden / group_size)`，`group_size` 为MX量化的分组大小，且须满足 `0 < num_sf_packs ≤ hidden`；`sf` 必须为CPU锁页内存（与 `storage` 同为直接映射，零拷贝）；`sf` 在ElasticBuffer生命周期内必须保持保活且地址不变。
+  - 训练模式：`sf` shape为 `(storage.size(0), num_sf_packs)`，列数 `num_sf_packs = ceil(hidden / group_size)`，`group_size` 为MX量化的分组大小，且须满足 `0 < num_sf_packs ≤ hidden`；`sf` 必须为CPU锁页内存（与 `storage` 同为直接映射，零拷贝）；`sf` 在ElasticBuffer生命周期内必须保持存活且地址不变。
   - 推理模式：`sf` shape为 `(world_size × num_entries, num_sf_packs)`（全量SF表，每个条目一组SF），为NPU张量，按全局索引寻址；local模式（`group=None`）下 `world_size=1`，行数即为 `num_entries`。
   - [engram_fetch_grad](#engram_fetch_grad) 不产生SF梯度：`fetched_sf` 视为不可导张量，反向仅对hidden数据回传梯度。
 
@@ -554,7 +554,7 @@ ElasticBuffer.get_moe_ep_ccl_buffer_size(world_size, num_max_tokens_per_rank, hi
   - `indices` 必须全部落在有效全局索引范围内；越界或负数索引属于调用方错误，输出行为未定义。
 
 - **Engram推理模式约束**：
-  - slice模式（`group` 非 `None`，跨rank分布式推理）中，仅支持创建offload内存通过URMA通信，通信暂不支持通过PCIE方式访问offload内存，仅支持通过UB访问。
+  - slice模式（`group` 非 `None`，跨rank分布式推理）中，仅支持创建offload内存通过URMA通信，通信暂不支持通过PCIe方式访问offload内存，仅支持通过UB访问。
   - local模式（`group=None`，full-vocab local推理）中，offload内存为全量Engram表，不经过分布式通信。
 
 - **Engram训练模式约束**：

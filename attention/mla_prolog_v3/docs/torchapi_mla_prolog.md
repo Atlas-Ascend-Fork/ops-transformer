@@ -86,7 +86,7 @@
     $$
     其中 $\alpha_{kv}$ 是Key的尺度校正参数。
 
-    对Key进行ROPE旋转位置编码，并将结果存入cache
+    对Key进行RoPE旋转位置编码，并将结果存入cache
 
     $$
     k^R = \mathrm{Cache}(\mathrm{ROPE}(x \cdot W^{KR}))
@@ -196,7 +196,7 @@ cann_ops_transformer.mla_prolog(
 
 | 参数名 | 参数类型 | 可选/必选 | 描述 | 数据类型 | 维度(shape) |
 |---|---|---|---|---|---|
-| token_x | Tensor | 必选 | 公式中用于计算 Query 和 Key 的输入 tensor，不支持非连续，数据格式支持 ND。`weight_quant_mode`非全量化场景支持 2 维 `[T, He]`（BS 合轴）或 3 维 `[B, S, He]`（BS 非合轴）；`weight_quant_mode=5`（hifloat8 全量化）场景为 `torch.uint8` 存储，需配合`token_x_dtype`指定底层 ACL 数据类型。 | torch.float16/torch.bfloat16；hifloat8 场景为 torch.uint8 | 2维或3维，ND格式 |
+| token_x | Tensor | 必选 | 公式中用于计算 Query 和 Key 的输入tensor，不支持非连续，数据格式支持 ND。`weight_quant_mode`非全量化场景支持 2 维 `[T, He]`（BS 合轴）或 3 维 `[B, S, He]`（BS 非合轴）；`weight_quant_mode=5`（hifloat8 全量化）场景为 `torch.uint8` 存储，需配合`token_x_dtype`指定底层 ACL 数据类型。 | torch.float16/torch.bfloat16；hifloat8 场景为 torch.uint8 | 2维或3维，ND格式 |
 | weight_dq | Tensor | 必选 | 公式中用于计算 Query 的下采样权重矩阵 $W^{DQ}$，不支持非连续，数据格式支持 FRACTAL_NZ，逻辑 shape 为`[He, Hcq]`。 | weight_quant_mode=0/1：同`token_x`；weight_quant_mode=2：torch.int8；weight_quant_mode=3/4：torch.float8_e4m3fn；weight_quant_mode=5：torch.uint8 | 必须为 FRACTAL_NZ（4维）格式 |
 | weight_uq_qr | Tensor | 必选 | 公式中用于计算 Query 的上采样权重矩阵 $W^{UQ}$ 和位置编码权重矩阵 $W^{QR}$，不支持非连续，数据格式支持 FRACTAL_NZ，逻辑 shape 为`[Hcq, N*(D+Dr)]`。 | weight_quant_mode=0：与`token_x`一致；weight_quant_mode=1/2：torch.int8；weight_quant_mode=3/4：torch.float8_e4m3fn；weight_quant_mode=5：torch.uint8 | 必须为 FRACTAL_NZ（4维）格式 |
 | weight_uk | Tensor | 必选 | 公式中用于计算 Query 的上采样权重 $W^{UK}$（生成 $q^{N}$），不支持非连续，数据格式支持 ND，shape 为`[N, D, Hckv]`。 | torch.bfloat16 | 3维`[N, D, Hckv]`，ND格式 |
@@ -205,9 +205,9 @@ cann_ops_transformer.mla_prolog(
 | rmsnorm_gamma_ckv | Tensor | 必选 | 计算 $c^{KV}$ 的 RMSNorm 公式中的 $\gamma$ 参数，不支持非连续，数据格式支持 ND，shape 为`[Hckv]`。 | 与`token_x`一致 | `[Hckv]` |
 | kv_cache | Tensor | 必选 | 用于存放 Key 的 cache，计算结果原地更新（对应公式中的 $k^{C}$），仅支持首轴非连续，除首轴外的其余轴必须连续，数据格式支持 ND。PA 模式（`cache_mode`为"PA_BSND"/"PA_NZ"/"PA_BLK_BSND"/"PA_BLK_NZ"）下支持空 Tensor；"BSND"/"TND" 模式下不支持空 Tensor。Nkv 与 N 关联，N 是超参，故不支持 Nkv=0。 | torch.bfloat16；hifloat8 全量化 KV 场景为 torch.uint8 | PA 模式：4维`[BlockNum, BlockSize, Nkv, Dtile]`；"BSND"：4维`[B, S, Nkv, Dtile]`；"TND"：3维`[T, Nkv, Dtile]`，ND格式 |
 | kr_cache | Tensor | 必选 | 用于 key 位置编码的 cache，计算结果原地更新（对应公式中的 $k^{R}$），仅支持首轴非连续，除首轴外的其余轴必须连续，数据格式支持 ND。PA 模式下支持空 Tensor；"BSND"/"TND" 模式下不支持空 Tensor。`ckvkr_repo_mode=1`（kv/kr 合并存储）时必须为空 Tensor（shape 乘积为 0），维度应包含 0，支持 shape 为`(0)`。`rope_sin`/`rope_cos`均为空（或`None`）时不执行 RoPE。 | torch.bfloat16 | 与`kv_cache`布局一致：PA 模式`[BlockNum, BlockSize, Nkv, Dr]`；"BSND"`[B, S, Nkv, Dr]`；"TND"`[T, Nkv, Dr]`；`ckvkr_repo_mode=1`时维度含 0，支持`(0)`，ND格式 |
-| rope_sin | Tensor | 可选 | 用于计算旋转式位置嵌入的正弦参数矩阵，不支持非连续，数据格式支持 ND。与`rope_cos`同时非空时执行 RoPE，维度与`token_x`一致；同时为空（或`None`）时不执行 RoPE；一空一非空为非法输入。默认值为`None`，支持 B=0、S=0、T=0 的空 Tensor。 | torch.bfloat16 | 2维`[T, Dr]`或3维`[B, S, Dr]` |
+| rope_sin | Tensor | 可选 | 用于计算旋转位置编码的正弦参数矩阵，不支持非连续，数据格式支持 ND。与`rope_cos`同时非空时执行 RoPE，维度与`token_x`一致；同时为空（或`None`）时不执行 RoPE；一空一非空为非法输入。默认值为`None`，支持 B=0、S=0、T=0 的空 Tensor。 | torch.bfloat16 | 2维`[T, Dr]`或3维`[B, S, Dr]` |
 | rope_cos | Tensor | 可选 | 用于计算旋转位置编码的余弦参数矩阵，不支持非连续，数据格式支持 ND，约束同`rope_sin`。默认值为`None`。 | torch.bfloat16 | 与`rope_sin`一致 |
-| cache_index | Tensor | PA 模式必选，BSND/TND 可选 | 用于存储`kv_cache`和`kr_cache`的索引，不支持非连续，数据格式支持 ND。`cache_mode`为"PA_BSND"/"PA_NZ"：BS 合轴时 shape 为`[T]`，BS 非合轴时 shape 为`[B, S]`，取值范围需在 `[0, BlockNum*BlockSize)` 内；`cache_mode`为"PA_BLK_BSND"/"PA_BLK_NZ"：BS 合轴时 shape 为`[Sum(Ceil(S_i/BlockSize))]`（S_i 表示第 i 个 batch 的序列长度），BS 非合轴时 shape 为`[B, Ceil(S/BlockSize)]`，取值范围需在 `[0, BlockNum)` 内；`cache_mode`为"BSND"/"TND"：无需传入。PagedAttention 模式下不传该参数会被接口报错拦截。 | torch.int32/torch.int64 | 1维`[T]`或2维`[B, S]` |
+| cache_index | Tensor | PA 模式必选，BSND/TND 可选 | 用于存储`kv_cache`和`kr_cache`的索引，不支持非连续，数据格式支持 ND。`cache_mode`为"PA_BSND"/"PA_NZ"：BS 合轴时 shape 为`[T]`，BS 非合轴时 shape 为`[B, S]`，取值范围需在 `[0, BlockNum*BlockSize)` 内；`cache_mode`为"PA_BLK_BSND"/"PA_BLK_NZ"：BS 合轴时 shape 为`[Sum(Ceil(S_i/BlockSize))]`（S_i 表示第i个Batch的序列长度），BS 非合轴时 shape 为`[B, Ceil(S/BlockSize)]`，取值范围需在 `[0, BlockNum)` 内；`cache_mode`为"BSND"/"TND"：无需传入。PagedAttention 模式下不传该参数会被接口报错拦截。 | torch.int32/torch.int64 | 1维`[T]`或2维`[B, S]` |
 | dequant_scale_x | Tensor | 可选 | `token_x`的反量化参数，不支持非连续，数据格式支持 ND。`weight_quant_mode=2/4/5`时 shape 为`[T,1]`或`[B*S,1]`，`weight_quant_mode=3`时 shape 为`[T, He/32]`或`[B*S, He/32]`。默认值为`None`，支持 B=0、S=0、T=0 的空 Tensor。 | torch.float8_e8m0fnu（weight_quant_mode=3）/torch.float32（weight_quant_mode=2/4/5） | weight_quant_mode=2/4/5：`[T, 1]`或`[B*S, 1]`；weight_quant_mode=3：`[T, He/32]`或`[B*S, He/32]` |
 | dequant_scale_w_dq | Tensor | 可选 | `weight_dq`的反量化参数，不支持非连续，数据格式支持 ND。`weight_quant_mode=2/4/5`时 shape 为`[1, Hcq]`，`weight_quant_mode=3`时 shape 为`[Hcq, He/32]`，dtype 约束同`dequant_scale_x`。默认值为`None`。 | 同`dequant_scale_x` | weight_quant_mode=2/4/5：`[1, Hcq]`；weight_quant_mode=3：`[Hcq, He/32]` |
 | dequant_scale_w_uq_qr | Tensor | 可选 | `weight_uq_qr`的反量化参数，用于 MatmulQcQr 矩阵乘后反量化操作的 perchannel 参数，不支持非连续，数据格式支持 ND。`weight_quant_mode=1/2/4/5`时 shape 为`[1, N*(D+Dr)]`，`weight_quant_mode=3`时 shape 为`[N*(D+Dr), Hcq/32]`，dtype 约束同`dequant_scale_x`。默认值为`None`。 | 同`dequant_scale_x` | weight_quant_mode=1/2/4/5：`[1, N*(D+Dr)]`；weight_quant_mode=3：`[N*(D+Dr), Hcq/32]` |
@@ -215,7 +215,7 @@ cann_ops_transformer.mla_prolog(
 | quant_scale_ckv | Tensor | 可选 | 用于对kv_cache输出数据做量化操作，也参与query_rope的缩放，不支持非连续，数据格式支持 ND。`kv_cache_quant_mode=1`时 shape 为`[1]`；`kv_cache_quant_mode=2`时 shape 为`[1, Hckv]`；`kv_cache_quant_mode=3`时无需赋值。全量化 KV per-tensor 场景（`kv_cache_quant_mode=1`且`weight_quant_mode`为 2/3/4/5）时须传入。默认值为`None`。 | torch.float32 | `kv_cache_quant_mode=1`：`[1]`；`kv_cache_quant_mode=2`：`[1, Hckv]` |
 | quant_scale_ckr | Tensor | 可选 | 用于对 kr_cache 输出数据做量化操作的参数，不支持非连续，数据格式支持 ND。`kv_cache_quant_mode=2`时 shape 为`[1, Dr]`；`kv_cache_quant_mode=1/3`时无需赋值。默认值为`None`。 | torch.float32 | `[1, Dr]` |
 | smooth_scales_cq | Tensor | 可选 | 用于对 RMSNorm_cq 输出做动态量化操作的参数，不支持非连续，数据格式支持 ND。`weight_quant_mode=1/2/4/5`时 shape 为`[1, Hcq]`。默认值为`None`。 | torch.float32 | `[1, Hcq]` |
-| actual_seq_len | Tensor | 可选 | 表示每个 batch 中的序列长度，以前缀和的形式储存，不支持非连续，数据格式支持 ND，仅 BS 合轴且`cache_mode`为"PA_BLK_BSND"/"PA_BLK_NZ"时需要传入。默认值为`None`。 | torch.int32 | `[B]` |
+| actual_seq_len | Tensor | 可选 | 表示每个 batch 中的序列长度，以前缀和的形式存储，不支持非连续，数据格式支持 ND，仅 BS 合轴且`cache_mode`为"PA_BLK_BSND"/"PA_BLK_NZ"时需要传入。默认值为`None`。 | torch.int32 | `[B]` |
 | k_nope_clip_alpha | Tensor | 可选 | 表示 kv_cache 做 clip 操作时的缩放因子，在部分量化 pertoken-pergroup 场景和 INT8 全量化 pertoken-pergroup 场景下使用，其他场景无需赋值，不支持非连续，数据格式支持 ND。默认值为`None`。 | torch.float32 | `[1]` |
 | rmsnorm_epsilon_cq | float | 可选 | 计算 $c^{Q}$ 的 RMSNorm 公式中的 $\epsilon$ 参数，默认值为`1e-5`。 | float | - |
 | rmsnorm_epsilon_ckv | float | 可选 | 计算 $c^{KV}$ 的 RMSNorm 公式中的 $\epsilon$ 参数，默认值为`1e-5`。 | float | - |
@@ -229,11 +229,11 @@ cann_ops_transformer.mla_prolog(
 | tile_size | int | 可选 | per-token-per-group 量化时每个 tile 的大小，仅在`kv_cache_quant_mode=3`时有效，当前仅支持 128；`kv_cache_quant_mode=1/2`时无需赋值。 | int | - |
 | qc_qr_scale | float | 可选 | Query 的尺度校正系数，默认值为 1.0。 | float | - |
 | kc_scale | float | 可选 | Key 的尺度校正系数，默认值为 1.0。 | float | - |
-| token_x_dtype | int | 可选 | 参数 token_x 的传入 dtype，在 hif8 全量化场景为`torch_npu.hifloat8`（枚举值 290），其他场景为 None。 | int | - |
-| weight_dq_dtype | int | 可选 | 参数 weight_dq 的传入 dtype，在 hif8 全量化场景为`torch_npu.hifloat8`，其他场景为 None。 | int | - |
-| weight_uq_qr_dtype | int | 可选 | 参数 weight_uq_qr 的传入 dtype，在 hif8 全量化场景为`torch_npu.hifloat8`，其他场景为 None。 | int | - |
-| weight_dkv_kr_dtype | int | 可选 | 参数 weight_dkv_kr 的传入 dtype，在 hif8 全量化场景为`torch_npu.hifloat8`，其他场景为 None。 | int | - |
-| kv_cache_dtype | int | 可选 | 参数 kv_cache 的传入 dtype，在 hif8 kv_cache per-tensor 量化和 hif8 kv_cache per-token-per-group 量化场景为`torch_npu.hifloat8`，其他场景为 None。 | int | - |
+| token_x_dtype | int | 可选 | 参数 token_x 的传入 dtype，在 hifloat8 全量化场景为`torch_npu.hifloat8`（枚举值 290），其他场景为 None。 | int | - |
+| weight_dq_dtype | int | 可选 | 参数 weight_dq 的传入 dtype，在 hifloat8 全量化场景为`torch_npu.hifloat8`，其他场景为 None。 | int | - |
+| weight_uq_qr_dtype | int | 可选 | 参数 weight_uq_qr 的传入 dtype，在 hifloat8 全量化场景为`torch_npu.hifloat8`，其他场景为 None。 | int | - |
+| weight_dkv_kr_dtype | int | 可选 | 参数 weight_dkv_kr 的传入 dtype，在 hifloat8 全量化场景为`torch_npu.hifloat8`，其他场景为 None。 | int | - |
+| kv_cache_dtype | int | 可选 | 参数 kv_cache 的传入 dtype，在 hifloat8 kv_cache per-tensor 量化和 hifloat8 kv_cache per-token-per-group 量化场景为`torch_npu.hifloat8`，其他场景为 None。 | int | - |
 
 ## 返回值说明
 
@@ -277,7 +277,7 @@ cann_ops_transformer.mla_prolog(
 - `weight_dq`/`weight_uq_qr`/`weight_dkv_kr`必须为 FRACTAL_NZ 格式（通过 `torch_npu.npu_format_cast(t, 29)` 转换），ND 格式会被接口报错拦截。
 - `rope_sin`/`rope_cos`必须成对传入：同时非空时执行 RoPE；同时为空（或`None`）时不执行 RoPE；一空一非空为非法输入，接口报错拦截。
 - `cache_mode`为 PagedAttention 模式（`"PA_BSND"`/`"PA_NZ"`/`"PA_BLK_BSND"`/`"PA_BLK_NZ"`）时，`cache_index`必须传入（非空），否则接口报错拦截；`"BSND"`/`"TND"` 模式可选。
-- `cache_index`的元素取值合法性不由算子校验，用户需自行保证其取值在对应范围内（`cache_mode`=PA_BSND/PA_NZ为[0, BlockNum*BlockSize)，`cache_mode`=PA_BLK_BSND/PA_BLK_NZ为[0, BlockNum)），越界可能会触发AICore error。
+- `cache_index`的元素取值合法性不由算子校验，用户需自行保证其取值在对应范围内（`cache_mode`=PA_BSND/PA_NZ为[0, BlockNum*BlockSize)，`cache_mode`=PA_BLK_BSND/PA_BLK_NZ为[0, BlockNum)），越界可能会触发AI Core error。
 - `ckvkr_repo_mode=1`时，`kr_cache`维度应包含 0，支持 shape 为`(0)`。
 - `weight_quant_mode=3`（mxfp8）或`weight_quant_mode=5`（hifloat8）时，`dequant_scale_x`/`dequant_scale_w_dq`/`dequant_scale_w_uq_qr`/`dequant_scale_w_dkv_kr`必须同时非空；weight_quant_mode=3 时 dtype 均为 `torch.float8_e8m0fnu`。
 - `weight_quant_mode=5` 且输入为 `torch.uint8` 时，必须显式指定各 `*_dtype` 为 `torch_npu.hifloat8`（枚举值 290）。

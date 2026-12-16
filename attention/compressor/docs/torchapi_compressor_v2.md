@@ -27,7 +27,7 @@
 ## 功能说明
 
 - **接口功能**：compressor_v2是Compressor算子的V2 PyTorch（PTA）接口，与compressor接口平级。用于将每`cmp_ratio`个token的KV cache压缩成一个，同时将`kv_state`/`score_state`原位更新到`state_cache`。与V1接口相比：
-    1. `ape`为可选输入，不传入时跳过Ape加法；
+    1. `ape`为可选输入，不传入时跳过Ape加法。
 
 - **计算公式**：
 
@@ -121,12 +121,12 @@ cann_ops_transformer.compressor_v2(
 
 | 参数名 | 参数类型 | 可选/必选 | 描述 | 数据类型 | 维度（shape） |
 | ---- | ---- | ---- | ---- | ---- | ---- |
-| cmp_kv | Tensor | 必选 | 压缩后的数据。不支持非连续，数据格式支持ND；<br>当x的shape为[B,S,H]时，输出拼接：(\<batch0\>compressed_tokens+pad0) +  (\<batch1\>compressed_tokens+pad1) + ... +  (\<batchN\>compressed_tokens+padN)；<br>当x的shape为[T,H]时，输出拼接：\<batch0\>compressed_tokens + \<batch1\>compressed_tokens + ... + \<batchN\>compressed_tokens + pad。<br>输出有效范围：compressed_tokens[n]=(start_pos[n]+Seqlen[n])/cmp_ratio-start_pos[n]/cmp_ratio，其中，Seqlen表示不同Batch中的有效token数。BS非合轴时，每 batch 的有效结果位于输出的前 compressed_tokens[n] 行；BS合轴时，按 batch 顺序连续拼接，总有效范围为前 sum(compressed_tokens[n]) 行。输出分配容量中其余尾行算子不写入。 | bfloat16、float16 | x=[B,S,H]：[B,ceil(S/cmp_ratio),D]<br>x=[T,H]：[min(T,T//cmp_ratio+B),D] |
+| cmp_kv | Tensor | 必选 | 压缩后的数据。不支持非连续，数据格式支持ND；<br>当x的shape为[B,S,H]时，输出拼接：(\<batch0\>compressed_tokens+pad0) +  (\<batch1\>compressed_tokens+pad1) + ... +  (\<batchN\>compressed_tokens+padN)；<br>当x的shape为[T,H]时，输出拼接：\<batch0\>compressed_tokens + \<batch1\>compressed_tokens + ... + \<batchN\>compressed_tokens + pad。<br>输出有效范围：compressed_tokens[n]=(start_pos[n]+Seqlen[n])/cmp_ratio-start_pos[n]/cmp_ratio，其中，Seqlen表示不同Batch中的有效token数。BS非合轴时，每Batch的有效结果位于输出的前compressed_tokens[n] 行；BS合轴时，按Batch顺序连续拼接，总有效范围为前 sum(compressed_tokens[n]) 行。输出分配容量中其余尾行算子不写入。 | bfloat16、float16 | x=[B,S,H]：[B,ceil(S/cmp_ratio),D]<br>x=[T,H]：[min(T,T//cmp_ratio+B),D] |
 
 ## 约束说明
 
 - 该接口支持单算子模式和npugraph_ex图模式(aclgraph)调用。
-- x参数维度含义：B（Batch Size）表示输入样本批量大小、S（Sequence Length）表示输入样本序列长度、H（Head Size）表示hidden层的大小、D（Head Dim）表示hidden层的最小单元大小、T表示所有Batch输入样本序列长度的累加和。
+- x参数维度含义：B（Batch size）表示输入样本批量大小、S（Sequence Length）表示输入样本序列长度、H（Head Size）表示hidden层的大小、D（Head Dim）表示hidden层的最小单元大小、T表示所有Batch输入样本序列长度的累加和。
 - 该接口支持B、S泛化，且存在如下场景限制：
   - 部分长序列场景下，如果计算量过大可能会导致出现超过NPU内存的报错，注：这里计算量会受x输入shape的影响，值越大计算量越大。典型的长序列（即B、S的乘积或T较大）场景包括但不限于：
     <div style="overflow-x: auto;">
@@ -165,7 +165,7 @@ cann_ops_transformer.compressor_v2(
     </table>
     </div>
 - 该接口支持B、S、T取0，即shape与B、S、T值相关的入参允许传入空tensor，其余入参不支持传入空tensor。该场景下state_cache不做更新，输出cmp_kv为空tensor。
-- state_block_table元素取值范围为[0, block_num)，block_num为state_cache第0维大小。元素值直接用作state_cache的block索引，越界会导致内存非法访问。元素值为0时：cache_mode=1（连续buffer）下写state_cache操作跳过该位置；cache_mode=2（循环buffer）下读写操作均不跳过。算子不做重复校验，需由调用方保证元素值唯一性：cache_mode=1下元素值0为"未分配"哨兵值可重复出现，非0值须全局唯一；cache_mode=2下0为有效物理块号，所有元素值须全局唯一。重复会导致多个逻辑块/batch写同一物理块区域，造成state_cache数据踩踏覆盖。
+- state_block_table元素取值范围为[0, block_num)，block_num为state_cache第0维大小。元素值直接用作state_cache的block索引，越界会导致内存非法访问。元素值为0时：cache_mode=1（连续buffer）下写state_cache操作跳过该位置；cache_mode=2（循环buffer）下读写操作均不跳过。算子不做重复校验，需由调用方保证元素值唯一性：cache_mode=1下元素值0为“未分配”哨兵值可重复出现，非0值须全局唯一；cache_mode=2下0为有效物理块号，所有元素值须全局唯一。重复会导致多个逻辑块/batch写同一物理块区域，造成state_cache数据踩踏覆盖。
 - state_cache写入策略：
   - cache_mode=1：本次调用的全部有效token按state_block_table的逻辑块写入。
   - cache_mode=2：刷新本次有效输入末尾min(seqused, block_size)个token（seqused为None时取每个batch的序列长度）。
@@ -173,8 +173,8 @@ cann_ops_transformer.compressor_v2(
 - 支持H为1K~10K，512对齐。
 - 支持block_size为1~1024；cache_mode=2时需满足block_size >= coff * cmp_ratio - 1。
 - 支持如下三种典型组合场景：
-  - C4A: D=512, coff=2, cmp_ratio=4;
-  - C4Li: D=128, coff=2, cmp_ratio=4;
+  - C4A: D=512, coff=2, cmp_ratio=4。
+  - C4Li: D=128, coff=2, cmp_ratio=4。
   - C128A: D=512, coff=1, cmp_ratio=128。
 
 <!-- npu="A3,910b" id7 -->
@@ -190,11 +190,12 @@ cann_ops_transformer.compressor_v2(
 ## 确定性/Batch一致性
 
 - 默认支持确定性计算。
-- batch一致性：通过torch_npu.npu.set_deterministic_level()设置确定性级别为3开启batch一致性，开启后可以满足计算结果和所在批次大小和所在批次位置无关。
+- batch一致性：通过torch_npu.npu.set_deterministic_level()设置确定性级别为3开启batch一致性，开启后可以保证计算结果和所在批次大小和所在批次位置无关。
 
 ## 调用示例
 
 > **说明：**<br>
+>
 > - 以下示例以C128A场景为例（B=1、S=128、H=4096、D=512、coff=1、cmp_ratio=128），更多参数组合请参考[约束说明](#约束说明)。
 
 - 单算子模式调用（不传入ape）：

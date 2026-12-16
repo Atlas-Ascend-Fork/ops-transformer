@@ -99,10 +99,10 @@ cann_ops_transformer.indexer_quant_cache(cache, cache_scale, x, slot_mapping, *,
         <td>可选</td>
         <td>量化模式（字符串，大小写不敏感；TorchNPU内部经枚举映射为算子侧int）。默认值<code>"fp8"</code>。可选值与含义：
             <ul>
-                <li><code>"mxfp8"</code>(内部0)：MX-FP8 微缩放量化，x每32个元素一组，输出FP8(e4m3)，每组一个e8m0(2 的幂指数) scale，cache_scale为float8_e8m0。</li>
-                <li><code>"fp8"</code>(内部1)：逐token动态FP8 量化，整行（headDim）一组，输出FP8(e4m3/e5m2)，每行一个float32 scale（scaleCol=1），cache_scale为float。</li>
+                <li><code>"mxfp8"</code>(内部0)：MX-FP8 微缩放量化，x每32个元素一组，输出FP8(E4M3)，每组一个E8M0(2 的幂指数) scale，cache_scale为float8_e8m0。</li>
+                <li><code>"fp8"</code>(内部1)：逐token动态FP8 量化，整行（headDim）一组，输出FP8(E4M3/E5M2)，每行一个float32 scale（scaleCol=1），cache_scale为float。</li>
                 <li><code>"hifloat8"</code>(内部2)：HiFloat8 静态量化（按x_scale缩放后取HiFloat8），整行一组，cache_scale为float。</li>
-                <li><code>"mxfp4"</code>(内部3)：MX-FP4 微缩放量化，x每32 个元素一组，输出FP4(每字节打包2 个值)，每组一个e8m0 scale，cache_scale为float8_e8m0。</li>
+                <li><code>"mxfp4"</code>(内部3)：MX-FP4 微缩放量化，x每32 个元素一组，输出FP4(每字节打包2 个值)，每组一个E8M0 scale，cache_scale为float8_e8m0。</li>
             </ul>
             下文约束说明中出现的quant_mode=0/1/2/3 指上表对应的内部int取值。</td>
         <td>STR</td>
@@ -141,8 +141,8 @@ cann_ops_transformer.indexer_quant_cache(cache, cache_scale, x, slot_mapping, *,
 - cache与cache_scale（所有量化模式，含HiFloat8）均仅支持四维shape `[blockNum, blockSize, 1, headDim]`，倒数第二维固定为1（每token一个量化向量）；num_slots = blockNum × blockSize。
 - cache/cache_scale仅在blockNum维支持非连续：各block可不紧密排布，但block内须连续。
 - headDim长度约束：
-  - cache.headDim ≥ d（MX-FP4以fp4元素计，d个fp4值占⌈d/2⌉字节）；
-  - cache_scale.headDim ≥ scaleCol，scaleCol = mxfp8/mxfp4：⌈d/32⌉；fp8/hifloat8：1；
+  - cache.headDim ≥ d（MX-FP4以fp4元素计，d个fp4值占⌈d/2⌉字节）。
+  - cache_scale.headDim ≥ scaleCol，scaleCol = mxfp8/mxfp4：⌈d/32⌉；fp8/hifloat8：1。
   - 示例：d=128、quant_mode=0 → scaleCol=4 → cache.headDim ≥ 128 且cache_scale.headDim ≥ 4。
 - slot_mapping的维度应等于x的维度减1，即slot_mapping为x除最后一维外的所有维度展平。
 - slot_mapping中值为-1的token会被跳过不处理；其余有效元素取值范围为[0, num_slots - 1]，且元素值应保证不重复，重复时不保证结果正确性。

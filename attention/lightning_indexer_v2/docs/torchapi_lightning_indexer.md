@@ -25,7 +25,7 @@
 
 - **接口功能**：
 
-  `lightning_indexer_metadata`接口用于生成一个任务列表，包含每个AI Core的Attention计算任务的起止点的batch、head、以及Q和K的分块的索引，供后续`lightning_indexer`算子使用。
+  `lightning_indexer_metadata`接口用于生成一个任务列表，包含每个AI Core的Attention计算任务的起止点的Batch、head、以及Q和K的分块的索引，供后续`lightning_indexer`算子使用。
 
   `lightning_indexer`接口基于一系列操作得到每一个token对应的top-k个位置。主要计算过程为：
 
@@ -99,7 +99,7 @@ cann_ops_transformer.lightning_indexer(
 
 >**说明：**<br>
 >
->- q、k、w参数维度含义：b（batch Size）表示输入样本批量大小、q_s表示q的输入样本序列长度、k_s表示k的输入样本序列长度、q_n表示q的多头数、k_n表示k的多头数、d（head dim）表示注意力头的维度、q_t表示q的输入样本序列长度的累加和、k_t表示k的输入样本序列长度的累加和。参数q中的d和参数k中的d值相等，当前仅支持128。
+>- q、k、w参数维度含义：b（batch size）表示输入样本批量大小、q_s表示q的输入样本序列长度、k_s表示k的输入样本序列长度、q_n表示q的多头数、k_n表示k的多头数、d（head dim）表示注意力头的维度、q_t表示q的输入样本序列长度的累加和、k_t表示k的输入样本序列长度的累加和。参数q中的d和参数k中的d值相等，当前仅支持128。
 
 ### lightning_indexer_metadata
 
@@ -129,7 +129,7 @@ cann_ops_transformer.lightning_indexer(
 | q | Tensor | 必选 | 公式中的输入Q。不支持空tensor。数据格式为ND。支持的shape为：layout_q为BSND时shape为(b,q_s,q_n,d)；layout_q为TND时shape为(q_t,q_n,d)。 | BFLOAT16、FLOAT16 | 3-4 |
 | k | Tensor | 必选 | 公式中的输入K。不支持空tensor。数据格式为ND，支持非连续的Tensor（仅PA_BBND场景下0轴支持非连续）。支持的shape为：layout_k为BSND时shape为(b,k_s,k_n,d)；layout_k为TND时shape为(k_t,k_n,d)；layout_k为PA_BBND时shape为(block_num,block_size,k_n,d)。 | BFLOAT16、FLOAT16 | 3-4 |
 | w | Tensor | 必选 | 公式中的输入W。不支持空tensor。数据格式为ND。支持的shape为：layout_q为BSND时shape为(b,q_s,q_n)；layout_q为TND时shape为(q_t,q_n)。 | float | 2-3 |
-| topk | int | 必选 | topK阶段需要保留的Key token索引数量，当前支持[1, 8192]。 | int64 | - |
+| topk | int | 必选 | TopK阶段需要保留的Key token索引数量，当前支持[1, 8192]。 | int64 | - |
 | cu_seqlens_q | Tensor | 可选 | layout_q为TND时为各batch有效token数的累加和（首元素为0，非递减）；layout_q为BSND时为[0, 各样本有效Q长度]，长度各自不超过q_s。仅TND场景下必传。数据格式为ND。shape为(b+1,)。 | INT32 | 1 |
 | cu_seqlens_k | Tensor | 可选 | layout_k为TND时为各batch有效token数的累加和（首元素为0，非递减）；layout_k为BSND时不支持传入。仅TND场景下必传。数据格式为ND。shape为(b+1,)。 | INT32 | 1 |
 | seqused_q | Tensor | 可选 | 不同batch中q的真实使用长度。数据格式为ND。shape为(b,)。 | INT32 | 1 |
@@ -144,7 +144,7 @@ cann_ops_transformer.lightning_indexer(
 | mask_mode | int | 可选 | 表示mask的模式，0代表defaultMask模式，3代表rightDownCausal模式，默认值为0。 | int64 | - |
 | cmp_ratio | int | 可选 | 用于稀疏计算，表示k的压缩倍数。支持1-128，默认值为1。 | int64 | - |
 | return_value | int | 可选 | 代表是否需要返回Indices对应的Values值。0代表不返回，1代表返回值（rv=1时输出位置级topk真实分数），默认值为0。值域{0,1}。 | int64 | - |
-| candidate_topk_blocks | int | 可选 | 两级TopK候选源模式的候选块数量。未传入（None）时走兼容路径返回2元组；传入-1（关闭）时返回4元组且后两个输出为空占位；开启时支持(0, 2048]且必须是64的倍数，并要求topk≤2048 | int64 | - |
+| candidate_topk_blocks | int | 可选 | 两级TopK候选源模式的候选块数量。未传入（None）时走兼容路径返回2元组；传入-1（关闭）时返回4元组且后两个输出为空占位；开启时支持(0, 2048]且必须是64的倍数，并要求topk≤2048。 | int64 | - |
 | candidate_block_size | int | 可选 | 候选块大小，即压缩后K空间中每个候选块包含的位置数。支持[2, 64]内的2的幂，默认值为8；仅candidate路径下生效。需与下游消费算子sparse_lightning_indexer的配置保持一致。 | int64 | - |
 
 ## 返回值说明
@@ -153,7 +153,7 @@ cann_ops_transformer.lightning_indexer(
 
 | 参数名 | 参数类型 | 可选/必选 | 描述 | 数据类型 | 维度(shape) |
 |--------|----------|-----------|------|----------|-------------|
-| metadata | Tensor | 必选 | 每个AIcore的Attention计算任务的batch、head、以及Q和K的分块的索引。数据格式为ND，不支持非连续的Tensor。shape由lightning_indexer_metadata按设备核数计算。 | INT32 | 1 |
+| metadata | Tensor | 必选 | 每个AI Core的Attention计算任务的batch、head、以及Q和K的分块的索引。数据格式为ND，不支持非连续的Tensor。shape由lightning_indexer_metadata按设备核数计算。 | INT32 | 1 |
 
 ### lightning_indexer
 
@@ -178,7 +178,7 @@ cann_ops_transformer.lightning_indexer(
 - 确定性计算与batch一致性：
   - 默认确定性实现，相同输入多次调用结果一致。
   <!-- npu="A3,910b" id9 -->
-  - <term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>：batch一致性：通过`torch_npu.npu.set_deterministic_level(3)`开启batch一致性，开启后可以满足计算结果和所在批次大小、位置无关。
+  - <term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>：batch一致性：通过`torch_npu.npu.set_deterministic_level(3)`开启batch一致性，开启后可以保证计算结果和所在批次大小、位置无关。
   <!-- end id9 -->
 - 该接口支持推理场景下使用。
 - 该接口支持单算子模式和TorchAir（aclgraph）图模式调用。
@@ -215,7 +215,7 @@ cann_ops_transformer.lightning_indexer(
   - 支持num_heads_q = 1~64、q_n = 1~64。
   - cmp_ratio支持[1, 128]。
   - 当传入output_idx_offset时，支持大于等于0的索引偏移值；且应满足约束：加上传入的索引偏移值后，得到的sparse_indices值不超过INT32的最大值。
-  - 当layout_q为TND时，必须传入cu_seqlens_q，如果也传入seqused_q，应保证由seqused_q传入的各个batch的q长度不超过根据cu_seqlens_q计算出的各个batch的q序列长度。当某个batch由seqused_q传入的q序列长度seqlen1小于由cu_seqlens_q计算出的q长度seqlen2时，会启用TND Padding功能，将该batch的seqlen2与seqlen1的差值部分的q输出的sparse_indices和sparse_values全部置为无效值。部分长序列场景下，如果需要填充的无效数据过多，由于硬件限制可能会导致aicore执行超时，可以通过(seqlen2 - seqlen1) * topk来计算需要填充的数据量，建议将这个数据量控制在4×10⁸（四亿）以内。
+  - 当layout_q为TND时，必须传入cu_seqlens_q，如果也传入seqused_q，应保证由seqused_q传入的各个batch的q长度不超过根据cu_seqlens_q计算出的各个batch的q序列长度。当某个batch由seqused_q传入的q序列长度seqlen1小于由cu_seqlens_q计算出的q长度seqlen2时，会启用TND Padding功能，将该batch的seqlen2与seqlen1的差值部分的q输出的sparse_indices和sparse_values全部置为无效值。部分长序列场景下，如果需要填充的无效数据过多，由于硬件限制可能会导致AI Core执行超时，可以通过(seqlen2 - seqlen1) * topk来计算需要填充的数据量，建议将这个数据量控制在4×10⁸（四亿）以内。
   - 参数metadata必须传入，shape为(length,)，length为将8 * (aic_num + aiv_num)向上对齐至1024的整数倍所得的元素数。aic_num和aiv_num为当前设备的AIC和AIV核数。
   - 两级TopK候选源（source）模式在本系列产品上不支持开启：`lightning_indexer`传入`candidate_topk_blocks`非-1会被host侧校验拒绝报错。
 <!-- end id8 -->
@@ -529,7 +529,7 @@ mask_mode参数解释
 
 #### Paged Attention参数组
 
-当block_table不为空时，开启Paged Attention
+当block_table不为空时，开启Paged Attention。
 <table style="undefined;table-layout: fixed; width:1625px">
     <colgroup>
         <col style="width: 147px">
@@ -571,7 +571,7 @@ mask_mode参数解释
 
 ## 确定性计算
 
-默认支持确定性计算
+默认支持确定性计算。
 
 ## 调用示例
 

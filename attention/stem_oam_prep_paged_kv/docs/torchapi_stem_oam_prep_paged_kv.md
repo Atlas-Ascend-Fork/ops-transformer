@@ -104,7 +104,7 @@ cann_ops_transformer.stem_oam_prep_paged_kv(
 
 ## 调用示例
 
-- 单算子模式调用
+- 单算子模式调用：
 
     ```python
     import torch

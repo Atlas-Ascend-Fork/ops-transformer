@@ -137,8 +137,8 @@ cann_ops_transformer.sparse_lightning_indexer_kl_loss_grad(
 | attn_softmax_l1_norm | 必选输入 | 主Attention分支预先计算得到的目标分布 `p`，无效top-k位置建议置0。 | `float32` | 与 `sparse_indices` 一致。 |
 | cu_seqlens_q | 可选输入 | TND场景中query的前缀和序列长度，首元素为0。 | `int32` | `[B + 1]`。 |
 | cu_seqlens_k | 可选输入 | TND场景中key的前缀和序列长度，首元素为0。 | `int32` | `[B + 1]`。 |
-| seqused_q | 可选输入 | 表示每个batch实际使用的query长度。 | `int32` | `[B]`。 |
-| seqused_k | 可选输入 | 表示每个batch实际使用的key长度。 | `int32` | `[B]`。 |
+| seqused_q | 可选输入 | 表示每个Batch实际使用的query长度。 | `int32` | `[B]`。 |
+| seqused_k | 可选输入 | 表示每个Batch实际使用的key长度。 | `int32` | `[B]`。 |
 | cmp_residual_k | 可选输入 | 压缩key场景下的残差长度。`mask_mode=3` 且 `cmp_ratio!=1` 时，用于还原压缩前key长度。 | `int32` | `[B]`。 |
 | metadata | 可选输入 | `sparse_lightning_indexer_kl_loss_grad_metadata` 生成的任务切分结果，建议传入。 | `int32` | `[64]`。 |
 | layout_q | 可选属性 | `q` 侧layout。 | `str` | 支持 `"BSND"`、`"TND"`，默认 `"TND"`。 |
@@ -159,12 +159,12 @@ cann_ops_transformer.sparse_lightning_indexer_kl_loss_grad(
 | head_dim | int | 必选 | `q`、`k` 的最后一维 `D`，当前仅支持128。 | int32 | - |
 | cu_seqlens_q | Tensor | 可选 | TND场景中query的前缀和序列长度，首元素为0。数据格式为ND，支持非连续的Tensor。 | int32 | (B+1, ) |
 | cu_seqlens_k | Tensor | 可选 | TND场景中key的前缀和序列长度，首元素为0。数据格式为ND，支持非连续的Tensor。 | int32 | (B+1, ) |
-| seqused_q | Tensor | 可选 | 表示每个batch实际使用的query长度。数据格式为ND，支持非连续的Tensor。 | int32 | (B, ) |
-| seqused_k | Tensor | 可选 | 表示每个batch实际使用的key长度。数据格式为ND，支持非连续的Tensor。 | int32 | (B, ) |
+| seqused_q | Tensor | 可选 | 表示每个Batch实际使用的query长度。数据格式为ND，支持非连续的Tensor。 | int32 | (B, ) |
+| seqused_k | Tensor | 可选 | 表示每个Batch实际使用的key长度。数据格式为ND，支持非连续的Tensor。 | int32 | (B, ) |
 | cmp_residual_k | Tensor | 可选 | 压缩key场景下的残差长度。数据格式为ND，支持非连续的Tensor。 | int32 | (B, ) |
-| batch_size | int | 可选 | batch大小，默认值为0，各产品的推导规则见下方约束。 | int32 | - |
-| max_seqlen_q | int | 可选 | 单个batch中最大的query序列长度，默认值为0。 | int32 | - |
-| max_seqlen_k | int | 可选 | 单个batch中最大的压缩后key序列长度，默认值为0。 | int32 | - |
+| batch_size | int | 可选 | Batch大小，默认值为0，各产品的推导规则见下方约束。 | int32 | - |
+| max_seqlen_q | int | 可选 | 单个Batch中最大的query序列长度，默认值为0。 | int32 | - |
+| max_seqlen_k | int | 可选 | 单个Batch中最大的压缩后key序列长度，默认值为0。 | int32 | - |
 | topk | int | 可选 | top-k大小，即 `sparse_indices` 最后一维 `K`，当前支持[1, 2048]和4096、8192。 | int32 | - |
 | layout_q | str | 可选 | `q` 侧layout，支持 `"BSND"`、`"TND"`，默认值为 `"BSND"`。 | string | - |
 | layout_k | str | 可选 | `k` 侧layout，支持 `"BSND"`、`"TND"`，默认值为 `"BSND"`。 | string | - |
@@ -182,7 +182,7 @@ cann_ops_transformer.sparse_lightning_indexer_kl_loss_grad(
 - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：支持`seqused_q`、`seqused_k`、`cmp_residual_k`，`num_heads_q`仅支持8/16/32/64，`topk`仅支持512/1024/2048/4096/8192。
 - `seqused_q`、`seqused_k`、`cmp_residual_k`传入时均须为shape为(B,)的一维INT32张量，长度必须等于实际Batch数B。
 - `cmp_ratio!=1`且`mask_mode=3`时，必须传入非空`cmp_residual_k`。
-- Batch取值规则：`batch_size>0`时优先使用`batch_size`；`batch_size=0`时优先通过`seqused_q`的shape推导，未传入且`layout_q="TND"`时通过`cu_seqlens_q`的shape推导；无法推导出正数batch时，报错。
+- Batch取值规则：`batch_size>0`时优先使用`batch_size`；`batch_size=0`时优先通过`seqused_q`的shape推导，未传入且`layout_q="TND"`时通过`cu_seqlens_q`的shape推导；无法推导出正数Batch时，报错。
 - `seqused_q`、`seqused_k`传入时，分别使用其对应元素作为实际q/k有效长度，取值不得超过对应Batch的分配长度。
 <!-- end id11 -->
 
@@ -212,10 +212,10 @@ cann_ops_transformer.sparse_lightning_indexer_kl_loss_grad(
 - `layout_q="TND"` 时需要传入 `cu_seqlens_q`；`layout_k="TND"` 时需要传入 `cu_seqlens_k`。
 - 当前 `num_heads_k` 仅支持1。
 - `sparse_indices`、`cu_seqlens_q`、`cu_seqlens_k`、`seqused_q`、`seqused_k`、`cmp_residual_k` 的内部值约束无法进行校验，调用者须保证传入值满足约束；若传入非法值，算子行为未定义，不保证返回参数错误码或得到正确结果。
-- `cu_seqlens_q`、`cu_seqlens_k` 表示各batch分配长度的前缀和。每个元素必须大于等于0，首元素固定为0，后一个元素必须大于等于前一个元素。
-- `seqused_q`、`seqused_k` 传入时，每个值必须大于等于0，且不得超过对应batch的分配长度。BSND的分配长度分别为 `S1`、`S2`；TND中须满足 `0 <= seqused_q[b] <= cu_seqlens_q[b+1] - cu_seqlens_q[b]`、`0 <= seqused_k[b] <= cu_seqlens_k[b+1] - cu_seqlens_k[b]`。
+- `cu_seqlens_q`、`cu_seqlens_k` 表示各Batch分配长度的前缀和。每个元素必须大于等于0，首元素固定为0，后一个元素必须大于等于前一个元素。
+- `seqused_q`、`seqused_k` 传入时，每个值必须大于等于0，且不得超过对应Batch的分配长度。BSND的分配长度分别为 `S1`、`S2`；TND中须满足 `0 <= seqused_q[b] <= cu_seqlens_q[b+1] - cu_seqlens_q[b]`、`0 <= seqused_k[b] <= cu_seqlens_k[b+1] - cu_seqlens_k[b]`。
 - `cmp_residual_k` 传入时，每个值必须满足 `0 <= cmp_residual_k[b] < cmp_ratio`。
-- `sparse_indices` 的值必须为 `-1`，或满足 `0 <= index < 当前batch的有效key个数`。有效key个数为 `seqused_k[b]`（传入时），否则为 `S2`（BSND）或 `cu_seqlens_k[b+1] - cu_seqlens_k[b]`（TND）。下标为当前batch内的局部下标。每行有效key下标从最后一维第0列开始连续存放，无效位置仅在尾部使用 `-1` 填充，不支持在有效位置之前或之间填充 `-1`。
+- `sparse_indices` 的值必须为 `-1`，或满足 `0 <= index < 当前Batch的有效key个数`。有效key个数为 `seqused_k[b]`（传入时），否则为 `S2`（BSND）或 `cu_seqlens_k[b+1] - cu_seqlens_k[b]`（TND）。下标为当前Batch内的局部下标。每行有效key下标从最后一维第0列开始连续存放，无效位置仅在尾部使用 `-1` 填充，不支持在有效位置之前或之间填充 `-1`。
 - `attn_softmax_l1_norm` 的无效top-k位置建议置0，并与 `sparse_indices` 的有效位置保持一致。
 - `mask_mode` 当前支持 `0` 和 `3`。
 - `cmp_ratio` 取值范围为 `[1, 128]`。
@@ -263,7 +263,7 @@ cann_ops_transformer.sparse_lightning_indexer_kl_loss_grad(
 
 ## 调用示例
 
-### TND单batch，压缩key场景
+### TND单Batch，压缩key场景
 
 ```python
 import torch

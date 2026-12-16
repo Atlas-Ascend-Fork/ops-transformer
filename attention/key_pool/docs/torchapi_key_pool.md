@@ -125,7 +125,7 @@ torch.ops.cann_ops_transformer.key_pool(
 | wk | Tensor | 必选 | K 投影权重，对应公式中的 `wk`。数据格式为 ND，不支持非连续 Tensor。 | bfloat16、float16 | `[D,H]` |
 | gate_weight | Tensor | 必选 | Gate 投影权重，对应公式中的 `gate_weight`。数据格式为 ND，不支持非连续 Tensor。 | bfloat16、float16 | `[D,H]` |
 | ape | Tensor | 必选 | 位置偏置，对应公式中的 `ape`。数据格式为 ND，不支持非连续 Tensor。 | float32 | `[cmp_ratio,D]` |
-| state_cache | Tensor | 必选 | 保存历史 K 和 Gate 的分页 cache，并由算子原地更新。数据格式为 ND；支持第 0 轴非连续，实际第 0 轴 stride 由底层接口传入。前 `D` 列保存 K，后 `D` 列保存 Gate。 | float32 | `[block_num,block_size,2*D]` |
+| state_cache | Tensor | 必选 | 保存历史 K 和 Gate 的分页缓存，并由算子原地更新。数据格式为 ND；支持第 0 轴非连续，实际第 0 轴 stride 由底层接口传入。前 `D` 列保存 K，后 `D` 列保存 Gate。 | float32 | `[block_num,block_size,2*D]` |
 | cache_block_table | Tensor | 必选 | 逻辑 block 到物理 cache block 的映射表。数据格式为 ND，不支持非连续 Tensor。二维映射表对应的线性分页缓存路径中，物理 block 0 为保留块，不写回状态；需保存有效状态的映射应使用 `[1,block_num-1]`，未使用表项可保留 0。 | int32 | `[B,L]` |
 | start_pos | Tensor | 必选 | 每个 Batch 当前输入在逻辑序列中的起始位置。数据格式为 ND，不支持非连续 Tensor。 | int32 | `[B]` |
 | norm_weight | Tensor | 可选 | LayerNorm 权重。数据格式为 ND，不支持非连续 Tensor。与 `norm_bias` 必须同时提供或同时为空。 | float32 | `[D]` |
@@ -153,13 +153,13 @@ torch.ops.cann_ops_transformer.key_pool(
 
 其中：
 
-- `B` 表示 Batch Size；
-- `S` 表示 BSH 场景中每个 Batch 的输入序列长度；
-- `T` 表示 TH 场景中所有 Batch 输入 token 数的总和；
-- `H` 表示 hidden size；
-- `D` 表示 K 和 Gate 的 head dimension，由 `wk.size(0)` 决定；
-- `L` 表示 `cache_block_table` 的逻辑 block 数；
-- `Sr = ceil(S / cmp_ratio)`，表示 BSH 每个 Batch 的输出容量；
+- `B` 表示 Batch size。
+- `S` 表示 BSH 场景中每个 Batch 的输入序列长度。
+- `T` 表示 TH 场景中所有 Batch 输入 token 数的总和。
+- `H` 表示 hidden size。
+- `D` 表示 K 和 Gate 的 head dimension，由 `wk.size(0)` 决定。
+- `L` 表示 `cache_block_table` 的逻辑 block 数。
+- `Sr = ceil(S / cmp_ratio)`，表示 BSH 每个 Batch 的输出容量。
 - `Tr = min(T, T // cmp_ratio + B)`，表示 TH 的总输出容量。
 
 每个 Batch 的有效输出数量为 `valid_count`，`valid_count = (start_pos + seq_len) // cmp_ratio - start_pos // cmp_ratio`。

@@ -227,6 +227,7 @@ cann_ops_transformer.ops.quant_reduce_scatter(
             nprocs=world_size,
         )
     ```
+
   <!-- end id7 -->
 
 - 图模式调用：

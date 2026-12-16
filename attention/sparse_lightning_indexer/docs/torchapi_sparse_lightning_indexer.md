@@ -31,7 +31,7 @@
   **非候选块索引一律不进入 topk 输出**，候选内有效数不足 topk 时剩余槽位填 -1），
   输出每个 query 行的 top-k 索引与（`return_value=1` 时的）TopK 分数。
 
-- **计算公式**（每 batch b、query 行 i，N2=1）：
+- **计算公式**（每Batch b、query 行 i，N2=1）：
 
   $$
   \begin{aligned}
@@ -89,7 +89,7 @@ cann_ops_transformer.sparse_lightning_indexer(
 
 返回 `(sparse_indices, sparse_values)`：
 
-- `sparse_indices`：INT32，BSND `(b,q_s,k_n,topk)` / TND `(q_t,k_n,topk)`（无 leak TopK 索引，所有无效槽一律 -1）；
+- `sparse_indices`：INT32，BSND `(b,q_s,k_n,topk)` / TND `(q_t,k_n,topk)`（无 leak TopK 索引，所有无效槽一律 -1）。
 - `sparse_values`：`return_value=0`（或缺省）时恒空 tensor `(0,)`；`return_value=1` 时与
   `sparse_indices` 同 shape，FLOAT32，有效槽为入选位置真实 TopK 分数，-1 槽对应位填 0。
 
@@ -97,7 +97,7 @@ cann_ops_transformer.sparse_lightning_indexer(
 
 >**说明：**<br>
 >
->- q、k、w 参数维度含义与 `lightning_indexer` 一致：b（batch size）、q_s/q_t（q 的序列长度/累加和）、k_s/k_t（k 的序列长度/累加和）、q_n/k_n（q/k 的多头数）、d（head dim，当前仅支持 128）。
+>- q、k、w 参数维度含义与 `lightning_indexer` 一致：b（Batch size）、q_s/q_t（q 的序列长度/累加和）、k_s/k_t（k 的序列长度/累加和）、q_n/k_n（q/k 的多头数）、d（head_dim，当前仅支持 128）。
 >- PageAttention场景下k的shape为(block_num, block_size, k_n, d)，block_num为block总数，block_size为一个block的token数（取值[16, 1024]且为16的倍数）。
 
 |  参数名   | 参数类型|  可选/必选 |    描述    |     数据类型    |   维度(shape)   |

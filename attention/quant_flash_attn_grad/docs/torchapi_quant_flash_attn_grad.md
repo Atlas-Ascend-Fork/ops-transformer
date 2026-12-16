@@ -26,8 +26,8 @@
 - **接口功能**：
 
   `quant_flash_attn_grad`是基于`torch_npu`的`cann_ops_transformer`扩展接口，用于调用`QuantFlashAttnGrad`算子完成HIFLOAT8量化场景下的注意力反向梯度计算。该接口为`quant_flash_attn`正向算子的配套反向接口，用于计算Query、Key、Value的梯度（dq、dk、dv）以及sink梯度（dsink）。当前支持HIFLOAT8量化数据类型，支持BSND、BNSD、TND三种数据排布格式；支持全计算（mask_mode=0）、Causal（mask_mode=3）和Sliding Window（mask_mode=4）三种mask模式。
-  在TND排布下，Q、K、V按变长序列打包存储，需通过cu_seqlens_q、cu_seqlens_kv描述各batch的序列长度，也可通过seqused_q、seqused_kv进一步指定各batch实际参与运算的序列长度；在BSND、BNSD排布下可通过seqused_q、seqused_kv截断各batch的冗余运算。
-   `quant_flash_attn_grad`的元数据生成接口复用`quant_flash_attn_metadata`，用于在主算子执行前生成metadata。metadata记录AI Core/AIV Core的任务切分结果，主算子可选择传入该metadata以优化调度。在TND排布或传入seqused_q、seqused_kv的变长场景下，metadata还携带逐batch的调度信息，必须由`quant_flash_attn_metadata`生成并传入。典型调用流程如下：
+  在TND排布下，Q、K、V按变长序列打包存储，需通过cu_seqlens_q、cu_seqlens_kv描述各Batch的序列长度，也可通过seqused_q、seqused_kv进一步指定各batch实际参与运算的序列长度；在BSND、BNSD排布下可通过seqused_q、seqused_kv截断各batch的冗余运算。
+   `quant_flash_attn_grad`的metadata生成接口复用`quant_flash_attn_metadata`，用于在主算子执行前生成metadata。metadata记录AI Core/AIV Core的任务切分结果，主算子可选择传入该metadata以优化调度。在TND排布或传入seqused_q、seqused_kv的变长场景下，metadata还携带逐batch的调度信息，必须由`quant_flash_attn_metadata`生成并传入。典型调用流程如下：
 
   1. 准备`q`、`k`、`v`等输入。
   2. 调用`quant_flash_attn_metadata`生成`metadata`。
@@ -241,7 +241,7 @@ cann_ops_transformer.quant_flash_attn_grad(
 
 ### mask_mode 枚举
 
-`mask_mode`在Python接口中支持传入`IntEnum`枚举或对应int值，枚举定义于`cann_ops_transformer.ops.quant_flash_attn_grad`
+`mask_mode`在Python接口中支持传入`IntEnum`枚举或对应int值，枚举定义于`cann_ops_transformer.ops.quant_flash_attn_grad`。
 
 | 枚举名 | 值 | 含义 |
 | :--- | :---: | :--- |
@@ -451,7 +451,7 @@ cann_ops_transformer.quant_flash_attn_grad(
             <td>Tensor</td>
         </tr>
         <tr>
-            <td>DSink输出参数组</td>
+            <td>dsink输出参数组</td>
             <td>dsink</td>
             <td>OUTPUT</td>
             <td>Tensor</td>
@@ -526,7 +526,7 @@ cann_ops_transformer.quant_flash_attn_grad(
                 BSND/BNSD轴校验：
                 <ul>
                     <li>65536 > B > 0</li>
-                    <li>Q_S ≥ 0; KV_S ≥ 0</li>
+                    <li>Q_S ≥ 0;KV_S ≥ 0</li>
                     <li>D仅支持128</li>
                     <li>Q_N % KV_N == 0且Q_N / KV_N > 0（GQA约束）</li>
                     <li>Q_N ≤ 128; KV_N ≤ 128</li>

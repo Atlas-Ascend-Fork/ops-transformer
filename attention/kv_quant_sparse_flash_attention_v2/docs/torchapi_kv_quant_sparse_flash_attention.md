@@ -76,7 +76,7 @@ cann_ops_transformer.kv_quant_sparse_flash_attention(
 
 |    命名    |                            含义                            |
 | :---------: | :---------------------------------------------------------: |
-|      B      |      输入样本batch大小                                        |
+|      B      |      输入样本Batch大小                                        |
 |     Q_S     |      输入query的序列长度                                       |
 |    KV_S     |      输入key/value的序列长度                                   |
 |     Q_N     |      输入query的头数                                          |
@@ -112,13 +112,13 @@ cann_ops_transformer.kv_quant_sparse_flash_attention(
 | sparse_mode | int64 | 可选 | 表示sparse的模式。sparse_mode为0时，代表全部计算；sparse_mode为3时，代表rightDownCausal模式的mask，对应以右下顶点往左上为划分线的下三角场景。默认值为3。 | int64 | - | - |
 | pre_tokens | int64 | 可选 | 用于稀疏计算，表示attention需要和前几个Token计算关联，仅支持$2^{63}-1$。默认值为$2^{63}-1$。 | int64 | - | - |
 | next_tokens | int64 | 可选 | 用于稀疏计算，表示attention需要和后几个Token计算关联，仅支持$2^{63}-1$。默认值为$2^{63}-1$。 | int64 | - | - |
-| attention_mode | int64 | 可选 | 表示attention的模式，仅支持传入2，表示MLA-absorb模式，即QK的D包含rope和nope两部分，且KV是同一份。调用时必须显式传入attention_mode=2。 | int64 | - | - |
+| attention_mode | int64 | 可选 | 表示attention的模式，仅支持传入2，表示MLA-absorb模式，即QK的D包含RoPE和nope两部分，且KV是同一份。调用时必须显式传入attention_mode=2。 | int64 | - | - |
 | quant_scale_repo_mode | int64 | 可选 | 表示量化参数的存放模式，仅支持传入1，表示combine模式，即量化参数和数据混合存放。默认值为1。 | int64 | - | - |
 | tile_size | int64 | 可选 | 表示per_tile时每个参数对应的数据块大小，仅在per_tile时有效，仅支持128。默认值为128。 | int64 | - | - |
 | rope_head_dim | int64 | 可选 | 表示MLA架构下的rope_head_dim大小，仅在attention_mode为2时有效，仅支持64。默认值为64。 | int64 | - | - |
 | key_dtype | int64 | 可选 | 表示key的数据类型标识。当key为hifloat8类型时可传入`torch_npu.hifloat8`，其他数据类型下保持默认值None。 | int64 | - | - |
 | value_dtype | int64 | 可选 | 表示value的数据类型标识。当value为hifloat8类型时可传入`torch_npu.hifloat8`，其他数据类型下保持默认值None。 | int64 | - | - |
-| return_softmax_lse | bool | 可选 | 表示是否返回softmax的lse结果。为True时随attention_out返回softmax_max与softmax_sum两个输出；为False时返回空的占位Tensor。默认值为False。 | bool | - | - |
+| return_softmax_lse | bool | 可选 | 表示是否返回softmax的LSE结果。为True时随attention_out返回softmax_max与softmax_sum两个输出；为False时返回空的占位Tensor。默认值为False。 | bool | - | - |
 
 ## 返回值说明
 

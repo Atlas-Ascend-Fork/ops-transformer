@@ -108,9 +108,9 @@ cann_ops_transformer.quant_mla_prolog(
 | `cache_index` | Tensor | 必选 | 每个token对应的线性Cache索引。当`cache_index[t]`非负时，页号为`cache_index[t] // block_size`，页内位置为`cache_index[t] % block_size`。负值跳过Cache写入。格式为ND。 | int64 | `(T,)` |
 | `w_qr_quant_mode` | int或WQrQuantMode | 必选 | 输入/权重/QR量化模式，支持整数1（MXFP8）、2（HiFloat8）、3（HiF4）或对应WQrQuantMode枚举；必填。 | - | - |
 | `qkv_quant_mode` | int或QkvQuantMode | 必选 | Q/Cache输出模式，支持整数0/1/2/3或对应QkvQuantMode枚举，见模式表。 | - | - |
-| `quant_scale_kv` | Tensor \| None | 可选 | 默认None；qkv_quant_mode=2/3必填，须为有限值，允许0和负数；qkv_quant_mode=0/1必须为None。Cache按value*quant_scale_kv量化。格式为ND。 | FLOAT32 | `(1,)` |
-| `rope_sin` | Tensor \| None | 可选 | 默认None；启用RoPE时必填，与rope_cos成对传入。格式为ND。 | BFLOAT16 | `(T,Dr)` |
-| `rope_cos` | Tensor \| None | 可选 | 默认None；RoPE余弦参数，与rope_sin成对传入。格式为ND。 | BFLOAT16 | `(T,Dr)` |
+| `quant_scale_kv` | Tensor 或 None | 可选 | 默认None；qkv_quant_mode=2/3必填，须为有限值，允许0和负数；qkv_quant_mode=0/1必须为None。Cache按value*quant_scale_kv量化。格式为ND。 | FLOAT32 | `(1,)` |
+| `rope_sin` | Tensor 或 None | 可选 | 默认None；启用RoPE时必填，与rope_cos成对传入。格式为ND。 | BFLOAT16 | `(T,Dr)` |
+| `rope_cos` | Tensor 或 None | 可选 | 默认None；RoPE余弦参数，与rope_sin成对传入。格式为ND。 | BFLOAT16 | `(T,Dr)` |
 | `norm_eps` | float | 可选 | 默认1e-5；两路RMSNorm共用，转FLOAT32后有限且大于0，拒绝bool。 | - | - |
 | `cache_mode` | int或CacheMode | 可选 | Cache页内布局与权重格式独立。`PA_BSND`（0）按token连续存放载荷。`PA_NZ`（1）在页内按`(32字节分片, token, 分片内字节)`排列，读取一个token时按分片顺序拼接其字节。默认为`PA_BSND`（0）。`qkv_quant_mode=1`仅支持`PA_BSND`。 | - | - |
 | `qr_scale` | float | 可选 | 默认1.0；QA归一化后的乘子，FLOAT32有限，允许0和负数，拒绝bool。 | - | - |

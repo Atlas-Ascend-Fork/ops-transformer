@@ -55,7 +55,7 @@ cann_ops_transformer.quant_sparse_lightning_indexer_metadata(
 
 ## 参数说明
 
-b表示batch数量，q_s表示BSND布局下Query的物理序列长度，q_t表示TND布局下Query的token总数。参数须与后续计算接口保持一致。
+b表示Batch数量，q_s表示BSND布局下Query的物理序列长度，q_t表示TND布局下Query的token总数。参数须与后续计算接口保持一致。
 
 | 参数名 | 参数类型 | 可选/必选 | 描述 | 数据类型 | 维度(shape) |
 |--------|----------|-----------|------|----------|-------------|
@@ -142,6 +142,5 @@ metadata = cot.quant_sparse_lightning_indexer_metadata(
 torch.npu.synchronize()
 print(metadata.shape)  # (1024,)
 ```
-
 
 metadata与计算的完整配套调用见[QSLI调用示例](../../quant_sparse_lightning_indexer/docs/torchapi_quant_sparse_lightning_indexer.md#调用示例)。

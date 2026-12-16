@@ -121,7 +121,7 @@ dense_lightning_indexer_softmax_lse(
 
 >**说明：**<br>
 >
->- q、k、w 参数维度含义：B（Batch Size）表示输入样本批量大小、S1 表示 q 的输入样本序列长度、S2 表示 k 的输入样本序列长度、N1 表示 q 的多头数、N2 表示 k 的多头数、D（Head Dim）表示注意力头的维度。参数 q 中的 D 和参数 k 中的 D 值相等，当前仅支持 128。
+>- q、k、w 参数维度含义：B（Batch size）表示输入样本批量大小、S1 表示 q 的输入样本序列长度、S2 表示 k 的输入样本序列长度、N1 表示 q 的多头数、N2 表示 k 的多头数、D（Head Dim）表示注意力头的维度。参数 q 中的 D 和参数 k 中的 D 值相等，当前仅支持 128。
 
 ### dense_lightning_indexer_softmax_lse
 
@@ -150,8 +150,8 @@ dense_lightning_indexer_softmax_lse(
 | head_dim | int | 必选 | `q`、`k` 的最后一维 `D`，当前仅支持128。 | int32 | - |
 | cu_seqlens_q | Tensor | 可选 | TND 场景中 query 的前缀和序列长度，首元素为 0。数据格式为ND，支持非连续的Tensor。 | int32 | (B+1, ) |
 | cu_seqlens_k | Tensor | 可选 | TND 场景中 key 的前缀和序列长度，首元素为 0。数据格式为ND，支持非连续的Tensor。 | int32 | (B+1, ) |
-| seqused_q | Tensor | 可选 | 表示每个 batch 实际使用的 query 长度。数据格式为ND，支持非连续的Tensor。 | int32 | (B, ) |
-| seqused_k | Tensor | 可选 | 表示每个 batch 实际使用的 key 长度。数据格式为ND，支持非连续的Tensor。 | int32 | (B, ) |
+| seqused_q | Tensor | 可选 | 表示每个 Batch 实际使用的 query 长度。数据格式为ND，支持非连续的Tensor。 | int32 | (B, ) |
+| seqused_k | Tensor | 可选 | 表示每个 Batch 实际使用的 key 长度。数据格式为ND，支持非连续的Tensor。 | int32 | (B, ) |
 | cmp_residual_k | Tensor | 可选 | 压缩 key 场景下的残差长度。数据格式为ND，支持非连续的Tensor。 | int32 | (B, ) |
 | batch_size | int | 可选 | batch 大小。BSND 场景建议显式传入，TND 场景也可由 `cu_seqlens_q` 推导，默认值为0。 | int32 | - |
 | max_seqlen_q | int | 可选 | 单个 batch 中最大的 query 序列长度，默认值为0。 | int32 | - |

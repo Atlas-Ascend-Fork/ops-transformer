@@ -26,7 +26,7 @@
 - **接口功能**：
 
   需与[low_latency_combine](torchapi_low_latency_combine.md)配套使用，完成MoE的并行部署下的token的dispatch和combine。
-  - 支持非量化、静态量化、pertoken动态量化、pergroup动态量化、mx动态量化和mx clip动态量化场景，对token数据先进行量化（可选），进行EP（Expert Parallelism）域的alltoallv通信；
+  - 支持非量化、静态量化、pertoken动态量化、pergroup动态量化、mx动态量化和mx clip动态量化场景，对token数据先进行量化（可选），进行EP（Expert Parallelism）域的alltoallv通信。
   - 支持特殊专家场景。
 
 <!-- npu="950" id20 -->
@@ -291,7 +291,7 @@ MoeDistributeBuffer.low_latency_dispatch(x, topk_idx, num_experts, *, quant_mode
         <td>
             表示通信亲和内存布局算法。指定 "fullmesh_v1" 或 "fullmesh_v2" 时启用对应模板。默认值为 ""，按平台选择模板。
             <ul>
-                <li>Ascend 950PR和950DT上，通信窗口满足"fullmesh_v2"的容量要求时选择"fullmesh_v2"，否则选择"fullmesh_v1"。</li>
+                <li>Ascend 950PR&950DT系列产品上，通信窗口满足"fullmesh_v2"的容量要求时选择"fullmesh_v2"，否则选择"fullmesh_v1"。</li>
                 <li>其他平台选择 "fullmesh_v1"。</li>
             </ul>
         </td>
@@ -602,10 +602,10 @@ MoeDistributeBuffer.low_latency_dispatch(x, topk_idx, num_experts, *, quant_mode
   - BS：表示batch sequence size，即本卡最终输出的token数量。取值范围为0<BS≤512。
     - 当`comm_alg`为"fullmesh_v2"时
         <!-- npu="A3" id12 -->
-        - <term>Atlas A3系列产品</term>: BS取值范围为0<BS≤256。
+        - <term>Atlas A3系列产品</term>：BS取值范围为0<BS≤256。
         <!-- end id12 -->
         <!-- npu="950" id13 -->
-        - <term>Ascend 950PR&950DT系列产品</term>: BS取值范围为0<BS≤512。
+        - <term>Ascend 950PR&950DT系列产品</term>：BS取值范围为0<BS≤512。
         <!-- end id13 -->
 
   - K：表示选取topK个专家，取值范围为0<K≤16，同时满足0 < K ≤ num\_experts + zero_expert_num + copy_expert_num + const_expert_num。
@@ -626,7 +626,7 @@ MoeDistributeBuffer.low_latency_dispatch(x, topk_idx, num_experts, *, quant_mode
 
 - 在不同产品型号、不同通信算法或不同版本中，`low_latency_dispatch`的Tensor输出`assist_info_for_combine`、`ep_recv_counts`、`expand_scales`中的元素值可能不同，使用时直接将上述Tensor传给`low_latency_combine`对应参数即可，模型其他业务逻辑不应对其存在依赖。
 - 调用接口过程中使用的`num_experts`、`expert_shard_type`、`shared_expert_num`、`shared_expert_rank_num`、`num_max_dispatch_tokens_per_rank`参数取值所有卡需保持一致，`expert_shard_type`、`num_max_dispatch_tokens_per_rank`网络中不同层中也需保持一致，且和[low_latency_combine](torchapi_low_latency_combine.md)对应参数也保持一致。
-- 该场景下单卡包含双DIE（简称为“晶粒”或“裸片”），因此参数说明里的“本卡”均表示单DIE。
+- 该场景下单卡包含双Die（简称为“晶粒”或“裸片”），因此参数说明里的“本卡”均表示单Die。
 - `num_experts` + `zero_expert_num` + `copy_expert_num` + `const_expert_num` < `MAX_int32`。
 - 相关约束：
   <!-- npu="910b" id7 -->
@@ -642,7 +642,7 @@ MoeDistributeBuffer.low_latency_dispatch(x, topk_idx, num_experts, *, quant_mode
   <!-- end id8 -->
   <!-- npu="950" id9 -->
   - <term>Ascend 950PR&950DT系列产品</term>：
-    - 显式指定"fullmesh_v2"或默认按窗口选中"fullmesh_v2"时支持0<K≤<b>32</b>。选择"fullmesh_v1"时支持0<K≤16。
+    - 显式指定`fullmesh_v2`或默认按窗口选中`fullmesh_v2`时支持0<K≤<b>32</b>。选择`fullmesh_v1`时支持0<K≤16。
     - `topk_weights`可传有效Tensor或None。传有效Tensor时使能topK专家权重功能，有效Tensor为2D Tensor，shape为(BS, K)，且`expand_scales`输出有效；传None时不使能topK专家权重功能，`expand_scales`输出无效。不支持空Tensor。
     - `quant_mode=0`表示非量化场景。当`x`为float16或bfloat16时，`expand_x`可与`x`一致，也可通过`y_dtype`指定为hifloat8，`x_smooth_scale`必须为None；当`x`为hifloat8、float8_e5m2、float8_e4m3fn、float4_e2m1、float4_e1m2时，`x_smooth_scale`必须传有效Tensor，`expand_x`与`x`逻辑类型一致。`x`为hifloat8时，`x_smooth_scale`逻辑类型为float；`x`为float8_e5m2或float8_e4m3fn时，`x_smooth_scale`逻辑类型为float或float8_e8m0；`x`为float4_e2m1或float4_e1m2时，`x_smooth_scale`逻辑类型为float8_e8m0，且H必须为偶数。此时`x_smooth_scale` shape为(BS, dim1)，其中dim1 <= H。
     - `quant_mode=1`表示静态量化场景，`expand_x`支持int8、hifloat8，`x_smooth_scale`必须传有效Tensor。`expand_x`为int8时，`x_smooth_scale`可表示量化系数，shape为(1,)；也可表示每个专家共享的平滑权重，shape为(H,)；也可表示融合了每个专家平滑权重的量化系数，有共享专家时shape为(shared_expert_num + num_experts, H)，无共享专家时shape为(num_experts, H)。`expand_x`为hifloat8时，`x_smooth_scale` shape必须为(1,)。
@@ -654,8 +654,8 @@ MoeDistributeBuffer.low_latency_dispatch(x, topk_idx, num_experts, *, quant_mode
 - HCCL通信域缓存区大小：
     调用本接口前需检查通信域缓存区大小配置是否合理，单位MB。
   - 通过环境变量HCCL\_BUFFSIZE配置时，该环境变量按通信域粒度管理，不配置时默认为200MB，每个通信域独占一组“2*HCCL\_BUFFSIZE”大小的内存。
-  - ep通信域内，comm\_alg配置为"fullmesh_v1"或"": 设置大小要求 \>= 2 \* \(local\_expert\_num \* max\_bs \* ep\_world\_size \* Align512\(Align32\(2 \* H\) + <b>44</b>\) + \(K + shared\_expert\_num\) \* max\_bs \* Align512\(2 \* H\)\)。
-  - ep通信域内，comm\_alg配置为"fullmesh_v2": 设置大小要求 \>= 2 \* \(local\_expert\_num \* max\_bs \* ep\_world\_size \* 480Align512\(Align32\(2 \* H\) + <b>44</b>\) + \(K + shared\_expert\_num\) \* max\_bs \* Align512\(2 \* H\)\)。
+  - ep通信域内，comm\_alg配置为"fullmesh_v1"或""：设置大小要求 \>= 2 \* \(local\_expert\_num \* max\_bs \* ep\_world\_size \* Align512\(Align32\(2 \* H\) + <b>44</b>\) + \(K + shared\_expert\_num\) \* max\_bs \* Align512\(2 \* H\)\)。
+  - ep通信域内，comm\_alg配置为"fullmesh_v2"：设置大小要求 \>= 2 \* \(local\_expert\_num \* max\_bs \* ep\_world\_size \* 480Align512\(Align32\(2 \* H\) + <b>44</b>\) + \(K + shared\_expert\_num\) \* max\_bs \* Align512\(2 \* H\)\)。
   - 其中480Align512(x) = ((x+480-1)/480)\*512,Align512(x) = ((x+512-1)/512)\*512,Align32(x) = ((x+32-1)/32)\*32。
   <!-- npu="950" id18 -->
   - 对于<term>Ascend 950PR&950DT系列产品</term>，当quant\_mode=0且x\_smooth\_scale非空时，dispatch token长度取max(Align32(2 \* H) + 44, Align32(Align32(2 \* H) + 4 \* H) + 16)，再按上述规则对齐。
@@ -677,7 +677,7 @@ MoeDistributeBuffer.low_latency_dispatch(x, topk_idx, num_experts, *, quant_mode
 
 - 版本配套约束：
 
-     静态图模式下，从TorchNPU 8.0.0版本开始，TorchNPU框架会对静态图中最后一个节点输出结果做Meta推导与inferShape推导的结果强校验。当图中只有一个Dispatch算子，若CANN版本落后于TorchNPU版本，会出现Shape不匹配报错，建议用户升级CANN版本，详细的版本配套关系参见《[TorchNPU版本说明](https://atomgit.com/Ascend/pytorch/blob/v2.7.1-7.3.0/docs/zh/release_notes/release_notes.md)》中“相关产品版本配套说明”。
+     静态图模式下，从TorchNPU 8.0.0版本开始，TorchNPU框架会对静态图中最后一个节点输出结果做Meta推导与inferShape推导的结果强校验。当图中只有一个dispatch算子，若CANN版本落后于TorchNPU版本，会出现shape不匹配报错，建议用户升级CANN版本，详细的版本配套关系参见《[TorchNPU版本说明](https://atomgit.com/Ascend/pytorch/blob/v2.7.1-7.3.0/docs/zh/release_notes/release_notes.md)》中“相关产品版本配套说明”。
 
 ## 确定性计算
 

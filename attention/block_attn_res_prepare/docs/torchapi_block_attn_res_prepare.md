@@ -92,7 +92,7 @@ cann_ops_transformer.block_attn_res_prepare(
 
 | 参数名 | 参数类型 | 可选/必选 | 描述 | 数据类型 | 维度(shape) |
 | --- | --- | --- | --- | --- | --- |
-| numerator | Tensor | 必选 | softmax加权分子，对应公式中的 $O$。数据格式为ND。 | torch.float32 | [S, T, D] |
+| numerator | Tensor | 必选 | Softmax加权分子，对应公式中的 $O$。数据格式为ND。 | torch.float32 | [S, T, D] |
 | logit_max | Tensor | 必选 | 有效历史来源logit的最大值，对应公式中的 $M$。数据格式为ND。 | torch.float32 | [S, T] |
 | exp_sum | Tensor | 必选 | max-shift后的指数和，对应公式中的 $L$。数据格式为ND。 | torch.float32 | [S, T] |
 
@@ -105,7 +105,7 @@ cann_ops_transformer.block_attn_res_prepare(
 - `block_res.shape[2]`必须等于`pseudo_query.shape[1]`。
 - 所有输入和输出Tensor均须连续。
 - 所有输入Tensor必须位于同一设备。
-- `T == 0`或`S == 0`时，在参数校验和形状推导通过后返回对应shape的空输出，不发起AICore计算；上述非空计算的上限不适用于该路径，`eps`有效范围及其他接口校验仍适用。
+- `T == 0`或`S == 0`时，在参数校验和形状推导通过后返回对应shape的空输出，不发起AI Core计算；上述非空计算的上限不适用于该路径，`eps`有效范围及其他接口校验仍适用。
 - `block_res`或`pseudo_query`含`NaN`、`Inf`，或FP32平方、乘法及累加发生溢出时，结果可能包含`NaN`或`Inf`。
 
 ## 确定性/Batch一致性

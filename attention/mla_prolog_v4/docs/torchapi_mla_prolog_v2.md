@@ -69,7 +69,7 @@ cann_ops_transformer.mla_prolog_v2(
 
 `*`之前的参数为必选，可按位置或关键字传入；`*`之后的参数为可选，仅接受关键字传入。`quant_scale_kv`及RoPE参数在特定模式下的必填条件见下表。
 
-| 参数名 | 参数类型 | 可选/必选 | 描述 | 数据类型 | 维度(shape) |
+| 参数名 | 参数类型 | 可选/必选 | 描述 | 数据类型 | 维度(Shape) |
 | --- | --- | --- | --- | --- | --- |
 | `x` | Tensor | 必选 | 输入隐状态。格式为ND。 | BFLOAT16 | `(T,dim)` |
 | `wqa` | Tensor | 必选 | Query低秩投影权重，将dim维输入投影到q_lora维。格式为ND/FRACTAL_NZ。 | BFLOAT16 | `ND:(q_lora,dim); NZ:(dim,q_lora)` |
@@ -101,7 +101,7 @@ T为token数，N为head数，block_num为Cache块数，block_size为每块容纳
 
 ## 返回值说明
 
-| 返回项 | 参数类型 | 可选/必选 | 描述 | 数据类型 | 维度(shape) |
+| 返回项 | 参数类型 | 可选/必选 | 描述 | 数据类型 | 维度(Shape) |
 | --- | --- | --- | --- | --- | --- |
 | q | Tensor | 必选 | Q-NoPE与Q-RoPE拼接，每头512+Dr个值。 | qkv_quant_mode=0/1:BFLOAT16; qkv_quant_mode=2:float8_e4m3fn; qkv_quant_mode=3:uint8 | `(T,N,512+Dr)` |
 | descale_q | Tensor | 必选 | Q反量化乘子；qkv_quant_mode=2且T=0时返回形状为`(0,N,1)`的空Tensor。qkv_quant_mode=0/1，或qkv_quant_mode=3且T=0时，返回形状为`(0,)`的空Tensor。 | FLOAT32 | qkv_quant_mode=2:(T,N,1); qkv_quant_mode=3,T>0:(1,); otherwise:(0,) |

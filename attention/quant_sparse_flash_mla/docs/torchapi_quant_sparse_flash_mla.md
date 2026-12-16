@@ -128,7 +128,7 @@ cann_ops_transformer.quant_sparse_flash_mla(
 
 |    命名    |                            含义                            |
 | :---------: | :---------------------------------------------------------: |
-|      b      |      输入样本batch大小                |
+|      b      |      输入样本Batch大小                |
 |     q_s     |      输入q的序列长度      |
 |    ori_kv_s    |  输入ori_kv的序列长度  |
 |    cmp_kv_s    |  输入cmp_kv的序列长度  |
@@ -171,7 +171,7 @@ cann_ops_transformer.quant_sparse_flash_mla(
 | max_seqlen_cmp_kv | int | 可选 | 表示cmp_kv序列的长度上限 | int32 | - | -|
 | ori_topk | int | 可选 | 表示ori_kv中筛选出的关键稀疏token的个数。0表示非稀疏场景。默认值为None | int32 | - | -|
 | cmp_topk | int | 可选 | 表示cmp_kv中筛选出的关键稀疏token的个数。0表示非稀疏场景。默认值为None | int32 | - | -|
-| cmp_ratio | int | 可选 | 表示对cmp_kv的压缩率。默认值为None | int32 | - | -|
+| cmp_ratio | int | 可选 | 表示cmp_kv相对于压缩前KV长度的压缩倍率。默认值为None | int32 | - | -|
 | ori_mask_mode | int | 可选 | 表示q和ori_kv计算的mask模式。0：No mask。3：rightDownCausal模式。4：sliding window模式。默认值为None | int32 | - | -|
 | cmp_mask_mode | int | 可选 | 表示q和cmp_kv计算的mask模式。0：No mask。3：rightDownCausal模式。默认值为None | int32 | - | -|
 | ori_win_left | int | 可选 | 表示q和ori_kv计算中q对过去token计算的数量，-1表示无穷大，即全部参与运算。默认值为None | int32 | - | - |
@@ -216,7 +216,7 @@ cann_ops_transformer.quant_sparse_flash_mla(
 | layout_q | string | 可选 | 表示输入q的布局格式，默认值为BSND | string | - | - |
 | layout_kv | string | 可选 | 表示输入ori_kv/cmp_kv的布局格式，默认值为BSND | string | - | -|
 | topk_value_mode | int | 可选 | 表示topK索引取值模式。默认值为1 | int32 | - | -|
-| return_softmax_lse | bool | 可选 | 表示是否返回softmax的lse结果。默认值为False | bool | - | - |
+| return_softmax_lse | bool | 可选 | 表示是否返回softmax的LSE结果。默认值为False | bool | - | - |
 
 ## 返回值说明
 
@@ -246,7 +246,7 @@ cann_ops_transformer.quant_sparse_flash_mla(
   - cu_seqlens_q、cu_seqlens_ori_kv、cu_seqlens_cmp_kv须满足首元素为0，且序列整体呈非递减排列，即任一元素不小于其前一个元素。
   - 当layout_kv为PA_BBND时，ori_kv和cmp_kv支持0轴非连续。
   <!-- npu="950" id7 -->
-  - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>:`topk_value_mode`在上仅支持1。
+  - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：`topk_value_mode`上仅支持1。
   <!-- end id7 -->
   <!-- npu="950" id8 -->
   - <term>Ascend 950PR&950DT系列产品</term>：`topk_value_mode`上支持1和2。
@@ -1257,7 +1257,7 @@ torch.npu.synchronize()
 
 ### CSA、TND输入
 
-本例在TND布局下为压缩KV生成受因果范围限制的TopK索引，先计算分核信息，再通过图模式调用主算子。示例只读取形状为(16, 64, 512)的BFLOAT16注意力输出。
+本例在TND布局下为压缩KV生成受因果范围限制的topK索引，先计算分核信息，再通过图模式调用主算子。示例只读取形状为(16, 64, 512)的BFLOAT16注意力输出。
 
 ```python
 import torch

@@ -48,13 +48,13 @@
   - SWA（`ori_sparse_indices`、`cmp_kv`和`cmp_sparse_indices`均为None）：
 
     $$
-    selectedKv\text{ }=\text{ }orikv
+    selectedKv\text{ }=\text{ }oriKv
     $$
 
   - SCFA（`cmp_kv`和`cmp_sparse_indices`均已传入）：
 
     $$
-    selectedKv\text{ }=concat(oriKv, \text{ }Gather \left( cmpkv,topkIndices \left[ i \left]  \left)) ,\text{ }0\text{ } < =i < \text{ }selectBlockCount\right. \right. \right. \right.
+    selectedKv\text{ }=concat(oriKv, \text{ }Gather \left( cmpkv,topkIndices \left[ i \left] \left)) ,\text{ }0\text{ } < =i < \text{ }selectBlockCount\right. \right. \right. \right.
     $$
 
   - CFA（已传入`cmp_kv`，`cmp_sparse_indices`为None）：
@@ -80,11 +80,11 @@
     阶段三：计算dQ、dKV、dSinks
 
     $$
-    dQ = dS \text{ } @ \text{ } selectedKv \text{ }  \cdot \text{ } scale
+    dQ = dS \text{ } @ \text{ } selectedKv \text{ } \cdot \text{ } scale
     $$
 
     $$
-    dKV = dS^{{T}} \text{ } @ \text{ } Q \text{ } \cdot \text{ } scale + P^{{T}}  @ \text{ } dO
+    dKV = dS^{{T}} \text{ } @ \text{ } Q \text{ } \cdot \text{ } scale + P^{{T}} @ \text{ } dO
     $$
 
     $$
@@ -184,13 +184,13 @@ cann_ops_transformer.sparse_flash_mla_grad(
 
 - **cu_seqlens_cmp_kv**（`Tensor`）：可选参数，每个Batch中cmp_kv的有效token数的累加和形式。`layout_kv`="TND" 时必传。shape为 `[B+1]`，累加和与T3 保持一致。支持非连续，数据格式支持ND，数据类型支持`int32`。
 
-- **seqused_q**（`Tensor`）：可选参数，表示不同batch中query实际参与运算的token数。shape为 `[B]`。支持非连续，数据格式支持ND，数据类型支持`int32`。
+- **seqused_q**（`Tensor`）：可选参数，表示不同Batch中query实际参与运算的token数。shape为 `[B]`。支持非连续，数据格式支持ND，数据类型支持`int32`。
 
-- **seqused_ori_kv**（`Tensor`）：可选参数，表示不同batch中ori_kv实际参与运算的token数。shape为 `[B]`。支持非连续，数据格式支持ND，数据类型支持`int32`。
+- **seqused_ori_kv**（`Tensor`）：可选参数，表示不同Batch中ori_kv实际参与运算的token数。shape为 `[B]`。支持非连续，数据格式支持ND，数据类型支持`int32`。
 
-- **seqused_cmp_kv**（`Tensor`）：可选参数，表示不同batch中cmp_kv实际参与运算的token数。shape为 `[B]`。支持非连续，数据格式支持ND，数据类型支持`int32`。
+- **seqused_cmp_kv**（`Tensor`）：可选参数，表示不同Batch中cmp_kv实际参与运算的token数。shape为 `[B]`。支持非连续，数据格式支持ND，数据类型支持`int32`。
 
-- **cmp_residual_kv**（`Tensor`）：可选参数，表示每个batch S2 // cmp_ratio后的余数。shape为 `[B]`。当cmp_kv不为空且cmp_mask_mode=3 时必须传入。支持非连续，数据格式支持ND，数据类型支持`int32`。
+- **cmp_residual_kv**（`Tensor`）：可选参数，表示每个Batch S2 // cmp_ratio后的余数。shape为 `[B]`。当cmp_kv不为空且cmp_mask_mode=3 时必须传入。支持非连续，数据格式支持ND，数据类型支持`int32`。
 
 - **ori_topk_length**（`Tensor`）：可选参数，表示每行query对应的ori_kv实际可选的topk长度。shape为 `[B, S1, N2]`（BSND）或 `[T1, N2]`（TND）。当ori_mask_mode=0 且ori_sparse_indices不为None时必须传入且必须为准确值。非 ori sparse 路径必须为 None。支持非连续，数据格式支持ND，数据类型支持`int32`。
 
@@ -230,10 +230,10 @@ cann_ops_transformer.sparse_flash_mla_grad(
 | cu_seqlens_q | Tensor | 可选 | 代表每个Batch中，q的有效token数的累加和形式，当`layout_q`为TND时该参数必传，支持非连续，数据格式支持ND，累加和与T1保持一致。 | int32 | (B+1, ) |
 | cu_seqlens_ori_kv | Tensor | 可选 | 代表每个Batch中，ori_kv的有效token数的累加和形式，当`layout_kv`为TND时该参数必传，支持非连续，数据格式支持ND，累加和与T2保持一致。 | int32 | (B+1, ) |
 | cu_seqlens_cmp_kv | Tensor | 可选 | 代表每个Batch中，cmp_kv的有效token数的累加和形式，当`layout_kv`为TND时该参数必传，支持非连续，数据格式支持ND，累加和与T3保持一致。 | int32 | (B+1, ) |
-| seqused_q | Tensor | 可选 | 表示不同batch中query实际参与运算的token数。 | int32 | (B, ) |
-| seqused_ori_kv | Tensor | 可选 | 表示不同batch中ori_kv实际参与运算的token数。 | int32 | (B, ) |
-| seqused_cmp_kv | Tensor | 可选 | 表示不同batch中cmp_kv实际参与运算的token数。 | int32 | (B, ) |
-| cmp_residual_kv | Tensor | 可选 | 表示每个batch实际ori_s2 // cmpRatio后的余数，支持非连续，数据格式支持ND，当cmp_kv不为空且cmp_mask_mode=3时必须传入。 | int32 | (B, ) |
+| seqused_q | Tensor | 可选 | 表示不同Batch中query实际参与运算的token数。 | int32 | (B, ) |
+| seqused_ori_kv | Tensor | 可选 | 表示不同Batch中ori_kv实际参与运算的token数。 | int32 | (B, ) |
+| seqused_cmp_kv | Tensor | 可选 | 表示不同Batch中cmp_kv实际参与运算的token数。 | int32 | (B, ) |
+| cmp_residual_kv | Tensor | 可选 | 表示每个Batch实际ori_s2 // cmpRatio后的余数，支持非连续，数据格式支持ND，当cmp_kv不为空且cmp_mask_mode=3时必须传入。 | int32 | (B, ) |
 | ori_topk_length | Tensor | 可选 | 表示每行query对应的ori_kv实际可选的topk长度。 | int32 | (B, S1, N2)或(T1, N2) |
 | cmp_topk_length | Tensor | 可选 | 表示每行query对应的cmp_kv实际可选的topk长度。 | int32 | (B, S1, N2)或(T1, N2) |
 | batch_size | int | 可选 | 表示输入样本批量大小（即B），默认值为0。 | int32 | - |
@@ -276,7 +276,7 @@ cann_ops_transformer.sparse_flash_mla_grad(
 
 | 参数名 | 参数类型 | 可选/必选 | 描述 | 数据类型 | 维度(shape) |
 |--------|----------|-----------|------|----------|-------------|
-| metadata | Tensor | 必选 | 每个Cube核上FlashAttention计算任务的Batch、Head、以及Q和K的分块的索引，以及每个Vector核上FlashDecode的规约任务索引。数据格式为ND，不支持非连续的Tensor。 | int32 | (1024, ) |
+| metadata | Tensor | 必选 | 每个Cube核上Flash Attention计算任务的Batch、Head、以及Q和K的分块的索引，以及每个Vector核上FlashDecode的规约任务索引。数据格式为ND，不支持非连续的Tensor。 | int32 | (1024, ) |
 
 ## 约束说明
 

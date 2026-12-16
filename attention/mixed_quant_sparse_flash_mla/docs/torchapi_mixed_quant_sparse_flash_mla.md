@@ -57,7 +57,7 @@
   MLA的计算公式一般定义如下：其中$\tilde{K}=\tilde{V}$为基于入参控制的实际参与计算的KV，由`ori_kv`的滑动窗口部分和`cmp_kv`的压缩部分共同组成，实际参与计算的KV范围由`cmp_ratio`、`ori_mask_mode`、`cmp_mask_mode`、`ori_win_left`、`ori_win_right`以及`cmp_sparse_indices`决定。
 
   $$
-  O = \text{softmax}(Q @ \tilde{K}^T \cdot \text{softmax\_scale}) @  \tilde{V}
+  O = \text{softmax}(Q @ \tilde{K}^T \cdot \text{softmax\_scale}) @ \tilde{V}
   $$
 
 ## 函数原型
@@ -143,7 +143,7 @@ torch.ops.cann_ops_transformer.mixed_quant_sparse_flash_mla(
 
 |    命名    |                            含义                            |
 | :---------: | :---------------------------------------------------------: |
-|      b      |      输入样本batch大小                |
+|      b      |      输入样本Batch大小                |
 |     q_s     |      输入q的序列长度      |
 |    ori_kv_s    |  输入ori_kv的序列长度  |
 |    cmp_kv_s    |  输入cmp_kv的序列长度  |
@@ -186,7 +186,7 @@ torch.ops.cann_ops_transformer.mixed_quant_sparse_flash_mla(
 | max_seqlen_cmp_kv | int | 可选 | 表示cmp_kv序列的长度上限 | INT32 | - | - |
 | ori_topk | int | 可选 | 表示ori_kv中筛选出的关键稀疏token的个数。0表示非稀疏场景。默认值为None | INT32 | - | - |
 | cmp_topk | int | 可选 | 表示cmp_kv中筛选出的关键稀疏token的个数。0表示非稀疏场景。默认值为None | INT32 | - | - |
-| rope_head_dim | int | 可选 | 表示rope头的维度。默认值为None | INT32 | - | - |
+| rope_head_dim | int | 可选 | 表示RoPE头的维度。默认值为None | INT32 | - | - |
 | cmp_ratio | int | 可选 | 表示对cmp_kv的压缩倍率。默认值为None | INT32 | - | - |
 | ori_mask_mode | int | 可选 | 表示q和ori_kv计算的mask模式。0：No mask；3：rightDownCausal模式；4：sliding window模式。默认值为None | INT32 | - | - |
 | cmp_mask_mode | int | 可选 | 表示q和cmp_kv计算的mask模式。0：No mask；3：rightDownCausal模式。默认值为None | INT32 | - | - |
@@ -220,7 +220,7 @@ torch.ops.cann_ops_transformer.mixed_quant_sparse_flash_mla(
 | cmp_topk_length | tensor | 可选 | 表示cmp_sparse_indices实际参与计算的长度 | INT32 | ND | <ul><li>(b, q_s, kv_n)</li><li>(q_t, kv_n)</li></ul> |
 | sinks | tensor | 可选 | 每个注意力头的可学习虚拟偏移项，用于维持长文本推理时的稳定性。`quant_mode=1/2/3`时必传，`quant_mode=4`时可省略。 | float32 | ND | <ul><li>(q_n,)</li></ul> |
 | metadata | tensor | 可选 | 默认值为`None`。执行前，使用与主算子相同的`quant_mode`及其他输入属性调用`mixed_quant_sparse_flash_mla_metadata`，将生成的分核信息作为`metadata`传入主算子。 | INT32 | ND | <ul><li>(ceil((9 × AIC + 8 × AIV) / 1024) × 1024,)</li></ul> |
-| rope_head_dim | int | 可选 | 表示rope头的维度。默认值为None | INT32 | - | - |
+| rope_head_dim | int | 可选 | 表示RoPE头的维度。默认值为None | INT32 | - | - |
 | softmax_scale | float | 可选 | 表示可显式设置缩放因子。默认值为None | float32 | - | - |
 | cmp_ratio | int | 可选 | 表示cmp_kv相对于压缩前KV长度的压缩倍率，可恢复cmp侧mask使用的压缩前KV长度。默认值为1，取值范围1-128。| INT32 | - | - |
 | ori_mask_mode | int | 可选 | 表示q和ori_kv计算的mask模式。0：No mask。3：rightDownCausal模式。4：sliding window模式。默认值为0 | INT32 | - | - |
@@ -252,11 +252,11 @@ torch.ops.cann_ops_transformer.mixed_quant_sparse_flash_mla(
 ## 约束说明
 
 - 声明：
-  - 参数cu_seqlens_q、cu_seqlens_ori_kv、cu_seqlens_cmp_kv、seqused_q、seqused_ori_kv、seqused_cmp_kv、cmp_residual_kv、ori_block_table、cmp_block_table等输入属于tensor。由于算子在Tiling阶段无法获取tensor的具体数值，tiling侧不对值进行校验，正确性需要用户自行保证。若上述参数传入非法值，会触发未定义行为（精度问题、非法内存访问导致的程序崩溃等）。
+  - 参数cu_seqlens_q、cu_seqlens_ori_kv、cu_seqlens_cmp_kv、seqused_q、seqused_ori_kv、seqused_cmp_kv、cmp_residual_kv、ori_block_table、cmp_block_table等输入属于tensor。由于算子在Tiling阶段无法获取tensor的具体数值，Tiling侧不对值进行校验，正确性需要用户自行保证。若上述参数传入非法值，会触发未定义行为（精度问题、非法内存访问导致的程序崩溃等）。
   - mixed_quant_sparse_flash_mla_metadata和mixed_quant_sparse_flash_mla的入参在调用时应该保持一致。由于算子分为两个接口分段调用，算子无法自行校验，正确性需要由用户自行保证。若接口传入参数不一致，会发生未定义行为（精度问题、非法内存访问导致的程序崩溃等）。
   - quant_mode=1/2且对应的ori_mask_mode或cmp_mask_mode为0的稀疏计算场景，ori_topk_length、cmp_topk_length分别表示ori_sparse_indices、cmp_sparse_indices实际参与计算的长度。有效q位置的长度值须非负；实际计算长度取该值与对应索引Tensor最后一维大小的较小值，超出索引宽度的部分不参与计算。quant_mode=3不支持这两个长度输入。
   - 调用mixed_quant_sparse_flash_mla_metadata时，若主算子传入ori_sparse_indices或cmp_sparse_indices，对应的ori_topk或cmp_topk须等于该索引Tensor的最后一维大小，保证分核与主算子使用相同的索引宽度。
-  - quant_mode=1/2时，cmp_residual_kv配合cmp_ratio使用，可恢复压缩前KV长度。且每个batch的值需要小于cmp_ratio，即cmp_residual_kv[i] < cmp_ratio。仅当cmp_mask_mode=3且cmp_ratio!=1时允许传入；当cmp_mask_mode=0或cmp_ratio=1时不允许传入。
+  - quant_mode=1/2时，cmp_residual_kv配合cmp_ratio使用，可恢复压缩前KV长度，且每个batch的值需要小于cmp_ratio，即cmp_residual_kv[i] < cmp_ratio。仅当cmp_mask_mode=3且cmp_ratio!=1时允许传入；当cmp_mask_mode=0或cmp_ratio=1时不允许传入。
   - attention_out：tensor类型，公式中的输出。数据类型支持FLOAT16、BFLOAT16，数据格式支持ND，shape和dtype与q一致。
   - return_softmax_lse=False时返回shape为[0]的空tensor；return_softmax_lse=True时返回float32的log-sum-exp结果。
   - cu_seqlens_q、cu_seqlens_ori_kv、cu_seqlens_cmp_kv须满足首元素为0，且序列整体呈非递减排列，即任一元素不小于其前一个元素。

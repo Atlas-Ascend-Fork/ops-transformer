@@ -23,7 +23,7 @@
 
 ## 功能说明
 
-- 接口功能：将`delta`原地累加到`partial_block`，计算更新后残差的归一化score，与历史在线Softmax状态合并得到注意力输出，并支持对BF16混合结果执行输出均方根归一化（Root Mean Square Normalization，RMSNorm）。
+- 接口功能：将`delta`原地累加到`partial_block`，计算更新后残差的归一化打分，与历史在线Softmax状态合并得到注意力输出，并支持对BF16混合结果执行输出均方根归一化（Root Mean Square Normalization，RMSNorm）。
 
 - 版本演进：本接口统一调用[aclnnBlockAttnResUpdateV2](aclnnBlockAttnResUpdateV2.md)，通过`output_norm_weight`和独立的`output_norm_eps`启用输出RMSNorm；权重为`None`时保留原有计算行为。
 
@@ -36,7 +36,7 @@
   P^{\mathrm{out}}_t=p_t
   $$
 
-  通过RMSNorm和Query点积得到当前残差的score：
+  通过RMSNorm和Query点积得到当前残差的打分：
 
   $$
   C_t=\left\langle Q,\operatorname{RMSNorm}(p_t,\mathbf{1},\epsilon)\right\rangle
@@ -99,9 +99,9 @@ cann_ops_transformer.block_attn_res_update(
 | `numerator` | Tensor | 必选 | 历史在线Softmax状态的加权分子 $O$，只读。 | `torch.float32` | `[T, D]` |
 | `logit_max` | Tensor | 必选 | 每个token的历史最大logit $M$，只读。 | `torch.float32` | `[T]` |
 | `exp_sum` | Tensor | 必选 | 每个token的历史指数和 $L$，只读。 | `torch.float32` | `[T]` |
-| `eps` | float | 可选 | 残差打分的稳定项 $\epsilon$，默认值为`1e-6`。取值范围为`[FLT_MIN, FLT_MAX]`。 | float64 | - |
+| `eps` | float | 可选 | 残差打分的稳定项 $\epsilon$，默认值为`1e-6`。取值范围为`[FLT_MIN, FLT_MAX]`。 | `float64` | - |
 | `output_norm_weight` | Optional[Tensor] | 可选 | 输出RMSNorm的缩放权重 $W$，默认值为`None`，表示禁用输出RMSNorm。 | `torch.bfloat16`、`torch.float32` | `[D]` |
-| `output_norm_eps` | float | 可选 | 输出RMSNorm的稳定项 $\epsilon_{\mathrm{out}}$，默认值为`1e-6`。传入权重时取值范围为`[FLT_MIN, FLT_MAX]`，否则忽略。 | float64 | - |
+| `output_norm_eps` | float | 可选 | 输出RMSNorm的稳定项 $\epsilon_{\mathrm{out}}$，默认值为`1e-6`。传入权重时取值范围为`[FLT_MIN, FLT_MAX]`，否则忽略。 | `float64` | - |
 
 ## 返回值说明
 

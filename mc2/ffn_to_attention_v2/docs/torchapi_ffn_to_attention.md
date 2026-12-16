@@ -25,25 +25,25 @@
 
 - **接口功能**：
 
-  - ffn_to_attention算子将FFN节点上的token数据发送至Attention节点，用于MoE（Mixture of Experts）场景下Attention与FFN分离部署时的反向数据通信。算子根据每个token所属的Attention Worker索引，将FFN计算完成后的token数据路由回目标Attention卡，完成FFN到Attention的数据回传。
+  - ffn_to_attention算子将FFN Worker上的token数据发送至Attention Worker，用于MoE（Mixture of Experts）场景下Attention与FFN分离部署时的反向数据通信。算子根据每个token所属的Attention Worker索引，将FFN计算完成后的token数据路由回目标Attention Worker，完成FFN到Attention的数据回传。
   - 该算子提供了ffn_to_attention与get_buffer_for_ffn_to_attention等接口配套使用。
   - get_buffer_for_ffn_to_attention：用于封装输入参数并创建通信上下文（context），生成`context`、`ccl_buffer_size`等ffn_to_attention算子运行所需信息，返回buffer对象。
 
 - **计算公式**：
 
   - 输入：
-    - $\mathbf{X} \in \mathbb{R}^{\text{Y} \times \text{H}}$：FFN节点上的token数据矩阵，对应入参`x`。$\text{Y}$是本卡需要分发的最大token数量，$\text{H}$是隐藏层大小。
+    - $\mathbf{X} \in \mathbb{R}^{\text{Y} \times \text{H}}$：FFN Worker上的token数据矩阵，对应入参`x`。$\text{Y}$是本卡需要分发的最大token数量，$\text{H}$是隐藏层大小。
     - $\mathbf{S} \in \mathbb{Z}^{\text{Y}}$：每个token所属的Attention Worker索引，对应入参`session_ids`。取值范围为$[0, \text{attnRankNum}-1]$。
     - $\mathbf{MB} \in \mathbb{Z}^{\text{Y}}$：每个token的microBatch索引，对应入参`micro_batch_ids`。取值范围为$[0, \text{microBatchNum}-1]$。
     - $\mathbf{T} \in \mathbb{Z}^{\text{Y}}$：每个token在microBatch中的token索引，对应入参`token_ids`。取值范围为$[0, \text{BS}-1]$。
     - $\mathbf{EO} \in \mathbb{Z}^{\text{Y}}$：每个token在专家维度的偏移，对应入参`expert_offsets`。取值范围为$[0, \text{expertNumPerToken}-1]$。
     - $\text{N}$：本卡发送的实际token总数，对应入参`actual_token_num`。取值范围为$[0, \text{Y}]$。
   - 输出：
-    - 无Host可见输出。数据通过HCCL窗口发送至目标Attention卡，Attention卡从该HCCL窗口中读取token数据。
+    - 无Host可见输出。数据通过HCCL窗口发送至目标Attention Worker，Attention Worker从该HCCL窗口中读取token数据。
   - 约定：
     - $\text{attnRankNum}$：Attention Worker数量。
     - $\text{ffnRankNum}$：FFN Worker数量。
-    - $\text{microBatchNum}$：micro batch数量。
+    - $\text{microBatchNum}$：micro Batch数量。
     - $\text{expertNumPerToken}$：每个token对应的专家总数（含共享专家）。
     - $\text{HS}$：Token数据表格的隐藏层大小（含scale存储空间），满足$\text{HS} \ge \text{H}$。
 
@@ -51,13 +51,13 @@
 
     **数据路由**
 
-    对于FFN Worker上的每个token $\text{token}_i$（$i \in \{0, 1, \dots, \text{N}-1\}$），根据其所属的Attention Worker索引 $\mathbf{S}[i]$，将token数据 $\mathbf{x}_i$ 路由至目标Attention卡。
+    对于FFN Worker上的每个token $\text{token}_i$（$i \in \{0, 1, \dots, \text{N}-1\}$），根据其所属的Attention Worker索引 $\mathbf{S}[i]$，将token数据 $\mathbf{x}_i$ 路由至目标Attention Worker。
 
-    目标Attention卡的Rank Id通过以下方式确定：
-    - 若提供了 `attn_rank_table`：$\text{toRankId}_i = \text{attnRankTable}[\mathbf{S}[i]]$
+    目标Attention Worker的Rank Id通过以下方式确定：
+    - 若提供了 `attn_rank_table`：$\text{toRankId}_i = \text{attnRankTable}[\mathbf{S}[i]]$。
     - 若未提供 `attn_rank_table`（默认）：$\text{toRankId}_i = \mathbf{S}[i]$，即Attention Worker索引等于Rank Id。
 
-    token数据写入目标Attention卡CCL窗口中对应的数据区域，位置由 $\mathbf{MB}[i]$（microBatch索引）、$\mathbf{T}[i]$（token索引）和 $\mathbf{EO}[i]$（专家偏移）共同确定。
+    token数据写入目标Attention Worker CCL窗口中对应的数据区域，位置由 $\mathbf{MB}[i]$（microBatch索引）、$\mathbf{T}[i]$（token索引）和 $\mathbf{EO}[i]$（专家偏移）共同确定。
 
     $$\text{sendData}_i = \mathbf{x}_i \quad \in \mathbb{R}^{1 \times \text{H}}$$
 
@@ -237,12 +237,12 @@ ffn_to_attention(buffer, x, session_ids, micro_batch_ids, token_ids, expert_offs
 
 ## 返回值说明
 
-无返回值。数据通过HCCL窗口发送至目标Attention卡，无host可见的输出Tensor。
+无返回值。数据通过HCCL窗口发送至目标Attention Worker，无host可见的输出Tensor。
 
 ## 约束说明
 
 - 调用算子过程中使用的`group`、`world_size`、`token_info_table_shape`、`token_data_shape`参数及`ccl_buffer_size`取值所有卡需保持一致，网络中不同层中也需保持一致。其中`group`、`world_size`、`token_info_table_shape`、`token_data_shape`及`ccl_buffer_size`由`get_buffer_for_ffn_to_attention`创建的buffer封装，调用`ffn_to_attention`时无需单独传入。
-- 本算子与`attention_to_ffn`共用同一rank通信窗口（注册tag相同）。本算子仅回写各attention worker自身窗口槽位：per-token flag区 + 单会话紧凑FP16/BF16回写数据区，写入偏移与attention worker数量无关。`attention_to_ffn`下发的N会话接收区布局在FFN侧窗口，其大小依赖对侧`quant_mode`（量化按1B、非量化按2B下发），由`attention_to_ffn_v2`的tiling按实际元素宽度校验，本算子不再按非量化宽度保守镜像。调用`ffn_to_attention`传入`attn_rank_table`时其dim0（attention worker数`N`）须满足`0 < N < world_size`且与对侧一致。
+- 本算子与`attention_to_ffn`共用同一rank通信窗口（注册tag相同）。本算子仅回写各Attention Worker自身窗口槽位：per-token flag区 + 单会话紧凑FP16/BF16回写数据区，写入偏移与Attention Worker数量无关。`attention_to_ffn`下发的N会话接收区布局在FFN侧窗口，其大小依赖对侧`quant_mode`（量化按1B、非量化按2B下发），由`attention_to_ffn_v2`的tiling按实际元素宽度校验，本算子不再按非量化宽度保守镜像。调用`ffn_to_attention`传入`attn_rank_table`时其dim0（Attention Worker数`N`）须满足`0 < N < world_size`且与对侧一致。
 
 - `ccl_buffer_size`为HBM上分配的CCL通信缓冲区**总大小**（字节），等于实际注册的窗口大小：自定义内存时为`window_size`，否则由`get_buffer_for_ffn_to_attention`内部按保守容量自动计算。以下为本算子tiling检查的attention侧回写区下界，不是FFN本卡完整接收窗口的分配公式：
 
@@ -251,7 +251,7 @@ $$ccl\_buffer\_size \ge \mathrm{CeilAlign}\big(\mathrm{CeilAlign}(\mathrm{flagSi
 其中：
 
   - `flagSize = microBatchNum × BS × expertNumPerToken × 4B`（本算子写入attention侧窗口的per-token flag区）
-  - `returnDataSize = microBatchNum × BS × expertNumPerToken × HS × 2B`（本算子写入attention侧窗口的单会话紧凑FP16/BF16回写数据区，写入偏移与attention worker数量无关）
+  - `returnDataSize = microBatchNum × BS × expertNumPerToken × HS × 2B`（本算子写入attention侧窗口的单会话紧凑FP16/BF16回写数据区，写入偏移与Attention Worker数量无关）
 
 框架默认分配FFN本卡窗口时，设`W = world_size - 1`、`M = microBatchNum`、`B = BS`、`E = expertNumPerToken`，`align_n`表示向上对齐到n字节，保守容量（单位：字节）为：
 
@@ -261,20 +261,20 @@ $$ccl\_buffer\_size \ge \mathrm{CeilAlign}\big(\mathrm{CeilAlign}(\mathrm{flagSi
 
 payload区不占用通信窗口。上一轮通信可能尚在读取某槽位，复用前须由调用方协调。
 
-对端attention卡通信窗口大小由attention侧`get_buffer_for_attention_to_ffn`计算；量化模式下其结果（按1B/元素）即为本算子可接受的下限之上，tiling只校验上述落地区，因此两侧可共用同一窗口大小。
+对端attention卡通信窗口大小由attention侧`get_buffer_for_attention_to_ffn`计算；量化模式下其结果（按1B/元素）即位于本算子可接受的下限之上，tiling只校验上述落地区，因此两侧可共用同一窗口大小。
 
 - 自定义通信窗口约束（`window_addr`和`window_size`）：
   - 两个参数必须成对传入，且`window_addr > 0`、`window_size > 0`，`window_size`为本卡窗口内存的实际大小（字节），同时作为算子`ccl_buffer_size`。
-  - FFN卡上传入的为ffn侧内存大小，需不小于FFN侧窗口所需大小（承接`attention_to_ffn`的下发接收区，按对侧实际quant_mode：量化按1B、非量化按2B）。无法确定对侧量化模式时，可采用上述默认分配的保守容量估算。
+  - FFN Worker上传入的为ffn侧内存大小，需不小于FFN侧窗口所需大小（承接`attention_to_ffn`的下发接收区，按对侧实际quant_mode：量化按1B、非量化按2B）。无法确定对侧量化模式时，可采用上述默认分配的保守容量估算。
   - 窗口内存由调用方管理，需在`buffer.destroy()`之前保持有效；框架仅负责清零一次，不负责分配与释放。
-  - 同一进程同一group下只应创建一个通信buffer（attn卡创建`attention_to_ffn`的buffer，FFN卡创建`ffn_to_attention`的buffer）。
+  - 同一进程同一group下只应创建一个通信buffer（Attention Worker创建`attention_to_ffn`的buffer，FFN Worker创建`ffn_to_attention`的buffer）。
 
 - 参数说明里shape格式说明：
   - `Y`：表示本卡需要分发的最大token数量。
-  - `BS`：表示各Attention节点上的token数，取值范围为0 < `BS` ≤ 512。
+  - `BS`：表示各Attention Worker上的token数，取值范围为0 < `BS` ≤ 512。
   - `H`：表示hidden size（隐藏层大小），取值范围为1024 ≤ `H` ≤ 8192。
   - `HS`：表示通信窗口中每个token槽位的长度，需满足`H ≤ HS ≤ 8320`。
-  - `microBatchNum`：表示micro batch数量，取值范围为1 ≤ `microBatchNum` ≤ 3。
+  - `microBatchNum`：表示micro Batch数量，取值范围为1 ≤ `microBatchNum` ≤ 3。
   - `expertNumPerToken`：表示每个token对应的专家总数（含共享专家），取值范围为1 ≤ `expertNumPerToken` ≤ 20。
   - `attnRankNum`：表示Attention Worker数量，取值范围为0 < `attnRankNum` < `worldSize`。
   - `ffnRankNum`：表示FFN Worker数量，取值范围为0 < `ffnRankNum` < `worldSize`。

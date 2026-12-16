@@ -68,7 +68,7 @@
 
   | 符号        | 含义                                                                               |
   | ----------- | ---------------------------------------------------------------------------------- |
-  | B           | Batch Size，输入样本批量大小                                                       |
+  | B           | Batch size，输入样本批量大小                                                       |
   | T           | Token Capacity，BSND 为 B*T，TND 为输入首维；有效 token 数可以小于 T              |
   | H_k         | Query/Key 头数                                                                     |
   | H_v         | Value/Gate 头数（要求 H_v 能被 H_k 整除）                                          |
@@ -127,7 +127,7 @@ cann_ops_transformer.recurrent_kda(
 | initial_state | Tensor | 必选 | 初始递归状态；在原地模式下会被更新。 | bfloat16、float32 | state_v_first=False: [state_capacity,HV,K,V]；为 True: [state_capacity,HV,V,K] |
 | cu_seqlens | Tensor | 可选 | 变长序列累计长度。 | int32、int64 | [seq_num+1] |
 | ssm_state_indices | Tensor | 可选 | 每个 token 对应的状态槽索引；支持一维 packed 索引或二维 speculative 索引。 | int32、int64 | 一维：[N]，N ≥ token capacity；二维：[seq_num,max_step] |
-| A_log | Tensor | 可选 | Kernel门控模式使用的A_log。 | float32 | [HV] |
+| A_log | Tensor | 可选 | 内核门控模式使用的A_log。 | float32 | [HV] |
 | dt_bias | Tensor | 可选 | 内核门控模式使用的 dt bias。 | float32 | [HV*K] |
 | num_accepted_tokens | Tensor | 可选 | 投机解码中每个序列已接受的 token 数。 | int32、int64 | [seq_num] |
 | layout | str | 可选 | 输入布局，可选 BSND 或 TND，默认 BSND。 | - | - |

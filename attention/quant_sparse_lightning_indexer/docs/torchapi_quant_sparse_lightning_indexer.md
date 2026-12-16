@@ -25,7 +25,7 @@
 
 - 接口功能：本接口用于两级TopK（先按块筛选，再在块内筛选）方案的第二级，在第一级给出的候选块内计算量化Query与Key的加权相关性，选出token级索引供稀疏attention使用。
 - 调用流程：取得候选块索引及其有效长度后，调用[quant_sparse_lightning_indexer_metadata](../../quant_sparse_lightning_indexer_metadata/docs/torchapi_quant_sparse_lightning_indexer_metadata.md)生成本级分核信息，再将候选输入和metadata传入本接口。
-- 计算公式（每 batch b、query 行 i）：
+- 计算公式（每Batch b、query 行 i）：
 
   $$
   \begin{aligned}
@@ -93,7 +93,7 @@ b表示batch数量，q_s、k_s分别表示Query和Key的序列长度，q_t、k_t
 | key_dequant_scale | Tensor | 必选 | 公式中的$Scale_K$，表示Index key的反量化系数。quant_mode为5且layout_k为PA_BBND时传入空Tensor，其他场景不支持空tensor。数据格式为ND，非连续规格见约束说明。 | FLOAT16、float8_e8m0 | quant_mode为5时，layout_k为BSND时shape为(b,k_s,k_n,d/64,2)，layout_k为TND时shape为(k_t,k_n,d/64,2)，layout_k为PA_BBND时为(0,)；quant_mode为2时shape为(block_num,block_size,k_n) |
 | topk | int | 必选 | 表示topK阶段需要保留的key token索引数量，当前支持[1, 8192]。 | int64 | - |
 | quant_mode | int | 必选 | 表示量化模式，当前支持2/5。2表示qk: int8 per-token-head, scale: FLOAT16, weights: FLOAT16；5表示qk: mxfp4(e2m1), scale: fp8(e8m0)。 | int64 | - |
-| candidate_block_indices | Tensor | 可选 | 第一级算子输出的候选逻辑块索引。默认值为None，实际调用时必须传入，须与candidate_block_size对应。数据格式为ND，有效性要求见约束说明。 | int32 | BSND为(b,q_s,k_n,2048)，TND为(q_t,k_n,2048) |
+| candidate_block_indices | Tensor | 可选 | 第一级算子输出的候选块索引。默认值为None，实际调用时必须传入，须与candidate_block_size对应。数据格式为ND，有效性要求见约束说明。 | int32 | BSND为(b,q_s,k_n,2048)，TND为(q_t,k_n,2048) |
 | candidate_block_length | Tensor | 可选 | 每行实际有效候选块数，取值范围为[0,2048]。默认值为None。数据格式为ND，传入规则见约束说明。 | int32 | BSND为(b,q_s,k_n)，TND为(q_t,k_n)，或空Tensor |
 | cu_seqlens_q | Tensor | 可选 | 当前batch及前序batch中query的有效token数的累加和，后一个元素的值必须大于等于前一个元素的值。仅layout_q为TND场景下必传，第一个值固定为0。数据格式为ND。layout_q为BSND时不传入。 | int32 | (b+1,) |
 | cu_seqlens_k | Tensor | 可选 | 当前batch及前序batch中key的有效token数的累加和，后一个元素的值必须大于等于前一个元素的值。仅layout_k为TND场景下必传，第一个值固定为0。数据格式为ND。其余布局不传入。 | int32 | (b+1,) |
@@ -204,6 +204,7 @@ b表示batch数量，q_s、k_s分别表示Query和Key的序列长度，q_t、k_t
   print(out_idx.shape)  # torch.Size([2, 8, 1, 2048])
   print(out_val.shape)  # torch.Size([0])
   ```
+
 <!-- end id9 -->
 
 <!-- npu="950" id10 -->
@@ -299,4 +300,5 @@ torch.npu.synchronize()
 print(sparse_indices.shape)  # (2, 1, 512)
 print(sparse_values.shape)  # (2, 1, 512)
 ```
+
 <!-- end id10 -->

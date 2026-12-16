@@ -183,10 +183,10 @@ cann_ops_transformer.generic_block_sparse_attention_grad(
 | block_shape        | list[int]    | 必选      | 稀疏块形状[block_x,block_y]，分别为Q、KV方向的token数；block_x仅支持1；block_y须≥128且为64的倍数 | INT64    | -        | 长度为2                                                   |
 | cu_seqlens_q       | Tensor       | 可选      | q累积序列长度，第一个元素必须为0                                                                    | INT64    | ND       | `(B+1,)`                                                |
 | cu_seqlens_kv      | Tensor       | 可选      | k/value累积序列长度，第一个元素必须为0                                                              | INT64    | ND       | `(B+1,)`                                                |
-| seqused_q          | Tensor       | 可选      | 各batch中q实际使用的序列长度                                                                        | INT32    | ND       | `(B,)`                                                  |
-| seqused_kv         | Tensor       | 可选      | 各batch中kv实际使用的序列长度                                                                       | INT32    | ND       | `(B,)`                                                  |
-| max_seqlen_q       | int          | 可选      | 所有batch中q序列长度的最大值；省略时由扩展推断（优先`seqused_q`/`cu_seqlens_q`，否则取`sparse_block_idx`最后一维）；显式传入须≥0 | INT32    | -        | -                                                         |
-| max_seqlen_kv      | int          | 可选      | 所有batch中kv序列长度的最大值，用于计算$J$；省略时由扩展推断（优先`seqused_kv`/`cu_seqlens_kv`，否则取`J * block_y`）；显式传入须≥0 | INT32    | -        | -                                                         |
+| seqused_q          | Tensor       | 可选      | 各Batch中q实际使用的序列长度                                                                        | INT32    | ND       | `(B,)`                                                  |
+| seqused_kv         | Tensor       | 可选      | 各Batch中kv实际使用的序列长度                                                                       | INT32    | ND       | `(B,)`                                                  |
+| max_seqlen_q       | int          | 可选      | 所有Batch中q序列长度的最大值；省略时由扩展推断（优先`seqused_q`/`cu_seqlens_q`，否则取`sparse_block_idx`最后一维）；显式传入须≥0 | INT32    | -        | -                                                         |
+| max_seqlen_kv      | int          | 可选      | 所有Batch中kv序列长度的最大值，用于计算$J$；省略时由扩展推断（优先`seqused_kv`/`cu_seqlens_kv`，否则取`J * block_y`）；显式传入须≥0 | INT32    | -        | -                                                         |
 | layout_q           | string       | 可选      | q布局，支持`"TND"`/`"BNSD"`/`"BSND"`，默认`"TND"`                                           | string   | -        | -                                                         |
 | layout_kv          | string       | 可选      | k/value布局，须与`layout_q`一致，默认`"TND"`                                                    | string   | -        | -                                                         |
 | layout_sparse_pattern | int | 可选 | sparse_block_idx、sparse_block_count的数据排布；仅支持1（KV→Q），默认1 | INT64 | - | - |
@@ -195,7 +195,7 @@ cann_ops_transformer.generic_block_sparse_attention_grad(
 | win_left           | int          | 可选      | 滑窗向前包含token数，不使能时必须为-1，默认-1                                                       | INT32    | -        | -                                                         |
 | win_right          | int          | 可选      | 滑窗向后包含token数，不使能时必须为-1，默认-1                                                       | INT32    | -        | -                                                         |
 | residual_block_mode | int/ResidualBlockMode/str | 可选 | 尾部不完整KV块的处理模式；默认0，由稀疏索引决定是否参与；当前仅支持0；可传枚举、对应整数或枚举名字符串 | INT64 | - | - |
-| is_consistent_topk | bool | 可选 | 前置稀疏选择中，同一batch同一head内每个Q块选择的KV块最大数量是否一致，默认False；False代表不一致，True代表一致；两种值均走通用计算路径 | bool | - | - |
+| is_consistent_topk | bool | 可选 | 前置稀疏选择中，同一Batch同一head内每个Q块选择的KV块最大数量是否一致，默认False；False代表不一致，True代表一致；两种值均走通用计算路径 | bool | - | - |
 
 ### generic_block_sparse_attention_grad
 
@@ -214,8 +214,8 @@ cann_ops_transformer.generic_block_sparse_attention_grad(
 | attn_mask          | Tensor       | 可选      | 掩码矩阵，当前暂不支持，应传`None`                                                  | bool             | ND       | -                                                                        |
 | cu_seqlens_q       | Tensor       | 可选      | q累积序列长度；`layout_q="TND"`时必传                                               | INT64            | ND       | `(B+1,)`                                                               |
 | cu_seqlens_kv      | Tensor       | 可选      | kv累积序列长度；`layout_kv="TND"`时必传                                             | INT64            | ND       | `(B+1,)`                                                               |
-| seqused_q          | Tensor       | 可选      | 各batch中q实际使用的序列长度                                                          | INT32            | ND       | `(B,)`                                                                 |
-| seqused_kv         | Tensor       | 可选      | 各batch中kv实际使用的序列长度                                                         | INT32            | ND       | `(B,)`                                                                 |
+| seqused_q          | Tensor       | 可选      | 各Batch中q实际使用的序列长度                                                          | INT32            | ND       | `(B,)`                                                                 |
+| seqused_kv         | Tensor       | 可选      | 各Batch中kv实际使用的序列长度                                                         | INT32            | ND       | `(B,)`                                                                 |
 | layout_q           | string       | 可选      | q布局，支持`"TND"`/`"BNSD"`/`"BSND"`，默认`"TND"`                             | string           | -        | -                                                                        |
 | layout_kv          | string       | 可选      | k/value布局，须与`layout_q`一致，默认`"TND"`                                      | string           | -        | -                                                                        |
 | layout_sparse_pattern | int | 可选 | sparse_block_idx、sparse_block_count的数据排布；1表示KV→Q，0表示Q→KV；同一KV head对应的Q head共享稀疏索引，默认1 | INT64 | - | - |
@@ -225,11 +225,11 @@ cann_ops_transformer.generic_block_sparse_attention_grad(
 | win_left           | int          | 可选      | 滑窗向前包含token数，不使能时必须为-1，默认-1                                         | INT32            | -        | -                                                                        |
 | win_right          | int          | 可选      | 滑窗向后包含token数，不使能时必须为-1，默认-1                                         | INT32            | -        | -                                                                        |
 | residual_block_mode | int/ResidualBlockMode/str | 可选 | 尾部不完整KV块的处理模式；默认0，由稀疏索引决定是否参与；当layout_sparse_pattern=1时使用0；当layout_sparse_pattern=0时必须使用1，尾部不完整块自动参与计算，且不包含在sparse_block_idx中；可传枚举、对应整数或枚举名字符串 | INT64 | - | - |
-| is_consistent_topk | bool | 可选 | 前置稀疏选择中，同一batch同一head内每个Q块选择的KV块最大数量是否一致，默认False；False代表不一致，True代表一致；=0 时False和True均按每行实际索引和数量计算；=1 时须与generic_block_sparse_attention_grad_metadata接口的配置一致 | bool | - | - |
+| is_consistent_topk | bool | 可选 | 前置稀疏选择中，同一Batch同一head内每个Q块选择的KV块最大数量是否一致，默认False；False代表不一致，True代表一致；=0 时False和True均按每行实际索引和数量计算；=1 时须与generic_block_sparse_attention_grad_metadata接口的配置一致 | bool | - | - |
 
 ## 返回值说明
 
-### generic_block_sparse_attention_grad_metadata（仅`layout_sparse_pattern=1`时）
+### generic_block_sparse_attention_grad_metadata（仅layout_sparse_pattern=1时）
 
 | 参数名   | 参数类型 | 可选/必选 | 描述                     | 数据类型 | 数据格式 | 维度            |
 | :------- | :------- | :-------- | :----------------------- | :------- | :------- | :-------------- |
@@ -285,7 +285,7 @@ cann_ops_transformer.generic_block_sparse_attention_grad(
 - 要求B、N1、N2为正数，N1%N2=0、G=N1/N2≤256，Q/K的D相同且位于[1,256]；`block_shape=[1,block_y]`，`1≤block_y≤baseKtile`（G≤128时为128，否则为64）。`softmax_scale`须为有限值，`softmax_precision=0`，`win_left=win_right=-1`。
 - `sparse_block_idx`在TND布局为`(B,N2,maxQBlockCount,maxKvBlockCount)`，在BNSD/BSND布局为`(B,N2,S1,maxKvBlockCount)`；`sparse_block_count`分别为`(B,N2,maxQBlockCount)`和`(B,N2,S1)`。`maxQBlockCount`是Q方向的索引容量；`maxKvBlockCount`是每个Q token可保存的完整KV块数容量，取值为[1,INT32_MAX]。
 - 同一`(B,N2)`下的Q head group共享索引。`sparse_block_count`只统计选中的完整可见KV块，不得超过`maxKvBlockCount`；NONE模式的可见长度`limit=klen`，CAUSAL模式为`max(0,min(klen,klen-qlen+q_index+1))`，`q_index`从0开始。有效块索引须在`[0,floor(limit/block_y))`内；尾部不完整块不写入索引，由算子自动加入计算。
-- TND布局要求`maxQBlockCount≥ceil(T1/B)`且不小于每个batch的实际Q长度；须传入INT64 `(B+1,)`的`cu_seqlens_q`和`cu_seqlens_kv`，`seqused_q`/`seqused_kv`可选，传入时须为INT32 `(B,)`。BNSD/BSND布局下这四个参数须为`None`。
+- TND布局要求`maxQBlockCount≥ceil(T1/B)`且不小于每个Batch的实际Q长度；须传入INT64 `(B+1,)`的`cu_seqlens_q`和`cu_seqlens_kv`，`seqused_q`/`seqused_kv`可选，传入时须为INT32 `(B,)`。BNSD/BSND布局下这四个参数须为`None`。
 - `cu_seqlens_q`、`cu_seqlens_kv`、`seqused_q`、`seqused_kv`、`sparse_block_idx`、`sparse_block_count`的实际数值不在tiling阶段校验，调用方须保证其语义和范围合法。
 
 ### 特性参数组
@@ -338,8 +338,8 @@ cann_ops_transformer.generic_block_sparse_attention_grad(
 | N2 / KV_N |                 输入key/v tensor的头数                 |
 | S1 / Q_S |                      输入q序列长度                      |
 | S2 / KV_S |                  输入key/value序列长度                  |
-|    T1    |             输入q所有batch序列长度的累加和             |
-|    T2    |             输入kv所有batch序列长度的累加和             |
+|    T1    |             输入q所有Batch序列长度的累加和             |
+|    T2    |             输入kv所有Batch序列长度的累加和             |
 |     D     |          `layout_sparse_pattern=1`固定128；`layout_sparse_pattern=0`时`1<=D<=256`          |
 |     J     | $\lceil max\_seqlen\_kv / blockShapeY \rceil$，KV块数 |
 |   maxS1   | `layout_sparse_pattern=1`时为`sparse_block_idx`最后一维容量，须≥`max_seqlen_q` |

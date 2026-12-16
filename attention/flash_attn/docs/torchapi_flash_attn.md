@@ -163,9 +163,9 @@ cann_ops_transformer.flash_attn(
 | head_dim_v | int | 可选 | Value每个注意力头的维度。缺省None（内部传 -1）表示等于head_dim；QK与V维度不同（如QK 192 / V 128）时必须传入，且需与后续flash_attn调用中value的head_dim一致（连续布局为value末维；PA_NZ布局value形状为 (blocks, N2, D/16, block_size, 16)，head_dim = dim2 × dim4） | int32 | - | - |
 | cu_seqlens_q | Tensor | 可选 | 累积序列长度，用于处理变长序列，第一个元素必须为0 | int32 | ND | (B+1,)|
 | cu_seqlens_kv | Tensor | 可选 | 累积序列长度，用于处理变长序列，第一个元素必须为0 | int32 | ND | (B+1,)|
-| seqused_q | Tensor | 可选 | 指定每batch中实际使用的序列长度，截断冗余运算 | int32 | ND | (B,)|
-| seqused_kv | Tensor | 可选 | 指定每batch中实际使用的序列长度，截断冗余运算 | int32 | ND | (B,)|
-| batch_size | int | 可选 | batch大小。若未传入，则从cu_seqlens_q或seqused_q推导。默认值为None | int32 | - | - |
+| seqused_q | Tensor | 可选 | 指定每Batch中实际使用的序列长度，截断冗余运算 | int32 | ND | (B,)|
+| seqused_kv | Tensor | 可选 | 指定每Batch中实际使用的序列长度，截断冗余运算 | int32 | ND | (B,)|
+| batch_size | int | 可选 | Batch大小。若未传入，则从cu_seqlens_q或seqused_q推导。默认值为None | int32 | - | - |
 | max_seqlen_q | int | 可选 | 指定查询q序列的最大有效长度，追求最优性能时需传入 | int32 | - | - |
 | max_seqlen_kv | int | 可选 | 指定键k和值v序列的最大有效长度，追求最优性能时需传入 | int32 | - | - |
 | mask_mode | int | 可选 | 掩码模式 | int32 | - | - |
@@ -193,8 +193,8 @@ cann_ops_transformer.flash_attn(
 | block_table | Tensor | 可选 | 用于分块注意力计算中的块索引映射 | int32 | ND | (B, max_num_blocks_per_seq) |
 | cu_seqlens_q | Tensor | 可选 | 累积序列长度，用于处理变长序列，第一个元素必须为0 | int32 | ND | (B+1,) |
 | cu_seqlens_kv | Tensor | 可选 | 累积序列长度，用于处理变长序列，第一个元素必须为0 | int32 | ND | (B+1,) |
-| seqused_q | Tensor | 可选 | 指定每batch中实际使用的序列长度，截断冗余运算 | int32 | ND | (B,) |
-| seqused_kv | Tensor | 可选 | 指定每batch中实际使用的序列长度，截断冗余运算 | int32 | ND | (B,) |
+| seqused_q | Tensor | 可选 | 指定每Batch中实际使用的序列长度，截断冗余运算 | int32 | ND | (B,) |
+| seqused_kv | Tensor | 可选 | 指定每Batch中实际使用的序列长度，截断冗余运算 | int32 | ND | (B,) |
 | sinks | Tensor | 可选 | 注意力汇聚（sink）参数，用于改善自注意力计算的数值稳定性 | float32 | ND | (Q_N,) |
 | metadata | Tensor | 可选 | `flash_attn_metadata`生成的任务切分结果，传入后可优化调度 | int32 | ND | (max_schedule_size,) |
 | softmax_scale | float | 可选 | 可显式设置缩放因子，覆盖默认计算 | float32 | - | - |
@@ -241,10 +241,10 @@ cann_ops_transformer.flash_attn(
 **使用约束**
 
 - 训练态`metadata`必须由`flash_attn_metadata(..., is_grad_enabled=True)`生成
-  （携带FAG分核段），且`max_seqlen_q` / `max_seqlen_kv`需显式给出（≥ 0）；
+  （携带FAG分核段），且`max_seqlen_q` / `max_seqlen_kv`需显式给出（≥ 0）。
   使用非训练metadata进行反向，结果未定义。
 - 可微输入：`q`、`k`、`v`、`sinks`（其余输入不产生梯度，梯度返回为None）。
-- `softmax_lse`为**非可微辅助输出**：若loss依赖lse并对其反向，会显式抛出`NotImplementedError`；训练态下`softmax_lse`会被内部强制计算（反向必需），用户未开启`return_softmax_lse`时对外仍返回其占位输出（接口行为不变）。
+- `softmax_lse`为**非可微辅助输出**：若Loss依赖LSE并对其反向，会显式抛出`NotImplementedError`；训练态下`softmax_lse`会被内部强制计算（反向必需），用户未开启`return_softmax_lse`时对外仍返回其占位输出（接口行为不变）。
 - 反向覆盖范围由`flash_attn_grad`算子决定，未覆盖的布局/场景由反向算子拦截报错。
 - `flash_attn_grad`为NPU（Ascend 950系列）算子，需随custom包一并编译安装。
 
@@ -301,8 +301,8 @@ cann_ops_transformer.flash_attn(
 |    KV_N    |    输入k/v tensor的头数，对应k/v shape中的N    |
 |     Q_S     |      输入q tensor的序列长度，对应q shape中的S      |
 |    KV_S    |  输入k/v tensor的序列长度，对应k/v shape中的S  |
-|     Q_T     |          输入q tensor所有batch序列长度的累加和          |
-|     KV_T     |          输入k/v tensor所有batch序列长度的累加和          |
+|     Q_T     |          输入q tensor所有Batch序列长度的累加和          |
+|     KV_T     |          输入k/v tensor所有Batch序列长度的累加和          |
 |     D     |          输入q/k/v tensor以及输出attn_out隐藏层最小的单元尺寸headdim         |
 
 ### 参数组约束
@@ -617,7 +617,7 @@ mask_mode参数解释：
             <td>
                 <ul>
                     <li>Paged Attention开启情况下，必须传入seqused_kv</li>
-                    <li>PagedAttention开启情况下，block_table必须不为空</li>
+                    <li>Paged Attention开启情况下，block_table必须不为空</li>
                     <li>layout_kv为PA_NZ时，D必须为16的倍数</li>
                 </ul>
             </td>
@@ -886,8 +886,6 @@ mask_mode参数解释：
         </tr>
     </tbody>
 </table>
-
-
 
 ## 调用示例
 

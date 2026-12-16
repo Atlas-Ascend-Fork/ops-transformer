@@ -105,7 +105,7 @@
   | --- | :---:  | :---:        |
   | A16W16   | BFLOAT16     |BFLOAT16        |
   | A8W8-INT | INT8   | INT8         |
-  | A8W8-FP  | FLOAT8_E4M3FN、FLOAT8_E5M2 |FLOAT8_E4M3FN、  FLOAT8_E5M2 |
+  | A8W8-FP  | FLOAT8_E4M3FN、FLOAT8_E5M2 |FLOAT8_E4M3FN、FLOAT8_E5M2 |
   | A8W4-INT | INT8        | INT4            |
   | A8W4-FP | FLOAT8_E4M3FN        | FLOAT4_E2M1          |
   | A4W4-FP | FLOAT4_E2M1        | FLOAT4_E2M1            |
@@ -187,7 +187,7 @@
         \mathbf{q}_i = \left\lfloor \frac{\mathbf{X}[i,:]}{s^{X}_i} \right\rceil \quad \in \left(\mathbb{Z}_8^{\text{sym}}\right)^{1 \times \text{hidden}}
         $$
 
-        在Dispatch通信阶段，每个 $\text{token}_i$ 将其量化后的向量 $\mathbf{q}_i$ 和缩放因子 $s^{X}_i$ 发送给专家 $e_{i,0}, e_{i,1}, \dots, e_{i,\text{num\_topk}-1}$（$e_{i,k} = \mathbf{E}[i,k]$）。
+        在Dispatch通信阶段，每个 $\text{token}_i$ 将其量化后的向量 $\mathbf{q}_i$ 和缩放因子 $s^{X}_i$ 发送给专家 $e_{i,0}, e_{i,1}, \dots, e_{i,\text{num\_topk}-1}$。（$e_{i,k} = \mathbf{E}[i,k]$）。
 
         记 $I_e = \{\, i \mid \exists k,\ \mathbf{E}[i,k]=e \,\}$ 为所有被分派给专家 $e$ 的token索引集合，集合 $I_e$ 的大小 $N_e = |I_e|$ 即为专家 $e$ 需要处理的token总数。则有 $\mathbf{Q}_e \in \left(\mathbb{Z}_8^{\text{sym}}\right)^{N_e \times \text{hidden}}$ 是由所有满足 $i \in I_e$ 的 $\mathbf{q}_i$ **按任意固定顺序行堆叠**而成的矩阵，该矩阵即为专家 $e$ 经过Dispatch后收到的全部token表示；同理，对应的专家 $e$ 收到的缩放因子向量记为 $\mathbf{s}^{X}_e \in \mathbb{R}^{N_e}$，其元素由所有满足 $i \in I_e$ 的 $s^{X}_i$ 按与 $\mathbf{Q}_e$ 相同的行顺序堆叠而成。
 
@@ -748,7 +748,7 @@ sym_buffer.update_group(group) -> None
         <td>combine_quant_mode</td>
         <td>int</td>
         <td>可选</td>
-        <td>combine通信时的量化模式。0表示非量化，3表示MXFP FLOAT8_E5M2类型，4表示MXFP float8_e4m3类型。各产品支持的取值见约束说明。默认值为0。</td>
+        <td>combine通信时的量化模式。0表示非量化，3表示MXFP FLOAT8_E5M2类型，4表示MXFP FLOAT8_E4M3FN类型。各产品支持的取值见约束说明。默认值为0。</td>
     </tr>
     <tr>
         <td>comm_alg</td>
@@ -834,7 +834,7 @@ sym_buffer.update_group(group) -> None
         <td>(num_tokens, hidden)</td>
     </tr>
     <tr>
-        <td>float8_e4m3fn<sup>1</sup></td>
+        <td>FLOAT8_E4M3FN<sup>1</sup></td>
         <td>ND</td>
         <td>(num_tokens, hidden)</td>
     </tr>
@@ -857,7 +857,7 @@ sym_buffer.update_group(group) -> None
         <td>Tensor</td>
         <td>必选</td>
         <td>表示MoE模型的专家门控网络为当前输入Token选出的num_topk个专家所对应的门控权重系数。</td>
-        <td>BFLOAT16、float32</td>
+        <td>BFLOAT16、FLOAT32</td>
         <td>ND</td>
         <td>(num_tokens, num_topk)</td>
     </tr>
@@ -958,7 +958,7 @@ sym_buffer.update_group(group) -> None
         <td>(2 × intermediate_hidden, )</td>
     </tr>
     <tr>
-        <td>float8_e8m0<sup>1</sup></td>
+        <td>FLOAT8_E8M0<sup>1</sup></td>
         <td>ND</td>
         <td>(local_moe_expert_num, 2 × intermediate_hidden, CeilDiv(hidden, 64), 2)</td>
     </tr>
@@ -1258,7 +1258,7 @@ sym_buffer.update_group(group) -> None
         <tr>
             <td>l1_weights</td>
             <td>逐专家布局为local_moe_expert_num，堆叠布局为1；支持的布局与具体取值见表下方约束</td>
-            <td>否（BFLOAT16/int8/int4场景）/是（FLOAT8_E5M2/float8_e4m3fn/float4_E2M1场景）</td>
+            <td>否（BFLOAT16/INT8/INT4场景）/是（FLOAT8_E5M2/FLOAT8_E4M3FN/FLOAT4_E2M1场景）</td>
             <td>不支持</td>
         </tr>
         <tr>
@@ -1317,7 +1317,7 @@ sym_buffer.update_group(group) -> None
 - **通信域约束**：
     - 所有卡的`ep_world_size`参数取值需保持一致。
     <!-- npu="A3,910b" id30 -->
-    - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：通信域缓存区大小应当一致。`ccl_buffer_size` 为 HBM 上分配的 CCL 通信缓冲区**总大小**（字节），包含等大小的 `windowIn` 和 `windowOut` 两块空间，校验时以单个空间 `ccl_buffer_size / 2` 为准，需满足：
+    - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：通信域缓冲区大小应当一致。`ccl_buffer_size` 为 HBM 上分配的 CCL 通信缓冲区**总大小**（字节），包含等大小的 `windowIn` 和 `windowOut` 两块空间，校验时以单个空间 `ccl_buffer_size / 2` 为准，需满足：
 
         $$ccl\_buffer\_size\ /\ 2 \ge \mathrm{offsetTokenPerExpert} + \mathrm{offsetTensor} + \mathrm{offsetFlag} + 10\,\mathrm{MB}$$
     <!-- end id30 -->
@@ -1345,6 +1345,7 @@ sym_buffer.update_group(group) -> None
                         + ep_world_size × maxExpertPerRank × 64Byte
                         + ep_world_size × 64Byte
     ```
+
     <!-- end id11 -->
 
     <!-- npu="A3" id12 -->
@@ -1365,6 +1366,7 @@ sym_buffer.update_group(group) -> None
     syncStateReservedSize = 512KB
     offsetFlag            = max(ep_world_size × 512Byte, syncStateReservedSize)
     ```
+
     <!-- end id12 -->
 
     <!-- npu="950" id13 -->
@@ -1385,7 +1387,7 @@ sym_buffer.update_group(group) -> None
   - <term>Atlas A3系列产品</term>：多机通信域要求在一个超节点内，不支持双机直连组网和跨超节点组网。
   <!-- end id15 -->
   <!-- npu="950" id16 -->
-  - <term>Ascend 950PR&950DT系列产品</term>：topo_type = 0（MTE拓扑）使用UB Memory协议，由各卡直接访问对端的通信窗口完成跨卡数据搬运；topo_type = 1（URMA跨超拓扑）对所有对端均使用URMA（UB_CTP）；topo_type = 2（URMA与RoCE混合拓扑）按对端所在的UB域分流，同一UB域内使用URMA（UB_CTP）、跨UB域使用RoCE。
+  - <term>Ascend 950PR&950DT系列产品</term>：topo_type = 0（MTE拓扑）使用UB Memory协议，由各卡直接访问对端的通信窗口完成跨卡数据搬运；topo_type = 1（URMA跨超节点拓扑）对所有对端均使用URMA（UB_CTP）；topo_type = 2（URMA与RoCE混合拓扑）按对端所在的UB域分流，同一UB域内使用URMA（UB_CTP）、跨UB域使用RoCE。
   <!-- end id16 -->
 
 - **参数约束**：
@@ -1520,7 +1522,7 @@ sym_buffer.update_group(group) -> None
     - x_active_mask当前版本必须传入None，不支持非空输入。
     - scales仅在预量化直通（dispatch_quant_mode = 0且dispatch_quant_out_dtype为FLOAT8_E5M2、float8_e4m3fn或torch_npu.float4_e2m1fn_x2）场景为必选，数据类型为FLOAT8_E8M0，shape为(num_tokens, CeilDiv(hidden, 32))；其余场景必须传入None。
     - A16W16非量化直通（dispatch_quant_mode = 0且x为BFLOAT16）的约束：创建`sym_buffer`时dispatch_quant_out_dtype保持默认值None（该默认值表示不进行量化，dispatch直通x的原始数据，通信容量也按该口径计算），下发算子属性时自动置为缺省；l1_weights、l2_weights必须同为BFLOAT16，启用共享专家时shared_l1_weights、shared_l2_weights也必须同为BFLOAT16，不允许MoE专家与共享专家一侧为A16W16、另一侧为量化场景；l1_weights_sf、l2_weights_sf、shared_l1_weights_sf、shared_l2_weights_sf与scales均必须传入None；shared_expert_quant_out_dtype取None或torch.bfloat16均可，两者等效；权重format**按专家组取值**——同一专家组内l1_weights与l2_weights的format必须相同（同为ND或同为FRACTAL_NZ），MoE专家组与共享专家组各自独立选择，因此按「MoE专家组/共享专家组」计有ND/ND、ND/NZ、NZ/ND、NZ/NZ四种组合（不是指同一组内两层权重可以一个ND一个NZ）；仅支持topo_type = 0（MTE拓扑），combine_quant_mode必须为0。以上任一条不满足，算子在tiling阶段报错，不做静默回退。
-    - combine_quant_mode当前支持0（非量化）、3（MX模式FLOAT8_E5M2类型）、4（MX模式float8_e4m3类型）。
+    - combine_quant_mode当前支持0（非量化）、3（MX模式FLOAT8_E5M2类型）、4（MX模式FLOAT8_E4M3FN类型）。
     - comm_alg为预留参数，保持默认空字符串""即可。
     - y的数据类型固定为BFLOAT16。
     - **通信去重约束**：
@@ -1531,7 +1533,7 @@ sym_buffer.update_group(group) -> None
             - **combine量化**：combine_quant_mode必须为0（combine不量化）。combine_comm_mode = 1不支持与combine侧MX量化（combine_quant_mode = 3或4）叠加。
             - **预量化x**：combine_comm_mode = 1、topk_weights_type = 0、预量化x，这三者不能同时成立。此处的预量化x指预量化直通场景（dispatch_quant_mode = 0且dispatch_quant_out_dtype为FLOAT8_E5M2、float8_e4m3fn或torch_npu.float4_e2m1fn_x2）下传入的已量化x。开启combine卡内去重又要用预量化x时，请把topk_weights_type置为1（topk_weights_type = 1叠加预量化x是支持的，被拦截的只有topk_weights_type = 0这一种组合）。
             - **单卡token数上限**：num_max_tokens_per_rank ≤ 128 × min(512, ⌊4608 / num_topk⌋)。该上限来自去重预处理（prepass）在UB上的分块容量，num_topk越大上限越小。常用取值：num_topk ≤ 9时上限65536，num_topk = 16时上限36864，num_topk = 32时上限18432。超限时报错会直接给出当前num_topk下的具体上限值。
-        - combine_comm_mode = 1时，同一token在同一张卡上的多个专家输出改为在该卡按float32累加后一次转BFLOAT16发送，累加顺序与中间取整次数均与关闭态不同，因此y与combine_comm_mode = 0的结果不逐位相同。偏差来源是BFLOAT16累加顺序与中间取整次数的差异，在存在数值抵消的元素上相对偏差可能明显放大；需要与关闭态逐位一致时请使用combine_comm_mode = 0，切换该开关后请按目标形状重新做精度验证。**该开关不影响确定性计算**：卡内合并的累加次序由去重表的成员次序（即专家号升序）唯一确定，源卡再按topk槽号升序累加，全程不使用浮点原子累加，不随核数、波次或数据到达先后变化；输入与配置不变时重复执行，y逐位一致。combine_comm_mode = 2同理。
+        - combine_comm_mode = 1时，同一token在同一张卡上的多个专家输出改为在该卡按FLOAT32累加后一次转BFLOAT16发送，累加顺序与中间取整次数均与关闭态不同，因此y与combine_comm_mode = 0的结果不逐位相同。偏差来源是BFLOAT16累加顺序与中间取整次数的差异，在存在数值抵消的元素上相对偏差可能明显放大；需要与关闭态逐位一致时请使用combine_comm_mode = 0，切换该开关后请按目标形状重新做精度验证。**该开关不影响确定性计算**：卡内合并的累加次序由去重表的成员次序（即专家号升序）唯一确定，源卡再按topk槽号升序累加，全程不使用浮点原子累加，不随核数、波次或数据到达先后变化；输入与配置不变时重复执行，y逐位一致。combine_comm_mode = 2同理。
     - 门控激活下l1_weights的Linear1输出维等于2 × intermediate_hidden、l2_weights的输入维等于intermediate_hidden；"gelu"下l1_weights的Linear1输出维等于2 × intermediate_hidden、l2_weights的输入维等于2 × intermediate_hidden。不满足时算子在tiling阶段报错。
     - A8W8-FP、A8W4-FP、A4W4-FP场景下l1_weights_sf和l2_weights_sf不可为None；A16W16场景下两者必须传入None，传入非空张量时算子在tiling阶段报错。
     - local_moe_expert_num = num_experts / ep_world_size；启用共享专家时，shared_expert_num_per_rank = shared_l1_weights.dim0；num_experts_per_rank = num_experts / ep_world_size，num_experts_per_rank 与 local_moe_expert_num 同值，且不含共享专家，未启用共享专家时 shared_expert_num_per_rank = 0。
@@ -2056,6 +2058,7 @@ sym_buffer.update_group(group) -> None
             expert_scales_list=golden_expert_scales_list,
         )
     ```
+
   <!-- end id19 -->
 
   <!-- npu="A3,910b" id20 -->
@@ -2282,4 +2285,5 @@ sym_buffer.update_group(group) -> None
         else:
             raise ValueError(f"Unsupported scene: {scene}, please choose from ['A16W16', 'A8W8-INT', 'A8W4-INT']")
     ```
+
   <!-- end id20 -->

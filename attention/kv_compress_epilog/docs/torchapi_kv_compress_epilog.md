@@ -28,13 +28,13 @@
 
 - **接口功能**：
 
-    在KV Cache的Epilog阶段对cache进行原地量化压缩更新，封装aclnnKvCompressEpilog。将BFLOAT16激活值x量化压缩后，按slot_mapping散写到cache，slot_mapping中值为-1的token跳过不处理，取值越界的token静默跳过。quant_mode=0/1/2下x尾轴d的后64列为rope段、前d-64列为nope段；quant_mode=3/4/5/6对整行量化（无rope/nope拆分）。支持七种量化模式：
-  - `"fp8_bf16"`/`"fp8_e8m0"`（内部0/1）：逐组动态量化压缩为FP8（uint8打包），rope段保留BFLOAT16；两者区别仅为每组scale的表示（BFLOAT16 / e8m0）；
-  - `"hifloat8_fp4"`（内部2）：rope段hifloat8**静态**量化（乘x_scale后取hifloat8），nope段per-group **float4_E2M1 动态**量化（scale=组内amax/6以BFLOAT16写出）；
+    在KV Cache的Epilog阶段对cache进行原地量化压缩更新，封装aclnnKvCompressEpilog，将BFLOAT16激活值x量化压缩后，按slot_mapping散写到cache，slot_mapping中值为-1的token跳过不处理，取值越界的token静默跳过。quant_mode=0/1/2下x尾轴d的后64列为rope段、前d-64列为nope段；quant_mode=3/4/5/6对整行量化（无rope/nope拆分）。支持七种量化模式：
+  - `"fp8_bf16"`/`"fp8_e8m0"`（内部0/1）：逐组动态量化压缩为FP8（uint8打包），rope段保留BFLOAT16；两者区别仅为每组scale的表示（BFLOAT16 / e8m0）。
+  - `"hifloat8_fp4"`（内部2）：rope段HiFloat8**静态**量化（乘x_scale后取HiFloat8），nope段per-group **float4_E2M1 动态**量化（scale=组内amax/6以BFLOAT16写出）。
   <!-- npu="A3,910b" id8 -->
   - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：`"int8_bf16"`（内部1）的nope段（前448列，每64元素一组共7组）做INT8**对称动态**量化（scale=组内amax/127以BFLOAT16写出），rope段保留BFLOAT16；要求d=512。
   <!-- end id8 -->
-  - `"nope_rope_fp8_bf16"`（内部3，枚举NOPE_ROPE_FP8_BF16）：对整行x按quant_group_size（仅支持32）做**MXFP8全行**动态量化（cache为float8_e4m3fn/float8_e5m2，scale=组内amax/FP8_MAX以BFLOAT16写出，round_scale=True时scale向上取到2的幂），无rope/nope拆分；
+  - `"nope_rope_fp8_bf16"`（内部3，枚举NOPE_ROPE_FP8_BF16）：对整行x按quant_group_size（仅支持32）做**MXFP8全行**动态量化（cache为float8_e4m3fn/float8_e5m2，scale=组内amax/FP8_MAX以BFLOAT16写出，round_scale=True时scale向上取到2的幂），无rope/nope拆分。
   - `"nope_rope_fp4_bf16"`（内部4，枚举NOPE_ROPE_FP4_BF16）：对整行x做**MXFP4 packed全行**量化（每两元素一字节E2M1，共享指数scale按位编码为BFLOAT16，quant_group_size支持16/32，主场景为16）。
   - `"hifloat4"`（内部5，枚举HIFLOAT4）：对整行x做**HiF4全尾轴**量化（HiF4两元素打包一字节，quant_group_size固定64，每组一个4字节共享指数scale；cache为uint8），仅<term>Ascend 960DT系列产品</term>支持此量化模式；
   - `"hifloat8"`（内部6，枚举HIFLOAT8）：对整行x做**HiF8全尾轴静态**量化（乘x_scale后取HiF8，无per-group scale段；cache为uint8；quant_group_size与round_scale不生效）。
@@ -112,8 +112,8 @@ cann_ops_transformer.kv_compress_epilog(cache, x, slot_mapping, *, quant_group_s
                 <li><code>"fp8_e8m0"</code>（内部1）：per-group FP8量化，每组一个<b>e8m0</b>（2的幂指数）scale，即MX-FP8微缩放。</li>
                 <li><code>"hifloat8_fp4"</code>（内部2）：rope段（尾轴后64列）HiF8<b>静态</b>量化（乘x_scale后取HiFloat8）；nope段（前d-64列）per-group <b>FLOAT4_E2M1动态</b>量化（scale=组内amax/6，以BFLOAT16写出）。</li>
                 <li><code>"int8_bf16"</code>（内部1，仅<term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>承载）：nope段（前448列，每64元素一组共7组）<b>INT8对称动态</b>量化（scale=组内amax/127，以BFLOAT16写出），rope段保留BFLOAT16原始位型；要求d=512、headDim≥608，每token行定长608B。</li>
-                <li><code>"nope_rope_fp8_bf16"</code>(内部3)：整行MXFP8量化（枚举NOPE_ROPE_FP8_BF16=3，覆盖nope+rope全行，x为BFLOAT16），cache须为float8_e4m3fn/float8_e5m2，quant_group_size仅支持32，cache支持2D平铺/4D分页布局。</li>
-                <li><code>"nope_rope_fp4_bf16"</code>(内部4)：整行MXFP4 packed量化（枚举 NOPE_ROPE_FP4_BF16=4），cache须为uint8，quant_group_size支持16/32，cache支持2D平铺/4D分页布局（主场景group=16）。</li>
+                <li><code>"nope_rope_fp8_bf16"</code>（内部3）：整行MXFP8量化（枚举NOPE_ROPE_FP8_BF16=3，覆盖nope+rope全行，x为BFLOAT16），cache须为float8_e4m3fn/float8_e5m2，quant_group_size仅支持32，cache支持2D平铺/4D分页布局。</li>
+                <li><code>"nope_rope_fp4_bf16"</code>（内部4）：整行MXFP4 packed量化（枚举 NOPE_ROPE_FP4_BF16=4），cache须为uint8，quant_group_size支持16/32，cache支持2D平铺/4D分页布局（主场景group=16）。</li>
                 <li><code>"hifloat4"</code>(内部5，仅<term>Ascend 960DT系列产品</term>支持)：整行HiF4量化（枚举HIFLOAT4=5），cache须为uint8，quant_group_size固定64，每组一个4字节共享指数scale，cache支持2D平铺/4D分页布局。</li>
                 <li><code>"hifloat8"</code>(内部6)：整行HiF8静态量化（枚举HIFLOAT8=6），cache须为uint8，整行共用x_scale，无per-group scale段，quant_group_size/round_scale不生效，cache支持2D平铺/4D分页布局。</li>
             </ul>
@@ -167,9 +167,9 @@ cann_ops_transformer.kv_compress_epilog(cache, x, slot_mapping, *, quant_group_s
 - `quant_mode=0/1/2`：cache仅支持四维shape `[blockNum, blockSize, 1, headDim]`，倒数第二维固定为1（每token一个压缩向量）。`quant_mode=3/4/5/6`：cache支持2D平铺或4D分页，详见上方参数表与约束说明。
 - cache非连续：quant_mode=0/1/2仅blockNum维支持非连续，block内（blockSize、headDim维）须连续；quant_mode=3/4/5/6的2D平铺支持行stride非连续，4D分页支持blockNum维非连续（块内须连续）。
 - headDim约束：cache末维headDim必须 ≥ 每行写出字节数kvCacheCol = 对齐(concatCol)，concatCol按量化模式计算：
-  - quant_mode=0/1：concatCol = (d−64) + 128 + ⌈(d−64)/64⌉ × scaleBytes，scaleBytes为mode0=2、mode1=1；
-  - quant_mode=2：concatCol = 64 + (d−64)/2 + (d−64)/quant_group_size × 2；
-  - quant_mode=1（A2/A3）：kvCacheCol 恒为 608（rope 128B | nope 448B | scale 14B | pad 18B）；
+  - quant_mode=0/1：concatCol = (d−64) + 128 + ⌈(d−64)/64⌉ × scaleBytes，scaleBytes为mode0=2、mode1=1。
+  - quant_mode=2：concatCol = 64 + (d−64)/2 + (d−64)/quant_group_size × 2。
+  - quant_mode=1（A2/A3）：kvCacheCol 恒为 608（rope 128B | nope 448B | scale 14B | pad 18B）。
   - quant_mode=3/4/5/6：kvCacheCol = concatCol = dataCol + (d/quant_group_size)×scaleElemBytes（无pad；dataCol：quant_mode=3/6取d、quant_mode=4/5取d/2；scaleElemBytes：quant_mode=3/4为2、quant_mode=5为4、quant_mode=6无scale段即为d）；
   - 对齐规则：quant_mode=1不补齐，kvCacheCol = concatCol；quant_mode=0/2按32字节对齐，kvCacheCol = ⌈concatCol / 32⌉ × 32字节。
   - 示例：d=512、quant_mode=1 → kvCacheCol=583 → headDim ≥ 583（示例中取640）；quant_mode=1（A2/A3）→ kvCacheCol=608 → headDim ≥ 608。
@@ -216,7 +216,7 @@ cann_ops_transformer.kv_compress_epilog(cache, x, slot_mapping, *, quant_group_s
     print(cache.shape, cache.dtype)
     ```
 
-- 图模式（torchair）调用
+- 图模式（TorchAir）调用
 
     复用上面单算子示例构造的cache/x/slot_mapping，用torchair后端编译后调用即可：
 

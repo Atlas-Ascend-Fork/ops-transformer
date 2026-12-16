@@ -114,14 +114,14 @@ cann_ops_transformer.msa_index_score(
   <tr>
     <td>start_loc</td>
     <td>必选</td>
-    <td>query所在逻辑block</td>
+    <td>query所在逻辑块</td>
     <td>int32</td>
     <td>[B]</td>
   </tr>
   <tr>
     <td>block_table</td>
     <td>PA必选</td>
-    <td>逻辑block到物理page。TND / BSND / BNSD不传</td>
+    <td>逻辑块到物理page。TND / BSND / BNSD不传</td>
     <td>int32</td>
     <td>[B,MB]</td>
   </tr>

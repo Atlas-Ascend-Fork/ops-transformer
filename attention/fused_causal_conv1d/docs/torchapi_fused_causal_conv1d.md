@@ -62,7 +62,7 @@
         $$
 
         $$
-        cachedState[i, dim] = convStates[readCacheLine][i, dim], \quad 0 \leq i <   offset + K - 1
+        cachedState[i, dim] = convStates[readCacheLine][i, dim], \quad 0 \leq i < offset + K - 1
         $$
 
         Case 3：默认模式

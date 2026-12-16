@@ -25,7 +25,7 @@
 
 - **接口功能**：
 
-  `sparse_flash_mla`是`cann_ops_transformer`扩展torch接口，用于调用`SparseFlashMla`算子完成共享KV（Key和Value使用同一份输入）的稀疏注意力计算。接口支持训练和推理场景，并通过`ori_kv`和可选的`cmp_kv`组合KV上下文。
+  `sparse_flash_mla`是`cann_ops_transformer`扩展的torch接口，用于调用`SparseFlashMla`算子完成共享KV（Key和Value使用同一份输入）的稀疏注意力计算。接口支持训练和推理场景，并通过`ori_kv`和可选的`cmp_kv`组合KV上下文。
 
   `sparse_flash_mla_metadata`是主算子的前置metadata生成接口，用于生成AI Core/AI Vector Core的任务切分结果。`metadata`必须由与主算子完全一致的参数生成，并传入`sparse_flash_mla`。当前场景必须传入该metadata。典型调用流程如下：
 
@@ -134,7 +134,7 @@ cann_ops_transformer.sparse_flash_mla(
 
 | 命名 | 含义 |
 | :--- | :--- |
-| b | 表示输入样本batch大小。 |
+| b | 表示输入样本Batch大小。 |
 | q_n / kv_n | `q`的头数 / kv的头数。`kv_n`当前仅支持1。 |
 | q_s / ori_kv_s / cmp_kv_s | `q`、`ori_kv`、`cmp_kv`的单Batch序列长度。 |
 | q_t / ori_kv_t / cmp_kv_t | TND布局下`q`、`ori_kv`、`cmp_kv`所有Batch序列长度的累加和。 |
@@ -167,8 +167,8 @@ cann_ops_transformer.sparse_flash_mla(
 | ori_topk | int32 | 可选 | 表示`ori_kv`中筛选出的关键稀疏token的个数。0表示非稀疏场景。默认值为None。 | int32 | - | - |
 | cmp_topk | int32 | 可选 | 表示`cmp_kv`中筛选出的关键稀疏token的个数。0表示非稀疏场景。默认值为None。 | int32 | - | - |
 | cmp_ratio | int32 | 可选 | `cmp_kv`相对于压缩前kv的压缩倍率，取值范围为1-128，默认值为None。 | int32 | - | - |
-| ori_mask_mode | int32 | 可选 | `q`与`ori_kv`的mask模式：0（No Mask）、3（RightDownCausal）或4（Band，即sliding window模式）。 | int32 | - | - |
-| cmp_mask_mode | int32 | 可选 | `q`与`cmp_kv`的mask模式：0（No Mask）或3（RightDownCausal）。 | int32 | - | - |
+| ori_mask_mode | int32 | 可选 | `q`与`ori_kv`的mask模式：0（No Mask）、3（rightDownCausal）或4（Band，即sliding window模式）。 | int32 | - | - |
+| cmp_mask_mode | int32 | 可选 | `q`与`cmp_kv`的mask模式：0（No Mask）或3（rightDownCausal）。 | int32 | - | - |
 | ori_win_left | int32 | 可选 | `ori_kv`滑动窗口左边界，取值为-1或不小于0；-1表示不限制。 | int32 | - | - |
 | ori_win_right | int32 | 可选 | `ori_kv`滑动窗口右边界，取值为-1或不小于0；-1表示不限制。 | int32 | - | - |
 | layout_q | string | 可选 | `q`的数据布局，支持`BSND`和`TND`。默认值为None。 | string | - | - |
@@ -201,7 +201,7 @@ cann_ops_transformer.sparse_flash_mla(
 | metadata | Tensor | 必选 | 由`sparse_flash_mla_metadata`生成的分核信息。 | int32 | ND | (ceil((9 × AIC + 8 × AIV) / 1024) × 1024,) |
 | softmax_scale | float | 可选 | QK矩阵乘后的缩放系数。默认值为1.0。 | float32 | - | - |
 | cmp_ratio | int32 | 可选 | 压缩倍率，取值范围为1-128，默认值为1。 | int32 | - | - |
-| ori_mask_mode | int32 | 可选 | `q`与`ori_kv`的mask模式。0：No mask。3：rightDownCausal模式。4：sliding window模式。默认值为0。 | int32 | - | - |
+| ori_mask_mode | int32 | 可选 | `q`与`ori_kv`的mask模式。0：No Mask。3：rightDownCausal模式。4：Band模式（sliding window）。默认值为0。 | int32 | - | - |
 | cmp_mask_mode | int32 | 可选 | `q`与`cmp_kv`的mask模式。0：No mask。3：rightDownCausal模式。默认值为0。 | int32 | - | - |
 | ori_win_left | int32 | 可选 | `ori_kv`滑动窗口左边界，表示`q`和`ori_kv`计算中`q`对历史token计算的数量，取值为-1或不小于0。-1表示不限制。默认值为-1。 | int32 | - | - |
 | ori_win_right | int32 | 可选 | `ori_kv`滑动窗口右边界，表示`q`和`ori_kv`计算中`q`对未来token计算的数量，取值为-1或不小于0。-1表示不限制。默认值为-1。 | int32 | - | - |
@@ -267,7 +267,7 @@ cann_ops_transformer.sparse_flash_mla(
 
 #### 前置metadata接口参数组
 
-`sparse_flash_mla_metadata`与`sparse_flash_mla`中参与任务切分的参数必须成对传入且值完全一致。特别是布局、长度、压缩率、TopK长度、Mask模式、窗口和kv存在性标志不一致时，应拦截调用。
+`sparse_flash_mla_metadata`与`sparse_flash_mla`中参与任务切分的参数必须成对传入且值完全一致。特别是布局、长度、压缩率、TopK长度、mask模式、窗口和kv存在性标志不一致时，应拦截调用。
 
 | 参数 | 单参数校验 | 存在性拦截 | 一致性拦截 | 特性交叉拦截 |
 | :--- | :--- | :--- | :--- | :--- |
@@ -298,7 +298,7 @@ cann_ops_transformer.sparse_flash_mla(
 | cu_seqlens_q | `int32`、ND、shape为(b+1,)；首元素为0，单调非递减，末元素为q_t。 | `layout_q="TND"`时必传；其他布局不传。 | 必须与`q`的q_t、b和`max_seqlen_q`一致。 | Tensor值由用户保证。 |
 | cu_seqlens_ori_kv | `int32`、ND、shape为(b+1,)；首元素为0，单调非递减，末元素为ori_kv_t。 | `layout_kv="TND"`且传入`ori_kv`时必传；其他布局不传。 | 必须与`ori_kv`的ori_kv_t、b和`max_seqlen_ori_kv`一致。 | Tensor值由用户保证。 |
 | cu_seqlens_cmp_kv | `int32`、ND、shape为(b+1,)；首元素为0，单调非递减，末元素为cmp_kv_t。 | `layout_kv="TND"`且传入`cmp_kv`时必传；其他布局不传。 | 必须与`cmp_kv`的cmp_kv_t、b和`max_seqlen_cmp_kv`一致。 | Tensor值由用户保证。 |
-| seqused_q | `int32`、ND、shape为(b,)；每项非负且不超过对应`q`长度。 | 可选。 | b必须与`q`一致。 | Paged Attention不依赖此参数。Tensor值由用户保证。 |
+| seqused_q | `int32`、ND、shape为(b,)；每项非负且不超过对应`q`长度。 | 可选。 | b必须与`q`一致。 | PagedAttention不依赖此参数。Tensor值由用户保证。 |
 | seqused_ori_kv | `int32`、ND、shape为(b,)；每项非负且不超过对应`ori_kv`长度。 | PA场景必传；其他场景可选。 | b必须与`ori_kv`和Block Table一致。 | PA场景决定每个序列的有效kv前缀。Tensor值由用户保证。 |
 | seqused_cmp_kv | `int32`、ND、shape为(b,)；每项非负且不超过对应`cmp_kv`长度。 | 可选。 | b必须与`cmp_kv`一致。 | 显式传入时覆盖cmp侧逻辑有效长度。Tensor值由用户保证。 |
 | cmp_residual_kv | `int32`、ND、shape为(b,)；每项满足`0 <= value < cmp_ratio`。 | CSA/HCA时，cmp_mask_mode=3且cmp_ratio!=1时必传，cmp_mask_mode=0或cmp_ratio=1时不传；SWA不传。 | 必须同时传给`metadata`接口和主接口。 | 满足`cmp_len * cmp_ratio + residual = ori_len_for_cmp_mask`。Tensor值由用户保证。 |
@@ -402,7 +402,7 @@ layout匹配关系表：
 | 参数 | 单参数校验 | 存在性拦截 | 一致性拦截 | 特性交叉拦截 |
 | :--- | :--- | :--- | :--- | :--- |
 | return_softmax_lse | `bool`，`True` 表示开启 LSE，`False` 表示关闭 LSE。 | 可选参数，默认 `False`。 | 为 `False` 时，`softmax_lse` 的 shape 为 `[0]`。为 `True` 时，`BSND` 为 `(b, kv_n, q_s, q_n/kv_n)`，`TND` 为 `(kv_n, q_t, q_n/kv_n)`。 | 无 |
-| softmax_lse | `float32`，ND。 | 始终返回张量，`return_softmax_lse=True` 时返回有效 LSE。 | 开启 LSE 时，`kv_n`、`q_s` 或 `q_t`、`q_n/kv_n` 须与 `q` 和 KV 的维度一致。 | `return_softmax_lse=False` 时返回 shape 为 `[0]` 的空张量。 |
+| softmax_lse | `float32`、ND。 | 始终返回张量，`return_softmax_lse=True` 时返回有效 LSE。 | 开启 LSE 时，`kv_n`、`q_s` 或 `q_t`、`q_n/kv_n` 须与 `q` 和 KV 的维度一致。 | `return_softmax_lse=False` 时返回 shape 为 `[0]` 的空张量。 |
 
 ## 确定性计算<a name="zh-cn_topic_sparse_flash_mla_deterministic"></a>
 

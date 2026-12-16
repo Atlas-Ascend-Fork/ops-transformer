@@ -49,7 +49,7 @@
    y_{t,:}=\operatorname{Softmax}(I_{t,:})
    $$
 
-   本接口将$y$写出到softmax_out。目标分布$p$由attn_softmax_l1_norm输入提供，等价于旧版kernel内部由main attention score经head求和及L1归一化得到的结果。若后续继续计算KL Loss，其形式与旧版保持一致：
+   本接口将$y$写出到softmax_out。目标分布$p$由attn_softmax_l1_norm输入提供，等价于旧版kernel内部由main attention score经head求和及L1归一化得到的结果。若后续计算KL Loss，其形式与旧版保持一致：
 
    $$
    L(I){=}\sum_tD_{KL}(p_{t,:}||\operatorname{Softmax}(I_{t,:}))
@@ -147,8 +147,8 @@ dense_lightning_indexer_kl_loss_grad(
 | softmax_lse | Tensor | 必选输入 | 主 Attention 计算的中间输出。 | `float32` | `layout_q="BSND"` 时为 `[B, N2, S1]`；`layout_q="TND"` 时为 `[N2, T1]`。 |
 | cu_seqlens_q | Tensor | 可选输入 | TND 场景中 query 的前缀和序列长度，首元素为 0。 | `int32` | `[B + 1]`。 |
 | cu_seqlens_k | Tensor | 可选输入 | TND 场景中 key 的前缀和序列长度，首元素为 0。 | `int32` | `[B + 1]`。 |
-| seqused_q | Tensor | 可选输入 | 表示每个 batch 实际使用的 query 长度。 | `int32` | `[B]`。 |
-| seqused_k | Tensor | 可选输入 | 表示每个 batch 实际使用的 key 长度。 | `int32` | `[B]`。 |
+| seqused_q | Tensor | 可选输入 | 表示每个 Batch 实际使用的 query 长度。 | `int32` | `[B]`。 |
+| seqused_k | Tensor | 可选输入 | 表示每个 Batch 实际使用的 key 长度。 | `int32` | `[B]`。 |
 | cmp_residual_k | Tensor | 可选输入 | 压缩 key 场景下的残差长度。`mask_mode=3` 且 `cmp_ratio!=1` 时，用于还原压缩前 key 长度。 | `int32` | `[B]`。 |
 | metadata | Tensor | 可选输入 | `dense_lightning_indexer_kl_loss_grad_metadata` 生成的任务切分结果，建议传入。 | `int32` | `[64]`。 |
 | layout_q | str | 可选属性 | `q` 侧 layout。 | `string` | 支持 `"BSND"`、`"TND"`，默认 `"BSND"`。 |
@@ -165,12 +165,12 @@ dense_lightning_indexer_kl_loss_grad(
 | head_dim | int | 必选 | `q`、`k` 的最后一维 `D`，当前仅支持128。 | int32 | - |
 | cu_seqlens_q | Tensor | 可选 | TND 场景中 query 的前缀和序列长度，首元素为 0。数据格式为ND，支持非连续的Tensor。 | int32 | (B+1, ) |
 | cu_seqlens_k | Tensor | 可选 | TND 场景中 key 的前缀和序列长度，首元素为 0。数据格式为ND，支持非连续的Tensor。 | int32 | (B+1, ) |
-| seqused_q | Tensor | 可选 | 表示每个 batch 实际使用的 query 长度。数据格式为ND，支持非连续的Tensor。 | int32 | (B, ) |
-| seqused_k | Tensor | 可选 | 表示每个 batch 实际使用的 key 长度。数据格式为ND，支持非连续的Tensor。 | int32 | (B, ) |
+| seqused_q | Tensor | 可选 | 表示每个 Batch 实际使用的 query 长度。数据格式为ND，支持非连续的Tensor。 | int32 | (B, ) |
+| seqused_k | Tensor | 可选 | 表示每个 Batch 实际使用的 key 长度。数据格式为ND，支持非连续的Tensor。 | int32 | (B, ) |
 | cmp_residual_k | Tensor | 可选 | 压缩 key 场景下的残差长度。数据格式为ND，支持非连续的Tensor。 | int32 | (B, ) |
-| batch_size | int | 可选 | batch 大小。BSND 场景建议显式传入，TND 场景也可由 `cu_seqlens_q` 推导，默认值为0。 | int32 | - |
-| max_seqlen_q | int | 可选 | 单个 batch 中最大的 query 序列长度，默认值为0。 | int32 | - |
-| max_seqlen_k | int | 可选 | 单个 batch 中最大的压缩后 key 序列长度，默认值为0。 | int32 | - |
+| batch_size | int | 可选 | Batch 大小。BSND 场景建议显式传入，TND 场景也可由 `cu_seqlens_q` 推导，默认值为0。 | int32 | - |
+| max_seqlen_q | int | 可选 | 单个 Batch 中最大的 query 序列长度，默认值为0。 | int32 | - |
+| max_seqlen_k | int | 可选 | 单个 Batch 中最大的压缩后 key 序列长度，默认值为0。 | int32 | - |
 | layout_q | str | 可选 | `q` 侧 layout，支持 `"BSND"`、`"TND"`，默认值为 `"BSND"`。 | string | - |
 | layout_k | str | 可选 | `k` 侧 layout，支持 `"BSND"`、`"TND"`，默认值为 `"BSND"`。 | string | - |
 | mask_mode | int | 可选 | mask 模式。0表示No mask，3表示rightDownCausal模式，默认值为0。 | int32 | - |
@@ -191,7 +191,7 @@ dense_lightning_indexer_kl_loss_grad(
 
 | 参数名 | 参数类型 | 可选/必选 | 描述 | 数据类型 | 维度（shape） |
 |--------|----------|-----------|------|----------|-------------|
-| metadata | Tensor | 必选 | 每个AI Core的Attention计算任务的Batch、Head、以及Q和K的分块的索引。数据格式为ND，不支持非连续的Tensor。 | int32 | shape为(64, )  |
+| metadata | Tensor | 必选 | 每个AI Core的Attention计算任务的Batch、Head、Q和K的分块的索引。数据格式为ND，不支持非连续的Tensor。 | int32 | shape为(64, )  |
 
 ## 约束说明
 
@@ -203,11 +203,11 @@ dense_lightning_indexer_kl_loss_grad(
 - `layout_q` 和 `layout_k` 支持 `BSND` 和 `TND`。
 - `layout_q="TND"` 时需要传入 `cu_seqlens_q`；`layout_k="TND"` 时需要传入 `cu_seqlens_k`。
 - `cu_seqlens_q`、`cu_seqlens_k`、`seqused_q`、`seqused_k`、`cmp_residual_k` 的内部值约束无法进行校验，调用者须保证传入值满足约束；若传入非法值，算子行为未定义，不保证返回参数错误码或得到正确结果。
-- `cu_seqlens_q`、`cu_seqlens_k` 表示各batch分配长度的前缀和。每个元素必须大于等于0，首元素固定为0，后一个元素必须大于等于前一个元素。
-- `seqused_q`、`seqused_k` 传入时，每个值必须大于等于0，且不得超过对应batch的分配长度。BSND的分配长度分别为 `S1`、`S2`；TND中须满足 `0 <= seqused_q[b] <= cu_seqlens_q[b+1] - cu_seqlens_q[b]`、`0 <= seqused_k[b] <= cu_seqlens_k[b+1] - cu_seqlens_k[b]`。
+- `cu_seqlens_q`、`cu_seqlens_k` 表示各Batch分配长度的前缀和。每个元素必须大于等于0，首元素固定为0，后一个元素必须大于等于前一个元素。
+- `seqused_q`、`seqused_k` 传入时，每个值必须大于等于0，且不得超过对应Batch的分配长度。BSND的分配长度分别为 `S1`、`S2`；TND中须满足 `0 <= seqused_q[b] <= cu_seqlens_q[b+1] - cu_seqlens_q[b]`、`0 <= seqused_k[b] <= cu_seqlens_k[b+1] - cu_seqlens_k[b]`。
 - `cmp_residual_k` 传入时，每个值必须满足 `0 <= cmp_residual_k[b] < cmp_ratio`。
 - 当前 `num_heads_k` 仅支持 1。
-- `attn_softmax_l1_norm` 在TND场景下最后一维是max_seqlen_k，所有batch中最长的seqlen_k。
+- `attn_softmax_l1_norm` 在TND场景下最后一维是max_seqlen_k，所有Batch中最长的seqlen_k。
 - `mask_mode` 当前支持 `0` 和 `3`。
 - `cmp_ratio` 取值范围为 `[1, 128]`。
 - 压缩 key 且 `mask_mode=3` 时，压缩前 key 长度通过 `compressed_k_len * cmp_ratio + cmp_residual_k[b]` 计算。CP 切分场景中，每个 CP shard 单独调用时，`q` 传入当前 shard 的 query 长度，`k` 传入该 shard 对应的压缩后 key 前缀长度，并按该公式传入对应的 `cmp_residual_k`。

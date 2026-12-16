@@ -93,7 +93,7 @@
 
 > [!NOTE]
 >
-> B表示batch大小，S1表示Query序列长度，S2表示Key/Value序列长度，N1表示Query head数，N2表示Key/Value head数，D表示Query/Key的head dim，Dv表示Value/输出的head dim。T1表示所有batch中Query序列长度的累加和，T2表示所有batch中Key/Value序列长度的累加和。GQA场景满足N1是N2的整数倍。
+> B表示Batch大小，S1表示Query序列长度，S2表示Key/Value序列长度，N1表示Query head数，N2表示Key/Value head数，D表示Query/Key的head dim，Dv表示Value/输出的head dim。T1表示所有batch中Query序列长度的累加和，T2表示所有batch中Key/Value序列长度的累加和。GQA场景满足N1是N2的整数倍。
 
 ## 函数原型
 

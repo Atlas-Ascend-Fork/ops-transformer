@@ -396,14 +396,14 @@ $$ccl\_buffer\_size \ge \mathrm{CeilAlign}(\mathrm{CeilAlign}(\mathrm{tokenInfoS
 
 - 自定义通信窗口约束（`window_addr`/`window_size`）：
   - 两个参数必须成对传入，且`window_addr > 0`、`window_size > 0`，`window_size`为本卡窗口内存的实际大小（字节）。
-  - attention卡上传入的为attention侧内存大小，需不小于attention侧接收`ffn_to_attention`回传数据所需的窗口大小；FFN侧内存大小（FFN卡需注册的窗口大小）由本接口内部计算，可通过返回buffer的`ccl_buffer_size`属性获取。
+  - Attention卡上传入的为Attention侧内存大小，需不小于attention侧接收`ffn_to_attention`回传数据所需的窗口大小；FFN侧内存大小（FFN卡需注册的窗口大小）由本接口内部计算，可通过返回buffer的`ccl_buffer_size`属性获取。
   - 回传窗口的信息区大小为`microBatchNum × BS × expertNumPerToken × 4B`，数据区大小为`microBatchNum × BS × expertNumPerToken × HS × 2B`；两区分别按512字节向上对齐，相加后再按2MB向上对齐。
   - 窗口内存由调用方管理，需在`buffer.destroy()`之前保持有效；框架仅负责清零一次，不负责分配与释放。
   - 同一进程同一group下只应创建一个通信buffer（attn卡创建`attention_to_ffn`的buffer，FFN卡创建`ffn_to_attention`的buffer）。
 
 - 量化模式说明：
 
-| quantMode | 算法 | 输出类型 | 说明 |
+| quantMode | 算法 | 输出数据类型 | 说明 |
 | :--------: | :--: | :------: | :---: |
 | 0 | 非量化 | 跟随输入 | FLOAT16/BFLOAT16直接传输 |
 | 2 | PERTOKEN | INT8 | 每个token动态计算scale并量化为INT8 |

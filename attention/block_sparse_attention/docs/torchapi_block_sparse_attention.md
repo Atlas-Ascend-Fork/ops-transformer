@@ -41,7 +41,7 @@
   - **非量化场景**（`quant_mode=NO_QUANT`，0，默认）：Q/K/V 均为 float16 或 bfloat16；
   - **FP8场景**（`quant_mode=FP8_QUANT`，1）：Q/K/V 均为 float8_e4m3fn，携带 FLOAT32 反量化缩放因子，输出反量化为 float16 或 bfloat16；
   - **MXFP4场景**（`quant_mode=MXFP4_OCP_QUANT`/`MXFP4_CX_QUANT`，2/3）：Q/K/V 为 float4_e2m1fn_x2（以 uint8 传入），携带 float8_e8m0fnu descale 张量，输出反量化为 float16 或 bfloat16；
-  - **MXFP8场景**（`quant_mode=MXFP8_OCP_QUANT`，4）：Q/K/V 为 float8_e4m3fn，携带 float8_e8m0fnu descale 张量，输出反量化为 float16 或 bfloat16；
+  - **MXFP8场景**（`quant_mode=MXFP8_OCP_QUANT`，4）：Q/K/V 为 float8_e4m3fn，携带 float8_e8m0fnu descale 张量，输出反量化为 float16 或 bfloat16。
   - **HIF8场景**（`quant_mode=HIF8_QKVP_PERTENSOR_QUANT`，5）：Q/K/V 以 uint8 传入并按 HIFLOAT8 解释，分别提供 FLOAT32 per-tensor 反量化缩放因子；softmax 结果 P 的量化缩放因子可选，输出为 float16 或 bfloat16。
   - **QK8/PV4场景**（`quant_mode=QK_MXFP8_PV_MXFP4_OCP_QUANT`/`QK_MXFP8_PV_MXFP4_CX_QUANT`，6/7）：Q/K 为 float8_e4m3fn，V 为打包成 uint8 的 float4_e2m1fn_x2。Q/K/V 均使用 E8M0 反量化缩放因子，输出为 float16 或 bfloat16。
 
@@ -134,7 +134,7 @@ cann_ops_transformer.block_sparse_attention(
 | num_key_value_heads | int | 可选 | key/value的head个数，默认1 | int64 | - | - | - |
 | scale_value | float | 可选 | 公式中的scale，默认1.0，一般设置为D^-0.5 | double | - | - | - |
 | inner_precise | int | 可选 | Softmax计算采取的精度级别，默认1，支持0、1、4 | int64 | - | - | - |
-| actual_seq_lengths | list[int] | TND时必选/其余可选 | 每个batch对应的query实际序列长度 | int64 | - | 长度为B | - |
+| actual_seq_lengths | list[int] | TND时必选/其余可选 | 每个Batch对应的query实际序列长度 | int64 | - | 长度为B | - |
 | actual_seq_lengths_kv | list[int] | TND时必选/其余可选 | 每个batch对应的key/value实际序列长度 | int64 | - | 长度为B | - |
 | return_softmax_lse | bool | 可选 | 是否使能softmaxLse输出，默认False | BOOL | - | - | - |
 | mask_type | int | 可选 | attention计算中的掩码类型，默认0，当前仅支持0 | int64 | - | - | - |
@@ -175,8 +175,8 @@ cann_ops_transformer.block_sparse_attention(
 - actual_seq_lengths在q_input_layout为"TND"时必选；actual_seq_lengths_kv在kv_input_layout为"TND"时必选；两者必须同时配置或同时不配置，仅配置其中之一将被拦截。
 - qSeqlen和kvSeqlen不需要被block_shape整除，支持非对齐场景，实际分块数通过向上取整计算。
 - inner_precise仅支持配置0、1或4：
-  - 0：online softmax和rescale全部采取FLOAT32数据类型；
-  - 1：仅支持query、key、value均为FLOAT16时配置，全部采取FLOAT16数据类型，性能更好但精度较低；
+  - 0：online softmax和rescale全部采取FLOAT32数据类型。
+  - 1：仅支持query、key、value均为FLOAT16时配置，全部采取FLOAT16数据类型，性能更好但精度较低。
   - 4：混合精度运算，online softmax采取FLOAT16/BFLOAT16，rescale采取FLOAT32。
   <!-- npu="950,A3,910b" id9 -->
   - <term>Ascend 950PR&950DT系列产品</term>上，float16/bfloat16输入支持配置为0或4，FP8/MXFP4/MXFP8量化（`quant_mode=FP8_QUANT`/`MXFP4_OCP_QUANT`/`MXFP4_CX_QUANT`/`MXFP8_OCP_QUANT`，1/2/3/4）以及 QK8/PV4（6/7）仅支持4，HIF8量化（`quant_mode=HIF8_QKVP_PERTENSOR_QUANT`，5）仅支持0；<term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>仅支持配置为0或1。
@@ -193,8 +193,8 @@ cann_ops_transformer.block_sparse_attention(
 - 仅<term>Ascend 950PR&950DT系列产品</term>支持。
 - query、key、value必须同时为float8_e4m3fn，且必须同时提供q_dequant_scale、k_dequant_scale、v_dequant_scale三个反量化缩放因子。
 - 反量化缩放因子的数据类型必须为FLOAT32：
-  - q_dequant_scale：shape为[Batch, HeadNum, ceilDiv(maxQSeqLength, 128), 1]，在QK矩阵乘法时对query进行反量化；
-  - k_dequant_scale：shape为[Batch, KVHeadNum, ceilDiv(maxKVSeqLength, 256), 1]或[Batch, KVHeadNum, ceilDiv(maxKVSeqLength, 512), 1]，在QK矩阵乘法时对key进行反量化；
+  - q_dequant_scale：shape为[Batch, HeadNum, ceilDiv(maxQSeqLength, 128), 1]，在QK矩阵乘法时对query进行反量化。
+  - k_dequant_scale：shape为[Batch, KVHeadNum, ceilDiv(maxKVSeqLength, 256), 1]或[Batch, KVHeadNum, ceilDiv(maxKVSeqLength, 512), 1]，在QK矩阵乘法时对key进行反量化。
   - v_dequant_scale：shape与k_dequant_scale一致，在PV矩阵乘法时对value进行反量化。
 - block_shape必须传入，且q、kv的量化块大小必须与block_shape的两个元素大小分别保持一致。
 
@@ -203,16 +203,16 @@ cann_ops_transformer.block_sparse_attention(
 - 仅<term>Ascend 950PR&950DT系列产品</term>支持。
 - query、key、value为float4_e2m1fn_x2（以uint8传入，D为逻辑headDim，存储末维为D//2），需要提供float8_e8m0fnu类型的descale张量：
   - q_dequant_scale：MX量化模式，仅支持Rowwise E8M0 Micro Scaling，shape为：
-    - BNSD: [B, Nq, Sq, ceilDiv(D, 64), 2]；
-    - BSND: [B, Sq, Nq, ceilDiv(D, 64), 2]；
+    - BNSD: [B, Nq, Sq, ceilDiv(D, 64), 2]。
+    - BSND: [B, Sq, Nq, ceilDiv(D, 64), 2]。
     - TND: [Tq, Nq, ceilDiv(D, 64), 2]。
   - k_dequant_scale：MX量化模式，仅支持Rowwise E8M0 Micro Scaling，shape为：
-    - BNSD: [B, Nkv, Skv, ceilDiv(D, 64), 2]；
-    - BSND: [B, Skv, Nkv, ceilDiv(D, 64), 2]；
+    - BNSD: [B, Nkv, Skv, ceilDiv(D, 64), 2]。
+    - BSND: [B, Skv, Nkv, ceilDiv(D, 64), 2]。
     - TND: [Tkv, Nkv, ceilDiv(D, 64), 2]。
   - v_dequant_scale：MX量化模式，仅支持Columnwise E8M0 Micro Scaling，shape为：
-    - BNSD: [B, Nkv, ceilDiv(Skv, 64), D, 2]；
-    - BSND: [B, ceilDiv(Skv, 64), Nkv, D, 2]；
+    - BNSD: [B, Nkv, ceilDiv(Skv, 64), D, 2]。
+    - BSND: [B, ceilDiv(Skv, 64), Nkv, D, 2]。
     - TND: [BTkv, Nkv, D, 2]，其中$BTkv = \sum_{b=0}^{B-1}\lceil\frac{S2_b}{64}\rceil$。
 - attention_out_dtype必须为float16或bfloat16，attentionOut的最后一维为逻辑headDim D。
 - block_x和block_y均须为64的倍数。

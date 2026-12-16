@@ -26,7 +26,7 @@
 - **接口功能**：
 
     需与[low_latency_dispatch](torchapi_low_latency_dispatch.md)配套使用，相当于按low_latency_dispatch算子收集数据的路径原路返回。
-  - 支持数据整合功能，进行alltoallv通信，最后将接收的数据整合（乘权重再相加）；
+  - 支持数据整合功能，进行alltoallv通信，最后将接收的数据整合（乘权重再相加）。
   - 支持特殊专家场景。
 
 <!-- npu="950" id14 -->
@@ -425,8 +425,8 @@ MoeDistributeBuffer.low_latency_combine(x, topk_idx, topk_weights, assist_info_f
     </tbody>
     </table>
 
-- 参数里Shape使用的变量如下：
-  - A：表示本卡接收的最大token数量，取值范围如下
+- 参数里shape使用的变量如下：
+  - A：表示本卡接收的最大token数量，取值范围如下：
     - 对于共享专家，要满足A=BS\*ep_world_size\*shared_expert_num/shared_expert_rank_num。
     - 对于MoE专家，当num_max_dispatch_tokens_per_rank为0时，要满足A >= BS\*ep_world_size \* min(local_expert_num, K)；当num_max_dispatch_tokens_per_rank不为0时，要满足A >= num_max_dispatch_tokens_per_rank \* ep_world_size \* min(local_expert_num, K)。
   - H：表示hidden size隐藏层大小。取值范围[1024, 8192]。
@@ -458,7 +458,7 @@ MoeDistributeBuffer.low_latency_combine(x, topk_idx, topk_weights, assist_info_f
   <!-- end id7 -->
   <!-- npu="950" id8 -->
   - <term>Ascend 950PR&950DT系列产品</term>：
-    - `topk_weights`可传有效Tensor或None或空Tensor，传有效Tensor时使能topK专家权重功能，传None或空Tensor时不使能并直接对专家输出求和
+    - `topk_weights`可传有效Tensor或None或空Tensor，传有效Tensor时使能topK专家权重功能，传None或空Tensor时不使能并直接对专家输出求和。
   <!-- end id8 -->
 - HCCL通信域缓存区大小：
 
