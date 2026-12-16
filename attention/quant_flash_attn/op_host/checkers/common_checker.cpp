@@ -225,6 +225,10 @@ ge::graphStatus CommonChecker::CheckDtypeConsistency(const QfaTilingInfo& qfaInf
     const gert::CompileTimeTensorDesc* keyDesc = qfaInfo.opParamInfo.key.desc;
     const gert::CompileTimeTensorDesc* valueDesc = qfaInfo.opParamInfo.value.desc;
 
+    OP_CHECK_IF(queryDesc == nullptr,
+                OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(qfaInfo.opName, QUERY_NAME.c_str(), "provided",
+                                                      "the desc of query must not be null"),
+                return ge::GRAPH_FAILED);
     ge::DataType queryDtype = queryDesc->GetDataType();
 
     OP_CHECK_IF(keyDesc != nullptr && keyDesc->GetDataType() != queryDtype,
