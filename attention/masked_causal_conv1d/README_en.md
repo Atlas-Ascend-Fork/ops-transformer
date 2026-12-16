@@ -40,7 +40,7 @@ English | [简体中文](./README.md)
     <thead>
       <tr>
         <th>Parameter Name</th>
-        <th>Input/Output</th>
+        <th>Input/Output/Attribute</th>
         <th>Description</th>
         <th>Data Type</th>
         <th>Data Format</th>

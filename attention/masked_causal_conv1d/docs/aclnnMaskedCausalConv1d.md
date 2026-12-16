@@ -147,7 +147,7 @@ aclnnStatus aclnnMaskedCausalConv1d(
         <td>数据类型与x一致</td>
         <td>ND</td>
         <td>3</td>
-        <td>x</td>
+        <td>×</td>
       </tr>
       <tr>
         <td>workspaceSize</td>

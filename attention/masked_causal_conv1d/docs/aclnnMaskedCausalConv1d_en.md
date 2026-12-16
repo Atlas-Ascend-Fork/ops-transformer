@@ -95,7 +95,7 @@ aclnnStatus aclnnMaskedCausalConv1d(
         <td>Input</td>
         <td>Represents the data to be computed, corresponding to x in the formula.</td>
         <td>          <ul>
-            <li>Does not support null tensors.</li>
+            <li>Does not support empty tensors.</li>
             <li>The shape is [S, B, H].</li>
           </ul>
         </td>
@@ -109,7 +109,7 @@ aclnnStatus aclnnMaskedCausalConv1d(
         <td>Input</td>
         <td>Represents the convolution weight, corresponding to weight in the formula.</td>
         <td>          <ul>
-            <li>Does not support null tensors.</li>
+            <li>Does not support empty tensors.</li>
             <li>The shape is [W, H].</li>
           </ul>
         </td>
@@ -123,7 +123,7 @@ aclnnStatus aclnnMaskedCausalConv1d(
         <td>Optional input</td>
         <td>Represents the output mask of the convolution operation, corresponding to the mask in the formula.</td>
         <td>          <ul>
-            <li>Does not support null tensors.</li>
+            <li>Does not support empty tensors.</li>
             <li>The shape is [B, S].</li>
             <li>The default value is nullptr.</li>
           </ul>
@@ -138,14 +138,14 @@ aclnnStatus aclnnMaskedCausalConv1d(
         <td>Output</td>
         <td>Represents the convolution output, that is, out in the corresponding formula.</td>
         <td>          <ul>
-            <li>Does not support null Tensor.</li>
+            <li>Does not support empty Tensor.</li>
             <li>The shape is [S, B, H].</li>
           </ul>
         </td>
         <td>Data type: same as x</td>
         <td>ND</td>
         <td>3</td>
-        <td>x</td>
+        <td>×</td>
       </tr>
       <tr>
         <td>workspaceSize</td>
@@ -296,12 +296,12 @@ int64_t GetShapeSize(const std::vector<int64_t> &shape)
 void PrintOutResult(std::vector<int64_t> &shape, void **deviceAddr)
 {
     auto size = GetShapeSize(shape);
-    std::vector<int8_t> resultData(size, 0);
+    std::vector<aclFloat16> resultData(size, 0);
     auto ret = aclrtMemcpy(resultData.data(), resultData.size() * sizeof(resultData[0]), *deviceAddr,
                            size * sizeof(resultData[0]), ACL_MEMCPY_DEVICE_TO_HOST);
     CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("copy result from device to host failed. ERROR: %d\n", ret); return);
     for (int64_t i = 0; i < size; i++) {
-        LOG_PRINT("result[%ld] is: %d\n", i, resultData[i]);
+        LOG_PRINT("result[%ld] is: %f\n", i, aclFloat16ToFloat(resultData[i]));
     }
 }
 
