@@ -135,6 +135,7 @@
 ## 约束说明
 
 - topkNum <= 512。
+- `sortedIndices` 中参与写入的索引值必须互不重复。若存在重复索引，多个核可能写入 `permutedTokensGradOut` 的同一行，导致相同输入多次执行的结果不一致。
 
 ## 调用说明
 

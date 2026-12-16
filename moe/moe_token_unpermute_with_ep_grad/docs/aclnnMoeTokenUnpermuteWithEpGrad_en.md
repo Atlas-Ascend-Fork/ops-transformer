@@ -139,7 +139,7 @@ aclnnStatus aclnnMoeTokenUnpermuteWithEpGrad(
       <td>sortedIndices (aclTensor)</td>
       <td>Input</td>
       <td>sortedIndices in the formula.</td>
-      <td>Index value range: [0, tokens_num * topK - 1]. When rangeOptional is set, only elements in the range are processed. The caller is responsible for valid device-side index values; their contents are outside the scope of API parameter validation.</td>
+      <td>Index value range: [0, tokens_num * topK - 1]. When rangeOptional is set, only elements in the range are processed. The index values used for writes must be unique. The caller is responsible for valid device-side index values; their contents are outside the scope of API parameter validation.</td>
       <td>INT32</td>
       <td>ND</td>
       <td>(tokens_num * topK)</td>
@@ -347,6 +347,8 @@ aclnnStatus aclnnMoeTokenUnpermuteWithEpGrad(
 ## Constraints
 
 - Determinism: aclnnMoeTokenUnpermuteWithEpGrad defaults to a deterministic implementation.
+
+- The values in `sortedIndices` used for writes must be unique. Duplicate indices may cause multiple cores to write to the same row of `permutedTokensGradOut`, so repeated runs with identical inputs may produce different results.
 
 - Shape matching constraints: broadcast is not supported. The default full layout is (N, hidden_size), where N is the length of sortedIndices. With rangeOptional, permutedTokensOptional and permutedTokensGradOut may both use (L, hidden_size), where L is the normalized range length and L>0. Their row counts must match; full/local mixing is not supported. Data is addressed by sortedIndices[i]-start. If permutedTokensOptional is absent, the output must use the full layout. probsOptional must have tokens_num rows, and probsGradOut must have the same shape as probsOptional. Parameter tables describe the full layout.
 
