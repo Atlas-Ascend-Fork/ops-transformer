@@ -10,6 +10,7 @@
 
 #include <iostream>
 #include <fstream>
+#include <cmath>
 #include <string.h>
 #include <stdint.h>
 #include <vector>
@@ -130,22 +131,43 @@ uint32_t GetDataTypeSize(DataType dt)
     return dilation;
 }
 
-int32_t GenOnesDataFloat32(vector<int64_t> shapes, Tensor& input_tensor, TensorDesc& input_tensor_desc, float value)
+uint16_t FloatToFp16Bits(float value)
 {
-    input_tensor_desc.SetRealDimCnt(shapes.size());
-    size_t size = 1;
-    for (uint32_t i = 0; i < shapes.size(); i++) {
-        size *= shapes[i];
+    uint32_t bits = 0;
+    memcpy(&bits, &value, sizeof(bits));
+    uint16_t sign = static_cast<uint16_t>((bits >> 16) & 0x8000U);
+    int32_t exp = static_cast<int32_t>((bits >> 23) & 0xFFU) - 127;
+    uint32_t mant = bits & 0x007FFFFFU;
+    if (exp > 15) {
+        return static_cast<uint16_t>(sign | 0x7C00U);
     }
-    uint32_t byteSizeFloat32 = 4;
-    uint32_t data_len = size * byteSizeFloat32;
-    float* pData = new (std::nothrow) float[size];
+    if (exp < -14) {
+        return sign;
+    }
+    return static_cast<uint16_t>(sign | (static_cast<uint32_t>(exp + 15) << 10) | (mant >> 13));
+}
 
-    for (size_t i = 0; i < size; ++i) {
-        *(pData + i) = value;
+float Fp16BitsToFloat(uint16_t raw)
+{
+    uint32_t sign = (raw >> 15) & 0x1U;
+    uint32_t exp = (raw >> 10) & 0x1FU;
+    uint32_t mant = raw & 0x3FFU;
+    if (exp == 0) {
+        return (sign != 0 ? -1.0f : 1.0f) * (static_cast<float>(mant) / 1024.0f) / 16384.0f;
     }
-    input_tensor = Tensor(input_tensor_desc, (uint8_t*)pData, data_len);
-    return SUCCESS;
+    if (exp == 31) {
+        return (mant == 0) ? (sign != 0 ? -HUGE_VALF : HUGE_VALF) : NAN;
+    }
+    return (sign != 0 ? -1.0f : 1.0f) * (1.0f + static_cast<float>(mant) / 1024.0f) *
+           std::ldexp(1.0f, static_cast<int>(exp) - 15);
+}
+
+template <typename T>
+vector<uint8_t> MakeFilledBuffer(size_t size, T value)
+{
+    vector<T> buf(size, value);
+    const uint8_t* begin = reinterpret_cast<const uint8_t*>(buf.data());
+    return vector<uint8_t>(begin, begin + size * sizeof(T));
 }
 
 int32_t GenOnesData(vector<int64_t> shapes, Tensor& input_tensor, TensorDesc& input_tensor_desc, DataType data_type,
@@ -156,12 +178,16 @@ int32_t GenOnesData(vector<int64_t> shapes, Tensor& input_tensor, TensorDesc& in
     for (uint32_t i = 0; i < shapes.size(); i++) {
         size *= shapes[i];
     }
-    uint32_t data_len = size * GetDataTypeSize(data_type);
-    int32_t* pData = new (std::nothrow) int32_t[data_len];
-    for (uint32_t i = 0; i < size; ++i) {
-        *(pData + i) = value;
+    vector<uint8_t> data;
+    if (data_type == ge::DT_FLOAT) {
+        data = MakeFilledBuffer<float>(size, static_cast<float>(value));
+    } else if (data_type == ge::DT_FLOAT16) {
+        data = MakeFilledBuffer<uint16_t>(size, FloatToFp16Bits(static_cast<float>(value)));
+    } else {
+        printf("%s - ERROR - [XIR]: Unsupported input data type %d\n", GetTime().c_str(), static_cast<int>(data_type));
+        return FAILED;
     }
-    input_tensor = Tensor(input_tensor_desc, reinterpret_cast<uint8_t*>(pData), data_len);
+    input_tensor = Tensor(input_tensor_desc, data.data(), data.size());
     return SUCCESS;
 }
 
@@ -195,10 +221,11 @@ int CreateOppInGraph(DataType inDtype, std::vector<ge::Tensor>& input, std::vect
     // 添加输出（顺序严格匹配 proto.h）
     ADD_OUTPUT(1, y, inDtype, outShape);
     ADD_OUTPUT(2, expert_idx, DT_INT32, expertIdOutShape);
-    ADD_OUTPUT(3, out, inDtype, normOutShape);
+    ADD_OUTPUT(3, out, DT_FLOAT, normOutShape);
 
     // 添加属性
     ADD_INPUT_ATTR(k, 8);
+    ADD_INPUT_ATTR(out_flag, true);
 
     outputs.push_back(moe_gating_top_k_op);
     // 添加完毕
@@ -285,16 +312,26 @@ int main()
 
     int output_num = output.size();
     for (int i = 0; i < output_num; i++) {
-        std::cout << "output " << i << " dtype :  " << output[i].GetTensorDesc().GetDataType() << std::endl;
+        DataType outputDtype = output[i].GetTensorDesc().GetDataType();
+        std::cout << "output " << i << " dtype :  " << outputDtype << std::endl;
         string output_file = "./tc_ge_irrun_test_0008_npu_output_" + std::to_string(i) + ".bin";
         uint8_t* output_data_i = output[i].GetData();
         int64_t output_shape = output[i].GetTensorDesc().GetShape().GetShapeSize();
         std::cout << "this is " << i << "th output, output shape size =" << output_shape << std::endl;
-        uint32_t data_size = output_shape * GetDataTypeSize(output[i].GetTensorDesc().GetDataType());
+        uint32_t data_size = output_shape * GetDataTypeSize(outputDtype);
         WriteDataToFile((const char*)output_file.c_str(), data_size, output_data_i);
-        int32_t* result = (int32_t*)output_data_i;
         for (int64_t j = 0; j < output_shape; j++) {
-            LOG_PRINT("result[%ld] is: %d\n", j, result[j]);
+            if (outputDtype == ge::DT_FLOAT) {
+                LOG_PRINT("result[%ld] is: %f\n", j, reinterpret_cast<float*>(output_data_i)[j]);
+            } else if (outputDtype == ge::DT_FLOAT16) {
+                LOG_PRINT("result[%ld] is: %f\n", j, Fp16BitsToFloat(reinterpret_cast<uint16_t*>(output_data_i)[j]));
+            } else if (outputDtype == ge::DT_INT32) {
+                LOG_PRINT("result[%ld] is: %d\n", j, reinterpret_cast<int32_t*>(output_data_i)[j]);
+            } else {
+                printf("%s - ERROR - [XIR]: Unsupported output data type %d, skip printing\n", GetTime().c_str(),
+                       static_cast<int>(outputDtype));
+                break;
+            }
         }
     }
 
