@@ -201,11 +201,29 @@ def _build_l0c(width, pool):
 
 UB_HEAD_RESERVE = 4096
 _UB_ROW_SLOT = 512
-PRE_ELEMS = {64: 63488, 128: 63488, 192: 63360, 256: 63360, 768: 63360}
+# Streaming pre-zero chunk, sized per d_align so it stays disjoint from the
+# full-Dv front buffers. D<=128 and D=192/256 use large tiles (fewer stores);
+# the 768 tier only has room for 8KiB because front already needs ~364KiB.
+PRE_CHUNK_BYTES = {
+    64: 256 * 1024,
+    128: 256 * 1024,
+    192: 192 * 1024,
+    256: 192 * 1024,
+    768: 8 * 1024,
+}
+PRE_CHUNK_ELEMS = {w: b // 4 for w, b in PRE_CHUNK_BYTES.items()}
 POST_ELEMS = {w: 128 * 224 for w in _TIERS}
 # Old host DoPreSfmgTiling: four FP16 inputs and two 8-float outputs per row.
-# FRONT_ROWS = {w: (_UB_BYTES - 8 * 1024) // (w * 2 * 4 + 2 * 8 * 4) for w in _TIERS}
-FRONT_ROWS = {w: VECTOR_BASEM for w in _TIERS}
+# The front phase owns the UB tail after the fixed streaming pre-zero tile,
+# so y/dy are full-Dv tiles with a 128-column-padded row stride.
+# 192 -> 256 matches AscendC's D192/Dv128 TEMP_DIM_ALIGN_256 path and keeps
+# the 64-column tail chunk inside its own row for the 128-lane VF load.
+PRE_STRIDE = {64: 128, 128: 128, 192: 256, 256: 256, 768: 768}
+# Rows per front loop. 768 keeps the four input buffers + two outputs under
+# the 384KiB UB cap: 4*60*768*2 + 2*60*8*4 = 372480B, ending at 0x5DF00.
+FRONT_ROWS = {64: 64, 128: 64, 192: 64, 256: 64, 768: 60}
+# DN-layout fp32 tiles require Rows * sizeof(float) to be 32B aligned.
+FRONT_SFMG_ROWS = {w: (r + 7) // 8 * 8 for w, r in FRONT_ROWS.items()}
 
 
 def _build_ub(width, pool):
@@ -231,20 +249,16 @@ def _build_ub(width, pool):
     lse = {"addrs": [a + 2048 for a in stats["addrs"]], "mutex": stats["mutex"]}
     sfmg = {"addrs": [a + 4096 for a in stats["addrs"]], "mutex": stats["mutex"]}
     pre = _Arena(f"UB pre d_align={width}", _UB_BYTES, pool, base=UB_HEAD_RESERVE)
-    zero = pre.buf("pre_zero", PRE_ELEMS[width] * 4)
-    # # Pre-V1 follows the zero phase behind a barrier and finishes before main.
-    # front = _Arena('UB pre SFMG', _UB_BYTES, pool, base=UB_HEAD_RESERVE)
-    # No inter-phase barrier is needed:pending zero stores cannot read front
-    # zeros is selected by d_align, front by dv_align: reserve the largest
-    # zero extent so D != Dv cannot overlap arcoss two differnet tier tables
+    zero = pre.buf("pre_zero", PRE_CHUNK_BYTES[width])
+    # Pre-zero occupies [0x1000, 0x3000); front starts after it and uses the
+    # full four-input/two-output budget:
+    #   y[2], dy[2] of FRONT_ROWS x PRE_STRIDE, plus two sfmg outputs.
+    # 768 uses 60 rows so the front end stays below the fixed sink base 0x5E000.
     front = _Arena(
-        "UB pre SFMG",
-        _UB_BYTES,
-        pool,
-        base=UB_HEAD_RESERVE + max(PRE_ELEMS.values()) * 4,
+        "UB pre SFMG", _UB_BYTES, pool, base=UB_HEAD_RESERVE + PRE_CHUNK_BYTES[width]
     )
-    y = front.buf("y", FRONT_ROWS[width] * min(width, 128) * 2, slots=2)
-    dy = front.buf("dy", FRONT_ROWS[width] * min(width, 128) * 2, slots=2)
+    y = front.buf("y", FRONT_ROWS[width] * PRE_STRIDE[width] * 2, slots=2)
+    dy = front.buf("dy", FRONT_ROWS[width] * PRE_STRIDE[width] * 2, slots=2)
     front_sfmg = front.buf("front_sfmg", FRONT_ROWS[width] * 8 * 4, slots=2)
     post = _Arena(f"UB post d_align={width}", _UB_BYTES, pool, base=UB_HEAD_RESERVE)
     n = POST_ELEMS[width]
@@ -253,11 +267,11 @@ def _build_ub(width, pool):
     for slot in range(2):
         f32["addrs"].extend(post._place("post_f32", n * 4, 1, 1, [f32["mutex"][slot]]))
         f16["addrs"].extend(post._place("post_f16", n * 2, 1, 1, [f16["mutex"][slot]]))
-    # dsink partial staging: own 3 slots in the free UB tail (post arena ends
-    # exactly at 0x55000, cap 0x60000) - no P-ring address alias. Mutex ids
+    # dsink partial staging: own 3 slots above the maximum front extent
+    # (front ends at 0x5DF00 for 768/60 rows), no P-ring alias. Mutex ids
     # reuse post-f32 round-robin: only 2 free vector ids remain in budget,
     # and different addresses sharing an id is over-serialization, safe.
-    sink = _Arena("UB sink_part", _UB_BYTES, pool, base=0x055000)
+    sink = _Arena("UB sink_part", _UB_BYTES, pool, base=0x05E000)
     sink_part = {
         "addrs": [],
         "mutex": [f32["mutex"][0], f32["mutex"][1], f16["mutex"][0]],
@@ -351,10 +365,10 @@ POST_F32_ADDRS = _addrs(_UB, "f32")
 POST_F16_ADDRS = _addrs(_UB, "f16")
 MTX_UB_POST_F32 = _flat(_UB, "f32")
 MTX_UB_POST_F16 = _flat(_UB, "f16")
-# Sink partial staging uses its own 3 slots in the free UB tail (0x055000),
-# no longer aliasing the P ring (that alias let V's 512B partial write race
-# MTE3's in-flight p_copy read on the shared slot). Post reduce still reuses
-# the fp32/fp16 post ping-pong buffers after dq/dk/dv have been written.
+# Sink partial staging uses its own 3 slots above the maximum front extent
+# (0x05E000), no longer aliasing the P ring (that alias let V's 512B partial
+# write race MTE3's in-flight p_copy read on the shared slot). Post reduce
+# still reuses the fp32/fp16 post ping-pong buffers after dq/dk/dv are written.
 SINK_PART_ADDRS = _addrs(_UB, "sink_part")
 MTX_UB_SINK_PART = _flat(_UB, "sink_part")
 SINK_ACC_ADDRS = _addrs(_UB, "sink_acc")

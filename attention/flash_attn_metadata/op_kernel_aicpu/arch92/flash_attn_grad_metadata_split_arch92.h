@@ -10,7 +10,10 @@
 #ifndef FLASH_ATTN_GRAD_METADATA_ARCH92_H
 #define FLASH_ATTN_GRAD_METADATA_ARCH92_H
 
+#include <algorithm>
 #include <cstddef>
+#include <cstdint>
+#include <limits>
 #include <vector>
 
 // arch92: 256x128 Cube tasks, one AIV per AIC. This layout is independent of
@@ -365,5 +368,781 @@ constexpr void Write(const Params& p, const Split& split, Index layout, T* dst)
         dst[DKV_ENDS + core] = static_cast<T>(dkvRows * (core + 1) / p.cores);
     }
 }
+
+namespace deter {
+constexpr int64_t kPrefixCapacity = 132;
+constexpr int64_t kPrefixThreshold = 128;
+constexpr int64_t kS1Inner = 256;
+constexpr int64_t kS2Inner = 128;
+constexpr int64_t kCvRatio = 1;
+constexpr int64_t kAlignKv = 16;
+constexpr int64_t kInt32Max = std::numeric_limits<int32_t>::max();
+
+enum class DeterType : int64_t {
+    DENSE = 2,
+    CAUSAL = 3,
+    BAND = 4
+};
+
+inline int64_t CeilDiv(int64_t num, int64_t den)
+{
+    if (den == 0) {
+        return 0;
+    }
+    return (num + den - 1) / den;
+}
+
+inline int64_t AlignUp(int64_t value, int64_t alignment)
+{
+    return CeilDiv(value, alignment) * alignment;
+}
+
+inline int64_t Gcd(int64_t a, int64_t b)
+{
+    if (a < 0) {
+        a = -a;
+    }
+    if (b < 0) {
+        b = -b;
+    }
+    while (b > 0) {
+        const int64_t r = a % b;
+        a = b;
+        b = r;
+    }
+    return a;
+}
+
+inline std::vector<int64_t> Slice(const std::vector<int64_t>& source, int64_t step)
+{
+    std::vector<int64_t> result;
+    if (step <= 0) {
+        step = 1;
+    }
+    for (size_t i = 0; i < source.size(); i += static_cast<size_t>(step)) {
+        result.push_back(source[i]);
+    }
+    return result;
+}
+
+struct PrefixData {
+    std::vector<int64_t> prefix0{0};
+    std::vector<int64_t> prefix1{0};
+    std::vector<int64_t> prefix2{0};
+    std::vector<int64_t> deterPrefix{0};
+    std::vector<int64_t> deterPrefixAlign{0};
+    std::vector<int64_t> mNew;
+    std::vector<int64_t> nNew;
+    std::vector<int64_t> pNew;
+    std::vector<int64_t> qNew;
+};
+
+struct Output {
+    int64_t deterType = static_cast<int64_t>(DeterType::DENSE);
+    int64_t sparseType = 0; // legacy wire value: dense/causal/band = 0/1/2
+    int64_t s1Inner = kS1Inner;
+    int64_t s2Inner = kS2Inner;
+    int64_t s1CvRatio = kCvRatio;
+    int64_t s2CvRatio = kCvRatio;
+    int64_t s1Token = kInt32Max;
+    int64_t s2Token = kInt32Max;
+    int64_t coreDivide = 0;
+    int64_t maxRound = 0;
+    int64_t prefixStep = 1;
+    int64_t s1Outer = 0;
+    int64_t s2Outer = 0;
+    int64_t prefix[kPrefixCapacity] = {};
+    int64_t prefixAlign[kPrefixCapacity] = {};
+    int64_t prefix0[kPrefixCapacity] = {};
+    int64_t prefix1[kPrefixCapacity] = {};
+    int64_t prefix2[kPrefixCapacity] = {};
+};
+
+struct Params {
+    const std::vector<int64_t>* aq = nullptr;
+    const std::vector<int64_t>* akv = nullptr;
+    int64_t n1 = 0;
+    int64_t n2 = 0;
+    int64_t aicNum = 0;
+    int64_t s1 = 0;
+    int64_t s2 = 0;
+    int64_t d = 0;
+    int64_t maskMode = 0; // already normalized (4 with win(-1,-1) folded to 0)
+    int64_t s1Token = kInt32Max;
+    int64_t s2Token = kInt32Max;
+    bool isSparse = false;
+};
+
+inline void CopyInto(const std::vector<int64_t>& source, int64_t* destination)
+{
+    const size_t count = std::min(source.size(), static_cast<size_t>(kPrefixCapacity));
+    for (size_t i = 0; i < count; ++i) {
+        destination[i] = source[i];
+    }
+}
+
+inline void PrepareSlices(PrefixData& data, int64_t step)
+{
+    data.deterPrefix = Slice(data.deterPrefix, step);
+    data.deterPrefixAlign = Slice(data.deterPrefixAlign, step);
+}
+
+// CalcleTNDDenseDeterParam.
+inline void BuildDense(const Params& p, int64_t s2Inner, PrefixData& data, Output& out)
+{
+    const auto& aq = *p.aq;
+    const auto& akv = *p.akv;
+    const int64_t b = static_cast<int64_t>(aq.size());
+    int64_t s1Max = 0;
+    int64_t s2Max = 0;
+    for (int64_t i = 0; i < b; ++i) {
+        const int64_t m = CeilDiv(aq[i], kCvRatio * kS1Inner);
+        const int64_t n = CeilDiv(akv[i], kCvRatio * s2Inner);
+        data.prefix1.push_back(data.prefix1.back() + m * n);
+        data.deterPrefix.push_back(data.deterPrefix.back() + aq[i] * akv[i]);
+        data.deterPrefixAlign.push_back(data.deterPrefixAlign.back() + aq[i] * AlignUp(akv[i], kAlignKv));
+        s1Max = std::max(s1Max, m);
+        s2Max = std::max(s2Max, n);
+        data.mNew.push_back(m);
+        data.nNew.push_back(n);
+    }
+    const int64_t g = p.n1 / std::max<int64_t>(p.n2, 1);
+    const int64_t totalArea = data.prefix1.back() * p.n1;
+    out.maxRound = std::max({CeilDiv(totalArea, std::max<int64_t>(p.aicNum, 1)), s1Max * g, s2Max});
+
+    data.prefix0 = Slice(data.prefix1, out.prefixStep);
+    PrepareSlices(data, out.prefixStep);
+    CopyInto(data.prefix0, out.prefix0);
+    CopyInto(data.deterPrefix, out.prefix);
+    CopyInto(data.deterPrefixAlign, out.prefixAlign);
+    // deterPrefix1/2 are only filled by the BN2S2 branch, which the arch92
+    // deterministic TND path never reaches (BN2 forces non-deterministic).
+}
+
+// CalcleTNDCausalDeterPrefix.
+inline void BuildCausalPrefix(const Params& p, int64_t s2Inner, PrefixData& data, int64_t& m0Max, int64_t& m1Max,
+                              int64_t& m2Max)
+{
+    const auto& aq = *p.aq;
+    const auto& akv = *p.akv;
+    const int64_t b = static_cast<int64_t>(aq.size());
+    const int64_t g = p.n1 / std::max<int64_t>(p.n2, 1);
+    const int64_t n12 = (g == 1) ? (p.n2 % std::max<int64_t>(p.aicNum, 1)) % 2 : p.n2 % 2;
+    for (int64_t i = 0; i < b; ++i) {
+        int64_t m = CeilDiv(aq[i], kCvRatio * kS1Inner);
+        int64_t n = CeilDiv(akv[i], kCvRatio * s2Inner);
+        data.deterPrefix.push_back(data.deterPrefix.back() + aq[i] * akv[i]);
+        data.deterPrefixAlign.push_back(data.deterPrefixAlign.back() + aq[i] * AlignUp(akv[i], kAlignKv));
+        if (m < n) {
+            n = m;
+        }
+        m0Max = std::max(m0Max, g * (2 * m - n + 1));
+        data.prefix0.push_back(data.prefix0.back() + (2 * m - n + 1) * n);
+        if (n12 > 0) {
+            data.prefix1.push_back(data.prefix1.back() + (m - (n + 1) / 2 + 1) * (n / 2));
+            if (g == 1 || (n >= 2 && g != 1)) {
+                m1Max = std::max(m1Max, g * (m - (n + 1) / 2 + 1));
+            }
+            data.prefix2.push_back(data.prefix2.back() + (m - n / 2) * ((n + 1) / 2));
+            m2Max = std::max(m2Max, g * (m - n / 2));
+        }
+    }
+}
+
+// CalcleTNDCausalDeterParamNormal.
+inline void BuildCausalNormal(const Params& p, int64_t m0Max, int64_t m1Max, int64_t m2Max, PrefixData& data,
+                              Output& out)
+{
+    const int64_t n2 = p.n2;
+    const int64_t g = p.n1 / std::max<int64_t>(n2, 1);
+    const int64_t aic = std::max<int64_t>(p.aicNum, 1);
+    const int64_t n11 = n2 % aic / 2;
+    const int64_t n12 = n2 % aic % 2;
+    const int64_t prefix0Max1 = data.prefix0.back() / 2 * (n2 / aic);
+    const int64_t prefix0Max2 = std::max(CeilDiv(data.prefix0.back() * n11 * g, aic), m0Max);
+
+    data.prefix0 = Slice(data.prefix0, out.prefixStep);
+    data.prefix0.push_back(prefix0Max1);
+    out.maxRound += prefix0Max1;
+    if (n11 > 0) {
+        data.prefix0.push_back(prefix0Max2);
+        out.maxRound += prefix0Max2;
+    } else {
+        data.prefix0.push_back(0);
+    }
+    CopyInto(data.prefix0, out.prefix0);
+
+    if (n12 > 0) {
+        const int64_t r1 = std::max(CeilDiv(data.prefix1.back() * g, aic), m1Max);
+        const int64_t r2 = std::max(CeilDiv(data.prefix2.back() * g, aic), m2Max);
+        data.prefix1 = Slice(data.prefix1, out.prefixStep);
+        data.prefix2 = Slice(data.prefix2, out.prefixStep);
+        data.prefix1.push_back(r1);
+        data.prefix2.push_back(r2);
+        out.maxRound += data.prefix1.back();
+        out.maxRound += data.prefix2.back();
+        CopyInto(data.prefix1, out.prefix1);
+        CopyInto(data.prefix2, out.prefix2);
+    }
+}
+
+// CalcleTNDCausalDeterParamGQA.
+inline void BuildCausalGqa(const Params& p, int64_t m0Max, int64_t m1Max, int64_t m2Max, PrefixData& data, Output& out)
+{
+    const int64_t n2 = p.n2;
+    const int64_t g = p.n1 / std::max<int64_t>(n2, 1);
+    const int64_t aic = std::max<int64_t>(p.aicNum, 1);
+    const int64_t n11 = n2 / 2;
+    const int64_t n12 = n2 % 2;
+
+    int64_t prefix0Max = 0;
+    int64_t prefix1Max = 0;
+    int64_t prefix2Max = 0;
+    if (n2 == 1) {
+        prefix0Max = 0;
+        prefix1Max = std::max(CeilDiv(data.prefix1.back() * g, aic), m1Max);
+        prefix2Max = std::max(CeilDiv(data.prefix2.back() * g, aic), m2Max);
+        out.maxRound = prefix1Max + prefix2Max;
+    } else if (n12 == 0) {
+        prefix0Max = std::max(CeilDiv(data.prefix0.back() * g * n11, aic), m0Max);
+        prefix1Max = 0;
+        prefix2Max = 0;
+        out.maxRound = prefix0Max;
+    } else {
+        prefix0Max = std::max(CeilDiv(data.prefix0.back() * g * n11, aic), m0Max);
+        prefix1Max = std::max(CeilDiv(data.prefix1.back() * g, aic), m1Max);
+        prefix2Max = std::max(CeilDiv(data.prefix2.back() * g, aic), m2Max);
+        int64_t totalRound = prefix0Max + prefix1Max + prefix2Max;
+
+        const int64_t k2 = CeilDiv(aic, n2);
+        const int64_t k1 = aic - k2;
+        const int64_t prefix0MaxNew = k1 > 0 ? std::max(CeilDiv(data.prefix0.back() * g * n11, k1), m0Max) : prefix0Max;
+        const int64_t prefix1MaxNew = k2 > 0 ? std::max(CeilDiv(data.prefix1.back() * g, k2), m1Max) : prefix1Max;
+        const int64_t prefix2MaxNew = k2 > 0 ? std::max(CeilDiv(data.prefix2.back() * g, k2), m2Max) : prefix2Max;
+        const int64_t totalRoundNew = std::max(prefix0MaxNew, prefix1MaxNew + prefix2MaxNew);
+        if (totalRoundNew < totalRound) {
+            out.coreDivide = 1;
+            prefix0Max = prefix0MaxNew;
+            prefix1Max = prefix1MaxNew;
+            prefix2Max = prefix2MaxNew;
+            totalRound = totalRoundNew;
+        }
+        out.maxRound = totalRound;
+    }
+
+    data.prefix0 = Slice(data.prefix0, out.prefixStep);
+    data.prefix1 = Slice(data.prefix1, out.prefixStep);
+    data.prefix2 = Slice(data.prefix2, out.prefixStep);
+    data.prefix0.push_back(prefix0Max);
+    data.prefix1.push_back(prefix1Max);
+    data.prefix2.push_back(prefix2Max);
+    CopyInto(data.prefix0, out.prefix0);
+    CopyInto(data.prefix1, out.prefix1);
+    CopyInto(data.prefix2, out.prefix2);
+}
+
+// CalcleTNDCausalDeterParam.
+inline void BuildCausal(const Params& p, int64_t s2Inner, PrefixData& data, Output& out)
+{
+    int64_t m0Max = 0;
+    int64_t m1Max = 0;
+    int64_t m2Max = 0;
+    BuildCausalPrefix(p, s2Inner, data, m0Max, m1Max, m2Max);
+    PrepareSlices(data, out.prefixStep);
+    CopyInto(data.deterPrefix, out.prefix);
+    CopyInto(data.deterPrefixAlign, out.prefixAlign);
+
+    const int64_t g = p.n1 / std::max<int64_t>(p.n2, 1);
+    if (g == 1) {
+        BuildCausalNormal(p, m0Max, m1Max, m2Max, data, out);
+    } else {
+        BuildCausalGqa(p, m0Max, m1Max, m2Max, data, out);
+    }
+}
+
+// CalcleActualToken.
+inline void ActualTokens(const Params& p, int64_t batch, int64_t s1Len, int64_t s2Len, int64_t& s1Token,
+                         int64_t& s2Token)
+{
+    s1Token = p.s1Token;
+    s2Token = p.s2Token;
+    if (p.maskMode == 3 || p.maskMode == 4) {
+        s1Token = s1Token + s1Len - s2Len;
+        s2Token = s2Token - s1Len + s2Len;
+    }
+}
+
+// CalcleTNDBandDeterPrefix.
+inline void BuildBandPrefix(const Params& p, int64_t s2Inner, int64_t n11, PrefixData& data, int64_t& mnMax)
+{
+    const auto& aq = *p.aq;
+    const auto& akv = *p.akv;
+    const int64_t b = static_cast<int64_t>(aq.size());
+    const int64_t g = p.n1 / std::max<int64_t>(p.n2, 1);
+    for (int64_t i = 0; i < b; ++i) {
+        int64_t m = CeilDiv(aq[i], kCvRatio * kS1Inner);
+        int64_t n = CeilDiv(akv[i], kCvRatio * s2Inner);
+        data.deterPrefix.push_back(data.deterPrefix.back() + aq[i] * akv[i]);
+        data.deterPrefixAlign.push_back(data.deterPrefixAlign.back() + aq[i] * AlignUp(akv[i], kAlignKv));
+        if (m == 0 || n == 0) {
+            data.prefix1.push_back(data.prefix1.back());
+            data.mNew.push_back(0);
+            data.nNew.push_back(0);
+            data.pNew.push_back(0);
+            data.qNew.push_back(0);
+            if (n11 > 0 && g == 1) {
+                data.prefix0.push_back(data.prefix0.back());
+            }
+            continue;
+        }
+        int64_t calcS1 = 0;
+        int64_t calcS2 = 0;
+        ActualTokens(p, i, aq[i], akv[i], calcS1, calcS2);
+        int64_t pp = CeilDiv(calcS1, kCvRatio * kS1Inner) + 1;
+        int64_t qq = CeilDiv(calcS2, kCvRatio * s2Inner) + 1;
+        pp = std::min(pp, m);
+        qq = std::min(qq, n);
+        if (pp < 0) {
+            n = n + pp;
+            qq = pp + qq;
+            pp = 1;
+        } else if (qq < 0) {
+            m = m + qq;
+            pp = pp + qq;
+            qq = 1;
+        }
+        int64_t mNew = 0;
+        int64_t nNew = 0;
+        if (pp + qq <= m) {
+            const int64_t l1 = qq - 1;
+            const int64_t l2 = std::min(n - qq + 1, m + 2 - pp - qq);
+            const int64_t l3 = std::max<int64_t>(0, std::min(pp + n - m - 1, pp + qq - 2));
+            mNew = (l3 == 0) ? pp + qq + l2 - 2 : m;
+            nNew = l1 + l2 + l3;
+            mnMax =
+                (n <= m || g == 1) ? std::max({mnMax, (pp + qq - 1) * g}) : std::max({mnMax, mNew * g, pp + qq - 1});
+            data.prefix1.push_back(data.prefix1.back() + std::min(mNew, nNew) * (pp + qq - 1));
+        } else {
+            mNew = m;
+            nNew = std::min(m - 1 + qq, n);
+            if (pp + qq <= n) {
+                mnMax = std::max({mnMax, mNew * g, pp + qq - 1});
+                data.prefix1.push_back(data.prefix1.back() + mNew * (pp + qq - 1));
+            } else {
+                mnMax = std::max({mnMax, mNew * g, nNew});
+                data.prefix1.push_back(data.prefix1.back() + mNew * nNew);
+            }
+        }
+        data.mNew.push_back(mNew);
+        data.nNew.push_back(nNew);
+        data.pNew.push_back(pp);
+        data.qNew.push_back(qq);
+        if (n11 > 0 && g == 1) {
+            const int64_t r0 =
+                data.prefix0.back() +
+                (mNew * nNew - (mNew - pp) * (mNew - pp + 1) / 2 - (nNew - qq) * (nNew - qq + 1) / 2) * n11;
+            data.prefix0.push_back(r0);
+        }
+    }
+}
+
+// CalcleTNDBandDeterParam.
+inline void BuildBand(const Params& p, int64_t s2Inner, PrefixData& data, Output& out)
+{
+    const int64_t n1 = p.n1;
+    const int64_t g = p.n1 / std::max<int64_t>(p.n2, 1);
+    const int64_t aic = std::max<int64_t>(p.aicNum, 1);
+    const int64_t n11 = n1 / aic;
+    const int64_t n12 = n1 % aic;
+    int64_t mnMax = 0;
+
+    BuildBandPrefix(p, s2Inner, n11, data, mnMax);
+
+    if (n11 > 0 && g == 1) {
+        const int64_t r0 = data.prefix0.back();
+        data.prefix0 = Slice(data.prefix0, out.prefixStep);
+        data.prefix0.push_back(r0);
+    }
+
+    const int64_t r1 = g == 1 ? (n12 > 0 ? std::max(CeilDiv(data.prefix1.back() * n12, aic), mnMax) : 0) :
+                                std::max(CeilDiv(data.prefix1.back() * n1, aic), mnMax);
+    std::vector<int64_t> slicePrefix1 = Slice(data.prefix1, out.prefixStep);
+    data.prefix1.push_back(r1);
+    slicePrefix1.push_back(r1);
+
+    out.maxRound += data.prefix0.back();
+    out.maxRound += slicePrefix1.back();
+    PrepareSlices(data, out.prefixStep);
+    CopyInto(data.deterPrefix, out.prefix);
+    CopyInto(data.deterPrefixAlign, out.prefixAlign);
+    CopyInto(data.prefix0, out.prefix0);
+    CopyInto(slicePrefix1, out.prefix1);
+}
+
+inline int64_t DecideDeterType(const Params& p, const std::vector<int64_t>& aq, const std::vector<int64_t>& akv)
+{
+    bool same = true;
+    for (size_t i = 0; i < aq.size(); ++i) {
+        same = same && (aq[i] == akv[i]);
+    }
+    if (p.maskMode == 3) {
+        return same ? static_cast<int64_t>(DeterType::CAUSAL) : static_cast<int64_t>(DeterType::BAND);
+    }
+    if (p.maskMode == 4) {
+        return static_cast<int64_t>(DeterType::BAND);
+    }
+    return static_cast<int64_t>(DeterType::DENSE);
+}
+
+inline bool Build(const Params& params, Output& out)
+{
+    if (params.aq == nullptr || params.akv == nullptr || params.aq->empty() ||
+        params.aq->size() != params.akv->size() || params.n1 <= 0 || params.n2 <= 0 || params.n1 % params.n2 != 0 ||
+        params.s1 <= 0 || params.s2 <= 0) {
+        return false;
+    }
+    const auto& aq = *params.aq;
+    const auto& akv = *params.akv;
+    const int64_t b = static_cast<int64_t>(aq.size());
+
+    out = Output{};
+    out.s1Inner = kS1Inner;
+    out.s2Inner = kS2Inner;
+    out.s1CvRatio = kCvRatio;
+    out.s2CvRatio = kCvRatio;
+    out.s1Token = params.s1Token;
+    out.s2Token = params.s2Token;
+    out.prefixStep = (b > kPrefixThreshold) ? CeilDiv(b, kPrefixThreshold) : 1;
+    out.deterType = DecideDeterType(params, aq, akv);
+    out.sparseType = out.deterType == static_cast<int64_t>(DeterType::DENSE) ?
+                         0 :
+                         (out.deterType == static_cast<int64_t>(DeterType::CAUSAL) ? 1 : 2);
+
+    const int64_t s1CvInner = std::min(params.s1, kS1Inner * kCvRatio);
+    const int64_t s2CvInner = std::min(params.s2, kS2Inner * kCvRatio);
+    out.s1Outer = CeilDiv(params.s1, s1CvInner);
+    out.s2Outer = CeilDiv(params.s2, s2CvInner);
+
+    // CalcleDeterParam: non-dense on a 256x128 tile doubles N (mode 2) and
+    // then doubles the produced max round.
+    int64_t effectiveS2Inner = kS2Inner;
+    bool doubled = false;
+    if (out.deterType != static_cast<int64_t>(DeterType::DENSE) && kS1Inner > effectiveS2Inner) {
+        effectiveS2Inner *= 2;
+        doubled = true;
+    }
+
+    PrefixData data;
+    if (out.deterType == static_cast<int64_t>(DeterType::DENSE)) {
+        BuildDense(params, effectiveS2Inner, data, out);
+    } else if (out.deterType == static_cast<int64_t>(DeterType::CAUSAL)) {
+        BuildCausal(params, effectiveS2Inner, data, out);
+    } else {
+        BuildBand(params, effectiveS2Inner, data, out);
+    }
+    if (doubled) {
+        out.maxRound *= 2;
+    }
+    return true;
+}
+
+// ---------------------------------------------------------------------------
+// Non-TND deterministic max-round bound.
+//
+// AscendC computes a host `deterMaxRound` for non-TND causal/band and uses a
+// device closed form for dense/band. pypto uses one upper bound for all of
+// them on device. We reproduce pypto's exact bound here so the kernel can drop
+// its copy. Extra empty rounds are harmless; the value only needs to be the
+// same one the coordinate mappers were built against.
+// ---------------------------------------------------------------------------
+
+inline int64_t CeilPos(int64_t a, int64_t b)
+{
+    if (b <= 0) {
+        return 0;
+    }
+    return (a + b - 1) / b;
+}
+
+// C++ ``Ceil(a,b) = (a+b-1)/b`` with truncation toward zero (band token p/q).
+inline int64_t CeilTz(int64_t a, int64_t b)
+{
+    if (b == 0) {
+        return 0;
+    }
+    return (a + b - 1) / b;
+}
+
+inline int64_t FloorDiv(int64_t a, int64_t b)
+{
+    if (b == 0) {
+        return 0;
+    }
+    int64_t q = a / b;
+    if ((a % b != 0) && ((a < 0) != (b < 0))) {
+        --q;
+    }
+    return q;
+}
+
+inline int64_t Le01(int64_t a, int64_t b)
+{
+    return a <= b ? 1 : 0;
+}
+
+inline int64_t Lt01(int64_t a, int64_t b)
+{
+    return a < b ? 1 : 0;
+}
+
+inline int64_t InRange01(int64_t v, int64_t lo, int64_t hi)
+{
+    return (v >= lo && v <= hi) ? 1 : 0;
+}
+
+// Mirror AscendC SelectGQADenseSchedule / pypto select_gqa_dense_round.
+inline int64_t SelectGqaDenseRound(int64_t k, int64_t m, int64_t n, int64_t b, int64_t g)
+{
+    const int64_t gg = std::max<int64_t>(g, 1);
+    const int64_t kk = std::min(std::min(k, b * gg * m), b * n);
+    const int64_t kkSafe = std::max<int64_t>(kk, 1);
+    const int64_t base = std::max({CeilPos(b * n * gg, kkSafe), CeilPos(n, m), gg});
+    const int64_t candidate = CeilPos(base, gg) * gg;
+    const int64_t batchHead = std::max<int64_t>(b * gg, 1);
+    int64_t d1 = Gcd(batchHead, base);
+    int64_t d2 = Gcd(batchHead, candidate);
+    const int64_t basePeriod = batchHead / std::max<int64_t>(d1, 1);
+    const int64_t candPeriod = batchHead / std::max<int64_t>(d2, 1);
+    const int64_t candInvalid = kk * candidate - b * n * gg;
+    const int64_t roundCostOk = Le01((candidate - base) * 100, base * 25);
+    const int64_t invalidCostOk = Le01(candInvalid * 100, kk * candidate * 25);
+    const int64_t localityBetter = Lt01(candPeriod, basePeriod) * Lt01(candPeriod, kk);
+    const int64_t rowOffsetEnough = Le01(CeilPos(kk, candPeriod), m);
+    const int64_t use = roundCostOk * invalidCostOk * localityBetter * rowOffsetEnough;
+    return base + (candidate - base) * use;
+}
+
+inline int64_t DenseLinMaxRound(int64_t k, int64_t m, int64_t n, int64_t bb, int64_t g)
+{
+    const int64_t gg = std::max<int64_t>(g, 1);
+    if (!(k > 0 && m > 0 && n > 0 && bb > 0)) {
+        return 0;
+    }
+    const int64_t mhaRound = CeilPos(n * bb, std::min(k, m * bb)) * m;
+    const int64_t gqaRound = SelectGqaDenseRound(k, m, n, bb, gg) * m;
+    const int64_t isMha = InRange01(gg, 1, 1);
+    return mhaRound * isMha + gqaRound * (1 - isMha);
+}
+
+// pypto _causal_max_round.
+inline int64_t CausalMaxRound(int64_t m, int64_t n, int64_t k, int64_t b, int64_t g)
+{
+    if (!(k > 0 && m > 0 && n > 0 && b > 0 && g > 0)) {
+        return 0;
+    }
+    n = std::min(n, m);
+    int64_t bTail = b % k;
+    int64_t rounds = (b / k) * (n * m - n * (n - 1) / 2);
+    const int64_t t = n / k;
+    const int64_t ell = n % k;
+    const int64_t t1 = n / (2 * k);
+    rounds += (2 * m - t * k + 1) * t * (bTail / 2);
+    if (bTail % 2 == 1) {
+        if (t % 2 == 1) {
+            const int64_t m1 = m - t1 * 2 * k;
+            const int64_t rm3 = (m + m1 + 1) * t1;
+            if (ell == 0) {
+                rounds += rm3 + m1;
+            } else {
+                rounds += rm3 + std::max(m1, 2 * m1 - 2 * k + 1);
+            }
+            bTail -= 1;
+        } else {
+            rounds += (2 * m - t * k + 1) * t / 2;
+        }
+    }
+    const int64_t pairs = ((ell + 1) / 2) * bTail;
+    const int64_t pairLen = 2 * (m - n) + ell + 1 - ell % 2;
+    rounds += (pairs / k) * pairLen;
+    const int64_t remaining = pairs % k;
+    if (remaining > 0) {
+        if (remaining <= k / 2) {
+            rounds += m - n + ell / 2 + 1 + (remaining - 1) / std::max<int64_t>(bTail, 1);
+        } else {
+            rounds += pairLen;
+        }
+    }
+    return std::max<int64_t>(rounds * g, 0);
+}
+
+// pypto band_pq.
+inline void BandPq(int64_t s1Outer, int64_t s2Outer, int64_t s1Token, int64_t s2Token, int64_t& m, int64_t& n,
+                   int64_t& p, int64_t& q)
+{
+    m = s1Outer;
+    n = s2Outer;
+    p = CeilTz(s1Token, kS1Inner) + 1;
+    q = CeilTz(s2Token, kS1Inner) + 1; // merged square grid: CUBE_BASEM for both
+    if (p > m) {
+        p = m;
+    }
+    if (q > n) {
+        q = n;
+    }
+    if (p < 0) {
+        n = n + p;
+        q = p + q;
+        p = 1;
+    } else if (q < 0) {
+        m = m + q;
+        p = p + q;
+        q = 1;
+    }
+}
+
+// pypto _gen_band (only rm/rmb/rm2 are consumed).
+inline void GenBand(int64_t k, int64_t m, int64_t n, int64_t p, int64_t q, int64_t b, int64_t& rmb, int64_t& rm2)
+{
+    const int64_t b1 = b / k;
+    if (p + q > m) {
+        const int64_t l1 = m - p;
+        const int64_t l2 = p + q - m;
+        const int64_t l3 = std::min(m - 1, n - q);
+        const int64_t r1 = (p + m - 1) * l1 / 2;
+        const int64_t r2 = m * l2;
+        const int64_t r3 = (2 * m - 1 - l3) * l3 / 2;
+        const int64_t rm = r1 + r2 + r3;
+        rmb = b1 * rm;
+        rm2 = m * CeilPos(n * b, std::min(k, b * m));
+    } else {
+        const int64_t l1 = q - 1;
+        const int64_t l2 = std::min(n - q + 1, m + 2 - p - q);
+        const int64_t l3 = std::max<int64_t>(0, std::min(p + n - m - 1, p + q - 2));
+        const int64_t r1 = (2 * p - 2 + q) * l1 / 2;
+        const int64_t r2 = (p + q - 1) * l2;
+        const int64_t r3 = (p + q - 2) * l3 - (l3 * (l3 - 1)) / 2;
+        const int64_t rm = r1 + r2 + r3;
+        rmb = b1 * rm;
+        rm2 = CeilPos(n * b, k) * (p + q - 1);
+    }
+}
+
+// pypto _gen_gqa_band (only rm/rmb/rm2 are consumed).
+inline void GenGqaBand(int64_t k, int64_t mIn, int64_t nIn, int64_t p, int64_t q, int64_t b, int64_t g, int64_t& rmb,
+                       int64_t& rm2)
+{
+    const int64_t b1 = b / k;
+    const int64_t b2 = b % k;
+    int64_t m = mIn;
+    int64_t n = nIn;
+    if (p + q > m) {
+        const int64_t l1 = m - p;
+        const int64_t l2 = p + q - m;
+        const int64_t l3 = std::min(m - 1, n - q);
+        n = l1 + l2 + l3;
+    } else {
+        const int64_t l1 = q - 1;
+        const int64_t l2 = std::min(n - q + 1, m + 2 - p - q);
+        const int64_t l3 = std::max<int64_t>(0, std::min(p + n - m - 1, p + q - 2));
+        if (l3 == 0) {
+            m = p + q + l2 - 2;
+        }
+        n = l1 + l2 + l3;
+    }
+    const int64_t rm = m * n - (m - p) * (m - p + 1) / 2 - (n - q) * (n - q + 1) / 2;
+    rmb = b1 * rm * g;
+    if (p + q > m) {
+        if (p + q <= n) {
+            const int64_t n1 = p + q - 1;
+            rm2 = m * std::max({CeilPos(b2 * n1 * g, k), CeilPos(n1, m), g});
+        } else {
+            rm2 = m * std::max({CeilPos(b2 * n * g, k), CeilPos(n, m), g});
+        }
+    } else {
+        if (n > m) {
+            const int64_t r1 = (p + q - 1) * std::max({CeilPos(b2 * n * g, k), CeilPos(n, p + q - 1), g});
+            const int64_t r2 = m * std::max({CeilPos(b2 * (p + q - 1) * g, k), CeilPos(p + q - 1, m), g});
+            rm2 = std::min(r1, r2);
+        } else {
+            const int64_t m1 = p + q - 1;
+            rm2 = m1 * std::max({CeilPos(b2 * n * g, k), CeilPos(n, m1), g});
+        }
+    }
+}
+
+inline int64_t BandLinMaxRound(int64_t k, int64_t m, int64_t n, int64_t bb, int64_t g, int64_t s1Token, int64_t s2Token)
+{
+    int64_t am = 0;
+    int64_t an = 0;
+    int64_t p = 0;
+    int64_t q = 0;
+    BandPq(m, n, s1Token, s2Token, am, an, p, q);
+    if (am <= 0 || an <= 0) {
+        return m * n;
+    }
+    int64_t rmb = 0;
+    int64_t rm2 = 0;
+    if (g <= 1) {
+        GenBand(k, am, an, p, q, bb, rmb, rm2);
+    } else {
+        GenGqaBand(k, am, an, p, q, bb, g, rmb, rm2);
+    }
+    return std::max<int64_t>(rmb, 0) + std::max<int64_t>(rm2, 0) + m;
+}
+
+struct NonTndParams {
+    int64_t b = 0;
+    int64_t n1 = 0;
+    int64_t n2 = 0;
+    int64_t g = 1;
+    int64_t aicNum = 0;
+    int64_t s1 = 0;
+    int64_t s2 = 0;
+    int64_t maskMode = 0; // normalized: 0/3/4
+    int64_t s1Token = kInt32Max;
+    int64_t s2Token = kInt32Max;
+};
+
+struct NonTndRounds {
+    int64_t deterType = 2;
+    int64_t maxRound = 0;
+    int64_t s1Outer = 0;
+    int64_t s2Outer = 0;
+};
+
+inline bool BuildNonTnd(const NonTndParams& p, NonTndRounds& out)
+{
+    if (p.b <= 0 || p.n1 <= 0 || p.n2 <= 0 || p.n1 % p.n2 != 0 || p.aicNum <= 0 || p.s1 <= 0 || p.s2 <= 0) {
+        return false;
+    }
+    const int64_t g = p.n1 / p.n2;
+    const int64_t k = p.aicNum;
+    const int64_t m = CeilPos(p.s1, kS1Inner);
+    const int64_t s2Outer = CeilPos(p.s2, kS2Inner);
+    const int64_t mapN = (p.maskMode == 0) ? s2Outer : (s2Outer + 1) / 2;
+    const int64_t bb = p.b * p.n2;
+    out.s1Outer = m;
+    out.s2Outer = s2Outer;
+    if (p.maskMode == 0) {
+        out.deterType = static_cast<int64_t>(DeterType::DENSE);
+        out.maxRound = DenseLinMaxRound(k, m, s2Outer, bb, g);
+        return true;
+    }
+    const int64_t useBand = (p.maskMode != 3) ? 1 : ((p.s1 == p.s2) ? 0 : 1);
+    out.deterType = (p.maskMode == 3 && useBand == 0) ? static_cast<int64_t>(DeterType::CAUSAL) :
+                                                        static_cast<int64_t>(DeterType::BAND);
+    int64_t sq = 0;
+    if (p.maskMode == 3) {
+        const int64_t causalR = CausalMaxRound(m, mapN, k, bb, g);
+        const int64_t bandR = BandLinMaxRound(k, m, mapN, bb, g, p.s1Token, p.s2Token);
+        sq = causalR * (1 - useBand) + bandR * useBand;
+    } else {
+        sq = BandLinMaxRound(k, m, mapN, bb, g, p.s1Token, p.s2Token);
+    }
+    out.maxRound = sq * 2;
+    return true;
+}
+
+} // namespace deter
 } // namespace fag_arch92
 #endif

@@ -102,7 +102,7 @@ SYNC_DV_DETER_FIX_FLAG = 7
 #  SetConstInfo
 # ==================================================================
 def set_const_info(
-    tiling, coreNum, cu_q_tensor, cu_kv_tensor, used_q_tensor, used_kv_tensor
+    tiling, coreNum, cu_q_tensor, cu_kv_tensor, used_q_tensor, used_kv_tensor, deter
 ):
     s1Size = tiling.s1
     s2Size = tiling.s2
@@ -116,6 +116,11 @@ def set_const_info(
     s2ViewSize = tiling.s2
     tndVariable = 0
     s2Aligned = 1
+    # 1 iff every batch has both a non-empty Q and KV prefix. TND single-writer
+    # dQ/dK/dV fast paths skip the fp32 workspace zero fill, so they must know
+    # that no batch is pruned away (an empty batch would otherwise leave
+    # garbage in the workspace instead of zeros).
+    allNonEmpty = pl.astype(1, pl.DT_INT64)
     if layout == 1:
         t1Size = pl.astype(pl.getval(cu_q_tensor, tiling.b), pl.DT_INT64)
         t2Size = pl.astype(pl.getval(cu_kv_tensor, tiling.b), pl.DT_INT64)
@@ -146,6 +151,7 @@ def set_const_info(
                 )
                 s1Max = pl.max(s1Max, sq)
                 s2Max = pl.max(s2Max, sk)
+                allNonEmpty = allNonEmpty * pl.min(pl.max(pl.min(sq, sk), 0), 1)
                 usedSk = sk
                 if tiling.sequsedKvOptional == 1:
                     usedSk = pl.astype(pl.getval(used_kv_tensor, b), pl.DT_INT64)
@@ -161,33 +167,39 @@ def set_const_info(
         needKvPad = 1 - s2Aligned
     else:
         needKvPad = pl.min(pl.max(s2pad - tiling.s2, 0), 1)
-    # Single-writer dK/dV fast path: non-TND, dense (mask0), MHA (g==1), one
-    # S1 block, no seqused. Every (b,n2,s2o) task then owns its dK/dV rows
-    # exactly once, so the final store can overwrite instead of atomicAdd and
-    # the fp32 workspace needs no zero fill.
-    directDkv = 0
-    if layout == 0:
-        one_g = 1 - pl.min(pl.max(tiling.gSize - 1, 0), 1)
-        one_s1 = 1 - pl.min(pl.max(s1Outer - 1, 0), 1)
-        no_used_q = 1 - pl.min(pl.max(tiling.sequsedQOptional, 0), 1)
-        no_used_kv = 1 - pl.min(pl.max(tiling.sequsedKvOptional, 0), 1)
-        no_mask = 1 - pl.min(pl.max(tiling.maskMode, 0), 1)
-        directDkv = one_g * one_s1 * no_used_q * no_used_kv * no_mask
+    # Single-writer dK/dV fast path (aligned with AscendC's dense MHA overwrite
+    # / "isDkResident" idea): dense (mask0), MHA (g==1), one S1 block, no
+    # seqused. Every (b,n2,s2o) task then owns its dK/dV rows exactly once, so
+    # the final store can overwrite instead of atomicAdd and the fp32 workspace
+    # needs no zero fill. This also holds for TND (layout==1): the TND workspace
+    # is token-major and every (token,n2) row is produced by exactly one task
+    # when g==1 and s1Outer==1, so skipping the zero fill is still safe.
+    one_g = 1 - pl.min(pl.max(tiling.gSize - 1, 0), 1)
+    one_s1 = 1 - pl.min(pl.max(s1Outer - 1, 0), 1)
+    no_used_q = 1 - pl.min(pl.max(tiling.sequsedQOptional, 0), 1)
+    no_used_kv = 1 - pl.min(pl.max(tiling.sequsedKvOptional, 0), 1)
+    no_mask = 1 - pl.min(pl.max(tiling.maskMode, 0), 1)
+    # Keep the deterministic TND byte-identical to before: the old code never
+    # used these single-writer fast paths on layout==1. Restrict the TND
+    # extension to the non-deterministic kernel (deter==0); layout==0 is
+    # unchanged for both modes.
+    tndOk = 1 if layout == 0 else (allNonEmpty if deter == 0 else 0)
+    directDkv = one_g * one_s1 * no_used_q * no_used_kv * no_mask * tndOk
     # Single-writer dQ fast path (same idea as directDkv, but the reduction axis
     # is S2): when S2 fits one 128-column block (s2Outer==1), a dQ element
     # (b, head, s1 row, d) is produced by exactly one task, so the fp32
     # workspace store can overwrite instead of atomicAdd. For dense mask0 with
     # no seqused every row is written, so the dQ zero-fill is removable too;
     # masked/seqused variants keep the zero fill (to clear skipped rows) but
-    # still drop the atomic. Non-TND only: variable-TND dQ uses a token-major
-    # view whose flat extent can differ, and it is not on this fast path.
-    nonTndDq = 1 if layout == 0 else 0
+    # still drop the atomic. Works for BSND and TND alike: the token-major TND
+    # dQ view already uses the same strides for store and post-cast, and with
+    # s2Outer==1 each (token,head) is written once.
     singleWriterDq = 1 - pl.min(pl.max(s2Outer - 1, 0), 1)
     denseDq = 1 - pl.min(pl.max(tiling.maskMode, 0), 1)
     no_used_q_dq = 1 - pl.min(pl.max(tiling.sequsedQOptional, 0), 1)
     no_used_kv_dq = 1 - pl.min(pl.max(tiling.sequsedKvOptional, 0), 1)
-    dqSingleWriter = singleWriterDq * nonTndDq
-    directDq = dqSingleWriter * denseDq * no_used_q_dq * no_used_kv_dq
+    dqSingleWriter = singleWriterDq
+    directDq = dqSingleWriter * denseDq * no_used_q_dq * no_used_kv_dq * tndOk
     return pl.struct(
         "FagConstInfo",
         bSize=tiling.b,

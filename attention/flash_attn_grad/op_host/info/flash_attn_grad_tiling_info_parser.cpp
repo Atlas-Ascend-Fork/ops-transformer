@@ -271,8 +271,27 @@ namespace optiling {
 ge::graphStatus ConfigureDeterMetadata(gert::TilingContext* context, FagParsedInfo& info)
 {
     namespace fd = fag_deter;
-    // arch92确定性走核上闭式
+    // arch92 determinism reads the FlashAttnMetadata scalar payload on device;
+    // host only owns the descriptor. Validate that the tensor exists and has
+    // room for the arch92 FAG suffix (576 int32) plus the plan payload. The
+    // exact suffix offset depends on the runtime section count, so this is a
+    // conservative lower bound; the metadata producer still self-checks the
+    // real offset and falls back to 0 rounds if the buffer is short.
     if (info.isArch92) {
+        if (!info.isDeterministic) {
+            return ge::GRAPH_SUCCESS;
+        }
+        constexpr int64_t ARCH92_FAG_ELEMENTS = 576;
+        constexpr int64_t ARCH92_DETER_MIN_ELEMENTS = 16 + ARCH92_FAG_ELEMENTS + fd::METADATA_I32_WORDS;
+        const auto* shape = context->GetOptionalInputShape(METADATA_INDEX);
+        const auto* desc = context->GetOptionalInputDesc(METADATA_INDEX);
+        OP_CHECK_IF(shape == nullptr || desc == nullptr || desc->GetDataType() != ge::DT_INT32 ||
+                        shape->GetStorageShape().GetDimNum() != 1 ||
+                        shape->GetStorageShape().GetDim(0) < ARCH92_DETER_MIN_ELEMENTS,
+                    OP_LOGE(context->GetNodeName(),
+                            "arch92 det=1 requires a FlashAttnMetadata int32 output with at least %ld elements.",
+                            ARCH92_DETER_MIN_ELEMENTS),
+                    return ge::GRAPH_PARAM_INVALID);
         return ge::GRAPH_SUCCESS;
     }
     if (info.isTnd) {

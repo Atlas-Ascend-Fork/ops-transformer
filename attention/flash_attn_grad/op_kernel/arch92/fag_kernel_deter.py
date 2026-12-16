@@ -61,6 +61,12 @@ def find_next_valid_deter(
     cuKv=None,
     usedQ=None,
     usedKv=None,
+    causal_plan=None,
+    band_plan=None,
+    all_square=0,
+    plan_off=-1,
+    plan_max_round=-1,
+    meta=None,
 ):
     """从 startRound 起找下一个有效任务，返回 (fusedIdx, round)；无任务返回 (-1, endRound)。
 
@@ -73,7 +79,20 @@ def find_next_valid_deter(
     nextRound = pl.astype(endRound, pl.DT_INT64)
     while searchRound < endRound:
         candidate = deter_lin_gidx(
-            constInfo, cBlockIdx, coreNum, searchRound, cuQ, cuKv, usedQ, usedKv
+            constInfo,
+            cBlockIdx,
+            coreNum,
+            searchRound,
+            cuQ,
+            cuKv,
+            usedQ,
+            usedKv,
+            causal_plan,
+            band_plan,
+            all_square,
+            plan_off,
+            plan_max_round,
+            meta,
         )
         if candidate >= 0:
             nextIdx = candidate
@@ -86,6 +105,44 @@ def find_next_valid_deter(
 def run_cube_deter(constInfo, sched, gm, buf, runInfos):
     cBlockIdx = sched.cBlockIdx
     coreNum = sched.coreNum
+    meta = sched.meta
+    plan_off = meta_plan_offset(meta)
+    plan_max_round = meta_plan_scalar(meta, plan_off, 0, 0, PLAN_W_MAXROUND)
+    plan_type = meta_plan_scalar(meta, plan_off, 0, 0, PLAN_W_DETERTYPE)
+    plan_step = meta_plan_scalar(meta, plan_off, 0, 0, PLAN_W_PREFIXSTEP)
+    if plan_step < 1:
+        plan_step = 1
+    # 切片前缀里追加的极大值位置 = ceil((B+1)/step)
+    max_idx = (constInfo.bSize + plan_step) // plan_step
+    # causal/band schedule params are loop-invariant: read the host metadata
+    # plan (AscendC NEW_DETER scalars). The plan is guaranteed for det=1.
+    all_square = pl.astype(0, pl.DT_INT64)
+    c_mp = pl.astype(0, pl.DT_INT64)
+    c_rw = pl.astype(0, pl.DT_INT64)
+    c_r0 = pl.astype(0, pl.DT_INT64)
+    c_r1 = pl.astype(0, pl.DT_INT64)
+    c_r2 = pl.astype(0, pl.DT_INT64)
+    c_cd = pl.astype(0, pl.DT_INT64)
+    b_mp = pl.astype(0, pl.DT_INT64)
+    b_r0 = pl.astype(0, pl.DT_INT64)
+    b_r1 = pl.astype(0, pl.DT_INT64)
+    if mask_mode == 3:
+        all_square = eq_const(plan_type, 3)
+        c_mp = plan_max_round // 2
+        c_rw = meta_plan_prefix(meta, plan_off, 0, PLAN_W_DETERPREFIX0, max_idx)
+        c_r0 = meta_plan_prefix(meta, plan_off, 0, PLAN_W_DETERPREFIX0, max_idx + 1)
+        c_r1 = meta_plan_prefix(meta, plan_off, 0, PLAN_W_DETERPREFIX1, max_idx)
+        c_r2 = meta_plan_prefix(meta, plan_off, 0, PLAN_W_DETERPREFIX2, max_idx)
+        c_cd = meta_plan_scalar(meta, plan_off, 0, 0, PLAN_W_COREDIVIDE)
+        b_mp = plan_max_round // 2
+        b_r0 = meta_plan_prefix(meta, plan_off, 0, PLAN_W_DETERPREFIX0, max_idx)
+        b_r1 = meta_plan_prefix(meta, plan_off, 0, PLAN_W_DETERPREFIX1, max_idx)
+    elif mask_mode == 4:
+        b_mp = plan_max_round // 2
+        b_r0 = meta_plan_prefix(meta, plan_off, 0, PLAN_W_DETERPREFIX0, max_idx)
+        b_r1 = meta_plan_prefix(meta, plan_off, 0, PLAN_W_DETERPREFIX1, max_idx)
+    causal_plan = pl.make_tuple(mp=c_mp, rw=c_rw, r0=c_r0, r1=c_r1, r2=c_r2, cd=c_cd)
+    band_plan = pl.make_tuple(mp=b_mp, r0=b_r0, r1=b_r1)
     pl.system.set_cross_core(pipe=pl.PipeType.MTE1, event_id=DS_RELEASE)
     pl.system.set_cross_core(pipe=pl.PipeType.MTE1, event_id=POUT_RELEASE)
     pl.system.set_cross_core(
@@ -105,6 +162,9 @@ def run_cube_deter(constInfo, sched, gm, buf, runInfos):
         sched.cuKv,
         sched.usedQ,
         sched.usedKv,
+        plan_off,
+        plan_max_round,
+        meta,
     )
     nextIdx, nextRound = find_next_valid_deter(
         constInfo,
@@ -116,11 +176,25 @@ def run_cube_deter(constInfo, sched, gm, buf, runInfos):
         sched.cuKv,
         sched.usedQ,
         sched.usedKv,
+        causal_plan,
+        band_plan,
+        all_square,
+        plan_off,
+        plan_max_round,
+        meta,
     )
     taskId = 0
     issued = 0
     pending = 0
-    last_index = -1
+    # Previous real task's column identity for the isS2IdxNoChange check.
+    last_s2o = pl.astype(-1, pl.DT_INT64)
+    last_bo = pl.astype(-1, pl.DT_INT64)
+    last_n2o = pl.astype(-1, pl.DT_INT64)
+    # 1 if an empty physical round happened since the last real task. An empty
+    # round flushes the pending dK/dV but does NOT clear the resident L0C, so the
+    # next same-column task must start a fresh accumulator (dkvAcc=0) or it would
+    # double-count the already-stored partial sum.
+    empty_since_last = pl.astype(0, pl.DT_INT64)
     roundId = firstRound
     # 多跑一轮收尾：最后一轮 fetch 的 task 在下一轮才做 MM345。
     while roundId <= endRound:
@@ -137,7 +211,15 @@ def run_cube_deter(constInfo, sched, gm, buf, runInfos):
                 sched.cuKv,
                 sched.usedQ,
                 sched.usedKv,
+                causal_plan,
+                band_plan,
+                all_square,
+                plan_off,
+                plan_max_round,
+                meta,
             )
+        if index < 0:
+            empty_since_last = pl.astype(1, pl.DT_INT64)
         hasCurrent = 0
         hasPrev = pending
         if index >= 0:
@@ -158,20 +240,27 @@ def run_cube_deter(constInfo, sched, gm, buf, runInfos):
                 sched.usedKv,
                 batchCursor,
             )
-            # 确定性档默认不跨 task 蓄 L0C：每次写回都自己成一块，累加次序只由
-            # token 决定。dense MHA（layout0/mask0/g==1）例外：cal_dense 的
-            # 单个超轮会把同一 (b,s2) 列的全部 s1o 分给同一核、按连续物理轮
-            # 扫描（fused = higher*s1o*s2o + y*s1o + x，x<s1o，故 index//s1o
-            # 只随列变化）。该列整段 dK/dV 由单核独占，L0C 蓄起来的和与执行
-            # 时序无关，可安全合并成一次 atomicAdd；这与非确定性档的 s2 分组
-            # 判据完全一致。d_align>128 时 MM345 走 shared acc、不看这两个标志。
+            # isS2IdxNoChange（对齐 AscendC kernel_base_david.h:936 /
+            # block_cube_david.h:1038-1054,1224-1238）：连续两个真实 task 若属于
+            # 同一 (b,n2,s2o) 列，就把 dK/dV 继续蓄在 L0C、换列时才 flush。与
+            # AscendC 一致，不受 layout/mask/deter 限制；d_align>128 时 MM345 仍走
+            # shared acc、不看这两个标志。schedule 的 (core,round) 顺序固定，
+            # 跨核切列时仍用 atomicAdd（deter 档 directDkv 恒 0），所以 fp32
+            # 求和的分组与顺序只由物理轮决定，逐位可复现。
             cur.dkvAcc = 0
             cur.flushDkv = 1
-            if layout == 0 and mask_mode == 0 and constInfo.gSize == 1:
-                if last_index >= 0:
-                    if last_index // constInfo.s1Outer == index // constInfo.s1Outer:
+            if taskId > 0:
+                if empty_since_last == 0:
+                    if (
+                        cur.s2oIdx == last_s2o
+                        and cur.boIdx == last_bo
+                        and cur.n2oIdx == last_n2o
+                    ):
                         cur.dkvAcc = 1
-                last_index = index
+            empty_since_last = pl.astype(0, pl.DT_INT64)
+            last_s2o = cur.s2oIdx
+            last_bo = cur.boIdx
+            last_n2o = cur.n2oIdx
             for stripe in pl.range(
                 0, (cur.s1RealSize + VECTOR_BASEM - 1) // VECTOR_BASEM
             ):
@@ -189,14 +278,21 @@ def run_cube_deter(constInfo, sched, gm, buf, runInfos):
                 issued = issued + 1
         # 第一轮只发 MM12，没有上一块可收尾；之后每轮恰好收尾一块（或透传 token）。
         if roundId > firstRound:
+            cur = runInfos[taskId % 2]
             prev = runInfos[(taskId + 1) % 2]
             if hasPrev == 1:
                 # 同一 (b,s2) 列还有后续 s1o 时继续在 L0C 蓄，不中途写回。
                 prev.flushDkv = 1
-                if layout == 0 and mask_mode == 0 and constInfo.gSize == 1:
-                    if index >= 0:
-                        if index // constInfo.s1Outer == prev.gIdx // constInfo.s1Outer:
-                            prev.flushDkv = 0
+                # Continue accumulating prev's dK/dV in L0C only when the current
+                # task is still in the same (b,n2,s2o) column (AscendC
+                # isS2IdxNoChange). Empty rounds (index<0) must flush.
+                if index >= 0:
+                    if (
+                        cur.s2oIdx == prev.s2oIdx
+                        and cur.boIdx == prev.boIdx
+                        and cur.n2oIdx == prev.n2oIdx
+                    ):
+                        prev.flushDkv = 0
                 pl.system.wait_cross_core(pipe=pl.PipeType.MTE1, event_id=DS_READY)
                 pl.system.wait_cross_core(
                     pipe=pl.PipeType.FIX,
@@ -287,6 +383,44 @@ def prefetch_next_stripe(constInfo, info, stripe, gm, buf):
 def run_vector_deter(constInfo, sched, gm, buf, runInfos, sink=0):
     cBlockIdx = sched.cBlockIdx
     coreNum = sched.coreNum
+    meta = sched.meta
+    plan_off = meta_plan_offset(meta)
+    plan_max_round = meta_plan_scalar(meta, plan_off, 0, 0, PLAN_W_MAXROUND)
+    plan_type = meta_plan_scalar(meta, plan_off, 0, 0, PLAN_W_DETERTYPE)
+    plan_step = meta_plan_scalar(meta, plan_off, 0, 0, PLAN_W_PREFIXSTEP)
+    if plan_step < 1:
+        plan_step = 1
+    # 切片前缀里追加的极大值位置 = ceil((B+1)/step)
+    max_idx = (constInfo.bSize + plan_step) // plan_step
+    # causal/band schedule params are loop-invariant: read the host metadata
+    # plan (AscendC NEW_DETER scalars). The plan is guaranteed for det=1.
+    all_square = pl.astype(0, pl.DT_INT64)
+    c_mp = pl.astype(0, pl.DT_INT64)
+    c_rw = pl.astype(0, pl.DT_INT64)
+    c_r0 = pl.astype(0, pl.DT_INT64)
+    c_r1 = pl.astype(0, pl.DT_INT64)
+    c_r2 = pl.astype(0, pl.DT_INT64)
+    c_cd = pl.astype(0, pl.DT_INT64)
+    b_mp = pl.astype(0, pl.DT_INT64)
+    b_r0 = pl.astype(0, pl.DT_INT64)
+    b_r1 = pl.astype(0, pl.DT_INT64)
+    if mask_mode == 3:
+        all_square = eq_const(plan_type, 3)
+        c_mp = plan_max_round // 2
+        c_rw = meta_plan_prefix(meta, plan_off, 0, PLAN_W_DETERPREFIX0, max_idx)
+        c_r0 = meta_plan_prefix(meta, plan_off, 0, PLAN_W_DETERPREFIX0, max_idx + 1)
+        c_r1 = meta_plan_prefix(meta, plan_off, 0, PLAN_W_DETERPREFIX1, max_idx)
+        c_r2 = meta_plan_prefix(meta, plan_off, 0, PLAN_W_DETERPREFIX2, max_idx)
+        c_cd = meta_plan_scalar(meta, plan_off, 0, 0, PLAN_W_COREDIVIDE)
+        b_mp = plan_max_round // 2
+        b_r0 = meta_plan_prefix(meta, plan_off, 0, PLAN_W_DETERPREFIX0, max_idx)
+        b_r1 = meta_plan_prefix(meta, plan_off, 0, PLAN_W_DETERPREFIX1, max_idx)
+    elif mask_mode == 4:
+        b_mp = plan_max_round // 2
+        b_r0 = meta_plan_prefix(meta, plan_off, 0, PLAN_W_DETERPREFIX0, max_idx)
+        b_r1 = meta_plan_prefix(meta, plan_off, 0, PLAN_W_DETERPREFIX1, max_idx)
+    causal_plan = pl.make_tuple(mp=c_mp, rw=c_rw, r0=c_r0, r1=c_r1, r2=c_r2, cd=c_cd)
+    band_plan = pl.make_tuple(mp=b_mp, r0=b_r0, r1=b_r1)
     firstRound, endRound = deter_lin_round_bounds(
         constInfo,
         coreNum,
@@ -294,6 +428,9 @@ def run_vector_deter(constInfo, sched, gm, buf, runInfos, sink=0):
         sched.cuKv,
         sched.usedQ,
         sched.usedKv,
+        plan_off,
+        plan_max_round,
+        meta,
     )
     nextIdx, nextRound = find_next_valid_deter(
         constInfo,
@@ -305,6 +442,12 @@ def run_vector_deter(constInfo, sched, gm, buf, runInfos, sink=0):
         sched.cuKv,
         sched.usedQ,
         sched.usedKv,
+        causal_plan,
+        band_plan,
+        all_square,
+        plan_off,
+        plan_max_round,
+        meta,
     )
     taskId = 0
     issued = 0
@@ -323,6 +466,12 @@ def run_vector_deter(constInfo, sched, gm, buf, runInfos, sink=0):
                 sched.cuKv,
                 sched.usedQ,
                 sched.usedKv,
+                causal_plan,
+                band_plan,
+                all_square,
+                plan_off,
+                plan_max_round,
+                meta,
             )
         if index >= 0:
             cur = runInfos[taskId % 2]

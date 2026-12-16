@@ -204,7 +204,7 @@ def make_l0c_acc():
 def make_y_ub(v1w):
     return pl.make_tile_group(
         type=pl.TileType(
-            shape=[VECTOR_BASEM, min(v1w, 128)],
+            shape=[mem.FRONT_ROWS[v1w], mem.PRE_STRIDE[v1w]],
             dtype=input_dtype,
             target_memory=pl.MemorySpace.Vec,
         ),
@@ -216,7 +216,7 @@ def make_y_ub(v1w):
 def make_dy_ub(v1w):
     return pl.make_tile_group(
         type=pl.TileType(
-            shape=[VECTOR_BASEM, min(v1w, 128)],
+            shape=[mem.FRONT_ROWS[v1w], mem.PRE_STRIDE[v1w]],
             dtype=input_dtype,
             target_memory=pl.MemorySpace.Vec,
         ),
@@ -302,7 +302,7 @@ def make_sfmg_ub(v1w):
 def make_front_sfmg_ub(v1w):
     return pl.make_tile_group(
         type=pl.TileType(
-            shape=[VECTOR_BASEM, 1],
+            shape=[mem.FRONT_SFMG_ROWS[v1w], 1],
             dtype=pl.DT_FP32,
             target_memory=pl.MemorySpace.Vec,
             layout=pl.DN,
@@ -354,7 +354,7 @@ def make_mask_pre_view(v1w):
 def make_pre_zero_buffer_f32():
     return pl.make_tile_group(
         type=pl.TileType(
-            shape=[1, mem.PRE_ELEMS[d_align]],
+            shape=[1, mem.PRE_CHUNK_ELEMS[d_align]],
             dtype=pl.DT_FP32,
             target_memory=pl.MemorySpace.Vec,
             valid_shape=[-1, -1],
@@ -367,12 +367,12 @@ def make_pre_zero_buffer_f32():
 def make_pre_copy_buffer_f16():
     """16-bit alias of the pre-zero UB region, used to stage K/V pad copies.
 
-    Same bytes as make_pre_zero_buffer_f32 (PRE_ELEMS * 4), so it shares the
+    Same bytes as make_pre_zero_buffer_f32 (PRE_CHUNK_ELEMS * 4), so it shares the
     mutex: the compiler serializes the zero stores and the copy loads.
     """
     return pl.make_tile_group(
         type=pl.TileType(
-            shape=[1, mem.PRE_ELEMS[d_align] * 2],
+            shape=[1, mem.PRE_CHUNK_ELEMS[d_align] * 2],
             dtype=input_dtype,
             target_memory=pl.MemorySpace.Vec,
             valid_shape=[-1, -1],
@@ -385,12 +385,12 @@ def make_pre_copy_buffer_f16():
 def make_pre_copy_buffer_2d():
     """2-D view of the same pre-copy UB region for BNSD bulk K/V padding.
 
-    ``shape=[rows, d_align]`` with ``rows*d_align == PRE_ELEMS*2`` so it covers
+    ``shape=[rows, d_align]`` with ``rows*d_align <= PRE_CHUNK_ELEMS*2`` so it covers
     exactly the same bytes as make_pre_copy_buffer_f16; it shares the zero
     mutex. Used to copy a whole (b,n) stripe in one strided load/store instead
     of one tiny copy per (token, head) row.
     """
-    rows = mem.PRE_ELEMS[d_align] * 2 // d_align
+    rows = mem.PRE_CHUNK_ELEMS[d_align] * 2 // d_align
     return pl.make_tile_group(
         type=pl.TileType(
             shape=[rows, d_align],

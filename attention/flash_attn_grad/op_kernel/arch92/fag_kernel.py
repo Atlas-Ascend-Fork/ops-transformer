@@ -77,7 +77,7 @@ def flash_attn_grad_arch92(
     used_q_tensor = pl.make_tensor(seqused_q, [tiling.b], [1], dtype=pl.DT_INT32)
     used_kv_tensor = pl.make_tensor(seqused_kv, [tiling.b], [1], dtype=pl.DT_INT32)
     constInfo = set_const_info(
-        tiling, coreNum, cu_q_tensor, cu_kv_tensor, used_q_tensor, used_kv_tensor
+        tiling, coreNum, cu_q_tensor, cu_kv_tensor, used_q_tensor, used_kv_tensor, deter
     )
     dQ = constInfo.dSize
     viewD2Q = constInfo.viewD2Q
@@ -331,7 +331,6 @@ def flash_attn_grad_arch92(
             cBlockIdx,
             cu_kv_tensor,
         )
-    # pl.system.sync_all()
     with pl.section_vector():
         front_gm = pl.make_tuple(
             tensor_y=tensor_y,
@@ -388,6 +387,7 @@ def flash_attn_grad_arch92(
             cuKv=cu_kv_tensor,
             usedQ=used_q_tensor,
             usedKv=used_kv_tensor,
+            meta=meta,
         )
         gm = pl.make_tuple(
             tensor_q=tensor_q,
@@ -451,6 +451,7 @@ def flash_attn_grad_arch92(
             cuKv=cu_kv_tensor,
             usedQ=used_q_tensor,
             usedKv=used_kv_tensor,
+            meta=meta,
         )
         gm = pl.make_tuple(
             tensor_sfmg=tensor_sfmg,
@@ -476,8 +477,6 @@ def flash_attn_grad_arch92(
             lse_ub=lse_ub,
             mask_ub=mask_ub,
             mask_pre_ub=mask_pre_ub,
-            y_ub=make_y_ub(v1w),
-            dy_ub=make_dy_ub(v1w),
             ds_l1=ds_l1,
             p_l1=p_l1,
             sink_part_ub=make_sink_part_ub(v1w),

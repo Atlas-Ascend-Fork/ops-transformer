@@ -10,9 +10,8 @@
 
 import pypto_pro.language as pl
 from fag_common import NZP_ROWS, VECTOR_BASEM, VECTOR_BASEN, VF_LANES, VF_LANES_F16
-from fag_mem import POST_ELEMS, PRE_ELEMS
+from fag_mem import POST_ELEMS, PRE_CHUNK_ELEMS, FRONT_ROWS, PRE_STRIDE
 
-# from fag_vector_api import broadcast_sub_mul_cast_vf, cast_p_vf, fill_zero_vf, muls_cast_vf, softmax_grad_front_row_vf, softmax_grad_front_row128_acc_vf
 # from attenmask import copy_in_atten_mask, muls_sel_simple_softmax_vf
 from fag_vector_api import (
     broadcast_sub_mul_cast_vf,
@@ -20,7 +19,9 @@ from fag_vector_api import (
     fill_zero_vf,
     fill_zero16_vf,
     muls_cast_vf,
-    softmax_grad_front_row_vf,
+    softmax_grad_front_row_full_1,
+    softmax_grad_front_row_full_2,
+    softmax_grad_front_row_full_6,
     dsink_partial_vf,
     dsink_reduce_add_vf,
     dsink_acc_add_vf,
@@ -59,62 +60,63 @@ def process_vec1(
     sfmg_at,
     sfmg_order,
 ):
-    """arch92: 64 rows per stripe, Dv reduced in bounded 128-column windows.
+    """Full-Dv sfmg: one VF pass per row block, one store per row.
 
-    Dv>128 需要跨 128 列窗累加。VF 间不能回读 sfmg_ub：上一个 VF 经
-    store_unalign 写入的数据对后续 VF 的 load_align 不可见（会读到错行/陈旧
-    值，见已删除的 softmax_grad_front_row128_acc_vf）。因此每个窗的部分和
-    由 row_vf 写 sfmg_ub 后立即落 GM：首窗普通 store 建初值，后续窗
-    atomicAdd 累加。同一 (head,row) 只归一个核，加法无跨核竞争。
-    Dv<=128 时只有首窗，行为与旧的"调用方末尾统一 store"完全一致。
+    Matches AscendC MySoftmaxGradFrontCast: y/dy are loaded once for the
+    whole Dv row, the VF folds 128-column chunks in registers, and only the
+    final ReduceSum result is written to GM.
     """
-    stride = min(dv_align, 128)
-    loadRows = 0
-    if layout == 1 and constInfo.tndVariable == 1:
-        loadRows = pl.min(
-            VECTOR_BASEM, pl.max(constInfo.s1ViewSize - runInfo.loadBase, 0)
+    rows = runInfo.halfS1RealSize
+    if rows <= 0:
+        return
+    pre_stride = PRE_STRIDE[rowStride]
+    pl.set_validshape(y_ub, [rows, constInfo.dvSize])
+    pl.set_validshape(dy_ub, [rows, constInfo.dvSize])
+    pl.load(
+        y_ub,
+        tensor_y,
+        [runInfo.idx0Q, runInfo.loadBase, runInfo.idx2Q, 0],
+        order=[1, 3],
+    )
+    pl.load(
+        dy_ub,
+        tensor_dy,
+        [runInfo.idx0Q, runInfo.loadBase, runInfo.idx2Q, 0],
+        order=[1, 3],
+    )
+    pl.set_validshape(sfmg_ub, [rows, 1])
+    if dv_align <= 128:
+        softmax_grad_front_row_full_1(
+            sfmg_ub,
+            y_ub,
+            dy_ub,
+            rows,
+            runInfo.rowShift,
+            pre_stride,
+            constInfo.dvSize,
+        )
+    elif dv_align <= 256:
+        softmax_grad_front_row_full_2(
+            sfmg_ub,
+            y_ub,
+            dy_ub,
+            rows,
+            runInfo.rowShift,
+            pre_stride,
+            pl.min(constInfo.dvSize, 128),
+            pl.max(constInfo.dvSize - 128, 0),
         )
     else:
-        loadRows = pl.min(VECTOR_BASEM, constInfo.s1Size)
-    for chunk in pl.range(0, (dv_align + 127) // 128):
-        col = chunk * 128
-        width = pl.max(pl.min(constInfo.dvSize - col, 128), 0)
-        if width > 0:
-            pl.set_validshape(y_ub, [loadRows, width])
-            pl.set_validshape(dy_ub, [loadRows, width])
-            pl.load(
-                y_ub,
-                tensor_y,
-                [runInfo.idx0Q, runInfo.loadBase, runInfo.idx2Q, col],
-                order=[1, 3],
-            )
-            pl.load(
-                dy_ub,
-                tensor_dy,
-                [runInfo.idx0Q, runInfo.loadBase, runInfo.idx2Q, col],
-                order=[1, 3],
-            )
-            softmax_grad_front_row_vf(
-                sfmg_ub,
-                y_ub,
-                dy_ub,
-                runInfo.halfS1RealSize,
-                runInfo.rowShift,
-                stride,
-                (width + 1) // 2,
-                width // 2,
-            )
-            pl.set_validshape(sfmg_ub, [runInfo.halfS1RealSize, 1])
-            if chunk == 0:
-                pl.store(sfmg_gm, sfmg_ub, sfmg_at, order=sfmg_order)
-            else:
-                pl.store(
-                    sfmg_gm,
-                    sfmg_ub,
-                    sfmg_at,
-                    order=sfmg_order,
-                    atomic=pl.AtomicType.AtomicAdd,
-                )
+        softmax_grad_front_row_full_6(
+            sfmg_ub,
+            y_ub,
+            dy_ub,
+            rows,
+            runInfo.rowShift,
+            pre_stride,
+            constInfo.dvSize,
+        )
+    pl.store(sfmg_gm, sfmg_ub, sfmg_at, order=sfmg_order)
 
 
 def prefetch_vec2(
@@ -180,7 +182,7 @@ def process_front_tnd(
 ):
     """Token-major SFMG precompute for variable TND.
 
-    Flatten (head, batch, VECTOR_BASEM window) into a single job list and give
+    Flatten (head, batch, FRONT_ROWS window) into a single job list and give
     each core one contiguous slice. The writes are still disjoint [head,
     token] rows with identical values, but all launched AIVs participate
     instead of only the first N1 cores.
@@ -188,13 +190,14 @@ def process_front_tnd(
     heads = constInfo.n1Size
     infos = make_run_infos()
     info = infos[0]
+    fr = FRONT_ROWS[v1w]
 
     totalWin = pl.astype(0, pl.DT_INT64)
     for b in pl.range(0, constInfo.bSize):
         base = pl.astype(pl.getval(cu_q_tensor, b), pl.DT_INT64)
         end = pl.astype(pl.getval(cu_q_tensor, b + 1), pl.DT_INT64)
         s1 = pl.max(end - base, 0)
-        totalWin = totalWin + (s1 + VECTOR_BASEM - 1) // VECTOR_BASEM
+        totalWin = totalWin + (s1 + fr - 1) // fr
     totalJobs = totalWin * heads
     jobStart = totalJobs * cBlockIdx // coreNum
     jobEnd = totalJobs * (cBlockIdx + 1) // coreNum
@@ -204,12 +207,12 @@ def process_front_tnd(
             base = pl.astype(pl.getval(cu_q_tensor, b), pl.DT_INT64)
             end = pl.astype(pl.getval(cu_q_tensor, b + 1), pl.DT_INT64)
             s1 = pl.max(end - base, 0)
-            nWin = (s1 + VECTOR_BASEM - 1) // VECTOR_BASEM
+            nWin = (s1 + fr - 1) // fr
             for w in pl.range(0, nWin):
                 if job >= jobStart:
                     if job < jobEnd:
-                        start = base + w * VECTOR_BASEM
-                        rows = pl.min(VECTOR_BASEM, base + s1 - start)
+                        start = base + w * fr
+                        rows = pl.min(fr, base + s1 - start)
                         info.idx0Q = 0
                         info.idx2Q = h
                         info.loadBase = start
@@ -218,7 +221,7 @@ def process_front_tnd(
                         info.halfS1RealSize = rows
                         info.s2RealSize = 0
                         sfmg = buf.sfmg.next()
-                        pl.set_validshape(sfmg, [VECTOR_BASEM, 1])
+                        pl.set_validshape(sfmg, [rows, 1])
                         process_vec1(
                             constInfo,
                             info,
@@ -246,6 +249,7 @@ def process_front_arch92(constInfo, gm, buf, infos, firstRow, endRow, v1w):
         return
     heads = constInfo.n2Size * constInfo.gSize
     info = infos[0]
+    fr = FRONT_ROWS[v1w]
     job = firstRow
     while job < endRow:
         head = (job // constInfo.s1Size) % heads
@@ -253,13 +257,12 @@ def process_front_arch92(constInfo, gm, buf, infos, firstRow, endRow, v1w):
         row = job % constInfo.s1Size
         info.idx0Q = batch * constInfo.coefB0Q + head * constInfo.coefN0
         info.idx2Q = head * constInfo.coefN2
-        info.halfS1RealSize = pl.min(
-            pl.min(VECTOR_BASEM, constInfo.s1Size - row), endRow - job
-        )
-        info.loadBase = pl.max(pl.min(row, constInfo.s1Size - VECTOR_BASEM), 0)
-        info.rowShift = row - info.loadBase
+        info.halfS1RealSize = pl.min(pl.min(fr, constInfo.s1Size - row), endRow - job)
+        # Full-Dv front loads directly from the row base; no shifted window.
+        info.loadBase = row
+        info.rowShift = 0
         sfmg = buf.sfmg.next()
-        pl.set_validshape(sfmg, [VECTOR_BASEM, 1])
+        pl.set_validshape(sfmg, [info.halfS1RealSize, 1])
         process_vec1(
             constInfo,
             info,
@@ -281,13 +284,13 @@ def process_pre(tensor_ws, zt, elemStart, nElems):
     """把一段连续 GM 清零，按一维元素切。
 
     tensor_ws 是 [1, totalElems] 的扁平视图（B*S*N*D 紧凑）。本核负责
-    [elemStart, elemStart+nElems)。UB 按 PRE_ELEMS 切 full tile；尾块用
+    [elemStart, elemStart+nElems)。UB 按 PRE_CHUNK_ELEMS 切 full tile；尾块用
     trip count 0/1 的第二个 pl.range。
     PyPTO tile 必须是二维，故写成 [1, N]，语义仍是一维元素。
     zt 已由调用方填零，本函数只 store。dtype 跟 zt / tensor_ws（fp32 ws
     或 16-bit out）。
     """
-    chunk = PRE_ELEMS[d_align]
+    chunk = PRE_CHUNK_ELEMS[d_align]
     nFull = nElems // chunk
     rem = nElems - nFull * chunk
     off = elemStart
@@ -318,8 +321,10 @@ def process_pre_arch92(
     dqNElems = (dqRowEnd - dqRowStart) * dQ
     dkvNElems = (dkvRowEnd - dkvRowStart) * dQ
     dvNElems = (dkvRowEnd - dkvRowStart) * dV
-    preElems = pl.min(PRE_ELEMS[d_align], pl.max(dqNElems, pl.max(dkvNElems, dvNElems)))
-    pl.set_validshape(zt, [1, PRE_ELEMS[d_align]])
+    preElems = pl.min(
+        PRE_CHUNK_ELEMS[d_align], pl.max(dqNElems, pl.max(dkvNElems, dvNElems))
+    )
+    pl.set_validshape(zt, [1, PRE_CHUNK_ELEMS[d_align]])
     fill_zero_vf(zt, (preElems + VF_LANES - 1) // VF_LANES)
     # Single-writer dense dQ (s2Outer==1, mask0, no seqused) overwrites every
     # element, so its fp32 workspace needs no zero fill.
@@ -339,7 +344,7 @@ def _kvpad_bnsd_bulk(dst_ub2d, src, dst, b, n, s0, rows, d):
     tile dims to (s,d) on both sides. This replaces the old one-copy-per-row
     scalar loop that dominated every BNSD case with S2 % 8 != 0.
     """
-    chunk_rows = PRE_ELEMS[d_align] * 2 // d_align
+    chunk_rows = PRE_CHUNK_ELEMS[d_align] * 2 // d_align
     nChunks = (rows + chunk_rows - 1) // chunk_rows
     done = pl.astype(0, pl.DT_INT64)
     for _ in pl.range(0, nChunks):
@@ -395,7 +400,7 @@ def process_kvpad_pre_arch92(
     n2 = constInfo.n2Size
     dQ = constInfo.dSize
     dV = constInfo.dvSize
-    chunk = PRE_ELEMS[d_align] * 2
+    chunk = PRE_CHUNK_ELEMS[d_align] * 2
     rowsPerBatch = s2 * n2
 
     if layout == 1 and constInfo.tndVariable == 1:

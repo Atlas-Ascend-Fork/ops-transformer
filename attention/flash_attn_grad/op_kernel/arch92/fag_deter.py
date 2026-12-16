@@ -21,6 +21,119 @@ import pypto_pro.language as pl
 CUBE_BASEM = 256
 CUBE_BASEN = 128
 
+# ==================================================================
+# FAG deterministic metadata plan (arch35-style consumption)
+# ------------------------------------------------------------------
+# 非确定性档的“分核”由 metadata 预算、kernel 直接读 blockStart/End。确定性
+# 不能直接用那个 balanced 分核（分核顺序会改 fp 累加次序），所以要在 metadata
+# 里产出确定性 plan，再由 kernel 读。plan 由 AICPU 的 GenFagDeterMetadata()
+# 生成并序列化到 metadata 张量（optiling::fag_deter，见
+# attention/flash_attn_metadata/op_kernel_aicpu/flash_attn_metadata.h）。
+#
+# 目录：metadata[10] = plan 起始的 int32 词下标；metadata[11] = 目录 magic
+# 0x46414733。plan 体是 int64 数组：plan 词 W 在 int32 下标 off+2W / off+2W+1。
+#   word0 = 0x4641474D45544132 (METADATA_MAGIC), word1 = 2, word2 = 23616
+#   header 占 16 词；数组区 PlanWords[84,1347) 拷到 output[bank + (W-84)]；
+#   标量区 PlanWords[0,84) 拷到 output[scalar + W]。
+#   bank = 16 + mask_bank*1467；scalar = bank + 1263 + sink*102。
+# 关键字段（PlanWords 词下标）：
+#   deterPrefix=300, deterPrefixAlign=432, deterPrefix0=564, deterPrefix1=696,
+#   deterPrefix2=828；maxRound=41, coreDivide=40, prefixStep=44, sparseType=29。
+# 这些偏移与 AscendC arch92 device CalTNDDenseIndex 使用的
+# deterPrefix0/1/2、deterMaxRound、deterPrefixStep 同义。
+# 任一 magic/version/大小不匹配时，调用方回退现有 cu_seqlens 现算，保证精度。
+META_FAG_DIR_OFFSET_INDEX = 10
+META_FAG_DIR_MAGIC_INDEX = 11
+META_FAG_DIR_MAGIC = 0x46414733
+META_PLAN_MAGIC = 0x4641474D45544132
+META_PLAN_VERSION = 2
+META_PLAN_BYTES = 23616
+META_PLAN_HEADER_WORDS = 16
+META_PLAN_ARRAY_BEGIN = 84
+META_PLAN_ARRAY_END = 1347
+META_PLAN_ARRAY_WORDS = META_PLAN_ARRAY_END - META_PLAN_ARRAY_BEGIN  # 1263
+META_PLAN_SCALAR_WORDS = 102
+META_PLAN_SINK_VARIANTS = 2
+META_PLAN_BANK_WORDS = (
+    META_PLAN_ARRAY_WORDS + META_PLAN_SINK_VARIANTS * META_PLAN_SCALAR_WORDS
+)  # 1467
+META_PREFIX_LEN = 132
+_PLAN_W_MAXROUND = 41
+PLAN_W_MAXROUND = _PLAN_W_MAXROUND
+_PLAN_W_COREDIVIDE = 40
+_PLAN_W_PREFIXSTEP = 44
+_PLAN_W_SPARSETYPE = 29
+_PLAN_W_DETERTYPE = 30
+_PLAN_W_DETERPREFIX = 300
+_PLAN_W_DETERPREFIXALIGN = 432
+_PLAN_W_DETERPREFIX0 = 564
+_PLAN_W_DETERPREFIX1 = 696
+_PLAN_W_DETERPREFIX2 = 828
+# Public aliases bound into the kernel module by ``_bind_helpers``.
+PLAN_W_COREDIVIDE = _PLAN_W_COREDIVIDE
+PLAN_W_PREFIXSTEP = _PLAN_W_PREFIXSTEP
+PLAN_W_DETERTYPE = _PLAN_W_DETERTYPE
+PLAN_W_DETERPREFIX0 = _PLAN_W_DETERPREFIX0
+PLAN_W_DETERPREFIX1 = _PLAN_W_DETERPREFIX1
+PLAN_W_DETERPREFIX2 = _PLAN_W_DETERPREFIX2
+
+
+def _plan_read(meta, off, out_word):
+    """读 metadata 里 plan 负载的第 out_word 个 int64（int32 视图，低位在 off+2W）。"""
+    low = pl.astype(pl.getval(meta, off + out_word * 2), pl.DT_INT64)
+    high = pl.astype(pl.getval(meta, off + out_word * 2 + 1), pl.DT_INT64)
+    if low < 0:
+        low = low + 4294967296
+    return high * 4294967296 + low
+
+
+def _eq_const(v, c):
+    """v==c ? 1 : 0（magic/size 严格相等校验，避免误判为有效 plan）。"""
+    d = v - c
+    return pl.min(pl.max(d + 1, 0), 1) * pl.min(pl.max(1 - d, 0), 1)
+
+
+eq_const = _eq_const
+
+
+def meta_plan_offset(meta):
+    """返回有效 plan 的 int32 起始下标；无效返回 -1（调用方回退现算）。"""
+    off = pl.astype(pl.getval(meta, META_FAG_DIR_OFFSET_INDEX), pl.DT_INT64)
+    dir_magic = pl.astype(pl.getval(meta, META_FAG_DIR_MAGIC_INDEX), pl.DT_INT64)
+    if dir_magic < 0:
+        dir_magic = dir_magic + 4294967296
+    ok = _eq_const(dir_magic, META_FAG_DIR_MAGIC) * pl.min(pl.max(off, 0), 1)
+    if ok == 1:
+        ok = ok * _eq_const(_plan_read(meta, off, 0), META_PLAN_MAGIC)
+        ok = ok * _eq_const(_plan_read(meta, off, 1), META_PLAN_VERSION)
+        ok = ok * _eq_const(_plan_read(meta, off, 2), META_PLAN_BYTES)
+    return off * ok + (-1) * (1 - ok)
+
+
+def meta_plan_scalar(meta, off, mask_bank, sink, plan_word):
+    """读 PlanWords 头部标量字段（plan_word<84，如 maxRound=41/prefixStep=44）。"""
+    if off < 0:
+        return pl.astype(-1, pl.DT_INT64)
+    base = (
+        META_PLAN_HEADER_WORDS
+        + mask_bank * META_PLAN_BANK_WORDS
+        + META_PLAN_ARRAY_WORDS
+        + sink * META_PLAN_SCALAR_WORDS
+    )
+    return _plan_read(meta, off, base + plan_word)
+
+
+def meta_plan_prefix(meta, off, mask_bank, plan_word, index):
+    """读 deterPrefix*/deterPrefixAlign 数组字段第 index 个元素。"""
+    if off < 0:
+        return pl.astype(-1, pl.DT_INT64)
+    base = (
+        META_PLAN_HEADER_WORDS
+        + mask_bank * META_PLAN_BANK_WORDS
+        + (plan_word - META_PLAN_ARRAY_BEGIN)
+    )
+    return _plan_read(meta, off, base + index)
+
 
 def _ceil(a, b):
     bb = pl.max(b, 1)
@@ -1172,97 +1285,6 @@ def cal_gqa_band(k, m, n, p, q, b, g, j, r):
     return out
 
 
-def _causal_max_round(m, n, k, b, g):
-    """Exclusive upper bound from the mapper's actual segment lengths.
-
-    cal_causal/cal_gqa_causal concatenate full batches, paired batches,
-    an optional single batch, then a column-pair tail. The last tail wave
-    splits its two columns across cores when at most half the cores are used;
-    it then takes only the longest column, not the full reflected pair length.
-    """
-    out = 0
-    if k > 0 and m > 0 and n > 0 and b > 0 and g > 0:
-        n = pl.min(n, m)
-        b_tail = b % k
-        rounds = (b // k) * (n * m - n * (n - 1) // 2)
-        t = n // k
-        ell = n % k
-        t1 = n // (2 * k)
-        rounds = rounds + (2 * m - t * k + 1) * t * (b_tail // 2)
-        if b_tail % 2 == 1:
-            if t % 2 == 1:
-                m1 = m - t1 * 2 * k
-                rm3 = (m + m1 + 1) * t1
-                if ell == 0:
-                    rounds = rounds + rm3 + m1
-                else:
-                    rounds = rounds + rm3 + pl.max(m1, 2 * m1 - 2 * k + 1)
-                b_tail = b_tail - 1
-            else:
-                rounds = rounds + (2 * m - t * k + 1) * t // 2
-        pairs = ((ell + 1) // 2) * b_tail
-        pair_len = 2 * (m - n) + ell + 1 - ell % 2
-        rounds = rounds + (pairs // k) * pair_len
-        remaining = pairs % k
-        if remaining > 0:
-            if remaining <= k // 2:
-                rounds = (
-                    rounds + m - n + ell // 2 + 1 + (remaining - 1) // pl.max(b_tail, 1)
-                )
-            else:
-                rounds = rounds + pair_len
-        out = pl.max(rounds * g, 0)
-    return out
-
-
-def _dense_lin_max_round(k, m, n, bb, g):
-    """核上 dense/GQA 闭式的矩形轮次。"""
-    g = pl.max(g, 1)
-    out = 0
-    if k > 0 and m > 0 and n > 0 and bb > 0:
-        mha_round = _ceil(n * bb, pl.min(k, m * bb)) * m
-        gqa_round = select_gqa_dense_round(k, m, n, bb, g) * m
-        is_mha = _in_range(g, 1, 1)
-        out = mha_round * is_mha + gqa_round * (1 - is_mha)
-    return out
-
-
-def _band_lin_max_round(k, m, n, bb, g, s1_token, s2_token):
-    """mask4 / 矩形 causal(S1<S2) 的 band 轮次。p/q==0 是合法边界，不拒绝。"""
-    actual_m, actual_n, p, q, _mo, _no = band_pq(m, n, s1_token, s2_token)
-    out = m * n
-    if actual_m <= 0 or actual_n <= 0:
-        out = m * n
-    elif g <= 1:
-        (
-            _k,
-            _m,
-            _n,
-            _p,
-            _q,
-            _b,
-            _b1,
-            _b2,
-            _l1,
-            _l2,
-            _l3,
-            _ns,
-            _r1,
-            _r2,
-            _r3,
-            _rm,
-            rmb,
-            rm2,
-        ) = _gen_band(k, actual_m, actual_n, p, q, bb)
-        out = pl.max(rmb, 0) + pl.max(rm2, 0) + m
-    else:
-        _k, _m, _n, _p, _q, _b, _g, _b1, _b2, _l1, _l2, _l3, _rm, rmb, _r1, _r2, rm2 = (
-            _gen_gqa_band(k, actual_m, actual_n, p, q, bb, g)
-        )
-        out = pl.max(rmb, 0) + pl.max(rm2, 0) + m
-    return out
-
-
 def _map_n(constInfo):
     """分核网格的 s2 列数。
 
@@ -1303,9 +1325,8 @@ def _split_round(roundId, r_max):
 # ==================================================================
 # AscendC arch92 的 TND 确定性用 CalTNDDense/Causal/GQACausal/Band/GQABandIndex
 # 把 (core, round) 映射到按实际 batch 长度裁剪后的块，再用 IsValidDeterForTnd
-# 收边。host 的 deterPrefix0/1/2、deterMaxRound、coreDivide 在核上用 cu_seqlens
-# 现算（见 _ctnd_*）。这里只保留逐 batch 有效长度的公共入口 _tnd_len，以及
-# mask3 方阵/causal 与 band 的族选择判据 _tnd_use_band。
+# 收边。deterPrefix0/1/2、deterMaxRound、coreDivide 全部来自 metadata（见
+# _ctnd_* 的 plan 读取）；这里只保留逐 batch 有效长度的公共入口 _tnd_len。
 def _tnd_len(constInfo, batch, cuq, cuk, usedq, usedk):
     """逐 batch 有效 Q/KV 长度；cu 仍描述物理 token 起点。"""
     q0 = pl.astype(pl.getval(cuq, batch), pl.DT_INT64)
@@ -1319,16 +1340,6 @@ def _tnd_len(constInfo, batch, cuq, cuk, usedq, usedk):
     if constInfo.sequsedKvOptional == 1:
         sk = pl.astype(pl.getval(usedk, batch), pl.DT_INT64)
     return sq, sk
-
-
-def _tnd_use_band(sq, sk):
-    """mask4 恒 band；mask3 仅逐 batch 方阵走三角 causal，其余按 band。"""
-    if mask_mode == 4:
-        return 1
-    if mask_mode == 3:
-        equal = pl.min(pl.max(sk - sq + 1, 0), 1) * pl.min(pl.max(sq - sk + 1, 0), 1)
-        return 1 - equal
-    return 0
 
 
 # ------------------------------------------------------------------
@@ -1643,130 +1654,6 @@ def _ctnd_unfold(m, n, p, q, x, y):
         cond = _in_range(y, x - p + 1, x + q - 1)
         valid = pl.min(valid, cond)
     return x, y, valid
-
-
-def _ctnd_all_square(constInfo, cuq, cuk, usedq, usedk):
-    eq = pl.astype(1, pl.DT_INT64)
-    for b in pl.range(0, constInfo.bSize):
-        sq, sk = _tnd_len(constInfo, b, cuq, cuk, usedq, usedk)
-        eq = eq * (1 - _tnd_use_band(sq, sk))
-    return eq
-
-
-def _ctnd_causal_plan(constInfo, coreNum, cuq, cuk, usedq, usedk):
-    g = pl.max(constInfo.gSize, 1)
-    n2 = constInfo.n2Size
-    kk = pl.max(coreNum, 1)
-    s0 = pl.astype(0, pl.DT_INT64)
-    s1 = pl.astype(0, pl.DT_INT64)
-    s2 = pl.astype(0, pl.DT_INT64)
-    m0 = pl.astype(0, pl.DT_INT64)
-    m1 = pl.astype(0, pl.DT_INT64)
-    m2 = pl.astype(0, pl.DT_INT64)
-    for b in pl.range(0, constInfo.bSize):
-        sq, sk = _tnd_len(constInfo, b, cuq, cuk, usedq, usedk)
-        mm = _ceil_tz(sq, CUBE_BASEM)
-        nn = pl.min(mm, _ceil_tz(sk, CUBE_BASEM))
-        s0 = s0 + (2 * mm - nn + 1) * nn
-        s1 = s1 + (mm - (nn + 1) // 2 + 1) * (nn // 2)
-        s2 = s2 + (mm - nn // 2) * ((nn + 1) // 2)
-        m0 = pl.max(m0, g * (2 * mm - nn + 1))
-        isg1 = 1 - pl.min(pl.max(g - 1, 0), 1)
-        inc1 = pl.min(isg1 + pl.min(pl.max(nn - 1, 0), 1), 1)
-        m1 = pl.max(m1, inc1 * (g * (mm - (nn + 1) // 2 + 1)))
-        m2 = pl.max(m2, g * (mm - nn // 2))
-    rw = pl.astype(0, pl.DT_INT64)
-    r0 = pl.astype(0, pl.DT_INT64)
-    r1 = pl.astype(0, pl.DT_INT64)
-    r2 = pl.astype(0, pl.DT_INT64)
-    cd = pl.astype(0, pl.DT_INT64)
-    if g == 1:
-        N11 = (n2 % kk) // 2
-        N12 = (n2 % kk) % 2
-        rw = (s0 // 2) * (n2 // kk)
-        if N11 > 0:
-            r0 = pl.max(_ceil_tz(s0 * N11 * g, kk), m0)
-        if N12 > 0:
-            r1 = pl.max(_ceil_tz(s1 * g, kk), m1)
-            r2 = pl.max(_ceil_tz(s2 * g, kk), m2)
-    else:
-        N11 = n2 // 2
-        N12 = n2 % 2
-        if n2 == 1:
-            r1 = pl.max(_ceil_tz(s1 * g, kk), m1)
-            r2 = pl.max(_ceil_tz(s2 * g, kk), m2)
-        elif N12 == 0:
-            r0 = pl.max(_ceil_tz(s0 * g * N11, kk), m0)
-        else:
-            p0 = pl.max(_ceil_tz(s0 * g * N11, kk), m0)
-            p1 = pl.max(_ceil_tz(s1 * g, kk), m1)
-            p2 = pl.max(_ceil_tz(s2 * g, kk), m2)
-            k2 = _ceil_tz(kk, pl.max(n2, 1))
-            k1 = kk - k2
-            q0 = pl.max(_ceil_tz(s0 * g * N11, pl.max(k1, 1)), m0)
-            q1 = pl.max(_ceil_tz(s1 * g, pl.max(k2, 1)), m1)
-            q2 = pl.max(_ceil_tz(s2 * g, pl.max(k2, 1)), m2)
-            new = pl.max(q0, q1 + q2)
-            use = pl.min(pl.max(k1, 0), 1) * _lt(new, p0 + p1 + p2)
-            cd = use
-            r0 = p0 * (1 - use) + q0 * use
-            r1 = p1 * (1 - use) + q1 * use
-            r2 = p2 * (1 - use) + q2 * use
-    return rw + r0 + r1 + r2, rw, r0, r1, r2, cd
-
-
-def _ctnd_band_plan(constInfo, coreNum, cuq, cuk, usedq, usedk):
-    g = pl.max(constInfo.gSize, 1)
-    n2 = constInfo.n2Size
-    n1 = n2 * g
-    kk = pl.max(coreNum, 1)
-    N11 = n1 // kk
-    N12 = n1 % kk
-    p0sum = pl.astype(0, pl.DT_INT64)
-    p1sum = pl.astype(0, pl.DT_INT64)
-    mnmax = pl.astype(0, pl.DT_INT64)
-    for b in pl.range(0, constInfo.bSize):
-        sq, sk, am, an, p, q, mo, no, whole = _ctnd_band_whole_geom(
-            constInfo, b, cuq, cuk, usedq, usedk
-        )
-        _, _, fm, fn, _, _, _, _ = _ctnd_geom(
-            constInfo, b, 4, 0, cuq, cuk, usedq, usedk
-        )
-        em = pl.min(pl.max(am, 0), 1) * pl.min(pl.max(an, 0), 1)
-        if g == 1:
-            p0sum = p0sum + whole * N11
-        p1sum = p1sum + fm * fn
-        if em == 1:
-            cand = pl.astype(0, pl.DT_INT64)
-            if p + q <= am:
-                cond = pl.min(_le(an, am) + (1 - pl.min(pl.max(g - 1, 0), 1)), 1)
-                cand = (p + q - 1) * g * cond + pl.max(am * g, p + q - 1) * (1 - cond)
-            else:
-                c1 = pl.max(am * g, p + q - 1)
-                c2 = pl.max(am * g, an)
-                cand = c1 * _le(p + q, an) + c2 * (1 - _le(p + q, an))
-            mnmax = pl.max(mnmax, cand)
-    r0 = pl.astype(0, pl.DT_INT64)
-    r1 = pl.astype(0, pl.DT_INT64)
-    if g == 1:
-        r0 = p0sum
-        if N12 > 0:
-            r1 = pl.max(_ceil_tz(p1sum * N12, kk), mnmax)
-    else:
-        r1 = pl.max(_ceil_tz(p1sum * n1, kk), mnmax)
-    return r0 + r1, r0, r1
-
-
-def _ctnd_total_rounds(constInfo, coreNum, cuq, cuk, usedq, usedk):
-    if mask_mode == 0:
-        return _ctnd_dense_plan(constInfo, coreNum, cuq, cuk, usedq, usedk)
-    if mask_mode == 3 and _ctnd_all_square(constInfo, cuq, cuk, usedq, usedk) == 1:
-        mp, rw, r0, r1, r2, cd = _ctnd_causal_plan(
-            constInfo, coreNum, cuq, cuk, usedq, usedk
-        )
-        return mp * 2
-    mp, r0, r1 = _ctnd_band_plan(constInfo, coreNum, cuq, cuk, usedq, usedk)
-    return mp * 2
 
 
 def _ctnd_causal_mha(constInfo, c, k, roundId, rw, r0p, r1, r2, cuq, cuk, usedq, usedk):
@@ -2168,18 +2055,46 @@ def _ctnd_pack(constInfo, ok, b0, n2o, go, s1o, s2o):
     return pl.astype(fused, pl.DT_INT64) * ok2 + pl.astype(-1, pl.DT_INT64) * (1 - ok2)
 
 
-def _ctnd_gidx(constInfo, cBlockIdx, coreNum, roundId, cuq, cuk, usedq, usedk):
+def _ctnd_gidx(
+    constInfo,
+    cBlockIdx,
+    coreNum,
+    roundId,
+    cuq,
+    cuk,
+    usedq,
+    usedk,
+    causal_plan=None,
+    band_plan=None,
+    all_square=0,
+    plan_off=-1,
+    plan_max_round=-1,
+    meta=None,
+):
     n2 = constInfo.n2Size
     g = pl.max(constInfo.gSize, 1)
     n1 = n2 * g
     if mask_mode == 0:
         return _ctnd_dense_gidx(
-            constInfo, cBlockIdx, coreNum, roundId, cuq, cuk, usedq, usedk
+            constInfo,
+            cBlockIdx,
+            coreNum,
+            roundId,
+            cuq,
+            cuk,
+            usedq,
+            usedk,
+            plan_off,
+            plan_max_round,
+            meta,
         )
-    if mask_mode == 3 and _ctnd_all_square(constInfo, cuq, cuk, usedq, usedk) == 1:
-        mp, rw, r0p, r1, r2, cd = _ctnd_causal_plan(
-            constInfo, coreNum, cuq, cuk, usedq, usedk
-        )
+    if mask_mode == 3 and all_square == 1:
+        mp = causal_plan.mp
+        rw = causal_plan.rw
+        r0p = causal_plan.r0
+        r1 = causal_plan.r1
+        r2 = causal_plan.r2
+        cd = causal_plan.cd
         mr = roundId
         parity = pl.astype(0, pl.DT_INT64)
         if roundId >= mp:
@@ -2227,7 +2142,9 @@ def _ctnd_gidx(constInfo, cBlockIdx, coreNum, roundId, cuq, cuk, usedq, usedk):
         s2o = 2 * (y - 1 + no) + parity
         ok = ok * _ctnd_actual_valid(constInfo, b0, s1o, s2o, cuq, cuk, usedq, usedk)
         return _ctnd_pack(constInfo, ok, b0, n2o, go, s1o, s2o)
-    mp, r0, r1 = _ctnd_band_plan(constInfo, coreNum, cuq, cuk, usedq, usedk)
+    mp = band_plan.mp
+    r0 = band_plan.r0
+    r1 = band_plan.r1
     mr = roundId
     parity = pl.astype(0, pl.DT_INT64)
     if roundId >= mp:
@@ -2254,25 +2171,23 @@ def _ctnd_gidx(constInfo, cBlockIdx, coreNum, roundId, cuq, cuk, usedq, usedk):
     return _ctnd_pack(constInfo, ok, b0, n2o, go, s1o, s2o)
 
 
-def _ctnd_dense_plan(constInfo, coreNum, cuq, cuk, usedq, usedk):
-    area = pl.astype(0, pl.DT_INT64)
-    mm = pl.astype(0, pl.DT_INT64)
-    nn = pl.astype(0, pl.DT_INT64)
-    for b in pl.range(0, constInfo.bSize):
-        sq, sk = _tnd_len(constInfo, b, cuq, cuk, usedq, usedk)
-        mb = _ceil_tz(sq, CUBE_BASEM)
-        nb = _ceil_tz(sk, CUBE_BASEN)
-        area = area + mb * nb
-        mm = pl.max(mm, mb)
-        nn = pl.max(nn, nb)
-    g = pl.max(constInfo.gSize, 1)
-    kk = pl.max(coreNum, 1)
-    n1 = constInfo.n2Size * g
-    return pl.max(pl.max(_ceil_tz(area * n1, kk), mm * g), nn)
-
-
-def _ctnd_dense_gidx(constInfo, cBlockIdx, coreNum, roundId, cuq, cuk, usedq, usedk):
-    rounds = _ctnd_dense_plan(constInfo, coreNum, cuq, cuk, usedq, usedk)
+def _ctnd_dense_gidx(
+    constInfo,
+    cBlockIdx,
+    coreNum,
+    roundId,
+    cuq,
+    cuk,
+    usedq,
+    usedk,
+    plan_off=-1,
+    plan_max_round=-1,
+    meta=None,
+):
+    plan_step = meta_plan_scalar(meta, plan_off, 0, 0, _PLAN_W_PREFIXSTEP)
+    if plan_step < 1:
+        plan_step = 1
+    rounds = plan_max_round
     n2 = constInfo.n2Size
     g = pl.max(constInfo.gSize, 1)
     n1 = n2 * g
@@ -2284,25 +2199,49 @@ def _ctnd_dense_gidx(constInfo, cBlockIdx, coreNum, roundId, cuq, cuk, usedq, us
     ID = (j - 1) * rounds + r
     w = pl.astype(0, pl.DT_INT64)
     base = pl.astype(0, pl.DT_INT64)
-    acc = pl.astype(0, pl.DT_INT64)
-    mSel = pl.astype(0, pl.DT_INT64)
-    nSel = pl.astype(0, pl.DT_INT64)
     found = pl.astype(0, pl.DT_INT64)
-    for b in pl.range(0, B):
-        sq, sk = _tnd_len(constInfo, b, cuq, cuk, usedq, usedk)
-        mb = _ceil_tz(sq, CUBE_BASEM)
-        nb = _ceil_tz(sk, CUBE_BASEN)
-        nxt = acc + mb * nb
-        inside = _lt(acc * n1, ID) * _le(ID, nxt * n1)
-        take = inside * (1 - found)
-        w = w * (1 - take) + pl.astype(b, pl.DT_INT64) * take
-        base = base * (1 - take) + acc * take
-        mSel = mSel * (1 - take) + mb * take
-        nSel = nSel * (1 - take) + nb * take
-        found = pl.min(found + take, 1)
-        acc = nxt
-    m = mSel
-    n = nSel
+    if plan_step == 1:
+        # step==1：直接用 metadata 的 deterPrefix0 逐 batch 定位（同 AscendC）。
+        for b in pl.range(0, B):
+            lo = meta_plan_prefix(meta, plan_off, 0, _PLAN_W_DETERPREFIX0, b)
+            hi = meta_plan_prefix(meta, plan_off, 0, _PLAN_W_DETERPREFIX0, b + 1)
+            inside = _lt(lo * n1, ID) * _le(ID, hi * n1)
+            take = inside * (1 - found)
+            w = w * (1 - take) + pl.astype(b, pl.DT_INT64) * take
+            base = base * (1 - take) + lo * take
+            found = pl.min(found + take, 1)
+        sq, sk = _tnd_len(constInfo, w, cuq, cuk, usedq, usedk)
+        m = pl.max(_ceil_tz(sq, CUBE_BASEM), 0)
+        n = pl.max(_ceil_tz(sk, CUBE_BASEN), 0)
+    else:
+        # step>1：先按切片前缀定位桶（AscendC GetPrefixByBidx），再在桶内用
+        # cu 线性收敛（CalTNDDenseIndex 的 step 分支）。
+        count = (B + plan_step) // plan_step
+        wb = pl.astype(0, pl.DT_INT64)
+        for k in pl.range(0, count):
+            lo = meta_plan_prefix(meta, plan_off, 0, _PLAN_W_DETERPREFIX0, k)
+            hi = meta_plan_prefix(meta, plan_off, 0, _PLAN_W_DETERPREFIX0, k + 1)
+            is_last = 1 - pl.min(pl.max(count - 1 - k, 0), 1)
+            in_hi = _le(ID, hi * n1) * (1 - is_last) + is_last
+            valid = _lt(k * plan_step, B)
+            inside = _lt(lo * n1, ID) * in_hi * valid
+            take = inside * (1 - found)
+            wb = wb * (1 - take) + pl.astype(k, pl.DT_INT64) * take
+            base = base * (1 - take) + lo * take
+            found = pl.min(found + take, 1)
+        w = wb * plan_step
+        sq, sk = _tnd_len(constInfo, w, cuq, cuk, usedq, usedk)
+        m = pl.max(_ceil_tz(sq, CUBE_BASEM), 0)
+        n = pl.max(_ceil_tz(sk, CUBE_BASEN), 0)
+        dlt = ID - base * n1
+        for _t in pl.range(0, plan_step):
+            adv = _lt(m * n * n1, dlt) * _lt(w, B - 1)
+            base = base + m * n * adv
+            dlt = dlt - m * n * n1 * adv
+            w = w + adv
+            sq, sk = _tnd_len(constInfo, w, cuq, cuk, usedq, usedk)
+            m = pl.max(_ceil_tz(sq, CUBE_BASEM), 0)
+            n = pl.max(_ceil_tz(sk, CUBE_BASEN), 0)
     delta = ID - base * n1
     if g == 1:
         baseNum = pl.max(m * n, 1)
@@ -2355,23 +2294,6 @@ def _ctnd_dense_gidx(constInfo, cBlockIdx, coreNum, roundId, cuq, cuk, usedq, us
     return pl.astype(fused, pl.DT_INT64) * ok + pl.astype(-1, pl.DT_INT64) * (1 - ok)
 
 
-def deter_sq_max_round(constInfo, coreNum):
-    """稀疏档在方格网格上的单列轮次上界（展开前）。"""
-    k = coreNum
-    bb = constInfo.bSize * constInfo.n2Size
-    g = pl.max(constInfo.gSize, 1)
-    m = constInfo.s1Outer
-    n = _map_n(constInfo)
-    if mask_mode == 3:
-        causal_r = _causal_max_round(m, n, k, bb, g)
-        band_r = _band_lin_max_round(
-            k, m, n, bb, g, constInfo.s1Token, constInfo.s2Token
-        )
-        use_band = _use_band(constInfo)
-        return causal_r * (1 - use_band) + band_r * use_band
-    return _band_lin_max_round(k, m, n, bb, g, constInfo.s1Token, constInfo.s2Token)
-
-
 def deter_lin_max_round(
     constInfo,
     coreNum,
@@ -2379,29 +2301,18 @@ def deter_lin_max_round(
     cu_kv_tensor=None,
     used_q_tensor=None,
     used_kv_tensor=None,
+    plan_off=-1,
+    plan_max_round=-1,
+    meta=None,
 ):
-    """非 swizzle 轮次上界，与对应的 AscendC 闭式分核配套。
+    """主循环轮次上界。
 
-    上界只需「不小于真实轮次」，多出的空轮在主循环里只透传 token，
-    不影响结果，所以这里不再做逐档的精确收缩。TND 变长走核上现算的
-    `CalTND*` 轮次（dense/causal/band）。
+    TND 与非 TND 的 `deterMaxRound` 均由 metadata 生产（AscendC NEW_DETER
+    标量 / 非 TND host scalar）。上界只需「不小于真实轮次」，多出的空轮
+    在主循环里只透传 token，不影响结果。
     """
-    if constInfo.tndVariable == 1:
-        return _ctnd_total_rounds(
-            constInfo, coreNum, cu_q_tensor, cu_kv_tensor, used_q_tensor, used_kv_tensor
-        )
-    k = coreNum
-    bb = constInfo.bSize * constInfo.n2Size
-    g = pl.max(constInfo.gSize, 1)
-    m = constInfo.s1Outer
-    n = _map_n(constInfo)
-    out = 0
-    if k > 0 and m > 0 and n > 0 and bb > 0:
-        if mask_mode == 0:
-            out = _dense_lin_max_round(k, m, n, bb, g)
-        else:
-            out = deter_sq_max_round(constInfo, coreNum) * 2
-    return pl.astype(out, pl.DT_INT64)
+    # maxRound（含 TND 与非 TND）由 metadata 提供，kernel 不再重算。
+    return pl.max(plan_max_round, pl.astype(0, pl.DT_INT64))
 
 
 def deter_lin_round_bounds(
@@ -2411,6 +2322,9 @@ def deter_lin_round_bounds(
     cu_kv_tensor=None,
     used_q_tensor=None,
     used_kv_tensor=None,
+    plan_off=-1,
+    plan_max_round=-1,
+    meta=None,
 ):
     """全体核共享的 [first, end) 物理轮次区间；不做逐核空洞压缩。
 
@@ -2420,7 +2334,15 @@ def deter_lin_round_bounds(
     """
     first = pl.astype(0, pl.DT_INT64)
     end = deter_lin_max_round(
-        constInfo, coreNum, cu_q_tensor, cu_kv_tensor, used_q_tensor, used_kv_tensor
+        constInfo,
+        coreNum,
+        cu_q_tensor,
+        cu_kv_tensor,
+        used_q_tensor,
+        used_kv_tensor,
+        plan_off,
+        plan_max_round,
+        meta,
     )
     return first, end
 
@@ -2483,6 +2405,12 @@ def deter_lin_gidx(
     cu_kv_tensor=None,
     used_q_tensor=None,
     used_kv_tensor=None,
+    causal_plan=None,
+    band_plan=None,
+    all_square=0,
+    plan_off=-1,
+    plan_max_round=-1,
+    meta=None,
 ):
     """(cBlockIdx, roundId) 0-based → fusedIdx，空槽 -1。
 
@@ -2508,6 +2436,12 @@ def deter_lin_gidx(
             cu_kv_tensor,
             used_q_tensor,
             used_kv_tensor,
+            causal_plan,
+            band_plan,
+            all_square,
+            plan_off,
+            plan_max_round,
+            meta,
         )
     k = coreNum
     j = cBlockIdx + 1
@@ -2535,7 +2469,9 @@ def deter_lin_gidx(
                 )
                 fused = pack_fused(wg, xg, yg, b, n2, g, s1o, s2o, 0, 0)
     else:
-        r, col_parity = _split_round(roundId, deter_sq_max_round(constInfo, coreNum))
+        r, col_parity = _split_round(
+            roundId, pl.max(plan_max_round // 2, pl.astype(1, pl.DT_INT64))
+        )
         actual_m, actual_n, p, q, moff, noff = band_pq(
             s1o, map_n, constInfo.s1Token, constInfo.s2Token
         )

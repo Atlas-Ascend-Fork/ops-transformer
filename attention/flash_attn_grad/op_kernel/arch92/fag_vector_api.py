@@ -31,30 +31,32 @@ from fag_common import (
 # `vf` 由 parser 按语法识别(_call_parser.py: attrs[0] == "vf")，无需 import
 
 # ---- V1: softmaxGradFront  sfmg = rowsum(dy * y) ----
-# D 轴泛化：这两个 VF 恒定处理 128 列（一个 256B 16-bit 寄存器），D>128 由
-# fag_block_vec.process_vec1 按 128 列窗循环调用、逐窗累加，VF 本身与 D 无关。
+# AscendC-aligned full-D variants: y/dy are loaded once per row block, the VF
+# folds 128-column chunks in registers, and only one ReduceSum is written.
+# Chunk widths are runtime values (actual Dv), while the number of chunks is
+# fixed by the dv_align tiling key.
 
 
 @pl.vector_function
-def softmax_grad_front_row_vf(
+def softmax_grad_front_row_full_1(
     sfmg_ub,
     y_ub,
     dy_ub,
     srcM: pl.DT_INT64,
     rowShift: pl.DT_INT64,
     rowStride: pl.DT_INT64,
-    evenSize: pl.DT_INT64,
-    oddSize: pl.DT_INT64,
+    width: pl.DT_INT64,
 ):
-    """sfmg：Dv≤128，整行一次 128-16bit load，even/odd mask 盖真实宽度。"""
+    """Full-D sfmg for Dv<=128: one 128-lane load per row, one ReduceSum."""
     pregFullExe = vf.create_mask(pattern=pl.MaskPattern.ALL, dtype=pl.DT_FP32)
     pregFullExeB16 = vf.create_mask(pattern=pl.MaskPattern.ALL, dtype=input_dtype)
-    pregEven = vf.update_mask(evenSize, dtype=pl.DT_FP32)
-    pregOdd = vf.update_mask(oddSize, dtype=pl.DT_FP32)
+    pregEven = vf.update_mask((width + 1) // 2, dtype=pl.DT_FP32)
+    pregOdd = vf.update_mask(width // 2, dtype=pl.DT_FP32)
     aregSfmg = vf.unalign_reg_for_store()
     for m in pl.range(0, srcM):
-        vregYHalf = vf.load_align(y_ub, (m + rowShift) * rowStride)
-        vregDyHalf = vf.load_align(dy_ub, (m + rowShift) * rowStride)
+        base = (m + rowShift) * rowStride
+        vregYHalf = vf.load_align(y_ub, base)
+        vregDyHalf = vf.load_align(dy_ub, base)
         vregY = vf.astype(
             vregYHalf, pregFullExeB16, dtype=pl.DT_FP32, layout=pl.CastLayout.ZERO
         )
@@ -69,10 +71,221 @@ def softmax_grad_front_row_vf(
         )
         vregMul = vf.mul(vregDy, vregY, pregEven)
         vregMul2 = vf.mul(vregDy1, vregY1, pregOdd)
-        vregRed = vf.reduce_sum(vregMul, pregEven)
-        vregRed2 = vf.reduce_sum(vregMul2, pregOdd)
-        vregSum = vf.add(vregRed, vregRed2, pregFullExe)
-        vf.store_unalign(sfmg_ub, vregSum, aregSfmg, 1, post_update=True)
+        # AscendC adds even/odd element-wise, then does one ReduceSum.
+        vregSum = vf.add(vregMul, vregMul2, pregFullExe)
+        vregRed = vf.reduce_sum(vregSum, pregFullExe)
+        vf.store_unalign(sfmg_ub, vregRed, aregSfmg, 1, post_update=True)
+    vf.store_unalign_post(sfmg_ub, aregSfmg, 0, post_update=True)
+
+
+@pl.vector_function
+def softmax_grad_front_row_full_2(
+    sfmg_ub,
+    y_ub,
+    dy_ub,
+    srcM: pl.DT_INT64,
+    rowShift: pl.DT_INT64,
+    rowStride: pl.DT_INT64,
+    width0: pl.DT_INT64,
+    width1: pl.DT_INT64,
+):
+    """Full-D sfmg for 128 < Dv <= 256: two 128-column chunks, register add."""
+    pregFullExe = vf.create_mask(pattern=pl.MaskPattern.ALL, dtype=pl.DT_FP32)
+    pregFullExeB16 = vf.create_mask(pattern=pl.MaskPattern.ALL, dtype=input_dtype)
+    pregEven0 = vf.update_mask((width0 + 1) // 2, dtype=pl.DT_FP32)
+    pregOdd0 = vf.update_mask(width0 // 2, dtype=pl.DT_FP32)
+    pregEven1 = vf.update_mask((width1 + 1) // 2, dtype=pl.DT_FP32)
+    pregOdd1 = vf.update_mask(width1 // 2, dtype=pl.DT_FP32)
+    aregSfmg = vf.unalign_reg_for_store()
+    for m in pl.range(0, srcM):
+        base = (m + rowShift) * rowStride
+
+        vregYHalf0 = vf.load_align(y_ub, base)
+        vregDyHalf0 = vf.load_align(dy_ub, base)
+        vregY0 = vf.astype(
+            vregYHalf0, pregFullExeB16, dtype=pl.DT_FP32, layout=pl.CastLayout.ZERO
+        )
+        vregY1 = vf.astype(
+            vregYHalf0, pregFullExeB16, dtype=pl.DT_FP32, layout=pl.CastLayout.ONE
+        )
+        vregDy0 = vf.astype(
+            vregDyHalf0, pregFullExeB16, dtype=pl.DT_FP32, layout=pl.CastLayout.ZERO
+        )
+        vregDy1 = vf.astype(
+            vregDyHalf0, pregFullExeB16, dtype=pl.DT_FP32, layout=pl.CastLayout.ONE
+        )
+        vregMul0 = vf.mul(vregDy0, vregY0, pregEven0)
+        vregMul20 = vf.mul(vregDy1, vregY1, pregOdd0)
+        vregAcc0 = vf.add(vregMul0, vregMul20, pregFullExe)
+
+        vregYHalf1 = vf.load_align(y_ub, base + 128)
+        vregDyHalf1 = vf.load_align(dy_ub, base + 128)
+        vregY2 = vf.astype(
+            vregYHalf1, pregFullExeB16, dtype=pl.DT_FP32, layout=pl.CastLayout.ZERO
+        )
+        vregY3 = vf.astype(
+            vregYHalf1, pregFullExeB16, dtype=pl.DT_FP32, layout=pl.CastLayout.ONE
+        )
+        vregDy2 = vf.astype(
+            vregDyHalf1, pregFullExeB16, dtype=pl.DT_FP32, layout=pl.CastLayout.ZERO
+        )
+        vregDy3 = vf.astype(
+            vregDyHalf1, pregFullExeB16, dtype=pl.DT_FP32, layout=pl.CastLayout.ONE
+        )
+        vregMul1 = vf.mul(vregDy2, vregY2, pregEven1)
+        vregMul21 = vf.mul(vregDy3, vregY3, pregOdd1)
+        vregAcc1 = vf.add(vregMul1, vregMul21, pregFullExe)
+
+        vregAcc = vf.add(vregAcc0, vregAcc1, pregFullExe)
+        vregRed = vf.reduce_sum(vregAcc, pregFullExe)
+        vf.store_unalign(sfmg_ub, vregRed, aregSfmg, 1, post_update=True)
+    vf.store_unalign_post(sfmg_ub, aregSfmg, 0, post_update=True)
+
+
+@pl.vector_function
+def softmax_grad_front_row_full_6(
+    sfmg_ub,
+    y_ub,
+    dy_ub,
+    srcM: pl.DT_INT64,
+    rowShift: pl.DT_INT64,
+    rowStride: pl.DT_INT64,
+    dvSize: pl.DT_INT64,
+):
+    """Full-D sfmg for 256 < Dv <= 768, six 128-column chunks.
+
+    Mirrors AscendC's D=768 add tree:
+        (c0+c5) + ((c1+c2) + (c4+c3))
+    then one ReduceSum.
+    """
+    pregFullExe = vf.create_mask(pattern=pl.MaskPattern.ALL, dtype=pl.DT_FP32)
+    pregFullExeB16 = vf.create_mask(pattern=pl.MaskPattern.ALL, dtype=input_dtype)
+    w0 = pl.min(pl.max(dvSize, 0), 128)
+    w1 = pl.min(pl.max(dvSize - 128, 0), 128)
+    w2 = pl.min(pl.max(dvSize - 256, 0), 128)
+    w3 = pl.min(pl.max(dvSize - 384, 0), 128)
+    w4 = pl.min(pl.max(dvSize - 512, 0), 128)
+    w5 = pl.min(pl.max(dvSize - 640, 0), 128)
+    pregEven0 = vf.update_mask((w0 + 1) // 2, dtype=pl.DT_FP32)
+    pregOdd0 = vf.update_mask(w0 // 2, dtype=pl.DT_FP32)
+    pregEven1 = vf.update_mask((w1 + 1) // 2, dtype=pl.DT_FP32)
+    pregOdd1 = vf.update_mask(w1 // 2, dtype=pl.DT_FP32)
+    pregEven2 = vf.update_mask((w2 + 1) // 2, dtype=pl.DT_FP32)
+    pregOdd2 = vf.update_mask(w2 // 2, dtype=pl.DT_FP32)
+    pregEven3 = vf.update_mask((w3 + 1) // 2, dtype=pl.DT_FP32)
+    pregOdd3 = vf.update_mask(w3 // 2, dtype=pl.DT_FP32)
+    pregEven4 = vf.update_mask((w4 + 1) // 2, dtype=pl.DT_FP32)
+    pregOdd4 = vf.update_mask(w4 // 2, dtype=pl.DT_FP32)
+    pregEven5 = vf.update_mask((w5 + 1) // 2, dtype=pl.DT_FP32)
+    pregOdd5 = vf.update_mask(w5 // 2, dtype=pl.DT_FP32)
+    aregSfmg = vf.unalign_reg_for_store()
+
+    for m in pl.range(0, srcM):
+        base = (m + rowShift) * rowStride
+
+        yh0 = vf.load_align(y_ub, base)
+        dh0 = vf.load_align(dy_ub, base)
+        y0e = vf.astype(
+            yh0, pregFullExeB16, dtype=pl.DT_FP32, layout=pl.CastLayout.ZERO
+        )
+        y0o = vf.astype(yh0, pregFullExeB16, dtype=pl.DT_FP32, layout=pl.CastLayout.ONE)
+        d0e = vf.astype(
+            dh0, pregFullExeB16, dtype=pl.DT_FP32, layout=pl.CastLayout.ZERO
+        )
+        d0o = vf.astype(dh0, pregFullExeB16, dtype=pl.DT_FP32, layout=pl.CastLayout.ONE)
+        c0 = vf.add(
+            vf.mul(d0e, y0e, pregEven0),
+            vf.mul(d0o, y0o, pregOdd0),
+            pregFullExe,
+        )
+
+        yh1 = vf.load_align(y_ub, base + 128)
+        dh1 = vf.load_align(dy_ub, base + 128)
+        y1e = vf.astype(
+            yh1, pregFullExeB16, dtype=pl.DT_FP32, layout=pl.CastLayout.ZERO
+        )
+        y1o = vf.astype(yh1, pregFullExeB16, dtype=pl.DT_FP32, layout=pl.CastLayout.ONE)
+        d1e = vf.astype(
+            dh1, pregFullExeB16, dtype=pl.DT_FP32, layout=pl.CastLayout.ZERO
+        )
+        d1o = vf.astype(dh1, pregFullExeB16, dtype=pl.DT_FP32, layout=pl.CastLayout.ONE)
+        c1 = vf.add(
+            vf.mul(d1e, y1e, pregEven1),
+            vf.mul(d1o, y1o, pregOdd1),
+            pregFullExe,
+        )
+
+        yh2 = vf.load_align(y_ub, base + 256)
+        dh2 = vf.load_align(dy_ub, base + 256)
+        y2e = vf.astype(
+            yh2, pregFullExeB16, dtype=pl.DT_FP32, layout=pl.CastLayout.ZERO
+        )
+        y2o = vf.astype(yh2, pregFullExeB16, dtype=pl.DT_FP32, layout=pl.CastLayout.ONE)
+        d2e = vf.astype(
+            dh2, pregFullExeB16, dtype=pl.DT_FP32, layout=pl.CastLayout.ZERO
+        )
+        d2o = vf.astype(dh2, pregFullExeB16, dtype=pl.DT_FP32, layout=pl.CastLayout.ONE)
+        c2 = vf.add(
+            vf.mul(d2e, y2e, pregEven2),
+            vf.mul(d2o, y2o, pregOdd2),
+            pregFullExe,
+        )
+
+        yh3 = vf.load_align(y_ub, base + 384)
+        dh3 = vf.load_align(dy_ub, base + 384)
+        y3e = vf.astype(
+            yh3, pregFullExeB16, dtype=pl.DT_FP32, layout=pl.CastLayout.ZERO
+        )
+        y3o = vf.astype(yh3, pregFullExeB16, dtype=pl.DT_FP32, layout=pl.CastLayout.ONE)
+        d3e = vf.astype(
+            dh3, pregFullExeB16, dtype=pl.DT_FP32, layout=pl.CastLayout.ZERO
+        )
+        d3o = vf.astype(dh3, pregFullExeB16, dtype=pl.DT_FP32, layout=pl.CastLayout.ONE)
+        c3 = vf.add(
+            vf.mul(d3e, y3e, pregEven3),
+            vf.mul(d3o, y3o, pregOdd3),
+            pregFullExe,
+        )
+
+        yh4 = vf.load_align(y_ub, base + 512)
+        dh4 = vf.load_align(dy_ub, base + 512)
+        y4e = vf.astype(
+            yh4, pregFullExeB16, dtype=pl.DT_FP32, layout=pl.CastLayout.ZERO
+        )
+        y4o = vf.astype(yh4, pregFullExeB16, dtype=pl.DT_FP32, layout=pl.CastLayout.ONE)
+        d4e = vf.astype(
+            dh4, pregFullExeB16, dtype=pl.DT_FP32, layout=pl.CastLayout.ZERO
+        )
+        d4o = vf.astype(dh4, pregFullExeB16, dtype=pl.DT_FP32, layout=pl.CastLayout.ONE)
+        c4 = vf.add(
+            vf.mul(d4e, y4e, pregEven4),
+            vf.mul(d4o, y4o, pregOdd4),
+            pregFullExe,
+        )
+
+        yh5 = vf.load_align(y_ub, base + 640)
+        dh5 = vf.load_align(dy_ub, base + 640)
+        y5e = vf.astype(
+            yh5, pregFullExeB16, dtype=pl.DT_FP32, layout=pl.CastLayout.ZERO
+        )
+        y5o = vf.astype(yh5, pregFullExeB16, dtype=pl.DT_FP32, layout=pl.CastLayout.ONE)
+        d5e = vf.astype(
+            dh5, pregFullExeB16, dtype=pl.DT_FP32, layout=pl.CastLayout.ZERO
+        )
+        d5o = vf.astype(dh5, pregFullExeB16, dtype=pl.DT_FP32, layout=pl.CastLayout.ONE)
+        c5 = vf.add(
+            vf.mul(d5e, y5e, pregEven5),
+            vf.mul(d5o, y5o, pregOdd5),
+            pregFullExe,
+        )
+
+        add_temp = vf.add(c0, c5, pregFullExe)
+        add12 = vf.add(c1, c2, pregFullExe)
+        add43 = vf.add(c4, c3, pregFullExe)
+        add_mid = vf.add(add12, add43, pregFullExe)
+        vregAcc = vf.add(add_temp, add_mid, pregFullExe)
+        vregRed = vf.reduce_sum(vregAcc, pregFullExe)
+        vf.store_unalign(sfmg_ub, vregRed, aregSfmg, 1, post_update=True)
     vf.store_unalign_post(sfmg_ub, aregSfmg, 0, post_update=True)
 
 

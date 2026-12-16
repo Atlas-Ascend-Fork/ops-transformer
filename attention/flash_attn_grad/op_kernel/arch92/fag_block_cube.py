@@ -37,9 +37,12 @@ def load_kv_win_zn(dst, info, constInfo, winOff, full, pad):
     S2 尾块非 8 对齐时改读 host 的 pad 副本;pad 副本的 b/n2 是独立轴，
     所以用解码后的 boIdx/n2oIdx 而不是 BNSD 下会折叠的 idx0KV/idx2KV。
     """
-    if constInfo.s2pad != constInfo.s2Size:
+    if constInfo.needKvPad == 1:
         pl.load(
-            dst, pad, [info.boIdx, info.keyOffset, info.n2oIdx, winOff], order=[3, 1]
+            dst,
+            pad,
+            [info.boIdx, info.keyOffsetLocal, info.n2oIdx, winOff],
+            order=[3, 1],
         )
     else:
         pl.load(
@@ -49,11 +52,11 @@ def load_kv_win_zn(dst, info, constInfo, winOff, full, pad):
 
 def load_k_win_nz(dst, gm, info, constInfo, winOff):
     """768 档 MM3 的 B 侧:K 的一个 D 窗,NZ 视图 [S2, D]。"""
-    if constInfo.s2pad != constInfo.s2Size:
+    if constInfo.needKvPad == 1:
         pl.load(
             dst,
             gm.tensor_kpad,
-            [info.boIdx, info.keyOffset, info.n2oIdx, winOff],
+            [info.boIdx, info.keyOffsetLocal, info.n2oIdx, winOff],
             order=[1, 3],
         )
     else:

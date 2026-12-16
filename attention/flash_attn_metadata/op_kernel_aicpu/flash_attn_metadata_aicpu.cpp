@@ -159,6 +159,8 @@ uint32_t FlashAttnMetadataCpuKernel::Compute(CpuKernelContext& ctx)
         if (socVersion_.find("Ascend960") != std::string::npos) {
             KERNEL_CHECK_FALSE(GenFagMetadataArch92(splitRes.sectionNum), FA_KERNEL_STATUS_PARAM_INVALID,
                                "Generate arch92 FAG metadata failed!");
+            KERNEL_CHECK_FALSE(GenFagDeterMetadataArch92(), FA_KERNEL_STATUS_PARAM_INVALID,
+                               "Generate arch92 FAG deterministic metadata failed!");
         } else {
             InitFagParams();
             DoFagSparse();
@@ -254,6 +256,318 @@ bool FlashAttnMetadataCpuKernel::GenFagMetadataArch92(uint32_t sectionNum)
     fag_arch92::Write(params, split, layoutQ_ == "BNSD" ? FAG_INPUT_FORMAT_BN2GS2D : FAG_INPUT_FORMAT_BS2N2GD,
                       base + offset);
     base[HEAD_FAG_START_OFFSET_INDEX] = static_cast<FA_METADATA_T>(offset);
+    return true;
+}
+
+// arch92 (Ascend960) deterministic plan: same host-side scalars as AscendC
+// arch92 host tiling (deterPrefix0/1/2, deterPrefix, deterPrefixAlign,
+// deterMaxRound, coreDivide, deterPrefixStep, start/endNeedSyncRound,
+// separateDkOffset). Planning stays in the metadata operator; the FAG kernel
+// reads these fields directly instead of recomputing from cu_seqlens on device.
+// Written after the arch92 FAG suffix (fag_arch92::ELEMENTS), directory at
+// metadata[10]/[11]. Invalid/absent plan => kernel falls back to on-device calc.
+bool FlashAttnMetadataCpuKernel::GenFagDeterMetadataArch92()
+{
+    auto* metadata = static_cast<uint32_t*>(metadata_->GetData());
+    const uint64_t capacity = metadata_->GetDataSize() / sizeof(int32_t);
+    if (metadata == nullptr || capacity <= 11) {
+        return true;
+    }
+    metadata[10] = 0;
+    metadata[11] = 0;
+    const bool allTnd = (layoutQ_ == "TND" && layoutKv_ == "TND" && layoutOut_ == "TND");
+    if (numHeadsQ_ <= 0 || numHeadsKv_ <= 0 || numHeadsQ_ % numHeadsKv_ != 0) {
+        return true;
+    }
+    // FillAttenMaskInfo: window mask with both windows open is dense.
+    const int64_t effectiveMask = (maskMode_ == 4 && winLeft_ == -1 && winRight_ == -1) ? 0 : maskMode_;
+    if (effectiveMask != 0 && effectiveMask != 3 && effectiveMask != 4) {
+        return true;
+    }
+    auto present = [](Tensor* t) { return t != nullptr && t->GetData() != nullptr && t->NumElements() > 0; };
+    int64_t b = batchSize_;
+    int64_t maxQ = 0;
+    int64_t maxKv = 0;
+    int64_t totalQ = 0;
+    int64_t totalKv = 0;
+    fag_arch92::deter::Output deter;
+    if (allTnd) {
+        if (!present(cuSeqlensQ_) || !present(cuSeqlensKv_)) {
+            return true;
+        }
+        // arch92 ConfigureDeterMetadata returns before the host batch>2048 check,
+        // so large-B det=1 reaches the kernel. prefixStep keeps the sliced prefix
+        // arrays bounded, so only b>0 is required here.
+        if (b <= 0) {
+            return true;
+        }
+        const auto* cuQ = static_cast<const int32_t*>(cuSeqlensQ_->GetData());
+        const auto* cuKv = static_cast<const int32_t*>(cuSeqlensKv_->GetData());
+        if (cuQ == nullptr || cuKv == nullptr || cuQ[0] != 0 || cuKv[0] != 0) {
+            return true;
+        }
+        const std::vector<int64_t> usedQ =
+            present(sequsedQ_) ? GetTensorDataAsInt64(sequsedQ_) : std::vector<int64_t>{};
+        const std::vector<int64_t> usedKv =
+            present(sequsedKv_) ? GetTensorDataAsInt64(sequsedKv_) : std::vector<int64_t>{};
+        if ((!usedQ.empty() && static_cast<int64_t>(usedQ.size()) != b) ||
+            (!usedKv.empty() && static_cast<int64_t>(usedKv.size()) != b)) {
+            return true;
+        }
+        std::vector<int64_t> aq(static_cast<size_t>(b));
+        std::vector<int64_t> akv(static_cast<size_t>(b));
+        for (int64_t i = 0; i < b; ++i) {
+            const int64_t physQ = static_cast<int64_t>(cuQ[i + 1]) - static_cast<int64_t>(cuQ[i]);
+            const int64_t physKv = static_cast<int64_t>(cuKv[i + 1]) - static_cast<int64_t>(cuKv[i]);
+            if (physQ < 0 || physKv < 0) {
+                return true;
+            }
+            // Effective (seqused) lengths drive the deterministic grid, matching
+            // kernel tnd_sequence_length; packed cu still carries GM offsets.
+            const int64_t sq = usedQ.empty() ? physQ : usedQ[static_cast<size_t>(i)];
+            const int64_t sk = usedKv.empty() ? physKv : usedKv[static_cast<size_t>(i)];
+            if (sq < 0 || sk < 0) {
+                return true;
+            }
+            aq[static_cast<size_t>(i)] = sq;
+            akv[static_cast<size_t>(i)] = sk;
+            maxQ = std::max(maxQ, sq);
+            maxKv = std::max(maxKv, sk);
+            totalQ += sq;
+            totalKv += sk;
+        }
+        if (maxQ <= 0 || maxKv <= 0) {
+            return true;
+        }
+        // pypto arch92 has no BN2 template (Bn2FamilyFeasible returns false), so
+        // det=1 always routes to GS1S2 and needs the plan even for S<=128.
+        // Uniform TND without seqused has tndVariable==0: the kernel uses the
+        // non-TND closed-form mapper, so publish the non-TND bound there.
+        const bool uniformTnd = usedQ.empty() && usedKv.empty() && totalQ == b * maxQ && totalKv == b * maxKv;
+        if (uniformTnd) {
+            int64_t nt1 = fag_arch92::deter::kInt32Max;
+            int64_t nt2 = fag_arch92::deter::kInt32Max;
+            if (effectiveMask == 3) {
+                nt1 = fag_arch92::deter::kInt32Max + maxQ - maxKv;
+                nt2 = 0 - maxQ + maxKv;
+            } else if (effectiveMask == 4) {
+                nt1 = ((winLeft_ == -1) ? fag_arch92::deter::kInt32Max : winLeft_) + maxQ - maxKv;
+                nt2 = ((winRight_ == -1) ? fag_arch92::deter::kInt32Max : winRight_) - maxQ + maxKv;
+            }
+            fag_arch92::deter::NonTndParams params;
+            params.b = b;
+            params.n1 = numHeadsQ_;
+            params.n2 = numHeadsKv_;
+            params.g = numHeadsQ_ / numHeadsKv_;
+            params.aicNum = aicCoreNum_;
+            params.s1 = maxQ;
+            params.s2 = maxKv;
+            params.maskMode = effectiveMask;
+            params.s1Token = nt1;
+            params.s2Token = nt2;
+            fag_arch92::deter::NonTndRounds rounds;
+            if (!fag_arch92::deter::BuildNonTnd(params, rounds)) {
+                return true;
+            }
+            deter.s1Inner = fag_arch92::deter::kS1Inner;
+            deter.s2Inner = fag_arch92::deter::kS2Inner;
+            deter.s1CvRatio = fag_arch92::deter::kCvRatio;
+            deter.s2CvRatio = fag_arch92::deter::kCvRatio;
+            deter.s1Token = nt1;
+            deter.s2Token = nt2;
+            deter.deterType = rounds.deterType;
+            deter.sparseType = rounds.deterType == 2 ? 0 : (rounds.deterType == 3 ? 1 : 2);
+            deter.maxRound = rounds.maxRound;
+            deter.prefixStep = 1;
+            deter.s1Outer = rounds.s1Outer;
+            deter.s2Outer = rounds.s2Outer;
+        } else {
+            // ProcessTokensInfo for variable TND: mask 3 -> (INT32_MAX, 0); mask 4
+            // keeps window bounds (-1 means +inf); no mask -> both +inf.
+            int64_t s1Token = fag_arch92::deter::kInt32Max;
+            int64_t s2Token = fag_arch92::deter::kInt32Max;
+            if (effectiveMask == 3) {
+                s2Token = 0;
+            } else if (effectiveMask == 4) {
+                s1Token = (winLeft_ == -1) ? fag_arch92::deter::kInt32Max : winLeft_;
+                s2Token = (winRight_ == -1) ? fag_arch92::deter::kInt32Max : winRight_;
+            }
+            fag_arch92::deter::Params params;
+            params.aq = &aq;
+            params.akv = &akv;
+            params.n1 = numHeadsQ_;
+            params.n2 = numHeadsKv_;
+            params.aicNum = aicCoreNum_;
+            params.s1 = maxQ;
+            params.s2 = maxKv;
+            params.d = headDim_;
+            params.maskMode = effectiveMask;
+            params.s1Token = s1Token;
+            params.s2Token = s2Token;
+            params.isSparse = (effectiveMask == 3 || effectiveMask == 4);
+            if (!fag_arch92::deter::Build(params, deter)) {
+                return true;
+            }
+        }
+    } else {
+        // Non-TND: AscendC only publishes ``deterMaxRound`` on host (causal/band);
+        // pypto also needs the dense bound. Reproduce pypto's device bound here so
+        // the kernel can drop its copy. Lengths are seqused or uniform maxima.
+        if (b <= 0) {
+            return true;
+        }
+        const std::vector<int64_t> usedQ =
+            present(sequsedQ_) ? GetTensorDataAsInt64(sequsedQ_) : std::vector<int64_t>{};
+        const std::vector<int64_t> usedKv =
+            present(sequsedKv_) ? GetTensorDataAsInt64(sequsedKv_) : std::vector<int64_t>{};
+        int64_t s1 = maxSeqlenQ_;
+        int64_t s2 = maxSeqlenKv_;
+        if (!usedQ.empty()) {
+            if (static_cast<int64_t>(usedQ.size()) != b) {
+                return true;
+            }
+            if (s1 <= 0) {
+                s1 = *std::max_element(usedQ.begin(), usedQ.end());
+            }
+        }
+        if (!usedKv.empty()) {
+            if (static_cast<int64_t>(usedKv.size()) != b) {
+                return true;
+            }
+            if (s2 <= 0) {
+                s2 = *std::max_element(usedKv.begin(), usedKv.end());
+            }
+        }
+        if (s1 <= 0 || s2 <= 0) {
+            return true;
+        }
+        maxQ = s1;
+        maxKv = s2;
+        totalQ = usedQ.empty() ? b * s1 : std::accumulate(usedQ.begin(), usedQ.end(), static_cast<int64_t>(0));
+        totalKv = usedKv.empty() ? b * s2 : std::accumulate(usedKv.begin(), usedKv.end(), static_cast<int64_t>(0));
+        // pypto FagCorrectSparseTokens (non-TND, right aligned).
+        int64_t s1Token = fag_arch92::deter::kInt32Max;
+        int64_t s2Token = fag_arch92::deter::kInt32Max;
+        if (effectiveMask == 3) {
+            s1Token = fag_arch92::deter::kInt32Max + s1 - s2;
+            s2Token = 0 - s1 + s2;
+        } else if (effectiveMask == 4) {
+            s1Token = ((winLeft_ == -1) ? fag_arch92::deter::kInt32Max : winLeft_) + s1 - s2;
+            s2Token = ((winRight_ == -1) ? fag_arch92::deter::kInt32Max : winRight_) - s1 + s2;
+        }
+        fag_arch92::deter::NonTndParams params;
+        params.b = b;
+        params.n1 = numHeadsQ_;
+        params.n2 = numHeadsKv_;
+        params.g = numHeadsQ_ / numHeadsKv_;
+        params.aicNum = aicCoreNum_;
+        params.s1 = s1;
+        params.s2 = s2;
+        params.maskMode = effectiveMask;
+        params.s1Token = s1Token;
+        params.s2Token = s2Token;
+        fag_arch92::deter::NonTndRounds rounds;
+        if (!fag_arch92::deter::BuildNonTnd(params, rounds)) {
+            return true;
+        }
+        deter.s1Inner = fag_arch92::deter::kS1Inner;
+        deter.s2Inner = fag_arch92::deter::kS2Inner;
+        deter.s1CvRatio = fag_arch92::deter::kCvRatio;
+        deter.s2CvRatio = fag_arch92::deter::kCvRatio;
+        deter.s1Token = s1Token;
+        deter.s2Token = s2Token;
+        deter.deterType = rounds.deterType;
+        deter.sparseType = rounds.deterType == 2 ? 0 : (rounds.deterType == 3 ? 1 : 2);
+        deter.maxRound = rounds.maxRound;
+        deter.prefixStep = 1;
+        deter.s1Outer = rounds.s1Outer;
+        deter.s2Outer = rounds.s2Outer;
+    }
+
+    const uint64_t oldEnd =
+        static_cast<uint64_t>(metadata[HEAD_FAG_START_OFFSET_INDEX]) + static_cast<uint64_t>(fag_arch92::ELEMENTS);
+    const uint64_t off = (oldEnd + 15) / 16 * 16;
+    namespace fd = optiling::fag_deter;
+    if (off > UINT32_MAX || off > capacity || fd::METADATA_I32_WORDS > capacity - off) {
+        return true;
+    }
+
+    fd::PlanWords plan;
+    fd::InitializePlan(plan);
+    fd::At(plan, fd::Field::status) = static_cast<int64_t>(fd::PlanStatus::READY);
+    fd::At(plan, fd::Field::compiledFamily) = static_cast<int64_t>(fd::Split::BN2S2);
+    fd::At(plan, fd::Field::initialSplit) = static_cast<int64_t>(fd::Split::BN2S2);
+    fd::At(plan, fd::Field::logicalSplit) = static_cast<int64_t>(fd::Split::GS);
+    fd::At(plan, fd::Field::batch) = b;
+    fd::At(plan, fd::Field::totalQ) = totalQ;
+    fd::At(plan, fd::Field::totalKv) = totalKv;
+    fd::At(plan, fd::Field::maxQ) = maxQ;
+    fd::At(plan, fd::Field::maxKv) = maxKv;
+    fd::At(plan, fd::Field::headsQ) = numHeadsQ_;
+    fd::At(plan, fd::Field::headsKv) = numHeadsKv_;
+    fd::At(plan, fd::Field::dimQ) = headDim_;
+    fd::At(plan, fd::Field::dimV) = headDimV_;
+    fd::At(plan, fd::Field::alignQ) = (headDim_ + 63) / 64 * 64;
+    fd::At(plan, fd::Field::alignV) = (headDimV_ + 63) / 64 * 64;
+    fd::At(plan, fd::Field::supportedDtypeMask) = fd::SUPPORTED_DTYPE_MASK;
+    fd::At(plan, fd::Field::maskMode) = effectiveMask;
+    fd::At(plan, fd::Field::windowLeft) = winLeft_;
+    fd::At(plan, fd::Field::windowRight) = winRight_;
+    fd::At(plan, fd::Field::aicNum) = aicCoreNum_;
+    fd::At(plan, fd::Field::aivNum) = aivCoreNum_;
+    fd::At(plan, fd::Field::effectiveLayout) = allTnd ? FAG_INPUT_FORMAT_TND : 0;
+    fd::At(plan, fd::Field::sparseType) = deter.sparseType;
+    fd::At(plan, fd::Field::deterType) = deter.deterType;
+    fd::At(plan, fd::Field::s1Token) = deter.s1Token;
+    fd::At(plan, fd::Field::s2Token) = deter.s2Token;
+    fd::At(plan, fd::Field::s1Inner) = deter.s1Inner;
+    fd::At(plan, fd::Field::s2Inner) = deter.s2Inner;
+    fd::At(plan, fd::Field::s1CvRatio) = deter.s1CvRatio;
+    fd::At(plan, fd::Field::s2CvRatio) = deter.s2CvRatio;
+    fd::At(plan, fd::Field::scheduleKind) = deter.deterType;
+    fd::At(plan, fd::Field::coreDivide) = deter.coreDivide;
+    fd::At(plan, fd::Field::maxRound) = deter.maxRound;
+    fd::At(plan, fd::Field::prefixStep) = deter.prefixStep;
+    fd::At(plan, fd::Field::s1Outer) = deter.s1Outer;
+    fd::At(plan, fd::Field::s2Outer) = deter.s2Outer;
+    for (int64_t i = 0; i < fag_arch92::deter::kPrefixCapacity; ++i) {
+        fd::At(plan, fd::Field::deterPrefix, static_cast<size_t>(i)) = deter.prefix[i];
+        fd::At(plan, fd::Field::deterPrefixAlign, static_cast<size_t>(i)) = deter.prefixAlign[i];
+        fd::At(plan, fd::Field::deterPrefix0, static_cast<size_t>(i)) = deter.prefix0[i];
+        fd::At(plan, fd::Field::deterPrefix1, static_cast<size_t>(i)) = deter.prefix1[i];
+        fd::At(plan, fd::Field::deterPrefix2, static_cast<size_t>(i)) = deter.prefix2[i];
+    }
+
+    fd::MetadataWords wire{};
+    wire[0] = fd::METADATA_MAGIC;
+    wire[1] = fd::METADATA_VERSION;
+    wire[2] = static_cast<int64_t>(fd::METADATA_BYTES);
+    wire[4] = fd::PLAN_VERSION;
+    wire[5] = static_cast<int64_t>(fd::METADATA_ARRAY_WORDS);
+    wire[6] = static_cast<int64_t>(fd::METADATA_SCALAR_WORDS);
+    wire[7] = static_cast<int64_t>(fd::METADATA_BANK_COUNT);
+    wire[8] = static_cast<int64_t>(fd::METADATA_SINK_VARIANTS);
+    wire[9] = fd::SUPPORTED_DTYPE_MASK;
+    wire[10] = static_cast<int64_t>(fd::METADATA_BANK_WORDS);
+    for (size_t mask = 0; mask < fd::METADATA_BANK_COUNT; ++mask) {
+        if (mask != 0 && effectiveMask == 0) {
+            continue;
+        }
+        const size_t bank = fd::METADATA_HEADER_WORDS + mask * fd::METADATA_BANK_WORDS;
+        std::copy(plan.begin() + fd::METADATA_ARRAY_BEGIN, plan.begin() + fd::METADATA_ARRAY_END,
+                  wire.begin() + static_cast<std::ptrdiff_t>(bank));
+        for (size_t sink = 0; sink < fd::METADATA_SINK_VARIANTS; ++sink) {
+            const size_t scalar = bank + fd::METADATA_ARRAY_WORDS + sink * fd::METADATA_SCALAR_WORDS;
+            std::copy(plan.begin(), plan.begin() + fd::METADATA_ARRAY_BEGIN,
+                      wire.begin() + static_cast<std::ptrdiff_t>(scalar));
+            std::copy(plan.begin() + fd::METADATA_ARRAY_END, plan.end(),
+                      wire.begin() + static_cast<std::ptrdiff_t>(scalar + fd::METADATA_ARRAY_BEGIN));
+        }
+    }
+    wire[3] = static_cast<int64_t>(fd::PlanStatus::READY);
+    std::memcpy(metadata + off, wire.data(), fd::METADATA_BYTES);
+    metadata[10] = static_cast<uint32_t>(off);
+    metadata[11] = static_cast<uint32_t>(fd::METADATA_HEAD_MAGIC);
     return true;
 }
 
