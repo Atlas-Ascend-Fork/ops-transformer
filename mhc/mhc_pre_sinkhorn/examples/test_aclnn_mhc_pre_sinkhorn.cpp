@@ -9,6 +9,7 @@
  */
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -190,7 +191,7 @@ int CreateInputTensors(const std::vector<int64_t>& x_shape, const std::vector<in
                        Tensors& tensors)
 {
     std::vector<float> x_host_data(GetShapeSize(x_shape), 1.0f);
-    std::vector<float> phi_host_data(GetShapeSize(phi_shape), 1.0f);
+    std::vector<float> phi_host_data(GetShapeSize(phi_shape), 1.0f / std::sqrt(static_cast<float>(phi_shape[1])));
     std::vector<float> alpha_host_data(3, 1.0f);
     std::vector<float> bias_host_data(GetShapeSize(bias_shape), 1.0f);
 

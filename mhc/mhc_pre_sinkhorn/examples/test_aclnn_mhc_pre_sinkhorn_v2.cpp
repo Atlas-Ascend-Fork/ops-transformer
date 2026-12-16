@@ -254,36 +254,30 @@ int CreateOutputTensors(const std::vector<int64_t>& hin_shape, const std::vector
 
 void DestroyTensors(Tensors& tensors)
 {
-    aclDestroyTensor(tensors.x);
-    aclDestroyTensor(tensors.phi);
-    aclDestroyTensor(tensors.alpha);
-    aclDestroyTensor(tensors.bias);
-    aclDestroyTensor(tensors.premix);
-    aclDestroyTensor(tensors.hin);
-    aclDestroyTensor(tensors.h_post);
-    aclDestroyTensor(tensors.h_res);
-    aclDestroyTensor(tensors.h_pre);
-    aclDestroyTensor(tensors.hc_before_norm);
-    aclDestroyTensor(tensors.inv_rms);
-    aclDestroyTensor(tensors.sum_out);
-    aclDestroyTensor(tensors.norm_out);
+    aclTensor* list[] = {tensors.x,       tensors.phi,     tensors.alpha,   tensors.bias,  tensors.premix,
+                         tensors.hin,     tensors.h_post,  tensors.h_res,   tensors.h_pre, tensors.hc_before_norm,
+                         tensors.inv_rms, tensors.sum_out, tensors.norm_out};
+    for (aclTensor* item : list) {
+        if (item != nullptr) {
+            aclDestroyTensor(item);
+        }
+    }
 }
 
 void FreeDeviceMemory(Tensors& tensors)
 {
-    aclrtFree(tensors.x_addr);
-    aclrtFree(tensors.phi_addr);
-    aclrtFree(tensors.alpha_addr);
-    aclrtFree(tensors.bias_addr);
-    aclrtFree(tensors.premix_addr);
-    aclrtFree(tensors.hin_addr);
-    aclrtFree(tensors.h_post_addr);
-    aclrtFree(tensors.h_res_addr);
-    aclrtFree(tensors.h_pre_addr);
-    aclrtFree(tensors.hc_before_norm_addr);
-    aclrtFree(tensors.inv_rms_addr);
-    aclrtFree(tensors.sum_out_addr);
-    aclrtFree(tensors.norm_out_addr);
+    void* list[] = {tensors.x_addr,       tensors.phi_addr,
+                    tensors.alpha_addr,   tensors.bias_addr,
+                    tensors.premix_addr,  tensors.hin_addr,
+                    tensors.h_post_addr,  tensors.h_res_addr,
+                    tensors.h_pre_addr,   tensors.hc_before_norm_addr,
+                    tensors.inv_rms_addr, tensors.sum_out_addr,
+                    tensors.norm_out_addr};
+    for (void* item : list) {
+        if (item != nullptr) {
+            aclrtFree(item);
+        }
+    }
 }
 
 int main()
@@ -317,61 +311,89 @@ int main()
     std::vector<int64_t> sum_out_shape = {num_iters * 2, bs, seq_len, n};
     std::vector<int64_t> norm_out_shape = {num_iters * 2, bs, seq_len, n, n};
 
-    int ret = InitAcl(device_id, context, stream);
-    CHECK_RET(ret == 0, LOG_PRINT("InitAcl failed, error: %d\n", ret); return -1);
+    int ret = 0;
+    int exit_code = -1;
+    uint64_t workspace_size = 0;
+    void* workspace_addr = nullptr;
+    aclOpExecutor* executor = nullptr;
+    aclnnStatus aclnn_ret = ACL_SUCCESS;
 
+    // 初始化运行资源，任一步失败都跳转到cleanup统一释放。
+    ret = InitAcl(device_id, context, stream);
+    if (ret != 0) {
+        LOG_PRINT("InitAcl failed, error: %d\n", ret);
+        goto cleanup;
+    }
+
+    // x使用BF16，phi、alpha、bias使用FP32；随后分配八个输出Tensor。
     ret = CreateInputTensors(x_shape, phi_shape, alpha_shape, bias_shape, premix_shape, tensors);
-    CHECK_RET(ret == 0, return -1);
+    if (ret != 0) {
+        goto cleanup;
+    }
 
     ret = CreateOutputTensors(hin_shape, h_post_shape, h_res_shape, h_pre_shape, hc_before_norm_shape, inv_rms_shape,
                               sum_out_shape, norm_out_shape, tensors);
-    CHECK_RET(ret == 0, return -1);
+    if (ret != 0) {
+        goto cleanup;
+    }
 
-    uint64_t workspace_size = 0;
-    aclOpExecutor* executor = nullptr;
-
-    // V2 接口: 5 张量输入(含可选 premix) + 6 attr(含 enable_hf32), 8 输出。
-    // premix 非空时 hin 使用 premix 加权(替换内部 sinkhorn 权重 h_pre);
-    // premix 为 nullptr 时与 V1 行为一致(走 nullptr 即可, 本例展示 premix 用法)。
-    aclnnStatus aclnn_ret = aclnnMhcPreSinkhornV2GetWorkspaceSize(
+    // 第一段接口：校验入参，获取workspace大小和执行器。
+    aclnn_ret = aclnnMhcPreSinkhornV2GetWorkspaceSize(
         tensors.x, tensors.phi, tensors.alpha, tensors.bias, tensors.premix, hc_mult, num_iters, hc_eps, norm_eps,
         need_backward, enable_hf32, tensors.hin, tensors.h_post, tensors.h_res, tensors.h_pre, tensors.hc_before_norm,
         tensors.inv_rms, tensors.sum_out, tensors.norm_out, &workspace_size, &executor);
-    CHECK_RET(aclnn_ret == ACL_SUCCESS,
-              LOG_PRINT("aclnnMhcPreSinkhornV2GetWorkspaceSize failed, error: %d\n", aclnn_ret);
-              FreeDeviceMemory(tensors); DestroyTensors(tensors); return -1);
-
-    void* workspace_addr = nullptr;
-    if (workspace_size > 0) {
-        aclError acl_ret = aclrtMalloc(&workspace_addr, workspace_size, ACL_MEM_MALLOC_HUGE_FIRST);
-        CHECK_RET(acl_ret == ACL_SUCCESS, LOG_PRINT("allocate workspace failed, error: %d\n", acl_ret);
-                  FreeDeviceMemory(tensors); DestroyTensors(tensors); return -1);
+    if (aclnn_ret != ACL_SUCCESS) {
+        LOG_PRINT("aclnnMhcPreSinkhornV2GetWorkspaceSize failed, error: %d\n", aclnn_ret);
+        goto cleanup;
     }
 
+    // 根据第一段接口返回的大小申请Device workspace。
+    if (workspace_size > 0) {
+        ret = aclrtMalloc(&workspace_addr, workspace_size, ACL_MEM_MALLOC_HUGE_FIRST);
+        if (ret != ACL_SUCCESS) {
+            LOG_PRINT("aclrtMalloc workspace failed, error: %d\n", ret);
+            goto cleanup;
+        }
+    }
+
+    // 第二段接口：执行计算并同步Stream，等待计算完成。
     aclnn_ret = aclnnMhcPreSinkhornV2(workspace_addr, workspace_size, executor, stream);
-    CHECK_RET(aclnn_ret == ACL_SUCCESS, LOG_PRINT("aclnnMhcPreSinkhornV2 failed, error: %d\n", aclnn_ret);
-              FreeDeviceMemory(tensors); DestroyTensors(tensors); return -1);
+    if (aclnn_ret != ACL_SUCCESS) {
+        LOG_PRINT("aclnnMhcPreSinkhornV2 failed, error: %d\n", aclnn_ret);
+        goto cleanup;
+    }
 
-    aclError acl_ret = aclrtSynchronizeStream(stream);
-    CHECK_RET(acl_ret == ACL_SUCCESS, LOG_PRINT("aclrtSynchronizeStream failed, error: %d\n", acl_ret);
-              FreeDeviceMemory(tensors); DestroyTensors(tensors); return -1);
+    ret = aclrtSynchronizeStream(stream);
+    if (ret != ACL_SUCCESS) {
+        LOG_PRINT("aclrtSynchronizeStream failed, error: %d\n", ret);
+        goto cleanup;
+    }
 
+    exit_code = 0;
+    LOG_PRINT("MhcPreSinkhornV2 compute success!\n");
     PrintTensorDataBfloat16(hin_shape, tensors.hin_addr);
     PrintTensorDataFloat(h_post_shape, tensors.h_post_addr);
     PrintTensorDataFloat(h_res_shape, tensors.h_res_addr);
     PrintTensorDataFloat(h_pre_shape, tensors.h_pre_addr);
 
-    if (workspace_size > 0) {
-        (void)aclrtFree(workspace_addr);
-    }
-    FreeDeviceMemory(tensors);
+cleanup:
+    // 释放Tensor描述、Device内存、workspace及ACL运行资源。
     DestroyTensors(tensors);
-
-    acl_ret = aclrtDestroyStream(stream);
-    CHECK_RET(acl_ret == ACL_SUCCESS, LOG_PRINT("destroy stream failed, error: %d\n", acl_ret); return -1);
-    acl_ret = aclrtDestroyContext(context);
-    CHECK_RET(acl_ret == ACL_SUCCESS, LOG_PRINT("destroy context failed, error: %d\n", acl_ret); return -1);
-    (void)aclFinalize();
-
-    return 0;
+    FreeDeviceMemory(tensors);
+    if (workspace_addr != nullptr) {
+        aclrtFree(workspace_addr);
+    }
+    if (stream != nullptr) {
+        aclrtDestroyStream(stream);
+    }
+    if (context != nullptr) {
+        aclrtDestroyContext(context);
+    }
+    aclrtResetDevice(device_id);
+    aclFinalize();
+    if (exit_code == 0) {
+        LOG_PRINT("All resources released successfully!\n");
+        return 0;
+    }
+    return -1;
 }

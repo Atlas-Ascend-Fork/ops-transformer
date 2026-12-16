@@ -34,6 +34,7 @@ __spec__ = {
     "torch.ops.cann_ops_transformer.mhc_pre_sinkhorn": "MhcPreSinkhornE2ETestSpec",
 }
 
+
 __input__ = {
     "aclnn": {
         "aclnnMhcPreSinkhorn": "aclnn_mhc_pre_sinkhorn_input",
@@ -88,8 +89,9 @@ def _to_output(value, template, use_torch=False):
 
 
 def _sigmoid(value):
-    value = np.clip(value, -80.0, 80.0)
-    return 1.0 / (1.0 + np.exp(-value))
+    import torch
+
+    return 1.0 / (1.0 + torch.exp(-torch.clamp(value, -80.0, 80.0)))
 
 
 def _fill_tensor(tensor, value):
@@ -139,6 +141,23 @@ def _restore_tnd_outputs(outputs, is_tnd):
     return [value[0] for value in outputs[:6]] + [value[:, 0] for value in outputs[6:]]
 
 
+def _torch_dtype_of(np_dtype):
+    import torch
+
+    return torch.float64 if np_dtype == np.float64 else torch.float32
+
+
+def _as_torch_tensor(array, np_dtype):
+    """numpy（含 ml_dtypes bfloat16 / 原始 V2 载体）→ torch，按参考 dtype 升档。"""
+    import torch
+
+    target = _torch_dtype_of(np_dtype)
+    array = np.ascontiguousarray(np.asarray(array))
+    if array.dtype.kind == "V" and array.dtype.itemsize == 2:
+        return torch.from_numpy(array.view(np.uint16)).view(torch.bfloat16).to(target)
+    return torch.from_numpy(array).to(target)
+
+
 def _compute(
     x,
     phi,
@@ -151,6 +170,8 @@ def _compute(
     need_backward=True,
     pre_mix=None,
 ):
+    import torch
+
     x_np = _to_numpy(x)
     x_dtype = x_np.dtype
     phi_np = _to_numpy(phi)
@@ -159,25 +180,32 @@ def _compute(
     mix_np = _to_numpy(pre_mix)
 
     dtype = _compute_dtype(x_np, phi_np, alpha_np, bias_np, mix_np)
-    x_c = x_np.astype(dtype, copy=False)
-    is_tnd = x_c.ndim == 3
+    if x_np.ndim not in (3, 4):
+        raise ValueError(f"x must be rank 3 or 4, got {x_np.ndim}")
+    is_tnd = x_np.ndim == 3
+
+    x_c = _as_torch_tensor(x_np, dtype)
     if is_tnd:
         x_c = x_c[None, ...]
-    if x_c.ndim != 4:
-        raise ValueError(f"x must be rank 3 or 4, got {x_c.ndim}")
+    phi_c = _as_torch_tensor(phi_np, dtype)
+    alpha_c = _as_torch_tensor(alpha_np, dtype)
+    bias_c = _as_torch_tensor(bias_np, dtype)
 
-    phi_c = phi_np.astype(dtype, copy=False)
-    alpha_c = alpha_np.astype(dtype, copy=False)
-    bias_c = bias_np.astype(dtype, copy=False)
-    batch_shape = x_c.shape[:2]
-    d = x_c.shape[-1]
+    batch_shape = tuple(x_c.shape[:2])
+    d = int(x_c.shape[-1])
     flat_x = x_c.reshape(*batch_shape, hc_mult * d)
+    norm_eps_t = torch.as_tensor(float(norm_eps), dtype=x_c.dtype)
+    hc_eps_t = torch.as_tensor(float(hc_eps), dtype=x_c.dtype)
 
-    inv_rms = 1.0 / np.sqrt(np.mean(flat_x * flat_x, axis=-1, keepdims=True) + norm_eps)
-    hc_before_norm = np.matmul(flat_x, phi_c.T)
+    inv_rms = 1.0 / torch.sqrt(
+        torch.mean(flat_x * flat_x, dim=-1, keepdim=True) + norm_eps_t
+    )
+    hc_before_norm = flat_x @ phi_c.transpose(0, 1)
     normalized = hc_before_norm * inv_rms
 
-    h_pre = _sigmoid(normalized[..., :hc_mult] * alpha_c[0] + bias_c[:hc_mult]) + hc_eps
+    h_pre = (
+        _sigmoid(normalized[..., :hc_mult] * alpha_c[0] + bias_c[:hc_mult]) + hc_eps_t
+    )
     h_post = 2.0 * _sigmoid(
         normalized[..., hc_mult : 2 * hc_mult] * alpha_c[1]
         + bias_c[hc_mult : 2 * hc_mult]
@@ -186,50 +214,70 @@ def _compute(
         normalized[..., 2 * hc_mult :] * alpha_c[2] + bias_c[2 * hc_mult :]
     ).reshape(*batch_shape, hc_mult, hc_mult)
 
-    sum_out = np.empty((2 * num_iters, *batch_shape, hc_mult), dtype=dtype)
-    norm_out = np.empty((2 * num_iters, *batch_shape, hc_mult, hc_mult), dtype=dtype)
-    row_max = np.max(residual_logits, axis=-1, keepdims=True)
-    row_exp = np.exp(residual_logits - row_max)
-    row_sum = np.sum(row_exp, axis=-1)
-    sum_out[0] = row_sum + hc_eps
-    current = row_exp / row_sum[..., None] + hc_eps
+    sum_out = torch.empty((2 * num_iters, *batch_shape, hc_mult), dtype=x_c.dtype)
+    norm_out = torch.empty(
+        (2 * num_iters, *batch_shape, hc_mult, hc_mult), dtype=x_c.dtype
+    )
+    row_max = torch.max(residual_logits, dim=-1, keepdim=True).values
+    row_exp = torch.exp(residual_logits - row_max)
+    row_sum = torch.sum(row_exp, dim=-1)
+    sum_out[0] = row_sum + hc_eps_t
+    current = row_exp / row_sum[..., None] + hc_eps_t
     norm_out[0] = current
 
     if num_iters > 0:
-        column_sum = np.sum(current, axis=-2)
-        sum_out[1] = column_sum + hc_eps
-        current = current / (column_sum[..., None, :] + hc_eps)
+        column_sum = torch.sum(current, dim=-2)
+        sum_out[1] = column_sum + hc_eps_t
+        current = current / (column_sum[..., None, :] + hc_eps_t)
         norm_out[1] = current
 
     for iteration in range(1, num_iters):
-        row_sum = np.sum(current, axis=-1)
-        sum_out[2 * iteration] = row_sum + hc_eps
-        current = current / (row_sum[..., :, None] + hc_eps)
+        row_sum = torch.sum(current, dim=-1)
+        sum_out[2 * iteration] = row_sum + hc_eps_t
+        current = current / (row_sum[..., :, None] + hc_eps_t)
         norm_out[2 * iteration] = current
-        column_sum = np.sum(current, axis=-2)
-        sum_out[2 * iteration + 1] = column_sum + hc_eps
-        current = current / (column_sum[..., None, :] + hc_eps)
+        column_sum = torch.sum(current, dim=-2)
+        sum_out[2 * iteration + 1] = column_sum + hc_eps_t
+        current = current / (column_sum[..., None, :] + hc_eps_t)
         norm_out[2 * iteration + 1] = current
 
     h_res = current.reshape(*batch_shape, hc_mult * hc_mult)
     if mix_np is None:
-        hin = np.sum(x_c * h_pre[..., :, None], axis=-2)
+        hin_t = torch.sum(x_c * h_pre[..., :, None], dim=-2)
     else:
-        mix_c = mix_np.astype(dtype, copy=False)
+        mix_c = _as_torch_tensor(mix_np, dtype)
         if is_tnd:
             mix_c = mix_c[None, ...]
-        hin = np.sum(x_c * mix_c[..., :, None], axis=-2)
+        hin_t = torch.sum(x_c * mix_c[..., :, None], dim=-2)
+
     # 输入为低精度（未抬档）时按语义 dtype 返回；抬档（cross_check）场景保持高精度。
     if x_dtype.itemsize <= 2:
-        if x_dtype.name == "bfloat16" and numpy_bfloat16 is not None:
-            hin = hin.astype(numpy_bfloat16())
-        else:
-            hin = hin.astype(x_dtype, copy=False)
+        target_dtype = (
+            numpy_bfloat16()
+            if (x_dtype.name == "bfloat16" and numpy_bfloat16 is not None)
+            else x_dtype
+        )
+        hin = hin_t.to(torch.float32).numpy().astype(target_dtype)
     elif x_dtype.itemsize == dtype.itemsize:
-        hin = hin.astype(x_dtype, copy=False)
+        hin = hin_t.to(_torch_dtype_of(dtype)).numpy()
+    else:
+        # x 为 fp32、cross_check 抬档到 fp64：与旧实现一致，保持高精度结果。
+        hin = hin_t.to(torch.float64).numpy()
+
+    def _np(tensor):
+        return tensor.detach().cpu().numpy()
 
     outputs = _restore_tnd_outputs(
-        [hin, h_post, h_res, h_pre, hc_before_norm, inv_rms, sum_out, norm_out],
+        [
+            hin,
+            _np(h_post),
+            _np(h_res),
+            _np(h_pre),
+            _np(hc_before_norm),
+            _np(inv_rms),
+            _np(sum_out),
+            _np(norm_out),
+        ],
         is_tnd,
     )
     if not need_backward:
@@ -413,7 +461,7 @@ def aclnn_mhc_pre_sinkhorn_v2_golden(
     phi,
     alpha,
     bias,
-    preMix,
+    premix,
     hcMult,
     numIters,
     hcEps,
@@ -433,7 +481,7 @@ def aclnn_mhc_pre_sinkhorn_v2_golden(
     # NumPy remains the high-precision golden in both Cube precision modes.
     del enableHf32
     use_torch = kwargs.get("use_torch", False)
-    has_pre_mix = preMix is not None
+    has_pre_mix = premix is not None
     need_backward = bool(needBackward)
     result = list(
         _compute(
@@ -446,7 +494,7 @@ def aclnn_mhc_pre_sinkhorn_v2_golden(
             float(hcEps),
             float(normEps),
             True,
-            preMix,
+            premix,
         )
     )
     if not need_backward:
@@ -471,7 +519,7 @@ def aclnn_mhc_pre_sinkhorn_v2_input(
     phi,
     alpha,
     bias,
-    preMix,
+    premix,
     hcMult,
     numIters,
     hcEps,
@@ -491,8 +539,8 @@ def aclnn_mhc_pre_sinkhorn_v2_input(
     del numIters, hcEps, normEps, needBackward, enableHf32, hin, hPost, hRes
     del hPre, hcBeforeNorm, invRms, sumOut, normOut, kwargs
     _set_stable_inputs(x, phi, alpha, bias, int(hcMult))
-    if preMix is not None:
-        _fill_tensor(preMix, 1.0 / float(hcMult))
+    if premix is not None:
+        _fill_tensor(premix, 1.0 / float(hcMult))
 
 
 # ============================================================================
@@ -735,7 +783,7 @@ class MhcPreSinkhornAclnnTorchImpl:
 
 
 class MhcPreSinkhornV2AclnnTorchImpl:
-    """aclnnMhcPreSinkhornV2 cross_check reference（含可选 preMix）。"""
+    """aclnnMhcPreSinkhornV2 cross_check reference（含可选 premix）。"""
 
     def __call__(
         self,
@@ -743,7 +791,7 @@ class MhcPreSinkhornV2AclnnTorchImpl:
         phi,
         alpha,
         bias,
-        preMix,
+        premix,
         hcMult,
         numIters,
         hcEps,
@@ -762,7 +810,7 @@ class MhcPreSinkhornV2AclnnTorchImpl:
             int(numIters),
             float(hcEps),
             float(normEps),
-            preMix,
+            premix,
             enable_hf32=bool(enableHf32),
         )
 

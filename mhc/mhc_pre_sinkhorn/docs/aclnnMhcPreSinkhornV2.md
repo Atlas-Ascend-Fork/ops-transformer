@@ -39,13 +39,13 @@
   $$
   \begin{aligned}
   D &= n \cdot c,\quad z = \mathrm{flatten}(x,\ \text{最后两维})\\
-  \mathbf{invRms} &= \left(\frac{1}{D}\sum_{j=0}^{D-1} z_j^2 + \epsilon\right)^{-\frac{1}{2}}\\
+  \mathbf{invRms} &= \left(\frac{1}{D}\sum_{j=0}^{D-1} z_j^2 + \epsilon_{norm}\right)^{-\frac{1}{2}}\\
   \hat{z} &= z \cdot \mathbf{invRms}\\
   \mathbf{hcBeforeNorm} &= z\varphi^{\mathsf{T}},\quad \mathbf{normalized} = \mathbf{hcBeforeNorm}\cdot\mathbf{invRms} = \hat{z}\varphi^{\mathsf{T}}\\
-  H^{pre}_l &= \alpha^{pre}_{l} ·(\hat{z}(\varphi^{pre}_{l})^{\mathsf{T}}) + b^{pre}_{l}\\
+  p^{pre}_l &= \alpha^{pre}_{l} ·(\hat{z}(\varphi^{pre}_{l})^{\mathsf{T}}) + b^{pre}_{l}\\
   H^{post}_l &= \alpha^{post}_{l} ·(\hat{z}(\varphi^{post}_{l})^{\mathsf{T}}) + b^{post}_{l}\\
   H^{res}_l &= \alpha^{res}_{l} ·(\hat{z}(\varphi^{res}_{l})^{\mathsf{T}}) + b^{res}_{l}\\
-  H^{pre}_l &= \sigma (H^{pre}_{l})\\
+  H^{pre}_l &= \sigma (p^{pre}_{l}) + \epsilon_{hc}\\
   H^{post}_l &= 2\sigma (H^{post}_{l})\\
   h_{in} &=\vec{x_{l}}H^{pre}_l
   \end{aligned}
@@ -63,8 +63,8 @@
 
     $$
     \begin{aligned}
-        {normOut}[0] &= \text{softmax}({H^{res}_l}, \dim=-1) + \epsilon, \\
-        {sumOut}[1] &= \sum_{\dim=-2,\text{keepdim}=\text{True}} {normOut}[0] + \epsilon, \\
+        {normOut}[0] &= \text{softmax}({H^{res}_l}, \dim=-1) + \epsilon_{hc}, \\
+        {sumOut}[1] &= \sum_{\dim=-2,\text{keepdim}=\text{True}} {normOut}[0] + \epsilon_{hc}, \\
         {normOut}[1] &= \frac{{normOut}[0]}{{sumOut}[1]}, \\
     \end{aligned}
     $$
@@ -73,9 +73,9 @@
 
     $$
     \begin{aligned}
-        {sumOut}[2i] &= \sum_{\dim=-1,\text{keepdim}=\text{True}} {normOut}[2i-1] + \epsilon, \\
+        {sumOut}[2i] &= \sum_{\dim=-1,\text{keepdim}=\text{True}} {normOut}[2i-1] + \epsilon_{hc}, \\
         {normOut}[2i] &= \frac{{normOut}[2i-1]}{{sumOut}[2i]}, \\
-        {sumOut}[2i+1] &= \sum_{\dim=-2,\text{keepdim}=\text{True}} {normOut}[2i] + \epsilon, \\
+        {sumOut}[2i+1] &= \sum_{\dim=-2,\text{keepdim}=\text{True}} {normOut}[2i] + \epsilon_{hc}, \\
         {normOut}[2i+1] &= \frac{{normOut}[2i]}{{sumOut}[2i+1]}, \\
     \end{aligned}
     $$
@@ -95,7 +95,8 @@
     | 符号                                       | 含义                                              |
     | ------------------------------------------ | ------------------------------------------------- |
     | $x$                               | 输入张量（mHC层的$\mathbf{H}'_{\text{res}}$矩阵） |
-    | $\epsilon$                                 | 防除零参数（对应入参`eps`）                       |
+    | $\epsilon_{norm}$                           | RmsNorm的防除零参数，对应入参`normEps`             |
+    | $\epsilon_{hc}$                             | $H^{pre}_l$的sigmoid后偏移量及Sinkhorn归一化稳定项，对应入参`hcEps` |
     | $\text{softmax}(\cdot, \dim=-1)$           | 在最后一维执行softmax归一化                       |
     | $\sum_{\dim=d,\text{keepdim}=\text{True}}$ | 在指定维度$d$上求和并保持维度                     |
     | ${normOut}[k]$                      | 第$k$步归一化中间结果                             |
@@ -178,7 +179,7 @@ aclnnStatus aclnnMhcPreSinkhornV2(
     <tr>
       <td>phi（const aclTensor*）</td>
       <td>输入</td>
-      <td>mHC的参数矩阵。</td>
+      <td>mHC的参数矩阵。沿第0维依次拆分：phi[0:n]对应pre投影，phi[n:2n]对应post投影，phi[2n:n²+2n]对应res投影。</td>
       <td><ul><li>不支持空Tensor。</li><li>shape支持(n * n + 2 * n, n * c)。</li></ul></td>
       <td>FLOAT32</td>
       <td>ND</td>
@@ -188,7 +189,7 @@ aclnnStatus aclnnMhcPreSinkhornV2(
     <tr>
       <td>alpha（const aclTensor*）</td>
       <td>输入</td>
-      <td>mHC的缩放参数。</td>
+      <td>mHC的缩放参数。alpha[0]、alpha[1]、alpha[2]分别对应pre、post、res投影。</td>
       <td><ul><li>不支持空Tensor。</li><li>shape支持(3)。</li></ul></td>
       <td>FLOAT32</td>
       <td>ND</td>
@@ -198,7 +199,7 @@ aclnnStatus aclnnMhcPreSinkhornV2(
     <tr>
       <td>bias（const aclTensor*）</td>
       <td>输入</td>
-      <td>mHC的bias参数。</td>
+      <td>mHC的bias参数。bias[0:n]、bias[n:2n]、bias[2n:n²+2n]分别对应pre、post、res投影。</td>
       <td><ul><li>不支持空Tensor。</li><li>shape支持(n * n + 2 * n)。</li></ul></td>
       <td>FLOAT32</td>
       <td>ND</td>
@@ -279,7 +280,7 @@ aclnnStatus aclnnMhcPreSinkhornV2(
       <td>hin（aclTensor*）</td>
       <td>输出</td>
       <td>输出的hin作为Atten/MLP层的输入。</td>
-      <td><ul><li>不支持空Tensor。</li><li>shape支持(bs, seq_len, c)、(t, c)。</li></ul></td>
+      <td><ul><li>对象指针不可为nullptr。仅当x的B、S或T为0时支持空Tensor，且shape与x的零维度一致；其他场景不支持空Tensor。</li><li>shape支持(bs, seq_len, c)、(t, c)。</li></ul></td>
       <td>FLOAT16、BFLOAT16</td>
       <td>ND</td>
       <td>2-3</td>
@@ -289,7 +290,7 @@ aclnnStatus aclnnMhcPreSinkhornV2(
       <td>hPost（aclTensor*）</td>
       <td>输出</td>
       <td>输出的mHC的hPost变换矩阵。</td>
-      <td><ul><li>不支持空Tensor。</li><li>shape支持(bs, seq_len, n)、(t, n)。</li></ul></td>
+      <td><ul><li>对象指针不可为nullptr。仅当x的B、S或T为0时支持空Tensor，且shape与x的零维度一致；其他场景不支持空Tensor。</li><li>shape支持(bs, seq_len, n)、(t, n)。</li></ul></td>
       <td>FLOAT32</td>
       <td>ND</td>
       <td>2-3</td>
@@ -299,7 +300,7 @@ aclnnStatus aclnnMhcPreSinkhornV2(
       <td>hRes（aclTensor*）</td>
       <td>输出</td>
       <td>输出的mHC的hRes变换矩阵。</td>
-      <td><ul><li>不支持空Tensor。</li><li>shape支持(bs, seq_len, n * n)、(t, n * n)。</li></ul></td>
+      <td><ul><li>对象指针不可为nullptr。仅当x的B、S或T为0时支持空Tensor，且shape与x的零维度一致；其他场景不支持空Tensor。</li><li>shape支持(bs, seq_len, n * n)、(t, n * n)。</li></ul></td>
       <td>FLOAT32</td>
       <td>ND</td>
       <td>2-3</td>
@@ -309,7 +310,7 @@ aclnnStatus aclnnMhcPreSinkhornV2(
       <td>hPre（aclTensor*）</td>
       <td>输出</td>
       <td>needBackward为true或传入premix时输出，做完sigmoid计算之后的hPre矩阵。</td>
-      <td><ul><li>不可传入nullptr，不支持空Tensor。</li><li>当needBackward为false且未传入premix时，输出内容无效，不保证被写入，不得读取或用于反向计算；传入premix时，即使needBackward为false也输出有效值。</li><li>shape支持(bs, seq_len, n)、(t, n)。</li></ul></td>
+      <td><ul><li>对象指针不可为nullptr。</li><li>当needBackward为false且未传入premix时，可使用包含0个元素的非空描述符（如shape=(0)）；输出内容无效，不得读取或用于反向计算。传入premix时，即使needBackward为false也须使用完整shape，并输出有效值。</li><li>shape支持(bs, seq_len, n)、(t, n)。</li></ul></td>
       <td>FLOAT32</td>
       <td>ND</td>
       <td>2-3</td>
@@ -319,7 +320,7 @@ aclnnStatus aclnnMhcPreSinkhornV2(
       <td>hcBeforeNorm（aclTensor*）</td>
       <td>输出</td>
       <td>需要反向时输出，x与phi矩阵乘的结果。</td>
-      <td><ul><li>不可传入nullptr，不支持空Tensor。</li><li>当needBackward为false时，输出内容无效，不保证被写入，不得读取或用于反向计算。</li><li>shape支持(bs, seq_len, n*n + 2*n)、(t, n*n + 2*n)。</li></ul></td>
+      <td><ul><li>对象指针不可为nullptr。当needBackward为false时，可使用包含0个元素的非空描述符（如shape=(0)）。</li><li>当needBackward为false时，输出内容无效，不保证被写入，不得读取或用于反向计算。</li><li>shape支持(bs, seq_len, n*n + 2*n)、(t, n*n + 2*n)。</li></ul></td>
       <td>FLOAT32</td>
       <td>ND</td>
       <td>2-3</td>
@@ -329,7 +330,7 @@ aclnnStatus aclnnMhcPreSinkhornV2(
       <td>invRms（aclTensor*）</td>
       <td>输出</td>
       <td>需要反向时输出，RmsNorm计算得到的1/r。</td>
-      <td><ul><li>不可传入nullptr，不支持空Tensor。</li><li>当needBackward为false时，输出内容无效，不保证被写入，不得读取或用于反向计算。</li><li>shape支持(bs, seq_len, 1)、(t, 1)。</li></ul></td>
+      <td><ul><li>对象指针不可为nullptr。当needBackward为false时，可使用包含0个元素的非空描述符（如shape=(0)）。</li><li>当needBackward为false时，输出内容无效，不保证被写入，不得读取或用于反向计算。</li><li>shape支持(bs, seq_len, 1)、(t, 1)。</li></ul></td>
       <td>FLOAT32</td>
       <td>ND</td>
       <td>2-3</td>
@@ -339,7 +340,7 @@ aclnnStatus aclnnMhcPreSinkhornV2(
       <td>sumOut（aclTensor*）</td>
       <td>输出</td>
       <td>需要反向时输出，每一次迭代的colSum/rowSum结果。</td>
-      <td><ul><li>不可传入nullptr，不支持空Tensor。</li><li>当needBackward为false时，输出内容无效，不保证被写入，不得读取或用于反向计算。</li><li>shape支持(sk_iter_count * 2, bs, seq_len, n)、(sk_iter_count * 2, t, n)。</li></ul></td>
+      <td><ul><li>对象指针不可为nullptr。当needBackward为false时，可使用包含0个元素的非空描述符（如shape=(0)）。</li><li>当needBackward为false时，输出内容无效，不保证被写入，不得读取或用于反向计算。</li><li>shape支持(numIters * 2, bs, seq_len, n)、(numIters * 2, t, n)。</li></ul></td>
       <td>FLOAT32</td>
       <td>ND</td>
       <td>3-4</td>
@@ -349,7 +350,7 @@ aclnnStatus aclnnMhcPreSinkhornV2(
       <td>normOut（aclTensor*）</td>
       <td>输出</td>
       <td>需要反向时输出，每一次colSum/rowSum迭代后的comb结果。</td>
-      <td><ul><li>不可传入nullptr，不支持空Tensor。</li><li>当needBackward为false时，输出内容无效，不保证被写入，不得读取或用于反向计算。</li><li>shape支持(sk_iter_count * 2, bs, seq_len, n, n)、(sk_iter_count * 2, t, n, n)。</li></ul></td>
+      <td><ul><li>对象指针不可为nullptr。当needBackward为false时，可使用包含0个元素的非空描述符（如shape=(0)）。</li><li>当needBackward为false时，输出内容无效，不保证被写入，不得读取或用于反向计算。</li><li>shape支持(numIters * 2, bs, seq_len, n, n)、(numIters * 2, t, n, n)。</li></ul></td>
       <td>FLOAT32</td>
       <td>ND</td>
       <td>4-5</td>
@@ -504,7 +505,7 @@ aclnnStatus aclnnMhcPreSinkhornV2(
     - 输入x支持4维BSND格式和3维TND格式，shape分别为(bs, seq_len, n, c)和(t, n, c)。
     - TND格式下，t表示所有Batch序列长度的累加和；对应输出shape按参数说明中的t轴展开。
     - 尾轴c需为128的倍数且取值范围为[1, 100000]；不满足时，tiling阶段校验失败，第一段接口返回ACLNN_ERR_INNER_NULLPTR(561103)。
-    - 输入phi的数据范围限定在$\pm \frac{1}{\sqrt{nc}}$范围内，eps限定在1e-6，此范围内具有较好的数值稳定性。
+    - 输入phi的数据范围限定在$\pm \frac{1}{\sqrt{nc}}$范围内；hcEps和normEps取值均为1e-6时，在此范围内具有较好的数值稳定性。
   <!-- end id11 -->
 
 ## 调用示例
@@ -758,36 +759,22 @@ int CreateOutputTensors(const std::vector<int64_t>& hin_shape, const std::vector
 
 void DestroyTensors(Tensors& tensors)
 {
-    aclDestroyTensor(tensors.x);
-    aclDestroyTensor(tensors.phi);
-    aclDestroyTensor(tensors.alpha);
-    aclDestroyTensor(tensors.bias);
-    aclDestroyTensor(tensors.premix);
-    aclDestroyTensor(tensors.hin);
-    aclDestroyTensor(tensors.h_post);
-    aclDestroyTensor(tensors.h_res);
-    aclDestroyTensor(tensors.h_pre);
-    aclDestroyTensor(tensors.hc_before_norm);
-    aclDestroyTensor(tensors.inv_rms);
-    aclDestroyTensor(tensors.sum_out);
-    aclDestroyTensor(tensors.norm_out);
+    aclTensor* list[] = {tensors.x, tensors.phi, tensors.alpha, tensors.bias, tensors.premix, tensors.hin, tensors.h_post, tensors.h_res, tensors.h_pre, tensors.hc_before_norm, tensors.inv_rms, tensors.sum_out, tensors.norm_out};
+    for (aclTensor* item : list) {
+        if (item != nullptr) {
+            aclDestroyTensor(item);
+        }
+    }
 }
 
 void FreeDeviceMemory(Tensors& tensors)
 {
-    aclrtFree(tensors.x_addr);
-    aclrtFree(tensors.phi_addr);
-    aclrtFree(tensors.alpha_addr);
-    aclrtFree(tensors.bias_addr);
-    aclrtFree(tensors.premix_addr);
-    aclrtFree(tensors.hin_addr);
-    aclrtFree(tensors.h_post_addr);
-    aclrtFree(tensors.h_res_addr);
-    aclrtFree(tensors.h_pre_addr);
-    aclrtFree(tensors.hc_before_norm_addr);
-    aclrtFree(tensors.inv_rms_addr);
-    aclrtFree(tensors.sum_out_addr);
-    aclrtFree(tensors.norm_out_addr);
+    void* list[] = {tensors.x_addr, tensors.phi_addr, tensors.alpha_addr, tensors.bias_addr, tensors.premix_addr, tensors.hin_addr, tensors.h_post_addr, tensors.h_res_addr, tensors.h_pre_addr, tensors.hc_before_norm_addr, tensors.inv_rms_addr, tensors.sum_out_addr, tensors.norm_out_addr};
+    for (void* item : list) {
+        if (item != nullptr) {
+            aclrtFree(item);
+        }
+    }
 }
 
 int main()
@@ -821,62 +808,88 @@ int main()
     std::vector<int64_t> sum_out_shape = {num_iters * 2, bs, seq_len, n};
     std::vector<int64_t> norm_out_shape = {num_iters * 2, bs, seq_len, n, n};
 
-    int ret = InitAcl(device_id, context, stream);
-    CHECK_RET(ret == 0, LOG_PRINT("InitAcl failed, error: %d\n", ret); return -1);
-
-    ret = CreateInputTensors(x_shape, phi_shape, alpha_shape, bias_shape, premix_shape, tensors);
-    CHECK_RET(ret == 0, return -1);
-
-    ret = CreateOutputTensors(hin_shape, h_post_shape, h_res_shape, h_pre_shape, hc_before_norm_shape, inv_rms_shape,
-                              sum_out_shape, norm_out_shape, tensors);
-    CHECK_RET(ret == 0, return -1);
-
+    int ret = 0;
+    int exit_code = -1;
     uint64_t workspace_size = 0;
-    aclOpExecutor* executor = nullptr;
-
-    // V2 接口: 5 张量输入(含可选 premix) + 6 attr(含 enable_hf32), 8 输出。
-    // premix 非空时 hin 使用 premix 加权(替换内部 sinkhorn 权重 h_pre);
-    // premix 为 nullptr 时与 V1 行为一致(走 nullptr 即可, 本例展示 premix 用法)。
-    aclnnStatus aclnn_ret = aclnnMhcPreSinkhornV2GetWorkspaceSize(
-        tensors.x, tensors.phi, tensors.alpha, tensors.bias, tensors.premix, hc_mult, num_iters, hc_eps, norm_eps,
-        need_backward, enable_hf32, tensors.hin, tensors.h_post, tensors.h_res, tensors.h_pre, tensors.hc_before_norm,
-        tensors.inv_rms, tensors.sum_out, tensors.norm_out, &workspace_size, &executor);
-    CHECK_RET(aclnn_ret == ACL_SUCCESS,
-              LOG_PRINT("aclnnMhcPreSinkhornV2GetWorkspaceSize failed, error: %d\n", aclnn_ret);
-              FreeDeviceMemory(tensors); DestroyTensors(tensors); return -1);
-
     void* workspace_addr = nullptr;
-    if (workspace_size > 0) {
-        aclError acl_ret = aclrtMalloc(&workspace_addr, workspace_size, ACL_MEM_MALLOC_HUGE_FIRST);
-        CHECK_RET(acl_ret == ACL_SUCCESS, LOG_PRINT("allocate workspace failed, error: %d\n", acl_ret);
-                  FreeDeviceMemory(tensors); DestroyTensors(tensors); return -1);
+    aclOpExecutor* executor = nullptr;
+    aclnnStatus aclnn_ret = ACL_SUCCESS;
+
+    // 初始化运行资源，任一步失败都跳转到cleanup统一释放。
+    ret = InitAcl(device_id, context, stream);
+    if (ret != 0) {
+        LOG_PRINT("InitAcl failed, error: %d\n", ret);
+        goto cleanup;
     }
 
+    // x使用BF16，phi、alpha、bias使用FP32；随后分配八个输出Tensor。
+    ret = CreateInputTensors(x_shape, phi_shape, alpha_shape, bias_shape, premix_shape, tensors);
+    if (ret != 0) {
+        goto cleanup;
+    }
+
+    ret = CreateOutputTensors(hin_shape, h_post_shape, h_res_shape, h_pre_shape, hc_before_norm_shape, inv_rms_shape, sum_out_shape, norm_out_shape, tensors);
+    if (ret != 0) {
+        goto cleanup;
+    }
+
+    // 第一段接口：校验入参，获取workspace大小和执行器。
+    aclnn_ret = aclnnMhcPreSinkhornV2GetWorkspaceSize(tensors.x, tensors.phi, tensors.alpha, tensors.bias, tensors.premix, hc_mult, num_iters, hc_eps, norm_eps,
+        need_backward, enable_hf32, tensors.hin, tensors.h_post, tensors.h_res, tensors.h_pre, tensors.hc_before_norm,
+        tensors.inv_rms, tensors.sum_out, tensors.norm_out, &workspace_size, &executor);
+    if (aclnn_ret != ACL_SUCCESS) {
+        LOG_PRINT("aclnnMhcPreSinkhornV2GetWorkspaceSize failed, error: %d\n", aclnn_ret);
+        goto cleanup;
+    }
+
+    // 根据第一段接口返回的大小申请Device workspace。
+    if (workspace_size > 0) {
+        ret = aclrtMalloc(&workspace_addr, workspace_size, ACL_MEM_MALLOC_HUGE_FIRST);
+        if (ret != ACL_SUCCESS) {
+            LOG_PRINT("aclrtMalloc workspace failed, error: %d\n", ret);
+            goto cleanup;
+        }
+    }
+
+    // 第二段接口：执行计算并同步Stream，等待计算完成。
     aclnn_ret = aclnnMhcPreSinkhornV2(workspace_addr, workspace_size, executor, stream);
-    CHECK_RET(aclnn_ret == ACL_SUCCESS, LOG_PRINT("aclnnMhcPreSinkhornV2 failed, error: %d\n", aclnn_ret);
-              FreeDeviceMemory(tensors); DestroyTensors(tensors); return -1);
+    if (aclnn_ret != ACL_SUCCESS) {
+        LOG_PRINT("aclnnMhcPreSinkhornV2 failed, error: %d\n", aclnn_ret);
+        goto cleanup;
+    }
 
-    aclError acl_ret = aclrtSynchronizeStream(stream);
-    CHECK_RET(acl_ret == ACL_SUCCESS, LOG_PRINT("aclrtSynchronizeStream failed, error: %d\n", acl_ret);
-              FreeDeviceMemory(tensors); DestroyTensors(tensors); return -1);
+    ret = aclrtSynchronizeStream(stream);
+    if (ret != ACL_SUCCESS) {
+        LOG_PRINT("aclrtSynchronizeStream failed, error: %d\n", ret);
+        goto cleanup;
+    }
 
+    exit_code = 0;
+    LOG_PRINT("MhcPreSinkhornV2 compute success!\n");
     PrintTensorDataBfloat16(hin_shape, tensors.hin_addr);
     PrintTensorDataFloat(h_post_shape, tensors.h_post_addr);
     PrintTensorDataFloat(h_res_shape, tensors.h_res_addr);
     PrintTensorDataFloat(h_pre_shape, tensors.h_pre_addr);
 
-    if (workspace_size > 0) {
-        (void)aclrtFree(workspace_addr);
-    }
-    FreeDeviceMemory(tensors);
+    cleanup:
+    // 释放Tensor描述、Device内存、workspace及ACL运行资源。
     DestroyTensors(tensors);
-
-    acl_ret = aclrtDestroyStream(stream);
-    CHECK_RET(acl_ret == ACL_SUCCESS, LOG_PRINT("destroy stream failed, error: %d\n", acl_ret); return -1);
-    acl_ret = aclrtDestroyContext(context);
-    CHECK_RET(acl_ret == ACL_SUCCESS, LOG_PRINT("destroy context failed, error: %d\n", acl_ret); return -1);
-    (void)aclFinalize();
-
-    return 0;
+    FreeDeviceMemory(tensors);
+    if (workspace_addr != nullptr) {
+        aclrtFree(workspace_addr);
+    }
+    if (stream != nullptr) {
+        aclrtDestroyStream(stream);
+    }
+    if (context != nullptr) {
+        aclrtDestroyContext(context);
+    }
+    aclrtResetDevice(device_id);
+    aclFinalize();
+    if (exit_code == 0) {
+        LOG_PRINT("All resources released successfully!\n");
+        return 0;
+    }
+    return -1;
 }
 ```

@@ -23,13 +23,13 @@
   $$
   \begin{aligned}
   D &= n \cdot c,\quad z = \mathrm{flatten}(x,\ \text{最后两维})\\
-  \mathbf{invRms} &= \left(\frac{1}{D}\sum_{j=0}^{D-1} z_j^2 + \epsilon\right)^{-\frac{1}{2}}\\
+  \mathbf{invRms} &= \left(\frac{1}{D}\sum_{j=0}^{D-1} z_j^2 + \epsilon_{norm}\right)^{-\frac{1}{2}}\\
   \hat{z} &= z \cdot \mathbf{invRms}\\
   \mathbf{hcBeforeNorm} &= z\varphi^{\mathsf{T}},\quad \mathbf{normalized} = \mathbf{hcBeforeNorm}\cdot\mathbf{invRms} = \hat{z}\varphi^{\mathsf{T}}\\
-  H^{pre}_l &= \alpha^{pre}_{l} ·(\hat{z}(\varphi^{pre}_{l})^{\mathsf{T}}) + b^{pre}_{l}\\
+  p^{pre}_l &= \alpha^{pre}_{l} ·(\hat{z}(\varphi^{pre}_{l})^{\mathsf{T}}) + b^{pre}_{l}\\
   H^{post}_l &= \alpha^{post}_{l} ·(\hat{z}(\varphi^{post}_{l})^{\mathsf{T}}) + b^{post}_{l}\\
   H^{res}_l &= \alpha^{res}_{l} ·(\hat{z}(\varphi^{res}_{l})^{\mathsf{T}}) + b^{res}_{l}\\
-  H^{pre}_l &= \sigma (H^{pre}_{l})\\
+  H^{pre}_l &= \sigma (p^{pre}_{l}) + \epsilon_{hc}\\
   H^{post}_l &= 2\sigma (H^{post}_{l})\\
   h_{in} &=\vec{x_{l}}H^{pre}_l
   \end{aligned}
@@ -47,8 +47,8 @@
 
     $$
     \begin{aligned}
-        \mathbf{normOut}[0] &= \text{softmax}(\mathbf{H^{res}_l},  \dim=-1) + \epsilon, \\
-        \mathbf{sumOut}[1] &= \sum_{\dim=-2,\text{keepdim}=\text{True}} \mathbf{normOut}[0] + \epsilon, \\
+        \mathbf{normOut}[0] &= \text{softmax}(\mathbf{H^{res}_l},  \dim=-1) + \epsilon_{hc}, \\
+        \mathbf{sumOut}[1] &= \sum_{\dim=-2,\text{keepdim}=\text{True}} \mathbf{normOut}[0] + \epsilon_{hc}, \\
         \mathbf{normOut}[1] &= \frac{\mathbf{normOut}[0]}{\mathbf{sum\_out}[1]}, \\
     \end{aligned}
     $$
@@ -57,9 +57,9 @@
 
     $$
     \begin{aligned}
-        \mathbf{sumOut}[2i] &= \sum_{\dim=-1,\text{keepdim}=\text{True}} \mathbf{normOut}[2i-1] + \epsilon, \\
+        \mathbf{sumOut}[2i] &= \sum_{\dim=-1,\text{keepdim}=\text{True}} \mathbf{normOut}[2i-1] + \epsilon_{hc}, \\
         \mathbf{normOut}[2i] &= \frac{\mathbf{normOut}[2i-1]}{\mathbf{sum\_out}[2i]}, \\
-        \mathbf{sumOut}[2i+1] &= \sum_{\dim=-2,\text{keepdim}=\text{True}} \mathbf{normOut}[2i] + \epsilon, \\
+        \mathbf{sumOut}[2i+1] &= \sum_{\dim=-2,\text{keepdim}=\text{True}} \mathbf{normOut}[2i] + \epsilon_{hc}, \\
         \mathbf{normOut}[2i+1] &= \frac{\mathbf{normOut}[2i]}{\mathbf{sum\_out}[2i+1]}, \\
     \end{aligned}
     $$
@@ -97,21 +97,21 @@
       <tr>
         <td>phi</td>
         <td>输入</td>
-        <td>mHC的参数矩阵。</td>
+        <td>mHC的参数矩阵。沿第0维依次拆分：phi[0:n]对应pre投影，phi[n:2n]对应post投影，phi[2n:n²+2n]对应res投影。</td>
         <td>FLOAT32</td>
         <td>ND</td>
       </tr>
       <tr>
         <td>alpha</td>
         <td>输入</td>
-        <td>mHC的缩放参数。</td>
+        <td>mHC的缩放参数。alpha[0]、alpha[1]、alpha[2]分别对应pre、post、res投影。</td>
         <td>FLOAT32</td>
         <td>ND</td>
       </tr>
       <tr>
         <td>bias</td>
         <td>输入</td>
-        <td>mHC的bias参数。</td>
+        <td>mHC的bias参数。bias[0:n]、bias[n:2n]、bias[2n:n²+2n]分别对应pre、post、res投影。</td>
         <td>FLOAT32</td>
         <td>ND</td>
       </tr>
@@ -125,35 +125,35 @@
       <tr>
         <td>hc_mult</td>
         <td>可选属性</td>
-        <td>残差流数量，HC维度大小，当前仅支持4。</td>
-        <td>INT32</td>
+        <td>残差流数量，HC维度大小，当前仅支持4，默认值为4。</td>
+        <td>INT64</td>
         <td>-</td>
       </tr>
       <tr>
         <td>num_iters</td>
         <td>可选属性</td>
-        <td>表示sinkhorn算法迭代次数，当前仅支持20。</td>
-        <td>INT32</td>
+        <td>表示sinkhorn算法迭代次数，当前仅支持20，默认值为20。</td>
+        <td>INT64</td>
         <td>-</td>
       </tr>
       <tr>
         <td>hc_eps</td>
         <td>可选属性</td>
-        <td>h_pre的sigmoid后的eps参数。</td>
+        <td>H<sup>pre</sup>的sigmoid结果上累加的偏移量，同时用于Sinkhorn的softmax结果及行、列归一化分母的稳定项，对应公式中的$\epsilon_{hc}$。默认值为1e-6。</td>
         <td>FLOAT32</td>
         <td>-</td>
       </tr>
       <tr>
         <td>norm_eps</td>
         <td>可选属性</td>
-        <td>RmsNorm的防除零参数。</td>
+        <td>RmsNorm的防除零参数，对应公式中的$\epsilon_{norm}$。默认值为1e-6。</td>
         <td>FLOAT32</td>
         <td>-</td>
       </tr>
       <tr>
         <td>need_backward</td>
         <td>可选属性</td>
-        <td>是否需要输出反向计算所需的中间结果。</td>
+        <td>是否需要输出反向计算所需的中间结果，默认值为true。</td>
         <td>BOOL</td>
         <td>-</td>
       </tr>
@@ -235,14 +235,14 @@
   - 输入x支持4维BSND格式和3维TND格式，shape分别为(bs, seq_len, n, c)和(t, n, c)。
   - TND格式下，t表示所有Batch序列长度的累加和。
   - 输入x的最后一维c需满足128对齐，且取值范围为[1, 100000]。
-  - 输入phi的数据范围限定在$\pm \frac{1}{\sqrt{nc}}$范围内，eps限定在1e-6，此范围内具有较好的数值稳定性。
+  - 输入phi的数据范围限定在$\pm \frac{1}{\sqrt{nc}}$范围内；hc_eps和norm_eps取值均为1e-6时，在此范围内具有较好的数值稳定性。
   - enable_hf32属性无效，Cube计算精度模式默认使用HF32。
 
 ## 调用说明
 
-| 调用方式      | 调用样例                 | 说明                                                         |
+| 调用方式      | 样例代码                 | 说明                                                         |
 |--------------|-------------------------|--------------------------------------------------------------|
 | aclnn API | [test_aclnn_mhc_pre_sinkhorn](examples/test_aclnn_mhc_pre_sinkhorn.cpp) | 通过[aclnnMhcPreSinkhorn](docs/aclnnMhcPreSinkhorn.md)接口方式调用MhcPreSinkhorn算子。 |
 | aclnn API | [test_aclnn_mhc_pre_sinkhorn_v2](examples/test_aclnn_mhc_pre_sinkhorn_v2.cpp)| 通过[aclnnMhcPreSinkhornV2](docs/aclnnMhcPreSinkhornV2.md)接口方式调用MhcPreSinkhorn算子。 |
-| 图模式 | [test_geir_mhc_pre_sinkhorn](examples/test_geir_mhc_pre_sinkhorn.cpp) | 通过[算子IR](op_graph/mhc_pre_sinkhorn_proto.h)构图方式调用MhcPreSinkhorn算子。 |
+| GE图模式 | [test_geir_mhc_pre_sinkhorn](examples/test_geir_mhc_pre_sinkhorn.cpp) | 通过[算子IR](op_graph/mhc_pre_sinkhorn_proto.h)构图方式调用MhcPreSinkhorn算子。 |
 | PyTorch API | - | 通过[cann_ops_transformer.mhc_pre_sinkhorn](../../mhc/mhc_pre_sinkhorn/docs/torchapi_mhc_pre_sinkhorn.md)接口方式调用MhcPreSinkhorn算子。 |

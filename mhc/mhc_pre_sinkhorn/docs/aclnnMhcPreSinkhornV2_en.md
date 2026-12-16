@@ -41,13 +41,13 @@
   $$
   \begin{aligned}
   D &= n \cdot c,\quad z = \mathrm{flatten}(x,\ \text{last two dims})\\
-  \mathbf{invRms} &= \left(\frac{1}{D}\sum_{j=0}^{D-1} z_j^2 + \epsilon\right)^{-\frac{1}{2}}\\
+  \mathbf{invRms} &= \left(\frac{1}{D}\sum_{j=0}^{D-1} z_j^2 + \epsilon_{norm}\right)^{-\frac{1}{2}}\\
   \hat{z} &= z \cdot \mathbf{invRms}\\
   \mathbf{hcBeforeNorm} &= z\varphi^{\mathsf{T}},\quad \mathbf{normalized} = \mathbf{hcBeforeNorm}\cdot\mathbf{invRms} = \hat{z}\varphi^{\mathsf{T}}\\
-  H^{pre}_l &= \alpha^{pre}_{l} ·(\hat{z}(\varphi^{pre}_{l})^{\mathsf{T}}) + b^{pre}_{l}\\
+  p^{pre}_l &= \alpha^{pre}_{l} ·(\hat{z}(\varphi^{pre}_{l})^{\mathsf{T}}) + b^{pre}_{l}\\
   H^{post}_l &= \alpha^{post}_{l} ·(\hat{z}(\varphi^{post}_{l})^{\mathsf{T}}) + b^{post}_{l}\\
   H^{res}_l &= \alpha^{res}_{l} ·(\hat{z}(\varphi^{res}_{l})^{\mathsf{T}}) + b^{res}_{l}\\
-  H^{pre}_l &= \sigma (H^{pre}_{l})\\
+  H^{pre}_l &= \sigma (p^{pre}_{l}) + \epsilon_{hc}\\
   H^{post}_l &= 2\sigma (H^{post}_{l})\\
   h_{in} &=\vec{x_{l}}H^{pre}_l
   \end{aligned}
@@ -65,8 +65,8 @@
 
     $$
     \begin{aligned}
-        {normOut}[0] &= \text{softmax}({H^{res}_l},  \dim=-1) + \epsilon, \\
-        {sumOut}[1] &= \sum_{\dim=-2,\text{keepdim}=\text{True}} {normOut}[0] + \epsilon, \\
+        {normOut}[0] &= \text{softmax}({H^{res}_l},  \dim=-1) + \epsilon_{hc}, \\
+        {sumOut}[1] &= \sum_{\dim=-2,\text{keepdim}=\text{True}} {normOut}[0] + \epsilon_{hc}, \\
         {normOut}[1] &= \frac{{normOut}[0]}{{sumOut}[1]}, \\
     \end{aligned}
     $$
@@ -75,9 +75,9 @@
 
     $$
     \begin{aligned}
-        {sumOut}[2i] &= \sum_{\dim=-1,\text{keepdim}=\text{True}} {normOut}[2i-1] + \epsilon, \\
+        {sumOut}[2i] &= \sum_{\dim=-1,\text{keepdim}=\text{True}} {normOut}[2i-1] + \epsilon_{hc}, \\
         {normOut}[2i] &= \frac{{normOut}[2i-1]}{{sumOut}[2i]}, \\
-        {sumOut}[2i+1] &= \sum_{\dim=-2,\text{keepdim}=\text{True}} {normOut}[2i] + \epsilon, \\
+        {sumOut}[2i+1] &= \sum_{\dim=-2,\text{keepdim}=\text{True}} {normOut}[2i] + \epsilon_{hc}, \\
         {normOut}[2i+1] &= \frac{{normOut}[2i]}{{sumOut}[2i+1]}, \\
     \end{aligned}
     $$
@@ -97,7 +97,8 @@
     | Symbol                                     | Meaning                                       |
     | ------------------------------------------ | ------------------------------------------------- |
     | $x$                               | Input tensor (the $\mathbf{H}'_{\text{res}}$ matrix of the mHC layer). |
-    | $\epsilon$                         | Parameter for preventing division by zero (corresponding to the input parameter `eps`). |
+    | $\epsilon_{norm}$                       | RmsNorm stabilization parameter, corresponding to `normEps`. |
+    | $\epsilon_{hc}$                         | Offset added after the sigmoid of $H^{pre}_l$ and stabilization term for Sinkhorn normalization, corresponding to `hcEps`. |
     | $\text{softmax}(\cdot, \dim=-1)$      | Performs softmax normalization along the last dimension. |
     | $\sum_{\dim=d,\text{keepdim}=\text{True}}$                         | Sums over the specified dimension $d$ and keeps the dimension. |
     | ${normOut}[k]$                         | Intermediate normalization result of the $k$-th step. |
@@ -180,7 +181,7 @@ aclnnStatus aclnnMhcPreSinkhornV2(
     <tr>
       <td>phi (const aclTensor*)</td>
       <td>Input</td>
-      <td>Parameter matrix of mHC.</td>
+      <td>Parameter matrix of mHC. Split along dimension 0 as follows: phi[0:n] for the pre projection, phi[n:2n] for the post projection, and phi[2n:n²+2n] for the res projection.</td>
       <td><ul><li>Empty tensor is not supported.</li><li>The shape supports (n * n + 2 * n, n * c).</li></ul></td>
       <td>FLOAT32</td>
       <td>ND</td>
@@ -190,7 +191,7 @@ aclnnStatus aclnnMhcPreSinkhornV2(
     <tr>
       <td>alpha (const aclTensor*)</td>
       <td>Input</td>
-      <td>Scaling parameter of mHC.</td>
+      <td>Scaling parameter of mHC. alpha[0], alpha[1], and alpha[2] correspond to the pre, post, and res projections, respectively.</td>
       <td><ul><li>Empty tensor is not supported.</li><li>The shape supports (3).</li></ul></td>
       <td>FLOAT32</td>
       <td>ND</td>
@@ -200,7 +201,7 @@ aclnnStatus aclnnMhcPreSinkhornV2(
     <tr>
       <td>bias (const aclTensor*)</td>
       <td>Input</td>
-      <td>Bias parameter of mHC.</td>
+      <td>Bias parameter of mHC. bias[0:n], bias[n:2n], and bias[2n:n²+2n] correspond to the pre, post, and res projections, respectively.</td>
       <td><ul><li>Empty tensor is not supported.</li><li>The shape supports (n * n + 2 * n).</li></ul></td>
       <td>FLOAT32</td>
       <td>ND</td>
@@ -281,7 +282,7 @@ aclnnStatus aclnnMhcPreSinkhornV2(
       <td>hin (aclTensor*)</td>
       <td>Output</td>
       <td>The output hin serves as the Attention/MLP layer input.</td>
-      <td><ul><li>Empty tensor is not supported.</li><li>The shape supports (bs, seq_len, c) and (t, c).</li></ul></td>
+      <td><ul><li>The output object pointer must not be nullptr. An empty tensor is supported only when B, S, or T of x is 0, and its shape must preserve the corresponding zero dimension of x. Empty tensors are not supported in other cases.</li><li>The shape supports (bs, seq_len, c) and (t, c).</li></ul></td>
       <td>FLOAT16, BFLOAT16</td>
       <td>ND</td>
       <td>2-3</td>
@@ -291,7 +292,7 @@ aclnnStatus aclnnMhcPreSinkhornV2(
       <td>hPost (aclTensor*)</td>
       <td>Output</td>
       <td>hPost transformation matrix of the output mHC.</td>
-      <td><ul><li>Empty tensor is not supported.</li><li>The shape supports (bs, seq_len, n) and (t, n).</li></ul></td>
+      <td><ul><li>The output object pointer must not be nullptr. An empty tensor is supported only when B, S, or T of x is 0, and its shape must preserve the corresponding zero dimension of x. Empty tensors are not supported in other cases.</li><li>The shape supports (bs, seq_len, n) and (t, n).</li></ul></td>
       <td>FLOAT32</td>
       <td>ND</td>
       <td>2-3</td>
@@ -301,7 +302,7 @@ aclnnStatus aclnnMhcPreSinkhornV2(
       <td>hRes (aclTensor*)</td>
       <td>Output</td>
       <td>hRes transformation matrix of the output mHC.</td>
-      <td><ul><li>Empty tensor is not supported.</li><li>The shape supports (bs, seq_len, n * n) and (t, n * n).</li></ul></td>
+      <td><ul><li>The output object pointer must not be nullptr. An empty tensor is supported only when B, S, or T of x is 0, and its shape must preserve the corresponding zero dimension of x. Empty tensors are not supported in other cases.</li><li>The shape supports (bs, seq_len, n * n) and (t, n * n).</li></ul></td>
       <td>FLOAT32</td>
       <td>ND</td>
       <td>2-3</td>
@@ -311,7 +312,7 @@ aclnnStatus aclnnMhcPreSinkhornV2(
       <td>hPre (aclTensor*)</td>
       <td>Output</td>
       <td>Output when needBackward is true or premix is provided. The hPre matrix after the sigmoid computation.</td>
-      <td><ul><li>Must not be nullptr. Empty tensor is not supported.</li><li>When needBackward is false and premix is not provided, the output contents are not guaranteed to be written and must not be read or used for backward computation. When premix is provided, a valid value is output even if needBackward is false.</li><li>The shape supports (bs, seq_len, n) and (t, n).</li></ul></td>
+      <td><ul><li>The output object pointer must not be nullptr.</li><li>When needBackward is false and premix is not provided, a non-null descriptor containing zero elements (for example, shape=(0)) may be used. The output contents are invalid and must not be read or used for backward computation. When premix is provided, the full shape is required and valid values are output even if needBackward is false.</li><li>The shape supports (bs, seq_len, n) and (t, n).</li></ul></td>
       <td>FLOAT32</td>
       <td>ND</td>
       <td>2-3</td>
@@ -321,7 +322,7 @@ aclnnStatus aclnnMhcPreSinkhornV2(
       <td>hcBeforeNorm (aclTensor*)</td>
       <td>Output</td>
       <td>Output when backward is required. The result of matrix multiplication between x and phi.</td>
-      <td><ul><li>Must not be nullptr. Empty tensor is not supported.</li><li>When needBackward is false, the output contents are not guaranteed to be written and must not be read or used for backward computation.</li><li>The shape supports (bs, seq_len, n*n + 2*n) and (t, n*n + 2*n).</li></ul></td>
+      <td><ul><li>The output object pointer must not be nullptr. When needBackward is false, a non-null descriptor containing zero elements (for example, shape=(0)) may be used.</li><li>When needBackward is false, the output contents are not guaranteed to be written and must not be read or used for backward computation.</li><li>The shape supports (bs, seq_len, n*n + 2*n) and (t, n*n + 2*n).</li></ul></td>
       <td>FLOAT32</td>
       <td>ND</td>
       <td>2-3</td>
@@ -331,7 +332,7 @@ aclnnStatus aclnnMhcPreSinkhornV2(
       <td>invRms (aclTensor*)</td>
       <td>Output</td>
       <td>Output when backward is required, which is 1/r computed by RmsNorm.</td>
-      <td><ul><li>Must not be nullptr. Empty tensor is not supported.</li><li>When needBackward is false, the output contents are not guaranteed to be written and must not be read or used for backward computation.</li><li>The shape supports (bs, seq_len, 1) and (t, 1).</li></ul></td>
+      <td><ul><li>The output object pointer must not be nullptr. When needBackward is false, a non-null descriptor containing zero elements (for example, shape=(0)) may be used.</li><li>When needBackward is false, the output contents are not guaranteed to be written and must not be read or used for backward computation.</li><li>The shape supports (bs, seq_len, 1) and (t, 1).</li></ul></td>
       <td>FLOAT32</td>
       <td>ND</td>
       <td>2-3</td>
@@ -341,7 +342,7 @@ aclnnStatus aclnnMhcPreSinkhornV2(
       <td>sumOut (aclTensor*)</td>
       <td>Output</td>
       <td>Output when backward is required. The colSum/rowSum result of each iteration.</td>
-      <td><ul><li>Must not be nullptr. Empty tensor is not supported.</li><li>When needBackward is false, the output contents are not guaranteed to be written and must not be read or used for backward computation.</li><li>The shape supports (sk_iter_count * 2, bs, seq_len, n) and (sk_iter_count * 2, t, n).</li></ul></td>
+      <td><ul><li>The output object pointer must not be nullptr. When needBackward is false, a non-null descriptor containing zero elements (for example, shape=(0)) may be used.</li><li>When needBackward is false, the output contents are not guaranteed to be written and must not be read or used for backward computation.</li><li>The shape supports (numIters * 2, bs, seq_len, n) and (numIters * 2, t, n).</li></ul></td>
       <td>FLOAT32</td>
       <td>ND</td>
       <td>3-4</td>
@@ -351,7 +352,7 @@ aclnnStatus aclnnMhcPreSinkhornV2(
       <td>normOut (aclTensor*)</td>
       <td>Output</td>
       <td>Output when backward is required. The comb result after each colSum/rowSum iteration.</td>
-      <td><ul><li>Must not be nullptr. Empty tensor is not supported.</li><li>When needBackward is false, the output contents are not guaranteed to be written and must not be read or used for backward computation.</li><li>The shape supports (sk_iter_count * 2, bs, seq_len, n, n) and (sk_iter_count * 2, t, n, n).</li></ul></td>
+      <td><ul><li>The output object pointer must not be nullptr. When needBackward is false, a non-null descriptor containing zero elements (for example, shape=(0)) may be used.</li><li>When needBackward is false, the output contents are not guaranteed to be written and must not be read or used for backward computation.</li><li>The shape supports (numIters * 2, bs, seq_len, n, n) and (numIters * 2, t, n, n).</li></ul></td>
       <td>FLOAT32</td>
       <td>ND</td>
       <td>4-5</td>
@@ -506,7 +507,7 @@ aclnnStatus aclnnMhcPreSinkhornV2(
     - The input x supports the 4D BSND format and 3D TND format, with shapes (bs, seq_len, n, c) and (t, n, c) respectively.
     - In the TND format, t indicates the cumulative sum of sequence lengths of all batches; the corresponding output shape is expanded along the t axis as described in Parameters.
     - The trailing axis c must be a multiple of 128, with a value range of [1, 100000]. If the constraint is not satisfied, tiling validation fails and the first-phase API returns ACLNN_ERR_INNER_NULLPTR (561103).
-    - The data range of input phi is limited to $\pm \frac{1}{\sqrt{nc}}$, and eps is limited to 1e-6. This range provides good numerical stability.
+    - The data range of input phi is limited to $\pm \frac{1}{\sqrt{nc}}$. When both hcEps and normEps are 1e-6, this range provides good numerical stability.
   <!-- end id11 -->
 
 ## Example
@@ -760,36 +761,22 @@ int CreateOutputTensors(const std::vector<int64_t>& hin_shape, const std::vector
 
 void DestroyTensors(Tensors& tensors)
 {
-    aclDestroyTensor(tensors.x);
-    aclDestroyTensor(tensors.phi);
-    aclDestroyTensor(tensors.alpha);
-    aclDestroyTensor(tensors.bias);
-    aclDestroyTensor(tensors.premix);
-    aclDestroyTensor(tensors.hin);
-    aclDestroyTensor(tensors.h_post);
-    aclDestroyTensor(tensors.h_res);
-    aclDestroyTensor(tensors.h_pre);
-    aclDestroyTensor(tensors.hc_before_norm);
-    aclDestroyTensor(tensors.inv_rms);
-    aclDestroyTensor(tensors.sum_out);
-    aclDestroyTensor(tensors.norm_out);
+    aclTensor* list[] = {tensors.x, tensors.phi, tensors.alpha, tensors.bias, tensors.premix, tensors.hin, tensors.h_post, tensors.h_res, tensors.h_pre, tensors.hc_before_norm, tensors.inv_rms, tensors.sum_out, tensors.norm_out};
+    for (aclTensor* item : list) {
+        if (item != nullptr) {
+            aclDestroyTensor(item);
+        }
+    }
 }
 
 void FreeDeviceMemory(Tensors& tensors)
 {
-    aclrtFree(tensors.x_addr);
-    aclrtFree(tensors.phi_addr);
-    aclrtFree(tensors.alpha_addr);
-    aclrtFree(tensors.bias_addr);
-    aclrtFree(tensors.premix_addr);
-    aclrtFree(tensors.hin_addr);
-    aclrtFree(tensors.h_post_addr);
-    aclrtFree(tensors.h_res_addr);
-    aclrtFree(tensors.h_pre_addr);
-    aclrtFree(tensors.hc_before_norm_addr);
-    aclrtFree(tensors.inv_rms_addr);
-    aclrtFree(tensors.sum_out_addr);
-    aclrtFree(tensors.norm_out_addr);
+    void* list[] = {tensors.x_addr, tensors.phi_addr, tensors.alpha_addr, tensors.bias_addr, tensors.premix_addr, tensors.hin_addr, tensors.h_post_addr, tensors.h_res_addr, tensors.h_pre_addr, tensors.hc_before_norm_addr, tensors.inv_rms_addr, tensors.sum_out_addr, tensors.norm_out_addr};
+    for (void* item : list) {
+        if (item != nullptr) {
+            aclrtFree(item);
+        }
+    }
 }
 
 int main()
@@ -823,62 +810,88 @@ int main()
     std::vector<int64_t> sum_out_shape = {num_iters * 2, bs, seq_len, n};
     std::vector<int64_t> norm_out_shape = {num_iters * 2, bs, seq_len, n, n};
 
-    int ret = InitAcl(device_id, context, stream);
-    CHECK_RET(ret == 0, LOG_PRINT("InitAcl failed, error: %d\n", ret); return -1);
-
-    ret = CreateInputTensors(x_shape, phi_shape, alpha_shape, bias_shape, premix_shape, tensors);
-    CHECK_RET(ret == 0, return -1);
-
-    ret = CreateOutputTensors(hin_shape, h_post_shape, h_res_shape, h_pre_shape, hc_before_norm_shape, inv_rms_shape,
-                              sum_out_shape, norm_out_shape, tensors);
-    CHECK_RET(ret == 0, return -1);
-
+    int ret = 0;
+    int exit_code = -1;
     uint64_t workspace_size = 0;
-    aclOpExecutor* executor = nullptr;
-
-    // V2 interface: 5 tensor inputs (including optional premix) + 6 attrs (including enable_hf32), 8 outputs.
-    // When premix is non-null, hin uses premix weighting (replacing the internal sinkhorn weight h_pre);
-    // when premix is nullptr, the behavior is the same as V1 (passing nullptr is sufficient; this example demonstrates premix usage).
-    aclnnStatus aclnn_ret = aclnnMhcPreSinkhornV2GetWorkspaceSize(
-        tensors.x, tensors.phi, tensors.alpha, tensors.bias, tensors.premix, hc_mult, num_iters, hc_eps, norm_eps,
-        need_backward, enable_hf32, tensors.hin, tensors.h_post, tensors.h_res, tensors.h_pre, tensors.hc_before_norm,
-        tensors.inv_rms, tensors.sum_out, tensors.norm_out, &workspace_size, &executor);
-    CHECK_RET(aclnn_ret == ACL_SUCCESS,
-              LOG_PRINT("aclnnMhcPreSinkhornV2GetWorkspaceSize failed, error: %d\n", aclnn_ret);
-              FreeDeviceMemory(tensors); DestroyTensors(tensors); return -1);
-
     void* workspace_addr = nullptr;
-    if (workspace_size > 0) {
-        aclError acl_ret = aclrtMalloc(&workspace_addr, workspace_size, ACL_MEM_MALLOC_HUGE_FIRST);
-        CHECK_RET(acl_ret == ACL_SUCCESS, LOG_PRINT("allocate workspace failed, error: %d\n", acl_ret);
-                  FreeDeviceMemory(tensors); DestroyTensors(tensors); return -1);
+    aclOpExecutor* executor = nullptr;
+    aclnnStatus aclnn_ret = ACL_SUCCESS;
+
+    // Initialize runtime resources; any failure jumps to cleanup to release everything.
+    ret = InitAcl(device_id, context, stream);
+    if (ret != 0) {
+        LOG_PRINT("InitAcl failed, error: %d\n", ret);
+        goto cleanup;
     }
 
+    // x uses BF16 while phi, alpha and bias use FP32; then allocate the eight output tensors.
+    ret = CreateInputTensors(x_shape, phi_shape, alpha_shape, bias_shape, premix_shape, tensors);
+    if (ret != 0) {
+        goto cleanup;
+    }
+
+    ret = CreateOutputTensors(hin_shape, h_post_shape, h_res_shape, h_pre_shape, hc_before_norm_shape, inv_rms_shape, sum_out_shape, norm_out_shape, tensors);
+    if (ret != 0) {
+        goto cleanup;
+    }
+
+    // Phase 1: validate inputs and obtain the workspace size and executor.
+    aclnn_ret = aclnnMhcPreSinkhornV2GetWorkspaceSize(tensors.x, tensors.phi, tensors.alpha, tensors.bias, tensors.premix, hc_mult, num_iters, hc_eps, norm_eps,
+        need_backward, enable_hf32, tensors.hin, tensors.h_post, tensors.h_res, tensors.h_pre, tensors.hc_before_norm,
+        tensors.inv_rms, tensors.sum_out, tensors.norm_out, &workspace_size, &executor);
+    if (aclnn_ret != ACL_SUCCESS) {
+        LOG_PRINT("aclnnMhcPreSinkhornV2GetWorkspaceSize failed, error: %d\n", aclnn_ret);
+        goto cleanup;
+    }
+
+    // Allocate the device workspace only when phase 1 requests it.
+    if (workspace_size > 0) {
+        ret = aclrtMalloc(&workspace_addr, workspace_size, ACL_MEM_MALLOC_HUGE_FIRST);
+        if (ret != ACL_SUCCESS) {
+            LOG_PRINT("aclrtMalloc workspace failed, error: %d\n", ret);
+            goto cleanup;
+        }
+    }
+
+    // Phase 2: launch computation and synchronize the stream.
     aclnn_ret = aclnnMhcPreSinkhornV2(workspace_addr, workspace_size, executor, stream);
-    CHECK_RET(aclnn_ret == ACL_SUCCESS, LOG_PRINT("aclnnMhcPreSinkhornV2 failed, error: %d\n", aclnn_ret);
-              FreeDeviceMemory(tensors); DestroyTensors(tensors); return -1);
+    if (aclnn_ret != ACL_SUCCESS) {
+        LOG_PRINT("aclnnMhcPreSinkhornV2 failed, error: %d\n", aclnn_ret);
+        goto cleanup;
+    }
 
-    aclError acl_ret = aclrtSynchronizeStream(stream);
-    CHECK_RET(acl_ret == ACL_SUCCESS, LOG_PRINT("aclrtSynchronizeStream failed, error: %d\n", acl_ret);
-              FreeDeviceMemory(tensors); DestroyTensors(tensors); return -1);
+    ret = aclrtSynchronizeStream(stream);
+    if (ret != ACL_SUCCESS) {
+        LOG_PRINT("aclrtSynchronizeStream failed, error: %d\n", ret);
+        goto cleanup;
+    }
 
+    exit_code = 0;
+    LOG_PRINT("MhcPreSinkhornV2 compute success!\n");
     PrintTensorDataBfloat16(hin_shape, tensors.hin_addr);
     PrintTensorDataFloat(h_post_shape, tensors.h_post_addr);
     PrintTensorDataFloat(h_res_shape, tensors.h_res_addr);
     PrintTensorDataFloat(h_pre_shape, tensors.h_pre_addr);
 
-    if (workspace_size > 0) {
-        (void)aclrtFree(workspace_addr);
-    }
-    FreeDeviceMemory(tensors);
+    cleanup:
+    // Release tensor descriptors, device allocations, workspace, and ACL resources.
     DestroyTensors(tensors);
-
-    acl_ret = aclrtDestroyStream(stream);
-    CHECK_RET(acl_ret == ACL_SUCCESS, LOG_PRINT("destroy stream failed, error: %d\n", acl_ret); return -1);
-    acl_ret = aclrtDestroyContext(context);
-    CHECK_RET(acl_ret == ACL_SUCCESS, LOG_PRINT("destroy context failed, error: %d\n", acl_ret); return -1);
-    (void)aclFinalize();
-
-    return 0;
+    FreeDeviceMemory(tensors);
+    if (workspace_addr != nullptr) {
+        aclrtFree(workspace_addr);
+    }
+    if (stream != nullptr) {
+        aclrtDestroyStream(stream);
+    }
+    if (context != nullptr) {
+        aclrtDestroyContext(context);
+    }
+    aclrtResetDevice(device_id);
+    aclFinalize();
+    if (exit_code == 0) {
+        LOG_PRINT("All resources released successfully!\n");
+        return 0;
+    }
+    return -1;
 }
 ```

@@ -39,6 +39,8 @@ constexpr int64_t DEFAULT_NUM_ITERS = 20;
 constexpr int64_t DIM_THREE = 3;
 constexpr int64_t DIM_FOUR = 4;
 constexpr int64_t EMPTY_DIM = 0;
+constexpr int64_t UNKNOWN_DIM_VALUE = -1;
+constexpr size_t OUTPUT_COUNT = 8;
 } // namespace
 
 static void SetShape(gert::Shape* shape, const std::initializer_list<int64_t>& dims)
@@ -55,6 +57,18 @@ static ge::graphStatus InferShapeForMhcPreSinkhorn(gert::InferShapeContext* cont
     OP_LOGD(context->GetNodeName(), "Begin to do MhcPreSinkhorn infershape.");
     const gert::Shape* xShape = context->GetInputShape(INDEX_X);
     OP_CHECK_NULL_WITH_CONTEXT(context, xShape);
+
+    // 动态图未知秩(-2)：与 mhc_post/mhc_sinkhorn 一致，输出整体置为未知秩并提前返回，
+    // 不再读取具体维度或执行 rank 校验。
+    if (Ops::Base::IsUnknownRank(*xShape)) {
+        for (size_t i = 0; i < OUTPUT_COUNT; ++i) {
+            gert::Shape* outShape = context->GetOutputShape(i);
+            OP_CHECK_NULL_WITH_CONTEXT(context, outShape);
+            Ops::Base::SetUnknownRank(*outShape);
+        }
+        OP_LOGD(context->GetNodeName(), "MhcPreSinkhorn infershape handles unknown rank.");
+        return ge::GRAPH_SUCCESS;
+    }
 
     const size_t xDimNum = xShape->GetDimNum();
     OP_CHECK_IF((xDimNum != DIM_THREE) && (xDimNum != DIM_FOUR),
@@ -79,20 +93,30 @@ static ge::graphStatus InferShapeForMhcPreSinkhorn(gert::InferShapeContext* cont
         hiddenDim = xShape->GetDim(3);
     }
 
+    // n 轴为未知维(-1)时跳过 n=4 约束，相关输出维度按未知维传播。
+    const bool hcMultUnknown = (hcMult == UNKNOWN_DIM_VALUE);
+    OP_CHECK_IF(!hcMultUnknown && hcMult != DIM_FOUR,
+                OP_LOGE(context->GetNodeName(), "The n dimension of input x must be 4, but got %ld.", hcMult),
+                return ge::GRAPH_FAILED);
+
     auto attrs = context->GetAttrs();
     OP_CHECK_NULL_WITH_CONTEXT(context, attrs);
     const int64_t* numItersAttr = attrs->GetAttrPointer<int64_t>(ATTR_NUM_ITERS);
     const bool* needBackwardAttr = attrs->GetAttrPointer<bool>(ATTR_NEED_BACKWARD);
     const int64_t numIters = numItersAttr == nullptr ? DEFAULT_NUM_ITERS : *numItersAttr;
     const bool needBackward = needBackwardAttr == nullptr ? true : *needBackwardAttr;
+    OP_CHECK_IF(numIters != DEFAULT_NUM_ITERS,
+                OP_LOGE(context->GetNodeName(), "The num_iters attribute must be 20, but got %ld.", numIters),
+                return ge::GRAPH_FAILED);
     // needGrad=false 但传入 preMix 时也要输出 hPre
     const bool hasPremix = context->GetOptionalInputShape(INDEX_PREMIX) != nullptr;
     const bool needHPre = needBackward || hasPremix;
-    const int64_t hcMix = hcMult * hcMult + 2 * hcMult;
+    const int64_t hcSquare = hcMultUnknown ? UNKNOWN_DIM_VALUE : hcMult * hcMult;
+    const int64_t hcMix = hcMultUnknown ? UNKNOWN_DIM_VALUE : hcMult * hcMult + 2 * hcMult;
 
-    // preMix 为可选输入，传入时 shape 应为 x.shape[:-1]，即 (t, n) 或 (b, s, n)
+    // preMix 为可选输入，传入时 shape 应为 x.shape[:-1]，即 (t, n) 或 (b, s, n)；未知秩时无法校验，跳过。
     const gert::Shape* preMixShape = context->GetOptionalInputShape(INDEX_PREMIX);
-    if (preMixShape != nullptr) {
+    if (preMixShape != nullptr && !Ops::Base::IsUnknownRank(*preMixShape)) {
         OP_CHECK_IF(
             preMixShape->GetDimNum() != xDimNum - 1,
             OP_LOGE_FOR_INVALID_SHAPEDIM_WITH_REASON(
@@ -132,7 +156,7 @@ static ge::graphStatus InferShapeForMhcPreSinkhorn(gert::InferShapeContext* cont
     if (isTnd) {
         SetShape(hinShape, {seqLen, hiddenDim});
         SetShape(hPostShape, {seqLen, hcMult});
-        SetShape(hResShape, {seqLen, hcMult * hcMult});
+        SetShape(hResShape, {seqLen, hcSquare});
         if (needBackward) {
             SetShape(hPreShape, {seqLen, hcMult});
             SetShape(hcBeforeNormShape, {seqLen, hcMix});
@@ -153,7 +177,7 @@ static ge::graphStatus InferShapeForMhcPreSinkhorn(gert::InferShapeContext* cont
     } else {
         SetShape(hinShape, {batch, seqLen, hiddenDim});
         SetShape(hPostShape, {batch, seqLen, hcMult});
-        SetShape(hResShape, {batch, seqLen, hcMult * hcMult});
+        SetShape(hResShape, {batch, seqLen, hcSquare});
         if (needBackward) {
             SetShape(hPreShape, {batch, seqLen, hcMult});
             SetShape(hcBeforeNormShape, {batch, seqLen, hcMix});

@@ -9,6 +9,7 @@
  */
 
 #include <ctime>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <iostream>
@@ -95,7 +96,8 @@ int64_t GetShapeSize(const std::vector<int64_t>& shape)
     return size;
 }
 
-int GenTensorData(const std::vector<int64_t>& shape, Tensor& tensor, TensorDesc& desc, DataType dtype)
+int GenTensorData(const std::vector<int64_t>& shape, Tensor& tensor, TensorDesc& desc, DataType dtype,
+                  float dataScale = 0.01f)
 {
     desc.SetRealDimCnt(shape.size());
     const int64_t elem_num = GetShapeSize(shape);
@@ -106,7 +108,7 @@ int GenTensorData(const std::vector<int64_t>& shape, Tensor& tensor, TensorDesc&
     if (dtype == ge::DT_FLOAT) {
         auto* float_data = reinterpret_cast<float*>(data.data());
         for (int64_t i = 0; i < elem_num; ++i) {
-            float_data[i] = 0.01f * static_cast<float>((i % 17) - 8);
+            float_data[i] = dataScale * static_cast<float>((i % 17) - 8);
         }
     } else {
         auto* half_data = reinterpret_cast<uint16_t*>(data.data());
@@ -121,7 +123,7 @@ int GenTensorData(const std::vector<int64_t>& shape, Tensor& tensor, TensorDesc&
 
 int AddDataInput(const std::string& name, uint32_t index, DataType dtype, const std::vector<int64_t>& shape,
                  Graph& graph, std::vector<Tensor>& input_tensors, std::vector<Operator>& input_ops,
-                 ge::op::MhcPreSinkhorn& op)
+                 ge::op::MhcPreSinkhorn& op, float dataScale = 0.01f)
 {
     auto data = ge::op::Data(name).set_attr_index(index);
     TensorDesc desc(ge::Shape(shape), FORMAT_ND, dtype);
@@ -129,7 +131,7 @@ int AddDataInput(const std::string& name, uint32_t index, DataType dtype, const 
     desc.SetFormat(FORMAT_ND);
 
     Tensor tensor;
-    if (GenTensorData(shape, tensor, desc, dtype) != SUCCESS) {
+    if (GenTensorData(shape, tensor, desc, dtype, dataScale) != SUCCESS) {
         printf("%s - ERROR - [XIR]: Generate input %s failed\n", GetTime().c_str(), name.c_str());
         return FAILED;
     }
@@ -189,8 +191,9 @@ int CreateGraph(std::vector<Tensor>& input_tensors, std::vector<Operator>& input
                      mhc_pre_sinkhorn) != SUCCESS) {
         return FAILED;
     }
+    const float phiDataScale = 1.0f / (8.0f * std::sqrt(static_cast<float>(HC_MULT * HIDDEN_DIM)));
     if (AddDataInput("phi", 1, ge::DT_FLOAT, {HC_MIX, HC_MULT * HIDDEN_DIM}, graph, input_tensors, input_ops,
-                     mhc_pre_sinkhorn) != SUCCESS) {
+                     mhc_pre_sinkhorn, phiDataScale) != SUCCESS) {
         return FAILED;
     }
     if (AddDataInput("alpha", 2, ge::DT_FLOAT, {3}, graph, input_tensors, input_ops, mhc_pre_sinkhorn) != SUCCESS) {

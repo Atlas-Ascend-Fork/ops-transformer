@@ -168,7 +168,7 @@ aclnnStatus aclnnMhcPreSinkhorn(
       <tr>
         <td>phi (aclTensor*)</td>
         <td>Input</td>
-        <td>Parameter matrix of mHC.</td>
+        <td>Parameter matrix of mHC. Split along dimension 0 as follows: phi[0:n] for the pre projection, phi[n:2n] for the post projection, and phi[2n:n²+2n] for the res projection.</td>
         <td>Empty tensor is not supported.</td>
         <td>FLOAT32</td>
         <td>ND</td>
@@ -178,7 +178,7 @@ aclnnStatus aclnnMhcPreSinkhorn(
       <tr>
         <td>alpha (aclTensor*)</td>
         <td>Input</td>
-        <td>Scaling parameter of mHC.</td>
+        <td>Scaling parameter of mHC. alpha[0], alpha[1], and alpha[2] correspond to the pre, post, and res projections, respectively.</td>
         <td>Empty tensor is not supported.</td>
         <td>FLOAT32</td>
         <td>ND</td>
@@ -188,7 +188,7 @@ aclnnStatus aclnnMhcPreSinkhorn(
       <tr>
         <td>bias (aclTensor*)</td>
         <td>Input</td>
-        <td>Bias parameter of mHC.</td>
+        <td>Bias parameter of mHC. bias[0:n], bias[n:2n], and bias[2n:n²+2n] correspond to the pre, post, and res projections, respectively.</td>
         <td>Empty tensors are not supported.</td>
         <td>FLOAT32</td>
         <td>ND</td>
@@ -249,7 +249,7 @@ aclnnStatus aclnnMhcPreSinkhorn(
         <td>hin (aclTensor*)</td>
         <td>Output</td>
         <td>The output h_in serves as the Attention/MLP layer input.</td>
-        <td>Data type is the same as x.</td>
+        <td>The output object pointer must not be nullptr. The data type is the same as x. An empty tensor is supported only when B, S, or T of x is 0, and its shape must preserve the corresponding zero dimension of x. Empty tensors are not supported in other cases.</td>
         <td>FLOAT16, BFLOAT16</td>
         <td>ND</td>
         <td>(bs, seq_len, c)<br>(t, c)</td>
@@ -259,7 +259,7 @@ aclnnStatus aclnnMhcPreSinkhorn(
         <td>hPost (aclTensor*)</td>
         <td>Output</td>
         <td>h_post transformation matrix of the output mHC.</td>
-        <td>-</td>
+        <td>The output object pointer must not be nullptr. An empty tensor is supported only when B, S, or T of x is 0, and its shape must preserve the corresponding zero dimension of x. Empty tensors are not supported in other cases.</td>
         <td>FLOAT32</td>
         <td>ND</td>
         <td>(bs, seq_len, n)<br>(t, n)</td>
@@ -269,7 +269,7 @@ aclnnStatus aclnnMhcPreSinkhorn(
         <td>hRes (aclTensor*)</td>
         <td>Output</td>
         <td>h_res transformation matrix of the output mHC.</td>
-        <td>-</td>
+        <td>The output object pointer must not be nullptr. An empty tensor is supported only when B, S, or T of x is 0, and its shape must preserve the corresponding zero dimension of x. Empty tensors are not supported in other cases.</td>
         <td>FLOAT32</td>
         <td>ND</td>
         <td>(bs, seq_len, n * n)<br>(t, n * n)</td>
@@ -279,7 +279,7 @@ aclnnStatus aclnnMhcPreSinkhorn(
         <td>hPre (aclTensor*)</td>
         <td>Output</td>
         <td>Outputs the hPre matrix after the sigmoid computation when the operator requires backward propagation.</td>
-        <td>Must not be nullptr. When needBackward is false, the output contents are not guaranteed to be written and must not be read or used for backward computation.</td>
+        <td>The output object pointer must not be nullptr. When needBackward is false, a non-null descriptor containing zero elements (for example, shape=(0)) may be used. The output contents are invalid and must not be read or used for backward computation.</td>
         <td>FLOAT32</td>
         <td>ND</td>
         <td>(bs, seq_len, n)<br>(t, n)</td>
@@ -289,7 +289,7 @@ aclnnStatus aclnnMhcPreSinkhorn(
         <td>hcBeforeNorm(aclTensor*)</td>
         <td>Output</td>
         <td>Output when backward is required. The result of matrix multiplication between x and phi.</td>
-        <td>Must not be nullptr. When needBackward is false, the output contents are not guaranteed to be written and must not be read or used for backward computation.</td>
+        <td>The output object pointer must not be nullptr. When needBackward is false, a non-null descriptor containing zero elements (for example, shape=(0)) may be used. The output contents are invalid and must not be read or used for backward computation.</td>
         <td>FLOAT32</td>
         <td>ND</td>
         <td>(bs, seq_len, n*n + 2*n)<br>(t, n*n + 2*n)</td>
@@ -299,7 +299,7 @@ aclnnStatus aclnnMhcPreSinkhorn(
         <td>invRms (aclTensor*)</td>
         <td>Output</td>
         <td>Output when backward is required, which is 1/r computed by RmsNorm.</td>
-        <td>Must not be nullptr. When needBackward is false, the output contents are not guaranteed to be written and must not be read or used for backward computation.</td>
+        <td>The output object pointer must not be nullptr. When needBackward is false, a non-null descriptor containing zero elements (for example, shape=(0)) may be used. The output contents are invalid and must not be read or used for backward computation.</td>
         <td>FLOAT32</td>
         <td>ND</td>
         <td>(bs, seq_len, 1)<br>(t, 1)</td>
@@ -309,7 +309,7 @@ aclnnStatus aclnnMhcPreSinkhorn(
         <td>sumOut (aclTensor*)</td>
         <td>Output</td>
         <td>Output when backward is required. The colSum/rowSum result of each iteration.</td>
-        <td>Must not be nullptr. When needBackward is false, the output contents are not guaranteed to be written and must not be read or used for backward computation.</td>
+        <td>The output object pointer must not be nullptr. When needBackward is false, a non-null descriptor containing zero elements (for example, shape=(0)) may be used. The output contents are invalid and must not be read or used for backward computation.</td>
         <td>FLOAT32</td>
         <td>ND</td>
         <td>(numIters * 2, bs, seq_len, n)<br>(numIters * 2, t, n)</td>
@@ -319,7 +319,7 @@ aclnnStatus aclnnMhcPreSinkhorn(
         <td>normOut (aclTensor*)</td>
         <td>Output</td>
         <td>Output when backward is required. The comb result after each colSum/rowSum iteration.</td>
-        <td>Must not be nullptr. When needBackward is false, the output contents are not guaranteed to be written and must not be read or used for backward computation.</td>
+        <td>The output object pointer must not be nullptr. When needBackward is false, a non-null descriptor containing zero elements (for example, shape=(0)) may be used. The output contents are invalid and must not be read or used for backward computation.</td>
         <td>FLOAT32</td>
         <td>ND</td>
         <td>(numIters * 2, bs, seq_len, n, n)<br>(numIters * 2, t, n, n)</td>
@@ -485,6 +485,7 @@ Demonstrates the two-phase API for mHC forward computation with BF16 input x and
 
 ```c++
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -671,7 +672,7 @@ int CreateInputTensors(const std::vector<int64_t> &x_shape, const std::vector<in
                        Tensors &tensors)
 {
   std::vector<float> x_host_data(GetShapeSize(x_shape), 1.0f);
-  std::vector<float> phi_host_data(GetShapeSize(phi_shape), 1.0f);
+  std::vector<float> phi_host_data(GetShapeSize(phi_shape), 1.0f / std::sqrt(static_cast<float>(phi_shape[1])));
   std::vector<float> alpha_host_data(3, 1.0f);
   std::vector<float> bias_host_data(GetShapeSize(bias_shape), 1.0f);
 
@@ -711,36 +712,24 @@ int CreateOutputTensors(const std::vector<int64_t> &hin_shape, const std::vector
   return 0;
 }
 
-void DestroyTensors(Tensors &tensors)
+void DestroyTensors(Tensors& tensors)
 {
-  aclDestroyTensor(tensors.x);
-  aclDestroyTensor(tensors.phi);
-  aclDestroyTensor(tensors.alpha);
-  aclDestroyTensor(tensors.bias);
-  aclDestroyTensor(tensors.hin);
-  aclDestroyTensor(tensors.h_post);
-  aclDestroyTensor(tensors.h_res);
-  aclDestroyTensor(tensors.h_pre);
-  aclDestroyTensor(tensors.hc_before_norm);
-  aclDestroyTensor(tensors.inv_rms);
-  aclDestroyTensor(tensors.sum_out);
-  aclDestroyTensor(tensors.norm_out);
+  aclTensor* list[] = {tensors.x, tensors.phi, tensors.alpha, tensors.bias, tensors.hin, tensors.h_post, tensors.h_res, tensors.h_pre, tensors.hc_before_norm, tensors.inv_rms, tensors.sum_out, tensors.norm_out};
+  for (aclTensor* item : list) {
+      if (item != nullptr) {
+          aclDestroyTensor(item);
+      }
+  }
 }
 
-void FreeDeviceMemory(Tensors &tensors)
+void FreeDeviceMemory(Tensors& tensors)
 {
-  aclrtFree(tensors.x_addr);
-  aclrtFree(tensors.phi_addr);
-  aclrtFree(tensors.alpha_addr);
-  aclrtFree(tensors.bias_addr);
-  aclrtFree(tensors.hin_addr);
-  aclrtFree(tensors.h_post_addr);
-  aclrtFree(tensors.h_res_addr);
-  aclrtFree(tensors.h_pre_addr);
-  aclrtFree(tensors.hc_before_norm_addr);
-  aclrtFree(tensors.inv_rms_addr);
-  aclrtFree(tensors.sum_out_addr);
-  aclrtFree(tensors.norm_out_addr);
+  void* list[] = {tensors.x_addr, tensors.phi_addr, tensors.alpha_addr, tensors.bias_addr, tensors.hin_addr, tensors.h_post_addr, tensors.h_res_addr, tensors.h_pre_addr, tensors.hc_before_norm_addr, tensors.inv_rms_addr, tensors.sum_out_addr, tensors.norm_out_addr};
+  for (void* item : list) {
+      if (item != nullptr) {
+          aclrtFree(item);
+      }
+  }
 }
 
 int main()
@@ -773,56 +762,82 @@ int main()
   std::vector<int64_t> norm_out_shape = {num_iters * 2, bs, seq_len, n, n};
 
   // Initialize resources and check each status with CHECK_RET.
-  int ret = InitAcl(device_id, context, stream);
-  CHECK_RET(ret == 0, LOG_PRINT("InitAcl failed, error: %d\n", ret); return -1);
-
-  // x is BF16; phi, alpha, and bias are FP32. Allocate all eight output tensors.
-  ret = CreateInputTensors(x_shape, phi_shape, alpha_shape, bias_shape, tensors);
-  CHECK_RET(ret == 0, return -1);
-
-  ret = CreateOutputTensors(hin_shape, h_post_shape, h_res_shape, h_pre_shape, hc_before_norm_shape,
-                            inv_rms_shape, sum_out_shape, norm_out_shape, tensors);
-  CHECK_RET(ret == 0, return -1);
-
+  int ret = 0;
+  int exit_code = -1;
   uint64_t workspace_size = 0;
-  aclOpExecutor *executor = nullptr;
+  void* workspace_addr = nullptr;
+  aclOpExecutor* executor = nullptr;
+  aclnnStatus aclnn_ret = ACL_SUCCESS;
 
-  // Phase 1: validate inputs and obtain the workspace size and executor.
-  aclnnStatus aclnn_ret = aclnnMhcPreSinkhornGetWorkspaceSize(
-      tensors.x, tensors.phi, tensors.alpha, tensors.bias,
-      hc_mult, num_iters, hc_eps, norm_eps, need_backward,
-      tensors.hin, tensors.h_post, tensors.h_res,
-      tensors.h_pre, tensors.hc_before_norm, tensors.inv_rms,
-      tensors.sum_out, tensors.norm_out,
-      &workspace_size, &executor);
-  CHECK_RET(aclnn_ret == ACL_SUCCESS, LOG_PRINT("aclnnMhcPreSinkhornGetWorkspaceSize failed, error: %d\n", aclnn_ret);
-            return -1);
-
-  // Allocate device workspace only when the first phase requests it.
-  void *workspace_addr = nullptr;
-  if (workspace_size > 0) {
-      ret = aclrtMalloc(&workspace_addr, workspace_size, ACL_MEM_MALLOC_HUGE_FIRST);
-      CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclrtMalloc workspace failed, error: %d\n", ret); return -1);
+  // Initialize runtime resources; any failure jumps to cleanup to release everything.
+  ret = InitAcl(device_id, context, stream);
+  if (ret != 0) {
+      LOG_PRINT("InitAcl failed, error: %d\n", ret);
+      goto cleanup;
   }
 
-  // Phase 2: launch computation, check its status, and wait for completion.
+  // x uses BF16 while phi, alpha and bias use FP32; then allocate the eight output tensors.
+  ret = CreateInputTensors(x_shape, phi_shape, alpha_shape, bias_shape, tensors);
+  if (ret != 0) {
+      goto cleanup;
+  }
+
+  ret = CreateOutputTensors(hin_shape, h_post_shape, h_res_shape, h_pre_shape, hc_before_norm_shape, inv_rms_shape, sum_out_shape, norm_out_shape, tensors);
+  if (ret != 0) {
+      goto cleanup;
+  }
+
+  // Phase 1: validate inputs and obtain the workspace size and executor.
+  aclnn_ret = aclnnMhcPreSinkhornGetWorkspaceSize(tensors.x, tensors.phi, tensors.alpha, tensors.bias, hc_mult, num_iters, hc_eps, norm_eps, need_backward, tensors.hin, tensors.h_post, tensors.h_res, tensors.h_pre, tensors.hc_before_norm, tensors.inv_rms, tensors.sum_out, tensors.norm_out, &workspace_size, &executor);
+  if (aclnn_ret != ACL_SUCCESS) {
+      LOG_PRINT("aclnnMhcPreSinkhornGetWorkspaceSize failed, error: %d\n", aclnn_ret);
+      goto cleanup;
+  }
+
+  // Allocate the device workspace only when phase 1 requests it.
+  if (workspace_size > 0) {
+      ret = aclrtMalloc(&workspace_addr, workspace_size, ACL_MEM_MALLOC_HUGE_FIRST);
+      if (ret != ACL_SUCCESS) {
+          LOG_PRINT("aclrtMalloc workspace failed, error: %d\n", ret);
+          goto cleanup;
+      }
+  }
+
+  // Phase 2: launch computation and synchronize the stream.
   aclnn_ret = aclnnMhcPreSinkhorn(workspace_addr, workspace_size, executor, stream);
-  CHECK_RET(aclnn_ret == ACL_SUCCESS, LOG_PRINT("aclnnMhcPreSinkhorn failed, error: %d\n", aclnn_ret); return -1);
+  if (aclnn_ret != ACL_SUCCESS) {
+      LOG_PRINT("aclnnMhcPreSinkhorn failed, error: %d\n", aclnn_ret);
+      goto cleanup;
+  }
 
-  CHECK_RET(aclrtSynchronizeStream(stream) == ACL_SUCCESS, LOG_PRINT("aclrtSynchronizeStream failed\n"); return -1);
+  ret = aclrtSynchronizeStream(stream);
+  if (ret != ACL_SUCCESS) {
+      LOG_PRINT("aclrtSynchronizeStream failed, error: %d\n", ret);
+      goto cleanup;
+  }
 
+  exit_code = 0;
   LOG_PRINT("MhcPreSinkhorn compute success!\n");
 
+  cleanup:
   // Release tensor descriptors, device allocations, workspace, and ACL resources.
   DestroyTensors(tensors);
   FreeDeviceMemory(tensors);
-  if (workspace_size > 0)
+  if (workspace_addr != nullptr) {
       aclrtFree(workspace_addr);
-  aclrtDestroyStream(stream);
-  aclrtDestroyContext(context);
+  }
+  if (stream != nullptr) {
+      aclrtDestroyStream(stream);
+  }
+  if (context != nullptr) {
+      aclrtDestroyContext(context);
+  }
   aclrtResetDevice(device_id);
   aclFinalize();
-  LOG_PRINT("All resources released successfully!\n");
-  return 0;
+  if (exit_code == 0) {
+      LOG_PRINT("All resources released successfully!\n");
+      return 0;
+  }
+  return -1;
 }
 ```
