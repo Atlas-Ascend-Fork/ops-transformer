@@ -42,6 +42,7 @@ public:
     static constexpr uint32_t s2BaseSize = CubeBlockType::s2BaseSize;
     static constexpr uint32_t dBaseSize = CubeBlockType::dBaseSize;
     static constexpr bool USE_DN = CubeBlockType::USE_DN;
+    static constexpr bool SPLIT_M = VecFaBlockType::SPLIT_M;
     static constexpr bool HAS_MASK = VecFaBlockType::HAS_MASK;
     static constexpr uint8_t QUANT_COMPUTE_MODE = CubeBlockType::QUANT_COMPUTE_MODE;
     static constexpr bool PAGE_ATTENTION = CubeBlockType::PAGE_ATTENTION;
@@ -118,7 +119,7 @@ public:
     static constexpr uint32_t UB_MM2RES_BYTE = VecFaBlockType::UB_MM2RES_BYTE;
     static constexpr uint32_t UB_MM1RES_BUF_NUM = VecFaBlockType::UB_MM1RES_BUF_NUM;
     static constexpr uint32_t UB_MM2RES_BUF_NUM = VecFaBlockType::UB_MM2RES_BUF_NUM;
-    static constexpr uint32_t mm1ResSize = UB_MM1RES_BYTE * UB_MM1RES_BUF_NUM; // 1buf
+    static constexpr uint32_t mm1ResSize = UB_MM1RES_BYTE * UB_MM1RES_BUF_NUM;
     static constexpr uint32_t mm2ResSize = UB_MM2RES_BYTE * UB_MM2RES_BUF_NUM; // 2buf
 
     // ==============================fuction=======================================================
@@ -561,7 +562,8 @@ public:
         uint32_t l1QBufId = runInfo.mloop % L1_Q_BUF_NUM;
         LocalTensor<Q_T> l1QBuf = l1QBuffers[l1QBufId].template ReinterpretCast<Q_T>();
 
-        uint32_t bmm1BufId = runInfo.loop % UB_MM1RES_BUF_NUM;
+        // 分片搬运从整个 UB 区域起点寻址，再由分片编号选择槽。
+        uint32_t bmm1BufId = SPLIT_M ? 0U : runInfo.loop % UB_MM1RES_BUF_NUM;
         uint32_t bmm1BufOffset = bmm1BufId * UB_MM1RES_BYTE;
         LocalTensor<MM_T> bmm1Buf = ubBmm1Buffers[bmm1BufOffset].template ReinterpretCast<MM_T>();
 
@@ -597,7 +599,7 @@ public:
         uint32_t l1PBufId = runInfo.loop % L1_P_BUF_NUM;
         LocalTensor<SOFTMAX_OUT_T> l1PBuf = l1PBuffers[l1PBufId].template ReinterpretCast<SOFTMAX_OUT_T>();
 
-        uint32_t bmm1BufId = runInfo.loop % UB_MM1RES_BUF_NUM;
+        uint32_t bmm1BufId = SPLIT_M ? 0U : runInfo.loop % UB_MM1RES_BUF_NUM;
         uint32_t bmm1BufOffset = bmm1BufId * UB_MM1RES_BYTE;
         LocalTensor<MM_T> bmm1Buf = ubBmm1Buffers[bmm1BufOffset].template ReinterpretCast<MM_T>();
 

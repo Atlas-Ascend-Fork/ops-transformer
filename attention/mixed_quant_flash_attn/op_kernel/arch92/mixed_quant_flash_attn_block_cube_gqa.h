@@ -162,7 +162,9 @@ public:
     // L0C同步事件 (c2p: M<->FIXP)
     static constexpr uint32_t L0C_EVENT_0 = 18; // L0C ping
     static constexpr uint32_t L0C_EVENT_1 = 19; // L0C pong
-                                                /* ==================== ==================== */
+    // L0C前半块同步事件 (c2p: M<->FIXP)
+    static constexpr uint32_t L0C_FIRST_HALF_EVENT_0 = 6; // L0C前半块 ping
+    /* ==================== ==================== */
     static constexpr GmFormat Q_FORMAT = GetQueryGmFormat<LAYOUT_Q>();
     static constexpr GmFormat KV_FORMAT = GetKVGmFormat<LAYOUT_Q, LAYOUT_KV>();
     static constexpr GmFormat K_SCALE_FORMAT = GetKDescaleGmFormat<LAYOUT_Q, LAYOUT_KV>();
@@ -739,11 +741,7 @@ public:
             }
             Mutex::Unlock<PIPE_M>(L0C_EVENT_0 + l0CBufId);
             Mutex::Lock<PIPE_FIX>(L0C_EVENT_0 + l0CBufId);
-            CrossCoreWaitFlag<CROSS_CORE_SYNC_MODE, PIPE_FIX>(CC_BMM1_0 + outBufId);
-
-            FixpipeMm1(outputBuf, mm1ResL0C, runInfo);
-
-            CrossCoreSetFlag<CROSS_CORE_SYNC_MODE, PIPE_FIX>(CC_BMM1_0 + outBufId);
+            ExportBmm1(outputBuf, mm1ResL0C, outBufId, runInfo);
             Mutex::Unlock<PIPE_FIX>(L0C_EVENT_0 + l0CBufId);
 
             l0CBufId = (l0CBufId + 1) % L0C_BUF_NUM;
@@ -795,9 +793,7 @@ public:
         SetFlag<HardEvent::M_FIX>(L0C_EVENT_0 + l0CBufId);
         WaitFlag<HardEvent::M_FIX>(L0C_EVENT_0 + l0CBufId);
 
-        CrossCoreWaitFlag<CROSS_CORE_SYNC_MODE, PIPE_FIX>(CC_BMM1_0 + outBufId);
-        FixpipeMm1(outputBuf, mm1ResL0C, runInfo);
-        CrossCoreSetFlag<CROSS_CORE_SYNC_MODE, PIPE_FIX>(CC_BMM1_0 + outBufId);
+        ExportBmm1(outputBuf, mm1ResL0C, outBufId, runInfo);
 
         SetFlag<HardEvent::FIX_M>(L0C_EVENT_0 + l0CBufId);
 
@@ -813,18 +809,84 @@ public:
                                        uint32_t outBufId, RunInfoX& runInfo)
     {
         if constexpr (IS_PTG_PCG) {
-            IterateBmm2PCG(inputBuf, outputBuf, inBufId, outBufId, runInfo);
+            if constexpr (MQFA_T::splitM) {
+                // 只有完整块才能固定执行两次 M32；尾块走下面的原路径。
+                if (runInfo.actMSize == mBaseSize && runInfo.actSingleLoopS2Size == s2BaseSize &&
+                    constInfo.dSize == dBaseSize) {
+                    IterateBmm2PCG<true>(inputBuf, outputBuf, inBufId, outBufId, runInfo);
+                    return;
+                }
+            }
+            IterateBmm2PCG<false>(inputBuf, outputBuf, inBufId, outBufId, runInfo);
         } else if constexpr (IS_PC) {
             IterateBmm2PC(inputBuf, outputBuf, inBufId, outBufId, runInfo);
         }
     }
 
+    __aicore__ inline void MatmulPVSplitM(const MM2_ABUF_T& p, const LocalTensor<KV_T>& v,
+                                          const LocalTensor<KV_SCALE_T>& scale, const MM2_RES_BUF_T& out,
+                                          MM2_RES_BUF_T& outputBuf, MMParam param, uint32_t pSlot, uint32_t outBufId)
+    {
+        constexpr uint32_t rows = MQFA_T::mm1TileM;
+        static_assert(rows * s2BaseSize * sizeof(SOFTMAX_OUT_T) <= L0AB_BUF_SIZE);
+        static_assert(s2BaseSize * dBaseSize / 2 <= L0AB_BUF_SIZE);
+        static_assert(2 * rows * dBaseSize * sizeof(MM_T) <= L0C_SLOT_BYTES);
+        auto firstA = l0ABuffers.Get();
+        auto secondA = l0ABuffers.Get();
+        // 两半 P 各用一个 A 槽，完整 V 只用一个 B 槽；不要为了对齐槽号多取一次 B。
+        // 这样下一 C1 可以使用已归还的第一个 A 槽和另一个 B 槽，提前装入 Q/K。
+        auto sharedB = l0BBuffers.Get();
+        auto b = sharedB.template GetTensor<KV_T>();
+        // 只搬当前 32 行，L1 中 P 的行跨度仍按完整 M64 计算。
+        param.realM = rows;
+        MmadParams mm;
+        mm.m = rows;
+        mm.n = param.singleN;
+        mm.k = param.singleK;
+        mm.cmatrixInitVal = true;
+        mm.cmatrixSource = false;
+        const uint32_t firstHalfMutexId = L0C_FIRST_HALF_EVENT_0 + l0CBufId;
+        for (uint32_t halfIdx = 0; halfIdx < 2; ++halfIdx) {
+            auto& slot = halfIdx == 0 ? firstA : secondA;
+            slot.template Wait<HardEvent::M_MTE1>();
+            if (halfIdx == 0) {
+                // 先等第一个 A 槽再装 B，A 的同步同时覆盖这两次搬运，不需要另加 B 锁。
+                // B 每组只轮转一次；再次复用它时，A 槽的等待已覆盖上次使用 B 的最后一条 MMAD。
+                // MXFP4/HiFP4 的 scale 布局沿用各自分支；两半共用完整 V 和 scale。
+                LoadDataToL0BMx<KV_T, KV_T>(b, v, scale, param, 0, param.singleK, param.singleN);
+            }
+            CrossCoreWaitFlag<CROSS_CORE_SYNC_MODE, PIPE_MTE1>((halfIdx == 0 ? CC_L1P_2 : CC_L1P_0) + pSlot);
+            auto a = slot.template GetTensor<SOFTMAX_OUT_T>();
+            LoadDataToL0A(a, p, param, halfIdx * rows * 16U, param.singleK, param.singleM);
+            slot.template Set<HardEvent::MTE1_M>();
+            slot.template Wait<HardEvent::MTE1_M>();
+            if (halfIdx == 0) {
+                Mutex::Lock<PIPE_M>(firstHalfMutexId);
+            }
+            Mmad(out[halfIdx * rows * dBaseSize], a, b, mm);
+            // 当前半块的 P 读完就归还 A，不再跟着共享的 V 一起等到第二次计算结束。
+            slot.template Set<HardEvent::M_MTE1>();
+            if (halfIdx == 0) {
+                // 前半算完就交给 FIX，不等后半 P 或后半 MMAD；这里只交接前 32 行。
+                Mutex::Unlock<PIPE_M>(firstHalfMutexId);
+                Mutex::Lock<PIPE_FIX>(firstHalfMutexId);
+                // 整块结果 UB 只在第一次写入前等待一次，等待发生在 FIX 流水上。
+                CrossCoreWaitFlag<CROSS_CORE_SYNC_MODE, PIPE_FIX>(CC_BMM2_0 + outBufId);
+                FixpipeMm2(outputBuf, out, rows);
+                Mutex::Unlock<PIPE_FIX>(firstHalfMutexId);
+            }
+        }
+    }
+
+    template <bool splitM>
     __aicore__ inline void IterateBmm2PCG(MM2_ABUF_T& inputBuf, MM2_RES_BUF_T& outputBuf, uint32_t inBufId,
                                           uint32_t outBufId, RunInfoX& runInfo)
     {
         // P V1已加载
         LocalTensor<SOFTMAX_OUT_T> mm2ATensor = inputBuf;
-        CrossCoreWaitFlag<CROSS_CORE_SYNC_MODE, PIPE_MTE1>(CC_L1P_0 + inBufId);
+        if constexpr (!splitM) {
+            CrossCoreWaitFlag<CROSS_CORE_SYNC_MODE, PIPE_MTE1>(CC_L1P_0 + inBufId);
+        }
         // 搬运value
         LocalTensor<KV_T> mm2BTensor = l1KVBuffers[kvBufId].template ReinterpretCast<KV_T>();
         Mutex::Lock<PIPE_MTE2>(L1KV_EVENT_0 + kvBufId);
@@ -843,7 +905,9 @@ public:
             uint32_t l0CBufOffset = l0CBufId * L0C_SLOT_BYTES;
             LocalTensor<MM_T> mm2ResL0C = l0CBuffers[l0CBufOffset].template ReinterpretCast<MM_T>();
             Mutex::Lock<PIPE_M>(L0C_EVENT_0 + l0CBufId);
-            if constexpr ((dBaseSize <= 128 && mBaseSize <= 32) || dBaseSize == 256) {
+            if constexpr (splitM) {
+                MatmulPVSplitM(mm2ATensor, mm2BTensor, mm2BScaleTensor, mm2ResL0C, outputBuf, param, inBufId, outBufId);
+            } else if constexpr ((dBaseSize <= 128 && mBaseSize <= 32) || dBaseSize == 256) {
                 MatmulFull<SOFTMAX_OUT_T, KV_T, MM_T, mBaseSize, dBaseSize, s2BaseSize, ABLayout::MK, ABLayout::KN>(
                     mm2ATensor, mm2BTensor, l0ABuffers, l0BBuffers, mm2ResL0C, param, mm2BScaleTensor);
             } else {
@@ -852,12 +916,20 @@ public:
                                       mm2BScaleTensor);
             }
             CrossCoreSetFlag<CROSS_CORE_SYNC_MODE, PIPE_MTE1>(CC_L1P_0 + inBufId);
+            // 前半已独立交给 FIX；整块锁在后半 MMAD 完成后交接，避免下一轮提前覆写 L0C。
             Mutex::Unlock<PIPE_M>(L0C_EVENT_0 + l0CBufId);
             Mutex::Lock<PIPE_FIX>(L0C_EVENT_0 + l0CBufId);
-            CrossCoreWaitFlag<CROSS_CORE_SYNC_MODE, PIPE_FIX>(CC_BMM2_0 + outBufId);
 
-            FixpipeMm2(outputBuf, mm2ResL0C, runInfo);
+            if constexpr (splitM) {
+                constexpr uint32_t rows = MQFA_T::mm1TileM;
+                constexpr uint32_t offset = rows * dBaseSize;
+                FixpipeMm2(outputBuf[offset], mm2ResL0C[offset], rows);
+            } else {
+                CrossCoreWaitFlag<CROSS_CORE_SYNC_MODE, PIPE_FIX>(CC_BMM2_0 + outBufId);
+                FixpipeMm2(outputBuf, mm2ResL0C, runInfo.actMSize);
+            }
 
+            // 两次 FIX 在同一流水顺序完成后，才通知 V2 并归还整块 L0C。
             CrossCoreSetFlag<CROSS_CORE_SYNC_MODE, PIPE_FIX>(CC_BMM2_0 + outBufId);
             Mutex::Unlock<PIPE_FIX>(L0C_EVENT_0 + l0CBufId);
             l0CBufId = (l0CBufId + 1) % L0C_BUF_NUM;
@@ -905,7 +977,7 @@ public:
         WaitFlag<HardEvent::M_FIX>(L0C_EVENT_0 + l0CBufId);
 
         CrossCoreWaitFlag<CROSS_CORE_SYNC_MODE, PIPE_FIX>(CC_BMM2_0 + outBufId);
-        FixpipeMm2(outputBuf, mm2ResL0C, runInfo);
+        FixpipeMm2(outputBuf, mm2ResL0C, runInfo.actMSize);
         CrossCoreSetFlag<CROSS_CORE_SYNC_MODE, PIPE_FIX>(CC_BMM2_0 + outBufId);
 
         SetFlag<HardEvent::FIX_M>(L0C_EVENT_0 + l0CBufId);
@@ -914,8 +986,23 @@ public:
         l0CBufId = (l0CBufId + 1) % L0C_BUF_NUM;
     }
 
+    __aicore__ inline void ExportBmm1(const LocalTensor<MM_T>& dstTensor, const LocalTensor<MM_T>& l0C,
+                                      uint32_t outBufId, RunInfoX& runInfo)
+    {
+        constexpr uint32_t tileM = MQFA_T::mm1TileM;
+        uint32_t tiles = MQFA_T::splitM ? (runInfo.actMSize + tileM - 1) / tileM : 1U;
+        // 所有分片搬完后才能归还整块 L0C。
+        for (uint32_t tile = 0; tile < tiles; ++tile) {
+            uint32_t slot = MQFA_T::splitM ? tile : outBufId;
+            uint32_t offset = MQFA_T::splitM ? slot * tileM * s2BaseSize : 0U;
+            CrossCoreWaitFlag<CROSS_CORE_SYNC_MODE, PIPE_FIX>(CC_BMM1_0 + slot);
+            FixpipeMm1(dstTensor[offset], l0C, runInfo, tile * tileM);
+            CrossCoreSetFlag<CROSS_CORE_SYNC_MODE, PIPE_FIX>(CC_BMM1_0 + slot);
+        }
+    }
+
     __aicore__ inline void FixpipeMm1(const LocalTensor<MM_T>& dstTensor, const LocalTensor<MM_T>& l0C,
-                                      RunInfoX& runInfo)
+                                      RunInfoX& runInfo, uint32_t mOffset = 0U)
     {
         if constexpr (USE_DN) { // DN:S2*S1
             FixpipeParamsC310<CO2Layout::COLUMN_MAJOR> fixpipeParams;
@@ -933,8 +1020,11 @@ public:
         } else {
             FixpipeParamsC310<CO2Layout::ROW_MAJOR> fixpipeParams;
             fixpipeParams.nSize = Align(runInfo.actSingleLoopS2Size, 8U);
-            fixpipeParams.mSize = runInfo.actMSize;
-            fixpipeParams.srcStride = Align(static_cast<uint32_t>(fixpipeParams.mSize), 16U);
+            fixpipeParams.mSize = MQFA_T::splitM ?
+                                      AttentionCommon::Min(static_cast<uint32_t>(runInfo.actMSize) - mOffset, 32U) :
+                                      runInfo.actMSize;
+            // 只导出部分行，但 L0C 的列间距仍按完整 MMAD 结果计算。
+            fixpipeParams.srcStride = Align(static_cast<uint32_t>(runInfo.actMSize), 16U);
             fixpipeParams.dstStride = Align(s2BaseSize, 8U);
             fixpipeParams.dualDstCtl = 1U; // v121无效
             fixpipeParams.params.ndNum = 1U;
@@ -944,17 +1034,16 @@ public:
             float scale = constInfo.scaleValue;
             fixpipeParams.deqScalar = static_cast<uint64_t>(*reinterpret_cast<int32_t*>(&scale));
 
-            Fixpipe<MM_T, MM_T, FIXPIPE_ROW_MAJOR_UB_CONFIG>(dstTensor, l0C, fixpipeParams);
+            Fixpipe<MM_T, MM_T, FIXPIPE_ROW_MAJOR_UB_CONFIG>(dstTensor, l0C[mOffset * 16U], fixpipeParams);
         }
     }
 
-    __aicore__ inline void FixpipeMm2(const LocalTensor<MM_T>& dstTensor, const LocalTensor<MM_T>& l0C,
-                                      RunInfoX& runInfo)
+    __aicore__ inline void FixpipeMm2(const LocalTensor<MM_T>& dstTensor, const LocalTensor<MM_T>& l0C, uint32_t rows)
     {
         FixpipeParamsC310<CO2Layout::ROW_MAJOR> fixpipeParams;
         fixpipeParams.nSize = Align(dBaseSize, 16U);
-        fixpipeParams.mSize = runInfo.actMSize;
-        fixpipeParams.srcStride = Align(static_cast<uint32_t>(runInfo.actMSize), 16U);
+        fixpipeParams.mSize = rows;
+        fixpipeParams.srcStride = Align(rows, 16U);
         fixpipeParams.dstStride = Align(dBaseSize, 16U);
         fixpipeParams.dualDstCtl = 1; // V121无效参数
         fixpipeParams.params.ndNum = 1;

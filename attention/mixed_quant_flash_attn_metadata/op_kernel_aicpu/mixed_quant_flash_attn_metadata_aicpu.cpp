@@ -241,8 +241,9 @@ bool MixedQuantFlashAttnMetadataCpuKernel::ParamsInit()
     param.costFunc = CalcCost;
     // param.outputLayout = load_balance::OutputLayout::BN1_S1;
     param.l2Byte = 0U; // Set sectionNum to 1
-    param.fdTolerance = 0;
-    param.fdLeastBlock = 0;
+    param.v0Cost = 116;
+    param.fdTolerance = 10;
+    param.fdLeastBlock = 3;
     param.fdOn = true;
     return true;
 }

@@ -93,6 +93,7 @@ public:
     static constexpr bool HAS_MASK = MQFA_T::hasMask;
     static constexpr uint8_t LAYOUT_KV = MQFA_T::LAYOUT_KV;
     static constexpr bool USE_DN = MQFA_T::useDN;
+    static constexpr bool SPLIT_M = MQFA_T::splitM;
 
     static constexpr GmFormat Q_FORMAT = GetQueryGmFormat<layout>();
     static constexpr ActualSeqLensMode Q_MODE = GetQActSeqMode<layout>();
@@ -108,13 +109,12 @@ public:
 
     static constexpr uint32_t VEC1_RES_BYTE = (mBaseSize + 1) * s2BaseSize * sizeof(SOFTMAX_OUT_T); // +1解bank冲突
     static constexpr uint32_t VEC2_RES_BYTE = mBaseSize * dTemplateAlign64 * sizeof(T);
-    // Shared by the cube writer and vector reader when mapping Fixpipe results in UB.
     static constexpr bool D256_TILE = dBaseSize == 256 && s2BaseSize == 256;
-    static constexpr uint32_t UB_MM1RES_BUF_NUM = (mBaseSize == 48 || mBaseSize == 32) ? 2 : 1;
-    static constexpr uint32_t UB_MM2RES_BUF_NUM = (mBaseSize == 48 && !D256_TILE) ? 1 : 2;
+    static constexpr uint32_t UB_MM1RES_BUF_NUM = (SPLIT_M || mBaseSize == 48 || mBaseSize == 32) ? 2U : 1U;
+    static constexpr uint32_t UB_MM2RES_BUF_NUM = (mBaseSize == 48 && !D256_TILE) ? 1U : 2U;
     static constexpr uint32_t UB_MM2RES_BYTE =
         mBaseSize * dBaseSize * sizeof(MM_OUT_T); // 注意：后续可能按 mBaseSize + 1 预留
-    static constexpr uint32_t UB_MM1RES_BYTE = mBaseSize * s2BaseSize * sizeof(MM_OUT_T);
+    static constexpr uint32_t UB_MM1RES_BYTE = MQFA_T::mm1TileM * s2BaseSize * sizeof(MM_OUT_T);
 
     uint32_t ubBaseAddr = UB_MM1RES_BYTE * UB_MM1RES_BUF_NUM + UB_MM2RES_BYTE * UB_MM2RES_BUF_NUM;
 
@@ -143,7 +143,7 @@ public:
     static constexpr bool HAS_MASK = MQFA_T::hasMask;
     static constexpr uint8_t LAYOUT_KV = MQFA_T::LAYOUT_KV;
     static constexpr bool USE_DN = MQFA_T::useDN;
-    static constexpr bool D256_TILE = VecBlockBase<MQFA_T>::D256_TILE;
+    static constexpr bool SPLIT_M = VecBlockBase<MQFA_T>::SPLIT_M;
 
     static constexpr GmFormat Q_FORMAT = GetQueryGmFormat<layout>();
     static constexpr ActualSeqLensMode Q_MODE = GetQActSeqMode<layout>();
@@ -217,7 +217,7 @@ public:
     static constexpr uint32_t LSE_EVENT = 3;
     static constexpr uint32_t SUM_BROADCAST_EVENT = 4;
     static constexpr uint32_t MAX_BROADCAST_EVENT = 5;
-    // D=256 ND masks have independent slot mutexes (20, 21). FlashDecode uses 14..19.
+    // Mask storage and the BAND pre-mask/softmax scratch share this lifetime.
     static constexpr uint32_t MASK_EVENT = 6;
     static constexpr uint32_t SINK_EVENT = 7;
     static constexpr uint32_t QTMP_EVENT = 8;
@@ -230,16 +230,16 @@ public:
     static constexpr uint32_t BRDCST_SIZE = 8;
     static constexpr uint32_t UB_MM1RES_BUF_NUM = VecBlockBase<MQFA_T>::UB_MM1RES_BUF_NUM;
     static constexpr uint32_t UB_MM2RES_BUF_NUM = VecBlockBase<MQFA_T>::UB_MM2RES_BUF_NUM;
-    static constexpr uint32_t VEC1_RES_BUF_NUM = D256_TILE ? 2 : UB_MM1RES_BUF_NUM;
+    static constexpr uint32_t VEC1_RES_BUF_NUM = SPLIT_M ? 1U : 2U;
     static constexpr uint32_t MASK_BUF_NUM = (mBaseSize == 48) ? 1 : 2;
     static constexpr uint32_t UB_MM2RES_BYTE =
         mBaseSize * dBaseSize * sizeof(MM_OUT_T); // 注意：后续可能按 mBaseSize + 1 预留
-    static constexpr uint32_t UB_MM1RES_BYTE = mBaseSize * s2BaseSize * sizeof(MM_OUT_T);
+    static constexpr uint32_t UB_MM1RES_BYTE = MQFA_T::mm1TileM * s2BaseSize * sizeof(MM_OUT_T);
     static constexpr uint32_t SINK_BUF_BYTE = 1024;
     static constexpr uint32_t INIT_BUF_BYTE = 8192;
     static constexpr uint32_t VEC1_RES_BYTE = (mBaseSize + 1) * s2BaseSize * sizeof(SOFTMAX_OUT_T); // +1解bank冲突
     static constexpr uint32_t VEC2_RES_BYTE = mBaseSize * dTemplateAlign64 * sizeof(T);
-    static constexpr uint32_t ATTNMASK_BUF_BYTE = mBaseSize * s2BaseSize;
+    static constexpr uint32_t ATTNMASK_BUF_BYTE = MQFA_T::mm1TileM * s2BaseSize;
 
     uint32_t ubBaseAddr = UB_MM1RES_BYTE * UB_MM1RES_BUF_NUM + UB_MM2RES_BYTE * UB_MM2RES_BUF_NUM;
 
@@ -460,7 +460,7 @@ public:
     }
 
     __aicore__ inline void Mm2CopyInAToL1(LocalTensor<SOFTMAX_OUT_T> mm2AL1Tensor, LocalTensor<SOFTMAX_OUT_T> vec1ResUb,
-                                          RunInfoX runInfo)
+                                          const RunInfoX& runInfo, uint32_t mOffset = 0U, uint32_t fullMSize = 0U)
     {
         if constexpr (USE_DN) {
             uint16_t blockCount = 128 / mBaseSize; // 多少行拼成一行，128 * sizeof(half) = 256B一个寄存器大小
@@ -509,9 +509,10 @@ public:
             uint16_t blockCount = ((runInfo.actSingleLoopS2Size * sizeof(SOFTMAX_OUT_T) + 31U) >> 5);
             uint16_t blockLen = runInfo.actVecMSize;
             uint16_t srcStride = (mBaseSize + 1) - runInfo.actVecMSize; // 解bank冲突
-            uint16_t dstStride =
-                ((runInfo.actVecMSize + 15U) >> 4 << 4) - runInfo.actVecMSize; // mmad需满足16*16故需16对齐
-            DataCopy(mm2AL1Tensor, vec1ResUb, {blockCount, blockLen, srcStride, dstStride});
+            uint16_t dstStride = (((fullMSize == 0U ? runInfo.actVecMSize : fullMSize) + 15U) >> 4 << 4) -
+                                 runInfo.actVecMSize; // mmad需满足16*16故需16对齐
+            DataCopy(mm2AL1Tensor[mOffset * 16U], vec1ResUb[mOffset * 16U],
+                     {blockCount, blockLen, srcStride, dstStride});
         }
     }
 
@@ -654,29 +655,93 @@ public:
     __aicore__ inline void ProcessVec1Nd(LocalTensor<SOFTMAX_OUT_T>& outputBuf, uint32_t l1PBufId,
                                          LocalTensor<MM_OUT_T>& bmm1ResBuf, uint32_t bmm1BufId, RunInfoX runInfo)
     {
-        const bool reuseMaskP = HAS_MASK && mBaseSize == 48 && s2BaseSize == MQFA_S2_SIZE_512 &&
-                                constInfo.sparseMode == fa_base_vector_gs1::BAND;
+        uint32_t softmaxBufOffset = (runInfo.mloop % (PRELOAD_N + 1)) * SOFTMAX_BUF_BYTES;
+        auto sumUb = softmaxSumBuf[softmaxBufOffset].template ReinterpretCast<T>();
+        auto maxUb = softmaxMaxBuf[softmaxBufOffset].template ReinterpretCast<T>();
+        const bool initializeFromSink = constInfo.learnableSinkFlag && runInfo.isFirstS2Loop && runInfo.isFirstFdBlock;
+        const bool update = !runInfo.isFirstS2Loop || initializeFromSink;
+        auto expUb = softmaxExpBuf[(runInfo.loop % (PRELOAD_N + 1)) * SOFTMAX_BUF_BYTES].template ReinterpretCast<T>();
+        if (initializeFromSink) {
+            InitSinkSoftmax(runInfo, sumUb, maxUb);
+        }
         auto vec1ResUb = vec1ResBuf[vec1ResId * VEC1_RES_BYTE].template ReinterpretCast<SOFTMAX_OUT_T>();
+        if constexpr (SPLIT_M) {
+            // 先取得整块 L1 P 的写入权；前半片可提前交给 C2，整槽仍用完整 P 信号交接。
+            CrossCoreWaitFlag<CROSS_CORE_SYNC_MODE, PIPE_MTE3>(CC_L1P_0 + l1PBufId);
+        }
+        constexpr uint32_t tileM = MQFA_T::mm1TileM;
+        uint32_t tiles = SPLIT_M ? (runInfo.actMSize + tileM - 1) / tileM : 1U;
+        RunInfoX tileInfo = runInfo;
+        for (uint32_t tile = 0; tile < tiles; ++tile) {
+            uint32_t rowOffset = tile * tileM;
+            uint32_t slot = SPLIT_M ? tile : bmm1BufId;
+            uint32_t offset = SPLIT_M ? slot * UB_MM1RES_BYTE / sizeof(MM_OUT_T) : 0U;
+            auto tileBuf = bmm1ResBuf[offset];
+            tileInfo.vecMbaseIdx = runInfo.vecMbaseIdx + rowOffset;
+            tileInfo.actVecMSize =
+                runInfo.actVecMSize > rowOffset ?
+                    AttentionCommon::Min(static_cast<uint32_t>(runInfo.actVecMSize) - rowOffset, tileM) :
+                    0U;
+            if (tileInfo.actVecMSize != 0U) {
+                ProcessVec1NdTile(tileBuf, tileInfo, slot, update, vec1ResUb[rowOffset * 16U], sumUb[rowOffset],
+                                  maxUb[rowOffset], expUb[rowOffset]);
+                if constexpr (SPLIT_M) {
+                    const uint32_t pMutexId = VEC1_RES_EVENT_0 + slot;
+                    Mutex::Lock<PIPE_MTE3>(pMutexId);
+                    // 两片使用不同的 UB/L1 行，可边搬当前片边算下一片。
+                    Mm2CopyInAToL1(outputBuf, vec1ResUb, tileInfo, rowOffset, runInfo.actMSize);
+                    // 只归还刚搬完的 P 源 UB 行；L1 的整槽仍由完整 P 信号管理。
+                    Mutex::Unlock<PIPE_MTE3>(pMutexId);
+                }
+            } else {
+                CrossCoreWaitFlag<CROSS_CORE_SYNC_MODE, PIPE_V>(CC_BMM1_0 + slot);
+                CrossCoreSetFlag<CROSS_CORE_SYNC_MODE, PIPE_V>(CC_BMM1_0 + slot);
+            }
+            if constexpr (SPLIT_M) {
+                if (tile == 0 && runInfo.actMSize == mBaseSize && runInfo.actSingleLoopS2Size == s2BaseSize &&
+                    constInfo.dSize == dBaseSize) {
+                    // 复用原有 6/7 号信号通知前 32 行就绪；尾块不发，完整 P 仍用 4/5。
+                    CrossCoreSetFlag<CROSS_CORE_SYNC_MODE, PIPE_MTE3>(CC_L1P_2 + l1PBufId);
+                }
+            }
+        }
+        if constexpr (!SPLIT_M) {
+            Mutex::Lock<PIPE_MTE3>(VEC1_RES_EVENT_0 + vec1ResId);
+            CrossCoreWaitFlag<CROSS_CORE_SYNC_MODE, PIPE_MTE3>(CC_L1P_0 + l1PBufId);
+            Mm2CopyInAToL1(outputBuf, vec1ResUb, runInfo);
+            if (update) {
+                // 未切 M 的模板保留上游顺序：P 先搬出，再更新行状态。
+                UpdateExpSumAndExpMax<T, mBaseSize>(sumUb, maxUb, expUb, sumUb, maxUb, softmaxApiBuf,
+                                                    runInfo.actVecMSize);
+            }
+            Mutex::Unlock<PIPE_MTE3>(VEC1_RES_EVENT_0 + vec1ResId);
+        }
+        // 后半 C2 等完整 P 就绪；这个信号仍负责整块 L1 P 槽的交接。
+        CrossCoreSetFlag<CROSS_CORE_SYNC_MODE, PIPE_MTE3>(CC_L1P_0 + l1PBufId);
+        if (unlikely(runInfo.isLastS2Loop)) {
+            SoftmaxDataCopyOut(runInfo, sumUb, maxUb);
+        }
+        vec1ResId = (vec1ResId + 1) % VEC1_RES_BUF_NUM;
+    }
+
+    __aicore__ inline void ProcessVec1NdTile(LocalTensor<MM_OUT_T>& bmm1ResBuf, const RunInfoX& runInfo,
+                                             uint32_t bmm1BufId, bool update,
+                                             const LocalTensor<SOFTMAX_OUT_T>& vec1ResUb, const LocalTensor<T>& sumUb,
+                                             const LocalTensor<T>& maxUb, const LocalTensor<T>& expUb)
+    {
+        const uint32_t pMutexId = VEC1_RES_EVENT_0 + (SPLIT_M ? bmm1BufId : vec1ResId);
+        const bool reuseMaskP = HAS_MASK && mBaseSize == 48 && constInfo.sparseMode == fa_base_vector_gs1::BAND;
         bool needMask = false;
         LocalTensor<uint8_t> attenMaskUb;
+        const uint32_t maskMutexId = reuseMaskP ? pMutexId : MASK_EVENT;
         if constexpr (HAS_MASK) {
-            if (reuseMaskP) {
-                // Mask copies acquire the same mutex as the previous P copy-out.
-                attenMaskUb = vec1ResUb.template ReinterpretCast<uint8_t>();
-            } else {
-                attenMaskUb = attenMaskInBuf[(runInfo.loop % MASK_BUF_NUM) * ATTNMASK_BUF_BYTE];
-            }
-            uint32_t maskMutexId = reuseMaskP ? VEC1_RES_EVENT_0 + vec1ResId : MASK_EVENT;
-            // 双槽取另一块；48 行时最终 mask 在 P，pre 独占第 0 块。
-            auto preMaskUb = attenMaskInBuf[((runInfo.loop + 1) % MASK_BUF_NUM) * ATTNMASK_BUF_BYTE];
+            const uint32_t maskSlot = runInfo.loop % MASK_BUF_NUM;
+            attenMaskUb = reuseMaskP ? vec1ResUb.template ReinterpretCast<uint8_t>() :
+                                       attenMaskInBuf[maskSlot * ATTNMASK_BUF_BYTE];
+            const uint32_t preMaskOffset = ((maskSlot + 1U) % MASK_BUF_NUM) * ATTNMASK_BUF_BYTE;
+            auto preMaskUb = attenMaskInBuf[preMaskOffset];
             needMask = AttenMaskCopyIn(attenMaskUb, preMaskUb, maskMutexId, MASK_EVENT, runInfo);
         }
-        uint32_t softmaxBufOffset = (runInfo.mloop % (PRELOAD_N + 1)) * SOFTMAX_BUF_BYTES;
-        LocalTensor<T> sumUb = this->softmaxSumBuf[softmaxBufOffset].template ReinterpretCast<T>();
-        LocalTensor<T> maxUb = this->softmaxMaxBuf[softmaxBufOffset].template ReinterpretCast<T>();
-        LocalTensor<T> expUb =
-            this->softmaxExpBuf[(runInfo.loop % (PRELOAD_N + 1)) * SOFTMAX_BUF_BYTES].template ReinterpretCast<T>();
-
         LocalTensor<Q_T> pseUb;
         LocalTensor<T> queryScaleUb;
         LocalTensor<uint8_t> dropMaskUb;
@@ -690,23 +755,18 @@ public:
         constexpr uint32_t doubleMBaseSize = mBaseSize;
         constexpr OriginNRange alignedRange = s2BaseSize == MQFA_S2_SIZE_256 ? EQ_256 : EQ_512;
 
-        Mutex::Lock<PIPE_V>(VEC1_RES_EVENT_0 + vec1ResId);
+        Mutex::Lock<PIPE_V>(pMutexId);
         const bool isFullS2Tile = runInfo.actSingleLoopS2Size == s2BaseSize;
         const bool readMaskSlot = HAS_MASK && !reuseMaskP && (needMask || !isFullS2Tile);
         if (readMaskSlot) {
-            Mutex::Lock<PIPE_V>(MASK_EVENT);
+            Mutex::Lock<PIPE_V>(maskMutexId);
         }
         CrossCoreWaitFlag<CROSS_CORE_SYNC_MODE, PIPE_V>(CC_BMM1_0 + bmm1BufId);
 
         // QK is already scaled by Fixpipe QF322F32_PRE. Keep its native
         // scale precision (FP32 mantissa bits [12:0] ignored); golden mirrors it.
 
-        bool initializeFromSink = constInfo.learnableSinkFlag && runInfo.isFirstS2Loop && runInfo.isFirstFdBlock;
-        if (initializeFromSink) {
-            InitSinkSoftmax(runInfo, sumUb, maxUb);
-        }
-
-        if (runInfo.isFirstS2Loop && !initializeFromSink) {
+        if (!update) {
             if (isFullS2Tile && needMask) {
                 ProcessVec1Vf<T, SOFTMAX_OUT_T, Q_T, false, doubleMBaseSize, s2BaseSize, alignedRange, true,
                               mqfaregbaseutil::PseTypeEnum::PSE_NONE_TYPE, false, false, false>(
@@ -806,26 +866,18 @@ public:
             }
         }
         CrossCoreSetFlag<CROSS_CORE_SYNC_MODE, PIPE_V>(CC_BMM1_0 + bmm1BufId);
-
         if (readMaskSlot) {
-            Mutex::Unlock<PIPE_V>(MASK_EVENT);
-        }
-        Mutex::Unlock<PIPE_V>(VEC1_RES_EVENT_0 + vec1ResId);
-        Mutex::Lock<PIPE_MTE3>(VEC1_RES_EVENT_0 + vec1ResId);
-        CrossCoreWaitFlag<CROSS_CORE_SYNC_MODE, PIPE_MTE3>(CC_L1P_0 + l1PBufId);
-        Mm2CopyInAToL1(outputBuf, vec1ResUb, runInfo);
-
-        CrossCoreSetFlag<CROSS_CORE_SYNC_MODE, PIPE_MTE3>(CC_L1P_0 + l1PBufId);
-        if (!runInfo.isFirstS2Loop || initializeFromSink) {
-            UpdateExpSumAndExpMax<T, mBaseSize>(sumUb, maxUb, expUb, sumUb, maxUb, softmaxApiBuf, runInfo.actVecMSize);
+            Mutex::Unlock<PIPE_V>(maskMutexId);
         }
 
-        if (unlikely(runInfo.isLastS2Loop)) {
-            SoftmaxDataCopyOut(runInfo, sumUb, maxUb);
+        // 主 VF 已写好 P，先交给 MTE3；下面的状态更新不再访问 P。
+        Mutex::Unlock<PIPE_V>(pMutexId);
+        if constexpr (SPLIT_M) {
+            if (update) {
+                UpdateExpSumAndExpMax<T, mBaseSize, false, true>(sumUb, maxUb, expUb, sumUb, maxUb, softmaxApiBuf,
+                                                                 runInfo.actVecMSize);
+            }
         }
-
-        Mutex::Unlock<PIPE_MTE3>(VEC1_RES_EVENT_0 + vec1ResId);
-        vec1ResId = (vec1ResId + 1) % VEC1_RES_BUF_NUM;
     }
 
     __aicore__ inline void ProcessVec2OnUb(LocalTensor<MM_OUT_T> bmm2ResBuf, uint32_t bmm2BufId, RunInfoX runInfo)
@@ -1171,9 +1223,9 @@ public:
     }
 
     __aicore__ inline bool AttenMaskCopyIn(LocalTensor<uint8_t> attenMaskUb, LocalTensor<uint8_t> attenMaskUbPre,
-                                           uint32_t maskMutexId, uint32_t preMutexId, RunInfoX& runInfo)
+                                           uint32_t maskMutexId, uint32_t preMutexId, const RunInfoX& runInfo)
     {
-        fa_base_vector_gs1::MaskInfo maskInfo;
+        fa_base_vector_gs1::MaskInfo maskInfo{};
         maskInfo.gs1StartIdx = runInfo.gS1Idx + runInfo.vecMbaseIdx;
         maskInfo.gs1dealNum = runInfo.actVecMSize;
         maskInfo.s1Size = runInfo.actS1Size;

@@ -48,6 +48,10 @@ struct MQFAType {
     static constexpr bool hasMask = HAS_MASK;
     static constexpr bool useDN = USE_DN;
     static constexpr uint8_t quantComputeMode = QUANT_COMPUTE_MODE;
+
+    // M64 ND 的 QK 和 P 按 32 行交接，完整块的 PV 共用一次 V 和 scale 搬入。
+    static constexpr bool splitM = static_cast<uint32_t>(mBaseSize) == 64 && !useDN;
+    static constexpr uint32_t mm1TileM = splitM ? 32U : static_cast<uint32_t>(mBaseSize);
 };
 
 template <FA_LAYOUT LAYOUT_T, typename SEQLEN_T>

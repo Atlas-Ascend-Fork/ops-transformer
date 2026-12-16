@@ -264,10 +264,10 @@ __aicore__ inline void SoftmaxSumUpdate(const LocalTensor<T>& sumTensor, const L
     SoftmaxSumUpdateVF<T>(sumUb, maxUb, m, minValue, maxValue);
 }
 
-template <typename T, bool useNz = false>
+template <typename T, bool useNz = false, bool limitRows = false>
 __simd_vf__ inline void UpdateExpSumAndExpMaxImplVF(__ubuf__ T* maxUb, __ubuf__ T* inMaxUb, __ubuf__ T* expMaxUb,
                                                     __ubuf__ T* expSumUb, __ubuf__ T* inExpSumUb,
-                                                    __ubuf__ T* tmpExpSumUb, __ubuf__ T* tmpMaxUb, const uint32_t m)
+                                                    __ubuf__ T* tmpExpSumUb, __ubuf__ T* tmpMaxUb, uint32_t m)
 {
     if constexpr (useNz) {
         RegTensor<half> vreg_max;
@@ -320,9 +320,16 @@ __simd_vf__ inline void UpdateExpSumAndExpMaxImplVF(__ubuf__ T* maxUb, __ubuf__ 
             LoadAlign(vreg_max, tmpMaxUb + i * 64);
             LoadAlign(vreg_in_max, inMaxUb + i * 64);
             ExpSub(vreg_exp_max, vreg_in_max, vreg_max, preg_all);
-            StoreAlign<T, MicroAPI::StoreDist::DIST_NORM_B32>((__ubuf__ T*&)expMaxUb + i * 64, vreg_exp_max, preg_all);
+            MaskReg preg_rows = preg_all;
+            if constexpr (limitRows) {
+                // 两半各更新自己的行；不能整寄存器写回，否则前半会改坏后半的历史状态，
+                // 后半还会覆盖下一个 64 行状态槽。这里只限制写回，不改变 softmax 公式。
+                // m 是本次 VF 的值参数，UpdateMask 会自行扣减；循环次数已在上方固定。
+                preg_rows = UpdateMask<T>(m);
+            }
+            StoreAlign<T, MicroAPI::StoreDist::DIST_NORM_B32>((__ubuf__ T*&)expMaxUb + i * 64, vreg_exp_max, preg_rows);
             Max(vreg_max, vreg_in_max, vreg_max, preg_all);
-            StoreAlign<T, MicroAPI::StoreDist::DIST_NORM_B32>((__ubuf__ T*&)maxUb + i * 64, vreg_max, preg_all);
+            StoreAlign<T, MicroAPI::StoreDist::DIST_NORM_B32>((__ubuf__ T*&)maxUb + i * 64, vreg_max, preg_rows);
 
             // x_sum = exp_max * insum + x_sum
             LoadAlign(vreg_in_exp_sum, inExpSumUb + i * 64);
@@ -330,12 +337,12 @@ __simd_vf__ inline void UpdateExpSumAndExpMaxImplVF(__ubuf__ T* maxUb, __ubuf__ 
             Mul(vreg_exp_sum_update, vreg_exp_max, vreg_in_exp_sum, preg_all);
             Add(vreg_exp_sum_update, vreg_exp_sum_update, vreg_exp_sum_brc, preg_all);
             StoreAlign<T, MicroAPI::StoreDist::DIST_NORM_B32>((__ubuf__ T*&)expSumUb + i * 64, vreg_exp_sum_update,
-                                                              preg_all);
+                                                              preg_rows);
         }
     }
 }
 
-template <typename T, uint32_t s1BaseSize, bool useNz = false>
+template <typename T, uint32_t s1BaseSize, bool useNz = false, bool limitRows = false>
 __aicore__ inline void UpdateExpSumAndExpMaxImpl(const LocalTensor<T>& expSumTensor, const LocalTensor<T>& maxTensor,
                                                  const LocalTensor<T>& expMaxTensor,
                                                  const LocalTensor<T>& inExpSumTensor,
@@ -355,17 +362,18 @@ __aicore__ inline void UpdateExpSumAndExpMaxImpl(const LocalTensor<T>& expSumTen
         repSize = halfRepSize;
     }
     __ubuf__ T* tmpMaxUb = (__ubuf__ T*)sharedTmpBuffer.GetPhyAddr() + repSize;
-    UpdateExpSumAndExpMaxImplVF<T, useNz>(maxUb, inMaxUb, expMaxUb, expSumUb, inExpSumUb, tmpExpSumUb, tmpMaxUb, m);
+    UpdateExpSumAndExpMaxImplVF<T, useNz, limitRows>(maxUb, inMaxUb, expMaxUb, expSumUb, inExpSumUb, tmpExpSumUb,
+                                                     tmpMaxUb, m);
 }
 
-template <typename T, uint32_t s1BaseSize, bool useNz = false>
+template <typename T, uint32_t s1BaseSize, bool useNz = false, bool limitRows = false>
 __aicore__ inline void UpdateExpSumAndExpMax(const LocalTensor<T>& expSumTensor, const LocalTensor<T>& maxTensor,
                                              const LocalTensor<T>& expMaxTensor, const LocalTensor<T>& inExpSumTensor,
                                              const LocalTensor<T>& inMaxTensor,
                                              const LocalTensor<uint8_t>& sharedTmpBuffer, const uint32_t m)
 {
-    UpdateExpSumAndExpMaxImpl<T, s1BaseSize, useNz>(expSumTensor, maxTensor, expMaxTensor, inExpSumTensor, inMaxTensor,
-                                                    sharedTmpBuffer, m);
+    UpdateExpSumAndExpMaxImpl<T, s1BaseSize, useNz, limitRows>(expSumTensor, maxTensor, expMaxTensor, inExpSumTensor,
+                                                               inMaxTensor, sharedTmpBuffer, m);
 }
 
 #endif
