@@ -28,7 +28,17 @@ All operator categories and operators provided by the project are as follows:
     <th>op_graph</th>
   </tr></thead>
 <tbody>
-  <tr>
+    <tr>
+    <td>engram</td>
+    <td><a href="../../engram/engram_gate/README_en.md">engram_gate</a></td>
+    <td>✓</td>
+    <td>✓</td>
+    <td>✓</td>
+    <td>✓</td>
+    <td>AI Core</td>
+    <td>Performs the forward computation of Engram residual gating, and can output the unnormalized weighted dot product, gating value, and RMS reciprocal.</td>
+  </tr>
+<tr>
     <td>attention</td>
     <td><a href="../../attention/attention_update/README_en.md">attention_update</a></td>
     <td>✓</td>
@@ -57,7 +67,27 @@ All operator categories and operators provided by the project are as follows:
     <td>✗</td>
     <td>AI CPU</td>
     <td>Attention-side data scanning operator in the scenario where Attention and FFN are deployed separately.</td>
+  </tr>  <tr>
+    <td>attention</td>
+    <td><a href="../../attention/attn_epilogue/README_en.md">attn_epilogue</a></td>
+    <td>✓</td>
+    <td>✓</td>
+    <td>✗</td>
+    <td>✗</td>
+    <td>AI Core</td>
+    <td>Attention output projection post-processing that fuses inverse RoPE, two-stage MXFP8 activation quantization, and WoA/WoB matrix multiplication; supports NG=8/2/1 and ND/NZ weights.</td>
   </tr>
+  <tr>
+    <td>attention</td>
+    <td><a href="../../experimental/attention/fused_qkv_proj_norm_rope_cache/README_en.md">fused_qkv_proj_norm_rope_cache</a></td>
+    <td>✓</td>
+    <td>✓</td>
+    <td>✗</td>
+    <td>✗</td>
+    <td>AI Core</td>
+    <td>Fully fused WeLMv4 QKV projection that combines QKV projection, K RMSNorm, Q/K RoPE, BF16 conversion, and KV cache scatter; supports N=2048/2560.</td>
+  </tr>
+
   <tr>
     <td>attention</td>
     <td><a href="../../attention/block_sparse_attention/README_en.md">block_sparse_attention</a></td>
@@ -207,7 +237,27 @@ All operator categories and operators provided by the project are as follows:
     <td>✗</td>
     <td>AI Core</td>
     <td>Computes the backward output of attention in training scenarios, that is, the backward computation of FlashAttentionScore.</td>
+  </tr>  <tr>
+    <td>attention</td>
+    <td><a href="../../attention/flash_kda/README_en.md">flash_kda</a></td>
+    <td>✓</td>
+    <td>✓</td>
+    <td>✗</td>
+    <td>✓</td>
+    <td>AI Core</td>
+    <td>Computes the forward output of Kimi Delta Attention (KDA), maintains the attention state through per-channel gated decay and incremental update, and supports variable-length sequences, Grouped Query Attention (GQA), L2 normalization of Q/K, gate activation, and beta sigmoid fusion. Implemented based on CANNBot DSL and called through the PyTorch interface.</td>
   </tr>
+  <tr>
+    <td>attention</td>
+    <td><a href="../../attention/flash_kda_grad/README_en.md">flash_kda_grad</a></td>
+    <td>✓</td>
+    <td>✓</td>
+    <td>✗</td>
+    <td>✗</td>
+    <td>AI Core</td>
+    <td>Computes the training backward pass of Kimi Delta Attention (KDA), returns the gradients of the input, initial state, and gate parameters, and supports variable-length sequences, Grouped Query Attention (GQA), fused activation backward, cache saving, and recomputation. Implemented based on CANNBot DSL and called through the PyTorch interface.</td>
+  </tr>
+
   <tr>
     <td>attention</td>
     <td><a href="../../attention/fused_causal_conv1d/README_en.md">fused_causal_conv1d</a></td>
@@ -527,7 +577,27 @@ All operator categories and operators provided by the project are as follows:
     <td>✗</td>
     <td>AI Core</td>
     <td>Inference MlaPrologV3WeightNz operator.</td>
+  </tr>  <tr>
+    <td>attention</td>
+    <td><a href="../../attention/mla_prolog_v4/README_en.md">mla_prolog_v4</a></td>
+    <td>-</td>
+    <td>-</td>
+    <td>-</td>
+    <td>-</td>
+    <td>AI Core</td>
+    <td>Performs MLA preprocessing for non-quantized input and supports Q and Cache quantization.</td>
   </tr>
+  <tr>
+    <td>attention</td>
+    <td><a href="../../attention/quant_mla_prolog/README_en.md">quant_mla_prolog</a></td>
+    <td>-</td>
+    <td>-</td>
+    <td>-</td>
+    <td>-</td>
+    <td>AI Core</td>
+    <td>Performs MLA preprocessing for quantized input.</td>
+  </tr>
+
   <tr>
     <td>attention</td>
     <td><a href="../../attention/msa_index_score/README_en.md">msa_index_score</a></td>
@@ -697,7 +767,27 @@ All operator categories and operators provided by the project are as follows:
     <td>✗</td>
     <td>AI Core</td>
     <td>Preprocessing calculation of sparse attention in inference scenarios. It selects key sparse tokens and supports INT8/FLOAT8_e4m3fn/HIFLOAT8 quantization on the input query and key to implement store-8-compute-8 and obtain the maximum benefit.</td>
+  </tr>  <tr>
+    <td>attention</td>
+    <td><a href="../../attention/quant_sparse_lightning_indexer/README_en.md">quant_sparse_lightning_indexer</a></td>
+    <td>✓</td>
+    <td>✓</td>
+    <td>✓</td>
+    <td>✗</td>
+    <td>AI Core</td>
+    <td>A second-level (candidate consumer) operator of the two-level TopK. It consumes the block-level candidate indexes output by quant_lightning_indexer, performs token-level TopK only within the candidate block range, and selects the Top-k sparse positions of each token.</td>
   </tr>
+  <tr>
+    <td>attention</td>
+    <td><a href="../../attention/quant_sparse_lightning_indexer_metadata/README_en.md">quant_sparse_lightning_indexer_metadata</a></td>
+    <td>✓</td>
+    <td>✓</td>
+    <td>✓</td>
+    <td>✗</td>
+    <td>AI CPU</td>
+    <td>The frontend operator of the quant_sparse_lightning_indexer operator, which is used to calculate the load balancing of quant_sparse_lightning_indexer.</td>
+  </tr>
+
   <tr>
     <td>attention</td>
     <td><a href="../../attention/quant_lightning_indexer_v2_metadata/README_en.md">quant_lightning_indexer_v2_metadata</a></td>
@@ -977,7 +1067,27 @@ All operator categories and operators provided by the project are as follows:
     <td>✗</td>
     <td>AI Core</td>
     <td>Completes the attention computation in the Swin Transformer scenario and supports int8 quantization.</td>
+  </tr>  <tr>
+    <td>engram</td>
+    <td><a href="../../engram/engram_fused_weight/README_en.md">engram_fused_weight</a></td>
+    <td>✓</td>
+    <td>✓</td>
+    <td>✓</td>
+    <td>✓</td>
+    <td>AI Core</td>
+    <td>Implements weight fusion for Engram gating.</td>
   </tr>
+  <tr>
+    <td>engram</td>
+    <td><a href="../../engram/engram_hash/README_en.md">engram_hash</a></td>
+    <td>✓</td>
+    <td>✓</td>
+    <td>✓</td>
+    <td>✓</td>
+    <td>AI Core</td>
+    <td>Implements the n-gram hash index computation for Engram gating.</td>
+  </tr>
+
   <tr>
     <td>ffn</td>
     <td><a href="../../ffn/ffn/README_en.md">ffn</a></td>
