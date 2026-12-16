@@ -2,20 +2,26 @@
 
 ## 产品支持情况
 
-| 产品 | 是否支持 | 本算子支持的量化模式 |
-|:-----|:--------|:---------------------|
-| Ascend 950PR&950DT系列产品 | √ | HIF8、FP8_E4M3 |
-| Atlas A3系列产品 | √ | INT8 |
-| Atlas A2系列产品 | √ | INT8 |
-| Atlas 200I/500 A2推理产品 | × | - |
-| Atlas推理系列产品 | × | - |
-| Atlas训练系列产品 | × | - |
+| 产品 | 是否支持 |
+| :----- | :-------- |
+| <term>Ascend 960DT系列产品</term> | √ |
+| <term>Ascend 950PR&950DT系列产品</term> | √ |
+| <term>Atlas A3系列产品</term> | √ |
+| <term>Atlas A2系列产品</term> | √ |
+| <term>Atlas 200I/500 A2推理产品</term> | × |
+| <term>Atlas推理系列产品</term> | × |
+| <term>Atlas训练系列产品</term> | × |
 
 产品与量化模式的对应关系、参数与约束的完整说明见[接口文档](./docs/torchapi_quant_flash_mla.md)。
+- <term>Ascend 960DT系列产品</term>：HIF8、FP8_E4M3。
+- <term>Ascend 950PR&950DT系列产品</term>：HIF8、FP8_E4M3。
+- <term>Atlas A3系列产品</term>：INT8。
+- <term>Atlas A2系列产品</term>：INT8。
+
 
 ## 功能说明
 
-- 算子功能：基于FlashAttention算法实现量化场景下的MLA（Multi-head Latent Attention）注意力计算，面向全量化KV-cache的Paged Attention（PA）场景。Ascend 950PR&950DT支持HIF8与FP8_E4M3两种8bit量化模式，Atlas A2/A3支持INT8全量化模式。算子不单独使用，须与`quant_flash_mla_metadata`配套：metadata完成分核调度与逐核任务区间编码，主算子按metadata执行计算。两者入参必须保持一致，否则行为未定义。
+- 算子功能：基于FlashAttention算法实现量化场景下的MLA（Multi-head Latent Attention）注意力计算，面向全量化KV-cache的Paged Attention（PA）场景。<term>Ascend 960DT系列产品</term>与<term>Ascend 950PR&950DT系列产品</term>支持HIF8与FP8_E4M3两种8bit量化模式，<term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>支持INT8全量化模式。算子不单独使用，须与`quant_flash_mla_metadata`配套：metadata完成分核调度与逐核任务区间编码，主算子按metadata执行计算。两者入参必须保持一致，否则行为未定义。
 
 - 计算公式：
 
@@ -62,8 +68,8 @@
 
 | quant_mode | 枚举 | Q量化粒度 | KV量化粒度 | 反量化系数类型 | kernel文件 | 架构 |
 |:-----------|:-----|:---------|:----------|:--------------|:-----------|:-----|
-| 0 | `A8C8_Q_HIF8_PER_TOKEN_HEAD_KV_HIF8_PER_TENSOR` | HIF8，per-token-head | HIF8，per-tensor | FLOAT32 | `op_kernel/arch35/quant_flash_mla_kernel.h` | arch35 |
-| 1 | `A8C8_Q_FP8_E4M3_PER_TOKEN_HEAD_KV_FP8_E4M3_PER_TENSOR` | FP8_E4M3，per-token-head | FP8_E4M3，per-tensor | FLOAT32 | `op_kernel/arch35/quant_flash_mla_kernel.h` | arch35 |
+| 0 | `A8C8_Q_HIF8_PER_TOKEN_HEAD_KV_HIF8_PER_TENSOR` | HIF8，per-token-head | HIF8，per-tensor | FLOAT32 | `op_kernel/arch35/quant_flash_mla_kernel.h`<br>`op_kernel/arch92/quant_flash_mla_kernel_arch92.h` | arch35、arch92 |
+| 1 | `A8C8_Q_FP8_E4M3_PER_TOKEN_HEAD_KV_FP8_E4M3_PER_TENSOR` | FP8_E4M3，per-token-head | FP8_E4M3，per-tensor | FLOAT32 | `op_kernel/arch35/quant_flash_mla_kernel.h`<br>`op_kernel/arch92/quant_flash_mla_kernel_arch92.h` | arch35、arch92 |
 | 2 | `MLA_INT8_FULLQUANT` | INT8，per-token-head（nope维度512） | INT8，per-tensor（nope维度512） | FLOAT | `op_kernel/arch22/quant_flash_mla_entry_arch22.h` | arch22 |
 
 
@@ -80,7 +86,54 @@
 
 - 前置依赖：调用本算子前必须先调用`quant_flash_mla_metadata`生成metadata并传入。metadata记录AICore/AIVCore的任务切分结果；在TND排布或传入`cu_seqlens_q`/`seqused_q`的变长场景下，metadata还携带逐batch的调度信息。
 
-## Quick Start
+## 参数说明
+
+下表列出算子各产品的参数和数据类型并集，不表示每个产品均支持所有组合。参数的具体适用范围见表后说明。
+
+参数名和顺序按OpDef定义列出；PyTorch接口将`quant_compute_mode`命名为`quant_mode`。
+
+表中“可选输入”指OpDef的参数声明，不表示所有场景都可省略。PyTorch接口的可选Tensor输入默认为None，实际调用仍需满足下表及[接口文档](./docs/torchapi_quant_flash_mla.md)中的条件必选关系。
+
+| 参数名 | 输入/输出/属性 | 描述 | 数据类型 | 数据格式 |
+| --- | --- | --- | --- | --- |
+| q | 输入 | 公式中的Q | FLOAT8_E4M3FN、HIFLOAT8、INT8 | ND |
+| k_cache | 输入 | 公式中的K（KV cache）。非连续性约束见[接口文档](./docs/torchapi_quant_flash_mla.md)的Paged Attention参数组。 | FLOAT8_E4M3FN、HIFLOAT8、INT8 | ND |
+| q_descale | 输入 | q的反量化scale，per-token-head动态量化 | FLOAT32 | ND |
+| k_descale | 输入 | k/v的反量化scale（K/V统一），per-tensor静态量化 | FLOAT32 | ND |
+| block_table | 输入 | 用于分块注意力计算中的块索引映射 | INT32 | ND |
+| cache_seqlens | 输入 | 每个batch的KV序列长度 | INT32 | ND |
+| cu_seqlens_q | 可选输入 | Q的累积序列长度，用于处理变长序列，第一个元素必须为0；TND场景必须传入，其余约束见[接口文档](./docs/torchapi_quant_flash_mla.md)。 | INT32 | ND |
+| seqused_q | 可选输入 | 指定每batch中实际使用的Q序列长度，截断冗余运算。 | INT32 | ND |
+| attn_mask | 可选输入 | 掩码矩阵，仅在mask_mode为3（CAUSAL）时需要 | INT8 | ND |
+| metadata | 可选输入 | `quant_flash_mla_metadata`生成的任务切分数据。虽在OpDef中声明为可选输入，本算子实际调用要求提供有效metadata。 | INT32 | ND |
+| q_rope | 可选输入 | Q的rope分离输入，INT8模式（quant_compute_mode=2）必传；具体规格见[接口文档](./docs/torchapi_quant_flash_mla.md)。 | BFLOAT16 | ND |
+| k_rope | 可选输入 | K的rope分离输入，INT8模式（quant_compute_mode=2）必传；具体规格见[接口文档](./docs/torchapi_quant_flash_mla.md)。 | BFLOAT16 | ND |
+| attn_out | 输出 | quant_flash_mla的计算输出 | BFLOAT16 | ND |
+| softmax_lse | 可选输出 | softmax的LSE结果。`return_softmax_lse`为True时输出；`return_softmax_lse`为False时输出空Tensor | FLOAT32 | ND |
+| quant_compute_mode | 属性 | 量化模式，0为HIF8，1为FP8_E4M3，2为INT8；无默认值。 | INT | - |
+| softmax_scale | 可选属性 | 可显式设置缩放因子，取值必须大于0。PyTorch接口不传入时默认取1/sqrt(head_dim_qk)，详见[接口文档](./docs/torchapi_quant_flash_mla.md)。 | FLOAT | - |
+| mask_mode | 可选属性 | 掩码模式，0为全计算，3为CAUSAL，默认值为0。 | INT | - |
+| max_seqlen_q | 可选属性 | 指定查询q序列的长度上限，默认值为-1；具体约束见[接口文档](./docs/torchapi_quant_flash_mla.md)。 | INT | - |
+| max_seqlen_kv | 可选属性 | 指定键k和值v序列的长度上限，默认值为-1；具体约束见[接口文档](./docs/torchapi_quant_flash_mla.md)。 | INT | - |
+| head_dim_v | 可选属性 | V的每个注意力头维度，当前仅支持512，默认值为512。 | INT | - |
+| layout_q | 可选属性 | 输入Q的布局，OpDef默认值为BSND；各产品的有效布局见表后说明。 | STRING | - |
+| layout_kv | 可选属性 | KV cache的布局，OpDef默认值为PA_BNBD；各产品的有效布局见表后说明。 | STRING | - |
+| layout_out | 可选属性 | 输出布局，OpDef默认值为BSND；各产品的有效布局及匹配关系见表后说明。 | STRING | - |
+| return_softmax_lse | 可选属性 | 是否输出LSE，取True或False，默认值为False。 | BOOL | - |
+
+### 参数适用范围
+
+- <term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：
+  - `quant_compute_mode`取0（HIF8）或1（FP8_E4M3），Q/K的nope与rope合并输入，不使用表中的INT8及独立rope输入规格。
+  - `layout_q`支持BSND、BNSD、TND；`layout_out`支持BSND、BNSD、TND、NTD，需满足接口文档的布局匹配关系，不支持BSH。
+  - `layout_kv`支持PA_BBND、PA_BNBD、PA_NZ；Q/K的head维度为576，V的head维度为512；`max_seqlen_q`取-1或[0,16]内的整数。
+- <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：INT8及独立rope输入的规格沿用[接口文档](./docs/torchapi_quant_flash_mla.md)中的说明，不套用上述HIF8/FP8_E4M3规格。
+
+## 调用说明
+
+| 调用方式 | 样例代码 | 说明 |
+| --- | --- | --- |
+| PyTorch API | - | [quant_flash_mla](./docs/torchapi_quant_flash_mla.md)：接口文档包含metadata与主算子的联合调用示例。 |
 
 ### 1. custom包编译与安装
 
@@ -93,8 +146,11 @@ source ${CANN_DIR}/cann/set_env.sh
 # 清理历史构建产物（避免残留影响增量编译）
 rm -rf ./build ./build_out
 
-# 编译（同时生成 metadata 与主算子）
+# 编译（同时生成 metadata 与主算子），按目标产品选择一条命令
+# Ascend 950PR&950DT
 bash build.sh --pkg --soc=ascend950 --ops="quant_flash_mla,quant_flash_mla_metadata"
+# Ascend 960DT
+bash build.sh --pkg --soc=ascend960dt --ops="quant_flash_mla,quant_flash_mla_metadata"
 
 # 安装
 cd build_out
@@ -113,7 +169,11 @@ source ${CANN_DIR}/cann/set_env.sh
 rm -rf ~/.cache/torch_extensions/*
 
 # 构建 torch 扩展 whl（包名 cann_ops_transformer，whl 输出至 build_out/）
+# 按目标产品选择一条命令
+# Ascend 950PR&950DT
 bash build.sh --torch_extension --soc=ascend950
+# Ascend 960DT
+bash build.sh --torch_extension --soc=ascend960dt
 
 # 安装
 python3 -m pip install build_out/*.whl --force-reinstall --no-deps
@@ -128,6 +188,8 @@ python3 -c "from cann_ops_transformer.ops import quant_flash_mla, quant_flash_ml
 ### 3. 接口调用
 
 - **torch接口**（`quant_flash_mla_metadata`与`quant_flash_mla`的函数原型、参数说明、约束说明）：[torchapi_quant_flash_mla.md](./docs/torchapi_quant_flash_mla.md)
+
+`quant_flash_mla_metadata`的[函数原型](./docs/torchapi_quant_flash_mla.md#函数原型)、[参数说明](./docs/torchapi_quant_flash_mla.md#quant_flash_mla_metadata)和[返回值说明](./docs/torchapi_quant_flash_mla.md#返回值说明)见对应接口文档小节。
 
 调用分两步：先用`quant_flash_mla_metadata`生成负载均衡metadata，再调用`quant_flash_mla`主算子。完整调用示例见`tests/pytest/common/qfmla_golden.py`，该文件同时是精度比对的CPU参考实现。
 
@@ -171,11 +233,15 @@ python3 run_perf.py
 UT用例默认不参与编译，需通过`-u`显式开启。op_host侧UT包含tiling与infershape两类用例：
 
 ```bash
-# 编译并执行 op_host 侧 UT
+# 编译并执行 op_host 侧 UT：按目标产品选择
+# Ascend 950PR&950DT
 bash build.sh -u --ophost --soc=ascend950
+# Ascend 960DT
+bash build.sh -u --ophost --soc=ascend960dt
 
-# 仅编译不执行
+# 仅编译不执行：按目标产品选择
 bash build.sh -u --noexec --ophost --soc=ascend950
+bash build.sh -u --noexec --ophost --soc=ascend960dt
 ```
 
 执行成功时gtest输出`[  PASSED  ] n tests.`。
@@ -184,13 +250,17 @@ bash build.sh -u --noexec --ophost --soc=ascend950
 
 | 用例文件 | 覆盖范围 |
 |:---------|:---------|
-| `tests/ut/op_host/arch35/test_quant_flash_mla_tiling.csv` | Ascend 950的tiling用例集 |
-| `tests/ut/op_host/arch35/test_quant_flash_mla_tiling.cpp` | Ascend 950的tiling用例入口 |
+| `tests/ut/op_host/arch35/test_quant_flash_mla_tiling.csv` | <term>Ascend 950PR&950DT系列产品</term>的tiling用例集 |
+| `tests/ut/op_host/arch35/test_quant_flash_mla_tiling.cpp` | <term>Ascend 950PR&950DT系列产品</term>的tiling用例入口 |
 | `tests/ut/op_host/arch35/test_quant_flash_mla_shape_tiling.cpp` | shape推导相关tiling用例 |
+| `tests/ut/op_host/arch92/test_quant_flash_mla_arch92_tiling.csv` | <term>Ascend 960DT系列产品</term>的tiling用例集 |
+| `tests/ut/op_host/arch92/test_quant_flash_mla_arch92_tiling.cpp` | <term>Ascend 960DT系列产品</term>的tiling用例入口 |
 | `tests/ut/op_host/test_quant_flash_mla_shape_infershape.cpp` | inferShape用例 |
 | `tests/ut/op_host/test_quant_flash_mla_dtype_infershape.cpp` | inferDtype用例 |
 
 ## 开发者指南
+
+以下8bit量化实现中，arch35对应<term>Ascend 950PR&950DT系列产品</term>，arch92对应<term>Ascend 960DT系列产品</term>。
 
 ### 1. 基础概念
 
@@ -258,7 +328,7 @@ bash build.sh -u --noexec --ophost --soc=ascend950
 #### 2.2 AICPU侧（quant_flash_mla_metadata）
 
 - 入口：`attention/quant_flash_mla_metadata/op_kernel_aicpu/quant_flash_mla_metadata_aicpu.cpp`，实现`Compute`分发与`ParamsInit`参数解析。
-- 两条生成路径：arch35的8bit主路径（`BalanceSchedule` + `GenMetaData`），arch22的INT8全量化路径（`Arch22Schedule` + `GenMetaDataArch22`）。
+- 两条生成路径：arch35/arch92的8bit主路径（`BalanceSchedule` + `GenMetaData`），arch22的INT8全量化路径（`Arch22Schedule` + `GenMetaDataArch22`）。
 - 调度基于`attention/common/op_kernel/load_balance/section_stream_k/`：按代价模型把(bN2, gS1, s2)三维任务切分到各核，输出每核的FA/FD任务区间与FD workspace索引。
 - metadata输出为(2, row_size)的INT32张量：头部16个字记录section数、FD标志、块大小、核数等全局信息，其后每核FA、FD各16个字，依次编码bN2/M/S2三段起止与FD workspace索引。
 
@@ -279,15 +349,20 @@ bash build.sh -u --noexec --ophost --soc=ascend950
 | `qfmla_softmax_lse_checker` | `return_softmax_lse`与`softmax_lse`输出 |
 
 - 信息解析：`op_host/qfmla_tiling_info_parser.cpp`把框架参数转换为`QfmlaTilingInfo`，`op_host/quant_flash_mla_tiling_common.h`提供公共的块大小与对齐推导。
-- Tiling实现按架构分目录：`op_host/arch35/quant_flash_mla_tiling_arch35.cpp`、`op_host/arch22/quant_flash_mla_tiling_arch22.cpp`。
+- Tiling实现按架构分目录：`op_host/arch35/quant_flash_mla_tiling_arch35.cpp`、`op_host/arch92/quant_flash_mla_tiling_arch92.cpp`、`op_host/arch22/quant_flash_mla_tiling_arch22.cpp`。
 
 #### 2.4 Kernel侧
 
-- 入口按架构分文件：`op_kernel/arch35/quant_flash_mla_kernel.h`对应Ascend 950的HIF8/FP8_E4M3两种8bit模式（同一模板内由`QuantMode`参数区分）；`op_kernel/arch22/quant_flash_mla_entry_arch22.h`对应Atlas A2/A3的INT8全量化。
-- 每个kernel文件只负责调度框架与任务派发，具体计算下沉到三类block：
+Kernel按架构分别实现，入口负责调度框架与任务派发，具体计算由对应的计算组件完成。
+
+- **arch35（<term>Ascend 950PR&950DT系列产品</term>）**：支持HIF8/FP8_E4M3两种8bit模式，由`QuantMode`模板参数区分。入口为`op_kernel/arch35/quant_flash_mla_kernel.h`，同目录下的计算块为：
   - `quant_flash_mla_block_cube.h`：bmm1（QK^T）与bmm2（PV）的矩阵乘实现，含L1 buffer划分。
-  - `quant_flash_mla_block_vec.h`：softmax、P量化、LSE计算、输出类型转换。
+  - `quant_flash_mla_block_vec.h`：softmax、P量化、LSE计算与输出类型转换。
   - `quant_flash_mla_block_vec_flashdecode.h`：FD阶段的跨split归约。
+- **arch92（<term>Ascend 960DT系列产品</term>）**：支持HIF8/FP8_E4M3两种8bit模式。入口为`op_kernel/arch92/quant_flash_mla_kernel_arch92.h`，同目录下的计算块为：
+  - `quant_flash_mla_block_cube_arch92.h`：bmm1（QK^T）与bmm2（PV）的矩阵乘实现，含L1 buffer划分。
+  - `quant_flash_mla_block_vec_arch92.h`：softmax、P量化、LSE计算与输出类型转换。
+  - `quant_flash_mla_block_vec_flashdecode_arch92.h`：FD阶段的跨split归约。
 - arch22的INT8模式复用IFA的调度与计算组件（`op_kernel/arch22/qfmla_ifa_*`），并单独维护`quant_flash_mla_entry_arch22.h`作为入口。
 
 #### 2.5 层间关系
@@ -314,18 +389,23 @@ metadata与主算子的口径耦合点：`tile_M`、`tile_N`、`aicNum`/`aivNum`
 
 ### 5. TilingKey
 
-模板参数共6个维度，定义于`op_kernel/arch35/quant_flash_mla_template_tiling_key.h`：
+arch35与arch92的8bit模板均包含以下6个维度，定义文件分别为：
+
+- arch35：`op_kernel/arch35/quant_flash_mla_template_tiling_key.h`。
+- arch92：`op_kernel/arch92/quant_flash_mla_template_tiling_key_arch92.h`。
 
 | 维度 | 位宽 | 取值 | 说明 |
 |:-----|:-----|:-----|:-----|
 | `InOutLayoutType` | uint8 | TND_TND、TND_NTD、BSND_BSND、BNSD_BNSD | 输入与输出排布组合 |
 | `Config` | uint10 | S1Aligned64_S2Aligned256_DAligned576_DVAligned512 | 基本块对齐组合 |
-| `QuantMode` | uint5 | HIF8、FP8_E4M3 | 8bit量化模式（arch35取值） |
+| `QuantMode` | uint5 | HIF8、FP8_E4M3 | 8bit量化模式 |
 | `HasAttenMask` | bool | true、false | 是否携带mask |
 | `KvLayoutType` | uint2 | PA_BBND、PA_BNBD、PA_NZ | KV排布 |
-| `IsFd` | bool | true | 本算子FD常开，仅注册true |
+| `IsFd` | bool | true | FD能力常开，仅注册true；实际FD任务由metadata决定 |
 
-arch35的`ASCENDC_TPL_SEL`按上述六个维度展开为具体kernel实例；`QuantFlashMlaTilingData`作为tiling结构体一并通过`ASCENDC_TPL_TILING_STRUCT_SEL`绑定。arch22的INT8模板按`quantMode`、`inOutLayout`、`kvLayout`、`hasAttenMask`四个模板参数展开（见`op_kernel/arch22/quant_flash_mla_template_tiling_key_arch22.h`）。
+两侧的`ASCENDC_TPL_SEL`均按上述六个维度展开为具体kernel实例，并通过`ASCENDC_TPL_TILING_STRUCT_SEL`绑定各自的`QuantFlashMlaTilingData`。
+
+arch22的INT8模板按`quantMode`、`inOutLayout`、`kvLayout`、`hasAttenMask`四个模板参数展开（见`op_kernel/arch22/quant_flash_mla_template_tiling_key_arch22.h`）。
 
 ### 6. kernel入口与模板范围
 
@@ -338,28 +418,29 @@ arch35的`ASCENDC_TPL_SEL`按上述六个维度展开为具体kernel实例；`Qu
 - 每核从metadata读取自身任务区间后，按(bN2, gS1, s2)顺序派发任务，任务内按s2方向循环计算局部的max/sum/输出累加。
 - 任务之间的UB与L1缓冲区复用由buffer管理器负责，跨任务只重置状态不重新分配。
 - 多核同步通过`SyncAll`完成，出现在FD归约前后以及`needInitOutput`场景下输出清零之后。
-- 代码位置：`op_kernel/arch35/quant_flash_mla_kernel.h`的`FlashAttention`/`FlashDecode`成员函数与`ExecuteTask`派发逻辑。
+- 代码位置：arch35对应`op_kernel/arch35/quant_flash_mla_kernel.h`；arch92对应`op_kernel/arch92/quant_flash_mla_kernel_arch92.h`的`FlashAttention`/`FlashDecode`成员函数与`ExecuteTask`派发逻辑。
 
 ### 8. block cube层
 
 - bmm1：按(tile_M, tile_N)分块计算QK^T，K按块从GM/L1搬运，结果写入L0C后转L1供vector使用。
 - bmm2：按(tile_M, DV)分块计算PV，P由vector侧量化后写入L1，V（与K共用cache）按块搬运。
-- 代码位置：`op_kernel/arch35/quant_flash_mla_block_cube.h`。
+- 代码位置：arch35对应`op_kernel/arch35/quant_flash_mla_block_cube.h`；arch92对应`op_kernel/arch92/quant_flash_mla_block_cube_arch92.h`。
 
 ### 9. block vector层
 
 - softmax：按行计算max与sum，输出归一化因子与LSE。
 - P量化：把FP32概率按kernel内部计算的量化系数量化为FP8/HIF8，写回L1供bmm2使用。
 - 输出转换：累加结果按`out_dtype`转换并写回GM。
-- 代码位置：`op_kernel/arch35/quant_flash_mla_block_vec.h`。
+- 代码位置：arch35对应`op_kernel/arch35/quant_flash_mla_block_vec.h`；arch92对应`op_kernel/arch92/quant_flash_mla_block_vec_arch92.h`。
 
 ### 10. FD block
 
 - FD阶段读取FA阶段写入workspace的局部max/sum与部分输出，按split维度归约出全局max/sum，重算scale后加权求和。
 - 归约顺序为按核归约，与metadata记录的FD索引一一对应。
 - 同时产出LSE：若`return_softmax_lse=True`，LSE由全局max/sum直接计算。
-- 该阶段的UB布局以硬编码绝对偏移组织，终点为261120B；vselr索引表等常驻表的地址由`static_assert`锁定在FD工作区之外，修改UB布局时须同步检查。
-- 代码位置：`op_kernel/arch35/quant_flash_mla_block_vec_flashdecode.h`。
+- arch35：该阶段的UB布局以硬编码绝对偏移组织，终点为261120B；vselr索引表等常驻表的地址由`static_assert`锁定在FD工作区之外，修改UB布局时须同步检查。
+- arch92：该阶段的UB布局以硬编码绝对偏移组织，当前配置下终点为326656B，修改UB布局时须同步检查各缓冲区的偏移及容量。
+- 代码位置：arch35对应`op_kernel/arch35/quant_flash_mla_block_vec_flashdecode.h`；arch92对应`op_kernel/arch92/quant_flash_mla_block_vec_flashdecode_arch92.h`。
 
 ### 11. common层
 
@@ -367,14 +448,24 @@ arch35的`ASCENDC_TPL_SEL`按上述六个维度展开为具体kernel实例；`Qu
 - `op_kernel/arch35/quant_flash_mla_tiling_data.h`：tiling结构体与metadata的16字/核编码常量（`QFMLA_HEAD_*`、`QFMLA_FA_*`、`QFMLA_FD_*`）。
 - `op_kernel/arch35/quant_flash_mla_template_tiling_key.h`：模板参数声明与组合选择。
 - `op_kernel/arch35/quant_flash_mla_public_def.h`：公共类型与常量。
-- `op_kernel/arch35/memory_copy_arch35_quant_flash_mla.h`：GM到UB/L1的搬运封装，含PA布局的地址计算。
+
+- `op_kernel/arch92/quant_flash_mla_common_def_arch92.h`：arch92的layout枚举、块大小模板枚举及相关配置定义。
+- `op_kernel/arch92/quant_flash_mla_tiling_data_arch92.h`：arch92的tiling结构体与metadata编码常量。
+- `op_kernel/arch92/quant_flash_mla_template_tiling_key_arch92.h`：arch92的模板参数声明与组合选择。
+- `op_kernel/arch92/quant_flash_mla_public_def_arch92.h`：arch92的公共类型与常量。
+
+- `op_kernel/arch35/memory_copy_arch35_quant_flash_mla.h`：arch35与arch92共用的GM到UB/L1搬运封装，含PA布局的地址计算。
 
 ### 12. 给贡献者的建议
 
-- **从哪读起**：`op_host/quant_flash_mla_def.cpp` → `op_host/checkers/` → `op_host/arch35/quant_flash_mla_tiling_arch35.cpp` → `op_kernel/arch35/quant_flash_mla_kernel.h` → `op_kernel/arch35/quant_flash_mla_block_cube.h`/`quant_flash_mla_block_vec.h`。
+- **从哪读起**：先阅读公共入口`op_host/quant_flash_mla_def.cpp`与`op_host/checkers/`，再按架构阅读：
+  - arch35：`op_host/arch35/quant_flash_mla_tiling_arch35.cpp` → `op_kernel/arch35/quant_flash_mla_kernel.h` → `quant_flash_mla_block_cube.h`/`quant_flash_mla_block_vec.h`。
+  - arch92：`op_host/arch92/quant_flash_mla_tiling_arch92.cpp` → `op_kernel/arch92/quant_flash_mla_kernel_arch92.h` → `quant_flash_mla_block_cube_arch92.h`/`quant_flash_mla_block_vec_arch92.h`。
 - **改接口**：`quant_flash_mla_def.cpp`增删参数后，需同步`checkers/`、`op_host/quant_flash_mla_infershape.cpp`、torch_extension（`torch_extension/quant_flash_mla.py`与`torch_extension/csrc/quant_flash_mla.cpp`）及接口文档；主算子与`quant_flash_mla_metadata`的入参必须一致，metadata侧的函数原型与参数解析也需同步修改。
 - **改切分策略**：`attention/common/op_kernel/load_balance/section_stream_k/`（主算子与metadata共用，必须保持一致）；metadata侧的调度入口为`BalanceSchedule`与`GenMetaData`。
-- **改kernel计算**：先在`op_kernel/arch35/quant_flash_mla_template_tiling_key.h`确认模板范围；AIC侧重`quant_flash_mla_block_cube.h`，AIV侧重`quant_flash_mla_block_vec.h`，FD归约在`quant_flash_mla_block_vec_flashdecode.h`。
+- **改kernel计算**：先查看对应架构的模板范围，再修改计算块：
+  - arch35：模板范围见`op_kernel/arch35/quant_flash_mla_template_tiling_key.h`；AIC计算、AIV计算和FD归约分别位于同目录的`quant_flash_mla_block_cube.h`、`quant_flash_mla_block_vec.h`和`quant_flash_mla_block_vec_flashdecode.h`。
+  - arch92：模板范围见`op_kernel/arch92/quant_flash_mla_template_tiling_key_arch92.h`；AIC计算、AIV计算和FD归约分别位于同目录的`quant_flash_mla_block_cube_arch92.h`、`quant_flash_mla_block_vec_arch92.h`和`quant_flash_mla_block_vec_flashdecode_arch92.h`。
 - **新增测试**：tiling用例加进`tests/ut/op_host/arch35/test_quant_flash_mla_tiling.csv`，e2e用例加进`tests/pytest/qfmla_paramset_func_rdv.py`与`tests/pytest/qfmla_paramset_debug.py`。
 - **注意事项**：kernel侧无独立单测，依赖pytests真机验证；修改metadata的16字/核编码时必须与kernel侧解析同步，字段顺序以`op_kernel/arch35/quant_flash_mla_tiling_data.h`的索引常量为准；`cu_seqlens_q`/`cache_seqlens`等tensor入参的取值校验在AICPU侧完成，host tiling侧不做取值校验；FD阶段的UB工作区按绝对偏移布局，改动UB分配时须同步更新`quant_flash_mla_block_vec_flashdecode.h`中的偏移常量与`quant_flash_mla_block_vec.h`中的`static_assert`护栏。
 
