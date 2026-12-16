@@ -30,35 +30,27 @@ def _load(stem):
     return importlib.import_module(f"{_PACKAGE}.{stem}")
 
 
-_hook_args = _load("inputs").hook_args
+_inputs = _load("inputs")
+_third_party = _load("third_party")
 
 
 class FlashMlaSpec:
     @staticmethod
     def golden(*args, **kwargs):
-        return _load("golden").cpu_flash_mla(*_hook_args(args, kwargs), **kwargs)
+        return _load("golden").cpu_flash_mla(*_inputs.hook_args(args, kwargs), **kwargs)
 
     @staticmethod
     def customize_inputs(*args, **kwargs):
-        return _load("inputs").customize_inputs(*_hook_args(args, kwargs), **kwargs)
+        return _inputs.customize_inputs(*_inputs.hook_args(args, kwargs), **kwargs)
 
+    third_party = {"torch": _third_party.FlashMlaThirdParty}
     tolerance = {
-        dtype: {"standard": "close"} for dtype in ("float16", "bfloat16", "float32")
+        dtype: {"standard": "close", "level": "L2"}
+        for dtype in ("float16", "bfloat16", "float32")
     }
 
-    compare = (
-        staticmethod(_load("cross_check").compare)
-        if _load("cross_check").enabled()
-        else None
-    )
-
-    pre_compare = staticmethod(_load("cross_check").pre_compare)
-
-    torch_graph = _load("graph").FlashMlaAclGraph
-
-    @staticmethod
-    def npu_preprocess(*args, **kwargs):
-        return _load("npu_preprocess").run(*_hook_args(args, kwargs), **kwargs)
+    pre_compare = staticmethod(_third_party.pre_compare)
+    npu_preprocess = staticmethod(_inputs.npu_preprocess)
 
 
 __spec__ = {

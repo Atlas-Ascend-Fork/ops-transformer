@@ -305,6 +305,10 @@ class FlashMlaGolden:
             )
         if mask_mode not in (0, 3, 4):
             raise ValueError(f"mask_mode must be 0, 3 or 4, got {mask_mode}")
+        if cu_seqlens_q is not None and cu_seqlens_q.numel() == 0:
+            cu_seqlens_q = None
+        if seqused_q is not None and seqused_q.numel() == 0:
+            seqused_q = None
         if layout_q == "TND" and cu_seqlens_q is None:
             raise ValueError("cu_seqlens_q is required when layout_q=TND")
         # Modes 3/4 construct the right-aligned mask from logical positions.
@@ -808,15 +812,19 @@ def cpu_flash_mla(
     **unused,
 ):
     arguments = dict(locals())
-    from .cross_check import enabled, get_case
-
-    if enabled():
-        return get_case(unused["testcase_name"])[0]
     arguments.pop("unused")
     arguments.pop("metadata")
     for name, value in arguments.items():
         if torch.is_tensor(value):
             arguments[name] = value.detach().cpu()
-    out, lse = FlashMlaGolden().forward_golden(**arguments, device_mode="cpu")
+    reference = FlashMlaGolden
+    # TTK Promote supplies FP32 Q/KV and can promote the FP32 sink to FP64.
+    if q.dtype == torch.float32:
+        from .fp32_reference import FP32Reference
+
+        if sinks is not None:
+            arguments["sinks"] = arguments["sinks"].float()
+        reference = FP32Reference
+    out, lse = reference().forward_golden(**arguments, device_mode="cpu")
     # The kernel does not define the LSE output when it is disabled.
     return out, lse if return_softmax_lse else None

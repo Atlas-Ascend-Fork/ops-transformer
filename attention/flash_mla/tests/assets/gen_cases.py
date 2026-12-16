@@ -415,6 +415,18 @@ def cases(*, legacy=False):
         )
 
 
+def smoke_cases(*, legacy=False):
+    yield from cases(legacy=legacy)
+    if legacy:
+        return
+    for dtype, mask in itertools.product(DTYPES, (0, 3)):
+        row = coverage_row(
+            f"sink_mask{mask}", dtype, [257, 129], [2, 1], mask=mask, sinks=True
+        )
+        row.pop("remark")
+        yield row
+
+
 def metadata_cases():
     for name, shape, dtype, data_range in (
         ("wrong_dtype", (8192,), "float32", (0, 1)),
@@ -471,7 +483,7 @@ def main():
             if args.suite == "metadata"
             else coverage_cases()
             if args.suite == "coverage"
-            else cases(legacy=args.suite == "smoke_legacy")
+            else smoke_cases(legacy=args.suite == "smoke_legacy")
         )
 
 

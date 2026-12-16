@@ -8,8 +8,9 @@
 # See LICENSE in the root of the software repository for the full text of the License.
 # -----------------------------------------------------------------------------------------------------------
 
-"""Fill TTK auxiliary tensors in place after CSV allocation."""
+"""Fill CPU inputs and materialize dynamic FlashMla metadata after H2D."""
 
+import inspect
 import logging
 
 import torch
@@ -57,8 +58,6 @@ def customize_inputs(
     return_softmax_lse=False,
     **kwargs,
 ):
-    arguments = dict(locals())
-    arguments.pop("kwargs")
     for name, tensor in (
         ("cache_seqlens", cache_seqlens),
         ("cu_seqlens_q", cu_seqlens_q),
@@ -129,7 +128,61 @@ def customize_inputs(
         if mask_mode in (3, 4):
             attn_mask.copy_(torch.ones_like(attn_mask).triu(diagonal=1))
 
-    from .cross_check import enabled, prepare
 
-    if enabled():
-        prepare(arguments, kwargs["testcase_name"])
+_INPUT_SIGNATURE = inspect.signature(customize_inputs)
+
+
+def npu_preprocess(*args, **kwargs):
+    """Reuse TTK-bound arguments before eager execution or graph capture."""
+    dtypes = kwargs.get("tensor_dtypes")
+    if not isinstance(dtypes, (tuple, list)) or len(dtypes) not in (8, 9):
+        raise ValueError("tensor_dtypes must declare 8 or 9 FlashMla input slots")
+    if dtypes[-1] is None:
+        return None
+
+    bound = _INPUT_SIGNATURE.bind_partial(*hook_args(args, kwargs)).arguments
+    if len(dtypes) == 8:
+        # The legacy hook inserts window placeholders for CPU hooks only.
+        bound.pop("win_left", None)
+        bound.pop("win_right", None)
+    bound.update(kwargs)
+    if bound.get("metadata") is not None:
+        return None
+
+    q, k_cache = bound["q"], bound["k_cache"]
+    layout_q, layout_kv = bound["layout_q"], bound["layout_kv"]
+    if bound.get("cache_seqlens") is None:
+        raise ValueError("cache_seqlens is required for MLA metadata")
+    if layout_q not in ("TND", "BNSD", "BSND"):
+        raise ValueError(f"unsupported layout_q: {layout_q}")
+    if layout_kv not in ("PA_BBND", "PA_BNBD", "PA_NZ"):
+        raise ValueError(f"unsupported layout_kv: {layout_kv}")
+
+    attributes = {
+        name: bound[name]
+        for name in (
+            "head_dim_v",
+            "mask_mode",
+            "win_left",
+            "win_right",
+            "max_seqlen_q",
+            "max_seqlen_kv",
+            "layout_q",
+        )
+        if name in bound
+    }
+    for name in ("cu_seqlens_q", "seqused_q"):
+        if bound.get(name) is not None:
+            attributes[name] = bound[name]
+
+    # Only the NPU process needs the installed extension.
+    import cann_ops_transformer  # noqa: F401
+
+    metadata = torch.ops.cann_ops_transformer.flash_mla_metadata(
+        bound["cache_seqlens"],
+        int(q.shape[1 if layout_q in ("TND", "BNSD") else 2]),
+        int(k_cache.shape[2 if layout_kv == "PA_BBND" else 1]),
+        head_dim_qk=int(q.shape[-1]),
+        **attributes,
+    )
+    return {"metadata": metadata.to(device=q.device)}
