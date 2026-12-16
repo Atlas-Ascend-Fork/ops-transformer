@@ -262,8 +262,8 @@ aclnnStatus aclnnMoeGatingTopKBackward(
       <td>输入和输出的数据类型和数据格式不在支持的范围之内。</td>
     </tr>
     <tr>
-      <td rowspan="5"> ACLNN_ERR_INNER_TILING_ERROR </td>
-      <td rowspan="5"> 561002 </td>
+      <td rowspan="6"> ACLNN_ERR_INNER_TILING_ERROR </td>
+      <td rowspan="6"> 561002 </td>
       <td>xNorm、gradY或expertIdx的shape维度不在支持的范围之内。</td>
     </tr>
     <tr>
@@ -277,6 +277,9 @@ aclnnStatus aclnnMoeGatingTopKBackward(
     </tr>
     <tr>
       <td>out为非连续Tensor（携带非连续视图描述或stride维度数与shape不一致），算子拒绝执行。</td>
+    </tr>
+    <tr>
+      <td>属性renorm/normType取值不在允许范围内。</td>
     </tr>
   </tbody></table>
 
