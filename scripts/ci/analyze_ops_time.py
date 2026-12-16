@@ -127,8 +127,8 @@ def process_txt_file(txt_files):
                     host_rows.append(parsed_data)
                     continue
                 if backend == "dsl" and parsed_data["phase"] == "prepare":
-                    backend = "dsl_prepare"
-                    group = None
+                    # Incremental workspaces can still contain timings from older builds.
+                    continue
                 key = (parsed_data["soc"], parsed_data["op_name"], backend, group)
                 add_timing(merge_dict[key], parsed_data)
 
@@ -228,9 +228,8 @@ def main():
     data_list = []
     # Append merged rows
     for (soc, op_name, backend, group), values in merge_dict.items():
-        if backend in ("dsl", "dsl_prepare"):
-            suffix = "_prepare" if backend == "dsl_prepare" else ""
-            real_op_name = f"{op_name}_cannbotdsl{suffix}"
+        if backend == "dsl":
+            real_op_name = f"{op_name}_cannbotdsl"
             if group:
                 real_op_name += f",{group}"
         else:

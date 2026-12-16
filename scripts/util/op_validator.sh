@@ -151,14 +151,17 @@ build_valid_op_set() {
 
 # 失败时写入 INVALID_OP_ITEMS。特殊项对齐 config.cmake / func.cmake:
 #   整段恰为 all/ALL 放行, 混在列表里的 all 非法
-#   __asc_device__/__dsl_device__ 只允许出现在第一项, 且后面必须至少跟一个合法算子
+#   仅有一个开头的 __asc_device__/__dsl_device__ 时，标记整个旧式批次
+#   混合批次的标记及 __asc_op__/__dsl_op__ 仅修饰紧随其后的算子和分片号
 #   <count>-<index> 只允许紧跟一个合法算子名
 #   空项记为 <empty>
 # 通过时 NORMALIZED_OP_LIST 是裁掉每项空白后的逗号名单
 validate_op_list() {
     local raw="${1:-}"
     local trimmed="" item="" normalized="" invalid="" accepted=""
-    local prev_is_valid_op=0 is_first_item=1 had_device_marker=0 valid_op_count=0
+    local prev_is_valid_op=0 is_first_item=1 backend_marker="" dsl_group_required=0 prev_op=""
+    local backend_pattern='__(asc|dsl)_(device|op)__'
+    local later_backend_pattern="[,;][[:space:]]*${backend_pattern}[[:space:]]*([,;]|$)"
 
     INVALID_OP_ITEMS=""
     NORMALIZED_OP_LIST=""
@@ -182,16 +185,20 @@ validate_op_list() {
         item="${item#"${item%%[![:space:]]*}"}"
         item="${item%"${item##*[![:space:]]}"}"
 
-        # 设备标记: POP_FRONT, 只认第一项
-        if [[ "${item}" == "__asc_device__" || "${item}" == "__dsl_device__" ]]; then
-            if [[ "${is_first_item}" -eq 1 ]]; then
-                accepted="${accepted:+${accepted},}${item}"
-                had_device_marker=1
-                is_first_item=0
-                prev_is_valid_op=0
-                continue
+        if [[ "${dsl_group_required}" -eq 1 && ! "${item}" =~ ^[1-9][0-9]*-[0-9]+$ ]]; then
+            invalid="${invalid:+${invalid}, }${prev_op} (missing DSL shard)"
+            dsl_group_required=0
+        fi
+        if [[ "${item}" =~ ^${backend_pattern}$ ]]; then
+            if [[ -n "${backend_marker}" ]]; then
+                invalid="${invalid:+${invalid}, }${backend_marker}"
             fi
-            invalid="${invalid:+${invalid}, }${item}"
+            backend_marker="${item}"
+            if [[ "${is_first_item}" -eq 1 && "${item}" == *_device__ &&
+                ! "${trimmed}" =~ ${later_backend_pattern} ]]; then
+                backend_marker="legacy:${item}"
+            fi
+            accepted="${accepted:+${accepted},}${item}"
             is_first_item=0
             prev_is_valid_op=0
             continue
@@ -209,6 +216,7 @@ validate_op_list() {
             if [[ "${prev_is_valid_op}" -eq 1 ]]; then
                 accepted="${accepted:+${accepted},}${item}"
                 prev_is_valid_op=0
+                dsl_group_required=0
                 continue
             fi
             invalid="${invalid:+${invalid}, }${item}"
@@ -218,23 +226,26 @@ validate_op_list() {
 
         if op_is_valid "${item}"; then
             accepted="${accepted:+${accepted},}${item}"
-            valid_op_count=$((valid_op_count + 1))
             prev_is_valid_op=1
+            prev_op="${item}"
+            if [[ "${backend_marker}" == "__dsl_op__" || "${backend_marker}" == "__dsl_device__" ]]; then
+                dsl_group_required=1
+            fi
+            backend_marker=""
         else
             invalid="${invalid:+${invalid}, }${item}"
             prev_is_valid_op=0
         fi
     done <<<"${normalized}"
 
-    if [[ -n "${invalid}" ]]; then
-        # shellcheck disable=SC2034
-        INVALID_OP_ITEMS="${invalid}"
-        return 1
+    if [[ -n "${backend_marker}" ]]; then
+        invalid="${invalid:+${invalid}, }${backend_marker#legacy:}"
     fi
-    # 只有设备标记、没有任何算子: CMake 弹掉标记后名单为空会扩成全量, 必须拒绝
-    if [[ "${had_device_marker}" -eq 1 && "${valid_op_count}" -eq 0 ]]; then
-        # shellcheck disable=SC2034
-        INVALID_OP_ITEMS="${accepted}"
+    if [[ "${dsl_group_required}" -eq 1 ]]; then
+        invalid="${invalid:+${invalid}, }${prev_op} (missing DSL shard)"
+    fi
+    if [[ -n "${invalid}" ]]; then
+        INVALID_OP_ITEMS="${invalid}"
         return 1
     fi
     NORMALIZED_OP_LIST="${accepted}"
