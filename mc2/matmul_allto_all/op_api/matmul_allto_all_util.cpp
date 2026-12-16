@@ -30,7 +30,8 @@
 namespace matmul_allto_all_check {
 using namespace op;
 
-// 校验AlltoAll和Permute数据交换的方向参数, 可以为空和{-1,-2}, 不允许为其他值
+// 校验AlltoAll和Permute数据交换的方向参数, 可以为空; 取值与调用方相关: matmulalltoall族仅支持{-1,-2},
+// alltoallmatmul族仅支持{-2,-1}, 不允许为其他值
 bool CheckAlltoAllAxes(const char* opName, const aclIntArray* alltoAllAxesOptional, bool isMatmulAlltoAll)
 {
     // alltoAllAxesOptional为空时会兼容性处理，不报错

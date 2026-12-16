@@ -28,7 +28,8 @@ extern "C" {
  * @param [in] x1: 左矩阵输入张量。
  * @param [in] x2: 右矩阵输入张量。
  * @param [in] biasOptional: 可选输入张量，偏置项。
- * @param [in] alltoAllAxesOptional: all2all做数据交换的方向。
+ * @param [in] alltoAllAxesOptional:
+ * all2all做数据交换的方向，支持配置空或[-1,-2]，传入空时默认按[-1,-2]处理。注意：本族（MatmulAlltoAll）与兄弟族（AlltoAllMatmul）的取值相反，后者仅支持[-2,-1]。
  * @param [in] group: 通信域标识，用于标识不同的通信组。
  * @param [in] commMode: 通信引擎参数，用于启动不同的通信引擎。
  * @param [in] transposeX1: 是否对x1转置。
