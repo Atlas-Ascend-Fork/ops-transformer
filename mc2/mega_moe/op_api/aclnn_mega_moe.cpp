@@ -8,8 +8,10 @@
  * See LICENSE in the root of the software repository for the full text of the License.
  */
 
+// The op_api UT builds a second copy of this file with renamed ACLNN entry points.
+// Keep helpers and variables used only in this file at internal linkage.
+
 #include <string>
-#include <vector>
 #include "common/utils/op_mc2.h"
 #include "common/utils/op_mc2_def.h"
 #include "opdev/op_log.h"
@@ -30,59 +32,129 @@ using namespace op;
 extern "C" {
 #endif
 
-static void CreateEmptyTensor(aclDataType dataType, const aclTensorList*& ioList, aclTensorList*& outList,
-                              aclOpExecutor* executor)
-{
-    if (ioList == nullptr) {
-        std::vector<aclTensor*> emptyTensors;
-        aclTensor* emptyTensor = executor->AllocTensor({0}, static_cast<op::DataType>(dataType));
-        emptyTensors.emplace_back(emptyTensor);
-        outList = executor->AllocTensorList(emptyTensors.data(), emptyTensors.size());
-        ioList = outList;
+// 为原型匹配创建的空张量列表：创建后登记到本结构，函数返回时统一释放。不交给 executor 托管，
+// 因为 aclnnInnerMegaMoeGetWorkspaceSize 会覆盖 *executor，托管在旧 executor 上的对象将失去唯一
+// 的释放路径。成功、inner 报错、占位列表创建失败三种情况都由析构这一条路径释放，不依赖函数末尾
+// 手写清理。
+// 独占所有权写进类型：拷贝构造与拷贝赋值被删除，避免两份 holder 持有同一批裸指针而重复析构。
+// 容量固定为可选列表个数（10 个），登记不产生动态分配，列表创建成功后立刻进入析构路径，
+// 不会因容器扩容抛异常而漏掉已经创建的对象。
+struct EmptyTensorListHolder {
+    static constexpr size_t MAX_LISTS = 10;
+
+    EmptyTensorListHolder() = default;
+    EmptyTensorListHolder(const EmptyTensorListHolder&) = delete;
+    EmptyTensorListHolder& operator=(const EmptyTensorListHolder&) = delete;
+
+    ~EmptyTensorListHolder()
+    {
+        // aclDestroyTensorList 会一并销毁列表内的 aclTensor，因此每个列表只销毁一次。
+        for (size_t i = 0; i < count; ++i) {
+            aclDestroyTensorList(lists[i]);
+        }
     }
+
+    aclTensorList* lists[MAX_LISTS] = {};
+    size_t count = 0;
+};
+
+static aclnnStatus CreateEmptyTensor(aclDataType dataType, const aclTensorList*& ioList, EmptyTensorListHolder& holder)
+{
+    if (ioList != nullptr) {
+        return ACLNN_SUCCESS;
+    }
+    const int64_t emptyDims[1] = {0};
+    aclTensor* emptyTensor =
+        aclCreateTensor(emptyDims, 1, dataType, nullptr, 0, aclFormat::ACL_FORMAT_ND, emptyDims, 1, nullptr);
+    if (emptyTensor == nullptr) {
+        OP_LOGE_WITHOUT_REPORT(ACLNN_ERR_INNER_NULLPTR, "aclCreateTensor returned nullptr for empty tensor list.");
+        return ACLNN_ERR_INNER_NULLPTR;
+    }
+    // 占位列表固定只有一个元素，用栈数组传给 aclCreateTensorList，避免 vector 分配异常时
+    // 已创建的 emptyTensor 无释放入口。
+    aclTensor* emptyTensors[1] = {emptyTensor};
+    aclTensorList* outList = aclCreateTensorList(emptyTensors, 1);
+    if (outList == nullptr) {
+        aclDestroyTensor(emptyTensor);
+        OP_LOGE_WITHOUT_REPORT(ACLNN_ERR_INNER_NULLPTR, "aclCreateTensorList returned nullptr for empty tensor list.");
+        return ACLNN_ERR_INNER_NULLPTR;
+    }
+    if (holder.count >= EmptyTensorListHolder::MAX_LISTS) {
+        aclDestroyTensorList(outList);
+        OP_LOGE_WITHOUT_REPORT(ACLNN_ERR_INNER_NULLPTR, "Empty tensor list holder is full.");
+        return ACLNN_ERR_INNER_NULLPTR;
+    }
+    holder.lists[holder.count++] = outList;
+    ioList = outList;
+    return ACLNN_SUCCESS;
 }
 
-static void CreateEmptyTensorWithFormat(aclDataType dataType, ge::Format format, const aclTensorList*& ioList,
-                                        aclTensorList*& outList, aclOpExecutor* executor)
+static aclnnStatus CreateEmptyTensorWithFormat(aclDataType dataType, ge::Format format, const aclTensorList*& ioList,
+                                               EmptyTensorListHolder& holder)
 {
-    if (ioList == nullptr) {
-        std::vector<aclTensor*> emptyTensors;
-        aclTensor* emptyTensor = executor->AllocTensor({0}, static_cast<op::DataType>(dataType));
-        emptyTensor->SetStorageFormat(format);
-        emptyTensor->SetViewFormat(format);
-        emptyTensors.emplace_back(emptyTensor);
-        outList = executor->AllocTensorList(emptyTensors.data(), emptyTensors.size());
-        ioList = outList;
+    if (ioList != nullptr) {
+        return ACLNN_SUCCESS;
     }
+    const int64_t emptyDims[1] = {0};
+    aclTensor* emptyTensor =
+        aclCreateTensor(emptyDims, 1, dataType, nullptr, 0, aclFormat::ACL_FORMAT_ND, emptyDims, 1, nullptr);
+    if (emptyTensor == nullptr) {
+        OP_LOGE_WITHOUT_REPORT(ACLNN_ERR_INNER_NULLPTR, "aclCreateTensor returned nullptr for empty tensor list.");
+        return ACLNN_ERR_INNER_NULLPTR;
+    }
+    emptyTensor->SetStorageFormat(format);
+    emptyTensor->SetViewFormat(format);
+    // 占位列表固定只有一个元素，用栈数组传给 aclCreateTensorList，避免 vector 分配异常时
+    // 已创建的 emptyTensor 无释放入口。
+    aclTensor* emptyTensors[1] = {emptyTensor};
+    aclTensorList* outList = aclCreateTensorList(emptyTensors, 1);
+    if (outList == nullptr) {
+        aclDestroyTensor(emptyTensor);
+        OP_LOGE_WITHOUT_REPORT(ACLNN_ERR_INNER_NULLPTR, "aclCreateTensorList returned nullptr for empty tensor list.");
+        return ACLNN_ERR_INNER_NULLPTR;
+    }
+    if (holder.count >= EmptyTensorListHolder::MAX_LISTS) {
+        aclDestroyTensorList(outList);
+        OP_LOGE_WITHOUT_REPORT(ACLNN_ERR_INNER_NULLPTR, "Empty tensor list holder is full.");
+        return ACLNN_ERR_INNER_NULLPTR;
+    }
+    holder.lists[holder.count++] = outList;
+    ioList = outList;
+    return ACLNN_SUCCESS;
 }
 
-static void PrepareOptionalBiasAndScales(const aclTensorList*& bias1, const aclTensorList*& bias2,
-                                         const aclTensorList*& sharedBias1, const aclTensorList*& sharedBias2,
-                                         const aclTensorList*& weightScales1, const aclTensorList*& weightScales2,
-                                         const aclTensorList*& sharedWeightScales1,
-                                         const aclTensorList*& sharedWeightScales2, aclOpExecutor* executor)
+static aclnnStatus PrepareOptionalBiasAndScales(
+    const aclTensorList*& bias1, const aclTensorList*& bias2, const aclTensorList*& sharedBias1,
+    const aclTensorList*& sharedBias2, const aclTensorList*& weightScales1, const aclTensorList*& weightScales2,
+    const aclTensorList*& sharedWeightScales1, const aclTensorList*& sharedWeightScales2, EmptyTensorListHolder& holder)
 {
-    aclTensorList* tmpBiasList = nullptr;
-    aclTensorList* tmpScaleList = nullptr;
-    aclTensorList* tmpSharedBiasList = nullptr;
-    aclTensorList* tmpSharedScaleList = nullptr;
-    CreateEmptyTensor(ACL_FLOAT, bias1, tmpBiasList, executor);
-    CreateEmptyTensor(ACL_FLOAT, bias2, tmpBiasList, executor);
-    CreateEmptyTensor(ACL_FLOAT, sharedBias1, tmpSharedBiasList, executor);
-    CreateEmptyTensor(ACL_FLOAT, sharedBias2, tmpSharedBiasList, executor);
+    // 任一占位列表创建失败就返回；已入 holder 的列表由调用方统一销毁。
+    CHECK_COND(CreateEmptyTensor(ACL_FLOAT, bias1, holder) == ACLNN_SUCCESS, ACLNN_ERR_INNER_NULLPTR,
+               "Failed to create empty tensor list for bias1.");
+    CHECK_COND(CreateEmptyTensor(ACL_FLOAT, bias2, holder) == ACLNN_SUCCESS, ACLNN_ERR_INNER_NULLPTR,
+               "Failed to create empty tensor list for bias2.");
+    CHECK_COND(CreateEmptyTensor(ACL_FLOAT, sharedBias1, holder) == ACLNN_SUCCESS, ACLNN_ERR_INNER_NULLPTR,
+               "Failed to create empty tensor list for sharedBias1.");
+    CHECK_COND(CreateEmptyTensor(ACL_FLOAT, sharedBias2, holder) == ACLNN_SUCCESS, ACLNN_ERR_INNER_NULLPTR,
+               "Failed to create empty tensor list for sharedBias2.");
 
     // Weight scales use E8M0 on arch35 and UINT64 on arch22.
     const bool isArch22 = GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_2201;
     const aclDataType weightScalesDtype = isArch22 ? ACL_UINT64 : ACL_FLOAT8_E8M0;
-    CreateEmptyTensor(weightScalesDtype, weightScales1, tmpScaleList, executor);
-    CreateEmptyTensor(weightScalesDtype, weightScales2, tmpScaleList, executor);
-    CreateEmptyTensor(weightScalesDtype, sharedWeightScales1, tmpSharedScaleList, executor);
-    CreateEmptyTensor(weightScalesDtype, sharedWeightScales2, tmpSharedScaleList, executor);
+    CHECK_COND(CreateEmptyTensor(weightScalesDtype, weightScales1, holder) == ACLNN_SUCCESS, ACLNN_ERR_INNER_NULLPTR,
+               "Failed to create empty tensor list for weightScales1.");
+    CHECK_COND(CreateEmptyTensor(weightScalesDtype, weightScales2, holder) == ACLNN_SUCCESS, ACLNN_ERR_INNER_NULLPTR,
+               "Failed to create empty tensor list for weightScales2.");
+    CHECK_COND(CreateEmptyTensor(weightScalesDtype, sharedWeightScales1, holder) == ACLNN_SUCCESS,
+               ACLNN_ERR_INNER_NULLPTR, "Failed to create empty tensor list for sharedWeightScales1.");
+    CHECK_COND(CreateEmptyTensor(weightScalesDtype, sharedWeightScales2, holder) == ACLNN_SUCCESS,
+               ACLNN_ERR_INNER_NULLPTR, "Failed to create empty tensor list for sharedWeightScales2.");
+    return ACLNN_SUCCESS;
 }
 
-static void PrepareOptionalSharedWeights(const aclTensorList* weight1, const aclTensorList* weight2,
-                                         const aclTensorList*& sharedWeight1, const aclTensorList*& sharedWeight2,
-                                         aclOpExecutor* executor)
+static aclnnStatus PrepareOptionalSharedWeights(const aclTensorList* weight1, const aclTensorList* weight2,
+                                                const aclTensorList*& sharedWeight1,
+                                                const aclTensorList*& sharedWeight2, EmptyTensorListHolder& holder)
 {
     // Placeholder shared weights match the corresponding MoE weight dtype and format.
     const bool hasWeight1 = weight1 != nullptr && weight1->Size() > 0;
@@ -95,9 +167,11 @@ static void PrepareOptionalSharedWeights(const aclTensorList* weight1, const acl
         hasWeight1 ? static_cast<ge::Format>((*weight1)[0]->GetViewFormat()) : ge::FORMAT_ND;
     const ge::Format weight2Format =
         hasWeight2 ? static_cast<ge::Format>((*weight2)[0]->GetViewFormat()) : ge::FORMAT_ND;
-    aclTensorList* tmpSharedWeightList = nullptr;
-    CreateEmptyTensorWithFormat(weight1Dtype, weight1Format, sharedWeight1, tmpSharedWeightList, executor);
-    CreateEmptyTensorWithFormat(weight2Dtype, weight2Format, sharedWeight2, tmpSharedWeightList, executor);
+    CHECK_COND(CreateEmptyTensorWithFormat(weight1Dtype, weight1Format, sharedWeight1, holder) == ACLNN_SUCCESS,
+               ACLNN_ERR_INNER_NULLPTR, "Failed to create empty tensor list for sharedWeight1.");
+    CHECK_COND(CreateEmptyTensorWithFormat(weight2Dtype, weight2Format, sharedWeight2, holder) == ACLNN_SUCCESS,
+               ACLNN_ERR_INNER_NULLPTR, "Failed to create empty tensor list for sharedWeight2.");
+    return ACLNN_SUCCESS;
 }
 
 // Activation parameter validation (count, finiteness, non-zero scale, etc.) is performed on the
@@ -136,23 +210,26 @@ aclnnStatus aclnnMegaMoeGetWorkspaceSize(
     CHECK_COND(maxRecvTokenNum >= 0, ACLNN_ERR_PARAM_INVALID, "maxRecvTokenNum must be >= 0, got %ld.",
                maxRecvTokenNum);
 
-    // 确保 executor 已创建，以便调用 CreateEmptyTensor
-    if (*executor == nullptr) {
-        auto uniqueExec = CREATE_EXECUTOR();
-        uniqueExec.ReleaseTo(executor);
+    // 可选动态参数为 nullptr 时创建带指定数据类型的空张量列表，以满足原型匹配。这些列表由
+    // emptyTensorLists 持有，本函数返回时统一释放。
+    EmptyTensorListHolder emptyTensorLists;
+    aclnnStatus ret = PrepareOptionalBiasAndScales(
+        bias1Optional, bias2Optional, sharedBias1Optional, sharedBias2Optional, weightScales1Optional,
+        weightScales2Optional, sharedWeightScales1Optional, sharedWeightScales2Optional, emptyTensorLists);
+    if (ret != ACLNN_SUCCESS) {
+        return ret;
     }
-
-    // 可选动态参数为 nullptr 时创建带指定数据类型的空张量列表，以满足原型匹配。
-    PrepareOptionalBiasAndScales(bias1Optional, bias2Optional, sharedBias1Optional, sharedBias2Optional,
-                                 weightScales1Optional, weightScales2Optional, sharedWeightScales1Optional,
-                                 sharedWeightScales2Optional, *executor);
-    PrepareOptionalSharedWeights(weight1, weight2, sharedWeight1Optional, sharedWeight2Optional, *executor);
+    ret =
+        PrepareOptionalSharedWeights(weight1, weight2, sharedWeight1Optional, sharedWeight2Optional, emptyTensorLists);
+    if (ret != ACLNN_SUCCESS) {
+        return ret;
+    }
 
     std::string commAlgValue = commAlg == nullptr ? std::string() : std::string(commAlg);
     std::string activationValue(activation);
     char* commAlgData = commAlg == nullptr ? nullptr : commAlgValue.data();
-
-    aclnnStatus getWorkspaceSizesRes = aclnnInnerMegaMoeGetWorkspaceSize(
+    // inner 已拷贝所需的张量信息，占位列表在本函数返回时才由 emptyTensorLists 析构释放。
+    return aclnnInnerMegaMoeGetWorkspaceSize(
         context, x, topkIds, topkWeights, weight1, weight2, weightScales1Optional, weightScales2Optional, bias1Optional,
         bias2Optional, xActiveMaskOptional, scalesOptional, sharedWeight1Optional, sharedWeight2Optional,
         sharedWeightScales1Optional, sharedWeightScales2Optional, sharedBias1Optional, sharedBias2Optional,
@@ -160,8 +237,6 @@ aclnnStatus aclnnMegaMoeGetWorkspaceSize(
         dispatchQuantOutDtype, sharedExpertQuantOutDtype, combineQuantMode, commAlgData, numMaxTokensPerRank,
         activationValue.data(), activationParams, ge::DT_UNDEFINED, false, false, 0, topoType, rankNumPerServer,
         topkWeightsType, combineCommMode, yOut, expertTokenNumsOut, workspaceSize, executor);
-
-    return getWorkspaceSizesRes;
 }
 
 aclnnStatus aclnnMegaMoe(void* workspace, uint64_t workspaceSize, aclOpExecutor* executor, aclrtStream stream)
