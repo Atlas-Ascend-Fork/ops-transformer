@@ -109,8 +109,10 @@ protected:
     ge::graphStatus GetMaxWorkspaceFlag();
 
 private:
+    bool NeedsTwoPartialSlots(uint32_t cubeCores) const;
     BasicDetBaseInfoParams fBaseParams;
     bool isMaxWorkspace_ = false;
+    bool twoPartialSlots_ = false;
 };
 
 } // namespace optiling

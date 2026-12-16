@@ -766,11 +766,11 @@ constexpr int64_t BASIC_DET_FP16_KEY = 4398046537318;
 constexpr uint32_t BASIC_DET_CUBE_CORES = 20;
 
 gert::TilingContextPara MakeBasicDetContext(int64_t seq, int64_t qHeads, int64_t kvHeads, int64_t sparseMode = 0,
-                                            int64_t nextTokens = 65536, ge::DataType dtype = ge::DT_BF16)
+                                            int64_t nextTokens = 65536, ge::DataType dtype = ge::DT_BF16,
+                                            int64_t headDim = 256, const std::string& layout = "BNSD")
 {
     using Ops::Transformer::AnyValue;
     using Tensor = gert::TilingContextPara::TensorDescription;
-    constexpr int64_t headDim = 256;
     static Ops::Transformer::OpTiling::FlashAttentionScoreGradCompileInfo compileInfo = {
         40,
         BASIC_DET_CUBE_CORES,
@@ -786,9 +786,15 @@ gert::TilingContextPara MakeBasicDetContext(int64_t seq, int64_t qHeads, int64_t
         "CORE_NUM":20,"cube_core_cnt":20,"vector_core_cnt":40,"UB_SIZE":196608,"L1_SIZE":524288,
         "L0A_SIZE":65536,"L0B_SIZE":65536,"L0C_SIZE":131072,"L2_SIZE":201326592,"socVersion":"Ascend910B"
     }})";
-    const Tensor query{{{1, qHeads, seq, headDim}, {1, qHeads, seq, headDim}}, dtype, ge::FORMAT_ND};
-    const Tensor kv{{{1, kvHeads, seq, headDim}, {1, kvHeads, seq, headDim}}, dtype, ge::FORMAT_ND};
-    const Tensor softmax{{{1, qHeads, seq, 8}, {1, qHeads, seq, 8}}, ge::DT_FLOAT, ge::FORMAT_ND};
+    const bool isTnd = layout == "TND";
+    const auto makeTensor = [isTnd, seq](int64_t heads, int64_t dim, ge::DataType type) {
+        const gert::StorageShape shape = isTnd ? gert::StorageShape{{seq, heads, dim}, {seq, heads, dim}} :
+                                                 gert::StorageShape{{1, heads, seq, dim}, {1, heads, seq, dim}};
+        return Tensor{shape, type, ge::FORMAT_ND};
+    };
+    const Tensor query = makeTensor(qHeads, headDim, dtype);
+    const Tensor kv = makeTensor(kvHeads, headDim, dtype);
+    const Tensor softmax = makeTensor(qHeads, 8, ge::DT_FLOAT);
     const Tensor absent{{{}, {}}, dtype, ge::FORMAT_ND};
     std::vector<Tensor> inputs(25, absent);
     inputs[0] = query;
@@ -808,7 +814,7 @@ gert::TilingContextPara MakeBasicDetContext(int64_t seq, int64_t qHeads, int64_t
                                     {"pre_tockens", AnyValue::CreateFrom<int64_t>(65536)},
                                     {"next_tockens", AnyValue::CreateFrom<int64_t>(nextTokens)},
                                     {"head_num", AnyValue::CreateFrom<int64_t>(qHeads)},
-                                    {"input_layout", AnyValue::CreateFrom<std::string>("BNSD")},
+                                    {"input_layout", AnyValue::CreateFrom<std::string>(layout)},
                                     {"inner_precise", AnyValue::CreateFrom<int64_t>(0)},
                                     {"sparse_mode", AnyValue::CreateFrom<int64_t>(sparseMode)},
                                     {"pse_type", AnyValue::CreateFrom<int64_t>(1)},
@@ -836,6 +842,39 @@ void CheckBasicDetD256(const gert::TilingContextPara& context, int64_t key)
     EXPECT_EQ(params.get_dvDetWorkspaceOffset() - params.get_dkDetWorkspaceOffset(), partialSize);
     ASSERT_EQ(result.workspaceSizes.size(), 1U);
     EXPECT_GE(result.workspaceSizes[0], params.get_dvDetWorkspaceOffset() + partialSize);
+}
+
+gert::TilingContextPara MakeBasicDetTndContext(int64_t seq, int64_t qHeads, int64_t kvHeads, int64_t headDim,
+                                               ge::DataType dtype, int64_t* seqEnds, int64_t batch = 1)
+{
+    constexpr int64_t rightDownCausal = 3;
+    auto context = MakeBasicDetContext(seq, qHeads, kvHeads, rightDownCausal, 0, dtype, headDim, "TND");
+    const gert::TilingContextPara::TensorDescription actualSeqLen{
+        {{batch}, {batch}}, ge::DT_INT64, ge::FORMAT_ND, seqEnds != nullptr, seqEnds};
+    context.inputTensorDesc_[13] = actualSeqLen; // actual_seq_qlen
+    context.inputTensorDesc_[14] = actualSeqLen; // actual_seq_kvlen
+    return context;
+}
+
+void CheckBasicDetTndWorkspace(const gert::TilingContextPara& context, int64_t headDim, int64_t slots,
+                               TilingInfo& result)
+{
+    const auto dtype = context.inputTensorDesc_[0].dtype_;
+    SCOPED_TRACE(context.inputTensorDesc_[0].shape_.GetStorageShape().GetDim(0));
+    result = TilingInfo{};
+    ASSERT_TRUE(ExecuteTiling(context, result));
+    ASSERT_EQ(result.tilingKey, dtype == ge::DT_FLOAT16 ? BASIC_DET_FP16_KEY : BASIC_DET_BF16_KEY);
+    EXPECT_EQ(result.blockNum, BASIC_DET_CUBE_CORES);
+    FlashAttentionGradBasicDetTilingData data{};
+    ASSERT_EQ(result.tilingDataSize, sizeof(data));
+    std::memcpy(&data, result.tilingData.get(), sizeof(data));
+    const auto& params = data.basicDetTensorTilingData;
+    ASSERT_EQ(params.get_d(), headDim);
+    const size_t partialBytes = slots * BASIC_DET_CUBE_CORES * 512 * headDim * sizeof(float);
+    EXPECT_EQ(params.get_dkDetWorkspaceOffset() - params.get_dqDetWorkspaceOffset(), partialBytes);
+    EXPECT_EQ(params.get_dvDetWorkspaceOffset() - params.get_dkDetWorkspaceOffset(), partialBytes);
+    ASSERT_EQ(result.workspaceSizes.size(), 1U);
+    EXPECT_GE(result.workspaceSizes[0], params.get_dvDetWorkspaceOffset() + partialBytes);
 }
 
 void CheckBasicDetFallback(const gert::TilingContextPara& context)
@@ -870,6 +909,50 @@ TEST_F(FlashAttentionScoreGradTiling, BasicDetD256RejectsUnsupportedMasks)
 {
     CheckBasicDetFallback(MakeBasicDetContext(2048, 3, 3, 0, 2047));
     CheckBasicDetFallback(MakeBasicDetContext(2048, 3, 3, 1));
+}
+
+TEST_F(FlashAttentionScoreGradTiling, BasicDetTwoWaveTndFp16Tail)
+{
+    int64_t firstD64Tail = 1025;
+    int64_t lastD128Tail = 1240;
+    int64_t pastD128Tail = 1241;
+    TilingInfo result;
+    CheckBasicDetTndWorkspace(MakeBasicDetTndContext(firstD64Tail, 4, 1, 64, ge::DT_FLOAT16, &firstD64Tail), 64, 2,
+                              result);
+    CheckBasicDetTndWorkspace(MakeBasicDetTndContext(lastD128Tail, 4, 1, 128, ge::DT_FLOAT16, &lastD128Tail), 128, 2,
+                              result);
+    CheckBasicDetTndWorkspace(MakeBasicDetTndContext(pastD128Tail, 4, 1, 128, ge::DT_FLOAT16, &pastD128Tail), 128, 1,
+                              result);
+}
+
+TEST_F(FlashAttentionScoreGradTiling, BasicDetTwoWaveTndBf16)
+{
+    int64_t twoFullTiles = 1024;
+    int64_t firstTail = 1153;
+    int64_t beforeTail = 1152;
+    TilingInfo result;
+    CheckBasicDetTndWorkspace(MakeBasicDetTndContext(twoFullTiles, 8, 2, 128, ge::DT_BF16, &twoFullTiles), 128, 2,
+                              result);
+    CheckBasicDetTndWorkspace(MakeBasicDetTndContext(firstTail, 4, 1, 128, ge::DT_BF16, &firstTail), 128, 2, result);
+    CheckBasicDetTndWorkspace(MakeBasicDetTndContext(beforeTail, 4, 1, 128, ge::DT_BF16, &beforeTail), 128, 1, result);
+}
+
+TEST_F(FlashAttentionScoreGradTiling, BasicDetTwoWaveTndMaxWorkspace)
+{
+    constexpr int64_t seq = 1280;
+    int64_t singleSeqEnd = seq;
+    TilingInfo runtime;
+    TilingInfo max;
+    CheckBasicDetTndWorkspace(MakeBasicDetTndContext(seq, 4, 1, 128, ge::DT_BF16, &singleSeqEnd), 128, 2, runtime);
+    CheckBasicDetTndWorkspace(MakeBasicDetTndContext(seq, 4, 1, 128, ge::DT_BF16, nullptr), 128, 1, max);
+    EXPECT_EQ(runtime.workspaceSizes, max.workspaceSizes);
+}
+
+TEST_F(FlashAttentionScoreGradTiling, BasicDetTwoWaveTndKeepsMultiSequenceFallback)
+{
+    constexpr int64_t seq = 1280;
+    int64_t batchSeqEnds[] = {512, seq};
+    CheckBasicDetFallback(MakeBasicDetTndContext(seq, 4, 1, 128, ge::DT_BF16, batchSeqEnds, 2));
 }
 
 TEST_F(FlashAttentionScoreGradTiling, FlashAttentionScoreGrad_tiling_mla_tnd)

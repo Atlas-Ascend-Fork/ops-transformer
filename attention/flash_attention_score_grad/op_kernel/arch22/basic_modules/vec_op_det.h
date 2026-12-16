@@ -34,6 +34,8 @@ public:
                          GM_ADDR actual_seq_qlen, GM_ADDR actual_seq_kvlen, GM_ADDR dq, GM_ADDR dk, GM_ADDR dv,
                          GM_ADDR workspace, const TILING_CLASS* __restrict ordTilingData, TPipe* pipe_in);
     __aicore__ inline void DetVector1(const VecAddrInfoDet& addrs);
+    __aicore__ inline void SetDetWorkspaceWave(GM_ADDR workspace, uint64_t partialOffset);
+    template <bool ACCUMULATE_SINGLE_KV = false>
     __aicore__ inline void DetVector2(const VecAddrInfoDet& addrs);
 
 private:
@@ -666,6 +668,16 @@ __aicore__ inline void VecOpDet<FAGT>::DetVector1(const VecAddrInfoDet& addrs)
 }
 
 template <typename FAGT>
+__aicore__ inline void VecOpDet<FAGT>::SetDetWorkspaceWave(GM_ADDR workspace, uint64_t partialOffset)
+{
+    auto& offsets = tilingData->basicDetTensorTilingData;
+    dqDetWorkSpaceGm.SetGlobalBuffer((__gm__ float*)(workspace + offsets.dqDetWorkspaceOffset) + partialOffset);
+    dkDetWorkSpaceGm.SetGlobalBuffer((__gm__ float*)(workspace + offsets.dkDetWorkspaceOffset) + partialOffset);
+    dvDetWorkSpaceGm.SetGlobalBuffer((__gm__ float*)(workspace + offsets.dvDetWorkspaceOffset) + partialOffset);
+}
+
+template <typename FAGT>
+template <bool ACCUMULATE_SINGLE_KV>
 __aicore__ inline void VecOpDet<FAGT>::DetVector2(const VecAddrInfoDet& addrs)
 {
     SET_FLAG(V, MTE2, EVENT_ID0);
@@ -703,7 +715,7 @@ __aicore__ inline void VecOpDet<FAGT>::DetVector2(const VecAddrInfoDet& addrs)
     if (vecCoreIdx >= 16 && vecCoreIdx < 32) {
         // dk
         for (uint32_t groupIdx = 0; groupIdx < addrs.s2GroupNum; groupIdx++) {
-            if (addrs.detS2GroupList[groupIdx].accumNum == 1) {
+            if (!ACCUMULATE_SINGLE_KV && addrs.detS2GroupList[groupIdx].accumNum == 1) {
                 continue;
             }
             for (uint32_t slice = 0; slice < dSlices; slice++) {
@@ -718,7 +730,7 @@ __aicore__ inline void VecOpDet<FAGT>::DetVector2(const VecAddrInfoDet& addrs)
     int32_t dvStartCore = (vecCoreNum == 48) ? 32 : 16;
     if (vecCoreIdx >= dvStartCore && vecCoreIdx < (dvStartCore + 16)) {
         for (uint32_t groupIdx = 0; groupIdx < addrs.s2GroupNum; groupIdx++) {
-            if (addrs.detS2GroupList[groupIdx].accumNum == 1) {
+            if (!ACCUMULATE_SINGLE_KV && addrs.detS2GroupList[groupIdx].accumNum == 1) {
                 continue;
             }
             for (uint32_t slice = 0; slice < dSlices; slice++) {

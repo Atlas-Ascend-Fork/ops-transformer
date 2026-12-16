@@ -467,6 +467,40 @@ bool FlashAttentionScoreGraTilingBasicDet::IsShapeCapable()
     return true;
 }
 
+bool FlashAttentionScoreGraTilingBasicDet::NeedsTwoPartialSlots(uint32_t cubeCores) const
+{
+    constexpr int64_t tileRows = 512;
+    constexpr int64_t twoFullTiles = 2 * tileRows;
+    constexpr int64_t expandedTailMin = 1153;
+    constexpr int64_t fp16D128TailMax = 1240;
+    constexpr int64_t tailMax = 1280;
+
+    const auto& params = fBaseParams;
+    const bool isFp16 = params.queryType == ge::DT_FLOAT16;
+    if ((!isFp16 && params.queryType != ge::DT_BF16) || params.sparseMode != RIGHT_DOWN_CAUSAL ||
+        (params.d != 64 && params.d != 128) || context_->GetDeterministic() != 1 || params.dropMskEnable ||
+        !params.eaqualActSeqLen || strcmp(params.inputLayout, TND_STR) != 0 || params.t1 != params.t2 ||
+        (!isMaxWorkspace_ && (params.b != 1 || params.s1 != params.t1))) {
+        return false;
+    }
+
+    // Restrict the fast path to the families with validated four-process P50 gains.
+    const int64_t seq = params.t1;
+    const bool fullTileFamily =
+        seq == twoFullTiles && params.n1 >= 7 && params.n1 <= 8 && params.n2 > 0 && params.n1 % params.n2 == 0;
+    const int64_t minSeq = isFp16 && params.d == 64 ? twoFullTiles + 1 : expandedTailMin;
+    const int64_t maxSeq = isFp16 && params.d == 128 ? fp16D128TailMax : tailMax;
+    const bool tailFamily = params.n1 == 4 && params.n2 == 1 && seq >= minSeq && seq <= maxSeq;
+    if (!fullTileFamily && !tailFamily) {
+        return false;
+    }
+
+    // Equal-length right-down causal attention has a triangular tile grid per Q head.
+    const int64_t seqTiles = (seq - 1) / tileRows + 1;
+    const int64_t validTiles = params.n1 * seqTiles * (seqTiles + 1) / 2;
+    return validTiles > cubeCores && validTiles <= 2LL * cubeCores;
+}
+
 ge::graphStatus FlashAttentionScoreGraTilingBasicDet::DoOpTiling()
 {
     auto compileInfoPtr = context_->GetCompileInfo<FlashAttentionGradBasicDetCompileInfo>();
@@ -504,6 +538,7 @@ ge::graphStatus FlashAttentionScoreGraTilingBasicDet::DoOpTiling()
     tilingData->basicDetTensorTilingData.set_nextTockens(fBaseParams.nextTockens);
     tilingData->basicDetTensorTilingData.set_dqPostAbsorb(fBaseParams.dqPostAbsorb);
     tilingData->basicDetTensorTilingData.set_sparseMode(fBaseParams.sparseMode);
+    twoPartialSlots_ = NeedsTwoPartialSlots(compileInfoPtr->aicNum);
     const char* inputLayout = fBaseParams.inputLayout;
     if (strcmp(inputLayout, BSH_STR) == 0) {
         tilingData->basicDetTensorTilingData.set_layout(static_cast<uint32_t>(KernelInputLayout::BSNGD));
@@ -613,15 +648,19 @@ ge::graphStatus FlashAttentionScoreGraTilingBasicDet::GetWorkspaceSize()
         (workspaceOffset + cubeCoreNum * matmulSize * sizeof(float) * DB_NUM + GM_ALIGN) / GM_ALIGN * GM_ALIGN;
 
     if (context_->GetDeterministic() == 1) {
+        const size_t waveBytes = cubeCoreNum * GM_ALIGN * tilingData->basicDetTensorTilingData.get_d() * sizeof(float);
+        const size_t extraBytes = twoPartialSlots_ ? waveBytes : 0;
+        const size_t partialBytes = waveBytes + (isMaxWorkspace_ ? 0 : extraBytes);
         tilingData->basicDetTensorTilingData.set_dqDetWorkspaceOffset(workspaceOffset);
-        workspaceOffset =
-            workspaceOffset + cubeCoreNum * GM_ALIGN * tilingData->basicDetTensorTilingData.get_d() * sizeof(float);
+        workspaceOffset += partialBytes;
         tilingData->basicDetTensorTilingData.set_dkDetWorkspaceOffset(workspaceOffset);
-        workspaceOffset =
-            workspaceOffset + cubeCoreNum * GM_ALIGN * tilingData->basicDetTensorTilingData.get_d() * sizeof(float);
+        workspaceOffset += partialBytes;
         tilingData->basicDetTensorTilingData.set_dvDetWorkspaceOffset(workspaceOffset);
-        workspaceOffset =
-            workspaceOffset + cubeCoreNum * GM_ALIGN * tilingData->basicDetTensorTilingData.get_d() * sizeof(float);
+        workspaceOffset += partialBytes;
+        // The maximum query lacks sequence values. Reserve the upper bound without marking it as a two-wave layout.
+        if (isMaxWorkspace_) {
+            workspaceOffset += 3 * extraBytes;
+        }
     }
 
     workspaceOffset += WORKSPACE_RSV_BYTE;

@@ -198,6 +198,13 @@ public:
         WAIT_FLAG(FIX, M, aEventIDPong);
     };
 
+    __aicore__ inline void AdvanceDetWorkspace(uint64_t partialStride)
+    {
+        dqDetWorkSpaceAddr += partialStride;
+        dkDetWorkSpaceAddr += partialStride;
+        dvDetWorkSpaceAddr += partialStride;
+    }
+
     __aicore__ inline __attribute__((always_inline)) void Cube345Process(const CubeAddrInfoDet& shapeInfo)
     {
         SET_FLAG(MTE1, MTE2, aEventIDPing);

@@ -42,6 +42,8 @@ class FlashAttentionScoreGradBasicDet {
     using INPUT_TYPE = typename FAGT::input_type;
     static constexpr bool DROP_ENABLE = FAGT::drop_enable;
     static constexpr bool DETERMINISTIC_ENABLE = FAGT::deterministic_enable;
+    static constexpr bool MAY_DEFER_REDUCTION =
+        IsSameType<INPUT_TYPE, half>::value || IsSameType<INPUT_TYPE, bfloat16_t>::value;
 
 public:
     __aicore__ inline FlashAttentionScoreGradBasicDet(){};
@@ -67,6 +69,10 @@ private:
                                              GM_ADDR attention_in, GM_ADDR actual_seq_qlen, GM_ADDR actual_seq_kvlen,
                                              GM_ADDR dq, GM_ADDR dk, GM_ADDR dv, GM_ADDR user,
                                              const TILING_CLASS* tilingData);
+    __aicore__ inline void ReduceTwoWaves(VecOpDet<FAGT>& op, FAG_DET::AddrComputeDet<FAGT>& addrComputeDet,
+                                          VecAddrInfoDet (&waves)[2], GM_ADDR workspace);
+    static constexpr uint32_t PARTIAL_ROWS = 512;
+    bool twoWavePartials;
     int64_t dimB;
     int64_t dimD;
     uint32_t cubeCoreNum; // Cube核数量
@@ -92,6 +98,12 @@ __aicore__ inline void FlashAttentionScoreGradBasicDet<FAGT>::Process(
     dimB = tilingData->basicDetTensorTilingData.b;
     dimD = tilingData->basicDetTensorTilingData.d;
     cubeCoreNum = tilingData->basicDetTensorTilingData.coreNum / 2;
+    if constexpr (MAY_DEFER_REDUCTION) {
+        const auto& offsets = tilingData->basicDetTensorTilingData;
+        const uint64_t waveBytes = static_cast<uint64_t>(cubeCoreNum) * PARTIAL_ROWS * dimD * sizeof(float);
+        // Host packs the Q, K and V partials consecutively. Old tiling data has exactly one wave per gradient.
+        twoWavePartials = offsets.dkDetWorkspaceOffset - offsets.dqDetWorkspaceOffset == 2 * waveBytes;
+    }
     mm1WorkSpaceAddr = user + tilingData->basicDetTensorTilingData.mm1WorkspaceOffset;
     mm2WorkSpaceAddr = user + tilingData->basicDetTensorTilingData.mm2WorkspaceOffset;
     dqWorkSpaceAddr = user + tilingData->basicDetTensorTilingData.dqWorkSpaceOffset;
@@ -152,11 +164,19 @@ __aicore__ inline void FlashAttentionScoreGradBasicDet<FAGT>::CubeProcess(
         if (taskId > 0 && cubeAddrInfo[(taskId - 1) % 2].blockLength > 0) {
             AscendC::WaitEvent(VEC2CUBE);
             if constexpr (DETERMINISTIC_ENABLE) {
-                if (taskId > 1) {
-                    AscendC::WaitEvent(VEC_TO_CUBE_DET);
+                if (MAY_DEFER_REDUCTION && twoWavePartials) {
+                    // Stage single-contributor KV tiles too. A later wave can touch the same output.
+                    auto& result = cubeAddrInfo[(taskId - 1) % 2];
+                    result.atmoicAdd = 0;
+                    cubeOp.Cube345Process(result);
+                    cubeOp.AdvanceDetWorkspace(cubeCoreNum * PARTIAL_ROWS * dimD);
+                } else {
+                    if (taskId > 1) {
+                        AscendC::WaitEvent(VEC_TO_CUBE_DET);
+                    }
+                    cubeOp.Cube345Process(cubeAddrInfo[(taskId - 1) % 2]);
+                    AscendC::CrossCoreSetFlag<2, PIPE_FIX>(CUBE2VECDET);
                 }
-                cubeOp.Cube345Process(cubeAddrInfo[(taskId - 1) % 2]);
-                AscendC::CrossCoreSetFlag<2, PIPE_FIX>(CUBE2VECDET);
             } else {
                 cubeOp.Cube345Process(cubeAddrInfo[(taskId - 1) % 2]);
             }
@@ -217,6 +237,13 @@ __aicore__ inline void FlashAttentionScoreGradBasicDet<FAGT>::VecDetMainProcess(
             tilingData, &pipeVec);
     addrComputeDet.Init(actual_seq_qlen, actual_seq_kvlen, cubeCoreNum, cubeCoreIdx, tilingData);
 
+    if (MAY_DEFER_REDUCTION && twoWavePartials) {
+        ReduceTwoWaves(op, addrComputeDet, vecAddrInfo, user);
+        pipeVec.Destroy();
+        AscendC::SyncAll();
+        return;
+    }
+
     while (true) {
         addrComputeDet.GetVecAddrInfo(&vecAddrInfo[taskId % 2]);
 
@@ -258,6 +285,29 @@ __aicore__ inline void FlashAttentionScoreGradBasicDet<FAGT>::VecDetMainProcess(
     pipeVec.Destroy();
     AscendC::WaitEvent(CUBE2POST);
     AscendC::SyncAll();
+}
+
+template <typename FAGT>
+__aicore__ inline void FlashAttentionScoreGradBasicDet<FAGT>::ReduceTwoWaves(
+    VecOpDet<FAGT>& op, FAG_DET::AddrComputeDet<FAGT>& addrComputeDet, VecAddrInfoDet (&waves)[2], GM_ADDR workspace)
+{
+    for (uint32_t wave = 0; wave < 2; ++wave) {
+        waves[wave].taskId = wave;
+        addrComputeDet.GetVecAddrInfo(&waves[wave]);
+        if (waves[wave].blockLength > 0) {
+            AscendC::WaitEvent(CUBE2VEC);
+            op.DetVector1(waves[wave]);
+            AscendC::CrossCoreSetFlag<2, PIPE_MTE3>(VEC2CUBE);
+        }
+    }
+
+    // Wait for both local Cube waves before joining the global reduction barrier.
+    AscendC::WaitEvent(CUBE2POST);
+    // All partials are visible before any vector core consumes them. Accumulate in the original wave order.
+    AscendC::SyncAll();
+    op.template DetVector2<true>(waves[0]);
+    op.SetDetWorkspaceWave(workspace, cubeCoreNum * PARTIAL_ROWS * dimD);
+    op.template DetVector2<true>(waves[1]);
 }
 
 #endif
