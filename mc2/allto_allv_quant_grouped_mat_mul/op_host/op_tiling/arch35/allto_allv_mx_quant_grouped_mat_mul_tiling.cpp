@@ -168,14 +168,14 @@ ge::graphStatus AlltoAllvMXQuantGmmTiling::CheckScaleShape() const
     return ge::GRAPH_SUCCESS;
 }
 
-ge::graphStatus AlltoAllvMXQuantGmmTiling::DoGmmTiling(uint64_t gmmxMSzie)
+ge::graphStatus AlltoAllvMXQuantGmmTiling::DoGmmTiling(uint64_t gmmxMSize)
 {
     OP_LOGD(context_->GetNodeName(), "start DoGmmTiling.");
     uint32_t packFactor = (gmmXDataType_ == ge::DT_FLOAT4_E2M1) ? MXFP4_PACK_FACTOR : 1U;
-    uint32_t expertNum = CalcExpertNum(e_, epWorldSize_, bsk_, n1_, packFactor);
+    uint32_t expertNum = CalcExpertNum(e_, epWorldSize_, bsk_, n1_, packFactor, IsA6Arch());
     uint32_t gmmGroupNum = expertNum * static_cast<uint32_t>(epWorldSize_);
     // gmm group matmul tiling
-    if (gmmxMSzie != 0) {
+    if (gmmxMSize != 0) {
         AlltoAllvMXQuantGmmTilingHelper gmmHelper(*this);
         // APACE consumes only the base tile parameters from this helper and obtains the actual
         // group count from taskTilingInfo. Keep the helper within its 128-entry tensor-list capacity.
@@ -185,7 +185,7 @@ ge::graphStatus AlltoAllvMXQuantGmmTiling::DoGmmTiling(uint64_t gmmxMSzie)
                 std::min(helperGroupNum, static_cast<uint32_t>(optiling::Mc2GroupedMatmul::MAX_TENSOR_CONT));
         }
         gmmHelper.SetGroupNum(helperGroupNum);
-        MC2_CHECK_LOG_RET(context_->GetNodeName(), gmmHelper.SetInputParams(gmmxMSzie, n1_, h1_, transGmmWeight_));
+        MC2_CHECK_LOG_RET(context_->GetNodeName(), gmmHelper.SetInputParams(gmmxMSize, n1_, h1_, transGmmWeight_));
         MC2_CHECK_LOG_RET(context_->GetNodeName(), gmmHelper.Process());
         tilingData->gmmQuantTilingData = gmmHelper.GetAlltoAllvQuantHelperData();
         PrintGMMQuantTilingData(tilingData->gmmQuantTilingData);

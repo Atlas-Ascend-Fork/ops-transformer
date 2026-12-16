@@ -29,12 +29,14 @@ constexpr uint32_t GMM_ACT_TYPE_NONE = 0;
 
 constexpr uint32_t GMM_ARRAY_MAX_NUM = 128U;
 constexpr uint32_t DEFAULT_MERGED_EXPERT_NUM = 4U;
+constexpr uint32_t A6_MERGED_EXPERT_NUM = 6U;
 constexpr uint64_t PER_RANK_TOTAL_MN_THRESHOLD = 20UL * 1024UL * 1024UL;
 constexpr uint32_t SMALL_EXPERT_THRESHOLD = 4U;
 constexpr uint32_t ORIGINAL_LOOP_THRESHOLD = 4U;
 constexpr uint32_t MIN_LOOP_COUNT = 2U;
 
-static uint32_t CalcExpertNum(uint64_t e, uint64_t epWorldSize, uint64_t bsk, uint64_t n1, uint32_t packFactor = 1U)
+static uint32_t CalcExpertNum(uint64_t e, uint64_t epWorldSize, uint64_t bsk, uint64_t n1, uint32_t packFactor = 1U,
+                              bool isA6 = false)
 {
     if (e == 0 || e == 1) {
         return 1U;
@@ -52,6 +54,9 @@ static uint32_t CalcExpertNum(uint64_t e, uint64_t epWorldSize, uint64_t bsk, ui
     uint64_t perRankTotalMN = (packFactor == 0) ? perRankTokens * n1 : perRankTokens * n1 / packFactor;
 
     uint32_t expertNum = DEFAULT_MERGED_EXPERT_NUM;
+    if (isA6 && epWorldSize > 0 && static_cast<uint64_t>(A6_MERGED_EXPERT_NUM) * epWorldSize <= GMM_ARRAY_MAX_NUM) {
+        expertNum = A6_MERGED_EXPERT_NUM;
+    }
     if (perRankTotalMN < PER_RANK_TOTAL_MN_THRESHOLD) {
         uint32_t upperByArray =
             (epWorldSize == 0) ? GMM_ARRAY_MAX_NUM : static_cast<uint32_t>(GMM_ARRAY_MAX_NUM / epWorldSize);
@@ -60,6 +65,12 @@ static uint32_t CalcExpertNum(uint64_t e, uint64_t epWorldSize, uint64_t bsk, ui
         expertNum = std::max(upperBound, 1U);
     }
     return expertNum;
+}
+
+static bool IsA6Arch(const gert::TilingContext* context)
+{
+    const auto npuArch = mc2tiling::GetNpuArch(context);
+    return npuArch == Ops::Base::DAV_9201 || npuArch == Ops::Base::DAV_9202;
 }
 
 using namespace ge;
@@ -1187,7 +1198,7 @@ ge::graphStatus AlltoAllvGmmTiling::DoAiCoreTiling(const gert::TilingContext* co
 
     if (usingApaceImpl_) {
         if (maxMSize != 0) {
-            uint32_t expertNum = CalcExpertNum(e_, epWorldSize_, bsk_, n1_);
+            uint32_t expertNum = CalcExpertNum(e_, epWorldSize_, bsk_, n1_, 1U, IsA6Arch(context));
             uint32_t gmmGroupNum = expertNum * static_cast<uint32_t>(epWorldSize_);
             MC2_CHECK_LOG_RET(
                 context_->GetNodeName(),
@@ -1202,7 +1213,7 @@ ge::graphStatus AlltoAllvGmmTiling::DoAiCoreTiling(const gert::TilingContext* co
     }
 
     if (maxMSize != 0) {
-        uint32_t expertNum = CalcExpertNum(e_, epWorldSize_, bsk_, n1_);
+        uint32_t expertNum = CalcExpertNum(e_, epWorldSize_, bsk_, n1_, 1U, IsA6Arch(context));
         uint32_t gmmGroupNum = expertNum * static_cast<uint32_t>(epWorldSize_);
         AlltoAllvGmmTilingHelper gmmHelper(*this);
         MC2_CHECK_LOG_RET(context_->GetNodeName(),
@@ -1548,7 +1559,7 @@ ge::graphStatus AlltoAllvGmmTilingBase::PostTiling()
     tilingData->taskTilingInfo.ubSize = ubSize_;
     tilingData->taskTilingInfo.aivCoreNum = aivCoreNum_;
     tilingData->taskTilingInfo.aicCoreNum = aicCoreNum_;
-    uint32_t expertNum = CalcExpertNum(e_, epWorldSize_, bsk_, n1_);
+    uint32_t expertNum = CalcExpertNum(e_, epWorldSize_, bsk_, n1_, 1U, IsA6Arch(context_));
     if (CheckCcuCommSizeLimit(expertNum) != ge::GRAPH_SUCCESS) {
         return ge::GRAPH_FAILED;
     }

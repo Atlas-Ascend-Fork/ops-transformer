@@ -327,6 +327,12 @@ static bool ExecuteApaceTilingCase(const std::string& soc, const std::string& co
     const size_t countSize = static_cast<size_t>(apaceParam.e * tilingParams.epWorldSize);
     tilingParams.sendCounts.assign(countSize, apaceParam.countPerGroup);
     tilingParams.recvCounts.assign(countSize, apaceParam.countPerGroup);
+    // sendCounts/recvCounts 总和必须分别等于 gmmX 的 BSK 与 gmmY 的 A；BS 取 BSK/2 保持 K=BSK/BS=2 合法
+    const uint64_t totalTokens =
+        static_cast<uint64_t>(apaceParam.countPerGroup) * apaceParam.e * tilingParams.epWorldSize;
+    tilingParams.BSK = totalTokens;
+    tilingParams.A = totalTokens;
+    tilingParams.BS = totalTokens / 2U;
 
     auto mmXShape = CreateTensorShape({{tilingParams.BS, tilingParams.H2}, {tilingParams.BS, tilingParams.H2}},
                                       ge::DT_FLOAT16, ge::FORMAT_ND);
@@ -491,6 +497,38 @@ TEST_F(AlltoAllvGroupedMatMulArch35TilingTest, ApaceA5Aicpu)
 TEST_F(AlltoAllvGroupedMatMulArch35TilingTest, ApaceA6Aicpu)
 {
     RunApaceTilingCase("9201", "ai_cpu", 20U);
+}
+
+// A6 APACE 大 MN：e=32 每轮合并 6 个专家（6 轮），gmmGroupNum = 6 * epWorldSize
+TEST_F(AlltoAllvGroupedMatMulArch35TilingTest, ApaceA6LargeMnMergedSixExperts)
+{
+    ApaceCaseParam apaceParam;
+    apaceParam.e = 32U;
+    apaceParam.countPerGroup = 320; // BSK = 320*32*8 = 81920，perRankTotalMN = 81920/8*4096 >= 20M
+    TilingInfo tilingInfo;
+    ASSERT_TRUE(ExecuteApaceTilingCase("9201", "ccu", apaceParam, tilingInfo));
+    ASSERT_NE(tilingInfo.tilingData, nullptr);
+    const auto* tiling = reinterpret_cast<const AlltoAllvGmmTilingData*>(tilingInfo.tilingData.get());
+    EXPECT_EQ(tiling->taskTilingInfo.expertNum, 6U);
+    EXPECT_EQ(tiling->taskTilingInfo.totalLoopCount, 6U);
+    EXPECT_EQ(tiling->taskTilingInfo.mainLoopExpertNum, 6U);
+    EXPECT_EQ(tiling->taskTilingInfo.tailLoopExpertNum, 2U);
+    EXPECT_EQ(tiling->gmmApaceTilingData.groupNum, 48U);
+}
+
+// A5 APACE 大 MN 对照：仍为每轮 4 个专家（8 轮）
+TEST_F(AlltoAllvGroupedMatMulArch35TilingTest, ApaceA5LargeMnMergedFourExperts)
+{
+    ApaceCaseParam apaceParam;
+    apaceParam.e = 32U;
+    apaceParam.countPerGroup = 320;
+    TilingInfo tilingInfo;
+    ASSERT_TRUE(ExecuteApaceTilingCase("3510", "ccu", apaceParam, tilingInfo));
+    ASSERT_NE(tilingInfo.tilingData, nullptr);
+    const auto* tiling = reinterpret_cast<const AlltoAllvGmmTilingData*>(tilingInfo.tilingData.get());
+    EXPECT_EQ(tiling->taskTilingInfo.expertNum, 4U);
+    EXPECT_EQ(tiling->taskTilingInfo.totalLoopCount, 8U);
+    EXPECT_EQ(tiling->gmmApaceTilingData.groupNum, 32U);
 }
 
 // APACE tiling key bits: bit0=gmmTrans, bit1=mmTrans, bits2-3=commMode(ccu=0, ai_cpu=1), bit4=apace.

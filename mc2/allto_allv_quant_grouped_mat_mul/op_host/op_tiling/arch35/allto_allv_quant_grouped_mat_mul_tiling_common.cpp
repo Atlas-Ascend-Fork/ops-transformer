@@ -171,7 +171,7 @@ ge::graphStatus AlltoAllvQuantGmmTilingCommon::PostTiling()
     tilingData->taskTilingInfo.aicCoreNum = aicCoreNum_;
 
     uint32_t packFactor = (gmmXDataType_ == ge::DT_FLOAT4_E2M1) ? MXFP4_PACK_FACTOR : 1U;
-    uint32_t expertNum = CalcExpertNum(e_, epWorldSize_, bsk_, n1_, packFactor);
+    uint32_t expertNum = CalcExpertNum(e_, epWorldSize_, bsk_, n1_, packFactor, IsA6Arch());
     if (CheckCcuCommSizeLimit(expertNum) != ge::GRAPH_SUCCESS) {
         return ge::GRAPH_FAILED;
     }

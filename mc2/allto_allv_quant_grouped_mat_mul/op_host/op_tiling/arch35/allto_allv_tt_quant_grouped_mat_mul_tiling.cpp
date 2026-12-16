@@ -46,16 +46,16 @@ uint64_t AlltoAllvTTQuantGmmTiling::GetTilingKey() const
     return tilingKey;
 }
 
-ge::graphStatus AlltoAllvTTQuantGmmTiling::DoGmmTiling(uint64_t gmmxMSzie)
+ge::graphStatus AlltoAllvTTQuantGmmTiling::DoGmmTiling(uint64_t gmmxMSize)
 {
     OP_LOGD(context_->GetNodeName(), "start DoGmmTiling.");
-    uint32_t expertNum = CalcExpertNum(e_, epWorldSize_, bsk_, n1_);
+    uint32_t expertNum = CalcExpertNum(e_, epWorldSize_, bsk_, n1_, 1U, IsA6Arch());
     uint32_t gmmGroupNum = expertNum * static_cast<uint32_t>(epWorldSize_);
-    if (gmmxMSzie != 0) {
+    if (gmmxMSize != 0) {
         auto& gmmQuantTilingData = tilingData->gmmQuantTilingData;
         SetGMMQuantParams(gmmQuantTilingData, gmmGroupNum);
-        SetTilingArray(gmmQuantTilingData, gmmxMSzie, n1_, h1_, gmmGroupNum);
-        SetTilingParams(gmmQuantTilingData, gmmxMSzie, n1_, h1_, transGmmWeight_);
+        SetTilingArray(gmmQuantTilingData, gmmxMSize, n1_, h1_, gmmGroupNum);
+        SetTilingParams(gmmQuantTilingData, gmmxMSize, n1_, h1_, transGmmWeight_);
         PrintGMMQuantTilingData(gmmQuantTilingData);
     }
     if (bs_ != 0) {

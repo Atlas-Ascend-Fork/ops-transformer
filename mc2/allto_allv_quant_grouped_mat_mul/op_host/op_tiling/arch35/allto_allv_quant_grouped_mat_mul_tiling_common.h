@@ -58,6 +58,7 @@ const std::vector<uint32_t> QUANT_MODE_MAP = {0, 0, 1, 2, 4, 5, 3};
 constexpr uint32_t GMM_ARRAY_MAX_NUM = 256U;
 constexpr uint32_t MAX_HANDLE_ID_NUM = 64U;
 constexpr uint32_t DEFAULT_MERGED_EXPERT_NUM = 4U;
+constexpr uint32_t A6_MERGED_EXPERT_NUM = 6U;
 constexpr uint64_t PER_RANK_TOTAL_MN_THRESHOLD = 20UL * 1024UL * 1024UL;
 constexpr uint32_t SMALL_EXPERT_THRESHOLD = 4U;
 constexpr uint32_t ORIGINAL_LOOP_THRESHOLD = 4U;
@@ -72,7 +73,8 @@ public:
     };
     QuantAlltoAllvGroupedMatmulTilingData* tilingData;
 
-    static uint32_t CalcExpertNum(uint64_t e, uint64_t epWorldSize, uint64_t bsk, uint64_t n1, uint32_t packFactor = 1U)
+    static uint32_t CalcExpertNum(uint64_t e, uint64_t epWorldSize, uint64_t bsk, uint64_t n1, uint32_t packFactor = 1U,
+                                  bool isA6 = false)
     {
         if (e == 0 || e == 1) {
             return 1U;
@@ -90,6 +92,9 @@ public:
         uint64_t perRankTotalMN = (packFactor == 0) ? perRankTokens * n1 : perRankTokens * n1 / packFactor;
 
         uint32_t expertNum = DEFAULT_MERGED_EXPERT_NUM;
+        if (isA6 && epWorldSize > 0 && static_cast<uint64_t>(A6_MERGED_EXPERT_NUM) * epWorldSize <= GMM_ARRAY_MAX_NUM) {
+            expertNum = A6_MERGED_EXPERT_NUM;
+        }
         if (perRankTotalMN < PER_RANK_TOTAL_MN_THRESHOLD) {
             uint32_t upperByArray =
                 (epWorldSize == 0) ? GMM_ARRAY_MAX_NUM : static_cast<uint32_t>(GMM_ARRAY_MAX_NUM / epWorldSize);
@@ -133,6 +138,11 @@ protected:
     ge::graphStatus CheckInputNotNull() const;
     ge::graphStatus SetHcclTiling() const;
     ge::graphStatus QuantGetAndConvertCommMode(gert::TilingContext* context, uint8_t& commMode) const;
+    bool IsA6Arch() const
+    {
+        const auto npuArch = mc2tiling::GetNpuArch(context_);
+        return npuArch == Ops::Base::DAV_9201 || npuArch == Ops::Base::DAV_9202;
+    }
     // 是否 CCU 引擎：解析 comm_mode（ccu/ai_cpu）判断，与 SetHcclTiling 的引擎选择保持一致
     bool IsCcuCommEngine() const;
     // CCU 引擎下逐轮校验单卡 AlltoAllV 发送量与接收量均不超过 256MB，超限报错拦截
