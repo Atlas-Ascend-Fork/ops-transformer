@@ -16,6 +16,7 @@
  * 再调用 aclnnGenericBlockSparseAttentionGrad 计算 dQ/dK/dV。
  */
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -61,10 +62,14 @@ void PrintOutResult(const std::vector<int64_t>& shape, void** deviceAddr)
     }
 }
 
-int Init(int32_t deviceId, aclrtContext* context, aclrtStream* stream)
+int Init(int32_t deviceId, bool deterministic, aclrtContext* context, aclrtStream* stream)
 {
     auto ret = aclInit(nullptr);
     CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclInit failed. ERROR: %d\n", ret); return ret);
+    if (deterministic) {
+        ret = aclrtSetSysParamOpt(ACL_OPT_DETERMINISTIC, 1);
+        CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclrtSetSysParamOpt failed. ERROR: %d\n", ret); return ret);
+    }
     ret = aclrtSetDevice(deviceId);
     CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclrtSetDevice failed. ERROR: %d\n", ret); return ret);
     ret = aclrtCreateContext(context, deviceId);
@@ -100,13 +105,19 @@ int CreateAclTensor(const std::vector<T>& hostData, const std::vector<int64_t>& 
 
 } // namespace
 
-int main()
+int main(int argc, char* argv[])
 {
+    const bool deterministic = argc == 2 && std::strcmp(argv[1], "--deterministic") == 0;
+    if (argc != 1 && !deterministic) {
+        LOG_PRINT("Usage: %s [--deterministic]\n", argv[0]);
+        return 1;
+    }
+
     // 1. device/context/stream 初始化
     int32_t deviceId = 0;
     aclrtContext context = nullptr;
     aclrtStream stream = nullptr;
-    auto ret = Init(deviceId, &context, &stream);
+    auto ret = Init(deviceId, deterministic, &context, &stream);
     CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("Init acl failed. ERROR: %d\n", ret); return ret);
 
     const int64_t B = 1;
@@ -126,7 +137,8 @@ int main()
     const int64_t windowLeft = -1;
     const int64_t windowRight = -1;
     const double scaleValue = 1.0 / std::sqrt(static_cast<double>(D));
-    const int64_t metaSize = 80 + B * N1 * J * 4;
+    // Reserve enough INT32 elements for both metadata layouts.
+    const int64_t metaSize = std::max<int64_t>(198, 80 + B * N1 * J * 4);
 
     std::vector<int64_t> qShape = {B, N1, S1, D};
     std::vector<int64_t> kvShape = {B, N2, S2, D};

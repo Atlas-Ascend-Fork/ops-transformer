@@ -64,7 +64,7 @@
 |[fused_causal_conv1d_](../../attention/inplace_fused_causal_conv1d/docs/torchapi_fused_causal_conv1d_.md)|对序列执行因果一维卷积，沿序列维度使用缓存数据（长度为卷积核宽减1）对各序列头部进行padding，确保输出依赖当前及历史输入；卷积完成后，将当前序列部分数据更新到缓存；在因果一维卷积输出的基础上，将原始输入加到输出上以实现残差连接。支持APC（Automatic Prefix Caching）、MTP（Multi-Token Prediction，多Token预测，可用于投机解码）、残差连接等特性，且支持原地更新。| - | 默认支持确定性计算 | 默认支持确定性计算 |
 |[get_low_latency_ccl_buffer_size](../../mc2/common/docs/torchapi_get_low_latency_ccl_buffer_size.md)|计算low_latency_dispatch/low_latency_combine所需的HCCL通信buffer_size（单位MB），为MoeDistributeBuffer的静态方法，可在初始化前调用。|默认支持确定性计算|默认支持确定性计算|-|
 |[generic_block_sparse_attention](../../attention/generic_block_sparse_attention/docs/torchapi_generic_block_sparse_attention.md)|调用`GenericBlockSparseAttention`完成任意粒度块稀疏注意力计算。|-|-|-|
-|[generic_block_sparse_attention_grad](../../attention/generic_block_sparse_attention_grad/docs/torchapi_generic_block_sparse_attention_grad.md)|调用`GenericBlockSparseAttentionGrad`完成通用块稀疏注意力反向计算。|-|-|-|
+|[generic_block_sparse_attention_grad](../../attention/generic_block_sparse_attention_grad/docs/torchapi_generic_block_sparse_attention_grad.md)|调用`GenericBlockSparseAttentionGrad`完成通用块稀疏注意力反向计算。|默认非确定性实现，支持配置开启|默认非确定性实现，支持配置开启|-|
 |[grouped_matmul_activation](../../gmm/grouped_matmul_activation/docs/torchapi_grouped_matmul_activation.md)|融合A4W4 WeightNZ分组矩阵乘与前后分半SwiGLU，直接输出BF16结果。|-|默认支持确定性计算|-|
 |[grouped_matmul_activation_quant](../../gmm/grouped_matmul_activation_quant/docs/torchapi_grouped_matmul_activation_quant.md)|融合GMM、激活函数和量化算子，完成分组矩阵乘、激活和量化计算，输出量化结果及量化因子。|-|默认支持确定性计算|-|
 |[grouped_matmul_swiglu_quant](../../gmm/grouped_matmul_swiglu_quant_v2/docs/torchapi_grouped_matmul_swiglu_quant.md)|融合GMM、SwiGLU和MX量化，支持MX A8W8/A8W4 WeightNZ的`swiglu_mode=2`场景；A8W4支持量化前按专家乘smooth_scale。|-|默认支持确定性计算|-|

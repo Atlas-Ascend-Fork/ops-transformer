@@ -16,6 +16,7 @@
 #include "arc35/generic_block_sparse_attention_grad_kernel.h"
 #include "arc35/qsag_kernel.h"
 #else
+#include "arc22/gbsag_template_tiling_key.h"
 #include "arc22/generic_block_sparse_attention_grad_interface.h"
 #include "arc22/qsag_orchestrator.h"
 #endif
@@ -27,12 +28,20 @@
 // Outputs: dQuery, dKey, dValue
 // ============================================================================
 
-extern "C" __global__ __aicore__ void generic_block_sparse_attention_grad(
-    __gm__ uint8_t* query, __gm__ uint8_t* key, __gm__ uint8_t* value, __gm__ uint8_t* dout, __gm__ uint8_t* out,
-    __gm__ uint8_t* softmaxLse, __gm__ uint8_t* sparseBlockIdx, __gm__ uint8_t* sparseBlockCount,
-    __gm__ uint8_t* metadata, __gm__ uint8_t* attenMask, __gm__ uint8_t* cuSeqLengthsQ, __gm__ uint8_t* cuSeqLengthsKv,
-    __gm__ uint8_t* sequsedQ, __gm__ uint8_t* sequsedKv, __gm__ uint8_t* dq, __gm__ uint8_t* dk, __gm__ uint8_t* dv,
-    __gm__ uint8_t* workspace, __gm__ uint8_t* tiling)
+#if __CCE_AICORE__ == 310 || (defined(__NPU_ARCH__) && ((__NPU_ARCH__ == 9201) || (__NPU_ARCH__ == 9202)))
+extern "C"
+#else
+template <bool Deterministic, bool KvToQ, bool IsBf16, uint32_t QLayout>
+#endif
+    __global__ __aicore__ void
+    generic_block_sparse_attention_grad(__gm__ uint8_t* query, __gm__ uint8_t* key, __gm__ uint8_t* value,
+                                        __gm__ uint8_t* dout, __gm__ uint8_t* out, __gm__ uint8_t* softmaxLse,
+                                        __gm__ uint8_t* sparseBlockIdx, __gm__ uint8_t* sparseBlockCount,
+                                        __gm__ uint8_t* metadata, __gm__ uint8_t* attenMask,
+                                        __gm__ uint8_t* cuSeqLengthsQ, __gm__ uint8_t* cuSeqLengthsKv,
+                                        __gm__ uint8_t* sequsedQ, __gm__ uint8_t* sequsedKv, __gm__ uint8_t* dq,
+                                        __gm__ uint8_t* dk, __gm__ uint8_t* dv, __gm__ uint8_t* workspace,
+                                        __gm__ uint8_t* tiling)
 {
     __gm__ uint8_t* user = AscendC::GetUserWorkspace(workspace);
 
@@ -166,46 +175,17 @@ extern "C" __global__ __aicore__ void generic_block_sparse_attention_grad(
     }
 #else
     KERNEL_TASK_TYPE_DEFAULT(KERNEL_TYPE_MIX_AIC_1_2);
-    // QSAG has its own packet. Dispatch before interpreting legacy fields.
-    if (TILING_KEY_IS(200)) {
+    using InputType = std::conditional_t<IsBf16, bfloat16_t, half>;
+    if constexpr (KvToQ) {
+        GBSAG::GenericBlockSparseAttentionGradInfer<InputType, QLayout, Deterministic>(
+            query, key, value, dout, out, softmaxLse, sparseBlockIdx, sparseBlockCount, metadata, attenMask,
+            cuSeqLengthsQ, cuSeqLengthsKv, sequsedQ, sequsedKv, dq, dk, dv, user, tiling);
+    } else {
         GET_TILING_DATA_WITH_STRUCT(QsagTilingDataArch22, qsagData, tiling);
         TPipe pipe;
-        QSAG::Kernel<bfloat16_t, QsagTilingDataArch22> op;
+        QSAG::Kernel<InputType, QsagTilingDataArch22, Deterministic> op;
         op.Run(query, key, value, dout, out, softmaxLse, sparseBlockIdx, sparseBlockCount, cuSeqLengthsQ,
                cuSeqLengthsKv, sequsedQ, sequsedKv, dq, dk, dv, user, &qsagData, &pipe);
-        return;
-    } else if (TILING_KEY_IS(201)) {
-        GET_TILING_DATA_WITH_STRUCT(QsagTilingDataArch22, qsagData, tiling);
-        TPipe pipe;
-        QSAG::Kernel<half, QsagTilingDataArch22> op;
-        op.Run(query, key, value, dout, out, softmaxLse, sparseBlockIdx, sparseBlockCount, cuSeqLengthsQ,
-               cuSeqLengthsKv, sequsedQ, sequsedKv, dq, dk, dv, user, &qsagData, &pipe);
-        return;
-    }
-    if (TILING_KEY_IS(100)) {
-        GBSAG::GenericBlockSparseAttentionGradInfer<half, 0>(
-            query, key, value, dout, out, softmaxLse, sparseBlockIdx, sparseBlockCount, metadata, attenMask,
-            cuSeqLengthsQ, cuSeqLengthsKv, sequsedQ, sequsedKv, dq, dk, dv, user, tiling);
-    } else if (TILING_KEY_IS(101)) {
-        GBSAG::GenericBlockSparseAttentionGradInfer<half, 1>(
-            query, key, value, dout, out, softmaxLse, sparseBlockIdx, sparseBlockCount, metadata, attenMask,
-            cuSeqLengthsQ, cuSeqLengthsKv, sequsedQ, sequsedKv, dq, dk, dv, user, tiling);
-    } else if (TILING_KEY_IS(102)) {
-        GBSAG::GenericBlockSparseAttentionGradInfer<half, 2>(
-            query, key, value, dout, out, softmaxLse, sparseBlockIdx, sparseBlockCount, metadata, attenMask,
-            cuSeqLengthsQ, cuSeqLengthsKv, sequsedQ, sequsedKv, dq, dk, dv, user, tiling);
-    } else if (TILING_KEY_IS(110)) {
-        GBSAG::GenericBlockSparseAttentionGradInfer<bfloat16_t, 0>(
-            query, key, value, dout, out, softmaxLse, sparseBlockIdx, sparseBlockCount, metadata, attenMask,
-            cuSeqLengthsQ, cuSeqLengthsKv, sequsedQ, sequsedKv, dq, dk, dv, user, tiling);
-    } else if (TILING_KEY_IS(111)) {
-        GBSAG::GenericBlockSparseAttentionGradInfer<bfloat16_t, 1>(
-            query, key, value, dout, out, softmaxLse, sparseBlockIdx, sparseBlockCount, metadata, attenMask,
-            cuSeqLengthsQ, cuSeqLengthsKv, sequsedQ, sequsedKv, dq, dk, dv, user, tiling);
-    } else if (TILING_KEY_IS(112)) {
-        GBSAG::GenericBlockSparseAttentionGradInfer<bfloat16_t, 2>(
-            query, key, value, dout, out, softmaxLse, sparseBlockIdx, sparseBlockCount, metadata, attenMask,
-            cuSeqLengthsQ, cuSeqLengthsKv, sequsedQ, sequsedKv, dq, dk, dv, user, tiling);
     }
 #endif
 }

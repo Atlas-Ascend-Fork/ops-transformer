@@ -473,12 +473,11 @@ aclnnStatus aclnnGenericBlockSparseAttentionGrad(
       </table>
 
   <!-- npu="A3,910b" id10 -->
-  - <term>Atlas A3 products</term>, <term>Atlas A2 products</term>:
-    metadataOptional length ≥ 198.
+  - <term>Atlas A3 products</term> and <term>Atlas A2 products</term>: `metadataOptional` must contain at least 198 INT32 elements.
   <!-- end id10 -->
 
   <!-- npu="950" id9 -->
-  - <term>Ascend 950PR&950DT products</term>: metadataOptional length ≥ 80+B×N1×J×4 (number of int32 elements).
+  - <term>Ascend 950PR&950DT products</term>: `metadataOptional` must contain at least `80 + B * N1 * J * 4` INT32 elements.
   <!-- end id9 -->
 
 - **Return Value**
@@ -564,8 +563,21 @@ aclnnStatus aclnnGenericBlockSparseAttentionGrad(
 
 ## Constraints
 
-- Deterministic computation:
-  - aclnnGenericBlockSparseAttentionGrad defaults to a non-deterministic implementation. On Ascend 950 (A5 / arch35), deterministic mode can be enabled via the deterministic switch; when layoutSparsePattern=1, Q indices within one KV block must be unique. arch22 is not supported yet.
+- `aclnnGenericBlockSparseAttentionGrad` is non-deterministic by default. To enable deterministic computation, call `aclrtSetSysParamOpt(ACL_OPT_DETERMINISTIC, 1)` before `aclnnGenericBlockSparseAttentionGradGetWorkspaceSize`. After switching modes, call the workspace query again to obtain the required size and a new executor.
+- For MSA (kv2q), set `layoutSparsePattern=1`, `residualBlockMode=0`, and `maskType=1`. Generate `metadataOptional` with `aclnnGenericBlockSparseAttentionGradMetadata` before calling the gradient operator.
+- For QSA (q2kv), set `layoutSparsePattern=0` and `residualBlockMode=1`. Set `maskType` to 0 or 1. Pass `nullptr` for both `metadataOptional` and `attenMaskOptional`.
+
+<!-- npu="950" id11 -->
+- <term>Ascend 950PR&950DT products</term>: Deterministic computation requires unique Q indices within each KV block when `layoutSparsePattern=1`.
+<!-- end id11 -->
+
+<!-- npu="A3,910b" id12 -->
+- <term>Atlas A3 products</term> and <term>Atlas A2 products</term>: In deterministic MSA (kv2q), each occurrence of a repeated Q index contributes to the gradient.
+  - MSA (kv2q) in deterministic mode reserves an additional `4 * (C - 1) * Sq * (Nq / Nkv) * D` bytes for FP32 dQ partials compared with ordinary mode. Here C is the number of AI Cores used, Sq is the physical Q length (the Q capacity of the sparse index tensor for `TND`), Nq and Nkv are the head counts, and D is the head dimension. Allocate the size returned by `GetWorkspaceSize`.
+  - For QSA (q2kv), ordinary mode reserves one FP32 accumulation buffer each for dK and dV. Deterministic mode groups cores by KV head and reserves `W` sets of partial sums per gradient. This adds `2 * (A(W * S) - A(S))` bytes, where `A(x)` rounds up to a multiple of 256 bytes and `S = 4 * Tkv * Nkv * (16 * ceil(D / 16))` is the size of one buffer.
+    - Let `L = ceil(C / Nkv)` and `W = ceil(Tq / ceil(Tq / L))`. `Tq` and `Tkv` are the physical token counts of Q and KV across the batch (the first dimension for `TND`, or the batch size times the corresponding sequence length for `BNSD` and `BSND`). These buffers require no extra space when `W = 1`. Allocate the size returned by `GetWorkspaceSize`.
+<!-- end id12 -->
+
 - For layoutSparsePattern=1, call [aclnnGenericBlockSparseAttentionGradMetadata](../../generic_block_sparse_attention_grad_metadata/docs/aclnnGenericBlockSparseAttentionGradMetadata_en.md) to generate `metadataOptional` before calling this API.
 - The data types of query, key, value, dout, out, dQuery, dKey, and dValue should be kept consistent; FLOAT16 and BFLOAT16 are supported.
 - The data type of lse should be FLOAT32.
@@ -577,11 +589,25 @@ aclnnStatus aclnnGenericBlockSparseAttentionGrad(
 - For layoutSparsePattern=1, headDim is 128 and N1 and N2 are in [1, 128], with N1 ≥ N2 and N1 divisible by N2. For layoutSparsePattern=0, headDim is in [1, 256] and N1 is divisible by N2 with N1/N2 ≤ 256.
 - blockShape: blockShapeX supports only 1; For layoutSparsePattern=1, blockShapeY must be at least 128 and a multiple of 64. For layoutSparsePattern=0, use a positive blockShapeY of at most 128 if N1/N2 ≤ 128, or at most 64 otherwise; softmaxPrecision currently only supports 0.
 - winLeft and winRight must be -1 when disabled; attenMaskOptional should currently be set to nullptr.
-- For layoutSparsePattern=1 (GBSAG), Softmax LSE: TND is `(T1,N1,1)`, BNSD is `(B,N1,S1,1)`; for BSND, Ascend 950 (A5) requires `(B,N1,S1,1)`, and A2/A3 use `(B,S1,N1,1)`.
+- For `layoutSparsePattern=1`, the Softmax LSE shape is `(T1,N1,1)` for `TND` and `(B,N1,S1,1)` for `BNSD`.
+
+<!-- npu="950" id13 -->
+- <term>Ascend 950PR&950DT products</term>: The Softmax LSE shape for `BSND` with `layoutSparsePattern=1` is `(B,N1,S1,1)`.
+<!-- end id13 -->
+
+<!-- npu="A3,910b" id14 -->
+- <term>Atlas A3 products</term> and <term>Atlas A2 products</term>: The Softmax LSE shape for `BSND` with `layoutSparsePattern=1` is `(B,S1,N1,1)`.
+<!-- end id14 -->
+
 - For layoutSparsePattern=0 (QSAG), LSE follows the forward output: `(T1,N1)` or `(T1,N1,1)` for TND, and `(B,N1,S1)` or `(B,N1,S1,1)` for both BNSD and BSND.
 - scaleValue must be finite in float32 (not NaN/Inf, and still finite after cast to float); this applies to both layoutSparsePattern=0 and layoutSparsePattern=1.
 - For layoutSparsePattern=1, set residualBlockMode=0 and maskType=1. Use the same sparse-pattern parameters for the metadata and gradient calls. The fourth dimension of `sparseBlockIdx` must be at least the largest value in `sparseBlockCount`.
-  - `maxQBlockCount` is the capacity for Q indices per KV block and must be at least the largest value in `sparseBlockCount`. For BNSD/BSND it must also be at least S1. `maxKvBlockCount` is the number of KV-block slots per batch; for BNSD/BSND it equals ceilDiv(S2, blockShapeY). For TND, to represent all KV blocks, the caller must set it to at least ceilDiv(the maximum actual KV length across batches, blockShapeY), using sequsedKvOptional when provided. On Ascend 950, it must also be no greater than ceilDiv(T2, blockShapeY), where T2 is the total KV token count.
+- For `layoutSparsePattern=1`, the fourth dimension of `sparseBlockIdx` (`maxQBlockCount`) must equal `S1` for `BNSD` and `BSND`. Only `TND` allows a larger capacity. For `BNSD` and `BSND`, `maxKvBlockCount` equals `ceilDiv(S2, blockShapeY)`. For `TND`, allocate enough KV blocks for the longest effective KV sequence in the batch, using `sequsedKvOptional` when provided.
+
+<!-- npu="950" id15 -->
+- <term>Ascend 950PR&950DT products</term>: When `layoutSparsePattern=1` and the layout is `TND`, `maxKvBlockCount` must not exceed `ceilDiv(T2, blockShapeY)`, where `T2` is the total KV token count.
+<!-- end id15 -->
+
 - For layoutSparsePattern=0, set residualBlockMode=1 and maskType to 0 (NONE) or 1 (CAUSAL). isConsistentTopk accepts false and true. Pass nullptr for `metadataOptional` and `attenMaskOptional`.
   - `maxQBlockCount` is the Q-index capacity. For BNSD/BSND, it equals S1. For TND, it must be at least ceil(T1/B) and no smaller than the actual Q length of each batch. `maxKvBlockCount` is the capacity for complete KV blocks selected by each Q token and must be in [1, INT32_MAX].
   - `sparseBlockCount` counts only selected complete visible KV blocks and must not exceed `maxKvBlockCount`. For each Q token, let `limit` be the visible KV length: it is the actual KV length for NONE, or max(0, min(klen, klen - qlen + q_index + 1)) for CAUSAL, where `q_index` is zero-based. Valid block indices are in [0, floor(limit / blockShapeY)). Do not include an incomplete tail block in the indices; the operator adds it automatically.
@@ -608,7 +634,10 @@ Here, batch, headNum, and numKeyValueHeads correspond to B, N1, and N2, respecti
 
 The following example uses layoutSparsePattern=1 and calls both the metadata and gradient interfaces. For details about compilation and execution, see [Compile and Run Samples](../../../docs/en/context/compile_and_run_sample.md).
 
-```c++
+The example runs in non-deterministic mode by default. Pass `--deterministic` to enable deterministic computation.
+
+```cpp
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -639,10 +668,14 @@ int64_t GetShapeSize(const std::vector<int64_t> &shape)
     return shapeSize;
 }
 
-int Init(int32_t deviceId, aclrtContext *context, aclrtStream *stream)
+int Init(int32_t deviceId, bool deterministic, aclrtContext *context, aclrtStream *stream)
 {
     auto ret = aclInit(nullptr);
     CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclInit failed. ERROR: %d\n", ret); return ret);
+    if (deterministic) {
+        ret = aclrtSetSysParamOpt(ACL_OPT_DETERMINISTIC, 1);
+        CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclrtSetSysParamOpt failed. ERROR: %d\n", ret); return ret);
+    }
     ret = aclrtSetDevice(deviceId);
     CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclrtSetDevice failed. ERROR: %d\n", ret); return ret);
     ret = aclrtCreateContext(context, deviceId);
@@ -672,12 +705,18 @@ int CreateAclTensor(const std::vector<T> &hostData, const std::vector<int64_t> &
     return 0;
 }
 
-int main()
+int main(int argc, char* argv[])
 {
+    const bool deterministic = argc == 2 && std::strcmp(argv[1], "--deterministic") == 0;
+    if (argc != 1 && !deterministic) {
+        LOG_PRINT("Usage: %s [--deterministic]\n", argv[0]);
+        return 1;
+    }
+
     int32_t deviceId = 0;
     aclrtContext context = nullptr;
     aclrtStream stream = nullptr;
-    auto ret = Init(deviceId, &context, &stream);
+    auto ret = Init(deviceId, deterministic, &context, &stream);
     CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("Init acl failed. ERROR: %d\n", ret); return ret);
 
     // BNSD smoke case
@@ -692,8 +731,8 @@ int main()
     const int64_t J = (S2 + blockY - 1) / blockY;
     const int64_t maskType = 1;
     const double scaleValue = 1.0 / std::sqrt(static_cast<double>(D));
-    // metadata size = 80 + B * N1 * J * 4
-    const int64_t metaSize = 80 + B * N1 * J * 4;
+    // Reserve enough INT32 elements for both metadata layouts.
+    const int64_t metaSize = std::max<int64_t>(198, 80 + B * N1 * J * 4);
 
     std::vector<int64_t> qShape = {B, N1, S1, D};
     std::vector<int64_t> kvShape = {B, N2, S2, D};

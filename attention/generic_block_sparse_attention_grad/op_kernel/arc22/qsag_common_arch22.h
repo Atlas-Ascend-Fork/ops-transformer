@@ -24,6 +24,7 @@ inline constexpr uint32_t AIV_PER_CUBE = 2;
 inline constexpr uint32_t NZ_WIDTH = 16; // FP16/BF16 NZ 的 C0 维度。
 inline constexpr uint32_t BLOCK_BYTES = 32;
 inline constexpr uint32_t FLOATS_PER_BLOCK = BLOCK_BYTES / sizeof(float);
+inline constexpr uint32_t VEC_ROW_SEGMENT = 256 / sizeof(float); // One FP32 vector.
 inline constexpr uint32_t MAX_HEAD_DIM = 256;
 inline constexpr uint32_t TRANSFER_ROWS = 4;
 inline constexpr uint32_t MAX_GROUP_ROWS = 256;
@@ -57,13 +58,21 @@ struct TileTask {
     uint64_t kbase;
     uint64_t kvHead;
     uint32_t selected;
-    bool tail;
+    uint32_t sparseRows;
     uint32_t querySlot;
+
+    // Round to whole vectors for softmax. GM slots retain their maximum capacity.
+    __aicore__ inline uint32_t KvWidth() const
+    {
+        return (selected + VEC_ROW_SEGMENT - 1) / VEC_ROW_SEGMENT * VEC_ROW_SEGMENT;
+    }
 };
 
 // Tiling 派生出的、kernel 内只读的尺寸参数。
 struct QsagParams {
     uint64_t coreIndex = 0;
+    uint64_t kvWriters = 1;
+    uint64_t writerIndex = 0;
     uint64_t aivIndex = 0;
     uint64_t globalAivIndex = 0;
     uint64_t totalQueryTokens = 0;

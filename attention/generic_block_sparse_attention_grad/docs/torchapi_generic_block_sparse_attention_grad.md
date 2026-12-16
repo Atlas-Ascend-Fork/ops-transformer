@@ -225,7 +225,7 @@ cann_ops_transformer.generic_block_sparse_attention_grad(
 | win_left           | int          | 可选      | 滑窗向前包含token数，不使能时必须为-1，默认-1                                         | INT32            | -        | -                                                                        |
 | win_right          | int          | 可选      | 滑窗向后包含token数，不使能时必须为-1，默认-1                                         | INT32            | -        | -                                                                        |
 | residual_block_mode | int/ResidualBlockMode/str | 可选 | 尾部不完整KV块的处理模式；默认0，由稀疏索引决定是否参与；当layout_sparse_pattern=1时使用0；当layout_sparse_pattern=0时必须使用1，尾部不完整块自动参与计算，且不包含在sparse_block_idx中；可传枚举、对应整数或枚举名字符串 | INT64 | - | - |
-| is_consistent_topk | bool | 可选 | 前置稀疏选择中，同一Batch同一head内每个Q块选择的KV块最大数量是否一致，默认False；False代表不一致，True代表一致；=0 时False和True均按每行实际索引和数量计算；=1 时须与generic_block_sparse_attention_grad_metadata接口的配置一致 | bool | - | - |
+| is_consistent_topk | bool | 可选 | 前置稀疏选择中，同一Batch同一head内每个Q块选择的KV块最大数量是否一致，默认False；False代表不一致，True代表一致；=0时False和True均按每行实际索引和数量计算；=1时须与generic_block_sparse_attention_grad_metadata接口的配置一致 | bool | - | - |
 
 ## 返回值说明
 
@@ -235,9 +235,10 @@ cann_ops_transformer.generic_block_sparse_attention_grad(
 | :------- | :------- | :-------- | :----------------------- | :------- | :------- | :-------------- |
 | metadata | Tensor   | 必选      | 主算子分核与负载均衡数据 | INT32    | ND       | `(metaSize,)` |
 
-其中：
+`metadata`的长度取决于产品型号。
+
 <!-- npu="950" id7 -->
-- <term>Ascend 950PR&950DT系列产品</term>
+- <term>Ascend 950PR&950DT系列产品</term>：按以下公式计算`metaSize`。
 
     $$
     metaSize = 80 + B \times N1 \times J \times 4,\quad J = \lceil max\_seqlen\_kv / blockShapeY \rceil
@@ -246,7 +247,7 @@ cann_ops_transformer.generic_block_sparse_attention_grad(
 <!-- end id7 -->
 
 <!-- npu="A3,910b" id8 -->
-- <term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>：
+- <term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>：`metaSize`为固定值。
 
     $$
     metaSize = 198
@@ -268,12 +269,19 @@ cann_ops_transformer.generic_block_sparse_attention_grad(
 
 ## 约束说明
 
-- 确定性计算：默认为非确定性。Ascend 950（A5 / arch35）上可通过确定性开关开启，layoutSparsePattern=1时要求单 KV 块内 Q index 唯一；arch22 暂不支持。
-
 **`layout_sparse_pattern=1`：**
 
 - 要求`residual_block_mode=0`、`mask_mode=1`，`is_consistent_topk`支持False和True。须先调用`generic_block_sparse_attention_grad_metadata`生成`metadata`，两次调用的`layout_sparse_pattern`、`residual_block_mode`、`is_consistent_topk`须保持一致。
-- Softmax LSE：TND为`(T1,N1,1)`，BNSD为`(B,N1,S1,1)`；BSND在A5上GSAG须为`(B,N1,S1,1)`，在A2/A3上GSAG为`(B,S1,N1,1)`。
+- Softmax LSE在`TND`布局下的形状为`(T1,N1,1)`，在`BNSD`布局下的形状为`(B,N1,S1,1)`。
+
+<!-- npu="950" id13 -->
+- <term>Ascend 950PR&950DT系列产品</term>：`BSND`布局下的Softmax LSE形状为`(B,N1,S1,1)`。
+<!-- end id13 -->
+
+<!-- npu="A3,910b" id14 -->
+- <term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>：`BSND`布局下的Softmax LSE形状为`(B,S1,N1,1)`。
+<!-- end id14 -->
+
 - `softmax_scale`须为float32可表示的有限值（非NaN/Inf，且转float后仍有限）。
 - `max_seqlen_q`/`max_seqlen_kv`可省略，由Torch扩展推断；显式传入时须≥0，且满足`J=ceilDiv(max_seqlen_kv, block_y)`与`maxS1≥max_seqlen_q`。
 
@@ -556,12 +564,11 @@ cann_ops_transformer.generic_block_sparse_attention_grad(
     </table>
 
 <!-- npu="A3,910b" id9 -->
-  - <term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>：
-    metadata长度≥198。
+  - <term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>：`metadata`的长度至少为198个INT32元素。
 <!-- end id9 -->
 
 <!-- npu="950" id10 -->
-  - <term>Ascend 950PR&950DT系列产品</term>：metadata长度≥80+B×N1×J×4。
+  - <term>Ascend 950PR&950DT系列产品</term>：`metadata`的长度至少为`80 + B * N1 * J * 4`个INT32元素。
 <!-- end id10 -->
 
 #### Mask参数组
@@ -582,18 +589,39 @@ mask_mode参数解释：
 
 - `softmax_precision`当前仅支持0。
 
+## 确定性计算
+
+- 确定性说明：默认不支持确定性计算，可通过PyTorch开关（`torch.use_deterministic_algorithms`）支持。调用算子前执行`torch.use_deterministic_algorithms(True)`可开启确定性计算，执行`torch.use_deterministic_algorithms(False)`可关闭。
+- MSA（kv2q）要求`layout_sparse_pattern=1`、`residual_block_mode=0`、`mask_mode=1`。调用反向算子前，须先调用`generic_block_sparse_attention_grad_metadata`生成`metadata`。
+- QSA（q2kv）要求`layout_sparse_pattern=0`、`residual_block_mode=1`，`mask_mode`取0或1。`metadata`和`attn_mask`均须传入`None`。
+
+<!-- npu="950" id11 -->
+- <term>Ascend 950PR&950DT系列产品</term>：当`layout_sparse_pattern=1`且开启确定性计算时，单个KV块内的Q索引必须唯一。
+<!-- end id11 -->
+
+<!-- npu="A3,910b" id12 -->
+- <term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>：开启确定性计算后，MSA（kv2q）中重复的Q索引按出现次数累加。
+<!-- end id12 -->
+
 ## 调用示例
+
+示例默认使用非确定性模式。运行时传入`--deterministic`可开启确定性计算。
 
 - 以下示例演示`layout_sparse_pattern=1`时`generic_block_sparse_attention_grad_metadata`接口与主算子的联合调用（BNSD）。`layout_sparse_pattern=0`时不调用`generic_block_sparse_attention_grad_metadata`接口，参数限制见“约束说明”。
 
   ```python
+  import argparse
   import math
   import torch
   import torch_npu
   import cann_ops_transformer
   from cann_ops_transformer.ops.generic_block_sparse_attention_grad import MaskMode, ResidualBlockMode
 
+  parser = argparse.ArgumentParser()
+  parser.add_argument("--deterministic", action="store_true")
+  args = parser.parse_args()
   torch_npu.npu.set_device(0)
+  torch.use_deterministic_algorithms(args.deterministic)
 
   B, N1, N2, S1, S2, D = 1, 1, 1, 128, 128, 128
   block_x, block_y = 1, 128

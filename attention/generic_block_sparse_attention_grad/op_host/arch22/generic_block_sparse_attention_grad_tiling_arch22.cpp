@@ -14,10 +14,12 @@
  */
 
 #include "../generic_block_sparse_attention_grad_tiling.h"
+#include "../../op_kernel/arc22/gbsag_template_tiling_key.h"
 
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <string>
 #include <vector>
 #include "base/err_msg.h"
@@ -42,12 +44,7 @@ constexpr uint32_t BNSD_DIM_S = 2;
 constexpr uint32_t BNSD_DIM_D = 3;
 constexpr uint32_t BNSD_DIM_NUM = 4;
 
-constexpr uint64_t TILING_KEY_100 = 100;
-constexpr uint64_t TILING_KEY_101 = 101;
-constexpr uint64_t TILING_KEY_102 = 102;
-constexpr uint64_t TILING_KEY_110 = 110;
-constexpr uint64_t TILING_KEY_111 = 111;
-constexpr uint64_t TILING_KEY_112 = 112;
+constexpr uint64_t MAX_WORKSPACE_BYTES = static_cast<uint64_t>(std::numeric_limits<int64_t>::max());
 
 enum class InputId : uint32_t {
     Query = 0,
@@ -177,6 +174,7 @@ private:
     uint64_t dKOutSize_ = 0;
     uint64_t dVOutSize_ = 0;
     uint64_t gradSize_ = 0;
+    bool deterministic_ = false;
     uint32_t maxQSegmentsPerPacket_ = 1; // 单 packet 最大分段数
     uint64_t packetWorkspaceSize_ = 0;   // 所有 AIC core 的 packet workspace 总字节数
 
@@ -668,11 +666,39 @@ ge::graphStatus GBSAGTiling::CalculateWorkSpace(gert::TilingContext* context)
     }
     gradSize_ = 0;
 
+    if (deterministic_) {
+        // All deterministic layouts split consecutive KV-head groups.
+        // A boundary can duplicate at most one group of Q heads.
+        const uint64_t intervalHeads = numHeads_ / kvHeads_;
+        const uint64_t maxIntervalBytes = static_cast<uint64_t>(maxQSeqlen_) * intervalHeads * headDim_ * sizeof(float);
+        const uint64_t boundaries = blockDim_ - 1;
+        if (blockDim_ > 64 || dQOutSize_ > MAX_WORKSPACE_BYTES ||
+            (boundaries != 0 && maxIntervalBytes > (MAX_WORKSPACE_BYTES - dQOutSize_) / boundaries)) {
+            OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(opName, "deterministic workspace",
+                                                     "Private dQ interval allocation exceeds the supported range.");
+            return ge::GRAPH_FAILED;
+        }
+        dQOutSize_ += boundaries * maxIntervalBytes;
+    }
+
     // 阶段三 packet 缓冲按实际 AIC core 独占并采用双缓冲。
     // 新区域追加在原梯度和 softmax workspace 之后，保持阶段二地址偏移不变。
     packetWorkspaceSize_ *= blockDim_;
-    workSpaceSize_ =
-        libapiSize_ + sOutSize_ + dPOutSize_ + dQOutSize_ + dKOutSize_ + dVOutSize_ + gradSize_ + packetWorkspaceSize_;
+    if (deterministic_) {
+        workSpaceSize_ = 0;
+        for (const uint64_t bytes : {libapiSize_, sOutSize_, dPOutSize_, dQOutSize_, dKOutSize_, dVOutSize_, gradSize_,
+                                     packetWorkspaceSize_}) {
+            if (bytes > MAX_WORKSPACE_BYTES - workSpaceSize_) {
+                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(opName, "deterministic workspace",
+                                                         "Total workspace size exceeds the supported range.");
+                return ge::GRAPH_FAILED;
+            }
+            workSpaceSize_ += bytes;
+        }
+    } else {
+        workSpaceSize_ = libapiSize_ + sOutSize_ + dPOutSize_ + dQOutSize_ + dKOutSize_ + dVOutSize_ + gradSize_ +
+                         packetWorkspaceSize_;
+    }
     context->GetWorkspaceSizes(1)[0] = workSpaceSize_;
 
     return ge::GRAPH_SUCCESS;
@@ -727,28 +753,14 @@ ge::graphStatus GBSAGTiling::FillTilingData(gert::TilingContext* context)
 
 uint64_t GBSAGTiling::GenerateTilingKey() const
 {
-    uint64_t tilingKey = 0;
-    if (dataType_ == ge::DT_FLOAT16) {
-        tilingKey = layout_ == GsagInputLayout::TND ?
-                        TILING_KEY_100 :
-                        (layout_ == GsagInputLayout::BNSD ? TILING_KEY_101 : TILING_KEY_102);
-    } else if (dataType_ == ge::DT_BF16) {
-        tilingKey = layout_ == GsagInputLayout::TND ?
-                        TILING_KEY_110 :
-                        (layout_ == GsagInputLayout::BNSD ? TILING_KEY_111 : TILING_KEY_112);
-    }
-    return tilingKey;
+    return GET_TPL_TILING_KEY(deterministic_, true, dataType_ == ge::DT_BF16, static_cast<uint32_t>(layout_));
 }
 
 ge::graphStatus GBSAGTiling::GetGBSAGTiling(gert::TilingContext* context,
                                             GenericBlockSparseAttentionGradTilingData& tilingData)
 {
     const char* opName = context->GetNodeName() == nullptr ? "GenericBlockSparseAttentionGrad" : context->GetNodeName();
-    if (context->GetDeterministic() != 0) {
-        OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(opName, "deterministic",
-                                                 "GBSAG arch22 does not support deterministic execution");
-        return ge::GRAPH_FAILED;
-    }
+    deterministic_ = context->GetDeterministic() != 0;
     tilingData_ = &tilingData;
     ge::graphStatus ret = GetNpuInfo(context);
     if (ret != ge::GRAPH_SUCCESS) {

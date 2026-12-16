@@ -19,7 +19,7 @@
 
 namespace QSAG {
 
-template <typename T, typename Tiling>
+template <typename T, typename Tiling, bool deterministic>
 class CubeEngine {
 public:
     __aicore__ inline void Init(TPipe* pipe, const QsagParams& params)
@@ -74,6 +74,7 @@ public:
     __aicore__ inline void ProcessMm12(QsagContext<T, Tiling>& ctx, const TileTask& task, bool firstTile)
     {
         const QsagParams& params = ctx.params;
+        const uint32_t kvWidth = deterministic ? task.KvWidth() : params.kvTileSize;
         const uint32_t slot = task.id % SLOT_COUNT;
         currentQueryL1_ = queryL1_[task.querySlot];
         currentDOutL1_ = dOutL1_[task.querySlot];
@@ -84,34 +85,33 @@ public:
         // 上一轮在最后一次 L1 读取后设置释放事件；复用前不等待该事件之后的其他 MTE1 操作。
         WaitFlag<HardEvent::MTE1_MTE2>(slotMTE1ToMTE2_[slot]);
         // K 完整驻留至 MM3；V 仅缓存一个 D 分片。
-        CopySelectedToL1(keyL1_[slot], ctx.selectedKey[slot], params.headDimAligned, params);
+        CopySelectedToL1(keyL1_[slot], ctx.selectedKey[slot], kvWidth, params.headDimAligned, params);
         for (uint32_t dStart = 0; dStart < params.headDimAligned; dStart += params.dTile) {
             const uint32_t width = Min(params.dTile, params.headDimAligned - dStart);
             // 上一个 V 分片已搬入 L0B，才允许覆盖当前 L1 槽。
             WaitFlag<HardEvent::MTE1_MTE2>(vMTE1ToMTE2_);
-            CopySelectedToL1(valueL1_[slot], ctx.selectedValue[slot][dStart], width, params);
-            Matmul(currentDOutL1_[dStart * params.groupCapacity], valueL1_[slot], params.groupCapacity, width,
-                   params.kvTileSize, width, false, false, params.groupCapacity, params.kvTileSize, width, dStart == 0);
+            CopySelectedToL1(valueL1_[slot], ctx.selectedValue[slot][dStart], kvWidth, width, params);
+            Matmul(currentDOutL1_[dStart * params.groupCapacity], valueL1_[slot], params.groupCapacity, width, kvWidth,
+                   width, false, false, params.groupCapacity, kvWidth, width, dStart == 0);
             SetFlag<HardEvent::MTE1_MTE2>(vMTE1ToMTE2_);
         }
         // Selected K/V in GM are no longer read after the last V slice reaches L1.
         CrossCoreSetFlag<2, PIPE_MTE2>(KV_FREE);
-        StoreL0cToGm(ctx.gradGm[slot], AIV_PER_CUBE * params.rowsPerAiv, params.kvTileSize, params.groupCapacity,
-                     params.kvTileSize, false);
+        StoreL0cToGm(ctx.gradGm[slot], AIV_PER_CUBE * params.rowsPerAiv, kvWidth, params.groupCapacity, kvWidth, false);
         for (uint32_t dStart = 0; dStart < params.headDimAligned; dStart += params.dTile) {
             const uint32_t width = Min(params.dTile, params.headDimAligned - dStart);
-            Matmul(currentQueryL1_[dStart * params.groupCapacity], keyL1_[slot][dStart * params.kvTileSize],
-                   params.groupCapacity, width, params.kvTileSize, width, false, false, params.groupCapacity,
-                   params.kvTileSize, width, dStart == 0);
+            Matmul(currentQueryL1_[dStart * params.groupCapacity], keyL1_[slot][dStart * kvWidth], params.groupCapacity,
+                   width, kvWidth, width, false, false, params.groupCapacity, kvWidth, width, dStart == 0);
         }
-        StoreL0cToGm(ctx.scoreGm[slot], AIV_PER_CUBE * params.rowsPerAiv, params.kvTileSize, params.groupCapacity,
-                     params.kvTileSize, false);
+        StoreL0cToGm(ctx.scoreGm[slot], AIV_PER_CUBE * params.rowsPerAiv, kvWidth, params.groupCapacity, kvWidth,
+                     false);
         CrossCoreSetFlag<2, PIPE_FIX>(SCORE_READY);
     }
 
     __aicore__ inline void ProcessMm345(QsagContext<T, Tiling>& ctx, const TileTask& task)
     {
         const QsagParams& params = ctx.params;
+        const uint32_t kvWidth = deterministic ? task.KvWidth() : params.kvTileSize;
         const uint32_t slot = task.id % SLOT_COUNT;
         currentQueryL1_ = queryL1_[task.querySlot];
         currentDOutL1_ = dOutL1_[task.querySlot];
@@ -120,7 +120,7 @@ public:
         Nd2NzParams copyParams;
         copyParams.ndNum = 1;
         copyParams.nValue = params.groupCapacity;
-        copyParams.dValue = params.kvTileSize;
+        copyParams.dValue = kvWidth;
         copyParams.srcDValue = params.kvTileSize;
         copyParams.srcNdMatrixStride = 0;
         copyParams.dstNzC0Stride = params.groupCapacity;
@@ -136,26 +136,23 @@ public:
             ctx.tiling->inputLayout == 1 ? ctx.tiling->qSeqLen * params.headDimAligned : params.headDimAligned;
         for (uint32_t dStart = 0; dStart < params.headDimAligned; dStart += params.dTile) {
             const uint32_t width = Min(params.dTile, params.headDimAligned - dStart);
-            Matmul(dsProbabilityL1_[slot], keyL1_[slot][dStart * params.kvTileSize], params.groupCapacity,
-                   params.kvTileSize, params.kvTileSize, width, false, true, params.groupCapacity, width,
-                   params.kvTileSize);
+            Matmul(dsProbabilityL1_[slot], keyL1_[slot][dStart * kvWidth], params.groupCapacity, kvWidth, kvWidth,
+                   width, false, true, params.groupCapacity, width, kvWidth);
             StoreL0cToGm(ctx.dQueryWorkspace[dQueryOffset + dStart], params.groupRows, width, params.groupCapacity,
                          dQueryStride, true);
         }
         // MM4/MM5 的行是被选 KV token，等 Scatter 释放旧结果后再写入。
+        const uint32_t storeRows = deterministic ? task.selected : params.kvTileSize;
+        const uint32_t resultRows = deterministic ? (storeRows + NZ_WIDTH - 1) / NZ_WIDTH * NZ_WIDTH : storeRows;
         AscendC::WaitEvent(RESULT_FREE);
         for (uint32_t dStart = 0; dStart < params.headDimAligned; dStart += params.dTile) {
             const uint32_t width = Min(params.dTile, params.headDimAligned - dStart);
             Matmul(dsProbabilityL1_[slot], currentQueryL1_[dStart * params.groupCapacity], params.groupCapacity,
-                   params.kvTileSize, params.groupCapacity, width, true, true, params.kvTileSize, width,
-                   params.groupCapacity);
-            StoreL0cToGm(ctx.mm4[slot][dStart], params.kvTileSize, width, params.kvTileSize, params.headDimAligned,
-                         false);
+                   resultRows, params.groupCapacity, width, true, true, resultRows, width, params.groupCapacity);
+            StoreL0cToGm(ctx.mm4[slot][dStart], storeRows, width, resultRows, params.headDimAligned, false);
             Matmul(probabilityL1_[slot], currentDOutL1_[dStart * params.groupCapacity], params.groupCapacity,
-                   params.kvTileSize, params.groupCapacity, width, true, true, params.kvTileSize, width,
-                   params.groupCapacity);
-            StoreL0cToGm(ctx.mm5[slot][dStart], params.kvTileSize, width, params.kvTileSize, params.headDimAligned,
-                         false);
+                   resultRows, params.groupCapacity, width, true, true, resultRows, width, params.groupCapacity);
+            StoreL0cToGm(ctx.mm5[slot][dStart], storeRows, width, resultRows, params.headDimAligned, false);
         }
         // 本槽 K/V/P/dS 的最后一次 MTE1 读取已发射，待下次 MTE2 覆盖前消费。
         SetFlag<HardEvent::MTE1_MTE2>(slotMTE1ToMTE2_[slot]);
@@ -185,16 +182,16 @@ private:
     }
 
     // ND [rows, dp] -> NZ [dp/16][gcap/16][16][16]
-    __aicore__ inline void CopySelectedToL1(LocalTensor<T> dst, GlobalTensor<T> src, uint32_t columns,
+    __aicore__ inline void CopySelectedToL1(LocalTensor<T> dst, GlobalTensor<T> src, uint32_t kvWidth, uint32_t columns,
                                             const QsagParams& params)
     {
         Nd2NzParams copyParams;
         copyParams.ndNum = 1;
-        copyParams.nValue = params.kvTileSize;
+        copyParams.nValue = kvWidth;
         copyParams.dValue = columns;
         copyParams.srcDValue = params.headDimAligned;
         copyParams.srcNdMatrixStride = 0;
-        copyParams.dstNzC0Stride = params.kvTileSize;
+        copyParams.dstNzC0Stride = kvWidth;
         copyParams.dstNzNStride = 1;
         copyParams.dstNzMatrixStride = 0;
         DataCopy(dst, src, copyParams);

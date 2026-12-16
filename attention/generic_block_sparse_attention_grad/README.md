@@ -262,7 +262,7 @@ $$
 - `layoutSparsePattern=1`时，residualBlockMode仅支持0，maskType仅支持1。
 - softmaxPrecision当前仅支持0；
 - winLeft/winRight不使能时必须为-1；attenMaskOptional当前应传nullptr。
-- 默认非确定性。Ascend 950（A5 / arch35）上：可通过确定性开关开启，layoutSparsePattern=1时要求单 KV 块内 Q index 唯一。arch22 暂不支持。
+- 默认非确定性。在<term>Ascend 950PR&950DT系列产品</term>上，可通过确定性开关开启确定性计算。此时若`layoutSparsePattern=1`，单个KV块内的Q索引必须唯一。<term>Atlas A2系列产品</term>和<term>Atlas A3系列产品</term>支持QSA（`layoutSparsePattern=0`、`residualBlockMode=1`）和MSA kv2q（`layoutSparsePattern=1`、`residualBlockMode=0`）的确定性计算。MSA中重复的Q索引按出现次数累加。QSA的反向metadata应置空。切换模式后请重新查询workspace大小。
 
 ## 调用说明
 

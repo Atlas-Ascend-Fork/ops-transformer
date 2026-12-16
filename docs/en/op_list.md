@@ -336,7 +336,7 @@ All operator categories and operators provided by the project are as follows:
     <td>✓</td>
     <td>✗</td>
     <td>AI Core</td>
-    <td>Generic block sparse attention backward operator. Computes and propagates gradients on the selected Q blocks according to rsvdBlockIdx/rsvdBlockCount.</td>
+    <td>Computes block sparse attention gradients by selecting Q tokens for each KV block or KV blocks for each Q token.</td>
   </tr>
   <tr>
     <td>attention</td>
@@ -346,7 +346,7 @@ All operator categories and operators provided by the project are as follows:
     <td>✓</td>
     <td>✗</td>
     <td>AI CPU</td>
-    <td>Preceding operator of generic_block_sparse_attention_grad, used to compute the load balancing of generic_block_sparse_attention_grad.</td>
+    <td>Generates load balancing metadata for generic_block_sparse_attention_grad only when layoutSparsePattern=1.</td>
   </tr>
   <tr>
     <td>attention</td>

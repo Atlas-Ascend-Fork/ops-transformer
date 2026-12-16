@@ -28,7 +28,7 @@
 
 namespace QSAG {
 
-template <typename T, typename Tiling>
+template <typename T, typename Tiling, bool deterministic>
 class Kernel {
 public:
     __aicore__ inline void Run(GM_ADDR query, GM_ADDR key, GM_ADDR value, GM_ADDR dout, GM_ADDR out, GM_ADDR lse,
@@ -67,11 +67,23 @@ public:
 
         TileTask tasks[PIPELINE_STAGES];
         uint64_t nextTask = 0;
-        for (uint64_t kvHead = 0; kvHead < tiling->kvHeadNum; ++kvHead) {
+        // Group cores by KV head only for private accumulation. Within a group, queries
+        // rotate over its actual core count, including when the groups differ by one core.
+        const uint64_t groups = deterministic ? Min(tiling->cubeCoreNum, tiling->kvHeadNum) : 1;
+        const uint64_t firstHead = context_.params.coreIndex % groups;
+        uint64_t firstToken = context_.params.coreIndex / groups;
+        uint64_t tokenStep = (tiling->cubeCoreNum - 1 - firstHead) / groups + 1;
+        if constexpr (deterministic) {
+            tokenStep = Min(tokenStep, context_.params.kvWriters);
+            // Surplus cores still participate in Pre, synchronization and Post.
+            if (firstToken >= tokenStep) {
+                firstToken = context_.params.totalQueryTokens;
+            }
+        }
+        for (uint64_t kvHead = firstHead; kvHead < tiling->kvHeadNum; kvHead += groups) {
             // Keep one KV head's K/V and gradient working set hot across queries.
             queryCache_ = {};
-            for (uint64_t token = context_.params.coreIndex; token < context_.params.totalQueryTokens;
-                 token += tiling->cubeCoreNum) {
+            for (uint64_t token = firstToken; token < context_.params.totalQueryTokens; token += tokenStep) {
                 uint64_t batch = 0;
                 uint64_t qlocal = 0;
                 uint64_t kbase = 0;
@@ -92,7 +104,11 @@ public:
                 }
                 const uint64_t quota = static_cast<uint64_t>(count);
                 const uint64_t sparseBase = patternRow * tiling->topK;
-                const uint64_t tileCount = (quota + blocksPerTile - 1) / blocksPerTile;
+                // Ordinary mode uses a separate tail tile. Deterministic mode packs the tail
+                // with the sparse blocks. In both modes only the last tile can contain the tail.
+                const uint64_t blocks = quota + (deterministic && tailLength != 0);
+                const uint64_t packedTiles = (blocks + blocksPerTile - 1) / blocksPerTile;
+                const uint64_t tileCount = packedTiles + (!deterministic && tailLength != 0);
                 const uint64_t head = kvHead * tiling->qGroup;
 #ifndef __DAV_C220_CUBE__
                 if (context_.params.queryBufferSlots != SLOT_COUNT) {
@@ -101,17 +117,18 @@ public:
 #endif
                 const uint64_t firstTask = nextTask;
                 const uint64_t pipelineStart = context_.params.queryBufferSlots == SLOT_COUNT ? 0 : firstTask;
-                for (uint64_t tile = 0; tile < tileCount + (tailLength != 0); ++tile) {
-                    const bool tail = tile == tileCount;
+                for (uint64_t tile = 0; tile < tileCount; ++tile) {
                     const uint64_t first = tile * blocksPerTile;
-                    const uint32_t entries = tail ? 0 : Min(blocksPerTile, quota - first);
-                    const uint32_t selected =
-                        tail ? static_cast<uint32_t>(tailLength) : entries * context_.params.blockSize;
+                    const bool separateTail = tile == packedTiles;
+                    const uint32_t entries = separateTail ? 0 : Min(blocksPerTile, quota - first);
+                    const uint32_t sparseRows = entries * context_.params.blockSize;
+                    const bool appendTail = deterministic ? tile + 1 == tileCount : separateTail;
+                    const uint32_t selected = sparseRows + (appendTail ? tailLength : 0);
                     // Gather/Scatter load the tile indices once into UB; avoid
                     // serial GM scalar scans on the AIC and both AIVs here.
                     auto& current = tasks[nextTask % PIPELINE_STAGES];
                     current = {nextTask, token,  head,     sparseBase, first,     complete * context_.params.blockSize,
-                               kbase,    kvHead, selected, tail,       querySlot_};
+                               kbase,    kvHead, selected, sparseRows, querySlot_};
 #ifdef __DAV_C220_CUBE__
                     cube_.ProcessMm12(context_, current, nextTask == firstTask);
 #else
@@ -218,6 +235,13 @@ private:
         } else {
             params.totalQueryTokens = tiling->batchNum * tiling->qSeqLen;
             params.totalKvTokens = tiling->batchNum * tiling->kvSeqLen;
+        }
+        if constexpr (deterministic) {
+            // Use the fewest writers that preserve the largest group's query count per core.
+            const uint64_t limit = (tiling->cubeCoreNum - 1) / tiling->kvHeadNum + 1;
+            const uint64_t queriesPerWriter = (params.totalQueryTokens - 1) / limit + 1;
+            params.kvWriters = (params.totalQueryTokens - 1) / queriesPerWriter + 1;
+            params.writerIndex = params.coreIndex / tiling->kvHeadNum;
         }
     }
 
@@ -384,9 +408,9 @@ private:
 
     QsagContext<T, Tiling> context_;
 #ifdef __DAV_C220_CUBE__
-    CubeEngine<T, Tiling> cube_;
+    CubeEngine<T, Tiling, deterministic> cube_;
 #else
-    VectorEngine<T, Tiling> vector_;
+    VectorEngine<T, Tiling, deterministic> vector_;
 #endif
     QueryCache queryCache_;
     uint32_t querySlot_ = 0;

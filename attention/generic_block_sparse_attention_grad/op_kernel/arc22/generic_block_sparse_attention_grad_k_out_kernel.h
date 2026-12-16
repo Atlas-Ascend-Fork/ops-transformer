@@ -31,6 +31,7 @@
 #include "attn_infra/epilogue/block/gbsag_epilogue_softmaxgrad.hpp"
 #include "attn_infra/epilogue/block/gbsag_gather_and_scatter.hpp"
 #include "attn_infra/epilogue/block/gbsag_epilogue_simply_softmax.hpp"
+#include "attn_infra/epilogue/block/gbsag_deterministic_dq.h"
 
 using namespace NpuArch;
 
@@ -78,7 +79,8 @@ constexpr uint32_t TASK_BEGIN_KV_SEQ_OFFSET = 2;
 } // namespace GBSAGMeta
 
 template <class BlockMmadGBSAG1_, class BlockMmadGBSAG2_, class BlockMmadGBSAG3_, class EpilogueFAGPre_,
-          class EpilogueFAGSfmg_, class EpilogueFAGOp_, class EpilogueFAGPost_, uint32_t INPUT_LAYOUT>
+          class EpilogueFAGSfmg_, class EpilogueFAGOp_, class EpilogueFAGPost_, uint32_t INPUT_LAYOUT,
+          bool deterministic>
 class GenericBlockSparseAttentionGradKOutKernel {
 public:
     /// Parameters structure
@@ -294,19 +296,29 @@ private:
         workspaceLayout.dsBase = sOutSize + WORKSPACE_P16_OFFSET;
 
         metadataCoreNum = static_cast<uint32_t>(gMetadata.GetValue(GBSAGMeta::OFF_CORE_NUM));
+        if constexpr (deterministic) {
+            if (metadataCoreNum == 0 || metadataCoreNum > tilingData->usedVecCoreNum / 2 ||
+                metadataCoreNum > DeterministicDqPlan::MAX_CORES) {
+                return false;
+            }
+            detDqPlan.Init(tilingData, params.metadata, params.cuSeqLengthsQ, params.cuSeqLengthsKv, coreIdx,
+                           params.rsvdBlockCount);
+            if (detDqPlan.elements > dQOutSize / sizeof(float)) {
+                return false;
+            }
+        }
         metadataTaskNumPerCore = static_cast<uint32_t>(gMetadata.GetValue(GBSAGMeta::OFF_TASK_NUM_PER_CORE));
         metadataTailTaskNum = static_cast<uint32_t>(gMetadata.GetValue(GBSAGMeta::OFF_TAIL_TASK_NUM));
-        const uint32_t metadataTaskWords = static_cast<uint32_t>(gMetadata.GetValue(GBSAGMeta::OFF_TASK_WORDS));
-        const uint32_t metadataTaskTableOffset =
-            static_cast<uint32_t>(gMetadata.GetValue(GBSAGMeta::OFF_TASK_TABLE_OFFSET));
 
         if (coreIdx >= metadataCoreNum) {
             inactiveCore = true;
             taskLength = 0;
         } else {
             inactiveCore = false;
-            const uint32_t taskBase = metadataTaskTableOffset + coreIdx * metadataTaskWords;
             taskLength = metadataTaskNumPerCore + (coreIdx < metadataTailTaskNum ? 1 : 0);
+            if constexpr (deterministic) {
+                taskLength = detDqPlan.length;
+            }
         }
 
         inputSlotElements = static_cast<uint64_t>(AGGREGATE_M) * headDim;
@@ -351,6 +363,12 @@ private:
     __aicore__ inline void InitWorkspaceGlobalTensors(Params const& params)
     {
         gDq.SetGlobalBuffer((__gm__ float*)(params.workspace + workspaceLayout.dqBase));
+        if constexpr (deterministic) {
+            if (coreIdx < detDqPlan.cores) {
+                gDq.SetGlobalBuffer((__gm__ float*)(params.workspace + workspaceLayout.dqBase) +
+                                    detDqPlan.base[coreIdx]);
+            }
+        }
         gQPack.SetGlobalBuffer((__gm__ ElementInput*)(params.workspace + corePacketBase));
         gDoutPack.SetGlobalBuffer(
             (__gm__ ElementInput*)(params.workspace + corePacketBase + PACKET_DOUT_BASE_SLOT * inputSlotBytes));
@@ -405,7 +423,7 @@ private:
         EpilogueFAGOp sStmOp(resource);
         // Gather 使用输入类型，同一个 UB 临时区依次服务 Q 和 dOut。
         GBSAGGater<ElementInput> gatherOp(resource);
-        // dQ Pack 为 FP32，Scatter 通过 AtomicAdd 累加到原始 dQ workspace。
+        // dQ Pack 为 FP32，Scatter 按行归属写回 dQ workspace。
         GBSAGScateer<float> scatterOp(resource);
 #endif
 
@@ -426,7 +444,10 @@ private:
             // 其 (token, head) 行合入同一组聚合 Packet；qHead 内层循环取消，
             // curHeadIdx 固定为 qHeadBegin，Gather/LSE/Scatter 在 tile 内自行携带 head 偏移。
             const uint32_t qHeadBegin = curInfo.curKvHeadIdx * groupSize;
-            const uint32_t qBlockNum = (curInfo.qSeqlen + blockShapeX - 1) / blockShapeX;
+            // Arch22 tiling requires one token per Q block. Specialize deterministic packet
+            // indexing at compile time and keep the ordinary kernel's existing arithmetic.
+            const uint32_t qBlockNum =
+                deterministic ? curInfo.qSeqlen : (curInfo.qSeqlen + blockShapeX - 1) / blockShapeX;
             {
                 // kv2qIdx/rsvdBlockCount 按 KV head 编排；同一 GQA group 的 Q head
                 // 共享该行稀疏模式，因此这里不能使用 Q head 作为第一维索引。
@@ -443,12 +464,32 @@ private:
 
                 // kv2qIdx 的最后一维固定为 maxQSeqlen，不能再按 Q block 数取 stride。
                 // 当前稀疏kv块在 idx Tensor 中的起始地址
-                const uint64_t kvBlockIdxAddr = kvBlockCountIdx * maxQSeqlen;
+                uint64_t kvBlockIdxAddr = kvBlockCountIdx * maxQSeqlen;
+                if constexpr (deterministic) {
+                    // Under the bottom-right causal mask these leading rows cannot
+                    // see any key in this micro-tile. Their gradients are already zero.
+                    const int64_t firstQ =
+                        static_cast<int64_t>(curInfo.curKSeqIdx) + curInfo.qSeqlen - curInfo.kvSeqlen;
+                    int32_t skip = 0;
+                    while (skip < sparseBlockCount && gRsvdBlockIdx.GetValue(kvBlockIdxAddr + skip) < firstQ) {
+                        ++skip;
+                    }
+                    // Preserve packet boundaries and the original dK/dV summation order.
+                    if (skip < sparseBlockCount) {
+                        skip -= skip % GBSAG::GetQPacketTilesPerPacket(groupSize);
+                    }
+                    kvBlockIdxAddr += skip;
+                    sparseBlockCount -= skip;
+                }
 
                 // 当前参数描述一个 (batch, kvHead, kBlock) 对应的稀疏 Q block 索引行。
                 GBSAGAggregator::Params aggregateParams(gRsvdBlockIdx, kvBlockIdxAddr, sparseBlockCount, qBlockNum,
-                                                        blockShapeX, curInfo.qSeqlen, groupSize);
-                aggregateOp.Init(aggregateParams);
+                                                        deterministic ? 1U : blockShapeX, curInfo.qSeqlen, groupSize);
+                if constexpr (deterministic) {
+                    aggregateOp.InitDeterministic(aggregateParams);
+                } else {
+                    aggregateOp.Init(aggregateParams);
+                }
 
                 // 一次聚合128行的Q行, 即将kv对应的Q再进行128切分循环
                 // packetCount：ceilDiv(packet_q, 128)
@@ -670,11 +711,18 @@ private:
                                          uint32_t maxKvSeqlen, uint32_t blockShapeY, uint32_t basicKVBlockSize,
                                          uint32_t inputLayout, uint32_t coreIdx, TaskInfo& taskInfo)
     {
-        const uint32_t taskBase = static_cast<uint32_t>(gMetadata.GetValue(GBSAGMeta::OFF_TASK_TABLE_OFFSET)) +
-                                  coreIdx * static_cast<uint32_t>(gMetadata.GetValue(GBSAGMeta::OFF_TASK_WORDS));
-        taskInfo.curBatchIdx = static_cast<uint32_t>(gMetadata.GetValue(taskBase + GBSAGMeta::TASK_BEGIN_BATCH));
-        taskInfo.curKvHeadIdx = static_cast<uint32_t>(gMetadata.GetValue(taskBase + GBSAGMeta::TASK_BEGIN_KV_HEAD));
-        taskInfo.curKSeqIdx = static_cast<uint32_t>(gMetadata.GetValue(taskBase + GBSAGMeta::TASK_BEGIN_KV_SEQ_OFFSET));
+        if constexpr (deterministic) {
+            taskInfo.curBatchIdx = detDqPlan.batch;
+            taskInfo.curKvHeadIdx = detDqPlan.head;
+            taskInfo.curKSeqIdx = detDqPlan.kvStart;
+        } else {
+            const uint32_t taskBase = static_cast<uint32_t>(gMetadata.GetValue(GBSAGMeta::OFF_TASK_TABLE_OFFSET)) +
+                                      coreIdx * static_cast<uint32_t>(gMetadata.GetValue(GBSAGMeta::OFF_TASK_WORDS));
+            taskInfo.curBatchIdx = static_cast<uint32_t>(gMetadata.GetValue(taskBase + GBSAGMeta::TASK_BEGIN_BATCH));
+            taskInfo.curKvHeadIdx = static_cast<uint32_t>(gMetadata.GetValue(taskBase + GBSAGMeta::TASK_BEGIN_KV_HEAD));
+            taskInfo.curKSeqIdx =
+                static_cast<uint32_t>(gMetadata.GetValue(taskBase + GBSAGMeta::TASK_BEGIN_KV_SEQ_OFFSET));
+        }
         if (inputLayout == 0) {
             // TND 契约：cuSeqLengthsQ/Kv 必传（host 已校验），长度取前缀和差分；
             // 种子偏移 = cuSeq[b]（与差分同源，零额外 GM 读），替代原 KTask.preQ/preKv。
@@ -737,7 +785,7 @@ private:
     {
         CopyKTaskState(cur, next);
         bool nextBatch = false;
-        if (inputLayout == 0) {
+        if (inputLayout == 0 && !deterministic) {
             if (cur.curKvHeadIdx + 1 < kvHeads) {
                 next.curKvHeadIdx++;
             } else {
@@ -762,6 +810,13 @@ private:
             next.curKSeqIdx = 0;
             if (inputLayout == 0) {
                 next.qBatchBaseOffset += static_cast<uint64_t>(cur.qSeqlen) * numHeads * headDim;
+                // A moved cut may span batches with no KV tasks but nonempty Q.
+                while (deterministic &&
+                       gCuSeqLengthsKv.GetValue(next.curBatchIdx + 1) == gCuSeqLengthsKv.GetValue(next.curBatchIdx)) {
+                    ++next.curBatchIdx;
+                    next.qBatchBaseOffset =
+                        static_cast<uint64_t>(gCuSeqLengthsQ.GetValue(next.curBatchIdx)) * numHeads * headDim;
+                }
                 next.kvBatchBaseOffset += cur.kvSeqlen;
                 next.qSeqlen =
                     static_cast<uint32_t>(gCuSeqLengthsQ.GetValue(next.curBatchIdx + NEXT_SEQUENCE_INDEX_OFFSET) -
@@ -945,7 +1000,7 @@ private:
 
 #ifdef __DAV_C220_VEC__
     /**
-     * @brief 将连续 dQ Packet 通过 FP32 AtomicAdd 恢复到原始 Q 行。
+     * @brief 将连续 dQ Packet 写回对应的 Q 行。
      * @param curInfo 当前 K task 的 batch 和序列状态。
      * @param qHead 当前 Q head 索引。
      * @param pingpongFlag 当前 Packet 双缓冲槽编号。
@@ -956,10 +1011,18 @@ private:
                                            const QPacket& packet, GBSAGScateer<float>& scatterOp)
     {
         const uint32_t tileRows = GBSAG::GetQPacketTileRows(groupSize);
+        uint32_t scatterLayout = inputLayout;
+        uint64_t offset = 0;
+        if constexpr (deterministic) {
+            // Shared and private slots use the same ordered AIV additions.
+            // Only shared TND and single-group TND use token-major storage.
+            scatterLayout = inputLayout == 0 && kvHeads == 1 ? 0 : 1;
+            offset = detDqPlan.begin[coreIdx];
+        }
         typename GBSAGScateer<float>::Params scatterParams(
             gDq, gDqPack[pingpongFlag * dqSlotElements], curInfo.qBatchBaseOffset, qHead, numHeads,
-            inputLayout == 0 ? curInfo.qSeqlen : maxQSeqlen, headDim, inputLayout, tileRows);
-        scatterOp.Scatter(scatterParams, packet, true);
+            inputLayout == 0 ? curInfo.qSeqlen : maxQSeqlen, headDim, scatterLayout, tileRows);
+        scatterOp.Scatter<deterministic>(scatterParams, packet, true, offset);
     }
 #endif
 
@@ -986,7 +1049,7 @@ private:
 
         PostParams postParams(params.dq, params.dk, params.dv, gDqGm, gDkGm, gDvGm, params.tiling, params.cuSeqLengthsQ,
                               params.cuSeqLengthsKv);
-        EpilogueFAGPost vecPost(postParams);
+        EpilogueFAGPost vecPost(postParams, detDqPlan);
         vecPost();
     }
 
@@ -997,7 +1060,11 @@ private:
         GM_ADDR gDvWrkGm = params.workspace + workspaceLayout.dvBase;
 
         PreParams preParms(gDqWrkGm, gDkWrkGm, gDvWrkGm, params.tiling);
-        EpilogueFAGPre vecPre(preParms);
+        uint64_t elements = 0;
+        if constexpr (deterministic) {
+            elements = detDqPlan.elements;
+        }
+        EpilogueFAGPre vecPre(preParms, elements, deterministic);
         vecPre();
     }
 
@@ -1027,6 +1094,7 @@ private:
     uint32_t metadataTaskNumPerCore = 0;
     uint32_t metadataTailTaskNum = 0;
     bool inactiveCore = false;
+    DqPlan<deterministic> detDqPlan;
     uint32_t maskQBlockNum;  // 最大 Q 序列对应的稀疏 Q block 数量。
     uint32_t maskKvBlockNum; // 最大 KV 序列对应的稀疏 KV block 数量。
     TaskInfo taskInfo[2];    // K task 推进使用的双缓冲状态。

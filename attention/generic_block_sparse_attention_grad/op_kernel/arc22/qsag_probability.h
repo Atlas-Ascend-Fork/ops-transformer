@@ -10,7 +10,7 @@
 #ifndef ATTENTION_QSAG_PROBABILITY_ARCH22_H
 #define ATTENTION_QSAG_PROBABILITY_ARCH22_H
 
-#include "kernel_operator.h"
+#include "qsag_common_arch22.h"
 
 namespace QSAG {
 using namespace AscendC;
@@ -19,8 +19,6 @@ using namespace AscendC;
 constexpr uint32_t VEC_CHUNK_ROWS = 32;
 // Brcb / lse di 广播的 block 元素个数（32B / sizeof(float)）
 constexpr uint32_t VEC_BLOCK_ELEMENTS = 8;
-// vector 单次指令最大元素个数（256B / sizeof(float)）
-constexpr uint32_t VEC_ROW_SEGMENT = 64;
 
 /*
  * 概率梯度计算（arch22 标准 vector 版，替代 A5 的 VF 版）：
@@ -29,39 +27,48 @@ constexpr uint32_t VEC_ROW_SEGMENT = 64;
  *   grad  = (grad - di) * score
  * 之后把 [count, width) 区间的 score / grad 置 0（被 mask 屏蔽的位置不参与梯度）。
  * score / grad 在 caller 侧已按行连续排布（行步长 = width）。
- * lse / di 每行一个元素，按 8 个 block（32B）对齐排列（由 Brcb 展开）。
+ * lse / di 每行占一个 32B 块。普通模式在此逐行广播，确定性模式已在缓存时完成广播。
  */
-template <typename T>
+template <bool deterministic, typename T>
 __aicore__ inline void ProbabilityGradRows(LocalTensor<T> score, LocalTensor<T> grad, LocalTensor<T> lse,
                                            LocalTensor<T> di, LocalTensor<float> lseBrcb, LocalTensor<float> diBrcb,
-                                           float scale, uint32_t width, uint32_t rows, uint32_t validRows,
-                                           uint32_t count)
+                                           float scale, uint32_t width, uint32_t validRows, uint32_t count)
 {
-    // 1) score = score * scale
-    // 同 PIPE_V 内的向量指令按发射顺序完成且硬件保证依赖，无需 PipeBarrier。
-    Muls(score, score, scale, validRows * width);
-    // 2) 逐段：score = exp(score - lse); grad = (grad - di) * score
-    //
-    // lse/di 每行只占 32B 块的首元素（其余 7 个为 padding 0）。向量指令的一个
-    // repeat 覆盖 256B（8 个 32B block），BinaryRepeatParams 的 src1BlkStride=0
-    // 只会重复读取 src1 的首个 32B block——若该 block 是
-    // [lse, 0, 0, 0, 0, 0, 0, 0]，则只有前 8 个元素减到 lse，其余元素减 0。
-    // 因此先用 Brcb 把标量展开成 8 个相同值，再让 repeat 复用同一 block。
-    // width = ktile ∈ {64,128,256}，恒为 VEC_ROW_SEGMENT 的倍数，统一走 repeat 模式：
-    // 每行一条指令，repeat 在行内步进 8 block（64 fp32），lse/di 广播块 rep 步进 0 复用。
-    const BinaryRepeatParams broadcastParams{1, 1, 0, 8, 8, 0};
-    const BinaryRepeatParams elementwiseParams{1, 1, 1, 8, 8, 8};
-    const uint32_t repeats = width / VEC_ROW_SEGMENT;
-    for (uint32_t r = 0; r < validRows; ++r) {
-        Brcb(lseBrcb, lse[r * VEC_BLOCK_ELEMENTS], 1, BrcbRepeatParams(1, 1));
-        Brcb(diBrcb, di[r * VEC_BLOCK_ELEMENTS], 1, BrcbRepeatParams(1, 1));
-        const uint32_t offset = r * width;
-        Sub(score[offset], score[offset], lseBrcb, VEC_ROW_SEGMENT, repeats, broadcastParams);
-        Exp(score[offset], score[offset], VEC_ROW_SEGMENT, repeats, {1, 1, 8, 8});
-        Sub(grad[offset], grad[offset], diBrcb, VEC_ROW_SEGMENT, repeats, broadcastParams);
-        Mul(grad[offset], grad[offset], score[offset], VEC_ROW_SEGMENT, repeats, elementwiseParams);
+    if (deterministic && validRows == 0) {
+        return;
     }
-    // 3) 把被 mask 屏蔽的区域 [count, width) 置 0
+    Muls(score, score, scale, validRows * width);
+    if constexpr (deterministic) {
+        const uint8_t stride = width / VEC_BLOCK_ELEMENTS;
+        const BinaryRepeatParams broadcast{1, 1, 0, stride, stride, 1};
+        for (uint32_t col = 0; col < width; col += VEC_ROW_SEGMENT) {
+            Sub(score[col], score[col], lse, VEC_ROW_SEGMENT, validRows, broadcast);
+            Sub(grad[col], grad[col], di, VEC_ROW_SEGMENT, validRows, broadcast);
+        }
+        Exp(score, score, validRows * width);
+        Mul(grad, grad, score, validRows * width);
+    } else {
+        // lse/di 每行只占 32B 块的首元素（其余 7 个为 padding 0）。向量指令的一个
+        // repeat 覆盖 256B（8 个 32B block），BinaryRepeatParams 的 src1BlkStride=0
+        // 只会重复读取 src1 的首个 32B block——若该 block 是
+        // [lse, 0, 0, 0, 0, 0, 0, 0]，则只有前 8 个元素减到 lse，其余元素减 0。
+        // 因此先用 Brcb 把标量展开成 8 个相同值，再让 repeat 复用同一 block。
+        // width = ktile ∈ {64,128,256}，恒为 VEC_ROW_SEGMENT 的倍数，统一走 repeat 模式：
+        // 每行一条指令，repeat 在行内步进 8 block（64 fp32），lse/di 广播块 rep 步进 0 复用。
+        const BinaryRepeatParams broadcastParams{1, 1, 0, 8, 8, 0};
+        const BinaryRepeatParams elementwiseParams{1, 1, 1, 8, 8, 8};
+        const uint32_t repeats = width / VEC_ROW_SEGMENT;
+        for (uint32_t r = 0; r < validRows; ++r) {
+            Brcb(lseBrcb, lse[r * VEC_BLOCK_ELEMENTS], 1, BrcbRepeatParams(1, 1));
+            Brcb(diBrcb, di[r * VEC_BLOCK_ELEMENTS], 1, BrcbRepeatParams(1, 1));
+            const uint32_t offset = r * width;
+            Sub(score[offset], score[offset], lseBrcb, VEC_ROW_SEGMENT, repeats, broadcastParams);
+            Exp(score[offset], score[offset], VEC_ROW_SEGMENT, repeats, {1, 1, 8, 8});
+            Sub(grad[offset], grad[offset], diBrcb, VEC_ROW_SEGMENT, repeats, broadcastParams);
+            Mul(grad[offset], grad[offset], score[offset], VEC_ROW_SEGMENT, repeats, elementwiseParams);
+        }
+    }
+    // 两种模式都将被 mask 屏蔽的区域 [count, width) 置 0。
     if (count < width) {
         // 段1：数组版（BIT 模式），一次覆盖 [count对齐到8, 下一个8对齐点)
         uint32_t z0 = count / VEC_BLOCK_ELEMENTS * VEC_BLOCK_ELEMENTS;

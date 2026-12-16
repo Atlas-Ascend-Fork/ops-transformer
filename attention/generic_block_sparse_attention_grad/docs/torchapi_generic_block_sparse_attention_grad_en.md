@@ -237,9 +237,10 @@ Both the `generic_block_sparse_attention_grad` and `generic_block_sparse_attenti
 | :------- | :------- | :-------- | :----------------------- | :------- | :------- | :-------------- |
 | metadata | Tensor | Required | Core partitioning and load balancing data of the main operator | int32 | ND | `(metaSize,)` |
 
-Where:
+The length of `metadata` depends on the product.
+
 <!-- npu="950" id7 -->
-- <term>Ascend 950PR&950DT products</term>
+- <term>Ascend 950PR&950DT products</term>: Calculate `metaSize` using the following formula.
 
     $$
     metaSize = 80 + B \times N1 \times J \times 4,\quad J = \lceil max\_seqlen\_kv / blockShapeY \rceil
@@ -248,7 +249,7 @@ Where:
 <!-- end id7 -->
 
 <!-- npu="A3,910b" id8 -->
-- <term>Atlas A3 products</term>, <term>Atlas A2 products</term>:
+- <term>Atlas A3 products</term> and <term>Atlas A2 products</term>: `metaSize` is fixed.
 
     $$
     metaSize = 198
@@ -270,12 +271,19 @@ Where:
 
 ## Constraints
 
-- Deterministic computation: defaults to non-deterministic. On Ascend 950 (A5 / arch35), deterministic mode can be enabled via the deterministic switch; when layoutSparsePattern=1, Q indices within a single KV block must be unique. arch22 is not supported yet.
-
 **`layout_sparse_pattern=1`:**
 
 - Requires `residual_block_mode=0` and `mask_mode=1`; `is_consistent_topk` supports False and True. You must first call `generic_block_sparse_attention_grad_metadata` to generate `metadata`; the `layout_sparse_pattern`, `residual_block_mode`, and `is_consistent_topk` of the two calls must be consistent.
-- Softmax LSE: TND is `(T1,N1,1)`, BNSD is `(B,N1,S1,1)`; for BSND, GSAG on A5 must be `(B,N1,S1,1)`, and GSAG on A2/A3 is `(B,S1,N1,1)`.
+- The Softmax LSE shape is `(T1,N1,1)` for `TND` and `(B,N1,S1,1)` for `BNSD`.
+
+<!-- npu="950" id13 -->
+- <term>Ascend 950PR&950DT products</term>: The Softmax LSE shape for `BSND` is `(B,N1,S1,1)`.
+<!-- end id13 -->
+
+<!-- npu="A3,910b" id14 -->
+- <term>Atlas A3 products</term> and <term>Atlas A2 products</term>: The Softmax LSE shape for `BSND` is `(B,S1,N1,1)`.
+<!-- end id14 -->
+
 - `softmax_scale` must be a finite value representable in float32 (not NaN/Inf, and still finite after casting to float).
 - `max_seqlen_q`/`max_seqlen_kv` can be omitted and are inferred by the Torch extension; when explicitly passed, they must be ≥0, and must satisfy `J=ceilDiv(max_seqlen_kv, block_y)` and `maxS1≥max_seqlen_q`.
 
@@ -558,12 +566,11 @@ In data constraints, common fields are defined as follows:
     </table>
 
 <!-- npu="A3,910b" id9 -->
-  - <term>Atlas A3 products</term>, <term>Atlas A2 products</term>:
-    metadata length ≥ 198.
+  - <term>Atlas A3 products</term> and <term>Atlas A2 products</term>: `metadata` must contain at least 198 INT32 elements.
 <!-- end id9 -->
 
 <!-- npu="950" id10 -->
-  - <term>Ascend 950PR&950DT products</term>: metadata length ≥ 80+B×N1×J×4.
+  - <term>Ascend 950PR&950DT products</term>: `metadata` must contain at least `80 + B * N1 * J * 4` INT32 elements.
 <!-- end id10 -->
 
 #### Mask Parameter Group
@@ -584,18 +591,39 @@ mask_mode parameter description:
 
 - `softmax_precision` currently only supports 0.
 
+## Deterministic Computation
+
+- Computation is non-deterministic by default. Call `torch.use_deterministic_algorithms(True)` before invoking the operator to enable deterministic computation. Call `torch.use_deterministic_algorithms(False)` to disable it.
+- For MSA (kv2q), set `layout_sparse_pattern=1`, `residual_block_mode=0`, and `mask_mode=1`. Generate `metadata` with `generic_block_sparse_attention_grad_metadata` before calling the gradient operator.
+- For QSA (q2kv), set `layout_sparse_pattern=0` and `residual_block_mode=1`. Set `mask_mode` to 0 or 1. Pass `None` for both `metadata` and `attn_mask`.
+
+<!-- npu="950" id11 -->
+- <term>Ascend 950PR&950DT products</term>: Deterministic computation requires unique Q indices within each KV block when `layout_sparse_pattern=1`.
+<!-- end id11 -->
+
+<!-- npu="A3,910b" id12 -->
+- <term>Atlas A3 products</term> and <term>Atlas A2 products</term>: In deterministic MSA (kv2q), each occurrence of a repeated Q index contributes to the gradient.
+<!-- end id12 -->
+
 ## Example
+
+The example runs in non-deterministic mode by default. Pass `--deterministic` to enable deterministic computation.
 
 - The following example demonstrates the joint call of the `generic_block_sparse_attention_grad_metadata` API and the main operator when `layout_sparse_pattern=1` (BNSD). When `layout_sparse_pattern=0`, the `generic_block_sparse_attention_grad_metadata` API is not called; see "Constraints" for parameter restrictions.
 
   ```python
+  import argparse
   import math
   import torch
   import torch_npu
   import cann_ops_transformer
   from cann_ops_transformer.ops.generic_block_sparse_attention_grad import MaskMode, ResidualBlockMode
 
+  parser = argparse.ArgumentParser()
+  parser.add_argument("--deterministic", action="store_true")
+  args = parser.parse_args()
   torch_npu.npu.set_device(0)
+  torch.use_deterministic_algorithms(args.deterministic)
 
   B, N1, N2, S1, S2, D = 1, 1, 1, 128, 128, 128
   block_x, block_y = 1, 128

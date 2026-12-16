@@ -331,7 +331,7 @@
     <td>✓</td>
     <td>✗</td>
     <td>AI Core</td>
-    <td>通用块稀疏注意力反向算子，依据rsvdBlockIdx/rsvdBlockCount在被选中的Q块上计算并传播梯度。</td>
+    <td>计算块稀疏注意力的梯度，支持按KV块选择Q或按Q选择KV块。</td>
   </tr>
   <tr>
     <td>attention</td>
@@ -341,7 +341,7 @@
     <td>✓</td>
     <td>✗</td>
     <td>AI CPU</td>
-    <td>generic_block_sparse_attention_grad算子的前置算子，用于计算generic_block_sparse_attention_grad的负载均衡。</td>
+    <td>仅在layoutSparsePattern=1时为generic_block_sparse_attention_grad生成分核与负载均衡信息。</td>
   </tr>
   <tr>
     <td>attention</td>

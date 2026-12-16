@@ -10,7 +10,7 @@
 
 /*!
  * \file test_qsag_arch22_tiling.cpp
- * \brief QSAG on DAV_2201: the tiling template is selected and emits keys 200 (BF16) / 201 (FP16).
+ * \brief QSAG on DAV_2201: verify template selection for both input types.
  */
 
 #include <cstdint>
@@ -21,6 +21,7 @@
 
 #include "tiling_case_executor.h"
 #include "tiling_context_faker.h"
+#include "attention/generic_block_sparse_attention_grad/op_kernel/arc22/gbsag_template_tiling_key.h"
 #include "attention/generic_block_sparse_attention_grad/op_host/generic_block_sparse_attention_grad_tiling.h"
 
 namespace {
@@ -34,9 +35,8 @@ constexpr int64_t kTopK = 4;
 constexpr int64_t kQcap = kSq;
 constexpr float kScale = 0.125f;
 
-// QSAG tiling keys: BF16 -> 200, FP16 -> 201.
-constexpr uint64_t kTilingKeyBf16 = 200UL;
-constexpr uint64_t kTilingKeyFp16 = 201UL;
+const uint64_t kTilingKeyBf16 = GET_TPL_TILING_KEY(false, false, true, 0);
+const uint64_t kTilingKeyFp16 = GET_TPL_TILING_KEY(false, false, false, 0);
 
 using TensorDescription = gert::TilingContextPara::TensorDescription;
 using OpAttr = gert::TilingContextPara::OpAttr;
@@ -148,27 +148,29 @@ void RunTilingCase(const std::string& layout, ge::DataType dtype, uint64_t expec
                                               MakeOutputs(layout, dtype, nq, nk, headDim),
                                               MakeAttrs(layout, blockShape), &compileInfo, "Ascend910B", 40, 196608);
     ExecuteTestCase(tilingContextPara, ge::GRAPH_SUCCESS, expectedTilingKey);
+    tilingContextPara.deterministicInfo_ = 1;
+    ExecuteTestCase(tilingContextPara, ge::GRAPH_SUCCESS, GET_TPL_TILING_KEY(true, false, dtype == ge::DT_BF16, 0));
 }
 } // namespace
 
 class QsagArch22TilingTest : public testing::Test {};
 
-TEST_F(QsagArch22TilingTest, tnd_fp16_maps_to_key_201)
+TEST_F(QsagArch22TilingTest, tnd_fp16_template_key)
 {
     RunTilingCase("TND", ge::DT_FLOAT16, kTilingKeyFp16);
 }
 
-TEST_F(QsagArch22TilingTest, tnd_bf16_maps_to_key_200)
+TEST_F(QsagArch22TilingTest, tnd_bf16_template_key)
 {
     RunTilingCase("TND", ge::DT_BF16, kTilingKeyBf16);
 }
 
-TEST_F(QsagArch22TilingTest, bnsd_fp16_maps_to_key_201)
+TEST_F(QsagArch22TilingTest, bnsd_fp16_template_key)
 {
     RunTilingCase("BNSD", ge::DT_FLOAT16, kTilingKeyFp16);
 }
 
-TEST_F(QsagArch22TilingTest, bsnd_bf16_maps_to_key_200)
+TEST_F(QsagArch22TilingTest, bsnd_bf16_template_key)
 {
     RunTilingCase("BSND", ge::DT_BF16, kTilingKeyBf16);
 }
@@ -227,7 +229,9 @@ TEST_F(QsagArch22TilingTest, legacy_layout_one_falls_back_to_gbsag)
 {
     optiling::GenericBlockSparseAttentionGradCompileInfo compileInfo;
     std::vector<int32_t> metadata(198, 0);
-    for (const auto& layout : {std::string("BNSD"), std::string("BSND")}) {
+    const std::vector<std::string> layouts{"TND", "BNSD", "BSND"};
+    for (size_t i = 0; i < layouts.size(); ++i) {
+        const auto& layout = layouts[i];
         for (auto dtype : {ge::DT_FLOAT16, ge::DT_BF16}) {
             auto inputs = MakeInputs(layout, dtype, kNq, kNk, 128);
             inputs[6] = TensorDescription(MakeShape({kBatch, kNk, 1, kSq}), ge::DT_INT32, ge::FORMAT_ND);
@@ -239,8 +243,11 @@ TEST_F(QsagArch22TilingTest, legacy_layout_one_falls_back_to_gbsag)
             gert::TilingContextPara context("GenericBlockSparseAttentionGrad", inputs,
                                             MakeOutputs(layout, dtype, kNq, kNk, 128), attrs, &compileInfo,
                                             "Ascend910B", 40, 196608);
-            const uint64_t expectedKey = (dtype == ge::DT_BF16 ? 110 : 100) + (layout == "BNSD" ? 1 : 2);
-            ExecuteTestCase(context, ge::GRAPH_SUCCESS, expectedKey);
+            for (bool deterministic : {false, true}) {
+                context.deterministicInfo_ = deterministic;
+                ExecuteTestCase(context, ge::GRAPH_SUCCESS,
+                                GET_TPL_TILING_KEY(deterministic, true, dtype == ge::DT_BF16, i));
+            }
         }
     }
 }

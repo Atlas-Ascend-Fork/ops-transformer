@@ -19,6 +19,7 @@
 #include "../../../attn_infra/arch/gbsag_resource.hpp"
 #include "../../../attn_infra/epilogue/gbsag_epilogue_dispatch_policy.hpp"
 #include "kernel_operator.h"
+#include "gbsag_deterministic_dq.h"
 
 using namespace AscendC;
 
@@ -31,8 +32,21 @@ struct ShapeBnsd {
     uint64_t d;
 };
 
-template <uint32_t INPUT_LAYOUT, typename OutputDtype_, typename UpdateType_, typename InputType_>
-class BlockPost {
+template <bool Deterministic>
+struct DqReduction {};
+
+template <>
+struct DqReduction<true> {
+    GlobalTensor<float> detDqWorkSpaceGm;
+    LocalTensor<float> reduceTemp;
+    const GBSAG::DeterministicDqPlan* detDqPlan;
+    uint64_t maskBatch = static_cast<uint64_t>(-1);
+    uint64_t maskQRows = 0;
+    uint64_t maskedPrefix = 0;
+};
+
+template <uint32_t INPUT_LAYOUT, typename OutputDtype_, typename UpdateType_, typename InputType_, bool deterministic>
+class BlockPost : private DqReduction<deterministic> {
 public:
     using DispatchPolicy = EpilogueAtlasA2FAGPre;
     using ArchTag = typename DispatchPolicy::ArchTag;
@@ -114,8 +128,42 @@ public:
     uint64_t s2 = 0;
     uint64_t d = 0;
 
-    __aicore__ inline BlockPost(Params const& params)
+    // Charge one unit for writing each output element and one for each partial read.
+    // Both interval endpoints are ordered, so a single sweep locates a work boundary.
+    __aicore__ inline uint64_t DqBoundary(uint32_t core, uint64_t total) const
     {
+        const auto& plan = *this->detDqPlan;
+        uint64_t work = (total + plan.elements) * core / usedCoreNum;
+        uint64_t pos = 0;
+        uint32_t start = 0;
+        uint32_t stop = 0;
+        while (pos < total) {
+            while (start < plan.cores && plan.begin[start] <= pos) {
+                ++start;
+            }
+            while (stop < plan.cores && plan.end[stop] <= pos) {
+                ++stop;
+            }
+            uint64_t next = start < plan.cores ? plan.begin[start] : total;
+            if (stop < plan.cores && plan.end[stop] < next) {
+                next = plan.end[stop];
+            }
+            const uint32_t weight = 1 + start - stop;
+            const uint64_t cost = (next - pos) * weight;
+            if (work <= cost) {
+                return (pos + work / weight) / d;
+            }
+            work -= cost;
+            pos = next;
+        }
+        return total / d;
+    }
+
+    __aicore__ inline BlockPost(Params const& params, const GBSAG::DqPlan<deterministic>& plan)
+    {
+        if constexpr (deterministic) {
+            this->detDqPlan = &plan;
+        }
         cBlockIdx = GetBlockIdx();
         __gm__ GenericBlockSparseAttentionGradTilingData* tilingData =
             reinterpret_cast<__gm__ GenericBlockSparseAttentionGradTilingData*>(params.tilingData);
@@ -131,6 +179,9 @@ public:
         s2 = tilingData->maxKvSeqlen;
         d = tilingData->headDim;
         scaleValue = tilingData->scaleValue;
+        if constexpr (deterministic) {
+            this->detDqWorkSpaceGm.SetGlobalBuffer((__gm__ float*)params.dqWrk);
+        }
         ubBaseSize = tilingData->postUbBaseSize / BUFFER_NUM * BUFFER_NUM / WORKSPACE_NUM_ALIGN * WORKSPACE_NUM_ALIGN;
 
         uint64_t qPostSize = tilingData->dqSize / d;
@@ -159,6 +210,11 @@ public:
         computeS1 = cBlockIdx == usedCoreNum - 1 ? (qPostTailNum + qPostBlockEeachCore) :
                                                    qPostBlockEeachCore; // 当前核需要计算的dq的行数
         dqOffset = ((uint64_t)cBlockIdx) * qPostBlockNumEeachCore;      // 当前核dq的偏移元素个数
+        if constexpr (deterministic) {
+            const uint64_t first = DqBoundary(cBlockIdx, tilingData->dqSize);
+            computeS1 = DqBoundary(cBlockIdx + 1, tilingData->dqSize) - first;
+            dqOffset = first * d;
+        }
         computeS2 = cBlockIdx == usedCoreNum - 1 ? (kvPostBlockEeachCore + kvPostTailNum) :
                                                    kvPostBlockEeachCore; // 当前核需要计算的dkv的行数
         dkvOffset = ((uint64_t)cBlockIdx) * kvPostBlockNumEeachCore;     // 当前核dkv的偏移元素个数
@@ -168,7 +224,7 @@ public:
         dvWorkSpaceGm.SetGlobalBuffer((__gm__ float*)params.dvWrk + dkvOffset);
 
         if constexpr (INPUT_LAYOUT == TND) {
-            dqGm.SetGlobalBuffer((__gm__ OutputDtype_*)params.dq + dqOffset);
+            dqGm.SetGlobalBuffer((__gm__ OutputDtype_*)params.dq + (deterministic && n2 > 1 ? 0 : dqOffset));
             dkGm.SetGlobalBuffer((__gm__ OutputDtype_*)params.dk + dkvOffset);
             dvGm.SetGlobalBuffer((__gm__ OutputDtype_*)params.dv + dkvOffset);
         } else if constexpr (INPUT_LAYOUT == BNSD || INPUT_LAYOUT == BSND) {
@@ -178,6 +234,11 @@ public:
         }
 
         ubBasePreBufferSize = ubBaseSize / BUFFER_NUM / BASE_BLOCK_BYTE * BASE_BLOCK_BYTE; // double buffer
+        if constexpr (deterministic) {
+            // Two input/output pairs plus one FP32 reduction staging buffer.
+            ubBasePreBufferSize = ubBasePreBufferSize * 3 / 4 / BASE_BLOCK_BYTE * BASE_BLOCK_BYTE;
+            this->reduceTemp = resource.ubBuf.template GetBufferByByte<float>(ubBasePreBufferSize * 3 * BUFFER_NUM);
+        }
         for (uint64_t i = 0; i < BUFFER_NUM; i++) {
             input[i] = resource.ubBuf.template GetBufferByByte<float>(ubBasePreBufferSize * 3 * i);
             output[i] = resource.ubBuf.template GetBufferByByte<OutputDtype_>(ubBasePreBufferSize * 2 +
@@ -189,6 +250,14 @@ public:
             b, n1, s1, d
         };
         InitIndex(dqOffset, curS1Idx, cuSeqQ, curBatch1, curN1Idx, curS1Idx, qShape);
+        if constexpr (INPUT_LAYOUT == BSND) {
+            if constexpr (deterministic) {
+                // The private dQ intervals use canonical BNSD row order.
+                curBatch1 = dqOffset / (n1 * s1 * d);
+                curN1Idx = (dqOffset / (s1 * d)) % n1;
+                curS1Idx = (dqOffset / d) % s1;
+            }
+        }
         struct ShapeBnsd kvShape {
             b, n2, s2, d
         };
@@ -285,25 +354,27 @@ public:
         uint64_t& bIdx = (qkvFlag > 0) ? curBatch1 : curBatch2;
 
         // 要兼容BNSD没有seqList的情况，得从tiling传个参数过来
-        uint64_t curS = s;
+        uint64_t curS = INPUT_LAYOUT == TND ? GetSeqLen(cuS, bIdx) : s;
         uint64_t count = 0;
 
         if constexpr (INPUT_LAYOUT == BSND) {
-            while (leftNburst > 0) {
-                Copy2Out(1, output, dstOffset, qkvFlag);
-                dstOffset += d;
-                --leftNburst;
-                ++nIdx;
-                if (nIdx == n) {
-                    nIdx = 0;
-                    ++sIdx;
-                    if (sIdx == s) {
-                        sIdx = 0;
-                        ++bIdx;
+            if (!(deterministic && qkvFlag == DQ)) {
+                while (leftNburst > 0) {
+                    Copy2Out(1, output, dstOffset, qkvFlag);
+                    dstOffset += d;
+                    --leftNburst;
+                    ++nIdx;
+                    if (nIdx == n) {
+                        nIdx = 0;
+                        ++sIdx;
+                        if (sIdx == s) {
+                            sIdx = 0;
+                            ++bIdx;
+                        }
                     }
                 }
+                return;
             }
-            return;
         }
 
         while (leftNburst > 0) { // 当前leftNburst 搬运量不会到下一个n
@@ -311,7 +382,9 @@ public:
             count++;
             if (curS - sIdx < leftNburst) { // 需要借N或借B
                 curNburst = curS - sIdx;
-                Copy2Out(curNburst, output, dstOffset, qkvFlag);
+                if (INPUT_LAYOUT != TND || curNburst != 0) {
+                    Copy2Out(curNburst, output, dstOffset, qkvFlag);
+                }
                 leftNburst = leftNburst - curNburst;
                 sIdx = 0;
                 if (nIdx < n - 1) { // 需要借N
@@ -371,7 +444,63 @@ public:
         DataCopyExtParams copyParams{static_cast<uint16_t>(sCount), static_cast<uint32_t>(d * sizeof(OutputDtype_)), 0,
                                      static_cast<uint32_t>(transpseStride / BASE_BLOCK_BYTE),
                                      0}; // 结构体DataCopyExtParams最后一个参数是rsv保留位
+        // Private dQ spans multiple token-major rows. The destination stride is in bytes.
+        if constexpr (deterministic && (INPUT_LAYOUT == TND || INPUT_LAYOUT == BSND)) {
+            if (qkvFlag == DQ) {
+                copyParams.dstStride = static_cast<uint32_t>((n1 - 1) * d * sizeof(OutputDtype_));
+            }
+        }
         DataCopyPad(outGm[outOffset], output[srcOffset], copyParams);
+    }
+
+    __aicore__ inline void ReduceDq(LocalTensor<float> accum, uint64_t offset, uint32_t count)
+    {
+        const auto& plan = *this->detDqPlan;
+        if constexpr (INPUT_LAYOUT == TND) {
+            if (n2 > 1) {
+                if (this->maskBatch != curBatch1) {
+                    this->maskBatch = curBatch1;
+                    this->maskQRows = GetSeqLen(cuSeqQ, curBatch1);
+                    const uint64_t kvRows = GetSeqLen(cuSeqKv, curBatch1);
+                    this->maskedPrefix = this->maskQRows > kvRows ? this->maskQRows - kvRows : 0;
+                }
+                // In a bottom-right causal mask these rows cannot see any K.
+                // Keep the original reduction when a chunk crosses a head boundary.
+                if (curS1Idx < this->maskedPrefix && count <= (this->maskQRows - curS1Idx) * d) {
+                    uint64_t zeroCount = (this->maskedPrefix - curS1Idx) * d;
+                    zeroCount = zeroCount < count ? zeroCount : count;
+                    Duplicate(accum, 0.0f, static_cast<uint32_t>(zeroCount));
+                    AscendC::PipeBarrier<PIPE_V>();
+                    if (zeroCount == count) {
+                        // Preserve the output-buffer reuse dependency even without a DMA read.
+                        set_flag(PIPE_MTE2, PIPE_V, EVENT_ID2);
+                        wait_flag(PIPE_MTE2, PIPE_V, EVENT_ID2);
+                        return;
+                    }
+                    accum = accum[zeroCount];
+                    offset += zeroCount;
+                    count -= static_cast<uint32_t>(zeroCount);
+                }
+            }
+        }
+        Duplicate(accum, 0.0f, count);
+        AscendC::PipeBarrier<PIPE_V>();
+        for (uint32_t core = 0; core < plan.cores; ++core) {
+            const uint64_t first = offset > plan.begin[core] ? offset : plan.begin[core];
+            const uint64_t end = offset + count < plan.end[core] ? offset + count : plan.end[core];
+            if (first >= end) {
+                continue;
+            }
+            const uint32_t size = static_cast<uint32_t>(end - first);
+            const uint32_t dst = static_cast<uint32_t>(first - offset);
+            DataCopy(this->reduceTemp, this->detDqWorkSpaceGm[plan.base[core] + first - plan.begin[core]], size);
+            set_flag(PIPE_MTE2, PIPE_V, EVENT_ID2);
+            wait_flag(PIPE_MTE2, PIPE_V, EVENT_ID2);
+            Add(accum[dst], accum[dst], this->reduceTemp, size);
+            AscendC::PipeBarrier<PIPE_V>();
+            set_flag(PIPE_V, PIPE_MTE2, EVENT_ID2);
+            wait_flag(PIPE_V, PIPE_MTE2, EVENT_ID2);
+        }
     }
 
     __aicore__ inline void ProcessOut(uint64_t conputeS, int32_t qkvFlag)
@@ -403,10 +532,17 @@ public:
 
             wait_flag(PIPE_MTE3, PIPE_MTE2, event_id);
 
-            DataCopy(input[ping], inGm[gmOffset], sCount * d); // d 为32b 对齐场景
-
-            set_flag(PIPE_MTE2, PIPE_V, event_id);
-            wait_flag(PIPE_MTE2, PIPE_V, event_id);
+            const bool reduceDq = deterministic && qkvFlag == DQ;
+            if constexpr (deterministic) {
+                if (reduceDq) {
+                    ReduceDq(input[ping], dqOffset + gmOffset, static_cast<uint32_t>(sCount * d));
+                }
+            }
+            if (!reduceDq) {
+                DataCopy(input[ping], inGm[gmOffset], sCount * d); // d 为32b 对齐场景
+                set_flag(PIPE_MTE2, PIPE_V, event_id);
+                wait_flag(PIPE_MTE2, PIPE_V, event_id);
+            }
 
             if (qkvFlag != DV) {
                 Muls(input[ping], input[ping], (float)scaleValue, sCount * d);
@@ -421,13 +557,17 @@ public:
             wait_flag(PIPE_V, PIPE_MTE3, event_id);
 
             if constexpr (INPUT_LAYOUT == TND) {
-                GlobalTensor<OutputDtype_> outGm = dqGm;
-                if (qkvFlag == DK) {
-                    outGm = dkGm;
-                } else if (qkvFlag == DV) {
-                    outGm = dvGm;
+                if (reduceDq && n2 > 1) {
+                    CopyOutPost(sCount, output[ping], qkvFlag);
+                } else {
+                    GlobalTensor<OutputDtype_> outGm = dqGm;
+                    if (qkvFlag == DK) {
+                        outGm = dkGm;
+                    } else if (qkvFlag == DV) {
+                        outGm = dvGm;
+                    }
+                    DataCopy(outGm[gmOffset], dstLocal, sCount * d);
                 }
-                DataCopy(outGm[gmOffset], dstLocal, sCount * d);
             } else {
                 CopyOutPost(sCount, output[ping], qkvFlag);
             }

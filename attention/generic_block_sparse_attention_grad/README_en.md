@@ -265,7 +265,7 @@ $$
 - When `layoutSparsePattern=1`, residualBlockMode supports only 0 and maskType supports only 1.
 - softmaxPrecision currently supports only 0;
 - winLeft/winRight must be -1 when the sliding window is not enabled; nullptr should currently be passed for attenMaskOptional.
-- Defaults to non-deterministic. On Ascend 950 (A5 / arch35), deterministic mode can be enabled via the deterministic switch; when layoutSparsePattern=1, Q indices within one KV block must be unique. arch22 is not supported yet.
+- Defaults to non-deterministic. On <term>Ascend 950PR&950DT products</term>, you can enable deterministic mode with the deterministic switch. In this mode, Q indices within each KV block must be unique when `layoutSparsePattern=1`. On <term>Atlas A2 products</term> and <term>Atlas A3 products</term>, deterministic execution is supported for QSA (`layoutSparsePattern=0`, `residualBlockMode=1`) and MSA kv2q (`layoutSparsePattern=1`, `residualBlockMode=0`). For MSA, each occurrence of a repeated Q index contributes to the gradient. For QSA, pass null for backward metadata. Query the workspace size again after switching modes.
 
 ## Invocation Description
 

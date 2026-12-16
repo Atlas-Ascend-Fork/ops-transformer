@@ -22,8 +22,7 @@
 using namespace NpuArch;
 
 namespace GBSAG {
-template <typename InputDtype = half,
-          uint32_t InputLayout = 0> // 0=TND, 1=BNSD, 2=BSND
+template <typename InputDtype, uint32_t InputLayout, bool Deterministic>
 __aicore__ inline void GenericBlockSparseAttentionGradInfer(
     GM_ADDR q, GM_ADDR k, GM_ADDR v, GM_ADDR dout, GM_ADDR out, GM_ADDR softmaxLse, GM_ADDR rsvdBlockIdx,
     GM_ADDR rsvdBlockCount, GM_ADDR metadata, GM_ADDR attentionMask, GM_ADDR cuSeqLengthsQ, GM_ADDR cuSeqLengthsKv,
@@ -105,12 +104,12 @@ __aicore__ inline void GenericBlockSparseAttentionGradInfer(
     using EpilogueFAGOp = Epilogue::Block::SimpltSoftmax<InputDtype, float, InputLayout>;
 
     // VEC_Post：dQ*scale和dK*scale，并搬运输出dQ/dK/dV
-    using EpilogueFAGPost = Epilogue::Block::BlockPost<InputLayout, InputDtype, UpdateType, InputDtype>;
+    using EpilogueFAGPost = Epilogue::Block::BlockPost<InputLayout, InputDtype, UpdateType, InputDtype, Deterministic>;
 
     // Kernel instantiation
-    using GBSAGKernel =
-        GenericBlockSparseAttentionGradKOutKernel<BlockMmadCube1, BlockMmadCube2, BlockMmadCube3, EpilogueFAGPre,
-                                                  EpilogueFAGSfmg, EpilogueFAGOp, EpilogueFAGPost, InputLayout>;
+    using GBSAGKernel = GenericBlockSparseAttentionGradKOutKernel<BlockMmadCube1, BlockMmadCube2, BlockMmadCube3,
+                                                                  EpilogueFAGPre, EpilogueFAGSfmg, EpilogueFAGOp,
+                                                                  EpilogueFAGPost, InputLayout, Deterministic>;
     typename GBSAGKernel::Params params{dout,
                                         q,
                                         k,

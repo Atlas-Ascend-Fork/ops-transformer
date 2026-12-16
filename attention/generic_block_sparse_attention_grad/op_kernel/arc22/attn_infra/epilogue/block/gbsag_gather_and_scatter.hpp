@@ -196,6 +196,21 @@ public:
         walkInit_ = false;
     }
 
+    __aicore__ inline void InitDeterministic(Params const& params)
+    {
+        params_ = params;
+        // groupSize 至少为 1；GQA 场景恒 >= 1。
+        const uint32_t groupSize = params_.groupSize > 0 ? params_.groupSize : 1;
+        tileRows_ = GetQPacketTileRows(groupSize);
+        tilesPerPacket_ = GetQPacketTilesPerPacket(groupSize);
+        tilesPerToken_ = (groupSize + Q_PACKET_AGGREGATE_M - 1) / Q_PACKET_AGGREGATE_M;
+        // A one-token Q block has no partial tail, so counting tiles needs no index load.
+        totalTiles_ = params_.sparseCount * tilesPerToken_;
+        remainingTiles_ = totalTiles_;
+        tilePos_ = 0;
+        walkInit_ = false;
+    }
+
     /**
      * @brief 计算当前稀疏索引行需要生成的 Packet 数量。
      * @return 按整 token 切分（floor(128/tileRows) 个 tile/包）后的包数。
@@ -537,9 +552,17 @@ public:
      *
      * 整 token 切分下 tile 恒均匀，地址映射与 Gather 完全同构。
      */
-    __aicore__ inline void Scatter(Params const& params, QPacket const& packet, bool enableAtomicAdd)
+    template <bool singleWriter>
+    __aicore__ inline void Scatter(Params const& params, QPacket const& packet, bool enableAtomicAdd,
+                                   uint64_t dstBaseOffset)
     {
-        const QPacketAivRange range = GetQPacketAivRange(packet.rows);
+        // A single MTE3 stream owns a deterministic slot, including duplicate
+        // indices split across the two normal AIV packet halves.
+        if (singleWriter && (AscendC::GetBlockIdx() % 2) != 0) {
+            return;
+        }
+        const QPacketAivRange range =
+            singleWriter ? QPacketAivRange{0, packet.rows, packet.rows} : GetQPacketAivRange(packet.rows);
         if (range.rows == 0) {
             return;
         }
@@ -575,9 +598,12 @@ public:
             // localRowStart 是本段首行在本 AIV UB 中的相对行号。
             const uint32_t localRowStart = copyBegin - range.begin;
             const uint32_t copyHeads = copyEnd - copyBegin;
-            const uint64_t dstOffset =
+            uint64_t dstOffset =
                 GetQPacketRowOffset(params.qBatchBaseOffset, params.qHeadBegin + headOffset, token, params.numHeads,
                                     params.qSeqlen, params.headDim, params.inputLayout);
+            if constexpr (singleWriter) {
+                dstOffset -= dstBaseOffset;
+            }
             const uint32_t localOffset = localRowStart * params.headDim;
             if (params.inputLayout == 1) {
                 // BNSD：同一 token 的 head 行按 qSeqlen 等距分布，2D 原子搬运一次完成。
@@ -605,7 +631,7 @@ public:
 
 private:
     NpuArch::Arch::Resource<ArchTag>& resource;  // 复用 Kernel 的架构资源和 UB 访问入口。
-    AscendC::LocalTensor<InputType> localTensor; // 当前 AIV 最多 64 行的 Scatter 临时缓冲。
+    AscendC::LocalTensor<InputType> localTensor; // 普通模式最多64行，确定性单写者模式最多128行。
 };
 
 } // namespace GBSAG

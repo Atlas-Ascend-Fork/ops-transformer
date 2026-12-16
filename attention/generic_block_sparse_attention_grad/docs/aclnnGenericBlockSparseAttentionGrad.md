@@ -480,12 +480,11 @@ aclnnStatus aclnnGenericBlockSparseAttentionGrad(
       </table>
 
   <!-- npu="A3,910b" id10 -->
-  - <term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>：
-    metadataOptional长度≥198。
+  - <term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>：`metadataOptional`的长度至少为198个INT32元素。
   <!-- end id10 -->
 
   <!-- npu="950" id9 -->
-  - <term>Ascend 950PR&950DT系列产品</term>：metadataOptional长度≥80+B×N1×J×4（INT32元素个数）。
+  - <term>Ascend 950PR&950DT系列产品</term>：`metadataOptional`的长度至少为`80 + B * N1 * J * 4`个INT32元素。
   <!-- end id9 -->
 
 - **返回值**
@@ -571,8 +570,21 @@ aclnnStatus aclnnGenericBlockSparseAttentionGrad(
 
 ## 约束说明
 
-- 确定性计算：
-  - aclnnGenericBlockSparseAttentionGrad默认为非确定性实现。Ascend 950（A5 / arch35）上：可通过确定性开关开启，layoutSparsePattern=1时要求单KV块内Q index唯一。arch22暂不支持。
+- 确定性说明：`aclnnGenericBlockSparseAttentionGrad`默认非确定性实现，支持通过`aclrtSetSysParamOpt`开启确定性。请在查询工作区前调用`aclrtSetSysParamOpt(ACL_OPT_DETERMINISTIC, 1)`。切换模式后，须重新调用`aclnnGenericBlockSparseAttentionGradGetWorkspaceSize`获取工作区大小和执行器。
+- MSA（kv2q）要求`layoutSparsePattern=1`、`residualBlockMode=0`、`maskType=1`。调用反向算子前，须先调用`aclnnGenericBlockSparseAttentionGradMetadata`生成`metadataOptional`。
+- QSA（q2kv）要求`layoutSparsePattern=0`、`residualBlockMode=1`，`maskType`取0或1。`metadataOptional`和`attenMaskOptional`均须传入`nullptr`。
+
+<!-- npu="950" id11 -->
+- <term>Ascend 950PR&950DT系列产品</term>：当`layoutSparsePattern=1`且开启确定性计算时，单个KV块内的Q索引必须唯一。
+<!-- end id11 -->
+
+<!-- npu="A3,910b" id12 -->
+- <term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>：开启确定性计算后，MSA（kv2q）中重复的Q索引按出现次数累加。
+  - MSA（kv2q）在确定性模式下比普通模式额外预留`4 * (C - 1) * Sq * (Nq / Nkv) * D`字节，用于存放FP32类型的dQ部分和。C为使用的AI Core数，Sq为Q的物理序列长度（`TND`取稀疏索引的Q维容量），Nq、Nkv为两侧头数，D为头维度。实际按`GetWorkspaceSize`返回值分配。
+  - QSA（q2kv）在普通模式下为dK、dV各预留一份FP32累加空间。确定性模式按KV头分组，为dK、dV各预留`W`份部分和，额外占用`2 * (A(W * S) - A(S))`字节。`A(x)`将字节数向上对齐到256的倍数，`S = 4 * Tkv * Nkv * (16 * ceil(D / 16))`为单份大小。
+    - 设`L = ceil(C / Nkv)`，则`W = ceil(Tq / ceil(Tq / L))`。`Tq`、`Tkv`为Q、KV的物理token总数（`TND`取张量第一维，`BNSD`、`BSND`取批次大小乘对应序列长度）。`W = 1`时这两项不增加。实际按`GetWorkspaceSize`返回值分配。
+<!-- end id12 -->
+
 - 参数query、key、value、dout、out、dQuery、dKey、dValue的数据类型应保持一致，支持FLOAT16和BFLOAT16；lse为FLOAT32，sparseBlockIdx、sparseBlockCount为INT32，cuSeqLengthsQOptional/cuSeqLengthsKvOptional为INT64，sequsedQOptional/sequsedKvOptional为INT32。
 - layoutQ和layoutKv须相同，支持TND、BNSD、BSND。TND布局须传入对应的INT64 `(B+1,)` cuSeqLengths；BNSD/BSND布局下seqused须传nullptr。
 - softmaxPrecision仅支持0；winLeft和winRight不使能时必须为-1；attenMaskOptional当前应传nullptr。
@@ -582,8 +594,21 @@ aclnnStatus aclnnGenericBlockSparseAttentionGrad(
 
 - 要求`residualBlockMode=0`、`maskType=1`，须先调用[aclnnGenericBlockSparseAttentionGradMetadata](../../generic_block_sparse_attention_grad_metadata/docs/aclnnGenericBlockSparseAttentionGradMetadata.md)生成INT32的`metadataOptional`；两次调用的`layoutSparsePattern`、`residualBlockMode`、`isConsistentTopk`须保持一致。
 - HeadDim固定为128，N1/N2取值范围为[1,128]且N1≥N2、N1%N2=0；blockShapeX=1，blockShapeY≥128且为64的倍数。
-- Softmax LSE：TND为`(T1,N1,1)`，BNSD为`(B,N1,S1,1)`；BSND在Ascend 950PR&950DT系列产品上必须为`(B,N1,S1,1)`，在Atlas A2系列产品、Atlas A3系列产品上为`(B,S1,N1,1)`。
+- Softmax LSE在`TND`布局下的形状为`(T1,N1,1)`，在`BNSD`布局下的形状为`(B,N1,S1,1)`。
+
+<!-- npu="950" id13 -->
+- <term>Ascend 950PR&950DT系列产品</term>：`BSND`布局下的Softmax LSE形状为`(B,N1,S1,1)`。
+<!-- end id13 -->
+
+<!-- npu="A3,910b" id14 -->
+- <term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>：`BSND`布局下的Softmax LSE形状为`(B,S1,N1,1)`。
+<!-- end id14 -->
+
 - `sparseBlockIdx`第4维maxS1：**BNSD/BSND布局下必须等于`S1`**；**仅TND布局**允许大于等于`S1`方向的容量，且须≥`sparseBlockCount`中所有元素的最大值（TND各batch实际长度不同，容量需按最长样本预留）。
+
+<!-- npu="950" id15 -->
+- <term>Ascend 950PR&950DT系列产品</term>：`TND`布局下`sparseBlockIdx`的第3维`maxKvBlockCount`不能超过`ceilDiv(T2, blockShapeY)`。其中，`T2`为KV的token总数。
+<!-- end id15 -->
 
 **`layoutSparsePattern=0`：**
 
@@ -616,7 +641,10 @@ sparseBlockIdx、sparseBlockCount的shape由layoutSparsePattern决定，当前la
 
 以下示例演示`layoutSparsePattern=1`时的`aclnnGenericBlockSparseAttentionGradMetadata`与`aclnnGenericBlockSparseAttentionGrad`接口调用。`layoutSparsePattern=0`时不调用`aclnnGenericBlockSparseAttentionGradMetadata`接口，须按“约束说明”配置参数。具体编译和执行过程请参考[编译与运行样例](../../../docs/zh/context/compile_and_run_sample.md)。
 
-```c++
+示例默认使用非确定性模式。运行时传入`--deterministic`可开启确定性计算。
+
+```cpp
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -647,10 +675,14 @@ int64_t GetShapeSize(const std::vector<int64_t> &shape)
     return shapeSize;
 }
 
-int Init(int32_t deviceId, aclrtContext *context, aclrtStream *stream)
+int Init(int32_t deviceId, bool deterministic, aclrtContext *context, aclrtStream *stream)
 {
     auto ret = aclInit(nullptr);
     CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclInit failed. ERROR: %d\n", ret); return ret);
+    if (deterministic) {
+        ret = aclrtSetSysParamOpt(ACL_OPT_DETERMINISTIC, 1);
+        CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclrtSetSysParamOpt failed. ERROR: %d\n", ret); return ret);
+    }
     ret = aclrtSetDevice(deviceId);
     CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclrtSetDevice failed. ERROR: %d\n", ret); return ret);
     ret = aclrtCreateContext(context, deviceId);
@@ -680,12 +712,18 @@ int CreateAclTensor(const std::vector<T> &hostData, const std::vector<int64_t> &
     return 0;
 }
 
-int main()
+int main(int argc, char* argv[])
 {
+    const bool deterministic = argc == 2 && std::strcmp(argv[1], "--deterministic") == 0;
+    if (argc != 1 && !deterministic) {
+        LOG_PRINT("Usage: %s [--deterministic]\n", argv[0]);
+        return 1;
+    }
+
     int32_t deviceId = 0;
     aclrtContext context = nullptr;
     aclrtStream stream = nullptr;
-    auto ret = Init(deviceId, &context, &stream);
+    auto ret = Init(deviceId, deterministic, &context, &stream);
     CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("Init acl failed. ERROR: %d\n", ret); return ret);
 
     // BNSD smoke case
@@ -700,8 +738,8 @@ int main()
     const int64_t J = (S2 + blockY - 1) / blockY;
     const int64_t maskType = 1;
     const double scaleValue = 1.0 / std::sqrt(static_cast<double>(D));
-    // metadata size = 80 + B * N1 * J * 4
-    const int64_t metaSize = 80 + B * N1 * J * 4;
+    // Reserve enough INT32 elements for both metadata layouts.
+    const int64_t metaSize = std::max<int64_t>(198, 80 + B * N1 * J * 4);
 
     std::vector<int64_t> qShape = {B, N1, S1, D};
     std::vector<int64_t> kvShape = {B, N2, S2, D};
@@ -723,7 +761,7 @@ int main()
     std::vector<uint16_t> dkHost(GetShapeSize(kvShape), 0);
     std::vector<uint16_t> dvHost(GetShapeSize(kvShape), 0);
 
-    // 单个 KV 块选中全部 Q token
+    // 单个KV块选中全部Q token
     for (int64_t q = 0; q < S1; ++q) {
         idxHost[q] = static_cast<int32_t>(q);
     }

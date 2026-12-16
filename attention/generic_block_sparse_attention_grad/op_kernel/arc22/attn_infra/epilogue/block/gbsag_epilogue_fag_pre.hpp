@@ -73,18 +73,23 @@ public:
     uint64_t usedCoreNum = 0;
     uint64_t ubsize = 0;
 
-    __aicore__ inline BlockEpilogue(Params const& params)
+    __aicore__ inline BlockEpilogue(Params const& params, uint64_t dqElements, bool deterministic)
     {
         cBlockIdx = GetBlockIdx();
         __gm__ GenericBlockSparseAttentionGradTilingData* tilingData =
             reinterpret_cast<__gm__ GenericBlockSparseAttentionGradTilingData*>(params.tilingData);
         usedCoreNum = tilingData->usedVecCoreNum; // 先按这个把，得适配
 
-        qSizeAlign = tilingData->dqSize;
+        qSizeAlign = deterministic ? dqElements : tilingData->dqSize;
         kvSizeAlign = tilingData->dkvSize;
         ubsize = tilingData->ubSize / BLOCK_BYTE * BLOCK_BYTE; // 32字节对齐
 
         qPreBlockFactor = (qSizeAlign + usedCoreNum - 1) / usedCoreNum; // 每个vec 处理的元素数量 向上取整
+        if (deterministic) {
+            constexpr uint64_t elementsPerBlock = 32 / sizeof(float);
+            qPreBlockFactor = (qPreBlockFactor + elementsPerBlock - 1) / elementsPerBlock * elementsPerBlock;
+            qPreBlockFactor = qPreBlockFactor == 0 ? elementsPerBlock : qPreBlockFactor;
+        }
         qPreBlockTotal =
             (qSizeAlign + qPreBlockFactor - 1) / qPreBlockFactor; // 一共需要处理次数 向上取整， 也理解需要的核数
         qPreTailNumTmp = qSizeAlign % qPreBlockFactor; // remain量， 尾核数量

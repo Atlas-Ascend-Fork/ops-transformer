@@ -11,10 +11,10 @@
 /*!
  * \file qsag_tiling.cpp
  * \brief Arch22 tiling for GenericBlockSparseAttentionGrad (QSAG, layoutSparsePattern=0 / residualBlockMode=1).
- *        Uses the arch22-specific QsagTilingDataArch22 struct and tiling keys 200/201.
  */
 
 #include "../generic_block_sparse_attention_grad_tiling.h"
+#include "../../op_kernel/arc22/gbsag_template_tiling_key.h"
 #include "../qsag_validation.h"
 #include "op_host/tiling_base.h"
 #include "op_host/tiling_templates_registry.h"
@@ -45,8 +45,6 @@ protected:
 
     ge::graphStatus GetShapeAttrsInfo() override
     {
-        if (context_->GetDeterministic() != 0)
-            return Fail("QSAG arch22 does not support deterministic execution", "deterministic");
         const auto* attrs = context_->GetAttrs();
         if (!attrs)
             return Fail("QSAG attributes are missing");
@@ -158,6 +156,7 @@ protected:
         uint64_t cores = platform.GetCoreNumAic();
         if (!cores)
             return Fail("QSAG requires AIC cores");
+        deterministic_ = context_->GetDeterministic() != 0;
         data_.set_cubeCoreNum(cores);
         context_->SetBlockDim(cores);
         context_->SetScheduleMode(1);
@@ -176,6 +175,14 @@ protected:
                                !qsag::Product(totalKeyValueTokens, s_.batch, totalKeyValueTokens)))
             return Fail("token count overflow");
         const uint64_t cubeCoreCount = data_.get_cubeCoreNum();
+        // Match InitParams: keep the same maximum query count per writer in the largest
+        // group, but allocate only the writers needed to cover all queries.
+        uint64_t kvWriters = 1;
+        if (deterministic_) {
+            const uint64_t limit = (cubeCoreCount - 1) / s_.nk + 1;
+            const uint64_t queriesPerWriter = (totalQueryTokens - 1) / limit + 1;
+            kvWriters = (totalQueryTokens - 1) / queriesPerWriter + 1;
+        }
         uint64_t workspaceOffset = 0, partitionOffset = 0;
         auto reserveWorkspace = [&](std::initializer_list<uint64_t> dimensions) {
             uint64_t partitionBytes = 1;
@@ -207,10 +214,10 @@ protected:
         if (!reserveWorkspace({totalQueryTokens, s_.nq, s_.dp, 4}))
             return Fail("workspace overflow");
         data_.set_dqOffset(partitionOffset);
-        if (!reserveWorkspace({totalKeyValueTokens, s_.nk, s_.dp, 4}))
+        if (!reserveWorkspace({kvWriters, totalKeyValueTokens, s_.nk, s_.dp, 4}))
             return Fail("workspace overflow");
         data_.set_dkOffset(partitionOffset);
-        if (!reserveWorkspace({totalKeyValueTokens, s_.nk, s_.dp, 4}))
+        if (!reserveWorkspace({kvWriters, totalKeyValueTokens, s_.nk, s_.dp, 4}))
             return Fail("workspace overflow");
         data_.set_dvOffset(partitionOffset);
         if (!reserveWorkspace({cubeCoreCount, 2, s_.ktile, s_.dp, 4}))
@@ -274,7 +281,7 @@ protected:
 
     uint64_t GetTilingKey() const override
     {
-        return dtype_ == ge::DT_BF16 ? 200 : 201;
+        return GET_TPL_TILING_KEY(deterministic_, false, dtype_ == ge::DT_BF16, 0);
     }
 
 private:
@@ -295,6 +302,7 @@ private:
     };
     Arch22ShapeInfo s_{};
     QsagTilingDataArch22 data_;
+    bool deterministic_ = false;
     int dtype_ = ge::DT_UNDEFINED;
 };
 REGISTER_TILING_TEMPLATE_WITH_ARCH(GenericBlockSparseAttentionGrad, QsagTilingArch22,
