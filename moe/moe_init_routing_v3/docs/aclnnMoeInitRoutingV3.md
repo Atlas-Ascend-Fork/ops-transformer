@@ -2,6 +2,9 @@
 
 ## 产品支持情况
 
+<!-- npu="960" id21 -->
+- <term>Ascend 960DT系列产品</term>：支持
+<!-- end id21 -->
 <!-- npu="950" id1 -->
 - <term>Ascend 950PR&950DT系列产品</term>：支持
 <!-- end id1 -->
@@ -531,8 +534,8 @@ aclnnStatus aclnnMoeInitRoutingV3(
     <!-- npu="A3,910b" id16 -->
     - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：dropPadMode=0时，activeNum支持大于等于-1的值；-1、0表示不限制处理行数，大于0时最多处理min(activeNum, NUM_ROWS*K)行。
     <!-- end id16 -->
-    <!-- npu="950" id17 -->
-    - <term>Ascend 950PR&950DT系列产品</term>：该属性不用于限制处理行数，仅接受-1、0或NUM_ROWS*K。
+    <!-- npu="950,960" id17 -->
+    - <term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：该属性不用于限制处理行数，仅接受-1、0或NUM_ROWS*K。
     <!-- end id17 -->
 
   - quantMode支持情况差异：
@@ -540,8 +543,8 @@ aclnnStatus aclnnMoeInitRoutingV3(
     <!-- npu="A3,910b" id7 -->
     - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：支持-1、0、1。quantMode=-1时x仅支持FLOAT16、BFLOAT16、FLOAT32、INT8。
     <!-- end id7 -->
-    <!-- npu="950" id8 -->
-    - <term>Ascend 950PR&950DT系列产品</term>：支持-1、0、1、2、3、4、5、6、7、8、9、11、12、13、14、15、16、17。
+    <!-- npu="950,960" id8 -->
+    - <term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：支持-1、0、1、2、3、4、5、6、7、8、9、11、12、13、14、15、16、17。
     <!-- end id8 -->
 
   - expertIdx中-1（无效专家）的支持情况差异：
@@ -549,19 +552,19 @@ aclnnStatus aclnnMoeInitRoutingV3(
     <!-- npu="A3,910b" id13 -->
     - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：不支持在expertIdx中输入-1，expertIdx的取值范围为[0, expertNum-1]。
     <!-- end id13 -->
-    <!-- npu="950" id14 -->
-    - <term>Ascend 950PR&950DT系列产品</term>：支持在expertIdx中输入-1，-1会被过滤、不参与路由计算。
+    <!-- npu="950,960" id14 -->
+    - <term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：支持在expertIdx中输入-1，-1会被过滤、不参与路由计算。
     <!-- end id14 -->
 
-  <!-- npu="950" id9 -->
-  - <term>Ascend 950PR&950DT系列产品</term>仅支持如下参数的值：
+  <!-- npu="950,960" id9 -->
+  - <term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term>仅支持如下参数的值：
     - activeNum参数不使用，支持取值为-1、0或NUM_ROWS*K。
     - expertCapacity在Dropless场景下不使用该参数；在DropPad场景下必须校验且取值范围为(0, NUM_ROWS]，且须满足`expertNum * expertCapacity ≤ 2147483647`。
     - dropPadMode支持取值为0和1，DropPad模式（dropPadMode=1）具有如下额外约束：<ul><li>rowIdxType仅支持取值为0（gather索引）。</li><li>activeExpertRangeOptional必须为[0, expertNum]。</li><li>expertTokensNumType仅支持取值为1（count模式）。</li><li>quantMode在DropPad模式下仅支持-1（非量化），且数据类型仅支持FLOAT16、BFLOAT16、FLOAT32、INT8、HIFLOAT8。</li><li>expandedXOut必须是3D Tensor，shape为[expertNum, expertCapacity, H]。</li></ul>
     - expertTokensNumType仅支持取值0、1、2。
   <!-- end id9 -->
-  <!-- npu="950" id10 -->
-  - <term>Ascend 950PR&950DT系列产品</term>支持quantMode为13的INT4动态量化场景，需同时满足：
+  <!-- npu="950,960" id10 -->
+  - <term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term>支持quantMode为13的INT4动态量化场景，需同时满足：
     - x数据类型为FLOAT32或BFLOAT16，expandedXOut数据类型为INT4。
     - H为偶数，用于沿H维每两个INT4值打包为1个字节；NUM_ROWS不要求为偶数。
     - activeNum等于NUM_ROWS*K。
@@ -615,8 +618,8 @@ aclnnStatus aclnnMoeInitRoutingV3(
 
 ## 约束说明
 
-<!-- npu="950" id15 -->
-- 输入`expertIdx`的元素限制：<term>Ascend 950PR&950DT系列产品</term>，元素个数须满足`NUM_ROWS * K ≤ 2147483647`。
+<!-- npu="950,960" id15 -->
+- 输入`expertIdx`的元素限制：<term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term>，元素个数须满足`NUM_ROWS * K ≤ 2147483647`。
 <!-- end id15 -->
 
 - 确定性计算：
@@ -648,7 +651,7 @@ aclnnStatus aclnnMoeInitRoutingV3(
       </tr>
       <tr>
         <td align="center"><br>全载性能模板</td>
-        <td>在算子输入shape较小的场景，操作间的多核同步时间占比较高，成为性能瓶颈。因此，针对这种特化场景，添加性能模板。该模板中，搬入、排序、计算都在同一个Kernel内完成。需要满足如下条件：<ul style="list-style-type: circle;"><li>属性要求：dropPadMode=0；Ascend 950PR&950DT系列产品非量化场景还支持dropPadMode=1，此时quantMode=-1、rowIdxType=0、activeExpertRange=[0, expertNum]</li></ul></td>
+        <td>在算子输入shape较小的场景，操作间的多核同步时间占比较高，成为性能瓶颈。因此，针对这种特化场景，添加性能模板。该模板中，搬入、排序、计算都在同一个Kernel内完成。需要满足如下条件：<ul style="list-style-type: circle;"><li>属性要求：dropPadMode=0；Ascend 950PR&950DT系列产品、Ascend 960DT系列产品非量化场景还支持dropPadMode=1，此时quantMode=-1、rowIdxType=0、activeExpertRange=[0, expertNum]</li></ul></td>
       </tr>
     </table>
 
@@ -656,9 +659,9 @@ aclnnStatus aclnnMoeInitRoutingV3(
   <!-- npu="A3,910b" id19 -->
   - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：NUM_ROWS=0时进入空Tensor处理路径。
   <!-- end id19 -->
-  <!-- npu="950" id20 -->
-  - <term>Ascend 950PR&950DT系列产品</term>：NUM_ROWS=0或K=0时没有路由元素，进入空Tensor处理路径，专家计数为0；输出shape仍需满足相应模式的约束。
-  - <term>Ascend 950PR&950DT系列产品</term>：NUM_ROWS*K&gt;0且H=0时仍走正常路由流程，生成expandedRowIdxOut和expertTokensCountOrCumsumOut。
+  <!-- npu="950,960" id20 -->
+  - <term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：NUM_ROWS=0或K=0时没有路由元素，进入空Tensor处理路径，专家计数为0；输出shape仍需满足相应模式的约束。
+  - <term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：NUM_ROWS*K&gt;0且H=0时仍走正常路由流程，生成expandedRowIdxOut和expertTokensCountOrCumsumOut。
   <!-- end id20 -->
 
 - 不支持输入为inf/-inf/nan。

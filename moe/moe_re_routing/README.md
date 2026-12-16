@@ -4,6 +4,7 @@
 
 |产品             |  是否支持  |
 |:-------------------------|:----------:|
+| <term>Ascend 960DT系列产品</term> |    √    |
 | <term>Ascend 950PR&950DT系列产品</term> |    √    |
 |  <term>Atlas A3系列产品</term>   |     √    |
 |  <term>Atlas A2系列产品</term>     |     √    |
@@ -56,7 +57,7 @@
         <td>表示待重新排布的token。</td>
         <td>
         通用：FLOAT16、BF16、INT8<br>
-        <term>Ascend 950PR&950DT系列产品</term>：FLOAT16、BF16、INT8、FLOAT8_E5M2、FLOAT8_E4M3FN、HIFLOAT8、FLOAT4_E2M1、FLOAT4_E1M2
+        <term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：FLOAT16、BF16、INT8、FLOAT8_E5M2、FLOAT8_E4M3FN、HIFLOAT8、FLOAT4_E2M1、FLOAT4_E1M2
         </td>
         <td>ND</td>
       </tr>
@@ -73,7 +74,7 @@
         <td>表示每个token对应的scale，需要随token同样进行重新排布。</td>
         <td>
         通用：FLOAT<br>
-        <term>Ascend 950PR&950DT系列产品</term>：FLOAT、FLOAT8_E8M0
+        <term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：FLOAT、FLOAT8_E8M0
         </td>
         <td>ND</td>
       </tr>
@@ -83,7 +84,7 @@
         <td>表示重新排布后的token。</td>
         <td>
         通用：FLOAT16、BF16、INT8<br>
-        <term>Ascend 950PR&950DT系列产品</term>：FLOAT16、BF16、INT8、FLOAT8_E5M2、FLOAT8_E4M3FN、HIFLOAT8、FLOAT4_E2M1、FLOAT4_E1M2
+        <term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：FLOAT16、BF16、INT8、FLOAT8_E5M2、FLOAT8_E4M3FN、HIFLOAT8、FLOAT4_E2M1、FLOAT4_E1M2
         </td>
         <td>ND</td>
       </tr>
@@ -93,7 +94,7 @@
         <td>表示重新排布后的per_token_scales。</td>
         <td>
         通用：FLOAT<br>
-        <term>Ascend 950PR&950DT系列产品</term>：FLOAT、FLOAT8_E8M0
+        <term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：FLOAT、FLOAT8_E8M0
         </td>
         <td>ND</td>
       </tr>
@@ -139,6 +140,6 @@
   - E：表示卡上的专家数，取值无限制。
 - 输入值域限制
   - expert_token_num_type，即输出expert_token_num的模式。0为cumsum模式，1为count模式，默认值为1。当前只支持为1。
-  - idx_type，即输出permute_token_idx的索引类型。0为gather索引，1为scatter索引，默认值为0。Ascend 950PR&950DT系列产品支持0或1，其余产品仅支持0。
+  - idx_type，即输出permute_token_idx的索引类型。0为gather索引，1为scatter索引，默认值为0。Ascend 950PR&950DT系列产品、Ascend 960DT系列产品支持0或1，其余产品仅支持0。
 - 输出类型限制
   - expert_token_num类型应与输入的expert_token_num_per_rank类型保持一致。

@@ -2,6 +2,9 @@
 
 ## 产品支持情况
 
+<!-- npu="960" id8 -->
+- <term>Ascend 960DT系列产品</term>：支持
+<!-- end id8 -->
 <!-- npu="950" id1 -->
 - <term>Ascend 950PR&950DT系列产品</term>：支持
 <!-- end id1 -->
@@ -283,8 +286,8 @@ aclnnStatus aclnnMoeInitRouting(
 - 确定性计算：
   - aclnnMoeInitRouting默认确定性实现。
 - expertIdx内的元素的值需要大于-2\*\*24，不超过2\*\*24，否则可能会存在精度问题。
-<!-- npu="950" id7 -->
-- 输入`rowIdx`的元素限制：<term>Ascend 950PR&950DT系列产品</term>，元素个数须满足`NUM_ROWS * K ≤ 2147483647`。
+<!-- npu="950,960" id7 -->
+- 输入`rowIdx`的元素限制：<term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term>，元素个数须满足`NUM_ROWS * K ≤ 2147483647`。
 <!-- end id7 -->
 
 ## 调用示例

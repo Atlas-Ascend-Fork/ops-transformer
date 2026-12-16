@@ -2,6 +2,9 @@
 
 ## 产品支持情况
 
+<!-- npu="960" id9 -->
+- <term>Ascend 960DT系列产品</term>：支持
+<!-- end id9 -->
 <!-- npu="950" id1 -->
 - <term>Ascend 950PR&950DT系列产品</term>：支持
 <!-- end id1 -->
@@ -274,8 +277,8 @@ aclnnStatus aclnnMoeGatingTopKSoftmax(
 - 确定性计算：
   - aclnnMoeGatingTopKSoftmax默认确定性实现。
 
-<!-- npu="950" id7 -->
-- <term>Ascend 950PR&950DT系列产品</term>：
+<!-- npu="950,960" id7 -->
+- <term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：
   - x最后一维的大小（即专家数）取值范围为[1, 2048]。
   - x除最后一维外各维乘积应不大于int32的最大值2147483647。
   - k与x除最后一维外各维乘积的乘积应不大于int32的最大值2147483647（保证int32的rowIdxOut不溢出）。

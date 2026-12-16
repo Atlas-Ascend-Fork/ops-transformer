@@ -2,6 +2,9 @@
 
 ## 产品支持情况
 
+<!-- npu="960" id10 -->
+- <term>Ascend 960DT系列产品</term>：支持
+<!-- end id10 -->
 <!-- npu="950" id1 -->
 - <term>Ascend 950PR&950DT系列产品</term>：支持
 <!-- end id1 -->
@@ -204,8 +207,8 @@ aclnnStatus aclnnMoeFinalizeRoutingV2(
     - expandedX要求是一个2D/3D的Tensor，支持的数据类型为FLOAT16、BFLOAT16、FLOAT32，支持drop less和drop pad场景。
     - scalesOptional：混合精度模式下，支持expandedX为BFLOAT16时scalesOptional为FLOAT32；非混合精度模式下，数据类型要求与expandedX一致。
   <!-- end id7 -->
-  <!-- npu="950" id8 -->
-  - <term>Ascend 950PR&950DT系列产品</term>：
+  <!-- npu="950,960" id8 -->
+  - <term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：
     - expandedX要求是一个2D/3D的Tensor，支持的数据类型为FLOAT16、BFLOAT16、FLOAT32，支持drop less和drop pad场景。
     - scalesOptional数据类型可以与expandedX不一致。
   <!-- end id8 -->

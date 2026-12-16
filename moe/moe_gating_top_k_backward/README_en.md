@@ -6,6 +6,7 @@ English | [简体中文](./README.md)
 
 | Product | Supported |
 | :----------------------------------------- | ------|
+| <term>Ascend 960DT products</term> | √ |
 | <term>Ascend 950PR&950DT products</term> | √ |
 | <term>Atlas A3 products</term> | √ |
 | <term>Atlas A2 products</term> | √ |
@@ -150,7 +151,7 @@ English | [简体中文](./README.md)
 
 - <term>Atlas A3 products</term> and <term>Atlas A2 products</term>:
   - norm_type supports only the value 1 (sigmoid mode).
-- <term>Ascend 950PR&950DT products</term>:
+- <term>Ascend 950PR&950DT products</term> and <term>Ascend 960DT products</term>:
   - norm_type supports the values 0 (softmax mode), 1 (sigmoid mode, always renormalized), and 3 (sigmoid mode, renormalization controlled by the renorm attribute).
 - Empty tensor: When M=0 or N=0 (determined by dimensions M and N of the input x_norm; in this case x_norm and grad_x are empty tensors), the two-phase aclnn API returns success directly without executing the operator or tiling validation, and grad_x remains an empty tensor.
 - Non-contiguous tensor: x_norm, grad_y, and expert_idx support non-contiguous inputs; grad_x supports contiguous tensors only. When a non-contiguous view descriptor is carried, the operator reports an error and rejects execution (see error code 561002 in the aclnn API document).

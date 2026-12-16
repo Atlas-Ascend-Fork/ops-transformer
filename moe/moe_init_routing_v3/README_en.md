@@ -6,6 +6,7 @@ English | [简体中文](./README.md)
 
 | Product                                                         | Supported |
 | :----------------------------------------------------------- | :------: |
+|  <term>Ascend 960DT products</term>   |     √    |
 |  <term>Ascend 950PR&950DT products</term>   |     √    |
 | <term>Atlas A3 products</term>     |    √     |
 | <term>Atlas A2 products</term> |    √     |
@@ -136,7 +137,7 @@ English | [简体中文](./README.md)
           <li>quantMode=0, 1: supports FLOAT16, BFLOAT16, and FLOAT32;</li>
           <li>quantMode=2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 14, 15, 16, 17: supports FLOAT16 and BFLOAT16;</li>
           <li>quantMode=13: supports FLOAT32 and BFLOAT16;</li>
-          <li>The preceding types must also meet the product support restrictions described below: A2/A3 supports only quantMode=-1, 0, and 1, and non-quantized input supports only FLOAT16, BFLOAT16, FLOAT32, and INT8; the other listed types and quantization modes are supported only by 950.</li>
+          <li>The preceding types must also meet the product support restrictions described below: A2/A3 supports only quantMode=-1, 0, and 1, and non-quantized input supports only FLOAT16, BFLOAT16, FLOAT32, and INT8; the other listed types and quantization modes are supported only by 950 and 960DT.</li>
           </ul></td>
         <td>ND</td>
       </tr>
@@ -164,7 +165,7 @@ English | [简体中文](./README.md)
       <tr>
         <td>activeNum</td>
         <td>Attribute</td>
-        <td><term>Atlas A2 products</term> and <term>Atlas A3 products</term>: When dropPadMode=0, activeNum supports values greater than or equal to -1. -1 and 0 indicate no limit on the number of processed rows, and a value greater than 0 indicates that at most min(activeNum, NUM_ROWS*K) rows are processed. <term>Ascend 950PR&950DT products</term>: This attribute is not used to limit the number of processed rows and accepts only -1, 0, or NUM_ROWS*K.</td>
+        <td><term>Atlas A2 products</term> and <term>Atlas A3 products</term>: When dropPadMode=0, activeNum supports values greater than or equal to -1. -1 and 0 indicate no limit on the number of processed rows, and a value greater than 0 indicates that at most min(activeNum, NUM_ROWS*K) rows are processed. <term>Ascend 950PR&950DT products</term> and <term>Ascend 960DT products</term>: This attribute is not used to limit the number of processed rows and accepts only -1, 0, or NUM_ROWS*K.</td>
         <td>INT</td>
         <td>-</td>
       </tr>
@@ -259,14 +260,14 @@ English | [简体中文](./README.md)
 ## Constraints
 
 - Input value range restrictions:
-  - expertIdx: <term>Ascend 950PR&950DT products</term>: The number of elements must satisfy `NUM_ROWS * K <= 2147483647`.
-  - activeNum: <term>Atlas A2 products</term> and <term>Atlas A3 products</term>: When dropPadMode=0, activeNum supports values greater than or equal to -1. -1 and 0 indicate no limit on the number of processed rows, and a value greater than 0 indicates that at most min(activeNum, NUM_ROWS*K) rows are processed. <term>Ascend 950PR&950DT products</term>: This attribute is not used to limit the number of processed rows and accepts only -1, 0, or NUM_ROWS*K.
-  - expertCapacity is not used in the Dropless scenario; in the DropPad scenario, it must be checked, and the value range is (0, NUM_ROWS]. <term>Ascend 950PR&950DT products</term>: In the DropPad scenario, `expertNum * expertCapacity <= 2147483647` must also be satisfied.
+  - expertIdx: <term>Ascend 950PR&950DT products</term> and <term>Ascend 960DT products</term>: The number of elements must satisfy `NUM_ROWS * K <= 2147483647`.
+  - activeNum: <term>Atlas A2 products</term> and <term>Atlas A3 products</term>: When dropPadMode=0, activeNum supports values greater than or equal to -1. -1 and 0 indicate no limit on the number of processed rows, and a value greater than 0 indicates that at most min(activeNum, NUM_ROWS*K) rows are processed. <term>Ascend 950PR&950DT products</term> and <term>Ascend 960DT products</term>: This attribute is not used to limit the number of processed rows and accepts only -1, 0, or NUM_ROWS*K.
+  - expertCapacity is not used in the Dropless scenario; in the DropPad scenario, it must be checked, and the value range is (0, NUM_ROWS]. <term>Ascend 950PR&950DT products</term> and <term>Ascend 960DT products</term>: In the DropPad scenario, `expertNum * expertCapacity <= 2147483647` must also be satisfied.
   - dropPadMode supports the values 0 and 1, indicating the Dropless scenario and the DropPad scenario respectively.
   - expertTokensNumType currently supports only 0, 1, and 2, indicating the cumsum mode, count mode, and key\_value mode respectively.
   - quantMode:
     - <term>Atlas A2 products</term> and <term>Atlas A3 products</term>: Support 1, 0, and -1, indicating the dynamic quantization, static quantization, and non-quantization scenarios respectively. When quantMode=-1, x supports only FLOAT16, BFLOAT16, FLOAT32, and INT8.
-    - <term>Ascend 950PR&950DT products</term>:
+    - <term>Ascend 950PR&950DT products</term> and <term>Ascend 960DT products</term>:
       - Support -1, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 13, 14, 15, 16, and 17, indicating non-quantization, static quantization to INT8, dynamic quantization to INT8, MXFP8 quantization to FLOAT8_E5M2, MXFP8 quantization to FLOAT8_E4M3FN, FP8 PerGroup quantization to FLOAT8_E5M2, FP8 PerGroup quantization to FLOAT8_E4M3FN, quantization to HIFLOAT8 by direct conversion, quantization to HIFLOAT8 in PERTENSOR mode, quantization to HIFLOAT8 in PERTOKEN mode, MXFP4 quantization to FLOAT4_E2M1, FP8 PerBlock quantization to FLOAT8_E5M2, FP8 PerBlock quantization to FLOAT8_E4M3FN, INT4 dynamic quantization, FP8 PerGroup quantization to FLOAT8_E5M2 with the Amax lower limit enabled, FP8 PerGroup quantization to FLOAT8_E4M3FN with the Amax lower limit enabled, MXFP8 RoundScale+Amax quantization to FLOAT8_E5M2, and MXFP8 RoundScale+Amax quantization to FLOAT8_E4M3FN.
       - Support the INT4 dynamic quantization scenario where quantMode is 13. The following conditions must be met:
         - The data type of x is FLOAT32 or BFLOAT16, and the data type of expandedXOut is INT4.
@@ -275,9 +276,9 @@ English | [简体中文](./README.md)
         - When expertTokensNumType is 0 or 1, the shape of expertTokensCountOrCumsumOut is [expertEnd-expertStart]; when expertTokensNumType is 2, the shape of expertTokensCountOrCumsumOut is [expertNum, 2].
   - Support for -1 (invalid expert) in expertIdx:
     - <term>Atlas A2 products</term>, <term>Atlas A3 products</term>: Inputting -1 in expertIdx is not supported. The value range of expertIdx is [0, expertNum-1].
-    - <term>Ascend 950PR&950DT products</term>: Support inputting -1 in expertIdx. -1 is filtered out and does not participate in routing calculation.
+    - <term>Ascend 950PR&950DT products</term> and <term>Ascend 960DT products</term>: Support inputting -1 in expertIdx. -1 is filtered out and does not participate in routing calculation.
 
-- Special constraints of <term>Ascend 950PR&950DT products</term> in DropPad mode (when dropPadMode=1):
+- Special constraints of <term>Ascend 950PR&950DT products</term> and <term>Ascend 960DT products</term> in DropPad mode (when dropPadMode=1):
   - rowIdxType supports only the value 0 (gather index).
   - activeExpertRangeOptional must be [0, expertNum].
   - expertTokensNumType supports only the value 1 (count mode).
@@ -304,7 +305,7 @@ English | [简体中文](./README.md)
     - expertTokensNumType=1
 
   - Products that support the counting sort performance template:
-    - <term>Ascend 950PR&950DT products</term>.
+    - <term>Ascend 950PR&950DT products</term> and <term>Ascend 960DT products</term>.
 
   - Entering the counting sort FullLoad performance template requires all the following conditions:
     - The data type of x is BFLOAT16, FLOAT16, FLOAT32, or INT8

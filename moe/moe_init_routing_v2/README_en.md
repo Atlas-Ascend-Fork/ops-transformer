@@ -6,6 +6,7 @@ English | [简体中文](./README.md)
 
 |Product          |  Supported  |
 |:-------------------------|:----------:|
+|  <term>Ascend 960DT products</term>   |     √    |
 |  <term>Ascend 950PR&950DT products</term>   |     √    |
 |  <term>Atlas A3 products</term>   |     √    |
 |  <term>Atlas A2 products</term>     |     √    |
@@ -165,13 +166,13 @@ English | [简体中文](./README.md)
 
 ## Constraints
 
-- <term>Ascend 950PR&950DT products</term>: The expertIdx data type supports INT32 and INT64. expertIdx must be a 2D shape [numRows, k] or a 1D shape [numRows] (1D is equivalent to k = 1).
+- <term>Ascend 950PR&950DT products</term> and <term>Ascend 960DT products</term>: The expertIdx data type supports INT32 and INT64. expertIdx must be a 2D shape [numRows, k] or a 1D shape [numRows] (1D is equivalent to k = 1).
 - <term>Atlas A3 products</term>, <term>Atlas A2 products</term>, <term>Atlas inference products</term>: The expertIdx data type supports INT32. expertIdx must be a 2D shape [numRows, k].
 - The input x must be 2D, and the numRows of x must equal the numRows of expertIdx.
 - In Drop/Pad scenarios, or in non-Drop/Pad scenarios where the statistics output is required, the value range of expertIdx must be [0, expertNum - 1]; in other scenarios, expertIdx values must be greater than or equal to 0 and less than 2^24 (16777216). expertIdx is compared as FP32 values during sorting, which applies to both INT32 and INT64; distinct integers beyond this range collapse into the same value and produce incorrect sort results.
 - When dropPadMode is 1, expertNum must be greater than 0 and expertCapacity must be in (0, numRows]. expertCapacity may equal numRows.
 - When dropPadMode is 0, expertCapacity must be non-negative. Its value does not affect the output calculation and is not bounded above by numRows.
-- <term>Ascend 950PR&950DT products</term>: The number of elements in expertIdx must satisfy `numRows * k <= 2147483647`; in Drop/Pad scenarios, `expertNum * expertCapacity <= 2147483647` must also be satisfied.
+- <term>Ascend 950PR&950DT products</term> and <term>Ascend 960DT products</term>: The number of elements in expertIdx must satisfy `numRows * k <= 2147483647`; in Drop/Pad scenarios, `expertNum * expertCapacity <= 2147483647` must also be satisfied.
 
 ## Calling Instructions
 

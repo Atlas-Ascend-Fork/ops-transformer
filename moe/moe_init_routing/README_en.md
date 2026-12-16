@@ -6,6 +6,7 @@ English | [简体中文](./README.md)
 
 |Product | Supported |
 |:-------------------------|:----------:|
+|  <term>Ascend 960DT products</term>   |     √    |
 |  <term>Ascend 950PR&950DT products</term>   |     √    |
 |  <term>Atlas A3 products</term>   |     √    |
 |  <term>Atlas A2 products</term>     |     √    |
@@ -98,7 +99,7 @@ English | [简体中文](./README.md)
 ## Constraints
 
   - The value of each element in expertIdx must be greater than -2\*\*24 and not greater than 2\*\*24; otherwise, precision issues may occur.
-  - rowIdx: <term>Ascend 950PR&950DT products</term>: The number of elements must satisfy `NUM_ROWS * K <= 2147483647`.
+  - rowIdx: <term>Ascend 950PR&950DT products</term> and <term>Ascend 960DT products</term>: The number of elements must satisfy `NUM_ROWS * K <= 2147483647`.
 
 ## Accuracy Description
 

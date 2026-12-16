@@ -2,6 +2,9 @@
 
 ## 产品支持情况
 
+<!-- npu="960" id11 -->
+- <term>Ascend 960DT系列产品</term>：支持
+<!-- end id11 -->
 <!-- npu="950" id1 -->
 - <term>Ascend 950PR&950DT系列产品</term>：支持
 <!-- end id1 -->
@@ -262,8 +265,8 @@ aclnnStatus aclnnMoeInitRoutingV2(
   <!-- npu="A3,910b" id7 -->
   - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：输入expertIdx数据类型支持INT32，要求是一个2D的shape [numRows, k]。
   <!-- end id7 -->
-  <!-- npu="950" id8 -->
-  - <term>Ascend 950PR&950DT系列产品</term>：输入expertIdx数据类型支持INT32、INT64，要求是一个2D的shape [numRows, k]或者1D的shape [numRows]，当shape为1D时表示k=1。
+  <!-- npu="950,960" id8 -->
+  - <term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：输入expertIdx数据类型支持INT32、INT64，要求是一个2D的shape [numRows, k]或者1D的shape [numRows]，当shape为1D时表示k=1。
   <!-- end id8 -->
   <!-- npu="310p" id9 -->
   - <term>Atlas推理系列产品</term>：输入expertIdx数据类型支持INT32，要求是一个2D的shape [numRows, k]，dropPadMode仅支持0。输入x的尾轴大小要求可以整除32。
@@ -365,8 +368,8 @@ aclnnStatus aclnnMoeInitRoutingV2(
 
 - 确定性计算：
   - aclnnMoeInitRoutingV2默认确定性实现。
-<!-- npu="950" id10 -->
-- 输入`expertIdx`的元素限制：<term>Ascend 950PR&950DT系列产品</term>，元素个数须满足`numRows * k ≤ 2147483647`；Drop/Pad场景下还须满足`expertNum * expertCapacity ≤ 2147483647`。
+<!-- npu="950,960" id10 -->
+- 输入`expertIdx`的元素限制：<term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term>，元素个数须满足`numRows * k ≤ 2147483647`；Drop/Pad场景下还须满足`expertNum * expertCapacity ≤ 2147483647`。
 <!-- end id10 -->
 
 ## 调用示例

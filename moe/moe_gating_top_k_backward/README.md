@@ -4,6 +4,7 @@
 
 | 产品                                                         | 是否支持 |
 | :----------------------------------------- | ------|
+| <term>Ascend 960DT系列产品</term>                             |    √     |
 | <term>Ascend 950PR&950DT系列产品</term>                             |    √     |
 | <term>Atlas A3系列产品</term>     |    √     |
 | <term>Atlas A2系列产品</term> |    √     |
@@ -148,7 +149,7 @@
 
 - <term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>：
   - norm_type仅支持取值1（sigmoid模式）。
-- <term>Ascend 950PR&950DT系列产品</term>：
+- <term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：
   - norm_type支持取值0（softmax模式）、1（sigmoid模式，恒归一化）与3（sigmoid模式，是否归一化由renorm属性决定）。
 - 空Tensor：M=0或N=0时（判定以输入x_norm的维度M、N为准，此时x_norm与grad_x为空Tensor），aclnn两段式接口的workspace查询与执行均直接返回成功，不执行算子与tiling校验，输出grad_x保持为空Tensor。该场景下参数表的常规约束不再校验（如N∈[1,2048]、K∈[1,N]）。
 - 非连续Tensor：x_norm、grad_y、expert_idx支持非连续输入；grad_x仅支持连续Tensor，携带非连续视图描述时算子报错拒绝执行（详见aclnn接口文档错误码表561002）。

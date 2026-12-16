@@ -6,6 +6,7 @@ English | [简体中文](./README.md)
 
 |Product             |  Supported  |
 |:-------------------------|:----------:|
+| <term>Ascend 960DT products</term> |    √    |
 | <term>Ascend 950PR&950DT products</term> |    √    |
 |  <term>Atlas A3 products</term>   |     √    |
 |  <term>Atlas A2 products</term>     |     √    |
@@ -58,7 +59,7 @@ English | [简体中文](./README.md)
         <td>Tokens to be rearranged.</td>
         <td>
         General: FLOAT16, BF16, INT8<br>
-        <term>Ascend 950PR&950DT products</term>: FLOAT16, BF16, INT8, FLOAT8_E5M2, FLOAT8_E4M3FN, HIFLOAT8, FLOAT4_E2M1, FLOAT4_E1M2
+        <term>Ascend 950PR&950DT products</term> and <term>Ascend 960DT products</term>: FLOAT16, BF16, INT8, FLOAT8_E5M2, FLOAT8_E4M3FN, HIFLOAT8, FLOAT4_E2M1, FLOAT4_E1M2
         </td>
         <td>ND</td>
       </tr>
@@ -75,7 +76,7 @@ English | [简体中文](./README.md)
         <td>Scale of each token, which needs to be rearranged together with the tokens.</td>
         <td>
         General: FLOAT<br>
-        <term>Ascend 950PR&950DT products</term>: FLOAT, FLOAT8_E8M0
+        <term>Ascend 950PR&950DT products</term> and <term>Ascend 960DT products</term>: FLOAT, FLOAT8_E8M0
         </td>
         <td>ND</td>
       </tr>
@@ -85,7 +86,7 @@ English | [简体中文](./README.md)
         <td>Rearranged tokens.</td>
         <td>
         General: FLOAT16, BF16, INT8<br>
-        <term>Ascend 950PR&950DT products</term>: FLOAT16, BF16, INT8, FLOAT8_E5M2, FLOAT8_E4M3FN, HIFLOAT8, FLOAT4_E2M1, FLOAT4_E1M2
+        <term>Ascend 950PR&950DT products</term> and <term>Ascend 960DT products</term>: FLOAT16, BF16, INT8, FLOAT8_E5M2, FLOAT8_E4M3FN, HIFLOAT8, FLOAT4_E2M1, FLOAT4_E1M2
         </td>
         <td>ND</td>
       </tr>
@@ -95,7 +96,7 @@ English | [简体中文](./README.md)
         <td>Rearranged per_token_scales.</td>
         <td>
         General: FLOAT<br>
-        <term>Ascend 950PR&950DT products</term>: FLOAT, FLOAT8_E8M0
+        <term>Ascend 950PR&950DT products</term> and <term>Ascend 960DT products</term>: FLOAT, FLOAT8_E8M0
         </td>
         <td>ND</td>
       </tr>
@@ -141,6 +142,6 @@ English | [简体中文](./README.md)
   - E: Number of experts on a device. No value restriction.
 - Input value range restrictions
   - expert_token_num_type, that is, the mode of the output expert_token_num. 0 indicates the cumsum mode, 1 indicates the count mode, and the default value is 1. Currently, only 1 is supported.
-  - idx_type, that is, the index type of the output permute_token_idx. 0 indicates the gather index, 1 indicates the scatter index, and the default value is 0. Ascend 950PR&950DT products support 0 or 1, and other products support only 0.
+  - idx_type, that is, the index type of the output permute_token_idx. 0 indicates the gather index, 1 indicates the scatter index, and the default value is 0. Ascend 950PR&950DT products and Ascend 960DT products support 0 or 1, and other products support only 0.
 - Output type restrictions
   - The type of expert_token_num must be the same as the type of the input expert_token_num_per_rank.

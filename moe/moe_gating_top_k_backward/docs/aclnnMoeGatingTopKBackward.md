@@ -2,6 +2,9 @@
 
 ## 产品支持情况
 
+<!-- npu="960" id9 -->
+- <term>Ascend 960DT系列产品</term>：支持
+<!-- end id9 -->
 <!-- npu="950" id1 -->
 - <term>Ascend 950PR&950DT系列产品</term>：支持
 <!-- end id1 -->
@@ -334,8 +337,8 @@ aclnnStatus aclnnMoeGatingTopKBackward(
 - <term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>：
   - normType仅支持取值1（sigmoid模式）。
 <!-- end id7 -->
-<!-- npu="950" id8 -->
-- <term>Ascend 950PR&950DT系列产品</term>：
+<!-- npu="950,960" id8 -->
+- <term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：
   - normType支持取值0（softmax模式）、1（sigmoid模式，恒归一化）与3（sigmoid模式，是否归一化由renorm属性决定）。
 <!-- end id8 -->
 - 空Tensor：M=0或N=0时（判定以输入xNorm的维度M、N为准，此时xNorm与out为空Tensor），aclnn两段式接口的workspace查询与执行均直接返回成功，不执行算子与tiling校验，输出out保持为空Tensor。该场景下参数表的常规约束不再校验（如N∈[1,2048]、K∈[1,N]）；gradY与expertIdx可为空或非空Tensor，均不影响早退行为。

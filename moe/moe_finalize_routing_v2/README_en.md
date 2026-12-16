@@ -6,6 +6,7 @@ English | [简体中文](./README.md)
 
 | Product                                                      | Supported |
 | :----------------------------------------------------------- | :------: |
+| <term>Ascend 960DT products</term>                      |     √    |
 | <term>Ascend 950PR&950DT products</term>                      |     √    |
 | <term>Atlas A3 products</term>      |    √    |
 | <term>Atlas A2 products</term>      |    √    |
@@ -211,7 +212,7 @@ For `FLOAT8_E4M3FN` or `FLOAT8_E5M2` inputs, ACLNN V5 uses `expandedXScaleOption
 
 ## Constraints
 
-- On <term>Ascend 950PR&950DT products</term>, non-quantized inputs support zero, copy, and constant experts.
+- On <term>Ascend 950PR&950DT products</term> and <term>Ascend 960DT products</term>, non-quantized inputs support zero, copy, and constant experts.
 - Each special expert range is a non-overlapping half-open interval `[start, end)` with `0 <= start < end`. When E can be determined, `end <= E`. If bias is supplied, E is its first dimension. In drop-pad mode, E is the first dimension of expandedX, which must match the first dimension of bias if supplied.
 - To enable constant expert computation, supply `constant_expert_range`, `expert_idx`, `x`, `alpha1`, `alpha2`, and `v`. The first dimension of each of the last three tensors is the interval length `end - start`. When the range is absent, omit those three tensors or pass empty tensors of shape `(0, H)` for non-quantized inputs.
 - Among ACLNN versions, only V5 supports `FLOAT4_E2M1`, `FLOAT8_E4M3FN`, and `FLOAT8_E5M2` inputs.

@@ -4,6 +4,7 @@
 
 |产品             |  是否支持  |
 |:-------------------------|:----------:|
+|  <term>Ascend 960DT系列产品</term>   |     √    |
 |  <term>Ascend 950PR&950DT系列产品</term>   |     √    |
 |  <term>Atlas A3系列产品</term>   |     √    |
 |  <term>Atlas A2系列产品</term>     |     √    |
@@ -96,7 +97,7 @@
 ## 约束说明
 
   - expertIdx内的元素的值需要大于-2\*\*24，不超过2\*\*24，否则可能会存在精度问题。
-  - rowIdx：<term>Ascend 950PR&950DT系列产品</term>：元素个数须满足`NUM_ROWS * K ≤ 2147483647`。
+  - rowIdx：<term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：元素个数须满足`NUM_ROWS * K ≤ 2147483647`。
 
 ## 精度说明
 

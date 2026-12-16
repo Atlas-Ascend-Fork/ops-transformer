@@ -88,11 +88,11 @@
 |[mixed_quant_sparse_flash_mla](../../attention/mixed_quant_sparse_flash_mla/docs/torchapi_mixed_quant_sparse_flash_mla.md)|量化场景下基于共享KV完成MixedQuantSparseFlashMla稀疏注意力计算。需与`mixed_quant_sparse_flash_mla_metadata`配套使用。|默认支持确定性计算|默认支持确定性计算|-|
 |[mla_prolog](../../attention/mla_prolog_v3/docs/torchapi_mla_prolog.md)|调用`MlaPrologV4WeightNz`完成MLA Decoder前向中Query/KV相关预处理。|默认支持确定性计算|默认支持确定性计算|默认支持确定性计算|
 |[mla_prolog_v2](../../attention/mla_prolog_v4/docs/torchapi_mla_prolog_v2.md)|非量化输入的MLA前处理，支持Q和Cache量化。|-|默认支持确定性计算|默认支持确定性计算|
-|[moe_finalize_routing](../../moe/moe_finalize_routing_v2/docs/torchapi_moe_finalize_routing.md)|将各专家FFN的输出结果按路由权重加权合并，还原为原始token序列。|默认支持确定性计算|默认支持确定性计算|-|
-|[moe_finalize_routing_grad](../../moe/moe_finalize_routing_v2_grad/docs/torchapi_moe_finalize_routing_grad.md)|`moe_finalize_routing`的反向接口，封装aclnnMoeFinalizeRoutingV2Grad。|默认支持确定性计算|默认支持确定性计算|-|
-|[moe_init_routing](../../moe/moe_init_routing_v4/docs/torchapi_moe_init_routing.md)|MoE的routing计算，根据moe_gating_top_k_softmax的计算结果做routing处理，支持非量化、静态量化和动态量化模式。|默认支持确定性计算|默认支持确定性计算|-|
-|[moe_init_routing_grad](../../moe/moe_init_routing_v2_grad/docs/torchapi_moe_init_routing_grad.md)|`moe_init_routing`的反向接口，封装aclnnMoeInitRoutingV2Grad。|默认支持确定性计算|默认支持确定性计算|-|
-|[moe_re_routing](../../moe/moe_re_routing_v2/docs/torchapi_moe_re_routing.md)|MoE网络中，进行AlltoAll操作从其他卡上拿到需要算的token后，将token按照专家顺序重新排列。支持对topkWeight重排。|默认支持确定性计算|默认支持确定性计算|-|
+|[moe_finalize_routing](../../moe/moe_finalize_routing_v2/docs/torchapi_moe_finalize_routing.md)|将各专家FFN的输出结果按路由权重加权合并，还原为原始token序列。|默认支持确定性计算|默认支持确定性计算|默认支持确定性计算|
+|[moe_finalize_routing_grad](../../moe/moe_finalize_routing_v2_grad/docs/torchapi_moe_finalize_routing_grad.md)|`moe_finalize_routing`的反向接口，封装aclnnMoeFinalizeRoutingV2Grad。|默认支持确定性计算|默认支持确定性计算|默认支持确定性计算|
+|[moe_init_routing](../../moe/moe_init_routing_v4/docs/torchapi_moe_init_routing.md)|MoE的routing计算，根据moe_gating_top_k_softmax的计算结果做routing处理，支持非量化、静态量化和动态量化模式。|默认支持确定性计算|默认支持确定性计算|默认支持确定性计算|
+|[moe_init_routing_grad](../../moe/moe_init_routing_v2_grad/docs/torchapi_moe_init_routing_grad.md)|`moe_init_routing`的反向接口，封装aclnnMoeInitRoutingV2Grad。|默认支持确定性计算|默认支持确定性计算|默认支持确定性计算|
+|[moe_re_routing](../../moe/moe_re_routing_v2/docs/torchapi_moe_re_routing.md)|MoE网络中，进行AlltoAll操作从其他卡上拿到需要算的token后，将token按照专家顺序重新排列。支持对topkWeight重排。|默认支持确定性计算|默认支持确定性计算|默认支持确定性计算|
 |[moe_token_permute](../../moe/moe_token_permute/docs/torchapi_moe_token_permute.md)|根据专家索引扩展并排序token。|-|默认支持确定性计算|-|
 |[moonep](../../mc2/moonep/docs/torchapi_moonep.md)|面向EP（Expert Parallelism）的动态冗余专家算子库，提供dispatch/prefetch_weight/combine/reduce_grad四个接口，实现专家并行下的token负载均衡与权重/梯度归并。|-|默认支持确定性计算|-|
 |[msa_index_score](../../attention/msa_index_score/docs/torchapi_msa_index_score.md)|计算MSA Index Branch的block score，对每个query token与KV sparse block做matmul+maxpool得到重要性分数。|默认支持确定性计算|默认支持确定性计算|-|

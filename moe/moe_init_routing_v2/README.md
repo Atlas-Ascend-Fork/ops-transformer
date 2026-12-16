@@ -4,6 +4,7 @@
 
 |产品             |  是否支持  |
 |:-------------------------|:----------:|
+|  <term>Ascend 960DT系列产品</term>   |     √    |
 |  <term>Ascend 950PR&950DT系列产品</term>   |     √    |
 |  <term>Atlas A3系列产品</term>   |     √    |
 |  <term>Atlas A2系列产品</term>     |     √    |
@@ -163,13 +164,13 @@
 
 ## 约束说明
 
-- <term>Ascend 950PR&950DT系列产品</term>：expertIdx数据类型支持INT32、INT64，要求是2D的shape [numRows, k]或1D的shape [numRows]（1D时等价于k=1）。
+- <term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：expertIdx数据类型支持INT32、INT64，要求是2D的shape [numRows, k]或1D的shape [numRows]（1D时等价于k=1）。
 - <term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>、<term>Atlas推理系列产品</term>：expertIdx数据类型支持INT32，要求是2D的shape [numRows, k]。
 - 输入x都必须为2维，且x的numRows等于expertIdx的numRows。
 - 在Drop/Pad场景下或者非Drop/Pad场景下且需要输出统计结果时，expertIdx的值域范围为[0, expertNum - 1]；其他场景要求expertIdx大于等于0且小于2^24（16777216）。排序时expertIdx以FP32参与比较，INT32和INT64均受此限制，超出该范围的不同整数会合并为同一个值，导致排序结果错误。
 - dropPadMode为1时，expertNum必须大于0，expertCapacity的取值范围为(0, numRows]，允许expertCapacity等于numRows。
 - dropPadMode为0时，expertCapacity需大于等于0，其值不参与输出计算，不受numRows的上限约束。
-- <term>Ascend 950PR&950DT系列产品</term>：expertIdx的元素个数须满足`numRows * k ≤ 2147483647`；Drop/Pad场景下还须满足`expertNum * expertCapacity ≤ 2147483647`。
+- <term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：expertIdx的元素个数须满足`numRows * k ≤ 2147483647`；Drop/Pad场景下还须满足`expertNum * expertCapacity ≤ 2147483647`。
 
 ## 调用说明
 

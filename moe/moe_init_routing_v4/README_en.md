@@ -6,6 +6,7 @@ English | [简体中文](./README.md)
 
 | Product                                                        | Supported |
 | :----------------------------------------------------------- | :------: |
+|  <term>Ascend 960DT products</term>   |     √    |
 |  <term>Ascend 950PR&950DT products</term>   |     √    |
 | <term>Atlas A3 products</term>     |    ×     |
 | <term>Atlas A2 products</term> |    ×     |
@@ -21,7 +22,7 @@ English | [简体中文](./README.md)
 
     2.Adds the optional input topkWeight and the optional output expandedTopkWeightOut, which support reordering topkWeight by the sorted indices so that expandedTopkWeightOut corresponds one-to-one with expandedXOut. topkWeight and expandedTopkWeightOut must be passed in or omitted together.
 
-    3.Only the Ascend 950 architecture is supported.
+    3.Only the Ascend 950 and 960DT architectures are supported.
 
 - Computation formula:
 

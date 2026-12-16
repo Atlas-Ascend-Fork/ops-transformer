@@ -4,6 +4,7 @@
 
 | 产品                                                         | 是否支持 |
 | :----------------------------------------------------------- | :------: |
+| <term>Ascend 960DT系列产品</term>                      |     √    |
 | <term>Ascend 950PR&950DT系列产品</term>                      |     √    |
 | <term>Atlas A3系列产品</term>      |    √    |
 | <term>Atlas A2系列产品</term>      |    √    |
@@ -209,7 +210,7 @@
 
 ## 约束说明
 
-- <term>Ascend 950PR&950DT系列产品</term>的非量化输入支持零计算专家、拷贝专家和常量专家。
+- <term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term>的非量化输入支持零计算专家、拷贝专家和常量专家。
 - 三个专家区间均为左闭右开的`[start, end)`，要求`0 <= start < end`，且彼此不能重叠。当E可确定时，还要求`end <= E`。传入bias时，E取其第0维。drop pad模式下，E取expandedX的第0维，与bias的第0维一致（若传入bias）。
 - 启用常量专家计算时，传入`constant_expert_range`、`expert_idx`、`x`、`alpha1`、`alpha2`和`v`。后三项的第0维均为区间长度`end - start`。未设置该区间时，省略这三个张量，或在非量化输入场景下传入形状为`(0, H)`的空张量。
 - 非量化输入时，若`NUM_ROWS`或`H`为0，直接执行时返回形状为`(NUM_ROWS, H)`的空张量。

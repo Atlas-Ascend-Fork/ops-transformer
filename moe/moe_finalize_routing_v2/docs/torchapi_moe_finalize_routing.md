@@ -2,6 +2,7 @@
 
 ## 产品支持情况
 
+- <term>Ascend 960DT系列产品</term>：支持
 - <term>Ascend 950PR&950DT系列产品</term>：支持
 - <term>Atlas A3系列产品</term>：支持
 - <term>Atlas A2系列产品</term>：支持

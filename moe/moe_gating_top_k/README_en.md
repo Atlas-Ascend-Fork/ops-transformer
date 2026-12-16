@@ -6,6 +6,7 @@ English | [简体中文](./README.md)
 
 |Product                                |  Supported  |
 |:-------------------------|:----------:|
+|  <term>Ascend 960DT products</term>                  |    √     |
 |  <term>Ascend 950PR&950DT products</term>                  |    √     |
 |  <term>Atlas A3 products</term>   |     √    |
 |  <term>Atlas A2 products</term>     |     √    |
@@ -13,7 +14,7 @@ English | [简体中文](./README.md)
 |  <term>Atlas inference products</term>    |     ×    |
 |  <term>Atlas training products</term>    |     ×    |
 
-normType=3 is supported only on <term>Ascend 950PR&950DT products</term>, and renorm controls whether to normalize the scores of the selected experts. The normType of <term>Atlas A2 products</term> and <term>Atlas A3 products</term> supports only 0, 1, and 2, and does not support 3. Mode 3 in the following formulas applies only to Ascend 950PR&950DT products.
+normType=3 is supported only on <term>Ascend 950PR&950DT products</term> and <term>Ascend 960DT products</term>, and renorm controls whether to normalize the scores of the selected experts. The normType of <term>Atlas A2 products</term> and <term>Atlas A3 products</term> supports only 0, 1, and 2, and does not support 3. Mode 3 in the following formulas applies only to Ascend 950PR&950DT products and Ascend 960DT products.
 
 ## Description
 
@@ -308,8 +309,8 @@ $$
   * Other restrictions:
       * groupSelectMode can be 0 or 1. 0 indicates that groups are sorted by the maximum value, and 1 indicates that groups are sorted by the sum of the topk2 values.
       * When normType is 0, 1, or 2: 0 indicates the Softmax function, 1 indicates the Sigmoid function with renorm, and 2 indicates the SqrtSoftplus function with renorm.
-      * Only Ascend 950PR&950DT products additionally support normType=3, which indicates the Sigmoid function with normalization controlled by the renorm parameter.
-      * On Atlas A2/A3 products, normType supports only 0, 1, and 2; when the value is 2, groupCount must be 1 (Ascend 950PR&950DT products do not have this groupCount restriction).
+      * Only Ascend 950PR&950DT products and Ascend 960DT products additionally support normType=3, which indicates the Sigmoid function with normalization controlled by the renorm parameter.
+      * On Atlas A2/A3 products, normType supports only 0, 1, and 2; when the value is 2, groupCount must be 1 (Ascend 950PR&950DT products and Ascend 960DT products do not have this groupCount restriction).
       * When normType is 0 or 3, the renorm parameter takes effect. 0 indicates that renorm is not performed, and 1 indicates that renorm is performed; when normType is 1 or 2, the renorm parameter is invalid, and renorm is always performed.
       * outFlag can be true or false. true indicates output, and false indicates no output.
   * **Hash mode restrictions**:

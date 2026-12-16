@@ -2,6 +2,9 @@
 
 ## 产品支持情况
 
+<!-- npu="960" id9 -->
+- <term>Ascend 960DT系列产品</term>：支持
+<!-- end id9 -->
 <!-- npu="950" id1 -->
 - <term>Ascend 950PR&950DT系列产品</term>：支持
 <!-- end id1 -->
@@ -264,8 +267,8 @@ aclnnStatus aclnnMoeFinalizeRoutingV2Grad(
   - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：
       - scalesOptional数据类型要求与gradY一致。
   <!-- end id7 -->
-  <!-- npu="950" id8 -->
-  - <term>Ascend 950PR&950DT系列产品</term>：
+  <!-- npu="950,960" id8 -->
+  - <term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：
       - scalesOptional数据类型可以与gradY不一致。
 
   <!-- end id8 -->

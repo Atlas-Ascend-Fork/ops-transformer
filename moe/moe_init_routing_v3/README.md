@@ -4,6 +4,7 @@
 
 | 产品                                                         | 是否支持 |
 | :----------------------------------------------------------- | :------: |
+|  <term>Ascend 960DT系列产品</term>   |     √    |
 |  <term>Ascend 950PR&950DT系列产品</term>   |     √    |
 | <term>Atlas A3系列产品</term>     |    √     |
 | <term>Atlas A2系列产品</term> |    √     |
@@ -134,7 +135,7 @@
           <li>quantMode=0、1：支持FLOAT16、BFLOAT16、FLOAT32;</li>
           <li>quantMode=2、3、4、5、6、7、8、9、11、12、14、15、16、17：支持FLOAT16、BFLOAT16;</li>
           <li>quantMode=13：支持FLOAT32、BFLOAT16;</li>
-          <li>以上类型需同时满足下文的产品支持限制：A2/A3仅支持quantMode=-1、0、1，且非量化输入仅支持FLOAT16、BFLOAT16、FLOAT32、INT8；其余列出的类型和量化模式仅950支持。</li>
+          <li>以上类型需同时满足下文的产品支持限制：A2/A3仅支持quantMode=-1、0、1，且非量化输入仅支持FLOAT16、BFLOAT16、FLOAT32、INT8；其余列出的类型和量化模式仅950、960DT支持。</li>
           </ul></td>
         <td>ND</td>
       </tr>
@@ -162,7 +163,7 @@
       <tr>
         <td>activeNum</td>
         <td>属性</td>
-        <td><term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：dropPadMode=0时，activeNum支持大于等于-1的值；-1、0表示不限制处理行数，大于0时最多处理min(activeNum, NUM_ROWS*K)行。<term>Ascend 950PR&950DT系列产品</term>：该属性不用于限制处理行数，仅接受-1、0或NUM_ROWS*K。</td>
+        <td><term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：dropPadMode=0时，activeNum支持大于等于-1的值；-1、0表示不限制处理行数，大于0时最多处理min(activeNum, NUM_ROWS*K)行。<term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：该属性不用于限制处理行数，仅接受-1、0或NUM_ROWS*K。</td>
         <td>INT</td>
         <td>-</td>
       </tr>
@@ -257,14 +258,14 @@
 ## 约束说明
 
 - 输入值域限制：
-  - expertIdx：<term>Ascend 950PR&950DT系列产品</term>：元素个数须满足`NUM_ROWS * K ≤ 2147483647`。
-  - activeNum：<term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：dropPadMode=0时，activeNum支持大于等于-1的值；-1、0表示不限制处理行数，大于0时最多处理min(activeNum, NUM_ROWS*K)行。<term>Ascend 950PR&950DT系列产品</term>：该属性不用于限制处理行数，仅接受-1、0或NUM_ROWS*K。
-  - expertCapacity在Dropless场景下不使用该参数；在DropPad场景下必须校验且取值范围为(0, NUM_ROWS]。<term>Ascend 950PR&950DT系列产品</term>：DropPad场景下还须满足`expertNum * expertCapacity ≤ 2147483647`。
+  - expertIdx：<term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：元素个数须满足`NUM_ROWS * K ≤ 2147483647`。
+  - activeNum：<term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：dropPadMode=0时，activeNum支持大于等于-1的值；-1、0表示不限制处理行数，大于0时最多处理min(activeNum, NUM_ROWS*K)行。<term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：该属性不用于限制处理行数，仅接受-1、0或NUM_ROWS*K。
+  - expertCapacity在Dropless场景下不使用该参数；在DropPad场景下必须校验且取值范围为(0, NUM_ROWS]。<term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：DropPad场景下还须满足`expertNum * expertCapacity ≤ 2147483647`。
   - dropPadMode支持取值为0和1，分别代表Dropless场景和DropPad场景。
   - expertTokensNumType当前只支持0、1 和2，分别代表cumsum模式、count模式和key\_value模式。
   - quantMode:
     - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：支持1、0、-1，分别代表动态量化、静态量化和不量化场景。quantMode=-1时x仅支持FLOAT16、BFLOAT16、FLOAT32、INT8。
-    - <term>Ascend 950PR&950DT系列产品</term>：
+    - <term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：
       - 支持-1、0、1、2、3、4、5、6、7、8、9、11、12、13、14、15、16、17，分别表示不量化、静态量化到INT8、动态量化到INT8、MXFP8量化到FLOAT8_E5M2、MXFP8量化到FLOAT8_E4M3FN、FP8 PerGroup量化到FLOAT8_E5M2、FP8 PerGroup量化到FLOAT8_E4M3FN、按直转方式量化到HIFLOAT8、按PERTENSOR模式量化到HIFLOAT8、按PERTOKEN模式量化到HIFLOAT8，MXFP4量化到FLOAT4_E2M1，FP8 PerBlock量化到FLOAT8_E5M2，FP8 PerBlock量化到FLOAT8_E4M3FN，INT4动态量化，FP8 PerGroup量化到FLOAT8_E5M2并启用Amax下限，FP8 PerGroup量化到FLOAT8_E4M3FN并启用Amax下限，MXFP8 RoundScale+Amax量化到FLOAT8_E5M2，MXFP8 RoundScale+Amax量化到FLOAT8_E4M3FN。
       - 支持quantMode为13的INT4动态量化场景，需同时满足：
         - x数据类型为FLOAT32或BFLOAT16，expandedXOut数据类型为INT4。
@@ -273,9 +274,9 @@
         - expertTokensNumType为0或1时，expertTokensCountOrCumsumOut的shape为[expertEnd-expertStart]；expertTokensNumType为2时，expertTokensCountOrCumsumOut的shape为[expertNum, 2]。
   - expertIdx中-1（无效专家）的支持情况：
     - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：不支持在expertIdx中输入-1，expertIdx的取值范围为[0, expertNum-1]。
-    - <term>Ascend 950PR&950DT系列产品</term>：支持在expertIdx中输入-1，-1会被过滤、不参与路由计算。
+    - <term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：支持在expertIdx中输入-1，-1会被过滤、不参与路由计算。
 
-- <term>Ascend 950PR&950DT系列产品</term> DropPad模式特殊约束（dropPadMode=1时）：
+- <term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term> DropPad模式特殊约束（dropPadMode=1时）：
   - rowIdxType仅支持取值为0（gather索引）。
   - activeExpertRangeOptional必须为[0, expertNum]。
   - expertTokensNumType仅支持取值为1（count模式）。
@@ -302,7 +303,7 @@
     - expertTokensNumType=1
 
   - 支持计数排序性能模板的产品：
-    - <term>Ascend 950PR&950DT系列产品</term>。
+    - <term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term>。
 
   - 进入计数排序FullLoad性能模板需要同时满足以下条件：
     - x数据类型为BFLOAT16、FLOAT16、FLOAT32、INT8
