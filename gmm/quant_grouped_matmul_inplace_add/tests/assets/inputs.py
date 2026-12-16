@@ -67,7 +67,7 @@ def _copy_gmmia_input(target, values):
 
 
 def _prepare_gmmia_inputs(
-    x1, x2, scale1, scale2, groups, group_list_type, *, hifloat8=False
+    x1, x2, scale1, scale2, groups, group_list_type, *, hifloat8=False, input_types=None
 ):
     """Generate block-aligned groups and finite MX scales for all routes."""
     import math
@@ -78,8 +78,27 @@ def _prepare_gmmia_inputs(
     counts[-1] += k - int(counts.sum())
     _copy_gmmia_input(groups, counts if group_list_type == 1 else counts.cumsum())
     if len(scale2.shape) == 3:
-        for scale in (scale1, scale2):
+        for index, scale in enumerate((scale1, scale2)):
             shape = tuple(scale.shape)
+            if input_types and input_types[index + 2] == "hifloat4_scale":
+                from pathlib import Path
+                from runpy import run_path
+
+                codec = (
+                    Path(__file__).resolve().parents[3]
+                    / "common/tests/ttk/tensor_codec.py"
+                )
+                data = run_path(str(codec))["hifloat4_scale_words"](shape)
+                dtype = (
+                    scale.detach().cpu().numpy().dtype
+                    if hasattr(scale, "detach")
+                    else scale.dtype
+                )
+                if dtype.itemsize != 4:
+                    raise ValueError("HIF4 scale requires 32-bit carrier words")
+                data = data.view(dtype)
+                _copy_gmmia_input(scale, data)
+                continue
             exponents = (np.arange(math.prod(shape)).reshape(shape) % 3) - 1
             data = (
                 (exponents + 127).astype(np.uint8)
@@ -87,7 +106,7 @@ def _prepare_gmmia_inputs(
                 else np.exp2(exponents)
             )
             _copy_gmmia_input(scale, data)
-    if hifloat8:
+    if hifloat8 or (input_types and input_types[0] == "hifloat8"):
         import en_dtypes
 
         for value in (x1, x2):
@@ -95,4 +114,7 @@ def _prepare_gmmia_inputs(
             numbers = (np.arange(math.prod(shape)).reshape(shape) % 9 - 4).astype(
                 np.float32
             ) * 0.25
-            _copy_gmmia_input(value, numbers.astype(en_dtypes.hifloat8).view(np.uint8))
+            data = numbers.astype(en_dtypes.hifloat8)
+            if str(value.dtype).endswith(("uint8", "int8")):
+                data = data.view(np.uint8)
+            _copy_gmmia_input(value, data)

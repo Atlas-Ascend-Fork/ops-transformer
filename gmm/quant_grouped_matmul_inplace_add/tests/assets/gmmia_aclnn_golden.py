@@ -34,9 +34,18 @@ class AclnnSpec:
         groupListType,
         groupSize,
         ttk_group_list=None,
+        ttk_input_types=None,
         **kwargs,
     ):
-        _prepare(x1, x2, scale1Optional, scale2, groupList, groupListType)
+        _prepare(
+            x1,
+            x2,
+            scale1Optional,
+            scale2,
+            groupList,
+            groupListType,
+            input_types=ttk_input_types,
+        )
         if ttk_group_list is not None:
             _copy_input(groupList, ttk_group_list)
 
@@ -52,6 +61,18 @@ class AclnnSpec:
         groupSize,
         **kwargs,
     ):
+        if kwargs.get("ttk_input_types"):
+            return _REF["reference"](
+                x1,
+                x2,
+                scale1Optional,
+                scale2,
+                groupList,
+                yRef,
+                groupListType,
+                input_types=kwargs["ttk_input_types"],
+                api_view=True,
+            )
         scale1 = _as_array(scale1Optional)
         if scale1 is not None and scale1.ndim == 3:
             scale1 = scale1.swapaxes(0, 1)

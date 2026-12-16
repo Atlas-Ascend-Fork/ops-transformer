@@ -36,6 +36,7 @@ class E2eSpec:
         x2_dtype=None,
         ttk_graph_counts=None,
         ttk_group_list=None,
+        ttk_input_types=None,
         **kwargs,
     ):
         _prepare(
@@ -46,6 +47,7 @@ class E2eSpec:
             group_list,
             group_list_type,
             hifloat8=x1_dtype == 290,
+            input_types=ttk_input_types,
         )
         if ttk_graph_counts is not None:
             counts = group_list.new_tensor(ttk_graph_counts)
@@ -70,6 +72,18 @@ class E2eSpec:
         ttk_graph_counts=None,
         **kwargs,
     ):
+        if kwargs.get("ttk_input_types"):
+            return _REF["reference"](
+                x1,
+                x2,
+                x1_scale,
+                x2_scale,
+                group_list,
+                input,
+                group_list_type,
+                input_types=kwargs["ttk_input_types"],
+                api_view=True,
+            )
         scale1 = _as_array(x1_scale, x1_scale_dtype)
         if ttk_graph_counts is None and scale1 is not None and scale1.ndim == 3:
             scale1 = scale1.swapaxes(0, 1)

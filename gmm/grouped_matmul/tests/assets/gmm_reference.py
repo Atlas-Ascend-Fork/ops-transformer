@@ -158,6 +158,104 @@ def integer_pergroup(args, output_name, group_list_type):
     return [np.concatenate(result)]
 
 
+def _prepare_hif4_words(values):
+    for value in _slots(values):
+        data = _CODEC["hifloat4_scale_words"](tuple(value.shape))
+        dtype = _np(value).dtype
+        if dtype.itemsize != 4:
+            raise ValueError("HIF4 scale fixture requires 32-bit storage")
+        data = data.view(dtype)
+        if isinstance(value, torch.Tensor):
+            value.copy_(torch.from_numpy(data))
+        else:
+            value[...] = data
+
+
+def _hif4_scale_dense(word, k, transposed):
+    """Decode the DYN_HIF4 device layout into a logical (K, N) scale."""
+    word = np.asarray(word)
+    if word.dtype.itemsize != 4:
+        raise ValueError("HIF4 scale requires 32-bit carrier words")
+    if word.ndim == 3 and word.shape[-1] == 1:
+        word = word[..., 0]
+    if word.ndim != 2:
+        raise ValueError("HIF4 expert scale must be (q,N) or (N,q)")
+    q = (k + 63) // 64
+    if not transposed:
+        if word.shape[0] != q:
+            raise ValueError("Nontrans HIF4 scale requires (q,N)")
+        return _CODEC["split_hif4_scale"](word[None, ..., None], k)[0]
+    if word.shape[1] == q:
+        return _CODEC["expand_hifloat4_scale"](word[..., None], k, 1).T
+    if word.shape[0] == q:
+        return _CODEC["expand_hifloat4_scale"](word[..., None], k, 0)
+    raise ValueError("HIF4 scale has no matching K64 axis")
+
+
+def _hif4_grouped(
+    x,
+    weight,
+    bias,
+    weight_scale,
+    x_scale,
+    groups,
+    *,
+    x_type,
+    transposed,
+    group_type,
+    group_list_type,
+    output_type,
+    weight_is_logical=False,
+):
+    """A6 HIF4 split-M reference; scale words are bit payloads, never FP32 values."""
+    if group_type not in (0, -1, None):
+        raise ValueError("HIF4 reference currently supports split-M and ungrouped GMM")
+    a = np.asarray(x[0], dtype=np.float32)
+    weights = list(weight)
+    if len(weights) == 1 and weights[0].ndim == 3:
+        weights = list(weights[0])
+    if transposed and not weight_is_logical:
+        weights = [b.swapaxes(-1, -2) for b in weights]
+    k = a.shape[-1]
+    if k % 64:
+        raise ValueError("A6 HIF4 fixtures require K aligned to 64")
+    counts = np.array([len(a)]) if groups is None else np.asarray(groups, np.int64)
+    if groups is not None and group_list_type == 0:
+        counts = np.diff(np.r_[0, counts])
+    if np.any(counts < 0) or counts.sum() != len(a) or len(counts) != len(weights):
+        raise ValueError("HIF4 expert partitions must cover all input rows")
+    scales = list(weight_scale)
+    if len(scales) == 1 and scales[0].ndim >= 3 and scales[0].shape[0] == len(weights):
+        scales = list(scales[0])
+    if len(scales) != len(weights):
+        raise ValueError("HIF4 weight scale expert count mismatch")
+    left_scale = None
+    if x_scale is not None:
+        token = x_scale[0]
+        left_scale = (
+            _CODEC["expand_hifloat4_scale"](token, k, 1)
+            if x_type == "hifloat4"
+            else np.repeat(np.asarray(token).reshape(len(a), -1), 32, axis=1)[:, :k]
+        )
+    outputs = []
+    start = 0
+    for e, count in enumerate(counts):
+        stop = start + int(count)
+        expanded = _hif4_scale_dense(scales[e], k, transposed)
+        left = a[start:stop]
+        if left_scale is not None:
+            left = left * left_scale[start:stop]
+        result = left @ (np.asarray(weights[e], np.float32) * expanded)
+        if bias:
+            b = bias[e] if len(bias) > 1 else bias[0]
+            if len(bias) == 1 and b.ndim > 1 and b.shape[0] == len(weights):
+                b = b[e]
+            result += b
+        outputs.append(_cast(result, output_type))
+        start = stop
+    return [np.concatenate(outputs)]
+
+
 def grouped_matmul_golden(
     x,
     weight,
@@ -220,6 +318,20 @@ def grouped_matmul_golden(
     groups = np.asarray(gl[0], dtype=np.int64) if gl and _present(gl[0]) else None
     xa, wb = _kernel_dtype(types, 0), _kernel_dtype(types, 1)
     sd, ad = _kernel_dtype(types, 3), _kernel_dtype(types, 5)
+    if wb == "hifloat4":
+        return _hif4_grouped(
+            xs,
+            ws,
+            bs,
+            ss if xa == "hifloat4" else (aq if aq and _present(aq[0]) else ss),
+            ps or None,
+            groups,
+            x_type=xa,
+            transposed=transpose_weight,
+            group_type=group_type,
+            group_list_type=group_list_type,
+            output_type=_kernel_dtype(output_types, 0),
+        )
     weight_only = (
         bool(aq and _present(aq[0]))
         and (
@@ -541,6 +653,8 @@ _HINTS = {
     293: "float8_e8m0",
     296: "float4_e2m1",
     297: "float4_e1m2",
+    298: "hifloat4",
+    299: "hifloat4_scale",
 }
 _OUTPUTS = {
     1: torch.int8,
@@ -887,6 +1001,9 @@ class GroupedMatmulTestSpec:
             if kwargs.get("group_list_type", 0) == 0:
                 group_list = np.cumsum(group_list)
         types = kwargs.get("input_dtypes", ())
+        for index, values in ((3, scale), (5, antiquant_scale), (8, per_token_scale)):
+            if _kernel_dtype(types, index) == "hifloat4_scale":
+                _prepare_hif4_words(values)
         if _kernel_dtype(types, 3) in ("uint64", "int64"):
 
             def packed(v):
@@ -1008,6 +1125,32 @@ def _run(
     def cv(v, dt):
         return None if v is None else [_numeric(t, dt) for t in v]
 
+    if d[1] == "hifloat4":
+        aa = [
+            _decode(t, d[0]) if isinstance(t, torch.Tensor) else _numeric(t, d[0])
+            for t in x
+        ]
+        bb = _weights(weight, d[1], trans, nz, carrier, meta["gmm_k"], meta["gmm_n"])
+        return _hif4_grouped(
+            aa,
+            bb,
+            cv(bias, d[2]),
+            cv(scale, d[3])
+            if d[0] == "hifloat4"
+            else (
+                cv(anti, d[5]) if anti and _present(_np(anti[0])) else cv(scale, d[3])
+            ),
+            cv(tokens, d[7]),
+            _np(groups),
+            x_type=d[0],
+            transposed=trans,
+            group_type=group_type,
+            group_list_type=group_list_type,
+            output_type=_dtype(out[0]),
+            # NZ weights are already logical after _weights; ND Wtrans weights
+            # still need _hif4_grouped to swap their last two axes to (K, N).
+            weight_is_logical=bool(nz),
+        )
     aa = cv(x, d[0])
     bb = _weights(weight, d[1], trans, nz, carrier, meta["gmm_k"], meta["gmm_n"])
     args = [
@@ -1130,6 +1273,9 @@ class GroupedMatmulV5TestSpec:
                 groups[...] = group_values
         kwargs.update(reference)
         d = kwargs["gmm_semantic"]
+        for index, values in ((3, scale), (5, anti), (7, tokens)):
+            if d[index] == "hifloat4_scale":
+                _prepare_hif4_words(values)
         for seq, idx in [(x, 0), (weight, 1), (scale, 3), (anti, 5), (tokens, 7)]:
             if seq is None:
                 continue
@@ -1449,6 +1595,8 @@ class TorchNpuGroupedMatmulTestSpec:
                         axis=-1,
                     )
                     t.copy_(torch.from_numpy(packed.astype(np.uint32).view(np.float32)))
+                elif _HINTS.get(hint) == "hifloat4_scale":
+                    _prepare_hif4_words([t])
                 elif _HINTS.get(hint) == "float8_e8m0":
                     t.copy_((t.to(torch.int16) % 3 + 126).to(t.dtype))
                 elif _HINTS.get(hint) == "hifloat8":
@@ -1632,6 +1780,31 @@ class TorchNpuGroupedMatmulTestSpec:
         )
         xd = _dtype(x[0], x_dtype)
         wd = _dtype(weight[0], weight_dtype)
+        if wd == "hifloat4":
+            trans = _is_transposed(weight[0])
+            output = _output_dtype(output_dtype, torch.float16)
+            return _hif4_grouped(
+                _convert(x, xd),
+                _convert(weight, wd),
+                _convert(bias, _dtype(_first(bias))),
+                [
+                    _np(t)
+                    for t in (
+                        antiquant_scale if xd in ("float16", "bfloat16") else scale
+                    )
+                ],
+                _convert(
+                    per_token_scale,
+                    _dtype(_first(per_token_scale), per_token_scale_dtype),
+                ),
+                _np(group_list),
+                x_type=xd,
+                transposed=trans,
+                group_type=group_type,
+                group_list_type=group_list_type,
+                output_type=_dtype(torch.empty(0, dtype=output)),
+                weight_is_logical=True,
+            )
         sd = _dtype(_first(scale), scale_dtype)
         pd = _dtype(_first(per_token_scale), per_token_scale_dtype)
         if weight[0].dtype == torch.int32:

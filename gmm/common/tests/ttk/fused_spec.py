@@ -29,6 +29,9 @@ _first_tensor, _is_transposed, _nz_tile_width, _torch_case_format = (
 )
 
 _restore_tensor_views = _CODEC["restore_tensor_views"]
+_expand_hif4_scale = _CODEC["expand_hifloat4_scale"]
+_reorder_hif4_scale = _CODEC["reorder_hif4_scale"]
+_hif4_scale_words = _CODEC["hifloat4_scale_words"]
 
 
 _TORCH_DTYPES = {
@@ -42,6 +45,10 @@ _TORCH_DTYPES = {
     293: "float8_e8m0",
     296: "float4_e2m1",
     297: "float4_e1m2",
+    42: "hifloat4",
+    43: "hifloat4_scale",
+    298: "hifloat4",
+    299: "hifloat4_scale",
 }
 _ACL_DTYPES = {
     2: "float16",
@@ -51,6 +58,8 @@ _ACL_DTYPES = {
     36: "float8_e4m3fn",
     40: "float4_e2m1",
     41: "float4_e1m2",
+    42: "hifloat4",
+    43: "hifloat4_scale",
 }
 _DTYPE_NAMES = {
     "float8_e8m0fnu": "float8_e8m0",
@@ -80,7 +89,7 @@ N_ALIGN_SIZE = 64
 FP8_E4M3_MAX = 448.0
 FP8_E5M2_MAX = 57344.0
 FP4_E2M1_MAX = 6.0
-FP4_E1M2_MAX = 3.5
+FP4_E1M2_MAX = 1.75
 QUANT_DTYPE_E5M2 = 35
 QUANT_DTYPE_E4M3FN = 36
 QUANT_DTYPE_E2M1 = 40
@@ -330,7 +339,10 @@ def _normalize_dtype_name(dtype_name):
 
 
 def _get_ml_dtype(dtype_name):
-    import en_dtypes
+    try:
+        import en_dtypes
+    except ModuleNotFoundError:
+        en_dtypes = None
 
     native = getattr(en_dtypes, dtype_name, None)
     if native is not None:
@@ -359,9 +371,20 @@ def array(value, dtype=None):
             return value.detach().float().cpu().numpy()
         value = _numpy(value)
     a = np.asarray(value)
+    if dtype == "hifloat4_scale":
+        if a.dtype.itemsize != 4:
+            raise ValueError("HIF4 scale requires 32-bit carrier words")
+        return np.ascontiguousarray(a).view(np.float32)
+    if dtype == "hifloat4" and a.dtype in (np.int8, np.uint8):
+        return _CODEC["decode_hifloat4"](a)
     if dtype in ("float8_e8m0", "hifloat8") and a.dtype in (np.int8, np.uint8):
-        import en_dtypes
-
+        try:
+            import en_dtypes
+        except ModuleNotFoundError:
+            if dtype != "float8_e8m0":
+                raise
+            raw = np.ascontiguousarray(a).view(np.uint8)
+            return np.where(raw == 255, np.nan, np.exp2(raw.astype(np.float32) - 127))
         a = np.ascontiguousarray(a).view(getattr(en_dtypes, dtype))
     elif dtype and dtype.startswith("float4") and a.dtype in (np.uint8, np.int8):
         import en_dtypes
@@ -408,7 +431,11 @@ def matrix(weight, fmt, trans, shape, dtype):
             )
             e, k, n = shape
             rows, cols = (n, k) if trans else (k, n)
-            c0 = 64 if dtype.startswith("float4") or dtype == "int4" else 32
+            c0 = (
+                64
+                if dtype.startswith("float4") or dtype in ("int4", "hifloat4")
+                else 32
+            )
             a = array(raw, dtype).reshape(
                 e, math.ceil(cols / c0), math.ceil(rows / 16), 16, c0
             )
@@ -417,7 +444,7 @@ def matrix(weight, fmt, trans, shape, dtype):
     return a.swapaxes(-1, -2) if trans else a
 
 
-def mm(x, w, xs, ws, groups, group_type=1):
+def mm(x, w, xs, ws, groups, group_type=1, *, hif4_weight=False, hif4_x=False):
     x = np.asarray(x).astype(np.float32)
     w = np.asarray(w).astype(np.float32)
     counts = (
@@ -430,14 +457,24 @@ def mm(x, w, xs, ws, groups, group_type=1):
         if count == 0:
             continue
         if np.asarray(xs).ndim == 3:
-            left = (
-                x[start:stop]
-                * np.repeat(xs[start:stop].reshape(int(count), -1), 32, axis=1)[
+            left_scale = (
+                _expand_hif4_scale(xs[start:stop], x.shape[1], 1)
+                if hif4_x
+                else np.repeat(xs[start:stop].reshape(int(count), -1), 32, axis=1)[
                     :, : x.shape[1]
                 ]
             )
-            right_scale = ws[e].transpose(0, 2, 1).reshape(-1, w.shape[-1])
-            right = w[e] * np.repeat(right_scale, 32, axis=0)[: w.shape[1]]
+            if hif4_weight:
+                right_scale = (
+                    ws[e]
+                    if np.asarray(ws).ndim == 3
+                    else _expand_hif4_scale(ws[e], w.shape[1], 0)
+                )
+            else:
+                right_scale = ws[e].transpose(0, 2, 1).reshape(-1, w.shape[-1])
+                right_scale = np.repeat(right_scale, 32, axis=0)[: w.shape[1]]
+            left = x[start:stop] * left_scale
+            right = w[e] * right_scale
             result[start:stop] = left @ right
         else:
             result[start:stop] = (
@@ -458,6 +495,70 @@ def quantize(value, dtype, scale_alg=0, dst_type_max=0):
     else:
         raise ValueError("Unsupported MX quantization output/scale algorithm")
     return [_cast_mx(y, dtype), _astype(scales, "float8_e8m0")]
+
+
+def quantize_hifloat4(value):
+    """HiFloat4 quantization over groups of 64, with 8/4-element subgroups.
+
+    Reused from the existing GMM A6 TTK golden at ae22294541ab.
+    Return scale words as FP32 bit carriers, matching TTK HIFLOAT4_SCALE
+    host storage. This is a view, not a numeric conversion of integer codes.
+    """
+    n = value.shape[-1]
+    blocks = (n + 63) // 64
+    value = _to_bfloat16_float32(value)
+    padded = np.pad(value, ((0, 0), (0, blocks * 64 - n)))
+    grouped = padded.reshape(value.shape[0], blocks, 8, 2, 4)
+    abs_value = np.abs(grouped)
+    max4 = abs_value.max(axis=-1)
+    max8 = max4.max(axis=-1)
+    # 0x3e12 is the BF16 reciprocal of the maximum HiFloat4 block value.
+    scale = _to_bfloat16_float32(max8.max(axis=-1) * np.float32(0.142578125))
+    # 53248 is the upper RINT midpoint. Ties select even code 254
+    # (49152), not odd code 255. Values above it retain overflow handling.
+    valid = np.isfinite(scale) & (scale >= 2.0**-48) & (scale <= 1.625 * 2**15)
+    safe = np.where(valid, scale, np.float32(1))
+    _, exponent = np.frexp(safe)
+    exponent -= 1
+    mantissa = np.rint(np.ldexp(safe, 2 - exponent)).astype(np.int32)
+    ea = np.where(valid, (exponent + 48) * 4 + mantissa - 4, 255).astype(np.uint32)
+    reciprocal = _to_bfloat16_float32(
+        1 / np.ldexp(mantissa.astype(np.float32), exponent - 2)
+    )
+    reciprocal = np.where(valid, reciprocal, np.float32(np.nan))
+    eb = _to_bfloat16_float32(max8 * reciprocal[..., None]) >= 4
+    ec = (
+        _to_bfloat16_float32(max4 * reciprocal[..., None, None])
+        * np.where(eb[..., None], 0.5, 1)
+        >= 2
+    )
+    offsets = eb[..., None].astype(np.int32) + ec.astype(np.int32)
+    inverse_scale = np.ldexp(reciprocal[..., None, None], -offsets)
+    q = _to_bfloat16_float32(grouped * inverse_scale[..., None])
+    words = ea | np.sum(
+        eb.astype(np.uint32) << np.arange(8, 16, dtype=np.uint32),
+        axis=-1,
+        dtype=np.uint32,
+    )
+    words |= np.sum(
+        ec.reshape(*ea.shape, 16).astype(np.uint32)
+        << np.arange(16, 32, dtype=np.uint32),
+        axis=-1,
+        dtype=np.uint32,
+    )
+    q = q.reshape(value.shape[0], blocks * 64)[:, :n]
+    dtype = _get_ml_dtype("float4_e1m2")
+    # Preserve numerical CPU inspection on hosts without en_dtypes. Native
+    # semantic conversion remains the reference's path when it is installed.
+    y = (
+        q.astype(dtype)
+        if dtype is not None
+        else np.where(np.isnan(q), np.nan, _cast_fp4(q, "float4_e1m2"))
+    )
+    return [
+        y,
+        words.view(np.float32)[..., None],
+    ]
 
 
 def swiglu(value, mode=0, clamp=7, alpha=1.702, bias=1):
@@ -555,7 +656,22 @@ def _hook_customize(*args, **meta):
             continue
         seq = seq if isinstance(seq, (list, tuple)) else [seq]
         for scale_index, value in enumerate(seq):
-            if meta["f_sd"] == "float8_e8m0":
+            scale_dtype = meta["f_sd"]
+            if key == "xs" and meta["f_types"][1] == "hifloat4":
+                scale_dtype = (
+                    "hifloat4_scale"
+                    if meta["f_types"][0] == "hifloat4"
+                    else "float8_e8m0"
+                )
+            if scale_dtype == "hifloat4_scale":
+                data = _hif4_scale_words(tuple(value.shape))
+                if value.ndim == 4 and not (family == "swiglu" and meta.get("f_trans")):
+                    data = _reorder_hif4_scale(data)
+                # int32 is a bit carrier, not a numeric conversion of FP32.
+                if str(value.dtype).endswith("int32"):
+                    data = data.view(np.int32)
+                _copy(value, data)
+            elif scale_dtype == "float8_e8m0":
                 exponents = (
                     (
                         np.arange(
@@ -592,7 +708,9 @@ def _hook_customize(*args, **meta):
                 np.arange(sum(meta["f_counts"]), dtype=np.int64)[::-1] % meta["f_bs"]
             ).copy(),
         )
-    return None if route == "aclnn" else args
+    # E2E/ACLNN share input storage and consume None for in-place hooks.
+    # Kernel input generation still requires the complete tensor list.
+    return args if route == "kernel" else None
 
 
 def _with_transposed_storage(tensor, dim0, dim1):
@@ -624,7 +742,7 @@ def _hook_preprocess(*args, **meta):
     import torch_npu
 
     args = tensor_args(args, meta)
-    if swiglu_trans and meta["f_sd"] == "float8_e8m0":
+    if swiglu_trans and meta["f_sd"] in ("float8_e8m0", "hifloat4_scale"):
         scales = args[meta["f_ports"]["ws"]]
         for i, scale in enumerate(scales):
             scales[i] = _with_transposed_storage(scale, -3, -2)
@@ -647,7 +765,24 @@ def _hook_preprocess(*args, **meta):
             if trans and not routing_graph
             else tensor
         )
-        if wd.startswith("float4") and meta["f_format"] == "FRACTAL_NZ_C0_32":
+        if wd == "hifloat4":
+            # A byte carrier stores two HIF4 values. Preserve its bits while
+            # requesting the logical dtype from the format-cast implementation.
+            # For e2e the weight already carries the packed FRACTAL_NZ layout.
+            # torch_npu cannot format-cast a HIF4 tensor whose source format is
+            # FRACTAL_NZ_C0_32 ("not support convert 51", since the 4-bit HIF4
+            # path only maps FRACTAL_NZ/C0_16). Treat the 1-byte carrier as FP8
+            # so the cast lands in FRACTAL_NZ (29); the operator still reads it
+            # as HIF4 via the weight_dtype=298 hint.
+            if meta.get("f_route") == "e2e" and meta["f_format"] != "ND":
+                converted = torch_npu.npu_format_cast(
+                    source, 29, customize_dtype=torch.float8_e4m3fn, input_dtype=292
+                )
+            else:
+                converted = torch_npu.npu_format_cast(
+                    source, 29, customize_dtype=torch.float8_e4m3fn, input_dtype=298
+                )
+        elif wd.startswith("float4") and meta["f_format"] == "FRACTAL_NZ_C0_32":
             hint = 296 if wd == "float4_e2m1" else 297
             converted = torch_npu.npu_format_cast(
                 source, 29, customize_dtype=torch.float8_e4m3fn, input_dtype=hint
@@ -686,7 +821,12 @@ def _hook_golden(*args, _routing_trace=None, **meta):
         x = x[0]
     groups = array(args[ports["groups"]])
     ws = array(args[ports["ws"]], meta["f_sd"])
-    xs = array(args[ports["xs"]], meta["f_sd"]) if "xs" in ports else None
+    xsd = (
+        ("hifloat4_scale" if xd == "hifloat4" else "float8_e8m0")
+        if wd == "hifloat4"
+        else meta["f_sd"]
+    )
+    xs = array(args[ports["xs"]], xsd) if "xs" in ports else None
     if isinstance(ws, list):
         ws = np.stack(ws) if len(ws) > 1 else ws[0]
     value = args[ports["w"]]
@@ -723,13 +863,30 @@ def _hook_golden(*args, _routing_trace=None, **meta):
         ws = ws.swapaxes(-3, -2)
     if (
         meta["f_trans"]
+        and wd != "hifloat4"
         and np.asarray(ws).ndim == 4
         and (route == "kernel" or route == "aclnn" and family == "routing")
     ):
         ws = ws.transpose(0, 2, 1, 3)
     if xs is None:
         xs = np.ones(x.shape[0], np.float32)
-    result = mm(x, w, xs, ws, groups, meta["f_gltype"])
+    if wd == "hifloat4" and np.asarray(ws).ndim == 4:
+        if meta["f_trans"]:
+            ws = _CODEC["expand_transposed_hif4_weight_scale"](
+                ws, x.shape[1], source_is_nk=route == "kernel"
+            )
+        else:
+            ws = np.stack(_CODEC["split_hif4_scale"](ws, x.shape[1]))
+    result = mm(
+        x,
+        w,
+        xs,
+        ws,
+        groups,
+        meta["f_gltype"],
+        hif4_weight=wd == "hifloat4",
+        hif4_x=xd == "hifloat4",
+    )
     if family == "swiglu":
         activated = swiglu(
             result,
@@ -738,7 +895,11 @@ def _hook_golden(*args, _routing_trace=None, **meta):
             alpha=attr(meta, "glu_alpha", "gluAlpha", 1.702),
             bias=attr(meta, "glu_bias", "gluBias", 1.0),
         )
-        if meta["f_sd"] != "float8_e8m0":
+        if meta["f_out"] == "hifloat4":
+            if attr(meta, "scale_alg", "scaleAlg", 0) != 0:
+                raise ValueError("HIF4 output requires scale_alg=0")
+            return quantize_hifloat4(activated)
+        if meta["f_sd"] not in ("float8_e8m0", "hifloat4_scale"):
             dequant_dtype = _dtype_name(meta.get("dequant_dtype"), _TORCH_DTYPES)
             if dequant_dtype == "float16":
                 activated = activated.astype(np.float16).astype(np.float32)
@@ -794,14 +955,51 @@ def _hook_golden(*args, _routing_trace=None, **meta):
     ]
 
 
-def _hook_pre_compare(*outputs):
+def _hook_pre_compare(*outputs, hif4_output=False):
     """Decode byte carriers using the independent golden's semantic dtype."""
-    import en_dtypes
-
     count = len(outputs) // 2
     values = list(outputs)
     for i, golden_value in enumerate(outputs[count:]):
         actual = outputs[i]
+        if (
+            hif4_output
+            and count == 2
+            and i == 0
+            and isinstance(actual, np.ndarray)
+            and outputs[count + 1].dtype.itemsize == 4
+            and outputs[count + 1].ndim == 3
+            and outputs[count + 1].shape[-1] == 1
+        ):
+            if actual.dtype in (np.dtype("int8"), np.dtype("uint8")):
+                if actual.size * 2 != golden_value.size:
+                    raise ValueError("HIF4 packed output element count mismatch")
+                actual = _CODEC["decode_hifloat4"](actual)
+            if actual.ndim == 1 and actual.size == golden_value.size:
+                actual = actual.reshape(golden_value.shape)
+            if actual.shape != golden_value.shape:
+                raise ValueError("HIF4 output shape mismatch")
+            values[i] = actual
+        if (
+            hif4_output
+            and count == 2
+            and i == 1
+            and golden_value.dtype.itemsize == 4
+            and golden_value.ndim == 3
+            and golden_value.shape[-1] == 1
+            and isinstance(actual, np.ndarray)
+            and actual.dtype.itemsize == 4
+        ):
+            # HIF4 scale is opaque 32-bit payload; a valid word may look like
+            # IEEE NaN. Compare words exactly before generic float comparison.
+            got = np.ascontiguousarray(actual).view(np.uint32)
+            expected = np.ascontiguousarray(golden_value).view(np.uint32)
+            if got.ndim == 1 and got.size == expected.size:
+                got = got.reshape(expected.shape)
+            if got.shape != expected.shape:
+                raise ValueError("HIF4 outputScale shape mismatch")
+            values[i] = (got != expected).astype(np.float32)
+            values[count + i] = np.zeros(expected.shape, np.float32)
+            continue
         if not isinstance(actual, np.ndarray) or actual.dtype not in (
             np.dtype("int8"),
             np.dtype("uint8"),
@@ -809,6 +1007,8 @@ def _hook_pre_compare(*outputs):
             continue
         name = str(golden_value.dtype)
         if name.startswith("float4_"):
+            import en_dtypes
+
             codes = np.ascontiguousarray(actual).view(np.uint8)
             if actual.shape != golden_value.shape:
                 codes = np.stack((codes & 15, codes >> 4), axis=-1).reshape(
@@ -816,12 +1016,156 @@ def _hook_pre_compare(*outputs):
                 )
             values[i] = codes.view(getattr(en_dtypes, name))
         elif name in ("hifloat8", "float8_e8m0"):
+            import en_dtypes
+
             values[i] = (
                 np.ascontiguousarray(actual)
                 .view(np.uint8)
                 .view(getattr(en_dtypes, name))
             )
     return values
+
+
+def _as_float32_array(value):
+    """Convert Torch private dtypes without NumPy's unsupported dtype path."""
+    if hasattr(value, "detach"):
+        value = value.detach().cpu().float().numpy()
+    return np.asarray(value).astype(np.float32)
+
+
+def _carrier_codes(value):
+    """Read the raw bytes of a packed sub-byte tensor."""
+    if hasattr(value, "detach"):
+        value = value.detach().cpu().contiguous().view(torch.uint8).numpy()
+    return np.ascontiguousarray(np.asarray(value)).view(np.uint8)
+
+
+def _reconcile_packed(value, golden_shape, dtype_name):
+    """Decode FP4 bytes using the declared output dtype."""
+    import en_dtypes
+
+    if dtype_name not in ("float4_e1m2", "float4_e2m1"):
+        raise ValueError("SwiGLU comparison shape mismatch for non-FP4 output")
+    codes = _carrier_codes(value)
+    size = math.prod(golden_shape)
+    if codes.size * 2 != size:
+        raise ValueError("SwiGLU comparison cannot reconcile packed carrier shape")
+    pairs = np.stack((codes & 15, codes >> 4), axis=-1)
+    return (
+        pairs.reshape(golden_shape)
+        .view(getattr(en_dtypes, dtype_name))
+        .astype(np.float32)
+    )
+
+
+def _compare_close_swiglu(*values, compare_context):
+    """Return a valid close result for every non-HIF4 SwiGLU output pair."""
+    fields = compare_context.csv_fields
+    tolerances = literal_eval(fields.get("precision_tolerances") or "((0.001, 0.001),)")
+    absolute = literal_eval(fields.get("absolute_precision") or "(0.001,)")
+    if isinstance(absolute, (int, float)):
+        absolute = (float(absolute),)
+    count = len(values) // 2
+    if count == 0 or len(values) != 2 * count:
+        raise ValueError("SwiGLU comparison requires paired outputs and goldens")
+    reference = compare_context.attributes.get("ttk_reference") or {}
+    dtype_name = reference.get("out")
+    quant_mode = compare_context.attributes.get(
+        "quant_mode", compare_context.attributes.get("quantMode")
+    )
+    metrics = []
+    for i in range(count):
+        expected = _as_float32_array(values[i + count])
+        try:
+            actual = _as_float32_array(values[i])
+        except (TypeError, RuntimeError):
+            actual = _reconcile_packed(values[i], expected.shape, dtype_name)
+        if actual.shape != expected.shape:
+            actual = _reconcile_packed(values[i], expected.shape, dtype_name)
+        rtol, ptol = tolerances[min(i, len(tolerances) - 1)]
+        atol = absolute[min(i, len(absolute) - 1)] if absolute else 0.0
+        with np.errstate(invalid="ignore", over="ignore"):
+            finite = np.isfinite(actual) & np.isfinite(expected)
+            within = np.abs(actual - expected) <= atol + rtol * np.abs(expected)
+            if i == 1 and (
+                quant_mode == 2 or str(values[i + count].dtype) == "float8_e8m0"
+            ):
+                # Each E8M0 exponent is a distinct scale, including tiny values.
+                within = actual == expected
+                ptol = 0
+            nonfinite_eq = (actual == expected) | (
+                np.isnan(actual) & np.isnan(expected)
+            )
+        bad = int(np.count_nonzero(~np.where(finite, within, nonfinite_eq)))
+        metrics.append(
+            dict(
+                pass_=bad <= ptol * actual.size,
+                bad_elements=bad,
+                elements=int(actual.size),
+            )
+        )
+    return {
+        "pass": bool(all(item["pass_"] for item in metrics)),
+        "precision": min(
+            100 * (1 - x["bad_elements"] / max(1, x["elements"])) for x in metrics
+        ),
+        "error_info": "; ".join(
+            f"output {i}: {x['bad_elements']}/{x['elements']} mismatches"
+            for i, x in enumerate(metrics)
+            if not x["pass_"]
+        ),
+        "metrics": {"outputs": metrics},
+    }
+
+
+def _hook_compare_hif4_swiglu(*values, compare_context):
+    """Use numerical FP4 comparison and exact opaque scale words for HIF4."""
+    reference = compare_context.attributes.get("ttk_reference") or {}
+    output_dtype = reference.get("out") or _dtype_name(
+        compare_context.attributes.get("quant_dtype"), _TORCH_DTYPES
+    )
+    if output_dtype != "hifloat4":
+        return _compare_close_swiglu(*values, compare_context=compare_context)
+    if len(values) != 4:
+        raise ValueError("HIF4 SwiGLU comparison requires two outputs and goldens")
+    values = _hook_pre_compare(*values, hif4_output=True)
+    tolerances = literal_eval(
+        compare_context.csv_fields.get("precision_tolerances") or "((0.001,0.001),)"
+    )
+    metrics = []
+    for i in range(2):
+        actual, expected = np.asarray(values[i]), np.asarray(values[i + 2])
+        if actual.shape != expected.shape:
+            raise ValueError("HIF4 comparison shape mismatch")
+        rtol, ptol = tolerances[min(i, len(tolerances) - 1)]
+        actual, expected = actual.astype(np.float32), expected.astype(np.float32)
+        finite = bool(np.isfinite(actual).all() and np.isfinite(expected).all())
+        if i == 1:
+            bad = int(np.count_nonzero(actual != expected))
+        else:
+            error = np.abs(actual - expected) / np.maximum(
+                np.maximum(np.abs(actual), np.abs(expected)), 1e-12
+            )
+            bad = int(np.count_nonzero(error > rtol))
+        metrics.append(
+            dict(
+                pass_=finite and bad <= (0 if i == 1 else ptol * actual.size),
+                bad_elements=bad,
+                elements=int(actual.size),
+            )
+        )
+    return {
+        "pass": all(item["pass_"] for item in metrics),
+        "precision": min(
+            100 * (1 - x["bad_elements"] / max(1, x["elements"])) for x in metrics
+        ),
+        "error_info": "; ".join(
+            f"output {i}: {x['bad_elements']}/{x['elements']} mismatches"
+            for i, x in enumerate(metrics)
+            if not x["pass_"]
+        ),
+        "metrics": {"outputs": metrics},
+    }
 
 
 def _hook_compare_routing(output, expected, *, compare_context):
@@ -1003,6 +1347,13 @@ def _case_reference(family, route, args, meta):
             out = _dtype_name(meta["dtype"], _TORCH_DTYPES)
         if fmt == "FRACTAL_NZ" and xd == "float8_e4m3fn" and wd.startswith("float4"):
             fmt = "FRACTAL_NZ_C0_32"
+    if wd == "hifloat4" and route == "e2e":
+        weight_scale = _first_tensor(tensors[ports["ws"]])
+        shape = (
+            weight.shape[0],
+            x.shape[-1] * (2 if xd == "hifloat4" else 1),
+            weight_scale.shape[-2],
+        )
     if family == "routing" and route != "aclnn":
         bs = meta["output_bs"]
         resweight = meta.get("shared_input_weight", 1)
@@ -1130,4 +1481,6 @@ def make_spec(family, route):
         members["npu_preprocess"] = staticmethod(preprocess)
     if family == "routing":
         members["compare"] = staticmethod(compare)
+    elif family == "swiglu":
+        members["compare"] = staticmethod(_hook_compare_hif4_swiglu)
     return type("FusedSpec", (), members)

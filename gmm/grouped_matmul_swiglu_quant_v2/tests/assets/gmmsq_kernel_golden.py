@@ -13,7 +13,10 @@ from runpy import run_path
 
 _SHARED = Path(__file__).resolve().parents[3] / "common/tests/ttk/fused_spec.py"
 _make_spec = run_path(str(_SHARED))["make_spec"]
-KernelSpec = _make_spec("swiglu", "kernel")
+_dispatch = run_path(str(Path(__file__).with_name("gmmsq_reference.py")))[
+    "make_dispatch"
+]
+KernelSpec = _dispatch(_make_spec("swiglu", "kernel"), "kernel")
 
 
 __spec__ = {

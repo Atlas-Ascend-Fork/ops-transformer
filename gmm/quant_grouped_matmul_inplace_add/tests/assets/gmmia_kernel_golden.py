@@ -32,9 +32,18 @@ class KernelSpec:
         *,
         group_list_type=0,
         ttk_group_list=None,
+        ttk_input_types=None,
         **kwargs,
     ):
-        _prepare(x1, x2, scale1, scale2, group_list, group_list_type)
+        _prepare(
+            x1,
+            x2,
+            scale1,
+            scale2,
+            group_list,
+            group_list_type,
+            input_types=ttk_input_types,
+        )
         if ttk_group_list is not None:
             group_list[...] = ttk_group_list
         return x1, x2, scale2, group_list, y, scale1
@@ -43,6 +52,17 @@ class KernelSpec:
     def golden(
         x1, x2, scale2, group_list, y, scale1=None, *, group_list_type=0, **kwargs
     ):
+        if kwargs.get("ttk_input_types"):
+            return _REF["reference"](
+                x1,
+                x2,
+                scale1,
+                scale2,
+                group_list,
+                y,
+                group_list_type,
+                input_types=kwargs["ttk_input_types"],
+            )
         tensors = (x1, x2, scale1, scale2, group_list, y)
         return _inplace(*map(_as_array, tensors), group_list_type)
 

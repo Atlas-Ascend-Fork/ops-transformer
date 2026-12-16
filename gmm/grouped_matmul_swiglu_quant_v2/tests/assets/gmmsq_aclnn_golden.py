@@ -14,10 +14,14 @@ from runpy import run_path
 _SHARED = Path(__file__).resolve().parents[3] / "common/tests/ttk/fused_spec.py"
 _make_spec = run_path(str(_SHARED))["make_spec"]
 AclnnSpec = _make_spec("swiglu", "aclnn")
+_mxa4w4_dispatch = run_path(str(Path(__file__).with_name("gmmsq_reference.py")))[
+    "make_dispatch"
+]
+V3Spec = _mxa4w4_dispatch(AclnnSpec, "aclnn")
 
 
 __spec__ = {
     "aclnnGroupedMatmulSwigluQuantV2": "AclnnSpec",
     "aclnnGroupedMatmulSwigluQuantWeightNzV2": "AclnnSpec",
-    "aclnnGroupedMatmulSwigluQuantWeightNzV3": "AclnnSpec",
+    "aclnnGroupedMatmulSwigluQuantWeightNzV3": "V3Spec",
 }

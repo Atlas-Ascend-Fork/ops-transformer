@@ -22,6 +22,10 @@ finally:
 
 
 E2ESpec = _make_spec("swiglu", "e2e")
+_mxa4w4_dispatch = run_path(str(Path(__file__).with_name("gmmsq_reference.py")))[
+    "make_dispatch"
+]
+V3E2ESpec = _mxa4w4_dispatch(E2ESpec, "e2e")
 
 
 class GraphSpec(E2ESpec):
@@ -30,5 +34,5 @@ class GraphSpec(E2ESpec):
 
 __spec__ = {
     "torch_npu.npu_grouped_matmul_swiglu_quant_v2": "GraphSpec",
-    "torch.ops.cann_ops_transformer.grouped_matmul_swiglu_quant": "E2ESpec",
+    "torch.ops.cann_ops_transformer.grouped_matmul_swiglu_quant": "V3E2ESpec",
 }
