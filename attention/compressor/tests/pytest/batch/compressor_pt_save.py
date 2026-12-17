@@ -546,7 +546,7 @@ def compressor_output_single(data_case):
 
 
 def save_test_case(test_cases, file_path):
-    print("正在保存pt文件...")
+    print("Saving .pt files...")
     # 创建输出目录
     os.makedirs(file_path, exist_ok=True)
 
@@ -559,17 +559,19 @@ def save_test_case(test_cases, file_path):
 
             # 保存数据
             torch.save(output_tensors, input_filepath)
-            print(f"测试用例已保存到: {input_filepath}")
+            print(f"Saved test case to {input_filepath}")
 
         except Exception as e:
-            print(f"[失败] 生成 pt 文件失败: {case[0]} (索引: {idx})")
-            print(f"错误详情: {e}")
+            print(f"[FAIL] Could not create .pt file for {case[0]} (index: {idx})")
+            print(f"Error details: {e}")
 
 
 def main():
-    parser = argparse.ArgumentParser(description="compressor_pt_save.py 接收路径参数")
-    parser.add_argument("path1", type=str, help="第一个路径")
-    parser.add_argument("path2", type=str, help="第二个路径")
+    parser = argparse.ArgumentParser(
+        description="Generate .pt test cases from an Excel workbook"
+    )
+    parser.add_argument("path1", type=str, help="Path to the Excel workbook")
+    parser.add_argument("path2", type=str, help="Output directory for .pt files")
     args = parser.parse_args()
     path1 = args.path1
     path2 = args.path2

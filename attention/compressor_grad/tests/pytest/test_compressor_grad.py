@@ -421,8 +421,8 @@ def _check_block_size(
     if cacheMode == 1:
         if not (1 <= bs <= 1024):
             raise SystemExit(
-                f"[block_size 校验失败] {name}: cache_mode=1 block_size={bs} "
-                f"不在 [1,1024] 范围内，请修正 case 数据后重跑"
+                f"[block_size validation failed] {name}: cache_mode=1 block_size={bs} "
+                f"is outside [1, 1024]. Fix the test case and rerun."
             )
         return
     # cache_mode=2
@@ -443,9 +443,9 @@ def _check_block_size(
     expect = min(need, 1024)
     if bs != expect:
         raise SystemExit(
-            f"[block_size 校验失败] {name}: cache_mode=2 block_size={bs} "
-            f"与要求 {expect} 不一致 (coff*cmpRatio+S-1={need}, S_for_bs={S_for_bs})，"
-            f"请修正 case 数据后重跑"
+            f"[block_size validation failed] {name}: cache_mode=2 block_size={bs} "
+            f"does not match {expect} (coff*cmpRatio+S-1={need}, S_for_bs={S_for_bs})."
+            f" Fix the test case and rerun."
         )
 
 

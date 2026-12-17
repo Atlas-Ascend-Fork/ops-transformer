@@ -41,7 +41,7 @@ def _expand_cases():
     """
     aic = golden.get_aic_core_num()
     print(
-        "[collect] 设备=%s, AIC核数=%d, PERF动态D分块悬崖边界B=%s"
+        "[collect] device=%s, AIC cores=%d, PERF dynamic D tiling boundary B=%s"
         % (
             torch_npu.npu.get_device_name(golden.DEVICE_ID),
             aic,
@@ -72,7 +72,7 @@ def _expand_cases():
                         )
                         if b_dyn is None or b_dyn < 2:
                             print(
-                                "[collect] AIC=%d, 不适用动态D分块边界推导, 跳过 dyn pair"
+                                "[collect] AIC=%d, dynamic D tiling boundary unavailable. Skipping the dynamic pair."
                                 % aic
                             )
                             continue
@@ -80,7 +80,7 @@ def _expand_cases():
                             c["kind"] == "pair" and c["b_small"] == b_dyn for c in cases
                         ):
                             print(
-                                "[collect] 动态边界对(%d,%d)与固定用例重复, 跳过"
+                                "[collect] Dynamic pair (%d,%d) duplicates a fixed test case. Skipping it."
                                 % (b_dyn, b_dyn + 1)
                             )
                             continue

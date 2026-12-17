@@ -74,11 +74,11 @@ def load_compressor_op():
                 continue
             fn = getattr(mod, "compressor", None)
             if callable(fn):
-                print("[bitlevel] 使用算子入口: %s.%s" % (pkg, sub))
+                print("[bitlevel] Using operator entry point: %s.%s" % (pkg, sub))
                 load_compressor_op._cached = fn
                 return fn
     raise ImportError(
-        "未找到可用的 compressor 算子入口, 请先安装 cann_ops_transformer(整包或单算子)wheel.\n%s"
+        "No compressor entry point found. Install the full or single-operator cann_ops_transformer wheel.\n%s"
         % "\n".join(errors)
     )
 
@@ -224,9 +224,11 @@ def build_case_inputs(cfg, batch_size, permutation=None, start_pos_list=None):
     datarange = cfg.get("datarange", [-10, 10])
     if start_pos_list is None:
         start_pos_list = [cfg["default_start_p"]] * batch_size
-    assert len(start_pos_list) == batch_size, "start_pos 长度必须等于 B"
+    assert len(start_pos_list) == batch_size, "start_pos must have length B"
     perm = list(permutation) if permutation is not None else list(range(batch_size))
-    assert sorted(perm) == list(range(batch_size)), "permutation 必须是 0..B-1 的重排"
+    assert sorted(perm) == list(range(batch_size)), (
+        "permutation must contain each index from 0 to B-1 exactly once"
+    )
 
     s_max = max(start_pos_list) + seq_len
     nb = (s_max + block_size - 1) // block_size
@@ -409,7 +411,7 @@ def check_golden(inputs, cfg, npu_out, state_cache_cpu, golden_ret):
         0.0,
     )
     failed = [key for key, val in results.items() if val != "Pass"]
-    assert not failed, "CPU golden 精度校验失败: %s" % failed
+    assert not failed, "Accuracy check against the CPU reference failed: %s" % failed
     return results
 
 
@@ -422,7 +424,7 @@ def run_once(cfg, batch_size, permutation=None, start_pos_list=None, tag=""):
     npu_out, state_cache_cpu = run_compressor_npu(inputs, cfg)
     check_golden(inputs, cfg, npu_out, state_cache_cpu, golden_ret)
     print(
-        "[run_once] tag=%s B=%d start_pos[0:3]=%s 模板=%s"
+        "[run_once] tag=%s B=%d start_pos[0:3]=%s template=%s"
         % (tag, batch_size, inputs["start_pos"][:3], predict_template(batch_size, cfg))
     )
     return {
@@ -455,15 +457,15 @@ def _first_mismatch(ref, cur, limit=5):
 def assert_bit_level(tag, ref, cur):
     """位级一致性断言: 要求 shape/dtype 一致且逐 bit 相等."""
     assert ref.shape == cur.shape and ref.dtype == cur.dtype, (
-        "[%s] shape/dtype 不一致: %s%s vs %s%s"
+        "[%s] Shape or dtype mismatch: %s%s vs %s%s"
         % (tag, tuple(ref.shape), ref.dtype, tuple(cur.shape), cur.dtype)
     )
     if torch.equal(ref, cur):
-        print("[bitlevel][PASS] %s: 位级一致 (numel=%d)" % (tag, ref.numel()))
+        print("[bitlevel][PASS] %s: Bitwise match (numel=%d)" % (tag, ref.numel()))
         return True
     info = _first_mismatch(ref, cur)
     msg = (
-        "[bitlevel][FAIL] %s: 位级不一致 %d/%d 个元素, max_abs_diff=%s, "
+        "[bitlevel][FAIL] %s: Bitwise mismatch in %d/%d elements, max_abs_diff=%s, "
         "first_idx=%s, first_pairs=%s"
         % (
             tag,
@@ -476,7 +478,8 @@ def assert_bit_level(tag, ref, cur):
     )
     if BITLEVEL_STRICT:
         raise AssertionError(
-            msg + "\n(设置 CMP_BITLEVEL_STRICT=0 可降级为告警+阈值校验)"
+            msg
+            + "\n(Set CMP_BITLEVEL_STRICT=0 to warn and check the tolerance instead.)"
         )
     print(msg)
     # 降级模式: 位级失败时退回阈值校验, 区分"位级尾差"与"功能错误"
@@ -488,10 +491,16 @@ def assert_bit_level(tag, ref, cur):
         ref.to(torch.float32), cur.to(torch.float32), rtol=rtol, atol=atol
     )
     ratio = float(close.float().mean())
-    print("[bitlevel][WARN] %s: 阈值内占比 %.6f%%" % (tag, ratio * 100.0))
-    assert ratio >= 0.995, "%s 连阈值校验都未通过(占比 %.6f%%), 疑似功能错误" % (
-        tag,
-        ratio * 100.0,
+    print(
+        "[bitlevel][WARN] %s: %.6f%% of elements within tolerance"
+        % (tag, ratio * 100.0)
+    )
+    assert ratio >= 0.995, (
+        "%s failed the tolerance check (%.6f%% within tolerance). Possible functional error."
+        % (
+            tag,
+            ratio * 100.0,
+        )
     )
     return False
 
@@ -505,11 +514,11 @@ def run_pair_case(cfg, b_small, b_large):
     覆盖: B 穿过 FULL_LOAD->PERF 模板边界(B=32/33)或 PERF 动态D分块悬崖(dBaseSize 32<->64)时,
     共享 batch 的 cmp_kv 输出与 state_cache 更新必须与 B 无关(位级一致).
     """
-    assert b_small < b_large, "pair 用例要求 b_small < b_large"
+    assert b_small < b_large, "Paired test cases require b_small < b_large"
     aic = get_aic_core_num()
     print("=" * 100)
     print(
-        "[pair] B=(%d, %d), 设备=%s, AIC核数=%d, 模板: %s -> %s, 预测PERF dBaseSize: %s -> %s"
+        "[pair] B=(%d, %d), device=%s, AIC cores=%d, template: %s -> %s, predicted PERF dBaseSize: %s -> %s"
         % (
             b_small,
             b_large,
@@ -529,7 +538,7 @@ def run_pair_case(cfg, b_small, b_large):
     table_small = run_small["inputs"]["block_table"]
     table_large = run_large["inputs"]["block_table"]
     assert torch.equal(table_small, table_large[:n_shared]), (
-        "两次运行的 block_table 前缀不一致, 请检查数据构造逻辑"
+        "block_table prefixes differ between runs. Check the input generation logic."
     )
 
     # 1. cmp_kv 输出对比(共享 batch)
@@ -554,7 +563,7 @@ def run_pair_case(cfg, b_small, b_large):
         kv_small[shared_ids, :, half:],
         kv_large[shared_ids, :, half:],
     )
-    print("[pair] B=(%d, %d) 位级一致性检查完成" % (b_small, b_large))
+    print("[pair] B=(%d, %d) Bitwise comparison complete" % (b_small, b_large))
 
 
 def _compare_two_samples(cfg, run_a, pos_a, run_b, pos_b, tag):
@@ -568,11 +577,12 @@ def _compare_two_samples(cfg, run_a, pos_a, run_b, pos_b, tag):
     # 2. state 物理块: 同一样本两次运行引用的物理块 id 不同, 但 block_table 行的非零列相同, 按列对齐比较
     row_a = run_a["inputs"]["block_table"][pos_a].tolist()
     row_b = run_b["inputs"]["block_table"][pos_b].tolist()
-    assert len(row_a) == len(row_b), "block_table 列数不一致"
+    assert len(row_a) == len(row_b), "block_table column counts differ"
     half = run_a["inputs"]["kv_state"].shape[2]
     for j, (id_a, id_b) in enumerate(zip(row_a, row_b)):
         assert (id_a != 0) == (id_b != 0), (
-            "[%s] block_table 第%d列有效性不一致: %d vs %d" % (tag, j, id_a, id_b)
+            "[%s] Validity mismatch in block_table column %d: %d vs %d"
+            % (tag, j, id_a, id_b)
         )
         if id_a == 0:
             continue
@@ -596,7 +606,7 @@ def run_position_case(cfg, batch_size):
     """
     print("=" * 100)
     print(
-        "[position] B=%d, 设备=%s, 模板=%s, 目标样本 start_pos=%d, 其余样本 start_pos=%d"
+        "[position] B=%d, device=%s, template=%s, target start_pos=%d, other samples start_pos=%d"
         % (
             batch_size,
             torch.npu.get_device_name(DEVICE_ID),
@@ -619,7 +629,10 @@ def run_position_case(cfg, batch_size):
     placements = {"head": 0, "mid": mid_pos, "tail": batch_size - 1}
     for name, pos in placements.items():
         if pos == 0:
-            print("[position:%s] 目标样本已在位置0, 即参考运行" % name)
+            print(
+                "[position:%s] Target sample is already at position 0. Using the reference run."
+                % name
+            )
             continue
         perm = list(range(batch_size))
         perm[0], perm[pos] = perm[pos], perm[0]  # 目标样本(样本0) <-> 位置pos样本 交换
@@ -636,4 +649,4 @@ def run_position_case(cfg, batch_size):
         _compare_two_samples(
             cfg, reference, pos, run, 0, "position_%s/displaced" % name
         )
-    print("[position] B=%d 位置一致性检查完成" % batch_size)
+    print("[position] B=%d Position consistency check complete" % batch_size)

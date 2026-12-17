@@ -24,24 +24,24 @@ TEST_Compressor_SINGLE_SCRIPT="test_quant_compressor_single.py"
 
 # 单用例算子调测
 run_single() {
-    echo "===== 执行单用例算子调测 ====="
+    echo "===== Running a single operator test ====="
     python3 -m pytest -rA -s $TEST_Compressor_SINGLE_SCRIPT -v -m ci -W ignore::UserWarning -W ignore::DeprecationWarning
 }
 
 # 用例批量生成调试
 run_batch() {
-    echo "===== 执行用例批量生成测试 ====="
+    echo "===== Generating and running test cases in batch mode ====="
 
-    echo -e "\n===== 第一步：执行quant_compressor_pt_save.py ====="
+    echo -e "\n===== Step 1: Run quant_compressor_pt_save.py ====="
     python3 $Compressor_PT_SAVE_SCRIPT $PATH1 $PATH2
     if [ $? -ne 0 ]; then
-        echo "警告：quant_compressor_pt_save.py 执行失败，将使用已有pt文件继续"
+        echo "Warning: quant_compressor_pt_save.py failed. Continuing with existing .pt files."
     fi
 
-    echo -e "\n===== 第二步：替换test_quant_compressor_batch.py中的路径 ====="
+    echo -e "\n===== Step 2: Update paths in test_quant_compressor_batch.py ====="
     python3 $REPLACE_PATH_SCRIPT $TEST_Compressor_BATCH_SCRIPT $PATH2
     if [ $? -ne 0 ]; then
-        echo "替换路径失败，退出"
+        echo "Failed to update paths. Exiting."
         exit 1
     fi
 
@@ -56,34 +56,34 @@ run_batch() {
         unset TEST_CASE_EXCEL
     fi
 
-    echo -e "\n===== 第三步：执行pytest命令 (Excel: $TEST_CASE_EXCEL)====="
+    echo -e "\n===== Step 3: Run pytest (Excel: $TEST_CASE_EXCEL) ====="
     python3 -m pytest -rA -s $TEST_Compressor_BATCH_SCRIPT -v -m ci
     if [ $? -ne 0 ]; then
-        echo "pytest执行失败"
+        echo "pytest failed"
         exit 1
     fi
 
     cp test_quant_compressor_batch.py.bak test_quant_compressor_batch.py
 
-    echo -e "\n=====执行完成！====="
+    echo -e "\n===== Run complete ====="
 }
 
 # 显示帮助信息
 show_help() {
-    echo "用法: $0 [参数]"
-    echo "参数说明："
-    echo "  single    执行单算子用例调测"
-    echo "  batch     执行用例批量生成调试"
-    echo "  help      显示本帮助信息"
-    echo "示例："
-    echo "  $0 single  # 执行single模式"
-    echo "  $0 batch   # 执行batch模式"
+    echo "Usage: $0 [mode]"
+    echo "Modes:"
+    echo "  single    Run a single operator test"
+    echo "  batch     Generate and run test cases in batch mode"
+    echo "  help      Show this help message"
+    echo "Examples:"
+    echo "  $0 single    # Run a single test"
+    echo "  $0 batch     # Run batch tests"
 }
 
 # ====================== 主逻辑 ======================
 # 检查传入的参数数量
 if [ $# -ne 1 ]; then
-    echo "错误：必须传入且仅传入一个参数（single/batch/help）"
+    echo "Error: Specify exactly one mode (single/batch/help)."
     show_help
     exit 1
 fi
@@ -100,7 +100,7 @@ case "$1" in
         show_help
         ;;
     *)
-        echo "错误：未知参数 '$1'，仅支持 single/batch/help"
+        echo "Error: Unknown mode '$1'. Expected single/batch/help."
         show_help
         exit 1
         ;;

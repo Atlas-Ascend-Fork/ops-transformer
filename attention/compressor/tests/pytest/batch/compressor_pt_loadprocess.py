@@ -34,7 +34,7 @@ def test_compressor_process(filepath, device_id=0):
     cpu_kv_state = test_data["cpu_kv_state"]
     cpu_score_state = test_data["cpu_score_state"]
 
-    print("执行用例：", filepath)
+    print("Running test case:", filepath)
     torch_npu.npu.set_device(device_id)
 
     x = test_data["x"]

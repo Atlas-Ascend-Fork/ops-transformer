@@ -19,8 +19,8 @@ def pytest_addoption(parser):
         action="store",
         type=int,
         default=1,
-        help="验证通路: 1=全链路(默认) 2=单反向PyPTO直跑 3=小算子拼接golden "
-        "4=单反向直调 5=单正向直调 6=v2正向不传ape且反向不生成dApe",
+        help="Test path: 1=end-to-end (default), 2=PyPTO backward only, 3=reference from individual operators, "
+        "4=direct backward call, 5=direct forward call, 6=v2 forward without ape and backward without dApe",
     )
     parser.addoption(
         "--compare-mode",
@@ -28,15 +28,15 @@ def pytest_addoption(parser):
         type=int,
         default=3,
         choices=[2, 3],
-        help="精度比对模式: 2=两方(现有golden, 回归用) "
-        "3=三方(NPU小算子+float64高精度, 默认)",
+        help="Comparison mode: 2=two-way (regression reference), "
+        "3=three-way (individual NPU operators and float64 reference, default)",
     )
     parser.addoption(
         "--device",
         action="store",
         type=int,
         default=0,
-        help="NPU 设备号(默认 0), 如 --device 1 指定 npu:1",
+        help="NPU device ID (default: 0). For example, --device 1 selects npu:1.",
     )
 
 

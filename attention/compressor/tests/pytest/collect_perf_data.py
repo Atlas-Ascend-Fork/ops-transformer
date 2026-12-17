@@ -37,7 +37,7 @@ def extract_compressor_row(prof_folder):
 def collect_and_save_incremental(prof_folder, test_result_path):
     """增量模式：读取单条用例的性能数据，追加到 result_perf.xlsx"""
     if not os.path.exists(test_result_path):
-        print(f"结果文件不存在: {test_result_path}")
+        print(f"Results file not found: {test_result_path}")
         return None
 
     df_result = pd.read_excel(test_result_path)
@@ -95,7 +95,7 @@ def collect_all(
 ):
     """批量模式：收集所有 PROF 文件夹的性能数据"""
     if not os.path.exists(test_result_path):
-        print(f"结果文件不存在: {test_result_path}")
+        print(f"Results file not found: {test_result_path}")
         return
 
     df_b = pd.read_excel(test_result_path)
@@ -103,7 +103,7 @@ def collect_all(
     valid_count = valid_mask.sum()
 
     if valid_count == 0:
-        print("没有有效用例,跳过性能数据收集")
+        print("No valid test cases. Skipping performance data collection.")
         return
 
     prof_folders = sorted(
@@ -111,16 +111,16 @@ def collect_all(
         key=lambda x: os.path.getmtime(x),
     )
 
-    print("============= 开始收集性能数据 =============")
-    print(f"有效用例数: {valid_count}, PROF文件夹数: {len(prof_folders)}")
+    print("============= Collecting performance data =============")
+    print(f"Valid test cases: {valid_count}, PROF directories: {len(prof_folders)}")
 
     if len(prof_folders) == 0:
-        print("未找到PROF文件夹, 跳过性能数据收集")
+        print("No PROF directories found. Skipping performance data collection.")
         return
 
     if len(prof_folders) != valid_count:
         print(
-            f"警告: PROF文件夹数量({len(prof_folders)})与有效用例数({valid_count})不一致"
+            f"Warning: PROF directory count ({len(prof_folders)}) differs from the valid case count ({valid_count})."
         )
 
     perf_rows = {}
@@ -131,7 +131,7 @@ def collect_all(
             continue
 
         if prof_idx >= len(prof_folders):
-            print(f"  [{i}] PROF文件夹不足, 跳过剩余用例")
+            print(f"  [{i}] No more PROF directories. Skipping the remaining cases.")
             break
 
         prof = prof_folders[prof_idx]
@@ -144,12 +144,12 @@ def collect_all(
                 f"  [{prof_idx + 1}] {case_name} -> {prof} (Task Duration: {row_data['Task Duration(us)']}us)"
             )
         else:
-            print(f"  [{prof_idx + 1}] {case_name}: 未找到Compressor数据")
+            print(f"  [{prof_idx + 1}] {case_name}: No Compressor data found")
 
         prof_idx += 1
 
     if not perf_rows:
-        print("未收集到任何性能数据")
+        print("No performance data collected.")
         return
 
     perf_df = pd.DataFrame.from_dict(perf_rows, orient="index")
@@ -157,7 +157,7 @@ def collect_all(
     if overlap:
         rename_map = {col: f"op_{col}" for col in overlap}
         perf_df = perf_df.rename(columns=rename_map)
-        print(f"op_summary列名冲突已重命名: {list(rename_map.values())}")
+        print(f"Renamed conflicting op_summary columns to: {list(rename_map.values())}")
 
     df_b = pd.concat([df_b, perf_df], axis=1)
 
@@ -165,7 +165,7 @@ def collect_all(
         try:
             df_c = pd.read_excel(perf_golden_path)
         except Exception as e:
-            print(f"读取基线数据失败: {e}")
+            print(f"Failed to read baseline data: {e}")
             is_compare = False
 
     if is_compare:
@@ -187,10 +187,10 @@ def collect_all(
                 else:
                     df_b.at[i, "perf_result"] = "Pass"
             except Exception as e:
-                print(f"  基线对比出错 (行{i}): {e}")
+                print(f"  Baseline comparison failed at row {i}: {e}")
 
         if perf_fail_list:
-            print(f"性能不达标用例: {perf_fail_list}")
+            print(f"Cases below the performance target: {perf_fail_list}")
 
     new_path = test_result_path.replace(".xlsx", "_perf.xlsx")
     tmp_path = new_path + ".tmp.xlsx"
@@ -209,10 +209,12 @@ def collect_all(
         filled_count = existing[op_cols].dropna(how="all").shape[0] if op_cols else 0
         if filled_count >= len(perf_rows):
             print(
-                f"增量模式已收集 {filled_count}/{len(perf_rows)} 条性能数据，跳过批量补采"
+                f"Incremental collection covered {filled_count}/{len(perf_rows)} cases. Skipping batch collection."
             )
             return
-        print(f"增量模式仅 {filled_count}/{len(perf_rows)} 条，批量补采覆盖")
+        print(
+            f"Incremental collection covered {filled_count}/{len(perf_rows)} cases. Filling gaps in batch mode."
+        )
         for col in perf_df.columns:
             if col in existing.columns:
                 for idx in perf_rows:
@@ -229,22 +231,25 @@ def collect_all(
     df_b.to_excel(tmp_path, index=False)
     os.replace(tmp_path, new_path)
 
-    print(f"\n性能数据已保存: {new_path}")
-    print(f"共拼接 {len(perf_rows)} 条用例的 op_summary 全字段数据")
-    print("============= 性能数据收集完成 =============")
+    print(f"\nSaved performance data to {new_path}")
+    print(f"Merged all op_summary fields for {len(perf_rows)} cases.")
+    print("============= Performance data collection complete =============")
 
 
 def main():
-    parser = argparse.ArgumentParser(description="收集性能数据")
+    parser = argparse.ArgumentParser(description="Collect performance data")
     parser.add_argument("--test_result_path", type=str, default="result.xlsx")
     parser.add_argument(
         "--incremental",
         action="store_true",
         default=False,
-        help="增量模式：只收集最新一条用例的性能数据",
+        help="Collect performance data only for the latest test case",
     )
     parser.add_argument(
-        "--prof_folder", type=str, default=None, help="增量模式下指定 PROF 文件夹路径"
+        "--prof_folder",
+        type=str,
+        default=None,
+        help="Path to the PROF directory for incremental collection",
     )
     parser.add_argument("--is_compare", action="store_true", default=False)
     parser.add_argument("--perf_golden_path", type=str, default="perf_golden.xlsx")
@@ -263,7 +268,7 @@ def main():
                 key=lambda x: os.path.getmtime(x),
             )
             if not prof_folders:
-                print("未找到PROF文件夹")
+                print("No PROF directories found")
                 return
             prof = prof_folders[-1]
 

@@ -43,39 +43,43 @@ if excel_path:
             df = df.replace({np.nan: None, pd.NA: None})
             if "Testcase_Name" in df.columns:
                 allowed_names = set(df["Testcase_Name"].dropna().astype(str))
-                print(f"从Excel读取了 {len(allowed_names)} 个用例名: {excel_path}")
+                print(f"Read {len(allowed_names)} test case names from {excel_path}")
             else:
-                print("警告: Excel中没有Testcase_Name列，将运行所有pt文件")
+                print(
+                    "Warning: No Testcase_Name column in the workbook. Running all .pt files."
+                )
         else:
-            print(f"警告: 未找到Excel文件: {excel_path}，将运行所有pt文件")
+            print(
+                f"Warning: Excel file not found: {excel_path}. Running all .pt files."
+            )
     except Exception as e:
-        print(f"警告: 读取Excel失败 ({e})，将运行所有pt文件")
+        print(f"Warning: Failed to read the workbook ({e}). Running all .pt files.")
 else:
-    print(f"未设置TEST_CASE_EXCEL，将运行 {pt_dir} 下所有pt文件")
+    print(f"TEST_CASE_EXCEL is unset. Running all .pt files in {pt_dir}.")
 
 # 生成所有的组合，并转换为字典列表
 locals()["testcase_files"] = []
 if _single_case_path:
     if not os.path.isfile(_single_case_path):
         print(
-            f"错误: 环境变量 COMPRESSOR_TESTCASE_PATH 指定的用例文件不存在: {_single_case_path}"
+            f"Error: COMPRESSOR_TESTCASE_PATH points to a missing file: {_single_case_path}"
         )
     else:
-        print(f"单用例隔离模式, 仅执行: {_single_case_path}")
+        print(f"Isolated mode. Running only: {_single_case_path}")
         locals()["testcase_files"].append(_single_case_path)
 elif os.path.isdir(pt_dir):
     pt_files = [f for f in os.listdir(pt_dir) if f.endswith(".pt")]
     if not pt_files:
-        print(f"错误: 目录中没有找到.pt文件: {pt_dir}")
+        print(f"Error: No .pt files found in {pt_dir}")
     else:
         if allowed_names:
             pt_files = [f for f in pt_files if Path(f).stem in allowed_names]
-        print(f"找到 {len(pt_files)} 个测试用例文件")
+        print(f"Found {len(pt_files)} test case files")
         for pt_file in pt_files:
             filepath = os.path.join(pt_dir, pt_file)
             locals()["testcase_files"].append(filepath)
 else:
-    print(f"错误: 输出目录不存在: {pt_dir}")
+    print(f"Error: Output directory does not exist: {pt_dir}")
 
 
 def compressor(testcase_files):  # 初始化参数和tensor
@@ -199,10 +203,10 @@ def compressor(testcase_files):  # 初始化参数和tensor
 
         # 检查列名是否一致
         if set(df.columns) != set(row_data.keys()):
-            print("警告：变量名与Excel列名不匹配！")
-            print(f"Excel列名: {list(df.columns)}")
-            print(f"变量名: {list(row_data.keys())}")
-            print("请检查变量名或Excel文件")
+            print("Warning: Variable names do not match the Excel column names.")
+            print(f"Excel columns: {list(df.columns)}")
+            print(f"Variable names: {list(row_data.keys())}")
+            print("Check the variable names or the Excel file.")
             return False
 
         # 追加新行
@@ -227,7 +231,7 @@ def test_compressor(testcase_files):  # 初始化参数和tensor
                 try:
                     result = future.result()
                 except Exception as e:
-                    pytest.fail(f"当前用例线程执行失败：{e}")
+                    pytest.fail(f"Test case failed in the worker thread: {e}")
     else:
         # 非隔离模式（直接 pytest）：使用子进程隔离，防止单条用例崩溃影响整体
         with concurrent.futures.ProcessPoolExecutor(max_workers=1) as executor:
@@ -236,4 +240,4 @@ def test_compressor(testcase_files):  # 初始化参数和tensor
                 try:
                     result = future.result()
                 except Exception as e:
-                    pytest.fail(f"当前用例子进程执行失败：{e}")
+                    pytest.fail(f"Test case failed in the child process: {e}")

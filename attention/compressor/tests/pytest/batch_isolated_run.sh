@@ -26,7 +26,7 @@ set -o pipefail
 
 # Ctrl+C / SIGTERM 中断处理: 递归杀所有子进程后退出
 _cleanup_on_interrupt() {
-    echo -e "\n\n[中断] 收到终止信号，正在清理子进程..." | tee -a "$SUMMARY_LOG"
+    echo -e "\n\n[INTERRUPTED] Received termination signal. Cleaning up child processes..." | tee -a "$SUMMARY_LOG"
     pkill -TERM -P $$ 2>/dev/null
     sleep 2
     pkill -KILL -P $$ 2>/dev/null
@@ -55,7 +55,7 @@ done
 
 # 1. 获取用例列表: 优先从 excel 文件读取 Testcase_Name 列, 不存在或缺列时回退为扫描 .pt 文件
 if [ ! -d "$TESTCASE_DIR" ]; then
-    echo "错误: 用例目录不存在: $TESTCASE_DIR"
+    echo "Error: Test case directory does not exist: $TESTCASE_DIR"
     exit 1
 fi
 
@@ -67,7 +67,7 @@ CASE_SOURCE=""
 if [ -d "$EXCEL_DIR" ]; then
     _excel_files=$(find "$EXCEL_DIR" -maxdepth 1 -name "*.xlsx" -o -name "*.xls" 2>/dev/null | head -1)
     if [ -n "$_excel_files" ]; then
-        echo "找到 Excel 文件: $_excel_files, 尝试读取 Testcase_Name 列..."
+        echo "Found Excel files: $_excel_files. Reading the Testcase_Name column..."
         _names=$(python3 -c "
 import sys, pandas as pd, glob, os
 excel_dir = '$EXCEL_DIR'
@@ -86,7 +86,7 @@ for name in df['Testcase_Name'].dropna().astype(str):
                 if [ -f "$_pt_file" ]; then
                     CASE_FILES+=("$_pt_file")
                 else
-                    echo "  警告: Testcase_Name='$_name' 对应的 .pt 文件不存在: $_pt_file, 已跳过"
+                    echo "  Warning: Skipping Testcase_Name='$_name'. File not found: $_pt_file"
                 fi
             done <<< "$_names"
             CASE_SOURCE="excel(${_excel_files})"
@@ -96,19 +96,19 @@ fi
 
 # excel 无结果时回退为扫描 .pt 文件
 if [ ${#CASE_FILES[@]} -eq 0 ]; then
-    echo "未从 Excel 获取到有效用例, 回退为扫描 .pt 文件..."
+    echo "No valid test cases found in Excel. Scanning for .pt files..."
     mapfile -t CASE_FILES < <(find "$TESTCASE_DIR" -maxdepth 1 -name "*.pt" | sort)
     CASE_SOURCE="scan"
 fi
 
 TOTAL=${#CASE_FILES[@]}
 if [ "$TOTAL" -eq 0 ]; then
-    echo "错误: 目录 $TESTCASE_DIR 下未找到任何 .pt 用例"
+    echo "Error: No .pt test cases found in $TESTCASE_DIR"
     exit 1
 fi
 
-echo "共发现 $TOTAL 条用例, 来源: $CASE_SOURCE , 目录: $TESTCASE_DIR , msprof采集: $USE_MSPROF"
-echo "开始隔离批量执行..." | tee -a "$SUMMARY_LOG"
+echo "Found $TOTAL test cases. Source: $CASE_SOURCE, directory: $TESTCASE_DIR, msprof: $USE_MSPROF"
+echo "Starting batch run with isolated test cases..." | tee -a "$SUMMARY_LOG"
 
 PASS=0
 FAIL=0
@@ -119,7 +119,7 @@ i=0
 for case_file in "${CASE_FILES[@]}"; do
     i=$((i+1))
     case_name=$(basename "$case_file")
-    echo -e "\n===== [$i/$TOTAL] 执行用例: $case_name =====" | tee -a "$SUMMARY_LOG"
+    echo -e "\n===== [$i/$TOTAL] Running test case: $case_name =====" | tee -a "$SUMMARY_LOG"
 
     if [ "$USE_MSPROF" = "1" ]; then
         RUN_CMD="COMPRESSOR_TESTCASE_PATH=\"${case_file}\" msprof python3 -m pytest -rA -s ${TEST_SCRIPT} -v -m ci -W ignore::UserWarning -W ignore::DeprecationWarning"
@@ -154,24 +154,24 @@ done
 
 # 3. 最终汇总（批量模式兜底，确保所有用例的性能数据都已收集）
 if [ "$USE_MSPROF" = "1" ]; then
-    echo -e "\n========== 性能数据汇总校验 ==========" | tee -a "$SUMMARY_LOG"
+    echo -e "\n========== Performance data summary and validation ==========" | tee -a "$SUMMARY_LOG"
     python3 collect_perf_data.py --test_result_path "$RESULT_XLSX" 2>&1 | tee -a "$SUMMARY_LOG"
 fi
 
 # 汇总
-echo -e "\n========== 批量执行汇总 ==========" | tee -a "$SUMMARY_LOG"
-echo "总计: $TOTAL  通过: $PASS  失败: $FAIL" | tee -a "$SUMMARY_LOG"
+echo -e "\n========== Batch run summary ==========" | tee -a "$SUMMARY_LOG"
+echo "Total: $TOTAL  Passed: $PASS  Failed: $FAIL" | tee -a "$SUMMARY_LOG"
 if [ "$FAIL" -gt 0 ]; then
-    echo "失败用例:" | tee -a "$SUMMARY_LOG"
+    echo "Failed test cases:" | tee -a "$SUMMARY_LOG"
     for f in "${FAIL_LIST[@]}"; do
         echo "  - $f" | tee -a "$SUMMARY_LOG"
     done
 fi
-echo "详细日志:  $SUMMARY_LOG"
-echo "失败清单:  $FAIL_LOG"
-echo "结果表格:  $RESULT_XLSX"
+echo "Detailed log:       $SUMMARY_LOG"
+echo "Failed cases:       $FAIL_LOG"
+echo "Results workbook:   $RESULT_XLSX"
 if [ "$USE_MSPROF" = "1" ]; then
-    echo "性能表格:  ${RESULT_XLSX%.xlsx}_perf.xlsx"
+    echo "Performance report: ${RESULT_XLSX%.xlsx}_perf.xlsx"
 fi
 
 if [ "$FAIL" -gt 0 ]; then
