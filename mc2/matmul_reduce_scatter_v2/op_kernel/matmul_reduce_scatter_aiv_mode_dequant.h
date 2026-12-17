@@ -85,7 +85,7 @@ public:
         return GemmCoord{mActual, nActual, kActual};
     }
 
-    __aicore__ inline void RunMatmulReduceScatter(DEQUANT_ARGS_FUN())
+    __aicore__ inline void RunMatmulReduceScatter(uint32_t dequantGroups, DEQUANT_ARGS_FUN())
     {
         m0 = tileM0;
         n0 = tileN0;
@@ -106,8 +106,14 @@ public:
         __gm__ OutputType* gmPeerMem = reinterpret_cast<__gm__ OutputType*>(peerMem);
         __gm__ OutputType* gmOutput = reinterpret_cast<__gm__ OutputType*>(output);
         __gm__ BiasType* gmbias = reinterpret_cast<__gm__ BiasType*>(biasptr);
-        for (int32_t p = 0; p < pValue; p++) {
-            int32_t loopIdx = loopSt + p * coreNum + coreIdx;
+        // Keep both UB stages live across tiles in a communication batch.
+        const bool pipelined = dequantGroups != 0;
+        const uint32_t stride = pipelined ? dequantGroups : coreNum;
+        if (pipelined) {
+            blockEpilogue.InitFlag();
+        }
+        for (uint32_t tile = coreIdx; tile < loopNumPerCom; tile += stride) {
+            int32_t loopIdx = loopSt + tile;
             if (loopIdx >= totalLoop) {
                 break;
             }
@@ -128,7 +134,10 @@ public:
             __gm__ BiasType* gmBiasOffset = (gmbias != nullptr) ? (gmbias + blockLocCoord.n()) : nullptr;
             RunBlockEpilogue(blockEpilogue, perChannelScale, perTokenScale, workspace, needPerChannel, needPerToken,
                              finalM, dstRankIdx, dataBlockOffset, blockLocCoord, blockSizeCoord, layoutBlock, gmPeerMem,
-                             gmDst, gmBiasOffset, layoutDst);
+                             gmDst, gmBiasOffset, layoutDst, pipelined);
+        }
+        if (pipelined) {
+            blockEpilogue.WaitFlag();
         }
     }
 
@@ -138,7 +147,7 @@ public:
                                             uint32_t dataBlockOffset, GemmCoord blockLocCoord, GemmCoord blockSizeCoord,
                                             layout::RowMajor layoutBlock, __gm__ OutputType* gmPeerMem,
                                             __gm__ OutputType* gmDst, __gm__ BiasType* gmBiasOffset,
-                                            layout::RowMajor layoutDst)
+                                            layout::RowMajor layoutDst, bool pipelined)
     {
         layout::VectorLayout layoutPerChannelScale{blockSizeCoord.n()};
         layout::VectorLayout layoutBias{blockSizeCoord.n()};
@@ -146,7 +155,8 @@ public:
         if (needPerChannel && needPerToken) {
             blockEpilogue(perChannelScale + blockLocCoord.n(), layoutPerChannelScale,
                           perTokenScale + dstRankIdx * finalM + blockLocCoord.m(), layoutPerTokenScale, gmBiasOffset,
-                          layoutBias, workspace + dataBlockOffset, layoutBlock, gmDst, layoutDst, blockSizeCoord);
+                          layoutBias, workspace + dataBlockOffset, layoutBlock, gmDst, layoutDst, blockSizeCoord,
+                          pipelined);
         } else if (needPerChannel) {
             blockEpilogue(perChannelScale + blockLocCoord.n(), layoutPerChannelScale, gmBiasOffset, layoutBias,
                           workspace + dataBlockOffset, layoutBlock, gmDst, layoutDst, blockSizeCoord);

@@ -135,7 +135,7 @@ public:
     void operator()(__gm__ ElementScale* ptrScale, LayoutScale layoutScale,
                     __gm__ ElementPerTokenScale* ptrPerTokenScale, LayoutPerTokenScale layoutPerTokenScale,
                     __gm__ ElementBias* ptrBias, LayoutBias layoutBias, __gm__ ElementC* ptrC, LayoutC layoutC,
-                    __gm__ ElementD* ptrD, LayoutD layoutD, GemmCoord problemShape)
+                    __gm__ ElementD* ptrD, LayoutD layoutD, GemmCoord problemShape, bool pipelined = false)
     {
         // Calculate the offset of the current block
         MatrixCoord actualBlockShape = problemShape.GetCoordMN();
@@ -155,7 +155,9 @@ public:
         uint32_t subblockIdx = AscendC::GetSubBlockIdx();
         uint32_t subblockNum = AscendC::GetSubBlockNum();
 
-        InitFlag();
+        if (!pipelined) {
+            InitFlag();
+        }
         for (uint32_t loopIdx = subblockIdx; loopIdx < tileLoops; loopIdx += subblockNum) {
             auto tileCoord = swizzle.GetTileCoord(loopIdx);
             auto actualTileShape = swizzle.GetActualTileShape(tileCoord);
@@ -176,7 +178,9 @@ public:
             // C(int32) -> FP32
             AscendC::WaitFlag<AscendC::HardEvent::MTE2_V>(eventUbCMTE2VList[ubListId]);
             AscendC::Cast(ubCFp32, ubC, AscendC::RoundMode::CAST_RINT, TileShape::COUNT);
-            AscendC::SetFlag<AscendC::HardEvent::V_MTE2>(eventUbCVMTE2List[ubListId]);
+            if (!pipelined) {
+                AscendC::SetFlag<AscendC::HardEvent::V_MTE2>(eventUbCVMTE2List[ubListId]);
+            }
 
             AscendC::WaitFlag<AscendC::HardEvent::MTE2_V>(eventUbScaleMTE2VList[ubListId]);
             AscendC::WaitFlag<AscendC::HardEvent::MTE2_V>(eventUbPerTokenScaleMTE2VList[ubListId]);
@@ -189,6 +193,10 @@ public:
             tileOneBlkColumnBroadcastMul(ubPerTokenMul, ubMul, ubPerTokenScaleBrcb);
             AscendC::PipeBarrier<PIPE_V>();
 
+            // The next GM load reuses the scale buffers as well as C.
+            if (pipelined) {
+                AscendC::SetFlag<AscendC::HardEvent::V_MTE2>(eventUbCVMTE2List[ubListId]);
+            }
             AddBias(ubPerTokenMul, ptrBias);
             // 选择要cast的源tensor：如果有bias，使用ubBiasAdd；否则直接使用ubPerTokenMul
             AscendC::LocalTensor<float>& castSrc = ptrBias != nullptr ? ubBiasAdd : ubPerTokenMul;
@@ -197,7 +205,9 @@ public:
             CastToDAndStore(castSrc, tileOffset, actualTileShape, layoutD, gmD);
             ubListId = (ubListId + 1) % UB_STAGES;
         }
-        WaitFlag();
+        if (!pipelined) {
+            WaitFlag();
+        }
     }
 
     // perChannel

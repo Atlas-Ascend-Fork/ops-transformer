@@ -76,11 +76,14 @@ private:
     template <typename LayoutB, int32_t TileM, int32_t TileN>
     __aicore__ inline void LaunchMatmul(const LayoutB& layoutB);
     __aicore__ inline void AIVComm();
-    __aicore__ inline void Dequant(int32_t calIdx, uint64_t flagIdx);
+    __aicore__ inline void Dequant(int32_t calIdx, uint64_t flagIdx, uint32_t dequantGroups = 0);
+    __aicore__ inline void OverlapDequantAndReduce();
+    __aicore__ inline void ReduceBatch(int32_t batch, int32_t worker);
+    __aicore__ inline void SequentialComm();
     __aicore__ inline void FirstStepInOut(int32_t actual_move_size, __gm__ cType* input, int32_t move_offset,
                                           int32_t loop_idx_st);
-    __aicore__ inline void FirstStepInOutWithSplit(int32_t rank_data_offset, int32_t loop_idx_st,
-                                                   int32_t data_loop_idx);
+    __aicore__ inline void FirstStepInOutWithSplit(int32_t rank_data_offset, int32_t loop_idx_st, int32_t data_loop_idx,
+                                                   int32_t worker);
 
 protected:
     int32_t m_align;
@@ -173,8 +176,8 @@ __aicore__ inline void MatmulReduceScatterAivMode<TemplateMMReduceScatterV2Func,
 }
 
 template <TemplateMMReduceScatterV2Class, typename Derived>
-__aicore__ inline void MatmulReduceScatterAivMode<TemplateMMReduceScatterV2Func, Derived>::Dequant(int32_t calIdx,
-                                                                                                   uint64_t flagIdx)
+__aicore__ inline void MatmulReduceScatterAivMode<TemplateMMReduceScatterV2Func, Derived>::Dequant(
+    int32_t calIdx, uint64_t flagIdx, uint32_t dequantGroups)
 {
     // 仅在x2ScaleType为INT64,输出为FP16时走fixPipe，其余场景均需要AIV做反量化
     bool needPerChannel = quantFlag && !(isX2ScaleTypeInt64 && std::is_same<cType, float16_t>::value);
@@ -205,8 +208,10 @@ __aicore__ inline void MatmulReduceScatterAivMode<TemplateMMReduceScatterV2Func,
     __gm__ cType* output = reinterpret_cast<__gm__ cType*>(cGM_);
     __gm__ biasType* biasptr = reinterpret_cast<__gm__ biasType*>(biasGM_);
 
-    dequant_runner.RunMatmulReduceScatter(DEQUANT_ARGS_CALL());
-    SetAndWaitAivSync(flagIdx);
+    dequant_runner.RunMatmulReduceScatter(dequantGroups, DEQUANT_ARGS_CALL());
+    if (dequantGroups == 0) {
+        SetAndWaitAivSync(flagIdx);
+    }
 }
 
 template <TemplateMMReduceScatterV2Class, typename Derived>
@@ -315,25 +320,100 @@ __aicore__ inline void MatmulReduceScatterAivMode<TemplateMMReduceScatterV2Func,
 
 template <TemplateMMReduceScatterV2Class, typename Derived>
 __aicore__ inline void MatmulReduceScatterAivMode<TemplateMMReduceScatterV2Func, Derived>::FirstStepInOutWithSplit(
-    int32_t rank_data_offset, int32_t loop_idx_st, int32_t data_loop_idx)
+    int32_t rank_data_offset, int32_t loop_idx_st, int32_t data_loop_idx, int32_t worker)
 {
     int32_t rank_per_core = rank_size / comm_npu_split;
     // data_loop_idx：data方向的第几个loop；
-    int32_t data_offset = (data_loop_idx * comm_data_split + core_idx % comm_data_split) * max_ub_ping_pong_size;
-    int32_t core_rank_offset = (core_idx / comm_data_split) * rank_per_core;
+    int32_t data_offset = (data_loop_idx * comm_data_split + worker % comm_data_split) * max_ub_ping_pong_size;
+    int32_t core_rank_offset = (worker / comm_data_split) * rank_per_core;
     int32_t rank_buff_offset = rank_data_offset + data_offset;
 
-    int32_t actual_move_num =
-        (data_offset >= len_per_rank) ?
-            0 :
-            ((data_offset + max_ub_ping_pong_size) > len_per_rank ? len_per_rank - data_offset : max_ub_ping_pong_size);
+    if (data_offset >= len_per_rank) {
+        return; // No data for this worker in the final stripe.
+    }
+    const int32_t remaining = len_per_rank - data_offset;
+    const int32_t actual_move_num = remaining < max_ub_ping_pong_size ? remaining : max_ub_ping_pong_size;
     for (int32_t rank_idx = 0; rank_idx < rank_per_core; rank_idx++) {
-        int32_t real_rank_idx = core_rank_offset + (rank_idx + core_idx) % rank_per_core;
+        int32_t real_rank_idx = core_rank_offset + (rank_idx + worker) % rank_per_core;
         if (real_rank_idx == rank) {
             continue;
         }
         FirstStepInOut(actual_move_num, reinterpret_cast<__gm__ cType*>(buff[real_rank_idx]) + rank_buff_offset,
                        data_offset, loop_idx_st);
+    }
+}
+
+template <TemplateMMReduceScatterV2Class, typename Derived>
+__aicore__ inline void MatmulReduceScatterAivMode<TemplateMMReduceScatterV2Func, Derived>::ReduceBatch(int32_t batch,
+                                                                                                       int32_t worker)
+{
+    const int32_t start = batch * loop_num_per_comm;
+    const int32_t count = batch == cal_count - 1 ? core_loop - start : loop_num_per_comm;
+    len_per_rank = count * tile_block_size / rank_size;
+    const int32_t rankOffset = (batch % MAX_BLOCK_COUNT) * gm_c_pingpong_size + rank * (gm_c_pingpong_size / rank_size);
+    const int32_t loops = DivCeil(len_per_rank, max_ub_ping_pong_size * comm_data_split);
+    StartBeforeFirstStep();
+    for (int32_t i = 0; i < loops; ++i) {
+        FirstStepInOutWithSplit(rankOffset, start, i, worker);
+    }
+    EndFirstStep();
+}
+
+template <TemplateMMReduceScatterV2Class, typename Derived>
+__aicore__ inline void MatmulReduceScatterAivMode<TemplateMMReduceScatterV2Func, Derived>::OverlapDequantAndReduce()
+{
+    // 16 pairs dequantize the current batch. The other 16 AIVs read the previous peer window.
+    constexpr int32_t dequantGroups = 16;
+    constexpr int32_t dequantWorkers = dequantGroups * 2;
+    max_ub_ping_pong_size = 4096; // Eight row-aligned transfers for either tile orientation.
+    for (int32_t step = 0; step <= cal_count; ++step) {
+        const uint64_t slot = step % MAX_BLOCK_COUNT;
+        if (step < cal_count) {
+            WaitEvent(slot);
+            SetAndWaitAivSync(slot);
+            if (block_id < dequantWorkers) {
+                Dequant(step, slot, dequantGroups);
+            }
+        }
+        if (step > 0 && block_id >= dequantWorkers) {
+            ReduceBatch(step - 1, block_id - dequantWorkers);
+        }
+        // The AIC can reuse the INT32 workspace before peers finish reading the BF16 window.
+        SetAndWaitAivSync(slot);
+        if (step < cal_count - MAX_BLOCK_COUNT) {
+            SetAicSync(slot);
+        }
+        // Publish the new window and acknowledge all reads before either slot is reused.
+        CrossRankSyncV1(FLAG_ZERO_IDX, step + 1);
+        SetAndWaitAivSync(slot);
+        CrossRankSyncV2(FLAG_ONE_IDX, step + 1);
+        SetAndWaitAivSync(slot);
+    }
+}
+
+template <TemplateMMReduceScatterV2Class, typename Derived>
+__aicore__ inline void MatmulReduceScatterAivMode<TemplateMMReduceScatterV2Func, Derived>::SequentialComm()
+{
+    for (int32_t cal_idx = 0; cal_idx < cal_count; ++cal_idx) {
+        uint64_t flag_idx = cal_idx % MAX_BLOCK_COUNT;
+        WaitEvent(flag_idx);
+
+        SetAndWaitAivSync(flag_idx);
+        Dequant(cal_idx, flag_idx);
+        CrossRankSyncV1(FLAG_ZERO_IDX, cal_idx + 1);
+        SetAndWaitAivSync(flag_idx);
+
+        if (aiv_idx == 0 && core_idx < comm_npu_split * comm_data_split) {
+            ReduceBatch(cal_idx, core_idx);
+        }
+
+        SetAndWaitAivSync(flag_idx);
+        CrossRankSyncV2(FLAG_ONE_IDX, cal_idx + 1);
+        SetAndWaitAivSync(flag_idx);
+        if (cal_idx < cal_count - MAX_BLOCK_COUNT) { // 最后两次不进行同步
+            // 发送aic同步
+            SetAicSync(flag_idx);
+        }
     }
 }
 
@@ -346,39 +426,21 @@ __aicore__ inline void MatmulReduceScatterAivMode<TemplateMMReduceScatterV2Func,
         ResetIpcFlags(2);
         PipeBarrier<PIPE_ALL>();
 
-        int32_t gm_c_block_size = gm_c_pingpong_size / rank_size;
-        for (int32_t cal_idx = 0; cal_idx < cal_count; ++cal_idx) {
-            uint64_t flag_idx = cal_idx % MAX_BLOCK_COUNT;
-            int32_t loop_st = cal_idx * loop_num_per_comm;
-            int32_t actual_loop_num = cal_idx == cal_count - 1 ? core_loop - loop_st : loop_num_per_comm;
-
-            len_per_rank = actual_loop_num * tile_block_size / rank_size;
-            // wait aic
-            WaitEvent(flag_idx);
-
-            SetAndWaitAivSync(flag_idx);
-            Dequant(cal_idx, flag_idx);
-            CrossRankSyncV1(FLAG_ZERO_IDX, cal_idx + 1);
-            SetAndWaitAivSync(flag_idx);
-
-            if (aiv_idx == 0 && core_idx < comm_npu_split * comm_data_split) {
-                StartBeforeFirstStep();
-                // 3层循环从外到内：data_loops*comm_data_split*max_ub_pingpong_size
-                int32_t data_loops = DivCeil(len_per_rank, max_ub_ping_pong_size * comm_data_split);
-                int32_t rank_offset = flag_idx * gm_c_pingpong_size + rank * gm_c_block_size;
-                for (int32_t loop_idx = 0; loop_idx < data_loops; loop_idx++) {
-                    FirstStepInOutWithSplit(rank_offset, loop_st, loop_idx);
-                }
-                EndFirstStep();
+        if constexpr (quantFlag && TB && !TA && !weight_nz && !hasBias && std::is_same_v<cType, bfloat16_t> &&
+                      std::is_same_v<x2ScaleType, float>) {
+            // Short pipelines cannot amortize fill/drain. Large K makes the AIC the bottleneck.
+            constexpr int32_t minFullBatches = 4;
+            constexpr int32_t maxOverlapK = 2560;
+            const bool supportedTile = (m0 == 128 && n0 == 256) || (m0 == 256 && n0 == 128);
+            if (is910C && rank_size == 8 && core_num == 24 && GetTaskRation() == 2 && supportedTile &&
+                core_loop >= minFullBatches * loop_num_per_comm && k <= maxOverlapK &&
+                dequant_type == DequantType::PER_TOKEN && comm_npu_split == 1 && comm_data_split == 16) {
+                OverlapDequantAndReduce();
+            } else {
+                SequentialComm();
             }
-
-            SetAndWaitAivSync(flag_idx);
-            CrossRankSyncV2(FLAG_ONE_IDX, cal_idx + 1);
-            SetAndWaitAivSync(flag_idx);
-            if (cal_idx < cal_count - MAX_BLOCK_COUNT) { // 最后两次不进行同步
-                // 发送aic同步
-                SetAicSync(flag_idx);
-            }
+        } else {
+            SequentialComm();
         }
         ResetIpcFlags(1);
         if (aiv_idx == 1 && core_idx < rank_size) {
