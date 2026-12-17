@@ -1,0 +1,1500 @@
+# Copyright (c) 2026 Huawei Technologies Co., Ltd.
+# This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+# CANN Open Software License Agreement Version 2.0 (the "License").
+# Please refer to the License for details. You may not use this file except in compliance with the License.
+# THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+# INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+# See LICENSE in the root of the software repository for the full text of the License.
+
+# fmt: off
+"""QLI AICPU 分核：固定 int32[1024] 的 LI/LD 边界 ABI。
+
+LI: 36 records x 8 fields: enable, start B/M/S2, end B/M/S2,
+first LD workspace index. LD: 72 records x 8 fields: enable, B/M,
+workspace index/count, M start/count, reserved. A negative last word gives
+the per-request group cap; native LI and LD M fields are then row offsets
+within a batch. Zero selects the legacy schedule.
+S2 boundaries are always expressed in 256-token units, including when the
+metadata scheduler assigns pairs of these units for M64/N512.
+
+"""
+
+__all__ = ["quant_lightning_indexer_metadata"]
+
+import atexit
+import ctypes
+from functools import lru_cache
+import os
+import tempfile
+from threading import Lock
+import torch
+from cannbotdsl import get_platform_info
+from cannbotdsl.aicpu import (
+    gm_in as GmIn,
+    gm_out as GmOut,
+    I32,
+    I64,
+    U32,
+    aicpu_kernel,
+    current_raw_stream,
+)
+from cannbotdsl.aicpu.builtins import dbp
+from cannbotdsl.aicpu.launcher import pack_struct_bytes
+
+
+# LI/LD 固定输出布局；第 36 行为 LD/FD 归并记录起始位置。
+METADATA_ELEMENTS = 1024
+METADATA_FIELDS = 8
+LD_RECORD_START = 36
+LI_WORKSPACE_OFFSET_FIELD = 7
+GROUP_QUERY_OFFSET_FIELD = 7
+S2_TILE_TOKENS = 256
+OWNER_QUERY_ROWS = 8
+# Bit zero enables LD. Older metadata binaries treat any nonzero value as enabled.
+LD_WITH_OWNER_TILES = 3
+GROUP_CACHE_FIELDS = 6
+GROUP_CACHE_ID = 0
+GROUP_CACHE_BATCH = 1
+GROUP_CACHE_OFFSET = 2
+GROUP_CACHE_ACTIVE = 3
+GROUP_CACHE_TILES = 4
+GROUP_CACHE_COST = 5
+
+
+# States stored in the diagnostic record shared by the AICPU kernel and Host callback.
+_METADATA_DIAGNOSTIC_NONE = 0
+_METADATA_DIAGNOSTIC_QUERY_LENGTH_LIMIT = 1
+_METADATA_DIAGNOSTIC_KEY_LENGTH_LIMIT = 2
+_METADATA_DIAGNOSTIC_QUERY_PREFIX_START = 3
+_METADATA_DIAGNOSTIC_KEY_PREFIX_START = 4
+_METADATA_DIAGNOSTIC_QUERY_PREFIX_DECREASE = 5
+_METADATA_DIAGNOSTIC_KEY_PREFIX_DECREASE = 6
+_METADATA_DIAGNOSTIC_NEGATIVE_QUERY_LENGTH = 7
+_METADATA_DIAGNOSTIC_NEGATIVE_KEY_LENGTH = 8
+_METADATA_DIAGNOSTIC_QUERY_SEQUENCE_LIMIT = 9
+_METADATA_DIAGNOSTIC_KEY_SEQUENCE_LIMIT = 10
+_METADATA_DIAGNOSTIC_KEY_PREFIX_LENGTH_LIMIT = 11
+_METADATA_DIAGNOSTIC_RESIDUAL_RANGE = 12
+_METADATA_DIAGNOSTIC_STATE_SLOT = 0
+_METADATA_DIAGNOSTIC_INDEX_SLOT = 1
+_METADATA_DIAGNOSTIC_ACTUAL_VALUE_SLOT = 2
+_METADATA_DIAGNOSTIC_REFERENCE_VALUE_SLOT = 3
+_METADATA_DIAGNOSTIC_FIELDS = _METADATA_DIAGNOSTIC_REFERENCE_VALUE_SLOT + 1
+
+_METADATA_DIAGNOSTIC_MESSAGES = {
+    _METADATA_DIAGNOSTIC_QUERY_LENGTH_LIMIT: (
+        "seqused_q[{index}]",
+        "exceeds max_seqlen_q = {reference}",
+    ),
+    _METADATA_DIAGNOSTIC_KEY_LENGTH_LIMIT: (
+        "seqused_k[{index}]",
+        "exceeds max_seqlen_k = {reference}",
+    ),
+    _METADATA_DIAGNOSTIC_QUERY_PREFIX_START: (
+        "cu_seqlens_q[0]",
+        "must be 0",
+    ),
+    _METADATA_DIAGNOSTIC_KEY_PREFIX_START: (
+        "cu_seqlens_k[0]",
+        "must be 0",
+    ),
+    _METADATA_DIAGNOSTIC_QUERY_PREFIX_DECREASE: (
+        "cu_seqlens_q[{index}]",
+        "must be >= cu_seqlens_q[{previous_index}] = {reference}",
+    ),
+    _METADATA_DIAGNOSTIC_KEY_PREFIX_DECREASE: (
+        "cu_seqlens_k[{index}]",
+        "must be >= cu_seqlens_k[{previous_index}] = {reference}",
+    ),
+    _METADATA_DIAGNOSTIC_NEGATIVE_QUERY_LENGTH: (
+        "seqused_q[{index}]",
+        "must be >= 0",
+    ),
+    _METADATA_DIAGNOSTIC_NEGATIVE_KEY_LENGTH: (
+        "seqused_k[{index}]",
+        "must be >= 0",
+    ),
+    _METADATA_DIAGNOSTIC_QUERY_SEQUENCE_LIMIT: (
+        "seqused_q[{index}]",
+        "exceeds the sequence length {reference} derived from cu_seqlens_q",
+    ),
+    _METADATA_DIAGNOSTIC_KEY_SEQUENCE_LIMIT: (
+        "seqused_k[{index}]",
+        "exceeds the sequence length {reference} derived from cu_seqlens_k",
+    ),
+    _METADATA_DIAGNOSTIC_KEY_PREFIX_LENGTH_LIMIT: (
+        "cu_seqlens_k-derived length for batch {index}",
+        "exceeds max_seqlen_k = {reference}",
+    ),
+    _METADATA_DIAGNOSTIC_RESIDUAL_RANGE: (
+        "cmp_residual_k[{index}]",
+        "must be >= 0 and < cmp_ratio ({reference})",
+    ),
+}
+
+_METADATA_OPERATOR = b"QLI v2 metadata"
+_DEVICE_TO_HOST = 2
+_CALLBACK_TYPE = ctypes.CFUNCTYPE(None, ctypes.c_void_p)
+
+_INVALID_VALUE_KEYS = (b"param_name", b"op_name", b"incorrect_value", b"reason")
+_INVALID_VALUE_FIELDS = (ctypes.c_char_p * len(_INVALID_VALUE_KEYS))(
+    *_INVALID_VALUE_KEYS
+)
+# Use the CANN operator error template also used by the DSL runtime.
+_INVALID_VALUE_SCHEMA = (
+    b'{"error_info_list":[{"errClass":"Operator Errors","errTitle":"Invalid_Argument","ErrCode":"EZ0026",'
+    b'"ErrMessage":"Parameter %s of %s has incorrect value %s. Reason: %s.",'
+    b'"Arglist":"param_name, op_name, incorrect_value, reason",'
+    b'"suggestion":{"Possible Cause":"N/A","Solution":"Check whether the parameter value is correct."}}]}'
+)
+
+_registration_lock = Lock()
+_registration_pid = None
+_registered_callback = None
+
+
+def _bind(acl, name, *argtypes):
+    function = getattr(acl, name)
+    function.argtypes = argtypes
+    function.restype = ctypes.c_int
+    return function
+
+
+class _MetadataErrorCallback:
+    def __init__(self):
+        acl = ctypes.CDLL("libascendcl.so")
+        pointer = ctypes.c_void_p
+        self.register = _bind(acl, "aclrtExceptionInfoCallbackRegister", _CALLBACK_TYPE)
+        self.unregister = _bind(
+            acl, "aclrtExceptionInfoCallbackUnregister", _CALLBACK_TYPE
+        )
+        self.get_function = _bind(
+            acl, "aclrtGetFuncHandleFromExceptionInfo", pointer, ctypes.POINTER(pointer)
+        )
+        self.get_name = _bind(
+            acl, "aclrtGetFunctionName", pointer, ctypes.c_uint32, ctypes.c_char_p
+        )
+        self.get_args = _bind(
+            acl,
+            "aclrtGetArgsFromExceptionInfo",
+            pointer,
+            ctypes.POINTER(pointer),
+            ctypes.POINTER(ctypes.c_uint32),
+        )
+        self.memcpy = _bind(
+            acl,
+            "aclrtMemcpy",
+            pointer,
+            ctypes.c_size_t,
+            pointer,
+            ctypes.c_size_t,
+            ctypes.c_int,
+        )
+        error_manager = ctypes.CDLL("liberror_manager.so")
+        register_template = _bind(
+            error_manager,
+            "RegisterFormatErrorMessageForC",
+            ctypes.c_char_p,
+            ctypes.c_ulong,
+        )
+        self.report = _bind(
+            error_manager,
+            "ReportPredefinedErrMsgForC",
+            ctypes.c_char_p,
+            ctypes.POINTER(ctypes.c_char_p),
+            ctypes.POINTER(ctypes.c_char_p),
+            ctypes.c_ulong,
+        )
+        self.template_registered = (
+            register_template(_INVALID_VALUE_SCHEMA, len(_INVALID_VALUE_SCHEMA)) == 0
+        )
+        self.callback = _CALLBACK_TYPE(self._report)
+
+    def _copy_from_device(self, target, source):
+        size = ctypes.sizeof(target)
+        return (
+            self.memcpy(ctypes.byref(target), size, source, size, _DEVICE_TO_HOST) == 0
+        )
+
+    def _report(self, info):
+        function = ctypes.c_void_p()
+        if self.get_function(info, ctypes.byref(function)) != 0 or not function:
+            return
+        name = ctypes.create_string_buffer(128)
+        if self.get_name(function, len(name), name) != 0:
+            return
+        if name.value not in _METADATA_KERNEL_SYMBOLS:
+            return
+        address = ctypes.c_void_p()
+        size = ctypes.c_uint32()
+        if self.get_args(info, ctypes.byref(address), ctypes.byref(size)) != 0:
+            return
+        if not address or size.value != _METADATA_ARGS_SIZE:
+            return
+        # aclrtMemcpy performs immediate copy without stream/device synchronization.
+        diagnostic = ctypes.c_uint64()
+        # The diagnostic pointer is the last field in MetadataDiagnosticArgs.
+        pointer_offset = _METADATA_ARGS_SIZE - ctypes.sizeof(diagnostic)
+        if not self._copy_from_device(diagnostic, address.value + pointer_offset):
+            return
+        record = (ctypes.c_int64 * _METADATA_DIAGNOSTIC_FIELDS)()
+        if not diagnostic.value or not self._copy_from_device(record, diagnostic.value):
+            return
+        state = record[_METADATA_DIAGNOSTIC_STATE_SLOT]
+        index = record[_METADATA_DIAGNOSTIC_INDEX_SLOT]
+        actual = record[_METADATA_DIAGNOSTIC_ACTUAL_VALUE_SLOT]
+        reference = record[_METADATA_DIAGNOSTIC_REFERENCE_VALUE_SLOT]
+        message = _METADATA_DIAGNOSTIC_MESSAGES.get(state)
+        if message is None or index < 0:
+            return
+        parameter, reason = message
+        values = (ctypes.c_char_p * len(_INVALID_VALUE_KEYS))(
+            parameter.format(index=index).encode(),
+            _METADATA_OPERATOR,
+            str(actual).encode(),
+            reason.format(previous_index=index - 1, reference=reference).encode(),
+        )
+        self.report(b"EZ0026", _INVALID_VALUE_FIELDS, values, len(_INVALID_VALUE_KEYS))
+
+
+def _register_metadata_error_callback():
+    """Enable the native AICPU error report once per process."""
+    global _registration_pid, _registered_callback
+    pid = os.getpid()
+    if _registration_pid == pid:
+        return _registered_callback is not None
+    with _registration_lock:
+        if _registration_pid != pid:
+            try:
+                reporter = _MetadataErrorCallback()
+            except (AttributeError, OSError):
+                reporter = None
+            if reporter is not None and not reporter.template_registered:
+                reporter = None
+            if reporter is not None and reporter.register(reporter.callback) != 0:
+                reporter = None
+            if reporter is not None:
+                atexit.register(reporter.unregister, reporter.callback)
+            _registered_callback = reporter
+            _registration_pid = pid
+        return _registered_callback is not None
+
+
+class Args:
+    cu: GmIn(I32)
+    used_q: GmIn(I32)
+    used_k: GmIn(I32)
+
+    cu_k: GmIn(I32)
+
+    residual: GmIn(I32)
+    candidate_length: GmIn(I32)
+    output_offset: GmIn(I32)
+    output: GmOut(I32)
+    scratch: GmOut(I64)
+    has_cu: U32
+    has_q: U32
+    has_k: U32
+
+    has_cu_k: U32
+
+    has_residual: U32
+    sparse: U32
+    mask: U32
+    ratio: U32
+    total_q: I64
+    batch: I64
+    max_tasks: I64
+    capacity: I64
+    splits: I64
+    workers: I64
+    groups: I64
+    query_rows: I64
+    heads: I64
+    ld: U32
+    has_offset: U32
+    min_shard_tokens: I64
+    token_topk: I64
+    max_seqlen_q: I64
+
+
+class MetadataDiagnosticArgs(Args):
+    diagnostic: GmOut(I64)
+
+
+def _write_metadata_diagnostic(diagnostic, state, index, actual, reference):
+    diagnostic[_METADATA_DIAGNOSTIC_INDEX_SLOT] = index
+    diagnostic[_METADATA_DIAGNOSTIC_ACTUAL_VALUE_SLOT] = actual
+    diagnostic[_METADATA_DIAGNOSTIC_REFERENCE_VALUE_SLOT] = reference
+    diagnostic[_METADATA_DIAGNOSTIC_STATE_SLOT] = state
+
+
+def _packed_query_rows(length, cap):
+    groups = max(1, (length + cap - 1) // cap)
+    return 2 * max(1, (length + 2 * groups - 1) // (2 * groups))
+
+
+def _group_field(args, g, total_q, field):
+    if g >= args.scratch[args.batch]:
+        if field == 6:
+            return args.batch
+        return 0
+    cache = args.batch + 1
+    row_width = args.scratch[cache + GROUP_CACHE_FIELDS]
+    if args.scratch[cache + GROUP_CACHE_ID] != g:
+        batch_idx = args.scratch[cache + GROUP_CACHE_BATCH]
+        # 连续访问同一 batch 的分组时复用前缀区间，否则才做二分查找。
+        if g < args.scratch[batch_idx] or g >= args.scratch[batch_idx + 1]:
+            lo = 0
+            hi = args.batch
+            while lo + 1 < hi:
+                mid = (lo + hi) // 2
+                if args.scratch[mid] <= g:
+                    lo = mid
+                else:
+                    hi = mid
+            batch_idx = lo
+        begin = 0
+        end = total_q
+        if args.has_cu != 0:
+            begin = args.cu[batch_idx]
+            end = args.cu[batch_idx + 1]
+        used = end - begin
+        if args.has_q != 0:
+            used = args.used_q[batch_idx]
+        if args.output[METADATA_ELEMENTS - 1] < 0:
+            row_width = _packed_query_rows(used, row_width)
+        qoff = (g - args.scratch[batch_idx]) * row_width
+        span = min(row_width, max(0, end - begin - qoff))
+        active = min(span, max(0, used - qoff))
+        actual = args.capacity
+        if args.has_k != 0:
+            actual = args.used_k[batch_idx]
+        elif args.has_cu_k != 0:
+            actual = args.cu_k[batch_idx + 1] - args.cu_k[batch_idx]
+        rem = 0
+        if args.mask == 3 and args.ratio != 1 and args.has_residual != 0:
+            rem = args.residual[batch_idx]
+        visible = actual
+        if args.mask == 3:
+            visible = min(
+                actual,
+                max(
+                    0, (actual * args.ratio + rem - used + qoff + active) // args.ratio
+                ),
+            )
+        if active == 0:
+            visible = 0
+        # Cache group fields for repeated reads by the scheduler.
+        args.scratch[cache + GROUP_CACHE_ID] = g
+        args.scratch[cache + GROUP_CACHE_BATCH] = batch_idx
+        args.scratch[cache + GROUP_CACHE_OFFSET] = qoff
+        args.scratch[cache + GROUP_CACHE_ACTIVE] = active
+        tile_width = S2_TILE_TOKENS
+        if args.output[METADATA_ELEMENTS - 1] != 0:
+            tile_width = 512
+        args.scratch[cache + GROUP_CACHE_TILES] = (
+            visible + tile_width - 1
+        ) // tile_width
+        tiles = args.scratch[cache + GROUP_CACHE_TILES]
+        tile_cost = 6 * ((active * args.heads + 15) // 16) + 20
+        # A short causal row pays the same group setup and TopK launch as a
+        # full row. Spread that fixed work over its visible K tiles.
+        if args.output[METADATA_ELEMENTS - 1] < 0 and tiles > 0:
+            tile_cost += (tile_cost * 2 + tiles // 2) // tiles
+        args.scratch[cache + GROUP_CACHE_COST] = tile_cost
+    if field == 6:
+        return args.scratch[cache + GROUP_CACHE_BATCH]
+    if field == GROUP_QUERY_OFFSET_FIELD:
+        return args.scratch[cache + GROUP_CACHE_OFFSET]
+    if field == 2:
+        return args.scratch[cache + GROUP_CACHE_ACTIVE]
+    if field == 9:
+        return args.scratch[cache + GROUP_CACHE_COST]
+    return args.scratch[cache + GROUP_CACHE_TILES]
+
+
+def _check_sequence(args, is_query, report_errors):
+    if is_query:
+        cu = args.cu
+        used = args.used_q
+        has_cu = args.has_cu
+        has_used = args.has_q
+        max_length = args.max_seqlen_q
+    else:
+        cu = args.cu_k
+        used = args.used_k
+        has_cu = args.has_cu_k
+        has_used = args.has_k
+        max_length = args.capacity
+    if has_cu != 0 and cu[0] != 0:
+        if report_errors:
+            state = (
+                _METADATA_DIAGNOSTIC_QUERY_PREFIX_START
+                if is_query
+                else _METADATA_DIAGNOSTIC_KEY_PREFIX_START
+            )
+            _write_metadata_diagnostic(args.diagnostic, state, 0, cu[0], 0)
+        elif is_query:
+            dbp("QLI v2 metadata: cu_seqlens_q[0] must be 0. Actual value:", cu[0])
+        else:
+            dbp("QLI v2 metadata: cu_seqlens_k[0] must be 0. Actual value:", cu[0])
+        return 0
+    for i in range(args.batch):
+        if has_cu != 0 and cu[i] > cu[i + 1]:
+            if report_errors:
+                state = (
+                    _METADATA_DIAGNOSTIC_QUERY_PREFIX_DECREASE
+                    if is_query
+                    else _METADATA_DIAGNOSTIC_KEY_PREFIX_DECREASE
+                )
+                _write_metadata_diagnostic(
+                    args.diagnostic, state, i + 1, cu[i + 1], cu[i]
+                )
+            elif is_query:
+                dbp(
+                    "QLI v2 metadata: cu_seqlens_q must not decrease. Index, value and previous value:",
+                    i + 1,
+                    cu[i + 1],
+                    cu[i],
+                )
+            else:
+                dbp(
+                    "QLI v2 metadata: cu_seqlens_k must not decrease. Index, value and previous value:",
+                    i + 1,
+                    cu[i + 1],
+                    cu[i],
+                )
+            return 0
+        if has_used != 0:
+            if used[i] < 0:
+                if report_errors:
+                    state = (
+                        _METADATA_DIAGNOSTIC_NEGATIVE_QUERY_LENGTH
+                        if is_query
+                        else _METADATA_DIAGNOSTIC_NEGATIVE_KEY_LENGTH
+                    )
+                    _write_metadata_diagnostic(args.diagnostic, state, i, used[i], 0)
+                elif is_query:
+                    dbp(
+                        "QLI v2 metadata: seqused_q must be >= 0. Batch index and actual value:",
+                        i,
+                        used[i],
+                    )
+                else:
+                    dbp(
+                        "QLI v2 metadata: seqused_k must be >= 0. Batch index and actual value:",
+                        i,
+                        used[i],
+                    )
+                return 0
+            if has_cu != 0 and used[i] > cu[i + 1] - cu[i]:
+                length = cu[i + 1] - cu[i]
+                if report_errors:
+                    state = (
+                        _METADATA_DIAGNOSTIC_QUERY_SEQUENCE_LIMIT
+                        if is_query
+                        else _METADATA_DIAGNOSTIC_KEY_SEQUENCE_LIMIT
+                    )
+                    _write_metadata_diagnostic(
+                        args.diagnostic, state, i, used[i], length
+                    )
+                elif is_query:
+                    dbp(
+                        "QLI v2 metadata: seqused_q exceeds the sequence length. Batch index, actual value and length:",
+                        i,
+                        used[i],
+                        length,
+                    )
+                else:
+                    dbp(
+                        "QLI v2 metadata: seqused_k exceeds the sequence length. Batch index, actual value and length:",
+                        i,
+                        used[i],
+                        length,
+                    )
+                return 0
+            if max_length >= 0 and used[i] > max_length:
+                if report_errors:
+                    state = (
+                        _METADATA_DIAGNOSTIC_QUERY_LENGTH_LIMIT
+                        if is_query
+                        else _METADATA_DIAGNOSTIC_KEY_LENGTH_LIMIT
+                    )
+                    _write_metadata_diagnostic(
+                        args.diagnostic, state, i, used[i], max_length
+                    )
+                elif is_query:
+                    dbp(
+                        "QLI v2 metadata: seqused_q exceeds max_seqlen_q. Batch index, actual value and limit:",
+                        i,
+                        used[i],
+                        max_length,
+                    )
+                else:
+                    dbp(
+                        "QLI v2 metadata: seqused_k exceeds max_seqlen_k. Batch index, actual value and limit:",
+                        i,
+                        used[i],
+                        max_length,
+                    )
+                return 0
+        elif not is_query and max_length >= 0 and has_cu != 0:
+            length = cu[i + 1] - cu[i]
+            if length > max_length:
+                if report_errors:
+                    _write_metadata_diagnostic(
+                        args.diagnostic,
+                        _METADATA_DIAGNOSTIC_KEY_PREFIX_LENGTH_LIMIT,
+                        i,
+                        length,
+                        max_length,
+                    )
+                else:
+                    dbp(
+                        "QLI v2 metadata: Length derived from cu_seqlens_k exceeds max_seqlen_k. "
+                        "Batch index, derived length and limit:",
+                        i,
+                        length,
+                        max_length,
+                    )
+                return 0
+    return 1
+
+
+def _build_metadata_kernel(args, report_errors):
+    for i in range(METADATA_ELEMENTS):
+        args.output[i] = 0
+    if _check_sequence(args, True, report_errors) == 0:
+        return 1
+    if _check_sequence(args, False, report_errors) == 0:
+        return 1
+    if args.has_residual != 0:
+        for i in range(args.batch):
+            if args.residual[i] < 0 or args.residual[i] >= args.ratio:
+                if report_errors:
+                    _write_metadata_diagnostic(
+                        args.diagnostic,
+                        _METADATA_DIAGNOSTIC_RESIDUAL_RANGE,
+                        i,
+                        args.residual[i],
+                        args.ratio,
+                    )
+                else:
+                    dbp(
+                        "QLI v2 metadata: cmp_residual_k must be in [0, cmp_ratio). "
+                        "Batch index, actual value and cmp_ratio:",
+                        i,
+                        args.residual[i],
+                        args.ratio,
+                    )
+                return 1
+    total_q = args.total_q
+    if args.has_cu != 0:
+        total_q = args.cu[args.batch]
+    elif total_q < 0 and args.has_q != 0:
+        total_q = args.used_q[0]
+    row_width = args.query_rows
+    prefer_whole_rows = False
+    native_tiles = args.ld == LD_WITH_OWNER_TILES
+    selection_window = args.min_shard_tokens
+    if native_tiles:
+        # Up to four pairs of Q reuse each K load. Test alignment per request.
+        row_width = OWNER_QUERY_ROWS
+        group_tokens = 0
+        complete_block_prefix = (
+            args.token_topk > 0 and selection_window > args.token_topk
+        )
+        groups_of_four = 0
+        groups_of_two = 0
+        wide_groups = 0
+        six_aligned = True
+        has_work = False
+        for bi in range(args.batch):
+            active = total_q
+            if args.has_cu != 0:
+                active = args.cu[bi + 1] - args.cu[bi]
+            if args.has_q != 0:
+                active = args.used_q[bi]
+            if active > 0:
+                has_work = True
+                groups_for_request = (active + OWNER_QUERY_ROWS - 1) // OWNER_QUERY_ROWS
+                k_length = args.capacity
+                if args.has_k:
+                    k_length = args.used_k[bi]
+                elif args.has_cu_k:
+                    k_length = args.cu_k[bi + 1] - args.cu_k[bi]
+                if k_length > selection_window:
+                    complete_block_prefix = False
+                wide_groups += groups_for_request
+                groups_of_four += (active + 3) // 4
+                groups_of_two += (active + 1) // 2
+                group_tokens += k_length * groups_for_request
+                if active % args.query_rows != 0:
+                    six_aligned = False
+        # If all candidate blocks fit, only token TopK needs K shards.
+        if (
+            complete_block_prefix
+            and groups_of_four < args.workers
+            and 2 * group_tokens >= wide_groups * selection_window
+        ):
+            selection_window = args.token_topk
+        shard_budget = args.workers * selection_window
+        short_shards = group_tokens < shard_budget or (
+            group_tokens <= 2 * shard_budget
+            and (
+                groups_of_four >= args.workers or group_tokens <= 2 * args.workers * 512
+            )
+        )
+        short_contiguous_k = (
+            args.has_cu_k
+            and wide_groups < args.workers
+            and 2 * groups_of_two >= args.workers
+            and group_tokens <= 8192 * wide_groups
+        )
+        # Keep the widest query group that fills the workers without a short K split.
+        if wide_groups < args.workers and (short_shards or short_contiguous_k):
+            row_width = 2
+            if groups_of_four >= args.workers:
+                row_width = 4
+        prefer_whole_rows = (
+            (short_shards and groups_of_two >= args.workers)
+            or short_contiguous_k
+            or wide_groups >= OWNER_QUERY_ROWS * args.workers
+        )
+        if (
+            2 * groups_of_two < args.workers
+            and group_tokens >= args.workers * 512
+            and group_tokens <= 16384 * wide_groups
+        ):
+            row_width = OWNER_QUERY_ROWS
+        # Preserve the fused six-row CV / local TopK schedule for aligned requests.
+        if has_work and six_aligned:
+            native_tiles = False
+            row_width = args.query_rows
+    args.scratch[args.batch + 1 + GROUP_CACHE_FIELDS] = row_width
+    # ASC GetS1SeqSize: seqused_q takes precedence over the TND span.
+    # B+1 prefix entries, group cache and one word for the selected width.
+    groups = 0
+    all_groups_scheduled = True
+    args.scratch[0] = 0
+    for batch_idx in range(args.batch):
+        length = total_q
+        if args.has_cu != 0:
+            length = args.cu[batch_idx + 1] - args.cu[batch_idx]
+        physical = length
+        if args.has_q != 0:
+            length = args.used_q[batch_idx]
+        width = row_width
+        if native_tiles:
+            width = _packed_query_rows(length, row_width)
+        count = (length + width - 1) // width
+        if count * width < physical:
+            all_groups_scheduled = False
+        groups += count
+        args.scratch[batch_idx + 1] = groups
+    args.scratch[args.batch + 1 + GROUP_CACHE_ID] = -1
+    args.scratch[args.batch + 1 + GROUP_CACHE_BATCH] = 0
+    workers = args.workers
+    if native_tiles:
+        args.output[METADATA_ELEMENTS - 1] = -row_width
+    total_cost = 0
+    total_tiles = 0
+    max_row_cost = 0
+    for g in range(groups):
+        n = _group_field(args, g, total_q, 8)
+        if n == 0:
+            all_groups_scheduled = False
+        total_tiles += n
+        row_cost = n * _group_field(args, g, total_q, 9)
+        total_cost += row_cost
+        max_row_cost = max(max_row_cost, row_cost)
+    # A short K shard can cost more to merge than it saves in parallel work.
+    can_use_whole_groups = native_tiles and groups < workers and 2 * groups >= workers
+    short_tile_limit = 8 if args.has_cu_k else 4
+    if can_use_whole_groups and (
+        total_tiles <= short_tile_limit * groups
+        or total_tiles * 512 < groups * selection_window
+    ):
+        workers = groups
+    elif native_tiles and 2 * total_tiles <= workers:
+        workers = min(workers, max(1, max(groups, (total_tiles + 1) // 2)))
+    if all_groups_scheduled:
+        args.output[METADATA_ELEMENTS - 2] = 1
+    prefer_whole_rows = prefer_whole_rows and native_tiles
+    # ASC AssignByBatch -> AssignByRow -> AssignByBlock -> ForceAssign.
+    # The cursor is a lexicographic (B, M, S2) boundary. No per-query split cap.
+    first_group = zeros(I64, workers)
+    last_group = zeros(I64, workers)
+    first_tile = zeros(I64, workers)
+    last_tile = zeros(I64, workers)
+    g = 0
+    at = 0
+    remaining = total_cost
+    used_cores = 0
+    for c in range(workers):
+        if g >= groups or remaining <= 0:
+            break
+        first_group[c] = g
+        first_tile[c] = at
+        limit = remaining // (workers - c)
+        if args.ld == 0 or prefer_whole_rows:
+            limit = max(limit, max_row_cost)
+        used = 0
+        blocks = 0
+        # Assign remaining complete batches with ASC half-last-block tolerance.
+        while g < groups:
+            batch_idx = _group_field(args, g, total_q, 6)
+            end = g
+            batch_cost = 0
+            batch_blocks = 0
+            batch_last = 0
+            while end < groups and _group_field(args, end, total_q, 6) == batch_idx:
+                n = _group_field(args, end, total_q, 8)
+                start = 0
+                if end == g:
+                    start = at
+                if n > start:
+                    batch_cost += (n - start) * _group_field(args, end, total_q, 9)
+                    batch_blocks += n - start
+                    batch_last = _group_field(args, end, total_q, 9)
+                end += 1
+            if batch_cost != 0 and used + batch_cost > limit + batch_last // 2:
+                break
+            used += batch_cost
+            blocks += batch_blocks
+            g = end
+            at = 0
+        # Assign complete M rows.
+        while g < groups:
+            n = _group_field(args, g, total_q, 8)
+            row_cost = 0
+            if n > at:
+                row_cost = (n - at) * _group_field(args, g, total_q, 9)
+            tolerance = _group_field(args, g, total_q, 9) // 2
+            if prefer_whole_rows:
+                tolerance = row_cost // 2
+            if used + row_cost > limit + tolerance:
+                break
+            used += row_cost
+            blocks += n - at
+            g += 1
+            at = 0
+        # Assign S2 blocks only when LD is enabled.
+        if args.ld != 0 and not prefer_whole_rows and g < groups:
+            n = _group_field(args, g, total_q, 8)
+            # Every tile in this group has the same CV cost. This is exactly
+            # the former loop's stopping condition, computed without iteration.
+            cost = _group_field(args, g, total_q, 9)
+            take = min(n - at, max(0, (limit + cost // 2 - used) // cost))
+            used += take * cost
+            blocks += take
+            at += take
+            if blocks == 0 and at < n:
+                cost = _group_field(args, g, total_q, 9)
+                used += cost
+                at += 1
+            if at >= n:
+                g += 1
+                at = 0
+        remaining -= used
+        if remaining <= 0:
+            g = groups
+            at = 0
+        last_group[c] = g
+        last_tile[c] = at
+        used_cores = c + 1
+    # Cost-aware contiguous LD partitioning. A fragment pays a fixed local
+    # selection cost in addition to CV tile work. Six tile-equivalents is an
+    # empirical cost-model coefficient, not a shape/core-specific quota.
+    # Preserve the original scheduler when it did not split any query group.
+    split_groups = 0
+    for c in range(used_cores):
+        if first_tile[c] != 0 or last_tile[c] != 0:
+            split_groups = 1
+    if args.sparse == 0 and args.ld != 0 and split_groups != 0:
+        # Bound metadata scratch by the number of workers, not input size.
+        cached_tiles = zeros(I64, workers)
+        cached_weight = zeros(I64, workers)
+        for group_index in range(min(groups, workers)):
+            cached_tiles[group_index] = _group_field(args, group_index, total_q, 8)
+            cached_weight[group_index] = _group_field(args, group_index, total_q, 9)
+        upper = total_cost
+        lower = max(1, (total_cost + workers - 1) // workers)
+        for group_index in range(groups):
+            if (
+                cached_tiles[group_index]
+                if group_index < workers
+                else _group_field(args, group_index, total_q, 8)
+            ) > 0:
+                weight = (
+                    cached_weight[group_index]
+                    if group_index < workers
+                    else _group_field(args, group_index, total_q, 9)
+                )
+                upper += 6 * weight
+                lower = max(lower, 7 * weight)
+        # Greedy packing is a feasibility test for the proposed maximum cost.
+        # Binary search the smallest feasible integer cost; no shape table.
+        while lower < upper:
+            limit = (lower + upper) // 2
+            g = 0
+            at = 0
+            for _ in range(workers):
+                left = limit
+                while g < groups:
+                    n = (
+                        cached_tiles[g]
+                        if g < workers
+                        else _group_field(args, g, total_q, 8)
+                    )
+                    if n <= at:
+                        g += 1
+                        at = 0
+                    else:
+                        weight = (
+                            cached_weight[g]
+                            if g < workers
+                            else _group_field(args, g, total_q, 9)
+                        )
+                        take = min(n - at, max(0, left // weight - 6))
+                        if take == 0:
+                            break
+                        left -= (take + 6) * weight
+                        at += take
+                        if at == n:
+                            g += 1
+                            at = 0
+            if g >= groups:
+                upper = limit
+            else:
+                lower = limit + 1
+        g = 0
+        at = 0
+        used_cores = 0
+        for c in range(workers):
+            if g >= groups:
+                break
+            first_group[c] = g
+            first_tile[c] = at
+            left = upper
+            while g < groups:
+                n = (
+                    cached_tiles[g]
+                    if g < workers
+                    else _group_field(args, g, total_q, 8)
+                )
+                if n <= at:
+                    g += 1
+                    at = 0
+                else:
+                    weight = (
+                        cached_weight[g]
+                        if g < workers
+                        else _group_field(args, g, total_q, 9)
+                    )
+                    take = min(n - at, max(0, left // weight - 6))
+                    if take == 0:
+                        break
+                    left -= (take + 6) * weight
+                    at += take
+                    if at == n:
+                        g += 1
+                        at = 0
+            last_group[c] = g
+            last_tile[c] = at
+            used_cores = c + 1
+    if used_cores == 0:
+        used_cores = 1
+        first_group[0] = 0
+        last_group[0] = groups
+    abi_stride = 1
+    if native_tiles:
+        abi_stride = 2
+    for c in range(used_cores):
+        args.output[c * 8] = 1
+        start = first_group[c]
+        end = last_group[c]
+        if start < groups:
+            args.output[c * 8 + 1] = _group_field(args, start, total_q, 6)
+            m = _group_field(args, start, total_q, GROUP_QUERY_OFFSET_FIELD)
+            if args.sparse == 0 and not native_tiles:
+                m = m // row_width
+            args.output[c * 8 + 2] = m
+            args.output[c * 8 + 3] = first_tile[c] * abi_stride
+        if end < groups:
+            args.output[c * 8 + 4] = _group_field(args, end, total_q, 6)
+            m = _group_field(args, end, total_q, GROUP_QUERY_OFFSET_FIELD)
+            if args.sparse == 0 and not native_tiles:
+                m = m // row_width
+            args.output[c * 8 + 5] = m
+            args.output[c * 8 + 6] = last_tile[c] * abi_stride
+        else:
+            args.output[c * 8 + 4] = args.batch
+    # Pair the ends of a dense causal sequence so each worker gets short and long rows.
+    single_causal_sequence = args.batch == 1 and native_tiles and args.mask == 3
+    complete_rows = (
+        all_groups_scheduled and total_q == groups * row_width and split_groups == 0
+    )
+    can_pair = single_causal_sequence and complete_rows
+    if can_pair and groups >= 4 * args.workers and groups % (2 * args.workers) == 0:
+        per_core = groups // args.workers
+        used_cores = args.workers
+        args.output[METADATA_ELEMENTS - 3] = 1
+        for c in range(args.workers):
+            first_group[c] = c * per_core
+            last_group[c] = (c + 1) * per_core
+            first_tile[c] = 0
+            last_tile[c] = 0
+            args.output[c * METADATA_FIELDS] = 1
+            args.output[c * METADATA_FIELDS + 1] = 0
+            args.output[c * METADATA_FIELDS + 2] = c * per_core * row_width
+            args.output[c * METADATA_FIELDS + 3] = 0
+            args.output[c * METADATA_FIELDS + 4] = 0
+            args.output[c * METADATA_FIELDS + 5] = (c + 1) * per_core * row_width
+            args.output[c * METADATA_FIELDS + 6] = 0
+            if c + 1 == args.workers:
+                args.output[c * METADATA_FIELDS + 4] = 1
+                args.output[c * METADATA_FIELDS + 5] = 0
+    # Record only cross-core rows. Compact workspace slots follow ASC FD order.
+    fd_group = zeros(I64, workers)
+    fd_parts = zeros(I64, workers)
+    fd_base = zeros(I64, workers)
+    fd_rows = zeros(I64, workers)
+    fd_num = 0
+    workspace = 0
+    total_fd_load = 0
+    c = 0
+    while c < used_cores - 1:
+        if last_tile[c] > 0:
+            group = last_group[c]
+            first = c
+            end = c + 1
+            while (
+                end < used_cores - 1 and last_group[end] == group and last_tile[end] > 0
+            ):
+                end += 1
+            parts = end - first + 1
+            fd_group[fd_num] = group
+            fd_parts[fd_num] = parts
+            fd_base[fd_num] = workspace
+            fd_rows[fd_num] = _group_field(args, group, total_q, 2)
+            total_fd_load += parts * fd_rows[fd_num]
+            workspace += parts
+            fd_num += 1
+            c = end
+        else:
+            c += 1
+    # ASC firstFdDataWorkspaceIdx is the running partial-slot cursor, including
+    # cores whose work is entirely unsplit.
+    for owner in range(used_cores):
+        cursor = workspace
+        for f in range(fd_num):
+            if first_group[owner] <= fd_group[f]:
+                cursor = fd_base[f]
+                if first_group[owner] == fd_group[f]:
+                    for previous in range(owner):
+                        if (
+                            last_group[previous] == fd_group[f]
+                            and last_tile[previous] > 0
+                        ):
+                            cursor += 1
+                break
+        args.output[owner * METADATA_FIELDS + LI_WORKSPACE_OFFSET_FIELD] = cursor
+    # ASC SplitFD balances parts * M rows over the available AIVs.
+    vectors = workers * 2
+    average = (total_fd_load + vectors - 1) // vectors
+    spare = vectors - fd_num
+    vector = 0
+    for f in range(fd_num):
+        count = 1
+        row_chunk = fd_rows[f]
+        if spare > 0:
+            count = max(1, fd_parts[f] * fd_rows[f] // average)
+            row_chunk = (fd_rows[f] + count - 1) // count
+            count = (fd_rows[f] + row_chunk - 1) // row_chunk
+            count = min(count, spare + 1)
+        group = fd_group[f]
+        m = _group_field(args, group, total_q, GROUP_QUERY_OFFSET_FIELD)
+        if args.sparse == 0 and not native_tiles:
+            m = m // row_width
+        for v in range(count):
+            dst = LD_RECORD_START * METADATA_FIELDS + vector * METADATA_FIELDS
+            args.output[dst] = 1
+            args.output[dst + 1] = _group_field(args, group, total_q, 6)
+            args.output[dst + 2] = m
+            args.output[dst + 3] = fd_base[f]
+            args.output[dst + 4] = fd_parts[f]
+            args.output[dst + 5] = v * row_chunk
+            rows = row_chunk
+            if v == count - 1:
+                rows = fd_rows[f] - v * row_chunk
+            args.output[dst + 6] = rows
+            vector += 1
+        spare -= count - 1
+
+    return 0
+
+
+@aicpu_kernel
+def metadata_kernel(args: Args):
+    return _build_metadata_kernel(args, False)
+
+
+@aicpu_kernel
+def qli_v2_metadata_diagnostics_kernel(args: MetadataDiagnosticArgs):
+    args.diagnostic[_METADATA_DIAGNOSTIC_STATE_SLOT] = _METADATA_DIAGNOSTIC_NONE
+    return _build_metadata_kernel(args, True)
+
+
+_METADATA_ARGS_SIZE = len(
+    pack_struct_bytes(qli_v2_metadata_diagnostics_kernel.spec, {})
+)
+_METADATA_DIAGNOSTIC_KERNEL = qli_v2_metadata_diagnostics_kernel.fn.__name__
+_METADATA_DIAGNOSTIC_ARGS = MetadataDiagnosticArgs.__name__
+_METADATA_KERNEL_SYMBOLS = (
+    (
+        f"_Z{len(_METADATA_DIAGNOSTIC_KERNEL)}{_METADATA_DIAGNOSTIC_KERNEL}"
+        f"{len(_METADATA_DIAGNOSTIC_ARGS)}{_METADATA_DIAGNOSTIC_ARGS}_interface"
+    ).encode(),
+    f"cannbot_dsl_{_METADATA_DIAGNOSTIC_KERNEL}_interface".encode(),
+)
+
+
+@lru_cache(None)
+def compiled_metadata(report_errors=True):
+    from pathlib import Path
+    from cannbotdsl.aicpu.toolchain import CompiledAicpuKernel, compile_aicpu_kernel
+
+    artifact_dir = Path(__file__).parent / "_aicpu"
+    legacy_binary = artifact_dir / "metadata_kernel.so"
+    if report_errors:
+        kernel = qli_v2_metadata_diagnostics_kernel
+        binary = artifact_dir / f"{_METADATA_DIAGNOSTIC_KERNEL}.so"
+    else:
+        kernel = metadata_kernel
+        binary = legacy_binary
+    if not binary.is_file() and legacy_binary.is_file():
+        kernel = metadata_kernel
+        binary = legacy_binary
+    if binary.is_file():
+        return None, CompiledAicpuKernel(
+            str(binary),
+            kernel.spec,
+            name=kernel.fn.__name__,
+            launch_mode="interface",
+        )
+    directory = tempfile.TemporaryDirectory(prefix="qli_metadata_aicpu_")
+    return directory, compile_aicpu_kernel(
+        kernel, workdir=directory.name, launch_mode="interface"
+    )
+
+
+def choose_splits(topk):
+    # UB capacity for one streaming merge pass, not a limit on LD partitions.
+    # AICPU computes the actual partition count and per-core ownership.
+    return max(1, min(8, 16384 // topk))
+
+
+def build_metadata(
+    q,
+    cu,
+    used_q,
+    used_k,
+    residual,
+    candidate_length,
+    *,
+    batch,
+    max_tasks,
+    max_seqlen_q,
+    capacity,
+    splits,
+    mask,
+    ratio,
+    sparse=False,
+    query_rows=6,
+    ld=True,
+    allow_owner_tiles=False,
+    min_shard_tokens=0,
+    token_topk=0,
+    output_idx_offset=None,
+    cu_k=None,
+):
+    groups = q.shape[0] if sparse else batch * max_tasks
+    device_index = q.device.index
+    stream = torch.npu.current_stream(device_index)
+    workers = int(get_platform_info(stream=stream).cube_core_num)
+    if not 1 <= workers <= LD_RECORD_START:
+        raise RuntimeError(
+            f"Unsupported Cube core count {workers}; LI metadata supports 1..{LD_RECORD_START}"
+        )
+    output = torch.empty((METADATA_ELEMENTS,), dtype=torch.int32, device=q.device)
+    scratch = torch.empty(
+        (batch + 2 + GROUP_CACHE_FIELDS,), dtype=torch.int64, device=q.device
+    )
+    report_errors = _register_metadata_error_callback()
+    _, compiled = compiled_metadata(report_errors)
+    tensors = dict(
+        cu=cu,
+        used_q=used_q,
+        used_k=used_k,
+        cu_k=cu_k,
+        residual=residual,
+        candidate_length=candidate_length,
+        output_offset=output_idx_offset,
+    )
+    if compiled.name == _METADATA_DIAGNOSTIC_KERNEL:
+        tensors["diagnostic"] = torch.empty(
+            (_METADATA_DIAGNOSTIC_FIELDS,), dtype=torch.int64, device=q.device
+        )
+    compiled.launch(
+        current_raw_stream(q.device.index),
+        **{k: 0 if v is None else v.data_ptr() for k, v in tensors.items()},
+        output=output.data_ptr(),
+        scratch=scratch.data_ptr(),
+        has_cu=int(cu is not None),
+        has_q=int(used_q is not None),
+        has_k=int(used_k is not None),
+        has_cu_k=int(cu_k is not None),
+        has_residual=int(residual is not None),
+        sparse=int(sparse),
+        mask=mask,
+        ratio=ratio,
+        total_q=q.shape[0],
+        batch=batch,
+        max_tasks=max_tasks,
+        max_seqlen_q=max_seqlen_q,
+        capacity=capacity,
+        splits=splits,
+        workers=workers,
+        groups=groups,
+        query_rows=query_rows,
+        heads=q.shape[1],
+        ld=LD_WITH_OWNER_TILES if ld and allow_owner_tiles else int(ld),
+        has_offset=int(output_idx_offset is not None),
+        min_shard_tokens=int(min_shard_tokens),
+        token_topk=int(token_topk),
+    )
+    stream = torch.npu.current_stream(q.device)
+    scratch.record_stream(stream)
+    for v in tensors.values():
+        if v is not None:
+            v.record_stream(stream)
+    return output
+
+
+def metadata_geometry(
+    cu_seqlens_q,
+    seqused_q,
+    seqused_k,
+    cmp_residual_k,
+    *,
+    batch_size,
+    max_seqlen_q,
+    max_seqlen_k,
+    num_heads_q,
+    num_heads_k,
+    head_dim,
+    topk,
+    mask_mode,
+    cmp_ratio,
+    layout_q,
+    layout_k,
+):
+    from types import SimpleNamespace
+
+    if layout_q != "TND" or layout_k != "PA_BBND":
+        raise ValueError("Metadata supports TND queries and PA_BBND keys")
+    if (
+        not (1 <= int(num_heads_q) <= 32 or num_heads_q == 64)
+        or num_heads_k != 1
+        or head_dim != 128
+    ):
+        raise ValueError(
+            "MX4 metadata requires Nq=1..32 or 64, Nk=1 and logical head_dim=128"
+        )
+    if mask_mode not in (0, 3) or not 1 <= cmp_ratio <= 128:
+        raise ValueError("Invalid mask_mode or cmp_ratio")
+    if not 1 <= topk <= 8192:
+        raise ValueError(f"topk must be in [1, 8192], got {topk}")
+    sequence_inputs = (
+        ("cu_seqlens_q", cu_seqlens_q),
+        ("seqused_q", seqused_q),
+        ("seqused_k", seqused_k),
+        ("cmp_residual_k", cmp_residual_k),
+    )
+    tensors = [(name, tensor) for name, tensor in sequence_inputs if tensor is not None]
+    device = (
+        tensors[0][1].device
+        if tensors
+        else torch.device("npu", torch.npu.current_device())
+    )
+    if device.type != "npu":
+        raise ValueError(f"Parameter {tensors[0][0]} must be on NPU, got {device}")
+    for name, tensor in tensors:
+        invalid_dtype_or_rank = tensor.dtype != torch.int32 or tensor.ndim != 1
+        if (
+            invalid_dtype_or_rank
+            or tensor.device != device
+            or not tensor.is_contiguous()
+        ):
+            raise ValueError(
+                f"Parameter {name} must be a contiguous 1-D int32 tensor on {device}, "
+                f"got shape {tuple(tensor.shape)}, dtype {tensor.dtype}, "
+                f"device {tensor.device}, contiguous={tensor.is_contiguous()}"
+            )
+    batch = (
+        cu_seqlens_q.numel() - 1
+        if cu_seqlens_q is not None
+        else (seqused_q.numel() if seqused_q is not None else (batch_size or 1))
+    )
+    if batch <= 0 or (batch_size is not None and batch_size != batch):
+        raise ValueError("Batch_size disagrees with sequence input shapes")
+    if any(
+        x is not None and x.numel() != batch
+        for x in (seqused_q, seqused_k, cmp_residual_k)
+    ):
+        raise ValueError("Sequence length tensors must have B elements")
+    if cu_seqlens_q is None and batch != 1:
+        raise ValueError("TND metadata requires cu_seqlens_q for multiple batches")
+    # Sequence values are consumed by AICPU, including during graph replay.
+    max_q = int(max_seqlen_q)
+    max_k = int(max_seqlen_k)
+    if max_q == 0 or max_q < -1 or max_k < -1:
+        raise ValueError("Invalid maximum sequence length")
+    if max_q == -1 and cu_seqlens_q is None and seqused_q is None:
+        raise ValueError("Max_seqlen_q or query sequence lengths are required")
+    if max_k == -1 and seqused_k is None:
+        raise ValueError("PA metadata requires max_seqlen_k or seqused_k")
+
+    geometry = SimpleNamespace(
+        shape=(batch * max_q if max_q >= 0 else -1, num_heads_q), device=device
+    )
+    return geometry, batch, max_q, max_k
+
+
+def quant_lightning_indexer_metadata(
+    cu_seqlens_q=None,
+    cu_seqlens_k=None,
+    seqused_q=None,
+    seqused_k=None,
+    cmp_residual_k=None,
+    *,
+    batch_size=None,
+    max_seqlen_q=-1,
+    max_seqlen_k=-1,
+    num_heads_q,
+    num_heads_k,
+    head_dim,
+    topk,
+    mask_mode=0,
+    cmp_ratio=1,
+    layout_q="TND",
+    layout_k="TND",
+    candidate_topk_blocks=-1,
+    candidate_block_size=-1,
+):
+    """Build flat AICPU metadata without requiring Q/K data tensors."""
+    if layout_k == "PA_BBND":
+        if seqused_k is None:
+            raise ValueError("PA_BBND metadata requires seqused_k")
+        if cu_seqlens_k is not None:
+            raise ValueError("PA_BBND must not supply cu_seqlens_k")
+        needs_residual = mask_mode == 3 and cmp_ratio != 1
+        if needs_residual and cmp_residual_k is None:
+            raise ValueError("Cmp_residual_k is required for causal compressed K")
+        if not needs_residual and cmp_residual_k is not None:
+            raise ValueError(
+                "Parameter cmp_residual_k must be None unless mask_mode=3 and cmp_ratio!=1"
+            )
+    if layout_q == "TND" and cu_seqlens_q is None:
+        raise ValueError("When layout_q is TND, cu_seqlens_q must be provided.")
+    if layout_k == "TND" and cu_seqlens_k is None:
+        raise ValueError("When layout_k is TND, cu_seqlens_k must be provided.")
+    if not 1 <= int(num_heads_q) <= 32 or (num_heads_k, head_dim) != (1, 128):
+        raise ValueError("QLI metadata requires N1=1..32, N2=1 and logical D=128")
+    if layout_q == "BSND":
+        if layout_k not in ("PA_BBND", "BSND"):
+            raise ValueError("BSND Q requires PA_BBND or BSND K")
+        if cu_seqlens_q is not None or cu_seqlens_k is not None:
+            raise ValueError("BSND metadata must not supply cu_seqlens_q/k")
+        tensors = [x for x in (seqused_q, seqused_k, cmp_residual_k) if x is not None]
+        device = (
+            tensors[0].device
+            if tensors
+            else torch.device("npu", torch.npu.current_device())
+        )
+        batch = (
+            int(batch_size)
+            if batch_size is not None
+            else (int(tensors[0].numel()) if tensors else 1)
+        )
+        if batch <= 0 or int(max_seqlen_q) <= 0 or batch * int(max_seqlen_q) >= 2**31:
+            raise ValueError(
+                "BSND metadata requires positive B and physical max_seqlen_q fitting int32"
+            )
+        cu_seqlens_q = torch.arange(batch + 1, dtype=torch.int32, device=device) * int(
+            max_seqlen_q
+        )
+        if layout_k == "BSND":
+            if int(max_seqlen_k) <= 0 or batch * int(max_seqlen_k) >= 2**31:
+                raise ValueError(
+                    "BSND metadata requires positive physical max_seqlen_k fitting int32"
+                )
+            cu_seqlens_k = torch.arange(
+                batch + 1, dtype=torch.int32, device=device
+            ) * int(max_seqlen_k)
+            layout_k = "TND"
+        batch_size = None
+        layout_q = "TND"
+    if candidate_topk_blocks == -1:
+        if candidate_block_size != -1:
+            raise ValueError("Disabled candidate requires block size -1")
+    elif candidate_topk_blocks <= 0 or candidate_block_size != 8:
+        raise ValueError("Candidate requires positive capacity and block size 8")
+    if layout_k == "TND":
+        q, batch, max_q, _ = _tnd_geometry(
+            cu_seqlens_q,
+            cu_seqlens_k,
+            seqused_q,
+            seqused_k,
+            cmp_residual_k,
+            batch_size=batch_size,
+            max_seqlen_q=max_seqlen_q,
+            max_seqlen_k=max_seqlen_k,
+            num_heads_q=num_heads_q,
+            num_heads_k=num_heads_k,
+            head_dim=head_dim,
+            topk=topk,
+            mask_mode=mask_mode,
+            cmp_ratio=cmp_ratio,
+            layout_q=layout_q,
+        )
+        # Scheduling uses seqused_k or cu_seqlens_k, so capacity carries the declared upper bound.
+        capacity = int(max_seqlen_k)
+    else:
+        q, batch, max_q, capacity = metadata_geometry(
+            cu_seqlens_q,
+            seqused_q,
+            seqused_k,
+            cmp_residual_k,
+            batch_size=batch_size,
+            max_seqlen_q=max_seqlen_q,
+            max_seqlen_k=max_seqlen_k,
+            num_heads_q=num_heads_q,
+            num_heads_k=num_heads_k,
+            head_dim=head_dim,
+            topk=topk,
+            mask_mode=mask_mode,
+            cmp_ratio=cmp_ratio,
+            layout_q=layout_q,
+            layout_k=layout_k,
+        )
+    rows = min(6, 256 // num_heads_q)
+    tasks = (max_q + rows - 1) // rows if max_q >= 0 else -1
+    return build_metadata(
+        q,
+        cu_seqlens_q,
+        seqused_q,
+        seqused_k,
+        cmp_residual_k,
+        None,
+        batch=batch,
+        max_tasks=tasks,
+        max_seqlen_q=max_q,
+        capacity=capacity,
+        splits=choose_splits(topk),
+        mask=mask_mode,
+        ratio=cmp_ratio,
+        query_rows=rows,
+        allow_owner_tiles=(num_heads_q == 32),
+        min_shard_tokens=max(topk, candidate_topk_blocks * candidate_block_size),
+        token_topk=topk,
+        cu_k=cu_seqlens_k,
+    )
+
+
+def _tnd_geometry(
+    cu_q,
+    cu_k,
+    used_q,
+    used_k,
+    residual,
+    *,
+    batch_size,
+    max_seqlen_q,
+    max_seqlen_k,
+    num_heads_q,
+    num_heads_k,
+    head_dim,
+    topk,
+    mask_mode,
+    cmp_ratio,
+    layout_q,
+):
+    if batch_size is not None:
+        raise ValueError("TND metadata requires batch_size=None")
+    if layout_q != "TND" or max_seqlen_q < -1 or max_seqlen_k < -1:
+        raise ValueError("Invalid layout or sequence maximum")
+    if mask_mode not in (0, 3) or not 1 <= cmp_ratio <= 128:
+        raise ValueError("Invalid mask_mode or cmp_ratio")
+    if not 1 <= topk <= 8192:
+        raise ValueError(f"topk must be in [1, 8192], got {topk}")
+    sequence_inputs = (
+        ("cu_seqlens_q", cu_q),
+        ("cu_seqlens_k", cu_k),
+        ("seqused_q", used_q),
+        ("seqused_k", used_k),
+        ("cmp_residual_k", residual),
+    )
+    tensors = [(name, tensor) for name, tensor in sequence_inputs if tensor is not None]
+    device = (
+        tensors[0][1].device
+        if tensors
+        else torch.device("npu", torch.npu.current_device())
+    )
+    if device.type != "npu":
+        raise ValueError(f"Parameter {tensors[0][0]} must be on NPU, got {device}")
+    for name, tensor in tensors:
+        invalid_dtype_or_rank = tensor.dtype != torch.int32 or tensor.ndim != 1
+        if (
+            invalid_dtype_or_rank
+            or tensor.device != device
+            or not tensor.is_contiguous()
+        ):
+            raise ValueError(
+                f"Parameter {name} must be a contiguous 1-D int32 tensor on {device}, "
+                f"got shape {tuple(tensor.shape)}, dtype {tensor.dtype}, "
+                f"device {tensor.device}, contiguous={tensor.is_contiguous()}"
+            )
+    batch = cu_q.numel() - 1 if cu_q is not None else 1
+    if batch <= 0 or (cu_k is not None and cu_k.numel() != batch + 1):
+        raise ValueError("Cu_q and cu_k must describe the same positive batch count")
+    if any(
+        tensor is not None and tensor.numel() != batch
+        for tensor in (used_q, used_k, residual)
+    ):
+        raise ValueError("Sequence lengths must have B elements")
+    if (mask_mode == 3 and cmp_ratio != 1) != (residual is not None):
+        raise ValueError("Cmp_residual_k is required only for causal compressed K")
+    if cu_k is None and batch != 1:
+        raise ValueError("Multiple TND batches require cu_seqlens_k")
+    if used_k is None and cu_k is None and max_seqlen_k < 0:
+        raise ValueError("K boundaries, used lengths or max_seqlen_k are required")
+    return metadata_geometry(
+        cu_q,
+        used_q,
+        used_k,
+        residual,
+        batch_size=None,
+        max_seqlen_q=max_seqlen_q,
+        max_seqlen_k=max(0, max_seqlen_k),
+        num_heads_q=num_heads_q,
+        num_heads_k=num_heads_k,
+        head_dim=head_dim,
+        topk=topk,
+        mask_mode=mask_mode,
+        cmp_ratio=cmp_ratio,
+        layout_q=layout_q,
+        layout_k="PA_BBND",
+    )

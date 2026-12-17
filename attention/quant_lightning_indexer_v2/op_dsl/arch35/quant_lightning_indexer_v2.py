@@ -6,6 +6,7 @@
 # INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 # See LICENSE in the root of the software repository for the full text of the License.
 
+# fmt: off
 """Public QLI MXFP4 implementation.
 
 The public ABI is the one in the public interface specification: q is ``uint8[T1,32,64]`` and

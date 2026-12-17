@@ -7,15 +7,19 @@
 # INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 # See LICENSE in the root of the software repository for the full text of the License.
 # -----------------------------------------------------------------------------------------------------------
+# fmt: off
 from typing import Optional
+from importlib import import_module
+
 import torch
 from torch.library import impl
 from cann_ops_transformer.op_builder import OpBuilder, get_as_library
 
 
 QLI_METADATA_ALIGNMENT = 1024
-# V3 metadata（candidate 与 DCP 共用）固定输出 1024 个 int32
+# AscendC V3 metadata is shared by the candidate fallback and DCP.
 QLI_V3_METADATA_SIZE = 1024
+_DSL_METADATA_SIZES = {"arch35": 1024, "arch92": 2048}
 KEY_HEAD_DIM_TND = 1
 KEY_HEAD_DIM_BSND = 2
 
@@ -49,12 +53,28 @@ def _validate_candidate_parameters(candidate_topk_blocks, candidate_block_size):
     return enabled
 
 
-def _is_dsl_candidate_device(device):
+def _get_dsl_arch(device):
     device = torch.device(device)
     if device.type != "npu":
         raise ValueError("Lightning indexer candidate inputs must be on an NPU")
     name = torch.npu.get_device_name(device.index)
-    return "Ascend950" in name
+    if name.startswith("Ascend950"):
+        return "arch35"
+    if name.startswith("Ascend960"):
+        return "arch92"
+    return None
+
+
+def _get_dsl_module(arch, name):
+    return import_module(f".op_dsl.{arch}.{name}", __package__)
+
+
+def _candidate_metadata_size(device):
+    target = device
+    if device.type == "meta" and torch.npu.is_available():
+        target = torch.device("npu", torch.npu.current_device())
+    arch = _get_dsl_arch(target) if target.type == "npu" else None
+    return _DSL_METADATA_SIZES.get(arch, QLI_V3_METADATA_SIZE)
 
 
 def _check_required_compute_tensors(weights, query_dequant_scale, key_dequant_scale):
@@ -102,7 +122,7 @@ def _as_e8m0_storage(tensor, allow_bytes=False):
 def _validate_dsl_mode(quant_mode):
     if quant_mode != 5:
         raise ValueError(
-            "When the two-level TopK candidate source mode is enabled on Ascend 950, "
+            "When the two-level TopK candidate source mode is enabled on Ascend 950 or 960, "
             f"quant_mode must be 5, but got {quant_mode}."
         )
 
@@ -647,7 +667,8 @@ def _quant_lightning_indexer_candidate_npu(
             query.new_empty((0,), dtype=torch.int32),
             query.new_empty((0,), dtype=torch.int32),
         )
-    if not _is_dsl_candidate_device(query.device):
+    arch = _get_dsl_arch(query.device)
+    if arch is None:
         with torch.npu.device(query.device):
             op_module = quant_lightning_indexer_op_builder.load()
             return op_module.quant_lightning_indexer_candidate(
@@ -693,11 +714,8 @@ def _quant_lightning_indexer_candidate_npu(
         metadata=metadata,
     )
     with torch.npu.device(query.device):
-        from .op_dsl.quant_lightning_indexer_v2 import (
-            quant_lightning_indexer as dsl_compute,
-        )
-
-        return dsl_compute(
+        module = _get_dsl_module(arch, "quant_lightning_indexer_v2")
+        return module.quant_lightning_indexer(
             _as_mxfp4_storage(query),
             _as_mxfp4_storage(key),
             weights,
@@ -753,7 +771,7 @@ def _quant_lightning_indexer_metadata_candidate_meta(
     device = _get_metadata_device(
         cu_seqlens_q, cu_seqlens_k, seqused_q, seqused_k, cmp_residual_k
     )
-    size = QLI_V3_METADATA_SIZE if enabled else _calculate_metadata_size(device)
+    size = _candidate_metadata_size(device) if enabled else _calculate_metadata_size(device)
     return torch.empty((size,), dtype=torch.int32, device=device)
 
 
@@ -815,7 +833,8 @@ def _quant_lightning_indexer_metadata_candidate_npu(
     layout_k = "BSND" if layout_k is None else layout_k
     mask_mode = 0 if mask_mode is None else mask_mode
     cmp_ratio = 1 if cmp_ratio is None else cmp_ratio
-    if not _is_dsl_candidate_device(device):
+    arch = _get_dsl_arch(device)
+    if arch is None:
         with torch.npu.device(device):
             op_module = quant_lightning_indexer_op_builder.load()
             return op_module.quant_lightning_indexer_metadata_candidate(
@@ -842,11 +861,8 @@ def _quant_lightning_indexer_metadata_candidate_npu(
     _validate_dsl_mode(quant_mode)
     _validate_dsl_layout(layout_q, layout_k)
     with torch.npu.device(device):
-        from .op_dsl.quant_lightning_indexer_metadata import (
-            quant_lightning_indexer_metadata as dsl_metadata,
-        )
-
-        return dsl_metadata(
+        module = _get_dsl_module(arch, "quant_lightning_indexer_metadata")
+        return module.quant_lightning_indexer_metadata(
             num_heads_q=num_heads_q,
             num_heads_k=num_heads_k,
             head_dim=head_dim,
