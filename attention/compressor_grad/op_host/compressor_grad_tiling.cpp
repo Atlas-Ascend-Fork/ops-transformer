@@ -25,7 +25,7 @@
 using namespace ge;
 
 // arch35(PyPTO) tiling 依赖 codegen 生成头（构建侧 force-include，见 op_host/CMakeLists.txt），
-// 仅在 ascend950 参与构建（COMPRESSOR_GRAD_HAS_ARCH35）时编译本实现；arch22 走
+// 仅在 ascend950/ascend350/ascend960dt 参与构建（COMPRESSOR_GRAD_HAS_ARCH35）时编译本实现；arch22 走
 // op_host/arch22/compressor_grad_tiling.cpp，入口注册见 compressor_grad_tiling_register.cpp。
 #ifdef COMPRESSOR_GRAD_HAS_ARCH35
 #ifdef ASCENDC_OP_TEST

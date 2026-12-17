@@ -8,9 +8,9 @@
 # See LICENSE in the root of the software repository for the full text of the License.
 # -----------------------------------------------------------------------------------------------------------
 
-# 双栈：arch35(ascend950)=PyPTO，arch92(ascend960dt)=PyPTO，arch22(ascend910b/ascend910_93)=原生 AscendC
+# 双栈：arch35(ascend950/ascend350)=PyPTO，arch92(ascend960dt)=PyPTO，arch22(ascend910b/ascend910_93)=原生 AscendC
 set(_COMPRESSOR_GRAD_WITH_PYPTO OFF)
-if ("ascend950" IN_LIST ASCEND_COMPUTE_UNIT OR "ascend960dt" IN_LIST ASCEND_COMPUTE_UNIT)
+if ("ascend950" IN_LIST ASCEND_COMPUTE_UNIT OR "ascend350" IN_LIST ASCEND_COMPUTE_UNIT OR "ascend960dt" IN_LIST ASCEND_COMPUTE_UNIT)
     set(_COMPRESSOR_GRAD_WITH_PYPTO ON)
 endif()
 
@@ -36,6 +36,12 @@ if("${CONDITION_UNIT}" STREQUAL "ascend950")
         COMPUTE_UNIT Ascend950PR_9599
         OPTIONS -DENABLE_CV_COMM_VIA_SSBUF=true
     )
+elseif("${CONDITION_UNIT}" STREQUAL "ascend350")
+    add_ops_compile_options(
+        OP_NAME CompressorGrad
+        COMPUTE_UNIT Ascend350_355e
+        OPTIONS -DENABLE_CV_COMM_VIA_SSBUF=true
+    )
 elseif("${CONDITION_UNIT}" STREQUAL "ascend960dt")
     add_ops_compile_options(
         OP_NAME CompressorGrad
@@ -45,7 +51,7 @@ elseif("${CONDITION_UNIT}" STREQUAL "ascend960dt")
 endif()
 
 # --cce-auto-sync：arch22(910b/910_93) 显式 on（scatter 数值正确性依赖）；
-# PyPTO(950/960dt) 显式 off（kernel 自管理跨核同步，与 quant_compressor 约定一致）
+# PyPTO(950/350/960dt) 显式 off（kernel 自管理跨核同步，与 quant_compressor 约定一致）
 if (BUILD_OPS_RTY_KERNEL)
     add_ops_compile_options(
         OP_NAME CompressorGrad
@@ -71,6 +77,11 @@ add_ops_compile_options(
 )
 add_ops_compile_options(
     OP_NAME CompressorGrad
+    COMPUTE_UNIT Ascend350_355e
+    OPTIONS --cce-auto-sync=off
+)
+add_ops_compile_options(
+    OP_NAME CompressorGrad
     COMPUTE_UNIT Ascend960DT_968B7
     OPTIONS --cce-auto-sync=off
 )
@@ -83,7 +94,7 @@ if(NOT BUILD_OPS_RTY_KERNEL)
         ${CMAKE_CURRENT_SOURCE_DIR}/arch22/compressor_grad_tiling.cpp
     )
     if (_COMPRESSOR_GRAD_WITH_PYPTO)
-        # PyPTO tiling 与 register 中的 arch35 分支仅在 950/960dt(PyPTO) 构建时编译
+        # PyPTO tiling 与 register 中的 arch35 分支仅在 950/350/960dt(PyPTO) 构建时编译
         set_source_files_properties(
             ${CMAKE_CURRENT_SOURCE_DIR}/compressor_grad_tiling.cpp
             ${CMAKE_CURRENT_SOURCE_DIR}/compressor_grad_tiling_register.cpp

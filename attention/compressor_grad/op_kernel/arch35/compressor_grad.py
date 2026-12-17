@@ -3163,7 +3163,7 @@ def _init_cube_tile_groups(io_d_type, group_size):
     return (cube_core_idx, group_idx, intra_group_idx, l1_w_db, cv_l0a, cv_l0b, cv_l0c)
 
 
-@pl.jit(tiling_key=CompressorGradTilingKey, auto_mutex=True, arch="a5")
+@pl.jit(tiling_key=CompressorGradTilingKey, auto_mutex=True, arch="3510")
 def compressor_grad(
     # ── 输入（前向参数） ──
     x: pl.Ptr[pl.DT_UINT8],  # (T, hiddenSize)
@@ -3387,6 +3387,7 @@ def compressor_grad(
                 pre_deal_tc_size = group_idx * tiling.group_deal_sc_num
                 if Coff == 1 and core_idx % 2 == 1:
                     pre_deal_tc_size += tiling.deal_sc_num
+                pre_deal_tc_size = min(pre_deal_tc_size, round_blocks)
                 deal_tc_size = min(
                     tiling.deal_sc_num, max(0, round_blocks - pre_deal_tc_size)
                 )
