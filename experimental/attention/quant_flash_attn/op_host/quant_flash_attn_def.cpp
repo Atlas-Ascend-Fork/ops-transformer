@@ -184,13 +184,13 @@ public:
             .DataType({ge::DT_FLOAT8_E4M3FN})
             .FormatList({ge::FORMAT_ND})
             .UnknownShapeFormat({ge::FORMAT_ND})
-            .AutoContiguous();
+            .IgnoreContiguous();
         aicore_config_96.Input("v")
             .ParamType(REQUIRED)
             .DataType({ge::DT_FLOAT8_E4M3FN})
             .FormatList({ge::FORMAT_ND})
             .UnknownShapeFormat({ge::FORMAT_ND})
-            .AutoContiguous();
+            .IgnoreContiguous();
         aicore_config_96.Input("q_descale")
             .ParamType(REQUIRED)
             .DataType({ge::DT_FLOAT8_E8M0})
@@ -202,13 +202,13 @@ public:
             .DataType({ge::DT_FLOAT8_E8M0})
             .FormatList({ge::FORMAT_ND})
             .UnknownShapeFormat({ge::FORMAT_ND})
-            .AutoContiguous();
+            .IgnoreContiguous();
         aicore_config_96.Input("v_descale")
             .ParamType(REQUIRED)
             .DataType({ge::DT_FLOAT8_E8M0})
             .FormatList({ge::FORMAT_ND})
             .UnknownShapeFormat({ge::FORMAT_ND})
-            .AutoContiguous();
+            .IgnoreContiguous();
         aicore_config_96.Output("attn_out")
             .ParamType(REQUIRED)
             .DataType({ge::DT_BF16})

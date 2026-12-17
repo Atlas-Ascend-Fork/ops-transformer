@@ -120,6 +120,18 @@ def _pa_reorder(t, block_size, seq_lens, block_table, layout="PA_BNBD", kind="kv
     raise ValueError(f"Unsupported kv_cache_layout: {layout}")
 
 
+def _make_noncontiguous_npu(t):
+    """单 tensor 非连续 NPU view（与 attention 同款共享 2x storage 构造）。"""
+    holder = torch.stack([t, torch.ones_like(t)], dim=2).npu()
+    return holder[:, :, 0]
+
+
+def _make_noncontiguous_kv_npu(k, v):
+    """k/v 共用一份 2x storage，返回非连续 view（与 attention 一致）。"""
+    holder = torch.stack([k, v], dim=2).npu()
+    return holder[:, :, 0], holder[:, :, 1]
+
+
 def _ensure_npu_imports():
     global _HAS_NPU
     if _HAS_NPU is None:
@@ -1037,6 +1049,17 @@ def npu_mxfp8_fa(
     deq_q_npu = dequant_scale_q.npu()
     deq_k_npu = dequant_scale_k.npu()
     deq_v_npu = v_descale.npu()
+    if ENABLE_PA and not IS_CONTIGUOUS:
+        k_npu, v_npu = _make_noncontiguous_kv_npu(k_fp8, v_fp8)
+        deq_k_npu = _make_noncontiguous_npu(dequant_scale_k)
+        deq_v_npu = _make_noncontiguous_npu(v_descale)
+        logger.info(
+            "[NPU PA noncontiguous] k stride=%s, v stride=%s, deq_k stride=%s, deq_v stride=%s",
+            k_npu.stride(),
+            v_npu.stride(),
+            deq_k_npu.stride(),
+            deq_v_npu.stride(),
+        )
     p_scale_npu = p_scale.npu()
 
     ss = 1.0 / math.sqrt(D) if SOFTMAX_SCALE is None else SOFTMAX_SCALE

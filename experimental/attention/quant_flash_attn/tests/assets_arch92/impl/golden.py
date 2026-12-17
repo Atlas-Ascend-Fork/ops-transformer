@@ -247,6 +247,50 @@ def _read_causal_mask(mask, mask_mode, where="GOLDEN-arch92"):
     return tensor
 
 
+def _ttk_switches():
+    """读取 TTK 全局 switches（非 TTK 环境返回 None）。"""
+    try:
+        from ttk.switches import get_global_storage
+    except Exception:
+        try:
+            from ttk.utilities.container_utils import get_global_storage
+        except Exception:
+            return None
+    try:
+        return get_global_storage()
+    except Exception:  # pylint: disable=broad-except
+        return None
+
+
+def _bench_enabled():
+    """CLI 是否显式启用 --compare cross_check。"""
+    storage = _ttk_switches()
+    if storage is None:
+        return False
+    try:
+        method = getattr(storage, "compare_method", None)
+    except Exception:  # pylint: disable=broad-except
+        return False
+    return method is not None and str(method).lower() == "cross_check"
+
+
+def _resolve_reference_mode(kwargs):
+    """选择 golden 的计算角色: golden(两方) / bench(三方真值) / sectioned(XPU 参考).
+
+    与 attention 的口径一致:
+    - `_reference` 由 spec.third_party 入口显式注入;
+    - 未显式指定时, golden_mode=Promote 或 cross_check 走 bench:
+      goldens 落盘后即三方基准, sectioned 由 XPU 另出, 两者不同源;
+    - 其余情况走原两方 golden.
+    """
+    mode = str(kwargs.get("_reference") or "").strip().lower()
+    if mode in ("golden", "bench", "sectioned"):
+        return mode
+    if str(kwargs.get("golden_mode") or "").strip().lower() == "promote":
+        return "bench"
+    return "bench" if _bench_enabled() else "golden"
+
+
 def cpu_qfa_arch92(
     q,
     k,
@@ -284,6 +328,7 @@ def cpu_qfa_arch92(
         raise ValueError(
             f"[GOLDEN-arch92] 该 golden 只处理 quant_mode={layout.QUANT_MODE}, 收到 {quant_mode}"
         )
+    reference = _resolve_reference_mode(kwargs)
     # 形参(layout_q/mask_mode/...)不会落进 kwargs, 先合并回属性表再还原几何
     attrs = layout.attrs_from_call(
         kwargs,
@@ -357,18 +402,32 @@ def cpu_qfa_arch92(
     else:
         p_scale_t = p_scale_t.reshape(-1)[:1]
 
-    out_bnsd, lse_bnsd = golden.cpu_mxfp8_golden(
-        q_b,
-        k_b,
-        v_b,
-        qd_b,
-        kd_b,
-        vd_b,
-        p_scale_t,
-        list(geo["seqused_q"]),
-        list(geo["seqused_kv"]),
-        softmax_scale=geo["softmax_scale"],
-    )
+    if reference == "bench":
+        out_bnsd, lse_bnsd = golden.cpu_mxfp8_bench(
+            q_b,
+            k_b,
+            v_b,
+            qd_b,
+            kd_b,
+            vd_b,
+            p_scale_t,
+            list(geo["seqused_q"]),
+            list(geo["seqused_kv"]),
+            softmax_scale=geo["softmax_scale"],
+        )
+    else:
+        out_bnsd, lse_bnsd = golden.cpu_mxfp8_golden(
+            q_b,
+            k_b,
+            v_b,
+            qd_b,
+            kd_b,
+            vd_b,
+            p_scale_t,
+            list(geo["seqused_q"]),
+            list(geo["seqused_kv"]),
+            softmax_scale=geo["softmax_scale"],
+        )
 
     if geo["layout"] == "TND":
         cu_q = _cu_prefix(slot_q)
@@ -399,3 +458,92 @@ def cpu_qfa_arch92(
     if not bool(attrs.get("return_softmax_lse", False)):
         return [attn_out, torch.empty(0, dtype=torch.float32)]
     return [attn_out, lse_out.to(torch.float32)]
+
+
+def qfa_sectioned_reference(
+    q,
+    k,
+    v,
+    q_descale,
+    k_descale,
+    v_descale,
+    quant_mode,
+    block_table=None,
+    p_scale=None,
+    cu_seqlens_q=None,
+    cu_seqlens_kv=None,
+    seqused_q=None,
+    seqused_kv=None,
+    sinks=None,
+    attn_mask=None,
+    metadata=None,
+    v_tail=None,
+    block_table_tail=None,
+    seqused_v_tail=None,
+    softmax_scale=1.0,
+    mask_mode=0,
+    win_left=-1,
+    win_right=-1,
+    max_seqlen_q=-1,
+    max_seqlen_kv=-1,
+    layout_q="BNSD",
+    layout_q_descale="BNSD",
+    layout_kv="BNSD",
+    layout_out="BNSD",
+    return_softmax_lse=False,
+    **kwargs,
+):
+    """XPU 三方参考入口（third_party）：复用现有两方 golden 逻辑。
+
+    参数名与 torch op schema 一致（远端按名注入）；内部转成 cpu_qfa_arch92 的
+    参数名/位置顺序，并显式注入 _reference="sectioned"，由现有 fp16 golden
+    路径产出 bf16 主输出 + fp32 LSE 的三方参考结果。
+    """
+    if int(quant_mode) != layout.QUANT_MODE:
+        raise ValueError(
+            f"[XPU-arch92] 该参考只处理 quant_mode={layout.QUANT_MODE}, 收到 {quant_mode}"
+        )
+    common = dict(kwargs)
+    common.update(
+        {
+            "softmax_scale": softmax_scale,
+            "mask_mode": mask_mode,
+            "win_left": win_left,
+            "win_right": win_right,
+            "max_seqlen_q": max_seqlen_q,
+            "max_seqlen_kv": max_seqlen_kv,
+            "layout_q": layout_q,
+            "layout_q_descale": layout_q_descale,
+            "layout_kv": layout_kv,
+            "layout_out": layout_out,
+            "return_softmax_lse": return_softmax_lse,
+            "_reference": "sectioned",
+        }
+    )
+    op_args = (
+        q,
+        k,
+        v,
+        q_descale,
+        k_descale,
+        v_descale,
+        int(quant_mode),
+        block_table,
+        p_scale,
+        cu_seqlens_q,
+        cu_seqlens_kv,
+        seqused_q,
+        seqused_kv,
+        sinks,
+        attn_mask,
+        metadata,
+        v_tail,
+        block_table_tail,
+        seqused_v_tail,
+    )
+    result = cpu_qfa_arch92(*op_args, **common)
+    result = list(result) if isinstance(result, (list, tuple)) else [result]
+    if len(result) == 1:
+        # LSE 未开: 空槽占位, 保证 third_party 槽位数与算子输出一致
+        result.append(torch.zeros(0, dtype=torch.float32))
+    return result

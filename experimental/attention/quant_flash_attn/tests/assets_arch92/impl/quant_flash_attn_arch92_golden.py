@@ -194,6 +194,41 @@ def _exp16(x_half):
     return lut[idx].view(torch.float16)
 
 
+def _vf_row_sum_fp16(p16, ub_n):
+    """模拟 kernel V1 VF 的四路 fp16 row_sum。
+
+    VF 中 sum_a/sum_b/sum_c/sum_d 均为 half(四路各自逐列累加)，循环结束先
+    半域做 sum_a+sum_b、sum_c+sum_d，再展宽 fp32 相加。此前这里直接对
+    p16.float() 求和(等价 fp32 累加，精度高于 kernel)，会使 third_party 的
+    LSE 噪声底低于算子侧，cross_check 的 L2 比值被算子侧 fp16 累加误差放大。
+    """
+    if p16.shape[-1] > ub_n:
+        raise ValueError(f"p16 列数 {p16.shape[-1]} 超过 VF ubN={ub_n}")
+    if p16.shape[-1] < ub_n:
+        pad = torch.zeros(
+            p16.shape[:-1] + (ub_n - p16.shape[-1],),
+            dtype=p16.dtype,
+            device=p16.device,
+        )
+        p = torch.cat((p16, pad), dim=-1)
+    else:
+        p = p16
+    half_n = ub_n // 2
+    shape = p.shape[:-1]
+    sum_a = torch.zeros(shape, dtype=p.dtype, device=p.device)
+    sum_b = torch.zeros(shape, dtype=p.dtype, device=p.device)
+    sum_c = torch.zeros(shape, dtype=p.dtype, device=p.device)
+    sum_d = torch.zeros(shape, dtype=p.dtype, device=p.device)
+    for i0 in range(ub_n // 4):
+        sum_a = (sum_a + p[..., 2 * i0]).to(p.dtype)
+        sum_b = (sum_b + p[..., half_n + 2 * i0]).to(p.dtype)
+        sum_c = (sum_c + p[..., 2 * i0 + 1]).to(p.dtype)
+        sum_d = (sum_d + p[..., half_n + 2 * i0 + 1]).to(p.dtype)
+    even = (sum_a + sum_b).to(p.dtype)
+    odd = (sum_c + sum_d).to(p.dtype)
+    return (even.float() + odd.float()).unsqueeze(-1)
+
+
 logging.basicConfig(level=logging.INFO, format="%(message)s", force=True)
 logger = logging.getLogger(__name__)
 
@@ -658,7 +693,7 @@ def cpu_mxfp8_golden(
     #   ④ 量化：P8 = e4m3(P16)·pscale——pscale 经 e8m0 编码-解码往返（VfCalcPScale→
     #      L1 网格→Mmad e8m0 字面链），在 fp32 域施加（不做重量化）
     #   ⑤ 分子用 P8、分母用未量化 P16·pscale（kernel V1 在线 row_sum 同款）；
-    #      累积/缩放用 fp32(分母输入为 fp16 的 P16; kernel row_sum 为 fp16 逐 lane 累加, 两者有 <1ulp 差异)
+    #      子环内行和按 kernel V1 四路 fp16 累加(半域两两合并后转 fp32), 跨子环/跨块用 fp32 重缩放累加
     # fp16 常量镜像 kernel vf_common_def 的 half 常量（同一 double 的 fp16 舍入）：
     #   LN2_half = half(0.6931471806)，INV_LN2_half = half(1.4426950409)
     LN2 = math.log(2.0)
@@ -793,9 +828,7 @@ def cpu_mxfp8_golden(
                     # (VF 的 vreg_subloop_update = FusedExpSub(旧max, 新max)), 与分子用的 e8m0 字节
                     # (精确 2^Δk) 不同源, 因此这里要用查表 exp 才能位级对齐。
                     fac_h = _exp16(k_i * LN2_F16 - k_final * LN2_F16)
-                    den_blk = den_blk + (p16.float() * fac_h.float()).sum(
-                        dim=-1, keepdim=True
-                    )
+                    den_blk = den_blk + _vf_row_sum_fp16(p16, SUBLOOP) * fac_h.float()
                 # 跨块累积因子（与 kernel VF 实现逐位同构）：
                 #   kernel: factor = Exp_hw( (k_old * LN2)_fp16 - (k_new * LN2)_fp16 )，全程 half 域，
                 #           指数由硬件 fp16 exp 完成（即本 golden 查表的那条链）；
@@ -838,6 +871,154 @@ def cpu_mxfp8_golden(
     out = out.to(torch.bfloat16)
     logger.info("[CPU] out=%s", tuple(out.shape))
     return out, lse
+
+
+def cpu_mxfp8_bench(
+    q_fp8,
+    k_fp8,
+    v_fp8,
+    dequant_scale_q,
+    dequant_scale_k,
+    v_descale,
+    p_scale,
+    actual_seq_q,
+    actual_seq_kv,
+    softmax_scale=None,
+    qr_bf16=None,
+    kr_bf16=None,
+):
+    """mode3 三方 bench（共同真值）：FP64 算术 + 全局 running max。
+
+    与两方 golden（fp16 softmax 流水线仿真）不同:
+      - 全程 float64 做反量化/matmul/softmax/分母累加，最后返回 float32；
+      - running max 跨整个 KV 单调累积，不复现 kernel subloop/max 分段；
+      - 保留算子结构性语义: LN2 网格对齐（常数取 mode3 VF 的 FP16 舍入值
+        0.693359375 / 1.4423828125，但用 double 算术）、p_scale 折入 exp 基值、
+        P 的 FP8(e4m3fn) 量化、分母使用未量化 P；
+      - 不模拟 softmax_scale 的 (1,8,10) 尾数截断、fp16 RNE、exp16 查表、
+        pScale 的 half 舍入等硬件数值细节。
+    """
+    if actual_seq_q is None:
+        actual_seq_q = _get_seqused_q()
+    if actual_seq_kv is None:
+        actual_seq_kv = _get_seqused_kv()
+
+    if softmax_scale is None:
+        softmax_scale = 1.0 / math.sqrt(D)
+
+    # mode3 VF 中 LN2/INV_LN2 以 half 常量参与 FP16 运算（static_cast<T>），
+    # bench 保留其数值语义但用 double 计算。
+    LN2_H = 0.693359375
+    INV_LN2_H = 1.4423828125
+    EPSILON = 1e-20
+
+    # 反量化：descale 为 5D 打包 e8m0（相邻两组配对），展开成逐元素 scale
+    q_scale = (
+        e8m0_to_fp32(dequant_scale_q)
+        .reshape(*dequant_scale_q.shape[:-2], -1)
+        .repeat_interleave(QUANT_GROUP_SIZE, dim=-1)[..., : q_fp8.shape[-1]]
+    )
+    k_scale = (
+        e8m0_to_fp32(dequant_scale_k)
+        .reshape(*dequant_scale_k.shape[:-2], -1)
+        .repeat_interleave(QUANT_GROUP_SIZE, dim=-1)[..., : k_fp8.shape[-1]]
+    )
+    v_packed = e8m0_to_fp32(v_descale)
+    v_groups = torch.stack([v_packed[..., 0], v_packed[..., 1]], dim=3).reshape(
+        v_packed.shape[0], v_packed.shape[1], -1, v_packed.shape[-2]
+    )
+    v_scale = v_groups.repeat_interleave(QUANT_GROUP_SIZE, dim=2)[
+        :, :, : v_fp8.shape[2], :
+    ]
+
+    q_t = q_fp8.to(torch.float32).double() * q_scale.double()
+    k_t = k_fp8.to(torch.float32).double() * k_scale.double()
+    v_t = v_fp8.to(torch.float32).double() * v_scale.double()
+
+    # GQA 广播
+    if N_q != N_kv:
+        g = N_q // N_kv
+        k_t = k_t.repeat_interleave(g, dim=1)
+        v_t = v_t.repeat_interleave(g, dim=1)
+
+    pScale_val = (
+        float(p_scale.item())
+        if isinstance(p_scale, torch.Tensor)
+        else (1.0 if p_scale is None else float(p_scale))
+    )
+    ln_p_scale = math.log(pScale_val)
+
+    assert SPARSE_MODE in (0, 3), f"mask_mode={SPARSE_MODE} 非法(仅支持 0/3)"
+    assert INPUT_LAYOUT in ("BNSD", "TND"), f"input_layout={INPUT_LAYOUT} 非法"
+    assert len(actual_seq_q) == len(actual_seq_kv) == int(q_t.shape[0]), (
+        "seqused 长度与 B 不一致"
+    )
+    causal = SPARSE_MODE == 3
+
+    b_, n_ = q_t.shape[0], q_t.shape[1]
+    sq = int(q_t.shape[2])
+    dv = int(v_t.shape[-1])
+    Q_BLOCK = 128
+    # 与 kernel subLoop 粒度一致: D=256 -> 128, D=128 -> 256
+    _d_base = (int(q_t.shape[-1]) + 63) // 64 * 64
+    K_BLOCK = 128 if _d_base == 256 else 256
+
+    out = torch.zeros([b_, n_, sq, dv], dtype=torch.float64)
+    o_sum = torch.zeros([b_, n_, sq, 1], dtype=torch.float64)
+    o_max = torch.full([b_, n_, sq, 1], float("-inf"), dtype=torch.float64)
+
+    for b in range(b_):
+        sq_b = int(actual_seq_q[b])
+        skv_b = int(actual_seq_kv[b])
+        causal_offset = skv_b - sq_b
+        for q0 in range(0, sq_b, Q_BLOCK):
+            q1 = min(q0 + Q_BLOCK, sq_b)
+            q_pos = torch.arange(q0, q1, dtype=torch.int64)
+            qi = q_t[b : b + 1, :, q0:q1, :]
+            mi = torch.full((1, n_, q1 - q0, 1), float("-inf"), dtype=torch.float64)
+            si = torch.zeros((1, n_, q1 - q0, 1), dtype=torch.float64)
+            oi = torch.zeros((1, n_, q1 - q0, dv), dtype=torch.float64)
+            for kv0 in range(0, skv_b, K_BLOCK):
+                kv1 = min(kv0 + K_BLOCK, skv_b)
+                sij = torch.matmul(
+                    qi, k_t[b : b + 1, :, kv0:kv1, :].transpose(-1, -2)
+                ) * float(softmax_scale)
+                if causal:
+                    k_pos = torch.arange(kv0, kv1, dtype=torch.int64)
+                    valid = k_pos.unsqueeze(0) <= (q_pos + causal_offset).unsqueeze(1)
+                    sij = sij.masked_fill(
+                        ~valid.unsqueeze(0).unsqueeze(0), float("-inf")
+                    )
+
+                m_tile = torch.max(sij, dim=-1, keepdim=True).values
+                m_tile = torch.ceil(m_tile * INV_LN2_H) * LN2_H - ln_p_scale
+                m_new = torch.maximum(mi, m_tile)
+                p_raw = torch.exp(sij - m_new)
+                p_raw = torch.where(torch.isneginf(sij), torch.zeros_like(p_raw), p_raw)
+                s_tile = torch.sum(p_raw, dim=-1, keepdim=True)
+                # P 的 FP8 量化是算子语义（e4m3fn, RINT+SAT），保留
+                p_drop = p_raw.to(FP8_DTYPE).double()
+                vj = v_t[b : b + 1, :, kv0:kv1, :]
+                upd = torch.exp(mi - m_new)
+                upd = torch.where(torch.isnan(upd), torch.zeros_like(upd), upd)
+                oi = upd * oi + torch.matmul(p_drop, vj)
+                si = upd * si + s_tile
+                mi = m_new
+
+            out[b : b + 1, :, q0:q1, :] = oi
+            o_sum[b : b + 1, :, q0:q1, :] = si
+            o_max[b : b + 1, :, q0:q1, :] = mi
+
+    result = out / (o_sum + EPSILON)
+    all_masked = torch.isneginf(o_max)
+    lse = torch.where(
+        all_masked,
+        torch.full_like(o_max, float("inf")),
+        o_max + torch.log(o_sum + EPSILON),
+    )
+    result = torch.where(all_masked, torch.zeros_like(result), result)
+    logger.info("[CPU Bench FP64] output=%s", tuple(result.shape))
+    return result.float().contiguous(), lse.squeeze(-1).float().contiguous()
 
 
 # ==============================================================================

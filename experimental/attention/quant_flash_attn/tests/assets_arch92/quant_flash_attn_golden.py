@@ -63,6 +63,7 @@ QUANT_GROUP_SIZE = 32
 # 语义与 pytest 侧已验收实现一致: 前置注入到 online softmax 初值,
 # MXFP8 用 LN2 网格上的 m0 保证 P 的 e8m0 量化域与 kernel prologue 一致。
 SINKS = None
+IS_CONTIGUOUS = True
 
 
 def _sink_values_for(head_idx):
@@ -2022,6 +2023,18 @@ def _build_causal_mask():
     return torch.triu(torch.ones(shape, dtype=torch.int8), diagonal=1).npu()
 
 
+def _make_noncontiguous_npu(t):
+    """按 attention 同款共享 2x storage 方式构造单 tensor 非连续 NPU view。"""
+    holder = torch.stack([t, torch.ones_like(t)], dim=2).npu()
+    return holder[:, :, 0]
+
+
+def _make_noncontiguous_kv_npu(k, v):
+    """k/v 共用一份 2x storage，返回非连续 view（与 attention 一致）。"""
+    holder = torch.stack([k, v], dim=2).npu()
+    return holder[:, :, 0], holder[:, :, 1]
+
+
 def prepare_npu_inputs(
     q_fp8,
     k_fp8,
@@ -2076,6 +2089,10 @@ def prepare_npu_inputs(
         v_npu = v_fp8.view(V_DTYPE).npu()
         deq_k_npu = dequant_scale_k.view(DK_DTYPE).npu()
         deq_v_npu = dequant_scale_v.view(DV_DTYPE).npu()
+        if not IS_CONTIGUOUS:
+            k_npu, v_npu = _make_noncontiguous_kv_npu(k_fp8, v_fp8)
+            deq_k_npu = _make_noncontiguous_npu(dequant_scale_k)
+            deq_v_npu = _make_noncontiguous_npu(dequant_scale_v)
 
         logger.info("[NPU PA] kv_layout=%s", KV_CACHE_LAYOUT)
         logger.info("[NPU PA] k=%s, v=%s", k_npu.shape, v_npu.shape)

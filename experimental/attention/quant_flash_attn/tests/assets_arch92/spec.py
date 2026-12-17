@@ -80,9 +80,7 @@ def _xpu_reference(*args, **kwargs):
     由远端 xpu_server 调用, 产出 cross_check 的 third_party. 必须与 NPU 的
     P 量化噪声同量级: 全局精确参考会让 |third_party - bench| 趋零, 比值恒爆.
     """
-    raise NotImplementedError(
-        "QUANT_MODE=3 的 XPU sectioned 参考尚未实现（cross-check 需要先实现它）"
-    )
+    return load_impl_module("golden").qfa_sectioned_reference(*args, **kwargs)
 
 
 def _cross_check_active():
