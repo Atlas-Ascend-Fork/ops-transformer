@@ -60,6 +60,9 @@ bool FiaArch38PromptTiling::CheckMaskShape(FiaArch38ContextParams& contextKeyPar
 
     if (enableIFA) {
         info.checkMask = (info.attenMaskBatch == batchSize) && (info.attenMaskS1 == 1) && (info.attenMaskS2 >= S2);
+        if (IsBshOrBsnd()) {
+            info.checkMask = info.checkMask && (attenMaskN == 1);
+        }
     } else if (isDefaultSparseMode || (sparseMode != nullptr && *sparseMode == SPARSE_MODE_ALL_MASK)) {
         info.checkMask = (info.attenMaskS1 >= sQ) && (info.attenMaskS2 >= sK) &&
                          (info.attenMaskBatch == 1 || info.attenMaskBatch == batchSize);
@@ -421,6 +424,17 @@ bool FiaArch38PromptTiling::CheckMaskCrossover(FiaArch38ContextParams& contextKe
     auto maskDataType = contextKeyParams.maskDataType;
     const int64_t* sparseMode = contextKeyParams.sparseMode;
     const gert::StorageShape* attenMaskShape = contextKeyParams.attentionMaskShape;
+    if (enableMask && enableIFA && IsBshOrBsnd()) {
+        OP_CHECK_IF(sparseModeVal > SPARSE_MODE_ALL_MASK,
+                    OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(contextKeyParams.opName, "sparse_mode",
+                                                          std::to_string(sparseModeVal).c_str(),
+                                                          "BSH and BSND decode support uncompressed masks only"),
+                    return false);
+        OP_CHECK_IF(maskDataType == ge::DT_FLOAT16,
+                    OP_LOGE_FOR_INVALID_DTYPE_WITH_REASON(contextKeyParams.opName, "atten_mask", "FLOAT16",
+                                                          "BSH and BSND decode support BOOL, INT8 or UINT8 masks"),
+                    return false);
+    }
     if ((sparseMode != nullptr) && (*sparseMode == SPARSE_MODE_LEFT_UP || *sparseMode == SPARSE_MODE_RIGHT_DOWN ||
                                     *sparseMode == SPARSE_MODE_ALL_MASK || *sparseMode == SPARSE_MODE_BAND)) {
         OP_CHECK_IF(((attenMaskShape != nullptr) && (attenMaskShape->GetStorageShape().GetShapeSize() == 0)) ||

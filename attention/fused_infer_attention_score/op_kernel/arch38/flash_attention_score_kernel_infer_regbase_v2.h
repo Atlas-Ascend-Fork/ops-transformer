@@ -276,6 +276,14 @@ template <typename CubeBlockType, typename VecBlockType>
 __aicore__ inline void FlashAttentionScoreKernelInferRegbaseV2<CubeBlockType, VecBlockType>::ComputeAxisIdxByBnAndGs1(
     int64_t bnIndex, int64_t gS1Index, RunParamStr<isInfer>& runParam)
 {
+    if constexpr (layout == LayOutTypeEnum::LAYOUT_BSH && !hasRope) {
+        if (this->constInfo.isGqa && this->constInfo.s1Size == 1) {
+            // BSND 单 token 合轴时按组内 head 分块，Q 和 mask 的序列坐标始终为 0。
+            runParam.goIdx = gS1Index * BaseClass::s1BaseSize;
+            runParam.s1oIdx = 0;
+            return;
+        }
+    }
     // GS1合轴时，g轴信息包含在gS1中；GS1不合轴时，g轴信息包含在bn2g中；
     if (this->constInfo.isGqa) {
         runParam.goIdx = gS1Index / this->constInfo.s1OuterSize;

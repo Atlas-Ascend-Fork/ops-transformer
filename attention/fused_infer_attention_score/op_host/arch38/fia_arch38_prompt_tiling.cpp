@@ -637,8 +637,7 @@ ge::graphStatus FiaArch38PromptTiling::DoSubOpTiling(FiaArch38FlashAttentionTili
     context_->SetBlockDim(numBlocksToBeSet);
     FiaArch38SetTilingData(context_);
     // 使用SyncAll，需要设置为batchmode模式，所有核同时启动，否则多流方式下执行可能会卡死
-    context_->SetScheduleMode(BATCH_MODE_SCHEDULE);
-    return ge::GRAPH_SUCCESS;
+    return context_->SetScheduleMode(BATCH_MODE_SCHEDULE);
 }
 
 } // namespace arch38

@@ -28,9 +28,15 @@ bool FiaArch38PromptTiling::CheckArch38PlatformSupported(const FiaArch38ContextP
 {
     // 以下约束只与平台已注册的模板/tilingKey 有关，不依赖 IFA/合轴改写后的 n/s，
     // 因此 IFA / MLA / 合轴路径也必须满足，不能放在 early-return 之后。
-    OP_CHECK_IF((inputLayout != InputLayout::BNSD),
+    OP_CHECK_IF(
+        (inputLayout != InputLayout::BNSD && !IsBshOrBsnd()),
+        OP_LOGE_FOR_INVALID_FORMAT_WITH_REASON(contextKeyParams.opName, "input_layout", contextKeyParams.layout,
+                                               "only BNSD, BSND and BSH layouts are supported on this platform"),
+        return false);
+
+    OP_CHECK_IF(IsBshOrBsnd() && (contextKeyParams.isKvContinuous == 0),
                 OP_LOGE_FOR_INVALID_FORMAT_WITH_REASON(contextKeyParams.opName, "input_layout", contextKeyParams.layout,
-                                                       "only BNSD layout is supported on this platform"),
+                                                       "BSH and BSND require contiguous KV"),
                 return false);
 
     OP_CHECK_IF((!IsArch38SupportedHeadSize(static_cast<int64_t>(queryShapeInfo.d)) ||

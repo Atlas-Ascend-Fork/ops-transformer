@@ -193,7 +193,12 @@ bool FiaArch38PromptTiling::SetShapeBSH(const FiaArch38ContextParams& contextKey
     dims.h = shape->GetStorageShape().GetDim(2); // 2 for H dim
     dims.n =
         (inputName == "query") ? static_cast<int64_t>(*contextKeyParams.headsNumber) : GetKVHeadNum(contextKeyParams);
-    dims.d = dims.n > 0 ? dims.h / dims.n : 0;
+    OP_CHECK_IF(dims.h % dims.n != 0,
+                OP_LOGE_FOR_INVALID_SHAPESIZE_WITH_REASON(contextKeyParams.opName, inputName.c_str(),
+                                                          std::to_string(dims.h).c_str(),
+                                                          "BSH hidden size must be divisible by the head count"),
+                return false);
+    dims.d = dims.h / dims.n;
     return true;
 }
 

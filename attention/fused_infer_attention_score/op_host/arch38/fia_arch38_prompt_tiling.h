@@ -25,9 +25,8 @@ namespace arch38 {
 
 std::string GetPfaDataTypeStr(ge::DataType type);
 
-// IFA 增量（decode 单 token，复用 PFA 模板）场景门禁：校验 IFA 特有边界（blockTable/BNSD 维度/sQ==1/sKV/head
-// 数/learnable_sink）， 平台级约束由 CheckArch38PlatformSupported 统一兜底。
-ge::graphStatus CheckArch38IncreInputs(const gert::TilingContext& context);
+// 单 token decode 复用 PFA 模板，先校验 Q/K/V 维数和 IFA 的序列长度、head 数等边界。
+ge::graphStatus CheckArch38IncreInputs(const gert::TilingContext& context, uint32_t sequenceDim);
 
 // arch38 已验证的 head size 白名单，PFA 与 IFA 两条场景门禁共用
 constexpr int64_t ARCH38_SUPPORTED_D_32 = 32;
@@ -41,8 +40,6 @@ constexpr int64_t ARCH38_SUPPORTED_D_256 = 256;
 // IFA 增量场景边界（复用 PFA 模板前做门禁）
 constexpr int64_t ARCH38_IFA_SUPPORTED_MAX_N = 128;
 constexpr int64_t ARCH38_IFA_SUPPORTED_MAX_SKV = 4101;
-constexpr size_t BNSD_DIM_NUM = 4U;
-constexpr size_t BNSD_DIM_S = 2U;
 
 // from_fused 场景标记值
 constexpr uint32_t FROM_FUSED_FLAG = 71;
@@ -184,6 +181,11 @@ protected:
     bool IsGS1Merged() const
     {
         return enableIFAMLA || enableIFA || enablePFAMerge;
+    }
+
+    bool IsBshOrBsnd() const
+    {
+        return inputLayout == InputLayout::BSH || inputLayout == InputLayout::BSND;
     }
 
     bool CheckPFAMerge(FiaArch38ContextParams& contextKeyParams, const PFAShapeInfo& queryShapeInfo) const;

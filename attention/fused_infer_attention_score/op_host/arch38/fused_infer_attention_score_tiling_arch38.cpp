@@ -51,6 +51,27 @@ REGISTER_TILING_DATA_CLASS(FusedInferAttentionScore_1003113000100001012, FlashAt
 REGISTER_TILING_DATA_CLASS(FusedInferAttentionScore_1001311000100001012, FlashAttentionScoreSimplifiedTilingData)
 REGISTER_TILING_DATA_CLASS(FusedInferAttentionScore_1001311000000001012, FlashAttentionScoreSimplifiedTilingData)
 
+// BSND prefill keys share the BSH layout digit.
+REGISTER_TILING_DATA_CLASS(FusedInferAttentionScore_1002312000040101012, FlashAttentionScoreSimplifiedTilingData)
+REGISTER_TILING_DATA_CLASS(FusedInferAttentionScore_1002312000100101012, FlashAttentionScoreSimplifiedTilingData)
+REGISTER_TILING_DATA_CLASS(FusedInferAttentionScore_1003113000000101012, FlashAttentionScoreSimplifiedTilingData)
+REGISTER_TILING_DATA_CLASS(FusedInferAttentionScore_1003113000100101012, FlashAttentionScoreSimplifiedTilingData)
+REGISTER_TILING_DATA_CLASS(FusedInferAttentionScore_1001311000100101012, FlashAttentionScoreSimplifiedTilingData)
+REGISTER_TILING_DATA_CLASS(FusedInferAttentionScore_1001311000000101012, FlashAttentionScoreSimplifiedTilingData)
+
+REGISTER_TILING_DATA_CLASS(FusedInferAttentionScore_1002312000040101212, FlashAttentionScoreSimplifiedTilingData)
+REGISTER_TILING_DATA_CLASS(FusedInferAttentionScore_1002312000040121212, FlashAttentionScoreSimplifiedTilingData)
+REGISTER_TILING_DATA_CLASS(FusedInferAttentionScore_1001311000000101212, FlashAttentionScoreSimplifiedTilingData)
+REGISTER_TILING_DATA_CLASS(FusedInferAttentionScore_1001311000000121212, FlashAttentionScoreSimplifiedTilingData)
+REGISTER_TILING_DATA_CLASS(FusedInferAttentionScore_1002122000000121012, FlashAttentionScoreSimplifiedTilingData)
+REGISTER_TILING_DATA_CLASS(FusedInferAttentionScore_1001121000000121012, FlashAttentionScoreSimplifiedTilingData)
+REGISTER_TILING_DATA_CLASS(FusedInferAttentionScore_1002312000100101212, FlashAttentionScoreSimplifiedTilingData)
+REGISTER_TILING_DATA_CLASS(FusedInferAttentionScore_1002312000100121212, FlashAttentionScoreSimplifiedTilingData)
+REGISTER_TILING_DATA_CLASS(FusedInferAttentionScore_1001311000100101212, FlashAttentionScoreSimplifiedTilingData)
+REGISTER_TILING_DATA_CLASS(FusedInferAttentionScore_1001311000100121212, FlashAttentionScoreSimplifiedTilingData)
+REGISTER_TILING_DATA_CLASS(FusedInferAttentionScore_1002122000100121012, FlashAttentionScoreSimplifiedTilingData)
+REGISTER_TILING_DATA_CLASS(FusedInferAttentionScore_1001121000100121012, FlashAttentionScoreSimplifiedTilingData)
+
 static ge::graphStatus CheckQueryOutShapeNSD(gert::TilingContext* context, const QKVShapeCheckCtx& ctx,
                                              uint32_t& queryD, uint32_t& valueD)
 {
@@ -218,14 +239,14 @@ static ge::graphStatus CheckQueryOutShapeBNSD(gert::TilingContext* context, cons
                     GetShapeDebugStr(ctx.tempOut->GetStorageShape()),
                 "Layout is " + ctx.inputLayoutStr + " and Query shape does NOT match Attention Out shape"),
             return ge::GRAPH_FAILED);
-    } else if (ctx.inputLayoutStr == "BNSD") {
-        OP_CHECK_IF(
-            ((queryD == valueD) && (ctx.tempQ->GetStorageShape() != ctx.tempOut->GetStorageShape())),
-            OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(context->GetNodeName(), "query,attention_out",
-                                                   GetShapeDebugStr(ctx.tempQ->GetStorageShape()) + " vs " +
-                                                       GetShapeDebugStr(ctx.tempOut->GetStorageShape()),
-                                                   "Layout is BNSD and Query shape does NOT match Attention Out shape"),
-            return ge::GRAPH_FAILED);
+    } else if (ctx.inputLayoutStr == "BNSD" || ctx.inputLayoutStr == "BSND") {
+        OP_CHECK_IF(((queryD == valueD) && (ctx.tempQ->GetStorageShape() != ctx.tempOut->GetStorageShape())),
+                    OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(
+                        context->GetNodeName(), "query,attention_out",
+                        GetShapeDebugStr(ctx.tempQ->GetStorageShape()) + " vs " +
+                            GetShapeDebugStr(ctx.tempOut->GetStorageShape()),
+                        "Layout is " + ctx.inputLayoutStr + " and Query shape does NOT match Attention Out shape"),
+                    return ge::GRAPH_FAILED);
     }
     return ge::GRAPH_SUCCESS;
 }
@@ -445,10 +466,15 @@ ge::graphStatus FusedInferAttentionScoreTilingArch38::DoOpTiling()
                 return ge::GRAPH_FAILED);
     int64_t tempN = *numHeadsAttrPtr;
     int64_t tempKVN = *numKvHeadsAttrPtr;
-    OP_CHECK_IF(tempN == 0,
+    OP_CHECK_IF(tempN <= 0,
                 OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context_->GetNodeName(), "num_heads", std::to_string(tempN),
-                                                      "Q numhead is 0!"),
+                                                      "num_heads must be positive"),
                 return ge::GRAPH_FAILED);
+    OP_CHECK_IF(
+        tempKVN < 0,
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context_->GetNodeName(), "num_key_value_heads", std::to_string(tempKVN),
+                                              "num_key_value_heads must be non-negative"),
+        return ge::GRAPH_FAILED);
     if (tempKVN == 0) {
         tempKVN = tempN;
     }
@@ -566,13 +592,14 @@ ge::graphStatus FusedInferAttentionScoreTilingArch38::DoOpTiling()
                     (std::string(GetPfaDataTypeStr(qDType)) + ", " + std::string(GetPfaDataTypeStr(kDType))).c_str(),
                     "pseudo-quantization (query dtype != key dtype) is not supported on this platform."),
                 return ge::GRAPH_FAILED);
-    // IFA 非 MLA 场景（s=1/BNSD/无 rope）复用 PFA 模板，仅做 IFA 门禁
-    const bool isIfaNonMlaScenario = (s == 1) && (inputLayoutStr == "BNSD") &&
+    // 非 MLA decode 复用 PFA 模板，先检查 IFA 的输入边界。
+    const bool isBshOrBsnd = inputLayoutStr == "BSH" || inputLayoutStr == "BSND";
+    const bool isIfaNonMlaScenario = (s == 1) && (inputLayoutStr == "BNSD" || isBshOrBsnd) &&
                                      (context_->GetOptionalInputShape(QUERY_ROPE_INDEX) == nullptr) &&
                                      (context_->GetOptionalInputShape(KEY_ROPE_INDEX) == nullptr);
-    // 进入公共tiling流程前，先校验decode incre场景的输入
     if (isIfaNonMlaScenario) {
-        OP_CHECK_IF(CheckArch38IncreInputs(*context_) != ge::GRAPH_SUCCESS,
+        const uint32_t sequenceDim = isBshOrBsnd ? QUERY_DIM_1 : QUERY_DIM_2;
+        OP_CHECK_IF(CheckArch38IncreInputs(*context_, sequenceDim) != ge::GRAPH_SUCCESS,
                     OP_LOGE_WITHOUT_REPORT(context_->GetNodeName(), "unsupported IFA scenario on this platform."),
                     return ge::GRAPH_FAILED);
     }

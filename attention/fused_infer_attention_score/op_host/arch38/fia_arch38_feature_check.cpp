@@ -26,17 +26,18 @@ static ge::graphStatus ReportInvalidValue(const char* opName, const std::string&
 }
 
 static ge::graphStatus CheckArch38ShapeInputs(const char* opName, const gert::Shape& queryShape,
-                                              const gert::Shape& keyShape, const gert::Shape& valueShape)
+                                              const gert::Shape& keyShape, const gert::Shape& valueShape,
+                                              uint32_t sequenceDim)
 {
-    if ((queryShape.GetDimNum() != BNSD_DIM_NUM) || (keyShape.GetDimNum() != BNSD_DIM_NUM) ||
-        (valueShape.GetDimNum() != BNSD_DIM_NUM)) {
+    // Query 的维数已按输入布局校验，连续 KV 应与 Query 同为三维或四维。
+    if ((keyShape.GetDimNum() != queryShape.GetDimNum()) || (valueShape.GetDimNum() != queryShape.GetDimNum())) {
         return ReportInvalidValue(opName, "query, key, value",
                                   std::to_string(queryShape.GetDimNum()) + ", " + std::to_string(keyShape.GetDimNum()) +
                                       ", " + std::to_string(valueShape.GetDimNum()),
-                                  "BNSD layout requires 4-dim query, key and value shapes.");
+                                  "Decode requires query, key and value to have the same rank.");
     }
-    const int64_t sQ = queryShape.GetDim(BNSD_DIM_S);
-    const int64_t sKV = keyShape.GetDim(BNSD_DIM_S);
+    const int64_t sQ = queryShape.GetDim(sequenceDim);
+    const int64_t sKV = keyShape.GetDim(sequenceDim);
     if ((sQ != 1) || (sKV <= 1) || (sKV > ARCH38_IFA_SUPPORTED_MAX_SKV)) {
         return ReportInvalidValue(
             opName, "query, key", std::to_string(sQ) + ", " + std::to_string(sKV),
@@ -54,7 +55,7 @@ static ge::graphStatus CheckArch38HeadInputs(const char* opName, int64_t nQ, int
     return ge::GRAPH_SUCCESS;
 }
 
-ge::graphStatus CheckArch38IncreInputs(const gert::TilingContext& context)
+ge::graphStatus CheckArch38IncreInputs(const gert::TilingContext& context, uint32_t sequenceDim)
 {
     const char* opName = context.GetNodeName();
     if (opName == nullptr) {
@@ -85,7 +86,7 @@ ge::graphStatus CheckArch38IncreInputs(const gert::TilingContext& context)
     const auto& valueShape = valueShapePtr->GetStorageShape();
     const int64_t nQ = *numHeads;
     const int64_t nKV = ((kvHeadNums != nullptr) && (*kvHeadNums != 0)) ? *kvHeadNums : nQ;
-    if (CheckArch38ShapeInputs(opName, queryShape, keyShape, valueShape) != ge::GRAPH_SUCCESS) {
+    if (CheckArch38ShapeInputs(opName, queryShape, keyShape, valueShape, sequenceDim) != ge::GRAPH_SUCCESS) {
         return ge::GRAPH_FAILED;
     }
     if (CheckArch38HeadInputs(opName, nQ, nKV) != ge::GRAPH_SUCCESS) {
@@ -98,7 +99,8 @@ ge::graphStatus CheckArch38IncreInputs(const gert::TilingContext& context)
 bool FiaArch38PromptTiling::CheckPFAMerge(FiaArch38ContextParams& contextKeyParams,
                                           const PFAShapeInfo& queryShapeInfo) const
 {
-    if ((queryShapeInfo.s <= 1U) || (queryShapeInfo.s > pfaMergeQsLimit)) {
+    // GS1 合轴按 head 优先的顺序连续读写 Query 和 AttentionOut。
+    if (IsBshOrBsnd() || (queryShapeInfo.s <= 1U) || (queryShapeInfo.s > pfaMergeQsLimit)) {
         return false;
     }
 

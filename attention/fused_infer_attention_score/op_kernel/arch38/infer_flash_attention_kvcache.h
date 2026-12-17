@@ -76,13 +76,15 @@ __aicore__ inline void GetSingleCoreParam(RunParamStr<isInfer>& runParam, const 
     int64_t actualS2Size = 0;
     int64_t actualSeqMin = 1;
     int64_t actualSeqKVMin = 1;
+    const bool isBsndDecode =
+        !hasRope && layout == LayOutTypeEnum::LAYOUT_BSH && constInfo.isGqa && constInfo.s1Size == 1;
     if (constInfo.isActualLenDimsNull) {
         actualS1Size = constInfo.s1Size;
         if constexpr (hasRope && (dTemplateType == DTemplateType::Aligned576)) { // IFA MLA
             actualS1Size = constInfo.gS1;
             runParam.actualSeqLengthOfMlaPerBatch = constInfo.s1Size;
         }
-        if (constInfo.isGqa) {
+        if (constInfo.isGqa && !isBsndDecode) {
             actualS1Size = constInfo.gS1;
         }
     } else {
@@ -110,7 +112,7 @@ __aicore__ inline void GetSingleCoreParam(RunParamStr<isInfer>& runParam, const 
                 (constInfo.actualSeqLenSize == actualSeqMin) ? actualSeqQlenAddr[0] : actualSeqQlenAddr[sIdx];
             // The actual length input counts query tokens.  IFA and short-query
             // PFA merge the G heads into S1 for the kernel's task loop.
-            if (constInfo.isGqa) {
+            if (constInfo.isGqa && !isBsndDecode) {
                 actualS1Size *= constInfo.gSize;
             }
         }
@@ -132,6 +134,10 @@ __aicore__ inline void GetSingleCoreParam(RunParamStr<isInfer>& runParam, const 
     InitQueryLeftPaddingSize<TEMPLATE_INTF_ARGS>(runParam, constInfo, actualS1Size);
     InitKVLeftPaddingSize<TEMPLATE_INTF_ARGS>(runParam, constInfo, actualS2Size);
 
+    // BSND decode 的有效 Q 长度和 padding 按 token 计算，随后将有效行数转换为合轴后的 head 数。
+    if (isBsndDecode) {
+        actualS1Size *= constInfo.gSize;
+    }
     runParam.actualS1Size = actualS1Size;
     runParam.actualS2Size = actualS2Size;
     GetSparseParam<TEMPLATE_INTF_ARGS>(constInfo, attenMaskInfo, runParam);
