@@ -20,6 +20,7 @@ public:
         this->Input("schedule_context").ParamType(REQUIRED).DataType({ge::DT_INT8});
         this->Output("schedule_context").ParamType(REQUIRED).DataType({ge::DT_INT8});
         ApplyTransformerAicpuDefaultCfg(*this);
+        this->AICPU().ExtendCfgInfo(OP_INFO_FORMAT_AGNOSTIC.c_str(), TRUE_FORMAT_AGNOSTIC.c_str());
     }
 };
 

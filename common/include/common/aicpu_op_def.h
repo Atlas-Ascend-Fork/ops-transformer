@@ -19,7 +19,10 @@ const std::string AICPU_OP_KERNEL_LIB = "CUSTAICPUKernel";
 const std::string OP_INFO_WORKSPACESIZE = "opInfo.workspaceSize";
 const std::string DEFAULT_WORKSPACE_SIZE = "100";
 const std::string OP_INFO_FORMAT_AGNOSTIC = "opInfo.formatAgnostic";
+// 格式敏感（默认）。GE 按算子声明的输入输出格式处理。
 const std::string FALSE_FORMAT_AGNOSTIC = "False";
+// 格式不敏感。GE 可根据相邻算子的布局选择本算子的输入输出格式。
+const std::string TRUE_FORMAT_AGNOSTIC = "True";
 const std::string OP_INFO_OPS_FLAG = "opInfo.opsFlag";
 const std::string CLOSE_OPS_FLAG = "OPS_FLAG_CLOSE";
 const std::string OP_INFO_SUB_TYPE_OF_INFERSHAPE = "opInfo.subTypeOfInferShape";

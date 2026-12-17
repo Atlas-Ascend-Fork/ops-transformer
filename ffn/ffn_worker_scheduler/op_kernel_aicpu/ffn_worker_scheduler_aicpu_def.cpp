@@ -22,6 +22,7 @@ public:
         this->Attr("sync_group_size").AttrType(OPTIONAL).Int(1);
         this->Attr("execute_mode").AttrType(OPTIONAL).Int(0);
         ApplyTransformerAicpuDefaultCfg(*this);
+        this->AICPU().ExtendCfgInfo(OP_INFO_FORMAT_AGNOSTIC.c_str(), TRUE_FORMAT_AGNOSTIC.c_str());
     }
 };
 
