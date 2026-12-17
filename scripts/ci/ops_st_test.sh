@@ -65,10 +65,33 @@ case_timeout_prefix() {
     echo "timeout --signal=TERM --kill-after=30 $(effective_case_timeout) "
 }
 
+# True once the total budget is gone. Callers must treat this as "not run"
+# rather than handing the case a 1s watchdog and calling the timeout a failure.
+budget_exhausted() {
+    [[ -n "${ST_TOTAL_DEADLINE}" ]] && (( $(date +%s) >= ST_TOTAL_DEADLINE ))
+}
+
+# Array form of case_timeout_prefix, so callers can pass it to "$@" instead of
+# rebuilding a command string and handing it to eval (paths may contain spaces).
+case_timeout_cmd() {
+    CASE_TIMEOUT_CMD=()
+    if [[ "${ST_CASE_TIMEOUT}" =~ ^[1-9][0-9]*$ ]]; then
+        CASE_TIMEOUT_CMD=(timeout --signal=TERM --kill-after=30 "$(effective_case_timeout)")
+    fi
+}
+
 # Derive the total budget from the number of discovered cases.
 init_case_budget() {
     local planned=0
     local arch="${SOC_TO_ST_ARCH[${soc_version}]:-}"
+    local mc2_ops_in_run=""
+    local probe
+    for probe in "${op_name_array[@]}"; do
+        if [[ "${probe}" == mc2/* || "${probe}" == */mc2/* ]]; then
+            mc2_ops_in_run="${probe}"
+            break
+        fi
+    done
     local op_name code_path op_type ops_test_path cases
     for op_name in "${op_name_array[@]}"; do
         code_path=$(find_op_code_path "${op_name}" 2>/dev/null) || continue
@@ -93,12 +116,20 @@ init_case_budget() {
         return 0
     fi
 
-    local budget=$(( planned * ST_CASE_TIMEOUT + ST_CASE_STARTUP_RESERVE ))
+    # planned counts case tables, and an MC2 table costs two watchdog windows
+    # (cpu pass + graph pass), so charge two per table.
+    local per_table="${ST_CASE_TIMEOUT}"
+    if [[ -n "${mc2_ops_in_run:-}" ]]; then
+        per_table=$(( ST_CASE_TIMEOUT * 2 ))
+    fi
+    local budget=$(( planned * per_table + ST_CASE_STARTUP_RESERVE ))
+    local capped=""
     if (( budget > ST_MAX_TOTAL_TIMEOUT )); then
         budget="${ST_MAX_TOTAL_TIMEOUT}"
+        capped=" (capped)"
     fi
     ST_TOTAL_DEADLINE=$(( $(date +%s) + budget ))
-    print_msg "case budget: ${planned} case(s) x ${ST_CASE_TIMEOUT}s + ${ST_CASE_STARTUP_RESERVE}s reserve -> ${budget}s (cap ${ST_MAX_TOTAL_TIMEOUT}s)"
+    print_msg "case budget: ${planned} table(s) x ${per_table}s + ${ST_CASE_STARTUP_RESERVE}s reserve -> ${budget}s${capped} (cap ${ST_MAX_TOTAL_TIMEOUT}s)"
 }
 
 # Python modules imported by the selected operators' TTK test code (assets/st/
@@ -364,6 +395,11 @@ extract_op_from_path() {
         if [[ ${is_category} -eq 1 ]]; then
             if [[ "${second_dir}" == "common" ]]; then
                 op_name="${first_dir}.common"
+            elif [[ "${first_dir}" == "mc2" ]]; then
+                # Keep the category: MC2 runs on two cards, everything else on one,
+                # so the gate has to be able to tell them apart downstream. A bare
+                # name would be indistinguishable from the single-card categories.
+                op_name="mc2/${second_dir}"
             else
                 op_name="${second_dir}"
             fi
@@ -507,12 +543,12 @@ merge_ops_lists() {
 
 # Print usage information and exit
 usage() {
-    echo "Usage: bash ops_st_test.sh [--soc_version=ascend950] [--ops=op1,op2,op3] [--test_type=kernel,aclnn,e2e] [--pr_filelist=pr_filelist.txt]"
+    echo "Usage: bash ops_st_test.sh [--soc_version=ascend950] [--ops=op1,op2,op3] [--test_type=kernel,aclnn,e2e,mc2] [--pr_filelist=pr_filelist.txt]"
     echo "       bash ops_st_test.sh pr_filelist.txt"
     echo "Options:"
     echo "    --soc_version   (Optional) Specify soc version. Supported: ascend910b, ascend950, ascend350. If not specified, auto-detect via 'python3 -m ttk info'."
     echo "    --ops           (Optional) Specify operators to test (comma-separated). If not specified, extract from git diff."
-    echo "    --test_type     (Optional) Specify test types to run (comma-separated). Supported: kernel, aclnn, e2e. Default: all types."
+    echo "    --test_type     (Optional) Specify test types to run (comma-separated). Supported: kernel, aclnn, e2e, mc2. Default: all types."
     echo "    --pr_filelist   (Optional) Path to file containing list of changed files (one per line). If not specified, extract from git diff."
     echo "    --case_path     (Optional) Custom base path for test cases. If specified, st_path will be {case_path}/\${op_type}/\${op_name}"
     echo "    --testcase, -t  (Optional) Specify testcase name(s) to run (comma-separated). Mutually exclusive; cannot specify both or repeat."
@@ -798,9 +834,22 @@ find_test_cases() {
     local arch="$3"
     local test_case_files=()
 
+    # mc2/<op> already carries its category, so prepending op_type would look
+    # for .../mc2/mc2/<op>/ and silently find nothing.
+    local mc2_qualified=0
+    if [[ "${op_name}" == mc2/* ]]; then
+        mc2_qualified=1
+    fi
+
     local st_path
     if [[ -n "${case_path}" ]]; then
-        st_path="${case_path}/${op_type}/${op_name}/"
+        if [[ ${mc2_qualified} -eq 1 ]]; then
+            st_path="${case_path}/${op_name}/"
+        else
+            st_path="${case_path}/${op_type}/${op_name}/"
+        fi
+    elif [[ ${mc2_qualified} -eq 1 ]]; then
+        st_path="${framework_path}/${op_name}/tests/st"
     else
         st_path="${framework_path}/${op_type}/${op_name}/tests/st"
     fi
@@ -810,7 +859,7 @@ find_test_cases() {
         return 0
     fi
 
-    local all_prefixes=("ttk_kernel" "ttk_aclnn" "ttk_e2e")
+    local all_prefixes=("ttk_kernel" "ttk_aclnn" "ttk_e2e" "ttk_mc2")
     local search_prefixes=()
 
     if [[ -n "${test_type_list}" ]]; then
@@ -1090,6 +1139,322 @@ run_aclnn_test() {
     if [[ ${test_failed} -ne 0 ]]; then
         return 1
     fi
+}
+
+# Run an MC2 operator's case table. MC2 is a fused communication-compute operator,
+# so it needs a two-card HCCL domain and two passes: one_hccl_cpu writes the CPU
+# golden, one_hccl_graph reads it back and compares the fused op against both.
+run_mc2_test() {
+    local op_name="$1"
+    local test_csv="$2"
+    local ops_test_path="$3"
+    local world_size="${MC2_WORLD_SIZE:-2}"
+
+    if [[ ! -f "${test_csv}" ]]; then
+        print_warning "Test table not found: ${test_csv}, skipping this test case"
+        return 0
+    fi
+    # MC2 resolves its operator classes through TTK_MC2_OP_REPO
+    # (<op>/tests/assets/impl/operators/), so the plugin .py check that
+    # kernel/aclnn/e2e need does not apply here.
+
+    local testcase_name=$(basename "${test_csv}" .csv)
+    local log_op_dir="${log_path}/${op_name}"
+    mkdir -p "${log_op_dir}"
+    print_msg "Running mc2 test for ${op_name}, table: ${testcase_name}, world_size: ${world_size}"
+
+    # Sweep anything a previous run left behind before this one starts writing.
+    # An MC2 case with a large shape materialises 200 MB+ per tensor, so a single
+    # abandoned run is easily GBs -- enough to evict the pod on a shared node
+    # before this operator gets a chance to finish.
+    if [[ "${MC2_KEEP_BIN_PATH:-0}" != "1" ]]; then
+        rm -rf "${ttk_path}/bin_path" 2>/dev/null || true
+    fi
+
+    cd "${ttk_path}"
+
+    # One pass over the table yields the operator classes to clean up, the row
+    # count that bounds --ti, and the case names the coverage check expects.
+    local table_info
+    table_info=$(python3 - "${test_csv}" <<'PYEOF'
+import sys
+
+from ttk.core_modules.common.testcase.reader import iter_tables
+
+table = next(iter_tables(sys.argv[1]), None)
+if table is None or not table.rows:
+    print("0 ")
+else:
+    titles = [str(c).strip() for c in table.header]
+    if "op_name" not in titles:
+        print("0 ")
+    else:
+        idx = titles.index("op_name")
+        ops = []
+        for row in table.rows:
+            name = row[idx]
+            if name and name not in ops:
+                ops.append(name)
+        lower = [t.lower() for t in titles]
+        case_idx = lower.index("case_name") if "case_name" in lower else -1
+        cases = [row[case_idx] for row in table.rows] if case_idx >= 0 else []
+        print(f"{len(table.rows)} {' '.join(ops)}")
+        print("\x1f".join(cases))
+PYEOF
+)
+    local table_rows="${table_info%% *}"
+    local table_rest="${table_info#* }"
+    local table_ops="${table_rest%%$'\n'*}"
+    local expected_cases="${table_rest#*$'\n'}"
+    if [[ "${table_rows}" == "0" || -z "${table_ops}" ]]; then
+        record_run_failure "${op_name}" "mc2" "${testcase_name}" "${test_csv}" "" "op_name not found in table"
+        return 1
+    fi
+
+    # Clear both the raw verdicts and this run's archive: the raw files are
+    # appended to, and an archive left by an earlier invocation would otherwise be
+    # folded in as if this run had produced it.
+    local verdict_csv="${log_op_dir}/${testcase_name}_result.csv"
+    local raw_archive="${log_op_dir}/${testcase_name}_mc2_verdict.csv"
+    rm -f "${verdict_csv}" "${raw_archive}"
+    local table_op
+    for table_op in ${table_ops}; do
+        rm -f "${ttk_path}/${table_op}_result.csv"
+    done
+
+    # --ti is bounded by the row count rather than a fixed 0-99, so a table that
+    # grows past that bound cannot silently drop its tail and still look green.
+    local ti_range="0-$((table_rows - 1))"
+    if [[ -n "${testcase_filter}" ]]; then
+        # ttk mc2 selects by row index only -- it has no -t/--testcase, unlike the
+        # other pathways. Map the requested names onto indexes instead of
+        # forwarding an argument the CLI would reject.
+        local picked
+        picked=$(MC2_EXPECTED_CASES="${expected_cases}" MC2_FILTER="${testcase_filter}" python3 - <<'PYEOF'
+import os
+
+cases = [c for c in os.environ.get("MC2_EXPECTED_CASES", "").split("\x1f") if c]
+wanted = {n.strip() for n in os.environ.get("MC2_FILTER", "").split(",") if n.strip()}
+print(",".join(str(i) for i, name in enumerate(cases) if name in wanted))
+PYEOF
+)
+        if [[ -z "${picked}" ]]; then
+            record_run_failure "${op_name}" "mc2" "${testcase_name}" "${test_csv}" "" \
+                "no case in the table matches --testcase ${testcase_filter}"
+            return 1
+        fi
+        ti_range="${picked}"
+        # Narrow the expected set too, or every unselected case would be reported
+        # as having produced no verdict.
+        expected_cases=$(MC2_EXPECTED_CASES="${expected_cases}" MC2_FILTER="${testcase_filter}" python3 - <<'PYEOF'
+import os
+
+cases = [c for c in os.environ.get("MC2_EXPECTED_CASES", "").split("\x1f") if c]
+wanted = {n.strip() for n in os.environ.get("MC2_FILTER", "").split(",") if n.strip()}
+print("\x1f".join(name for name in cases if name in wanted))
+PYEOF
+)
+        # Only the selected rows ran, so only their operator classes wrote a
+        # result file. Collecting against the whole table would then fail every
+        # unselected class for a "missing" csv it was never asked to produce.
+        table_ops=$(MC2_TEST_TABLE="${test_csv}" MC2_PICKED="${ti_range}" \
+            python3 - <<'PYEOF'
+import os
+
+from ttk.core_modules.common.testcase.reader import iter_tables
+
+table = next(iter_tables(os.environ["MC2_TEST_TABLE"]), None)
+picked = {int(i) for i in os.environ.get("MC2_PICKED", "").split(",") if i.strip()}
+ops = []
+if table is not None:
+    titles = [str(c).strip() for c in table.header]
+    if "op_name" in titles:
+        idx = titles.index("op_name")
+        for row_no, row in enumerate(table.rows):
+            name = row[idx]
+            if row_no in picked and name and name not in ops:
+                ops.append(name)
+print(" ".join(ops))
+PYEOF
+)
+        if [[ -z "${table_ops}" ]]; then
+            record_run_failure "${op_name}" "mc2" "${testcase_name}" "${test_csv}" "" \
+                "no operator class resolved for --testcase ${testcase_filter}"
+            return 1
+        fi
+    fi
+
+    if budget_exhausted; then
+        print_warning "mc2 ${op_name}: total budget exhausted, skipping ${testcase_name}"
+        record_run_failure "${op_name}" "mc2" "${testcase_name}" "${test_csv}" "" "budget exhausted, case not run"
+        return 1
+    fi
+
+    # Pass 1: CPU golden (no device work)
+    case_timeout_cmd
+    local -a cmd_cpu=("${CASE_TIMEOUT_CMD[@]}" python3 -m ttk mc2 -i "${test_csv}"
+        --sheet test --ti "${ti_range}" --scene one_hccl_cpu --world-size "${world_size}")
+    print_msg "Executing: ${cmd_cpu[*]}"
+    "${cmd_cpu[@]}" > "${log_op_dir}/${testcase_name}_cpu.log" 2>&1
+    local cpu_rc=$?
+    if (( cpu_rc != 0 )); then
+        print_error "mc2 cpu pass failed for ${op_name}, testcase: ${testcase_name}"
+        record_run_failure "${op_name}" "mc2" "${testcase_name}" "${test_csv}" "${cmd_cpu[*]}" "cpu pass failed"
+        dump_run_log "${log_op_dir}/${testcase_name}_cpu.log"
+        return 1
+    fi
+
+    # Ports come from _free_port(); back-to-back passes do not collide, so no
+    # settle delay is needed. Override MC2_PORT_SETTLE_SECONDS if one ever does.
+    if [[ -n "${MC2_PORT_SETTLE_SECONDS:-}" ]]; then
+        sleep "${MC2_PORT_SETTLE_SECONDS}"
+    fi
+
+    if budget_exhausted; then
+        print_warning "mc2 ${op_name}: total budget exhausted before the graph pass"
+        record_run_failure "${op_name}" "mc2" "${testcase_name}" "${test_csv}" "" "budget exhausted before graph pass"
+        return 1
+    fi
+
+    # Pass 2: device leg (reference cascade vs fused op vs CPU golden)
+    case_timeout_cmd
+    local -a cmd_graph=("${CASE_TIMEOUT_CMD[@]}" python3 -m ttk mc2 -i "${test_csv}"
+        --sheet test --ti "${ti_range}" --scene one_hccl_graph --world-size "${world_size}")
+    print_msg "Executing: ${cmd_graph[*]}"
+    "${cmd_graph[@]}" > "${log_op_dir}/${testcase_name}_graph.log" 2>&1
+    local graph_rc=$?
+    if (( graph_rc != 0 )); then
+        print_error "mc2 graph pass failed for ${op_name}, testcase: ${testcase_name}"
+        record_run_failure "${op_name}" "mc2" "${testcase_name}" "${test_csv}" "${cmd_graph[*]}" "graph pass failed"
+        dump_run_log "${log_op_dir}/${testcase_name}_graph.log"
+        return 1
+    fi
+
+    # Each operator class writes its own <op>_result.csv as `case,rank,verdict`.
+    local result_csvs=()
+    for table_op in ${table_ops}; do
+        if [[ ! -f "${ttk_path}/${table_op}_result.csv" ]]; then
+            record_run_failure "${op_name}" "mc2" "${testcase_name}" "${test_csv}" "${cmd_graph[*]}" \
+                "result csv missing for ${table_op}"
+            return 1
+        fi
+        result_csvs+=("${ttk_path}/${table_op}_result.csv")
+    done
+
+    # Fold the per-(case, rank, output) rows into one verdict per case and prove
+    # the run covered what the table asked for. Checking only "some PASS and no
+    # FAIL" stays green when a case never ran or a rank never wrote: with 3 cases
+    # at world_size=2, a single PASS row would look fine. Duplicates are keyed by
+    # output slot as well, since one case legitimately reports several per rank
+    # (output / alltoall_output).
+    local counts
+    counts=$(MC2_EXPECTED_CASES="${expected_cases}" MC2_WORLD_SIZE="${world_size}" \
+        python3 - "${verdict_csv}" "${raw_archive}" "${result_csvs[@]}" <<'PYEOF'
+import csv
+import os
+import sys
+
+out, archive = sys.argv[1], sys.argv[2]
+expected = [c for c in os.environ.get("MC2_EXPECTED_CASES", "").split("\x1f") if c]
+world_size = int(os.environ.get("MC2_WORLD_SIZE") or 0)
+
+order, status, seen = [], {}, {}
+with open(archive, "w", newline="") as handle:
+    writer = csv.writer(handle)
+    writer.writerow(["op_name", "testcase_name", "rank", "output", "verdict"])
+    for raw in sys.argv[3:]:
+        op = raw.rsplit("/", 1)[-1].replace("_result.csv", "")
+        with open(raw, newline="") as src:
+            for row in csv.reader(src):
+                if len(row) < 3:
+                    continue
+                name, verdict = row[0], row[2]
+                slot = row[3] if len(row) > 3 else ""
+                writer.writerow([op, name, row[1], slot, verdict])
+                ok = "PASS" in verdict.upper()
+                key = (name, row[1], slot)
+                seen[key] = seen.get(key, 0) + 1
+                if name not in status:
+                    order.append(name)
+                    status[name] = ok
+                else:
+                    status[name] = status[name] and ok
+
+with open(out, "w", newline="") as handle:
+    writer = csv.writer(handle)
+    writer.writerow(["testcase_name", "precision_status"])
+    for name in order:
+        writer.writerow([name, "PASS" if status[name] else "FAIL"])
+
+passed = sum(1 for name in order if status[name])
+failed = len(order) - passed
+
+def slots_of(name, rank):
+    """Output slots this case reported on one rank."""
+    return {k[2] for k in seen if k[0] == name and k[1] == str(rank)}
+
+missing = [n for n in expected if n not in status]
+
+# A rank is complete only once it reports every slot its peers report. Testing
+# "any slot has a row" would let a case that owes output + alltoall_output pass
+# with both ranks writing output alone.
+short = []
+if world_size:
+    for name in expected:
+        union = set()
+        for r in range(world_size):
+            union |= slots_of(name, r)
+        for slot in (sorted(union) or [""]):
+            for r in range(world_size):
+                if slot not in slots_of(name, r):
+                    short.append(f"{name}#rank{r}" + (f"#{slot}" if slot else ""))
+dups = [f"{n}#rank{r}#{s}" for (n, r, s), c in seen.items() if c > 1]
+
+problems = []
+failed_cases = [n for n in order if not status[n]]
+if failed_cases:
+    problems.append(f"{len(failed_cases)} case(s) failed: {', '.join(failed_cases[:5])}")
+if missing:
+    problems.append(f"{len(missing)} case(s) produced no verdict: {', '.join(missing[:5])}")
+if short:
+    problems.append(f"{len(short)} case/rank pair(s) reported nothing: {', '.join(short[:5])}")
+# A failing case repeats its rows (one write per pass and rank); that follows from
+# the failure rather than being a separate fault worth restating.
+dups = [d for d in dups if d.split("#")[0] not in failed_cases]
+if dups:
+    problems.append(f"{len(dups)} case/rank pair(s) reported more than once: {', '.join(dups[:5])}")
+
+print(f"{passed} {failed} {'coverage-ok' if not problems else 'coverage-broken'} {'; '.join(problems)}")
+PYEOF
+)
+    echo "${verdict_csv}"
+
+    local pass_rows fail_rows coverage coverage_detail
+    read -r pass_rows fail_rows coverage coverage_detail <<< "${counts}"
+    print_msg "mc2 ${op_name}: ${pass_rows} PASS, ${fail_rows} FAIL (${coverage})"
+    # Drop this operator's materialised tensors. bin_path holds the CPU golden and
+    # the per-case inputs copied for the device leg; both are finished with once
+    # the verdict is folded. A full A5 MC2 set writes several GB here, and the
+    # runner node is shared, so leaving it behind eventually evicts the pod with
+    # "low on ephemeral-storage".
+    if [[ "${MC2_KEEP_BIN_PATH:-0}" != "1" ]]; then
+        local keep_op
+        for keep_op in ${table_ops}; do
+            rm -rf "${ttk_path}/bin_path/${keep_op}" 2>/dev/null || true
+        done
+    fi
+
+    local coverage_broken=0
+    if [[ "${coverage}" != "coverage-ok" ]]; then
+        coverage_broken=1
+        print_error "mc2 ${op_name}: ${coverage_detail}"
+    fi
+    if (( fail_rows > 0 )) || (( pass_rows == 0 )) || (( coverage_broken )); then
+        record_run_failure "${op_name}" "mc2" "${testcase_name}" "${test_csv}" "${cmd_graph[*]}" \
+            "precision check failed (${coverage}${coverage_detail:+: ${coverage_detail}})"
+        return 1
+    fi
+    return 0
 }
 
 # Run end-to-end test for an op using ttk e2e mode
@@ -1504,6 +1869,7 @@ run_single_op_test() {
     local kernel_csvs=()
     local aclnn_csvs=()
     local e2e_csvs=()
+    local mc2_csvs=()
     local test_case_array=(${test_cases})
     local result_csv
     local testcase_name
@@ -1517,6 +1883,7 @@ run_single_op_test() {
         ["e2e_d"]="run_e2e_test"
         ["e2e_aclgraph"]="run_e2e_test"
         ["e2e_assets"]="run_assets_test"
+        ["mc2"]="run_mc2_test"
     )
 
     for test_item in "${test_case_array[@]}"; do
@@ -1553,6 +1920,7 @@ run_single_op_test() {
     summarize_op_results "${op_name}" "kernel" "${kernel_csvs[*]}"
     summarize_op_results "${op_name}" "aclnn" "${aclnn_csvs[*]}"
     summarize_op_results "${op_name}" "e2e" "${e2e_csvs[*]}"
+    summarize_op_results "${op_name}" "mc2" "${mc2_csvs[*]}"
 
     # Emit lines in 'op_name:testcase_name:result_csv' format for the caller
     for csv in "${result_csvs[@]}"; do
@@ -1686,6 +2054,10 @@ build_path="${framework_path}/build"
 log_path="${framework_path}/st/log"
 ttk_path="${build_path}/third_party/ops-test-kit"
 
+# MC2 loads its operator classes from this repo, so point TTK at it. Set here
+# rather than in the job so the value tracks the checkout being tested.
+export TTK_MC2_OP_REPO="${TTK_MC2_OP_REPO:-${framework_path}}"
+
 parse_args "$@"
 
 # Normalize pr_filelist to absolute path
@@ -1752,8 +2124,33 @@ else
     ops_list=$(echo "${ops_list}" | tr ';' ',')
 fi
 
+# ST_OP_FILTER narrows the run to one operator while bringing the gate up: the
+# full A5 MC2 set takes minutes per attempt, and a single failing operator is
+# easier to read than thirteen. Unset means no narrowing.
+if [[ -n "${ST_OP_FILTER:-}" && -n "${ops_list}" ]]; then
+    ops_filtered=""
+    for op_candidate in ${ops_list//,/ }; do
+        case "${op_candidate}" in
+            ${ST_OP_FILTER}) ops_filtered="${ops_filtered:+${ops_filtered},}${op_candidate}" ;;
+        esac
+    done
+    # A filter that matches nothing must fail: emptying ops_list would fall
+    # through to "no ops to test" and report the whole run as passed.
+    if [[ -z "${ops_filtered}" ]]; then
+        print_error "ST_OP_FILTER=${ST_OP_FILTER} matched no operator in: ${ops_list}"
+        exit 1
+    fi
+    print_msg "ST_OP_FILTER=${ST_OP_FILTER}: narrowed to ${ops_filtered}"
+    ops_list="${ops_filtered}"
+fi
+
 # Each package only contains its own operators: the mainline distest package has
 # no experimental ops and the experimental package has no mainline ops.
+#
+# MC2 operators ship in the mainline package and run inside the same A5 smoke job
+# as the single-card operators, so they belong to the mainline scope. They are not
+# a scope of their own -- they only need a two-card runner, which the job picks by
+# looking at whether any were selected.
 st_op_scope="${ST_OP_SCOPE:-mainline}"
 if [[ "${st_op_scope}" == "experimental" ]]; then
     st_scope_experimental="yes"

@@ -118,6 +118,9 @@ jobs:
         run: |
           cd ${{ steps.process_checkout.outputs.path }}
           source /usr/local/Ascend/cann/bin/setenv.bash 2>/dev/null || true
+          # Build and install the whl with the same interpreter the ST step uses,
+          # otherwise operators that call cann_ops_transformer.ops cannot import it.
+          source /opt/conda/bin/activate python312
           # custom vendor run package does not ship the cann_ops_transformer whl,
           # so build and install it from source for assets-based e2e cases.
           python3 -m pip install --quiet build || pip3 install --quiet build
@@ -154,7 +157,25 @@ jobs:
           export WORKSPACE=${{ steps.process_checkout.outputs.path }}
           cd ${{ steps.process_checkout.outputs.path }}
           source /usr/local/Ascend/cann/bin/setenv.bash 2>/dev/null || true
-          pip3 install psutil openpyxl en-dtypes
+          # python312 carries a torch/torch_npu pair that matches the operator
+          # code; the default interpreter of this image predates comm_mode.
+          source /opt/conda/bin/activate python312
+          python3 -c "import torch, torch_npu; print('torch', torch.__version__, 'torch_npu', torch_npu.__version__)" || true
+          pip3 install -r requirements.txt
+          pip3 install psutil openpyxl en-dtypes pandas ml_dtypes
+          # mindspeed: three MC2 operator classes import mindspeed.ops.gmm at module scope.
+          if ! python3 -c "import mindspeed" 2>/dev/null; then
+            git clone --depth 1 https://gitcode.com/Ascend/MindSpeed.git /tmp/MindSpeed \
+              && pip3 install --no-deps -e /tmp/MindSpeed \
+              || echo "WARN: mindspeed unavailable"
+          fi
+          # MC2 stages the CPU golden plus per-case inputs under bin_path; a full set
+          # is several GB, and the runner node is shared.
+          cleanup_st_workspace() {
+            rm -rf "${WORKSPACE}/build/third_party/ops-test-kit/bin_path" 2>/dev/null || true
+            rm -rf /tmp/MindSpeed 2>/dev/null || true
+          }
+          trap cleanup_st_workspace EXIT
           bash scripts/ci/ops_st_test.sh --pr_filelist=./pr_filelist.txt --soc_version=ascend950
       -
         name: package_st_results
@@ -178,6 +199,8 @@ jobs:
             ${{ steps.process_checkout.outputs.path }}/st_950_log.tar.gz
           object-prefix: ${{ env.obs_path }}/st_results/cann
     if: "${{ default() }}"
-    runs-on: ['self-hosted', 'npu=1','smoke=501']
+    # MC2 operators need a two-card HCCL domain; asking for two cards for every
+    # run keeps this job simple and leaves room for the single-card operators.
+    runs-on: ['self-hosted', 'npu=2', 'smoke=501']
     container:
       image: ${{ inputs.image_version }}
