@@ -340,7 +340,7 @@ std::tuple<at::Tensor, at::Tensor, at::Tensor, at::Tensor> QuantLightningIndexer
     at::Tensor candidateBlockIndicesOut = candidateEnabled ?
                                               at::empty(candidateShape, query.options().dtype(at::kInt)) :
                                               at::empty({0}, query.options().dtype(at::kInt));
-    at::Tensor candidateBlockLengthOut = candidateEnabled ? at::empty(lengthShape, query.options().dtype(at::kInt)) :
+    at::Tensor candidateBlockLengthOut = candidateEnabled ? at::zeros(lengthShape, query.options().dtype(at::kInt)) :
                                                             at::empty({0}, query.options().dtype(at::kInt));
 
     auto queryWrapper = MakeWrapper(query);
