@@ -140,6 +140,14 @@ __global__ __aicore__ void msa_index_score(GM_ADDR query, GM_ADDR key, GM_ADDR s
 #endif
     (void)attenMask; // host 校验；device 按 sparse_mode 解析 rightDownCausal
     // 950 非量化 PA：S 在 UB、无 K scratch，user workspace 可能为 0。不能因此跳过整个 kernel 流程。
+#if (__CCE_AICORE__ == 310) && MSA_A5_USE_C2UB
+    if constexpr (schMode == MSA_TILING_KEY_MXFP4_WINDOW_TOPK) {
+        // Overlap the first device-only prefix read with tiling fetch.
+        if (actualSeqQlen != nullptr && reinterpret_cast<uint64_t>(actualSeqQlen) % alignof(uint64_t) == 0U) {
+            dc_preload(reinterpret_cast<__gm__ uint64_t*>(actualSeqQlen), 0);
+        }
+    }
+#endif
     GM_ADDR userWs = AscendC::GetUserWorkspace(workspace);
     if (userWs == nullptr) {
         userWs = workspace;
@@ -305,6 +313,11 @@ __global__ __aicore__ void msa_index_score(GM_ADDR query, GM_ADDR key, GM_ADDR s
     } else if constexpr (schMode == MSA_TILING_KEY_FP8_E5M2_BLOCK128_DECODE_TOPK) {
         MSA_INVOKE_KERNEL_FP8_BLOCK128_DECODE(fp8_e5m2_t, true);
 #if MSA_A5_USE_C2UB
+    } else if constexpr (schMode == MSA_TILING_KEY_MXFP4_WINDOW_TOPK) {
+        MsaMxFp4Kernel<true> op;
+        op.Init(query, key, blockTable, queryScale, keyScale, actualSeqQlen, actualSeqKlen, startLoc, score, userWs,
+                tilingData, sparseIndices, sparseValues, sparseCount);
+        op.ProcessWindowTopk();
     } else if constexpr (schMode == MSA_TILING_KEY_MXFP4_GROUPED_TOPK) {
         MsaMxFp4Kernel<true> op;
         op.Init(query, key, blockTable, queryScale, keyScale, actualSeqQlen, actualSeqKlen, startLoc, score, userWs,

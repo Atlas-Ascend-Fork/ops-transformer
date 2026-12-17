@@ -36,6 +36,30 @@ constexpr AscendC::Reg::CastTrait kMxScoreHalfToFloat = {AscendC::Reg::RegLayout
                                                          AscendC::Reg::MaskMergeMode::ZEROING,
                                                          AscendC::RoundMode::UNKNOWN};
 
+// Right-down causal rows reveal one extra key per row. Non-causal rows share one length.
+template <bool CAUSAL>
+__simd_vf__ inline void MxMaskPageVf(__ubuf__ half* src, uint32_t stride, uint16_t hidden, uint16_t rows,
+                                     uint32_t first, half fill)
+{
+    using namespace AscendC;
+    Reg::RegTensor<half> values;
+    Reg::RegTensor<half> unused;
+    Reg::Duplicate(unused, fill);
+    auto all = Reg::CreateMask<half, Reg::MaskPattern::ALL>();
+    for (uint16_t row = 0; row < hidden; ++row) {
+        Reg::StoreAlign(src + row * stride, unused, all);
+    }
+    src += hidden * stride;
+    for (uint16_t row = 0; row < rows; ++row) {
+        uint32_t valid = first + (CAUSAL ? row : 0U);
+        auto live = Reg::UpdateMask<half>(valid);
+        auto* page = src + row * stride;
+        Reg::LoadAlign(values, page);
+        Reg::Select(values, values, unused, live);
+        Reg::StoreAlign(page, values, all);
+    }
+}
+
 // One page reduction stays in registers until the final FP32 stage scatter.
 // Scatter uses element indices (u32 for FP32); only lane zero is written.
 template <bool LEGACY_ADDS>
@@ -117,7 +141,15 @@ __simd_vf__ inline void MxScatterFallbackColumnsVf(__ubuf__ half* src, __ubuf__ 
 
 // Full-stile reduction: half maxima remain in registers. RegLayout::ZERO
 // consumes the LOW half of each32-bit lane, so page maxima occupy half0/2/4/6.
-template <uint32_t PAGES, bool SHORT_DECODE = false, bool REORDER = false>
+template <uint32_t PAGES>
+__simd_callee__ inline void StoreMxPageMax(__ubuf__ float* rowOut, AscendC::Reg::RegTensor<float>& fp32)
+{
+    AscendC::Reg::UnalignRegForStore store;
+    AscendC::Reg::StoreUnAlign<float, AscendC::Reg::PostLiteral::POST_MODE_UPDATE>(rowOut, fp32, store, PAGES);
+    AscendC::Reg::StoreUnAlignPost(rowOut, store, 0);
+}
+
+template <uint32_t PAGES, bool SHORT_DECODE = false, bool REORDER = false, bool DIRECT_STORE = false>
 __simd_vf__ inline void MxBatchPageMaxToStageVf(__ubuf__ half* src, __ubuf__ float* dst, uint32_t rows,
                                                 uint32_t srcRowStride, uint32_t stageStride, uint32_t swaps = 0U)
 {
@@ -176,10 +208,9 @@ __simd_vf__ inline void MxBatchPageMaxToStageVf(__ubuf__ half* src, __ubuf__ flo
         AscendC::Reg::Cast<float, half, kMxScoreHalfToFloat>(fp32, packed, outMask);
         if constexpr (SHORT_DECODE) {
             AscendC::Reg::Adds(fp32, fp32, 0.0F, outMask);
-            __ubuf__ float* rowOut = dst + row * stageStride;
-            AscendC::Reg::UnalignRegForStore store;
-            AscendC::Reg::StoreUnAlign<float, AscendC::Reg::PostLiteral::POST_MODE_UPDATE>(rowOut, fp32, store, PAGES);
-            AscendC::Reg::StoreUnAlignPost(rowOut, store, 0);
+        }
+        if constexpr (SHORT_DECODE || DIRECT_STORE) {
+            StoreMxPageMax<PAGES>(dst + row * stageStride, fp32);
         } else {
             AscendC::Reg::Scatter(dst + row * stageStride, fp32, indices, outMask);
         }
@@ -360,18 +391,27 @@ __simd_vf__ inline void StageBlockScoresHalfVf(__ubuf__ half* dst, __ubuf__ floa
 /// FP32_MAX：fp16/bf16 块长 16 的两级 max 直接在 FP32 点积上做。
 template <bool IS_QUANT, bool IS_BLOCK16 = false, bool FP32_MAX = false, bool ENABLE_TOPK = false,
           bool IS_MXFP4 = false, bool MX_FUSED_STAGE = false, bool SHORT_DECODE_STAGE = false,
-          bool FP8_FP32_PAGE = false>
+          bool FP8_FP32_PAGE = false, uint32_t TILE_ROWS = MSA_ROW_TILE_M>
 class MsaSegRowMaxEpilogue {
 public:
     using ArchTag = Catlass::Arch::AtlasA5;
     // S workspace 元素类型：非量化 fp16，int8 fp32。
     using ElementS = std::conditional_t<IS_QUANT, float, half>;
+    static constexpr uint32_t ROW_PARITY_MASK = 1U;
+    static constexpr bool MATCH_PREFILL_ZERO =
+        IS_MXFP4 && ENABLE_TOPK && MX_FUSED_STAGE && !IS_BLOCK16 && TILE_ROWS * 2U == MSA_ROW_TILE_M;
+    // Prefill can use the direct VF and strided stores even for a single aligned Cube row group.
+    static constexpr bool DIRECT_PREFILL = MSA_PACKED_PREFILL && MATCH_PREFILL_ZERO;
+    static constexpr bool WINDOW_STAGE = IS_MXFP4 && ENABLE_TOPK && TILE_ROWS == 2U * MSA_M_ALIGN;
+    static constexpr bool OFFSET_STAGE = SHORT_DECODE_STAGE || DIRECT_PREFILL || WINDOW_STAGE;
+    static constexpr uint32_t DIRECT_STAGE_MIN_ROWS = DIRECT_PREFILL ? MSA_M_ALIGN / MSA_AIV_PER_AIC : 32U;
 
     // score 暂存容量：1 AIC : 2 AIV 下每个 subcore 最多拿到半个 M-tile 的行。
     // 单窗 MSA_STAGE_BLOCKS 列（= 每行 1KB）；更宽的 score 末维按窗滑动 flush。
     static constexpr uint32_t MSA_STAGE_ROWS = MSA_ROW_TILE_M / MSA_AIV_PER_AIC;
     // nWin=4 一组 32 个块，256 列仍然盖得住。
-    static constexpr uint32_t MSA_STAGE_BLOCKS = FP8_FP32_PAGE ? 128U : 256U;
+    static constexpr uint32_t STAGE_SLOTS = DIRECT_PREFILL ? 2U : 1U;
+    static constexpr uint32_t MSA_STAGE_BLOCKS = FP8_FP32_PAGE ? 128U : 256U / STAGE_SLOTS;
     static_assert(MSA_STAGE_BLOCKS % MSA_BLOCKS_PER_STILE == 0, "stage window must hold whole S-tiles");
     static_assert(!IS_BLOCK16 || MSA_STAGE_BLOCKS >= MSA_BLOCKS_PER_STILE * MSA_BLOCK16_MAX_WIN_GROUP,
                   "stage must hold one block16 win-group");
@@ -421,7 +461,7 @@ public:
     static constexpr uint32_t UB_OFF_S16 = UB_OFF_S;
     static constexpr uint32_t UB_SIZE_S16 = MSA_ROWS_PER_PASS * MSA_BLOCKS_PER_STILE * MSA_BLOCK_SIZE * sizeof(half);
     static constexpr uint32_t S16_STAGES = 2;
-    static constexpr uint32_t UB_END_STAGE = UB_OFF_STAGE + UB_SIZE_STAGE;
+    static constexpr uint32_t UB_END_STAGE = UB_OFF_STAGE + STAGE_SLOTS * UB_SIZE_STAGE;
     static constexpr uint32_t UB_TOTAL = UB_END_STAGE;
     static_assert(UB_TOTAL <= ArchTag::UB_SIZE, "MsaSegRowMaxEpilogue UB out of bounds");
     static_assert(UB_OFF_S16 + S16_STAGES * UB_SIZE_S16 <= UB_OFF_T64, "S16 ping-pong overlaps T64");
@@ -496,6 +536,9 @@ public:
         ubDeqScale_ = resource.ubBuf.template GetBufferByByte<float>(UB_OFF_DEQ);
         ubRed16_ = resource.ubBuf.template GetBufferByByte<half>(UB_OFF_RED16);
         ubStage_ = resource.ubBuf.template GetBufferByByte<float>(UB_OFF_STAGE);
+        if constexpr (DIRECT_PREFILL) {
+            prefillStages_ = ubStage_;
+        }
         ubStageHalf_ = ubStage_.template ReinterpretCast<half>();
         // UB 指针就绪后再算。块长 16：D^{-0.5} * log2(e)，sqrt / ln 都走 AscendC。
         if constexpr (IS_BLOCK16) {
@@ -537,6 +580,17 @@ public:
         AscendC::WaitFlag<AscendC::HardEvent::V_S>(EVENT_ID0);
         const float log2e = ubRowMax_.GetValue(0);
         scoreScale_ = invRoot * log2e;
+    }
+
+    // Cap only the terminal score write. Keep the original physical row stride.
+    __aicore__ inline void ReserveDecodeRows(uint32_t rows)
+    {
+        ubStage_ = ubStage_[rows * MSA_STAGE_BLOCKS];
+    }
+
+    __aicore__ inline void LimitPrefillWrite(uint32_t readCols)
+    {
+        writeHi_ = MsaMinU32(writeHi_, readCols);
     }
 
     /// 进入一个新任务（M-tile）：确定本 subcore 负责的行区间并复位 score 暂存窗口。
@@ -605,8 +659,14 @@ public:
         stageBlkBase_ = 0;
         stageBlkEnd_ = 0;
         rowInReqBase_ = task.mStart + mOff_;
+        if constexpr (MATCH_PREFILL_ZERO) {
+            SetPrefillZeroRanges(task);
+        }
         tokenBase0_ = task.cuQStart;
         writeLo_ = task.sBlkBegin;
+        if constexpr (DIRECT_PREFILL) {
+            fullStageEnd_ = MsaMinU32(task.sBlkEnd, task.fullEndBlk);
+        }
         writeHi_ = task.writeTailFill ? strideOutToken_ : task.sBlkEnd;
         if constexpr (MSA_A5_USE_C2UB) {
             // 禁止 4B DataCopyPad：MTE3 会按 32B 写出，把后面的 fill 槽写成 0。
@@ -616,7 +676,7 @@ public:
             stageOn_ = (stageRows_ > 0U) && (stageRows_ <= MSA_STAGE_ROWS);
             if (stageOn_) {
                 // Earlier windows have no output columns owned by this score task.
-                const uint32_t firstWindow = SHORT_DECODE_STAGE ? writeLo_ - writeLo_ % MSA_STAGE_BLOCKS : 0U;
+                const uint32_t firstWindow = OFFSET_STAGE ? writeLo_ - writeLo_ % MSA_STAGE_BLOCKS : 0U;
                 OpenStageWindow(firstWindow);
             }
         } else if constexpr (!IS_QUANT) {
@@ -630,6 +690,11 @@ public:
     __aicore__ inline void EndTask()
     {
         FlushStageToStrideEnd();
+        if constexpr (DIRECT_PREFILL) {
+            for (uint32_t slot = 0U; slot < STAGE_SLOTS; ++slot) {
+                WaitPrefillStage(slot);
+            }
+        }
         if constexpr (!MSA_A5_USE_C2UB && !IS_QUANT) {
             AscendC::WaitFlag<AscendC::HardEvent::V_MTE2>(EVENT_ID0);
             AscendC::WaitFlag<AscendC::HardEvent::V_MTE2>(EVENT_ID1);
@@ -692,11 +757,81 @@ public:
         stageBlkEnd_ = blkBase + MSA_BLOCKS_PER_STILE;
     }
 
+    // One AIV owns one complete Q tile. Reduce four full pages from its wide ping.
+    __aicore__ inline void StageQueryPair(const AscendC::LocalTensor<half>& input, const MsaTask& task, uint32_t blk)
+    {
+#if !defined(__DAV_C310_CUBE__) && !defined(__DAV_310R6_CUBE__)
+        constexpr uint32_t pages = 4U;
+        AdvanceStageWindow(blk);
+        auto* src = reinterpret_cast<__ubuf__ half*>(input.GetPhyAddr());
+        auto* dst = reinterpret_cast<__ubuf__ float*>(ubStage_.GetPhyAddr()) + blk - stageBlkBase_;
+        if (blk + pages > task.fullEndBlk || blk + pages > task.sBlkEnd) {
+            const uint32_t valid = MsaMinU32(pages, task.sBlkEnd - blk);
+            const uint32_t stride = valid * MSA_BLOCK_SIZE;
+            for (uint32_t i = 0U; i < valid; ++i) {
+                ApplyMaskPageHalf(task, blk + i, input, stride, i * MSA_BLOCK_SIZE);
+            }
+            MxReducePagesToStageVf<false>(src, dst, TILE_ROWS, valid, MSA_STAGE_BLOCKS, stride);
+            AscendC::PipeBarrier<PIPE_V>();
+            return;
+        }
+        MxBatchPageMaxToStageVf<pages, false, false, true>(src, dst, TILE_ROWS, pages * MSA_BLOCK_SIZE,
+                                                           MSA_STAGE_BLOCKS);
+        AscendC::PipeBarrier<PIPE_V>();
+#endif
+    }
+
     /// C_to_UB：非量化 ping 已是 packed [mSub,128] fp16（两次单目标 F322F16）；
     /// int8 仍为两块 [mSub,64] fp32 panel，64 宽密排 WRM 后 Max。
+#if !defined(__DAV_C310_CUBE__) && !defined(__DAV_310R6_CUBE__)
+    __aicore__ inline void ReduceDirectPages(uint32_t ping, uint32_t blk, uint32_t nPages)
+    {
+        AdvanceStageWindow(blk);
+        auto page = ubSPing_[ping].template ReinterpretCast<half>();
+        auto* src = reinterpret_cast<__ubuf__ half*>(page.GetPhyAddr());
+        auto* dst = reinterpret_cast<__ubuf__ float*>(ubStage_.GetPhyAddr()) + blk - stageBlkBase_;
+        if (nPages == 4U) {
+            MxBatchPageMaxToStageVf<4U, false, false, DIRECT_PREFILL>(src, dst, mSub_, nPages * MSA_BLOCK_SIZE,
+                                                                      MSA_STAGE_BLOCKS);
+        } else if (nPages == 2U) {
+            MxBatchPageMaxToStageVf<2U, false, false, DIRECT_PREFILL>(src, dst, mSub_, nPages * MSA_BLOCK_SIZE,
+                                                                      MSA_STAGE_BLOCKS);
+        } else {
+            MxReducePagesToStageVf<false>(src, dst, mSub_, nPages, MSA_STAGE_BLOCKS, nPages * MSA_BLOCK_SIZE);
+        }
+        AscendC::PipeBarrier<PIPE_V>();
+    }
+#endif
+
     __aicore__ inline uint32_t TryMxDirectStage(uint32_t ping, const MsaTask& task, uint32_t blk, uint32_t nPages)
     {
 #if !defined(__DAV_C310_CUBE__) && !defined(__DAV_310R6_CUBE__)
+        if constexpr (WINDOW_STAGE) {
+            constexpr uint32_t pages = MSA_BLOCKS_PER_STILE;
+            constexpr uint32_t halfPages = pages / 2U;
+            AdvanceStageWindow(blk);
+            auto page = ubSPing_[ping].template ReinterpretCast<half>();
+            auto* src = reinterpret_cast<__ubuf__ half*>(page.GetPhyAddr());
+            auto* dst = reinterpret_cast<__ubuf__ float*>(ubStage_.GetPhyAddr()) + blk - stageBlkBase_;
+            const uint32_t stride = nPages * MSA_BLOCK_SIZE;
+            if (blk + nPages > task.fullEndBlk) {
+                const uint32_t valid = static_cast<uint32_t>(task.kvLen) % MSA_BLOCK_SIZE;
+                MxMaskPageVf<false>(src + stride - MSA_BLOCK_SIZE, stride, 0U, static_cast<uint16_t>(mSub_), valid,
+                                    FILL_VALUE_H);
+                AscendC::PipeBarrier<PIPE_V>();
+            }
+            if (nPages == pages && (mSub_ & ROW_PARITY_MASK) == 0U) {
+                constexpr uint32_t cols = pages * MSA_BLOCK_SIZE;
+                MxBatchPageMaxToStageVf<halfPages, false, false, true>(src, dst, mSub_, cols, MSA_STAGE_BLOCKS);
+                MxBatchPageMaxToStageVf<halfPages, false, false, true>(src + halfPages * MSA_BLOCK_SIZE,
+                                                                       dst + halfPages, mSub_, cols, MSA_STAGE_BLOCKS);
+            } else {
+                // Match the signed-zero behavior of the incomplete stage and odd-row fallback.
+                MxReducePagesToStageVf<true>(src, dst, mSub_, nPages, MSA_STAGE_BLOCKS, stride);
+            }
+            AscendC::PipeBarrier<PIPE_V>();
+            return nPages;
+        }
         if constexpr (SHORT_DECODE_STAGE) {
             constexpr uint32_t halfWindowPages = MSA_MXFP4_DECODE_HALF_WINDOW_PAGES;
             const uint32_t base = blk - blk % MSA_BLOCKS_PER_STILE;
@@ -729,29 +864,33 @@ public:
             // Original R27 whole-stile route is isolated before all partial
             // ownership reads/writes. Every group, including singleton PA runs,
             // takes this route for the whole stile, so no fallback can overwrite it.
-            if (stageOn_ && mSub_ >= 32U && stageRows_ == mSub_ && nPages != 0U &&
+            if (stageOn_ && mSub_ >= DIRECT_STAGE_MIN_ROWS && stageRows_ == mSub_ && nPages != 0U &&
                 nPages <= MSA_BLOCKS_PER_STILE - blk % MSA_BLOCKS_PER_STILE && task.initBlocks == 0U &&
                 task.localBlocks == 0U && stileEnd <= task.fullEndBlk && stileEnd <= task.visibleEndBlk &&
                 stileEnd <= task.sBlkEnd) {
-                AdvanceStageWindow(blk);
-                auto page = ubSPing_[ping].template ReinterpretCast<half>();
-                auto* src = reinterpret_cast<__ubuf__ half*>(page.GetPhyAddr());
-                auto* dst = reinterpret_cast<__ubuf__ float*>(ubStage_.GetPhyAddr()) + blk - stageBlkBase_;
-                if (nPages == 4U) {
-                    MxBatchPageMaxToStageVf<4U>(src, dst, mSub_, nPages * MSA_BLOCK_SIZE, MSA_STAGE_BLOCKS);
-                } else if (nPages == 2U) {
-                    MxBatchPageMaxToStageVf<2U>(src, dst, mSub_, nPages * MSA_BLOCK_SIZE, MSA_STAGE_BLOCKS);
-                } else {
-                    MxReducePagesToStageVf<false>(src, dst, mSub_, nPages, MSA_STAGE_BLOCKS, nPages * MSA_BLOCK_SIZE);
-                }
-                AscendC::PipeBarrier<PIPE_V>();
+                ReduceDirectPages(ping, blk, nPages);
                 return nPages;
+            }
+            if constexpr (DIRECT_PREFILL) {
+                // Reduce the visible part of the last group directly into its stage.
+                // The row is read back with a per-query limit and signed-zero correction.
+                if (stageOn_ && mSub_ > 0U && stageRows_ == mSub_ && nPages != 0U && nPages <= stileEnd - blk &&
+                    blk + nPages <= task.visibleEndBlk && blk + nPages <= task.sBlkEnd && task.initBlocks == 0U &&
+                    task.localBlocks == 0U && numQHeads_ == 1U && task.sparseMode == MSA_SPARSE_MODE_RIGHT_DOWN &&
+                    compressFactor_ == 1U && task.kvLen >= task.qLen) {
+                    auto page = ubSPing_[ping].template ReinterpretCast<half>();
+                    for (uint32_t col = 0U; col < nPages; ++col) {
+                        ApplyMaskPageHalf(task, blk + col, page, nPages * MSA_BLOCK_SIZE, col * MSA_BLOCK_SIZE);
+                    }
+                    ReduceDirectPages(ping, blk, nPages);
+                    return nPages;
+                }
             }
             if (mxDirectStileBase_ != stileBase) {
                 mxDirectStileBase_ = stileBase;
                 mxDirectColumnMask_ = 0U;
             }
-            if (!stageOn_ || mSub_ < 32U || stageRows_ != mSub_ || nPages == 0U ||
+            if (!stageOn_ || mSub_ < DIRECT_STAGE_MIN_ROWS || stageRows_ != mSub_ || nPages == 0U ||
                 nPages > MSA_BLOCKS_PER_STILE - blk % MSA_BLOCKS_PER_STILE || task.initBlocks != 0U ||
                 task.localBlocks != 0U || stileBase < task.sBlkBegin) {
                 return 0U;
@@ -767,7 +906,8 @@ public:
             auto page = ubSPing_[ping].template ReinterpretCast<half>();
             auto* src = reinterpret_cast<__ubuf__ half*>(page.GetPhyAddr());
             auto* dst = reinterpret_cast<__ubuf__ float*>(ubStage_.GetPhyAddr()) + blk - stageBlkBase_;
-            if (stileEnd > task.visibleEndBlk || stileEnd > task.sBlkEnd || (mSub_ & 1U) != 0U) {
+            if (!MATCH_PREFILL_ZERO &&
+                (stileEnd > task.visibleEndBlk || stileEnd > task.sBlkEnd || (mSub_ & ROW_PARITY_MASK) != 0U)) {
                 MxReducePagesToStageVf<true>(src, dst, mSub_, directPages, MSA_STAGE_BLOCKS, nPages * MSA_BLOCK_SIZE);
             } else {
                 MxReducePagesToStageVf<false>(src, dst, mSub_, directPages, MSA_STAGE_BLOCKS, nPages * MSA_BLOCK_SIZE);
@@ -1940,6 +2080,11 @@ private:
                                  static_cast<int32_t>(MSA_BLOCKS_PER_STILE), static_cast<uint8_t>(rows),
                                  AscendC::UnaryRepeatParams(1, 1, MSA_STAGE_BLOCKS / MSA_FP32_PER_BLOCK,
                                                             MSA_BLOCKS_PER_STILE / MSA_FP32_PER_BLOCK));
+        } else if constexpr (MATCH_PREFILL_ZERO) {
+            // Keep the original sign until we know whether the 128-row tile added zero.
+            AscendC::Copy(ubStage_[stageRow * MSA_STAGE_BLOCKS + colOff], ubRowMax_,
+                          static_cast<uint64_t>(MSA_BLOCKS_PER_STILE), static_cast<uint8_t>(rows),
+                          {1, 1, MSA_STAGE_BLOCKS / MSA_FP32_PER_BLOCK, MSA_BLOCKS_PER_STILE / MSA_FP32_PER_BLOCK});
         } else {
             const uint32_t stageWidth = StageWidth();
             AscendC::Adds<float>(ubStage_[stageRow * stageWidth + colOff], ubRowMax_, 0.0F,
@@ -1951,11 +2096,31 @@ private:
     }
 
     /// 打开以 base 为起点的 score 暂存窗口，整窗先填 -inf。
+    __aicore__ inline void WaitPrefillStage(uint32_t slot)
+    {
+        if ((pendingStages_ & (1U << slot)) != 0U) {
+            AscendC::WaitFlag<AscendC::HardEvent::MTE3_V>(EVENT_ID3 + slot);
+            pendingStages_ &= ~(1U << slot);
+        }
+    }
+
     __aicore__ inline void OpenStageWindow(uint32_t base)
     {
         const uint32_t stageWidth = StageWidth();
+        if constexpr (DIRECT_PREFILL) {
+            const uint32_t slot = base / MSA_STAGE_BLOCKS % STAGE_SLOTS;
+            WaitPrefillStage(slot);
+            ubStage_ = prefillStages_[slot * MSA_STAGE_ROWS * MSA_STAGE_BLOCKS];
+        }
         stageBlkBase_ = base;
         stageBlkEnd_ = MsaMinU32(base + stageWidth, strideOutToken_);
+        if constexpr (DIRECT_PREFILL) {
+            // This task writes every visible column in every row. Preserve the
+            // regular fill on partial or masked windows, including the final tile.
+            if (base >= writeLo_ && stageBlkEnd_ <= fullStageEnd_ && stageBlkEnd_ - base == stageWidth) {
+                return;
+            }
+        }
         if (fusedHalfStage_) {
             AscendC::Duplicate(ubStageHalf_, static_cast<half>(-__builtin_inff()), stageRows_ * MSA_STAGE_BLOCKS);
         } else {
@@ -1996,10 +2161,67 @@ private:
             FlushBlock16Stage();
             return;
         }
-        if ((rowInReqBase_ - mOff_) % MSA_ROW_TILE_M == 0U) {
+        if ((rowInReqBase_ - mOff_) % TILE_ROWS == 0U) {
             FlushStageRows<false>();
         } else {
             FlushStageRows<true>();
+        }
+    }
+
+    // The original block128 epilogue copied scores with Adds(+0) only for an
+    // odd-sized AIV group or a partial eight-page window. Radix TopK observes the zero sign.
+    __aicore__ inline void SetPrefillZeroRanges(const MsaTask& task)
+    {
+        prefillOddRow_ = ~0U;
+        prefillPartialCol_ = ~0U;
+        if (task.mActual == 0U) {
+            return;
+        }
+        const uint32_t last = task.mStart + task.mActual - 1U;
+        const uint32_t begin = last - last % MSA_ROW_TILE_M;
+        const uint32_t rows = MsaMinU32(MSA_ROW_TILE_M, static_cast<uint32_t>(task.qLen) - begin);
+        // A short noninitial tail borrows rows and becomes an even 16-row task.
+        if ((rows & ROW_PARITY_MASK) != 0U && (begin == 0U || rows >= MSA_M_ALIGN)) {
+            uint32_t split;
+            uint32_t other;
+            MsaC2UbHalfSplit(rows, split, other);
+            prefillOddRow_ = rows == 1U ? begin : begin + split;
+        }
+        const int32_t visible = VisibleKeyEnd(task, static_cast<int32_t>(begin + rows - 1U));
+        const uint32_t blocks = MsaMinU32(MsaCeilDiv(static_cast<uint32_t>(visible), MSA_BLOCK_SIZE),
+                                          MsaMinU32(maxBlocksPerBatch_, tableWidth_));
+        if (blocks % MSA_BLOCKS_PER_STILE != 0U) {
+            prefillPartialCol_ = blocks - blocks % MSA_BLOCKS_PER_STILE;
+        }
+    }
+
+    __aicore__ inline void AddPrefillZero(uint32_t row, uint32_t rows, uint32_t col, uint32_t end)
+    {
+        constexpr uint8_t blockStride = MSA_STAGE_BLOCKS / MSA_FP32_PER_BLOCK;
+        for (; col < end; col += MSA_FP32_PER_REPEAT) {
+            auto values = ubStage_[row * MSA_STAGE_BLOCKS + col - stageBlkBase_];
+            AscendC::Adds<float>(values, values, 0.0F, static_cast<uint64_t>(MsaMinU32(end - col, MSA_FP32_PER_REPEAT)),
+                                 static_cast<uint8_t>(rows),
+                                 AscendC::UnaryRepeatParams(1, 1, blockStride, blockStride));
+        }
+    }
+
+    __aicore__ inline void MatchPrefillZero(uint32_t firstRow, uint32_t lo, uint32_t hi)
+    {
+        const uint32_t evenRows = prefillOddRow_ > rowInReqBase_ ? prefillOddRow_ - rowInReqBase_ : 0U;
+        const uint32_t split = MsaMaxU32(firstRow, MsaMinU32(stageRows_, evenRows));
+        const bool odd = split < stageRows_;
+        const bool partial =
+            firstRow < split && prefillPartialCol_ < hi && lo < prefillPartialCol_ + MSA_BLOCKS_PER_STILE;
+        if (odd) {
+            AddPrefillZero(split, stageRows_ - split, lo, hi);
+        }
+        if (partial) {
+            AddPrefillZero(firstRow, split - firstRow, MsaMaxU32(lo, prefillPartialCol_),
+                           MsaMinU32(hi, prefillPartialCol_ + MSA_BLOCKS_PER_STILE));
+        }
+        if (odd || partial) {
+            AscendC::PipeBarrier<PIPE_V>();
         }
     }
 
@@ -2021,18 +2243,26 @@ private:
         // Keep those rows for Cube, but leave their score writes to the previous task.
         uint32_t firstRow = 0U;
         if constexpr (TRIM_BORROWED_ROWS) {
-            const uint32_t writeStart = MsaCeilDiv(rowInReqBase_ - mOff_, MSA_ROW_TILE_M) * MSA_ROW_TILE_M;
+            const uint32_t writeStart = MsaCeilDiv(rowInReqBase_ - mOff_, TILE_ROWS) * TILE_ROWS;
             firstRow = writeStart > rowInReqBase_ ? MsaMinU32(mSub_, writeStart - rowInReqBase_) : 0U;
             if (firstRow >= mSub_) {
                 return;
             }
+        }
+        if constexpr (MATCH_PREFILL_ZERO) {
+            MatchPrefillZero(firstRow, lo, hi);
         }
         if constexpr (MSA_A5_USE_C2UB && !FP8_FP32_PAGE) {
             // Both row masking and FP16 overflow can leave -inf in stage.
             const uint32_t firstStageRow = firstRow;
             const uint32_t rows = stageRows_ - firstStageRow;
             auto dst = ubStage_[firstStageRow * MSA_STAGE_BLOCKS + ubOff];
-            if (count == MSA_STAGE_BLOCKS) {
+            if constexpr (DIRECT_PREFILL) {
+                // Each row owns a full, initialized UB stage. Clamp in a single
+                // contiguous pass. The GM transfer still honors lo, hi and firstRow.
+                auto stage = ubStage_[firstStageRow * MSA_STAGE_BLOCKS];
+                AscendC::Maxs<float>(stage, stage, MSA_FILL_VALUE, static_cast<int32_t>(rows * MSA_STAGE_BLOCKS));
+            } else if (count == MSA_STAGE_BLOCKS) {
                 AscendC::Maxs<float>(dst, dst, MSA_FILL_VALUE, static_cast<int32_t>(rows * count));
             } else {
                 constexpr uint16_t rowStride = MSA_STAGE_BLOCKS / MSA_FP32_PER_BLOCK;
@@ -2048,12 +2278,31 @@ private:
         // Flush 只需 V→MTE3 同步；PIPE_ALL 在消融中无收益且偏重，已去掉。
         AscendC::SetFlag<AscendC::HardEvent::V_MTE3>(EVENT_ID0);
         AscendC::WaitFlag<AscendC::HardEvent::V_MTE3>(EVENT_ID0);
+        if constexpr (WINDOW_STAGE) {
+            // Window TopK reads the private score buffer in token-major order.
+            // A single strided transfer writes all heads, even on partial rows.
+            if (strideOutToken_ <= MSA_MXFP4_RANK_PAGES) {
+                static_assert(MSA_BLOCKS_PER_STILE % MSA_FP32_PER_BLOCK == 0U);
+                static_assert(MSA_SCORE_STRIDE_ALIGN % MSA_FP32_PER_BLOCK == 0U);
+                const uint64_t row = static_cast<uint64_t>(tokenBase0_) * numQHeads_ + rowInReqBase_ + firstRow;
+                const AscendC::DataCopyParams copy(
+                    static_cast<uint16_t>(mSub_ - firstRow), static_cast<uint16_t>(count / MSA_FP32_PER_BLOCK),
+                    static_cast<uint16_t>((stageWidth - count) / MSA_FP32_PER_BLOCK),
+                    static_cast<uint16_t>((strideOutToken_ - count) / MSA_FP32_PER_BLOCK));
+                AscendC::DataCopy(gScore_[row * strideOutToken_ + lo], ubStage_[firstRow * stageWidth + ubOff], copy);
+                AscendC::SetFlag<AscendC::HardEvent::MTE3_V>(EVENT_ID0);
+                AscendC::WaitFlag<AscendC::HardEvent::MTE3_V>(EVENT_ID0);
+                return;
+            }
+        }
         uint32_t tOff = (rowInReqBase_ + firstRow) / numQHeads_;
         uint64_t tokenBase = static_cast<uint64_t>(tokenBase0_ + tOff) * strideOutToken_ + lo;
         uint32_t h = rowInReqBase_ + firstRow - tOff * numQHeads_;
         bool grouped = false;
-        if constexpr ((IS_MXFP4 && MX_FUSED_STAGE) || FP8_FP32_PAGE) {
-            if (firstRow == 0U && mSub_ >= 32U && mSub_ > numQHeads_) {
+        if constexpr ((IS_MXFP4 && (MX_FUSED_STAGE || ENABLE_TOPK)) || FP8_FP32_PAGE) {
+            constexpr bool multiHead = WINDOW_STAGE;
+            if (firstRow == 0U && (multiHead || mSub_ >= DIRECT_STAGE_MIN_ROWS) && mSub_ > numQHeads_ &&
+                (multiHead || MX_FUSED_STAGE || FP8_FP32_PAGE)) {
                 const uint64_t srcStep = static_cast<uint64_t>(numQHeads_) * stageWidth;
                 const uint64_t srcGap = (srcStep - count) / MSA_FP32_PER_BLOCK;
                 const uint64_t dstGap = (strideOutToken_ - count) / MSA_FP32_PER_BLOCK;
@@ -2084,8 +2333,14 @@ private:
                 }
             }
         }
-        AscendC::SetFlag<AscendC::HardEvent::MTE3_V>(EVENT_ID0);
-        AscendC::WaitFlag<AscendC::HardEvent::MTE3_V>(EVENT_ID0);
+        if constexpr (DIRECT_PREFILL) {
+            const uint32_t slot = stageBlkBase_ / MSA_STAGE_BLOCKS % STAGE_SLOTS;
+            AscendC::SetFlag<AscendC::HardEvent::MTE3_V>(EVENT_ID3 + slot);
+            pendingStages_ |= 1U << slot;
+        } else {
+            AscendC::SetFlag<AscendC::HardEvent::MTE3_V>(EVENT_ID0);
+            AscendC::WaitFlag<AscendC::HardEvent::MTE3_V>(EVENT_ID0);
+        }
     }
 
     __aicore__ inline void FlushBlock16Stage()
@@ -2644,6 +2899,28 @@ private:
         }
         // Reuse one causal tail mask for the contiguous head rows of a query.
         if constexpr (IS_MXFP4 && MX_FUSED_STAGE && !IS_BLOCK16 && !IS_QUANT) {
+#if !defined(__DAV_C310_CUBE__) && !defined(__DAV_310R6_CUBE__)
+            if constexpr (DIRECT_PREFILL) {
+                if (numQHeads_ == 1U && task.sparseMode == MSA_SPARSE_MODE_RIGHT_DOWN && compressFactor_ == 1U &&
+                    task.kvLen >= task.qLen && mSub_ > 0U) {
+                    const int32_t first = VisibleKeyEnd(task, static_cast<int32_t>(task.mStart + mOff_)) -
+                                          static_cast<int32_t>(blk * MSA_BLOCK_SIZE);
+                    // Include tiles straddling a page edge. The visible length increases
+                    // by one per row. Only fully hidden and partially visible rows need stores.
+                    if (first >= static_cast<int32_t>(MSA_BLOCK_SIZE)) {
+                        return;
+                    }
+                    const uint32_t hidden = first < 0 ? MsaMinU32(mSub_, static_cast<uint32_t>(-first)) : 0U;
+                    const uint32_t begin = first < 0 ? 0U : static_cast<uint32_t>(first);
+                    const uint32_t rows = MsaMinU32(mSub_ - hidden, MSA_BLOCK_SIZE - begin);
+                    auto* page = reinterpret_cast<__ubuf__ half*>(ubPage.GetPhyAddr()) + colOffset;
+                    MxMaskPageVf<true>(page, rowStride, static_cast<uint16_t>(hidden), static_cast<uint16_t>(rows),
+                                       begin, FILL_VALUE_H);
+                    AscendC::PipeBarrier<PIPE_V>();
+                    return;
+                }
+            }
+#endif
             if (numQHeads_ > 1U && mSub_ <= MSA_MAX_REPEAT && rowStride % MSA_HALF_PER_BLOCK == 0U &&
                 rowStride / MSA_HALF_PER_BLOCK <= MSA_MAX_REP_STRIDE) {
                 // SDK mask-array Duplicate interprets repeatTime only in normal
@@ -2756,7 +3033,7 @@ private:
                        (mxDirectColumnMask_ & (1U << firstFallbackCol)) != 0U) {
                     ++firstFallbackCol;
                 }
-                if (partialStile || (mSub_ & 1U) != 0U) {
+                if (!MATCH_PREFILL_ZERO && (partialStile || (mSub_ & ROW_PARITY_MASK) != 0U)) {
                     MxScatterFallbackColumnsVf<true>(src, dst, mSub_, endCol, firstFallbackCol, MSA_STAGE_BLOCKS);
                 } else {
                     MxScatterFallbackColumnsVf<false>(src, dst, mSub_, endCol, firstFallbackCol, MSA_STAGE_BLOCKS);
@@ -2770,7 +3047,7 @@ private:
         const bool noLocalMask = (task.initBlocks == 0U) && (task.localBlocks == 0U);
         // stage 行数在 block16 下是 token 数，与 mSub_ 不等时这条融合写的行距不成立。
         if (stageOn_ && !partialStile && noLocalMask && (stageRows_ == mSub_) && (mSub_ >= 2U) &&
-            ((mSub_ & 1U) == 0U)) {
+            ((mSub_ & ROW_PARITY_MASK) == 0U)) {
             constexpr uint64_t kMaskTwoRows = static_cast<uint64_t>(2U * MSA_BLOCKS_PER_STILE);           // 16
             constexpr uint8_t kStageRowBlk = static_cast<uint8_t>(MSA_STAGE_BLOCKS / MSA_FP32_PER_BLOCK); // 32
             const uint8_t repeats = static_cast<uint8_t>(mSub_ >> 1U);
@@ -2912,6 +3189,10 @@ private:
     AscendC::LocalTensor<float> ubRowMax_;
     AscendC::LocalTensor<float> ubDeqScale_;
     AscendC::LocalTensor<half> ubRed16_;
+    // Slots are independent of the two FIX inputs. Only a pending GM
+    // write owns a stage after FlushStageRows has returned.
+    AscendC::LocalTensor<float> prefillStages_;
+    uint32_t pendingStages_ = 0U;
     AscendC::LocalTensor<float> ubStage_;
     AscendC::LocalTensor<half> ubStageHalf_;
 
@@ -2926,6 +3207,7 @@ private:
     uint32_t tokenBase0_ = 0;
     uint32_t stageBlkBase_ = 0;
     uint32_t stageBlkEnd_ = 0;
+    uint32_t fullStageEnd_ = 0U;
     uint32_t writeLo_ = 0;
     uint32_t writeHi_ = 0;
     bool stageOn_ = false;
@@ -2933,6 +3215,8 @@ private:
     bool blockScoreReady_ = false;
     bool fusedHalfStage_ = false;
     bool blockScoreHalfReady_ = false;
+    uint32_t prefillOddRow_ = ~0U;
+    uint32_t prefillPartialCol_ = ~0U;
     uint32_t mxDirectColumnMask_ = 0U;
     uint32_t mxDirectStileBase_ = ~0U;
 

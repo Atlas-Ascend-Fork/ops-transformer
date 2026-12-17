@@ -22,6 +22,7 @@
 #define MSA_BLOCK_MMAD_ARCH35_H
 
 #include <type_traits>
+#include "c_api/asc_cube.h"
 
 #include "../catlass/msa_catlass.hpp"
 #include "../catlass/arch/msa_arch.hpp"
@@ -54,7 +55,7 @@ struct MsaBnsdGatherState<true> {
 template <class AType_, class BType_, class CType_, uint32_t STAGES_IN = MSA_L1B_STAGES_FP16,
           bool USE_UNIT_FLAG_ = false, bool IS_MX_ = false, bool EXTERNAL_L1B_ = false, bool IS_MXFP4_ = false,
           bool MXFP4_N512_ = false, bool GROUP_FP32_UB_ = false, bool DIRECT_FLOAT_Q_ = false, bool GROUP_N256_ = false,
-          bool MX_FIXED_TILE = false, bool GROUPED_WIDE8 = false>
+          bool MX_FIXED_TILE = false, bool GROUPED_WIDE8 = false, bool HALF_M_WIDE = false, bool MULTI_WIDE = false>
 class MsaBlockMmad : private MsaBnsdGatherState<IS_MXFP4_ || DIRECT_FLOAT_Q_> {
 public:
     static constexpr bool IS_MX = IS_MX_;
@@ -76,6 +77,8 @@ public:
     using LayoutB = typename BType_::Layout;
     using ElementC = typename CType_::Element;
     using LayoutC = typename CType_::Layout;
+    static constexpr bool DEFER_SECOND_VC =
+        MSA_PACKED_PREFILL && HALF_M_WIDE && IS_MXFP4 && std::is_same_v<ElementC, half>;
     using BiasType = void;
     using TileCopy = Catlass::Gemm::Tile::TileCopy<ArchTag, AType_, BType_, CType_, BiasType>;
     using TileMmad = Catlass::Gemm::Tile::TileMmad<ArchTag, AType_, BType_, BiasType>;
@@ -114,8 +117,11 @@ public:
                                                      (MSA_BLOCK_SIZE * 4U) :
                                                      (IS_MXFP4 || GROUP_N256 ? (MSA_BLOCK_SIZE * 2U) : MSA_BLOCK_SIZE);
     static_assert(!GROUPED_WIDE8 || (IS_MXFP4 && MXFP4_WIDE && MX_FIXED_TILE));
-    static constexpr uint32_t L0C_M = GROUPED_WIDE8 ? MSA_M_ALIGN : L1_M;
-    static constexpr uint32_t L0C_STAGES = (MXFP4_WIDE || FP8_N512) ? 1U : 2U;
+    static constexpr uint32_t L0C_M = MULTI_WIDE    ? 2U * MSA_M_ALIGN :
+                                      GROUPED_WIDE8 ? MSA_M_ALIGN :
+                                      HALF_M_WIDE   ? L1_M / 2U :
+                                                      L1_M;
+    static constexpr uint32_t L0C_STAGES = ((MXFP4_WIDE && !HALF_M_WIDE && !MULTI_WIDE) || FP8_N512) ? 1U : 2U;
     static constexpr uint32_t L1_K = MSA_K_TILE;
     static constexpr uint32_t L1A_SIZE = L1_M * L1_K * sizeof(ElementA);
     static constexpr uint32_t L1B_SIZE = L1_N * L1_K * sizeof(ElementB);
@@ -125,7 +131,7 @@ public:
     static constexpr uint32_t L0A_STAGES = 2;
     static constexpr uint32_t L0A_RESIDENT_ID = 0;
     static constexpr uint32_t L0A_FALLBACK_ID = 1;
-    static constexpr uint32_t L0B_STAGES = (MXFP4_WIDE || FP8_N512) ? 1U : 2U;
+    static constexpr uint32_t L0B_STAGES = ((MXFP4_WIDE && !DEFER_SECOND_VC) || FP8_N512) ? 1U : 2U;
     static constexpr uint32_t L0A_PINGPONG_BUF_SIZE = ArchTag::L0A_SIZE / L0A_STAGES;
     static constexpr uint32_t L0B_PINGPONG_BUF_SIZE = ArchTag::L0B_SIZE / L0B_STAGES;
     static constexpr uint32_t L0C_TILE_SIZE = L0C_M * L1_N * sizeof(ElementAccumulator);
@@ -133,7 +139,7 @@ public:
     static_assert(std::is_same_v<LayoutC, Catlass::layout::RowMajor>, "LayoutC must be RowMajor (fixpipe nz2nd)");
     // A2 的 L0A/L0B 各仅 64KB：A/B tile 32KB，乒乓最多 2 级（32KB/级）。
     static_assert(L0A_PINGPONG_BUF_SIZE >= L1A_SIZE, "L0A pingpong buf smaller than A tile");
-    static_assert(L0B_PINGPONG_BUF_SIZE >= (GROUPED_WIDE8 ? L1_N * (MSA_K_TILE / 2U) : L1B_SIZE),
+    static_assert(L0B_PINGPONG_BUF_SIZE >= ((GROUPED_WIDE8 || DEFER_SECOND_VC) ? L1_N * (MSA_K_TILE / 2U) : L1B_SIZE),
                   "L0B pingpong buf smaller than B tile");
     static_assert(L0C_TILE_SIZE * L0C_STAGES <= ArchTag::L0C_SIZE, "L0C pingpong exceeds L0C");
     static_assert(L1A_SIZE + L1B_SIZE * STAGES + (GROUPED_WIDE8 ? L1_SCALE_A_SIZE + L1_SCALE_B_SIZE * STAGES : 0U) <=
@@ -143,6 +149,11 @@ public:
     __aicore__ inline MsaBlockMmad(Catlass::Arch::Resource<ArchTag>& resource)
     {
         l1ATensor_ = resource.l1Buf.template GetBufferByByte<ElementA>(0);
+        if constexpr (DEFER_SECOND_VC) {
+            // Every score tile uses one contiguous NZ matrix.
+            asc_set_l0c_copy_nz_para(1U, 0U, 0U);
+            AscendC::SetMMRowMajor();
+        }
         const uint32_t l1BOffset = L1A_SIZE;
         for (uint32_t i = 0; i < STAGES; ++i) {
             l1BTensorList_[i] = resource.l1Buf.template GetBufferByByte<ElementB>(l1BOffset + L1B_SIZE * i);
@@ -592,6 +603,94 @@ public:
         MmadToL0C(gmA, layoutA, gmB, layoutB, actualShape, needLoadL1, splitGroup, loadN, bLoaded, l0aSlot);
     }
 
+    // Map one resident 64-row Q tile to each AIV. Both multiplies consume the same L0B.
+    __aicore__ inline void LoadQueryPair(const AscendC::GlobalTensor<ElementA>& q,
+                                         const AscendC::GlobalTensor<fp8_e8m0_t>& scale)
+    {
+        constexpr uint32_t bytes = MSA_K_TILE / 2U;
+        constexpr uint32_t rows = MSA_ROW_TILE_M / MSA_AIV_PER_AIC;
+        const auto layout = LayoutAInL1::template MakeLayout<ElementA>(MSA_ROW_TILE_M, bytes);
+        const LayoutA part(rows, bytes, bytes);
+        for (uint32_t tile = 0U; tile < MSA_AIV_PER_AIC; ++tile) {
+            const uint32_t first = tile * rows;
+            AscendC::SetFlag<AscendC::HardEvent::MTE1_MTE2>(l1AEvent_);
+            AscendC::WaitFlag<AscendC::HardEvent::MTE1_MTE2>(l1AEvent_);
+            copyGmToL1A_(l1ATensor_, q[first * bytes], layout, part);
+            CopyScaleGmToL1(l1ScaleA_, scale[first * (MSA_K_TILE / MSA_MX_GROUP)], rows, MSA_K_TILE);
+            AscendC::SetFlag<AscendC::HardEvent::MTE2_MTE1>(l1AEvent_);
+            AscendC::WaitFlag<AscendC::HardEvent::MTE2_MTE1>(l1AEvent_);
+            AscendC::SetFlag<AscendC::HardEvent::M_MTE1>(l0AEventList_[tile]);
+            AscendC::WaitFlag<AscendC::HardEvent::M_MTE1>(l0AEventList_[tile]);
+            LoadMxL1ToL0A(l0ATensorList_[tile], l1ATensor_, l1ScaleA_, rows, bytes);
+        }
+        // The first wide destination aliases both narrow pings. Reserve ping one
+        // before overwriting it, then consume this credit on the second iteration.
+        AscendC::CrossCoreWaitFlag<MSA_A5_SYNC_MODE4, PIPE_FIX>(MSA_A5_FLAG_VC + 1U);
+        AscendC::CrossCoreWaitFlag<MSA_A5_SYNC_MODE4, PIPE_FIX>(MSA_A5_FLAG_VC + 1U + MSA_A5_AIV_FLAG_OFFSET);
+    }
+
+    // Drain both L0C credits when entering. During a pair, every MMAD writes
+    // one complete 64 x 512 tile and its matching copy consumes every fractal.
+    __aicore__ inline void EnterFullTileSync()
+    {
+        for (uint32_t i = 0U; i < L0C_STAGES; ++i) {
+            AscendC::WaitFlag<AscendC::HardEvent::FIX_M>(l0CEventList_[i]);
+        }
+    }
+
+    __aicore__ inline void LeaveFullTileSync()
+    {
+        for (uint32_t i = 0U; i < L0C_STAGES; ++i) {
+            AscendC::SetFlag<AscendC::HardEvent::FIX_M>(l0CEventList_[i]);
+        }
+    }
+
+    __aicore__ inline void LoadPairKey(uint32_t cols)
+    {
+        AscendC::WaitFlag<AscendC::HardEvent::M_MTE1>(l0BEventList_[l0BListId_]);
+        AscendC::WaitFlag<AscendC::HardEvent::MTE2_MTE1>(l1BEventList_[l1ListId_]);
+        LoadMxL1ToL0B(l0BTensorList_[l0BListId_], l1BTensorList_[l1ListId_], l1ScaleBList_[l1ListId_], cols,
+                      MSA_K_TILE / 2U);
+        AscendC::SetFlag<AscendC::HardEvent::MTE1_MTE2>(l1BEventList_[l1ListId_]);
+        AscendC::SetFlag<AscendC::HardEvent::MTE1_M>(EVENT_ID0);
+        AscendC::WaitFlag<AscendC::HardEvent::MTE1_M>(EVENT_ID0);
+        l1ListId_ = (l1ListId_ + 1U) % STAGES;
+    }
+
+    template <uint32_t SUB>
+    __aicore__ inline void MultiplyPair(const AscendC::LocalTensor<half>& ub, uint32_t seq, uint32_t cols)
+    {
+        static_assert(DEFER_SECOND_VC && L0B_STAGES == 2U && L0C_STAGES == 2U && MSA_A5_S_STAGES == 2U);
+        static_assert(SUB < MSA_AIV_PER_AIC && L1_N == 4U * MSA_BLOCK_SIZE);
+        constexpr uint32_t delta = SUB * MSA_A5_AIV_FLAG_OFFSET;
+        const uint32_t ping = seq % MSA_A5_S_STAGES;
+        AscendC::MmadParams params;
+        params.m = L0C_M;
+        params.n = cols;
+        params.k = MSA_K_TILE;
+        params.cmatrixInitVal = true;
+        params.disableGemv = true;
+        params.unitFlag = static_cast<uint8_t>(asc_unit_flag_mode::ENABLE_UPDATE);
+        AscendC::MmadMx(l0CTensorList_[l0CListId_], l0ATensorList_[SUB].template ReinterpretCast<fp4x2_e2m1_t>(),
+                        l0BTensorList_[l0BListId_].template ReinterpretCast<fp4x2_e2m1_t>(), params);
+        if constexpr (SUB == 1U) {
+            AscendC::SetFlag<AscendC::HardEvent::M_MTE1>(l0BEventList_[l0BListId_]);
+            l0BListId_ = (l0BListId_ + 1U) % L0B_STAGES;
+        }
+        if (seq != 1U) {
+            AscendC::CrossCoreWaitFlag<MSA_A5_SYNC_MODE4, PIPE_FIX>(MSA_A5_FLAG_VC + ping + delta);
+        }
+        AscendC::FixpipeParamsC310<AscendC::CO2Layout::ROW_MAJOR> fp{};
+        fp.srcStride = L0C_M;
+        fp.dstStride = cols;
+        fp.mSize = L0C_M;
+        fp.nSize = cols;
+        fp.subBlockId = SUB;
+        StoreHalfRows<true>(ub, 0U, fp);
+        AscendC::CrossCoreSetFlag<MSA_A5_SYNC_MODE4, PIPE_FIX>(MSA_A5_FLAG_CV + ping + delta);
+        l0CListId_ = (l0CListId_ + 1U) % L0C_STAGES;
+    }
+
     // 只把当前槽的 K（和 scale）从 GM 搬进 L1，不占 UB、不启动 MMAD。
     // 调用方可以在等 AIV 交还上一组 UB 之前发出，让 MTE2 叠在 Vector epilogue 上。
     __aicore__ inline void LoadBToL1(const AscendC::GlobalTensor<ElementB>& gmB, const LayoutB& layoutB,
@@ -683,6 +782,12 @@ public:
     __aicore__ inline uint32_t PeekL1Slot() const
     {
         return l1ListId_;
+    }
+
+    __aicore__ inline void SetPrefetchSlot(uint32_t slot)
+    {
+        static_assert(STAGES >= 2U, "B prefetch needs a free stage");
+        l1ListId_ = slot;
     }
 
     __aicore__ inline uint32_t PeekNextL1Slot() const
@@ -968,8 +1073,11 @@ private:
         auto layoutBInL1 = LayoutBInL1::template MakeLayout<ElementB>(L1_K, L1_N);
         AscendC::WaitFlag<AscendC::HardEvent::MTE1_MTE2>(l1BEventList_[l1ListId_]);
         auto layoutTileB = layoutB.GetTileLayout(Catlass::MakeCoord(kActual, nLoad));
+        if constexpr (IS_MX && MULTI_WIDE) {
+            CopyScaleGmToL1(l1ScaleBList_[l1ListId_], gmScaleB_, nLoad, kActual * 2U);
+        }
         copyGmToL1B_(l1BTensorList_[l1ListId_], gmB, layoutBInL1, layoutTileB);
-        if constexpr (IS_MX) {
+        if constexpr (IS_MX && !MULTI_WIDE) {
             CopyScaleGmToL1(l1ScaleBList_[l1ListId_], gmScaleB_, nLoad, IS_MXFP4 ? (kActual * 2U) : kActual);
         }
         AscendC::SetFlag<AscendC::HardEvent::MTE2_MTE1>(l1BEventList_[l1ListId_]);
@@ -1144,6 +1252,38 @@ private:
         }
     }
 
+    template <bool AUTO_SYNC = false>
+    __aicore__ inline void StoreHalfRows(const AscendC::LocalTensor<half>& ub, uint32_t first,
+                                         const AscendC::FixpipeParamsC310<AscendC::CO2Layout::ROW_MAJOR>& fp)
+    {
+        auto src = l0CTensorList_[l0CListId_][first * MSA_M_ALIGN];
+        if constexpr (DEFER_SECOND_VC) {
+            // Each destination has its own VC/CV pair. Avoid serializing the two disjoint copies.
+            asc_copy_l0c2ub(reinterpret_cast<__ubuf__ half*>(ub.GetPhyAddr()),
+                            reinterpret_cast<__cc__ float*>(src.GetPhyAddr()), fp.nSize, fp.mSize, fp.dstStride,
+                            fp.srcStride, fp.subBlockId, asc_dual_dst_mode::DUAL_DST_DISABLE,
+                            AUTO_SYNC ? asc_unit_flag_mode::ENABLE_UPDATE : asc_unit_flag_mode::DISABLE,
+                            asc_quant_mode::F322F16, asc_relu_pre_mode::NONE, false, true, false, false);
+        } else {
+            AscendC::Fixpipe<half, float, MSA_CFG_ROW_MAJOR_UB>(ub, src, fp);
+        }
+    }
+
+    __aicore__ inline void PublishFirstHalf()
+    {
+        // Release AIV0 as soon as its data is ready so reduction can overlap the second Fixpipe.
+        if (earlyCv_) {
+            AscendC::CrossCoreSetFlag<MSA_A5_SYNC_MODE4, PIPE_FIX>(MSA_A5_FLAG_CV + earlyCvPing_);
+        }
+        if constexpr (DEFER_SECOND_VC || MULTI_WIDE) {
+            // Consume the second VC even for an empty second half, to keep the ping protocol balanced.
+            if (earlyCv_ && !singleVec_) {
+                AscendC::CrossCoreWaitFlag<MSA_A5_SYNC_MODE4, PIPE_FIX>(MSA_A5_FLAG_VC + earlyCvPing_ +
+                                                                        MSA_A5_AIV_FLAG_OFFSET);
+            }
+        }
+    }
+
     __aicore__ inline void StoreToUb(const Catlass::GemmCoord& actualShape)
     {
         if constexpr (!IS_MXFP4 && !GROUP_FP32_UB) {
@@ -1185,16 +1325,13 @@ private:
             if (m0 > 0U) {
                 fp.mSize = m0;
                 fp.subBlockId = false;
-                AscendC::Fixpipe<half, float, MSA_CFG_ROW_MAJOR_UB>(ubH, l0CTensorList_[l0CListId_], fp);
+                StoreHalfRows(ubH, 0U, fp);
             }
-            // 提前 CV0：AIV0 数据就位后立即放行，可与第二路 Fixpipe 重叠归约。
-            if (earlyCv_) {
-                AscendC::CrossCoreSetFlag<MSA_A5_SYNC_MODE4, PIPE_FIX>(MSA_A5_FLAG_CV + earlyCvPing_);
-            }
+            PublishFirstHalf();
             if (m1 > 0U) {
                 fp.mSize = m1;
                 fp.subBlockId = true;
-                AscendC::Fixpipe<half, float, MSA_CFG_ROW_MAJOR_UB>(ubH, l0CTensorList_[l0CListId_][m0 * 16U], fp);
+                StoreHalfRows(ubH, m0, fp);
             }
             if (earlyCv_ && !singleVec_) {
                 AscendC::CrossCoreSetFlag<MSA_A5_SYNC_MODE4, PIPE_FIX>(MSA_A5_FLAG_CV + earlyCvPing_ +

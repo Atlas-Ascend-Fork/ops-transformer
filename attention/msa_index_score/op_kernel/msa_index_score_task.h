@@ -36,6 +36,26 @@
 
 namespace MsaIndexScoreNs {
 
+// Divide all available producers among the pending requests. Larger
+// groups run first so that the remaining cores do not need to rank as many rows.
+struct MsaWindowSlice {
+    uint32_t request;
+    uint32_t part;
+    uint32_t count;
+};
+
+__aicore__ inline MsaWindowSlice MsaDivideWindow(uint32_t core, uint32_t cores, uint32_t pending)
+{
+    const uint32_t count = cores / pending;
+    const uint32_t extra = cores % pending;
+    const uint32_t boundary = extra * (count + 1U);
+    if (core < boundary) {
+        return {core / (count + 1U), core % (count + 1U), count + 1U};
+    }
+    const uint32_t offset = core - boundary;
+    return {extra + offset / count, offset % count, count};
+}
+
 __aicore__ inline uint32_t MsaCeilDiv(uint32_t a, uint32_t b)
 {
     return (a + b - 1) / b;
@@ -120,6 +140,25 @@ struct MsaTask {
     bool writeTailFill;        // 本 M-tile 的最后 chunk 负责 [visible, stride) 填 -inf
 };
 
+// Kernel recipes share this scheduler. Only the packed FP4 recipe needs split prefill state.
+#if defined(ORIG_DTYPE_QUERY) && defined(ORIG_DTYPE_KEY) && defined(DT_FLOAT4_E2M1) && \
+    ORIG_DTYPE_QUERY == DT_FLOAT4_E2M1 && ORIG_DTYPE_KEY == DT_FLOAT4_E2M1
+inline constexpr bool MSA_PACKED_PREFILL = true;
+#else
+inline constexpr bool MSA_PACKED_PREFILL = false;
+#endif
+
+template <bool ENABLED>
+struct MsaPrefillSplitState {};
+
+template <>
+struct MsaPrefillSplitState<true> {
+    uint32_t pairCount_ = 0U;
+    uint32_t partialStart_ = ~0U;
+    uint32_t prefillStart_ = ~0U;
+    uint32_t prefillParts_ = 1U;
+};
+
 template <bool ENABLED>
 struct MsaLinearDecodeState {};
 
@@ -135,8 +174,10 @@ struct MsaLinearDecodeState<true> {
 /// BLOCK_SIZE 为逻辑 block 的 token 数，编译期常量。
 /// 128 路径（TND / BBND / BNBD）实例化 <MSA_BLOCK_SIZE>，除法仍折叠成移位，
 /// 与模板化之前的代码等价；BSND 实例化 <MSA_BLOCK16_SIZE>。
-template <uint32_t BLOCK_SIZE = MSA_BLOCK_SIZE, bool SHORT_SCORE = false, bool LINEAR_DECODE = false>
-class MsaTaskScheduler : private MsaLinearDecodeState<LINEAR_DECODE> {
+template <uint32_t BLOCK_SIZE = MSA_BLOCK_SIZE, bool SHORT_SCORE = false, bool LINEAR_DECODE = false,
+          uint32_t TILE_ROWS = MSA_ROW_TILE_M, bool WINDOW_DECODE = false>
+class MsaTaskScheduler : private MsaLinearDecodeState<LINEAR_DECODE>,
+                         private MsaPrefillSplitState<MSA_PACKED_PREFILL && TILE_ROWS * 2U == MSA_ROW_TILE_M> {
 public:
     __aicore__ inline MsaTaskScheduler() {}
 
@@ -184,6 +225,11 @@ public:
         gActualSeqKlen_ = actualSeqKlen;
         gStartLoc_ = startLoc;
 
+        if constexpr (WINDOW_DECODE) {
+            // Each request has at most one M tile. Empty slots are discarded when decoded.
+            totalTasks_ = batch * kvChunks_;
+            return;
+        }
         if constexpr (SHORT_SCORE) {
             // With at most 40 Q rows in the whole batch, each request fits in one M tile.
             fixedSlots_ = allowFixedSlots && (batch == 4U || batch == 5U) && numQHeads == 1U && totalQ > 0U &&
@@ -205,11 +251,7 @@ public:
         }
 
 #if !MSA_TASK_USE_LEGACY_SCHEDULER
-        tailWaveFactor_ = 1U;
-        tailWaveStart_ = 0U;
-        useRequestPlan_ = false;
-        checkShortBatchPacketRows_ = checkShortBatchPacketRows;
-        batchPacketRows_ = checkBatchPacketRows || checkShortBatchPacketRows;
+        ResetWavePlan(checkBatchPacketRows, checkShortBatchPacketRows);
         if constexpr (REQUEST_PLAN) {
             if (batch_ > 1U && batch_ <= requestPlanCores && requestPlanCores <= 24U && chunkBudget == 0U &&
                 keyLayout_ == MSA_KEY_LAYOUT_BBND && kvChunks_ > 1U && sparseMode_ == MSA_SPARSE_MODE_RIGHT_DOWN &&
@@ -279,7 +321,7 @@ public:
     __aicore__ inline void ConfigureTailWaveSplit(uint32_t cores)
     {
         constexpr uint32_t coreCount = 24U;
-        const uint32_t tiles = MsaCeilDiv(curRows_, MSA_ROW_TILE_M);
+        const uint32_t tiles = MsaCeilDiv(curRows_, TILE_ROWS);
         if (cores != coreCount || batch_ != 1U || kvChunks_ != 1U || useRequestPlan_ ||
             keyLayout_ != MSA_KEY_LAYOUT_BBND || pageSize_ != MSA_BLOCK_SIZE ||
             sparseMode_ != MSA_SPARSE_MODE_RIGHT_DOWN || initBlocks_ != 0U || localBlocks_ != 0U ||
@@ -364,10 +406,51 @@ public:
         return totalTasks_;
     }
 
+    // Spare cores in the last wave compute disjoint KV windows of the same row tile.
+    // Only complete core waves use paired Q tasks. Remaining rows stay on the original grid.
+    __aicore__ inline bool SplitPrefillKv(uint32_t cores, uint32_t windows)
+    {
+        if (cores == 0U || totalTasks_ <= cores || windows < 2U) {
+            return false;
+        }
+        // Two adjacent complete row tiles share K. Retain the last wave for KV splitting.
+        uint32_t pairs = 0U;
+        uint32_t partial = 0U;
+        int32_t begin = 0;
+        for (uint32_t b = 0U; b < batch_; ++b) {
+            const int32_t end = gActualSeqQlen_.GetValue(b + 1U);
+            const uint32_t rows = static_cast<uint32_t>(end - begin);
+            pairs += rows / MSA_ROW_TILE_M;
+            partial += static_cast<uint32_t>(rows % TILE_ROWS != 0U);
+            begin = end;
+        }
+        const uint32_t complete = pairs / cores * cores;
+        this->pairCount_ = complete;
+        totalTasks_ -= complete;
+        const uint32_t tail = totalTasks_ % cores;
+        if (tail == 0U || tail > cores / 2U) {
+            return false;
+        }
+        this->prefillParts_ = tail <= cores / windows ? windows : 2U;
+        if (begin > static_cast<int64_t>(batch_) * MSA_TOPK_TRUNK) {
+            // Long requests provide enough independent score tiles to share each
+            // stage window between two AICs, including the last partial window.
+            this->prefillParts_ = MsaMinU32(cores / tail, 2U * windows);
+            // If every split task can use an incomplete query tile, execute the
+            // full single tiles first. This shortens the wave before the final barrier.
+            if (complete != 0U && partial >= tail) {
+                this->partialStart_ = totalTasks_ - partial;
+            }
+        }
+        this->prefillStart_ = totalTasks_ - tail;
+        totalTasks_ = this->prefillStart_ + tail * this->prefillParts_;
+        return true;
+    }
+
     __aicore__ inline bool IsSingleFullCausalPrefill(uint32_t launchCores, int32_t maxQTokens) const
     {
         return batch_ == 1U && kvChunks_ == 1U && sparseMode_ == MSA_SPARSE_MODE_RIGHT_DOWN && qLen_ > 0 &&
-               qLen_ <= maxQTokens && qLen_ == kvLen_ && curRows_ % MSA_ROW_TILE_M == 0U && totalTasks_ > launchCores;
+               qLen_ <= maxQTokens && qLen_ == kvLen_ && curRows_ % TILE_ROWS == 0U && totalTasks_ > launchCores;
     }
 
     __aicore__ inline void Reset()
@@ -383,6 +466,9 @@ public:
     /// cf=1 时原始长度就是行数，公式退化为 kvLen - qLen + tOff + 1。
     __aicore__ inline int32_t VisibleKeyEndOf(int32_t tOff) const
     {
+        if constexpr (WINDOW_DECODE) {
+            return kvLen_ < 0 ? 0 : kvLen_;
+        }
         if (sparseMode_ == MSA_SPARSE_MODE_RIGHT_DOWN) {
             const int32_t cap = kvLen_ < 0 ? 0 : kvLen_;
             if (compressFactor_ == 1U) {
@@ -399,6 +485,26 @@ public:
 
     __aicore__ inline bool DecodeScoreSlot(uint32_t slot, MsaTask& task)
     {
+        if constexpr (WINDOW_DECODE) {
+            // The dispatch guard has checked noncausal, uncompressed BBND and all Q offsets.
+            curBatch_ = kvChunks_ == 1U ? slot : slot / kvChunks_;
+            const uint32_t chunk = slot - curBatch_ * kvChunks_;
+            kvLen_ = gActualSeqKlen_.GetValue(curBatch_);
+            cuQStart_ = static_cast<uint32_t>(gActualSeqQlen_.GetValue(curBatch_));
+            const uint32_t end = static_cast<uint32_t>(gActualSeqQlen_.GetValue(curBatch_ + 1U));
+            const uint32_t rows = end - cuQStart_;
+            qLen_ = static_cast<int32_t>(qMaxSeq_ == 0U ? rows : MsaMinU32(rows, qMaxSeq_));
+            curRows_ = static_cast<uint32_t>(qLen_) * numQHeads_;
+            if (curRows_ == 0U) {
+                return false;
+            }
+            const uint32_t chunks = kvChunks_ == 1U ? 1U : KvChunksOf(VisibleEndBlkOf(0U, curRows_));
+            if (chunk >= chunks) {
+                return false;
+            }
+            FillTask(task, 0U, curRows_, chunk, chunks);
+            return true;
+        }
         if constexpr (LINEAR_DECODE) {
             const uint32_t cores = this->linearCores_;
             const uint32_t stiles = this->linearStiles_;
@@ -492,8 +598,7 @@ public:
                 return true;
             }
         }
-        Decode(slot, task);
-        return true;
+        return DecodePrefillOrDefault(slot, task);
     }
 
     __aicore__ inline void Decode(uint32_t taskIdx, MsaTask& task)
@@ -517,7 +622,7 @@ public:
         uint32_t sChunkIdx = 0;
         uint32_t sChunks = 1;
         if constexpr (SHORT_SCORE) {
-            if (!rotateChunk_ && kvChunks_ > 1U && curRows_ <= MSA_ROW_TILE_M) {
+            if (!rotateChunk_ && kvChunks_ > 1U && curRows_ <= TILE_ROWS) {
                 FillTask(task, 0U, curRows_, local, curTasks_);
                 return;
             }
@@ -538,7 +643,7 @@ public:
             GetMTile(local, mStart, mActual);
         } else {
             uint32_t acc = 0;
-            const uint32_t mTiles = MsaCeilDiv(curRows_, MSA_ROW_TILE_M);
+            const uint32_t mTiles = MsaCeilDiv(curRows_, TILE_ROWS);
             for (uint32_t t = 0; t < mTiles; ++t) {
                 GetMTile(t, mStart, mActual);
                 const uint32_t vis = VisibleEndBlkOf(mStart, mActual);
@@ -557,6 +662,42 @@ public:
     }
 
 private:
+#if !MSA_TASK_USE_LEGACY_SCHEDULER
+    __aicore__ inline void ResetWavePlan(bool checkBatchPacketRows, bool checkShortBatchPacketRows)
+    {
+        if constexpr (MSA_PACKED_PREFILL && TILE_ROWS * 2U == MSA_ROW_TILE_M) {
+            this->pairCount_ = 0U;
+            this->partialStart_ = ~0U;
+            this->prefillStart_ = ~0U;
+            this->prefillParts_ = 1U;
+        }
+        tailWaveFactor_ = 1U;
+        tailWaveStart_ = 0U;
+        useRequestPlan_ = false;
+        checkShortBatchPacketRows_ = checkShortBatchPacketRows;
+        batchPacketRows_ = checkBatchPacketRows || checkShortBatchPacketRows;
+    }
+#endif
+
+    __aicore__ inline bool DecodePrefillOrDefault(uint32_t slot, MsaTask& task)
+    {
+        if constexpr (MSA_PACKED_PREFILL && TILE_ROWS * 2U == MSA_ROW_TILE_M) {
+            if (this->pairCount_ > 0U) {
+                return DecodePairedSlot(slot, task);
+            }
+            if (slot >= this->prefillStart_) {
+                const uint32_t tail = slot - this->prefillStart_;
+                Decode(this->prefillStart_ + tail / this->prefillParts_, task);
+                task.sChunks = this->prefillParts_;
+                task.sChunkIdx = tail % this->prefillParts_;
+                AssignSRange(task.visibleEndBlk, task.sChunkIdx, task.sChunks, task);
+                return true;
+            }
+        }
+        Decode(slot, task);
+        return true;
+    }
+
     __aicore__ inline void AccumulateBatchPacketRows()
     {
         if (batchPacketRows_ && qLen_ != 0) {
@@ -647,10 +788,51 @@ private:
         return tasks;
     }
 
+    __aicore__ inline bool DecodePairedSlot(uint32_t slot, MsaTask& task)
+    {
+        const bool split = slot >= this->prefillStart_;
+        const uint32_t chunks = split ? this->prefillParts_ : 1U;
+        const uint32_t offset = split ? slot - this->prefillStart_ : 0U;
+        uint32_t index = split ? this->prefillStart_ + offset / chunks : slot;
+        uint32_t left = this->pairCount_;
+        const bool paired = index < left;
+        const bool partial = index >= this->partialStart_;
+        if (!paired) {
+            index -= partial ? this->partialStart_ : left;
+        }
+        int32_t begin = 0;
+        for (uint32_t b = 0U; b < batch_; ++b) {
+            const int32_t end = gActualSeqQlen_.GetValue(b + 1U);
+            const uint32_t rows = static_cast<uint32_t>(end - begin);
+            const uint32_t n = MsaMinU32(left, rows / MSA_ROW_TILE_M);
+            const uint32_t remaining = rows - n * MSA_ROW_TILE_M;
+            uint32_t slots = paired ? n : MsaCeilDiv(remaining, TILE_ROWS);
+            if (!paired && this->partialStart_ != ~0U) {
+                slots = partial ? static_cast<uint32_t>(remaining % TILE_ROWS != 0U) : remaining / TILE_ROWS;
+            }
+            if (index < slots) {
+                curBatch_ = b;
+                LoadBatchMeta(b);
+                uint32_t first = index * MSA_ROW_TILE_M;
+                uint32_t count = MSA_ROW_TILE_M;
+                if (!paired) {
+                    const uint32_t tile = partial ? rows / TILE_ROWS : n * (MSA_ROW_TILE_M / TILE_ROWS) + index;
+                    GetMTile(tile, first, count);
+                }
+                FillTask(task, first, count, offset % chunks, chunks);
+                return true;
+            }
+            index -= slots;
+            left -= n;
+            begin = end;
+        }
+        return false;
+    }
+
     __aicore__ inline void GetMTile(uint32_t tileIdx, uint32_t& mStart, uint32_t& mActual) const
     {
-        mStart = tileIdx * MSA_ROW_TILE_M;
-        mActual = MsaMinU32(MSA_ROW_TILE_M, (curRows_ > mStart) ? (curRows_ - mStart) : 0U);
+        mStart = tileIdx * TILE_ROWS;
+        mActual = MsaMinU32(TILE_ROWS, (curRows_ > mStart) ? (curRows_ - mStart) : 0U);
         if (mActual > 0U && mActual < MSA_M_ALIGN && mStart >= MSA_M_ALIGN) {
             mStart -= (MSA_M_ALIGN - mActual);
             mActual = MSA_M_ALIGN;
@@ -659,6 +841,10 @@ private:
 
     __aicore__ inline uint32_t VisibleEndBlkOf(uint32_t mStart, uint32_t mActual) const
     {
+        if constexpr (WINDOW_DECODE) {
+            const uint32_t valid = kvLen_ > 0 && mActual > 0U ? static_cast<uint32_t>(kvLen_) : 0U;
+            return MsaMinU32(MsaCeilDiv(valid, BLOCK_SIZE), BlockCap());
+        }
         if (mActual == 0U) {
             return 0U;
         }
@@ -678,6 +864,9 @@ private:
     /// score 末维是 16 对齐后的输出宽度，分页时只作写入上界，避免写出分配的 score。
     __aicore__ inline uint32_t BlockCap() const
     {
+        if constexpr (WINDOW_DECODE) {
+            return MsaMinU32(maxBlocksPerBatch_, tableWidth_);
+        }
         if (MsaIsPaKeyLayout(keyLayout_) && tableWidth_ > 0U) {
             const uint32_t perPage = (compressFactor_ == 1U) ? (pageSize_ / BLOCK_SIZE) : (pageSize_ / rowsPerBlock_);
             const uint64_t tableBlocks = static_cast<uint64_t>(tableWidth_) * perPage;
@@ -780,7 +969,7 @@ private:
 
     __aicore__ inline uint32_t CountBatchTasks() const
     {
-        const uint32_t mTiles = MsaCeilDiv(curRows_, MSA_ROW_TILE_M);
+        const uint32_t mTiles = MsaCeilDiv(curRows_, TILE_ROWS);
         if (kvChunks_ <= 1U) {
             return mTiles;
         }

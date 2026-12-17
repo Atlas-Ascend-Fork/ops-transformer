@@ -21,7 +21,7 @@
 // UINT parameters encode their declaration index. A zero-based dense range keeps
 // the existing sparse mode numbers; the selection below compiles only supported modes.
 ASCENDC_TPL_ARGS_DECL(MsaIndexScore, ASCENDC_TPL_UINT_DECL(schMode, ASCENDC_TPL_8_BW, ASCENDC_TPL_UI_RANGE, 1, 0,
-                                                           MSA_TILING_KEY_INT8_INT8_BLK16_NZ));
+                                                           MSA_TILING_KEY_MXFP4_WINDOW_TOPK));
 
 // Compile the additional Ascend 950 modes only for the input dtypes that select them.
 #if (__CCE_AICORE__ == 310) && defined(ORIG_DTYPE_QUERY)
@@ -67,7 +67,7 @@ ASCENDC_TPL_ARGS_DECL(MsaIndexScore, ASCENDC_TPL_UINT_DECL(schMode, ASCENDC_TPL_
 
 #if (__CCE_AICORE__ == 310) && MSA_A5_USE_C2UB && defined(ORIG_DTYPE_QUERY) && defined(ORIG_DTYPE_KEY) && \
     defined(DT_FLOAT4_E2M1) && ORIG_DTYPE_QUERY == DT_FLOAT4_E2M1 && ORIG_DTYPE_KEY == DT_FLOAT4_E2M1
-#define MSA_MXFP4_EXTRA_KEYS , MSA_TILING_KEY_MXFP4_GROUPED_TOPK
+#define MSA_MXFP4_EXTRA_KEYS , MSA_TILING_KEY_MXFP4_GROUPED_TOPK, MSA_TILING_KEY_MXFP4_WINDOW_TOPK
 #else
 #define MSA_MXFP4_EXTRA_KEYS
 #endif

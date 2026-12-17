@@ -42,15 +42,33 @@ namespace UniformRadixTop16 {
 using namespace AscendC;
 using MsaTopk32Gather::StoreHistogram;
 
+__simd_vf__ inline void SelectDecodeRows(__ubuf__ uint32_t* src, __ubuf__ uint32_t* ids, __ubuf__ uint32_t* values,
+                                         uint32_t valid, uint32_t cols);
+
+__aicore__ inline void SelectWindowRows(__ubuf__ uint32_t* src, __ubuf__ uint32_t* scratch, __ubuf__ uint32_t* ids,
+                                        __ubuf__ uint32_t* values, uint32_t valid, uint32_t step, uint32_t n);
+
 constexpr uint32_t WORD_LANES = MSA_FP32_PER_REPEAT;
 constexpr uint32_t HISTOGRAM_INPUTS = WORD_LANES * sizeof(uint32_t) / sizeof(uint8_t);
 constexpr int16_t DIGIT_BITS = 8;
 constexpr uint32_t HISTOGRAM_BINS = 1U << DIGIT_BITS;
 constexpr uint16_t HISTOGRAM_BATCHES_PER_ROW = MSA_TOPK_TRUNK / HISTOGRAM_INPUTS;
+// Exact FP16 scores use 17 order bits after removing two redundant exponent bits.
+constexpr uint32_t WINDOW_PAGES = MSA_MXFP4_RANK_PAGES;
 constexpr uint16_t ROW_VECTORS = MSA_TOPK_TRUNK / WORD_LANES;
 constexpr uint32_t FLOAT_SIGN_BIT = 0x80000000U;
 constexpr uint32_t ALL_KEY_BITS = 0xffffffffU;
-// Rank vectors hold the threshold, the tie-breaking slot, then the selected count.
+
+// Numeric ties must be resolved by column, even when FP16 underflow produced opposite signed zeros.
+// Only the temporary ordering key changes. Gather still reads the original score.
+__simd_callee__ inline void NormalizeTopkZero(Reg::RegTensor<uint32_t>& bits, Reg::RegTensor<uint32_t>& zero,
+                                              Reg::MaskReg& all)
+{
+    Reg::MaskReg negativeZero;
+    Reg::Compares<uint32_t, CMPMODE::EQ>(negativeZero, bits, FLOAT_SIGN_BIT, all);
+    Reg::Select(bits, zero, bits, negativeZero);
+}
+
 constexpr uint32_t COUNT_IN_RANK = 2U * WORD_LANES;
 constexpr uint32_t RANK_IN_HIST = 4U * HISTOGRAM_BINS;
 
@@ -277,7 +295,8 @@ __simd_callee__ inline void PackedFindIdxEQOutputVFImpl(__ubuf__ uint32_t* outpu
     Reg::StoreUnAlignPost(outputIdxBuf, alignIdx);
 }
 
-__simd_callee__ inline void MapUniformTop16Keys(__ubuf__ uint32_t* words)
+template <bool MASK_TAIL = false>
+__simd_callee__ inline void MapUniformTop16Keys(__ubuf__ uint32_t* words, uint32_t valid = MSA_TOPK_TRUNK)
 {
     namespace R = AscendC::Reg;
     auto all = R::CreateMask<uint32_t, R::MaskPattern::ALL>();
@@ -293,19 +312,28 @@ __simd_callee__ inline void MapUniformTop16Keys(__ubuf__ uint32_t* words)
     R::Duplicate(sign, FLOAT_SIGN_BIT);
     R::Duplicate(allBits, ALL_KEY_BITS);
     R::Duplicate(top24, orderedHigh24Mask);
+    R::RegTensor<uint32_t> zero;
+    R::Duplicate(zero, 0U);
     for (uint16_t chunk = 0U; chunk < ROW_VECTORS; ++chunk) {
         const uint32_t offset = WORD_LANES * chunk;
         R::LoadAlign(bits, words + offset);
+        NormalizeTopkZero(bits, zero, all);
         R::And(signBits, bits, sign, all);
         R::Compares<uint32_t, AscendC::CMPMODE::NE>(negative, signBits, 0U, all);
         R::Select(xorMask, allBits, sign, negative);
         R::Xor(ordered, bits, xorMask, all);
         R::And(ordered, ordered, top24, all);
+        if constexpr (MASK_TAIL) {
+            auto visible = R::UpdateMask<uint32_t>(valid);
+            R::Select(ordered, ordered, zero, visible);
+        }
         R::StoreAlign(words + offset, ordered, all);
     }
 }
 
-__simd_vf__ inline void SelectPackedTop16(__ubuf__ uint32_t* src, __ubuf__ uint32_t* ids, __ubuf__ uint32_t* hist)
+template <bool MASK_TAIL = false>
+__simd_vf__ inline void SelectPackedTop16(__ubuf__ uint32_t* src, __ubuf__ uint32_t* ids, __ubuf__ uint32_t* hist,
+                                          uint32_t valid = MSA_TOPK_TRUNK)
 {
     constexpr uint32_t rowBlocks = MSA_TOPK_TRUNK;
     constexpr uint32_t rankFromBottom = rowBlocks - MSA_TOPK_DEFAULT + 1U;
@@ -313,7 +341,7 @@ __simd_vf__ inline void SelectPackedTop16(__ubuf__ uint32_t* src, __ubuf__ uint3
     auto d1 = d0 + HISTOGRAM_BINS;
     auto d2 = d1 + HISTOGRAM_BINS;
     auto rank = hist + RANK_IN_HIST;
-    MapUniformTop16Keys(src);
+    MapUniformTop16Keys<MASK_TAIL>(src, valid);
     Reg::LocalMemBar<Reg::MemType::VEC_STORE, Reg::MemType::VEC_LOAD>();
     PackedHistogramsFirstVFImpl(hist, src, HISTOGRAM_BATCHES_PER_ROW);
     Reg::LocalMemBar<Reg::MemType::VEC_STORE, Reg::MemType::VEC_LOAD>();
@@ -389,6 +417,7 @@ __simd_vf__ inline void MapTop16FloatKeys(__ubuf__ uint32_t* words, uint32_t val
         const uint32_t off = UniformRadixTop16::WORD_LANES * chunk;
         auto live = R::UpdateMask<uint32_t>(remaining);
         R::LoadAlign(bits, words + off);
+        UniformRadixTop16::NormalizeTopkZero(bits, zero, all);
         R::And(magnitudeSign, bits, sign, all);
         R::Compares<uint32_t, AscendC::CMPMODE::NE>(negative, magnitudeSign, 0U, all);
         R::Select(xorMask, invert, sign, negative);
@@ -457,6 +486,71 @@ __simd_vf__ inline void MapPositiveScoreKeys(__ubuf__ uint32_t* src, __ubuf__ ui
 
 class MsaIndexScoreTopk {
 public:
+#if defined(MSA_COMPILE_MXFP4_TOPK16)
+    __aicore__ inline uint32_t WindowRowsPerTransfer(uint32_t width, uint64_t rowsToRank, uint32_t lanes) const
+    {
+        constexpr uint32_t group = MSA_MXFP4_GROUPED_Q_LEN / MSA_AIV_PER_AIC;
+        // One, two or four rows per transfer keep both source and encoded tiles within 64 KiB.
+        constexpr uint32_t room = UniformRadixTop16::WINDOW_PAGES;
+        const uint32_t capacity = width <= room / 4U ? group : (width <= room / 2U ? 2U : 1U);
+        // Share short queues among idle vector cores. Keep batches of four when all cores have work.
+        const uint32_t load = rowsToRank <= lanes ? 1U : (rowsToRank <= 2U * lanes ? 2U : group);
+        return MsaMinU32(capacity, load);
+    }
+
+    __aicore__ inline void RunWindow(const MsaIndexScoreTilingData* __restrict tiling,
+                                     const AscendC::GlobalTensor<float>& score, AscendC::GlobalTensor<int32_t>& indices,
+                                     AscendC::GlobalTensor<float>& values, const AscendC::GlobalTensor<int32_t>& qlen,
+                                     const AscendC::GlobalTensor<int32_t>& klen, uint32_t prefix,
+                                     const AscendC::LocalTensor<float>& ubTrunk, GM_ADDR sparseCount = nullptr)
+    {
+        ubTrunk_ = ubTrunk;
+        hasCount_ = sparseCount != nullptr;
+        if (hasCount_) {
+            gCount_.SetGlobalBuffer(reinterpret_cast<__gm__ int32_t*>(sparseCount));
+        }
+
+        constexpr uint32_t tokens = MSA_MXFP4_GROUPED_Q_LEN;
+        constexpr uint32_t group = tokens / MSA_AIV_PER_AIC;
+        const uint32_t vid = AscendC::GetBlockIdx();
+        const uint32_t lanes = AscendC::GetBlockNum() * MSA_AIV_PER_AIC;
+        const uint32_t active = static_cast<uint32_t>(qlen.GetValue(tiling->batch));
+        const uint32_t first = prefix / tokens;
+        const uint32_t requests = tiling->batch - first;
+        const uint32_t width = tiling->strideOutToken;
+        const uint64_t rowsToRank = static_cast<uint64_t>(requests) * tiling->numQHeads * tokens;
+        const uint32_t rows = WindowRowsPerTransfer(width, rowsToRank, lanes);
+        const uint32_t parts = tokens / rows;
+        for (uint32_t i = vid; i < requests * tiling->numQHeads * parts; i += lanes) {
+            const uint32_t slot = i / parts;
+            const uint32_t head = slot / requests;
+            const uint32_t b = first + slot % requests;
+            const uint32_t start = active == tiling->totalQ ? b * tokens : static_cast<uint32_t>(qlen.GetValue(b));
+            const uint32_t token = start + i % parts * rows;
+            const uint32_t end =
+                active == tiling->totalQ ? start + tokens : static_cast<uint32_t>(qlen.GetValue(b + 1U));
+            if (token >= end) {
+                continue;
+            }
+            const uint32_t n = MsaMinU32(rows, end - token);
+            const uint64_t row = static_cast<uint64_t>(head) * tiling->totalQ + token;
+            const int32_t length = klen.GetValue(b);
+            const uint32_t valid = ValidBlocks(tiling, length, tokens, 0);
+            // The temporary splits follow the token order in UB. Output remains head-major.
+            const uint64_t base = (static_cast<uint64_t>(token) * tiling->numQHeads + head) * width;
+            DecodeWindowRows(score, indices, values, base, row, valid, width * tiling->numQHeads, n);
+        }
+        const uint32_t padding = tiling->totalQ - active;
+        const uint32_t groups = (padding + group - 1U) / group;
+        for (uint32_t i = vid; i < groups * tiling->numQHeads; i += lanes) {
+            const uint32_t head = i / groups;
+            const uint32_t token = active + (i % groups) * group;
+            DecodeWindowRows(score, indices, values, 0U, static_cast<uint64_t>(head) * tiling->totalQ + token, 0U, 0U,
+                             MsaMinU32(group, tiling->totalQ - token));
+        }
+    }
+
+#endif
     __aicore__ inline void Run(const MsaIndexScoreTilingData* __restrict tiling,
                                const AscendC::GlobalTensor<float>& score, AscendC::GlobalTensor<int32_t>& indices,
                                AscendC::GlobalTensor<float>& values, const AscendC::GlobalTensor<int32_t>& qlen,
@@ -477,7 +571,7 @@ public:
         const uint32_t vid = coreIdx * MSA_AIV_PER_AIC + subIdx;
         const uint32_t aivNum = coreNum * MSA_AIV_PER_AIC;
 #if defined(MSA_COMPILE_MXFP4_TOPK16)
-        const uint32_t rows = tiling->numQHeads * tiling->totalQ;
+        const uint64_t rows = static_cast<uint64_t>(tiling->numQHeads) * tiling->totalQ;
         constexpr uint32_t maxRowsPerAiv = 2U;
         const bool singleHead = tiling->numQHeads == 1U && tiling->numKvHeads == 1U;
         const bool pagedDecode = singleHead && tiling->headDim == MSA_K_TILE && MsaIsPaKeyLayout(tiling->keyLayout);
@@ -487,6 +581,10 @@ public:
             return;
         }
         CacheLens(tiling, qlen, klen);
+        if (writeValues && HasUniformQuerySlots(tiling)) {
+            RankUniformSlots(tiling, score, indices, values, qlen, klen, vid, aivNum, rows);
+            return;
+        }
         // With at most two rows per AIV, query the cached lengths for those rows directly.
         if (!resolvePerRow) {
             BuildRowMeta(tiling, qlen, klen);
@@ -496,13 +594,14 @@ public:
         BuildRowMeta(tiling, qlen, klen);
         const uint32_t rows = tiling->numQHeads * tiling->totalQ;
 #endif
-        if (tiling->topk == MSA_TOPK_MAX && rowMetaReady_) {
-            RunDense128(tiling, score, indices, values, qlen, klen, writeValues, vid, aivNum, rows);
+        if (tiling->topk == MSA_TOPK_MAX && rowMetaReady_ && rows <= UINT32_MAX - aivNum) {
+            RunDense128(tiling, score, indices, values, qlen, klen, writeValues, vid, aivNum,
+                        static_cast<uint32_t>(rows));
             return;
         }
-        for (uint32_t row = vid; row < rows; row += aivNum) {
-            const uint32_t head = row / tiling->totalQ;
-            const uint32_t token = row - head * tiling->totalQ;
+        for (auto row = static_cast<decltype(rows)>(vid); row < rows; row += aivNum) {
+            const uint32_t head = static_cast<uint32_t>(row / tiling->totalQ);
+            const uint32_t token = static_cast<uint32_t>(row % tiling->totalQ);
             SelectRow(tiling, score, indices, values, qlen, klen, head, token, writeValues);
         }
     }
@@ -1222,9 +1321,205 @@ private:
         WriteCount(outBase / limit, limit);
     }
 
+    // Validate the cached prefix once, including graph padding after the last active token.
+    __aicore__ inline bool HasUniformQuerySlots(const MsaIndexScoreTilingData* __restrict tiling) const
+    {
+        constexpr uint32_t tokens = MSA_MXFP4_GROUPED_Q_LEN;
+        if (!lensReady_ || tiling->numQHeads <= 1U || tiling->numKvHeads != 1U || tiling->headDim != MSA_K_TILE ||
+            tiling->topk != MSA_TOPK_DEFAULT || tiling->sparseMode != MSA_SPARSE_MODE_DEFAULT ||
+            tiling->queryLayout != MSA_QUERY_LAYOUT_TND || !MsaIsPaKeyLayout(tiling->keyLayout) ||
+            tiling->totalQ != tiling->batch * tokens) {
+            return false;
+        }
+        const uint32_t active = static_cast<uint32_t>(qUb_.GetValue(tiling->batch));
+        if (active > tiling->totalQ) {
+            return false;
+        }
+        for (uint32_t b = 0U; b < tiling->batch; ++b) {
+            // The four-row selector needs all active rows to fit in UB.
+            if (tiling->strideOutToken > MSA_TOPK_TRUNK / 2U && b * tokens < active &&
+                ValidBlocks(tiling, kUb_.GetValue(b), tokens, 0) > MSA_TOPK_TRUNK / 2U) {
+                return false;
+            }
+            const uint32_t expected = b * tokens < active ? b * tokens : active;
+            if (static_cast<uint32_t>(qUb_.GetValue(b)) != expected) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    __aicore__ inline void RankUniformSlots(const MsaIndexScoreTilingData* __restrict tiling,
+                                            const AscendC::GlobalTensor<float>& score,
+                                            AscendC::GlobalTensor<int32_t>& indices,
+                                            AscendC::GlobalTensor<float>& values,
+                                            const AscendC::GlobalTensor<int32_t>& qlen,
+                                            const AscendC::GlobalTensor<int32_t>& klen, uint32_t vid, uint32_t aivNum,
+                                            uint64_t rows)
+    {
+        const uint32_t active = static_cast<uint32_t>(qUb_.GetValue(tiling->batch));
+        constexpr uint32_t group = 4U;
+        for (uint64_t row = vid * group; row < rows; row += aivNum * group) {
+            const uint32_t head = static_cast<uint32_t>(row / tiling->totalQ);
+            const uint32_t token = static_cast<uint32_t>(row % tiling->totalQ);
+            const int32_t length = token < active ? kUb_.GetValue(token / MSA_MXFP4_GROUPED_Q_LEN) : 0;
+            const uint32_t valid = ValidBlocks(tiling, length, MSA_MXFP4_GROUPED_Q_LEN, 0);
+            if (token + group <= active && valid >= MSA_TOPK_DEFAULT && valid <= MSA_TOPK_TRUNK / 2U &&
+                tiling->strideOutToken >= valid && tiling->strideOutToken - valid <= UINT32_MAX / sizeof(float)) {
+                const uint64_t base = static_cast<uint64_t>(head) * tiling->strideOutHead +
+                                      static_cast<uint64_t>(token) * tiling->strideOutToken;
+                DecodeRows(score, indices, values, base, row, valid, tiling->strideOutToken);
+                continue;
+            }
+            for (uint32_t j = 0U; j < group; ++j) {
+                AscendC::SetFlag<AscendC::HardEvent::MTE3_S>(EVENT_ID0);
+                AscendC::WaitFlag<AscendC::HardEvent::MTE3_S>(EVENT_ID0);
+                SelectRow<true>(tiling, score, indices, values, qlen, klen, head, token + j, true,
+                                token + j < active ? length : 0);
+            }
+        }
+    }
+
+    __aicore__ inline void LoadDecodeRows(const AscendC::GlobalTensor<float>& score, uint64_t base, uint32_t valid,
+                                          uint32_t stride, uint32_t cols, uint32_t rows)
+    {
+        AscendC::DataCopyExtParams copy{};
+        copy.blockCount = static_cast<uint16_t>(rows);
+        copy.blockLen = valid * sizeof(float);
+        copy.srcStride = (stride - valid) * sizeof(float);
+        copy.dstStride = (cols - MsaAlignUpPow2(valid, MSA_FP32_PER_BLOCK)) / MSA_FP32_PER_BLOCK;
+        AscendC::DataCopyPad(ubTrunk_, score[base], copy, AscendC::DataCopyPadExtParams<float>{});
+        AscendC::SetFlag<AscendC::HardEvent::MTE2_V>(EVENT_ID0);
+        AscendC::WaitFlag<AscendC::HardEvent::MTE2_V>(EVENT_ID0);
+    }
+
+    __aicore__ inline void StoreDecodeRows(AscendC::GlobalTensor<int32_t>& indices,
+                                           AscendC::GlobalTensor<float>& values, uint64_t row, uint32_t rows,
+                                           uint32_t valid, const AscendC::LocalTensor<uint32_t>& ids,
+                                           const AscendC::LocalTensor<uint32_t>& val,
+                                           const AscendC::LocalTensor<int32_t>& count)
+    {
+        constexpr uint32_t k = MSA_TOPK_DEFAULT;
+        const uint64_t outBase = row * k;
+        AscendC::Duplicate(count, static_cast<int32_t>(MsaMinU32(valid, k)), MSA_FP32_PER_BLOCK);
+        AscendC::SetFlag<AscendC::HardEvent::V_MTE3>(EVENT_ID0);
+        AscendC::WaitFlag<AscendC::HardEvent::V_MTE3>(EVENT_ID0);
+        AscendC::DataCopyExtParams copy{1U, rows * k * static_cast<uint32_t>(sizeof(uint32_t)), 0U, 0U, 0U};
+        AscendC::DataCopyPad(indices[outBase], ids.ReinterpretCast<int32_t>(), copy);
+        AscendC::DataCopyPad(values[outBase], val.ReinterpretCast<float>(), copy);
+        if (hasCount_) {
+            AscendC::DataCopyExtParams params{};
+            params.blockCount = 1U;
+            params.blockLen = rows * sizeof(int32_t);
+            AscendC::DataCopyPad(gCount_[row], count, params);
+        }
+        AscendC::SetFlag<AscendC::HardEvent::MTE3_MTE2>(EVENT_ID0);
+        AscendC::WaitFlag<AscendC::HardEvent::MTE3_MTE2>(EVENT_ID0);
+    }
+
+    __aicore__ inline void DecodeRows(const AscendC::GlobalTensor<float>& score,
+                                      AscendC::GlobalTensor<int32_t>& indices, AscendC::GlobalTensor<float>& values,
+                                      uint64_t base, uint64_t row, uint32_t valid, uint32_t stride)
+    {
+        constexpr uint32_t group = 4U;
+        constexpr uint32_t cols = MSA_TOPK_TRUNK / 2U;
+        constexpr uint32_t k = MSA_TOPK_DEFAULT;
+        auto words = ubTrunk_.ReinterpretCast<uint32_t>();
+        // The two score panels and compact outputs must stay below the cached length vectors.
+        static_assert(group * (cols * 2U + 2U * k + 1U) + MSA_FP32_PER_BLOCK <= MSA_TOPK_LEN_FLOAT_OFF);
+        auto ids = words[group * cols * 2U];
+        auto val = ids[group * k];
+        auto count = val[group * k].ReinterpretCast<int32_t>();
+        LoadDecodeRows(score, base, valid, stride, cols, group);
+        constexpr uint32_t width = UniformRadixTop16::HISTOGRAM_INPUTS;
+        const uint32_t rankCols = valid <= width ? width : cols;
+        UniformRadixTop16::SelectDecodeRows(reinterpret_cast<__ubuf__ uint32_t*>(words.GetPhyAddr()),
+                                            reinterpret_cast<__ubuf__ uint32_t*>(ids.GetPhyAddr()),
+                                            reinterpret_cast<__ubuf__ uint32_t*>(val.GetPhyAddr()), valid, rankCols);
+        StoreDecodeRows(indices, values, row, group, valid, ids, val, count);
+    }
+
+    __aicore__ inline void DecodeWindowRows(const AscendC::GlobalTensor<float>& score,
+                                            AscendC::GlobalTensor<int32_t>& indices,
+                                            AscendC::GlobalTensor<float>& values, uint64_t base, uint64_t row,
+                                            uint32_t valid, uint32_t stride, uint32_t n)
+    {
+        constexpr uint32_t group = 4U;
+        constexpr uint32_t width = UniformRadixTop16::HISTOGRAM_INPUTS;
+        constexpr uint32_t maxCols = UniformRadixTop16::WINDOW_PAGES;
+        constexpr uint32_t k = MSA_TOPK_DEFAULT;
+        static_assert(group == 4U && maxCols % (group * width) == 0U);
+        static_assert(2U * (maxCols + group * k) + MSA_FP32_PER_BLOCK <= MSA_TOPK_LEN_FLOAT_OFF);
+        const uint32_t cols = MsaAlignUpPow2(MsaMaxU32(1U, valid), width);
+        auto words = ubTrunk_.ReinterpretCast<uint32_t>();
+        auto ids = words[n * cols * 2U];
+        auto val = ids[group * k];
+        auto count = val[group * k].ReinterpretCast<int32_t>();
+        // A whole group beyond the active prefix needs no score read or row-by-row selection.
+        if (valid == 0U) {
+            AscendC::SetFlag<AscendC::HardEvent::MTE3_V>(EVENT_ID0);
+            AscendC::WaitFlag<AscendC::HardEvent::MTE3_V>(EVENT_ID0);
+            AscendC::Duplicate(ids, UINT32_MAX, group * k);
+            AscendC::Duplicate(val.ReinterpretCast<float>(), MSA_FILL_VALUE, group * k);
+        } else {
+            LoadDecodeRows(score, base, valid, stride, cols, n);
+            auto* src = reinterpret_cast<__ubuf__ uint32_t*>(words.GetPhyAddr());
+            UniformRadixTop16::SelectWindowRows(src, src + n * cols,
+                                                reinterpret_cast<__ubuf__ uint32_t*>(ids.GetPhyAddr()),
+                                                reinterpret_cast<__ubuf__ uint32_t*>(val.GetPhyAddr()), valid, cols, n);
+        }
+        StoreDecodeRows(indices, values, row, n, valid, ids, val, count);
+    }
+
+    // Carry the selected FP32 bits as Sort32 payloads. Only the small column IDs are converted.
+    __aicore__ inline void WriteRadixPairs(const AscendC::LocalTensor<float>& selectedValues,
+                                           const AscendC::LocalTensor<int32_t>& selectedIndices,
+                                           AscendC::GlobalTensor<int32_t>& indices,
+                                           AscendC::GlobalTensor<float>& values, uint64_t outBase)
+    {
+        constexpr uint32_t k = MSA_TOPK_DEFAULT;
+        constexpr uint32_t lanes = MSA_TOPK_SORT32_LEN;
+        static_assert(lanes == k * 2U);
+        // Leave the first 2 * k words and a count block for scalar writes on the next empty row.
+        auto count = ubTrunk_[lanes + MSA_FP32_PER_BLOCK].ReinterpretCast<int32_t>();
+        auto columns = ubTrunk_[lanes + k].ReinterpretCast<int32_t>();
+        auto ordered = ubTrunk_[lanes * 2U].ReinterpretCast<uint32_t>();
+        auto keys = ubTrunk_[lanes * 3U];
+        auto pairs = selectedValues[lanes];
+        AscendC::PipeBarrier<PIPE_V>();
+        AscendC::Cast(keys, selectedIndices, AscendC::RoundMode::CAST_RINT, k);
+        AscendC::PipeBarrier<PIPE_V>();
+        AscendC::Muls(keys, keys, -1.0F, k);
+        AscendC::Duplicate(keys[k], MSA_FILL_VALUE, lanes - k);
+        AscendC::PipeBarrier<PIPE_V>();
+        // The unused payload lanes alias the adjacent selected IDs and sort after all valid columns.
+        AscendC::Sort32(pairs, keys, selectedValues.ReinterpretCast<uint32_t>(), 1);
+        AscendC::PipeBarrier<PIPE_V>();
+        AscendC::Extract(keys, ordered, pairs, 1);
+        AscendC::PipeBarrier<PIPE_V>();
+        AscendC::Muls(keys, keys, -1.0F, k);
+        AscendC::PipeBarrier<PIPE_V>();
+        AscendC::Cast(columns, keys, AscendC::RoundMode::CAST_RINT, k);
+        AscendC::Duplicate(count, static_cast<int32_t>(k), MSA_FP32_PER_BLOCK);
+        AscendC::SetFlag<AscendC::HardEvent::V_MTE3>(EVENT_ID0);
+        AscendC::WaitFlag<AscendC::HardEvent::V_MTE3>(EVENT_ID0);
+        AscendC::DataCopyExtParams params{};
+        params.blockCount = 1U;
+        params.blockLen = k * sizeof(int32_t);
+        AscendC::DataCopyPad(indices[outBase], columns, params);
+        AscendC::DataCopyPad(values[outBase], ordered.ReinterpretCast<float>(), params);
+        if (hasCount_) {
+            params.blockLen = sizeof(int32_t);
+            AscendC::DataCopyPad(gCount_[outBase / k], count, params);
+        }
+        AscendC::SetFlag<AscendC::HardEvent::MTE3_MTE2>(EVENT_ID0);
+        AscendC::WaitFlag<AscendC::HardEvent::MTE3_MTE2>(EVENT_ID0);
+    }
+
 #endif
 
     // 长行 Top16 使用阈值选择，再按 prefix/tail 列号输出。
+    template <bool UNIFORM_Q8>
     __aicore__ inline bool EmitRadix16(const AscendC::GlobalTensor<float>& score,
                                        AscendC::GlobalTensor<int32_t>& indices, AscendC::GlobalTensor<float>& values,
                                        uint64_t rowBase, uint64_t outBase, uint32_t valid, uint32_t k,
@@ -1260,6 +1555,12 @@ private:
 #if defined(MSA_COMPILE_MXFP4_TOPK16)
         if (!writeValues) {
             WriteRadixIndices(dstIndex, indices, outBase);
+            return true;
+        }
+        // The consumed input row provides four vectors of scratch, separate from TopK outputs.
+        constexpr uint32_t pairScratch = 4U * MSA_TOPK_SORT32_LEN;
+        if (UNIFORM_Q8 && nAlign >= pairScratch && tailStart == 0U) {
+            WriteRadixPairs(dstValue, dstIndex, indices, values, outBase);
             return true;
         }
 #endif
@@ -1528,6 +1829,37 @@ private:
     }
 
 #if defined(MSA_COMPILE_MXFP4_TOPK16)
+    __aicore__ inline void SelectPrefillPacked16(const AscendC::GlobalTensor<float>& score,
+                                                 AscendC::GlobalTensor<int32_t>& indices, uint64_t rowBase,
+                                                 uint64_t outBase, uint32_t valid)
+    {
+        constexpr uint32_t cols = MSA_TOPK_TRUNK;
+        auto words = ubTrunk_.ReinterpretCast<uint32_t>();
+        auto ids = words[cols];
+        auto hist = ids[cols];
+        const AscendC::DataCopyExtParams scoreCopy{1U, cols * sizeof(float), 0U, 0U, 0U};
+        AscendC::DataCopyPad(ubTrunk_, score[rowBase], scoreCopy, AscendC::DataCopyPadExtParams<float>{});
+        AscendC::SetFlag<AscendC::HardEvent::MTE2_V>(EVENT_ID0);
+        AscendC::WaitFlag<AscendC::HardEvent::MTE2_V>(EVENT_ID0);
+        UniformRadixTop16::SelectPackedTop16<true>(reinterpret_cast<__ubuf__ uint32_t*>(words.GetPhyAddr()),
+                                                   reinterpret_cast<__ubuf__ uint32_t*>(ids.GetPhyAddr()),
+                                                   reinterpret_cast<__ubuf__ uint32_t*>(hist.GetPhyAddr()), valid);
+        AscendC::SetFlag<AscendC::HardEvent::V_MTE3>(EVENT_ID0);
+        AscendC::WaitFlag<AscendC::HardEvent::V_MTE3>(EVENT_ID0);
+        const AscendC::DataCopyExtParams indexCopy{1U, MSA_TOPK_DEFAULT * sizeof(int32_t), 0U, 0U, 0U};
+        AscendC::DataCopyPad(indices[outBase], ids.template ReinterpretCast<int32_t>(), indexCopy);
+        if (hasCount_) {
+            AscendC::DataCopyExtParams params{};
+            params.blockCount = 1;
+            params.blockLen = sizeof(int32_t);
+            auto count = hist[UniformRadixTop16::RANK_IN_HIST + UniformRadixTop16::COUNT_IN_RANK]
+                             .template ReinterpretCast<int32_t>();
+            AscendC::DataCopyPad(gCount_[outBase / MSA_TOPK_DEFAULT], count, params);
+        }
+        AscendC::SetFlag<AscendC::HardEvent::MTE3_MTE2>(EVENT_ID0);
+        AscendC::WaitFlag<AscendC::HardEvent::MTE3_MTE2>(EVENT_ID0);
+    }
+
     __aicore__ inline void SelectReadyRow16(const MsaIndexScoreTilingData* __restrict tiling,
                                             const AscendC::GlobalTensor<float>& score,
                                             AscendC::GlobalTensor<int32_t>& indices, uint32_t row)
@@ -1656,8 +1988,24 @@ private:
             }
         }
 #endif
-        if (limit == k && EmitRadix16(score, indices, values, rowBase, outBase, valid, k, tiling->strideOutToken,
-                                      tailStart, writeValues)) {
+#if defined(MSA_COMPILE_MXFP4_TOPK16)
+        constexpr uint32_t packedColumns = MSA_TOPK_TRUNK;
+        constexpr uint32_t minPackedColumns = packedColumns - MSA_FP32_PER_BLOCK + 1U;
+        if constexpr (!UNIFORM_Q8) {
+            if (MSA_A5_USE_C2UB && !writeValues && k == MSA_TOPK_DEFAULT &&
+                tiling->queryLayout == MSA_QUERY_LAYOUT_TND && tiling->keyLayout == MSA_KEY_LAYOUT_BBND &&
+                tiling->sparseMode == MSA_SPARSE_MODE_RIGHT_DOWN && tiling->numQHeads == 1U &&
+                tiling->numKvHeads == 1U && tiling->headDim == MSA_K_TILE && tiling->kvChunks == 1U &&
+                tiling->initBlocks == 0U && tiling->localBlocks == 0U && tiling->mxFp4WideN == 0U &&
+                tiling->totalQ >= static_cast<uint64_t>(tiling->batch) * MSA_BLOCK_SIZE && valid >= minPackedColumns &&
+                valid <= packedColumns && ChunkCopyFits(0U, packedColumns, tiling->strideOutToken)) {
+                SelectPrefillPacked16(score, indices, rowBase, outBase, valid);
+                return;
+            }
+        }
+#endif
+        if (limit == k && EmitRadix16<UNIFORM_Q8>(score, indices, values, rowBase, outBase, valid, k,
+                                                  tiling->strideOutToken, tailStart, writeValues)) {
             return;
         }
         if (limit > 0U && tailStart == 0U &&

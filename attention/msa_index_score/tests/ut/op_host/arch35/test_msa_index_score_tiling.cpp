@@ -661,7 +661,7 @@ TEST_F(MsaIndexScoreTilingFp8Arch35, pr15456_per_head_topk)
             MsaTilingSpec spec;
             spec.queryDtype = dtype;
             spec.keyDtype = dtype;
-            spec.returnScore = 2;
+            spec.returnScore = MSA_RETURN_INDICES_VALUES;
             spec.topk = k;
             const uint64_t key = dtype == ge::DT_BF16        ? 9 :
                                  dtype == ge::DT_FLOAT16     ? 10 :
@@ -669,6 +669,39 @@ TEST_F(MsaIndexScoreTilingFp8Arch35, pr15456_per_head_topk)
                                                                12;
             RunTiling(spec, kSoc950, ge::GRAPH_SUCCESS, key);
         }
+    }
+}
+
+TEST_F(MsaIndexScoreTilingFp8Arch35, mxfp4_window_topk_boundaries)
+{
+    constexpr int64_t queryHeads = 4;
+    constexpr int64_t cachePages = 8963;
+    constexpr int64_t headDim = MsaIndexScoreNs::MSA_K_TILE;
+    constexpr int64_t pageSize = MsaIndexScoreNs::MSA_BLOCK_SIZE;
+    constexpr int64_t scaleGroups = headDim / MSA_MX_GROUP;
+    constexpr int64_t minWindowPages = 128;
+    constexpr int64_t firstExtendedWidth = 2049;
+    constexpr int64_t maxWindowPages = 8192;
+    MsaTilingSpec spec;
+    spec.queryShape = {MSA_MXFP4_GROUPED_Q_LEN, queryHeads, headDim};
+    spec.keyShape = {cachePages, pageSize, 1, headDim};
+    spec.queryDtype = ge::DT_FLOAT4_E2M1;
+    spec.keyDtype = ge::DT_FLOAT4_E2M1;
+    spec.hasQueryScale = true;
+    spec.queryScaleShape = {MSA_MXFP4_GROUPED_Q_LEN, queryHeads, scaleGroups};
+    spec.queryScaleDtype = ge::DT_FLOAT8_E8M0;
+    spec.hasScale = true;
+    spec.scaleShape = {cachePages, pageSize, 1, scaleGroups};
+    spec.scaleDtype = ge::DT_FLOAT8_E8M0;
+    spec.returnScore = MSA_RETURN_INDICES_VALUES;
+    spec.topk = MSA_TOPK_DEFAULT;
+    spec.localBlocks = 0;
+    for (int64_t width : {minWindowPages - 1, minWindowPages, firstExtendedWidth, maxWindowPages, maxWindowPages + 1}) {
+        spec.blockTableShape = {1, width};
+        spec.scoreShape = {queryHeads, MSA_MXFP4_GROUPED_Q_LEN, width};
+        const bool window = MSA_A5_USE_C2UB && width >= minWindowPages && width <= maxWindowPages;
+        RunTiling(spec, kSoc950, ge::GRAPH_SUCCESS,
+                  window ? MSA_TILING_KEY_MXFP4_WINDOW_TOPK : MSA_TILING_KEY_MXFP4_TOPK);
     }
 }
 

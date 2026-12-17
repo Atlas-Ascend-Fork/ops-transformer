@@ -190,8 +190,8 @@ constexpr uint16_t MSA_FLAG_K_READY_3 = 6;
 // The fast C4 schedule uses four consecutive notification counters.
 constexpr uint16_t MSA_FLAG_FIRST_S_READY = 7;
 
-// Mode 0 grouped TopK runs only on arch35. The overlapping arch22 K flags are
-// architecture-exclusive, and the grouped Cube uses internal L1B (no L1B_FREE flag).
+// Mode 0 notifies AIVs on arch35. Grouped pages and wide multi-head decode
+// are separate specializations. Neither uses the external L1B flag or arch22 K flags.
 constexpr uint16_t MSA_READY_MIDDLE = 5U;
 constexpr uint16_t MSA_READY_PREFIX = 6U;
 constexpr uint16_t MSA_READY_SUFFIX = 7U;
@@ -281,6 +281,7 @@ MSA_FN uint64_t MsaSeqKeyBlockElem(uint32_t keyLayout, uint32_t batchIdx, uint32
 #define MSA_TILING_KEY_BF16_DIRECT_FLOAT 66
 #define MSA_TILING_KEY_FP16_DIRECT_FLOAT 67
 #define MSA_TILING_KEY_MXFP4_GROUPED_TOPK 68
+#define MSA_TILING_KEY_MXFP4_WINDOW_TOPK 75
 #define MSA_TILING_KEY_FP8_E4M3FN_BLOCK128_DECODE 69
 #define MSA_TILING_KEY_FP8_E5M2_BLOCK128_DECODE 70
 #define MSA_TILING_KEY_FP8_E4M3FN_BLOCK128_DECODE_TOPK 71
@@ -304,6 +305,8 @@ constexpr uint32_t MSA_BLOCK16_TOPK = 128;
 constexpr uint32_t MSA_TOPK_DEFAULT = 16;
 constexpr uint32_t MSA_TOPK_MAX = 128;
 constexpr uint32_t MSA_TOPK_TRUNK = 1024;
+// Rank keys reserve 13 bits for the column in a multi-head decode request.
+constexpr uint32_t MSA_MXFP4_RANK_PAGES = 8U * MSA_TOPK_TRUNK;
 constexpr int32_t MSA_TOPK_INVALID_INDEX = -1;
 
 // 一块 Sort32 最多 2048 列：6 段缓冲约 48KB，落在 256KB UB 里。

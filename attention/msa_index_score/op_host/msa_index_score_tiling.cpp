@@ -209,6 +209,22 @@ inline uint32_t EstMxFp4WideN(gert::TilingContext* context, const MsaIndexScoreI
     return HostMxFp4GroupFitsRows(MSA_ROW_TILE_M, 1U) ? 1U : 0U;
 }
 
+// Private requests can rank on chip. A split KV request writes its score
+// shards to GM. Device lengths still decide whether all query slots fit.
+inline bool UseMxFp4WindowTopk(const MsaIndexScoreInfo& info, uint32_t wideN, uint32_t chunks)
+{
+    constexpr uint32_t maxHeads = 2U * MSA_M_ALIGN / MSA_MXFP4_GROUPED_Q_LEN;
+    const bool grouped = info.numQHeads > 1U && info.numQHeads <= maxHeads && info.numKvHeads == 1U &&
+                         info.totalQ == static_cast<uint64_t>(info.batch) * MSA_MXFP4_GROUPED_Q_LEN;
+    const bool window = info.queryLayout == MSA_QUERY_LAYOUT_TND && info.keyLayout == MSA_KEY_LAYOUT_BBND &&
+                        info.tableWidth >= MSA_BLOCK_SIZE && info.maxBlocksPerBatch <= MSA_MXFP4_RANK_PAGES &&
+                        info.pageSize == MSA_BLOCK_SIZE && info.poolBlockSize == MSA_BLOCK_SIZE &&
+                        info.headDim == MSA_K_TILE && info.compressFactor == 1U;
+    return grouped && window && wideN != 0U && chunks != 0U && info.batch <= UINT32_MAX / chunks &&
+           info.sparseMode == MSA_SPARSE_MODE_DEFAULT && info.returnChoice == MSA_RETURN_INDICES_VALUES &&
+           info.topk == MSA_TOPK_DEFAULT && info.initBlocks == 0U && info.localBlocks == 0U;
+}
+
 inline bool UseMxFp4GroupedTopk(gert::TilingContext* context, const MsaIndexScoreInfo& info, uint32_t strideKvBlock,
                                 uint32_t mxFp4WideN)
 {
@@ -2140,9 +2156,12 @@ ge::graphStatus DoTiling(gert::TilingContext* context, const MsaIndexScoreInfo& 
     }
     if (!logicalBlock16 && info.returnChoice != MSA_RETURN_SCORE && !info.isQueryQuant) {
         if (info.isMxFp4) {
-            tilingKey = c2ub && UseMxFp4GroupedTopk(context, info, strideKvBlock, mxFp4WideN) ?
-                            MSA_TILING_KEY_MXFP4_GROUPED_TOPK :
-                            MSA_TILING_KEY_MXFP4_TOPK;
+            tilingKey = MSA_TILING_KEY_MXFP4_TOPK;
+            if (c2ub && UseMxFp4WindowTopk(info, mxFp4WideN, kvChunks)) {
+                tilingKey = MSA_TILING_KEY_MXFP4_WINDOW_TOPK;
+            } else if (c2ub && UseMxFp4GroupedTopk(context, info, strideKvBlock, mxFp4WideN)) {
+                tilingKey = MSA_TILING_KEY_MXFP4_GROUPED_TOPK;
+            }
         } else if (!info.isAscend950) {
             // A2/A3 没有 fp8，也没有 L0C→UB。只发 fp16/bf16 的独立 key，950 的 9/10 保持不变。
             if (info.isQuant || (info.queryDtype != ge::DT_BF16 && info.queryDtype != ge::DT_FLOAT16)) {
@@ -2190,7 +2209,8 @@ ge::graphStatus DoTiling(gert::TilingContext* context, const MsaIndexScoreInfo& 
     }
     const bool a8c8TopkSync =
         (fixedScale || block16A8c8) && info.returnChoice != MSA_RETURN_SCORE && !directBlock16Indices;
-    if (a8c8TopkSync || tilingKey == MSA_TILING_KEY_MXFP4_TOPK || tilingKey == MSA_TILING_KEY_MXFP4_GROUPED_TOPK) {
+    if (a8c8TopkSync || tilingKey == MSA_TILING_KEY_MXFP4_TOPK || tilingKey == MSA_TILING_KEY_MXFP4_GROUPED_TOPK ||
+        tilingKey == MSA_TILING_KEY_MXFP4_WINDOW_TOPK) {
         // Cross-core barriers require all participating cores to be scheduled together.
         constexpr uint32_t batchScheduleMode = 1U;
         const auto status = context->SetScheduleMode(batchScheduleMode);
