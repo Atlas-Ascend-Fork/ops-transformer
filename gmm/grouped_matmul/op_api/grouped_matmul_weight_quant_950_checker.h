@@ -82,6 +82,7 @@ private:
     bool IsA16MxHiF4() const;
     bool IsMxA8W4NZ() const;
     bool IsMxA8HiF4() const;
+    bool IsMxShapeGeneralization() const;
     bool IsA16W8ND() const;
     bool IsA16F8ND() const;
     bool IsS8S4NZ() const;

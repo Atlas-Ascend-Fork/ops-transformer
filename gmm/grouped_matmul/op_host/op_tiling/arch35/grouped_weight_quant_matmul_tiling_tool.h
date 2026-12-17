@@ -128,7 +128,6 @@ struct GMMWeightQuantInputInfo {
     ge::Format weightFormat = ge::FORMAT_ND;
 
     bool isDav920x = false;
-    bool enableMxShapeGeneralization = false; // 960DT GroupedMatmul only
     bool transX = false;
     bool transWeight = false;
     bool hasBias = false;
@@ -185,6 +184,7 @@ inline bool IsPerChannelAntiquantScale(const gert::Shape& scaleShape, const gert
 
 bool IsMxA8W4(const GMMWeightQuantInputInfo& inputParams);
 bool IsMxA8HiF4(const GMMWeightQuantInputInfo& inputParams);
+bool IsMxShapeGeneralization(const GMMWeightQuantInputInfo& inputParams);
 bool IsA16W8(const GMMWeightQuantInputInfo& inputParams);
 
 inline bool IsA16W4(const GMMWeightQuantInputInfo& inputParams)

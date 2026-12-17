@@ -2605,12 +2605,8 @@ static aclnnStatus TransWeightToNzCheckAlign(gmm::GroupedMatmulParams& gmmParams
                 weight->GetDataType() == DataType::DT_FLOAT4_E1M2) &&
                (xDtype == DataType::DT_FLOAT16 || xDtype == DataType::DT_BF16 ||
                 xDtype == DataType::DT_FLOAT8_E4M3FN)) {
-        const bool is9201MxA8W4 =
-            op::GetCurrentPlatformInfo().GetCurNpuArch() == NpuArch::DAV_9201 && xDtype == DataType::DT_FLOAT8_E4M3FN;
-        // 2 FP4 elements are packed into each byte along K.
-        k_align = is9201MxA8W4 ? k % 2 == 0 : k % ALIGN_NZ_4BIT_K == 0;
-        // K=2 packs into 1 byte, so N=1 makes the transpose direction ambiguous.
-        n_align = is9201MxA8W4 ? !(k == 2 && n == 1) : n % ALIGN_NZ_4BIT_N == 0;
+        k_align = k % ALIGN_NZ_4BIT_K == 0;
+        n_align = n % ALIGN_NZ_4BIT_N == 0;
     }
     if (unlikely(!k_align || !n_align)) {
         OP_LOGE_FOR_INVALID_VALUES_WITH_REASON(
@@ -2619,8 +2615,7 @@ static aclnnStatus TransWeightToNzCheckAlign(gmm::GroupedMatmulParams& gmmParams
             Ops::Transformer::Gmm::FormatString(
                 "the values of K and N must satisfy the FRACTAL_NZ alignment for weight dtype %s "
                 "(INT8 [16, 32], BF16/FP16 [16, 16], INT4 [16, 64], FP4 [64, 64]). "
-                "Swap K and N when weight is transposed. "
-                "For 960DT MxA8W4 WeightNZ, K must be even, and N can not be 1 when K is 2",
+                "Swap K and N when weight is transposed.",
                 gmm::dTypeToString(weight->GetDataType()).c_str()));
         return ACLNN_ERR_PARAM_INVALID;
     }

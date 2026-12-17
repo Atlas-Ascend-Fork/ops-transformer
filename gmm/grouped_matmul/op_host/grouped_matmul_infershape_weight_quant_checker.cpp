@@ -15,6 +15,7 @@
 #include "grouped_matmul_infershape_weight_quant_checker.h"
 #include "grouped_matmul_infershape_common_util.h"
 #include "gmm/common/op_host/log_format_util.h"
+#include "common/include/op_host/op_const_def_transformer.h"
 
 namespace ops {
 static const std::map<ge::DataType, std::unordered_set<ge::DataType>> BIAS_TYPE_SUPPORT_MAP = {
@@ -48,6 +49,21 @@ bool GroupedMatmulWeightQuantChecker::IsMxA8W4NZ(const ge::DataType xDtype, cons
 {
     return xDtype == ge::DT_FLOAT8_E4M3FN &&
            (weightDtype == ge::DT_FLOAT4_E2M1 || weightDtype == ge::DT_FLOAT4_E1M2 || weightDtype == ge::DT_FLOAT);
+}
+
+bool GroupedMatmulWeightQuantChecker::IsMxA8QuantNZ(const ge::DataType xDtype, const ge::DataType weightDtype) const
+{
+    return IsMxA8W4NZ(xDtype, weightDtype) || IsMxA8HiF4(xDtype, weightDtype);
+}
+
+bool GroupedMatmulWeightQuantChecker::IsMxA8HiF4(const ge::DataType xDtype, const ge::DataType weightDtype) const
+{
+    return xDtype == ge::DT_FLOAT8_E4M3FN && weightDtype == Ops::Transformer::DT_HIFLOAT4;
+}
+
+bool GroupedMatmulWeightQuantChecker::IsMxShapeGeneralization() const
+{
+    return enableMxShapeGeneralization_ && IsMxA8QuantNZ(xDtype_, weightDtype_);
 }
 
 bool GroupedMatmulWeightQuantChecker::IsS8S4NZ(const ge::DataType xDtype, const ge::DataType weightDtype) const
@@ -182,13 +198,14 @@ ge::graphStatus GroupedMatmulWeightQuantChecker::CheckShapeForXAndWeight(const g
                 OP_LOGE(context->GetNodeName(),
                         "The k dim value should not be negative, but the actual value is [%ld].", weightKDim_),
                 return ge::GRAPH_FAILED);
-    if (enableMxShapeGeneralization_ && IsMxA8W4NZ(xDtype_, weightDtype_)) {
-        // Each byte packs 2 FP4 elements, so K=2 and N=1 make the transpose direction ambiguous.
+    if (IsMxShapeGeneralization()) {
+        // Each byte packs 2 FP4/HiF4 elements, so K=2 and N=1 make the transpose direction ambiguous.
         OP_CHECK_IF(weightKDim_ % 2 != 0 || (weightKDim_ == 2 && weightNDim_ == 1),
                     OP_LOGE_FOR_INVALID_VALUES_WITH_REASON(
                         context->GetNodeName(), "K, N",
                         Ops::Transformer::Gmm::FormatString("%ld, %ld", weightKDim_, weightNDim_),
-                        "the value of K must be even, and N can not be 1 when K is 2 for 960DT MxA8W4 WeightNZ"),
+                        "K must be even, and N can not be 1 when K is 2 for DAV_9201/DAV_9202 "
+                        "MxA8W4/MxA8HiF4 WeightNZ"),
                     return ge::GRAPH_FAILED);
     } else if (weightDtype_ == ge::DT_FLOAT4_E2M1 || weightDtype_ == ge::DT_FLOAT4_E1M2 ||
                weightDtype_ == ge::DT_FLOAT || IsS8S4NZ(xDtype_, weightDtype_)) {
@@ -579,7 +596,7 @@ ge::graphStatus GroupedMatmulWeightQuantChecker::CheckPertokenScaleForA8W4(const
                         "The shape of PertokenScale should be (m), which is (%ld), but the actual shape is (%ld).",
                         xMDim_, tensorShape->GetDim(0)),
                 return ge::GRAPH_FAILED);
-    if (IsMxA8W4NZ(xDtype_, weightDtype_)) {
+    if (IsMxA8QuantNZ(xDtype_, weightDtype_)) {
         const auto actualM = tensorShape->GetDim(0);
         const auto actualPairs = tensorShape->GetDim(1);
         // Index 2 is the last axis, with 2 scales per pair.
@@ -594,8 +611,8 @@ ge::graphStatus GroupedMatmulWeightQuantChecker::CheckPertokenScaleForA8W4(const
             OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
                 context->GetNodeName(), "perTokenScale",
                 Ops::Transformer::Gmm::FormatString("%ld, %ld, %ld", actualM, actualPairs, actualPairSize),
-                Ops::Transformer::Gmm::FormatString("the shape must be [%ld, %ld, %ld] for MxA8W4 WeightNZ", xMDim_,
-                                                    expectedPairs, MX_A8W4_GROUP_FACTOR)),
+                Ops::Transformer::Gmm::FormatString("the shape must be [%ld, %ld, %ld] for MxA8W4/MxA8HiF4 WeightNZ",
+                                                    xMDim_, expectedPairs, MX_A8W4_GROUP_FACTOR)),
             return ge::GRAPH_FAILED);
     }
     return ge::GRAPH_SUCCESS;
@@ -617,7 +634,7 @@ ge::graphStatus GroupedMatmulWeightQuantChecker::CheckShapeForTensorList(const g
         if ((gmm_index == GMM_INDEX_IN_ANTIQUANT_SCALE || gmm_index == GMM_INDEX_IN_ANTIQUANT_OFFSET) &&
             (IsA16MxFp4NZ(xDtype_, weightDtype_) || IsS8S4NZ(xDtype_, weightDtype_))) {
             expectedDimNum = ANTIQUANT_PARAM_DIM_NUM_PER_GROUP_SINGLE;
-        } else if ((gmm_index == GMM_INDEX_IN_ANTIQUANT_SCALE) && IsMxA8W4NZ(xDtype_, weightDtype_)) {
+        } else if ((gmm_index == GMM_INDEX_IN_ANTIQUANT_SCALE) && IsMxA8QuantNZ(xDtype_, weightDtype_)) {
             expectedDimNum =
                 isMultiTensorWeight_ ? ANTIQUANT_PARAM_DIM_NUM_PER_GROUP_SINGLE : ANTIQUANT_PARAM_DIM_NUM_MX;
         } else if ((gmm_index == GMM_INDEX_IN_ANTIQUANT_SCALE || gmm_index == GMM_INDEX_IN_ANTIQUANT_OFFSET) &&
@@ -717,9 +734,10 @@ ge::graphStatus GroupedMatmulWeightQuantChecker::CheckShapeForWeightQuantParam(c
     OP_CHECK_IF(
         IsNonEmpty(antiquantOffsetShape) &&
             (FP8_SUPPORT_SET.find(weightDtype_) != FP8_SUPPORT_SET.end() || weightDtype_ == ge::DT_FLOAT4_E2M1 ||
-             weightDtype_ == ge::DT_FLOAT4_E1M2 || weightDtype_ == ge::DT_FLOAT || IsS8S4NZ(xDtype_, weightDtype_)),
+             weightDtype_ == ge::DT_FLOAT4_E1M2 || weightDtype_ == ge::DT_FLOAT ||
+             weightDtype_ == Ops::Transformer::DT_HIFLOAT4 || IsS8S4NZ(xDtype_, weightDtype_)),
         OP_LOGE(context->GetNodeName(),
-                "In weight quant case, only support antiquantOffset is none when weightDtype is fp8/hif8/fp4 "
+                "In weight quant case, only support antiquantOffset is none when weightDtype is fp8/hif8/fp4/hif4 "
                 "or xDtype-weightDtype is int8-int4."),
         return ge::GRAPH_FAILED);
     OP_CHECK_IF(IsNonEmpty(scaleShape) && !IsS8S4NZ(xDtype_, weightDtype_),
@@ -730,14 +748,14 @@ ge::graphStatus GroupedMatmulWeightQuantChecker::CheckShapeForWeightQuantParam(c
     OP_CHECK_IF(IsNonEmpty(offsetShape), OP_LOGE(context->GetNodeName(), "In weight quant case, offset must be empty."),
                 return ge::GRAPH_FAILED);
     OP_CHECK_IF(
-        IsNonEmpty(perTokenScaleShape) && (!IsMxA8W4NZ(xDtype_, weightDtype_) && !IsS8S4NZ(xDtype_, weightDtype_)),
-        OP_LOGE(context->GetNodeName(), "If xDtype-weightDtype is not fp8_e4m3-fp4_e2m1/fp4_e1m2 or int8-int4, "
+        IsNonEmpty(perTokenScaleShape) && (!IsMxA8QuantNZ(xDtype_, weightDtype_) && !IsS8S4NZ(xDtype_, weightDtype_)),
+        OP_LOGE(context->GetNodeName(), "If xDtype-weightDtype is not fp8_e4m3-fp4_e2m1/fp4_e1m2/hif4 or int8-int4, "
                                         "pertokenscale must be empty."),
         return ge::GRAPH_FAILED);
     OP_CHECK_IF(
-        !IsNonEmpty(perTokenScaleShape) && (IsMxA8W4NZ(xDtype_, weightDtype_) || IsS8S4NZ(xDtype_, weightDtype_)),
+        !IsNonEmpty(perTokenScaleShape) && (IsMxA8QuantNZ(xDtype_, weightDtype_) || IsS8S4NZ(xDtype_, weightDtype_)),
         OP_LOGE(context->GetNodeName(),
-                "When xDtype-weightDtype is fp8_e4m3-fp4_e2m1 or int8-int4, pertokenscale must not be empty."),
+                "When xDtype-weightDtype is fp8_e4m3-fp4_e2m1/hif4 or int8-int4, pertokenscale must not be empty."),
         return ge::GRAPH_FAILED);
     OP_CHECK_IF(!IsNonEmpty(antiquantScaleShape),
                 OP_LOGE(context->GetNodeName(), "In weight quant case, antiquantScale must not be empty."),
@@ -748,7 +766,7 @@ ge::graphStatus GroupedMatmulWeightQuantChecker::CheckShapeForWeightQuantParam(c
     OP_CHECK_IF(CheckShapeForTensorList(context, GMM_INDEX_IN_ANTIQUANT_OFFSET, "antiquantOffset", gmmAttrs) !=
                     ge::GRAPH_SUCCESS,
                 OP_LOGE(context->GetNodeName(), "CheckShapeForAntiquantOffset failed."), return ge::GRAPH_FAILED);
-    if (IsMxA8W4NZ(xDtype_, weightDtype_) || IsS8S4NZ(xDtype_, weightDtype_)) {
+    if (IsMxA8QuantNZ(xDtype_, weightDtype_) || IsS8S4NZ(xDtype_, weightDtype_)) {
         OP_CHECK_IF(CheckPertokenScaleForA8W4(context) != ge::GRAPH_SUCCESS,
                     OP_LOGE(context->GetNodeName(), "CheckPertokenScale failed."), return ge::GRAPH_FAILED);
     }
@@ -762,8 +780,8 @@ ge::graphStatus GroupedMatmulWeightQuantChecker::CheckShapeForWeightQuantParam(c
 ge::graphStatus GroupedMatmulWeightQuantChecker::CheckGroupSize(const gert::InferShapeContext* context,
                                                                 const GMMAttrs& gmmAttrs, const size_t tensorIdx) const
 {
-    if (!(IsA16MxFp4NZ(xDtype_, weightDtype_) || IsMxA8W4NZ(xDtype_, weightDtype_) || IsS8S4NZ(xDtype_, weightDtype_) ||
-          IsA16W4Pergroup(xDtype_, weightDtype_, context, tensorIdx))) {
+    if (!(IsA16MxFp4NZ(xDtype_, weightDtype_) || IsMxA8QuantNZ(xDtype_, weightDtype_) ||
+          IsS8S4NZ(xDtype_, weightDtype_) || IsA16W4Pergroup(xDtype_, weightDtype_, context, tensorIdx))) {
         return ge::GRAPH_SUCCESS;
     }
 
@@ -773,27 +791,30 @@ ge::graphStatus GroupedMatmulWeightQuantChecker::CheckGroupSize(const gert::Infe
     OP_CHECK_NULL_WITH_CONTEXT(context, antiquantScaleShape);
     const size_t antiquantScaleDimNum = antiquantScaleShape->GetDimNum();
     const bool isMxA8W4NZ = IsMxA8W4NZ(xDtype_, weightDtype_);
+    const bool isMxA8QuantNZ = IsMxA8QuantNZ(xDtype_, weightDtype_);
     const size_t scaleKAxis = gmmAttrs.transposeWeight ? PENULTIMATE_DIM : ANTEPENULTIMATE_DIM;
-    OP_CHECK_IF(isMxA8W4NZ && antiquantScaleDimNum < scaleKAxis,
+    OP_CHECK_IF(isMxA8QuantNZ && antiquantScaleDimNum < scaleKAxis,
                 OP_LOGE(context->GetNodeName(),
                         "antiquantScale[%zu] dim num should be at least [%zu], but the actual dim num is [%zu].",
                         tensorIdx, scaleKAxis, antiquantScaleDimNum),
                 return ge::GRAPH_FAILED);
 
-    if (enableMxShapeGeneralization_ && isMxA8W4NZ) {
-        // Each scale pair covers 2 K32 groups. Add the coverage minus 1 to round up.
+    if (IsMxShapeGeneralization()) {
+        // Each scale entry covers K64: two E8M0 bytes for FP4 or one scale word for HiF4.
         const int64_t expectedPairs = (weightKDim_ + MX_GROUP_SIZE * 2 - 1) / (MX_GROUP_SIZE * 2);
-        OP_CHECK_IF(antiquantScaleShape->GetDim(antiquantScaleDimNum - scaleKAxis) != expectedPairs ||
-                        antiquantScaleShape->GetDim(antiquantScaleDimNum - LAST_DIM) != MX_A8W4_GROUP_FACTOR,
-                    OP_LOGE_FOR_INVALID_VALUES_WITH_REASON(
-                        context->GetNodeName(), "antiquantScale pair count, antiquantScale pair size",
-                        Ops::Transformer::Gmm::FormatString(
-                            "%ld, %ld", antiquantScaleShape->GetDim(antiquantScaleDimNum - scaleKAxis),
-                            antiquantScaleShape->GetDim(antiquantScaleDimNum - LAST_DIM)),
-                        Ops::Transformer::Gmm::FormatString(
-                            "the values must be %ld and %ld respectively for 960DT MxA8W4 WeightNZ", expectedPairs,
-                            MX_A8W4_GROUP_FACTOR)),
-                    return ge::GRAPH_FAILED);
+        const int64_t scaleLastDim = IsMxA8HiF4(xDtype_, weightDtype_) ? 1L : MX_A8W4_GROUP_FACTOR;
+        OP_CHECK_IF(
+            antiquantScaleShape->GetDim(antiquantScaleDimNum - scaleKAxis) != expectedPairs ||
+                antiquantScaleShape->GetDim(antiquantScaleDimNum - LAST_DIM) != scaleLastDim,
+            OP_LOGE_FOR_INVALID_VALUES_WITH_REASON(
+                context->GetNodeName(), "antiquantScale pair count, antiquantScale pair size",
+                Ops::Transformer::Gmm::FormatString("%ld, %ld",
+                                                    antiquantScaleShape->GetDim(antiquantScaleDimNum - scaleKAxis),
+                                                    antiquantScaleShape->GetDim(antiquantScaleDimNum - LAST_DIM)),
+                Ops::Transformer::Gmm::FormatString(
+                    "the values must be %ld and %ld respectively for DAV_9201/DAV_9202 MxA8W4/MxA8HiF4 WeightNZ",
+                    expectedPairs, scaleLastDim)),
+            return ge::GRAPH_FAILED);
         return ge::GRAPH_SUCCESS;
     }
     // 2含义: (g, k/groupSize, n)的k轴索引，此处groupNum是K轴上量化分组的groupNum，与groupNum_含义不同
@@ -1228,6 +1249,17 @@ ge::graphStatus GroupedMatmulWeightQuantChecker::CheckDtype(const gert::InferDat
                             ge::TypeUtils::DataTypeToAscendString(antiquantScaleDtype).GetString(),
                             ge::TypeUtils::DataTypeToAscendString(xDtype).GetString()),
                     return ge::GRAPH_FAILED);
+    } else if (IsMxA8HiF4(xDtype, weightDtype)) {
+        OP_CHECK_IF(
+            antiquantScaleDtype != Ops::Transformer::DT_HIFLOAT4_SCALE || perTokenScaleDtype != ge::DT_FLOAT8_E8M0,
+            OP_LOGE_FOR_INVALID_DTYPES_WITH_REASON(
+                context->GetNodeName(), "antiquantScale, perTokenScale",
+                Ops::Transformer::Gmm::FormatString(
+                    "%s, %s", ge::TypeUtils::DataTypeToAscendString(antiquantScaleDtype).GetString(),
+                    ge::TypeUtils::DataTypeToAscendString(perTokenScaleDtype).GetString())
+                    .c_str(),
+                "MxA8HiF4 requires HIFLOAT4_SCALE antiquantScale and E8M0 perTokenScale"),
+            return ge::GRAPH_FAILED);
     } else if (IsA16MxFp4NZ(xDtype, weightDtype) || IsMxA8W4NZ(xDtype, weightDtype)) {
         OP_CHECK_IF(antiquantScaleDtype != ge::DT_FLOAT8_E8M0,
                     OP_LOGE(context->GetNodeName(),

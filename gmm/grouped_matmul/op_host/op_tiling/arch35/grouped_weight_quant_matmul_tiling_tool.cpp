@@ -225,6 +225,11 @@ bool IsMxA8W4(const GMMWeightQuantInputInfo& inputParams)
            inputParams.antiquantScaleDtype == ge::DT_FLOAT8_E8M0;
 }
 
+bool IsMxShapeGeneralization(const GMMWeightQuantInputInfo& inputParams)
+{
+    return inputParams.isDav920x && (IsMxA8W4(inputParams) || IsMxA8HiF4(inputParams));
+}
+
 bool IsMxA8HiF4(const GMMWeightQuantInputInfo& inputParams)
 {
     return inputParams.xDtype == ge::DT_FLOAT8_E4M3FN && inputParams.weightDtype == Ops::Transformer::DT_HIFLOAT4 &&

@@ -439,6 +439,8 @@ const vector<GroupedMatmulInfershapeCase>& GetGroupedMatmulInfershapeCsvCases()
         vector<GroupedMatmulInfershapeCase> merged = ascend950;
         const auto ascend960dt = LoadCases("Ascend960DT");
         merged.insert(merged.end(), ascend960dt.begin(), ascend960dt.end());
+        const auto ascend960pr = LoadCases("Ascend960PR");
+        merged.insert(merged.end(), ascend960pr.begin(), ascend960pr.end());
         merged.insert(merged.end(), ascend350.begin(), ascend350.end());
         merged.insert(merged.end(), ascend910b.begin(), ascend910b.end());
         merged.insert(merged.end(), ascend91093.begin(), ascend91093.end());

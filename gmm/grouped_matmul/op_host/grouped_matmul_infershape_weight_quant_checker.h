@@ -81,6 +81,9 @@ private:
                                    const size_t tensorIdx) const;
     bool IsA16MxFp4NZ(const ge::DataType xDtype, const ge::DataType weightDtype) const;
     bool IsMxA8W4NZ(const ge::DataType xDtype, const ge::DataType weightDtype) const;
+    bool IsMxA8QuantNZ(const ge::DataType xDtype, const ge::DataType weightDtype) const;
+    bool IsMxA8HiF4(const ge::DataType xDtype, const ge::DataType weightDtype) const;
+    bool IsMxShapeGeneralization() const;
     bool IsS8S4NZ(const ge::DataType xDtype, const ge::DataType weightDtype) const;
     bool IsA16W8(const ge::DataType xDtype, const ge::DataType weightDtype) const;
     bool IsA16F8(const ge::DataType xDtype, const ge::DataType weightDtype) const;

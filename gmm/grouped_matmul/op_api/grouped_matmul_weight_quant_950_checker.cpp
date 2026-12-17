@@ -110,6 +110,11 @@ bool AclnnGroupedMatmulWeightQuantDAV3510Checker::IsMxA8HiF4() const
     return xDtype_ == ge::DT_FLOAT8_E4M3FN && weightDtype_ == Ops::Transformer::DT_HIFLOAT4;
 }
 
+bool AclnnGroupedMatmulWeightQuantDAV3510Checker::IsMxShapeGeneralization() const
+{
+    return (npuArch_ == NpuArch::DAV_9201 || npuArch_ == NpuArch::DAV_9202) && (IsMxA8W4NZ() || IsMxA8HiF4());
+}
+
 bool AclnnGroupedMatmulWeightQuantDAV3510Checker::IsA16W8ND() const
 {
     return (xDtype_ == ge::DT_FLOAT16 || xDtype_ == ge::DT_BF16) && weightDtype_ == ge::DT_INT8;
@@ -750,17 +755,16 @@ aclnnStatus AclnnGroupedMatmulWeightQuantDAV3510Checker::CheckDimMatching(size_t
                                                incorrectValues, reason);
         return ACLNN_ERR_PARAM_INVALID;
     }
-    if (npuArch_ == NpuArch::DAV_9201 && IsMxA8W4NZ()) {
-        // Each byte packs 2 FP4 elements, so K=2 and N=1 make the transpose direction ambiguous.
+    if (IsMxShapeGeneralization()) {
+        // Each byte packs 2 FP4/HiF4 elements, so K=2 and N=1 make the transpose direction ambiguous.
         if (unlikely(weightKDim % 2 != 0 || (weightKDim == 2 && weightNDim == 1))) {
             const auto incorrectValues = Ops::Transformer::Gmm::FormatString("%zu, %zu", weightKDim, weightNDim);
-            OP_LOGE_FOR_INVALID_VALUES_WITH_REASON(
-                GetAclnnName(), "K, N", incorrectValues,
-                "the value of K must be even, and N can not be 1 when K is 2 for 960DT MxA8W4 WeightNZ");
+            OP_LOGE_FOR_INVALID_VALUES_WITH_REASON(GetAclnnName(), "K, N", incorrectValues,
+                                                   "K must be even, and N can not be 1 when "
+                                                   "K is 2 for DAV_9201/DAV_9202 MxA8W4/MxA8HiF4 WeightNZ");
             return ACLNN_ERR_PARAM_INVALID;
         }
-    } else if (!IsS8S4PseudoQuant() &&
-               (IsA16MxFp4NZ() || IsA16MxHiF4() || IsMxA8W4NZ() || IsMxA8HiF4() || IsS8S4NZ())) {
+    } else if (!IsS8S4PseudoQuant() && (IsA16MxFp4NZ() || IsA16MxHiF4() || IsMxA8W4NZ() || IsS8S4NZ())) {
         if (unlikely(!((weightNDim % N_K_ALIGN_VALUE_WEIGHT_QUANT_4BIT == 0) &&
                        (weightKDim % N_K_ALIGN_VALUE_WEIGHT_QUANT_4BIT == 0)))) {
             std::string incorrectValues = "n=" + std::to_string(weightNDim) + ", k=" + std::to_string(weightKDim);
@@ -1051,7 +1055,7 @@ aclnnStatus AclnnGroupedMatmulWeightQuantDAV3510Checker::CheckScaleAndPerTokenSc
                     ", which must be equal to the first dim of x " + std::to_string(xShapeMDim));
             return ACLNN_ERR_PARAM_INVALID;
         }
-        if (npuArch_ == NpuArch::DAV_9201 && IsMxA8W4NZ()) {
+        if (IsMxShapeGeneralization()) {
             const int64_t expectedPairs = (xShapeKDim + MX_PAIR_K_SIZE - 1) / MX_PAIR_K_SIZE;
             // Index 2 is the last axis of [M, ceil(K/64), 2], with 2 scales per pair.
             const int64_t actualPairSize = perTokenScaleShape.GetDim(2);
@@ -1061,7 +1065,7 @@ aclnnStatus AclnnGroupedMatmulWeightQuantDAV3510Checker::CheckScaleAndPerTokenSc
                                                 std::to_string(actualPairSize);
                 const std::string reason = "the shape must be [" + std::to_string(xShapeMDim) + ", " +
                                            std::to_string(expectedPairs) + ", " + std::to_string(MX_PAIR_SIZE) +
-                                           "] for 960DT MxA8W4 WeightNZ";
+                                           "] for DAV_9201/DAV_9202 MxA8W4/MxA8HiF4 WeightNZ";
                 OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(GetAclnnName(), "perTokenScale", actualShape, reason);
                 return ACLNN_ERR_PARAM_INVALID;
             }
@@ -1217,20 +1221,21 @@ aclnnStatus AclnnGroupedMatmulWeightQuantDAV3510Checker::CheckGroupSize(size_t i
     auto antiquantScaleDimNum = antiquantScaleShape.GetDimNum();
     int64_t groupSize = 0;
 
-    if (npuArch_ == NpuArch::DAV_9201 && IsMxA8W4NZ()) {
+    if (IsMxShapeGeneralization()) {
         // dimNum - 2 is the K axis of the logical weight view [..., K, N].
         const int64_t kSize = weightShape.GetDim(weightShape.GetDimNum() - 2);
-        // dimNum - 3 is the pair count axis of the scale view [..., ceil(K/64), N, 2].
+        // dimNum - 3 is the pair count axis of the scale view [..., ceil(K/64), N, 2 for FP4 or 1 for HiF4].
         const int64_t scalePairNum = antiquantScaleShape.GetDim(antiquantScaleDimNum - 3);
         const int64_t scalePairSize = antiquantScaleShape.GetDim(antiquantScaleDimNum - 1);
         const int64_t expectedScalePairNum = (kSize + MX_PAIR_K_SIZE - 1) / MX_PAIR_K_SIZE;
-        if (unlikely(scalePairNum != expectedScalePairNum || scalePairSize != MX_PAIR_SIZE)) {
+        const int64_t expectedScalePairSize = IsMxA8HiF4() ? HIF4_SCALE_LAST_DIM_SIZE : MX_PAIR_SIZE;
+        if (unlikely(scalePairNum != expectedScalePairNum || scalePairSize != expectedScalePairSize)) {
             OP_LOGE_FOR_INVALID_VALUES_WITH_REASON(
                 GetAclnnName(), "antiquantScale pair count, antiquantScale pair size",
                 Ops::Transformer::Gmm::FormatString("%ld, %ld", scalePairNum, scalePairSize),
                 Ops::Transformer::Gmm::FormatString(
-                    "the values must be %ld and %ld respectively for 960DT MxA8W4 WeightNZ", expectedScalePairNum,
-                    MX_PAIR_SIZE));
+                    "the values must be %ld and %ld respectively for DAV_9201/DAV_9202 MxA8W4/MxA8HiF4 WeightNZ",
+                    expectedScalePairNum, expectedScalePairSize));
             return ACLNN_ERR_PARAM_INVALID;
         }
         return ACLNN_SUCCESS;
@@ -1242,9 +1247,6 @@ aclnnStatus AclnnGroupedMatmulWeightQuantDAV3510Checker::CheckGroupSize(size_t i
     if (IsMxA8W4NZ()) {
         // 3 selects the K-group axis in (G, K/64, N, 2); 2 scales encode two K/32 groups per K/64 block.
         groupNum = antiquantScaleShape.GetDim(antiquantScaleDimNum - 3) * 2;
-    } else if (IsMxA8HiF4()) {
-        // 3 selects the K-group axis in the API view (G, K/64, N, 1), rather than the N axis.
-        groupNum = antiquantScaleShape.GetDim(antiquantScaleDimNum - 3);
     } else {
         // 2 selects the penultimate K-group axis in the API scale view (..., K/groupSize, N).
         groupNum = antiquantScaleShape.GetDim(antiquantScaleDimNum - 2);
@@ -1282,8 +1284,8 @@ aclnnStatus AclnnGroupedMatmulWeightQuantDAV3510Checker::CheckGroupSize(size_t i
             return ACLNN_ERR_PARAM_INVALID;
         }
     } else {
-        // MxA8HiF4/A16MxHiF4场景支持groupsize为64，MxA8W4和A16MxFp4场景支持groupsize为32
-        int64_t mxGroupSize = IsMxA8HiF4() || IsA16MxHiF4() ? 64 : 32;
+        // A16MxHiF4场景支持groupsize为64，非泛化路径下的MxA8W4和A16MxFp4场景支持groupsize为32
+        int64_t mxGroupSize = IsA16MxHiF4() ? 64 : 32;
         if (unlikely(groupSize != mxGroupSize)) {
             OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(GetAclnnName(), "groupSize", std::to_string(groupSize),
                                                   "The value of groupSize must be " + std::to_string(mxGroupSize));
