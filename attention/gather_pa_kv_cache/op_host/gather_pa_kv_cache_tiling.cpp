@@ -202,7 +202,7 @@ ge::graphStatus Tiling4GatherPaKvCache(gert::TilingContext* context)
 ge::graphStatus TilingPrepare4GatherPaKvCache(gert::TilingParseContext* context)
 {
     OP_LOGD(context, "TilingPrepare4GatherPaKvCache enter.");
-    auto compileInfo = context->GetCompiledInfo<Tiling4GatherPaKvCacheCompileInfo>();
+    auto compileInfo = context->GetCompiledInfo<GatherPaKvCacheCompileInfo>();
     OP_CHECK_IF(compileInfo == nullptr, OP_LOGE_WITH_INVALID_INPUT(context->GetNodeName(), "compileInfo"),
                 return ge::GRAPH_FAILED);
     auto platformInfo = context->GetPlatformInfo();
@@ -223,7 +223,6 @@ ge::graphStatus TilingPrepare4GatherPaKvCache(gert::TilingParseContext* context)
                                               "Failed to get a valid ubSize from platformInfo"),
         return ge::GRAPH_FAILED);
 
-    compileInfo->sysWorkspaceSize = ascendcPlatform.GetLibApiWorkSpaceSize();
     OP_LOGD(context, "TilingPrepare4GatherPaKvCache exit.");
     return ge::GRAPH_SUCCESS;
 }

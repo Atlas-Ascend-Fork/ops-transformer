@@ -36,12 +36,6 @@ TILING_DATA_FIELD_DEF(int64_t, vCacheBlockStride);
 END_TILING_DATA_DEF;
 REGISTER_TILING_DATA_CLASS(GatherPaKvCache, GatherPaKvCacheTilingData);
 
-struct Tiling4GatherPaKvCacheCompileInfo {
-    uint32_t coreNum;
-    uint64_t ubSize;
-    uint32_t sysWorkspaceSize;
-};
-
 ge::graphStatus Tiling4GatherPaKvCache(gert::TilingContext* context);
 ge::graphStatus TilingPrepare4GatherPaKvCache(gert::TilingParseContext* context);
 

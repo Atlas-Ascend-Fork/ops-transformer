@@ -9,7 +9,13 @@
  */
 
 #include <iostream>
+#include <limits>
+#include <map>
+#include <memory>
 #include <gtest/gtest.h>
+#include "base/context_builder/op_tiling_parse_context_builder.h"
+#include "base/registry/op_impl_space_registry_v2.h"
+#include "platform/platform_infos_def.h"
 #include "tiling_context_faker.h"
 #include "tiling_case_executor.h"
 #include "../../../op_host/gather_pa_kv_cache_tiling.h"
@@ -29,10 +35,52 @@ protected:
     }
 };
 
+TEST_F(GatherPaKvCacheTiling, TilingParseUsesRegisteredCompileInfo)
+{
+    auto registry = gert::DefaultOpImplSpaceRegistryV2::GetInstance().GetSpaceRegistry();
+    ASSERT_NE(registry, nullptr);
+    auto opImpl = registry->GetOpImpl("GatherPaKvCache");
+    ASSERT_NE(opImpl, nullptr);
+    ASSERT_NE(opImpl->compile_info_creator, nullptr);
+    ASSERT_NE(opImpl->compile_info_deleter, nullptr);
+    ASSERT_NE(opImpl->tiling_parse, nullptr);
+    std::unique_ptr<void, decltype(opImpl->compile_info_deleter)> owner(opImpl->compile_info_creator(),
+                                                                        opImpl->compile_info_deleter);
+    auto* compileInfo = static_cast<optiling::GatherPaKvCacheCompileInfo*>(owner.get());
+    ASSERT_NE(compileInfo, nullptr);
+    // A partial write to coreNum must not pass just because the creator zero-initialized it.
+    compileInfo->coreNum = std::numeric_limits<uint64_t>::max();
+
+    fe::PlatFormInfos platformInfo;
+    platformInfo.Init();
+    std::map<std::string, std::string> version = {{"Short_SoC_version", "Ascend910B"}, {"NpuArch", "2201"}};
+    std::map<std::string, std::string> soc = {{"ai_core_cnt", "20"},
+                                              {"cube_core_cnt", "20"},
+                                              {"vector_core_cnt", "40"},
+                                              {"core_type_list", "CubeCore,VectorCore"}};
+    std::map<std::string, std::string> spec = {{"ub_size", "196608"}};
+    platformInfo.SetPlatformRes("version", version);
+    platformInfo.SetPlatformRes("SoCInfo", soc);
+    platformInfo.SetPlatformRes("AICoreSpec", spec);
+
+    gert::OpTilingParseContextBuilder builder;
+    auto holder = builder.OpName("GatherPaKvCache")
+                      .OpType("GatherPaKvCache")
+                      .IONum(7, 2)
+                      .CompiledJson("{}")
+                      .CompiledInfo(compileInfo)
+                      .PlatformInfo(&platformInfo)
+                      .Build();
+    auto* context = holder.GetContext();
+    ASSERT_NE(context, nullptr);
+    ASSERT_EQ(opImpl->tiling_parse(reinterpret_cast<gert::KernelContext*>(context)), ge::GRAPH_SUCCESS);
+    EXPECT_EQ(compileInfo->coreNum, 40U);
+    EXPECT_GT(compileInfo->ubSize, 0U);
+}
+
 TEST_F(GatherPaKvCacheTiling, GatherPaKvCacheTiling_test_case0)
 {
-    struct AddExampleCompileInfo {
-    } compileInfo;
+    optiling::GatherPaKvCacheCompileInfo compileInfo;
     gert::TilingContextPara tilingContextPara(
         "GatherPaKvCache",
         {
@@ -60,8 +108,7 @@ TEST_F(GatherPaKvCacheTiling, GatherPaKvCacheTiling_test_case0)
 
 TEST_F(GatherPaKvCacheTiling, GatherPaKvCacheTiling_test_case1)
 {
-    struct AddExampleCompileInfo {
-    } compileInfo;
+    optiling::GatherPaKvCacheCompileInfo compileInfo;
     gert::TilingContextPara tilingContextPara(
         "GatherPaKvCache",
         {
@@ -89,8 +136,7 @@ TEST_F(GatherPaKvCacheTiling, GatherPaKvCacheTiling_test_case1)
 
 TEST_F(GatherPaKvCacheTiling, GatherPaKvCacheTiling_test_case2)
 {
-    struct AddExampleCompileInfo {
-    } compileInfo;
+    optiling::GatherPaKvCacheCompileInfo compileInfo;
     gert::TilingContextPara tilingContextPara(
         "GatherPaKvCache",
         {
