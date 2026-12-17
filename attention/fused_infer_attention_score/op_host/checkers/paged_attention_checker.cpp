@@ -619,10 +619,28 @@ ge::graphStatus PagedAttentionChecker::CheckBlockSizeNonQuantOther(const FiaTili
             return ge::GRAPH_FAILED;
         }
     } else {
+        const bool validSingleTokenBlock = fiaInfo.blockSize >= BLOCK_SIZE_ALIGN_SIZE_16 &&
+                                           fiaInfo.blockSize <= BLOCK_SIZE_MAX &&
+                                           fiaInfo.blockSize % BLOCK_SIZE_ALIGN_SIZE_16 == 0;
+        const bool validMultiTokenBlock = fiaInfo.blockSize >= BLOCK_SIZE_ALIGN_SIZE_128 &&
+                                          fiaInfo.blockSize <= BLOCK_SIZE_MAX_FOR_NO_QUANT &&
+                                          fiaInfo.blockSize % BLOCK_SIZE_ALIGN_SIZE_128 == 0;
+        // 下沉预估时只校验两档规格的并集，实际 tiling 再按各批最大 Q 长度选择规格。
+        if (fiaInfo.isMaxWorkspace && fiaInfo.qLayout == FiaLayout::TND) {
+            if (validSingleTokenBlock || validMultiTokenBlock) {
+                return ge::GRAPH_SUCCESS;
+            }
+            OP_LOGE_FOR_INVALID_VALUE(fiaInfo.opName, "block_size", std::to_string(fiaInfo.blockSize).c_str(),
+                                      "a multiple of " + std::to_string(BLOCK_SIZE_ALIGN_SIZE_16) + " in range of [" +
+                                          std::to_string(BLOCK_SIZE_ALIGN_SIZE_16) + ", " +
+                                          std::to_string(BLOCK_SIZE_MAX) + "] or a multiple of " +
+                                          std::to_string(BLOCK_SIZE_ALIGN_SIZE_128) + " in range of [" +
+                                          std::to_string(BLOCK_SIZE_ALIGN_SIZE_128) + ", " +
+                                          std::to_string(BLOCK_SIZE_MAX_FOR_NO_QUANT) + "]");
+            return ge::GRAPH_FAILED;
+        }
         // GQA D != 64/128, QS > 1 [128, 1024]且128对齐
-        if ((fiaInfo.s1Size > NUM1) &&
-            (fiaInfo.blockSize > BLOCK_SIZE_MAX_FOR_NO_QUANT || fiaInfo.blockSize < BLOCK_SIZE_ALIGN_SIZE_128 ||
-             fiaInfo.blockSize % BLOCK_SIZE_ALIGN_SIZE_128 != 0)) {
+        if (fiaInfo.s1Size > NUM1 && !validMultiTokenBlock) {
             OP_LOGE_FOR_INVALID_VALUE(fiaInfo.opName, "block_size", std::to_string(fiaInfo.blockSize).c_str(),
                                       "a multiple of " + std::to_string(BLOCK_SIZE_ALIGN_SIZE_128) + " in range of [" +
                                           std::to_string(BLOCK_SIZE_ALIGN_SIZE_128) + ", " +
@@ -630,9 +648,7 @@ ge::graphStatus PagedAttentionChecker::CheckBlockSizeNonQuantOther(const FiaTili
             return ge::GRAPH_FAILED;
         }
         // GQA D != 64/128, QS = 1 [16, 512]且16对齐
-        if ((fiaInfo.s1Size == NUM1) &&
-            (fiaInfo.blockSize > BLOCK_SIZE_MAX || fiaInfo.blockSize < BLOCK_SIZE_ALIGN_SIZE_16 ||
-             fiaInfo.blockSize % BLOCK_SIZE_ALIGN_SIZE_16 != 0)) {
+        if (fiaInfo.s1Size == NUM1 && !validSingleTokenBlock) {
             OP_LOGE_FOR_INVALID_VALUE(fiaInfo.opName, "block_size", std::to_string(fiaInfo.blockSize).c_str(),
                                       "a multiple of " + std::to_string(BLOCK_SIZE_ALIGN_SIZE_16) + " in range of [" +
                                           std::to_string(BLOCK_SIZE_ALIGN_SIZE_16) + ", " +
