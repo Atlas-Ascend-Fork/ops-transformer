@@ -345,8 +345,6 @@ private:
         uint32_t tpeCacheBytes = AlignUp(params.EP * expertPerRankAligned * sizeof(int32_t), BYTE_PER_BLK);
         uint32_t routeCacheUbOffset = ArchTag::UB_SIZE - kBaseRouteCacheCount * routeCacheBytes - tpeCacheBytes -
                                       (BatchedDispatch ? kRouteCacheCount * routeCacheBytes : 0);
-        // Everything below this offset is free for per-stage buffers (e.g. the sender-MSD preprocess).
-        routeCacheUbOffset_ = routeCacheUbOffset;
         ubTpeSendCache = resource.ubBuf.template GetBufferByByte<int32_t>(routeCacheUbOffset);
         ubTpeSendCache.SetSize(routeCacheNum);
         ubTpeRecvCache = resource.ubBuf.template GetBufferByByte<int32_t>(routeCacheUbOffset + routeCacheBytes);
@@ -376,10 +374,8 @@ private:
     {
         if (BatchedDispatch && hiddenSize == kBatchHiddenSize && routingPadding_ == BYTE_PER_BLK &&
             aStride >= static_cast<uint32_t>(hiddenSize) && aStride % BYTE_PER_BLK == 0) {
-            // Same UB budget as CopyTokensWithinServer: the UB below the route-table cache.
             Detail::FetchAndPreprocessInt8ToInt4BatchedShared<ArchTag>(resource, gmA1I4_I8, gmOffsetA, dstScale, src,
-                                                                       rows, hiddenSize, aStride, routingPadding_,
-                                                                       routeCacheUbOffset_);
+                                                                       rows, hiddenSize, aStride, routingPadding_);
             return;
         }
         Detail::FetchAndPreprocessInt8ToInt4Shared<ArchTag>(resource, gmA1I4_I8, gmOffsetA, dstScale, src, rows,
@@ -971,7 +967,7 @@ private:
                 reinterpret_cast<__gm__ float*>(shmem(0, dstEpIdx) + peermemInfo.offsetPeerPerTokenScale));
             Detail::FetchAndPreprocessInt8ToInt4BatchedShared<ArchTag>(
                 resource, finalInput, gmOffsetA, finalScale[rowStart], src, rows, hiddenSize, params.gmmA1PreRowStride,
-                RoutingPadding(params), routeCacheUbOffset_);
+                RoutingPadding(params));
         } else {
             Detail::CopyDispatchRows<BatchedDispatch ? DISPATCH_BATCH_ROWS : 1>(dst, src, bufT, rows, copyInNum,
                                                                                 copyGmToUb, copyUbToGm);
@@ -1824,9 +1820,6 @@ private:
 
     uint32_t routingPadding_{ALIGN_512};
     AscendC::LocalTensor<int32_t> ubBatchSendBase, ubBatchRecvBase;
-    // Byte offset where the route-table cache region at the top of UB starts (set by InitRouteCache).
-    // UB below it is free for per-stage buffers and bounds the sender-MSD preprocess batch.
-    uint32_t routeCacheUbOffset_{ArchTag::UB_SIZE};
     static constexpr bool kRoutingIsQuant = true;
     // ExceptionDump引擎：记录执行阶段时间戳，并提供Dump接口由host侧dump指定GM地址内容。
     MC2MegaMoeAdump::ExceptionDumpEngine<kRoutingIsQuant, ArchTag> exceptionDump_;

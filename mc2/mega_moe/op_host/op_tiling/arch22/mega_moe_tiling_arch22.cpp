@@ -178,7 +178,7 @@ static bool CanUseBatchedDispatch(const gert::TilingContext* context, const Mega
     return MegaMoeConfig::SupportsBatchedDispatch(
         archCode == SOC_ASCEND910B ? MegaMoeConfig::Platform::A2 : MegaMoeConfig::Platform::A3, info.K, info.N,
         info.epWorldSize * info.expertPerRank, info.topK, info.epWorldSize,
-        yDesc != nullptr && yDesc->GetDataType() == ge::DT_BF16, info.isW4A8 != 0U);
+        yDesc != nullptr && yDesc->GetDataType() == ge::DT_BF16);
 }
 
 // prologue 每核计数区的核数上限（与 kernel 侧 const_args.hpp PERMUTE_MAX_CORES=128 一致）
@@ -1814,19 +1814,11 @@ static ge::graphStatus MegaMoeA2A3CheckHcclBuffSize(const gert::TilingContext* c
 
     std::string socVersion = mc2tiling::GetSocVersion(context);
     bool isA3 = (socVersion == "Ascend910_93");
-    bool useBatchedDispatch = CanUseBatchedDispatch(context, info, isA3 ? SOC_ASCEND910_93 : SOC_ASCEND910B);
-    // Rollback switch: MEGA_MOE_DISABLE_BATCHED_DISPATCH=1 keeps the legacy dispatch on this build (A2 W4A8 only).
-    if (useBatchedDispatch && !isA3 && isW4A8 && MegaMoeConfig::BatchedDispatchDisabledByEnv()) {
-        useBatchedDispatch = false;
-    }
-    info.useBatchedDispatch = useBatchedDispatch ? 1U : 0U;
+    info.useBatchedDispatch = CanUseBatchedDispatch(context, info, isA3 ? SOC_ASCEND910_93 : SOC_ASCEND910B) ? 1U : 0U;
     const bool useA3SplitWindows = isA3 && info.useBatchedDispatch;
     // A2 按内核的发送批长校验，A3 双窗口按独立的 2K 通信批长校验。
     const int64_t permuteChunk = useA3SplitWindows ? MegaMoeConfig::A3_COMM_CHUNK :
                                                      MegaMoeConfig::GetPermuteChunk(!isA3 && info.useBatchedDispatch);
-    // The dispatch policy is selected per call (MEGA_MOE_DISABLE_BATCHED_DISPATCH is read every time),
-    // so log it with the chunk it implies; the workspace and the window check below both follow them.
-    OP_LOGD(nodeName, "useBatchedDispatch=%u permuteChunk=%ld", info.useBatchedDispatch, permuteChunk);
     SetRecvRoundBudget(info, socVersion, MOE_PERMUTE_CHUNK);
     if (useA3SplitWindows) {
         if (!isQuantRouting) {
