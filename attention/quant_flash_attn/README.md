@@ -19,7 +19,7 @@
 - 算子功能：基于FlashAttention算法实现量化self-attention（自注意力）计算。算子不单独使用，须与`quant_flash_attn_metadata`配套：metadata完成分核调度与逐核任务区间编码，主算子按metadata执行计算。两者入参必须保持一致，否则行为未定义。
 
 - 各产品支持的量化模式：
-  - <term>Ascend 960DT系列产品</term>：支持[MXFP8](#mxfp8规格差异)（`quant_mode=1`）。
+  - <term>Ascend 960DT系列产品</term>：支持[MXFP8](#mxfp8规格差异)（`quant_mode=1`）和HiF4（`quant_mode=10`）。HiF4场景下，Q/K/V均采用HiF4量化，P采用FP8_E4M3量化。
   - <term>Ascend 950PR&950DT系列产品</term>：支持HIF8、MXFP8和FP8。FP8场景下，Q/K采用per-token-head量化，V采用per-head量化。
   - <term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>：支持INT8。
 
@@ -66,6 +66,7 @@
 | 0 | `A8C8_QKV_HIF8_P_PER_TENSOR_SOFTMAX_FP32` | HIF8，per-tensor；系数FLOAT32，q/k/v_descale均为1D | per-tensor，softmax中间量FP32 | `op_kernel/arch35/quant_flash_attn_kernel_hif8.h` | arch35 |
 | 1 | `A8C8_QKV_MXFP8_P_FP8_E4M3_PER_TENSOR_SOFTMAX_FP32` | MXFP8，分块e8m0；系数FLOAT8_E8M0，每64元素一组（4D~6D） | per-tensor FP8_E4M3 | `op_kernel/arch35/quant_flash_attn_kernel_mxfp8.h`<br>`op_kernel/arch92/quant_flash_attn_kernel_mxfp8_arch92.h`<br>`op_kernel/arch92/quant_flash_attn_kernel_mxfp8_nd_arch92.h` | arch35、arch92 |
 | 6 | `A8C8_QK_FP8_E4M3_PER_TOKEN_HEAD_V_FP8_E4M3_PER_HEAD_P_FP8_E4M3_PER_TENSOR_SOFTMAX_FP32` | Q/K为FP8_E4M3 per-token-head，V为FP8_E4M3 per-head；系数FLOAT32，q/k_descale为2D/3D，v_descale为1D | per-tensor FP8_E4M3 | `op_kernel/arch35/quant_flash_attn_kernel_fp8.h` | arch35 |
+| 10 | `A4C4_QKV_HIF4_P_FP8_E4M3_SOFTMAX_FP16` | HiF4；系数HIFLOAT4_SCALE，每64元素一组（4D/5D） | per-tensor FP8_E4M3，softmax中间量FP16 | `op_kernel/arch92/quant_flash_attn_kernel_hifp4.h` | arch92 |
 | 12 | `A8C8_QK_INT8_PER_TOKEN_HEAD_V_INT8_PER_HEAD_P_INT8_PER_TENSOR` | Q/K为INT8 per-token-head，V为INT8 per-head；系数FLOAT，q/k_scale比输入少一维，v_scale为(KV_N,) | per-tensor INT8 | `op_kernel/arch22/quant_flash_attn_kernel_int8.h` | arch22 |
 
   本文正文以arch35（Ascend 950）为主线；arch22的实现差异见[§2.4](#24-kernel侧)。
@@ -80,7 +81,7 @@
 | `sinks` | 可选（受产品和量化模式限制） | 传入时参与softmax分母的max与sum计算。MXFP8场景下各产品的支持情况见[MXFP8规格差异](#mxfp8规格差异) |
 | `return_softmax_lse` | 可选 | 输出每行的log-sum-exp |
 | `v_tail`参数组 | 可选 | 高精V尾块，用于V分段精度补偿 |
-| 量化数据类型 | HIF8、MXFP8、FP8_E4M3、INT8 | 由`quant_mode`决定 |
+| 量化数据类型 | HIF8、MXFP8、FP8_E4M3、HiF4、INT8 | 由`quant_mode`决定 |
 
 - 前置依赖：调用本算子前必须先调用`quant_flash_attn_metadata`生成metadata并传入。metadata记录AICore/AIVCore的任务切分结果；在TND排布或传入`seqused_q`/`seqused_kv`的变长场景下，metadata还携带逐batch的调度信息。
 

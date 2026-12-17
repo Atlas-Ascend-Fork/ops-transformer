@@ -56,6 +56,7 @@
   <term>Ascend 960DT products</term>:
 
   - MXFP8 use case: Q, K, and V use MXFP8 quantization (`quant_mode=1`). During Paged Attention decode and prefill, you can keep the V values for the remaining tokens (fewer than 64) in BFLOAT16. Pass the tail block using `v_tail`, `block_table_tail`, and `seqused_v_tail`.
+  - HiF4 use case: Q, K, and V use HiF4 quantization, and P uses FP8_E4M3 quantization (`quant_mode=10`). Both prefill and decode are supported.
 
   <!-- end id26 -->
 
@@ -71,7 +72,7 @@
   <term>Atlas A2 products</term> and <term>Atlas A3 products</term> support fully quantized INT8 MHA/GQA with INT8 Q, K, and V inputs, BF16 output, and KV layouts including BNSD, BSND, TND, and paged layouts.
   <!-- end id8 -->
 
-  `quant_flash_attn_metadata` is the metadata generation API of `quant_flash_attn`, used to generate metadata before the main operator executes. The metadata records the AICore/AIVCore task partitioning result. When using metadata, the typical call flow is as follows:
+  `quant_flash_attn_metadata` is the metadata generation API of `quant_flash_attn`, used to generate metadata before the main operator executes. The metadata records the AICore/AIVCore task split data. When using metadata, the typical call flow is as follows:
 
   1. Prepare inputs such as `q`, `k`, and `v`.
   2. Call `quant_flash_attn_metadata` to generate `metadata`.
@@ -192,6 +193,7 @@ The Python API supports passing the `IntEnum` enumeration or the corresponding i
 | `A8C8_QKV_HIF8_PER_TENSOR_P_FP8_E4M3_PER_TENSOR_SOFTMAX_FP32` |  0  | HIF8 use case. |
 | `A8C8_QKV_MXFP8_P_FP8_E4M3_PER_TENSOR_SOFTMAX_FP32`           |  1  | MxFP8 use case. |
 | `A8C8_QK_FP8_E4M3_PER_TOKEN_HEAD_V_FP8_E4M3_PER_HEAD_P_FP8_E4M3_PER_TENSOR_SOFTMAX_FP32` |  6  | FP8 use case. |
+| `A4C4_QKV_HIF4_P_FP8_E4M3_SOFTMAX_FP16`                       |  10  | HiF4 use case. |
 | `A8C8_QK_INT8_PER_TOKEN_HEAD_V_INT8_PER_HEAD_P_INT8_PER_TENSOR_SOFTMAX_FP16` | 12 | Fully quantized INT8 with non-paged or paged KV. |
 
 ### mask_mode Enumeration
@@ -260,13 +262,13 @@ The tables list the combined support across products. Use values that satisfy th
 
 | Name             | Type | Required/Optional | Description | Data Type                | Data Format | Dimensions                                                                                                         | Non-contiguous Tensor |
 | :------------------- | :------------ | :---- | :--------------------------------------------------- | :---------------------- | :--- | :----------------------------------------------------------------------------------------------------------------- | :-------- |
-| q                    | Tensor        | Required | Q in the formula. | int8/float8_e4m3fn/hifloat8 | ND   | <ul><li>(Q_T, Q_N, D)</li><li>(B, Q_N, Q_S, D)</li><li>(B, Q_S, Q_N, D)</li><li>(Q_N, Q_T, D)</li></ul> | ×         |
-| k                    | Tensor        | Required | K in the formula. | int8/float8_e4m3fn/hifloat8 | ND   | <ul><li>(KV_T, KV_N, D)</li><li>(B, KV_N, KV_S, D)</li><li>(B, KV_S, KV_N, D)</li><li>(Bn, KV_N, Bs, D)</li><li>(Bn, KV_N, D/32, Bs, 32)</li><li>(Bn, Bs, KV_N, D)</li></ul> | √         |
-| v                    | Tensor        | Required | V in the formula. | int8/float8_e4m3fn/hifloat8 | ND   | <ul><li>(KV_T, KV_N, D_v)</li><li>(B, KV_N, KV_S, D_v)</li><li>(B, KV_S, KV_N, D_v)</li><li>(Bn, KV_N, Bs, D_v)</li><li>(Bn, KV_N, D_v/32, Bs, 32)</li><li>(Bn, Bs, KV_N, D_v)</li></ul> | √         |
-| q_descale           | Tensor        | Required | Dequantization scale of q. | float8_e8m0/float32 | ND   | <ul><li>(Q_T, Q_N, ⌈D/64⌉, 2)</li><li>(KV_N, Q_T, G, ⌈D/64⌉, 2)</li><li>(B, Q_N, Q_S, ⌈D/64⌉, 2)</li><li>(B, Q_S, Q_N, ⌈D/64⌉, 2)</li><li>(B, KV_N, Q_S, G, ⌈D/64⌉, 2)</li><li>(Q_N, Q_T)</li><li>(1,)</li><li>(Q_T, Q_N)</li><li>(B, Q_N, Q_S)</li><li>(B, Q_S, Q_N)</li></ul> | ×         |
-| k_descale           | Tensor        | Required | Dequantization scale of k. | float8_e8m0/float32 | ND   | <ul><li>(KV_T, KV_N, ⌈D/64⌉, 2)</li><li>(B, KV_N, KV_S, ⌈D/64⌉, 2)</li><li>(B, KV_S, KV_N, ⌈D/64⌉, 2)</li><li>(Bn, KV_N, Bs, ⌈D/64⌉, 2)</li><li>(Bn, KV_N, Bs/16, ⌈D/64⌉, 16, 2)</li><li>(Bn, KV_N, Bs)</li><li>(1,)</li><li>(KV_T, KV_N)</li><li>(B, KV_N, KV_S)</li><li>(B, KV_S, KV_N)</li><li>(Bn, Bs, KV_N, ⌈D/64⌉, 2)</li></ul> | √         |
-| v_descale           | Tensor        | Required | Dequantization scale of v. | float8_e8m0/float32 | ND   | <ul><li>(KV_T/64, KV_N, D_v, 2)</li><li>(B, KV_N, KV_S/64, D_v, 2)</li><li>(B, KV_S/64, KV_N, D_v, 2)</li><li>(Bn, KV_N, Bs/64, D_v, 2)</li><li>(Bn, KV_N, D_v/16, Bs/64, 16, 2)</li><li>(KV_N,)</li><li>(1,)</li><li>(Bn, Bs/64, KV_N, D_v, 2)</li></ul> | √         |
-| quant_mode          | int/QuantMode | Required | Quantization mode. Pass a QuantMode member or the corresponding integer 0, 1, 6, or 12. | int32                   | -    | -                                                                                                                  | -         |
+| q                    | Tensor        | Required | Q in the formula. | int8/float8_e4m3fn/hifloat8/hifloat4 | ND   | <ul><li>(Q_T, Q_N, D)</li><li>(B, Q_N, Q_S, D)</li><li>(B, Q_S, Q_N, D)</li><li>(Q_N, Q_T, D)</li></ul> | ×         |
+| k                    | Tensor        | Required | K in the formula. | int8/float8_e4m3fn/hifloat8/hifloat4 | ND   | <ul><li>(KV_T, KV_N, D)</li><li>(B, KV_N, KV_S, D)</li><li>(B, KV_S, KV_N, D)</li><li>(Bn, KV_N, Bs, D)</li><li>(Bn, KV_N, D/32, Bs, 32)</li><li>(Bn, Bs, KV_N, D)</li><li>(Bn, KV_N, D/64, Bs, 64)</li></ul> | √         |
+| v                    | Tensor        | Required | V in the formula. | int8/float8_e4m3fn/hifloat8/hifloat4 | ND   | <ul><li>(KV_T, KV_N, D_v)</li><li>(B, KV_N, KV_S, D_v)</li><li>(B, KV_S, KV_N, D_v)</li><li>(Bn, KV_N, Bs, D_v)</li><li>(Bn, KV_N, D_v/32, Bs, 32)</li><li>(Bn, Bs, KV_N, D_v)</li><li>(Bn, KV_N, D_v/64, Bs, 64)</li></ul> | √         |
+| q_descale           | Tensor        | Required | Dequantization scale of q. | float8_e8m0/float32/hifloat4_scale | ND   | <ul><li>(Q_T, Q_N, ⌈D/64⌉, 2)</li><li>(KV_N, Q_T, G, ⌈D/64⌉, 2)</li><li>(B, Q_N, Q_S, ⌈D/64⌉, 2)</li><li>(B, Q_S, Q_N, ⌈D/64⌉, 2)</li><li>(B, KV_N, Q_S, G, ⌈D/64⌉, 2)</li><li>(Q_N, Q_T)</li><li>(1,)</li><li>(Q_T, Q_N)</li><li>(B, Q_N, Q_S)</li><li>(B, Q_S, Q_N)</li><li>(B, Q_N, Q_S, ⌈D/64⌉)</li><li>(KV_N, Q_T, G, ⌈D/64⌉)</li></ul> | ×         |
+| k_descale           | Tensor        | Required | Dequantization scale of k. | float8_e8m0/float32/hifloat4_scale | ND   | <ul><li>(KV_T, KV_N, ⌈D/64⌉, 2)</li><li>(B, KV_N, KV_S, ⌈D/64⌉, 2)</li><li>(B, KV_S, KV_N, ⌈D/64⌉, 2)</li><li>(Bn, KV_N, Bs, ⌈D/64⌉, 2)</li><li>(Bn, KV_N, Bs/16, ⌈D/64⌉, 16, 2)</li><li>(Bn, KV_N, Bs)</li><li>(1,)</li><li>(KV_T, KV_N)</li><li>(B, KV_N, KV_S)</li><li>(B, KV_S, KV_N)</li><li>(Bn, Bs, KV_N, ⌈D/64⌉, 2)</li><li>(B, KV_N, KV_S, ⌈D/64⌉)</li><li>(Bn, KV_N, Bs, ⌈D/64⌉)</li><li>(Bn, Bs, KV_N, ⌈D/64⌉)</li><li>(Bn, KV_N, Bs/16, ⌈D/64⌉, 16)</li></ul> | √         |
+| v_descale           | Tensor        | Required | Dequantization scale of v. | float8_e8m0/float32/hifloat4_scale | ND   | <ul><li>(KV_T/64, KV_N, D_v, 2)</li><li>(B, KV_N, KV_S/64, D_v, 2)</li><li>(B, KV_S/64, KV_N, D_v, 2)</li><li>(Bn, KV_N, Bs/64, D_v, 2)</li><li>(Bn, KV_N, D_v/16, Bs/64, 16, 2)</li><li>(KV_N,)</li><li>(1,)</li><li>(Bn, Bs/64, KV_N, D_v, 2)</li><li>(B, KV_N, D_v, ⌈KV_S/64⌉)</li><li>(Bn, KV_N, D_v/16, Bs/64, 16)</li><li>(Bn, KV_N, Bs/64, D_v)</li><li>(Bn, Bs/64, KV_N, D_v)</li></ul> | √         |
+| quant_mode          | int/QuantMode | Required | Quantization mode. Supports passing the enumeration or the corresponding int value. See "quant_mode Enum" for the enumeration definition. | int32                   | -    | -                                                                                                                  | -         |
 | block_table         | Tensor        | Optional | Block index mapping in block-wise attention computation. | int32                   | ND   | (B, Bn)                                                                                                            | ×         |
 | cu_seqlens_q       | Tensor        | Optional | Cumulative sequence length of Q, used to handle variable-length sequences. The first element must be 0. | int32                   | ND   | (B+1,)                                                                                                             | ×         |
 | cu_seqlens_kv      | Tensor        | Optional | Cumulative sequence length of KV, used to handle variable-length sequences. The first element must be 0. | int32                   | ND   | (B+1,)                                                                                                             | ×         |
@@ -275,7 +277,7 @@ The tables list the combined support across products. Use values that satisfy th
 | p_scale             | Tensor        | Optional | Quantization parameter of P. | float32                 | ND   | (1,)                                                                                                               | ×         |
 | sinks                | Tensor        | Optional | Learnable input tensor for Attention Sink. Omit `sinks` or pass `None` to disable Attention Sink. For product-specific support, see [Constraints](#constraints). | float32                 | ND   | (Q_N,)                                                                                                            | ×         |
 | attn_mask           | Tensor        | Optional | Mask matrix. | int8                    | ND   | (2048, 2048)                                                                                                       | ×         |
-| metadata             | Tensor        | Optional    | Task splitting result generated by `quant_flash_attn_metadata`. Passing it optimizes scheduling. | int32                   | ND   | (2, max_schedule_size) | ×         |
+| metadata             | Tensor        | Optional    | Task split data generated by `quant_flash_attn_metadata`. Passing it optimizes scheduling. | int32                   | ND   | (2, max_schedule_size) | ×         |
 | v_tail               | Tensor        | Optional    | BF16 high-precision V tail block. Defaults to None. When enabled, it is passed in together with the other two tail-block parameters. | bfloat16                | ND   | See "V high-precision tail block parameter group". | See below. |
 | block_table_tail     | Tensor        | Optional    | Independent block table of the high-precision tail block, indexing dimension 0 of v_tail. Defaults to None. | int32                   | ND   | (B, Bt)                                                                                                            | ×         |
 | seqused_v_tail       | Tensor        | Optional    | Effective V tail block length of each batch. Defaults to None. | int32                   | ND   | (B,)                                                                                                               | ×         |
@@ -405,7 +407,7 @@ When upgrading, you must rebuild and install the custom package and the `cann_op
 ### Parameter Group Constraints
 
 <!-- npu="960" id34 -->
-- <term>Ascend 960DT products</term>: When using MXFP8 (`quant_mode=1`), only the general constraints and the entries marked MXFP8 in the tables below apply.
+- <term>Ascend 960DT products</term>: When using MXFP8 (`quant_mode=1`) or HiF4 (`quant_mode=10`), only the general constraints and the entries marked MXFP8/HiF4 in the tables below apply.
 <!-- end id34 -->
 
 <!-- npu="950" id35 -->
@@ -456,14 +458,14 @@ For the quantization modes supported by each product, see [Function](#function).
             </ul>
         </td>
         <td rowspan="4">            <ul>
-                <li>q/k/v dtype must exactly match quant_mode: float8_e4m3fn for the MxFP8 use case, hifloat8 for the HIF8 use case, and float8_e4m3fn for the FP8 use case.</li>
-                <li>q/attn_out shape dim must exactly match quant_mode: the MxFP8/HIF8 use cases support 3D/4D (TND is 3D; BNSD/BSND is 4D), and the FP8 use case only supports 3D.</li>
+                <li>q/k/v dtype must exactly match quant_mode: float8_e4m3fn for the MxFP8 use case, hifloat8 for the HIF8 use case, float8_e4m3fn for the FP8 use case, and hifloat4 for the HiF4 use case.</li>
+                <li>q/attn_out shape dim must exactly match quant_mode: the MxFP8/HIF8 use cases support 3D/4D (TND is 3D; BNSD/BSND is 4D), the FP8 use case only supports 3D, and the HiF4 use case supports only 4D (BNSD) for prefill and 3D (TND) for decode.</li>
                 <li>Axis validation:
                     <ul>
                         <li>65536 > B > 0</li>
                         <li>Q_S > 0; KV_S > 0</li>
                         <li>Q_T > 0, KV_T > 0</li>
-                        <li>D only supports 64, 72, 128, 192, or 256 (for head dimension combinations supported by each product in MXFP8 mode, see <a href="#mxfp8-specification-differences">MXFP8 Specification Differences</a>); the HIF8 use case only supports D=128; the FP8 use case only supports D=128.</li>
+                        <li>D only supports 64, 72, 128, 192, or 256 (for head dimension combinations supported by each product in MXFP8 mode, see <a href="#mxfp8-specification-differences">MXFP8 Specification Differences</a>); the HIF8 use case only supports D=128; the FP8 use case only supports D=128; the HiF4 use case only supports D=128.</li>
                         <li>Q_N % KV_N == 0 and Q_N / KV_N > 0</li>
                         <li>Q_N ≤ 256; KV_N ≤ 256; Q_N / KV_N ≤ 64</li>
                     </ul>
@@ -496,6 +498,7 @@ For the quantization modes supported by each product, see [Function](#function).
                 <li>MxFP8 use case supports TND/BNSD/BSND.</li>
                 <li>HIF8 use case supports TND/BSND/BNSD.</li>
                 <li>FP8 use case supports NTD.</li>
+                <li>HiF4 use case supports BNSD for prefill and TND for decode.</li>
             </ul>
         </td>
         <td rowspan="4">Optional attribute. If it is not passed, the default value BSND is used.</td>
@@ -508,6 +511,7 @@ For the quantization modes supported by each product, see [Function](#function).
                 <li>MxFP8 use case supports TND/N2TGD/BNSD/BSND/BN2SGD.</li>
                 <li>HIF8 use case supports BSND.</li>
                 <li>FP8 use case supports NT.</li>
+                <li>HiF4 use case supports BNSD for prefill and N2TGD for decode.</li>
             </ul>
         </td>
     </tr>
@@ -517,6 +521,7 @@ For the quantization modes supported by each product, see [Function](#function).
                 <li>MxFP8 use case supports TND/BNSD/BSND/PA_BBND/PA_BNBD/PA_NZ (PA_NZ is not supported when D=72).</li>
                 <li>HIF8 use case supports TND/BSND/BNSD.</li>
                 <li>FP8 use case supports PA_BNBD.</li>
+                <li>HiF4 use case supports BNSD (non-PA) for prefill and only PA_NZ for decode.</li>
             </ul>
         </td>
     </tr>
@@ -526,6 +531,7 @@ For the quantization modes supported by each product, see [Function](#function).
                 <li>MxFP8 use case supports TND/BNSD/BSND.</li>
                 <li>HIF8 use case supports TND/BSND/BNSD.</li>
                 <li>FP8 use case supports TND.</li>
+                <li>HiF4 use case supports BNSD for prefill and TND for decode.</li>
             </ul>
         </td>
     </tr>
@@ -552,6 +558,7 @@ Explanation of the quant_mode parameter:
     <li>quant_mode=0, A8C8_QKV_HIF8_PER_TENSOR_P_FP8_E4M3_PER_TENSOR_SOFTMAX_FP32 (HIF8 use case)</li>
     <li>quant_mode=1, A8C8_QKV_MXFP8_P_FP8_E4M3_PER_TENSOR_SOFTMAX_FP32 (MxFP8 use case)</li>
     <li>quant_mode=6, A8C8_QK_FP8_E4M3_PER_TOKEN_HEAD_V_FP8_E4M3_PER_HEAD_P_FP8_E4M3_PER_TENSOR_SOFTMAX_FP32 (FP8 use case)</li>
+    <li>quant_mode=10, A4C4_QKV_HIF4_P_FP8_E4M3_SOFTMAX_FP16 (HiF4 use case)</li>
 </ul>
 
 <table style="undefined;table-layout: fixed; width:1625px">
@@ -576,7 +583,7 @@ Explanation of the quant_mode parameter:
             <td>quant_mode</td>
             <td>                <ul>
                     <li>The data_type supports int32.</li>
-                    <li>The supported input range is 0, 1, and 6.</li>
+                    <li>The supported input range is 0, 1, 6, and 10.</li>
                 </ul>
             </td>
             <td>Required attribute</td>
@@ -590,8 +597,8 @@ Explanation of the quant_mode parameter:
         <tr>
             <td>q_descale</td>
             <td>                <ul>
-                    <li>tensor_type supports float8_e8m0 and float32.</li>
-                    <li>shape dim: 4, 5, or 6 for the MxFP8 use case; 2 for the FP8 use case; 1 for the HIF8 use case.</li>
+                    <li>tensor_type supports float8_e8m0, float32, and hifloat4_scale.</li>
+                    <li>shape dim: 4, 5, or 6 for the MxFP8 use case; 2 for the FP8 use case; 1 for the HIF8 use case; 4 for the HiF4 use case.</li>
                 </ul>
             </td>
             <td rowspan="3">Must exist</td>
@@ -604,16 +611,16 @@ Explanation of the quant_mode parameter:
         <tr>
             <td>k_descale</td>
             <td>                <ul>
-                    <li>tensor_type supports float8_e8m0 and float32.</li>
-                    <li>shape dim: 4, 5, or 6 for the MxFP8 use case; 3 for the FP8 use case; 1 for the HIF8 use case.</li>
+                    <li>tensor_type supports float8_e8m0, float32, and hifloat4_scale.</li>
+                    <li>shape dim: 4, 5, or 6 for the MxFP8 use case; 3 for the FP8 use case; 1 for the HIF8 use case; 4 and 5 for the HiF4 use case.</li>
                 </ul>
             </td>
         </tr>
         <tr>
             <td>v_descale</td>
             <td>                <ul>
-                    <li>tensor_type supports float8_e8m0 and float32.</li>
-                    <li>shape dim: the MxFP8 use case supports 4, 5, and 6; the FP8 use case supports 1; the HIF8 use case supports 1.</li>
+                    <li>tensor_type supports float8_e8m0, float32, and hifloat4_scale.</li>
+                    <li>shape dim: the MxFP8 use case supports 4, 5, and 6; the FP8 use case supports 1; the HIF8 use case supports 1; the HiF4 use case supports 4 and 5.</li>
                 </ul>
             </td>
         </tr>
@@ -698,6 +705,29 @@ layout matching relationship table:<a name="layout-matching-relationship-table">
         <td>TND</td>
         <td>(Q_N, Q_T)</td>
     </tr>
+    <tr>
+        <td>quant_mode=10 (HiF4)</td>
+        <td>
+            <ul>
+                <li>BNSD (prefill)</li>
+                <li>TND (decode)</li>
+            </ul>
+        </td>
+        <td>
+            <ul>
+                <li>BNSD (prefill)</li>
+                <li>N2TGD (decode, layout_q=TND)</li>
+            </ul>
+        </td>
+        <td>
+            <ul>
+                <li>BNSD (prefill, non-PA use case)</li>
+                <li>PA_NZ (decode, PA use case is mandatory)</li>
+            </ul>
+        </td>
+        <td>Must match layout_q</td>
+        <td>(Q_N, Q_T)</td>
+    </tr>
 </tbody>
 </table>
 
@@ -708,6 +738,8 @@ layout matching relationship table:<a name="layout-matching-relationship-table">
 > In the MxFP8 use case (`quant_mode=1`), layout_out must be the same as layout_q; when layout_kv is a non-PA layout, it must be the same as layout_q. When layout_q=BNSD, layout_q_descale only supports BNSD (which has better performance in the prefill use case; other layout_q values are recommended for the decode use case). When layout_q=BSND, layout_q_descale is BSND (recommended for the prefill use case) or BN2SGD (recommended for the decode use case). When layout_q=TND, layout_q_descale is TND (recommended for the prefill use case) or N2TGD (recommended for the decode use case).
 >
 > In the MxFP8 use case (`quant_mode=1`), for performance priority, it is recommended to use `TND` for `layout_q` and `layout_out`.
+>
+> In the HiF4 use case (`quant_mode=10`), for prefill, layout_q, layout_kv, and layout_out are all BNSD, Paged Attention is not supported, layout_q_descale is BNSD, and mask_mode supports only 0. For decode, layout_q and layout_out are TND, layout_kv is PA_NZ, and layout_q_descale is N2TGD. In this case, Paged Attention is mandatory (block_table and seqused_kv are required), mask_mode supports 0 and 3, and layout_q_descale applies to decode use cases with a small G*Q_S (such as autoregressive decoding).
 
 q/k/v descale dtype matching relationship table:<a name="descale_dtype-matching-relationship-table"></a>
 
@@ -764,6 +796,19 @@ q/k/v descale dtype matching relationship table:<a name="descale_dtype-matching-
             <td>v_descale</td>
             <td>float32</td>
         </tr>
+        <tr>
+            <td rowspan="3">10</td>
+            <td>q_descale</td>
+            <td>hifloat4_scale</td>
+        </tr>
+        <tr>
+            <td>k_descale</td>
+            <td>hifloat4_scale</td>
+        </tr>
+        <tr>
+            <td>v_descale</td>
+            <td>hifloat4_scale</td>
+        </tr>
     </tbody>
 </table>
 
@@ -818,6 +863,16 @@ q_descale shape matching relationship table: <a name="descale_shape-matching-rel
             <td>q_descale</td>
             <td>NT</td>
             <td>(Q_N, Q_T)<br>per-token-head quantization, layout_q is NTD.</td>
+        </tr>
+        <tr>
+            <td rowspan="2">10</td>
+            <td rowspan="2">q_descale</td>
+            <td>BNSD</td>
+            <td>(B, Q_N, Q_S, ⌈D/64⌉)<br>Used when layout_q=BNSD, for the Prefill use case.</td>
+        </tr>
+        <tr>
+            <td>N2TGD</td>
+            <td>(KV_N, Q_T, G, ⌈D/64⌉)<br>Used when layout_q=TND, for the Decode use case. G = Q_N / KV_N</td>
         </tr>
     </tbody>
 </table>
@@ -912,6 +967,25 @@ k_descale/v_descale shape matching relationship table:
             <td>v_descale</td>
             <td>-</td>
             <td>(KV_N,)<br>per-head quantization, 1D</td>
+        </tr>
+        <tr>
+            <td rowspan="4">10</td>
+            <td rowspan="2">k_descale</td>
+            <td>BNSD</td>
+            <td>(B, KV_N, KV_S, ⌈D/64⌉)<br>Prefill use case.</td>
+        </tr>
+        <tr>
+            <td>PA_NZ</td>
+            <td>(Bn, KV_N, Bs/16, ⌈D/64⌉, 16)<br>Decode use case. The last dimension 16 is the number of tokens: the D axis is the quantization axis, one 4B scale for each (token, D group). Data is moved in units of 2B, and 16 tokens × 2B form the minimum 32B fractal.</td>
+        </tr>
+        <tr>
+            <td rowspan="2">v_descale</td>
+            <td>BNSD</td>
+            <td>(B, KV_N, D, ⌈KV_S/64⌉)<br>Prefill use case. V is grouped along the S axis in units of 64 tokens, with one scale for each D.</td>
+        </tr>
+        <tr>
+            <td>PA_NZ</td>
+            <td>(Bn, KV_N, D/16, Bs/64, 16)<br>Decode use case. The last dimension 16 is the number of D-axis elements: the split logic is the same as that of k_descale PA_NZ. S2 is the quantization axis (in groups of 64 tokens). V is grouped along S2 in units of 64 tokens with one 4B scale for each D. Data is moved in units of 2B, and 16 D elements × 2B form the minimum 32B fractal.</td>
         </tr>
     </tbody>
 </table>
@@ -1045,6 +1119,34 @@ q/k/v/attn_out shape matching relationship table:<a name="qkv_attn_out_shape-mat
             <td>attn_out</td>
             <td>TND</td>
             <td>(Q_T, Q_N, D_v)</td>
+        </tr>
+        <tr>
+            <td rowspan="6">10</td>
+            <td rowspan="2">q</td>
+            <td>BNSD</td>
+            <td>(B, Q_N, Q_S, D)<br>Prefill use case.</td>
+        </tr>
+        <tr>
+            <td>TND</td>
+            <td>(Q_T, Q_N, D)<br>Decode use case.</td>
+        </tr>
+        <tr>
+            <td rowspan="2">k/v</td>
+            <td>BNSD</td>
+            <td>(B, KV_N, KV_S, D)<br>Prefill use case.</td>
+        </tr>
+        <tr>
+            <td>PA_NZ</td>
+            <td>(Bn, KV_N, D/64, Bs, 64)<br>Decode use case. The inner dimension 64 is the number of hifloat4 elements in a 32B fractal.</td>
+        </tr>
+        <tr>
+            <td rowspan="2">attn_out</td>
+            <td>BNSD</td>
+            <td>(B, Q_N, Q_S, D)<br>Prefill use case.</td>
+        </tr>
+        <tr>
+            <td>TND</td>
+            <td>(Q_T, Q_N, D)<br>Decode use case.</td>
         </tr>
     </tbody>
 </table>
@@ -1280,6 +1382,7 @@ Paged Attention is enabled when block_table is not empty.
                     <li>In the Paged Attention use case, k/v/k_descale/v_descale support non-contiguous tensors. The supported non-contiguous axes depend on layout_kv: when layout_kv is PA_BNBD/PA_NZ, axis 0 or axes 0 and 1 can be non-contiguous; when layout_kv is PA_BBND, only axis 0 can be non-contiguous. For product- and mode-specific exceptions, see <a href="#constraints">Constraints</a>.</li>
                     <li>Block size is supported only in the MxFP8 use case. The value can be 64, 128, 256, 512, or 1024.</li>
                     <li>FP8 (quant_mode=6) enforces the PA use case. block_table is required, and Bs is fixed to 128.</li>
+                    <li>HiF4 decode (quant_mode=10) enforces the PA use case (layout_kv is PA_NZ), and block_table is required. k_descale requires Bs to be an integer multiple of 16, and v_descale requires Bs to be an integer multiple of 64.</li>
                 </ul>
             </td>
         </tr>
@@ -1516,7 +1619,7 @@ The tail block pool must be able to contain at least one 64-token window and pro
 | p_scale | Shape `(1,)`. |
 | softmax_scale | Must be finite and positive. |
 | mask_mode | Only `0` (`NO_MASK`) and `3` (`CAUSAL`) are supported. Pass `None` for `attn_mask` in both cases. |
-| metadata | Required: a contiguous INT32 ND scheduling tensor on the same device, generated by `quant_flash_attn_metadata(..., quant_mode=12)`. Head counts, D, layouts, length bounds, mask/window, and device core configuration must match between generation and use. Regenerate metadata when actual effective lengths change. |
+| metadata | Required: a contiguous INT32 ND task split data tensor on the same device, generated by `quant_flash_attn_metadata(..., quant_mode=12)`. Head counts, D, layouts, length bounds, mask/window, and device core configuration must match between generation and use. Regenerate metadata when actual effective lengths change. |
 | sinks, attn_mask, v_tail, block_table_tail, seqused_v_tail | Pass `None` for all of these parameters. |
 | is_grad_enabled | Only `False` is supported. |
 
@@ -1538,7 +1641,7 @@ When `layout_kv` is BNSD/BSND/TND, BNSD and BSND may be mixed across Q, KV, and 
 | Parameter | layout_kv is BNSD, BSND, or TND | layout_kv is PA_BNBD, PA_BBND, or PA_NZ |
 | :--- | :--- | :--- |
 | layout_q_descale | Scales are read using the Q layout, so this parameter may be omitted. The shape of `q_descale` is the Q shape with the D axis removed. | Explicitly pass `"NT"`. |
-| metadata shape | `(2, max_schedule_size)`: row 0 stores scheduling data; row 1 is reserved. | `(2, max_schedule_size)`, with at least 4096 elements per row; row 1 is reserved. |
+| metadata shape | `(2, max_schedule_size)`: row 0 stores task split data; row 1 is reserved. | `(2, max_schedule_size)`, with at least 4096 elements per row; row 1 is reserved. |
 | block_table | Pass `None`. | Required: a contiguous INT32 tensor of shape `(B, Bn)`. Indices must refer to valid KV blocks. |
 | cu_seqlens_q | Required when `layout_q="TND"`; otherwise pass `None`. | Required. |
 | cu_seqlens_kv | Required when `layout_kv="TND"`; otherwise pass `None`. | Pass `None`. |

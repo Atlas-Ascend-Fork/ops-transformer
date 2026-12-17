@@ -54,6 +54,7 @@
   <term>Ascend 960DT系列产品</term>：
 
   - MXFP8场景：Q/K/V均采用MXFP8量化（`quant_mode=1`）。在Paged Attention的decode/prefill场景下，可将最后不足64个token的V保留为BFLOAT16高精尾块，通过`v_tail`、`block_table_tail`和`seqused_v_tail`三个参数传入。
+  - HiF4场景：Q/K/V均采用HiF4量化，P采用FP8_E4M3量化（`quant_mode=10`），支持prefill和decode场景。
 
   <!-- end id26 -->
 
@@ -264,10 +265,10 @@ cann_ops_transformer.ops.quant_flash_attn(
 | :------------------- | :------------ | :---- | :--------------------------------------------------- | :---------------------- | :--- | :----------------------------------------------------------------------------------------------------------------- | :-------- |
 | q                    | Tensor        | 必选    | 公式中的Q                                                | int8/float8_e4m3fn/hifloat8/hifloat4 | ND   | <ul><li>(Q_T, Q_N, D)</li><li>(B, Q_N, Q_S, D)</li><li>(B, Q_S, Q_N, D)</li><li>(Q_N, Q_T, D)</li></ul> | ×         |
 | k                    | Tensor        | 必选    | 公式中的K                                                | int8/float8_e4m3fn/hifloat8/hifloat4 | ND   | <ul><li>(KV_T, KV_N, D)</li><li>(B, KV_N, KV_S, D)</li><li>(B, KV_S, KV_N, D)</li><li>(Bn, KV_N, Bs, D)</li><li>(Bn, KV_N, D/32, Bs, 32)</li><li>(Bn, Bs, KV_N, D)</li><li>(Bn, KV_N, D/64, Bs, 64)</li></ul> | √         |
-| v                    | Tensor        | 必选    | 公式中的V                                                | int8/float8_e4m3fn/hifloat8/hifloat4 | ND   | <ul><li>(KV_T, KV_N, D_v)</li><li>(B, KV_N, KV_S, D_v)</li><li>(B, KV_S, KV_N, D_v)</li><li>(Bn, KV_N, Bs, D_v)</li><li>(Bn, KV_N, D_v/32, Bs, 32)</li><li>(Bn, Bs, KV_N, D_v)</li><li>(KV_T, KV_N, D_v)</li><li>(B, KV_N, KV_S, D_v)</li><li>(B, KV_S, KV_N, D_v)</li><li>(Bn, KV_N, Bs, D_v)</li><li>(Bn, Bs, KV_N, D_v)</li><li>(Bn, KV_N, D_v/32, Bs, 32)</li><li>(Bn, KV_N, D_v/64, Bs, 64)</li></ul> | √         |
+| v                    | Tensor        | 必选    | 公式中的V                                                | int8/float8_e4m3fn/hifloat8/hifloat4 | ND   | <ul><li>(KV_T, KV_N, D_v)</li><li>(B, KV_N, KV_S, D_v)</li><li>(B, KV_S, KV_N, D_v)</li><li>(Bn, KV_N, Bs, D_v)</li><li>(Bn, KV_N, D_v/32, Bs, 32)</li><li>(Bn, Bs, KV_N, D_v)</li><li>(Bn, KV_N, D_v/64, Bs, 64)</li></ul> | √         |
 | q_descale           | Tensor        | 必选    | q的反量化scale                                           | float8_e8m0/float32/hifloat4_scale    | ND   | <ul><li>(Q_T, Q_N, ⌈D/64⌉, 2)</li><li>(KV_N, Q_T, G, ⌈D/64⌉, 2)</li><li>(B, Q_N, Q_S, ⌈D/64⌉, 2)</li><li>(B, Q_S, Q_N, ⌈D/64⌉, 2)</li><li>(B, KV_N, Q_S, G, ⌈D/64⌉, 2)</li><li>(Q_N, Q_T)</li><li>(1,)</li><li>(Q_T, Q_N)</li><li>(B, Q_N, Q_S)</li><li>(B, Q_S, Q_N)</li><li>(B, Q_N, Q_S, ⌈D/64⌉)</li><li>(KV_N, Q_T, G, ⌈D/64⌉)</li></ul> | ×         |
 | k_descale           | Tensor        | 必选    | k的反量化scale                                           | float8_e8m0/float32/hifloat4_scale    | ND   | <ul><li>(KV_T, KV_N, ⌈D/64⌉, 2)</li><li>(B, KV_N, KV_S, ⌈D/64⌉, 2)</li><li>(B, KV_S, KV_N, ⌈D/64⌉, 2)</li><li>(Bn, KV_N, Bs, ⌈D/64⌉, 2)</li><li>(Bn, KV_N, Bs/16, ⌈D/64⌉, 16, 2)</li><li>(Bn, KV_N, Bs)</li><li>(1,)</li><li>(KV_T, KV_N)</li><li>(B, KV_N, KV_S)</li><li>(B, KV_S, KV_N)</li><li>(Bn, Bs, KV_N, ⌈D/64⌉, 2)</li><li>(B, KV_N, KV_S, ⌈D/64⌉)</li><li>(Bn, KV_N, Bs, ⌈D/64⌉)</li><li>(Bn, Bs, KV_N, ⌈D/64⌉)</li><li>(Bn, KV_N, Bs/16, ⌈D/64⌉, 16)</li></ul> | √         |
-| v_descale           | Tensor        | 必选    | v的反量化scale                                           | float8_e8m0/float32/hifloat4_scale    | ND   | <ul><li>(KV_T/64, KV_N, D_v, 2)</li><li>(B, KV_N, KV_S/64, D_v, 2)</li><li>(B, KV_S/64, KV_N, D_v, 2)</li><li>(Bn, KV_N, Bs/64, D_v, 2)</li><li>(Bn, KV_N, D_v/16, Bs/64, 16, 2)</li><li>(KV_N,)</li><li>(1,)</li><li>(Bn, Bs/64, KV_N, D_v, 2)</li><li>(KV_T/64, KV_N, D_v, 2)</li><li>(B, KV_N, KV_S/64, D_v, 2)</li><li>(B, KV_S/64, KV_N, D_v, 2)</li><li>(Bn, KV_N, Bs/64, D_v, 2)</li><li>(Bn, Bs/64, KV_N, D_v, 2)</li><li>(Bn, KV_N, D_v/16, Bs/64, 16, 2)</li><li>(B, KV_N, D_v, ⌈KV_S/64⌉)</li><li>(Bn, KV_N, D_v/16, Bs/64, 16)</li><li>(Bn, KV_N, Bs/64, D_v)</li><li>(Bn, Bs/64, KV_N, D_v)</li></ul> | √         |
+| v_descale           | Tensor        | 必选    | v的反量化scale                                           | float8_e8m0/float32/hifloat4_scale    | ND   | <ul><li>(KV_T/64, KV_N, D_v, 2)</li><li>(B, KV_N, KV_S/64, D_v, 2)</li><li>(B, KV_S/64, KV_N, D_v, 2)</li><li>(Bn, KV_N, Bs/64, D_v, 2)</li><li>(Bn, KV_N, D_v/16, Bs/64, 16, 2)</li><li>(KV_N,)</li><li>(1,)</li><li>(Bn, Bs/64, KV_N, D_v, 2)</li><li>(B, KV_N, D_v, ⌈KV_S/64⌉)</li><li>(Bn, KV_N, D_v/16, Bs/64, 16)</li><li>(Bn, KV_N, Bs/64, D_v)</li><li>(Bn, Bs/64, KV_N, D_v)</li></ul> | √         |
 | quant_mode          | int/QuantMode | 必选    | 量化模式，支持传入枚举或对应 int 值，枚举定义见「quant_mode 枚举」           | int32                   | -    | -                                                                                                                  | -         |
 | block_table         | Tensor        | 可选    | 用于分块注意力计算中的块索引映射                                     | int32                   | ND   | (B, Bn)                                                                                                            | ×         |
 | cu_seqlens_q       | Tensor        | 可选    | Q的累积序列长度，用于处理变长序列，第一个元素必须为0                          | int32                   | ND   | (B+1,)                                                                                                             | ×         |
@@ -407,7 +408,7 @@ aclnnQuantFlashAttnGetWorkspaceSize(..., attn_mask, metadata, v_tail, block_tabl
 ### 参数组约束
 
 <!-- npu="960" id34 -->
-- <term>Ascend 960DT系列产品</term>：使用MXFP8（`quant_mode=1`）时，以下各表中仅通用约束和标注为MXFP8的条目适用。
+- <term>Ascend 960DT系列产品</term>：使用MXFP8（`quant_mode=1`）或HiF4（`quant_mode=10`）时，以下各表中仅通用约束和标注为MXFP8/HiF4的条目适用。
 <!-- end id34 -->
 
 <!-- npu="950" id35 -->
@@ -759,6 +760,7 @@ layout匹配关系表：<a name="layout匹配关系表"></a>
 > MxFP8场景（`quant_mode=1`）下：layout_out必须与layout_q相同；layout_kv为非PA布局时必须与layout_q相同；layout_q=BNSD时，layout_q_descale仅支持BNSD（prefill场景下性能更优，decode场景推荐其他layout_q）；layout_q=BSND时，layout_q_descale为BSND（prefill场景推荐）或BN2SGD（decode场景推荐）；layout_q=TND时，layout_q_descale为TND（prefill场景推荐）或N2TGD（decode场景推荐）。
 >
 > MxFP8场景（`quant_mode=1`）下：出于性能优先考虑，推荐`layout_q`和`layout_out`使用`TND`。
+>
 > HiF4场景（`quant_mode=10`）下：prefill场景layout_q、layout_kv、layout_out均为BNSD且不支持Paged Attention，layout_q_descale为BNSD，mask_mode仅支持0；decode场景layout_q与layout_out为TND、layout_kv为PA_NZ、layout_q_descale为N2TGD，此时强制Paged Attention（block_table与seqused_kv必选），mask_mode支持0和3，layout_q_descale用于G*Q_S较小的decode场景（如自回归解码）。
 
 q/k/v descale dtype匹配关系表：<a name="descale_dtype匹配关系表"></a>
