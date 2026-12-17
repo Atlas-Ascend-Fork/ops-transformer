@@ -280,8 +280,6 @@ protected:
                               FiaArch38FlashAttentionTilingData& tilingData, const PFAShapeInfo& queryShapeInfo);
     bool AdjustCVFactorForSmallS(const FiaArch38ContextParams& contextKeyParams, const PFAShapeInfo& queryShapeInfo,
                                  FiaArch38FlashAttentionTilingData& tilingData, CVFactorParams& cvFactors) const;
-    bool AdjustCVFactorForLargeD(CVFactorParams& cvFactors) const;
-    bool AdjustCVFactorForIFAMLA(CVFactorParams& cvFactors) const;
     void GetMatMulType(matmul_tiling::DataType& mmInputType, matmul_tiling::DataType& mmOutputType) const;
     bool EnableMTE2BmmPipe(FiaArch38FlashAttentionTilingData& tilingData, matmul_tiling::MatmulApiTiling& bmm,
                            TCubeTiling& bmmTilingData, uint32_t sOuterFactor, uint32_t sInnerFactor) const;

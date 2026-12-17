@@ -85,6 +85,7 @@ inline __aicore__ void fia_arch38_regbase(
 
     TILING_KEY_IS(1002312000040001012);
     TILING_KEY_IS(1002312000100001012);
+    TILING_KEY_IS(1003113000000001012);
     TILING_KEY_IS(1003113000100001012);
     TILING_KEY_IS(1001311000100001012);
     TILING_KEY_IS(1001311000000001012);
@@ -176,6 +177,12 @@ inline __aicore__ void fia_arch38_regbase(
         BaseApi::FlashAttentionScoreKernelInferRegbaseV2, half, half, half, ImplModeEnum::AA_HIGH_PERFORMANCE,
         LayOutTypeEnum::LAYOUT_BNSD, S1TemplateType::Aligned128, S2TemplateType::Aligned128, DTemplateType::Aligned128,
         DTemplateType::Aligned128, PseTypeEnum::PSE_NONE_TYPE, true, false, false, true, false, false);
+#elif TILING_KEY_VAR == 1003113000000001012
+    // BNSD layout HighPerformance, no mask, no pse, D256, FP16 noquant, FP16 out, S1=64/S2=128
+    INVOKE_FIA_GENERAL_OP_IMPL_REGBASE_V2_FA_BASEAPI(
+        BaseApi::FlashAttentionScoreKernelInferRegbaseV2, half, half, half, ImplModeEnum::AA_HIGH_PERFORMANCE,
+        LayOutTypeEnum::LAYOUT_BNSD, S1TemplateType::Aligned64, S2TemplateType::Aligned128, DTemplateType::Aligned256,
+        DTemplateType::Aligned256, PseTypeEnum::PSE_NONE_TYPE, false, false, false, true, false, false);
 #elif TILING_KEY_VAR == 1003113000100001012
     // BNSD layout HighPerformance, with mask, no pse, D256, FP16 noquant, FP16 out, S1=64/S2=128
     INVOKE_FIA_GENERAL_OP_IMPL_REGBASE_V2_FA_BASEAPI(

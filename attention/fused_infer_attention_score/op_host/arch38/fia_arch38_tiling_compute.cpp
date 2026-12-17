@@ -378,12 +378,11 @@ bool FiaArch38PromptTiling::AdjustCVTilingCVDiff(const FiaArch38ContextParams& c
     if (tilingData.fiaArch38AttentionBaseParams.get_vHeadSize() <= ARCH38_SUPPORTED_D_128 &&
         !enablePFAMLA) { // 128 for D size
         AdjustCVFactorForSmallS(contextKeyParams, queryShapeInfo, tilingData, cvFactors);
-    } else if (tilingData.fiaArch38AttentionBaseParams.get_vHeadSize() > ARCH38_SUPPORTED_D_128 && !enableIFAMLA &&
-               !enableIFA) {
-        AdjustCVFactorForLargeD(cvFactors);
-    } else if (enableIFAMLA || (enableIFA && tilingData.fiaArch38AttentionBaseParams.get_vHeadSize() >
-                                                 ARCH38_SUPPORTED_D_128)) { // IFA VD > 128
-        AdjustCVFactorForIFAMLA(cvFactors);
+    } else {
+        // D256 prefill and decode share the 64x128 tile with and without a mask.
+        cvFactors.sOuterFactor = SOUTER_FACTOR_SUB;
+        cvFactors.sInnerFactor = SINNER_FACTOR_DEFAULT;
+        cvFactors.softmaxSOuterFactor = SOUTER_FACTOR_SUB;
     }
 
     cvFactors.sOuterFactor *= 2; // 2 for cv ratio equals 1:1, previous calculation based on cv ratio equals 1:2
@@ -419,33 +418,6 @@ bool FiaArch38PromptTiling::AdjustCVFactorForSmallS(const FiaArch38ContextParams
         cvFactors.sInnerFactor = SINNER_FACTOR_DOUBLE;
         cvFactors.softmaxSOuterFactor = SOUTER_FACTOR_SUB;
     }
-    return true;
-}
-
-bool FiaArch38PromptTiling::AdjustCVFactorForLargeD(CVFactorParams& cvFactors) const
-{
-    // D>128 with atten_mask: enforce s_outer/s_inner = 64/128
-    // (UB cannot accommodate 128/128 tiling + D256 features + mask data)
-    if (enableMask) {
-        cvFactors.sOuterFactor = SOUTER_FACTOR_SUB;
-        cvFactors.sInnerFactor = SINNER_FACTOR_DEFAULT;
-    } else {
-        cvFactors.sOuterFactor = SOUTER_FACTOR_DEFAULT;
-        cvFactors.sInnerFactor = SINNER_FACTOR_DEFAULT;
-    }
-    cvFactors.softmaxSOuterFactor = SOUTER_FACTOR_SUB;
-    return true;
-}
-
-bool FiaArch38PromptTiling::AdjustCVFactorForIFAMLA(CVFactorParams& cvFactors) const
-{
-    if (enableIFAMLA || enableMask) {
-        cvFactors.sOuterFactor = SOUTER_FACTOR_SUB;
-    } else {
-        cvFactors.sOuterFactor = SOUTER_FACTOR_DEFAULT;
-    }
-    cvFactors.sInnerFactor = SINNER_FACTOR_DEFAULT;
-    cvFactors.softmaxSOuterFactor = SOUTER_FACTOR_SUB;
     return true;
 }
 
@@ -1090,8 +1062,8 @@ size_t FiaArch38PromptTiling::GetPFAWorkSpaceSize(FiaArch38FlashAttentionTilingD
         tilingData.fiaArch38AttentionSingleCoreParams.get_singleProcessSOuterSize() * S1_BASIC_BLOCK_FACTOR;
     uint32_t sOuter = tilingData.fiaArch38AttentionSingleCoreParams.get_singleProcessSOuterSize();
     uint32_t calcTypeSize = softmaxDataTypeSize;
-    // 与 kernel 共用同一判定（dV 模板桶 + S1 基本块 + mask），避免 host/kernel 条件漂移。
-    bool forceBmm2UB = FiaPolicy::IsForceBmm2UB(enableMask, dVBasicBlock, sOuter);
+    // 与 kernel 共用同一判定（dV 模板桶 + S1 基本块），避免 host/kernel 条件漂移。
+    bool forceBmm2UB = FiaPolicy::IsForceBmm2UB(dVBasicBlock, sOuter);
     if (!forceBmm2UB &&
         ((!enableDN && dSize > FiaPolicy::DV_TEMPLATE_128) || (enableDN && dSize > FiaPolicy::DV_TEMPLATE_192))) {
         bmm2Bytes = static_cast<int64_t>(s1BasicBlock) * bmm2ResBlockSize * calcTypeSize;

@@ -62,12 +62,6 @@ bool FiaArch38PromptTiling::CheckArch38PlatformSupported(const FiaArch38ContextP
             "and head size 256 requires fp16."),
         return false);
 
-    // head size 256 仅有带 mask 场景的 tiling key。
-    OP_CHECK_IF(((static_cast<int64_t>(queryShapeInfo.d) == ARCH38_SUPPORTED_D_256) && (!enableMask)),
-                OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(contextKeyParams.opName, "atten_mask", "absent",
-                                                      "head size 256 requires atten_mask on this platform."),
-                return false);
-
     return true;
 }
 
@@ -79,7 +73,7 @@ bool FiaArch38PromptTiling::CheckArch38ScenarioSupported(const FiaArch38ContextP
         return false;
     }
 
-    // 平台级约束（layout / head size / dQ == dV / dtype / D256 mask）对所有路径生效。
+    // 平台级约束（layout / head size / dQ == dV / dtype）对所有路径生效。
     if (!CheckArch38PlatformSupported(contextKeyParams, queryShapeInfo, valueShapeInfo)) {
         return false;
     }

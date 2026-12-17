@@ -125,8 +125,7 @@ public:
     static constexpr bool useDn =
         IsDn(true, isInt8, pseMode, hasAtten, hasDrop, s1BaseSize == 128, dTemplateType, hasRope);
 
-    static constexpr bool forceBmm2UB =
-        FiaPolicy::IsForceBmm2UB(hasAtten, static_cast<uint32_t>(dVTemplateType), s1BaseSize);
+    static constexpr bool forceBmm2UB = FiaPolicy::IsForceBmm2UB(static_cast<uint32_t>(dVTemplateType), s1BaseSize);
     static constexpr TPosition bmm2OutPos =
         forceBmm2UB ? TPosition::VECCALC :
                       GetC2Position(dVTemplateType,

@@ -35,14 +35,14 @@ constexpr uint32_t S1_TEMPLATE_128 = 128;
 constexpr uint32_t S2_TEMPLATE_128 = 128;
 constexpr uint32_t S2_TEMPLATE_256 = 256;
 
-// Force-Bmm2-to-UB 模板触发条件：atten mask + dV 模板桶 256 + S1 基本块 64。
+// Force-Bmm2-to-UB 模板触发条件：dV 模板桶 256 + S1 基本块 64。
 // dVBucket 传模板桶值（64/128/256/512），与 kernel 侧 (uint32_t)dVTemplateType 语义一致；
 // host 侧须传桶值（dVBasicBlock），不可传原始 head size。
 constexpr uint32_t FORCE_BMM2_UB_S1_SIZE = 64;
 
-inline constexpr bool IsForceBmm2UB(bool hasAttenMask, uint32_t dVBucket, uint32_t s1BaseSize)
+inline constexpr bool IsForceBmm2UB(uint32_t dVBucket, uint32_t s1BaseSize)
 {
-    return hasAttenMask && (dVBucket == DV_TEMPLATE_256) && (s1BaseSize == FORCE_BMM2_UB_S1_SIZE);
+    return (dVBucket == DV_TEMPLATE_256) && (s1BaseSize == FORCE_BMM2_UB_S1_SIZE);
 }
 } // namespace FiaPolicy
 

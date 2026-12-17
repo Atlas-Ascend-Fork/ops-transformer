@@ -58,8 +58,7 @@ public:
         (pseMode == PseTypeEnum::PSE_OUTER_ADD_MUL_TYPE) || (pseMode == PseTypeEnum::PSE_OUTER_MUL_ADD_TYPE);
     static constexpr bool containAllOptionalInput = hasPse && hasAtten && hasDrop;
     static constexpr bool splitD = (uint16_t)dVTemplateType > (uint16_t)DTemplateType::Aligned256;
-    static constexpr bool forceBmm2UB =
-        FiaPolicy::IsForceBmm2UB(hasAtten, static_cast<uint32_t>(dVTemplateType), s1BaseSize);
+    static constexpr bool forceBmm2UB = FiaPolicy::IsForceBmm2UB(static_cast<uint32_t>(dVTemplateType), s1BaseSize);
     static constexpr TPosition bmm2OutPos =
         forceBmm2UB ? TPosition::VECCALC :
                       GetC2Position(dVTemplateType,
