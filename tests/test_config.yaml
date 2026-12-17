@@ -864,6 +864,7 @@ attention:
       - attention/kv_quant_sparse_flash_attention_v2/README.md
     ut_cov_exclude:
       - attention/kv_quant_sparse_flash_attention_v2/tests
+      - attention/kv_quant_sparse_flash_attention_v2/torch_extension # pytest 侧 torch 扩展，UT Job 不编译，无覆盖率数据
       # tiling_register.cpp （IMPL_OP_OPTILING 静态注册，可执行代码均在 CANN 头文件内联）
       - attention/kv_quant_sparse_flash_attention_v2/op_host/kv_quant_sparse_flash_attention_v2_tiling_register.cpp
     test:

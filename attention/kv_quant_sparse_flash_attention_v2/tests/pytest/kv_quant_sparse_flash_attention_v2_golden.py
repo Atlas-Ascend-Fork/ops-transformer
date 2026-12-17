@@ -26,6 +26,9 @@ else:
     import generate_tensor_data
 
 
+ARCH22_EMPTY_MAX = -2.0e38
+
+
 def _read_soc_tool(*command):
     try:
         return subprocess.check_output(
@@ -141,7 +144,7 @@ def padding_statistics(shape, device, *, soc_hint=None):
     arch22 = soc in ("a2", "a3", "arch22") or soc.startswith(
         ("ascend910b", "ascend910_93")
     )
-    maximum = -2.0e38 if arch22 else float("-inf")
+    maximum = ARCH22_EMPTY_MAX if arch22 else float("-inf")
     total = 1.0 if arch22 else 0.0
     return (
         torch.full(shape, maximum, dtype=torch.float32, device=device),
@@ -1106,8 +1109,12 @@ def _attention_from_scores(scores, v, sink, q_dtype, promote):
         return weights @ v.to(scores.dtype), maximum, total
 
     dtype = scores.dtype
-    maximum = sink.to(dtype).clone()
-    total = torch.ones_like(maximum)
+    if sink is None:
+        maximum = scores.new_full((scores.shape[0],), -torch.inf)
+        total = torch.zeros_like(maximum)
+    else:
+        maximum = sink.to(dtype).clone()
+        total = torch.ones_like(maximum)
     accumulator = scores.new_zeros((scores.shape[0], v.shape[-1]))
     for start in range(0, scores.shape[1], 128):
         tile = scores[:, start : start + 128]
@@ -1160,8 +1167,9 @@ def compute_golden_row(
     if overflow.any():
         # A dot can overflow FP32 even when the scaled softmax and attention are valid.
         wide_scores = (q[overflow].double() @ k.double().T) * scale
+        wide_sink = None if sink is None else sink[overflow]
         recovered, wide_max, wide_sum = _attention_from_scores(
-            wide_scores, v, sink[overflow], q_dtype, promote
+            wide_scores, v, wide_sink, q_dtype, promote
         )
         result[overflow] = recovered.float()
         maximum[overflow] = wide_max.float()
@@ -1184,10 +1192,7 @@ def _t_increattention_bnsd(fa_param, *, promote=False):
     sparse_mode = fa_param["sparse_mode"]
     g = numheads // numKeyValueHeads
     sinks_tensor = fa_param.get("sinks_tensor")
-    if sinks_tensor is None:
-        # The Torch V2 interface supplies a zero sink when it is omitted.
-        sinks_tensor = torch.zeros(numheads, dtype=torch.float32)
-    else:
+    if sinks_tensor is not None:
         sinks_tensor = sinks_tensor.cpu().float()
 
     k_bnsd_tensor = fa_param["k_bnsd_tensor"].float()
@@ -1223,14 +1228,16 @@ def _t_increattention_bnsd(fa_param, *, promote=False):
         curr_actualSeq = actualSeqLengths_kv[batch]
         for n2Idx in range(numKeyValueHeads):
             for s1Idx in range(curr_actualSeq_q):
-                cur_sinks = sinks_tensor[n2Idx * g : (n2Idx + 1) * g]
+                cur_sinks = None
+                if sinks_tensor is not None:
+                    cur_sinks = sinks_tensor[n2Idx * g : (n2Idx + 1) * g]
                 stat_index = (
                     (batch, n2Idx, s1Idx)
                     if layout_query == "BSND"
                     else (n2Idx, t_offset + s1Idx)
                 )
-                # A5 skips empty rows, leaving the statistics at their initial values.
-                if not arch35_reference:
+                # Empty rows keep the initial statistics on A5 or when sinks are absent.
+                if not arch35_reference and cur_sinks is not None:
                     softmax_max_all[stat_index] = cur_sinks
                     softmax_sum_all[stat_index] = 1.0
                 if s1Idx < curr_actualSeq_q - curr_actualSeq and sparse_mode != 0:

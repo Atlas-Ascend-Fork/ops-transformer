@@ -194,5 +194,5 @@ DCP 回归测试仅覆盖 A2/A3 的 INT8 arch22 路径，不对 A5 执行这些�
 统一输出 `attention=0`、`softmax_max=具名最小值常量`、`softmax_sum=1`。
 这里的 `sum=1` 是空行占位值，不表示有效 KV 数量；不再保存裁剪前候选计数。
 正常行及普通计算路径的逐块 softmax 保持真实计算结果，不把内部 sum 改成 1。
-有 sink 的空行仍使用 `max=sink, sum=1`。Torch 接口省略 sink 时会补零 sink，
-因此不属于无 sink 的 ACLNN 调用。
+有 sink 的空行仍使用 `max=sink, sum=1`。Torch 接口省略 `sinks` 或传入 `None` 时，
+ACLNN 按无 sink 处理。显式传入的全零张量仍参与 softmax 计算。

@@ -195,4 +195,4 @@ The DCP regression covers only the A2/A3 INT8 arch22 path. These new cases are n
 When an all-`-1` row, a row with zero actual KV length, or a row with an empty causal visibility range enters empty-row initialization, it outputs `attention=0`, `softmax_max=the named minimum-value constant`, and `softmax_sum=1`.
 Here, `sum=1` is an empty-row placeholder, not a valid-KV count; the candidate count before trimming is no longer retained.
 Normal rows and the blockwise softmax in the regular computation path retain their actual results; their internal sums are not replaced with 1.
-An empty row with a sink still uses `max=sink, sum=1`. When sinks are omitted from the Torch interface, a zero sink tensor is supplied, so this differs from an ACLNN call without sinks.
+An empty row with a sink still uses `max=sink, sum=1`. When the Torch caller omits `sinks` or passes `None`, ACLNN runs without a sink. An explicitly supplied all-zero tensor still participates in softmax.

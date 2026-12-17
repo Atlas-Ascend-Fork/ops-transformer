@@ -157,7 +157,6 @@ def test_rope_sparse_tail_zeroing(valid_count):
         kv_quant_sparse_flash_attention,
     )
 
-    # Without explicit sinks, the default zero sink gives each valid token weight 1 / (valid_count + 1).
     # One nonzero value row exposes any contribution from the padded tail.
     latent = torch.zeros(256, 512, dtype=torch.int8)
     latent[0].fill_(1)
@@ -196,7 +195,7 @@ def test_rope_sparse_tail_zeroing(valid_count):
     torch.npu.synchronize()
 
     expected_attention = torch.full(
-        (12, 512), 1 / (valid_count + 1), dtype=torch.bfloat16
+        (12, 512), 1 / valid_count, dtype=torch.bfloat16
     ).float()
     torch.testing.assert_close(
         attention.cpu().float().reshape(12, 512),
@@ -209,7 +208,7 @@ def test_rope_sparse_tail_zeroing(valid_count):
     )
     torch.testing.assert_close(
         total.cpu().reshape(12),
-        torch.full((12,), valid_count + 1, dtype=torch.float32),
+        torch.full((12,), valid_count, dtype=torch.float32),
         rtol=0,
         atol=0,
     )

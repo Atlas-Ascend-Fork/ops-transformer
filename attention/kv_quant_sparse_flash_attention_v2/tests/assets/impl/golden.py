@@ -604,8 +604,6 @@ def reference_from_inputs(
         )
     if (key_quant_mode, value_quant_mode) != (2, 2):
         raise ValueError("QSFA V2 reference supports per-tile quantization only")
-    if kwargs.get("sinks") is None:
-        kwargs["sinks"] = query.new_zeros(query.shape[-2], dtype=torch.float32)
     output, statistics, rows, dtype, scale = prepare_reference(
         query,
         key,
@@ -628,7 +626,7 @@ def reference_from_inputs(
     arch35_reference = uses_arch35_reference(kwargs.get("short_soc_version"))
     for q, k, v, sink, out_index, stat_index in rows(mixed=not promote):
         if not k.shape[0]:
-            if not arch35_reference:
+            if not arch35_reference and sink is not None:
                 statistics[0][stat_index], statistics[1][stat_index] = sink, 1.0
             continue
         result, maximum, total = compute_golden_row(
