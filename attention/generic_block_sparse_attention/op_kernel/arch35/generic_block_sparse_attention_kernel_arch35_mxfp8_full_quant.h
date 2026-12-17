@@ -214,8 +214,8 @@ public:
         const auto* meta = reinterpret_cast<__gm__ const GbsaMetadata::Metadata*>(params.metaData);
         isCausal_ = tiling.maskType != 0U;
         const bool validMetadata =
-            isCausal_ ? GsaFd::ValidateMetadata<true, QUANT_TYPE>(meta, &tiling, AscendC::GetBlockNum()) :
-                        GsaFd::ValidateMetadata<false, QUANT_TYPE>(meta, &tiling, AscendC::GetBlockNum());
+            isCausal_ ? GbsaFd::ValidateMetadata<true, QUANT_TYPE>(meta, &tiling, AscendC::GetBlockNum()) :
+                        GbsaFd::ValidateMetadata<false, QUANT_TYPE>(meta, &tiling, AscendC::GetBlockNum());
         if (!validMetadata || tiling.embeddingSize != HeadDim || tiling.groupSize == 0U ||
             QueryTile != CubeLayout::QUERY_TILE || tiling.blockShapeX != 1U || tiling.baseTileInfo.kvBaseTile != KV ||
             tiling.groupSize > QueryTile || tiling.baseTileInfo.qBaseTile != QueryTile) {
@@ -499,7 +499,7 @@ private:
             int32_t partialId = -1;
             if (flashDecode) {
                 uint32_t id = 0U, count = 0U;
-                if (GsaFd::FindPartialTask(meta, taskId, core, id, count)) {
+                if (GbsaFd::FindPartialTask(meta, taskId, core, id, count)) {
                     partialId = static_cast<int32_t>(id);
                 }
                 const uint32_t blocks =

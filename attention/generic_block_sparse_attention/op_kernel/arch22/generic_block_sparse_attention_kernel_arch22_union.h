@@ -63,7 +63,7 @@ public:
                                     params.tiling);
         const GenericBlockSparseAttn::GenericBlockSparseAttentionTilingData* tilingData = &tilingDataLocal;
         __gm__ const auto* meta = reinterpret_cast<__gm__ const GbsaMetadata::Metadata*>(params.metaData);
-        if (!GsaFd::ValidateMetadata(meta, tilingData, AscendC::GetBlockNum())) {
+        if (!GbsaFd::ValidateMetadata(meta, tilingData, AscendC::GetBlockNum())) {
             return;
         }
         totalTaskNum_ = static_cast<uint32_t>(meta->saTotalTaskNum);

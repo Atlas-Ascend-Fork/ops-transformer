@@ -14,7 +14,7 @@
 #include "generic_block_sparse_attention_metadata_kernel.h"
 #include "kernel_common.hpp"
 
-namespace GsaFd {
+namespace GbsaFd {
 
 constexpr uint32_t GBSA_QUANT_TYPE_A4C4 = 4U;
 
@@ -242,6 +242,6 @@ __aicore__ inline uint32_t StorageQBlock(CuSeqTensor& cu, uint32_t batchIdx, uin
     return prefix + qTokenInBatch / blockX;
 }
 
-} // namespace GsaFd
+} // namespace GbsaFd
 
 #endif // GENERIC_BLOCK_SPARSE_ATTENTION_FD_UTILS_H

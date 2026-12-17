@@ -11,10 +11,9 @@
 #ifndef GENERIC_BLOCK_SPARSE_ATTENTION_FD_COMBINE_ARCH22_H
 #define GENERIC_BLOCK_SPARSE_ATTENTION_FD_COMBINE_ARCH22_H
 
-#include <limits>
+#include <cstdint>
+#include <type_traits>
 #include "kernel_operator.h"
-#include "adv_api/pad/broadcast.h"
-#include "adv_api/reduce/reduce.h"
 #include "../generic_block_sparse_attention_fd_utils.h"
 #include "gbsa_arch22_layout_utils.hpp"
 
@@ -24,35 +23,42 @@ template <class ElementO, class Resource, bool OUTPUT_LSE>
 class GenericBlockSparseAttentionFdCombineArch22 {
 public:
     static constexpr uint32_t MAX_SPLIT_NUM = GbsaMetadata::MAX_DECODE_CORE_NUM;
-    static constexpr uint32_t MAX_ROW_TILE = 8;
-    static constexpr uint32_t FLOATS_PER_BLOCK = 8;
-    static constexpr uint32_t MAX_HEAD_DIM = 256;
+    static constexpr uint32_t MAX_ROW_TILE = 16U;
+    static constexpr uint32_t FLOATS_PER_BLOCK = 8U;
+    static constexpr uint32_t PARTIAL_O_ALIGN_ELEMS = 16U;
+    static constexpr uint32_t CMP_ALIGN_FLOATS = 64U;
+    static constexpr uint32_t MAX_HEAD_DIM = 256U;
     static constexpr uint32_t MAX_LSE_ELEMS = MAX_SPLIT_NUM * MAX_ROW_TILE;
     static constexpr uint32_t MAX_O_TILE_ELEMS = MAX_ROW_TILE * MAX_HEAD_DIM;
+    static constexpr uint32_t PING_PONG_STAGES = 2U;
+    static constexpr uint32_t STAGE_ELEMS = 16384U;
+    static constexpr uint32_t STAGE_BYTES = STAGE_ELEMS * sizeof(float);
+    static constexpr uint32_t BYTES_PER_KIB = 1024U;
+    // Arch22 (dav_c220) has 192 KiB hardware UB; static layout below stays within 158 KiB (<= 184 KiB non-reserved).
+    static constexpr uint32_t ARCH22_UB_BYTES = 192U * BYTES_PER_KIB;
+    static constexpr uint32_t SUB_BLOCKS_PER_CORE = 2U;
+    static constexpr uint32_t LAYOUT_TND = 0U;
+    static constexpr uint32_t LAYOUT_BNSD = 2U;
+    static constexpr uint8_t DEFAULT_REPEAT_STRIDE = 8U;
+    static constexpr float EMPTY_LSE = -3.402823466e+38F;
+    // EVENT_ID0/1 synchronize the two partial-O ping-pong stages; STATS_EVENT handles LSE, output, and tile reuse.
+    static constexpr auto STATS_EVENT = EVENT_ID2;
 
-    __aicore__ inline GenericBlockSparseAttentionFdCombineArch22(Resource& resource)
-    {
-        constexpr uint32_t LSE_OFFSET = 0;
-        constexpr uint32_t LSE_BROADCAST_OFFSET = LSE_OFFSET + MAX_LSE_ELEMS * sizeof(float);
-        constexpr uint32_t WEIGHT_OFFSET = LSE_BROADCAST_OFFSET + MAX_LSE_ELEMS * sizeof(float);
-        constexpr uint32_t LSE_MAX_OFFSET = WEIGHT_OFFSET + MAX_LSE_ELEMS * sizeof(float);
-        constexpr uint32_t LSE_SUM_OFFSET = LSE_MAX_OFFSET + MAX_ROW_TILE * sizeof(float);
-        constexpr uint32_t GLOBAL_LSE_OFFSET = LSE_SUM_OFFSET + MAX_ROW_TILE * sizeof(float);
-        constexpr uint32_t O_TMP_OFFSET = GLOBAL_LSE_OFFSET + MAX_ROW_TILE * sizeof(float);
-        constexpr uint32_t O_ACC_OFFSET = O_TMP_OFFSET + MAX_O_TILE_ELEMS * sizeof(float);
-        constexpr uint32_t REDUCE_TMP_OFFSET = O_ACC_OFFSET + MAX_O_TILE_ELEMS * sizeof(float);
+    // Static 32B-aligned UB layout: 30 KiB metadata/accumulators + 2 x 64 KiB ping-pong stages = 158 KiB (<= 184 KiB).
+    static constexpr uint32_t LSE_OFFSET = 0U;
+    static constexpr uint32_t WEIGHT_OFFSET = LSE_OFFSET + MAX_LSE_ELEMS * sizeof(float);
+    static constexpr uint32_t BROADCAST_OFFSET = WEIGHT_OFFSET + MAX_LSE_ELEMS * sizeof(float);
+    static constexpr uint32_t LSE_MAX_OFFSET = BROADCAST_OFFSET + MAX_ROW_TILE * FLOATS_PER_BLOCK * sizeof(float);
+    static constexpr uint32_t INV_SUM_OFFSET = LSE_MAX_OFFSET + CMP_ALIGN_FLOATS * sizeof(float);
+    static constexpr uint32_t GLOBAL_LSE_OFFSET = INV_SUM_OFFSET + CMP_ALIGN_FLOATS * sizeof(float);
+    static constexpr uint32_t ZERO_OFFSET = GLOBAL_LSE_OFFSET + CMP_ALIGN_FLOATS * sizeof(float);
+    static constexpr uint32_t ONE_OFFSET = ZERO_OFFSET + CMP_ALIGN_FLOATS * sizeof(float);
+    static constexpr uint32_t EMPTY_OFFSET = ONE_OFFSET + CMP_ALIGN_FLOATS * sizeof(float);
+    static constexpr uint32_t O_ACC_OFFSET = EMPTY_OFFSET + CMP_ALIGN_FLOATS * sizeof(float);
+    static constexpr uint32_t O_OUT_OFFSET = O_ACC_OFFSET + MAX_O_TILE_ELEMS * sizeof(float);
+    static constexpr uint32_t STAGE0_OFFSET = O_OUT_OFFSET + MAX_O_TILE_ELEMS * sizeof(ElementO);
 
-        lseUb_ = resource.ubBuf.template GetBufferByByte<float>(LSE_OFFSET);
-        broadcastUb_ = resource.ubBuf.template GetBufferByByte<float>(LSE_BROADCAST_OFFSET);
-        weightUb_ = resource.ubBuf.template GetBufferByByte<float>(WEIGHT_OFFSET);
-        lseMaxUb_ = resource.ubBuf.template GetBufferByByte<float>(LSE_MAX_OFFSET);
-        lseSumUb_ = resource.ubBuf.template GetBufferByByte<float>(LSE_SUM_OFFSET);
-        globalLseUb_ = resource.ubBuf.template GetBufferByByte<float>(GLOBAL_LSE_OFFSET);
-        oTmpUb_ = resource.ubBuf.template GetBufferByByte<float>(O_TMP_OFFSET);
-        oAccUb_ = resource.ubBuf.template GetBufferByByte<float>(O_ACC_OFFSET);
-        oOutUb_ = resource.ubBuf.template GetBufferByByte<ElementO>(O_TMP_OFFSET);
-        reduceTmpUb_ = resource.ubBuf.template GetBufferByByte<uint8_t>(REDUCE_TMP_OFFSET);
-    }
+    __aicore__ inline explicit GenericBlockSparseAttentionFdCombineArch22(Resource&) {}
 
     template <class CuSeqTensor, class SeqUsedTensor, class SchedulePtr>
     __aicore__ inline void operator()(SchedulePtr meta,
@@ -62,20 +68,18 @@ public:
                                       AscendC::GlobalTensor<float>& gLse, CuSeqTensor& gCuSeqLengths,
                                       SeqUsedTensor& gSeqUsedQ, bool hasSeqUsedQ)
     {
-        AscendC::SetAtomicNone();
-        AscendC::SetMaskNorm();
-        AscendC::SetVectorMask<int8_t>(static_cast<uint64_t>(-1), static_cast<uint64_t>(-1));
+        const uint32_t combineTaskNum = static_cast<uint32_t>(meta->combineTaskNum);
+        // Fast return when no combine tasks are scheduled (keeps combine off the hot path).
+        if (__builtin_expect(combineTaskNum == 0U, 1)) {
+            return;
+        }
 
         const uint32_t subBlockNum = AscendC::GetSubBlockNum();
         const uint32_t blockNum = AscendC::GetBlockNum();
-        const uint32_t combineTaskNum = static_cast<uint32_t>(meta->combineTaskNum);
         const uint32_t groupSize = tilingData->groupSize;
-        headDim_ = tilingData->embeddingSize;
-        const uint32_t partialOStride = RoundUp(headDim_, 16U);
-
         const uint32_t aivIdx = AscendC::GetBlockIdx();
         const uint32_t aivNum = blockNum * subBlockNum;
-        const uint32_t rowSplit = groupSize == 1 ? 0 : groupSize / subBlockNum;
+        const uint32_t rowSplit = groupSize == 1U ? 0U : groupSize / subBlockNum;
         const uint32_t sub0Rows = rowSplit;
         const uint32_t sub1Rows = groupSize - rowSplit;
         const uint32_t totalRows = combineTaskNum * groupSize;
@@ -84,176 +88,313 @@ public:
         const uint32_t sub1Tiles = CeilDiv(sub1Rows, rowTile);
         const uint32_t tilesPerTask = sub0Tiles + sub1Tiles;
         const uint32_t workCount = combineTaskNum * tilesPerTask;
+        if (aivIdx >= workCount) {
+            return;
+        }
+
+        AscendC::SetAtomicNone();
+        AscendC::SetMaskNorm();
+        AscendC::SetVectorMask<int8_t>(static_cast<uint64_t>(-1), static_cast<uint64_t>(-1));
+
+        AscendC::Duplicate(Ub<float>(ZERO_OFFSET), 0.0f, CMP_ALIGN_FLOATS);
+        AscendC::Duplicate(Ub<float>(ONE_OFFSET), 1.0f, CMP_ALIGN_FLOATS);
+        AscendC::Duplicate(Ub<float>(EMPTY_OFFSET), EMPTY_LSE, CMP_ALIGN_FLOATS);
+        AscendC::PipeBarrier<PIPE_V>();
+
+        const uint32_t headDim = tilingData->embeddingSize;
+        const uint32_t partialOStride = RoundUp(headDim, PARTIAL_O_ALIGN_ELEMS);
         const uint32_t lseSubStride = tilingData->fdLseSubStride;
-        const uint32_t lsePartialStride = 2 * lseSubStride;
+        const uint32_t lsePartialStride = SUB_BLOCKS_PER_CORE * lseSubStride;
+        const uint64_t outputHeadStride =
+            tilingData->qLayout == LAYOUT_BNSD ? static_cast<uint64_t>(tilingData->qSeqCapacity) * headDim : headDim;
+        const uint64_t lseHeadStride = tilingData->qLayout == LAYOUT_TND ? 1U : tilingData->qSeqCapacity;
 
         for (uint32_t work = aivIdx; work < workCount; work += aivNum) {
+            const bool hasNext = (work + aivNum) < workCount;
             const uint32_t combineTask = work / tilesPerTask;
             const uint32_t tileInTask = work % tilesPerTask;
             const uint32_t sourceSubBlock = tileInTask < sub0Tiles ? 0U : 1U;
-            const uint32_t tileInSubBlock = sourceSubBlock == 0 ? tileInTask : tileInTask - sub0Tiles;
-            const uint32_t sourceRows = sourceSubBlock == 0 ? sub0Rows : sub1Rows;
+            const uint32_t tileInSubBlock = sourceSubBlock == 0U ? tileInTask : tileInTask - sub0Tiles;
+            const uint32_t sourceRows = sourceSubBlock == 0U ? sub0Rows : sub1Rows;
             const uint32_t sourceLocalRow = tileInSubBlock * rowTile;
             const uint32_t rowCount = Min(rowTile, sourceRows - sourceLocalRow);
-            const uint32_t groupRowStart = (sourceSubBlock == 0 ? 0U : rowSplit) + sourceLocalRow;
+            const uint32_t groupRowStart = (sourceSubBlock == 0U ? 0U : rowSplit) + sourceLocalRow;
             const uint32_t rowCountAlign = RoundUp(rowCount, FLOATS_PER_BLOCK);
 
             const auto& schedule = meta->combineSchedules[combineTask];
             const uint32_t baseTask = static_cast<uint32_t>(schedule.baseTask);
             const uint32_t splitCount = static_cast<uint32_t>(schedule.partialCount);
-            const uint32_t splitCountAlign = RoundUp(splitCount, FLOATS_PER_BLOCK);
             const uint32_t firstPartialTask = static_cast<uint32_t>(schedule.partialStart);
 
-            PrepareWeights(gPartialLse, firstPartialTask, splitCount, splitCountAlign, sourceSubBlock, sourceLocalRow,
-                           rowCount, rowCountAlign, lseSubStride, lsePartialStride);
-            AscendC::SetFlag<AscendC::HardEvent::V_S>(EVENT_ID0);
-            AscendC::WaitFlag<AscendC::HardEvent::V_S>(EVENT_ID0);
+            // Issue partial LSE load and prefetch partial-O stage 0 so MTE2 overlaps PrepareWeights and scalar decode.
+            LoadLse(gPartialLse, firstPartialTask, splitCount, sourceSubBlock, sourceLocalRow, rowCount, rowCountAlign,
+                    lseSubStride, lsePartialStride);
+            AscendC::SetFlag<AscendC::HardEvent::MTE2_V>(STATS_EVENT);
+
+            const uint32_t splitElems = rowCount * partialOStride;
+            const uint32_t srcGapBytes = (groupSize - rowCount) * partialOStride * sizeof(float);
+            const uint32_t stageSplits =
+                splitCount * splitElems <= STAGE_ELEMS / PING_PONG_STAGES ?
+                    splitCount :
+                    Min(STAGE_ELEMS / splitElems, Max(PING_PONG_STAGES, CeilDiv(splitCount, PING_PONG_STAGES)));
+            LoadPartialOGroup(0U, gPartialO, firstPartialTask, groupRowStart, rowCount, groupSize, partialOStride,
+                              stageSplits, srcGapBytes);
+
+            AscendC::WaitFlag<AscendC::HardEvent::MTE2_V>(STATS_EVENT);
+            PrepareWeights(splitCount, rowCountAlign);
+            AscendC::SetFlag<AscendC::HardEvent::V_S>(STATS_EVENT);
 
             uint32_t qStorageToken = 0U;
             uint32_t qTokenInBatch = 0U;
             uint32_t batchIdx = 0U;
             uint32_t kvHead = 0U;
-            if (!GsaFd::DecodeTaskStorage(baseTask, tilingData->kvHeads, tilingData->batch, gCuSeqLengths, gSeqUsedQ,
-                                          hasSeqUsedQ, qStorageToken, qTokenInBatch, batchIdx, kvHead)) {
+            const bool decoded =
+                GbsaFd::DecodeTaskStorage(baseTask, tilingData->kvHeads, tilingData->batch, gCuSeqLengths, gSeqUsedQ,
+                                          hasSeqUsedQ, qStorageToken, qTokenInBatch, batchIdx, kvHead);
+            const uint32_t outputHead = kvHead * groupSize + groupRowStart;
+            const uint64_t baseOutputOffset =
+                TensorOffset(tilingData->qLayout, batchIdx, qTokenInBatch, qStorageToken, outputHead,
+                             tilingData->numHeads, headDim, tilingData->qSeqCapacity);
+            uint64_t lseOutputOffset = 0U;
+            if constexpr (OUTPUT_LSE) {
+                lseOutputOffset = LseOffset(tilingData->qLayout, batchIdx, qTokenInBatch, qStorageToken, outputHead,
+                                            tilingData->numHeads, tilingData->qSeqCapacity);
+            }
+            AscendC::WaitFlag<AscendC::HardEvent::V_S>(STATS_EVENT);
+            if (__builtin_expect(!decoded, 0)) {
+                AscendC::WaitFlag<AscendC::HardEvent::MTE2_V>(0U);
+                if (hasNext) {
+                    AscendC::SetFlag<AscendC::HardEvent::V_MTE2>(STATS_EVENT);
+                    AscendC::WaitFlag<AscendC::HardEvent::V_MTE2>(STATS_EVENT);
+                }
                 continue;
             }
-            const uint64_t baseOutputOffset = TensorOffset(tilingData->qLayout, batchIdx, qTokenInBatch, qStorageToken,
-                                                           kvHead * groupSize + groupRowStart, tilingData->numHeads,
-                                                           headDim_, tilingData->qSeqCapacity);
-            const uint64_t lseOutputOffset =
-                LseOffset(tilingData->qLayout, batchIdx, qTokenInBatch, qStorageToken,
-                          kvHead * groupSize + groupRowStart, tilingData->numHeads, tilingData->qSeqCapacity);
-            const uint64_t outputHeadStride =
-                tilingData->qLayout == 2U ? static_cast<uint64_t>(tilingData->qSeqCapacity) * headDim_ : headDim_;
-            const uint64_t lseHeadStride = tilingData->qLayout == 0U ? 1U : tilingData->qSeqCapacity;
-            const uint32_t tileElems = rowCount * partialOStride;
-            AscendC::Duplicate(oAccUb_, 0.0f, tileElems);
+
+            // Zero full padded tile [0, partialOStride) so non-16-aligned tail columns stay 0.0f before Cast.
+            const auto oAccUb = Ub<float>(O_ACC_OFFSET);
+            const auto weightUb = Ub<float>(WEIGHT_OFFSET);
+            AscendC::Duplicate(oAccUb, 0.0f, splitElems);
             AscendC::PipeBarrier<PIPE_V>();
 
-            for (uint32_t split = 0; split < splitCount; ++split) {
-                const uint32_t partialTask = firstPartialTask + split;
-                const uint64_t partialOOffset =
-                    (static_cast<uint64_t>(partialTask) * groupSize + groupRowStart) * partialOStride;
-                AscendC::SetFlag<AscendC::HardEvent::V_MTE2>(EVENT_ID1);
-                AscendC::WaitFlag<AscendC::HardEvent::V_MTE2>(EVENT_ID1);
-                AscendC::DataCopyPad(oTmpUb_, gPartialO[partialOOffset],
-                                     AscendC::DataCopyExtParams(rowCount, partialOStride * sizeof(float), 0, 0, 0),
-                                     AscendC::DataCopyPadExtParams<float>(false, 0, 0, 0));
-                AscendC::SetFlag<AscendC::HardEvent::MTE2_V>(EVENT_ID1);
-                AscendC::WaitFlag<AscendC::HardEvent::MTE2_V>(EVENT_ID1);
+            AscendC::SetMaskCount();
+            AscendC::SetVectorMask<float, AscendC::MaskMode::COUNTER>(0U, headDim);
+            const AscendC::UnaryRepeatParams unitParams(1U, 1U, DEFAULT_REPEAT_STRIDE, DEFAULT_REPEAT_STRIDE);
 
-                for (uint32_t row = 0; row < rowCount; ++row) {
-                    const float weight = weightUb_.GetValue(split * rowCountAlign + row);
-                    AscendC::Muls(oTmpUb_[row * partialOStride], oTmpUb_[row * partialOStride], weight, headDim_);
-                }
-                AscendC::PipeBarrier<PIPE_V>();
-                AscendC::Add(oAccUb_, oAccUb_, oTmpUb_, tileElems);
-                AscendC::PipeBarrier<PIPE_V>();
-            }
-
-            if (std::is_same<ElementO, bfloat16_t>::value) {
-                AscendC::Cast(oOutUb_, oAccUb_, AscendC::RoundMode::CAST_RINT, tileElems);
-            } else {
-                AscendC::Cast(oOutUb_, oAccUb_, AscendC::RoundMode::CAST_NONE, tileElems);
-            }
-            AscendC::PipeBarrier<PIPE_V>();
-            AscendC::SetFlag<AscendC::HardEvent::V_MTE3>(EVENT_ID0);
-            AscendC::WaitFlag<AscendC::HardEvent::V_MTE3>(EVENT_ID0);
-            for (uint32_t row = 0; row < rowCount; ++row) {
-                AscendC::DataCopyPad(gO[baseOutputOffset + static_cast<uint64_t>(row) * outputHeadStride],
-                                     oOutUb_[row * partialOStride],
-                                     AscendC::DataCopyExtParams(1, headDim_ * sizeof(ElementO), 0, 0, 0));
-            }
-            AscendC::SetFlag<AscendC::HardEvent::MTE3_V>(EVENT_ID0);
-            AscendC::WaitFlag<AscendC::HardEvent::MTE3_V>(EVENT_ID0);
-            if constexpr (OUTPUT_LSE) {
-                // Expand scalar LSE values to aligned UB rows before strided GM writes.
-                if (lseHeadStride != 1U) {
-                    AscendC::Brcb(broadcastUb_.template ReinterpretCast<uint32_t>(),
-                                  globalLseUb_.template ReinterpretCast<uint32_t>(),
-                                  CeilDiv(rowCount, FLOATS_PER_BLOCK), AscendC::BrcbRepeatParams(1, 8));
-                    AscendC::PipeBarrier<PIPE_V>();
-                }
-                AscendC::SetFlag<AscendC::HardEvent::V_MTE3>(EVENT_ID1);
-                AscendC::WaitFlag<AscendC::HardEvent::V_MTE3>(EVENT_ID1);
-                if (lseHeadStride == 1U) {
-                    AscendC::DataCopyPad(gLse[lseOutputOffset], globalLseUb_,
-                                         AscendC::DataCopyExtParams(1, rowCount * sizeof(float), 0, 0, 0));
-                } else {
-                    for (uint32_t row = 0; row < rowCount; ++row) {
-                        AscendC::DataCopyPad(gLse[lseOutputOffset + row * lseHeadStride],
-                                             broadcastUb_[row * FLOATS_PER_BLOCK],
-                                             AscendC::DataCopyExtParams(1, sizeof(float), 0, 0, 0));
+            // Accumulate weighted partial outputs across ping-pong stages.
+            uint32_t slot = 0U;
+            uint32_t batchEnd = stageSplits;
+            uint32_t stageBase = 0U;
+            for (uint32_t split = 0U; split < splitCount; ++split) {
+                if (stageBase == 0U) {
+                    if (batchEnd < splitCount) {
+                        if (split != 0U) {
+                            AscendC::WaitFlag<AscendC::HardEvent::V_MTE2>(slot ^ 1U);
+                        }
+                        LoadPartialOGroup(slot ^ 1U, gPartialO, firstPartialTask + batchEnd, groupRowStart, rowCount,
+                                          groupSize, partialOStride, Min(stageSplits, splitCount - batchEnd),
+                                          srcGapBytes);
                     }
+                    AscendC::WaitFlag<AscendC::HardEvent::MTE2_V>(slot);
                 }
-                AscendC::SetFlag<AscendC::HardEvent::MTE3_V>(EVENT_ID1);
-                AscendC::WaitFlag<AscendC::HardEvent::MTE3_V>(EVENT_ID1);
+                const auto stageBuf = Ub<float>(STAGE0_OFFSET + slot * STAGE_BYTES);
+                const uint32_t weightBase = split * rowCountAlign;
+                for (uint32_t row = 0U; row < rowCount; ++row) {
+                    const float weight = weightUb.GetValue(weightBase + row);
+                    const uint32_t rowOff = row * partialOStride;
+                    AscendC::Axpy<float, float, false>(oAccUb[rowOff], stageBuf[stageBase + rowOff], weight,
+                                                       uint64_t{0}, 1U, unitParams);
+                }
+                AscendC::PipeBarrier<PIPE_V>();
+                stageBase += splitElems;
+                if (split + 1U == batchEnd) {
+                    if (batchEnd + stageSplits < splitCount) {
+                        AscendC::SetFlag<AscendC::HardEvent::V_MTE2>(slot);
+                    }
+                    slot ^= 1U;
+                    batchEnd = Min(splitCount, batchEnd + stageSplits);
+                    stageBase = 0U;
+                }
+            }
+
+            const auto invSumUb = Ub<float>(INV_SUM_OFFSET);
+            for (uint32_t row = 0U; row < rowCount; ++row) {
+                const float invSum = invSumUb.GetValue(row);
+                const uint32_t rowOff = row * partialOStride;
+                AscendC::Muls<float, false>(oAccUb[rowOff], oAccUb[rowOff], invSum, uint64_t{0}, 1U, unitParams);
+            }
+            AscendC::ResetMask();
+            AscendC::SetMaskNorm();
+            AscendC::PipeBarrier<PIPE_V>();
+
+            const auto oOutUb = Ub<ElementO>(O_OUT_OFFSET);
+            if constexpr (std::is_same<ElementO, bfloat16_t>::value) {
+                AscendC::Cast(oOutUb, oAccUb, AscendC::RoundMode::CAST_RINT, splitElems);
+            } else {
+                AscendC::Cast(oOutUb, oAccUb, AscendC::RoundMode::CAST_NONE, splitElems);
+            }
+            if constexpr (OUTPUT_LSE) {
+                if (lseHeadStride != 1U) {
+                    AscendC::Brcb(Ub<uint32_t>(BROADCAST_OFFSET), Ub<uint32_t>(GLOBAL_LSE_OFFSET),
+                                  CeilDiv(rowCount, FLOATS_PER_BLOCK),
+                                  AscendC::BrcbRepeatParams(1U, DEFAULT_REPEAT_STRIDE));
+                }
+            }
+            AscendC::SetFlag<AscendC::HardEvent::V_MTE3>(STATS_EVENT);
+            AscendC::WaitFlag<AscendC::HardEvent::V_MTE3>(STATS_EVENT);
+
+            StoreOutputs(gO, gLse, baseOutputOffset, lseOutputOffset, rowCount, headDim, outputHeadStride,
+                         lseHeadStride);
+
+            if (hasNext) {
+                // Release lseUb/stages to next tile's MTE2 before draining MTE3, overlapping next MTE2 with this MTE3.
+                AscendC::SetFlag<AscendC::HardEvent::V_MTE2>(STATS_EVENT);
+                AscendC::WaitFlag<AscendC::HardEvent::V_MTE2>(STATS_EVENT);
+                AscendC::SetFlag<AscendC::HardEvent::MTE3_V>(STATS_EVENT);
+                AscendC::WaitFlag<AscendC::HardEvent::MTE3_V>(STATS_EVENT);
             }
         }
+        // Drain final tile MTE3 stores and all vector/DMA pipes before returning to kernel exit.
         AscendC::PipeBarrier<PIPE_ALL>();
     }
 
 private:
-    __aicore__ inline void PrepareWeights(AscendC::GlobalTensor<float>& gPartialLse, uint32_t firstPartialTask,
-                                          uint32_t splitCount, uint32_t splitCountAlign, uint32_t sourceSubBlock,
-                                          uint32_t sourceLocalRow, uint32_t rowCount, uint32_t rowCountAlign,
-                                          uint32_t lseSubStride, uint32_t lsePartialStride)
+    // Both Arch::Resource<AtlasA2> and Int8StaticResource reserve UB from byte 0; slice UB directly by static offset.
+    template <typename T>
+    __aicore__ inline static AscendC::LocalTensor<T> Ub(uint32_t byteOffset)
     {
-        const uint32_t calcElems = splitCountAlign * rowCountAlign;
-        AscendC::Duplicate(lseUb_, std::numeric_limits<float>::lowest(), calcElems);
-        AscendC::PipeBarrier<PIPE_V>();
-        AscendC::SetFlag<AscendC::HardEvent::V_MTE2>(EVENT_ID0);
-        AscendC::WaitFlag<AscendC::HardEvent::V_MTE2>(EVENT_ID0);
-        const uint64_t lseOffset =
-            static_cast<uint64_t>(firstPartialTask) * lsePartialStride + sourceSubBlock * lseSubStride + sourceLocalRow;
-        AscendC::DataCopyPad(lseUb_, gPartialLse[lseOffset],
-                             AscendC::DataCopyExtParams(splitCount, rowCount * sizeof(float),
-                                                        (lsePartialStride - rowCount) * sizeof(float), 0, 0),
-                             AscendC::DataCopyPadExtParams<float>(true, 0, rowCountAlign - rowCount,
-                                                                  std::numeric_limits<float>::lowest()));
-        AscendC::SetFlag<AscendC::HardEvent::MTE2_V>(EVENT_ID0);
-        AscendC::WaitFlag<AscendC::HardEvent::MTE2_V>(EVENT_ID0);
+        return AscendC::LocalTensor<uint8_t>(AscendC::TPosition::VECCALC, byteOffset, ARCH22_UB_BYTES - byteOffset)
+            .template ReinterpretCast<T>();
+    }
 
-        uint32_t reduceShape[] = {splitCountAlign, rowCountAlign};
-        AscendC::ReduceMax<float, AscendC::Pattern::Reduce::RA, false>(lseMaxUb_, lseUb_, reduceTmpUb_, reduceShape,
-                                                                       true);
+    __aicore__ inline void LoadLse(AscendC::GlobalTensor<float>& gPartialLse, uint32_t firstPartialTask,
+                                   uint32_t splitCount, uint32_t sourceSubBlock, uint32_t sourceLocalRow,
+                                   uint32_t rowCount, uint32_t rowCountAlign, uint32_t lseSubStride,
+                                   uint32_t lsePartialStride) const
+    {
+        const uint64_t lseOffset = static_cast<uint64_t>(firstPartialTask) * lsePartialStride +
+                                   static_cast<uint64_t>(sourceSubBlock) * lseSubStride + sourceLocalRow;
+        const uint32_t srcGapBytes = (lsePartialStride - rowCount) * sizeof(float);
+        const bool needPad = rowCount < rowCountAlign;
+        AscendC::DataCopyPad(Ub<float>(LSE_OFFSET), gPartialLse[lseOffset],
+                             AscendC::DataCopyExtParams(static_cast<uint16_t>(splitCount), rowCount * sizeof(float),
+                                                        srcGapBytes, 0U, 0U),
+                             AscendC::DataCopyPadExtParams<float>(
+                                 needPad, 0U, static_cast<uint8_t>(rowCountAlign - rowCount), EMPTY_LSE));
+    }
+
+    __aicore__ inline void LoadPartialOGroup(uint32_t slot, AscendC::GlobalTensor<float>& gPartialO,
+                                             uint32_t firstPartialTask, uint32_t groupRowStart, uint32_t rowCount,
+                                             uint32_t groupSize, uint32_t partialOStride, uint32_t splitBatchCount,
+                                             uint32_t srcGapBytes) const
+    {
+        const uint64_t partialOOffset =
+            (static_cast<uint64_t>(firstPartialTask) * groupSize + groupRowStart) * partialOStride;
+        const uint32_t blockLenBytes = rowCount * partialOStride * sizeof(float);
+        AscendC::DataCopyPad(
+            Ub<float>(STAGE0_OFFSET + slot * STAGE_BYTES), gPartialO[partialOOffset],
+            AscendC::DataCopyExtParams(static_cast<uint16_t>(splitBatchCount), blockLenBytes, srcGapBytes, 0U, 0U),
+            AscendC::DataCopyPadExtParams<float>(false, 0U, 0U, 0.0f));
+        AscendC::SetFlag<AscendC::HardEvent::MTE2_V>(slot);
+    }
+
+    __aicore__ inline void PrepareWeights(uint32_t splitCount, uint32_t stride) const
+    {
+        const uint32_t totalElems = splitCount * stride;
+        const auto lseUb = Ub<float>(LSE_OFFSET);
+        const auto weightUb = Ub<float>(WEIGHT_OFFSET);
+        const auto lseMaxUb = Ub<float>(LSE_MAX_OFFSET);
+        const auto invSumUb = Ub<float>(INV_SUM_OFFSET);
+        const auto zeroUb = Ub<float>(ZERO_OFFSET);
+        const auto oneUb = Ub<float>(ONE_OFFSET);
+        const auto emptyUb = Ub<float>(EMPTY_OFFSET);
+        const AscendC::BinaryRepeatParams unitBinParams(1U, 1U, 1U, DEFAULT_REPEAT_STRIDE, DEFAULT_REPEAT_STRIDE,
+                                                        DEFAULT_REPEAT_STRIDE);
+
+        // Tree-reduce per-row max LSE across splits into weightUb[0..stride).
+        AscendC::Adds(weightUb, lseUb, 0.0f, totalElems);
         AscendC::PipeBarrier<PIPE_V>();
-        BroadcastRows(lseMaxUb_, rowCountAlign, splitCountAlign);
-        AscendC::Sub(weightUb_, lseUb_, broadcastUb_, calcElems);
+        for (uint32_t active = splitCount; active > 1U;) {
+            const uint32_t half = active >> 1U;
+            const uint32_t rem = active - half;
+            AscendC::Max(weightUb, weightUb, weightUb[rem * stride], half * stride);
+            AscendC::PipeBarrier<PIPE_V>();
+            active = rem;
+        }
+
+        // Record row validity (lseMax > EMPTY_LSE) in CMPMASK SPR; all-empty rows use lseMax = 0 so exp(EMPTY_LSE) = 0.
+        AscendC::Compare<float, false>(weightUb, emptyUb, AscendC::CMPMODE::GT, uint64_t{CMP_ALIGN_FLOATS},
+                                       unitBinParams);
         AscendC::PipeBarrier<PIPE_V>();
-        AscendC::Exp(weightUb_, weightUb_, calcElems);
+        AscendC::Select<float, AscendC::SELMODE::VSEL_CMPMASK_SPR>(lseMaxUb, weightUb, zeroUb, 1U, unitBinParams);
         AscendC::PipeBarrier<PIPE_V>();
-        AscendC::ReduceSum<float, AscendC::Pattern::Reduce::RA, false>(lseSumUb_, weightUb_, reduceTmpUb_, reduceShape,
-                                                                       true);
+
+        // Single-instruction broadcast subtract followed by single-pass Exp -> weightUb[0..totalElems).
+        const uint8_t rowStrideBlocks = static_cast<uint8_t>(stride / FLOATS_PER_BLOCK);
+        AscendC::Sub(weightUb, lseUb, lseMaxUb, stride, static_cast<uint8_t>(splitCount),
+                     AscendC::BinaryRepeatParams(1U, 1U, 1U, rowStrideBlocks, rowStrideBlocks, 0U));
         AscendC::PipeBarrier<PIPE_V>();
-        AscendC::Ln(globalLseUb_, lseSumUb_, rowCountAlign);
+        AscendC::Exp(weightUb, weightUb, totalElems);
         AscendC::PipeBarrier<PIPE_V>();
-        AscendC::Add(globalLseUb_, globalLseUb_, lseMaxUb_, rowCountAlign);
+
+        // Tree-reduce weight sum reusing dead lseUb as scratch -> lseUb[0..stride).
+        AscendC::Adds(lseUb, weightUb, 0.0f, totalElems);
         AscendC::PipeBarrier<PIPE_V>();
-        BroadcastRows(globalLseUb_, rowCountAlign, splitCountAlign);
-        AscendC::Sub(weightUb_, lseUb_, broadcastUb_, calcElems);
+        for (uint32_t active = splitCount; active > 1U;) {
+            const uint32_t half = active >> 1U;
+            const uint32_t rem = active - half;
+            AscendC::Add(lseUb, lseUb, lseUb[rem * stride], half * stride);
+            AscendC::PipeBarrier<PIPE_V>();
+            active = rem;
+        }
+
+        // Guard all-empty rows (safeSum = rowValid ? lseSum : 1.0f) reusing CMPMASK SPR, then compute 1 / safeSum.
+        AscendC::Select<float, AscendC::SELMODE::VSEL_CMPMASK_SPR>(lseUb, lseUb, oneUb, 1U, unitBinParams);
         AscendC::PipeBarrier<PIPE_V>();
-        AscendC::Exp(weightUb_, weightUb_, calcElems);
+        AscendC::Div(invSumUb, oneUb, lseUb, stride);
+
+        if constexpr (OUTPUT_LSE) {
+            const auto globalLseUb = Ub<float>(GLOBAL_LSE_OFFSET);
+            AscendC::Ln(globalLseUb, lseUb, stride);
+            AscendC::PipeBarrier<PIPE_V>();
+            AscendC::Add(globalLseUb, globalLseUb, lseMaxUb, stride);
+            AscendC::PipeBarrier<PIPE_V>();
+            AscendC::Select<float, AscendC::SELMODE::VSEL_CMPMASK_SPR>(globalLseUb, globalLseUb, emptyUb, 1U,
+                                                                       unitBinParams);
+        }
         AscendC::PipeBarrier<PIPE_V>();
     }
 
-    __aicore__ inline void BroadcastRows(const AscendC::LocalTensor<float>& src, uint32_t rowCountAlign,
-                                         uint32_t splitCountAlign)
+    __aicore__ inline void StoreOutputs(AscendC::GlobalTensor<ElementO>& gO, AscendC::GlobalTensor<float>& gLse,
+                                        uint64_t baseOutputOffset, uint64_t lseOutputOffset, uint32_t rowCount,
+                                        uint32_t headDim, uint64_t outputHeadStride, uint64_t lseHeadStride) const
     {
-        uint32_t dstShape[] = {splitCountAlign, rowCountAlign};
-        uint32_t srcShape[] = {1, rowCountAlign};
-        AscendC::BroadCast<float, 2, 0>(broadcastUb_, src, dstShape, srcShape, reduceTmpUb_);
-        AscendC::PipeBarrier<PIPE_V>();
+        // For 2-byte ElementO, AlignUp(headDim * 2, 32) == partialOStride * 2, so UB srcStride = 0 advances one row.
+        const uint32_t dstGapBytes = static_cast<uint32_t>((outputHeadStride - headDim) * sizeof(ElementO));
+        AscendC::DataCopyPad(gO[baseOutputOffset], Ub<ElementO>(O_OUT_OFFSET),
+                             AscendC::DataCopyExtParams(static_cast<uint16_t>(rowCount), headDim * sizeof(ElementO), 0U,
+                                                        dstGapBytes, 0U));
+
+        if constexpr (OUTPUT_LSE) {
+            if (lseHeadStride == 1U) {
+                AscendC::DataCopyPad(gLse[lseOutputOffset], Ub<float>(GLOBAL_LSE_OFFSET),
+                                     AscendC::DataCopyExtParams(1U, rowCount * sizeof(float), 0U, 0U, 0U));
+            } else {
+                const uint32_t lseGapBytes = static_cast<uint32_t>((lseHeadStride - 1U) * sizeof(float));
+                AscendC::DataCopyPad(
+                    gLse[lseOutputOffset], Ub<float>(BROADCAST_OFFSET),
+                    AscendC::DataCopyExtParams(static_cast<uint16_t>(rowCount), sizeof(float), 0U, lseGapBytes, 0U));
+            }
+        }
     }
 
     __aicore__ inline static uint32_t RoundUp(uint32_t value, uint32_t alignment)
     {
-        return (value + alignment - 1) / alignment * alignment;
+        return (value + alignment - 1U) / alignment * alignment;
     }
 
     __aicore__ inline static uint32_t CeilDiv(uint32_t value, uint32_t divisor)
     {
-        return (value + divisor - 1) / divisor;
+        return (value + divisor - 1U) / divisor;
     }
 
     __aicore__ inline static uint32_t Min(uint32_t lhs, uint32_t rhs)
@@ -265,19 +406,6 @@ private:
     {
         return lhs > rhs ? lhs : rhs;
     }
-
-    AscendC::LocalTensor<float> lseUb_;
-    AscendC::LocalTensor<float> broadcastUb_;
-    AscendC::LocalTensor<float> weightUb_;
-    AscendC::LocalTensor<float> lseMaxUb_;
-    AscendC::LocalTensor<float> lseSumUb_;
-    AscendC::LocalTensor<float> globalLseUb_;
-    AscendC::LocalTensor<float> oTmpUb_;
-    AscendC::LocalTensor<float> oAccUb_;
-    AscendC::LocalTensor<ElementO> oOutUb_;
-    AscendC::LocalTensor<uint8_t> reduceTmpUb_;
-
-    uint32_t headDim_ = 128;
 };
 
 } // namespace GbsaKernelArch22

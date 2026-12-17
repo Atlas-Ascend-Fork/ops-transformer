@@ -125,8 +125,8 @@ public:
             BatchSeqInfo qSeq;
             if constexpr (qFormat == Format::TND) {
                 uint32_t storageToken = 0U;
-                if (!GsaFd::DecodeTaskStorage(baseTask, tilingData->kvHeads, tilingData->batch, cuQ, usedQ, hasUsedQ,
-                                              storageToken, token, batch, kvHead)) {
+                if (!GbsaFd::DecodeTaskStorage(baseTask, tilingData->kvHeads, tilingData->batch, cuQ, usedQ, hasUsedQ,
+                                               storageToken, token, batch, kvHead)) {
                     continue;
                 }
                 ReadBatchSeqInfo<qFormat>(cuQ, usedQ, hasUsedQ, batch, qSeq);

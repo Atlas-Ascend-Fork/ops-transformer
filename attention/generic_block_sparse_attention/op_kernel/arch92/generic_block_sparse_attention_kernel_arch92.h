@@ -102,7 +102,7 @@ public:
         const uint32_t coreIdx = AscendC::GetBlockIdx();
         const uint32_t coreNum = AscendC::GetBlockNum();
         uint32_t metaFlags = 0U;
-        if (!GsaFd::ValidateMetadata<isCausal>(meta, tilingData, coreNum, &metaFlags)) {
+        if (!GbsaFd::ValidateMetadata<isCausal>(meta, tilingData, coreNum, &metaFlags)) {
             return;
         }
         if constexpr (IsUnion) {
@@ -230,7 +230,7 @@ public:
             uint32_t partialId = 0U;
             uint32_t partialCount = 0U;
             const bool isFdPartial =
-                fdEnabled && GsaFd::FindPartialTask(meta, taskIdx, coreIdx, partialId, partialCount);
+                fdEnabled && GbsaFd::FindPartialTask(meta, taskIdx, coreIdx, partialId, partialCount);
 #endif
             uint32_t qToken = taskIdx / kvHeads_;
             uint32_t kvHeadIdx = taskIdx % kvHeads_;

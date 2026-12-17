@@ -65,7 +65,7 @@ public:
             reinterpret_cast<__gm__ const GbsaMetadata::Metadata*>(params.metaData);
         uint32_t coreIdx = AscendC::GetBlockIdx();
         const uint32_t coreNum = AscendC::GetBlockNum();
-        if (!GsaFd::ValidateMetadata<isCausal>(meta, tilingData, coreNum)) {
+        if (!GbsaFd::ValidateMetadata<isCausal>(meta, tilingData, coreNum)) {
             return;
         }
         const bool fdEnabled = tilingData->fdStaticEnabled != 0U &&
@@ -211,7 +211,7 @@ public:
             uint32_t fdPartialTaskId = 0U;
             uint32_t fdPartialCount = 0U;
             const bool isFdPartial =
-                fdEnabled && GsaFd::FindPartialTask(meta, taskIdx, coreIdx, fdPartialTaskId, fdPartialCount);
+                fdEnabled && GbsaFd::FindPartialTask(meta, taskIdx, coreIdx, fdPartialTaskId, fdPartialCount);
             if (fdEnabled) {
                 rawBegin = taskIdx == taskLoopStart ? scheduleFirstBlock : 0U;
             }

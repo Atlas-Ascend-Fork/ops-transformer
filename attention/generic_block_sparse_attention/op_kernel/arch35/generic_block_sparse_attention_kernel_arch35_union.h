@@ -664,7 +664,7 @@ private:
                                    0U};
         uint32_t signature = 2166136261U;
         for (uint32_t value : config) {
-            signature = GsaFd::HashConfigValue(signature, value);
+            signature = GbsaFd::HashConfigValue(signature, value);
         }
         return meta != nullptr && meta->magic == GbsaMetadata::METADATA_MAGIC &&
                meta->version == GbsaMetadata::METADATA_VERSION &&

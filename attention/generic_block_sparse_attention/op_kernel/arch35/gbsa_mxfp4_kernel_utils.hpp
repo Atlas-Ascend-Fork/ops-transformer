@@ -63,7 +63,7 @@ __aicore__ __attribute__((noinline)) inline bool ValidateMetadata(
     __gm__ const GbsaMetadata::Metadata* meta,
     const GenericBlockSparseAttn::GenericBlockSparseAttentionTilingData& tiling)
 {
-    return GsaFd::ValidateMetadata<IsCausal, GBSA_QUANT_TYPE_A4C4>(meta, &tiling, AscendC::GetBlockNum());
+    return GbsaFd::ValidateMetadata<IsCausal, GBSA_QUANT_TYPE_A4C4>(meta, &tiling, AscendC::GetBlockNum());
 }
 
 struct KernelParams {

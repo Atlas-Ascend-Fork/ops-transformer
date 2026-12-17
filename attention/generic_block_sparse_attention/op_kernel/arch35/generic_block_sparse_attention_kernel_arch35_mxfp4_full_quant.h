@@ -431,7 +431,7 @@ private:
             int32_t partialId = -1;
             if (!DirectTask && flashDecode) {
                 uint32_t id = 0U, count = 0U;
-                if (GsaFd::FindPartialTask(meta, taskId, core, id, count)) {
+                if (GbsaFd::FindPartialTask(meta, taskId, core, id, count)) {
                     partialId = static_cast<int32_t>(id);
                 }
                 const uint32_t blocks =

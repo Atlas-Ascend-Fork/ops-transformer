@@ -190,7 +190,7 @@ private:
                                const Tiling& tiling)
     {
         const auto* meta = reinterpret_cast<__gm__ const GbsaMetadata::Metadata*>(params.metaData);
-        if (!GsaFd::ValidateMetadata(meta, &tiling, AscendC::GetBlockNum())) {
+        if (!GbsaFd::ValidateMetadata(meta, &tiling, AscendC::GetBlockNum())) {
             return;
         }
         Bind(params, scales, tiling);
@@ -265,7 +265,7 @@ private:
         typename decltype(cube)::BlockMmadPV pv{cube};
         cube.Init();
 #endif
-        GsaFd::TaskStorageCursor cursor;
+        GbsaFd::TaskStorageCursor cursor;
         uint32_t taskStart = core;
         uint32_t taskEnd = baseTasks * rowPartitions;
         uint32_t taskStep = AscendC::GetBlockNum();
@@ -306,9 +306,9 @@ private:
                     tiling.groupSize :
                     (groupRowEndRound < tiling.groupSize ? groupRowEndRound : tiling.groupSize) - groupRowStart;
             uint32_t partialTask = aligned.partialTask, partialCount = aligned.partialCount;
-            const bool isPartial = useAligned ?
-                                       partialCount > 0U :
-                                       fdEnabled && GsaFd::FindPartialTask(meta, task, core, partialTask, partialCount);
+            const bool isPartial =
+                useAligned ? partialCount > 0U :
+                             fdEnabled && GbsaFd::FindPartialTask(meta, task, core, partialTask, partialCount);
             uint32_t token = 0;
             uint32_t tokenInBatch = 0;
             uint32_t batch = 0;
@@ -565,7 +565,7 @@ private:
                                         static_cast<uint64_t>(tiling.qSeqCapacity) * tiling.embeddingSize :
                                         tiling.embeddingSize;
         FixedSequenceOffsets fixed{tiling.qSeqCapacity};
-        GsaFd::TaskStorageCursor cursor;
+        GbsaFd::TaskStorageCursor cursor;
         for (uint32_t task = core; task < static_cast<uint32_t>(meta->saTotalTaskNum); task += AscendC::GetBlockNum()) {
             bool scheduled = false;
             for (uint32_t i = 0U; i < static_cast<uint32_t>(meta->fdActiveCoreNum); ++i) {

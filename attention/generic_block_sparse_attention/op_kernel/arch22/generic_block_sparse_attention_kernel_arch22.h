@@ -67,7 +67,7 @@ public:
         __gm__ const GbsaMetadata::Metadata* meta =
             reinterpret_cast<__gm__ const GbsaMetadata::Metadata*>(params.metaData);
         const uint32_t physicalAicNum = AscendC::GetBlockNum();
-        if (!GsaFd::ValidateMetadata(meta, tilingData, physicalAicNum)) {
+        if (!GbsaFd::ValidateMetadata(meta, tilingData, physicalAicNum)) {
             return;
         }
         const bool fdEnabled = tilingData->fdStaticEnabled != 0U &&
@@ -231,7 +231,7 @@ public:
             }
         }
         if (fdEnabled) {
-            GsaFd::TaskStorageCursor emptyTaskCursor;
+            GbsaFd::TaskStorageCursor emptyTaskCursor;
             for (uint32_t taskIdx = coreIdx; taskIdx < totalTaskNum_; taskIdx += coreNum) {
                 bool hasDecodeTask = false;
                 for (uint32_t scheduleCoreIdx = 0U; scheduleCoreIdx < static_cast<uint32_t>(meta->fdActiveCoreNum);
@@ -281,14 +281,14 @@ public:
             }
         }
 
-        GsaFd::TaskStorageCursor taskCursor;
+        GbsaFd::TaskStorageCursor taskCursor;
         for (uint32_t taskIdx = taskLoopStart; taskIdx < taskLoopEnd; taskIdx += taskLoopStep) {
             uint32_t rawBegin = 0U;
             uint32_t rawEnd = topK_;
             uint32_t fdPartialTaskId = 0U;
             uint32_t fdPartialCount = 0U;
             const bool isFdPartial =
-                fdEnabled && GsaFd::FindPartialTask(meta, taskIdx, coreIdx, fdPartialTaskId, fdPartialCount);
+                fdEnabled && GbsaFd::FindPartialTask(meta, taskIdx, coreIdx, fdPartialTaskId, fdPartialCount);
             if (fdEnabled) {
                 rawBegin = taskIdx == taskLoopStart ? scheduleFirstBlock : 0U;
             }
@@ -342,7 +342,7 @@ public:
             // layout_sparse_pattern=KVN_TotalQB_KB: sparseBlockIdx 3D [N_kv, totalQBlocks, topK]
             // totalQBlocks spans storage (cu) blocks; align with metadata qStorageBlockStarts.
             const uint32_t globalQBlock =
-                GsaFd::StorageQBlock(gCuSeqLengths, batchIdx, qTokenInBatch, qStorageToken, blockShapeX_);
+                GbsaFd::StorageQBlock(gCuSeqLengths, batchIdx, qTokenInBatch, qStorageToken, blockShapeX_);
             int64_t sparseIdxBase =
                 static_cast<int64_t>(kvHeadIdx) * qBlockNum_ * topK_ + static_cast<int64_t>(globalQBlock) * topK_;
             uint32_t explicitBlockCount = topK_;
