@@ -296,7 +296,8 @@ __aicore__ inline void AllToAllQbmmMxKernel<QBMM_MX_KERNEL_FUNC_TEM_PARAMS>::Set
     const ProblemShape& problemShape, uint64_t curBaseM, uint64_t baseN, uint64_t scaleKL1, TensorB& gmB,
     TensorScaleB& gmScaleB, TensorC& gmC)
 {
-    if (isAtomicAdd_) {
+    // Avoid allocating new L2 cache lines for HCOMM or atomic-add output.
+    if (isAtomicAdd_ || isHcomm) {
         gmC.set_l2_cache_hint(asc::te::cache_mode::disable);
     }
 
