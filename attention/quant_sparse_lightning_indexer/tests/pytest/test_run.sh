@@ -9,6 +9,8 @@
 # See LICENSE in the root of the software repository for the full text of the License.
 # -----------------------------------------------------------------------------------------------------------
 
+cd "$(dirname "$0")" || exit 1
+
 # QuantSparseLightningIndexer（两级 TopK 第二级 consumer）pytest 驱动脚本。
 # 用例全部集中在 test_quant_sparse_lightning_indexer_consumer.py：
 #   - 默认执行 38 条「吃 golden 候选」的算子级精度用例；
@@ -22,6 +24,7 @@ run_all() {
     echo "===== Running all golden candidate cases ====="
     python3 -m pytest -rA -s "${TEST_FILE}" -v -m ci \
         -W ignore::UserWarning -W ignore::DeprecationWarning
+    return $?
 }
 
 # 指定用例（按 -k 匹配用例 id）
@@ -34,6 +37,7 @@ run_single() {
     echo "===== Running selected test case: ${case_names} ====="
     python3 -m pytest -rA -s "${TEST_FILE}" -v -m ci -k "${case_names}" \
         -W ignore::UserWarning -W ignore::DeprecationWarning
+    return $?
 }
 
 # 显示帮助信息
@@ -61,6 +65,7 @@ shift
 case "$COMMAND" in
     all)
         run_all
+        rc=$?
         ;;
     single)
         case_names=""
@@ -82,9 +87,11 @@ case "$COMMAND" in
             esac
         done
         run_single "$case_names"
+        rc=$?
         ;;
     help)
         show_help
+        rc=0
         ;;
     *)
         echo "Error: Unknown command '$COMMAND'"
@@ -93,4 +100,4 @@ case "$COMMAND" in
         ;;
 esac
 
-exit 0
+exit $rc

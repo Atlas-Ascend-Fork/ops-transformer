@@ -83,7 +83,6 @@ source ${CANN_PATH}/latest/vendors/<vendor>_transformer/bin/set_env.bash
 - test_compressor_batch.py                     # 用例批量测试主程序并生成excel文件保存结果（支持隔离模式）
 - ./batch/compressor_pt_loadprocess.py         # 读取pt文件并调用算子获取npu输出
 - ./batch/compressor_pt_save.py                # 读取excel表格批量生成用例pt文件
-- ./batch/replace_path.py                      # test_compressor_batch.py占位符替换
 
 ## 使用方法
 
@@ -170,13 +169,19 @@ batch位置一致性满足。
 
 1、excel路径下存放用例excel表格
 
-2、test_run.sh中设置读取的用例excel表格路径（PATH1）和pt文件存放路径（PATH2）
+2、test_run.sh中设置读取的用例excel表格路径（PATH1）和pt文件存放路径（PATH2）；pt文件路径也可通过环境变量 `COMPRESSOR_PT_PATH` 覆盖。指定 `COMPRESSOR_PT_PATH` 时，结果默认写到 `<COMPRESSOR_PT_PATH>/result.xlsx`，避免并发轮次共用同一结果表；也可用 `COMPRESSOR_RESULT_PATH` 显式指定结果文件。
 
 3、执行指令：
 
 ``` bash
 bash test_run.sh batch
+# 或指定数据目录（结果写到 pt_path/result.xlsx）
+COMPRESSOR_PT_PATH=pt_path bash test_run.sh batch
+# 同时指定独立结果文件
+COMPRESSOR_PT_PATH=pt_path COMPRESSOR_RESULT_PATH=result_a.xlsx bash test_run.sh batch
 ```
+
+若数据目录不存在、目录内没有 `.pt` 文件，或按 `Testcase_Name` 过滤后没有匹配文件，pytest 会以 `UsageError` 非零退出，不会跳过全部用例后返回成功。
 
 ##### 方式B：手工分步执行
 
@@ -186,22 +191,18 @@ bash test_run.sh batch
 python3 batch/compressor_pt_save.py "excel/*.xlsx" pt_path
 ```
 
-2、替换测试脚本路径：
+2、设置测试数据路径（默认 `./pt_path`）和结果文件（默认 `result.xlsx`）：
 
 ``` bash
-python3 batch/replace_path.py test_compressor_batch.py pt_path
+export COMPRESSOR_PT_PATH=pt_path
+# 可选：并发执行时指定独立结果文件
+export COMPRESSOR_RESULT_PATH=result_a.xlsx
 ```
 
 3、执行测试：
 
 ``` bash
 python3 -m pytest -rA -s test_compressor_batch.py -v -m ci -W ignore::UserWarning -W ignore::DeprecationWarning
-```
-
-4、恢复测试脚本：
-
-``` bash
-cp test_compressor_batch.py.bak test_compressor_batch.py
 ```
 
 ##### 方式C：批量隔离执行（推荐用于性能采集）
@@ -250,7 +251,7 @@ bash batch_isolated_run.sh ./pt_path 1         # 采集性能（挂载msprof）
 
 | 文件 | 说明 |
 |---|---|
-| `result.xlsx` | 测试结果（精度、参数等） |
+| `result.xlsx` | 测试结果（精度、参数等）；默认在 pytest 目录，指定 `COMPRESSOR_PT_PATH` 时默认在数据目录，可用 `COMPRESSOR_RESULT_PATH` 覆盖 |
 | `result_perf.xlsx` | 测试结果 + 性能数据（仅msprof模式） |
 | `batch_summary.log` | 批量隔离执行详细日志 |
 | `batch_fail_list.log` | 失败用例清单 |

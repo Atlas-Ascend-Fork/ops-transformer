@@ -9,6 +9,8 @@
 # See LICENSE in the root of the software repository for the full text of the License.
 # -----------------------------------------------------------------------------------------------------------
 
+cd "$(dirname "$0")" || exit 1
+
 # ====================== 执行区 ======================
 
 # 单用例算子调测（paramset 参数集）
@@ -18,6 +20,7 @@ run_single() {
     SLI_CASE_NAMES="${case_names}" \
         python3 -m pytest -rA -s test_sparse_lightning_indexer_single.py -v -m ci \
         -W ignore::UserWarning -W ignore::DeprecationWarning
+    return $?
 }
 
 # host 校验拒绝用例（C1-C7 / R18）
@@ -25,6 +28,7 @@ run_reject() {
     echo "===== 执行 host 校验拒绝用例 ====="
     python3 -m pytest -rA -s test_sparse_lightning_indexer_reject.py -v -m ci \
         -W ignore::UserWarning -W ignore::DeprecationWarning
+    return $?
 }
 
 # 模型场景测试套（与 LIV2 模型套一一配对）
@@ -32,6 +36,7 @@ run_model() {
     echo "===== 执行模型场景测试套 ====="
     python3 -m pytest -rA -s test_sparse_lightning_indexer_model.py -v -m ci \
         -W ignore::UserWarning -W ignore::DeprecationWarning
+    return $?
 }
 
 # 显示帮助信息
@@ -79,15 +84,19 @@ case "$COMMAND" in
             esac
         done
         run_single "$case_names"
+        rc=$?
         ;;
     reject)
         run_reject
+        rc=$?
         ;;
     model)
         run_model
+        rc=$?
         ;;
     help)
         show_help
+        rc=0
         ;;
     *)
         echo "错误：未知命令 '$COMMAND'"
@@ -96,4 +105,4 @@ case "$COMMAND" in
         ;;
 esac
 
-exit 0
+exit $rc

@@ -24,9 +24,11 @@ from concurrent.futures import ProcessPoolExecutor, as_completed
 from compressor_golden import check_result
 import concurrent.futures
 
-TEST_INPUT_PATH = "./pt_path"
+# 批量模式通过 COMPRESSOR_PT_PATH 传入数据目录，避免改写共享测试文件
+TEST_INPUT_PATH = os.environ.get("COMPRESSOR_PT_PATH", "./pt_path")
 pt_dir = TEST_INPUT_PATH
-result_path = Path("result.xlsx")  # 或使用传入的result_path
+# 空串与未设置均回退 result.xlsx，与 test_run.sh 的 ${COMPRESSOR_RESULT_PATH:-result.xlsx} 一致
+result_path = Path(os.environ.get("COMPRESSOR_RESULT_PATH") or "result.xlsx")
 
 # 支持通过环境变量 COMPRESSOR_TESTCASE_PATH 指定单条用例文件，实现进程级隔离执行：
 #   - 设置时：仅运行该条用例（配合 batch_isolated_run.sh 每条用例拉起独立进程）
@@ -58,28 +60,31 @@ else:
     print(f"TEST_CASE_EXCEL is unset. Running all .pt files in {pt_dir}.")
 
 # 生成所有的组合，并转换为字典列表
-locals()["testcase_files"] = []
+TESTCASE_FILES = []
 if _single_case_path:
     if not os.path.isfile(_single_case_path):
-        print(
-            f"Error: COMPRESSOR_TESTCASE_PATH points to a missing file: {_single_case_path}"
+        raise pytest.UsageError(
+            f"COMPRESSOR_TESTCASE_PATH points to a missing file: {_single_case_path}"
         )
-    else:
-        print(f"Isolated mode. Running only: {_single_case_path}")
-        locals()["testcase_files"].append(_single_case_path)
-elif os.path.isdir(pt_dir):
-    pt_files = [f for f in os.listdir(pt_dir) if f.endswith(".pt")]
-    if not pt_files:
-        print(f"Error: No .pt files found in {pt_dir}")
-    else:
-        if allowed_names:
-            pt_files = [f for f in pt_files if Path(f).stem in allowed_names]
-        print(f"Found {len(pt_files)} test case files")
-        for pt_file in pt_files:
-            filepath = os.path.join(pt_dir, pt_file)
-            locals()["testcase_files"].append(filepath)
+    print(f"Isolated mode. Running only: {_single_case_path}")
+    TESTCASE_FILES.append(_single_case_path)
+elif not os.path.isdir(pt_dir):
+    raise pytest.UsageError(f"Test data directory does not exist: {pt_dir}")
 else:
-    print(f"Error: Output directory does not exist: {pt_dir}")
+    pt_files = [f for f in os.listdir(pt_dir) if f.endswith(".pt")]
+    # 固定文件枚举顺序，保证同一目录重跑时参数化/报告顺序稳定
+    pt_files.sort()
+    if not pt_files:
+        raise pytest.UsageError(f"No .pt files found in {pt_dir}")
+    if allowed_names:
+        pt_files = [f for f in pt_files if Path(f).stem in allowed_names]
+        if not pt_files:
+            raise pytest.UsageError(
+                f"No .pt files matched the Excel test case names in {pt_dir}"
+            )
+    print(f"Found {len(pt_files)} test case files")
+    for pt_file in pt_files:
+        TESTCASE_FILES.append(os.path.join(pt_dir, pt_file))
 
 
 def compressor(testcase_files):  # 初始化参数和tensor
@@ -197,6 +202,7 @@ def compressor(testcase_files):  # 初始化参数和tensor
     }
 
     # 检查文件是否存在
+    result_path.parent.mkdir(parents=True, exist_ok=True)
     if result_path.exists():
         # 读取现有数据
         df = pd.read_excel(result_path)
@@ -221,7 +227,7 @@ def compressor(testcase_files):  # 初始化参数和tensor
 
 
 @pytest.mark.ci
-@pytest.mark.parametrize("testcase_files", locals()["testcase_files"])
+@pytest.mark.parametrize("testcase_files", TESTCASE_FILES)
 def test_compressor(testcase_files):  # 初始化参数和tensor
     if _is_isolated_mode:
         # 批量隔离模式：shell 层已通过独立 pytest 进程提供进程隔离，内部使用线程池即可

@@ -9,6 +9,8 @@
 # See LICENSE in the root of the software repository for the full text of the License.
 # -----------------------------------------------------------------------------------------------------------
 
+cd "$(dirname "$0")" || exit 1
+
 TEST_ACCURACY_SCRIPT="test_kda_input_proj_accuracy.py"
 
 run_single() {
@@ -19,6 +21,7 @@ run_single() {
         export LD_LIBRARY_PATH="${ASCEND_CUSTOM_OPP_PATH}/op_api/lib:${LD_LIBRARY_PATH}"
     fi
     python3 -m pytest -rA -s $TEST_ACCURACY_SCRIPT -v -m ci -W ignore::UserWarning -W ignore::DeprecationWarning
+    return $?
 }
 
 show_help() {
@@ -37,9 +40,11 @@ fi
 case "$1" in
     single)
         run_single
+        rc=$?
         ;;
     help)
         show_help
+        rc=0
         ;;
     *)
         echo "错误：未知参数 '$1'，仅支持 single/help"
@@ -48,4 +53,4 @@ case "$1" in
         ;;
 esac
 
-exit 0
+exit $rc

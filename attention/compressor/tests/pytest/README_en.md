@@ -85,7 +85,6 @@ Batch test:
 - test_compressor_batch.py                     # Main program for batch test execution and Excel file generation for saving results (isolation mode supported)
 - ./batch/compressor_pt_loadprocess.py         # Reads pt files and calls the operator to obtain NPU output
 - ./batch/compressor_pt_save.py                # Reads Excel files and generates test case pt files in batches
-- ./batch/replace_path.py                      # Placeholder replacement for test_compressor_batch.py
 
 ## Usage
 
@@ -172,13 +171,19 @@ Setting `CMP_BITLEVEL_STRICT=0` downgrades bit-level failures to warnings to dis
 
 1. Place the test case Excel file in the excel directory
 
-2. Set the test case Excel file path to read (PATH1) and the pt file storage path (PATH2) in test_run.sh
+2. Set the test case Excel file path to read (PATH1) and the pt file storage path (PATH2) in test_run.sh; the pt file path can also be overridden with the `COMPRESSOR_PT_PATH` environment variable. When `COMPRESSOR_PT_PATH` is set, results are written to `<COMPRESSOR_PT_PATH>/result.xlsx` by default so that concurrent runs do not share one result table; use `COMPRESSOR_RESULT_PATH` to override the result file explicitly.
 
 3. Run the command:
 
 ``` bash
 bash test_run.sh batch
+# Or specify the data directory (results go to pt_path/result.xlsx)
+COMPRESSOR_PT_PATH=pt_path bash test_run.sh batch
+# Also specify an independent result file
+COMPRESSOR_PT_PATH=pt_path COMPRESSOR_RESULT_PATH=result_a.xlsx bash test_run.sh batch
 ```
+
+If the data directory does not exist, contains no `.pt` files, or has no files matching the `Testcase_Name` filter, pytest exits non-zero with a `UsageError` instead of skipping all cases and reporting success.
 
 ##### Option B: Manual Step-by-Step Execution
 
@@ -188,22 +193,18 @@ bash test_run.sh batch
 python3 batch/compressor_pt_save.py "excel/*.xlsx" pt_path
 ```
 
-2. Replace the test script path:
+2. Set the test data path (defaults to `./pt_path`) and result file (defaults to `result.xlsx`):
 
 ``` bash
-python3 batch/replace_path.py test_compressor_batch.py pt_path
+export COMPRESSOR_PT_PATH=pt_path
+# Optional: use an independent result file for concurrent runs
+export COMPRESSOR_RESULT_PATH=result_a.xlsx
 ```
 
 3. Run the test:
 
 ``` bash
 python3 -m pytest -rA -s test_compressor_batch.py -v -m ci -W ignore::UserWarning -W ignore::DeprecationWarning
-```
-
-4. Restore the test script:
-
-``` bash
-cp test_compressor_batch.py.bak test_compressor_batch.py
 ```
 
 ##### Option C: Batch Isolated Execution (Recommended for Performance Collection)
@@ -252,7 +253,7 @@ Sheet1 of `excel/test_cases.xlsx` must contain the following columns:
 
 | File | Description |
 |---|---|
-| `result.xlsx` | Test results (accuracy, parameters, and so on) |
+| `result.xlsx` | Test results (accuracy, parameters, and so on); stored in the pytest directory by default, in the data directory when `COMPRESSOR_PT_PATH` is set, and overridable with `COMPRESSOR_RESULT_PATH` |
 | `result_perf.xlsx` | Test results + performance data (msprof mode only) |
 | `batch_summary.log` | Detailed log of batch isolated execution |
 | `batch_fail_list.log` | List of failed test cases |
