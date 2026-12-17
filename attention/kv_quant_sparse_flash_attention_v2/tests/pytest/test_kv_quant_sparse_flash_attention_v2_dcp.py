@@ -14,6 +14,7 @@ import pytest
 import torch
 import torch_npu
 
+from kv_quant_sparse_flash_attention_v2_golden import ARCH22_EMPTY_MAX
 from cann_ops_transformer.ops.attention.kv_quant_sparse_flash_attention_v2 import (
     kv_quant_sparse_flash_attention,
 )
@@ -35,7 +36,6 @@ def _inputs(
     query_dtype,
     has_sinks,
     valid_count=None,
-    default_zero_sink=True,
 ):
     torch.manual_seed(20261030)
     batch_size = 2
@@ -111,13 +111,15 @@ def _inputs(
         reference_key = reference_key[:valid_count]
         dequantized = dequantized[:valid_count]
     scores = query_row.float() @ reference_key.T * kwargs["scale_value"]
-    if sinks is None and default_zero_sink:
-        sinks = torch.zeros(heads, dtype=torch.float32)
     if sinks is not None:
         scores = torch.cat([scores, sinks[:, None]], dim=-1)
         dequantized = torch.cat([dequantized, torch.zeros(1, 512)], dim=0)
     expected_attention = torch.softmax(scores, dim=-1) @ dequantized
-    expected_lse = torch.logsumexp(scores, dim=-1)
+    expected_lse = (
+        torch.logsumexp(scores, dim=-1)
+        if scores.shape[-1]
+        else torch.full((heads,), ARCH22_EMPTY_MAX)
+    )
     return kwargs, expected_attention, expected_lse, sinks
 
 
@@ -169,9 +171,7 @@ def test_dcp_empty_rows(layout, heads, sparse_count, query_count, has_sinks):
         assert torch.isfinite(attention).all(), pattern
         assert torch.count_nonzero(attention[empty]) == 0, pattern
         if sinks is None:
-            assert torch.all(
-                maximum[empty] == torch.tensor(-2e38, dtype=torch.float32)
-            ), pattern
+            assert torch.all(maximum[empty] == ARCH22_EMPTY_MAX), pattern
             assert torch.all(total[empty] == 1), pattern
             empty_lse = maximum[empty] + total[empty].log()
             assert torch.isfinite(empty_lse).all(), pattern
@@ -223,7 +223,7 @@ def test_dcp_zero_local_length(layout):
     attention, maximum, total = kv_quant_sparse_flash_attention(**kwargs)
     torch.npu.synchronize()
     assert torch.count_nonzero(attention.cpu()) == 0
-    assert torch.all(maximum.cpu() == 0)
+    assert torch.all(maximum.cpu() == ARCH22_EMPTY_MAX)
     assert torch.all(total.cpu() == 1)
 
 
@@ -267,7 +267,6 @@ def test_v1_shared_kernel_empty_rows(layout, heads, query_dtype):
         torch.int8,
         query_dtype,
         False,
-        default_zero_sink=False,
     )
     kwargs.pop("sinks")
     kwargs.pop("return_softmax_lse")
@@ -308,7 +307,6 @@ def test_v1_shared_kernel_empty_rows(layout, heads, query_dtype):
                 query_dtype,
                 False,
                 valid_count=prefix,
-                default_zero_sink=False,
             )
         kwargs["sparse_indices"] = indices.reshape(kwargs["sparse_indices"].shape).npu()
         attention = torch_npu.npu_kv_quant_sparse_flash_attention(**kwargs)
@@ -382,7 +380,7 @@ def test_dcp_sparse_prefix_reuse(layout, heads, rope_dim, return_statistics):
         )
         attention, maximum, total = kv_quant_sparse_flash_attention(**kwargs)
         torch.npu.synchronize()
-        expected = markers[:valid_count].float().sum() / (valid_count + 1)
+        expected = markers[:valid_count].float().sum() / max(valid_count, 1)
         expected = expected.to(torch.bfloat16).float()
         torch.testing.assert_close(
             attention.cpu().float(),
@@ -391,8 +389,9 @@ def test_dcp_sparse_prefix_reuse(layout, heads, rope_dim, return_statistics):
             atol=0.0001,
         )
         if return_statistics:
-            assert torch.all(maximum.cpu() == 0), valid_count
-            assert torch.all(total.cpu() == valid_count + 1), valid_count
+            expected_max = 0.0 if valid_count else ARCH22_EMPTY_MAX
+            assert torch.all(maximum.cpu() == expected_max), valid_count
+            assert torch.all(total.cpu() == max(valid_count, 1)), valid_count
         else:
             assert maximum.numel() == total.numel() == 0
 
@@ -416,7 +415,10 @@ def test_dcp_causal_masked_rows_preserve_sink(layout, heads, has_sinks):
     attention, maximum, total = kv_quant_sparse_flash_attention(**kwargs)
     torch.npu.synchronize()
     assert torch.count_nonzero(attention.cpu()) == 0
+    expected_max = (
+        sinks if sinks is not None else torch.full((heads,), ARCH22_EMPTY_MAX)
+    )
     torch.testing.assert_close(
-        maximum.cpu().reshape(6, heads), sinks.expand(6, -1), rtol=0, atol=0
+        maximum.cpu().reshape(6, heads), expected_max.expand(6, -1), rtol=0, atol=0
     )
     assert torch.all(total.cpu() == 1)

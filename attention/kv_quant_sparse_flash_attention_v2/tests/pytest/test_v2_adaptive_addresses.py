@@ -22,6 +22,8 @@ import sys
 import pytest
 import torch
 
+from kv_quant_sparse_flash_attention_v2_golden import ARCH22_EMPTY_MAX
+
 ORACLE_PATH = (
     Path(__file__).resolve().parents[3]
     / "kv_quant_sparse_flash_attention/tests/pytest/test_arch22_adaptive_addresses.py"
@@ -57,14 +59,11 @@ def worker(index, lse, sink, output):
     for logical in indices.reshape(-1)[:valid].tolist():
         page, offset = divmod(logical, 128)
         expected += cache[int(table[0, page]), offset, 0, :512].double() * 0.5
-    # The public Torch V2 wrapper supplies a zero sink when no sink is given.
-    sink_value = 1.25 if sink else 0.0
-    expected = (
-        (expected / (valid + math.exp(sink_value)))
-        .to(dtype)
-        .reshape(1, 1, 512)
-        .repeat(1, 4, 1)
-    )
+    sink_value = 1.25
+    denominator = valid + (math.exp(sink_value) if sink else 0.0)
+    if denominator:
+        expected /= denominator
+    expected = expected.to(dtype).reshape(1, 1, 512).repeat(1, 4, 1)
     q, kv, sparse, pages = (value.npu() for value in (query, cache, indices, table))
     explicit_sink = (
         torch.full((4,), sink_value, dtype=torch.float32).npu() if sink else None
@@ -95,8 +94,12 @@ def worker(index, lse, sink, output):
     actual = tuple(value.cpu() for value in result)
     torch.testing.assert_close(actual[0], expected, rtol=0.02, atol=2.0e-4)
     if lse:
-        maximum = sink_value
-        total = valid * math.exp(-maximum) + 1
+        if sink:
+            maximum = sink_value
+            total = valid * math.exp(-maximum) + 1
+        else:
+            maximum = 0.0 if valid else ARCH22_EMPTY_MAX
+            total = valid if valid else 1
         torch.testing.assert_close(
             actual[1], torch.full_like(actual[1], maximum), rtol=0.0, atol=1.0e-6
         )
@@ -266,14 +269,13 @@ def test_pa_page_axis_noncontiguous_v1_v2():
     )
     torch.npu.synchronize()
     torch.testing.assert_close(actual_v1.cpu(), expected_v1, rtol=0.02, atol=2.0e-4)
-    expected_v2 = expected_v1 * (case[3] / (case[3] + 1))
-    torch.testing.assert_close(actual_v2[0].cpu(), expected_v2, rtol=0.02, atol=2.0e-4)
+    torch.testing.assert_close(actual_v2[0].cpu(), expected_v1, rtol=0.02, atol=2.0e-4)
     torch.testing.assert_close(
         actual_v2[1].cpu(), torch.zeros_like(actual_v2[1].cpu()), rtol=0, atol=1.0e-6
     )
     torch.testing.assert_close(
         actual_v2[2].cpu(),
-        torch.full_like(actual_v2[2].cpu(), case[3] + 1),
+        torch.full_like(actual_v2[2].cpu(), case[3]),
         rtol=0,
         atol=1.0e-5,
     )
