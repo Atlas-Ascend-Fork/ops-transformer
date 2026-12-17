@@ -98,7 +98,7 @@ def generate_inputs(
     kwargs.setdefault("layout_q", "BSND")
     kwargs.setdefault("layout_k", "BSND")
     packed = kwargs.get("layout_k", "BSND") == "PA_BBND" and quant_mode == 5
-    INPUTS.generate(
+    candidate_generators = INPUTS.generate(
         q, k, w, descale_q, descale_k, topk, quant_mode, kwargs, GOLDEN, RELATIONS
     )
     if packed:
@@ -129,7 +129,9 @@ def generate_inputs(
         block_count = (int(used[batch]) + 7) // 8
         for row in range(start, end):
             count = min(2048, block_count)
-            selected = torch.randperm(block_count)[:count].int()
+            selected = torch.randperm(
+                block_count, generator=candidate_generators.get(row)
+            )[:count].int()
             indices[row, 0, :count].copy_(selected)
             lengths[row, 0] = count
     return None

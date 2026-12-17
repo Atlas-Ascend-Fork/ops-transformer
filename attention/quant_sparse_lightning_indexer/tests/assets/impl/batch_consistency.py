@@ -583,8 +583,7 @@ class IndexerBatchInputNormalizer:
         references.append(state.get(name))
         return [value for value in references if value is not None]
 
-    def fill_query_inputs(self, batch_index, sequence_slice, seed, relative_batch):
-        selector, _count = self.query_selector(batch_index, sequence_slice)
+    def fill_query_inputs(self, selector, seed, relative_batch):
         targets = (
             (self.query_references("query"), 0),
             (self.query_references("weights"), 1),
@@ -707,15 +706,29 @@ class IndexerBatchInputNormalizer:
             raise ValueError(
                 f"{self.operator_name} batch consistency supports quant_mode 1 through 5"
             )
+        candidate_generators = {}
         for axes, slices, seed in relations:
             batch_start, batch_stop, batch_step = slices[0]
             sequence_slice = slices[1] if axes == (0, 1) else None
             for relative_batch, batch_index in enumerate(
                 range(batch_start, batch_stop, batch_step)
             ):
-                self.fill_query_inputs(
-                    batch_index, sequence_slice, seed, relative_batch
+                selector, _ = self.query_selector(batch_index, sequence_slice)
+                self.fill_query_inputs(selector, seed, relative_batch)
+                query_slice = selector[-1]
+                batch_offset = (
+                    batch_index * self.query.shape[1] if self.layout_q == "BSND" else 0
                 )
+                rows = range(
+                    batch_offset + query_slice.start,
+                    batch_offset + query_slice.stop,
+                    query_slice.step,
+                )
+                # Slot 5 supplies an independent stream for the candidate list.
+                generator = torch.Generator().manual_seed(
+                    self.derived_seed(seed, relative_batch, 5)
+                )
+                candidate_generators.update(dict.fromkeys(rows, generator))
                 self.fill_key_tensor("key", batch_index, seed, relative_batch, 10)
                 if self.quant_mode != HIFLOAT8_QUANT_MODE:
                     self.fill_key_tensor(
@@ -727,6 +740,7 @@ class IndexerBatchInputNormalizer:
                     )
         if self.quant_mode == HIFLOAT8_QUANT_MODE:
             self.fill_hifloat8_scales(relations[0][2])
+        return candidate_generators
 
 
 def normalize_indexer_inputs(
@@ -742,11 +756,12 @@ def normalize_indexer_inputs(
         attributes.get("batch_slice_info"),
         attributes.get("batch_seed"),
     )
-    if relations is not None:
-        IndexerBatchInputNormalizer(
-            data,
-            attributes,
-            operator_name,
-            quantized,
-            hifloat8_encoder,
-        ).apply(relations)
+    if relations is None:
+        return {}
+    return IndexerBatchInputNormalizer(
+        data,
+        attributes,
+        operator_name,
+        quantized,
+        hifloat8_encoder,
+    ).apply(relations)

@@ -88,7 +88,7 @@ def generate(
     relations,
 ):
     if str(attributes.get("expect_error", False)).lower() in ("true", "1", "yes", "on"):
-        return
+        return {}
     if quant_mode not in (2, 5):
         raise ValueError("QSLI inputs support quant_mode 2 and 5")
     layout_q = attributes.get("layout_q", "BSND")
@@ -193,7 +193,7 @@ def generate(
             quant_mode,
             actual,
         )
-        relations.normalize_indexer_inputs(
+        candidate_generators = relations.normalize_indexer_inputs(
             data, dict(actual, quant_mode=quant_mode), "QSLI", quantized=True
         )
     destinations = (query, key, weights, query_scale, key_scale)
@@ -226,3 +226,4 @@ def generate(
             metadata.zero_()
         else:
             metadata[...] = 0
+    return candidate_generators
