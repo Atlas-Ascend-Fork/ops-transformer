@@ -4,12 +4,13 @@
 
 | Product | Supported |
 | --- | :---: |
-| <term>Ascend 950PR and 950DT series</term> | √ |
-| <term>Atlas A3 series</term> | × |
-| <term>Atlas A2 series</term> | × |
+| <term>Ascend 960DT products</term> | √ |
+| <term>Ascend 950PR&950DT products</term> | √ |
+| <term>Atlas A3 products</term> | × |
+| <term>Atlas A2 products</term> | × |
 | <term>Atlas 200I/500 A2 inference products</term> | × |
-| <term>Atlas inference series</term> | × |
-| <term>Atlas training series</term> | × |
+| <term>Atlas inference products</term> | × |
+| <term>Atlas training products</term> | × |
 
 ## Function
 
