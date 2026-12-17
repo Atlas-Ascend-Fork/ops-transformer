@@ -24,6 +24,10 @@ const aclTensor* IndexerQuantCache(aclTensor* cache, aclTensor* cacheScale, cons
                                    const aclTensor* slotMapping, int64_t quantMode, bool roundScale, float xScale,
                                    aclOpExecutor* executor);
 
+const aclTensor* IndexerQuantCache(aclTensor* cache, aclTensor* cacheScale, const aclTensor* x,
+                                   const aclTensor* slotMapping, int64_t quantMode, bool roundScale, float xScale,
+                                   int64_t scaleAlg, aclOpExecutor* executor);
+
 } // namespace l0op
 
 #endif // OP_API_INC_LEVEL0_INDEXER_QUANT_CACHE_H_

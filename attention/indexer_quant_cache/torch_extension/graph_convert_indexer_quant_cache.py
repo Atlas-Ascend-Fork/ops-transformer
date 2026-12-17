@@ -53,6 +53,7 @@ if _TORCHAIR_AVAILABLE:
         quant_mode: int = 1,
         round_scale: bool = True,
         x_scale: float = 1.0,
+        scale_alg: int = 0,
         dependencies=[],
         node_name=None,
     ):
@@ -66,6 +67,7 @@ if _TORCHAIR_AVAILABLE:
         .ATTR(quant_mode, Int, 1)\n
         .ATTR(round_scale, Bool, true)\n
         .ATTR(x_scale, Float, 1.0)\n
+        .ATTR(scale_alg, Int, 0)\n
         """
         inputs = {
             "cache": cache,
@@ -79,6 +81,8 @@ if _TORCHAIR_AVAILABLE:
             "round_scale": attr.Bool(round_scale),
             "x_scale": attr.Float(x_scale),
         }
+        if scale_alg != 0:
+            attrs["scale_alg"] = attr.Int(scale_alg)
 
         outputs = [
             "cache",
@@ -102,6 +106,7 @@ if _TORCHAIR_AVAILABLE:
             .attr("quant_mode", attr.Int(1))
             .attr("round_scale", attr.Bool(True))
             .attr("x_scale", attr.Float(1.0))
+            .attr("scale_alg", attr.Int(0))
             .output(
                 "cache",
                 "DT_FLOAT8_E4M3FN, DT_FLOAT8_E5M2, DT_UINT8, DT_FLOAT4_E2M1, DT_FLOAT4_E1M2",
@@ -120,6 +125,7 @@ if _TORCHAIR_AVAILABLE:
         quant_mode: str = "fp8",
         round_scale: bool = True,
         x_scale: float = 1.0,
+        scale_alg: int = 0,
         meta_outputs: TensorSpec = None,
     ):
         # 对外 str quant_mode → 算子侧 int（与 eager 路径共用同一映射）
@@ -138,5 +144,6 @@ if _TORCHAIR_AVAILABLE:
             quant_mode=quant_mode_int,
             round_scale=round_scale,
             x_scale=x_scale,
+            scale_alg=scale_alg,
         )
         return out[0]

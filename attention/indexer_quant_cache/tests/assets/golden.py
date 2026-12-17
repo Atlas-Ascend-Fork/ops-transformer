@@ -369,6 +369,18 @@ def _encode_mxfp4_row_fp16(x_fp16_row, d, is_e1m2=False):
     return nibble, e8m0
 
 
+def _encode_mxfp4_ceil_row(x_row, d):
+    groups = x_row.astype(np.float32).reshape(-1, MX_FP4_BLOCK)
+    bad = ~np.isfinite(groups).all(axis=1)
+    safe = np.where(bad[:, None], np.float32(0), groups)
+    maximum = np.maximum(np.max(np.abs(safe), axis=1), np.float32(6 * 2**-126))
+    mantissa, exponent = np.frexp(maximum * np.float32(1 / 6))
+    exponent -= mantissa == 0.5
+    scaled = np.ldexp(safe, -exponent[:, None])
+    data = _mxfp4_cast_data(scaled, FP4E2M1, bad, len(groups), d)
+    return data, np.where(bad, 255, exponent + 127).astype(np.uint8)
+
+
 def _indexer_core(
     indexer_compress_cache,
     indexer_compress_cache_scale,
@@ -377,6 +389,7 @@ def _indexer_core(
     quant_mode=1,
     round_scale=True,
     scale=1.0,
+    scale_alg=0,
 ):
     """Compute the in-place cache + scale in flattened logical VIEW shape.
 
@@ -422,6 +435,10 @@ def _indexer_core(
         fp8_type, fp8_max, inv_fp8max = _cache_fp8_type(indexer_compress_cache)
     # MX-FP4 sub-format (E2M1 vs E1M2) is determined by the cache output dtype, not an attr.
     cache_is_e1m2 = "e1m2" in str(cache2d.dtype).lower()
+    if scale_alg not in (0, 1) or (
+        scale_alg == 1 and (quant_mode != 3 or "e2m1" not in cache_dtype_name)
+    ):
+        raise ValueError("scale_alg=1 requires MXFP4 E2M1; scale_alg must be 0 or 1")
 
     for i in range(bs):
         slot = int(sm[i])
@@ -438,7 +455,9 @@ def _indexer_core(
                 x_f32[i], d, scale
             )  # scale output unused (s ignored)
         elif quant_mode == 3:
-            if x_bf16.dtype == BF16:
+            if scale_alg == 1:
+                c, s = _encode_mxfp4_ceil_row(x_f32[i], d)
+            elif x_bf16.dtype == BF16:
                 c, s = _encode_mxfp4_row(x_bf16[i], d, is_e1m2=cache_is_e1m2)
             else:
                 # fp16 input: device keeps fp16 precision through FP16ConvertMXFP4 before the
@@ -507,6 +526,7 @@ class IndexerQuantCacheTestSpec:
             quant_mode=int(quant_mode),
             round_scale=int(round_scale),
             scale=float(x_scale),
+            scale_alg=int(kwargs.get("scale_alg", 0)),
         )
         return [np.ascontiguousarray(cache_out), np.ascontiguousarray(scale_out)]
 

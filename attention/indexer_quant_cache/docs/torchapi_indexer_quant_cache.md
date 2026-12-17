@@ -37,7 +37,7 @@
 ## 函数原型
 
 ```python
-cann_ops_transformer.indexer_quant_cache(cache, cache_scale, x, slot_mapping, *, quant_mode="fp8", round_scale=True, x_scale=1.0) -> None
+cann_ops_transformer.indexer_quant_cache(cache, cache_scale, x, slot_mapping, *, quant_mode="fp8", round_scale=True, x_scale=1.0, scale_alg=0) -> None
 ```
 
 ## 参数说明
@@ -122,6 +122,14 @@ cann_ops_transformer.indexer_quant_cache(cache, cache_scale, x, slot_mapping, *,
         <td>可选</td>
         <td>HiFloat8模式（quant_mode=2）下的全局scale乘数。默认值1.0。</td>
         <td>float</td>
+        <td>-</td>
+    </tr>
+    <tr>
+        <td>scale_alg</td>
+        <td>int</td>
+        <td>可选</td>
+        <td>量化scale算法选择：0保持原有算法；1仅支持mxfp4（quant_mode=3）E2M1格式，以FP32计算每32个元素的amax，按<code>2^ceil(log2(amax/6))</code>向上取到2的幂作为scale。默认值0。</td>
+        <td>INT</td>
         <td>-</td>
     </tr>
 </tbody>

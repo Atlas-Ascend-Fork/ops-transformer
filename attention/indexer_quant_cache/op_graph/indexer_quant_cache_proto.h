@@ -50,6 +50,11 @@ namespace ge {
  * @li round_scale: An optional bool attribute. Whether to round the MX-FP8 scale value. Defaults to true.
  * @li x_scale: An optional float attribute. Global scale multiplier for HiFloat8 mode. Defaults to 1.0.
 
+ * @li scale_alg: Optional int, default 0 (legacy). 1 uses FP32 amax and power-of-two ceiling
+ *   for MX-FP4 E2M1 only, with amax clamped to at least 6 * 2^-126.
+ *   In this mode, a 32-element group containing Inf/NaN produces scale code 0xFF and FP4 +0.
+ *   Values outside {0, 1}, or 1 with any other quantization mode/FP4 format, are invalid.
+ *
  * @par Outputs:
  * @li cache: Updated key/value cache after in-place compression.
  * @li cache_scale: Updated scale factors after in-place compression.
@@ -73,6 +78,7 @@ REG_OP(IndexerQuantCache)
     .ATTR(quant_mode, Int, 1)
     .ATTR(round_scale, Bool, true)
     .ATTR(x_scale, Float, 1.0)
+    .ATTR(scale_alg, Int, 0)
     .DATATYPE(T0, TensorType({DT_FLOAT16, DT_BF16}))
     .DATATYPE(T1, TensorType({DT_FLOAT8_E4M3FN, DT_FLOAT8_E5M2, DT_UINT8, DT_FLOAT4_E2M1, DT_FLOAT4_E1M2,
                               Ops::Transformer::DT_HIFLOAT4}))

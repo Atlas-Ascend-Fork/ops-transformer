@@ -42,7 +42,9 @@ public:
         // scale Que 最先 InitBuffer 以获得 UB 64B 对齐基址(满足 DIST_PACK_B16 的 64B 对齐要求)。
         pipe->InitBuffer(cacheScaleQue, 2,
                          tilingData->rowFactor * ScaleRowAlignMxFp4(tilingData->scaleCol) * sizeof(T2));
-        pipe->InitBuffer(xQue, 2, tilingData->rowFactor * RoundUp<T0>(tilingData->d) * sizeof(T0));
+        pipe->InitBuffer(
+            xQue, 2,
+            tilingData->rowFactor * RoundUp<T0>(tilingData->d) * sizeof(T0) + (tilingData->scaleAlg == 1 ? 128 : 0));
         pipe->InitBuffer(cacheQue, 2, tilingData->rowFactor * RoundUp<int8_t>(cacheCol) * sizeof(int8_t));
         pipe->InitBuffer(maxExpBuf, RoundUp<uint16_t>(tilingData->scaleCol) * sizeof(uint16_t));
         pipe->InitBuffer(halfScaleBuf, RoundUp<uint16_t>(tilingData->scaleCol) * sizeof(uint16_t));
@@ -76,7 +78,7 @@ public:
             LocalTensor<uint16_t> halfScaleLocal = halfScaleBuf.Get<uint16_t>();
 
             VFProcessDynamicMxFp4Quant<T1, T2, T0>(cacheLocal, cacheScaleLocal, xLocal, maxExpLocal, halfScaleLocal, 1,
-                                                   tilingData->d);
+                                                   tilingData->d, tilingData->scaleAlg);
 
             xQue.template FreeTensor(xLocal);
             cacheQue.template EnQue(cacheLocal);

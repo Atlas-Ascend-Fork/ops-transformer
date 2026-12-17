@@ -42,6 +42,7 @@
 | quant_mode   | 可选属性       | 量化模式：0=MX-FP8，1=Normal，2=HiFloat8，3=MX-FP4。默认值为1。                | INT                                                          | -        |
 | round_scale  | 可选属性       | 仅Normal模式（quant_mode=1）下控制scale是否向上取到2的幂。默认值为true。              | BOOL                                                         | -        |
 | x_scale      | 可选属性       | HiFloat8模式（quant_mode=2）下的全局scale乘数。默认值为1.0。                 | FLOAT                                                        | -        |
+| scale_alg    | 可选属性       | 量化scale算法选择：0=保持原有算法，1=仅支持MX-FP4（quant_mode=3）E2M1格式，以FP32计算每32个元素的amax，按`2^ceil(log2(amax/6))`向上取到2的幂作为scale。默认值为0。 | INT | - |
 
 ## 约束说明
 
@@ -55,5 +56,6 @@
 | 调用方式  | 样例代码                                                                          | 说明                                                                          |
 | --------- | --------------------------------------------------------------------------------- | ----------------------------------------------------------------------------- |
 | aclnn接口 | [test_aclnn_indexer_quant_cache](./examples/test_aclnn_indexer_quant_cache.cpp)    | 通过[aclnnIndexerQuantCache](./docs/aclnnIndexerQuantCache.md)调用IndexerQuantCache算子。 |
+| aclnn接口 | [test_aclnn_indexer_quant_cache_v2](./examples/test_aclnn_indexer_quant_cache_v2.cpp) | 通过[aclnnIndexerQuantCacheV2](./docs/aclnnIndexerQuantCacheV2.md)调用IndexerQuantCache算子（在aclnnIndexerQuantCache基础上新增scaleAlg参数）。 |
 | 图模式    | -                                                                                 | 通过[算子IR](./op_graph/indexer_quant_cache_proto.h)接入GE图模式调用IndexerQuantCache算子。 |
 | PyTorch API | - | 通过[indexer_quant_cache](../../attention/indexer_quant_cache/docs/torchapi_indexer_quant_cache.md)接口调用indexer_quant_cache算子。 |

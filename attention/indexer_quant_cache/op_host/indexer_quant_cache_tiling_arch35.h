@@ -61,6 +61,7 @@ TILING_DATA_FIELD_DEF(int64_t, cacheRowStride);   // per-position stride of cach
 TILING_DATA_FIELD_DEF(int64_t, cacheBlockStride); // per-block (blockNum) stride of cache
 TILING_DATA_FIELD_DEF(int64_t, scaleRowStride);   // per-position stride of scale (= scaleCol)
 TILING_DATA_FIELD_DEF(int64_t, scaleBlockStride); // per-block (blockNum) stride of scale
+TILING_DATA_FIELD_DEF(int64_t, scaleAlg);
 END_TILING_DATA_DEF;
 
 REGISTER_TILING_DATA_CLASS(IndexerQuantCache, IndexerQuantCacheTilingData)
@@ -112,6 +113,7 @@ private:
     int64_t tailRowFactorOfFormerBlock_ = 0;
     int64_t tailRowFactorOfTailBlock_ = 0;
     int64_t quantMode_ = 1;
+    int64_t scaleAlg_ = 0;
     float scalesAttr_ = 0;
     bool roundScale_ = true;
     int64_t blockSize_ = 1;

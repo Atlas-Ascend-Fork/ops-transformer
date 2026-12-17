@@ -44,6 +44,7 @@ English | [简体中文](./README.md)
 | quant_mode   | Optional attribute       | Quantization mode: 0=MX-FP8, 1=Normal, 2=HiFloat8, 3=MX-FP4. Default value: 1.                | INT                                                          | -        |
 | round_scale  | Optional attribute       | Whether to round the scale up to a power of 2, only in Normal mode (quant_mode=1). Default value: true.              | BOOL                                                         | -        |
 | x_scale      | Optional attribute       | Global scale multiplier in HiFloat8 mode (quant_mode=2). Default value: 1.0.                 | FLOAT                                                        | -        |
+| scale_alg    | Optional attribute       | Scale algorithm selection: 0=existing algorithm, 1=MX-FP4 (quant_mode=3) E2M1 only, computing per-32-element amax in FP32 and using `2^ceil(log2(amax/6))` (rounded up to a power of 2) as scale. Default value: 0. | INT | - |
 
 ## Constraints
 
@@ -57,5 +58,6 @@ English | [简体中文](./README.md)
 | Calling Method  | Sample Code                                                                          | Description                                                                          |
 | --------- | --------------------------------------------------------------------------------- | ----------------------------------------------------------------------------- |
 | aclnn API | [test_aclnn_indexer_quant_cache](./examples/test_aclnn_indexer_quant_cache.cpp)    | Calls the IndexerQuantCache operator through [aclnnIndexerQuantCache](docs/aclnnIndexerQuantCache_en.md). |
+| aclnn API | [test_aclnn_indexer_quant_cache_v2](./examples/test_aclnn_indexer_quant_cache_v2.cpp) | Calls the IndexerQuantCache operator through [aclnnIndexerQuantCacheV2](docs/aclnnIndexerQuantCacheV2_en.md) (adds the scaleAlg parameter on top of aclnnIndexerQuantCache). |
 | Graph mode    | -                                                                                 | Calls the IndexerQuantCache operator by connecting to the GE graph mode through the [operator IR](./op_graph/indexer_quant_cache_proto.h). |
 | PyTorch API | - | Calls the indexer_quant_cache operator through the [indexer_quant_cache](docs/torchapi_indexer_quant_cache_en.md) API. |

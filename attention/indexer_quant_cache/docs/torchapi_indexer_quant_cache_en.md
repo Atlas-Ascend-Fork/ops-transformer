@@ -39,7 +39,7 @@
 ## Function Prototype
 
 ```python
-cann_ops_transformer.indexer_quant_cache(cache, cache_scale, x, slot_mapping, *, quant_mode="fp8", round_scale=True, x_scale=1.0) -> None
+cann_ops_transformer.indexer_quant_cache(cache, cache_scale, x, slot_mapping, *, quant_mode="fp8", round_scale=True, x_scale=1.0, scale_alg=0) -> None
 ```
 
 ## Parameters
@@ -124,6 +124,14 @@ cann_ops_transformer.indexer_quant_cache(cache, cache_scale, x, slot_mapping, *,
         <td>Optional</td>
         <td>Global scale multiplier in HiFloat8 mode (quant_mode=2). Default value: 1.0.</td>
         <td>float</td>
+        <td>-</td>
+    </tr>
+    <tr>
+        <td>scale_alg</td>
+        <td>int</td>
+        <td>Optional</td>
+        <td>Scale algorithm selection: 0 preserves the existing algorithm; 1 supports mxfp4 (quant_mode=3) E2M1 only, computing per-32-element amax in FP32 and using <code>2^ceil(log2(amax/6))</code> (rounded up to a power of 2) as scale. Default value: 0.</td>
+        <td>INT</td>
         <td>-</td>
     </tr>
 </tbody>

@@ -101,6 +101,7 @@ public:
         this->Attr("quant_mode").AttrType(OPTIONAL).Int(1);
         this->Attr("round_scale").AttrType(OPTIONAL).Bool(true);
         this->Attr("x_scale").AttrType(OPTIONAL).Float(1.0f);
+        this->Attr("scale_alg").AttrType(OPTIONAL).Int(0);
         this->AICore().AddConfig("ascend950");
 #ifdef ENABLE_INDEXER_DT_HIFLOAT4
         OpAICoreConfig config960dt;

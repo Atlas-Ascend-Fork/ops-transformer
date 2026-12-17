@@ -651,3 +651,42 @@ TEST_F(IndexerQuantCacheTiling, HiFloat4PlatformAndShape)
         ExecuteTestCase(para, c.result, c.key);
     }
 }
+
+TEST_F(IndexerQuantCacheTiling, ScaleAlgContract)
+{
+    struct Case {
+        int64_t mode;
+        int64_t alg;
+        ge::DataType cache;
+        ge::DataType scale;
+        bool valid;
+        int64_t scaleBlocks = 32;
+    };
+    const Case cases[] = {
+        {3, 1, ge::DT_FLOAT4_E2M1, ge::DT_FLOAT8_E8M0, true},
+        {3, 0, ge::DT_FLOAT4_E1M2, ge::DT_FLOAT8_E8M0, true},
+        {3, 1, ge::DT_FLOAT4_E1M2, ge::DT_FLOAT8_E8M0, false},
+        {3, 2, ge::DT_FLOAT4_E2M1, ge::DT_FLOAT8_E8M0, false},
+        {3, -1, ge::DT_FLOAT4_E2M1, ge::DT_FLOAT8_E8M0, false},
+        {0, 1, ge::DT_FLOAT8_E4M3FN, ge::DT_FLOAT8_E8M0, false},
+        {1, 1, ge::DT_FLOAT8_E4M3FN, ge::DT_FLOAT, false},
+        {2, 1, ge::DT_UINT8, ge::DT_FLOAT, false},
+        {3, 0, ge::DT_FLOAT4_E2M1, ge::DT_FLOAT8_E8M0, true, 64},
+        {3, 1, ge::DT_FLOAT4_E2M1, ge::DT_FLOAT8_E8M0, false, 64},
+    };
+    for (const auto& c : cases) {
+        gert::TilingContextPara params(
+            "IndexerQuantCache",
+            {{{{32, 16, 1, 128}, {32, 16, 1, 128}}, c.cache, ge::FORMAT_ND},
+             {{{c.scaleBlocks, 16, 1, 4}, {c.scaleBlocks, 16, 1, 4}}, c.scale, ge::FORMAT_ND},
+             {{{7, 128}, {7, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+             {{{7}, {7}}, ge::DT_INT32, ge::FORMAT_ND}},
+            {{{{}, {}}, c.cache, ge::FORMAT_ND}, {{{}, {}}, c.scale, ge::FORMAT_ND}},
+            {{"quant_mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(c.mode)},
+             {"round_scale", Ops::Transformer::AnyValue::CreateFrom<bool>(true)},
+             {"x_scale", Ops::Transformer::AnyValue::CreateFrom<float>(1.0f)},
+             {"scale_alg", Ops::Transformer::AnyValue::CreateFrom<int64_t>(c.alg)}},
+            &compileInfo, "Ascend950");
+        ExecuteTestCase(params, c.valid ? ge::GRAPH_SUCCESS : ge::GRAPH_FAILED, std::numeric_limits<uint64_t>::max());
+    }
+}

@@ -56,6 +56,7 @@ constexpr int64_t CACHE_ONE_DIM_VALUE = 1;
 constexpr int64_t ATTR_QUANT_MODE_INDEX = 0;
 constexpr int64_t ATTR_ROUND_SCALE_INDEX = 1;
 constexpr int64_t ATTR_SCALE_INDEX = 2;
+constexpr int64_t ATTR_SCALE_ALG_INDEX = 3;
 constexpr int64_t BLOCK_SIZE = 32;
 constexpr int64_t D_LENGTH_FULL_LOAD = 8192;
 constexpr int64_t REPEAT_SIZE = 256;
@@ -112,6 +113,9 @@ ge::graphStatus IndexerQuantCacheTiling::GetAttr()
 
     auto scaleAttr = attrs->GetAttrPointer<float>(ATTR_SCALE_INDEX);
     scalesAttr_ = scaleAttr == nullptr ? 1.0f : *scaleAttr;
+    auto scaleAlg =
+        attrs->GetAttrNum() > ATTR_SCALE_ALG_INDEX ? attrs->GetAttrPointer<int64_t>(ATTR_SCALE_ALG_INDEX) : nullptr;
+    scaleAlg_ = scaleAlg == nullptr ? 0 : *scaleAlg;
 
     return ge::GRAPH_SUCCESS;
 }
@@ -267,6 +271,12 @@ ge::graphStatus IndexerQuantCacheTiling::GetShapeAttrsInfoInner()
                     context_->GetInputDesc(2)->GetDataType(), context_->GetInputDesc(3)->GetDataType()),
                 OP_LOGE(context_->GetNodeName(), "input dtypes do not match quant_mode"), return ge::GRAPH_FAILED);
 
+    OP_CHECK_IF(
+        scaleAlg_ < 0 || scaleAlg_ > 1 ||
+            (scaleAlg_ == 1 &&
+             (quantMode_ != MXFP4_QUANT_MODE || context_->GetInputDesc(0)->GetDataType() != ge::DT_FLOAT4_E2M1)),
+        OP_LOGE(context_->GetNodeName(), "scale_alg must be 0 or 1; 1 requires MXFP4 E2M1"), return ge::GRAPH_FAILED);
+
     // 每行 scale 个数:
     //   mode0 MX-FP8 / mode3 MX-FP4 : 每 32 个元素一个 scale (标准 MX 块)
     //   mode1 Normal (整行量化) / mode2 HiFloat8 : 整行一个 scale
@@ -317,6 +327,8 @@ ge::graphStatus IndexerQuantCacheTiling::CalcOpTiling()
         if (quantMode_ == MXFP4_QUANT_MODE) {
             // Two uint16 scratch buffers, each rounded to a 32-byte block.
             mxScratchSize = 2 * RoundUp(scaleCol_, 16) * sizeof(uint16_t);
+            // Full vector loads may read past the last 32-element group, masked from reduction.
+            xSize += scaleAlg_ == 1 ? DOUBLE_BUFFER * 128 : 0;
         }
         if (quantMode_ == HIFP4_QUANT_MODE) {
             // Match the HiFloat4 kernels' padded row strides and full-vector scale packing.
@@ -380,6 +392,12 @@ ge::graphStatus IndexerQuantCacheTiling::CalcOpTiling()
     if (ValidateCache4D(INPUT_SCALE_IDX, "cache_scale", scaleLastDim) != ge::GRAPH_SUCCESS) {
         return ge::GRAPH_FAILED;
     }
+    const auto& cacheShape = context_->GetInputShape(INPUT_CACHE_IDX)->GetShape();
+    const auto& scaleShape = context_->GetInputShape(INPUT_SCALE_IDX)->GetShape();
+    OP_CHECK_IF(scaleAlg_ == 1 && (cacheShape.GetDim(CACHE_BLOCKNUM_DIM) != scaleShape.GetDim(CACHE_BLOCKNUM_DIM) ||
+                                   cacheShape.GetDim(CACHE_BLOCKSIZE_DIM) != scaleShape.GetDim(CACHE_BLOCKSIZE_DIM)),
+                OP_LOGE(context_->GetNodeName(), "cache and cache_scale blockNum/blockSize must match"),
+                return ge::GRAPH_FAILED);
     scaleRowStride_ = scaleLastDim;
     blockSize_ = 1; // default: contiguous flat slots (slot * rowStride)
     cacheBlockStride_ = cacheRowStride_;
@@ -453,6 +471,7 @@ ge::graphStatus IndexerQuantCacheTiling::CalcOpTiling()
     tilingData_.set_scalesAttr(scalesAttr_);
     int64_t roundScaleData = roundScale_ ? 1 : 0;
     tilingData_.set_roundScale(roundScaleData);
+    tilingData_.set_scaleAlg(scaleAlg_);
     tilingData_.set_blockSize(blockSize_);
     tilingData_.set_cacheRowStride(cacheRowStride_);
     tilingData_.set_cacheBlockStride(cacheBlockStride_);

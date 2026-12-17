@@ -38,4 +38,20 @@ const aclTensor* IndexerQuantCache(aclTensor* cache, aclTensor* cacheScale, cons
     return cache;
 }
 
+const aclTensor* IndexerQuantCache(aclTensor* cache, aclTensor* cacheScale, const aclTensor* x,
+                                   const aclTensor* slotMapping, int64_t quantMode, bool roundScale, float xScale,
+                                   int64_t scaleAlg, aclOpExecutor* executor)
+{
+    L0_DFX(IndexerQuantCache, cache, cacheScale, x, slotMapping, quantMode, roundScale, xScale, scaleAlg);
+
+    auto ret =
+        ADD_TO_LAUNCHER_LIST_AICORE(IndexerQuantCache, OP_INPUT(cache, cacheScale, x, slotMapping),
+                                    OP_OUTPUT(cache, cacheScale), OP_ATTR(quantMode, roundScale, xScale, scaleAlg));
+    if (ret != ACLNN_SUCCESS) {
+        OP_LOGE_WITHOUT_REPORT(ret, "ADD_TO_LAUNCHER_LIST_AICORE failed.");
+        return nullptr;
+    }
+    return cache;
+}
+
 } // namespace l0op

@@ -278,12 +278,267 @@ __simd_vf__ inline void vfComputeDataMXFP4(__ubuf__ T* srcAddr, __ubuf__ uint16_
     }
 }
 
+// Round to E2M1 values in FP32 before the BF16/FP4 casts, avoiding double rounding.
+template <typename TX>
+__simd_vf__ inline void VFQuantMxFp4Ceil(__ubuf__ TX* xAddr, __ubuf__ uint8_t* yAddr, __ubuf__ uint8_t* scaleAddr,
+                                         uint16_t groups)
+{
+    RegTensor<TX> raw;
+    RegTensor<float> x, amax, scaled, magnitude, invScale;
+    RegTensor<uint32_t> exponent, mantissa, increment, zero, one, mantissaMask, invExponent;
+    RegTensor<uint32_t> candidate, sign, groupExponent, reduceEven, reduceOdd;
+    RegTensor<float> broadcastScratch;
+    RegTensor<int32_t> stepExponent, reciprocalStep;
+    RegTensor<bfloat16_t> roundedBf16;
+    RegTensor<fp4x2_e2m1_t> quantized;
+    static constexpr CastTrait toBf16 = {RegLayout::ZERO, SatMode::NO_SAT, MaskMergeMode::ZEROING,
+                                         RoundMode::CAST_RINT};
+    static constexpr CastTrait toFp4 = {RegLayout::ZERO, SatMode::UNKNOWN, MaskMergeMode::ZEROING,
+                                        RoundMode::CAST_RINT};
+    RegTensor<uint16_t> packed16;
+    RegTensor<uint8_t> packed8;
+    MaskReg cmp;
+
+    UnalignRegForStore yStore, scaleStore;
+    Duplicate(zero, 0U);
+    Duplicate(one, 1U);
+    Duplicate(mantissaMask, 0x007fffffU);
+    for (uint16_t g = 0; g < groups; g += 2) {
+        // UpdateMask consumes at most 64 elements and saturates the remaining count at zero.
+        // Derive the active group count from that consumption, without a VF scalar branch.
+        const uint32_t remainingElements = static_cast<uint32_t>(groups - g) * 32;
+        uint32_t count = remainingElements;
+        MaskReg groupMask = UpdateMask<float>(count);
+        uint32_t activeGroups = (remainingElements - count) / 32;
+        uint32_t scaleCount = activeGroups;
+        MaskReg scalarMask = UpdateMask<uint32_t>(scaleCount);
+        uint32_t bf16Count = activeGroups * 32;
+        MaskReg bf16Mask = UpdateMask<bfloat16_t>(bf16Count);
+        uint32_t reduceCount = activeGroups * 4;
+        MaskReg reduceMask = UpdateMask<uint32_t>(reduceCount);
+        LoadAlign<TX, LoadDist::DIST_UNPACK_B16>(raw, xAddr + g * 32);
+        Cast<float, TX, castTraitB162B32Even>(x, raw, groupMask);
+        Abs(magnitude, x, groupMask);
+        // Integer reduction preserves NaN/Inf detection independently of floating MAX's NaN rules.
+        // Reduce each 32-element group independently: 8 -> 16 -> 32 elements.
+        ReduceDataBlock<ReduceType::MAX>(groupExponent, (RegTensor<uint32_t>&)magnitude, groupMask);
+        DeInterleave(reduceEven, reduceOdd, groupExponent, groupExponent);
+        Max(groupExponent, reduceEven, reduceOdd, reduceMask);
+        DeInterleave(reduceEven, reduceOdd, groupExponent, groupExponent);
+        Max((RegTensor<uint32_t>&)amax, reduceEven, reduceOdd, scalarMask);
+        ShiftRights(groupExponent, (RegTensor<uint32_t>&)amax, static_cast<int16_t>(23), scalarMask);
+        Maxs(amax, amax, 0x1.8p-124f, scalarMask);    // 6 * 2^-126
+        Muls(amax, amax, 0x1.555556p-3f, scalarMask); // FP32 1/6
+        ShiftRights(exponent, (RegTensor<uint32_t>&)amax, static_cast<int16_t>(23), scalarMask);
+        And(mantissa, (RegTensor<uint32_t>&)amax, mantissaMask, scalarMask);
+        Compare<uint32_t, CMPMODE::NE>(cmp, mantissa, zero, scalarMask);
+        Select(increment, one, zero, cmp);
+        Add(exponent, exponent, increment, scalarMask);
+        Compares<uint32_t, CMPMODE::EQ>(cmp, groupExponent, 255U, scalarMask);
+        Duplicate(candidate, 255U);
+        Select(exponent, candidate, exponent, cmp);
+        Pack(packed16, exponent);
+        Pack(packed8, packed16);
+        StoreUnAlign<uint8_t, PostLiteral::POST_MODE_UPDATE>(scaleAddr, packed8, scaleStore, activeGroups);
+        // Use a safe exponent for invalid groups; their data is explicitly zeroed below.
+        Duplicate(candidate, 127U);
+        Select(exponent, candidate, exponent, cmp);
+        Duplicate(invExponent, 254U);
+        Sub(invExponent, invExponent, exponent, scalarMask);
+        ShiftLefts(invExponent, invExponent, static_cast<int16_t>(23), scalarMask);
+        // Expand the two per-group inverse scales to 32 consecutive lanes each.
+        Interleave(invScale, broadcastScratch, (RegTensor<float>&)invExponent, (RegTensor<float>&)invExponent);
+        Interleave(invScale, broadcastScratch, invScale, invScale);
+        Interleave(invScale, broadcastScratch, invScale, invScale);
+        Interleave(invScale, broadcastScratch, invScale, invScale);
+        Interleave(invScale, broadcastScratch, invScale, invScale);
+        Interleave(groupExponent, reduceOdd, groupExponent, groupExponent);
+        Interleave(groupExponent, reduceOdd, groupExponent, groupExponent);
+        Interleave(groupExponent, reduceOdd, groupExponent, groupExponent);
+        Interleave(groupExponent, reduceOdd, groupExponent, groupExponent);
+        Interleave(groupExponent, reduceOdd, groupExponent, groupExponent);
+        Mul(scaled, x, invScale, groupMask);
+        Abs(magnitude, scaled, groupMask);
+        Mins(magnitude, magnitude, 6.0f, groupMask);
+        // Same exponent-based FP32 rounding strategy as DynamicMxQuant::ComputeFP4FromFp32.
+        // E2M1 spacing is 2^(max(floor(log2(abs(x))), 0)-1).
+        ShiftRights(stepExponent, (RegTensor<int32_t>&)magnitude, static_cast<int16_t>(23), groupMask);
+        Adds(stepExponent, stepExponent, -127, groupMask);
+        Maxs(stepExponent, stepExponent, 0, groupMask);
+        Adds(stepExponent, stepExponent, -1, groupMask);
+        Muls(reciprocalStep, stepExponent, -1, groupMask);
+        Adds(reciprocalStep, reciprocalStep, 127, groupMask);
+        ShiftLefts(reciprocalStep, reciprocalStep, static_cast<int16_t>(23), groupMask);
+        Mul(magnitude, magnitude, (RegTensor<float>&)reciprocalStep, groupMask);
+        Truncate<float, RoundMode::CAST_RINT>(magnitude, magnitude, groupMask);
+        Adds(stepExponent, stepExponent, 127, groupMask);
+        ShiftLefts(stepExponent, stepExponent, static_cast<int16_t>(23), groupMask);
+        Mul(magnitude, magnitude, (RegTensor<float>&)stepExponent, groupMask);
+        // Restore the original sign, including negative values rounded to negative zero.
+        ShiftRights(sign, (RegTensor<uint32_t>&)scaled, static_cast<int16_t>(31), groupMask);
+        ShiftLefts(sign, sign, static_cast<int16_t>(31), groupMask);
+        Or((RegTensor<uint32_t>&)magnitude, (RegTensor<uint32_t>&)magnitude, sign, groupMask);
+        Compares<uint32_t, CMPMODE::EQ>(cmp, groupExponent, 255U, groupMask);
+        Select((RegTensor<uint32_t>&)magnitude, zero, (RegTensor<uint32_t>&)magnitude, cmp);
+        // Rounded E2M1 values are exactly representable in BF16; casts only encode/pack them.
+        Cast<bfloat16_t, float, toBf16>(roundedBf16, magnitude, groupMask);
+        Pack((RegTensor<uint16_t>&)roundedBf16, (RegTensor<uint32_t>&)roundedBf16);
+        Cast<fp4x2_e2m1_t, bfloat16_t, toFp4>(quantized, roundedBf16, bf16Mask);
+        Pack(packed16, (RegTensor<uint32_t>&)quantized);
+        Pack(packed8, packed16);
+        StoreUnAlign<uint8_t, PostLiteral::POST_MODE_UPDATE>(yAddr, packed8, yStore, activeGroups * 16);
+    }
+    StoreUnAlignPost(yAddr, yStore, 0);
+    StoreUnAlignPost(scaleAddr, scaleStore, 0);
+}
+
+// Wide-row path: reduce 256 input values at a time, then compute 64 scales together.
+// Unsigned absolute FP16/BF16 encodings have the same order as their FP32 values;
+// selecting a maximum before widening is exact, and also preserves NaN/Inf detection.
+template <typename TX>
+__simd_vf__ inline void VFMaxMxFp4CeilWide(__ubuf__ TX* xAddr, __ubuf__ uint16_t* maxAddr, uint16_t loops)
+{
+    RegTensor<TX> x0, x1;
+    RegTensor<uint16_t> absoluteMask, maxima;
+    MaskReg mask = CreateMask<uint16_t>();
+    UnalignRegForStore store;
+    Duplicate(absoluteMask, 0x7fffU);
+    for (uint16_t i = 0; i < loops; i++) {
+        LoadAlign<TX, PostLiteral::POST_MODE_UPDATE, LoadDist::DIST_DINTLV_B16>(x0, x1, xAddr, 256);
+        And((RegTensor<uint16_t>&)x0, (RegTensor<uint16_t>&)x0, absoluteMask, mask);
+        And((RegTensor<uint16_t>&)x1, (RegTensor<uint16_t>&)x1, absoluteMask, mask);
+        Max(maxima, (RegTensor<uint16_t>&)x0, (RegTensor<uint16_t>&)x1, mask);
+        ReduceDataBlock<ReduceType::MAX>(maxima, maxima, mask);
+        StoreUnAlign<uint16_t, PostLiteral::POST_MODE_UPDATE>(maxAddr, maxima, store, 8);
+    }
+    StoreUnAlignPost(maxAddr, store, 0);
+}
+
+template <typename TX>
+__simd_vf__ inline void VFScaleMxFp4CeilWide(__ubuf__ uint16_t* maxAddr, __ubuf__ uint16_t* inverseAddr,
+                                             __ubuf__ uint8_t* scaleAddr, uint16_t loops)
+{
+    RegTensor<TX> raw;
+    RegTensor<float> amax;
+    RegTensor<uint32_t> originalExponent, exponent, mantissa, increment, zero, one, candidate, inverse;
+    RegTensor<uint16_t> packed16;
+    RegTensor<uint8_t> packed8;
+    MaskReg mask = CreateMask<float>();
+    MaskReg cmp;
+    UnalignRegForStore store;
+    Duplicate(zero, 0U);
+    Duplicate(one, 1U);
+    for (uint16_t i = 0; i < loops; i++) {
+        LoadAlign<TX, LoadDist::DIST_UNPACK_B16>(raw, reinterpret_cast<__ubuf__ TX*>(maxAddr) + i * 64);
+        Cast<float, TX, castTraitB162B32Even>(amax, raw, mask);
+        ShiftRights(originalExponent, (RegTensor<uint32_t>&)amax, static_cast<int16_t>(23), mask);
+        Maxs(amax, amax, 0x1.8p-124f, mask);
+        Muls(amax, amax, 0x1.555556p-3f, mask);
+        ShiftRights(exponent, (RegTensor<uint32_t>&)amax, static_cast<int16_t>(23), mask);
+        Duplicate(candidate, 0x007fffffU);
+        And(mantissa, (RegTensor<uint32_t>&)amax, candidate, mask);
+        Compare<uint32_t, CMPMODE::NE>(cmp, mantissa, zero, mask);
+        Select(increment, one, zero, cmp);
+        Add(exponent, exponent, increment, mask);
+        Compares<uint32_t, CMPMODE::EQ>(cmp, originalExponent, 255U, mask);
+        Duplicate(candidate, 255U);
+        Select(exponent, candidate, exponent, cmp);
+        Pack(packed16, exponent);
+        Pack(packed8, packed16);
+        StoreUnAlign<uint8_t, PostLiteral::POST_MODE_UPDATE>(scaleAddr, packed8, store, 64);
+        // Finite scale exponents are in [1, 253], so inverse powers are exact normal BF16.
+        // Zero inverse marks invalid groups; the quantizer explicitly zeros their data.
+        Duplicate(candidate, 254U);
+        Sub(inverse, candidate, exponent, mask);
+        ShiftLefts(inverse, inverse, static_cast<int16_t>(7), mask);
+        Select(inverse, zero, inverse, cmp);
+        StoreAlign<uint16_t, StoreDist::DIST_PACK_B32>(inverseAddr + i * 64, (RegTensor<uint16_t>&)inverse, mask);
+    }
+    StoreUnAlignPost(scaleAddr, store, 0);
+}
+
+__simd_callee__ inline void RoundMxFp4CeilWide(RegTensor<float>& value, RegTensor<float>& inverse, MaskReg& mask)
+{
+    RegTensor<float> magnitude;
+    RegTensor<int32_t> step, reciprocal;
+    RegTensor<uint32_t> sign, zero;
+    MaskReg invalid;
+    Mul(value, value, inverse, mask);
+    Abs(magnitude, value, mask);
+    Mins(magnitude, magnitude, 6.0f, mask);
+    ShiftRights(step, (RegTensor<int32_t>&)magnitude, static_cast<int16_t>(23), mask);
+    Adds(step, step, -127, mask);
+    Maxs(step, step, 0, mask);
+    Adds(step, step, -1, mask);
+    Muls(reciprocal, step, -1, mask);
+    Adds(reciprocal, reciprocal, 127, mask);
+    ShiftLefts(reciprocal, reciprocal, static_cast<int16_t>(23), mask);
+    Mul(magnitude, magnitude, (RegTensor<float>&)reciprocal, mask);
+    Truncate<float, RoundMode::CAST_RINT>(magnitude, magnitude, mask);
+    Adds(step, step, 127, mask);
+    ShiftLefts(step, step, static_cast<int16_t>(23), mask);
+    Mul(magnitude, magnitude, (RegTensor<float>&)step, mask);
+    ShiftRights(sign, (RegTensor<uint32_t>&)value, static_cast<int16_t>(31), mask);
+    ShiftLefts(sign, sign, static_cast<int16_t>(31), mask);
+    Or((RegTensor<uint32_t>&)magnitude, (RegTensor<uint32_t>&)magnitude, sign, mask);
+    Duplicate(zero, 0U);
+    Compares<float, CMPMODE::EQ>(invalid, inverse, 0.0f, mask);
+    Select((RegTensor<uint32_t>&)value, zero, (RegTensor<uint32_t>&)magnitude, invalid);
+}
+
+template <typename TX>
+__simd_vf__ inline void VFDataMxFp4CeilWide(__ubuf__ TX* xAddr, __ubuf__ uint16_t* inverseAddr, __ubuf__ int8_t* yAddr,
+                                            uint16_t loops)
+{
+    RegTensor<TX> x0, x1;
+    RegTensor<bfloat16_t> inverseBf16, b0, b1, b2, b3;
+    RegTensor<float> inverse, f0, f1, f2, f3;
+    RegTensor<fp4x2_e2m1_t> q0, q1;
+    MaskReg mask16 = CreateMask<uint16_t>();
+    MaskReg mask32 = CreateMask<float>();
+    static constexpr CastTrait toBf16 = {RegLayout::ZERO, SatMode::NO_SAT, MaskMergeMode::ZEROING,
+                                         RoundMode::CAST_RINT};
+    static constexpr CastTrait toFp4 = {RegLayout::ZERO, SatMode::UNKNOWN, MaskMergeMode::ZEROING,
+                                        RoundMode::CAST_RINT};
+    for (uint16_t i = 0; i < loops; i++) {
+        LoadAlign<bfloat16_t, LoadDist::DIST_E2B_B16>(inverseBf16,
+                                                      reinterpret_cast<__ubuf__ bfloat16_t*>(inverseAddr) + i * 8);
+        Cast<float, bfloat16_t, castTraitB162B32Even>(inverse, inverseBf16, mask16);
+        LoadAlign<TX, PostLiteral::POST_MODE_UPDATE, LoadDist::DIST_DINTLV_B16>(x0, x1, xAddr, 256);
+        Cast<float, TX, castTraitB162B32Even>(f0, x0, mask16);
+        Cast<float, TX, traitB16ToB32Layout1>(f1, x0, mask16);
+        Cast<float, TX, castTraitB162B32Even>(f2, x1, mask16);
+        Cast<float, TX, traitB16ToB32Layout1>(f3, x1, mask16);
+        RoundMxFp4CeilWide(f0, inverse, mask32);
+        RoundMxFp4CeilWide(f1, inverse, mask32);
+        RoundMxFp4CeilWide(f2, inverse, mask32);
+        RoundMxFp4CeilWide(f3, inverse, mask32);
+        Cast<bfloat16_t, float, toBf16>(b0, f0, mask32);
+        Cast<bfloat16_t, float, toBf16>(b1, f1, mask32);
+        Cast<bfloat16_t, float, toBf16>(b2, f2, mask32);
+        Cast<bfloat16_t, float, toBf16>(b3, f3, mask32);
+        Pack((RegTensor<uint16_t>&)b0, (RegTensor<uint32_t>&)b0);
+        Pack((RegTensor<uint16_t>&)b1, (RegTensor<uint32_t>&)b1);
+        Pack((RegTensor<uint16_t>&)b2, (RegTensor<uint32_t>&)b2);
+        Pack((RegTensor<uint16_t>&)b3, (RegTensor<uint32_t>&)b3);
+        Interleave(b0, b1, b0, b1);
+        Interleave(b2, b3, b2, b3);
+        Interleave(b0, b2, b0, b2);
+        Cast<fp4x2_e2m1_t, bfloat16_t, toFp4>(q0, b0, mask16);
+        Cast<fp4x2_e2m1_t, bfloat16_t, toFp4>(q1, b2, mask16);
+        StoreAlign<int8_t, PostLiteral::POST_MODE_UPDATE, StoreDist::DIST_PACK4_B32>(yAddr, (RegTensor<int8_t>&)q0, 64,
+                                                                                     mask16);
+        StoreAlign<int8_t, PostLiteral::POST_MODE_UPDATE, StoreDist::DIST_PACK4_B32>(yAddr, (RegTensor<int8_t>&)q1, 64,
+                                                                                     mask16);
+    }
+}
+
 template <typename TCache, typename TScale, typename TX>
 __aicore__ inline void VFProcessDynamicMxFp4Quant(const LocalTensor<int8_t>& yLocal,
                                                   const LocalTensor<TScale>& scaleLocal, const LocalTensor<TX>& xLocal,
                                                   const LocalTensor<uint16_t>& maxExpLocal,
                                                   const LocalTensor<uint16_t>& halfScaleLocal, const uint16_t curRowNum,
-                                                  const uint32_t curColNum)
+                                                  const uint32_t curColNum, const int64_t scaleAlg = 0)
 {
     constexpr bool isE1M2 = AscendC::IsSameType<TCache, float4_e1m2x2_t>::value;
 
@@ -312,6 +567,21 @@ __aicore__ inline void VFProcessDynamicMxFp4Quant(const LocalTensor<int8_t>& yLo
         __ubuf__ TX* rowXAddr = xAddr + r * xRowAlign;
         __ubuf__ int8_t* rowCacheAddr = cacheAddr + r * cacheRowAlign;
         __ubuf__ uint16_t* rowScaleAddr = reinterpret_cast<__ubuf__ uint16_t*>(scaleByteAddr + r * scaleRowBytes);
+
+        // Full batches of 64 scales keep every wide load/store within the existing scratch buffers.
+        // Other widths retain the masked path, including non-32-byte-aligned packed rows.
+        if (scaleAlg == 1 && curColNum % 2048 == 0) {
+            VFMaxMxFp4CeilWide<TX>(rowXAddr, maxExpAddr, curColNum / 256);
+            VFScaleMxFp4CeilWide<TX>(maxExpAddr, halfScaleAddr, reinterpret_cast<__ubuf__ uint8_t*>(rowScaleAddr),
+                                     scaleCol / 64);
+            VFDataMxFp4CeilWide<TX>(rowXAddr, halfScaleAddr, rowCacheAddr, curColNum / 256);
+            continue;
+        }
+        if (scaleAlg == 1) {
+            VFQuantMxFp4Ceil<TX>(rowXAddr, reinterpret_cast<__ubuf__ uint8_t*>(rowCacheAddr),
+                                 reinterpret_cast<__ubuf__ uint8_t*>(rowScaleAddr), scaleCol);
+            continue;
+        }
 
         if constexpr (isE1M2) {
             vfComputeMaxExpMXFP4<TX, fp4x2_e1m2_t>(rowXAddr, maxExpAddr, curColNum, loopNumX, vlForB16,

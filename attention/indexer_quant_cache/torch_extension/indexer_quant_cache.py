@@ -55,7 +55,7 @@ class IndexerQuantCacheOpBuilder(OpBuilder):
         return (
             "indexer_quant_cache(Tensor(a!) cache, Tensor(b!) cache_scale, Tensor x, "
             'Tensor slot_mapping, *, str quant_mode="fp8", bool round_scale=True, '
-            "float x_scale=1.0) -> ()"
+            "float x_scale=1.0, int scale_alg=0) -> ()"
         )
 
     def register_meta(self):
@@ -73,6 +73,7 @@ class IndexerQuantCacheOpBuilder(OpBuilder):
             quant_mode=DEFAULT_QUANT_MODE,
             round_scale=True,
             x_scale=1.0,
+            scale_alg=0,
         ) -> None:
             return None
 
@@ -92,12 +93,15 @@ def _indexer_quant_cache(
     quant_mode: str = DEFAULT_QUANT_MODE,
     round_scale: bool = True,
     x_scale: float = 1.0,
+    scale_alg: int = 0,
 ) -> None:
     quant_mode_int = _resolve_quant_mode(quant_mode)
     op_module = indexer_quant_cache_op_builder.load()
-    op_module.indexer_quant_cache(
-        cache, cache_scale, x, slot_mapping, quant_mode_int, round_scale, x_scale
-    )
+    args = (cache, cache_scale, x, slot_mapping, quant_mode_int, round_scale, x_scale)
+    if scale_alg == 0:
+        op_module.indexer_quant_cache(*args)
+    else:
+        op_module.indexer_quant_cache(*args, scale_alg)
 
 
 def indexer_quant_cache(
@@ -109,6 +113,7 @@ def indexer_quant_cache(
     quant_mode: str = DEFAULT_QUANT_MODE,
     round_scale: bool = True,
     x_scale: float = 1.0,
+    scale_alg: int = 0,
 ) -> None:
     return torch.ops.cann_ops_transformer.indexer_quant_cache(
         cache,
@@ -118,4 +123,5 @@ def indexer_quant_cache(
         quant_mode=quant_mode,
         round_scale=round_scale,
         x_scale=x_scale,
+        scale_alg=scale_alg,
     )

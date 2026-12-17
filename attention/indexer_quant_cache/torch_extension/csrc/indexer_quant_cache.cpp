@@ -103,7 +103,7 @@ TensorWrapper MakeTensorWrapper(const at::Tensor& tensor, int64_t quantMode, Ten
 } // namespace
 
 void IndexerQuantCache(at::Tensor& cache, at::Tensor& cacheScale, const at::Tensor& x, const at::Tensor& slotMapping,
-                       int64_t quantMode, bool roundScale, double xScale)
+                       int64_t quantMode, bool roundScale, double xScale, int64_t scaleAlg)
 {
     // 入参校验
     TORCH_CHECK(cache.numel() > 0, "Tensor cache is empty.");
@@ -113,6 +113,8 @@ void IndexerQuantCache(at::Tensor& cache, at::Tensor& cacheScale, const at::Tens
                 slotMapping.dim(), " and x dim ", x.dim());
     TORCH_CHECK(quantMode >= QUANT_MODE_MIN && quantMode <= QUANT_MODE_MAX,
                 "quant_mode should be one of mxfp8, fp8, hifloat8, mxfp4 or hifloat4");
+    TORCH_CHECK(scaleAlg == 0 || (scaleAlg == 1 && quantMode == MXFP4_QUANT_MODE),
+                "scale_alg must be 0 or 1; 1 requires mxfp4 E2M1");
     int64_t tailDim = x.size(x.dim() - 1);
     const int64_t tailAlign = quantMode == HIFLOAT4_QUANT_MODE ? HIFLOAT4_GROUP_SIZE : TAIL_DIM_ALIGN;
     TORCH_CHECK(tailDim > 0 && tailDim % tailAlign == 0, "The last dim (d) of x should be positive and aligned to ",
@@ -126,13 +128,20 @@ void IndexerQuantCache(at::Tensor& cache, at::Tensor& cacheScale, const at::Tens
     auto cacheScaleWrapped = MakeTensorWrapper(cacheScale, quantMode, TensorRole::CACHE_SCALE);
     StorageShapeTensor xWrapped{x};
     StorageShapeTensor slotMappingWrapped{slotMapping};
-    ACLNN_CMD(aclnnIndexerQuantCache, cacheWrapped, cacheScaleWrapped, xWrapped, slotMappingWrapped, quantMode,
-              roundScale, xScaleF);
+    if (scaleAlg == 0) {
+        ACLNN_CMD(aclnnIndexerQuantCache, cacheWrapped, cacheScaleWrapped, xWrapped, slotMappingWrapped, quantMode,
+                  roundScale, xScaleF);
+    } else {
+        ACLNN_CMD(aclnnIndexerQuantCacheV2, cacheWrapped, cacheScaleWrapped, xWrapped, slotMappingWrapped, quantMode,
+                  roundScale, xScaleF, scaleAlg);
+    }
 }
 
 // Bind the C++ function to Python module
 PYBIND11_MODULE(TORCH_EXTENSION_NAME, m)
 {
-    m.def("indexer_quant_cache", &IndexerQuantCache, "indexer_quant_cache");
+    m.def("indexer_quant_cache", &IndexerQuantCache, pybind11::arg("cache"), pybind11::arg("cache_scale"),
+          pybind11::arg("x"), pybind11::arg("slot_mapping"), pybind11::arg("quant_mode"), pybind11::arg("round_scale"),
+          pybind11::arg("x_scale"), pybind11::arg("scale_alg") = 0);
 }
 } // namespace op_api
