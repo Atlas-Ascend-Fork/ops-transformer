@@ -28,7 +28,7 @@
 
 ## Function
 
-Multi-Head Latent Attention (MLA) preprocessing uses Root Mean Square Normalization (RMSNorm) and Rotary Positional Embedding (RoPE). Q indicates Query, KV indicates the shared low-rank Key/Value vector, and KR indicates the rotary sub-segment of Key. QA/QB/KVA correspond to three projection paths, and Wkb absorbs the non-position-encoding (NoPE) part of Q into 512 dimensions. ND is the linear dense layout, NZ is the FRACTAL_NZ tiled format, BF16/FP32 indicate bfloat16/float32 respectively, and HiF8 uses raw uint8 encoding.
+Multi-Head Latent Attention (MLA) preprocessing uses Root Mean Square Normalization (RMSNorm) and Rotary Positional Embedding (RoPE). Q indicates Query, KV indicates the shared low-rank Key/Value vector, and KR indicates the rotary sub-segment of Key. QA/QB/KVA correspond to three projection paths, and Wkb absorbs the non-position-encoding (NoPE) part of Q into 512 dimensions. ND is the linear dense layout, NZ is the FRACTAL_NZ tiled format, BF16/FP32 indicate bfloat16/float32 respectively, HiF8 uses raw uint8 encoding, and HiF4 packs two 4-bit E1M2 values into each byte.
 
 Completes the Multi-Head Latent Attention (MLA) inference preprocessing by fusing projection, Root Mean Square Normalization (RMSNorm), Rotary Positional Embedding (RoPE), optional quantization, and in-place cache update.
 
@@ -78,7 +78,7 @@ cann_ops_transformer.quant_mla_prolog(
 
 Parameters before `*` are required and can be passed by position or keyword. Parameters after `*` are optional and can be passed by keyword only. The mandatory conditions of `quant_scale_kv` and the RoPE parameters in specific modes are described in the following table.
 
-The input and return tables describe MXFP8 and HiF8.
+The input and return tables describe MXFP8, HiF8, and HiF4.
 
 <!-- npu="960" id10 -->
 - <term>Ascend 960DT products</term>: For HiF4, the following packed shapes apply.
@@ -89,15 +89,15 @@ The input and return tables describe MXFP8 and HiF8.
 
 | Parameter | Type | Required/Optional | Description | Data Type | Dimension (shape) |
 | --- | --- | --- | --- | --- | --- |
-| `x` | Tensor | Required | Input hidden state in ND format. | MXFP8:float8_e4m3fn; HiF8:uint8 | `(T,dim)` |
-| `wqa` | Tensor | Required | Query low-rank projection weight that projects the dim-dimension input to the q_lora dimension. Format: ND/FRACTAL_NZ. | MXFP8:float8_e4m3fn; HiF8:uint8 | `ND:(q_lora,dim); NZ:(dim,q_lora)` |
-| `wqb` | Tensor | Required | Q up-projection weight. Format: ND/FRACTAL_NZ. | MXFP8:float8_e4m3fn; HiF8:uint8 | `ND:(N*(Dn+Dr),q_lora); NZ:(q_lora,N*(Dn+Dr))` |
-| `wkva` | Tensor | Required | KVA projection weight. Format: ND/FRACTAL_NZ. | MXFP8:float8_e4m3fn; HiF8:uint8 | `ND:(512+Dr,dim); NZ:(dim,512+Dr)` |
+| `x` | Tensor | Required | Input hidden state in ND format. | MXFP8:float8_e4m3fn; HiF8:uint8; HiF4:uint8/int8 | `MXFP8/HiF8:(T,dim); HiF4:(T,dim/2)` |
+| `wqa` | Tensor | Required | Query low-rank projection weight that projects the dim-dimension input to the q_lora dimension. Format: ND/FRACTAL_NZ. | MXFP8:float8_e4m3fn; HiF8:uint8; HiF4:uint8/int8 | `MXFP8/HiF8 ND:(q_lora,dim) NZ:(dim,q_lora); HiF4 ND:(q_lora,dim/2) NZ:(dim,q_lora/2)` |
+| `wqb` | Tensor | Required | Q up-projection weight. Format: ND/FRACTAL_NZ. | MXFP8:float8_e4m3fn; HiF8:uint8; HiF4:uint8/int8 | `MXFP8/HiF8 ND:(N*(Dn+Dr),q_lora) NZ:(q_lora,N*(Dn+Dr)); HiF4 ND:(N*(Dn+Dr),q_lora/2) NZ:(q_lora,N*(Dn+Dr)/2)` |
+| `wkva` | Tensor | Required | KVA projection weight. Format: ND/FRACTAL_NZ. | MXFP8:float8_e4m3fn; HiF8:uint8; HiF4:uint8/int8 | `MXFP8/HiF8 ND:(512+Dr,dim) NZ:(dim,512+Dr); HiF4 ND:(512+Dr,dim/2) NZ:(dim,(512+Dr)/2)` |
 | `wkb` | Tensor | Required | Per-head Q-NoPE absorption weight that does not participate in cache generation. Format: ND. | bfloat16 | `(N,Dn,512)` |
-| `descale_x` | Tensor | Required | Activation dequantization multiplier. Format: ND. | MXFP8:float8_e8m0fnu; HiF8:float32 | `MXFP8:(T,dim/32); HiF8:(1,)` |
-| `descale_wqa` | Tensor | Required | Dequantization multiplier of Wqa. For MXFP8, the format must be consistent with the corresponding weight. For HiF8, ND is used. | MXFP8:float8_e8m0fnu; HiF8:float32 | `MXFP8 ND:(q_lora,dim/64,2); MXFP8 NZ:(dim/64,q_lora,2); HiF8:(1,q_lora)` |
-| `descale_wqb` | Tensor | Required | Dequantization multiplier of Wqb. For MXFP8, the format must be consistent with the corresponding weight. For HiF8, ND is used. | MXFP8:float8_e8m0fnu; HiF8:float32 | `MXFP8 ND:(N*(Dn+Dr),q_lora/64,2); MXFP8 NZ:(q_lora/64,N*(Dn+Dr),2); HiF8:(1,N*(Dn+Dr))` |
-| `descale_wkva` | Tensor | Required | Dequantization multiplier of Wkva. For MXFP8, the format must be consistent with the corresponding weight. For HiF8, ND is used. | MXFP8:float8_e8m0fnu; HiF8:float32 | `MXFP8 ND:(512+Dr,dim/64,2); MXFP8 NZ:(dim/64,512+Dr,2); HiF8:(1,512+Dr)` |
+| `descale_x` | Tensor | Required | Activation dequantization multiplier. Format: ND. | MXFP8:float8_e8m0fnu; HiF8:float32; HiF4:float32 | `MXFP8:(T,dim/32); HiF8:(1,); HiF4:(T,dim/64)` |
+| `descale_wqa` | Tensor | Required | Dequantization multiplier of Wqa. For MXFP8 and HiF4, the format must be consistent with the corresponding weight. For HiF8, ND is used. | MXFP8:float8_e8m0fnu; HiF8:float32; HiF4:float32 | `MXFP8 ND:(q_lora,dim/64,2) NZ:(dim/64,q_lora,2); HiF8:(1,q_lora); HiF4 ND:(q_lora,dim/128,2) NZ:(dim/128,q_lora,2)` |
+| `descale_wqb` | Tensor | Required | Dequantization multiplier of Wqb. For MXFP8 and HiF4, the format must be consistent with the corresponding weight. For HiF8, ND is used. | MXFP8:float8_e8m0fnu; HiF8:float32; HiF4:float32 | `MXFP8 ND:(N*(Dn+Dr),q_lora/64,2) NZ:(q_lora/64,N*(Dn+Dr),2); HiF8:(1,N*(Dn+Dr)); HiF4 ND:(N*(Dn+Dr),q_lora/128,2) NZ:(q_lora/128,N*(Dn+Dr),2)` |
+| `descale_wkva` | Tensor | Required | Dequantization multiplier of Wkva. For MXFP8 and HiF4, the format must be consistent with the corresponding weight. For HiF8, ND is used. | MXFP8:float8_e8m0fnu; HiF8:float32; HiF4:float32 | `MXFP8 ND:(512+Dr,dim/64,2) NZ:(dim/64,512+Dr,2); HiF8:(1,512+Dr); HiF4 ND:(512+Dr,dim/128,2) NZ:(dim/128,512+Dr,2)` |
 | `norm_weight_qa` | Tensor | Required | Gamma of the QA RMSNorm. Format: ND. | float32 | `(q_lora,)` |
 | `norm_weight_kva` | Tensor | Required | Gamma of the KV RMSNorm. Format: ND. | float32 | `(512,)` |
 | `kv_cache` | Tensor | Required | KV/KR combined cache updated in place. Only the slots corresponding to valid indexes are written. Format: ND carrier. `block_num` is the total number of cache pages. The start of page `p` is offset by `p * kv_cache.stride(0)` elements from the first element of `kv_cache`, including the gap between pages. | qkv_quant_mode=0:bfloat16; qkv_quant_mode=1/2:float8_e4m3fn; qkv_quant_mode=3:uint8 | `(block_num,block_size,1,Dcache)` |
@@ -118,14 +118,16 @@ The Shape values of `wqa`, `wqb`, and `wkva` in the table refer to the Python-vi
 
 T is the number of tokens, N is the number of heads, block_num is the number of cache blocks, and block_size is the number of tokens that each block holds. Dcache is `512+2*Dr+16` when qkv_quant_mode=1, and `512+Dr` otherwise. HiF8 uses a raw uint8 encoding carrier.
 
+HiF4 activation, weight, and `qr` shapes count packed bytes. ND weights pack along K, NZ weights pack along output channels at the same K position, and activations and `qr` pack along their last dimension. The first value of each pair occupies the low four bits. HiF4 `descale_x`, `descale_wqa`, `descale_wqb`, `descale_wkva`, and `descale_qr` store 32-bit scale words bit for bit as float32 values; preserve the original bit patterns when reading them.
+
 ## Return Values
 
 | Return Item | Type | Required/Optional | Description | Data Type | Dimension (shape) |
 | --- | --- | --- | --- | --- | --- |
 | q | Tensor | Required | Concatenation of Q-NoPE and Q-RoPE, with `512+Dr` values per head. | qkv_quant_mode=0/1:bfloat16; qkv_quant_mode=2:float8_e4m3fn; qkv_quant_mode=3:uint8 | `(T,N,512+Dr)` |
 | descale_q | Tensor | Required | Q dequantization multiplier. When qkv_quant_mode=2 and T=0, an empty Tensor with the shape `(0,N,1)` is returned. When qkv_quant_mode=0/1, or qkv_quant_mode=3 and T=0, an empty Tensor with the shape `(0,)` is returned. | float32 | qkv_quant_mode=2:(T,N,1); qkv_quant_mode=3,T>0:(1,); otherwise:(0,) |
-| qr | Tensor | Required | Filled only when return_qr=True. Otherwise the shape is (0,). | MXFP8:float8_e4m3fn; HiF8:uint8 | return_qr=True:(T,q_lora); otherwise:(0,) |
-| descale_qr | Tensor | Required | QR dequantization multiplier. Empty when QR is not output or the HiF8 input is empty. | MXFP8:float8_e8m0fnu; HiF8:float32 | QR+MXFP8:(T,q_lora/32); QR+HiF8,T>0:(1,); otherwise:(0,) |
+| qr | Tensor | Required | Filled only when return_qr=True. Otherwise the shape is (0,). | MXFP8:float8_e4m3fn; HiF8:uint8; HiF4:uint8 | `return_qr=True:MXFP8/HiF8:(T,q_lora); HiF4:(T,q_lora/2); otherwise:(0,)` |
+| descale_qr | Tensor | Required | QR dequantization multiplier. Empty when QR is not output or the HiF8 input is empty. | MXFP8:float8_e8m0fnu; HiF8:float32; HiF4:float32 | `QR+MXFP8:(T,q_lora/32); QR+HiF8,T>0:(1,); QR+HiF4:(T,q_lora/64); otherwise:(0,)` |
 
 ## Enumerations
 
@@ -162,7 +164,7 @@ T is the number of tokens, N is the number of heads, block_num is the number of 
 - `norm_eps` must be finite and greater than 0 after conversion to FP32. `qr_scale/kvr_scale` must be finite FP32 values, allow 0 and negative values, and both reject bool. When qkv_quant_mode=2/3, the caller must ensure that `quant_scale_kv` is finite, and 0 and negative values are allowed. When qkv_quant_mode=0/1, it must be None. The operator checks the Tensor metadata only.
 - When `T=0`, the metadata is still verified, empty outputs are returned according to the API, the computation kernel is not started, and the cache remains unchanged. The cache width is `512+Dr` for qkv_quant_mode=0/2/3 and `512+2*Dr+16` for qkv_quant_mode=1.
 - Decode/Prefill inference is supported, `kv_cache` is updated in place, and automatic differentiation is not provided. Outputs and temporary space reused by phase are allocated internally, with no external out/workspace parameters. A non-empty call requires the current stream to have valid MIX core resources.
-- The descale of MXFP8 activations and weights must be E8M0, and UINT8 is not supported. The format of the weight descale must be consistent with that of the corresponding weight. The NZ descale must be an independently allocated FRACTAL_NZ Tensor with a storage offset of 0, and the underlying storage size must be consistent with the descale data volume. For HiF8 weights, the weight descale is ND FP32 regardless of whether ND or NZ is used.
+- The descale of MXFP8 activations and weights must be E8M0, and UINT8 is not supported. The format of the MXFP8 and HiF4 weight descale must be consistent with that of the corresponding weight. The NZ descale must be an independently allocated FRACTAL_NZ Tensor with a storage offset of 0, and the underlying storage size must be consistent with the descale data volume. For HiF8 weights, the weight descale is ND FP32 regardless of whether ND or NZ is used. HiF4 weight descales are FLOAT32 and store 32-bit scale words bit for bit; preserve their original bit patterns.
 
 ## Deterministic Computation
 

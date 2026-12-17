@@ -32,7 +32,7 @@
 
 ## 功能说明
 
-多头潜在注意力（Multi-Head Latent Attention，MLA）前处理使用均方根归一化（Root Mean Square Normalization，RMSNorm）和旋转位置编码（Rotary Positional Embedding，RoPE）。Q表示Query，KV表示共享Key/Value低秩向量，KR表示Key的旋转子段；QA/QB/KVA对应三路投影，Wkb将Q的非位置编码（NoPE）部分吸收到512维。ND为线性密排存储，NZ为FRACTAL_NZ分块格式；BFLOAT16/FLOAT32分别表示BFLOAT16/FLOAT32，HiF8使用UINT8原始编码。
+多头潜在注意力（Multi-Head Latent Attention，MLA）前处理使用均方根归一化（Root Mean Square Normalization，RMSNorm）和旋转位置编码（Rotary Positional Embedding，RoPE）。Q表示Query，KV表示共享Key/Value低秩向量，KR表示Key的旋转子段；QA/QB/KVA对应三路投影，Wkb将Q的非位置编码（NoPE）部分吸收到512维。ND为线性密排存储，NZ为FRACTAL_NZ分块格式；BFLOAT16/FLOAT32分别表示BFLOAT16/FLOAT32，HiF8使用UINT8原始编码，HiF4每个字节打包两个4位E1M2值。
 
 完成多头潜在注意力（Multi-Head Latent Attention，MLA）推理前处理，融合投影、均方根归一化（Root Mean Square Normalization，RMSNorm）、旋转位置编码（Rotary Positional Embedding，RoPE）、可选量化和Cache原地更新。
 
@@ -82,7 +82,7 @@ cann_ops_transformer.quant_mla_prolog(
 
 `*`之前的参数为必选，可按位置或关键字传入；`*`之后的参数为可选，仅接受关键字传入。`quant_scale_kv`及RoPE参数在特定模式下的必填条件见下表。
 
-下方输入和返回值表中的类型与形状适用于MXFP8和HiF8。
+下方输入和返回值表中的类型与形状适用于MXFP8、HiF8和HiF4。
 
 <!-- npu="960" id10 -->
 - <term>Ascend 960DT系列产品</term>：HiF4使用以下打包形状。
@@ -93,15 +93,15 @@ cann_ops_transformer.quant_mla_prolog(
 
 | 参数名 | 参数类型 | 可选/必选 | 描述 | 数据类型 | 维度(shape) |
 | --- | --- | --- | --- | --- | --- |
-| `x` | Tensor | 必选 | 输入隐状态。格式为ND。 | MXFP8:float8_e4m3fn; HiF8:UINT8 | `(T,dim)` |
-| `wqa` | Tensor | 必选 | Query低秩投影权重，将dim维输入投影到q_lora维。格式为ND/FRACTAL_NZ。 | MXFP8:float8_e4m3fn; HiF8:UINT8 | `ND:(q_lora,dim); NZ:(dim,q_lora)` |
-| `wqb` | Tensor | 必选 | Q上投影权重。格式为ND/FRACTAL_NZ。 | MXFP8:float8_e4m3fn; HiF8:UINT8 | `ND:(N*(Dn+Dr),q_lora); NZ:(q_lora,N*(Dn+Dr))` |
-| `wkva` | Tensor | 必选 | KVA投影权重。格式为ND/FRACTAL_NZ。 | MXFP8:float8_e4m3fn; HiF8:UINT8 | `ND:(512+Dr,dim); NZ:(dim,512+Dr)` |
+| `x` | Tensor | 必选 | 输入隐状态。格式为ND。 | MXFP8:float8_e4m3fn; HiF8:UINT8; HiF4:UINT8/INT8 | `MXFP8/HiF8:(T,dim); HiF4:(T,dim/2)` |
+| `wqa` | Tensor | 必选 | Query低秩投影权重，将dim维输入投影到q_lora维。格式为ND/FRACTAL_NZ。 | MXFP8:float8_e4m3fn; HiF8:UINT8; HiF4:UINT8/INT8 | `MXFP8/HiF8 ND:(q_lora,dim) NZ:(dim,q_lora); HiF4 ND:(q_lora,dim/2) NZ:(dim,q_lora/2)` |
+| `wqb` | Tensor | 必选 | Q上投影权重。格式为ND/FRACTAL_NZ。 | MXFP8:float8_e4m3fn; HiF8:UINT8; HiF4:UINT8/INT8 | `MXFP8/HiF8 ND:(N*(Dn+Dr),q_lora) NZ:(q_lora,N*(Dn+Dr)); HiF4 ND:(N*(Dn+Dr),q_lora/2) NZ:(q_lora,N*(Dn+Dr)/2)` |
+| `wkva` | Tensor | 必选 | KVA投影权重。格式为ND/FRACTAL_NZ。 | MXFP8:float8_e4m3fn; HiF8:UINT8; HiF4:UINT8/INT8 | `MXFP8/HiF8 ND:(512+Dr,dim) NZ:(dim,512+Dr); HiF4 ND:(512+Dr,dim/2) NZ:(dim,(512+Dr)/2)` |
 | `wkb` | Tensor | 必选 | 每头Q-NoPE吸收权重，不参与Cache生成。格式为ND。 | BFLOAT16 | `(N,Dn,512)` |
-| `descale_x` | Tensor | 必选 | 激活反量化乘子。格式为ND。 | MXFP8:float8_e8m0fnu; HiF8:FLOAT32 | `MXFP8:(T,dim/32); HiF8:(1,)` |
-| `descale_wqa` | Tensor | 必选 | Wqa反量化乘子。MXFP8格式须与对应权重一致。HiF8使用ND。 | MXFP8:float8_e8m0fnu; HiF8:FLOAT32 | `MXFP8 ND:(q_lora,dim/64,2); MXFP8 NZ:(dim/64,q_lora,2); HiF8:(1,q_lora)` |
-| `descale_wqb` | Tensor | 必选 | Wqb反量化乘子。MXFP8格式须与对应权重一致。HiF8使用ND。 | MXFP8:float8_e8m0fnu; HiF8:FLOAT32 | `MXFP8 ND:(N*(Dn+Dr),q_lora/64,2); MXFP8 NZ:(q_lora/64,N*(Dn+Dr),2); HiF8:(1,N*(Dn+Dr))` |
-| `descale_wkva` | Tensor | 必选 | Wkva反量化乘子。MXFP8格式须与对应权重一致。HiF8使用ND。 | MXFP8:float8_e8m0fnu; HiF8:FLOAT32 | `MXFP8 ND:(512+Dr,dim/64,2); MXFP8 NZ:(dim/64,512+Dr,2); HiF8:(1,512+Dr)` |
+| `descale_x` | Tensor | 必选 | 激活反量化乘子。格式为ND。 | MXFP8:float8_e8m0fnu; HiF8:FLOAT32; HiF4:FLOAT32 | `MXFP8:(T,dim/32); HiF8:(1,); HiF4:(T,dim/64)` |
+| `descale_wqa` | Tensor | 必选 | Wqa反量化乘子。MXFP8和HiF4格式须与对应权重一致。HiF8使用ND。 | MXFP8:float8_e8m0fnu; HiF8:FLOAT32; HiF4:FLOAT32 | `MXFP8 ND:(q_lora,dim/64,2) NZ:(dim/64,q_lora,2); HiF8:(1,q_lora); HiF4 ND:(q_lora,dim/128,2) NZ:(dim/128,q_lora,2)` |
+| `descale_wqb` | Tensor | 必选 | Wqb反量化乘子。MXFP8和HiF4格式须与对应权重一致。HiF8使用ND。 | MXFP8:float8_e8m0fnu; HiF8:FLOAT32; HiF4:FLOAT32 | `MXFP8 ND:(N*(Dn+Dr),q_lora/64,2) NZ:(q_lora/64,N*(Dn+Dr),2); HiF8:(1,N*(Dn+Dr)); HiF4 ND:(N*(Dn+Dr),q_lora/128,2) NZ:(q_lora/128,N*(Dn+Dr),2)` |
+| `descale_wkva` | Tensor | 必选 | Wkva反量化乘子。MXFP8和HiF4格式须与对应权重一致。HiF8使用ND。 | MXFP8:float8_e8m0fnu; HiF8:FLOAT32; HiF4:FLOAT32 | `MXFP8 ND:(512+Dr,dim/64,2) NZ:(dim/64,512+Dr,2); HiF8:(1,512+Dr); HiF4 ND:(512+Dr,dim/128,2) NZ:(dim/128,512+Dr,2)` |
 | `norm_weight_qa` | Tensor | 必选 | QA均方根归一化的gamma。格式为ND。 | FLOAT32 | `(q_lora,)` |
 | `norm_weight_kva` | Tensor | 必选 | KV均方根归一化的gamma。格式为ND。 | FLOAT32 | `(512,)` |
 | `kv_cache` | Tensor | 必选 | 原地更新的KV/KR合并Cache；仅写入有效索引对应的槽位。格式为ND载体。`block_num`是Cache的总页数。第`p`页的起点相对于`kv_cache`的首元素偏移`p * kv_cache.stride(0)`个元素，包含页间间隙。 | qkv_quant_mode=0:BFLOAT16; qkv_quant_mode=1/2:float8_e4m3fn; qkv_quant_mode=3:UINT8 | `(block_num,block_size,1,Dcache)` |
@@ -122,14 +122,16 @@ cann_ops_transformer.quant_mla_prolog(
 
 T为token数，N为head数，block_num为Cache块数，block_size为每块容纳的token数。Dcache在qkv_quant_mode=1为512+2*Dr+16，其余为512+Dr。HiF8使用UINT8原始编码载体。
 
+HiF4的激活、权重和`qr`形状均为打包后的字节载体形状。ND权重沿K轴打包，NZ权重在同一K位置沿输出通道打包，激活及`qr`沿最后一维打包。每对值中的第一个值位于低4位。HiF4的`descale_x`、`descale_wqa`、`descale_wqb`、`descale_wkva`和`descale_qr`以FLOAT32按位存放32位scale字，读取时须保留原始位模式。
+
 ## 返回值说明
 
 | 返回项 | 参数类型 | 可选/必选 | 描述 | 数据类型 | 维度(shape) |
 | --- | --- | --- | --- | --- | --- |
 | q | Tensor | 必选 | Q-NoPE与Q-RoPE拼接，每头512+Dr个值。 | qkv_quant_mode=0/1:BFLOAT16; qkv_quant_mode=2:float8_e4m3fn; qkv_quant_mode=3:UINT8 | `(T,N,512+Dr)` |
 | descale_q | Tensor | 必选 | Q反量化乘子；qkv_quant_mode=2且T=0时返回形状为`(0,N,1)`的空Tensor。qkv_quant_mode=0/1，或qkv_quant_mode=3且T=0时，返回形状为`(0,)`的空Tensor。 | FLOAT32 | qkv_quant_mode=2:(T,N,1); qkv_quant_mode=3,T>0:(1,); otherwise:(0,) |
-| qr | Tensor | 必选 | 仅return_qr=True时填充，否则Shape为(0,)。 | MXFP8:float8_e4m3fn; HiF8:UINT8 | return_qr=True:(T,q_lora); otherwise:(0,) |
-| descale_qr | Tensor | 必选 | QR反量化乘子；未输出QR或HiF8空输入时为空。 | MXFP8:float8_e8m0fnu; HiF8:FLOAT32 | QR+MXFP8:(T,q_lora/32); QR+HiF8,T>0:(1,); otherwise:(0,) |
+| qr | Tensor | 必选 | 仅return_qr=True时填充，否则Shape为(0,)。 | MXFP8:float8_e4m3fn; HiF8:UINT8; HiF4:UINT8 | `return_qr=True:MXFP8/HiF8:(T,q_lora); HiF4:(T,q_lora/2); otherwise:(0,)` |
+| descale_qr | Tensor | 必选 | QR反量化乘子；未输出QR或HiF8空输入时为空。 | MXFP8:float8_e8m0fnu; HiF8:FLOAT32; HiF4:FLOAT32 | `QR+MXFP8:(T,q_lora/32); QR+HiF8,T>0:(1,); QR+HiF4:(T,q_lora/64); otherwise:(0,)` |
 
 ## 模式表
 
@@ -166,7 +168,7 @@ T为token数，N为head数，block_num为Cache块数，block_size为每块容纳
 - `norm_eps`转FLOAT32后须有限且大于0；`qr_scale/kvr_scale`须为有限FLOAT32，允许0和负数，均拒绝bool。qkv_quant_mode=2/3时，调用方须保证`quant_scale_kv`为有限值，允许0和负数。qkv_quant_mode=0/1时必须为None。算子只检查Tensor元数据。
 - `T=0`仍校验元信息，按接口返回空输出，不启动计算Kernel，Cache不变。qkv_quant_mode=0、2、3的Cache宽度为`512+Dr`，qkv_quant_mode=1为`512+2*Dr+16`。
 - 支持Decode/Prefill推理，原地更新`kv_cache`，不提供自动求导。输出和按阶段复用的临时空间由内部申请，无外部out/workspace参数；非空调用要求当前Stream具有有效MIX核资源。
-- MXFP8激活和权重的descale必须为E8M0，不支持UINT8。权重descale的格式须与对应权重一致。NZ descale须为独立分配的FRACTAL_NZ Tensor，storage offset为0，底层存储大小须与descale数据量一致。HiF8权重无论使用ND还是NZ，权重descale均为ND FLOAT32。
+- MXFP8激活和权重的descale必须为E8M0，不支持UINT8。MXFP8和HiF4权重descale的格式须与对应权重一致。NZ descale须为独立分配的FRACTAL_NZ Tensor，storage offset为0，底层存储大小须与descale数据量一致。HiF8权重无论使用ND还是NZ，权重descale均为ND FLOAT32；HiF4权重descale均为FLOAT32，按位存放32位scale字，须保留原始位模式。
 
 ## 确定性计算
 
