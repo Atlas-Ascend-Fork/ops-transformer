@@ -1287,28 +1287,32 @@ static std::vector<gert::TilingContextPara::TensorDescription> BuildW4A8TilingIn
     return inputs;
 }
 
-static bool ExecuteW4A8Tiling(TilingInfo& info, const char* socVersion, int64_t hiddenSize, int64_t intermediateHidden,
-                              uint32_t expertsPerRank, int64_t epWorldSize, int64_t topK, const std::string& activation,
-                              const std::vector<float>& activationParams, int64_t combineCommMode = 0,
-                              int64_t tokens = 8193)
+// One tiling context of MegaMoe on Atlas A2 for every weight dtype. `inputs` holds the weight tensors behind
+// the four common inputs and `inputGroups` the sizes of their lists (weights, scales and biases); the remaining
+// arguments are the same for the W4A8, the W8A8 and the BF16 weights.
+static bool ExecuteA2MegaMoeTiling(TilingInfo& info, const char* socVersion,
+                                   const std::vector<gert::TilingContextPara::TensorDescription>& inputs,
+                                   const std::vector<uint32_t>& inputGroups, int64_t hiddenSize,
+                                   uint32_t expertsPerRank, int64_t epWorldSize, int64_t topK,
+                                   const std::string& activation, const std::vector<float>& activationParams,
+                                   int64_t dispatchQuantMode, int64_t dispatchQuantOutDtype, int64_t combineCommMode,
+                                   int64_t tokens, int64_t cclBufferSize = 64LL * 1024 * 1024 * 1024)
 {
     struct MegaMoeCompileInfo {};
     MegaMoeCompileInfo compileInfo;
     const int64_t bs = tokens;
     constexpr uint64_t coreNum = 32;
     constexpr uint64_t ubSize = 196608;
-    constexpr int64_t kSufficientCclBuffer = 64LL * 1024 * 1024 * 1024;
-    auto inputs = BuildW4A8TilingInputs(bs, hiddenSize, intermediateHidden, expertsPerRank, topK);
     gert::TilingContextPara para(
         "MegaMoe", inputs,
         {{{{bs, hiddenSize}, {bs, hiddenSize}}, ge::DT_BF16, ge::FORMAT_ND},
          {{{expertsPerRank}, {expertsPerRank}}, ge::DT_INT32, ge::FORMAT_ND}},
         {{"moe_expert_num", Ops::Transformer::AnyValue::CreateFrom<int64_t>(expertsPerRank * epWorldSize)},
          {"ep_world_size", Ops::Transformer::AnyValue::CreateFrom<int64_t>(epWorldSize)},
-         {"ccl_buffer_size", Ops::Transformer::AnyValue::CreateFrom<int64_t>(kSufficientCclBuffer)},
+         {"ccl_buffer_size", Ops::Transformer::AnyValue::CreateFrom<int64_t>(cclBufferSize)},
          {"max_recv_token_num", Ops::Transformer::AnyValue::CreateFrom<int64_t>(bs * epWorldSize * topK)},
-         {"dispatch_quant_mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(2)},
-         {"dispatch_quant_out_dtype", Ops::Transformer::AnyValue::CreateFrom<int64_t>(2)},
+         {"dispatch_quant_mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(dispatchQuantMode)},
+         {"dispatch_quant_out_dtype", Ops::Transformer::AnyValue::CreateFrom<int64_t>(dispatchQuantOutDtype)},
          {"shared_expert_quant_out_dtype",
           Ops::Transformer::AnyValue::CreateFrom<int64_t>(static_cast<int64_t>(ge::DT_UNDEFINED))},
          {"combine_quant_mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
@@ -1326,14 +1330,24 @@ static bool ExecuteW4A8Tiling(TilingInfo& info, const char* socVersion, int64_t 
          {"rank_num_per_server", Ops::Transformer::AnyValue::CreateFrom<int64_t>(2)},
          {"topk_weights_type", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
          {"combine_comm_mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(combineCommMode)}},
-        {1, 1, 1, 1, expertsPerRank, expertsPerRank, expertsPerRank, expertsPerRank, expertsPerRank, expertsPerRank},
-        {1, 1}, &compileInfo, socVersion, coreNum, ubSize);
+        inputGroups, {1, 1}, &compileInfo, socVersion, coreNum, ubSize);
     Mc2Hcom::MockValues values{{"rankNum", epWorldSize}};
     auto& topology = Mc2Hcom::MC2HcomTopologyMocker::GetInstance();
     topology.SetValues(values);
     const bool success = ExecuteTiling(para, info);
     topology.Reset();
     return success;
+}
+
+static bool ExecuteW4A8Tiling(TilingInfo& info, const char* socVersion, int64_t hiddenSize, int64_t intermediateHidden,
+                              uint32_t expertsPerRank, int64_t epWorldSize, int64_t topK, const std::string& activation,
+                              const std::vector<float>& activationParams, int64_t combineCommMode = 0,
+                              int64_t tokens = 8193)
+{
+    return ExecuteA2MegaMoeTiling(
+        info, socVersion, BuildW4A8TilingInputs(tokens, hiddenSize, intermediateHidden, expertsPerRank, topK),
+        {1, 1, 1, 1, expertsPerRank, expertsPerRank, expertsPerRank, expertsPerRank, expertsPerRank, expertsPerRank},
+        hiddenSize, expertsPerRank, epWorldSize, topK, activation, activationParams, 2, 2, combineCommMode, tokens);
 }
 
 TEST_F(MegaMoeArch22TilingTest, IntermediateHiddenValidation)
@@ -1456,6 +1470,219 @@ TEST_F(MegaMoeArch22TilingTest, A2Hidden6144BatchedDispatch)
             const auto* data = reinterpret_cast<const MegaMoeA2A3TilingData*>(info.tilingData.get());
             EXPECT_FALSE(data->useBatchedDispatch);
         }
+    }
+}
+
+// W8A8 weights: int8 FRACTAL_NZ per expert with int64 scales and no bias (bias is only accepted for INT4 weights).
+static std::vector<gert::TilingContextPara::TensorDescription> BuildW8A8TilingInputs(int64_t bs, int64_t hiddenSize,
+                                                                                     int64_t intermediateHidden,
+                                                                                     uint32_t expertsPerRank,
+                                                                                     int64_t topK)
+{
+    const int64_t n = 2 * intermediateHidden;
+    using Tensor = gert::TilingContextPara::TensorDescription;
+    std::vector<Tensor> inputs{
+        {{{64}, {64}}, ge::DT_INT32, ge::FORMAT_ND},
+        {{{bs, hiddenSize}, {bs, hiddenSize}}, ge::DT_BF16, ge::FORMAT_ND},
+        {{{bs, topK}, {bs, topK}}, ge::DT_INT32, ge::FORMAT_ND},
+        {{{bs, topK}, {bs, topK}}, ge::DT_FLOAT, ge::FORMAT_ND},
+    };
+    inputs.insert(inputs.end(), expertsPerRank,
+                  Tensor{{{hiddenSize, n}, {hiddenSize, n}}, ge::DT_INT8, ge::FORMAT_FRACTAL_NZ});
+    inputs.insert(
+        inputs.end(), expertsPerRank,
+        Tensor{
+            {{intermediateHidden, hiddenSize}, {intermediateHidden, hiddenSize}}, ge::DT_INT8, ge::FORMAT_FRACTAL_NZ});
+    inputs.insert(inputs.end(), expertsPerRank, Tensor{{{n}, {n}}, ge::DT_UINT64, ge::FORMAT_ND});
+    inputs.insert(inputs.end(), expertsPerRank, Tensor{{{hiddenSize}, {hiddenSize}}, ge::DT_UINT64, ge::FORMAT_ND});
+    return inputs;
+}
+
+static bool ExecuteW8A8Tiling(TilingInfo& info, const char* socVersion, int64_t hiddenSize, int64_t intermediateHidden,
+                              uint32_t expertsPerRank, int64_t epWorldSize, int64_t topK, const std::string& activation,
+                              const std::vector<float>& activationParams, int64_t tokens = 8193,
+                              int64_t cclBufferSize = 64LL * 1024 * 1024 * 1024)
+{
+    return ExecuteA2MegaMoeTiling(
+        info, socVersion, BuildW8A8TilingInputs(tokens, hiddenSize, intermediateHidden, expertsPerRank, topK),
+        {1, 1, 1, 1, expertsPerRank, expertsPerRank, expertsPerRank, expertsPerRank, 0, 0}, hiddenSize, expertsPerRank,
+        epWorldSize, topK, activation, activationParams, 2, 2, 0, tokens, cclBufferSize);
+}
+
+// BF16 weights: one ND matrix per expert for each projection, followed by the empty placeholders of the weight
+// scales and the biases, in the order of the quantized inputs (scales 1 and 2, biases 1 and 2).
+static std::vector<gert::TilingContextPara::TensorDescription> BuildBf16TilingInputs(int64_t bs, int64_t hiddenSize,
+                                                                                     int64_t intermediateHidden,
+                                                                                     uint32_t expertsPerRank,
+                                                                                     int64_t topK)
+{
+    const int64_t n = 2 * intermediateHidden;
+    using Tensor = gert::TilingContextPara::TensorDescription;
+    std::vector<Tensor> inputs{
+        {{{64}, {64}}, ge::DT_INT32, ge::FORMAT_ND},
+        {{{bs, hiddenSize}, {bs, hiddenSize}}, ge::DT_BF16, ge::FORMAT_ND},
+        {{{bs, topK}, {bs, topK}}, ge::DT_INT32, ge::FORMAT_ND},
+        {{{bs, topK}, {bs, topK}}, ge::DT_FLOAT, ge::FORMAT_ND},
+    };
+    inputs.insert(inputs.end(), expertsPerRank, Tensor{{{hiddenSize, n}, {hiddenSize, n}}, ge::DT_BF16, ge::FORMAT_ND});
+    inputs.insert(
+        inputs.end(), expertsPerRank,
+        Tensor{{{intermediateHidden, hiddenSize}, {intermediateHidden, hiddenSize}}, ge::DT_BF16, ge::FORMAT_ND});
+    inputs.push_back(Tensor{{{0}, {0}}, ge::DT_UINT64, ge::FORMAT_ND}); // weight scales 1
+    inputs.push_back(Tensor{{{0}, {0}}, ge::DT_UINT64, ge::FORMAT_ND}); // weight scales 2
+    inputs.push_back(Tensor{{{0}, {0}}, ge::DT_FLOAT, ge::FORMAT_ND});  // biases 1
+    inputs.push_back(Tensor{{{0}, {0}}, ge::DT_FLOAT, ge::FORMAT_ND});  // biases 2
+    return inputs;
+}
+
+// BF16 weights travel as they are, so the dispatch has no quantization.
+static bool ExecuteA2Bf16Tiling(TilingInfo& info, const char* socVersion, int64_t hiddenSize,
+                                int64_t intermediateHidden, uint32_t expertsPerRank, int64_t epWorldSize, int64_t topK,
+                                int64_t tokens = 8193)
+{
+    return ExecuteA2MegaMoeTiling(
+        info, socVersion, BuildBf16TilingInputs(tokens, hiddenSize, intermediateHidden, expertsPerRank, topK),
+        {1, 1, 1, 1, expertsPerRank, expertsPerRank, 1, 1, 1, 1}, hiddenSize, expertsPerRank, epWorldSize, topK,
+        "swiglu", {}, 0, static_cast<int64_t>(ge::DT_UNDEFINED), 0, tokens);
+}
+
+// Hidden 4096 MoE shape on Atlas A2: hidden 4096, gate/up 4096, 256 experts, topK 6, EP8.
+TEST_F(MegaMoeArch22TilingTest, A2Hidden4096BatchedDispatch)
+{
+    using MegaMoeConfig::Platform;
+    EXPECT_TRUE(MegaMoeConfig::SupportsBatchedDispatch(Platform::A2, 4096, 4096, 256, 6, 8, true));
+    EXPECT_FALSE(MegaMoeConfig::SupportsBatchedDispatch(Platform::A2, 4096, 4096, 256, 6, 8, false));
+    EXPECT_FALSE(MegaMoeConfig::SupportsBatchedDispatch(Platform::A2, 4096, 4096, 256, 8, 8, true));
+    EXPECT_FALSE(MegaMoeConfig::SupportsBatchedDispatch(Platform::A2, 4096, 4096, 512, 6, 8, true));
+    EXPECT_FALSE(MegaMoeConfig::SupportsBatchedDispatch(Platform::A2, 4096, 2048, 256, 6, 8, true));
+    EXPECT_FALSE(MegaMoeConfig::SupportsBatchedDispatch(Platform::A2, 4096, 4096, 256, 6, 16, true));
+    EXPECT_FALSE(MegaMoeConfig::SupportsBatchedDispatch(Platform::A3, 4096, 4096, 256, 6, 8, true));
+
+    // The shape gate does not look at the weight dtype, so the tiling selects the batched dispatch for the exact
+    // shape with W8A8, W4A8 and BF16 weights alike. The workspace it reports is the standard-dispatch size that
+    // the batched layout has to fit into, so switching the dispatch with the rollback switch must not change the
+    // reported size for the same input.
+    enum class Weights : uint32_t {
+        W8A8,
+        W4A8,
+        BF16
+    };
+    const auto runTiling = [](Weights weights, TilingInfo& out, const std::vector<float>& params) {
+        switch (weights) {
+            case Weights::W8A8:
+                return ExecuteW8A8Tiling(out, "Ascend910B", 4096, 2048, 32, 8, 6, "swiglu", params);
+            case Weights::W4A8:
+                return ExecuteW4A8Tiling(out, "Ascend910B", 4096, 2048, 32, 8, 6, "swiglu", params);
+            case Weights::BF16:
+            default:
+                return ExecuteA2Bf16Tiling(out, "Ascend910B", 4096, 2048, 32, 8, 6);
+        }
+    };
+    const std::vector<float> params{std::numeric_limits<float>::max()};
+    for (const Weights weights : {Weights::W8A8, Weights::W4A8, Weights::BF16}) {
+        SCOPED_TRACE(static_cast<uint32_t>(weights));
+        ScopedEnv clearSwitch("MEGA_MOE_DISABLE_BATCHED_DISPATCH", "0");
+        TilingInfo info;
+        ASSERT_TRUE(runTiling(weights, info, params));
+        ASSERT_EQ(info.tilingDataSize, sizeof(MegaMoeA2A3TilingData));
+        const auto* data = reinterpret_cast<const MegaMoeA2A3TilingData*>(info.tilingData.get());
+        EXPECT_TRUE(data->useBatchedDispatch);
+        ASSERT_EQ(info.workspaceSizes.size(), 1U);
+        EXPECT_GT(info.workspaceSizes[0], 0U);
+        TilingInfo legacyInfo;
+        {
+            // The rollback switch keeps the legacy dispatch on the same build, whichever weights are used.
+            ScopedEnv disable("MEGA_MOE_DISABLE_BATCHED_DISPATCH", "1");
+            ASSERT_TRUE(runTiling(weights, legacyInfo, params));
+        }
+        ASSERT_EQ(legacyInfo.tilingDataSize, sizeof(MegaMoeA2A3TilingData));
+        const auto* legacyData = reinterpret_cast<const MegaMoeA2A3TilingData*>(legacyInfo.tilingData.get());
+        EXPECT_FALSE(legacyData->useBatchedDispatch);
+        ASSERT_EQ(legacyInfo.workspaceSizes.size(), 1U);
+        EXPECT_EQ(legacyInfo.workspaceSizes[0], info.workspaceSizes[0]);
+    }
+}
+
+// Hidden 4096 MoE shape on Atlas A2 with W8A8 weights: the batched sender chunk (8192 tokens) enlarges the A2
+// winOut A region over the legacy chunk (1024 tokens). A ccl_buffer_size that fits only the legacy chunk must
+// fall back to the legacy dispatch instead of failing tiling.
+TEST_F(MegaMoeArch22TilingTest, A2BatchedDispatchFallsBackToLegacyForSmallCclBuffer)
+{
+    const std::vector<float> params{std::numeric_limits<float>::max()};
+    constexpr int64_t kMaxCcl = 64LL * 1024 * 1024 * 1024;
+    ScopedEnv clearSwitch("MEGA_MOE_DISABLE_BATCHED_DISPATCH", "0");
+    auto run = [&params](int64_t ccl, TilingInfo& info) {
+        return ExecuteW8A8Tiling(info, "Ascend910B", 4096, 2048, 32, 8, 6, "swiglu", params, 8193, ccl);
+    };
+    auto useBatchedAt = [&run](int64_t ccl) {
+        TilingInfo info;
+        if (!run(ccl, info) || info.tilingDataSize != sizeof(MegaMoeA2A3TilingData) || info.tilingData == nullptr) {
+            return false;
+        }
+        return reinterpret_cast<const MegaMoeA2A3TilingData*>(info.tilingData.get())->useBatchedDispatch != 0U;
+    };
+    auto legacyTilingSucceeds = [&run](int64_t ccl) {
+        ScopedEnv disable("MEGA_MOE_DISABLE_BATCHED_DISPATCH", "1");
+        TilingInfo info;
+        return run(ccl, info) && info.tilingDataSize == sizeof(MegaMoeA2A3TilingData);
+    };
+    auto minCcl = [](auto ok) {
+        int64_t lo = 0;
+        int64_t hi = kMaxCcl;
+        while (lo < hi) {
+            const int64_t mid = lo + (hi - lo) / 2;
+            if (ok(mid)) {
+                hi = mid;
+            } else {
+                lo = mid + 1;
+            }
+        }
+        return lo;
+    };
+    const int64_t batchedMin = minCcl(useBatchedAt);
+    const int64_t legacyMin = minCcl(legacyTilingSucceeds);
+    ASSERT_LT(legacyMin, batchedMin);
+    {
+        // Between the two minima: the buffer is enough for the legacy chunk but not for the batched one, so the
+        // tiling succeeds with the legacy dispatch and the legacy workspace size.
+        TilingInfo fallbackInfo;
+        ASSERT_TRUE(run((legacyMin + batchedMin) / 2, fallbackInfo));
+        ASSERT_EQ(fallbackInfo.tilingDataSize, sizeof(MegaMoeA2A3TilingData));
+        EXPECT_FALSE(reinterpret_cast<const MegaMoeA2A3TilingData*>(fallbackInfo.tilingData.get())->useBatchedDispatch);
+        TilingInfo legacyInfo;
+        {
+            ScopedEnv disable("MEGA_MOE_DISABLE_BATCHED_DISPATCH", "1");
+            ASSERT_TRUE(run(legacyMin, legacyInfo));
+        }
+        ASSERT_EQ(fallbackInfo.workspaceSizes.size(), legacyInfo.workspaceSizes.size());
+        for (size_t i = 0; i < fallbackInfo.workspaceSizes.size(); ++i) {
+            EXPECT_EQ(fallbackInfo.workspaceSizes[i], legacyInfo.workspaceSizes[i]);
+        }
+    }
+    {
+        // At the batched minimum the batched dispatch is selected; one byte below the legacy minimum still
+        // fails tiling.
+        TilingInfo batchedInfo;
+        ASSERT_TRUE(run(batchedMin, batchedInfo));
+        ASSERT_EQ(batchedInfo.tilingDataSize, sizeof(MegaMoeA2A3TilingData));
+        EXPECT_TRUE(reinterpret_cast<const MegaMoeA2A3TilingData*>(batchedInfo.tilingData.get())->useBatchedDispatch);
+        TilingInfo tooSmall;
+        EXPECT_FALSE(run(legacyMin - 1, tooSmall));
+    }
+}
+
+// The rollback switch only applies to Atlas A2. Hidden 4096, gate/up 2048, 512 experts, topK 10, EP8 is admitted
+// by the Atlas A3 whitelist; the full tiling must keep the batched dispatch for both switch values.
+TEST_F(MegaMoeArch22TilingTest, A3BatchedDispatchIgnoresRollbackSwitch)
+{
+    const std::vector<float> params{std::numeric_limits<float>::max()};
+    for (const char* value : {"0", "1"}) {
+        SCOPED_TRACE(value);
+        ScopedEnv sw("MEGA_MOE_DISABLE_BATCHED_DISPATCH", value);
+        TilingInfo info;
+        ASSERT_TRUE(ExecuteW8A8Tiling(info, "Ascend910_93", 4096, 1024, 64, 8, 10, "swiglu", params));
+        ASSERT_EQ(info.tilingDataSize, sizeof(MegaMoeA2A3TilingData));
+        EXPECT_TRUE(reinterpret_cast<const MegaMoeA2A3TilingData*>(info.tilingData.get())->useBatchedDispatch);
     }
 }
 

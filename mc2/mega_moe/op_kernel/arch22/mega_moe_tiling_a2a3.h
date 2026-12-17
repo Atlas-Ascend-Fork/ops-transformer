@@ -88,12 +88,16 @@ MEGA_MOE_POLICY_HOST_DEVICE constexpr bool MatchesBatchedDispatchShape(Platform 
     // 192 KB UB as well.
     const bool a2Hidden6144E128TopK4 = platform == Platform::A2 && hiddenSize == 6144 && firstProjectionWidth == 6144 &&
                                        expertCount == 128 && topK == 4 && (epSize == 8 || epSize == 16);
-    return small || large || ds41W4A8A2 || a2Hidden6144E128TopK4;
+    // Hidden 4096 MoE shape on Atlas A2, single server: gate/up 4096, 256 routed experts, topK 6, EP8.
+    // The gate does not look at the weight dtype; the shape was verified with W8A8 weights.
+    const bool a2Hidden4096E256TopK6 = platform == Platform::A2 && hiddenSize == 4096 && firstProjectionWidth == 4096 &&
+                                       expertCount == 256 && topK == 6 && epSize == 8;
+    return small || large || ds41W4A8A2 || a2Hidden6144E128TopK4 || a2Hidden4096E256TopK6;
 }
 
-// Rollback switch of the Atlas A2 W4A8 batched dispatch: MEGA_MOE_DISABLE_BATCHED_DISPATCH=1 keeps the
+// Rollback switch of the Atlas A2 batched dispatch: MEGA_MOE_DISABLE_BATCHED_DISPATCH=1 keeps the
 // legacy (non-batched) dispatch on the same build. It is read on every tiling call and only matters for
-// the A2 + W4A8 shapes that the whitelist above admits to the batched dispatch.
+// the A2 shapes that the whitelist above admits to the batched dispatch.
 #ifndef __CCE__
 inline bool BatchedDispatchDisabledByEnv()
 {

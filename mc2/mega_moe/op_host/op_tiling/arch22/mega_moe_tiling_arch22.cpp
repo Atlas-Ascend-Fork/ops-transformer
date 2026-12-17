@@ -1842,17 +1842,17 @@ static ge::graphStatus MegaMoeA2A3CheckHcclBuffSize(const gert::TilingContext* c
     std::string socVersion = mc2tiling::GetSocVersion(context);
     bool isA3 = (socVersion == "Ascend910_93");
     bool useBatchedDispatch = CanUseBatchedDispatch(context, info, isA3 ? SOC_ASCEND910_93 : SOC_ASCEND910B);
-    // Rollback switch: MEGA_MOE_DISABLE_BATCHED_DISPATCH=1 keeps the legacy dispatch on this build (A2 W4A8 only).
-    if (useBatchedDispatch && !isA3 && isW4A8 && MegaMoeConfig::BatchedDispatchDisabledByEnv()) {
+    // Rollback switch: MEGA_MOE_DISABLE_BATCHED_DISPATCH=1 keeps the legacy dispatch on this build (any A2 shape).
+    if (useBatchedDispatch && !isA3 && MegaMoeConfig::BatchedDispatchDisabledByEnv()) {
         useBatchedDispatch = false;
     }
     info.useBatchedDispatch = useBatchedDispatch ? 1U : 0U;
     const bool useA3SplitWindows = isA3 && info.useBatchedDispatch;
     // A2 按内核的发送批长校验，A3 双窗口按独立的 2K 通信批长校验。
-    const int64_t permuteChunk = isA3 ? (useA3SplitWindows ? MegaMoeConfig::A3_COMM_CHUNK : MOE_PERMUTE_CHUNK) :
-                                        MegaMoeConfig::GetPermuteChunk(info.useBatchedDispatch != 0U);
-    // The dispatch policy is selected per call (MEGA_MOE_DISABLE_BATCHED_DISPATCH is read every time),
-    // so log it with the chunk it implies; the workspace and the window check below both follow them.
+    int64_t permuteChunk = isA3 ? (useA3SplitWindows ? MegaMoeConfig::A3_COMM_CHUNK : MOE_PERMUTE_CHUNK) :
+                                  MegaMoeConfig::GetPermuteChunk(info.useBatchedDispatch != 0U);
+    // The dispatch policy is selected per call (MEGA_MOE_DISABLE_BATCHED_DISPATCH is read every time), and the
+    // buffer check below can still fall back to the legacy chunk. Log the policy with the chunk it implies.
     OP_LOGD(nodeName, "useBatchedDispatch=%u permuteChunk=%ld", info.useBatchedDispatch, permuteChunk);
     if (useA3SplitWindows) {
         SetA3SplitWindowRecvBudget(info, socVersion, permuteChunk);
@@ -1861,6 +1861,23 @@ static ge::graphStatus MegaMoeA2A3CheckHcclBuffSize(const gert::TilingContext* c
     int64_t leastCclBufferSize = CalcLeastCclBufferSize(
         maxRecvTokenNum, h, epWorldSize, expertPerRank, isQuantRouting, isW4A8, isA3, static_cast<int64_t>(info.M),
         static_cast<int64_t>(info.topK), permuteChunk, useA3SplitWindows);
+    // A2 批量分发的发送批长更大，winOut 的 A 区随单 chunk token 数增大。通信缓冲区只够 legacy 批长时，
+    // 自动退回 legacy 分发，而不是让原先能满足 legacy 要求的配置在 tiling 阶段失败。
+    if (!isA3 && info.useBatchedDispatch != 0U && cclBufferSize < leastCclBufferSize) {
+        const int64_t legacyPermuteChunk = MegaMoeConfig::GetPermuteChunk(false);
+        const int64_t legacyLeastCclBufferSize = CalcLeastCclBufferSize(
+            maxRecvTokenNum, h, epWorldSize, expertPerRank, isQuantRouting, isW4A8, isA3, static_cast<int64_t>(info.M),
+            static_cast<int64_t>(info.topK), legacyPermuteChunk, useA3SplitWindows);
+        if (cclBufferSize >= legacyLeastCclBufferSize) {
+            OP_LOGI(K_INNER_DEBUG,
+                    "cclBufferSize=%ld fits legacy chunk %ld (%ld) but not batched chunk %ld (%ld); fall back to "
+                    "legacy dispatch",
+                    cclBufferSize, legacyPermuteChunk, legacyLeastCclBufferSize, permuteChunk, leastCclBufferSize);
+            info.useBatchedDispatch = 0U;
+            permuteChunk = legacyPermuteChunk;
+            leastCclBufferSize = legacyLeastCclBufferSize;
+        }
+    }
 
     if (isA3) {
         const int64_t compactIndexBufferSize = ConfigureA3CompactIndexWindow(info, cclBufferSize);

@@ -315,6 +315,9 @@ void selector() {
                (platform == Platform::A2));
         assert(MegaMoeConfig::SupportsBatchedDispatch(platform, 6144, 6144, 128, 4, 16, true) ==
                (platform == Platform::A2));
+        // The hidden 4096 shape is an Atlas A2 shape.
+        assert(MegaMoeConfig::SupportsBatchedDispatch(platform, 4096, 4096, 256, 6, 8, true) ==
+               (platform == Platform::A2));
     }
 }
 
