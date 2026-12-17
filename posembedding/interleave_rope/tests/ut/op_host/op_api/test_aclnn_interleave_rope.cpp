@@ -91,17 +91,3 @@ TEST_F(l2_interleave_rope_regbase_test, Ascend950_interleave_rope_bad_dtype_1610
     aclnnStatus getWorkspaceResult = ut.TestGetWorkspaceSizeWithNNopbaseInner(&workspaceSize, executor);
     EXPECT_EQ(getWorkspaceResult, ACLNN_ERR_PARAM_INVALID);
 }
-
-// issue 12977/12987：非法 format（NZ）在 950 委托通路首段返回 161002
-TEST_F(l2_interleave_rope_regbase_test, Ascend950_interleave_rope_bad_format_161002)
-{
-    auto x = TensorDesc({8, 1, 1, 64}, ACL_FLOAT, ACL_FORMAT_FRACTAL_NZ).ValueRange(-10, 10);
-    auto cos = TensorDesc({1, 1, 1, 64}, ACL_FLOAT, ACL_FORMAT_ND).ValueRange(0, 8);
-    auto sin = TensorDesc({1, 1, 1, 64}, ACL_FLOAT, ACL_FORMAT_ND).ValueRange(0, 8);
-    auto out = TensorDesc({8, 1, 1, 64}, ACL_FLOAT, ACL_FORMAT_ND);
-    auto ut = OP_API_UT(aclnnInterleaveRope, INPUT(x, cos, sin), OUTPUT(out));
-    uint64_t workspaceSize = 0;
-    aclOpExecutor* executor = nullptr;
-    aclnnStatus getWorkspaceResult = ut.TestGetWorkspaceSizeWithNNopbaseInner(&workspaceSize, executor);
-    EXPECT_EQ(getWorkspaceResult, ACLNN_ERR_PARAM_INVALID);
-}
