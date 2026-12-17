@@ -227,6 +227,17 @@
     <td>AI Core</td>
     <td>将 q2k 索引转为 k2q CSR。Host 按 Meta → Hist → RowPrefix → TilePrefix → Scatter 串行 launch。<br/>torch 接口见 cann_ops_transformer.k2q_csr。</td>
   </tr>
+  <tr>
+    <td>na3d_varlen</td>
+    <td><a href="./na3d_varlen/README.md">文档</a></td>
+    <td>√</td>
+    <td>√</td>
+    <td>×</td>
+    <td>×</td>
+    <td>×</td>
+    <td>AI Core</td>
+    <td>打包变长 3D 邻域注意力（Neighborhood Attention）前向；每个样本是独立的 (T,H,W) 网格，邻域为三轴窗口的笛卡尔积，窗口按 k_eff=min(k,L) 退化。<br/>支持 FP16/BF16，heads×dim 仅 4×64 / 8×128 / 16×128。<br/>aclnn 直调，示例与 pytest 见算子目录。</td>
+  </tr>
 </tbody>
 </table>
 
@@ -306,6 +317,10 @@ torch_ops_extension包为自定义算子提供了torch.ops的拓展接口，具�
   <tr>
     <td>stem_indexer</td>
     <td><a href="./stem_indexer/tests/pytest/README.md">示例</a></td>
+  </tr>
+  <tr>
+    <td>na3d_varlen</td>
+    <td><a href="./na3d_varlen/tests/pytest/README.md">示例</a></td>
   </tr>
 </tbody>
 </table>
