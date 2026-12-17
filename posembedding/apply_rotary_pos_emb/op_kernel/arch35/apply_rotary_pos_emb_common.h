@@ -496,11 +496,90 @@ __aicore__ inline void DeepSeekInterleaveModeVF(const LocalTensor<T>& sinTensor,
     }
 }
 
+#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 5162)
+template <typename T, bool IsBBoardcast>
+__aicore__ inline void BatchHalfAlignVFHalfFma(__ubuf__ T* in, __ubuf__ T* cos, __ubuf__ T* sin, __ubuf__ T* out,
+                                               uint16_t sLength, uint16_t bLength, uint16_t nLength, int64_t d,
+                                               int64_t dAlign, int64_t ubFactorS, int64_t ubFactorN)
+{
+    uint32_t dHalfSize = d / HALF_INTERLEAVE_COEF;
+    uint16_t dLoopCount = (dHalfSize + VL_FLOAT16_SIZE - 1) / VL_FLOAT16_SIZE;
+    uint32_t dHalfOffset = dAlign / HALF_INTERLEAVE_COEF;
+
+    int32_t bStepUb = ubFactorN * ubFactorS * dAlign;
+    int32_t nStepUb = ubFactorS * dAlign;
+
+    __VEC_SCOPE__
+    {
+        Reg::RegTensor<half> inPart1Reg;
+        Reg::RegTensor<half> inPart2Reg;
+        Reg::RegTensor<half> cosPart1Reg;
+        Reg::RegTensor<half> cosPart2Reg;
+        Reg::RegTensor<half> sinPart1Reg;
+        Reg::RegTensor<half> sinPart2Reg;
+        Reg::RegTensor<half> prodReg;
+        Reg::RegTensor<half> accReg;
+        Reg::MaskReg pregLoop;
+        __ubuf__ T *currInUb, *currOutUb, *currSinUb, *currCosUb;
+        for (uint16_t bIdx = 0; bIdx < bLength; bIdx++) {
+            for (uint16_t nIdx = 0; nIdx < nLength; nIdx++) {
+                for (uint16_t sIdx = 0; sIdx < sLength; sIdx++) {
+                    uint32_t count = dHalfSize;
+                    currInUb = in + bIdx * bStepUb + nIdx * nStepUb + sIdx * dAlign;
+                    currOutUb = out + bIdx * bStepUb + nIdx * nStepUb + sIdx * dAlign;
+                    if constexpr (IsBBoardcast) {
+                        currCosUb = cos + sIdx * dAlign;
+                        currSinUb = sin + sIdx * dAlign;
+                    } else {
+                        currCosUb = cos + bIdx * nStepUb + sIdx * dAlign;
+                        currSinUb = sin + bIdx * nStepUb + sIdx * dAlign;
+                    }
+                    for (uint16_t i = 0; i < dLoopCount; i++) {
+                        pregLoop = Reg::UpdateMask<half>(count);
+                        Reg::LoadAlign<half, Reg::LoadDist::DIST_NORM>(inPart1Reg, currInUb + i * VL_FLOAT16_SIZE);
+                        Reg::LoadAlign<half, Reg::LoadDist::DIST_NORM>(inPart2Reg,
+                                                                       currInUb + i * VL_FLOAT16_SIZE + dHalfOffset);
+                        Reg::LoadAlign<half, Reg::LoadDist::DIST_NORM>(cosPart1Reg, currCosUb + i * VL_FLOAT16_SIZE);
+                        Reg::LoadAlign<half, Reg::LoadDist::DIST_NORM>(cosPart2Reg,
+                                                                       currCosUb + i * VL_FLOAT16_SIZE + dHalfOffset);
+                        Reg::LoadAlign<half, Reg::LoadDist::DIST_NORM>(sinPart1Reg, currSinUb + i * VL_FLOAT16_SIZE);
+                        Reg::LoadAlign<half, Reg::LoadDist::DIST_NORM>(sinPart2Reg,
+                                                                       currSinUb + i * VL_FLOAT16_SIZE + dHalfOffset);
+
+                        // 计算：sin0 精确取负，两个乘积各舍入一次，再用加型 FMA 融合
+                        Reg::Neg(sinPart1Reg, sinPart1Reg, pregLoop);
+                        Mul(prodReg, inPart1Reg, sinPart2Reg, pregLoop);
+                        Mul(accReg, inPart2Reg, sinPart1Reg, pregLoop);
+                        Reg::MulDstAdd(inPart1Reg, cosPart1Reg, accReg, pregLoop);
+                        Reg::MulDstAdd(inPart2Reg, cosPart2Reg, prodReg, pregLoop);
+
+                        Reg::StoreAlign<half, Reg::StoreDist::DIST_NORM_B16>(currOutUb + i * VL_FLOAT16_SIZE,
+                                                                             inPart1Reg, pregLoop);
+                        Reg::StoreAlign<half, Reg::StoreDist::DIST_NORM_B16>(
+                            currOutUb + i * VL_FLOAT16_SIZE + dHalfOffset, inPart2Reg, pregLoop);
+                    }
+                }
+            }
+        }
+    }
+}
+#endif
+
 template <typename T, bool IsBBoardcast>
 __aicore__ inline void BatchHalfAlignVF(__ubuf__ T* in, __ubuf__ T* cos, __ubuf__ T* sin, __ubuf__ T* out,
                                         uint16_t sLength, uint16_t bLength, uint16_t nLength, int64_t d, int64_t dAlign,
                                         int64_t ubFactorS, int64_t ubFactorN)
 {
+#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 5162)
+    // [性能优化] 输入half时降低寄存器域精度，使用half原生FMA计算
+    if constexpr (IsSameType<T, half>::value) {
+        if ((d / HALF_INTERLEAVE_COEF) % static_cast<int64_t>(VL_FLOAT16_SIZE) == 0) {
+            BatchHalfAlignVFHalfFma<T, IsBBoardcast>(in, cos, sin, out, sLength, bLength, nLength, d, dAlign, ubFactorS,
+                                                     ubFactorN);
+            return;
+        }
+    }
+#endif
     uint32_t dHalfSize = d / HALF_INTERLEAVE_COEF;
     uint16_t dLoopCount = (dHalfSize + VL_FLOAT32_SIZE - 1) / VL_FLOAT32_SIZE;
     uint32_t dHalfOffset = dAlign / HALF_INTERLEAVE_COEF;
