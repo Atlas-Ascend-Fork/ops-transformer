@@ -91,8 +91,8 @@ inline void MoeEpExceptionImpl(aclrtExceptionInfo *args, void *userdata, const c
     }
 
     static constexpr std::array<const char *, MOE_EP_DUMP_REGION_COUNT> REGION_NAMES = {
-        "per_core_diag",       "count_notify",        "expert_count",
-        "dispatch_slot_state", "combine_token_state", "hybrid_scaleout_status"};
+        "per_core_diag",         "count_notify", "expert_count", "dispatch_slot_state", "combine_completion_state",
+        "hybrid_scaleout_status"};
     for (uint32_t regionIndex = 0U; regionIndex < MOE_EP_DUMP_REGION_COUNT; ++regionIndex) {
         const MoeEpDumpRegion &region = metadata.regions[regionIndex];
         if (region.size == 0UL) {

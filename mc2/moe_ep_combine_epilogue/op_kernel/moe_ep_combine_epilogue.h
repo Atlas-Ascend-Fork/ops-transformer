@@ -72,9 +72,11 @@ using namespace AscendC;
 static constexpr uint32_t WIN_ADDR_ALIGN = 512;
 constexpr uint64_t UB_ALIGN = 32UL;
 constexpr uint32_t STATE_OFFSET = 32U;
-constexpr uint64_t ALIGNED_LEN_256 = 256UL;
 static constexpr uint32_t MAX_BUFFERNUM = 8U;
 static constexpr uint32_t MIN_BUFFERNUM = 1U;
+// Bound both index buffers while leaving room for FP32, wait/metadata buffers and at least one queue group.
+static constexpr uint32_t INDEX_BUFFER_BYTES = 48U * 1024U;
+static constexpr uint32_t DIAG_RUN_POS_COUNT = 3U;
 static constexpr uint32_t RECV_META_FIELDS = 5U;
 static constexpr uint32_t META_TOKEN_IDX_OFFSET = 1U;
 static constexpr uint32_t META_TOPK_IDX_OFFSET = 2U;
@@ -97,13 +99,13 @@ private:
                                        uint32_t &endTokenId, uint32_t &tokenPerAivNum);
     __aicore__ inline void BuffInit();
     __aicore__ inline uint32_t GetCompletionChannelCount();
+    __aicore__ inline void LoadMetadataBatch(uint32_t tokenStart, uint32_t tokenCount);
     __aicore__ inline void LoadTopkIds();
-    __aicore__ inline void MaskCheck();
     __aicore__ inline bool WaitDispatch(uint32_t completionChannelCount);
     __aicore__ inline void ClearCompletionFlags();
     __aicore__ inline void BuildLocalRecvIndex();
     __aicore__ inline void ProcessTopKToken(uint32_t tokenIndex);
-    __aicore__ inline uint32_t CalcBufferNum();
+    __aicore__ inline uint32_t CalcBufferNum(int64_t remainUbSize);
     __aicore__ inline void RecvPhaseReduce();
     __aicore__ inline GM_ADDR GetUrmaWinAddrByRankId(uint32_t rankId, uint64_t offset)
     {
@@ -123,7 +125,6 @@ private:
     uint32_t rankId_{0};
     uint32_t epWorldSize_{0};
     uint32_t combineChannelCount_{1};
-    uint32_t numMaxTokensPerRank_{0};
     uint32_t numTokens_{0};
     uint32_t topK_{0};
     uint32_t axisH_{0};
@@ -142,9 +143,10 @@ private:
     uint32_t tStart_{0};
     uint32_t tEnd_{0};
     uint32_t tPerCore_{0};
-    uint32_t maskTokenNum_{0};
-    uint32_t bsKCastCnt_{0};
-    uint32_t activeMaskAlignSize_{0};
+    uint32_t tokensPerBatch_{0};
+    uint32_t batchStart_{0};
+    uint32_t batchTokenCount_{0};
+    uint32_t topkElemCount_{0};
 
     GlobalTensor<XType> xGm_;
     GlobalTensor<int32_t> recvSrcMetadataGm_;
@@ -158,9 +160,6 @@ private:
     LocalTensor<float> ubTmpFp32_;
     LocalTensor<int32_t> topkIdsTensor_;
     LocalTensor<int32_t> localRecvIdxTensor_;
-    LocalTensor<bool> maskGenerateTensor_;
-    LocalTensor<bool> maskStrideTensor_;
-    LocalTensor<half> tokenTargetTensor_;
 
     TQue<QuePosition::VECIN, 1> xInQue_;
     TQue<QuePosition::VECOUT, 1> xOutQue_;
@@ -169,18 +168,12 @@ private:
     TBuf<QuePosition::VECIN> ubTmpFp32Buf_;
     TBuf<> stateBuf_;
     TBuf<> waitSumBuf_;
-    TBuf<> ubBeginBuf_;
-    TBuf<> ubEndBuf_;
     TBuf<> rankOffsetsBuf_;
     TBuf<> metadataBuf_;
     TBuf<> localRecvIdxBuf_;
     LocalTensor<int32_t> rankOffsetsTensor_;
 
     TBuf<> topkIdsBuf_;
-    TBuf<> compareBuf_;
-    TBuf<> rowTmpFloatBuf_;
-    TBuf<> tokenBuf_;
-    TBuf<> tokenTargetTBuf_;
 
     DataCopyPadParams padParams_{false, 0, 0, 0};
     DataCopyParams weightCopyParams_{1U, static_cast<uint16_t>(sizeof(float)), 0U, 0U};
@@ -196,20 +189,17 @@ __aicore__ inline void MoeEpCombineEpilogue<TemplateMoeEpCombineEpilogueTypeFunc
     const MoeEpCombineEpilogueInfo *tilingData)
 {
     tpipe_ = pipe;
-    // UB 起始标记
-    tpipe_->InitBuffer(ubBeginBuf_, UB_ALIGN);
     tilingData_ = tilingData;
     (void)workspace;
     aivId_ = GetBlockIdx();
     epWorldSize_ = tilingData_->cfg.epWorldSize;
-    numMaxTokensPerRank_ = tilingData_->cfg.numMaxTokensPerRank;
     numTokens_ = tilingData_->cfg.numTokens;
     topK_ = tilingData_->cfg.topK;
     axisH_ = tilingData_->cfg.hidden;
     aivNum_ = tilingData->aivNum;
     recvCapacity_ = tilingData->recvCapacity;
     hAlignSize_ = Ceil(axisH_ * sizeof(XType), UB_ALIGN) * UB_ALIGN;
-    xCopyParams_ = {1U, static_cast<uint16_t>(hAlignSize_), 0U, 0U};
+    xCopyParams_ = {1U, static_cast<uint16_t>(axisH_ * sizeof(XType)), 0U, 0U};
     mc2Context_ = reinterpret_cast<__gm__ Mc2Aclnn::MoeCommContext *>(context);
     rankId_ = mc2Context_->epRankId;
     combineChannelCount_ = mc2Context_->channelsPerRank;
@@ -264,37 +254,26 @@ template <TemplateMoeEpCombineEpilogueTypeClass>
 __aicore__ inline void MoeEpCombineEpilogue<TemplateMoeEpCombineEpilogueTypeFunc>::BuffInit()
 {
     SplitToCore(numTokens_, aivNum_, tStart_, tEnd_, tPerCore_);
-    if (tStart_ < numTokens_) {
-        maskTokenNum_ = tPerCore_ * topK_;
-        uint32_t bsKInt32Align = Ceil(maskTokenNum_ * sizeof(int32_t), UB_ALIGN) * UB_ALIGN;
-        uint32_t bsKFloatAlign = Ceil(maskTokenNum_ * sizeof(float), UB_ALIGN) * UB_ALIGN;
-        uint32_t bsKHalfAlign = Ceil(maskTokenNum_ * sizeof(half), UB_ALIGN) * UB_ALIGN;
-        uint32_t bsHalfAlign = Ceil(tPerCore_ * sizeof(half), UB_ALIGN) * UB_ALIGN;
-
-        bsKCastCnt_ = Ceil(maskTokenNum_ * sizeof(int32_t), ALIGNED_LEN_256) * ALIGNED_LEN_256;
-        activeMaskAlignSize_ = tPerCore_ * Ceil(topK_ * sizeof(bool), UB_ALIGN) * UB_ALIGN * sizeof(half);
-        bsKInt32Align = (bsKInt32Align > bsKCastCnt_ ? bsKInt32Align : bsKCastCnt_);
-        bsKHalfAlign = (bsKHalfAlign > activeMaskAlignSize_ ? bsKHalfAlign : activeMaskAlignSize_);
-        bsKFloatAlign = (bsKFloatAlign > bsKCastCnt_ ? bsKFloatAlign : bsKCastCnt_);
-        bsKFloatAlign = (bsKFloatAlign > activeMaskAlignSize_ ? bsKFloatAlign : activeMaskAlignSize_);
-
-        tpipe_->InitBuffer(tokenTargetTBuf_, bsHalfAlign);
-        tpipe_->InitBuffer(topkIdsBuf_, bsKInt32Align);
-        tpipe_->InitBuffer(compareBuf_, bsKInt32Align);
-        tpipe_->InitBuffer(rowTmpFloatBuf_, bsKFloatAlign);
-        tpipe_->InitBuffer(tokenBuf_, bsKHalfAlign);
-        tpipe_->InitBuffer(localRecvIdxBuf_, bsKInt32Align);
-        topkIdsTensor_ = topkIdsBuf_.Get<int32_t>();
-        localRecvIdxTensor_ = localRecvIdxBuf_.Get<int32_t>();
-        uint32_t ubFp32Bytes = Ceil(axisH_ * sizeof(float), UB_ALIGN) * UB_ALIGN;
-        tpipe_->InitBuffer(ubAccFp32Buf_, ubFp32Bytes);
-        tpipe_->InitBuffer(ubTmpFp32Buf_, ubFp32Bytes);
-        ubAccFp32_ = ubAccFp32Buf_.Get<float>();
-        ubTmpFp32_ = ubTmpFp32Buf_.Get<float>();
+    // Include Init's record buffer and all three markers, including the future OUTPUT_DONE allocation.
+    int64_t remainUbSize = static_cast<int64_t>(tilingData_->totalUbSize) -
+                           static_cast<int64_t>(MOE_EP_CORE_DIAG_RECORD_BYTES + DIAG_RUN_POS_COUNT * UB_ALIGN);
+    uint64_t waitStatusBytes =
+        aivId_ == aivNum_ - 1U ? static_cast<uint64_t>(epWorldSize_) * combineChannelCount_ * STATE_OFFSET : 0UL;
+    uint64_t ubFp32Bytes = Ceil(static_cast<uint64_t>(axisH_) * sizeof(float), UB_ALIGN) * UB_ALIGN;
+    uint64_t tmpBytes = ubFp32Bytes > waitStatusBytes ? ubFp32Bytes : waitStatusBytes;
+    tmpBytes = tmpBytes > WIN_ADDR_ALIGN ? tmpBytes : WIN_ADDR_ALIGN;
+    // WaitDispatch and token reduction run in separate phases and share this explicitly budgeted scratch.
+    tpipe_->InitBuffer(ubTmpFp32Buf_, static_cast<uint32_t>(tmpBytes));
+    remainUbSize -= static_cast<int64_t>(tmpBytes);
+    if (aivId_ == aivNum_ - 1U) {
+        tpipe_->InitBuffer(stateBuf_, static_cast<uint32_t>(waitStatusBytes));
+        tpipe_->InitBuffer(waitSumBuf_, UB_ALIGN);
+        remainUbSize -= static_cast<int64_t>(waitStatusBytes + UB_ALIGN);
     }
 
-    uint32_t rankOffsetsBytes = Ceil(static_cast<uint64_t>(epWorldSize_ + 1U) * sizeof(int32_t), UB_ALIGN) * UB_ALIGN;
-    tpipe_->InitBuffer(rankOffsetsBuf_, rankOffsetsBytes);
+    uint64_t rankOffsetsBytes = Ceil((static_cast<uint64_t>(epWorldSize_) + 1U) * sizeof(int32_t), UB_ALIGN) * UB_ALIGN;
+    tpipe_->InitBuffer(rankOffsetsBuf_, static_cast<uint32_t>(rankOffsetsBytes));
+    remainUbSize -= static_cast<int64_t>(rankOffsetsBytes);
     rankOffsetsTensor_ = rankOffsetsBuf_.Get<int32_t>();
     DataCopyExtParams rankOffsetsCopyParams{1U, static_cast<uint32_t>((epWorldSize_ + 1U) * sizeof(int32_t)), 0U, 0U,
                                             0U};
@@ -313,9 +292,33 @@ __aicore__ inline void MoeEpCombineEpilogue<TemplateMoeEpCombineEpilogueTypeFunc
 
     metadataChunkTokens_ = actualA_ < META_CHUNK_TOKEN_MAX ? static_cast<uint32_t>(actualA_) : META_CHUNK_TOKEN_MAX;
     metadataChunkTokens_ = metadataChunkTokens_ == 0U ? 1U : metadataChunkTokens_;
-    uint32_t metadataChunkBytes =
+    uint64_t metadataChunkBytes =
         Ceil(static_cast<uint64_t>(metadataChunkTokens_) * RECV_META_FIELDS * sizeof(int32_t), UB_ALIGN) * UB_ALIGN;
-    tpipe_->InitBuffer(metadataBuf_, metadataChunkBytes);
+    tpipe_->InitBuffer(metadataBuf_, static_cast<uint32_t>(metadataChunkBytes));
+    remainUbSize -= static_cast<int64_t>(metadataChunkBytes);
+
+    if (tPerCore_ == 0U) {
+        return;
+    }
+
+    uint32_t maxTokensPerBatch = INDEX_BUFFER_BYTES / (topK_ * sizeof(int32_t));
+    tokensPerBatch_ = tPerCore_ < maxTokensPerBatch ? tPerCore_ : maxTokensPerBatch;
+    uint64_t topkBytes = Ceil(static_cast<uint64_t>(tokensPerBatch_) * topK_ * sizeof(int32_t), UB_ALIGN) * UB_ALIGN;
+    tpipe_->InitBuffer(topkIdsBuf_, static_cast<uint32_t>(topkBytes));
+    tpipe_->InitBuffer(localRecvIdxBuf_, static_cast<uint32_t>(topkBytes));
+    tpipe_->InitBuffer(ubAccFp32Buf_, static_cast<uint32_t>(ubFp32Bytes));
+    remainUbSize -= static_cast<int64_t>(2UL * topkBytes + ubFp32Bytes);
+    topkIdsTensor_ = topkIdsBuf_.Get<int32_t>();
+    localRecvIdxTensor_ = localRecvIdxBuf_.Get<int32_t>();
+    ubAccFp32_ = ubAccFp32Buf_.Get<float>();
+    ubTmpFp32_ = ubTmpFp32Buf_.Get<float>();
+
+    uint32_t bufferNum = CalcBufferNum(remainUbSize);
+    tpipe_->InitBuffer(xInQue_, bufferNum, hAlignSize_);
+    tpipe_->InitBuffer(xOutQue_, bufferNum, hAlignSize_);
+    if constexpr (HasTopkWeight == 1) {
+        tpipe_->InitBuffer(weightQue_, bufferNum, UB_ALIGN);
+    }
 }
 
 template <TemplateMoeEpCombineEpilogueTypeClass>
@@ -337,8 +340,7 @@ template <TemplateMoeEpCombineEpilogueTypeClass>
 __aicore__ inline bool MoeEpCombineEpilogue<TemplateMoeEpCombineEpilogueTypeFunc>::WaitDispatch(
     uint32_t completionChannelCount)
 {
-    uint64_t flagOffset = static_cast<uint64_t>(numMaxTokensPerRank_) * topK_ * WIN_ADDR_ALIGN;
-    GM_ADDR stateGM = GetUrmaStateAddrByRankId(rankId_, combineStateWinOffset_) + flagOffset;
+    GM_ADDR stateGM = GetUrmaStateAddrByRankId(rankId_, combineStateWinOffset_);
     LocalTensor<uint32_t> stateTensor = stateBuf_.Get<uint32_t>();
     LocalTensor<uint32_t> waitSum = waitSumBuf_.Get<uint32_t>();
 
@@ -350,7 +352,8 @@ __aicore__ inline bool MoeEpCombineEpilogue<TemplateMoeEpCombineEpilogueTypeFunc
     DataCopy(stateTensor, stateGMTensor, params);
     SyncFunc<AscendC::HardEvent::MTE2_V>();
     uint32_t shape[] = {totalFlagCount, UB_ALIGN / sizeof(uint32_t)};
-    ReduceSum<uint32_t, AscendC::Pattern::Reduce::RA, false>(waitSum, stateTensor, shape, true);
+    LocalTensor<uint8_t> sharedTmp = ubTmpFp32Buf_.Get<uint8_t>();
+    ReduceSum<uint32_t, AscendC::Pattern::Reduce::RA, false>(waitSum, stateTensor, sharedTmp, shape, true);
     SyncFunc<AscendC::HardEvent::V_S>();
     uint32_t expectedFlagSum = epWorldSize_ * completionChannelCount;
     return waitSum.GetValue(0) == expectedFlagSum;
@@ -359,47 +362,17 @@ __aicore__ inline bool MoeEpCombineEpilogue<TemplateMoeEpCombineEpilogueTypeFunc
 template <TemplateMoeEpCombineEpilogueTypeClass>
 __aicore__ inline void MoeEpCombineEpilogue<TemplateMoeEpCombineEpilogueTypeFunc>::LoadTopkIds()
 {
-    if (tStart_ >= numTokens_) {
-        return;
-    }
-    // Keep the complete expert-id slice in UB. The reduce loop must not issue scalar reads from topkIdx GM.
-    DataCopyExtParams topkIdsCntParams = {1U, static_cast<uint32_t>(maskTokenNum_ * sizeof(int32_t)), 0U, 0U, 0U};
+    DataCopyExtParams topkIdsCntParams = {1U, static_cast<uint32_t>(topkElemCount_ * sizeof(int32_t)), 0U, 0U, 0U};
     DataCopyPadExtParams<int32_t> topkIdsCntCopyPadParams{false, 0U, 0U, 0U};
-    DataCopyPad(topkIdsTensor_, topkIdxGm_[tStart_ * topK_], topkIdsCntParams, topkIdsCntCopyPadParams);
+    uint64_t gmOffset = static_cast<uint64_t>(batchStart_) * topK_;
+    DataCopyPad(topkIdsTensor_, topkIdxGm_[gmOffset], topkIdsCntParams, topkIdsCntCopyPadParams);
     SyncFunc<AscendC::HardEvent::MTE2_S>();
-}
-
-template <TemplateMoeEpCombineEpilogueTypeClass>
-__aicore__ inline void MoeEpCombineEpilogue<TemplateMoeEpCombineEpilogueTypeFunc>::MaskCheck()
-{
-    if (tStart_ >= numTokens_) {
-        return;
-    }
-    LocalTensor<half> maskCalcTensor = tokenBuf_.Get<half>();
-    LocalTensor<float> topkIdsFloatTensor = rowTmpFloatBuf_.Get<float>();
-    LocalTensor<uint8_t> maskTensor = compareBuf_.Get<uint8_t>();
-    LocalTensor<half> maskCalcSelectedTensor = rowTmpFloatBuf_.Get<half>();
-    maskGenerateTensor_ = compareBuf_.Get<bool>();
-    LocalTensor<half> tempTensor = rowTmpFloatBuf_.Get<half>();
-    maskStrideTensor_ = tokenBuf_.Get<bool>();
-    tokenTargetTensor_ = tokenTargetTBuf_.Get<half>();
-
-    Duplicate<half>(maskCalcTensor, static_cast<half>(1),
-                    Ceil(maskTokenNum_ * sizeof(half), UB_ALIGN) * UB_ALIGN / sizeof(half));
-    uint32_t calcCnt = bsKCastCnt_ / sizeof(int32_t);
-    Cast(topkIdsFloatTensor, topkIdsTensor_, RoundMode::CAST_NONE, calcCnt);
-    CompareScalar(maskTensor, topkIdsFloatTensor, static_cast<float>(0), AscendC::CMPMODE::GE, calcCnt);
-    Select(maskCalcSelectedTensor, maskTensor, maskCalcTensor, static_cast<half>(0), SELMODE::VSEL_TENSOR_SCALAR_MODE,
-           calcCnt);
-    Cast(maskGenerateTensor_.ReinterpretCast<uint8_t>(), maskCalcSelectedTensor, RoundMode::CAST_NONE, calcCnt);
-    SyncFunc<AscendC::HardEvent::V_S>();
 }
 
 template <TemplateMoeEpCombineEpilogueTypeClass>
 __aicore__ inline void MoeEpCombineEpilogue<TemplateMoeEpCombineEpilogueTypeFunc>::ClearCompletionFlags()
 {
-    uint64_t flagOffset = static_cast<uint64_t>(numMaxTokensPerRank_) * topK_ * WIN_ADDR_ALIGN;
-    GM_ADDR stateGM = GetUrmaStateAddrByRankId(rankId_, combineStateWinOffset_) + flagOffset;
+    GM_ADDR stateGM = GetUrmaStateAddrByRankId(rankId_, combineStateWinOffset_);
     LocalTensor<uint32_t> stateTensor = stateBuf_.Get<uint32_t>();
     uint32_t totalFlagCount = epWorldSize_ * combineChannelCount_;
     SyncFunc<AscendC::HardEvent::S_V>();
@@ -417,17 +390,16 @@ __aicore__ inline void MoeEpCombineEpilogue<TemplateMoeEpCombineEpilogueTypeFunc
 template <TemplateMoeEpCombineEpilogueTypeClass>
 __aicore__ inline void MoeEpCombineEpilogue<TemplateMoeEpCombineEpilogueTypeFunc>::BuildLocalRecvIndex()
 {
-    if (tStart_ >= numTokens_) {
-        return;
-    }
-    Duplicate<int32_t>(localRecvIdxTensor_, -1, maskTokenNum_);
+    // Scalar lookups from the previous batch must finish before the vector reset.
+    SyncFunc<AscendC::HardEvent::S_V>();
+    Duplicate<int32_t>(localRecvIdxTensor_, -1, topkElemCount_);
     SyncFunc<AscendC::HardEvent::V_S>();
     if (localMetadataBegin_ >= localMetadataEnd_) {
         return;
     }
 
-    // Metadata is ordered by recvXIdx rather than destination token. Scan it once and build the lookup for this
-    // AIV's disjoint output-token range instead of rescanning the whole local-rank interval for every token.
+    // Metadata is ordered by recvXIdx, so each batch scans the complete local-rank interval in the original order.
+    uint32_t batchEnd = batchStart_ + batchTokenCount_;
     constexpr uint32_t metaBytesPerToken = RECV_META_FIELDS * sizeof(int32_t);
     LocalTensor<int32_t> metadataLocal = metadataBuf_.Get<int32_t>();
     DataCopyPadExtParams<int32_t> metadataPadParams{false, 0U, 0U, 0U};
@@ -442,7 +414,8 @@ __aicore__ inline void MoeEpCombineEpilogue<TemplateMoeEpCombineEpilogueTypeFunc
         for (uint32_t i = 0U; i < chunkCount; ++i) {
             uint32_t metaOffset = i * RECV_META_FIELDS;
             int32_t srcTokenIdx = metadataLocal.GetValue(metaOffset + META_TOKEN_IDX_OFFSET);
-            if (srcTokenIdx < static_cast<int32_t>(tStart_) || srcTokenIdx >= static_cast<int32_t>(tEnd_)) {
+            if (srcTokenIdx < 0 || static_cast<uint32_t>(srcTokenIdx) < batchStart_ ||
+                static_cast<uint32_t>(srcTokenIdx) >= batchEnd) {
                 continue;
             }
             int32_t srcTopKIdx = metadataLocal.GetValue(metaOffset + META_TOPK_IDX_OFFSET);
@@ -453,11 +426,25 @@ __aicore__ inline void MoeEpCombineEpilogue<TemplateMoeEpCombineEpilogueTypeFunc
             }
 
             uint32_t lookupIndex =
-                (static_cast<uint32_t>(srcTokenIdx) - tStart_) * topK_ + static_cast<uint32_t>(srcTopKIdx);
+                (static_cast<uint32_t>(srcTokenIdx) - batchStart_) * topK_ + static_cast<uint32_t>(srcTopKIdx);
             localRecvIdxTensor_.SetValue(lookupIndex, recvXIdx);
         }
         SyncFunc<AscendC::HardEvent::S_MTE2>();
     }
+}
+
+template <TemplateMoeEpCombineEpilogueTypeClass>
+__aicore__ inline void MoeEpCombineEpilogue<TemplateMoeEpCombineEpilogueTypeFunc>::LoadMetadataBatch(
+    uint32_t tokenStart, uint32_t tokenCount)
+{
+    if (tokenCount == 0U) {
+        return;
+    }
+    batchStart_ = tokenStart;
+    batchTokenCount_ = tokenCount;
+    topkElemCount_ = tokenCount * topK_;
+    LoadTopkIds();
+    BuildLocalRecvIndex();
 }
 
 template <TemplateMoeEpCombineEpilogueTypeClass>
@@ -468,12 +455,11 @@ __aicore__ inline void MoeEpCombineEpilogue<TemplateMoeEpCombineEpilogueTypeFunc
     uint32_t localExpertEnd = localExpertBegin + tilingData_->cfg.numLocalExperts;
     for (uint32_t topkId = 0U; topkId < topK_; topkId++) {
         uint64_t slotOffset = (static_cast<uint64_t>(tokenIndex) * topK_ + topkId) * tilingData_->cfg.perSlotBytes;
-        uint32_t lookupIndex = (tokenIndex - tStart_) * topK_ + topkId;
-        bool maskExpertFlag = maskGenerateTensor_.GetValue(lookupIndex);
-        if (!maskExpertFlag) {
+        uint32_t lookupIndex = (tokenIndex - batchStart_) * topK_ + topkId;
+        int32_t expertId = topkIdsTensor_.GetValue(lookupIndex);
+        if (expertId < 0) {
             continue;
         }
-        int32_t expertId = topkIdsTensor_.GetValue(lookupIndex);
         int32_t localRecvXIdx = localRecvIdxTensor_.GetValue(lookupIndex);
         if (localRecvXIdx < 0 && expertId >= static_cast<int32_t>(localExpertBegin) &&
             expertId < static_cast<int32_t>(localExpertEnd)) {
@@ -506,7 +492,8 @@ __aicore__ inline void MoeEpCombineEpilogue<TemplateMoeEpCombineEpilogueTypeFunc
             }
             weightQue_.EnQue(weightLocal);
             LocalTensor<float> weightOut = weightQue_.DeQue<float>();
-            DataCopyPad(combinedTopkWeightsGm_[tokenIndex * topK_ + topkId], weightOut, weightCopyParams_);
+            DataCopyPad(combinedTopkWeightsGm_[static_cast<uint64_t>(tokenIndex) * topK_ + topkId], weightOut,
+                        weightCopyParams_);
             weightQue_.FreeTensor(weightOut);
         }
     }
@@ -516,14 +503,9 @@ __aicore__ inline void MoeEpCombineEpilogue<TemplateMoeEpCombineEpilogueTypeFunc
 }
 
 template <TemplateMoeEpCombineEpilogueTypeClass>
-__aicore__ inline uint32_t MoeEpCombineEpilogue<TemplateMoeEpCombineEpilogueTypeFunc>::CalcBufferNum()
+__aicore__ inline uint32_t MoeEpCombineEpilogue<TemplateMoeEpCombineEpilogueTypeFunc>::CalcBufferNum(
+    int64_t remainUbSize)
 {
-    tpipe_->InitBuffer(ubEndBuf_, UB_ALIGN);
-    uint64_t beginUbAddr = (ubBeginBuf_.Get<uint8_t>()).GetPhyAddr();
-    uint64_t endUbAddr = (ubEndBuf_.Get<uint8_t>()).GetPhyAddr();
-    // 有符号中间量防无符号下溢：已分配 >= totalUbSize（如 tiling 与实际 UB 容量不符）时
-    int64_t remainUbSize =
-        static_cast<int64_t>(tilingData_->totalUbSize) - static_cast<int64_t>(endUbAddr - beginUbAddr + UB_ALIGN);
     int64_t perNumBytes = static_cast<int64_t>(2UL * hAlignSize_);
     if constexpr (HasTopkWeight == 1) {
         perNumBytes += UB_ALIGN;
@@ -539,13 +521,7 @@ template <TemplateMoeEpCombineEpilogueTypeClass>
 __aicore__ inline void MoeEpCombineEpilogue<TemplateMoeEpCombineEpilogueTypeFunc>::RecvPhaseReduce()
 {
     uint32_t completionChannelCount = GetCompletionChannelCount();
-    uint32_t totalFlagCount = epWorldSize_ * combineChannelCount_;
-    uint32_t flagBufferBytes = totalFlagCount * STATE_OFFSET;
-    tpipe_->InitBuffer(stateBuf_, flagBufferBytes);
-    tpipe_->InitBuffer(waitSumBuf_, UB_ALIGN);
-    BuildLocalRecvIndex();
-
-    if (aivId_ == 0U) {
+    if (aivId_ == aivNum_ - 1U) {
         while (!WaitDispatch(completionChannelCount)) {
         }
         ClearCompletionFlags();
@@ -557,19 +533,21 @@ __aicore__ inline void MoeEpCombineEpilogue<TemplateMoeEpCombineEpilogueTypeFunc
         return;
     }
 
-    uint32_t bufferNum = CalcBufferNum();
-    tpipe_->InitBuffer(xInQue_, bufferNum, hAlignSize_);
-    tpipe_->InitBuffer(xOutQue_, bufferNum, hAlignSize_);
-    if constexpr (HasTopkWeight == 1) {
-        tpipe_->InitBuffer(weightQue_, bufferNum, UB_ALIGN);
-    }
-
-    DataCopyParams xCopyParams = {1U, static_cast<uint16_t>(axisH_ * sizeof(XType)), 0U, 0U};
-    for (uint32_t tokenIdx = tStart_; tokenIdx < tEnd_; ++tokenIdx) {
-        ProcessTopKToken(tokenIdx);
-        LocalTensor<XType> ubResult = xOutQue_.DeQue<XType>();
-        DataCopyPad(combinedXGm_[tokenIdx * axisH_], ubResult, xCopyParams);
-        xOutQue_.FreeTensor(ubResult);
+    for (uint32_t tokenStart = tStart_; tokenStart < tEnd_;) {
+        if (tokenStart != tStart_) {
+            uint32_t tokenCount = tEnd_ - tokenStart;
+            tokenCount = tokenCount < tokensPerBatch_ ? tokenCount : tokensPerBatch_;
+            SyncFunc<AscendC::HardEvent::S_MTE2>(); // wait previous batch's scalar reads
+            LoadMetadataBatch(tokenStart, tokenCount);
+        }
+        uint32_t tokenEnd = tokenStart + batchTokenCount_;
+        for (uint32_t tokenIdx = tokenStart; tokenIdx < tokenEnd; ++tokenIdx) {
+            ProcessTopKToken(tokenIdx);
+            LocalTensor<XType> ubResult = xOutQue_.DeQue<XType>();
+            DataCopyPad(combinedXGm_[static_cast<uint64_t>(tokenIdx) * axisH_], ubResult, xCopyParams_);
+            xOutQue_.FreeTensor(ubResult);
+        }
+        tokenStart = tokenEnd;
     }
     diagWriter_.RunPosRecord(MOE_EP_COMBINE_EPILOGUE_RUN_POS_OUTPUT_DONE);
 }
@@ -578,8 +556,7 @@ template <TemplateMoeEpCombineEpilogueTypeClass>
 __aicore__ inline void MoeEpCombineEpilogue<TemplateMoeEpCombineEpilogueTypeFunc>::Process()
 {
     BuffInit();
-    LoadTopkIds();
-    MaskCheck();
+    LoadMetadataBatch(tStart_, tokensPerBatch_);
     RecvPhaseReduce();
     MoeEpCompletion::DrainChannels(mc2Context_, epWorldSize_, tpipe_);
 }

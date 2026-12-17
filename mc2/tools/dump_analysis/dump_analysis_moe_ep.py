@@ -49,7 +49,7 @@ REGION_NAMES = [
     "COUNT_NOTIFY",
     "EXPERT_COUNT",
     "DISPATCH_SLOT_STATE",
-    "COMBINE_TOKEN_STATE",
+    "COMBINE_COMPLETION_STATE",
     "HYBRID_SCALEOUT_STATUS",
 ]
 # Region 名称到 dump 文件后缀的映射, 每个 Region 单独输出一个 .bin 文件
@@ -59,7 +59,7 @@ REGION_FILE_SUFFIX = {
     "COUNT_NOTIFY": "count_notify.bin",
     "EXPERT_COUNT": "expert_count.bin",
     "DISPATCH_SLOT_STATE": "dispatch_slot_state.bin",
-    "COMBINE_TOKEN_STATE": "combine_token_state.bin",
+    "COMBINE_COMPLETION_STATE": "combine_completion_state.bin",
     "HYBRID_SCALEOUT_STATUS": "hybrid_scaleout_status.bin",
 }
 # Per-core 诊断区: 每个 512B slot 包含 4 个 MoeEpCoreDiagRecord, 每个 record 64B
@@ -68,6 +68,8 @@ PER_CORE_SLOT_SIZE = 512
 PER_CORE_RECORD_SIZE = 64
 PER_CORE_RECORDS_PER_SLOT = 4
 PER_CORE_OP_NAMES = ["dispatch", "dispatch_epilogue", "combine", "combine_epilogue"]
+STATE_SLOT_SIZE = 512
+EXCEL_MAX_ROWS = 1048576  # Excel 单张工作表的行数上限，包含表头。
 
 
 # 单卡分析结果, 封装 analyze_single_card 的返回值
@@ -80,7 +82,8 @@ class CardAnalysisResult:
     per_core_data: list = field(default_factory=list)
     count_notify_data: list = field(default_factory=list)
     expert_count_data: list = field(default_factory=list)
-    combine_token_state_data: list = field(default_factory=list)
+    dispatch_state_data: list = field(default_factory=list)
+    combine_state_data: list = field(default_factory=list)
 
 
 # 全卡分析结果, 封装 save_to_excel 的参数
@@ -92,8 +95,10 @@ class AllAnalysisResult:
     all_per_core: list = field(default_factory=list)
     all_count_notify: list = field(default_factory=list)
     all_expert_count: list = field(default_factory=list)
-    all_combine_token_state: list = field(default_factory=list)
+    all_dispatch_state: list = field(default_factory=list)
+    all_combine_state: list = field(default_factory=list)
     card_count: int = 0
+    card_ids: list = field(default_factory=list)
 
 
 # 在卡目录中按后缀查找 Region 对应的 .bin 文件, 读取全部数据返回 uint8 数组
@@ -135,13 +140,14 @@ def parse_metadata(target_path: str):
 # 遍历所有卡目录, 收集每张卡的 Metadata, 返回全局字典(每字段值为按卡序排列的数组)
 def collect_all_metadata(card_dirs: list):
     all_metadata = {name: [] for name in METADATA_FIELD_NAMES + REGION_NAMES}
-    for card_num, card_path in enumerate(card_dirs):
-        if not os.path.isdir(card_path):
-            logging.error("卡%d 路径不存在: %s, 跳过该卡", card_num, card_path)
-            continue
-        metadata_dict, ok = parse_metadata(card_path)
+    for card_path in card_dirs:
+        metadata_dict, ok = {}, False
+        if os.path.isdir(card_path):
+            metadata_dict, ok = parse_metadata(card_path)
         if not ok:
-            logging.error("卡%d Metadata 解析失败, 使用默认值填充", card_num)
+            logging.error(
+                "Failed to parse Metadata of %s, filling with default values", card_path
+            )
             for name in METADATA_FIELD_NAMES:
                 all_metadata[name].append(0)
             for name in REGION_NAMES:
@@ -295,7 +301,8 @@ def print_per_core(core_count: int, per_core_data: list):
 
 
 # 分析 Count Notify 区: 从 .count_notify.bin 读取
-# 布局: epWorldSize 个 512B 块, 每块第一个 uint32 为该源 rank 发送的 token 计数
+# 每个 512B 块保留前两个 uint32 原始值: state(ready) 和 count。
+# count 为源 rank 发往本卡的 token 数量; direct cached 模式下该区域复用为同步通知。
 def analyze_count_notify(target_path: str, ep_world_size: int):
     raw_data = read_region_file(
         target_path, REGION_FILE_SUFFIX["COUNT_NOTIFY"], log_filename=True
@@ -303,7 +310,7 @@ def analyze_count_notify(target_path: str, ep_world_size: int):
     if raw_data.shape[0] == 0:
         logging.warning("Count Notify 区大小为0")
         return []
-    counts = []
+    count_notify = []
     for i in range(ep_world_size):
         if (i + 1) * 512 > raw_data.shape[0]:
             logging.warning(
@@ -313,17 +320,17 @@ def analyze_count_notify(target_path: str, ep_world_size: int):
         start = i * 512
         end = (i + 1) * 512
         block = raw_data[start:end].view(np.uint32)
-        counts.append(int(block[0]))
+        count_notify.append((int(block[0]), int(block[1])))
     logging.info(
-        "数据(epWorldSize=%d, 每 rank 一个 512B 块, 取第一个 uint32): %s",
+        "Data (epWorldSize=%d, one 512B block per rank, raw (state, count)): %s",
         ep_world_size,
-        counts,
+        count_notify,
     )
-    return counts
+    return count_notify
 
 
 # 分析 Expert Count 区: 从 .expert_count.bin 读取
-# 布局: epWorldSize 个 512B 块, 每块包含 localExpertNum 个 uint32, 为该 rank 每个专家收到的 token 计数
+# 布局: epWorldSize 个按 512B 对齐的块, 每块包含 localExpertNum 个 uint32, 为该 rank 每个专家收到的 token 计数
 def analyze_expert_count(target_path: str, ep_world_size: int, local_expert_num: int):
     raw_data = read_region_file(
         target_path, REGION_FILE_SUFFIX["EXPERT_COUNT"], log_filename=True
@@ -331,65 +338,69 @@ def analyze_expert_count(target_path: str, ep_world_size: int, local_expert_num:
     if raw_data.shape[0] == 0:
         logging.warning("Expert Count 区大小为0")
         return []
+    expert_bytes = local_expert_num * np.dtype(np.uint32).itemsize
+    rank_stride = (
+        (expert_bytes + STATE_SLOT_SIZE - 1) // STATE_SLOT_SIZE * STATE_SLOT_SIZE
+    )
     expert_counts = []
     for i in range(ep_world_size):
-        if (i + 1) * 512 > raw_data.shape[0]:
+        if (i + 1) * rank_stride > raw_data.shape[0]:
             logging.warning(
-                "Expert Count 数据不足 %d 个 512B 块, 实际只有 %d 块", ep_world_size, i
+                "Expert Count data has fewer than %d %dB blocks, only %d blocks available",
+                ep_world_size,
+                rank_stride,
+                i,
             )
             break
-        start = i * 512
-        end = (i + 1) * 512
+        start = i * rank_stride
+        end = (i + 1) * rank_stride
         block = raw_data[start:end].view(np.uint32)
-        per_rank = [int(block[j]) for j in range(min(local_expert_num, 128))]
+        per_rank = [int(block[j]) for j in range(local_expert_num)]
         expert_counts.append(per_rank)
     logging.info(
-        "数据(epWorldSize=%d, 每 rank 一个 512B 块, 每 block 取 localExpertNum=%d 个 uint32): %s",
+        "Data (epWorldSize=%d, one %dB block per rank, localExpertNum=%d uint32 per block): %s",
         ep_world_size,
+        rank_stride,
         local_expert_num,
         expert_counts,
     )
     return expert_counts
 
 
-# 分析 Combine Token State 区: 从 .combine_token_state.bin 读取
-# 布局: N*K 个 512B 块(N=nmt, K=topK), 每块第一个 uint32 为该 (token, topk) 的回传完成状态
-def analyze_combine_token_state(target_path: str, nmt: int, topk: int):
+# 按 Metadata 的 Region 大小读取每槽首个 uint32 原始值, 不据此判断完成或异常。
+def analyze_slot_state(target_path: str, region_name: str, region_size: int):
     raw_data = read_region_file(
-        target_path, REGION_FILE_SUFFIX["COMBINE_TOKEN_STATE"], log_filename=True
+        target_path, REGION_FILE_SUFFIX[region_name], log_filename=True
     )
-    if raw_data.shape[0] == 0:
-        logging.warning("Combine Token State 区大小为0")
-        return []
-    total = nmt * topk
-    states = []
-    for i in range(total):
-        if (i + 1) * 512 > raw_data.shape[0]:
-            logging.warning(
-                "Combine Token State 数据不足 %d 个 512B 块, 实际只有 %d 块", total, i
-            )
-            break
-        start = i * 512
-        end = (i + 1) * 512
-        block = raw_data[start:end].view(np.uint32)
-        states.append(int(block[0]))
-    logging.info(
-        "数据(nmt=%d * topK=%d = %d 个 512B 块, 取每块第一个 uint32): %s",
-        nmt,
-        topk,
-        total,
-        states,
-    )
+    if region_size % STATE_SLOT_SIZE:
+        logging.warning("%s 区大小 %d 不是 512B 的整数倍", region_name, region_size)
+    if len(raw_data) < region_size:
+        logging.warning(
+            "%s 数据不足 %d 字节, 实际只有 %d 字节",
+            region_name,
+            region_size,
+            len(raw_data),
+        )
+    slot_count = min(region_size, len(raw_data)) // STATE_SLOT_SIZE
+    states = [
+        int.from_bytes(
+            raw_data[i * STATE_SLOT_SIZE : i * STATE_SLOT_SIZE + 4], "little"
+        )
+        for i in range(slot_count)
+    ]
+    logging.info("%s 数据(%d 个预留槽的原始值): %s", region_name, slot_count, states)
     return states
 
 
 # 单卡分析主函数: 依次获取 context、topk_idx, 解析各 Region .bin 文件
 # 返回 CardAnalysisResult 封装的单卡分析结果
-def analyze_single_card(
-    card_path: str, card_num: int, card_metadata: dict, global_expert_num: int
-):
+def analyze_single_card(card_path: str, card_num: int, card_metadata: dict):
     logging.info("开始分析卡%d数据, dump数据路径: %s", card_num, card_path)
     print_card_metadata(card_num, card_metadata)
+    if not card_metadata.get("epWorldSize") or not card_metadata.get("topK"):
+        logging.warning("卡%d 缺少有效 Metadata, 跳过数据解析", card_num)
+        return CardAnalysisResult()
+    global_expert_num = card_metadata["epWorldSize"] * card_metadata["localExpertNum"]
     logging.info("全局专家数: %d", global_expert_num)
 
     context = get_context(card_path)
@@ -405,13 +416,19 @@ def analyze_single_card(
 
     ep_world_size = card_metadata.get("epWorldSize", 0) if card_metadata else 0
     local_expert_num = card_metadata.get("localExpertNum", 0) if card_metadata else 0
-    nmt = card_metadata.get("nmt", 0) if card_metadata else 0
 
     core_count, per_core_data = analyze_per_core(card_path)
     print_per_core(core_count, per_core_data)
     count_notify_data = analyze_count_notify(card_path, ep_world_size)
     expert_count_data = analyze_expert_count(card_path, ep_world_size, local_expert_num)
-    combine_token_state_data = analyze_combine_token_state(card_path, nmt, topk)
+    dispatch_state_data = analyze_slot_state(
+        card_path, "DISPATCH_SLOT_STATE", card_metadata["DISPATCH_SLOT_STATE"][1]
+    )
+    combine_state_data = analyze_slot_state(
+        card_path,
+        "COMBINE_COMPLETION_STATE",
+        card_metadata["COMBINE_COMPLETION_STATE"][1],
+    )
 
     return CardAnalysisResult(
         bs=bs,
@@ -421,7 +438,8 @@ def analyze_single_card(
         per_core_data=per_core_data,
         count_notify_data=count_notify_data,
         expert_count_data=expert_count_data,
-        combine_token_state_data=combine_token_state_data,
+        dispatch_state_data=dispatch_state_data,
+        combine_state_data=combine_state_data,
     )
 
 
@@ -560,15 +578,15 @@ def write_per_core_sheet(wb, all_per_core: list):
 # 写 count_notify sheet: 每卡每 rank 一行, 含 epWorldSize 便于核对行数
 def write_count_notify_sheet(wb, all_count_notify: list, all_metadata: dict):
     ws = wb.create_sheet("count_notify")
-    ws.append(["card_num", "epWorldSize", "rank_id", "count"])
+    ws.append(["card_num", "epWorldSize", "rank_id", "state", "count"])
     for card_num, count_notify_data in enumerate(all_count_notify):
         ep_ws = (
             all_metadata["epWorldSize"][card_num]
             if card_num < len(all_metadata["epWorldSize"])
             else 0
         )
-        for rank_id, count in enumerate(count_notify_data):
-            ws.append([card_num, ep_ws, rank_id, count])
+        for rank_id, (state, count) in enumerate(count_notify_data):
+            ws.append([card_num, ep_ws, rank_id, state, count])
 
 
 # 写 expert_count sheet: 每卡每 rank 每 expert 一行, 含 localExpertNum 便于核对行数
@@ -586,16 +604,55 @@ def write_expert_count_sheet(wb, all_expert_count: list, all_metadata: dict):
                 ws.append([card_num, local_expert_num, rank_id, expert_id, count])
 
 
-# 写 combine_token_state sheet: 每卡每 (token,topk) 一行, idx 为 0~N*K-1 的序号
-def write_combine_token_state_sheet(wb, all_combine_token_state: list):
-    ws = wb.create_sheet("combine_token_state")
-    ws.append(["card_num", "idx", "token_state"])
-    for card_num, combine_token_state_data in enumerate(all_combine_token_state):
-        for idx, state in enumerate(combine_token_state_data):
+# Dispatch 的每 rank 跨度取自 Metadata, 文件截断不能改变 src_rank/notify_index 的映射。
+def write_dispatch_state_sheet(wb, all_dispatch_state: list, all_metadata: dict):
+    header = ["card_num", "src_rank", "notify_index", "notify_value"]
+    ws = wb.create_sheet("dispatch_slot_state")
+    ws.append(header)
+    row_count = 1
+    sheet_index = 1
+    for card_num, states in enumerate(all_dispatch_state):
+        if not states:
+            continue
+        ep_world_size = all_metadata["epWorldSize"][card_num]
+        region_size = all_metadata["DISPATCH_SLOT_STATE"][card_num][1]
+        if region_size % (ep_world_size * STATE_SLOT_SIZE):
+            logging.warning(
+                "卡%d Dispatch Slot State 布局无效, 无法确定每 rank 的通知槽数",
+                card_num,
+            )
+            continue
+        notify_count = region_size // (ep_world_size * STATE_SLOT_SIZE)
+        for slot_index, value in enumerate(states):
+            src_rank, notify_index = divmod(slot_index, notify_count)
+            if row_count == EXCEL_MAX_ROWS:
+                sheet_index += 1
+                ws = wb.create_sheet(f"dispatch_slot_state_{sheet_index}")
+                ws.append(header)
+                row_count = 1
+            ws.append([card_num, src_rank, notify_index, value])
+            row_count += 1
+
+
+# slot_index 仅为预留槽序号; 原始值为 0 也可能是未启用或已清理, 不代表异常。
+def write_combine_state_sheet(wb, all_combine_state: list):
+    header = ["card_num", "slot_index", "completion_state"]
+    ws = wb.create_sheet("combine_completion_state")
+    ws.append(header)
+    row_count = 1
+    sheet_index = 1
+    for card_num, states in enumerate(all_combine_state):
+        for idx, state in enumerate(states):
+            if row_count == EXCEL_MAX_ROWS:
+                sheet_index += 1
+                ws = wb.create_sheet(f"combine_completion_state_{sheet_index}")
+                ws.append(header)
+                row_count = 1
             ws.append([card_num, idx, state])
+            row_count += 1
 
 
-# 将所有分析结果写入 Excel: 7 个 sheet(metadata/context/topk_idx/per_card_per_core/count_notify/expert_count/combine_token_state)
+# 将所有分析结果写入 Excel, 状态表超出单表行数上限时拆表。
 def save_to_excel(result: AllAnalysisResult):
     wb = Workbook()
     write_metadata_sheet(wb, result.all_metadata, result.card_count)
@@ -604,7 +661,13 @@ def save_to_excel(result: AllAnalysisResult):
     write_per_core_sheet(wb, result.all_per_core)
     write_count_notify_sheet(wb, result.all_count_notify, result.all_metadata)
     write_expert_count_sheet(wb, result.all_expert_count, result.all_metadata)
-    write_combine_token_state_sheet(wb, result.all_combine_token_state)
+    write_dispatch_state_sheet(wb, result.all_dispatch_state, result.all_metadata)
+    write_combine_state_sheet(wb, result.all_combine_state)
+    # 各表先按内部连续索引写入, 输出时统一恢复目录对应的卡号。
+    if result.card_ids:
+        for ws in wb.worksheets:
+            for (cell,) in ws.iter_rows(min_row=2, max_col=1):
+                cell.value = result.card_ids[cell.value]
     wb.save("moe_ep_dump_analysis_result.xlsx")
     logging.info("全卡分析结果已归档至 moe_ep_dump_analysis_result.xlsx")
 
@@ -645,13 +708,14 @@ if __name__ == "__main__":
             card_dirs = [os.path.join(target_dir, str(i)) for i in range(file_num)]
     else:
         card_dirs = [target_dir]
+    card_ids = [
+        int(os.path.basename(path)) if os.path.basename(path).isdigit() else index
+        for index, path in enumerate(card_dirs)
+    ]
 
-    # 2. 收集所有卡 Metadata, 计算全局专家数
+    # 2. 收集所有卡 Metadata
     all_metadata = collect_all_metadata(card_dirs)
     logging.info("所有卡 Metadata 收集完成")
-
-    global_expert_num = sum(all_metadata["localExpertNum"])
-    logging.info("全局专家数: %d", global_expert_num)
 
     # 3. 逐卡执行单卡分析, 收集结果
     all_bs = []
@@ -661,12 +725,17 @@ if __name__ == "__main__":
     all_per_core = []
     all_count_notify = []
     all_expert_count = []
-    all_combine_token_state = []
+    all_dispatch_state = []
+    all_combine_state = []
 
     for card_num, card_path in enumerate(card_dirs):
         logging.info("--------------------------------------------")
         if not os.path.isdir(card_path):
-            logging.error("卡%d 路径不存在: %s, 跳过该卡", card_num, card_path)
+            logging.error(
+                "卡%d 路径不存在: %s, 跳过该卡",
+                card_ids[card_num],
+                card_path,
+            )
             all_bs.append(0)
             all_core_count.append(0)
             all_context.append([])
@@ -674,7 +743,8 @@ if __name__ == "__main__":
             all_per_core.append([])
             all_count_notify.append([])
             all_expert_count.append([])
-            all_combine_token_state.append([])
+            all_dispatch_state.append([])
+            all_combine_state.append([])
             continue
         card_metadata = {
             name: all_metadata[name][card_num]
@@ -682,9 +752,7 @@ if __name__ == "__main__":
             else None
             for name in METADATA_FIELD_NAMES + REGION_NAMES
         }
-        card_result = analyze_single_card(
-            card_path, card_num, card_metadata, global_expert_num
-        )
+        card_result = analyze_single_card(card_path, card_ids[card_num], card_metadata)
         all_bs.append(card_result.bs)
         all_core_count.append(card_result.core_count)
         all_context.append(card_result.context_data)
@@ -692,7 +760,8 @@ if __name__ == "__main__":
         all_per_core.append(card_result.per_core_data)
         all_count_notify.append(card_result.count_notify_data)
         all_expert_count.append(card_result.expert_count_data)
-        all_combine_token_state.append(card_result.combine_token_state_data)
+        all_dispatch_state.append(card_result.dispatch_state_data)
+        all_combine_state.append(card_result.combine_state_data)
 
     all_metadata["bs"] = all_bs
     all_metadata["core_count"] = all_core_count
@@ -705,8 +774,10 @@ if __name__ == "__main__":
         all_per_core=all_per_core,
         all_count_notify=all_count_notify,
         all_expert_count=all_expert_count,
-        all_combine_token_state=all_combine_token_state,
+        all_dispatch_state=all_dispatch_state,
+        all_combine_state=all_combine_state,
         card_count=len(card_dirs),
+        card_ids=card_ids,
     )
     save_to_excel(all_result)
 

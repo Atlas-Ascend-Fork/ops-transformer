@@ -390,9 +390,10 @@ bash dump_analysis.sh \
   | 192         | 3        | combine_epilogue |
 
   record 布局: uint64 opCnt + uint32 runPosition + uint32 epRankId + uint32 aivId
-- `*.count_notify.bin` — Count Notify 区, epWorldSize 个 512B 块, 每块第一个 uint32
-- `*.expert_count.bin` — Expert Count 区, epWorldSize 个 512B 块, 每块取 localExpertNum 个 uint32
-- `*.combine_token_state.bin` — Combine Token State 区, nmt*topK 个 512B 块, 每块第一个 uint32
+- `*.count_notify.bin` — Count Notify 区, epWorldSize 个 512B 块, 保留前两个 uint32 原始值 state(ready) 和 count
+- `*.expert_count.bin` — Expert Count 区, epWorldSize 个按 512B 对齐的块, 每块取 localExpertNum 个 uint32
+- `*.dispatch_slot_state.bin` — Dispatch 通知状态区, 每个 512B 块取第一个 uint32 通知值
+- `*.combine_completion_state.bin` — Combine 完成 flag 预留区, 每个 512B 块取第一个 uint32 状态值
 
 ### dump 文件数据结构说明
 
@@ -429,7 +430,7 @@ Region 下标定义:
 | 1 | COUNT_NOTIFY | Dispatch 每源 rank 的 token 计数 |
 | 2 | EXPERT_COUNT | 每卡每专家 token 计数 |
 | 3 | DISPATCH_SLOT_STATE | Dispatch 通信完成状态 |
-| 4 | COMBINE_TOKEN_STATE | Combine 每(token,topk)状态 |
+| 4 | COMBINE_COMPLETION_STATE | Combine 通信完成状态 |
 | 5 | HYBRID_SCALEOUT_STATUS | Hybrid scaleout 状态(direct 模式填{0,0}) |
 
 #### Per-core 诊断记录 (`per_core_diag.bin`)
@@ -469,34 +470,32 @@ struct MoeEpCoreDiagRecord {
 
 #### Count Notify (`count_notify.bin`)
 
-布局: `epWorldSize` 个 512B 块, 每块第一个 uint32 为该源 rank 发送的 token 计数。
+布局: `epWorldSize` 个 512B 块, 每块开头 uint64 的低 32 位为 state(ready), 高 32 位在非 cached 模式或 hybrid 模式下表示源 rank 发往本卡的 token 数量。direct cached 模式写入 `(1, 1)` 作为同步占位; 分析结果保留原始 `(state, count)`。
+
+`state=1` 仅表示通知已到达, 消费后 state 和 count 都会清零。
 
 | 偏移 | 大小 | 字段 |
 |------|------|------|
-| rank_id * 512B | 4B | 该 rank 发送的 token 计数 (uint32) |
-| rank_id * 512B + 4B | 508B | 保留 |
+| rank_id * 512B | 4B | state(ready) (uint32) |
+| rank_id * 512B + 4B | 4B | 源 rank 发往本卡的 token 数量(direct cached 模式下为同步占位) (uint32) |
+| rank_id * 512B + 8B | 504B | 保留 |
 
 #### Expert Count (`expert_count.bin`)
 
-布局: `epWorldSize` 个 512B 块, 每块包含 `localExpertNum` 个 uint32, 为该 rank 每个专家收到的 token 计数。
+布局: `epWorldSize` 个块, 每块大小 `rank_stride = Align512(localExpertNum * 4)` 字节, 包含 `localExpertNum` 个 uint32, 为该 rank 每个专家收到的 token 计数。`Align512` 表示向上按 512B 对齐。
 
 | 偏移 | 大小 | 字段 |
 |------|------|------|
-| rank_id * 512B + expert_id * 4B | 4B | 该专家收到的 token 计数 (uint32) |
-| rank_id * 512B + localExpertNum * 4B | 512 - localExpertNum*4 B | 保留 |
+| rank_id * rank_stride + expert_id * 4B | 4B | 该专家收到的 token 计数 (uint32) |
+| rank_id * rank_stride + localExpertNum * 4B | rank_stride - localExpertNum * 4B | 保留 |
 
 #### Dispatch Slot State (`dispatch_slot_state.bin`)
 
-布局: `dispatchNotifyCount * epWorldSize` 个 512B 块, 每块第一个 uint32 为该 (源 rank, notify 批次) 的通信完成状态。
+布局: `dispatchNotifyCount * epWorldSize` 个 512B 块, 按 (源 rank, 通知槽序号) 排列, 每块第一个 uint32 为原始通知值, 可能大于 1。
 
-#### Combine Token State (`combine_token_state.bin`)
+#### Combine Completion State (`combine_completion_state.bin`)
 
-布局: `nmt * topK` 个 512B 块, 每块第一个 uint32 为该 (token, topk) 的回传完成状态。
-
-| 偏移 | 大小 | 字段 |
-|------|------|------|
-| (token_id * topK + topk_id) * 512B | 4B | 回传完成状态 (uint32) |
-| ... + 4B | 508B | 保留 |
+布局: `combineFlagCount` 个 512B 块, 按预留通知槽排列, 每块第一个 uint32 为原始通知值。
 
 #### Hybrid Scaleout Status (`hybrid_scaleout_status.bin`)
 
@@ -517,14 +516,14 @@ struct MoeCommContext {
 ### 分析流程
 
 1. **解析参数, 构建卡目录列表** — 接收 `target_dir`, `file_num`, `is_multi`, 单卡直接使用 target_dir, 多卡按 `target_dir/0`~`target_dir/(N-1)` 构建
-2. **收集所有卡 Metadata** — 遍历每张卡读 `.metadata.bin`, 解析 10 个 uint32 + 6 个 Region(offset/size 为 uint64), 计算全局专家数 = sum(各卡 localExpertNum)
+2. **收集所有卡 Metadata** — 遍历每张卡读 `.metadata.bin`, 解析 10 个 uint32 + 6 个 Region(offset/size 为 uint64), 计算全局专家数 = epWorldSize * localExpertNum
 3. **逐卡执行单卡分析**:
    - 打印该卡 Metadata (含开始/结束提示)
    - 解析 context (MoeCommContext 结构体): epRankId, rankSizePerServer, Win区地址, Handle地址, channelsPerRank
    - 解析 topk_idx (input.2): 按 Metadata 的 topK reshape 为 (bs, k), 校验值范围 0 <= val < 全局专家数, 打印全部数据
    - 分析 Per-core 诊断区: 读取 4 个 op record(dispatch/dispatch_epilogue/combine/combine_epilogue), 核数判断(4 个 record 全为 0 时停止), 逐核逐 op 打印 opCnt/runPosition/epRankId/aivId
-   - 分析 Count Notify / Expert Count / Combine Token State: 各 Region 数据解析, 打印时附带 shape 说明
-4. **写入 Excel** — 输出 `moe_ep_dump_analysis_result.xlsx`, 共 7 个 sheet
+   - 分析 Count Notify / Expert Count / Dispatch Slot State / Combine Completion State: 各 Region 数据解析, 打印时附带 shape 说明
+4. **写入 Excel** — 输出 `moe_ep_dump_analysis_result.xlsx`, 共 8 个 sheet
 
 ### Excel 输出 sheet 说明
 
@@ -534,13 +533,15 @@ struct MoeCommContext {
 | `context` | card_num, epRankId, rankSizePerServer, Win区地址_0~N, Handle地址_0~N, channelsPerRank | 按 MoeCommContext 结构体平铺, 每卡一行, N 取各卡最大 rankSizePerServer |
 | `topk_idx` | card_num, token_id, topk_id, expert_id | 每(token, topk)一行 |
 | `per_card_per_core` | card_num, core_count, core_id, op_index, op_name, op_count, run_pos, ep_rank_id, aiv_id | 每核每 op 一行 |
-| `count_notify` | card_num, epWorldSize, rank_id, count | 每卡每 rank 一行 |
+| `count_notify` | card_num, epWorldSize, rank_id, state, count | 每卡每 rank 一行 |
 | `expert_count` | card_num, localExpertNum, rank_id, expert_id, count | 每卡每 rank 每 expert 一行 |
-| `combine_token_state` | card_num, idx, token_state | 每卡每(token,topk)一行 |
+| `dispatch_slot_state` | card_num, src_rank, notify_index, notify_value | 每卡每源 rank 每通知槽一行 |
+| `combine_completion_state` | card_num, slot_index, completion_state | 每卡每通知槽一行 |
 
 ### 边界保护
 
-- Region 数据读取: `(i+1)*512 > raw_data.shape[0]` 时 break 并 warning
+- Count Notify / Expert Count 按各自的 rank 块大小检查文件长度, 不足一个完整块时 break 并 warning
+- Dispatch / Combine 状态按状态区大小和实际文件长度读取完整 512B 槽, 文件截断时不补零
 - `collect_all_metadata` 失败卡: 追加默认值(字段 0, Region [0, 0]) 保证索引不错位
 - `get_topk_idx`: 用 `//` 整除, 不能整除时截断并 warning
 - `read_region_file`: 文件未找到返回空数组 `np.array([], dtype=np.uint8)`, 避免 IndexError
