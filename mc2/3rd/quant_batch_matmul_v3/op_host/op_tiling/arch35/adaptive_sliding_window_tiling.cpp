@@ -334,7 +334,8 @@ bool Mc2AdaptiveSlidingWindowTiling::CalcBasicBlock()
         // when m <= 128, baseM is 128.
         // only one of baseM and baseN can be 256, with baseM taking priority.
         bool isDav9201 =
-            (platform_ascendc::PlatformAscendC(context_->GetPlatformInfo()).GetCurNpuArch() == Ops::Base::DAV_9201);
+            (platform_ascendc::PlatformAscendC(context_->GetPlatformInfo()).GetCurNpuArch() == Ops::Base::DAV_9201) ||
+            (platform_ascendc::PlatformAscendC(context_->GetPlatformInfo()).GetCurNpuArch() == Ops::Base::DAV_9202);
         if (isDav9201) {
             adaptiveWin_.baseM = PER_BLOCK_SIZE;
             adaptiveWin_.baseN = PER_BLOCK_SIZE;
@@ -355,7 +356,8 @@ bool Mc2AdaptiveSlidingWindowTiling::CalcBasicBlock()
         }
     } else {
         // 主线各平台链路的CANN无SocVersion::ASCEND960DT枚举,统一用arch值判断(与isDav9201模式一致)
-        if (platform_ascendc::PlatformAscendC(context_->GetPlatformInfo()).GetCurNpuArch() == Ops::Base::DAV_9201) {
+        if (platform_ascendc::PlatformAscendC(context_->GetPlatformInfo()).GetCurNpuArch() == Ops::Base::DAV_9201 ||
+            platform_ascendc::PlatformAscendC(context_->GetPlatformInfo()).GetCurNpuArch() == Ops::Base::DAV_9202) {
             maxBaseM = BASIC_BLOCK_SIZE_128;
             maxBaseN = BASIC_BLOCK_SIZE_128;
             maxBaseK = BASIC_BLOCK_SIZE_256;

@@ -140,7 +140,7 @@ public:
         // 将group配置为该算子的通信域
         this->MC2().HcclGroup("group");
 
-        // ascend960dt(A6) AI处理器定义OpAICoreConfig变量，在950 dtype组合基础上追加HiF4全量化组合
+        // ascend960dt/960pr(A6) AI处理器定义OpAICoreConfig变量，在950 dtype组合基础上追加HiF4全量化组合
         // HiF4: x1/x2为DT_HIFLOAT4, scale为DT_HIFLOAT4_SCALE(shape [M, K/64, 1]), y仅支持FP16/BF16(不支持FP32)
         OpAICoreConfig aicoreConfig_960dt;
         aicoreConfig_960dt.Input("x1")
@@ -243,6 +243,8 @@ public:
             .ExtendCfgInfo("opFile.value", "matmul_allto_all_apt");
         #ifdef ENABLE_MQFA_DT_HIFLOAT4
         this->AICore().AddConfig("ascend960dt", aicoreConfig_960dt);
+        // 960pr(A6)复用960dt配置
+        this->AICore().AddConfig("ascend960pr", aicoreConfig_960dt);
         #endif // ENABLE_MQFA_DT_HIFLOAT4
 
         // ascend910_93 AI处理器定义OpAICoreConfig变量，定制化配置参数

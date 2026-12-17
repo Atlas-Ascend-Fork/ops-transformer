@@ -30,12 +30,13 @@ using namespace Ops::Transformer::OpTiling;
 namespace optiling {
 bool GroupedMatmulAllToAllvApaceTiling::IsCapable()
 {
-    return (npuArch_ == Ops::Base::DAV_3510) || (npuArch_ == Ops::Base::DAV_9201);
+    return (npuArch_ == Ops::Base::DAV_3510) || (npuArch_ == Ops::Base::DAV_9201) || (npuArch_ == Ops::Base::DAV_9202);
 }
 
 bool GroupedMatmulAllToAllvApaceTiling::CheckApaceImplCapable() const
 {
-    return ((npuArch_ == Ops::Base::DAV_3510) || (npuArch_ == Ops::Base::DAV_9201)) &&
+    return ((npuArch_ == Ops::Base::DAV_3510) || (npuArch_ == Ops::Base::DAV_9201) ||
+            (npuArch_ == Ops::Base::DAV_9202)) &&
            ((localParams_.gmmXDtype == ge::DT_FLOAT16) || (localParams_.gmmXDtype == ge::DT_BF16)) &&
            (localParams_.epWorldSize > 0) && (localParams_.ep > 0) &&
            ((localParams_.ep * localParams_.epWorldSize) <= MC2KernelTemplate::MAX_EXPERT_SIZE);

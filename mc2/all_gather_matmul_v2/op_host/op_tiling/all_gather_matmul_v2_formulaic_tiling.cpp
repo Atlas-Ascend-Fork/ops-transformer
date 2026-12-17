@@ -95,7 +95,8 @@ void AllGatherPlusMMV2::SetCommTimeFactorForOther()
 
 void AllGatherPlusMMV2::SetCommTimeFactor()
 {
-    if (npuArch_ == Ops::Base::DAV_3510 || npuArch_ == Ops::Base::DAV_9201) { // A5 & A6
+    if (npuArch_ == Ops::Base::DAV_3510 || npuArch_ == Ops::Base::DAV_9201 || // A5 & A6
+        npuArch_ == Ops::Base::DAV_9202) {                                    // A6(ascend960pr)
         SetCommTimeFactorForA5();
     } else {
         SetCommTimeFactorForOther();

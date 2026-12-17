@@ -5356,10 +5356,10 @@ TEST_F(TestAclnnQuantMatmulAlltoAllV2, MXQuant_v2_cases_params)
 }
 
 #ifdef ENABLE_MATMUL_ALLTO_ALL_DT_HIFLOAT4
-// HiF4全量化(A6/ascend960dt): groupSize固定[1,1,64]=4295032896, 或传0由tiling层自动推导
+// HiF4全量化(A6/ascend960dt/960pr): groupSize固定[1,1,64]=4295032896, 或传0由tiling层自动推导
 constexpr int64_t HIF4_GROUP_SIZE = 4295032896;
 
-// HiF4仅A6支持, 独立fixture mock DAV_9201平台
+// HiF4仅A6支持, 独立fixture mock DAV_9201平台(960dt; 960pr见TestAclnnQuantMatmulAllToAllV2HIF4Pr)
 class TestAclnnQuantMatmulAllToAllV2HIF4 : public testing::Test {
 protected:
     static void SetUpTestCase()
@@ -5376,7 +5376,8 @@ protected:
 };
 
 // HiF4全量化UT用例表: x1/x2为HIFLOAT4, scale为HIFLOAT4_SCALE([M, ceil(K/64), 1]),
-// y仅支持FP16/BF16, 不支持bias, commMode支持ai_cpu/ccu(960dt CCU需满足单层纯fullmesh 1D且rankSize<=16的组网白名单)
+// y仅支持FP16/BF16, 不支持bias, commMode支持ai_cpu/ccu(960dt/960pr CCU需满足单层纯fullmesh
+// 1D且rankSize<=16的组网白名单)
 static QuantMatmulAlltoAllV2AclnnTestParam HIF4Quant_v2_cases_params[] = {
     {"QMMAAV2_HIF4-succ1",
      2,
@@ -5817,6 +5818,34 @@ static QuantMatmulAlltoAllV2AclnnTestParam HIF4Quant_v2_cases_params[] = {
 };
 
 TEST_F(TestAclnnQuantMatmulAllToAllV2HIF4, HIF4Quant_v2_cases_params)
+{
+    if (std::size(HIF4Quant_v2_cases_params) != 0) {
+        uint64_t numCases = sizeof(HIF4Quant_v2_cases_params) / sizeof(HIF4Quant_v2_cases_params[0]);
+        for (size_t idx = 0; idx < numCases; idx += 1) {
+            TestQuantV2OneParamCase(HIF4Quant_v2_cases_params[idx]);
+        }
+    }
+}
+
+// HiF4 960pr(ascend960pr/DAV_9202)镜像fixture: 与960dt同策略, 平台arch由fixture注入,
+// 复用同一份HIF4用例表跑9202变体(用例数据与DAV_9201完全一致)
+class TestAclnnQuantMatmulAllToAllV2HIF4Pr : public testing::Test {
+protected:
+    static void SetUpTestCase()
+    {
+        op::SetPlatformNpuArch(Ops::Base::DAV_9202);
+        cout << "TestAclnnQuantMatmulAllToAllV2HIF4Pr SetUp" << endl;
+    }
+
+    static void TearDownTestCase()
+    {
+        op::SetPlatformNpuArch(Ops::Base::DAV_3510);
+        cout << "TestAclnnQuantMatmulAllToAllV2HIF4Pr TearDown" << endl;
+    }
+};
+
+// 960pr镜像用例: 同表追加9202变体(HiF4/CCU行为与960dt一致)
+TEST_F(TestAclnnQuantMatmulAllToAllV2HIF4Pr, HIF4Quant_v2_cases_960pr_params)
 {
     if (std::size(HIF4Quant_v2_cases_params) != 0) {
         uint64_t numCases = sizeof(HIF4Quant_v2_cases_params) / sizeof(HIF4Quant_v2_cases_params[0]);

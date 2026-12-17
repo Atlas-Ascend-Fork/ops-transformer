@@ -91,7 +91,8 @@ aclnnStatus aclnnMatmulAllReduce(void* workspace, uint64_t workspaceSize, aclOpE
     uint64_t timeStamp = NnopbaseMsprofSysTime();
     if (NnopbaseSetHcclServerType) {
         if (op::GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_3510 ||
-            op::GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_9201) { // A6通信引擎固定AICPU
+            op::GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_9201 ||
+            op::GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_9202) { // A6通信引擎固定AICPU
             NnopbaseSetHcclServerType(executor, NnopbaseHcclServerType::NNOPBASE_HCCL_SERVER_TYPE_AICPU);
         }
     }

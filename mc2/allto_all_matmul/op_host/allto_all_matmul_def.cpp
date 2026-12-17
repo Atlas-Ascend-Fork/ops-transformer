@@ -154,7 +154,7 @@ public:
         this->MC2().HcclGroup("group");
 
 #ifdef ENABLE_AAMM_DT_HIFLOAT4
-        // ascend960dt AI处理器定义OpAICoreConfig变量，在950 dtype组合基础上追加HiF4全量化组合
+        // ascend960dt/960pr AI处理器定义OpAICoreConfig变量，在950 dtype组合基础上追加HiF4全量化组合
         // HiF4: x1/x2为DT_HIFLOAT4, scale为DT_HIFLOAT4_SCALE(shape [M, K/64, 1]), y仅支持FP16/BF16(不支持FP)
         OpAICoreConfig aicoreConfig_960dt;
         aicoreConfig_960dt.Input("x1")
@@ -266,6 +266,7 @@ public:
             .ExtendCfgInfo("multiKernelSupportDynamicGraph.value", "multi_kernel")
             .ExtendCfgInfo("opFile.value", "allto_all_matmul_apt");
         this->AICore().AddConfig("ascend960dt", aicoreConfig_960dt);
+        this->AICore().AddConfig("ascend960pr", aicoreConfig_960dt);
         this->MC2().HcclGroup("group");
 #endif // ENABLE_AAMM_DT_HIFLOAT4
 

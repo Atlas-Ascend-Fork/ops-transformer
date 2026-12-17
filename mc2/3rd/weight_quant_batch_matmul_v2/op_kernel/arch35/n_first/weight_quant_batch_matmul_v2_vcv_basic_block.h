@@ -30,7 +30,7 @@ using AscendC::LocalTensor;
 using AscendC::TBuf;
 using AscendC::TPipe;
 using AscendC::TPosition;
-#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 9201)
+#if defined(__NPU_ARCH__) && ((__NPU_ARCH__ == 9201) || (__NPU_ARCH__ == 9202))
 constexpr uint32_t kVecCoreNum = 1;
 #else
 constexpr uint32_t kVecCoreNum = 2;
@@ -68,7 +68,7 @@ protected:
     __aicore__ inline void WaitAivToAic(uint64_t syncFlag)
     {
 #ifndef __CCE_KT_TEST__
-#if (__NPU_ARCH__ != 9201)
+#if (__NPU_ARCH__ != 9201) && (__NPU_ARCH__ != 9202)
         CrossCoreWaitFlag<SYNC_MODE4, pipe>(syncFlag + FLAG_ID_MAX);
 #endif
         CrossCoreWaitFlag<SYNC_MODE4, pipe>(syncFlag);
@@ -79,7 +79,7 @@ protected:
     __aicore__ inline void SetAicToAiv(uint64_t syncFlag)
     {
 #ifndef __CCE_KT_TEST__
-#if (__NPU_ARCH__ != 9201)
+#if (__NPU_ARCH__ != 9201) && (__NPU_ARCH__ != 9202)
         CrossCoreSetFlag<SYNC_MODE4, pipe>(syncFlag + FLAG_ID_MAX);
 #endif
         CrossCoreSetFlag<SYNC_MODE4, pipe>(syncFlag);

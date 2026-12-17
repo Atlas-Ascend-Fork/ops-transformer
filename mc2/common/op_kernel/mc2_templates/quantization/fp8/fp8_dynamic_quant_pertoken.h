@@ -48,7 +48,7 @@ protected:
     static constexpr uint32_t UB_DATABLOCK = 32;
     static constexpr uint32_t COMPARE_ALIGN_LEN = 256;
     static constexpr uint32_t VECTOR_UB_SIZE = AscendC::TOTAL_UB_SIZE;
-#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 9201)
+#if defined(__NPU_ARCH__) && ((__NPU_ARCH__ == 9201) || (__NPU_ARCH__ == 9202))
     static constexpr uint32_t AIV_TO_AIC_RATIO = ONE_FACTOR;
 #else
     static constexpr uint32_t AIV_TO_AIC_RATIO = TWO_FACTOR;

@@ -196,4 +196,24 @@ TEST_F(AclnnQuantMatmulAllReduceV4ExtraTest, LaunchApiCoverage)
     (void)aclnnQuantMatmulAllReduceV4(nullptr, 0, nullptr, nullptr);
 }
 
+TEST_F(AclnnQuantMatmulAllReduceV4ExtraTest, Dav9202PrLaunchCcuCommMode)
+{
+    TensorDesc x1 = {{32, 64}, ACL_INT8, ACL_FORMAT_ND};
+    TensorDesc x2 = {{64, 128}, ACL_INT8, ACL_FORMAT_ND};
+    TensorDesc x2Scale = {{128}, ACL_FLOAT, ACL_FORMAT_ND};
+    TensorDesc output = {{32, 128}, ACL_FLOAT16, ACL_FORMAT_ND};
+    RunQuantMatmulAllReduceV4Ut(op::SocVersion::ASCEND960PR, x1, x2, nullptr, nullptr, nullptr, x2Scale, nullptr,
+                                nullptr, output, 0, ACLNN_SUCCESS);
+}
+
+TEST_F(AclnnQuantMatmulAllReduceV4ExtraTest, Dav9202PrInvalidNonContiguousX2)
+{
+    TensorDesc x1 = {{32, 64}, ACL_INT8, ACL_FORMAT_ND};
+    TensorDesc x2 = {{64, 128}, ACL_INT8, ACL_FORMAT_ND, {128, 2}};
+    TensorDesc x2Scale = {{128}, ACL_FLOAT, ACL_FORMAT_ND};
+    TensorDesc output = {{32, 128}, ACL_FLOAT16, ACL_FORMAT_ND};
+    RunQuantMatmulAllReduceV4Ut(op::SocVersion::ASCEND960PR, x1, x2, nullptr, nullptr, nullptr, x2Scale, nullptr,
+                                nullptr, output, 0, ACLNN_ERR_PARAM_INVALID);
+}
+
 } // namespace MatmulAllReduceUT

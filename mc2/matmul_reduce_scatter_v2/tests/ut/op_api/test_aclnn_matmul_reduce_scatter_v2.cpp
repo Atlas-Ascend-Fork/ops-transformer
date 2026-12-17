@@ -1386,6 +1386,60 @@ TEST_P(MatmulReduceScatterV2Hifp4Test, RejectInvalidInput)
 
 INSTANTIATE_TEST_SUITE_P(Hifp4Validation, MatmulReduceScatterV2Hifp4Test, testing::ValuesIn(HIF4_INVALID_CASES),
                          [](const testing::TestParamInfo<Hif4ApiInvalidCase>& info) { return info.param.name; });
+
+class MatmulReduceScatterV2Ascend960prTest : public testing::Test {
+protected:
+    void SetUp() override
+    {
+        op::SetPlatformNpuArch(Ops::Base::DAV_9202);
+    }
+
+    void TearDown() override
+    {
+        op::SetPlatformSocVersion(op::SocVersion::ASCEND910B);
+    }
+};
+
+TEST_F(MatmulReduceScatterV2Ascend960prTest, EmptyInputWithEmptyOutputPr)
+{
+    TensorDesc x1({0, TEST_K}, ACL_FLOAT16, ACL_FORMAT_ND);
+    TensorDesc x2({TEST_K, TEST_N}, ACL_FLOAT16, ACL_FORMAT_ND);
+    TensorDesc output({0, TEST_N}, ACL_FLOAT16, ACL_FORMAT_ND);
+    auto ut = OP_API_UT(aclnnMatmulReduceScatterV2,
+                        INPUT(x1, x2, nullptr, nullptr, nullptr, nullptr, 0, "test_group", "sum", 0, 1, 0, "ai_cpu"),
+                        OUTPUT(output, nullptr));
+    uint64_t workspaceSize = 1;
+    EXPECT_EQ(ut.TestGetWorkspaceSize(&workspaceSize), ACLNN_SUCCESS);
+    EXPECT_EQ(workspaceSize, 0U);
+}
+
+TEST_F(MatmulReduceScatterV2Ascend960prTest, RejectEmptyQuantizedInputPr)
+{
+    constexpr int64_t SCALE_K_BLOCK = 64;
+    constexpr int64_t SCALE_C0 = 2;
+    TensorDesc x1({0, TEST_K}, ACL_FLOAT8_E4M3FN, ACL_FORMAT_ND);
+    TensorDesc x2({TEST_K, TEST_N}, ACL_FLOAT8_E4M3FN, ACL_FORMAT_ND);
+    TensorDesc x1Scale({0, TEST_K / SCALE_K_BLOCK, SCALE_C0}, ACL_FLOAT8_E8M0, ACL_FORMAT_ND);
+    TensorDesc x2Scale({TEST_K / SCALE_K_BLOCK, TEST_N, SCALE_C0}, ACL_FLOAT8_E8M0, ACL_FORMAT_ND);
+    TensorDesc output({0, TEST_N}, ACL_FLOAT16, ACL_FORMAT_ND);
+    auto ut = OP_API_UT(aclnnMatmulReduceScatterV2,
+                        INPUT(x1, x2, nullptr, x1Scale, x2Scale, nullptr, 0, "test_group", "sum", 0, 1, 0, "ai_cpu"),
+                        OUTPUT(output, nullptr));
+    uint64_t workspaceSize = 0;
+    aclOpExecutor* executor = nullptr;
+    EXPECT_EQ(ut.TestGetWorkspaceSizeWithNNopbaseInner(&workspaceSize, executor), ACLNN_ERR_PARAM_INVALID);
+}
+
+class MatmulReduceScatterV2Hifp4PrTest : public MatmulReduceScatterV2Ascend960prTest,
+                                         public testing::WithParamInterface<Hif4ApiInvalidCase> {};
+
+TEST_P(MatmulReduceScatterV2Hifp4PrTest, RejectInvalidInputPr)
+{
+    CheckInvalidHif4Input(GetParam().invalidParam);
+}
+
+INSTANTIATE_TEST_SUITE_P(Hifp4ValidationPr, MatmulReduceScatterV2Hifp4PrTest, testing::ValuesIn(HIF4_INVALID_CASES),
+                         [](const testing::TestParamInfo<Hif4ApiInvalidCase>& info) { return info.param.name; });
 #endif
 
 // =================== A6 (DAV_9201) HiF4 / peer-only ===================
@@ -1603,5 +1657,166 @@ TEST_F(MatmulReduceScatterV2AclnnTest, NzFormatX2Aiv)
     aclnnStatus aclRet = ut.TestGetWorkspaceSizeWithNNopbaseInner(&workspaceSize, executor);
     EXPECT_NE(aclRet, ACLNN_ERR_PARAM_NULLPTR);
 }
+
+// =================== A6 (DAV_9202) HiF4 / peer-only ===================
+
+class MatmulReduceScatterV2A6ModePrTest : public testing::Test {
+protected:
+    static void SetUpTestCase()
+    {
+        op::SetPlatformNpuArch(Ops::Base::DAV_9202);
+        cout << "MatmulReduceScatterV2A6ModePrTest SetUp" << endl;
+    }
+    static void TearDownTestCase()
+    {
+        op::SetPlatformSocVersion(op::SocVersion::ASCEND910B);
+        cout << "MatmulReduceScatterV2A6ModePrTest TearDown" << endl;
+    }
+};
+
+#ifdef ENABLE_MMRS_DT_HIFLOAT4
+TEST_F(MatmulReduceScatterV2A6ModePrTest, HiF4BasicAiCpuPr)
+{
+    // K=256, scaleK=CeilDiv(256,64)=4; N=256 even for non-trans x2
+    TensorDesc x1 = TensorDesc({16, 256}, ACL_HIFLOAT4, ACL_FORMAT_ND);
+    TensorDesc x2 = TensorDesc({256, 256}, ACL_HIFLOAT4, ACL_FORMAT_ND);
+    TensorDesc x1Scale = TensorDesc({16, 4, 1}, ACL_HIFLOAT4_SCALE, ACL_FORMAT_ND);
+    TensorDesc x2Scale = TensorDesc({4, 256, 1}, ACL_HIFLOAT4_SCALE, ACL_FORMAT_ND);
+    TensorDesc output = TensorDesc({16, 256}, ACL_FLOAT16, ACL_FORMAT_ND);
+    auto ut = OP_API_UT(aclnnMatmulReduceScatterV2,
+                        INPUT(x1, x2, nullptr, x1Scale, x2Scale, nullptr, 0, "test_group", "sum", 8, 0, 0, "ai_cpu"),
+                        OUTPUT(output, nullptr));
+    uint64_t workspaceSize = 0;
+    aclOpExecutor* executor = nullptr;
+    aclnnStatus aclRet = ut.TestGetWorkspaceSizeWithNNopbaseInner(&workspaceSize, executor);
+    EXPECT_NE(aclRet, ACLNN_ERR_PARAM_NULLPTR);
+}
+
+TEST_F(MatmulReduceScatterV2A6ModePrTest, HiF4RejectCcuPr)
+{
+    TensorDesc x1 = TensorDesc({16, 256}, ACL_HIFLOAT4, ACL_FORMAT_ND);
+    TensorDesc x2 = TensorDesc({256, 256}, ACL_HIFLOAT4, ACL_FORMAT_ND);
+    TensorDesc x1Scale = TensorDesc({16, 4, 1}, ACL_HIFLOAT4_SCALE, ACL_FORMAT_ND);
+    TensorDesc x2Scale = TensorDesc({4, 256, 1}, ACL_HIFLOAT4_SCALE, ACL_FORMAT_ND);
+    TensorDesc output = TensorDesc({16, 256}, ACL_FLOAT16, ACL_FORMAT_ND);
+    auto ut = OP_API_UT(aclnnMatmulReduceScatterV2,
+                        INPUT(x1, x2, nullptr, x1Scale, x2Scale, nullptr, 0, "test_group", "sum", 8, 0, 0, "ccu"),
+                        OUTPUT(output, nullptr));
+    uint64_t workspaceSize = 0;
+    aclOpExecutor* executor = nullptr;
+    aclnnStatus aclRet = ut.TestGetWorkspaceSizeWithNNopbaseInner(&workspaceSize, executor);
+    EXPECT_EQ(aclRet, ACLNN_ERR_PARAM_INVALID);
+}
+
+TEST_F(MatmulReduceScatterV2A6ModePrTest, HiF4OddKRejectPr)
+{
+    TensorDesc x1 = TensorDesc({16, 255}, ACL_HIFLOAT4, ACL_FORMAT_ND);
+    TensorDesc x2 = TensorDesc({255, 256}, ACL_HIFLOAT4, ACL_FORMAT_ND);
+    TensorDesc x1Scale = TensorDesc({16, 4, 1}, ACL_HIFLOAT4_SCALE, ACL_FORMAT_ND);
+    TensorDesc x2Scale = TensorDesc({4, 256, 1}, ACL_HIFLOAT4_SCALE, ACL_FORMAT_ND);
+    TensorDesc output = TensorDesc({16, 256}, ACL_FLOAT16, ACL_FORMAT_ND);
+    auto ut = OP_API_UT(aclnnMatmulReduceScatterV2,
+                        INPUT(x1, x2, nullptr, x1Scale, x2Scale, nullptr, 0, "test_group", "sum", 8, 0, 0, "ai_cpu"),
+                        OUTPUT(output, nullptr));
+    uint64_t workspaceSize = 0;
+    aclOpExecutor* executor = nullptr;
+    aclnnStatus aclRet = ut.TestGetWorkspaceSizeWithNNopbaseInner(&workspaceSize, executor);
+    EXPECT_EQ(aclRet, ACLNN_ERR_PARAM_INVALID);
+}
+
+#endif
+TEST_F(MatmulReduceScatterV2A6ModePrTest, NullCommModePr)
+{
+    TensorDesc x1 = TensorDesc({16, 256}, ACL_FLOAT16, ACL_FORMAT_ND);
+    TensorDesc x2 = TensorDesc({256, 16}, ACL_FLOAT16, ACL_FORMAT_ND);
+    TensorDesc output = TensorDesc({16, 16}, ACL_FLOAT16, ACL_FORMAT_ND);
+    auto ut = OP_API_UT(aclnnMatmulReduceScatterV2,
+                        INPUT(x1, x2, nullptr, nullptr, nullptr, nullptr, 0, "test_group", "sum", 8, 1, 0, nullptr),
+                        OUTPUT(output, nullptr));
+    uint64_t workspaceSize = 0;
+    aclOpExecutor* executor = nullptr;
+    aclnnStatus aclRet = ut.TestGetWorkspaceSizeWithNNopbaseInner(&workspaceSize, executor);
+    EXPECT_EQ(aclRet, ACLNN_ERR_PARAM_NULLPTR);
+}
+
+TEST_F(MatmulReduceScatterV2A6ModePrTest, Fp16CcuPeerOnlyPr)
+{
+    TensorDesc x1 = TensorDesc({16, 256}, ACL_FLOAT16, ACL_FORMAT_ND);
+    TensorDesc x2 = TensorDesc({256, 16}, ACL_FLOAT16, ACL_FORMAT_ND);
+    TensorDesc output = TensorDesc({16, 16}, ACL_FLOAT16, ACL_FORMAT_ND);
+    auto ut =
+        OP_API_UT(aclnnMatmulReduceScatterV2,
+                  INPUT(x1, x2, nullptr, nullptr, nullptr, nullptr, 0, "test_group", "sum", 2, 1, 0, "ccu_peer_only"),
+                  OUTPUT(output, nullptr));
+    uint64_t workspaceSize = 0;
+    aclOpExecutor* executor = nullptr;
+    aclnnStatus aclRet = ut.TestGetWorkspaceSizeWithNNopbaseInner(&workspaceSize, executor);
+    EXPECT_NE(aclRet, ACLNN_ERR_PARAM_NULLPTR);
+}
+
+TEST_F(MatmulReduceScatterV2A6ModePrTest, InvalidCommModeStringPr)
+{
+    TensorDesc x1 = TensorDesc({16, 256}, ACL_FLOAT16, ACL_FORMAT_ND);
+    TensorDesc x2 = TensorDesc({256, 16}, ACL_FLOAT16, ACL_FORMAT_ND);
+    TensorDesc output = TensorDesc({16, 16}, ACL_FLOAT16, ACL_FORMAT_ND);
+    auto ut = OP_API_UT(aclnnMatmulReduceScatterV2,
+                        INPUT(x1, x2, nullptr, nullptr, nullptr, nullptr, 0, "test_group", "sum", 8, 1, 0, "bad_mode"),
+                        OUTPUT(output, nullptr));
+    uint64_t workspaceSize = 0;
+    aclOpExecutor* executor = nullptr;
+    aclnnStatus aclRet = ut.TestGetWorkspaceSizeWithNNopbaseInner(&workspaceSize, executor);
+    EXPECT_EQ(aclRet, ACLNN_ERR_PARAM_INVALID);
+}
+
+#ifdef ENABLE_MMRS_DT_HIFLOAT4
+TEST_F(MatmulReduceScatterV2A6ModePrTest, HiF4InvalidScaleDtypePr)
+{
+    TensorDesc x1 = TensorDesc({16, 256}, ACL_HIFLOAT4, ACL_FORMAT_ND);
+    TensorDesc x2 = TensorDesc({256, 256}, ACL_HIFLOAT4, ACL_FORMAT_ND);
+    TensorDesc x1Scale = TensorDesc({16, 4, 1}, ACL_FLOAT, ACL_FORMAT_ND);
+    TensorDesc x2Scale = TensorDesc({4, 256, 1}, ACL_FLOAT, ACL_FORMAT_ND);
+    TensorDesc output = TensorDesc({16, 256}, ACL_FLOAT16, ACL_FORMAT_ND);
+    auto ut = OP_API_UT(aclnnMatmulReduceScatterV2,
+                        INPUT(x1, x2, nullptr, x1Scale, x2Scale, nullptr, 0, "test_group", "sum", 8, 0, 0, "ai_cpu"),
+                        OUTPUT(output, nullptr));
+    uint64_t workspaceSize = 0;
+    aclOpExecutor* executor = nullptr;
+    aclnnStatus aclRet = ut.TestGetWorkspaceSizeWithNNopbaseInner(&workspaceSize, executor);
+    EXPECT_EQ(aclRet, ACLNN_ERR_PARAM_INVALID);
+}
+
+TEST_F(MatmulReduceScatterV2A6ModePrTest, HiF4OddNRejectPr)
+{
+    TensorDesc x1 = TensorDesc({16, 256}, ACL_HIFLOAT4, ACL_FORMAT_ND);
+    TensorDesc x2 = TensorDesc({256, 255}, ACL_HIFLOAT4, ACL_FORMAT_ND);
+    TensorDesc x1Scale = TensorDesc({16, 4, 1}, ACL_HIFLOAT4_SCALE, ACL_FORMAT_ND);
+    TensorDesc x2Scale = TensorDesc({4, 255, 1}, ACL_HIFLOAT4_SCALE, ACL_FORMAT_ND);
+    TensorDesc output = TensorDesc({16, 255}, ACL_FLOAT16, ACL_FORMAT_ND);
+    auto ut = OP_API_UT(aclnnMatmulReduceScatterV2,
+                        INPUT(x1, x2, nullptr, x1Scale, x2Scale, nullptr, 0, "test_group", "sum", 8, 0, 0, "ai_cpu"),
+                        OUTPUT(output, nullptr));
+    uint64_t workspaceSize = 0;
+    aclOpExecutor* executor = nullptr;
+    aclnnStatus aclRet = ut.TestGetWorkspaceSizeWithNNopbaseInner(&workspaceSize, executor);
+    EXPECT_EQ(aclRet, ACLNN_ERR_PARAM_INVALID);
+}
+
+TEST_F(MatmulReduceScatterV2A6ModePrTest, HiF4X1X2DtypeMismatchPr)
+{
+    TensorDesc x1 = TensorDesc({16, 256}, ACL_HIFLOAT4, ACL_FORMAT_ND);
+    TensorDesc x2 = TensorDesc({256, 256}, ACL_FLOAT4_E2M1, ACL_FORMAT_ND);
+    TensorDesc x1Scale = TensorDesc({16, 4, 1}, ACL_HIFLOAT4_SCALE, ACL_FORMAT_ND);
+    TensorDesc x2Scale = TensorDesc({4, 256, 1}, ACL_HIFLOAT4_SCALE, ACL_FORMAT_ND);
+    TensorDesc output = TensorDesc({16, 256}, ACL_FLOAT16, ACL_FORMAT_ND);
+    auto ut = OP_API_UT(aclnnMatmulReduceScatterV2,
+                        INPUT(x1, x2, nullptr, x1Scale, x2Scale, nullptr, 0, "test_group", "sum", 8, 0, 0, "ai_cpu"),
+                        OUTPUT(output, nullptr));
+    uint64_t workspaceSize = 0;
+    aclOpExecutor* executor = nullptr;
+    aclnnStatus aclRet = ut.TestGetWorkspaceSizeWithNNopbaseInner(&workspaceSize, executor);
+    EXPECT_EQ(aclRet, ACLNN_ERR_PARAM_INVALID);
+}
+
+#endif
 
 } // namespace

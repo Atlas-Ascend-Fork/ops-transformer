@@ -807,7 +807,7 @@ ge::graphStatus QuantGroupedMatmulAllToAllvTilingCommon::SetTilingCommonInfo()
     return ge::GRAPH_SUCCESS;
 }
 
-// 共用的通信引擎解析：仅A5／A6（DAV_3510／DAV_9201）架构解析comm_mode，
+// 共用的通信引擎解析：仅A5／A6（DAV_3510／DAV_9201／DAV_9202）架构解析comm_mode，
 // 其余架构（含AIV MTE通路）一律回落AI CPU；DoOpTiling入口解析一次并缓存，三个阶段复用，
 // 避免两处架构白名单／comm_mode字符串比较独立维护导致引擎选择与通信量校验漂移
 ge::graphStatus QuantGroupedMatmulAllToAllvTilingCommon::ResolveCommMode(uint8_t& commMode) const
@@ -818,7 +818,8 @@ ge::graphStatus QuantGroupedMatmulAllToAllvTilingCommon::ResolveCommMode(uint8_t
     }
     platform_ascendc::PlatformAscendC ascendcPlatform(platformInfo);
     if (ascendcPlatform.GetCurNpuArch() == Ops::Base::DAV_3510 ||
-        ascendcPlatform.GetCurNpuArch() == Ops::Base::DAV_9201) {
+        ascendcPlatform.GetCurNpuArch() == Ops::Base::DAV_9201 ||
+        ascendcPlatform.GetCurNpuArch() == Ops::Base::DAV_9202) {
         return QuantGetAndConvertCommMode(context_, commMode);
     }
     commMode = Mc2Comm::COMM_MODE_AICPU;
@@ -1039,8 +1040,9 @@ ge::graphStatus QuantGroupedMatmulAllToAllvTilingCommon::SetHcclTiling()
         hcclCcTilingConfig.SetCommEngine(Mc2Comm::ENGINE_AICPU);
     } else if (commMode == Mc2Comm::COMM_MODE_CCU) {
         hcclCcTilingConfig.SetCommEngine(Mc2Comm::ENGINE_CCU_SCHED);
-        if (ascendcPlatform.GetCurNpuArch() == Ops::Base::DAV_9201) {
-            // 960dt CCU: 组网白名单校验(仅单层纯fullmesh 1D放行)并强制算法名sole[mesh](见函数注释)
+        if (ascendcPlatform.GetCurNpuArch() == Ops::Base::DAV_9201 ||
+            ascendcPlatform.GetCurNpuArch() == Ops::Base::DAV_9202) {
+            // 960dt/960pr CCU: 组网白名单校验(仅单层纯fullmesh 1D放行)并强制算法名sole[mesh](见函数注释)
             std::string algoName = alltoAllvConfig;
             OP_TILING_CHECK(
                 !CheckCcuFullmesh1DTopoAndForceAlgo(opName_, ascendcPlatform.GetCurNpuArch(), groupEpPtr,

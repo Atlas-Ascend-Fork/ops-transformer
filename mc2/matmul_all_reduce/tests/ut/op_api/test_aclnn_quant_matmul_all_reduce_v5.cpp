@@ -12,6 +12,8 @@
 #include "matmul_all_reduce_api_ut_param.h"
 #include "op_api_ut_common/op_api_ut.h"
 #include "op_api_ut_common/tensor_desc.h"
+#include "opdev/make_op_executor.h"
+#include "opdev/platform.h"
 #include "../../../op_api/aclnn_quant_matmul_all_reduce_v5.h"
 
 namespace MatmulAllReduceUT {
@@ -248,6 +250,52 @@ TEST_F(AclnnQuantMatmulAllReduceV5ExtraTest, Dav9201InvalidCommModes)
         RunQuantMatmulAllReduceV5Ut(op::SocVersion::ASCEND960DT, x1, x2, nullptr, nullptr, nullptr, x2Scale, nullptr,
                                     nullptr, output, commMode, 0, ACLNN_ERR_PARAM_INVALID);
     }
+}
+
+TEST_F(AclnnQuantMatmulAllReduceV5ExtraTest, Dav9202PrNullCommMode)
+{
+    TensorDesc x1 = {{32, 64}, ACL_INT8, ACL_FORMAT_ND};
+    TensorDesc x2 = {{64, 128}, ACL_INT8, ACL_FORMAT_ND};
+    TensorDesc x2Scale = {{128}, ACL_FLOAT, ACL_FORMAT_ND};
+    TensorDesc output = {{32, 128}, ACL_FLOAT16, ACL_FORMAT_ND};
+    RunQuantMatmulAllReduceV5Ut(op::SocVersion::ASCEND960PR, x1, x2, nullptr, nullptr, nullptr, x2Scale, nullptr,
+                                nullptr, output, nullptr, 0, ACLNN_SUCCESS);
+}
+
+TEST_F(AclnnQuantMatmulAllReduceV5ExtraTest, Dav9202PrInvalidCommModes)
+{
+    TensorDesc x1 = {{32, 64}, ACL_INT8, ACL_FORMAT_ND};
+    TensorDesc x2 = {{64, 128}, ACL_INT8, ACL_FORMAT_ND};
+    TensorDesc x2Scale = {{128}, ACL_FLOAT, ACL_FORMAT_ND};
+    TensorDesc output = {{32, 128}, ACL_FLOAT16, ACL_FORMAT_ND};
+    for (const char* commMode : {"", "CCU", "ccu ", "ai_cpu_x"}) {
+        SCOPED_TRACE(commMode);
+        RunQuantMatmulAllReduceV5Ut(op::SocVersion::ASCEND960PR, x1, x2, nullptr, nullptr, nullptr, x2Scale, nullptr,
+                                    nullptr, output, commMode, 0, ACLNN_ERR_PARAM_INVALID);
+    }
+}
+
+// 960pr: 非空输入 + 非连续 x2 → 走 960PR 专属 x2 连续性校验分支
+TEST_F(AclnnQuantMatmulAllReduceV5ExtraTest, Dav9202PrInvalidNonContiguousX2)
+{
+    TensorDesc x1 = {{32, 64}, ACL_INT8, ACL_FORMAT_ND};
+    TensorDesc x2 = {{64, 128}, ACL_INT8, ACL_FORMAT_ND, {128, 2}};
+    TensorDesc x2Scale = {{128}, ACL_FLOAT, ACL_FORMAT_ND};
+    TensorDesc output = {{32, 128}, ACL_FLOAT16, ACL_FORMAT_ND};
+    RunQuantMatmulAllReduceV5Ut(op::SocVersion::ASCEND960PR, x1, x2, nullptr, nullptr, nullptr, x2Scale, nullptr,
+                                nullptr, output, "ccu", 0, ACLNN_ERR_PARAM_INVALID);
+}
+
+// 960pr直调launch入口: 需非空executor过launch入口空指针守卫,
+// 覆盖NnopbaseSetHcclServerType arch链的9202分支(AICPU/CCU server type设定)
+TEST_F(AclnnQuantMatmulAllReduceV5ExtraTest, Dav9202PrLaunchCommMode)
+{
+    op::ScopedPlatformNpuArch scopedNpuArch9202(Ops::Base::DAV_9202);
+    auto executorOwner = CREATE_EXECUTOR();
+    auto* executor = executorOwner.get();
+    ASSERT_NE(executor, nullptr);
+    char workspace[64] = {};
+    (void)aclnnQuantMatmulAllReduceV5(workspace, sizeof(workspace), executor, nullptr);
 }
 
 TEST_F(AclnnQuantMatmulAllReduceV5ExtraTest, Ascend910BNullCommMode)

@@ -5907,3 +5907,30 @@ TEST_F(TestAclnnAlltoAllQuantMatmulV2A3, A3QuantModeRange_v2_cases_params)
         TestQuantV2OneParamCase(A3QuantModeRange_v2_cases_params[idx]);
     }
 }
+
+// 960pr(ascend960pr/DAV_9202) commMode合法域为{ai_cpu, ccu}(门禁1放开, 对齐950双模),
+// 独立fixture mock DAV_9202平台; 镜像960dt fixture并复用其门禁参数表KCDynQuant_v2_cases_params_a6(行为一致)
+class TestAclnnAlltoAllQuantMatmulV2A6Pr : public testing::Test {
+protected:
+    static void SetUpTestCase()
+    {
+        op::SetPlatformNpuArch(Ops::Base::DAV_9202);
+        cout << "TestAclnnAlltoAllQuantMatmulV2A6Pr SetUp" << endl;
+    }
+
+    static void TearDownTestCase()
+    {
+        op::SetPlatformSocVersion(op::SocVersion::ASCEND910B);
+        cout << "TestAclnnAlltoAllQuantMatmulV2A6Pr TearDown" << endl;
+    }
+};
+
+TEST_F(TestAclnnAlltoAllQuantMatmulV2A6Pr, KCDynQuant_v2_cases_params_a6)
+{
+    if (std::size(KCDynQuant_v2_cases_params_a6) != 0) {
+        uint64_t numCases = sizeof(KCDynQuant_v2_cases_params_a6) / sizeof(KCDynQuant_v2_cases_params_a6[0]);
+        for (size_t idx = 0; idx < numCases; idx += 1) {
+            TestQuantV2OneParamCase(KCDynQuant_v2_cases_params_a6[idx]);
+        }
+    }
+}

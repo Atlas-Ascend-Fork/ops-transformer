@@ -130,14 +130,14 @@ QuantModePair QuantGroupedMatmulAllToAllvTilingBase::GetQuantMode(const gert::Ti
     return QUANT_PAIR_ERROR;
 }
 
-// 960dt(ascend960) CCU组网白名单校验并强制算法名(gmma2av算子族gmm/quant共用):
-// 仅960dt+CCU生效, 其余机型与引擎直接放行; 查询组网flags(与算法表同一事实源)按位与匹配,
+// 960dt/960pr(ascend960) CCU组网白名单校验并强制算法名(gmma2av算子族gmm/quant共用):
+// 仅960dt/960pr+CCU生效, 其余机型与引擎直接放行; 查询组网flags(与算法表同一事实源)按位与匹配,
 // 仅"单层纯fullmesh 1D且rank数<=16"的组网放行并强制算法名为sole[mesh];
 // 组网查询失败或组网不满足条件时报错拦截(不静默降级), 需改用ai_cpu或调整组网。
 bool CheckCcuFullmesh1DTopoAndForceAlgo(const char* opName, NpuArch arch, const std::string& group, uint8_t commMode,
                                         std::string& algoName)
 {
-    if (arch != Ops::Base::DAV_9201) {
+    if (arch != Ops::Base::DAV_9201 && arch != Ops::Base::DAV_9202) {
         return true;
     }
     if (commMode != mc2tiling::A5_CCU_ENGINE) {
@@ -149,14 +149,15 @@ bool CheckCcuFullmesh1DTopoAndForceAlgo(const char* opName, NpuArch arch, const 
         OP_LOGE_WITHOUT_REPORT(
             opName,
             "Failed to get group topology info for group=%s, cannot verify CCU topology constraints on "
-            "ascend960dt. Please check the group topology or use ai_cpu engine.",
+            "ascend960dt/960pr. Please check the group topology or use ai_cpu engine.",
             group.c_str());
         REPORT_PREDEFINED_ERR_MSG(
             "EZ1008", (std::vector<const char*>{"opName", "reason"}),
             (std::vector<const char*>{
                 opName,
                 CreateErrorMsg("Failed to get group topology info for group=%s, cannot verify CCU topology "
-                               "constraints on ascend960dt. Please check the group topology or use ai_cpu engine.",
+                               "constraints on ascend960dt/960pr. Please check the group topology or use ai_cpu "
+                               "engine.",
                                group.c_str())
                     .data()}));
         return false;
@@ -165,7 +166,7 @@ bool CheckCcuFullmesh1DTopoAndForceAlgo(const char* opName, NpuArch arch, const 
         Mc2Hcom::TOPO_FLAG_SINGLE_LEVEL | Mc2Hcom::TOPO_FLAG_L0_1DMESH | Mc2Hcom::TOPO_FLAG_L0_1DMESH_COVER;
     constexpr uint32_t CCU_MESH1D_MAX_RANK_SIZE = 16U;
     if ((topoFlags & CCU_WHITELIST_FLAGS) != CCU_WHITELIST_FLAGS || topoInfo.userRankSize > CCU_MESH1D_MAX_RANK_SIZE) {
-        std::string reason = "CCU engine on ascend960dt requires single-level fullmesh 1D topology with rankSize "
+        std::string reason = "CCU engine on ascend960dt/960pr requires single-level fullmesh 1D topology with rankSize "
                              "<= 16, current userRankSize=" +
                              std::to_string(topoInfo.userRankSize) +
                              ". Please check the group topology or use ai_cpu engine.";
@@ -174,8 +175,8 @@ bool CheckCcuFullmesh1DTopoAndForceAlgo(const char* opName, NpuArch arch, const 
     }
     constexpr char CCU_MESH1D_ALGO_NAME[] = "sole[mesh]";
     if (algoName != CCU_MESH1D_ALGO_NAME) {
-        OP_LOGI(opName, "Force AlltoAll algoName from [%s] to [%s] for CCU engine on ascend960dt.", algoName.c_str(),
-                CCU_MESH1D_ALGO_NAME);
+        OP_LOGI(opName, "Force AlltoAll algoName from [%s] to [%s] for CCU engine on ascend960dt/960pr.",
+                algoName.c_str(), CCU_MESH1D_ALGO_NAME);
     }
     algoName = CCU_MESH1D_ALGO_NAME;
     return true;

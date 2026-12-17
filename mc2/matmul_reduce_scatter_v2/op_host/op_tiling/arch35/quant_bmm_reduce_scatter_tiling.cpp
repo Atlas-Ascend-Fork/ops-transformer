@@ -86,8 +86,9 @@ constexpr std::initializer_list<ge::DataType> HIF8FP8FP4DTYPE_SUPPORT_LIST = {
 
 bool QuantBmmReduceScatterTiling::IsCapable()
 {
-    if (npuArch_ != Ops::Base::DAV_3510 && npuArch_ != Ops::Base::DAV_9201) { // A6复用A5 tiling路径
-        OP_LOGI(opName_, "skip quantbmm reducescatter tiling when npuArch is not 3510 or 9201.");
+    if (npuArch_ != Ops::Base::DAV_3510 && npuArch_ != Ops::Base::DAV_9201 &&
+        npuArch_ != Ops::Base::DAV_9202) { // A6复用A5 tiling路径
+        OP_LOGI(opName_, "skip quantbmm reducescatter tiling when npuArch is not 3510, 9201 or 9202.");
         return false;
     }
     // geAType 和 geBType 为fp8e4m3/fp8e5m2/hif8时, 走该tiling流程
@@ -751,7 +752,7 @@ ge::graphStatus QuantBmmReduceScatterTiling::SelectAndSetCommAlgo(const char* gr
     OP_TILING_CHECK(algoName.empty(),
                     OP_LOGE_WITHOUT_REPORT(opName_, "SelectReduceScatterAlgoName failed, empty algo name returned."),
                     return ge::GRAPH_FAILED);
-    if (npuArch_ == Ops::Base::DAV_9201 && commMode_ == TPL_AICPU_COMM_MODE) {
+    if ((npuArch_ == Ops::Base::DAV_9201 || npuArch_ == Ops::Base::DAV_9202) && commMode_ == TPL_AICPU_COMM_MODE) {
         commAlgoName_ = algoName;
     }
     OP_LOGI(opName_, "[SetMc2Hcomm] selected algoName=%s, group=%s", algoName.c_str(), group);
@@ -847,7 +848,8 @@ void QuantBmmReduceScatterTiling::SetScene()
         // MXFP4场景识别：当x1和x2均为FP4_E2M1时，设置isMxfp4_=true
         if (args_.geAType == ge::DataType::DT_FLOAT4_E2M1 && args_.geBType == ge::DataType::DT_FLOAT4_E2M1) {
             isMxfp4_ = true;
-            if (npuArch_ == Ops::Base::DAV_9201 && commMode_ == TPL_AICPU_COMM_MODE) {
+            if ((npuArch_ == Ops::Base::DAV_9201 || npuArch_ == Ops::Base::DAV_9202) &&
+                commMode_ == TPL_AICPU_COMM_MODE) {
                 args_.inputDtypeSize = 1; // MMPlus 用整字节估算缓存占用，FP4 算力在 MMRS 内设置。
             }
             OP_LOGI(opName_, "MXFP4 quant scene detected: x1/x2 dtype is DT_FLOAT4_E2M1");
@@ -1576,7 +1578,8 @@ CutResult QuantBmmReduceScatterTiling::GetTilingResult()
 
     MMPlusReduceScatter scatterTiling(args_, args_.rankDim, KernelType::REDUCE_SCATTER, npuArch_, false,
                                       (commMode_ == TPL_AICPU_COMM_MODE));
-    const bool useAicpuFormulaTiling = npuArch_ == Ops::Base::DAV_9201 && commMode_ == TPL_AICPU_COMM_MODE;
+    const bool useAicpuFormulaTiling =
+        (npuArch_ == Ops::Base::DAV_9201 || npuArch_ == Ops::Base::DAV_9202) && commMode_ == TPL_AICPU_COMM_MODE;
     const bool keepTileAligned = usingApaceImpl_ && useAicpuFormulaTiling;
     const bool useLegacyApaceTiling = usingApaceImpl_ && !useAicpuFormulaTiling;
     if (useLegacyApaceTiling) {
@@ -1601,7 +1604,8 @@ CutResult QuantBmmReduceScatterTiling::GetTilingResult()
 // 注册Tiling类
 REGISTER_TILING_TEMPLATE_WITH_ARCH(MatmulReduceScatterV2, QuantBmmReduceScatterTiling,
                                    std::vector<int32_t>({static_cast<int32_t>(Ops::Base::DAV_3510),
-                                                         static_cast<int32_t>(Ops::Base::DAV_9201)}),
+                                                         static_cast<int32_t>(Ops::Base::DAV_9201),
+                                                         static_cast<int32_t>(Ops::Base::DAV_9202)}),
                                    1);
 } // namespace optiling
 

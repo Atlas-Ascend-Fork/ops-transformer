@@ -164,6 +164,7 @@ public:
             .ExtendCfgInfo("multiKernelSupportDynamicGraph.value", "multi_kernel");
         this->AICore().AddConfig("ascend950", aicore_config);
         this->AICore().AddConfig("ascend960dt", aicore_config);
+        this->AICore().AddConfig("ascend960pr", aicore_config);
         this->MC2().HcclGroup({"group"});
     }
 };

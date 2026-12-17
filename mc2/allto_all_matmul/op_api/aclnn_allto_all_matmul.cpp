@@ -28,7 +28,7 @@ extern "C" aclnnStatus aclnnAlltoAllMatmulGetWorkspaceSize(const aclTensor* x1, 
     auto npuArch = op::GetCurrentPlatformInfo().GetCurNpuArch();
     auto socVersion = op::GetCurrentPlatformInfo().GetSocVersion();
     const char* commMode = (npuArch == Ops::Base::DAV_3510 || npuArch == Ops::Base::DAV_9201 ||
-                            socVersion == op::SocVersion::ASCEND910_93) ?
+                            npuArch == Ops::Base::DAV_9202 || socVersion == op::SocVersion::ASCEND910_93) ?
                                "ai_cpu" :
                                "aiv";
 

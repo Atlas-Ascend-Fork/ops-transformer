@@ -236,7 +236,7 @@ public:
         if constexpr (IS_4BIT_WEIGHT ||
                       (IsSameType<wType, int8_t>::value && (!bTrans || antiQuantType == Mc2QuantType::PER_GROUP))) {
 #ifndef __CCE_KT_TEST__
-#if (__NPU_ARCH__ != 9201)
+#if (__NPU_ARCH__ != 9201) && (__NPU_ARCH__ != 9202)
             CrossCoreWaitFlag<SYNC_MODE4, PIPE_MTE1>(1 + FLAG_ID_MAX);
 #endif
             CrossCoreWaitFlag<SYNC_MODE4, PIPE_MTE1>(1);
@@ -252,7 +252,7 @@ public:
         }
         if (unlikely((bl1pingpong_ == 1) && (tiling_->vecCoreParallel == 1))) {
 #ifndef __CCE_KT_TEST__
-#if (__NPU_ARCH__ != 9201)
+#if (__NPU_ARCH__ != 9201) && (__NPU_ARCH__ != 9202)
             CrossCoreWaitFlag<SYNC_MODE4, PIPE_MTE1>(1 + FLAG_ID_MAX);
 #endif
             CrossCoreWaitFlag<SYNC_MODE4, PIPE_MTE1>(1);
@@ -263,7 +263,7 @@ public:
         if (likely(bl1pingpong_ == DOUBLE_BUFFER)) {
             if (bL1BufIdx == 1) {
 #ifndef __CCE_KT_TEST__
-#if (__NPU_ARCH__ != 9201)
+#if (__NPU_ARCH__ != 9201) && (__NPU_ARCH__ != 9202)
                 CrossCoreWaitFlag<SYNC_MODE4, PIPE_MTE1>(1 + FLAG_ID_MAX);
 #endif
 #endif
@@ -280,7 +280,7 @@ public:
         if constexpr (IS_4BIT_WEIGHT ||
                       (IsSameType<wType, int8_t>::value && (!bTrans || antiQuantType == Mc2QuantType::PER_GROUP))) {
 #ifndef __CCE_KT_TEST__
-#if (__NPU_ARCH__ != 9201)
+#if (__NPU_ARCH__ != 9201) && (__NPU_ARCH__ != 9202)
             CrossCoreSetFlag<SYNC_MODE4, PIPE_MTE1>(SYNC_AIV_AIC_FLAG + FLAG_ID_MAX);
 #endif
             CrossCoreSetFlag<SYNC_MODE4, PIPE_MTE1>(SYNC_AIV_AIC_FLAG);
@@ -297,7 +297,7 @@ public:
 
         if (unlikely((bl1pingpong_ == 1) && (tiling_->vecCoreParallel == 1))) {
 #ifndef __CCE_KT_TEST__
-#if (__NPU_ARCH__ != 9201)
+#if (__NPU_ARCH__ != 9201) && (__NPU_ARCH__ != 9202)
             CrossCoreSetFlag<SYNC_MODE4, PIPE_MTE1>(SYNC_AIV_AIC_FLAG + FLAG_ID_MAX);
 #endif
             CrossCoreSetFlag<SYNC_MODE4, PIPE_MTE1>(SYNC_AIV_AIC_FLAG);
@@ -308,7 +308,7 @@ public:
         if (likely(bl1pingpong_ == DOUBLE_BUFFER)) {
             if (bL1BufIdx == 1) {
 #ifndef __CCE_KT_TEST__
-#if (__NPU_ARCH__ != 9201)
+#if (__NPU_ARCH__ != 9201) && (__NPU_ARCH__ != 9202)
                 CrossCoreSetFlag<SYNC_MODE4, PIPE_MTE1>(SYNC_AIV_AIC_FLAG + FLAG_ID_MAX);
 #endif
 #endif
@@ -1731,7 +1731,7 @@ Mc2WeightQuantBatchMatmulV2RegBaseCommonKernel<xType, wType, biasType, yType, aT
 
     uint32_t l1BufOffset = curBL1BufIdx * bL1DataSize_;
     int64_t l1Offset = l1BufOffset;
-#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 9201)
+#if defined(__NPU_ARCH__) && ((__NPU_ARCH__ == 9201) || (__NPU_ARCH__ == 9202))
     if (isA6SecondVecTask_ && nBL1Len_ > tiling_->nBubSize) {
         l1Offset += tiling_->nBubSize * BLOCK_CUBE;
     }
@@ -1869,7 +1869,7 @@ Mc2WeightQuantBatchMatmulV2RegBaseCommonKernel<xType, wType, biasType, yType, aT
     if constexpr (antiQuantType == Mc2QuantType::PER_GROUP) {
         int64_t nl1Offset = 0;
         int64_t kl1Offset = 0;
-#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 9201)
+#if defined(__NPU_ARCH__) && ((__NPU_ARCH__ == 9201) || (__NPU_ARCH__ == 9202))
         if (isA6SecondVecTask_ && twoVectorCoreSplitK_ && kBL1Len_ > bubKLen) {
             kl1Offset += tiling_->kBubSize;
         }
@@ -2079,7 +2079,7 @@ __aicore__ inline void Mc2WeightQuantBatchMatmulV2RegBaseCommonKernel<
     if constexpr (antiQuantType == Mc2QuantType::PER_GROUP && !weightNz && bTrans) {
         // A16W4-ND-perGroup, A16W8-ND-perGroup
         // 只在n方向切分，且只有2个或1个任务。一个任务时AIV0，AIV1执行相同的任务
-#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 9201)
+#if defined(__NPU_ARCH__) && ((__NPU_ARCH__ == 9201) || (__NPU_ARCH__ == 9202))
         isA6SecondVecTask_ = false;
         const int64_t originalNBL1Offset = nBL1Offset_;
         vecNBL1Len_ = Min(tiling_->nBubSize, static_cast<uint64_t>(nBL1Len_));
@@ -2106,7 +2106,7 @@ __aicore__ inline void Mc2WeightQuantBatchMatmulV2RegBaseCommonKernel<
     } else if constexpr (antiQuantType == Mc2QuantType::PER_GROUP && !weightNz && !bTrans) {
         // A16W4-ND-perGroup, A16W8-ND-perGroup
         // 只在k方向切分，且只有2个或1个任务。一个任务时AIV0，AIV1执行相同的任务
-#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 9201)
+#if defined(__NPU_ARCH__) && ((__NPU_ARCH__ == 9201) || (__NPU_ARCH__ == 9202))
         isA6SecondVecTask_ = false;
         const int64_t originalKBL1Offset = kBL1Offset_;
         twoVectorCoreSplitK_ = kBL1Len_ > tiling_->kBubSize;

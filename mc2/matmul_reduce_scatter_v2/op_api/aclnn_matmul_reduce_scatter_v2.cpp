@@ -88,7 +88,8 @@ static void SetNnopbaseHcclServerTypeByArch(aclOpExecutor* executor, CommType co
     if (GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_2201) {
         NnopbaseSetHcclServerType(executor, NnopbaseHcclServerType::NNOPBASE_HCCL_SERVER_TYPE_MTE);
     } else if (GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_3510 ||
-               GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_9201) { // A6复用A5路径
+               GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_9201 ||
+               GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_9202) { // A6复用A5路径
         switch (commModeEnum) {
             case CommType::AI_CPU:
                 NnopbaseSetHcclServerType(executor, NnopbaseHcclServerType::NNOPBASE_HCCL_SERVER_TYPE_AICPU);
@@ -712,7 +713,8 @@ aclnnStatus aclnnMatmulReduceScatterV2GetWorkspaceSize(const aclTensor* x1, cons
 {
     aclnnStatus ret = ACLNN_ERR_INNER;
     if (GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_3510 ||
-        GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_9201) { // A6复用A5路径
+        GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_9201 ||
+        GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_9202) { // A6复用A5路径
         ret = matmulReduceScatterV2GetWorkSpaceSizeA5(x1, x2, bias, x1Scale, x2Scale, quantScale, blockSize, group,
                                                       reduceOp, commTurn, streamMode, groupSize, commMode, output,
                                                       amaxOutOptional, workspaceSize, executor);
@@ -723,7 +725,7 @@ aclnnStatus aclnnMatmulReduceScatterV2GetWorkspaceSize(const aclTensor* x1, cons
                                                            amaxOutOptional, workspaceSize, executor);
     } else {
         OP_LOGE_WITHOUT_REPORT(ACLNN_ERR_INNER, "[MatmulReduceScatterV2] Unsupported NPU arch, "
-                                                "only DAV_3510, DAV_2201 and DAV_9201 are supported.");
+                                                "only DAV_3510, DAV_2201, DAV_9201 and DAV_9202 are supported.");
         return ACLNN_ERR_INNER;
     }
 
@@ -740,7 +742,8 @@ aclnnStatus aclnnMatmulReduceScatterV2(void* workspace, uint64_t workspaceSize, 
 
     CommType commModeEnum = CommType::INVALID;
     if (GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_3510 ||
-        GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_9201) { // A6复用A5路径
+        GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_9201 ||
+        GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_9202) { // A6复用A5路径
         void* arg = NnopbaseGetUserHandle(executor);
         uintptr_t handleVal = reinterpret_cast<uintptr_t>(arg);
         commModeEnum = static_cast<CommType>(handleVal);

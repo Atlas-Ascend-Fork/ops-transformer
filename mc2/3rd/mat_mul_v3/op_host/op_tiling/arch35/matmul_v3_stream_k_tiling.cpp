@@ -58,6 +58,7 @@ using CheckStreamKSKTilingFunc = bool (*)(const Mc2MatmulV3CompileInfo&, const M
 const static std::map<NpuArch, CheckStreamKSKTilingFunc> CheckStreamKSKTilingFuncMap = {
     {Ops::Base::DAV_3510, CheckStreamKSKTiling91095},
     {Ops::Base::DAV_9201, CheckStreamKSKTiling91095},
+    {Ops::Base::DAV_9202, CheckStreamKSKTiling91095},
 };
 
 // ------------------------------ CheckStreamKDPSKTiling -------------------------------------------//
@@ -89,7 +90,7 @@ using CheckStreamKDPSKTilingFunc = bool (*)(const Mc2MatmulV3CompileInfo&, const
 const static std::map<NpuArch, CheckStreamKDPSKTilingFunc> CheckStreamKDPSKTilingFuncMap = {
     {Ops::Base::DAV_3510, CheckStreamKDPSKTiling91095},
     {Ops::Base::DAV_9201, CheckStreamKDPSKTiling91095},
-
+    {Ops::Base::DAV_9202, CheckStreamKDPSKTiling91095},
 };
 
 // ------------------------------ GetL0C2OutFlag -------------------------------------------//
@@ -112,6 +113,7 @@ using GetL0C2OutFlagFunc = Mc2MatMulV3L0C2Out (*)(const Mc2MatMulV3Args&);
 const static std::map<NpuArch, GetL0C2OutFlagFunc> GetL0C2OutFlagFuncMap = {
     {Ops::Base::DAV_3510, GetL0C2OutFlag91095},
     {Ops::Base::DAV_9201, GetL0C2OutFlag91095},
+    {Ops::Base::DAV_9202, GetL0C2OutFlag91095},
 };
 } // namespace
 
@@ -121,6 +123,7 @@ using namespace strategy;
 
 MC2_MM_REGISTER_TILING_TEMPLATE(Mc2MatMulV3, Mc2MatMulV3StreamKTiling, DAV_3510, STREAM_K);
 MC2_MM_REGISTER_TILING_TEMPLATE(Mc2MatMulV3, Mc2MatMulV3StreamKTiling, DAV_9201, STREAM_K);
+MC2_MM_REGISTER_TILING_TEMPLATE(Mc2MatMulV3, Mc2MatMulV3StreamKTiling, DAV_9202, STREAM_K);
 
 constexpr uint64_t STREAM_K_MAX_K_THRESHOLD = 2000000UL;
 

@@ -134,7 +134,7 @@ public:
 
 // A5(DAV_3510)默认组合, 保持既有符号名不变
 using AllGatherMMFitBalanceTiling = AllGatherMMFitBalanceTilingBase<MatmulPerformanceArch35, HCCLPerformanceArch35>;
-// A6(DAV_9201)组合: 960dt性能模型(cube 1.8G/带宽7.5T按比例缩放)
+// A6(DAV_9201/DAV_9202)组合: 960dt/960pr性能模型(cube 1.8G/带宽7.5T按比例缩放)
 using AllGatherMMFitBalanceTilingA6 = AllGatherMMFitBalanceTilingBase<MatmulPerformance960dt, HCCLPerformance960dt>;
 
 template <typename FitBalanceTiling>
@@ -166,7 +166,7 @@ inline ge::graphStatus AllGatherFitBalanceTilingByArch(const mc2tiling::TilingAr
                                                        bool isCcuMode, const optiling::CommSizeInfo& commSize,
                                                        const std::string& opName, CutResult& result)
 {
-    if (npuArch == Ops::Base::DAV_9201) {
+    if (npuArch == Ops::Base::DAV_9201 || npuArch == Ops::Base::DAV_9202) {
         return RunAllGatherFitBalanceTiling<AllGatherMMFitBalanceTilingA6>(args, isCcuMode, commSize, opName, result);
     }
     return RunAllGatherFitBalanceTiling<AllGatherMMFitBalanceTiling>(args, isCcuMode, commSize, opName, result);

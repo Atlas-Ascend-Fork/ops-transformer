@@ -330,7 +330,8 @@ static aclnnStatus HandleGmmMxTranspose(const aclTensor*& weight, const aclTenso
         return ACLNN_ERR_PARAM_INVALID;
     }
     if (notContiguous && (op::GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_3510 ||
-                          op::GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_9201)) { // A6复用A5非连续处理
+                          op::GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_9201 ||
+                          op::GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_9202)) { // A6复用A5非连续处理
         transWeight = !transWeight;
         OP_LOGD("gmmWeight transposed detected: transWeight flipped to %d", transWeight);
         weight = SwapTensorDims(weight, GMM_WEIGHT_SWAP_DIM_1, GMM_WEIGHT_SWAP_DIM_2);
@@ -353,7 +354,8 @@ static aclnnStatus HandleGmmTtTranspose(const aclTensor*& weight, bool& transWei
         return ACLNN_ERR_PARAM_INVALID;
     }
     if (notContiguous && (op::GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_3510 ||
-                          op::GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_9201)) { // A6复用A5非连续处理
+                          op::GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_9201 ||
+                          op::GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_9202)) { // A6复用A5非连续处理
         weight = SwapTensorDims(weight, GMM_WEIGHT_SWAP_DIM_1, GMM_WEIGHT_SWAP_DIM_2);
         CHECK_RET(weight != nullptr, ACLNN_ERR_INNER_NULLPTR);
         transWeight = !transWeight;
@@ -374,7 +376,8 @@ static aclnnStatus HandleMmMxTranspose(const aclTensor*& weight, const aclTensor
         return ACLNN_ERR_PARAM_INVALID;
     }
     if (notContiguous && (op::GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_3510 ||
-                          op::GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_9201)) { // A6复用A5非连续处理
+                          op::GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_9201 ||
+                          op::GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_9202)) { // A6复用A5非连续处理
         transWeight = !transWeight;
         OP_LOGD("mmWeight transposed detected: transWeight flipped to %d", transWeight);
         weight = SwapTensorDims(weight, 0, 1);
@@ -397,7 +400,8 @@ static aclnnStatus HandleMmTtTranspose(const aclTensor*& weight, bool& transWeig
         return ACLNN_ERR_PARAM_INVALID;
     }
     if (notContiguous && (op::GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_3510 ||
-                          op::GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_9201)) { // A6复用A5非连续处理
+                          op::GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_9201 ||
+                          op::GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_9202)) { // A6复用A5非连续处理
         weight = SwapTensorDims(weight, 0, 1);
         CHECK_RET(weight != nullptr, ACLNN_ERR_INNER_NULLPTR);
         transWeight = !transWeight;
@@ -507,8 +511,9 @@ extern "C" aclnnStatus aclnnQuantGroupedMatMulAlltoAllv(void* workspace, uint64_
 {
     if (NnopbaseSetHcclServerType) {
         if (op::GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_3510 ||
+            op::GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_9201 ||
             op::GetCurrentPlatformInfo().GetCurNpuArch() ==
-                Ops::Base::DAV_9201) { // A6复用A5路径(V1固定ai_cpu，handle恒为AICPU)
+                Ops::Base::DAV_9202) { // A6复用A5路径(V1固定ai_cpu，handle恒为AICPU)
             void* arg = NnopbaseGetUserHandle(executor);
             uintptr_t handleVal = reinterpret_cast<uintptr_t>(arg);
             uint8_t commMode = static_cast<uint8_t>(handleVal);

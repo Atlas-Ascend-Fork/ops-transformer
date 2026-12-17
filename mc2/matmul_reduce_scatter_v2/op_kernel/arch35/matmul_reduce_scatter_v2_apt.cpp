@@ -18,7 +18,7 @@
 #include "../common_def.h"
 
 // HiF4 uses the same MatmulWithScaleMx APACE block, with native scale metadata.
-#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 9201) && defined(DT_HIFLOAT4) && \
+#if defined(__NPU_ARCH__) && ((__NPU_ARCH__ == 9201) || (__NPU_ARCH__ == 9202)) && defined(DT_HIFLOAT4) && \
     ((ORIG_DTYPE_X1 == ORIG_DTYPE_X2) && (ORIG_DTYPE_X1 == DT_HIFLOAT4))
 #define MMRS_APACE_HIF4_DTYPE 1
 #else
@@ -26,7 +26,7 @@
 #endif
 
 // MX APACE 仅在 960 编译，且排除 HiFloat8 等不支持的输入类型。
-#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 9201) && \
+#if defined(__NPU_ARCH__) && ((__NPU_ARCH__ == 9201) || (__NPU_ARCH__ == 9202)) && \
     ((((ORIG_DTYPE_X1 == DT_FLOAT8_E4M3FN) || (ORIG_DTYPE_X1 == DT_FLOAT8_E5M2)) && \
       ((ORIG_DTYPE_X2 == DT_FLOAT8_E4M3FN) || (ORIG_DTYPE_X2 == DT_FLOAT8_E5M2))) || \
      ((ORIG_DTYPE_X1 == ORIG_DTYPE_X2) && (ORIG_DTYPE_X1 == DT_FLOAT4_E2M1)) || MMRS_APACE_HIF4_DTYPE)
@@ -36,7 +36,7 @@
 #endif
 
 // 非量化 APACE 仅在 960 编译。
-#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 9201) && (ORIG_DTYPE_X1 == ORIG_DTYPE_X2) && \
+#if defined(__NPU_ARCH__) && ((__NPU_ARCH__ == 9201) || (__NPU_ARCH__ == 9202)) && (ORIG_DTYPE_X1 == ORIG_DTYPE_X2) && \
     ((ORIG_DTYPE_X1 == DT_FLOAT16) || (ORIG_DTYPE_X1 == DT_BF16))
 #define MMRS_APACE_FP16_BF16_DTYPE 1
 #else
@@ -112,7 +112,7 @@ __global__ __aicore__ void matmul_reduce_scatter_v2(GM_ADDR aGM, GM_ADDR bGM, GM
                                                     GM_ADDR amaxOutGM, GM_ADDR workspaceGM, GM_ADDR tilingGM)
 {
     // david算子模板
-#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 9201)
+#if defined(__NPU_ARCH__) && ((__NPU_ARCH__ == 9201) || (__NPU_ARCH__ == 9202))
     // A6(ascend960) AIC:AIV为1:1
     KERNEL_TASK_TYPE_DEFAULT(KERNEL_TYPE_MIX_AIC_1_1);
 #else

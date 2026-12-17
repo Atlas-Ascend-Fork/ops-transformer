@@ -218,6 +218,12 @@ static aclnnStatus CheckParams(const aclTensor* x1, const aclTensor* x2, const a
     // 4. 检查输出shape
     CHECK_RET(CheckShape(x1, x2, bias, x3, output), ACLNN_ERR_PARAM_INVALID);
 
+    // 5.【960PR】检查x2矩阵非连续合法性
+    if (op::GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_9202 &&
+        !MatmulAllReduceCheckValidEmptyTensor(x1, x2)) {
+        CHECK_RET(MatmulAllReduceCheckValidContiguous(x2, "x2"), ACLNN_ERR_PARAM_INVALID);
+    }
+
     return ACLNN_SUCCESS;
 }
 
@@ -324,7 +330,8 @@ aclnnStatus aclnnQuantMatmulAllReduceV4(void* workspace, uint64_t workspaceSize,
     uint64_t timeStamp = NnopbaseMsprofSysTime();
     if (NnopbaseSetHcclServerType) {
         if (op::GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_3510 ||
-            op::GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_9201) { // A6通信引擎固定AICPU
+            op::GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_9201 ||
+            op::GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_9202) { // A6通信引擎固定AICPU
             NnopbaseSetHcclServerType(executor, NnopbaseHcclServerType::NNOPBASE_HCCL_SERVER_TYPE_AICPU);
         }
     }

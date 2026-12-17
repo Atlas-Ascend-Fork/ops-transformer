@@ -317,7 +317,7 @@ AllGatherQuantBmm<AType, BType, BiasType, X2ScaleType, CType, ATrans, BTrans, Is
 
     uint32_t shift = isTail ? cfg.tileCnt : 0;
     for (uint32_t i = 0; i < count; i++) {
-#if !(defined(__NPU_ARCH__) && (__NPU_ARCH__ == 9201))
+#if !(defined(__NPU_ARCH__) && ((__NPU_ARCH__ == 9201) || (__NPU_ARCH__ == 9202)))
         GetTPipePtr()->Destroy();
         GetTPipePtr()->Init();
 #endif

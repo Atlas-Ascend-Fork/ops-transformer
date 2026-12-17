@@ -23,17 +23,17 @@ inline constexpr const char* ALLTOALL_DEFAULT_ALGO_NAME = "AlltoAll=level0:fullm
 const Mc2Hcom::CommAlgoEntry* GetAllToAllCommAlgoTable(uint32_t& count);
 
 // 计算alltoall通信数据量（带回绕钳位），查表选择通信算法并返回算法名；
-// 960dt（DAV_9201）+CCU时内嵌组网白名单校验与算法名强制（CheckCommTopoAndForceAlgoNameA6，仅单层纯
+// 960dt/960pr（DAV_9201/9202）+CCU时内嵌组网白名单校验与算法名强制（CheckCommTopoAndForceAlgoNameA6，仅单层纯
 // fullmesh 1D且rankSize不超过16放行并强制sole[mesh]），拦截时返回空串（根因已在白名单内正式上报），
-// 由调用方按tiling失败处理；非960dt+CCU路径返回查表结果，行为与主线一致
+// 由调用方按tiling失败处理；非960dt/960pr+CCU路径返回查表结果，行为与主线一致
 std::string SelectAllToAllAlgoName(const std::string& opName, const std::string& group, uint8_t commEngine,
                                    uint32_t tileM, uint64_t dimSize, uint64_t dtypeSize, uint32_t rankDim,
                                    NpuArch arch);
 
-// 960dt（DAV_9201）+CCU：组网白名单校验与算法名强制（由SelectAllToAllAlgoName内部在查表后调用，
+// 960dt/960pr（DAV_9201/9202）+CCU：组网白名单校验与算法名强制（由SelectAllToAllAlgoName内部在查表后调用，
 // 消费其传入的组网事实——与算法表SelectAlgoName同一事实源、单次查询不重复）做按位与匹配，
 // 仅单层纯fullmesh 1D、rankSize不超过16时放行，并强制algoName为sole[mesh]；
-// 返回false=拦截（白名单不匹配/组网查询失败），禁止静默降级；true=放行（含非CCU/非960dt零干预）
+// 返回false=拦截（白名单不匹配/组网查询失败），禁止静默降级；true=放行（含非CCU/非960dt/960pr零干预）
 bool CheckCommTopoAndForceAlgoNameA6(const char* opName, NpuArch arch, const std::string& group, bool topoValid,
                                      const Mc2Hcom::Mc2TopoInfo& topoInfo, uint64_t topoFlags, uint8_t commMode,
                                      std::string& algoName);

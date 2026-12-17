@@ -83,7 +83,7 @@ struct PerBlockMmParam {
 
 __aicore__ inline constexpr uint32_t GetVectorRegSize()
 {
-#if __CCE_AICORE__ == 310 || (defined(__NPU_ARCH__) && (__NPU_ARCH__ == 9201))
+#if __CCE_AICORE__ == 310 || (defined(__NPU_ARCH__) && ((__NPU_ARCH__ == 9201) || (__NPU_ARCH__ == 9202)))
     return AscendC::VECTOR_REG_WIDTH;
 #else
     return 256U;
@@ -116,7 +116,7 @@ public:
     const DequantBmm::Mc2QuantBatchMatmulV3TilingDataParams* tilingData_;
 
 private:
-#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 9201)
+#if defined(__NPU_ARCH__) && ((__NPU_ARCH__ == 9201) || (__NPU_ARCH__ == 9202))
     const uint64_t WINDOW_LEN = 8UL;
 #else
     const uint64_t WINDOW_LEN = 4UL;
@@ -368,7 +368,7 @@ __aicore__ inline void Mc2QuantBmmAswBlock::UpdatePerBlockUBValidMN()
 
 __aicore__ inline void Mc2QuantBmmAswBlock::UpdatePerBlockUBParam()
 {
-#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 9201)
+#if defined(__NPU_ARCH__) && ((__NPU_ARCH__ == 9201) || (__NPU_ARCH__ == 9202))
     ubParams_.fixpipeSplitN =
         (params_.singleCoreN > PER_BLOCK_SIZE || params_.singleCoreM == 1) && (AscendC::GetTaskRation() > 1);
 #else
@@ -401,7 +401,7 @@ __aicore__ inline void Mc2QuantBmmAswBlock::UpdatePerBlockUBParam()
 template <bool aTrans, bool bTrans>
 __aicore__ inline void Mc2QuantBmmAswBlock::UpdatePerBlockMmParam()
 {
-#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 9201)
+#if defined(__NPU_ARCH__) && ((__NPU_ARCH__ == 9201) || (__NPU_ARCH__ == 9202))
     mmParams_.fixpipeSplitN =
         (params_.singleCoreN > PER_BLOCK_SIZE || params_.singleCoreM == 1) && (AscendC::GetTaskRation() > 1);
 #else

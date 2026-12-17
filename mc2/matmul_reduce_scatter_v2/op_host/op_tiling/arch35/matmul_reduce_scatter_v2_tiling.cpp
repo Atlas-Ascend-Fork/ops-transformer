@@ -47,8 +47,10 @@ constexpr uint32_t X2SCALE_INDEX = 4;
 // 新功能从这里开始
 bool MatmulReduceScatterV2Tiling::IsCapable()
 {
-    if ((npuArch_ == Ops::Base::DAV_3510 || npuArch_ == Ops::Base::DAV_9201) && // A6复用A5 tiling路径
-        ((args_.geAType == ge::DT_BF16) || (args_.geAType == ge::DT_FLOAT16))) {
+    // A6复用A5 tiling路径(960dt/960pr同策略)
+    const bool isA6ReusedA5Tiling =
+        npuArch_ == Ops::Base::DAV_3510 || npuArch_ == Ops::Base::DAV_9201 || npuArch_ == Ops::Base::DAV_9202;
+    if (isA6ReusedA5Tiling && ((args_.geAType == ge::DT_BF16) || (args_.geAType == ge::DT_FLOAT16))) {
         OP_LOGI(opName_, "start with MatmulReduceScatterV2Tiling tiling.");
         return true;
     }
@@ -127,7 +129,10 @@ ge::graphStatus MatmulReduceScatterV2Tiling::SelectAndSetCommAlgo(const char* gr
     OP_TILING_CHECK(algoName.empty(),
                     OP_LOGE_WITHOUT_REPORT(opName_, "SelectReduceScatterAlgoName failed, empty algo name returned."),
                     return ge::GRAPH_FAILED);
-    if (npuArch_ == Ops::Base::DAV_9201 && commMode_ == TPL_AICPU_COMM_MODE) {
+    // A6(960dt/960pr)AICPU通路记录算法名供下发给内核
+    const bool isA6Arch = npuArch_ == Ops::Base::DAV_9201 || npuArch_ == Ops::Base::DAV_9202;
+    const bool isA6AicpuComm = isA6Arch && commMode_ == TPL_AICPU_COMM_MODE;
+    if (isA6AicpuComm) {
         commAlgoName_ = algoName;
     }
     OP_LOGI(opName_, "[SetMc2Hcomm] selected algoName=%s, group=%s", algoName.c_str(), group);
@@ -412,8 +417,10 @@ CutResult MatmulReduceScatterV2Tiling::GetTilingResult()
     } else {
         MMPlusReduceScatter scatterTiling(args_, args_.rankDim, KernelType::REDUCE_SCATTER, npuArch_, false,
                                           (commMode_ == TPL_AICPU_COMM_MODE));
-        const bool keepTileAligned =
-            usingApaceImpl_ && npuArch_ == Ops::Base::DAV_9201 && commMode_ == TPL_AICPU_COMM_MODE;
+        // APACE对齐仅A6(960dt/960pr)的AICPU通路开启
+        const bool isAicpuComm = commMode_ == TPL_AICPU_COMM_MODE;
+        const bool isA6KeepAlignedArch = npuArch_ == Ops::Base::DAV_9201 || npuArch_ == Ops::Base::DAV_9202;
+        const bool keepTileAligned = usingApaceImpl_ && isA6KeepAlignedArch && isAicpuComm;
         if (Configure960FormulaTiling(scatterTiling)) {
             MMReduceScatterFitBalanceTiling960 fitTiling(args_, MatmulPerformance960dt(scatterTiling.matmulPerf_),
                                                          HCCLPerformance960dt(scatterTiling.commPerf_), true);
@@ -431,9 +438,9 @@ CutResult MatmulReduceScatterV2Tiling::GetTilingResult()
 }
 
 // 注册Tiling类
-REGISTER_TILING_TEMPLATE_WITH_ARCH(MatmulReduceScatterV2, MatmulReduceScatterV2Tiling,
-                                   std::vector<int32_t>({static_cast<int32_t>(Ops::Base::DAV_3510),
-                                                         static_cast<int32_t>(Ops::Base::DAV_9201)}),
-                                   0);
+static const std::vector<int32_t> kMrsV2TilingArchList = {static_cast<int32_t>(Ops::Base::DAV_3510),
+                                                          static_cast<int32_t>(Ops::Base::DAV_9201),
+                                                          static_cast<int32_t>(Ops::Base::DAV_9202)};
+REGISTER_TILING_TEMPLATE_WITH_ARCH(MatmulReduceScatterV2, MatmulReduceScatterV2Tiling, kMrsV2TilingArchList, 0);
 
 } // namespace optiling

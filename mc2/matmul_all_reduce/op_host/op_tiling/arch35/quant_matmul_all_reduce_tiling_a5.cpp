@@ -132,8 +132,10 @@ ge::graphStatus QuantMatmulAllReduceTilingA5::SetMc2HcommTwoShot(const char* gro
         return ge::GRAPH_FAILED);
     mc2CcTilingConfig.SetGroupName(groupName);
     mc2CcTilingConfig.SetOpType(opType2);
-    mc2CcTilingConfig.SetAlgConfig(
-        npuArch_ == Ops::Base::DAV_9201 && commMode == Mc2Comm::COMM_MODE_CCU ? A6_CCU_MESH_ALGO_NAME : algConfig2);
+    mc2CcTilingConfig.SetAlgConfig((npuArch_ == Ops::Base::DAV_9201 || npuArch_ == Ops::Base::DAV_9202) &&
+                                           commMode == Mc2Comm::COMM_MODE_CCU ?
+                                       A6_CCU_MESH_ALGO_NAME :
+                                       algConfig2);
     mc2CcTilingConfig.SetReduceType(reduceType, dataType, dataType);
     OP_TILING_CHECK(
         mc2CcTilingConfig.GetTiling(quantMatmulAllReduceTilingData_.mc2CcTilingComm),
@@ -1083,7 +1085,8 @@ CutResult QuantMatmulAllReduceTilingA5::GetTilingResult()
 // 注册tiling类
 REGISTER_TILING_TEMPLATE_WITH_ARCH(MatmulAllReduce, QuantMatmulAllReduceTilingA5,
                                    std::vector<int32_t>({static_cast<int32_t>(Ops::Base::DAV_3510),
-                                                         static_cast<int32_t>(Ops::Base::DAV_9201)}),
+                                                         static_cast<int32_t>(Ops::Base::DAV_9201),
+                                                         static_cast<int32_t>(Ops::Base::DAV_9202)}),
                                    0);
 } // namespace optiling
 

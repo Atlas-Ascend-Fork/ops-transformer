@@ -16,6 +16,7 @@
 #include "../../../op_api/aclnn_matmul_allto_all_v2.h"
 #include "op_api_ut_common/tensor_desc.h"
 #include "op_api_ut_common/op_api_ut.h"
+#include "opdev/make_op_executor.h"
 #include "opdev/platform.h"
 
 using namespace op;
@@ -1297,7 +1298,7 @@ TEST_F(TestAclnnMatmulAlltoAllV2, CasesParamsTest910B)
     }
 }
 
-// A6(ascend960dt/DAV_9201)非量化场景: commMode支持ai_cpu和ccu
+// A6(ascend960dt/960pr, DAV_9201/DAV_9202)非量化场景: commMode支持ai_cpu和ccu
 static MatmulAlltoAllV2AclnnTestParam g_v2_casesParams_a6[] = {{"AclnnMatmulAlltoAllV2-A6-fp16-nd-notrans-ccu-01",
                                                                 2,
                                                                 {256, 128},
@@ -1377,7 +1378,28 @@ static MatmulAlltoAllV2AclnnTestParam g_v2_casesParams_a6[] = {{"AclnnMatmulAllt
                                                                 "mte",
                                                                 false,
                                                                 false,
-                                                                ACLNN_ERR_PARAM_INVALID}};
+                                                                ACLNN_ERR_PARAM_INVALID},
+                                                               // x1为空: 走DealWithEmptyTensor早退分支
+                                                               {"AclnnMatmulAlltoAllV2-A6-fp16-x1-empty-tensor",
+                                                                2,
+                                                                {0, 128},
+                                                                {128, 256},
+                                                                {},
+                                                                {0, 128},
+                                                                ACL_FLOAT16,
+                                                                ACL_FLOAT16,
+                                                                ACL_FLOAT16,
+                                                                ACL_FLOAT16,
+                                                                ACL_FORMAT_ND,
+                                                                ACL_FORMAT_ND,
+                                                                ACL_FORMAT_ND,
+                                                                ACL_FORMAT_ND,
+                                                                {-1, -2},
+                                                                "ut_test_matmul_allto_all",
+                                                                "ai_cpu",
+                                                                false,
+                                                                false,
+                                                                ACLNN_SUCCESS}};
 
 TEST_F(TestAclnnMatmulAlltoAllV2, CasesParamsTestA6)
 {
@@ -1389,6 +1411,32 @@ TEST_F(TestAclnnMatmulAlltoAllV2, CasesParamsTestA6)
         }
     }
     op::SetPlatformNpuArch(Ops::Base::DAV_3510);
+}
+
+// A6(ascend960pr/DAV_9202)960pr镜像用例: 与960dt同策略,
+// 复用同一份A6用例表跑9202变体(用例数据与DAV_9201完全一致)
+TEST_F(TestAclnnMatmulAlltoAllV2, CasesParamsTestA6_960pr)
+{
+    op::ScopedPlatformNpuArch scopedNpuArch9202(Ops::Base::DAV_9202);
+    if (std::size(g_v2_casesParams_a6) != 0) {
+        uint64_t numCases = sizeof(g_v2_casesParams_a6) / sizeof(g_v2_casesParams_a6[0]);
+        for (size_t idx = 0; idx < numCases; idx += 1) {
+            TestV2OneParamCase(g_v2_casesParams_a6[idx]);
+        }
+    }
+    op::SetPlatformNpuArch(Ops::Base::DAV_3510);
+}
+
+// 960pr直调launch入口: 需非空executor过launch入口空指针守卫,
+// 覆盖NnopbaseSetHcclServerType arch链的9201/9202分支
+TEST_F(TestAclnnMatmulAlltoAllV2, A6prLaunchCcuCommMode)
+{
+    op::ScopedPlatformNpuArch scopedNpuArch9202(Ops::Base::DAV_9202);
+    auto executorOwner = CREATE_EXECUTOR();
+    auto* executor = executorOwner.get();
+    ASSERT_NE(executor, nullptr);
+    char workspace[64] = {};
+    (void)aclnnMatmulAlltoAllV2(workspace, sizeof(workspace), executor, nullptr);
 }
 
 // 非连续 output/x1/bias 应在第一段被拒，而非按连续布局静默写坏；

@@ -132,14 +132,15 @@ TEST_P(MatmulAllReduceArch35TilingTest, param)
     }
     Mc2ExecuteTestCase(tilingContextPara, hcomTopologyMockValues, param.expectResult, param.expectTilingKey,
                        param.expectTilingDataHash, {}, 0, true);
-    if (param.soc == "9201" && param.comm_mode == "ccu" && param.expectResult == ge::GRAPH_SUCCESS) {
+    if ((param.soc == "9201" || param.soc == "9202") && param.comm_mode == "ccu" &&
+        param.expectResult == ge::GRAPH_SUCCESS) {
         Mc2Hcom::MC2HcomTopologyMocker::GetInstance().SetValues(hcomTopologyMockValues);
         TilingInfo tilingInfo;
         const bool tilingOk = ExecuteTiling(tilingContextPara, tilingInfo);
         Mc2Hcom::MC2HcomTopologyMocker::GetInstance().Reset();
         ASSERT_TRUE(tilingOk);
         ASSERT_NE(tilingInfo.tilingData, nullptr);
-        if (param.case_name == "A6Ccu_a8w8_comm_quant_m3000_ranksize_4_fullmesh" ||
+        if (param.case_name.find("A6Ccu_a8w8_comm_quant_m3000_ranksize_4_fullmesh") == 0 ||
             param.case_name == "A6Ccu_a8w8_comm_quant_m3000_ranksize_16_fullmesh") {
             Mc2Tiling::QuantMatmulAllReduceTilingDataA5 tilingData{};
             ASSERT_GE(tilingInfo.tilingDataSize, sizeof(tilingData));

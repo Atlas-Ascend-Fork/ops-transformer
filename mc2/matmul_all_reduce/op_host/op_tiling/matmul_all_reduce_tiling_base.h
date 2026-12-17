@@ -57,23 +57,25 @@ constexpr uint64_t MM_TRANSB_TILING_KEY = 10000000000000002001UL;
 // A6 CCU调度算法名（sole[mesh]）：白名单校验与配置写入共用此单一来源
 inline constexpr const char* A6_CCU_MESH_ALGO_NAME = "sole[mesh]";
 
-// 9201沿用A5的A2A准入：标卡4P/8P走two-shot路径；本地封装，不动公共mc2_tiling_utils
+// 9201/9202沿用A5的A2A准入：标卡4P/8P走two-shot路径；本地封装，不动公共mc2_tiling_utils
 inline bool IsStandardCard4PWithA6(const uint32_t rankDim, const NpuArch npuArch)
 {
     return mc2tiling::IsStandardCard4P(rankDim, npuArch) ||
-           ((rankDim == mc2tiling::STANDARD_CARD_4P) && (npuArch == Ops::Base::DAV_9201));
+           ((rankDim == mc2tiling::STANDARD_CARD_4P) && (npuArch == Ops::Base::DAV_9201)) ||
+           ((rankDim == mc2tiling::STANDARD_CARD_4P) && (npuArch == Ops::Base::DAV_9202));
 }
 
 inline bool Is8PWithA6(const uint32_t rankDim, const NpuArch npuArch)
 {
     return mc2tiling::Is8P(rankDim, npuArch) ||
-           ((rankDim == mc2tiling::EIGHT_P_8P) && (npuArch == Ops::Base::DAV_9201));
+           ((rankDim == mc2tiling::EIGHT_P_8P) && (npuArch == Ops::Base::DAV_9201)) ||
+           ((rankDim == mc2tiling::EIGHT_P_8P) && (npuArch == Ops::Base::DAV_9202));
 }
 
 inline bool IsUseA2APathWithA6(const uint32_t rankDim, const NpuArch npuArch)
 {
     return mc2tiling::IsUseA2APath(rankDim, npuArch) ||
-           ((npuArch == Ops::Base::DAV_9201) &&
+           ((npuArch == Ops::Base::DAV_9201 || npuArch == Ops::Base::DAV_9202) &&
             ((rankDim == mc2tiling::STANDARD_CARD_4P) || (rankDim == mc2tiling::EIGHT_P_8P)));
 }
 

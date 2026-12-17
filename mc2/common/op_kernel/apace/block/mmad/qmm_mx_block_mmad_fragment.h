@@ -59,7 +59,7 @@ struct IsFragmentTensor<Apace::Basic::FragmentTensor<Dims, MaxFragments, LayoutF
     static constexpr bool value = true;
 };
 
-#if (defined(__NPU_ARCH__) && (__NPU_ARCH__ == 3510 || __NPU_ARCH__ == 9201))
+#if (defined(__NPU_ARCH__) && (__NPU_ARCH__ == 3510 || __NPU_ARCH__ == 9201 || __NPU_ARCH__ == 9202))
 
 template <uint64_t A_FULL_LOAD_MODE, bool ATOMIC_ADD, class AType_, class LayoutA_, class BType_, class LayoutB_,
           class CType_, class LayoutC_, class BiasType_, class LayoutBias_>

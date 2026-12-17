@@ -130,7 +130,7 @@ ge::graphStatus MatmulAllToAllTilingBase::PrepareCcuLimitBeforeTiling(bool& useC
                                                                       CommSizeInfo& commSize) const
 {
     useCcuCommLimit = false;
-    if (npuArch_ != Ops::Base::DAV_3510 && npuArch_ != Ops::Base::DAV_9201) {
+    if (npuArch_ != Ops::Base::DAV_3510 && npuArch_ != Ops::Base::DAV_9201 && npuArch_ != Ops::Base::DAV_9202) {
         return ge::GRAPH_SUCCESS;
     }
 

@@ -292,9 +292,10 @@ ge::graphStatus GroupedMatmulAllToAllvTiling::CheckParamsAttrEpAndSetLocalParams
                     return ge::GRAPH_FAILED);
 
     std::string supportRankSizeRange;
-    const std::set<int64_t>& supportRankSize = (npuArch_ == Ops::Base::DAV_3510 || npuArch_ == Ops::Base::DAV_9201) ?
-                                                   A5_SUPPORT_RANK_SIZE :
-                                                   A3_SUPPORT_RANK_SIZE;
+    const std::set<int64_t>& supportRankSize =
+        (npuArch_ == Ops::Base::DAV_3510 || npuArch_ == Ops::Base::DAV_9201 || npuArch_ == Ops::Base::DAV_9202) ?
+            A5_SUPPORT_RANK_SIZE :
+            A3_SUPPORT_RANK_SIZE;
     for (const auto& v : supportRankSize) {
         supportRankSizeRange += (std::to_string(v) + " ");
     }
@@ -365,7 +366,7 @@ ge::graphStatus GroupedMatmulAllToAllvTiling::GetAndConvertCommMode(gert::Tiling
                                       "GetAttrPointer(comm_mode) returned null; expected optional/default storage"),
         return ge::GRAPH_FAILED);
     const size_t maxLength = 7UL;
-    if (npuArch_ == Ops::Base::DAV_3510 || npuArch_ == Ops::Base::DAV_9201) {
+    if (npuArch_ == Ops::Base::DAV_3510 || npuArch_ == Ops::Base::DAV_9201 || npuArch_ == Ops::Base::DAV_9202) {
         // A6(ascend960)复用A5通路，CCU/AICPU通信模式均支持
         if (strncmp(commModeStr, "ai_cpu", maxLength) == 0) {
             commMode = Mc2Comm::COMM_MODE_AICPU;

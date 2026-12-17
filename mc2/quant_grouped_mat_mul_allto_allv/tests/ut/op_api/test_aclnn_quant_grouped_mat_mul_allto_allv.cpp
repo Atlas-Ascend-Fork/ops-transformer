@@ -1607,3 +1607,147 @@ TEST_F(test_aclnn_quant_grouped_mat_mul_allto_all, test_tt_mm_weight_transpose_a
     aclnnStatus aclRet = ut.TestGetWorkspaceSizeWithNNopbaseInner(&workspace_size, executor);
     EXPECT_NE(aclRet, ACLNN_ERR_PARAM_INVALID);
 }
+
+// ============================================================================
+// DAV_9202(Ascend960PR) 镜像用例：960PR 复用 A6(9201) 通路，镜像 mx/tt 的
+// gmm/mm 转置 auto_swap 用例并切换平台架构，覆盖 122 适配新增的门控行
+// ============================================================================
+
+TEST_F(test_aclnn_quant_grouped_mat_mul_allto_all, test_dav9202_mx_gmm_weight_transpose_auto_swap)
+{
+    op::SetPlatformNpuArch(Ops::Base::DAV_9202);
+    std::vector<int64_t> gmmWs = {7168LL * 4096LL, 1LL, 7168LL};
+    TensorDesc gmmX_({8192, 7168}, ACL_FLOAT8_E4M3FN, ACL_FORMAT_ND);
+    TensorDesc gmmWeight_({4, 7168, 4096}, ACL_FLOAT8_E4M3FN, ACL_FORMAT_ND, gmmWs);
+    TensorDesc gmmXScale_({8192, 112, 2}, ACL_FLOAT8_E8M0, ACL_FORMAT_ND);
+    TensorDesc gmmWeightScale_({4, 112, 4096, 2}, ACL_FLOAT8_E8M0, ACL_FORMAT_ND);
+    TensorDesc y_({8192, 4096}, ACL_FLOAT16, ACL_FORMAT_ND);
+
+    constexpr int64_t epWorldSize = 2;
+    constexpr int64_t e = 4;
+    constexpr int64_t BS = 4096;
+    constexpr int64_t K = 2;
+    constexpr int64_t groupSize = 32;
+    std::vector<int64_t> sendCountsList(epWorldSize * e, BS * K / (epWorldSize * e));
+    std::vector<int64_t> recvCountsList(epWorldSize * e, BS * K / (epWorldSize * e));
+    aclIntArray* sendCounts = aclCreateIntArray(sendCountsList.data(), sendCountsList.size());
+    aclIntArray* recvCounts = aclCreateIntArray(recvCountsList.data(), recvCountsList.size());
+    uint64_t workspace_size = 0;
+    aclOpExecutor* executor = nullptr;
+
+    auto ut =
+        OP_API_UT(aclnnQuantGroupedMatMulAlltoAllv,
+                  INPUT(gmmX_, gmmWeight_, gmmXScale_, gmmWeightScale_, nullptr, nullptr, nullptr, nullptr, nullptr,
+                        nullptr, nullptr, 6, 6, 0, 0, 0, -1, groupSize, "test_grouped_mat_mul_allto_allv_ep_group",
+                        epWorldSize, sendCounts, recvCounts, false, false),
+                  OUTPUT(y_, nullptr));
+    aclnnStatus aclRet = ut.TestGetWorkspaceSizeWithNNopbaseInner(&workspace_size, executor);
+    EXPECT_NE(aclRet, ACLNN_ERR_PARAM_INVALID);
+}
+
+TEST_F(test_aclnn_quant_grouped_mat_mul_allto_all, test_dav9202_mx_mm_weight_transpose_auto_swap)
+{
+    op::SetPlatformNpuArch(Ops::Base::DAV_9202);
+    std::vector<int64_t> gmmWs = {7168LL * 4096LL, 1LL, 7168LL};
+    std::vector<int64_t> mmWs = {1LL, 7168LL};
+    std::vector<int64_t> mmSs = {8192LL, 1LL, 4096LL};
+    TensorDesc gmmX_({8192, 7168}, ACL_FLOAT8_E4M3FN, ACL_FORMAT_ND);
+    TensorDesc gmmWeight_({4, 7168, 4096}, ACL_FLOAT8_E4M3FN, ACL_FORMAT_ND, gmmWs);
+    TensorDesc gmmXScale_({8192, 112, 2}, ACL_FLOAT8_E8M0, ACL_FORMAT_ND);
+    TensorDesc gmmWeightScale_({4, 112, 4096, 2}, ACL_FLOAT8_E8M0, ACL_FORMAT_ND);
+    TensorDesc mmX_({4096, 7168}, ACL_FLOAT8_E4M3FN, ACL_FORMAT_ND);
+    TensorDesc mmWeight_({7168, 4096}, ACL_FLOAT8_E4M3FN, ACL_FORMAT_ND, mmWs);
+    TensorDesc mmXScale_({4096, 112, 2}, ACL_FLOAT8_E8M0, ACL_FORMAT_ND);
+    TensorDesc mmWeightScale_({112, 4096, 2}, ACL_FLOAT8_E8M0, ACL_FORMAT_ND, mmSs);
+    TensorDesc y_({8192, 4096}, ACL_FLOAT16, ACL_FORMAT_ND);
+    TensorDesc mmY_({4096, 4096}, ACL_FLOAT16, ACL_FORMAT_ND);
+
+    constexpr int64_t epWorldSize = 2;
+    constexpr int64_t e = 4;
+    constexpr int64_t BS = 4096;
+    constexpr int64_t K = 2;
+    constexpr int64_t groupSize = 32;
+    std::vector<int64_t> sendCountsList(epWorldSize * e, BS * K / (epWorldSize * e));
+    std::vector<int64_t> recvCountsList(epWorldSize * e, BS * K / (epWorldSize * e));
+    aclIntArray* sendCounts = aclCreateIntArray(sendCountsList.data(), sendCountsList.size());
+    aclIntArray* recvCounts = aclCreateIntArray(recvCountsList.data(), recvCountsList.size());
+    uint64_t workspace_size = 0;
+    aclOpExecutor* executor = nullptr;
+
+    auto ut =
+        OP_API_UT(aclnnQuantGroupedMatMulAlltoAllv,
+                  INPUT(gmmX_, gmmWeight_, gmmXScale_, gmmWeightScale_, nullptr, nullptr, mmX_, mmWeight_, mmXScale_,
+                        mmWeightScale_, nullptr, 6, 6, 6, 6, 0, -1, groupSize,
+                        "test_grouped_mat_mul_allto_allv_ep_group", epWorldSize, sendCounts, recvCounts, false, false),
+                  OUTPUT(y_, mmY_));
+    aclnnStatus aclRet = ut.TestGetWorkspaceSizeWithNNopbaseInner(&workspace_size, executor);
+    EXPECT_NE(aclRet, ACLNN_ERR_PARAM_INVALID);
+}
+
+TEST_F(test_aclnn_quant_grouped_mat_mul_allto_all, test_dav9202_tt_gmm_weight_transpose_auto_swap)
+{
+    op::SetPlatformNpuArch(Ops::Base::DAV_9202);
+    std::vector<int64_t> gmmWs = {7168LL * 4096LL, 1LL, 7168LL};
+    TensorDesc gmmX_({4096, 7168}, ACL_HIFLOAT8, ACL_FORMAT_ND);
+    TensorDesc gmmWeight_({4, 7168, 4096}, ACL_HIFLOAT8, ACL_FORMAT_ND, gmmWs);
+    TensorDesc gmmXScale_({1}, ACL_FLOAT, ACL_FORMAT_ND);
+    TensorDesc gmmWeightScale_({1}, ACL_FLOAT, ACL_FORMAT_ND);
+    TensorDesc y_({4096, 4096}, ACL_FLOAT16, ACL_FORMAT_ND);
+
+    constexpr int64_t epWorldSize = 8;
+    constexpr int64_t e = 4;
+    constexpr int64_t BS = 4096;
+    constexpr int64_t K = 2;
+    std::vector<int64_t> sendCountsList(epWorldSize * e, BS * K / (epWorldSize * e));
+    std::vector<int64_t> recvCountsList(epWorldSize * e, BS * K / (epWorldSize * e));
+    aclIntArray* sendCounts = aclCreateIntArray(sendCountsList.data(), sendCountsList.size());
+    aclIntArray* recvCounts = aclCreateIntArray(recvCountsList.data(), recvCountsList.size());
+    uint64_t workspace_size = 0;
+    aclOpExecutor* executor = nullptr;
+
+    auto ut =
+        OP_API_UT(aclnnQuantGroupedMatMulAlltoAllv,
+                  INPUT(gmmX_, gmmWeight_, gmmXScale_, gmmWeightScale_, nullptr, nullptr, nullptr, nullptr, nullptr,
+                        nullptr, nullptr, 1, 1, 0, 0, 0, -1, 0, "test_grouped_mat_mul_allto_allv_ep_group", epWorldSize,
+                        sendCounts, recvCounts, false, false),
+                  OUTPUT(y_, nullptr));
+    aclnnStatus aclRet = ut.TestGetWorkspaceSizeWithNNopbaseInner(&workspace_size, executor);
+    EXPECT_NE(aclRet, ACLNN_ERR_PARAM_INVALID);
+}
+
+TEST_F(test_aclnn_quant_grouped_mat_mul_allto_all, test_dav9202_tt_mm_weight_transpose_auto_swap)
+{
+    op::SetPlatformNpuArch(Ops::Base::DAV_9202);
+    std::vector<int64_t> gmmWs = {7168LL * 4096LL, 1LL, 7168LL};
+    std::vector<int64_t> mmWs = {1LL, 7168LL};
+    TensorDesc gmmX_({4096, 7168}, ACL_HIFLOAT8, ACL_FORMAT_ND);
+    TensorDesc gmmWeight_({4, 7168, 4096}, ACL_HIFLOAT8, ACL_FORMAT_ND, gmmWs);
+    TensorDesc gmmXScale_({1}, ACL_FLOAT, ACL_FORMAT_ND);
+    TensorDesc gmmWeightScale_({1}, ACL_FLOAT, ACL_FORMAT_ND);
+    TensorDesc mmX_({1024, 7168}, ACL_HIFLOAT8, ACL_FORMAT_ND);
+    TensorDesc mmWeight_({7168, 1024}, ACL_HIFLOAT8, ACL_FORMAT_ND, mmWs);
+    TensorDesc mmXScale_({1}, ACL_FLOAT, ACL_FORMAT_ND);
+    TensorDesc mmWeightScale_({1}, ACL_FLOAT, ACL_FORMAT_ND);
+    TensorDesc y_({4096, 4096}, ACL_FLOAT16, ACL_FORMAT_ND);
+    TensorDesc mmY_({1024, 1024}, ACL_FLOAT16, ACL_FORMAT_ND);
+
+    constexpr int64_t epWorldSize = 8;
+    constexpr int64_t e = 4;
+    constexpr int64_t BS = 4096;
+    constexpr int64_t K = 2;
+    std::vector<int64_t> sendCountsList(epWorldSize * e, BS * K / (epWorldSize * e));
+    std::vector<int64_t> recvCountsList(epWorldSize * e, BS * K / (epWorldSize * e));
+    aclIntArray* sendCounts = aclCreateIntArray(sendCountsList.data(), sendCountsList.size());
+    aclIntArray* recvCounts = aclCreateIntArray(recvCountsList.data(), recvCountsList.size());
+    uint64_t workspace_size = 0;
+    aclOpExecutor* executor = nullptr;
+
+    auto ut =
+        OP_API_UT(aclnnQuantGroupedMatMulAlltoAllv,
+                  INPUT(gmmX_, gmmWeight_, gmmXScale_, gmmWeightScale_, nullptr, nullptr, mmX_, mmWeight_, mmXScale_,
+                        mmWeightScale_, nullptr, 1, 1, 1, 1, 0, -1, 0, "test_grouped_mat_mul_allto_allv_ep_group",
+                        epWorldSize, sendCounts, recvCounts, false, false),
+                  OUTPUT(y_, mmY_));
+    aclnnStatus aclRet = ut.TestGetWorkspaceSizeWithNNopbaseInner(&workspace_size, executor);
+    EXPECT_NE(aclRet, ACLNN_ERR_PARAM_INVALID);
+}

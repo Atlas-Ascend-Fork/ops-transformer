@@ -108,7 +108,7 @@ protected:
 static void ApplyCcuTopoMock(Mc2Hcom::MockValues& mockValues, const std::string& socVersion,
                              const std::string& commMode, const std::string& topoMock)
 {
-    if (socVersion != "Ascend960DT" || commMode != "ccu") {
+    if ((socVersion != "Ascend960DT" && socVersion != "Ascend960PR") || commMode != "ccu") {
         return;
     }
     auto addFullmesh1DMainPath = [&mockValues](uint64_t userRankSize, uint64_t levelNums = 1U,
@@ -419,6 +419,16 @@ static TestParam g_testParams[] = {
     {"Test_a6_ccu_multilevel_blocked", {}, {}, {}, ge::GRAPH_FAILED, false, "Ascend960DT", "ccu", "multilevel"},
     {"Test_a6_ccu_queryfail_blocked", {}, {}, {}, ge::GRAPH_FAILED, false, "Ascend960DT", "ccu", "queryfail"},
     {"Test_a6_ccu_ranksize_blocked", {}, {}, {}, ge::GRAPH_FAILED, false, "Ascend960DT", "ccu", "ranksize"},
+    // A6(960pr) 镜像 960dt: ai_cpu 与 A5 行为一致, key=9
+    {"Test_a6pr_aicpu_unchanged", {}, {}, {}, ge::GRAPH_SUCCESS, false, "Ascend960PR", "ai_cpu", "default", 9UL},
+    // A6(960pr) ccu 镜像 960dt 白名单: 单层纯fullmesh 1D mock放行并强制sole[mesh], key=1
+    {"Test_a6pr_ccu_fullmesh", {}, {}, {}, ge::GRAPH_SUCCESS, false, "Ascend960PR", "ccu", "fullmesh", 1UL},
+    // A6(960pr) ccu 拦截面镜像: 默认混联/纯CLOS/跨机多层/组网查询失败/超rank上限(>16)
+    {"Test_a6pr_ccu_meshclos_blocked", {}, {}, {}, ge::GRAPH_FAILED, false, "Ascend960PR", "ccu", "default"},
+    {"Test_a6pr_ccu_clos_blocked", {}, {}, {}, ge::GRAPH_FAILED, false, "Ascend960PR", "ccu", "clos"},
+    {"Test_a6pr_ccu_multilevel_blocked", {}, {}, {}, ge::GRAPH_FAILED, false, "Ascend960PR", "ccu", "multilevel"},
+    {"Test_a6pr_ccu_queryfail_blocked", {}, {}, {}, ge::GRAPH_FAILED, false, "Ascend960PR", "ccu", "queryfail"},
+    {"Test_a6pr_ccu_ranksize_blocked", {}, {}, {}, ge::GRAPH_FAILED, false, "Ascend960PR", "ccu", "ranksize"},
 };
 
 INSTANTIATE_TEST_SUITE_P(GroupedMatMulAlltoAllv, GroupedMatMulAlltoAllvArch35TilingTest,

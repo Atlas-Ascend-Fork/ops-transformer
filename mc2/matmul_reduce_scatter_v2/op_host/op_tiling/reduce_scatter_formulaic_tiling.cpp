@@ -147,7 +147,8 @@ void MMPlusReduceScatter::SetCommTimeFactorForOther()
 
 void MMPlusReduceScatter::SetCommTimeFactor()
 {
-    if (npuArch_ == Ops::Base::DAV_3510 || npuArch_ == Ops::Base::DAV_9201) { // A5 & A6
+    if (npuArch_ == Ops::Base::DAV_3510 || npuArch_ == Ops::Base::DAV_9201 ||
+        npuArch_ == Ops::Base::DAV_9202) { // A5 & A6
         SetCommTimeFactorForA5();
     } else {
         SetCommTimeFactorForOther();
@@ -158,7 +159,7 @@ void MMPlusReduceScatter::SetCommTimeFactor()
 void MMPlusReduceScatter::EstimateKernelTime()
 {
     // 960 AICPU 的通信因子已在构造及 MMRS 模型配置阶段确定。
-    if (npuArch_ != Ops::Base::DAV_9201 || !isAicpuComm_) {
+    if ((npuArch_ != Ops::Base::DAV_9201 && npuArch_ != Ops::Base::DAV_9202) || !isAicpuComm_) {
         SetCommTimeFactor();
     }
     // 预测耗时

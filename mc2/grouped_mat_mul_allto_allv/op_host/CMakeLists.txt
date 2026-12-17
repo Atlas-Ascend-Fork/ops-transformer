@@ -51,6 +51,13 @@ if (BUILD_OPEN_PROJECT)  # custom
                     -I${CMAKE_SOURCE_DIR}/mc2/common/op_kernel
                     -I${CMAKE_SOURCE_DIR}/mc2/common/op_kernel/apace/tests/st/.third_party/ops-tensor/include
         )
+    elseif(("${CONDITION_UNIT}" STREQUAL "ascend960pr"))
+        # A6(ascend960pr)复用950(arch35)编译选项
+        add_ops_compile_options(
+            OP_NAME GroupedMatMulAlltoAllv
+            OPTIONS --cce-auto-sync=off
+                    -mllvm -cce-aicore-dcci-before-kernel-end=false
+        )
     elseif("${CONDITION_UNIT}" STREQUAL "ascend910_93")
         # The AIV path uses CATLASS templates selected by this architecture macro.
         add_ops_compile_options(

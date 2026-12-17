@@ -66,7 +66,7 @@ namespace Mc2Tiling {
 #define HCCL_COMM_MODE_AICPU 1
 #endif
 
-#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 9201)
+#if defined(__NPU_ARCH__) && ((__NPU_ARCH__ == 9201) || (__NPU_ARCH__ == 9202))
 // A6(ascend960) AIC:AIV为1:1
 #define ALL_GATHER_MATMUL_V2_MIX_AIC_TYPE ASCENDC_TPL_MIX_AIC_1_1
 #else
@@ -93,7 +93,7 @@ ASCENDC_TPL_ARGS_DECL(Mc2AllGatherMatmulV2Apt, // 算子OpType
 // 模板参数组合
 // 用于调用GET_TPL_TILING_KEY获取TilingKey时，接口内部校验TilingKey是否合法
 ASCENDC_TPL_SEL(
-#if (defined(__NPU_ARCH__) && (__NPU_ARCH__ == 9201))
+#if (defined(__NPU_ARCH__) && ((__NPU_ARCH__ == 9201) || (__NPU_ARCH__ == 9202)))
     // A6
     // base_tiling: 非量化场景 apace Hcomm 路径, AIC_ONLY
     ASCENDC_TPL_ARGS_SEL(ASCENDC_TPL_KERNEL_TYPE_SEL(ASCENDC_TPL_AIC_ONLY), ASCENDC_TPL_BOOL_SEL(INPUT_IS_BF16FP16, 1),

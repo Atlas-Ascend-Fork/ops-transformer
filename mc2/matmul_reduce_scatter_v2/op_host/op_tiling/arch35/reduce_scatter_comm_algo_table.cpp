@@ -118,8 +118,8 @@ const Mc2Hcom::CommAlgoEntry* GetReduceScatterCommAlgoTable(uint32_t& count)
 
 bool CheckA6CcuCommTopo(const char* opName, const std::string& group, NpuArch arch, uint8_t commEngine)
 {
-    // 机型直接判断（入参arch）：仅960dt（DAV_9201）走组网白名单，其余机型（950等）不干预
-    if (arch != Ops::Base::DAV_9201) {
+    // 机型直接判断（入参arch）：仅960dt/960pr（DAV_9201/DAV_9202）走组网白名单，其余机型（950等）不干预
+    if (arch != Ops::Base::DAV_9201 && arch != Ops::Base::DAV_9202) {
         return true;
     }
     // 引擎过滤前置：非CCU引擎（ai_cpu/aiv及缺省）全路径零干预
@@ -133,22 +133,22 @@ bool CheckA6CcuCommTopo(const char* opName, const std::string& group, NpuArch ar
     if (!topoValid) {
         OP_LOGE_WITHOUT_REPORT(
             opName,
-            "Failed to get group topology info for group=%s, CCU engine is not allowed on ascend960dt. "
+            "Failed to get group topology info for group=%s, CCU engine is not allowed on ascend960dt/960pr. "
             "Please use ai_cpu engine or check the group topology.",
             group.c_str());
         REPORT_PREDEFINED_ERR_MSG(
             "EZ1008", (std::vector<const char*>{"opName", "reason"}),
             (std::vector<const char*>{
-                opName, CreateErrorMsg(
-                            "Failed to get group topology info for group=%s, CCU engine is not allowed on ascend960dt. "
-                            "Please use ai_cpu engine or check the group topology.",
-                            group.c_str())
+                opName, CreateErrorMsg("Failed to get group topology info for group=%s, CCU engine is not allowed on "
+                                       "ascend960dt/960pr. "
+                                       "Please use ai_cpu engine or check the group topology.",
+                                       group.c_str())
                             .data()}));
         return false;
     }
     // 组网白名单判定：按位与匹配——纯fullmesh 1D为单层+1DMESH实例存在+1DMESH覆盖（混联/纯CLOS天然缺位不命中）
     if ((topoFlags & CCU_WHITELIST_FLAGS) != CCU_WHITELIST_FLAGS || topoInfo.userRankSize > CCU_MESH1D_MAX_RANK_SIZE) {
-        std::string reason = "CCU engine on ascend960dt is not allowed (requires single-level pure fullmesh 1D "
+        std::string reason = "CCU engine on ascend960dt/960pr is not allowed (requires single-level pure fullmesh 1D "
                              "topology within rankSize <= 16), userRankSize=" +
                              std::to_string(topoInfo.userRankSize) +
                              ". Please use ai_cpu engine or check the group topology.";
@@ -162,8 +162,8 @@ std::string SelectReduceScatterAlgoName(const std::string& opName, const std::st
                                         uint64_t orgM, uint64_t orgN, uint64_t dtypeSize, uint32_t rankDim,
                                         const std::string& defaultAlgoName, NpuArch npuArch)
 {
-    // A6(DAV_9201)的CCU通信不区分ReduceScatter/AlltoAll，统一使用sole[mesh]；组网仅允许单层纯fullmesh 1D。
-    if (npuArch == Ops::Base::DAV_9201 && commEngine == mc2tiling::A5_CCU_ENGINE) {
+    // A6(DAV_9201/DAV_9202)的CCU通信不区分ReduceScatter/AlltoAll，统一使用sole[mesh]；组网仅允许单层纯fullmesh 1D。
+    if ((npuArch == Ops::Base::DAV_9201 || npuArch == Ops::Base::DAV_9202) && commEngine == mc2tiling::A5_CCU_ENGINE) {
         if (!CheckA6CcuCommTopo(opName.c_str(), group, npuArch, commEngine)) {
             return "";
         }

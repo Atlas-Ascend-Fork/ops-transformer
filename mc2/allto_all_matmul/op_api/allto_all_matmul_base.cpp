@@ -297,7 +297,8 @@ extern "C" aclnnStatus aclnnAlltoAllMatmulBaseGetWorkspaceSize(
     CHECK_RET(checkX2Ret == ACLNN_SUCCESS, checkX2Ret); // 先检查x2是否合法，避免非法操作
     auto transX2 = x2;                                  // 复制一个x2
     if (GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_3510 ||
-        GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_9201) { // 只有当非连续时，才会涉及到转连续等情况
+        GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_9201 ||
+        GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_9202) { // 只有当非连续时，才会涉及到转连续等情况
         bool notContiguous =
             IsTransposeLastTwoDims(x2); // notContiguous标识x2是否是非连续的，通常在pytorch经过.t()会导致x2非连续
         if (notContiguous && transposeX2) { // 当非连续和转置同时生效时，判断为错误用法，直接报错
@@ -326,7 +327,8 @@ extern "C" aclnnStatus aclnnAlltoAllMatmulBaseGetWorkspaceSize(
     CHECK_RET(retParam == ACLNN_SUCCESS, retParam);
     // 空tensor：DAV_3510/DAV_9201 支持 x1 BS=0，第一段提前返回 workspaceSize=0，第二段直接返回成功。
     if (x1->GetViewShape().GetDim(0) == 0 && (GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_3510 ||
-                                              GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_9201)) {
+                                              GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_9201 ||
+                                              GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_9202)) {
         return DealWithEmptyTensor(workspaceSize, executor);
     }
 
@@ -334,7 +336,8 @@ extern "C" aclnnStatus aclnnAlltoAllMatmulBaseGetWorkspaceSize(
     // 因此 x1/bias/output/alltoAllOut 必须在第一段返回161002；x2 已由前置分支单独校验。
     // 950/960 的非连续处理保持原有行为（仅 x2 走 TransX2Tensor），此处不做改动。
     if (GetCurrentPlatformInfo().GetCurNpuArch() != Ops::Base::DAV_3510 &&
-        GetCurrentPlatformInfo().GetCurNpuArch() != Ops::Base::DAV_9201) {
+        GetCurrentPlatformInfo().GetCurNpuArch() != Ops::Base::DAV_9201 &&
+        GetCurrentPlatformInfo().GetCurNpuArch() != Ops::Base::DAV_9202) {
         aclnnStatus contigRet = CheckContiguousInputOutput("aclnnAlltoAllMatmul", x1, biasOptional, output);
         CHECK_RET(contigRet == ACLNN_SUCCESS, contigRet);
         aclnnStatus alltoAllOutContigRet =
@@ -367,7 +370,8 @@ extern "C" aclnnStatus aclnnAlltoAllMatmulBase(void* workspace, uint64_t workspa
         } else if (GetCurrentPlatformInfo().GetSocVersion() == SocVersion::ASCEND910_93) {
             NnopbaseSetHcclServerType(executor, NnopbaseHcclServerType::NNOPBASE_HCCL_SERVER_TYPE_AICPU);
         } else if ((GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_3510) ||
-                   (GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_9201)) {
+                   (GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_9201) ||
+                   (GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_9202)) {
             CHECK_RET(executor != nullptr, ACLNN_ERR_PARAM_NULLPTR);
             void* arg = NnopbaseGetUserHandle(executor);
             uintptr_t handleVal = reinterpret_cast<uintptr_t>(arg);

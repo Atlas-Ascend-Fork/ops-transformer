@@ -70,9 +70,10 @@ TEST_P(AllGatherMatmulV2Arch35TilingTest, param)
 {
     auto param = GetParam();
 #if !ALL_GATHER_MATMUL_V2_UT_HIF4_SUPPORTED
-    // devkit < 9.3 无 Ascend960DT(9201) tiling 支持, soc=9201 用例在 tiling 分发处必然失败, 按soc维度跳过
-    if (param.soc == "9201") {
-        GTEST_SKIP() << "Ascend960DT(9201) requires devkit >= 9.3, skip soc=9201 cases";
+    // devkit < 9.3 无 Ascend960DT(9201)/Ascend960PR(9202) tiling 支持, soc=9201/9202 用例在 tiling 分发处必然失败,
+    // 按soc维度跳过
+    if (param.soc == "9201" || param.soc == "9202") {
+        GTEST_SKIP() << "Ascend960DT(9201)/Ascend960PR(9202) requires devkit >= 9.3, skip soc=9201/9202 cases";
     }
 #endif
     constexpr char kAscendMc2DebugMode[] = "ASCEND_MC2_DEBUG_MODE";

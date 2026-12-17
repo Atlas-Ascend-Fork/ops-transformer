@@ -21,7 +21,7 @@ using namespace std;
 
 void MMPlusAllReduce::ConfigureA6FormulaModel(const std::string& opName)
 {
-    if (npuArch_ != Ops::Base::DAV_9201) {
+    if (npuArch_ != Ops::Base::DAV_9201 && npuArch_ != Ops::Base::DAV_9202) {
         return;
     }
     // 960dt查表键第3位=topoType，基类构造不初始化该字段，需显式赋值
@@ -38,7 +38,7 @@ void MMPlusAllReduce::ConfigureA6FormulaModel(const std::string& opName)
 
 void LoadA6ComputeModel(MatmulPerformanceModel& matmulPerf, NpuArch npuArch, ge::DataType aType)
 {
-    if (npuArch != Ops::Base::DAV_9201) {
+    if (npuArch != Ops::Base::DAV_9201 && npuArch != Ops::Base::DAV_9202) {
         return;
     }
     // 9201在SetCyclePerMicroSec借用A5档位1.65K，此处覆盖为实际频率1.8G
@@ -67,7 +67,7 @@ void MMPlusAllReduce::SetCommTimeFactor()
 {
     if (npuArch_ == Ops::Base::DAV_3510) { // A5
         SetCommTimeFactorForA5();
-    } else if (npuArch_ == Ops::Base::DAV_9201) { // A6
+    } else if (npuArch_ == Ops::Base::DAV_9201 || npuArch_ == Ops::Base::DAV_9202) { // A6
         if (!isA6DirectCalibrated_) { // 直标曲线已含rankDim与AllReduce全量口径；缺项回退时保持A5因子口径
             SetCommTimeFactorForA5();
         }

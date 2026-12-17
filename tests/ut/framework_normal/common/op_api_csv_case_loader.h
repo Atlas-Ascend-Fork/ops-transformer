@@ -68,14 +68,22 @@ const std::unordered_map<std::string, aclFormat> ACL_FORMAT{{"UNDEFINED", ACL_FO
                                                             {"FRACTAL_NZ_C0_8", ACL_FORMAT_FRACTAL_NZ_C0_8}};
 
 const std::unordered_map<std::string, op::SocVersion> SOC_VERSION{
-    {"Ascend910", op::SocVersion::ASCEND910},       {"Ascend910B", op::SocVersion::ASCEND910B},
-    {"Ascend910_93", op::SocVersion::ASCEND910_93}, {"Ascend950", op::SocVersion::ASCEND950},
-    {"Ascend910E", op::SocVersion::ASCEND910E},     {"Ascend310", op::SocVersion::ASCEND310},
-    {"Ascend310P", op::SocVersion::ASCEND310P},     {"Ascend310B", op::SocVersion::ASCEND310B},
-    {"Ascend310C", op::SocVersion::ASCEND310C},     {"Ascend610LITE", op::SocVersion::ASCEND610LITE},
-    {"KirinX90", op::SocVersion::KIRINX90},         {"Kirin9030", op::SocVersion::KIRIN9030},
-    {"Ascend5162A", op::SocVersion::ASCEND5162A},   {"DAV_3510", op::SocVersion::ASCEND950},
-    {"DAV_9201", op::SocVersion::ASCEND960DT}}; // DAV_3510/DAV_9201为arch串
+    {"Ascend910", op::SocVersion::ASCEND910},
+    {"Ascend910B", op::SocVersion::ASCEND910B},
+    {"Ascend910_93", op::SocVersion::ASCEND910_93},
+    {"Ascend950", op::SocVersion::ASCEND950},
+    {"Ascend910E", op::SocVersion::ASCEND910E},
+    {"Ascend310", op::SocVersion::ASCEND310},
+    {"Ascend310P", op::SocVersion::ASCEND310P},
+    {"Ascend310B", op::SocVersion::ASCEND310B},
+    {"Ascend310C", op::SocVersion::ASCEND310C},
+    {"Ascend610LITE", op::SocVersion::ASCEND610LITE},
+    {"KirinX90", op::SocVersion::KIRINX90},
+    {"Kirin9030", op::SocVersion::KIRIN9030},
+    {"Ascend5162A", op::SocVersion::ASCEND5162A},
+    {"DAV_3510", op::SocVersion::ASCEND950},
+    {"DAV_9201", op::SocVersion::ASCEND960DT},
+    {"DAV_9202", op::SocVersion::ASCEND960PR}}; // DAV_3510/DAV_9201/DAV_9202为arch串
 
 const std::unordered_map<std::string, aclnnStatus> ACR_RET{{"SUCCESS", ACLNN_SUCCESS},
                                                            {"PARAM_NULLPTR", ACLNN_ERR_PARAM_NULLPTR},

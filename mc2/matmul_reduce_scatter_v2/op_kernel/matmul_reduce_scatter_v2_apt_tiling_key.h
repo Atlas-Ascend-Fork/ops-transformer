@@ -18,7 +18,7 @@
 
 #include "ascendc/host_api/tiling/template_argument.h"
 
-#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 9201)
+#if defined(__NPU_ARCH__) && ((__NPU_ARCH__ == 9201) || (__NPU_ARCH__ == 9202))
 #define MMRS_MIX_AIC_TYPE ASCENDC_TPL_MIX_AIC_1_1
 #else
 #define MMRS_MIX_AIC_TYPE ASCENDC_TPL_MIX_AIC_1_2
@@ -83,7 +83,7 @@ ASCENDC_TPL_SEL(
         ASCENDC_TPL_BOOL_SEL(TPL_USING_APACE, 0), ),
 
 // Host 保留 TilingKey 校验，Device 仅为 960 生成 APACE 模板。
-#if !defined(__NPU_ARCH__) || (__NPU_ARCH__ == 9201)
+#if !defined(__NPU_ARCH__) || (__NPU_ARCH__ == 9201) || (__NPU_ARCH__ == 9202)
     // 非量化 APACE 沿用原字段编码，仅支持 AICPU。
     ASCENDC_TPL_ARGS_SEL(ASCENDC_TPL_KERNEL_TYPE_SEL(ASCENDC_TPL_AIC_ONLY), ASCENDC_TPL_BOOL_SEL(TPL_ISPERBLOCK, 0),
                          ASCENDC_TPL_BOOL_SEL(TPL_TRANSA, 0), ASCENDC_TPL_BOOL_SEL(TPL_TRANSB, 0, 1),
@@ -148,7 +148,7 @@ ASCENDC_TPL_SEL(
                          ASCENDC_TPL_UINT_SEL(TPL_COMMALG, ASCENDC_TPL_UI_LIST, TPL_CCU_REDUCESUM_PEER_ONLY),
                          ASCENDC_TPL_UINT_SEL(TPL_COMM_MODE, ASCENDC_TPL_UI_LIST, TPL_CCU_COMM_MODE),
                          ASCENDC_TPL_BOOL_SEL(TPL_USING_APACE, 0), ),
-#if !defined(__NPU_ARCH__) || (__NPU_ARCH__ == 9201)
+#if !defined(__NPU_ARCH__) || (__NPU_ARCH__ == 9201) || (__NPU_ARCH__ == 9202)
     // APACE：MXFP8/MXFP4/HiFP4 支持 AICPU/CCU 通信
     ASCENDC_TPL_ARGS_SEL(
         ASCENDC_TPL_KERNEL_TYPE_SEL(ASCENDC_TPL_AIC_ONLY), ASCENDC_TPL_BOOL_SEL(TPL_ISPERBLOCK, 0),

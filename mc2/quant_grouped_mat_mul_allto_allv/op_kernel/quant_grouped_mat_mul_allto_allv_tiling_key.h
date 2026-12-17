@@ -17,7 +17,7 @@
 
 #include "ascendc/host_api/tiling/template_argument.h"
 
-#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 9201)
+#if defined(__NPU_ARCH__) && ((__NPU_ARCH__ == 9201) || (__NPU_ARCH__ == 9202))
 // A6(ascend960) AIC:AIV为1:1
 #define QUANT_GROUPED_MAT_MUL_ALLTO_ALLV_MIX_AIC_TYPE ASCENDC_TPL_MIX_AIC_1_1
 #else

@@ -110,7 +110,7 @@ bool AlltoAllvGmmTilingBase::IsApaceImplPlatform() const
     }
     platform_ascendc::PlatformAscendC ascendcPlatform(platformInfo);
     const auto npuArch = ascendcPlatform.GetCurNpuArch();
-    return npuArch == Ops::Base::DAV_3510 || npuArch == Ops::Base::DAV_9201;
+    return npuArch == Ops::Base::DAV_3510 || npuArch == Ops::Base::DAV_9201 || npuArch == Ops::Base::DAV_9202;
 }
 
 ge::graphStatus AlltoAllvGmmTiling::GetContextAttr(const gert::TilingContext* context)
@@ -160,7 +160,8 @@ ge::graphStatus AlltoAllvGmmTiling::GetGroupAndEpWorldSize(const gert::RuntimeAt
     platform_ascendc::PlatformAscendC ascendcPlatform(platformInfo);
     std::vector<int64_t> validEpWorldSizeValues;
     if (ascendcPlatform.GetCurNpuArch() == Ops::Base::DAV_3510 ||
-        ascendcPlatform.GetCurNpuArch() == Ops::Base::DAV_9201) {
+        ascendcPlatform.GetCurNpuArch() == Ops::Base::DAV_9201 ||
+        ascendcPlatform.GetCurNpuArch() == Ops::Base::DAV_9202) {
         // A6(ascend960)复用A5 epWorldSize取值集合
         validEpWorldSizeValues = {2, 4, 8, 16, 32, 64, 128, 256};
     } else {
@@ -770,7 +771,8 @@ ge::graphStatus AlltoAllvGmmTilingBase::GetAndConvertCommMode(gert::TilingContex
     auto platformInfo = context->GetPlatformInfo();
     auto ascendcPlatform = platform_ascendc::PlatformAscendC(platformInfo);
     if (ascendcPlatform.GetCurNpuArch() == Ops::Base::DAV_3510 ||
-        ascendcPlatform.GetCurNpuArch() == Ops::Base::DAV_9201) {
+        ascendcPlatform.GetCurNpuArch() == Ops::Base::DAV_9201 ||
+        ascendcPlatform.GetCurNpuArch() == Ops::Base::DAV_9202) {
         if (strncmp(commModeStr, "ai_cpu", maxLength) == 0) {
             commMode = Mc2Comm::COMM_MODE_AICPU;
         } else if (strncmp(commModeStr, "ccu", maxLength) == 0) {

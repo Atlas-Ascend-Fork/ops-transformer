@@ -21,7 +21,7 @@ namespace Mc2Kernel {
 using namespace AscendC;
 using namespace std;
 
-#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 9201)
+#if defined(__NPU_ARCH__) && ((__NPU_ARCH__ == 9201) || (__NPU_ARCH__ == 9202))
 constexpr int32_t TOTAL_UBSIZE_MATMUL_ALLREDUCE_INT8 = 385024;
 #else
 constexpr int32_t TOTAL_UBSIZE_MATMUL_ALLREDUCE_INT8 = 192 * 1024;

@@ -29,7 +29,8 @@ if (BUILD_OPEN_PROJECT)  # custom
     )
     # -mllvm -cce-aicore-dcci-before-kernel-end=false：禁用在kernel函数结束前插入DCCI指令
     set(CONDITION_UNIT ${ASCEND_COMPUTE_UNIT})
-    if(("${CONDITION_UNIT}" STREQUAL "ascend950") OR ("${CONDITION_UNIT}" STREQUAL "ascend960dt"))
+    if(("${CONDITION_UNIT}" STREQUAL "ascend950") OR ("${CONDITION_UNIT}" STREQUAL "ascend960dt") OR
+        ("${CONDITION_UNIT}" STREQUAL "ascend960pr"))
         add_ops_compile_options(
             OP_NAME AllGatherMatmulV2
             OPTIONS -mllvm -cce-aicore-dcci-before-kernel-end=false

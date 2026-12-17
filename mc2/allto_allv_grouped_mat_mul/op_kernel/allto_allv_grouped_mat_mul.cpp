@@ -23,7 +23,7 @@
 #include "allto_allv_grouped_mat_mul_aiv_mode.h"
 #include "allto_allv_grouped_mat_mul_catlass.h"
 #endif
-#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 3510 || __NPU_ARCH__ == 9201)
+#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 3510 || __NPU_ARCH__ == 9201 || __NPU_ARCH__ == 9202)
 #include "../../common/op_kernel/apace/kernel/fusions/allto_allv_grouped_matmul/allto_allv_grouped_matmul_hcomm_impl.h"
 #define A2AV_GMM_APACE_AVAILABLE 1
 #else
@@ -44,7 +44,7 @@ __global__ __aicore__ void allto_allv_grouped_mat_mul(GM_ADDR gmmxGM, GM_ADDR gm
                                                       GM_ADDR permuteOutOptionalGM, GM_ADDR workspaceGM,
                                                       GM_ADDR tilingGM)
 {
-#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 9201)
+#if defined(__NPU_ARCH__) && ((__NPU_ARCH__ == 9201) || (__NPU_ARCH__ == 9202))
     // A6(ascend960) AIC:AIV为1:1
     KERNEL_TASK_TYPE_DEFAULT(KERNEL_TYPE_MIX_AIC_1_1);
 #else

@@ -118,7 +118,8 @@ aclnnStatus aclnnMatmulAllReduceV3(void* workspace, uint64_t workspaceSize, aclO
     }
     if (NnopbaseSetHcclServerType) {
         if (GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_3510 ||
-            GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_9201) {
+            GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_9201 ||
+            GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_9202) {
             void* arg = NnopbaseGetUserHandle(executor);
             uintptr_t handleVal = reinterpret_cast<uintptr_t>(arg);
             uint8_t commMode = static_cast<uint8_t>(handleVal);

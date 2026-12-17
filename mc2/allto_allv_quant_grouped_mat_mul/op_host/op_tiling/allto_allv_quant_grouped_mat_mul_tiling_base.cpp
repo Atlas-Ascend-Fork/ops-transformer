@@ -195,7 +195,8 @@ ge::graphStatus AlltoAllvQuantGmmTilingBase::CheckEpWorldSizeValue()
     auto platformInfo = context_->GetPlatformInfo();
     platform_ascendc::PlatformAscendC ascendcPlatform(platformInfo);
     if (ascendcPlatform.GetCurNpuArch() == Ops::Base::DAV_3510 ||
-        ascendcPlatform.GetCurNpuArch() == Ops::Base::DAV_9201) {
+        ascendcPlatform.GetCurNpuArch() == Ops::Base::DAV_9201 ||
+        ascendcPlatform.GetCurNpuArch() == Ops::Base::DAV_9202) {
         // A6(ascend960)复用A5 epWorldSize取值集合
         epWorldSizeValueList = {2,  4,  8,   16,
                                 32, 64, 128, 256}; // epWorldSize value only support 2, 4, 8, 16, 32, 64, 128, 256
@@ -759,7 +760,7 @@ ge::graphStatus AlltoAllvQuantGmmTilingBase::CheckFormat()
     return ge::GRAPH_SUCCESS;
 }
 
-// 960dt CCU组网白名单校验并强制算法名(alltoallvgmm算子族共用)
+// 960dt/960pr CCU组网白名单校验并强制算法名(alltoallvgmm算子族共用)
 bool CheckCcuFullmesh1DTopoAndForceAlgo(const gert::TilingContext* context, const std::string& group,
                                         uint8_t commEngine, const std::string& defaultAlgoName,
                                         AscendC::Mc2CcTilingConfig& hcclCcTilingConfig)
@@ -767,8 +768,9 @@ bool CheckCcuFullmesh1DTopoAndForceAlgo(const gert::TilingContext* context, cons
     const char* opName = context->GetNodeName();
     auto platformInfo = context->GetPlatformInfo();
     platform_ascendc::PlatformAscendC ascendcPlatform(platformInfo);
-    // 步骤① 机型直接判断: 仅960dt(DAV_9201)走组网白名单, 其余机型(950等)不干预
-    if (ascendcPlatform.GetCurNpuArch() != Ops::Base::DAV_9201) {
+    // 步骤① 机型直接判断: 仅960dt(DAV_9201)/960pr(DAV_9202)走组网白名单, 其余机型(950等)不干预
+    if (ascendcPlatform.GetCurNpuArch() != Ops::Base::DAV_9201 &&
+        ascendcPlatform.GetCurNpuArch() != Ops::Base::DAV_9202) {
         return true;
     }
     // 步骤② 引擎过滤前置: 非CCU引擎(ai_cpu/aiv及缺省)全路径零干预
@@ -783,16 +785,16 @@ bool CheckCcuFullmesh1DTopoAndForceAlgo(const gert::TilingContext* context, cons
     if (!Mc2Hcom::Mc2CommAlgoSelector::GetTopoFlags(group.c_str(), topoInfo, topoFlags)) {
         OP_LOGE_WITHOUT_REPORT(
             opName,
-            "Failed to get group topology info for group=%s, CCU engine is not allowed on ascend960dt. "
+            "Failed to get group topology info for group=%s, CCU engine is not allowed on ascend960dt/960pr. "
             "Please use ai_cpu engine or check the group topology.",
             group.c_str());
         REPORT_PREDEFINED_ERR_MSG(
             "EZ1008", (std::vector<const char*>{"opName", "reason"}),
             (std::vector<const char*>{
-                opName, CreateErrorMsg(
-                            "Failed to get group topology info for group=%s, CCU engine is not allowed on ascend960dt. "
-                            "Please use ai_cpu engine or check the group topology.",
-                            group.c_str())
+                opName, CreateErrorMsg("Failed to get group topology info for group=%s, CCU engine is not allowed on "
+                                       "ascend960dt/960pr. "
+                                       "Please use ai_cpu engine or check the group topology.",
+                                       group.c_str())
                             .data()}));
         return false;
     }
@@ -800,17 +802,17 @@ bool CheckCcuFullmesh1DTopoAndForceAlgo(const gert::TilingContext* context, cons
         Mc2Hcom::TOPO_FLAG_SINGLE_LEVEL | Mc2Hcom::TOPO_FLAG_L0_1DMESH | Mc2Hcom::TOPO_FLAG_L0_1DMESH_COVER;
     constexpr uint32_t CCU_MESH1D_MAX_RANK_SIZE = 16U;
     if ((topoFlags & CCU_WHITELIST_FLAGS) != CCU_WHITELIST_FLAGS || topoInfo.userRankSize > CCU_MESH1D_MAX_RANK_SIZE) {
-        std::string reason = "CCU engine on ascend960dt is not allowed (requires single-level pure fullmesh 1D "
-                             "topology within rankSize <= 16), userRankSize=" +
-                             std::to_string(topoInfo.userRankSize) +
-                             ". Please use ai_cpu engine or check the group topology.";
+        std::string reason =
+            "CCU engine on ascend960dt/ascend960pr is not allowed (requires single-level pure fullmesh 1D "
+            "topology within rankSize <= 16), userRankSize=" +
+            std::to_string(topoInfo.userRankSize) + ". Please use ai_cpu engine or check the group topology.";
         OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(opName, "comm_mode", "ccu", reason.c_str());
         return false;
     }
     // 白名单通过: 强制算法名为sole[mesh], 不信任调用方传入的legacy算法名/后续表结果一律覆盖
     constexpr char CCU_MESH1D_ALGO_NAME[] = "sole[mesh]";
     if (defaultAlgoName != CCU_MESH1D_ALGO_NAME) {
-        OP_LOGI(opName, "Force AlltoAll algoName from [%s] to [%s] for CCU engine on ascend960dt.",
+        OP_LOGI(opName, "Force AlltoAll algoName from [%s] to [%s] for CCU engine on ascend960dt/ascend960pr.",
                 defaultAlgoName.c_str(), CCU_MESH1D_ALGO_NAME);
     }
     hcclCcTilingConfig.SetAlgConfig(CCU_MESH1D_ALGO_NAME);

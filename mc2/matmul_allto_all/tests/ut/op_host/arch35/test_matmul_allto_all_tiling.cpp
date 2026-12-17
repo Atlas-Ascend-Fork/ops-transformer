@@ -77,10 +77,11 @@ TEST_P(MatmulAlltoAllArch35TilingTest, param)
 
     gert::TilingContextPara tilingContextPara(OP_NAME, inputTensorDesc_, outputTensorDesc_, attrs_, &compileInfo,
                                               param.soc);
-    // 960dt(a6)+CCU 组网白名单 mock 路由: 正向用例显式 mock 单层纯 fullmesh 1D 主路径(mocker 默认为
-    // 单层 Mesh+CLOS 混联, 是 960dt CCU 拦截面, 不 mock 会被默认拦截); FAILED 用例保持默认 mock,
+    // 960dt/960pr(a6)+CCU 组网白名单 mock 路由: 正向用例显式 mock 单层纯 fullmesh 1D 主路径(mocker 默认为
+    // 单层 Mesh+CLOS 混联, 是 960dt/960pr CCU 拦截面, 不 mock 会被默认拦截); FAILED 用例保持默认 mock,
     // 覆盖拦截(meshclos 用例零设置)及其他校验失败路径
-    if (param.soc == "9201" && param.commMode == "ccu" && param.expectResult == ge::GRAPH_SUCCESS) {
+    if ((param.soc == "9201" || param.soc == "9202") && param.commMode == "ccu" &&
+        param.expectResult == ge::GRAPH_SUCCESS) {
         auto& mocker = Mc2Hcom::MC2HcomTopologyMocker::GetInstance();
         mocker.SetValue("l0InstTypeSet", 1ULL << COMM_TOPO_1DMESH);  // 实例类型位图恰为 1DMESH 单位
         mocker.SetValue("l0CoverTypeSet", 1ULL << COMM_TOPO_1DMESH); // 覆盖类型位图恰为 1DMESH 单位
@@ -89,20 +90,20 @@ TEST_P(MatmulAlltoAllArch35TilingTest, param)
         mocker.SetValue("getTopoInfoRet", static_cast<uint64_t>(HCCL_SUCCESS));                // 组网查询成功
         // userRankSize 与 worldSize 对齐(rank16 用例=16, 其余=8), 均在防御上限内(<=16)
         mocker.SetValue("userRankSize", param.worldSize == 16 ? 16U : 8U);
-    } else if (param.soc == "9201" && param.commMode == "ccu" &&
+    } else if ((param.soc == "9201" || param.soc == "9202") && param.commMode == "ccu" &&
                param.case_name.find("_clos_blocked") != std::string::npos) { // 拦截面：纯CLOS
         auto& mocker = Mc2Hcom::MC2HcomTopologyMocker::GetInstance();
         mocker.SetValue("l0InstTypeSet", 1ULL << COMM_TOPO_CLOS);
         mocker.SetValue("l0CoverTypeSet", 1ULL << COMM_TOPO_CLOS);
         mocker.SetValue("level0Topo", static_cast<uint64_t>(Mc2Hcom::Mc2Level0Topo::CLOS));
-    } else if (param.soc == "9201" && param.commMode == "ccu" &&
+    } else if ((param.soc == "9201" || param.soc == "9202") && param.commMode == "ccu" &&
                param.case_name.find("_multilevel_blocked") != std::string::npos) { // 拦截面：跨机多层
         auto& mocker = Mc2Hcom::MC2HcomTopologyMocker::GetInstance();
         mocker.SetValue("l0InstTypeSet", 1ULL << COMM_TOPO_1DMESH);
         mocker.SetValue("l0CoverTypeSet", 1ULL << COMM_TOPO_1DMESH);
         mocker.SetValue("level0Topo", static_cast<uint64_t>(Mc2Hcom::Mc2Level0Topo::MESH_1D));
         mocker.SetValue("topoLevelNums", 2U);
-    } else if (param.soc == "9201" && param.commMode == "ccu" &&
+    } else if ((param.soc == "9201" || param.soc == "9202") && param.commMode == "ccu" &&
                param.case_name.find("_queryfail_blocked") != std::string::npos) { // 拦截面：组网查询失败
         auto& mocker = Mc2Hcom::MC2HcomTopologyMocker::GetInstance();
         mocker.SetValue("l0InstTypeSet", 1ULL << COMM_TOPO_1DMESH);
@@ -112,15 +113,16 @@ TEST_P(MatmulAlltoAllArch35TilingTest, param)
     }
     ExecuteTestCase(tilingContextPara, param.expectResult, param.expectTilingKey, param.expectTilingData,
                     param.expectWorkspaces, param.mc2TilingDataReservedLen);
-    // 960dt+ccu 白名单正向(含门禁 2 放开后的翻转用例): 断言生效算法名被强制为 sole[mesh]
+    // 960dt/960pr+ccu 白名单正向(含门禁 2 放开后的翻转用例): 断言生效算法名被强制为 sole[mesh]
     // (经 Mc2CcTilingConfigBuilder 写入 tilingData 的 mc2CcTiling.algConfig)
-    if (param.soc == "9201" && param.commMode == "ccu" && param.expectResult == ge::GRAPH_SUCCESS) {
+    if ((param.soc == "9201" || param.soc == "9202") && param.commMode == "ccu" &&
+        param.expectResult == ge::GRAPH_SUCCESS) {
         TilingInfo tilingInfo;
         ASSERT_TRUE(ExecuteTiling(tilingContextPara, tilingInfo));
         const std::string rawTiling(reinterpret_cast<const char*>(tilingInfo.tilingData.get()),
                                     tilingInfo.tilingDataSize);
         EXPECT_NE(rawTiling.find("sole[mesh]"), std::string::npos)
-            << "960dt+ccu effective algoName (mc2CcTiling.algConfig) should be forced to sole[mesh]";
+            << "960dt/960pr+ccu effective algoName (mc2CcTiling.algConfig) should be forced to sole[mesh]";
     }
 }
 

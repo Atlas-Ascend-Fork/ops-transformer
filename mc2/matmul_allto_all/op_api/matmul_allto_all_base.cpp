@@ -62,7 +62,8 @@ static bool CheckNotNull(const aclTensor* x1, const aclTensor* x2, const aclTens
 static bool CheckNotEmptyTensor(const aclTensor* x1, const aclTensor* x2, bool transposeX2)
 {
     if (GetCurrentPlatformInfo().GetCurNpuArch() != Ops::Base::DAV_3510 &&
-        GetCurrentPlatformInfo().GetCurNpuArch() != Ops::Base::DAV_9201) {
+        GetCurrentPlatformInfo().GetCurNpuArch() != Ops::Base::DAV_9201 &&
+        GetCurrentPlatformInfo().GetCurNpuArch() != Ops::Base::DAV_9202) {
         auto mVal = x1->GetViewShape().GetDim(0);
         OP_API_CHECK((mVal == ZERO), {
             OP_LOGE_FOR_INVALID_VALUE("aclnnMatmulAlltoAllBaseGetWorkspaceSize", "x1.dimM",
@@ -218,7 +219,8 @@ static aclnnStatus CheckAndHandleParams(const aclTensor* x1, const aclTensor* x2
     // 4. 检查输入的数据类型是否在API支持的数据类型范围之内，需要根据api定义校验
     // bias的数据类型限制在A5/A6和910B上有所区别，这里根据芯片版本做区分
     if (GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_3510 ||
-        GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_9201) {
+        GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_9201 ||
+        GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_9202) {
         CHECK_RET(CheckAllDtypesValid(x1, x2, biasOptional, output), ACLNN_ERR_PARAM_INVALID);
     } else {
         CHECK_RET(CheckAllDtypesValid910B(x1, x2, biasOptional, output), ACLNN_ERR_PARAM_INVALID);
@@ -314,7 +316,8 @@ aclnnStatus aclnnMatmulAlltoAllBaseGetWorkspaceSize(const aclTensor* x1, const a
     CHECK_RET(checkX2Ret == ACLNN_SUCCESS, checkX2Ret); // 先检查x2是否合法，避免非法操作
     const aclTensor* transX2 = x2;                      // 复制一个x2
     const bool isDavidArch = GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_3510 ||
-                             GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_9201;
+                             GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_9201 ||
+                             GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_9202;
     aclnnStatus x2Ret = matmul_allto_all_check::HandleNonContiguousX2("aclnnMatmulAlltoAllBaseGetWorkspaceSize", x2,
                                                                       isDavidArch, transposeX2, transX2);
     CHECK_RET(x2Ret == ACLNN_SUCCESS, x2Ret);
@@ -323,7 +326,8 @@ aclnnStatus aclnnMatmulAlltoAllBaseGetWorkspaceSize(const aclTensor* x1, const a
     CHECK_RET(retParam == ACLNN_SUCCESS, retParam);
     // 空tensor：DAV_3510/DAV_9201 支持 x1 BS=0，第一段提前返回 workspaceSize=0，第二段直接返回成功。
     if (x1->GetViewShape().GetDim(0) == 0 && (GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_3510 ||
-                                              GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_9201)) {
+                                              GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_9201 ||
+                                              GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_9202)) {
         return DealWithEmptyTensor(workspaceSize, executor);
     }
 
@@ -369,7 +373,8 @@ aclnnStatus aclnnMatmulAlltoAllBase(void* workspace, uint64_t workspaceSize, acl
     }
     if (NnopbaseSetHcclServerType) {
         if (GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_3510 ||
-            GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_9201) {
+            GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_9201 ||
+            GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_9202) {
             void* arg = NnopbaseGetUserHandle(executor);
             uintptr_t handleVal = reinterpret_cast<uintptr_t>(arg);
             uint8_t commMode = static_cast<uint8_t>(handleVal);

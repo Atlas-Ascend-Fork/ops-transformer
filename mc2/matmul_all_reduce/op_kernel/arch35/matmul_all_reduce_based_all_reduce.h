@@ -41,7 +41,8 @@ public:
     {
         hccl_.InitV2(GetHcclContext<0>(), tilingData_);
         hccl_.SetCcTilingV2(offsetof(MC2TilingHeader, mc2CcTiling));
-#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 3510 || __NPU_ARCH__ == 9201) // A6复用A5的workspace输出路径
+#if defined(__NPU_ARCH__) && \
+    (__NPU_ARCH__ == 3510 || __NPU_ARCH__ == 9201 || __NPU_ARCH__ == 9202) // A6复用A5的workspace输出路径
         addrs_->cGM = addrs_->workspaceGM + paramInTiling_->nd2NzWorkLen + paramInTiling_->biasLen;
 #else
         __gm__ HcclCombinOpParam* context = (__gm__ HcclCombinOpParam*)(GetHcclContext<0>());

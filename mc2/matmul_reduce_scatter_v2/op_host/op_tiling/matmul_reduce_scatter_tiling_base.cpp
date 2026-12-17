@@ -81,7 +81,7 @@ uint32_t MatmulReduceScatterTilingBase::ReduceScatterSpliteM(mc2tiling::TilingAr
 bool MatmulReduceScatterTilingBase::Configure960FormulaTiling(MMPlusReduceScatter& scatterTiling,
                                                               mc2tiling::Mc2QuantMode quantMode) const
 {
-    if (npuArch_ != Ops::Base::DAV_9201 || commMode_ != TPL_AICPU_COMM_MODE) {
+    if ((npuArch_ != Ops::Base::DAV_9201 && npuArch_ != Ops::Base::DAV_9202) || commMode_ != TPL_AICPU_COMM_MODE) {
         return false;
     }
     const bool isHiF4 = args_.geAType == Ops::Transformer::DT_HIFLOAT4;
@@ -243,7 +243,8 @@ ge::graphStatus MatmulReduceScatterTilingBase::AdjustHCCLLimit(Mc2Tiling::RCSTil
                         return ge::GRAPH_FAILED);
         return ge::GRAPH_SUCCESS;
     }
-    const bool useAicpuCapacityCorrection = npuArch_ == Ops::Base::DAV_9201 && commMode_ == TPL_AICPU_COMM_MODE;
+    const bool useAicpuCapacityCorrection =
+        (npuArch_ == Ops::Base::DAV_9201 || npuArch_ == Ops::Base::DAV_9202) && commMode_ == TPL_AICPU_COMM_MODE;
     const uint64_t maxSliceM =
         useAicpuCapacityCorrection && rcsCfg.tailCnt > 0 ? std::max(tileMValue_, tailMValue_) : tileMValue_;
     if (maxSliceM * sizeOfSingleM <= mc2tiling::ALL_GATHER_HCCL_MEM_LIMIT) {
@@ -396,8 +397,8 @@ uint64_t MatmulReduceScatterTilingBase::GetTilingKey() const
 
 bool MatmulReduceScatterTilingBase::IsApaceSupported(mc2tiling::Mc2QuantMode quantMode, bool isHiF4) const
 {
-    // APACE 仅开放 960 通路，950 沿用原模板。
-    const bool isSupportedArch = npuArch_ == Ops::Base::DAV_9201;
+    // APACE 仅开放 960 通路（960dt/960pr），950 沿用原模板。
+    const bool isSupportedArch = npuArch_ == Ops::Base::DAV_9201 || npuArch_ == Ops::Base::DAV_9202;
     if (!isSupportedArch || args_.isATrans || args_.rankDim > APACE_IMPL_MAX_RANK_DIM ||
         mc2tiling::Mc2TilingUtils::GetDebugMode() != 0) {
         return false;
@@ -410,7 +411,7 @@ bool MatmulReduceScatterTilingBase::IsApaceSupported(mc2tiling::Mc2QuantMode qua
         return false;
     }
     if (isHiF4) {
-        return npuArch_ == Ops::Base::DAV_9201;
+        return npuArch_ == Ops::Base::DAV_9201 || npuArch_ == Ops::Base::DAV_9202;
     }
     const bool isMxfp4 = args_.geAType == ge::DT_FLOAT4_E2M1 && args_.geBType == ge::DT_FLOAT4_E2M1;
     const bool isMxfp8 = (args_.geAType == ge::DT_FLOAT8_E4M3FN || args_.geAType == ge::DT_FLOAT8_E5M2) &&

@@ -237,7 +237,8 @@ aclnnStatus CheckAndHandleCommMode(const char* opName, const char* group, const 
     const size_t maxLength = 7UL;
     // 获取通信引擎参数
     if (GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_3510 ||
-        GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_9201) {
+        GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_9201 ||
+        GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_9202) {
         if (strncmp(commModeStr, "ai_cpu", maxLength) == 0) {
             commModeEnum = Mc2Comm::COMM_MODE_AICPU;
         } else if (strncmp(commModeStr, "ccu", maxLength) == 0) {

@@ -114,8 +114,9 @@ aclnnStatus MatmulAllReduceCheckParams(const aclTensor* x1, const aclTensor* x2,
     // 5. 检查输出shape
     CHECK_RET(MatmulAllReduceCheckShape(x1, x2, x3, bias, output), ACLNN_ERR_PARAM_INVALID);
 
-    // 6.【A2】检查x2矩阵非连续合法性
-    if (op::GetCurrentPlatformInfo().GetSocVersion() == SocVersion::ASCEND910B &&
+    // 6.【A2/960PR】检查x2矩阵非连续合法性
+    if ((op::GetCurrentPlatformInfo().GetSocVersion() == SocVersion::ASCEND910B ||
+         op::GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_9202) &&
         !MatmulAllReduceCheckValidEmptyTensor(x1, x2)) {
         CHECK_RET(MatmulAllReduceCheckValidContiguous(x2, "x2"), ACLNN_ERR_PARAM_INVALID);
     }
@@ -258,8 +259,9 @@ aclnnStatus QuantMatmulAllReduceCheckParams(const aclTensor* x1, const aclTensor
     CHECK_RET(QuantMatmulAllReduceCheckShape(x1, x2, bias, dequantScale, pertokenScale, x3, output),
               ACLNN_ERR_PARAM_INVALID);
 
-    // 5.【A2】检查x2矩阵非连续合法性
-    if (op::GetCurrentPlatformInfo().GetSocVersion() == SocVersion::ASCEND910B &&
+    // 5.【A2/960PR】检查x2矩阵非连续合法性
+    if ((op::GetCurrentPlatformInfo().GetSocVersion() == SocVersion::ASCEND910B ||
+         op::GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_9202) &&
         !MatmulAllReduceCheckValidEmptyTensor(x1, x2)) {
         CHECK_RET(MatmulAllReduceCheckValidContiguous(x2, "x2"), ACLNN_ERR_PARAM_INVALID);
     }
@@ -570,7 +572,8 @@ aclnnStatus InnerQuantMatmulAllReduceGetWorkspaceSize(const aclTensor* x1, const
     }
     if (NnopbaseSetHcclServerType) {
         if (op::GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_3510 ||
-            op::GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_9201) { // 此旧接口固定使用AICPU
+            op::GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_9201 ||
+            op::GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_9202) { // 此旧接口固定使用AICPU
             NnopbaseSetHcclServerType(executor, NnopbaseHcclServerType::NNOPBASE_HCCL_SERVER_TYPE_AICPU);
         }
     }
@@ -601,7 +604,8 @@ aclnnStatus InnerQuantMatmulAllReduceGetWorkspaceSize(const aclTensor* x1, const
 
 const char* ResolveMatmulAllReduceCommMode(const char* commMode)
 {
-    if (commMode == nullptr && op::GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_9201) {
+    if (commMode == nullptr && (op::GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_9201 ||
+                                op::GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_9202)) {
         return COMM_MODE_AICPU;
     }
     return commMode;
@@ -618,7 +622,7 @@ bool IsCommModeValid(const char* commModePtr)
         OP_LOGE(ACLNN_ERR_PARAM_INVALID, "For A5, commMode must not be nullptr.");
         return false;
     }
-    if (npuArch == Ops::Base::DAV_3510 || npuArch == Ops::Base::DAV_9201) {
+    if (npuArch == Ops::Base::DAV_3510 || npuArch == Ops::Base::DAV_9201 || npuArch == Ops::Base::DAV_9202) {
         if (strcmp(commModePtr, COMM_MODE_AICPU) == 0)
             return true;
         if (strcmp(commModePtr, COMM_MODE_CCU) == 0)

@@ -42,11 +42,11 @@ using namespace matmul_allto_all_check;
 
 constexpr size_t THREE_DIMS = 3U;
 
-// ascend950(DAV_3510)与ascend960dt(DAV_9201)共用A5(arch35代)校验与处理路径
+// ascend950(DAV_3510)与ascend960dt/960pr(DAV_9201/DAV_9202)共用A5(arch35代)校验与处理路径
 static bool IsDavidArch()
 {
     NpuArch npuArch = GetCurrentPlatformInfo().GetCurNpuArch();
-    return npuArch == Ops::Base::DAV_3510 || npuArch == Ops::Base::DAV_9201;
+    return npuArch == Ops::Base::DAV_3510 || npuArch == Ops::Base::DAV_9201 || npuArch == Ops::Base::DAV_9202;
 }
 
 // 检查当前SoC是否支持aclnnQuantMatmulAlltoAll。
@@ -434,12 +434,15 @@ static bool CheckDtypesValid(const aclTensor* x1, const aclTensor* x2, const int
         isAllDtypesValid = CheckMXQuantDtypesValidA5(x1, x2, x1Scale, x2Scale, biasOptional, output);
     } else if (static_cast<QuantModeType>(x1QuantMode) == QuantModeType::HIFLOAT4_QUANT &&
                static_cast<QuantModeType>(x2QuantMode) == QuantModeType::HIFLOAT4_QUANT) {
-        // HiF4 仅 A6(ascend960dt/DAV_9201) 支持, 非该平台显式拦截
-        OP_API_CHECK(GetCurrentPlatformInfo().GetCurNpuArch() != Ops::Base::DAV_9201, {
-            OP_LOGE(ACLNN_ERR_PARAM_INVALID, "HiF4 quant mode is only supported on ascend960dt, current NpuArch is %u.",
-                    static_cast<uint32_t>(GetCurrentPlatformInfo().GetCurNpuArch()));
-            return false;
-        });
+        // HiF4 仅 A6(ascend960dt/960pr, DAV_9201/DAV_9202) 支持, 非该平台显式拦截
+        OP_API_CHECK(GetCurrentPlatformInfo().GetCurNpuArch() != Ops::Base::DAV_9201 &&
+                         GetCurrentPlatformInfo().GetCurNpuArch() != Ops::Base::DAV_9202,
+                     {
+                         OP_LOGE(ACLNN_ERR_PARAM_INVALID,
+                                 "HiF4 quant mode is only supported on ascend960dt/960pr, current NpuArch is %u.",
+                                 static_cast<uint32_t>(GetCurrentPlatformInfo().GetCurNpuArch()));
+                         return false;
+                     });
         isAllDtypesValid = CheckHiF4QuantDtypesValidA5(x1, x2, biasOptional, x1Scale, x2Scale, output);
     } else {
         OP_LOGE_FOR_INVALID_VALUES_WITH_REASON(

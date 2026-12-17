@@ -799,7 +799,8 @@ aclnnStatus aclnnAllGatherMatmulV2GetWorkspaceSize(const aclTensor* x1, const ac
         ret = allGatherMatmulV2GetWorkspaceSizeAIVMode(x1, x2, bias, x1Scale, x2Scale, quantScale, blockSize, group,
                                                        gatherIndex, commTurn, streamMode, groupSize, commMode, output,
                                                        gatherOut, amaxOut, workspaceSize, executor);
-    } else if (GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_9201) {
+    } else if (GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_9201 ||
+               GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_9202) {
         ret = allGatherMatmulV2GetWorkspaceSizeCCUMode(x1, x2, bias, x1Scale, x2Scale, quantScale, blockSize, group,
                                                        gatherIndex, commTurn, streamMode, groupSize, commMode, output,
                                                        gatherOut, amaxOut, workspaceSize, executor);
@@ -807,7 +808,7 @@ aclnnStatus aclnnAllGatherMatmulV2GetWorkspaceSize(const aclTensor* x1, const ac
         OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
             "aclnnAllGatherMatmulV2", "npuArch",
             std::to_string(static_cast<int>(GetCurrentPlatformInfo().GetCurNpuArch())).c_str(),
-            "The value of npuArch must be DAV_3510, DAV_9201 or DAV_2201");
+            "The value of npuArch must be DAV_3510, DAV_9201, DAV_9202 or DAV_2201");
         return ACLNN_ERR_PARAM_INVALID;
     }
     return ret;
@@ -826,7 +827,8 @@ aclnnStatus aclnnAllGatherMatmulV2(void* workspace, uint64_t workspaceSize, aclO
     }
     if (NnopbaseSetHcclServerType) {
         if (GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_3510 ||
-            GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_9201) {
+            GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_9201 ||
+            GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_9202) {
             void* arg = NnopbaseGetUserHandle(executor);
             uintptr_t handleVal = reinterpret_cast<uintptr_t>(arg);
             uint8_t commMode = static_cast<uint8_t>(handleVal);

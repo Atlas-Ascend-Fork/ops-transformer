@@ -49,7 +49,7 @@ WeightQuantBatchMatmulV2BasicBlockController<xType, wType, antiQuantScaleType, b
     tiling_ = tilingData;
     curBlockIdx_ = GetBlockIdx();
     if ASCEND_IS_AIV {
-#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 9201)
+#if defined(__NPU_ARCH__) && ((__NPU_ARCH__ == 9201) || (__NPU_ARCH__ == 9202))
         curBlockIdx_ = AscendC::GetBlockIdx();
 #else
         curBlockIdx_ = curBlockIdx_ / AscendC::GetTaskRation();

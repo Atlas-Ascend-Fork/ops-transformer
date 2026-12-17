@@ -164,8 +164,8 @@ ge::graphStatus MxQuantMatmulAllToAllTilingBase::InitTilingContextParameters()
     MC2_CHECK_LOG_RET(opName_, SetMxDataTypeInfo(context_, opName_, contextInfo));
     MC2_CHECK_LOG_RET(opName_, MatmulAlltoAllTilingUtil::SetShapeInfo(context_, contextInfo));
     contextInfo.quantMode = QuantMode::MX_QUANT;
-    // Apace path is reserved for A6 (DAV_9201); A5 (DAV_3510) keeps the legacy arch35 behavior.
-    usingApaceImpl_ = (npuArch_ == Ops::Base::DAV_9201);
+    // Apace path is reserved for A6 (DAV_9201/DAV_9202); A5 (DAV_3510) keeps the legacy arch35 behavior.
+    usingApaceImpl_ = (npuArch_ == Ops::Base::DAV_9201 || npuArch_ == Ops::Base::DAV_9202);
     OP_LOGI(opName_, "MatmulAlltoAll MX implementation: %s, npuArch=%u, rankDim=%lu.",
             usingApaceImpl_ ? "Apace(pure-AIC)" : "legacy", static_cast<uint32_t>(npuArch_), contextInfo.args_.rankDim);
     if (isHiF4_) {
@@ -1317,9 +1317,10 @@ MxQuantMatmulAllToAllTilingBase::MxQuantMatmulAllToAllTilingBase(gert::TilingCon
     : MatmulAllToAllTilingBase(context)
 {}
 
-// 注册tiling类: A5(DAV_3510)保持原有行为; A6(DAV_9201)仅开放MX量化(前置Apace路径)
+// 注册tiling类: A5(DAV_3510)保持原有行为; A6(DAV_9201/DAV_9202)仅开放MX量化(前置Apace路径)
 static const std::vector<int32_t> MX_QUANT_MATMUL_ALLTO_ALL_ARCHS = {static_cast<int32_t>(Ops::Base::DAV_3510),
-                                                                     static_cast<int32_t>(Ops::Base::DAV_9201)};
+                                                                     static_cast<int32_t>(Ops::Base::DAV_9201),
+                                                                     static_cast<int32_t>(Ops::Base::DAV_9202)};
 REGISTER_TILING_TEMPLATE_WITH_ARCH(MatmulAlltoAll, MxQuantMatmulAllToAllTilingBase, MX_QUANT_MATMUL_ALLTO_ALL_ARCHS, 2);
 
 } // namespace MC2Tiling

@@ -50,13 +50,13 @@ TEST(AlltoAllvQuantGroupedMatMulTilingStandaloneTest, mxApaceNetworkCaseUsesFour
     EXPECT_EQ((expertNum + batchExpertNum - 1U) / batchExpertNum, expectedLoopCount);
 }
 
-// 960dt(a6)+CCU 组网白名单 mock 路由(对齐PR#15055用例形态): 正向用例显式 mock 单层纯 fullmesh 1D
-// 主路径(六键显式设置, 不隐式依赖 mocker 默认值; mocker 默认为单层 Mesh+CLOS 混联, 是 960dt CCU
+// 960dt/960pr(a6)+CCU 组网白名单 mock 路由(对齐PR#15055用例形态): 正向用例显式 mock 单层纯 fullmesh 1D
+// 主路径(六键显式设置, 不隐式依赖 mocker 默认值; mocker 默认为单层 Mesh+CLOS 混联, 是 960dt/960pr CCU
 // 拦截面, 正向用例不 mock 会被默认拦截); 四类拦截面负向按用例名逐类构造
 static Mc2Hcom::MockValues BuildHcomTopologyMockValues(const AlltoAllvQuantGroupedMatMulTilingUTParam& param)
 {
     Mc2Hcom::MockValues mockValues{{"rankNum", 8}};
-    if (param.soc != "9201") {
+    if (param.soc != "9201" && param.soc != "9202") {
         return mockValues;
     }
     auto addFullmesh1DMainPath = [&mockValues](uint64_t userRankSize, uint64_t levelNums = 1U,
@@ -137,9 +137,10 @@ TEST_P(AlltoAllvQuantGroupedMatMulTilingTest, param)
     Mc2Hcom::MockValues hcomTopologyMockValues = BuildHcomTopologyMockValues(param);
 
     Mc2ExecuteTestCase(tilingContextPara, hcomTopologyMockValues, param.expectedStatus, param.expectTilingKey);
-    // 960dt+ccu 白名单正向: 断言生效算法名被强制为 sole[mesh](经 Mc2CcTilingConfig 写入
+    // 960dt/960pr+ccu 白名单正向: 断言生效算法名被强制为 sole[mesh](经 Mc2CcTilingConfig 写入
     // tilingData 的 algConfig, 覆盖 legacy 默认名 AlltoAll=level0:fullmesh;level1:pairwise)
-    if (param.soc == "9201" && param.comm_mode == "ccu" && param.expectedStatus == ge::GRAPH_SUCCESS) {
+    if ((param.soc == "9201" || param.soc == "9202") && param.comm_mode == "ccu" &&
+        param.expectedStatus == ge::GRAPH_SUCCESS) {
         // Mc2ExecuteTestCase 内部已 Reset mocker, 断言用的二次执行前需重新注入白名单组网 mock
         Mc2Hcom::MC2HcomTopologyMocker::GetInstance().SetValues(hcomTopologyMockValues);
         TilingInfo tilingInfo;
@@ -149,7 +150,7 @@ TEST_P(AlltoAllvQuantGroupedMatMulTilingTest, param)
         const std::string rawTiling(reinterpret_cast<const char*>(tilingInfo.tilingData.get()),
                                     tilingInfo.tilingDataSize);
         EXPECT_NE(rawTiling.find("sole[mesh]"), std::string::npos)
-            << "960dt+ccu effective algConfig should be forced to sole[mesh]";
+            << "960dt/960pr+ccu effective algConfig should be forced to sole[mesh]";
     }
 }
 

@@ -14,6 +14,12 @@
 // HCCL utils 符号对 UT executable 不可见，与 formulaic UT 相同通过 #include 编入本 TU。
 #include "../../../../op_host/op_tiling/arch35/all_gather_hccl_utils.cpp"
 
+// 通信算法表与选择器符号对 UT executable 不可见(arch35 源码按 SoC 条件编入), 同 hccl_utils 通过 #include 编入本 TU;
+// selector.cpp 仅在此 TU 编入一次, mrs 的算法表 TU 在链接期复用本 TU 提供的选择器符号
+#include "op_host/util/op_const_def.h"
+#include "../../../../../common/utils/mc2_comm_algo_selector.cpp"
+#include "../../../../op_host/op_tiling/arch35/all_gather_comm_algo_table.cpp"
+
 namespace {
 
 using namespace optiling;
@@ -326,4 +332,28 @@ TEST(AllGatherHcclUtilsTest, AdjustCutResultForAICPUSingleBlockWhenMSmall)
     EXPECT_EQ(cut.numLongTile, 1U);
     EXPECT_EQ(cut.shortTileLen, 0U);
     EXPECT_EQ(cut.totalTileCnt, 1U);
+}
+
+// A6(ascend960dt/960pr)专属算法表 vs A5标定表: 覆盖 GetAllGatherCommAlgoTable(count, npuArch) 的
+// 9201/9202 架构判定分支(960pr分支仅在9201不匹配时被求值)
+TEST(AllGatherCommAlgoTableTest, A6ArchSelectsDedicatedAlgoTable)
+{
+    uint32_t count = 0;
+    // 960pr(9202): 返回A6专属表(2项: CCU sole[mesh] + AICPU 默认算法)
+    const auto* tableA6Pr = Mc2Tiling::GetAllGatherCommAlgoTable(count, static_cast<uint32_t>(Ops::Base::DAV_9202));
+    EXPECT_NE(tableA6Pr, nullptr);
+    EXPECT_EQ(count, 2U);
+    EXPECT_EQ(std::string(tableA6Pr[0].algoName), std::string(Mc2Tiling::ALLGATHER_A6_CCU_ALGO_NAME));
+    EXPECT_EQ(std::string(tableA6Pr[1].algoName), std::string(Mc2Tiling::ALLGATHER_DEFAULT_ALGO_NAME));
+
+    // 960dt(9201): 同A6专属表(与960pr行为一致)
+    const auto* tableA6Dt = Mc2Tiling::GetAllGatherCommAlgoTable(count, static_cast<uint32_t>(Ops::Base::DAV_9201));
+    EXPECT_NE(tableA6Dt, nullptr);
+    EXPECT_EQ(count, 2U);
+
+    // A5(3510): 返回标定表(5条AICPU + 6条CCU标定 + 2条兜底 = 13项)
+    const auto* tableA5 = Mc2Tiling::GetAllGatherCommAlgoTable(count, static_cast<uint32_t>(Ops::Base::DAV_3510));
+    EXPECT_NE(tableA5, nullptr);
+    EXPECT_EQ(count, 13U);
+    EXPECT_EQ(std::string(tableA5[count - 1].algoName), std::string(Mc2Tiling::ALLGATHER_DEFAULT_ALGO_NAME));
 }

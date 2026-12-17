@@ -60,7 +60,7 @@ struct PipelineStageMixCore {
     static void ConsumerWait()
     {
         if constexpr (SubBlockDim == 2) {
-#if (__NPU_ARCH__ != 9201)
+#if (__NPU_ARCH__ != 9201) && (__NPU_ARCH__ != 9202)
             CrossCoreWaitFlag<SyncMode, ConsumerPipeline>(FlagId + FLAG_ID_MAX);
 #endif
         }
@@ -71,7 +71,7 @@ struct PipelineStageMixCore {
     static void ConsumerRelease()
     {
         if constexpr (SubBlockDim == 2) {
-#if (__NPU_ARCH__ != 9201)
+#if (__NPU_ARCH__ != 9201) && (__NPU_ARCH__ != 9202)
             CrossCoreSetFlag<SyncMode, ConsumerPipeline>(FlagId + FLAG_ID_MAX);
 #endif
         }

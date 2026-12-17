@@ -59,7 +59,7 @@ protected:
 static Mc2Hcom::MockValues BuildHcomTopologyMockValues(const QuantGmmAlltoAllvTilingUtParam& param)
 {
     Mc2Hcom::MockValues mockValues{{"rankNum", 8}};
-    if (param.soc != "9201") {
+    if (param.soc != "9201" && param.soc != "9202") {
         return mockValues;
     }
     auto addFullmesh1DMainPath = [&mockValues](uint64_t userRankSize, uint64_t levelNums = 1U,
@@ -105,9 +105,9 @@ TEST_P(QuantGmmAlltoAllvTilingTest, test_grouped_quant_mat_mul_allto_allv_tiling
     std::cout << "[TEST_CASE] " << param.case_name << std::endl;
 
 #if !QUANT_GMM_A2AV_UT_A6_SUPPORTED
-    // devkit < 9.3 无 Ascend960DT(9201) tiling 支持, A6 用例在该环境必然失败, 跳过
-    if (param.soc == "9201") {
-        GTEST_SKIP() << "A6(9201) cases require devkit >= 9.3 (Ascend960DT), skip";
+    // devkit < 9.3 无 Ascend960DT(9201)/Ascend960PR(9202) tiling 支持, A6 用例在该环境必然失败, 跳过
+    if (param.soc == "9201" || param.soc == "9202") {
+        GTEST_SKIP() << "A6(9201/9202) cases require devkit >= 9.3 (Ascend960DT/960PR), skip";
     }
 #endif
 
@@ -318,9 +318,10 @@ TEST_P(QuantGmmAlltoAllvTilingTest, test_grouped_quant_mat_mul_allto_allv_tiling
             EXPECT_EQ(tilingData->taskTilingInfo.totalLoopCount, 4U);
         }
     }
-    // 960dt+ccu 白名单正向: 断言生效算法名被强制为 sole[mesh](经 Mc2CcTilingConfig 写入
+    // 960dt/960pr+ccu 白名单正向: 断言生效算法名被强制为 sole[mesh](经 Mc2CcTilingConfig 写入
     // tilingData 的 algConfig, 覆盖 legacy 默认名 AlltoAll=level0:fullmesh;level1:pairwise)
-    if (param.soc == "9201" && param.commMode == "ccu" && param.expectResult == ge::GRAPH_SUCCESS) {
+    if ((param.soc == "9201" || param.soc == "9202") && param.commMode == "ccu" &&
+        param.expectResult == ge::GRAPH_SUCCESS) {
         // Mc2ExecuteTestCase 内部已 Reset mocker, 断言用的二次执行前需重新注入白名单组网 mock
         Mc2Hcom::MC2HcomTopologyMocker::GetInstance().SetValues(hcomTopologyMockValues);
         TilingInfo tilingInfo;

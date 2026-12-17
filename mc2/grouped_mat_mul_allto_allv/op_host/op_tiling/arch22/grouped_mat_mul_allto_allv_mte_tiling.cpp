@@ -590,7 +590,8 @@ ge::graphStatus GroupedMatmulAllToAllvMteTiling::GetPlatformInfo()
         Mc2Error::ReportTilingFailure(opName_, "GetAttrPointer(comm_mode) returned null; expected default storage");
         return ge::GRAPH_FAILED;
     }
-    if (std::strcmp(commMode, "aiv") == 0 && (npuArch_ == Ops::Base::DAV_3510 || npuArch_ == Ops::Base::DAV_9201)) {
+    if (std::strcmp(commMode, "aiv") == 0 &&
+        (npuArch_ == Ops::Base::DAV_3510 || npuArch_ == Ops::Base::DAV_9201 || npuArch_ == Ops::Base::DAV_9202)) {
         OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(opName_, "comm_mode", commMode,
                                               ("aiv requires Atlas A2/A3; actual SoC=" + socVersion).c_str());
         return ge::GRAPH_FAILED;

@@ -46,6 +46,14 @@ if (BUILD_OPEN_PROJECT)  # custom
                     -mllvm -cce-aicore-dcci-before-kernel-end=false
                     -DENABLE_CV_COMM_VIA_SSBUF=true
     )
+    # A6(ascend960pr)复用950(arch35)编译选项
+    elseif(("${CONDITION_UNIT}" STREQUAL "ascend960pr"))
+        add_ops_compile_options(
+            OP_NAME AlltoAllMatmul
+            OPTIONS --cce-auto-sync=off
+                    -mllvm -cce-aicore-dcci-before-kernel-end=false
+                    -DENABLE_CV_COMM_VIA_SSBUF=true
+    )
     endif()
 else() # 回黄host
     add_mc2_modules_sources(OPTYPE allto_all_matmul allto_all_matmul ACLNNTYPE aclnn aclnn_inner)

@@ -103,9 +103,10 @@ const Mc2Hcom::CommAlgoEntry* GetAllGatherCommAlgoTable(uint32_t& count)
 
 const Mc2Hcom::CommAlgoEntry* GetAllGatherCommAlgoTable(uint32_t& count, uint32_t npuArch)
 {
-    // A6(ascend960dt)使用专属算法表：不复用A5的Mesh+CLOS标定表项（A6拓扑不适用），
+    // A6(ascend960dt/ascend960pr)使用专属算法表：不复用A5的Mesh+CLOS标定表项（A6拓扑不适用），
     // CCU 全场景 sole[mesh]（实测约束）、AICPU 全场景默认算法；其余架构返回A5标定表
-    if (npuArch == static_cast<uint32_t>(Ops::Base::DAV_9201)) {
+    if (npuArch == static_cast<uint32_t>(Ops::Base::DAV_9201) ||
+        npuArch == static_cast<uint32_t>(Ops::Base::DAV_9202)) {
         count = sizeof(ALLGATHER_COMM_ALGO_TABLE_A6) / sizeof(ALLGATHER_COMM_ALGO_TABLE_A6[0]);
         return ALLGATHER_COMM_ALGO_TABLE_A6;
     }

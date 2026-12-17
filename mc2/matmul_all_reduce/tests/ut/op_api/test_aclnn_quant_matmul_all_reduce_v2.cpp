@@ -146,4 +146,10 @@ TEST_F(AclnnQuantMatmulAllReduceV2ExtraTest, Dav3510LaunchCcuCommMode)
     (void)aclnnQuantMatmulAllReduceV2(nullptr, 0, nullptr, nullptr);
 }
 
+TEST_F(AclnnQuantMatmulAllReduceV2ExtraTest, Dav9202PrLaunchCcuCommMode)
+{
+    op::SetPlatformNpuArch(Ops::Base::DAV_9202);
+    (void)aclnnQuantMatmulAllReduceV2(nullptr, 0, nullptr, nullptr);
+}
+
 } // namespace MatmulAllReduceUT

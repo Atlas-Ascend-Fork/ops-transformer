@@ -21,12 +21,12 @@ using Mc2Hcom::TOPO_FLAG_L0_MESH_1D_CLOS;
 constexpr uint64_t MAX_DATA_BYTES = ~0ULL;
 constexpr uint32_t MAX_RANK_SIZE = ~0U;
 
-// 960dt CCU组网白名单：单层纯fullmesh 1D标志组合（按位与全命中才放行）
+// 960dt/960pr CCU组网白名单：单层纯fullmesh 1D标志组合（按位与全命中才放行）
 constexpr uint64_t CCU_WHITELIST_FLAGS =
     Mc2Hcom::TOPO_FLAG_SINGLE_LEVEL | Mc2Hcom::TOPO_FLAG_L0_1DMESH | Mc2Hcom::TOPO_FLAG_L0_1DMESH_COVER;
-// 960dt CCU mesh1D组网rank上限（uint16事件掩码口径）
+// 960dt/960pr CCU mesh1D组网rank上限（uint16事件掩码口径）
 constexpr uint32_t CCU_MESH1D_MAX_RANK_SIZE = 16U;
-// 960dt CCU强制算法名（不信任算法表结果，兜底legacy名与后续表演进一律覆盖）
+// 960dt/960pr CCU强制算法名（不信任算法表结果，兜底legacy名与后续表演进一律覆盖）
 constexpr char CCU_MESH1D_ALGO_NAME[] = "sole[mesh]";
 
 // 选择器为硬过滤（任一维度清空候选集即无匹配，回退默认算法）；
@@ -72,7 +72,7 @@ std::string SelectAllToAllAlgoName(const std::string& opName, const std::string&
     std::string algoName =
         Mc2Hcom::Mc2CommAlgoSelector::SelectAlgoName(opName, group.c_str(), commEngine, commDataBytes, rankDim,
                                                      algoEntries, algoCount, ALLTOALL_DEFAULT_ALGO_NAME, topoFlags);
-    // 960dt（DAV_9201）+CCU：组网白名单校验与算法名强制（仅单层纯fullmesh 1D放行，见函数注释），
+    // 960dt/960pr（DAV_9201/DAV_9202）+CCU：组网白名单校验与算法名强制（仅单层纯fullmesh 1D放行，见函数注释），
     // 拦截时返回空串（根因已在白名单内正式上报），由调用方按tiling失败处理
     if (!CheckCommTopoAndForceAlgoNameA6(opName.c_str(), arch, group, topoValid, topoInfo, topoFlags, commEngine,
                                          algoName)) {
@@ -86,8 +86,8 @@ bool CheckCommTopoAndForceAlgoNameA6(const char* opName, NpuArch arch, const std
                                      const Mc2Hcom::Mc2TopoInfo& topoInfo, uint64_t topoFlags, uint8_t commMode,
                                      std::string& algoName)
 {
-    // 机型直接判断（入参arch）：仅960dt（DAV_9201）走组网白名单，其余机型（950等）不干预
-    if (arch != Ops::Base::DAV_9201) {
+    // 机型直接判断（入参arch）：仅960dt/960pr（DAV_9201/DAV_9202）走组网白名单，其余机型（950等）不干预
+    if (arch != Ops::Base::DAV_9201 && arch != Ops::Base::DAV_9202) {
         return true;
     }
     // 引擎过滤前置：非CCU引擎（ai_cpu/aiv及缺省）全路径零干预
@@ -98,23 +98,23 @@ bool CheckCommTopoAndForceAlgoNameA6(const char* opName, NpuArch arch, const std
     if (!topoValid) {
         OP_LOGE_WITHOUT_REPORT(
             opName,
-            "Failed to get group topology info for group=%s, CCU engine is not allowed on ascend960dt. "
+            "Failed to get group topology info for group=%s, CCU engine is not allowed on ascend960dt/960pr. "
             "Please use ai_cpu engine or check the group topology.",
             group.c_str());
         REPORT_PREDEFINED_ERR_MSG(
             "EZ1008", (std::vector<const char*>{"opName", "reason"}),
             (std::vector<const char*>{
-                opName, CreateErrorMsg(
-                            "Failed to get group topology info for group=%s, CCU engine is not allowed on ascend960dt. "
-                            "Please use ai_cpu engine or check the group topology.",
-                            group.c_str())
+                opName, CreateErrorMsg("Failed to get group topology info for group=%s, CCU engine is not allowed on "
+                                       "ascend960dt/960pr. "
+                                       "Please use ai_cpu engine or check the group topology.",
+                                       group.c_str())
                             .data()}));
         return false;
     }
     // 组网白名单判定：按位与匹配——纯fullmesh 1D为单层+1DMESH实例存在+1DMESH覆盖（混联/纯CLOS天然缺位不命中）；
     // 降级推导结果由flag拼接统一处理，无需区分主/降级路径
     if ((topoFlags & CCU_WHITELIST_FLAGS) != CCU_WHITELIST_FLAGS || topoInfo.userRankSize > CCU_MESH1D_MAX_RANK_SIZE) {
-        std::string reason = "CCU engine on ascend960dt is not allowed (requires single-level pure fullmesh 1D "
+        std::string reason = "CCU engine on ascend960dt/960pr is not allowed (requires single-level pure fullmesh 1D "
                              "topology within rankSize <= 16), userRankSize=" +
                              std::to_string(topoInfo.userRankSize) +
                              ". Please use ai_cpu engine or check the group topology.";
@@ -123,8 +123,8 @@ bool CheckCommTopoAndForceAlgoNameA6(const char* opName, NpuArch arch, const std
     }
     // 白名单通过：强制算法名为sole[mesh]，不信任算法表结果（兜底legacy名与后续表演进一律覆盖）
     if (algoName != CCU_MESH1D_ALGO_NAME) {
-        OP_LOGI(opName, "Force AlltoAll algoName from [%s] to [%s] for CCU engine on ascend960dt.", algoName.c_str(),
-                CCU_MESH1D_ALGO_NAME);
+        OP_LOGI(opName, "Force AlltoAll algoName from [%s] to [%s] for CCU engine on ascend960dt/960pr.",
+                algoName.c_str(), CCU_MESH1D_ALGO_NAME);
     }
     algoName = CCU_MESH1D_ALGO_NAME;
     return true;

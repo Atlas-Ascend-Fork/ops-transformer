@@ -139,8 +139,8 @@ __global__ __aicore__ void all_gather_matmul_v2(GM_ADDR aGM, GM_ADDR bGM, GM_ADD
     }
 #elif ((ORIG_DTYPE_X1 == ORIG_DTYPE_X2) && ((ORIG_DTYPE_X1 == DT_FLOAT16) || (ORIG_DTYPE_X1 == DT_BF16)))
     if constexpr (INPUT_IS_BF16FP16) {
-#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 9201)
-        // A6(DAV_9201) 非量化走 apace Hcomm 路径
+#if defined(__NPU_ARCH__) && ((__NPU_ARCH__ == 9201) || (__NPU_ARCH__ == 9202))
+        // A6(DAV_9201/DAV_9202) 非量化走 apace Hcomm 路径
         constexpr HcclServerType hcclServerType = HCCL_COMM_MODE == HCCL_COMM_MODE_CCU ?
                                                       HcclServerType::HCCL_SERVER_TYPE_CCU :
                                                       HcclServerType::HCCL_SERVER_TYPE_AICPU;

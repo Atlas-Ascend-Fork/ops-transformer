@@ -12,6 +12,7 @@
 #include "matmul_all_reduce_api_ut_param.h"
 #include "op_api_ut_common/op_api_ut.h"
 #include "op_api_ut_common/tensor_desc.h"
+#include "opdev/make_op_executor.h"
 #include "../../../op_api/aclnn_matmul_all_reduce_v3.h"
 
 namespace MatmulAllReduceUT {
@@ -154,12 +155,42 @@ TEST_F(AclnnMatmulAllReduceV3ExtraTest, Dav9201InvalidCommModes)
     }
 }
 
+TEST_F(AclnnMatmulAllReduceV3ExtraTest, Dav9202PrNullCommMode)
+{
+    TensorDesc x1 = {{16, 32}, ACL_FLOAT16, ACL_FORMAT_ND};
+    TensorDesc x2 = {{32, 16}, ACL_FLOAT16, ACL_FORMAT_ND};
+    TensorDesc output = {{16, 16}, ACL_FLOAT16, ACL_FORMAT_ND};
+    RunMatmulAllReduceV3Ut(op::SocVersion::ASCEND960PR, x1, x2, nullptr, nullptr, output, nullptr, ACLNN_SUCCESS);
+}
+
+TEST_F(AclnnMatmulAllReduceV3ExtraTest, Dav9202PrInvalidCommModes)
+{
+    TensorDesc x1 = {{16, 32}, ACL_FLOAT16, ACL_FORMAT_ND};
+    TensorDesc x2 = {{32, 16}, ACL_FLOAT16, ACL_FORMAT_ND};
+    TensorDesc output = {{16, 16}, ACL_FLOAT16, ACL_FORMAT_ND};
+    for (const char* commMode : {"", "CCU", "ccu ", "ai_cpu_x"}) {
+        SCOPED_TRACE(commMode);
+        RunMatmulAllReduceV3Ut(op::SocVersion::ASCEND960PR, x1, x2, nullptr, nullptr, output, commMode,
+                               ACLNN_ERR_PARAM_INVALID);
+    }
+}
+
 TEST_F(AclnnMatmulAllReduceV3ExtraTest, Ascend910BNullCommMode)
 {
     TensorDesc x1 = {{16, 32}, ACL_FLOAT16, ACL_FORMAT_ND};
     TensorDesc x2 = {{32, 16}, ACL_FLOAT16, ACL_FORMAT_ND};
     TensorDesc output = {{16, 16}, ACL_FLOAT16, ACL_FORMAT_ND};
     RunMatmulAllReduceV3Ut(op::SocVersion::ASCEND910B, x1, x2, nullptr, nullptr, output, nullptr, ACLNN_SUCCESS);
+}
+
+// 960pr(DAV_9202): 携真实 executor 直调 launch 入口, 覆盖 NnopbaseSetHcclServerType 的 A6 arch 链
+TEST_F(AclnnMatmulAllReduceV3ExtraTest, Dav9202PrLaunchCcuCommMode)
+{
+    op::ScopedPlatformNpuArch scopedNpuArch9202(Ops::Base::DAV_9202);
+    auto executorOwner = CREATE_EXECUTOR();
+    auto* executor = executorOwner.get();
+    ASSERT_NE(executor, nullptr);
+    (void)aclnnMatmulAllReduceV3(nullptr, 0, executor, nullptr);
 }
 
 } // namespace MatmulAllReduceUT

@@ -703,8 +703,8 @@ uint64_t AllGatherMatmulTilingBase::GetStorageA(Mc2Tiling::RCSTiling& rcsCfg)
     uint64_t nd2nzLen = 0;
     uint64_t storageA = 0;
 
-    // DAV_3510/DAV_9201 全场景未使用nd2nzLen这个空间，无需申请
-    if (npuArch_ != Ops::Base::DAV_3510 && npuArch_ != Ops::Base::DAV_9201) {
+    // DAV_3510/DAV_9201/DAV_9202 全场景未使用nd2nzLen这个空间，无需申请
+    if (npuArch_ != Ops::Base::DAV_3510 && npuArch_ != Ops::Base::DAV_9201 && npuArch_ != Ops::Base::DAV_9202) {
         // step1: ND2NZ
         if (gatherIndex == 0U) { // 转置B
             // 计算ND2NZ需使用空间方法保持与MMV3 tiling计算逻辑一致

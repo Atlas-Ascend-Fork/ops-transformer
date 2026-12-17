@@ -27,8 +27,8 @@ static ge::graphStatus MatmulAlltoAllTilingFunc(gert::TilingContext* context)
     auto platformInfo = context->GetPlatformInfo();
     platform_ascendc::PlatformAscendC ascendcPlatform(platformInfo);
     NpuArch npuArch = ascendcPlatform.GetCurNpuArch();
-    // 增加DAV_9201(A6)注册MX量化tiling
-    if (npuArch == Ops::Base::DAV_3510 || npuArch == Ops::Base::DAV_9201) {
+    // 增加DAV_9201/DAV_9202(A6)注册MX量化tiling
+    if (npuArch == Ops::Base::DAV_3510 || npuArch == Ops::Base::DAV_9201 || npuArch == Ops::Base::DAV_9202) {
         return TilingRegistryArch::GetInstance().DoTilingImpl(context);
     }
     return TilingRegistryNew::GetInstance().DoTilingImpl(context);

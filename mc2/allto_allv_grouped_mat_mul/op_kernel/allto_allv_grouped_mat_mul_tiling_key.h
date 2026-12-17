@@ -29,7 +29,7 @@
 #endif
 
 // A6(ascend960) AIC:AIV为1:1，其余架构为1:2。
-#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 9201)
+#if defined(__NPU_ARCH__) && ((__NPU_ARCH__ == 9201) || (__NPU_ARCH__ == 9202))
 #define A2AVGMM_LEGACY_KERNEL_TYPE ASCENDC_TPL_MIX_AIC_1_1
 #else
 #define A2AVGMM_LEGACY_KERNEL_TYPE ASCENDC_TPL_MIX_AIC_1_2
@@ -37,7 +37,7 @@
 
 // APACE 非量化通路仅在 A5/A6 上编译，且只在 AIC 上完成通信和计算
 // Host 侧不定义 __NPU_ARCH__，需保留 APACE 组合用于 TilingKey 合法性校验
-#if !defined(__NPU_ARCH__) || ((__NPU_ARCH__ == 3510) || (__NPU_ARCH__ == 9201))
+#if !defined(__NPU_ARCH__) || ((__NPU_ARCH__ == 3510) || (__NPU_ARCH__ == 9201) || (__NPU_ARCH__ == 9202))
 #define A2AVGMM_HAS_APACE_IMPL 1
 #else
 #define A2AVGMM_HAS_APACE_IMPL 0

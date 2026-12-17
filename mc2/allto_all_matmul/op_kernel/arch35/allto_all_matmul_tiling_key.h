@@ -17,7 +17,7 @@
 
 #include <ascendc/host_api/tiling/template_argument.h>
 
-#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 9201)
+#if defined(__NPU_ARCH__) && ((__NPU_ARCH__ == 9201) || (__NPU_ARCH__ == 9202))
 // A6(ascend960) AIC:AIV为1:1
 #define ALLTO_ALL_MATMUL_MIX_AIC_TYPE ASCENDC_TPL_MIX_AIC_1_1
 #else
@@ -146,7 +146,7 @@ ASCENDC_TPL_SEL(
         ASCENDC_TPL_BOOL_SEL(USING_APACE_IMPL, 1),
         ASCENDC_TPL_UINT_SEL(ADDBIASSPLITMODE, ASCENDC_TPL_UI_LIST, ADDBIAS_OFF),
         ASCENDC_TPL_BOOL_SEL(ENABLE_HCOMM_ALL_TO_ALL_OUT, 1)),
-#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 9201)
+#if defined(__NPU_ARCH__) && ((__NPU_ARCH__ == 9201) || (__NPU_ARCH__ == 9202))
     // HIF4_PREGROUP_QUANT_MODE: HiF4全量化, 仅 Hcomm 纯C通信(AIC_ONLY) + USING_APACE_IMPL=1,
     // 支持转置/非转置两种B布局, DTYPEBIAS 恒为 FP32, ADDBIASSPLITMODE 恒为 OFF
     ASCENDC_TPL_ARGS_SEL(ASCENDC_TPL_KERNEL_TYPE_SEL(ASCENDC_TPL_AIC_ONLY),

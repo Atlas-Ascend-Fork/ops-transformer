@@ -21,7 +21,7 @@
 
 // A6(ascend960) AIC:AIV为1:1，混合核型由AIC_1_2映射为AIC_1_1
 // 仅影响device侧kernel实例化核型，不影响GET_TPL_TILING_KEY生成的tilingKey值(host/device按参数组合一致)
-#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 9201)
+#if defined(__NPU_ARCH__) && ((__NPU_ARCH__ == 9201) || (__NPU_ARCH__ == 9202))
 #define APT_MM_ALL_REDUCE_MIX_AIC_TYPE ASCENDC_TPL_MIX_AIC_1_1
 #else
 #define APT_MM_ALL_REDUCE_MIX_AIC_TYPE ASCENDC_TPL_MIX_AIC_1_2

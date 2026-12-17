@@ -476,7 +476,8 @@ ge::graphStatus WeightQuantMatmulAllReduceTilingA5::SetMc2HcommTwoShot(const cha
                         return ge::GRAPH_FAILED);
         mc2CcTilingConfig.SetGroupName(groupName);
         mc2CcTilingConfig.SetOpType(opType2);
-        mc2CcTilingConfig.SetAlgConfig(npuArch_ == Ops::Base::DAV_9201 && commModeVal == Mc2Comm::COMM_MODE_CCU ?
+        mc2CcTilingConfig.SetAlgConfig((npuArch_ == Ops::Base::DAV_9201 || npuArch_ == Ops::Base::DAV_9202) &&
+                                               commModeVal == Mc2Comm::COMM_MODE_CCU ?
                                            A6_CCU_MESH_ALGO_NAME :
                                            algConfig2);
         mc2CcTilingConfig.SetReduceType(reduceType, dataType, dataType);
@@ -502,7 +503,8 @@ ge::graphStatus WeightQuantMatmulAllReduceTilingA5::SetMc2HcommTwoShot(const cha
                         return ge::GRAPH_FAILED);
         mc2CcTilingConfig.SetGroupName(groupName);
         mc2CcTilingConfig.SetOpType(opType2);
-        mc2CcTilingConfig.SetAlgConfig(npuArch_ == Ops::Base::DAV_9201 && commModeVal == Mc2Comm::COMM_MODE_CCU ?
+        mc2CcTilingConfig.SetAlgConfig((npuArch_ == Ops::Base::DAV_9201 || npuArch_ == Ops::Base::DAV_9202) &&
+                                               commModeVal == Mc2Comm::COMM_MODE_CCU ?
                                            A6_CCU_MESH_ALGO_NAME :
                                            algConfig2);
         mc2CcTilingConfig.SetReduceType(reduceType, dataType, dataType);
@@ -761,7 +763,8 @@ CutResult WeightQuantMatmulAllReduceTilingA5::GetTilingResult()
 // 注册Tiling类
 REGISTER_TILING_TEMPLATE_WITH_ARCH(MatmulAllReduce, WeightQuantMatmulAllReduceTilingA5,
                                    std::vector<int32_t>({static_cast<int32_t>(Ops::Base::DAV_3510),
-                                                         static_cast<int32_t>(Ops::Base::DAV_9201)}),
+                                                         static_cast<int32_t>(Ops::Base::DAV_9201),
+                                                         static_cast<int32_t>(Ops::Base::DAV_9202)}),
                                    1);
 } // namespace optiling
 #endif // WEIGHT_QUANT_MATMUL_ALL_REDUCE_TILING_A5_CC_

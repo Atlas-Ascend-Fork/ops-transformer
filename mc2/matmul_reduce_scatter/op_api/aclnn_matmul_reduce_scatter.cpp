@@ -56,7 +56,8 @@ static inline bool IsAscend910A5(void)
 {
     // A6(ascend960)复用A5路径：aclnn层转发到已适配的MatmulReduceScatterV2接口(commMode固定ai_cpu)
     return op::GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_3510 ||
-           op::GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_9201;
+           op::GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_9201 ||
+           op::GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_9202;
 }
 
 static uint8_t GetDebugMode()

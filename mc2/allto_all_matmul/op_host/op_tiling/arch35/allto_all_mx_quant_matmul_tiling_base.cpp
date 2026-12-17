@@ -51,13 +51,14 @@ bool AllToAllMxQuantMatmulTilingBase::IsCapable()
         OP_LOGI(opName_, "Start with AlltoAllMxQuantMatmul MX tiling.");
         return true;
     }
-    // HiF4 量化场景: x1/x2 quant mode 均为 HIFLOAT4_QUANT(8), 仅 ascend960dt(DAV_9201) 支持
+    // HiF4 量化场景: x1/x2 quant mode 均为 HIFLOAT4_QUANT(8), 仅 ascend960dt/960pr(DAV_9201/DAV_9202) 支持
     if (x1QuantMode == static_cast<int64_t>(HIF4_QUANTMODE_VALUES) &&
         x2QuantMode == static_cast<int64_t>(HIF4_QUANTMODE_VALUES)) {
         auto platformInfo = context_->GetPlatformInfo();
         platform_ascendc::PlatformAscendC ascendcPlatform(platformInfo);
-        if (ascendcPlatform.GetCurNpuArch() != Ops::Base::DAV_9201) {
-            OP_LOGI(opName_, "Skip HIF4 tiling: HIF4 quant mode is only supported on ascend960dt.");
+        if (ascendcPlatform.GetCurNpuArch() != Ops::Base::DAV_9201 &&
+            ascendcPlatform.GetCurNpuArch() != Ops::Base::DAV_9202) {
+            OP_LOGI(opName_, "Skip HIF4 tiling: HIF4 quant mode is only supported on ascend960dt/960pr.");
             return false;
         }
         OP_LOGI(opName_, "Start with AllToAllMxQuantMatmul HIF4 tiling.");
@@ -619,8 +620,8 @@ void AllToAllMxQuantMatmulTilingBase::AlignCutResForKernel(CutResult& cutRes, ui
 
 ge::graphStatus AllToAllMxQuantMatmulTilingBase::CheckScaleCommSize() const
 {
-    // CCU 单次通信量约束适用于 A5/A6（DAV_3510/DAV_9201）
-    if (npuArch_ != Ops::Base::DAV_3510 && npuArch_ != Ops::Base::DAV_9201) {
+    // CCU 单次通信量约束适用于 A5/A6（DAV_3510/DAV_9201/DAV_9202）
+    if (npuArch_ != Ops::Base::DAV_3510 && npuArch_ != Ops::Base::DAV_9201 && npuArch_ != Ops::Base::DAV_9202) {
         return ge::GRAPH_SUCCESS;
     }
     uint8_t engineType = mc2tiling::A5_AICPU_TS_ENGINE;
@@ -1389,7 +1390,8 @@ AllToAllMxQuantMatmulTilingBase::AllToAllMxQuantMatmulTilingBase(gert::TilingCon
 // 注册tiling类
 REGISTER_TILING_TEMPLATE_WITH_ARCH(AlltoAllMatmul, AllToAllMxQuantMatmulTilingBase,
                                    std::vector<int32_t>({static_cast<int32_t>(Ops::Base::DAV_3510),
-                                                         static_cast<int32_t>(Ops::Base::DAV_9201)}),
+                                                         static_cast<int32_t>(Ops::Base::DAV_9201),
+                                                         static_cast<int32_t>(Ops::Base::DAV_9202)}),
                                    2);
 
 } // namespace MC2Tiling

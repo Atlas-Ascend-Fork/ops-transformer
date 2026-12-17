@@ -172,7 +172,7 @@ ge::graphStatus AllToAllMatmulTilingBase::PrepareCcuLimitBeforeTiling(bool& useC
 {
     useCcuCommLimit = false;
     maxCommTasks = HCCL_MAX_TOTAL_TILES;
-    if (npuArch_ != Ops::Base::DAV_3510 && npuArch_ != Ops::Base::DAV_9201) {
+    if (npuArch_ != Ops::Base::DAV_3510 && npuArch_ != Ops::Base::DAV_9201 && npuArch_ != Ops::Base::DAV_9202) {
         return ge::GRAPH_SUCCESS;
     }
 

@@ -47,7 +47,7 @@ public:
         rankTileNum_ = commPerf_.GetRankTileNum();
         tilingM_.SetMinLenByMax(commPerf_.GetLinearThresholdLen());
         tilingM_.SetMinLenByMax(matmulPerf_.GetLinearThresholdLen(rankTileNum_));
-        if (npuArch_ == Ops::Base::DAV_9201 && isAicpuComm_) {
+        if ((npuArch_ == Ops::Base::DAV_9201 || npuArch_ == Ops::Base::DAV_9202) && isAicpuComm_) {
             SetCommTimeFactor();
         }
     }

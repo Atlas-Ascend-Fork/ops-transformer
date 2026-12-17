@@ -50,7 +50,7 @@ protected:
     static constexpr uint32_t MAIN_INNER_AXIS_SPLIT_SIZE = 256;
     static constexpr uint32_t MULTIPLE_AIV_TO_AIC = 2;
     static constexpr uint32_t TWO_FACTOR = 2;
-#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 9201)
+#if defined(__NPU_ARCH__) && ((__NPU_ARCH__ == 9201) || (__NPU_ARCH__ == 9202))
     static constexpr uint32_t AIV_TO_AIC_RATIO = 1;
 #else
     static constexpr uint32_t AIV_TO_AIC_RATIO = 2;

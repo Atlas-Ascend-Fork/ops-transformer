@@ -38,10 +38,8 @@ protected:
     }
 };
 
-static aclnnStatus CallGetWorkspaceSize(const char* commMode, aclDataType dtype, aclFormat weightFormat = ACL_FORMAT_ND,
-                                        op::SocVersion socVersion = op::SocVersion::ASCEND910_93)
+static aclnnStatus CallGetWorkspaceSizeCore(const char* commMode, aclDataType dtype, aclFormat weightFormat)
 {
-    op::SetPlatformSocVersion(socVersion);
     TensorDesc gmmX = TensorDesc({4096, 7168}, dtype, ACL_FORMAT_ND);
     TensorDesc gmmWeight = TensorDesc({4, 7168, 4096}, dtype, weightFormat);
 
@@ -65,6 +63,22 @@ static aclnnStatus CallGetWorkspaceSize(const char* commMode, aclDataType dtype,
     return ret;
 }
 
+static aclnnStatus CallGetWorkspaceSize(const char* commMode, aclDataType dtype, aclFormat weightFormat = ACL_FORMAT_ND,
+                                        op::SocVersion socVersion = op::SocVersion::ASCEND910_93)
+{
+    op::SetPlatformSocVersion(socVersion);
+    return CallGetWorkspaceSizeCore(commMode, dtype, weightFormat);
+}
+
+// 960pr(DAV_9202) 镜像 960dt: 框架 stub 的 soc2ArchMap 未登记 ASCEND960PR, 经 SetPlatformNpuArch 直接路由 arch
+static aclnnStatus CallGetWorkspaceSizeArch(const char* commMode, aclDataType dtype,
+                                            aclFormat weightFormat = ACL_FORMAT_ND,
+                                            ::NpuArch npuArch = Ops::Base::DAV_9202)
+{
+    op::SetPlatformNpuArch(npuArch);
+    return CallGetWorkspaceSizeCore(commMode, dtype, weightFormat);
+}
+
 TEST_F(L2AlltoAllvGroupedMatMulV2Test, Test)
 {
     // A valid call reaches NNopbase initialization. The API UT has no bound device
@@ -84,6 +98,17 @@ TEST_F(L2AlltoAllvGroupedMatMulV2Test, TestA6CcuAccepted)
     EXPECT_EQ(CallGetWorkspaceSize("ccu", ACL_FLOAT16, ACL_FORMAT_ND, op::SocVersion::ASCEND960DT),
               ACLNN_ERR_RUNTIME_ERROR);
     EXPECT_EQ(CallGetWorkspaceSize("aiv", ACL_FLOAT16, ACL_FORMAT_ND, op::SocVersion::ASCEND960DT),
+              ACLNN_ERR_PARAM_INVALID);
+    op::SetPlatformSocVersion(op::SocVersion::ASCEND910_93);
+}
+
+TEST_F(L2AlltoAllvGroupedMatMulV2Test, TestA6prCcuAccepted)
+{
+    // 960pr(DAV_9202)+ccu 镜像 960dt: 通过参数与 commMode 校验后进入 NNopbase 工作区流程；
+    // UT 无 device 上下文，预期在 runtime 阶段失败
+    EXPECT_EQ(CallGetWorkspaceSizeArch("ccu", ACL_FLOAT16, ACL_FORMAT_ND, Ops::Base::DAV_9202),
+              ACLNN_ERR_RUNTIME_ERROR);
+    EXPECT_EQ(CallGetWorkspaceSizeArch("aiv", ACL_FLOAT16, ACL_FORMAT_ND, Ops::Base::DAV_9202),
               ACLNN_ERR_PARAM_INVALID);
     op::SetPlatformSocVersion(op::SocVersion::ASCEND910_93);
 }

@@ -91,40 +91,41 @@ TEST_P(AlltoAllMatmulArch35TilingTest, param)
 
     gert::TilingContextPara tilingContextPara(OP_NAME, inputTensorDesc_, outputTensorDesc_, attrs_, &compileInfo,
                                               param.soc);
-    if (param.case_name == "fp_apace_tiling_capacity_insufficient") {
+    if (param.case_name.find("fp_apace_tiling_capacity_insufficient") == 0) {
         constexpr uint64_t INSUFFICIENT_TILING_DATA_CAPACITY = 1U;
         tilingContextPara.tilingDataSize_ = INSUFFICIENT_TILING_DATA_CAPACITY;
     }
     if (param.worldSize > 0 && param.worldSize <= 64 &&
         ((param.x1QuantMode == 0 && param.x2QuantMode == 0) || (param.x1QuantMode == 6 && param.x2QuantMode == 6) ||
          (param.x1QuantMode == 8 && param.x2QuantMode == 8))) { // APACE 非量化、MX 与 HiF4 均需 mock 通信域 rank 数
-        const uint64_t groupRankSize = param.case_name == "fp_apace_rank_mismatch_noout" ?
+        const uint64_t groupRankSize = param.case_name.find("fp_apace_rank_mismatch_noout") == 0 ?
                                            static_cast<uint64_t>(param.worldSize * 2) :
                                            static_cast<uint64_t>(param.worldSize);
         Mc2Hcom::MC2HcomTopologyMocker::GetInstance().SetValue("rankNum", groupRankSize);
     }
     // 960dt+CCU 组网白名单 mock 路由: 正向用例显式 mock 单层纯 fullmesh 1D 主路径; 四类拦截面负向
     // 按用例名逐类构造(meshclos 为 mocker 默认形态零设置)
-    if (param.soc == "9201" && param.commMode == "ccu" && param.expectResult == ge::GRAPH_SUCCESS) {
+    if ((param.soc == "9201" || param.soc == "9202") && param.commMode == "ccu" &&
+        param.expectResult == ge::GRAPH_SUCCESS) {
         SetFullmesh1DMainPathMock(8U);
-    } else if (param.soc == "9201" && param.commMode == "ccu" &&
+    } else if ((param.soc == "9201" || param.soc == "9202") && param.commMode == "ccu" &&
                param.case_name.find("_clos_blocked") != std::string::npos) { // 拦截面：纯CLOS
         auto& mocker = Mc2Hcom::MC2HcomTopologyMocker::GetInstance();
         mocker.SetValue("l0InstTypeSet", 1ULL << COMM_TOPO_CLOS);
         mocker.SetValue("l0CoverTypeSet", 1ULL << COMM_TOPO_CLOS);
         mocker.SetValue("level0Topo", static_cast<uint64_t>(Mc2Hcom::Mc2Level0Topo::CLOS));
-    } else if (param.soc == "9201" && param.commMode == "ccu" &&
+    } else if ((param.soc == "9201" || param.soc == "9202") && param.commMode == "ccu" &&
                param.case_name.find("_multilevel_blocked") != std::string::npos) { // 拦截面：跨机多层
         SetFullmesh1DMainPathMock(8U);
         Mc2Hcom::MC2HcomTopologyMocker::GetInstance().SetValue("topoLevelNums", 2U);
-    } else if (param.soc == "9201" && param.commMode == "ccu" &&
+    } else if ((param.soc == "9201" || param.soc == "9202") && param.commMode == "ccu" &&
                param.case_name.find("_queryfail_blocked") != std::string::npos) { // 拦截面：组网查询失败
         SetFullmesh1DMainPathMock(8U);
         Mc2Hcom::MC2HcomTopologyMocker::GetInstance().SetValue("getTopoInfoRet", static_cast<uint64_t>(HCCL_E_PARA));
-    } else if (param.soc == "9201" && param.commMode == "ccu" &&
+    } else if ((param.soc == "9201" || param.soc == "9202") && param.commMode == "ccu" &&
                param.case_name.find("_ranksize_blocked") != std::string::npos) { // 防御面：超rank上限（>16）
         SetFullmesh1DMainPathMock(32U);
-    } else if (param.soc == "9201" && param.commMode == "ai_cpu" &&
+    } else if ((param.soc == "9201" || param.soc == "9202") && param.commMode == "ai_cpu" &&
                param.case_name.find("fullmesh_mock") != std::string::npos) {
         // 默认回归: AICPU 在白名单组网下行为一致（白名单函数引擎前置过滤零干预）
         SetFullmesh1DMainPathMock(8U);
@@ -133,7 +134,8 @@ TEST_P(AlltoAllMatmulArch35TilingTest, param)
                     param.expectWorkspaces, param.mc2TilingDataReservedLen);
     // 960dt+ccu 白名单正向: 断言生效算法名被强制为 sole[mesh](经 Mc2CcTilingConfigBuilder 写入
     // tilingData 的 mc2CcTiling.algConfig, 覆盖算法表兜底 legacy 默认名)
-    if (param.soc == "9201" && param.commMode == "ccu" && param.expectResult == ge::GRAPH_SUCCESS) {
+    if ((param.soc == "9201" || param.soc == "9202") && param.commMode == "ccu" &&
+        param.expectResult == ge::GRAPH_SUCCESS) {
         TilingInfo tilingInfo;
         ASSERT_TRUE(ExecuteTiling(tilingContextPara, tilingInfo));
         const std::string rawTiling(reinterpret_cast<const char*>(tilingInfo.tilingData.get()),

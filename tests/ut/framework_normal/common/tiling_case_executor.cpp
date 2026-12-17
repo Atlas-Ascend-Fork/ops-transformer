@@ -160,17 +160,14 @@
     map<string, string> versions; \
     string version = tilingContextPara.socVersion_; \
     if (isNpuArchString(version)) { \
-        map<string, string> archToSoc = {{"3510", "Ascend950"}, \
-                                         {"9201", "Ascend960DT"}, \
-                                         {"3003", "KirinX90"}, \
-                                         {"3113", "Kirin9030"}, \
-                                         {"5102", "MC62"}}; \
+        map<string, string> archToSoc = {{"3510", "Ascend950"}, {"9201", "Ascend960DT"}, {"9202", "Ascend960PR"}, \
+                                         {"3003", "KirinX90"},  {"3113", "Kirin9030"},   {"5102", "MC62"}}; \
         versions = {{"NpuArch", tilingContextPara.socVersion_}, \
                     {"Short_SoC_version", archToSoc[tilingContextPara.socVersion_]}}; \
     } else { \
         map<string, string> socToArch = {{"Ascend310P", "2002"}, {"Ascend910B", "2201"},  {"Ascend910_93", "2201"}, \
-                                         {"Ascend950", "3510"},  {"Ascend960DT", "9201"}, {"KirinX90", "3003"}, \
-                                         {"Kirin9030", "3113"},  {"MC62", "5102"}}; \
+                                         {"Ascend950", "3510"},  {"Ascend960DT", "9201"}, {"Ascend960PR", "9202"}, \
+                                         {"KirinX90", "3003"},   {"Kirin9030", "3113"},   {"MC62", "5102"}}; \
         versions = {{"NpuArch", socToArch[tilingContextPara.socVersion_]}, \
                     {"Short_SoC_version", tilingContextPara.socVersion_}}; \
     } \

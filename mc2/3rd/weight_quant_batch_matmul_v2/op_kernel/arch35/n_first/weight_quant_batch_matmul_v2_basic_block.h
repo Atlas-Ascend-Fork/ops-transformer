@@ -125,7 +125,7 @@ WeightQuantMatmulBasicBlock<xType, wType, antiQuantScaleType, biasType, yType, w
     ubConsumeConfig.nWeightLowBitUbOffset = 0;
     l1ConsumeConfig.l1RealExternalLen = offsetParam.nL1Size;
 
-#if defined(__DAV_310R6__) || (defined(__NPU_ARCH__) && (__NPU_ARCH__ == 9201))
+#if defined(__DAV_310R6__) || (defined(__NPU_ARCH__) && ((__NPU_ARCH__ == 9201) || (__NPU_ARCH__ == 9202)))
     uint64_t curVecCoreMte2RealN = offsetParam.nL1Size;
     const uint64_t subBlockIdx_ = 0;
 #else
@@ -181,7 +181,7 @@ WeightQuantMatmulBasicBlock<xType, wType, antiQuantScaleType, biasType, yType, w
                             vecConfig>::ComputeBasicBlockAivNdKn(const BasicBlockOffsetParam& offsetParam)
 {
 // nd-kn场景下，搬运消费比为1:1
-#if defined(__DAV_310R6__) || (defined(__NPU_ARCH__) && (__NPU_ARCH__ == 9201))
+#if defined(__DAV_310R6__) || (defined(__NPU_ARCH__) && ((__NPU_ARCH__ == 9201) || (__NPU_ARCH__ == 9202)))
     // 此时c:v为1：1, cube所需数据由一个v提供
     uint64_t kMte2BaseSize = offsetParam.kbL1Size;
     const uint64_t subBlockIdx_ = 0;
@@ -302,7 +302,7 @@ WeightQuantMatmulBasicBlock<xType, wType, antiQuantScaleType, biasType, yType, w
 {
 #ifndef __CCE_KT_TEST__
 #ifndef __DAV_310R6__
-#if (__NPU_ARCH__ != 9201)
+#if (__NPU_ARCH__ != 9201) && (__NPU_ARCH__ != 9202)
     CrossCoreWaitFlag<SYNC_MODE4, PIPE_MTE1>(SYNC_AIC_AIV_FLAG + FLAG_ID_MAX);
 #endif
 #endif
@@ -317,7 +317,7 @@ WeightQuantMatmulBasicBlock<xType, wType, antiQuantScaleType, biasType, yType, w
 {
 #ifndef __CCE_KT_TEST__
 #if !defined(__DAV_310R6__)
-#if (__NPU_ARCH__ != 9201)
+#if (__NPU_ARCH__ != 9201) && (__NPU_ARCH__ != 9202)
     CrossCoreSetFlag<SYNC_MODE4, PIPE_MTE1>(SYNC_AIV_AIC_FLAG + FLAG_ID_MAX);
 #endif
 #endif

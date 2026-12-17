@@ -1470,7 +1470,31 @@ static AlltoAllMatmulV2AclnnTestParam casesParamsV2A6[] = {
      "aiv",
      false,
      false,
-     ACLNN_ERR_PARAM_INVALID}};
+     ACLNN_ERR_PARAM_INVALID},
+    // 5. 空tensor场景(x1第一维bs=0): 960dt/960pr 走 DealWithEmptyTensor 空tensor早退分支
+    {"AclnnAlltoAllMatmulV2-a6-x1-empty-tensor",
+     2,
+     {0, 64},
+     {128, 256},
+     {256},
+     {128, 256},
+     {128, 128},
+     ACL_BF16,
+     ACL_BF16,
+     ACL_BF16,
+     ACL_BF16,
+     ACL_BF16,
+     ACL_FORMAT_ND,
+     ACL_FORMAT_ND,
+     ACL_FORMAT_ND,
+     ACL_FORMAT_ND,
+     ACL_FORMAT_ND,
+     {-2, -1},
+     "ut_test_allto_all_matmul",
+     "ai_cpu",
+     false,
+     false,
+     ACLNN_SUCCESS}};
 
 TEST_F(TestAclnnAlltoAllMatmulV2A6, casesParams)
 {
@@ -1572,4 +1596,40 @@ TEST_F(TestAclnnAlltoAllMatmulV2, NonContiguousRejectedA2)
 TEST_F(TestAclnnAlltoAllMatmulV2, NonContiguousRejectedA3)
 {
     RunAlltoAllMatmulNonContiguousRejectCase("ai_cpu", op::SocVersion::ASCEND910_93);
+}
+
+// 960pr(ascend960pr/DAV_9202) commMode合法域为{ai_cpu, ccu}(门禁1放开, 对齐950双模),
+// 独立fixture mock DAV_9202平台, 镜像960dt fixture并复用其门禁参数表casesParamsV2A6(行为一致)
+class TestAclnnAlltoAllMatmulV2A6Pr : public testing::Test {
+protected:
+    static void SetUpTestCase()
+    {
+        op::SetPlatformNpuArch(Ops::Base::DAV_9202);
+        cout << "TestAclnnAlltoAllMatmulV2A6Pr SetUp" << endl;
+    }
+
+    static void TearDownTestCase()
+    {
+        op::SetPlatformSocVersion(op::SocVersion::ASCEND910B);
+        cout << "TestAclnnAlltoAllMatmulV2A6Pr TearDown" << endl;
+    }
+};
+
+TEST_F(TestAclnnAlltoAllMatmulV2A6Pr, casesParams)
+{
+    if (std::size(casesParamsV2A6) != 0) {
+        uint64_t numCases = sizeof(casesParamsV2A6) / sizeof(casesParamsV2A6[0]);
+        for (size_t idx = 0; idx < numCases; idx += 1) {
+            TestV2OneParamCase(casesParamsV2A6[idx]);
+        }
+    }
+}
+
+// 960pr 直调 launch 入口(v2 直接委派 base launch): 覆盖 launch 侧 NnopbaseSetHcclServerType 的
+// A6 arch 链(9201/9202 判定; executor 空指针在链后按 PARAM_NULLPTR 拒绝, 链本身已被评估)
+TEST_F(TestAclnnAlltoAllMatmulV2A6Pr, LaunchCcuCommMode)
+{
+    op::ScopedPlatformNpuArch scopedNpuArch9202(Ops::Base::DAV_9202);
+    char workspace[64] = {};
+    (void)aclnnAlltoAllMatmulV2(workspace, sizeof(workspace), nullptr, nullptr);
 }

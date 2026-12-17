@@ -13,6 +13,7 @@
 #include "../../../op_api/aclnn_all_gather_matmul_v2.h"
 #include "op_api_ut_common/tensor_desc.h"
 #include "op_api_ut_common/op_api_ut.h"
+#include "opdev/make_op_executor.h"
 #include "opdev/op_dfx.h"
 #include "opdev/platform.h"
 #include "platform/platform_info.h"
@@ -1825,7 +1826,8 @@ TEST_F(AllGatherMatmulV2AclnnTest, TestQuantScaleNot1DRejected)
     aclOpExecutor* executor = nullptr;
     EXPECT_EQ(ut.TestGetWorkspaceSizeWithNNopbaseInner(&workspaceSize, executor), ACLNN_ERR_PARAM_INVALID);
 }
-// HiF4全量化(A6/ascend960dt) UT用例: CSV驱动(对齐alltoallmatmul的test_aclnn_allto_all_quant_matmul思路),
+// HiF4全量化(A6/ascend960dt与ascend960pr镜像行) UT用例:
+// CSV驱动(对齐alltoallmatmul的test_aclnn_allto_all_quant_matmul思路),
 // dtype经op_api_csv_case_loader.h的ACL_DTYPE映射为仓内常量(HIFLOAT4=42/HIFLOAT4_SCALE=43), 不依赖devkit枚举
 // groupSize固定[1,1,64]=4295032896, y仅支持fp16/bf16, 不支持bias, commMode仅支持ai_cpu
 // 整块以 devkit 版本守卫编译期排除: devkit < 9.3 的 SocVersion/平台层不支持 Ascend960DT,
@@ -2431,6 +2433,18 @@ TEST_F(AllGatherMatmulV2AclnnAIVTest, TestAIVAmaxOutReachesGroupValidation)
             EXPECT_EQ(workspaceSize, 12345U);
         }
     }
+}
+
+// 960pr(DAV_9202): 携真实 executor 与非空 workspace 直调 launch 入口,
+// 覆盖 NnopbaseSetHcclServerType 的 A6 arch 链(launch 侧 9201/9202 判定)
+TEST_F(AllGatherMatmulV2AclnnTest, Dav9202PrLaunchCcuCommMode)
+{
+    op::ScopedPlatformNpuArch scopedNpuArch9202(Ops::Base::DAV_9202);
+    auto executorOwner = CREATE_EXECUTOR();
+    auto* executor = executorOwner.get();
+    ASSERT_NE(executor, nullptr);
+    char workspace[64] = {};
+    (void)aclnnAllGatherMatmulV2(workspace, sizeof(workspace), executor, nullptr);
 }
 
 } // namespace

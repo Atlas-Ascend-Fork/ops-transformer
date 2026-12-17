@@ -220,6 +220,12 @@ static aclnnStatus CheckParams(const aclTensor* x1, const aclTensor* x2, const a
     // 5. 检查commMode是否合法
     CHECK_RET(IsCommModeValid(commMode), ACLNN_ERR_PARAM_INVALID);
 
+    // 6.【960PR】检查x2矩阵非连续合法性(空tensor放行)
+    const bool isDav9202 = op::GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_9202;
+    if (isDav9202 && !MatmulAllReduceCheckValidEmptyTensor(x1, x2)) {
+        CHECK_RET(MatmulAllReduceCheckValidContiguous(x2, "x2"), ACLNN_ERR_PARAM_INVALID);
+    }
+
     return ACLNN_SUCCESS;
 }
 
@@ -333,9 +339,12 @@ aclnnStatus aclnnQuantMatmulAllReduceV5(void* workspace, uint64_t workspaceSize,
         OP_LOGE_WITHOUT_REPORT(ACLNN_ERR_INNER, "Param executor is nullptr.");
         return ACLNN_ERR_INNER;
     }
+    // A6(3510/9201/9202)通信引擎固定AICPU, 其余A2同策略
+    const bool isA6FixedAicpuServer = GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_3510 ||
+                                      GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_9201 ||
+                                      GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_9202;
     if (NnopbaseSetHcclServerType) {
-        if (GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_3510 ||
-            GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_9201) {
+        if (isA6FixedAicpuServer) {
             void* arg = NnopbaseGetUserHandle(executor);
             uintptr_t handleVal = reinterpret_cast<uintptr_t>(arg);
             uint8_t commMode = static_cast<uint8_t>(handleVal);

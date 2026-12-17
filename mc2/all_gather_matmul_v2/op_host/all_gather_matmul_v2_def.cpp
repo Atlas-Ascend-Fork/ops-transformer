@@ -42,13 +42,14 @@ public:
         this->AICore().AddConfig("ascend950", aicore_config);
         this->MC2().HcclGroup("group");
 #ifdef ENABLE_ALL_GATHER_MATMUL_DT_HIFLOAT4
-        // A6(ascend960dt)：在主线 32 dtype 组合基础上追加 HiFP4 组合（单配置注册，超集覆盖基础组合；
+        // A6(ascend960dt/ascend960pr)：在主线 32 dtype 组合基础上追加 HiFP4 组合（单配置注册，超集覆盖基础组合；
         // 结构对齐 allto_all_matmul_def.cpp 的编译态守卫，工具链不支持时关闭该宏即可隔离 960 配置）
         OpAICoreConfig aicore_config_960dt;
         DefineAicoreConfig960dt(aicore_config_960dt);
         Mc2OpDef::ConfigureMatmulV2DynamicAicore(aicore_config_960dt)
             .ExtendCfgInfo("opFile.value", "all_gather_matmul_v2_apt");
         this->AICore().AddConfig("ascend960dt", aicore_config_960dt);
+        this->AICore().AddConfig("ascend960pr", aicore_config_960dt);
         this->MC2().HcclGroup("group");
 #endif
 

@@ -86,8 +86,12 @@ static bool CheckNotNull(const aclTensor* x1, const aclTensor* x2, const aclTens
          GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_3510) ||
         (static_cast<QuantModeType>(x1QuantMode) == QuantModeType::MX_QUANT &&
          GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_9201) ||
+        (static_cast<QuantModeType>(x1QuantMode) == QuantModeType::MX_QUANT &&
+         GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_9202) ||
         (static_cast<QuantModeType>(x1QuantMode) == QuantModeType::HIFLOAT4_QUANT &&
-         GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_9201)) {
+         GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_9201) ||
+        (static_cast<QuantModeType>(x1QuantMode) == QuantModeType::HIFLOAT4_QUANT &&
+         GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_9202)) {
         if (x1ScaleOptional == nullptr) {
             OP_LOGE(ACLNN_ERR_PARAM_NULLPTR, "The current scenario is not pertoken dynamic quantization,"
                                              "input x1ScaleOptional should not be null.");
@@ -213,8 +217,9 @@ static bool CheckScaleShape(const aclTensor* x2, const aclTensor* x1Scale, const
                static_cast<QuantModeType>(x2QuantMode) == QuantModeType::HIFLOAT4_QUANT) {
         // HiF4 支持转置与非转置两种 B 矩阵布局, scale shape 为 [M, K/64, 1];
         // Ka 需按 64 对齐(与 scale shape [M, K/64, 1] 的整除校验一致)
-        // HiF4 仅支持 DAV_9201, 其余平台跳过 scale shape 校验
-        if (GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_9201) {
+        // HiF4 仅支持 DAV_9201/DAV_9202, 其余平台跳过 scale shape 校验
+        if (GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_9201 ||
+            GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_9202) {
             constexpr int64_t HIF4_SCALE_LAST_DIM = 1;
             scaleShapeValid = Check3DScaleShape(x2, x1Scale, x2Scale, transposeX2, HIF4_SCALE_LAST_DIM);
         }
@@ -428,7 +433,8 @@ static bool CheckDtypesValid(const aclTensor* x1, const aclTensor* x2, const acl
             CheckMXQuantDtypesValidA5(x1, x2, biasOptional, x1ScaleOptional, x2Scale, output, alltoAllOutOptional);
     } else if (static_cast<QuantModeType>(x1QuantMode) == QuantModeType::HIFLOAT4_QUANT &&
                static_cast<QuantModeType>(x2QuantMode) == QuantModeType::HIFLOAT4_QUANT &&
-               GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_9201) {
+               (GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_9201 ||
+                GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_9202)) {
         isAllDtypesValid =
             CheckHiF4QuantDtypesValidA6(x1, x2, biasOptional, x1ScaleOptional, x2Scale, output, alltoAllOutOptional);
     } else {
@@ -464,7 +470,8 @@ static bool CheckFormat(const aclTensor* x1, const aclTensor* x2, const aclTenso
         }
     }
     if ((GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_3510 ||
-         GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_9201) &&
+         GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_9201 ||
+         GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_9202) &&
         x1ScaleOptional != nullptr) {
         if (IsPrivateFormat(x1ScaleOptional->GetStorageFormat())) {
             OP_LOGE_FOR_INVALID_FORMAT("aclnnAlltoAllQuantMatmul", "x1Scale",
@@ -516,7 +523,8 @@ static bool ReFormatNotND(const aclTensor* x1, const aclTensor* x2, const aclTen
         }
     }
     if ((GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_3510 ||
-         GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_9201) &&
+         GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_9201 ||
+         GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_9202) &&
         x1ScaleOptional != nullptr) {
         if (x1ScaleOptional->GetStorageFormat() != op::Format::FORMAT_ND) {
             OP_LOGW("x1ScaleOptional origin format is %s.",
@@ -559,7 +567,8 @@ static aclnnStatus CheckAndHandleParams(const aclTensor* x1, const aclTensor* x2
     CHECK_RET(CheckNotEmptyTensor(x1, x2, transposeX2), ACLNN_ERR_PARAM_INVALID);
     // 检查shape
     if (GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_3510 ||
-        GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_9201) {
+        GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_9201 ||
+        GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_9202) {
         CHECK_RET(
             CheckShapeAAMM("allto_all_quant_matmul", x1, x2, biasOptional, transposeX2, output, alltoAllOutOptional),
             ACLNN_ERR_PARAM_INVALID);
@@ -571,7 +580,8 @@ static aclnnStatus CheckAndHandleParams(const aclTensor* x1, const aclTensor* x2
         CHECK_RET(CheckAllDtypesValid(x1, x2, x1QuantMode, x1ScaleOptional, x2Scale, output, alltoAllOutOptional),
                   ACLNN_ERR_PARAM_INVALID);
     } else if (GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_3510 ||
-               GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_9201) {
+               GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_9201 ||
+               GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_9202) {
         CHECK_RET(CheckDtypesValid(x1, x2, biasOptional, x1ScaleOptional, x2Scale, x1QuantMode, x2QuantMode,
                                    x1QuantDtype, output, alltoAllOutOptional),
                   ACLNN_ERR_PARAM_INVALID);
@@ -622,7 +632,8 @@ extern "C" aclnnStatus InnerAlltoAllQuantMatmulGetWorkspaceSize(
     bool all2AllOutFlag = IsAll2AllOut("allto_all_quant_matmul", all2AllOutOptional);
     // 部分参数根据芯片型号不同，需要设置不同的默认值
     if (GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_3510 ||
-        GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_9201) {
+        GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_9201 ||
+        GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_9202) {
         // ACL和GE的datatype枚举值对undefined定义不同，inner接口进入到算子内部，需要使用GE枚举值
         commQuantDtype = op::DataType::DT_UNDEFINED;
     }
@@ -677,7 +688,8 @@ extern "C" aclnnStatus aclnnAlltoAllQuantMatmulBaseGetWorkspaceSize(
     CHECK_RET(checkX2Ret == ACLNN_SUCCESS, checkX2Ret); // 先检查x2是否合法，避免非法操作
     auto transX2 = x2;                                  // 复制一个x2
     if (GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_3510 ||
-        GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_9201) { // 只有当非连续时，才会涉及到转连续等情况
+        GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_9201 ||
+        GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_9202) { // 只有当非连续时，才会涉及到转连续等情况
         bool notContiguous =
             IsTransposeLastTwoDims(x2); // notContiguous标识x2是否是非连续的，通常在pytorch经过.t()会导致x2非连续
         OP_LOGI("The notContiguous is: %d , and transposeX2 is: %d", notContiguous, transposeX2);
@@ -731,7 +743,8 @@ extern "C" aclnnStatus aclnnAlltoAllQuantMatmulBase(void* workspace, uint64_t wo
 {
     if (NnopbaseSetHcclServerType) {
         if (GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_3510 ||
-            GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_9201) {
+            GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_9201 ||
+            GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_9202) {
             CHECK_RET(executor != nullptr, ACLNN_ERR_PARAM_NULLPTR);
             void* arg = NnopbaseGetUserHandle(executor);
             uintptr_t handleVal = reinterpret_cast<uintptr_t>(arg);

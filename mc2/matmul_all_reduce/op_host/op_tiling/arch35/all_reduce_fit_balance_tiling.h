@@ -93,7 +93,7 @@ CutResult MMAllReduceFitBalanceTilingByArch(const mc2tiling::TilingArgs& args, N
                                             ge::DataType aType = ge::DataType::DT_UNDEFINED,
                                             FitBalanceArgs... fitBalanceArgs)
 {
-    if (npuArch == Ops::Base::DAV_9201) {
+    if (npuArch == Ops::Base::DAV_9201 || npuArch == Ops::Base::DAV_9202) {
         MMAllReduceFitBalanceTilingA6 tiling(args, kernelType, topoType, fitBalanceArgs...);
         tiling.SetIsAlign(isAlign);
         tiling.matmulPerf_.mmShapeInfo_.cyclePerMicroSec = CYCLE_PER_MICRO_SEC_9201;

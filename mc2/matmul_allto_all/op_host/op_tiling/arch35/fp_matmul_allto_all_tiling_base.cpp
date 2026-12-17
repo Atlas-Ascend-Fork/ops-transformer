@@ -112,8 +112,8 @@ ge::graphStatus FpMatmulAllToAllTilingBase::InitTilingContextParameters()
     MC2_CHECK_LOG_RET(opName_, MatmulAlltoAllTilingUtil::SetDataTypeInfo(context_, opName_, contextInfo));
     MC2_CHECK_LOG_RET(opName_, MatmulAlltoAllTilingUtil::SetShapeInfo(context_, contextInfo));
     contextInfo.quantMode = QuantMode::NON_QUANT; // 在isCapable判断过，直接赋值即可
-    // 仅A6(DAV_9201)走Apace路径; A5实测性能劣化, 暂不切换, 保持APT
-    usingApaceImpl_ = (npuArch_ == Ops::Base::DAV_9201);
+    // 仅A6(DAV_9201/DAV_9202)走Apace路径; A5实测性能劣化, 暂不切换, 保持APT
+    usingApaceImpl_ = (npuArch_ == Ops::Base::DAV_9201 || npuArch_ == Ops::Base::DAV_9202);
     OP_LOGI(opName_, "[APACE] non-quant dispatch: path=%s(%s), M=%lu, N=%lu, K=%lu, rankDim=%lu.",
             usingApaceImpl_ ? "APACE(Blaze+Hccl)" : "APT",
             usingApaceImpl_ ? "3rd/MatmulV3 not used" : "3rd/MatmulV3+AIV pipeline", contextInfo.args_.mValue,
@@ -630,6 +630,7 @@ FpMatmulAllToAllTilingBase::FpMatmulAllToAllTilingBase(gert::TilingContext* cont
 // 注册tiling类
 REGISTER_TILING_TEMPLATE_WITH_ARCH(MatmulAlltoAll, FpMatmulAllToAllTilingBase,
                                    std::vector<int32_t>({static_cast<int32_t>(Ops::Base::DAV_3510),
-                                                         static_cast<int32_t>(Ops::Base::DAV_9201)}),
+                                                         static_cast<int32_t>(Ops::Base::DAV_9201),
+                                                         static_cast<int32_t>(Ops::Base::DAV_9202)}),
                                    0);
 } // namespace MC2Tiling

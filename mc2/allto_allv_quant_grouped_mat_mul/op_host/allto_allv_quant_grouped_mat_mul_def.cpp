@@ -143,6 +143,7 @@ public:
             .ExtendCfgInfo("opFile.value", "allto_allv_quant_grouped_mat_mul_apt");
         this->AICore().AddConfig("ascend950", aicore_config_a5);
         this->AICore().AddConfig("ascend960dt", aicore_config_a5);
+        this->AICore().AddConfig("ascend960pr", aicore_config_a5);
         this->MC2().HcclGroup({"group"});
     }
 };

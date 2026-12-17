@@ -55,8 +55,9 @@ static constexpr uint8_t APACE_L1_BUFFER_NUM = 2;
 
 bool AllGatherMatmulTilingV2::IsCapable()
 {
-    if ((npuArch_ == Ops::Base::DAV_3510 || npuArch_ == Ops::Base::DAV_9201) && inputIsBf16Fp16_) {
-        usingApaceImpl_ = (npuArch_ == Ops::Base::DAV_9201);
+    if ((npuArch_ == Ops::Base::DAV_3510 || npuArch_ == Ops::Base::DAV_9201 || npuArch_ == Ops::Base::DAV_9202) &&
+        inputIsBf16Fp16_) {
+        usingApaceImpl_ = (npuArch_ == Ops::Base::DAV_9201 || npuArch_ == Ops::Base::DAV_9202);
         OP_LOGI(opName_, "Start with AllGatherMatmulTilingV2 tiling, implementation: %s.",
                 usingApaceImpl_ ? "APACE" : "legacy V2");
         return true;
@@ -543,6 +544,7 @@ AllGatherMatmulTilingV2::AllGatherMatmulTilingV2(gert::TilingContext* context)
 // 注册Tiling类
 REGISTER_TILING_TEMPLATE_WITH_ARCH(AllGatherMatmulV2, AllGatherMatmulTilingV2,
                                    std::vector<int32_t>({static_cast<int32_t>(Ops::Base::DAV_3510),
-                                                         static_cast<int32_t>(Ops::Base::DAV_9201)}),
+                                                         static_cast<int32_t>(Ops::Base::DAV_9201),
+                                                         static_cast<int32_t>(Ops::Base::DAV_9202)}),
                                    0);
 } // namespace optiling

@@ -781,4 +781,184 @@ TEST_F(AclnnAlltoAllvQuantGroupedMatMulNullptrTest, aclnnAlltoAllvQuantGroupedMa
     EXPECT_NE(ACLNN_ERR_PARAM_INVALID, ret);
 }
 
+// 960pr(DAV_9202) 非连续权重镜像用例: 覆盖 A6 复用 A5 的非连续转连续处理链(9201||9202 分支)
+// Non-contiguous gmmWeight on 960pr → 9202 走 A5/A6 同款 TransGmmWeightTensor + pertensor scale 早退
+TEST_F(AclnnAlltoAllvQuantGroupedMatMulNullptrTest, aclnnAlltoAllvQuantGroupedMatMulA6prNonContiguousGmmWeight)
+{
+    TensorDesc gmmX = {{8192, 7168}, ACL_HIFLOAT8, ACL_FORMAT_ND};
+    TensorDesc gmmWeight = {{4, 7168, 4096}, ACL_HIFLOAT8, ACL_FORMAT_ND, {29360128, 1, 7168}};
+    TensorDesc gmmXScale = {{1}, ACL_FLOAT, ACL_FORMAT_ND};
+    TensorDesc gmmWeightScale = {{1}, ACL_FLOAT, ACL_FORMAT_ND};
+    TensorDesc mmXOptional = {{4096, 7168}, ACL_HIFLOAT8, ACL_FORMAT_ND};
+    TensorDesc mmWeightOptional = {{7168, 4096}, ACL_HIFLOAT8, ACL_FORMAT_ND};
+    TensorDesc mmXScaleOptional = {{1}, ACL_FLOAT, ACL_FORMAT_ND};
+    TensorDesc mmWeightScaleOptional = {{1}, ACL_FLOAT, ACL_FORMAT_ND};
+    int64_t gmmXQuantMode = 1;
+    int64_t gmmWeightQuantMode = 1;
+    int64_t mmXQuantMode = 1;
+    int64_t mmWeightQuantMode = 1;
+    int64_t epWorldSize = 0;
+    int64_t groupSize = 0;
+    int listSize = 8;
+    int listValue = 1024;
+    std::vector<int64_t> sendCountsList(listSize, listValue);
+    std::vector<int64_t> recvCountsList(listSize, listValue);
+    aclIntArray* sendCounts = aclCreateIntArray(sendCountsList.data(), sendCountsList.size());
+    aclIntArray* recvCounts = aclCreateIntArray(recvCountsList.data(), recvCountsList.size());
+    int32_t transGmmWeight = 0;
+    int32_t transMmWeight = 0;
+    int32_t permuteOutFlag = 0;
+    TensorDesc gmmY = {{8192, 4096}, ACL_FLOAT16, ACL_FORMAT_ND};
+    TensorDesc mmYOptional = {{4096, 4096}, ACL_FLOAT16, ACL_FORMAT_ND};
+    const char* group = "group";
+    uint64_t workspace_size = 0;
+    aclOpExecutor* executor = nullptr;
+    op::ScopedPlatformNpuArch scopedNpuArch9202(Ops::Base::DAV_9202);
+
+    auto ut = OP_API_UT(aclnnAlltoAllvQuantGroupedMatMul,
+                        INPUT(gmmX, gmmWeight, gmmXScale, gmmWeightScale, nullptr, nullptr, mmXOptional,
+                              mmWeightOptional, mmXScaleOptional, mmWeightScaleOptional, gmmXQuantMode,
+                              gmmWeightQuantMode, mmXQuantMode, mmWeightQuantMode, group, epWorldSize, sendCounts,
+                              recvCounts, transGmmWeight, transMmWeight, groupSize, permuteOutFlag),
+                        OUTPUT(gmmY, mmYOptional, nullptr));
+    auto ret = ut.TestGetWorkspaceSizeWithNNopbaseInner(&workspace_size, executor);
+    EXPECT_NE(ACLNN_ERR_PARAM_INVALID, ret);
+}
+
+// Non-contiguous mmWeight on 960pr → 9202 走 TransMmWeightOptionalTensor
+TEST_F(AclnnAlltoAllvQuantGroupedMatMulNullptrTest, aclnnAlltoAllvQuantGroupedMatMulA6prNonContiguousMmWeight)
+{
+    TensorDesc gmmX = {{8192, 7168}, ACL_HIFLOAT8, ACL_FORMAT_ND};
+    TensorDesc gmmWeight = {{4, 7168, 4096}, ACL_HIFLOAT8, ACL_FORMAT_ND};
+    TensorDesc gmmXScale = {{1}, ACL_FLOAT, ACL_FORMAT_ND};
+    TensorDesc gmmWeightScale = {{1}, ACL_FLOAT, ACL_FORMAT_ND};
+    TensorDesc mmXOptional = {{4096, 7168}, ACL_HIFLOAT8, ACL_FORMAT_ND};
+    TensorDesc mmWeightOptional = {{7168, 4096}, ACL_HIFLOAT8, ACL_FORMAT_ND, {1, 7168}};
+    TensorDesc mmXScaleOptional = {{1}, ACL_FLOAT, ACL_FORMAT_ND};
+    TensorDesc mmWeightScaleOptional = {{1}, ACL_FLOAT, ACL_FORMAT_ND};
+    int64_t gmmXQuantMode = 1;
+    int64_t gmmWeightQuantMode = 1;
+    int64_t mmXQuantMode = 1;
+    int64_t mmWeightQuantMode = 1;
+    int64_t epWorldSize = 0;
+    int64_t groupSize = 0;
+    int listSize = 8;
+    int listValue = 1024;
+    std::vector<int64_t> sendCountsList(listSize, listValue);
+    std::vector<int64_t> recvCountsList(listSize, listValue);
+    aclIntArray* sendCounts = aclCreateIntArray(sendCountsList.data(), sendCountsList.size());
+    aclIntArray* recvCounts = aclCreateIntArray(recvCountsList.data(), recvCountsList.size());
+    int32_t transGmmWeight = 0;
+    int32_t transMmWeight = 0;
+    int32_t permuteOutFlag = 0;
+    TensorDesc gmmY = {{8192, 4096}, ACL_FLOAT16, ACL_FORMAT_ND};
+    TensorDesc mmYOptional = {{4096, 4096}, ACL_FLOAT16, ACL_FORMAT_ND};
+    const char* group = "group";
+    uint64_t workspace_size = 0;
+    aclOpExecutor* executor = nullptr;
+    op::ScopedPlatformNpuArch scopedNpuArch9202(Ops::Base::DAV_9202);
+
+    auto ut = OP_API_UT(aclnnAlltoAllvQuantGroupedMatMul,
+                        INPUT(gmmX, gmmWeight, gmmXScale, gmmWeightScale, nullptr, nullptr, mmXOptional,
+                              mmWeightOptional, mmXScaleOptional, mmWeightScaleOptional, gmmXQuantMode,
+                              gmmWeightQuantMode, mmXQuantMode, mmWeightQuantMode, group, epWorldSize, sendCounts,
+                              recvCounts, transGmmWeight, transMmWeight, groupSize, permuteOutFlag),
+                        OUTPUT(gmmY, mmYOptional, nullptr));
+    auto ret = ut.TestGetWorkspaceSizeWithNNopbaseInner(&workspace_size, executor);
+    EXPECT_NE(ACLNN_ERR_PARAM_INVALID, ret);
+}
+
+// MX quant with non-contiguous gmmWeight + 4D gmmWeightScale on 960pr → 9202 走 TransGmmWeightScaleTensor MX 路径
+TEST_F(AclnnAlltoAllvQuantGroupedMatMulNullptrTest, aclnnAlltoAllvQuantGroupedMatMulA6prMxQuantNonContiguous)
+{
+    TensorDesc gmmX = {{8192, 7168}, ACL_HIFLOAT8, ACL_FORMAT_ND};
+    TensorDesc gmmWeight = {{4, 7168, 4096}, ACL_HIFLOAT8, ACL_FORMAT_ND, {29360128, 1, 7168}};
+    TensorDesc gmmXScale = {{8192, 112, 2}, ACL_FLOAT, ACL_FORMAT_ND};
+    TensorDesc gmmWeightScale = {{4, 112, 4096, 2}, ACL_FLOAT, ACL_FORMAT_ND, {917504, 2, 8192, 1}};
+    TensorDesc mmXOptional = {{4096, 7168}, ACL_HIFLOAT8, ACL_FORMAT_ND};
+    TensorDesc mmWeightOptional = {{7168, 4096}, ACL_HIFLOAT8, ACL_FORMAT_ND};
+    TensorDesc mmXScaleOptional = {{4096, 112, 2}, ACL_FLOAT, ACL_FORMAT_ND};
+    TensorDesc mmWeightScaleOptional = {{112, 4096, 2}, ACL_FLOAT, ACL_FORMAT_ND};
+    int64_t gmmXQuantMode = 6;
+    int64_t gmmWeightQuantMode = 6;
+    int64_t mmXQuantMode = 6;
+    int64_t mmWeightQuantMode = 6;
+    int64_t epWorldSize = 0;
+    int64_t groupSize = 0;
+    int listSize = 8;
+    int listValue = 1024;
+    std::vector<int64_t> sendCountsList(listSize, listValue);
+    std::vector<int64_t> recvCountsList(listSize, listValue);
+    aclIntArray* sendCounts = aclCreateIntArray(sendCountsList.data(), sendCountsList.size());
+    aclIntArray* recvCounts = aclCreateIntArray(recvCountsList.data(), recvCountsList.size());
+    int32_t transGmmWeight = 0;
+    int32_t transMmWeight = 0;
+    int32_t permuteOutFlag = 0;
+    TensorDesc gmmY = {{8192, 4096}, ACL_FLOAT16, ACL_FORMAT_ND};
+    TensorDesc mmYOptional = {{4096, 4096}, ACL_FLOAT16, ACL_FORMAT_ND};
+    const char* group = "group";
+    uint64_t workspace_size = 0;
+    aclOpExecutor* executor = nullptr;
+    op::ScopedPlatformNpuArch scopedNpuArch9202(Ops::Base::DAV_9202);
+
+    auto ut = OP_API_UT(aclnnAlltoAllvQuantGroupedMatMul,
+                        INPUT(gmmX, gmmWeight, gmmXScale, gmmWeightScale, nullptr, nullptr, mmXOptional,
+                              mmWeightOptional, mmXScaleOptional, mmWeightScaleOptional, gmmXQuantMode,
+                              gmmWeightQuantMode, mmXQuantMode, mmWeightQuantMode, group, epWorldSize, sendCounts,
+                              recvCounts, transGmmWeight, transMmWeight, groupSize, permuteOutFlag),
+                        OUTPUT(gmmY, mmYOptional, nullptr));
+    auto ret = ut.TestGetWorkspaceSizeWithNNopbaseInner(&workspace_size, executor);
+    EXPECT_NE(ACLNN_ERR_PARAM_INVALID, ret);
+}
+
+// MX quant mm: non-contiguous mmWeight + 3D non-contiguous mmWeightScale on 960pr → 9202 走 TransMmWeightScaleTensor
+TEST_F(AclnnAlltoAllvQuantGroupedMatMulNullptrTest, aclnnAlltoAllvQuantGroupedMatMulA6prMxQuantMmNonContiguous)
+{
+    TensorDesc gmmX = {{8192, 7168}, ACL_HIFLOAT8, ACL_FORMAT_ND};
+    TensorDesc gmmWeight = {{4, 7168, 4096}, ACL_HIFLOAT8, ACL_FORMAT_ND};
+    TensorDesc gmmXScale = {{1}, ACL_FLOAT, ACL_FORMAT_ND};
+    TensorDesc gmmWeightScale = {{1}, ACL_FLOAT, ACL_FORMAT_ND};
+    TensorDesc mmXOptional = {{4096, 7168}, ACL_HIFLOAT8, ACL_FORMAT_ND};
+    TensorDesc mmWeightOptional = {{7168, 4096}, ACL_HIFLOAT8, ACL_FORMAT_ND, {1, 7168}};
+    TensorDesc mmXScaleOptional = {{4096, 112, 2}, ACL_FLOAT, ACL_FORMAT_ND};
+    TensorDesc mmWeightScaleOptional = {{112, 4096, 2}, ACL_FLOAT, ACL_FORMAT_ND, {2, 8192, 1}};
+    int64_t gmmXQuantMode = 1;
+    int64_t gmmWeightQuantMode = 1;
+    int64_t mmXQuantMode = 6;
+    int64_t mmWeightQuantMode = 6;
+    int64_t epWorldSize = 0;
+    int64_t groupSize = 0;
+    int listSize = 8;
+    int listValue = 1024;
+    std::vector<int64_t> sendCountsList(listSize, listValue);
+    std::vector<int64_t> recvCountsList(listSize, listValue);
+    aclIntArray* sendCounts = aclCreateIntArray(sendCountsList.data(), sendCountsList.size());
+    aclIntArray* recvCounts = aclCreateIntArray(recvCountsList.data(), recvCountsList.size());
+    int32_t transGmmWeight = 0;
+    int32_t transMmWeight = 0;
+    int32_t permuteOutFlag = 0;
+    TensorDesc gmmY = {{8192, 4096}, ACL_FLOAT16, ACL_FORMAT_ND};
+    TensorDesc mmYOptional = {{4096, 4096}, ACL_FLOAT16, ACL_FORMAT_ND};
+    const char* group = "group";
+    uint64_t workspace_size = 0;
+    aclOpExecutor* executor = nullptr;
+    op::ScopedPlatformNpuArch scopedNpuArch9202(Ops::Base::DAV_9202);
+
+    auto ut = OP_API_UT(aclnnAlltoAllvQuantGroupedMatMul,
+                        INPUT(gmmX, gmmWeight, gmmXScale, gmmWeightScale, nullptr, nullptr, mmXOptional,
+                              mmWeightOptional, mmXScaleOptional, mmWeightScaleOptional, gmmXQuantMode,
+                              gmmWeightQuantMode, mmXQuantMode, mmWeightQuantMode, group, epWorldSize, sendCounts,
+                              recvCounts, transGmmWeight, transMmWeight, groupSize, permuteOutFlag),
+                        OUTPUT(gmmY, mmYOptional, nullptr));
+    auto ret = ut.TestGetWorkspaceSizeWithNNopbaseInner(&workspace_size, executor);
+    EXPECT_NE(ACLNN_ERR_PARAM_INVALID, ret);
+}
+
+// 960pr 直调 launch 入口: 覆盖 launch 侧 NnopbaseSetHcclServerType 的 A6 arch 链(V1 commMode 固定 ai_cpu)
+TEST_F(AclnnAlltoAllvQuantGroupedMatMulNullptrTest, aclnnAlltoAllvQuantGroupedMatMulA6prLaunchCcuCommMode)
+{
+    op::ScopedPlatformNpuArch scopedNpuArch9202(Ops::Base::DAV_9202);
+    (void)aclnnAlltoAllvQuantGroupedMatMul(nullptr, 0, nullptr, nullptr);
+}
+
 } // namespace AlltoAllvQuantGroupedMatMulUT

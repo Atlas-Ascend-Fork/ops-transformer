@@ -192,7 +192,7 @@ ge::graphStatus AllToAllFpMatmulTilingBase::DoOpTiling()
     MC2_CHECK_LOG_RET(opName_, InitTilingContextParameters());
     // 进行通算切分
     MC2_CHECK_LOG_RET(opName_, TileCommAndCompute());
-    const bool isA6 = npuArch_ == Ops::Base::DAV_9201;
+    const bool isA6 = npuArch_ == Ops::Base::DAV_9201 || npuArch_ == Ops::Base::DAV_9202;
     usingApaceImpl_ = isA6 && inferredInfo_.tileM > 0 && inferredInfo_.tileCnt > 0;
     OP_LOGD(opName_, "FP APACE platform gate: npuArch=%d, rankDim=%u, enabled=%d", static_cast<int32_t>(npuArch_),
             contextInfo_.args_.rankDim, usingApaceImpl_);
@@ -565,6 +565,7 @@ AllToAllFpMatmulTilingBase::AllToAllFpMatmulTilingBase(gert::TilingContext* cont
 // 注册tiling类
 REGISTER_TILING_TEMPLATE_WITH_ARCH(AlltoAllMatmul, AllToAllFpMatmulTilingBase,
                                    std::vector<int32_t>({static_cast<int32_t>(Ops::Base::DAV_3510),
-                                                         static_cast<int32_t>(Ops::Base::DAV_9201)}),
+                                                         static_cast<int32_t>(Ops::Base::DAV_9201),
+                                                         static_cast<int32_t>(Ops::Base::DAV_9202)}),
                                    0);
 } // namespace MC2Tiling

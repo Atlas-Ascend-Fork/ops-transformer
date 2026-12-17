@@ -317,7 +317,8 @@ static aclnnStatus HandleGmmMxTranspose(const aclTensor*& weight, const aclTenso
         return ACLNN_ERR_PARAM_INVALID;
     }
     if (notContiguous && (op::GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_3510 ||
-                          op::GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_9201)) { // A6复用A5非连续处理
+                          op::GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_9201 ||
+                          op::GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_9202)) { // A6复用A5非连续处理
         transWeight = !transWeight;
         OP_LOGD("gmmWeight transposed detected: transWeight flipped to %d", transWeight);
         weight = SwapTensorDims(weight, GMM_WEIGHT_SWAP_DIM_1, GMM_WEIGHT_SWAP_DIM_2);
@@ -338,7 +339,8 @@ static aclnnStatus HandleGmmTtTranspose(const aclTensor*& weight, bool& transWei
         return ACLNN_ERR_PARAM_INVALID;
     }
     if (notContiguous && (op::GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_3510 ||
-                          op::GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_9201)) { // A6复用A5非连续处理
+                          op::GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_9201 ||
+                          op::GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_9202)) { // A6复用A5非连续处理
         weight = SwapTensorDims(weight, GMM_WEIGHT_SWAP_DIM_1, GMM_WEIGHT_SWAP_DIM_2);
         CHECK_RET(weight != nullptr, ACLNN_ERR_INNER_NULLPTR);
         transWeight = !transWeight;
@@ -357,7 +359,8 @@ static aclnnStatus HandleMmMxTranspose(const aclTensor*& weight, const aclTensor
         return ACLNN_ERR_PARAM_INVALID;
     }
     if (notContiguous && (op::GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_3510 ||
-                          op::GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_9201)) { // A6复用A5非连续处理
+                          op::GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_9201 ||
+                          op::GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_9202)) { // A6复用A5非连续处理
         transWeight = !transWeight;
         OP_LOGD("mmWeight transposed detected: transWeight flipped to %d", transWeight);
         weight = SwapTensorDims(weight, 0, 1);
@@ -378,7 +381,8 @@ static aclnnStatus HandleMmTtTranspose(const aclTensor*& weight, bool& transWeig
         return ACLNN_ERR_PARAM_INVALID;
     }
     if (notContiguous && (op::GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_3510 ||
-                          op::GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_9201)) { // A6复用A5非连续处理
+                          op::GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_9201 ||
+                          op::GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_9202)) { // A6复用A5非连续处理
         weight = SwapTensorDims(weight, 0, 1);
         CHECK_RET(weight != nullptr, ACLNN_ERR_INNER_NULLPTR);
         transWeight = !transWeight;
@@ -422,7 +426,8 @@ static aclnnStatus CheckAndHandleCommMode(const char* commModeStr, uint8_t& comm
     const size_t maxLength = 7UL;
     // 获取通信引擎参数
     if (GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_3510 ||
-        GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_9201) { // A6(ascend960)复用A5通路，支持ai_cpu/ccu
+        GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_9201 ||
+        GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_9202) { // A6(ascend960)复用A5通路，支持ai_cpu/ccu
         if (strncmp(commModeStr, "ai_cpu", maxLength) == 0) {
             commModeEnum = Mc2Comm::COMM_MODE_AICPU;
         } else if (strncmp(commModeStr, "ccu", maxLength) == 0) {
@@ -509,9 +514,10 @@ extern "C" aclnnStatus aclnnQuantGroupedMatMulAlltoAllvV2(void* workspace, uint6
                                                           aclOpExecutor* executor, aclrtStream stream)
 {
     if (NnopbaseSetHcclServerType) {
+        // A6复用A5路径；commMode在GetWorkspaceSize阶段经CheckAndHandleCommMode校验，A6下handle只能为AICPU
         if (op::GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_3510 ||
-            op::GetCurrentPlatformInfo().GetCurNpuArch() ==
-                Ops::Base::DAV_9201) { // A6复用A5路径；commMode在GetWorkspaceSize阶段经CheckAndHandleCommMode校验
+            op::GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_9201 ||
+            op::GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_9202) {
             void* arg = NnopbaseGetUserHandle(executor);
             uintptr_t handleVal = reinterpret_cast<uintptr_t>(arg);
             uint8_t commMode = static_cast<uint8_t>(handleVal);

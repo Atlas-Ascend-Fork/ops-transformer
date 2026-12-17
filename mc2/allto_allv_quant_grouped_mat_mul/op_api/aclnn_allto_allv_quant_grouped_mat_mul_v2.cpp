@@ -459,7 +459,8 @@ static aclnnStatus CheckAndHandleCommMode(const char* group, const char* commMod
     const size_t maxLength = 7UL;
     // 获取通信引擎参数
     if (GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_3510 ||
-        GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_9201) {
+        GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_9201 ||
+        GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_9202) {
         if (strncmp(commModeStr, "ai_cpu", maxLength) == 0) {
             commModeEnum = Mc2Comm::COMM_MODE_AICPU;
         } else if (strncmp(commModeStr, "ccu", maxLength) == 0) {
@@ -524,7 +525,8 @@ extern "C" aclnnStatus aclnnAlltoAllvQuantGroupedMatMulV2GetWorkspaceSize(
         return ACLNN_ERR_PARAM_INVALID;
     }
     if (notContiguous && (GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_3510 ||
-                          GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_9201)) {
+                          GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_9201 ||
+                          GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_9202)) {
         transGmmWeight = !transGmmWeight;
         // 把非连续gmmWeight转成连续
         transposeGmmWeight = TransGmmWeightTensor(gmmWeight);
@@ -538,7 +540,8 @@ extern "C" aclnnStatus aclnnAlltoAllvQuantGroupedMatMulV2GetWorkspaceSize(
     auto transposeGmmWeightScale = gmmWeightScale;
     if (notContiguous && gmmWeightScale != nullptr &&
         (GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_3510 ||
-         GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_9201)) {
+         GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_9201 ||
+         GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_9202)) {
         transposeGmmWeightScale = TransGmmWeightScaleTensor(gmmWeightScale);
         CHECK_RET(transposeGmmWeightScale != nullptr, ACLNN_ERR_INNER_NULLPTR);
     }
@@ -559,7 +562,8 @@ extern "C" aclnnStatus aclnnAlltoAllvQuantGroupedMatMulV2GetWorkspaceSize(
             return ACLNN_ERR_PARAM_INVALID;
         }
         if (notContiguous && (GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_3510 ||
-                              GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_9201)) {
+                              GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_9201 ||
+                              GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_9202)) {
             transMmWeight = !transMmWeight;
             transMmWeightOptional = TransMmWeightOptionalTensor(mmWeightOptional);
             CHECK_RET(transMmWeightOptional != nullptr, ACLNN_ERR_INNER_NULLPTR);
@@ -571,7 +575,8 @@ extern "C" aclnnStatus aclnnAlltoAllvQuantGroupedMatMulV2GetWorkspaceSize(
     bool mmWeightScaleNotContiguous = false;
     if (mmWeightScaleOptional != nullptr && mmWeightScaleOptional->GetViewShape().GetDimNum() >= 3 &&
         (GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_3510 ||
-         GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_9201)) {
+         GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_9201 ||
+         GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_9202)) {
         mmWeightScaleNotContiguous = IsTransposeTwoDims(mmWeightScaleOptional, -2, -3);
         if (mmWeightScaleNotContiguous) {
             transMmWeightScaleOptional = TransMmWeightScaleTensor(mmWeightScaleOptional);
@@ -608,8 +613,9 @@ extern "C" aclnnStatus aclnnAlltoAllvQuantGroupedMatMulV2(void* workspace, uint6
 {
     if (NnopbaseSetHcclServerType) {
         if (op::GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_3510 ||
+            op::GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_9201 ||
             op::GetCurrentPlatformInfo().GetCurNpuArch() ==
-                Ops::Base::DAV_9201) { // A6复用A5路径；commMode在GetWorkspaceSize阶段经CheckAndHandleCommMode校验
+                Ops::Base::DAV_9202) { // A6复用A5路径；commMode在GetWorkspaceSize阶段经CheckAndHandleCommMode校验
             void* arg = NnopbaseGetUserHandle(executor);
             uintptr_t handleVal = reinterpret_cast<uintptr_t>(arg);
             uint8_t commMode = static_cast<uint8_t>(handleVal);

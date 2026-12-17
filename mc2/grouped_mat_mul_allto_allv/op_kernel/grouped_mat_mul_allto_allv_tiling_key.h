@@ -26,7 +26,7 @@
 #define TILINGKEY_TPL_AICPU 1
 #endif
 
-#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 9201)
+#if defined(__NPU_ARCH__) && ((__NPU_ARCH__ == 9201) || (__NPU_ARCH__ == 9202))
 #define GMM_A2AV_LEGACY_TASK_TYPE ASCENDC_TPL_MIX_AIC_1_1
 #else
 #define GMM_A2AV_LEGACY_TASK_TYPE ASCENDC_TPL_MIX_AIC_1_2

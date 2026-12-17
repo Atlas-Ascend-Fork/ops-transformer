@@ -231,7 +231,7 @@ ge::graphStatus AllGatherQuantBmmTiling::HiF4SceneParamCheck(const gert::Storage
                                                              const gert::StorageShape* x2ScaleShape)
 {
     OP_TILING_CHECK(
-        npuArch_ != Ops::Base::DAV_9201,
+        npuArch_ != Ops::Base::DAV_9201 && npuArch_ != Ops::Base::DAV_9202,
         REPORT_PREDEFINED_ERR_MSG(
             "EZ1008", (std::vector<const char*>{"opName", "reason"}),
             (std::vector<const char*>{opName_, "HiFP4 requires A6 APACE, current arch does not support HiFP4"})),
@@ -1545,7 +1545,8 @@ AllGatherQuantBmmHelper::AllGatherQuantBmmHelper(AllGatherQuantBmmTiling& allGat
 // 注册Tiling类
 REGISTER_TILING_TEMPLATE_WITH_ARCH(AllGatherMatmulV2, AllGatherQuantBmmTiling,
                                    std::vector<int32_t>({static_cast<int32_t>(Ops::Base::DAV_3510),
-                                                         static_cast<int32_t>(Ops::Base::DAV_9201)}),
+                                                         static_cast<int32_t>(Ops::Base::DAV_9201),
+                                                         static_cast<int32_t>(Ops::Base::DAV_9202)}),
                                    1);
 } // namespace optiling
 

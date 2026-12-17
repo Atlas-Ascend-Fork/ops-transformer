@@ -87,7 +87,7 @@ public:
             .ExtendCfgInfo("multiKernelSupportDynamicGraph.value", "multi_kernel")
             .ExtendCfgInfo("opFile.value", "matmul_reduce_scatter_v2_apt");
         this->AICore().AddConfig("ascend960dt", aicore_config_960dt);
-        this->MC2().HcclServerType(HcclServerType::AICPU, "ascend960dt");
+        this->AICore().AddConfig("ascend960pr", aicore_config_960dt);
 #endif
 
         OpAICoreConfig aicore_config_910b;

@@ -192,13 +192,13 @@ public:
                                     128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128, 128};
 };
 
-// 960dt(a6)+CCU 组网白名单 mock 路由: 正向用例显式 mock 单层纯 fullmesh 1D
-// 主路径(六键显式设置, 不隐式依赖 mocker 默认值; mocker 默认为单层 Mesh+CLOS 混联, 是 960dt CCU
+// 960dt/960pr(a6)+CCU 组网白名单 mock 路由: 正向用例显式 mock 单层纯 fullmesh 1D
+// 主路径(六键显式设置, 不隐式依赖 mocker 默认值; mocker 默认为单层 Mesh+CLOS 混联, 是 960dt/960pr CCU
 // 拦截面, 正向用例不 mock 会被默认拦截); 四类拦截面负向按用例名逐类构造
 static Mc2Hcom::MockValues BuildHcomTopologyMockValues(const TestParam& testParam)
 {
     Mc2Hcom::MockValues mockValues{{"rankNum", 8}};
-    if (testParam.soc != "9201") {
+    if (testParam.soc != "9201" && testParam.soc != "9202") {
         return mockValues;
     }
     auto addFullmesh1DMainPath = [&mockValues](uint64_t userRankSize, uint64_t levelNums = 1U,
@@ -284,9 +284,10 @@ TEST_P(AlltoAllvGroupedMatMulArch35TilingTest, ShapeSize)
         // arch35 tilingKey 可能与 arch22 不同，跳过 tilingKey 校验
         Mc2ExecuteTestCase(tilingContextPara, hcomTopologyMockValues, ge::GRAPH_SUCCESS, UINT64_MAX);
     }
-    // 960dt+ccu 白名单正向: 断言生效算法名被强制为 sole[mesh](经 Mc2CcTilingConfig 写入
+    // 960dt/960pr+ccu 白名单正向: 断言生效算法名被强制为 sole[mesh](经 Mc2CcTilingConfig 写入
     // tilingData 的 algConfig, 覆盖 legacy 默认名 AlltoAll=level0:fullmesh;level1:pairwise)
-    if (testParam.soc == "9201" && testParam.commMode == "ccu" && testParam.status == ge::GRAPH_SUCCESS) {
+    if ((testParam.soc == "9201" || testParam.soc == "9202") && testParam.commMode == "ccu" &&
+        testParam.status == ge::GRAPH_SUCCESS) {
         // Mc2ExecuteTestCase 内部已 Reset mocker, 断言用的二次执行前需重新注入白名单组网 mock
         Mc2Hcom::MC2HcomTopologyMocker::GetInstance().SetValues(hcomTopologyMockValues);
         TilingInfo tilingInfo;
@@ -798,8 +799,6 @@ static TestParam testParams[] = {
      ge::GRAPH_SUCCESS,
      "9201",
      "ai_cpu"},
-    // 回归: 3510 + ccu 默认混联组网行为不变(白名单仅对 9201 生效)
-    {"Test_a5_ccu_meshclos_default", {{"permuteOutFlag", "true"}, {"isNeedMM", "false"}}, {}, {}, ge::GRAPH_SUCCESS},
     // ============ CCU 通信量拦截用例（总量=8*256MB） ============
     // 总量超限：BSK=400000 * 7168 * 2 ≈ 5.7GB > 8*256MB, 单 peer 仅 12500 token ≈ 179MB < 256MB, 拦截总量
     {"Test_a5_ccu_256mb_total_blocked",
@@ -816,7 +815,68 @@ static TestParam testParams[] = {
      {},
      ge::GRAPH_SUCCESS,
      "3510",
-     "ai_cpu"}};
+     "ai_cpu"},
+    // ============ 960pr(DAV_9202)+CCU 组网白名单用例(镜像 960dt/9201 行, 其余列原样) ============
+    // 正向: 单层纯 fullmesh 1D 主路径放行, 生效算法名强制为 sole[mesh]
+    {"Test_a6_ccu_fullmesh1d_succ_960pr",
+     {{"permuteOutFlag", "true"}, {"isNeedMM", "false"}},
+     {},
+     {},
+     ge::GRAPH_SUCCESS,
+     "9202"},
+    // 拦截面(mocker 默认形态): 单层 Mesh+CLOS 混联, 1DMESH 不覆盖 L0 → 拦截报错
+    {"Test_a6_ccu_meshclos_blocked_960pr",
+     {{"permuteOutFlag", "true"}, {"isNeedMM", "false"}},
+     {},
+     {},
+     ge::GRAPH_FAILED,
+     "9202"},
+    // 拦截面①: 纯 CLOS 组网(无 1DMESH 实例) → 拦截报错
+    {"Test_a6_ccu_clos_blocked_960pr",
+     {{"permuteOutFlag", "true"}, {"isNeedMM", "false"}},
+     {},
+     {},
+     ge::GRAPH_FAILED,
+     "9202"},
+    // 拦截面②: 跨机多层组网(topoLevelNums=2) → 拦截报错
+    {"Test_a6_ccu_multilevel_blocked_960pr",
+     {{"permuteOutFlag", "true"}, {"isNeedMM", "false"}},
+     {},
+     {},
+     ge::GRAPH_FAILED,
+     "9202"},
+    // 拦截面③: 组网查询失败(getTopoInfoRet=HCCL_E_PARA) → 拦截报错
+    {"Test_a6_ccu_queryfail_blocked_960pr",
+     {{"permuteOutFlag", "true"}, {"isNeedMM", "false"}},
+     {},
+     {},
+     ge::GRAPH_FAILED,
+     "9202"},
+    // 防御面: 超rank上限(userRankSize=32 > 16) → 拦截报错
+    {"Test_a6_ccu_ranksize_blocked_960pr",
+     {{"permuteOutFlag", "true"}, {"isNeedMM", "false"}},
+     {},
+     {},
+     ge::GRAPH_FAILED,
+     "9202"},
+    // 回归: 9202 + ai_cpu 在白名单组网下行为一致(白名单仅对 CCU 生效, 引擎前置过滤零干预)
+    {"Test_a6_aicpu_fullmesh_mock_960pr",
+     {{"permuteOutFlag", "true"}, {"isNeedMM", "false"}},
+     {},
+     {},
+     ge::GRAPH_SUCCESS,
+     "9202",
+     "ai_cpu"},
+    // 回归: 9202 + ai_cpu 在默认混联组网下不受白名单影响
+    {"Test_a6_aicpu_meshclos_default_960pr",
+     {{"permuteOutFlag", "true"}, {"isNeedMM", "false"}},
+     {},
+     {},
+     ge::GRAPH_SUCCESS,
+     "9202",
+     "ai_cpu"},
+    // 回归: 3510 + ccu 默认混联组网行为不变(白名单仅对 9201/9202 生效)
+    {"Test_a5_ccu_meshclos_default", {{"permuteOutFlag", "true"}, {"isNeedMM", "false"}}, {}, {}, ge::GRAPH_SUCCESS}};
 
 INSTANTIATE_TEST_SUITE_P(AlltoAllvGroupedMatMul, AlltoAllvGroupedMatMulArch35TilingTest, testing::ValuesIn(testParams),
                          [](const testing::TestParamInfo<AlltoAllvGroupedMatMulArch35TilingTest::ParamType>& info) {

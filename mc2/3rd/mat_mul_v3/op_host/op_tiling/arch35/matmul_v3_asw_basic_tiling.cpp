@@ -25,6 +25,7 @@ constexpr uint64_t FP32_SPLIT_K_THRESHOLD = 8192UL;
 using namespace strategy;
 MC2_MM_REGISTER_TILING_TEMPLATE(Mc2MatMulV3, Mc2MatMulV3AswBasicApiTiling, DAV_3510, BASIC_ASWT);
 MC2_MM_REGISTER_TILING_TEMPLATE(Mc2MatMulV3, Mc2MatMulV3AswBasicApiTiling, DAV_9201, BASIC_ASWT);
+MC2_MM_REGISTER_TILING_TEMPLATE(Mc2MatMulV3, Mc2MatMulV3AswBasicApiTiling, DAV_9202, BASIC_ASWT);
 
 bool Mc2MatMulV3AswBasicApiTiling::IsCapable()
 {

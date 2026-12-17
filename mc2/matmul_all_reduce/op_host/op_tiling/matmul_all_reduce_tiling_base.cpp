@@ -297,7 +297,7 @@ void MatmulAllReduceTilingBase::SetMCutSocVersion(SocVersion_2201& socVersion_22
         return;
     }
     // end __NPU_ARCH__ == 3510
-    if (npuArch_ == Ops::Base::DAV_9201) {
+    if (npuArch_ == Ops::Base::DAV_9201 || npuArch_ == Ops::Base::DAV_9202) {
         // A6(ascend960)公式化tiling保留SOC 960身份传递，性能参数在模型层复用950，支持后续A6专属调优
         OP_LOGD(opName_, "TileCnt enter 9201 branch.");
         return;
@@ -505,7 +505,7 @@ ge::graphStatus MatmulAllReduceTilingBase::GetWorkspaceSize()
 
     // __NPU_ARCH__ == 3510
     // A5 & A6需要自己申请一块workSpace存放mm的输出
-    if (npuArch_ == Ops::Base::DAV_3510 || npuArch_ == Ops::Base::DAV_9201) {
+    if (npuArch_ == Ops::Base::DAV_3510 || npuArch_ == Ops::Base::DAV_9201 || npuArch_ == Ops::Base::DAV_9202) {
         gmcFloat = static_cast<uint64_t>(MutableRCSTilingData().rankM) *
                    static_cast<uint64_t>(MutableRCSTilingData().rankN) * static_cast<uint64_t>(args_.outputDtypeSize);
     }
@@ -842,7 +842,7 @@ ge::graphStatus MatmulAllReduceTilingBase::CheckA8W8()
                                               "antiquantScale and antiquantOffset must be nullptr in A8W8 mode"),
         return ge::GRAPH_FAILED);
     if ((socVersion_ == platform_ascendc::SocVersion::ASCEND910B) || (npuArch_ == Ops::Base::DAV_3510) ||
-        (npuArch_ == Ops::Base::DAV_9201)) { // A6与950一致，校验commQuantScale
+        (npuArch_ == Ops::Base::DAV_9201) || (npuArch_ == Ops::Base::DAV_9202)) { // A6与950一致，校验commQuantScale
         OP_TILING_CHECK(!CheckCommQuantScaleShape(nValue),
                         OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(context_->GetNodeName(), "commQuantScale", "unknown",
                                                               "The shape of commQuantScale must be [n] or [1, n]"),
@@ -1617,11 +1617,11 @@ void MatmulAllReduceTilingBase::CalcUbTiling()
     if (commQuantModePtr != nullptr) {
         isPertile = (*commQuantModePtr == 1);
     }
-    uint32_t addX3UbBufFac =
-        ((args_.geCType == ge::DT_BF16) && (npuArch_ != Ops::Base::DAV_3510) && (npuArch_ != Ops::Base::DAV_9201)) ||
-                isPertile ? // A6与950一致走FP16因子
-            ADD_X3_BF16_UB_BUF_FACTOR :
-            ADD_X3_FP16_UB_BUF_FACTOR;
+    uint32_t addX3UbBufFac = ((args_.geCType == ge::DT_BF16) && (npuArch_ != Ops::Base::DAV_3510) &&
+                              (npuArch_ != Ops::Base::DAV_9201) && (npuArch_ != Ops::Base::DAV_9202)) ||
+                                     isPertile ? // A6与950一致走FP16因子
+                                 ADD_X3_BF16_UB_BUF_FACTOR :
+                                 ADD_X3_FP16_UB_BUF_FACTOR;
     addX3UbBufFac *= isPertile ? sizeof(float) : D_MTYPE_SIZE_MAP.at(args_.cType);
     uint32_t addX3UbCnt =
         mc2tiling::AlignDown(static_cast<uint32_t>((aicoreParams_.ubSize) / addX3UbBufFac), ALIGN_DATA_SIZE);
@@ -1683,21 +1683,22 @@ void MatmulAllReduceTilingBase::PrintTilingData()
 
 bool MatmulAllReduceTilingBase::SetA6CcuAlgo(const char* group, AscendC::Mc2CcTilingConfig& config) const
 {
-    if (npuArch_ != Ops::Base::DAV_9201) {
+    if (npuArch_ != Ops::Base::DAV_9201 && npuArch_ != Ops::Base::DAV_9202) {
         return true;
     }
     Mc2Hcom::Mc2TopoInfo topoInfo;
     uint64_t topoFlags = Mc2Hcom::TOPO_FLAG_NONE;
     if (!Mc2Hcom::Mc2CommAlgoSelector::GetTopoFlags(group, topoInfo, topoFlags)) {
-        OP_LOGE_WITHOUT_REPORT(opName_, "Failed to query topology for group=%s while configuring CCU on ascend960dt.",
-                               group != nullptr ? group : "<null>");
+        OP_LOGE_WITHOUT_REPORT(
+            opName_, "Failed to query topology for group=%s while configuring CCU on ascend960dt/ascend960pr.",
+            group != nullptr ? group : "<null>");
         return false;
     }
     constexpr uint64_t ccuRequiredTopoFlags =
         Mc2Hcom::TOPO_FLAG_SINGLE_LEVEL | Mc2Hcom::TOPO_FLAG_L0_1DMESH | Mc2Hcom::TOPO_FLAG_L0_1DMESH_COVER;
     if ((topoFlags & ccuRequiredTopoFlags) != ccuRequiredTopoFlags) {
         std::ostringstream reason;
-        reason << "CCU on ascend960dt requires a single-level topology with a covering L0 1D mesh. "
+        reason << "CCU on ascend960dt/ascend960pr requires a single-level topology with a covering L0 1D mesh. "
                << "Group=" << group << ", topoLevelNums=" << topoInfo.topoLevelNums << ", l0InstTypeSet=0x" << std::hex
                << topoInfo.l0InstTypeSet << ", l0CoverTypeSet=0x" << topoInfo.l0CoverTypeSet
                << ". Please use ai_cpu or check the group topology.";

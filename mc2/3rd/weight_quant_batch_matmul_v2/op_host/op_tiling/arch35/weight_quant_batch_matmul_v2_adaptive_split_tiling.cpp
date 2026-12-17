@@ -142,7 +142,8 @@ ge::graphStatus Mc2WeightQuantBatchMatmulV2TilingAS::InstantiateTilingData()
 bool Mc2WeightQuantBatchMatmulV2TilingAS::IsA6Arch() const
 {
     // NpuArch为全局作用域枚举(不在platform_ascendc命名空间内), 与主线attention用法一致
-    return platform_ascendc::PlatformAscendC(context_->GetPlatformInfo()).GetCurNpuArch() == NpuArch::DAV_9201;
+    return platform_ascendc::PlatformAscendC(context_->GetPlatformInfo()).GetCurNpuArch() == NpuArch::DAV_9201 ||
+           platform_ascendc::PlatformAscendC(context_->GetPlatformInfo()).GetCurNpuArch() == NpuArch::DAV_9202;
 }
 
 ge::graphStatus Mc2WeightQuantBatchMatmulV2TilingAS::DoOpTiling()
