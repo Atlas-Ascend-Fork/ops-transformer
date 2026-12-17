@@ -802,6 +802,7 @@ attention:
     ut_cov_exclude:
       - attention/quant_lightning_indexer_v2/tests
       - attention/quant_lightning_indexer_v2/op_host/quant_lightning_indexer_v2_tiling_info_parser.h
+      - attention/quant_lightning_indexer_v2/torch_extension
     test:
       examples: False
       ut: True

@@ -2522,3 +2522,83 @@ def test_qli_metadata_v3_consistency():
     print(
         "[v3_meta_consistency] PASS: V3 candidate metadata has 1024 elements and produces valid candidate blocks"
     )
+
+
+def test_tnd_physical_tail_candidate_block_length_zero():
+    """TND（Token-Num-Dim，变长序列在 0 轴拼接布局）物理尾行必须输出零长度。
+
+    构造 query.shape[0]=8、cu_seqlens_q=[0,1,2,3,3]：仅前 3 个物理行属于有效前缀，
+    后 5 行是物理 padding。调用前释放填满非零哨兵的同尺寸 NPU 块，确保 candidate_block_length
+    的 at::empty 分配如果回退，会复用脏内存并被本用例捕获。
+    """
+    torch.npu.empty_cache()
+    sentinel = 555819297
+    case = {
+        "name": "tnd_physical_tail_candidate_block_length",
+        "batch": 4,
+        "q_seq": 1,
+        "seqs_q": [1, 1, 1, 0],
+        "seqused_k": [1920, 4096, 8192, 0],
+        "cmp_ratio": 1,
+        "mask_mode": 3,
+        "candidate": True,
+        "g": 32,
+        "topk": 512,
+        "layout": "TND",
+    }
+    inputs = gen_case_inputs(case)
+    physical_rows = 8
+    pad_rows = physical_rows - inputs["q"].shape[0]
+    for key in ("q", "w", "q_scale"):
+        tensor = inputs[key]
+        padding = torch.zeros(
+            (pad_rows, *tensor.shape[1:]), dtype=tensor.dtype, device=tensor.device
+        )
+        inputs[key] = torch.cat([tensor, padding], dim=0)
+
+    # 先占满一轮同尺寸小块的缓存分配器空闲槽，再整体释放，避免 at::empty 恰好复用别的零块。
+    dirty_tensors = [
+        torch.full(
+            (physical_rows, 1), sentinel, dtype=torch.int32, device=inputs["q"].device
+        )
+        for _ in range(256)
+    ]
+    torch.npu.synchronize()
+    del dirty_tensors
+    torch.npu.synchronize()
+
+    ret = quant_lightning_indexer(
+        inputs["q"],
+        inputs["k_phys"],
+        inputs["w"],
+        inputs["q_scale"],
+        inputs["k_scale_phys"],
+        topk=case["topk"],
+        quant_mode=2,
+        candidate_topk_blocks=CAND_BLOCKS,
+        candidate_block_size=CAND_BS,
+        cu_seqlens_q=inputs["cu_q_t"],
+        seqused_k=inputs["seqused_k_t"],
+        block_table=inputs["block_table"],
+        metadata=inputs["metadata"],
+        max_seqlen_q=case["q_seq"],
+        layout_q="TND",
+        layout_k="PA_BBND",
+        mask_mode=case["mask_mode"],
+        cmp_ratio=case["cmp_ratio"],
+    )
+    torch.npu.synchronize()
+    assert ret[3].dtype == torch.int32
+    assert ret[3].numel() == physical_rows
+    lengths = ret[3].reshape(-1).cpu()
+    candidates = ret[2].reshape(physical_rows, CAND_BLOCKS).cpu()
+    expected = [240, 512, 1024, 0, 0, 0, 0, 0]
+    assert lengths.tolist() == expected, (
+        f"TND physical tail lengths mismatch: got {lengths.tolist()}, expected {expected}"
+    )
+    for row in range(sum(case["seqs_q"])):
+        valid_count = int((candidates[row] != -1).sum())
+        assert int(lengths[row]) == valid_count, (
+            f"row {row}: candidate_block_length={int(lengths[row])}, valid candidate count={valid_count}"
+        )
+    torch.npu.empty_cache()
