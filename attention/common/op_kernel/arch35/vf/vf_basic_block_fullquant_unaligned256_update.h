@@ -92,14 +92,15 @@ __simd_vf__ void ProcessVec1UpdateGeneralImpl256GqaFullquantVF(__ubuf__ T2* expU
     LocalMemBar<MemType::VEC_STORE, MemType::VEC_LOAD>();
     for (uint16_t i = 0; i < 4; ++i) {
         // 一次循环处理[16, 16, 16]
-        LoadAlign(vreg_input_x_0, srcUb + i * 16 * 16);                 // 第一个[64, 16]的前8行
-        LoadAlign(vreg_input_x_unroll_0, srcUb + i * 16 * 16 + 8 * 16); // 第一个[64, 16]接下来的8行
+        __ubuf__ T* srcBase = srcUb + i * 16 * 16;          // 本轮的起始地址
+        LoadAlign(vreg_input_x_0, srcBase);                 // 第一个[64, 16]的前8行
+        LoadAlign(vreg_input_x_unroll_0, srcBase + 8 * 16); // 第一个[64, 16]接下来的8行
 
         Max(vreg_max_tmp, vreg_input_x_0, vreg_input_x_0, preg_all_half); // 第一个[64, 16]前8行的最大值
         Max(vreg_max_tmp_unroll, vreg_input_x_unroll_0, vreg_input_x_unroll_0, preg_all_half);
         for (uint16_t j = 1; j < n / 16; ++j) {
-            LoadAlign(vreg_input_x_0, srcUb + i * 16 * 16 + j * 64 * 16); // 第一个256，搬入第j个[64, 16]的两个8行
-            LoadAlign(vreg_input_x_unroll_0, srcUb + i * 16 * 16 + j * 64 * 16 + 8 * 16);
+            LoadAlign(vreg_input_x_0, srcBase + j * 64 * 16); // 第一个256，搬入第j个[64, 16]的两个8行
+            LoadAlign(vreg_input_x_unroll_0, srcBase + j * 64 * 16 + 8 * 16);
             // 读入第j个[64, 16]，和已经读入的前j-1个[64, 16]的max再取max
             Max(vreg_max_tmp, vreg_max_tmp, vreg_input_x_0, preg_all_half);
             Max(vreg_max_tmp_unroll, vreg_max_tmp_unroll, vreg_input_x_unroll_0, preg_all_half);
@@ -122,6 +123,8 @@ __simd_vf__ void ProcessVec1UpdateGeneralImpl256GqaFullquantVF(__ubuf__ T2* expU
     LocalMemBar<MemType::VEC_STORE, MemType::VEC_LOAD>();
 
     for (uint16_t i = 0; i < 4; ++i) {
+        __ubuf__ T* srcBase = srcUb + i * 16 * 16; // 本轮的起始地址
+        __ubuf__ T2* expBase = expUb + i * 16 * 32;
         LoadAlign<half, Reg::LoadDist::DIST_E2B_B16>(vreg_max, tmpMaxUb2 + i * 16);
         LoadAlign<half, Reg::LoadDist::DIST_E2B_B16>(vreg_max_1, tmpMaxUb2 + i * 16 + 8);
 
@@ -130,13 +133,11 @@ __simd_vf__ void ProcessVec1UpdateGeneralImpl256GqaFullquantVF(__ubuf__ T2* expU
 
         for (uint16_t j = 0; j < n / 32; ++j) {
             // n / 32 ，两个fp16的分形（一行16个元素）合一个fp8的分形（一行32个元素），第j个[64, 32]
-            LoadAlign<half, Reg::LoadDist::DIST_NORM>(vreg_input_x_0, srcUb + i * 16 * 16 + j * 64 * 32);
-            LoadAlign<half, Reg::LoadDist::DIST_NORM>(vreg_input_x_unroll_0,
-                                                      srcUb + i * 16 * 16 + j * 64 * 32 + 64 * 16);
+            LoadAlign<half, Reg::LoadDist::DIST_NORM>(vreg_input_x_0, srcBase + j * 64 * 32);
+            LoadAlign<half, Reg::LoadDist::DIST_NORM>(vreg_input_x_unroll_0, srcBase + j * 64 * 32 + 64 * 16);
 
-            LoadAlign<half, Reg::LoadDist::DIST_NORM>(vreg_input_x_1, srcUb + i * 16 * 16 + j * 64 * 32 + 128);
-            LoadAlign<half, Reg::LoadDist::DIST_NORM>(vreg_input_x_unroll_1,
-                                                      srcUb + i * 16 * 16 + j * 64 * 32 + 128 + 64 * 16);
+            LoadAlign<half, Reg::LoadDist::DIST_NORM>(vreg_input_x_1, srcBase + j * 64 * 32 + 128);
+            LoadAlign<half, Reg::LoadDist::DIST_NORM>(vreg_input_x_unroll_1, srcBase + j * 64 * 32 + 128 + 64 * 16);
 
             ExpSub<float, half, RegLayout::ZERO>(vreg_exp_0_1, vreg_input_x_0, vreg_max, preg_all_half);
             ExpSub<float, half, RegLayout::ONE>(vreg_exp_2_1, vreg_input_x_0, vreg_max, preg_all_half);
@@ -172,7 +173,7 @@ __simd_vf__ void ProcessVec1UpdateGeneralImpl256GqaFullquantVF(__ubuf__ T2* expU
 
             LoadAlign(vreg_exp_merge_f8_index, indexesUb);
             Gather(vreg_exp_merge_f8_1, vreg_exp_merge_f8_1, vreg_exp_merge_f8_index);
-            StoreAlign(expUb + i * 16 * 32 + j * 64 * 32, vreg_exp_merge_f8_1, preg_all_b8);
+            StoreAlign(expBase + j * 64 * 32, vreg_exp_merge_f8_1, preg_all_b8);
 
             // 16行中的后8行
             Cast<T2, float, castTraitZero>(vreg_exp_0_f8_2, vreg_exp_0_2, preg_all_half);
@@ -188,7 +189,7 @@ __simd_vf__ void ProcessVec1UpdateGeneralImpl256GqaFullquantVF(__ubuf__ T2* expU
                (RegTensor<uint8_t>&)vreg_exp_merge_tmp_f8_2_2, preg_all_b8);
 
             Gather(vreg_exp_merge_f8_2, vreg_exp_merge_f8_2, vreg_exp_merge_f8_index);
-            StoreAlign(expUb + i * 16 * 32 + j * 64 * 32 + 256, vreg_exp_merge_f8_2, preg_all_b8);
+            StoreAlign(expBase + j * 64 * 32 + 256, vreg_exp_merge_f8_2, preg_all_b8);
         }
         ReduceDataBlock<AscendC::Reg::ReduceType::SUM>(vreg_exp_sum_0, vreg_exp_sum_0, preg_all_half);
         ReduceDataBlock<AscendC::Reg::ReduceType::SUM>(vreg_exp_sum_1, vreg_exp_sum_1, preg_all_half);

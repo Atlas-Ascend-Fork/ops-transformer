@@ -35,6 +35,10 @@ constexpr float hifp8ScaleValue = 16.0f;
 constexpr float floatEps = 2.220446049250313e-16;
 constexpr float LN2 = static_cast<float>(0.6931471806f);
 constexpr float INV_LN2 = static_cast<float>(1.4426950409F);
+// fp8_e8m0_t 编码的 1.0：e8m0 无符号指数偏置为 127，指数域取值 0x7f 即 2^(127-127) = 1.0
+constexpr int32_t fp8E8m0One = 0x7f;
+// 两路 float 向量（各 floatRepSize 个元素）cast 合并后 8bit 类型的满向量元素个数，用作 UpdateMask 的长度
+constexpr uint32_t maskLenB8 = floatRepSize * 2;
 /* **************************************************************************************************
  * Muls + Select(optional) + SoftmaxFlashV2 + Cast(fp32->fp16/bf16) + ND2NZ
  * ************************************************************************************************* */

@@ -96,6 +96,8 @@ __simd_vf__ void ProcessVec1UpdateGeneralImpl128Mxfp8FullquantVFSubloop0(
     MaskReg preg_n_b16 = UpdateMask<uint16_t>(pltN);
     MaskReg preg_tail_n = UpdateMask<T>(pltTailN);
     MaskReg preg_ori_tail_n = UpdateMask<T>(pltOriTailN);
+    // maskLen 会被 UpdateMask 以引用方式回写为剩余元素数，每次调用前需重置为满向量长度
+    uint32_t maskLen = maskLenB8;
     MaskReg preg_all_b8 = CreateMask<T2, MaskPattern::ALL>();
     MaskReg preg_compare;
     MaskReg preg_compare_max;
@@ -282,7 +284,7 @@ __simd_vf__ void ProcessVec1UpdateGeneralImpl128Mxfp8FullquantVFSubloop0(
             RegTensor<fp8_e5m2_t> vreg_exp_merge_f8_e5m2;
             RegTensor<uint8_t> vreg_exp_merge_f8_e5m2_indexes;
             MaskReg preg_all_b8 = CreateMask<T2, MaskPattern::ALL>();
-            uint32_t maskLen = 128;
+            maskLen = maskLenB8;
             MaskReg preg_all_b8_128 = UpdateMask<T2>(maskLen);
             Cast<T2, T, castTraitRintZero>(vreg_exp_even_f8_e5m2, vreg_exp_even, preg_all);
             Cast<T2, T, castTraitRintTwo>(vreg_exp_odd_f8_e5m2, vreg_exp_odd, preg_all);
@@ -298,7 +300,7 @@ __simd_vf__ void ProcessVec1UpdateGeneralImpl128Mxfp8FullquantVFSubloop0(
             RegTensor<fp8_e4m3fn_t> vreg_exp_merge_tmp_f8_e4m3;
             RegTensor<fp8_e4m3fn_t> vreg_exp_merge_f8_e4m3;
             RegTensor<uint8_t> vreg_exp_merge_f8_e4m3_indexes;
-            uint32_t maskLen = 128;
+            maskLen = maskLenB8;
             MaskReg preg_all_b8_128 = UpdateMask<T2>(maskLen);
             Cast<T2, T, castTraitRintZero>(vreg_exp_even_f8_e4m3, vreg_exp_even, preg_all);
             Cast<T2, T, castTraitRintTwo>(vreg_exp_odd_f8_e4m3, vreg_exp_odd, preg_all);
@@ -313,7 +315,7 @@ __simd_vf__ void ProcessVec1UpdateGeneralImpl128Mxfp8FullquantVFSubloop0(
             RegTensor<int8_t> vreg_exp_merge_tmp_int8;
             RegTensor<int8_t> vreg_exp_merge_int8;
             MaskReg preg_all_f16 = CreateMask<half, MaskPattern::ALL>();
-            uint32_t maskLen = 128;
+            maskLen = maskLenB8;
             MaskReg preg_all_b8_128 = UpdateMask<T2>(maskLen);
             // float → half → Or → half → int8 → Gather
             Cast<half, T, castTraitRintZero>(vreg_exp_even_f16, vreg_exp_even, preg_all_f16);
@@ -330,7 +332,7 @@ __simd_vf__ void ProcessVec1UpdateGeneralImpl128Mxfp8FullquantVFSubloop0(
             RegTensor<hifloat8_t> vreg_exp_even_hif8;
             RegTensor<hifloat8_t> vreg_exp_odd_hif8;
             MaskReg preg_all_b8 = CreateMask<T2, MaskPattern::ALL>();
-            uint32_t maskLen = 128;
+            maskLen = maskLenB8;
             MaskReg preg_all_b8_128 = UpdateMask<T2>(maskLen);
             RegTensor<hifloat8_t> vreg_exp_merge_tmp_hif8;
             RegTensor<hifloat8_t> vreg_exp_merge_hif8;
@@ -363,7 +365,7 @@ __simd_vf__ void ProcessVec1UpdateGeneralImpl128Mxfp8FullquantVFSubloop0(
     StoreAlign<T, Reg::StoreDist::DIST_NORM_B32>((__ubuf__ T*&)expSumUb, vreg_exp_max, preg_all);
     StoreAlign<T, Reg::StoreDist::DIST_NORM_B32>((__ubuf__ T*&)firstLoopSumUb, vreg_exp_sum_brc,
                                                  preg_all); // 传给loop 1用于更新rowSum
-    Duplicate(vreg_pscale_f8e8m0, 0x7f, preg_all_b8);
+    Duplicate(vreg_pscale_f8e8m0, fp8E8m0One, preg_all_b8);
     StoreAlign<fp8_e8m0_t, Reg::StoreDist::DIST_NORM_B8>(((__ubuf__ fp8_e8m0_t*&)pScaleSubLoop0), vreg_pscale_f8e8m0,
                                                          preg_all_b8);
 }
@@ -448,9 +450,10 @@ __simd_vf__ void ProcessVec1UpdateGeneralImpl128Mxfp8FullquantVFSubloop1(
     MaskReg preg_n_b16 = UpdateMask<uint16_t>(pltN);
     MaskReg preg_ori_tail_n = UpdateMask<T>(pltOriTailN);
     MaskReg preg_tail_n = UpdateMask<T>(pltTailN);
+    // maskLen 会被 UpdateMask 以引用方式回写为剩余元素数，每次调用前需重置为满向量长度
+    uint32_t maskLen = maskLenB8;
     MaskReg preg_all_b8 = CreateMask<T2, MaskPattern::ALL>();
     MaskReg preg_all_b8_half = CreateMask<int8_t, MaskPattern::ALL>();
-    uint32_t maskLen = 128;
     MaskReg preg_all_b8_128 = UpdateMask<T2>(maskLen);
 
     MaskReg preg_drop_0;
@@ -641,7 +644,7 @@ __simd_vf__ void ProcessVec1UpdateGeneralImpl128Mxfp8FullquantVFSubloop1(
             RegTensor<fp8_e5m2_t> vreg_exp_merge_f8e5m2;
             RegTensor<uint8_t> vreg_exp_merge_f8e5m2_indexes;
             MaskReg preg_all_b8 = CreateMask<T2, MaskPattern::ALL>();
-            uint32_t maskLen = 128;
+            maskLen = maskLenB8;
             MaskReg preg_all_b8_128 = UpdateMask<T2>(maskLen);
             Cast<T2, T, castTraitRintZero>(vreg_exp_even_f8e5m2, vreg_exp_even, preg_all);
             Cast<T2, T, castTraitRintTwo>(vreg_exp_odd_f8e5m2, vreg_exp_odd, preg_all);
@@ -658,7 +661,7 @@ __simd_vf__ void ProcessVec1UpdateGeneralImpl128Mxfp8FullquantVFSubloop1(
             RegTensor<fp8_e4m3fn_t> vreg_exp_merge_f8e4m3;
             RegTensor<uint8_t> vreg_exp_merge_f8e4m3_indexes;
             MaskReg preg_all_b8 = CreateMask<T2, MaskPattern::ALL>();
-            uint32_t maskLen = 128;
+            maskLen = maskLenB8;
             MaskReg preg_all_b8_128 = UpdateMask<T2>(maskLen);
             Cast<T2, T, castTraitRintZero>(vreg_exp_even_f8e4m3, vreg_exp_even, preg_all);
             Cast<T2, T, castTraitRintTwo>(vreg_exp_odd_f8e4m3, vreg_exp_odd, preg_all);
@@ -673,7 +676,7 @@ __simd_vf__ void ProcessVec1UpdateGeneralImpl128Mxfp8FullquantVFSubloop1(
             RegTensor<int8_t> vreg_exp_merge_tmp_int8_u128u1;
             RegTensor<int8_t> vreg_exp_merge_int8;
             MaskReg preg_all_f16 = CreateMask<half, MaskPattern::ALL>();
-            uint32_t maskLen = 128;
+            maskLen = maskLenB8;
             MaskReg preg_all_b8_128 = UpdateMask<T2>(maskLen);
             // float → half → Or → half → int8 → Gather
             Cast<half, T, castTraitRintZero>(vreg_exp_even_f16, vreg_exp_even, preg_all_f16);
@@ -694,7 +697,7 @@ __simd_vf__ void ProcessVec1UpdateGeneralImpl128Mxfp8FullquantVFSubloop1(
             RegTensor<hifloat8_t> vreg_exp_merge_hif8;
             RegTensor<uint8_t> vreg_exp_merge_hif8_indexes;
             MaskReg preg_all_b8 = CreateMask<T2, MaskPattern::ALL>();
-            uint32_t maskLen = 128;
+            maskLen = maskLenB8;
             MaskReg preg_all_b8_128 = UpdateMask<T2>(maskLen);
             Cast<T2, T, castTraitZero>(vreg_exp_even_hif8, vreg_exp_even, preg_all);
             Cast<T2, T, castTraitTwo>(vreg_exp_odd_hif8, vreg_exp_odd, preg_all);
@@ -736,7 +739,7 @@ __simd_vf__ void ProcessVec1UpdateGeneralImpl128Mxfp8FullquantVFSubloop1(
     Cast<fp8_e8m0_t, bfloat16_t, castTraitNoneZero>(vreg_pscale_f8e8m0_1, vreg_p_scale_bf16_1, preg_all_b16);
     Or((RegTensor<uint8_t>&)vreg_pscale_f8e8m0_0, (RegTensor<uint8_t>&)vreg_pscale_f8e8m0_0,
        (RegTensor<uint8_t>&)vreg_pscale_f8e8m0_1, preg_all_b8);
-    Duplicate(vreg_pscale_f8e8m0_1, 0x7f, preg_all_b8);
+    Duplicate(vreg_pscale_f8e8m0_1, fp8E8m0One, preg_all_b8);
     DeInterleave(vreg_pscale_f8e8m0_dst0, vreg_pscale_f8e8m0_dst1, vreg_pscale_f8e8m0_0, vreg_pscale_f8e8m0_1);
     StoreAlign<fp8_e8m0_t, Reg::StoreDist::DIST_NORM_B8>(((__ubuf__ fp8_e8m0_t*&)pScaleSubLoop0),
                                                          vreg_pscale_f8e8m0_dst0, preg_all_b8);
