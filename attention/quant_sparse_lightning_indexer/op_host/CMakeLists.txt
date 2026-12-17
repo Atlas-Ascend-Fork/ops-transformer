@@ -9,6 +9,8 @@
 # -----------------------------------------------------------------------------------------------------------
 add_op_to_compiled_list()
 
+set(QUANT_SPARSE_LIGHTNING_INDEXER_SKIP_HEADER TRUE CACHE INTERNAL "Skip packaging header for this operator")
+
 if (BUILD_OPEN_PROJECT)
     # 本算子不依赖其它算子: 源码未引用任何跨算子头文件, 因此不声明 depends
     target_sources(op_host_aclnn PRIVATE
