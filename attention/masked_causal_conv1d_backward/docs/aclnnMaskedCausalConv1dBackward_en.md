@@ -166,7 +166,7 @@ aclnnStatus aclnnMaskedCausalConv1dBackward(
         <td>Data type consistent with gradY</td>
         <td>ND</td>
         <td>3</td>
-        <td>x</td>
+        <td>×</td>
       </tr>
       <tr>
         <td>gradWeightOut (aclTensor*)</td>
@@ -180,7 +180,7 @@ aclnnStatus aclnnMaskedCausalConv1dBackward(
         <td>Data type consistent with gradY</td>
         <td>ND</td>
         <td>2</td>
-        <td>x</td>
+        <td>×</td>
       </tr>
       <tr>
         <td>workspaceSize</td>
@@ -399,10 +399,10 @@ int main()
     std::vector<int64_t> gradXShape = {S, B, H};
     std::vector<int64_t> gradWeightShape = {W, H};
 
-    std::vector<op::fp16_t> gradYHostData(S * B * H, 0);
-    std::vector<op::fp16_t> xHostData(S * B * H, 0);
-    std::vector<op::fp16_t> weightHostData(W * H, 0);
-    std::vector<uint8_t> maskHostData(B * S, 0);
+    std::vector<op::fp16_t> gradYHostData(S * B * H, 1.0f);
+    std::vector<op::fp16_t> xHostData(S * B * H, 1.0f);
+    std::vector<op::fp16_t> weightHostData(W * H, 1.0f);
+    std::vector<uint8_t> maskHostData(B * S, 1);
     std::vector<op::fp16_t> gradXHostData(S * B * H, 0);
     std::vector<op::fp16_t> gradWeightHostData(W * H, 0);
 

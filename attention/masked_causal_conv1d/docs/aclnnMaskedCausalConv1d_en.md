@@ -92,7 +92,7 @@ aclnnStatus aclnnMaskedCausalConv1d(
         <td>Input</td>
         <td>Represents the data to be computed, corresponding to x in the formula.</td>
         <td>          <ul>
-            <li>Does not support null tensors.</li>
+            <li>Does not support empty tensors.</li>
             <li>The shape is [S, B, H].</li>
           </ul>
         </td>
@@ -106,7 +106,7 @@ aclnnStatus aclnnMaskedCausalConv1d(
         <td>Input</td>
         <td>Represents the convolution weight, corresponding to weight in the formula.</td>
         <td>          <ul>
-            <li>Does not support null tensors.</li>
+            <li>Does not support empty tensors.</li>
             <li>The shape is [W, H].</li>
           </ul>
         </td>
@@ -120,7 +120,7 @@ aclnnStatus aclnnMaskedCausalConv1d(
         <td>Optional input</td>
         <td>Represents the output mask of the convolution operation, corresponding to the mask in the formula.</td>
         <td>          <ul>
-            <li>Does not support null tensors.</li>
+            <li>Does not support empty tensors.</li>
             <li>The shape is [B, S].</li>
             <li>The default value is nullptr.</li>
           </ul>
@@ -135,14 +135,14 @@ aclnnStatus aclnnMaskedCausalConv1d(
         <td>Output</td>
         <td>Represents the convolution output, that is, out in the corresponding formula.</td>
         <td>          <ul>
-            <li>Does not support null Tensor.</li>
+            <li>Does not support empty Tensor.</li>
             <li>The shape is [S, B, H].</li>
           </ul>
         </td>
         <td>Data type: same as x</td>
         <td>ND</td>
         <td>3</td>
-        <td>x</td>
+        <td>×</td>
       </tr>
       <tr>
         <td>workspaceSize</td>

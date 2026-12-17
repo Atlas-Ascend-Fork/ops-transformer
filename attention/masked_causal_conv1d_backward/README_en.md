@@ -47,7 +47,7 @@ English | [简体中文](./README.md)
     <thead>
       <tr>
         <th>Parameter Name</th>
-        <th>Input/Output</th>
+        <th>Input/Output/Attribute</th>
         <th>Description</th>
         <th>Data Type</th>
         <th>Data Format</th>
@@ -109,7 +109,7 @@ English | [简体中文](./README.md)
 - The operator input parameters and intermediate computation results do not exceed the value range of the corresponding running data type (float16/bfloat16).
 - The operator does not support inputs containing ±inf or nan.
 
-## Calling Example
+## Calling Instructions
 
   | Calling Method | Sample Code                                                     | Description                                                         |
   | --------- | ------------------------------------------------------------ | ------------------------------------------------------------ |
