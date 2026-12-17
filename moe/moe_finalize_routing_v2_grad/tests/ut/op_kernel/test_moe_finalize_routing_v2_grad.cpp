@@ -8,6 +8,7 @@
  * See LICENSE in the root of the software repository for the full text of the License.
  */
 
+#include <algorithm>
 #include <array>
 #include <vector>
 #include <iostream>
@@ -200,6 +201,51 @@ TEST_F(moe_finalize_routing_v2_grad_test, test_case_20001_001)
     AscendC::GmFree(workspace);
     AscendC::GmFree(tiling);
     free(path_);
+}
+
+TEST_F(moe_finalize_routing_v2_grad_test, drop_pad_with_bias_skips_dropped_route)
+{
+    constexpr int64_t hidden = 24;
+    std::array<float, 3 * hidden> gradY;
+    std::array<float, 2 * hidden> expandedX;
+    std::array<float, hidden> bias;
+    gradY.fill(1.0f);
+    expandedX.fill(2.0f);
+    bias.fill(1.0f);
+    std::array<int32_t, 3> expandedRowIdx = {0, -1, 1};
+    std::array<int32_t, 3> expertIdx = {0, 0, 0};
+    std::array<float, 3> scales = {0.5f, 0.5f, 0.5f};
+    std::array<float, 2 * hidden> gradExpandedX{};
+    auto* gradScales = reinterpret_cast<float*>(AscendC::GmAlloc(scales.size() * sizeof(float)));
+
+    // Keep all three routes on one core to check that the accumulator is reset between routes.
+    MoeFinalizeRoutingV2GradTilingData tiling{};
+    tiling.initOutNeedCoreNum = 1;
+    tiling.initOutEachCoreBatchNum = 2;
+    tiling.computeNeedCoreNum = 1;
+    tiling.computeEachCoreBatchNum = 3;
+    tiling.dropPadMode = 1;
+    tiling.topK = 1;
+    tiling.hidden = hidden;
+    tiling.expandedXDim0 = 2;
+
+    auto gm = [](auto& buffer) { return reinterpret_cast<uint8_t*>(buffer.data()); };
+    AscendC::SetKernelMode(KernelMode::AIV_MODE);
+    for (bool cutH : {false, true}) {
+        tiling.tilingKey = cutH ? 20002 : 20001;
+        tiling.hiddenPrePart = cutH ? 16 : hidden;
+        tiling.hiddenInnerLoops = cutH ? 1 : 0;
+        tiling.hiddenLastPart = cutH ? 8 : 0;
+        std::fill_n(gradScales, scales.size(), -1.0f);
+        ICPU_SET_TILING_KEY(tiling.tilingKey);
+        ICPU_RUN_KF(moe_finalize_routing_v2_grad, 1, gm(gradY), gm(expandedRowIdx), gm(expandedX), gm(scales),
+                    gm(expertIdx), gm(bias), gm(gradExpandedX), reinterpret_cast<uint8_t*>(gradScales), nullptr,
+                    reinterpret_cast<uint8_t*>(&tiling));
+        EXPECT_FLOAT_EQ(gradScales[0], 3.0f * hidden);
+        EXPECT_FLOAT_EQ(gradScales[1], 0.0f);
+        EXPECT_FLOAT_EQ(gradScales[2], 3.0f * hidden);
+    }
+    AscendC::GmFree(gradScales);
 }
 
 TEST_F(moe_finalize_routing_v2_grad_test, test_case_20002_001)

@@ -399,7 +399,8 @@ __aicore__ inline void MoeFinalizeRoutingV2GradBase<T1, T2>::ComputeWithBias(int
             Add(biasUb, biasUb, expandedXUb, innerLoopCopyNum);
             DoComputeOnlyWithBias(gradYUb, biasUb, innerLoopCopyNum);
         }
-    } else {
+    } else if (tilingData_->dropPadMode == 0) {
+        // Only rows truncated by activeNum can contribute bias alone. DropPad discards the entire route.
         if constexpr (IsSameType<T1, half>::value || IsSameType<T1, bfloat16_t>::value) {
             auto gradYUbF32 = gradYUb.template ReinterpretCast<float>();
             auto biasUbF32 = biasUb.template ReinterpretCast<float>();

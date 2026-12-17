@@ -24,5 +24,5 @@ set(moe_finalize_routing_v2_grad_tiling_files
 # param3：自定义编译选项，一般填写测试的一种典型数据类型组合，不需要则传入空字符串，例如："-DDTYPE_X=float"，多个使用空格分隔，例如："-DDTYPE_X=float -DDTYPE_Y=float"
 # param4：该算子依赖的所有tiling源码文件
 
-    AddOpTestCase(moe_finalize_routing_v2_grad "ascend910B1" "-DDTYPE_GRAD_Y=float -DDTYPE_EXPANDED_ROW_IDX=float"  "${moe_finalize_routing_v2_grad_tiling_files}")
+    AddOpTestCase(moe_finalize_routing_v2_grad "ascend910B1" "-DDTYPE_GRAD_Y=float -DDTYPE_EXPANDED_ROW_IDX=int32_t"  "${moe_finalize_routing_v2_grad_tiling_files}")
 endif()
