@@ -32,8 +32,8 @@
   当 $N_v>0$ 时，先计算历史残差的均方根归一化（Root Mean Square Normalization，RMSNorm）和注意力logit：
 
   $$
-  \widehat V_{t,n}=\operatorname{RMSNorm}(V_{t,n},\mathbf{1},\epsilon),\qquad
-  Z_{s,t,n}=\left\langle Q_s,\widehat V_{t,n}\right\rangle
+  P_{s,t,n}=\operatorname{FP32}\left(\sum_{d=0}^{D-1}Q_{s,d}V_{t,n,d}\right),\qquad
+  Z_{s,t,n}=\frac{P_{s,t,n}}{\sqrt{\frac{1}{D}\sum_{d=0}^{D-1}V_{t,n,d}^{2}+\epsilon}}
   $$
 
   再沿有效历史残差块维度计算在线Softmax状态：
