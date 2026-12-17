@@ -2024,6 +2024,7 @@ mc2:
       ut_cov_exclude:
         - mc2/mega_moe/op_graph
         - mc2/mega_moe/op_kernel
+        - mc2/mega_moe/torch_extension
       test:
         examples: False
         ut: True
