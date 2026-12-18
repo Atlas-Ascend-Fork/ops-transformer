@@ -99,8 +99,8 @@ _BATCH_MODE_BSND = 1
 _BATCH_MODE_TND = 2
 _KV_MODE_LINEAR = 0
 _KV_MODE_PA = 1
-_METADATA_STRIDE = 9
-_FD_METADATA_SIZE = 8
+_METADATA_STRIDE = checks._FA_WORDS
+_FD_METADATA_SIZE = checks._FD_WORDS
 _FD_PART_CAPACITY = 72
 # ORI and CMP round independently, so a row may need a 33rd group.
 _BATCH_CROSS_SLOTS = 33
@@ -162,8 +162,6 @@ _ScheduleMode = namedtuple("_ScheduleMode", "dense_kv use_metadata packed_hca")
 _QueryPacking = namedtuple("_QueryPacking", "merge_short_cmp whole_queries")
 _TileOptions = namedtuple(
     "_TileOptions", "striped_csa paired_stripes hca_cmp_rows cmp_tile_rows allow_head_pairs")
-_PagedCacheView = namedtuple(
-    "_PagedCacheView", "tensor page_size stride_rows table_width stride_elems vectorizable")
 _PageTile = namedtuple("_PageTile", "batch_idx kv_half_idx chunk valid_kv_length stream_kv_tile_idx")
 _SoftmaxTile = namedtuple("_SoftmaxTile", "active_query_idx kv_tile_idx scale is_first_tile is_full_kv_tile")
 _SoftmaxBounds = namedtuple("_SoftmaxBounds", "valid_tile_kv_rows active_heads block_start")
@@ -4732,40 +4730,18 @@ class SparseN64Scratch:
     fd_workspace_gm: torch.Tensor
 
 
-def _prepare_n64_pa_cache(query, kv, table, seqused, batch_count, name):
-    tensor, page_size, stride, width, stride_elems, vectorizable = _prepare_pa_kv(
-        query, kv, table, batch_count, seqused, name)
-    return SparseN64Cache(tensor, page_size * width, page_size, stride, width, stride_elems, vectorizable)
-
-
-def _prepare_n64_linear_cache(query, kv, layout, name):
-    checks._validate_sparse_kv(query, kv, layout.rank, layout.batch_count, name)
-    rows = kv.shape[1] if layout.rank == _BSND_RANK else kv.shape[0]
-    return SparseN64Cache(kv.reshape(-1, 1, _HEAD_DIM), rows)
-
-
-def _prepare_n64_storage(call, layout):
-    for indices in (call.ori_sparse_indices, call.cmp_sparse_indices):
-        if indices is not None:
-            checks._require(indices.shape[-1] < _INT32_LIMIT, "Sparse width exceeds the int32 ABI")
-    if call.pa_mode:
-        ori = _prepare_n64_pa_cache(
-            call.q, call.ori_kv, call.ori_block_table, call.seqused_ori_kv, layout.batch_count, "ORI KV")
-        if call.has_cmp:
-            cmp = _prepare_n64_pa_cache(
-                call.q, call.cmp_kv, call.cmp_block_table, call.seqused_cmp_kv, layout.batch_count, "CMP KV")
-        else:
-            checks._require(call.cmp_block_table is None, "CMP block table requires CMP KV")
-            cmp = SparseN64Cache(None, 0)
-    else:
-        checks._require(
-            call.ori_block_table is None and call.cmp_block_table is None, "Block tables require PA KV layout")
-        ori = _prepare_n64_linear_cache(call.q, call.ori_kv, layout, "ORI KV")
-        cmp = (
-            _prepare_n64_linear_cache(call.q, call.cmp_kv, layout, "CMP KV")
-            if call.has_cmp
-            else SparseN64Cache(None, 0))
-    return SparseN64Storage(ori, cmp, False)
+def _prepare_cache(kv, table):
+    """Materialize a view of an already validated linear or paged cache."""
+    if kv is None:
+        return SparseN64Cache(None, 0)
+    if table is None:
+        rows = kv.shape[1] if kv.ndim == _BSND_RANK else kv.shape[0]
+        return SparseN64Cache(kv.reshape(-1, 1, _HEAD_DIM), rows)
+    page, width, stride = kv.shape[1], table.shape[1], kv.stride(0)
+    elements = (kv.shape[0] - 1) * stride + page * _HEAD_DIM
+    return SparseN64Cache(
+        kv.as_strided((elements,), (1,)), page * width, page_size=page,
+        table_width=width, stride_elems=stride)
 
 
 def _reshape_optional_length(tensor):
@@ -4791,21 +4767,7 @@ def _get_available_core_counts(device):
         vectors if vectors > 0 else properties.vector_core_num)
 
 
-def _metadata_layout(cubes, vectors):
-    """Mirror GetSmlaBlockNum and GetSmlaMetadataSize for this MIX kernel."""
-    checks._require(cubes > 0 and vectors > 0, "Available Cube and vector counts must be positive")
-    vector_blocks = vectors if vectors < _VECTORS_PER_BLOCK else vectors // _VECTORS_PER_BLOCK
-    words = cubes * _METADATA_STRIDE + vectors * _FD_METADATA_SIZE
-    aligned_words = (words + _METADATA_ALIGNMENT - 1) // _METADATA_ALIGNMENT * _METADATA_ALIGNMENT
-    return min(cubes, vector_blocks), aligned_words
-
-
-def _prepare_n64_call_descriptors(call, layout, core_counts=None):
-    if core_counts is None:
-        core_counts = _get_available_core_counts(call.q.device)
-    cube_core_count, required_words = _metadata_layout(*core_counts)
-    checks._require(
-        call.metadata.numel() >= required_words, f"metadata requires at least {required_words} int32 elements")
+def _prepare_n64_call_descriptors(call, layout):
     query_row_count = call.q.numel() // (call.q.shape[-2] * _HEAD_DIM)
     ori_k = 1 if call.is_ori_dense else call.ori_sparse_indices.shape[-1]
     ori_sparse_indices_gm = (
@@ -4816,15 +4778,11 @@ def _prepare_n64_call_descriptors(call, layout, core_counts=None):
         None
         if call.cmp_sparse_indices is None
         else call.cmp_sparse_indices.reshape(query_row_count, 1, call.cmp_sparse_indices.shape[-1]))
-    lse_shape = (
-        (1, query_row_count, call.q.shape[-2])
-        if call.layout_q == "TND"
-        else (layout.batch_count, 1, layout.query_rows_per_batch, call.q.shape[-2]))
     return SparseN64Prepared(
         query=call.q.reshape(query_row_count, call.q.shape[-2], _HEAD_DIM), ori_indices=ori_sparse_indices_gm,
         cmp_indices=cmp_sparse_indices_gm, ori_topk_length=_reshape_optional_length(call.ori_topk_length),
         cmp_topk_length=_reshape_optional_length(call.cmp_topk_length),
-        lse_shape=lse_shape if call.return_softmax_lse else (0,), cube_core_count=cube_core_count)
+        lse_shape=layout.lse_shape, cube_core_count=layout.cube_core_count)
 
 
 def _prepare_n64_length_descriptors(call, prepared):
@@ -4869,15 +4827,11 @@ def _prepare_n64_scratch(call, prepared):
     cu_q = call.cu_seqlens_q if call.cu_seqlens_q is not None else empty_int32
     cu_ori_kv = call.cu_seqlens_ori_kv if call.cu_seqlens_ori_kv is not None else empty_int32
     cu_cmp_kv = call.cu_seqlens_cmp_kv if call.cu_seqlens_cmp_kv is not None else empty_int32
-    sinks_gm = (
-        call.sinks
-        if call.sinks is not None
-        else torch.empty(1, dtype=torch.float32, device=prepared.query.device))
     return SparseN64Scratch(
         ori_table=ori_table, cmp_table=cmp_table, ori_kv_byte_offsets_gm=ori_kv_byte_offsets_gm,
         cmp_kv_byte_offsets_gm=cmp_kv_byte_offsets_gm, cmp_residual_kv_gm=cmp_residual_kv_gm,
         metadata_tensor=call.metadata, seqused_q_gm=seqused_q_gm, cu_q=cu_q, cu_ori_kv=cu_ori_kv,
-        cu_cmp_kv=cu_cmp_kv, sinks_gm=sinks_gm,
+        cu_cmp_kv=cu_cmp_kv, sinks_gm=call.sinks,
         fd_workspace_gm=torch.empty(
             _fd_workspace_slots(call, prepared)
             * (prepared.query.shape[1] * _HEAD_DIM + (256 if prepared.query.shape[1] > 64 else 128)),
@@ -5020,34 +4974,15 @@ def _prepare_kernel_arguments(call, layout, storage, prepared, dense_fd=False):
     return arguments, outputs, specialization
 
 
-def _prepare_pa_kv(query, kv, block_table, batch_count, seqused, name):
-    """Validate the page geometry and expose the original storage with its physical stride."""
-    checks._require(isinstance(kv, torch.Tensor), f"{name} must be a Tensor")
-    checks._require(
-        kv.dtype == query.dtype and kv.device == query.device, f"{name} has an invalid dtype or device")
-    checks._require(
-        kv.ndim == _BSND_RANK and kv.shape[0] > 0 and kv.shape[1] > 0 and tuple(kv.shape[-2:]) == (1, _HEAD_DIM),
-        f"{name} PA shape must be [blocks, page_size, 1, {_HEAD_DIM}]")
-    checks._require(
-        kv.stride(-1) == 1 and kv.stride(-2) == _HEAD_DIM and kv.stride(1) == _HEAD_DIM,
-        f"{name} PA inner rows must be contiguous")
-    page_size = kv.shape[1]
-    checks._require(page_size <= 1024, f"{name} PA page size must be <= 1024")
-    page_stride_elements = kv.stride(0)
-    checks._require(
-        page_stride_elements >= page_size * _HEAD_DIM, f"{name} PA page stride is smaller than page size")
-    checks._validate_tensor(block_table, torch.int32, query.device, f"{name} block table")
-    checks._require(
-        block_table.ndim == 2 and block_table.shape[0] == batch_count and block_table.shape[1] > 0,
-        f"{name} block table must be INT32 [B, max_pages]")
-    checks._require(
-        block_table.shape[1] * page_size < _INT32_LIMIT, f"{name} PA logical capacity exceeds the int32 ABI")
-    if seqused is not None:
-        checks._validate_seqused_kv(seqused, batch_count, query, f"{name} seqused KV")
-    storage_elements = (kv.shape[0] - 1) * page_stride_elements + page_size * _HEAD_DIM
-    checks._require(storage_elements < 2**63, f"{name} PA storage exceeds int64 addressing")
-    buffer_storage = kv.as_strided((storage_elements,), (1,))
-    return _PagedCacheView(buffer_storage, page_size, 0, block_table.shape[1], page_stride_elements, True)
+def _report_tiling_error(q, error):
+    """Report from Python without compiling a diagnostic program or allocating device memory."""
+    if isinstance(q, torch.Tensor) and q.device.type == "npu":
+        try:
+            cbd.log.error_for_invalid_argument_with_reason("SparseFlashMla", error.name, error.reason)
+        except Exception as log_error:
+            # A missing runtime logger must not replace the original input error.
+            raise error from log_error
+    raise error
 
 
 def sparse_flash_mla(
@@ -5061,8 +4996,12 @@ def sparse_flash_mla(
 
     Metadata must describe the current stream's core allocation. A query with
     more than 64 heads uses paired blocks or two launches on a single block.
+    Ascend 960 requires FP32 sinks with one value per query head. Omitting
+    sinks or passing None raises TilingError before kernel dispatch.
     The returned LSE tensor is empty when return_softmax_lse is false.
     """
+    if not isinstance(q, torch.Tensor):
+        raise checks.TilingError("q", "Query must be a tensor")
     call = checks.SparseN64Call(
         q=q, ori_kv=ori_kv, cmp_kv=cmp_kv, ori_sparse_indices=ori_sparse_indices,
         cmp_sparse_indices=cmp_sparse_indices, ori_block_table=ori_block_table, cmp_block_table=cmp_block_table,
@@ -5072,15 +5011,22 @@ def sparse_flash_mla(
         sinks=sinks, metadata=metadata, softmax_scale=softmax_scale, cmp_ratio=cmp_ratio,
         ori_mask_mode=ori_mask_mode, cmp_mask_mode=cmp_mask_mode, ori_win_left=ori_win_left,
         ori_win_right=ori_win_right, layout_q=layout_q, layout_kv=layout_kv, topk_value_mode=topk_value_mode,
-        return_softmax_lse=return_softmax_lse, batch_consistency=torch.npu._get_deterministic_level() == 3)
+        return_softmax_lse=return_softmax_lse,
+        batch_consistency=q.device.type == "npu" and torch.npu._get_deterministic_level() == 3)
     counts = _core_counts if _core_counts is not None else _get_available_core_counts(q.device)
-    rank = checks._validate_n64_query(call)
-    checks._validate_n64_modes(call)
-    checks._validate_n64_sparse_selection(call, rank)
-    layout = checks._validate_n64_layout(call, rank)
-    checks._validate_n64_lengths(call, layout)
-    storage = _prepare_n64_storage(call, layout)
-    return _run_n64(call, layout, storage, counts)
+    try:
+        layout = checks.check_tiling(call, counts)
+    except checks.TilingError as error:
+        _report_tiling_error(q, error)
+    # Match ClampOriWinToInt32 after validating the original int64 attributes.
+    # Use the same values for host dispatch, workspace bounds and the kernel ABI.
+    if call.ori_win_left >= _INT32_LIMIT or call.ori_win_right >= _INT32_LIMIT:
+        call = dataclass_replace(
+            call, ori_win_left=min(call.ori_win_left, _INT32_LIMIT - 1),
+            ori_win_right=min(call.ori_win_right, _INT32_LIMIT - 1))
+    storage = SparseN64Storage(
+        _prepare_cache(call.ori_kv, call.ori_block_table), _prepare_cache(call.cmp_kv, call.cmp_block_table))
+    return _run_n64(call, layout, storage)
 
 
 def _can_stage_deterministic_groups(call, storage, blocks):
@@ -5127,9 +5073,9 @@ def _can_use_local_pa_cmp(call, prepared, storage, specialization, split_g):
         and storage.cmp.stride_elems * _F16_BYTES % _UB_VIEW_ALIGNMENT_BYTES == 0)
 
 
-def _run_n64(call, layout, storage, counts):
+def _run_n64(call, layout, storage):
     """Select native FD or whole-row ownership without materializing a replacement metadata tensor."""
-    prepared = _prepare_n64_call_descriptors(call, layout, counts)
+    prepared = _prepare_n64_call_descriptors(call, layout)
     split_g = prepared.query.shape[1] > _QUERY_HEAD_TILE_SIZE
     native_deterministic_fd = _can_stage_deterministic_groups(call, storage, prepared.cube_core_count)
     # Zero-scaled logits are equal. With sinks, only the first FD segment
