@@ -62,6 +62,7 @@ from moonep_layout import (
     MAX_E,
     MAX_R,
     REDUCE_BLK_DONE_OFF,
+    SCALE_ALIGN_BYTES,
     URMA_WQE_MERGE_K,
     _TABLE_RING,
     _TABLE_STRIDE,
@@ -111,11 +112,21 @@ from moonep_comm import (
 from moonep_reduce_grad import _MAX_GRAD_GROUPS, _VL
 from _moonep_errors import _moonep_error
 
-# 双平面配比表的 UB 镜像按 _MAX_EPN * 6 静态分配，限制 epn 上限。
-_MAX_EPN = MAX_E // 2
-
 # workspace 的 pull 控制区包含基址表、per-peer 落点槽和落点环，各 rank 偏移对称。
 _FOLD_UNROLL = 4
+# 配比表按 SCALE_ALIGN_BYTES 对齐；int32 一词 4 字节。
+_PLANE_ALIGN_WORDS = SCALE_ALIGN_BYTES // 4
+
+
+def _dualplane_plane_words(rank_size):
+    """双平面配比表 UB 容量（int32 词数，向上 _PLANE_ALIGN_WORDS 词对齐）。
+
+    每个 rank 至多持有 MAX_E // rank_size 个专家（E % rank_size == 0 且
+    E <= MAX_E 下 epn 的上界），每组每专家 2 个配比字。
+    """
+    plane = (MAX_E // int(rank_size)) * _MAX_GRAD_GROUPS * 2
+    align = _PLANE_ALIGN_WORDS
+    return (plane + align - 1) // align * align
 
 
 @kernel
@@ -141,6 +152,7 @@ class _UrmaReduceAccKernel:
     ):
         """初始化 URMA reduce kernel 的梯度布局、归并参数与传输配置。"""
         self._rank_size = int(rank_size)
+        self._plane_words = _dualplane_plane_words(self._rank_size)
         self._epn = int(epn)
         self._sizes = tuple(int(s) for s in sizes)
         self._elem_bytes = tuple(int(b) for b in elem_bytes)
@@ -421,7 +433,7 @@ class _UrmaReduceAccKernel:
                     ub_plane = Buffer(
                         MemLoc.UB,
                         dtypes.int32,
-                        make_layout((_MAX_EPN * _MAX_GRAD_GROUPS * 2,)),
+                        make_layout((self._plane_words,)),
                     )
                     ub_mesh_covered = Buffer(
                         MemLoc.UB,
@@ -3063,6 +3075,20 @@ def get_urma_program(spec):
                 "Use the default reduce settings, or reduce the EP group size",
             ),
         )
+    # 构造层容量绊线：配比表容量须覆盖实际 epn（E % R == 0 且 E <= MAX_E 下
+    # 不可达；公式被误改导致容量不足时在此拦截，而非编译通过后运行期越界）。
+    if transport == "CLOS_FULLMESH_DUALPLANE":
+        plane_words = _dualplane_plane_words(int(spec.rank_size))
+        need_words = int(spec.epn) * _MAX_GRAD_GROUPS * 2
+        if need_words > plane_words:
+            raise ValueError(
+                _moonep_error(
+                    f"the dualplane ratio table holds {plane_words} int32 words at "
+                    f"R={int(spec.rank_size)}, but E={int(spec.epn) * int(spec.rank_size)} "
+                    f"needs {need_words}",
+                    "Check the dualplane plane-table capacity against MAX_E and rank_size",
+                ),
+            )
     # copy_off/ring_off 经 gm_params 运行期传入，不计入缓存键；epn 保留在键中。
     key = spec._replace(copy_off=0, ring_off=0)
     with _UR_LOCK:

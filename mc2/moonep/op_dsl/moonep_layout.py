@@ -184,6 +184,7 @@ def _urma_ring_derive(
     rank_size: int,
     grad_16bit: bool,
     fold_staging_slots: int = URMA_FOLD_STAGING_SLOTS,
+    chunk_limit_cap: int | None = None,
 ) -> UrmaRingPlan:
     """派生 URMA 批路径 reduce 的 chunk 与落点环布局，不校验预算。"""
     widths = tuple(int(w) for w in widths)
@@ -200,6 +201,10 @@ def _urma_ring_derive(
     chunk_limit = fold_chunk_limit(
         rank_size, bool(grad_16bit), staging_slots=int(fold_staging_slots)
     )
+    if chunk_limit_cap is not None:
+        # 高 rank mesh 形态的静态 UB 减容入口：压缩 chunk 尺寸即同步收窄
+        # acc/seed/out/折叠暂存四张 UB 表（分片粒度变化不改变逐元素累加序）。
+        chunk_limit = min(chunk_limit, int(chunk_limit_cap))
     chunks = [pick_weight_chunk(w, chunk_limit) for w in widths]
     # 各组 chunk 数须被 K 整除才能合并发射；对齐下限内仍不满足时降为 K=1。
     wqe_merge_k = URMA_WQE_MERGE_K
@@ -275,9 +280,16 @@ def urma_reduce_ring_plan(
     fold_staging_slots: int = URMA_FOLD_STAGING_SLOTS,
     *,
     budget_bytes: int | None = None,
+    chunk_limit_cap: int | None = None,
 ) -> UrmaRingPlan:
     """派生 URMA reduce 落点环并校验预留预算，作为 host 侧唯一布局入口。"""
-    plan = _urma_ring_derive(widths, rank_size, grad_16bit, fold_staging_slots)
+    plan = _urma_ring_derive(
+        widths,
+        rank_size,
+        grad_16bit,
+        fold_staging_slots,
+        chunk_limit_cap=chunk_limit_cap,
+    )
     if budget_bytes is None:
         budget_bytes = urma_ring_budget(rank_size, 2 if grad_16bit else 4)
     if plan.ring_need > int(budget_bytes):

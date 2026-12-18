@@ -62,6 +62,87 @@ from reduce_grad_urma import get_urma_program  # noqa: E402
 
 _HEADER_BARRIER_CAP = 64
 
+# pair 线性表（pair 队列/覆盖账本/批状态）在 FULLMESH_ONLY 与
+# CLOS_FULLMESH_DUALPLANE 两种 pair 形态下都会分配，mesh 账本表为
+# 双平面独有；16 位梯度的 16K chunk 四表（acc/seed/out/折叠暂存）
+# 约 229 KB。16K 分片叠加 R 线性 pair/mesh 表后，静态 UB 在高
+# rank 段越过 256 KiB kernel 容量（mesh 账本表使双平面为最紧
+# 形态）。pair 形态高 rank 段把 chunk 压到 8192（与 fp32 既有
+# _URMA_CHUNK_UB_FP32 同款上限，同因预算）换取容量，收窄阈值 64
+# 位于越限点下方留余量。分片粒度变化不改变逐元素累加序与单写者
+# 归属，数值逐位不变。
+_PAIR_FORM_CHUNK_SPLIT_R = 64
+_PAIR_FORM_HI_R_CHUNK = 8192
+
+
+def _pair_form_chunk_limit_cap(rank_size, transport):
+    """pair 形态（FULLMESH_ONLY / CLOS_FULLMESH_DUALPLANE）高 rank 的
+    chunk 上限；其余形态返回 None 维持原布局。"""
+    if (
+        str(transport) in ("CLOS_FULLMESH_DUALPLANE", "FULLMESH_ONLY")
+        and int(rank_size) > _PAIR_FORM_CHUNK_SPLIT_R
+    ):
+        return _PAIR_FORM_HI_R_CHUNK
+    return None
+
+
+def _reduce_layout(
+    *,
+    epn,
+    widths,
+    scale_widths,
+    weight_bytes,
+    rank_size,
+    grad_bf16,
+    grad_fp16,
+    fold_staging_slots,
+    workspace_bytes,
+    blocks,
+    transport,
+):
+    """派生 pull 形态的落点环/分片/屏障布局（入口与测试共用的唯一真源）。
+
+    全键传参：位置形参中 grad_bf16/grad_fp16 相邻、多个同类型数字，
+    错位/插参不报编译错，布局会静默错；调用方一律按名传值。
+    pair 形态高 rank 的 chunk 收窄决策（_pair_form_chunk_limit_cap）在本函数
+    内部完成，调用方无从漏传；测试复用本函数即可与生产布局逐字段一致。
+    """
+    copy_off = grad_slot_off(
+        epn,
+        widths=widths,
+        scale_widths=scale_widths,
+        weight_bytes=weight_bytes,
+    )
+    ring_avail = int(workspace_bytes) - (HEAP_BASE + copy_off + _RING_HEAD_BYTES)
+    ring_plan = urma_reduce_ring_plan(
+        widths,
+        rank_size,
+        grad_bf16 or grad_fp16,
+        fold_staging_slots,
+        budget_bytes=ring_avail,
+        chunk_limit_cap=_pair_form_chunk_limit_cap(rank_size, transport),
+    )
+    chunks = ring_plan.chunks
+    wqe_merge_k = ring_plan.wqe_merge_k
+    blocks = min(int(blocks), ring_avail // ring_plan.ring_need)
+    # 头部屏障写者按 range_constexpr 展开，每块分管数超过 32 会耗尽 VEC buf_id。
+    per_writer = (rank_size - 1 + blocks - 1) // blocks
+    if per_writer > 32:
+        raise ValueError(
+            _moonep_error(
+                f"the EP group size is too large for the current merge "
+                f"configuration (only {blocks} workers remain, but each "
+                f"must cover {per_writer} ranks)",
+                "Reduce the EP group size, or unset MOONEP_REDUCE_LANDING_K",
+            ),
+        )
+    ring_off = copy_off + _RING_HEAD_BYTES
+    bounds_tpr = sum(
+        (int(widths[g]) + int(chunks[g]) - 1) // int(chunks[g])
+        for g in range(len(widths))
+    )
+    return copy_off, ring_plan, chunks, wqe_merge_k, blocks, ring_off, bounds_tpr
+
 
 def _acc_depth(rank_size):
     """返回 reduce 流水环的槽深。"""
@@ -396,40 +477,26 @@ def reduce_grad(
             bounds_tpr,
         ) = layout_cache[1]
     else:
-        copy_off = grad_slot_off(
-            epn,
+        (
+            copy_off,
+            ring_plan,
+            chunks,
+            wqe_merge_k,
+            blocks,
+            ring_off,
+            bounds_tpr,
+        ) = _reduce_layout(
+            epn=epn,
             widths=widths,
             scale_widths=scale_widths,
             weight_bytes=weight_bytes,
-        )
-        ring_avail = int(context.workspace_bytes) - (
-            HEAP_BASE + copy_off + _RING_HEAD_BYTES
-        )
-        ring_plan = urma_reduce_ring_plan(
-            widths,
-            rank_size,
-            grad_bf16 or grad_fp16,
-            fold_staging_slots,
-            budget_bytes=ring_avail,
-        )
-        chunks = ring_plan.chunks
-        wqe_merge_k = ring_plan.wqe_merge_k
-        blocks = min(blocks, ring_avail // ring_plan.ring_need)
-        # 头部屏障写者按 range_constexpr 展开，每块分管数超过 32 会耗尽 VEC buf_id。
-        per_writer = (rank_size - 1 + blocks - 1) // blocks
-        if per_writer > 32:
-            raise ValueError(
-                _moonep_error(
-                    f"the EP group size is too large for the current merge "
-                    f"configuration (only {blocks} workers remain, but each "
-                    f"must cover {per_writer} ranks)",
-                    "Reduce the EP group size, or unset MOONEP_REDUCE_LANDING_K",
-                ),
-            )
-        ring_off = copy_off + _RING_HEAD_BYTES
-        bounds_tpr = sum(
-            (int(widths[g]) + int(chunks[g]) - 1) // int(chunks[g])
-            for g in range(len(widths))
+            rank_size=rank_size,
+            grad_bf16=grad_bf16,
+            grad_fp16=grad_fp16,
+            fold_staging_slots=fold_staging_slots,
+            workspace_bytes=int(context.workspace_bytes),
+            blocks=blocks,
+            transport=transport,
         )
         context._pull_layout_cache = (
             layout_key,
