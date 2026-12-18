@@ -58,7 +58,7 @@ struct TileTask {
     uint64_t kbase;
     uint64_t kvHead;
     uint32_t selected;
-    uint32_t sparseRows;
+    uint32_t sparseRows; // 显式稀疏块覆盖的行数，其余选中行属于隐式尾块。
     uint32_t querySlot;
 
     // Round to whole vectors for softmax. GM slots retain their maximum capacity.

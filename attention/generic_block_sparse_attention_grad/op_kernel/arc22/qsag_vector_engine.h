@@ -448,12 +448,8 @@ private:
     __aicore__ inline uint64_t ResolveRun(const QsagParams& params, const TileTask& task, uint32_t indexSlot,
                                           uint32_t position, uint32_t& run)
     {
-        if constexpr (deterministic) {
-            if (position >= task.sparseRows) {
-                return task.tailStart + (position - task.sparseRows);
-            }
-        } else if (task.sparseRows == 0) {
-            return task.tailStart + position;
+        if (position >= task.sparseRows) {
+            return task.tailStart + (position - task.sparseRows);
         }
         const uint32_t offset = BlockOffset(params, position);
         run = Min(run, params.blockSize - offset);

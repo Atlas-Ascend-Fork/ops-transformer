@@ -104,11 +104,8 @@ public:
                 }
                 const uint64_t quota = static_cast<uint64_t>(count);
                 const uint64_t sparseBase = patternRow * tiling->topK;
-                // Ordinary mode uses a separate tail tile. Deterministic mode packs the tail
-                // with the sparse blocks. In both modes only the last tile can contain the tail.
-                const uint64_t blocks = quota + (deterministic && tailLength != 0);
-                const uint64_t packedTiles = (blocks + blocksPerTile - 1) / blocksPerTile;
-                const uint64_t tileCount = packedTiles + (!deterministic && tailLength != 0);
+                // 尾块占用一个块位，在 filteredIndices 中没有对应索引。
+                const uint64_t tileCount = (quota + (tailLength != 0) + blocksPerTile - 1) / blocksPerTile;
                 const uint64_t head = kvHead * tiling->qGroup;
 #ifndef __DAV_C220_CUBE__
                 if (context_.params.queryBufferSlots != SLOT_COUNT) {
@@ -119,11 +116,9 @@ public:
                 const uint64_t pipelineStart = context_.params.queryBufferSlots == SLOT_COUNT ? 0 : firstTask;
                 for (uint64_t tile = 0; tile < tileCount; ++tile) {
                     const uint64_t first = tile * blocksPerTile;
-                    const bool separateTail = tile == packedTiles;
-                    const uint32_t entries = separateTail ? 0 : Min(blocksPerTile, quota - first);
+                    const uint32_t entries = Min(blocksPerTile, quota - first);
                     const uint32_t sparseRows = entries * context_.params.blockSize;
-                    const bool appendTail = deterministic ? tile + 1 == tileCount : separateTail;
-                    const uint32_t selected = sparseRows + (appendTail ? tailLength : 0);
+                    const uint32_t selected = sparseRows + (tile + 1 == tileCount ? tailLength : 0);
                     // Gather/Scatter load the tile indices once into UB; avoid
                     // serial GM scalar scans on the AIC and both AIVs here.
                     auto& current = tasks[nextTask % PIPELINE_STAGES];
