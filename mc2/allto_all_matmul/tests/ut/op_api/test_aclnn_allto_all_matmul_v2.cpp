@@ -1633,3 +1633,100 @@ TEST_F(TestAclnnAlltoAllMatmulV2A6Pr, LaunchCcuCommMode)
     char workspace[64] = {};
     (void)aclnnAlltoAllMatmulV2(workspace, sizeof(workspace), nullptr, nullptr);
 }
+
+static void RunAlltoAllMatmulV2SlicedX2Rejected(::NpuArch npuArch)
+{
+    op::ScopedPlatformNpuArch archScope(npuArch);
+    TensorDesc x1 = TensorDesc({256, 64}, ACL_FLOAT16, ACL_FORMAT_ND);
+    TensorDesc x2 = TensorDesc({128, 128}, ACL_FLOAT16, ACL_FORMAT_ND, {256, 2}, 0, {128, 256});
+    TensorDesc bias = TensorDesc({128}, ACL_FLOAT16, ACL_FORMAT_ND);
+    TensorDesc output = TensorDesc({128, 128}, ACL_FLOAT16, ACL_FORMAT_ND);
+    int64_t axes[2] = {-2, -1};
+    aclIntArray* alltoAllAxes = aclCreateIntArray(axes, 2);
+    uint64_t workspaceSize = 0;
+    aclOpExecutor* executor = nullptr;
+    auto ut = OP_API_UT(aclnnAlltoAllMatmulV2,
+                        INPUT(x1, x2, bias, alltoAllAxes, "ut_test_allto_all_matmul", "ai_cpu", false, false),
+                        OUTPUT(output, nullptr));
+    EXPECT_EQ(ut.TestGetWorkspaceSizeWithNNopbaseInner(&workspaceSize, executor), ACLNN_ERR_PARAM_INVALID);
+}
+
+TEST_F(TestAclnnAlltoAllMatmulV2, NonContiguousSlicedX2Rejected)
+{
+    RunAlltoAllMatmulV2SlicedX2Rejected(Ops::Base::DAV_3510);
+}
+
+TEST_F(TestAclnnAlltoAllMatmulV2, NonContiguousSlicedX2Rejected960Dt)
+{
+    RunAlltoAllMatmulV2SlicedX2Rejected(Ops::Base::DAV_9201);
+}
+
+TEST_F(TestAclnnAlltoAllMatmulV2, NonContiguousSlicedX2Rejected960Pr)
+{
+    RunAlltoAllMatmulV2SlicedX2Rejected(Ops::Base::DAV_9202);
+}
+
+TEST_F(TestAclnnAlltoAllMatmulV2, TransposedViewX2Accepted)
+{
+    op::ScopedPlatformNpuArch archScope(Ops::Base::DAV_3510);
+    TensorDesc x1 = TensorDesc({256, 64}, ACL_FLOAT16, ACL_FORMAT_ND);
+    // w: [32,128] 连续，x2 = w.t() -> view [128,32]、strides {1,128}
+    TensorDesc x2 = TensorDesc({128, 32}, ACL_FLOAT16, ACL_FORMAT_ND, {1, 128}, 0, {32, 128});
+    TensorDesc bias = TensorDesc({32}, ACL_FLOAT16, ACL_FORMAT_ND);
+    TensorDesc output = TensorDesc({128, 32}, ACL_FLOAT16, ACL_FORMAT_ND);
+    int64_t axes[2] = {-2, -1};
+    aclIntArray* alltoAllAxes = aclCreateIntArray(axes, 2);
+    uint64_t workspaceSize = 0;
+    aclOpExecutor* executor = nullptr;
+    auto ut = OP_API_UT(aclnnAlltoAllMatmulV2,
+                        INPUT(x1, x2, bias, alltoAllAxes, "ut_test_allto_all_matmul", "ai_cpu", false, false),
+                        OUTPUT(output, nullptr));
+    EXPECT_NE(ut.TestGetWorkspaceSizeWithNNopbaseInner(&workspaceSize, executor), ACLNN_ERR_PARAM_INVALID);
+}
+
+static void RunAlltoAllMatmulV2EmptyX1SlicedX2Accepted(::NpuArch npuArch)
+{
+    op::ScopedPlatformNpuArch archScope(npuArch);
+    TensorDesc x1Desc = TensorDesc({0, 64}, ACL_BF16, ACL_FORMAT_ND);
+    TensorDesc x2Desc = TensorDesc({128, 128}, ACL_BF16, ACL_FORMAT_ND, {256, 2}, 0, {128, 256});
+    TensorDesc biasDesc = TensorDesc({128}, ACL_BF16, ACL_FORMAT_ND);
+    TensorDesc outputDesc = TensorDesc({0, 128}, ACL_BF16, ACL_FORMAT_ND);
+    int64_t axesData[2] = {-2, -1};
+    aclIntArray* alltoAllAxes = aclCreateIntArray(axesData, 2);
+    aclTensor* x1 = DescToAclContainer(x1Desc);
+    aclTensor* x2 = DescToAclContainer(x2Desc);
+    aclTensor* bias = DescToAclContainer(biasDesc);
+    aclTensor* output = DescToAclContainer(outputDesc);
+    uint64_t workspaceSize = 0;
+    aclOpExecutor* executor = nullptr;
+    aclnnStatus aclRet =
+        aclnnAlltoAllMatmulV2GetWorkspaceSize(x1, x2, bias, alltoAllAxes, "ut_test_allto_all_matmul", "ai_cpu", false,
+                                              false, output, nullptr, &workspaceSize, &executor);
+    EXPECT_EQ(aclRet, ACLNN_SUCCESS);
+    EXPECT_EQ(workspaceSize, 0U);
+    EXPECT_NE(executor, nullptr);
+    if (executor != nullptr) {
+        EXPECT_EQ(aclnnAlltoAllMatmulV2(nullptr, workspaceSize, executor, nullptr), ACLNN_SUCCESS);
+    }
+    delete executor;
+    Release(x1);
+    Release(x2);
+    Release(bias);
+    Release(output);
+    aclDestroyIntArray(alltoAllAxes);
+}
+
+TEST_F(TestAclnnAlltoAllMatmulV2, EmptyX1WithSlicedX2Accepted)
+{
+    RunAlltoAllMatmulV2EmptyX1SlicedX2Accepted(Ops::Base::DAV_3510);
+}
+
+TEST_F(TestAclnnAlltoAllMatmulV2, EmptyX1WithSlicedX2Accepted960Dt)
+{
+    RunAlltoAllMatmulV2EmptyX1SlicedX2Accepted(Ops::Base::DAV_9201);
+}
+
+TEST_F(TestAclnnAlltoAllMatmulV2, EmptyX1WithSlicedX2Accepted960Pr)
+{
+    RunAlltoAllMatmulV2EmptyX1SlicedX2Accepted(Ops::Base::DAV_9202);
+}

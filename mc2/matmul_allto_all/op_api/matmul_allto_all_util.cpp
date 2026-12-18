@@ -331,6 +331,9 @@ aclnnStatus HandleNonContiguousX2(const char* opName, const aclTensor* x2, bool 
                     "After processing, transX2 dim0 is %ld, and dim1 is %ld.",
                     x2->GetViewShape().GetDim(0), x2->GetViewShape().GetDim(1), transX2->GetViewShape().GetDim(0),
                     transX2->GetViewShape().GetDim(1));
+        } else if (!IsContiguousIgnoreSingletonDim(x2)) {
+            OP_LOGE_FOR_INVALID_VALUE(opName, "x2", "non-contiguous", "contiguous when not transposed");
+            return ACLNN_ERR_PARAM_INVALID;
         }
     } else if (!MC2Aclnn::IsTensorContiguous(x2)) {
         OP_LOGE_FOR_INVALID_VALUE(opName, "x2", "non-contiguous", "contiguous");
@@ -339,9 +342,8 @@ aclnnStatus HandleNonContiguousX2(const char* opName, const aclTensor* x2, bool 
     return ACLNN_SUCCESS;
 }
 
-// 检查tensor是否连续：跳过长度为1的轴（其stride无关紧要，如[1,16]的dim0可为1或16），
-// 仅用于x1/output/bias的连续性校验；x2的非连续处理仍走HandleNonContiguousX2
-static bool IsContiguousIgnoreSingletonDim(const aclTensor* tensor)
+// 检查tensor是否连续：跳过长度为1的轴（其stride无关紧要，如[1,16]的dim0可为1或16）
+bool IsContiguousIgnoreSingletonDim(const aclTensor* tensor)
 {
     if (tensor == nullptr) {
         return false;

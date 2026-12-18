@@ -359,7 +359,7 @@ aclnnStatus aclnnMatmulAlltoAllV2(
   - <term>Atlas A3系列产品</term>：不支持任何非连续Tensor。
   <!-- end id19 -->
   <!-- npu="950" id20 -->
-  - <term>Ascend 950PR&950DT系列产品</term>：仅支持x2为非连续Tensor，其它非连续Tensor均不支持。
+  - <term>Ascend 950PR&950DT系列产品</term>：仅支持x2以最后两维转置视图形式传入的非连续tensor（如x2.t()），其它非连续tensor（含x2的其它非连续形态）均不支持。
   <!-- end id20 -->
 
 * x1、x2计算输入的数据类型要和output计算输出的数据类型一致，传入的x1、x2与output均不为空指针。

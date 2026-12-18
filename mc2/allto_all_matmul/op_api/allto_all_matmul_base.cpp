@@ -296,6 +296,7 @@ extern "C" aclnnStatus aclnnAlltoAllMatmulBaseGetWorkspaceSize(
     aclnnStatus checkX2Ret = CheckX2Valid("allto_all_matmul", x2);
     CHECK_RET(checkX2Ret == ACLNN_SUCCESS, checkX2Ret); // 先检查x2是否合法，避免非法操作
     auto transX2 = x2;                                  // 复制一个x2
+    const bool isEmptyX1 = x1 != nullptr && x1->GetViewShape().GetDim(0) == 0;
     if (GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_3510 ||
         GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_9201 ||
         GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_9202) { // 只有当非连续时，才会涉及到转连续等情况
@@ -314,6 +315,10 @@ extern "C" aclnnStatus aclnnAlltoAllMatmulBaseGetWorkspaceSize(
                     "After processing, transX2 dim0 is %ld, and dim1 is %ld.",
                     x2->GetViewShape().GetDim(0), x2->GetViewShape().GetDim(1), transX2->GetViewShape().GetDim(0),
                     transX2->GetViewShape().GetDim(1));
+        } else if (!isEmptyX1 && !IsContiguousIgnoreSingletonDim(x2)) {
+            OP_LOGE_FOR_INVALID_VALUE_WITH_REASON("aclnnAlltoAllMatmul", "x2", "non-contiguous",
+                                                  "The value of x2 must be contiguous when not transposed.");
+            return ACLNN_ERR_PARAM_INVALID;
         }
     } else {
         // 对于 A2 和 A3，非连续则报错

@@ -130,6 +130,9 @@ aclnnStatus CheckContiguousInputOutput(const char* opName, const aclTensor* x1, 
 
 // 校验单个tensor必须连续（跳过长度为1的轴）；tensor为nullptr（可选参数未传入）时通过
 aclnnStatus CheckTensorContiguous(const char* opName, const char* tensorName, const aclTensor* tensor);
+
+// 校验tensor是否连续（跳过长度为1的轴，其stride不影响内存布局）
+bool IsContiguousIgnoreSingletonDim(const aclTensor* tensor);
 } // namespace matmul_allto_all_check
 
 #endif // CHECKER_H

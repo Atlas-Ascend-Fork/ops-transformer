@@ -347,7 +347,7 @@ aclnnStatus aclnnMatmulAlltoAllV2(
   - <term>Atlas A3 products</term>: Non-contiguous tensors are not supported.
   <!-- end id17 -->
   <!-- npu="950" id18 -->
-  - <term>Ascend 950PR&950DT products</term>: Only x2 is supported as a non-contiguous tensor. Other non-contiguous tensors are not supported.
+  - <term>Ascend 950PR&950DT products</term>: Only x2 passed as a non-contiguous tensor in the form of a last-two-dimension transposed view (e.g., x2.t()) is supported, and other non-contiguous tensors (including other non-contiguous forms of x2) are not supported.
   <!-- end id18 -->
 
 - The data types of the x1 and x2 compute inputs must be consistent with the data type of the output compute output. The x1, x2, and output passed in must not be null pointers.

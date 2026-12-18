@@ -454,7 +454,7 @@ aclnnStatus aclnnQuantMatmulAlltoAll(
   - <term>Atlas A2 products</term>: No non-contiguous tensors are supported.
   <!-- end id11 -->
   <!-- npu="950" id12 -->
-  - <term>Ascend 950PR&950DT products</term>: Only x2 is supported as a non-contiguous tensor. Other non-contiguous tensors are not supported.
+  - <term>Ascend 950PR&950DT products</term>: Only x2 passed as a non-contiguous tensor in the form of a last-two-dimension transposed view (e.g., x2.t()) is supported, and other non-contiguous tensors (including other non-contiguous forms of x2) are not supported.
   <!-- end id12 -->
 
 - The input x1, x2, x1Scale, x2Scale, and output must not be null pointers, and

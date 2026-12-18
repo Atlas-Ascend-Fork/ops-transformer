@@ -706,6 +706,10 @@ extern "C" aclnnStatus aclnnAlltoAllQuantMatmulBaseGetWorkspaceSize(
                     "After processing, transX2 dim0 is %ld, and dim1 is %ld.",
                     x2->GetViewShape().GetDim(0), x2->GetViewShape().GetDim(1), transX2->GetViewShape().GetDim(0),
                     transX2->GetViewShape().GetDim(1));
+        } else if (!IsContiguousIgnoreSingletonDim(x2)) {
+            OP_LOGE_FOR_INVALID_VALUE_WITH_REASON("aclnnAlltoAllQuantMatmul", "x2", "non-contiguous",
+                                                  "The value of x2 must be contiguous when not transposed.");
+            return ACLNN_ERR_PARAM_INVALID;
         }
     } else {
         // 对于 A2，非连续则报错

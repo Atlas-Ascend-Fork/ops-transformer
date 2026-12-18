@@ -5855,3 +5855,59 @@ TEST_F(TestAclnnQuantMatmulAllToAllV2HIF4Pr, HIF4Quant_v2_cases_960pr_params)
     }
 }
 #endif // ENABLE_MATMUL_ALLTO_ALL_DT_HIFLOAT4
+
+static void RunQuantMatmulAlltoAllV2SlicedX2Rejected(::NpuArch npuArch)
+{
+    op::ScopedPlatformNpuArch archScope(npuArch);
+    TensorDesc x1 = TensorDesc({256, 128}, ACL_FLOAT8_E4M3FN, ACL_FORMAT_ND);
+    TensorDesc x2 = TensorDesc({128, 128}, ACL_FLOAT8_E4M3FN, ACL_FORMAT_ND, {256, 2}, 0, {128, 256});
+    TensorDesc bias = TensorDesc({128}, ACL_FLOAT, ACL_FORMAT_ND);
+    TensorDesc x1Scale = TensorDesc({256}, ACL_FLOAT, ACL_FORMAT_ND);
+    TensorDesc x2Scale = TensorDesc({128}, ACL_FLOAT, ACL_FORMAT_ND);
+    TensorDesc output = TensorDesc({512, 64}, ACL_BF16, ACL_FORMAT_ND);
+    int64_t axes[2] = {-1, -2};
+    aclIntArray* alltoAllAxes = aclCreateIntArray(axes, 2);
+    uint64_t workspaceSize = 0;
+    aclOpExecutor* executor = nullptr;
+    auto ut = OP_API_UT(aclnnQuantMatmulAlltoAllV2,
+                        INPUT(x1, x2, bias, x1Scale, x2Scale, nullptr, nullptr, nullptr, alltoAllAxes,
+                              "ut_test_quant_matmul_allto_all", "ai_cpu", 3, 2, 0, -1, 0, false, false),
+                        OUTPUT(output));
+    EXPECT_EQ(ut.TestGetWorkspaceSizeWithNNopbaseInner(&workspaceSize, executor), ACLNN_ERR_PARAM_INVALID);
+}
+
+TEST_F(TestAclnnQuantMatmulAlltoAllV2, NonContiguousSlicedX2Rejected)
+{
+    RunQuantMatmulAlltoAllV2SlicedX2Rejected(Ops::Base::DAV_3510);
+}
+
+TEST_F(TestAclnnQuantMatmulAlltoAllV2, NonContiguousSlicedX2Rejected960Dt)
+{
+    RunQuantMatmulAlltoAllV2SlicedX2Rejected(Ops::Base::DAV_9201);
+}
+
+TEST_F(TestAclnnQuantMatmulAlltoAllV2, NonContiguousSlicedX2Rejected960Pr)
+{
+    RunQuantMatmulAlltoAllV2SlicedX2Rejected(Ops::Base::DAV_9202);
+}
+
+TEST_F(TestAclnnQuantMatmulAlltoAllV2, TransposedViewX2Accepted)
+{
+    op::ScopedPlatformNpuArch archScope(Ops::Base::DAV_3510);
+    TensorDesc x1 = TensorDesc({256, 128}, ACL_FLOAT8_E4M3FN, ACL_FORMAT_ND);
+    // w: [128,128] 连续，x2 = w.t() -> view [128,128]、strides {1,128}
+    TensorDesc x2 = TensorDesc({128, 128}, ACL_FLOAT8_E4M3FN, ACL_FORMAT_ND, {1, 128}, 0, {128, 128});
+    TensorDesc bias = TensorDesc({128}, ACL_FLOAT, ACL_FORMAT_ND);
+    TensorDesc x1Scale = TensorDesc({256}, ACL_FLOAT, ACL_FORMAT_ND);
+    TensorDesc x2Scale = TensorDesc({128}, ACL_FLOAT, ACL_FORMAT_ND);
+    TensorDesc output = TensorDesc({512, 64}, ACL_BF16, ACL_FORMAT_ND);
+    int64_t axes[2] = {-1, -2};
+    aclIntArray* alltoAllAxes = aclCreateIntArray(axes, 2);
+    uint64_t workspaceSize = 0;
+    aclOpExecutor* executor = nullptr;
+    auto ut = OP_API_UT(aclnnQuantMatmulAlltoAllV2,
+                        INPUT(x1, x2, bias, x1Scale, x2Scale, nullptr, nullptr, nullptr, alltoAllAxes,
+                              "ut_test_quant_matmul_allto_all", "ai_cpu", 3, 2, 0, -1, 0, false, false),
+                        OUTPUT(output));
+    EXPECT_NE(ut.TestGetWorkspaceSizeWithNNopbaseInner(&workspaceSize, executor), ACLNN_ERR_PARAM_INVALID);
+}

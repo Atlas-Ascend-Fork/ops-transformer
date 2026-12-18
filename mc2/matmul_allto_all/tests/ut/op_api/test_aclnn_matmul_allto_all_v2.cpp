@@ -1515,3 +1515,50 @@ TEST_F(TestAclnnMatmulAlltoAllV2, NonContiguousOutputRejectedA3)
 {
     RunNonContiguousRejectCase("ai_cpu", op::SocVersion::ASCEND910_93);
 }
+
+static void RunMatmulAlltoAllV2EmptyX1SlicedX2Accepted(::NpuArch npuArch)
+{
+    op::ScopedPlatformNpuArch archScope(npuArch);
+    TensorDesc x1Desc = TensorDesc({0, 128}, ACL_BF16, ACL_FORMAT_ND);
+    TensorDesc x2Desc = TensorDesc({128, 128}, ACL_BF16, ACL_FORMAT_ND, {256, 2}, 0, {128, 256});
+    TensorDesc biasDesc = TensorDesc({128}, ACL_BF16, ACL_FORMAT_ND);
+    TensorDesc outputDesc = TensorDesc({0, 128}, ACL_BF16, ACL_FORMAT_ND);
+    int64_t axesData[2] = {-1, -2};
+    aclIntArray* alltoAllAxes = aclCreateIntArray(axesData, 2);
+    aclTensor* x1 = DescToAclContainer(x1Desc);
+    aclTensor* x2 = DescToAclContainer(x2Desc);
+    aclTensor* bias = DescToAclContainer(biasDesc);
+    aclTensor* output = DescToAclContainer(outputDesc);
+    uint64_t workspaceSize = 0;
+    aclOpExecutor* executor = nullptr;
+    aclnnStatus aclRet =
+        aclnnMatmulAlltoAllV2GetWorkspaceSize(x1, x2, bias, alltoAllAxes, "ut_test_matmul_allto_all", "ai_cpu", false,
+                                              false, output, &workspaceSize, &executor);
+    EXPECT_EQ(aclRet, ACLNN_SUCCESS);
+    EXPECT_EQ(workspaceSize, 0U);
+    EXPECT_NE(executor, nullptr);
+    if (executor != nullptr) {
+        EXPECT_EQ(aclnnMatmulAlltoAllV2(nullptr, workspaceSize, executor, nullptr), ACLNN_SUCCESS);
+    }
+    delete executor;
+    Release(x1);
+    Release(x2);
+    Release(bias);
+    Release(output);
+    aclDestroyIntArray(alltoAllAxes);
+}
+
+TEST_F(TestAclnnMatmulAlltoAllV2, EmptyX1WithSlicedX2Accepted)
+{
+    RunMatmulAlltoAllV2EmptyX1SlicedX2Accepted(Ops::Base::DAV_3510);
+}
+
+TEST_F(TestAclnnMatmulAlltoAllV2, EmptyX1WithSlicedX2Accepted960Dt)
+{
+    RunMatmulAlltoAllV2EmptyX1SlicedX2Accepted(Ops::Base::DAV_9201);
+}
+
+TEST_F(TestAclnnMatmulAlltoAllV2, EmptyX1WithSlicedX2Accepted960Pr)
+{
+    RunMatmulAlltoAllV2EmptyX1SlicedX2Accepted(Ops::Base::DAV_9202);
+}

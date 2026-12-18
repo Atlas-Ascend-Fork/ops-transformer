@@ -318,9 +318,13 @@ aclnnStatus aclnnMatmulAlltoAllBaseGetWorkspaceSize(const aclTensor* x1, const a
     const bool isDavidArch = GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_3510 ||
                              GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_9201 ||
                              GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_9202;
-    aclnnStatus x2Ret = matmul_allto_all_check::HandleNonContiguousX2("aclnnMatmulAlltoAllBaseGetWorkspaceSize", x2,
-                                                                      isDavidArch, transposeX2, transX2);
-    CHECK_RET(x2Ret == ACLNN_SUCCESS, x2Ret);
+    const bool isEmptyX1 = x1 != nullptr && x1->GetViewShape().GetDim(0) == 0;
+    const bool skipX2ContiguityCheck = isDavidArch && isEmptyX1 && !matmul_allto_all_check::IsTransposeLastTwoDims(x2);
+    if (!skipX2ContiguityCheck) {
+        aclnnStatus x2Ret = matmul_allto_all_check::HandleNonContiguousX2("aclnnMatmulAlltoAllBaseGetWorkspaceSize", x2,
+                                                                          isDavidArch, transposeX2, transX2);
+        CHECK_RET(x2Ret == ACLNN_SUCCESS, x2Ret);
+    }
     aclnnStatus retParam = CheckAndHandleParams(x1, transX2, biasOptional, alltoAllAxesOptional, group, commMode,
                                                 transposeX1, transposeX2, output);
     CHECK_RET(retParam == ACLNN_SUCCESS, retParam);
