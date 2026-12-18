@@ -50,15 +50,11 @@ endif()
 install(DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/../op_kernel/arch35_92
         DESTINATION ${IMPL_INSTALL_DIR}/ascendc/mega_moe/op_kernel)
 
-# Torch 复用算子包中的纯布局头，不再单独维护 CCL 容量公式。
 if (BUILD_OPEN_PROJECT OR ENABLE_BUILT_IN)
     set(MEGA_MOE_LAYOUT_INC_INSTALL_DIR ${ACLNN_INC_INSTALL_DIR})
 else()
     set(MEGA_MOE_LAYOUT_INC_INSTALL_DIR ${ACLNN_INC_INSTALL_DIR}/aclnnop)
 endif()
-install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/../op_kernel/arch35_92/common/mega_moe_gm_layout.h
-        ${CMAKE_CURRENT_SOURCE_DIR}/../op_kernel/arch92/common/mega_moe_layout_arch92.h
-        DESTINATION ${MEGA_MOE_LAYOUT_INC_INSTALL_DIR})
 
 # Share A2/A3 batch shape selection with the Torch capacity query.
 install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/../op_kernel/arch22/mega_moe_tiling_a2a3.h

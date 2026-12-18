@@ -206,6 +206,34 @@ def _collect_op(op_cat, op_dir, op_te_dir, exported=True):
                     (os.path.join("csrc", op_cat, cpp), os.path.join(csrc_dir, cpp))
                 )
 
+    if (op_cat, op_dir) == ("mc2", "mega_moe"):
+        # MegaMoE Torch 建窗直接使用与 Host/Kernel 同源的布局头，随 wheel 内部打包
+        op_root = os.path.dirname(op_te_dir)
+        _op_cpp_files.extend(
+            (
+                (
+                    os.path.join("common", "mega_moe", "mega_moe_gm_layout.h"),
+                    os.path.join(
+                        op_root,
+                        "op_kernel",
+                        "arch35_92",
+                        "common",
+                        "mega_moe_gm_layout.h",
+                    ),
+                ),
+                (
+                    os.path.join("common", "mega_moe", "mega_moe_layout_arch92.h"),
+                    os.path.join(
+                        op_root,
+                        "op_kernel",
+                        "arch92",
+                        "common",
+                        "mega_moe_layout_arch92.h",
+                    ),
+                ),
+            )
+        )
+
 
 # 第一遍：登记全部候选算子位置（依赖闭包解析需要全量目录表）
 for cat in sorted(os.listdir(OPS_TRANSFORMER_ROOT)):

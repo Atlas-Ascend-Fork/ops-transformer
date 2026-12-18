@@ -22,8 +22,8 @@
 #else
 #include "../../op_kernel/arch22/mega_moe_tiling_a2a3.h"
 #endif
-#if __has_include("aclnnop/mega_moe_layout_arch92.h")
-#include "aclnnop/mega_moe_layout_arch92.h"
+#if __has_include("mega_moe/mega_moe_layout_arch92.h")
+#include "mega_moe/mega_moe_layout_arch92.h"
 #else
 #include "../../op_kernel/arch92/common/mega_moe_layout_arch92.h"
 #endif
