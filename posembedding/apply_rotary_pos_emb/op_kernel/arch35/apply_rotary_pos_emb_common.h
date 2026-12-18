@@ -343,6 +343,9 @@ __aicore__ inline void InterleaveModeVF(const LocalTensor<T>& sinTensor, const L
                     ops::LoadOneTensorForDtypeT<T>(tailCosUb, vregFormerCos, pregTail, 0);
                     ops::LoadOneTensorForDtypeT<T>(tailSinUb, vregFormerSin, pregTail, 0);
                     Mul(vregFormerCos, vregFormerCos, vregFormerIn, pregTail);
+#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 5162)
+                    Reg::Duplicate(vregLatterIn, 0.0f);
+#endif
                     Reg::DeInterleave<float>(vregEven, vregOdd, vregFormerIn, vregLatterIn);
                     Muls(vregOdd, vregOdd, float(-1.0), pregTail);
                     Reg::Interleave<float>(vregFormerIn, vregLatterIn, vregOdd, vregEven);
