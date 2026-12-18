@@ -43,7 +43,7 @@ public:
 
     constexpr static uint32_t DQ_L0_SPLIT_K = 128;
     static constexpr bool wideDkv = PathTraits<Path>::wideDkv;
-    static constexpr bool dkvPipe = PathTraits<Path>::residentDq;
+    static constexpr bool dkvPipe = Path == KernelPath::DENSE_RESIDENT_DQ || Path == KernelPath::DENSE_LARGE_DKV_PIPE;
     static constexpr uint32_t DKV_OUTPUT_N = wideDkv ? 256 : CUBE_BASEN;
     // N256 with a 64-row head group fits a single L0B slot.
     constexpr static uint32_t DKV_L0_SPLIT_K = wideDkv ? 64 : 128;
@@ -541,11 +541,16 @@ __aicore__ inline void FAGBlockCube<TEMPLATE_ARGS>::IterateMmDsKNormal(
         fixpipeParams.params.dstNdStride = 0;
         constexpr static FixpipeConfig DQ_FIXPIPE_CONFIG = {CO2Layout::ROW_MAJOR, IS_WRITE_UB};
         if constexpr (directDq) {
-            // The resident path reaches this only at the final D512 flush across ori and cmp.
-            // Single-tile SWA uses independent N128 slices of its final dQ.
-            static_assert(AscendC::IsSameType<T, bfloat16_t>::value && !IS_WRITE_UB);
+            // Flush the resident accumulator only once, after the final KV tile.
+            static_assert(!IS_WRITE_UB);
+            if constexpr (optiling::smlag::WritesSparseDq(Path)) {
+                static_assert(AscendC::IsSameType<T, half>::value && residentDq);
+                fixpipeParams.quantPre = QuantMode_t::QF322F16_PRE;
+            } else {
+                static_assert(AscendC::IsSameType<T, bfloat16_t>::value);
+                fixpipeParams.quantPre = QuantMode_t::QF322BF16_PRE;
+            }
             float dqScale = static_cast<float>(constInfo.scaleValue);
-            fixpipeParams.quantPre = QuantMode_t::QF322BF16_PRE;
             fixpipeParams.deqScalar = static_cast<uint64_t>(*reinterpret_cast<uint32_t*>(&dqScale));
         }
         if constexpr (!residentDq && !directDq) {

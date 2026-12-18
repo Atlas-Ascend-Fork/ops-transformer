@@ -441,6 +441,9 @@ __aicore__ inline void SparseFlashMlaGradKernelBase<ChildClass, CubeBlockType, V
     usedCoreNum = static_cast<int64_t>(((__gm__ int32_t*)metadataGm)[4]);
     maxOriSeqKV = static_cast<int64_t>(((__gm__ int32_t*)metadataGm)[5]);
     maxCmpSeqKV = static_cast<int64_t>(((__gm__ int32_t*)metadataGm)[6]);
+    // Both KV sides and all 4096-row segments of a wave normally share its descriptors.
+    constInfo.singleDeterSegment =
+        (IsOriKVExist != IsCmpKVExist) && (IsOriKVExist ? maxOriSeqKV : maxCmpSeqKV) <= PROCESS_KV_SIZE;
     int64_t totalCoreNum = static_cast<int64_t>(GetBlockNum());
     constInfo.usedCoreNum = usedCoreNum;
     if (cBlockIdx >= usedCoreNum) {

@@ -255,7 +255,22 @@ static KernelPath SelectKernelPath(const TempParams& data, const SparseFlashMlaG
         return smallGroup ? KernelPath::DETER_DENSE_SMALL_GROUP : KernelPath::DETER_DENSE_LARGE_GROUP;
     }
     if (sparse) {
+        if (data.layout == static_cast<uint32_t>(InputLayout::TND) && !data.oriKV && !data.oriKVSparse && data.cmpKV &&
+            data.cmpKVSparse) {
+            if (smallGroup && data.queryType == ge::DT_FLOAT16 && p.cmpSparseMode == 0 && data.cmpTopK) {
+                return data.usedSeqQ ? KernelPath::SPARSE_DIRECT_DQ_MAIN_DELTA : KernelPath::SPARSE_DIRECT_DQ_PRE_DELTA;
+            }
+            if (data.usedSeqQ) {
+                return smallGroup ? KernelPath::SPARSE_SMALL_GROUP_MAIN_DELTA :
+                                    KernelPath::SPARSE_LARGE_GROUP_MAIN_DELTA;
+            }
+        }
         return smallGroup ? KernelPath::SPARSE_SMALL_GROUP : KernelPath::SPARSE_LARGE_GROUP;
+    }
+    if (!smallGroup && data.layout == static_cast<uint32_t>(InputLayout::BSND) && !data.oriKV && data.cmpKV &&
+        !data.usedSeqQ && !data.usedSeqOriKV && !data.usedSeqCmpKV && !data.oriTopK && !data.cmpTopK &&
+        p.cmpSparseMode == 0 && p.s3 > kvTile) {
+        return KernelPath::DENSE_LARGE_DKV_PIPE;
     }
 
     const bool regularWindow = bf16 && data.layout == static_cast<uint32_t>(InputLayout::BSND) && p.b == 1 &&
@@ -327,7 +342,7 @@ ge::graphStatus SparseFlashMlaGradTilingBs1RegbaseArch92::GetWorkspaceSize()
                                p.s1 >= DSINK_GROUPS * coreNum && p.s1 % DSINK_GROUPS == 0;
     const int64_t dSinkWorkspaceLen = tmpData.g * tmpData.n2 * B32 * (p.groupDsinks ? DSINK_GROUPS : 1);
     int64_t deltaBytes = 0;
-    if (path == KernelPath::SPARSE_SMALL_GROUP || path == KernelPath::SPARSE_LARGE_GROUP) {
+    if (UsesPreDelta(path)) {
         const int64_t tokens =
             tmpData.layout == static_cast<uint32_t>(InputLayout::TND) ? tmpData.t1 : tmpData.b * tmpData.s1;
         deltaBytes = (tokens * tmpData.n2 * tmpData.g * B32 + GM_ALIGN - 1) / GM_ALIGN * GM_ALIGN;

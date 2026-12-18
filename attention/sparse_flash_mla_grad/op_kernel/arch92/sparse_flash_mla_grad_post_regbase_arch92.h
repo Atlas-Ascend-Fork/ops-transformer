@@ -55,6 +55,54 @@ public:
     uint64_t loop;
     uint64_t inputTotalSize;
     uint64_t qPostTailNum;
+
+    __aicore__ inline void LoadPostTile(int idx, uint64_t offset, uint64_t end, TQue<QuePosition::VECIN, 1>& in)
+    {
+        const uint32_t count = end - offset < REGBASE_POST_BASE ? end - offset : REGBASE_POST_BASE;
+        auto src = in.AllocTensor<float>();
+        DataCopy(src, dqkvWorkspace[idx][offset], count);
+        in.EnQue(src);
+    }
+
+    __aicore__ inline void StorePostTile(int idx, uint64_t offset, uint64_t end, TQue<QuePosition::VECIN, 1>& in,
+                                         TQue<QuePosition::VECOUT, 1>& out)
+    {
+        const uint32_t count = end - offset < REGBASE_POST_BASE ? end - offset : REGBASE_POST_BASE;
+        auto src = in.DeQue<float>();
+        if (idx == 0) {
+            Muls(src, src, static_cast<float>(tilingData->baseParams.scaleValue), count);
+        }
+        auto dst = out.AllocTensor<OUTDTYPE>();
+        Cast(dst, src, RoundMode::CAST_ROUND, count);
+        in.FreeTensor(src);
+        out.EnQue(dst);
+        dst = out.DeQue<OUTDTYPE>();
+        DataCopy(dqkv[idx][offset], dst, count);
+        out.FreeTensor(dst);
+    }
+
+    __aicore__ inline void PrefetchPost(int idx, uint64_t begin, uint64_t end)
+    {
+        // Whole D512 rows. Queue the next MTE2 before waiting for the current V input.
+        if (begin >= end) {
+            return;
+        }
+        LoadPostTile(idx, begin, end, inQueuePing);
+        for (uint64_t ping = begin; ping < end; ping += 2 * REGBASE_POST_BASE) {
+            const uint64_t pong = ping + REGBASE_POST_BASE;
+            if (pong < end) {
+                LoadPostTile(idx, pong, end, inQueuePong);
+            }
+            StorePostTile(idx, ping, end, inQueuePing, outQueuePing);
+            if (pong < end) {
+                const uint64_t next = pong + REGBASE_POST_BASE;
+                if (next < end) {
+                    LoadPostTile(idx, next, end, inQueuePing);
+                }
+                StorePostTile(idx, pong, end, inQueuePong, outQueuePong);
+            }
+        }
+    }
 };
 
 template <typename T1, typename T2, typename OUTDTYPE, const bool IS_TND, const bool isOriKVExist,
@@ -121,6 +169,15 @@ __aicore__ inline void SparseFlashMlaGradPostRegbase<T1, T2, OUTDTYPE, IS_TND, i
         ReduceDsinkGroups(dsinkWorkspace, dsinkGm, tilingData->baseParams.usedCoreNum, inQueuePing, outQueuePing,
                           dsinkResBuf.Get<float>());
         return;
+    }
+    if constexpr (IS_TND && !IsDETER && !isOriKVExist && isCmpKVExist && !IsOriKVSparse && IsCmpKVSparse) {
+        const auto& p = tilingData->baseParams;
+        // The Post ping queues are free after ProcessDqkv. At most 64 x 64 FP32 elements.
+        if (p.hasUsedSeqQ && optiling::smlag::UsesSparseMainDelta(p.kernelPath) && p.g > 0 &&
+            p.g <= AscendC::DSINK_GROUP_HEADS && p.usedCoreNum > 0 && p.usedCoreNum <= 64) {
+            AscendC::ReduceSparseDsinks(dsinkWorkspace, dsinkGm, p.usedCoreNum, p.g, inQueuePing, outQueuePing);
+            return;
+        }
     }
     event_t eventIDMte2ToMte3 = static_cast<event_t>(GetTPipePtr()->AllocEventID<HardEvent::MTE2_MTE3>());
     event_t eventIDMte3ToMte2 = static_cast<event_t>(GetTPipePtr()->AllocEventID<HardEvent::MTE3_MTE2>());
@@ -239,6 +296,12 @@ __aicore__ inline void SparseFlashMlaGradPostRegbase<T1, T2, OUTDTYPE, IS_TND, i
             }
         }
 
+        if constexpr (IS_TND && !IsDETER && !isOriKVExist && isCmpKVExist && !IsOriKVSparse && IsCmpKVSparse) {
+            if (optiling::smlag::UsesSparseMainDelta(path)) {
+                PrefetchPost(qkvIdx, begin, end);
+                continue;
+            }
+        }
         for (uint64_t pingIdx = begin; pingIdx < end; pingIdx = pingIdx + (REGBASE_POST_BASE << 1)) {
             LocalTensor<float> vecInPing = inQueuePing.AllocTensor<float>();
             uint64_t pongIdx = pingIdx + REGBASE_POST_BASE;

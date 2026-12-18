@@ -27,22 +27,24 @@ using optiling::smlag::KernelPath;
 template <KernelPath Path>
 struct PathTraits {
     static constexpr bool kv64 = Path == KernelPath::DENSE_KV64 || Path == KernelPath::DENSE_KV64_SPLIT_G;
-    static constexpr bool sparseMainDelta = Path == KernelPath::SPARSE_SMALL_GROUP_MAIN_DELTA;
-    static constexpr bool scatter =
-        sparseMainDelta || Path == KernelPath::SPARSE_SMALL_GROUP || Path == KernelPath::SPARSE_LARGE_GROUP;
-    static constexpr bool preDelta = scatter && !sparseMainDelta;
+    static constexpr bool sparseMainDelta = optiling::smlag::UsesSparseMainDelta(Path);
+    static constexpr bool preDelta = optiling::smlag::UsesPreDelta(Path);
+    static constexpr bool scatter = sparseMainDelta || preDelta;
     static constexpr bool deterSparse =
         Path == KernelPath::DETER_SPARSE_SMALL_GROUP || Path == KernelPath::DETER_SPARSE_LARGE_GROUP;
     static constexpr bool ownsDenseRows =
         Path == KernelPath::DETER_DENSE_SMALL_GROUP || Path == KernelPath::DETER_DENSE_LARGE_GROUP;
     static constexpr bool cacheDescriptors = deterSparse || ownsDenseRows;
     static constexpr bool gather = scatter || deterSparse;
-    static constexpr bool residentDq = Path == KernelPath::DENSE_RESIDENT_DQ;
+    static constexpr bool residentDq = Path == KernelPath::DENSE_RESIDENT_DQ || optiling::smlag::WritesSparseDq(Path);
     static constexpr bool mainDelta = sparseMainDelta || Path == KernelPath::DENSE_SMALL_GROUP ||
-                                      Path == KernelPath::SWA_SMALL_GROUP || residentDq || cacheDescriptors;
+                                      Path == KernelPath::SWA_SMALL_GROUP || Path == KernelPath::DENSE_RESIDENT_DQ ||
+                                      cacheDescriptors;
     static constexpr bool cacheStats = kv64 || mainDelta || preDelta;
-    static constexpr bool wideDkv = sparseMainDelta || Path == KernelPath::SPARSE_SMALL_GROUP ||
-                                    Path == KernelPath::DENSE_SMALL_GROUP || Path == KernelPath::SWA_SMALL_GROUP;
+    // Resident sparse dQ uses N128 so its D512 accumulator fits alongside dK/dV in L0C.
+    static constexpr bool wideDkv = Path == KernelPath::SPARSE_SMALL_GROUP_MAIN_DELTA ||
+                                    Path == KernelPath::SPARSE_SMALL_GROUP || Path == KernelPath::DENSE_SMALL_GROUP ||
+                                    Path == KernelPath::SWA_SMALL_GROUP;
     static constexpr bool cacheKv = wideDkv || residentDq || Path == KernelPath::DETER_DENSE_SMALL_GROUP ||
                                     Path == KernelPath::DETER_SPARSE_SMALL_GROUP;
     static constexpr bool directDq = optiling::smlag::WritesDirectDq(Path);

@@ -40,7 +40,11 @@ enum class KernelPath : uint8_t {
     DETER_SPARSE_LARGE_GROUP,
     SPARSE_SMALL_GROUP_MAIN_DELTA,
     DENSE_KV64,
-    DENSE_KV64_SPLIT_G
+    DENSE_KV64_SPLIT_G,
+    SPARSE_LARGE_GROUP_MAIN_DELTA,
+    SPARSE_DIRECT_DQ_PRE_DELTA,
+    SPARSE_DIRECT_DQ_MAIN_DELTA,
+    DENSE_LARGE_DKV_PIPE
 };
 
 #if defined(__CCE_AICORE__) || defined(__NPU_ARCH__)
@@ -56,10 +60,39 @@ __aicore__
 __aicore__
 #endif
     inline constexpr bool
+    UsesPreDelta(KernelPath path)
+{
+    return path == KernelPath::SPARSE_SMALL_GROUP || path == KernelPath::SPARSE_LARGE_GROUP ||
+           path == KernelPath::SPARSE_DIRECT_DQ_PRE_DELTA;
+}
+
+#if defined(__CCE_AICORE__) || defined(__NPU_ARCH__)
+__aicore__
+#endif
+    inline constexpr bool
+    UsesSparseMainDelta(KernelPath path)
+{
+    return path == KernelPath::SPARSE_SMALL_GROUP_MAIN_DELTA || path == KernelPath::SPARSE_LARGE_GROUP_MAIN_DELTA ||
+           path == KernelPath::SPARSE_DIRECT_DQ_MAIN_DELTA;
+}
+
+#if defined(__CCE_AICORE__) || defined(__NPU_ARCH__)
+__aicore__
+#endif
+    inline constexpr bool
+    WritesSparseDq(KernelPath path)
+{
+    return path == KernelPath::SPARSE_DIRECT_DQ_PRE_DELTA || path == KernelPath::SPARSE_DIRECT_DQ_MAIN_DELTA;
+}
+
+#if defined(__CCE_AICORE__) || defined(__NPU_ARCH__)
+__aicore__
+#endif
+    inline constexpr bool
     WritesDirectDq(KernelPath path)
 {
     return UsesActiveSwaKv(path) || path == KernelPath::DENSE_RESIDENT_DQ || path == KernelPath::DENSE_KV64 ||
-           path == KernelPath::DENSE_KV64_SPLIT_G;
+           path == KernelPath::DENSE_KV64_SPLIT_G || WritesSparseDq(path);
 }
 
 class SparseFlashMlaGradBaseParamsRegbase {

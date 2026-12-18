@@ -19,10 +19,10 @@ using optiling::smlag::DSINK_GROUP_HEADS;
 
 #ifndef __CCE_KT_TEST__
 template <bool compensate>
-__simd_vf__ inline void SumDsinkRowsVF(uint64_t dst, uint64_t src, uint16_t rows)
+__simd_vf__ inline void SumDsinkRowsVF(uint64_t dst, uint64_t src, uint16_t rows, uint16_t heads)
 {
     using namespace Reg;
-    uint32_t count = DSINK_GROUP_HEADS;
+    uint32_t count = heads;
     MaskReg mask = UpdateMask<float>(count);
     RegTensor<float> sum, value, next, error, delta, left, right;
     Duplicate(sum, 0);
@@ -51,10 +51,11 @@ __simd_vf__ inline void SumDsinkRowsVF(uint64_t dst, uint64_t src, uint16_t rows
 #endif
 
 template <bool compensate>
-__aicore__ inline void SumDsinkRows(LocalTensor<float> dst, LocalTensor<float> src, uint16_t rows)
+__aicore__ inline void SumDsinkRows(LocalTensor<float> dst, LocalTensor<float> src, uint16_t rows,
+                                    uint16_t heads = DSINK_GROUP_HEADS)
 {
 #ifdef __CCE_KT_TEST__
-    for (uint16_t h = 0; h < DSINK_GROUP_HEADS; ++h) {
+    for (uint16_t h = 0; h < heads; ++h) {
         float sum = 0, error = 0;
         for (uint16_t row = 0; row < rows; ++row) {
             const float value = src.GetValue(row * DSINK_GROUP_HEADS + h);
@@ -68,8 +69,30 @@ __aicore__ inline void SumDsinkRows(LocalTensor<float> dst, LocalTensor<float> s
         dst.SetValue(h, compensate ? sum + error : sum);
     }
 #else
-    SumDsinkRowsVF<compensate>(dst.GetPhyAddr(), src.GetPhyAddr(), rows);
+    SumDsinkRowsVF<compensate>(dst.GetPhyAddr(), src.GetPhyAddr(), rows, heads);
 #endif
+}
+
+__aicore__ inline void ReduceSparseDsinks(GlobalTensor<float>& workspace, GlobalTensor<float>& output, uint16_t cores,
+                                          uint16_t heads, TQue<QuePosition::VECIN, 1>& in,
+                                          TQue<QuePosition::VECOUT, 1>& out)
+{
+    // Packed [core, head] in GM. DataCopyPad rounds each UB row up to a 32-byte
+    // block, then skips dstStride blocks to give the VF a fixed 64-float pitch.
+    constexpr uint32_t rowBlocks = DSINK_GROUP_HEADS * sizeof(float) / 32;
+    const uint32_t bytes = heads * sizeof(float);
+    const DataCopyExtParams copy{cores, bytes, 0, rowBlocks - (bytes + 31) / 32, 0};
+    auto partials = in.AllocTensor<float>();
+    DataCopyPad(partials, workspace, copy, DataCopyPadExtParams<float>{false, 0, 0, 0});
+    in.EnQue(partials);
+    partials = in.DeQue<float>();
+    auto result = out.AllocTensor<float>();
+    SumDsinkRows<false>(result, partials, cores, heads);
+    in.FreeTensor(partials);
+    out.EnQue(result);
+    result = out.DeQue<float>();
+    DataCopyPad(output, result, {1, bytes, 0, 0, 0});
+    out.FreeTensor(result);
 }
 
 __aicore__ inline void ReduceDsinkGroups(GlobalTensor<float>& workspace, GlobalTensor<float>& output, uint16_t cores,

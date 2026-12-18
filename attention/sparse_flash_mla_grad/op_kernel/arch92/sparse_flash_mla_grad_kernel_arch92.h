@@ -339,7 +339,7 @@ __aicore__ inline void SparseFlashMlaGradKernel<CubeBlockType, VecBlockType>::Pr
         // wait ds in ub copy to l1
         CrossCoreWaitFlag<SYNC_MODE, PIPE_MTE1>(SYNC_V3_TO_C3_FLAG);
     }
-    constexpr bool dkBeforeDq = PathTraits<Path>::residentDq;
+    constexpr bool dkBeforeDq = Path == KernelPath::DENSE_RESIDENT_DQ;
     static_assert(!dkBeforeDq || (!IsDETER && !IsOriKVSparse && !IsCmpKVSparse));
     if constexpr (!dkBeforeDq) {
         ComputeDq(runInfo);

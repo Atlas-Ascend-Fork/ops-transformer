@@ -208,6 +208,7 @@ struct FagConstInfo {
     /** \brief metadata分核信息 */
     uint32_t totalNum;
     int32_t usedCoreNum;
+    bool singleDeterSegment = false;
     bool hasUsedSeqQ;
     bool hasUsedSeqOriKV;
     bool hasUsedSeqCmpKV;

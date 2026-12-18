@@ -79,7 +79,14 @@ struct Arch92Main {
     __aicore__ static inline void DispatchKv128(KernelPath path, Args... args)
     {
         if constexpr (IsTnd && !Deterministic && !Ori && !OriSparse && Cmp && CmpSparse) {
-            if (TryRun<KernelPath::SPARSE_SMALL_GROUP_MAIN_DELTA>(path, args...)) {
+            if constexpr (AscendC::IsSameType<Input, half>::value) {
+                if (TryRun<KernelPath::SPARSE_DIRECT_DQ_PRE_DELTA>(path, args...) ||
+                    TryRun<KernelPath::SPARSE_DIRECT_DQ_MAIN_DELTA>(path, args...)) {
+                    return;
+                }
+            }
+            if (TryRun<KernelPath::SPARSE_SMALL_GROUP_MAIN_DELTA>(path, args...) ||
+                TryRun<KernelPath::SPARSE_LARGE_GROUP_MAIN_DELTA>(path, args...)) {
                 return;
             }
         }
@@ -97,6 +104,11 @@ struct Arch92Main {
                 return;
             }
         } else {
+            if constexpr (!IsTnd && !Ori && Cmp) {
+                if (TryRun<KernelPath::DENSE_LARGE_DKV_PIPE>(path, args...)) {
+                    return;
+                }
+            }
             if constexpr (AscendC::IsSameType<Input, bfloat16_t>::value && !IsTnd && Ori) {
                 if constexpr (Cmp) {
                     if (TryRun<KernelPath::DENSE_RESIDENT_DQ>(path, args...) ||
@@ -147,16 +159,7 @@ inline __aicore__ void RegbaseSFAG(
     using Main = SfagBaseApi::Arch92Main<Input, isTnd, S2TemplateType(s2TemplateType), DTemplateType(dTemplateType),
                                          isOriKVExist, isCmpKVExist, isOriKVSparse, isCmpKVSparse, deterministic>;
     using optiling::smlag::KernelPath;
-    KernelPath path = tilingData->baseParams.kernelPath;
-    if constexpr (isTnd && !deterministic && !isOriKVExist && !isOriKVSparse && isCmpKVExist && isCmpKVSparse) {
-        if (path == KernelPath::SPARSE_SMALL_GROUP && tilingData->baseParams.hasUsedSeqQ) {
-            const auto* limits = reinterpret_cast<__gm__ const uint32_t*>(metadata);
-            const uint32_t maxRows = limits[commondef::GRAD_METADATA_MAX_CMP_KV_SIZE];
-            if (maxRows > 0 && maxRows <= 2) {
-                path = KernelPath::SPARSE_SMALL_GROUP_MAIN_DELTA;
-            }
-        }
-    }
+    const KernelPath path = tilingData->baseParams.kernelPath;
     SparseFlashMlaGradPreRegbase<Input, float, isTnd, isOriKVExist, isCmpKVExist, isOriKVSparse, isCmpKVSparse,
                                  deterministic>
         pre;
@@ -165,7 +168,23 @@ inline __aicore__ void RegbaseSFAG(
     if constexpr (s2TemplateType == 64) {
         pre.ComputeKv64Delta(d_out, out, user);
     } else if constexpr (!deterministic && (isOriKVSparse || isCmpKVSparse)) {
-        if (path == KernelPath::SPARSE_SMALL_GROUP || path == KernelPath::SPARSE_LARGE_GROUP) {
+        if constexpr (inputDType == 0 && isTnd && !isOriKVExist && !isOriKVSparse && isCmpKVExist && isCmpKVSparse) {
+            // Unused physical rows and queries with no selected KV never issue a dQ Fixpipe.
+            // Clear the actual FP16 destination before the existing all-core Pre/Main fence.
+            const auto& p = tilingData->baseParams;
+            if (g_coreType == AscendC::AIV && optiling::smlag::WritesSparseDq(path)) {
+                const int64_t rows = p.s1 * p.n2 * p.g;
+                const int64_t core = AscendC::GetBlockIdx();
+                const int64_t first = rows * core / AscendC::GetBlockNum();
+                const int64_t end = rows * (core + 1) / AscendC::GetBlockNum();
+                if (end > first) {
+                    AscendC::GlobalTensor<Input> output;
+                    output.SetGlobalBuffer((__gm__ Input*)dq);
+                    AscendC::InitOutput<Input>(output[first * p.d], (end - first) * p.d, static_cast<Input>(0));
+                }
+            }
+        }
+        if (optiling::smlag::UsesPreDelta(path)) {
             pre.ComputeDelta(d_out, out, user);
         }
     }

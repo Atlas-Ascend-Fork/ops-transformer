@@ -162,6 +162,25 @@ public:
     int64_t queryBatchIndex = -1;
     int64_t queryBatchStart = 0;
     int64_t queryBatchEnd = 0;
+    struct CmpBatch {
+        int64_t index = -1;
+        int64_t qBase = 0;
+        int64_t cmpBase = 0;
+        int64_t physicalCmp = 0;
+        int64_t usedQ = 0;
+        int64_t usedCmp = 0;
+        int64_t residual = 0;
+    } cmpBatch;
+    static constexpr uint32_t CMP_SLOT_ROWS = 4;
+    struct PendingCmp {
+        uint32_t rows = 0;
+        uint32_t offset = 0;
+        int64_t indices = 0;
+        int64_t output = 0;
+    };
+    __aicore__ inline void FinishCmpQuery(const PendingCmp& pending, LocalTensor<CALC_TYPE> dk,
+                                          LocalTensor<CALC_TYPE> dv, const GlobalTensor<CALC_TYPE>& output, float scale,
+                                          event_t ready, event_t computed, event_t released);
     TBuf<> dropMaskBuf;
     TBuf<> dropmaskIndexVecBuf;
     TQueBind<TPosition::VECIN, TPosition::VECOUT, 1> deterInOutQue;
@@ -217,7 +236,7 @@ __aicore__ inline void FAGBlockVec<TEMPLATE_ARGS>::SetVecBlockParams(TPipe* pipe
     this->tilingData = tilingData;
     if constexpr (PathTraits<Path>::ownsDenseRows && IS_TND && !IsOriKVExist && IsCmpKVExist && !IsCmpKVSparse) {
         const int64_t rows = tilingData->baseParams.s3;
-        denseOwnerRows = rows > 0 && rows < 8 * GetBlockNum() ? 4 : 8;
+        denseOwnerRows = rows > 0 && rows < 8 * GetBlockNum() ? 2 : 8;
     }
     this->vBlockIdx = vBlockIdx;
     this->cBlockIdx = cBlockIdx;
@@ -433,6 +452,33 @@ __aicore__ inline void FAGBlockVec<TEMPLATE_ARGS>::ScatterDenseProducer(
 }
 
 TEMPLATES_DEF_NO_DEFAULT
+__aicore__ inline void FAGBlockVec<TEMPLATE_ARGS>::FinishCmpQuery(const PendingCmp& pending, LocalTensor<CALC_TYPE> dk,
+                                                                  LocalTensor<CALC_TYPE> dv,
+                                                                  const GlobalTensor<CALC_TYPE>& output, float scale,
+                                                                  event_t ready, event_t computed, event_t released)
+{
+    WaitFlag<HardEvent::MTE2_V>(ready);
+    Muls(dk[pending.offset], dk[pending.offset], scale, pending.rows * HEAD_DIM_ALIGN);
+    for (uint32_t row = 0; row < pending.rows; ++row) {
+        const int32_t key = cmptopkIndicesGm[pending.indices].GetValue(row);
+        const uint32_t offset = pending.offset + row * HEAD_DIM_ALIGN;
+        if (key >= 0) {
+            Add(dk[offset], dk[offset], dv[offset], HEAD_DIM_ALIGN);
+        }
+        // Also order the Muls before slot reuse when all indices are padding.
+        SetFlag<HardEvent::V_MTE3>(computed);
+        WaitFlag<HardEvent::V_MTE3>(computed);
+        if (key >= 0) {
+            DataCopy(output[pending.output + static_cast<int64_t>(key) * HEAD_DIM_ALIGN], dk[offset], HEAD_DIM_ALIGN);
+        }
+    }
+    SetFlag<HardEvent::MTE3_MTE2>(released);
+    WaitFlag<HardEvent::MTE3_MTE2>(released);
+    CrossCoreSetFlag<0, PIPE_MTE3>(SCATTER_VEC_SYNC_FLAG);
+    CrossCoreWaitFlag<0, PIPE_MTE3>(SCATTER_VEC_SYNC_FLAG);
+}
+
+TEMPLATES_DEF_NO_DEFAULT
 __aicore__ inline void FAGBlockVec<TEMPLATE_ARGS>::ScatterAddDeter(const GlobalTensor<CALC_TYPE>& mm4ResWorkSpaceGm,
                                                                    const GlobalTensor<CALC_TYPE>& mm5ResWorkSpaceGm,
                                                                    const GlobalTensor<CALC_TYPE>& dOriKWorkSpaceGm,
@@ -481,7 +527,14 @@ __aicore__ inline void FAGBlockVec<TEMPLATE_ARGS>::ScatterAddDeter(const GlobalT
     if constexpr (cacheDescriptors) {
         descriptors = descriptorBuf.Get<int64_t>();
     }
-    const bool reuseDescriptors = cacheDescriptors && descriptorWave == runInfo.sTaskId;
+    const bool storeDescriptors = cacheDescriptors && !constInfo.singleDeterSegment;
+    const bool reuseDescriptors = storeDescriptors && descriptorWave == runInfo.sTaskId;
+    constexpr bool cmpReducer = IsDETER && !IsOriKVExist && IsCmpKVExist && IsCmpKVSparse && cacheDescriptors && !owned;
+    const bool singleCmp = cmpReducer && constInfo.singleDeterSegment && !runInfo.isOriKV && runInfo.isSparse &&
+                           runInfo.kvSeqOffset == 0 && constInfo.n2Size == 1 && constInfo.selectedBlockSize == 1 &&
+                           constInfo.dTotalSize == HEAD_DIM_ALIGN && constInfo.commonConstInfo.dSizeV == HEAD_DIM_ALIGN;
+    static_assert(2 * CMP_SLOT_ROWS * HEAD_DIM_ALIGN * sizeof(CALC_TYPE) <= VECTOR_BASEM * VREG_SIZE + VREG_SIZE);
+    PendingCmp pending;
     SetAtomicAdd<CALC_TYPE>();
     for (int64_t idx = 0; idx < usedCoreNum; idx++) {
         usedBS1Index = runInfo.sTaskId * usedCoreNum + idx;
@@ -500,7 +553,7 @@ __aicore__ inline void FAGBlockVec<TEMPLATE_ARGS>::ScatterAddDeter(const GlobalT
             GetBS1Index(usedBS1Index, bIdx, s1Idx, bS1Index, accumS1Len, accumS2Len, accumS3Len, actualSeqLensQ,
                         actualSeqLensOriK, actualSeqLensCmpK, actualOriSelectedBlockCount, actualCmpSelectedBlockCount,
                         winStart, runInfo.sTaskId, constInfo);
-            if constexpr (cacheDescriptors) {
+            if (storeDescriptors) {
                 descriptors.SetValue(field, bS1Index);
                 descriptors.SetValue(field + 1, accumS2Len);
                 descriptors.SetValue(field + 2, accumS3Len);
@@ -532,10 +585,48 @@ __aicore__ inline void FAGBlockVec<TEMPLATE_ARGS>::ScatterAddDeter(const GlobalT
                                  actualSelectedBlockCount, first, batchFirst, totalVec, constInfo.scaleValue);
             continue;
         }
+        if constexpr (IsDETER && cacheDescriptors) {
+            // The clipped descriptor count is identical on all V cores. A locally idle
+            // core must still join the barrier below whenever another core has work.
+            if (runInfo.isSparse && actualSelectedBlockCount == 0) {
+                continue;
+            }
+        }
         int64_t remainder = actualSelectedBlockCount % totalVec;
         int64_t avgSize = actualSelectedBlockCount / totalVec;
         // 前remainder 个块分配 avgSize + 1， 其余分配avgSize
         int64_t currentCoreKSize = avgSize + (this->vBlockIdx < remainder ? 1 : 0);
+        if (singleCmp) {
+            const bool load = currentCoreKSize > 0 && currentCoreKSize <= CMP_SLOT_ROWS;
+            const uint32_t offset = pending.offset == 0 ? CMP_SLOT_ROWS * HEAD_DIM_ALIGN : 0;
+            const int64_t first = vBlockIdx * avgSize + Min(static_cast<int64_t>(vBlockIdx), remainder);
+            if (load) {
+                if (pending.rows == 0) {
+                    // The first short query may follow Main or a full-width local transfer.
+                    SetFlag<HardEvent::MTE3_MTE2>(eventIDMTE3ToMTE2);
+                    WaitFlag<HardEvent::MTE3_MTE2>(eventIDMTE3ToMTE2);
+                }
+                const int64_t src =
+                    ((runInfo.deterTaskIdMod2 * coreNum + idx) * PROCESS_KV_SIZE + first) * HEAD_DIM_ALIGN;
+                DataCopy(dkInTensor[offset], mm4ResWorkSpaceGm[src], currentCoreKSize * HEAD_DIM_ALIGN);
+                DataCopy(dvInTensor[offset], mm5ResWorkSpaceGm[src], currentCoreKSize * HEAD_DIM_ALIGN);
+            }
+            // Only read ahead within the already completed workspace page. Commit Q before Q+1,
+            // including transitions to an idle worker or to the original eight-row loop.
+            if (pending.rows != 0) {
+                FinishCmpQuery(pending, dkInTensor, dvInTensor, dkWorkSpaceGm, constInfo.scaleValue, eventIDMTE2ToV,
+                               eventIDVToMTE3, eventIDMTE3ToMTE2);
+                pending.rows = 0;
+            }
+            if (load) {
+                SetFlag<HardEvent::MTE2_V>(eventIDMTE2ToV);
+                pending.rows = static_cast<uint32_t>(currentCoreKSize);
+                pending.offset = offset;
+                pending.indices = bS1Index * currentSelectedBlockCount + first;
+                pending.output = accumS3Len * HEAD_DIM_ALIGN;
+                continue;
+            }
+        }
         if (currentCoreKSize == 0) {
             // V核同步等待所有V核完成某一个C核上S2的计算
             CrossCoreSetFlag<0, PIPE_MTE3>(SCATTER_VEC_SYNC_FLAG);
@@ -640,7 +731,11 @@ __aicore__ inline void FAGBlockVec<TEMPLATE_ARGS>::ScatterAddDeter(const GlobalT
         CrossCoreSetFlag<0, PIPE_MTE3>(SCATTER_VEC_SYNC_FLAG);
         CrossCoreWaitFlag<0, PIPE_MTE3>(SCATTER_VEC_SYNC_FLAG);
     }
-    if constexpr (cacheDescriptors) {
+    if (pending.rows != 0) {
+        FinishCmpQuery(pending, dkInTensor, dvInTensor, dkWorkSpaceGm, constInfo.scaleValue, eventIDMTE2ToV,
+                       eventIDVToMTE3, eventIDMTE3ToMTE2);
+    }
+    if (storeDescriptors) {
         descriptorWave = runInfo.sTaskId;
     }
     if constexpr (owned) {
@@ -682,6 +777,7 @@ __aicore__ inline bool FAGBlockVec<TEMPLATE_ARGS>::GetBS1Index(
     if (usedT1Index >= constInfo.totalNum) {
         return false;
     }
+    constexpr bool cacheCmp = IS_TND && IsDETER && !IsOriKVExist && IsCmpKVExist && PathTraits<Path>::cacheDescriptors;
     if (!constInfo.hasUsedSeqQ) {
         if constexpr (IS_TND) {
             const auto* cuQ = (__gm__ int32_t*)actualSeqQlenAddr;
@@ -715,7 +811,7 @@ __aicore__ inline bool FAGBlockVec<TEMPLATE_ARGS>::GetBS1Index(
         }
         bS1Index = usedT1Index;
     } else {
-        constexpr bool cacheUsedBatch = IS_TND && PathTraits<Path>::cacheDescriptors;
+        constexpr bool cacheUsedBatch = PathTraits<Path>::cacheDescriptors;
         if constexpr (cacheUsedBatch) {
             // These bounds count used rows. Physical TND offsets still come from cu_seqlens_q below.
             if (queryBatchIndex >= 0 && usedT1Index >= queryBatchStart) {
@@ -735,13 +831,34 @@ __aicore__ inline bool FAGBlockVec<TEMPLATE_ARGS>::GetBS1Index(
         }
         s1Index = usedT1Index - usedT1Offset;
         if constexpr (IS_TND) {
-            t1Offset = ((__gm__ int32_t*)actualSeqQlenAddr)[bIndex];
+            t1Offset =
+                cacheCmp && cmpBatch.index == bIndex ? cmpBatch.qBase : ((__gm__ int32_t*)actualSeqQlenAddr)[bIndex];
         } else {
             t1Offset = bIndex * constInfo.commonConstInfo.s1Size;
         }
         bS1Index = t1Offset + s1Index;
     }
-    if constexpr (IS_TND) {
+    if constexpr (cacheCmp) {
+        // Only cache unmasked geometry. Visibility and top-k are query dependent.
+        if (cmpBatch.index != bIndex) {
+            const auto* cuCmp = (__gm__ int32_t*)actualSeqCmpKvlenAddr;
+            cmpBatch.index = bIndex;
+            cmpBatch.qBase = t1Offset;
+            cmpBatch.cmpBase = cuCmp[bIndex];
+            cmpBatch.physicalCmp = cuCmp[bIndex + 1] - cmpBatch.cmpBase;
+            cmpBatch.usedQ = queryBatchEnd - queryBatchStart;
+            cmpBatch.usedCmp =
+                constInfo.hasUsedSeqCmpKV ? ((__gm__ int32_t*)usedCmpSeqKvlenAddr)[bIndex] : cmpBatch.physicalCmp;
+            if (tilingData->baseParams.cmpSparseMode == 3 && constInfo.cmpRatio != 1) {
+                cmpBatch.residual = ((__gm__ int32_t*)cmpResidualKAddr)[bIndex];
+            }
+        }
+        t3Offset = cmpBatch.cmpBase;
+        curS3 = cmpBatch.physicalCmp;
+        usedS1 = cmpBatch.usedQ;
+        usedS2 = curS2;
+        usedS3 = cmpBatch.usedCmp;
+    } else if constexpr (IS_TND) {
         if (unlikely(bIndex == 0)) {
             t2Offset = 0;
             t3Offset = 0;
@@ -770,20 +887,22 @@ __aicore__ inline bool FAGBlockVec<TEMPLATE_ARGS>::GetBS1Index(
         t3Offset = bIndex * curS3;
     }
 
-    if (constInfo.hasUsedSeqQ) {
-        usedS1 = ((__gm__ int32_t*)usedSeqQlenAddr)[bIndex];
-    } else {
-        usedS1 = curS1;
-    }
-    if (constInfo.hasUsedSeqOriKV) {
-        usedS2 = ((__gm__ int32_t*)usedOriSeqKvlenAddr)[bIndex];
-    } else {
-        usedS2 = curS2;
-    }
-    if (constInfo.hasUsedSeqCmpKV) {
-        usedS3 = ((__gm__ int32_t*)usedCmpSeqKvlenAddr)[bIndex];
-    } else {
-        usedS3 = curS3;
+    if constexpr (!cacheCmp) {
+        if (constInfo.hasUsedSeqQ) {
+            usedS1 = ((__gm__ int32_t*)usedSeqQlenAddr)[bIndex];
+        } else {
+            usedS1 = curS1;
+        }
+        if (constInfo.hasUsedSeqOriKV) {
+            usedS2 = ((__gm__ int32_t*)usedOriSeqKvlenAddr)[bIndex];
+        } else {
+            usedS2 = curS2;
+        }
+        if (constInfo.hasUsedSeqCmpKV) {
+            usedS3 = ((__gm__ int32_t*)usedCmpSeqKvlenAddr)[bIndex];
+        } else {
+            usedS3 = curS3;
+        }
     }
 
     if (tilingData->baseParams.oriSparseMode == 4) {
@@ -797,7 +916,8 @@ __aicore__ inline bool FAGBlockVec<TEMPLATE_ARGS>::GetBS1Index(
     if (tilingData->baseParams.cmpSparseMode == 3 && constInfo.cmpRatio == 1) {
         usedS3 = Max(usedS3 - usedS1 + s1Index + 1, 0);
     } else if (tilingData->baseParams.cmpSparseMode == 3 && constInfo.cmpRatio != 1) {
-        int64_t oriUsedS3 = usedS3 * constInfo.cmpRatio + ((__gm__ int32_t*)cmpResidualKAddr)[bIndex];
+        const int64_t residual = cacheCmp ? cmpBatch.residual : ((__gm__ int32_t*)cmpResidualKAddr)[bIndex];
+        int64_t oriUsedS3 = usedS3 * constInfo.cmpRatio + residual;
         usedS3 = Max((oriUsedS3 - usedS1 + s1Index + 1) / constInfo.cmpRatio, 0);
     }
 
