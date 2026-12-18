@@ -135,12 +135,14 @@ cann_ops_transformer.kv_quant_sparse_flash_attention(
 - 该接口支持单算子模式调用。
 - 非PageAttention场景`layout_query`和`layout_kv`取值需要保持一致。
 - `return_softmax_lse=False`时返回空shape为`[0]`的float32占位Tensor；`return_softmax_lse=True`时返回float32的softmax_max与softmax_sum结果。
+<!-- npu="950" id7 -->
 - <term>Ascend 950PR&950DT系列产品</term>：
   - 参数key、value数据类型仅支持float8_e4m3、int8、hifloat8数据类型。
   - 参数`sparse_block_size`仅支持1。
   - 仅在`layout_kv`为`PA_BSND`时，key支持0轴非连续。
   - 支持可选入参sinks。
   - 当key/value为hifloat8时，`sparse_size`（sparse_indices最后一维）仅支持2048。
+<!-- end id7 -->
 
 ## 确定性计算
 

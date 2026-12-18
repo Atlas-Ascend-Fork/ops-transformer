@@ -193,7 +193,7 @@ aclnnStatus aclnnGroupedMatMulAlltoAllvV2(
     <td>commMode(char*)</td>
     <td>输入</td>
     <td>指定当前通信类型。</td>
-    <td><term>Atlas A2系列产品</term>仅支持"aiv"；<term>Atlas A3系列产品</term>支持"ai_cpu"和"aiv"；<term>Ascend 950DT系列产品</term>支持"ai_cpu"和"ccu"。</td>
+    <td>-</td>
     <td>STRING</td>
     <td>-</td>
     <td>-</td>
@@ -203,7 +203,7 @@ aclnnStatus aclnnGroupedMatMulAlltoAllvV2(
     <td>epWorldSize（int64_t）</td>
     <td>输入</td>
     <td>ep通信域size。</td>
-    <td><ul><li><term>Atlas A2系列产品</term>支持2、4、8。</li><li><term>Atlas A3系列产品</term>支持8、16、32、64、128。</li><li><term>Ascend 950DT系列产品</term>支持2、4、8、16、32、64。</li></ul></td>
+    <td>-</td>
     <td>INT64</td>
     <td>-</td>
     <td>-</td>
@@ -290,6 +290,22 @@ aclnnStatus aclnnGroupedMatMulAlltoAllvV2(
     <td>-</td>
     </tr>
     </tbody></table>
+
+    <!-- npu="910b" id16 -->
+    - <term>Atlas A2系列产品</term>：
+        - commMode：仅支持"aiv"。
+        - epWorldSize：支持2、4、8。
+    <!-- end id16 -->
+    <!-- npu="A3" id17 -->
+    - <term>Atlas A3系列产品</term>：
+        - commMode：支持"ai_cpu"和"aiv"。
+        - epWorldSize：支持8、16、32、64、128。
+    <!-- end id17 -->
+    <!-- npu="950" id18 -->
+    - <term>Ascend 950DT系列产品</term>：
+        - commMode：支持"ai_cpu"和"ccu"。
+        - epWorldSize：支持2、4、8、16、32、64。
+    <!-- end id18 -->
 
 - **返回值**
 
@@ -388,7 +404,9 @@ aclnnStatus aclnnGroupedMatMulAlltoAllvV2(
   - N1：表示路由专家的head_num，取值范围(0, 65536)。
   - N2：表示共享专家的head_num，取值范围(0, 65536)。
   - BS：batch sequence size。
+  <!-- npu="A3" id19 -->
   - K：表示选取TopK个专家，<term>Atlas A3系列产品</term>的AIV通信支持[2, 16]，其他场景支持[2, 8]。
+  <!-- end id19 -->
   - A：本卡发送的token数，是sendCounts参数累加之和。
   - ep通信域内所有卡的A参数的累加和等于所有卡上的BSK参数的累加和。
 

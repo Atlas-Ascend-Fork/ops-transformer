@@ -158,7 +158,9 @@ cann_ops_transformer.lightning_indexer(
 
 - 确定性计算与batch一致性：
   - 默认确定性实现，相同输入多次调用结果一致。
+  <!-- npu="A3,910b" id9 -->
   - <term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>：batch一致性：通过`torch_npu.npu.set_deterministic_level(3)`开启batch一致性，开启后可以满足计算结果和所在批次大小、位置无关。
+  <!-- end id9 -->
 
 - 该接口支持推理场景下使用。
 - 该接口支持单算子模式和TorchAir（aclgraph）图模式调用。
@@ -171,7 +173,9 @@ cann_ops_transformer.lightning_indexer(
 - pa_kv_cache支持0轴非连续；pa_block_size支持[16, 1024]，且是16的倍数。
 - 参数q、k的数据类型应保持一致。
 - 该接口的TopK排序过程对NaN排序是未定义行为。
+<!-- npu="950" id11 -->
 - 当layout_q为BSND时，<term>Ascend 950PR&950DT系列产品</term>不支持传入cu_seqlens_q；当layout_k为BSND或PA_BBND时，<term>Ascend 950PR&950DT系列产品</term>不支持传入cu_seqlens_k。
+<!-- end id11 -->
 - 当传入的cmp_ratio > 1且mask_mode = 3时，必须传入cmp_residual_k，其余情况不传入。
 - sparse_indices无效部分填-1；sparse_values无效部分填-inf。
 <!-- npu="A3,910b" id7 -->

@@ -364,12 +364,12 @@ aclnnStatus aclnnMhcPre(
   - 默认非Batch一致性实现，不支持通过aclrtSetSysParamOpt开启Batch一致性。
 
 - 规格约束：
-  <!-- npu="950" id7 -->
+  <!-- npu="950" id9 -->
   - <term>Ascend 950PR&950DT系列产品</term>：
     - n目前支持4、6、8。
     - D支持1~16384范围以内，需满足D为16对齐。
     - 当alpha=(3)时，支持hRes输出，必须满足以下条件：输入phi=(n<sup>2</sup>+2n, nD)，bias=(n<sup>2</sup>+2n)；输出hMixOptional=(B, S, n<sup>2</sup>+2n)或(T, n<sup>2</sup>+2n)；当alpha=(2)时，hRes输出为0，必须满足以下条件：输入phi=(2n, nD),bias=(2n)，输出hMixOptional=(B, S, 2n) 或 (T, 2n)。
-  <!-- end id7 -->
+  <!-- end id9 -->
   <!-- npu="A3,910b" id8 -->
   - <term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>：
     - n目前支持4。

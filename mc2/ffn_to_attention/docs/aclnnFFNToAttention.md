@@ -310,15 +310,22 @@ aclnnStatus aclnnFFNToAttention(
   | 变量         | 定义与取值范围                                                                           |
   | :----------- | :------------------------------------------------------------------------------------- |
   | Y            | 表示本卡需要分发的最大token数量。|
-  | Bs           | 表示各Attention节点上的发送token数。<ul><li><term>Atlas A3系列产品</term>  ：<code>0 < Bs ≤ 512 </code>。</li></ul> |
-  | H（hidden size） | 表示hidden size隐藏层大小。<ul><li><term>Atlas A3系列产品</term>  ：<code>1024 ≤  H ≤ 8192 </code>。</li></ul> |
-  | HS（hidden and scale size） | 表示hidden与scale隐藏层大小。<ul><li><term>Atlas A3系列产品</term>  ：<code>1152 ≤  HS ≤ 8320 </code>。</li></ul>|
+  | Bs           | 表示各Attention节点上的发送token数。 |
+  | H（hidden size） | 表示hidden size隐藏层大小。 |
+  | HS（hidden and scale size） | 表示hidden与scale隐藏层大小。|
   | MicroBatchNum    | 表示microBatch的大小，目前仅支持<code>MicroBatchNum = 1</code>。 |
   | ExpertNumPerToken    | 表示每个Token对应的发送的Expert数量，<code>ExpertNumPerToken = K + sharedExpertNum</code>。 |
   | K    | 表示选取topK个专家，取值范围为<code>0 < K ≤ 16 </code>。 |
   | ffnRankNum    | 表示选取ffnRankNum个卡作为FFnWorker，取值范围为<code>0 < ffnRankNum < worldSize </code>。 |
   | attnRankNum    | 表示选取attnRankNum个卡作为AttnWorker，取值范围为<code>0 < attnRankNum < worldSize </code>。 |
   | sharedExpertNum    | 表示共享专家数量（一个共享专家可以复制部署到多个ffnRank卡上），当前取值范围[0, 4]。 |
+
+  <!-- npu="A3" id8 -->
+  - <term>Atlas A3系列产品</term>：
+    - Bs：<code>0 < Bs ≤ 512 </code>。
+    - H（hidden size）：<code>1024 ≤  H ≤ 8192 </code>。
+    - HS（hidden and scale size）：<code>1152 ≤  HS ≤ 8320 </code>。
+  <!-- end id8 -->
 
 - **通信域使用约束**：
   - FFNToAttention算子的通信域中不允许有其他算子。

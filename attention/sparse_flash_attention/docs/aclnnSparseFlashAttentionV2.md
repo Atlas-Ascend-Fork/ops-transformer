@@ -572,7 +572,9 @@ aclnnStatus aclnnSparseFlashAttentionV2(
     - layoutKvOptional不支持PA_BSND。
   <!-- end id12 -->
 
-- 参数sinksOptional仅支持Ascend 950PR&950DT系列产品。
+<!-- npu="950" id13 -->
+- 参数sinksOptional仅支持<term>Ascend 950PR&950DT系列产品</term>。
+<!-- end id13 -->
 
 ## 调用示例
 

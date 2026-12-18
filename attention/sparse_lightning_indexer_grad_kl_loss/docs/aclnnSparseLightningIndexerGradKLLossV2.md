@@ -379,7 +379,6 @@ aclnnStatus aclnnSparseLightningIndexerGradKLLossV2(
               <ul>
                 <li>需为1维且长度等于query的N维度。</li>
                 <li>该参数可选，不传入时与aclnnSparseLightningIndexerGradKLLoss接口行为一致。</li>
-                <li>仅<term>Ascend 950PR&950DT系列产品</term>支持。</li>
               </ul>
         </td>
         <td>FLOAT32</td>
@@ -461,6 +460,10 @@ aclnnStatus aclnnSparseLightningIndexerGradKLLossV2(
         </tr>
         </tbody>
     </table>
+<!-- npu="950" id9 -->
+- <term>Ascend 950PR&950DT系列产品</term>：
+  - sinksOptional：仅支持。
+<!-- end id9 -->
 
 - **返回值：**
 

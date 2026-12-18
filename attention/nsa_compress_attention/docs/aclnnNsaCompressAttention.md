@@ -465,6 +465,7 @@ aclnnStatus aclnnNsaCompressAttention(
 
 ## 调用示例
 
+<!-- npu="910b" id7 -->
 调用示例代码如下（以<term>Atlas A2系列产品</term>为例），仅供参考，具体编译和执行过程请参考[编译与运行样例](../../../docs/zh/context/compile_and_run_sample.md)。
 
 ```c++
@@ -691,3 +692,4 @@ int main() {
     return 0;
 }
 ```
+<!-- end id7 -->

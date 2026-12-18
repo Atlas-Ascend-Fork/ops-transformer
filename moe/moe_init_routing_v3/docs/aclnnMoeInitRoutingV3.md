@@ -283,7 +283,7 @@ aclnnStatus aclnnMoeInitRoutingV3(
       <td>activeNum（int64_t）</td>
       <td>输入</td>
       <td>表示总的最大处理row数，具体行为依产品而定</td>
-      <td><term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：dropPadMode=0时，activeNum支持大于等于-1的值；-1、0表示不限制处理行数，大于0时最多处理min(activeNum, NUM_ROWS*K)行。<term>Ascend 950PR&950DT系列产品</term>：该属性不用于限制处理行数，仅接受-1、0或NUM_ROWS*K。</td>
+      <td>-</td>
       <td>INT64</td>
       <td>-</td>
       <td>-</td>
@@ -485,6 +485,13 @@ aclnnStatus aclnnMoeInitRoutingV3(
     </tr>
   </tbody></table>
 
+<!-- npu="910b,A3" id13 -->
+- <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：activeNum在dropPadMode=0时，支持大于等于-1的值；-1、0表示不限制处理行数，大于0时最多处理min(activeNum, NUM_ROWS*K)行。
+<!-- end id13 -->
+<!-- npu="950" id14 -->
+- <term>Ascend 950PR&950DT系列产品</term>：activeNum不用于限制处理行数，仅接受-1、0或NUM_ROWS*K。
+<!-- end id14 -->
+
 - **返回值**
 
   aclnnStatus：返回状态码，具体参见[aclnn返回码](../../../docs/zh/context/aclnn_return_code.md)。
@@ -626,14 +633,22 @@ aclnnStatus aclnnMoeInitRoutingV3(
       </tr>
       <tr>
         <td align="center"><br>全载性能模板</td>
-        <td>在算子输入shape较小的场景，操作间的多核同步时间占比较高，成为性能瓶颈。因此，针对这种特化场景，添加性能模板。该模板中，搬入、排序、计算都在同一个kernel内完成。需要满足如下条件：<ul style="list-style-type: circle;"><li>属性要求：dropPadMode=0；Ascend 950PR&950DT系列产品非量化场景还支持dropPadMode=1，此时quantMode=-1、rowIdxType=0、activeExpertRange=[0, expertNum]</li></ul></td>
+        <td>在算子输入shape较小的场景，操作间的多核同步时间占比较高，成为性能瓶颈。因此，针对这种特化场景，添加性能模板。该模板中，搬入、排序、计算都在同一个kernel内完成。需要满足如下条件：<ul style="list-style-type: circle;"><li>属性要求：dropPadMode=0</li></ul></td>
       </tr>
     </table>
 
+<!-- npu="950" id15 -->
+- <term>Ascend 950PR&950DT系列产品</term>：非量化场景还支持dropPadMode=1，此时quantMode=-1、rowIdxType=0、activeExpertRange=[0, expertNum]。
+<!-- end id15 -->
+
 - 空tensor处理：
+  <!-- npu="910b,A3" id16 -->
   - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：NUM_ROWS=0时进入空Tensor处理路径。
+  <!-- end id16 -->
+  <!-- npu="950" id17 -->
   - <term>Ascend 950PR&950DT系列产品</term>：NUM_ROWS=0或K=0时没有路由元素，进入空Tensor处理路径，专家计数为0；输出shape仍需满足相应模式的约束。
   - <term>Ascend 950PR&950DT系列产品</term>：NUM_ROWS*K&gt;0且H=0时仍走正常路由流程，生成expandedRowIdxOut和expertTokensCountOrCumsumOut。
+  <!-- end id17 -->
 
 - 不支持输入为inf/-inf/nan。
 

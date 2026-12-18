@@ -641,7 +641,11 @@ sym_buffer.get_local_buffer_tensor(dtype, size=None, offset=0) -> Tensor
 sym_buffer.update_group(group) -> None
 ```
 
-`mask_buffer` 及以上五个 `SymmBuffer` 弹性扩缩容接口当前仅支持 <term>Atlas A3系列产品</term>。`SymmBuffer` 默认不创建 `mask_buffer`，因此各代际默认均不会向算子传入该参数。第一次调用 `query_mask_buffer`、`update_mask_buffer` 或 `clean_mask_buffer` 时，才会在 NPU 上创建 shape 为 `[ep_world_size]` 的全 0 int32 掩码；0 表示正常 rank，1 表示失能 rank，失能 rank 会在后续计算和卡间通信中被跳过。
+<!-- npu="A3" id24 -->
+`mask_buffer` 及以上五个 `SymmBuffer` 弹性扩缩容接口当前仅支持 <term>Atlas A3系列产品</term>。
+<!-- end id24 -->
+
+`SymmBuffer` 默认不创建 `mask_buffer`，因此各代际默认均不会向算子传入该参数。第一次调用 `query_mask_buffer`、`update_mask_buffer` 或 `clean_mask_buffer` 时，才会在 NPU 上创建 shape 为 `[ep_world_size]` 的全 0 int32 掩码；0 表示正常 rank，1 表示失能 rank，失能 rank 会在后续计算和卡间通信中被跳过。
 
 - `query_mask_buffer` 接收调用者预先创建的 `mask_status`，其 dtype 必须为 `torch.int32`，shape、所在 NPU 必须与内部 `mask_buffer` 一致。接口通过 D2D 拷贝将当前掩码写入 `mask_status`，不返回 Tensor。
 - `update_mask_buffer` 只更新当前进程中的本地掩码，各 rank 的掩码一致性由调用者保证。当恢复 rank，即 `masked` 输入为 `False` 时，必须调用 `get_local_buffer_tensor` 清空算子现存通信缓存区标志位。样例如下：
@@ -997,52 +1001,6 @@ sym_buffer.update_group(group) -> None
         <td>不涉及</td>
         <td>不涉及</td>
     </tr>
-    <!-- npu="950" id22 -->
-    <tr>
-        <td>weight1_type</td>
-        <td>int</td>
-        <td>可选</td>
-        <td>权重1的逻辑数据类型。A8W8-FP场景可选，默认从l1_weights的Tensor数据类型推导；A8W4-FP和A4W4-FP场景必须设置为float4_e2m1fn_x2对应的类型枚举。取值必须与weight2_type一致。</td>
-        <td>int</td>
-        <td>不涉及</td>
-        <td>不涉及</td>
-    </tr>
-    <tr>
-        <td>weight2_type</td>
-        <td>int</td>
-        <td>可选</td>
-        <td>权重2的逻辑数据类型。A8W8-FP场景可选，默认从l2_weights的Tensor数据类型推导；A8W4-FP和A4W4-FP场景必须设置为float4_e2m1fn_x2对应的类型枚举。取值必须与weight1_type一致。</td>
-        <td>int</td>
-        <td>不涉及</td>
-        <td>不涉及</td>
-    </tr>
-    <tr>
-        <td>shared_expert_quant_out_dtype</td>
-        <td>torch.dtype 或 int</td>
-        <td>可选</td>
-        <td>共享专家输入的量化数据类型。默认值为None，表示与dispatch_quant_out_dtype保持一致；显式配置时支持float8_e5m2、float8_e4m3fn、torch_npu.float4_e2m1fn_x2，用于共享专家与MoE专家采用不同量化配置的场景。预量化直通（dispatch_quant_mode为0）场景下只能取None或与dispatch_quant_out_dtype相同。</td>
-        <td>int</td>
-        <td>不涉及</td>
-        <td>不涉及</td>
-    </tr>
-    <tr>
-        <td>shared_weight1_type</td>
-        <td>int</td>
-        <td>可选</td>
-        <td>共享专家第一线性层权重的逻辑数据类型，取值与weight1_type同口径。默认值为None，表示与weight1_type一致；MoE专家与共享专家采用不同权重类型（如MoE专家W8配共享专家W4）时必须显式设置。</td>
-        <td>int</td>
-        <td>不涉及</td>
-        <td>不涉及</td>
-    </tr>
-    <tr>
-        <td>shared_weight2_type</td>
-        <td>int</td>
-        <td>可选</td>
-        <td>共享专家第二线性层权重的逻辑数据类型，取值与weight2_type同口径。默认值为None，表示与weight2_type一致；取值必须与shared_weight1_type一致。</td>
-        <td>int</td>
-        <td>不涉及</td>
-        <td>不涉及</td>
-    </tr>    <!-- end id22 -->
     <tr>
         <td rowspan="3">shared_l1_weights<sup>1</sup></td>
         <td rowspan="3">list[Tensor]</td>
@@ -1127,6 +1085,16 @@ sym_buffer.update_group(group) -> None
 </tr>
 </tfoot>
 </table>
+
+<!-- npu="950" id22 -->
+<term>Ascend 950PR&950DT系列产品</term>支持以下参数：
+
+- **weight1_type**（int，可选）：权重1的逻辑数据类型。A8W8-FP场景可选，默认从l1_weights的Tensor数据类型推导；A8W4-FP和A4W4-FP场景必须设置为float4_e2m1fn_x2对应的类型枚举。取值必须与weight2_type一致。
+- **weight2_type**（int，可选）：权重2的逻辑数据类型。A8W8-FP场景可选，默认从l2_weights的Tensor数据类型推导；A8W4-FP和A4W4-FP场景必须设置为float4_e2m1fn_x2对应的类型枚举。取值必须与weight1_type一致。
+- **shared_expert_quant_out_dtype**（torch.dtype 或 int，可选）：共享专家输入的量化数据类型。默认值为None，表示与dispatch_quant_out_dtype保持一致；显式配置时支持float8_e5m2、float8_e4m3fn、torch_npu.float4_e2m1fn_x2，用于共享专家与MoE专家采用不同量化配置的场景。预量化直通（dispatch_quant_mode为0）场景下只能取None或与dispatch_quant_out_dtype相同。
+- **shared_weight1_type**（int，可选）：共享专家第一线性层权重的逻辑数据类型，取值与weight1_type同口径。默认值为None，表示与weight1_type一致；MoE专家与共享专家采用不同权重类型（如MoE专家W8配共享专家W4）时必须显式设置。
+- **shared_weight2_type**（int，可选）：共享专家第二线性层权重的逻辑数据类型，取值与weight2_type同口径。默认值为None，表示与weight2_type一致；取值必须与shared_weight1_type一致。
+<!-- end id22 -->
 
 ## 返回值说明
 
@@ -1297,9 +1265,11 @@ sym_buffer.update_group(group) -> None
 
 - **通信域约束**：
     - 所有卡的`ep_world_size`参数取值需保持一致。
-    - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>的通信域缓存区大小应当一致。`ccl_buffer_size` 为 HBM 上分配的 CCL 通信缓冲区**总大小**（Bytes），包含等大小的 **windowIn** 和 **windowOut** 两块空间，校验时以单个空间 `ccl_buffer_size / 2` 为准，需满足：
+    <!-- npu="A3,910b" id28 -->
+    - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：通信域缓存区大小应当一致。`ccl_buffer_size` 为 HBM 上分配的 CCL 通信缓冲区**总大小**（Bytes），包含等大小的 **windowIn** 和 **windowOut** 两块空间，校验时以单个空间 `ccl_buffer_size / 2` 为准，需满足：
 
         $$ccl\_buffer\_size\ /\ 2 \ge \mathrm{offsetTokenPerExpert} + \mathrm{offsetTensor} + \mathrm{offsetFlag} + 10\,\mathrm{MB}$$
+    <!-- end id28 -->
     <!-- npu="910b" id11 -->
      **Atlas A2系列产品：**
 

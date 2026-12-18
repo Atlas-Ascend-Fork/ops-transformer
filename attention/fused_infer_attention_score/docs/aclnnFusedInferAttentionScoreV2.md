@@ -706,9 +706,9 @@ aclnnStatus aclnnFusedInferAttentionScoreV2(
 
 - 参数key、value使用限制：
 
-  <!-- npu="910b" id6 -->
+  <!-- npu="910b" id44 -->
   - <term>Atlas A2系列产品</term>：数据类型支持FLOAT16、BFLOAT16、INT8、INT4(INT32)。
-  <!-- end id6 -->
+  <!-- end id44 -->
   <!-- npu="950" id7 -->
   - <term>Ascend 950PR&950DT系列产品</term>：数据类型支持FLOAT16、BFLOAT16、INT8、HIFLOAT8、FLOAT8_E4M3FN、INT4(INT32)、FLOAT4_E2M1。
 
@@ -1217,11 +1217,14 @@ aclnnStatus aclnnFusedInferAttentionScoreV2(
         - per-token模式；
         - per-token叠加per-head模式；
         - key支持per-channel叠加value支持per-token模式。
-      - 部分伪量化场景不支持后量化
-        - <term>Atlas A2系列产品</term>：INT4(INT32)伪量化场景不支持后量化。
-        - <term>Ascend 950PR&950DT系列产品</term>：INT4(INT32)、FLOAT4_E2M1伪量化场景不支持后量化。
-
+      - 部分伪量化场景不支持后量化：
     <!-- end id35 -->
+    <!-- npu="910b" id45 -->
+        - <term>Atlas A2系列产品</term>：INT4(INT32)伪量化场景不支持后量化。
+    <!-- end id45 -->
+    <!-- npu="950" id46 -->
+        - <term>Ascend 950PR&950DT系列产品</term>：INT4(INT32)、FLOAT4_E2M1伪量化场景不支持后量化。
+    <!-- end id46 -->
 
 - **当Q_S等于1时**：
 

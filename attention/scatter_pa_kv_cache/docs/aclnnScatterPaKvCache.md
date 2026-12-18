@@ -443,7 +443,9 @@ aclnnStatus aclnnScatterPaKvCache(
 - 当cacheModeOptional为“PA_NZ”时，keyCacheRef和valueCacheRef的倒数第二维必须小于UINT16_MAX（对应场景一）。
 - k_head_size和v_head_size的32字节对齐约束如下：
   - 场景七：必须满足`(k_head_size * sizeof(dtypeKey)) % 32 == 0`与`(v_head_size * sizeof(dtypeValue)) % 32 == 0`。
+  <!-- npu="A3,910b" id12 -->
   - 场景四、五：<term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>必须满足上述32字节对齐约束。
+  <!-- end id12 -->
 - num_head必须小于4095（对应场景七）。
 - block_size *k_head_size和block_size* v_head_size必须小于UINT32_MAX（对应场景七）。
 - （num_head *k_head_size + num_head* v_head_size） * sizeof(dtype_key)必须小于196608（对应场景七）。

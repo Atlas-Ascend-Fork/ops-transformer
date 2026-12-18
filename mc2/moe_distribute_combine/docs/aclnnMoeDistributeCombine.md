@@ -532,7 +532,9 @@ aclnnStatus aclnnMoeDistributeCombine(
 
 5. 调用接口过程中使用的`groupEp`、`epWorldSize`、`moeExpertNum`、`groupTp`、`tpWorldSize`、`expertShardType`、`sharedExpertNum`、`sharedExpertRankNum`、`globalBs`参数取值所有卡需保持一致，网络中不同层中也需保持一致，且和`aclnnMoeDistributeDispatch`对应参数也保持一致。
 
+<!-- npu="A3" id25 -->
 6. <term>Atlas A3系列产品</term>  ：该场景下单卡包含双DIE（简称为“晶粒”或“裸片”），因此参数说明里的“本卡”均表示单DIE。
+<!-- end id25 -->
 
 7. 参数说明里shape格式说明：
     - **A**：表示本卡需要分发的最大token数量，取值范围如下：
@@ -589,7 +591,9 @@ aclnnStatus aclnnMoeDistributeCombine(
    <!-- end id18 -->
 
 9. **HCCL_INTRA_PCIE_ENABLE和HCCL_INTRA_ROCE_ENABLE**：
+   <!-- npu="910b" id26 -->
    <term>Atlas A2系列产品</term>：设置环境变量`HCCL_INTRA_PCIE_ENABLE = 1`和`HCCL_INTRA_ROCE_ENABLE = 0`可减少跨机通信数据量，可能提升算子性能。此时，`HCCL_BUFFSIZE`要求(≥ moeExpertNum \* BS \* (H \* sizeof(dtypeX) + 4 \* ((K + 7) / 8 \* 8) \* sizeof(uint32)) + 4MB + 100MB)；且对于入参`moeExpertNum`，仅要求(moeExpertNum % (epWorldSize - sharedExpertRankNum) = 0)，不要求(moeExpertNum / (epWorldSize - sharedExpertRankNum) ≤ 24)。
+   <!-- end id26 -->
 
 10. 本文公式中的“/”表示整除。
 
