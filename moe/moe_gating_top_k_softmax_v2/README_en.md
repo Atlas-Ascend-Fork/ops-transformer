@@ -16,7 +16,12 @@ English | [简体中文](./README.md)
 
 ## Function Description
 
-- Operator function: in MoE computation, if renorm=0, this operator first performs Softmax computation on the output of x and then takes the TopK operation; if renorm=1, it first takes the topk operation on the output of x and then performs the Softmax operation. yOut is the topk result of softmax; expertIdxOut is the indices result of topk, that is, the corresponding expert numbers; if finished of the corresponding row is true, the expert number is directly filled with the num\_expert value (that is, the size of the last axis of x).
+- Operator function: in MoE (Mixture of Experts) computation, if renorm=0, this operator first performs Softmax computation on the output of x and then takes the topK operation; if renorm=1, it first takes the topK operation on the output of x and then performs the Softmax operation. yOut is the topK result of softmax; expertIdxOut is the indices result of topK, that is, the corresponding expert numbers; if finished of the corresponding row is true, the expert number is directly filled with the num\_expert value (that is, the size of the last axis of x).
+
+- Differences from the V1 operator: This interface provides the following function changes compared with [MoeGatingTopKSoftmax](../moe_gating_top_k_softmax/README_en.md). Select an appropriate interface based on actual requirements:
+  - Adds the `renorm` attribute to control the order of Softmax and topK: when `renorm=0`, Softmax computation is performed on x first and then topK is taken, which is the same as MoeGatingTopKSoftmax; when `renorm=1`, topK is taken from x first and then Softmax computation is performed on the topK values.
+  - Adds the `outputSoftmaxResultFlag` attribute and the optional output `softmaxResultOutOptional`: when `renorm=0` and `outputSoftmaxResultFlag=true`, the Softmax result of x is output; when `renorm=1`, this attribute does not take effect and the Softmax result is not output.
+  - Removes the `rowIdxOut` output.
 
 - Computation formula:
 
@@ -33,11 +38,11 @@ English | [简体中文](./README.md)
 2. renorm = 1
 
   $$
-  topkOut,expertIdxOut=topK(x, k=k)
+  topKOut,expertIdxOut=topK(x, k=k)
   $$
 
   $$
-  yOut = softmax(topkOut,axis=-1)
+  yOut = softmax(topKOut,axis=-1)
   $$
 
 ## Parameter Description
@@ -70,7 +75,7 @@ English | [简体中文](./README.md)
       <tr>
         <td>k</td>
         <td>Attribute</td>
-        <td>`k` in the formula, indicating the k value of topk.</td>
+        <td>`k` in the formula, indicating the k value of topK.</td>
         <td>INT32</td>
         <td>-</td>
       </tr>
@@ -91,14 +96,14 @@ English | [简体中文](./README.md)
       <tr>
         <td>yOut</td>
         <td>Output</td>
-        <td>`yOut` in the formula, indicating the topk values taken after softmax is applied to x.</td>
+        <td>`yOut` in the formula, indicating the topK values taken after softmax is applied to x.</td>
         <td>FLOAT16, BFLOAT16, FLOAT32</td>
         <td>ND</td>
       </tr>
       <tr>
         <td>expertIdxOut</td>
         <td>Output</td>
-        <td>`expertIdxOut` in the formula. When renorm=0, it indicates the indices of the topk values taken after softmax is applied to x; when renorm=1, it indicates the indices obtained by directly performing the topk operation on x, that is, the expert numbers.</td>
+        <td>`expertIdxOut` in the formula. When renorm=0, it indicates the indices of the topK values taken after softmax is applied to x; when renorm=1, it indicates the indices obtained by directly performing the topK operation on x, that is, the expert numbers.</td>
         <td>INT32</td>
         <td>ND</td>
       </tr>

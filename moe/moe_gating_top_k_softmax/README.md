@@ -14,7 +14,7 @@
 
 ## 功能说明
 
-- 算子功能：MoE计算中，对x的输出做Softmax计算，取topk操作。其中yOut为softmax的topk结果；expertIdxOut为topk的indices结果即对应的专家序号；rowIdxOut为与expertIdxOut相同shape的列取值结果。如果对应的行finishedOptional为True，则expert序号直接填num\_expert值（即x的最后一个轴大小）。
+- 算子功能：MoE（Mixture of Experts）计算中，对x的输出做Softmax计算，取topK操作。其中yOut为softmax的topK结果；expertIdxOut为topK的indices结果即对应的专家序号；rowIdxOut为与expertIdxOut相同shape的列取值结果。如果对应的行finishedOptional为True，则expert序号直接填num\_expert值（即x的最后一个轴大小）。
 - 计算公式：
 
   $$
@@ -64,21 +64,21 @@
       <tr>
         <td>k</td>
         <td>属性</td>
-        <td>公式中的`k`，表示topk的k值。</td>
+        <td>公式中的`k`，表示topK的k值。</td>
         <td>INT64</td>
         <td>-</td>
       </tr>
       <tr>
         <td>yOut</td>
         <td>输出</td>
-        <td>公式中的`yOut`，表示softmax的topk结果。</td>
+        <td>公式中的`yOut`，表示softmax的topK结果。</td>
         <td>FLOAT16、BFLOAT16、FLOAT32</td>
         <td>ND</td>
       </tr>
       <tr>
         <td>expertIdxOut</td>
         <td>输出</td>
-        <td>公式中的`expertIdxOut`，表示topk的indices结果即对应的专家序号。</td>
+        <td>公式中的`expertIdxOut`，表示topK的indices结果即对应的专家序号。</td>
         <td>INT32</td>
         <td>ND</td>
       </tr>

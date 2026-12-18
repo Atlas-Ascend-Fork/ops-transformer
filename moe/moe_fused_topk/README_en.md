@@ -15,7 +15,7 @@ English | [简体中文](./README.md)
 
 ## Description
 
-- **Operator function**: In MoE computation, this operator applies the Sigmoid computation to the input x, sorts the computation results by group, and finally selects the top k experts based on the grouped sorting results.
+- **Operator function**: In MoE (Mixture of Experts) computation, this operator applies the Sigmoid computation to the input x, sorts the computation results by group, and finally selects the topK experts based on the grouped sorting results.
 - **Formula**:
 
   Apply the sigmoid computation to the input:
@@ -30,7 +30,7 @@ English | [简体中文](./README.md)
   $$
   groupOut, groupId = TopK(ReduceSum(TopK(Split(normOut, groupNum), k=topN, dim=-1), dim=-1),k=groupTopk)
   $$
-  Set the normOut of the unselected groups to 0 (the selected groups remain unchanged), and then apply TopK to all experts to obtain the indices result:
+  Set the normOut of the unselected groups to 0 (the selected groups remain unchanged), and then apply topK to all experts to obtain the indices result:
   $$
   normOut' = \begin{cases}
   normOut, & group \in groupId \\
@@ -40,7 +40,7 @@ English | [简体中文](./README.md)
   $$
   indices = TopK(normOut', k=topK)
   $$
-  > **Note**: The elements of unselected groups participate in the final TopK with the value 0 instead of being excluded. Therefore, when `addNum` makes `normOut` negative, the 0 of an unselected group may be ranked before the negative value of a selected group and thus be selected into `indices`.
+  > **Note**: The elements of unselected groups participate in the final topK with the value 0 instead of being excluded. Therefore, when `addNum` makes `normOut` negative, the 0 of an unselected group may be ranked before the negative value of a selected group and thus be selected into `indices`.
   Select y from sigmoidRes based on indices:
   $$
   y = gather(sigmoidRes, indices)

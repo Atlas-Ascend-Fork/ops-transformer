@@ -14,7 +14,12 @@
 
 ## 功能说明
 
-- 算子功能：MoE计算中，如果renorm=0，先对x的输出做Softmax计算，再取TopK操作；如果renorm=1，先对x的输出做topk操作，再进行Softmax操作。其中yOut为softmax的topk结果；expertIdxOut为topk的indices结果即对应的专家序号；如果对应的行finished为True，则expert序号直接填num\_expert值（即x的最后一个轴大小）。
+- 算子功能：MoE（Mixture of Experts）计算中，如果renorm=0，先对x的输出做Softmax计算，再取topK操作；如果renorm=1，先对x的输出做topK操作，再进行Softmax操作。其中yOut为softmax的topK结果；expertIdxOut为topK的indices结果即对应的专家序号；如果对应的行finished为True，则expert序号直接填num\_expert值（即x的最后一个轴大小）。
+
+- 与V1算子的区别：本接口相比[MoeGatingTopKSoftmax](../moe_gating_top_k_softmax/README.md)做了如下功能变更，请根据实际情况选择合适的接口：
+  - 新增属性`renorm`，用于控制Softmax和topK的计算顺序：`renorm=0`时，先对x做Softmax计算再取topK，计算流程与MoeGatingTopKSoftmax相同；`renorm=1`时，先对x取topK，再对取到的topK值做Softmax计算。
+  - 新增属性`outputSoftmaxResultFlag`和可选输出`softmaxResultOutOptional`：`renorm=0`且`outputSoftmaxResultFlag=true`时，输出对x做Softmax计算的结果；`renorm=1`时该属性不生效，不输出Softmax的结果。
+  - 删除输出`rowIdxOut`。
 
 - 计算公式：
 
@@ -31,11 +36,11 @@
 2. renorm = 1
 
   $$
-  topkOut,expertIdxOut=topK(x, k=k)
+  topKOut,expertIdxOut=topK(x, k=k)
   $$
 
   $$
-  yOut = softmax(topkOut,axis=-1)
+  yOut = softmax(topKOut,axis=-1)
   $$
 
 ## 参数说明
@@ -68,7 +73,7 @@
       <tr>
         <td>k</td>
         <td>属性</td>
-        <td>公式中的`k`，表示topk的k值。</td>
+        <td>公式中的`k`，表示topK的k值。</td>
         <td>INT32</td>
         <td>-</td>
       </tr>
@@ -89,14 +94,14 @@
       <tr>
         <td>yOut</td>
         <td>输出</td>
-        <td>公式中的`yOut`，表示对x做softmax后取的topk值。</td>
+        <td>公式中的`yOut`，表示对x做softmax后取的topK值。</td>
         <td>FLOAT16、BFLOAT16、FLOAT32</td>
         <td>ND</td>
       </tr>
       <tr>
         <td>expertIdxOut</td>
         <td>输出</td>
-        <td>公式中的`expertIdxOut`，在renorm=0时表示对x做softmax后取topk值的索引；在renorm=1时表示对x直接进行topk操作得到的索引，即专家的序号。</td>
+        <td>公式中的`expertIdxOut`，在renorm=0时表示对x做softmax后取topK值的索引；在renorm=1时表示对x直接进行topK操作得到的索引，即专家的序号。</td>
         <td>INT32</td>
         <td>ND</td>
       </tr>

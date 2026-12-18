@@ -26,7 +26,7 @@
 
 ## 功能说明
 
-- 算子功能：MoE计算中，对输入x做Sigmoid、SoftMax或者SqrtSoftplus计算，对计算结果分组进行排序，最后根据分组排序的结果选取前k个专家。
+- 算子功能：MoE（Mixture of Experts）计算中，对输入x做Sigmoid、SoftMax或者SqrtSoftplus计算，对计算结果分组进行排序，最后根据分组排序的结果选取前k个专家。
 - 计算公式：
 
     **Step 1: 归一化**
@@ -77,9 +77,9 @@
     normValue = Mask(groupedValue,\ groupIdx,\ fillValue=-\infty)
     $$
 
-    **Step 4: Top-K专家选择**
+    **Step 4: topK专家选择**
 
-    对normValue取Top-K得到专家索引，这里只需要expertIdxOut：
+    对normValue取topK得到专家索引，这里只需要expertIdxOut：
 
     $$
     y, expertIdxOut = TopK(normValue[groupIdx, :],\ k=k)
@@ -196,7 +196,7 @@ aclnnStatus aclnnMoeGatingTopK(
     <tr>
       <td>k</td>
       <td>输入</td>
-      <td>topk的k值，对应公式中的`k`。</td>
+      <td>topK的k值，对应公式中的`k`。</td>
       <td>无</td>
       <td>INT64</td>
       <td>-</td>
@@ -286,7 +286,7 @@ aclnnStatus aclnnMoeGatingTopK(
     <tr>
       <td>yOut</td>
       <td>输出</td>
-      <td>对x做norm、分组排序topk后计算的结果，对应公式中的`yOut`。</td>
+      <td>对x做norm、分组排序topK后计算的结果，对应公式中的`yOut`。</td>
       <td>数据类型与x需要保持一致。</td>
       <td>FLOAT16、BFLOAT16、FLOAT32</td>
       <td>ND</td>
@@ -296,7 +296,7 @@ aclnnStatus aclnnMoeGatingTopK(
     <tr>
       <td>expertIdxOut</td>
       <td>输出</td>
-      <td>对x做norm、分组排序topk后的索引，对应公式中的`expertIdxOut`。</td>
+      <td>对x做norm、分组排序topK后的索引，对应公式中的`expertIdxOut`。</td>
       <td>shape要求与yOut一致。</td>
       <td>INT32</td>
       <td>ND</td>
@@ -436,7 +436,7 @@ aclnnStatus aclnnMoeGatingTopK(
     * 要求1 <= kGroup <= groupCount，并且kGroup * x_shape[-1] / groupCount的值要大于等于k。
     * 要求groupCount > 0，x_shape[-1]能够被groupCount整除且整除后的结果大于groupSelectMode，并且整除的结果按照32个数对齐后乘groupCount的结果不大于2048。
 * 其他限制：
-    * groupSelectMode取值0和1，0表示使用最大值对group进行排序，1表示使用topk2的sum值对group进行排序。
+    * groupSelectMode取值0和1，0表示使用最大值对group进行排序，1表示使用topK2的sum值对group进行排序。
     * normType取值范围和含义：0表示使用Softmax函数，1表示使用Sigmoid函数并做renorm，2表示使用SqrtSoftplus函数并做renorm，3表示使用Sigmoid函数，且由renorm控制是否对选中专家的得分归一化（renorm=0表示不做renorm，renorm=1表示做renorm）。
         <!-- npu="A3,910b" id7 -->
         * <term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>：

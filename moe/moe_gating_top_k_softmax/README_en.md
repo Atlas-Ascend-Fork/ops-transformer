@@ -16,7 +16,7 @@ English | [简体中文](./README.md)
 
 ## Function Description
 
-- Operator function: in MoE computation, this operator performs Softmax computation on the output of x and takes the topk operation. yOut is the topk result of softmax; expertIdxOut is the indices result of topk, that is, the corresponding expert numbers; rowIdxOut is the column-wise value result with the same shape as expertIdxOut. If the corresponding row has finishedOptional set to true, the expert number is directly filled with the num\_expert value (that is, the size of the last axis of x).
+- Operator function: in MoE (Mixture of Experts) computation, this operator performs Softmax computation on the output of x and takes the topK operation. yOut is the topK result of softmax; expertIdxOut is the indices result of topK, that is, the corresponding expert numbers; rowIdxOut is the column-wise value result with the same shape as expertIdxOut. If the corresponding row has finishedOptional set to true, the expert number is directly filled with the num\_expert value (that is, the size of the last axis of x).
 - Computation formula:
 
   $$
@@ -66,21 +66,21 @@ English | [简体中文](./README.md)
       <tr>
         <td>k</td>
         <td>Attribute</td>
-        <td>`k` in the formula, indicating the k value of topk.</td>
+        <td>`k` in the formula, indicating the k value of topK.</td>
         <td>INT64</td>
         <td>-</td>
       </tr>
       <tr>
         <td>yOut</td>
         <td>Output</td>
-        <td>`yOut` in the formula, indicating the topk result of softmax.</td>
+        <td>`yOut` in the formula, indicating the topK result of softmax.</td>
         <td>FLOAT16, BFLOAT16, FLOAT32</td>
         <td>ND</td>
       </tr>
       <tr>
         <td>expertIdxOut</td>
         <td>Output</td>
-        <td>`expertIdxOut` in the formula, indicating the indices result of topk, that is, the corresponding expert numbers.</td>
+        <td>`expertIdxOut` in the formula, indicating the indices result of topK, that is, the corresponding expert numbers.</td>
         <td>INT32</td>
         <td>ND</td>
       </tr>

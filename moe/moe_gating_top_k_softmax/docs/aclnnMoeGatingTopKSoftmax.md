@@ -26,7 +26,7 @@
 
 ## 功能说明
 
-- 接口功能：MoE计算中，对x的输出做Softmax计算，取topK操作。其中yOut为softmax的topK结果；expertIdxOut为topK的值的索引结果，即对应的专家序号；rowIdxOut为与expertIdxOut相同shape的列取值结果，指示每个位置对应的原始行位置。如果expertIdxOut中对应的行的finished为True，则直接填专家数，即x最后一维的大小。
+- 接口功能：MoE（Mixture of Experts）计算中，对x的输出做Softmax计算，取topK操作。其中yOut为softmax的topK结果；expertIdxOut为topK的值的索引结果，即对应的专家序号；rowIdxOut为与expertIdxOut相同shape的列取值结果，指示每个位置对应的原始行位置。如果expertIdxOut中对应的行的finished为True，则直接填专家数，即x最后一维的大小。
 - 计算公式：
 
   $$

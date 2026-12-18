@@ -16,12 +16,12 @@ normType=3仅支持<term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 96
 
 ## 功能说明
 
-- 算子功能：MoE计算中，对输入x做Sigmoid、SoftMax或者SqrtSoftplus计算，对计算结果分组进行排序，最后根据分组排序的结果选取前k个专家。支持两种模式：
-  - **TopK模式**：对normValue进行TopK排序选择专家
+- 算子功能：MoE（Mixture of Experts）计算中，对输入x做Sigmoid、SoftMax或者SqrtSoftplus计算，对计算结果分组进行排序，最后根据分组排序的结果选取前k个专家。支持两种模式：
+  - **topK模式**：对normValue进行topK排序选择专家
   - **Hash模式**：根据inputIds从tid2eid映射表中获取预计算的专家索引，跳过排序步骤直接输出
 - 计算公式：
 
-  **TopK模式：**
+  **topK模式：**
 
   **Step 1: 归一化**
 
@@ -71,9 +71,9 @@ $$
   normValue = Mask(groupedValue,\ groupIdx,\ fillValue=-\infty)
   $$
 
-  **Step 4: Top-K专家选择**
+  **Step 4: topK专家选择**
 
-  对normValue取Top-K得到专家索引，这里只需要expertIdxOut：
+  对normValue取topK得到专家索引，这里只需要expertIdxOut：
 
   $$
   y, expertIdxOut = TopK(normValue[groupIdx, :],\ k=k)
@@ -115,7 +115,7 @@ $$
 
   **Step 1: 归一化**
 
-  根据normType对输入x做归一化（与TopK模式相同）：
+  根据normType对输入x做归一化（与topK模式相同）：
 
 $$
 normOut =
@@ -211,7 +211,7 @@ $$
       <tr>
         <td>k</td>
         <td>输入</td>
-        <td>topk的k值，对应公式中的`k`。</td>
+        <td>topK的k值，对应公式中的`k`。</td>
         <td>INT64</td>
         <td>-</td>
       </tr>
@@ -246,14 +246,14 @@ $$
       <tr>
         <td>yOut</td>
         <td>输出</td>
-        <td>对x做norm、分组排序topk后计算的结果，对应公式中的`yOut`。</td>
+        <td>对x做norm、分组排序topK后计算的结果，对应公式中的`yOut`。</td>
         <td>FLOAT16、BFLOAT16、FLOAT32</td>
         <td>ND</td>
       </tr>
       <tr>
         <td>expertIdxOut</td>
         <td>输出</td>
-        <td>对x做norm、分组排序topk后的索引，对应公式中的`expertIdxOut`。</td>
+        <td>对x做norm、分组排序topK后的索引，对应公式中的`expertIdxOut`。</td>
         <td>INT32</td>
         <td>ND</td>
       </tr>
@@ -305,14 +305,14 @@ $$
       * 要求groupCount > 0，x_shape[-1]能够被groupCount整除且整除后的结果大于groupSelectMode，并且整除的结果按照32个数对齐后乘groupCount的结果不大于2048。
       * renorm支持0和1。normType=0或3时，renorm=0表示不做renorm，renorm=1表示做renorm；normType=1或2时renorm参数无效，并始终做renorm。
   * 其他限制：
-      * groupSelectMode取值0和1，0表示使用最大值对group进行排序，1表示使用topk2的sum值对group进行排序。
+      * groupSelectMode取值0和1，0表示使用最大值对group进行排序，1表示使用topK2的sum值对group进行排序。
       * normType取值0、1和2时，0表示使用Softmax函数，1表示使用Sigmoid函数并做renorm，2表示使用SqrtSoftplus函数并做renorm。
       * 仅Ascend 950PR&950DT系列产品、Ascend 960DT系列产品额外支持normType=3，表示使用Sigmoid函数且由renorm参数控制是否归一化。
       * 在Atlas A2/A3系列产品上，normType仅支持0、1和2；取值为2时要求groupCount为1（Ascend 950PR&950DT系列产品、Ascend 960DT系列产品无此groupCount限制）。
       * normType取值为0或3时renorm参数生效，0表示不做renorm，1表示做renorm；normType取值为1或2时renorm参数无效，并始终做renorm。
       * outFlag取值true和false，true表示输出，false表示不输出。
   * **Hash模式限制**：
-      * Hash模式需同时提供inputIdsOptional和tid2eidOptional，否则为TopK模式。
+      * Hash模式需同时提供inputIdsOptional和tid2eidOptional，否则为topK模式。
       * Hash模式仅支持简化路径（kGroup == groupCount或groupCount == expertCount）。
       * Hash模式下k要求不大于64。
       * tid2eid的shape必须为[numKeys, k]，其中numKeys为映射表总行数，k与参数k相等。

@@ -26,7 +26,11 @@
 
 ## 功能说明
 
-- 接口功能：MoE计算中，如果renorm=0，先对x的输出做Softmax计算，再取topK操作；如果renorm=1，先对x的输出做topK操作，再进行Softmax操作。yOut：当renorm=0时，对x做Softmax后取的topK值；当renorm=1时，对x先取topK再进行Softmax，得到的结果。expertIdxOut为topK的值的索引结果，即对应的专家序号；如果对应的行finished为True，则专家序号直接填num\_expert值（即x的最后一个轴大小）。
+- 接口功能：MoE（Mixture of Experts）计算中，如果renorm=0，先对x的输出做Softmax计算，再取topK操作；如果renorm=1，先对x的输出做topK操作，再进行Softmax操作。yOut：当renorm=0时，对x做Softmax后取的topK值；当renorm=1时，对x先取topK再进行Softmax，得到的结果。expertIdxOut为topK的值的索引结果，即对应的专家序号；如果对应的行finished为True，则专家序号直接填num\_expert值（即x的最后一个轴大小）。
+- 与V1算子的区别：本接口相比[aclnnMoeGatingTopKSoftmax](../../moe_gating_top_k_softmax/docs/aclnnMoeGatingTopKSoftmax.md)做了如下功能变更，请根据实际情况选择合适的接口：
+  - 新增属性`renorm`，用于控制Softmax和topK的计算顺序：`renorm=0`时，先对x做Softmax计算再取topK，计算流程与aclnnMoeGatingTopKSoftmax相同；`renorm=1`时，先对x取topK，再对取到的topK值做Softmax计算。
+  - 新增属性`outputSoftmaxResultFlag`和可选输出`softmaxResultOutOptional`：`renorm=0`且`outputSoftmaxResultFlag=true`时，输出对x做Softmax计算的结果；`renorm=1`时该属性不生效，不输出Softmax的结果。
+  - 删除输出`rowIdxOut`。
 - 计算公式：
 
 1. renorm = 0
@@ -42,11 +46,11 @@
 2. renorm = 1
 
     $$
-    topkOut,expertIdxOut=topK(x, k=k)
+    topKOut,expertIdxOut=topK(x, k=k)
     $$
 
     $$
-    yOut = softmax(topkOut,axis=-1)
+    yOut = softmax(topKOut,axis=-1)
     $$
 
 ## 函数原型
@@ -134,8 +138,8 @@ aclnnStatus aclnnMoeGatingTopKSoftmaxV2(
   <tr>
     <td>renorm</td>
     <td>输入</td>
-    <td>Softmax和TopK的顺序。</td>
-    <td>只支持取值0和1。0表示先计算Softmax，再计算TopK；1则顺序相反。</td>
+    <td>Softmax和topK的顺序。</td>
+    <td>只支持取值0和1。0表示先计算Softmax，再计算topK；1则顺序相反。</td>
     <td>INT64</td>
     <td>-</td>
     <td>-</td>

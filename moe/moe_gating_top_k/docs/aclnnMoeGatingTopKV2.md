@@ -26,13 +26,13 @@
 
 ## 功能说明
 
-- 接口功能：MoE计算中，对输入x做Sigmoid、SoftMax或者SqrtSoftplus计算，对计算结果分组进行排序，最后根据分组排序的结果选取前k个专家。支持两种模式：
-  - **TopK模式**：对normValue进行TopK排序选择专家
+- 接口功能：MoE（Mixture of Experts）计算中，对输入x做Sigmoid、SoftMax或者SqrtSoftplus计算，对计算结果分组进行排序，最后根据分组排序的结果选取前k个专家。支持两种模式：
+  - **topK模式**：对normValue进行topK排序选择专家
   - **Hash模式**：根据inputIds从tid2eid映射表中获取预计算的专家索引，跳过排序步骤直接输出（aclnnMoeGatingTopKV2新增支持）
 
 - 计算公式：
 
-    **TopK模式：**
+    **topK模式：**
 
     **Step 1: 归一化**
 
@@ -82,9 +82,9 @@
     normValue = Mask(groupedValue,\ groupIdx,\ fillValue=-\infty)
     $$
 
-    **Step 4: Top-K专家选择**
+    **Step 4: topK专家选择**
 
-    对normValue取Top-K得到专家索引，这里只需要expertIdxOut：
+    对normValue取topK得到专家索引，这里只需要expertIdxOut：
 
     $$
     y, expertIdxOut = TopK(normValue[groupIdx, :],\ k=k)
@@ -126,7 +126,7 @@
 
     **Step 1: 归一化**
 
-    根据normType对输入x做归一化（与TopK模式相同）：
+    根据normType对输入x做归一化（与topK模式相同）：
 
     $$
     normOut =
@@ -276,7 +276,7 @@ aclnnStatus aclnnMoeGatingTopKV2(
     <tr>
       <td>k</td>
       <td>输入</td>
-      <td>topk的k值，对应公式中的k。</td>
+      <td>topK的k值，对应公式中的k。</td>
       <td>无</td>
       <td>INT64</td>
       <td>-</td>
@@ -366,7 +366,7 @@ aclnnStatus aclnnMoeGatingTopKV2(
     <tr>
       <td>yOut</td>
       <td>输出</td>
-      <td>对x做norm、分组排序topk后计算的结果，对应公式中的yOut。</td>
+      <td>对x做norm、分组排序topK后计算的结果，对应公式中的yOut。</td>
       <td>数据类型与x需要保持一致。</td>
       <td>FLOAT16、BFLOAT16、FLOAT32</td>
       <td>ND</td>
@@ -376,7 +376,7 @@ aclnnStatus aclnnMoeGatingTopKV2(
     <tr>
       <td>expertIdxOut</td>
       <td>输出</td>
-      <td>对x做norm、分组排序topk后的索引，对应公式中的expertIdxOut。</td>
+      <td>对x做norm、分组排序topK后的索引，对应公式中的expertIdxOut。</td>
       <td>shape要求与yOut一致。</td>
       <td>INT32</td>
       <td>ND</td>
@@ -518,7 +518,7 @@ aclnnStatus aclnnMoeGatingTopKV2(
     * 要求1 <= kGroup <= groupCount，并且kGroup * x_shape[-1] / groupCount的值要大于等于k。
     * 要求groupCount > 0，x_shape[-1]能够被groupCount整除且整除后的结果大于groupSelectMode，并且整除的结果按照32个数对齐后乘groupCount的结果不大于2048。
 * 其他限制：
-    * groupSelectMode取值0和1，0表示使用最大值对group进行排序，1表示使用topk2的sum值对group进行排序。
+    * groupSelectMode取值0和1，0表示使用最大值对group进行排序，1表示使用topK2的sum值对group进行排序。
     * normType取值范围和含义：0表示使用Softmax函数，1表示使用Sigmoid函数并做renorm，2表示使用SqrtSoftplus函数并做renorm，3表示使用Sigmoid函数，且由renorm控制是否对选中专家的得分归一化（renorm=0表示不做renorm，renorm=1表示做renorm）。
         <!-- npu="A3,910b" id7 -->
         * <term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>：
@@ -528,7 +528,7 @@ aclnnStatus aclnnMoeGatingTopKV2(
     * renorm参数与normType取值的关系：当normType为0时renorm参数生效，0表示不做renorm，1表示做renorm；normType取值为1或2时renorm参数无效，并始终做renorm。
     * outFlag取值true和false，true表示输出，false表示不输出。
 * **Hash模式限制**：
-    * Hash模式需同时提供inputIdsOptional和tid2eidOptional，否则为TopK模式。
+    * Hash模式需同时提供inputIdsOptional和tid2eidOptional，否则为topK模式。
     * Hash模式仅支持简化路径（kGroup == groupCount或groupCount == expertCount）。
     * Hash模式下k要求不大于64。
     * tid2eid的shape必须为[numKeys, k]，其中numKeys为映射表总行数，k与参数k相等。

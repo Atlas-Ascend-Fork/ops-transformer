@@ -16,7 +16,7 @@ English | [简体中文](./README.md)
 
 ## Function Description
 
-- Operator function: performs backward gradient computation for the MoE (Mixture of Experts) gating Top-K selection. This operator is the backward operator of MoeGatingTopK. Based on the normalized scores (xNorm) output by the forward operator, the upstream gradient (gradY), and the expert indices (expertIdx), it computes the gradient (gradX) of the input score matrix. The softmax mode (normType=0), sigmoid mode (normType=1, always renormalized), and sigmoid mode (normType=3, whether renormalization is performed is determined by the renorm attribute) are supported.
+- Operator function: performs backward gradient computation for the MoE (Mixture of Experts) gating topK selection. This operator is the backward operator of MoeGatingTopK. Based on the normalized scores (xNorm) output by the forward operator, the upstream gradient (gradY), and the expert indices (expertIdx), it computes the gradient (gradX) of the input score matrix. The softmax mode (normType=0), sigmoid mode (normType=1, always renormalized), and sigmoid mode (normType=3, whether renormalization is performed is determined by the renorm attribute) are supported.
 - Computation formula:
 
   1. Scaling the gradient

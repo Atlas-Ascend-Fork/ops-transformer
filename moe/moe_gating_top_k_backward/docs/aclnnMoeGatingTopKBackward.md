@@ -26,7 +26,7 @@
 
 ## 功能说明
 
-- 接口功能：完成MoE（Mixture of Experts）门控Top-K选择的反向梯度计算。该算子是aclnnMoeGatingTopK的反向算子，根据前向算子输出的归一化得分（xNorm）、上游梯度（gradY）和专家索引（expertIdx），计算输入得分矩阵的梯度（gradX），支持softmax模式（normType=0）、sigmoid模式（normType=1，恒归一化）和sigmoid模式（normType=3，是否归一化由renorm属性决定）。
+- 接口功能：完成MoE（Mixture of Experts）门控topK选择的反向梯度计算。该算子是aclnnMoeGatingTopK的反向算子，根据前向算子输出的归一化得分（xNorm）、上游梯度（gradY）和专家索引（expertIdx），计算输入得分矩阵的梯度（gradX），支持softmax模式（normType=0）、sigmoid模式（normType=1，恒归一化）和sigmoid模式（normType=3，是否归一化由renorm属性决定）。
 - 计算公式：
 
   1. 缩放梯度
@@ -156,7 +156,7 @@ aclnnStatus aclnnMoeGatingTopKBackward(
     <tr>
       <td>expertIdx（aclTensor*）</td>
       <td>输入</td>
-      <td>表示前向算子输出的top-k专家索引，对应公式中的expertIdx。</td>
+      <td>表示前向算子输出的topK专家索引，对应公式中的expertIdx。</td>
       <td><ul><li>支持空Tensor，空Tensor行为详见约束说明。</li><li>非空场景下：shape要求与gradY一致，维度为[M,K]。</li><li>同一行内的取值须互不相同且在[0, N)范围内（N为xNorm最后一维的专家数）；若存在重复或越界取值，行为未定义，由调用方保证。</li></ul></td>
       <td>INT32</td>
       <td>ND</td>

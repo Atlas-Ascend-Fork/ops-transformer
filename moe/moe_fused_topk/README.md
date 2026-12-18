@@ -13,7 +13,7 @@
 
 ## 功能说明
 
-- **算子功能**：MoE计算中，对输入x做Sigmoid计算，对计算结果分组进行排序，最后根据分组排序的结果选取前k个专家。
+- **算子功能**：MoE（Mixture of Experts）计算中，对输入x做Sigmoid计算，对计算结果分组进行排序，最后根据分组排序的结果选取前k个专家。
 - **计算公式**：
 
   对输入做sigmoid：
@@ -28,7 +28,7 @@
   $$
   groupOut, groupId = TopK(ReduceSum(TopK(Split(normOut, groupNum), k=topN, dim=-1), dim=-1),k=groupTopk)
   $$
-  将未选中组的normOut置为0（选中组保持不变），再对全部专家做TopK，得到indices的结果：
+  将未选中组的normOut置为0（选中组保持不变），再对全部专家做topK，得到indices的结果：
   $$
   normOut' = \begin{cases}
   normOut, & group \in groupId \\
@@ -38,7 +38,7 @@
   $$
   indices = TopK(normOut', k=topK)
   $$
-  > **说明**：未选中组的元素以0参与最终TopK，而不是被排除。因此当`addNum`使`normOut`为负时，未选中组的0可能排在被选中组的负值之前，从而被选入`indices`。
+  > **说明**：未选中组的元素以0参与最终topK，而不是被排除。因此当`addNum`使`normOut`为负时，未选中组的0可能排在被选中组的负值之前，从而被选入`indices`。
   根据indices从sigmoidRes中选出y:
   $$
   y = gather(sigmoidRes, indices)
