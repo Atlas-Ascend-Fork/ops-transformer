@@ -97,6 +97,11 @@ public:
             platform_ascendc::SocVersion::ASCEND950,               // socVersion
             NpuArch::DAV_3510,
         };
+        if (socVersion == "Ascend960DT") {
+            compileInfo.socVersion = platform_ascendc::SocVersion::ASCEND960DT;
+            compileInfo.npuArch = NpuArch::DAV_9201;
+            compileInfo.aivNum = compileInfo.aicNum;
+        }
     }
 
     void InvokeTilingFunc(optiling::GMMCompileInfo& compileInfo) const
@@ -155,8 +160,8 @@ public:
             {{groupType == 2 ? ops::ut::MakeGertStorageShape(vector<int64_t>{groupNum, m, n}) :
                                ops::ut::MakeGertStorageShape({m}, {n}),
               yDtype, ge::FORMAT_ND}},
-            GetGroupedQmmAttrs(transposeX, transposeWeight, groupType, splitItem, groupListType), &compileInfo, "3510",
-            compileInfo.aicNum, compileInfo.ubSize);
+            GetGroupedQmmAttrs(transposeX, transposeWeight, groupType, splitItem, groupListType), &compileInfo,
+            compileInfo.npuArch == NpuArch::DAV_9201 ? "9201" : "3510", compileInfo.aicNum, compileInfo.ubSize);
 
         TilingInfo tilingInfo;
         bool tilingResult = ExecuteTiling(tilingContextPara, tilingInfo);
@@ -180,6 +185,18 @@ public:
             EXPECT_EQ(data->mmTilingData.kBL1, 0);
             EXPECT_EQ(data->mmTilingData.scaleKAL1, 0);
             EXPECT_EQ(data->mmTilingData.scaleKBL1, 0);
+        }
+        if (expectMinGroupMForHalfN >= 0 || expectBaseN >= 0) {
+            // 按 CSV 指定的字段检查 Host 最终下发值。逐组半宽门槛和 L1 规划后重切的块宽分别验证。
+            using Tiling = GroupedMatmulTilingData::GMMQuantBasicApiTilingData;
+            ASSERT_EQ(tilingInfo.tilingDataSize, sizeof(Tiling));
+            const auto& mm = reinterpret_cast<const Tiling*>(tilingInfo.tilingData.get())->mmTilingData;
+            if (expectMinGroupMForHalfN >= 0) {
+                EXPECT_EQ(mm.minGroupMForHalfN, expectMinGroupMForHalfN);
+            }
+            if (expectBaseN >= 0) {
+                EXPECT_EQ(mm.baseN, expectBaseN) << "case=" << caseName;
+            }
         }
         if (expectTilingData.empty()) {
             // For some csv cases we only care success/failure path, not exact tiling binary details.
@@ -228,6 +245,8 @@ public:
     uint64_t expectBlockDim = 0;
     uint64_t expectTilingKey = 0;
     string expectTilingData;
+    int64_t expectMinGroupMForHalfN = -1;
+    int64_t expectBaseN = -1;
 };
 
 vector<GroupedQuantArch35TilingTestParam> GetParams(const string& socVersion)
@@ -290,13 +309,21 @@ vector<GroupedQuantArch35TilingTestParam> GetParams(const string& socVersion)
             param.result = ParseBool(items[idx++]);
             param.expectBlockDim = static_cast<uint64_t>(stoull(items[idx++]));
             param.expectTilingKey = static_cast<uint64_t>(stoull(items[idx++]));
-            param.expectTilingData = items[idx++];
+            param.expectTilingData = Trim(items[idx++]);
             if (idx < items.size() && !Trim(items[idx]).empty()) {
                 param.splitItem = stoll(items[idx]);
             }
             ++idx;
             if (idx < items.size() && !Trim(items[idx]).empty()) {
                 param.groupListType = stoll(items[idx]);
+            }
+            ++idx;
+            if (idx < items.size() && !Trim(items[idx]).empty()) {
+                param.expectMinGroupMForHalfN = stoll(items[idx]);
+            }
+            ++idx;
+            if (idx < items.size() && !Trim(items[idx]).empty()) {
+                param.expectBaseN = stoll(items[idx]);
             }
             params.push_back(param);
         } catch (const std::exception& error) {
@@ -333,6 +360,9 @@ TEST_P(TestGroupedQuantArch35Tiling, generalTest)
 }
 
 INSTANTIATE_TEST_SUITE_P(GROUPED_QMM_950, TestGroupedQuantArch35Tiling, testing::ValuesIn(GetAscend950Params()),
+                         MakeParamName);
+
+INSTANTIATE_TEST_SUITE_P(GROUPED_QMM_960, TestGroupedQuantArch35Tiling, testing::ValuesIn(GetParams("Ascend960DT")),
                          MakeParamName);
 
 } // namespace GroupedQuantArch35TilingUT

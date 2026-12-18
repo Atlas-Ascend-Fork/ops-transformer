@@ -45,48 +45,50 @@ __aicore__ inline void GmmTensorApiMxKernel(GM_ADDR x, GM_ADDR weight, GM_ADDR b
     using ProblemShape = asc::te::shape<int64_t, int64_t, int64_t, int64_t>;
 #if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 9201 || __NPU_ARCH__ == 9202)
     using BlockMmadPolicy = Blaze::Gemm::GroupedMatmulWithScaleMx<0>;
+    const uint32_t minGroupMForHalfN = mmTilingDataIn->minGroupMForHalfN;
 #else
     using BlockMmadPolicy = Blaze::Gemm::GroupedMatmulWithScaleMx<0, false, Blaze::Gemm::KernelGroupedMmadWithScaleMx>;
+    constexpr uint32_t minGroupMForHalfN = 0;
 #endif
     using QgmmBlockMmad = Blaze::Gemm::Block::BlockMmad<BlockMmadPolicy, AType, LayoutA, BType, LayoutB, YType, LayoutC,
                                                         BiasType, LayoutC>;
     using BlockEpilogue = Blaze::Epilogue::Block::BlockEpilogueEmpty;
     using BlockScheduler = Blaze::Gemm::Block::BlockSchedulerGmmSwatWithTailSplit;
     using QgmmKernel = Blaze::Gemm::Kernel::GemmUniversal<ProblemShape, QgmmBlockMmad, BlockEpilogue, BlockScheduler>;
-    using Params = typename QgmmKernel::Params;
-    using GMMTiling = typename QgmmKernel::GMMTiling;
+    typename QgmmKernel::Params params{};
+    auto& tiling = params.gmmParams;
+    tiling.groupNum = static_cast<uint32_t>(gmmBaseParamsIn->groupNum);
+    tiling.m = static_cast<int64_t>(mmTilingDataIn->m);
+    tiling.n = static_cast<int64_t>(mmTilingDataIn->n);
+    tiling.k = static_cast<int64_t>(mmTilingDataIn->k);
+    tiling.baseM = static_cast<uint32_t>(mmTilingDataIn->baseM);
+    tiling.baseN = static_cast<uint32_t>(mmTilingDataIn->baseN);
+    tiling.baseK = static_cast<uint32_t>(mmTilingDataIn->baseK);
+    tiling.kAL1 = static_cast<uint32_t>(mmTilingDataIn->kAL1);
+    tiling.kBL1 = static_cast<uint32_t>(mmTilingDataIn->kBL1);
+    tiling.scaleKAL1 = static_cast<uint32_t>(mmTilingDataIn->scaleKAL1);
+    tiling.scaleKBL1 = static_cast<uint32_t>(mmTilingDataIn->scaleKBL1);
+    tiling.isBias = static_cast<uint8_t>(mmTilingDataIn->isBias);
+    tiling.dbL0C = static_cast<uint8_t>(mmTilingDataIn->dbL0C);
+    tiling.l1BufferStage = static_cast<uint8_t>(mmTilingDataIn->l1BufferStage);
+    tiling.groupType = static_cast<int8_t>(gmmBaseParamsIn->groupType);
+    tiling.groupListType = static_cast<uint8_t>(gmmBaseParamsIn->groupListType);
+    tiling.singleW = static_cast<uint8_t>(gmmBaseParamsIn->singleW);
+    tiling.minGroupMForHalfN = minGroupMForHalfN;
 
-    GMMTiling gmmParams{
-        static_cast<uint32_t>(gmmBaseParamsIn->groupNum), static_cast<int64_t>(mmTilingDataIn->m),
-        static_cast<int64_t>(mmTilingDataIn->n),          static_cast<int64_t>(mmTilingDataIn->k),
-        static_cast<uint32_t>(mmTilingDataIn->baseM),     static_cast<uint32_t>(mmTilingDataIn->baseN),
-        static_cast<uint32_t>(mmTilingDataIn->baseK),     static_cast<uint32_t>(mmTilingDataIn->kAL1),
-        static_cast<uint32_t>(mmTilingDataIn->kBL1),      static_cast<uint32_t>(mmTilingDataIn->scaleKAL1),
-        static_cast<uint32_t>(mmTilingDataIn->scaleKBL1), static_cast<uint8_t>(mmTilingDataIn->isBias),
-        static_cast<uint8_t>(mmTilingDataIn->dbL0C),      static_cast<uint8_t>(mmTilingDataIn->l1BufferStage),
-        static_cast<int8_t>(gmmBaseParamsIn->groupType),  static_cast<uint8_t>(gmmBaseParamsIn->groupListType),
-        static_cast<uint8_t>(gmmBaseParamsIn->singleW)};
-
-    GM_ADDR aDataAddr = reinterpret_cast<GM_ADDR>(GROUPED_MATMUL::GetTensorAddr<AType>(0, x));
-    GM_ADDR bDataAddr = gmmBaseParamsIn->singleW == 1 ?
-                            reinterpret_cast<GM_ADDR>(GROUPED_MATMUL::GetTensorAddr<BType>(0, weight)) :
-                            weight;
-    GM_ADDR yDataAddr = reinterpret_cast<GM_ADDR>(GROUPED_MATMUL::GetTensorAddr<YType>(0, y));
-    GM_ADDR biasDataAddr = mmTilingDataIn->isBias == 1 ?
-                               reinterpret_cast<GM_ADDR>(GROUPED_MATMUL::GetTensorAddr<BiasType>(0, bias)) :
-                               nullptr;
-    GM_ADDR perTokenScaleDataAddr = perTokenScale;
-    GM_ADDR scaleDataAddr =
-        gmmBaseParamsIn->singleW == 1 ?
-            reinterpret_cast<GM_ADDR>(GROUPED_MATMUL::GetTensorAddr<Blaze::Gemm::MxScaleType<BType>>(0, scale)) :
-            scale;
-    GM_ADDR groupListDataAddr = groupList;
-
-    Params params = {{gmmParams.m, gmmParams.n, gmmParams.k, static_cast<int64_t>(1)},
-                     {aDataAddr, bDataAddr, yDataAddr, biasDataAddr, perTokenScaleDataAddr, scaleDataAddr},
-                     {},
-                     groupListDataAddr,
-                     gmmParams};
+    params.problemShape = {tiling.m, tiling.n, tiling.k, static_cast<int64_t>(1)};
+    auto& mm = params.mmadParams;
+    mm.aGmAddr = reinterpret_cast<GM_ADDR>(GROUPED_MATMUL::GetTensorAddr<AType>(0, x));
+    mm.bGmAddr =
+        tiling.singleW == 1 ? reinterpret_cast<GM_ADDR>(GROUPED_MATMUL::GetTensorAddr<BType>(0, weight)) : weight;
+    mm.cGmAddr = reinterpret_cast<GM_ADDR>(GROUPED_MATMUL::GetTensorAddr<YType>(0, y));
+    mm.biasGmAddr =
+        tiling.isBias == 1 ? reinterpret_cast<GM_ADDR>(GROUPED_MATMUL::GetTensorAddr<BiasType>(0, bias)) : nullptr;
+    mm.scaleAGmAddr = perTokenScale;
+    using ScaleBType = Blaze::Gemm::MxScaleType<BType>;
+    mm.scaleBGmAddr =
+        tiling.singleW == 1 ? reinterpret_cast<GM_ADDR>(GROUPED_MATMUL::GetTensorAddr<ScaleBType>(0, scale)) : scale;
+    params.groupListGmAddr = groupList;
 
     QgmmKernel gmm;
     gmm(params);

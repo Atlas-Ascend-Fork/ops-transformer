@@ -85,6 +85,7 @@ private:
     void DoLibApiTiling();
     void DoOpTiling();
     void CalBasicBlock();
+    void CalMxA8Tiling();
     bool GetWorkspaceSize();
     bool PostTiling();
     bool SetTilingKey();

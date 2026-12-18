@@ -95,6 +95,7 @@ constexpr uint64_t DB_REQUIRED_BYTES_SIZE = 14UL;
 constexpr uint32_t SYS_WORKSPACE_SIZES = 16 * 1024 * 1024U;
 constexpr uint32_t CORE_RATIO = 2U;
 constexpr uint32_t CORE_RATIO_9201 = 1U;
+constexpr uint64_t RESPLIT_N_THRESHOLD_K = 1024UL;
 } // namespace GmmConstant
 
 template <typename ShapeT>
@@ -267,7 +268,15 @@ protected:
     {
         return true;
     }
+    // 共享调用方沿用原选宽逻辑, 同位宽 MX 按 A 的转置方向选择在 L1 规划前或规划后重切 N。
+    enum class ResplitMode : uint8_t {
+        DEFAULT,
+        MX_BEFORE_L1,
+        MX_AFTER_L1
+    };
     void CalBasicBlock();
+    bool IsSameWidthMxGmm() const;
+    void ReSplitBaseN();
     ge::graphStatus CalL1Tiling();
     ge::graphStatus CalL1Depth(uint64_t leftL1Size);
     ge::graphStatus FillGmmArray(GroupedMatmulTilingData::GMMArray& gmmArray);
@@ -325,6 +334,7 @@ protected:
     }
     int64_t LogQuantParams(const GroupedMatmulTilingData::GMMQuantParams& params) const;
     GQmmBasicTiling basicTiling_;
+    ResplitMode resplitMode_ = ResplitMode::DEFAULT;
     GQmmInputInfo& inputParams_;
 
     NpuArch npuArch_ = NpuArch::DAV_3510;
@@ -352,7 +362,7 @@ private:
     bool CheckDtypeForWeightNz(bool isPertokenScaleNull) const;
     bool CheckActiveModeDtype(const gert::StorageShape* xScaleStorageShape) const;
     bool CheckActiveMode(const gert::Shape& wScaleShape, const gert::StorageShape* xScaleStorageShape);
-    void ReSplitBaseN();
+    bool ShouldKeepAlignedBaseN(uint64_t resplitN, uint64_t step) const;
     virtual bool CheckCoreNum() const;
     bool CheckTransposeAndFormatByGroupType() const;
     bool CheckPertokenScaleDtypeForWeightNz(bool isA8W8Int, bool isA8W8Fp, bool isA4W4Fp, bool isA4W4Int) const;

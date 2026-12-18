@@ -24,6 +24,7 @@
 #include "tiling_context_faker.h"
 #include "tiling_case_executor.h"
 #include "gmm_csv_ge_parse_utils.h"
+#include "../test_mx_asw_cases.h"
 
 namespace {
 using TensorDesc = gert::TilingContextPara::TensorDescription;
@@ -35,6 +36,7 @@ struct GroupedWeightAntiquantTilingTestParam {
     bool enable = true;
     std::string prefix;
     uint32_t coreNum = 64;
+    uint32_t l1KiB = 512;
     int64_t m = 257;
     int64_t groupNum = 4;
     int64_t splitItem = 3;
@@ -89,14 +91,22 @@ bool RunGroupedWeightAntiquantTiling(const GroupedWeightAntiquantTilingTestParam
 {
     // Route through the real architecture dispatcher, not just the ASW helper.
     constexpr uint64_t KIB = 1024;
-    optiling::GMMCompileInfo compileInfo = {c.coreNum, c.coreNum, 376 * KIB,
-                                            512 * KIB, 196608,    256 * KIB,
-                                            64 * KIB,  64 * KIB,  platform_ascendc::SocVersion::ASCEND960DT,
+    optiling::GMMCompileInfo compileInfo = {c.coreNum,     c.coreNum, 376 * KIB,
+                                            c.l1KiB * KIB, 196608,    256 * KIB,
+                                            64 * KIB,      64 * KIB,  platform_ascendc::SocVersion::ASCEND960DT,
                                             c.npuArch};
-    std::vector<TensorDesc> inputs{Desc({c.m, c.k}, c.xDtype, c.xFormat),
-                                   Desc(c.transposeWeight ? std::vector<int64_t>{c.groupNum, c.n, c.k} :
-                                                            std::vector<int64_t>{c.groupNum, c.k, c.n},
-                                        c.weightDtype, c.weightFormat)};
+    std::vector<TensorDesc> inputs{Desc({c.m, c.k}, c.xDtype, c.xFormat)};
+    // 混合 MX 使用 NZ C0=64，C0=32 会分流到另一条 WeightQuant 路径。
+    const bool isMx = c.xDtype == ge::DT_FLOAT8_E4M3FN && c.hasPerTokenScale;
+    if (isMx) {
+        const auto weight =
+            ops::ut::MakeGertStorageShape({c.groupNum, c.n, c.k}, {c.groupNum, c.k / 64, c.n / 16, 16, 64});
+        inputs.emplace_back(weight, c.weightDtype, c.weightFormat);
+    } else {
+        inputs.push_back(Desc(
+            c.transposeWeight ? std::vector<int64_t>{c.groupNum, c.n, c.k} : std::vector<int64_t>{c.groupNum, c.k, c.n},
+            c.weightDtype, c.weightFormat));
+    }
     if (c.hasBias) {
         inputs.push_back(Desc({c.groupNum, c.n}, c.biasDtype));
     }
@@ -106,13 +116,18 @@ bool RunGroupedWeightAntiquantTiling(const GroupedWeightAntiquantTilingTestParam
     if (c.hasQuantOffset) {
         inputs.push_back(Desc({c.groupNum, c.n}, ge::DT_FLOAT));
     }
-    inputs.push_back(Desc({c.groupNum, c.antiquantScaleN}, c.antiquantScaleDtype, c.antiquantScaleFormat));
+    if (isMx) {
+        const int64_t scaleWidth = c.weightDtype == Ops::Transformer::DT_HIFLOAT4 ? 1 : 2;
+        inputs.push_back(Desc({c.groupNum, c.n, c.k / 64, scaleWidth}, c.antiquantScaleDtype));
+    } else {
+        inputs.push_back(Desc({c.groupNum, c.antiquantScaleN}, c.antiquantScaleDtype, c.antiquantScaleFormat));
+    }
     if (c.hasAntiquantOffset) {
         inputs.push_back(Desc({c.groupNum, c.antiquantOffsetN}, c.antiquantOffsetDtype));
     }
     inputs.push_back(Desc({c.groupListLen}, c.groupListDtype));
     if (c.hasPerTokenScale) {
-        inputs.push_back(Desc({c.m}, ge::DT_FLOAT));
+        inputs.push_back(isMx ? Desc({c.m, c.k / 64, 2}, ge::DT_FLOAT8_E8M0) : Desc({c.m}, ge::DT_FLOAT));
     }
     std::vector<Attr> attrs{{"split_item", Ops::Transformer::AnyValue::CreateFrom<int64_t>(c.splitItem)},
                             {"dtype", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
@@ -173,6 +188,49 @@ bool RunGroupedWeightAntiquantTiling(const GroupedWeightAntiquantTilingTestParam
         R"(,"L0C_SIZE":)" + std::to_string(compileInfo.l0CSize) + "}}";
     return ExecuteTiling(context, out);
 }
+
+class MxAswTilingTest : public testing::TestWithParam<GmmMxAswUt::AswCase> {};
+
+TEST_P(MxAswTilingTest, HostSelectsTileAndBuffers)
+{
+    const auto& c = GetParam();
+    GroupedWeightAntiquantTilingTestParam input;
+    input.coreNum = c.cores;
+    input.l1KiB = c.l1KiB;
+    input.groupNum = input.groupListLen = c.groups;
+    input.m = c.m;
+    input.k = c.k;
+    input.n = input.yN = c.n;
+    input.xDtype = ge::DT_FLOAT8_E4M3FN;
+    input.weightDtype = c.hiF4 ? Ops::Transformer::DT_HIFLOAT4 : ge::DT_FLOAT4_E2M1;
+    input.antiquantScaleDtype = c.hiF4 ? Ops::Transformer::DT_HIFLOAT4_SCALE : ge::DT_FLOAT8_E8M0;
+    input.weightFormat = ge::FORMAT_FRACTAL_NZ;
+    input.transposeWeight = true;
+    input.hasPerTokenScale = true;
+    input.hasBias = c.hasBias;
+    input.biasDtype = input.yDtype = ge::DT_BF16;
+
+    TilingInfo info;
+    ASSERT_TRUE(RunGroupedWeightAntiquantTiling(input, info));
+    using Tiling = GroupedMatmulTilingData::GMMWeightQuantAswTilingData;
+    ASSERT_EQ(info.tilingDataSize, sizeof(Tiling));
+    const auto& data = *reinterpret_cast<const Tiling*>(info.tilingData.get());
+    const auto& mm = data.mmTilingData;
+    EXPECT_EQ(info.blockNum, c.cores);
+    EXPECT_EQ(data.gmmWeightQuantAswParams.groupNum, c.groups);
+    EXPECT_EQ(data.gmmWeightQuantAswParams.l0cSize, 256U);
+    EXPECT_EQ(data.gmmWeightQuantAswParams.l1BufferStage, c.stages);
+    EXPECT_EQ(mm.isBias, c.hasBias);
+    EXPECT_EQ(mm.baseM, c.baseM);
+    EXPECT_EQ(mm.baseN, c.baseN);
+    EXPECT_EQ(mm.baseK, c.baseK);
+    EXPECT_EQ(mm.stepKa, c.stepKa);
+    EXPECT_EQ(mm.stepKb, c.stepKb);
+}
+
+INSTANTIATE_TEST_SUITE_P(Ascend960DT, MxAswTilingTest, testing::ValuesIn(GmmMxAswUt::LoadCases()),
+                         GmmMxAswUt::CaseName);
+
 void GroupedWeightAntiquantTilingTestParam::Test() const
 {
     SCOPED_TRACE(testing::Message() << "prefix=" << prefix << ", case=" << caseName << ", K=" << k << ", N=" << n

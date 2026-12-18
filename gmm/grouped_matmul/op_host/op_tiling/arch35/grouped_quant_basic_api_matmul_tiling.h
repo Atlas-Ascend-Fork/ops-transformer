@@ -53,6 +53,18 @@ protected:
     GroupedMatmulTilingData::GMMQuantCubeBasicApiTilingData cubeTilingData_;
 
 private:
+    enum class TilingEntry : uint8_t {
+        SHARED,
+        GROUPED_MATMUL
+    };
+
+    // 每次求解按入口和平台生成策略。重切时机、三缓冲和逐组半宽各自独立，实际使能还需校验最终分块。
+    struct GmmTilingPolicy {
+        ResplitMode resplitMode = ResplitMode::DEFAULT;
+        bool allowThreeBuffer = false;
+        bool allowGroupHalfN = false;
+    };
+
     struct L1SearchResult {
         uint64_t depthA1 = 0UL;
         uint64_t depthB1 = 0UL;
@@ -65,7 +77,14 @@ private:
         bool found = false;
     };
 
-    ge::graphStatus CalL1Depth(uint64_t leftL1Size);
+    GmmTilingPolicy BuildTilingPolicy(TilingEntry entry) const;
+    void AdjustBaseNAfterL1();
+    void SetBasicApiTilingData(const GmmTilingPolicy& policy);
+    bool IsMxScaleMode() const;
+    uint64_t GetScaleKL1() const;
+    uint32_t GetMinGroupMForHalfN() const;
+    ge::graphStatus CalL1TilingImpl(const GmmTilingPolicy& policy);
+    ge::graphStatus CalL1Depth(uint64_t leftL1Size, const GmmTilingPolicy& policy);
     bool SearchReducedThreeBufferTiling(uint64_t initialDepthA1, uint64_t initialDepthB1, uint64_t baseASize,
                                         uint64_t baseBSize, L1SearchResult& result);
     void SearchExpandedThreeBufferTiling(uint64_t initialDepthA1, uint64_t initialDepthB1, uint64_t maxDepthA1,

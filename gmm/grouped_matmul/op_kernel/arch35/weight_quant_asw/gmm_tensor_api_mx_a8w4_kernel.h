@@ -84,7 +84,9 @@ __aicore__ inline void GmmTensorApiMxA8W4Kernel(GM_ADDR x, GM_ADDR weight, GM_AD
     tiling.dbL0C = static_cast<uint8_t>(l0cTileBytes * Blaze::Gemm::DOUBLE_BUFFER_COUNT <= l0cBytes ?
                                             Blaze::Gemm::DOUBLE_BUFFER_COUNT :
                                             SINGLE_BUFFER_COUNT);
-    tiling.l1BufferStage = static_cast<uint8_t>(Blaze::Gemm::DOUBLE_BUFFER_COUNT);
+    tiling.l1BufferStage = gmmParams->l1BufferStage == Blaze::Gemm::TRIPLE_BUFFER_COUNT ?
+                               Blaze::Gemm::TRIPLE_BUFFER_COUNT :
+                               Blaze::Gemm::DOUBLE_BUFFER_COUNT;
     tiling.groupType = gmmParams->groupType;
     tiling.groupListType = gmmParams->groupListType;
     // Separated weights retain their TensorList descriptors for per-expert addressing.

@@ -51,6 +51,9 @@
 
 #if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 9201 || __NPU_ARCH__ == 9202)
 #define GQMM_TPL_MIX_TYPE ASCENDC_TPL_MIX_AIC_1_1
+#if defined(V310_GMM_QUANT_MX) && !defined(V310_GMM_QUANT_S4S4)
+#define GQMM_MX_MANAGES_EVENTS
+#endif
 #else
 #define GQMM_TPL_MIX_TYPE ASCENDC_TPL_MIX_AIC_1_2
 #endif

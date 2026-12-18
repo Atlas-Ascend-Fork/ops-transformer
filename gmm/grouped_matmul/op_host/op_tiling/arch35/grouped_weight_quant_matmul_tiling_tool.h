@@ -136,6 +136,7 @@ struct GMMWeightQuantInputInfo {
     bool isSingleW = false;
     bool isSingleY = false;
     bool isWeightNz = false;
+    bool isDav9xDT = false;
 };
 
 struct GMMWeightQuantInputNum {

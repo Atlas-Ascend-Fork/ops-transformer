@@ -78,7 +78,7 @@ struct QuantBasicApiMMTiling {
     uint8_t dbL0C = 0;
     uint8_t l1BufferStage = 0;
     uint8_t reserved1 = 0;
-    uint32_t reserved2 = 0;
+    uint32_t minGroupMForHalfN = 0; // MXFP4 逐组 N 减半的最小组高，0 表示关闭。
 };
 #pragma pack(pop)
 
@@ -204,6 +204,8 @@ struct GMMWeightQuantAswParams {
     uint8_t groupListType = 0;
     uint8_t hasBias = 0;
     uint16_t groupSize = 0;
+    uint32_t l1BufferStage = 0;
+    uint32_t reserved = 0;
 };
 #pragma pack(pop)
 

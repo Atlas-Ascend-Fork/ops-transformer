@@ -64,6 +64,7 @@ bool GroupedQmmTiling::IsCapable()
 
 void GroupedQmmTiling::Reset()
 {
+    resplitMode_ = ResplitMode::DEFAULT;
     tilingData_ = GMMQuantTilingData();
 }
 
@@ -1639,6 +1640,29 @@ void GroupedQmmTiling::PrintQuantParams()
     OP_LOGD(inputParams_.opName, "%ld", LogQuantParams(tilingData_.gmmQuantParams));
 }
 
+bool GroupedQmmTiling::IsSameWidthMxGmm() const
+{
+    const auto isFp8 = [](ge::DataType dtype) { return dtype == ge::DT_FLOAT8_E4M3FN || dtype == ge::DT_FLOAT8_E5M2; };
+    return IsMicroScaling() && (IsMxfp4() || (isFp8(inputParams_.aDtype) && isFp8(inputParams_.bDtype)));
+}
+
+bool GroupedQmmTiling::ShouldKeepAlignedBaseN(uint64_t resplitN, uint64_t step) const
+{
+    // 密集 split-M 的非转置 ND 权重沿 N 连续。若只缩一个步长就破坏 128 元素对齐，而原宽和整行均对齐，则保留原宽。
+    const auto& input = inputParams_;
+    const bool isDenseSplitM = input.groupType == SPLIT_M && input.groupListType != GROUPLIST_TYPE_SPARSE_M &&
+                               input.isSingleX && input.isSingleW && input.isSingleY;
+    if (!isDenseSplitM || input.bFormat != ge::FORMAT_ND || input.transA || input.transB) {
+        return false;
+    }
+
+    // 以 FP8 权重、BF16 输出为例，连续 128 列分别对应 128 B 读取和 256 B 写回。
+    constexpr uint64_t nAlignElems = GmmConstant::BASIC_BLOCK_SIZE_128;
+    const uint64_t wideN = basicTiling_.baseN;
+    return wideN == resplitN + step && resplitN % nAlignElems != 0 && wideN % nAlignElems == 0 &&
+           inputParams_.nSize % nAlignElems == 0;
+}
+
 void GroupedQmmTiling::ReSplitBaseN()
 {
     if (npuArch_ != NpuArch::DAV_9201 && npuArch_ != NpuArch::DAV_9202) {
@@ -1646,6 +1670,21 @@ void GroupedQmmTiling::ReSplitBaseN()
     }
 
     int64_t step = inputParams_.transB ? CUBE_BLOCK : GetShapeWithDataType(L1_ALIGN_SIZE, inputParams_.bDtype);
+    // 同位宽 MX 的平均组长超过一行 M 块时，按均分估算总行块数。若原宽未排满尾轮，
+    // 且 128 能排满或增加尾轮活跃核，则直接选 128；否则继续沿用同波数搜索。
+    const bool sameWidthMx = resplitMode_ != ResplitMode::DEFAULT;
+    const uint64_t averagePerGroupM = sameWidthMx ? CeilDiv(inputParams_.mSize, inputParams_.groupNum) : 0UL;
+    if (averagePerGroupM > basicTiling_.baseM) {
+        const uint64_t mBlocks = CeilDiv(averagePerGroupM, basicTiling_.baseM) * inputParams_.groupNum;
+        const uint64_t originalNBlocks = CeilDiv(inputParams_.nSize, basicTiling_.baseN);
+        const uint64_t nBlocksBaseN128 = CeilDiv(inputParams_.nSize, GmmConstant::BASIC_BLOCK_SIZE_128);
+        const uint64_t tailBaseN128 = (nBlocksBaseN128 * mBlocks) % aicoreParams_.aicNum;
+        const uint64_t originalTail = (originalNBlocks * mBlocks) % aicoreParams_.aicNum;
+        if (originalTail != 0 && (tailBaseN128 == 0 || tailBaseN128 > originalTail)) {
+            basicTiling_.baseN = GmmConstant::BASIC_BLOCK_SIZE_128;
+            return;
+        }
+    }
     int64_t curBlockNum = CeilDiv(inputParams_.nSize, basicTiling_.baseN) * inputParams_.groupNum;
     int64_t bestRounds = CeilDiv(curBlockNum, aicoreParams_.aicNum);
     int64_t bestTail = curBlockNum % aicoreParams_.aicNum;
@@ -1664,7 +1703,21 @@ void GroupedQmmTiling::ReSplitBaseN()
             bestBaseN = baseN;
         }
     }
-    basicTiling_.baseN = bestBaseN;
+    if (!sameWidthMx) {
+        basicTiling_.baseN = bestBaseN;
+        return;
+    }
+    // 短 K 的 NZ 用例写回更频繁。若原方案已有多轮、平均组长至少 128 且准备收窄，则直接取 128 以保持写回对齐。
+    const bool discardFlag = inputParams_.bFormat == ge::FORMAT_FRACTAL_NZ &&
+                             inputParams_.kSize <= RESPLIT_N_THRESHOLD_K && bestBaseN < basicTiling_.baseN &&
+                             bestRounds > 1 && averagePerGroupM >= GmmConstant::BASIC_BLOCK_SIZE_128;
+    if (discardFlag) {
+        basicTiling_.baseN = GmmConstant::BASIC_BLOCK_SIZE_128;
+        return;
+    }
+    if (!ShouldKeepAlignedBaseN(bestBaseN, step)) {
+        basicTiling_.baseN = bestBaseN;
+    }
 }
 
 void GroupedQmmTiling::CalBasicBlock()
@@ -1699,7 +1752,7 @@ void GroupedQmmTiling::CalBasicBlock()
         std::min(GetShapeWithDataType(GmmConstant::BASIC_BLOCK_SIZE_128, inputParams_.aDtype), inputParams_.kSize),
         GetShapeWithDataType(CUBE_REDUCE_BLOCK, inputParams_.aDtype));
 
-    if (EnableResplitBaseN()) {
+    if (EnableResplitBaseN() && resplitMode_ != ResplitMode::MX_AFTER_L1) {
         ReSplitBaseN();
     }
     if ((npuArch_ == NpuArch::DAV_9201 || npuArch_ == NpuArch::DAV_9202) && supportMmadF16S8_ &&

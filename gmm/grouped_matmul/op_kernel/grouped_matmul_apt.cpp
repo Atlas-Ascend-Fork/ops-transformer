@@ -323,7 +323,8 @@ __global__ __aicore__ void grouped_matmul(GM_ADDR x, GM_ADDR weight, GM_ADDR bia
 #else
     // Low-level MX/HiF4 and PerTile kernels manage their own M_MTE1 events.
 #if (!defined(V310_GMM_QUANT) && !defined(V310_GMM_ANTI_QUANT) && !defined(V9201_GMM_ANTI_QUANT_CUBE)) || \
-    defined(V9201_GMM_QUANT_HIFP4) || (defined(V310_GMM_QUANT_MX) && !IS_BLAZE) || defined(V310_GMM_QUANT_PERTILE)
+    defined(V9201_GMM_QUANT_HIFP4) || defined(V310_GMM_QUANT_PERTILE) || (defined(V310_GMM_QUANT_MX) && !IS_BLAZE) || \
+    defined(GQMM_MX_MANAGES_EVENTS)
     AscendC::InitSocState();
 #elif !defined(V9201_GMM_ANTI_QUANT_CUBE) && \
     (!defined(V310_GMM_ANTI_QUANT) || !defined(ORIG_DTYPE_X) || !defined(DT_FLOAT8_E4M3FN) || \

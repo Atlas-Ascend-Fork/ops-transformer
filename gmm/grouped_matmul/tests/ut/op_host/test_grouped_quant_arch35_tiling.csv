@@ -1,4 +1,4 @@
-socVersion,caseName,enable,prefix,coreNum,m,k,n,groupNum,transposeX,transposeWeight,groupType,weightFormat,xDtype,weightDtype,scaleDtype,perTokenScaleDtype,biasDtype,yDtype,hasBias,result,blockDim,tilingKey,tilingData,splitItem,groupListType
+socVersion,caseName,enable,prefix,coreNum,m,k,n,groupNum,transposeX,transposeWeight,groupType,weightFormat,xDtype,weightDtype,scaleDtype,perTokenScaleDtype,biasDtype,yDtype,hasBias,result,blockDim,tilingKey,tilingData,splitItem,groupListType,minGroupMForHalfN,baseN
 Ascend950,mxfp8_basic_api_nd_notrans,true,mxfp8_basic_api_nd_notrans,,256,1024,512,2,false,false,0,ND,FLOAT8-E4M3,FLOAT8-E4M3,FLOAT8-E8M0,FLOAT8-E8M0,FLOAT,BF16,false,true,32,0,2 0 8 8 65793 0 256 512 1024 256 256 128 256 256 1024 1024 196864 0
 Ascend950,mxfp8_basic_api_nd_transw,true,mxfp8_basic_api_nd_transw,,128,1024,768,2,false,true,0,ND,FLOAT8-E4M3,FLOAT8-E4M3,FLOAT8-E8M0,FLOAT8-E8M0,FLOAT,FLOAT16,false,true,32,1,2 0 8 8 65793 0 128 768 1024 128 256 128 512 256 1024 1024 196864 0
 Ascend950,mxfp8_basic_api_nd_transw_unaligned_k,true,mxfp8_basic_api_nd_transw_unaligned_k,,16,7177,6751,2,false,true,0,ND,FLOAT8-E4M3,FLOAT8-E4M3,FLOAT8-E8M0,FLOAT8-E8M0,FLOAT,FLOAT16,false,true,32,1,2 0 8 8 65793 0 16 6751 7177 16 256 128 4096 512 4096 4096 131584 0
@@ -51,3 +51,10 @@ Ascend950,mxfp4_basic_api_splitk_e1m2_pair_error,true,mxfp4_basic_api_splitk_e1m
 Ascend950,mxfp4_basic_api_splitk_transx_required,true,mxfp4_basic_api_splitk_transx_required,,128,160,256,2,false,false,2,ND,FLOAT4_E2M1,FLOAT4_E2M1,FLOAT8-E8M0,FLOAT8-E8M0,FLOAT,BF16,false,false,0,0,,3,0
 Ascend950,mxfp4_basic_api_splitk_transw_forbidden,true,mxfp4_basic_api_splitk_transw_forbidden,,128,160,256,2,true,true,2,ND,FLOAT4_E2M1,FLOAT4_E2M1,FLOAT8-E8M0,FLOAT8-E8M0,FLOAT,BF16,false,false,0,0,,3,0
 Ascend950,mxfp4_basic_api_splitk_weight_nz_error,true,mxfp4_basic_api_splitk_weight_nz_error,,128,160,256,2,true,false,2,NZ,FLOAT4_E2M1,FLOAT4_E2M1,FLOAT8-E8M0,FLOAT8-E8M0,FLOAT,BF16,false,false,0,0,,3,0
+Ascend960DT,mxfp4_half_aligned,true,mxfp4_half_aligned,32,256,1024,4096,4,false,true,0,ND,FLOAT4_E2M1,FLOAT4_E2M1,FLOAT8-E8M0,FLOAT8-E8M0,FLOAT,BF16,false,true,32,0,,3,1,113
+Ascend960DT,mxfp4_half_round_up,true,mxfp4_half_round_up,32,257,1024,4096,4,false,true,0,ND,FLOAT4_E2M1,FLOAT4_E2M1,FLOAT8-E8M0,FLOAT8-E8M0,FLOAT,BF16,false,true,32,0,,3,1,145
+Ascend960DT,mxfp4_half_bias,true,mxfp4_half_bias,32,257,1024,4096,4,false,true,0,ND,FLOAT4_E2M1,FLOAT4_E2M1,FLOAT8-E8M0,FLOAT8-E8M0,FLOAT,BF16,true,true,32,0,,3,1,0
+Ascend960DT,mxfp8_resplit_large_m_full_tail,true,mxfp8_resplit_large_m_full_tail,32,1280,1024,512,4,false,false,0,ND,FLOAT8-E4M3,FLOAT8-E4M3,FLOAT8-E8M0,FLOAT8-E8M0,FLOAT,BF16,false,true,32,0,,3,1,,128
+Ascend960DT,mxfp8_resplit_nd_keep_aligned,true,mxfp8_resplit_nd_keep_aligned,32,512,1024,1664,4,false,false,0,ND,FLOAT8-E4M3,FLOAT8-E4M3,FLOAT8-E8M0,FLOAT8-E8M0,FLOAT,BF16,false,true,32,0,,3,1,,256
+Ascend960DT,mxfp8_resplit_nz_short_k,true,mxfp8_resplit_nz_short_k,32,512,1024,2560,4,false,false,0,NZ,FLOAT8-E4M3,FLOAT8-E4M3,FLOAT8-E8M0,FLOAT8-E8M0,FLOAT,BF16,false,true,32,0,,3,1,,128
+Ascend960DT,mxfp8_resplit_nz_above_short_k,true,mxfp8_resplit_nz_above_short_k,32,512,1088,2560,4,false,false,0,NZ,FLOAT8-E4M3,FLOAT8-E4M3,FLOAT8-E8M0,FLOAT8-E8M0,FLOAT,BF16,false,true,32,0,,3,1,,192

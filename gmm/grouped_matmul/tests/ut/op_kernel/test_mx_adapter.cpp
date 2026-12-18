@@ -9,6 +9,7 @@
  */
 
 #include <gtest/gtest.h>
+#include "../test_mx_asw_cases.h"
 // Host substitutes capture adapter parameters without invoking device code.
 #include <cstdint>
 #include <tuple>
@@ -42,6 +43,8 @@ struct Tiling {
     uint8_t isBias, dbL0C, l1BufferStage;
     int8_t groupType;
     uint8_t groupListType, singleW;
+    uint8_t singleBias = 1;
+    uint32_t minGroupMForHalfN = 0;
 };
 struct Params {
     std::tuple<int64_t, int64_t, int64_t, int64_t> problemShape;
@@ -78,7 +81,7 @@ struct BlockEpilogueEmpty {};
 namespace Blaze::Gemm {
 template <class T>
 using MxScaleType = std::conditional_t<std::is_same_v<T, HiF4>, HiF4Scale, MxScale>;
-constexpr uint32_t C0_SIZE_L0C = 16, BLOCK_CUBE = 16, DOUBLE_BUFFER_COUNT = 2;
+constexpr uint32_t C0_SIZE_L0C = 16, BLOCK_CUBE = 16, DOUBLE_BUFFER_COUNT = 2, TRIPLE_BUFFER_COUNT = 3;
 template <class T>
 constexpr T CeilAlign(T value, T alignment)
 {
@@ -162,11 +165,22 @@ protected:
     }
 
     template <class B>
-    void RunAsw(bool hasBias)
+    void RunAsw(const GmmMxAswUt::AswCase& c, uint32_t stages)
     {
         GroupedMatmulTilingData::GMMWeightQuantAswParams base{};
-        base.l0cSize = 16;
+        base.groupNum = c.groups;
+        base.l0cSize = 256;
+        base.l1BufferStage = stages;
+        const bool hasBias = c.hasBias;
         TCubeTiling mm{};
+        mm.M = c.m;
+        mm.N = c.n;
+        mm.Ka = c.k;
+        mm.baseM = c.baseM;
+        mm.baseN = c.baseN;
+        mm.baseK = c.baseK;
+        mm.stepKa = c.stepKa;
+        mm.stepKb = c.stepKb;
         mm.isBias = hasBias;
         GROUPED_MATMUL::GmmTensorApiMxA8W4Kernel<Fp8, B, float, uint16_t>(
             Address(x), Address(w), hasBias ? Address(bias) : nullptr, Address(scale), data[5], data[6], Address(y),
@@ -175,6 +189,14 @@ protected:
         const auto& t = p.gmmParams;
         EXPECT_EQ(t.scaleKAL1, (std::is_same_v<B, HiF4> ? 2048U : 4096U));
         EXPECT_EQ(t.scaleKBL1, t.scaleKAL1);
+        EXPECT_EQ(t.baseM, mm.baseM);
+        EXPECT_EQ(t.baseN, mm.baseN);
+        EXPECT_EQ(t.baseK, mm.baseK);
+        EXPECT_EQ(t.kAL1, mm.baseK * mm.stepKa);
+        EXPECT_EQ(t.kBL1, mm.baseK * mm.stepKb);
+        EXPECT_EQ(t.l1BufferStage, c.stages);
+        EXPECT_EQ(t.dbL0C, c.dbL0C);
+        EXPECT_EQ(t.minGroupMForHalfN, 0U);
         EXPECT_EQ(scale.type, std::type_index(typeid(Blaze::Gemm::MxScaleType<B>)));
         EXPECT_EQ(p.mmadParams.scaleBGmAddr, data[4]);
         EXPECT_EQ(p.mmadParams.biasGmAddr, hasBias ? data[3] : nullptr);
@@ -185,13 +207,26 @@ protected:
     {
         GMMQuantParams base{};
         base.singleW = singleW;
+        base.groupNum = 4;
+        base.groupListType = 1;
         QuantBasicApiMMTiling mm{};
+        // 使用超过 8 位的门槛，检查字段是否被截断。
+        mm.minGroupMForHalfN = std::is_same_v<B, Fp4> ? 273U : 0U;
         mm.isBias = hasBias;
         const auto readsBefore = scale.reads;
         GmmTensorApiMxKernel<B, B, float, MxScale, MxScale, uint16_t, asc::te::nd_ext_layout_ptn,
                              asc::te::dn_ext_layout_ptn, asc::te::nd_ext_layout_ptn, float>(
             Address(x), Address(w), hasBias ? Address(bias) : nullptr, Address(scale), data[5], data[6], Address(y),
             nullptr, &base, &mm);
+        EXPECT_EQ(captured.gmmParams.singleW, singleW);
+        EXPECT_EQ(captured.gmmParams.groupNum, base.groupNum);
+        EXPECT_EQ(captured.gmmParams.groupListType, base.groupListType);
+        EXPECT_EQ(captured.mmadParams.bGmAddr, singleW ? data[1] : Address(w));
+#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 9201 || __NPU_ARCH__ == 9202)
+        EXPECT_EQ(captured.gmmParams.minGroupMForHalfN, mm.minGroupMForHalfN);
+#else
+        EXPECT_EQ(captured.gmmParams.minGroupMForHalfN, 0U);
+#endif
         EXPECT_EQ(scale.reads - readsBefore, singleW ? 1U : 0U);
         if (singleW) {
             EXPECT_EQ(scale.type, std::type_index(typeid(Blaze::Gemm::MxScaleType<B>)));
@@ -201,21 +236,39 @@ protected:
     }
 };
 
-TEST_F(MxAdapterTest, AswScaleWindowAndAddresses)
+class MxAswAdapterTest : public MxAdapterTest, public testing::WithParamInterface<GmmMxAswUt::AswCase> {};
+
+TEST_P(MxAswAdapterTest, AswTileDepthScaleAndAddresses)
 {
-    RunAsw<Fp4>(false);
-    RunAsw<HiF4>(true);
-    EXPECT_EQ(calls, 2U);
-    EXPECT_EQ(bias.reads, 1U);
+    const auto& c = GetParam();
+    auto run = [&](uint32_t stages) {
+        if (c.hiF4) {
+            RunAsw<HiF4>(c, stages);
+        } else {
+            RunAsw<Fp4>(c, stages);
+        }
+    };
+    run(c.stages);
+    EXPECT_EQ(calls, 1U);
+    EXPECT_EQ(bias.reads, c.hasBias ? 1U : 0U);
+    // 旧 tiling 未设置缓冲数时，适配层也应回退到双 buffer。
+    if (c.stages == 2) {
+        run(0);
+        EXPECT_EQ(calls, 2U);
+    }
 }
+
+INSTANTIATE_TEST_SUITE_P(Ascend960DT, MxAswAdapterTest, testing::ValuesIn(GmmMxAswUt::LoadCases()),
+                         GmmMxAswUt::CaseName);
 
 TEST_F(MxAdapterTest, QuantScaleTypeAndSingleMultiWeightAddresses)
 {
     RunQuant<Fp4>(true);
+    RunQuant<Fp8>(false, true);
     RunQuant<HiF4>(true, true);
     RunQuant<HiF4>(false);
-    EXPECT_EQ(calls, 3U);
-    EXPECT_EQ(bias.reads, 1U);
+    EXPECT_EQ(calls, 4U);
+    EXPECT_EQ(bias.reads, 2U);
 }
 
 TEST_F(MxAdapterTest, AivDoesNotReadInputsOrLaunchKernel)

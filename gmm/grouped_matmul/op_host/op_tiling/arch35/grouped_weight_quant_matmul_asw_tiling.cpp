@@ -29,8 +29,65 @@ using GmmTilingTool::IsA16MxHiF4;
 using GmmTilingTool::IsMxA8HiF4;
 using GmmTilingTool::IsMxA8W4;
 using GroupedMatmul::CeilAlign;
+using GroupedMatmul::CeilDiv;
 
 namespace optiling {
+namespace {
+constexpr uint64_t MX_DOUBLE_BUFFER_COUNT = 2UL;
+constexpr uint8_t MX_TRIPLE_BUFFER_COUNT = 3;
+constexpr uint64_t MX_STEP_K_2 = 2UL;
+constexpr uint64_t MX_NARROW_N_SIZE = 2048UL;
+constexpr uint64_t MX_FP4_ELEMENTS_PER_BYTE = 2UL;
+// 与 grouped_matmul_asw_basic_block_config.h 中两条混合 MX 数据流的 scale 窗口保持一致。
+constexpr uint64_t MX_FP4_SCALE_K_L1 = 4096UL;
+constexpr uint64_t MX_HIF4_SCALE_K_L1 = 2048UL;
+
+void RefineA16AntiquantBaseN(const GmmTilingTool::GMMWeightQuantInputInfo& input, uint64_t cores,
+                             GmmTilingTool::GMMWeightQuantBasicTiling& block)
+{
+    // 仅调整 Arch92 单张量、沿 M 分组的转置 ND W8/W4。非转置 VF 的 N 内轴固定，保留原块宽。
+    if (!input.isDav920x || !input.transWeight || input.transX || input.isWeightNz || !input.isSingleX ||
+        !input.isSingleW || !input.isSingleY || input.groupType != GmmConstants::SPLIT_M || input.groupNum == 0 ||
+        input.mSize == 0 || input.nSize == 0 || input.kSize == 0 || cores == 0) {
+        return;
+    }
+    // Host 看不到实际组长，填充行和空组会使均分 M 高估并行度。按每个 M 块独立分核，
+    // 将 N 除以 AIC 数后向上取整，再对齐到 16 列，保证各块起点满足 Cube 对齐要求。
+    // 转置 INT4 沿 K 打包，N 与 W8 同按逻辑列计算。初选以一段 VF 的 128 列为下限，限制 A 的重复读取。
+    // 原块宽已按 N 对齐且不超过 256，取较小值可保留小 N 的原块宽及大 N 的缓冲容量限制。
+    const uint64_t targetN = CeilAlign(CeilDiv(input.nSize, cores), GmmConstants::CUBE_BLOCK);
+    block.baseN = std::min(block.baseN, std::max(GmmConstants::BASIC_BLOCK_SIZE_128, targetN));
+
+    // 按每组一个 M 块估算，N 尾块也计入任务数。核数右移一位后除以组数，避免计算总任务数时乘积溢出。
+    // 预计至多占半核时，将块宽减半并向上对齐到 16 列，否则保留初选宽度，避免增加 A 的重复读取。
+    // 实际任务数还取决于空组、组内 M 分块和末组尾拆。
+    const uint64_t nBlocks = CeilDiv(input.nSize, block.baseN);
+    if (nBlocks <= (cores >> 1) / input.groupNum) {
+        block.baseN = CeilAlign(block.baseN >> 1, GmmConstants::CUBE_BLOCK);
+    }
+}
+
+bool IsMxA8L1BufferFit(const GmmTilingTool::GMMWeightQuantInputInfo& input,
+                       const GmmTilingTool::GMMWeightQuantBasicTiling& block, uint64_t stepKa, uint64_t stepKb,
+                       uint64_t l1Size)
+{
+    // 按 kernel 的完整槽位验容，短 K 和尾块也不缩小分配。A 为 FP8，B 的两种 4 位格式均按半字节存储。
+    constexpr uint64_t kAlign = GmmConstants::MX_GROUP_SIZE_64;
+    const uint64_t aBytes = block.baseM * CeilAlign(block.baseK * stepKa, kAlign);
+    const uint64_t bBytes = block.baseN * CeilAlign(block.baseK * stepKb, kAlign) / MX_FP4_ELEMENTS_PER_BYTE;
+    // 每 64 个 K 对应两个 E8M0，HiF4 权重则对应一个 32 位 scale。
+    const bool isHiF4 = IsMxA8HiF4(input);
+    const uint64_t scaleGroups = CeilDiv(isHiF4 ? MX_HIF4_SCALE_K_L1 : MX_FP4_SCALE_K_L1, kAlign);
+    const uint64_t scaleABytes = block.baseM * scaleGroups * GmmConstants::MX_SCALE_LAST_DIM_2;
+    const uint64_t scaleBBytes =
+        block.baseN * scaleGroups * (isHiF4 ? sizeof(uint32_t) : GmmConstants::MX_SCALE_LAST_DIM_2);
+    const uint64_t biasBytes = input.hasBias ? block.baseN * ge::GetSizeByDataType(input.biasDtype) : 0;
+
+    // 每个 L1 半区各放一套数据、scale 和 bias，第三份 A 和 B 分居两个半区，只看总量可能漏掉单侧越界。
+    const uint64_t commonBytes = aBytes + bBytes + scaleABytes + scaleBBytes + biasBytes;
+    return commonBytes + std::max(aBytes, bBytes) <= l1Size / MX_DOUBLE_BUFFER_COUNT;
+}
+} // namespace
 
 bool GroupedWeightQuantMatmulAswTiling::SetTiling(gert::TilingContext* context)
 {
@@ -56,13 +113,20 @@ bool GroupedWeightQuantMatmulAswTiling::GetPlatformInfo()
 
         inputParams_.isDav920x =
             compileInfoPtr->npuArch == NpuArch::DAV_9201 || compileInfoPtr->npuArch == NpuArch::DAV_9202;
+        inputParams_.isDav9xDT = compileInfoPtr->npuArch == NpuArch::DAV_9201;
         aicoreParams_.aicNum = compileInfoPtr->aicNum;
+        aicoreParams_.l1Size = compileInfoPtr->l1Size;
         aicoreParams_.l0cSize = compileInfoPtr->l0CSize;
     } else {
         auto ascendcPlatform = platform_ascendc::PlatformAscendC(platformInfoPtr);
         inputParams_.isDav920x = ascendcPlatform.GetCurNpuArch() == NpuArch::DAV_9201 ||
                                  ascendcPlatform.GetCurNpuArch() == NpuArch::DAV_9202;
         aicoreParams_.aicNum = ascendcPlatform.GetCoreNumAic();
+        inputParams_.isDav9xDT = ascendcPlatform.GetCurNpuArch() == NpuArch::DAV_9201;
+        // 仅 Arch92 的混合 MX 三 buffer 规划需要额外查询 L1 容量。
+        if (inputParams_.isDav920x) {
+            ascendcPlatform.GetCoreMemSize(platform_ascendc::CoreMemType::L1, aicoreParams_.l1Size);
+        }
         ascendcPlatform.GetCoreMemSize(platform_ascendc::CoreMemType::L0_C, aicoreParams_.l0cSize);
     }
 
@@ -164,6 +228,11 @@ void GroupedWeightQuantMatmulAswTiling::DoOpTiling()
 void GroupedWeightQuantMatmulAswTiling::DoLibApiTiling()
 {
     CalBasicBlock();
+    // 先保留原基本块和 step4；仅两条 A6 原生混合 MX 数据流进入固定块/三槽规划。
+    tilingData_.mmTilingData.stepKa = GmmConstants::STEP_K_4;
+    tilingData_.mmTilingData.stepKb = GmmConstants::STEP_K_4;
+    tilingData_.gmmWeightQuantAswParams.l1BufferStage = MX_DOUBLE_BUFFER_COUNT;
+    CalMxA8Tiling();
     tilingData_.mmTilingData.M = static_cast<int32_t>(inputParams_.mSize);
     tilingData_.mmTilingData.N = static_cast<int32_t>(inputParams_.nSize);
     tilingData_.mmTilingData.Ka = static_cast<int32_t>(inputParams_.kSize);
@@ -172,9 +241,41 @@ void GroupedWeightQuantMatmulAswTiling::DoLibApiTiling()
     tilingData_.mmTilingData.baseM = basicTiling_.baseM;
     tilingData_.mmTilingData.baseN = basicTiling_.baseN;
     tilingData_.mmTilingData.baseK = basicTiling_.baseK;
-    tilingData_.mmTilingData.stepKa = GmmConstants::STEP_K_4;
-    tilingData_.mmTilingData.stepKb = GmmConstants::STEP_K_4;
     tilingData_.mmTilingData.isBias = inputParams_.hasBias ? 1 : 0;
+}
+
+void GroupedWeightQuantMatmulAswTiling::CalMxA8Tiling()
+{
+    // 仅对 Arch92 非空的 MxA8W4 和 MxA8HiF4 启用三buffer，其他路径保留原基本块和双buffer配置。
+    if (!inputParams_.isDav9xDT || !(IsMxA8W4(inputParams_) || IsMxA8HiF4(inputParams_)) || inputParams_.mSize == 0 ||
+        inputParams_.nSize == 0 || inputParams_.kSize == 0) {
+        return;
+    }
+    // 先在局部计算候选，验容失败时完整保留 CalBasicBlock 的基本块、原步长和双 buffer。
+    auto candidate = basicTiling_;
+    const bool multiGroup = inputParams_.groupNum > 1;
+    if (multiGroup) {
+        // 多组固定 M128/K256，仅当 N256 的估计任务数不足半核或N<=2048时收窄 N。
+        // 用除法等价判断 ceil(N/256)*groupNum < coreNum/2，避免大组数相乘溢出；等于半核时保留 N256。
+        const uint64_t nBlocks = CeilDiv(inputParams_.nSize, GmmConstants::BASIC_BLOCK_SIZE_256);
+        const uint64_t halfCores = aicoreParams_.aicNum / MX_DOUBLE_BUFFER_COUNT;
+        const bool narrowN = (halfCores > 0 && inputParams_.groupNum <= (halfCores - 1) / nBlocks) ||
+                             inputParams_.nSize <= MX_NARROW_N_SIZE;
+        candidate.baseM = GmmConstants::BASIC_BLOCK_SIZE_128;
+        candidate.baseN = narrowN ? GmmConstants::BASIC_BLOCK_SIZE_128 : GmmConstants::BASIC_BLOCK_SIZE_256;
+        candidate.baseK = GmmConstants::BASIC_BLOCK_SIZE_256;
+    }
+    // 多组的 baseK 为 256，A/B 均取两步以覆盖 K512。单组保留原基本块，B 仍取四步，
+    // A 缩至两步，为 M256 的第三个 A 槽留出空间。
+    const uint64_t stepKa = MX_STEP_K_2;
+    const uint64_t stepKb = multiGroup ? MX_STEP_K_2 : GmmConstants::STEP_K_4;
+    if (!IsMxA8L1BufferFit(inputParams_, candidate, stepKa, stepKb, aicoreParams_.l1Size)) {
+        return;
+    }
+    basicTiling_ = candidate;
+    tilingData_.mmTilingData.stepKa = stepKa;
+    tilingData_.mmTilingData.stepKb = stepKb;
+    tilingData_.gmmWeightQuantAswParams.l1BufferStage = MX_TRIPLE_BUFFER_COUNT;
 }
 
 void GroupedWeightQuantMatmulAswTiling::CalBasicBlock()
@@ -190,6 +291,7 @@ void GroupedWeightQuantMatmulAswTiling::CalBasicBlock()
         basicTiling_.baseK =
             CeilAlign(std::max(uint64_t{1}, std::min(inputParams_.kSize, GmmConstants::BASIC_BLOCK_SIZE_64)),
                       GmmConstants::CUBE_BLOCK);
+        RefineA16AntiquantBaseN(inputParams_, aicoreParams_.aicNum, basicTiling_);
         return;
     }
     basicTiling_.baseM = GmmConstants::BASIC_BLOCK_SIZE_256;
@@ -273,6 +375,7 @@ void GroupedWeightQuantMatmulAswTiling::PrintTilingData()
         << ", groupListType: " << static_cast<uint32_t>(params.groupListType)
         << ", hasBias: " << static_cast<int32_t>(params.hasBias)
         << ", groupSize: " << static_cast<int32_t>(params.groupSize)
+        << ", l1BufferStage: " << static_cast<uint32_t>(params.l1BufferStage)
         << "}, TCubeTiling : {M: " << tilingData_.mmTilingData.M << ", N: " << tilingData_.mmTilingData.N
         << ", Ka: " << tilingData_.mmTilingData.Ka << ", usedCoreNum: " << tilingData_.mmTilingData.usedCoreNum
         << ", baseM: " << tilingData_.mmTilingData.baseM << ", baseN: " << tilingData_.mmTilingData.baseN

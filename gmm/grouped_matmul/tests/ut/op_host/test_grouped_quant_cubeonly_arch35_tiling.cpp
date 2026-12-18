@@ -239,7 +239,7 @@ public:
             EXPECT_EQ(mm.scaleKAL1, 0);
             EXPECT_EQ(mm.scaleKBL1, 0);
             EXPECT_EQ(mm.reserved1, 0);
-            EXPECT_EQ(mm.reserved2, 0);
+            EXPECT_EQ(mm.minGroupMForHalfN, 0);
             EXPECT_EQ(data.gmmQuantParams.groupNum, groupNum);
             EXPECT_EQ(data.gmmQuantParams.groupType, groupType);
             EXPECT_EQ(data.gmmQuantParams.hasBias, hasBias);

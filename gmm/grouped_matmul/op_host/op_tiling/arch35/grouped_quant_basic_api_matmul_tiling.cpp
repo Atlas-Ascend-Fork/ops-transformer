@@ -204,6 +204,7 @@ bool GroupedQmmBasicApiTiling::IsCapable()
 void GroupedQmmBasicApiTiling::Reset()
 {
     useCubeBasicApi_ = false;
+    resplitMode_ = ResplitMode::DEFAULT;
     cubeTilingData_ = GroupedMatmulTilingData::GMMQuantCubeBasicApiTilingData();
     tilingData_ = GMMQuantBasicApiTilingData();
 }
@@ -234,35 +235,98 @@ ge::graphStatus GroupedQmmBasicApiTiling::DoOpTiling()
     return ge::GRAPH_SUCCESS;
 }
 
+GroupedQmmBasicApiTiling::GmmTilingPolicy GroupedQmmBasicApiTiling::BuildTilingPolicy(TilingEntry entry) const
+{
+    GmmTilingPolicy policy;
+    // 其他平台沿用原三缓冲准入，是否实际开启仍取决于数据类型、转置方向和 L1 容量。
+    if (npuArch_ != NpuArch::DAV_9201 && npuArch_ != NpuArch::DAV_9202) {
+        policy.allowThreeBuffer = true;
+        return policy;
+    }
+    // 融合算子也可能使用相同的 MX 类型，只有普通 GMM 的同位宽 MX 入口启用 Arch92 优化。
+    if (entry == TilingEntry::SHARED || useCubeBasicApi_ || !IsSameWidthMxGmm()) {
+        return policy;
+    }
+    // A 转置时沿用原先的计算顺序。非转置时按原宽规划 K 深度，再重切 N，避免缩窄 N 改变供数节奏。
+    policy.resplitMode = inputParams_.transA ? ResplitMode::MX_BEFORE_L1 : ResplitMode::MX_AFTER_L1;
+    policy.allowThreeBuffer = !inputParams_.transA;
+    policy.allowGroupHalfN = !inputParams_.transA && IsMxfp4();
+    return policy;
+}
+
 ge::graphStatus GroupedQmmBasicApiTiling::DoLibApiTiling()
 {
+    const auto policy = BuildTilingPolicy(TilingEntry::GROUPED_MATMUL);
+    resplitMode_ = policy.resplitMode;
     if (useCubeBasicApi_) {
         return CalCubeL1Tiling();
     }
+
     GroupedQmmTiling::CalBasicBlock();
-    OP_CHECK_IF(CalL1Tiling() != ge::GRAPH_SUCCESS, OP_LOGE(context_->GetNodeName(), "CalL1Tiling failed"),
+    OP_CHECK_IF(CalL1TilingImpl(policy) != ge::GRAPH_SUCCESS, OP_LOGE(context_->GetNodeName(), "CalL1Tiling failed"),
                 return ge::GRAPH_FAILED);
-    tilingData_.mmTilingData.m = inputParams_.mSize;
-    tilingData_.mmTilingData.n = inputParams_.nSize;
-    tilingData_.mmTilingData.k = inputParams_.kSize;
-    tilingData_.mmTilingData.baseM = basicTiling_.baseM;
-    tilingData_.mmTilingData.baseN = basicTiling_.baseN;
-    tilingData_.mmTilingData.baseK = basicTiling_.baseK;
-    tilingData_.mmTilingData.kAL1 = basicTiling_.stepKa * basicTiling_.baseK;
-    tilingData_.mmTilingData.kBL1 = basicTiling_.stepKb * basicTiling_.baseK;
-    tilingData_.mmTilingData.isBias = inputParams_.hasBias ? 1 : 0;
-    tilingData_.mmTilingData.dbL0C = basicTiling_.dbL0c;
-    if (inputParams_.bQuantMode == optiling::QuantMode::MX_PERGROUP_MODE ||
-        inputParams_.bQuantMode == optiling::QuantMode::HIF4_PERGROUP_MODE) {
-        tilingData_.mmTilingData.scaleKAL1 = std::min(
-            std::max(basicTiling_.scaleFactorA * basicTiling_.stepKa, basicTiling_.scaleFactorB * basicTiling_.stepKb) *
-                basicTiling_.baseK,
-            inputParams_.kSize);
-        tilingData_.mmTilingData.scaleKBL1 = tilingData_.mmTilingData.scaleKAL1;
-    }
-    tilingData_.mmTilingData.l1BufferStage = static_cast<uint8_t>(
-        npuArch_ != NpuArch::DAV_9201 && npuArch_ != NpuArch::DAV_9202 && CanEnableThreeL1Buffer() ? TB_SIZE : DB_SIZE);
+    AdjustBaseNAfterL1();
+    SetBasicApiTilingData(policy);
     return ge::GRAPH_SUCCESS;
+}
+
+void GroupedQmmBasicApiTiling::AdjustBaseNAfterL1()
+{
+    if (resplitMode_ != ResplitMode::MX_AFTER_L1 || !EnableResplitBaseN()) {
+        return;
+    }
+    // 按权重转置方向对齐重切后的 N，刷新单核尺寸和 L0C 槽数，保留已确定的 K 深度和 scale 窗口。
+    ReSplitBaseN();
+    const uint64_t nAlign = inputParams_.transB ? CUBE_BLOCK : MXFP_BASEK_FACTOR;
+    basicTiling_.baseN = CeilAlign(basicTiling_.baseN, nAlign);
+    InitCommonL1TilingFields();
+}
+
+void GroupedQmmBasicApiTiling::SetBasicApiTilingData(const GmmTilingPolicy& policy)
+{
+    auto& mm = tilingData_.mmTilingData;
+    mm.m = inputParams_.mSize;
+    mm.n = inputParams_.nSize;
+    mm.k = inputParams_.kSize;
+    mm.baseM = basicTiling_.baseM;
+    mm.baseN = basicTiling_.baseN;
+    mm.baseK = basicTiling_.baseK;
+    mm.kAL1 = basicTiling_.stepKa * basicTiling_.baseK;
+    mm.kBL1 = basicTiling_.stepKb * basicTiling_.baseK;
+    mm.isBias = inputParams_.hasBias ? 1 : 0;
+    mm.dbL0C = basicTiling_.dbL0c;
+    if (IsMxScaleMode()) {
+        mm.scaleKAL1 = GetScaleKL1();
+        mm.scaleKBL1 = mm.scaleKAL1;
+    }
+    // 按最终宽度分别验算三槽容量和逐组半宽门槛，条件不满足时保留双槽或原宽。
+    mm.l1BufferStage = static_cast<uint8_t>(policy.allowThreeBuffer && CanEnableThreeL1Buffer() ? TB_SIZE : DB_SIZE);
+    mm.minGroupMForHalfN = policy.allowGroupHalfN ? GetMinGroupMForHalfN() : 0;
+}
+
+uint32_t GroupedQmmBasicApiTiling::GetMinGroupMForHalfN() const
+{
+    // 把组间负载均衡的目标换算成 kernel 可直接比较的行数门槛。这里的面积是筛选重组的近似量，不含跨组核偏移。
+    // 组长偏斜时，沿 N 拆分重组可将计算分给更多核；小组沿用原宽，避免增加块数和 A 的重复读取。
+    // Host 看不到真实组长，只下发候选组的最小行数。返回 0 表示关闭逐组减半。
+    if (inputParams_.hasBias || !inputParams_.isSingleX || inputParams_.groupType != GroupedMatmul::SPLIT_M ||
+        inputParams_.groupNum <= 1 || inputParams_.groupListType == GroupedMatmul::GROUPLIST_TYPE_SPARSE_M) {
+        return 0;
+    }
+    const uint64_t wideN = basicTiling_.baseN;
+    const uint64_t halfN = wideN / POWER_OF_TWO;
+    const uint64_t alignN = inputParams_.transB ? CUBE_BLOCK : MXFP_BASEK_FACTOR;
+    // 用最终下发的原宽计算半宽。半宽须满足下限和权重方向的对齐要求，原宽整除 N 可保证两种宽度均无 N 尾块。
+    // 半宽下的一行 M 块须能在一轮排完；kernel 再按真实组长和 M 块数判断整组能否在一轮排完。
+    if (halfN < GmmConstant::BASIC_BLOCK_SIZE_128 || wideN % (POWER_OF_TWO * alignN) != 0 ||
+        inputParams_.nSize % wideN != 0 || inputParams_.nSize / halfN > aicoreParams_.aicNum) {
+        return 0;
+    }
+    // 以平均组按原宽计算的面积为参考，筛选满足 Align16(groupM) * halfN >= Align16(meanM) * wideN 的组。
+    // N 减半后，对齐组高至少为 2 * Align16(meanM)。M 向上对齐到 16，达到该高度的最小原始组长比它小 15。
+    const uint64_t meanM = CeilDiv(inputParams_.mSize, inputParams_.groupNum);
+    const uint64_t minM = POWER_OF_TWO * CeilAlign(meanM, CUBE_BLOCK) - (CUBE_BLOCK - 1);
+    return minM <= std::numeric_limits<uint32_t>::max() ? static_cast<uint32_t>(minM) : 0;
 }
 
 ge::graphStatus GroupedQmmBasicApiTiling::PostTiling()
@@ -273,7 +337,27 @@ ge::graphStatus GroupedQmmBasicApiTiling::PostTiling()
     return SaveTilingDataToContext(tilingData_);
 }
 
+bool GroupedQmmBasicApiTiling::IsMxScaleMode() const
+{
+    return inputParams_.bQuantMode == optiling::QuantMode::MX_PERGROUP_MODE ||
+           inputParams_.bQuantMode == optiling::QuantMode::HIF4_PERGROUP_MODE;
+}
+
+uint64_t GroupedQmmBasicApiTiling::GetScaleKL1() const
+{
+    // 两侧共用较长的 scale 窗口，最大不超过实际 K。候选深度会改变步长，验容与下发均按当前值计算。
+    const auto scaleStepA = basicTiling_.scaleFactorA * basicTiling_.stepKa;
+    const auto scaleStepB = basicTiling_.scaleFactorB * basicTiling_.stepKb;
+    return std::min(std::max(scaleStepA, scaleStepB) * basicTiling_.baseK, inputParams_.kSize);
+}
+
 ge::graphStatus GroupedQmmBasicApiTiling::CalL1Tiling()
+{
+    // 融合算子直接复用 L1 规划，按当前平台的默认策略计算。
+    return CalL1TilingImpl(BuildTilingPolicy(TilingEntry::SHARED));
+}
+
+ge::graphStatus GroupedQmmBasicApiTiling::CalL1TilingImpl(const GmmTilingPolicy& policy)
 {
     InitCommonL1TilingFields();
     // Empty reductions need no L1 payload. Kernels handle the result: GMM writes
@@ -284,18 +368,17 @@ ge::graphStatus GroupedQmmBasicApiTiling::CalL1Tiling()
     uint64_t leftL1Size = 0;
     OP_CHECK_IF(CalcLeftL1Size(leftL1Size) != ge::GRAPH_SUCCESS,
                 OP_LOGE(context_->GetNodeName(), "CalcLeftL1Size failed"), return ge::GRAPH_FAILED);
-    return CalL1Depth(leftL1Size);
+    return CalL1Depth(leftL1Size, policy);
 }
 
-ge::graphStatus GroupedQmmBasicApiTiling::CalL1Depth(uint64_t leftL1Size)
+ge::graphStatus GroupedQmmBasicApiTiling::CalL1Depth(uint64_t leftL1Size, const GmmTilingPolicy& policy)
 {
     uint64_t baseASize = GetSizeWithDataType(basicTiling_.baseM * basicTiling_.baseK, inputParams_.aDtype);
     uint64_t baseBSize = GetSizeWithDataType(basicTiling_.baseN * basicTiling_.baseK, inputParams_.bDtype);
 
     uint64_t baseScaleASize = 0;
     uint64_t baseScaleBSize = 0;
-    if (inputParams_.bQuantMode == optiling::QuantMode::MX_PERGROUP_MODE ||
-        inputParams_.bQuantMode == optiling::QuantMode::HIF4_PERGROUP_MODE) {
+    if (IsMxScaleMode()) {
         CalcAlignedMxBaseScaleSize(baseScaleASize, baseScaleBSize);
     }
     uint64_t baseL1Size = baseASize + baseBSize + baseScaleASize + baseScaleBSize;
@@ -314,20 +397,8 @@ ge::graphStatus GroupedQmmBasicApiTiling::CalL1Depth(uint64_t leftL1Size)
         basicTiling_.depthA1 = depthInit;
         basicTiling_.depthB1 = depthInit;
     }
-    // 960DT(9201)/960PR(9202)：恒两段L1 buffer，不启用3-buffer搜索
-    if (npuArch_ == NpuArch::DAV_9201 || npuArch_ == NpuArch::DAV_9202) {
-        // 用剩余L1空间对内轴ND非对齐场景进行调整depth
-        ModifyDepthForUnalign(leftL1Size, baseASize, baseBSize, baseScaleASize + baseScaleBSize);
-        CalStepKs();
-        if (inputParams_.bQuantMode == optiling::QuantMode::MX_PERGROUP_MODE ||
-            inputParams_.bQuantMode == optiling::QuantMode::HIF4_PERGROUP_MODE) {
-            return CalScaleFactors();
-        }
-        return ge::GRAPH_SUCCESS;
-    }
-    // 其他平台（如950）保持主线行为：NZ weight 通过调整 tiling 优先使能 3-buffer；ND weight 保持原有 tiling
-    // 和使能判断逻辑
-    if (inputParams_.bFormat != ge::FORMAT_FRACTAL_NZ) {
+    // 仅对支持三缓冲的 NZ 路径搜索替代深度。其余路径按原深度修正非对齐搬运，再确定 stepK 和 scale 窗口。
+    if (!policy.allowThreeBuffer || inputParams_.bFormat != ge::FORMAT_FRACTAL_NZ) {
         ModifyDepthForUnalign(leftL1Size, baseASize, baseBSize, baseScaleASize + baseScaleBSize);
         return FinalizeStepAndScale();
     }
@@ -371,10 +442,7 @@ bool GroupedQmmBasicApiTiling::CanEnableThreeL1Buffer() const
 
     const uint64_t kAL1 = basicTiling_.stepKa * basicTiling_.baseK;
     const uint64_t kBL1 = basicTiling_.stepKb * basicTiling_.baseK;
-    const uint64_t scaleKL1 = std::min(
-        std::max(basicTiling_.scaleFactorA * basicTiling_.stepKa, basicTiling_.scaleFactorB * basicTiling_.stepKb) *
-            basicTiling_.baseK,
-        inputParams_.kSize);
+    const uint64_t scaleKL1 = GetScaleKL1();
     if (kAL1 == 0UL || kBL1 == 0UL || scaleKL1 == 0UL) {
         return false;
     }
@@ -502,8 +570,7 @@ void GroupedQmmBasicApiTiling::ApplyThreeBufferSearchResult(const L1SearchResult
 ge::graphStatus GroupedQmmBasicApiTiling::FinalizeStepAndScale()
 {
     CalStepKs();
-    if (inputParams_.bQuantMode == optiling::QuantMode::MX_PERGROUP_MODE ||
-        inputParams_.bQuantMode == optiling::QuantMode::HIF4_PERGROUP_MODE) {
+    if (IsMxScaleMode()) {
         return CalScaleFactors();
     }
     return ge::GRAPH_SUCCESS;
