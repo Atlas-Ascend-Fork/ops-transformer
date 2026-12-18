@@ -58,7 +58,8 @@ static bool CheckNullStatus(const aclTensor* context, const aclTensor* x, const 
 static aclnnStatus CheckParams(const aclTensor* context, const aclTensor* x, const aclTensor* sessionIds,
                                const aclTensor* microBatchIds, const aclTensor* tokenIds,
                                const aclTensor* expertOffsets, const aclTensor* actualTokenNum, const char* group,
-                               const aclIntArray* tokenInfoTableShape, const aclIntArray* tokenDataShape)
+                               const aclIntArray* tokenInfoTableShape, const aclIntArray* tokenDataShape,
+                               int64_t worldSize)
 {
     CHECK_RET(CheckNullStatus(context, x, sessionIds, microBatchIds, tokenIds, expertOffsets, actualTokenNum, group,
                               tokenInfoTableShape, tokenDataShape),
@@ -81,7 +82,7 @@ aclnnStatus aclnnFFNToAttentionV2GetWorkspaceSize(
     const aclIntArray* tokenDataShape, int64_t cclBufferSize, uint64_t* workspaceSize, aclOpExecutor** executor)
 {
     auto retParam = CheckParams(context, x, sessionIds, microBatchIds, tokenIds, expertOffsets, actualTokenNum, group,
-                                tokenInfoTableShape, tokenDataShape);
+                                tokenInfoTableShape, tokenDataShape, worldSize);
     CHECK_RET(retParam == ACLNN_SUCCESS, retParam);
     aclnnStatus ret = aclnnInnerFFNToAttentionV2GetWorkspaceSize(
         context, x, sessionIds, microBatchIds, tokenIds, expertOffsets, actualTokenNum, attnRankTable,

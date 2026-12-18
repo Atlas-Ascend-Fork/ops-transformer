@@ -8,6 +8,11 @@
  * See LICENSE in the root of the software repository for the full text of the License.
  */
 
+// Match the op_api build so CHECK_RET uses OP_LOGE(errorCode, ...).
+#ifndef OP_LOG_LIBOPAPI_ONLY
+#define OP_LOG_LIBOPAPI_ONLY 1
+#endif
+
 #include "test_aclnn_attention_to_ffn_v2_helper.h"
 
 #include <cfloat>
@@ -25,6 +30,25 @@
 
 using namespace op;
 using namespace std;
+
+// Exercise the production wrapper with a local workspace query in place of NNopbase.
+#define aclnnAttentionToFfnV2GetWorkspaceSize AttentionToFfnV2UtGetWorkspaceSize
+#define aclnnAttentionToFfnV2 AttentionToFfnV2Ut
+#define aclnnInnerAttentionToFfnV2GetWorkspaceSize AttentionToFfnV2UtInnerGetWorkspaceSize
+#include "../../../op_api/aclnn_attention_to_ffn_v2.cpp"
+#undef aclnnInnerAttentionToFfnV2GetWorkspaceSize
+#undef aclnnAttentionToFfnV2
+#undef aclnnAttentionToFfnV2GetWorkspaceSize
+
+extern "C" aclnnStatus AttentionToFfnV2UtInnerGetWorkspaceSize(
+    const aclTensor*, const aclTensor*, const aclTensor*, const aclTensor*, const aclTensor*, const aclTensor*,
+    const aclTensor*, const aclTensor*, const aclTensor*, char*, int64_t, const aclIntArray*, const aclIntArray*,
+    const aclIntArray*, int64_t, int64_t, int64_t, int64_t, int64_t, uint64_t* workspaceSize, aclOpExecutor** executor)
+{
+    *workspaceSize = 0;
+    *executor = nullptr;
+    return ACLNN_SUCCESS;
+}
 
 namespace AttentionToFfnV2UT {
 constexpr int64_t CONTEXT_ELEMENTS = static_cast<int64_t>(sizeof(Mc2Aclnn::AttentionFFNContext) / sizeof(int32_t));
@@ -52,11 +76,10 @@ TEST_F(AclnnAttentionToFfnV2Test, TestAttentionToFfnV2NoQuant)
     TensorDesc layerId = TensorDesc({1}, ACL_INT32, ACL_FORMAT_ND);
     TensorDesc expertIds = TensorDesc({1, 16, 8}, ACL_INT32, ACL_FORMAT_ND);
     TensorDesc expertRankTable = TensorDesc({1, 9, 4}, ACL_INT32, ACL_FORMAT_ND);
-    // TensorDesc scales = TensorDesc({9, 7168}, ACL_FLOAT, ACL_FORMAT_ND);
     TensorDesc activeMask = TensorDesc({1, 16}, ACL_BOOL, ACL_FORMAT_ND);
     const char* group = "test_attention_to_ffn_group";
     int64_t worldSize = 16;
-    std::vector<int64_t> ffnTokenInfoTable = {11, 1, 146};
+    std::vector<int64_t> ffnTokenInfoTable = {11, 1, 153};
     std::vector<int64_t> ffnTokenData = {11, 1, 16, 9, 7168};
     std::vector<int64_t> attnTokenInfoTable = {1, 16, 9};
     aclIntArray* ffnTokenInfoTableShape = aclCreateIntArray(ffnTokenInfoTable.data(), ffnTokenInfoTable.size());
@@ -69,15 +92,16 @@ TEST_F(AclnnAttentionToFfnV2Test, TestAttentionToFfnV2NoQuant)
     int64_t cclBufferSize = 1LL << 30;
 
     auto ut =
-        OP_API_UT(aclnnAttentionToFfnV2,
+        OP_API_UT(AttentionToFfnV2Ut,
                   INPUT(context, x, sessionId, microBatchId, layerId, expertIds, expertRankTable, nullptr, activeMask,
                         group, worldSize, ffnTokenInfoTableShape, ffnTokenDataShape, attnTokenInfoTableShape,
                         moeExpertNum, quantMode, syncFlag, ffnStartRankId, cclBufferSize),
                   OUTPUT());
-    uint64_t workspaceSize = 0;
+    uint64_t workspaceSize = UINT64_MAX;
     aclOpExecutor* executor = nullptr;
     aclnnStatus aclRet = ut.TestGetWorkspaceSizeWithNNopbaseInner(&workspaceSize, executor);
-    EXPECT_NE(aclRet, ACLNN_ERR_PARAM_INVALID);
+    ASSERT_EQ(aclRet, ACLNN_SUCCESS);
+    EXPECT_EQ(workspaceSize, 0U);
 }
 
 TEST_F(AclnnAttentionToFfnV2Test, TestAttentionToFfnV2Quant)
@@ -89,11 +113,11 @@ TEST_F(AclnnAttentionToFfnV2Test, TestAttentionToFfnV2Quant)
     TensorDesc layerId = TensorDesc({1}, ACL_INT32, ACL_FORMAT_ND);
     TensorDesc expertIds = TensorDesc({1, 16, 8}, ACL_INT32, ACL_FORMAT_ND);
     TensorDesc expertRankTable = TensorDesc({1, 9, 4}, ACL_INT32, ACL_FORMAT_ND);
-    TensorDesc scales = TensorDesc({9, 7168}, ACL_FLOAT, ACL_FORMAT_ND);
+    TensorDesc scales = TensorDesc({1, 9, 7168}, ACL_FLOAT, ACL_FORMAT_ND);
     TensorDesc activeMask = TensorDesc({1, 16}, ACL_BOOL, ACL_FORMAT_ND);
     const char* group = "test_attention_to_ffn_group";
     int64_t worldSize = 16;
-    std::vector<int64_t> ffnTokenInfoTable = {11, 1, 146};
+    std::vector<int64_t> ffnTokenInfoTable = {11, 1, 153};
     std::vector<int64_t> ffnTokenData = {11, 1, 16, 9, 7296};
     std::vector<int64_t> attnTokenInfoTable = {1, 16, 9};
     aclIntArray* ffnTokenInfoTableShape = aclCreateIntArray(ffnTokenInfoTable.data(), ffnTokenInfoTable.size());
@@ -106,15 +130,16 @@ TEST_F(AclnnAttentionToFfnV2Test, TestAttentionToFfnV2Quant)
     int64_t cclBufferSize = 1LL << 30;
 
     auto ut =
-        OP_API_UT(aclnnAttentionToFfnV2,
+        OP_API_UT(AttentionToFfnV2Ut,
                   INPUT(context, x, sessionId, microBatchId, layerId, expertIds, expertRankTable, scales, activeMask,
                         group, worldSize, ffnTokenInfoTableShape, ffnTokenDataShape, attnTokenInfoTableShape,
                         moeExpertNum, quantMode, syncFlag, ffnStartRankId, cclBufferSize),
                   OUTPUT());
-    uint64_t workspaceSize = 0;
+    uint64_t workspaceSize = UINT64_MAX;
     aclOpExecutor* executor = nullptr;
     aclnnStatus aclRet = ut.TestGetWorkspaceSizeWithNNopbaseInner(&workspaceSize, executor);
-    EXPECT_NE(aclRet, ACLNN_ERR_PARAM_INVALID);
+    ASSERT_EQ(aclRet, ACLNN_SUCCESS);
+    EXPECT_EQ(workspaceSize, 0U);
 }
 
 } // namespace AttentionToFfnV2UT

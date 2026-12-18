@@ -79,6 +79,7 @@ static_assert(sizeof(FFNToAttentionV2TilingData) >= sizeof(FFNToAttentionTilingD
 constexpr size_t URMA_FLAG_SLOT_SIZE = 32U;
 constexpr size_t ADDRESS_ENTRY_SIZE = 2U * sizeof(uint64_t);
 constexpr size_t ADDRESS_TABLE_ALIGN = 512U;
+constexpr uint32_t CCL_BUFFER_SIZE_ATTR_INDEX = 4U;
 constexpr uint32_t BATCH_MODE_SCHEDULE = 1U;
 // Extra workspace headroom required by the URMA communication runtime.
 constexpr size_t RESERVED_WORKSPACE_SIZE = 1024 * 1024 * 64LL;
@@ -106,7 +107,8 @@ ge::graphStatus FFNToAttentionV2TilingFunc(gert::TilingContext* context)
     config.attrWorldSizeIndex = 1U;
     config.attrTokenInfoTableShapeIndex = 2U;
     config.attrTokenDataShapeIndex = 3U;
-    config.attrCclBufferSizeIndex = 4U;
+    // The local FFN window size is independent of the Attention return window size.
+    config.attrCclBufferSizeIndex = UINT32_MAX;
     config.isMc2Context = true;
     config.allowMultiMicroBatch = true;
 
@@ -134,6 +136,7 @@ ge::graphStatus FFNToAttentionV2TilingFunc(gert::TilingContext* context)
     FFNToAttentionV2TilingData* tilingData = context->GetTilingData<FFNToAttentionV2TilingData>();
     OP_TILING_CHECK(tilingData == nullptr, OP_LOGE_WITH_INVALID_INPUT(context->GetNodeName(), "tilingData"),
                     return ge::GRAPH_FAILED);
+    auto& info = tilingData->ffnToAttentionV2Info;
     OP_TILING_CHECK(tilingData->ffnToAttentionV2Info.H > tilingData->ffnToAttentionV2Info.HS,
                     OP_LOGE_FOR_INVALID_LISTSIZE_WITH_REASON(
                         context->GetNodeName(), "token_data_shape", "HS is smaller than x H",
@@ -170,8 +173,6 @@ ge::graphStatus FFNToAttentionV2TilingFunc(gert::TilingContext* context)
                     OP_LOGE_FOR_INVALID_VALUE(context->GetNodeName(), "worldSize", std::to_string(worldSize).c_str(),
                                               "greater than zero"),
                     return ge::GRAPH_FAILED);
-    const size_t flagWorkspaceSize = aivNum * URMA_FLAG_SLOT_SIZE;
-    const auto& info = tilingData->ffnToAttentionV2Info;
     const uint64_t alignedXBytes =
         (static_cast<uint64_t>(info.H) * TOKEN_DTYPE_BYTES + URMA_UB_ALIGN - 1U) / URMA_UB_ALIGN * URMA_UB_ALIGN;
     const uint64_t payloadTokenRowStride =
@@ -250,45 +251,22 @@ ge::graphStatus FFNToAttentionV2TilingFunc(gert::TilingContext* context)
         (payloadSlotBytes + ADDRESS_TABLE_ALIGN - 1U) / ADDRESS_TABLE_ALIGN * ADDRESS_TABLE_ALIGN;
 
     const uint64_t windowSizeSafeMax = static_cast<uint64_t>(std::numeric_limits<int64_t>::max()) / 4U;
-    OP_TILING_CHECK(static_cast<uint64_t>(info.HS) * TOKEN_DTYPE_BYTES > windowSizeSafeMax / tokenSlotNum,
+    OP_TILING_CHECK(static_cast<uint64_t>(info.H) * TOKEN_DTYPE_BYTES > windowSizeSafeMax / tokenSlotNum,
                     OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
-                        context->GetNodeName(), "token_data_shape", std::to_string(info.HS).c_str(),
+                        context->GetNodeName(), "x", std::to_string(info.H).c_str(),
                         (std::string("token return area overflows the window size range, tokenSlotNum=") +
-                         std::to_string(tokenSlotNum) + ", HS=" + std::to_string(info.HS))
+                         std::to_string(tokenSlotNum) + ", H=" + std::to_string(info.H))
                             .c_str()),
                     return ge::GRAPH_FAILED);
-    const uint64_t requiredWindowSize =
-        (tokenSlotNum * sizeof(int32_t) + ADDRESS_TABLE_ALIGN - 1U) / ADDRESS_TABLE_ALIGN * ADDRESS_TABLE_ALIGN +
-        (tokenSlotNum * info.HS * TOKEN_DTYPE_BYTES + ADDRESS_TABLE_ALIGN - 1U) / ADDRESS_TABLE_ALIGN *
-            ADDRESS_TABLE_ALIGN;
-
-    const auto cclBufferSize = context->GetAttrs()->GetAttrPointer<int64_t>(config.attrCclBufferSizeIndex);
+    const auto cclBufferSize = context->GetAttrs()->GetAttrPointer<int64_t>(CCL_BUFFER_SIZE_ATTR_INDEX);
     OP_TILING_CHECK(cclBufferSize == nullptr || *cclBufferSize <= 0,
                     OP_LOGE_WITH_INVALID_INPUT(context->GetNodeName(), "ccl_buffer_size"), return ge::GRAPH_FAILED);
-    if (info.isInputRankTable) {
-        OP_TILING_CHECK(static_cast<uint64_t>(info.A) == 0U || static_cast<uint64_t>(info.A) >= worldSize,
-                        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
-                            context->GetNodeName(), "attn_rank_table", std::to_string(info.A).c_str(),
-                            (std::string("dim0 in [1, worldSize=") + std::to_string(worldSize) +
-                             ") matching attention_to_ffn_v2's attentionWorkerNum")
-                                .c_str()),
-                        return ge::GRAPH_FAILED);
-    }
-    const uint64_t flagWorkspaceBytes =
-        (flagWorkspaceSize + ADDRESS_TABLE_ALIGN - 1U) / ADDRESS_TABLE_ALIGN * ADDRESS_TABLE_ALIGN;
-    OP_TILING_CHECK(workSpaces[0] > std::numeric_limits<size_t>::max() - flagWorkspaceBytes - RESERVED_WORKSPACE_SIZE,
-                    OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context->GetNodeName(), "workspace", "invalid",
-                                                          "workspace size overflow"),
-                    return ge::GRAPH_FAILED);
-    OP_TILING_CHECK(static_cast<uint64_t>(*cclBufferSize) < requiredWindowSize,
+    OP_TILING_CHECK(workSpaces[0] > std::numeric_limits<size_t>::max() - RESERVED_WORKSPACE_SIZE,
                     OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
-                        context->GetNodeName(), "ccl_buffer_size", std::to_string(*cclBufferSize).c_str(),
-                        (std::string("should be >= ") + std::to_string(requiredWindowSize) +
-                         " bytes (flag area plus the fp16/bf16 return data of one attention worker session); use "
-                         "get_ffn_to_attention_ccl_buffer_size to compute a sufficient conservative capacity")
-                            .c_str()),
+                        context->GetNodeName(), "workspace", std::to_string(workSpaces[0]),
+                        "maximum bytes before reserve: " + std::to_string(SIZE_MAX - RESERVED_WORKSPACE_SIZE)),
                     return ge::GRAPH_FAILED);
-    workSpaces[0] += static_cast<size_t>(flagWorkspaceBytes + RESERVED_WORKSPACE_SIZE);
+    workSpaces[0] += RESERVED_WORKSPACE_SIZE;
     tilingData->ffnToAttentionV2Info.cclBufferSize = static_cast<uint64_t>(*cclBufferSize);
 
     // FFNToAttentionV2 on A5 uses the URMA communication implementation.

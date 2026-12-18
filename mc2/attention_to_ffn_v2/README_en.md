@@ -159,7 +159,7 @@ English | [简体中文](./README.md)
     <tr>
     <td style="white-space: nowrap">cclBufferSize</td>
     <td style="white-space: nowrap">Attribute</td>
-    <td style="white-space: nowrap">Total size of the CCL communication buffer (Bytes), automatically computed inside the <code>get_buffer_for_attention_to_ffn</code> API. The capacity must satisfy the window size constraints below.</td>
+    <td style="white-space: nowrap">Capacity in bytes of the FFN receive area for dispatched tokens. The <code>get_buffer_for_attention_to_ffn</code> API computes this value automatically. It must meet the window size requirements below.</td>
     <td style="white-space: nowrap">INT64</td>
     <td style="white-space: nowrap">-</td>
     </tr>
@@ -182,9 +182,9 @@ The `quantMode` value encodes both the quantization algorithm and the output dat
 
 ## Constraints
 
-- The values of the `group`, `worldSize`, `tokenInfoTableShape`, and `tokenDataShape` parameters and `ccl_buffer_size` used in the operator calling process must be consistent across all cards and consistent across different layers in the network.
+- All Attention ranks and network layers must use the same values for `group`, `worldSize`, `ffnTokenInfoTableShape`, `ffnTokenDataShape`, `attnTokenInfoTableShape`, and `cclBufferSize`.
 
-- `ccl_buffer_size` is the **total size** (Bytes) of the CCL communication buffer allocated on HBM, which must satisfy:
+- `ccl_buffer_size` is the capacity in bytes required for the FFN dispatch receive area. Its lower bound is given below.
 
 $$ccl\_buffer\_size \ge \mathrm{CeilAlign}(\mathrm{CeilAlign}(\mathrm{tokenInfoSize},\ 512) + \mathrm{CeilAlign}(\mathrm{tokenDataSize},\ 512),\ 2\,\mathrm{MB})$$
 
@@ -192,10 +192,17 @@ where:
 
   - `tokenInfoSize = attentionWorkerNum × microBatchNum × infoTableLastDim × 4B`
   - `tokenDataSize = attentionWorkerNum × microBatchNum × BS × (K+shared) × HS × bytesPerElem`
-  - `infoTableLastDim`: length of the last dimension of the token information table on the FFN side, that is, the last dimension of `ffnTokenInfoTableShape`, equal to `2 + BS × expertNumPerToken` (`expertNumPerToken = K + sharedExpertNum`; the first two int32 entries are reserved entries, and the remaining entries are information table entries stored for each token by expert, with each entry being 4B).
+  - `infoTableLastDim` is the last dimension of `ffnTokenInfoTableShape`. Its value is `9 + BS × expertNumPerToken`, where `expertNumPerToken = K + sharedExpertNum`. The first nine int32 entries hold eight ready flags and the layer ID. The remaining entries use four bytes per token and expert slot.
   - `bytesPerElem`: number of transmission bytes per element of the token data, determined by quantMode: in non-quantization mode (quantMode=0), it is 2B (FP16/BF16 is transmitted at the original precision); in quantization modes (quantMode=2~7, including INT8/FP8/FP4), it is 1B, where in FP4 mode two elements are packed into 1B, and `HS` is the number of bytes converted based on packing.
 
-This size is automatically computed inside the `get_buffer_for_attention_to_ffn` API. You do not need to compute or set `ccl_buffer_size` yourself.
+`get_buffer_for_attention_to_ffn` computes `ccl_buffer_size` automatically. If you omit both `window_addr` and `window_size`, the framework calculates the required capacity, allocates the local Attention receive window, and registers it. To use a custom window, supply both parameters.
+
+The Attention receive window must satisfy `window_size >= dataOffset + returnDataSize`. All sizes and offsets below are in bytes. In these formulas, `world_size` denotes `worldSize`.
+
+- `mask_bytes = AlignUp(microBatchNum × world_size, 4)`. The mask uses one byte per rank per micro-batch. Padding is added only at the end of the entire mask to reach a 4-byte boundary.
+- `flagSize = microBatchNum × world_size × 8 × 4`. The completion flags start at offset `mask_bytes` and form an int32 array of shape `[microBatchNum, world_size, 8]`.
+- `dataOffset = mask_bytes + AlignUp(flagSize, 512)`.
+- `returnDataSize = microBatchNum × BS × expertNumPerToken × H × 2`. Returned rows are stored contiguously using the actual hidden size `H`.
 
 - MX/MX_CLIP quantization constraints:
   - The MX modes (quantMode 3/4/5) and MX_CLIP modes (quantMode 6/7) do not support passing the scales parameter.
@@ -211,6 +218,7 @@ This size is automatically computed inside the `get_buffer_for_attention_to_ffn`
     - `BS`: Indicates the batch sequence size (number of tokens finally output by the current card). The value range is 0 < `BS` ≤ 512.
     - `K`: Indicates that topK experts are selected. The value range is 0 < `K` ≤ 16, and 0 < `K` ≤ moeExpertNum must be satisfied.
     - `H`: Indicates the hidden size. The value range is 1024 ≤ `H` ≤ 8192.
+    - `HS` is `ffnTokenDataShape[4]`. Each remote slot has a stride of `HS × bytesPerElem` bytes and must hold the full payload, including any scale data and padding. Only the local send staging rows are rounded up to a multiple of 32 bytes.
     - `L`: Indicates the number of model layers. The value range is [1, 43], and the value of `LayerId` at runtime must be less than `L`.
     - `M`: Indicates the length of the last dimension of expertRankTable, which is the length of the deployment information list of the expert with the most deployments on FFN nodes. The value range is 0 < `M` ≤ 2049 (each row is laid out as `[rankCnt, (toRankId, localExpId) × rankCnt]`, and rankCnt does not exceed worldSize).
     - `moeExpertNum`: Indicates the number of MoE experts. The value range is 0 < `moeExpertNum` ≤ 1024.

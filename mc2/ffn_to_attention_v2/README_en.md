@@ -49,14 +49,14 @@ English | [简体中文](./README.md)
     <tr>
     <td>sessionIds</td>
     <td>Input</td>
-    <td>Index of the Attention Worker node for each token. This is a 1D Tensor with shape <code>(Y, )</code>. The value range of sessionIds is [0, attnRankNum-1]</td>
+    <td>Attention worker index for each token, shape <code>(Y,)</code>. With a rank table, session IDs are in [0, table length). Without a table, they are in [0, worldSize).</td>
     <td>INT32</td>
     <td>ND</td>
     </tr>
     <tr>
     <td>microBatchIds</td>
     <td>Input</td>
-    <td>microBatch index of each token. This is a 1D Tensor with shape <code>(Y, )</code>. The value range of microBatchIds is [0, MicroBatchNum-1]</td>
+    <td>Micro-batch index of each token. This is a 1D tensor of shape <code>(Y, )</code>. Each index must be in the range <code>[0, microBatchNum)</code>.</td>
     <td>INT32</td>
     <td>ND</td>
     </tr>
@@ -82,11 +82,11 @@ English | [简体中文](./README.md)
     <td>ND</td>
     </tr>
     <tr>
-    <td>attnRankTableOptional</td>
+    <td>attnRankTable</td>
     <td>Optional input</td>
     <td>Maps each Attention Worker to its card ID.
-    <br>If the mapping table is provided, the target card ID is attnRankTableOptional[sessionId].
-    <br>If a null pointer is passed, the target card ID is sessionId, and Attention Workers must be deployed consecutively starting from card 0, with card IDs in [0, attnRankNum-1].</td>
+    <br>With a mapping table, the target rank is attnRankTable[sessionId]. The table length is in [1, worldSize), and target ranks must be distinct and different from the sender.
+    <br>Without a table, the target rank is sessionId and must differ from the sender.</td>
     <td>INT32</td>
     <td>ND (non-contiguous Tensors supported)</td>
     </tr>
@@ -107,21 +107,21 @@ English | [简体中文](./README.md)
     <tr>
     <td>tokenInfoTableShape</td>
     <td>Attribute</td>
-    <td>Size of the token information list, including the number of microBatches (MicroBatchNum), the batch size (Bs), and the number of experts per token (ExpertNumPerToken).</td>
+    <td>Size of the token information list, including the number of microBatches (microBatchNum), the batch size (Bs), and the number of experts per token (ExpertNumPerToken).</td>
     <td>INT32</td>
     <td>-</td>
     </tr>
     <tr>
     <td>tokenDataShape</td>
     <td>Attribute</td>
-    <td>Size of the token data list, including the number of microBatches (MicroBatchNum), the batch size (Bs), the number of experts per token (ExpertNumPerToken), and the token and scale length (HS).</td>
+    <td>Token data shape (microBatchNum, Bs, ExpertNumPerToken, HS). HS determines the reserved capacity.</td>
     <td>INT32</td>
     <td>-</td>
     </tr>
     <tr>
     <td>cclBufferSize</td>
     <td>Attribute</td>
-    <td>Total size of the CCL communication buffer (Bytes). The value must be >= the size of the landing area written by this operator into the attention-side window (per-token flag area + single-session FP16/BF16 write-back data area, aligned up to 2 MB); the <code>get_ffn_to_attention_ccl_buffer_size</code> API returns a conservative capacity that covers the receive area for data dispatched by attention_to_ffn and always satisfies this lower bound.</td>
+    <td>Total size of the local FFN CCL buffer in bytes. It must be positive and large enough to hold the information table and data sent by <code>attention_to_ffn</code>. The <code>get_ffn_to_attention_ccl_buffer_size</code> function returns a conservative estimate rounded up to a multiple of 2 MiB.</td>
     <td>INT64</td>
     <td>-</td>
     </tr>
@@ -131,9 +131,11 @@ English | [简体中文](./README.md)
 
 ## Constraints
 
-- The `group`, `worldSize`, `tokenInfoTableShape`, `tokenDataShape`, and `cclBufferSize` values used by all ranks must be consistent.
-- This operator shares the same rank communication window with `attention_to_ffn` (identical registered tag). This operator writes back only the window slots of each attention worker itself: the per-token flag area + the single-session compact FP16/BF16 write-back data area, and the write offsets are independent of the number of attention workers; the attention-side window must accommodate this landing area (the attention-side window size is computed by `get_buffer_for_attention_to_ffn` and has been validated by its tiling). The receive areas of the N sessions dispatched by `attention_to_ffn` are laid out in the FFN-side window, and their size depends on the peer `quant_mode` (1B for quantization and 2B for non-quantization), which is validated by the tiling of `attention_to_ffn_v2` itself; this operator no longer conservatively mirrors at the non-quantized width. When `attnRankTable` is passed, its dim0 (the number of attention workers `N`) must satisfy `0 < N < worldSize`.
-- All ranks must complete MC2 context initialization first. While the FFN Worker executes the operator, the Attention Worker must keep the context, communication window, and communicator valid.
+- All ranks use the same `group`, `worldSize`, `tokenInfoTableShape`, and `tokenDataShape`. Each rank sets `cclBufferSize` to its registered local window size.
+- On each FFN rank, `cclBufferSize` must cover the information table and data sent by `attention_to_ffn`. Use `get_ffn_to_attention_ccl_buffer_size` to estimate the required size. A custom Attention window must have room for the FFN worker mask, completion flags, and returned FP16/BF16 data. If supplied, `attnRankTable` must have one entry per Attention worker, with `0 < N < worldSize` for `N` workers.
+- All ranks must initialize their MC2 contexts before the first call.
+- A call may submit several micro-batches for one layer. The sender sets completion flags only for the destination ranks and micro-batches for which it writes token data in that call.
+- The Attention worker must keep its context, window, and communicator valid while the FFN worker executes.
 - The communication memory must be destroyed only after the receiving operator finishes execution. Otherwise, the source and destination addresses of the URMA write become invalid, causing data loss, write exceptions, or service hangs. This operator asynchronously writes token data and flags into the window on the Attention side through a one-way URMA write. The return of the operator on the sending side does not indicate that the peer has finished consuming the data.
 - The shape values must satisfy the following constraints:
     - `Y` indicates the maximum number of tokens that the current rank needs to dispatch.
@@ -141,24 +143,24 @@ English | [简体中文](./README.md)
     - The value range of `BS` is `[1, 512]`.
     - `expertNumPerToken` indicates the total number of experts per token (including shared experts), with the value range `[1, 20]`.
     - `H` indicates the hidden size, with the value range `[1024, 8192]`.
-    - `HS` indicates the length of each token slot in the communication window, which must satisfy `H <= HS <= 8320`.
-    - The value range of `MicroBatchNum` is `[1, 3]`.
+    - `HS` determines the capacity reserved for the payload and communication window, with `H <= HS <= 8320`.
+    - The value range of `microBatchNum` is `[1, 3]`.
     - The value range of `worldSize` is `[2, 1024]`.
-- The optional input `attnRankTableOptional` must be a 1D Tensor whose length is smaller than `worldSize`. The value range of each target rank in the table is `[0, worldSize)`.
+- The optional `attnRankTable` is one-dimensional, with length in `[1, worldSize)` and target ranks in `[0, worldSize)`.
 - Within the same target rank, multiple valid tokens must not map to the same `(microBatchId, tokenId, expertOffset)` slot. Otherwise, the written results may overwrite each other.
 
-- `cclBufferSize` is the total size of the communication window allocated in HBM, in bytes. It must be greater than 0 and satisfy:
+The Attention receive window uses the following byte layout. In these formulas, `world_size` denotes `worldSize`. `AttentionToFfnBuffer.create_schedule_context` checks that the window holds at least `dataOffset + returnDataSize` bytes.
 
-$$cclBufferSize \ge \mathrm{CeilAlign}\big(\mathrm{CeilAlign}(\mathrm{flagSize},\,512) + \mathrm{CeilAlign}(\mathrm{returnDataSize},\,512),\ 2\,\mathrm{MB}\big)$$
+- `mask_bytes = AlignUp(microBatchNum × world_size, 4)`. The mask uses one byte per rank per micro-batch. Padding is added only at the end of the entire mask to reach a 4-byte boundary.
+- `flagSize = microBatchNum × world_size × 8 × 4`. The completion flags start at offset `mask_bytes` and form an int32 array of shape `[microBatchNum, world_size, 8]`.
+- `dataOffset = mask_bytes + AlignUp(flagSize, 512)`.
+- `returnDataSize = microBatchNum × BS × expertNumPerToken × H × 2`. Returned rows are stored contiguously using the actual hidden size `H`.
 
-where:
-
-  - `flagSize = microBatchNum × BS × expertNumPerToken × 4B` (the per-token flag area written by this operator into the attention-side window)
-  - `returnDataSize = microBatchNum × BS × expertNumPerToken × HS × 2B` (the single-session compact FP16/BF16 write-back data area written by this operator into the attention-side window; the write offsets are independent of the number of attention workers)
+For `microBatchNum=1`, `world_size=64`, `BS=1`, and `expertNumPerToken=1`, the mask occupies 64 bytes and the completion slots occupy 2048 bytes. Return data starts at byte 2112.
 
 The payload region does not occupy the communication window, and the Python wrapper grows it as needed before sending. Communication from a previous invocation may still be reading a payload slot, so the caller must coordinate slot reuse.
 
-The receive areas of the N sessions dispatched by `attention_to_ffn` are laid out in the FFN-side window, and their size depends on the peer `quant_mode` (1B for quantization and 2B for non-quantization dispatch), which is validated by the tiling of `attention_to_ffn_v2` based on the actual element width; this operator does not conservatively mirror at the non-quantized width.
+The local FFN window receives data from `attention_to_ffn`. If you supply a custom window, allocate enough space for the incoming information table and data. Use `get_ffn_to_attention_ccl_buffer_size` to estimate the required capacity.
 
 
 - Communicator usage constraints:

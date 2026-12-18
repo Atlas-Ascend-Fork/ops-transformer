@@ -48,7 +48,8 @@ struct ScheduleContext {
         uint32_t ffn_to_attn_token_size; // Each token in the Attention window data area has a space size aligned to 512
                                          // bytes.
         int32_t schedule_mode;           // 0: Ffn only 1: Attention only
-        int8_t reserve0[96];
+        uint32_t world_size;
+        int8_t reserve0[92];
     };
     struct ControlArea {
         int32_t run_flag; // 0 : exited  1 : running
@@ -89,7 +90,10 @@ struct ScheduleContext {
         uint64_t token_data_buf; // Points to device memory.
         uint64_t token_data_buf_size;
         uint32_t micro_batch_id; // Records the latest ready micro batch id.
-        int8_t reserve5[92];
+        int8_t reserve7[4];      // Keep ffn_worker_flag_buf 8-byte aligned.
+        uint64_t ffn_worker_flag_buf;
+        uint64_t ffn_worker_flag_buf_size;
+        int8_t reserve5[72];
     };
 
     // common area

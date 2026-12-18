@@ -40,51 +40,51 @@
     <tr>
     <td>x</td>
     <td>输入</td>
-    <td>本卡发送的token数据，2D Tensor，shape为 <code>(Y, H)</code>（H=hidden size）。</td>
+    <td>本卡发送的token数据，2D Tensor，shape为<code>(Y, H)</code>（H=hidden size）。</td>
     <td>FLOAT16、BFLOAT16</td>
     <td>ND</td>
     </tr>
     <tr>
     <td>sessionIds</td>
     <td>输入</td>
-    <td>每个token的Attention Worker节点索引，1D Tensor，shape为 <code>(Y, )</code>sessionIds取值区间为[0, attnRankNum-1]</td>
+    <td>每个token的Attention Worker节点索引，1D Tensor，shape为<code>(Y, )</code>。提供映射表时，sessionIds取值区间为[0, 表长)。省略映射表时，取值区间为[0, worldSize)。</td>
     <td>INT32</td>
     <td>ND</td>
     </tr>
     <tr>
     <td>microBatchIds</td>
     <td>输入</td>
-    <td>每个token的microBatch索引，1D Tensor，shape为 <code>(Y, )，microBatchIds取值区间为[0, MicroBatchNum-1]</code></td>
+    <td>每个token的微批次索引，1D Tensor，shape为<code>(Y, )</code>，microBatchIds取值区间为<code>[0, microBatchNum)</code>。</td>
     <td>INT32</td>
     <td>ND</td>
     </tr>
     <tr>
     <td>tokenIds</td>
     <td>输入</td>
-    <td>每个token在microBatch中的token索引，1D Tensor，shape为 <code>(Y, )</code>，tokenIds取值区间为[0, Bs-1]</td>
+    <td>每个token在microBatch中的token索引，1D Tensor，shape为<code>(Y, )</code>，tokenIds取值区间为[0, Bs-1]</td>
     <td>INT32</td>
     <td>ND</td>
     </tr>
     <tr>
     <td>expertOffsets</td>
     <td>输入</td>
-    <td>每个token在tokenInfoTableShape中PerTokenExpertNum的索引，1D Tensor，shape为 <code>(Y, )</code>，expertOffsets取值区间为[0, ExpertNumPerToken-1]。</td>
+    <td>每个token在tokenInfoTableShape中PerTokenExpertNum的索引，1D Tensor，shape为<code>(Y, )</code>，expertOffsets取值区间为[0, ExpertNumPerToken-1]。</td>
     <td>INT32</td>
     <td>ND</td>
     </tr>
     <tr>
     <td>actualTokenNum</td>
     <td>输入</td>
-    <td>本卡发送的实际token总数，1D Tensor，shape为 <code>(1, )，actualTokenNum的取值为[0, Y]。</code>。</td>
+    <td>本卡发送的实际token总数，1D Tensor，shape为<code>(1, )</code>，actualTokenNum的取值为<code>[0, Y]</code>。</td>
     <td>INT64</td>
     <td>ND</td>
     </tr>
     <tr>
-    <td>attnRankTableOptional</td>
+    <td>attnRankTable</td>
     <td>可选输入</td>
     <td>映射每一个Attention Worker对应的卡Id。
-    <br>提供映射表时，目标卡Id为attnRankTableOptional[sessionId]；
-    <br>若输入空指针，目标卡Id为sessionId，Attention Worker须从0卡开始连续部署，取值区间为[0, attnRankNum-1]。</td>
+    <br>提供映射表时，目标卡Id为attnRankTable[sessionId]；表长为[1, worldSize)，各目标rank不得重复且不得为发送rank。
+    <br>省略映射表时，目标卡Id为sessionId，且不得为发送rank。</td>
     <td>INT32</td>
     <td>ND（支持非连续Tensor）</td>
     </tr>
@@ -105,21 +105,21 @@
     <tr>
     <td>tokenInfoTableShape</td>
     <td>属性</td>
-    <td>Token信息列表大小，包含microBatch的大小（MicroBatchNum）、BatchSize大小（Bs）、以及每个Token对应的Expert数量（ExpertNumPerToken）。</td>
+    <td>Token信息列表大小，包含microBatch的大小（microBatchNum）、BatchSize大小（Bs）、以及每个Token对应的Expert数量（ExpertNumPerToken）。</td>
     <td>INT32</td>
     <td>-</td>
     </tr>
     <tr>
     <td>tokenDataShape</td>
     <td>属性</td>
-    <td>Token数据列表大小，包含microBatch的大小（MicroBatchNum）、BatchSize大小（Bs）、每个Token对应的Expert数量（ExpertNumPerToken）、以及token和scale长度（HS）。</td>
+    <td>Token数据列表大小，包含microBatch的大小（microBatchNum）、BatchSize大小（Bs）、每个Token对应的Expert数量（ExpertNumPerToken）、以及用于容量预留的长度（HS）。</td>
     <td>INT32</td>
     <td>-</td>
     </tr>
     <tr>
     <td>cclBufferSize</td>
     <td>属性</td>
-    <td>CCL通信缓冲区总大小（Bytes），需 >= 本算子写入attention侧窗口的落地区（per-token flag区 + 单会话FP16/BF16回写数据区，按2MB向上对齐）；<code>get_ffn_to_attention_ccl_buffer_size</code> 接口返回覆盖attention_to_ffn下发接收区的保守容量，恒满足该下限。</td>
+    <td>FFN本卡的CCL通信缓冲区总大小（Bytes），必须大于0，并覆盖<code>attention_to_ffn</code>下发的信息表区和数据区。<code>get_ffn_to_attention_ccl_buffer_size</code>返回按2MiB向上对齐的保守估算值。</td>
     <td>INT64</td>
     <td>-</td>
     </tr>
@@ -129,9 +129,11 @@
 
 ## 约束说明
 
-- 所有rank使用的`group`、`worldSize`、`tokenInfoTableShape`、`tokenDataShape`和`cclBufferSize`必须保持一致。
-- 本算子与`attention_to_ffn`共用同一rank通信窗口（注册tag相同）。本算子仅回写各attention worker自身窗口槽位：per-token flag区 + 单会话紧凑FP16/BF16回写数据区，写入偏移与attention worker数量无关；attention侧窗口须容纳该落地区（attention侧窗口大小由`get_buffer_for_attention_to_ffn`计算，其tiling已校验）。`attention_to_ffn`下发的N会话接收区布局在FFN侧窗口，其大小依赖对侧`quant_mode`（量化按1B、非量化按2B），由`attention_to_ffn_v2`的tiling自行校验，本算子不再按非量化宽度保守镜像。传入`attnRankTable`时其dim0（attention worker数`N`）须满足`0 < N < worldSize`。
-- 所有rank必须先完成MC2 context初始化。FFN Worker执行算子期间，Attention Worker必须保持context、通信window和通信域有效。
+- 各rank使用相同的`group`、`worldSize`、`tokenInfoTableShape`和`tokenDataShape`。各卡按本卡注册的窗口填写`cclBufferSize`。
+- FFN本卡的`cclBufferSize`须覆盖`attention_to_ffn`下发的信息表和数据，可通过`get_ffn_to_attention_ccl_buffer_size`估算。自定义Attention侧窗口时，须为FFN工作节点掩码、完成标志和FP16/BF16回传数据预留足够空间。传入`attnRankTable`时，其长度须等于Attention worker数`N`，且满足`0 < N < worldSize`。
+- 所有rank必须先完成MC2 context初始化。
+- 一次调用可提交同一层的多个微批次。发送端仅向本次实际写入token数据的目标卡和微批次发送完成标志。
+- FFN Worker执行算子期间，Attention Worker必须保持context、通信window和通信域有效。
 - 通信内存的销毁必须晚于接收算子执行完成，否则URMA写的源地址与目标地址失效，将导致数据丢失、写入异常或业务挂死。本算子通过URMA单向写将token数据与flag异步写入Attention侧窗口，发送侧算子返回不代表对侧已完成数据消费。
 - shape取值需满足以下约束：
     - `Y`表示本rank需要分发的最大token数量。
@@ -139,24 +141,24 @@
     - `BS`取值范围为`[1, 512]`。
     - `expertNumPerToken`表示每个token对应的专家总数（含共享专家），取值范围为`[1, 20]`。
     - `H`表示hidden size，取值范围为`[1024, 8192]`。
-    - `HS`表示通信window中每个token槽位的长度，需满足`H <= HS <= 8320`。
-    - `MicroBatchNum`取值范围为`[1, 3]`。
+    - `HS`用于预留payload和通信window容量，需满足`H <= HS <= 8320`。
+    - `microBatchNum`取值范围为`[1, 3]`。
     - `worldSize`取值范围为`[2, 1024]`。
-- 可选输入`attnRankTableOptional`必须是一维Tensor，其长度小于`worldSize`；表中每个目标rank的取值范围为`[0, worldSize)`。
+- 可选输入`attnRankTable`必须是一维Tensor，其长度取值范围为[1, worldSize)；表中每个目标rank的取值范围为`[0, worldSize)`。
 - 同一目标rank内，多个有效token不得映射到相同的`(microBatchId, tokenId, expertOffset)`槽位，否则写入结果存在覆盖风险。
 
-- `cclBufferSize`为HBM上分配的通信window总大小，单位为Byte，必须大于0并满足：
+Attention接收窗口的布局如下，单位为字节，`world_size`对应`worldSize`。`AttentionToFfnBuffer.create_schedule_context`校验窗口容量至少为`dataOffset + returnDataSize`。
 
-$$cclBufferSize \ge \mathrm{CeilAlign}\big(\mathrm{CeilAlign}(\mathrm{flagSize},\,512) + \mathrm{CeilAlign}(\mathrm{returnDataSize},\,512),\ 2\,\mathrm{MB}\big)$$
+- `mask_bytes = AlignUp(microBatchNum × world_size, 4)`。每个微批次的每个rank占1字节，整张mask表仅在末尾补齐至4字节边界。
+- `flagSize = microBatchNum × world_size × 8 × 4`。完成标志区从偏移`mask_bytes`处开始，形状为`[microBatchNum, world_size, 8]`，元素类型为int32。
+- `dataOffset = mask_bytes + AlignUp(flagSize, 512)`。
+- `returnDataSize = microBatchNum × BS × expertNumPerToken × H × 2`。回传数据按实际隐藏维度`H`紧凑存放。
 
-其中：
-
-  - `flagSize = microBatchNum × BS × expertNumPerToken × 4B`（本算子写入attention侧窗口的per-token flag区）
-  - `returnDataSize = microBatchNum × BS × expertNumPerToken × HS × 2B`（本算子写入attention侧窗口的单会话紧凑FP16/BF16回写数据区，写入偏移与attention worker数量无关）
+例如`microBatchNum=1`、`world_size=64`、`BS=1`、`expertNumPerToken=1`时，mask占64字节，完成区为2048字节，回传数据从第2112字节偏移处开始。
 
 payload区不占用通信window，Python封装在发送前按需扩容。上一轮通信可能仍在读取payload槽位，复用前须由调用方协调。
 
-`attention_to_ffn`下发的N会话接收区布局在FFN侧窗口，其大小依赖对侧`quant_mode`（量化按1B、非量化按2B下发），由`attention_to_ffn_v2`的tiling按实际元素宽度校验，本算子不按非量化宽度保守镜像。
+FFN本卡窗口用于接收`attention_to_ffn`下发的数据。自定义窗口时，须确保容量能容纳下发的信息表和数据，可使用`get_ffn_to_attention_ccl_buffer_size`估算所需容量。
 
 
 - 通信域使用约束：

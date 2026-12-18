@@ -40,7 +40,8 @@ std::vector<TensorDescription> BuildInputs(bool quant, bool activeMask, uint32_t
 {
     const gert::StorageShape contextShape =
         gert::StorageShape{{static_cast<int64_t>(contextElements)}, {static_cast<int64_t>(contextElements)}};
-    std::vector<TensorDescription> inputs = {
+    const gert::StorageShape absent{{}, {}};
+    return {
         {contextShape, contextDtype, contextFormat},
         {{{1, 16, 7168}, {1, 16, 7168}}, ge::DT_FLOAT16, ge::FORMAT_ND},
         {{{1}, {1}}, ge::DT_INT32, ge::FORMAT_ND},
@@ -48,18 +49,9 @@ std::vector<TensorDescription> BuildInputs(bool quant, bool activeMask, uint32_t
         {{{1}, {1}}, ge::DT_INT32, ge::FORMAT_ND},
         {{{1, 16, 8}, {1, 16, 8}}, ge::DT_INT32, ge::FORMAT_ND},
         {{{1, 9, 4}, {1, 9, 4}}, ge::DT_INT32, ge::FORMAT_ND},
+        {quant ? gert::StorageShape{{1, 9, 7168}, {1, 9, 7168}} : absent, ge::DT_FLOAT, ge::FORMAT_ND},
+        {activeMask ? gert::StorageShape{{1, 16}, {1, 16}} : absent, ge::DT_BOOL, ge::FORMAT_ND},
     };
-
-    if (quant || activeMask) {
-        // scales 必须 3D：[expertRankTable.dim0, expertRankTable.dim1, x.dim2]，见 base tiling CheckInputForScales
-        const gert::StorageShape scalesShape =
-            quant ? gert::StorageShape{{1, 9, 7168}, {1, 9, 7168}} : gert::StorageShape{{}, {}};
-        inputs.emplace_back(scalesShape, ge::DT_FLOAT, ge::FORMAT_ND);
-    }
-    if (activeMask) {
-        inputs.emplace_back(gert::StorageShape{{1, 16}, {1, 16}}, ge::DT_BOOL, ge::FORMAT_ND);
-    }
-    return inputs;
 }
 
 std::vector<TensorDescription> BuildTwoDimContextInputs(bool quant, bool activeMask)
@@ -69,12 +61,14 @@ std::vector<TensorDescription> BuildTwoDimContextInputs(bool quant, bool activeM
     return inputs;
 }
 
-std::vector<OpAttr> BuildAttrs(int64_t quantMode, bool sync)
+std::vector<OpAttr> BuildAttrs(int64_t quantMode, bool sync, int64_t infoTableElements = 153,
+                               int64_t windowBytes = CCL_BUFFER_SIZE)
 {
     return {
         {"group", Ops::Transformer::AnyValue::CreateFrom<std::string>("group")},
         {"world_size", Ops::Transformer::AnyValue::CreateFrom<int64_t>(16)},
-        {"ffn_token_info_table_shape", Ops::Transformer::AnyValue::CreateFrom<std::vector<int64_t>>({11, 1, 146})},
+        {"ffn_token_info_table_shape",
+         Ops::Transformer::AnyValue::CreateFrom<std::vector<int64_t>>({11, 1, infoTableElements})},
         // HS=7680: win 槽容量需覆盖最大单 token 载荷（MX: align256(H)+224=7392 > 7168）
         {"ffn_token_data_shape", Ops::Transformer::AnyValue::CreateFrom<std::vector<int64_t>>({11, 1, 16, 9, 7680})},
         {"attn_token_info_table_shape", Ops::Transformer::AnyValue::CreateFrom<std::vector<int64_t>>({1, 16, 9})},
@@ -82,7 +76,7 @@ std::vector<OpAttr> BuildAttrs(int64_t quantMode, bool sync)
         {"quant_mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(quantMode)},
         {"sync_flag", Ops::Transformer::AnyValue::CreateFrom<int64_t>(sync ? 1 : 0)},
         {"ffn_start_rank_id", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
-        {"ccl_buffer_size", Ops::Transformer::AnyValue::CreateFrom<int64_t>(CCL_BUFFER_SIZE)},
+        {"ccl_buffer_size", Ops::Transformer::AnyValue::CreateFrom<int64_t>(windowBytes)},
     };
 }
 
@@ -92,13 +86,14 @@ static std::string MakeAscend950SocInfo()
 }
 
 void ExecuteTilingCase(const std::vector<TensorDescription>& inputs, int64_t quantMode, bool sync,
-                       ge::graphStatus expectedStatus, uint64_t expectedTilingKey = 0UL)
+                       ge::graphStatus expectedStatus, uint64_t expectedTilingKey = 0UL,
+                       int64_t infoTableElements = 153, int64_t windowBytes = CCL_BUFFER_SIZE)
 {
     AttentionToFfnV2CompileInfo compileInfo;
     // MX/MX_CLIP 模式显式 buffer 需求约 151.5KB，须小于平台 UB（196608B，与其他 arch35 UT 口径一致）。
     gert::TilingContextPara tilingContextPara("AttentionToFfnV2", inputs, {{{}, ge::DT_INT64, ge::FORMAT_ND}},
-                                              BuildAttrs(quantMode, sync), &compileInfo, "3510", 48U, 196608U, 4096U,
-                                              MakeAscend950SocInfo());
+                                              BuildAttrs(quantMode, sync, infoTableElements, windowBytes), &compileInfo,
+                                              "3510", 48U, 196608U, 4096U, MakeAscend950SocInfo());
     Mc2Hcom::MockValues hcomTopologyMockValues{{"rankNum", 8}};
     if (expectedStatus == ge::GRAPH_SUCCESS) {
         Mc2ExecuteTestCase(tilingContextPara, hcomTopologyMockValues, expectedStatus, expectedTilingKey);
@@ -133,6 +128,31 @@ INSTANTIATE_TEST_SUITE_P(A5TilingKeys, AttentionToFfnV2Arch35TilingKeyTest,
                                          TilingKeyCase{false, true, true}, TilingKeyCase{true, true, true}));
 
 class AttentionToFfnV2ContextValidationTest : public testing::Test {};
+
+TEST_F(AttentionToFfnV2ContextValidationTest, ChecksCclBufferSizeBoundary)
+{
+    // The 11 sessions in BuildAttrs require just over 23 MiB before rounding.
+    constexpr int64_t required = 24LL * 1024 * 1024;
+    const uint64_t key = GET_TPL_TILING_KEY(ATTN_FFN_TILINGKEY_NO_QUANT, ATTN_FFN_TILINGKEY_OUT_INT8, false, false,
+                                            false, TILINGKEY_TPL_A5);
+    ExecuteTilingCase(BuildInputs(false, false), 0, false, ge::GRAPH_SUCCESS, key, 153, required);
+    ExecuteTilingCase(BuildInputs(false, false), 0, false, ge::GRAPH_FAILED, 0UL, 153, required - 1);
+    ExecuteTilingCase(BuildInputs(false, false), 0, false, ge::GRAPH_FAILED, 0UL, 153, -1);
+}
+
+TEST_F(AttentionToFfnV2ContextValidationTest, RejectsLegacyLayerHeader)
+{
+    for (int64_t quantMode : {0, 2, 3}) {
+        ExecuteTilingCase(BuildInputs(quantMode == 2, false), quantMode, false, ge::GRAPH_FAILED, 0UL, 146);
+    }
+}
+
+TEST_F(AttentionToFfnV2ContextValidationTest, RejectsIncorrectInfoTableSize)
+{
+    for (int64_t infoTableElements : {152, 154}) {
+        ExecuteTilingCase(BuildInputs(false, false), 0, false, ge::GRAPH_FAILED, 0UL, infoTableElements);
+    }
+}
 
 TEST_F(AttentionToFfnV2ContextValidationTest, RejectsTwoDimensionalContext)
 {

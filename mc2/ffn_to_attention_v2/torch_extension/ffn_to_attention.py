@@ -59,6 +59,12 @@ class _FFNToAttentionOpBuilder(OpBuilder):
                     f"world_size should be greater than 0, {ops_error(ErrCode.VALUE)}."
                 ),
             )
+            if attn_rank_table is not None:
+                torch._check(
+                    attn_rank_table.dim() == 1
+                    and 0 < attn_rank_table.shape[0] < world_size,
+                    lambda: "attn_rank_table must be 1D with length in [1, world_size)",
+                )
             torch._check(
                 x.dim() == 2,
                 lambda: (
@@ -426,8 +432,7 @@ def get_buffer_for_ffn_to_attention(
             ``get_ffn_to_attention_ccl_buffer_size`` when the quant mode is
             unknown); token copies, flag sources, address tables and count rows
             use the separate context payload buffer. The op tiling only validates the window
-            against this op's own attention-side landing zone (one session's
-            flags plus the fp16/bf16 return data). When omitted, the
+            size is positive. The caller ensures sufficient receive capacity. When omitted, the
             framework allocates the window with the internally computed
             conservative capacity (covering ``world_size - 1`` sessions) and
             exposes it as ``ccl_buffer_size`` of the returned buffer.
@@ -490,6 +495,9 @@ def ffn_to_attention(
         None. Data is sent to peer ranks via the HCCL window; no host-visible output.
 
     Note:
+        For each micro-batch, a destination receives channel completion flags summing
+        to 8 only if the sender writes token data to it. The flag area is indexed
+        by micro-batch, global sender rank and channel, with shape (microBatchNum, world_size, 8).
         The send is asynchronous: the communication engine may still be reading the context
         payload after the kernel returns. Tokens are copied into the slot selected by their
         micro_batch_ids; the caller coordinates reuse of those slots externally.
@@ -517,6 +525,12 @@ def ffn_to_attention(
             "Window shapes cannot change after buffer creation; create a replacement buffer"
         )
     torch._check(x.dim() == 2, lambda: "x must be a 2D tensor")
+    if attn_rank_table is not None:
+        torch._check(
+            attn_rank_table.dim() == 1
+            and 0 < attn_rank_table.shape[0] < buffer.ep_world_size,
+            lambda: "attn_rank_table must be 1D with length in [1, world_size)",
+        )
     torch._check(
         x.shape[1] <= buffer.token_data_shape[3],
         lambda: "x.shape[1] exceeds the window token slot width HS",

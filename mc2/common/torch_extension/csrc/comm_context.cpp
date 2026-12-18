@@ -38,6 +38,7 @@ constexpr uint32_t HCCL_COMM_LAYERS_UB_MEM = 0;
 constexpr uint32_t GET_LOCAL_SERVER_RANK_SIZE_LAYER = 0;
 constexpr int64_t DEFAULT_RANK_NUM_PER_SERVER = 2;
 constexpr uint32_t MOE_CHANNEL_HANDLE_NUM = 64U;
+constexpr uint32_t ATTENTION_FFN_MAX_CHANNELS = 8U;
 constexpr uint32_t MOE_CHANNEL_NOTIFY_NUM = 3U;
 constexpr uint32_t MIX_LAYERED = 2U;
 constexpr uint32_t MIX_CLOS_SLOT = 0U;
@@ -80,8 +81,6 @@ struct CommContext {
     bool enableGroupSend = false;
     uint64_t roceHcclBuffer_[HCCL_MAX_RANK_SIZE] = {};
     uint64_t roceBufferSize = 0; // 本地与各对端注册窗容量一致。
-    uint64_t hostStatusTableAddr = 0;
-    uint64_t completedRounds = static_cast<uint64_t>(-2);
     // ---- 持久 payload 区元数据（第一步：context 只存指针/尺寸/槽位，数据在独立 device buffer 中）----
     uint64_t payloadBufferAddr = 0; // payload device 基地址
     uint64_t payloadBufferSize = 0; // payload 总字节
@@ -267,7 +266,7 @@ public:
                const std::string& commAlg, const std::string& opName, int64_t customCclBufferSize = 0,
                const py::object& customCclBufferSizeResolver = py::none(), void* userDeviceBuffer = nullptr,
                void** customDeviceBuffer = nullptr, HcclMemHandle* customMemHandle = nullptr, bool multiChannel = false,
-               int64_t hostStatusTableAddr = 0, const CommPayloadRegion& payload = {})
+               const CommPayloadRegion& payload = {})
     {
         ASCEND_LOGI("Start to get CommContext Tensor, group: %s", group.c_str());
         InitHcclEngineCtxFunctions();
@@ -276,6 +275,7 @@ public:
         customDeviceBuffer_ = customDeviceBuffer;
         customMemHandle_ = customMemHandle;
         multiChannel_ = multiChannel;
+        maxChannelsPerRank_ = opName == "attention_to_ffn" ? ATTENTION_FFN_MAX_CHANNELS : MOE_CHANNEL_HANDLE_NUM;
         // 两种 CCL buffer 供给方式并存：调用方显式给出 ccl_buffer_size（或外部 window 地址）时，
         // 由算子内部申请并注册通信 buffer；未给出时沿用通信域侧配置的 HCCL 默认 buffer（原路径），
         // 不在本接口内申请任何内存。
@@ -313,12 +313,6 @@ public:
         CommContext commContextStruct;
         BuildContext(hcclHandle, group, opName, protocol, commContextStruct, cclBufferSize);
         commContextStruct.rankSizePerServer = rankNumPerServer_;
-        TORCH_CHECK(hostStatusTableAddr >= 0, "hostStatusTableAddr must be a non-negative device address, got ",
-                    hostStatusTableAddr);
-        TORCH_CHECK(hostStatusTableAddr == 0 || hostStatusTableAddr % static_cast<int64_t>(sizeof(uint64_t)) == 0,
-                    "hostStatusTableAddr must be aligned to ", sizeof(uint64_t),
-                    " bytes when enabled (kernel writes int64 slots), got ", hostStatusTableAddr);
-        commContextStruct.hostStatusTableAddr = static_cast<uint64_t>(hostStatusTableAddr);
         ApplyPayloadRegion(commContextStruct, payload);
 
         CopyContextToTensor(commContextStruct, contextTensor);
@@ -994,6 +988,7 @@ public:
         if (rankDim < MOE_CHANNEL_HANDLE_NUM) {
             commContextStruct->channelsPerRank = MOE_CHANNEL_HANDLE_NUM / rankDim;
         }
+        commContextStruct->channelsPerRank = std::min(commContextStruct->channelsPerRank, maxChannelsPerRank_);
         uint32_t channelsPerRank = commContextStruct->channelsPerRank;
         TORCH_CHECK(channelsPerRank > 0 && channelsPerRank <= HCCL_MAX_RANK_SIZE / rankDim,
                     "HCCL channel handles exceed capacity, rank size ", rankDim, ", channels per rank ",
@@ -1281,6 +1276,7 @@ public:
     void** customDeviceBuffer_ = nullptr;
     HcclMemHandle* customMemHandle_ = nullptr;
     bool multiChannel_ = false;
+    uint32_t maxChannelsPerRank_ = MOE_CHANNEL_HANDLE_NUM;
     bool useInternalBuffer_ = false;
     void* localBuffer_ = nullptr;
 };
@@ -1292,8 +1288,8 @@ public:
     CommContextManager(const std::string& group, int64_t worldSize, const py::object& backend = py::str("kfc"),
                        const std::string& commAlg = "ub-mem", const std::string& opName = "moe_dispatch_ffn_combine",
                        int64_t customCclBufferSize = 0, const py::object& customCclBufferSizeResolver = py::none(),
-                       int64_t customDeviceBufferAddr = 0, bool multiChannel = false, int64_t hostStatusTableAddr = 0,
-                       int64_t payloadBufferSize = 0, int64_t payloadSlotNum = 0)
+                       int64_t customDeviceBufferAddr = 0, bool multiChannel = false, int64_t payloadBufferSize = 0,
+                       int64_t payloadSlotNum = 0)
         : group_(group),
           commAlg_(commAlg),
           opName_(opName),
@@ -1307,7 +1303,6 @@ public:
           customCclBufferSizeResolver_(customCclBufferSizeResolver),
           customDeviceBufferAddr_(customDeviceBufferAddr),
           multiChannel_(multiChannel),
-          hostStatusTableAddr_(hostStatusTableAddr),
           payloadBufferSize_(payloadBufferSize),
           payloadSlotNum_(payloadSlotNum)
     {}
@@ -1498,7 +1493,7 @@ private:
                 HcclChannelContextBuilder builder;
                 builder.Build(group_, worldSize_, cclBufferSize_, tensor, commAlg_, opName_, customCclBufferSize_,
                               customCclBufferSizeResolver_, userDeviceBuffer, &customDeviceBuffer_, &customMemHandle_,
-                              multiChannel_, hostStatusTableAddr_, payload);
+                              multiChannel_, payload);
                 if (userDeviceBuffer != nullptr) {
                     TORCH_CHECK(customDeviceBuffer_ == userDeviceBuffer,
                                 "customDeviceBuffer was not adopted: a context for this group/opName already "
@@ -1577,7 +1572,6 @@ private:
     int64_t customDeviceBufferAddr_ = 0;
     bool ownsDeviceBuffer_ = true;
     bool multiChannel_ = false;
-    int64_t hostStatusTableAddr_ = 0;
     void* customDeviceBuffer_ = nullptr;
     void* localDeviceBuffer_ = nullptr;
     HcclMemHandle customMemHandle_ = nullptr;
@@ -1593,12 +1587,12 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m)
 {
     py::class_<CommContextManager>(m, "CommContextManager")
         .def(py::init<const std::string&, int64_t, const py::object&, const std::string&, const std::string&, int64_t,
-                      const py::object&, int64_t, bool, int64_t, int64_t, int64_t>(),
+                      const py::object&, int64_t, bool, int64_t, int64_t>(),
              py::arg("group"), py::arg("worldSize"), py::arg("backend") = std::string("kfc"),
              py::arg("commAlg") = std::string("ub-mem"), py::arg("opName") = std::string("moe_dispatch_ffn_combine"),
              py::arg("customCclBufferSize") = 0, py::arg("customCclBufferSizeResolver") = py::none(),
-             py::arg("customDeviceBufferAddr") = 0, py::arg("multiChannel") = false, py::arg("hostStatusTableAddr") = 0,
-             py::arg("payloadBufferSize") = 0, py::arg("payloadSlotNum") = 0)
+             py::arg("customDeviceBufferAddr") = 0, py::arg("multiChannel") = false, py::arg("payloadBufferSize") = 0,
+             py::arg("payloadSlotNum") = 0)
         .def("create_context", &CommContextManager::CreateContext)
         .def("grow_payload_buffer", &CommContextManager::GrowPayloadBuffer, py::arg("newBufferSize"),
              py::arg("contextTensor").noconvert())

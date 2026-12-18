@@ -65,7 +65,7 @@ constexpr int64_t H_MIN = 1024;
 constexpr int64_t H_MAX = 8192;
 constexpr int64_t SCALE_SIZE = 128;
 constexpr size_t MAX_GROUP_NAME_LENGTH = 128UL;
-constexpr int64_t MAX_WORLD_SIZE = 768L; // 384 * 2
+constexpr int64_t MAX_WORLD_SIZE = 1024L;
 constexpr int64_t MIN_WORLD_SIZE = 2;
 
 constexpr uint32_t TOKEN_DATA_SHAPE_MICRO_BATCH_NUM_INDEX = 0;
@@ -82,7 +82,9 @@ constexpr uint32_t TOKEN_INFO_SIZE = 4; // int32, 占4字节
 static void PrintTilingDataInfo(const char* nodeName, FFNToAttentionTilingData& tilingData)
 {
     OP_LOGD(nodeName, "H is %u.", tilingData.ffnToAttentionInfo.H);
-    OP_LOGD(nodeName, "A is %u.", tilingData.ffnToAttentionInfo.A);
+    if (tilingData.ffnToAttentionInfo.isInputRankTable) {
+        OP_LOGD(nodeName, "A is %u.", tilingData.ffnToAttentionInfo.A);
+    }
     OP_LOGD(nodeName, "microBatchNum is %u.", tilingData.ffnToAttentionInfo.microBatchNum);
     OP_LOGD(nodeName, "BS is %u.", tilingData.ffnToAttentionInfo.BS);
     OP_LOGD(nodeName, "expertNumPerToken is %u.", tilingData.ffnToAttentionInfo.expertNumPerToken);
@@ -395,14 +397,15 @@ static bool CheckInputDim(gert::TilingContext* context, const char* nodeName, FF
                             nodeName, "attnRankTable",
                             (std::to_string(attnRankTableShape->GetStorageShape().GetDimNum()) + "D").c_str(), "1D"),
                         return false);
-        const int32_t attnRankTableDim0 = attnRankTableShape->GetStorageShape().GetDim(INDEX_ZERO);
-        tilingData.ffnToAttentionInfo.A = attnRankTableDim0;
-
-        OP_TILING_CHECK(attnRankTableDim0 > worldSize - 1,
-                        OP_LOGE_FOR_INVALID_VALUE(nodeName, "attnRankTable",
-                                                  (std::string("dim0=") + std::to_string(attnRankTableDim0)).c_str(),
-                                                  (std::string("dim0 <= ") + std::to_string(worldSize - 1)).c_str()),
-                        return false);
+        const int64_t attnRankTableDim0 = attnRankTableShape->GetStorageShape().GetDim(INDEX_ZERO);
+        const int64_t minRankTableLength = config.isMc2Context ? 1 : 0;
+        OP_TILING_CHECK(
+            attnRankTableDim0 < minRankTableLength || attnRankTableDim0 >= worldSize,
+            OP_LOGE_FOR_INVALID_VALUE(
+                nodeName, "attnRankTable", (std::string("dim0=") + std::to_string(attnRankTableDim0)).c_str(),
+                (std::to_string(minRankTableLength) + " <= dim0 < " + std::to_string(worldSize)).c_str()),
+            return false);
+        tilingData.ffnToAttentionInfo.A = static_cast<uint32_t>(attnRankTableDim0);
     }
     tilingData.ffnToAttentionInfo.isInputRankTable = isInputRankTable;
     return true;
@@ -780,6 +783,16 @@ static ge::graphStatus CheckFFNWindowSize(gert::TilingContext* context, const ch
     uint64_t neededSize = 0;
     uint64_t viableWindowSize = 0;
     CalWinSize(*tilingData, neededSize, viableWindowSize);
+    if (config.isMc2Context) {
+        constexpr uint64_t COMPLETION_CHANNELS = 8U;
+        const auto& info = tilingData->ffnToAttentionInfo;
+        const uint64_t maskBytes = static_cast<uint64_t>(info.microBatchNum) * info.worldSize;
+        const uint64_t completionBytes = maskBytes * COMPLETION_CHANNELS * TOKEN_INFO_SIZE;
+        const uint64_t dataBytes =
+            static_cast<uint64_t>(info.microBatchNum) * info.BS * info.expertNumPerToken * info.H * TOKEN_DATA_SIZE;
+        neededSize = AlignUp(maskBytes, TOKEN_INFO_SIZE) + AlignUp(completionBytes, TOKEN_INFO_ALIGN_SIZE) +
+                     AlignUp(dataBytes, TOKEN_INFO_ALIGN_SIZE);
+    }
     OP_TILING_CHECK(
         neededSize > viableWindowSize,
         OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
@@ -838,21 +851,8 @@ ge::graphStatus FFNToAttentionTilingFuncBase(gert::TilingContext* context, const
     OP_TILING_CHECK(!CheckInputAndSetTilingData(context, nodeName, *tilingData, config),
                     OP_LOGE_WITHOUT_REPORT(nodeName, "Check Inputs and Outputs failed!"), return ge::GRAPH_FAILED);
 
-    // Check window Size
-    uint64_t neededSize = 0;
-    uint64_t viableWindowSize = 0;
-    CalWinSize(*tilingData, neededSize, viableWindowSize);
-    OP_TILING_CHECK(
-        neededSize > viableWindowSize,
-        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
-            nodeName, "neededSize", (std::to_string(neededSize) + " > " + std::to_string(viableWindowSize)).c_str(),
-            "The value of neededSize must not be greater than viable window size"),
-        return ge::GRAPH_FAILED);
-
-    // Validate ccl_buffer_size when provided (V2 path)
-    OP_TILING_CHECK(
-        CheckCclBufferSize(context, nodeName, config.attrCclBufferSizeIndex, neededSize) != ge::GRAPH_SUCCESS,
-        static_cast<void>(0), return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(CheckFFNWindowSize(context, nodeName, tilingData, config) != ge::GRAPH_SUCCESS,
+                    static_cast<void>(0), return ge::GRAPH_FAILED);
 
     // Set WorkSpace
     OP_TILING_CHECK(SetWorkSpace(context, nodeName) != ge::GRAPH_SUCCESS,

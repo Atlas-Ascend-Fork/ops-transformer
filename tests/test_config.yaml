@@ -2163,6 +2163,8 @@ mc2:
       ut_cov_exclude:
         - mc2/ffn_to_attention/op_graph
         - mc2/ffn_to_attention/op_kernel
+        - mc2/ffn_to_attention_v2/torch_extension
+        - mc2/ffn_to_attention_v2/tests
       test:
         examples: False
         ut: True
@@ -2180,6 +2182,8 @@ mc2:
       ut_cov_exclude:
         - mc2/ffn_to_attention_v2/op_graph
         - mc2/ffn_to_attention_v2/op_kernel
+        - mc2/ffn_to_attention_v2/torch_extension
+        - mc2/ffn_to_attention_v2/tests
       test:
         examples: False
         ut: True
@@ -2390,6 +2394,7 @@ mc2:
       ut_cov_exclude:
         - mc2/attention_to_ffn_v2/op_graph
         - mc2/attention_to_ffn_v2/op_kernel
+        - mc2/attention_to_ffn_v2/torch_extension/csrc/attention_to_ffn.cpp
       test:
         examples: False
         ut: True

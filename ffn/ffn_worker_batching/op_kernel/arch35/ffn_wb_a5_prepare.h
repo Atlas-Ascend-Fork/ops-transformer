@@ -19,11 +19,33 @@
 namespace FfnWbBatchingArch35 {
 using namespace AscendC;
 
+// V2 描述符(仅本算子 arch35/950 RECV 链路):flag 区 FLAG_WORD_NUM 个 int32(每字 0/1)、
+// layer_id、expert_ids[BS*K]顺次后移;生产侧(mc2/attention_to_ffn_v2)按同布局写
+// token_info。局部定义,不改动公共契约头(arch22/AICPU scheduler/v1 生产侧沿用 V1)。
+constexpr int64_t FLAG_WORD_NUM = 8;
+struct FfnDataDescV2 {
+    volatile int32_t flags[FLAG_WORD_NUM];
+    volatile int32_t layer_id;
+    volatile int32_t expert_ids[0];
+};
+static_assert(sizeof(FfnDataDescV2) == (FLAG_WORD_NUM + 1) * static_cast<int64_t>(sizeof(int32_t)),
+              "FfnDataDescV2 head must be 9 int32 words (36 bytes)");
+
+// RECV flag 协议(V2):每个就绪 session 的 flag 区为 FLAG_WORD_NUM 个字、每字 0/1,
+// 行和达到 FLAG_WORD_NUM 即该 session 就绪。同步要求 A 个 session 的 flag 累加和
+// 达到 A*FLAG_WORD_NUM(全部就绪),异步要求累加和达到 FLAG_WORD_NUM(至少一个就绪);
+// 行和不足满值的 session 属于尚未发布完成,异步选择时不得消费。
+constexpr int64_t READY_FLAG_FULL_VALUE = FLAG_WORD_NUM;
+// flag 区字节数:kFlagWordNum 个 int32,恰好等于一个数据块(ONE_BLK_SIZE)。
+constexpr int64_t FLAG_REGION_BYTES = READY_FLAG_FULL_VALUE * static_cast<int64_t>(sizeof(int32_t));
+// V2 描述符内 expert_ids 的起始字偏移,由契约结构 offsetof 派生。
+constexpr int64_t DESC_ID_WORD = offsetof(FfnDataDescV2, expert_ids) / static_cast<int64_t>(sizeof(int32_t));
+
 // ===================== RECV:选择本次消费的 micro batch 和 session =====================
-// 同步：只轮询入口 polling_index 指向的 micro batch，等 A 个 flag 全为 1。
-// 异步：循环扫描 micro batch，遇到至少一个 flag=1 就停止，将该轮观察到的 flag
-// 保存到 readyWs。后续 prepare 的读入与清理只认这份快照，不能重新查询生产者的实时 flag。
-// readyWs 布局：[一个 32B 头块，低 8B 为 selectedMb][A 个 32B 块，每块低 4B 为 flag]。
+// 同步：只轮询入口 polling_index 指向的 micro batch，等 A 个 flag 的累加和达到 A*8。
+// 异步：循环扫描 micro batch，观察到至少一个 session 的 flag 行和达到 8 就停止，将该轮
+// 观察到的 flag 保存到 readyWs。后续 prepare 的读入与清理只认这份快照，不能重新查询生产者的实时 flag。
+// readyWs 布局：[一个 32B 头块，低 8B 为 selectedMb][A 个 32B 块，每块 8 个 int32 为 flags[8]]。
 // 只有 0 号向量核写快照和 polling_index；调用方负责发布前后的跨核 SyncAll。
 class FfnWbA5RecvWait {
 public:
@@ -35,16 +57,18 @@ public:
         ctx_ = ctx;
         readyGm_.SetGlobalBuffer(reinterpret_cast<__gm__ int32_t*>(readyWs));
         pipe_ = pipe;
-        // FfnDataDesc 每块的 int32 个数:flag + layer_id + expert_ids[BS*K],块数由契约结构给出。
-        descWords_ = static_cast<int64_t>(sizeof(aicpu::FfnDataDesc)) / static_cast<int64_t>(sizeof(int32_t)) +
+        // FfnDataDescV2 每块的 int32 个数:flags[8] + layer_id + expert_ids[BS*K],头长由本地 V2 结构给出。
+        descWords_ = static_cast<int64_t>(sizeof(FfnDataDescV2)) / static_cast<int64_t>(sizeof(int32_t)) +
                      static_cast<int64_t>(ctx_->BS) * ctx_->K;
         tokenInfoGm_.SetGlobalBuffer(reinterpret_cast<__gm__ int32_t*>(tokenInfoBuf),
                                      static_cast<int64_t>(ctx_->A) * ctx_->M * descWords_);
         ctxGm_.SetGlobalBuffer(reinterpret_cast<__gm__ uint64_t*>(schedule_context));
 
         const int64_t flagWords = static_cast<int64_t>(ctx_->A) * (ONE_BLK_SIZE / sizeof(int32_t));
+        // 行和/最大值标量区:异步逐 session 判就绪,行和区按块对齐并补零后取最大值。
+        const int64_t rowSumWords = Align(static_cast<int64_t>(ctx_->A), sizeof(int32_t));
         pipe_->InitBuffer(flagQue_, 1, flagWords * sizeof(int32_t));
-        pipe_->InitBuffer(workBuf_, flagWords * sizeof(float));
+        pipe_->InitBuffer(workBuf_, Align(flagWords + rowSumWords + 1, sizeof(int32_t)) * sizeof(float));
         pipe_->InitBuffer(pollBuf_, ONE_BLK_SIZE);
     }
 
@@ -55,18 +79,21 @@ public:
             return;
         }
         const int64_t flagElems = static_cast<int64_t>(ctx_->A) * (ONE_BLK_SIZE / sizeof(int32_t));
-        // selectedMb 是本核的扫描游标。空轮只更新局部值，尚不回写共享 polling_index；
-        // 找到数据后才发布选中项，并为下一次调用推进共享游标。
+        const int64_t rowSumWords = Align(static_cast<int64_t>(ctx_->A), sizeof(int32_t));
+        // selectedMb 是本核的扫描游标。未就绪的扫描轮只更新局部值，不回写共享 polling_index；
+        // 出现就绪 session 后才发布选中项，并为下一次调用推进共享游标。
         uint64_t selectedMb = ctx_->curMicroBatchID;
 
         while (true) {
             LocalTensor<int32_t> flagLocal = flagQue_.AllocTensor<int32_t>();
-            // 每 session 取一个 flag:块数 A、块长 4B、块间跨度 (M*F-1) 个 int32
+            // 每 session 取整块 flags:块数 A、块长 32B(kFlagWordNum 个 int32,恰为一个 block)、
+            // 块间跨度 (M*F-8) 个 int32;无需再补 padding。
             DataCopyExtParams cp{
-                static_cast<uint16_t>(ctx_->A), static_cast<uint32_t>(sizeof(int32_t)),
-                static_cast<uint32_t>((static_cast<int64_t>(ctx_->M) * descWords_ - 1) * sizeof(int32_t)), 0, 0};
-            DataCopyPadExtParams<int32_t> pad{
-                true, 0, static_cast<uint8_t>((ONE_BLK_SIZE - sizeof(int32_t)) / sizeof(int32_t)), 0};
+                static_cast<uint16_t>(ctx_->A), static_cast<uint32_t>(FLAG_REGION_BYTES),
+                static_cast<uint32_t>((static_cast<int64_t>(ctx_->M) * descWords_ - READY_FLAG_FULL_VALUE) *
+                                      sizeof(int32_t)),
+                0, 0};
+            DataCopyPadExtParams<int32_t> pad{false, 0, 0, 0};
             DataCopyPad(flagLocal, tokenInfoGm_[selectedMb * descWords_], cp, pad);
             flagQue_.EnQue(flagLocal);
 
@@ -74,17 +101,42 @@ public:
             LocalTensor<float> work = workBuf_.Get<float>();
             Cast(work, flags, RoundMode::CAST_ROUND, flagElems);
             PipeBarrier<PIPE_V>();
-            ReduceSum<float>(work, work, work, flagElems);
-            PipeBarrier<PIPE_V>();
-            SetWaitFlag<HardEvent::V_S>(HardEvent::V_S);
-            const float readyNum = work.GetValue(0);
-            // 协议要求有效 flag 只取 0/1；DataCopyPad 补出的 7 个 int32 都是 0，
-            // 因而 padded 数组的 ReduceSum 等于本轮观察到的 ready session 数。
-            // 此处判断描述符就绪，不判断有效 token 数；全 mask 描述符也需要被消费。
-            const bool ready = ctx_->asyncRecv ? readyNum > 0 : static_cast<uint32_t>(readyNum) >= ctx_->A;
+            // 就绪 session 的 flags[8] 行和达到 READY_FLAG_FULL_VALUE;本次 DMA 恰好整块
+            // 取回 A*8 个真值 flag。此处判断描述符就绪，不判断有效 token 数；全 mask
+            // 描述符也需要被消费。生产侧按 channel 补权重(每字可为 1/补偿值),行和语义兼容。
+            // 同步:全局累加和达到 A*8(全部就绪)。
+            // 异步:逐 session 行和取最大值,至少一个 session 达到满值才唤醒。不能按全局
+            // 总和判定:多个部分就绪 session 的和可能凑满 8(如 4+4),会提前退出且
+            // IsSelected 逐行全空,消费 0 个 session。行和判据与快照消费(IsSelected)同源。
+            float readyNum = 0.0f;
+            if (ctx_->asyncRecv) {
+                LocalTensor<float> rowSum = work[flagElems];
+                LocalTensor<float> maxRowSum = work[flagElems + rowSumWords];
+                // 行和区按块对齐并整区补零:尾部零不会抬高非负行和的最大值,且不依赖
+                // 归约实现对非整块计数的尾部处理;AR 归约每轮覆写前 A 个有效行和。
+                Duplicate<float>(rowSum, 0.0f, rowSumWords);
+                PipeBarrier<PIPE_V>();
+                const uint32_t rowShape[] = {static_cast<uint32_t>(ctx_->A),
+                                             static_cast<uint32_t>(READY_FLAG_FULL_VALUE)};
+                AscendC::ReduceSum<float, AscendC::Pattern::Reduce::AR, true>(rowSum, work, rowShape, true);
+                PipeBarrier<PIPE_V>();
+                const uint32_t maxShape[] = {1U, static_cast<uint32_t>(rowSumWords)};
+                AscendC::ReduceMax<float, AscendC::Pattern::Reduce::AR, true>(maxRowSum, rowSum, maxShape, true);
+                PipeBarrier<PIPE_V>();
+                SetWaitFlag<HardEvent::V_S>(HardEvent::V_S);
+                readyNum = maxRowSum.GetValue(0);
+            } else {
+                ReduceSum<float>(work, work, work, flagElems);
+                PipeBarrier<PIPE_V>();
+                SetWaitFlag<HardEvent::V_S>(HardEvent::V_S);
+                readyNum = work.GetValue(0);
+            }
+            const bool ready = ctx_->asyncRecv ? readyNum >= static_cast<float>(READY_FLAG_FULL_VALUE) :
+                                                 static_cast<int64_t>(readyNum) >=
+                                                     static_cast<int64_t>(ctx_->A) * READY_FLAG_FULL_VALUE;
             if (ready && ctx_->asyncRecv) {
-                // flags 仍保留本轮 MTE2 读取结果，Cast/ReduceSum 使用另一个 work 缓冲。
-                // 将原始 padded flag 整段存入快照，不重新读取 tokenInfoGm_：否则判定后
+                // flags 仍保留本轮 MTE2 读取结果，Cast/ReduceSum/ReduceMax 使用另一个 work 缓冲。
+                // 将本轮观察到的整块 flag 存入快照，不重新读取 tokenInfoGm_：否则判定后
                 // 到达的 session 可能被不同核纳入不同的集合。快照不代表所有 flag 的
                 // 原子瞬时读取，而是这次跨步 DMA 实际观察到的集合。
                 // 搬出完成后才释放 flags，防止下一轮 AllocTensor 复用尚在读取的 UB。
@@ -175,7 +227,8 @@ public:
         pipe_ = pipe;
         totalLen_ = totalLen;
         bsk_ = static_cast<int64_t>(contextInfo_->BS) * contextInfo_->K;
-        F_ = NUM_TWO + bsk_;
+        // FfnDataDescV2 头长(flags[8] + layer_id)由本地 V2 结构 offsetof 派生,不写裸常量。
+        F_ = offsetof(FfnDataDescV2, expert_ids) / static_cast<int64_t>(sizeof(int32_t)) + bsk_;
         // 每 session 行在扁平缓冲中的跨度(RECV 含补位;NORM 无补位时即为 bsk)
         rowSpan_ = (activeRows > 0) ? (totalLen_ / activeRows) : bsk_;
         // 异步 ready session 可不连续，因此每轮处理一行，先查快照再决定是否读取并清理该行。
@@ -291,13 +344,13 @@ public:
             // 异步快照每次处理一个session；只读取已选中行的层号，未选中行已跳过。
             const int32_t layerOffset =
                 contextInfo_->asyncRecv ? ReadLayerOffset(tokenInfoGm, base + r0 * rowStride) : 0;
-            // 取 ids:每块 bsk 个 int32,块间跳过 flag/layer 与其余 micro batch;
+            // 取 ids:每块 bsk 个 int32,块间跳过 flags/layer 与其余 micro batch;
             // 右侧补位由 DataCopyPad 按 BsKPaddingCount 填 MASK_SENTINEL,使每行在 UB 中占 rowSpan_
             DataCopyExtParams inParams{static_cast<uint16_t>(rows), static_cast<uint32_t>(bsk_ * sizeof(int32_t)),
                                        static_cast<uint32_t>((rowStride - bsk_) * sizeof(int32_t)), 0, 0};
             DataCopyPadExtParams<int32_t> inPad{true, 0, static_cast<uint8_t>(contextInfo_->BsKPaddingCount),
                                                 MASK_SENTINEL};
-            DataCopyPad(buf, tokenInfoGm[base + r0 * rowStride + NUM_TWO], inParams, inPad);
+            DataCopyPad(buf, tokenInfoGm[base + r0 * rowStride + DESC_ID_WORD], inParams, inPad);
             if (contextInfo_->asyncRecv) {
                 EncodeLayerExperts(buf, rows * rowSpan_, layerOffset);
             } else {
@@ -315,15 +368,15 @@ public:
             // 同步与异步共用以下回写：先发 ids 失效，再发 flag 清零，不额外插入异步等待；
             // 末尾 MTE3_MTE2 仍需保留，保证搬出完成后才能复用本轮 UB。
             // 未选中行不属于本次消费，已在上面跳过，原始描述符保持不变。
-            // 回写值处处相同(ids 全 MASK_SENTINEL、flag 全 0),故按连续块读出即可,与行内跨度无关
+            // 回写值处处相同(ids 全 MASK_SENTINEL、flag 区整块 0),故按连续块读出即可,与行内跨度无关
             Duplicate<int32_t>(buf, MASK_SENTINEL, rows * rowSpan_);
             Duplicate<int32_t>(clr, 0, rows * (BLOCK_BYTES / static_cast<int64_t>(sizeof(int32_t))));
             SetWaitFlag<HardEvent::V_MTE3>(HardEvent::V_MTE3);
             DataCopyExtParams clrIds{static_cast<uint16_t>(rows), static_cast<uint32_t>(bsk_ * sizeof(int32_t)), 0,
                                      static_cast<uint32_t>((rowStride - bsk_) * sizeof(int32_t)), 0};
-            DataCopyExtParams clrFlag{static_cast<uint16_t>(rows), static_cast<uint32_t>(sizeof(int32_t)), 0,
-                                      static_cast<uint32_t>((rowStride - 1) * sizeof(int32_t)), 0};
-            DataCopyPad(tokenInfoGm[base + r0 * rowStride + NUM_TWO], buf, clrIds);
+            DataCopyExtParams clrFlag{static_cast<uint16_t>(rows), static_cast<uint32_t>(FLAG_REGION_BYTES), 0,
+                                      static_cast<uint32_t>((rowStride - READY_FLAG_FULL_VALUE) * sizeof(int32_t)), 0};
+            DataCopyPad(tokenInfoGm[base + r0 * rowStride + DESC_ID_WORD], buf, clrIds);
             DataCopyPad(tokenInfoGm[base + r0 * rowStride], clr, clrFlag);
             SetWaitFlag<HardEvent::MTE3_MTE2>(HardEvent::MTE3_MTE2);
             que_.FreeTensor(buf);
@@ -331,11 +384,11 @@ public:
     }
 
 private:
-    // layer_id is the second descriptor word. Reuse the snapshot scratch block:
+    // layer_id follows the flags region (word 8 in V2). Reuse the snapshot scratch block:
     // IsSelected has already consumed its scalar before this DMA overwrites it.
     __aicore__ inline int32_t ReadLayerOffset(GlobalTensor<int32_t>& info, int64_t descriptorBase)
     {
-        constexpr int64_t LAYER_WORD = offsetof(aicpu::FfnDataDesc, layer_id) / sizeof(int32_t);
+        constexpr int64_t LAYER_WORD = offsetof(FfnDataDescV2, layer_id) / sizeof(int32_t);
         LocalTensor<int32_t> layer = readyBuf_.Get<int32_t>();
         SetWaitFlag<HardEvent::S_MTE2>(HardEvent::S_MTE2);
         DataCopyExtParams cp{1, static_cast<uint32_t>(sizeof(int32_t)), 0, 0, 0};
@@ -399,7 +452,7 @@ private:
                 if (selected && take > 0) {
                     DataCopyExtParams cp{1, static_cast<uint32_t>(take * sizeof(int32_t)), 0, 0, 0};
                     DataCopyPadExtParams<int32_t> pad{true, 0, static_cast<uint8_t>(n - take), MASK_SENTINEL};
-                    DataCopyPad(buf, info[base + NUM_TWO + off], cp, pad);
+                    DataCopyPad(buf, info[base + DESC_ID_WORD + off], cp, pad);
                     if (contextInfo_->asyncRecv) {
                         EncodeLayerExperts(buf, n, layerOffset);
                     } else {
@@ -416,17 +469,17 @@ private:
                     Duplicate<int32_t>(buf, MASK_SENTINEL, n);
                     SetWaitFlag<HardEvent::V_MTE3>(HardEvent::V_MTE3);
                     DataCopyExtParams clear{1, static_cast<uint32_t>(take * sizeof(int32_t)), 0, 0, 0};
-                    DataCopyPad(info[base + NUM_TWO + off], buf, clear);
+                    DataCopyPad(info[base + DESC_ID_WORD + off], buf, clear);
                 }
                 SetWaitFlag<HardEvent::MTE3_MTE2>(HardEvent::MTE3_MTE2);
                 SetWaitFlag<HardEvent::MTE3_V>(HardEvent::MTE3_V);
                 que_.FreeTensor(buf);
             }
-            // 仅选中行可清 flag，且必须等所有 ID 分块复制/清理完成；layer 字段不动。
+            // 仅选中行可清 flag 区，且必须等所有 ID 分块复制/清理完成；layer 字段不动。
             if (selected) {
                 Duplicate<int32_t>(flag, 0, BLOCK_BYTES / sizeof(int32_t));
                 SetWaitFlag<HardEvent::V_MTE3>(HardEvent::V_MTE3);
-                DataCopyExtParams clearFlag{1, static_cast<uint32_t>(sizeof(int32_t)), 0, 0, 0};
+                DataCopyExtParams clearFlag{1, static_cast<uint32_t>(FLAG_REGION_BYTES), 0, 0, 0};
                 DataCopyPad(info[base], flag, clearFlag);
                 SetWaitFlag<HardEvent::MTE3_V>(HardEvent::MTE3_V);
             }
@@ -434,16 +487,21 @@ private:
     }
 
     // 从 workspace 快照读取，而不是从 token_info 读取实时 flag。
-    // (row + 1) 跳过头块；每个 session 的 flag 独占一个块，与 Waiter 的 DMA padding 一致。
-    // MTE2_S 确保 DMA 已完成，随后标量 GetValue(0) 才能用于分支判断。
+    // (row + 1) 跳过头块；每个 session 的 flags[8] 独占一个 32B 块，与 Waiter 的整块 DMA 一致。
+    // MTE2_S 确保 DMA 已完成，随后标量求和才能用于分支判断。
+    // 快照 flags 行和达到满值 8 的 session 才属于本次消费集合；不足满值的是未发布完成的 session。
     __aicore__ inline bool IsSelected(int64_t row)
     {
         LocalTensor<int32_t> flag = readyBuf_.Get<int32_t>();
-        DataCopyExtParams cp{1, static_cast<uint32_t>(sizeof(int32_t)), 0, 0, 0};
+        DataCopyExtParams cp{1, static_cast<uint32_t>(FLAG_REGION_BYTES), 0, 0, 0};
         DataCopyPadExtParams<int32_t> pad{false, 0, 0, 0};
         DataCopyPad(flag, readyGm_[(row + 1) * (ONE_BLK_SIZE / sizeof(int32_t))], cp, pad);
         SetWaitFlag<HardEvent::MTE2_S>(HardEvent::MTE2_S);
-        return flag.GetValue(0) == 1;
+        int32_t rowSum = 0;
+        for (int64_t i = 0; i < READY_FLAG_FULL_VALUE; ++i) {
+            rowSum += flag.GetValue(static_cast<int32_t>(i));
+        }
+        return rowSum >= READY_FLAG_FULL_VALUE;
     }
 
     GlobalTensor<int32_t> readyGm_;

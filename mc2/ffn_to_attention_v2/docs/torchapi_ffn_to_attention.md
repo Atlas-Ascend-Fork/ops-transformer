@@ -32,8 +32,8 @@
 - **计算公式**：
 
   - 输入：
-    - $\mathbf{X} \in \mathbb{R}^{\text{Y} \times \text{H}}$：FFN Worker上的token数据矩阵，对应入参`x`。$\text{Y}$是本卡需要分发的最大token数量，$\text{H}$是隐藏层大小。
-    - $\mathbf{S} \in \mathbb{Z}^{\text{Y}}$：每个token所属的Attention Worker索引，对应入参`session_ids`。取值范围为$[0, \text{attnRankNum}-1]$。
+    - $\mathbf{X} \in \mathbb{R}^{\text{Y} \times \text{H}}$：FFN节点上的token数据矩阵，对应入参`x`。$\text{Y}$是本卡需要分发的最大token数量，$\text{H}$是隐藏层大小。
+    - $\mathbf{S} \in \mathbb{Z}^{\text{Y}}$：每个token所属的Attention Worker索引，对应入参`session_ids`。提供映射表时，取值范围为[0, 表长)。省略映射表时，取值范围为[0, world_size)。
     - $\mathbf{MB} \in \mathbb{Z}^{\text{Y}}$：每个token的microBatch索引，对应入参`micro_batch_ids`。取值范围为$[0, \text{microBatchNum}-1]$。
     - $\mathbf{T} \in \mathbb{Z}^{\text{Y}}$：每个token在microBatch中的token索引，对应入参`token_ids`。取值范围为$[0, \text{BS}-1]$。
     - $\mathbf{EO} \in \mathbb{Z}^{\text{Y}}$：每个token在专家维度的偏移，对应入参`expert_offsets`。取值范围为$[0, \text{expertNumPerToken}-1]$。
@@ -45,19 +45,18 @@
     - $\text{ffnRankNum}$：FFN Worker数量。
     - $\text{microBatchNum}$：micro Batch数量。
     - $\text{expertNumPerToken}$：每个token对应的专家总数（含共享专家）。
-    - $\text{HS}$：Token数据表格的隐藏层大小（含scale存储空间），满足$\text{HS} \ge \text{H}$。
-
+    - $\text{HS}$：用于预留payload和通信窗口容量的隐藏层大小，满足$\text{HS} \ge \text{H}$。
 - **计算说明**：
 
     **数据路由**
 
-    对于FFN Worker上的每个token $\text{token}_i$（$i \in \{0, 1, \dots, \text{N}-1\}$），根据其所属的Attention Worker索引 $\mathbf{S}[i]$，将token数据 $\mathbf{x}_i$ 路由至目标Attention Worker。
+    对于FFN Worker上的每个token $\text{token}_i$（$i \in \{0, 1, \dots, \text{N}-1\}$），根据其所属的Attention Worker索引$\mathbf{S}[i]$，将token数据$\mathbf{x}_i$路由至目标Attention Worker。
 
     目标Attention Worker的Rank Id通过以下方式确定：
-    - 若提供了 `attn_rank_table`：$\text{toRankId}_i = \text{attnRankTable}[\mathbf{S}[i]]$。
-    - 若未提供 `attn_rank_table`（默认）：$\text{toRankId}_i = \mathbf{S}[i]$，即Attention Worker索引等于Rank Id。
+    - 若提供了`attn_rank_table`：$\text{toRankId}_i = \text{attnRankTable}[\mathbf{S}[i]]$。
+    - 若未提供`attn_rank_table`（默认）：$\text{toRankId}_i = \mathbf{S}[i]$，即Attention Worker索引等于Rank Id。
 
-    token数据写入目标Attention Worker CCL窗口中对应的数据区域，位置由 $\mathbf{MB}[i]$（microBatch索引）、$\mathbf{T}[i]$（token索引）和 $\mathbf{EO}[i]$（专家偏移）共同确定。
+    token数据写入目标Attention Worker CCL窗口中对应的数据区域，位置由$\mathbf{MB}[i]$（microBatch索引）、$\mathbf{T}[i]$（token索引）和$\mathbf{EO}[i]$（专家偏移）共同确定。
 
     $$\text{sendData}_i = \mathbf{x}_i \quad \in \mathbb{R}^{1 \times \text{H}}$$
 
@@ -182,7 +181,7 @@ ffn_to_attention(buffer, x, session_ids, micro_batch_ids, token_ids, expert_offs
         <td>session_ids</td>
         <td>Tensor</td>
         <td>必选</td>
-        <td>每个token所属的Attention Worker索引。元素取值范围为<code>[0, attnRankNum-1]</code>。</td>
+        <td>每个token所属的Attention Worker索引。提供映射表时，取值范围为<code>[0, 表长)</code>。省略映射表时，取值范围为<code>[0, world_size)</code>。</td>
         <td>int32</td>
         <td>ND</td>
         <td>(Y,)</td>
@@ -227,7 +226,7 @@ ffn_to_attention(buffer, x, session_ids, micro_batch_ids, token_ids, expert_offs
         <td>attn_rank_table</td>
         <td>Tensor</td>
         <td>可选</td>
-        <td>映射每个Attention Worker对应的卡Id。若为None，采用默认策略：每张卡的Id作为对应Attention Worker的Id。默认值为None。</td>
+        <td>映射每个Attention Worker对应的卡Id。传入时，表长为[1, world_size)，各目标rank不得重复。默认值为None，此时session_ids直接表示目标rank。</td>
         <td>int32</td>
         <td>ND</td>
         <td>(attnRankNum,)</td>
@@ -241,31 +240,36 @@ ffn_to_attention(buffer, x, session_ids, micro_batch_ids, token_ids, expert_offs
 
 ## 约束说明
 
-- 调用算子过程中使用的`group`、`world_size`、`token_info_table_shape`、`token_data_shape`参数及`ccl_buffer_size`取值所有卡需保持一致，网络中不同层中也需保持一致。其中`group`、`world_size`、`token_info_table_shape`、`token_data_shape`及`ccl_buffer_size`由`get_buffer_for_ffn_to_attention`创建的buffer封装，调用`ffn_to_attention`时无需单独传入。
-- 本算子与`attention_to_ffn`共用同一rank通信窗口（注册tag相同）。本算子仅回写各Attention Worker自身窗口槽位：per-token flag区 + 单会话紧凑FP16/BF16回写数据区，写入偏移与Attention Worker数量无关。`attention_to_ffn`下发的N会话接收区布局在FFN侧窗口，其大小依赖对侧`quant_mode`（量化按1B、非量化按2B下发），由`attention_to_ffn_v2`的tiling按实际元素宽度校验，本算子不再按非量化宽度保守镜像。调用`ffn_to_attention`传入`attn_rank_table`时其dim0（Attention Worker数`N`）须满足`0 < N < world_size`且与对侧一致。
+- 一次调用可提交同一层的多个微批次。发送端仅向本次实际写入token数据的目标卡和微批次发送完成标志。
+- 各rank使用相同的`group`、`world_size`、`token_info_table_shape`和`token_data_shape`，不同层之间也须保持一致。`get_buffer_for_ffn_to_attention`将这些参数和本卡的`ccl_buffer_size`封装在buffer中。
+- `ffn_to_attention`与`attention_to_ffn`使用相同的窗口注册标签。传入`attn_rank_table`时，其第0维须等于对端Attention工作节点数`N`，且满足`0 < N < world_size`。
 
-- `ccl_buffer_size`为HBM上分配的CCL通信缓冲区**总大小**（字节），等于实际注册的窗口大小：自定义内存时为`window_size`，否则由`get_buffer_for_ffn_to_attention`内部按保守容量自动计算。以下为本算子tiling检查的attention侧回写区下界，不是FFN本卡完整接收窗口的分配公式：
+**Attention侧接收窗口**
 
-$$ccl\_buffer\_size \ge \mathrm{CeilAlign}\big(\mathrm{CeilAlign}(\mathrm{flagSize},\,512) + \mathrm{CeilAlign}(\mathrm{returnDataSize},\,512),\ 2\,\mathrm{MB}\big)$$
+窗口依次存放`attention_to_ffn`写入的FFN工作节点掩码、`ffn_to_attention`写入的完成标志和FP16/BF16回传数据。以下大小和偏移量的单位均为字节。
 
-其中：
+- `mask_bytes = AlignUp(microBatchNum × world_size, 4)`。每个微批次的每个rank占1字节，整张mask表仅在末尾补齐至4字节边界。
+- `flagSize = microBatchNum × world_size × 8 × 4`。完成标志区从偏移`mask_bytes`处开始，形状为`[microBatchNum, world_size, 8]`，元素类型为int32。
+- `dataOffset = mask_bytes + AlignUp(flagSize, 512)`。
+- `returnDataSize = microBatchNum × BS × expertNumPerToken × H × 2`。回传数据按实际隐藏维度`H`紧凑存放。
 
-  - `flagSize = microBatchNum × BS × expertNumPerToken × 4B`（本算子写入attention侧窗口的per-token flag区）
-  - `returnDataSize = microBatchNum × BS × expertNumPerToken × HS × 2B`（本算子写入attention侧窗口的单会话紧凑FP16/BF16回写数据区，写入偏移与Attention Worker数量无关）
+Attention侧窗口容量须满足`window_size >= dataOffset + returnDataSize`。`AttentionToFfnBuffer.create_schedule_context`按回传数据的实际隐藏维度`H`校验容量。
 
-框架默认分配FFN本卡窗口时，设`W = world_size - 1`、`M = microBatchNum`、`B = BS`、`E = expertNumPerToken`，`align_n`表示向上对齐到n字节，保守容量（单位：字节）为：
+**FFN侧接收窗口**
 
-- 信息区：`I = align_512(W × M × (B × E + 2) × 4)`。
-- 数据区：`D = align_512(W × M × B × E × HS × 2)`。
-- 注册容量：`align_2097152(I + D)`。其中`+2`为信息表保留项；自定义窗口仍需覆盖对端实际下发的接收布局。
+`ccl_buffer_size`等于FFN本卡实际注册的窗口大小（字节），须覆盖`attention_to_ffn`下发的token信息表和数据区。`ffn_to_attention`的tiling仅检查该属性为正数。自定义窗口时，调用方须根据对端实际下发的布局保证容量充足。
 
-payload区不占用通信窗口。上一轮通信可能尚在读取某槽位，复用前须由调用方协调。
+同时省略`window_addr`和`window_size`时，框架按以下公式估算容量并分配、注册FFN本卡窗口。设`W = world_size - 1`、`M = microBatchNum`、`B = BS`、`E = expertNumPerToken`，`AlignUp(x, n)`表示将x向上对齐到n的倍数。
 
-对端attention卡通信窗口大小由attention侧`get_buffer_for_attention_to_ffn`计算；量化模式下其结果（按1B/元素）即位于本算子可接受的下限之上，tiling只校验上述落地区，因此两侧可共用同一窗口大小。
+- 信息区大小为`I = AlignUp(W × M × (9 + B × E) × 4, 512)`。每个会话的每个微批次预留8个就绪标志和1个层索引。
+- 数据区大小为`D = AlignUp(W × M × B × E × HS × 2, 512)`，按非量化模式下每个元素2字节估算。
+- 注册容量为`ccl_buffer_size = AlignUp(I + D, 2 × 1024 × 1024)`，即按2MiB向上对齐。
+
+payload区不占用通信窗口。复用槽位前，调用方须确认上一轮通信已结束对该槽位的读取。
 
 - 自定义通信窗口约束（`window_addr`和`window_size`）：
   - 两个参数必须成对传入，且`window_addr > 0`、`window_size > 0`，`window_size`为本卡窗口内存的实际大小（字节），同时作为算子`ccl_buffer_size`。
-  - FFN Worker上传入的为ffn侧内存大小，需不小于FFN侧窗口所需大小（承接`attention_to_ffn`的下发接收区，按对侧实际quant_mode：量化按1B、非量化按2B）。无法确定对侧量化模式时，可采用上述默认分配的保守容量估算。
+  - FFN侧自定义窗口须覆盖对端下发的信息表和数据区。量化模式下每个元素占1字节，非量化模式下占2字节。无法确定对端量化模式时，可采用上述保守容量估算。
   - 窗口内存由调用方管理，需在`buffer.destroy()`之前保持有效；框架仅负责清零一次，不负责分配与释放。
   - 同一进程同一group下只应创建一个通信buffer（Attention Worker创建`attention_to_ffn`的buffer，FFN Worker创建`ffn_to_attention`的buffer）。
 
@@ -297,6 +301,7 @@ payload区不占用通信窗口。上一轮通信可能尚在读取某槽位，�
 
   ```python
   import os
+  import time
   import torch
   import torch_npu
   import torch.distributed as dist
@@ -317,7 +322,7 @@ payload区不占用通信窗口。上一轮通信可能尚在读取某槽位，�
   K = 4
   sharedExpertNum = 1
   expertNumPerToken = K + sharedExpertNum
-  microBatchNum = 1
+  microBatchNum = 3
 
 
   def set_device(rank):
@@ -342,24 +347,32 @@ payload区不占用通信窗口。上一轮通信可能尚在读取某槽位，�
 
       token_info_table_shape = [microBatchNum, BS, expertNumPerToken]
       token_data_shape = [microBatchNum, BS, expertNumPerToken, HS]
+      slots_per_micro_batch = BS * expertNumPerToken
+      slots_per_rank = microBatchNum * slots_per_micro_batch
+      mask_bytes = (microBatchNum * WORLD_SIZE + 3) // 4 * 4
+      flag_offset = mask_bytes
+      flag_bytes = microBatchNum * WORLD_SIZE * 8 * 4
+      data_offset = flag_offset + (flag_bytes + 511) // 512 * 512
 
       # 步骤1：准备本卡通信窗口内存并创建通信buffer。
-      # attention卡窗口需容纳ffn_to_attention的回传数据：单会话FP16/BF16数据区和flag区。
+      # Attention卡窗口依次存放attention_to_ffn写入的掩码、ffn_to_attention写入的完成标志和回传数据。
       # FFN卡窗口需容纳attention_to_ffn的下发接收区，此处按保守容量
       # （world_size - 1个会话、非量化宽度）手工计算。
       if rank < ATTENTION_WORKER_NUM:
-          info_size = microBatchNum * BS * expertNumPerToken * 4
-          data_size = microBatchNum * BS * expertNumPerToken * HS * 2
+          info_size = flag_bytes
+          data_size = microBatchNum * BS * expertNumPerToken * H * 2
       else:
           # infoTableLastDim与attention_to_ffn的ffn_token_info_table_shape最后一维一致。
           max_sessions = WORLD_SIZE - 1
-          info_table_last_dim = 2 + BS * expertNumPerToken
+          info_table_last_dim = 9 + BS * expertNumPerToken
           info_size = max_sessions * microBatchNum * info_table_last_dim * 4
           data_size = max_sessions * microBatchNum * BS * expertNumPerToken * HS * 2
       # 信息区和数据区分别按512B向上对齐，再将总量按2MiB向上对齐。
       info_size = (info_size + 511) // 512 * 512
       data_size = (data_size + 511) // 512 * 512
       window_size = info_size + data_size
+      if rank < ATTENTION_WORKER_NUM:
+          window_size += flag_offset
       window_size = (
           (window_size + 2 * 1024 * 1024 - 1) // (2 * 1024 * 1024) * (2 * 1024 * 1024)
       )
@@ -374,28 +387,24 @@ payload区不占用通信窗口。上一轮通信可能尚在读取某槽位，�
           window_addr=window_addr,
           window_size=window_size,
       )
+      dist.barrier(group=ep_group)
 
       # FFN Worker发送token数据至Attention Worker
       if rank >= ATTENTION_WORKER_NUM:
           # 步骤2：构造输入数据
-          tokens_per_rank = (
-              BS
-              * microBatchNum
-              * ATTENTION_WORKER_NUM
-              * expertNumPerToken
-              // FFN_WORKER_NUM
+          # 为每张目标卡的每个微批次指定一个FFN发送端，覆盖部分rank无数据的情况。
+          route_indices = torch.arange(
+              ATTENTION_WORKER_NUM * slots_per_rank, dtype=torch.int64, device="npu",
           )
-          x = torch.randn((tokens_per_rank, H), dtype=torch.bfloat16, device="npu")
-          session_ids = torch.randint(
-              0, ATTENTION_WORKER_NUM, (tokens_per_rank,), dtype=torch.int32, device="npu"
-          )
-          micro_batch_ids = torch.zeros(tokens_per_rank, dtype=torch.int32, device="npu")
-          token_ids = torch.randint(
-              0, BS, (tokens_per_rank,), dtype=torch.int32, device="npu"
-          )
-          expert_offsets = torch.randint(
-              0, expertNumPerToken, (tokens_per_rank,), dtype=torch.int32, device="npu"
-          )
+          source_workers = (route_indices // slots_per_micro_batch) % FFN_WORKER_NUM
+          route_indices = route_indices[source_workers == rank - ATTENTION_WORKER_NUM]
+          tokens_per_rank = route_indices.numel()
+          x = torch.full((tokens_per_rank, H), rank, dtype=torch.bfloat16, device="npu")
+          session_ids = (route_indices // slots_per_rank).to(torch.int32)
+          local_slots = route_indices % slots_per_rank
+          micro_batch_ids = (local_slots // (BS * expertNumPerToken)).to(torch.int32)
+          token_ids = ((local_slots // expertNumPerToken) % BS).to(torch.int32)
+          expert_offsets = (local_slots % expertNumPerToken).to(torch.int32)
           actual_token_num = torch.tensor(
               [tokens_per_rank], dtype=torch.int64, device="npu"
           )
@@ -414,8 +423,26 @@ payload区不占用通信窗口。上一轮通信可能尚在读取某槽位，�
               actual_token_num,
               attn_rank_table=attn_rank_table,
           )
+          torch_npu.npu.synchronize()
+      else:
+          flags = window[flag_offset:flag_offset + flag_bytes].view(torch.int32)
+          flags = flags.reshape(microBatchNum, WORLD_SIZE, 8)
+          micro_batches = torch.arange(slots_per_rank) // slots_per_micro_batch
+          sources = (rank * microBatchNum + micro_batches) % FFN_WORKER_NUM + ATTENTION_WORKER_NUM
+          expected_flags = torch.zeros((microBatchNum, WORLD_SIZE), dtype=torch.int64)
+          expected_flags[micro_batches, sources] = 8
+          deadline = time.monotonic() + 120
+          while not torch.equal(flags.cpu().sum(dim=2), expected_flags):
+              if time.monotonic() >= deadline:
+                  raise TimeoutError(f"rank {rank}: completion flags did not match expected senders")
+              time.sleep(0.001)
+          received = window[data_offset:data_offset + slots_per_rank * H * 2]
+          received = received.view(torch.bfloat16).reshape(slots_per_rank, H).cpu()
+          expected = sources.to(torch.bfloat16).unsqueeze(1).expand(-1, H)
+          torch.testing.assert_close(received, expected, rtol=0, atol=0)
 
       # 步骤4：收尾。销毁buffer前，调用方需确保通信不再读取payload槽位。
+      dist.barrier(group=ep_group)
       buffer.destroy()
       dist.barrier()
       dist.destroy_process_group()

@@ -132,15 +132,16 @@ class AsyncLayerExample:
         self.tokens_cpu = (torch.arange(math.prod(shape)) % 97).half().reshape(shape)
         self.tokens = self.tokens_cpu.to(device)
         self.descriptors_cpu = torch.zeros(
-            (self.sessions, self.batches, 2 + self.bs * self.k), dtype=torch.int32
+            (self.sessions, self.batches, 9 + self.bs * self.k), dtype=torch.int32
         )
         for session, layer in enumerate(self.layer_ids):
-            # FfnDataDesc = [flag, layer_id, expert_ids[BS*K]].
-            self.descriptors_cpu[session, :, 1] = layer
-            self.descriptors_cpu[session, :, 2:] = self.local_ids.flatten()
+            # FfnDataDescV2 (Ascend 950 RECV link only) = [flags[8], layer_id, expert_ids[BS*K]].
+            self.descriptors_cpu[session, :, 8] = layer
+            self.descriptors_cpu[session, :, 9:] = self.local_ids.flatten()
         # Batch 0 is empty. Only two of three sessions are ready in batch 1.
         # The async receiver must skip batch 0 and must not wait for session 2.
-        self.descriptors_cpu[list(self.selected_sessions), self.selected_batch, 0] = 1
+        # A ready session is marked by setting all 8 flag words to 1.
+        self.descriptors_cpu[list(self.selected_sessions), self.selected_batch, 0:8] = 1
         self.descriptors = self.descriptors_cpu.to(device)
         context = bytearray(CONTEXT_BYTES)
         struct.pack_into(
@@ -215,8 +216,8 @@ class AsyncLayerExample:
         torch.testing.assert_close(groups, expected_groups, rtol=0, atol=0)
         after = self.descriptors_cpu.clone()
         for session in self.selected_sessions:
-            after[session, self.selected_batch, 0] = 0
-            after[session, self.selected_batch, 2:] = MASK_ID
+            after[session, self.selected_batch, 0:8] = 0
+            after[session, self.selected_batch, 9:] = MASK_ID
         torch.testing.assert_close(self.descriptors.cpu(), after, rtol=0, atol=0)
         context_bytes = self.context.cpu().numpy().tobytes()
         polling_index = struct.unpack_from("<Q", context_bytes, POLLING_INDEX_OFFSET)[0]
@@ -295,15 +296,16 @@ class AsyncLayerExample:
         self.tokens_cpu = (torch.arange(math.prod(shape)) % 97).half().reshape(shape)
         self.tokens = self.tokens_cpu.to(device)
         self.descriptors_cpu = torch.zeros(
-            (self.sessions, self.batches, 2 + self.bs * self.k), dtype=torch.int32
+            (self.sessions, self.batches, 9 + self.bs * self.k), dtype=torch.int32
         )
         for session, layer in enumerate(self.layer_ids):
-            # FfnDataDesc = [flag, layer_id, expert_ids[BS*K]].
-            self.descriptors_cpu[session, :, 1] = layer
-            self.descriptors_cpu[session, :, 2:] = self.local_ids.flatten()
+            # FfnDataDescV2 (Ascend 950 RECV link only) = [flags[8], layer_id, expert_ids[BS*K]].
+            self.descriptors_cpu[session, :, 8] = layer
+            self.descriptors_cpu[session, :, 9:] = self.local_ids.flatten()
         # Batch 0 is empty. Only two of three sessions are ready in batch 1.
         # The async receiver must skip batch 0 and must not wait for session 2.
-        self.descriptors_cpu[list(self.selected_sessions), self.selected_batch, 0] = 1
+        # A ready session is marked by setting all 8 flag words to 1.
+        self.descriptors_cpu[list(self.selected_sessions), self.selected_batch, 0:8] = 1
         self.descriptors = self.descriptors_cpu.to(device)
         context = bytearray(CONTEXT_BYTES)
         struct.pack_into(
@@ -378,8 +380,8 @@ class AsyncLayerExample:
         torch.testing.assert_close(groups, expected_groups, rtol=0, atol=0)
         after = self.descriptors_cpu.clone()
         for session in self.selected_sessions:
-            after[session, self.selected_batch, 0] = 0
-            after[session, self.selected_batch, 2:] = MASK_ID
+            after[session, self.selected_batch, 0:8] = 0
+            after[session, self.selected_batch, 9:] = MASK_ID
         torch.testing.assert_close(self.descriptors.cpu(), after, rtol=0, atol=0)
         context_bytes = self.context.cpu().numpy().tobytes()
         polling_index = struct.unpack_from("<Q", context_bytes, POLLING_INDEX_OFFSET)[0]

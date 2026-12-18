@@ -20,6 +20,10 @@
 #define GET_OFFSET_B32(_type, member) ((unsigned long)(&((_type*)0)->member) / 4)
 #define GET_OFFSET_B64(_type, member) ((unsigned long)(&((_type*)0)->member) / 8)
 
+namespace AttentionWorkerCombineRegbase {
+constexpr int64_t TOKEN_FLAG_COUNT = 8;
+}
+
 struct ScheduleContext {
     struct CommonArea {
         uint32_t session_num;         // attention 节点数
@@ -33,7 +37,8 @@ struct ScheduleContext {
         uint32_t ffn_to_attn_token_size; // 每个 token 在 attention window 数据区存储占用的大小，对齐到
                                          // 512，存储数据格式为 struct Data {float16 hidden_states[hidden_size];}
         int32_t schedule_mode; // 0 表示只调度FFN，1 表示只调度 Attention，2 表示 FFN 和 Attention 同时调度
-        int8_t reserve0[96]; // padding to 128 bytes
+        uint32_t world_size; // FFN worker slots per micro-batch for A5 scheduling.
+        int8_t reserve0[92]; // padding to 128 bytes
     };
     struct ControlArea {
         int32_t run_flag; // scheduler 使用，控制循环退出
@@ -73,13 +78,15 @@ struct ScheduleContext {
 
     struct AttentionArea {
         // attention area
-        uint64_t
-            token_info_buf; // point to window dev mem [M, DataDesc] struct DataDesc {int32 flags[batch_size][topk+1];}
+        uint64_t token_info_buf; // window dev mem [M, BS, 8] on arch35, [M, BS, K+1] on earlier architectures
         uint64_t token_info_buf_size;
         uint64_t token_data_buf; // point to window dev mem [M, BS, K+1, HS]
         uint64_t token_data_buf_size;
         uint32_t micro_batch_id; // inner use for polling
-        int8_t reserve5[92];     // padding to 128 bytes
+        int8_t reserve5[4];
+        uint64_t ffn_worker_flag_buf;      // Device buffer of bool masks [micro_batch_num, world_size].
+        uint64_t ffn_worker_flag_buf_size; // Mask buffer size in bytes.
+        int8_t reserve6[72];               // padding to 128 bytes
     };
 
     // common area

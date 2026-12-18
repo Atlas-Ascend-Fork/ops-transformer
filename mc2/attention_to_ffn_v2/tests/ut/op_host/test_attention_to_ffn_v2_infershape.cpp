@@ -38,7 +38,7 @@ TEST_F(AttentionToFfnV2InferShapeTest, Basic)
     gert::StorageShape layerIdShape = {{1}, {}};
     gert::StorageShape expertIdsShape = {{1, 16, 8}, {}};
     gert::StorageShape expertRankTableShape = {{1, 9, 4}, {}};
-    gert::StorageShape scalesShape = {{9, 7168}, {}};
+    gert::StorageShape scalesShape = {{1, 9, 7168}, {}};
     gert::StorageShape activeMaskShape = {{1, 16}, {}};
 
     gert::InfershapeContextPara infershapeContextPara(
@@ -52,10 +52,10 @@ TEST_F(AttentionToFfnV2InferShapeTest, Basic)
          {expertRankTableShape, ge::DT_INT32, ge::FORMAT_ND},
          {scalesShape, ge::DT_FLOAT, ge::FORMAT_ND},
          {activeMaskShape, ge::DT_BOOL, ge::FORMAT_ND}},
-        {{{}, ge::DT_FLOAT16, ge::FORMAT_ND}},
+        {},
         {{"group", Ops::Transformer::AnyValue::CreateFrom<std::string>("group")},
          {"world_size", Ops::Transformer::AnyValue::CreateFrom<int64_t>(16)},
-         {"ffn_token_info_table_shape", Ops::Transformer::AnyValue::CreateFrom<std::vector<int64_t>>({11, 1, 146})},
+         {"ffn_token_info_table_shape", Ops::Transformer::AnyValue::CreateFrom<std::vector<int64_t>>({11, 1, 153})},
          {"ffn_token_data_shape", Ops::Transformer::AnyValue::CreateFrom<std::vector<int64_t>>({11, 1, 16, 9, 7168})},
          {"attn_token_info_table_shape", Ops::Transformer::AnyValue::CreateFrom<std::vector<int64_t>>({1, 16, 9})},
          {"moe_expert_num", Ops::Transformer::AnyValue::CreateFrom<int64_t>(8)},
@@ -65,8 +65,30 @@ TEST_F(AttentionToFfnV2InferShapeTest, Basic)
          {"ccl_buffer_size", Ops::Transformer::AnyValue::CreateFrom<int64_t>(1LL << 30)}});
     Mc2Hcom::MockValues hcomTopologyMockValues{{"rankNum", 8}};
 
-    std::vector<std::vector<int64_t>> expectOutputShape = {};
+    std::vector<std::vector<int64_t>> expectOutputShape;
     Mc2ExecuteTestCase(infershapeContextPara, hcomTopologyMockValues, ge::GRAPH_SUCCESS, expectOutputShape);
+}
+
+TEST_F(AttentionToFfnV2InferShapeTest, NoOutputDtype)
+{
+    gert::InferDataTypeContextFaker faker;
+    const std::vector<ge::DataType> types = {ge::DT_INT32, ge::DT_FLOAT16, ge::DT_INT32, ge::DT_INT32, ge::DT_INT32,
+                                             ge::DT_INT32, ge::DT_INT32,   ge::DT_FLOAT, ge::DT_BOOL};
+    // The builder requires an output IR entry. Zero instances keeps the operator's output count at zero.
+    faker.SetOpType("AttentionToFfnV2").IrInstanceNum(std::vector<uint32_t>(types.size(), 1U), {0U});
+    for (size_t i = 0; i < types.size(); ++i) {
+        faker.NodeInputTd(static_cast<int32_t>(i), types[i], ge::FORMAT_ND, ge::FORMAT_ND);
+    }
+    auto contextHolder = faker.Build();
+    auto spaceRegistry = gert::DefaultOpImplSpaceRegistryV2::GetInstance().GetSpaceRegistry();
+    ASSERT_NE(spaceRegistry, nullptr);
+    auto opImpl = spaceRegistry->GetOpImpl("AttentionToFfnV2");
+    ASSERT_NE(opImpl, nullptr);
+    ASSERT_NE(opImpl->infer_datatype, nullptr);
+    auto* context = contextHolder.GetContext<gert::InferDataTypeContext>();
+    ASSERT_NE(context, nullptr);
+    ASSERT_EQ(context->GetComputeNodeOutputNum(), 0U);
+    EXPECT_EQ(opImpl->infer_datatype(context), ge::GRAPH_SUCCESS);
 }
 
 } // namespace AttentionToFfnV2UT

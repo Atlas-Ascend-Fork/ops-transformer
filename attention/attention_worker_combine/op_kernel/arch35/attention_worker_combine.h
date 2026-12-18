@@ -51,6 +51,10 @@ public:
             uint32_t micro_batch_num = contextGm0(GET_OFFSET_B32(ScheduleContext, common.micro_batch_num));
             micro_batch_id =
                 (contextGm0(GET_OFFSET_B32(ScheduleContext, attention.micro_batch_id)) + 1) % micro_batch_num;
+            const uint64_t worldSize = contextGm0(GET_OFFSET_B32(ScheduleContext, common.world_size));
+            const uint64_t workerFlagAddr = contextGm1(GET_OFFSET_B64(ScheduleContext, attention.ffn_worker_flag_buf));
+            workerMaskGm.SetGlobalBuffer((__gm__ uint8_t*)(workerFlagAddr + micro_batch_id * worldSize));
+            batchFlagCount = worldSize * FLAGS_PER_FFN_WORKER;
         } else {
             micro_batch_id = contextGm0(GET_OFFSET_B32(ScheduleContext, attention.micro_batch_id));
         }
@@ -60,8 +64,8 @@ public:
 
         srcTokenGm.SetGlobalBuffer((__gm__ T*)(token_data_addr + micro_batch_id * tilingData->BS * (tilingData->K + 1) *
                                                                      tilingData->H * sizeof(T)));
-        srcTokenInfoGm.SetGlobalBuffer((__gm__ int32_t*)(token_info_addr + micro_batch_id * tilingData->BS *
-                                                                               (tilingData->K + 1) * sizeof(int32_t)));
+        srcTokenInfoGm.SetGlobalBuffer((__gm__ int32_t*)(token_info_addr + static_cast<uint64_t>(micro_batch_id) *
+                                                                               batchFlagCount * sizeof(int32_t)));
         srcScalesGm.SetGlobalBuffer((__gm__ float*)expert_scales);
         srcLayerIdGm.SetGlobalBuffer((__gm__ int32_t*)layer_id);
         dstGm.SetGlobalBuffer((__gm__ T*)y);
@@ -83,15 +87,16 @@ public:
         const int64_t bsStart = bsCore * tilingData->mainCoreBsLoopNum;
         const int64_t bsCount =
             bsCore == tilingData->BsSplitCoreNum - 1 ? tilingData->tailCoreBsLoopNum : tilingData->mainCoreBsLoopNum;
-        const int64_t flagStart = bsStart * (tilingData->K + 1);
-        const int64_t flagCount = bsCount * (tilingData->K + 1);
 
         if (blockId == 0) {
             dstNextLayerIdGm.SetValue(0, srcLayerIdGm.GetValue(0) + 1);
             DataCacheCleanAndInvalid<int32_t, CacheLine::SINGLE_CACHE_LINE, DcciDst::CACHELINE_ALL>(dstNextLayerIdGm);
         }
         if (tilingData->needSchedule == 1) {
-            WaitForTokensReady(flagStart, flagCount);
+            if (blockId == 0) {
+                WaitForBatchFlags();
+            }
+            SyncAll();
         }
 
         for (int64_t row = bsStart; row < bsStart + bsCount; ++row) {
@@ -112,14 +117,11 @@ public:
 
         if (tilingData->needSchedule == 1) {
             PipeBarrier<PIPE_ALL>();
-            if constexpr (Split == NonquantSplit::H) {
-                SyncAll();
-            }
-            if (hCore == 0) {
-                ClearTokenInfo(flagStart, flagCount);
-            }
-            PipeBarrier<PIPE_ALL>();
             SyncAll();
+            if (blockId == 0) {
+                ClearTokenInfo(0, batchFlagCount);
+                PipeBarrier<PIPE_ALL>();
+            }
             if (blockId == 0) {
                 contextGm0.SetValue(GET_OFFSET_B32(ScheduleContext, attention.micro_batch_id), micro_batch_id);
                 DataCacheCleanAndInvalid<uint32_t, CacheLine::SINGLE_CACHE_LINE, DcciDst::CACHELINE_ALL>(
@@ -129,35 +131,39 @@ public:
     }
 
 private:
-    __aicore__ inline void WaitForTokensReady(int64_t offset, int64_t count)
-    {
-        int32_t sumRes = 0;
-        int32_t expectedSum = count;
+    static constexpr int64_t FLAGS_PER_FFN_WORKER = 8;
 
-        while (sumRes != expectedSum) {
-            sumRes = ScanTokenInfo(offset, count);
-        }
-    }
-
-    __aicore__ inline int32_t ScanTokenInfo(int64_t tokenInfoStart, int64_t kSize)
+    __aicore__ inline void WaitForBatchFlags()
     {
-        // 复用 token/output 队列，按较小的输出容量分块，避免短 H、大 BS 时越界。
-        int64_t flagCapacity = tilingData->HSplitFactor * sizeof(T) / sizeof(int32_t);
-        int32_t sum = 0;
-        for (int64_t offset = 0; offset < kSize; offset += flagCapacity) {
-            int64_t count = kSize - offset < flagCapacity ? kSize - offset : flagCapacity;
-            LocalTensor<int32_t> srcLocal = tokenDataQue.AllocTensor<int32_t>();
-            DataCopyExtParams copyParams(1, count * sizeof(int32_t), 0, 0, 0);
-            DataCopyPadExtParams<int32_t> padParams(false, 0, 0, 0);
-            DataCopyPad(srcLocal, srcTokenInfoGm[tokenInfoStart + offset], copyParams, padParams);
-            tokenDataQue.EnQue(srcLocal);
-            srcLocal = tokenDataQue.DeQue<int32_t>();
-            for (int64_t i = 0; i < count; i++) {
-                sum += srcLocal.GetValue(i);
+        const int64_t bufferFlags = tilingData->HSplitFactor * sizeof(T) / sizeof(int32_t);
+        const int64_t capacity = bufferFlags / FLAGS_PER_FFN_WORKER * FLAGS_PER_FFN_WORKER;
+        const auto copyDone = GetTPipePtr()->FetchEventID(HardEvent::MTE2_S);
+        int64_t readyFlags = 0;
+        while (readyFlags < batchFlagCount) {
+            const int64_t remaining = batchFlagCount - readyFlags;
+            const int64_t count = remaining < capacity ? remaining : capacity;
+            auto local = tokenDataQue.AllocTensor<int32_t>();
+            const DataCopyExtParams copy{1, static_cast<uint32_t>(count * sizeof(int32_t)), 0, 0, 0};
+            const DataCopyPadExtParams<int32_t> pad{false, 0, 0, 0};
+            DataCopyPad(local, srcTokenInfoGm[readyFlags], copy, pad);
+            SetFlag<HardEvent::MTE2_S>(copyDone);
+            WaitFlag<HardEvent::MTE2_S>(copyDone);
+
+            // A worker's flags stay ready until Combine releases this micro-batch.
+            for (int64_t start = 0; start < count; start += FLAGS_PER_FFN_WORKER) {
+                if (workerMaskGm.GetValue(readyFlags / FLAGS_PER_FFN_WORKER) != 0) {
+                    int64_t sum = 0;
+                    for (int64_t i = 0; i < FLAGS_PER_FFN_WORKER; ++i) {
+                        sum += local.GetValue(start + i);
+                    }
+                    if (sum != FLAGS_PER_FFN_WORKER) {
+                        break;
+                    }
+                }
+                readyFlags += FLAGS_PER_FFN_WORKER;
             }
-            tokenDataQue.FreeTensor(srcLocal);
+            tokenDataQue.FreeTensor(local);
         }
-        return sum;
     }
 
     __aicore__ inline void ClearTokenInfo(int64_t offset, int64_t kSize)
@@ -248,6 +254,7 @@ private:
     GlobalTensor<uint64_t> contextGm1;
     GlobalTensor<T> srcTokenGm;
     GlobalTensor<int32_t> srcTokenInfoGm;
+    GlobalTensor<uint8_t> workerMaskGm;
     GlobalTensor<float> srcScalesGm;
     GlobalTensor<int32_t> srcLayerIdGm;
     GlobalTensor<T> dstGm;
@@ -258,6 +265,7 @@ private:
     TBuf<TPosition::VECCALC> tmpBuf;
 
     uint32_t micro_batch_id = 0;
+    int64_t batchFlagCount = 0;
 };
 
 } // namespace AttentionWorkerCombineRegbase

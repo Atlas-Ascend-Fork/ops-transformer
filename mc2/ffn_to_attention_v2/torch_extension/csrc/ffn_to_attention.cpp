@@ -36,6 +36,11 @@ void NpuFFNToAttention(const at::Tensor& context, const at::Tensor& x, const at:
                     (expertOffsets.dim() == DIM_ONE) && (actualTokenNum.dim() == DIM_ONE),
                 "sessionIds, microBatchIds, tokenIds, expertOffsets, actualTokenNum should be 1D.");
     TORCH_CHECK((worldSize > 0), "The world_size should be greater than 0, current is: ", worldSize);
+    if (attnRankTable.has_value()) {
+        TORCH_CHECK(attnRankTable->dim() == DIM_ONE && attnRankTable->size(0) > 0 && attnRankTable->size(0) < worldSize,
+                    "attn_rank_table must be 1D with length in [1, world_size)");
+        TORCH_CHECK(attnRankTable->scalar_type() == at::kInt, "attn_rank_table must have dtype int32");
+    }
     TORCH_CHECK(!group.empty(), "group should not be empty.");
     TORCH_CHECK((tokenInfoTableShape.size() == 3),
                 "token_info_table_shape should be 3D, current size is: ", tokenInfoTableShape.size());
@@ -68,7 +73,8 @@ constexpr int64_t MB_ALIGN = 2LL * 1024LL * 1024LL; // 2MB
 constexpr int64_t BYTES_PER_FP16 = 2;
 constexpr int64_t BYTES_PER_INT32 = 4;
 constexpr int64_t WORLD_SIZE_UPPER_BOUND = 1024;
-constexpr int64_t WIN_REGION_ALIGN = 512; // window region start alignment (matches kernel WIN_ALIGN)
+constexpr int64_t WIN_REGION_ALIGN = 512;
+constexpr int64_t A2F_INFO_HEADER_ELEMENTS = 9;
 
 int64_t CeilAlign(int64_t val, int64_t align)
 {
@@ -110,14 +116,13 @@ int64_t GetFFNToAttentionCclBufferSize(const std::vector<int64_t>& tokenInfoTabl
                 "Complete window sizing requires world_size in [1, ", WORLD_SIZE_UPPER_BOUND, "]");
     int64_t tokenSlots = CheckedMul(CheckedMul(microBatchNum, bs), expertNumPerToken);
     int64_t maxWorkerNum = worldSize - 1;
-    int64_t infoTableLastDim = CheckedAdd(CheckedMul(bs, expertNumPerToken), 2);
+    int64_t infoTableLastDim = CheckedAdd(CheckedMul(bs, expertNumPerToken), A2F_INFO_HEADER_ELEMENTS);
     int64_t recvInfoSize =
         CeilAlign(CheckedMul(CheckedMul(CheckedMul(maxWorkerNum, microBatchNum), infoTableLastDim), BYTES_PER_INT32),
                   WIN_REGION_ALIGN);
     int64_t recvDataSize =
         CeilAlign(CheckedMul(CheckedMul(CheckedMul(maxWorkerNum, tokenSlots), hs), BYTES_PER_FP16), WIN_REGION_ALIGN);
-    int64_t rawSize = CeilAlign(CheckedAdd(recvInfoSize, recvDataSize), WIN_REGION_ALIGN);
-    return CeilAlign(rawSize, MB_ALIGN);
+    return CeilAlign(CheckedAdd(recvInfoSize, recvDataSize), MB_ALIGN);
 }
 
 // Bind the C++ function to Python module

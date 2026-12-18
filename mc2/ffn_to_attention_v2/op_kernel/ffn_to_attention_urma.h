@@ -56,12 +56,11 @@ constexpr uint64_t URMA_WIN_ADDR_ALIGN = 512UL;
 
 constexpr uint32_t URMA_HCOMM_INIT_SIZE = 512U;
 constexpr uint32_t URMA_FLAG_SLOT_SIZE = 32U;
-constexpr int32_t URMA_FLAG_VALUE = 1;
+constexpr uint32_t URMA_COMPLETION_CHANNELS = 8U;
 
 constexpr uint32_t HCOMM_WQEBB_BYTES = 64U;
 constexpr uint32_t HCOMM_SQE_BYTES = 48U;
 constexpr uint32_t HCOMM_SGE_BYTES = 16U;
-constexpr uint32_t SGE_PER_FLAG_WQE = 6U;
 constexpr uint32_t URMA_BATCH_WQEBB_CAPACITY = 256U;
 constexpr uint32_t URMA_BATCH_BUFFER_SIZE = URMA_BATCH_WQEBB_CAPACITY * HCOMM_WQEBB_BYTES;
 constexpr uint32_t METADATA_CHUNK_TOKEN_NUM = 256U;
@@ -102,6 +101,7 @@ private:
     __aicore__ inline GM_ADDR GetWindowAddr(uint32_t curAttenWorkRank);
     __aicore__ inline uint64_t GetUrmaCommHandle(uint32_t dstRank, uint32_t channelIndex);
     __aicore__ inline void HcommInit();
+    __aicore__ inline uint64_t GetCompletionFlagIndex(uint32_t channelIdx) const;
     __aicore__ inline void SelectPayloadSlot(uint32_t microBatchId);
     __aicore__ inline void InitLocalFlag();
     __aicore__ inline void CopyXToPayload();
@@ -127,7 +127,6 @@ private:
 
     GM_ADDR localFlagAddr_{nullptr};
     GM_ADDR tokenBaseAddr_{nullptr};
-    GM_ADDR activeMaskWorkspaceAddr_{nullptr};
     GM_ADDR addressTablePayloadAddr_{nullptr};
     GM_ADDR totalRankCountPayloadAddr_{nullptr};
     GM_ADDR perCoreRankCountPayloadAddr_{nullptr};
@@ -160,9 +159,9 @@ private:
     uint64_t actualTokenNum_{0};
     uint64_t maxTokenNum_{0};
     uint32_t axisH_{0};
-    uint32_t axisHS_{0};
     uint32_t axisA_{0};
     uint32_t microBatchNum_{0};
+    uint32_t currentMicroBatchId_{0};
     uint32_t axisBS_{0};
     uint32_t expertNumPerToken_{0};
     uint32_t aivNum_{0};
@@ -177,7 +176,7 @@ private:
     uint64_t payloadAddressTableOffset_{0};
     uint64_t payloadCountRowsOffset_{0};
     uint64_t payloadFlagOffset_{0};
-    uint32_t activeMicroBatchMask_{0};
+    int64_t winCompletionOffset_{0};
     uint64_t winTokenInfoTableSize_{0};
     uint64_t addressTableStridePerRank_{0};
     uint64_t perCoreRankCountStride_{0};
@@ -199,19 +198,22 @@ __aicore__ inline void FFNToAttentionUrma<TemplateFFNToAttentionUrmaTypeFunc>::I
 
     axisBS_ = tilingData->ffnToAttentionV2Info.BS;
     axisH_ = tilingData->ffnToAttentionV2Info.H;
-    axisHS_ = tilingData->ffnToAttentionV2Info.HS;
-    axisA_ = tilingData->ffnToAttentionV2Info.A;
+    if constexpr (isInputRankTable) {
+        axisA_ = tilingData->ffnToAttentionV2Info.A;
+    }
     microBatchNum_ = tilingData->ffnToAttentionV2Info.microBatchNum;
     expertNumPerToken_ = tilingData->ffnToAttentionV2Info.expertNumPerToken;
     aivNum_ = tilingData->ffnToAttentionV2Info.aivNum;
     worldSize_ = tilingData->ffnToAttentionV2Info.worldSize;
     maxTokenNum_ = tilingData->ffnToAttentionV2Info.maxTokenNum;
     channelsPerRank_ = mc2Context_->channelsPerRank;
-    if (worldSize_ == 0U || channelsPerRank_ == 0U || channelsPerRank_ > Mc2Aclnn::HCCL_MAX_RANK_SIZE / worldSize_) {
-        channelsPerRank_ = 1U;
+    if (worldSize_ == 0U || rankId_ >= worldSize_ || channelsPerRank_ == 0U ||
+        channelsPerRank_ > URMA_COMPLETION_CHANNELS || channelsPerRank_ > Mc2Aclnn::HCCL_MAX_RANK_SIZE / worldSize_) {
+        AscendC::printf("[FfnToAttnUrma][Init] invalid channel layout, worldSize=%u, channelsPerRank=%u\n", worldSize_,
+                        channelsPerRank_);
+        AscendC::Trap();
     }
-
-    activeMaskWorkspaceAddr_ = workspaceGM;
+    (void)workspaceGM;
     xGMTensor_.SetGlobalBuffer(reinterpret_cast<__gm__ xType*>(x));
     sessionIdsGMTensor_.SetGlobalBuffer(reinterpret_cast<__gm__ int32_t*>(sessionIds));
     microBatchIdsGMTensor_.SetGlobalBuffer(reinterpret_cast<__gm__ int32_t*>(microBatchIds));
@@ -223,9 +225,13 @@ __aicore__ inline void FFNToAttentionUrma<TemplateFFNToAttentionUrmaTypeFunc>::I
     }
 
     int64_t actualTokenNumValue = actualTokenNumGMTensor_.GetValue(0UL);
+    if (unlikely(actualTokenNumValue < 0 || static_cast<uint64_t>(actualTokenNumValue) > maxTokenNum_)) {
+        AscendC::printf("[FfnToAttnUrma] actual_token_num must be in [0, %lu]\n", maxTokenNum_);
+        AscendC::Trap();
+    }
     actualTokenNum_ = static_cast<uint64_t>(actualTokenNumValue);
     hSize_ = static_cast<uint64_t>(axisH_) * sizeof(xType);
-    remoteTokenRowBytes_ = static_cast<uint64_t>(axisHS_) * sizeof(xType);
+    remoteTokenRowBytes_ = hSize_;
     payloadTokenRowStride_ = tilingData->ffnToAttentionV2Info.payloadTokenRowStride;
     payloadRequiredSlotBytes_ = tilingData->ffnToAttentionV2Info.payloadRequiredSlotBytes;
     payloadAddressTableOffset_ = tilingData->ffnToAttentionV2Info.payloadAddressTableOffset;
@@ -234,7 +240,11 @@ __aicore__ inline void FFNToAttentionUrma<TemplateFFNToAttentionUrmaTypeFunc>::I
     batchSizeSendCnt_ = static_cast<uint64_t>(axisBS_) * expertNumPerToken_;
     const uint64_t tokenSlotNum = static_cast<uint64_t>(microBatchNum_) * batchSizeSendCnt_;
     tokenSlotNum_ = tokenSlotNum;
-    winTokenInfoTableSize_ = Ceil(tokenSlotNum * sizeof(int32_t), URMA_WIN_ADDR_ALIGN) * URMA_WIN_ADDR_ALIGN;
+    // The Attention window starts with A2F's packed bool worker mask [microBatchNum_, worldSize_].
+    const int64_t rankSlots = static_cast<int64_t>(microBatchNum_) * worldSize_;
+    winCompletionOffset_ = Ceil(rankSlots, static_cast<int64_t>(sizeof(int32_t))) * sizeof(int32_t);
+    const uint64_t completionBytes = static_cast<uint64_t>(rankSlots) * URMA_FLAG_SLOT_SIZE;
+    winTokenInfoTableSize_ = Ceil(completionBytes, URMA_WIN_ADDR_ALIGN) * URMA_WIN_ADDR_ALIGN;
 
     addressTableStridePerRank_ =
         Ceil(maxTokenNum_ * REMOTE_ADDRESS_ENTRY_SIZE, URMA_WIN_ADDR_ALIGN) * URMA_WIN_ADDR_ALIGN;
@@ -289,6 +299,7 @@ __aicore__ inline void FFNToAttentionUrma<TemplateFFNToAttentionUrmaTypeFunc>::H
 template <TemplateFFNToAttentionUrmaTypeClass>
 __aicore__ inline void FFNToAttentionUrma<TemplateFFNToAttentionUrmaTypeFunc>::SelectPayloadSlot(uint32_t microBatchId)
 {
+    currentMicroBatchId_ = microBatchId;
     tokenBaseAddr_ = reinterpret_cast<GM_ADDR>(mc2Context_->payloadBufferAddr) +
                      static_cast<uint64_t>(microBatchId) * mc2Context_->payloadSlotStride;
     addressTablePayloadAddr_ = tokenBaseAddr_ + payloadAddressTableOffset_;
@@ -301,8 +312,11 @@ template <TemplateFFNToAttentionUrmaTypeClass>
 __aicore__ inline void FFNToAttentionUrma<TemplateFFNToAttentionUrmaTypeFunc>::InitLocalFlag()
 {
     constexpr uint32_t flagSlotElementNum = URMA_FLAG_SLOT_SIZE / sizeof(int32_t);
-    Duplicate<int32_t>(statusTensor_, URMA_FLAG_VALUE, flagSlotElementNum);
-    SyncFunc<HardEvent::V_MTE3>();
+    static_assert(flagSlotElementNum == URMA_COMPLETION_CHANNELS, "flag source must hold all completion values");
+    SyncFunc<HardEvent::MTE3_S>();
+    for (uint32_t i = 0U; i < flagSlotElementNum; ++i) {
+        statusTensor_.SetValue(i, static_cast<int32_t>(i + 1U));
+    }
     SyncFunc<HardEvent::S_MTE3>();
     GlobalTensor<int32_t> localFlagGMTensor;
     localFlagGMTensor.SetGlobalBuffer(reinterpret_cast<__gm__ int32_t*>(localFlagAddr_));
@@ -320,9 +334,13 @@ __aicore__ inline void FFNToAttentionUrma<TemplateFFNToAttentionUrmaTypeFunc>::C
                         tokenCapacityBytes, payloadRequiredSlotBytes_);
         AscendC::Trap();
     }
-    if (unlikely(payloadRequiredSlotBytes_ > mc2Context_->payloadSlotStride)) {
+    if (unlikely(mc2Context_->payloadSlotStride == 0U || payloadRequiredSlotBytes_ > mc2Context_->payloadSlotStride)) {
         AscendC::printf("[FfnToAttnUrma][CopyXToPayload] payload slot is too small for x, required=%lu, stride=%lu\n",
                         payloadRequiredSlotBytes_, mc2Context_->payloadSlotStride);
+        AscendC::Trap();
+    }
+    if (unlikely(mc2Context_->payloadSlotNum < microBatchNum_)) {
+        AscendC::printf("[FfnToAttnUrma] payload must contain all %u micro-batch slots\n", microBatchNum_);
         AscendC::Trap();
     }
     if (unlikely(mc2Context_->payloadSlotNum > mc2Context_->payloadBufferSize / mc2Context_->payloadSlotStride)) {
@@ -339,7 +357,6 @@ __aicore__ inline void FFNToAttentionUrma<TemplateFFNToAttentionUrmaTypeFunc>::C
     const uint64_t scanStart =
         static_cast<uint64_t>(aivId_) * tokensPerCore + ((aivId_ < remainder) ? aivId_ : remainder);
     const uint64_t scanEnd = scanStart + tokensPerCore + ((aivId_ < remainder) ? 1U : 0U);
-    uint32_t localMicroBatchMask = 0U;
     const uint32_t payloadSlotNum = mc2Context_->payloadSlotNum;
     const uint32_t microBatchIdLimit = microBatchNum_ < payloadSlotNum ? microBatchNum_ : payloadSlotNum;
     LocalTensor<int32_t> microBatchLocal = metadataBuf_.Get<int32_t>();
@@ -361,7 +378,6 @@ __aicore__ inline void FFNToAttentionUrma<TemplateFFNToAttentionUrmaTypeFunc>::C
                                 microBatchId, microBatchIdLimit);
                 AscendC::Trap();
             }
-            localMicroBatchMask |= 1U << slotIdx;
             const uint64_t tokenIdx = tokenStart + i;
             GM_ADDR slotBase = reinterpret_cast<GM_ADDR>(mc2Context_->payloadBufferAddr) +
                                static_cast<uint64_t>(slotIdx) * mc2Context_->payloadSlotStride;
@@ -377,33 +393,8 @@ __aicore__ inline void FFNToAttentionUrma<TemplateFFNToAttentionUrmaTypeFunc>::C
     }
     SyncFunc<HardEvent::MTE3_S>();
 
-    // Publish one 32-byte mask row per AIV in this launch's private workspace.
-    Duplicate<int32_t>(statusTensor_, 0, URMA_FLAG_SLOT_SIZE / sizeof(int32_t));
-    SyncFunc<HardEvent::V_S>();
-    statusTensor_.SetValue(0U, static_cast<int32_t>(localMicroBatchMask));
-    GlobalTensor<int32_t> activeMaskGM;
-    activeMaskGM.SetGlobalBuffer(reinterpret_cast<__gm__ int32_t*>(activeMaskWorkspaceAddr_));
-    SyncFunc<HardEvent::V_MTE3>();
-    SyncFunc<HardEvent::S_MTE3>();
-    DataCopy(activeMaskGM[static_cast<uint64_t>(aivId_) * URMA_FLAG_SLOT_SIZE / sizeof(int32_t)], statusTensor_,
-             URMA_FLAG_SLOT_SIZE / sizeof(int32_t));
-    SyncFunc<HardEvent::MTE3_S>();
+    // All payload copies must finish before any core submits remote reads.
     SyncAll<true>();
-
-    LocalTensor<int32_t> maskRows = metadataBuf_.Get<int32_t>();
-    constexpr uint32_t maskRowsPerChunk = METADATA_CHUNK_BUFFER_SIZE / URMA_FLAG_SLOT_SIZE;
-    for (uint32_t coreStart = 0U; coreStart < aivNum_; coreStart += maskRowsPerChunk) {
-        const uint32_t rowNum = (coreStart + maskRowsPerChunk > aivNum_) ? aivNum_ - coreStart : maskRowsPerChunk;
-        SyncFunc<HardEvent::S_MTE2>();
-        DataCopyPad(maskRows, activeMaskGM[static_cast<uint64_t>(coreStart) * URMA_FLAG_SLOT_SIZE / sizeof(int32_t)],
-                    DataCopyExtParams{1U, rowNum * URMA_FLAG_SLOT_SIZE, 0U, 0U, 0U},
-                    DataCopyPadExtParams<int32_t>{false, 0U, 0U, 0U});
-        SyncFunc<HardEvent::MTE2_S>();
-        for (uint32_t row = 0U; row < rowNum; ++row) {
-            activeMicroBatchMask_ |= static_cast<uint32_t>(
-                maskRows.GetValue(static_cast<uint64_t>(row) * URMA_FLAG_SLOT_SIZE / sizeof(int32_t)));
-        }
-    }
 }
 
 template <TemplateFFNToAttentionUrmaTypeClass>
@@ -440,13 +431,26 @@ template <TemplateFFNToAttentionUrmaTypeClass>
 __aicore__ inline void FFNToAttentionUrma<TemplateFFNToAttentionUrmaTypeFunc>::ReadTokenMetaDataFromLocal(
     ReadTokenMetaDataStruct& metaDataStruct, uint32_t localOffset)
 {
-    int32_t curAttenWorkId = metadataTensor_.GetValue(localOffset);
+    const int32_t curAttenWorkId = metadataTensor_.GetValue(localOffset);
+    const uint32_t sessionIdLimit = isInputRankTable ? axisA_ : worldSize_;
+    if (unlikely(curAttenWorkId < 0 || static_cast<uint32_t>(curAttenWorkId) >= sessionIdLimit)) {
+        AscendC::printf("[FfnToAttnUrma] session id %d is outside [0, %u)\n", curAttenWorkId, sessionIdLimit);
+        AscendC::Trap();
+    }
     metaDataStruct.curAttenWorkIds = static_cast<uint32_t>(curAttenWorkId);
     metaDataStruct.curAttenWorkRank = metaDataStruct.curAttenWorkIds;
 
     if constexpr (isInputRankTable) {
-        int32_t curAttenWorkRank = rankTableTensor_.GetValue(metaDataStruct.curAttenWorkIds);
+        const int32_t curAttenWorkRank = rankTableTensor_.GetValue(metaDataStruct.curAttenWorkIds);
+        if (unlikely(static_cast<uint32_t>(curAttenWorkRank) >= worldSize_)) {
+            AscendC::printf("[FfnToAttnUrma] invalid attention rank %d\n", curAttenWorkRank);
+            AscendC::Trap();
+        }
         metaDataStruct.curAttenWorkRank = static_cast<uint32_t>(curAttenWorkRank);
+    }
+    if (unlikely(metaDataStruct.curAttenWorkRank == rankId_)) {
+        AscendC::printf("[FfnToAttnUrma] sender rank %u cannot be a destination\n", rankId_);
+        AscendC::Trap();
     }
 
     int32_t curMicroBatchId = metadataTensor_.GetValue(METADATA_CHUNK_TOKEN_NUM + localOffset);
@@ -509,17 +513,15 @@ __aicore__ inline void FFNToAttentionUrma<TemplateFFNToAttentionUrmaTypeFunc>::S
 }
 
 template <TemplateFFNToAttentionUrmaTypeClass>
+__aicore__ inline uint64_t FFNToAttentionUrma<TemplateFFNToAttentionUrmaTypeFunc>::GetCompletionFlagIndex(
+    uint32_t channelIdx) const
+{
+    return (static_cast<uint64_t>(currentMicroBatchId_) * worldSize_ + rankId_) * URMA_COMPLETION_CHANNELS + channelIdx;
+}
+
+template <TemplateFFNToAttentionUrmaTypeClass>
 __aicore__ inline void FFNToAttentionUrma<TemplateFFNToAttentionUrmaTypeFunc>::BuildAddressTable(uint32_t microBatchId)
 {
-    if constexpr (isInputRankTable) {
-        rankTableTensor_ = rankTableBuf_.Get<int32_t>();
-        SyncFunc<HardEvent::S_MTE2>();
-        DataCopyPad(rankTableTensor_, attnRankTableGMTensor_,
-                    DataCopyExtParams{1U, static_cast<uint32_t>(axisA_ * sizeof(int32_t)), 0U, 0U, 0U},
-                    DataCopyPadExtParams<int32_t>{false, 0U, 0U, 0U});
-        SyncFunc<HardEvent::MTE2_S>();
-    }
-
     LocalTensor<int32_t> rankCounts = rankInfoBuf_.Get<int32_t>();
     LocalTensor<int32_t> rankPrefix = rankCounts[RANK_INFO_PREFIX_SEG_IDX * rankCountElements_];
     LocalTensor<int32_t> prefixSums = rankCounts[RANK_INFO_REDUCE_SUM_SEG_IDX * rankCountElements_];
@@ -662,10 +664,9 @@ __aicore__ inline void FFNToAttentionUrma<TemplateFFNToAttentionUrmaTypeFunc>::S
                                                                                                 uint32_t entryCount,
                                                                                                 uint32_t channelIdx)
 {
-    if (entryCount == 0U) {
-        return;
-    }
     GM_ADDR remoteWindowAddr = GetWindowAddr(targetRank);
+    GM_ADDR remoteCompletionAddr = remoteWindowAddr + winCompletionOffset_;
+    GM_ADDR remoteTokenDataAddr = remoteCompletionAddr + winTokenInfoTableSize_;
     HcommChannelHandle channel = GetUrmaCommHandle(targetRank, channelIdx);
     auto batchHandle = hcomm_.MakeBatchHandle(channel, hcommBatchTensor_, URMA_BATCH_BUFFER_SIZE, remoteWindowAddr);
     GlobalTensor<uint64_t> rankAddressTable;
@@ -679,9 +680,6 @@ __aicore__ inline void FFNToAttentionUrma<TemplateFFNToAttentionUrmaTypeFunc>::S
         static_cast<uint32_t>(static_cast<uint64_t>(channelIdx) * entryCount / channelsPerRank_);
     const uint32_t blockEnd =
         static_cast<uint32_t>(static_cast<uint64_t>(channelIdx + 1U) * entryCount / channelsPerRank_);
-    if (blockStart >= blockEnd) {
-        return;
-    }
     const uint32_t entryCountChannel = blockEnd - blockStart;
     BufDesc dataSourceDesc = {};
     dataSourceDesc.len = static_cast<uint32_t>(hSize_);
@@ -690,8 +688,8 @@ __aicore__ inline void FFNToAttentionUrma<TemplateFFNToAttentionUrmaTypeFunc>::S
 
     // Data phase: each channel owns one contiguous block of the rank table so consecutive remote
     // token slots stay on the same channel. Each token uses one WQE with one source SGE to send
-    // only H * sizeof(xType) bytes. Source rows use the aligned HS stride, while remote slots use
-    // HS * sizeof(xType) bytes as their stride; the reserved tail of each remote slot is not written.
+    // only H * sizeof(xType) bytes. Source rows use the aligned HS stride; remote slots are
+    // packed at H * sizeof(xType) bytes per row to match AttentionWorkerCombine.
     for (uint32_t chunkStart = 0U; chunkStart < entryCountChannel; chunkStart += entryChunkMax) {
         uint32_t curEntries =
             (chunkStart + entryChunkMax > entryCountChannel) ? entryCountChannel - chunkStart : entryChunkMax;
@@ -709,55 +707,27 @@ __aicore__ inline void FFNToAttentionUrma<TemplateFFNToAttentionUrmaTypeFunc>::S
                 preparedWqebbCount = 0U;
             }
             dataSourceDesc.addr = tokenBaseAddr_ + sourceTokenIndex * payloadTokenRowStride_;
-            GM_ADDR remoteDataAddr = remoteWindowAddr + winTokenInfoTableSize_ + tokenSlot * remoteTokenRowBytes_;
+            GM_ADDR remoteDataAddr = remoteTokenDataAddr + tokenSlot * remoteTokenRowBytes_;
             AppendRemoteDataWrite(batchHandle, remoteDataAddr, &dataSourceDesc, 1U);
             preparedWqebbCount += dataWqebbCount;
         }
     }
 
-    // Flag phase: group consecutive slots with up to SGE_PER_FLAG_WQE SGEs. Each SGE reads the
-    // same local flag value and writes one int32_t in the contiguous remote flag table.
-    // Ordered flag WQEs follow all data WQEs on this channel.
-    BufDesc sourceDescs[SGE_PER_FLAG_WQE] = {};
-    for (uint32_t i = 0U; i < SGE_PER_FLAG_WQE; ++i) {
-        sourceDescs[i].addr = localFlagAddr_;
-        sourceDescs[i].len = static_cast<uint32_t>(sizeof(int32_t));
+    const uint32_t flagValue =
+        channelIdx == channelsPerRank_ - 1U ? URMA_COMPLETION_CHANNELS - channelsPerRank_ + 1U : 1U;
+    BufDesc flagSourceDesc = {};
+    flagSourceDesc.addr = localFlagAddr_ + (flagValue - 1U) * sizeof(int32_t);
+    flagSourceDesc.len = static_cast<uint32_t>(sizeof(int32_t));
+    constexpr uint32_t flagWqebbCount =
+        (HCOMM_SQE_BYTES + HCOMM_SGE_BYTES + HCOMM_WQEBB_BYTES - 1U) / HCOMM_WQEBB_BYTES;
+    if (preparedWqebbCount + flagWqebbCount > URMA_BATCH_WQEBB_CAPACITY) {
+        (void)hcomm_.BatchCommit(batchHandle);
+        preparedWqebbCount = 0U;
     }
-    for (uint32_t chunkStart = 0U; chunkStart < entryCountChannel; chunkStart += entryChunkMax) {
-        uint32_t curEntries =
-            (chunkStart + entryChunkMax > entryCountChannel) ? entryCountChannel - chunkStart : entryChunkMax;
-        DataCopyExtParams copyParams{1U, curEntries * REMOTE_ADDRESS_ENTRY_SIZE, 0U, 0U, 0U};
-        SyncFunc<HardEvent::S_MTE2>();
-        DataCopyPad(entriesLocal, rankAddressTable[static_cast<uint64_t>(blockStart + chunkStart) * entryElements],
-                    copyParams, padParams);
-        SyncFunc<HardEvent::MTE2_S>();
-        uint32_t i = 0U;
-        while (i < curEntries) {
-            const uint32_t runFirst = i;
-            const uint64_t runTokenSlot = entriesLocal.GetValue(i * entryElements);
-            ++i;
-            while (i < curEntries && entriesLocal.GetValue(i * entryElements) == runTokenSlot + (i - runFirst)) {
-                ++i;
-            }
-
-            const uint32_t runLen = i - runFirst;
-            uint32_t done = 0U;
-            while (done < runLen) {
-                const uint32_t remaining = runLen - done;
-                const uint32_t sgeCount = remaining > SGE_PER_FLAG_WQE ? SGE_PER_FLAG_WQE : remaining;
-                const uint32_t flagWqebbCount =
-                    (HCOMM_SQE_BYTES + sgeCount * HCOMM_SGE_BYTES + HCOMM_WQEBB_BYTES - 1U) / HCOMM_WQEBB_BYTES;
-                if (preparedWqebbCount + flagWqebbCount > URMA_BATCH_WQEBB_CAPACITY) {
-                    (void)hcomm_.BatchCommit(batchHandle);
-                    preparedWqebbCount = 0U;
-                }
-                GM_ADDR remoteFlagAddr = remoteWindowAddr + (runTokenSlot + done) * sizeof(int32_t);
-                AppendRemoteFlagWrite(batchHandle, remoteFlagAddr, sourceDescs, sgeCount);
-                preparedWqebbCount += flagWqebbCount;
-                done += sgeCount;
-            }
-        }
-    }
+    const uint64_t flagIndex = GetCompletionFlagIndex(channelIdx);
+    GM_ADDR remoteFlagAddr = remoteCompletionAddr + flagIndex * sizeof(int32_t);
+    AppendRemoteFlagWrite(batchHandle, remoteFlagAddr, &flagSourceDesc, 1U);
+    preparedWqebbCount += flagWqebbCount;
 
     if (preparedWqebbCount != 0U) {
         (void)hcomm_.BatchCommit(batchHandle);
@@ -768,13 +738,21 @@ template <TemplateFFNToAttentionUrmaTypeClass>
 __aicore__ inline void FFNToAttentionUrma<TemplateFFNToAttentionUrmaTypeFunc>::Process()
 {
     if ASCEND_IS_AIV {
+        // The token count is shared by all AIVs, so they skip the same barriers.
+        if (actualTokenNum_ == 0U) {
+            return;
+        }
+        if constexpr (isInputRankTable) {
+            rankTableTensor_ = rankTableBuf_.Get<int32_t>();
+            DataCopyPad(rankTableTensor_, attnRankTableGMTensor_,
+                        DataCopyExtParams{1U, static_cast<uint32_t>(axisA_ * sizeof(int32_t)), 0U, 0U, 0U},
+                        DataCopyPadExtParams<int32_t>{false, 0U, 0U, 0U});
+            SyncFunc<HardEvent::MTE2_S>();
+        }
         HcommInit();
 
         CopyXToPayload();
         for (uint32_t microBatchId = 0U; microBatchId < microBatchNum_; ++microBatchId) {
-            if ((activeMicroBatchMask_ & (1U << microBatchId)) == 0U) {
-                continue;
-            }
             SelectPayloadSlot(microBatchId);
             InitLocalFlag();
             BuildAddressTable(microBatchId);
@@ -790,10 +768,11 @@ __aicore__ inline void FFNToAttentionUrma<TemplateFFNToAttentionUrmaTypeFunc>::P
 
             const uint32_t totalSlots = worldSize_ * channelsPerRank_;
             for (uint32_t slot = aivId_; slot < totalSlots; slot += aivNum_) {
-                uint32_t dstRank = slot / channelsPerRank_;
-                uint32_t channelIdx = slot % channelsPerRank_;
-                uint32_t entryCount = GetAddressTableCount(dstRank);
-                SendAddressTable(dstRank, entryCount, channelIdx);
+                const uint32_t dstRank = slot / channelsPerRank_;
+                const uint32_t entryCount = GetAddressTableCount(dstRank);
+                if (entryCount != 0U) {
+                    SendAddressTable(dstRank, entryCount, slot % channelsPerRank_);
+                }
             }
             SyncAll<true>();
         }

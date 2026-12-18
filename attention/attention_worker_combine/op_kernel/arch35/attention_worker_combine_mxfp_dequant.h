@@ -61,12 +61,18 @@ public:
         if (t_->needSchedule == 1) {
             const uint32_t count = context32_.GetValue(GET_OFFSET_B32(ScheduleContext, common.micro_batch_num));
             microBatch_ = (microBatch_ + 1) % count;
+            const uint64_t worldSize = context32_.GetValue(GET_OFFSET_B32(ScheduleContext, common.world_size));
+            const uint64_t workerFlagAddr =
+                context64_.GetValue(GET_OFFSET_B64(ScheduleContext, attention.ffn_worker_flag_buf));
+            workerMask_.SetGlobalBuffer((__gm__ uint8_t*)(workerFlagAddr + microBatch_ * worldSize));
+            batchFlagCount_ = worldSize * FLAGS_PER_FFN_WORKER;
         }
         const uint64_t data = context64_.GetValue(GET_OFFSET_B64(ScheduleContext, attention.token_data_buf));
-        const uint64_t info = context64_.GetValue(GET_OFFSET_B64(ScheduleContext, attention.token_info_buf));
         tokenRowBytes_ = PackedFp4 ? (t_->H + FP4_ELEMENTS_PER_BYTE - 1) / FP4_ELEMENTS_PER_BYTE : t_->H;
         tokens_.SetGlobalBuffer((__gm__ uint8_t*)(data + microBatch_ * t_->BS * t_->K * tokenRowBytes_));
-        flags_.SetGlobalBuffer((__gm__ int32_t*)(info + microBatch_ * t_->BS * t_->K * sizeof(int32_t)));
+        const uint64_t info = context64_.GetValue(GET_OFFSET_B64(ScheduleContext, attention.token_info_buf));
+        flags_.SetGlobalBuffer(
+            (__gm__ int32_t*)(info + static_cast<uint64_t>(microBatch_) * batchFlagCount_ * sizeof(int32_t)));
         scales_.SetGlobalBuffer((__gm__ uint8_t*)expertScales);
         output_.SetGlobalBuffer((__gm__ bfloat16_t*)y);
         layer_.SetGlobalBuffer((__gm__ int32_t*)layerId);
@@ -95,10 +101,13 @@ public:
         const int64_t hCore = core % hCores;
         const int64_t bsStart = bsCore * t_->mainCoreBsLoopNum;
         const int64_t bsCount = bsCore == t_->BsSplitCoreNum - 1 ? t_->tailCoreBsLoopNum : t_->mainCoreBsLoopNum;
-        for (int64_t r = bsStart; r < bsStart + bsCount; ++r) {
-            if (t_->needSchedule == 1) {
-                WaitForRow(r);
+        if (t_->needSchedule == 1) {
+            if (core == 0) {
+                WaitForBatchFlags();
             }
+            SyncAll();
+        }
+        for (int64_t r = bsStart; r < bsStart + bsCount; ++r) {
             if constexpr (Split == MxfpSplit::H) {
                 const int64_t hStart = hCore * t_->mainCoreHLoopNum * t_->HSplitFactor;
                 const int64_t hLoops = hCore == hCores - 1 ? t_->tailCoreHLoopNum : t_->mainCoreHLoopNum;
@@ -110,14 +119,13 @@ public:
             } else {
                 ComputeTile(r, 0, t_->H);
             }
-            if (t_->needSchedule == 1) {
-                ClearRow(r);
-            }
         }
         if (t_->needSchedule == 1) {
             PipeBarrier<PIPE_ALL>();
             SyncAll();
             if (core == 0) {
+                ClearFlags(0, batchFlagCount_);
+                PipeBarrier<PIPE_ALL>();
                 context32_.SetValue(GET_OFFSET_B32(ScheduleContext, attention.micro_batch_id), microBatch_);
                 DataCacheCleanAndInvalid<uint32_t, CacheLine::SINGLE_CACHE_LINE, DcciDst::CACHELINE_ALL>(
                     context32_[GET_OFFSET_B32(ScheduleContext, attention.micro_batch_id)]);
@@ -126,42 +134,52 @@ public:
     }
 
 private:
-    __aicore__ inline void WaitForRow(int64_t row)
+    static constexpr int64_t FLAGS_PER_FFN_WORKER = 8;
+
+    __aicore__ inline void WaitForBatchFlags()
     {
-        bool ready = false;
-        while (!ready) {
-            ready = true;
-            // Reuse token input storage; scan flags in chunks that fit the queue.
-            const int64_t capacity = inputRowStride_ * t_->KSplitFactor / sizeof(int32_t);
-            for (int64_t start = 0; start < t_->K && ready; start += capacity) {
-                const int64_t count = t_->K - start < capacity ? t_->K - start : capacity;
-                auto flags = inputQueue_.AllocTensor<int32_t>();
-                DataCopyExtParams copy{1, static_cast<uint32_t>(count * sizeof(int32_t)), 0, 0, 0};
-                DataCopyPadExtParams<int32_t> pad{false, 0, 0, 0};
-                DataCopyPad(flags, flags_[row * t_->K + start], copy, pad);
-                inputQueue_.EnQue(flags);
-                flags = inputQueue_.DeQue<int32_t>();
-                for (int64_t k = 0; k < count; ++k) {
-                    ready = ready && flags.GetValue(k) == 1;
+        const int64_t bufferFlags = inputRowStride_ * t_->KSplitFactor / sizeof(int32_t);
+        const int64_t capacity = bufferFlags / FLAGS_PER_FFN_WORKER * FLAGS_PER_FFN_WORKER;
+        const auto copyDone = GetTPipePtr()->FetchEventID(HardEvent::MTE2_S);
+        int64_t readyFlags = 0;
+        while (readyFlags < batchFlagCount_) {
+            const int64_t remaining = batchFlagCount_ - readyFlags;
+            const int64_t count = remaining < capacity ? remaining : capacity;
+            auto local = inputQueue_.AllocTensor<int32_t>();
+            const DataCopyExtParams copy{1, static_cast<uint32_t>(count * sizeof(int32_t)), 0, 0, 0};
+            const DataCopyPadExtParams<int32_t> pad{false, 0, 0, 0};
+            DataCopyPad(local, flags_[readyFlags], copy, pad);
+            SetFlag<HardEvent::MTE2_S>(copyDone);
+            WaitFlag<HardEvent::MTE2_S>(copyDone);
+
+            // A worker's flags stay ready until Combine releases this micro-batch.
+            for (int64_t start = 0; start < count; start += FLAGS_PER_FFN_WORKER) {
+                if (workerMask_.GetValue(readyFlags / FLAGS_PER_FFN_WORKER) != 0) {
+                    int64_t sum = 0;
+                    for (int64_t i = 0; i < FLAGS_PER_FFN_WORKER; ++i) {
+                        sum += local.GetValue(start + i);
+                    }
+                    if (sum != FLAGS_PER_FFN_WORKER) {
+                        break;
+                    }
                 }
-                inputQueue_.FreeTensor(flags);
+                readyFlags += FLAGS_PER_FFN_WORKER;
             }
+            inputQueue_.FreeTensor(local);
         }
     }
 
-    __aicore__ inline void ClearRow(int64_t row)
+    __aicore__ inline void ClearFlags(int64_t offset, int64_t flagCount)
     {
-        // Complete token reads and result writes before releasing this row to the producer.
-        PipeBarrier<PIPE_ALL>();
         const int64_t capacity = t_->HSplitFactor * sizeof(bfloat16_t) / sizeof(int32_t);
-        for (int64_t start = 0; start < t_->K; start += capacity) {
-            const int64_t count = t_->K - start < capacity ? t_->K - start : capacity;
+        for (int64_t start = 0; start < flagCount; start += capacity) {
+            const int64_t count = flagCount - start < capacity ? flagCount - start : capacity;
             auto flags = outputQueue_.AllocTensor<int32_t>();
             Duplicate(flags, int32_t(0), count);
             outputQueue_.EnQue(flags);
             flags = outputQueue_.DeQue<int32_t>();
             DataCopyExtParams copy{1, static_cast<uint32_t>(count * sizeof(int32_t)), 0, 0, 0};
-            DataCopyPad(flags_[row * t_->K + start], flags, copy);
+            DataCopyPad(flags_[offset + start], flags, copy);
             outputQueue_.FreeTensor(flags);
         }
     }
@@ -246,6 +264,7 @@ private:
 
     const AttentionWorkerCombineRegbaseTilingData* t_ = nullptr;
     uint32_t microBatch_ = 0;
+    int64_t batchFlagCount_ = 0;
     int64_t scaleStride_ = 0;
     int64_t tokenRowBytes_ = 0;
     int64_t inputRowStride_ = 0;
@@ -253,6 +272,7 @@ private:
     GlobalTensor<uint64_t> context64_;
     GlobalTensor<uint8_t> tokens_;
     GlobalTensor<uint8_t> scales_;
+    GlobalTensor<uint8_t> workerMask_;
     GlobalTensor<int32_t> flags_, layer_, nextLayer_;
     GlobalTensor<bfloat16_t> output_;
     TQue<QuePosition::VECIN, 1> inputQueue_;

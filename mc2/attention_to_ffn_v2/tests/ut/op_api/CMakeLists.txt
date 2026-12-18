@@ -10,4 +10,7 @@
 
 if(UT_TEST_ALL OR OP_API_UT)
     add_modules_ut_sources(UT_NAME ${OP_API_MODULE_NAME} MODE PRIVATE DIR ${CMAKE_CURRENT_SOURCE_DIR})
+    if(BUILD_OPEN_PROJECT AND ("ALL" STREQUAL "${ASCEND_OP_NAME}" OR "attention_to_ffn_v2" IN_LIST ASCEND_OP_NAME))
+        add_dependencies(${OP_API_MODULE_NAME}_cases_obj opbuild_gen_inner)
+    endif()
 endif()

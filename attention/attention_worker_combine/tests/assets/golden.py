@@ -101,7 +101,9 @@ def decode_e8m0(raw):
     )
 
 
-def make_cpu_data(r, k, h, token_dtype, scheduled, repeatable_schedule=False):
+def make_cpu_data(
+    r, k, h, token_dtype, scheduled, repeatable_schedule=False, use_worker_mask=False
+):
     """生成一次 CPU token/flags，供 golden 和设备输入共同使用。"""
     if token_dtype not in (0, 1, 2, 3, 4) or scheduled not in (0, 1):
         raise ValueError("Unsupported token dtype or schedule mode")
@@ -109,7 +111,9 @@ def make_cpu_data(r, k, h, token_dtype, scheduled, repeatable_schedule=False):
         raise ValueError("Invalid dimensions")
 
     micro_batches = (
-        2 if scheduled and repeatable_schedule else int(np.random.randint(1, 4))
+        2
+        if scheduled and (repeatable_schedule or use_worker_mask)
+        else int(np.random.randint(1, 4))
     )
     current = int(np.random.randint(micro_batches))
 
@@ -118,8 +122,18 @@ def make_cpu_data(r, k, h, token_dtype, scheduled, repeatable_schedule=False):
     dims = (micro_batches, r, slots, h)
 
     # 目标批次预先就绪，其他批次用哨兵值检查误清零；不模拟生产者异步写 flags。
-    flags = np.full((micro_batches, r, slots), 0x13579, dtype=np.int32)
-    flags[selected] = 1
+    ready_batches = slice(None) if scheduled and repeatable_schedule else selected
+    worker_mask = None
+    if scheduled and use_worker_mask:
+        worker_mask = np.ones((micro_batches, 4), dtype=np.bool_)
+        # 两个微批次跳过不同的 worker，以区分读取的是哪一行 mask。
+        worker_mask[0, 0] = False
+        worker_mask[1, 1] = False
+        flags = np.full((*worker_mask.shape, 8), 0x13579, dtype=np.int32)
+        flags[ready_batches] = worker_mask[ready_batches][..., None]
+    else:
+        flags = np.full((micro_batches, r, slots), 0x13579, dtype=np.int32)
+        flags[ready_batches] = 1
 
     if token_dtype == 4:
         # 直接生成打包字节，覆盖 E2M1 的所有编码。每行独立补齐到字节。
@@ -143,12 +157,12 @@ def make_cpu_data(r, k, h, token_dtype, scheduled, repeatable_schedule=False):
     if scheduled and repeatable_schedule:
         # TorchAir 在首次编译图时可能执行算子多次。E2E 使用内容相同且均已
         # 就绪的微批次，使每次内部执行得到同一结果；单次消费语义由 ACLNN/GEIR 校验。
-        flags.fill(1)
         tokens[1:] = tokens[0]
 
     return {
         "tokens": tokens,
         "flags": flags,
+        "worker_mask": worker_mask,
         "hidden_size": h,
         "micro_batches": micro_batches,
         "current": current,
@@ -199,7 +213,7 @@ def reference(data, scales, layer, token_dtype):
     return y, as_numpy(layer).astype(np.int32) + 1
 
 
-def build_context(data, token_address=0, flag_address=0):
+def build_context(data, token_address=0, flag_address=0, mask_address=0):
     """只承载一份 ScheduleContext，数据另存；偏移对应 common_utils.h。"""
     context = np.zeros(1024, dtype=np.int8)
     struct.pack_into("<I", context, 4, data["micro_batches"])
@@ -215,6 +229,10 @@ def build_context(data, token_address=0, flag_address=0):
         data["tokens"].nbytes,
         data["current"],
     )
+    worker_mask = data["worker_mask"]
+    if worker_mask is not None:
+        struct.pack_into("<I", context, 32, worker_mask.shape[1])  # common.world_size
+        struct.pack_into("<QQ", context, 296, mask_address, worker_mask.nbytes)
     return context
 
 
@@ -327,7 +345,7 @@ def release_case(name):
 
 
 def prepare_auxiliary(schedule_context, data):
-    """为本次 NPU 执行重新准备 token/flags，并把真实 GM 地址写入 context。"""
+    """准备 token、flag 和 mask，并把 GM 地址写入 context。"""
     device = ctypes.c_int(-1)
     check_acl(acl_library().aclrtGetDevice(ctypes.byref(device)), "get TTK device")
     data["device"] = device.value
@@ -344,12 +362,19 @@ def prepare_auxiliary(schedule_context, data):
         flag_address = copy_to_device(data["flags"], data)
         data["token_address"] = token_address
         data["flag_address"] = flag_address
+        if data["worker_mask"] is not None:
+            data["mask_address"] = copy_to_device(data["worker_mask"], data)
 
     # 同一个图输入 tensor 重复执行时只恢复其指向的 flags，避免再次原地写
     # context 触发 torch.compile 重新编译。Kernel 还会推进 micro_batch_id，
     # 因此通过 ACL 直接恢复这 4 字节；切换执行模式的 tensor 时再回填完整结构体。
     if data.get("context_object") is not schedule_context:
-        copy_into(schedule_context, build_context(data, token_address, flag_address))
+        copy_into(
+            schedule_context,
+            build_context(
+                data, token_address, flag_address, data.get("mask_address", 0)
+            ),
+        )
         data["context_object"] = schedule_context
     elif not isinstance(schedule_context, np.ndarray):
         current = np.asarray([data["current"]], dtype=np.uint32)
@@ -364,6 +389,7 @@ def customize_case_inputs(
     need_schedule,
     testcase_name,
     repeatable_schedule=False,
+    soc_version=None,
 ):
     """根据公开输入 shape/属性构造一份 CPU 辅助数据，并初始化 context。"""
     release_case(testcase_name)
@@ -377,6 +403,9 @@ def customize_case_inputs(
         token_dtype,
         need_schedule,
         repeatable_schedule,
+        use_worker_mask=(soc_version or "Ascend950")
+        .lower()
+        .startswith(("ascend950", "ascend350")),
     )
     _DATA_CACHE[testcase_name] = data
     copy_into(schedule_context, build_context(data))
@@ -450,6 +479,7 @@ class AclnnAttentionWorkerCombineTestSpec:
             tokenDtype,
             needSchedule,
             kwargs["testcase_name"],
+            soc_version=kwargs.get("short_soc_version"),
         )
 
     @staticmethod
@@ -541,6 +571,7 @@ class AttentionWorkerCombineKernelTestSpec:
             token_dtype,
             need_schedule,
             name,
+            soc_version=kwargs.get("short_soc_version"),
         )
 
         case_data(name)["geir_context"] = schedule_context
@@ -548,7 +579,7 @@ class AttentionWorkerCombineKernelTestSpec:
 
     @staticmethod
     def geir_prepare_inputs(input_arrays, attributes, input_prefix):
-        """导出 CPU token/flags；由 GEIR runner 分配 GM 并回填两个指针。"""
+        """导出辅助数据，由 GEIR runner 分配 GM 并回填 context 指针。"""
         data = next(
             (
                 item
@@ -560,7 +591,13 @@ class AttentionWorkerCombineKernelTestSpec:
         if data is None:
             raise RuntimeError("GEIR context has no matching CPU token/flags")
         entries = []
-        for offset, payload in ((256, data["flags"]), (272, data["tokens"])):
+        for offset, payload in (
+            (256, data["flags"]),
+            (272, data["tokens"]),
+            (296, data["worker_mask"]),
+        ):
+            if payload is None:
+                continue
             path = f"{input_prefix}_aux_{offset}.bin"
             payload.tofile(path)
             entries.append(
@@ -625,6 +662,7 @@ class E2eAttentionWorkerCombineTestSpec:
             need_schedule,
             kwargs["testcase_name"],
             repeatable_schedule=True,
+            soc_version=kwargs.get("short_soc_version"),
         )
 
     @staticmethod

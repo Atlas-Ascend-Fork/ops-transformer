@@ -30,6 +30,9 @@ using namespace Mc2Tiling;
 
 namespace MC2Tiling {
 namespace {
+constexpr int64_t TOKEN_INFO_HEADER_ELEMENTS = 9;
+constexpr int64_t MAX_MICRO_BATCH_NUM = 3;
+constexpr uint32_t MAX_WORLD_SIZE = 1024U;
 constexpr uint32_t ATTR_GROUP_INDEX = 0U;
 constexpr uint32_t ATTR_WORLD_SIZE_INDEX = 1U;
 constexpr uint32_t ATTR_FFN_TOKEN_INFO_SHAPE_INDEX = 2U;
@@ -87,7 +90,7 @@ AttentionToFFNTilingConfig MakeTilingConfig(bool allowMxQuantMode)
     config.isMc2Context = true;
     config.allowMxQuantMode = allowMxQuantMode;
     config.allowMultiLayer = true;
-    config.maxWorldSize = 1024;
+    config.maxWorldSize = MAX_WORLD_SIZE;
     config.maxLayerNum = 43; // The maximum number of layers currently used in the entire network
     return config;
 }
@@ -199,8 +202,7 @@ ge::graphStatus CheckUrmaWinSlotCapacity(gert::TilingContext* context, const Att
     return ge::GRAPH_SUCCESS;
 }
 
-// The win hosts only the shared token info table and token data region (plus the ffn_to_attention
-// return data landing inside the data region).
+// Validate the compact regions accessed by the kernel; the allocator may reserve extra capacity.
 ge::graphStatus CheckUrmaWinLayout(gert::TilingContext* context, AttentionToFfnV2TilingData* tilingData,
                                    uint32_t tilingKeyQuantMode, uint32_t outDtype)
 {
@@ -218,16 +220,22 @@ ge::graphStatus CheckUrmaWinLayout(gert::TilingContext* context, AttentionToFfnV
     const auto& info = tilingData->attentionToFfnV2Info;
     const size_t expertNumPerToken =
         static_cast<size_t>(info.K) + (static_cast<size_t>(info.expertNum) - info.moeExpertNum);
+    const int64_t expectedInfoElements =
+        TOKEN_INFO_HEADER_ELEMENTS + static_cast<int64_t>(info.BS) * static_cast<int64_t>(expertNumPerToken);
+    auto infoShape = context->GetAttrs()->GetListInt(ATTR_FFN_TOKEN_INFO_SHAPE_INDEX);
+    OP_TILING_CHECK(infoShape->GetData()[2] != expectedInfoElements,
+                    OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
+                        context->GetNodeName(), "ffn_token_info_table_shape", std::to_string(infoShape->GetData()[2]),
+                        "dim 2 must equal 9 + BS * (K + sharedExpertNum) = " + std::to_string(expectedInfoElements)),
+                    return ge::GRAPH_FAILED);
     const size_t elemSize = (tilingKeyQuantMode == ATTN_FFN_TILINGKEY_NO_QUANT) ? sizeof(uint16_t) : sizeof(int8_t);
-    const size_t infoRegionSize = CeilAlignSize(
-        static_cast<size_t>(info.attentionWorkerNum) * info.microBatchNum * info.infoTableLastDimNum * sizeof(int32_t),
-        URMA_WIN_REGION_ALIGN);
-    const size_t dataRegionSize = CeilAlignSize(static_cast<size_t>(info.attentionWorkerNum) * info.microBatchNum *
-                                                    info.BS * expertNumPerToken * info.HS * elemSize,
-                                                URMA_WIN_REGION_ALIGN);
+    const size_t infoBytes = sizeof(int32_t) * info.attentionWorkerNum * info.microBatchNum * expectedInfoElements;
+    const size_t elementsPerWorker = static_cast<size_t>(info.microBatchNum) * info.BS * expertNumPerToken * info.HS;
+    const size_t dataBytes = elementsPerWorker * info.attentionWorkerNum * elemSize;
+    const size_t infoRegionSize = CeilAlignSize(infoBytes, URMA_WIN_REGION_ALIGN);
+    const size_t dataRegionSize = CeilAlignSize(dataBytes, URMA_WIN_REGION_ALIGN);
 
-    const size_t f2aReturnDataBytes =
-        static_cast<size_t>(info.microBatchNum) * info.BS * expertNumPerToken * info.HS * sizeof(uint16_t);
+    const size_t f2aReturnDataBytes = elementsPerWorker * sizeof(uint16_t);
     OP_TILING_CHECK(
         dataRegionSize < f2aReturnDataBytes,
         OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
@@ -246,13 +254,14 @@ ge::graphStatus CheckUrmaWinLayout(gert::TilingContext* context, AttentionToFfnV
     auto cclBufferSizePtr = attrs->GetAttrPointer<int64_t>(ATTR_CCL_BUFFER_SIZE_INDEX);
     OP_TILING_CHECK(cclBufferSizePtr == nullptr, OP_LOGE_WITH_INVALID_INPUT(context->GetNodeName(), "ccl_buffer_size"),
                     return ge::GRAPH_FAILED);
-    OP_TILING_CHECK(static_cast<uint64_t>(*cclBufferSizePtr) < static_cast<uint64_t>(requiredWinBytes),
-                    OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
-                        context->GetNodeName(), "ccl_buffer_size", std::to_string(*cclBufferSizePtr).c_str(),
-                        (std::string("should >= ") + std::to_string(requiredWinBytes) +
-                         " bytes (token info + token data area); use get_buffer_for_attention_to_ffn to compute it")
-                            .c_str()),
-                    return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(
+        *cclBufferSizePtr <= 0 || static_cast<uint64_t>(*cclBufferSizePtr) < static_cast<uint64_t>(requiredWinBytes),
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
+            context->GetNodeName(), "ccl_buffer_size", std::to_string(*cclBufferSizePtr).c_str(),
+            (std::string("should >= ") + std::to_string(requiredWinBytes) +
+             " bytes (token info + token data area); use get_buffer_for_attention_to_ffn to compute it")
+                .c_str()),
+        return ge::GRAPH_FAILED);
 
     tilingData->attentionToFfnV2Info.urmaWorkspaceOffset = 0U;
     return ge::GRAPH_SUCCESS;
@@ -288,13 +297,15 @@ ge::graphStatus CheckUrmaUbCapacity(gert::TilingContext* context, const Attentio
     const size_t expertIdsSliceElems = maxRowsPerAiv * static_cast<size_t>(info.K);
     const size_t expertIdsElems = (expertIdsSliceElems > maxTokensPerAiv) ? expertIdsSliceElems : maxTokensPerAiv;
     const size_t expertIdsBytes = CeilAlignSize(expertIdsElems * sizeof(int32_t), ubAlign);
-    const size_t statusBytes = ubAlign;
+    const size_t statusBytes = CeilAlignSize(TOKEN_INFO_HEADER_ELEMENTS * sizeof(int32_t), ubAlign);
     const size_t flagValueBytes = CeilAlignSize(maxTokensPerAiv * sizeof(int32_t), ubAlign);
     const size_t expertRankResolveBytes =
         CeilAlignSize(RANK_RESOLVE_STRIDE * static_cast<size_t>(info.expertNum) * sizeof(int32_t), ubAlign);
     const size_t tokenRankStashBytes = CeilAlignSize(maxTokensPerAiv * sizeof(int32_t), ubAlign);
     const size_t rankCountRowBytes = CeilAlignSize(static_cast<size_t>(info.worldSize) * sizeof(int32_t), ubAlign);
     const size_t rankInfoBytes = RANK_INFO_SEGMENT_NUM * rankCountRowBytes;
+    const size_t ffnWorkerFlagBytes =
+        CeilAlignSize(info.worldSize * sizeof(bool), ubAlign); // AIV 0 publishes one mask row.
     const size_t winBaseRankNum = (info.worldSize == 0U) ? 1U : static_cast<size_t>(info.worldSize);
     const size_t rankWinBaseBytes = CeilAlignSize(winBaseRankNum * sizeof(uint64_t), ubAlign);
 
@@ -334,10 +345,10 @@ ge::graphStatus CheckUrmaUbCapacity(gert::TilingContext* context, const Attentio
         }
     }
 
-    const uint64_t requiredUbBytes =
-        static_cast<uint64_t>(expertIdsBytes + statusBytes + flagValueBytes + expertRankResolveBytes +
-                              tokenRankStashBytes + BUCKET_BUFFER_SIZE + rankInfoBytes + rankWinBaseBytes + queueBytes +
-                              syncBytes + activeMaskBytes + URMA_HCOMM_INIT_SIZE + URMA_BATCH_BUFFER_SIZE);
+    const uint64_t requiredUbBytes = static_cast<uint64_t>(
+        expertIdsBytes + statusBytes + flagValueBytes + expertRankResolveBytes + tokenRankStashBytes +
+        BUCKET_BUFFER_SIZE + rankInfoBytes + ffnWorkerFlagBytes + rankWinBaseBytes + queueBytes + syncBytes +
+        activeMaskBytes + URMA_HCOMM_INIT_SIZE + URMA_BATCH_BUFFER_SIZE);
     auto ascendcPlatform = platform_ascendc::PlatformAscendC(context->GetPlatformInfo());
     uint64_t availableUbBytes = 0U;
     ascendcPlatform.GetCoreMemSize(platform_ascendc::CoreMemType::UB, availableUbBytes);
@@ -401,11 +412,13 @@ ge::graphStatus TilingNewQuantMode(gert::TilingContext* context, uint32_t quantM
                         nodeName, "ffn_token_data_shape", "index 3 is inconsistent with K + sharedExpertNum",
                         "Element 3 of ffn_token_data_shape must be equal to K + sharedExpertNum"),
                     return ge::GRAPH_FAILED);
-    OP_TILING_CHECK(static_cast<int64_t>(ffnInfoShape[2]) != 2 + static_cast<int64_t>(info.BS) * kAndShared,
-                    OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
-                        nodeName, "ffn_token_info_table_shape", std::to_string(ffnInfoShape[2]).c_str(),
-                        "Element 2 of ffn_token_info_table_shape must be equal to 2 + BS * (K + sharedExpertNum)"),
-                    return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(
+        static_cast<int64_t>(ffnInfoShape[2]) !=
+            TOKEN_INFO_HEADER_ELEMENTS + static_cast<int64_t>(info.BS) * kAndShared,
+        OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(nodeName, "ffn_token_info_table_shape", std::to_string(ffnInfoShape[2]),
+                                              "dim 2 must equal 9 + BS * (K + sharedExpertNum) = " +
+                                                  std::to_string(TOKEN_INFO_HEADER_ELEMENTS + info.BS * kAndShared)),
+        return ge::GRAPH_FAILED);
 
     uint32_t tilingKeyQuantMode = quantMode;
     uint32_t outDtype = ATTN_FFN_TILINGKEY_OUT_INT8;
@@ -453,6 +466,15 @@ ge::graphStatus AttentionToFfnV2TilingFunc(gert::TilingContext* context)
                     OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(context->GetNodeName(), "quant_mode and scales",
                                                              "The quant mode and scales combination is invalid"),
                     return ge::GRAPH_FAILED);
+    const auto* dataShape = attrs->GetListInt(ATTR_FFN_TOKEN_DATA_SHAPE_INDEX);
+    if (dataShape != nullptr && dataShape->GetSize() > 1U) {
+        const int64_t microBatchNum = dataShape->GetData()[1];
+        OP_TILING_CHECK(
+            microBatchNum < 1 || microBatchNum > MAX_MICRO_BATCH_NUM,
+            OP_LOGE_FOR_INVALID_VALUE(context->GetNodeName(), "micro_batch_num", std::to_string(microBatchNum),
+                                      "[1, " + std::to_string(MAX_MICRO_BATCH_NUM) + "]"),
+            return ge::GRAPH_FAILED);
+    }
     // Legacy path: quantMode 0 (FP16/BF16) and 2 (PERTOKEN+INT8) use v1 tiling
     bool useNewTiling = IsMxQuantMode(quantMode);
     if (useNewTiling) {
@@ -476,10 +498,7 @@ ge::graphStatus AttentionToFfnV2TilingFunc(gert::TilingContext* context)
                     return ge::GRAPH_FAILED);
     OP_TILING_CHECK(
         CheckUrmaWinLayout(context, tilingData, info.quantMode, ATTN_FFN_TILINGKEY_OUT_INT8) != ge::GRAPH_SUCCESS,
-        REPORT_PREDEFINED_ERR_MSG(
-            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
-            (std::vector<const char*>{context->GetNodeName(), "failed to check URMA win layout"})),
-        return ge::GRAPH_FAILED);
+        OP_LOGD(context->GetNodeName(), "URMA window layout validation failed"), return ge::GRAPH_FAILED);
     OP_TILING_CHECK(
         CheckUrmaUbCapacity(context, tilingData, info.quantMode, ATTN_FFN_TILINGKEY_OUT_INT8) != ge::GRAPH_SUCCESS,
         REPORT_PREDEFINED_ERR_MSG(

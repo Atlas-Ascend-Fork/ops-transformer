@@ -141,13 +141,23 @@ std::vector<OpAttr> BuildAttrs(bool invalidBs = false, int64_t microBatchNum = 1
     };
 }
 
-std::vector<OpAttr> BuildAlignmentBoundaryAttrs(int64_t cclBufferSize)
+std::vector<TensorDescription> BuildInputsWithH(bool rankTableMode, int64_t h)
+{
+    auto inputs = BuildInputs(rankTableMode);
+    inputs[1] = TensorDescription{{{1584, h}, {1584, h}}, ge::DT_FLOAT16, ge::FORMAT_ND};
+    return inputs;
+}
+
+std::vector<OpAttr> BuildAlignmentBoundaryAttrs(int64_t cclBufferSize, int64_t worldSize = 28,
+                                                int64_t microBatchNum = 1, int64_t bs = 9)
 {
     return {
         {"group", Ops::Transformer::AnyValue::CreateFrom<std::string>("group")},
-        {"world_size", Ops::Transformer::AnyValue::CreateFrom<int64_t>(16)},
-        {"token_info_table_shape", Ops::Transformer::AnyValue::CreateFrom<std::vector<int64_t>>({1, 9, 15})},
-        {"token_data_shape", Ops::Transformer::AnyValue::CreateFrom<std::vector<int64_t>>({1, 9, 15, 7764})},
+        {"world_size", Ops::Transformer::AnyValue::CreateFrom<int64_t>(worldSize)},
+        {"token_info_table_shape",
+         Ops::Transformer::AnyValue::CreateFrom<std::vector<int64_t>>({microBatchNum, bs, 15})},
+        {"token_data_shape",
+         Ops::Transformer::AnyValue::CreateFrom<std::vector<int64_t>>({microBatchNum, bs, 15, 7764})},
         {"ccl_buffer_size", Ops::Transformer::AnyValue::CreateFrom<int64_t>(cclBufferSize)},
     };
 }
@@ -201,6 +211,46 @@ TEST_F(FFNToAttentionV2Arch35TilingTest, NoRankTable)
     ExecuteTilingCase(BuildInputs(false), BuildAttrs(), ge::GRAPH_SUCCESS, GET_TPL_TILING_KEY(false, TILINGKEY_TPL_A5));
 }
 
+TEST_F(FFNToAttentionV2Arch35TilingTest, AttentionRankCountComesFromRankTable)
+{
+    TilingInfo tilingInfo;
+    ASSERT_TRUE(RunTilingCase(BuildInputs(true), BuildAttrs(), tilingInfo));
+    FFNToAttentionV2TilingData tilingData{};
+    ASSERT_EQ(tilingInfo.tilingDataSize, sizeof(tilingData));
+    std::memcpy(&tilingData, tilingInfo.tilingData.get(), sizeof(tilingData));
+    EXPECT_EQ(tilingData.ffnToAttentionV2Info.A, 11U);
+    EXPECT_EQ(tilingData.ffnToAttentionV2Info.worldSize, 16U);
+}
+
+TEST_F(FFNToAttentionV2Arch35TilingTest, RejectsInvalidRankTableLength)
+{
+    for (int64_t length : {0LL, 16LL, 4294967297LL}) {
+        auto inputs = BuildInputs(false);
+        inputs.emplace_back(gert::StorageShape{{length}, {length}}, ge::DT_INT32, ge::FORMAT_ND);
+        ExecuteTilingCase(inputs, BuildAttrs(), ge::GRAPH_FAILED);
+    }
+}
+
+TEST_F(FFNToAttentionV2Arch35TilingTest, AcceptsEmptyInputWithMultipleMicroBatches)
+{
+    for (bool rankTableMode : {false, true}) {
+        auto inputs = BuildInputs(rankTableMode);
+        inputs[1] = TensorDescription{{{0, 7168}, {0, 7168}}, ge::DT_FLOAT16, ge::FORMAT_ND};
+        for (size_t index = 2; index <= 5; ++index) {
+            inputs[index] = TensorDescription{{{0}, {0}}, ge::DT_INT32, ge::FORMAT_ND};
+        }
+        TilingInfo tilingInfo;
+        ASSERT_TRUE(RunTilingCase(inputs, BuildAttrs(false, 3, MULTI_MICRO_BATCH_CCL_BUFFER_SIZE), tilingInfo));
+        FFNToAttentionV2TilingData tilingData{};
+        ASSERT_EQ(tilingInfo.tilingDataSize, sizeof(tilingData));
+        std::memcpy(&tilingData, tilingInfo.tilingData.get(), sizeof(tilingData));
+        EXPECT_EQ(tilingData.ffnToAttentionV2Info.maxTokenNum, 0U);
+        EXPECT_EQ(tilingData.ffnToAttentionV2Info.microBatchNum, 3U);
+        EXPECT_GT(tilingData.ffnToAttentionV2Info.payloadRequiredSlotBytes,
+                  tilingData.ffnToAttentionV2Info.payloadFlagOffset);
+    }
+}
+
 TEST_F(FFNToAttentionV2Arch35TilingTest, RankTable)
 {
     // attnRankTable dim0 (11) is the exact attention worker count.
@@ -214,13 +264,14 @@ TEST_F(FFNToAttentionV2Arch35TilingTest, RankTableWithLandingZoneOnlyBuffer)
                       GET_TPL_TILING_KEY(true, TILINGKEY_TPL_A5));
 }
 
-TEST_F(FFNToAttentionV2Arch35TilingTest, WorkspaceScratchDoesNotOverlapLibApiWorkspace)
+TEST_F(FFNToAttentionV2Arch35TilingTest, PayloadDoesNotUseCommunicationWindow)
 {
-    // With 144 token slots, HS=7278 makes the aligned flag and return-data areas exactly 2MB.
-    constexpr int64_t WINDOW_BOUNDARY_HS = 7278;
+    // With 144 token slots, H=7280 makes the completion and return-data areas exactly 2 MiB.
+    constexpr int64_t WINDOW_BOUNDARY_H = 7280;
+    constexpr int64_t WINDOW_BOUNDARY_BYTES = MIN_CCL_BUFFER_SIZE + 16 * sizeof(bool);
     TilingInfo tilingInfo;
-    ASSERT_TRUE(
-        RunTilingCase(BuildInputs(false), BuildAttrsWithHs(WINDOW_BOUNDARY_HS, MIN_CCL_BUFFER_SIZE), tilingInfo));
+    ASSERT_TRUE(RunTilingCase(BuildInputsWithH(false, WINDOW_BOUNDARY_H),
+                              BuildAttrsWithHs(WINDOW_BOUNDARY_H, WINDOW_BOUNDARY_BYTES), tilingInfo));
     ASSERT_EQ(tilingInfo.tilingDataSize, sizeof(FFNToAttentionV2TilingData));
     ASSERT_EQ(tilingInfo.workspaceSizes.size(), 1U);
 
@@ -228,14 +279,11 @@ TEST_F(FFNToAttentionV2Arch35TilingTest, WorkspaceScratchDoesNotOverlapLibApiWor
     std::memcpy(&tilingData, tilingInfo.tilingData.get(), sizeof(tilingData));
     const auto& info = tilingData.ffnToAttentionV2Info;
     ASSERT_EQ(info.aivNum, AIV_NUM);
-    const uint64_t flagWorkspaceSize = static_cast<uint64_t>(info.aivNum) * URMA_FLAG_SLOT_SIZE;
     const uint64_t rankTableStride = AlignUp(info.maxTokenNum * REMOTE_ADDRESS_ENTRY_SIZE, WORKSPACE_ALIGN);
     const uint64_t countRowStride = AlignUp(static_cast<uint64_t>(info.worldSize) * sizeof(int32_t), WORKSPACE_ALIGN);
-    const uint64_t expectedFlagWorkspaceBytes = AlignUp(flagWorkspaceSize, WORKSPACE_ALIGN);
-    const uint64_t expectedWorkspaceSize =
-        LIB_API_WORKSPACE_SIZE + expectedFlagWorkspaceBytes + RESERVED_WORKSPACE_SIZE;
+    const uint64_t expectedWorkspaceSize = LIB_API_WORKSPACE_SIZE + RESERVED_WORKSPACE_SIZE;
     EXPECT_EQ(static_cast<uint64_t>(tilingInfo.workspaceSizes[0]), expectedWorkspaceSize);
-    EXPECT_EQ(info.cclBufferSize, static_cast<uint64_t>(MIN_CCL_BUFFER_SIZE));
+    EXPECT_EQ(info.cclBufferSize, static_cast<uint64_t>(WINDOW_BOUNDARY_BYTES));
 
     // The payload layout fits the conservative capacity allocated by the Python buffer wrapper.
     const uint64_t tokenRowStride = AlignUp(info.HS * TOKEN_DTYPE_BYTES, TOKEN_ROW_ALIGN);
@@ -257,11 +305,12 @@ TEST_F(FFNToAttentionV2Arch35TilingTest, WorkspaceScratchDoesNotOverlapLibApiWor
     EXPECT_LE(info.payloadRequiredSlotBytes, allocatedSlotBytes);
 
     const uint64_t tokenSlotNum = static_cast<uint64_t>(info.microBatchNum) * info.BS * info.expertNumPerToken;
-    const uint64_t flagAreaBytes = AlignUp(tokenSlotNum * sizeof(int32_t), WORKSPACE_ALIGN);
-    const uint64_t returnDataBytes = AlignUp(tokenSlotNum * info.HS * TOKEN_DTYPE_BYTES, WORKSPACE_ALIGN);
-    const uint64_t requiredWindowSize = flagAreaBytes + returnDataBytes;
-    EXPECT_EQ(requiredWindowSize, static_cast<uint64_t>(MIN_CCL_BUFFER_SIZE));
-    EXPECT_LT(static_cast<uint64_t>(MIN_CCL_BUFFER_SIZE), requiredWindowSize + expectedFlagWorkspaceBytes);
+    constexpr uint64_t COMPLETION_CHANNELS = 8U;
+    const uint64_t workerMaskBytes = static_cast<uint64_t>(info.microBatchNum) * info.worldSize;
+    const uint64_t flagAreaBytes = AlignUp(workerMaskBytes * COMPLETION_CHANNELS * sizeof(int32_t), WORKSPACE_ALIGN);
+    const uint64_t returnDataBytes = AlignUp(tokenSlotNum * info.H * TOKEN_DTYPE_BYTES, WORKSPACE_ALIGN);
+    const uint64_t requiredWindowSize = AlignUp(workerMaskBytes, sizeof(int32_t)) + flagAreaBytes + returnDataBytes;
+    EXPECT_EQ(requiredWindowSize, static_cast<uint64_t>(WINDOW_BOUNDARY_BYTES));
 }
 
 class FFNToAttentionV2InvalidInputTest : public testing::TestWithParam<InvalidInput> {};
@@ -314,6 +363,20 @@ TEST_F(FFNToAttentionV2Arch35TilingTest, RejectsHsSmallerThanH)
     ExecuteTilingCase(BuildInputs(true), BuildAttrsWithHs(7167), ge::GRAPH_FAILED);
 }
 
+TEST_F(FFNToAttentionV2Arch35TilingTest, PreservesHAndPaddedHs)
+{
+    for (bool rankTableMode : {false, true}) {
+        TilingInfo tilingInfo;
+        ASSERT_TRUE(RunTilingCase(BuildInputs(rankTableMode), BuildAttrsWithHs(8320), tilingInfo));
+        FFNToAttentionV2TilingData tilingData{};
+        ASSERT_EQ(tilingInfo.tilingDataSize, sizeof(tilingData));
+        std::memcpy(&tilingData, tilingInfo.tilingData.get(), sizeof(tilingData));
+        const auto& info = tilingData.ffnToAttentionV2Info;
+        EXPECT_EQ(info.H, 7168U);
+        EXPECT_EQ(info.HS, 8320U);
+    }
+}
+
 TEST_F(FFNToAttentionV2Arch35TilingTest, PayloadRowsUseHsStrideForMultiSge)
 {
     constexpr int64_t TEST_HS = 7296;
@@ -327,25 +390,54 @@ TEST_F(FFNToAttentionV2Arch35TilingTest, PayloadRowsUseHsStrideForMultiSge)
     EXPECT_LT(info.H, info.HS);
     EXPECT_EQ(info.payloadTokenRowStride, AlignUp(static_cast<uint64_t>(TEST_HS) * TOKEN_DTYPE_BYTES, TOKEN_ROW_ALIGN));
     EXPECT_EQ(info.payloadAddressTableOffset, AlignUp(info.maxTokenNum * info.payloadTokenRowStride, WORKSPACE_ALIGN));
+    EXPECT_GT(info.payloadTokenRowStride, static_cast<uint64_t>(info.H) * TOKEN_DTYPE_BYTES);
+    EXPECT_GE(info.payloadTokenRowStride, static_cast<uint64_t>(info.HS) * TOKEN_DTYPE_BYTES);
 }
 
-TEST_F(FFNToAttentionV2Arch35TilingTest, RejectsBufferWithoutTokenInfoAlignmentSpace)
+TEST_F(FFNToAttentionV2Arch35TilingTest, AcceptsLocalWindowSmallerThanAttentionWindow)
 {
-    // Landing zone = AlignUp(135 * 4B, 512) + AlignUp(135 * 7764 * 2B, 512) = 1024 + 2096640 =
-    // 2097664 bytes (2MB + 512B): without the 512B flag-area alignment the raw area (2096820
-    // bytes) would fit in 2MB, so the alignment alone decides between the 2MB and 4MB buffers.
-    ExecuteTilingCase(BuildInputs(false), BuildAlignmentBoundaryAttrs(MIN_CCL_BUFFER_SIZE), ge::GRAPH_FAILED);
+    ExecuteTilingCase(BuildInputsWithH(false, 7764), BuildAlignmentBoundaryAttrs(MIN_CCL_BUFFER_SIZE),
+                      ge::GRAPH_SUCCESS, GET_TPL_TILING_KEY(false, TILINGKEY_TPL_A5));
 }
 
-TEST_F(FFNToAttentionV2Arch35TilingTest, AcceptsBufferWithTokenInfoAlignmentSpace)
+TEST_F(FFNToAttentionV2Arch35TilingTest, AcceptsBufferWithCompletionAlignmentSpace)
 {
-    ExecuteTilingCase(BuildInputs(false), BuildAlignmentBoundaryAttrs(4LL * MB_SIZE), ge::GRAPH_SUCCESS,
+    ExecuteTilingCase(BuildInputsWithH(false, 7764), BuildAlignmentBoundaryAttrs(4LL * MB_SIZE), ge::GRAPH_SUCCESS,
                       GET_TPL_TILING_KEY(false, TILINGKEY_TPL_A5));
 }
 
-TEST_F(FFNToAttentionV2Arch35TilingTest, RejectsRankTableBufferBelowLandingZone)
+TEST_F(FFNToAttentionV2Arch35TilingTest, RequiresPositiveLocalWindowSize)
 {
-    ExecuteTilingCase(BuildInputs(true), BuildAlignmentBoundaryAttrs(MIN_CCL_BUFFER_SIZE), ge::GRAPH_FAILED);
+    // One byte tests the positive attribute boundary; the caller sizes the actual FFN receive window.
+    ExecuteTilingCase(BuildInputsWithH(false, 7764), BuildAlignmentBoundaryAttrs(0, 16), ge::GRAPH_FAILED);
+    ExecuteTilingCase(BuildInputsWithH(false, 7764), BuildAlignmentBoundaryAttrs(1, 16), ge::GRAPH_SUCCESS,
+                      GET_TPL_TILING_KEY(false, TILINGKEY_TPL_A5));
+}
+
+TEST_F(FFNToAttentionV2Arch35TilingTest, AcceptsLocalWindowWithShortRankTable)
+{
+    ExecuteTilingCase(BuildInputsWithH(true, 7764), BuildAlignmentBoundaryAttrs(MIN_CCL_BUFFER_SIZE, 17),
+                      ge::GRAPH_SUCCESS, GET_TPL_TILING_KEY(true, TILINGKEY_TPL_A5));
+}
+
+TEST_F(FFNToAttentionV2Arch35TilingTest, AcceptsLocalWindowsForMultipleMicroBatches)
+{
+    ExecuteTilingCase(BuildInputsWithH(false, 7764), BuildAlignmentBoundaryAttrs(MIN_CCL_BUFFER_SIZE, 16, 3, 3),
+                      ge::GRAPH_SUCCESS, GET_TPL_TILING_KEY(false, TILINGKEY_TPL_A5));
+    ExecuteTilingCase(BuildInputsWithH(false, 7764), BuildAlignmentBoundaryAttrs(4LL * MB_SIZE, 16, 3, 3),
+                      ge::GRAPH_SUCCESS, GET_TPL_TILING_KEY(false, TILINGKEY_TPL_A5));
+}
+
+TEST_F(FFNToAttentionV2Arch35TilingTest, AcceptsLocalWindowForLargeWorld)
+{
+    ExecuteTilingCase(BuildInputsWithH(false, 7764), BuildAlignmentBoundaryAttrs(MIN_CCL_BUFFER_SIZE, 256),
+                      ge::GRAPH_SUCCESS, GET_TPL_TILING_KEY(false, TILINGKEY_TPL_A5));
+}
+
+TEST_F(FFNToAttentionV2Arch35TilingTest, AcceptsLocalWindowSmallerThanAttentionWindowWithRankTable)
+{
+    ExecuteTilingCase(BuildInputsWithH(true, 7764), BuildAlignmentBoundaryAttrs(MIN_CCL_BUFFER_SIZE), ge::GRAPH_SUCCESS,
+                      GET_TPL_TILING_KEY(true, TILINGKEY_TPL_A5));
 }
 
 } // namespace

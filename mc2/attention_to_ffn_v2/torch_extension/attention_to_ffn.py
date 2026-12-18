@@ -8,6 +8,7 @@
 # See LICENSE in the root of the software repository for the full text of the License.
 # -----------------------------------------------------------------------------------------------------------
 import numbers
+from pathlib import Path
 from typing import Optional, List
 
 import torch
@@ -26,6 +27,29 @@ class _AttentionToFfnOpBuilder(OpBuilder):
 
     def sources(self):
         return ["csrc/mc2/attention_to_ffn.cpp"]
+
+    def include_paths(self):
+        paths = super().include_paths()
+        candidates = []
+        for vendor_path in map(Path, self._custom_opp_paths()):
+            candidates.append(
+                vendor_path
+                / "op_impl/ai_core/tbe"
+                / f"{vendor_path.name}_impl/ascendc/common"
+            )
+        candidates.append(
+            Path(self.cann_path)
+            / "opp/built-in/op_impl/ai_core/tbe/impl/ops_transformer/ascendc/common"
+        )
+        candidates.extend(
+            parent / "common/include/op_kernel"
+            for parent in Path(__file__).resolve().parents
+        )
+        return paths + [
+            str(path)
+            for path in candidates
+            if (path / "attention_ffn_schedule.h").is_file()
+        ]
 
     def schema(self) -> str:
         return (
@@ -200,10 +224,9 @@ def _validate_buffer_types(
 
 
 _PAYLOAD_ALIGN = 512  # payload slot stride alignment (matches kernel WIN_ALIGN)
-_ENTRY_ALIGN = 32  # packed-row/flag entry alignment (matches kernel UB_ALIGN)
-_LAYER_FLAG_BYTES = (
-    8  # layer flag block (kernel TOKEN_INFO_TABLE_COPY_BLOCK_CNT * int32)
-)
+_STAGING_ENTRY_ALIGN = 32  # staging/flag entry alignment (matches kernel UB_ALIGN)
+_LAYER_READY_COUNT = 8
+_LAYER_FLAG_BYTES = (_LAYER_READY_COUNT + 1) * 4  # 8 ready slots followed by layerId
 _NO_QUANT_MODE = 0
 _BYTES_PER_FP16 = 2
 _BYTES_PER_INT32 = 4
@@ -219,20 +242,20 @@ def _align_up(value: int, align: int) -> int:
 
 
 def _calc_payload_slot_stride(
-    ffn_token_data_shape: List[int], quant_mode: int, world_size: int
+    ffn_token_data_shape: List[int], quant_mode: int, ffn_worker_num: int
 ) -> int:
-    """Per-slot bytes of the persistent payload region: [packed rows | per-rank flag spans | layer flag].
+    """Per-slot bytes: [staging region | per-FFN flag tables | layer flag].
 
-    Mirrors the kernel's slot layout in op_kernel/attention_to_ffn_urma.h (run-coalesced relay):
-    token rows are packed in tokenOffset order at exactly one remote-slot stride each (HS *
-    bytesPerElem; tiling enforces HS * elemSize >= the kernel's commuBytes and the slot stride
-    must stay 32B aligned for the packed MTE3 writes), the send-pair count is bounded by
-    BS * (K + shared), and the flag area holds ONE full-span copy PER DESTINATION RANK (each
-    span carries localExpId at its own tokenOffsets and a sentinel elsewhere, mirrored remotely
-    by a single contiguous WQE). The kernel asserts the context payloadSlotStride covers its
-    needs and fails loudly otherwise.
+    Mirrors the kernel's slot layout in op_kernel/attention_to_ffn_urma.h but bounds the
+    per-token payload by HS * bytesPerElem (tiling enforces HS * elemSize >= the kernel's
+    commuBytes) and the send-pair count by BS * (K + shared); the kernel asserts the context
+    payloadSlotStride covers its needs and fails loudly otherwise.
     """
     micro_batch_num, bs, k_plus_shared, hs = ffn_token_data_shape[1:]
+    torch._check(
+        ffn_worker_num > 0,
+        lambda: f"ffn_worker_num should be positive, but got {ffn_worker_num}, {ops_error(ErrCode.VALUE)}.",
+    )
     torch._check(
         micro_batch_num > 0 and bs > 0 and k_plus_shared > 0 and hs > 0,
         lambda: (
@@ -243,44 +266,36 @@ def _calc_payload_slot_stride(
     bytes_per_elem = (
         _BYTES_PER_FP16 if quant_mode == _NO_QUANT_MODE else _BYTES_PER_QUANT_ELEM
     )
-    slot_bytes = hs * bytes_per_elem
-    torch._check(
-        slot_bytes % _ENTRY_ALIGN == 0,
-        lambda: (
-            f"ffn_token_data_shape HS * bytesPerElem = {slot_bytes} must be 32-byte aligned for the packed "
-            f"single-source relay, but got hs={hs}, bytes_per_elem={bytes_per_elem}, {ops_error(ErrCode.VALUE)}."
-        ),
-    )
+    staging_stride = _align_up(hs * bytes_per_elem, _STAGING_ENTRY_ALIGN)
     max_send_pairs = bs * k_plus_shared
-    packed_region = _align_up(max_send_pairs * slot_bytes, _PAYLOAD_ALIGN)
-    flag_region = world_size * _align_up(
-        max_send_pairs * _BYTES_PER_INT32, _ENTRY_ALIGN
+    staging_region = _align_up(max_send_pairs * staging_stride, _PAYLOAD_ALIGN)
+    flag_region = (
+        _align_up(max_send_pairs * _BYTES_PER_INT32, _STAGING_ENTRY_ALIGN)
+        * ffn_worker_num
     )
-    return _align_up(packed_region + flag_region + _LAYER_FLAG_BYTES, _PAYLOAD_ALIGN)
+    return _align_up(staging_region + flag_region + _LAYER_FLAG_BYTES, _PAYLOAD_ALIGN)
 
 
 class AttentionToFfnBuffer:
     """Communication buffer for attention_to_ffn, wraps CommContextManager.
 
     Uses the HCCL Channel backend (HcclCommMemReg + HcclChannelGetRemoteMems)
-    to allocate and exchange window memory, compatible with Ascend 950.
+    to register and exchange caller-owned window memory, compatible with Ascend 950.
 
-    When ``window_addr`` and ``window_size`` are provided, the user memory at
-    ``window_addr`` (``window_size`` bytes, the attention-side window on this
-    card) is used as the local communication window instead of an internally
-    allocated buffer: it is zeroed once, registered into the HCCL
-    communication domain, and never freed by this class. The caller owns the
-    memory and must keep it alive while the buffer is in use. The FFN-side CCL
-    buffer size is always computed internally from the FFN-side token shapes
-    and exposed as ``ccl_buffer_size`` (the size of the remote FFN windows the
-    attention_to_ffn op writes to).
+    ``window_addr`` and ``window_size`` describe the externally allocated local
+    Attention window. It is zeroed once and registered into the HCCL communication
+    domain, but never allocated or freed by this class. The caller must keep it
+    alive while the buffer is in use. ``ccl_buffer_size`` is calculated internally
+    from the FFN-side shapes, as in the upstream wrapper. It describes the required
+    remote FFN capacity, not the local Attention size or a measured peer capacity.
+    On the channel backend, omitting both arguments lets the manager allocate
+    and register a local Attention window.
 
     The buffer also owns a persistent payload region (``payload_slot_stride`` bytes per
     slot, ``payload_slot_num`` slots, manager-allocated and slotted by microBatchId): the
-    kernel packs the token rows in tokenOffset order into this region and the relay WQEs read
-    the packed rows and flags asynchronously after the kernel returns, so these regions must
-    live in buffer-owned memory instead of the per-call workspace. Different microbatches use
-    different slots, so consecutive
+    kernel's relay WQEs read the staged token rows and flags asynchronously after the
+    kernel returns, so these regions must live in buffer-owned memory instead of the
+    per-call workspace. Different microbatches use different slots, so consecutive
     launches overlap without any drain; a slot is reused only a full pipeline round
     later, after the remote side consumed the old round. Call ``destroy()`` (or drop the
     last reference) to synchronize the device and release everything.
@@ -303,6 +318,29 @@ class AttentionToFfnBuffer:
             window_addr,
             window_size,
         )
+        torch._check(
+            len(ffn_token_data_shape) == 5
+            and 2 <= world_size <= 1024
+            and 0 < ffn_token_data_shape[0] < world_size
+            and 1 <= ffn_token_data_shape[1] <= 3,
+            lambda: "Invalid world_size, Attention worker count or micro-batch count",
+        )
+        torch._check(
+            (window_addr is None) == (window_size is None),
+            lambda: "window_addr and window_size must be provided together",
+        )
+        mask_bytes = ffn_token_data_shape[1] * world_size
+        header_bytes = _align_up(mask_bytes, _BYTES_PER_INT32) + _align_up(
+            mask_bytes * _LAYER_READY_COUNT * _BYTES_PER_INT32, _PAYLOAD_ALIGN
+        )
+        if window_addr is not None:
+            torch._check(
+                window_size >= header_bytes,
+                lambda: f"The window header requires {header_bytes} bytes",
+            )
+            self._validate_local_window(
+                window_addr, window_size, ffn_token_data_shape[1], world_size
+            )
         self.group = group
         self.rank_id = torch.distributed.get_rank(group)
         self.group_name = _get_hccl_comm_name(group, self.rank_id)
@@ -311,32 +349,12 @@ class AttentionToFfnBuffer:
         self.ffn_token_data_shape = list(ffn_token_data_shape)
         self.quant_mode = quant_mode
 
-        torch._check(
-            (window_addr is None) == (window_size is None),
-            lambda: (
-                f"window_addr and window_size must be provided together, but got "
-                f"window_addr={window_addr}, window_size={window_size}, {ops_error(ErrCode.VALUE)}."
-            ),
-        )
-        if window_addr is not None:
-            torch._check(
-                window_addr > 0,
-                lambda: (
-                    f"window_addr should be a positive device address, but got {window_addr}, "
-                    f"{ops_error(ErrCode.VALUE)}."
-                ),
+        # Derive the remote FFN capacity attribute from its dispatch layout.
+        extension = _attention_to_ffn_op_builder.load()
+        self.ffn_slot_bytes, self.ffn_data_offset, self.ccl_buffer_size = (
+            extension.get_attention_window_layout(
+                ffn_token_info_table_shape, ffn_token_data_shape, quant_mode
             )
-            torch._check(
-                window_size > 0,
-                lambda: (
-                    f"window_size should be greater than 0, but got {window_size}, "
-                    f"{ops_error(ErrCode.VALUE)}."
-                ),
-            )
-
-        # FFN-side CCL buffer size, computed internally from the FFN-side token
-        self.ccl_buffer_size = _get_attention_to_ffn_ccl_buffer_size(
-            ffn_token_info_table_shape, ffn_token_data_shape, quant_mode
         )
         if quant_mode != _NO_QUANT_MODE:
             torch._check(
@@ -348,10 +366,13 @@ class AttentionToFfnBuffer:
                     f"{ops_error(ErrCode.VALUE)}."
                 ),
             )
-        # Local attention-side window: user-provided memory
         self.window_addr = window_addr
         self.window_size = (
-            window_size if window_size is not None else self.ccl_buffer_size
+            window_size
+            if window_size is not None
+            else extension.get_attention_to_ffn_ccl_buffer_size(
+                ffn_token_info_table_shape, ffn_token_data_shape, quant_mode, world_size
+            )
         )
 
         # Persistent payload region (WQE-source regions, microBatchId slotted, allocated by the
@@ -362,7 +383,7 @@ class AttentionToFfnBuffer:
         # only a full pipeline round later, after the remote side consumed the old round.
         self.payload_slot_num = ffn_token_data_shape[1]
         self.payload_slot_stride = _calc_payload_slot_stride(
-            ffn_token_data_shape, quant_mode, self.ep_world_size
+            ffn_token_data_shape, quant_mode, world_size - ffn_token_data_shape[0]
         )
         torch._check(
             self.payload_slot_stride <= _INT64_MAX // self.payload_slot_num,
@@ -387,6 +408,95 @@ class AttentionToFfnBuffer:
         )
         self.context = self._ctx_manager.create_context()
         self._device = self.context.device
+        if window_addr is None:
+            try:
+                self.window_addr = self.get_window_addr()
+                self.window_size = self._ctx_manager.ccl_buffer_size
+                torch._check(
+                    self.window_size >= header_bytes,
+                    lambda: f"The window header requires {header_bytes} bytes",
+                )
+                self._validate_local_window(
+                    self.window_addr,
+                    self.window_size,
+                    ffn_token_data_shape[1],
+                    world_size,
+                )
+            except Exception:
+                self.destroy()
+                raise
+
+    @staticmethod
+    def _validate_local_window(window_addr, window_size, micro_batch_num, world_size):
+        torch._check(
+            window_addr > 0 and window_addr % _BYTES_PER_INT32 == 0,
+            lambda: "window_addr must be a positive, 4-byte-aligned device address",
+        )
+        torch._check(
+            0 < window_size <= _INT64_MAX - window_addr,
+            lambda: "window_size must be positive and window_addr + window_size must fit int64",
+        )
+        torch._check(
+            micro_batch_num * world_size <= window_size,
+            lambda: "The local Attention window is too small for the A2F worker mask",
+        )
+
+    def create_schedule_context(
+        self,
+        hidden_size: int,
+        expert_num: int,
+        *,
+        first_micro_batch_id: int = 0,
+        need_schedule: bool = True,
+        schedule_mode: int = 1,
+        window_addr: Optional[int] = None,
+        window_size: Optional[int] = None,
+    ) -> torch.Tensor:
+        """Create a persistent int8[1024] context in the A2F extension.
+
+        schedule_mode=1 creates an AttentionWorkerCombine context; schedule_mode=0
+        creates an FfnWorkerBatching context. Pass the F2A return hidden size and
+        total expert count, including shared experts. For Combine, need_schedule
+        must match the invocation. By default use this buffer's local window;
+        provide both window arguments to bind a separate external receive window.
+        Keep this buffer, the receive window and the returned tensor alive while
+        the receiver uses the context. Reuse the tensor to retain scheduling state.
+        """
+        if self.context is None:
+            raise RuntimeError(
+                "Cannot create a schedule context from a destroyed buffer"
+            )
+        torch._check(
+            schedule_mode in (0, 1),
+            lambda: "schedule_mode must be 0 (FFN) or 1 (Attention)",
+        )
+        torch._check(
+            (window_addr is None) == (window_size is None),
+            lambda: "window_addr and window_size must be provided together",
+        )
+        if window_addr is None:
+            window_addr, window_size = self.get_window_addr(), self.window_size
+        else:
+            self._validate_local_window(
+                window_addr,
+                window_size,
+                self.ffn_token_data_shape[1],
+                self.ep_world_size,
+            )
+        extension = _attention_to_ffn_op_builder.load()
+        return extension.create_schedule_context(
+            self.context,
+            window_addr,
+            window_size,
+            self.ep_world_size,
+            self.ffn_token_data_shape,
+            self.quant_mode,
+            hidden_size,
+            expert_num,
+            first_micro_batch_id,
+            need_schedule,
+            schedule_mode,
+        )
 
     def destroy(self):
         """Release the buffer and every retained resource.
@@ -431,10 +541,8 @@ def get_buffer_for_attention_to_ffn(
 ) -> AttentionToFfnBuffer:
     """Create a communication buffer for attention_to_ffn.
 
-    This is a thin factory around ``AttentionToFfnBuffer`` that computes the
-    required FFN-side CCL buffer size internally, creates the communication
-    context, and returns a buffer object holding all the information
-    ``attention_to_ffn`` needs.
+    On the channel backend the buffer registers a caller-provided or internally
+    allocated window. The FFN-side capacity attribute is computed from shapes.
 
     Args:
         group (ProcessGroup): HCCL process group.
@@ -451,19 +559,11 @@ def get_buffer_for_attention_to_ffn(
             registered into the HCCL communication domain and never freed by
             the framework; the caller must keep it alive while the buffer is
             in use. Only supported on the channel backend (Ascend950).
-            Default None, meaning the framework allocates the window
-            internally.
-        window_size (int, optional): Size in bytes of the memory at
-            ``window_addr``, i.e. the attention-side memory size. It must be
-            no smaller than the attention-side window size required to receive
-            the ffn_to_attention token data (computed from
-            [microBatchNum, BS, expertNumPerToken] and
-            [microBatchNum, BS, expertNumPerToken, HS], 2MB aligned). The
-            FFN-side memory size is computed internally from
-            ``ffn_token_info_table_shape``/``ffn_token_data_shape`` and
-            ``quant_mode`` and exposed as ``ccl_buffer_size`` of the returned
-            buffer. Default None, meaning the framework allocates the window
-            internally.
+            Omit both window arguments to allocate and register the window internally.
+        window_size (int, optional): Actual local Attention window capacity in bytes.
+            It must cover the worker mask, completion flags and F2A return data.
+            ``create_schedule_context`` validates the full layout using the actual
+            return hidden size; call it before launching communication or Combine.
 
     Returns:
         AttentionToFfnBuffer: Buffer holding the communication context,
@@ -527,15 +627,13 @@ def attention_to_ffn(
         active_mask (Tensor, optional): Token activation mask,
             shape (1, BS), dtype bool.
 
-    Returns:
-        None. Data is sent to peer ranks via the HCCL window; no host-visible output.
-
     Note:
+        The local window starts with one bool per rank and micro-batch. Entry r
+        is 1 when this call sends token data to rank r and 0 otherwise.
         The send is asynchronous: the kernel may return while the communication engine is
-        still reading the buffer's persistent payload region (the packed token rows and
-        flags). The input ``x`` itself is fully consumed by the in-kernel pack pass, so the
-        usual stream-ordering rules apply: keep the input tensors alive until the kernel
-        completes, and keep the buffer alive (see ``destroy()``) until the sends complete.
+        still reading ``x`` (non-quant direct send reads the x GM rows through the relay
+        WQEs). The caller is responsible for keeping the input tensors alive until the
+        sends complete, e.g. by holding the references or synchronizing the device.
     """
     torch._check(
         buffer.context is not None,

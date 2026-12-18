@@ -307,6 +307,9 @@ _HBM_ALLOCS = []
 _HBM_VIEWS = {}  # actual suballocation address -> payload size, for replay validation
 _ACL_LIB = None
 _MASK_VALUE = 1000000
+# FfnDataDescV2 flag 区字数（仅 950 RECV 链路）：每字 0/1，行和达 8 即该 session 就绪；
+# 同步等待累加和 A*8，异步等待累加和 8。
+_FLAG_WORD_NUM = 8
 # ScheduleContext ABI v1, defined by common/include/op_kernel/attention_ffn_schedule.h.
 _SCHEDULE_CONTEXT_BYTES = 1024
 _CONTEXT_ARCHIVE_VERSION = 1
@@ -953,13 +956,16 @@ def _build_token_data_bytes(token_data, token_scales, tokenDtype, A, M, BS, K, H
 
 
 def _build_token_info_buf(expert_ids, A, M, BS, K):
-    F = 2 + BS * K
+    # FfnDataDescV2（仅 950 RECV 链路）：[flags[8](每字 0/1), layer_id, expert_ids[BS*K]]
+    F = _FLAG_WORD_NUM + 1 + BS * K
     token_info = np.zeros((A, M, F), dtype=np.int32)
     for a in range(A):
         for m in range(M):
-            token_info[a, m, 0] = 1
-            token_info[a, m, 1] = 0
-            token_info[a, m, 2 : 2 + BS * K] = expert_ids[a, m].flatten()
+            token_info[a, m, :_FLAG_WORD_NUM] = 1
+            token_info[a, m, _FLAG_WORD_NUM] = 0
+            token_info[a, m, _FLAG_WORD_NUM + 1 : _FLAG_WORD_NUM + 1 + BS * K] = (
+                expert_ids[a, m].flatten()
+            )
     return token_info
 
 
@@ -1156,9 +1162,11 @@ class AclnnFfnWorkerBatchingTestSpec:
                 per_layer = expertNum // layerNum
                 valid = (expert_ids >= 0) & (expert_ids < _MASK_VALUE)
                 expert_ids[valid] %= per_layer
-                token_info[:, :, 2:] = expert_ids.reshape(A, M, BS * K)
+                token_info[:, :, _FLAG_WORD_NUM + 1 :] = expert_ids.reshape(
+                    A, M, BS * K
+                )
                 layer_ids[:] = (np.arange(A, dtype=np.int32)[::-1] % layerNum)[:, None]
-                token_info[:, :, 1] = layer_ids
+                token_info[:, :, _FLAG_WORD_NUM] = layer_ids
             if syncFlag and "layer_boundary" in testcase_name:
                 value = (
                     -1
@@ -1170,7 +1178,7 @@ class AclnnFfnWorkerBatchingTestSpec:
                     )
                 )
                 layer_ids[:] = value
-                token_info[:, :, 1] = layer_ids
+                token_info[:, :, _FLAG_WORD_NUM] = layer_ids
             data["layer_ids"] = layer_ids
             # 独立构造“已发布描述符”的集合，不把未就绪行的 expert_ids 预先 mask。
             # 这样错误读取未就绪行的 kernel 会产生额外 token，能够被 golden 检出。
@@ -1183,9 +1191,26 @@ class AclnnFfnWorkerBatchingTestSpec:
                     ready[-1, -1] = True
                 elif "sync_masked" in testcase_name:
                     ready[1:, :] = False
-                    token_info[0, :, 2:] = _MASK_VALUE
+                    token_info[0, :, _FLAG_WORD_NUM + 1 :] = _MASK_VALUE
                     expert_ids[0, :, :, :] = _MASK_VALUE
-            token_info[:, :, 0] = ready.astype(np.int32)
+            token_info[:, :, :_FLAG_WORD_NUM] = ready[..., None].astype(np.int32)
+            if syncFlag and "flag_weight" in testcase_name:
+                # 补偿形态(对齐生产侧 InitLayerFlags 的按 channel 加权):就绪 session 的
+                # 8 字用非均匀权重凑满行和 8——偶数行模拟单 channel [8,0,...]、奇数行模拟
+                # 4 channel [1,1,1,5,0,...];未就绪 session 置部分和(行和<8)而非全 0。
+                # 验证行和判据不依赖每字=1,且部分就绪行不得被消费。
+                token_info[:, :, :_FLAG_WORD_NUM] = 0
+                for a in range(A):
+                    for m in range(M):
+                        if ready[a, m]:
+                            form = (
+                                [8, 0, 0, 0, 0, 0, 0, 0]
+                                if a % 2 == 0
+                                else [1, 1, 1, 5, 0, 0, 0, 0]
+                            )
+                        else:
+                            form = [1, 1, 0, 0, 0, 0, 0, 0]
+                        token_info[a, m, :_FLAG_WORD_NUM] = form
             data["ready"] = ready
             # 静态 ST 的入口 cursor 为 0，至少预置一个 ready；期望选中首个非空 micro batch。
             # 完全无 ready 的等待/延迟发布不能用静态 CSV 表达，由状态脚本单独验证。
@@ -1779,11 +1804,14 @@ class TorchFfnWorkerBatchingTestSpec:
         if ret:
             raise RuntimeError(f"Torch RECV consumption check failed: {ret}")
         A, M, BS, K = struct.unpack_from("<4I", header, 0)
-        original = np.frombuffer(descriptors, dtype=np.int32).reshape(A, M, 2 + BS * K)
+        original = np.frombuffer(descriptors, dtype=np.int32).reshape(
+            A, M, _FLAG_WORD_NUM + 1 + BS * K
+        )
         current = current.view(np.int32).reshape(original.shape)
-        mb = next(m for m in range(M) if (original[:, m, 0] == 1).any())
-        selected = original[:, mb, 0] == 1
-        if np.any(current[selected, mb, 0] != 0):
+        row_sum = original[:, :, :_FLAG_WORD_NUM].sum(axis=2)
+        mb = next(m for m in range(M) if (row_sum[:, m] >= _FLAG_WORD_NUM).any())
+        selected = row_sum[:, mb] >= _FLAG_WORD_NUM
+        if np.any(current[selected, mb, :_FLAG_WORD_NUM] != 0):
             raise RuntimeError(
                 "Torch RECV graph did not consume the republished ready descriptors"
             )

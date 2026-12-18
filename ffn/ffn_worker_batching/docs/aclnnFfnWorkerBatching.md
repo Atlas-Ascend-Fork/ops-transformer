@@ -492,10 +492,11 @@ inline uint64_t AlignUp(uint64_t num, uint64_t align)
 }
 
 #pragma pack(push, 1)
+constexpr int32_t K_FLAG_WORD_NUM = 8; // 仅Ascend 950 RECV链路的V2描述符使用
 struct FfnDataDesc {
-    volatile int32_t flag;
-    volatile int32_t layer_id;
-    volatile int32_t expert_ids[0];
+    volatile int32_t flags[K_FLAG_WORD_NUM]; // words 0-7：就绪标志，每字0/1
+    volatile int32_t layer_id;               // word 8：层号
+    volatile int32_t expert_ids[0];          // words 9..9+BS*K-1：专家号
 };
 
 struct ScheduleContext {
@@ -593,12 +594,14 @@ int main()
     CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("malloc token info buf failed. ERROR: %d\n", ret); return ret);
     scheduleContext.ffn.token_info_buf = reinterpret_cast<uint64_t>(tokenInfoBuf);
 
-    // 填充token_info_buf：flag=1，layer_id，expert_ids
+    // 填充token_info_buf(仅Ascend 950 RECV链路)：flags[8]各置1(就绪，每字0/1)，layer_id，expert_ids
     std::vector<int32_t> hostTokenInfo(tokenInfoSize / sizeof(int32_t), 0);
     int32_t *pInt = hostTokenInfo.data();
     for (uint32_t s = 0; s < scheduleContext.common.session_num; ++s) {
         for (uint32_t m = 0; m < scheduleContext.common.micro_batch_num; ++m) {
-            *pInt++ = 1; // flag
+            for (int32_t f = 0; f < K_FLAG_WORD_NUM; ++f) {
+                *pInt++ = 1; // flags[f]:RECV就绪，每字0/1
+            }
             *pInt++ = 0; // layer_id
             for (uint32_t i = 0; i < BS * KPlus1; ++i) {
                 *pInt++ = static_cast<int32_t>(i % scheduleContext.common.expert_num); // expert_id
