@@ -238,7 +238,7 @@ protected:
         // ---- 2. 从 x 加载当前 token 到 ring 的 slot0 -----------------------
         // slot0 = (width-1) % (width+1) = width-1，即最后一个 slot
         const int32_t slot0 = CurrSlot(0, kernelWidth);
-        const uint32_t srcGapBatch = static_cast<uint32_t>(seqLen * dim - baseDim) * sizeof(T);
+        const int64_t srcGapBatch = (seqLen * dim - baseDim) * static_cast<int64_t>(sizeof(T));
 
         DataCopyPad(ring[slot0 * this->dimBufferSize_], this->xGm_[start * dim + dimStart],
                     {static_cast<uint16_t>(coBatch), blockBytes, srcGapBatch, 0, 0}, {false, 0, 0, 0});
@@ -285,7 +285,7 @@ protected:
                     WaitFlag<HardEvent::MTE3_MTE2>((t & 1) ? EVENT_ID1 : EVENT_ID0);
                 }
                 const int64_t xGmBase = (start + t + 1) * dim + dimStart;
-                const uint32_t srcGapX = static_cast<uint32_t>(seqLen * dim - baseDim) * sizeof(T);
+                const int64_t srcGapX = (seqLen * dim - baseDim) * static_cast<int64_t>(sizeof(T));
                 DataCopyPad(ring[slotNext * this->dimBufferSize_], this->xGm_[xGmBase],
                             {static_cast<uint16_t>(coBatch), blockBytes, srcGapX, 0, 0}, {false, 0, 0, 0});
                 SetFlag<HardEvent::MTE2_V>((t & 1) ? EVENT_ID0 : EVENT_ID1);
@@ -306,7 +306,7 @@ protected:
             WaitFlag<HardEvent::V_MTE3>((t & 1) ? EVENT_ID0 : EVENT_ID1);
 
             const int64_t outGmBase = (start + t) * dim + dimStart;
-            const uint32_t dstGapY = static_cast<uint32_t>(seqLen * dim - baseDim) * sizeof(T);
+            const int64_t dstGapY = (seqLen * dim - baseDim) * static_cast<int64_t>(sizeof(T));
 
             DataCopyPad(this->yGm_[outGmBase], outT[outSlot * this->dimBufferSize_],
                         {static_cast<uint16_t>(coBatch), blockBytes, 0, dstGapY, 0});
@@ -320,7 +320,7 @@ protected:
                 const int32_t deadSlot = t % (kernelWidth + 1);
                 const int64_t stateBase =
                     static_cast<int64_t>(cacheIdx) * stateLen * dim + static_cast<int64_t>(t - 1) * dim + dimStart;
-                const uint32_t dstGapState = static_cast<uint32_t>(stateLen * dim - baseDim) * sizeof(T);
+                const int64_t dstGapState = (stateLen * dim - baseDim) * static_cast<int64_t>(sizeof(T));
                 DataCopyPad(this->convStatesOutGm_[stateBase], ring[deadSlot * this->dimBufferSize_],
                             {static_cast<uint16_t>(coBatch), blockBytes, 0, dstGapState, 0});
             }

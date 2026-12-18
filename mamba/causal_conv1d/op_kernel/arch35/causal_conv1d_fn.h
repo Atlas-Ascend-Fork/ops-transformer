@@ -289,7 +289,7 @@ protected:
 
         const int32_t slot0 = CurrSlot(0, static_cast<int32_t>(width));
         const int64_t seqLen = this->tilingData_->seqLen;
-        const uint32_t srcGapBatch = static_cast<uint32_t>(seqLen * dim - baseDim) * sizeof(T);
+        const int64_t srcGapBatch = (seqLen * dim - baseDim) * static_cast<int64_t>(sizeof(T));
         DataCopyPad(ring[slot0 * this->dimBufferSize_], this->xGm_[chunkStart * dim + dimStart],
                     {static_cast<uint16_t>(coBatch), blockBytes, srcGapBatch, 0, 0}, {false, 0, 0, 0});
         SetFlag<HardEvent::MTE2_V>(EVENT_ID0);
@@ -386,7 +386,7 @@ protected:
                     WaitFlag<HardEvent::MTE3_MTE2>((idx & 1) ? EVENT_ID1 : EVENT_ID0);
                 }
                 const int64_t xGmBase = (start + idx + 1) * dim + dimStart;
-                const uint32_t srcGapBatchX = static_cast<uint32_t>(seqLen * dim - baseDim) * sizeof(T);
+                const int64_t srcGapBatchX = (seqLen * dim - baseDim) * static_cast<int64_t>(sizeof(T));
                 DataCopyPad(ring[slotNext * this->dimBufferSize_], this->xGm_[xGmBase],
                             {static_cast<uint16_t>(coBatch), blockBytes, srcGapBatchX, 0, 0}, {false, 0, 0, 0});
                 SetFlag<HardEvent::MTE2_V>((idx & 1) ? EVENT_ID0 : EVENT_ID1);
@@ -404,7 +404,7 @@ protected:
             WaitFlag<HardEvent::V_MTE3>((idx & 1) ? EVENT_ID0 : EVENT_ID1);
 
             const int64_t outGmBase = (start + idx) * dim + dimStart;
-            const uint32_t dstGapBatchY = static_cast<uint32_t>(seqLen * dim - baseDim) * sizeof(T);
+            const int64_t dstGapBatchY = (seqLen * dim - baseDim) * static_cast<int64_t>(sizeof(T));
             DataCopyPad(this->yGm_[outGmBase], outSlotT[0],
                         {static_cast<uint16_t>(coBatch), blockBytes, 0, dstGapBatchY, 0});
 
@@ -419,7 +419,7 @@ protected:
                 stateCp.blockCount = static_cast<uint16_t>(coBatch);
                 stateCp.blockLen = blockBytes;
                 stateCp.srcStride = 0;
-                stateCp.dstStride = static_cast<uint32_t>(stateLen * dim - baseDim) * sizeof(T);
+                stateCp.dstStride = (stateLen * dim - baseDim) * static_cast<int64_t>(sizeof(T));
                 stateCp.rsv = 0;
                 DataCopyPad(this->convStatesOutGm_[stateGmBase], ring[deadSlot * this->dimBufferSize_], stateCp);
             }

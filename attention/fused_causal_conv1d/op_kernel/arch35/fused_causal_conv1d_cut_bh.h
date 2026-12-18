@@ -569,7 +569,7 @@ __aicore__ inline void FusedCausalConv1dCutBH<T>::Compute(
         if (numComputed == 0) {
             Duplicate(convStatesLocalIn, static_cast<T>(0), (kernelSize_ - 1) * dimSizeInLoop_);
         } else {
-            int32_t convStatesGmOffset = readCacheLine * cacheBatchLenSum_ + dimOffset_ + dimOffsetPerLoop_;
+            int64_t convStatesGmOffset = readCacheLine * cacheBatchLenSum_ + dimOffset_ + dimOffsetPerLoop_;
             DataCopyPad(convStatesLocalIn, convStatesGm[convStatesGmOffset], cacheCopyParams, padParams);
         }
         cacheQueueIn.EnQue<T>(convStatesLocalIn);
