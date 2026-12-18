@@ -114,6 +114,113 @@ def _causal_conv1d_fn(
     )
 
 
+class CausalConv1dFnFunction(torch.autograd.Function):
+    """Autograd wrapper: forward -> causal_conv1d_fn, backward -> 反向内部接口.
+
+    反向梯度复用 mamba/causal_conv1d_backward 的内部接口。
+    conv_states 为 in-place 参数（正向前缀更新），反向不做梯度回传；
+    反向语义为冷启动（bias=None + 冷启动 + 单次 prefill）。
+    """
+
+    @staticmethod
+    def forward(
+        ctx,
+        x,
+        weight,
+        bias,
+        conv_states,
+        query_start_loc,
+        cache_indices,
+        has_initial_state,
+        activation,
+        pad_slot_id,
+        null_block_id,
+        block_idx_first_scheduled_token,
+        block_idx_last_scheduled_token,
+        initial_state_idx,
+        num_computed_tokens,
+        block_size_to_align,
+    ):
+        op_module = _causal_conv1d_fn_op_builder.load()
+        y = op_module.causal_conv1d_fn(
+            x,
+            weight,
+            bias,
+            conv_states,
+            query_start_loc,
+            cache_indices,
+            has_initial_state,
+            activation,
+            pad_slot_id,
+            null_block_id,
+            block_idx_first_scheduled_token,
+            block_idx_last_scheduled_token,
+            initial_state_idx,
+            num_computed_tokens,
+            block_size_to_align,
+        )
+        ctx.save_for_backward(x, weight, query_start_loc)
+        ctx.activation = activation
+        return y
+
+    @staticmethod
+    def backward(ctx, grad_output):
+        from ..causal_conv1d_backward.causal_conv1d_backward import (
+            _causal_conv1d_backward_internal,
+        )
+
+        x, weight, query_start_loc = ctx.saved_tensors
+        activation = ctx.activation
+        channels = x.shape[-1]
+
+        weight_wc = weight
+        if weight.ndim == 3:
+            weight_wc = weight[:, 0, :].transpose(0, 1)
+
+        grad_x, grad_weight_wc = _causal_conv1d_backward_internal(
+            grad_output.reshape(-1, channels).contiguous(),
+            x.reshape(-1, channels),
+            weight_wc,
+            query_start_loc=query_start_loc,
+            activation=activation,
+        )
+
+        grad_weight = grad_weight_wc
+        if weight.ndim == 3:
+            grad_weight = grad_weight_wc.transpose(0, 1).unsqueeze(1).to(weight.dtype)
+
+        grad_x = grad_x.reshape_as(x)
+        return (
+            grad_x if ctx.needs_input_grad[0] else None,
+            grad_weight if ctx.needs_input_grad[1] else None,
+            None,  # bias: 本算子契约不含 bias 梯度
+            None,  # conv_states: in-place 更新，不做梯度回传
+            None,  # query_start_loc: 非可微
+            None,  # cache_indices
+            None,  # has_initial_state
+            None,  # activation
+            None,  # pad_slot_id
+            None,  # null_block_id
+            None,  # block_idx_first_scheduled_token
+            None,  # block_idx_last_scheduled_token
+            None,  # initial_state_idx
+            None,  # num_computed_tokens
+            None,  # block_size_to_align
+        )
+
+
+def _can_use_autograd_path(bias, has_initial_state, query_start_loc):
+    """反向内部接口仅支持 bias=None、冷启动且 query_start_loc 有效的情形。"""
+    if bias is not None:
+        return False
+    if has_initial_state is not None and has_initial_state.numel() > 0:
+        if torch.count_nonzero(has_initial_state).item() != 0:
+            return False
+    if query_start_loc is None or query_start_loc.numel() < 2:
+        return False
+    return True
+
+
 def causal_conv1d_fn(
     x: torch.Tensor,
     weight: torch.Tensor,
@@ -162,7 +269,32 @@ def causal_conv1d_fn(
 
     Returns:
         Tensor: 卷积输出 y，shape 与 x 一致，dtype 与 x 一致。
+
+    Note:
+        当梯度模式开启且 x 或 weight 的 requires_grad=True 时，满足反向内部接口
+        支持条件（bias=None、冷启动、query_start_loc 有效）则走 autograd 路径；
+        否则保持新增反向接口前的行为，直接走原推理路径。
+        torch.no_grad()/torch.inference_mode() 下同样走原推理路径。
     """
+    needs_grad = torch.is_grad_enabled() and (x.requires_grad or weight.requires_grad)
+    if needs_grad and _can_use_autograd_path(bias, has_initial_state, query_start_loc):
+        return CausalConv1dFnFunction.apply(
+            x,
+            weight,
+            bias,
+            conv_states,
+            query_start_loc,
+            cache_indices,
+            has_initial_state,
+            activation,
+            pad_slot_id,
+            null_block_id,
+            block_idx_first_scheduled_token,
+            block_idx_last_scheduled_token,
+            initial_state_idx,
+            num_computed_tokens,
+            block_size_to_align,
+        )
     return _causal_conv1d_fn(
         x,
         weight,
