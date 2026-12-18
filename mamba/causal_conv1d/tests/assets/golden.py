@@ -92,6 +92,36 @@ def _to_numpy(t):
 
 def _compute_conv1d(seq_input, history, weight_t, bias_t, activation, dtype, device):
     """Causal conv1d via F.conv1d with depthwise groups."""
+    if seq_input.numel() > 16_000_000:
+        # Large-shape fallback: chunked direct convolution (avoids conv1d int32 range limit
+        # and huge padded float32 copies).
+        seq_len, dim = seq_input.shape
+        out = torch.empty((seq_len, dim), dtype=dtype, device=device)
+        chunk_rows = max(1, 32_000_000 // max(dim, 1))
+        hist_len = weight_t.shape[0] - 1
+        for s in range(0, seq_len, chunk_rows):
+            e = min(s + chunk_rows, seq_len)
+            acc = None
+            for k in range(weight_t.shape[0]):
+                p_start = s + k
+                p_end = e + k
+                if p_end <= hist_len:
+                    vals = history[p_start:p_end]
+                elif p_start >= hist_len:
+                    vals = seq_input[p_start - hist_len : p_end - hist_len]
+                else:
+                    vals = torch.cat(
+                        [history[p_start:hist_len], seq_input[0 : p_end - hist_len]],
+                        dim=0,
+                    )
+                contrib = vals.to(torch.float32) * weight_t[k].to(torch.float32)
+                acc = contrib if acc is None else acc + contrib
+            if bias_t is not None:
+                acc = acc + bias_t.to(torch.float32)
+            if activation:
+                acc = _silu(acc)
+            out[s:e] = acc.to(dtype)
+        return out
     padded = torch.cat([history, seq_input], dim=0)
     weight_view = weight_t.T.unsqueeze(1)
     result = (

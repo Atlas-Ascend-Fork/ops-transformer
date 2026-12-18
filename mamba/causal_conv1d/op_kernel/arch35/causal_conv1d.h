@@ -214,10 +214,10 @@ protected:
         __ubuf__ float* weightAddr = reinterpret_cast<__ubuf__ float*>(weight.GetPhyAddr());
         __ubuf__ float* biasAddr = reinterpret_cast<__ubuf__ float*>(bias.GetPhyAddr());
         __ubuf__ T* outAddr = reinterpret_cast<__ubuf__ T*>(out.GetPhyAddr());
-        __ubuf__ T* ring0 = ringAddr + static_cast<int32_t>((static_cast<uint16_t>(t) + 0) % ringSize) * baseDim;
-        __ubuf__ T* ring1 = ringAddr + static_cast<int32_t>((static_cast<uint16_t>(t) + 1) % ringSize) * baseDim;
-        __ubuf__ T* ring2 = ringAddr + static_cast<int32_t>((static_cast<uint16_t>(t) + 2) % ringSize) * baseDim;
-        __ubuf__ T* ring3 = ringAddr + static_cast<int32_t>((static_cast<uint16_t>(t) + 3) % ringSize) * baseDim;
+        __ubuf__ T* ring0 = ringAddr + ((t + 0) % static_cast<int32_t>(ringSize)) * baseDim;
+        __ubuf__ T* ring1 = ringAddr + ((t + 1) % static_cast<int32_t>(ringSize)) * baseDim;
+        __ubuf__ T* ring2 = ringAddr + ((t + 2) % static_cast<int32_t>(ringSize)) * baseDim;
+        __ubuf__ T* ring3 = ringAddr + ((t + 3) % static_cast<int32_t>(ringSize)) * baseDim;
         __ubuf__ float* wPtr0 = weightAddr + static_cast<int32_t>(0) * baseDim;
         __ubuf__ float* wPtr1 = weightAddr + static_cast<int32_t>(1) * baseDim;
         __ubuf__ float* wPtr2 = weightAddr + static_cast<int32_t>(2) * baseDim;
@@ -296,7 +296,7 @@ protected:
                     }
                     for (uint16_t j = 0; j < static_cast<uint16_t>(kernelWidth); j++) {
                         const int32_t ringOffset =
-                            static_cast<int32_t>((static_cast<uint16_t>(t) + j) % ringSize) * baseDim + col * V_LENGTH;
+                            ((t + j) % static_cast<int32_t>(ringSize)) * baseDim + col * V_LENGTH;
                         const int32_t weightOffset = static_cast<int32_t>(j) * baseDim + col * V_LENGTH;
                         if constexpr (IsSameType<T, float>::value) {
                             LoadAlign(ringF, ringAddr + ringOffset);
