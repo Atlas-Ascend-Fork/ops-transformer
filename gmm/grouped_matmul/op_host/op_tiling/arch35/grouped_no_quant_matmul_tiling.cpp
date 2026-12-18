@@ -23,17 +23,18 @@ enum class GmmTrans {
     ABTrans = 3
 };
 namespace optiling {
+static bool IsSingleAivGelu(int64_t activeType, const GMMCompileInfo& compileInfo)
+{
+    return activeType == ACT_TYPE_GELU_TANH &&
+           (compileInfo.npuArch == NpuArch::DAV_9201 || compileInfo.npuArch == NpuArch::DAV_9202);
+}
+
 bool GroupedNoQuantMatmulTiling::SetTiling(gert::TilingContext* context)
 {
     auto compileInfoPtr = context->GetCompileInfo<GMMCompileInfo>();
     OP_CHECK_IF(compileInfoPtr == nullptr, OP_LOGE(context->GetNodeName(), "compileInfoPtr is nullptr."), return false);
     usedCoreNum_ = compileInfoPtr->aicNum;
     OP_CHECK_IF(!Init(context), OP_LOGE(context->GetNodeName(), "Init failed"), return false);
-    OP_CHECK_IF((compileInfoPtr->npuArch == NpuArch::DAV_9201 || compileInfoPtr->npuArch == NpuArch::DAV_9202) &&
-                    activeType_ != ACT_TYPE_NONE,
-                OP_LOGE(context->GetNodeName(),
-                        "In no quant groupedMatmul, activation is not supported on ASCEND960DT/ASCEND960PR."),
-                return false);
     if (activeType_ != ACT_TYPE_NONE) {
         auto yDesc = context->GetOutputDesc(INDEX_Y);
         OP_CHECK_IF(yDesc == nullptr, OP_LOGE(context->GetNodeName(), "yDesc is nullptr."), return false);
@@ -48,9 +49,18 @@ bool GroupedNoQuantMatmulTiling::SetTiling(gert::TilingContext* context)
     OP_CHECK_IF(activeType_ == ACT_TYPE_GELU_TANH &&
                     (compileInfoPtr->aicNum == 0U || compileInfoPtr->aivNum < compileInfoPtr->aicNum),
                 OP_LOGE(context->GetNodeName(), "GMM GELU requires at least one AIV per AIC."), return false);
-    const bool enableSplitM =
-        compileInfoPtr->aicNum != 0U &&
+    const bool hasTwoAivsPerAic =
         static_cast<uint64_t>(compileInfoPtr->aivNum) == static_cast<uint64_t>(compileInfoPtr->aicNum) * NUM_TWO;
+    // DAV_3510 GELU requires both AIVs to split the tile across their local UBs.
+    OP_CHECK_IF(activeType_ == ACT_TYPE_GELU_TANH && compileInfoPtr->npuArch == NpuArch::DAV_3510 && !hasTwoAivsPerAic,
+                OP_LOGE(context->GetNodeName(),
+                        "GMM GELU requires an AIC:AIV ratio of 1:2 on DAV_3510, "
+                        "but got aicNum=%u, aivNum=%u.",
+                        compileInfoPtr->aicNum, compileInfoPtr->aivNum),
+                return false);
+    // The 920x GELU task is MIX_AIC_1_1 even if the platform reports additional vector cores.
+    const bool enableSplitM =
+        !IsSingleAivGelu(activeType_, *compileInfoPtr) && compileInfoPtr->aicNum != 0U && hasTwoAivsPerAic;
     splitM_ = enableSplitM ? 1U : 0U;
     OP_CHECK_IF(!CalMatMulTiling(context, compileInfoPtr),
                 OP_LOGE(context->GetNodeName(), "Unable to calculate matmul-tiling"), return false);

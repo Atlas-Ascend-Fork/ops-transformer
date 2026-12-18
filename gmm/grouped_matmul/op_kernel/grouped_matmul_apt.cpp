@@ -743,7 +743,12 @@ __global__ __aicore__ void grouped_matmul(GM_ADDR x, GM_ADDR weight, GM_ADDR bia
                   "Unsupported NO_QUANT_ACT value.");
     constexpr GROUPED_MATMUL::GmmActMode actMode = static_cast<GROUPED_MATMUL::GmmActMode>(NO_QUANT_ACT);
     if constexpr (actMode == GROUPED_MATMUL::GmmActMode::GELU_TANH) {
+#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 9201 || __NPU_ARCH__ == 9202)
+        // DAV_9201/DAV_9202: AIC:AIV = 1:1, so use the single-AIV GELU epilogue variant.
+        KERNEL_TASK_TYPE_DEFAULT(KERNEL_TYPE_MIX_AIC_1_1);
+#else
         KERNEL_TASK_TYPE_DEFAULT(KERNEL_TYPE_MIX_AIC_1_2); // GELU epilogue 需要 1:2 AIC:AIV
+#endif
     }
     if constexpr (NO_QUANT_B_TRANS == GMM_NO_TRANS && NO_QUANT_A_TRANS == GMM_NO_TRANS) {
         if constexpr (wFormat == CubeFormat::NZ) {

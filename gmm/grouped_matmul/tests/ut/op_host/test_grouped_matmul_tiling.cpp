@@ -161,6 +161,9 @@ TensorDescParam ParseTensorDesc(const RawTensorFields& rawFields, const map<stri
 platform_ascendc::SocVersion ParseSocVersion(const string& socVersion)
 {
     const string trimmed = Trim(socVersion);
+    if (trimmed == "Ascend960PR") {
+        return platform_ascendc::SocVersion::ASCEND960PR;
+    }
     if (trimmed == "Ascend960DT") {
         return platform_ascendc::SocVersion::ASCEND960DT;
     }
@@ -176,6 +179,9 @@ platform_ascendc::SocVersion ParseSocVersion(const string& socVersion)
 NpuArch ParseNpuArch(const string& socVersion)
 {
     const string trimmed = Trim(socVersion);
+    if (trimmed == "Ascend960PR") {
+        return NpuArch::DAV_9202;
+    }
     if (trimmed == "Ascend960DT") {
         return NpuArch::DAV_9201;
     }
@@ -413,6 +419,12 @@ const vector<GroupedMatmulTilingCase>& GetAscend960DTCases()
     return cases;
 }
 
+const vector<GroupedMatmulTilingCase>& GetAscend960PRCases()
+{
+    static const vector<GroupedMatmulTilingCase> cases = LoadCases("Ascend960PR");
+    return cases;
+}
+
 const vector<GroupedMatmulTilingCase>& GetAscend910BCases()
 {
     static const vector<GroupedMatmulTilingCase> cases = [] {
@@ -442,6 +454,16 @@ TEST_P(TestGroupedMatmulAscend960DTTiling, csvDrivenCase)
 }
 
 INSTANTIATE_TEST_SUITE_P(GMM_TILING_960DT, TestGroupedMatmulAscend960DTTiling, testing::ValuesIn(GetAscend960DTCases()),
+                         MakeParamName);
+
+class TestGroupedMatmulAscend960PRTiling : public testing::TestWithParam<GroupedMatmulTilingCase> {};
+
+TEST_P(TestGroupedMatmulAscend960PRTiling, csvDrivenCase)
+{
+    GetParam().Run();
+}
+
+INSTANTIATE_TEST_SUITE_P(GMM_TILING_960PR, TestGroupedMatmulAscend960PRTiling, testing::ValuesIn(GetAscend960PRCases()),
                          MakeParamName);
 
 class TestGroupedMatmulAscend910BTiling : public testing::TestWithParam<GroupedMatmulTilingCase> {};

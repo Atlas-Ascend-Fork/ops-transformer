@@ -55,9 +55,13 @@ __aicore__ inline void GroupedMatMulKernel(GM_ADDR x, GM_ADDR weight, GM_ADDR bi
     using BasicDispatchPolicy =
         Blaze::Gemm::MatmulMultiBlockBasic<0, fusedOpType, Blaze::Gemm::KernelGroupedMmadNoQuant, 0,
                                            Blaze::Gemm::MatmulOutputMode::OVERWRITE>;
-    using GeluDispatchPolicy =
-        Blaze::Gemm::MatmulMultiBlockFixpipeOpti<Blaze::Gemm::ND_ALIG_1V2_FIXPIPE, Blaze::Gemm::OP_TYPE_GELU,
-                                                 Blaze::Gemm::KernelGroupedMmadNoQuant>;
+#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 9201 || __NPU_ARCH__ == 9202)
+    constexpr auto GELU_FIXPIPE_MODEL = Blaze::Gemm::ND_ALIG_1V1_FIXPIPE;
+#else
+    constexpr auto GELU_FIXPIPE_MODEL = Blaze::Gemm::ND_ALIG_1V2_FIXPIPE;
+#endif
+    using GeluDispatchPolicy = Blaze::Gemm::MatmulMultiBlockFixpipeOpti<GELU_FIXPIPE_MODEL, Blaze::Gemm::OP_TYPE_GELU,
+                                                                        Blaze::Gemm::KernelGroupedMmadNoQuant>;
     using DispatchPolicy = AscendC::Std::conditional_t<enableGelu, GeluDispatchPolicy, BasicDispatchPolicy>;
     using BlockMmad = Blaze::Gemm::Block::BlockMmad<DispatchPolicy, AType, LayoutA, BType, LayoutB, CType, LayoutC,
                                                     BiasType, LayoutBias>;

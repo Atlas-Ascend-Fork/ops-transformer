@@ -25,6 +25,7 @@
 
 #include "../../../op_host/op_tiling/arch35/grouped_no_quant_matmul_tiling.h"
 #include "../../../op_kernel/arch35/grouped_matmul_tiling_data_apt.h"
+#include "../../../op_kernel/arch35/non_quant/grouped_matmul_tiling_key.h"
 #include "tiling_case_executor.h"
 #include "gmm_csv_ge_parse_utils.h"
 
@@ -88,6 +89,9 @@ public:
         if (socVersion == "Ascend960DT") {
             return NpuArch::DAV_9201;
         }
+        if (socVersion == "Ascend960PR") {
+            return NpuArch::DAV_9202;
+        }
         return NpuArch::DAV_3510;
     }
 
@@ -96,18 +100,22 @@ public:
         if (socVersion == "Ascend960DT") {
             return "9201";
         }
+        if (socVersion == "Ascend960PR") {
+            return "9202";
+        }
         return "3510";
     }
 
     void Prepare(optiling::GMMCompileInfo& compileInfo) const
     {
-        // Ascend950 has an AIV:AIC ratio of 2:1; Ascend960DT has a ratio of 1:1.
+        constexpr uint64_t KIB = 1024UL;
+        const bool isDav3510 = GetNpuArch() == NpuArch::DAV_3510;
         const uint32_t aicNum = static_cast<uint32_t>(coreNum > 0 ? coreNum : 32);
-        const uint32_t aivNum = GetNpuArch() == NpuArch::DAV_3510 ? aicNum * 2 : aicNum;
+        const uint32_t aivNum = isDav3510 ? aicNum * 2U : aicNum;
         compileInfo = {
             aicNum,                                  // aicNum
             aivNum,                                  // aivNum
-            262144,                                  // ubSize
+            (isDav3510 ? 248UL : 384UL) * KIB,       // ubSize
             524288,                                  // l1Size
             134217728,                               // l2Size
             262144,                                  // l0CSize
@@ -373,5 +381,96 @@ INSTANTIATE_TEST_SUITE_P(GROUPED_NO_QUANT_950, TestGroupedNoQuantArch35Tiling, t
 // tilingKey/blockDim/tilingData, which is verified and filled into the csv fields.
 INSTANTIATE_TEST_SUITE_P(GROUPED_NO_QUANT_960DT, TestGroupedNoQuantArch35Tiling,
                          testing::ValuesIn(GetAscend960DTParams()), MakeParamName);
+
+TEST(GroupedNoQuant920xTiling, TransposeAndActivationKeys)
+{
+    // The packed fields follow the kernel declaration order B, A, activation.
+    EXPECT_EQ(GET_TPL_TILING_KEY(GMM_NO_TRANS, GMM_TRANS, GMM_ACT_NONE), 4U);
+    EXPECT_EQ(GET_TPL_TILING_KEY(GMM_TRANS, GMM_NO_TRANS, GMM_ACT_RELU), 17U);
+    EXPECT_EQ(GET_TPL_TILING_KEY(GMM_TRANS, GMM_NO_TRANS, GMM_ACT_GELU_TANH), 33U);
+}
+
+static GroupedNoQuantArch35TilingTestParam MakeFullTileParam(const string& socVersion, uint32_t coreNum)
+{
+    GroupedNoQuantArch35TilingTestParam param;
+    param.socVersion = socVersion;
+    param.coreNum = coreNum;
+    param.m = 256;
+    param.k = 1024;
+    param.n = 512;
+    param.groupNum = 2;
+    param.groupType = optiling::SPLIT_M;
+    param.splitItem = 3;
+    param.weightFormat = "ND";
+    param.xDtype = param.weightDtype = param.yDtype = ge::DT_FLOAT16;
+    param.biasDtype = ge::DT_FLOAT;
+    param.result = true;
+    param.expectBlockDim = coreNum;
+    return param;
+}
+
+TEST(GroupedNoQuantArch35Tiling, GeluDualAivCoreRatio)
+{
+    auto param = MakeFullTileParam("Ascend950", 32U);
+    param.actType = optiling::ACT_TYPE_GELU_TANH;
+    param.expectTilingKey = 32U;
+    param.expectTilingData = "2 32 1 1 1 0 0 0 1 1 0 2 1 0 256 512 1024 256 256 256 256 256 64 4 4 1";
+    optiling::GMMCompileInfo compileInfo;
+    param.Prepare(compileInfo);
+    param.InvokeTilingFunc(compileInfo);
+
+    param.result = false;
+    for (uint32_t aivNum : {0U, 32U, 48U, 63U, 65U}) {
+        SCOPED_TRACE(testing::Message() << "aivNum=" << aivNum);
+        compileInfo.aivNum = aivNum;
+        param.InvokeTilingFunc(compileInfo);
+    }
+    compileInfo.aicNum = 0U;
+    compileInfo.aivNum = 0U;
+    param.InvokeTilingFunc(compileInfo);
+}
+
+TEST(GroupedNoQuantArch35Tiling, NonGeluAllowsSingleAiv)
+{
+    auto param = MakeFullTileParam("Ascend950", 32U);
+    optiling::GMMCompileInfo compileInfo;
+    param.Prepare(compileInfo);
+    compileInfo.aivNum = compileInfo.aicNum;
+
+    param.actType = optiling::ACT_TYPE_RELU;
+    param.expectTilingKey = 16U;
+    param.expectTilingData = "2 32 1 1 1 0 0 0 1 1 0 1 0 0 256 512 1024 256 256 256 256 256 64 4 4 1";
+    param.InvokeTilingFunc(compileInfo);
+
+    param.actType = optiling::ACT_TYPE_NONE;
+    param.expectTilingKey = 0U;
+    param.expectTilingData = "2 32 1 1 1 0 0 0 1 1 0 0 0 0 256 512 1024 256 256 256 256 256 64 4 4 1";
+    param.InvokeTilingFunc(compileInfo);
+}
+
+TEST(GroupedNoQuant920xTiling, GeluSingleAivFullTile)
+{
+    for (const auto* soc : {"Ascend960DT", "Ascend960PR"}) {
+        auto param = MakeFullTileParam(soc, 64U);
+        param.actType = optiling::ACT_TYPE_GELU_TANH;
+        param.expectTilingKey = 32U;
+        optiling::GMMCompileInfo compileInfo;
+        param.Prepare(compileInfo);
+
+        param.expectTilingData = "2 64 1 1 1 0 0 0 1 1 0 2 0 0 256 512 1024 256 256 256 256 256 64 4 4 1";
+        param.InvokeTilingFunc(compileInfo);
+
+        // Extra vector cores do not change the MIX_AIC_1_1 launch contract.
+        compileInfo.aivNum = compileInfo.aicNum * 2U;
+        param.InvokeTilingFunc(compileInfo);
+
+        param.result = false;
+        compileInfo.aivNum = 0U;
+        param.InvokeTilingFunc(compileInfo);
+    }
+}
+
+INSTANTIATE_TEST_SUITE_P(GROUPED_NO_QUANT_960PR, TestGroupedNoQuantArch35Tiling,
+                         testing::ValuesIn(GetParams("Ascend960PR")), MakeParamName);
 
 } // namespace GroupedNoQuantArch35TilingUT

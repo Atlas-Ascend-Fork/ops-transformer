@@ -1665,20 +1665,17 @@ void LogUnsupportedQuantActivationWarning(const gmm::GroupedMatmulParams& gmmPar
             opName, gmmParams.activeType);
 }
 
-// No-quant activation is enabled only on DAV_3510 with FP16/BF16 output:
-//   RELU      - applied by the fixpipe during the L0C->GM transfer of the basic matmul path;
-//   GELU_TANH - uses the 1V2 fixpipe epilogue and cannot run with SPLIT_K, so it is restricted to
-//               NO_SPLIT(-1)/SPLIT_M(0).
+// ReLU runs in Fixpipe. GELU uses two AIVs on DAV_3510 and one on DAV_9201/DAV_9202.
 static bool IsNoQuantActivationSupported(const gmm::GroupedMatmulParams& gmmParams)
 {
-    if (op::GetCurrentPlatformInfo().GetCurNpuArch() != NpuArch::DAV_3510) {
+    if (!IsNpuArch3510Series()) {
         return false;
     }
     DataType yDtype = (*gmmParams.y)[0]->GetDataType();
     if (yDtype != DataType::DT_FLOAT16 && yDtype != DataType::DT_BF16) {
         return false;
     }
-    const bool isGroupTypeSupported = (gmmParams.groupType == -1L || gmmParams.groupType == 0L);
+    const bool isGroupTypeSupported = gmmParams.groupType == gmm::NO_SPLIT || gmmParams.groupType == gmm::SPLIT_M;
     if (gmmParams.activeType == GMMActType::GMM_ACT_TYPE_RELU ||
         gmmParams.activeType == GMMActType::GMM_ACT_TYPE_GELU_TANH) {
         return isGroupTypeSupported;
@@ -1743,7 +1740,6 @@ static aclnnStatus CheckFunctionParams(const gmm::GroupedMatmulParams& gmmParams
         }
         CHECK_COND(CheckNonQuantMatmulDataType(gmmParams, weightDtype, opName) == ACLNN_SUCCESS,
                    ACLNN_ERR_PARAM_INVALID, "In op [%s], when non-quant, data type check failed.", opName);
-        // No-quant activation (RELU / GELU_TANH) is only enabled on DAV_3510 with FP16/BF16 output.
         bool isNoQuantActAllowed = isNoActivation || IsNoQuantActivationSupported(gmmParams);
         CHECK_COND(isNoQuantActAllowed, ACLNN_ERR_PARAM_INVALID,
                    "In op [%s], when %s, [%s] is not supported, got [%ld]. Constraint:[activation is not supported].",

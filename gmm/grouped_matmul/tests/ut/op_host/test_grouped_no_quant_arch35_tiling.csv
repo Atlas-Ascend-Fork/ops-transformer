@@ -1,4 +1,4 @@
-socVersion,caseName,enable,prefix,coreNum,m,k,n,groupNum,transposeX,transposeWeight,groupType,splitItem,weightFormat,xDtype,weightDtype,biasDtype,yDtype,hasBias,result,blockDim,tilingKey,tilingData,,
+socVersion,caseName,enable,prefix,coreNum,m,k,n,groupNum,transposeX,transposeWeight,groupType,splitItem,weightFormat,xDtype,weightDtype,biasDtype,yDtype,hasBias,result,blockDim,tilingKey,tilingData,groupListType,groupListDimNumOverride,weightDimNum,groupListLen,actType
 Ascend950,split_m_sss,true,split_m_sss,,256,1024,512,2,false,false,0,3,ND,FLOAT16,FLOAT16,FLOAT,FLOAT16,false,true,32,0,2 32 1 1 1 0 0 0 1 1 0 0 1 0 256 512 1024 256 256 256 256 256 64 4 4 1,,
 Ascend950,split_k_sss,true,split_k_sss,,256,1024,512,2,false,false,2,3,ND,FLOAT16,FLOAT16,FLOAT,FLOAT16,false,true,32,0,2 32 1 1 1 2 0 0 1 1 0 0 1 0 1024 512 1024 128 256 256 128 256 64 4 4 1,,
 Ascend950,nosplit_mmm,true,nosplit_mmm,,256,1024,512,2,false,false,-1,0,ND,FLOAT16,FLOAT16,FLOAT,FLOAT16,false,true,32,0,1 32 1 1 0 -1 0 0 1 1 0 0 1 0 256 512 1024 64 64 1024 64 64 256 4 4 1,,
@@ -44,6 +44,9 @@ Ascend960DT,split_m_sss_960dt_small,true,split_m_sss_960dt_small,64,17,15,13,1,f
 Ascend960DT,baseM_limit_960dt,true,baseM_limit_960dt,64,1024,64,256,2,false,false,0,3,ND,FLOAT16,FLOAT16,FLOAT,FLOAT16,false,true,,,,,
 Ascend960DT,invalid_groupnum_zero_960dt,true,invalid_groupnum_zero_960dt,64,256,1024,512,0,false,false,0,3,ND,FLOAT16,FLOAT16,FLOAT,FLOAT16,false,false,32,0,,,
 Ascend960DT,invalid_grouptype_960dt,true,invalid_grouptype_960dt,64,256,1024,512,2,false,false,3,3,ND,FLOAT16,FLOAT16,FLOAT,FLOAT16,false,false,32,0,,,
+Ascend960DT,split_m_sss_relu_960dt,true,split_m_sss_relu_960dt,64,256,1024,512,2,false,false,0,3,ND,FLOAT16,FLOAT16,FLOAT,FLOAT16,false,true,64,16,2 64 1 1 1 0 0 0 1 1 0 1 0 0 256 512 1024 256 256 256 256 256 64 4 4 1,,,,,1
+Ascend960DT,split_m_sss_gelu_960dt,true,split_m_sss_gelu_960dt,64,256,1024,512,2,false,false,0,3,ND,FLOAT16,FLOAT16,FLOAT,FLOAT16,false,true,64,32,2 64 1 1 1 0 0 0 1 1 0 2 0 0 256 512 1024 256 256 256 256 256 64 4 4 1,,,,,2
+Ascend960DT,nosplit_mmm_gelu_960dt,true,nosplit_mmm_gelu_960dt,64,256,1024,512,2,false,false,-1,0,ND,FLOAT16,FLOAT16,FLOAT,FLOAT16,false,true,64,32,1 64 1 1 0 -1 0 0 1 1 0 2 0 0 256 512 1024 32 64 1024 32 64 256 8 4 1,,,2,,2
 Ascend950,split_m_sms_2d_single_weight,true,split_m_sms_2d_single_weight,,256,1024,512,1,false,false,0,3,ND,FLOAT16,FLOAT16,FLOAT,FLOAT16,false,true,,,1 32 0 1 1 0 0 0 1 1 0 0 1 0 256 512 1024 64 64 1024 64 64 256 4 4 1,,,2,1
 Ascend950,split_m_sms_2d_single_weight_grouplist2_neg,true,split_m_sms_2d_single_weight_grouplist2_neg,,256,1024,512,1,false,false,0,3,ND,FLOAT16,FLOAT16,FLOAT,FLOAT16,false,false,,,,,,2,2
 Ascend950,act_relu_splitm,true,act_relu_splitm,,256,1024,512,2,false,false,0,3,ND,FLOAT16,FLOAT16,FLOAT,FLOAT16,false,true,32,16,2 32 1 1 1 0 0 0 1 1 0 1 1 0 256 512 1024 256 256 256 256 256 64 4 4 1,,,,,1
@@ -65,3 +68,6 @@ Ascend950,l0cdb_off_fp32,true,l0cdb_off_fp32,,1024,1024,512,1,false,false,-1,3,N
 Ascend950,nosplit_bias_l1_adjust,true,nosplit_bias_l1_adjust,,2048,64,512,1,false,false,-1,3,ND,FLOAT16,FLOAT16,FLOAT,FLOAT16,true,true,32,0,1 32 1 1 1 -1 0 1 1 1 0 0 1 0 2048 512 64 128 256 256 128 256 64 4 4 1
 Ascend950,nosplit_tail_ntailcnt,true,nosplit_tail_ntailcnt,,16384,64,17,1,false,false,-1,3,ND,FLOAT16,FLOAT16,FLOAT,FLOAT16,false,true,32,0,1 32 1 1 1 -1 0 0 1 1 0 0 1 0 16384 17 64 256 256 256 256 256 64 4 4 1
 Ascend950,nosplit_tail_basic,true,nosplit_tail_basic,,4096,64,33,1,false,false,-1,3,ND,FLOAT16,FLOAT16,FLOAT,FLOAT16,false,true,32,0,1 32 1 1 1 -1 0 0 1 1 0 0 1 0 4096 33 64 128 48 512 128 48 64 8 16 1
+Ascend960PR,split_m_relu_960pr,true,split_m_relu_960pr,64,256,1024,512,2,false,false,0,3,ND,FLOAT16,FLOAT16,FLOAT,FLOAT16,false,true,64,16,2 64 1 1 1 0 0 0 1 1 0 1 0 0 256 512 1024 256 256 256 256 256 64 4 4 1,,,,,1
+Ascend960PR,split_m_gelu_960pr,true,split_m_gelu_960pr,64,256,1024,512,2,false,false,0,3,ND,FLOAT16,FLOAT16,FLOAT,FLOAT16,false,true,64,32,2 64 1 1 1 0 0 0 1 1 0 2 0 0 256 512 1024 256 256 256 256 256 64 4 4 1,,,,,2
+Ascend960PR,nosplit_gelu_960pr,true,nosplit_gelu_960pr,64,256,1024,512,2,false,false,-1,0,ND,FLOAT16,FLOAT16,FLOAT,FLOAT16,false,true,64,32,1 64 1 1 0 -1 0 0 1 1 0 2 0 0 256 512 1024 32 64 1024 32 64 256 8 4 1,,,2,,2
