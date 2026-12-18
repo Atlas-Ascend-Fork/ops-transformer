@@ -148,17 +148,19 @@ private:
     __aicore__ inline void ProcessIndependentShared(bool separateShared, GM_ADDR originalX, GM_ADDR originalY);
     // Whether this instantiation can execute the independent (serial) shared stage.
     // A3 runs it for every supported shared weight dtype. A2 has no overlapped shared
-    // pipeline and enables only W4A8 routing with a W8A8 shared FFN (mirroring the host
-    // tiling check), so the stage is instantiated for exactly that pair. Every other A2
-    // instantiation keeps its original route-only code, including the existing W8A8-routed
-    // kernels whose SharedBType_ is also int8_t.
+    // pipeline and runs it for a W8A8 shared FFN (both layers INT8) under W4A8 or W8A8
+    // routing, mirroring the host tiling check. Every other A2 instantiation, such as
+    // BF16 routing or an INT4 shared FFN, keeps its original route-only code. The
+    // W8A8-routed kernels differ from the routing-only build only by this stage, which
+    // is skipped at run time when no shared expert is passed.
     // Process() is deliberately left untouched: changing any `if constexpr` condition in
     // it alters the generated code of the existing route-only A2 kernels (measured +4 KB).
     static constexpr bool kSharedTypeSupported =
         std::is_same_v<SharedBType_, int8_t> || std::is_same_v<SharedBType_, AscendC::int4b_t> ||
         std::is_same_v<SharedBType_, int32_t> || std::is_same_v<SharedBType_, bfloat16_t>;
     static constexpr bool kRoutedIsW4 = std::is_same_v<BType_, AscendC::int4b_t> || std::is_same_v<BType_, int32_t>;
-    static constexpr bool kA2SharedFfn = std::is_same_v<SharedBType_, int8_t> && kRoutedIsW4;
+    static constexpr bool kA2SharedFfn =
+        std::is_same_v<SharedBType_, int8_t> && !SharedGmm2Bf16_ && (kRoutedIsW4 || std::is_same_v<BType_, int8_t>);
     static constexpr bool kRunsIndependentShared = IS_A2_ ? kA2SharedFfn : kSharedTypeSupported;
 
     GM_ADDR contextGM_;

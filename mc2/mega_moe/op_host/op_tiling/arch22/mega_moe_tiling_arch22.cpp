@@ -1412,9 +1412,42 @@ static ge::graphStatus CheckSharedInputCounts(const SharedExpertInputCounts& cou
     return ge::GRAPH_SUCCESS;
 }
 
-static ge::graphStatus CheckSharedGateWeight(gert::TilingContext* context, ge::DataType routedWeightDataType,
-                                             ge::Format routedWeightFormat, uint32_t& n, ge::DataType& weightDataType,
-                                             ge::Format& weightFormat)
+static ge::graphStatus CheckSharedWeightCombination(bool isA2, ge::DataType routedWeightDataType,
+                                                    ge::DataType sharedGateDataType, ge::DataType sharedDownDataType,
+                                                    const std::string& socVersion, bool& mixedInt8Bf16)
+{
+    mixedInt8Bf16 = sharedGateDataType == ge::DT_INT8 && sharedDownDataType == ge::DT_BF16;
+    OP_TILING_CHECK(
+        mixedInt8Bf16 && routedWeightDataType != ge::DT_INT8,
+        REPORT_PREDEFINED_ERR_MSG(
+            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+            (std::vector<const char*>{K_OP_NAME, "Legacy INT8/BF16 shared mixed pair requires INT8 routing."})),
+        return GRAPH_FAILED);
+    if (!isA2) {
+        return ge::GRAPH_SUCCESS;
+    }
+    const bool routedIsW4 = routedWeightDataType == ge::DT_INT4 || routedWeightDataType == ge::DT_INT32;
+    const bool routedIsW8 = routedWeightDataType == ge::DT_INT8;
+    OP_TILING_CHECK(!(routedIsW4 || routedIsW8) || sharedGateDataType != ge::DT_INT8,
+                    OP_LOGE_FOR_INVALID_DTYPES_WITH_REASON(
+                        K_OP_NAME, "weight1 and shared_weight1",
+                        Ops::Base::ToString(routedWeightDataType) + " and " + Ops::Base::ToString(sharedGateDataType),
+                        "Ascend910B (" + socVersion +
+                            ") supports only W4A8 routing (weight1 DT_INT4 or DT_INT32) or W8A8 routing "
+                            "(weight1 DT_INT8) with a W8A8 shared FFN (shared_weight1 DT_INT8)."),
+                    return GRAPH_FAILED);
+    OP_TILING_CHECK(sharedDownDataType != ge::DT_INT8,
+                    REPORT_PREDEFINED_ERR_MSG(
+                        "EZ1009", (std::vector<const char*>{"opName", "reason"}),
+                        (std::vector<const char*>{
+                            K_OP_NAME, "Ascend910B supports only a shared FFN whose weights are INT8 for both layers "
+                                       "(shared_weight1 and shared_weight2 DT_INT8)."})),
+                    return GRAPH_FAILED);
+    return ge::GRAPH_SUCCESS;
+}
+
+static ge::graphStatus CheckSharedGateWeight(gert::TilingContext* context, ge::Format routedWeightFormat, uint32_t& n,
+                                             ge::DataType& weightDataType, ge::Format& weightFormat)
 {
     const std::string socVersion = mc2tiling::GetSocVersion(context);
     const bool isA3 = socVersion == "Ascend910_93";
@@ -1441,31 +1474,18 @@ static ge::graphStatus CheckSharedGateWeight(gert::TilingContext* context, ge::D
             (std::vector<const char*>{K_OP_NAME, "Shared/routed weight formats must match; dtype and I may differ."})),
         return GRAPH_FAILED);
     const int64_t sharedN = sharedW1Shape->GetStorageShape().GetDim(1);
-    OP_TILING_CHECK(
-        sharedN < 2 * MIN_INTERMEDIATE_HIDDEN || sharedN % (2 * INTERMEDIATE_HIDDEN_ALIGN) != 0,
-        REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
-                                  (std::vector<const char*>{K_OP_NAME, "Shared I must be >= 256 and aligned to 128."})),
-        return GRAPH_FAILED);
+    OP_TILING_CHECK(sharedN < 2 * MIN_INTERMEDIATE_HIDDEN || sharedN > 2 * MAX_INTERMEDIATE_HIDDEN ||
+                        sharedN % (2 * INTERMEDIATE_HIDDEN_ALIGN) != 0,
+                    REPORT_PREDEFINED_ERR_MSG(
+                        "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                        (std::vector<const char*>{K_OP_NAME, "Shared I must be in [256, 4096] and aligned to 128."})),
+                    return GRAPH_FAILED);
     n = static_cast<uint32_t>(sharedN);
     OP_TILING_CHECK(
         weightDataType != ge::DT_BF16 && weightDataType != ge::DT_INT8 && weightDataType != ge::DT_INT4,
         OP_LOGE_FOR_INVALID_DTYPE_WITH_REASON(K_OP_NAME, "shared_weight1", Ops::Base::ToString(weightDataType).c_str(),
                                               "Arch22 shared experts support DT_BF16, DT_INT8 and DT_INT4 only."),
         return GRAPH_FAILED);
-    // A2 always runs the shared FFN as the independent serial stage, and currently
-    // supports only W4A8 routing (INT4 or packed INT32) with a W8A8 shared FFN.
-    if (isA2) {
-        const bool routedIsW4 = routedWeightDataType == ge::DT_INT4 || routedWeightDataType == ge::DT_INT32;
-        OP_TILING_CHECK(!routedIsW4 || weightDataType != ge::DT_INT8,
-                        OP_LOGE_FOR_INVALID_DTYPES_WITH_REASON(
-                            K_OP_NAME, "weight1 and shared_weight1",
-                            Ops::Base::ToString(routedWeightDataType) + " and " + Ops::Base::ToString(weightDataType),
-                            "Ascend910B (" + socVersion +
-                                ") supports only W4A8 routing (weight1 DT_INT4 or DT_INT32) with a W8A8 shared FFN "
-                                "(shared_weight1 DT_INT8)."),
-                        return GRAPH_FAILED);
-    }
-
     return ge::GRAPH_SUCCESS;
 }
 
@@ -1476,18 +1496,17 @@ static ge::graphStatus CheckSharedDownWeight(gert::TilingContext* context, ge::D
     auto sharedW2Desc = context->GetDynamicInputDesc(SHARED_WEIGHT2_INDEX, 0);
     OP_TILING_CHECK(sharedW2Desc == nullptr, OP_LOGE_WITH_INVALID_INPUT(K_OP_NAME, "shared_weight2"),
                     return GRAPH_FAILED);
-    mixedInt8Bf16 = weightDataType == ge::DT_INT8 && sharedW2Desc->GetDataType() == ge::DT_BF16;
-    OP_TILING_CHECK(
-        mixedInt8Bf16 && routedWeightDataType != ge::DT_INT8,
-        REPORT_PREDEFINED_ERR_MSG(
-            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
-            (std::vector<const char*>{K_OP_NAME, "Legacy INT8/BF16 shared mixed pair requires INT8 routing."})),
-        return GRAPH_FAILED);
+    const std::string socVersion = mc2tiling::GetSocVersion(context);
+    const bool isA2 = socVersion == "Ascend910B";
+    if (CheckSharedWeightCombination(isA2, routedWeightDataType, weightDataType, sharedW2Desc->GetDataType(),
+                                     socVersion, mixedInt8Bf16) != ge::GRAPH_SUCCESS) {
+        return GRAPH_FAILED;
+    }
     sharedW2Format = static_cast<ge::Format>(ge::GetPrimaryFormat(sharedW2Desc->GetStorageFormat()));
     // A3 mixed GMM2 accepts native BF16 ND as well as the legacy BF16 NZ.
     // Other modes (including A2) retain their existing format contract.
-    const bool mixedNd = mixedInt8Bf16 && mc2tiling::GetSocVersion(context) == "Ascend910_93" &&
-                         weightFormat == ge::FORMAT_FRACTAL_NZ && sharedW2Format == ge::FORMAT_ND;
+    const bool mixedNd = mixedInt8Bf16 && socVersion == "Ascend910_93" && weightFormat == ge::FORMAT_FRACTAL_NZ &&
+                         sharedW2Format == ge::FORMAT_ND;
     OP_TILING_CHECK(
         sharedW2Format != weightFormat && !mixedNd,
         REPORT_PREDEFINED_ERR_MSG(
@@ -1568,8 +1587,7 @@ static ge::graphStatus CheckSharedExpertInputs(gert::TilingContext* context, int
 
     ge::DataType weightDataType;
     ge::Format weightFormat;
-    if (CheckSharedGateWeight(context, routedWeightDataType, routedWeightFormat, n, weightDataType, weightFormat) !=
-        ge::GRAPH_SUCCESS) {
+    if (CheckSharedGateWeight(context, routedWeightFormat, n, weightDataType, weightFormat) != ge::GRAPH_SUCCESS) {
         return GRAPH_FAILED;
     }
     const bool isQuantized = weightDataType == ge::DT_INT8 || weightDataType == ge::DT_INT4;

@@ -202,17 +202,69 @@ static std::vector<gert::TilingContextPara::OpAttr> MakeQuantSharedExpertAttrs(
             {"combine_comm_mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(combineCommMode)}};
 }
 
-static void RunQuantSharedExpertCase(
-    ge::DataType weightDtype, bool provideSharedScales, bool provideSharedBiases, ge::graphStatus expectedStatus,
-    int64_t sharedScale1Dim = 1024, int64_t sharedScale2Dim = 1024, bool sharedGmm2Bf16 = false,
-    bool provideBf16Scale2 = false, bool heterogeneousSharedW2 = false, ge::Format weightFormat = ge::FORMAT_FRACTAL_NZ,
-    const char* socVersion = "Ascend910_93", int64_t kBs = 1, bool withActiveMask = false, int64_t hiddenSize = 1024,
-    int64_t intermediate = 512, int64_t topk = 2, int64_t ep = 2, uint32_t expertPerRank = 2, uint32_t sharedCount = 2,
-    ge::DataType sharedDtype = ge::DT_UNDEFINED, int64_t sharedIntermediate = 0, bool sharedDownNd = false,
-    bool heterogeneousSharedFormat = false, int64_t combineCommMode = 0, ge::DataType topkWeightsDtype = ge::DT_FLOAT,
-    TilingInfo* tilingInfo = nullptr, int64_t cclBufferSize = 2LL * 1024 * 1024 * 1024, int64_t a3RecvBudget = 4,
-    int64_t maxTokensPerRank = 0)
+struct QuantSharedExpertCaseConfig {
+    ge::DataType weightDtype = ge::DT_INT8;
+    bool provideSharedScales = true;
+    bool provideSharedBiases = false;
+    ge::graphStatus expectedStatus = ge::GRAPH_SUCCESS;
+    int64_t sharedScale1Dim = 1024;
+    int64_t sharedScale2Dim = 1024;
+    bool sharedGmm2Bf16 = false;
+    bool provideBf16Scale2 = false;
+    bool heterogeneousSharedW2 = false;
+    ge::Format weightFormat = ge::FORMAT_FRACTAL_NZ;
+    const char* socVersion = "Ascend910_93";
+    int64_t kBs = 1;
+    bool withActiveMask = false;
+    int64_t hiddenSize = 1024;
+    int64_t intermediate = 512;
+    int64_t topk = 2;
+    int64_t ep = 2;
+    uint32_t expertPerRank = 2;
+    uint32_t sharedCount = 2;
+    ge::DataType sharedDtype = ge::DT_UNDEFINED;
+    int64_t sharedIntermediate = 0;
+    bool sharedDownNd = false;
+    bool heterogeneousSharedFormat = false;
+    int64_t combineCommMode = 0;
+    ge::DataType topkWeightsDtype = ge::DT_FLOAT;
+    TilingInfo* tilingInfo = nullptr;
+    int64_t cclBufferSize = 2LL * 1024 * 1024 * 1024;
+    int64_t a3RecvBudget = 4;
+    int64_t maxTokensPerRank = 0;
+};
+
+static void RunQuantSharedExpertCase(const QuantSharedExpertCaseConfig& config)
 {
+    const ge::DataType weightDtype = config.weightDtype;
+    const bool provideSharedScales = config.provideSharedScales;
+    const bool provideSharedBiases = config.provideSharedBiases;
+    const ge::graphStatus expectedStatus = config.expectedStatus;
+    const int64_t sharedScale1Dim = config.sharedScale1Dim;
+    const int64_t sharedScale2Dim = config.sharedScale2Dim;
+    const bool sharedGmm2Bf16 = config.sharedGmm2Bf16;
+    const bool provideBf16Scale2 = config.provideBf16Scale2;
+    const bool heterogeneousSharedW2 = config.heterogeneousSharedW2;
+    const ge::Format weightFormat = config.weightFormat;
+    const char* socVersion = config.socVersion;
+    const int64_t kBs = config.kBs;
+    const bool withActiveMask = config.withActiveMask;
+    const int64_t hiddenSize = config.hiddenSize;
+    const int64_t intermediate = config.intermediate;
+    const int64_t topk = config.topk;
+    const int64_t ep = config.ep;
+    const uint32_t expertPerRank = config.expertPerRank;
+    const uint32_t sharedCount = config.sharedCount;
+    const ge::DataType sharedDtype = config.sharedDtype;
+    const int64_t sharedIntermediate = config.sharedIntermediate;
+    const bool sharedDownNd = config.sharedDownNd;
+    const bool heterogeneousSharedFormat = config.heterogeneousSharedFormat;
+    const int64_t combineCommMode = config.combineCommMode;
+    const ge::DataType topkWeightsDtype = config.topkWeightsDtype;
+    TilingInfo* tilingInfo = config.tilingInfo;
+    const int64_t cclBufferSize = config.cclBufferSize;
+    const int64_t a3RecvBudget = config.a3RecvBudget;
+    const int64_t maxTokensPerRank = config.maxTokensPerRank;
     struct MegaMoeCompileInfo {};
     MegaMoeCompileInfo compileInfo;
     constexpr uint64_t coreNum = 24;
@@ -259,6 +311,51 @@ static void RunQuantSharedExpertCase(
     } else {
         Mc2ExecuteTestCase(tilingContextPara, hcomTopologyMockValues, expectedStatus, UINT64_MAX);
     }
+}
+
+// Positional wrapper for the existing test cases; new cases use QuantSharedExpertCaseConfig.
+static void RunQuantSharedExpertCase(
+    ge::DataType weightDtype, bool provideSharedScales, bool provideSharedBiases, ge::graphStatus expectedStatus,
+    int64_t sharedScale1Dim = 1024, int64_t sharedScale2Dim = 1024, bool sharedGmm2Bf16 = false,
+    bool provideBf16Scale2 = false, bool heterogeneousSharedW2 = false, ge::Format weightFormat = ge::FORMAT_FRACTAL_NZ,
+    const char* socVersion = "Ascend910_93", int64_t kBs = 1, bool withActiveMask = false, int64_t hiddenSize = 1024,
+    int64_t intermediate = 512, int64_t topk = 2, int64_t ep = 2, uint32_t expertPerRank = 2, uint32_t sharedCount = 2,
+    ge::DataType sharedDtype = ge::DT_UNDEFINED, int64_t sharedIntermediate = 0, bool sharedDownNd = false,
+    bool heterogeneousSharedFormat = false, int64_t combineCommMode = 0, ge::DataType topkWeightsDtype = ge::DT_FLOAT,
+    TilingInfo* tilingInfo = nullptr, int64_t cclBufferSize = 2LL * 1024 * 1024 * 1024, int64_t a3RecvBudget = 4,
+    int64_t maxTokensPerRank = 0)
+{
+    QuantSharedExpertCaseConfig config;
+    config.weightDtype = weightDtype;
+    config.provideSharedScales = provideSharedScales;
+    config.provideSharedBiases = provideSharedBiases;
+    config.expectedStatus = expectedStatus;
+    config.sharedScale1Dim = sharedScale1Dim;
+    config.sharedScale2Dim = sharedScale2Dim;
+    config.sharedGmm2Bf16 = sharedGmm2Bf16;
+    config.provideBf16Scale2 = provideBf16Scale2;
+    config.heterogeneousSharedW2 = heterogeneousSharedW2;
+    config.weightFormat = weightFormat;
+    config.socVersion = socVersion;
+    config.kBs = kBs;
+    config.withActiveMask = withActiveMask;
+    config.hiddenSize = hiddenSize;
+    config.intermediate = intermediate;
+    config.topk = topk;
+    config.ep = ep;
+    config.expertPerRank = expertPerRank;
+    config.sharedCount = sharedCount;
+    config.sharedDtype = sharedDtype;
+    config.sharedIntermediate = sharedIntermediate;
+    config.sharedDownNd = sharedDownNd;
+    config.heterogeneousSharedFormat = heterogeneousSharedFormat;
+    config.combineCommMode = combineCommMode;
+    config.topkWeightsDtype = topkWeightsDtype;
+    config.tilingInfo = tilingInfo;
+    config.cclBufferSize = cclBufferSize;
+    config.a3RecvBudget = a3RecvBudget;
+    config.maxTokensPerRank = maxTokensPerRank;
+    RunQuantSharedExpertCase(config);
 }
 
 TEST_F(MegaMoeArch22TilingTest, BatchedDispatchRetainedWithSharedExperts)
@@ -403,6 +500,72 @@ TEST_F(MegaMoeArch22TilingTest, A3SharedW8AccumulatorWorkspace)
         EXPECT_EQ(info.workspaceSizes[0], systemBytes + data->common.sharedWorkspaceOffset + cBytes + activationBytes +
                                               inputBytes + 2U * 512U + resultBytes);
     }
+}
+
+TEST_F(MegaMoeArch22TilingTest, A2W8RoutingW8SharedWorkspace)
+{
+    // W8A8 routing with two W8A8 shared experts on A2, M=6, H=1024, I=1536. The shared stage uses the
+    // same layout as on A3 (see A3SharedW8AccumulatorWorkspace) and starts at a 512-byte aligned
+    // offset behind the routed workspace.
+    constexpr uint64_t systemBytes = 16U * 1024U * 1024U;
+    QuantSharedExpertCaseConfig sharedConfig;
+    sharedConfig.sharedScale1Dim = 3072;
+    sharedConfig.sharedScale2Dim = 1024;
+    sharedConfig.socVersion = "Ascend910B";
+    sharedConfig.kBs = 6;
+    sharedConfig.withActiveMask = true;
+    sharedConfig.hiddenSize = 1024;
+    sharedConfig.intermediate = 1536;
+    sharedConfig.topk = 1;
+    sharedConfig.ep = 2;
+    sharedConfig.expertPerRank = 8;
+    sharedConfig.sharedCount = 2;
+    sharedConfig.sharedDtype = ge::DT_INT8;
+    sharedConfig.sharedIntermediate = 1536;
+    TilingInfo info;
+    sharedConfig.tilingInfo = &info;
+    RunQuantSharedExpertCase(sharedConfig);
+    ASSERT_EQ(info.tilingDataSize, sizeof(MegaMoeTilingDataQuant));
+    const auto* data = reinterpret_cast<const MegaMoeTilingDataQuant*>(info.tilingData.get());
+    ASSERT_NE(data, nullptr);
+    ASSERT_EQ(info.workspaceSizes.size(), 1U);
+    EXPECT_EQ(data->common.sharedExpertNum, 2U);
+    // Same arguments with shared experts disabled give the routed-only workspace independently of the
+    // shared tiling: the routed tiling key and layout must match, and the shared stage must start at the
+    // 512-byte aligned end of that routed workspace.
+    TilingInfo baselineInfo;
+    QuantSharedExpertCaseConfig baselineConfig = sharedConfig;
+    baselineConfig.provideSharedScales = false;
+    baselineConfig.sharedCount = 0;
+    baselineConfig.tilingInfo = &baselineInfo;
+    RunQuantSharedExpertCase(baselineConfig);
+    ASSERT_EQ(baselineInfo.tilingDataSize, sizeof(MegaMoeTilingDataQuant));
+    const auto* baseData = reinterpret_cast<const MegaMoeTilingDataQuant*>(baselineInfo.tilingData.get());
+    ASSERT_NE(baseData, nullptr);
+    ASSERT_EQ(baselineInfo.workspaceSizes.size(), 1U);
+    EXPECT_EQ(baselineInfo.tilingKey, info.tilingKey);
+    EXPECT_EQ(baseData->common.sharedExpertNum, 0U);
+    EXPECT_EQ(baseData->common.useBatchedDispatch, data->common.useBatchedDispatch);
+    EXPECT_EQ(baseData->common.M, data->common.M);
+    EXPECT_EQ(baseData->common.K, data->common.K);
+    EXPECT_EQ(baseData->common.N, data->common.N);
+    EXPECT_EQ(baseData->common.topK, data->common.topK);
+    EXPECT_EQ(baseData->common.epWorldSize, data->common.epWorldSize);
+    EXPECT_EQ(baseData->common.expertPerRank, data->common.expertPerRank);
+    EXPECT_EQ(baseData->common.maxRecvTokenNum, data->common.maxRecvTokenNum);
+    EXPECT_EQ(baseData->common.recvRoundBudget, data->common.recvRoundBudget);
+    ASSERT_GE(baselineInfo.workspaceSizes[0], systemBytes);
+    const uint64_t routedWorkspace = baselineInfo.workspaceSizes[0] - systemBytes;
+    EXPECT_EQ(baseData->common.sharedWorkspaceOffset, routedWorkspace);
+    const uint64_t expectedSharedOffset = (routedWorkspace + 511U) / 512U * 512U;
+    EXPECT_EQ(data->common.sharedWorkspaceOffset, expectedSharedOffset);
+    EXPECT_GE(data->common.sharedWorkspaceOffset, routedWorkspace);
+    const uint64_t cBytes = 2U * 6U * 3072U * sizeof(int32_t);
+    const uint64_t activationBytes = 2U * 6U * 1536U * sizeof(int8_t);
+    constexpr uint64_t inputBytes = 6U * 1024U;
+    constexpr uint64_t resultBytes = 2U * 6U * 1024U * sizeof(int16_t);
+    EXPECT_EQ(info.workspaceSizes[0],
+              systemBytes + expectedSharedOffset + cBytes + activationBytes + inputBytes + 2U * 512U + resultBytes);
 }
 
 TEST_F(MegaMoeArch22TilingTest, Test0)
@@ -815,9 +978,37 @@ TEST_F(MegaMoeArch22TilingTest, A3Bf16CompactReceiveBudgetAndWorkspace)
     }
 }
 
-TEST_F(MegaMoeArch22TilingTest, SharedExpertsRejectAscend910B)
+TEST_F(MegaMoeArch22TilingTest, W8RoutingW8SharedOnAscend910B)
 {
-    RunQuantSharedExpertCase(ge::DT_INT8, true, false, ge::GRAPH_FAILED, 1024, 1024, false, false, false,
+    // A2 runs the shared FFN as the independent serial stage under W8A8 routing as well.
+    TilingInfo info;
+    RunQuantSharedExpertCase(ge::DT_INT8, true, false, ge::GRAPH_SUCCESS, 1024, 1024, false, false, false,
+                             ge::FORMAT_FRACTAL_NZ, "Ascend910B", 1, false, 1024, 512, 2, 2, 2, 2, ge::DT_UNDEFINED, 0,
+                             false, false, 0, ge::DT_FLOAT, &info);
+    ASSERT_EQ(info.tilingDataSize, sizeof(MegaMoeA2A3TilingData));
+    const auto* data = reinterpret_cast<const MegaMoeA2A3TilingData*>(info.tilingData.get());
+    EXPECT_EQ(data->isW4A8, 0U);
+    EXPECT_EQ(data->sharedExpertNum, 2U);
+    EXPECT_EQ(data->sharedIsQuant, 1U);
+    EXPECT_EQ(data->sharedIsW4A8, 0U);
+    EXPECT_EQ(data->sharedGmm2Bf16, 0U);
+
+    // Shared I has the same range as the routed intermediate size: 4096 passes and 4224 is rejected.
+    RunQuantSharedExpertCase(ge::DT_INT8, true, false, ge::GRAPH_SUCCESS, 8192, 1024, false, false, false,
+                             ge::FORMAT_FRACTAL_NZ, "Ascend910B", 1, false, 1024, 512, 2, 2, 2, 2, ge::DT_UNDEFINED,
+                             4096);
+    RunQuantSharedExpertCase(ge::DT_INT8, true, false, ge::GRAPH_FAILED, 8448, 1024, false, false, false,
+                             ge::FORMAT_FRACTAL_NZ, "Ascend910B", 1, false, 1024, 512, 2, 2, 2, 2, ge::DT_UNDEFINED,
+                             4224);
+
+    // The scales rule is shared with A3 and still rejects.
+    RunQuantSharedExpertCase(ge::DT_INT8, false, false, ge::GRAPH_FAILED, 1024, 1024, false, false, false,
+                             ge::FORMAT_FRACTAL_NZ, "Ascend910B");
+    // A2 keeps rejecting an INT4 shared FFN (with both shared biases provided so this tests the platform
+    // restriction) and the mixed INT8/BF16 shared FFN.
+    RunQuantSharedExpertCase(ge::DT_INT8, true, true, ge::GRAPH_FAILED, 1024, 1024, false, false, false,
+                             ge::FORMAT_FRACTAL_NZ, "Ascend910B", 1, false, 1024, 512, 2, 2, 2, 2, ge::DT_INT4);
+    RunQuantSharedExpertCase(ge::DT_INT8, true, false, ge::GRAPH_FAILED, 1024, 1024, true, false, false,
                              ge::FORMAT_FRACTAL_NZ, "Ascend910B");
 }
 
