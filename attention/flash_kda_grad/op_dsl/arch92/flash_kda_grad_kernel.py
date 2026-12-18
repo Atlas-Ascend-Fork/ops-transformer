@@ -47,12 +47,12 @@ def _backward_implementation(staged=False):
     return run_staged_flash_kda_grad if staged else run_persistent_flash_kda_grad
 
 
-def _recompute_implementation(staged=False):
+def _recompute_implementation():
     try:
-        from .flash_kda_grad_recompute import recompute_tracks, recompute_staged_tracks
+        from .flash_kda_grad_recompute import recompute_staged_tracks
     except ImportError:
-        from flash_kda_grad_recompute import recompute_tracks, recompute_staged_tracks
-    return recompute_staged_tracks if staged else recompute_tracks
+        from flash_kda_grad_recompute import recompute_staged_tracks
+    return recompute_staged_tracks
 
 
 _PROFILE_INPUTS = (
@@ -220,9 +220,7 @@ class FlashKDAGradKernel:
                 staged,
             )
             if const_expr(recompute):
-                rebuild = _recompute_implementation(
-                    staged or needs_masked_chunks or (not use_full_chunks)
-                )
+                rebuild = _recompute_implementation()
                 rebuild(
                     stage_one_gm_effective_query,
                     stage_one_gm_effective_key,
@@ -370,7 +368,6 @@ class FlashKDAGradKernel:
                 stage_one_lower_bound,
                 has_initial_state,
                 has_dht,
-                recompute,
             )
 
         _finish_deterministic_gate_gradients(

@@ -42,7 +42,6 @@ if __package__:
     from .flash_kda_grad_metadata import (
         HEADER_FLAGS,
         wait_metadata_ready,
-        HEADER_WORDS,
         MAX_AIC_CORES,
     )
     from . import flash_kda_grad_metadata as _metadata
@@ -65,7 +64,6 @@ else:
     from flash_kda_grad_metadata import (
         HEADER_FLAGS,
         wait_metadata_ready,
-        HEADER_WORDS,
         MAX_AIC_CORES,
     )
     import flash_kda_grad_metadata as _metadata
@@ -138,65 +136,41 @@ class BackwardPlan:
     staged: bool
     cube_causal: bool
     gradient_slots: int
+    staged_tail_heads: int = 0
+
+    @property
+    def strategy(self):
+        """The hybrid schedule reuses the staged kernel and its exchange ABI."""
+        return "hybrid" if self.staged_tail_heads else self.template
 
     @property
     def template(self):
         return "staged" if self.staged else "persistent"
 
 
-def _resolve_chunk_template(full, masked, staged, *, recompute, round_u_pre=False):
-    """Resolve legal cache/schedule combinations before workspace allocation."""
-    if recompute and not staged and (masked or round_u_pre):
-        return False, True, True
-    return full, masked, staged
-
-
 def make_backward_plan(
     metadata, query_heads, value_heads, core_num, *, use_gate, lower_bound, recompute
 ):
-    single_aiv = False
-    device = getattr(metadata, "device", None)
-    if getattr(device, "type", None) in {"npu", "privateuseone"}:
-        with torch.npu.device(device):
-            target = cannbotdsl.get_platform_info(force_refresh=True).npu_arch
-        single_aiv = target == "dav-9201"
-    staged = (
-        _metadata.backward_schedule(
-            metadata, query_heads, value_heads, core_num
-        ).strategy
-        == "staged"
-    )
-    block_size = CHUNK_SIZE if use_gate and lower_bound is not None else 1
-    if single_aiv:
-        # The A6 full-chunk epilogue shares the single-AIV state path and
-        # its GM workspace. Only the full rows bypass epilogue staging.
-        full = not staged and query_heads == value_heads and block_size == CHUNK_SIZE
-        masked = True
-    else:
-        full, masked = _metadata.backward_chunk_paths(
-            metadata, query_heads, value_heads, block_size, staged
-        )
-        full, masked, staged = _resolve_chunk_template(
-            full,
-            masked,
-            staged,
-            recompute=recompute,
-            round_u_pre=getattr(metadata, "_flash_kda_round_recomputed_u_pre", False),
-        )
+    owners = _metadata.backward_schedule(metadata, query_heads, value_heads, core_num)
+    staged = owners.strategy == "staged"
+    # Only the bounded Cube recurrence needs the dedicated full epilogue.
+    # The resident path reads full input windows directly and shares WY,
+    # state products and the centered fallback with staged and GQA heads.
     cube_causal = bool(
-        full
+        not staged
+        and query_heads == value_heads
         and use_gate
         and lower_bound is not None
         and abs(lower_bound) * (CHUNK_SIZE - 1) <= 70.0
-        and not staged
     )
     return BackwardPlan(
         core_num,
-        full,
-        masked,
+        cube_causal,
+        True,
         staged,
         cube_causal,
         _metadata.backward_gradient_slots(metadata, value_heads, core_num, staged),
+        owners.staged_tail_heads,
     )
 
 
@@ -393,23 +367,30 @@ def _prepare_state_backward(
     output_view = input_view(output_gradient)
     terminal_gradient = final_state_gradient
 
-    # Staged owners exchange all chunks through GM. One additional slot per
-    # task keeps empty sequences and the decoded flat chunk start collision-free.
+    # Only dR and the incoming dH cross the reverse/chunk boundary. The
+    # remaining gradients never leave their chunk owner, even in a split scan.
     gradient_slots = (
         _gradient_slots
         if _gradient_slots is not None
         else _metadata.backward_gradient_slots(metadata, heads, core_num, _staged)
     )
-    gradient_shape = (gradient_slots * CHUNK_SIZE, 1, SUPPORTED_HEAD_DIM)
-    d_v_new = torch.empty(gradient_shape, dtype=torch.float32, device=device)
-    d_qg = torch.empty_like(d_v_new)
-    d_kg = torch.empty_like(d_v_new)
-    d_w = torch.empty_like(d_v_new)
+    d_v_new = torch.empty(
+        (gradient_slots * CHUNK_SIZE, 1, SUPPORTED_HEAD_DIM),
+        dtype=torch.float32,
+        device=device,
+    )
+    d_qg = torch.empty(
+        (core_num * CHUNK_SIZE, 1, SUPPORTED_HEAD_DIM),
+        dtype=torch.float32,
+        device=device,
+    )
+    d_kg = torch.empty_like(d_qg)
+    d_w = torch.empty_like(d_qg)
     d_Aqk = torch.empty(
-        (gradient_slots, 1, CHUNK_SIZE, CHUNK_SIZE), dtype=torch.float32, device=device
+        (core_num, 1, CHUNK_SIZE, CHUNK_SIZE), dtype=torch.float32, device=device
     )
     d_gate_last = torch.empty(
-        (gradient_slots, 1, SUPPORTED_HEAD_DIM), dtype=torch.float32, device=device
+        (core_num, 1, SUPPORTED_HEAD_DIM), dtype=torch.float32, device=device
     )
     # Persistent chunks share this GM buffer for their state-gradient handoff.
     # The kernel only publishes the final dh0 when an initial state was supplied.
@@ -419,10 +400,10 @@ def _prepare_state_backward(
         device=device,
     )
 
-    # Persistent full chunks keep state in UB. Masked chunks use two FP32
-    # slots per core; staged execution keeps both slots for every chunk.
+    # A staged scan computes QTerm directly in UB. Only the incoming FP32
+    # state is exchanged. Persistent masked owners keep two private slots.
     masked_cores = core_num if _needs_masked_chunks or _staged else 0
-    state_slots = 2 * gradient_slots if _staged else 2 * masked_cores
+    state_slots = gradient_slots if _staged else 2 * masked_cores
     state_gradients = torch.empty(
         (state_slots * SUPPORTED_HEAD_DIM, SUPPORTED_HEAD_DIM),
         dtype=torch.float32,
@@ -743,6 +724,21 @@ class FlashKDAGrad:
         )
 
 
+def _allocate_beta_gradient(values, layout, dtype):
+    # Both epilogues can copy a full window when adjacent tokens are contiguous.
+    # Give every head an even pitch, including odd-length BF16 sequences.
+    packed = layout == "TND"
+    heads = values.shape[2 if layout == "BSND" else 1]
+    rows = values.shape[0 if packed else 2 if layout == "BNSD" else 1]
+    prefix = () if packed else (values.shape[0],)
+    storage = torch.empty(
+        (*prefix, heads, rows + rows % 2), dtype=dtype, device=values.device
+    )
+    view = storage[..., :rows]
+    # The public BNSD adapter transposes the internal [B, N, S] view once.
+    return view if layout == "BNSD" else view.transpose(-2, -1)
+
+
 def _prepare_chunk_backward(
     *,
     query: torch.Tensor,
@@ -799,19 +795,7 @@ def _prepare_chunk_backward(
         return tensor
 
     d_value = torch.empty_like(values)
-    # Allocate the gradient in the public BSN/TN GM layout. Kernel views
-    # preserve those strides and select the strided scalar store as needed.
-    if layout == "TND":
-        d_beta = torch.empty(
-            (values.shape[0], value_heads), dtype=beta_dtype, device=device
-        )
-    else:
-        length = values.shape[2 if layout == "BNSD" else 1]
-        d_beta = torch.empty(
-            (values.shape[0], length, value_heads), dtype=beta_dtype, device=device
-        )
-        if layout == "BNSD":
-            d_beta = d_beta.transpose(1, 2)
+    d_beta = _allocate_beta_gradient(values, layout, beta_dtype)
     d_query = torch.empty_like(query)
     d_key = torch.empty_like(key)
     d_gate = torch.empty_like(raw_gate)
@@ -1148,8 +1132,12 @@ def backward_dynamic_compile_request(
     output_p, output_l = dim("DO_P"), dim("DO_L", min=0)
     meta = _metadata.metadata_capacity(1, 1)
     cores = dim("CORES", min=1, max=MAX_AIC_CORES)
-    gradient_slots = dim("STAGED_SLOTS", min=1) if staged else cores
-    core_rows = gradient_slots * CHUNK_SIZE
+    core_rows = cores * CHUNK_SIZE
+    exchange_rows = (
+        dim("STAGED_EXCHANGE_ROWS", min=CHUNK_SIZE, multiple_of=CHUNK_SIZE)
+        if staged
+        else core_rows
+    )
     masked_rows = dim(
         "MASKED_CORE_ROWS",
         min=0,
@@ -1157,7 +1145,7 @@ def backward_dynamic_compile_request(
         multiple_of=CHUNK_SIZE,
     )
     state_gradient_rows = (
-        2 * gradient_slots * SUPPORTED_HEAD_DIM
+        exchange_rows * (SUPPORTED_HEAD_DIM // CHUNK_SIZE)
         if staged
         else masked_rows * (2 * SUPPORTED_HEAD_DIM // CHUNK_SIZE)
     )
@@ -1173,7 +1161,8 @@ def backward_dynamic_compile_request(
     cache = sequence(bf16)
     cache_f32 = sequence(fp32)
     compact_f32 = sequence(fp32, heads=1, physical=1, size=core_rows)
-    gate_last = sequence(fp32, heads=1, physical=1, size=gradient_slots)
+    exchange_f32 = sequence(fp32, heads=1, physical=1, size=exchange_rows)
+    gate_last = sequence(fp32, heads=1, physical=1, size=cores)
     raw_value = sequence(bf16, physical=p, size=length)
     qk = sequence(bf16, heads=nq, physical=p, size=length)
     rstd = sequence(fp32, heads=nq, physical=p, size=length, width=1)
@@ -1182,7 +1171,7 @@ def backward_dynamic_compile_request(
     sequence_lengths = fake((dim("SEQUENCE_LENGTH_WORDS", min=1),), dtypes.int32)
     parameter_rows = dim("PARAMETER_ROWS")
     alog_width = 2 * GATE_SCALAR_TRANSFER_WIDTH
-    chunk_matrix = fake((gradient_slots, 1, CHUNK_SIZE, CHUNK_SIZE), fp32)
+    chunk_matrix = fake((cores, 1, CHUNK_SIZE, CHUNK_SIZE), fp32)
     per_core_bf16 = fake((masked_rows, SUPPORTED_HEAD_DIM), bf16)
     per_core_f32 = fake((masked_rows, SUPPORTED_HEAD_DIM), fp32)
     per_core_state = fake(
@@ -1200,7 +1189,7 @@ def backward_dynamic_compile_request(
         state,
         metadata,
         sequence_lengths,
-        compact_f32,
+        exchange_f32,
         fake((core_rows, CHUNK_SIZE), fp32),
         compact_f32,
         compact_f32,
@@ -1229,7 +1218,7 @@ def backward_dynamic_compile_request(
         cache,
         cache,
         cache_f32,
-        compact_f32,
+        exchange_f32,
         compact_f32,
         compact_f32,
         compact_f32,
@@ -1584,13 +1573,26 @@ def _backward_sequence_lengths(metadata, layout, cu_seqlens, seqused):
 
     TND passes the ``[B+1]`` prefix sums, padded BNSD/BSND the ``[B]`` used
     lengths. ABI v3 keeps no per-task table, so lengths stay an independent
-    input. When the caller supplies neither, the header carries the single
-    padded length and the placeholder is never indexed.
+    input. The original metadata object owns a snapshot of that input.
     """
     lengths = cu_seqlens if layout == "TND" else seqused
     if lengths is None:
-        # flags == 0: the header carries the single padded length, so this
-        # placeholder is never indexed. Reshape first to accept any strides.
+        if hasattr(metadata, "_kda_sequence_lengths"):
+            if (
+                _metadata.tensor_version(metadata)
+                != metadata._kda_metadata_producer_version
+            ):
+                raise ValueError(
+                    "metadata changed after its sequence lengths were saved"
+                )
+            if metadata._kda_sequence_lengths is not None:
+                return metadata._kda_sequence_lengths
+        elif _metadata.metadata_host_info(metadata).header[HEADER_FLAGS] != 0:
+            name = "cu_seqlens" if layout == "TND" else "seqused"
+            raise ValueError(
+                f"metadata has no saved sequence lengths, pass {name} explicitly"
+            )
+        # Only full-length padded batches never index this ABI placeholder.
         return metadata.reshape(-1)[:1].view(torch.int32)
     if not isinstance(lengths, torch.Tensor):
         raise ValueError("sequence lengths must be a Tensor")
@@ -2146,9 +2148,7 @@ def _allocate_recompute_caches(values, final_state_gradient, layout):
 
 def _backward_variants():
     for staged in (False, True):
-        paths = (
-            ((False, True),) if staged else ((False, True), (True, False), (True, True))
-        )
+        paths = ((False, True),) if staged else ((False, True), (True, True))
         # Fused beta is always FP32, independently of the original beta dtype.
         for beta_fp32, beta_grad_fp32 in ((False, False), (True, False), (True, True)):
             for gate_fp32 in (False, True):
@@ -2165,28 +2165,13 @@ def _backward_variants():
                         )
 
 
-def _recompute_variants():
-    """Export only configurations the public recompute path can launch."""
-    for variant in _backward_variants():
-        _, full, masked, _, staged, _, _ = variant
-        if (full, masked, staged) == _resolve_chunk_template(
-            full, masked, staged, recompute=True
-        ):
-            yield variant
-
-
-def _all_export_variants(target="dav-3510"):
-    if target == "dav-9201":
-        return tuple(
-            (recompute, *variant)
-            for recompute in (False, True)
-            for variant in _backward_variants()
-            if variant[2]
-        )
+def _all_export_variants(target="dav-9201"):
+    if target != "dav-9201":
+        raise ValueError("arch92 requires dav-9201")
     return tuple(
         (recompute, *variant)
         for recompute in (False, True)
-        for variant in (_recompute_variants() if recompute else _backward_variants())
+        for variant in _backward_variants()
     )
 
 
@@ -2299,7 +2284,8 @@ def _flash_kda_grad_kernel_entry(
     uses lower_bound * sigmoid(exp(A_log) * (dt_bias + g)).
     TND accepts int32 [B+1] ``cu_seqlens``; BNSD/BSND accept
     int32 [B] ``seqused``. metadata is a required int32 snapshot built by
-    flash_kda_grad_metadata; any explicit lengths must agree with it.
+    flash_kda_grad_metadata. Explicit lengths must agree with it. Copied
+    variable-length metadata requires the corresponding length tensor.
     Absent ``do`` and ``dht`` are zero-initialized by the backward kernel.
     """
     if cu_seqlens_cpu is not None:
@@ -2308,7 +2294,6 @@ def _flash_kda_grad_kernel_entry(
     metadata = _resolve_backward_metadata(
         q, v, layout, metadata, cu_seqlens, seqused, prepared=_metadata_prepared
     )
-    sequence_lengths = _backward_sequence_lengths(metadata, layout, cu_seqlens, seqused)
     state_dimensions = _validate_backward_inputs(
         q,
         k,
@@ -2341,6 +2326,7 @@ def _flash_kda_grad_kernel_entry(
         disable_recompute,
         initial_state,
     )
+    sequence_lengths = _backward_sequence_lengths(metadata, layout, cu_seqlens, seqused)
     if dbeta_dtype not in (None, beta.dtype, torch.bfloat16):
         raise ValueError("dbeta_dtype must match beta.dtype or be BF16")
     has_dht = dht is not None

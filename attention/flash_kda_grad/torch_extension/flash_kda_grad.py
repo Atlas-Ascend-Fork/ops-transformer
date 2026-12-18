@@ -262,7 +262,16 @@ def _flash_kda_grad_meta(
             )
     if dbeta_dtype not in (None, beta.dtype, torch.bfloat16):
         raise ValueError("Input dbeta_dtype must match beta.dtype or be BF16")
-    dbeta = torch.empty_like(beta, dtype=dbeta_dtype)
+    if _architecture(q) == "arch92":
+        # Match the arch92 host allocation after conversion to public TN/BSN.
+        storage = torch.empty(
+            (*beta.shape[:-2], heads, length + length % 2),
+            dtype=beta.dtype if dbeta_dtype is None else dbeta_dtype,
+            device=beta.device,
+        )
+        dbeta = storage[..., :length].transpose(-2, -1)
+    else:
+        dbeta = torch.empty_like(beta, dtype=dbeta_dtype)
     da = (
         torch.empty((heads,), dtype=torch.float32, device=q.device)
         if use_gate_in_kernel

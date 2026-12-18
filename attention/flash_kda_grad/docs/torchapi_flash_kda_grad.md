@@ -269,6 +269,7 @@ cann_ops_transformer.flash_kda_grad(
 
 - 反向metadata必须由`flash_kda_grad_metadata`生成。TND只接受cu_seqlens，BNSD/BSND只接受seqused；两者互斥。生成TND调度时cu_seqlens必传，允许相邻边界相等；定长布局省略seqused表示各序列均为S。
 - 主反向可只传metadata，不重复提供长度Tensor。显式传入长度时须与metadata的序列边界、有效长度一致；改变维度、设备、布局或有效长度后重新生成metadata，不能手工改写任务信息。
+- A6（arch92）的调度张量只记录分核信息和长度摘要。生成调度时会在设备上保留一份输入长度，缓存命中时复用。直接使用原始调度张量可省略反向的长度参数。对变长调度张量执行 `clone()`、`detach()` 或只复制其数据后，请显式传入原始 `cu_seqlens`（TND）或 `seqused`（BNSD、BSND）。生成调度时未传 `seqused` 的定长布局无需补传。
 - 前向metadata与反向metadata的协议不同。直接反向调用使用独立的反向metadata；自动求导使用`flash_kda_metadata(enable_grad=True)`生成的组合调度，由前向接口提取反向部分。
 - 该接口不提供二阶梯度。需要自动求导时，通过FlashKDA的训练入口调用配套反向。
 

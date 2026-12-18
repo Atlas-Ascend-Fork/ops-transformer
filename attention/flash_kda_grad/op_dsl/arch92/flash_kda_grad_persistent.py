@@ -23,7 +23,7 @@ if __package__:
         CHUNK_SIZE,
         KEY_DIM,
         _ChunkScratchScope,
-        _single_aiv,
+        _allocate_chunk_gradients,
         _sync_cube_vector_handoff,
     )
     from .flash_kda_grad_metadata import (
@@ -37,11 +37,8 @@ if __package__:
         STATUS_OK,
     )
     from .flash_kda_grad_state import (
-        PersistentStateBackward,
         StagedStateBackward,
-        FullChunkStateBackward,
         _finish_track_chunk,
-        _prepare_track_chunk,
     )
 else:
     from flash_kda_grad_chunk import (
@@ -54,7 +51,7 @@ else:
         CHUNK_SIZE,
         KEY_DIM,
         _ChunkScratchScope,
-        _single_aiv,
+        _allocate_chunk_gradients,
         _sync_cube_vector_handoff,
     )
     from flash_kda_grad_metadata import (
@@ -68,11 +65,8 @@ else:
         STATUS_OK,
     )
     from flash_kda_grad_state import (
-        PersistentStateBackward,
         StagedStateBackward,
-        FullChunkStateBackward,
         _finish_track_chunk,
-        _prepare_track_chunk,
     )
 
 
@@ -186,7 +180,6 @@ def run_persistent_flash_kda_grad(
     stage_one_lower_bound: dtypes.float32,
     has_initial_state: dtypes.int64,
     has_dht: dtypes.int64,
-    recomputed: Constexpr[bool],
 ):
     task_count = dtypes.int64(stage_two_gm_task_metadata[HEADER_BATCH]) * dtypes.int64(
         stage_two_gm_task_metadata[HEADER_VALUE_HEADS]
@@ -200,20 +193,6 @@ def run_persistent_flash_kda_grad(
     # One owner holds a sequence/QK-head group. Chunk specialization never
     # changes ownership, and dh0 bridges the FP32 reverse state between steps.
     groups = task_count // stage_one_heads_per_key_head
-    resident_dqg = None
-    resident_dr = None
-    resident_dw = None
-    single_aiv = _single_aiv()
-    if const_expr(use_full_chunks and not needs_masked_chunks and not single_aiv):
-        resident_dqg = Buffer(
-            MemLoc.UB, dtypes.float32, make_layout((CHUNK_SIZE // 2, KEY_DIM))
-        )
-        resident_dr = Buffer(
-            MemLoc.UB, dtypes.float32, make_layout((CHUNK_SIZE // 2, KEY_DIM))
-        )
-        resident_dw = Buffer(
-            MemLoc.UB, dtypes.float32, make_layout((CHUNK_SIZE // 2, KEY_DIM))
-        )
     begin, end, step = _owner_loop_bounds(gm_owner_schedule, groups)
     for slot in range(begin, end, step):
         owner = _scheduled_owner(gm_owner_schedule, slot)
@@ -231,155 +210,127 @@ def run_persistent_flash_kda_grad(
             chunk = max(chunks - reverse_index - 1, 0)
             for local_head in range(stage_one_heads_per_key_head):
                 task = first_task + local_head
+                # A group never crosses a sequence. Reuse its decoded offsets
+                # for the reverse step and both epilogues, including empty tasks.
+                context = (
+                    group_info[0],
+                    group_info[1],
+                    group_info[2],
+                    chunks,
+                    length,
+                    group_info[5] + local_head,
+                    group_info[6] + local_head * chunks,
+                )
                 full_chunk = dtypes.int64(0)
                 if const_expr(use_full_chunks):
                     full_chunk = (chunk + 1) * CHUNK_SIZE <= length
-                    if const_expr(not single_aiv):
-                        if chunks > 0:
-                            FullChunkStateBackward(
-                                stage_two_scale, resident_dqg, resident_dr, resident_dw
-                            ).run_step(
-                                stage_two_gm_Aqk,
-                                stage_two_gm_qg,
-                                stage_two_gm_kg,
-                                stage_two_gm_w,
-                                stage_two_gm_v_new,
-                                stage_two_gm_g_cumsum,
-                                stage_two_gm_chunk_states,
-                                stage_two_gm_output_gradient,
-                                stage_two_gm_final_state_gradient,
-                                stage_two_gm_task_metadata,
-                                stage_two_gm_sequence_lengths,
-                                stage_two_gm_d_v_new,
-                                stage_two_gm_d_Aqk,
-                                stage_two_gm_d_qg,
-                                stage_two_gm_d_kg,
-                                stage_two_gm_d_w,
-                                stage_two_gm_d_gate_last,
-                                stage_two_gm_dh0,
-                                padded_layout,
-                                task,
-                                chunk,
-                                stage_one_gm_query,
-                                stage_one_gm_keys,
-                                stage_one_gm_values,
-                                stage_one_gm_qg,
-                                stage_one_gm_kg,
-                                stage_one_gm_inverse,
-                                has_initial_state,
-                                tail_safe=needs_masked_chunks,
-                            )
-                            _sync_cube_vector_handoff(0, reset_sync_id=True)
                 if const_expr(needs_masked_chunks):
-                    if not use_full_chunks or not full_chunk or single_aiv:
-                        if single_aiv or not use_full_chunks or chunks == 0:
-                            _prepare_track_chunk(
-                                stage_two_gm_Aqk,
-                                stage_two_gm_qg,
-                                stage_two_gm_v_new,
-                                stage_two_gm_output_gradient,
-                                stage_two_gm_task_metadata,
-                                stage_two_gm_sequence_lengths,
-                                stage_two_gm_d_v_new,
-                                stage_two_gm_d_Aqk,
-                                stage_two_gm_state_gradients,
-                                stage_two_gm_masked_qg,
-                                stage_two_gm_masked_v_new,
-                                stage_two_gm_masked_output_gradient,
-                                padded_layout,
-                                task,
-                                chunk,
-                            )
-                            _sync_cube_vector_handoff(0)
-                            if const_expr(single_aiv):
-                                StagedStateBackward(stage_two_scale, KEY_DIM).run(
-                                    stage_two_gm_kg,
-                                    stage_two_gm_w,
-                                    stage_two_gm_g_cumsum,
-                                    stage_two_gm_d_v_new,
-                                    stage_two_gm_final_state_gradient,
-                                    stage_two_gm_task_metadata,
-                                    stage_two_gm_sequence_lengths,
-                                    stage_two_gm_state_gradients,
-                                    stage_two_gm_dh0,
-                                    stage_two_gm_Aqk,
-                                    stage_two_gm_output_gradient,
-                                    stage_two_gm_masked_aqk,
-                                    stage_two_gm_masked_output_gradient,
-                                    stage_two_gm_masked_qg,
-                                    stage_two_gm_masked_v_new,
-                                    stage_two_gm_d_v_new_output,
-                                    stage_two_gm_state_high,
-                                    padded_layout,
-                                    task_count,
-                                    has_initial_state,
-                                    task,
-                                    chunk,
-                                )
-                            else:
-                                PersistentStateBackward(stage_two_scale).run(
-                                    stage_two_gm_kg,
-                                    stage_two_gm_w,
-                                    stage_two_gm_g_cumsum,
-                                    stage_two_gm_d_v_new,
-                                    stage_two_gm_final_state_gradient,
-                                    stage_two_gm_task_metadata,
-                                    stage_two_gm_sequence_lengths,
-                                    stage_two_gm_state_gradients,
-                                    stage_two_gm_dh0,
-                                    stage_two_gm_Aqk,
-                                    stage_two_gm_output_gradient,
-                                    stage_two_gm_masked_aqk,
-                                    stage_two_gm_masked_output_gradient,
-                                    stage_two_gm_masked_qg,
-                                    stage_two_gm_masked_v_new,
-                                    stage_two_gm_d_v_new_output,
-                                    padded_layout,
-                                    task,
-                                    chunk,
-                                    has_initial_state,
-                                )
-                            _sync_cube_vector_handoff(0)
-                            _finish_track_chunk(
-                                stage_two_gm_v_new,
-                                stage_two_gm_chunk_states,
-                                stage_two_gm_output_gradient,
-                                stage_two_gm_task_metadata,
-                                stage_two_gm_sequence_lengths,
-                                stage_two_gm_d_v_new,
-                                stage_two_gm_d_qg,
-                                stage_two_gm_d_kg,
-                                stage_two_gm_d_w,
-                                stage_two_gm_d_gate_last,
-                                stage_two_gm_state_gradients,
-                                stage_two_gm_masked_v_new,
-                                stage_two_gm_masked_output_gradient,
-                                stage_two_gm_d_v_new_scratch,
-                                stage_two_gm_d_v_new_low,
-                                stage_two_gm_d_kg_scratch,
-                                stage_two_gm_d_qg_scratch,
-                                stage_two_gm_d_w_scratch,
-                                stage_two_gm_state_high,
-                                stage_two_gm_state_residual,
-                                stage_two_gm_saved_state_high,
-                                stage_two_scale,
-                                padded_layout,
-                                task,
-                                chunk,
-                            )
-                            # Both stages use the same (sequence, head, chunk) owner; all Stage 1
-                            # inputs produced here need only this block's Cube/AIV handoff.
-                            if const_expr(not single_aiv):
-                                _sync_cube_vector_handoff(0, reset_sync_id=True)
+                    # One owner consumes both FP32 scan outputs. Align the
+                    # first 128 KiB with the gradient prefix after the handoff.
+                    scan_outputs = (
+                        Buffer(
+                            MemLoc.UB, dtypes.float32, make_layout((KEY_DIM, KEY_DIM))
+                        ),
+                        Buffer(
+                            MemLoc.UB, dtypes.float32, make_layout((KEY_DIM, KEY_DIM))
+                        ),
+                    )
+                    # Compute QTerm from the dO shard in L1. A single result
+                    # buffer owns both FIXPIPE writes during the reverse step.
+                    reverse_result = Buffer(
+                        MemLoc.UB, dtypes.float32, make_layout((KEY_DIM, KEY_DIM))
+                    )
+                    StagedStateBackward(stage_two_scale, KEY_DIM, reverse_result).run(
+                        stage_two_gm_kg,
+                        stage_two_gm_w,
+                        stage_two_gm_g_cumsum,
+                        stage_two_gm_d_v_new,
+                        stage_two_gm_final_state_gradient,
+                        stage_two_gm_task_metadata,
+                        stage_two_gm_sequence_lengths,
+                        stage_two_gm_state_gradients,
+                        stage_two_gm_dh0,
+                        stage_two_gm_Aqk,
+                        stage_two_gm_output_gradient,
+                        stage_two_gm_masked_aqk,
+                        stage_two_gm_masked_output_gradient,
+                        stage_two_gm_d_v_new_low,
+                        stage_two_gm_masked_v_new,
+                        stage_two_gm_masked_qg,
+                        stage_two_gm_state_high,
+                        padded_layout,
+                        task_count,
+                        has_initial_state,
+                        task,
+                        chunk,
+                        gm_qg=stage_two_gm_qg,
+                        has_dht=has_dht,
+                        task_context=context,
+                        scan_outputs=scan_outputs,
+                    )
+                    # The reverse owner has already retired both FP32 stores.
+                    # Match the four leading slots rebound by Stage 1.
+                    (
+                        resident_dqg,
+                        resident_dr,
+                        resident_dw,
+                        resident_dkg,
+                        resident_dr_low,
+                        resident_aux,
+                        scan_state,
+                    ) = _allocate_chunk_gradients(
+                        CHUNK_SIZE, not use_full_chunks, restore_state=True
+                    )
+                    _finish_track_chunk(
+                        stage_two_gm_v_new,
+                        stage_two_gm_chunk_states,
+                        stage_two_gm_output_gradient,
+                        stage_two_gm_task_metadata,
+                        stage_two_gm_sequence_lengths,
+                        stage_two_gm_d_v_new,
+                        stage_two_gm_d_qg,
+                        stage_two_gm_d_kg,
+                        stage_two_gm_d_w,
+                        stage_two_gm_d_gate_last,
+                        stage_two_gm_state_gradients,
+                        stage_two_gm_masked_v_new,
+                        stage_two_gm_masked_output_gradient,
+                        stage_two_gm_d_v_new_scratch,
+                        stage_two_gm_d_v_new_low,
+                        stage_two_gm_d_kg_scratch,
+                        stage_two_gm_d_qg_scratch,
+                        stage_two_gm_d_w_scratch,
+                        stage_two_gm_state_high,
+                        stage_two_gm_state_residual,
+                        stage_two_gm_saved_state_high,
+                        stage_two_scale,
+                        padded_layout,
+                        task,
+                        chunk,
+                        task_context=context,
+                        gm_d_Aqk=stage_two_gm_d_Aqk,
+                        resident_dqg=resident_dqg,
+                        resident_dr=resident_dr,
+                        resident_dw=resident_dw,
+                        resident_dr_low=resident_dr_low,
+                        resident_dkg=None if use_full_chunks else resident_dkg,
+                        resident_aux=resident_aux,
+                        scan_state=scan_state,
+                    )
+
+                else:
+                    # Keep optional slots local to the compile-time variant.
+                    # A dynamic loop cannot carry a None-to-Buffer transition.
+                    resident_dqg = None
 
                 # Join the full/tail Stage 2 lifetimes before reserving Stage 1 UB.
                 # On A6 this also covers the preceding generic finish; the
                 # READY/RELEASE pair needs only one handshake at this boundary.
                 _sync_cube_vector_handoff(2, reset_sync_id=True)
+                # Keep both halves of dR/dW live and use separate half-sized
+                # WY residuals, exactly as in the staged chunk consumer.
                 with _ChunkScratchScope(
-                    resident_dr=resident_dr,
-                    resident_dw=resident_dw,
-                    resident_dqg=resident_dqg,
+                    resident_dqg=resident_dqg, keep_aux=not use_full_chunks
                 ) as stage_one_scratch:
                     if const_expr(use_full_chunks):
                         if full_chunk:
@@ -457,7 +408,10 @@ def run_persistent_flash_kda_grad(
                                 stage_one_scratch.resident_dqg,
                                 stage_one_scratch.resident_dr,
                                 stage_one_scratch.resident_dw,
-                                round_raw_gate=recomputed,
+                                task_context=context,
+                                cached_dr_low=stage_one_scratch.resident_dr_low
+                                if needs_masked_chunks
+                                else stage_two_gm_d_v_new_low,
                             )
                     if const_expr(needs_masked_chunks):
                         if not use_full_chunks or not full_chunk:
@@ -533,7 +487,15 @@ def run_persistent_flash_kda_grad(
                                 padded_layout,
                                 task,
                                 chunk,
-                                round_raw_gate=recomputed,
+                                task_context=context,
+                                resident_dqg=stage_one_scratch.resident_dqg,
+                                resident_dr=stage_one_scratch.resident_dr,
+                                resident_dw=stage_one_scratch.resident_dw,
+                                cached_dr_low=stage_one_scratch.resident_dr_low,
+                                resident_aux=stage_one_scratch.resident_aux,
+                                resident_dkg=None
+                                if use_full_chunks
+                                else stage_one_scratch.resident_dkg,
                             )
     # Full-chunk dispatch requires a bounded gate; softplus never selects it.
     if const_expr(not use_full_chunks):

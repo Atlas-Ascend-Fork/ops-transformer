@@ -330,15 +330,11 @@ class _Preprocess:
                 cond_mask=valid_beta_mask,
             )
             vstore(self.ub_beta, 0, beta_value, beta_mask)
-            for row in dsl_range(0, valid_rows, 1):
+            for row in dsl_range(valid_rows):
                 if const_expr(raw_gate.dtype == dtypes.float32):
-                    # Arch35 forward converts g to BF16 before activation.
+                    # Match A6 forward: accumulate the gate from its input
+                    # precision and round only at the BF16 operand boundary.
                     gate_value = vload(raw_gate, row * D_HALF)
-                    gate_value = vcast(
-                        vcast(gate_value, dtypes.bfloat16, mask=lane_mask),
-                        dtypes.float32,
-                        mask=lane_mask,
-                    )
                 else:
                     gate_value = vcast(
                         vload_unpack(
@@ -442,7 +438,7 @@ class _Preprocess:
             low_mask, _ = update_mask(D_HALF, elem_bits=16)
             last_gate_cumsum = vload(self.ub_g_cumsum, (CHUNK_SIZE - 1) * D_HALF)
             vstore(chunk_decay, 0, vexp(last_gate_cumsum, mask=lane_mask), lane_mask)
-            for row in dsl_range(0, CHUNK_SIZE, 1):
+            for row in dsl_range(CHUNK_SIZE):
                 element_offset = row * D_HALF
                 gate_prefix_sum = vload(self.ub_g_cumsum, element_offset)
                 decay_scale = vexp(gate_prefix_sum, mask=lane_mask)
@@ -555,45 +551,12 @@ class _Matmul:
         source = tile_slice(inverse, (C, C), (0, 0))
         mem_copy(self.resident_inv_l1[:rows, :rows], source[:rows, :rows])
 
-    @jit
-    def correct_values(self, state):
-        state_l0b = self.l0b_recurrent
-        mem_copy(state_l0b, state.state_l1.next_read())
-        w_l0a = self.l0a_recurrent
-        mem_copy(w_l0a, self.w_l1)
-        # Forward publishes -W in BF16 and accumulates U + (-W) @ BF16(H).
-        matmul(self.l0c_w, w_l0a, state_l0b, init=False)
-        mem_copy(state.u_l1, self.l0c_w)
-        mem_copy(
-            tile_slice(self.saved_v_new, (C, D), (self.chunk_idx, 0))[
-                : self.valid_rows, None
-            ],
-            self.l0c_w[: self.valid_rows, None],
-            options=copy_options(l2_cache_ctl=4),
-        )
-
-    @jit
-    def state_delta(self, preprocess, state):
-        k_panel = from_tensor(
-            self.l0b_recurrent, data_format="nz", layout=make_layout((D, HALF))
-        )
-        mem_copy(
-            k_panel, preprocess.operand_tiles[K_RESTORED_OPERAND_INDEX].permute((1, 0))
-        )
-        values = state.u_l1
-        u_l0a = from_tensor(
-            self.l0a_recurrent, data_format="nz", layout=make_layout((D, C))
-        )
-        mem_copy(u_l0a, values.permute((1, 0)))
-        matmul(self.l0c_state, u_l0a, k_panel, init=True)
-        mem_copy(state.ub_state_delta.next_write(), self.l0c_state.partition(dim=1))
-
     @staticmethod
     def zero_fp16_l1(l1):
         cube_fill_l1_zero(l1, repeat=256, blk_num=1, dst_gap=0)
 
     @jit
-    def compute_u_pre_and_w(self, preprocessing, recurrent_state):
+    def compute_u_pre_and_w(self, preprocessing):
         inverse_l0a = self._load_resident_inv_to_l0a()
         k_beta_l0b = self._load_beta_to_l0b(
             preprocessing.operand_tiles[K_DECAYED_BETA_OPERAND_INDEX]
@@ -655,118 +618,6 @@ class _Matmul:
         return l0b_write
 
 
-class _State:
-    """Retain FP32 state in UB and publish BF16 snapshots for Cube products."""
-
-    def __init__(self, subblock_idx):
-        self.subblock_idx = subblock_idx
-        self.ub_state_fp32 = Buffer(
-            MemLoc.UB, dtypes.float32, make_layout((SUPPORTED_HEAD_DIM, D_HALF))
-        )
-        self.ub_state_delta = RingBuffer(
-            MemLoc.UB,
-            dtypes.float32,
-            make_layout((SUPPORTED_HEAD_DIM, D_HALF)),
-            depth=1,
-        )
-        self.ub_state_nz = Buffer(
-            MemLoc.UB,
-            dtypes.bfloat16,
-            make_layout((SUPPORTED_HEAD_DIM, D_HALF)),
-            data_format="nz",
-            physical_layout=make_layout(
-                (
-                    ((SUPPORTED_HEAD_DIM, D_HALF)[1] + 15) // 16,
-                    ((SUPPORTED_HEAD_DIM, D_HALF)[0] + 15) // 16,
-                    16,
-                    16,
-                ),
-                stride=(
-                    ((SUPPORTED_HEAD_DIM, D_HALF)[0] + 15) // 16 * 256 + 16,
-                    256,
-                    16,
-                    1,
-                ),
-            ),
-        )
-        self.state_l1 = RingBuffer(
-            MemLoc.L1,
-            dtypes.bfloat16,
-            make_layout((SUPPORTED_HEAD_DIM, SUPPORTED_HEAD_DIM)),
-            depth=1,
-        )
-        self.gamma_ub = Buffer(MemLoc.UB, dtypes.float32, make_layout((D_HALF,)))
-        self.u_l1 = Buffer(
-            MemLoc.L1, dtypes.bfloat16, make_layout((CHUNK_SIZE, SUPPORTED_HEAD_DIM))
-        )
-
-    def load(self, gm_state_rows):
-        mem_copy(
-            self.ub_state_fp32,
-            tile_slice(
-                gm_state_rows, (SUPPORTED_HEAD_DIM, D_HALF), (0, self.subblock_idx)
-            ),
-        )
-        vec_sync_notify(PIPE.MTE2, PIPE.V, 7)
-        vec_sync_wait(PIPE.MTE2, PIPE.V, 7)
-        self.cast_state_snapshot_to_bf16_nz()
-
-    @jit
-    def cast_state_snapshot_to_bf16_nz(self):
-        with vf(mode="simd"):
-            lane_mask, _ = update_mask(D_HALF, elem_bits=32)
-            low_mask, _ = update_mask(D_HALF, elem_bits=16)
-            for row in dsl_range(0, SUPPORTED_HEAD_DIM, 1):
-                state_bf16 = cast_and_pack_bf16(
-                    vload(self.ub_state_fp32, row * D_HALF), lane_mask
-                )
-                vstore_strided(
-                    self.ub_state_nz,
-                    row * 16,
-                    state_bf16,
-                    low_mask,
-                    block_stride=self.ub_state_nz.physical_layout.stride[0] // 16,
-                )
-
-    def publish_state_snapshot(self):
-        mem_copy(
-            self.state_l1.next_write().partition(dim=1, part_id=self.subblock_idx),
-            self.ub_state_nz,
-        )
-
-    @jit
-    def update_recurrent_state(self):
-        chunk_decay = self.gamma_ub
-        delta = self.ub_state_delta.next_read()
-        with vf(mode="simd"):
-            lane_mask, _ = update_mask(D_HALF, elem_bits=32)
-            gamma_c = vload(chunk_decay, 0)
-            low_mask, _ = update_mask(D_HALF, elem_bits=16)
-            for row in dsl_range(0, SUPPORTED_HEAD_DIM, 1):
-                state_value = vload(self.ub_state_fp32, row * D_HALF)
-                state_delta = vload(delta, row * D_HALF)
-                state_next = vmadd(state_value, gamma_c, state_delta, mask=lane_mask)
-                vstore(self.ub_state_fp32, row * D_HALF, state_next, lane_mask)
-                state_bf16 = cast_and_pack_bf16(state_next, lane_mask)
-                vstore_strided(
-                    self.ub_state_nz,
-                    row * 16,
-                    state_bf16,
-                    low_mask,
-                    block_stride=self.ub_state_nz.physical_layout.stride[0] // 16,
-                )
-
-    def store(self, gm_state_rows):
-        vec_sync_notify(PIPE.V, PIPE.MTE3, 7)
-        vec_sync_wait(PIPE.V, PIPE.MTE3, 7)
-        mem_copy(
-            tile_slice(
-                gm_state_rows, (SUPPORTED_HEAD_DIM, D_HALF), (0, self.subblock_idx)
-            ),
-            self.ub_state_fp32,
-        )
-
-
 class _Caches:
     def __init__(self, subblock_idx):
         self.subblock_idx = subblock_idx
@@ -799,177 +650,19 @@ class _Caches:
             rows = CHUNK_SIZE
         return rows
 
-    @jit
-    def store_entry_state(self, recurrent_state, chunk_idx):
-        if self.save_intermediate_state != 0:
-            mem_copy(
-                tile_slice(
-                    self.h[0, 0, chunk_idx, None, None],
-                    (SUPPORTED_HEAD_DIM, D_HALF),
-                    (0, self.subblock_idx),
-                ),
-                recurrent_state.ub_state_fp32,
-                options=copy_options(l2_cache_ctl=4),
-            )
-
-
-@jit
-def recompute_tracks(
-    q,
-    k,
-    v,
-    g,
-    beta,
-    inverse,
-    states,
-    a_log,
-    bias,
-    metadata,
-    gm_sequence_lengths,
-    w,
-    u,
-    v_new,
-    qg,
-    kg,
-    gamma,
-    initial_state,
-    padded: dtypes.int64,
-    fused_gate: dtypes.int64,
-    has_bias: dtypes.int64,
-    softplus: dtypes.int64,
-    bound: dtypes.float32,
-    fused_beta: dtypes.int64,
-    has_initial_state: dtypes.int64,
-    gm_owner_schedule,
-    round_u_pre: dtypes.int64 = 0,
-):
-    part = get_subblock_id()
-    heads_per_key_head = v.shape[1] // q.shape[1]
-    task_count = dtypes.int64(metadata[_metadata.HEADER_BATCH]) * dtypes.int64(
-        metadata[_metadata.HEADER_VALUE_HEADS]
-    )
-    if (
-        metadata[_metadata.HEADER_STATUS] != _metadata.STATUS_OK
-        or metadata[_metadata.HEADER_MAGIC] != _metadata.MAGIC
-        or metadata[_metadata.HEADER_ABI_VERSION] != _metadata.ABI_VERSION
-    ):
-        task_count = 0
-    begin, end, step = _metadata._owner_loop_bounds(
-        gm_owner_schedule, task_count // heads_per_key_head
-    )
-    for slot in range(begin, end, step):
-        owner = _metadata._scheduled_owner(gm_owner_schedule, slot)
-        for local_head in range(heads_per_key_head):
-            # Restrict reconstruction resources to this owner. They must not
-            # become loop-carried channel state in the later backward scan.
-            prep = _Preprocess(part, g.dtype, beta.dtype)
-            state = _State(part)
-            cube = _Matmul()
-            caches = _Caches(part)
-            caches.save_intermediate_state = 1
-            prep.cache_writer = caches
-            prep.saved_qg_nd = caches.ub_cast_bf16
-            prep.has_dt_bias = has_bias != 0
-            prep.use_gate_in_kernel = fused_gate
-            prep.has_lower_bound = softplus == 0
-            prep.fused_beta = fused_beta
-            (
-                sequence,
-                compact_start,
-                first_chunk,
-                chunks,
-                length,
-                head,
-                flat_chunk_start,
-            ) = _metadata._task_info(
-                metadata,
-                gm_sequence_lengths,
-                owner * heads_per_key_head + local_head,
-            )
-            batch, origin, state_batch, state_base = (
-                0,
-                compact_start,
-                0,
-                compact_start // C + sequence,
-            )
-            if padded:
-                batch, origin, state_batch, state_base = sequence, 0, sequence, 0
-            stop = origin + length
-            q_head = head // heads_per_key_head
-            query = q[batch, q_head, origin:stop, None]
-            key = k[batch, q_head, origin:stop, None]
-            value = v[batch, head, origin:stop, None]
-            gate = g[batch, head, origin:stop, None]
-            activated_beta = beta[batch, head, origin:stop, None]
-            prep.sequence_length = length
-            caches.sequence_length = length
-            caches.qg = qg[batch, head, origin:stop, None]
-            caches.kg = kg[batch, head, origin:stop, None]
-            caches.h = states[state_batch, head, state_base:, None, None]
-            cube.saved_w = w[batch, head, origin:stop, None]
-            cube.saved_u = u[batch, head, origin:stop, None]
-            cube.saved_v_new = v_new[batch, head, origin:stop, None]
-            if fused_gate:
-                prep.load_head(a_log, bias, head)
-            if chunks > 0:
-                if has_initial_state:
-                    state.load(initial_state[sequence, head, None, None])
-                else:
-                    _zero_fp32(state.ub_state_fp32, D * HALF)
-                    state.cast_state_snapshot_to_bf16_nz()
-                for chunk in range(chunks):
-                    rows = min(C, length - chunk * C)
-                    # Keep one publish/consume pair within each iteration.
-                    # Carry the FP32/BF16 state values across chunks, rather
-                    # than a conditionally advanced Channel cursor.
-                    state.publish_state_snapshot()
-                    caches.store_entry_state(state, chunk)
-                    prep.prepare(query, key, value, gate, activated_beta, chunk, bound)
-                    mem_copy(
-                        tile_slice(
-                            gamma[batch, head, origin:stop, None],
-                            (C, HALF),
-                            (chunk, part),
-                        )[:rows, None],
-                        prep.ub_g_cumsum[:rows, None],
-                        options=copy_options(l2_cache_ctl=4),
-                    )
-                    # All four BF16 panels and their rounding boundaries come
-                    # from the forward implementation, including kg and v_new.
-                    prep.prepare_recurrent_operands(1.0, state.gamma_ub, chunk)
-                    prep.acquire_recurrent_operands()
-                    row_start = origin + chunk * C
-                    inverse_rows = inverse[
-                        batch, head, row_start : row_start + rows, None
-                    ]
-                    cube.load_inverse(tile_slice(inverse_rows, (C, C), (0, 0)), rows)
-                    cube.chunk_idx = chunk
-                    cube.valid_rows = rows
-                    cube.compute_u_pre_and_w(prep, state)
-                    cube.correct_values(state)
-                    cube.state_delta(prep, state)
-                    state.update_recurrent_state()
-            if padded:
-                _clear_padded_caches(
-                    w, u, v_new, qg, kg, gamma, batch, head, length, v.shape[2], part
-                )
-    cube_sync_all()
-    vec_sync_all()
-
 
 class _StagedState:
     """Forward staged recurrence, sharded over independent value rows.
 
     Subtract W @ BF16(H) from the FP32 recomputed U, round v_new, then
     decay/add the FP32 state.
-    The two AIVs split key columns for H and token rows for v_new.
+    One AIV processes all key columns for H and token rows for v_new.
     """
 
-    def __init__(self, value_rows, operands, result, shared=None, *, single_aiv=False):
+    def __init__(self, value_rows, operands, result, shared=None):
         self.value_rows = value_rows
-        self.single_aiv = single_aiv
-        self.key_cols = D if single_aiv else HALF
-        self.token_rows = C if single_aiv else C // 2
+        self.key_cols = D
+        self.token_rows = C
         key_cols, token_rows = self.key_cols, self.token_rows
         if shared is not None:
             self.state = from_tensor(
@@ -1144,8 +837,6 @@ class _StagedState:
             data_format="nz",
             layout=make_layout((2 * self.value_rows, D)),
         )
-        if const_expr(not self.single_aiv):
-            destination = destination.partition(dim=1, part_id=part)
         mem_copy(destination, self.state_nz)
 
     @jit
@@ -1201,8 +892,6 @@ class _StagedState:
             data_format="nz",
             layout=make_layout((C, self.value_rows)),
         )
-        if const_expr(not self.single_aiv):
-            operand = operand.partition(dim=0, part_id=part)
         mem_copy(operand, self.new_nz)
         if live_rows > 0:
             mem_copy(
@@ -1254,18 +943,12 @@ def _recompute_staged_states(
     resources,
     round_u_pre: dtypes.int64,
 ):
-    single_aiv = resources.single_aiv
-    if const_expr(single_aiv):
-        part = 0
-    else:
-        part = get_subblock_id()
+    part = 0
     begin, end, step = _metadata._staged_reverse_loop_bounds(
         task_count, (D // value_rows)
     )
     for owner in range(begin, end, step):
-        recurrence = _StagedState(
-            value_rows, operands, result, resources, single_aiv=single_aiv
-        )
+        recurrence = _StagedState(value_rows, operands, result, resources)
         task, value_part = _metadata._staged_reverse_owner(owner, (D // value_rows))
         (
             sequence,
@@ -1330,8 +1013,6 @@ def _recompute_staged_states(
                 correction_result = from_tensor(
                     recurrence.correction_l0c, layout=make_layout((C, value_rows))
                 )
-                if const_expr(not single_aiv):
-                    correction_result = correction_result.partition(dim=0)
                 mem_copy(
                     from_tensor(
                         recurrence.correction.next_write(),
@@ -1381,8 +1062,6 @@ def _recompute_staged_states(
                 delta_result = from_tensor(
                     recurrence.delta_l0c, layout=make_layout((value_rows, D))
                 )
-                if const_expr(not single_aiv):
-                    delta_result = delta_result.partition(dim=1)
                 mem_copy(
                     from_tensor(
                         recurrence.delta.next_write(),
@@ -1431,10 +1110,8 @@ def recompute_staged_tracks(
     can publish all chunks before stage 2; no fwd workspace rounds or second
     metadata ABI are needed. Scheduling reuses grad's staged metadata helpers.
     """
-    from cannbotdsl.core.toolchain.ascendc import npu_arch_mix_aiv_per_aic
 
-    single_aiv = npu_arch_mix_aiv_per_aic() == 1
-    part, block, cores = get_subblock_id(), get_block_idx(), get_block_num()
+    part, block, cores = 0, get_block_idx(), get_block_num()
     heads_per_key_head = v.shape[1] // q.shape[1]
     task_count = dtypes.int64(metadata[_metadata.HEADER_BATCH]) * dtypes.int64(
         metadata[_metadata.HEADER_VALUE_HEADS]
@@ -1493,38 +1170,13 @@ def recompute_staged_tracks(
             caches.kg = kg[batch, head, origin:stop, None]
             cube.saved_w = w[batch, head, origin:stop, None]
             cube.saved_u = u[batch, head, origin:stop, None]
-            # Unowned/empty tasks must not replace a live head's parameters.
-            if const_expr(not single_aiv):
-                if fused_gate and first < chunks:
-                    prep.load_head(a_log, bias, head)
             for chunk in range(first, chunks, cores):
                 rows = min(C, length - chunk * C)
-                if const_expr(single_aiv):
-                    operand_slot = operands.next_write()
-                    for logical_part in (0, 1):
-                        prep.subblock_idx = logical_part
-                        if fused_gate:
-                            prep.load_head(a_log, bias, head)
-                        prep.prepare(
-                            q[batch, head // heads_per_key_head, origin:stop, None],
-                            k[batch, head // heads_per_key_head, origin:stop, None],
-                            v[batch, head, origin:stop, None],
-                            g[batch, head, origin:stop, None],
-                            beta[batch, head, origin:stop, None],
-                            chunk,
-                            bound,
-                        )
-                        mem_copy(
-                            tile_slice(
-                                gamma[batch, head, origin:stop, None],
-                                (C, HALF),
-                                (chunk, logical_part),
-                            )[:rows, None],
-                            prep.ub_g_cumsum[:rows, None],
-                            options=copy_options(l2_cache_ctl=4),
-                        )
-                        prep.prepare_recurrent_operands(1.0, decay, chunk, operand_slot)
-                else:
+                operand_slot = operands.next_write()
+                for logical_part in (0, 1):
+                    prep.subblock_idx = logical_part
+                    if fused_gate:
+                        prep.load_head(a_log, bias, head)
                     prep.prepare(
                         q[batch, head // heads_per_key_head, origin:stop, None],
                         k[batch, head // heads_per_key_head, origin:stop, None],
@@ -1538,19 +1190,19 @@ def recompute_staged_tracks(
                         tile_slice(
                             gamma[batch, head, origin:stop, None],
                             (C, HALF),
-                            (chunk, part),
+                            (chunk, logical_part),
                         )[:rows, None],
                         prep.ub_g_cumsum[:rows, None],
                         options=copy_options(l2_cache_ctl=4),
                     )
-                    prep.prepare_recurrent_operands(1.0, decay, chunk)
+                    prep.prepare_recurrent_operands(1.0, decay, chunk, operand_slot)
                 prep.acquire_recurrent_operands()
                 row_start = origin + chunk * C
                 cube.load_inverse(
                     inverse[batch, head, row_start : row_start + rows, None], rows
                 )
                 cube.chunk_idx, cube.valid_rows = chunk, rows
-                cube.compute_u_pre_and_w(prep, None)
+                cube.compute_u_pre_and_w(prep)
         if padded:
             for task in range(block, task_count, cores):
                 padded_info = _metadata._task_info(metadata, gm_sequence_lengths, task)
@@ -1577,7 +1229,7 @@ def recompute_staged_tracks(
             MemLoc.L1, dtypes.bfloat16, make_layout((2 * D, D)), depth=1
         )
         result = RingBuffer(MemLoc.UB, dtypes.float32, make_layout((D, D)), depth=1)
-        resources = _StagedState(D, operands, result, single_aiv=single_aiv)
+        resources = _StagedState(D, operands, result)
         if _metadata._staged_reverse_is_unsplit(task_count, cores):
             _recompute_staged_states(
                 w,

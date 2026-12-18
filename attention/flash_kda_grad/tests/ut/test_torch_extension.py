@@ -28,7 +28,11 @@ def extension():
 @pytest.mark.parametrize(
     "fused_gate,has_bias", [(True, True), (True, False), (False, False)]
 )
-def test_fake_backward_contract(extension, layout, fused_gate, has_bias):
+@pytest.mark.parametrize("arch", ["arch35", "arch92"])
+def test_fake_backward_contract(
+    extension, monkeypatch, layout, fused_gate, has_bias, arch
+):
+    monkeypatch.setenv("FLASH_KDA_ARCH", arch)
     q_shape = {"TND": (65, 2, 128), "BNSD": (2, 2, 65, 128), "BSND": (2, 65, 2, 128)}[
         layout
     ]
@@ -50,6 +54,22 @@ def test_fake_backward_contract(extension, layout, fused_gate, has_bias):
         metadata = torch.empty((64,), dtype=torch.int32)
         bias = torch.empty((4, 128), dtype=torch.float32) if has_bias else None
         attrs = dict(dt_bias=bias, use_gate_in_kernel=fused_gate, layout=layout)
+        if layout == "TND":
+            # The packed shape alone cannot identify the number of sequences.
+            with pytest.raises(ValueError, match="TND requires cu_seqlens or dht"):
+                extension.flash_kda_grad(
+                    q,
+                    k,
+                    v,
+                    g,
+                    beta,
+                    do,
+                    Aqk=matrices,
+                    Akk=matrices,
+                    metadata=metadata,
+                    **attrs,
+                )
+            attrs["cu_seqlens"] = torch.empty((3,), dtype=torch.int32)
         out = extension.flash_kda_grad(
             q,
             k,
@@ -68,6 +88,9 @@ def test_fake_backward_contract(extension, layout, fused_gate, has_bias):
         assert out[2].shape == v.shape and out[2].dtype == v.dtype
         assert out[4].shape == g.shape and out[4].dtype == g.dtype
         assert out[5].shape == beta.shape and out[5].dtype == beta.dtype
+        if arch == "arch92":
+            assert out[5].stride(-2) == 1
+            assert out[5].stride(-1) == beta.shape[-2] + beta.shape[-2] % 2
         assert (out[6] is not None) == fused_gate
         assert (out[7] is not None) == (fused_gate and has_bias)
         if fused_gate:

@@ -59,6 +59,14 @@ class MetadataTensorCache:
         self.limit = limit
         self.byte_limit = byte_limit
 
+    @staticmethod
+    def _snapshot_bytes(tensor):
+        lengths = getattr(tensor, "_kda_sequence_lengths", None)
+        size = tensor.numel() * tensor.element_size()
+        if lengths is not None:
+            size += lengths.numel() * lengths.element_size()
+        return size
+
     def get_or_create(self, key, offsets, factory):
         version = tensor_version(offsets) if offsets is not None else 0
         if version is None:
@@ -78,7 +86,7 @@ class MetadataTensorCache:
                 del self.entries[key]
             tensor = factory()
             output_version = tensor_version(tensor)
-            size = tensor.numel() * tensor.element_size()
+            size = self._snapshot_bytes(tensor)
             if output_version is not None and size <= self.byte_limit:
                 self.entries[key] = (
                     tensor,
@@ -88,8 +96,7 @@ class MetadataTensorCache:
                 while (
                     len(self.entries) > self.limit
                     or sum(
-                        item[0].numel() * item[0].element_size()
-                        for item in self.entries.values()
+                        self._snapshot_bytes(item[0]) for item in self.entries.values()
                     )
                     > self.byte_limit
                 ):
@@ -107,6 +114,9 @@ MAX_AIC_CORES = 64
 STAGED_FULL_VALUE_ROWS = SUPPORTED_HEAD_DIM
 STAGED_SPLIT_VALUE_ROWS = 64
 STAGED_NARROW_VALUE_ROWS = 32
+# Persistent waves keep the same owner for a whole head. Bound the GM
+# footprint independently of sequence length, with one FP32 carry per window.
+PERSISTENT_WINDOW = 16
 MAGIC = 0x4B444142
 ABI_VERSION = 3
 HEADER_MAGIC = 0
@@ -129,6 +139,8 @@ HEADER_PLAN_SUMMARIES = 16
 HEADER_GRADIENT_SLOTS = 28
 HEADER_CAPACITY = 29
 HEADER_CORE_CAPACITY = 30
+# The former reserved word is zero for a legacy or single-schedule plan.
+HEADER_STAGED_TAIL = 31
 HEADER_WORDS = 32
 PLAN_PERSISTENT = 0
 PLAN_CHUNK = 1
@@ -485,6 +497,19 @@ def flash_kda_grad_meta(a: FlashKDAGradMetadataArgs):
         if plan == PLAN_PERSISTENT:
             if total_weight * 10 >= max_load * a.core_num * 8:
                 a.metadata[HEADER_PERSIST_BALANCED] = 1
+    # When a full wave is followed by at most half a wave, the tail
+    # alone can exploit value shards. Never split a GQA reduction group.
+    tail = a.value_heads % a.core_num
+    if (
+        a.metadata[HEADER_PERSIST_BALANCED] == 0
+        and a.batch == 1
+        and a.query_heads == a.value_heads
+        and a.value_heads > a.core_num
+        and tail > 0
+        and 2 * tail <= a.core_num
+        and chunk_count >= PERSISTENT_WINDOW
+    ):
+        a.metadata[HEADER_STAGED_TAIL] = tail
     return STATUS_OK
 
 
@@ -726,6 +751,77 @@ def _staged_chunk_start(
 
 
 @jit
+def _staged_wave(metadata, task_count, tail, windows, wave):
+    """Return head range, reverse window and GM slot mapping for this wave."""
+    offset = dtypes.int64(0)
+    count = task_count
+    first = dtypes.int64(0)
+    end = dtypes.int64(0)
+    pitch = dtypes.int64(0)
+    base = dtypes.int64(0)
+    parts = dtypes.int64(metadata[HEADER_STATE_PARTS])
+    if tail > 0:
+        cores = dtypes.int64(metadata[HEADER_CORE_NUM])
+        chunks = dtypes.int64(metadata[HEADER_CHUNK_COUNT])
+        tail_slots = tail * chunks
+        if wave == 0:
+            # Tail consumers get contiguous slot ranges split at floor(T*b/P).
+            # Reserve separate windows only if the smallest range is too short.
+            offset = task_count - tail
+            count = tail
+            end = chunks
+            if tail_slots < cores * PERSISTENT_WINDOW:
+                base = cores * PERSISTENT_WINDOW
+            pitch = chunks
+            parts = SUPPORTED_HEAD_DIM // STAGED_SPLIT_VALUE_ROWS
+            if 4 * tail <= cores:
+                parts = SUPPORTED_HEAD_DIM // STAGED_NARROW_VALUE_ROWS
+        else:
+            # Every full wave uses each core once. Visit windows in reverse
+            # order so that the FP32 state carry is ready at the next boundary.
+            offset = (wave - 1) // windows * cores
+            count = cores
+            pitch = max(tail_slots // cores, PERSISTENT_WINDOW)
+            end = chunks - (wave - 1) % windows * pitch
+            first = max(end - pitch, 0)
+            if tail_slots >= cores * PERSISTENT_WINDOW:
+                # Reuse only this core's consumed tail slots. Account for any
+                # remainder, even if the next core is still reading its tail.
+                block = dtypes.int64(get_block_idx())
+                base = tail_slots * block // cores - pitch * block
+            parts = 1
+    return offset, count, first, end, pitch, base, parts
+
+
+@jit
+def _staged_slot_base(task, flat, window):
+    """Return the slot corresponding to chunk zero, before adding the chunk."""
+    start = flat + task
+    if window[4] > 0:
+        start = window[5] + (task - window[0]) * window[4] - window[2]
+    return start
+
+
+@jit
+def _staged_wave_tasks(window, wave, begin, end):
+    """Split only tail chunks. Persistent owners keep their entire window."""
+    left = dtypes.int64(0)
+    right = dtypes.int64(0)
+    if window[4] > 0:
+        block = dtypes.int64(get_block_idx())
+        if wave == 0:
+            work = window[1] * window[3]
+            left = work * block // get_block_num()
+            right = work * (block + 1) // get_block_num()
+            begin = window[0] + left // window[3]
+            end = window[0] + (right + window[3] - 1) // window[3]
+        else:
+            begin = window[0] + block
+            end = begin + 1
+    return begin, end, left, right
+
+
+@jit
 def _staged_reverse_is_unsplit(task_count, block_num):
     return task_count >= block_num
 
@@ -751,6 +847,7 @@ class _PersistentOwnerPlan:
     loads: tuple = ()
     words: tuple = ()
     modulo_loads: tuple = ()
+    staged_tail_heads: int = 0
 
     @property
     def strategy(self):
@@ -797,6 +894,7 @@ def backward_schedule(metadata, heads, value_heads, core_num):
         header[summary + PLAN_TOTAL_WEIGHT],
         header[summary + PLAN_MAX_LOAD],
         core_num,
+        staged_tail_heads=header[HEADER_STAGED_TAIL],
     )
     metadata._kda_backward_owner_plan = (info, plan)
     return plan
@@ -831,10 +929,17 @@ def backward_chunk_paths(metadata, query_heads, value_heads, block_size, staged=
 
 
 def backward_gradient_slots(metadata, value_heads, core_num, staged):
-    """Persistent reuses per-core slots; staged retains every chunk and empty task."""
+    """Reuse the tail when each core consumes at least one private window."""
     if not staged:
         return core_num
-    return metadata_host_info(metadata).header[HEADER_GRADIENT_SLOTS]
+    header = metadata_host_info(metadata).header
+    tail = header[HEADER_STAGED_TAIL]
+    if tail:
+        tail_slots = tail * header[HEADER_CHUNK_COUNT]
+        if tail_slots >= core_num * PERSISTENT_WINDOW:
+            return tail_slots
+        return core_num * PERSISTENT_WINDOW + tail_slots
+    return header[HEADER_GRADIENT_SLOTS]
 
 
 def _metadata_core_num(device):
@@ -853,6 +958,8 @@ def _metadata_core_num(device):
 
 def build_packaged_aicpu(output, target):
     """Build the shape-independent metadata binary for the operator wheel."""
+    if target != "dav-9201":
+        raise ValueError("arch92 requires dav-9201")
     output = Path(output)
     output.mkdir(parents=True, exist_ok=True)
     compiled = compile_aicpu_kernel(
@@ -913,7 +1020,7 @@ def _load_packaged_kernel():
         or manifest.get("name") != expected_name
         or manifest.get("metadata_abi") != ABI_VERSION
         or manifest.get("launch_mode") != "interface"
-        or manifest.get("target") not in ("dav-3510", "dav-9201", "dav-2201")
+        or manifest.get("target") != "dav-9201"
         or manifest.get("source_sha256")
         != hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
     ):
@@ -999,7 +1106,9 @@ def _validated_metadata_launch_shape(
     if cu_seqlens is not None and seqused is not None:
         raise ValueError("Input cu_seqlens and seqused are mutually exclusive")
     if seqused is not None and layout == "TND":
-        raise ValueError("Seqused is only supported for BNSD/BSND; TND uses cu_seqlens")
+        raise ValueError(
+            "Input seqused is only supported for BNSD/BSND; TND uses cu_seqlens"
+        )
     if cu_seqlens is not None and layout != "TND":
         raise ValueError(
             "Input cu_seqlens is only supported for TND; BNSD/BSND use seqused"
@@ -1047,7 +1156,10 @@ def flash_kda_grad_metadata(
     TND requires cu_seqlens [B+1]; BNSD/BSND accept seqused [B], with None
     meaning every sequence uses S tokens. The two length inputs are exclusive.
     Output uses the length tensor's NPU, or the current NPU if both are None.
-    Regenerate the snapshot after changing dimensions or sequence boundaries.
+    The returned tensor retains a private copy of any explicit lengths for
+    backward calls that omit them. Pass the lengths explicitly after copying
+    a variable-length metadata tensor. Regenerate the snapshot after changing
+    dimensions or sequence boundaries.
     """
     capacity, device = _validated_metadata_launch_shape(
         cu_seqlens,
@@ -1061,6 +1173,39 @@ def flash_kda_grad_metadata(
         layout,
     )
     core_num = _metadata_core_num(str(device))
+    lengths = cu_seqlens if cu_seqlens is not None else seqused
+
+    def build_snapshot():
+        # ABI v3 stores core anchors, not the complete length vector.
+        # Clone once on a cache miss, before the event covering the AICPU
+        # plan. The backward kernel can then use the same immutable input.
+        with torch.npu.device(device):
+            if is_capturing():
+                raise ValueError(
+                    "generate backward metadata with the same length tensors before capture"
+                )
+            saved = None
+            if lengths is not None:
+                lengths.record_stream(
+                    torch.npu.current_stream(torch.npu.current_device())
+                )
+                saved = lengths.clone()
+            snapshot = _launch_metadata(
+                device,
+                saved if cu_seqlens is not None else None,
+                capacity,
+                batch_size,
+                n_heads_v,
+                seqlens,
+                layout == "TND",
+                seqused=saved if seqused is not None else None,
+                n_heads_qk=n_heads_qk,
+                core_num=core_num,
+            )
+        snapshot._kda_sequence_lengths = saved
+        snapshot._kda_metadata_producer_version = tensor_version(snapshot)
+        return snapshot
+
     result = _TENSOR_CACHE.get_or_create(
         (
             str(device),
@@ -1074,19 +1219,8 @@ def flash_kda_grad_metadata(
             headdim_v,
             seqused is not None,
         ),
-        seqused if seqused is not None else cu_seqlens,
-        lambda: _launch_metadata(
-            device,
-            cu_seqlens,
-            capacity,
-            batch_size,
-            n_heads_v,
-            seqlens,
-            layout == "TND",
-            seqused=seqused,
-            n_heads_qk=n_heads_qk,
-            core_num=core_num,
-        ),
+        lengths,
+        build_snapshot,
     )
     wait_metadata_ready(result)
     return result
@@ -1130,12 +1264,8 @@ def _launch_metadata(
     n_heads_qk=None,
     core_num=None,
 ):
-    """Submit the AICPU task and retain its allocator and executable lifetimes."""
-    with torch.npu.device(device), _COMPILE_LOCK:
-        if is_capturing():
-            raise ValueError(
-                "generate backward metadata with the same length tensors before capture"
-            )
+    """Submit the AICPU task on the device selected by build_snapshot."""
+    with _COMPILE_LOCK:
         device_index = torch.npu.current_device()
         stream = torch.npu.current_stream(device_index)
         if n_heads_qk is None:
@@ -1176,7 +1306,6 @@ def _launch_metadata(
             raise
         _PENDING_EVENTS.append(ready)
         metadata._kda_metadata_ready_event = ready
-        metadata._kda_metadata_producer_version = tensor_version(metadata)
         return metadata
 
 
