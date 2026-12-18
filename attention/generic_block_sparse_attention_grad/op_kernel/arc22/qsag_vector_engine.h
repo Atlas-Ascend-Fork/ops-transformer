@@ -245,7 +245,7 @@ public:
             WaitFlag<HardEvent::MTE2_S>(EVENT_ID0);
         }
         constexpr uint32_t writersPerCube = deterministic ? 1 : AIV_PER_CUBE;
-        const uint32_t rowsPerWriter = (deterministic ? task.KvWidth() : params.kvTileSize) / writersPerCube;
+        const uint32_t rowsPerWriter = (deterministic ? task.KvWidth() : task.NzRows()) / writersPerCube;
         const uint32_t begin = deterministic ? 0 : params.aivIndex * rowsPerWriter;
         const uint32_t end = Min(task.selected, begin + rowsPerWriter);
         auto& src = deterministic && params.aivIndex != 0 ? ctx.mm5[slot] : ctx.mm4[slot];
@@ -473,7 +473,7 @@ private:
         }
         // Each AIV owns half of the aligned KV rows. Coalesce rows inside each
         // sparse block; no copy crosses an index/block or ownership boundary.
-        const uint32_t halfRows = (deterministic ? task.KvWidth() : params.kvTileSize) / AIV_PER_CUBE;
+        const uint32_t halfRows = (deterministic ? task.KvWidth() : task.NzRows()) / AIV_PER_CUBE;
         const uint32_t begin = params.aivIndex * halfRows;
         const uint32_t end = begin + halfRows;
         auto gatherKey = gatherStaging0_.template ReinterpretCast<T>();

@@ -74,7 +74,7 @@ public:
     __aicore__ inline void ProcessMm12(QsagContext<T, Tiling>& ctx, const TileTask& task, bool firstTile)
     {
         const QsagParams& params = ctx.params;
-        const uint32_t kvWidth = deterministic ? task.KvWidth() : params.kvTileSize;
+        const uint32_t kvWidth = deterministic ? task.KvWidth() : task.NzRows();
         const uint32_t slot = task.id % SLOT_COUNT;
         currentQueryL1_ = queryL1_[task.querySlot];
         currentDOutL1_ = dOutL1_[task.querySlot];
@@ -97,13 +97,16 @@ public:
         }
         // Selected K/V in GM are no longer read after the last V slice reaches L1.
         CrossCoreSetFlag<2, PIPE_MTE2>(KV_FREE);
-        StoreL0cToGm(ctx.gradGm[slot], AIV_PER_CUBE * params.rowsPerAiv, kvWidth, params.groupCapacity, kvWidth, false);
+        // 普通模式下 Vector 仍按完整行读取得分和梯度。
+        const uint32_t scoreStride = deterministic ? kvWidth : params.kvTileSize;
+        StoreL0cToGm(ctx.gradGm[slot], AIV_PER_CUBE * params.rowsPerAiv, kvWidth, params.groupCapacity, scoreStride,
+                     false);
         for (uint32_t dStart = 0; dStart < params.headDimAligned; dStart += params.dTile) {
             const uint32_t width = Min(params.dTile, params.headDimAligned - dStart);
             Matmul(currentQueryL1_[dStart * params.groupCapacity], keyL1_[slot][dStart * kvWidth], params.groupCapacity,
                    width, kvWidth, width, false, false, params.groupCapacity, kvWidth, width, dStart == 0);
         }
-        StoreL0cToGm(ctx.scoreGm[slot], AIV_PER_CUBE * params.rowsPerAiv, kvWidth, params.groupCapacity, kvWidth,
+        StoreL0cToGm(ctx.scoreGm[slot], AIV_PER_CUBE * params.rowsPerAiv, kvWidth, params.groupCapacity, scoreStride,
                      false);
         CrossCoreSetFlag<2, PIPE_FIX>(SCORE_READY);
     }
@@ -111,7 +114,7 @@ public:
     __aicore__ inline void ProcessMm345(QsagContext<T, Tiling>& ctx, const TileTask& task)
     {
         const QsagParams& params = ctx.params;
-        const uint32_t kvWidth = deterministic ? task.KvWidth() : params.kvTileSize;
+        const uint32_t kvWidth = deterministic ? task.KvWidth() : task.NzRows();
         const uint32_t slot = task.id % SLOT_COUNT;
         currentQueryL1_ = queryL1_[task.querySlot];
         currentDOutL1_ = dOutL1_[task.querySlot];
@@ -142,8 +145,8 @@ public:
                          dQueryStride, true);
         }
         // MM4/MM5 的行是被选 KV token，等 Scatter 释放旧结果后再写入。
-        const uint32_t storeRows = deterministic ? task.selected : params.kvTileSize;
-        const uint32_t resultRows = deterministic ? (storeRows + NZ_WIDTH - 1) / NZ_WIDTH * NZ_WIDTH : storeRows;
+        const uint32_t resultRows = task.NzRows();
+        const uint32_t storeRows = deterministic ? task.selected : resultRows;
         AscendC::WaitEvent(RESULT_FREE);
         for (uint32_t dStart = 0; dStart < params.headDimAligned; dStart += params.dTile) {
             const uint32_t width = Min(params.dTile, params.headDimAligned - dStart);

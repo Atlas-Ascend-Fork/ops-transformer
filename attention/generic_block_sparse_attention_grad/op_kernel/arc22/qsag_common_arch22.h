@@ -61,6 +61,12 @@ struct TileTask {
     uint32_t sparseRows; // 显式稀疏块覆盖的行数，其余选中行属于隐式尾块。
     uint32_t querySlot;
 
+    // 普通模式的搬运和矩阵计算只需按 NZ 分形对齐。
+    __aicore__ inline uint32_t NzRows() const
+    {
+        return (selected + NZ_WIDTH - 1) / NZ_WIDTH * NZ_WIDTH;
+    }
+
     // Round to whole vectors for softmax. GM slots retain their maximum capacity.
     __aicore__ inline uint32_t KvWidth() const
     {
