@@ -237,7 +237,9 @@ def run(args, report):
     device = f"npu:{args.device}"
     torch.npu.set_device(device)
     name = torch.npu.get_device_name(args.device)
-    assert name.startswith("Ascend950"), f"This test requires Ascend950, got {name}"
+    assert name.startswith(("Ascend950", "Ascend960")), (
+        f"This test requires Ascend950 or Ascend960, got {name}"
+    )
     report.update(
         {
             "device": name,

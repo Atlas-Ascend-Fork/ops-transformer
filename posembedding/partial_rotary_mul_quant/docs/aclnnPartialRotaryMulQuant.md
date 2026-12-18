@@ -26,11 +26,16 @@
 
 ## 功能说明
 
-`aclnnPartialRotaryMulQuant` 对输入 `x` 最后一维的 `[start, end)` 区间执行部分旋转位置编码（Partial RoPE），再将完整结果乘以可选的标量 `scale`，量化为HiFloat8输出。
+`aclnnPartialRotaryMulQuant`对输入`x`最后一维的`[start, end)`区间执行部分旋转位置编码（Partial RoPE），再将包含非旋转前缀`[0, start)`的完整结果进行量化输出。
 
-计算使用FLOAT32中间结果。非旋转前缀 `[0, start)` 不参与RoPE，但仍参与缩放和量化。输出 `yOut` 的shape与 `x` 完全一致，每个元素占用1字节；`yScaleOut` 为shape为 `[0]` 的空FLOAT32张量，不生成分组缩放因子。
+HiFloat8路径（`yDtype = 0`）计算使用FLOAT32中间结果，将完整结果乘以可选标量`scaleOptional`后量化为HiFloat8输出。非旋转前缀`[0, start)`不参与RoPE，但仍参与缩放和量化。输出`yOut`的shape与`x`完全一致，数据类型为HIFLOAT8，每个元素占用1字节；`yScaleOut`为shape为`[0]`的空FLOAT32张量，不生成分组缩放因子。`partialSliceOptional`不传时按`[0, 0]`处理；`start == end`表示空旋转区间，此时跳过RoPE，输出为完整输入的缩放和量化结果`Cast_HiFloat8(scale * float32(x))`，`cos`/`sin`不参与计算，无须满足广播关系或末维长度约束，但仍须提供同shape、同输入类型的4维Tensor。
 
-`partialSliceOptional` 不传时按 `[0, 0]` 处理。`start == end` 表示空旋转区间，此时跳过RoPE，输出为完整输入的缩放和量化结果 `Cast_HiFloat8(scale * float32(x))`。cos/sin不参与计算，无须满足广播关系或末维长度约束，但仍须提供同shape、同输入类型的四维Tensor。
+<!-- npu="950" id8 -->
+- <term>Ascend 950PR&950DT系列产品</term>：仅支持HiFloat8路径（`yDtype = 0`），不支持HiFloat4路径（`yDtype = 1`）。
+<!-- end id8 -->
+<!-- npu="960" id9 -->
+- <term>Ascend 960DT系列产品</term>：同时支持HiFloat8路径（`yDtype = 0`）和HiFloat4路径（`yDtype = 1`）。HiFloat4路径将拼接非旋转前缀后的完整结果沿最后一维按每64个元素一组执行HiFloat4分组量化，输出4-bit紧凑存储的`yOut`（数据类型为HIFLOAT4，逻辑shape与`x`一致，存储大小为`x`元素总数除以2字节）与5维分组缩放因子`yScaleOut`（数据类型为HIFLOAT4_SCALE，shape为`[A, B, C, D/64, 1]`，其中`(A, B, C, D)`为`x`的shape，每组64个元素对应1个32-bit缩放因子）；`partialSliceOptional`不传时按`[0, D]`处理，仅支持非空旋转区间，忽略`scaleOptional`、`roundModeOptional`、`quantMode`和`axis`。
+<!-- end id9 -->
 
 ### 计算公式
 
@@ -82,11 +87,13 @@ $$
 u = concat(a, b),\quad r = concat(-b, a),\quad z = u * c + r * s
 $$
 
-最后，将非旋转前缀与旋转结果拼接，再进行整体缩放和HiFloat8转换：
+最后，将非旋转前缀与旋转结果拼接：
 
 $$
 t = concat(x[..., :start], z)
 $$
+
+**HiFloat8路径（`yDtype = 0`）**进行整体缩放和HiFloat8转换：
 
 $$
 \alpha = \begin{cases}
@@ -99,9 +106,19 @@ $$
 yOut = Cast_{HiFloat8}(\alpha * t, roundModeOptional)
 $$
 
-- `roundModeOptional = "round"`：使用 `CAST_ROUND` 转换。
-- `roundModeOptional = "hybrid"`：使用 `CAST_HYBRID` 混合舍入；其中包含随机舍入行为，相同输入的多次执行结果可能不同。
-- `yScaleOut` 始终为空FLOAT32张量。
+- `roundModeOptional = "round"`：使用`CAST_ROUND`转换。
+- `roundModeOptional = "hybrid"`：使用`CAST_HYBRID`混合舍入；其中包含随机舍入行为，相同输入的多次执行结果可能不同。
+- `yScaleOut`始终为shape为`[0]`的空FLOAT32张量。
+
+<!-- npu="960" id10 -->
+- <term>Ascend 960DT系列产品</term>：**HiFloat4路径（`yDtype = 1`）**不乘以`scaleOptional`，沿最后一维按每64个元素一组计算32-bit分组缩放因子（HIFLOAT4_SCALE）并量化为HiFloat4：
+
+  $$
+  (yOut, yScaleOut) = Quant_{HiFloat4}(t)
+  $$
+
+  其中`yOut`为4-bit紧凑存储的HIFLOAT4张量（逻辑shape与`x`一致，存储字节数为`x`元素总数的一半），`yScaleOut`为shape为`[A, B, C, D/64, 1]`的HIFLOAT4_SCALE张量。
+<!-- end id10 -->
 
 ## 函数原型
 
@@ -144,17 +161,24 @@ aclnnStatus aclnnPartialRotaryMulQuant(
 | x | 输入 | 待执行部分RoPE和量化的张量。所有维度须大于0。 | FLOAT16、BFLOAT16、FLOAT32 | ND | 4 维 | 支持 |
 | cos | 输入 | 旋转区间的余弦系数。数据类型须与 `x` 一致，shape满足广播约束，末维长度为 `L`。 | FLOAT16、BFLOAT16、FLOAT32 | ND | 4 维 | 支持 |
 | sin | 输入 | 旋转区间的正弦系数。数据类型须与 `x` 一致，shape须与 `cos` 完全一致。 | FLOAT16、BFLOAT16、FLOAT32 | ND | 4 维 | 支持 |
-| scaleOptional | 输入 | 可选的单元素缩放张量；传 `nullptr` 时缩放系数为1。对包含非旋转前缀的完整结果相乘。 | FLOAT32 | ND | 元素总数必须为1，推荐 `[1]` | 支持 |
-| yDtype | 输入 | 输出类型标识，ascend950仅支持 `0`（HiFloat8）。 | INT64 | - | - | - |
-| quantMode | 输入 | 保留参数，HiFloat8路径忽略该参数，建议传 `0`。 | INT64 | - | - | - |
-| roundModeOptional | 输入 | 支持 `"round"`、`"hybrid"`。传 `nullptr` 时使用默认值 `"round"`。 | char* | - | - | - |
-| axis | 输入 | 保留参数，HiFloat8路径忽略该参数；旋转和量化始终作用于最后一维，建议传 `-1`。 | INT64 | - | - | - |
-| rotaryMode | 输入 | 支持 `0`（half）、`1`（interleave）、`2`（quarter）、`3`（deepseek_interleave）。 | INT64 | - | - | - |
-| partialSliceOptional | 输入 | 指定最后一维的旋转区间 `[start, end)`。传 `nullptr` 时默认 `[0, 0]`，仅执行整体缩放和量化。 | aclIntArray，元素为INT64 | - | 非空指针时长度为2 | - |
-| yOut | 输出 | HiFloat8量化结果，shape与 `x` 完全一致。须创建 `ACL_HIFLOAT8` 类型的输出描述，按每元素1字节分配Device内存。 | HIFLOAT8 | ND | 4 维 | 不支持 |
-| yScaleOut | 输出 | 空输出，须提供非空的 `aclTensor` 描述；其shape为 `[0]`，不需要分配数据内存。 | FLOAT32 | ND | 1 维，`[0]` | 不适用 |
+| scaleOptional | 输入 | 可选的单元素缩放张量；仅HiFloat8路径生效，传`nullptr`时缩放系数为1，对包含非旋转前缀的完整结果相乘；HiFloat4路径忽略该参数。 | FLOAT32 | ND | 元素总数必须为1，推荐`[1]` | 支持 |
+| yDtype | 输入 | 输出类型标识，支持`0`（HiFloat8）和`1`（HiFloat4）。 | INT64 | - | - | - |
+| quantMode | 输入 | 保留参数，当前路径均忽略该参数，建议传`0`。 | INT64 | - | - | - |
+| roundModeOptional | 输入 | HiFloat8路径支持`"round"`、`"hybrid"`，传`nullptr`时按`"round"`处理；HiFloat4路径忽略该参数。 | char* | - | - | - |
+| axis | 输入 | 保留参数，当前路径均忽略该参数；旋转和量化始终作用于最后一维，建议传`-1`。 | INT64 | - | - | - |
+| rotaryMode | 输入 | 支持`0`（half）、`1`（interleave）、`2`（quarter）、`3`（deepseek_interleave）。 | INT64 | - | - | - |
+| partialSliceOptional | 输入 | 指定最后一维的旋转区间`[start, end)`。传`nullptr`时，HiFloat8路径按`[0, 0]`处理（跳过RoPE，仅执行整体缩放和量化），HiFloat4路径按`[0, D]`处理。 | aclIntArray，元素为INT64 | - | 非空指针时长度为2 | - |
+| yOut | 输出 | 量化结果，逻辑shape与`x`完全一致。`yDtype`为`0`时须创建`ACL_HIFLOAT8`类型描述，按每元素1字节分配Device内存；`yDtype`为`1`时须创建`ACL_HIFLOAT4`类型描述，按每2个元素1字节分配Device内存。 | HIFLOAT8、HIFLOAT4 | ND | 4维 | 不支持 |
+| yScaleOut | 输出 | 分组缩放因子输出。`yDtype`为`0`时为空输出，须提供非空的`aclTensor`描述，shape为`[0]`，不需要分配数据内存；`yDtype`为`1`时为分组缩放因子张量，shape为`[A, B, C, D/64, 1]`（每元素4字节）。 | FLOAT32、HIFLOAT4_SCALE | ND | 1维（`[0]`）或5维（`[A, B, C, D/64, 1]`） | 不支持 |
 | workspaceSize | 输出 | 返回Device侧需要申请的workspace字节数。 | uint64_t* | - | - | - |
 | executor | 输出 | 返回算子执行器，供第二段接口调用。 | aclOpExecutor** | - | - | - |
+
+<!-- npu="950" id11 -->
+- <term>Ascend 950PR&950DT系列产品</term>：`yDtype`不支持`1`（HiFloat4），仅支持`0`（HiFloat8）；`yOut`不支持HIFLOAT4，仅支持HIFLOAT8；`yScaleOut`不支持HIFLOAT4_SCALE及5维shape，仅支持shape为`[0]`的空FLOAT32张量。
+<!-- end id11 -->
+<!-- npu="960" id12 -->
+- <term>Ascend 960DT系列产品</term>：`yDtype`支持`0`（HiFloat8）和`1`（HiFloat4）；`yDtype`为`0`时，`yOut`为HIFLOAT8、`yScaleOut`为shape为`[0]`的空FLOAT32张量；`yDtype`为`1`时，`yOut`为HIFLOAT4、`yScaleOut`为shape为`[A, B, C, D/64, 1]`的HIFLOAT4_SCALE张量。
+<!-- end id12 -->
 
 输入非连续Tensor由接口进行连续化处理。`x`、`cos`、`sin`、可选 `scaleOptional` 和输出的数据内存应位于同一Device上。
 
@@ -194,9 +218,10 @@ aclnnStatus aclnnPartialRotaryMulQuant(
 - `x`、`cos`、`sin`、`yOut` 均为4维张量。`x`、`yOut` 所有维度均大于0；旋转区间非空时，cos/sin所有维度也须大于0。
 - `x`、`cos`、`sin` 数据类型完全一致，支持FLOAT16、BFLOAT16、FLOAT32，不进行隐式类型提升。
 - `x.shape` 与 `yOut.shape` 完全一致，`cos.shape` 与 `sin.shape` 完全一致。
-- `yOut` 数据类型必须为HIFLOAT8；ACLNN描述的最后一维仍为 `D`，存储大小为 `x` 元素总数乘以1字节。
-- `yScaleOut` 数据类型必须为FLOAT32，shape必须为 `[0]`。不能以 `nullptr` 替代其Tensor描述。
-- `scaleOptional` 非空时，必须为单元素FLOAT32张量，不支持按通道或按组的scale。
+- HiFloat8路径（`yDtype = 0`）：`yOut`数据类型必须为HIFLOAT8，ACLNN描述的最后一维仍为`D`，存储大小为`x`元素总数乘以1字节；`yScaleOut`数据类型必须为FLOAT32，shape必须为`[0]`，不能以`nullptr`替代其Tensor描述；`scaleOptional`非空时必须为单元素FLOAT32张量，不支持按通道或按组的scale。
+<!-- npu="960" id13 -->
+- <term>Ascend 960DT系列产品</term>：HiFloat4路径（`yDtype = 1`）下，`yOut`数据类型必须为HIFLOAT4，逻辑shape与`x`一致，存储大小为`x`元素总数除以2字节；`yScaleOut`数据类型必须为HIFLOAT4_SCALE，shape必须为`[A, B, C, D/64, 1]`（其中`(A, B, C, D)`为`x`的shape）；忽略`scaleOptional`。
+<!-- end id13 -->
 
 ### D维和Slice约束
 
@@ -204,13 +229,16 @@ aclnnStatus aclnnPartialRotaryMulQuant(
 
 - `0 < D <= 1024`。
 - `partialSliceOptional` 若包含元素，其长度必须为2，取值满足 `0 <= start <= end <= D`。
-- `start == end` 时跳过RoPE，对完整 `x` 缩放和量化，不要求 `D` 满足旋转模式的整除约束。
-- 非空旋转区间要求 `end == D`；`rotaryMode` 为 `0`、`1`、`3` 时，`D` 和 `L` 均须被2整除，为 `2` 时均须被4整除。
-- 非空旋转区间要求 `cos.shape[3] = sin.shape[3] = L`。
+- `start == end`仅适用于HiFloat8路径（`yDtype = 0`），此时跳过RoPE，对完整`x`缩放和量化，不要求`D`满足旋转模式的整除约束。
+- 非空旋转区间要求`end == D`，且`cos.shape[3] = sin.shape[3] = L`。
+- HiFloat8路径（`yDtype = 0`）下，非空旋转区间在`rotaryMode`为`0`、`1`、`3`时`D`和`L`均须被2整除，为`2`时均须被4整除。
+<!-- npu="960" id14 -->
+- <term>Ascend 960DT系列产品</term>：HiFloat4路径（`yDtype = 1`）下，`partialSliceOptional`未提供（传`nullptr`）时按`[0, D]`处理；不支持空旋转区间（必须满足`0 <= start < end == D`）；`D`和`start`均须被64整除。
+<!-- end id14 -->
 
-未提供切片信息时按 `[0, 0]` 处理，与属性默认值一致。ACLNN调用应传 `nullptr` 或含两个元素的 `aclIntArray`；Python封装会将 `None` 或空列表转换成 `[0, 0]`。若需对完整最后一维执行RoPE，应显式传入 `[0, D]`。
+HiFloat8路径（`yDtype = 0`）下，未提供切片信息时按`[0, 0]`处理，ACLNN调用应传`nullptr`或含两个元素的`aclIntArray`；若需对完整最后一维执行RoPE，应显式传入`[0, D]`。
 
-例如，`D = 80` 时，half、interleave、deepseek_interleave模式下 `[0, 80]`、`[16, 80]`、`[2, 80]` 均合法；quarter模式下 `[0, 80]`、`[16, 80]` 合法，`[2, 80]` 因旋转区间长度不能被4整除而非法。`[0, 64]` 因 `end != D` 而非法。
+例如，HiFloat8路径下`D = 80`时，half、interleave、deepseek_interleave模式下`[0, 80]`、`[16, 80]`、`[2, 80]`均合法；quarter模式下`[0, 80]`、`[16, 80]`合法，`[2, 80]`因旋转区间长度不能被4整除而非法。`[0, 64]`因`end != D`而非法。
 
 ### 广播和布局约束
 
@@ -227,17 +255,28 @@ aclnnStatus aclnnPartialRotaryMulQuant(
 | `(A, 1, C, L)` | 向第1维广播 |
 | `(1, B, C, L)` | 向第0维广播 |
 
-上述维度索引从0开始。等价地，`cos`、`sin` 的前三维中，每一维只能等于 `x` 的对应维度或1；最后一维必须等于 `L`，不能在最后一维广播。
+上述维度索引从0开始。HiFloat8路径（`yDtype = 0`）下，`cos`、`sin`的前三维中每一维只能等于`x`的对应维度或1，最后一维必须等于`L`，不能在最后一维广播。
+
+<!-- npu="960" id15 -->
+- <term>Ascend 960DT系列产品</term>：HiFloat4路径（`yDtype = 1`）下，`cos`、`sin`仅支持`(A, B, C, L)`、`(1, 1, 1, L)`、`(A, 1, 1, L)`、`(A, B, 1, L)`四种形状，不支持其他广播组合。
+<!-- end id15 -->
 
 ### 属性约束
 
-| 属性 | ascend950取值约束 |
-| --- | --- |
-| yDtype | 必须为 `0`（HiFloat8）。 |
-| rotaryMode | 支持 `0`、`1`、`2`、`3`，具体公式见功能说明。 |
-| roundModeOptional | 支持 `"round"`、`"hybrid"`；不支持其他非空字符串。 |
-| quantMode | HiFloat8路径忽略该值，建议传 `0`。 |
-| axis | HiFloat8路径忽略该值，建议传 `-1`；不用于选择其他旋转轴。 |
+| 属性 | HiFloat8路径取值约束（`yDtype = 0`） | HiFloat4路径取值约束（`yDtype = 1`） |
+| --- | --- | --- |
+| yDtype | `0`（HiFloat8）。 | `1`（HiFloat4）。 |
+| rotaryMode | 支持`0`、`1`、`2`、`3`，具体公式见功能说明。 | 仅支持`0`（half）、`1`（interleave）。 |
+| roundModeOptional | 支持`"round"`、`"hybrid"`；不支持其他非空字符串。 | HiFloat4路径忽略该值。 |
+| quantMode | HiFloat8路径忽略该值，建议传`0`。 | HiFloat4路径忽略该值，建议传`0`。 |
+| axis | HiFloat8路径忽略该值，建议传`-1`；不用于选择其他旋转轴。 | HiFloat4路径忽略该值，建议传`-1`；不用于选择其他旋转轴。 |
+
+<!-- npu="950" id16 -->
+- <term>Ascend 950PR&950DT系列产品</term>：仅支持HiFloat8路径（`yDtype`必须为`0`），不支持HiFloat4路径。
+<!-- end id16 -->
+<!-- npu="960" id17 -->
+- <term>Ascend 960DT系列产品</term>：支持HiFloat8路径（`yDtype = 0`）和HiFloat4路径（`yDtype = 1`）。
+<!-- end id17 -->
 
 ## 调用示例
 

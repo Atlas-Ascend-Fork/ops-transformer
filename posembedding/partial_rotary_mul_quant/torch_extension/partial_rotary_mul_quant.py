@@ -174,8 +174,8 @@ def partial_rotary_mul_quant(
     For a nonempty [start, end) slice, end equals D (x's last dimension,
     at most 1024), and the last dimension of cos and sin equals end - start.
 
-    y_dtype=0 selects HiFloat8 on Ascend950. An omitted or empty partial_slice
-    skips RoPE, as does any [start, start] slice. For other slices, cos and sin
+    y_dtype=0 selects HiFloat8 on Ascend950/Ascend960DT. An omitted or empty
+    partial_slice skips RoPE, as does any [start, start] slice. For other slices, cos and sin
     broadcast over the leading dimensions of x. rotary_mode supports 0 (half),
     1 (interleave), 2 (quarter) and 3 (interleave-half). D and the slice length
     must be multiples of 2, or 4 for quarter mode. A supplied single-element
@@ -183,7 +183,7 @@ def partial_rotary_mul_quant(
     'round' or 'hybrid'. Outputs are uint8 with shape x.shape and an empty FP32
     tensor with shape (0,).
 
-    y_dtype=1 selects HiFloat4 on Ascend960DT/Ascend960PR. An omitted or empty
+    y_dtype=1 selects HiFloat4 on Ascend960DT. An omitted or empty
     partial_slice uses [0, D]. Explicit slices must be nonempty, with D and
     start divisible by 64. rotary_mode supports 0 and 1. For BSND x, cos and
     sin support BSND, 111D, B11D and BS1D leading layouts. Outputs are packed

@@ -254,15 +254,17 @@ ge::graphStatus QuantRopeRegBaseTilingClass::CheckDtypeAndAttr()
     }
     // Output types are selected by y_dtype; HiFloat8 has no group-scale output.
     auto outputType = context_->GetOutputDesc(Y_INDEX)->GetDataType();
-    OP_CHECK_IF(outputType != (yDtype_ == 0 ? ge::DT_HIFLOAT8 : Ops::Transformer::DT_HIFLOAT4),
-                OP_LOGE(context_->GetNodeName(), "output datatype expect hfloat4, actual %s.",
-                        ge::TypeUtils::DataTypeToSerialString(outputType).c_str()),
-                return ge::GRAPH_FAILED);
+    OP_CHECK_IF(
+        outputType != (yDtype_ == 0 ? ge::DT_HIFLOAT8 : Ops::Transformer::DT_HIFLOAT4),
+        OP_LOGE(context_->GetNodeName(), "output datatype expect %s, actual %s.",
+                yDtype_ == 0 ? "hifloat8" : "hifloat4", ge::TypeUtils::DataTypeToSerialString(outputType).c_str()),
+        return ge::GRAPH_FAILED);
     auto yScaleType = context_->GetOutputDesc(Y_SCALE_INDEX)->GetDataType();
-    OP_CHECK_IF(yScaleType != (yDtype_ == 0 ? ge::DT_FLOAT : Ops::Transformer::DT_HIFLOAT4_SCALE),
-                OP_LOGE(context_->GetNodeName(), "y_scale output datatype expect hifloat4_scale, actual %s.",
-                        ge::TypeUtils::DataTypeToSerialString(yScaleType).c_str()),
-                return ge::GRAPH_FAILED);
+    OP_CHECK_IF(
+        yScaleType != (yDtype_ == 0 ? ge::DT_FLOAT : Ops::Transformer::DT_HIFLOAT4_SCALE),
+        OP_LOGE(context_->GetNodeName(), "y_scale output datatype expect %s, actual %s.",
+                yDtype_ == 0 ? "float32" : "hifloat4_scale", ge::TypeUtils::DataTypeToSerialString(yScaleType).c_str()),
+        return ge::GRAPH_FAILED);
     return ge::GRAPH_SUCCESS;
 }
 
@@ -475,8 +477,10 @@ ge::graphStatus QuantRopeRegBaseTilingClass::GetShapeAttrsInfo()
 ge::graphStatus QuantRopeRegBaseTilingClass::CheckHiF8Support()
 {
     auto platform = platform_ascendc::PlatformAscendC(context_->GetPlatformInfo());
-    OP_CHECK_IF(platform.GetCurNpuArch() != Ops::Base::DAV_3510,
-                OP_LOGE(context_->GetNodeName(), "HiFloat8 requires DAV_3510"), return ge::GRAPH_FAILED);
+    auto arch = platform.GetCurNpuArch();
+    OP_CHECK_IF(arch != Ops::Base::DAV_3510 && arch != Ops::Base::DAV_9201 && arch != Ops::Base::DAV_9202,
+                OP_LOGE(context_->GetNodeName(), "HiFloat8 requires DAV_3510, DAV_9201 or DAV_9202"),
+                return ge::GRAPH_FAILED);
     OP_CHECK_IF(!noRope_ && sliceEnd_ != d_, OP_LOGE(context_->GetNodeName(), "HiFloat8 requires sliceEnd == D"),
                 return ge::GRAPH_FAILED);
     int64_t divisor = rotaryMode_ == RotaryPosEmbeddingMode::QUARTER ? 4 : 2;
