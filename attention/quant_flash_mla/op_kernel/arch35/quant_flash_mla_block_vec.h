@@ -628,7 +628,12 @@ public:
         }
     }
 
-    __aicore__ inline void UnInitCrossCoreSync() {}
+    __aicore__ inline void UnInitCrossCoreSync()
+    {
+        CrossCoreWaitFlag<CROSS_CORE_SYNC_MODE, PIPE_MTE3>(CC_L1P_FREE_0);
+        CrossCoreWaitFlag<CROSS_CORE_SYNC_MODE, PIPE_MTE3>(CC_L1P_FREE_1);
+        CrossCoreWaitFlag<CROSS_CORE_SYNC_MODE, PIPE_MTE3>(CC_L1P_FREE_2);
+    }
 
     __aicore__ inline void AttenMaskCopyIn(LocalTensor<uint8_t> attenMaskUb, uint32_t vecMIdx, uint32_t mDealSize,
                                            RunInfoX& runInfo)
@@ -681,6 +686,8 @@ public:
         if (unlikely(runInfo.actVecMSize == 0)) {
             CrossCoreWaitFlag<CROSS_CORE_SYNC_MODE, PIPE_V>(mmSyncIdx);
             CrossCoreSetFlag<CROSS_CORE_SYNC_MODE, PIPE_V>(mmSyncIdx);
+            // Keep the L1 P slot handshake balanced even when this AIV has no rows.
+            CrossCoreWaitFlag<CROSS_CORE_SYNC_MODE, PIPE_MTE3>(CC_L1P_FREE_0 + pL1BufId);
             CrossCoreSetFlag<CROSS_CORE_SYNC_MODE, PIPE_MTE3>(l1CrossCoreSyncIdx);
             return;
         }
