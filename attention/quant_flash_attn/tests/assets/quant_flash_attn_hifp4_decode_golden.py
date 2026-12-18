@@ -51,6 +51,7 @@ import math
 import os as _os
 import struct
 import sys as _sys
+import time as _time
 
 import numpy as np
 import torch
@@ -112,6 +113,62 @@ except ImportError:
 logger = logging.getLogger(__name__)
 
 # ==============================================================================
+# 分阶段耗时统计 (CPU golden 性能分析)
+#   HIFP4_GOLDEN_PROFILE=1 时打开, cpu_hifp4_decode_golden 结束时把各阶段
+#   累计耗时打到日志 / 文件. HIFP4_GOLDEN_PROFILE_FILE 可指定落盘路径.
+# ==============================================================================
+_PROFILE_ENABLED = _os.environ.get("HIFP4_GOLDEN_PROFILE") == "1"
+_PROFILE_STATS = {}
+# 批量 expDif->fp8 快路径开关 (默认开启; HIFP4_EXP_VECTOR=0 回退逐元素 VALU).
+_USE_EXP_VECTOR = _os.environ.get("HIFP4_EXP_VECTOR", "1") != "0"
+_EXP_BOUNDARY_ULP = int(_os.environ.get("HIFP4_EXP_BOUNDARY_ULP", "2"))
+
+
+class _ProfileStage:
+    """with _ProfileStage("name"): ... 累计该代码块 CPU 耗时。"""
+
+    __slots__ = ("_name", "_t0")
+
+    def __init__(self, name):
+        self._name = name
+        self._t0 = 0.0
+
+    def __enter__(self):
+        if _PROFILE_ENABLED:
+            self._t0 = _time.perf_counter()
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        if _PROFILE_ENABLED:
+            dt = _time.perf_counter() - self._t0
+            _PROFILE_STATS[self._name] = _PROFILE_STATS.get(self._name, 0.0) + dt
+        return False
+
+
+def _profile_reset():
+    _PROFILE_STATS.clear()
+
+
+def _profile_dump(title=""):
+    if not _PROFILE_ENABLED or not _PROFILE_STATS:
+        return
+    total = sum(_PROFILE_STATS.values())
+    lines = ["[HIFP4 DECODE GOLDEN PROFILE] %s stage_sum=%.3fs" % (title, total)]
+    for name, dt in sorted(_PROFILE_STATS.items(), key=lambda kv: -kv[1]):
+        pct = (dt / total * 100.0) if total else 0.0
+        lines.append("  %-26s %10.4fs %6.2f%%" % (name, dt, pct))
+    report = "\n".join(lines)
+    logger.info(report)
+    out_path = _os.environ.get("HIFP4_GOLDEN_PROFILE_FILE")
+    if out_path:
+        try:
+            with open(out_path, "a", encoding="utf-8") as f:
+                f.write(report + "\n")
+        except OSError:
+            logger.warning("[HIFP4 DECODE GOLDEN PROFILE] failed to write %s", out_path)
+
+
+# ==============================================================================
 # 配置区 — 全部由调用方 (impl/golden.py) 注入
 # ==============================================================================
 B = None
@@ -132,6 +189,12 @@ INPUT_LAYOUT = "TND"
 Q_SCALE_LAYOUT = "N2TGD"
 HIFP4_GROUP_SIZE = 64
 ENABLE_LSE = False
+
+# 仿真环境直接从该 .pt 文件加载 metadata (torch.load); 文件路径可自行填写。
+# 置空字符串则回退使用主算子 metadata 输入槽。
+METADATA_PT_PATH = (
+    "Decode_HIF4_HIF4_BF16_L0_23_16_2_4_996_128_128_TND_PA_000013_metadata.pt"
+)
 
 # csv precision_tolerances / absolute_precision 由 impl/golden.py 暂存
 _csv_precision_tolerances = None
@@ -614,37 +677,49 @@ def _hifp4_split_32bit(combined: int):
     return e6m2_float, bits8_list, bits16_list
 
 
+# e6m2_code(0..255) -> float (与 E6M2_bits_to_float 逐值一致)
+_E6M2_LUT = np.array(
+    [
+        (
+            float("nan")
+            if c == 0xFF
+            else (1.0 + (c & 3) / 4.0) * (2.0 ** ((c >> 2) - 48))
+        )
+        for c in range(256)
+    ],
+    dtype=np.float64,
+)
+_BIT8 = np.arange(8, dtype=np.uint32)
+_BIT16 = np.arange(16, dtype=np.uint32)
+# de64 ∈ {0,1,2} -> 2**de64 (避免每元素 float64 pow)
+_POW2_DE64_LUT = np.array([1.0, 2.0, 4.0], dtype=np.float64)
+
+
 def HiFP4_To_BF16_reverse_order(in_tensor_hifp4, GHifp4Scale_, G=64):
-    GHifp4Scale = GHifp4Scale_.view(np.int32)
+    """HiFP4 三级 scale 反量化 (numpy 位运算向量化, 逐 bit 等价)。
+
+    原实现对 (Mcnt × Ni) 做双层 Python 循环 + 每次 np.repeat; 这里把 scale
+    拆分、位平面展开、指数重排、2**de64 全部用 numpy 广播一次算完。
+    """
     a = np.array(in_tensor_hifp4)
-    Mi = a.shape[0]
-    Ni = a.shape[1]
-    Mcnt = np.ceil(Mi / G).astype(int)
-    GE6M2 = np.zeros((Mcnt, Ni))
-    GE1_8 = np.zeros((Mcnt * 8, Ni))
-    GE1_16 = np.zeros((Mcnt * 16, Ni))
-
-    for i in range(Mcnt):
-        for j in range(Ni):
-            e6m2, bits8, bits16 = _hifp4_split_32bit(GHifp4Scale[i][j])
-            GE6M2[i, j] = e6m2
-            GE1_8[i * 8 : i * 8 + 8, j] = bits8[::-1]
-            GE1_16[i * 16 : i * 16 + 16, j] = bits16[::-1]
-    x_pf16 = np.zeros((Mi, Ni))
-    for i in range(Mcnt):
-        for j in range(Ni):
-            x = a[i * G : min((i + 1) * G, Mi), j]
-            E6M2 = GE6M2[i, j]
-            E1_8 = GE1_8[i * 8 : (i + 1) * 8, j]
-            DE64_8 = np.repeat(E1_8, 8)
-            E1_16 = GE1_16[i * 16 : (i + 1) * 16, j]
-            DE64_16 = np.repeat(E1_16, 4)
-            de64 = DE64_8 + DE64_16
-            grp = E6M2 * (2.0 ** de64[: len(x)]) * x
-            x_pf16[i * G : min((i + 1) * G, Mi), j] = grp
-    x_pf16 = x_pf16.astype(np_bfloat16)
-
-    return x_pf16
+    Mi, Ni = a.shape
+    Mcnt = int(np.ceil(Mi / G))
+    g = np.ascontiguousarray(GHifp4Scale_).view(np.uint32)  # (Mcnt, Ni)
+    e6m2 = _E6M2_LUT[g & 0xFF]  # (Mcnt, Ni)
+    b8 = (g >> 8) & 0xFF
+    b16 = (g >> 16) & 0xFFFF
+    # 位平面: LSB-first, 与原实现 GE1_8[i*8+t, j] = bit_t 对应
+    e1_8 = ((b8[..., None] >> _BIT8) & 1).reshape(Mcnt, Ni, 8)
+    e1_16 = ((b16[..., None] >> _BIT16) & 1).reshape(Mcnt, Ni, 16)
+    de64 = np.repeat(e1_8, 8, axis=2) + np.repeat(e1_16, 4, axis=2)  # (Mcnt, Ni, G)
+    pow2 = _POW2_DE64_LUT[de64]  # (Mcnt, Ni, G)
+    pow2 = pow2.transpose(0, 2, 1)  # (Mcnt, G, Ni)
+    ap = np.zeros((Mcnt * G, Ni), dtype=np.float64)
+    ap[:Mi] = a.astype(np.float64)
+    ap = ap.reshape(Mcnt, G, Ni)
+    x_g = (e6m2[:, None, :] * pow2) * ap
+    x_pf16 = x_g.reshape(Mcnt * G, Ni)[:Mi]
+    return x_pf16.astype(np_bfloat16)
 
 
 def _hifp4_cvt_fp4_e1m2_to_bfloat16(x):
@@ -672,32 +747,150 @@ def _hifp4_cvt_fp4_e1m2_to_bfloat16(x):
     return Fp4e1m2ToBf16[str(first_fp4val)], Fp4e1m2ToBf16[str(second_fp4val)]
 
 
+# fp4 e1m2 code(0..15) -> bf16 bits -> float32 值 (16 项 LUT, 与
+# _hifp4_cvt_fp4_e1m2_to_bfloat16 完全等价)
+_FP4_E1M2_TO_BF16_BITS = np.array(
+    [
+        0x0,
+        0x3E80,
+        0x3F00,
+        0x3F40,
+        0x3F80,
+        0x3FA0,
+        0x3FC0,
+        0x3FE0,
+        0x8000,
+        0xBE80,
+        0xBF00,
+        0xBF40,
+        0xBF80,
+        0xBFA0,
+        0xBFC0,
+        0xBFE0,
+    ],
+    dtype=np.uint32,
+)
+_FP4_E1M2_TO_F32 = (_FP4_E1M2_TO_BF16_BITS << 16).view(np.float32)
+
+
 def _hifp4_fp4_e1m2_tensor_to_bfloat16(in_tensor):
+    """packed uint8 (2×fp4/byte) -> float32 (逐 bit 等价的 LUT 向量化实现)。
+
+    低 nibble -> 偶数位, 高 nibble -> 奇数位; 与原逐字节实现逐值相等。
+    """
     shape_tensor = in_tensor.shape
-    multi_shape = np.prod(shape_tensor)
-    in_tensor = in_tensor.reshape(multi_shape)
+    b = np.ascontiguousarray(in_tensor).view(np.uint8).reshape(-1)
+    lo = _FP4_E1M2_TO_F32[b & 0x0F]
+    hi = _FP4_E1M2_TO_F32[(b >> 4) & 0x0F]
+    out = np.empty(b.size * 2, dtype=np.float32)
+    out[0::2] = lo
+    out[1::2] = hi
     bfloat16_shape = list(shape_tensor)
     bfloat16_shape[-1] = bfloat16_shape[-1] * 2
-    bfloat16_tensor = np.zeros(multi_shape * 2).astype(np.uint16)
-    fp32_tensor = np.zeros(multi_shape * 2).astype(np.float32)
-    for i in range(multi_shape):
-        bfloat16_tensor[i * 2], bfloat16_tensor[i * 2 + 1] = (
-            _hifp4_cvt_fp4_e1m2_to_bfloat16(in_tensor[i])
-        )
-        fp32_tensor[i * 2] = struct.unpack(
-            "!f", struct.pack("!I", bfloat16_tensor[i * 2].item() << 16)
-        )[0]
-        fp32_tensor[i * 2 + 1] = struct.unpack(
-            "!f", struct.pack("!I", bfloat16_tensor[i * 2 + 1].item() << 16)
-        )[0]
-    fp32_tensor = fp32_tensor.reshape(bfloat16_shape)
-    return fp32_tensor
+    return out.reshape(bfloat16_shape)
 
 
 def _hifp4_hex4_to_fp16(hex_str, big_endian=True):
     raw = bytes.fromhex(hex_str)
     fmt = ">e" if big_endian else "<e"
     return struct.unpack(fmt, raw)[0]
+
+
+# ==============================================================================
+# 批量 expDif -> fp8 (numpy 向量化快路径 + 边界处 VALU 精确回退)
+#   VALU expDif 与 fp16(exp(a-b)) 实测最大差 1 ULP; 对落在 fp8 舍入边界
+#   ±_EXP_BOUNDARY_ULP 内的元素回退 VALU, 保证 fp8 结果逐 bit 一致.
+# ==============================================================================
+_FP16_TO_FP8_LUT_CACHE = {}
+_FP8_TO_F32_LUT_CACHE = {}
+
+
+def _get_fp16_to_fp8_lut(fp8_dtype):
+    """fp16 位模式(0..65535) -> fp8 code, 进程内只构建一次 (torch 语义一致)."""
+    lut = _FP16_TO_FP8_LUT_CACHE.get(fp8_dtype)
+    if lut is None:
+        bits = np.arange(65536, dtype=np.uint16)
+        lut = (
+            torch.from_numpy(bits)
+            .view(torch.float16)
+            .to(fp8_dtype)
+            .view(torch.uint8)
+            .numpy()
+        )
+        _FP16_TO_FP8_LUT_CACHE[fp8_dtype] = lut
+    return lut
+
+
+def _get_fp8_to_f32_lut(fp8_dtype):
+    lut = _FP8_TO_F32_LUT_CACHE.get(fp8_dtype)
+    if lut is None:
+        codes = np.arange(256, dtype=np.uint8)
+        lut = torch.from_numpy(codes).view(fp8_dtype).to(torch.float32).numpy()
+        _FP8_TO_F32_LUT_CACHE[fp8_dtype] = lut
+    return lut
+
+
+def _expdif_to_fp8_batch(s_bits, m_bits, fp8_dtype):
+    """(s1,s2) fp16 bits + (s1,1) fp16 bits -> fp8(expDif) 的 float32 数组。
+
+    只保证 fp8 量化后的结果与逐元素 VALU 完全一致 (下游只用 P_drop)。
+    """
+    with _ProfileStage("expdif_batch_exp"):
+        a = s_bits.view(np.float16)
+        b = m_bits.view(np.float16)
+        d16 = (a - b).astype(np.float16)
+        cand = np.exp(d16.astype(np.float64)).astype(np.float16)
+        cb = np.ascontiguousarray(cand.view(np.uint16))
+        lut = _get_fp16_to_fp8_lut(fp8_dtype)
+        code = np.ascontiguousarray(lut[cb])
+        k = _EXP_BOUNDARY_ULP
+        lo = np.clip(cb.astype(np.int32) - k, 0, 0x7BFF).astype(np.uint16)
+        hi = np.clip(cb.astype(np.int32) + k, 0, 0x7BFF).astype(np.uint16)
+        finite = np.isfinite(cand) & (cb > 0) & (cb < 0x7C00)
+        # exp 下溢到 fp16 0 -> fp8 必为 0, 无需 VALU 回退
+        safe = (cb == 0) | (finite & (lut[lo] == code) & (lut[hi] == code))
+
+    nbad = int((~safe).sum())
+    if nbad:
+        with _ProfileStage("expdif_valu_fallback"):
+            idx = np.nonzero(~safe)
+            ub = np.empty(nbad, dtype=np.uint16)
+            # 复用 fp16_t 对象 (只改 .bin), 避免每元素构造带来的 pybind 开销
+            x1 = _hifp4_valu.fp16_t(0)
+            x2 = _hifp4_valu.fp16_t(0)
+            expdif_fn = _hifp4_valu.base_expDifV0_fp16_to_fp16
+            op_info = _HIFP4_OP_INFO
+            status = _HIFP4_STATUS
+            for n, (ii, jj) in enumerate(zip(idx[0], idx[1])):
+                x1.bin = int(s_bits[ii, jj])
+                x2.bin = int(m_bits[ii, 0])
+                ub[n] = expdif_fn(x1, x2, op_info, status).bin
+            code[idx] = lut[ub]
+
+    return _get_fp8_to_f32_lut(fp8_dtype)[code]
+
+
+def _expdif_to_fp8_scalar(s_bits, m_bits, fp8_dtype):
+    """原逐元素 VALU 实现 (HIFP4_EXP_VECTOR=0 时使用 / A-B 对拍参考)。"""
+    s1, s2 = s_bits.shape
+    P_ik_raw = np.zeros((s1, s2), dtype=np.float16)
+    with _ProfileStage("expdif_valu_loop"):
+        for ii in range(s1):
+            for jj in range(s2):
+                expdif = _hifp4_valu.base_expDifV0_fp16_to_fp16(
+                    _hifp4_valu.fp16_t(int(s_bits[ii, jj])),
+                    _hifp4_valu.fp16_t(int(m_bits[ii, 0])),
+                    _HIFP4_OP_INFO,
+                    _HIFP4_STATUS,
+                )
+                P_ik_raw[ii, jj] = _hifp4_hex4_to_fp16(f"{expdif.bin:04x}")
+    with _ProfileStage("p_to_fp8_cast"):
+        return (
+            torch.from_numpy(np.ascontiguousarray(P_ik_raw))
+            .to(fp8_dtype)
+            .to(torch.float32)
+            .numpy()
+        )
 
 
 def _np_pfaattention_act_fp4_new(
@@ -755,9 +948,10 @@ def _np_pfaattention_act_fp4_new(
     kvs_begin = 0
     kvs_end = k_tensor.shape[2]
 
-    q_tensor = _hifp4_fp4_e1m2_tensor_to_bfloat16(q_tensor)
-    k_tensor = _hifp4_fp4_e1m2_tensor_to_bfloat16(k_tensor)
-    v_tensor = _hifp4_fp4_e1m2_tensor_to_bfloat16(v_tensor)
+    with _ProfileStage("decode_fp4_to_bf16"):
+        q_tensor = _hifp4_fp4_e1m2_tensor_to_bfloat16(q_tensor)
+        k_tensor = _hifp4_fp4_e1m2_tensor_to_bfloat16(k_tensor)
+        v_tensor = _hifp4_fp4_e1m2_tensor_to_bfloat16(v_tensor)
     v_antiquant_scale_cur = v_antiquant_scale_cur.transpose(0, 1, 3, 2)
 
     S = kvs_end - kvs_begin
@@ -769,11 +963,13 @@ def _np_pfaattention_act_fp4_new(
     TILES_KV = (S + K_BLOCK_SIZE - 1) // K_BLOCK_SIZE
     TILES_V = (S + V_BLOCK_SIZE - 1) // V_BLOCK_SIZE
 
-    q_tensor[0, 0, :, :] = (
-        HiFP4_To_BF16_reverse_order(
-            q_tensor[0, 0, :, :].copy().T, dequantScale_query_cur[0, 0, :, :].copy().T
-        )
-    ).T
+    with _ProfileStage("dequant_q_reverse"):
+        q_tensor[0, 0, :, :] = (
+            HiFP4_To_BF16_reverse_order(
+                q_tensor[0, 0, :, :].copy().T,
+                dequantScale_query_cur[0, 0, :, :].copy().T,
+            )
+        ).T
     out = np.zeros((qs, qd), dtype=np.float32)
     lse_out = np.zeros((qs,), dtype=np.float32)
     if return_stats:
@@ -798,10 +994,11 @@ def _np_pfaattention_act_fp4_new(
             v_scale_start = v_start // G
             v_scale_end = v_scale_start + v_dequant_groups
             v_antiquant_i = v_antiquant_scale_cur[:, :, v_scale_start:v_scale_end, :]
-            vi_dequant = HiFP4_To_BF16_reverse_order(
-                vi[0, 0].copy(), v_antiquant_i[0, 0].copy()
-            )
-            vi_dequant = vi_dequant.astype(np.float32)
+            with _ProfileStage("dequant_v_reverse"):
+                vi_dequant = HiFP4_To_BF16_reverse_order(
+                    vi[0, 0].copy(), v_antiquant_i[0, 0].copy()
+                )
+                vi_dequant = vi_dequant.astype(np.float32)
 
             P_drops = []
             m_blocks = []
@@ -819,19 +1016,21 @@ def _np_pfaattention_act_fp4_new(
                 k_block_sizes.append(k_end - k_start)
 
                 k_antiquant_i = k_antiquant_scale_cur[:, :, k_start:k_end, :].copy()
-                ki[0, 0] = (
-                    HiFP4_To_BF16_reverse_order(
-                        ki[0, 0].copy().T, k_antiquant_i[0, 0].copy().T
-                    )
-                ).T
-                S_ik = np.matmul(Qi, ki[0, 0].astype(np.float32).T)
-                S_ik = S_ik * 0.08837890625
-                if causal_offset is not None:
-                    row_idx = np.arange(Sq_start, Sq_end)[:, None]
-                    col_idx = np.arange(k_start, k_end)[None, :]
-                    allowed = col_idx <= row_idx + int(causal_offset)
-                    S_ik = np.where(allowed, S_ik, -np.inf)
-                S_ik_fp16 = S_ik.astype(np.float16)
+                with _ProfileStage("dequant_k_reverse"):
+                    ki[0, 0] = (
+                        HiFP4_To_BF16_reverse_order(
+                            ki[0, 0].copy().T, k_antiquant_i[0, 0].copy().T
+                        )
+                    ).T
+                with _ProfileStage("qk_matmul"):
+                    S_ik = np.matmul(Qi, ki[0, 0].astype(np.float32).T)
+                    S_ik = S_ik * 0.08837890625
+                    if causal_offset is not None:
+                        row_idx = np.arange(Sq_start, Sq_end)[:, None]
+                        col_idx = np.arange(k_start, k_end)[None, :]
+                        allowed = col_idx <= row_idx + int(causal_offset)
+                        S_ik = np.where(allowed, S_ik, -np.inf)
+                    S_ik_fp16 = S_ik.astype(np.float16)
 
                 # print("S_ik_fp16")
                 # S_ik_fp16_pad = np.pad(S_ik_fp16, pad_width=((0, 0), (0, 8)), mode="constant")
@@ -857,25 +1056,26 @@ def _np_pfaattention_act_fp4_new(
                 m_block_k_fp16Bin = m_block_k_p.astype(np.float16).view(np.uint16)
                 s1_size = Sq_end - Sq_start
                 s2_size = k_end - k_start
-                P_ik_raw = np.zeros((s1_size, s2_size), dtype=np.float16)
-                for ii in range(s1_size):
-                    if row_all_masked[ii]:
-                        continue
-                    for jj in range(s2_size):
-                        expdif = _hifp4_valu.base_expDifV0_fp16_to_fp16(
-                            _hifp4_valu.fp16_t(S_ik_fp16Bin[ii][jj]),
-                            _hifp4_valu.fp16_t(m_block_k_fp16Bin[ii][0]),
-                            _HIFP4_OP_INFO,
-                            _HIFP4_STATUS,
-                        )
-                        P_ik_raw[ii][jj] = _hifp4_hex4_to_fp16(f"{expdif.bin:04x}")
-
-                P_ik_drop = (
-                    torch.from_numpy(np.ascontiguousarray(P_ik_raw))
-                    .to(FP8_DT)
-                    .to(torch.float32)
-                    .numpy()
-                )
+                # 批量 expDif -> fp8 (向量化快路径 + 边界 VALU 回退, 逐 bit 一致)
+                if _USE_EXP_VECTOR:
+                    if row_all_masked.any():
+                        # 全 mask 行 expDif(-inf,-inf) 会出 NaN, 用 (0,0) 占位后清零
+                        S_bits_eff = S_ik_fp16Bin.copy()
+                        m_bits_eff = m_block_k_fp16Bin.copy()
+                        S_bits_eff[row_all_masked, :] = 0
+                        m_bits_eff[row_all_masked, 0] = 0
+                    else:
+                        S_bits_eff = S_ik_fp16Bin
+                        m_bits_eff = m_block_k_fp16Bin
+                    P_ik_drop = _expdif_to_fp8_batch(S_bits_eff, m_bits_eff, FP8_DT)
+                    if row_all_masked.any():
+                        P_ik_drop[row_all_masked, :] = 0
+                else:
+                    P_ik_drop = _expdif_to_fp8_scalar(
+                        S_ik_fp16Bin, m_block_k_fp16Bin, FP8_DT
+                    )
+                    if row_all_masked.any():
+                        P_ik_drop[row_all_masked, :] = 0
                 # print("P_ik_drop nz")
                 # P_ik_drop_pad = np.pad(P_ik_drop, pad_width=((0, 0), (0, 8)), mode="constant")
 
@@ -901,45 +1101,49 @@ def _np_pfaattention_act_fp4_new(
                     m_blocksBin = m_blocks[k].astype(np.float16).view(np.uint16)
                     m_finalBin = m_final.astype(np.float16).view(np.uint16)
                     rescale_k = np.zeros((Sq_end - Sq_start, 1), dtype=np.float16)
-                    for ii in range(m_blocksBin.shape[0]):
-                        m_expdif = _hifp4_valu.base_expDifV0_fp16_to_fp16(
-                            _hifp4_valu.fp16_t(int(m_blocksBin[ii])),
-                            _hifp4_valu.fp16_t(int(m_finalBin[ii])),
-                            _HIFP4_OP_INFO,
-                            _HIFP4_STATUS,
-                        )
-                        bf16_r = _hifp4_valu.convertFloat2Float_fp16_to_bf16(
-                            m_expdif, _HIFP4_OP_INFO, _HIFP4_STATUS
-                        )
-                        e8m0_r = _hifp4_valu.convertFloat2Float_bf16_to_e8m0(
-                            bf16_r, _HIFP4_OP_INFO_CAST, _HIFP4_STATUS
-                        )
-                        bf16_back = _hifp4_valu.convertFloat2Float_e8m0_to_bf16(
-                            e8m0_r, _HIFP4_OP_INFO, _HIFP4_STATUS
-                        )
-                        rescale_k[ii] = ctypes.c_float.from_buffer(
-                            ctypes.c_uint32(bf16_back.bin << 16)
-                        ).value
+                    with _ProfileStage("rescale_k_valu_loop"):
+                        for ii in range(m_blocksBin.shape[0]):
+                            m_expdif = _hifp4_valu.base_expDifV0_fp16_to_fp16(
+                                _hifp4_valu.fp16_t(int(m_blocksBin[ii])),
+                                _hifp4_valu.fp16_t(int(m_finalBin[ii])),
+                                _HIFP4_OP_INFO,
+                                _HIFP4_STATUS,
+                            )
+                            bf16_r = _hifp4_valu.convertFloat2Float_fp16_to_bf16(
+                                m_expdif, _HIFP4_OP_INFO, _HIFP4_STATUS
+                            )
+                            e8m0_r = _hifp4_valu.convertFloat2Float_bf16_to_e8m0(
+                                bf16_r, _HIFP4_OP_INFO_CAST, _HIFP4_STATUS
+                            )
+                            bf16_back = _hifp4_valu.convertFloat2Float_e8m0_to_bf16(
+                                e8m0_r, _HIFP4_OP_INFO, _HIFP4_STATUS
+                            )
+                            rescale_k[ii] = ctypes.c_float.from_buffer(
+                                ctypes.c_uint32(bf16_back.bin << 16)
+                            ).value
                     rescale_k = rescale_k.astype(np.float32)
-                    P_big_list.append(P_drops[k] * rescale_k)
-                    P_ij_Vj += np.matmul(P_drops[k] * rescale_k, V_part)
+                    with _ProfileStage("pv_matmul"):
+                        P_big_list.append(P_drops[k] * rescale_k)
+                        P_ij_Vj += np.matmul(P_drops[k] * rescale_k, V_part)
                 P_big = np.concatenate(P_big_list, axis=-1)
                 s1_size = Sq_end - Sq_start
                 m_iBin = m_i.astype(np.float16).view(np.uint16)
                 m_finalBin = m_final.astype(np.float16).view(np.uint16)
                 rescale_old = np.zeros((s1_size, 1), dtype=np.float16)
-                for ii in range(s1_size):
-                    expdif = _hifp4_valu.base_expDifV0_fp16_to_fp16(
-                        _hifp4_valu.fp16_t(m_iBin[ii][0]),
-                        _hifp4_valu.fp16_t(m_finalBin[ii][0]),
-                        _HIFP4_OP_INFO,
-                        _HIFP4_STATUS,
-                    )
-                    rescale_old[ii][0] = _hifp4_hex4_to_fp16(f"{expdif.bin:04x}")
+                with _ProfileStage("rescale_old_valu_loop"):
+                    for ii in range(s1_size):
+                        expdif = _hifp4_valu.base_expDifV0_fp16_to_fp16(
+                            _hifp4_valu.fp16_t(m_iBin[ii][0]),
+                            _hifp4_valu.fp16_t(m_finalBin[ii][0]),
+                            _HIFP4_OP_INFO,
+                            _HIFP4_STATUS,
+                        )
+                        rescale_old[ii][0] = _hifp4_hex4_to_fp16(f"{expdif.bin:04x}")
                 rescale_old = rescale_old.astype(np.float32)
-                sum_i = rescale_old * sum_i
-                sum_i += np.sum(P_big, axis=-1, keepdims=True)
-                o_i = rescale_old * o_i + P_ij_Vj
+                with _ProfileStage("accumulate_out"):
+                    sum_i = rescale_old * sum_i
+                    sum_i += np.sum(P_big, axis=-1, keepdims=True)
+                    o_i = rescale_old * o_i + P_ij_Vj
 
                 # print("o_i liao")
                 # print(o_i.shape)
@@ -956,45 +1160,49 @@ def _np_pfaattention_act_fp4_new(
                     m_blocksBin = m_blocks[k].astype(np.float16).view(np.uint16)
                     m_finalBin = m_final.astype(np.float16).view(np.uint16)
                     rescale_k = np.zeros((Sq_end - Sq_start, 1), dtype=np.float16)
-                    for ii in range(m_blocksBin.shape[0]):
-                        m_expdif = _hifp4_valu.base_expDifV0_fp16_to_fp16(
-                            _hifp4_valu.fp16_t(int(m_blocksBin[ii])),
-                            _hifp4_valu.fp16_t(int(m_finalBin[ii])),
-                            _HIFP4_OP_INFO,
-                            _HIFP4_STATUS,
-                        )
-                        bf16_r = _hifp4_valu.convertFloat2Float_fp16_to_bf16(
-                            m_expdif, _HIFP4_OP_INFO, _HIFP4_STATUS
-                        )
-                        e8m0_r = _hifp4_valu.convertFloat2Float_bf16_to_e8m0(
-                            bf16_r, _HIFP4_OP_INFO_CAST, _HIFP4_STATUS
-                        )
-                        bf16_back = _hifp4_valu.convertFloat2Float_e8m0_to_bf16(
-                            e8m0_r, _HIFP4_OP_INFO, _HIFP4_STATUS
-                        )
-                        rescale_k[ii] = ctypes.c_float.from_buffer(
-                            ctypes.c_uint32(bf16_back.bin << 16)
-                        ).value
+                    with _ProfileStage("rescale_k_valu_loop"):
+                        for ii in range(m_blocksBin.shape[0]):
+                            m_expdif = _hifp4_valu.base_expDifV0_fp16_to_fp16(
+                                _hifp4_valu.fp16_t(int(m_blocksBin[ii])),
+                                _hifp4_valu.fp16_t(int(m_finalBin[ii])),
+                                _HIFP4_OP_INFO,
+                                _HIFP4_STATUS,
+                            )
+                            bf16_r = _hifp4_valu.convertFloat2Float_fp16_to_bf16(
+                                m_expdif, _HIFP4_OP_INFO, _HIFP4_STATUS
+                            )
+                            e8m0_r = _hifp4_valu.convertFloat2Float_bf16_to_e8m0(
+                                bf16_r, _HIFP4_OP_INFO_CAST, _HIFP4_STATUS
+                            )
+                            bf16_back = _hifp4_valu.convertFloat2Float_e8m0_to_bf16(
+                                e8m0_r, _HIFP4_OP_INFO, _HIFP4_STATUS
+                            )
+                            rescale_k[ii] = ctypes.c_float.from_buffer(
+                                ctypes.c_uint32(bf16_back.bin << 16)
+                            ).value
                     rescale_k = rescale_k.astype(np.float32)
-                    P_big_list.append(P_drops[k] * rescale_k)
-                    P_ij_Vj += np.matmul(P_drops[k] * rescale_k, V_part)
+                    with _ProfileStage("pv_matmul"):
+                        P_big_list.append(P_drops[k] * rescale_k)
+                        P_ij_Vj += np.matmul(P_drops[k] * rescale_k, V_part)
                 P_big = np.concatenate(P_big_list, axis=-1)
                 s1_size = Sq_end - Sq_start
                 m_iBin = m_i.astype(np.float16).view(np.uint16)
                 m_finalBin = m_final.astype(np.float16).view(np.uint16)
                 rescale_old = np.zeros((s1_size, 1), dtype=np.float16)
-                for ii in range(s1_size):
-                    expdif = _hifp4_valu.base_expDifV0_fp16_to_fp16(
-                        _hifp4_valu.fp16_t(m_iBin[ii][0]),
-                        _hifp4_valu.fp16_t(m_finalBin[ii][0]),
-                        _HIFP4_OP_INFO,
-                        _HIFP4_STATUS,
-                    )
-                    rescale_old[ii][0] = _hifp4_hex4_to_fp16(f"{expdif.bin:04x}")
+                with _ProfileStage("rescale_old_valu_loop"):
+                    for ii in range(s1_size):
+                        expdif = _hifp4_valu.base_expDifV0_fp16_to_fp16(
+                            _hifp4_valu.fp16_t(m_iBin[ii][0]),
+                            _hifp4_valu.fp16_t(m_finalBin[ii][0]),
+                            _HIFP4_OP_INFO,
+                            _HIFP4_STATUS,
+                        )
+                        rescale_old[ii][0] = _hifp4_hex4_to_fp16(f"{expdif.bin:04x}")
                 rescale_old = rescale_old.astype(np.float32)
-                sum_i = rescale_old * sum_i
-                sum_i += np.sum(P_big, axis=-1, keepdims=True)
-                o_i = rescale_old * o_i + P_ij_Vj
+                with _ProfileStage("accumulate_out"):
+                    sum_i = rescale_old * sum_i
+                    sum_i += np.sum(P_big, axis=-1, keepdims=True)
+                    o_i = rescale_old * o_i + P_ij_Vj
                 # print("o_i liao else")
                 # print(o_i.shape)
                 # for i in range(1):
@@ -1007,22 +1215,21 @@ def _np_pfaattention_act_fp4_new(
         # 与 fp8 golden 的 all_masked 收尾对齐: 无任何有效 key 的行
         # (RIGHT_DOWN_CAUSAL 下 q 位置 i + (kv-q) < 0) 输出 0、lse=+inf,
         # 而非 0/0 与 -inf+log(0) 产生的 NaN。
-        current_sum = sum_i.flatten()
-        current_m = m_i.flatten()
-        # print("sum_i liao")
-        # print(current_sum)
-        valid_rows = ~np.isneginf(current_m)
-        denom = np.where(current_sum == 0, 1.0, current_sum)
-        out_block = o_i / denom[:, None]
-        out_block[~valid_rows, :] = 0
-        out[Sq_start:Sq_end, :] = out_block
-        safe_sum = np.maximum(current_sum, 1e-20)
-        block_lse = current_m + np.log(safe_sum)
-        block_lse = np.where(valid_rows, block_lse, np.inf)
-        lse_out[Sq_start:Sq_end] = block_lse
-        if return_stats:
-            stat_sum[Sq_start:Sq_end] = current_sum
-            stat_max[Sq_start:Sq_end] = current_m
+        with _ProfileStage("tile_finalize"):
+            current_sum = sum_i.flatten()
+            current_m = m_i.flatten()
+            valid_rows = ~np.isneginf(current_m)
+            denom = np.where(current_sum == 0, 1.0, current_sum)
+            out_block = o_i / denom[:, None]
+            out_block[~valid_rows, :] = 0
+            out[Sq_start:Sq_end, :] = out_block
+            safe_sum = np.maximum(current_sum, 1e-20)
+            block_lse = current_m + np.log(safe_sum)
+            block_lse = np.where(valid_rows, block_lse, np.inf)
+            lse_out[Sq_start:Sq_end] = block_lse
+            if return_stats:
+                stat_sum[Sq_start:Sq_end] = current_sum
+                stat_max[Sq_start:Sq_end] = current_m
 
     if return_stats:
         return out, lse_out, stat_sum, stat_max
@@ -1052,27 +1259,26 @@ def _bf16_numpy_to_torch(arr):
 # 的 sectioned 模式一致); metadata 不可用时回退整段(全局)语义。
 # ==============================================================================
 _FD_SECTION_CACHE = {}
-_FD_BACKEND_READY = False
-_FD_METACPU_OP = None
 
 
-def _fd_load_metadata_backend():
-    global _FD_BACKEND_READY, _FD_METACPU_OP
-    if _FD_BACKEND_READY:
-        return
-    _FD_BACKEND_READY = True
+def _fd_load_metadata_pt(path):
+    """从指定路径 torch.load metadata .pt; 路径为空/文件不存在时返回 None。"""
+    if not path:
+        return None
+    if not _os.path.isfile(path):
+        logger.warning("[FD-Section] metadata .pt 不存在: %s", path)
+        return None
     try:
-        _root = _os.path.dirname(_ASSETS_DIR)
-        if _root not in _sys.path:
-            _sys.path.insert(0, _root)
-        from meta_cpu.quant_flash_attn_metadata_op import QuantFlashAttnMetadataOp
-
-        _FD_METACPU_OP = QuantFlashAttnMetadataOp
+        return torch.load(path, map_location="cpu", weights_only=True)
+    except TypeError:
+        return torch.load(path, map_location="cpu")
     except Exception as exc:  # pragma: no cover - 环境相关
-        logger.warning(
-            "[FD-Section] meta_cpu 不可用, hifp4 decode golden 回退整段语义: %s", exc
-        )
-        _FD_METACPU_OP = None
+        logger.warning("[FD-Section] 加载 metadata .pt 失败 (%s): %s", path, exc)
+        return None
+
+
+def _fd_is_simulation():
+    return True
 
 
 def _fd_derive_cu(seq_list):
@@ -1082,6 +1288,116 @@ def _fd_derive_cu(seq_list):
         acc += int(s)
         cu.append(acc)
     return cu
+
+
+def _fd_generate_metadata_op(actual_seq_q, actual_seq_kv, kv_layout_u):
+    """上板: 调用真实 quant_flash_attn_metadata 算子生成 metadata 并保存 .pt。"""
+    import torch_npu  # noqa: F401
+    from cann_ops_transformer.ops import quant_flash_attn_metadata
+
+    torch.npu.set_device(int(globals().get("DEVICE_ID", 0)))
+    layout_q = str(INPUT_LAYOUT or "TND").upper()
+    if layout_q not in ("TND", "BNSD", "BSND"):
+        layout_q = "TND"
+    layout_kv = str(kv_layout_u or "TND").upper()
+    layout_out = str(INPUT_LAYOUT or "TND").upper()
+    if layout_out not in ("TND", "BNSD", "BSND"):
+        layout_out = "TND"
+    cu_q = (
+        [int(x) for x in CU_SEQLENS_Q]
+        if CU_SEQLENS_Q is not None
+        else _fd_derive_cu(actual_seq_q)
+    )
+    cu_kv = (
+        [int(x) for x in CU_SEQLENS_KV]
+        if CU_SEQLENS_KV is not None
+        else _fd_derive_cu(actual_seq_kv)
+    )
+    seq_q = (
+        [int(x) for x in SEQUSED_Q]
+        if SEQUSED_Q is not None
+        else [int(x) for x in actual_seq_q]
+    )
+    seq_kv = (
+        [int(x) for x in SEQUSED_KV]
+        if SEQUSED_KV is not None
+        else [int(x) for x in actual_seq_kv]
+    )
+    max_sq = (
+        int(MAX_SEQLEN_Q)
+        if (MAX_SEQLEN_Q is not None and int(MAX_SEQLEN_Q) > 0)
+        else max(int(x) for x in actual_seq_q)
+    )
+    max_skv = (
+        int(MAX_SEQLEN_KV)
+        if (MAX_SEQLEN_KV is not None and int(MAX_SEQLEN_KV) > 0)
+        else max(int(x) for x in actual_seq_kv)
+    )
+
+    def _npu_i32(values):
+        return torch.tensor(values, dtype=torch.int32).npu().contiguous()
+
+    meta = quant_flash_attn_metadata(
+        num_heads_q=int(N_q),
+        num_heads_kv=int(N_kv),
+        head_dim=int(D),
+        quant_mode=10,
+        cu_seqlens_q=_npu_i32(cu_q) if layout_q == "TND" else None,
+        cu_seqlens_kv=_npu_i32(cu_kv) if layout_kv == "TND" else None,
+        seqused_q=_npu_i32(seq_q),
+        seqused_kv=_npu_i32(seq_kv),
+        mask_mode=int(SPARSE_MODE),
+        layout_q=layout_q,
+        layout_q_descale=str(Q_SCALE_LAYOUT or "N2TGD").upper(),
+        layout_kv=layout_kv,
+        layout_out=layout_out,
+        max_seqlen_q=max_sq,
+        max_seqlen_kv=max_skv,
+    )
+    torch.npu.synchronize()
+    meta_cpu = meta.detach().to("cpu").contiguous()
+    if METADATA_PT_PATH:
+        parent = _os.path.dirname(_os.path.abspath(METADATA_PT_PATH))
+        _os.makedirs(parent, exist_ok=True)
+        torch.save(meta_cpu, METADATA_PT_PATH)
+        logger.info(
+            "[FD-Section] 上板生成 metadata 并保存: %s (shape=%s)",
+            METADATA_PT_PATH,
+            tuple(meta_cpu.shape),
+        )
+    return meta_cpu
+
+
+def _fd_metadata_to_flat(metadata):
+    """把主算子 metadata 输入槽 (.pt 加载后的 tensor/ndarray) 展平成 int list。
+
+    仿真环境不调用 metadata 算子; metadata 由主算子输入槽直接提供 (通常来自
+    预生成的 .pt/.bin 文件)。空槽或全 0 占位视为不可用, 返回 None。
+    """
+    if metadata is None:
+        return None
+    if isinstance(metadata, torch.Tensor):
+        if metadata.numel() == 0:
+            return None
+        flat = metadata.detach().cpu().reshape(-1).tolist()
+    elif isinstance(metadata, np.ndarray):
+        if metadata.size == 0:
+            return None
+        flat = metadata.reshape(-1).tolist()
+    else:
+        flat = np.asarray(metadata).reshape(-1).tolist()
+    if len(flat) < 16 or not any(int(v) for v in flat):
+        return None
+    flat = [int(v) for v in flat]
+    # 校验 metadata header, 避免把随机/占位 int32 槽误当分核信息:
+    # [sectionNum, isFd, mBase, s2Base, aicNum, ...], aicNum 0 时按 64 解析。
+    section_num, m_base, s2_base = flat[0], flat[2], flat[3]
+    aic_num = flat[4] if flat[4] > 0 else 64
+    if section_num <= 0 or m_base <= 0 or s2_base <= 0:
+        return None
+    if 16 + section_num * aic_num * 16 > len(flat):
+        return None
+    return flat
 
 
 def _fd_calc_s2_block_range(mi, m_base, s2_base, q_len, kv_len, sched_group):
@@ -1119,7 +1435,11 @@ def _fd_decode_sections(meta_flat, seqused_q, seqused_kv):
     m_base = int(meta_flat[2])
     s2_base = int(meta_flat[3])
     aic_num = int(meta_flat[4])
-    if section_num <= 0 or m_base <= 0 or s2_base <= 0 or aic_num <= 0:
+    # 部分预生成 .pt 只写 sectionNum/mBase/s2Base, aicNum 槽位为 0;
+    # 与 kernel / print_metadata.py 一致按固定 64 个 AIC core 解析。
+    if aic_num <= 0:
+        aic_num = 64
+    if section_num <= 0 or m_base <= 0 or s2_base <= 0:
         raise ValueError(
             f"invalid metadata header: section={section_num}, mBase={m_base}, "
             f"s2Base={s2_base}, aicNum={aic_num}"
@@ -1203,6 +1523,55 @@ def _fd_decode_sections(meta_flat, seqused_q, seqused_kv):
 
 
 def _get_hifp4_fd_section_info(actual_seq_q, actual_seq_kv, kv_layout_u, block_size):
+    """从指定路径的 metadata .pt 解码 FD 分段。
+
+    仿真环境不调用 ``quant_flash_attn_metadata``, 也不依赖调用方传入
+    metadata_t; 直接 ``torch.load`` 由 ``METADATA_PT_PATH`` 指定的文件。
+    """
+    del kv_layout_u, block_size  # 仅用于 cache key 的旧签名参数, 保留兼容
+    seq_q = (
+        [int(x) for x in actual_seq_q]
+        if SEQUSED_Q is None
+        else [int(x) for x in SEQUSED_Q]
+    )
+    seq_kv = (
+        [int(x) for x in actual_seq_kv]
+        if SEQUSED_KV is None
+        else [int(x) for x in SEQUSED_KV]
+    )
+    # 仿真: 从 METADATA_PT_PATH 指定的 .pt 加载;
+    # 上板: 调真实 metadata 算子生成并保存 .pt。
+    if _fd_is_simulation():
+        meta_tensor = _fd_load_metadata_pt(METADATA_PT_PATH)
+    else:
+        try:
+            meta_tensor = _fd_generate_metadata_op(
+                actual_seq_q, actual_seq_kv, kv_layout_u
+            )
+        except Exception as exc:  # pragma: no cover - 环境相关
+            logger.warning("[FD-Section] 上板 metadata 算子失败(%s), 尝试加载 .pt", exc)
+            meta_tensor = _fd_load_metadata_pt(METADATA_PT_PATH)
+    meta_list = _fd_metadata_to_flat(meta_tensor)
+    if meta_list is None:
+        logger.warning(
+            "[FD-Section] metadata .pt 缺失/为空/非法 (%s), "
+            "hifp4 decode golden 回退整段语义",
+            METADATA_PT_PATH,
+        )
+        return None
+    # header[1] = isFd: 0 表示该 metadata 未启用 FD, 不做跨核分段/归并,
+    # 直接走整段 online softmax 语义 (与主算子 FD 关闭时一致)。
+    if int(meta_list[1]) == 0:
+        logger.info(
+            "[FD-Section] metadata .pt isFd=0 (%s), hifp4 decode 使用整段语义",
+            METADATA_PT_PATH,
+        )
+        return None
+
+    try:
+        pt_mtime = _os.path.getmtime(METADATA_PT_PATH) if METADATA_PT_PATH else None
+    except OSError:
+        pt_mtime = None
     key = (
         tuple(int(x) for x in actual_seq_q),
         tuple(int(x) for x in actual_seq_kv),
@@ -1211,80 +1580,15 @@ def _get_hifp4_fd_section_info(actual_seq_q, actual_seq_kv, kv_layout_u, block_s
         int(D),
         int(SPARSE_MODE),
         str(INPUT_LAYOUT),
-        str(kv_layout_u),
-        None if MAX_SEQLEN_Q is None else int(MAX_SEQLEN_Q),
-        None if MAX_SEQLEN_KV is None else int(MAX_SEQLEN_KV),
+        str(METADATA_PT_PATH),
+        pt_mtime,
+        len(meta_list),
+        hash(tuple(meta_list)),
     )
     if key in _FD_SECTION_CACHE:
         return _FD_SECTION_CACHE[key]
     info = None
     try:
-        _fd_load_metadata_backend()
-        if _FD_METACPU_OP is None:
-            raise RuntimeError("metadata backend unavailable")
-        layout_q = str(INPUT_LAYOUT or "TND").upper()
-        if layout_q not in ("TND", "BNSD", "BSND"):
-            layout_q = "TND"
-        layout_kv = str(kv_layout_u or "TND").upper()
-        layout_out = str(INPUT_LAYOUT or "TND").upper()
-        if layout_out not in ("TND", "BNSD", "BSND"):
-            layout_out = "TND"
-        cu_q = (
-            (
-                _fd_derive_cu(actual_seq_q)
-                if CU_SEQLENS_Q is None
-                else [int(x) for x in CU_SEQLENS_Q]
-            )
-            if layout_q == "TND"
-            else None
-        )
-        cu_kv = (
-            (
-                _fd_derive_cu(actual_seq_kv)
-                if CU_SEQLENS_KV is None
-                else [int(x) for x in CU_SEQLENS_KV]
-            )
-            if layout_kv == "TND"
-            else None
-        )
-        seq_q = (
-            [int(x) for x in actual_seq_q]
-            if SEQUSED_Q is None
-            else [int(x) for x in SEQUSED_Q]
-        )
-        seq_kv = (
-            [int(x) for x in actual_seq_kv]
-            if SEQUSED_KV is None
-            else [int(x) for x in SEQUSED_KV]
-        )
-        max_sq = (
-            int(MAX_SEQLEN_Q)
-            if (MAX_SEQLEN_Q is not None and int(MAX_SEQLEN_Q) > 0)
-            else max(int(x) for x in actual_seq_q)
-        )
-        max_skv = (
-            int(MAX_SEQLEN_KV)
-            if (MAX_SEQLEN_KV is not None and int(MAX_SEQLEN_KV) > 0)
-            else max(int(x) for x in actual_seq_kv)
-        )
-        meta_list = _FD_METACPU_OP().npu_quant_flash_attn_metadata(
-            num_heads_q=int(N_q),
-            num_heads_kv=int(N_kv),
-            head_dim=int(D),
-            quant_mode=10,
-            cu_seqlens_q=cu_q,
-            cu_seqlens_kv=cu_kv,
-            seqused_q=seq_q,
-            seqused_kv=seq_kv,
-            batch_size=None,
-            max_seqlen_q=max_sq,
-            max_seqlen_kv=max_skv,
-            mask_mode=int(SPARSE_MODE),
-            layout_q=layout_q,
-            layout_q_descale="N2TGD",
-            layout_kv=layout_kv,
-            layout_out=layout_out,
-        )
         info = _fd_decode_sections(meta_list, seq_q, seq_kv)
         split_num = sum(1 for bn_segs in info[2] for segs in bn_segs if len(segs) > 1)
         logger.info(
@@ -1425,6 +1729,9 @@ def cpu_hifp4_decode_golden(
       block_table:         PA 时必填 (B, max_blocks) int
       kv_layout:           PA_BNBD / PA_BBND / PA_NZ / TND
       block_size:          PA 时必填 (>0)
+      METADATA_PT_PATH:    模块级配置, 指定预生成 metadata .pt 的路径
+                           (torch.load 读取, 含 header + FA 分核区);
+                           缺失/非法时回退整段语义
     返回:
       (out_tnd, lse_nt):
         out_tnd: torch.bfloat16 (T, N_q, D) — T 取 q slot 的 T 维 (NPU
@@ -1455,12 +1762,14 @@ def cpu_hifp4_decode_golden(
         raise ValueError(f"N_q must be divisible by N_kv, got N_q={N_q_}, N_kv={N_kv_}")
     gqa_group = N_q_ // N_kv_
 
+    _profile_reset()
     actual_seq_q = [int(x) for x in actual_seq_q]
     actual_seq_kv = [int(x) for x in actual_seq_kv]
     G_size = int(HIFP4_GROUP_SIZE)
 
     # ----- 1. 数据/scale 逆转换 -> BNSD (S = max 实际长度) -----
     # Q 侧恒为 TND/N2TGD; K/V 侧按 kv_layout 分 PA (block_table gather) / TND
+    _t_conv0 = _time.perf_counter()
     kv_layout_u = str(kv_layout or "TND").upper()
     if kv_layout_u in _PA_LAYOUTS:
         if block_table is None or int(block_size) <= 0:
@@ -1494,6 +1803,10 @@ def cpu_hifp4_decode_golden(
     dq_bnsd = convert_q_scale_n2tgd_to_bnsd(
         dequant_scale_q, actual_seq_q, cu_seqlens=CU_SEQLENS_Q, num_kv_heads=N_kv_
     )
+    if _PROFILE_ENABLED:
+        _PROFILE_STATS["convert_layouts"] = _PROFILE_STATS.get(
+            "convert_layouts", 0.0
+        ) + (_time.perf_counter() - _t_conv0)
 
     B_, N1_, S_q, _ = q_bnsd.shape
     if N1_ != N_q_:
@@ -1618,5 +1931,9 @@ def cpu_hifp4_decode_golden(
         tuple(k_bnsd.shape),
         kv_layout_u,
         tuple(out_tnd.shape),
+    )
+    _profile_dump(
+        "B=%d N_q=%d N_kv=%d sq=%s skv=%s D=%d"
+        % (B_, N_q_, N_kv_, actual_seq_q, actual_seq_kv, int(D))
     )
     return out_tnd, lse_nt

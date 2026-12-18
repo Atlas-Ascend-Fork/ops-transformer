@@ -20,6 +20,7 @@
 #include "../../../common/op_kernel/arch92/vf/vf_mul_sel_softmaxflashv2_cast_nz_dn_hif4.h"
 #include "../../../common/op_kernel/arch92/vf/vf_flashupdate_hif4.h"
 #include "quant_flash_attn_common_def_arch92.h"
+#include "../../../common/op_kernel/init_output.h"
 #include "../../../common/op_kernel/vector_common.h"
 #include "memory_copy_arch92_quant_flash_attn.h"
 
@@ -56,8 +57,6 @@ public:
     static constexpr bool SUPPORT_SOFTMAX_LSE = true;
     float LN2 = static_cast<float>(0.6931471806f);
     float INV_LN2 = static_cast<float>(1.4426950409F);
-
-    static constexpr uint32_t initOutputEventId = 0U; // attenOut和lse，刷无效行会用到剩余ub，需要加同步
 
     static constexpr ActualSeqLensMode Q_MODE = GetQActSeqMode<layout>();
 
@@ -236,12 +235,11 @@ public:
     __aicore__ inline void ClearOutput()
     {
         if (IsInitAttentionOutGm()) {
-            SetFlag<AscendC::HardEvent::MTE3_V>(initOutputEventId); // 释放剩余ub
             InitOutputSingleCore();
             if (constInfo.isSoftmaxLseEnable) {
+                SyncAll();
                 InitLseOutputSingleCore();
             }
-            WaitFlag<AscendC::HardEvent::MTE3_V>(initOutputEventId);
             SyncAll();
         }
     }
@@ -259,20 +257,21 @@ public:
             tSize = qActSeqLensParser->GetTSize();
         }
         int64_t totalOutputSize = tSize * constInfo.realN2Size * constInfo.realGSize * constInfo.dSizeV;
-        int64_t singleCoreSize = (totalOutputSize + constInfo.coreNum - 1) / constInfo.coreNum;
-        int64_t tailSize = totalOutputSize - constInfo.aivIdx * singleCoreSize;
-        int64_t singleInitOutputSize = tailSize < singleCoreSize ? tailSize : singleCoreSize;
-
-        if (singleInitOutputSize > 0) {
-            WaitFlag<AscendC::HardEvent::MTE3_V>(initOutputEventId);
-            if constexpr (IsSameType<OUT_T, int8_t>::value) {
-                GlobalTensor<half> attentionOutTmpGm;
-                attentionOutTmpGm.SetGlobalBuffer(reinterpret_cast<__gm__ half*>(attentionOutGm.GetPhyAddr(0)));
-                matmul::InitOutput<half>(attentionOutTmpGm[constInfo.aivIdx * singleCoreSize], singleInitOutputSize, 0);
-            } else {
-                matmul::InitOutput<OUT_T>(attentionOutGm[constInfo.aivIdx * singleCoreSize], singleInitOutputSize, 0);
-            }
-            SetFlag<AscendC::HardEvent::MTE3_V>(initOutputEventId);
+        // 静态Tensor无TPipe: matmul::InitOutput 内部 PopStackBuffer 会解引用空 TPipe 导致 scalar 越界,
+        // 改用显式 UB 临时区的 AttentionCommon::InitOutput(与 hifp4_nd/mxfp8_nd 一致)。
+        static constexpr uint32_t ATTEN_OUT_POP_BUF_START_ADDR = 0; // mm1Res 区, Init 阶段 cube 尚未写入
+        if constexpr (IsSameType<OUT_T, int8_t>::value) {
+            static constexpr uint32_t ATTEN_OUT_POP_BUF_ELE_SIZE = BUFFER_SIZE_BYTE_32K / sizeof(half);
+            GlobalTensor<half> attentionOutTmpGm;
+            attentionOutTmpGm.SetGlobalBuffer(reinterpret_cast<__gm__ half*>(attentionOutGm.GetPhyAddr(0)));
+            AttentionCommon::InitOutput<half, EVENT_ID0, ATTEN_OUT_POP_BUF_START_ADDR, ATTEN_OUT_POP_BUF_ELE_SIZE,
+                                        true>(attentionOutTmpGm, totalOutputSize, constInfo.coreNum,
+                                              static_cast<half>(0));
+        } else {
+            static constexpr uint32_t ATTEN_OUT_POP_BUF_ELE_SIZE = BUFFER_SIZE_BYTE_32K / sizeof(OUT_T);
+            AttentionCommon::InitOutput<OUT_T, EVENT_ID0, ATTEN_OUT_POP_BUF_START_ADDR, ATTEN_OUT_POP_BUF_ELE_SIZE,
+                                        true>(attentionOutGm, totalOutputSize, constInfo.coreNum,
+                                              static_cast<OUT_T>(0));
         }
     }
 
@@ -283,17 +282,13 @@ public:
                       layout == LayOutTypeEnum::LAYOUT_NTD_TND) {
             tSize = qActSeqLensParser->GetTSize();
         }
-        int64_t totalOutputSize = tSize * constInfo.realN2Size * constInfo.realGSize;
-        int64_t singleCoreSize = (totalOutputSize + constInfo.coreNum - 1) / constInfo.coreNum;
-        int64_t tailSize = totalOutputSize - constInfo.aivIdx * singleCoreSize;
-        int64_t singleInitOutputSize = tailSize < singleCoreSize ? tailSize : singleCoreSize;
-
-        if (singleInitOutputSize > 0) {
-            WaitFlag<AscendC::HardEvent::MTE3_V>(initOutputEventId);
-            matmul::InitOutput<float>(softmaxLseGm[constInfo.aivIdx * singleCoreSize], singleInitOutputSize,
-                                      3e+99); // 3e+99: set the value of invalid batch to inf
-            SetFlag<AscendC::HardEvent::MTE3_V>(initOutputEventId);
-        }
+        int64_t totalLseSize = tSize * constInfo.realN2Size * constInfo.realGSize;
+        // 与 InitOutputSingleCore 的临时区错开(前者用 [0,32K))，避免两次清零的 UB 互相覆盖；并用独立同步 ID。
+        static constexpr uint32_t LSE_POP_BUF_START_ADDR = BUFFER_SIZE_BYTE_32K;
+        static constexpr uint32_t LSE_POP_BUF_ELE_SIZE = BUFFER_SIZE_BYTE_32K / sizeof(float);
+        AttentionCommon::InitOutput<float, EVENT_ID1, LSE_POP_BUF_START_ADDR, LSE_POP_BUF_ELE_SIZE, true>(
+            softmaxLseGm, totalLseSize, constInfo.coreNum,
+            3e+99); // 3e+99: set the value of invalid batch to inf
     }
 
     // // =================================Private Functions=================================

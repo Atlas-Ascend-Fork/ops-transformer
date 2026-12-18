@@ -270,7 +270,7 @@ public:
             constInfo.blockSize = qfaPageAttentionParams.blockSize;
             constInfo.paLayoutType = qfaPageAttentionParams.paLayoutType;
         }
-        constInfo.isSoftmaxLseEnable = false;
+        constInfo.isSoftmaxLseEnable = qfaBaseParams.isSoftMaxLseEnable;
 
         constInfo.dBasicBlock = Align64Func((uint16_t)constInfo.dSizeV);
     }

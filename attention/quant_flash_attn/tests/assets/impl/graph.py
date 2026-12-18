@@ -14,6 +14,7 @@ import logging
 import os
 import sys
 
+import numpy
 import torch
 
 # 复用 quant_flash_attn_golden / quant_flash_attn_fp8_golden 的 layout 转换 / e8m0 打包 / prepare_npu_inputs / 全局变量
@@ -119,56 +120,10 @@ class QuantFlashAttnAclGraph(torch.nn.Module):
         **kwargs,
     ):
         super().__init__()
-        self.win_left, self.win_right = win_left, win_right
-        # TTK 已在 graph_runner 里 set_device(实际执行卡); 这里必须以输入 q 的设备为准,
-        # 不能用缺省 0 覆盖, 否则 1 卡 worker 的 .npu() 会变成跨卡拷贝并报 507001。
-        device_index = (
-            int(q.device.index)
-            if isinstance(q, torch.Tensor) and q.device.index is not None
-            else 0
-        )
-        if quant_mode is not None and int(quant_mode) == 12:
-            # INT8 inputs already have their final layout for graph capture.
-            import torch_npu
-
-            torch_npu.npu.set_device(device_index)
-            values = locals()
-            for name in (
-                "q",
-                "k",
-                "v",
-                "q_descale",
-                "k_descale",
-                "v_descale",
-                "quant_mode",
-                "block_table",
-                "p_scale",
-                "cu_seqlens_q",
-                "cu_seqlens_kv",
-                "seqused_q",
-                "seqused_kv",
-                "sinks",
-                "attn_mask",
-                "metadata",
-                "v_tail",
-                "block_table_tail",
-                "seqused_v_tail",
-                "softmax_scale",
-                "mask_mode",
-                "layout_q",
-                "layout_q_descale",
-                "layout_kv",
-                "layout_out",
-                "max_seqlen_q",
-                "max_seqlen_kv",
-                "return_softmax_lse",
-            ):
-                setattr(self, name, values[name])
-            return
         torch_npu_mod, mxfp8_golden_mod, fp8_golden_mod, hif8_golden_mod = (
             _load_npu_modules()
         )
-        torch_npu_mod.npu.set_device(device_index)
+        torch_npu_mod.npu.set_device(int(kwargs.get("device_id", 0)))
 
         # ---- 0. 从 op-schema 入参推导配置 (graph 路径拿不到额外 attr) ----
         dequant_scale_q = q_descale
@@ -224,18 +179,11 @@ class QuantFlashAttnAclGraph(torch.nn.Module):
         input_layout = kwargs.get("input_layout") or layout_q
         is_contiguous = bool(kwargs.get("is_contiguous", True))
         graph_path = kwargs.get("graph_path", 0)
-        device_id = device_index
+        device_id = kwargs.get("device_id", 0)
         enable_lse = return_softmax_lse
         batch_size = kwargs.get("batch_size")
         quant_mode = int(quant_mode) if quant_mode is not None else 1
-        if quant_mode == 10:
-            # HiFP4 (prefill BNSD / decode N2TGD+PA) 仅接入 eager 路径;
-            # graph 模式走 mxfp8 的 prepare_npu_inputs 会按 e8m0/fp8 语义处理
-            # hifloat4/fp32-scale slot, 产生难排查的 dtype/布局错误 — fail-fast。
-            raise NotImplementedError(
-                "[GRAPH] HiFP4 (quant_mode=10) 暂不支持 aclgraph 模式 "
-                "(prefill/decode 均未接入); eager 路径完整支持, graph_path 请置 0"
-            )
+        is_hifp4 = quant_mode == 10
         if enable_pa:
             if layout_kv == "PA_NZ":
                 bs_idx = 3
@@ -253,18 +201,23 @@ class QuantFlashAttnAclGraph(torch.nn.Module):
         # q, k, v 是 torch.float8_e4m3fn, final layout (TND / PA paged)
         # dequant_scale_q/k/v 是 torch.float8_e8m0fnu, final layout (TND / PA paged)
         # p_scale 是 torch.float32, block_table 是 torch.int32
-        # p_scale 是可选参数 (op schema: Tensor? p_scale=None; kernel/tiling 缺省按 1.0)。
-        # 统一契约: None / 空 Tensor = absent, 原样向 prepare 与算子透传;
-        # 各层按 Optional 自行处理, 不构造 1.0 占位。算子收到 None 时内部默认 1.0。
-        if isinstance(p_scale, torch.Tensor) and p_scale.numel() == 0:
-            p_scale = None
+        p_scale_val = (
+            float(p_scale.item())
+            if isinstance(p_scale, torch.Tensor)
+            else float(p_scale)
+        )
 
         # cu_seqlens/seqused 真实值由 inputs.py 写入 _t tensor slot (8-11)；
         # 这里从 tensor 读回 list（从 tensor slot 读回）。
-        # _t 端可能是 NPU tensor，.cpu().tolist() 读回；空 tensor (numel==0) → None。
+        # _t 端可能是 NPU tensor 或 numpy.ndarray (ttk inputs_from_numpy)，
+        # 统一转 torch 后读回；空 (numel==0) → default。
         def _tolist_t(t, default=None):
             if t is None:
                 return default
+            if isinstance(t, (list, tuple)):
+                return list(t) if len(t) > 0 else default
+            if isinstance(t, numpy.ndarray):
+                t = torch.from_numpy(numpy.ascontiguousarray(t))
             return t.detach().cpu().tolist() if t.numel() > 0 else default
 
         cu_seqlens_q_list = _tolist_t(cu_seqlens_q_t, [0])
@@ -308,6 +261,7 @@ class QuantFlashAttnAclGraph(torch.nn.Module):
                 "SPARSE_MODE": mask_mode,
                 "ATTN_MASK_SHAPE": attn_mask_shape or (2048, 2048),
                 "Q_SCALE_LAYOUT": q_scale_layout,
+                "P_SCALE": p_scale_val,
                 "ENABLE_LSE": enable_lse,
                 "FP8_DTYPE": torch.float8_e4m3fn,
                 "QUANT_MODE": quant_mode,
@@ -343,10 +297,14 @@ class QuantFlashAttnAclGraph(torch.nn.Module):
         p_scale_cpu = p_scale
         block_table_cpu = block_table
 
-        _descale_fmt = "e8m0" if quant_mode not in (0, 6) else "fp32"
+        _descale_fmt = (
+            "hifp4-fp32"
+            if quant_mode == 10
+            else ("e8m0" if quant_mode not in (0, 6) else "fp32")
+        )
 
         logger.info(
-            "[GRAPH] pass through fp8+%s (q=%s, k=%s, v=%s, dq=%s, dk=%s, dv=%s, enable_pa=%s)",
+            "[GRAPH] 透传 fp8+%s (q=%s, k=%s, v=%s, dq=%s, dk=%s, dv=%s, enable_pa=%s)",
             _descale_fmt,
             tuple(q_fp8.shape),
             tuple(k_fp8.shape),
@@ -358,7 +316,56 @@ class QuantFlashAttnAclGraph(torch.nn.Module):
         )
 
         # ---- 4. prepare_npu_inputs (按 quant_mode 派发) ----
-        if quant_mode == 6:
+        if is_hifp4:
+            # HiFP4 prefill/decode: 入参已经是 final layout 的设备张量
+            # (hifloat4 packed uint8 + fp32 三段 scale + PA/TND cache),
+            # 直接透传, 不做 mxfp8 的 e8m0/fp8 预处理/重排。
+            def _nonempty(t):
+                if isinstance(t, torch.Tensor):
+                    return t if t.numel() > 0 else None
+                return t
+
+            hifp4_pscale = (
+                p_scale
+                if isinstance(p_scale, torch.Tensor)
+                else torch.tensor([p_scale], dtype=torch.float32, device=q.device)
+            )
+            inputs = dict(
+                q=q,
+                k=k,
+                v=v,
+                mask=_nonempty(attn_mask_t),
+                dequant_scale_q=dequant_scale_q,
+                dequant_scale_k=dequant_scale_k,
+                dequant_scale_v=dequant_scale_v,
+                p_scale=hifp4_pscale,
+                block_table=_nonempty(block_table),
+                q_n=N_q,
+                kv_n=N_kv,
+                softmax_scale=softmax_scale,
+                layout_q=layout_q,
+                layout_q_descale=layout_q_descale,
+                layout_kv=layout_kv,
+                layout_out=layout_out,
+                block_size=block_size,
+                sparse_mode=mask_mode,
+                max_seqlen_q=max_seqlen_q,
+                max_seqlen_kv=max_seqlen_kv,
+            )
+            logger.info(
+                "[GRAPH] HiFP4 pass-through: q=%s, k=%s, v=%s, "
+                "layout_q=%s, layout_q_descale=%s, layout_kv=%s, "
+                "block_size=%s, mask_mode=%s",
+                tuple(q.shape),
+                tuple(k.shape),
+                tuple(v.shape),
+                layout_q,
+                layout_q_descale,
+                layout_kv,
+                block_size,
+                mask_mode,
+            )
+        elif quant_mode == 6:
             inputs = fp8_golden_mod.prepare_npu_inputs_gqa_fp8(
                 q_fp8,
                 k_fp8,
@@ -434,7 +441,7 @@ class QuantFlashAttnAclGraph(torch.nn.Module):
                 return t if t.numel() > 0 else None
             if lst is None:
                 return None
-            return torch.tensor(list(lst), dtype=torch.int32, device=q.device)
+            return torch.tensor(list(lst), dtype=torch.int32).npu()
 
         cu_seqlens_q_t = _as_npu(cu_seqlens_q_t, cu_seqlens_q_list)
         cu_seqlens_kv_t = _as_npu(cu_seqlens_kv_t, cu_seqlens_kv_list)
@@ -477,16 +484,11 @@ class QuantFlashAttnAclGraph(torch.nn.Module):
         self.v_descale = inputs["dequant_scale_v"]
         self.quant_mode = int(quant_mode)
         self.block_table = inputs["block_table"]
-        # p_scale 由 prepare 按 Optional 返回: None 或 NPU tensor, 直接透传给算子。
         self.p_scale = inputs["p_scale"]
         self.cu_seqlens_q = cu_seqlens_q_t if is_varlen_q else None
         self.cu_seqlens_kv = cu_seqlens_kv_t if is_tnd_kv else None
         self.seqused_q = seqused_q_t
         self.seqused_kv = seqused_kv_t
-        # sink 是可选输入, 空 slot (SinkNone) 归一化为 None
-        self.sinks = (
-            sinks if isinstance(sinks, torch.Tensor) and sinks.numel() > 0 else None
-        )
         self.attn_mask = inputs["mask"]
         self.softmax_scale = inputs["softmax_scale"]
         self.mask_mode = int(inputs["sparse_mode"])
@@ -517,7 +519,7 @@ class QuantFlashAttnAclGraph(torch.nn.Module):
         与 SparseFlashMlaAclGraph.forward() 模式一致.
         传参方式严格对齐 golden_mod._call_npu_fa_op 的 main_kwargs (line 1241-1265):
           - q_descale/k_descale/v_descale (不是 dequant_scale_*)
-          - sinks 按 __init__ 保存的可选输入透传 (SinkNone 时为 None)
+          - 不传 sinks/win_left/win_right (用 schema 默认, 与 golden 一致)
           - return_softmax_lse 由 _get_npu_fa_kwargs 机制对应 (此处直接传 enable_lse)
         """
         atten_out, lse_out = torch.ops.cann_ops_transformer.quant_flash_attn(
@@ -534,7 +536,6 @@ class QuantFlashAttnAclGraph(torch.nn.Module):
             cu_seqlens_kv=self.cu_seqlens_kv,
             seqused_q=self.seqused_q,
             seqused_kv=self.seqused_kv,
-            sinks=self.sinks,
             attn_mask=self.attn_mask,
             metadata=self.metadata,
             v_tail=self.v_tail,
@@ -542,8 +543,6 @@ class QuantFlashAttnAclGraph(torch.nn.Module):
             seqused_v_tail=self.seqused_v_tail,
             softmax_scale=self.softmax_scale,
             mask_mode=self.mask_mode,
-            win_left=self.win_left,
-            win_right=self.win_right,
             layout_q=self.layout_q,
             layout_q_descale=self.layout_q_descale,
             layout_kv=self.layout_kv,
