@@ -16,7 +16,6 @@
 #include "aclnn_generic_block_sparse_attention_grad.h"
 #include "../qsag_validation.h"
 #include "../../op_kernel/arch92/gsag_metadata_layout.h"
-#include "../../../generic_block_sparse_attention_grad_metadata/op_kernel/arch92/gsag_metadata_soc.h"
 #include "generic_block_sparse_attention_grad.h"
 #include "aclnn_kernels/contiguous.h"
 #include "aclnn_kernels/common/op_error_check.h"
@@ -53,7 +52,8 @@ struct LayoutDims {
 
 bool IsArch92Platform()
 {
-    return gsag::arch92::IsArch92Soc(op::GetCurrentPlatformInfo().GetSocLongVersion().c_str());
+    const auto arch = op::GetCurrentPlatformInfo().GetCurNpuArch();
+    return arch == NpuArch::DAV_9201 || arch == NpuArch::DAV_9202;
 }
 
 aclnnStatus CheckRequiredTensor(const aclTensor* t, const char* name)
