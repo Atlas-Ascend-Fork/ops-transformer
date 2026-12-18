@@ -501,9 +501,13 @@ def _check_mega(a, c, before, result, module):
             ),
         )
     assert torch.isfinite(result[0]).all(), "out produced NaN/Inf"
+    implementation = module._implementation_for_device(a["hidden_states"])
+    if c.get("low_rank_gate"):
+        expected = "uniform_s6_n64" if c["N"] == 64 else "variable_length_low_rank_gate"
+        assert implementation._last_backend == expected
+        return
     tp = 96 // c["N"]
     sequence = lengths[0]
-    implementation = module._implementation_for_device(a["hidden_states"])
     optimized = (
         fixtures.selected_architecture() == "arch35"
         and (c["cores"] or _available_core_quota())
@@ -1101,8 +1105,26 @@ def _rank4_negative_format(args, kind, details=None):
 fixtures.mutate = _rank4_negative_format
 
 
+def _csv_names(config):
+    # 保留原有 CSV 的 19 个槽位，仅新投影用例追加低秩权重。
+    if config.get("low_rank_gate"):
+        return fixtures.CSV_INPUTS
+    return (*fixtures.NAMES, "cu_seqlens")
+
+
+def _declared_inputs(tensors, config):
+    """TTK 可能按重载签名为旧清单补齐末尾的可选槽，只允许补入 None。"""
+    count = len(_csv_names(config))
+    if len(tensors) == len(fixtures.CSV_INPUTS) and count < len(tensors):
+        if any(value is not None for value in tensors[count:]):
+            raise ValueError("Unexpected projection inputs for a 19-slot case")
+        return tensors[:count]
+    return tensors
+
+
 def _csv_arguments(tensors, config):
-    args = dict(zip((*fixtures.NAMES, "cu_seqlens"), tensors, strict=True))
+    tensors = _declared_inputs(tensors, config)
+    args = dict(zip(_csv_names(config), tensors, strict=True))
     # The CSV stores non-finite floats as JSON strings. Keep explicit None
     # and other invalid argument types intact for the dispatcher.
     for name in ("scale", "lower_bound", "rms_norm_eps"):
@@ -1116,18 +1138,17 @@ def _csv_arguments(tensors, config):
 def _customize_csv_inputs(*tensors, case_config, input_ranges=None, **_):
     """Populate framework-allocated views with the original seed and PA data."""
     config = _case_configuration(None, case_config)
+    tensors = _declared_inputs(tensors, config)
     if config["expected"] == "REJECT_ATOMIC":
         config["_empty_slots"] = [
             name
-            for name, value in zip(
-                (*fixtures.NAMES, "cu_seqlens"), tensors, strict=True
-            )
+            for name, value in zip(_csv_names(config), tensors, strict=True)
             if value is None
         ]
     fixtures.apply_input_ranges(config, input_ranges)
     expected, _, _ = fixtures.make(config)
-    for name, target in zip((*fixtures.NAMES, "cu_seqlens"), tensors, strict=True):
-        source = expected[name]
+    for name, target in zip(_csv_names(config), tensors, strict=True):
+        source = expected.get(name)
         if target is None:
             if source is not None and config["expected"] != "REJECT_ATOMIC":
                 raise ValueError(f"Unexpected None for {name}")
@@ -1176,6 +1197,8 @@ def verify_csv(
     A_log: torch.Tensor,
     dt_bias: torch.Tensor,
     cu_seqlens: torch.Tensor | None = None,
+    output_gate_a_projection_weight: torch.Tensor | None = None,
+    output_gate_b_projection_weight: torch.Tensor | None = None,
     *,
     case_config: str,
 ):
@@ -1204,9 +1227,12 @@ def verify_csv(
         cu_seqlens,
     )
     _assert_environment(True)
+    if config.get("low_rank_gate"):
+        tensors += (output_gate_a_projection_weight, output_gate_b_projection_weight)
     device = _csv_arguments(tensors, config)
-    for index in fixtures.WEIGHTS:
-        key = fixtures.NAMES[index]
+    for key in [*(fixtures.NAMES[i] for i in fixtures.WEIGHTS), *fixtures.GATE_FACTORS]:
+        if device.get(key) is None:
+            continue
         if torch_npu.get_npu_format(device[key]) != 29:
             raise ValueError(
                 f"{key}: expected FRACTAL_NZ from the CSV tensor_formats declaration"
@@ -1261,8 +1287,9 @@ def verify_csv_peer(*tensors, case_config):
 
 def _run_csv(*tensors, case_config):
     # Dispatcher elides trailing arguments equal to their default.
-    tensors = (*tensors, *((None,) * (len(fixtures.NAMES) + 1 - len(tensors))))
     config = _case_configuration(None, case_config)
+    tensors = _declared_inputs(tensors, config)
+    tensors = (*tensors, *((None,) * (len(_csv_names(config)) - len(tensors))))
     if config["expected"] == "PASS_NUMERIC":
         return verify_csv(*tensors, case_config=case_config)
     device = _csv_arguments(tensors, config)
@@ -1322,9 +1349,7 @@ def register_ttk_api():
 
     operator = fixtures.load_operator()
     library = torch.library.Library("cann_ops_transformer", "FRAGMENT")
-    fields = ", ".join(
-        f"Tensor? {name}=None" for name in (*fixtures.NAMES, "cu_seqlens")
-    )
+    fields = ", ".join(f"Tensor? {name}=None" for name in fixtures.CSV_INPUTS)
     library.define(f"mega_recurrent_kda.ttk({fields}, *, str case_config) -> Any")
     library.impl("mega_recurrent_kda.ttk", _run_csv, "PrivateUse1")
     _TTK_LIBRARY = library
@@ -1337,7 +1362,7 @@ class MegaRecurrentKdaThirdParty:
     """Let TTK sync the spec together with the reference implementation."""
 
     def __call__(self, *, case_config, **inputs):
-        ordered = tuple(inputs[name] for name in (*fixtures.NAMES, "cu_seqlens"))
+        ordered = tuple(inputs[name] for name in _csv_names(json.loads(case_config)))
         return verify_csv_peer(*ordered, case_config=case_config)
 
 

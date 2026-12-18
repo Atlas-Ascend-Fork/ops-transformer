@@ -1,10 +1,10 @@
 # Mega TTK suites
 
-All suites use `torch.ops.cann_ops_transformer.mega_recurrent_kda`, the same 19 tensor slots and the same stock TTK e2e command. The plugin uses a test-only overload to carry case metadata and explicit None inputs. It calls the installed default operator and checks the expected result.
+All suites use `torch.ops.cann_ops_transformer.mega_recurrent_kda` and the same stock TTK e2e command. The plugin uses a test-only overload to carry case metadata and explicit None inputs. It calls the installed default operator and checks the expected result.
 
 [简体中文](README.md)
 
-TTK uses the CSV catalogues for each architecture. The default [arch35](cases/arch35/) catalogue contains 1,296 distinct Mega cases.
+TTK uses the CSV catalogues for each architecture. The default [arch35](cases/arch35/) catalogue contains 832 distinct Mega cases.
 
 | Suite | Cases |
 |---|---:|
@@ -12,9 +12,11 @@ TTK uses the CSV catalogues for each architecture. The default [arch35](cases/ar
 | Redline | 7 |
 | Generalization | 398 |
 | STC | 43 |
-| Performance shapes | 102 |
+| Performance shapes | 202 |
 
-The cases cover BSH and TH, S4/S8 and variable-length routing, paged storage and strides, invalid-input atomicity and graph capture. Performance shapes use BSH for TP4, TP8 and TP16 and model batches 1 through 16 and 32. All five CSVs on each architecture use `cores=0`, which selects the largest AIC/AIV quota available on the current stream. The C64 prefix in historical IDs does not set the quota. arch35 selects the fixed-length schedule when the shape and quota support it.
+The cases cover BSH and TH, S4/S8 and variable-length routing, paged storage and strides, invalid-input atomicity and graph capture. H7168 performance shapes use BSH for TP4, TP8 and TP16 and model batches 1 through 16 and 32. All five CSVs on each architecture use `cores=0`, which selects the largest AIC/AIV quota available on the current stream. The C64 prefix in historical IDs does not set the quota. arch35 selects the fixed-length schedule when the shape and quota support it.
+
+H4096 uses TH, S6 and low-rank Gate with model batches 1 through 50 for both N64 (TP1) and N16 (TP4). The actual batch equals model batch × TP, and the token count equals actual batch × 6. These rows append two Gate weights to the original 19 tensor slots.
 
 Each row uses standard TTK tensor declarations for view shape, dtype, input range, backing
 storage shape and view stride. The plugin supplies the declared `input_dtypes` through TTK’s describe hook.
@@ -27,7 +29,7 @@ The `tensor_formats` column declares ND or FRACTAL_NZ. TTK casts the declared we
 
 ### arch92 catalogue
 
-Enter `tests/assets/cases/arch92` to select the [arch92](cases/arch92/) Mega-only cases. The catalogue includes 7 redline, 182 interception, 45 STC, 398 generalization and 102 performance shapes. arch92 uses one AIV per AIC, uses the current stream quota to choose the launch size, and routes S4 and S8 through the general path.
+Enter `tests/assets/cases/arch92` to select the [arch92](cases/arch92/) Mega-only cases. The catalogue includes 7 redline, 182 interception, 45 STC, 398 generalization and 102 performance shapes. arch92 uses one AIV per AIC, selects the launch size using the current stream quota, and schedules uniform S4/S8 inputs according to shape, convolution weight layout and core quota.
 
 With CANN loaded and TTK installed, build from the repository root. The commands use the default vendor `custom` and default installation path. For arch92 replace `ascend950` with `ascend960dt` or `ascend960pr` to match the hardware. For an isolated installation, source `vendors/custom_transformer/bin/set_env.bash` under its installation path.
 

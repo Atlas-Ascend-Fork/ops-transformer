@@ -6,621 +6,604 @@
 # INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 # See LICENSE in the root of the software repository for the full text of the License.
 
-"""Mega KDA 公开入口，负责校验并分发到三个 TP 实现。"""
+"""Mega KDA 的 Host 调度选型、编译、下发与 Native 导出。"""
 
 from __future__ import annotations
-import ctypes
-import functools
+
 import math
-import sys
-import threading
-from types import ModuleType
+
+import cannbotdsl
 import torch
-
-if __package__:
-    from . import _kda_platform as _platform
-    from . import mega_recurrent_kda_arch92 as _variant
-    from ._mega_kda_common import _compile_sequence
-else:
-    import _kda_platform as _platform
-    import mega_recurrent_kda_arch92 as _variant
-    from _mega_kda_common import _compile_sequence
-
-from cannbotdsl.aot import export
+from cannbotdsl import dtypes, TensorSpec
+from cannbotdsl.aot import compile_cache, export
 
 if __package__:
     from .mega_recurrent_kda_common import (
+        architecture,
+        BATCH_TILE,
+        BETA_TILE,
+        conv_strides,
+        conv_view,
+        D,
         HIDDEN_SIZE,
-        CONV_KERNEL,
+        INPUT_PROJECTION_K_PANEL,
+        physical_span,
+        PROJECTION_ROW_GROUP,
+        S8_SEQUENCE_LENGTH,
+        TILE,
+        TP16_HEADS,
         TP4_HEADS,
         TP8_HEADS,
-        TP16_HEADS,
+        _INPUT_PANEL_BLOCK_SCHEDULE,
+        _TILED_SCHEDULES,
     )
+    from .mega_recurrent_kda_kernel import FusedSequence, MAX_PACKED_SEQUENCE
+    from .mega_recurrent_kda_kernel_s8 import (
+        _BETA_GRID_TILES,
+        _BETA_GRID_VARIANT,
+        _S8_HEADS,
+    )
+    from .mega_recurrent_kda_validation import InputValidation, KDAExecutionGuard
 else:
     from mega_recurrent_kda_common import (
+        architecture,
+        BATCH_TILE,
+        BETA_TILE,
+        conv_strides,
+        conv_view,
+        D,
         HIDDEN_SIZE,
-        CONV_KERNEL,
+        INPUT_PROJECTION_K_PANEL,
+        physical_span,
+        PROJECTION_ROW_GROUP,
+        S8_SEQUENCE_LENGTH,
+        TILE,
+        TP16_HEADS,
         TP4_HEADS,
         TP8_HEADS,
-        TP16_HEADS,
+        _INPUT_PANEL_BLOCK_SCHEDULE,
+        _TILED_SCHEDULES,
+    )
+    from mega_recurrent_kda_kernel import FusedSequence, MAX_PACKED_SEQUENCE
+    from mega_recurrent_kda_kernel_s8 import (
+        _BETA_GRID_TILES,
+        _BETA_GRID_VARIANT,
+        _S8_HEADS,
+    )
+    from mega_recurrent_kda_validation import InputValidation, KDAExecutionGuard
+
+
+SUPPORTED_HEAD_COUNTS = (TP16_HEADS, TP8_HEADS, TP4_HEADS)
+_INPUT_PANEL_SCHEDULE = "sequence_group_conv"
+_INPUT_K_PANEL = INPUT_PROJECTION_K_PANEL
+_INPUT_K_PANEL_256 = 2 * TILE
+_SHORT_SEQUENCE = S8_SEQUENCE_LENGTH // 2
+_PANEL_LENGTHS = (_SHORT_SEQUENCE, S8_SEQUENCE_LENGTH, MAX_PACKED_SEQUENCE)
+
+# Direct QKV does not use the raw workspace. Give the two promoted group
+# widths separate scalar contracts so the Native exporter can keep both.
+_GROUP_RAW_SLOT = {2: (dtypes.int32, 0), 4: (dtypes.float32, 0.0)}
+_FA_WORKSPACE_PLACEHOLDERS = {
+    **{
+        name: (s.fa_slot, 0.0 if s.fa_slot == dtypes.float32 else 0)
+        for name, s in _TILED_SCHEDULES.items()
+    },
+    _BETA_GRID_VARIANT: (dtypes.int64, 0),
+}
+_SMALL_DECODE_TILES = (BATCH_TILE, BATCH_TILE * 2, BATCH_TILE * 4, TILE)
+_SEQUENCE_GRID_TILES = (*_SMALL_DECODE_TILES[:-1], None)
+_AIC64_CORE_COUNT = 64
+
+
+def _projection_slots(variant, panel_k, qkv_conv):
+    # Keep distinct Native contracts via the unused Fa and direct output slots.
+    if panel_k > TILE:
+        if variant == _INPUT_PANEL_BLOCK_SCHEDULE:
+            if panel_k == _INPUT_K_PANEL_256:
+                if qkv_conv:
+                    return (dtypes.int64, 0), dtypes.int64
+                return (dtypes.float32, 0.0), dtypes.float32
+            return (dtypes.float32, 0.0), dtypes.int64
+        if variant == _INPUT_PANEL_SCHEDULE:
+            return (dtypes.float32, 0.0), dtypes.float32
+        if variant == _BETA_GRID_VARIANT:
+            return _FA_WORKSPACE_PLACEHOLDERS[variant], dtypes.float32
+    output = (
+        _TILED_SCHEDULES[variant].output_slot
+        if variant in _TILED_SCHEDULES
+        else dtypes.int64
+    )
+    return _FA_WORKSPACE_PLACEHOLDERS[variant], output
+
+
+def specification(
+    heads,
+    stride,
+    cu_dtype,
+    qkv_conv=False,
+    row_tile=None,
+    variant=_INPUT_PANEL_BLOCK_SCHEDULE,
+    public_wave=False,
+    wave_tiles=1,
+    packed_conv=False,
+    panel_k=TILE,
+):
+    # Small S8 inputs use one static row tile for all projections.
+    balanced = variant == _BETA_GRID_VARIANT
+    if balanced:
+        t = r = row_tile
+        b = row_tile // S8_SEQUENCE_LENGTH
+    elif public_wave:
+        # The overlapped producer/consumer requires at least two padded row tiles.
+        # These bounds also give its Native export a distinct call contract.
+        t = cannbotdsl.Dim("tokens", min=TILE + 1)
+        r = cannbotdsl.Dim("rows", min=2 * TILE, multiple_of=TILE)
+        b = cannbotdsl.Dim("batch", min=1)
+    else:
+        t = cannbotdsl.Dim("tokens", min=1)
+        r = (
+            row_tile
+            if row_tile is not None
+            else cannbotdsl.Dim("rows", min=TILE, multiple_of=TILE)
+        )
+        b = cannbotdsl.Dim("batch", min=1)
+    bf, fp = dtypes.bfloat16, dtypes.float32
+
+    def nd(shape, dtype=bf):
+        return TensorSpec(shape, dtype)
+
+    def nz(shape):
+        return TensorSpec(shape, bf, storage_format="nz")
+
+    def span(name, dtype=bf):
+        return nd((cannbotdsl.Dim(name, min=1),), dtype)
+
+    p = heads * D
+    bw = ((heads + BETA_TILE - 1) // BETA_TILE) * BETA_TILE
+    fa_slot, direct_slot = _projection_slots(variant, panel_k, qkv_conv)
+    fa_fp_spec = fa_slot[0]
+    input_flat = stride == conv_strides(heads)[0]
+    if input_flat:
+        flat_wc_spec = nd((4, 3 * p))
+    else:
+        flat_wc_spec = dtypes.int32 if balanced else dtypes.int64
+    output_slot = direct_slot
+    return (
+        nd((t, HIDDEN_SIZE)),
+        nd((t, HIDDEN_SIZE)),
+        nd((r, HIDDEN_SIZE)),
+        nz((3 * p, HIDDEN_SIZE)),
+        nz((D, HIDDEN_SIZE)),
+        nz((p, D)),
+        nz((heads, HIDDEN_SIZE)),
+        nz((p, HIDDEN_SIZE)),
+        nd((D,), fp),
+        nz((HIDDEN_SIZE, p)),
+        TensorSpec((3, heads, 4, D), bf, stride=stride),
+        flat_wc_spec,
+        span("conv"),
+        span("checkpoint", fp),
+        nd((b,), dtypes.int32),
+        nd((b,), dtypes.int32),
+        # Uniform BSH binds state_indices as the prefix.
+        # Sharing the batch dimension also distinguishes packed and unpacked Native entries.
+        nd(
+            (
+                b
+                if packed_conv or (input_flat and balanced)
+                else cannbotdsl.Dim("prefix_count", min=1),
+            ),
+            cu_dtype,
+        ),
+        nd((heads,), fp),
+        nd((heads, D), fp),
+        span("u", fp),
+        span("k", dtypes.float16),
+        span("decay", fp),
+        # Use an unused scalar in the legacy raw-workspace argument position.
+        _raw_slot(public_wave, wave_tiles)[0] if qkv_conv else nd((r, 3 * p), fp),
+        fa_fp_spec,
+        nd((r, D)),
+        nd((r, p)),
+        nd((r, bw)),
+        nd((r, p)),
+        nd((r, 3 * p)),
+        nd((r, p)),
+        output_slot,
+        *([dtypes.int64] * 7),
+        *([fp] * 3),
+        dtypes.int64,
     )
 
-# 模型维度与 TP 映射
-MODEL_HEAD_COUNT = 96
-D = 128
-TP4_DEGREE = 4
-TP8_DEGREE = 8
-TP16_DEGREE = 16
-TP4_HEAD_COUNT = MODEL_HEAD_COUNT // TP4_DEGREE
-TP8_HEAD_COUNT = MODEL_HEAD_COUNT // TP8_DEGREE
-TP16_HEAD_COUNT = MODEL_HEAD_COUNT // TP16_DEGREE
-SUPPORTED_HEAD_COUNTS = (TP16_HEAD_COUNT, TP8_HEAD_COUNT, TP4_HEAD_COUNT)
 
-# 固定长度融合路径
-S4_SEQUENCE_LENGTH = 4
-S8_SEQUENCE_LENGTH = 8
-
-
-def _shared_kda_call_state():
-    """在独立加载的 KDA 模块之间共享调用锁和事件状态。"""
-    key = "_cannbotdsl_kda_call_state"
-    state = sys.modules.get(key)
-    if state is None:
-        candidate = ModuleType(key)
-        candidate.call_lock = threading.RLock()
-        candidate.pending = {"event": None, "keep": None}
-        state = sys.modules.setdefault(key, candidate)
-    return state
-
-
-_kda_call_state = _shared_kda_call_state()
-_call_lock = _kda_call_state.call_lock
-_pending = _kda_call_state.pending
+def _compile_sequence(
+    heads,
+    stride,
+    cu_dtype,
+    qkv_conv=False,
+    row_tile=None,
+    variant=_INPUT_PANEL_BLOCK_SCHEDULE,
+    panel_k=TILE,
+    public_wave=False,
+    wave_tiles=1,
+    packed_conv=False,
+):
+    # OpKit factory arguments must be scalars. Zero denotes a dynamic row count.
+    return _compile_variant(
+        heads,
+        conv_strides(heads).index(stride),
+        cu_dtype,
+        qkv_conv,
+        row_tile or 0,
+        variant,
+        panel_k,
+        public_wave,
+        wave_tiles,
+        packed_conv,
+    )
 
 
-class InputValidation:
-    """负责参数和存储约束校验。"""
+@compile_cache
+def _compile_variant(
+    heads,
+    layout,
+    cu_dtype,
+    qkv_conv,
+    row_tile,
+    variant,
+    panel_k,
+    public_wave,
+    wave_tiles,
+    packed_conv,
+):
+    stride = conv_strides(heads)[layout]
+    row_tile = row_tile or None
+    return cannbotdsl.compile(
+        FusedSequence(
+            heads,
+            1,
+            qkv_conv=qkv_conv,
+            row_tile=row_tile,
+            variant=variant,
+            flat_conv=stride == conv_strides(heads)[0],
+            panel_k=panel_k,
+            wave=public_wave,
+            wave_tiles=wave_tiles,
+            packed_conv=packed_conv,
+        ).run,
+        *specification(
+            heads,
+            stride,
+            cu_dtype,
+            qkv_conv=qkv_conv,
+            row_tile=row_tile,
+            variant=variant,
+            public_wave=public_wave,
+            wave_tiles=wave_tiles,
+            packed_conv=packed_conv,
+            panel_k=panel_k,
+        ),
+    )
 
-    @staticmethod
-    def require(condition, message):
-        if isinstance(condition, bool):
-            if not condition:
-                raise ValueError(message() if callable(message) else message)
-        else:
-            torch._check(condition, message if callable(message) else lambda: message)
 
-    @staticmethod
-    def require_tensor(name, value):
-        if not isinstance(value, torch.Tensor):
-            actual = "None" if value is None else type(value).__name__
-            raise TypeError(f"Expected {name} to be a torch.Tensor, but got {actual}")
-
-    @staticmethod
-    def require_rank(name, tensor, *ranks):
-        if tensor.ndim not in ranks:
-            expected = " or ".join(
-                filter(None, (", ".join(map(str, ranks[:-1])), str(ranks[-1])))
-            )
-            raise ValueError(
-                f"Expected {name} to have rank {expected}, but got rank {tensor.ndim} "
-                f"with shape {list(tensor.shape)}"
-            )
-
-    @staticmethod
-    def require_dtype(name, tensor, *dtypes):
-        if tensor.dtype not in dtypes:
-            expected = " or ".join(map(str, dtypes))
-            raise ValueError(
-                f"Expected {name} to have dtype {expected}, but got {tensor.dtype}"
-            )
-
-    @staticmethod
-    def _check_shape(name, tensor, shape):
-        InputValidation.require_rank(name, tensor, len(shape))
-        for axis, (actual, expected) in enumerate(zip(tensor.shape, shape)):
-            if expected is None:
-                continue
-            InputValidation.require(
-                actual == expected,
-                lambda axis=axis, actual=actual, expected=expected: (
-                    f"Expected {name} to have shape "
-                    f"{[v if v is not None else tensor.size(i) for i, v in enumerate(shape)]}, "
-                    f"but got {list(tensor.shape)}. Axis {axis} must have size {expected}, got {actual}"
-                ),
-            )
-
-    @staticmethod
-    def _check_storage(name, tensor, device):
-        InputValidation.require(
-            tensor.layout == torch.strided,
-            f"Expected {name} to use torch.strided layout, but got {tensor.layout}",
-        )
-        InputValidation.require(
-            tensor.device == device,
-            f"Expected {name} on the same device as hidden_states ({device}), but got {tensor.device}",
-        )
-        InputValidation.require(
-            not tensor.is_neg() and not tensor.is_conj(),
-            f"Expected {name} to have resolved view bits, but got "
-            f"is_neg={tensor.is_neg()}, is_conj={tensor.is_conj()}",
-        )
-
-    @staticmethod
-    def _check_strides(name, tensor, *, paged):
-        expected = 1
-        for axis in range(tensor.ndim - 1, -1, -1):
-            actual = tensor.stride(axis)
-            if paged and axis == 0:
-                InputValidation.require(
-                    actual >= expected,
-                    lambda axis=axis, actual=actual, expected=expected: (
-                        f"Expected {name} to have stride at least {expected} on axis 0, "
-                        f"but got {actual}. Adjacent blocks would overlap by "
-                        f"{expected - actual} element{'s' if expected - actual != 1 else ''}"
-                    ),
-                )
-                return
-            if paged or tensor.shape[axis] != 1:
-                InputValidation.require(
-                    actual == expected,
-                    lambda axis=axis, actual=actual, expected=expected: (
-                        f"Expected {name} to have stride {expected} on axis {axis}, "
-                        f"but got stride {actual} for shape {list(tensor.shape)}"
-                    ),
-                )
-            expected *= tensor.shape[axis]
-
-    @staticmethod
-    def tensor_metadata(name, tensor, shape, dtype, device):
-        InputValidation.require_tensor(name, tensor)
-        InputValidation._check_shape(name, tensor, shape)
-        InputValidation.require_dtype(name, tensor, dtype)
-        InputValidation._check_storage(name, tensor, device)
-        if not tensor.is_contiguous():
-            InputValidation._check_strides(name, tensor, paged=False)
-            raise ValueError(
-                f"Expected contiguous {name}, but got shape {list(tensor.shape)} "
-                f"and strides {list(tensor.stride())}"
-            )
-
-    @staticmethod
-    def runtime_scalars(scale, lower_bound, rms_norm_eps):
-        values = []
-        for name, value in (
-            ("scale", scale),
-            ("lower_bound", lower_bound),
-            ("rms_norm_eps", rms_norm_eps),
-        ):
-            value = float(value)
-            narrowed = ctypes.c_float(value).value
-            if not math.isfinite(value) or not math.isfinite(narrowed):
-                actual = (
-                    str(value)
-                    if math.isfinite(value)
-                    else ("NaN" if math.isnan(value) else f"{value:+}")
-                )
-                detail = f" (FP32: {narrowed:+})" if math.isfinite(value) else ""
-                raise ValueError(
-                    f"Expected {name} to be finite after conversion to FP32, but got {actual}{detail}"
-                )
-            values.append(narrowed)
-        InputValidation.require(
-            -5.0 <= float(lower_bound) <= 0.0,
-            f"Expected lower_bound to be in [-5, 0], but got {lower_bound}",
-        )
-        InputValidation.require(
-            float(rms_norm_eps) > 0.0 and values[2] >= float.fromhex("0x1.0p-126"),
-            f"Expected rms_norm_eps to be at least 2**-126 after conversion to FP32, "
-            f"but got {rms_norm_eps} (FP32: {values[2]})",
-        )
-        return tuple(values)
-
-    @staticmethod
-    def state_pool_metadata(name, tensor, shape, dtype, device):
-        InputValidation.require_tensor(name, tensor)
-        InputValidation._check_shape(name, tensor, shape)
-        InputValidation.require_dtype(name, tensor, dtype)
-        InputValidation._check_storage(name, tensor, device)
-        InputValidation._check_strides(name, tensor, paged=True)
-
-    @staticmethod
-    def _records(a, batch, heads, device):
-        u = a["replay_u"]
-        InputValidation.require_tensor("replay_u", u)
-        InputValidation.require_rank("replay_u", u, 4)
-        blocks = a["checkpoint_state"].shape[0]
-        InputValidation.require(
-            batch <= blocks,
-            f"Expected batch size to be at most checkpoint_state.shape[0] "
-            f"(block count={blocks}), but got batch={batch}",
-        )
-        capacity = u.shape[2]
-        InputValidation.require(
-            capacity > 0,
-            f"Expected replay_u.shape[2] (record capacity) to be positive, but got {capacity}",
-        )
-        for name, dtype in (
-            ("replay_u", torch.float32),
-            ("replay_k", torch.float16),
-            ("replay_decay", torch.float32),
-        ):
-            InputValidation.state_pool_metadata(
-                name, a[name], (blocks, heads, capacity, D), dtype, device
-            )
-        return capacity
-
-    @staticmethod
-    def mega_metadata(a):
-        x = a["hidden_states"]
-        InputValidation.require_tensor("hidden_states", x)
-        InputValidation.require_rank("hidden_states", x, 2, 3)
-        cu = a.get("cu_seqlens")
-        if x.ndim == 3:
-            InputValidation.require(
-                cu is None,
-                f"Expected cu_seqlens to be None for BSH layout, but got {type(cu).__name__}",
-            )
-            batch, sequence, width = x.shape
-            InputValidation.require(
-                sequence > 0,
-                f"Expected hidden_states.shape[1] (sequence length) to be positive for BSH layout, but got {sequence}",
-            )
-        else:
-            if cu is None:
-                raise TypeError("Expected cu_seqlens for TH layout, but got None")
-            InputValidation.require_tensor("cu_seqlens", cu)
-            InputValidation.require_rank("cu_seqlens", cu, 1)
-            InputValidation.require(
-                cu.shape[0] >= 2,
-                f"Expected cu_seqlens to contain at least two offsets for TH layout, but got {cu.shape[0]}",
-            )
-            InputValidation.require_dtype("cu_seqlens", cu, torch.int32, torch.int64)
-            InputValidation.tensor_metadata(
-                "cu_seqlens", cu, cu.shape, cu.dtype, x.device
-            )
-            batch = cu.shape[0] - 1
-            width = x.shape[1]
-            InputValidation.require(
-                x.shape[0] > 0,
-                f"Expected hidden_states.shape[0] (token count) to be positive for TH layout, but got {x.shape[0]}",
-            )
-        InputValidation.require(
-            batch > 0,
-            f"Expected hidden_states.shape[0] (batch) to be positive for BSH layout, but got {batch}",
-        )
-        InputValidation.require(
-            width == HIDDEN_SIZE,
-            f"Expected hidden_states.shape[{x.ndim - 1}] (H) to be {HIDDEN_SIZE}, but got {width}",
-        )
-        InputValidation.tensor_metadata(
-            "hidden_states", x, x.shape, torch.bfloat16, x.device
-        )
-        beta = a["beta_projection_weight"]
-        InputValidation.require_tensor("beta_projection_weight", beta)
-        InputValidation.require_rank("beta_projection_weight", beta, 2)
-        n = beta.shape[0]
-        InputValidation.require(
-            (n == TP16_HEADS) | (n == TP8_HEADS) | (n == TP4_HEADS),
-            f"Expected beta_projection_weight.shape[0] (N) to be {TP4_HEADS} for TP4, "
-            f"{TP8_HEADS} for TP8 or {TP16_HEADS} for TP16, but got {n}",
-        )
-        p = n * D
-        device = x.device
-        entries = [
-            ("qkv_projection_weight", (3 * p, HIDDEN_SIZE), torch.bfloat16),
-            ("decay_projection_a_weight", (D, HIDDEN_SIZE), torch.bfloat16),
-            ("decay_projection_b_weight", (p, D), torch.bfloat16),
-            ("beta_projection_weight", (n, HIDDEN_SIZE), torch.bfloat16),
-            ("output_gate_projection_weight", (p, HIDDEN_SIZE), torch.bfloat16),
-            ("output_norm_weight", (D,), torch.float32),
-            ("output_projection_weight", (HIDDEN_SIZE, p), torch.bfloat16),
-            ("state_indices", (batch,), torch.int32),
-            ("conv_num_accepted_tokens", (batch,), torch.int32),
-            ("A_log", (n,), torch.float32),
-            ("dt_bias", (n, D), torch.float32),
-        ]
-        for name, shape, dt in entries:
-            InputValidation.tensor_metadata(name, a[name], shape, dt, device)
-        conv = a["conv_state"]
-        checkpoint = a["checkpoint_state"]
-        InputValidation.state_pool_metadata(
-            "conv_state", conv, (None, None, 3 * p), torch.bfloat16, device
-        )
-        InputValidation.state_pool_metadata(
-            "checkpoint_state",
-            checkpoint,
-            (conv.shape[0], n, D, D),
-            torch.float32,
-            device,
-        )
-        InputValidation.require(
-            conv.shape[0] > 0,
-            f"Expected conv_state.shape[0] (block count) to be positive, but got {conv.shape[0]}",
-        )
-        InputValidation.require(
-            conv.shape[1] >= 3,
-            f"Expected conv_state.shape[1] (L) to be at least 3, but got {conv.shape[1]}",
-        )
-        capacity = InputValidation._records(a, batch, n, device)
-        if x.ndim == 3:
-            InputValidation._check_capacity(
-                capacity,
-                conv.shape[1],
-                sequence,
-                f"the BSH sequence length is {sequence}",
-            )
-        w = a["conv1d_weight"]
-        InputValidation.require_tensor("conv1d_weight", w)
-        InputValidation.require_rank("conv1d_weight", w, 2, 3, 4)
-        weight_shape = {
-            2: (CONV_KERNEL, 3 * p),
-            3: (3, CONV_KERNEL, D),
-            4: (3, n, CONV_KERNEL, D),
-        }[w.ndim]
-        InputValidation.tensor_metadata(
-            "conv1d_weight", w, weight_shape, torch.bfloat16, device
-        )
-        InputValidation.runtime_scalars(a["scale"], a["lower_bound"], a["rms_norm_eps"])
-        for name in ("conv_state", "replay_u", "replay_k", "replay_decay"):
-            InputValidation.require(
-                not a[name].requires_grad,
-                f"Expected requires_grad=False for writable inference buffer {name}, but got True",
-            )
-        return {
-            name: value for name, value in a.items() if isinstance(value, torch.Tensor)
-        }
-
-    @staticmethod
-    def _check_capacity(capacity, length, required, reason):
-        InputValidation.require(
-            capacity >= required,
-            f"Expected replay_u.shape[2] to be at least {required} because {reason}, but got {capacity}",
-        )
-        InputValidation.require(
-            length >= required + 2,
-            f"Expected conv_state.shape[1] (L) to be at least {required + 2} because {reason} "
-            f"and two extra positions are required, but got {length}",
-        )
-
-    @staticmethod
-    def _bounded(values, low, high, name):
-        for index, value in enumerate(values):
-            if low <= value <= high:
-                continue
-            if len(values) > 1 and values.count(value) == len(values):
-                raise ValueError(
-                    f"Expected each value in {name} to be in [{low}, {high}], "
-                    f"but all {len(values)} entries are {value}"
-                )
-            raise ValueError(
-                f"Expected {name}[{index}] in [{low}, {high}], but got {value}"
-            )
-
-    @staticmethod
-    def validate_mega_values(a):
-        batch = a["state_indices"].numel()
-        x = a["hidden_states"]
-        if x.ndim == 3:
-            prefix = [i * x.shape[1] for i in range(batch + 1)]
-        else:
-            prefix = a["cu_seqlens"].detach().cpu().tolist()
-        if torch.npu.is_current_stream_capturing():
-            return prefix
-        tokens = x.numel() // HIDDEN_SIZE
-        InputValidation.require(
-            prefix[0] == 0, f"Expected cu_seqlens[0] to be 0, but got {prefix[0]}"
-        )
-        InputValidation.require(
-            prefix[-1] == tokens,
-            f"Expected cu_seqlens[{batch}] to equal hidden_states.shape[0] ({tokens} tokens), "
-            f"but got {prefix[-1]}",
-        )
-        InputValidation.require(
-            tokens < 2**31, f"Expected token count to fit in int32, but got {tokens}"
-        )
-        if x.ndim == 2:
-            lengths = []
-            for index, (start, end) in enumerate(zip(prefix, prefix[1:])):
-                if end <= start:
-                    raise ValueError(
-                        f"Expected cu_seqlens[{index + 1}] to exceed cu_seqlens[{index}] "
-                        f"({start}), but got {end}. TH batch entry {index} has length {end - start}"
+def _direct_exports(heads, stride, row_counts):
+    # The first and last legal batches for each row count cover both partial
+    # and full tiles, including the threshold for two complete wave groups.
+    schedules = set()
+    for length in range(1, TILE + 1):
+        if TILE % length:
+            continue
+        for count in row_counts:
+            for tokens in ((count - 1) * TILE + length, count * TILE):
+                shape = (tokens // length, length, HIDDEN_SIZE)
+                for cores in architecture().mega_quotas:
+                    schedule = _default_projection_schedule(tokens, heads, cores)
+                    packed, span, panel = _tile_options(
+                        shape, heads, cores, stride, schedule, TILE, True
                     )
-                lengths.append(end - start)
-            longest = max(lengths)
-            InputValidation._check_capacity(
-                a["replay_u"].shape[2],
-                a["conv_state"].shape[1],
-                longest,
-                f"TH batch entry {lengths.index(longest)} has length {longest}",
-            )
-        indices = a["state_indices"].detach().cpu().tolist()
-        InputValidation._bounded(
-            indices, 0, a["conv_state"].shape[0] - 1, "state_indices"
-        )
-        seen = {}
-        for index, slot in enumerate(indices):
-            if slot in seen:
-                raise ValueError(
-                    f"Expected distinct state_indices, but state_indices[{seen[slot]}] "
-                    f"and state_indices[{index}] both refer to slot {slot}"
-                )
-            seen[slot] = index
-        counts = a["conv_num_accepted_tokens"].detach().cpu().tolist()
-        InputValidation._bounded(
-            counts, 0, a["conv_state"].shape[1] - 2, "conv_num_accepted_tokens"
-        )
-        return prefix
+                    schedules.add((schedule, packed, span, panel))
+    return sorted(schedules)
 
-    @staticmethod
-    def validate_aliases(tensors, writable):
-        spans = {}
-        for name, tensor in tensors.items():
-            InputValidation.require(
-                tensor.device.type != "meta",
-                f"Expected {name} to have physical storage for alias validation, but got a meta tensor",
+
+def export_sequence(heads):
+    flat, per_head, shared = conv_strides(heads)
+    # Beyond this bound the projection and wave schedules have saturated.
+    row_counts = range(2, max(PROJECTION_ROW_GROUP, _AIC64_CORE_COUNT) + 1)
+    for stride in (flat, per_head, shared):
+        # Uniform sequences use int32 state_indices as their prefix placeholder.
+        for schedule, packed, span, panel in _direct_exports(heads, stride, row_counts):
+            _compile_sequence(
+                heads,
+                stride,
+                dtypes.int32,
+                qkv_conv=True,
+                variant=schedule,
+                panel_k=panel,
+                packed_conv=packed,
+                public_wave=bool(span),
+                wave_tiles=span or 1,
             )
-            start = tensor.data_ptr()
-            size = tensor.numel() * tensor.element_size()
-            if name in (
-                "conv_state",
-                "checkpoint_state",
-                "replay_u",
-                "replay_k",
-                "replay_decay",
-            ):
-                width = tensor[0].numel() * tensor.element_size()
-                ranges = [
-                    (
-                        start + i * tensor.stride(0) * tensor.element_size(),
-                        start + i * tensor.stride(0) * tensor.element_size() + width,
+        # TH and unpaired streams can use any positive quota.
+        for schedule in _TILED_SCHEDULES:
+            tiles = (
+                _SEQUENCE_GRID_TILES if schedule == "sequence_block_conv" else (None,)
+            )
+            for dtype in (dtypes.int32, dtypes.int64):
+                for tile in tiles:
+                    _compile_sequence(
+                        heads, stride, dtype, row_tile=tile, variant=schedule
                     )
-                    for i in range(tensor.shape[0])
-                ]
-            else:
-                if tensor.device.type in ("npu", "privateuseone"):
-                    import torch_npu
-
-                    if torch_npu.get_npu_format(tensor) == 29:
-                        size = (
-                            int(torch_npu.get_storage_size(tensor))
-                            * tensor.element_size()
-                        )
-                ranges = [(start, start + size)]
-            spans[name] = ranges
-        names = tuple(tensors)
-        for i, left in enumerate(names):
-            for right in names[i + 1 :]:
-                if left not in writable and right not in writable:
-                    continue
-                if tensors[left].device != tensors[right].device:
-                    continue
-                x = y = 0
-                a = spans[left]
-                b = spans[right]
-                while x < len(a) and y < len(b):
-                    if a[x][0] < b[y][1] and b[y][0] < a[x][1]:
-                        raise ValueError(
-                            f"Tensors {left} and {right} overlap in memory. Use separate buffers"
-                        )
-                    if a[x][1] <= b[y][0]:
-                        x += 1
-                    else:
-                        y += 1
-
-    @staticmethod
-    def real_boundary(tensors, writable):
-        for name, tensor in tensors.items():
-            InputValidation.require(
-                tensor.device.type in ("npu", "privateuseone"),
-                f"Expected {name} on an NPU, but got {tensor.device}",
-            )
-            if type(tensor) is not torch.Tensor:
-                parameter = isinstance(tensor, torch.nn.Parameter)
-                actual = "torch.nn.Parameter" if parameter else type(tensor).__name__
-                hint = f". Pass {name}.detach() instead" if parameter else ""
-                raise ValueError(
-                    f"Expected {name} to be a plain torch.Tensor, but got {actual}{hint}"
-                )
-        InputValidation.validate_aliases(tensors, writable)
-        import torch_npu
-
-        nz_weights = (
-            "qkv_projection_weight",
-            "decay_projection_a_weight",
-            "decay_projection_b_weight",
-            "beta_projection_weight",
-            "output_gate_projection_weight",
-            "output_projection_weight",
-        )
-
-        def check_format(name, expected, formats):
-            code = torch_npu.get_npu_format(tensors[name])
-            if code not in formats:
-                actual = {0: "NCHW", 2: "ND", 29: "FRACTAL_NZ"}.get(
-                    code, f"format {code}"
-                )
-                raise ValueError(
-                    f"Expected {name} to use {expected} storage, but got {actual}"
+        if heads in _S8_HEADS and stride in (flat, per_head):
+            for tile in _BETA_GRID_TILES:
+                _compile_sequence(
+                    heads,
+                    stride,
+                    dtypes.int32,
+                    row_tile=tile,
+                    variant=_BETA_GRID_VARIANT,
                 )
 
-        for name in tensors:
-            if name not in nz_weights:
-                check_format(name, "ND", (0, 2))
-        if "hidden_states" in tensors:
-            for name in nz_weights:
-                check_format(name, "FRACTAL_NZ", (29,))
-            return resolve_core_count(tensors["hidden_states"])
+    # Wider panels for single-tile BSH inputs require flat weights.
+    for schedule, tiles in (
+        (_INPUT_PANEL_BLOCK_SCHEDULE, _SMALL_DECODE_TILES),
+        (_BETA_GRID_VARIANT, _BETA_GRID_TILES),
+    ):
+        for tile in tiles:
+            panel = _single_input_panel(heads, tile)
+            if panel:
+                row_tile = (
+                    None
+                    if tile == TILE and schedule == _INPUT_PANEL_BLOCK_SCHEDULE
+                    else tile
+                )
+                _compile_sequence(
+                    heads,
+                    flat,
+                    dtypes.int32,
+                    row_tile=row_tile,
+                    variant=schedule,
+                    panel_k=panel,
+                )
 
 
-class KDAExecutionGuard:
-    """负责调用同步和异步资源生命周期保护。"""
-
-    @staticmethod
-    def serialized(function):
-        @functools.wraps(function)
-        def checked(*args, **kwargs):
-            ref = (
-                args[0]
-                if args
-                else kwargs.get("hidden_states", kwargs.get("checkpoint_state"))
-            )
-            if not isinstance(ref, torch.Tensor) or ref.device.type not in (
-                "npu",
-                "privateuseone",
-            ):
-                return function(*args, **kwargs)
-            device = ref.device
-            with torch.npu.device(device):
-                if torch.npu.is_current_stream_capturing():
-                    with _call_lock:
-                        return function(*args, **kwargs)
-                with _call_lock:
-                    if _pending["event"] is not None:
-                        _pending["event"].synchronize()
-                        _pending["event"] = None
-                        _pending["keep"] = None
-                    result = None
-                    try:
-                        result = function(*args, **kwargs)
-                        return result
-                    finally:
-                        event = torch.npu.Event()
-                        event.record(torch.npu.current_stream(device))
-                        _pending["event"] = event
-                        _pending["keep"] = (args, kwargs, result)
-
-        return checked
+def _sequence_grid_row_tile(hidden):
+    tokens = hidden.shape[0] if hidden.ndim == 2 else hidden.shape[0] * hidden.shape[1]
+    for row_tile in _SEQUENCE_GRID_TILES[:-1]:
+        if tokens <= row_tile:
+            return row_tile
+    return None
 
 
-def resolve_core_count(ref):
-    """返回通用内核在当前流可使用的 AIC 数。"""
-    return _platform.available_aic(ref)
+def _sequence_schedule(hidden, stride, heads, cores):
+    tokens = hidden.shape[0] if hidden.ndim == 2 else hidden.shape[0] * hidden.shape[1]
+    schedule = _default_projection_schedule(tokens, heads, cores)
+    tile = _sequence_grid_row_tile(hidden)
+    if (
+        hidden.ndim != 3
+        or heads not in _S8_HEADS
+        or cores not in architecture().mega_quotas
+    ):
+        return schedule, False, tile
+    flat, per_head, shared = conv_strides(heads)
+    length = hidden.shape[1]
+    small = (
+        length == S8_SEQUENCE_LENGTH
+        and stride in (flat, per_head)
+        and tokens in _BETA_GRID_TILES
+    )
+    direct = tokens > TILE and length > 0 and TILE % length == 0
+    if stride not in (flat, per_head, shared) or not (small or direct):
+        return schedule, False, tile
+    info = cannbotdsl.get_platform_info(stream=torch.npu.current_stream(hidden.device))
+    if (info.cube_core_num, info.vector_core_num) != (cores, cores):
+        return schedule, False, tile
+    if small:
+        return _BETA_GRID_VARIANT, False, tokens
+    return schedule, direct, tile
 
 
-def implementation(heads):
-    """加载选定架构的实现，共用公开接口注册。"""
-    if heads not in SUPPORTED_HEAD_COUNTS:
-        raise ValueError(
-            f"Expected 24, 12 or 6 heads for TP4, TP8 or TP16, but got {heads}"
-        )
-    return _variant.for_heads(heads)
+def _default_projection_schedule(tokens, heads, cores):
+    rows = (tokens + TILE - 1) // TILE
+    qkv_columns = 3 * heads * D // TILE
+    gate_columns = heads * D // TILE
+    # Narrow projections share input only if paired QKV tasks still fill the launch.
+    if (
+        rows > 1
+        and 2 * (qkv_columns + gate_columns) <= cores
+        and rows * (qkv_columns // 2) >= cores
+    ):
+        return "sequence_pair_conv"
+    if rows >= PROJECTION_ROW_GROUP:
+        return "sequence_group_conv"
+    return "sequence_block_conv"
+
+
+def _raw_slot(public_wave, width):
+    if public_wave and width > 1:
+        return _GROUP_RAW_SLOT[width]
+    return dtypes.int64, 0
+
+
+def _wave_width(batch, length, heads, cores):
+    # One recurrent work item per (sequence, head). The smallest whole-tile
+    # group whose task count divides evenly across the available workers.
+    tasks_per_tile = (TILE // length) * heads
+    width = cores // math.gcd(cores, tasks_per_tile)
+    if width > 1 and batch * length < 2 * width * TILE:
+        return 0
+    return width
+
+
+def _public_wave_span(batch, length, heads, cores, stride):
+    if cores != _AIC64_CORE_COUNT:
+        return 0
+    width = _wave_width(batch, length, heads, cores)
+    if width == 1 or (width in _GROUP_RAW_SLOT and stride == conv_strides(heads)[0]):
+        return width
+    return 0
+
+
+def _single_input_panel(heads, tile):
+    if tile < TILE or heads == TP4_HEADS:
+        return _INPUT_K_PANEL
+    if heads == TP8_HEADS:
+        return _INPUT_K_PANEL_256
+    return None
+
+
+def _packed_input_panel(heads, length, tokens, schedule):
+    if schedule not in (_INPUT_PANEL_BLOCK_SCHEDULE, _INPUT_PANEL_SCHEDULE):
+        return None
+    tiles, tail = divmod(tokens, TILE)
+    # Keep the default K tile for partial S4 tiles and narrow S4 projections.
+    if length == _SHORT_SEQUENCE and (tail or heads == TP16_HEADS):
+        return None
+    if heads == TP16_HEADS:
+        return _INPUT_K_PANEL if not tail and tiles > 2 else None
+    if heads == TP8_HEADS:
+        return _INPUT_K_PANEL if not tail else None
+    if heads == TP4_HEADS:
+        return _INPUT_K_PANEL_256 if tokens <= 2 * TILE else _INPUT_K_PANEL
+    return None
+
+
+def _public_input_panel(shape, heads, cores, stride, schedule, tile, packed_conv):
+    if (
+        len(shape) != 3
+        or cores != _AIC64_CORE_COUNT
+        or shape[1] not in _PANEL_LENGTHS
+        or shape[2] % INPUT_PROJECTION_K_PANEL
+    ):
+        return None
+    flat, per_head, _ = conv_strides(heads)
+    tokens = shape[0] * shape[1]
+    if tokens <= TILE and schedule in (_INPUT_PANEL_BLOCK_SCHEDULE, _BETA_GRID_VARIANT):
+        return _single_input_panel(heads, tile) if stride == flat else None
+    if packed_conv:
+        # Per-head Conv keeps its own weight layout while QKV and Z reuse the wide projection schedule.
+        panel = _packed_input_panel(heads, shape[1], tokens, schedule)
+        if stride == flat or (stride == per_head and panel == _INPUT_K_PANEL):
+            return panel
+    return None
+
+
+def _tile_options(shape, heads, cores, stride, schedule, tile, qkv_conv):
+    # The direct handoff guarantees uniform, whole sequences per tile.
+    packed = qkv_conv and shape[0] >= 2 and shape[1] <= MAX_PACKED_SEQUENCE
+    span = (
+        _public_wave_span(shape[0], shape[1], heads, cores, stride) if qkv_conv else 0
+    )
+    panel = _public_input_panel(shape, heads, cores, stride, schedule, tile, packed)
+    return packed, span, panel or TILE
+
+
+def execute_sequence(a, prefix, cores, heads):
+    hidden = a["hidden_states"]
+    weight = a["conv1d_weight"]
+    wc = conv_view(weight, heads)
+    stride = tuple(wc.stride())
+    kernel_variant, qkv_conv, row_tile = _sequence_schedule(
+        hidden, stride, heads, cores
+    )
+    x = hidden.view(-1, HIDDEN_SIZE)
+    tile = row_tile if row_tile is not None else TILE
+    rows = ((x.shape[0] + tile - 1) // tile) * tile
+    uniform = hidden.ndim == 3
+    packed_conv, span, panel_k = _tile_options(
+        hidden.shape, heads, cores, stride, kernel_variant, tile, qkv_conv
+    )
+    public_wave = bool(span)
+    wave_tiles = span or 1
+    cu = a["state_indices"] if uniform else a["cu_seqlens"]
+    dtype = dtypes.int64 if cu.dtype == torch.int64 else dtypes.int32
+
+    def work(width, dtype=torch.bfloat16):
+        return torch.empty((rows, width), dtype=dtype, device=x.device)
+
+    p = heads * D
+    out = torch.empty_like(x)
+    padded = x if x.shape[0] == rows else work(HIDDEN_SIZE)
+    flat_wc = weight if stride == conv_strides(heads)[0] else 0
+    fa_slot, direct_slot = _projection_slots(kernel_variant, panel_k, qkv_conv)
+    fa_fp = fa_slot[1]
+    projected = 0.0 if direct_slot == dtypes.float32 else 0
+    buffers = (
+        _raw_slot(public_wave, wave_tiles)[1]
+        if qkv_conv
+        else work(3 * p, torch.float32),
+        fa_fp,
+        work(D),
+        work(p),
+        work(((heads + BETA_TILE - 1) // BETA_TILE) * BETA_TILE),
+        work(p),
+        work(3 * p),
+        work(p),
+        projected,
+    )
+    entry = _compile_sequence(
+        heads,
+        stride,
+        dtype,
+        qkv_conv=qkv_conv,
+        row_tile=row_tile,
+        variant=kernel_variant,
+        panel_k=panel_k,
+        public_wave=public_wave,
+        wave_tiles=wave_tiles,
+        packed_conv=packed_conv,
+    )
+    entry(
+        out,
+        x,
+        padded,
+        a["qkv_projection_weight"],
+        a["decay_projection_a_weight"],
+        a["decay_projection_b_weight"],
+        a["beta_projection_weight"],
+        a["output_gate_projection_weight"],
+        a["output_norm_weight"],
+        a["output_projection_weight"],
+        wc,
+        flat_wc,
+        physical_span(a["conv_state"]),
+        physical_span(a["checkpoint_state"]),
+        a["state_indices"],
+        a["conv_num_accepted_tokens"],
+        cu,
+        a["A_log"],
+        a["dt_bias"],
+        physical_span(a["replay_u"]),
+        physical_span(a["replay_k"]),
+        physical_span(a["replay_decay"]),
+        *buffers,
+        a["conv_state"].stride(0),
+        a["checkpoint_state"].stride(0),
+        a["replay_u"].stride(0),
+        a["replay_k"].stride(0),
+        a["replay_decay"].stride(0),
+        a["replay_u"].shape[2],
+        a["hidden_states"].shape[1] if uniform else 0,
+        a["scale"],
+        a["lower_bound"],
+        a["rms_norm_eps"],
+        cores,
+    )
+    return out.view(a["hidden_states"].shape)
 
 
 def _execute_mega(arguments):
     tensors = InputValidation.mega_metadata(arguments)
-    cores = InputValidation.real_boundary(
-        tensors, ("conv_state", "replay_u", "replay_k", "replay_decay")
-    )
-    prefix = InputValidation.validate_mega_values(arguments)
-    heads = arguments["beta_projection_weight"].shape[0]
-    result, keep = implementation(heads).execute_variable(arguments, prefix, cores)
-    globals()["_last_backend"] = "variable_length"
-    globals()["_workspace_keep"] = keep
-    return result
+    writable = ("conv_state", "replay_u", "replay_k", "replay_decay")
+    cores = InputValidation.real_boundary(tensors, writable)
+    with KDAExecutionGuard.ordered(tensors, writable) as launch:
+        prefix = InputValidation.validate_mega_values(arguments)
+        heads = arguments["beta_projection_weight"].shape[0]
+        result = launch(execute_sequence, arguments, prefix, cores, heads)
+        globals()["_last_backend"] = "variable_length"
+        return result
 
 
-@KDAExecutionGuard.serialized
+@KDAExecutionGuard.on_device
 def mega_recurrent_kda(
     hidden_states: torch.Tensor,
     qkv_projection_weight: torch.Tensor,
@@ -662,4 +645,4 @@ def mega_recurrent_kda(
 def export_mega_recurrent_kda():
     """Export every TP through the OpKit batchable factory."""
     for heads in SUPPORTED_HEAD_COUNTS:
-        _compile_sequence(heads, _platform.architecture().aiv_per_aic)
+        export_sequence(heads)

@@ -6,59 +6,83 @@
 # INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 # See LICENSE in the root of the software repository for the full text of the License.
 
-"""Mega KDA 的 PA 视图、通用矩阵乘及存储搬运。"""
+"""Mega KDA 的模型常量、状态池视图、调度配置及存储搬运。"""
 
 from __future__ import annotations
 
 import dataclasses
-import torch
-from cannbotdsl import MemLoc, Tensor, dtypes, from_tensor, make_layout
-from cannbotdsl.buffer import Buffer
-from cannbotdsl.lang.constexpr import const_expr
-from cannbotdsl.lang.jit import jit
-from cannbotdsl.lang.vf import vf
-from cannbotdsl.ops.matmul import matmul
-from cannbotdsl.ops.memcpy import copy_options, mem_copy
-from cannbotdsl.ops.reg import PackMode, update_mask, vcast, vload, vstore_pack
-from cannbotdsl.ops.sync import vec_sync_all
-from cannbotdsl.tensor import make_tiler, tile_slice
 from typing import NamedTuple
 
+import torch
+from cannbotdsl import Tensor, dtypes
+from cannbotdsl.lang.jit import jit
+from cannbotdsl.ops.memcpy import copy_options, mem_copy
 
-# 模型形状
+# 模型规格。TH 支持两种隐藏维度，BSH 使用 H7168。
 MODEL_HEAD_COUNT = 96
-HIDDEN_SIZE = 7168
-D = 128
+HEAD_DIM = 128
+H7168 = 7168
+H4096 = 4096
 
-# TP 度数和每分片 head 数
-TP4_TP_DEGREE = 4
-TP8_TP_DEGREE = 8
-TP16_TP_DEGREE = 16
-TP4_HEADS = MODEL_HEAD_COUNT // TP4_TP_DEGREE
-TP8_HEADS = MODEL_HEAD_COUNT // TP8_TP_DEGREE
-TP16_HEADS = MODEL_HEAD_COUNT // TP16_TP_DEGREE
+# 张量并行度及每个分片的注意力头数
+TP4 = 4
+TP8 = 8
+TP16 = 16
+TP4_HEADS = MODEL_HEAD_COUNT // TP4
+TP8_HEADS = MODEL_HEAD_COUNT // TP8
+TP16_HEADS = MODEL_HEAD_COUNT // TP16
 
-# 序列及卷积形状
-S4_SEQUENCE_LENGTH = 4
-S8_SEQUENCE_LENGTH = 8
-CONV_KERNEL = 4
+# 序列长度和卷积核大小
+S4 = 4
+S8 = 8
+CONV_KERNEL_SIZE = 4
 
-# 共享 tile 与向量宽度
-TILE = 128
-VL = 64
-BETA_TILE = 16
-BATCH_TILE = 16
+# 单次向量计算处理的 FP32 元素数
+FP32_VECTOR_SIZE = 64
 
-# 矩阵乘 K 分块
-PROJECTION_KC = 256
-PROJECTION_KS = 128
-OPROJ_KC = 256
-OPROJ_KS = 64
+# 投影矩阵的行、列和归约维分块。K 分块用于计数，L1、L0 搬运粒度单独设置。
+PROJ_TILE_M = 128
+PROJ_TILE_N = 128
+PROJ_TILE_K = 128
 
-# TP16 N384 投影面板
-QKV_PROJECTION_COUNT = 3
-PROJECTION_PANELS_PER_N384_TASK = 3
-QKV_PANEL_COUNT = QKV_PROJECTION_COUNT * TP16_HEADS // PROJECTION_PANELS_PER_N384_TASK
+# Beta 投影的列对齐宽度和 S6 辅助投影的列分块
+BETA_TILE_WIDTH = 16
+S6_BETA_TILE_WIDTH = 64
+
+# S6 跨注意力头拼接时的半头列宽
+S6_HALF_HEAD_WIDTH = HEAD_DIM // 2
+
+# 输入投影和输出投影在 L1、L0 的 K 维分块
+INPUT_PROJ_L1_K = 256
+INPUT_PROJ_L0_K = 128
+OUTPUT_PROJ_L1_K = 256
+OUTPUT_PROJ_L0_K = 64
+
+# 使用批次分组调度时，每组处理的请求数
+BATCH_GROUP_SIZE = 16
+
+# TP16 下每个 N384 任务处理 384 列，Q、K、V 共分为 6 个任务。
+QKV_COUNT = 3
+N384 = 384
+TP16_QKV_TASK_COUNT = QKV_COUNT * TP16_HEADS * HEAD_DIM // N384
+
+
+# S6 专用路径的请求长度和本地头数。
+_S6_TOKENS = 6
+_S6_HEADS = 64
+# H4096 的 64 个头按 TP4 切分，与 H7168 的 24 个本地头区分。
+H4096_TP4_HEADS = _S6_HEADS // TP4
+
+
+def conv_weight_shape(heads, rank):
+    """Recover the validated convolution layout from a scalar OpKit key."""
+    if rank == 2:
+        return (CONV_KERNEL_SIZE, 3 * heads * HEAD_DIM)
+    if rank == 3:
+        return (3, CONV_KERNEL_SIZE, HEAD_DIM)
+    if rank == 4:
+        return (3, heads, CONV_KERNEL_SIZE, HEAD_DIM)
+    raise ValueError(f"Unsupported convolution weight rank {rank}")
 
 
 class ReplayPool(NamedTuple):
@@ -71,13 +95,13 @@ class ReplayPool(NamedTuple):
     capacity: int
 
 
-class _CheckpointPool(NamedTuple):
+class CheckpointPool(NamedTuple):
     data: Tensor
     indices: Tensor
     stride0: int
 
 
-class _ConvPool(NamedTuple):
+class ConvPool(NamedTuple):
     data: Tensor
     stride0: int
     length: int
@@ -86,217 +110,49 @@ class _ConvPool(NamedTuple):
 
 @jit
 def replay_head(pool, batch, head):
+    # 通过批次索引定位状态槽，返回单头的回放记录视图。
     slot = dtypes.int64(pool.indices[batch])
-    begin = slot * pool.stride0 + head * pool.capacity * TILE
-    return pool.data[begin : begin + pool.capacity * TILE,].view(pool.capacity, TILE)
+    begin = slot * pool.stride0 + head * pool.capacity * HEAD_DIM
+    return pool.data[begin : begin + pool.capacity * HEAD_DIM,].view(
+        pool.capacity, HEAD_DIM
+    )
 
 
 @jit
 def replay_batches(pool, begin, end):
+    # 仅切分批次索引，底层回放记录仍由原池持有。
     return ReplayPool(
         pool.data, pool.indices[begin:end,], pool.stride0, pool.heads, pool.capacity
     )
 
 
 @jit
-def _checkpoint_head(pool, batch, head):
+def checkpoint_head(pool, batch, head):
+    # 按槽号和头号定位单头的方形检查点矩阵。
     slot = dtypes.int64(pool.indices[batch])
-    begin = slot * pool.stride0 + head * TILE * TILE
-    return pool.data[begin : begin + TILE * TILE,].view(TILE, TILE)
+    begin = slot * pool.stride0 + head * HEAD_DIM * HEAD_DIM
+    return pool.data[begin : begin + HEAD_DIM * HEAD_DIM,].view(HEAD_DIM, HEAD_DIM)
 
 
 @jit
-def _checkpoint_batches(pool, begin, end):
+def checkpoint_batches(pool, begin, end):
     """Slice logical batches while retaining the physical checkpoint pool."""
-    return _CheckpointPool(pool.data, pool.indices[begin:end,], pool.stride0)
+    return CheckpointPool(pool.data, pool.indices[begin:end,], pool.stride0)
 
 
 @jit
-def _conv_slot(pool, slot):
+def conv_slot(pool, slot):
+    # 按物理步长定位卷积槽，恢复历史行和通道维。
     begin = slot * pool.stride0
     return pool.data[begin : begin + pool.length * pool.width,].view(
         pool.length, pool.width
     )
 
 
-def _physical_span(tensor):
+def physical_span(tensor):
+    # 创建覆盖首行到末行的平坦视图，保留行间填充。
     span = (tensor.shape[0] - 1) * tensor.stride(0) + tensor[0].numel()
     return tensor.as_strided((span,), (1,))
-
-
-class _ProjectionOperations:
-    """为缓冲区布局各异的计算阶段提供共用投影操作。"""
-
-    projection_fp32: object
-
-    @jit
-    def matmul_hidden(self, hidden_gm: Tensor, weight_gm: Tensor, output_tile, k_tiles):
-        """使用模型布局 [out,in] 的权重计算 hidden @ weight.T。"""
-        accumulator = from_tensor(
-            self.l0c.next_write(), layout=make_layout(self.l0c_shape), data_format="nz"
-        )
-        if const_expr(self.tile_width == BETA_TILE):
-            beta_l1 = Buffer(
-                MemLoc.L1,
-                weight_gm.dtype,
-                weight_gm.layout,
-                physical_layout=weight_gm.physical_layout,
-            )
-            mem_copy(
-                beta_l1,
-                weight_gm,
-                options=copy_options(l2_cache_ctl=self.weight_l2_cache_ctl),
-            )
-        for kc_idx in range(k_tiles * TILE // PROJECTION_KC):
-            a_l1_slot = from_tensor(
-                self.a_l1.next_write(),
-                layout=make_layout(self.a_l1_shape),
-                data_format="nz",
-            )
-            mem_copy(
-                a_l1_slot,
-                tile_slice(hidden_gm, (self.row_capacity, PROJECTION_KC), (0, kc_idx)),
-                options=copy_options(l2_cache_ctl=self.input_l2_cache_ctl),
-            )
-            if const_expr(self.tile_width == BETA_TILE):
-                self._accumulate_panel(
-                    accumulator,
-                    a_l1_slot,
-                    beta_l1,
-                    kc_idx * (PROJECTION_KC // PROJECTION_KS),
-                    kc_idx == 0,
-                )
-            else:
-                b_l1_slot = self.b_l1.next_write()
-                mem_copy(
-                    b_l1_slot,
-                    tile_slice(
-                        weight_gm,
-                        (self.tile_width, PROJECTION_KC),
-                        (output_tile, kc_idx),
-                    ),
-                    options=copy_options(l2_cache_ctl=self.weight_l2_cache_ctl),
-                )
-                self._accumulate_panel(
-                    accumulator, a_l1_slot, b_l1_slot, 0, kc_idx == 0
-                )
-
-    @jit
-    def _accumulate_panel(self, accumulator, a_l1_slot, b_l1_slot, first_k, init):
-        for ks_idx in range(PROJECTION_KC // PROJECTION_KS):
-            l0a_slot = from_tensor(
-                self.l0a.next_write(),
-                layout=make_layout(self.l0a_shape),
-                data_format="nz",
-            )
-            l0b_slot = self.l0b.next_write()
-            mem_copy(
-                l0a_slot,
-                tile_slice(a_l1_slot, (self.row_capacity, PROJECTION_KS), (0, ks_idx)),
-            )
-            mem_copy(
-                l0b_slot,
-                tile_slice(
-                    b_l1_slot, (self.tile_width, PROJECTION_KS), (0, first_k + ks_idx)
-                ),
-            )
-            matmul(accumulator, l0a_slot, l0b_slot, init=init and ks_idx == 0)
-
-    @jit
-    def matmul_resident(self, resident_l1, weight_l1):
-        """使用驻留 L1 的 BF16 分块计算一次 K=128 投影。"""
-        accumulator = from_tensor(
-            self.l0c.next_write(), layout=make_layout(self.l0c_shape), data_format="nz"
-        )
-        for ks_idx in range(TILE // PROJECTION_KS):
-            l0a_slot = from_tensor(
-                self.l0a.next_write(),
-                layout=make_layout(self.l0a_shape),
-                data_format="nz",
-            )
-            l0a_slot_source = tile_slice(
-                resident_l1, (self.row_capacity, PROJECTION_KS), (0, ks_idx)
-            )
-            l0a_slot = l0a_slot[tuple(map(slice, l0a_slot_source.shape))]
-            mem_copy(l0a_slot, l0a_slot_source)
-            l0b_slot = self.l0b.next_write()
-            l0b_slot_source = tile_slice(
-                weight_l1, (self.tile_width, PROJECTION_KS), (0, ks_idx)
-            )
-            l0b_slot = l0b_slot[tuple(map(slice, l0b_slot_source.shape))]
-            mem_copy(l0b_slot, l0b_slot_source)
-            matmul(accumulator, l0a_slot, l0b_slot, init=ks_idx == 0)
-
-    @jit
-    def acquire_result(self):
-        """将 L0C 发送给两个配对 AIV，并保留 FP32 半块。"""
-        mem_copy(
-            self.projection_half,
-            from_tensor(
-                self.l0c.next_read(),
-                layout=make_layout(self.l0c_shape),
-                data_format="nz",
-            ).partition(dim=0),
-        )
-        self.projection_fp32 = self.projection_half
-
-    @jit
-    def cast_result(self):
-        """将 L0C 发送给两个配对 AIV，再分别转换各 AIV 负责的半块。"""
-        self.acquire_result()
-        with vf(mode="simd"):
-            full, _ = update_mask(VL, elem_bits=32)
-            for segment in range(self.row_block * self.tile_width // VL):
-                offset = segment * VL
-                projected = vload(self.projection_fp32, offset)
-                projected_bf16 = vcast(projected, dtypes.bfloat16, mask=full)
-                vstore_pack(
-                    self.projection_bf16,
-                    offset,
-                    projected_bf16,
-                    full,
-                    pack_mode=PackMode.B32_TO_B16,
-                )
-        vec_sync_all()
-
-    @jit
-    def project(self, hidden_gm: Tensor, weight_gm: Tensor, n_idx, k_tiles):
-        """计算一个输出分块，并转换当前 AIV 负责的半块。"""
-        self.matmul_hidden(hidden_gm, weight_gm, n_idx, k_tiles)
-        self.cast_result()
-
-    @jit
-    def project_to_gm(self, hidden_gm, weight_gm, workspace_tile, n_idx, k_tiles):
-        """通过 Fixpipe 将完整投影舍入为 BF16，无需 AIV 再做类型转换。"""
-        self.matmul_hidden(hidden_gm, weight_gm, n_idx, k_tiles)
-        self.publish_result(workspace_tile)
-
-    @jit
-    def publish_result(self, workspace_tile):
-        mem_copy(
-            workspace_tile[0 : self.row_count, 0 : self.tile_width],
-            from_tensor(
-                self.l0c.next_read(),
-                layout=make_layout(self.l0c_shape),
-                data_format="nz",
-            ),
-        )
-
-    def publish(self, workspace_tile, subblock_idx):
-        out_half = tile_slice(
-            workspace_tile,
-            make_tiler((self.row_block, self.tile_width), alignment=(1, 1)),
-            (subblock_idx, 0),
-        )
-        mem_copy(out_half, self.projection_bf16)
-
-    def publish_source(self, workspace_tile, source, subblock_idx):
-        out_half = tile_slice(
-            workspace_tile,
-            make_tiler((self.row_block, self.tile_width), alignment=(1, 1)),
-            (subblock_idx, 0),
-        )
-        mem_copy(out_half, source)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -320,8 +176,10 @@ class Schedule:
     output_kc: int = 0
 
     def __post_init__(self):
+        # 检查调度参数和投影分块是否满足模板约束。
         if self.fa_width not in (32, 64, 128):
             raise ValueError("unsupported Fa partition width")
+        # Fa 只生成部分列时，第二级投影必须等各分块拼好后才能读取。
         if self.fa_width != 128 and (not self.split_fb):
             raise ValueError("partitioned Fa requires split_fb")
         if self.main_weight_l2_cache_ctl not in (0, 4):
@@ -334,6 +192,7 @@ class Schedule:
             raise ValueError("state_store_l2_cache_ctl must be 0 or 4")
         if self.state_load_l2_cache_ctl not in (0, 2, 4):
             raise ValueError("state_load_l2_cache_ctl must be 0, 2 or 4")
+        # 尾行支持与列宽绑定，行块和列块各自合法也不代表组合可用。
         if self.ragged_main and self.main_width != 256:
             raise ValueError("ragged_main requires N256")
         if self.main_width not in (128, 256, 384):
@@ -350,25 +209,23 @@ class Schedule:
             raise ValueError("state_update_unroll must be 1,2,4")
 
 
-def _pack_conv_weights(conv1d_weight: torch.Tensor, num_heads: int) -> torch.Tensor:
-    if tuple(conv1d_weight.shape) == (3, num_heads, CONV_KERNEL, TILE):
+def pack_conv_weights(conv1d_weight: torch.Tensor, num_heads: int) -> torch.Tensor:
+    """Expose QKV/head/tap/channel as a view of each supported weight layout."""
+    if tuple(conv1d_weight.shape) == (3, num_heads, CONV_KERNEL_SIZE, HEAD_DIM):
         return conv1d_weight
-    if tuple(conv1d_weight.shape) == (3, CONV_KERNEL, TILE):
-        return (
-            conv1d_weight[:, None, :, :]
-            .expand(3, num_heads, CONV_KERNEL, TILE)
-            .contiguous()
+    if tuple(conv1d_weight.shape) == (3, CONV_KERNEL_SIZE, HEAD_DIM):
+        return conv1d_weight[:, None, :, :].expand(
+            3, num_heads, CONV_KERNEL_SIZE, HEAD_DIM
         )
-    if tuple(conv1d_weight.shape) == (CONV_KERNEL, 3 * num_heads * TILE):
-        return (
-            conv1d_weight.view(CONV_KERNEL, 3, num_heads, TILE)
-            .permute(1, 2, 0, 3)
-            .contiguous()
+    if tuple(conv1d_weight.shape) == (CONV_KERNEL_SIZE, 3 * num_heads * HEAD_DIM):
+        return conv1d_weight.view(CONV_KERNEL_SIZE, 3, num_heads, HEAD_DIM).permute(
+            1, 2, 0, 3
         )
     raise ValueError("conv1d_weight must be [3,N,4,D], [3,4,D], or [4,3*N*D]")
 
 
-def _mega_workspace_views(workspace, row_count, widths):
+def mega_workspace_views(workspace, row_count, widths):
+    # 将工作区按各阶段的列宽拆成二维视图。
     regions = torch.split(workspace, [row_count * width for width in widths])
     views = []
     for region, width in zip(regions, widths):
@@ -377,288 +234,9 @@ def _mega_workspace_views(workspace, row_count, widths):
 
 
 @jit
-def _copy_weight_with_policy(dst, src, policy):
+def copy_weight_with_policy(weight_dst, weight_src, policy):
+    # 按指定的L2缓存策略搬运权重。
     if policy == 0:
-        mem_copy(dst, src, options=copy_options(l2_cache_ctl=0))
+        mem_copy(weight_dst, weight_src, options=copy_options(l2_cache_ctl=0))
     else:
-        mem_copy(dst, src, options=copy_options(l2_cache_ctl=4))
-
-
-class _Projection384Operations:
-    """为缓冲区布局各异的计算阶段提供共用投影操作。"""
-
-    projection_fp32: object
-
-    @jit
-    def matmul_hidden3(self, hidden_gm, weight_gm, m_group, n_macro, k_tiles):
-        for kc_idx in range(k_tiles * TILE // PROJECTION_KC):
-            a_l1_slot = from_tensor(
-                self.a_l1.next_write(),
-                layout=make_layout(self.a_l1_shape),
-                data_format="nz",
-            )
-            mem_copy(
-                a_l1_slot,
-                tile_slice(hidden_gm, (self.rows, PROJECTION_KC), (m_group, kc_idx)),
-                options=copy_options(l2_cache_ctl=self.input_l2_cache_ctl),
-            )
-            b_l1_slot = self.b_l1.next_write()
-            mem_copy(
-                b_l1_slot,
-                tile_slice(weight_gm, (3 * TILE, PROJECTION_KC), (n_macro, kc_idx)),
-                options=copy_options(l2_cache_ctl=self.weight_l2_cache_ctl),
-            )
-            for ks_idx in range(PROJECTION_KC // PROJECTION_KS):
-                l0a_slot = from_tensor(
-                    self.l0a.next_write(),
-                    layout=make_layout(self.l0a_shape),
-                    data_format="nz",
-                )
-                l0a_slot_source_3 = tile_slice(
-                    a_l1_slot, (self.rows, PROJECTION_KS), (0, ks_idx)
-                )
-                l0a_slot = l0a_slot[tuple(map(slice, l0a_slot_source_3.shape))]
-                mem_copy(l0a_slot, l0a_slot_source_3)
-                l0b_slot = self.l0b.next_write()
-                l0b_slot_source_8 = tile_slice(
-                    b_l1_slot, (TILE, PROJECTION_KS), (0, ks_idx)
-                )
-                l0b_slot = l0b_slot[tuple(map(slice, l0b_slot_source_8.shape))]
-                mem_copy(l0b_slot, l0b_slot_source_8)
-                matmul(self.l0c0, l0a_slot, l0b_slot, init=kc_idx == 0 and ks_idx == 0)
-                if (
-                    kc_idx == k_tiles * TILE // PROJECTION_KC - 1
-                    and ks_idx == PROJECTION_KC // PROJECTION_KS - 1
-                ):
-                    mem_copy(self.projection_half0, self.l0c0.partition(dim=0))
-                l0b_slot = self.l0b.next_write()
-                l0b_slot_source_9 = tile_slice(
-                    b_l1_slot, (TILE, PROJECTION_KS), (1, ks_idx)
-                )
-                l0b_slot = l0b_slot[tuple(map(slice, l0b_slot_source_9.shape))]
-                mem_copy(l0b_slot, l0b_slot_source_9)
-                matmul(self.l0c1, l0a_slot, l0b_slot, init=kc_idx == 0 and ks_idx == 0)
-                if (
-                    kc_idx == k_tiles * TILE // PROJECTION_KC - 1
-                    and ks_idx == PROJECTION_KC // PROJECTION_KS - 1
-                ):
-                    mem_copy(self.projection_half1, self.l0c1.partition(dim=0))
-                l0b_slot = self.l0b.next_write()
-                l0b_slot_source_10 = tile_slice(
-                    b_l1_slot, (TILE, PROJECTION_KS), (2, ks_idx)
-                )
-                l0b_slot = l0b_slot[tuple(map(slice, l0b_slot_source_10.shape))]
-                mem_copy(l0b_slot, l0b_slot_source_10)
-                matmul(self.l0c2, l0a_slot, l0b_slot, init=kc_idx == 0 and ks_idx == 0)
-                if (
-                    kc_idx == k_tiles * TILE // PROJECTION_KC - 1
-                    and ks_idx == PROJECTION_KC // PROJECTION_KS - 1
-                ):
-                    mem_copy(self.projection_half2, self.l0c2.partition(dim=0))
-
-    @jit
-    def acquire_result0(self):
-        self.projection_fp32 = self.projection_half0
-
-    @jit
-    def acquire_result1(self):
-        self.projection_fp32 = self.projection_half1
-
-    @jit
-    def acquire_result2(self):
-        self.projection_fp32 = self.projection_half2
-
-    @jit
-    def cast_result(self):
-        with vf(mode="simd"):
-            full, _ = update_mask(VL, elem_bits=32)
-            for segment in range(self.rows // 2 * TILE // VL):
-                offset = segment * VL
-                value = vcast(
-                    vload(self.projection_fp32, offset), dtypes.bfloat16, mask=full
-                )
-                vstore_pack(
-                    self.projection_bf16,
-                    offset,
-                    value,
-                    full,
-                    pack_mode=PackMode.B32_TO_B16,
-                )
-
-    @jit
-    def publish(self, workspace_gm, m_group, output_head, subblock_idx, source):
-        if const_expr(self.allow_tail):
-            start = m_group * self.rows + subblock_idx * (self.rows // 2)
-            valid = workspace_gm.shape[0] - start
-            if valid > self.rows // 2:
-                valid = self.rows // 2
-            if valid > 0:
-                mem_copy(
-                    workspace_gm[
-                        start : start + valid,
-                        output_head * TILE : (output_head + 1) * TILE,
-                    ],
-                    source[0:valid, None],
-                )
-        else:
-            self.publish_full(workspace_gm, m_group, output_head, subblock_idx, source)
-
-    def publish_full(self, workspace_gm, m_group, output_head, subblock_idx, source):
-        whole_tile = tile_slice(workspace_gm, (self.rows, TILE), (m_group, output_head))
-        out_half = tile_slice(
-            whole_tile,
-            make_tiler((self.rows // 2, TILE), alignment=(1, 1)),
-            (subblock_idx, 0),
-        )
-        mem_copy(out_half, source)
-
-
-class _Core32ProjectionOperations(_Projection384Operations):
-    """为缓冲区布局各异的计算阶段提供共用投影操作。"""
-
-    @jit
-    def _copy_projection_weight(self, dst, src):
-        mem_copy(dst, src, options=copy_options(l2_cache_ctl=self.weight_l2_cache_ctl))
-
-    @jit
-    def matmul_hidden3(self, hidden_gm, weight_gm, m_group, n_macro, k_tiles):
-        for kc_idx in range(k_tiles * TILE // PROJECTION_KC):
-            a_l1_slot = from_tensor(
-                self.a_l1.next_write(),
-                layout=make_layout(self.a_l1_shape),
-                data_format="nz",
-            )
-            mem_copy(
-                a_l1_slot,
-                tile_slice(
-                    hidden_gm,
-                    make_tiler((self.rows, PROJECTION_KC), alignment=(16, 16)),
-                    (m_group, kc_idx),
-                ),
-                options=copy_options(l2_cache_ctl=self.input_l2_cache_ctl),
-            )
-            b_l1_slot = self.b_l1.next_write()
-            self._copy_projection_weight(
-                b_l1_slot,
-                tile_slice(weight_gm, (3 * TILE, PROJECTION_KC), (n_macro, kc_idx)),
-            )
-            for ks_idx in range(PROJECTION_KC // PROJECTION_KS):
-                l0a_slot = from_tensor(
-                    self.l0a.next_write(),
-                    layout=make_layout(self.l0a_shape),
-                    data_format="nz",
-                )
-                l0a_slot_source_4 = tile_slice(
-                    a_l1_slot, (128, 128), (0, ks_idx * PROJECTION_KS // 128)
-                )[0 : self.rows, None]
-                l0a_slot = l0a_slot[tuple(map(slice, l0a_slot_source_4.shape))]
-                mem_copy(l0a_slot, l0a_slot_source_4)
-                l0b_slot = self.l0b.next_write()
-                l0b_slot_source_11 = tile_slice(
-                    b_l1_slot, (TILE, PROJECTION_KS), (0, ks_idx)
-                )
-                l0b_slot = l0b_slot[tuple(map(slice, l0b_slot_source_11.shape))]
-                mem_copy(l0b_slot, l0b_slot_source_11)
-                matmul(self.l0c0, l0a_slot, l0b_slot, init=kc_idx == 0 and ks_idx == 0)
-                if (
-                    kc_idx == k_tiles * TILE // PROJECTION_KC - 1
-                    and ks_idx == PROJECTION_KC // PROJECTION_KS - 1
-                ):
-                    mem_copy(self.projection_half0, self.l0c0.partition(dim=0))
-                l0b_slot = self.l0b.next_write()
-                l0b_slot_source_12 = tile_slice(
-                    b_l1_slot, (TILE, PROJECTION_KS), (1, ks_idx)
-                )
-                l0b_slot = l0b_slot[tuple(map(slice, l0b_slot_source_12.shape))]
-                mem_copy(l0b_slot, l0b_slot_source_12)
-                matmul(self.l0c1, l0a_slot, l0b_slot, init=kc_idx == 0 and ks_idx == 0)
-                if (
-                    kc_idx == k_tiles * TILE // PROJECTION_KC - 1
-                    and ks_idx == PROJECTION_KC // PROJECTION_KS - 1
-                ):
-                    mem_copy(self.projection_half1, self.l0c1.partition(dim=0))
-                l0b_slot = self.l0b.next_write()
-                l0b_slot_source_13 = tile_slice(
-                    b_l1_slot, (TILE, PROJECTION_KS), (2, ks_idx)
-                )
-                l0b_slot = l0b_slot[tuple(map(slice, l0b_slot_source_13.shape))]
-                mem_copy(l0b_slot, l0b_slot_source_13)
-                matmul(self.l0c2, l0a_slot, l0b_slot, init=kc_idx == 0 and ks_idx == 0)
-                if (
-                    kc_idx == k_tiles * TILE // PROJECTION_KC - 1
-                    and ks_idx == PROJECTION_KC // PROJECTION_KS - 1
-                ):
-                    mem_copy(self.projection_half2, self.l0c2.partition(dim=0))
-
-    def publish_full(self, workspace_gm, m_group, output_head, subblock_idx, source):
-        whole_tile = tile_slice(
-            workspace_gm,
-            make_tiler((self.rows, TILE), alignment=(16, 16)),
-            (m_group, output_head),
-        )
-        out_half = tile_slice(
-            whole_tile,
-            make_tiler((self.rows // 2, TILE), alignment=(1, 1)),
-            (subblock_idx, 0),
-        )
-        mem_copy(out_half, source)
-
-    @jit
-    def matmul_hidden2(self, x, w, group, macro):
-        for kc in range(28):
-            a = from_tensor(
-                self.a_l1.next_write(),
-                layout=make_layout(self.a_l1_shape),
-                data_format="nz",
-            )
-            b = self.b_l1.next_write()
-            if const_expr(self.allow_tail):
-                valid = x.shape[0] - group * self.rows
-                if valid > self.rows:
-                    valid = self.rows
-                mem_copy(
-                    a[0:valid, None],
-                    x[
-                        group * self.rows : group * self.rows + valid,
-                        kc * 256 : (kc + 1) * 256,
-                    ],
-                    options=copy_options(l2_cache_ctl=0),
-                )
-            else:
-                mem_copy(
-                    a,
-                    tile_slice(
-                        x, make_tiler((self.rows, 256), alignment=(16, 16)), (group, kc)
-                    ),
-                    options=copy_options(l2_cache_ctl=0),
-                )
-            self._copy_projection_weight(b, tile_slice(w, (256, 256), (macro, kc)))
-            for ks in range(4):
-                l0a = from_tensor(
-                    self.l0a.next_write(),
-                    layout=make_layout(self.l0a_shape),
-                    data_format="nz",
-                )
-                l0a_source_2 = tile_slice(a, (256, 64), (0, ks * 64 // 64))[
-                    0 : self.rows, None
-                ]
-                l0a = l0a[tuple(map(slice, l0a_source_2.shape))]
-                mem_copy(l0a, l0a_source_2)
-                l0b = self.l0b.next_write()
-                l0b_source_3 = tile_slice(b, (128, 64), (0, ks))
-                l0b = l0b[tuple(map(slice, l0b_source_3.shape))]
-                mem_copy(l0b, l0b_source_3)
-                matmul(self.l0c0, l0a, l0b, init=kc == 0 and ks == 0)
-                l0b = self.l0b.next_write()
-                l0b_source_4 = tile_slice(b, (128, 64), (1, ks))
-                l0b = l0b[tuple(map(slice, l0b_source_4.shape))]
-                mem_copy(l0b, l0b_source_4)
-                matmul(self.l0c1, l0a, l0b, init=kc == 0 and ks == 0)
-
-
-class _DynamicProjectionOperations(_Core32ProjectionOperations):
-    """复用投影组件，并在运行时选择权重缓存策略。"""
-
-    @jit
-    def _copy_projection_weight(self, dst, src):
-        _copy_weight_with_policy(dst, src, self.weight_l2_cache_ctl)
+        mem_copy(weight_dst, weight_src, options=copy_options(l2_cache_ctl=4))

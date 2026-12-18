@@ -15,9 +15,11 @@
 
 `mega_recurrent_kda`用于推理阶段的KDA递推。一次调用完成输入投影、因果Conv1D、SiLU、KDA递推、RMSNorm、输出门控和输出投影。算子支持等长的BSH输入和按token拼接的TH输入。
 
+`checkpoint_state` 是只读输入。需要根据已接受的 token 更新递推状态时，使用独立的 [CommitRecurrentKda](../commit_recurrent_kda/README.md)。
+
 ### 输入投影
 
-以单个请求为例，令$x_t$为本轮第$t$个token的输入列向量（$t$从1开始）。$W_{\mathrm{qkv}}$对应QKV权重，$W_a$和$W_b$对应两级decay权重，$W_\beta$和$W_z$分别对应beta和输出门控权重。以下公式省略中间舍入。
+以单个请求为例，令$x_t$为本轮第$t$个token的输入列向量（$t$从1开始）。$W_{\mathrm{qkv}}$对应QKV权重，$W_a$和$W_b$对应两级decay权重，$W_\beta$和$W_z$分别对应beta和输出门控权重。以下公式使用全秩输出门控，省略中间舍入。
 
 $$
 \begin{aligned}
@@ -99,8 +101,10 @@ $$
 - `B`本次调用的逻辑请求数。BSH取输入第1维，TH取`cu_seqlens.numel() - 1`。
 - `seq_len`BSH中每个请求的token数。
 - `total_tokens`TH中各请求token数之和。
-- `H`隐藏维度，固定为7168。
-- `N`当前TP实例的head数。TP4、TP8、TP16分别对应24、12、6。
+- `H`为隐藏维度。BSH 取 7168，TH 取 7168 或 arch35 支持的 4096。
+- `N`为当前实例的头数，取 `beta_projection_weight.shape[0]`。支持 6、12、24。arch35 的 TH 输入在 `H=4096` 时还支持以下两种配置。
+  - `N=16` 对应 TP4 的单卡分片，要求 BF16 QKV 和低秩输出门控，门控权重 A、B 的形状分别为 `[128,4096]` 和 `[2048,128]`。
+  - `N=64` 要求每个请求恰好有 6 个 token。
 - `D`每个head的维度，固定为128。
 - `P`投影通道数，`P = N * D`。
 - `block_num`五个状态池共用的物理块数，对应各池第1维。
@@ -112,11 +116,14 @@ $$
 | 参数名 | 输入/输出/属性 | 描述 | 数据类型 | 数据格式 |
 | --- | --- | --- | --- | --- |
 | `hidden_states` | 输入 | BSH或TH输入，形状为`[B,seq_len,H]`或`[total_tokens,H]`。 | BF16 | ND |
-| `qkv_projection_weight` | 输入 | Q、K、V投影权重，形状为`[3*P,H]`。 | BF16 | NZ |
+| `qkv_projection_weight` | 输入 | Q、K、V投影权重，形状为`[3*P,H]`。 | BF16 或 E4M3 | BF16 用 NZ，E4M3 用 ND |
+| `mx_scale` | 输入 | arch35 使用 E4M3 权重时必传，每 32 个输入通道共用一个指数。 | UINT8 或 E8M0 | ND |
 | `decay_projection_a_weight` | 输入 | 第一级decay投影，形状为`[D,H]`。 | BF16 | NZ |
 | `decay_projection_b_weight` | 输入 | 第二级decay投影，形状为`[P,D]`。 | BF16 | NZ |
 | `beta_projection_weight` | 输入 | beta投影，形状为`[N,H]`。 | BF16 | NZ |
-| `output_gate_projection_weight` | 输入 | 输出门控投影，形状为`[P,H]`。 | BF16 | NZ |
+| `output_gate_projection_weight` | 输入 | 全秩输出门控投影，形状为`[P,H]`。低秩时传 `None`。 | BF16 | NZ |
+| `output_gate_a_projection_weight` | 输入 | arch35 低秩门控第一级，形状为 `[D,H]`。 | BF16 | NZ |
+| `output_gate_b_projection_weight` | 输入 | arch35 低秩门控第二级，形状为 `[P,D]`。 | BF16 | NZ |
 | `output_norm_weight` | 输入 | 输出RMSNorm权重，形状为`[D]`。 | FP32 | ND |
 | `output_projection_weight` | 输入 | 输出投影，形状为`[H,P]`。 | BF16 | NZ |
 | `conv1d_weight` | 输入 | Conv权重，卷积核长度为4，形状为`[4,3*P]`、`[3,N,4,D]`或`[3,4,D]`。 | BF16 | ND |
@@ -155,6 +162,7 @@ $$
 | 公共 | `hidden_states` | INPUT | Tensor |
 |  | `out` | OUTPUT | Tensor |
 | QKV投影 | `qkv_projection_weight` | INPUT | Tensor |
+|  | `mx_scale` | INPUT(OPTIONAL) | Tensor |
 | 因果Conv1D | `conv1d_weight` | INPUT | Tensor |
 |  | `conv_state` | INPUT/OUTPUT | Tensor |
 |  | `conv_num_accepted_tokens` | INPUT | Tensor |
@@ -172,7 +180,9 @@ $$
 |  | `replay_decay` | INPUT/OUTPUT | Tensor |
 | 输出归一化、门控与投影 | `output_norm_weight` | INPUT | Tensor |
 |  | `rms_norm_eps` | ATTR(OPTIONAL) | float |
-|  | `output_gate_projection_weight` | INPUT | Tensor |
+|  | `output_gate_projection_weight` | INPUT | Tensor 或 None |
+|  | `output_gate_a_projection_weight` | INPUT(OPTIONAL) | Tensor |
+|  | `output_gate_b_projection_weight` | INPUT(OPTIONAL) | Tensor |
 |  | `output_projection_weight` | INPUT | Tensor |
 | 变长输入 | `cu_seqlens` | INPUT(OPTIONAL) | Tensor |
 
@@ -188,17 +198,17 @@ $$
 
 #### 公共参数组
 
-- **单参数约束** `hidden_states`为BF16/ND，隐藏维度固定为7168。BSH的批量和序列长度为正，TH的token数为正，批量满足`1 <= B <= block_num`，各维度均为正，不支持空Tensor。两种布局的总token数均小于`2**31`（主机侧值校验，aclgraph捕获期间跳过）。
+- **单参数约束** `hidden_states`为BF16/ND，隐藏维度通常为 7168。arch35 的 TH 输入还可使用 `H=4096`，此时 `0 < total_tokens < 1000000`。BSH的批量和序列长度为正，TH的token数为正，批量满足`1 <= B <= block_num`，各维度均为正，不支持空Tensor。两种布局的总token数均小于`2**31`（主机侧值校验，aclgraph捕获期间跳过）。
 
-- **存在性约束** 接口用于推理。除`rms_norm_eps`和`cu_seqlens`外，所有输入均须提供，缺失参数由接口schema直接拒绝。使用普通Tensor，Parameter先调用`.detach()`，未detach的Parameter输入会被拒绝。
+- **存在性约束** 接口用于推理。必传参数及各可选参数的适用条件见[接口说明](docs/torchapi_mega_recurrent_kda.md#约束说明)。使用普通Tensor，Parameter先调用`.detach()`，未detach的Parameter输入会被拒绝。
 
 - **一致性约束** 所有张量位于同一NPU，设备一致性逐张量校验并要求位于NPU设备。主输出与输入的形状、布局和数据类型一致（输出由算子按输入形状和布局分配，天然成立）。
 
-- **特性交叉约束** 六个投影权重须预先转换为NZ，其余张量使用ND，NZ/ND格式逐张量校验。五个状态池以外的输入张量必须连续。
+- **特性交叉约束** BF16 投影权重须预先转换为 NZ，E4M3 权重和其余张量使用 ND。五个状态池以外的输入张量必须连续。
 
 #### QKV投影参数组
 
-- **单参数约束** `qkv_projection_weight`为BF16/NZ，形状为`[3*P,H]`，依次对应Q、K、V。Q、K、V通道的排列顺序属于数据内容约定（算子按固定顺序切分，不检查权重内容排布）。
+- **单参数约束** `qkv_projection_weight`使用 BF16/NZ 或 arch35 支持的 E4M3/ND，形状为`[3*P,H]`，依次对应Q、K、V。Q、K、V通道的排列顺序属于数据内容约定（算子按固定顺序切分，不检查权重内容排布）。
 
 - **特性交叉约束** 输入宽度与`hidden_states`的`H`一致。输出的`3*P`通道与Conv权重及历史池匹配（Conv权重形状枚举和`conv_state`第3维均按同一`3*P`校验）。
 
@@ -208,7 +218,7 @@ $$
 
 - **一致性约束** `conv_num_accepted_tokens`为`[B]`的int32张量，取值为`[0,L-2]`。历史从`max(count-1,0)`开始读取三行、后两行写回块首、本轮未卷积的QKV投影紧随其后均为执行行为；计数值与真实历史长度是否语义一致由调用方保证。
 
-- **特性交叉约束** 按`state_indices`选择历史块。若本次最长请求有`max_seq_len`个token，须满足`L >= max_seq_len + 2`（BSH在调用入口校验；TH依赖主机侧序列长度，aclgraph捕获期间跳过）。
+- **特性交叉约束** 按`state_indices`选择历史块。若本次最长请求有`max_seq_len`个token，须满足`L >= max_seq_len + 2`（BSH在调用入口校验；TH 捕获时仅检查静态下界，实际最长序列由调用方在图外检查）。
 
 #### 衰减投影与门控参数组
 
@@ -220,7 +230,7 @@ $$
 
 - **单参数约束** `beta_projection_weight`为BF16/NZ，形状为`[N,H]`。`scale`须可表示为有限FP32；其具体取值不做限制（常用值为`D**-0.5`，数值效果由调用方负责）。Q/K归一化使用固定的`1e-6`（编译期常量）。
 
-- **特性交叉约束** `N`取24、12或6，分别对应TP4、TP8、TP16。所有权重与状态池按同一`N`和`D=128`组织。
+- **特性交叉约束** `N`的取值见[维度符号说明](#维度符号说明)。所有权重与状态池按同一`N`和`D=128`组织。
 
 #### 分页递推与回放参数组
 
@@ -228,13 +238,13 @@ $$
 
 - **一致性约束** 三个replay池的形状均为`[block_num,N,S,D]`，分别存储FP32更新向量、FP16归一化key和FP32指数化衰减系数，`S`为正。只写所选块的有效token前缀，保留其他块、记录尾部及块间间隙均为执行行为。
 
-- **特性交叉约束** Conv、checkpoint和三个replay池共享`block_num`与每个请求的物理块号。各池允许第0轴非连续，`stride(0)`可独立设置，但至少为一个块的元素数；其余轴必须连续。四个可写池须设置`requires_grad=False`，且不得与其他输入的有效存储区重叠（别名重叠逐对校验）。回放容量须满足`S >= max_seq_len`（BSH在调用入口校验；TH依赖主机侧序列长度，aclgraph捕获期间跳过）。
+- **特性交叉约束** Conv、checkpoint和三个replay池共享`block_num`与每个请求的物理块号。各池允许第0轴非连续，`stride(0)`可独立设置，但至少为一个块的元素数；其余轴必须连续。四个可写池须设置`requires_grad=False`，且不得与其他输入的有效存储区重叠（别名重叠逐对校验）。回放容量须满足`S >= max_seq_len`（BSH在调用入口校验；TH 捕获时仅检查静态下界，实际最长序列由调用方在图外检查）。
 
 例如，`state_indices=[5,0]`且两个请求分别有1和3个token时，算子分别写入物理块5的第0条replay记录和块0的前3条记录。两块剩余记录以及其他块保留原值。若第二个请求的Conv计数为2，则从块0的第1行开始读取历史。
 
 #### 输出归一化、门控与投影参数组
 
-- **单参数约束** `output_norm_weight`为`[D]`的FP32/ND张量，门控权重和输出投影权重分别为`[P,H]`和`[H,P]`的BF16/NZ张量。`rms_norm_eps`必须为正的正规FP32数。
+- **单参数约束** `output_norm_weight`为`[D]`的FP32/ND张量，全秩门控权重和输出投影权重分别为`[P,H]`和`[H,P]`的BF16/NZ张量。低秩门控使用两级 BF16/NZ 权重，不能同时提供全秩门控权重。`rms_norm_eps`必须为正的正规FP32数。
 
 - **存在性约束** 省略`rms_norm_eps`时使用`1e-5`（由接口默认值保证）。
 
@@ -248,11 +258,11 @@ $$
 
 - **一致性约束** 前缀和从0开始，严格递增，末项等于`total_tokens`。每个相邻差值是对应请求的有效token数。值校验需读到主机，aclgraph捕获期间跳过。
 
-- **特性交叉约束** 最长相邻差值决定`max_seq_len`，同时用于Conv和replay容量检查。TH需要将前缀和读到主机，因此不支持aclgraph（属执行限制而非校验项，算子内无法校验，由调用方避免对TH输入做aclgraph捕获）。
+- **特性交叉约束** 最长相邻差值决定 `max_seq_len`。arch35 H4096 捕获时不回读前缀和。每次回放前，调用方须保证前缀从 0 严格递增到总 token 数，最长序列不超过回放容量和 `L - 2`。N=64 时每段必须恰好为 6，N=16 可在总长度不变时更新各段长度。
 
 ### aclgraph图模式（ACL Graph）
 
-BSH输入支持aclgraph图模式。捕获前需预热算子与工作区，重放前须提供有效且互不重复的块号和合法的Conv计数。调用方负责共享工作区的生命周期与串行使用。TH输入需要在主机读取序列边界，因此不支持aclgraph。
+BSH 输入和 arch35 的 H4096 TH 输入支持 ACL Graph。其他 TH 输入不支持。捕获前先用合法输入在图外预热。回放时保持张量地址、形状和布局不变，原地更新输入并串行回放。调用方须保证状态块号有效且互不重复，Conv 计数合法，并管理图和张量的生命周期。
 
 ## 调用说明
 
@@ -270,4 +280,11 @@ BSH输入支持aclgraph图模式。捕获前需预热算子与工作区，重放
 python -m pytest experimental/attention/mega_recurrent_kda/tests/ut -q
 ```
 
-测试通过已安装扩展调用Torch算子。
+- `test_mega_recurrent_kda_ut.py` 按 `pytest_smoke` 标签选取 CSV 冒烟用例。正式 TTK 清单使用 19 个张量槽，序列长度不超过 8，详见 [TTK 使用说明](tests/assets/README.md)。
+- H4096 的安装包精度测试在 arch35 上使用当前设备和当前流的可用核数，自动加载已安装的扩展。优先使用 `cann_ops_transformer_custom`，未安装时使用 `cann_ops_transformer`。测试要求 OPP 中包含对应的 Native 内核。
+- `test_mega_recurrent_kda_arch92.py` 覆盖序列调度、Beta 分块、分组流水和卷积。
+- `test_mega_recurrent_kda_arch35.py` 覆盖 N=64、batch 1 到 80 的低秩门控和全秩门控，以及 N=16、batch 1 到 16 的 TP4 低秩门控。用 `-k test_h4096_tp4_precision` 选取 TP4 用例。NPU 参考计算需要支持 `torch.mm(..., out_dtype=torch.float32)` 的环境，已在 torch_npu 2.12 上验证。可用 pytest 的 `-k` 按已有用例名筛选。例如只测 batch 1 的低秩门控：
+
+```bash
+python -m pytest experimental/attention/mega_recurrent_kda/tests/ut/test_mega_recurrent_kda_arch35.py -m npu -k "B001 and low_rank" -q
+```

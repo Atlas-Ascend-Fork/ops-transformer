@@ -1,6 +1,6 @@
 # Mega TTK 用例
 
-所有套件统一使用 `torch.ops.cann_ops_transformer.mega_recurrent_kda` 和相同的 19 个张量槽，直接执行正式 CSV。插件在测试进程中为该算子注册一个仅供 TTK 使用的重载，接收用例配置和显式 None，再调用安装包的默认算子并校验结果。
+所有套件统一使用 `torch.ops.cann_ops_transformer.mega_recurrent_kda`，直接执行正式 CSV。插件在测试进程中为该算子注册一个仅供 TTK 使用的重载，接收用例配置和显式 None，再调用安装包的默认算子并校验结果。
 
 [English](README_en.md)
 
@@ -12,11 +12,12 @@ TTK 使用各架构的 CSV 清单。下表列出默认 [arch35](cases/arch35/) �
 | ttk_cases_redline.csv | 7 |
 | ttk_cases_generalization.csv | 398 |
 | ttk_cases_stc.csv | 43 |
-| ttk_cases_performance.csv | 102 |
+| ttk_cases_performance.csv | 202 |
 
 设计配置保留 S ≤ 8。两个架构的五张表均使用 `cores=0`，按当前流可用的 AIC 和 AIV 自动取核。历史 ID 中的 C64 仅用于标识用例。arch35 在形状和核数满足条件时使用固定长度专用调度，其他情况走通用路径。
-泛化清单沿用原「其他」清单的范围。性能清单使用 BSH，覆盖 S4/S8、TP4/8/16、
+泛化清单沿用原「其他」清单的范围。H7168 性能清单使用 BSH，覆盖 S4/S8、TP4/8/16、
 模型 batch 1～16 和 32，算子实际 B 为 TP × 模型 batch。
+H4096 性能清单使用 TH、S6 和低秩 Gate，N64 对应 TP1，N16 对应 TP4，模型 batch 均为 1～50。实际 B = 模型 batch × TP，Token 数 = 实际 B × 6。低秩用例在原有 19 个张量槽后追加两级 Gate 权重，共 21 个槽。
 性能采集需单独配置 profiling，清单校验与精度执行均不代表性能结果。
 
 `testcase_name` 是唯一用例 ID。TTK 按 `tensor_view_shapes`、`tensor_storage_shapes` 和 `tensor_view_strides` 分配张量。插件通过 describe 返回表中声明的 `input_dtypes`。BSH 的 `cu_seqlens` 槽填 `None`。
@@ -44,7 +45,7 @@ REJECT_ATOMIC 要求异常匹配且状态和记录保持不变。执行结果以
 
 ### arch92 清单
 
-进入 `tests/assets/cases/arch92` 选择 [arch92](cases/arch92/) 的 Mega-only 清单。共有 7 条红线、182 条拦截、45 条 STC、398 条泛化和 102 条性能形状。arch92 使用 AIC:AIV 1:1，根据当前流的 AIC/AIV 配额计算启动核数，等长 S4/S8 也走通用路径。
+进入 `tests/assets/cases/arch92` 选择 [arch92](cases/arch92/) 的 Mega-only 清单。共有 7 条红线、182 条拦截、45 条 STC、398 条泛化和 102 条性能形状。arch92 使用 AIC:AIV 1:1，根据当前流的 AIC/AIV 配额计算启动核数，等长 S4/S8 根据输入形状、卷积权重布局和核数配额选择执行路径。
 
 ## 执行
 

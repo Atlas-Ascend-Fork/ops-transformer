@@ -47,30 +47,37 @@ def apply_input_ranges(config, ranges):
     return config
 
 
-def selected_architecture():
-    arch = os.environ.get("KDA_ARCH", "arch35")
+def selected_architecture(arch=None):
+    if arch is None:
+        arch = os.environ.get("KDA_ARCH", "arch35")
     if arch not in ("arch35", "arch92"):
-        raise ValueError("KDA_ARCH must be arch35 or arch92")
+        raise ValueError("Architecture must be arch35 or arch92")
     return arch
 
 
-def _catalogue_path(suite):
-    return _CASE_DIR / selected_architecture() / f"ttk_cases_{suite}.csv"
+def _catalogue_path(suite, arch):
+    return _CASE_DIR / arch / f"ttk_cases_{suite}.csv"
+
+
+def catalogue(arch=None):
+    return _catalogue(selected_architecture(arch))[0]
 
 
 @functools.lru_cache(None)
-def catalogue():
+def _catalogue(arch):
     rows = []
+    suite_ids = {}
     for suite in _CASE_SUITES:
-        path = _catalogue_path(suite)
+        path = _catalogue_path(suite, arch)
         with path.open(encoding="utf-8-sig", newline="") as stream:
-            rows.extend(csv.DictReader(stream))
-    rows.sort(key=lambda row: _row_configuration(row)["ordinal"])
+            records = list(csv.DictReader(stream))
+            suite_ids[suite] = {row["testcase_name"] for row in records}
+            rows.extend(records)
+    parsed = [(row["testcase_name"], _row_configuration(row)) for row in rows]
+    parsed.sort(key=lambda item: item[1]["ordinal"])
     cases = {}
     aliases = {}
-    for row in rows:
-        c = _row_configuration(row)
-        cid = row["testcase_name"]
+    for cid, c in parsed:
         if cid in cases or c["case_id"] != cid:
             raise ValueError("Duplicate or inconsistent designed case ID: " + cid)
         cases[cid] = c
@@ -80,7 +87,10 @@ def catalogue():
             aliases[old] = cid
     if not cases:
         raise ValueError("Designed case CSV is empty")
-    return cases, aliases
+    return (cases, aliases), suite_ids
+
+
+catalogue.cache_clear = _catalogue.cache_clear
 
 
 def get(case_id):
@@ -90,8 +100,8 @@ def get(case_id):
     return dict(cases[case_id])
 
 
-def resolve_id(case_id):
-    cases, aliases = catalogue()
+def resolve_id(case_id, arch=None):
+    cases, aliases = catalogue(arch)
     if case_id in cases:
         return case_id
     if case_id in aliases:
@@ -99,29 +109,33 @@ def resolve_id(case_id):
     raise KeyError(case_id)
 
 
-def select(suite="all", ids=None):
-    cases, _ = catalogue()
+def select(suite="all", ids=None, *, arch=None):
+    (cases, _), suite_ids = _catalogue(selected_architecture(arch))
     rows = list(cases.values())
     if ids is not None:
-        wanted = {resolve_id(cid) for cid in ids}
+        wanted = {resolve_id(cid, arch) for cid in ids}
         rows = [c for c in rows if c["case_id"] in wanted]
     if suite in ("all", "mega"):
         return [dict(c) for c in rows]
+    # Categories and coverage tags cross catalogue boundaries.
+    if suite in suite_ids:
+        return [dict(c) for c in rows if c["case_id"] in suite_ids[suite]]
     if suite == "smoke":
         suite = "typical"
     if suite == "readme":
         suite = "readme_grid"
-    if suite == "interception":
-        return [dict(c) for c in rows if c["expected"] == "REJECT_ATOMIC"]
     return [dict(c) for c in rows if suite == c["category"] or suite in c["coverage"]]
 
 
-def write_csv(path, rows, *, for_ttk=False):
+def write_csv(path, rows, *, for_ttk=False, arch=None):
+    arch = selected_architecture(arch)
     # Export the full TTK rows so every tensor declaration survives selection.
     selected = {c["case_id"] for c in rows}
     records = []
     for suite in _CASE_SUITES:
-        with (_catalogue_path(suite)).open(encoding="utf-8-sig", newline="") as stream:
+        with _catalogue_path(suite, arch).open(
+            encoding="utf-8-sig", newline=""
+        ) as stream:
             reader = csv.DictReader(stream)
             fields = reader.fieldnames
             records.extend(row for row in reader if row["testcase_name"] in selected)
@@ -191,6 +205,8 @@ NAMES = [
     "dt_bias",
 ]
 WEIGHTS = (1, 2, 3, 4, 5, 7)
+GATE_FACTORS = ("output_gate_a_projection_weight", "output_gate_b_projection_weight")
+CSV_INPUTS = (*NAMES, "cu_seqlens", *GATE_FACTORS)
 
 
 def _make(config=None, *, device="cpu", poison=False):
@@ -226,7 +242,9 @@ def _make(config=None, *, device="cpu", poison=False):
         rand("decay_projection_a_weight", (128, width)),
         rand("decay_projection_b_weight", (p, 128)),
         rand("beta_projection_weight", (n, width)),
-        rand("output_gate_projection_weight", (p, width)),
+        None
+        if c.get("low_rank_gate")
+        else rand("output_gate_projection_weight", (p, width)),
         rand("output_norm_weight", (128,), torch.float32, 0.2),
         rand("output_projection_weight", (width, p)),
         rand("conv1d_weight", (4, 3 * p)),
@@ -315,6 +333,10 @@ def _make(config=None, *, device="cpu", poison=False):
         args["conv1d_weight"] = (
             grouped if form == "per_head" else grouped[:, 0]
         ).contiguous()
+    if c.get("low_rank_gate"):
+        # 低秩 Gate 按 H → 128 → N × D 分两次投影。
+        args[GATE_FACTORS[0]] = rand(GATE_FACTORS[0], (128, width))
+        args[GATE_FACTORS[1]] = rand(GATE_FACTORS[1], (p, 128))
     if device != "meta" and not poison:
         for name, spec in c.get("input_specs", {}).items():
             value = args[name]
@@ -345,7 +367,7 @@ def to_npu(args):
             actual.copy_(value)
         else:
             actual = value.npu()
-        if name in [NAMES[i] for i in WEIGHTS]:
+        if name in GATE_FACTORS or name in [NAMES[i] for i in WEIGHTS]:
             actual = torch_npu.npu_format_cast(actual, 29)
         result[name] = actual
     return result
@@ -569,7 +591,7 @@ def _main():
     parser.add_argument(
         "--for-ttk",
         action="store_true",
-        help="Export a temporary CSV with TTK plugin entrypoints",
+        help="Compatibility flag. Exported rows already contain the TTK API name.",
     )
     ns = parser.parse_args()
     rows = select(ns.suite, ids=ns.ids)

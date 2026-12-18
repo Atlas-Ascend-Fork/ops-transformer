@@ -17,6 +17,7 @@ Logs/provenance are collected by the external validation command, not test helpe
 from __future__ import annotations
 
 import ast
+import csv
 import ctypes
 import fcntl
 import hashlib
@@ -284,7 +285,7 @@ def test_xpu_uses_request_architecture(monkeypatch, architecture):
     )
     if architecture == "arch92":
         config["architecture"] = architecture
-    aligned = importlib.import_module(f"{adapter.__package__}._step_aligned")
+    aligned = importlib.import_module(f"{adapter.__package__}.golden")
     inputs = {name: object() for name in (*designed_cases.NAMES, "cu_seqlens")}
 
     class ReferenceReached(Exception):
@@ -372,7 +373,27 @@ def test_designed_case(case_id):
 
 
 # Host validation and diagnostic checks run without an NPU.
+def _validation_source(arch):
+    return ROOT / "op_dsl" / arch / "mega_recurrent_kda_validation.py"
+
+
+def _validate_inputs(validation, arguments):
+    if hasattr(validation, "validate_inputs"):
+        return validation.validate_inputs(arguments)
+    return validation.mega_metadata(arguments)
+
+
 def definitions(path, names, namespace):
+    # 单独提取校验类时不会执行模块导入，补齐 arch35 的模型常量。
+    if path == _validation_source("arch35") and "InputValidation" in names:
+        namespace.update(
+            H7168=7168,
+            H4096=4096,
+            HEAD_DIM=128,
+            CONV_KERNEL_SIZE=4,
+            _S6_HEADS=64,
+            H4096_TP4_HEADS=16,
+        )
     tree = ast.parse(path.read_text())
     nodes = [
         n
@@ -554,10 +575,11 @@ def test_independent_host_errors(arch, batch, blocks, length, message):
         TP4_HEADS=24,
         CONV_KERNEL=4,
     )
-    definitions(ROOT / f"op_dsl/{arch}/mega_recurrent_kda.py", {"InputValidation"}, ns)
+    definitions(_validation_source(arch), {"InputValidation"}, ns)
     validation = ns["InputValidation"]
-    # Tensor format checks require NPU; retain the actual pool geometry and scalar checks.
-    validation.tensor_metadata = staticmethod(lambda *args: None)
+    # Tensor format checks require NPU; retain the actual pool shape and scalar checks.
+    check = "check_tensor" if arch == "arch35" else "tensor_metadata"
+    setattr(validation, check, staticmethod(lambda *args: None))
     a = {
         name: None
         for name in (
@@ -585,7 +607,7 @@ def test_independent_host_errors(arch, batch, blocks, length, message):
         replay_decay=torch.empty(blocks, 6, 8, 128, device="meta"),
     )
     with pytest.raises(ValueError) as error:
-        validation.mega_metadata(a)
+        _validate_inputs(validation, a)
     assert str(error.value) == message
 
 
@@ -614,14 +636,12 @@ def test_stream_quota_is_preserved(arch, ratio, quota, monkeypatch):
     monkeypatch.setitem(sys.modules, "cannbotdsl", ns["cannbotdsl"])
     if arch == "arch92":
         platform = definitions(
-            ROOT / "op_dsl/arch92/_kda_platform.py",
+            ROOT / "op_dsl/arch92/mega_recurrent_kda_common.py",
             {"available_aic"},
             dict(ns, _TARGET=SimpleNamespace(name="dav-9201", aiv_per_aic=1)),
         )
-        ns["_platform"] = SimpleNamespace(available_aic=platform["available_aic"])
-    definitions(
-        ROOT / f"op_dsl/{arch}/mega_recurrent_kda.py", {"resolve_core_count"}, ns
-    )
+        ns["available_aic"] = platform["available_aic"]
+    definitions(_validation_source(arch), {"resolve_core_count"}, ns)
     ref = SimpleNamespace(device=SimpleNamespace(type="npu"))
     assert ns["resolve_core_count"](ref) == quota
 
@@ -782,20 +802,18 @@ def test_explicit_none_reaches_host_validation(
         TP4_HEADS=24,
         CONV_KERNEL=4,
     )
-    definitions(
-        ROOT / f"op_dsl/{architecture}/mega_recurrent_kda.py", {"InputValidation"}, ns
-    )
+    definitions(_validation_source(architecture), {"InputValidation"}, ns)
     expected = (
         "Expected cu_seqlens for TH layout, but got None"
         if target == "cu_seqlens"
         else f"Expected {target} to be a torch.Tensor, but got None"
     )
     with pytest.raises(TypeError) as error:
-        ns["InputValidation"].mega_metadata(arguments)
+        _validate_inputs(ns["InputValidation"], arguments)
     assert str(error.value) == expected
     arguments[target] = 1
     with pytest.raises(TypeError) as error:
-        ns["InputValidation"].mega_metadata(arguments)
+        _validate_inputs(ns["InputValidation"], arguments)
     assert str(error.value) == f"Expected {target} to be a torch.Tensor, but got int"
 
 
@@ -881,8 +899,27 @@ def test_original_csv_stock_ttk_entrypoints(architecture):
                     row["api_name"]
                     == "torch.ops.cann_ops_transformer.mega_recurrent_kda"
                 )
-                assert len(ast.literal_eval(row["tensor_view_shapes"])) == 19
-                assert len(ast.literal_eval(row["input_dtypes"])) == 19
+                slots = 21 if config.get("low_rank_gate") else 19
+                assert len(ast.literal_eval(row["tensor_view_shapes"])) == slots
+                assert len(ast.literal_eval(row["input_dtypes"])) == slots
+
+
+@pytest.mark.parametrize("heads,tp", [(64, 1), (16, 4)])
+def test_h4096_performance_batches(plugin, heads, tp):
+    """TH 展平后每条序列占 6 行，实际序列数为模型批量乘 TP。"""
+    cases = plugin.fixtures.select("performance", arch="arch35")
+    rows = [c for c in cases if c["H"] == 4096 and c["N"] == heads]
+    assert len(rows) == 50
+    for mb, case in enumerate(rows, 1):
+        batch = mb * tp
+        assert case["model_batch"] == mb and case["TP"] == tp
+        assert case["B"] == batch and case["lengths"] == [6] * batch
+        args = plugin.fixtures.make(case, device="meta")[0]
+        assert args["hidden_states"].shape == (batch * 6, 4096)
+        assert args["cu_seqlens"].shape == (batch + 1,)
+        assert args["output_gate_projection_weight"] is None
+        assert args["output_gate_a_projection_weight"].shape == (128, 4096)
+        assert args["output_gate_b_projection_weight"].shape == (heads * 128, 128)
 
 
 def test_stock_ttk_ranges_match_original_csv(explicit_none_inputs):
@@ -914,9 +951,7 @@ def test_tensor_contract_rows(explicit_none_inputs, architecture, monkeypatch):
         TP4_HEADS=24,
         CONV_KERNEL=4,
     )
-    definitions(
-        ROOT / f"op_dsl/{architecture}/mega_recurrent_kda.py", {"InputValidation"}, ns
-    )
+    definitions(_validation_source(architecture), {"InputValidation"}, ns)
     validation = ns["InputValidation"]
     seen = {"dtype": set(), "bad_rank": set()}
     for index in (*range(39, 93, 3), *range(222, 242)):
@@ -932,7 +967,7 @@ def test_tensor_contract_rows(explicit_none_inputs, architecture, monkeypatch):
         else:
             module.mutate(args, "generic", details)
         with pytest.raises(ValueError) as error:
-            validation.mega_metadata(args)
+            _validate_inputs(validation, args)
         assert str(error.value).startswith(f"Expected {target} to have ")
         assert all(re.search(p, str(error.value)) for p in config["match_all"]), (
             config["case_id"],
@@ -958,7 +993,7 @@ def test_csv_scalar_decoding(value):
 @pytest.mark.parametrize("arch", ["arch35", "arch92"])
 def test_runtime_diagnostics(arch, monkeypatch):
     ns = dict(torch=torch, HIDDEN_SIZE=7168, math=math, ctypes=ctypes)
-    definitions(ROOT / f"op_dsl/{arch}/mega_recurrent_kda.py", {"InputValidation"}, ns)
+    definitions(_validation_source(arch), {"InputValidation"}, ns)
     validation = ns["InputValidation"]
     with pytest.raises(ValueError) as error:
         validation._check_shape(
@@ -1066,7 +1101,7 @@ def test_decreasing_th_offsets_preserve_endpoints(arch, monkeypatch):
     config = json.loads(ast.literal_eval(row["attributes"])["case_config"])
     assert config["exception_types"] == ["ValueError"]
     ns = dict(torch=torch, HIDDEN_SIZE=7168)
-    definitions(ROOT / f"op_dsl/{arch}/mega_recurrent_kda.py", {"InputValidation"}, ns)
+    definitions(_validation_source(arch), {"InputValidation"}, ns)
     monkeypatch.setattr(
         torch,
         "npu",
@@ -1086,3 +1121,148 @@ def test_decreasing_th_offsets_preserve_endpoints(arch, monkeypatch):
         with pytest.raises(ValueError) as error:
             ns["InputValidation"].validate_mega_values(args)
         assert all(re.search(p, str(error.value)) for p in config["match_all"])
+
+
+# TTK runtime and architecture selection
+@pytest.fixture
+def plugin(monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1]))
+    for name in ("KDA_ARCH", "MKDA_TORCH_PACKAGE", "MKDA_RUN_DIR"):
+        monkeypatch.delenv(name, raising=False)
+    from assets.mega_recurrent_kda_spec import adapter as runtime
+
+    fixtures = runtime.fixtures
+    fixtures.load_operator.cache_clear()
+    yield runtime
+    fixtures.load_operator.cache_clear()
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["cann_ops_transformer_custom", "cann_ops_transformer", "cann_ops_transformer_lab"],
+)
+def test_discover_installed_package(plugin, monkeypatch, name):
+    if name.endswith("_lab"):
+        monkeypatch.setenv("MKDA_TORCH_PACKAGE", name)
+    custom = name.endswith("_custom")
+    monkeypatch.setattr(
+        importlib.util, "find_spec", lambda package: object() if custom else None
+    )
+    adapter = SimpleNamespace(
+        InputValidation=object(), _implementation_for_device=object()
+    )
+    op = SimpleNamespace(default=object())
+    namespace = SimpleNamespace(mega_recurrent_kda=op)
+    monkeypatch.setattr(plugin.torch.ops, "cann_ops_transformer", namespace)
+    extension = object()
+
+    def load(path):
+        if path == name:
+            return extension
+        assert path == name + ".ops.attention.mega_recurrent_kda.mega_recurrent_kda"
+        return adapter
+
+    monkeypatch.setattr(importlib, "import_module", load)
+    module = plugin.fixtures.load_operator()
+    assert module.extension is extension
+    assert module.mega_recurrent_kda is op.default
+    assert module.InputValidation is adapter.InputValidation
+
+
+@pytest.mark.parametrize(
+    "override,missing", [(None, "torch_npu"), ("missing_vendor", "missing_vendor")]
+)
+def test_no_silent_fallback(plugin, monkeypatch, override, missing):
+    if override:
+        monkeypatch.setenv("MKDA_TORCH_PACKAGE", override)
+    monkeypatch.setattr(importlib.util, "find_spec", lambda _: object())
+    load = Mock(side_effect=ModuleNotFoundError(name=missing))
+    monkeypatch.setattr(importlib, "import_module", load)
+    with pytest.raises(ModuleNotFoundError) as exc:
+        plugin.fixtures.load_operator()
+    assert exc.value.name == missing
+    load.assert_called_once()
+
+
+def test_catalogue_switch(plugin, monkeypatch):
+    fixtures = plugin.fixtures
+    arch35_cases = fixtures.catalogue("arch35")
+    arch92_cases = fixtures.catalogue("arch92")
+    assert arch35_cases is fixtures.catalogue("arch35")
+    assert arch92_cases is fixtures.catalogue("arch92")
+    assert not arch35_cases[0].keys() & arch92_cases[0].keys()
+    monkeypatch.setenv("KDA_ARCH", "arch92")
+    assert fixtures.catalogue() is arch92_cases
+    assert fixtures.get("arch92-C64-G-128")["architecture"] == "arch92"
+
+
+@pytest.mark.parametrize("arch", ["arch35", "arch92"])
+def test_csv_drives_both_references(plugin, monkeypatch, arch):
+    monkeypatch.setenv("KDA_ARCH", arch)
+    monkeypatch.setattr(plugin, "_available_core_quota", lambda _: 32)
+    config = plugin.fixtures.select("redline", arch=arch)[0]
+    payload = json.dumps(config)
+    aligned = importlib.import_module(plugin.fixtures.__package__ + ".golden")
+    run = Mock(return_value=(SimpleNamespace(device=SimpleNamespace(type="npu")),))
+    monkeypatch.setattr(aligned, "run_aligned", run)
+    monkeypatch.setattr(plugin.fixtures, "manifest", lambda _: {})
+    quota = Mock(side_effect=lambda action, *args, **kwargs: action())
+    monkeypatch.setattr(plugin, "_call_with_quota", quota)
+    tensors = [None] * (len(plugin.fixtures.NAMES) + 1)
+    plugin.verify_csv_hp(*tensors, case_config=payload)
+    plugin.verify_csv_peer(*tensors, case_config=payload)
+    assert [
+        (c.kwargs["device_kind"], c.kwargs["architecture"]) for c in run.call_args_list
+    ] == [("cpu", arch), ("npu", arch)]
+    assert quota.call_count == int(arch == "arch35")
+
+
+def test_reject_conflicting_architecture(plugin, monkeypatch):
+    monkeypatch.setenv("KDA_ARCH", "arch35")
+    with pytest.raises(ValueError, match="Use KDA_ARCH=arch92"):
+        plugin._case_configuration(
+            None, json.dumps(dict(architecture="arch92", case_id="example"))
+        )
+
+
+@pytest.mark.parametrize("arch", ["arch35", "arch92"])
+def test_named_suites_match_files(plugin, arch, tmp_path):
+    fixtures = plugin.fixtures
+    directory = Path(__file__).resolve().parents[1] / "assets" / "cases" / arch
+    for suite in ("generalization", "interception", "redline", "stc", "performance"):
+        path = directory / f"ttk_cases_{suite}.csv"
+        with path.open(encoding="utf-8-sig", newline="") as stream:
+            expected = {row["testcase_name"]: row for row in csv.DictReader(stream)}
+        cases = fixtures.select(suite, arch=arch)
+        assert len(cases) == len(expected) > 0
+        assert {c["case_id"] for c in cases} == expected.keys()
+        assert all(c.get("architecture", "arch35") == arch for c in cases)
+        target = tmp_path / path.name
+        fixtures.write_csv(target, cases, arch=arch)
+        with target.open(encoding="utf-8", newline="") as stream:
+            assert {
+                row["testcase_name"]: row for row in csv.DictReader(stream)
+            } == expected
+
+
+@pytest.mark.parametrize("arch", ["arch35", "arch92"])
+def test_generalization_filter_keeps_th_and_excludes_performance(plugin, arch):
+    fixtures = plugin.fixtures
+    th = fixtures.select("th_generalization", arch=arch)[0]["case_id"]
+    perf = fixtures.select("performance", arch=arch)[0]["case_id"]
+    cases = fixtures.select("generalization", ids=[th, perf], arch=arch)
+    assert [c["case_id"] for c in cases] == [th]
+
+
+def test_negative_case_propagates_error(plugin, monkeypatch):
+    monkeypatch.setenv("KDA_ARCH", "arch92")
+    monkeypatch.delenv("MKDA_ACTIVE_CASE", raising=False)
+    config = plugin.fixtures.select("interception")[0]
+
+    def fail_mutation(*args, **kwargs):
+        assert plugin.os.environ["MKDA_ACTIVE_CASE"] == config["case_id"]
+        raise RuntimeError("test mutation")
+
+    monkeypatch.setattr(plugin, "_negative_before_observation", fail_mutation)
+    with pytest.raises(RuntimeError, match="test mutation"):
+        plugin.reject(None, case_config=json.dumps(config))

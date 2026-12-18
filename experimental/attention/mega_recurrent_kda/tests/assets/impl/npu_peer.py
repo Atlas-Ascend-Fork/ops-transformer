@@ -58,6 +58,8 @@ def run(
     lower_bound=-5.0,
     rms_norm_eps=1e-5,
     cu_seqlens=None,
+    output_gate_a_projection_weight=None,
+    output_gate_b_projection_weight=None,
     *,
     reference_cores=0,
     architecture=None,
@@ -67,7 +69,7 @@ def run(
         architecture = os.environ.get("KDA_ARCH", "arch35")
     if architecture in ("arch35", "arch92"):
         arguments = locals().copy()
-        from ._step_aligned import run_aligned
+        from .golden import run_aligned
 
         return run_aligned(
             **arguments,

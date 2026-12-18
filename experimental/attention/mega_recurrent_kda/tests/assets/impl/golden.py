@@ -6,13 +6,15 @@
 # INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 # See LICENSE in the root of the software repository for the full text of the License.
 
-"""Independent CPU FP32 golden for Mega KDA."""
+"""Mega KDA 的 CPU Golden 和 CPU、NPU 共用的分步参考计算。"""
 
 from __future__ import annotations
 
 
-import torch
+import math
 import os
+
+import torch
 
 
 HEAD_DIM = 128
@@ -331,13 +333,560 @@ def _run_fp32(
     return torch.cat(out).view(hidden_states.shape), conv, u, k, decay
 
 
+# 按计算阶段对齐分块和类型转换，CPU 和 NPU 各自在本设备上计算。
+# Core counts for the arch35 fixed-length schedules used by the reference.
+_ARCH35_FIXED_LENGTH_CORES = (8, 16, 24, 28, 32)
+
+
+def schedule(c, architecture="arch35"):
+    if architecture == "arch92":
+        # The arch92 public entry always uses SequenceProjectionStage.
+        return dict(
+            branch="variable_length",
+            m=128,
+            k=128,
+            beta_k=128,
+            beta_n=128,
+            fa_segments=1,
+        )
+    if architecture != "arch35":
+        raise ValueError(f"Unsupported reference architecture: {architecture}")
+    total = sum(c["lengths"])
+    tp = 96 // c["N"]
+    cores = c.get("cores", 0)
+    optimized = (
+        (cores == 0 or cores in _ARCH35_FIXED_LENGTH_CORES)
+        and c.get("H", 7168) == 7168
+        and not c.get("low_rank_gate", False)
+        and c["B"] % tp == 0
+        and 1 <= c["B"] // tp <= 32
+        and len(set(c["lengths"])) == 1
+        and c["lengths"][0] in (4, 8)
+    )
+    if not optimized:
+        return dict(
+            branch="variable_length",
+            m=128,
+            k=128,
+            beta_k=128,
+            beta_n=128,
+            fa_segments=1,
+        )
+    if c["lengths"][0] == 4:
+        return dict(
+            branch="optimized_s4",
+            m=math.gcd(total, 128),
+            k=128,
+            beta_k=64,
+            beta_n=32 if c["N"] == 24 else 16,
+            fa_segments=1,
+        )
+    return dict(
+        branch="optimized_s8", m=128, k=128, beta_k=128, beta_n=16, fa_segments=1
+    )
+
+
+def copy_inputs(a, device):
+    result = {}
+    for key, value in a.items():
+        if not isinstance(value, torch.Tensor):
+            result[key] = value
+            continue
+        if value.device.type in ("npu", "privateuseone"):
+            import torch_npu
+
+            if torch_npu.get_npu_format(value) == 29:
+                value = torch_npu.npu_format_cast(value, 2)
+        result[key] = value.to(device).clone()
+    return result
+
+
+@torch.no_grad()
+def tile_fullk_mm(value, weight, *, m, n=128, device_kind, vector_num=2):
+    rows, inner = value.shape
+    cols = weight.shape[0]
+    pr = math.ceil(rows / m) * m
+    pc = math.ceil(cols / n) * n
+    x = torch.zeros((pr, inner), device=value.device, dtype=value.dtype)
+    x[:rows] = value
+    w = torch.zeros((pc, inner), device=weight.device, dtype=weight.dtype)
+    w[:cols] = weight
+    if device_kind == "cpu":
+        x = x.float()
+        w = w.float()
+    else:
+        assert x.dtype == w.dtype == torch.bfloat16
+
+    def execute():
+        out = torch.empty((pr, pc), device=value.device, dtype=torch.float32)
+        for row in range(0, pr, m):
+            for col in range(0, pc, n):
+                left = x[row : row + m].contiguous()
+                right = w[col : col + n].T.contiguous()
+                out[row : row + m, col : col + n] = (
+                    torch.mm(left, right)
+                    if device_kind == "cpu"
+                    else torch.mm(left, right, out_dtype=torch.float32)
+                )
+        return out[:rows, :cols].contiguous()
+
+    if device_kind == "cpu":
+        return execute()
+    stream = torch.npu.Stream()
+    torch.npu.synchronize()
+    torch.npu.set_stream_limit(stream, cube_num=1, vector_num=vector_num)
+    try:
+        with torch.npu.stream(stream):
+            result = execute()
+            torch.npu.synchronize()
+        return result
+    finally:
+        torch.npu.reset_stream_limit(stream)
+
+
+@torch.no_grad()
+def prepare(a, c, device_kind, architecture="arch35"):
+    dev = (
+        torch.device("cpu")
+        if device_kind == "cpu"
+        else torch.device("npu", torch.npu.current_device())
+    )
+    v = copy_inputs(a, dev)
+    s = schedule(c, architecture)
+    total = sum(c["lengths"])
+    x = v["hidden_states"].reshape(total, v["hidden_states"].shape[-1])
+
+    def mm(value, weight, *, n=128):
+        return tile_fullk_mm(
+            value,
+            weight,
+            m=s["m"],
+            n=n,
+            device_kind=device_kind,
+            vector_num=1 if architecture == "arch92" else 2,
+        )
+
+    def block(weight, n=128):
+        return mm(x, v[weight], n=n)
+
+    raw = block("qkv_projection_weight")
+    fa32 = block("decay_projection_a_weight")
+    fa = fa32.bfloat16()
+    fb32 = mm(fa, v["decay_projection_b_weight"])
+    fb = fb32.bfloat16()
+    beta32 = block("beta_projection_weight", n=s["beta_n"])
+    beta = beta32.bfloat16()
+    return dict(
+        a=v,
+        c=c,
+        schedule=s,
+        raw=raw,
+        fa_fp32=fa32,
+        fa=fa,
+        fb_fp32=fb32,
+        fb=fb,
+        beta_fp32=beta32,
+        beta=beta,
+        kind=device_kind,
+    )
+
+
+def project_original(value, weight, kind, dtype=torch.bfloat16):
+    if kind == "cpu":
+        y = torch.matmul(value.float().unsqueeze(0), weight.float().T).squeeze(0)
+    else:
+        y = torch.mm(value, weight.T, out_dtype=torch.float32)
+    return y.to(dtype)
+
+
+@torch.no_grad()
+def evaluate(prepared, *, explicit_ops):
+    v = prepared["a"]
+    c = prepared["c"]
+    kind = prepared["kind"]
+    dev = v["hidden_states"].device
+    B = c["B"]
+    N = c["N"]
+    P = N * 128
+    S = max(c["lengths"])
+    total = sum(c["lengths"])
+    lengths = torch.tensor(c["lengths"], device=dev, dtype=torch.long)
+    prefix = torch.cat(
+        [torch.zeros(1, device=dev, dtype=torch.long), lengths.cumsum(0)]
+    )
+    times = torch.arange(S, device=dev)
+    valid = times.unsqueeze(0) < lengths.unsqueeze(1)
+    positions = (prefix[:-1, None] + times).clamp(max=total - 1)
+    slots = v["state_indices"].long()
+    counts = v["conv_num_accepted_tokens"].long()
+    offsets = (counts - 1).clamp(min=0)
+    wc = v["conv1d_weight"]
+    if tuple(wc.shape) != (4, 3 * P):
+        if wc.ndim == 3:
+            wc = wc[:, None, :, :].expand(3, N, 4, 128)
+        wc = wc.permute(2, 0, 1, 3).reshape(4, 3 * P).contiguous()
+    wc = wc.float()
+    history = (
+        v["conv_state"][slots[:, None], offsets[:, None] + torch.arange(3, device=dev)]
+        .float()
+        .clone()
+    )
+    selected = history[:, 1:3].bfloat16().clone()
+    raw = prepared["raw"][positions]
+    cv = []
+    preacc = []
+    silu_values = []
+    for t in range(S):
+        cur = raw[:, t]
+        p1 = history[:, 1] * wc[1]
+        p3 = cur * wc[3]
+        if explicit_ops:
+            acc = torch.addcmul(p1, history[:, 0], wc[0]) + torch.addcmul(
+                p3, history[:, 2], wc[2]
+            )
+        else:
+            acc = history[:, 0] * wc[0] + p1 + (history[:, 2] * wc[2] + p3)
+        if explicit_ops:
+            activated = acc / (torch.exp(-acc) + 1.0)
+        else:
+            activated = (
+                acc * torch.sigmoid(acc)
+                if kind == "cpu"
+                else torch.nn.functional.silu(acc)
+            )
+        out = activated.bfloat16()
+        cv.append(out)
+        preacc.append(acc)
+        silu_values.append(activated)
+        next_history = torch.cat(
+            [history[:, 1:], cur.bfloat16().float().unsqueeze(1)], dim=1
+        )
+        history = torch.where(valid[:, t, None, None], next_history, history)
+    convolved = torch.stack(cv, dim=1)
+    q, k, val = convolved.view(B, S, 3, N, 128).float().unbind(2)
+    q = q * torch.rsqrt(q.square().sum(-1, keepdim=True) + 1e-6)
+    k = k * torch.rsqrt(k.square().sum(-1, keepdim=True) + 1e-6)
+    fb = prepared["fb"][positions].float().view(B, S, N, 128)
+    beta_raw = prepared["beta"][positions].float()
+    if explicit_ops:
+        neg_alpha = -v["A_log"].float().exp()
+        z = neg_alpha.view(1, 1, N, 1) * (fb + v["dt_bias"].float().view(1, 1, N, 128))
+        den = torch.exp(z) + 1.0
+        decay = torch.exp(
+            float(c["lower_bound"]) * torch.div(torch.ones_like(den), den)
+        )
+        den_beta = torch.exp(-beta_raw) + 1.0
+        beta = torch.div(torch.ones_like(den_beta), den_beta)
+    else:
+        decay = torch.exp(
+            float(c["lower_bound"])
+            * torch.sigmoid(
+                v["A_log"].float().exp().view(1, 1, N, 1)
+                * (fb + v["dt_bias"].float().view(1, 1, N, 128))
+            )
+        )
+        beta = beta_raw.sigmoid()
+    state = v["checkpoint_state"][slots].float().clone()
+    deltas = []
+    recurrent = []
+    for t in range(S):
+        decayed = state * decay[:, t].unsqueeze(-2)
+        delta = (val[:, t] - (decayed * k[:, t].unsqueeze(-2)).sum(-1)) * beta[
+            :, t
+        ].unsqueeze(-1)
+        updated = decayed + delta.unsqueeze(-1) * k[:, t].unsqueeze(-2)
+        state = torch.where(valid[:, t, None, None, None], updated, state)
+        deltas.append(delta)
+        recurrent.append((state * q[:, t].unsqueeze(-2)).sum(-1) * float(c["scale"]))
+    u = torch.stack(deltas, dim=1)
+    recurrent = torch.stack(recurrent, dim=1)
+    norm = (
+        recurrent
+        * torch.rsqrt(
+            recurrent.square().mean(-1, keepdim=True) + float(c["rms_norm_eps"])
+        )
+        * v["output_norm_weight"].float()
+    )
+    gate_weight = v["output_gate_projection_weight"]
+    gate_values = None
+    if gate_weight is None:
+        gate_a = project_original(
+            v["hidden_states"].reshape(total, -1),
+            v["output_gate_a_projection_weight"],
+            kind,
+        )
+        gate_values = project_original(
+            gate_a, v["output_gate_b_projection_weight"], kind
+        )
+    outputs = []
+    start = 0
+    x = v["hidden_states"].reshape(total, v["hidden_states"].shape[-1])
+    for b, length in enumerate(c["lengths"]):
+        gate = (
+            (
+                project_original(x[start : start + length], gate_weight, kind)
+                if gate_values is None
+                else gate_values[start : start + length]
+            )
+            .view(length, N, 128)
+            .float()
+            .sigmoid()
+        )
+        gated = (norm[b, :length] * gate).bfloat16().flatten(1)
+        outputs.append(project_original(gated, v["output_projection_weight"], kind))
+        start += length
+    conv_pool = v["conv_state"].clone()
+    up = v["replay_u"].clone()
+    kp = v["replay_k"].clone()
+    dp = v["replay_decay"].clone()
+    conv_pool[slots, :2] = selected
+    for t in range(S):
+        selected_slots = slots[valid[:, t]]
+        mask = valid[:, t]
+        conv_pool[selected_slots, 2 + t] = raw[mask, t].bfloat16()
+        up[selected_slots, :, t] = u[mask, t]
+        kp[selected_slots, :, t] = k[mask, t].half()
+        dp[selected_slots, :, t] = decay[mask, t]
+    outputs = (torch.cat(outputs).view(v["hidden_states"].shape), conv_pool, up, kp, dp)
+    trace = dict(
+        qkv_fp32=prepared["raw"],
+        fa_fp32=prepared["fa_fp32"],
+        fa_bf16=prepared["fa"],
+        fb_fp32=prepared["fb_fp32"],
+        fb_bf16=prepared["fb"],
+        beta_fp32=prepared["beta_fp32"],
+        beta_bf16=prepared["beta"],
+        convolved=convolved[valid],
+        conv_acc_fp32=torch.stack(preacc, 1)[valid],
+        silu_fp32=torch.stack(silu_values, 1)[valid],
+    )
+    return outputs, trace
+
+
+# arch92 按两个 64 元素分段执行归约，保持向量计算的舍入边界。
+def _half_sum(value):
+    """Two 64-lane reductions, then an FP32 addition."""
+    return value[..., :64].sum(-1, keepdim=True) + value[..., 64:].sum(-1, keepdim=True)
+
+
+def _folded_dot(state, vector):
+    """Multiply the high half, multiply-add the low half, then reduce 64 lanes."""
+    high = state[..., 64:] * vector[..., 64:].unsqueeze(-2)
+    return torch.addcmul(high, state[..., :64], vector[..., :64].unsqueeze(-2)).sum(-1)
+
+
+def _sigmoid(value):
+    denominator = torch.exp(-value) + 1.0
+    return torch.div(torch.ones_like(denominator), denominator)
+
+
+@torch.no_grad()
+def evaluate_arch92(prepared):
+    v, c, kind = prepared["a"], prepared["c"], prepared["kind"]
+    dev = v["hidden_states"].device
+    batch, heads = c["B"], c["N"]
+    width, steps = heads * 128, max(c["lengths"])
+    total = sum(c["lengths"])
+    lengths = torch.tensor(c["lengths"], device=dev, dtype=torch.long)
+    prefix = torch.cat(
+        (torch.zeros(1, device=dev, dtype=torch.long), lengths.cumsum(0))
+    )
+    times = torch.arange(steps, device=dev)
+    valid = times.unsqueeze(0) < lengths.unsqueeze(1)
+    positions = (prefix[:-1, None] + times).clamp(max=total - 1)
+    slots = v["state_indices"].long()
+    offsets = (v["conv_num_accepted_tokens"].long() - 1).clamp(min=0)
+    wc = v["conv1d_weight"]
+    if tuple(wc.shape) != (4, 3 * width):
+        if wc.ndim == 3:
+            wc = wc[:, None, :, :].expand(3, heads, 4, 128)
+        wc = wc.permute(2, 0, 1, 3).reshape(4, 3 * width).contiguous()
+    wc = wc.float()
+    history = (
+        v["conv_state"][slots[:, None], offsets[:, None] + torch.arange(3, device=dev)]
+        .float()
+        .clone()
+    )
+    selected = history[:, 1:3].bfloat16().clone()
+    raw = prepared["raw"][positions]
+    convolved, preacc, silu_values = [], [], []
+    for token in range(steps):
+        current = raw[:, token]
+        acc01 = torch.addcmul(history[:, 1] * wc[1], history[:, 0], wc[0])
+        acc23 = torch.addcmul(current * wc[3], history[:, 2], wc[2])
+        acc = acc01 + acc23
+        activated = acc / (torch.exp(-acc) + 1.0)
+        convolved.append(activated.bfloat16())
+        preacc.append(acc)
+        silu_values.append(activated)
+        next_history = torch.cat(
+            (history[:, 1:], current.bfloat16().float().unsqueeze(1)), dim=1
+        )
+        history = torch.where(valid[:, token, None, None], next_history, history)
+    convolved = torch.stack(convolved, dim=1)
+    q, k, value = convolved.view(batch, steps, 3, heads, 128).float().unbind(2)
+    q = torch.div(q, torch.sqrt(_half_sum(q.square()) + 1e-6)) * float(c["scale"])
+    k = torch.div(k, torch.sqrt(_half_sum(k.square()) + 1e-6))
+    fb = prepared["fb"][positions].float().view(batch, steps, heads, 128)
+    negative_alpha = -v["A_log"].float().exp()
+    gate_logit = negative_alpha.view(1, 1, heads, 1) * (
+        fb + v["dt_bias"].float().view(1, 1, heads, 128)
+    )
+    gate_denominator = torch.exp(gate_logit) + 1.0
+    decay = torch.exp(
+        torch.div(torch.ones_like(gate_denominator), gate_denominator)
+        * float(c["lower_bound"])
+    )
+    beta = _sigmoid(prepared["beta"][positions].float())
+    state = v["checkpoint_state"][slots].float().clone()
+    deltas, recurrent = [], []
+    for token in range(steps):
+        decay_key = decay[:, token] * k[:, token]
+        delta = (value[:, token] - _folded_dot(state, decay_key)) * beta[
+            :, token
+        ].unsqueeze(-1)
+        updates = delta.unsqueeze(-1) * k[:, token].unsqueeze(-2)
+        updated = torch.addcmul(updates, state, decay[:, token].unsqueeze(-2))
+        deltas.append(delta)
+        recurrent.append(_folded_dot(updated, q[:, token]))
+        state = torch.where(valid[:, token, None, None, None], updated, state)
+    u = torch.stack(deltas, dim=1)
+    recurrent = torch.stack(recurrent, dim=1)
+    mean_square = _half_sum(recurrent.square()) * (1.0 / 128)
+    root = torch.sqrt(mean_square + float(c["rms_norm_eps"]))
+    inverse_rms = torch.div(torch.ones_like(root), root)
+    normalized = (recurrent * inverse_rms) * v["output_norm_weight"].float()
+
+    def mm(left, right):
+        return tile_fullk_mm(left, right, m=128, n=128, device_kind=kind, vector_num=1)
+
+    # Gate and output projections also follow the global padded M dimension,
+    # rather than starting a new GEMM at each sequence boundary.
+    gate32 = mm(
+        v["hidden_states"].reshape(total, 7168), v["output_gate_projection_weight"]
+    )
+    gate = _sigmoid(gate32.bfloat16().float().view(total, heads, 128))
+    gated = (normalized[valid] * gate).bfloat16().flatten(1)
+    output = mm(gated, v["output_projection_weight"]).bfloat16()
+    conv = v["conv_state"].clone()
+    up, kp, dp = (v[name].clone() for name in ("replay_u", "replay_k", "replay_decay"))
+    conv[slots, :2] = selected
+    for token in range(steps):
+        mask = valid[:, token]
+        chosen = slots[mask]
+        conv[chosen, 2 + token] = raw[mask, token].bfloat16()
+        up[chosen, :, token] = u[mask, token]
+        kp[chosen, :, token] = k[mask, token].half()
+        dp[chosen, :, token] = decay[mask, token]
+    outputs = (output.view(v["hidden_states"].shape), conv, up, kp, dp)
+    trace = dict(
+        qkv_fp32=prepared["raw"],
+        fa_fp32=prepared["fa_fp32"],
+        fa_bf16=prepared["fa"],
+        fb_fp32=prepared["fb_fp32"],
+        fb_bf16=prepared["fb"],
+        beta_fp32=prepared["beta_fp32"],
+        beta_bf16=prepared["beta"],
+        conv_acc_fp32=torch.stack(preacc, 1)[valid],
+        silu_fp32=torch.stack(silu_values, 1)[valid],
+        convolved=convolved[valid],
+        gate_fp32=gate32,
+    )
+    return outputs, trace
+
+
+@torch.no_grad()
+def run_aligned(
+    hidden_states,
+    qkv_projection_weight,
+    decay_projection_a_weight,
+    decay_projection_b_weight,
+    beta_projection_weight,
+    output_gate_projection_weight,
+    output_norm_weight,
+    output_projection_weight,
+    conv1d_weight,
+    conv_state,
+    checkpoint_state,
+    replay_u,
+    replay_k,
+    replay_decay,
+    state_indices,
+    conv_num_accepted_tokens,
+    A_log,
+    dt_bias,
+    scale=128**-0.5,
+    lower_bound=-5.0,
+    rms_norm_eps=1e-5,
+    cu_seqlens=None,
+    output_gate_a_projection_weight=None,
+    output_gate_b_projection_weight=None,
+    *,
+    device_kind,
+    architecture="arch35",
+    reference_cores=0,
+):
+    """Compute independent five-output references; never accept DUT captures."""
+    a = locals().copy()
+    a.pop("device_kind")
+    a.pop("architecture")
+    a.pop("reference_cores")
+    # TTK Promote can widen floating inputs; recover their declared ABI dtypes.
+    bf16 = (
+        "hidden_states",
+        "qkv_projection_weight",
+        "decay_projection_a_weight",
+        "decay_projection_b_weight",
+        "beta_projection_weight",
+        "output_gate_projection_weight",
+        "output_gate_a_projection_weight",
+        "output_gate_b_projection_weight",
+        "output_projection_weight",
+        "conv1d_weight",
+        "conv_state",
+    )
+    for name in bf16:
+        if a[name] is not None:
+            a[name] = a[name].to(torch.bfloat16)
+    for name in (
+        "output_norm_weight",
+        "checkpoint_state",
+        "replay_u",
+        "replay_decay",
+        "A_log",
+        "dt_bias",
+    ):
+        a[name] = a[name].to(torch.float32)
+    a["replay_k"] = a["replay_k"].to(torch.float16)
+    if cu_seqlens is None:
+        lengths = [hidden_states.shape[1]] * state_indices.numel()
+    else:
+        prefix = cu_seqlens.detach().cpu().tolist()
+        lengths = [b - a for a, b in zip(prefix, prefix[1:])]
+    c = dict(
+        H=hidden_states.shape[-1],
+        cores=reference_cores,
+        low_rank_gate=output_gate_projection_weight is None,
+        B=len(lengths),
+        N=beta_projection_weight.shape[0],
+        lengths=lengths,
+        scale=scale,
+        lower_bound=lower_bound,
+        rms_norm_eps=rms_norm_eps,
+    )
+    prepared = prepare(a, c, device_kind, architecture)
+    if architecture == "arch92":
+        out, _ = evaluate_arch92(prepared)
+    else:
+        out, _ = evaluate(prepared, explicit_ops=True)
+    return out
+
+
 def run_fp32(*args, architecture=None, **kwargs):
     if architecture is None:
         architecture = os.environ.get("KDA_ARCH", "arch35")
     with torch.device("cpu"):
         if architecture in ("arch35", "arch92"):
-            from ._step_aligned import run_aligned
-
             return run_aligned(
                 *args,
                 **kwargs,
