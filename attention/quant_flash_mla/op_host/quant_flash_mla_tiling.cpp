@@ -30,6 +30,7 @@ using namespace quant_flash_mla;
 
 ASCENDC_EXTERN_C ge::graphStatus TilingQuantFlashMla(gert::TilingContext* context)
 {
+    OP_CHECK_IF(context == nullptr, OP_LOGE("QuantFlashMla", "Tiling context is nullptr."), return ge::GRAPH_FAILED);
     OP_LOGI(context, "QuantFlashMla TilingQuantFlashMla start.");
 
     auto platformInfoPtr = context->GetPlatformInfo();
@@ -52,6 +53,8 @@ ASCENDC_EXTERN_C ge::graphStatus TilingQuantFlashMla(gert::TilingContext* contex
 
 ASCENDC_EXTERN_C ge::graphStatus TilingPrepareForQuantFlashMla(gert::TilingParseContext* context)
 {
+    OP_CHECK_IF(context == nullptr, OP_LOGE("QuantFlashMla", "TilingParse context is nullptr."),
+                return ge::GRAPH_FAILED);
     auto platformInfoPtr = context->GetPlatformInfo();
     OP_CHECK_IF(platformInfoPtr == nullptr, OP_LOGE(context, "platformInfoPtr is null"), return ge::GRAPH_FAILED);
     auto compileInfoPtr = context->GetCompiledInfo<QuantFlashMlaCompileInfo>();

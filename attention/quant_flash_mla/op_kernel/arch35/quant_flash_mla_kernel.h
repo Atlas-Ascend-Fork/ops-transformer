@@ -124,13 +124,16 @@ public:
                                 __gm__ uint8_t* workspace, const QuantFlashMlaTilingData& tiling)
     {
         InitConstInfo(tiling);
+        // metadata header 统一经 GlobalTensor 读取, 不直接解引用 gm 地址
+        GlobalTensor<uint32_t> metaHeaderGm;
+        metaHeaderGm.SetGlobalBuffer((__gm__ uint32_t*)metadata, QFMLA_METADATA_HEADER_SIZE);
         // Metadata observes actual sequence contents, including empty KV batches.
-        constInfo_.needInitOutput = ((__gm__ uint32_t*)metadata)[QFMLA_HEAD_NEED_INIT_OUTPUT_INDEX] != 0;
+        constInfo_.needInitOutput = metaHeaderGm.GetValue(QFMLA_HEAD_NEED_INIT_OUTPUT_INDEX) != 0;
 
         // metadata header: [0]=sectionNum, [4]=aicCoreNum, [5]=aivCoreNum
-        sectionNum_ = ((__gm__ uint32_t*)metadata)[QFMLA_HEAD_SECTION_NUM_INDEX];
-        aicCoreNum_ = ((__gm__ uint32_t*)metadata)[QFMLA_HEAD_AIC_NUM_INDEX];
-        aivCoreNum_ = ((__gm__ uint32_t*)metadata)[QFMLA_HEAD_AIV_NUM_INDEX];
+        sectionNum_ = metaHeaderGm.GetValue(QFMLA_HEAD_SECTION_NUM_INDEX);
+        aicCoreNum_ = metaHeaderGm.GetValue(QFMLA_HEAD_AIC_NUM_INDEX);
+        aivCoreNum_ = metaHeaderGm.GetValue(QFMLA_HEAD_AIV_NUM_INDEX);
         // FA区: header之后, 布局[section][aicIdx][16]
         faMetaDataGm_.SetGlobalBuffer((__gm__ uint32_t*)(metadata + QFMLA_METADATA_HEADER_SIZE * sizeof(uint32_t)),
                                       aicCoreNum_ * QFMLA_FA_METADATA_SIZE * sectionNum_);
@@ -153,7 +156,7 @@ public:
         cacheSeqLensGm_.SetGlobalBuffer((__gm__ int32_t*)cacheSeqLens, constInfo_.kvSeqUsedSize);
         kvSeqUsedParser_.Init(cacheSeqLensGm_, constInfo_.kvSeqUsedSize, constInfo_.s2Size);
         // FD统一开关: metadata header[1], 由metadata算子按是否存在FD任务写入, 所有核一致
-        constInfo_.enableFlashDecode = static_cast<bool>(((__gm__ uint32_t*)metadata)[QFMLA_HEAD_IS_FD_INDEX]);
+        constInfo_.enableFlashDecode = static_cast<bool>(metaHeaderGm.GetValue(QFMLA_HEAD_IS_FD_INDEX));
         workspace = GetUserWorkspace(workspace);
 
         if ASCEND_IS_AIV {

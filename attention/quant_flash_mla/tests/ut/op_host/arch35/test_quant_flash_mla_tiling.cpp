@@ -13,6 +13,7 @@
 #include <vector>
 #include <gtest/gtest.h>
 #include "experiment/metadef/common/util/error_manager/error_manager.h"
+#include "base/registry/op_impl_space_registry_v2.h"
 #include "../quant_flash_mla_param.h"
 #include "tiling_case_executor.h"
 
@@ -84,6 +85,20 @@ INSTANTIATE_TEST_SUITE_P(
     QuantFlashMla, QuantFlashMlaArch35TilingTest,
     testing::ValuesIn(GetCasesFromCsv<QuantFlashMlaTilingUtParam>(ReplaceFileExtension2Csv(__FILE__))),
     PrintCaseInfoString<QuantFlashMlaTilingUtParam>);
+
+// Tiling 与 TilingParse 入口收到空指针时必须直接返回失败，避免下游解引用空 context
+TEST(QuantFlashMlaTilingDirect, RejectsNullContexts)
+{
+    auto spaceRegistry = gert::DefaultOpImplSpaceRegistryV2::GetInstance().GetSpaceRegistry();
+    ASSERT_NE(spaceRegistry, nullptr);
+    auto opImpl = spaceRegistry->GetOpImpl("QuantFlashMla");
+    ASSERT_NE(opImpl, nullptr);
+    ASSERT_NE(opImpl->tiling, nullptr);
+    ASSERT_NE(opImpl->tiling_parse, nullptr);
+
+    EXPECT_EQ(opImpl->tiling(nullptr), ge::GRAPH_FAILED);
+    EXPECT_EQ(opImpl->tiling_parse(nullptr), ge::GRAPH_FAILED);
+}
 
 namespace {
 using ErrorCodeTD = gert::TilingContextPara::TensorDescription;

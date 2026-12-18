@@ -106,7 +106,7 @@ ge::graphStatus QfmlaInfoParser::GetEmptyTensorFlag()
         }
         for (size_t i = 0; i < shape->GetStorageShape().GetDimNum(); i++) {
             if (shape->GetStorageShape().GetDim(i) == 0) {
-                OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(opName_, ToString(shape->GetStorageShape()).c_str(), name.c_str(),
+                OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(opName_, name.c_str(), ToString(shape->GetStorageShape()).c_str(),
                                                       ("Tensor " + name + " has empty dimension at axis " +
                                                        std::to_string(i) + ", size is 0, which is not supported")
                                                           .c_str());

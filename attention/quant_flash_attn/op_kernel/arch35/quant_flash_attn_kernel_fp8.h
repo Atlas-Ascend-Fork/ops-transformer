@@ -132,17 +132,19 @@ public:
                                 __gm__ uint8_t* workspace, __gm__ uint8_t* metadata, __gm__ uint8_t* sequsedQ,
                                 __gm__ uint8_t* sequsedKv, const QuantFlashAttnTilingData& tiling)
     {
-        sectionNum_ = ((__gm__ uint32_t*)metadata)[METADATA_HEADER_SECTION_NUM_INDEX];
-        metadataAicNum_ = ((__gm__ uint32_t*)metadata)[METADATA_HEADER_AIC_NUM_INDEX];
-        metadataAivNum_ = ((__gm__ uint32_t*)metadata)[METADATA_HEADER_AIV_NUM_INDEX];
-        constInfoFp8_.enableFlashDecode =
-            FLASH_DECODE && (((__gm__ uint32_t*)metadata)[METADATA_HEADER_IS_FD_INDEX] != 0U);
+        // metadata header 统一经 GlobalTensor 读取, 不直接解引用 gm 地址
+        GlobalTensor<uint32_t> metaHeaderGm;
+        metaHeaderGm.SetGlobalBuffer((__gm__ uint32_t*)metadata, METADATA_STRIDE);
+        sectionNum_ = metaHeaderGm.GetValue(METADATA_HEADER_SECTION_NUM_INDEX);
+        metadataAicNum_ = metaHeaderGm.GetValue(METADATA_HEADER_AIC_NUM_INDEX);
+        metadataAivNum_ = metaHeaderGm.GetValue(METADATA_HEADER_AIV_NUM_INDEX);
+        constInfoFp8_.enableFlashDecode = FLASH_DECODE && (metaHeaderGm.GetValue(METADATA_HEADER_IS_FD_INDEX) != 0U);
 
         faMetaDataGm_.SetGlobalBuffer((__gm__ uint32_t*)(metadata + METADATA_HEADER_OFFSET),
                                       sectionNum_ * metadataAicNum_ * METADATA_STRIDE);
 
         InitConstInfo(tiling);
-        constInfoFp8_.needInitOutput = ((__gm__ uint32_t*)metadata)[QFA_HEAD_NEED_INIT_OUTPUT_INDEX] != 0;
+        constInfoFp8_.needInitOutput = metaHeaderGm.GetValue(QFA_HEAD_NEED_INIT_OUTPUT_INDEX) != 0;
 
         keyPtr_ = key;
         valuePtr_ = value;

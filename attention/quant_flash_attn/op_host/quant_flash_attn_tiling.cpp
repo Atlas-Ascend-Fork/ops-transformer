@@ -42,6 +42,7 @@ static bool IsEmptyInput(gert::TilingContext* context)
 
 ASCENDC_EXTERN_C ge::graphStatus TilingQuantFlashAttn(gert::TilingContext* context)
 {
+    OP_CHECK_IF(context == nullptr, OP_LOGE("QuantFlashAttn", "Tiling context is nullptr."), return ge::GRAPH_FAILED);
     OP_LOGI(context, "QuantFlashAttn TilingQuantFlashAttn start.");
 
     auto platformInfoPtr = context->GetPlatformInfo();
@@ -102,6 +103,8 @@ ASCENDC_EXTERN_C ge::graphStatus TilingQuantFlashAttn(gert::TilingContext* conte
 
 ASCENDC_EXTERN_C ge::graphStatus TilingPrepareForQuantFlashAttn(gert::TilingParseContext* context)
 {
+    OP_CHECK_IF(context == nullptr, OP_LOGE("QuantFlashAttn", "TilingParse context is nullptr."),
+                return ge::GRAPH_FAILED);
     auto platformInfoPtr = context->GetPlatformInfo();
     OP_CHECK_IF(platformInfoPtr == nullptr, OP_LOGE(context, "platformInfoPtr is null"), return ge::GRAPH_FAILED);
     auto compileInfoPtr = context->GetCompiledInfo<QuantFlashAttnCompileInfo>();

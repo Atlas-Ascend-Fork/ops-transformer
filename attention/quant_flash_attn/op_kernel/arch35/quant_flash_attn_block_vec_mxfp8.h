@@ -1114,6 +1114,9 @@ public:
 
         LocalTensor<INPUT_T> mm2AL1Tensor;
         mm2AL1Tensor = outputBuf.ReinterpretCast<INPUT_T>();
+        // 32 是 8bit P 的 C0 宽度(1 个 32B datablock 装 32 个 S2 元素), 所以 s2BaseSizeCur / 32
+        // 得到沿 S2 方向的 datablock 个数, 作为 blockCount; blockLen 同样以 datablock 计,
+        // dst 每组间距 mBaseSize 个 datablock(dstStride 为其与 blockLen 的差)。
         if (likely(runInfo.actVecMSize != 0)) {
             int64_t dstOffset = constInfo_.subBlockIdx * (blockBytes / sizeof(INPUT_T)) * actVecMSizeAlign16 +
                                 s2BaseSizeCur * mBaseSize * subLoop;
@@ -1242,6 +1245,7 @@ public:
 
         LocalTensor<INPUT_T> mm2AL1TensorTail;
         mm2AL1TensorTail = outputBufTail.ReinterpretCast<INPUT_T>();
+        // 同主路径: 32 为 8bit P 的 C0 宽度, s2BaseSizeCurTail / 32 即沿 S2 方向的 datablock 个数。
         if (likely(runInfo.actVecMSize != 0)) {
             int64_t dstOffsetTail = constInfo_.subBlockIdx * (blockBytes / sizeof(INPUT_T)) * actVecMSizeAlign16Tail +
                                     s2BaseSizeCurTail * mBaseSize * subLoop;
