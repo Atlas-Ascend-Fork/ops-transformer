@@ -704,9 +704,9 @@ __aicore__ inline void FlashAttentionScoreGradKernelDeter<CubeBlockType, VecBloc
                 runInfos[preRunId].nextS2IdxNoChange = isLastLoop ? false : runInfos[runId].isS2IdxNoChange;
                 CrossCoreWaitFlag<0, PIPE_FIX>(this->SYNC_DETER_FIX_FLAG);
                 this->cubeBlock.IterateMmDsK(runInfos[preRunId], this->constInfo, this->dqWorkSpaceGm); // bmm3
-                CrossCoreSetFlag<0, PIPE_FIX>(this->SYNC_DETER_FIX_FLAG);
                 this->cubeBlock.IterateMmDsQ(runInfos[preRunId], this->constInfo, this->dkWorkSpaceGm); // bmm4
                 this->cubeBlock.IterateMmPDy(runInfos[preRunId], this->constInfo, this->dvWorkSpaceGm); // bmm5
+                CrossCoreSetFlag<0, PIPE_FIX>(this->SYNC_DETER_FIX_FLAG);
             }
             runInfos[preRunId].completed = true;
         } else {
