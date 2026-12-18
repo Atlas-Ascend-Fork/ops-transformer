@@ -63,6 +63,12 @@ class HcCubeComputeSplitK {
 public:
     __aicore__ inline HcCubeComputeSplitK(){};
 
+    // 分片包含多轮 K 时(preloadNextTile), ComputeDecode 在本轮内自行等待并搬入下一轮的 A/B 数据,
+    // Part1 随后不再搬入下一轮数据、也不再做对应的核间等待。
+    static constexpr bool PREFETCH_NEXT_TILE = true;
+    // 每个 Cube 核只负责一个 K 分片(Part1 按 (m,k) 网格一次性分配)。
+    static constexpr bool MULTI_SLICE_PER_CORE = false;
+
     // tilingData is only consumed by derived tiny variants (L1/L0 slot sizing);
     // the key=0/1 split-K cube path ignores it and keeps its fixed 2-slot layout.
     __aicore__ inline void Init(const GlobalTensor<float>& xGm, const GlobalTensor<float>& phiGm, TPipe* tpipe,

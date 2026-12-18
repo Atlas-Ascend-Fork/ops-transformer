@@ -258,6 +258,124 @@ void ExpectRegbaseTilingFailure(const RegbaseTilingBaseline& baseline)
     auto tilingContext = BuildRegbaseTilingContext(baseline, &compileInfo);
     EXPECT_FALSE(ExecuteTiling(*tilingContext, tilingInfo));
 }
+
+// ---- tiny route (tiling key 3) on 2201 ------------------------------------------------
+// The tiny route keeps the K split and the K rounds of the original route (key 1), so every slice
+// partial and the Part2 reduction order are the same as on key 1; only the number of launched cube
+// cores and the blocking inside the cube core differ.
+constexpr uint64_t TINY_AIC_CORE_NUM = 24;
+constexpr uint64_t TINY_AIV_CORE_NUM = 48;
+constexpr uint64_t TINY_UB_SIZE = 196608;
+constexpr int64_t TINY_BS_THRESHOLD = 32;
+// Position of a field in the serialized MhcPreSinkhornTilingData, in 8-byte units. The 32-bit
+// fields hcEps and normEps share unit 16, so a field of the TILING_DATA_FIELD_DEF list that comes
+// after them sits one unit below its position in that list.
+constexpr size_t TILING_UNIT_K = 22;
+constexpr size_t TILING_UNIT_K_L1_SIZE = 27;
+constexpr size_t TILING_UNIT_M_L1_SIZE = 28;
+constexpr size_t TILING_UNIT_CUBE_BLOCK_DIM_M = 29;
+constexpr size_t TILING_UNIT_CUBE_BLOCK_DIM_K = 30;
+constexpr size_t TILING_UNIT_CV_LOOP_K_SIZE = 32;
+constexpr size_t TILING_UNIT_MULT_CORE_SPLIT_K_SIZE = 33;
+constexpr size_t TILING_UNIT_CUBE_CORE_NUM = 45;
+
+struct TinyTilingFields {
+    int64_t k;
+    int64_t kL1Size;
+    int64_t mL1Size;
+    int64_t cubeBlockDimM;
+    int64_t cubeBlockDimK;
+    int64_t cvLoopKSize;
+    int64_t multCoreSplitKSize;
+    int64_t cubeCoreNum;
+};
+
+std::string Make2201SocInfo()
+{
+    return R"({"hardware_info":{"BT_SIZE":0,"load3d_constraints":"1",)"
+           R"("Intrinsic_fix_pipe_l0c2out":false,"Intrinsic_data_move_l12ub":true,)"
+           R"("Intrinsic_data_move_l0c2ub":true,"Intrinsic_data_move_out2l1_nd2nz":true,)"
+           R"("L2_SIZE":33554432,"L1_SIZE":524288,"L0A_SIZE":65536,"L0B_SIZE":65536,"L0C_SIZE":131072,)"
+           R"("UB_SIZE":)" +
+           std::to_string(TINY_UB_SIZE) + R"(,"CORE_NUM":)" + std::to_string(TINY_AIC_CORE_NUM) +
+           R"(,"cube_core_cnt":)" + std::to_string(TINY_AIC_CORE_NUM) + R"(,"vector_core_cnt":)" +
+           std::to_string(TINY_AIV_CORE_NUM) + R"(,"socVersion":"Ascend910B"}})";
+}
+
+std::unique_ptr<gert::TilingContextPara> BuildInferTilingContext(int64_t bs, int64_t d, bool needBackward = false)
+{
+    static optiling::MhcPreSinkhornCompileInfo compileInfo = {};
+    const int64_t hcMix = HC_MULT * HC_MULT + 2 * HC_MULT;
+    const int64_t phiDim1 = HC_MULT * d;
+    std::unique_ptr<gert::TilingContextPara> context(new gert::TilingContextPara(
+        "MhcPreSinkhorn",
+        {
+            {{{1, bs, HC_MULT, d}, {1, bs, HC_MULT, d}}, ge::DT_BF16, ge::FORMAT_ND},
+            {{{hcMix, phiDim1}, {hcMix, phiDim1}}, ge::DT_FLOAT, ge::FORMAT_ND},
+            {{{3}, {3}}, ge::DT_FLOAT, ge::FORMAT_ND},
+            {{{hcMix}, {hcMix}}, ge::DT_FLOAT, ge::FORMAT_ND},
+        },
+        {
+            {{{1, bs, d}, {1, bs, d}}, ge::DT_BF16, ge::FORMAT_ND},
+            {{{1, bs, HC_MULT}, {1, bs, HC_MULT}}, ge::DT_FLOAT, ge::FORMAT_ND},
+            {{{1, bs, HC_MULT, HC_MULT}, {1, bs, HC_MULT, HC_MULT}}, ge::DT_FLOAT, ge::FORMAT_ND},
+            {{{1, bs, HC_MULT}, {1, bs, HC_MULT}}, ge::DT_FLOAT, ge::FORMAT_ND},
+        },
+        {
+            {"hc_mult", Ops::Transformer::AnyValue::CreateFrom<int64_t>(HC_MULT)},
+            {"num_iters", Ops::Transformer::AnyValue::CreateFrom<int64_t>(NUM_ITERS)},
+            {"hc_eps", Ops::Transformer::AnyValue::CreateFrom<float>(1e-6f)},
+            {"norm_eps", Ops::Transformer::AnyValue::CreateFrom<float>(1e-6f)},
+            {"need_backward", Ops::Transformer::AnyValue::CreateFrom<bool>(needBackward)},
+        },
+        &compileInfo, "Ascend910B", TINY_AIC_CORE_NUM, TINY_UB_SIZE, 4096, Make2201SocInfo()));
+    if (needBackward) {
+        // With the gradient the operator has four additional outputs.
+        for (const auto& desc : std::vector<gert::TilingContextPara::TensorDescription>{
+                 {{{1, bs, hcMix}, {1, bs, hcMix}}, ge::DT_FLOAT, ge::FORMAT_ND},
+                 {{{1, bs, 1}, {1, bs, 1}}, ge::DT_FLOAT, ge::FORMAT_ND},
+                 {{{NUM_ITERS * 2, 1, bs, HC_MULT}, {NUM_ITERS * 2, 1, bs, HC_MULT}}, ge::DT_FLOAT, ge::FORMAT_ND},
+                 {{{NUM_ITERS * 2, 1, bs, HC_MULT, HC_MULT}, {NUM_ITERS * 2, 1, bs, HC_MULT, HC_MULT}},
+                  ge::DT_FLOAT,
+                  ge::FORMAT_ND},
+             }) {
+            context->outputTensorDesc_.push_back(desc);
+        }
+    }
+    return context;
+}
+
+// Selects the tiny route through the MHC_PRE_TINYBS switch of the host tiling for the current scope.
+class TinyModeScope {
+public:
+    explicit TinyModeScope(const char* mode)
+    {
+        EXPECT_EQ(setenv("MHC_PRE_TINYBS", mode, 1), 0);
+    }
+    ~TinyModeScope()
+    {
+        unsetenv("MHC_PRE_TINYBS");
+    }
+};
+
+int64_t ReadInt64TilingField(const TilingInfo& tilingInfo, size_t unit)
+{
+    size_t offset = unit * sizeof(int64_t);
+    EXPECT_LT(offset, tilingInfo.tilingDataSize) << "tiling data unit " << unit;
+    return ReadTilingField<int64_t>(tilingInfo.tilingData.get(), offset);
+}
+
+TinyTilingFields ReadTinyTilingFields(const TilingInfo& tilingInfo)
+{
+    return {ReadInt64TilingField(tilingInfo, TILING_UNIT_K),
+            ReadInt64TilingField(tilingInfo, TILING_UNIT_K_L1_SIZE),
+            ReadInt64TilingField(tilingInfo, TILING_UNIT_M_L1_SIZE),
+            ReadInt64TilingField(tilingInfo, TILING_UNIT_CUBE_BLOCK_DIM_M),
+            ReadInt64TilingField(tilingInfo, TILING_UNIT_CUBE_BLOCK_DIM_K),
+            ReadInt64TilingField(tilingInfo, TILING_UNIT_CV_LOOP_K_SIZE),
+            ReadInt64TilingField(tilingInfo, TILING_UNIT_MULT_CORE_SPLIT_K_SIZE),
+            ReadInt64TilingField(tilingInfo, TILING_UNIT_CUBE_CORE_NUM)};
+}
 } // namespace
 
 class MhcPreSinkhornTiling : public testing::Test {
@@ -896,4 +1014,126 @@ TEST_F(MhcPreSinkhornTiling, pre_mix_supports_tnd)
     DeserializeRegbaseTilingData(info, data);
     EXPECT_EQ(data.get_hasPremix(), 1);
     EXPECT_EQ(data.get_bs(), 256);
+}
+
+// ---- tiny route (tiling key 3) ---------------------------------------------------------
+
+TEST_F(MhcPreSinkhornTiling, tiny_keeps_k_split_and_rounds_of_original)
+{
+    for (int64_t d : {4096, 5120, 7168}) {
+        for (int64_t bs : std::array<int64_t, 3>{1, 4, TINY_BS_THRESHOLD}) {
+            SCOPED_TRACE(testing::Message() << "d=" << d << ", bs=" << bs);
+            TilingInfo original;
+            TilingInfo tiny;
+            {
+                TinyModeScope off("off");
+                ASSERT_TRUE(ExecuteTiling(*BuildInferTilingContext(bs, d), original));
+            }
+            {
+                TinyModeScope autoMode("auto");
+                ASSERT_TRUE(ExecuteTiling(*BuildInferTilingContext(bs, d), tiny));
+            }
+            ASSERT_EQ(original.tilingKey, 1);
+            ASSERT_EQ(tiny.tilingKey, 3);
+            const TinyTilingFields fOriginal = ReadTinyTilingFields(original);
+            const TinyTilingFields fTiny = ReadTinyTilingFields(tiny);
+            EXPECT_EQ(fTiny.k, HC_MULT * d);
+            EXPECT_EQ(fTiny.cubeBlockDimM, 1);
+            EXPECT_EQ(fTiny.cubeCoreNum, static_cast<int64_t>(tiny.blockNum));
+            EXPECT_LE(fTiny.cubeCoreNum, fOriginal.cubeBlockDimK);
+            // Same K slices: their length, their number and the rounds a slice is computed in.
+            EXPECT_EQ(fTiny.multCoreSplitKSize, fOriginal.multCoreSplitKSize);
+            EXPECT_EQ(fTiny.cubeBlockDimK, fOriginal.cubeBlockDimK);
+            EXPECT_EQ(fTiny.kL1Size, fOriginal.kL1Size);
+            EXPECT_EQ(fTiny.cvLoopKSize, fOriginal.cvLoopKSize);
+            // One L1 A/B slot of the tiny cube core holds one whole round.
+            EXPECT_EQ(fTiny.cvLoopKSize, fTiny.kL1Size);
+        }
+    }
+}
+
+TEST_F(MhcPreSinkhornTiling, tiny_slice_longer_than_one_round_keeps_the_original_rounds)
+{
+    // D=7168: 24 cores give 23 slices of 1280, which the original route computes as 1024 + 256.
+    TilingInfo original;
+    TilingInfo tiny;
+    {
+        TinyModeScope off("off");
+        ASSERT_TRUE(ExecuteTiling(*BuildInferTilingContext(1, 7168), original));
+    }
+    {
+        TinyModeScope autoMode("auto");
+        ASSERT_TRUE(ExecuteTiling(*BuildInferTilingContext(1, 7168), tiny));
+    }
+    const TinyTilingFields fOriginal = ReadTinyTilingFields(original);
+    const TinyTilingFields fTiny = ReadTinyTilingFields(tiny);
+    ASSERT_EQ(fOriginal.cubeBlockDimK, 23);
+    ASSERT_EQ(fOriginal.multCoreSplitKSize, 1280);
+    ASSERT_EQ(fOriginal.cvLoopKSize, 1024);
+    EXPECT_EQ(fTiny.cubeBlockDimK, fOriginal.cubeBlockDimK);
+    EXPECT_EQ(fTiny.multCoreSplitKSize, fOriginal.multCoreSplitKSize);
+    EXPECT_EQ(fTiny.cvLoopKSize, fOriginal.cvLoopKSize);
+}
+
+TEST_F(MhcPreSinkhornTiling, tiny_is_not_taken_for_backward_or_when_disabled)
+{
+    TilingInfo info;
+    {
+        TinyModeScope autoMode("auto");
+        ASSERT_TRUE(ExecuteTiling(*BuildInferTilingContext(4, 5120, true), info));
+        EXPECT_NE(info.tilingKey, 3);
+    }
+    {
+        TinyModeScope off("off");
+        ASSERT_TRUE(ExecuteTiling(*BuildInferTilingContext(4, 5120), info));
+        EXPECT_EQ(info.tilingKey, 1);
+    }
+    {
+        TinyModeScope autoMode("auto");
+        ASSERT_TRUE(ExecuteTiling(*BuildInferTilingContext(TINY_BS_THRESHOLD + 1, 5120), info));
+        EXPECT_NE(info.tilingKey, 3);
+    }
+}
+
+// Every slice of a core is processed in one pass over the rows, and one row of the A matrix needs
+// two L0A/L0B slots of 256 K each, so more than 32 rows do not fit even when the route is forced on.
+// Small batches run on fewer cube cores (several K slices per core), larger batches keep more
+// cores; in every case the K split stays that of the original route.
+TEST_F(MhcPreSinkhornTiling, tiny_slices_per_core_follow_the_batch_size)
+{
+    struct Case {
+        int64_t bs;
+        int64_t d;
+        int64_t expectCores;
+    };
+    const Case cases[] = {
+        {1, 5120, 7},   // 20 slices, 3 per core -> 7 cores
+        {4, 5120, 7},   // 3 per core -> 7 cores
+        {8, 5120, 7},   // 3 per core -> 7 cores
+        {16, 5120, 10}, // 2 per core -> 10 cores
+        {1, 4096, 6},   // 22 slices, 4 per core -> 6 cores
+        {1, 7168, 8},   // 23 slices of 2 rounds each: 3 per core -> 8 cores
+        {16, 7168, 12},
+    };
+    for (const Case& c : cases) {
+        SCOPED_TRACE(testing::Message() << "bs=" << c.bs << ", d=" << c.d);
+        TilingInfo info;
+        TinyModeScope autoMode("auto");
+        ASSERT_TRUE(ExecuteTiling(*BuildInferTilingContext(c.bs, c.d), info));
+        ASSERT_EQ(info.tilingKey, 3);
+        EXPECT_EQ(static_cast<int64_t>(info.blockNum), c.expectCores);
+        const TinyTilingFields f = ReadTinyTilingFields(info);
+        EXPECT_EQ(f.cubeCoreNum, c.expectCores);
+        EXPECT_EQ(f.cubeBlockDimK, c.d == 4096 ? 22 : (c.d == 5120 ? 20 : 23));
+        EXPECT_EQ(f.multCoreSplitKSize, c.d == 4096 ? 768 : (c.d == 5120 ? 1024 : 1280));
+        EXPECT_EQ(f.cvLoopKSize, 1024);
+    }
+}
+
+TEST_F(MhcPreSinkhornTiling, tiny_forced_on_is_rejected_when_the_rows_do_not_fit_into_l0)
+{
+    TilingInfo info;
+    TinyModeScope on("on");
+    ASSERT_TRUE(ExecuteTiling(*BuildInferTilingContext(TINY_BS_THRESHOLD + 16, 5120), info));
+    EXPECT_NE(info.tilingKey, 3);
 }

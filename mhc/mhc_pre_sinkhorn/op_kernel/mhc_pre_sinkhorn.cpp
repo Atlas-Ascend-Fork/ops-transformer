@@ -72,7 +72,7 @@ __global__ __aicore__ void mhc_pre_sinkhorn(GM_ADDR x, GM_ADDR phi, GM_ADDR alph
         op2.Process();
         pipeStage2.Destroy();
     } else if constexpr (schMode == static_cast<uint32_t>(MhcPreSinkhornTilingKey::TINY)) {
-        // -----------tiny: 8 AIC + 16 AIV, single-round single-slot cube, no needGrad------------
+        // -----------tiny: fewer AIC than key=1, one round per K slice, single-slot cube, no needGrad------------
         TPipe pipe;
         MhcPreSinkhorn::MhcPreSinkhornMembaseKSplitCorePart1<DTYPE_X, MhcPreSinkhorn::MhcPreSinkhornTinyCubeCompute> op;
         op.Init(x, phi, userWs, tilingData, &pipe);

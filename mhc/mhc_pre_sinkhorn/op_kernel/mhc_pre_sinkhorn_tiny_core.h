@@ -13,20 +13,24 @@
  * \brief key=3 tiny kernel for small-batch (decode) inference shapes.
  *
  * The tiny route reuses the key=1 Part1/Part2 synchronization and numerical
- * protocol verbatim; only the launch scale and the cube-inner blocking change:
- *  - blockDim = 8 AIC + 16 AIV (key=1 launches 20 AIC + 40 AIV);
- *  - one outer K round per core (tiling sets cvLoopKSize == multCoreSplitKSize),
- *    so the single L1 A/B slot holds the whole slice;
- *  - inner MMAD block K_TINY_L0 = 256 (key=1 uses 32), cutting the per-core
- *    scalar/issue loop of the A2/AB matmuls;
+ * protocol verbatim and keeps the key=1 K split (same slice length and slice
+ * count): every per-slice partial sum and the Part2 reduction order are the
+ * same as on key=1, so the outputs are bitwise identical to the original route.
+ * Only the scheduling across cores and the cube-inner blocking change:
+ *  - blockDim = coreNum AIC + 2 * coreNum AIV (key=1 launches every AIC). The
+ *    K slices are dealt out round-robin, blockIdx, blockIdx + cubeCoreNum, ...,
+ *    so each core handles several slices in sequence; the tiling picks the
+ *    slices per core from the batch size (small batches use fewer cores);
+ *  - the key=1 round split of a slice is kept as well (cvLoopKSize and kL1Size
+ *    are the key=1 tiling values): one L1 A/B slot holds one round, and a slice
+ *    with several rounds is written out and accumulated in GM as on key=1;
+ *  - inner MMAD block K_TINY_L0 = 256 (key=1 uses 32), which leaves the
+ *    per-slice sums unchanged and shortens the scalar/issue loop;
+ *  - the L0C buffer is double buffered (2 x 64KB), so the Fixpipe of a round
+ *    overlaps the Mmad of the next round;
  *  - Part2 is the key=1 original flow with the needGrad-only branches removed
  *    (the route only fires for needGrad=false); premix follows the upstream
  *    hin-fold consumption line by line.
- *
- * Workspace layout, reduction order and epilogue math are identical to key=1
- * for the same tiling field values; the only numerical deviation comes from the
- * different K-split length (kernel-count driven reduction order), reported as a
- * ULP-level difference during validation.
  */
 
 #ifndef MHC_PRE_SINKHORN_TINY_CORE_H
@@ -45,23 +49,33 @@ using namespace AscendC;
 // align16(rows or hcMix) * K_L0 * 4B <= 32KB, i.e. K_L0 <= 256 for hcMix=24,
 // rows<=32; take the upper bound. The host L1/L0 gate checks the same budget.
 constexpr uint64_t TINY_K_L0_SIZE = 256;
-// L0 slots are 64KB each (L0A/L0B/l0c TBuf); with K_TINY_L0 the double-slot
-// rotation peak equals 2 * align16(32) * 256 * 4B = 64KB.
+// L0A/L0B slots are 64KB each; with K_TINY_L0 the double-slot rotation peak
+// equals 2 * align16(32) * 256 * 4B = 64KB.
 constexpr uint64_t TINY_L0_BUF_BYTES = 64 * 1024;
 // Float offsets inside the L0 TBufs, mirroring the key=1 slot arithmetic.
 constexpr uint64_t TINY_L0AB_BUF_OFFSET = 32 * 256;
+// L0C is double buffered (2 x 64KB, the key=1 layout) so that the Fixpipe of one
+// round overlaps the Mmad of the next round of the same core.
+constexpr uint64_t TINY_L0C_BUF_NUM = 2;
 constexpr uint64_t TINY_L0C_BUF_OFFSET = 64 * 256;
+constexpr uint64_t TINY_L0C_BUF_BYTES = TINY_L0C_BUF_NUM * TINY_L0C_BUF_OFFSET * sizeof(float);
 constexpr uint64_t TINY_L0C_A2_BUF_OFFSET = 256 * 16;
 constexpr uint16_t TINY_UNIT_FLAG_ENABLE = 2;
 constexpr uint16_t TINY_UNIT_FLAG_ENABLE_AUTO_CLOSE = 3;
 
 // Single-L1-slot / wide-L0 variant of HcCubeComputeSplitK. The interface and
 // event protocol match HcCubeComputeSplitK so the upstream Part1 can drive it
-// unchanged; single-round operation is guaranteed by the tiny tiling
-// (cvLoopKSize == multCoreSplitKSize).
+// unchanged; one L1 slot holds one round of a K slice (the tiny tiling keeps the
+// key=1 kL1Size), while one core may run several slices.
 class MhcPreSinkhornTinyCubeCompute {
 public:
     __aicore__ inline MhcPreSinkhornTinyCubeCompute() {}
+
+    // This class has a single L1 A/B slot and never loads the next round of a slice
+    // itself: Part1 stages every round (B copy, cross-core wait, A copy).
+    static constexpr bool PREFETCH_NEXT_TILE = false;
+    // One cube core runs several K slices of the key=1 split in sequence.
+    static constexpr bool MULTI_SLICE_PER_CORE = true;
 
     __aicore__ inline void Init(const GlobalTensor<float>& xGm, const GlobalTensor<float>& phiGm, TPipe* tpipe,
                                 const MhcPreSinkhornTilingData* tilingData)
@@ -89,7 +103,7 @@ public:
         l0b_ = l0bBuffer.Get<float>();
 
         TBuf<TPosition::CO1> l0cBuffer;
-        tpipe->InitBuffer(l0cBuffer, TINY_L0_BUF_BYTES);
+        tpipe->InitBuffer(l0cBuffer, TINY_L0C_BUF_BYTES);
         l0c_ = l0cBuffer.Get<float>();
 
         // Pre-arm the L0 slots (double buffered) and the single L1 A/B slots.
@@ -138,11 +152,10 @@ public:
                                          bool a1Preloaded, bool preloadNextTile, uint64_t nextB1Offset,
                                          uint64_t nextB1Size)
     {
-        // Single-round by construction: the next-tile prefetch arguments are
-        // never live (Part1's preloadNextB1 is false because the whole K slice
-        // is covered by one round).
+        // One L1 tile per call: every round of a slice is staged by Part1, so the
+        // next-tile addresses are never used. preloadNextTile only says that the
+        // slice has another round after this one.
         (void)nextXGm;
-        (void)preloadNextTile;
         (void)nextB1Offset;
         (void)nextB1Size;
         // B slice was issued by CopyInB1; wait for its MTE2 completion.
@@ -154,15 +167,18 @@ public:
             CopyInA1(curKL1Size, xGm, l1a_, mmParams);
             SetFlag<HardEvent::MTE2_MTE1>(MM1_MTE2_MTE1_EVENT);
         }
+        // Once this round has been read from GM the AIVs may reuse its x_cast slot.
+        // The credit is returned as early as possible, so the AIVs can stage the
+        // next slice of this core while this one is computed and written out.
+        CrossCoreSetFlag<2, PIPE_MTE2>(SYNC_AIC_TO_AIV_FLAG);
         WaitFlag<HardEvent::MTE2_MTE1>(MM1_MTE2_MTE1_EVENT);
         ComputeL0Pairs(0, curKL1Size, mmParams.isLastK, mmParams);
         SetFlag<HardEvent::MTE1_MTE2>(X_MTE1_MTE2_EVENT);
         if (mmParams.isLastK) {
+            // The Fixpipe of this round goes to the other L0C buffer than the Mmad
+            // of the next round, so the two overlap (same scheme as key=1).
             Fixp(workspaceGlobalA2, workspaceGlobalAB, mmParams, !preloadNextTile);
             l0cLoopIdx_++;
-            if (!mmParams.useGmAccumulation) {
-                CrossCoreSetFlag<2, PIPE_FIX>(SYNC_AIC_TO_AIV_FLAG);
-            }
         }
     }
 
@@ -404,7 +420,7 @@ private:
 
     static constexpr uint64_t L0A_BUF_NUM = 2;
     static constexpr uint64_t L0B_BUF_NUM = 2;
-    static constexpr uint64_t L0C_BUF_NUM = 1;
+    static constexpr uint64_t L0C_BUF_NUM = TINY_L0C_BUF_NUM;
 
     uint64_t l0aLoopIdx_ = 0;
     uint64_t l0bLoopIdx_ = 0;

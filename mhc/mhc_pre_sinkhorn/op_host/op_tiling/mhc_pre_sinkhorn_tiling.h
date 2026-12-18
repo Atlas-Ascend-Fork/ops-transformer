@@ -233,7 +233,7 @@ public:
     ge::graphStatus CalcOpTiling();
     ge::graphStatus CalcMKSplitCoreMembasePart2Tiling();
     bool TinyResourceGate(int64_t splitKSize, int64_t mL1Size) const;
-    ge::graphStatus CalcTinyTiling(int64_t splitKSize, int64_t mL1Size);
+    ge::graphStatus CalcTinyTiling(int64_t splitKSize, int64_t kBlockNum, int64_t coreNum, int64_t mL1Size);
     ge::graphStatus CalcStage1Tiling();
     void CalcVectorCoreNum();
     ge::graphStatus CalcSinkhornTiling();

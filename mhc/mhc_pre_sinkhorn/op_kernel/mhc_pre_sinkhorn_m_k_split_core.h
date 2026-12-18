@@ -99,6 +99,23 @@ public:
         }
     }
 
+    // tiny 路由: 发射核数(cubeCoreNum)少于 K 分片数(cubeBlockDimK), 每个核串行处理 blockIdx,
+    // blockIdx + cubeCoreNum, ... 的 K 分片, 行方向不再切分。K 分片的长度和数量与 original 一致,
+    // 各分片的部分和写入相同的 workspace 槽位, Part2 侧的归约顺序也相同。
+    __aicore__ inline void GetTinyKSliceInfo(uint64_t& mGmEndOffset, uint64_t& kBlkFirst, uint64_t& kBlkStep,
+                                             uint64_t& kBlkEnd, uint64_t& curVectorBlockIdx)
+    {
+        uint64_t curBlockIdx = GetBlockIdx();
+        curVectorBlockIdx = curBlockIdx;
+        if ASCEND_IS_AIV {
+            curBlockIdx = curBlockIdx / NUM_TWO;
+        }
+        kBlkFirst = curBlockIdx;
+        kBlkStep = static_cast<uint64_t>(tilingData->cubeCoreNum);
+        kBlkEnd = static_cast<uint64_t>(tilingData->cubeBlockDimK);
+        mGmEndOffset = static_cast<uint64_t>(tilingData->bs);
+    }
+
     // 单个 m-chunk 的完整 k 循环(原 Process 的 m 循环体). b1/a1 预取状态每 chunk 组重置,
     // 跨 m-chunk 调用间不残留预取依赖. cvLoopIdx_ 跨调用连续, 维持 ws1 双 buffer 槽位交替.
     __aicore__ inline void ProcessMChunk(uint64_t mGmOffset, uint64_t mGmEndOffset, uint64_t kGmStartOffset,
@@ -156,8 +173,14 @@ public:
                     mmOutFp32WsGm[kBlkDimIdx_ * mmOutFp32BufSize_ + mGmOffset * mmOuterInnerSize_], mmParams,
                     a1Prefetched, preloadNextB1, nextB1Offset, nextB1Size);
                 cubeCompute_.SetBL1Mte1ToMte2Flag();
-                b1Prefetched = preloadNextB1;
-                a1Prefetched = preloadNextB1;
+                if constexpr (TCube::PREFETCH_NEXT_TILE) {
+                    b1Prefetched = preloadNextB1;
+                    a1Prefetched = preloadNextB1;
+                } else {
+                    // 该 Cube 实现不自行预取下一轮数据, 下一轮仍由 Part1 搬入并等待核间信号。
+                    b1Prefetched = false;
+                    a1Prefetched = false;
+                }
             } else {
                 CrossCoreWaitFlag(SYNC_AIC_TO_AIV_FLAG);
                 // vec.compute();
@@ -203,14 +226,38 @@ public:
             CrossCoreSetFlag<SYNC_MODE2, PIPE_FIX>(SYNC_AIC_TO_AIV_FLAG);
         }
 
-        uint64_t mGmBaseOffset = 0;
-        uint64_t mGmEndOffset = 0;
-        uint64_t kGmStartOffset = 0;
-        uint64_t kGmEndOffset = 0;
-        uint64_t curVectorBlockIdx = 0;
-        GetMkBlockInfo(mGmBaseOffset, mGmEndOffset, kGmStartOffset, kGmEndOffset, curVectorBlockIdx);
-        for (uint64_t mGmOffset = mGmBaseOffset; mGmOffset < mGmEndOffset; mGmOffset += tilingData->mL1Size) {
-            ProcessMChunk(mGmOffset, mGmEndOffset, kGmStartOffset, kGmEndOffset, curVectorBlockIdx);
+        if constexpr (TCube::MULTI_SLICE_PER_CORE) {
+            // tiny 路由: 每个 Cube 核串行处理 blockIdx, blockIdx + cubeCoreNum, ... 的 K 分片。
+            // 片间的 Cube/Vector 握手沿用 ProcessMChunk 内的配对: 每轮两个 Vector 核各发一次 flag 8
+            // (各搬一半的行), Cube 核等一次; 每轮结束后 Cube 核归还一次 flag 9, 末尾再用两次结束握手,
+            // 次数与 original 的单核多轮循环相同。
+            uint64_t mGmEndOffset = 0;
+            uint64_t kBlkFirst = 0;
+            uint64_t kBlkStep = 1;
+            uint64_t kBlkEnd = 0;
+            uint64_t curVectorBlockIdx = 0;
+            GetTinyKSliceInfo(mGmEndOffset, kBlkFirst, kBlkStep, kBlkEnd, curVectorBlockIdx);
+            for (uint64_t kBlkDimIdx = kBlkFirst; kBlkDimIdx < kBlkEnd; kBlkDimIdx += kBlkStep) {
+                kBlkDimIdx_ = kBlkDimIdx;
+                uint64_t kGmStartOffset = tilingData->multCoreSplitKSize * kBlkDimIdx;
+                uint64_t kGmEndOffset = kGmStartOffset + tilingData->multCoreSplitKSize;
+                if (kGmEndOffset > static_cast<uint64_t>(tilingData->k)) {
+                    kGmEndOffset = static_cast<uint64_t>(tilingData->k);
+                }
+                for (uint64_t mGmOffset = 0; mGmOffset < mGmEndOffset; mGmOffset += tilingData->mL1Size) {
+                    ProcessMChunk(mGmOffset, mGmEndOffset, kGmStartOffset, kGmEndOffset, curVectorBlockIdx);
+                }
+            }
+        } else {
+            uint64_t mGmBaseOffset = 0;
+            uint64_t mGmEndOffset = 0;
+            uint64_t kGmStartOffset = 0;
+            uint64_t kGmEndOffset = 0;
+            uint64_t curVectorBlockIdx = 0;
+            GetMkBlockInfo(mGmBaseOffset, mGmEndOffset, kGmStartOffset, kGmEndOffset, curVectorBlockIdx);
+            for (uint64_t mGmOffset = mGmBaseOffset; mGmOffset < mGmEndOffset; mGmOffset += tilingData->mL1Size) {
+                ProcessMChunk(mGmOffset, mGmEndOffset, kGmStartOffset, kGmEndOffset, curVectorBlockIdx);
+            }
         }
         if ASCEND_IS_AIC {
             cubeCompute_.End();
