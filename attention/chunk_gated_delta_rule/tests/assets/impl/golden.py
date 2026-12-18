@@ -264,20 +264,71 @@ def _restore_benchmark_input_dtypes(
     operator's public interface, so restore the declared dtypes before running it.
     The upward promotion used by TTK is exact (BF16->FP32, FP32->FP64), so this
     round trip does not change the original input values.
+
+     TTK rewrites ``ctx.tensor_dtypes`` alongside the promoted tensors (see
+     ``ttk/core_modules/aclnn/golden.py``: ``ctx.tensor_dtypes = ...``), so the
+     declared dtypes arriving here are already the *promoted* ones and cannot be
+     used to recover the interface dtypes. Fall back to the fixed public contract
+     of this operator whenever the declaration is not narrower than the tensor:
+     q/k/v/beta are BF16, initial_state is BF16 or FP32, actual_seq_lengths is
+     int32 and g is FP32.
     """
     dtypes = _flatten_tensor_dtypes(tensor_dtypes)
 
-    def declared(index):
-        return dtypes[index] if index < len(dtypes) else None
+    def declared(index, contract=None):
+        """Prefer the testcase declaration; fall back to the interface contract.
+
+        A declaration is only usable when it is at least as narrow as the tensor
+        it describes. Promote makes the declaration *wider* (BF16 -> FP32), which
+        is exactly the case where the contract must win.
+        """
+        name = dtypes[index] if index < len(dtypes) else None
+        dtype = (
+            name
+            if isinstance(name, torch.dtype)
+            else getattr(torch, str(name), None)
+            if name is not None
+            else None
+        )
+        if isinstance(dtype, torch.dtype) and contract is not None:
+            if _dtype_width(dtype) <= _dtype_width(contract):
+                return dtype
+            return contract
+        return dtype if isinstance(dtype, torch.dtype) else contract
+
+    # initial_state 的真实 dtype 无法从被 Promote 的声明恢复（BF16 与 FP32 都提升
+    # 为 float32）。finalState 槽位是纯输出、不参与 Promote，其声明忠实反映接口
+    # 契约：sfloat32 用例为 float32，其余为 bfloat16。用它反推 initial_state。
+    state_contract = (
+        torch.float32 if _declared_is_float32(dtypes, 8) else torch.bfloat16
+    )
 
     return (
-        _restore_original_dtype(query, declared(0)),
-        _restore_original_dtype(key, declared(1)),
-        _restore_original_dtype(value, declared(2)),
-        _restore_original_dtype(beta, declared(3)),
-        _restore_original_dtype(initial_state, declared(4)),
-        _restore_original_dtype(actual_seq_lengths, declared(5)),
-        _restore_original_dtype(g, declared(6)),
+        _restore_original_dtype(query, declared(0, torch.bfloat16)),
+        _restore_original_dtype(key, declared(1, torch.bfloat16)),
+        _restore_original_dtype(value, declared(2, torch.bfloat16)),
+        _restore_original_dtype(beta, declared(3, torch.bfloat16)),
+        # benchmark 的输出 dtype 跟随 initial_state.dtype，必须与 NPU 的实际输出
+        # dtype 对齐，否则 BF16 输出与 FP32 参考比对会把误差放大两个数量级。
+        _restore_original_dtype(initial_state, state_contract),
+        _restore_original_dtype(actual_seq_lengths, declared(5, torch.int32)),
+        _restore_original_dtype(g, declared(6, torch.float32)),
+    )
+
+
+def _declared_is_float32(dtypes, index):
+    """True when the declared dtype at ``index`` is a 32-bit float."""
+    name = dtypes[index] if index < len(dtypes) else None
+    if name is None:
+        return False
+    dtype = name if isinstance(name, torch.dtype) else getattr(torch, str(name), None)
+    return isinstance(dtype, torch.dtype) and dtype == torch.float32
+
+
+def _dtype_width(dtype):
+    """Bit width of a torch dtype, used to compare declaration against contract."""
+    return (
+        torch.finfo(dtype).bits if dtype.is_floating_point else torch.iinfo(dtype).bits
     )
 
 

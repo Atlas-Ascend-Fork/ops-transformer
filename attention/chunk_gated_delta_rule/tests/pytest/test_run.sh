@@ -177,18 +177,28 @@ run_custom() {
     local c_has_g="true"
     local c_contig="true"
 
+    # 取带值选项的参数值：要求选项后还有参数，且该参数不是另一个选项
+    require_opt_value() {
+        local opt_name="$1"
+        if [ $# -lt 2 ] || [ -z "$2" ] || [[ "$2" == -* ]]; then
+            echo "错误：选项 ${opt_name} 需要一个参数值，且不能以 '-' 开头"
+            show_help
+            exit 1
+        fi
+    }
+
     while [ $# -gt 0 ]; do
         case "$1" in
-            --pt)          pt_file="$2"; shift 2;;
-            --B)           c_B="$2"; shift 2;;
-            --seqlen)      c_seqlen="$2"; shift 2;;
-            --nk)          c_nk="$2"; shift 2;;
-            --nv)          c_nv="$2"; shift 2;;
-            --dk)          c_dk="$2"; shift 2;;
-            --dv)          c_dv="$2"; shift 2;;
-            --chunk_size)  c_chunk_size="$2"; shift 2;;
-            --dtype)       c_dtype="$2"; shift 2;;
-            --state_dtype) c_state_dtype="$2"; shift 2;;
+            --pt)          require_opt_value "$@"; pt_file="$2"; shift 2;;
+            --B)           require_opt_value "$@"; c_B="$2"; shift 2;;
+            --seqlen)      require_opt_value "$@"; c_seqlen="$2"; shift 2;;
+            --nk)          require_opt_value "$@"; c_nk="$2"; shift 2;;
+            --nv)          require_opt_value "$@"; c_nv="$2"; shift 2;;
+            --dk)          require_opt_value "$@"; c_dk="$2"; shift 2;;
+            --dv)          require_opt_value "$@"; c_dv="$2"; shift 2;;
+            --chunk_size)  require_opt_value "$@"; c_chunk_size="$2"; shift 2;;
+            --dtype)       require_opt_value "$@"; c_dtype="$2"; shift 2;;
+            --state_dtype) require_opt_value "$@"; c_state_dtype="$2"; shift 2;;
             --no_g)        c_has_g="false"; shift;;
             --no_contig)   c_contig="false"; shift;;
             graph)         USE_GRAPH=true; shift;;
