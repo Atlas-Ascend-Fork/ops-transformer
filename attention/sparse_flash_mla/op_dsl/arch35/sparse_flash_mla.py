@@ -5988,7 +5988,7 @@ def sparse_flash_mla(
     _core_counts=None,
 ):
     """Metadata-scheduled N1<=64 sparse SMLA, including PA KV."""
-    from ..sparse_flash_mla import _get_available_core_counts, _get_smla_metadata_size
+    from ...sparse_flash_mla import _get_available_core_counts, _get_smla_metadata_size
 
     raw_inputs = SparseN64RawInputs(
         q=q,

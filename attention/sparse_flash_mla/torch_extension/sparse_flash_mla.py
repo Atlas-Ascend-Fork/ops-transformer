@@ -455,7 +455,7 @@ def _dispatch_sparse_flash_mla(call):
         if arch == "arch92":
             from .op_dsl.arch92.sparse_flash_mla import sparse_flash_mla as run_dsl
         elif vectors >= 2:
-            from .op_dsl.sparse_flash_mla import sparse_flash_mla as run_dsl
+            from .op_dsl.arch35.sparse_flash_mla import sparse_flash_mla as run_dsl
         else:
             run_dsl = None
         if run_dsl is not None:

@@ -61,15 +61,12 @@ _FP32_VECTOR_LENGTH = _VECTOR_REGISTER_BITS // _F32_BITS
 _SMALL_QUERY_HEAD_TILE_SIZE = _QUERY_HEAD_TILE_SIZE // 2
 _NZ_ROW = 16
 _NZ_FACE = _NZ_ROW * _NZ_ROW
-_NZ_PADDED_ROWS = _GATHER_TILE_ROWS + 1
-_NZ_FRAGMENT_ELEMS = _NZ_PADDED_ROWS * _HEAD_DIM
 # Reuse 16 zero rows for the empty-query writeback.
 _ZERO_ATTENTION_HEADS = 16
 _UB_VIEW_ALIGNMENT_BYTES = 32
 _FP16_VECTOR_LENGTH = _VECTOR_REGISTER_BITS // _F16_BITS
 _KV_ROWS_PER_HALF = _BASE_TILE_SIZE // 2
 _GATHER_PAIRS = _GATHER_TILE_ROWS // 2
-_GATHER_ELEMS = _GATHER_TILE_ROWS * _HEAD_DIM
 _RESULT_HALF_COLS = _HEAD_DIM // 2
 _Q_WIDE_COLS = 3 * _BASE_TILE_SIZE
 _KV_SLOT_ELEMS = _KV_ROWS_PER_HALF * _HEAD_DIM
@@ -84,7 +81,8 @@ _L0B_SLOTS = 4
 _D_F32_TILES = _HEAD_DIM // _FP32_VECTOR_LENGTH
 _WIDE_F32_TILES = _Q_WIDE_COLS // _FP32_VECTOR_LENGTH
 # Physical memory arenas for this kernel; their used ranges are checked below.
-_UB_ARENA_BYTES = 376 * 1024
+_UB_RESERVED_BYTES = 3 * 256  # Keep three vector registers of headroom in every main pipeline plan.
+_UB_ARENA_BYTES = 384 * 1024  # Physical UB per AIV on arch92, including rings and staging.
 _INT32_LIMIT = 1 << 31
 # Index load at tick 0; gather at 1; softmax at 3; output update at 4.
 # Five delay-line slots retain all in-flight tiles, including the drain tick.
@@ -104,12 +102,15 @@ _KV_MODE_PA = 1
 _METADATA_STRIDE = 9
 _FD_METADATA_SIZE = 8
 _FD_PART_CAPACITY = 72
+# ORI and CMP round independently, so a row may need a 33rd group.
+_BATCH_CROSS_SLOTS = 33
+_BATCH_INTRA_SLOTS = 2
+_BATCH_LANDING_ROWS = 2
 _METADATA_ALIGNMENT = 1024
 _VECTORS_PER_BLOCK = 1
 _METADATA_LAST_BATCH = 4
 _METADATA_LAST_QUERY = 5
 # Storage alignment and device instruction options.
-_UB_CAPACITY_ALIGNMENT_BYTES = 8
 _KV_COPY_L2_CACHE_CONTROL = 4
 _MMAD_FINAL_UNIT_FLAG = 3
 # PA byte-offset prepass owns UB before the attention pipeline is allocated.
@@ -165,7 +166,7 @@ _PagedCacheView = namedtuple(
     "_PagedCacheView", "tensor page_size stride_rows table_width stride_elems vectorizable")
 _PageTile = namedtuple("_PageTile", "batch_idx kv_half_idx chunk valid_kv_length stream_kv_tile_idx")
 _SoftmaxTile = namedtuple("_SoftmaxTile", "active_query_idx kv_tile_idx scale is_first_tile is_full_kv_tile")
-_SoftmaxBounds = namedtuple("_SoftmaxBounds", "valid_tile_kv_rows active_heads batch_consistency block_start")
+_SoftmaxBounds = namedtuple("_SoftmaxBounds", "valid_tile_kv_rows active_heads block_start")
 _PageBuffers = namedtuple("_PageBuffers", "sp lens bt out")
 _PageRegion = namedtuple("_PageRegion", "nr width cols col0")
 _PageStreams = namedtuple("_PageStreams", "ori_idx cmp_idx ori_ws cmp_ws bt_ori bt_cmp")
@@ -259,46 +260,45 @@ def allocate_buffer(spaces, loc, element_count, dtype, address, shape=None, cros
     return cbd.Buffer(loc, dtype, cbd.make_layout(tensor_shape), data_format="nd")
 
 
-def build_ub_buffer_plan(dtype):
-    """Plan UB views before tracing so their offsets agree across producer and consumer stages."""
-    # Reserve UB for the fixed M tile; actual N1 only controls active views.
+def build_ub_buffer_plan(storage, qk_depth, index_depth, local_pa_cmp, batch_capable):
+    """Account for the main phase only. PA prepass and FD use separate rewind epochs."""
+    dtype = storage.dtype
     head_count = _QUERY_HEAD_TILE_SIZE
+    heads = storage.aligned_head_count
     fields = [
-        ("kv_in_ub_bufs", _GATHER_ELEMS, dtype), ("kv_out_ub_bufs", _NZ_FRAGMENT_ELEMS, dtype),
-        ("attention_acc_ub", head_count * _HEAD_DIM, cbd.dtypes.float32),
-        ("bmm2_res_ub", head_count * _HEAD_DIM, cbd.dtypes.float32),
-        ("bmm1_res_ub_ring", head_count * _BASE_TILE_SIZE, cbd.dtypes.float32),
-        ("vec1_res_ub", (head_count + 1) * _BASE_TILE_SIZE, dtype),
+        ("bmm1_res_ub_ring", heads * storage.score_stride, cbd.dtypes.float32),
+        ("vec1_res_ub", (heads + 1) * storage.kv_tile_rows, dtype),
         ("sinks_ub", head_count, cbd.dtypes.float32),
         ("softmax_max_ub", 2 * _FP32_VECTOR_LENGTH, cbd.dtypes.float32),
         ("softmax_sum_ub", 2 * _FP32_VECTOR_LENGTH, cbd.dtypes.float32),
         ("softmax_rescale_ub", 2 * 2 * _FP32_VECTOR_LENGTH, cbd.dtypes.float32),
         ("block_max_ub", 2 * _FP32_VECTOR_LENGTH, cbd.dtypes.float32),
         ("block_rescale_ub", 2 * 2 * _FP32_VECTOR_LENGTH, cbd.dtypes.float32),
-        ("sparse_indices_ub_bufs", 2 * _BASE_TILE_SIZE, cbd.dtypes.int32),
-        ("zero_attention_out_ub", _ZERO_ATTENTION_HEADS * _HEAD_DIM, dtype),
-        # LSE writes one FP32 value per head.
+        ("zero_attention_out_ub", storage.zero_output_heads * _HEAD_DIM, dtype),
         ("zero_softmax_lse_ub", head_count, cbd.dtypes.float32)]
+    if _VEC2_PIPELINE_DELAY - _VEC1_PIPELINE_DELAY != 1:
+        raise ValueError("The two softmax snapshots require a one-tick V1 to V2 distance")
     offset = 0
     plan = {}
-    for name, element_count, dtype in fields:
-        if name in ("zero_attention_out_ub", "zero_softmax_lse_ub"):
-            continue
-        # Align each field to its element size for typed UB views.
-        alignment = dtype.width // _BITS_PER_BYTE
-        offset = (offset + alignment - 1) // alignment * alignment
-        plan[name] = (offset, element_count, dtype)
-        offset += element_count * alignment
-    # The MTE3 source views below are copied as whole 32-byte blocks.
-    for name in ("zero_attention_out_ub", "zero_softmax_lse_ub"):
-        offset = (offset + _UB_VIEW_ALIGNMENT_BYTES - 1) // _UB_VIEW_ALIGNMENT_BYTES * _UB_VIEW_ALIGNMENT_BYTES
-        address, element_count, field_dtype = next(field for field in fields if field[0] == name)
-        plan[name] = (offset, element_count, field_dtype)
-        offset += element_count * (field_dtype.width // _BITS_PER_BYTE)
-    # The arena capacity check rounds total UB usage up to an 8-byte boundary.
-    if ((offset + (_UB_CAPACITY_ALIGNMENT_BYTES - 1)) // _UB_CAPACITY_ALIGNMENT_BYTES
-            * _UB_CAPACITY_ALIGNMENT_BYTES > _UB_ARENA_BYTES):
-        raise ValueError("UB plan exceeds the reserved arena")
+    for name, count, field_dtype in fields:
+        plan[name] = (offset, count, field_dtype)
+        depth = qk_depth if name == "bmm1_res_ub_ring" else 1
+        offset += depth * count * (field_dtype.width // _BITS_PER_BYTE)
+    # Each PV ring holds both the accumulator and the incoming partial.
+    offset += 2 * heads * _HEAD_DIM * _F32_BYTES
+    if not storage.contiguous_dense:
+        offset += (storage.gather_rows + storage.gather_nz_pitch) * _HEAD_DIM * _F16_BYTES
+        if local_pa_cmp:
+            offset += (_BASE_TILE_SIZE + _KV_ROWS_PER_HALF) * 4 + _BASE_TILE_SIZE * 8
+        else:
+            offset += index_depth * _BASE_TILE_SIZE * 4
+    if batch_capable:
+        # Shared specializations reserve this even when the run-time level is zero.
+        offset += (_BATCH_LANDING_ROWS * storage.result_cols + 2 * _FP32_VECTOR_LENGTH) * _F32_BYTES
+    storage.main_ub_bytes = offset
+    limit = _UB_ARENA_BYTES - _UB_RESERVED_BYTES
+    if offset > limit:
+        raise ValueError(f"Main pipeline needs {offset} UB bytes, available {limit} after reserve")
     return plan
 
 
@@ -310,7 +310,7 @@ class HighPerfSmlaStorage:
     def __init__(
         self, dtype, matmul_d_slice, cube_loads_ori, contiguous_dense, packed_hca, fast_csa,
         hca_cmp_rows=_HCA_SHORT_CMP_ROWS, long_cmp=False, local_pa_cmp=False, cube_loads_pa=False,
-        query_head_tile_size=_QUERY_HEAD_TILE_SIZE):
+        query_head_tile_size=_QUERY_HEAD_TILE_SIZE, batch_capable=True):
         # PA prepass storage was reclaimed at the phase boundary.  Keep all
         # main-pipeline storage allocator-owned so onchip_rewind remains legal.
         spaces = {}
@@ -332,22 +332,17 @@ class HighPerfSmlaStorage:
         self.kv_tile_rows = _BASE_TILE_SIZE + hca_cmp_rows if packed_hca else _BASE_TILE_SIZE
         self.score_stride = _HCA_PACKED_SCORE_STRIDE if packed_hca and hca_cmp_rows else _BASE_TILE_SIZE
         self.result_cols = _HEAD_DIM if self.full_pv_result else _RESULT_HALF_COLS
-        self.ub_buffer_plan = build_ub_buffer_plan(dtype)
+        qk_depth = 2 if contiguous_dense and (not packed_hca or long_cmp) else 1
+        index_depth = 3 if cube_loads_ori else 2
+        self.ub_buffer_plan = build_ub_buffer_plan(self, qk_depth, index_depth, local_pa_cmp, batch_capable)
         for name, (address, element_count, field_dtype) in self.ub_buffer_plan.items():
-            if element_count and name not in (
-                "attention_acc_ub", "bmm2_res_ub", "kv_in_ub_bufs", "kv_out_ub_bufs", "sparse_indices_ub_bufs"):
-                setattr(
-                    self, name,
-                    allocate_buffer(
-                        spaces, cbd.MemLoc.UB, (self.aligned_head_count + 1) * self.kv_tile_rows
-                        if name == "vec1_res_ub"
-                        else self.zero_output_heads * _HEAD_DIM
-                        if name == "zero_attention_out_ub"
-                        else element_count, field_dtype, address,
-                        (self.aligned_head_count, self.score_stride) if name == "bmm1_res_ub_ring" else None,
-                        cross_depth=(2 if contiguous_dense and (not packed_hca or long_cmp) else 1)
-                        if name == "bmm1_res_ub_ring"
-                        else 0))
+            qk_ring = name == "bmm1_res_ub_ring"
+            setattr(
+                self, name,
+                allocate_buffer(
+                    spaces, cbd.MemLoc.UB, element_count, field_dtype, address,
+                    (self.aligned_head_count, self.score_stride) if qk_ring else None,
+                    cross_depth=qk_depth if qk_ring else 0))
         # Match MQSMLA: each 256-column result half owns an independent,
         # row-contiguous protocol slot.  The first/second row groups are the
         # accumulator/partial result for the same D half.
@@ -363,7 +358,7 @@ class HighPerfSmlaStorage:
             if not local_pa_cmp:
                 self.sparse_indices_ub_ring = cbd.RingBuffer(
                     cbd.MemLoc.UB, cbd.dtypes.int32, cbd.make_layout((_BASE_TILE_SIZE,)),
-                    depth=3 if cube_loads_ori else 2, data_format="nd")
+                    depth=index_depth, data_format="nd")
         if contiguous_dense:
             # Long HCA spends the second Q slot on a KV lookahead.
             self.dense_query_l1_ring = cbd.RingBuffer(
@@ -705,8 +700,8 @@ class HighPerfSmlaVec0Indices:
 class HighPerfSmlaVector:
     """Maintain online softmax state per head and merge PV contributions before writing outputs."""
 
-    def __init__(self, buffer_storage, ordinary_csa):
-        self.ordinary_csa = ordinary_csa
+    def __init__(self, buffer_storage, batch_consistency):
+        self.batch_consistency = batch_consistency
         self.buffer_storage = buffer_storage
         self.query_head_tile_size = buffer_storage.query_head_tile_size
 
@@ -764,7 +759,7 @@ class HighPerfSmlaVector:
         extended_kv_tile: cbd.Constexpr[bool] = False, short_kv_tile: cbd.Constexpr[bool] = False):
         """Update per-head maxima and sums from QK and pack the masked probabilities in NZ order for PV."""
         active_query_idx, kv_tile_idx, scale, is_first_tile, is_full_kv_tile = softmax_tile
-        valid_tile_kv_rows, active_heads, batch_consistency, block_start = softmax_bounds
+        valid_tile_kv_rows, active_heads, block_start = softmax_bounds
         extra_rows = max(0, valid_tile_kv_rows - _BASE_TILE_SIZE)
         with cbd.vf(mode="simd"):
             mask = reg.full_mask(elem_bits=_F32_BITS)
@@ -794,18 +789,13 @@ class HighPerfSmlaVector:
             old_max = reg.vload(self.buffer_storage.softmax_max_ub, softmax_state_offset)
             reg.vmem_bar("vld_vst")
             old_sum = reg.vload(self.buffer_storage.softmax_sum_ub, softmax_state_offset)
-            if cbd.const_expr(not is_first_tile):
-                if cbd.const_expr(not self.ordinary_csa):
-                    if batch_consistency:
-                        # Round P against the local reduction-block maximum; the
-                        # output accumulator still uses a common maximum across blocks.
-                        prior_block_max = reg.vload(self.buffer_storage.block_max_ub, softmax_state_offset)
-                        reset = reg.vges(reg.vdups(cbd.dtypes.int32(block_start), cbd.dtypes.int32), 1, mask=mask)
-                        prior_block_max = reg.vselect(
-                            reg.vdups(_F32_MIN, cbd.dtypes.float32), prior_block_max, cond_mask=reset)
-                        reg.vstore(
-                            self.buffer_storage.softmax_max_ub, softmax_state_offset, prior_block_max, mask)
-                        reg.vmem_bar("vst_vld")
+            if cbd.const_expr(self.batch_consistency and not is_first_tile):
+                # Start each new reduction group without the previous mass or sink.
+                reset = reg.vges(reg.vdups(cbd.dtypes.int32(block_start), cbd.dtypes.int32), 1, mask=mask)
+                old_max = reg.vselect(reg.vdups(_F32_MIN, cbd.dtypes.float32), old_max, cond_mask=reset)
+                old_sum = reg.vselect(reg.vdups(0.0, cbd.dtypes.float32), old_sum, cond_mask=reset)
+                reg.vstore(self.buffer_storage.softmax_max_ub, softmax_state_offset, old_max, mask)
+                reg.vmem_bar("vst_vld")
 
             if cbd.const_expr(self.buffer_storage.reuse_scaled_scores):
                 previous_max = reg.vload(self.buffer_storage.softmax_max_ub, softmax_state_offset)
@@ -958,18 +948,6 @@ class HighPerfSmlaVector:
             reg.vmem_bar("vst_vld")
             row_max_reg = reg.vload(self.buffer_storage.softmax_max_ub, softmax_state_offset)
             tile_sum = reg.vload(self.buffer_storage.softmax_sum_ub, softmax_state_offset)
-            if cbd.const_expr(not self.ordinary_csa):
-                if batch_consistency:
-                    reg.vstore(self.buffer_storage.block_max_ub, softmax_state_offset, row_max_reg, mask)
-                    global_max = reg.vmax(old_max, row_max_reg, mask=mask)
-                    tile_scale = reg.vexp_sub(row_max_reg, global_max, mask=mask)
-                    reg.vstore(
-                        self.buffer_storage.block_rescale_ub,
-                        active_query_idx % 2 * _BASE_TILE_SIZE + kv_tile_idx % 2 * _FP32_VECTOR_LENGTH,
-                        tile_scale, mask)
-                    tile_sum = reg.vmul(tile_sum, tile_scale, mask=mask)
-                    row_max_reg = global_max
-                    reg.vstore(self.buffer_storage.softmax_max_ub, softmax_state_offset, global_max, mask)
             rescale_factor_reg = reg.vexp_sub(old_max, row_max_reg, mask=mask)
             reg.vstore(
                 self.buffer_storage.softmax_rescale_ub,
@@ -1002,7 +980,7 @@ class HighPerfSmlaVector:
     @cbd.jit
     def compute_vec2_attention_out(
         self, active_query_idx, kv_tile_idx, is_first_tile, is_last_tile, attention_acc_ub, bmm2_res_ub,
-        attention_out_ub, batch_consistency, active_heads, partial: cbd.Constexpr[bool] = False):
+        attention_out_ub, active_heads, partial: cbd.Constexpr[bool] = False):
         # VF output update: accumulate PV tiles, then normalize and pack the final result.
         with cbd.vf(mode="simd"):
             mask = reg.full_mask(elem_bits=_F32_BITS)
@@ -1029,13 +1007,6 @@ class HighPerfSmlaVector:
                         output_reg = reg.vload(attention_acc_ub, output_element_offset)
                     else:
                         output_reg = reg.vload(bmm2_res_ub, output_element_offset)
-                        if cbd.const_expr(not self.ordinary_csa):
-                            if batch_consistency:
-                                tile_scale_reg = reg.vload_broadcast(
-                                    self.buffer_storage.block_rescale_ub, active_query_idx % 2 * _BASE_TILE_SIZE
-                                    + kv_tile_idx % 2 * _FP32_VECTOR_LENGTH
-                                    + query_head_row)
-                                output_reg = reg.vmul(output_reg, tile_scale_reg, mask=mask)
                         rescaled_previous_output_reg = reg.vmul(
                             reg.vload(attention_acc_ub, output_element_offset), rescale_factor_reg, mask=mask)
                         output_reg = reg.vadd(rescaled_previous_output_reg, output_reg, mask=mask)
@@ -1098,6 +1069,7 @@ class HighPerfSmlaVector:
             mask, _ = reg.update_mask(heads, elem_bits=32)
             reg.vstore(self.maximum, 0, reg.vdups(_F32_MIN, cbd.dtypes.float32), mask)
             reg.vstore(self.total, 0, reg.vdups(0.0, cbd.dtypes.float32), mask)
+            reg.vmem_bar("vst_vld")
 
     @cbd.jit
     def _fd_acc_max_save(self, stats, part, heads):
@@ -1106,6 +1078,7 @@ class HighPerfSmlaVector:
             value = reg.vload(stats, part * 128)
             reg.vstore(self.maximum, 0, reg.vmax(reg.vload(self.maximum), value, mask=mask), mask)
             reg.vstore(self.weights, part * 64, value, mask)
+            reg.vmem_bar("vst_vld")
 
     @cbd.jit
     def _fd_acc_sum(self, stats, part, heads):
@@ -1119,6 +1092,7 @@ class HighPerfSmlaVector:
             weight = reg.vselect(reg.vdups(0.0, cbd.dtypes.float32), weight, cond_mask=empty)
             reg.vstore(self.total, 0, reg.vadd(reg.vload(self.total), weight, mask=mask), mask)
             reg.vstore(self.weights, part * 64, weight, mask)
+            reg.vmem_bar("vst_vld")
 
     @cbd.jit
     def _fd_acc_full(self, landing, part, heads, first: cbd.Constexpr[bool]):
@@ -1135,6 +1109,7 @@ class HighPerfSmlaVector:
                     if cbd.const_expr(not first):
                         value = reg.vadd(reg.vload(self.acc, offset), value, mask=mask)
                     reg.vstore(self.acc, offset, value, mask)
+            reg.vmem_bar("vst_vld")
 
     @cbd.jit
     def _fd_finalize_output(self, heads, return_softmax_lse):
@@ -1152,6 +1127,7 @@ class HighPerfSmlaVector:
                 empty = reg.veqs(reg.vload(self.total), 0.0, mask=rows)
                 inf = reg.vreinterpret(reg.vdups(_F32_POS_INF_BITS, cbd.dtypes.uint32), cbd.dtypes.float32)
                 reg.vstore(self.lse, 0, reg.vselect(inf, value, cond_mask=empty), rows)
+            reg.vmem_bar("vst_vld")
 
     @cbd.jit
     def _fd_seed_pairwise(self, landing, stats, heads):
@@ -1164,16 +1140,17 @@ class HighPerfSmlaVector:
                 for col in cbd.range_constexpr(8):
                     offset = row * 512 + col * 64
                     reg.vstore(self.acc, offset, reg.vload(landing, offset), mask)
+            reg.vmem_bar("vst_vld")
 
     @cbd.jit
-    def _fd_fold_pair(self, landing, stats, part, heads):
+    def merge_group_stats(self, maximum, total_ub, weights, stats, offset, heads):
+        """Reduce the left state and the next normalized group to (LSE, 1)."""
         with cbd.vf(mode="simd"):
-            mask = reg.full_mask(elem_bits=32)
             rows, _ = reg.update_mask(heads, elem_bits=32)
-            old_max = reg.vload(self.maximum)
-            old_sum = reg.vload(self.total)
-            next_max = reg.vload(stats, part * 128)
-            next_sum = reg.vload(stats, part * 128 + 64)
+            old_max = reg.vload(maximum)
+            old_sum = reg.vload(total_ub)
+            next_max = reg.vload(stats, offset)
+            next_sum = reg.vload(stats, offset + 64)
             peak = reg.vmax(old_max, next_max, mask=rows)
             old_weight = reg.vmul(reg.vexp_sub(old_max, peak, mask=rows), old_sum, mask=rows)
             next_weight = reg.vmul(reg.vexp_sub(next_max, peak, mask=rows), next_sum, mask=rows)
@@ -1184,11 +1161,18 @@ class HighPerfSmlaVector:
             empty = reg.veqs(total, 0.0, mask=rows)
             one = reg.vdups(1.0, cbd.dtypes.float32)
             denominator = reg.vselect(one, total, cond_mask=empty)
-            reg.vstore(self.weights, 0, reg.vdiv(old_weight, denominator, mask=rows), rows)
-            reg.vstore(self.weights, 64, reg.vdiv(next_weight, denominator, mask=rows), rows)
+            reg.vstore(weights, 0, reg.vdiv(old_weight, denominator, mask=rows), rows)
+            reg.vstore(weights, 64, reg.vdiv(next_weight, denominator, mask=rows), rows)
             merge_lse = reg.vadd(peak, reg.vlog(denominator, mask=rows), mask=rows)
-            reg.vstore(self.maximum, 0, merge_lse, rows)
-            reg.vstore(self.total, 0, reg.vselect(zero, one, cond_mask=empty), rows)
+            reg.vstore(maximum, 0, merge_lse, rows)
+            reg.vstore(total_ub, 0, reg.vselect(zero, one, cond_mask=empty), rows)
+            reg.vmem_bar("vst_vld")
+
+    @cbd.jit
+    def _fd_fold_pair(self, landing, stats, part, heads):
+        self.merge_group_stats(self.maximum, self.total, self.weights, stats, part * 128, heads)
+        with cbd.vf(mode="simd"):
+            mask = reg.full_mask(elem_bits=32)
             reg.vmem_bar("vst_vld")
             for row in range(heads):
                 prev_weight = reg.vload_broadcast(self.weights, row)
@@ -1198,6 +1182,7 @@ class HighPerfSmlaVector:
                     left = reg.vmul(reg.vload(self.acc, offset), prev_weight, mask=mask)
                     right = reg.vmul(reg.vload(landing, offset), curr_weight, mask=mask)
                     reg.vstore(self.acc, offset, reg.vadd(left, right, mask=mask), mask)
+            reg.vmem_bar("vst_vld")
 
     @cbd.jit
     def _fd_load_partial(self, workspace, slot, columns, h0, heads):
@@ -1207,11 +1192,27 @@ class HighPerfSmlaVector:
         return self.landing.next_read()
 
     @cbd.jit
+    def _fd_merge_parts(self, workspace, stats, slot0, columns, h0, heads, parts):
+        self._fd_init_acc(heads)
+        for part in range(parts):
+            self._fd_acc_max_save(stats, part, heads)
+        for part in range(parts):
+            self._fd_acc_sum(stats, part, heads)
+        landing = self._fd_load_partial(workspace, slot0, columns, h0, heads)
+        self._fd_acc_full(landing, cbd.dtypes.int64(0), heads, True)
+        for part in range(1, parts):
+            landing = self._fd_load_partial(workspace, slot0 + part, columns, h0, heads)
+            self._fd_acc_full(landing, part, heads, False)
+
+    @cbd.jit
     def fd_reduce(self, workspace, output, lse, info, query, slot0, parts, head0, head_count):
         """Merge the workspace partitions assigned to this block after all partial results are visible."""
         stats_heads = scalar_select(info.num_heads_q > 64, 128, 64)
         stats_stride = 2 * stats_heads
-        stats_base = 2 * info.cube_core_count * info.num_heads_q * 512 + slot0 * stats_stride
+        slots = 2 * cbd.dtypes.int64(info.cube_core_count)
+        if cbd.const_expr(self.batch_consistency):
+            slots = _BATCH_CROSS_SLOTS * logical_core_count(info)
+        stats_base = slots * info.num_heads_q * _HEAD_DIM + slot0 * stats_stride
         # Arbitrary metadata head starts land at UB offset zero, preserving DMA alignment.
         for offset in range(0, head_count, 16):
             heads = min(cbd.dtypes.int64(16), head_count - offset)
@@ -1222,23 +1223,17 @@ class HighPerfSmlaVector:
             cbd.mem_copy(
                 target[0:parts, 64 : 64 + heads], source[0:parts, stats_heads + h0 : stats_heads + h0 + heads])
             stats = self.stats.next_read()
-            if info.batch_consistency and parts > 2:
-                landing = self._fd_load_partial(workspace, slot0, info.num_heads_q, h0, heads)
-                self._fd_seed_pairwise(landing, stats, heads)
-                for part in range(1, parts):
-                    landing = self._fd_load_partial(workspace, slot0 + part, info.num_heads_q, h0, heads)
-                    self._fd_fold_pair(landing, stats, part, heads)
+            if cbd.const_expr(self.batch_consistency):
+                if parts > 2:
+                    landing = self._fd_load_partial(workspace, slot0, info.num_heads_q, h0, heads)
+                    self._fd_seed_pairwise(landing, stats, heads)
+                    for part in range(1, parts):
+                        landing = self._fd_load_partial(workspace, slot0 + part, info.num_heads_q, h0, heads)
+                        self._fd_fold_pair(landing, stats, part, heads)
+                else:
+                    self._fd_merge_parts(workspace, stats, slot0, info.num_heads_q, h0, heads, parts)
             else:
-                self._fd_init_acc(heads)
-                for part in range(parts):
-                    self._fd_acc_max_save(stats, part, heads)
-                for part in range(parts):
-                    self._fd_acc_sum(stats, part, heads)
-                landing = self._fd_load_partial(workspace, slot0, info.num_heads_q, h0, heads)
-                self._fd_acc_full(landing, cbd.dtypes.int64(0), heads, True)
-                for part in range(1, parts):
-                    landing = self._fd_load_partial(workspace, slot0 + part, info.num_heads_q, h0, heads)
-                    self._fd_acc_full(landing, part, heads, False)
+                self._fd_merge_parts(workspace, stats, slot0, info.num_heads_q, h0, heads, parts)
             self._fd_finalize_output(heads, info.return_softmax_lse)
             base = (query * info.num_heads_q + h0) * 512
             cbd.mem_copy(output[base : base + heads * 512,].view(heads, 512), self.out[0:heads, 0:512])
@@ -1543,7 +1538,6 @@ class HighPerfSmlaConstInfo:
     whole_queries: cbd.dtypes.int32
     serial_group: cbd.dtypes.int32
     has_sink: cbd.dtypes.int32
-    batch_consistency: cbd.dtypes.int32
     return_softmax_lse: cbd.dtypes.int32
     ori_sparse_index_width: cbd.dtypes.int32
     ori_win_left: cbd.dtypes.int32
@@ -1997,6 +1991,27 @@ def get_next_nonempty_metadata_task(
         kv_tile_count, found)
 
 
+@cbd.jit
+def logical_core_count(info):
+    return scalar_select(info.num_heads_q > _QUERY_HEAD_TILE_SIZE, max(1, info.cube_core_count // 2),
+                         info.cube_core_count)
+
+
+@cbd.jit
+def reduction_group_tiles(ori, cmp):
+    return max(1, (ori + cmp + 4095) // 4096)
+
+
+@cbd.jit
+def group_boundary_to_tile(group, ori, cmp):
+    # The last ORI group can be short. CMP restarts at the next tile, without padding.
+    width = reduction_group_tiles(ori, cmp)
+    ori_tiles = (ori + _BASE_TILE_SIZE - 1) // _BASE_TILE_SIZE
+    cmp_tiles = (cmp + _BASE_TILE_SIZE - 1) // _BASE_TILE_SIZE
+    ori_groups = (ori_tiles + width - 1) // width
+    return min(group * width, ori_tiles) + min(max(0, group - ori_groups) * width, cmp_tiles)
+
+
 @cbd.kernel
 class SparseN64Kernel:
     # Coordinates Cube and Vector stages.
@@ -2005,12 +2020,12 @@ class SparseN64Kernel:
 
     def __init__(
         self, query_head_tile_size, dtype, batch_mode, kv_mode, is_ori_dense, pa_scalar=False,
-        pa_offset_narrow=None, dense_kv=False, cube_loads_pa=False, use_metadata=True, ordinary_csa=False,
+        pa_offset_narrow=None, dense_kv=False, cube_loads_pa=False, use_metadata=True, batch_consistency=False,
         split_g_pa=False, single_tile_swa=False, paired_stripes=False, wider_hca=False, long_hca=False,
         local_pa_cmp=False):
         self.local_pa_cmp = local_pa_cmp
         self.use_fd = use_metadata and not single_tile_swa
-        self.ordinary_csa = ordinary_csa or single_tile_swa or long_hca or local_pa_cmp
+        self.batch_consistency = batch_consistency
         self.single_tile_swa = single_tile_swa
         self.split_g_pa = split_g_pa
         self.paired_stripes = paired_stripes
@@ -2065,7 +2080,7 @@ class SparseN64Kernel:
         self.head_count = scalar_select(second_head_group, heads - midpoint, first_group_count)
         self.merge_short_cmp = cbd.dtypes.int32(0)
         self.whole_hca_queries = cbd.dtypes.int32(0)
-        if cbd.const_expr(self.stripe_queries):
+        if cbd.const_expr(self.stripe_queries and not self.batch_consistency):
             eligible = cbd.dtypes.int32(1)
             if cbd.const_expr(self.local_pa_cmp):
                 pairs = max(cbd.dtypes.int32(1), const_info.cube_core_count // 2)
@@ -2083,7 +2098,6 @@ class SparseN64Kernel:
                 eligible = cbd.dtypes.int32(0)
             self.whole_hca_queries = cbd.dtypes.int32(
                 eligible != 0
-                and not const_info.batch_consistency
                 and const_info.has_cmp != 0
                 and const_info.num_heads_q >= _QUERY_HEAD_TILE_SIZE
                 and const_info.query_row_count >= const_info.cube_core_count
@@ -2092,9 +2106,8 @@ class SparseN64Kernel:
                 and const_info.ori_win_right == 0
                 and const_info.ori_win_left >= 0
                 and const_info.ori_win_left < _BASE_TILE_SIZE)
-        if cbd.const_expr(self.packed_hca):
-            self.merge_short_cmp = cbd.dtypes.int32(
-                not const_info.batch_consistency and const_info.cmp_ratio == 128)
+        if cbd.const_expr(self.packed_hca and not self.batch_consistency):
+            self.merge_short_cmp = cbd.dtypes.int32(const_info.cmp_ratio == 128)
             # Keep complete queries together in contiguous stripes so each
             # Cube can reuse overlapping ORI windows in its two L1 slots.
             self.whole_hca_queries = cbd.dtypes.int32(
@@ -2120,7 +2133,26 @@ class SparseN64Kernel:
             start, end, slot = cbd.dtypes.int64(0), cbd.dtypes.int64(0), cbd.dtypes.int64(0)
             first_row, last_row = cbd.dtypes.int64(-1), cbd.dtypes.int64(-1)
             if const_info.whole_queries == 0 and self.whole_hca_queries == 0:
-                start, end, slot, first_row, last_row = self.load_fa_range(metadata_gm, cu_seqlens_q, const_info)
+                if cbd.dtypes.int32(metadata_gm[cbd.get_block_idx() * _METADATA_STRIDE]) != 0:
+                    start, end, slot, first_row, last_row = self.load_fa_range(metadata_gm, cu_seqlens_q, const_info)
+                    if cbd.const_expr(not self.batch_consistency):
+                        # Ordinary FA publishes at most one partial for each boundary.
+                        extra = end > 0 and (start == 0 or first_row != last_row)
+                        required = scalar_select(start > 0, 1, 0) + scalar_select(extra, 1, 0)
+                        if slot < 0 or slot + required > 2 * const_info.cube_core_count:
+                            slot = cbd.dtypes.int64(-2)
+            if cbd.const_expr(self.batch_consistency):
+                if start > 0 or end > 0:
+                    lengths = _KvLengths(
+                        ori_topk_length_gm, cmp_topk_length_gm, seqused_ori_kv_gm, seqused_cmp_kv_gm,
+                        cmp_residual_kv_gm)
+                    prefixes = _KvPrefixes(cu_seqlens_ori_kv, cu_seqlens_cmp_kv)
+                    if start > 0:
+                        start = self.group_cut(start, first_row, seqused_q_gm, cu_seqlens_q, const_info,
+                                               lengths, prefixes)
+                    if end > 0:
+                        end = self.group_cut(end, last_row, seqused_q_gm, cu_seqlens_q, const_info,
+                                             lengths, prefixes)
             self.fd_start = start
             self.fd_end = end
             self.fd_first_slot = slot
@@ -2178,18 +2210,58 @@ class SparseN64Kernel:
                 if not cbd.is_aic():
                     fd_base = fd_metadata_start + cbd.get_block_idx() * _FD_METADATA_SIZE
                     if cbd.dtypes.int32(metadata_gm[fd_base]) != 0:
-                        batch = cbd.dtypes.int64(metadata_gm[fd_base + 1])
-                        query = batch * const_info.query_rows_per_batch + cbd.dtypes.int64(
-                            metadata_gm[fd_base + 2])
-                        if const_info.batch_mode == _BATCH_MODE_TND:
-                            query = cbd.dtypes.int64(cu_seqlens_q[batch]) + cbd.dtypes.int64(
-                                metadata_gm[fd_base + 2])
-                        self.vector_block.fd_reduce(
-                            fd_workspace_gm, attention_out_gm, softmax_lse_gm, const_info, query,
-                            cbd.dtypes.int64(metadata_gm[fd_base + 3]),
-                            cbd.dtypes.int64(metadata_gm[fd_base + 4]),
-                            cbd.dtypes.int64(metadata_gm[fd_base + 5]),
-                            cbd.dtypes.int64(metadata_gm[fd_base + 6]))
+                        self.reduce_fd_record(
+                            metadata_gm, fd_base, cu_seqlens_q, const_info, fd_workspace_gm,
+                            attention_out_gm, softmax_lse_gm)
+
+    @cbd.jit
+    def reduce_fd_record(self, metadata, base, cu_q, info, workspace, output, lse):
+        batch = cbd.dtypes.int64(metadata[base + 1])
+        row = cbd.dtypes.int64(metadata[base + 2])
+        slot = cbd.dtypes.int64(metadata[base + 3])
+        parts = cbd.dtypes.int64(metadata[base + 4])
+        first = cbd.dtypes.int64(metadata[base + 5])
+        count = cbd.dtypes.int64(metadata[base + 6])
+        capacity = 2 * cbd.dtypes.int64(info.cube_core_count)
+        if cbd.const_expr(self.batch_consistency):
+            capacity = _BATCH_CROSS_SLOTS * logical_core_count(info)
+        valid_slots = slot >= 0 and parts > 0 and parts <= _FD_PART_CAPACITY and slot + parts <= capacity
+        valid_heads = first >= 0 and count > 0 and first + count <= info.num_heads_q
+        # Check the batch before dereferencing its TND prefix. An invalid FD entry must
+        # never address the adjacent intra-core staging area or the next output row.
+        if valid_slots and valid_heads and batch >= 0 and batch < info.batch_count:
+            start = batch * info.query_rows_per_batch
+            stop = start + info.query_rows_per_batch
+            if info.batch_mode == _BATCH_MODE_TND:
+                start = cbd.dtypes.int64(cu_q[batch])
+                stop = cbd.dtypes.int64(cu_q[batch + 1])
+            if row >= 0 and start >= 0 and start + row < stop and stop <= info.query_row_count:
+                self.vector_block.fd_reduce(workspace, output, lse, info, start + row, slot, parts, first, count)
+
+    @cbd.jit
+    def group_cut(self, group, row, used_q, cu_q, info, lengths, prefixes):
+        physical, batch, pos, valid, found = _query_context_for_row(used_q, cu_q, info, row)
+        span = calc_sparse_query_kv_lengths(
+            lengths, prefixes, info, _QueryPosition(physical, batch, pos, valid), self.dense_kv)
+        return group_boundary_to_tile(group, span.ori_valid_kv_length, span.cmp_valid_kv_length)
+
+    @cbd.jit
+    def clear_sparse_tail(self, metadata, info, attention_out, softmax_lse):
+        """Only the last active FA record per head group owns the unscheduled suffix."""
+        # Level 3 emits a contiguous prefix of records (an empty record for all-zero
+        # lengths). Split heads use consecutive pairs with identical query bounds.
+        step = scalar_select(info.num_heads_q > _QUERY_HEAD_TILE_SIZE, 2, 1)
+        following = cbd.get_block_idx() + step
+        last = cbd.dtypes.int32(1)
+        if following < info.cube_core_count:
+            last = cbd.dtypes.int32(metadata[following * _METADATA_STRIDE] == 0)
+        # Inactive records retain fd_last_row == -1. A nonzero S2 end includes
+        # that row in the FD reduction, so the suffix starts one row later.
+        if last != 0 and self.fd_last_row >= 0:
+            begin = self.fd_last_row + scalar_select(self.fd_end > 0, 1, 0)
+            for row in range(begin, info.query_row_count):
+                self.vector_block.copy_out_empty_query(
+                    attention_out, softmax_lse, info, row, self.head_start, self.head_count)
 
     @cbd.jit
     def load_fa_range(self, metadata_gm, cu_seqlens_q, const_info):
@@ -2244,12 +2316,19 @@ class SparseN64Kernel:
         self.buffer_storage = HighPerfSmlaStorage(
             self.dtype, matmul_d_slice, self.cube_loads_ori, self.contiguous_dense, self.packed_hca,
             self.fast_csa, self.hca_cmp_rows, self.long_hca, self.local_pa_cmp, self.cube_loads_pa,
-            self.query_head_tile_size)
+            self.query_head_tile_size, batch_capable=self.batch_consistency)
         self.cube_block = HighPerfSmlaMatmul(self.buffer_storage, self.cube_loads_kv)
         self.vec0_block = HighPerfSmlaVec0Indices(self.buffer_storage, self.batch_mode)
-        self.vector_block = HighPerfSmlaVector(self.buffer_storage, self.ordinary_csa)
-        if cbd.const_expr(self.cube_loads_pa):
-            self.pa_ordinary_vector = HighPerfSmlaVector(self.buffer_storage, True)
+        self.vector_block = HighPerfSmlaVector(self.buffer_storage, self.batch_consistency)
+        if cbd.const_expr(self.batch_consistency):
+            self.batch_landing = cbd.Buffer(
+                cbd.MemLoc.UB, cbd.dtypes.float32,
+                cbd.make_layout((_BATCH_LANDING_ROWS, self.buffer_storage.result_cols)))
+            self.batch_weights = cbd.Buffer(cbd.MemLoc.UB, cbd.dtypes.float32, cbd.make_layout((128,)))
+            self.batch_slot = cbd.Array(cbd.dtypes.int64, 1)
+            self.batch_slot[0] = self.fd_first_slot
+            self.intra_started = cbd.Array(cbd.dtypes.int64, 1)
+            self.intra_started[0] = cbd.dtypes.int64(0)
         if cbd.const_expr(self.local_pa_cmp):
             self.local_cmp_indices = cbd.Buffer(
                 cbd.MemLoc.UB, cbd.dtypes.int32, cbd.make_layout((_BASE_TILE_SIZE,)))
@@ -2678,21 +2757,21 @@ class SparseN64Kernel:
                             _SoftmaxTile(active_query_idx, kv_tile_idx, const_info.softmax_scale, False, True),
                             bmm1_res_ub, vec1_res_ub,
                             _SoftmaxBounds(
-                                valid_tile_kv_rows, valid_head_count, const_info.batch_consistency, block_start),
+                                valid_tile_kv_rows, valid_head_count, block_start),
                             continuation, True)
                     else:
                         self.vector_block.compute_vec1_softmax(
                             _SoftmaxTile(active_query_idx, kv_tile_idx, const_info.softmax_scale, True, True),
                             bmm1_res_ub, vec1_res_ub,
                             _SoftmaxBounds(
-                                valid_tile_kv_rows, valid_head_count, const_info.batch_consistency, block_start),
+                                valid_tile_kv_rows, valid_head_count, block_start),
                             continuation, True)
                 else:
                     self.vector_block.compute_vec1_softmax(
                         _SoftmaxTile(active_query_idx, kv_tile_idx, const_info.softmax_scale, True, True),
                         bmm1_res_ub, vec1_res_ub,
                         _SoftmaxBounds(
-                            valid_tile_kv_rows, valid_head_count, const_info.batch_consistency, block_start),
+                            valid_tile_kv_rows, valid_head_count, block_start),
                         continuation, True)
             else:
                 self.run_standard_vec1(
@@ -2711,49 +2790,47 @@ class SparseN64Kernel:
             self.buffer_storage.kv_tile_rows // _NZ_ROW, self.buffer_storage.aligned_head_count * _NZ_ROW)[
             0 : aligned_rows // _NZ_ROW, None]
         cbd.mem_copy(target, source)
-        if kv_tile_idx + 1 == kv_tile_count:
-            if fd_slot >= 0:
-                self.vector_block.finalize_vec1_softmax_state(
-                    active_query_idx, const_info.softmax_scale, const_info.return_softmax_lse, True)
-                self.vector_block.stage_partial_ms(
-                    fd_slot, active_query_idx, self.head_start, valid_head_count, self.fd_workspace,
-                    const_info.num_heads_q, const_info.cube_core_count)
-            else:
-                self.vector_block.finalize_vec1_softmax_state(
-                    active_query_idx, const_info.softmax_scale, const_info.return_softmax_lse, False)
-            if fd_slot < 0:
-                if const_info.return_softmax_lse:
-                    first_head = query_row_idx * const_info.num_heads_q + self.head_start
-                    cbd.mem_copy(
-                        softmax_lse_gm[first_head : first_head + valid_head_count,],
-                        self.buffer_storage.softmax_max_ub[
-                            active_query_idx % 2 * _FP32_VECTOR_LENGTH : (
-                                active_query_idx % 2 * _FP32_VECTOR_LENGTH)
-                            + valid_head_count,])
+        if cbd.const_expr(not self.batch_consistency):
+            if kv_tile_idx + 1 == kv_tile_count:
+                if fd_slot >= 0:
+                    self.vector_block.finalize_vec1_softmax_state(
+                        active_query_idx, const_info.softmax_scale, const_info.return_softmax_lse, True)
+                    self.vector_block.stage_partial_ms(
+                        fd_slot, active_query_idx, self.head_start, valid_head_count, self.fd_workspace,
+                        const_info.num_heads_q, const_info.cube_core_count)
+                else:
+                    self.vector_block.finalize_vec1_softmax_state(
+                        active_query_idx, const_info.softmax_scale, const_info.return_softmax_lse, False)
+                if fd_slot < 0:
+                    if const_info.return_softmax_lse:
+                        first_head = query_row_idx * const_info.num_heads_q + self.head_start
+                        cbd.mem_copy(
+                            softmax_lse_gm[first_head : first_head + valid_head_count,],
+                            self.buffer_storage.softmax_max_ub[
+                                active_query_idx % 2 * _FP32_VECTOR_LENGTH : (
+                                    active_query_idx % 2 * _FP32_VECTOR_LENGTH)
+                                + valid_head_count,])
 
     @cbd.jit
     def run_standard_vec1(
         self, active_query_idx, kv_tile_idx, const_info, bmm1_res_ub, vec1_res_ub, valid_tile_kv_rows,
         valid_head_count, block_start, continuation):
-        if cbd.const_expr(self.fast_csa or self.cube_loads_pa or self.long_hca):
-            short_rows = valid_tile_kv_rows <= _FP32_VECTOR_LENGTH
-            if cbd.const_expr(self.cube_loads_pa):
-                # Keep deterministic reduction in its original lane order.
-                short_rows = short_rows and not const_info.batch_consistency
-            if short_rows:
+        # Keep deterministic PA reductions in the original lane order.
+        if cbd.const_expr(self.fast_csa or self.long_hca or (self.cube_loads_pa and not self.batch_consistency)):
+            if valid_tile_kv_rows <= _FP32_VECTOR_LENGTH:
                 if kv_tile_idx == 0:
                     self.vector_block.compute_vec1_softmax(
                         _SoftmaxTile(active_query_idx, kv_tile_idx, const_info.softmax_scale, True, False),
                         bmm1_res_ub, vec1_res_ub,
                         _SoftmaxBounds(
-                            valid_tile_kv_rows, valid_head_count, const_info.batch_consistency, block_start),
+                            valid_tile_kv_rows, valid_head_count, block_start),
                         continuation, False, True)
                 else:
                     self.vector_block.compute_vec1_softmax(
                         _SoftmaxTile(active_query_idx, kv_tile_idx, const_info.softmax_scale, False, False),
                         bmm1_res_ub, vec1_res_ub,
                         _SoftmaxBounds(
-                            valid_tile_kv_rows, valid_head_count, const_info.batch_consistency, block_start),
+                            valid_tile_kv_rows, valid_head_count, block_start),
                         continuation, False, True)
             else:
                 self.run_long_vec1(
@@ -2774,49 +2851,194 @@ class SparseN64Kernel:
                     _SoftmaxTile(active_query_idx, kv_tile_idx, const_info.softmax_scale, True, True),
                     bmm1_res_ub, vec1_res_ub,
                     _SoftmaxBounds(
-                        valid_tile_kv_rows, valid_head_count, const_info.batch_consistency, block_start),
+                        valid_tile_kv_rows, valid_head_count, block_start),
                     continuation)
             else:
                 self.vector_block.compute_vec1_softmax(
                     _SoftmaxTile(active_query_idx, kv_tile_idx, const_info.softmax_scale, False, True),
                     bmm1_res_ub, vec1_res_ub,
                     _SoftmaxBounds(
-                        valid_tile_kv_rows, valid_head_count, const_info.batch_consistency, block_start),
+                        valid_tile_kv_rows, valid_head_count, block_start),
                     continuation)
         elif kv_tile_idx == 0:
             self.vector_block.compute_vec1_softmax(
                 _SoftmaxTile(active_query_idx, kv_tile_idx, const_info.softmax_scale, True, False), bmm1_res_ub,
                 vec1_res_ub,
-                _SoftmaxBounds(valid_tile_kv_rows, valid_head_count, const_info.batch_consistency, block_start),
+                _SoftmaxBounds(valid_tile_kv_rows, valid_head_count, block_start),
                 continuation)
         else:
             self.vector_block.compute_vec1_softmax(
                 _SoftmaxTile(active_query_idx, kv_tile_idx, const_info.softmax_scale, False, False),
                 bmm1_res_ub, vec1_res_ub,
-                _SoftmaxBounds(valid_tile_kv_rows, valid_head_count, const_info.batch_consistency, block_start),
+                _SoftmaxBounds(valid_tile_kv_rows, valid_head_count, block_start),
                 continuation)
 
     @cbd.jit
+    def snapshot_group(self, active, offset):
+        # At tick t V1 snapshots tile t-3 before V2 consumes t-4 from the opposite parity.
+        # The slot cannot be reused until t+2. Empty rows do not tick, drain only consumes
+        # valid slots. Per-query rescale alternates by active row and then by tile, so
+        # consecutive tiles (including a row transition) never overwrite the V2 reader.
+        # block_max_ub holds a single V2-owned (max, sum) pair, not a pair of live queries.
+        with cbd.vf(mode="simd"):
+            mask = reg.full_mask(elem_bits=32)
+            reg.vmem_bar("vst_vld")
+            peak = reg.vload(self.buffer_storage.softmax_max_ub, active % 2 * 64)
+            mass = reg.vload(self.buffer_storage.softmax_sum_ub, active % 2 * 64)
+            reg.vstore(self.buffer_storage.block_rescale_ub, offset, peak, mask)
+            reg.vstore(self.buffer_storage.block_rescale_ub, offset + 64, mass, mask)
+            reg.vmem_bar("vst_vld")
+
+    @cbd.jit
+    def update_batch_pv(self, buffers, tile, first, last, offset):
+        acc, pv, out = buffers
+        active, row, index, half, count, heads = tile
+        cols = self.buffer_storage.result_cols
+        # Cube writes tile zero to acc and subsequent tiles to pv. Keep one
+        # unconditional VF consumer of the ring, including the final drain tick.
+        scale_base = active % 2 * 128 + index % 2 * 64
+        use_pv = cbd.dtypes.int32(index > 0)
+        reset = cbd.dtypes.int32(first)
+        finish = cbd.dtypes.int32(last)
+        with cbd.vf(mode="simd"):
+            mask = reg.full_mask(elem_bits=32)
+            incoming = reg.vges(reg.vdups(use_pv, cbd.dtypes.int32), 1, mask=mask)
+            restart = reg.vges(reg.vdups(reset, cbd.dtypes.int32), 1, mask=mask)
+            normalize = reg.vges(reg.vdups(finish, cbd.dtypes.int32), 1, mask=mask)
+            one = reg.vdups(1.0, cbd.dtypes.float32)
+            for h in range(heads):
+                scale = reg.vload_broadcast(self.buffer_storage.softmax_rescale_ub, scale_base + h)
+                mass = reg.vload_broadcast(self.buffer_storage.block_rescale_ub, offset + 64 + h)
+                safe = reg.vselect(one, mass, cond_mask=reg.veqs(mass, 0.0, mask=mask))
+                divisor = reg.vselect(safe, one, cond_mask=normalize)
+                for c in cbd.range_constexpr(cols // 64):
+                    pos = h * cols + c * 64
+                    previous = reg.vload(acc, pos)
+                    current = reg.vload(pv, pos)
+                    merged = reg.vadd(reg.vmul(previous, scale, mask=mask), current, mask=mask)
+                    updated = reg.vselect(current, merged, cond_mask=restart)
+                    value = reg.vselect(updated, previous, cond_mask=incoming)
+                    reg.vstore(acc, pos, reg.vdiv(value, divisor, mask=mask), mask)
+            reg.vmem_bar("vst_vld")
+
+    @cbd.jit
+    def merge_batch_pv(self, acc, base, heads, half):
+        cols = self.buffer_storage.result_cols
+        for h in range(0, heads, _BATCH_LANDING_ROWS):
+            live = min(heads - h, _BATCH_LANDING_ROWS)
+            start = base + h * _HEAD_DIM
+            src = self.fd_workspace[start : start + live * _HEAD_DIM,].view(live, _HEAD_DIM)
+            cbd.mem_copy(self.batch_landing[0:live, 0:cols], src[0:live, half * cols : (half + 1) * cols])
+            with cbd.vf(mode="simd"):
+                mask = reg.full_mask(elem_bits=32)
+                for r in range(live):
+                    prev_weight = reg.vload_broadcast(self.batch_weights, h + r)
+                    curr_weight = reg.vload_broadcast(self.batch_weights, 64 + h + r)
+                    for c in cbd.range_constexpr(cols // 64):
+                        pos = (h + r) * cols + c * 64
+                        prev = reg.vload(self.batch_landing, r * cols + c * 64)
+                        left = reg.vmul(prev, prev_weight, mask=mask)
+                        right = reg.vmul(reg.vload(acc, pos), curr_weight, mask=mask)
+                        reg.vstore(acc, pos, reg.vadd(left, right, mask=mask), mask)
+                reg.vmem_bar("vst_vld")
+
+    @cbd.jit
+    def store_batch_pv(self, output, buffers, base, heads, half):
+        acc, pv, out = buffers
+        cols = self.buffer_storage.result_cols
+        with cbd.vf(mode="simd"):
+            mask = reg.full_mask(elem_bits=32)
+            for h in range(heads):
+                for c in cbd.range_constexpr(cols // 64):
+                    value = reg.vload(acc, h * cols + c * 64)
+                    packed = reg.vcast(value, self.dtype, mask=mask, rounding="rn")
+                    reg.vstore_pack(out, h * cols * 2 + c * 64, packed, mask, pack_mode="b32_to_b16")
+            reg.vmem_bar("vst_vld")
+        target = output[base : base + heads * _HEAD_DIM,].view(heads, _HEAD_DIM)
+        cbd.mem_copy(target[0:heads, half * cols : (half + 1) * cols], out[0:heads, 0:cols])
+
+    @cbd.jit
+    def process_batch_output(self, outputs, info, tile, lower, upper, first, next_first, offset):
+        output, lse = outputs
+        active, row, index, half, count, heads = tile
+        end = index + 1 == count
+        last = scalar_select(end, 1, next_first)
+        self.update_batch_pv(lower, tile, first, last, offset)
+        if cbd.const_expr(not self.buffer_storage.full_pv_result):
+            self.update_batch_pv(upper, tile, first, last, offset)
+        if last != 0 and heads > 0:
+            continuing = row == self.fd_first_row and self.fd_start > 0
+            split = continuing or (row == self.fd_last_row and self.fd_end > 0)
+            cores = logical_core_count(info)
+            core = cbd.dtypes.int64(cbd.get_block_idx())
+            owner = scalar_select(info.num_heads_q > 64, core // 2, core)
+            scratch = owner * 2 + active % 2
+            stats_heads = scalar_select(info.num_heads_q > 64, 128, 64)
+            cross = cores * _BATCH_CROSS_SLOTS
+            intra_base = cross * (info.num_heads_q * _HEAD_DIM + 2 * stats_heads)
+            intra = intra_base + (scratch * info.num_heads_q + self.head_start) * _HEAD_DIM
+            maximum = self.buffer_storage.block_max_ub[0:64,]
+            total = self.buffer_storage.block_max_ub[64:128,]
+            stats = self.buffer_storage.block_rescale_ub
+            # Only the first owner folds its prefix locally. Every subsequent group has a separate FD slot.
+            if continuing or index == 0 or self.intra_started[0] == 0:
+                with cbd.vf(mode="simd"):
+                    mask, _ = reg.update_mask(heads, elem_bits=32)
+                    reg.vstore(maximum, 0, reg.vload(stats, offset), mask)
+                    reg.vstore(total, 0, reg.vload(stats, offset + 64), mask)
+                    reg.vmem_bar("vst_vld")
+            else:
+                self.vector_block.merge_group_stats(maximum, total, self.batch_weights, stats, offset, heads)
+                cbd.vec_pipe_barrier(cbd.PIPE.ALL)
+                self.merge_batch_pv(lower.attention_acc_ub, intra, heads, 0)
+                if cbd.const_expr(not self.buffer_storage.full_pv_result):
+                    self.merge_batch_pv(upper.attention_acc_ub, intra, heads, 1)
+                # The next consumer can be a packing VF or a GM workspace store.
+                cbd.vec_pipe_barrier(cbd.PIPE.ALL)
+            self.intra_started[0] = scalar_select(end, cbd.dtypes.int64(0), cbd.dtypes.int64(1))
+            if end and not split:
+                start = row * info.num_heads_q + self.head_start
+                self.store_batch_pv(output, lower, start * _HEAD_DIM, heads, 0)
+                if cbd.const_expr(not self.buffer_storage.full_pv_result):
+                    self.store_batch_pv(output, upper, start * _HEAD_DIM, heads, 1)
+                if info.return_softmax_lse:
+                    with cbd.vf(mode="simd"):
+                        mask, _ = reg.update_mask(heads, elem_bits=32)
+                        mass = reg.vload(total)
+                        value = reg.vadd(reg.vload(maximum), reg.vlog(mass, mask=mask), mask=mask)
+                        inf = reg.vreinterpret(reg.vdups(_F32_POS_INF_BITS, cbd.dtypes.uint32), cbd.dtypes.float32)
+                        reg.vstore(maximum, 0, reg.vselect(inf, value, cond_mask=reg.veqs(mass, 0.0, mask=mask)), mask)
+                        reg.vmem_bar("vst_vld")
+                    cbd.mem_copy(lse[start : start + heads,], maximum[0:heads,])
+            else:
+                base = intra
+                publish = continuing or end
+                slot = self.batch_slot[0]
+                valid_slot = slot >= 0 and slot < cross
+                if publish and valid_slot:
+                    self.batch_slot[0] = slot + 1
+                    base = (slot * info.num_heads_q + self.head_start) * _HEAD_DIM
+                    dst = cross * info.num_heads_q * _HEAD_DIM + slot * 2 * stats_heads + self.head_start
+                    cbd.mem_copy(self.fd_workspace[dst : dst + heads,], maximum[0:heads,])
+                    cbd.mem_copy(self.fd_workspace[dst + stats_heads : dst + stats_heads + heads,], total[0:heads,])
+                # Invalid cross slots never address another owner's space. The
+                # unconditional ring consumer can only spill to its private intra slot.
+                target = self.fd_workspace[base : base + heads * _HEAD_DIM,].view(heads, _HEAD_DIM)
+                cols = self.buffer_storage.result_cols
+                cbd.mem_copy(target[0:heads, 0:cols], lower.attention_acc_ub[0:heads, 0:cols])
+                if cbd.const_expr(not self.buffer_storage.full_pv_result):
+                    cbd.mem_copy(target[0:heads, cols:_HEAD_DIM], upper.attention_acc_ub[0:heads, 0:cols])
+
+    @cbd.jit
     def compute_vec2_output(
-        self, active_query_idx, kv_tile_idx, first, last, acc, pv, out, fd_slot, batch_consistency,
-        valid_head_count):
+        self, active_query_idx, kv_tile_idx, first, last, acc, pv, out, fd_slot, valid_head_count):
         if fd_slot >= 0:
             self.vector_block.compute_vec2_attention_out(
-                active_query_idx, kv_tile_idx, first, last, acc, pv, out, batch_consistency, valid_head_count,
+                active_query_idx, kv_tile_idx, first, last, acc, pv, out, valid_head_count,
                 True)
-        elif cbd.const_expr(self.cube_loads_pa and not first):
-            # Select the ordinary V2 once per tile, outside the 64-by-512 update.
-            if batch_consistency:
-                self.vector_block.compute_vec2_attention_out(
-                    active_query_idx, kv_tile_idx, first, last, acc, pv, out, batch_consistency,
-                    valid_head_count, False)
-            else:
-                self.pa_ordinary_vector.compute_vec2_attention_out(
-                    active_query_idx, kv_tile_idx, first, last, acc, pv, out, batch_consistency,
-                    valid_head_count, False)
         else:
             self.vector_block.compute_vec2_attention_out(
-                active_query_idx, kv_tile_idx, first, last, acc, pv, out, batch_consistency, valid_head_count,
+                active_query_idx, kv_tile_idx, first, last, acc, pv, out, valid_head_count,
                 False)
 
     @cbd.jit
@@ -2836,15 +3058,15 @@ class SparseN64Kernel:
             if is_last_tile:
                 self.compute_vec2_output(
                     active_query_idx, kv_tile_idx, True, True, attention_acc_ub, bmm2_res_ub, attention_out_ub,
-                    fd_slot, const_info.batch_consistency, valid_head_count)
+                    fd_slot, valid_head_count)
         elif is_last_tile:
             self.compute_vec2_output(
                 active_query_idx, kv_tile_idx, False, True, attention_acc_ub, bmm2_res_ub, attention_out_ub,
-                fd_slot, const_info.batch_consistency, valid_head_count)
+                fd_slot, valid_head_count)
         else:
             self.compute_vec2_output(
                 active_query_idx, kv_tile_idx, False, False, attention_acc_ub, bmm2_res_ub, attention_out_ub,
-                fd_slot, const_info.batch_consistency, valid_head_count)
+                fd_slot, valid_head_count)
         if is_last_tile and fd_slot >= 0:
             self.vector_block.stage_partial_o(
                 fd_slot, self.head_start, valid_head_count, d_half_idx, attention_acc_ub, self.fd_workspace,
@@ -2889,13 +3111,12 @@ class SparseN64Kernel:
         self.run_info_delay_query_row_idx[run_info_delay_slot] = cbd.dtypes.int64(cbd.dtypes.int64(query_row_idx))
         self.run_info_delay_kv_tile_idx[run_info_delay_slot] = cbd.dtypes.int64(cbd.dtypes.int64(kv_tile_idx))
         self.run_info_delay_valid_kv_length[run_info_delay_slot] = cbd.dtypes.int64(cbd.dtypes.int64(valid_len))
-        if cbd.const_expr(not self.ordinary_csa):
-            if const_info.batch_consistency:
-                # Native deterministic reduction divides the combined length into
-                # 32 groups, rounds the group size up to 128, and cuts each KV side separately.
-                group_tiles = max(1, (ori_valid_kv_length + cmp_valid_kv_length + 4095) // 4096)
-                self.run_info_delay_block_start[run_info_delay_slot] = scalar_select(
-                    stream_kv_tile_idx % group_tiles == 0, cbd.dtypes.int64(1), cbd.dtypes.int64(0))
+        if cbd.const_expr(self.batch_consistency):
+            # Native deterministic reduction divides the combined length into
+            # 32 groups, rounds the group size up to 128, and cuts each KV side separately.
+            group_tiles = reduction_group_tiles(ori_valid_kv_length, cmp_valid_kv_length)
+            self.run_info_delay_block_start[run_info_delay_slot] = scalar_select(
+                stream_kv_tile_idx % group_tiles == 0, cbd.dtypes.int64(1), cbd.dtypes.int64(0))
         self.run_info_delay_kv_tile_count[run_info_delay_slot] = cbd.dtypes.int64(cbd.dtypes.int64(kv_tile_count))
         self.run_info_delay_stream_kv_tile_idx[run_info_delay_slot] = cbd.dtypes.int64(
             cbd.dtypes.int64(stream_kv_tile_idx))
@@ -2921,7 +3142,9 @@ class SparseN64Kernel:
             layout=cbd.make_layout(
                 (self.buffer_storage.query_head_tile_size, self.buffer_storage.result_cols),
                 stride=(self.buffer_storage.result_cols * _F32_BYTES // _F16_BYTES, 1)))
-        if cbd.const_expr(not self.buffer_storage.full_pv_result):
+        if cbd.const_expr(self.buffer_storage.full_pv_result):
+            attention_out_upper_d_ub = attention_out_lower_d_ub
+        else:
             attention_out_upper_d_ub = cbd.from_tensor(
                 bmm2_res_upper_d_ub, dtype=self.buffer_storage.dtype,
                 layout=cbd.make_layout(
@@ -3039,6 +3262,8 @@ class SparseN64Kernel:
                     vec1_run_info_stream_kv_tile_idx, softmax_kv_len, vec1_run_info_kv_tile_count),
                 valid_head_count, _ScoreBuffers(bmm1_res_ub_read, vec1_res_ub, bmm2_a_l1_write),
                 vec1_run_info_valid_kv_length, self.run_info_delay_block_start[vec1_run_info_slot])
+            if cbd.const_expr(self.batch_consistency):
+                self.snapshot_group(vec1_run_info_active_query_idx, pipeline_tick % 2 * 128)
         if cbd.const_expr(not self.cube_loads_kv):
             if pipeline_tick >= self.vec0_delay and vec0_run_info_kv_tile_idx >= 0:
                 if vec0_run_info_is_cmp:
@@ -3073,19 +3298,30 @@ class SparseN64Kernel:
                             const_info.ori_page_stride_rows, const_info.ori_block_table_width),
                         indices_read, page_stride_elements=const_info.ori_page_stride_elems)
         if pipeline_tick >= _VEC2_PIPELINE_DELAY and vec2_run_info_kv_tile_idx >= 0:
-            self.process_vec2(
-                attention_out_gm, const_info,
-                _OutputTile(
-                    vec2_run_info_active_query_idx, vec2_run_info_query_row_idx, vec2_run_info_kv_tile_idx, 0,
-                    vec2_run_info_kv_tile_count, valid_head_count),
-                _OutputBuffers(attention_acc_lower_d_ub, bmm2_res_lower_d_ub, attention_out_lower_d_ub))
-            if cbd.const_expr(not self.buffer_storage.full_pv_result):
+            if cbd.const_expr(self.batch_consistency):
+                group_first = self.run_info_delay_block_start[vec2_run_info_slot]
+                group_last = self.run_info_delay_block_start[vec1_run_info_slot]
+                self.process_batch_output(
+                    _Outputs(attention_out_gm, softmax_lse_gm), const_info,
+                    _OutputTile(vec2_run_info_active_query_idx, vec2_run_info_query_row_idx,
+                                vec2_run_info_kv_tile_idx, 0, vec2_run_info_kv_tile_count, valid_head_count),
+                    _OutputBuffers(attention_acc_lower_d_ub, bmm2_res_lower_d_ub, attention_out_lower_d_ub),
+                    _OutputBuffers(attention_acc_upper_d_ub, bmm2_res_upper_d_ub, attention_out_upper_d_ub),
+                    group_first, group_last, (pipeline_tick + 1) % 2 * 128)
+            else:
                 self.process_vec2(
                     attention_out_gm, const_info,
                     _OutputTile(
-                        vec2_run_info_active_query_idx, vec2_run_info_query_row_idx, vec2_run_info_kv_tile_idx,
-                        1, vec2_run_info_kv_tile_count, valid_head_count),
-                    _OutputBuffers(attention_acc_upper_d_ub, bmm2_res_upper_d_ub, attention_out_upper_d_ub))
+                        vec2_run_info_active_query_idx, vec2_run_info_query_row_idx, vec2_run_info_kv_tile_idx, 0,
+                        vec2_run_info_kv_tile_count, valid_head_count),
+                    _OutputBuffers(attention_acc_lower_d_ub, bmm2_res_lower_d_ub, attention_out_lower_d_ub))
+                if cbd.const_expr(not self.buffer_storage.full_pv_result):
+                    self.process_vec2(
+                        attention_out_gm, const_info,
+                        _OutputTile(
+                            vec2_run_info_active_query_idx, vec2_run_info_query_row_idx, vec2_run_info_kv_tile_idx,
+                            1, vec2_run_info_kv_tile_count, valid_head_count),
+                        _OutputBuffers(attention_acc_upper_d_ub, bmm2_res_upper_d_ub, attention_out_upper_d_ub))
         if cbd.const_expr(not self.cube_loads_kv):
             if pipeline_tick >= self.vec0_delay and vec0_run_info_kv_tile_idx >= 0:
                 if not cbd.const_expr(self.cube_loads_ori) or vec0_run_info_is_cmp:
@@ -3264,6 +3500,9 @@ class SparseN64Kernel:
                 self.buffer_storage.sinks_ub[0:valid_head_count,],
                 sinks_gm[self.head_start : self.head_start + valid_head_count,])
         self.vector_block.init_empty_output_buffers(const_info.return_softmax_lse)
+        if cbd.const_expr(self.batch_consistency and self.use_fd and not self.is_ori_dense):
+            if const_info.whole_queries == 0 and const_info.has_ori_topk_length:
+                self.clear_sparse_tail(metadata_gm, const_info, attention_out_gm, softmax_lse_gm)
         if cbd.const_expr(self.local_pa_cmp):
             with cbd.vf(mode="simd"):
                 mask = reg.full_mask(elem_bits=_I32_BITS)
@@ -3553,9 +3792,14 @@ class SparseN64Kernel:
             and rows == _BASE_TILE_SIZE
             and delta > 0
             and delta <= 8
-            and not const_info.batch_consistency
             and const_info.ori_mask_mode == _MASK_SLIDING_WINDOW)
-        if reuse:
+        if cbd.const_expr(self.batch_consistency):
+            # A wrapped PA window would permute the deterministic reduction order.
+            self.copy_pa_kv_to_l1(
+                kv_gm, block_table, batch, const_info.ori_page_size, const_info.ori_page_stride_elems,
+                const_info.ori_block_table_width, first, rows, lower, upper)
+            self.pa_origin[slot] = first
+        elif reuse:
             # Refill only the evicted rows, including a half-tile or ring wrap.
             size = cbd.dtypes.int64(const_info.ori_page_size)
             table = batch * cbd.dtypes.int64(const_info.ori_block_table_width)
@@ -4209,17 +4453,8 @@ class _ShortPrefixLse:
 class HighPerfSparseFlashMlaLauncher:
     """Bind the flat tensor ABI and specialize the mixed Cube/Vector kernel for the selected layout."""
 
-    def __init__(
-        self, dtype, dense_fd=False, ordinary_csa=False, split_g_pa=False, single_tile_swa=False,
-        wider_hca=False, long_hca=False, local_pa_cmp=False):
-        self.local_pa_cmp = local_pa_cmp
+    def __init__(self, dtype):
         self.dtype = dtype
-        self.dense_fd = dense_fd
-        self.single_tile_swa = single_tile_swa
-        self.wider_hca = wider_hca
-        self.long_hca = long_hca
-        self.ordinary_csa = ordinary_csa
-        self.split_g_pa = split_g_pa
 
     @cbd.host
     def run(
@@ -4233,7 +4468,9 @@ class HighPerfSparseFlashMlaLauncher:
         const_info: HighPerfSmlaConstInfo, blocks: cbd.dtypes.int32, launch_mode: cbd.dtypes.int32,
         fd_workspace_gm: cbd.Tensor, batch_mode: cbd.Constexpr[int], kv_mode: cbd.Constexpr[int],
         is_ori_dense: cbd.Constexpr[bool], pa_scalar: cbd.Constexpr[bool],
-        pa_offset_narrow: cbd.Constexpr[bool | None]):
+        pa_offset_narrow: cbd.Constexpr[bool | None], batch_consistency: cbd.Constexpr[bool],
+        dense_fd: cbd.Constexpr[bool], split_g_pa: cbd.Constexpr[bool], single_tile_swa: cbd.Constexpr[bool],
+        wider_hca: cbd.Constexpr[bool], long_hca: cbd.Constexpr[bool], local_pa_cmp: cbd.Constexpr[bool]):
         """Bind runtime block counts separately from static specialization flags and launch the mixed kernel."""
         kernel_args = (
             q, ori_kv_gm, cmp_kv_gm, ori_sparse_indices_gm, cmp_sparse_indices_gm, ori_block_table_gm,
@@ -4241,12 +4478,12 @@ class HighPerfSparseFlashMlaLauncher:
             cmp_topk_length_gm, seqused_ori_kv_gm, seqused_cmp_kv_gm, cmp_residual_kv_gm, metadata_gm,
             seqused_q_gm, cu_seqlens_q, cu_seqlens_ori_kv, cu_seqlens_cmp_kv, sinks_gm, attention_out_gm,
             softmax_lse_gm, const_info, fd_workspace_gm)
-        if cbd.const_expr(self.dense_fd):
+        if cbd.const_expr(dense_fd):
             split_dense = SparseN64Kernel(
                 _QUERY_HEAD_TILE_SIZE, self.dtype, batch_mode, kv_mode, True, pa_scalar, None, dense_kv=True,
-                cube_loads_pa=pa_scalar, single_tile_swa=self.single_tile_swa, wider_hca=self.wider_hca,
-                long_hca=self.long_hca, use_metadata=not self.long_hca)
-            if cbd.const_expr(self.single_tile_swa and kv_mode == _KV_MODE_LINEAR):
+                cube_loads_pa=pa_scalar, single_tile_swa=single_tile_swa, wider_hca=wider_hca,
+                long_hca=long_hca, use_metadata=not long_hca, batch_consistency=batch_consistency)
+            if cbd.const_expr(single_tile_swa and kv_mode == _KV_MODE_LINEAR):
                 # Share the SWA host specialization. The smaller MMA M reduces
                 # unused QK/PV rows while retaining the 128-token rolling window.
                 if launch_mode <= _NZ_ROW:
@@ -4266,25 +4503,28 @@ class HighPerfSparseFlashMlaLauncher:
         else:
             sparse = SparseN64Kernel(
                 _QUERY_HEAD_TILE_SIZE, self.dtype, batch_mode, kv_mode, is_ori_dense, pa_scalar,
-                pa_offset_narrow, ordinary_csa=self.ordinary_csa, split_g_pa=self.split_g_pa,
-                local_pa_cmp=self.local_pa_cmp)
+                pa_offset_narrow, batch_consistency=batch_consistency, split_g_pa=split_g_pa,
+                local_pa_cmp=local_pa_cmp)
             if cbd.const_expr(is_ori_dense and (kv_mode == _KV_MODE_LINEAR or pa_scalar)):
                 if launch_mode == 1:
                     dense = SparseN64Kernel(
                         _QUERY_HEAD_TILE_SIZE, self.dtype, batch_mode, kv_mode, True, pa_scalar, None,
-                        dense_kv=True, cube_loads_pa=pa_scalar, use_metadata=False)
+                        dense_kv=True, cube_loads_pa=pa_scalar, use_metadata=False,
+                        batch_consistency=batch_consistency)
                     dense[blocks](*kernel_args)
                 else:
-                    if cbd.const_expr(self.ordinary_csa):
+                    if cbd.const_expr(
+                        not batch_consistency and self.dtype == cbd.dtypes.bfloat16
+                        and batch_mode == _BATCH_MODE_TND and kv_mode == _KV_MODE_LINEAR):
                         if launch_mode == 2:
                             striped = SparseN64Kernel(
                                 _QUERY_HEAD_TILE_SIZE, self.dtype, batch_mode, kv_mode, is_ori_dense, pa_scalar,
-                                pa_offset_narrow, use_metadata=False, ordinary_csa=True)
+                                pa_offset_narrow, use_metadata=False)
                             striped[blocks](*kernel_args)
                         elif launch_mode == 3:
                             paired = SparseN64Kernel(
                                 _QUERY_HEAD_TILE_SIZE, self.dtype, batch_mode, kv_mode, is_ori_dense, pa_scalar,
-                                pa_offset_narrow, use_metadata=False, ordinary_csa=True, paired_stripes=True)
+                                pa_offset_narrow, use_metadata=False, paired_stripes=True)
                             paired[blocks](*kernel_args)
                         else:
                             sparse[blocks](*kernel_args)
@@ -4327,7 +4567,7 @@ class _N64Variant:
     pa_scalar: bool = False
     pa_offset_narrow: bool | None = None
     dense_fd: bool = False
-    ordinary_csa: bool = False
+    batch_consistency: bool = False
     split_g_pa: bool = False
     single_tile_swa: bool = False
     wider_hca: bool = False
@@ -4338,20 +4578,16 @@ class _N64Variant:
 def _compile_sparse_n64_variant(storage_dtype, batch_mode, kv_mode, is_ori_dense, variant: _N64Variant):
     """Use the same tensor specification and launcher for runtime cache misses and AOT export."""
     specs = _sparse_n64_tensor_specs(storage_dtype)
+    # AOT symbols include explicit constexpr arguments, but exclude launcher instance attributes.
     return cbd.compile(
-        HighPerfSparseFlashMlaLauncher(
-            storage_dtype, variant.dense_fd, variant.ordinary_csa, variant.split_g_pa, variant.single_tile_swa,
-            variant.wider_hca, variant.long_hca, variant.local_pa_cmp).run,
+        HighPerfSparseFlashMlaLauncher(storage_dtype).run,
         *specs[:-1], HighPerfSmlaConstInfo, cbd.dtypes.int32, cbd.dtypes.int32, specs[-1], batch_mode, kv_mode,
-        is_ori_dense, variant.pa_scalar, variant.pa_offset_narrow)
-
-
-def _ordinary_csa_specialization(dtype, batch_mode, kv_mode, is_ori_dense, pa_narrow):
-    return dtype == "bf16" and batch_mode == "tnd" and kv_mode == "linear" and is_ori_dense
+        is_ori_dense, variant.pa_scalar, variant.pa_offset_narrow, variant.batch_consistency, variant.dense_fd,
+        variant.split_g_pa, variant.single_tile_swa, variant.wider_hca, variant.long_hca, variant.local_pa_cmp)
 
 
 @cbd.aot.compile_cache
-def _compile_sparse_n64(dtype, batch_mode, kv_mode, is_ori_dense, pa_narrow, deterministic=False):
+def _compile_sparse_n64(dtype, batch_mode, kv_mode, is_ori_dense, pa_narrow, batch_consistency=False):
     storage_dtype = _DSL_DTYPE_BY_LABEL[dtype]
     batch_mode_value = _BATCH_MODE_BY_LABEL[batch_mode]
     pa_scalar = kv_mode == "pa_scalar"
@@ -4361,8 +4597,7 @@ def _compile_sparse_n64(dtype, batch_mode, kv_mode, is_ori_dense, pa_narrow, det
             storage_dtype, batch_mode_value, kv_mode_value, is_ori_dense,
             _N64Variant(
                 pa_scalar=pa_scalar, pa_offset_narrow=pa_narrow if kv_mode == "pa" else None,
-                ordinary_csa=not deterministic
-                and _ordinary_csa_specialization(dtype, batch_mode, kv_mode, is_ori_dense, pa_narrow)))
+                batch_consistency=batch_consistency))
 
 
 @cbd.aot.compile_cache
@@ -4394,7 +4629,7 @@ def _get_compiled_sparse_n64(
 
 @cbd.aot.compile_cache
 def _get_compiled_dense_fd_n64(
-    dtype, batch_mode, kv_mode, single_tile_swa=False, wider_hca=False, long_hca=False):
+    dtype, batch_mode, kv_mode, single_tile_swa=False, wider_hca=False, long_hca=False, batch_consistency=False):
     pa_scalar = kv_mode == "pa_scalar"
     with _compilation_environment():
         return _compile_sparse_n64_variant(
@@ -4402,7 +4637,7 @@ def _get_compiled_dense_fd_n64(
             _KV_MODE_BY_LABEL["pa" if pa_scalar else kv_mode], True,
             _N64Variant(
                 pa_scalar=pa_scalar, dense_fd=True, single_tile_swa=single_tile_swa, wider_hca=wider_hca,
-                long_hca=long_hca))
+                long_hca=long_hca, batch_consistency=batch_consistency))
 
 
 def _prepare_pa_arguments(call, layout, storage, prepared, params):
@@ -4612,6 +4847,15 @@ def _prepare_n64_length_descriptors(call, prepared):
     return SparseN64Lengths(ori_topk_length_gm, cmp_topk_length_gm, seqused_ori_kv_gm, seqused_cmp_kv_gm)
 
 
+def _fd_workspace_slots(call, prepared):
+    if not call.batch_consistency:
+        return 2 * prepared.cube_core_count
+    cores = prepared.cube_core_count
+    if prepared.query.shape[1] > _QUERY_HEAD_TILE_SIZE:
+        cores = max(1, cores // 2)
+    return (_BATCH_CROSS_SLOTS + _BATCH_INTRA_SLOTS) * cores
+
+
 def _prepare_n64_scratch(call, prepared):
     empty_int32 = torch.empty(1, dtype=torch.int32, device=prepared.query.device)
     ori_table = call.ori_block_table if call.ori_block_table is not None else empty_int32
@@ -4635,8 +4879,7 @@ def _prepare_n64_scratch(call, prepared):
         metadata_tensor=call.metadata, seqused_q_gm=seqused_q_gm, cu_q=cu_q, cu_ori_kv=cu_ori_kv,
         cu_cmp_kv=cu_cmp_kv, sinks_gm=sinks_gm,
         fd_workspace_gm=torch.empty(
-            2
-            * prepared.cube_core_count
+            _fd_workspace_slots(call, prepared)
             * (prepared.query.shape[1] * _HEAD_DIM + (256 if prepared.query.shape[1] > 64 else 128)),
             dtype=torch.float32, device=prepared.query.device))
 
@@ -4650,7 +4893,7 @@ def _build_n64_runtime_constants(call, layout, storage, prepared, pa_params=None
         cmp_kv_capacity=storage.cmp.rows if call.has_cmp else 0,
         cmp_sparse_index_width=(prepared.cmp_indices.shape[2] if prepared.cmp_indices is not None else 0),
         has_cmp_topk_length=int(prepared.cmp_topk_length is not None), num_heads_q=prepared.query.shape[1],
-        has_sink=int(call.sinks is not None), batch_consistency=int(call.batch_consistency),
+        has_sink=int(call.sinks is not None),
         return_softmax_lse=int(call.return_softmax_lse), ori_sparse_index_width=prepared.ori_indices.shape[2],
         ori_win_left=call.ori_win_left, ori_win_right=call.ori_win_right,
         has_ori_topk_length=int(prepared.ori_topk_length is not None),
@@ -4841,46 +5084,10 @@ def sparse_flash_mla(
 
 
 def _can_stage_deterministic_groups(call, storage, blocks):
-    """Recognize plans whose enabled FA segments publish exactly one native FD group."""
-    if not call.batch_consistency or blocks > _FD_PART_CAPACITY:
-        return False
-    # At this bound a native deterministic reduction group is one 128-row tile.
-    # A larger storage bound alone cannot establish the per-query group size.
-    length_bound = (
-        storage.ori.rows + storage.cmp.rows * call.has_cmp
-        if not call.pa_mode
-        else storage.ori.table_width * storage.ori.page_size
-        + storage.cmp.table_width * storage.cmp.page_size * call.has_cmp)
-    if length_bound > 32 * _BASE_TILE_SIZE:
-        return False
-
-    terms = call.metadata[: 17 * blocks].detach().cpu().tolist()
-    published = {}
-    for base in range(9 * blocks, len(terms), 8):
-        active, batch, query, _, parts, _, _, _ = terms[base : base + 8]
-        if active:
-            published[(batch, query)] = parts
-    rows = call.q.numel() // (call.q.shape[-2] * _HEAD_DIM)
-    if len(published) != rows:
-        return False
-
-    planned = {row: 0 for row in published}
-    pair_width = 2 if call.q.shape[-2] > _QUERY_HEAD_TILE_SIZE else 1
-    for base in range(0, 9 * (blocks - blocks % pair_width), 9 * pair_width):
-        active, first_batch, first_query, start, last_batch, last_query, end, _, _ = terms[base : base + 9]
-        if not active:
-            continue
-        first = (first_batch, first_query)
-        last = (last_batch, last_query)
-        if start:
-            if first not in planned:
-                return False
-            planned[first] += 1
-        if end and (not start or first != last):
-            if end != 1 or last not in planned:
-                return False
-            planned[last] += 1
-    return planned == published
+    """Level 3 metadata already maps every participating group to a staging slot."""
+    # Metadata must be generated for the same inputs and level. Its ABI has no level tag.
+    # The FA writer and FD reader enforce their slot capacities on device, also during graph replay.
+    return call.batch_consistency and call.metadata is not None and 0 < blocks <= _FD_PART_CAPACITY
 
 
 def _can_use_long_hca(call, prepared, layout, storage, specialization, split_g):
@@ -4925,7 +5132,6 @@ def _run_n64(call, layout, storage, counts):
     prepared = _prepare_n64_call_descriptors(call, layout, counts)
     split_g = prepared.query.shape[1] > _QUERY_HEAD_TILE_SIZE
     native_deterministic_fd = _can_stage_deterministic_groups(call, storage, prepared.cube_core_count)
-    # Plans with more than one reduction group per FA record use whole rows.
     # Zero-scaled logits are equal. With sinks, only the first FD segment
     # would quantize P relative to the sink. Use the same reference for all KV.
     whole_for_sink = not call.batch_consistency and call.sinks is not None and call.softmax_scale == 0.0
@@ -4934,9 +5140,8 @@ def _run_n64(call, layout, storage, counts):
     whole_fp16 = not call.batch_consistency and call.q.dtype == torch.float16
     requires_whole_query = (not call.dense_kv or split_g) and (
         (call.batch_consistency and not native_deterministic_fd) or prepared.cube_core_count > _FD_PART_CAPACITY)
-    # A native FA plan can skip empty sparse prefixes. Give every physical
-    # row one owner so copy_out_empty_query also writes the omitted rows.
-    owns_empty_rows = not call.is_ori_dense and call.ori_topk_length is not None
+    # Level 3 covers the contiguous FA prefix and explicitly clears the unscheduled suffix.
+    owns_empty_rows = not call.batch_consistency and not call.is_ori_dense and call.ori_topk_length is not None
     serial = split_g and prepared.cube_core_count == 1
     whole = whole_for_sink or whole_fp16 or requires_whole_query
     prepared = dataclass_replace(prepared, whole_queries=whole or owns_empty_rows or serial)
@@ -4982,9 +5187,10 @@ def _launch_group(call, layout, storage, prepared, dense_fd):
             elif _can_use_wider_hca(call, layout, storage, specialization):
                 _get_compiled_dense_fd_n64(*specialization[:3], False, True)(*arguments)
             else:
-                _get_compiled_dense_fd_n64(*specialization[:3])(*arguments)
-        elif call.batch_consistency and not call.dense_kv and _ordinary_csa_specialization(*specialization):
-            _compile_sparse_n64(*specialization, deterministic=True)(*arguments)
+                _get_compiled_dense_fd_n64(
+                    *specialization[:3], batch_consistency=call.batch_consistency)(*arguments)
+        elif call.batch_consistency:
+            _compile_sparse_n64(*specialization, batch_consistency=True)(*arguments)
         elif _can_use_local_pa_cmp(call, prepared, storage, specialization, split_g):
             # The PA indices are private to the vector core, including head pairs.
             _get_compiled_sparse_n64(*specialization, False, True)(*arguments)
@@ -5004,12 +5210,14 @@ def export_smla_n64():
         dtype, batch_mode, kv_mode, is_ori_dense, pa_narrow = specialization
         if kv_mode == "pa":
             _compile_split_g_pa_n64(dtype, batch_mode, is_ori_dense, pa_narrow)
-        if _ordinary_csa_specialization(*specialization):
-            _compile_sparse_n64(*specialization, deterministic=True)
+        else:
+            # Level 3 uses linear or scalar PA. Vector PA and its split-G variants are ordinary only.
+            _compile_sparse_n64(*specialization, batch_consistency=True)
     for dtype in _DSL_DTYPE_BY_LABEL:
         for batch_mode in _BATCH_MODE_BY_LABEL:
             for kv_mode in ("linear", "pa_scalar"):
                 _get_compiled_dense_fd_n64(dtype, batch_mode, kv_mode)
+                _get_compiled_dense_fd_n64(dtype, batch_mode, kv_mode, batch_consistency=True)
     _get_compiled_dense_fd_n64("bf16", "tnd", "linear", True)
     _get_compiled_dense_fd_n64("bf16", "tnd", "linear", False, True)
     for batch_mode in ("single", "tnd"):
