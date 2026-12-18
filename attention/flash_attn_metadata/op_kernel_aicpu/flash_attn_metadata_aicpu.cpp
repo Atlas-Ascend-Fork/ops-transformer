@@ -26,12 +26,12 @@
 #include "../../flash_attn/op_host/arch35/flash_attn_kernel_config_arch35.h"
 #include "../../flash_attn/op_host/arch92/fa_adjust_sinner_souter_arch92.h"
 
+namespace aicpu::fa_metadata {
+using namespace optiling;
+
 constexpr uint32_t FA_KERNEL_STATUS_OK = 0;
 constexpr uint32_t FA_KERNEL_STATUS_PARAM_INVALID = 1;
 
-using namespace optiling;
-
-namespace aicpu {
 namespace {
 // FAG uses cu_seqlens exclusively for physical packed offsets, and seqused
 // (when present) for the effective attention rectangle within each batch.
@@ -1157,7 +1157,7 @@ bool FlashAttnMetadataCpuKernel::ShouldDisableKvL2() const
 }
 
 void FlashAttnMetadataCpuKernel::SetMetadataHead(const load_balance::SectionStreamKResult& splitRes,
-                                                 optiling::detail::FaMetadata& faMetadata)
+                                                 detail::FaMetadata& faMetadata)
 {
     faMetadata.SetHeadMetadata(HEAD_SECTION_NUM_INDEX, splitRes.sectionNum);
     uint32_t uniformQLen = 0;
@@ -1183,7 +1183,7 @@ void FlashAttnMetadataCpuKernel::SetMetadataHead(const load_balance::SectionStre
 }
 
 void FlashAttnMetadataCpuKernel::SetMetadataFa(const load_balance::SectionStreamKResult& splitRes,
-                                               optiling::detail::FaMetadata& faMetadata)
+                                               detail::FaMetadata& faMetadata)
 {
     load_balance::SectionStreamKFaResult dummyHead{static_cast<uint32_t>(aicCoreNum_)}; // all zeror dummy head
     for (uint32_t secIdx = 0; secIdx < splitRes.sectionNum; ++secIdx) {
@@ -1208,7 +1208,7 @@ void FlashAttnMetadataCpuKernel::SetMetadataFa(const load_balance::SectionStream
 }
 
 void FlashAttnMetadataCpuKernel::SetMetadataFd(const load_balance::SectionStreamKResult& splitRes,
-                                               optiling::detail::FaMetadata& faMetadata)
+                                               detail::FaMetadata& faMetadata)
 {
     for (uint32_t secIdx = 0; secIdx < splitRes.sectionNum; ++secIdx) {
         auto& fdRes = splitRes.sectionFdResult[secIdx];
@@ -1229,7 +1229,7 @@ static const char* kernelType = "FlashAttnMetadata";
 REGISTER_CPU_KERNEL(kernelType, FlashAttnMetadataCpuKernel);
 } // namespace
 
-} // namespace aicpu
+} // namespace aicpu::fa_metadata
 
 // Deterministic FAG planning for the existing metadata producer.
 namespace optiling::fag_deter {

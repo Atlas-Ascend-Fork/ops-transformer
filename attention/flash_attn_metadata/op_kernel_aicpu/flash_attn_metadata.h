@@ -23,7 +23,7 @@
 #include <limits>
 #include <cassert>
 
-namespace optiling {
+namespace aicpu::fa_metadata {
 
 // Constants
 using FA_METADATA_T = uint32_t;
@@ -61,6 +61,9 @@ constexpr uint32_t FD_WORKSPACE_NUM_INDEX = 3U;
 constexpr uint32_t FD_M_START_INDEX = 4U;
 constexpr uint32_t FD_M_NUM_INDEX = 5U;
 
+} // namespace aicpu::fa_metadata
+
+namespace optiling {
 // FAG (Flash Attn Grad) Metadata Index Definitions — head[7] records FAG start offset
 // (head[4]/[5]/[6] are taken by HEAD_AIC_NUM_INDEX/HEAD_AIV_NUM_INDEX/HEAD_OUTPUT_LAYOUT_INDEX)
 constexpr uint32_t HEAD_FAG_START_OFFSET_INDEX = 7U;
@@ -126,7 +129,9 @@ constexpr uint32_t FAG_SPLIT_AXIS_BN2GS1S2 = 0U;
 constexpr uint32_t FAG_SPLIT_AXIS_BN2 = 1U;
 constexpr uint32_t FAG_SPLIT_AXIS_BN2S2 = 2U;
 
-namespace detail {
+} // namespace optiling
+
+namespace aicpu::fa_metadata::detail {
 struct FaMetadata {
     uint32_t sectionNum;
     uint32_t aicNum;
@@ -210,9 +215,7 @@ struct FaMetadata {
         return fdMetadata[offset + static_cast<size_t>(metaIdx)];
     }
 };
-} // namespace detail
-
-} // namespace optiling
+} // namespace aicpu::fa_metadata::detail
 
 // Shared deterministic FAG metadata fields and descriptor-only workspace rules.
 // Actual cu-dependent scheduling belongs to flash_attn_metadata_aicpu.cpp.
@@ -862,7 +865,8 @@ inline bool WorkspaceCapacity(const PlanInputs& in, int64_t& bytes)
 constexpr uint32_t METADATA_HEAD_OFFSET_INDEX = 10;
 constexpr uint32_t METADATA_HEAD_MAGIC_INDEX = 11;
 constexpr uint32_t METADATA_HEAD_MAGIC = 0x46414733U;
-static_assert(METADATA_HEAD_OFFSET_INDEX > HEAD_UNIFORM_Q_LEN_INDEX && METADATA_HEAD_MAGIC_INDEX < 12,
+static_assert(METADATA_HEAD_OFFSET_INDEX > aicpu::fa_metadata::HEAD_UNIFORM_Q_LEN_INDEX &&
+                  METADATA_HEAD_MAGIC_INDEX < 12,
               "FAG directory must not overlap FA initialization or TND directory fields");
 constexpr int64_t METADATA_MAGIC = 0x4641474D45544132LL;
 constexpr int64_t METADATA_VERSION = 2;

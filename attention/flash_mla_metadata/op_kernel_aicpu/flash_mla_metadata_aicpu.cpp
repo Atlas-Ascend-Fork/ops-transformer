@@ -25,12 +25,10 @@
 #include "../../flash_mla/op_host/flash_mla_kernel_config.h"
 #include "../../flash_mla/op_kernel/utils/flash_mla_config.h"
 
+namespace aicpu::fmla_metadata {
 constexpr uint32_t FA_KERNEL_STATUS_OK = 0;
 constexpr uint32_t FA_KERNEL_STATUS_PARAM_INVALID = 1;
 
-using namespace optiling;
-
-namespace aicpu {
 uint32_t FlashMlaMetadataCpuKernel::Compute(CpuKernelContext& ctx)
 {
     bool success = Prepare(ctx);
@@ -352,4 +350,4 @@ static const char* kernelType = "FlashMlaMetadata";
 REGISTER_CPU_KERNEL(kernelType, FlashMlaMetadataCpuKernel);
 } // namespace
 
-} // namespace aicpu
+} // namespace aicpu::fmla_metadata
