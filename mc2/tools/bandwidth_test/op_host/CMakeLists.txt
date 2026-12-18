@@ -18,6 +18,9 @@ if (BUILD_OPEN_PROJECT)  # custom
         OP_MC2_ENABLE ON
         OPTYPE bandwidth_test ACLNNTYPE aclnn_inner
     )
+    # 通用 MC2 头文件扫描不覆盖 tools/ 下的算子，显式安装公共 ACLNN 头
+    install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/../op_api/aclnn_bandwidth_test.h
+            DESTINATION ${ACLNN_INC_INSTALL_DIR})
     set(SUB_MC2_COMPILE TRUE PARENT_SCOPE)
     set(MC2_OPT ON PARENT_SCOPE)
     set(bandwidth_test_depends mc2/common mc2/3rd mc2/moe_distribute_dispatch_v2 mc2/moe_distribute_dispatch_v3 PARENT_SCOPE)

@@ -20,15 +20,22 @@ public:
             .DataTypeList({ge::DT_INT32})
             .FormatList({ge::FORMAT_ND})
             .AutoContiguous();
-        this->Input("x").ParamType(REQUIRED).DataType({ge::DT_FLOAT16}).Format({ge::FORMAT_ND}).AutoContiguous();
+        this->Input("x")
+            .ParamType(REQUIRED)
+            .DataType({ge::DT_FLOAT16, ge::DT_BF16})
+            .Format({ge::FORMAT_ND, ge::FORMAT_ND})
+            .AutoContiguous();
         this->Input("dst_rank_id")
             .ParamType(REQUIRED)
-            .DataType({ge::DT_INT32})
-            .Format({ge::FORMAT_ND})
+            .DataTypeList({ge::DT_INT32})
+            .FormatList({ge::FORMAT_ND})
             .AutoContiguous();
 
-        this->Output("y").ParamType(REQUIRED).DataType({ge::DT_FLOAT16}).Format({ge::FORMAT_ND});
-        this->Output("receive_cnt").ParamType(REQUIRED).DataType({ge::DT_INT32}).Format({ge::FORMAT_ND});
+        this->Output("y")
+            .ParamType(REQUIRED)
+            .DataType({ge::DT_FLOAT16, ge::DT_BF16})
+            .Format({ge::FORMAT_ND, ge::FORMAT_ND});
+        this->Output("receive_cnt").ParamType(REQUIRED).DataTypeList({ge::DT_INT32}).FormatList({ge::FORMAT_ND});
 
         this->Attr("group").AttrType(REQUIRED).String();
         this->Attr("world_size").AttrType(REQUIRED).Int();
@@ -37,6 +44,11 @@ public:
         this->Attr("ccl_buffer_size").AttrType(REQUIRED).Int();
         this->Attr("comm_alg").AttrType(OPTIONAL).String("");
         this->Attr("aiv_num").AttrType(OPTIONAL).Int(-1);
+        this->Attr("batch_tokens").AttrType(OPTIONAL).Int(0);
+        this->Attr("shared_jetty").AttrType(OPTIONAL).Bool(false);
+        this->Attr("shared_jetty_num").AttrType(OPTIONAL).Int(1);
+        this->Attr("drain_threshold").AttrType(OPTIONAL).Int(8192);
+        this->Attr("peers_per_jetty").AttrType(OPTIONAL).Int(0);
 
         OpAICoreConfig aicore_config;
         aicore_config.DynamicCompileStaticFlag(true)

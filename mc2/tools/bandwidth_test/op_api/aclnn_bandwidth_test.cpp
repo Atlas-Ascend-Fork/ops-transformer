@@ -8,25 +8,13 @@
  * See LICENSE in the root of the software repository for the full text of the License.
  */
 #include "aclnn_bandwidth_test.h"
-#include <algorithm>
-#include "op_mc2.h"
-#include "op_mc2_def.h"
+#include <cstdint>
+#include <cstring>
 #include "aclnn_kernels/common/op_error_check.h"
-#include "common/utils/op_mc2.h"
 #include "common/utils/op_mc2_def.h"
 #include "opdev/op_log.h"
-#include "mc2_log_compat.h"
 #include "opdev/common_types.h"
 #include "aclnnInner_bandwidth_test.h"
-
-#if __has_include("version/hcomm_version.h")
-#include "version/hcomm_version.h"
-#else
-#define HCOMM_VERSION_NUM (HCCL_CHANNEL_SUPPORT_VERSION)
-#endif
-#if HCOMM_VERSION_NUM >= HCCL_CHANNEL_SUPPORT_VERSION
-#include "common/op_api/mc2_context.h"
-#endif
 
 using namespace op;
 
@@ -43,42 +31,44 @@ enum NnopbaseHcclServerType {
 
 extern "C" void __attribute__((weak)) NnopbaseSetHcclServerType(void* executor, NnopbaseHcclServerType sType);
 
-static bool CheckNotNull(const aclTensor* x, const aclTensor* dstRankId, char* group, aclTensor* y,
-                         aclTensor* receiveCnt)
+static bool CheckNotNull(const aclTensor* context, const aclTensor* x, const aclTensor* dstRankId, aclTensor* y,
+                         aclTensor* receiveCnt, uint64_t* workspaceSize, aclOpExecutor** executor)
 {
     OP_LOGD("aclnn_bandwidth_test CheckNotNull start");
+    OP_CHECK_NULL(context, return false);
     OP_CHECK_NULL(x, return false);
     OP_CHECK_NULL(dstRankId, return false);
     OP_CHECK_NULL(y, return false);
     OP_CHECK_NULL(receiveCnt, return false);
-    OP_LOGD("aclnn_bandwidth_test CheckNotNull success");
-
-    if ((group == nullptr) || (strnlen(group, HCCL_GROUP_NAME_MAX) == 0)) {
-        OP_LOGE(ACLNN_ERR_PARAM_NULLPTR, "group name is Empty");
+    if (workspaceSize == nullptr) {
+        OP_LOGE(ACLNN_ERR_PARAM_NULLPTR, "workspaceSize must not be nullptr.");
         return false;
     }
+    if (executor == nullptr) {
+        OP_LOGE(ACLNN_ERR_PARAM_NULLPTR, "executor must not be nullptr.");
+        return false;
+    }
+    OP_LOGD("aclnn_bandwidth_test CheckNotNull success");
     return true;
 }
 
-static aclnnStatus CheckParams(const aclTensor* x, const aclTensor* dstRankId, char* group, int64_t worldSize,
-                               int64_t maxBs, int64_t mode, aclTensor* y, aclTensor* receiveCnt)
+static aclnnStatus CheckParams(char* group, int64_t worldSize, int64_t maxBs, int64_t mode, int64_t cclBufferSize)
 {
     OP_LOGD("aclnn_bandwidth_test CheckParams start");
-    CHECK_RET(CheckNotNull(x, dstRankId, group, y, receiveCnt), ACLNN_ERR_PARAM_NULLPTR);
-
-    if (worldSize <= 0) {
-        OP_LOGE_FOR_INVALID_VALUE("aclnnBandwidthTest", "worldSize", std::to_string(worldSize).c_str(),
-                                  "a positive value");
+    if (group == nullptr || strnlen(group, HCCL_GROUP_NAME_MAX) == 0) {
+        OP_LOGE(ACLNN_ERR_PARAM_NULLPTR, "group name is Empty");
+        return ACLNN_ERR_PARAM_NULLPTR;
+    }
+    if (worldSize <= 0 || worldSize > 1024 || maxBs <= 0 || maxBs > INT32_MAX / worldSize) {
+        OP_LOGE(ACLNN_ERR_PARAM_INVALID, "Invalid worldSize=%ld or maxBs=%ld", worldSize, maxBs);
         return ACLNN_ERR_PARAM_INVALID;
     }
-
-    if (maxBs <= 0) {
-        OP_LOGE_FOR_INVALID_VALUE("aclnnBandwidthTest", "maxBs", std::to_string(maxBs).c_str(), "a positive value");
+    if (mode < 0 || mode > 5) {
+        OP_LOGE(ACLNN_ERR_PARAM_INVALID, "mode must be in [0, 5], got %ld", mode);
         return ACLNN_ERR_PARAM_INVALID;
     }
-
-    if (mode < 0 || mode > 1) {
-        OP_LOGE_FOR_INVALID_VALUE("aclnnBandwidthTest", "mode", std::to_string(mode).c_str(), "0 or 1");
+    if (cclBufferSize <= 0) {
+        OP_LOGE(ACLNN_ERR_PARAM_INVALID, "cclBufferSize must describe the context-owned Win, got %ld", cclBufferSize);
         return ACLNN_ERR_PARAM_INVALID;
     }
 
@@ -91,30 +81,50 @@ static aclnnStatus CheckParams(const aclTensor* x, const aclTensor* dstRankId, c
     return ACLNN_SUCCESS;
 }
 
-aclnnStatus aclnnBandwidthTestGetWorkspaceSize(const aclTensor* x, const aclTensor* dstRankId, char* group,
-                                               int64_t worldSize, int64_t maxBs, int64_t mode, char* commAlg,
-                                               int64_t aivNum, aclTensor* y, aclTensor* receiveCnt,
-                                               uint64_t* workspaceSize, aclOpExecutor** executor)
+// MC2-1.5: mode 5 RTT results reuse the first 12 bytes of y as 3 uint32; the y first row must be at least
+// 16 bytes (documented minimum, also enforced by tiling) so the write stays within y's actual storage.
+static aclnnStatus CheckRttModeOutput(const aclTensor* y, int64_t mode)
+{
+    if (mode != 5) {
+        return ACLNN_SUCCESS;
+    }
+    if (y->GetViewShape().GetDimNum() != 2) {
+        OP_LOGE(ACLNN_ERR_PARAM_INVALID, "y must be 2D in mode 5, got %zuD.", y->GetViewShape().GetDimNum());
+        return ACLNN_ERR_PARAM_INVALID;
+    }
+    const auto yDtype = static_cast<op::DataType>(y->GetDataType());
+    if (yDtype != op::DataType::DT_FLOAT16 && yDtype != op::DataType::DT_BF16) {
+        OP_LOGE(ACLNN_ERR_PARAM_INVALID, "y dtype must be float16 or bfloat16, got %ld.",
+                static_cast<long>(y->GetDataType()));
+        return ACLNN_ERR_PARAM_INVALID;
+    }
+    const int64_t firstRowBytes = y->GetViewShape().GetDim(1) * 2; // fp16/bfloat16 are both 2 bytes
+    if (firstRowBytes < 16) {
+        OP_LOGE(ACLNN_ERR_PARAM_INVALID, "mode 5 requires y first row bytes (dim1 * dtypeSize) >= 16, got %ld.",
+                firstRowBytes);
+        return ACLNN_ERR_PARAM_INVALID;
+    }
+    return ACLNN_SUCCESS;
+}
+
+aclnnStatus aclnnBandwidthTestGetWorkspaceSize(const aclTensor* context, const aclTensor* x, const aclTensor* dstRankId,
+                                               char* group, int64_t worldSize, int64_t maxBs, int64_t mode,
+                                               int64_t cclBufferSize, char* commAlg, int64_t aivNum,
+                                               int64_t batchTokens, bool sharedJetty, int64_t sharedJettyNum,
+                                               int64_t drainThreshold, int64_t peersPerJetty, aclTensor* y,
+                                               aclTensor* receiveCnt, uint64_t* workspaceSize, aclOpExecutor** executor)
 {
     OP_LOGD("aclnnBandwidthTestGetWorkspaceSize start");
-    auto ret_param = CheckParams(x, dstRankId, group, worldSize, maxBs, mode, y, receiveCnt);
-    CHECK_RET(ret_param == ACLNN_SUCCESS, ret_param);
-    aclnnStatus aclnnRet = ACLNN_ERR_INNER;
-
-#if HCOMM_VERSION_NUM >= HCCL_CHANNEL_SUPPORT_VERSION
-    aclTensor* mc2Context = nullptr;
-    uint64_t hcclBuffSize = 0;
-    const char* opName = "bandwidth_test";
-    auto ret = Mc2Aclnn::Mc2Context::GetMc2ContextTensor(group, opName, hcclBuffSize, mc2Context);
-    CHECK_RET(ret == ACLNN_SUCCESS, ret);
-    aclnnRet =
-        aclnnInnerBandwidthTestGetWorkspaceSize(mc2Context, x, dstRankId, group, worldSize, maxBs, mode, hcclBuffSize,
-                                                commAlg, aivNum, y, receiveCnt, workspaceSize, executor);
-#endif
-    if (NnopbaseSetHcclServerType) {
-        NnopbaseSetHcclServerType(executor, NNOPBASE_HCCL_SERVER_TYPE_MTE);
-    }
-
+    CHECK_RET(CheckNotNull(context, x, dstRankId, y, receiveCnt, workspaceSize, executor), ACLNN_ERR_PARAM_NULLPTR);
+    auto retParam = CheckParams(group, worldSize, maxBs, mode, cclBufferSize);
+    CHECK_RET(retParam == ACLNN_SUCCESS, retParam);
+    // Fail fast in the first phase before any executor/launch: mode 5 writes a 12-byte uint32 view into y.
+    auto retRtt = CheckRttModeOutput(y, mode);
+    CHECK_RET(retRtt == ACLNN_SUCCESS, retRtt);
+    // The caller owns the context and registered Win through asynchronous execution and graph replay.
+    aclnnStatus aclnnRet = aclnnInnerBandwidthTestGetWorkspaceSize(
+        context, x, dstRankId, group, worldSize, maxBs, mode, cclBufferSize, commAlg, aivNum, batchTokens, sharedJetty,
+        sharedJettyNum, drainThreshold, peersPerJetty, y, receiveCnt, workspaceSize, executor);
     OP_LOGD("aclnnBandwidthTestGetWorkspaceSize end");
     return aclnnRet;
 }
@@ -123,6 +133,10 @@ aclnnStatus aclnnBandwidthTest(void* workspace, uint64_t workspaceSize, aclOpExe
 {
     OP_LOGD("aclnnBandwidthTest start");
 
+    // Match MoeEpCombine: select AIV communication on the actual executor before launch.
+    if (NnopbaseSetHcclServerType) {
+        NnopbaseSetHcclServerType(executor, NNOPBASE_HCCL_SERVER_TYPE_MTE);
+    }
     aclnnStatus ret = aclnnInnerBandwidthTest(workspace, workspaceSize, executor, stream);
     OP_LOGD("aclnnBandwidthTest end");
     return ret;

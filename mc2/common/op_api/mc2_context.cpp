@@ -1280,7 +1280,48 @@ aclnnStatus Mc2Context::PrepareContextTopology(const HcclComm& hcclHandle, CommP
     CHECK_RET(ret == ACLNN_SUCCESS, ret);
     ret = GetRankSizePerServer(hcclHandle, layers[GET_LOCAL_SERVER_RANK_SIZE_LAYER]);
     CHECK_RET(ret == ACLNN_SUCCESS, ret);
-    return protocol == CommProtocol::COMM_PROTOCOL_UBC_CTP ? ACLNN_SUCCESS : GetCommProtocol(hcclHandle, protocol);
+    if (protocol != CommProtocol::COMM_PROTOCOL_UBC_CTP) {
+        return GetCommProtocol(hcclHandle, protocol);
+    }
+    if (layerNum == 1) {
+        // 单层拓扑：InitHcclChannel 直接使用 netLayerList[0]，无需 rank->layer 映射
+        return ACLNN_SUCCESS;
+    }
+    // 多层拓扑（跨机/跨超节点）：UBC_CTP 不走 GetCommProtocol（layerMap 仅在那里按 UB_MEM 填充），
+    // 需按协议为每个对端 rank 记录可达层；否则 InitHcclChannel 中 layerMap[dstRank] 默认插入 0，
+    // 跨机对端会查到仅含本机 rank 的 layer0，报 "The Net Link Is nullptr"（errno 561000）。
+    // 对齐 comm_channel_builder.h BuildLayerMap / 测试工具 SjResolveLayerEndpoint 的逐对端选层逻辑。
+    const std::vector<uint32_t> layerIds(layers, layers + layerNum); // 库内列表可能被后续查询覆盖，先拷贝
+    uint32_t srcRankId = 0;
+    ret = GetRankId(hcclHandle, srcRankId);
+    CHECK_RET(ret == ACLNN_SUCCESS, ret);
+    ret = GetRankSize(hcclHandle, epRankSize_);
+    CHECK_RET(ret == ACLNN_SUCCESS, ret);
+    for (uint32_t layer : layerIds) {
+        LayerRanks layerRanks;
+        ret = GetLayerRanks(hcclHandle, layer, layerRanks);
+        CHECK_RET(ret == ACLNN_SUCCESS, ret);
+        for (uint32_t dstRank : layerRanks.ranks) {
+            if (dstRank >= epRankSize_) {
+                OP_LOGE_LIBOPAPI_REPORT("Mc2Context", "Invalid rank %u in layer %u", dstRank, layer);
+                return ACLNN_ERR_INNER;
+            }
+            if (dstRank == srcRankId || layerMap.count(dstRank) != 0) {
+                continue;
+            }
+            if (SupportsProtocol(hcclHandle, layer, srcRankId, dstRank, protocol)) {
+                layerMap[dstRank] = layer;
+            }
+        }
+    }
+    for (uint32_t dstRank = 0; dstRank < epRankSize_; ++dstRank) {
+        if (dstRank != srcRankId && layerMap.count(dstRank) == 0) {
+            OP_LOGE_LIBOPAPI_REPORT("Mc2Context", "No protocol %d link from rank %u to rank %u in any layer",
+                                    static_cast<int>(protocol), srcRankId, dstRank);
+            return ACLNN_ERR_INNER;
+        }
+    }
+    return ACLNN_SUCCESS;
 }
 
 aclnnStatus Mc2Context::GetMc2ContextTensor(const char* groupEp, const char* opName, uint64_t& hcclBuffSize,
