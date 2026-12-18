@@ -23,7 +23,7 @@
 
 ## 功能说明
 
-- 接口功能：aclnnRecurrentKda是基于Gated Delta Rule的线性注意力前向计算接口的递归（recurrent）实现，面向decode / MTP（Multi-Token Prediction）短序列场景。该接口按token逐步推进递归状态 $S_t$，支持变长输入（配合 `cuSeqlensOptional`）、MTP槽位复用（配合 `ssmStateIndicesOptional` 与 `numAcceptedTokensOptional`），并可选在kernel内将 `gate` 解释为raw gate、对q/k做L2 normalize、对beta做sigmoid等数值稳定处理。
+- 接口功能：aclnnRecurrentKda是基于Gated Delta Rule的线性注意力前向计算接口的递归（recurrent）实现，面向decode / MTP（Multi-Token Prediction）短序列场景。该接口按token逐步推进递归状态 $S_t$，支持变长输入（配合 `cuSeqlensOptional`）、MTP槽位复用（配合 `ssmStateIndicesOptional` 与 `numAcceptedTokensOptional`；同一序列内多个token可复用同一状态槽，跨调用可复用序列自身的槽位，不同序列不得共享同一状态槽），并可选在kernel内将 `gate` 解释为raw gate、对q/k做L2 normalize、对beta做sigmoid等数值稳定处理。
 - 计算公式：
 
   设内部状态矩阵按 `[V_dim, K_dim]` 参与计算。`useQkL2normInKernel=true` 时，算子先对每个token的 $q_t$、$k_t$ 做L2 normalize；随后仅对 $q_t$ 乘缩放系数 `scale`，得到 $\bar q_t$、$\bar k_t$。
@@ -507,7 +507,7 @@ aclnnStatus aclnnRecurrentKda(
 
 ## 约束说明
 
-- 确定性计算：aclnnRecurrentKda默认确定性实现。
+- 确定性计算：满足包括不同序列引用的状态槽互不重叠在内的输入约束时，aclnnRecurrentKda默认确定性实现。
 - dense和varlen序列按固定大小的token窗口递归计算。
 - query、key、value数据类型必须保持一致，且仅支持BFLOAT16；out与value同dtype。
 - gate、beta支持FLOAT、BFLOAT16、FLOAT16（接口内部会转换为FLOAT参与计算）。
@@ -520,6 +520,7 @@ aclnnStatus aclnnRecurrentKda(
 - stateVFirst支持true和false（默认false）：为true时initialState与finalState的shape必须满足 `[state_capacity, H_v, V_dim, K_dim]`；为false时必须满足 `[state_capacity, H_v, K_dim, V_dim]`。未传ssmStateIndicesOptional时state_capacity必须等于逻辑序列数；传入后state_capacity可以与seq_num不同，由索引选择有效槽位。
 - cuSeqlensOptional首元素必须为0、各offset必须非递减且不得超过输入token capacity。末元素可以小于token capacity，此时padding tail输出不保证有效且不更新state。该值域由kernel校验，违反时会返回失败状态，不会静默返回成功。
 - ssmStateIndicesOptional支持长度大于等于token capacity的一维Tensor，或shape为 [seq_num,max_step] 的二维Tensor；二维形式的max_step必须覆盖每条实际序列长度，索引值必须位于 [0,state_capacity)。numAcceptedTokensOptional必须为长度等于seq_num的1D tensor，且每个值位于对应序列的 [1,seq_len]；它依赖ssmStateIndicesOptional，但ssmStateIndicesOptional可以单独提供。
+- 同一次调用中，不同序列引用的状态槽集合必须互不重叠；同一序列内的多个token可复用同一槽位，跨调用可复用序列自身的槽位。违反该约束时写回顺序不保证，finalState内容不确定。
 - useGateInKernel=true时aLogOptional必选；useGateInKernel=false时传入了aLogOptional、dtBiasOptional或safeGate=true均会报错。
 - aLogOptional shape必须为 [H_v]；dtBiasOptional shape必须为 [H_v*K_dim] 或 [H_v,K_dim]。
 - safeGate=true时lowerBound必须落在 [-5, 0) 区间内。

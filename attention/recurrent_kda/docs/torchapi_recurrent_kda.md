@@ -23,7 +23,7 @@
 
 ## 功能说明
 
-- 接口功能：aclnnRecurrentKda 是基于 Gated Delta Rule 的线性注意力前向计算接口的递归（recurrent）实现，面向 decode / MTP（Multi-Token Prediction）短序列场景。该接口按 token 逐步推进递归状态 $S_t$，支持变长输入（配合 `cuSeqlensOptional`）、MTP 槽位复用（配合 `ssmStateIndicesOptional` 与 `numAcceptedTokensOptional`），并可选在Kernel内将 `gate` 解释为 raw gate、对 q/k 做 L2 normalize、对 beta 做 sigmoid 等数值稳定处理。
+- 接口功能：aclnnRecurrentKda 是基于 Gated Delta Rule 的线性注意力前向计算接口的递归（recurrent）实现，面向 decode / MTP（Multi-Token Prediction）短序列场景。该接口按 token 逐步推进递归状态 $S_t$，支持变长输入（配合 `cuSeqlensOptional`）、MTP 槽位复用（配合 `ssmStateIndicesOptional` 与 `numAcceptedTokensOptional`；同一序列内多个 token 可复用同一状态槽，跨调用可复用序列自身的槽位，不同序列不得共享同一状态槽），并可选在Kernel内将 `gate` 解释为 raw gate、对 q/k 做 L2 normalize、对 beta 做 sigmoid 等数值稳定处理。
 - 计算公式：
 
   设内部状态矩阵按 `[V_dim, K_dim]` 参与计算。`useQkL2normInKernel=true` 时，算子先对每个 token 的 $q_t$、$k_t$ 做 L2 normalize；随后仅对 $q_t$ 乘缩放系数 `scale`，得到 $\bar q_t$、$\bar k_t$。
@@ -157,6 +157,7 @@ cann_ops_transformer.recurrent_kda(
 - ssm_state_indices 为二维时，shape 必须为 [seq_num,max_step]，max_step > 0 且须覆盖最长实际序列。第 i 条序列中的 token p 读取 `ssm_state_indices[i,p-start_i]`；start_i 为 cu_seqlens[i]，未提供 cu_seqlens 时 BSND 为 i*T、TND 为 0。
 - 一维和二维 ssm_state_indices 中实际访问的索引值均须位于 [0,state_capacity)。
 - 未提供 ssm_state_indices 时，initial_state 的 state_capacity 必须等于逻辑序列数；提供后由索引选择状态槽。
+- 同一次调用中，不同序列引用的状态槽集合必须互不重叠；同一序列内的多个 token 可复用同一槽位，跨调用可复用序列自身的槽位。违反该约束时写回顺序不保证，返回的最终状态内容不确定。
 - output_final_state 和 inplace_final_state 为独立开关；只有 output_final_state=True 时第二个返回值包含有效最终状态。
 
 ## 调用说明

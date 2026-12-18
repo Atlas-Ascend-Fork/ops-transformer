@@ -25,7 +25,7 @@
 
 ## Function
 
-- Description: aclnnRecurrentKda is the recurrent implementation of the linear attention forward computation API based on the Gated Delta Rule, targeting decode / MTP (Multi-Token Prediction) short-sequence use cases. This API advances the recurrent state $S_t$ token by token, supports variable-length input (with `cuSeqlensOptional`), MTP slot reuse (with `ssmStateIndicesOptional` and `numAcceptedTokensOptional`), and optionally performs numerical stabilization in the kernel, such as interpreting `gate` as the raw gate, applying L2 normalization to q/k, and applying sigmoid to beta.
+- Description: aclnnRecurrentKda is the recurrent implementation of the linear attention forward computation API based on the Gated Delta Rule, targeting decode / MTP (Multi-Token Prediction) short-sequence use cases. This API advances the recurrent state $S_t$ token by token, supports variable-length input (with `cuSeqlensOptional`), MTP slot reuse (with `ssmStateIndicesOptional` and `numAcceptedTokensOptional`; multiple tokens of the same sequence may reuse one state slot, a sequence may reuse its own slots across calls, and different sequences must not share a state slot), and optionally performs numerical stabilization in the kernel, such as interpreting `gate` as the raw gate, applying L2 normalization to q/k, and applying sigmoid to beta.
 - Formula:
 
   Assume that the internal state matrix participates in the computation with the shape `[V_dim, K_dim]`. When `useQkL2normInKernel=true`, the operator first applies L2 normalization to $q_t$ and $k_t$ of each token; then it multiplies only $q_t$ by the scaling factor `scale` to obtain $\bar q_t$ and $\bar k_t$.
@@ -159,6 +159,7 @@ cann_ops_transformer.recurrent_kda(
 - For 2D ssm_state_indices, the shape must be [seq_num,max_step], where max_step > 0 and covers the longest actual sequence. Token p in sequence i reads `ssm_state_indices[i,p-start_i]`. Here, start_i is cu_seqlens[i]; without cu_seqlens, it is i*T for BSND and 0 for TND.
 - Every accessed index in either form of ssm_state_indices must be in [0,state_capacity).
 - When ssm_state_indices is not provided, the state_capacity of initial_state must be equal to the number of logical sequences; when it is provided, state slots are selected by the indices.
+- Within one call, the state slots referenced by different sequences must be mutually disjoint; multiple tokens of the same sequence may reuse one slot, and a sequence may reuse its own slots across calls. If this constraint is violated, the write-back order is unspecified and the returned final state content is indeterminate.
 - output_final_state and inplace_final_state are independent switches; the second return value contains a valid final state only when output_final_state=True.
 
 ## Usage Instructions

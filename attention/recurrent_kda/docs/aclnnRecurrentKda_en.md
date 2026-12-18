@@ -25,7 +25,7 @@
 
 ## Function
 
-- Description: aclnnRecurrentKda is the recurrent implementation of the linear attention forward computation API based on the Gated Delta Rule, designed for short-sequence use cases such as decode / MTP (Multi-Token Prediction). The API advances the recurrent state $S_t$ token by token, supports variable-length inputs (with `cuSeqlensOptional`) and MTP slot reuse (with `ssmStateIndicesOptional` and `numAcceptedTokensOptional`), and optionally performs numerical stabilization in the kernel, such as interpreting `gate` as raw gate, applying L2 normalization to q/k, and applying sigmoid to beta.
+- Description: aclnnRecurrentKda is the recurrent implementation of the linear attention forward computation API based on the Gated Delta Rule, designed for short-sequence use cases such as decode / MTP (Multi-Token Prediction). The API advances the recurrent state $S_t$ token by token, supports variable-length inputs (with `cuSeqlensOptional`) and MTP slot reuse (with `ssmStateIndicesOptional` and `numAcceptedTokensOptional`; multiple tokens of the same sequence may reuse one state slot, a sequence may reuse its own slots across calls, and different sequences must not share a state slot), and optionally performs numerical stabilization in the kernel, such as interpreting `gate` as raw gate, applying L2 normalization to q/k, and applying sigmoid to beta.
 - Formula:
 
   Assume the internal state matrix participates in the computation in the `[V_dim, K_dim]` layout. When `useQkL2normInKernel=true`, the operator first applies L2 normalization to each token's $q_t$ and $k_t$; then only $q_t$ is multiplied by the scaling factor `scale`, yielding $\bar q_t$, $\bar k_t$.
@@ -509,7 +509,7 @@ aclnnStatus aclnnRecurrentKda(
 
 ## Constraints
 
-- Deterministic computation: aclnnRecurrentKda defaults to a deterministic implementation.
+- Deterministic computation: subject to the input constraints, including that different sequences reference non-overlapping state slots, aclnnRecurrentKda defaults to a deterministic implementation.
 - Dense and variable-length sequences are processed recurrently in fixed-size token windows.
 - The data types of query, key, and value must be the same, and only BFLOAT16 is supported; out has the same dtype as value.
 - gate and beta support FLOAT, BFLOAT16, and FLOAT16 (internally converted to FLOAT for computation).
@@ -522,6 +522,7 @@ aclnnStatus aclnnRecurrentKda(
 - stateVFirst supports true and false (defaults to false): if true, the shapes of initialState and finalState must be `[state_capacity, H_v, V_dim, K_dim]`; if false, they must be `[state_capacity, H_v, K_dim, V_dim]`. If ssmStateIndicesOptional is not passed, state_capacity must be equal to the number of logical sequences; if it is passed, state_capacity can differ from seq_num, and valid slots are selected by indices.
 - The first element of cuSeqlensOptional must be 0, and each offset must be non-decreasing and must not exceed the input token capacity. The last element can be less than the token capacity. In this case, the padding tail output is not guaranteed to be valid and the state is not updated. This domain is validated by the kernel; a violation returns a failure status instead of silently reporting success.
 - ssmStateIndicesOptional supports a 1D tensor whose length is greater than or equal to the token capacity, or a 2D tensor with the shape of [seq_num,max_step]; in the 2D form, max_step must cover the length of each actual sequence, and each index must be in [0,state_capacity). numAcceptedTokensOptional must be a 1D tensor with a length equal to seq_num, and each value must be in [1,seq_len] of the corresponding sequence; it depends on ssmStateIndicesOptional, but ssmStateIndicesOptional can be provided alone.
+- Within one call, the state slots referenced by different sequences must be mutually disjoint; multiple tokens of the same sequence may reuse one slot, and a sequence may reuse its own slots across calls. If this constraint is violated, the write-back order is unspecified and the finalState content is indeterminate.
 - aLogOptional is required when useGateInKernel=true; when useGateInKernel=false, an error is reported if aLogOptional or dtBiasOptional is passed in or safeGate=true is set.
 - The shape of aLogOptional must be [H_v]; the shape of dtBiasOptional must be [H_v*K_dim] or [H_v,K_dim].
 - When safeGate=true, lowerBound must be in the range [-5, 0).
