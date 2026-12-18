@@ -387,7 +387,7 @@ aclnnStatus aclnnFlashAttentionScoreV4(
         <td>sparseMode</td>
         <td>输入</td>
         <td>表示sparse的模式。</td>
-        <td>支持配置值为0、1、2、3、4、5、6，TND布局下另支持7、8。非TND布局下取值为7、8及大于8的值、TND布局下大于8的值，在Ascend 950PR&950DT系列产品上返回161002；负值按默认模式（不压缩）处理。</td>
+        <td>支持配置值为0、1、2、3、4、5、6，TND布局下另支持7、8。负值按默认模式（不压缩）处理。</td>
         <td>INT64</td>
         <td>-</td>
         <td>-</td>
@@ -506,6 +506,10 @@ aclnnStatus aclnnFlashAttentionScoreV4(
     </tbody>
   </table>
 
+<!-- npu="950" id8 -->
+- <term>Ascend 950PR&950DT系列产品</term>：sparseMode非TND布局下取值为7、8及大于8的值、TND布局下大于8的值时，返回161002。
+<!-- end id8 -->
+
 - **返回值：**
 
   aclnnStatus：返回状态码，具体参见[aclnn返回码](../../../docs/zh/context/aclnn_return_code.md)。
@@ -533,10 +537,14 @@ aclnnStatus aclnnFlashAttentionScoreV4(
     <tr>
       <td rowspan="1">ACLNN_ERR_PARAM_INVALID</td>
       <td rowspan="1">161002</td>
-      <td>softmaxMaxOut、softmaxSumOut、attentionOutOut不全为空时，参数不满足校验要求，例如：query、key、value的数据类型不一致或不支持；提供的realShiftOptional在pseType为2或3时不是FLOAT32，或在其他pseType下与attentionOutOut的数据类型不同；或pseType不为2、3时，提供的sinkOptional的数据类型不是FLOAT32。Ascend 950PR&950DT系列产品上还包括：sparseMode超出当前布局允许的范围；attenMaskOptional的数据类型不符合要求。</td>
+      <td>softmaxMaxOut、softmaxSumOut、attentionOutOut不全为空时，参数不满足校验要求，例如：query、key、value的数据类型不一致或不支持；提供的realShiftOptional在pseType为2或3时不是FLOAT32，或在其他pseType下与attentionOutOut的数据类型不同；或pseType不为2、3时，提供的sinkOptional的数据类型不是FLOAT32。</td>
     </tr>
   </tbody>
   </table>
+
+<!-- npu="950" id9 -->
+- <term>Ascend 950PR&950DT系列产品</term>：sparseMode超出当前布局允许的范围，或attenMaskOptional的数据类型不符合要求时，返回161002。
+<!-- end id9 -->
 
 ## aclnnFlashAttentionScoreV4
 

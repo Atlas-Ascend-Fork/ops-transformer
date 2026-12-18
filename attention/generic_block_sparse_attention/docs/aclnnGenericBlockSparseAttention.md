@@ -194,8 +194,8 @@ aclnnStatus aclnnGenericBlockSparseAttention(
       <td>qDequantScaleOptional</td>
       <td>输入</td>
       <td>query的反量化缩放因子。</td>
-      <td><term>Atlas A2系列产品</term>和<term>Atlas A3系列产品</term> INT8量化（quantType=7）必传，要求FLOAT32、连续存储、有限且大于0。INT8场景：TND：[Tq,qHeadNum]；BSND：[B,Sq,qHeadNum]；BNSD：[B,qHeadNum,Sq]。Ascend 950PR&950DT系列产品 A8C8（quantType=6）须传E8M0，shape见A8C8量化契约；quantType=0/5/8传入nullptr。A4C4（quantType=4）必传FLOAT8_E8M0，shape见<a href="#a4c4quanttype4">A4C4</a>量化参数说明。</td>
-      <td>FLOAT32（<term>Atlas A2系列产品</term>和<term>Atlas A3系列产品</term> INT8）或FLOAT8_E8M0（Ascend 950PR&950DT系列产品 A8C8/A4C4）</td>
+      <td>非量化（quantType=0）传入nullptr；各量化模式的dtype及shape见<a href="#量化相关说明">量化相关说明</a>。</td>
+      <td>FLOAT32、FLOAT8_E8M0</td>
       <td>ND</td>
       <td>INT8：TND：[Tq,qHeadNum]；BSND：[B,Sq,qHeadNum]；BNSD：[B,qHeadNum,Sq]；A8C8见量化契约 A4C4: <a href="#a4c4quanttype4">A4C4</a></td>
       <td>×</td>
@@ -204,8 +204,8 @@ aclnnStatus aclnnGenericBlockSparseAttention(
       <td>kDequantScaleOptional</td>
       <td>输入</td>
       <td>key的反量化缩放因子。</td>
-      <td><term>Atlas A2系列产品</term>和<term>Atlas A3系列产品</term> INT8量化（quantType=7）必传，要求FLOAT32、连续存储、有限且大于0。INT8场景：PA_BBND/PA_BNBD：[numBlocks,kvHeadNum,128]；TND：[kvHeadNum,Tkv]；BSND/BNSD：[B,kvHeadNum,Sk]。Ascend 950PR&950DT系列产品 A8C8（quantType=6）须传E8M0，shape见A8C8量化契约；quantType=0/5传入nullptr。<br>Ascend 950PR&950DT系列产品 A8C4（quantType=8）须传独立的 BFLOAT16 K scale，每 token、每 KV head、每 16 个 D 元素一份。A4C4（quantType=4）必传FLOAT8_E8M0，shape见<a href="#a4c4quanttype4">A4C4</a>量化参数说明。</td>
-      <td>FLOAT32（<term>Atlas A2系列产品</term>和<term>Atlas A3系列产品</term> INT8）或FLOAT8_E8M0（Ascend 950PR&950DT系列产品 A8C8/A4C4）或 BFLOAT16（A8C4）</td>
+      <td>非量化（quantType=0）传入nullptr；各量化模式的dtype及shape见<a href="#量化相关说明">量化相关说明</a>。</td>
+      <td>FLOAT32、FLOAT8_E8M0、BFLOAT16</td>
       <td>ND</td>
       <td>INT8：PA_BBND/PA_BNBD：[numBlocks,kvHeadNum,128]；TND：[kvHeadNum,Tkv]；BSND/BNSD：[B,kvHeadNum,Sk]；A8C8见量化契约 A4C4: <a href="#a4c4quanttype4">A4C4</a></td>
       <td>×</td>
@@ -214,8 +214,8 @@ aclnnStatus aclnnGenericBlockSparseAttention(
       <td>vDequantScaleOptional</td>
       <td>输入</td>
       <td>value的反量化缩放因子。</td>
-      <td><term>Atlas A2系列产品</term>和<term>Atlas A3系列产品</term> INT8量化（quantType=7）必传，要求FLOAT32、连续存储、有限且大于0。INT8场景：[kvHeadNum,D]。Ascend 950PR&950DT系列产品 A8C8（quantType=6）须传E8M0，shape见A8C8量化契约；quantType=0/5传入nullptr。<br>Ascend 950PR&950DT系列产品 A8C4（quantType=8）须传独立的 BFLOAT16 V scale，布局与 K scale 相同。A4C4（quantType=4）必传FLOAT8_E8M0，shape见<a href="#a4c4quanttype4">A4C4</a>量化参数说明。</td>
-      <td>FLOAT32（<term>Atlas A2系列产品</term>和<term>Atlas A3系列产品</term> INT8）或FLOAT8_E8M0（Ascend 950PR&950DT系列产品 A8C8/A4C4）或 BFLOAT16（A8C4）</td>
+      <td>非量化（quantType=0）传入nullptr；各量化模式的dtype及shape见<a href="#量化相关说明">量化相关说明</a>。</td>
+      <td>FLOAT32、FLOAT8_E8M0、BFLOAT16</td>
       <td>ND</td>
       <td>INT8：[kvHeadNum,D]；A8C8见量化契约 A4C4: <a href="#a4c4quanttype4">A4C4</a></td>
       <td>×</td>
@@ -224,7 +224,7 @@ aclnnStatus aclnnGenericBlockSparseAttention(
       <td>pQuantScaleOptional</td>
       <td>输入</td>
       <td>quantType=6/7时P的量化系数。</td>
-      <td><term>Atlas A2系列产品</term>和<term>Atlas A3系列产品</term> INT8量化（quantType=7）必传，要求FLOAT32、连续存储、有限且大于0。INT8场景：FLOAT32 [1]。Ascend 950PR&950DT系列产品 A8C8（quantType=6）的P scale为可选FLOAT32 [1]，缺省16.0；quantType=0/4/5/8传入nullptr。</td>
+      <td>quantType=6/7时传入FLOAT32 [1]；quantType=0/4/5/8传入nullptr，详细约束见<a href="#量化相关说明">量化相关说明</a>。</td>
       <td>FLOAT32</td>
       <td>ND</td>
       <td>INT8：[1]；A8C8见量化契约</td>
@@ -274,7 +274,7 @@ aclnnStatus aclnnGenericBlockSparseAttention(
           <li>TND下不指定实际长度可传入nullptr，表示与cuSeqLengthsQOptional差分得到的存储长度相同；BSND/BNSD下必须传入sequsedQ，不使用cu差分。</li>
           <li>传入时shape为(B,)，每个元素须≥0；TND下须≤对应batch的cu存储长度，BSND/BNSD下须≤Sq。与cu并存时的双长度语义见<a href="#其他约束">其他约束</a>。</li>
         </ul>
-       <term>Atlas A2系列产品</term>和<term>Atlas A3系列产品</term> INT8（quantType=7）例外：TND Q必须传入nullptr；BSND/BNSD仍为必传。</td>
+      </td>
       <td>INT32</td>
       <td>ND</td>
       <td>(B,)</td>
@@ -310,7 +310,7 @@ aclnnStatus aclnnGenericBlockSparseAttention(
       <td>blockShape</td>
       <td>输入</td>
       <td>代表稀疏块形状数组。</td>
-      <td>稀疏块形状[blockShapeX, blockShapeY]。非union为[1,Y]；union（maskType=3）为[8,Y]（unionSize取自blockShapeX，当前仅支持8）。<term>Ascend 950PR&950DT系列产品</term>非量化与常规 FP8（quantType=5，非union）支持1≤blockShapeY≤128的任意整数；A8C8仅支持下述完整tile条件中的blockShapeY（4、8、16、32、64或128）；<term>Atlas A2系列产品</term>和<term>Atlas A3系列产品</term>非量化支持1、2、4、8、16、32、64、128。详见<a href="#产品差异约束">产品差异约束</a>。A4C4（quantType=4）使用[1,Y]，Y∈{4,8,16,32,64,128}。</td>
+      <td>稀疏块形状[blockShapeX, blockShapeY]。非union为[1,Y]；union（maskType=3）为[8,Y]（unionSize取自blockShapeX，当前仅支持8）。各产品支持范围详见<a href="#产品差异约束">产品差异约束</a>。</td>
       <td>INT64</td>
       <td>-</td>
       <td>-</td>
@@ -362,7 +362,7 @@ aclnnStatus aclnnGenericBlockSparseAttention(
       <td>表示attention计算中的掩码类型。</td>
       <td>
         取值0~5，含义见<a href="#掩码说明">掩码说明</a>。<br>
-        当前支持0（非因果）、1（causal）；<term>Ascend 950PR&950DT系列产品</term>及非量化的<term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>另支持3（Union exactMask）。
+        当前支持0（非因果）、1（causal）；部分产品另支持3（Union exactMask）。
         适用范围见<a href="#产品差异约束">产品差异约束</a>。
       </td>
       <td>INT64</td>
@@ -374,7 +374,7 @@ aclnnStatus aclnnGenericBlockSparseAttention(
       <td>quantType</td>
       <td>输入</td>
       <td>代表采用的量化手段。</td>
-      <td>量化类型：0为非量化；4为<term>Ascend 950PR&950DT系列产品</term> A4C4（MXFP4 CX）；5为Ascend 950PR&950DT系列产品常规FP8；6为Ascend 950PR&950DT系列产品 A8C8；7为<term>Atlas A2系列产品</term>和<term>Atlas A3系列产品</term> INT8；8为Ascend 950PR&950DT系列产品 A8C4。1、2、3为预留值，当前不支持。具体规格见产品差异约束。</td>
+      <td>量化类型：0为非量化；4为A4C4（MXFP4 CX）；5为常规FP8；6为A8C8；7为INT8；8为A8C4。1、2、3为预留值，当前不支持。具体规格见产品差异约束。</td>
       <td>INT64</td>
       <td>-</td>
       <td>-</td>
@@ -401,7 +401,7 @@ aclnnStatus aclnnGenericBlockSparseAttention(
           <li>1：混合精度；online softmax采取FP16/BF16（与attentionOut相同），rescale采取FP32，online softmax阶段可能数值溢出。</li>
         </ul>
         A8C8（quantType=6）仅支持0，使用FP32 S及Softmax，显式传入1会报错；P仍按p_quant_scale量化为FP8。各精度模式的适用范围见<a href="#产品差异约束">产品差异约束</a>。
-       <term>Atlas A2系列产品</term>和<term>Atlas A3系列产品</term> INT8（quantType=7）要求softmaxPrecision=0。</td>
+      </td>
       <td>INT64</td>
       <td>-</td>
       <td>-</td>
@@ -432,7 +432,7 @@ aclnnStatus aclnnGenericBlockSparseAttention(
       <td>输入</td>
       <td>是否启用softmaxLse输出的标志位。</td>
       <td>
-        非量化（quantType=0）、A4C4（quantType=4）、<term>Atlas A2系列产品</term>和<term>Atlas A3系列产品</term> INT8（quantType=7），以及<term>Ascend 950PR&950DT系列产品</term>高精 FP8（含常规和 Union，quantType=5、softmaxPrecision=0、D=128）、A8C8（quantType=6）和 A8C4（quantType=8）支持0或1；<term>Ascend 950PR&950DT系列产品</term>常规低精 FP8（quantType=5、softmaxPrecision=1）仅支持0。
+        支持0或1；各模式支持范围见<a href="#产品差异约束">产品差异约束</a>。
         <ul>
           <li>0：表示不输出softmaxLse，softmaxLseOptional须传入nullptr</li>
           <li>1：表示输出softmaxLse，softmaxLseOptional必传</li>
@@ -476,7 +476,7 @@ aclnnStatus aclnnGenericBlockSparseAttention(
       <td>softmaxLseOptional</td>
       <td>输出</td>
       <td>Softmax计算的log-sum-exp中间结果。</td>
-      <td>Softmax的log-sum-exp结果。非量化（quantType=0）、A4C4（quantType=4）、<term>Atlas A2系列产品</term>和<term>Atlas A3系列产品</term> INT8（quantType=7），以及<term>Ascend 950PR&950DT系列产品</term>高精 FP8（含常规和 Union，quantType=5、softmaxPrecision=0、D=128）、A8C8（quantType=6）和 A8C4（quantType=8）支持输出。returnSoftmaxlse=1时必传FLOAT32 Tensor，shape为TND：[Tq,qHeadNum,1]，BSND/BNSD：[B,qHeadNum,Sq,1]；returnSoftmaxlse=0时传入nullptr。<term>Ascend 950PR&950DT系列产品</term>常规低精 FP8（quantType=5、softmaxPrecision=1）不支持输出 LSE。</td>
+      <td>Softmax的log-sum-exp结果。returnSoftmaxlse=1时必传FLOAT32 Tensor，shape为TND：[Tq,qHeadNum,1]，BSND/BNSD：[B,qHeadNum,Sq,1]；returnSoftmaxlse=0时传入nullptr。各模式支持范围见<a href="#产品差异约束">产品差异约束</a>。</td>
       <td>FLOAT32</td>
       <td>ND</td>
       <td>3或4</td>
@@ -504,7 +504,6 @@ aclnnStatus aclnnGenericBlockSparseAttention(
     </tr>
   </tbody>
   </table>
-
 <!-- npu="A3,910b" id7 -->
 - 稀疏块形状blockShape含两个元素[blockShapeX, blockShapeY]。非union时blockShapeX=1，union（maskType=3）时blockShapeX=8。<term>Atlas A2系列产品</term>和<term>Atlas A3系列产品</term>支持blockShapeY为1、2、4、8、16、32、64、128。
 <!-- end id7 -->
@@ -599,7 +598,9 @@ aclnnStatus aclnnGenericBlockSparseAttention(
 
 ### 产品差异约束
 
+<!-- npu="950" id22 -->
 - <term>Ascend 950PR&950DT系列产品</term>的A4C4（quantType=4）：D=192/256，blockShape=[1,Y]，Y∈{4,8,16,32,64,128}，GQA分组大小1～16，maskType=0/1、residualBlockMode=0/1、softmaxPrecision=0。Q/K/V使用FLOAT4_E2M1，scale为E8M0，输出FP16/BF16，可选输出FP32 LSE。详见[A4C4接口约束](#a4c4quanttype4)。
+<!-- end id22 -->
 <!-- npu="950" id10 -->
 - <term>Ascend 950PR&950DT系列产品</term>非量化FLOAT16/BFLOAT16场景：`headDim`支持1～256的任意值；`layoutQ/layoutKv`支持`TND/PA_BBND`、`TND/PA_BNBD`、`TND/TND`、`BSND/BSND`、`BNSD/BNSD`、`BSND/PA_BBND`、`BNSD/PA_BBND`、`BSND/PA_BNBD`和`BNSD/PA_BNBD`，不支持其他组合；`maskType`支持0（非因果）、1（causal）和3（union）；非union时`blockShape=[1,Y]`（`1≤Y≤128`），union时`blockShape=[8,Y]`（`unionSize`取自`blockShape[0]`，当前仅支持8）；`residualBlockMode`支持0或1（union仅支持0）。
 - <term>Ascend 950PR&950DT系列产品</term> Union（`maskType=3`）仅支持 `quantType=0`（FP16/BF16 非量化）和 `quantType=5`（FP8）。Q 支持 `TND`、`BSND`、`BNSD`，分页 K/V 支持 `PA_BBND` 和 `PA_BNBD`，非分页 K/V 使用与 Q 相同的布局；`blockShape=[8,Y]`（`1≤Y≤128`），`residualBlockMode=0`，`isConsistentTopk=false`；须传入 INT32 exactMask。FP8 Union 另要求 `headDim=128`；分页 KV 下另要求 `Y` 整除页大小 128（`Y∈{1,2,4,8,16,32,64,128}`）。稀疏张量的 group 轴按 batch 顺序拼接，每个 batch 按实际 Q 长度每 8 个 token 分一组。
@@ -823,7 +824,9 @@ PA_BBND/PA_BNBD必须传入非空blockTable。TND/BSND/BNSD必须传入nullptr�
 
 ### 量化相关说明
 
+<!-- npu="910b,A3" id23 -->
 <term>Atlas A2系列产品</term>和<term>Atlas A3系列产品</term> INT8全量化使用`quantType=7`，Q/K/V均为INT8，输出为调用方指定的FLOAT16或BFLOAT16。四个scale均必传，数据类型为FLOAT32、连续存储，取值须有限且大于0，不使用zero-point。Tq/Tkv表示Q/KV总token数，qHeadNum/kvHeadNum表示Q/KV head数，Sq/Sk表示单batch的存储容量。
+<!-- end id23 -->
 
 INT8计算中，`S=scaleValue×(Q_int8×K_int8ᵀ)×q_scale×k_scale`，`E=exp(S−row_max)`；q_scale按Q token/head应用，k_scale按K token/KV head应用。
 
@@ -1411,7 +1414,11 @@ int main()
 }
 ```
 
-## A8C4（<term>Ascend 950PR&950DT系列产品</term>，quantType=8）
+## A8C4（quantType=8）
+
+<!-- npu="950" id24 -->
+- 仅<term>Ascend 950PR&950DT系列产品</term>支持。
+<!-- end id24 -->
 
 A8C4 的 GQA 分组大小为 1～32。每个 batch 的实际 Q 序列长度不超过 16。Q 布局为 BSND 或 BNSD 时，Q 张量的序列轴长度也不超过 16。KV 布局为 PA_BBND、BSND 或 TND 时，KV head 数不超过 5。BNSD 和 PA_BNBD 不受此 5 个 KV head 的限制。
 

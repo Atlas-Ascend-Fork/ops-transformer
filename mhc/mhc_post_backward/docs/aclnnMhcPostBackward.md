@@ -49,7 +49,9 @@
   grad\_h\_post=({grad\_output} * (h_{l}^{out}.unsqueeze(-2))).sum(dim=-1)
   $$
 
+<!-- npu="950" id11 -->
   > 注：hRes作为可选参数（支持置为nullptr）仅在 <term>Ascend 950PR&950DT系列产品</term> 上支持。
+<!-- end id11 -->
 
 ## 函数原型
 

@@ -427,7 +427,8 @@ aclnnStatus aclnnWeightQuantMatmulAllReduceV2(
   </table>
 
 <!-- end id15 -->
-- Ascend 950PR&950DT系列产品
+<!-- npu="950" id17 -->
+- <term>Ascend 950PR&950DT系列产品</term>：
   <table style="undefined;table-layout: fixed; width: 600px">
     <col style="width: 90px">
     <col style="width: 125px">
@@ -492,6 +493,7 @@ aclnnStatus aclnnWeightQuantMatmulAllReduceV2(
       </tr>
     </tbody>
   </table>
+<!-- end id17 -->
 
 ## 调用示例
 

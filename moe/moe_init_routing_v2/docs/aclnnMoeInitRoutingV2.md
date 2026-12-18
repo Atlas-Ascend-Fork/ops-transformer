@@ -309,7 +309,7 @@ aclnnStatus aclnnMoeInitRoutingV2(
         <td>expertTokensCountOrCumsumOut需要输出时，expertNum等于0。</td>
       </tr>
       <tr>
-        <td>x和expertIdx的shape维度不等于2，且第一维不相等。在<term>Atlas推理系列产品</term>上输入x的尾轴大小不能整除32</td>
+        <td>x和expertIdx的shape维度不等于2，且第一维不相等。</td>
       </tr>
       <tr>
         <td>activeNum、expertNum、expertCapacity的值小于0。</td>
@@ -322,6 +322,10 @@ aclnnStatus aclnnMoeInitRoutingV2(
       </tr>
     </tbody>
   </table>
+
+<!-- npu="310p" id10 -->
+- <term>Atlas推理系列产品</term>：输入x的尾轴大小不能整除32时，返回ACLNN_ERR_INNER_NULLPTR。
+<!-- end id10 -->
 
 ## aclnnMoeInitRoutingV2
 

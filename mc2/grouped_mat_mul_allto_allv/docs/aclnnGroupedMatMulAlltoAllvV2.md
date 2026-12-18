@@ -193,7 +193,7 @@ aclnnStatus aclnnGroupedMatMulAlltoAllvV2(
     <td>commMode(char*)</td>
     <td>输入</td>
     <td>指定当前使用的通信引擎。</td>
-    <td><term>Atlas A2系列产品</term>仅支持"aiv"；<term>Atlas A3系列产品</term>支持"ai_cpu"和"aiv"；<term>Ascend 950DT系列产品</term>支持"ai_cpu"和"ccu"。</td>
+    <td>-</td>
     <td>STRING</td>
     <td>-</td>
     <td>-</td>
@@ -290,6 +290,16 @@ aclnnStatus aclnnGroupedMatMulAlltoAllvV2(
     <td>-</td>
     </tr>
     </tbody></table>
+
+<!-- npu="910b" id19 -->
+- <term>Atlas A2系列产品</term>：commMode仅支持"aiv"。
+<!-- end id19 -->
+<!-- npu="A3" id20 -->
+- <term>Atlas A3系列产品</term>：commMode支持"ai_cpu"和"aiv"。
+<!-- end id20 -->
+<!-- npu="950" id21 -->
+- <term>Ascend 950DT系列产品</term>：commMode支持"ai_cpu"和"ccu"。
+<!-- end id21 -->
 
 - **返回值**
 
@@ -401,7 +411,9 @@ aclnnStatus aclnnGroupedMatMulAlltoAllvV2(
   - N1：表示路由专家的head_num，取值范围(0, 65536)。
   - N2：表示共享专家的head_num，取值范围(0, 65536)。
   - BS：batch sequence size。
-  - K：表示选取TopK个专家，Atlas A3系列产品的AIV通信支持[2, 16]，其他场景支持[2, 8]。
+  <!-- npu="A3" id22 -->
+  - K：表示选取TopK个专家，<term>Atlas A3系列产品</term>的AIV通信支持[2, 16]，其他场景支持[2, 8]。
+  <!-- end id22 -->
   - 启用共享专家时，BS为mmXOptional和mmYOptional的第0维，BSK为y的第0维，必须满足`BSK=BS*K`，K须符合上述取值范围。
   - A：本卡发送的token数，是sendCounts参数累加之和。
   - ep通信域内所有卡的A参数的累加和等于所有卡上的BSK参数的累加和。

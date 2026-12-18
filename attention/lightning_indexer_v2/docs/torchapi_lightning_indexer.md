@@ -33,7 +33,9 @@
   2. 通过激活函数$ReLU$过滤无效负相关信号后，得到当前Token与所有前序Token的相关性分数向量。
   3. 将其与权重系数`w`（$W$）相乘后，沿g的方向，选取前$Top-k$个索引值得到输出$sparse\_indices$，并输出对应的$sparse\_values$，作为Attention的输入。
 
-  `lightning_indexer`接口同时承载两级TopK候选源（source）模式：当可选参数`candidate_topk_blocks`传入非None（含显式-1关闭）时，接口额外返回候选块索引`candidate_block_indices`（batch内相对块号，无效槽填-1，供`sparse_lightning_indexer`消费）与预留输出`candidate_block_length`（恒空），即返回4元组；未传入`candidate_topk_blocks`时保持返回2元组。`return_value`在candidate路径下已放开（值域{0,1}）：rv=1时`sparse_values`输出位置级topk真实分数（shape与`sparse_indices`相同），rv=0时恒为空tensor (0,)。candidate模式仅Atlas A2系列产品、Atlas A3系列产品支持开启，Ascend 950PR&950DT系列产品上开启会被host侧校验拒绝。
+  <!-- npu="A3,910b,950" id10 -->
+  `lightning_indexer`接口同时承载两级TopK候选源（source）模式：当可选参数`candidate_topk_blocks`传入非None（含显式-1关闭）时，接口额外返回候选块索引`candidate_block_indices`（batch内相对块号，无效槽填-1，供`sparse_lightning_indexer`消费）与预留输出`candidate_block_length`（恒空），即返回4元组；未传入`candidate_topk_blocks`时保持返回2元组。`return_value`在candidate路径下已放开（值域{0,1}）：rv=1时`sparse_values`输出位置级topk真实分数（shape与`sparse_indices`相同），rv=0时恒为空tensor (0,)。candidate模式仅<term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>支持开启，<term>Ascend 950PR&950DT系列产品</term>上开启会被host侧校验拒绝。
+<!-- end id10 -->
 
 - **计算公式**：
 
@@ -191,7 +193,9 @@ cann_ops_transformer.lightning_indexer(
 - pa_kv_cache支持0轴非连续；pa_block_size支持[16, 1024]，且是16的倍数。
 - 参数q、k的数据类型应保持一致。
 - 该接口的TopK排序过程对NaN排序是未定义行为。
+<!-- npu="950" id11 -->
 - 当layout_q为BSND时，<term>Ascend 950PR&950DT系列产品</term>不支持传入cu_seqlens_q；当layout_k为BSND或PA_BBND时，<term>Ascend 950PR&950DT系列产品</term>不支持传入cu_seqlens_k。
+<!-- end id11 -->
 - 当传入的cmp_ratio > 1且mask_mode = 3时，必须传入cmp_residual_k，其余情况不传入。
 - sparse_indices无效部分填-1；sparse_values无效部分填-inf；candidate_block_indices无效槽位填-1。
 <!-- npu="A3,910b" id7 -->
@@ -389,8 +393,6 @@ metadata校验
                 <ul>
                     <li>tensor_type仅支持INT32</li>
                     <li>shape由lightning_indexer_metadata动态计算，固定为(2048,)</li>
-                    <li><term>Ascend 950PR&950DT系列产品</term>：必须传入，未传入将被host侧校验拦截</li>
-                    <li><term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>：可选传入，kernel不消费，传None即可（如传入需与lightning_indexer_v2_metadata生成的结果一致）</li>
                 </ul>
             </td>
             <td>可选参数</td>
@@ -399,6 +401,13 @@ metadata校验
         </tr>
     </tbody>
 </table>
+
+<!-- npu="950" id12 -->
+- <term>Ascend 950PR&950DT系列产品</term>：metadata必须传入，未传入将被host侧校验拦截。
+<!-- end id12 -->
+<!-- npu="A3,910b" id13 -->
+- <term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>：metadata可选传入，kernel不消费，传None即可（如传入需与lightning_indexer_v2_metadata生成的结果一致）。
+<!-- end id13 -->
 
 mask_mode参数解释
 <ul>
@@ -633,7 +642,9 @@ mask_mode参数解释
   print(f"sparse_indices shape: {sparse_indices.shape}")
   ```
 
-- 两级TopK候选源（candidate source）模式调用（仅Atlas A2系列产品、Atlas A3系列产品支持开启，传入`candidate_topk_blocks`即可在同一`lightning_indexer`接口上启用）：
+<!-- npu="A3,910b" id14 -->
+- 两级TopK候选源（candidate source）模式调用（仅<term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>支持开启，传入`candidate_topk_blocks`即可在同一`lightning_indexer`接口上启用）：
+<!-- end id14 -->
 
   ```python
   import torch

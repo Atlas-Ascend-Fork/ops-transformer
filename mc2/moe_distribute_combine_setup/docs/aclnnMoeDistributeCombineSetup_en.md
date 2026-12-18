@@ -669,6 +669,7 @@ aclnnStatus aclnnMoeDistributeCombineSetupTeardownCalcOutputSize(
     export FIRST_RANK_ID=<starting rank_id of the device>
     ## ENV_DEV_NUM description: Set this variable to the number of devices on the current machine. For example, with two machines and 16 devices, set the variable to 16 on both machines.
     export ENV_DEV_NUM=16
+    ```
 
 - Machine quantity setting:
 
@@ -1027,6 +1028,6 @@ aclnnStatus aclnnMoeDistributeCombineSetupTeardownCalcOutputSize(
         aclFinalize();
         return 0;
     }
-    \`\`\`
+    ```
 
 <!-- end id10 -->

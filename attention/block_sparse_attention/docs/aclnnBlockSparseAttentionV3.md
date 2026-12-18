@@ -43,8 +43,10 @@
 
   当前支持的布局：
 
+    <!-- npu="950" id15 -->
     - qInputLayout: "TND"、"BNSD"；"BSND"仅<term>Ascend 950PR&950DT系列产品</term>支持
     - kvInputLayout: "TND"、"BNSD"；"BSND"仅<term>Ascend 950PR&950DT系列产品</term>支持
+<!-- end id15 -->
 
 <!-- npu="950" id10 -->
 - **MXFP4/MXFP8特性说明(仅<term>Ascend 950PR&950DT系列产品</term>支持)**
@@ -381,7 +383,7 @@ aclnnStatus aclnnBlockSparseAttentionV3(
       <td>qInputLayout（char*）</td>
       <td>输入</td>
       <td>代表输入query的数据排布格式。</td>
-      <td>当前支持"TND"和"BNSD"；"BSND"仅<term>Ascend 950PR&950DT系列产品</term>支持，且qInputLayout与kvInputLayout需要保持一致。</td>
+      <td>当前支持"TND"和"BNSD"；qInputLayout与kvInputLayout需要保持一致。</td>
       <td>String</td>
       <td>-</td>
       <td>-</td>
@@ -391,7 +393,7 @@ aclnnStatus aclnnBlockSparseAttentionV3(
       <td>kvInputLayout（char*）</td>
       <td>输入</td>
       <td>代表输入key、value的数据排布格式。</td>
-      <td>当前支持"TND"和"BNSD"；"BSND"仅<term>Ascend 950PR&950DT系列产品</term>支持，且qInputLayout与kvInputLayout需要保持一致。</td>
+      <td>当前支持"TND"和"BNSD"；qInputLayout与kvInputLayout需要保持一致。</td>
       <td>String</td>
       <td>-</td>
       <td>-</td>
@@ -580,6 +582,12 @@ aclnnStatus aclnnBlockSparseAttentionV3(
     </tr>
   </tbody>
   </table>
+
+<!-- npu="950" id16 -->
+- <term>Ascend 950PR&950DT系列产品</term>：
+  - qInputLayout/kvInputLayout支持"BSND"布局。
+<!-- end id16 -->
+
 - **返回值**
   aclnnStatus：
   返回状态码，具体参见[aclnn返回码](../../../docs/zh/context/aclnn_return_code.md)。
@@ -667,9 +675,13 @@ aclnnStatus aclnnBlockSparseAttentionV3(
 
   - aclnnBlockSparseAttentionV3默认确定性实现。
 - 该接口与PyTorch配合使用时，需要保证CANN相关包与PyTorch相关包的版本匹配。
+<!-- npu="950" id17 -->
 - qInputLayout和kvInputLayout当前仅支持相同的"TND"、"BNSD"或"BSND"布局；其中"BSND"仅<term>Ascend 950PR&950DT系列产品</term>支持。
+<!-- end id17 -->
 - 当前query、key、value的InputLayout必须保持一致。
+<!-- npu="950" id18 -->
 - 输入query、key、value的数据类型必须一致：非量化模式（quantMode=0）支持FLOAT16和BFLOAT16；quantMode=1/4支持FLOAT8_E4M3FN；quantMode=2/3支持FLOAT4_E2M1；quantMode=5支持HIFLOAT8。量化模式仅<term>Ascend 950PR&950DT系列产品</term>支持。
+<!-- end id18 -->
 - query、key、value的D轴当前仅支持配置为64或128。
 - blockShapeOptional如果传入，则必须包含两个元素[blockShapeX, blockShapeY]，且值必须大于0。blockShapeX/blockShapeY在不同产品上的倍数约束如下：
   <!-- npu="950" id7 -->

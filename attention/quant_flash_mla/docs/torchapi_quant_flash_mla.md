@@ -36,7 +36,8 @@
 
   其中Q的量化参数`q_descale`数据类型为FP32，shape取决于`layout_q`；K的量化参数`k_descale`为per-tensor静态量化，shape为(1,)，数据类型为FP32。
 
-  Atlas A2系列产品（arch22）支持 **int8全量化** 场景（`quant_mode=2`），量化形式与A5不同：
+  <!-- npu="910b" id7 -->
+  <term>Atlas A2系列产品</term>（arch22）支持 **int8全量化** 场景（`quant_mode=2`），量化形式与A5不同：
 
   - **Q**：per-token-head 动态量化，数据类型为 int8（nope 维度 D=512）；
   - **K（KV cache）/V**：per-tensor 静态量化，数据类型为 int8（nope 维度 D=512），K/V 共用 cache；
@@ -45,6 +46,7 @@
   - **输出 attn_out**：数据类型为 bfloat16。
 
   arch22 场景 `head_dim_qk` 属性语义为 nope 维度 512（rope 分离后不再传 576）。
+  <!-- end id7 -->
 
   `quant_flash_mla_metadata`是`quant_flash_mla`的元数据生成接口，用于在主算子执行前生成metadata。metadata记录AICore/AIVCore的任务切分结果，主算子传入该metadata以优化调度。典型调用流程如下：
 
@@ -151,12 +153,18 @@ cann_ops_transformer.quant_flash_mla(
 | :--- | :---: | :--- |
 | `A8C8_Q_HIF8_PER_TOKEN_HEAD_KV_HIF8_PER_TENSOR` | 0 | A8C8 Q HIFLOAT8 per-token-head，KV HIFLOAT8 per-tensor |
 | `A8C8_Q_FP8_E4M3_PER_TOKEN_HEAD_KV_FP8_E4M3_PER_TENSOR` | 1 | A8C8 Q FP8_E4M3 per-token-head，KV FP8_E4M3 per-tensor |
-| `Q_INT8_PER_TOKEN_HEAD_KV_INT8_PER_TENSOR` | 2 | Q INT8 per-token-head，KV INT8 per-tensor，rope分离（仅Atlas A2系列产品） |
+| `Q_INT8_PER_TOKEN_HEAD_KV_INT8_PER_TENSOR` | 2 | Q INT8 per-token-head，KV INT8 per-tensor，rope分离 |
+
+<!-- npu="910b" id8 -->
+- <term>Atlas A2系列产品</term>：`Q_INT8_PER_TOKEN_HEAD_KV_INT8_PER_TENSOR`（枚举值2）仅本产品支持。
+<!-- end id8 -->
 
 > [!NOTE]
 >
 > `quant_mode=0` 时为 HIF8 场景，`quant_mode=1` 时为 FP8_E4M3 场景，对应 q/k_cache 的数据类型分别为 hifloat8 与 float8_e4m3fn。
-> `quant_mode=2` 时为 INT8 全量化场景（仅 Atlas A2系列产品），q/k_cache 数据类型为 int8，rope 通过 `q_rope`/`k_rope` 分离传入（bfloat16），K/V 的反量化 scale 统一由 `k_descale` 传入（FP32、shape (1,)）。
+> <!-- npu="910b" id9 -->
+> `quant_mode=2` 时为 INT8 全量化场景（仅 <term>Atlas A2系列产品</term>），q/k_cache 数据类型为 int8，rope 通过 `q_rope`/`k_rope` 分离传入（bfloat16），K/V 的反量化 scale 统一由 `k_descale` 传入（FP32、shape (1,)）。
+> <!-- end id9 -->
 
 ### mask_mode 枚举
 
@@ -249,7 +257,9 @@ cann_ops_transformer.quant_flash_mla(
 - 参数cu_seqlens_q、seqused_q、block_table、cache_seqlens及attn_mask属于tensor。由于算子在Tiling阶段无法获取tensor的具体数值，tiling侧不对值进行校验，正确性需要用户自行保证。若上述参数传入非法值，会触发未定义行为（精度问题、非法内存访问导致的程序崩溃等）。
 - quant_flash_mla_metadata和quant_flash_mla的入参在调用时应该保持一致。由于算子分为两个接口分段调用，算子无法自行校验，正确性需要由客户自行保证。若接口传入参数不一致，会发生未定义行为（精度问题、非法内存访问导致的程序崩溃等）。
 - 该接口仅支持Paged Attention（PA）场景，不传入block_table将被拦截。
-- int8模式（quant_mode=2，仅Atlas A2系列产品）约束：
+<!-- npu="910b" id10 -->
+- int8模式（quant_mode=2，仅<term>Atlas A2系列产品</term>）约束：
+<!-- end id10 -->
   - q/k_cache 数据类型必须为 int8，q_rope/k_rope 必传且为 bfloat16，q_descale/k_descale 为 float32（KV descale 统一由 k_descale 承载）；
   - layout_q 仅支持 BSH/TND，layout_kv 仅支持 PA_NZ，layout_out 仅支持 BSH/TND；
   - q/k_cache 的 head_dim 为 512（nope），rope 维度为 64，通过 q_rope/k_rope 分离传入；
@@ -677,7 +687,6 @@ mask_mode参数解释
 > 2. 非 TND 场景下，若未传入 `seqused_q`，使用 q 的物理序列长度 `Q_S` 作为每个 batch 的 `seqused_q`，即 `seqused_q[i] = Q_S`，用户需自行保证 `max(seqused_q) <= max_seqlen_q`。
 >
 > 算子不校验 `cache_seqlens` 中的最大值是否与 `max_seqlen_kv` 一致，用户需自行保证 `max(cache_seqlens) <= max_seqlen_kv`。
-
 
 #### Paged Attention参数组 <a name="Paged Attention参数组"></a>
 

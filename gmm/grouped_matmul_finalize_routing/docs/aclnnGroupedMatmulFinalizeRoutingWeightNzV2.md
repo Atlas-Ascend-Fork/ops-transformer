@@ -27,7 +27,9 @@ GroupedMatmul和MoeFinalizeRouting的融合算子，GroupedMatmul计算后的输
 
 本接口相较于aclnnGroupedMatmulFinalizeRoutingWeightNz，此接口新增：
 
+<!-- npu="A3,910b" id17 -->
 - 新增入参offsetOptional、antiquantScaleOptional、antiquantOffsetOptional、tuningConfigOptional。<term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>的INT4权重场景支持使用offsetOptional传入非对称量化偏移量；antiquantScaleOptional、antiquantOffsetOptional当前为预留参数，暂不生效，传入空指针即可。
+<!-- end id17 -->
 
 <!-- npu="A3,910b" id7 -->
 - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：新增对INT4类型weight矩阵的支持，支持tuningConfigOptional调优参数，数组中的第一个值表示各个专家处理的token数的预期值，算子tiling时会按照该预期值合理进行tiling切分，性能更优。请根据实际情况选择合适的接口。
@@ -145,7 +147,7 @@ aclnnStatus aclnnGroupedMatmulFinalizeRoutingWeightNzV2(
       <td>offsetOptional（aclTensor *）</td>
       <td>输入</td>
       <td>非对称量化的偏移量。</td>
-      <td>Atlas A2/A3的INT4权重非对称量化场景支持传入；对称量化场景传入nullptr。Ascend 950PR&950DT系列产品暂不支持，必须传入nullptr。</td>
+      <td>对称量化场景传入nullptr。</td>
       <td>FLOAT</td>
       <td>ND</td>
       <td>Atlas A2/A3场景支持三维，维度为(e, 1, n)</td>
@@ -284,7 +286,7 @@ aclnnStatus aclnnGroupedMatmulFinalizeRoutingWeightNzV2(
     <tr>
       <td>tuningConfigOptional（aclIntArray *）</td>
       <td>输入</td>
-      <td>数组中的第一个元素表示各个专家处理的token数的预期值，算子tiling时会按照数组的第一个元素合理进行tiling切分，性能更优。数组中的第二个元素设置为1，则算子tiling时会根据实际输入尝试使用更适合的算法，当k<=2048的时候，性能可能更优。从第三个元素开始预留，用户无须填写。未来会进行扩展。兼容历史版本，用户如不使用该参数，不传入（即为nullptr）即可。Ascend 950PR&950DT系列产品从第二个元素开始预留，用户无须填写。</td>
+      <td>数组中的第一个元素表示各个专家处理的token数的预期值，算子tiling时会按照数组的第一个元素合理进行tiling切分，性能更优。数组中的第二个元素设置为1，则算子tiling时会根据实际输入尝试使用更适合的算法，当k<=2048的时候，性能可能更优。从第三个元素开始预留，用户无须填写。未来会进行扩展。兼容历史版本，用户如不使用该参数，不传入（即为nullptr）即可。</td>
       <td>-</td>
       <td>INT64</td>
       <td>-</td>
@@ -323,6 +325,15 @@ aclnnStatus aclnnGroupedMatmulFinalizeRoutingWeightNzV2(
     </tr>
   </tbody>
   </table>
+
+  <!-- npu="A3,910b" id18 -->
+  - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：offsetOptional在INT4权重非对称量化场景支持传入。
+  <!-- end id18 -->
+  <!-- npu="950" id19 -->
+  - <term>Ascend 950PR&950DT系列产品</term>：
+    - offsetOptional暂不支持，必须传入nullptr。
+    - tuningConfigOptional从第二个元素开始预留，用户无须填写。
+  <!-- end id19 -->
 
   <!-- npu="A3,910b" id9 -->
   - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：

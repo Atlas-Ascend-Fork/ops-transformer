@@ -25,7 +25,9 @@
 
 - **接口功能**：
 
-  `cann_ops_transformer.grouped_matmul_swiglu_quant`融合GroupedMatmul、dequant、SwiGLU和quant。支持Ascend 950PR&950DT系列产品上的单Tensor、MXFP8或MX A8W4、weight FRACTAL_NZ场景，且`swiglu_mode`必须显式设置为2。
+  <!-- npu="950" id7 -->
+`cann_ops_transformer.grouped_matmul_swiglu_quant`融合GroupedMatmul、dequant、SwiGLU和quant。支持<term>Ascend 950PR&950DT系列产品</term>上的单Tensor、MXFP8或MX A8W4、weight FRACTAL_NZ场景，且`swiglu_mode`必须显式设置为2。
+<!-- end id7 -->
 
 - **计算公式**：
 

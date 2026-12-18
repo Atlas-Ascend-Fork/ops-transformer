@@ -773,7 +773,7 @@ aclnnStatus aclnnFusedInferAttentionScoreV3(
 
   - actualSeqLengths和actualSeqLengthsKv必须传入，且以该入参元素的数量作为Batch值。该入参中每个元素的值表示当前Batch与之前所有Batch的Sequence Length和，因此后一个元素的值必须大于等于前一个元素的值。
 
-  <!-- npu="910b" id6 -->
+  <!-- npu="910b" id53 -->
   - <term>Atlas A2系列产品</term>：
     - sparse模式仅支持sparse=0且attenMask为nullptr，或sparse=3且attenMask不为nullptr，或sparse=4且传入attenMask不为nullptr。
     - 当query的d等于512时：
@@ -802,7 +802,7 @@ aclnnStatus aclnnFusedInferAttentionScoreV3(
       - 当sparse=3时，要求每个batch单独的actualSeqLengths < actualSeqLengthsKv。
       - 不支持左padding、tensorlist、pse、page attention、prefix、伪量化、全量化、后量化。
       - actualSeqLengths和actualSeqLengthsKv的元素个数不大于4096。
-  <!-- end id6 -->
+  <!-- end id53 -->
   <!-- npu="950" id7 -->
   - Ascend 950PR&950DT系列产品：
     - 支持TND。
@@ -1297,10 +1297,13 @@ aclnnStatus aclnnFusedInferAttentionScoreV3(
         - per-token叠加per-head模式。
         - key支持per-channel叠加value支持per-token模式。
       - 部分伪量化场景不支持后量化：
-        - <term>Atlas A2系列产品</term>：INT4(INT32)伪量化场景不支持后量化。
-        - <term>Ascend 950PR&950DT系列产品</term>：INT4(INT32)、FLOAT4_E2M1伪量化场景不支持后量化。
-
     <!-- end id32 -->
+    <!-- npu="910b" id54 -->
+        - <term>Atlas A2系列产品</term>：INT4(INT32)伪量化场景不支持后量化。
+    <!-- end id54 -->
+    <!-- npu="950" id55 -->
+        - <term>Ascend 950PR&950DT系列产品</term>：INT4(INT32)、FLOAT4_E2M1伪量化场景不支持后量化。
+    <!-- end id55 -->
 
 - **当Q_S等于1时**：
 

@@ -247,7 +247,9 @@ score_bsnd = cann_ops_transformer.msa_index_score_v2(
     layout_key="BBND", layout_query="BSND")
 ```
 
+<!-- npu="950" id7 -->
 - query与key同为BNSD（仅<term>Ascend 950PR&950DT系列产品</term>，fp16/bf16，不传`block_table`，逻辑块长16）：
+<!-- end id7 -->
 
 ```python
 S2 = 256

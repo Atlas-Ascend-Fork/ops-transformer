@@ -23,7 +23,9 @@
 
 ## 功能说明
 
-- 接口功能：融合GroupedMatmul、dequant、SwiGLU和quant。该接口为weight NZ特化版本，支持Ascend 950PR&950DT系列产品的单Tensor MX A8W8、MX A8W4及A4W4 BF16输出场景。`weight`必须为三维FRACTAL_NZ格式，A8W8和A4W4支持转置和非转置weightNZ；MX A8W4仅支持转置weightNZ。`x`仅支持非转置输入。
+<!-- npu="950" id9 -->
+- 接口功能：融合GroupedMatmul、dequant、SwiGLU和quant。该接口为weight NZ特化版本，支持<term>Ascend 950PR&950DT系列产品</term>的单Tensor MX A8W8、MX A8W4及A4W4 BF16输出场景。`weight`必须为三维FRACTAL_NZ格式，A8W8和A4W4支持转置和非转置weightNZ；MX A8W4仅支持转置weightNZ。`x`仅支持非转置输入。
+<!-- end id9 -->
 
 - 补充V2与V3两段参数调用代码对比示例：V2段仅保留原有grouped matmul与反量化入参，V3段在相同位置增加swigluMode、clampLimit、gluAlpha、gluBias及roundMode、scaleAlg、dstTypeMax，并在示例前说明新增参数的业务作用与兼容性。：增加SwiGLU计算参数`swigluMode`、`clampLimit`、`gluAlpha`和`gluBias`，以及MX量化参数`roundMode`、`scaleAlg`和`dstTypeMax`。量化输出路径的`swigluMode`仅支持2；原有A4W4 BF16输出路径支持0或2，且`outputScale`必须为nullptr。
 
@@ -185,7 +187,7 @@ aclnnStatus aclnnGroupedMatmulSwigluQuantWeightNzV3(
       <td>输入或输出的参数维度、shape或format不满足约束，例如weight不是三维FRACTAL_NZ格式，或输出shape不匹配。</td>
     </tr>
     <tr>
-      <td>当前设备不是Ascend 950PR&950DT系列产品，或者weight、weightScale的TensorList长度不为1。</td>
+      <td>weight、weightScale的TensorList长度不为1。</td>
     </tr>
     <tr>
       <td>dequantMode、quantMode、dequantDtype不满足2、2、ACL_FLOAT的约束。</td>
@@ -201,6 +203,10 @@ aclnnStatus aclnnGroupedMatmulSwigluQuantWeightNzV3(
     </tr>
   </tbody>
   </table>
+
+<!-- npu="950" id10 -->
+- <term>Ascend 950PR&950DT系列产品</term>：当前设备不是该系列产品时，返回ACLNN_ERR_PARAM_INVALID。
+<!-- end id10 -->
 
 ## aclnnGroupedMatmulSwigluQuantWeightNzV3
 

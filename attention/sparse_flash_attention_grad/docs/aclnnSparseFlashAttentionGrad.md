@@ -159,8 +159,7 @@ aclnnStatus aclnnSparseFlashAttentionGrad(
             <td>BFLOAT16、FLOAT16</td>
             <td>ND</td>
             <td>(B,S1,N1,D)、(T1,N1,D)<br>
-            B：支持泛化；S1：支持泛化；D：512；T1：B × S1<br>
-            N1：<term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>支持1~128；<term>Ascend 950PR&950DT系列产品</term>支持1、2、3、4、6、8、12、16、24、32、48、64、128
+            B：支持泛化；S1：支持泛化；D：512；T1：B × S1
             </td>
             <td>√</td>
         </tr>
@@ -332,8 +331,6 @@ aclnnStatus aclnnSparseFlashAttentionGrad(
             <td>输入</td>
             <td>选择的块的大小。</td>
             <td>
-            <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>支持1、8、16、32、64<br>
-            <term>Ascend 950PR&950DT系列产品</term>支持1
             </td>
             <td>INT64</td>
             <td>-</td>
@@ -483,6 +480,16 @@ aclnnStatus aclnnSparseFlashAttentionGrad(
         </tr>
         </tbody>
     </table>
+<!-- npu="950" id7 -->
+- <term>Ascend 950PR&950DT系列产品</term>：
+  - N1：支持1、2、3、4、6、8、12、16、24、32、48、64、128。
+  - sparseBlockSize：支持1。
+<!-- end id7 -->
+<!-- npu="A3,910b" id8 -->
+- <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：
+  - N1：支持1~128。
+  - sparseBlockSize：支持1、8、16、32、64。
+<!-- end id8 -->
 
 - **返回值**
 
@@ -568,6 +575,8 @@ aclnnStatus aclnnSparseFlashAttentionGrad(
   返回aclnnStatus状态码，具体参见[aclnn返回码](../../../docs/zh/context/aclnn_return_code.md)。
 
 ## 约束说明
+
+### 产品差异约束
 
 - 确定性计算：
   - aclnnSparseFlashAttentionGrad默认非确定性实现，支持通过aclrtSetSysParamOpt开启确定性。
@@ -671,8 +680,6 @@ aclnnStatus aclnnSparseFlashAttentionGrad(
         <tr>
             <td>N1</td>
             <td>
-            <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：1~128<br>
-            <term>Ascend 950PR&950DT系列产品</term>：1、2、3、4、6、8、12、16、24、32、48、64、128
             </td>
             <td>SparseFA为MQA。</td>
         </tr>
@@ -706,7 +713,9 @@ aclnnStatus aclnnSparseFlashAttentionGrad(
 
 ## 调用示例
 
+<!-- npu="910b" id13 -->
 调用示例代码如下（以<term>Atlas A2系列产品</term>为例），仅供参考，具体编译和执行过程请参考[编译与运行样例](../../../docs/zh/context/compile_and_run_sample.md)。
+<!-- end id13 -->
 
 ```c++
 #include <iostream>
