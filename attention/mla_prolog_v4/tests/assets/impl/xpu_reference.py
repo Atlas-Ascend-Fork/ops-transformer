@@ -14,7 +14,13 @@ import torch
 
 import mla_prolog_v4_ttk_ops as adapter
 from .numerics import rms_norm
-from .l2_views import HiF8Output, cache_offsets, encode_hif8, hif8_table, numeric_cache
+from .l2_views import (
+    cache_offsets,
+    comparison_outputs,
+    empty_cache_views,
+    encode_hif8,
+    numeric_cache,
+)
 
 
 def logical_weights(x, wqa, wqb, wkva, wkb, norm_weight_qa, weight_format=None):
@@ -140,28 +146,19 @@ def _payload(
     return ref._fp8(scaled) if mode == 2 else encode_hif8(scaled)
 
 
-def _cache_views(before, raw, index, positions, slices, mode, dr, scale, device):
-    table = hif8_table().to(raw.device) if mode == 3 else None
-    changed = before.view(torch.uint8).reshape(-1) != raw
-    compressed = torch.empty((len(index), 512), dtype=torch.float32, device=device)
-    kr = torch.empty(
-        (len(index), dr),
-        dtype=torch.bfloat16 if mode == 1 else torch.float32,
-        device=device,
-    )
-    groups = compressed.new_empty((len(index), 4) if mode == 1 else (0,))
+def _cache_views(raw, index, positions, slices, mode, dr, scale, device):
+    compressed, kr, groups = empty_cache_views(len(index), mode, dr, device)
     for section in slices:
         slots = index[section]
         pos = positions(slots)
-        changed.index_fill_(0, pos[slots >= 0].reshape(-1), False)
         kv_chunk, kr_chunk, group_chunk = numeric_cache(
-            raw[pos], slots, mode, dr, table, scale
+            raw[pos], slots, mode, dr, scale
         )
         compressed[section] = kv_chunk
         kr[section] = kr_chunk
         if mode == 1:
             groups[section] = group_chunk
-    return compressed, kr, groups, (~changed.any()).reshape(1)
+    return compressed, kr, groups
 
 
 @torch.no_grad()
@@ -212,8 +209,7 @@ def xpu_reference(
     wqa, wqb, wkva = logical_weights(
         x, wqa, wqb, wkva, wkb, norm_weight_qa, weight_format
     )
-    before = transport.to_torch(kv_cache).to(x.device).contiguous()
-    cache = before.clone()
+    cache = transport.to_torch(kv_cache).to(x.device).contiguous().clone()
     raw = cache.view(torch.uint8).reshape(-1)
     tokens, heads, width = len(x), len(wkb), len(wkva)
     chunk = max(1, _CHUNK_ELEMENTS // max(heads * width, x.shape[1], len(wqa)))
@@ -310,7 +306,6 @@ def xpu_reference(
         torch.set_float32_matmul_precision(previous)
     if numeric_views:
         views = _cache_views(
-            before,
             raw,
             cache_index,
             positions,
@@ -320,5 +315,5 @@ def xpu_reference(
             quant_scale_kv,
             device,
         )
-        return (HiF8Output(q) if mode == 3 else q), descale, qr, *views
+        return comparison_outputs(mode, q, descale, qr, *views)
     return q, descale, qr, cache

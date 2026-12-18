@@ -10,7 +10,7 @@
 
 """适配 HiF8 实数 CSV、CPU 编码和 uint8 接口载体。
 
-数值定义保留在 pytest_reference 中，此模块只连接 TTK 的传输表示。
+数值定义保留在 reference 中，此模块只连接 TTK 的传输表示。
 """
 
 import importlib.util
@@ -29,7 +29,7 @@ def reference():
     name = "quant_mla_prolog_pytest_9eeace4"
     if name not in sys.modules:
         spec = importlib.util.spec_from_file_location(
-            name, Path(__file__).with_name("pytest_reference.py")
+            name, Path(__file__).with_name("reference.py")
         )
         module = importlib.util.module_from_spec(spec)
         sys.modules[name] = module
@@ -94,6 +94,18 @@ def normalize_hif8(value):
         part[part == 0xEF] = 0xEE
 
 
+def _bind_cache(host, key):
+    # One input generation feeds both invocations. Share the host storage
+    # (including gaps), never the mutable device clone, and release on last use.
+    switches = sys.modules.get("ttk.switches")
+    config = switches.get_global_storage() if switches else None
+    joint = getattr(config, "eager_enabled", False) and getattr(
+        config, "aclgraph_enabled", False
+    )
+    _HOST_CACHE.clear()
+    _HOST_CACHE[key] = [host] * (2 if joint else 1)
+
+
 def remember_cache(value, key):
     """为非原生 dtype 回退路径保留 CPU CSV 的底层存储和视图。
 
@@ -120,8 +132,7 @@ def remember_cache(value, key):
         elif arr.itemsize != 1:
             raise ValueError(f"unexpected HiF8-path Cache dtype {arr.dtype}")
         host = raw.as_strided(arr.shape, strides, offset)
-    _HOST_CACHE.clear()
-    _HOST_CACHE[key] = host
+    _bind_cache(host, key)
 
 
 def loaded_cache_host(value, key):
@@ -132,16 +143,23 @@ def loaded_cache_host(value, key):
     import ast
     import csv
     from ttk.core_modules.common.backend.torch_backend import np_to_torch_inputs
+    from ttk.switches import get_global_storage
 
+    # Manual replay may use an external suite instead of the bundled CSVs.
+    inputs = getattr(get_global_storage(), "input_files", None) or ()
+    sources = [Path(p) for p in inputs if Path(p).suffix.lower() == ".csv"]
     matches = []
-    for path in Path(__file__).parents[1].glob("*.csv"):
-        for row in csv.DictReader(path.open(encoding="utf-8-sig")):
-            if row.get("testcase_name") == key:
-                matches.append(row)
+    for path in sources or Path(__file__).parents[1].glob("*.csv"):
+        with path.open(encoding="utf-8-sig", newline="") as stream:
+            matches.extend(
+                r for r in csv.DictReader(stream) if r.get("testcase_name") == key
+            )
     if len(matches) != 1:
         raise ValueError("Cannot resolve unique CSV layout for loaded HiF8 cache")
     row = matches[0]
     shape = ast.literal_eval(row["tensor_view_shapes"])[11]
+    if tuple(value.shape) != tuple(shape):
+        raise ValueError("Loaded HiF8 cache shape disagrees with input CSV")
     stores = (
         ast.literal_eval(row["tensor_storage_shapes"])
         if row.get("tensor_storage_shapes")
@@ -180,8 +198,7 @@ def loaded_cache_host(value, key):
     )
     host = np_to_torch_inputs(meta, [storage])[0]
     host.copy_(to_torch(value).detach().cpu())
-    _HOST_CACHE.clear()
-    _HOST_CACHE[key] = host
+    _bind_cache(host, key)
     return host
 
 
@@ -192,15 +209,16 @@ def prepare_device_cache(value, key, declared_dtype=None):
         and key not in _HOST_CACHE
     ):
         return to_torch(value)
-    host = _HOST_CACHE.get(key)
-    if host is None:
-        host = loaded_cache_host(value, key)
+    if key not in _HOST_CACHE:
+        loaded_cache_host(value, key)
     from ttk.core_modules.common.backend.npu_torch_backend import NpuTorchBackend
 
+    host = _HOST_CACHE[key].pop()
+    if not _HOST_CACHE[key]:
+        del _HOST_CACHE[key]
     prepared = NpuTorchBackend()._clone_full_storage(host, value.device)
     # 保留 TTK 绑定的同一参数对象，仅调整接口 dtype 与底层存储表示。
     value.data = prepared
-    _HOST_CACHE.pop(key, None)
     return value
 
 

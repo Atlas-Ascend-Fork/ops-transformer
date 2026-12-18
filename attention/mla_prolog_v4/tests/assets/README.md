@@ -3,7 +3,7 @@
 assets是该算子的TTK端到端测试资源目录，包含用例、接口适配、输入准备、CPU Golden、精度比较和图执行支持。
 
 使用[ops-test-kit](https://gitcode.com/cann/ops-test-kit)的E2E模式测试本仓库的`mla_prolog_v2`公开算子。支持未量化权重，以及`qkv_quant_mode`为0、1、2、3的配置。
-算子返回`q`、`descale_q`和`qr`，并原位更新`kv_cache`。TTK在模式0比较这三个输出和完整Cache，在模式1–3比较插件生成的七个输出槽，见[精度判据](#精度判据)。
+算子返回`q`、`descale_q`和`qr`，并原位更新`kv_cache`。TTK在模式0比较这三个输出和完整Cache，在模式1–3依次比较`q`、`descale_q`、`qr`、已写CKV、已写KR和分组descale六个槽，见[精度判据](#精度判据)。
 
 支持Ascend 950PR/950DT和Ascend 960DT，构建目标分别为`ascend950`和`ascend960dt`。
 
@@ -36,7 +36,7 @@ attention/mla_prolog_v4/tests/assets/
 │   ├── l2_views.py  # L2比较槽生成
 │   ├── npu_preprocess.py  # 计时与图捕获前的设备预处理
 │   ├── numerics.py  # 数值计算辅助函数
-│   ├── pytest_reference.py  # 独立数值参考与接受规则
+│   ├── reference.py  # 独立数值参考与接受规则
 │   ├── transport.py  # 数据载体与存储布局传输
 │   └── xpu_reference.py  # XPU参考计算
 ├── README.md
@@ -153,7 +153,22 @@ python3 -m ttk e2e -i "$ASSETS/mla_prolog_v4.csv" \
 
 复测Ascend 960DT红线用例时，将`-i`的参数换为`"$ASSETS/mla_prolog_v4_redline.csv"`。追加`--ti=1,9`可选中模式2的`…000002`和`…000008_stride_nc_gap_64elem`，追加`--ti=6,11`可选中两条HiF8 Q用例。复现原输入时使用原运行种子。
 
-## 复用已保存的输入与Golden
+## 保存XPU输出
+
+按[环境准备](#环境准备)启动XPU服务。在NPU端运行以下命令，执行在线L2比对并单独保存XPU返回的结果。追加`--aclgraph`可同时验证图模式。
+
+```bash
+python3 -m ttk e2e -i "$ASSETS/mla_prolog_v4.csv" \
+    --config "$TTK_CONFIG" --provider torch --plugin "$ASSETS" \
+    --devices 0 --run 1 --warmup false --seed 42 \
+    --dump xpu --dump-format bin -o mla_prolog_v4_xpu_result.csv
+```
+
+TTK按比较槽保存二进制数据，路径为`dump/<用例目录>/xpu_torch_<槽号>_<dtype>_shape_<维度>.bin`。例如模式2的Q反量化后保存为FP32，文件名示例为`xpu_torch_0_float32_shape_2x1x576.bin`。请保留文件名中的dtype和shape以便回放。
+
+默认的`dump`目录位于TTK运行目录下，设置`NPU_DUMP_PATH`可替换该目录。需要同时保存输入、NPU输出、Golden和XPU结果时，将`--dump xpu`换成`--dump full`。
+
+## 复用已保存的输入、Golden和XPU输出
 
 先生成并保存数据，再使用相同的CSV从文件加载，避免重复生成输入和计算CPU Golden。
 以下`MANUAL_DATA`应指向当前用例集专用的数据目录。
@@ -161,17 +176,19 @@ python3 -m ttk e2e -i "$ASSETS/mla_prolog_v4.csv" \
 ```bash
 export MANUAL_DATA="$PWD/manual_data/mla_prolog_v4"
 
-# 准备数据，不执行设备计算
+# 跳过本地NPU执行，采集远端XPU结果
 python3 -m ttk e2e -i "$ASSETS/mla_prolog_v4.csv" \
     --config "$TTK_CONFIG" --provider torch \
-    --plugin "$ASSETS" --no-prof --manual-data-dirs "$MANUAL_DATA" \
-    --dump in,golden,xpu --dump-format pt
+    --plugin "$ASSETS" --seed 42 --no-prof --manual-data-dirs "$MANUAL_DATA" \
+    --dump in,golden,xpu --dump-format bin
 
 # 加载数据并执行设备计算
 python3 -m ttk e2e -i "$ASSETS/mla_prolog_v4.csv" \
     --plugin "$ASSETS" --manual-data-dirs "$MANUAL_DATA" --devices 0 \
     -o mla_prolog_v4_manual_result.csv
 ```
+
+已有匹配的输入和Golden时，可将准备命令中的`--dump in,golden,xpu`改为`--dump xpu`，只更新XPU槽。旧版七槽数据及模式3中已解码为浮点数的CKV、KR均需重新生成。请同步更新两端插件，在新目录生成六槽Golden和XPU数据。模式3的槽0、3、4文件名中应含`hifloat8`。
 
 加载数据时保持默认`--golden-mode Enable`，不与`--validate`或`--backend cpu`同用。
 数据准备只指定一个输出目录；加载时按CSV的shape和dtype校验文件。
@@ -184,12 +201,12 @@ python3 -m ttk e2e -i "$ASSETS/mla_prolog_v4.csv" \
 
 | 输出 | 判据 |
 |---|---|
-| Q | 模式0、1比较BF16，模式2按每个token、每个head的descale反量化后比较。模式3使用`requant`比较NPU和Golden的HiF8有符号编码，码距大于1的元素占比不超过0.1% |
+| Q | 模式0、1比较BF16。模式2将E4M3FN转为FP32，按每个token、每个head乘以`descale_q`后使用`cross_check/L2`。模式3由TTK根据`hifloat8`自动选择`requant`，NPU与Golden的有符号码距大于1的元素占比不超过0.1% |
 | descale_q | 非空时按FP32比较 |
 | QR | 非空时按BF16比较 |
-| kv_cache | 模式0比较完整Cache。模式1–3分为已写CKV、已写KR、分组descale（仅模式1非空）和存储保护结果。逐字节检查未写区域和页间空隙是否保持不变，检查结果按`binary_equal`比较 |
+| kv_cache | 模式0比较完整Cache。模式1–3比较已写CKV、已写KR和分组descale（仅模式1非空）。模式2的CKV和KR解码为FP32后使用`cross_check/L2`。模式3的CKV和KR（槽3、4）保留HiFloat8原码，分别使用与Q相同的`requant`判据 |
 
 形状和dtype必须满足输出契约。缺少比较上下文、比较异常或未验证的结果不能作为精度通过。
-模式2、3按`quant_scale_kv`反量化Cache，scale为0时直接将解码值与0比较。测试插件在计时和图捕获前检查scale的有限性，允许0和负数。算子主机端仅校验该张量的元数据。
+模式2按`quant_scale_kv`反量化Cache，scale为0时直接将解码值与0比较。模式3的Golden用普通精度计算CKV和KR，乘以`quant_scale_kv`后编码为HiFloat8，按原码比较。负索引对应的行填零码。两种模式均在计时和图捕获前检查scale的有限性，允许0和负数。算子主机端仅校验该张量的元数据。
 
-在`*_compare_detail.csv`中查看各非空L2槽的`standard`、`level`和`pass`，在主结果表的`precision_metrics`中查看`requant`和`binary_equal`结果。
+在`*_compare_detail.csv`中查看各非空L2槽的`standard`、`level`和`pass`，在主结果表的`precision_metrics`中查看`requant`结果。使用`--plugin "$ASSETS"`并保留逐槽判据，避免用全局`--compare`覆盖。单独的`tests/abi`插件用于原始输出回归和性能测试。

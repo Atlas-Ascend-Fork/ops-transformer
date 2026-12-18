@@ -3,7 +3,7 @@
 assets是该算子的TTK端到端测试资源目录，包含用例、接口适配、输入准备、CPU Golden、精度比较和图执行支持。
 
 使用[ops-test-kit](https://gitcode.com/cann/ops-test-kit)的E2E模式测试本仓库的`quant_mla_prolog`公开算子。
-TTK调用`torch.ops.cann_ops_transformer.quant_mla_prolog`，算子原位更新`kv_cache`。L2插件依次比较八个槽位，包括`q`、`descale_q`、`qr`、`descale_qr`、已写KV、已写KR、KV组descale和未写存储保护结果。
+TTK调用`torch.ops.cann_ops_transformer.quant_mla_prolog`。算子返回4个张量并原位更新`kv_cache`。L2插件的7个槽位（0～6）依次为`q`、`descale_q`、`qr`、`descale_qr`、已写CKV、已写KR和KV分组descale。仅`qkv_quant_mode=1`时槽6有值，空槽保留编号。
 
 | 权重量化 | `w_qr_quant_mode` | 支持的`qkv_quant_mode` |
 | --- | --- | --- |
@@ -39,9 +39,9 @@ attention/quant_mla_prolog/tests/assets/
 │   ├── graph.py  # ACLGraph执行入口
 │   ├── inputs.py  # 输入生成后的数据准备
 │   ├── npu_preprocess.py  # 计时与图捕获前的设备预处理
-│   ├── pytest_reference.py  # 独立数值参考与接受规则
+│   ├── reference.py  # 独立数值参考与接受规则
 │   ├── quant_l2_reference.py  # L2数学Golden与torch三方参考
-│   ├── quant_l2_views.py  # 设备数值视图、HiF8原码和存储保护
+│   ├── quant_l2_views.py  # 设备数值视图和HiF8原码
 │   └── transport.py  # 数据载体与存储布局传输
 ├── README.md
 └── README_en.md
@@ -159,29 +159,30 @@ python3 -m ttk e2e -i "$ASSETS/quant_mla_prolog.csv" \
 - `--seed 42`：固定随机输入种子。
 - `--dump-on-fail`：失败时保存输入、输出和Golden。
 
-## 复用已保存的输入与Golden
+## 保存和回放XPU结果、输入与Golden
 
-先生成并保存数据，再使用相同的CSV从文件加载，避免重复生成输入和计算CPU Golden。
-以下`MANUAL_DATA`应指向当前用例集专用的数据目录。
+已配置Torch XPU服务时，在常规eager或ACLGraph命令中追加`--dump xpu --dump-format bin`即可单独保存XPU结果。TTK按用例写入默认的`dump`目录，设置了`NPU_DUMP_PATH`时写入该路径。
+
+如需离线回放，将`TTK_CONFIG`设为包含Torch XPU服务地址的配置文件路径。不同用例集、目标平台和种子使用独立目录。旧版8槽或HiF8解码后的数据需要重新生成。再次保存输入会重建同名用例目录。
 
 ```bash
-export MANUAL_DATA="$PWD/manual_data/quant_mla_prolog"
+export MANUAL_DATA="$PWD/manual_data/quant_mla_prolog_7slots_seed42_bin"
 
-# 准备数据，不执行设备计算
+# 保存输入、CPU Golden和远端Torch XPU结果，跳过本地设备执行
 python3 -m ttk e2e -i "$ASSETS/quant_mla_prolog.csv" \
-    --plugin "$ASSETS" --no-prof --manual-data-dirs "$MANUAL_DATA" \
-    --dump in,golden,xpu --dump-format pt
+    --plugin "$ASSETS" --seed 42 --config "$TTK_CONFIG" --provider torch \
+    --no-prof --dump in,golden,xpu --dump-format bin \
+    --manual-data-dirs "$MANUAL_DATA" -o quant_mla_prolog_dump_result.csv
 
-# 加载数据并执行设备计算
+# 用同一批文件回放eager和ACLGraph
 python3 -m ttk e2e -i "$ASSETS/quant_mla_prolog.csv" \
     --plugin "$ASSETS" --manual-data-dirs "$MANUAL_DATA" --devices 0 \
-    -o quant_mla_prolog_manual_result.csv
+    --aclgraph --run 1 --warmup false -o quant_mla_prolog_manual_result.csv
 ```
 
-加载数据时保持默认`--golden-mode Enable`，不与`--validate`或`--cpu`同用。
-数据准备只指定一个输出目录；加载时按CSV的shape和dtype校验文件。
-加载已有数据时不再执行输入定制钩子，随机种子和造数参数不会改变已保存的输入。
-用例输入定义或参考计算发生变化后，应使用新的数据目录重新生成。
+检查每个用例目录下是否有7个Golden文件和7个`xpu_torch_<槽号>_<dtype>_shape_<维度>.bin`文件。保留原文件名和空槽对应的零字节文件。如需保存为PT文件，改用`--dump-format pt`。
+
+回放时沿用相同的CSV、插件和默认的`--golden-mode Enable`，去掉`--no-prof`和`--dump`。加载文件会跳过输入定制，修改种子不会改变已保存的输入。仅跑eager时去掉`--aclgraph`，仅跑图时追加`--eager=false`。结果表中`xpu_metrics`的`manual_xpu_binaries`显示`PASS`表示本地XPU文件加载成功，精度是否通过请分别查看各模式的精度结果。
 
 ## 精度判据
 
@@ -190,13 +191,13 @@ HiF4在`return_qr=True`时使用以下判据。槽位从0开始编号，`return_
 - 槽2（`qr`）按低4位、高4位的顺序，将每个字节拆成两个有符号的HiF4量化结果。插件将结果映射为比较码，直接使用TTK的HiFloat8 `requant`判据，无需将QR重新量化为HiFloat8。
 - 槽3（`descale_qr`）比较反量化后的QR。NPU和XPU分别使用各自的QR和scale位模式，以FP32解码后转为BF16，与CPU高精度FP32参考值进行`cross_check/L2`三方比较。FP32载体中的scale位模式不单独判定。
 
-HiF8 Q（`qkv_quant_mode=3`）使用`requant`，未写存储保护结果使用`binary_equal`，其余非空数值输出使用`cross_check/L2`。
+HiF8的QR（启用时为槽2）以及模式3的Q、CKV和KR（槽0、4、5）保留HiFloat8原码，TTK按dtype自动选择`requant`。FP32 descale和模式0的BF16输出仍用`cross_check/L2`。MXFP8维持原有的L2数值比较，E8M0 scale解码为FP32后参与比较。
 
-CPU Golden的高精度计算中，MXFP8和HiF8均使用FP64执行投影和归一化。HiF4的QA、QB投影和归一化使用FP32，KVA投影使用FP64累加后转回FP32。
+CPU Golden对MXFP8和HiF8的L2参考值使用FP64投影和归一化。HiF8原码由常规量化路径生成。HiF4的QA、QB投影和归一化使用FP32，KVA投影使用FP64累加后转回FP32。
 
 ## MXFP8和HiF8原始输出的精度判据（`--plugin "$ASSETS/../abi"`）
 
-精度比较由`impl/compare.py`调用`impl/pytest_reference.py`中的
+精度比较由`impl/compare.py`调用`impl/reference.py`中的
 `compare_for_acceptance`，统一组织双方比较、三方比较及接受判定。
 `descale_qr`按权重量化模式使用E8M0原始码或FP32 scale判据。
 

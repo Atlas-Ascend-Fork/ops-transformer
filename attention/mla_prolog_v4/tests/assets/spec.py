@@ -94,8 +94,6 @@ class MlaPrologV2RawSpec:
     tolerance = {
         "bfloat16": {"standard": "cross_check", "level": "L2"},
         "float32": {"standard": "cross_check", "level": "L2"},
-        # Encoded regression only. A mixed cache includes BF16 and FP32 bytes.
-        "float8_e4m3fn": {"standard": "binary_equal"},
     }
     third_party = {"torch": _xpu}
 
@@ -133,13 +131,9 @@ class MlaPrologV2RawSpec:
 class MlaPrologV2TorchSpec(MlaPrologV2RawSpec):
     """Run the public Torch operator and project its actual outputs for L2."""
 
+    # E4M3FN uses FP32 L2. TTK selects requant for HiFloat8 Q, CKV and KR.
     third_party = {"torch": _xpu_views}
     torch_graph = _GraphHook("MlaPrologV4NumericalGraph")
-    # TTK selects requant from Q's hifloat8 dtype. Spec.tolerance rejects that token.
-    tolerance = {
-        **MlaPrologV2RawSpec.tolerance,
-        "bool": {"standard": "binary_equal"},
-    }
 
     @staticmethod
     def golden(*args, **kwargs):

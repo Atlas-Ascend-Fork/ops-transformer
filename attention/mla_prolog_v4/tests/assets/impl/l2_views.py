@@ -19,7 +19,7 @@ import mla_prolog_v4_ttk_ops as adapter
 
 
 class HiF8Output:
-    """Expose a packed Q as HiF8 when TTK collects host results after graph replay."""
+    """Expose packed bytes as HiF8 when TTK collects host results after graph replay."""
 
     def __init__(self, codes):
         self.codes = codes
@@ -77,11 +77,27 @@ def cache_offsets(index, width, block_size, page_stride, offset, nz):
 
 
 def mask_rows(value, index):
-    return torch.where(index[:, None] >= 0, value, 0.0)
+    # An integer zero preserves the uint8 storage of HiF8 codes.
+    return torch.where(index[:, None] >= 0, value, 0)
 
 
-def numeric_cache(rows, index, mode, dr, table, quant_scale_kv):
-    """Decode the written Cache rows, in token order."""
+def comparison_outputs(mode, q, descale, qr, ckv, kr, groups):
+    """Use the same six comparison slots for the DUT, Golden and XPU."""
+    if mode == 3:
+        q, ckv, kr = HiF8Output(q), HiF8Output(ckv), HiF8Output(kr)
+    return q, descale, qr, ckv, kr, groups
+
+
+def empty_cache_views(tokens, mode, dr, device):
+    dtype = torch.uint8 if mode == 3 else torch.float32
+    ckv = torch.empty((tokens, 512), dtype=dtype, device=device)
+    kr = ckv.new_empty((tokens, dr), dtype=torch.bfloat16 if mode == 1 else dtype)
+    groups = ckv.new_empty((tokens, 4) if mode == 1 else (0,), dtype=torch.float32)
+    return ckv, kr, groups
+
+
+def numeric_cache(rows, index, mode, dr, quant_scale_kv):
+    """Keep HiF8 codes for requant and decode FP8 rows for L2."""
     if mode in (2, 3) and rows.device.type == "cpu":
         adapter.validate_cache_scale(quant_scale_kv, mode)
     if mode == 1:
@@ -92,10 +108,10 @@ def numeric_cache(rows, index, mode, dr, table, quant_scale_kv):
         kr = rows[:, 512 : 512 + 2 * dr].contiguous().view(torch.bfloat16)
     else:
         scales = rows.new_empty((0,), dtype=torch.float32)
-        if mode == 2:
-            kv = rows.view(torch.float8_e4m3fn).float()
-        else:
-            kv = table[rows.long()]
+        if mode == 3:
+            compressed, kr = mask_rows(rows, index).split((512, dr), dim=-1)
+            return compressed, kr, scales
+        kv = rows.view(torch.float8_e4m3fn).float()
         # The stored value represents KV * quant_scale_kv. At zero scale the
         # reference is zero, so retain the decoded value to expose a bad write.
         divisor = torch.where(
@@ -112,20 +128,18 @@ def numeric_cache(rows, index, mode, dr, table, quant_scale_kv):
 _POSITION_LIMIT = 1 << 20
 
 
-def _read_cache(before, after, cache, index, layout, mode, dr, table, scale, offset):
+def _read_cache(before, after, cache, index, layout, mode, dr, scale, offset):
     size = cache.element_size()
     width = cache.shape[-1] * size
     stride = cache.stride(0) * size
     raw = after.view(torch.uint8)
-    changed = torch.cat(
-        (before.view(torch.uint8) != raw, raw.new_zeros(1, dtype=torch.bool))
-    )
     if mode:
-        ckv = raw.new_empty((len(index), 512), dtype=torch.float32)
-        kr = raw.new_empty(
-            (len(index), dr), dtype=torch.bfloat16 if mode == 1 else torch.float32
+        ckv, kr, groups = empty_cache_views(len(index), mode, dr, raw.device)
+    else:
+        # Only BF16 eager checks untouched bytes before returning the full cache.
+        changed = torch.cat(
+            (before.view(torch.uint8) != raw, raw.new_zeros(1, dtype=torch.bool))
         )
-        groups = ckv.new_empty((len(index), 4) if mode == 1 else (0,))
     chunk = max(1, _POSITION_LIMIT // width)
     for start in range(0, len(index), chunk):
         section = slice(start, start + chunk)
@@ -133,18 +147,16 @@ def _read_cache(before, after, cache, index, layout, mode, dr, table, scale, off
         pos = cache_offsets(
             slots, width, cache.shape[1], stride, offset * size, layout == 1
         )
-        # Skipped rows map to a sentinel outside the real backing storage.
-        allowed = torch.where(slots[:, None] >= 0, pos, raw.numel())
-        changed.index_fill_(0, allowed.flatten(), False)
         if mode:
-            latent, rotary, factors = numeric_cache(
-                raw[pos], slots, mode, dr, table, scale
-            )
+            latent, rotary, factors = numeric_cache(raw[pos], slots, mode, dr, scale)
             ckv[section], kr[section] = latent, rotary
             if mode == 1:
                 groups[section] = factors
-    guard = (~changed.any()).reshape(1)
-    return (ckv, kr, groups, guard) if mode else (guard,)
+        else:
+            # Skipped rows map to a sentinel outside the real backing storage.
+            allowed = torch.where(slots[:, None] >= 0, pos, raw.numel())
+            changed.index_fill_(0, allowed.flatten(), False)
+    return (ckv, kr, groups) if mode else ((~changed.any()).reshape(1),)
 
 
 def _project(
@@ -155,7 +167,6 @@ def _project(
     cache_index,
     mode,
     layout,
-    table,
     offset,
     tokens,
     heads,
@@ -183,7 +194,7 @@ def _project(
     ):
         raise ValueError("unexpected public Q, descale_q or QR shape")
     views = _read_cache(
-        before, after, cache, cache_index, layout, mode, dr, table, scale, offset
+        before, after, cache, cache_index, layout, mode, dr, scale, offset
     )
     if mode == 0:
         # Eager only. Keep the existing four slots and check physical padding too.
@@ -192,9 +203,7 @@ def _project(
         return q, descale, qr, cache
     if mode == 2:
         q = q.float().mul_(descale)
-    elif mode == 3:
-        q = HiF8Output(q)
-    return q, descale, qr, *views
+    return comparison_outputs(mode, q, descale, qr, *views)
 
 
 def eager_outputs(result, args, kwargs, original):
@@ -218,7 +227,6 @@ def eager_outputs(result, args, kwargs, original):
     count = nbytes // cache.element_size()
     before = original.as_strided((count,), (1,), 0)
     after = cache.as_strided((count,), (1,), 0)
-    table = hif8_table().to(cache.device) if mode == 3 else None
     return _project(
         result,
         before,
@@ -227,7 +235,6 @@ def eager_outputs(result, args, kwargs, original):
         args[8],
         mode,
         layout,
-        table,
         offset,
         len(args[0]),
         len(args[4]),
@@ -254,7 +261,6 @@ def run_views(
     cache_mode,
     storage_size,
     offset,
-    table,
     cache_storage=None,
     **options,
 ):
@@ -301,7 +307,6 @@ def run_views(
         cache_index,
         qkv_quant_mode,
         cache_mode,
-        table,
         offset,
         x.shape[0],
         wkb.shape[0],

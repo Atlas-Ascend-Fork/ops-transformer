@@ -16,6 +16,7 @@ import importlib.util
 import operator
 import os
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -163,8 +164,8 @@ class QuantL2Tests(unittest.TestCase):
         cls.legacy = cls.ref.adapter._transport().reference()
 
     def assert_slots(self, actual, expected):
-        self.assertEqual(len(actual), 8)
-        self.assertEqual(len(expected), 8)
+        self.assertEqual(len(actual), 7)
+        self.assertEqual(len(expected), 7)
         for a, b in zip(actual, expected):
             left, right = getattr(a, "codes", a), getattr(b, "codes", b)
             # Reordering a BLAS reduction can change the last FP64 bits.
@@ -312,6 +313,21 @@ class QuantL2Tests(unittest.TestCase):
                     result, [*args, weight, mode], kw, [*args[:11], original], {}
                 )
                 self.assert_slots(actual, peer)
+                rows = self.legacy.cache_to_logical(args[11], kw["cache_mode"])
+                rows = rows.view(torch.uint8).flatten(0, 1)
+                valid = args[12] >= 0
+                written = args[12][valid]
+                if weight == 2:
+                    self.assertTrue(torch.equal(actual[2].codes, result[2]))
+                if mode == 3:
+                    self.assertTrue(torch.equal(actual[0].codes, result[0]))
+                    codes = torch.cat((actual[4].codes, actual[5].codes), dim=-1)
+                    self.assertTrue(torch.equal(codes[valid], rows[written, 0]))
+                for cache in actual[4:6]:
+                    self.assertFalse(getattr(cache, "codes", cache)[~valid].any())
+                # Check untouched rows without adding an L2 output.
+                rows[written] = 0
+                self.assertFalse(rows.any())
                 args[11] = original
                 graph = self.views.run_views(
                     self.legacy.quant_mla_prolog_golden,
@@ -323,9 +339,6 @@ class QuantL2Tests(unittest.TestCase):
                 )
                 self.assert_slots(graph, actual)
                 self.assertFalse(original.view(torch.uint8).any())
-                self.assertFalse(actual[4][1].any())
-                self.assertFalse(actual[5][1].any())
-                self.assertTrue(actual[7].item())
 
     @unittest.skipUnless(importlib.util.find_spec("ttk"), "requires ops-test-kit")
     def test_stock_ttk_eager_collection(self):
@@ -340,7 +353,8 @@ class QuantL2Tests(unittest.TestCase):
         adapter, backend = TorchAdapter(), CpuTorchBackend()
         args, opts = _tensors(2, 0)
         args.extend([opts.pop("w_qr_quant_mode"), opts.pop("qkv_quant_mode")])
-        opts["cache_mode"] = 0
+        return_qr = importlib.util.find_spec("en_dtypes") is not None
+        opts.update(cache_mode=0, return_qr=return_qr)
         storage = torch.zeros(35 * 576, dtype=torch.bfloat16)
         original = storage.as_strided((2, 16, 1, 576), (17 * 576, 576, 576, 1), 576)
         args[11] = original
@@ -370,8 +384,8 @@ class QuantL2Tests(unittest.TestCase):
             return (
                 torch.ones(4, 2, 576, dtype=torch.bfloat16),
                 torch.empty(0),
-                torch.zeros(4, 640, dtype=torch.uint8),
-                torch.ones(1),
+                torch.zeros((4, 640) if return_qr else (0,), dtype=torch.uint8),
+                torch.ones(1) if return_qr else torch.empty(0),
             )
 
         ctx = SimpleNamespace(
@@ -409,10 +423,11 @@ class QuantL2Tests(unittest.TestCase):
                     profiler=DisabledProfiler(),
                     backward_mode=False,
                 )
-            self.assertEqual(len(views), 8)
-            self.assertEqual(len(host), 8)
+            self.assertEqual(len(views), 7)
+            self.assertEqual(len(host), 7)
+            if return_qr:
+                self.assertEqual(host[2].dtype.name, "hifloat8")
             self.assertTrue((host[4][2] == 2.0).all())
-            self.assertTrue(host[-1].item())
             self.assertFalse(storage.any())
             if level:
                 # Only the raw Cache differs across rounds. It must participate in MD5.
@@ -538,7 +553,9 @@ class QuantL2Tests(unittest.TestCase):
             npu.is_initialized.return_value = False
             target = self.plugin._target_spec()
             self.assertIs(target, self.plugin.QuantMlaPrologArch92Mix64Spec)
-            self.assertIs(target.golden, self.spec.golden)
+            with patch.object(self.plugin, "_reference") as call:
+                target.golden()
+                call.assert_called_once_with((), {"_mx_qb_cores": 64}, high=True)
             npu.is_initialized.return_value = True
             npu.get_device_properties.return_value = SimpleNamespace(
                 cube_core_num=64, vector_core_num=128
@@ -554,6 +571,17 @@ class QuantL2Tests(unittest.TestCase):
             config.core_limit = None
             config.short_soc_version = "Ascend950"
             self.assertIs(self.plugin._target_spec(), self.spec)
+
+    def test_mx_nd_kv_split(self):
+        parts = self.ref._mx_kv_parts
+        self.assertEqual(parts(128, 4, (7168, 1536, 128, 64), nz=False), 7)
+        self.assertEqual(parts(128, 16, (6144, 2048, 192, 64), nz=False), 3)
+        self.assertEqual(parts(1024, 4, (7168, 1536, 128, 64), nz=False), 0)
+        self.assertEqual(parts(128, 4, (4096, 640, 128, 64), nz=False), 0)
+        for tokens, a, b in ((4, 7, 6), (64, 7, 6), (256, 7, 3), (512, 4, 4)):
+            self.assertEqual(parts(tokens, 128, (7168, 1536, 128, 64), nz=False), a)
+            self.assertEqual(parts(tokens, 128, (6144, 2048, 192, 64), nz=False), b)
+        self.assertEqual(parts(512, 16, (6144, 2048, 192, 64), nz=False), 3)
 
     def test_mx_prefill_kv_split(self):
         parts = self.ref._mx_kv_parts
@@ -575,6 +603,126 @@ class QuantL2Tests(unittest.TestCase):
             out = self.ref._project(*args, preserve_overflow=True, kv_parts=count)
             self.assertTrue(torch.all(out[:, :512] == expected))
             self.assertTrue(torch.equal(out[:, 512:], base[:, 512:]))
+
+    def test_hif8_kv_alignment(self):
+        # Two opposite 2**30 products cancel. The adjacent 8192 is below
+        # the four-product step, while a separate group contributes 64.
+        left = torch.ones(2, 32)
+        left[0, [0, 4]] = 32768
+        left[1].zero_()
+        right = torch.zeros(1, 32)
+        right[0, [0, 1, 4, 8, 12]] = torch.tensor(
+            [32768.0, 8192.0, -32768.0, 64.0, 16.0]
+        )
+        # The K32 alignment step is 32, so the separate 16 is also discarded.
+        actual = self.ref._hif8_kv_dot(left, right, 1)
+        torch.testing.assert_close(actual, torch.tensor([[64.0], [0.0]]))
+        right[0, 1], right[0, 16] = 0.0, 8192.0
+        self.assertEqual(self.ref._hif8_kv_dot(left, right, 1)[0, 0].item(), 8256.0)
+
+    def test_hif8_kv_schedule(self):
+        parts = self.ref._hif8_kv_parts
+        for shape, decode, prefill in (
+            ((6144, 2048, 192, 64), 6, 3),
+            ((7168, 1536, 128, 64), 7, 7),
+        ):
+            self.assertEqual(parts(2, 128, shape), decode)
+            self.assertEqual(parts(1024, 128, shape), prefill)
+            self.assertEqual(parts(1024, 8, shape), 2)
+            self.assertEqual(parts(0, 128, shape), 0)
+        self.assertEqual(parts(2, 128, (4096, 640, 128, 64)), 0)
+
+    def test_mix64_hif8_cache_projection(self):
+        parts = self.ref._hif8_cache_parts
+        for t, heads, dim, dn, expected in (
+            (384, 74, 2304, 128, 3),
+            (1155, 32, 4608, 192, 2),
+            (8, 8, 2816, 256, 4),
+            (3840, 64, 3584, 256, 8),
+            (25300, 98, 7168, 256, 8),
+            (229376, 16, 6656, 256, 1),
+        ):
+            self.assertEqual(parts(t, heads, dim, dn), expected)
+        args, kw = _tensors(2, 0)
+        for i in (1, 2, 3):
+            args[i] = args[i].T.contiguous()
+        mix = self.plugin.QuantMlaPrologArch92Mix64Spec
+        with patch.object(self.ref, "_hif8_kv_dot", wraps=self.ref._hif8_kv_dot) as dot:
+            base = self.spec.third_party["torch"](
+                *args, short_soc_version="Ascend950", **kw
+            )
+            self.assert_slots(mix.golden(*args, **kw), self.spec.golden(*args, **kw))
+            dot.assert_not_called()
+            actual = mix.third_party["torch"](*args, **kw)
+            dot.assert_called_once()
+            self.assertEqual(len(dot.call_args.args[1]), 512)
+            self.assert_slots((*actual[:4], base[4], *actual[5:]), base)
+
+    def test_mix64_hif8_div_flushes_only_subnormal_kv(self):
+        args, kw = _tensors(2, 3)
+        one = self.legacy._hif8_encode_raw(torch.ones(1)).item()
+        for i in (0, 3):
+            args[i].zero_()
+            args[i][:, 0] = one
+        args[5].fill_(1.0)
+        args[8].fill_(torch.finfo(torch.float32).tiny)
+        args[8][0, 0] *= 0.5
+        args[10].fill_(float("inf"))
+        mix = self.plugin.QuantMlaPrologArch92Mix64Spec
+        a5 = self.spec.third_party["torch"](*args, short_soc_version="Ascend950", **kw)
+        peer = mix.third_party["torch"](*args, **kw)
+        self.assertTrue(a5[4].codes[0, :2].ne(0).all())
+        self.assertEqual(peer[4].codes[0, 0].item(), 0)
+        self.assertEqual(peer[4].codes[0, 1], a5[4].codes[0, 1])
+        self.assertTrue(torch.equal(mix.golden(*args, **kw)[4].codes, peer[4].codes))
+
+    def test_hif8_qa_schedule(self):
+        parts = self.ref._hif8_qa_parts
+        a = (7168, 1536, 128, 64)
+        b = (6144, 2048, 192, 64)
+        for tokens, heads, shape, groups in (
+            (32, 128, a, 4),
+            (256, 128, a, 2),
+            (4, 128, b, 2),
+            (256, 128, b, 1),
+            (128, 1, b, 1),
+            (128, 4, b, 1),
+            (1024, 1, a, 1),
+            (1024, 128, a, 2),
+            (1025, 1, a, 0),
+            (0, 1, b, 0),
+            (32, 128, (4096, 640, 128, 64), 0),
+        ):
+            self.assertEqual(parts(tokens, heads, shape), groups)
+
+    def test_hif8_qa_only_on_ordinary_mix64_pass(self):
+        args, kw = _tensors(2, 3)
+        for idx in (1, 2, 3):
+            args[idx] = args[idx].T.contiguous()
+        kw.update(cache_mode=0, return_qr=False, short_soc_version="Ascend960")
+        mix = self.plugin.QuantMlaPrologArch92Mix64Spec
+        base = self.spec.golden(*args, **kw)
+        with (
+            patch.object(self.ref, "_CHUNK_ELEMENTS", 2304),
+            patch.object(self.ref, "_hif8_qa_parts", return_value=2),
+            patch.object(self.ref, "_project", wraps=self.ref._project) as project,
+        ):
+            for entry, expected in (
+                (mix.golden, 1),
+                (mix.third_party["torch"], 1),
+                (self.spec.golden, 0),
+                (self.spec.third_party["torch"], 0),
+            ):
+                project.reset_mock()
+                result = entry(*args, **kw)
+                uses = [c for c in project.call_args_list if c.kwargs.get("kv_parts")]
+                self.assertEqual(len(uses), expected)
+                for call in uses:
+                    self.assertFalse(call.args[5])
+                    self.assertEqual(call.args[1].shape, (640, 1024))
+                    self.assertEqual(call.kwargs["kv_parts"], 2)
+                if entry is mix.golden:
+                    self.assert_slots((base[0], *result[1:]), base)
 
     def test_mx_qb_split_overflow(self):
         parts = self.ref._mx_qb_parts(4, 768, 1536, 64)
@@ -609,8 +757,21 @@ class QuantL2Tests(unittest.TestCase):
         arch = self.spec.golden(*args, short_soc_version="dav-9201", **kw)
         self.assertTrue(arch[0].codes.eq(0).all())
         self.assertTrue(host[0].codes.ne(0).any())
-        for a, b in zip(host[1:], arch[1:]):
-            torch.testing.assert_close(a, b, rtol=0.0, atol=0.0, equal_nan=True)
+        self.assertTrue(arch[2].codes.eq(0).all())
+        self.assertTrue(host[2].codes.ne(0).any())
+        for slot in (1, 3, 4, 5, 6):
+            a, b = host[slot], arch[slot]
+            torch.testing.assert_close(
+                getattr(a, "codes", a), getattr(b, "codes", b), rtol=0.0, atol=0.0
+            )
+
+    def test_hif8_qr_underflow_keeps_l2_descale(self):
+        args, kw = _tensors(2, 0)
+        args[9].fill_(2.0**-142)
+        high = self.spec.golden(*args, short_soc_version="Ascend960", **kw)
+        self.assertGreater(high[3].item(), 0)
+        self.assertEqual(high[3].float().item(), 0)
+        self.assertTrue(high[2].codes.eq(0).all())
 
     def test_large_finite_rms(self):
         for width in (512, 640, 1024, 1536, 2048):
@@ -636,7 +797,10 @@ class QuantL2Tests(unittest.TestCase):
                 *args, mode - 1, mode, short_soc_version="dav-9201", **kw
             )
             for actual in (peer, high):
-                self.assertTrue(actual[4].eq(1.0).all())
+                if mode == 3:
+                    self.assertTrue(actual[4].codes.eq(0x08).all())
+                else:
+                    self.assertTrue(actual[4].eq(1.0).all())
                 expected = 2.0**-119 / (448.0 if mode == 2 else 32768.0)
                 self.assertTrue(actual[1].eq(expected).all())
                 if mode == 3:
@@ -671,11 +835,61 @@ class QuantL2Tests(unittest.TestCase):
         )
         transport = self.ref.adapter._transport()
         transport.remember_cache(view, "strided")
-        host = transport._HOST_CACHE.pop("strided")
+        host = transport._HOST_CACHE.pop("strided")[0]
         self.assertEqual(host.storage_offset(), 8)
         self.assertEqual(host.stride(), view.strides)
         self.assertEqual(host.untyped_storage().nbytes(), storage.nbytes)
         self.assertTrue(np.array_equal(host.numpy(), view))
+
+    @unittest.skipUnless(importlib.util.find_spec("ttk"), "requires ops-test-kit")
+    def test_external_cache_eager_graph_and_manual_replay(self):
+        from ttk.core_modules.common.backend.npu_torch_backend import NpuTorchBackend
+
+        transport = self.ref.adapter._transport()
+        self.addCleanup(transport._HOST_CACHE.clear)
+        storage = torch.arange(400, dtype=torch.int32).byte()
+        view = storage.as_strided((2, 3, 1, 32), (136, 32, 32, 1), 8)
+        # A CPU-to-CPU .to() aliases the input. Request a real storage clone.
+        clone = NpuTorchBackend()._clone_full_storage
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "external.csv"
+            config = SimpleNamespace(
+                input_files=[str(path)], eager_enabled=True, aclgraph_enabled=True
+            )
+            with (
+                patch("ttk.switches.get_global_storage", return_value=config),
+                patch.object(
+                    NpuTorchBackend,
+                    "_clone_full_storage",
+                    side_effect=lambda x, device: clone(x),
+                ),
+            ):
+                transport.remember_cache(view, "external")
+                for _ in range(2):
+                    dest = torch.empty_like(view)
+                    transport.prepare_device_cache(dest, "external", "hifloat8")
+                    self.assertEqual(dest.stride(), view.stride())
+                    self.assertEqual(dest.storage_offset(), 8)
+                    full = dest.as_strided((400,), (1,), 0)
+                    self.assertTrue(torch.equal(full, storage))
+                    dest.zero_()
+                self.assertFalse(transport._HOST_CACHE)
+                row = {"testcase_name": "external"}
+                for field, item in (
+                    ("tensor_view_shapes", tuple(view.shape)),
+                    ("tensor_storage_shapes", (400,)),
+                    ("tensor_view_strides", view.stride()),
+                    ("tensor_view_offsets", 8),
+                ):
+                    row[field] = (None,) * 11 + (item,)
+                with path.open("w", newline="", encoding="utf-8") as stream:
+                    writer = csv.DictWriter(stream, fieldnames=row)
+                    writer.writeheader()
+                    writer.writerow(row)
+                host = transport.loaded_cache_host(view.contiguous(), "external")
+                self.assertTrue(torch.equal(host, view))
+                self.assertEqual(host.stride(), view.stride())
+                self.assertEqual(host.storage_offset(), 8)
 
     def test_graph_binds_whole_cache_storage(self):
         args, _ = _tensors(1, 0)
@@ -721,7 +935,7 @@ class QuantL2Tests(unittest.TestCase):
             before = base.clone()
             outputs = compiled(args[0], args[5], cache, args[12])
             self.assertTrue(outputs[4][0].eq(value + 1.0).all())
-            self.assertTrue(outputs[-1].item())
+            self.assertEqual(len(outputs), 7)
             self.assertTrue(torch.equal(base, before))
         # A direct call with another allocation must read its own contents.
         other = torch.ones_like(base).as_strided(
@@ -764,30 +978,37 @@ class QuantL2Tests(unittest.TestCase):
                 expected = stride + page[:, 1].reshape(1, width)
                 self.assertTrue(torch.equal(actual, expected))
 
-    def test_storage_guard(self):
-        for dtype in (torch.bfloat16, torch.uint8):
-            for nz in (False, True):
-                base = torch.zeros(243, dtype=dtype)
-                cache = base.as_strided((2, 3, 1, 32), (128, 32, 32, 1), 8)
-                before = base.view(torch.uint8)
-                size = cache.element_size()
-                index = torch.tensor([-1, 5])
-                permitted = self.views.cache_offsets(
-                    index[1:], 32 * size, 3, 128 * size, 8 * size, nz
+    @unittest.skipUnless(importlib.util.find_spec("ttk"), "requires ops-test-kit")
+    def test_l2_output_standards(self):
+        from ttk.core_modules.common.backend.cpu_torch_backend import CpuTorchBackend
+        from ttk.core_modules.common.comparison.resolve import resolve_tolerance
+
+        for weight, mode in (*MODES, (3, 0), (3, 2)):
+            with self.subTest(weight=weight, mode=mode):
+                args, kw = _tensors(weight, mode)
+                outputs = self.spec.third_party["torch"](*args, **kw)
+                if importlib.util.find_spec("en_dtypes"):
+                    host = CpuTorchBackend().result_to_numpy(outputs)
+                    dtypes = [value.dtype.name for value in host]
+                else:
+                    dtypes = [
+                        "hifloat8"
+                        if isinstance(value, self.views.HiF8Output)
+                        else str(value.dtype).removeprefix("torch.")
+                        for value in outputs
+                    ]
+                standards = resolve_tolerance(
+                    self.spec.tolerance, None, None, dtypes, None
                 )
-                after = before.clone()
-                after[permitted] = 17
-
-                def check():
-                    return self.views._storage_guard(
-                        before, after, cache, index, 8, nz
-                    ).item()
-
-                self.assertTrue(check())
-                for pos in (0, 8 * size, 106 * size, -1):
-                    after[pos] = 1
-                    self.assertFalse(check())
-                    after[pos] = 0
+                self.assertEqual(len(standards), 7)
+                for slot, standard in enumerate(standards):
+                    if (mode == 3 and slot in (0, 4, 5)) or (
+                        weight in (2, 3) and slot == 2
+                    ):
+                        self.assertEqual(standard.token, "requant")
+                    else:
+                        self.assertEqual(standard.token, "cross_check")
+                        self.assertEqual(standard.params["level"], "L2")
 
     def test_nonfinite_scale_rejected_at_each_entry(self):
         hooks = (
@@ -821,7 +1042,6 @@ class QuantL2Tests(unittest.TestCase):
                         args[12],
                         mode,
                         64,
-                        None,
                         kw["quant_scale_kv"],
                     )
 

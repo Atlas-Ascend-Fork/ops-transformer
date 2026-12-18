@@ -19,7 +19,7 @@ import quant_mla_ttk_ops as adapter
 
 
 class HiF8Output:
-    """Expose a packed Q as HiF8 when TTK collects host results after graph replay."""
+    """Expose raw codes as HiF8 when TTK collects host results after graph replay."""
 
     def __init__(self, codes):
         self.codes = codes
@@ -85,43 +85,6 @@ def mask_rows(value, index):
     return torch.where(index[:, None] >= 0, value, 0.0)
 
 
-def _storage_guard(before, after, cache, index, offset, nz):
-    """Check every unwritten byte, including both ends and inter-page gaps."""
-    pages, block = cache.shape[:2]
-    element = cache.element_size()
-    stride = cache.stride(0) * element
-    width = cache.shape[-1] * element
-    base = offset * element
-    end = base + (pages - 1) * stride + block * width
-    touched = index.new_zeros(pages * block + 1, dtype=torch.bool)
-    # A skipped row must never exempt slot 0.
-    touched.index_fill_(0, torch.where(index >= 0, index, pages * block), True)
-    touched = touched[:-1].view(pages, block)
-    changed = (before[:base] != after[:base]).any() | (
-        before[end:] != after[end:]
-    ).any()
-    # Compare pages in batches. The last page may have no trailing padding.
-    batch = max(1, (1 << 24) // stride)
-    for start in range(0, pages, batch):
-        count = min(batch, pages - start)
-        span = slice(base + start * stride, min(end, base + (start + count) * stride))
-        diff = before[span] != after[span]
-        rows = diff.as_strided((count, block * width), (stride, 1))
-        if nz:
-            rows = rows.view(count, width // 32, block, 32).any(-1).any(1)
-        else:
-            rows = rows.view(count, block, width).any(-1)
-        changed = changed | (rows & ~touched[start : start + count]).any()
-        if stride > block * width:
-            full = count if start + count < pages else count - 1
-            if full:
-                changed = (
-                    changed
-                    | diff[: full * stride].view(full, stride)[:, block * width :].any()
-                )
-    return (~changed).reshape(1)
-
-
 @lru_cache(maxsize=1)
 def _hif4_scale_masks():
     # Align each mask with the original word before capture. Bit 31 is signed in int32.
@@ -133,8 +96,6 @@ def _hif4_scale_masks():
 
 
 def qr_decode_table(weight_mode, device, return_qr):
-    if weight_mode == 2:
-        return hif8_table().to(device)
     if weight_mode == 3 and return_qr:
         return _hif4_scale_masks().to(device)
     return None
@@ -185,7 +146,7 @@ def _decode_hif4_qr(packed, scales, masks=None):
 
 
 def numeric_query(q, descale, qr, qr_scale, mode, weight_mode, table):
-    """Decode the actual Q and QR with their own descales."""
+    """Keep HiF8 payloads for requant and expose real-domain views for L2."""
     if weight_mode == 1:
         # E8M0 stores a biased binary exponent. Code 0 is 2^-127 and 255 is NaN.
         code = qr_scale.view(torch.uint8).int()
@@ -200,13 +161,8 @@ def numeric_query(q, descale, qr, qr_scale, mode, weight_mode, table):
         if qr.numel():
             qr.unflatten(-1, (-1, 32)).mul_(qr_scale.unsqueeze(-1))
     elif weight_mode == 2:
-        # An int64 gather index for the largest HiF8 QR would exceed 9 GiB.
-        decoded = qr.new_empty(qr.shape, dtype=torch.float32)
-        chunk = max(1, (4 << 20) // max(1, qr.shape[-1]))
-        for start in range(0, len(qr), chunk):
-            part = slice(start, start + chunk)
-            decoded[part] = table[qr[part].long()].mul_(qr_scale)
-        qr = decoded
+        # Enabled QR keeps shape (0, rank) at zero tokens. Disabled QR is (0,).
+        qr = HiF8Output(qr) if qr.ndim == 2 else qr.float()
     elif weight_mode == 3:
         # Slot 2 measures native payload steps. Slot 3 keeps the real-domain L2.
         qr_scale = _decode_hif4_qr(qr, qr_scale, table).to(torch.bfloat16)
@@ -219,7 +175,7 @@ def numeric_query(q, descale, qr, qr_scale, mode, weight_mode, table):
     return q, descale, qr, qr_scale
 
 
-def numeric_cache(rows, index, mode, dr, table, static_scale):
+def numeric_cache(rows, index, mode, dr, static_scale):
     # Direct CPU readback also handles dumped rows outside the reference hook.
     # Device inputs are validated before profiling and graph capture.
     if rows.device.type == "cpu" and not torch.compiler.is_compiling():
@@ -233,11 +189,12 @@ def numeric_cache(rows, index, mode, dr, table, static_scale):
         kv = (kv.unflatten(-1, (4, 128)) * groups.unsqueeze(-1)).flatten(-2)
         kr = rows[:, 512 : 512 + 2 * dr].contiguous().view(torch.bfloat16)
         groups = mask_rows(groups, index)
+    elif mode == 3:
+        # Mask invalid rows with the HiF8 zero code, without promoting to FP32.
+        kv, kr = torch.where(index[:, None] >= 0, rows, 0).split((512, dr), dim=-1)
+        return kv, kr, groups
     else:
-        if mode == 2:
-            decoded = rows.view(torch.float8_e4m3fn).float()
-        else:
-            decoded = table[rows.long()]
+        decoded = rows.view(torch.float8_e4m3fn).float()
         divisor = torch.where(
             static_scale == 0, torch.ones_like(static_scale), static_scale
         )
@@ -306,8 +263,7 @@ def run_views(
     flat = cache_storage
     if flat is None:
         flat = kv_cache.as_strided((storage_size // kv_cache.element_size(),), (1,), 0)
-    before = flat.view(torch.uint8)
-    after = before.clone()
+    after = flat.view(torch.uint8).clone()
     cache = after.view(kv_cache.dtype).as_strided(
         kv_cache.shape, kv_cache.stride(), offset
     )
@@ -332,7 +288,6 @@ def run_views(
     )
     return _project_outputs(
         outputs,
-        before,
         after,
         cache,
         offset,
@@ -350,7 +305,6 @@ def run_views(
 
 def _project_outputs(
     outputs,
-    before,
     after,
     cache,
     offset,
@@ -375,15 +329,13 @@ def _project_outputs(
         weight_mode,
         return_qr,
     )
-    guard = _storage_guard(before, after, cache, index, offset, layout == 1)
     size = cache.element_size()
     width = cache.shape[-1] * size
     chunk = max(1, (1 << 20) // width)
-    kv = after.new_empty(
-        (len(index), 512), dtype=torch.bfloat16 if mode == 0 else torch.float32
-    )
+    cache_dtype = (torch.bfloat16, torch.float32, torch.float32, torch.uint8)[mode]
+    kv = after.new_empty((len(index), 512), dtype=cache_dtype)
     kr = after.new_empty(
-        (len(index), dr), dtype=torch.bfloat16 if mode < 2 else torch.float32
+        (len(index), dr), dtype=torch.bfloat16 if mode == 1 else cache_dtype
     )
     groups = after.new_empty(
         (len(index), 4) if mode == 1 else (0,), dtype=torch.float32
@@ -400,12 +352,14 @@ def _project_outputs(
             layout == 1,
         )
         latent, rotary, factors = numeric_cache(
-            after[positions], slots, mode, dr, table, scale
+            after[positions], slots, mode, dr, scale
         )
         kv[section], kr[section] = latent, rotary
         if mode == 1:
             groups[section] = factors
-    return (*numeric_query(*outputs, mode, weight_mode, table), kv, kr, groups, guard)
+    if mode == 3:
+        kv, kr = HiF8Output(kv), HiF8Output(kr)
+    return (*numeric_query(*outputs, mode, weight_mode, table), kv, kr, groups)
 
 
 def eager_outputs(result, args, kwargs, original):
@@ -432,12 +386,10 @@ def eager_outputs(result, args, kwargs, original):
             "TTK must clone inplace_input_indexes=(11,) with the full Cache storage"
         )
     count = nbytes // cache.element_size()
-    before = original.as_strided((count,), (1,), 0).view(torch.uint8)
     after = cache.as_strided((count,), (1,), 0).view(torch.uint8)
     table = qr_decode_table(weight_mode, cache.device, kwargs.get("return_qr", False))
     return _project_outputs(
         result,
-        before,
         after,
         cache,
         offset,

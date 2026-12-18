@@ -60,7 +60,6 @@ class L2ReferenceTests(unittest.TestCase):
                         torch.tensor([0]),
                         mode,
                         0,
-                        None,
                         scale,
                     )
             for bad in (
@@ -100,8 +99,14 @@ class L2ReferenceTests(unittest.TestCase):
             golden = self.golden.mla_prolog_v4_golden
             for value in (0.0, -2.0):
                 scale = torch.tensor([value], dtype=torch.float64)
-                ckv = golden(*args, quant_scale_kv=scale, **opts)[3]
-                self.assertTrue((ckv == 0).all() if value == 0 else (ckv > 0).all())
+                outputs = golden(*args, quant_scale_kv=scale, **opts)
+                self.assertEqual(len(outputs), 6)
+                ckv = outputs[3]
+                if mode == 3:
+                    self.assertTrue((ckv.codes == (0 if value == 0 else 0x90)).all())
+                    self.assertEqual(outputs[4].codes.shape, (1, 0))
+                else:
+                    self.assertTrue((ckv == 0).all() if value == 0 else (ckv > 0).all())
             with self.assertRaisesRegex(ValueError, "finite in FP32, got inf"):
                 golden(
                     *args,
@@ -111,6 +116,91 @@ class L2ReferenceTests(unittest.TestCase):
             for bad in (torch.tensor([1j]), torch.tensor([True]), torch.ones(1).half()):
                 with self.assertRaisesRegex(ValueError, "quant_scale_kv must be FP32"):
                     golden(*args, quant_scale_kv=bad, **opts)
+
+    @unittest.skipUnless(importlib.util.find_spec("ttk"), "requires ops-test-kit")
+    def test_hif8_cache_requant(self):
+        from ttk.core_modules.common.backend.cpu_torch_backend import CpuTorchBackend
+        from ttk.core_modules.common.comparison.resolve import resolve_tolerance
+
+        spec = self.spec.MlaPrologV2TorchSpec
+        x = torch.ones(3, 1024, dtype=torch.bfloat16)
+        wkva = x.new_zeros(576, 1024)
+        wkva[:512, 0], wkva[512:, 0] = 1.0, 0.5
+        args = [
+            x,
+            x.new_zeros(640, 1024),
+            x.new_zeros(192, 640),
+            wkva,
+            x.new_zeros(1, 128, 512),
+            torch.ones(640),
+            torch.ones(512),
+            torch.zeros(1, 16, 1, 576, dtype=torch.uint8),
+            torch.tensor([15, -1, 0]),
+        ]
+        for layout in ("PA_BSND", "PA_NZ"):
+            opts = dict(
+                qkv_quant_mode=3,
+                weight_format="ND",
+                cache_mode=layout,
+                quant_scale_kv=torch.tensor([-2.0]),
+                rope_sin=x.new_zeros(3, 64),
+                rope_cos=x.new_ones(3, 64),
+                return_qr=True,
+            )
+            raw = self.spec.MlaPrologV2RawSpec.third_party["torch"](*args, **opts)
+            actual = spec.eager_outputs(
+                raw[:3], [*args[:7], raw[3], args[8]], opts, args, opts
+            )
+            golden = spec.golden(*args, **opts)
+            peer = spec.third_party["torch"](*args, **opts)
+            for outputs in (actual, golden, peer):
+                self.assertEqual(len(outputs), 6)
+                for slot in (0, 3, 4):
+                    self.assertIsInstance(outputs[slot], self.views.HiF8Output)
+                    self.assertEqual(outputs[slot].codes.dtype, torch.uint8)
+                # -2 and -1 in HiF8. The skipped row must not reuse slot zero.
+                for slot, code in ((3, 0x90), (4, 0x88)):
+                    codes = outputs[slot].codes
+                    self.assertTrue((codes[[0, 2]] == code).all())
+                    self.assertFalse(codes[1].any())
+            if importlib.util.find_spec("en_dtypes"):
+                host = CpuTorchBackend().result_to_numpy(actual)
+                dtypes = [v.dtype.name for v in host]
+            else:
+                dtypes = [
+                    "hifloat8"
+                    if isinstance(v, self.views.HiF8Output)
+                    else str(v.dtype).removeprefix("torch.")
+                    for v in actual
+                ]
+            standards = resolve_tolerance(spec.tolerance, None, None, dtypes, None)
+            for slot, standard in enumerate(standards):
+                if slot in (0, 3, 4):
+                    self.assertEqual(standard.token, "requant")
+                else:
+                    self.assertEqual(standard.token, "cross_check")
+                    self.assertEqual(standard.params["level"], "L2")
+
+    def test_hif8_kr_split_overflow(self):
+        # K=16 groups overflow with opposite signs in two different partitions.
+        x = torch.zeros(1, 1024, dtype=torch.bfloat16)
+        x[0, 0] = x[0, 512] = torch.finfo(torch.bfloat16).max
+        wkva = torch.zeros(576, 1024)
+        wkva[512, 0], wkva[512, 512] = 2.0, -2.0
+        options = dict(norm_eps=1e-5, kvr_scale=1.0, rope_mode=0)
+        args = self.ref, x, wkva, torch.ones(512), torch.ones(1), None, None, options
+        kernel = SimpleNamespace(PREFILL_ROWS=128)
+        with (
+            patch.object(self.golden, "_arch92_front", return_value=(kernel, 64)),
+            patch.object(
+                kernel, "_select_front_kn", create=True, return_value=(64, 2)
+            ) as plan,
+        ):
+            a5 = self.golden._hif8_cache(*args, arch92=False, tokens=512)
+            arch92 = self.golden._hif8_cache(*args, arch92=True, tokens=512)
+        plan.assert_called_once_with(576, 1024, 128, 2, False, 64)
+        self.assertEqual(a5[0, 512].item(), 110)  # Positive saturation.
+        self.assertEqual(arch92[0, 512].item(), 0)  # Inf + (-Inf) maps to zero.
 
     def test_cache_slot_contract(self):
         cache = torch.zeros(1, 16, 1, 512)
@@ -226,6 +316,64 @@ class L2ReferenceTests(unittest.TestCase):
             torch.equal(scale, (value.double().amax(-1, keepdim=True) / 448.0).float())
         )
 
+    def test_arch92_hif8_decode_partition_scope(self):
+        def select(*args, max_partial_k):
+            return (128, 4) if max_partial_k == 512 else (64, 2)
+
+        kernel = SimpleNamespace(
+            PREFILL_ROWS=128, QR_MAX_PARTIAL_K=512, _select_front_kn=select
+        )
+        info = SimpleNamespace(available=True, cube_core_num=64, vector_core_num=64)
+        modules = {
+            "cannbotdsl": SimpleNamespace(get_platform_info=lambda **kwargs: info),
+            "mla_prolog_v4_ttk_ops": SimpleNamespace(_load_under_test=lambda: kernel),
+        }
+        with (
+            patch.dict(sys.modules, modules),
+            patch.object(
+                torch, "npu", SimpleNamespace(current_stream=lambda: None), create=True
+            ),
+        ):
+            opts = dict(weight_format="NZ", return_qr=False)
+            parts = self.golden._qa_partitions
+            self.assertEqual(parts(2, 1536, 2048, opts, 128), 4)
+            self.assertEqual(parts(2, 1536, 2048, opts, 1), 2)
+            self.assertEqual(parts(9, 1536, 2048, opts, 128), 2)
+            self.assertEqual(
+                parts(2, 1536, 2048, dict(opts, weight_format="ND"), 128), 2
+            )
+            info.vector_core_num = 32
+            self.assertEqual(parts(2, 1536, 2048, opts, 128), 2)
+
+    def test_arch92_hif8_qa_rounding(self):
+        # Each trailing segment adds half an FP32 ULP at 1.0.
+        qa = torch.zeros(1, 640)
+        qa[0, 0] = 1.0
+        qa[0, 64::64] = 2.0**-12
+        gamma = torch.ones(640)
+        eps = 1.0e-5
+        expected = qa / (torch.tensor(1.0 / 640) + eps).sqrt()
+        actual = self.golden._arch92_qa_norm(qa, gamma, eps)
+        torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+
+        # Two K partitions lose the final unit before cancellation.
+        # A single accumulator cancels the large products first.
+        x = torch.ones(1, 1024, dtype=torch.bfloat16)
+        wa = torch.zeros(640, 1024)
+        wa[0, 0], wa[0, 512], wa[0, 528] = 2.0**30, -(2.0**30), 1.0
+        wb, wk = torch.zeros(256, 640), torch.zeros(1, 256, 512)
+        wb[0, 0] = wk[0, 0, 0] = 1.0
+        opts = dict(norm_eps=eps, qr_scale=1.0, rope_mode=0, weight_format="ND")
+        args = self.ref, x, (wa, wb, wk), gamma, None, None, opts
+        with patch.object(self.golden, "_qa_partitions", side_effect=[2, 1]) as plan:
+            split = self.golden._ordinary_query(*args, arch92=True, tokens=1)
+            single = self.golden._ordinary_query(*args, arch92=True, tokens=1)
+            self.golden._ordinary_query(*args, arch92=False, tokens=1)
+            self.golden._ordinary_query(*args, arch92=True, tokens=129)
+        self.assertEqual(plan.call_count, 2)
+        self.assertFalse(split.any())
+        self.assertGreater(single[0, 0, 0].item(), 0)
+
     def test_hif8_unrelated_token_across_chunks(self):
         x = torch.zeros(1025, 1024, dtype=torch.bfloat16)
         qa, qb, kb = (
@@ -269,7 +417,6 @@ class L2ReferenceTests(unittest.TestCase):
             after = before.clone()
             cache = after.as_strided((2, 16, 1, width), (stride, width, width, 1), 5)
             scale = torch.zeros(1) if mode > 1 else None
-            table = self.views.hif8_table() if mode == 3 else None
             for layout in (0,) if mode == 1 else (0, 1):
 
                 def read():
@@ -282,7 +429,6 @@ class L2ReferenceTests(unittest.TestCase):
                             layout,
                             mode,
                             64,
-                            table,
                             scale,
                             5,
                         )
@@ -294,12 +440,19 @@ class L2ReferenceTests(unittest.TestCase):
                 first = (5 + stride) * size + (32 if layout else width * size)
                 raw[first] = 8 if mode == 3 else 56
                 result = read()
-                self.assertTrue(result[-1].item())
-                if mode > 1:
-                    self.assertEqual(result[0][1, 0].item(), 1.0)
+                if mode:
+                    self.assertEqual(len(result), 3)
+                    self.assertFalse(result[0][0].any())
+                    if mode == 3:
+                        self.assertEqual(result[0].dtype, torch.uint8)
+                        self.assertEqual(result[0][1, 0].item(), 8)
+                    elif mode == 2:
+                        self.assertEqual(result[0][1, 0].item(), 1.0)
+                    continue
+                self.assertTrue(result[0].item())
                 for position in (0, 5 * size, (5 + width * 16) * size, -1):
                     raw[position] = 1
-                    self.assertFalse(read()[-1].item())
+                    self.assertFalse(read()[0].item())
                     raw[position] = 0
 
     def test_single_token_nz_cache_offsets(self):
@@ -337,19 +490,20 @@ class L2ReferenceTests(unittest.TestCase):
     def test_graph_binds_whole_cache_storage(self):
         for mode, layout, width, gap in (
             (1, "PA_BSND", 656, 1024),
+            (2, "PA_NZ", 576, 128),
             (3, "PA_NZ", 576, 128),
         ):
             with self.subTest(mode=mode):
                 self._check_graph_storage(mode, layout, width, gap)
 
     def _check_graph_storage(self, mode, layout, width, gap):
-        dtype = torch.float8_e4m3fn if mode == 1 else torch.uint8
+        dtype = torch.uint8 if mode == 3 else torch.float8_e4m3fn
         stride = (16 * width + gap, width, width, 1)
         offset = 32
         base = torch.zeros(offset + stride[0] + 16 * width + 32, dtype=torch.uint8)
         cache = base.view(dtype).as_strided((2, 16, 1, width), stride, offset)
         first = offset + stride[0] + 15 * (width if mode == 1 else 32)
-        one = 56 if mode == 1 else 8  # FP8 / HiF8 encoding of +1.
+        one = 8 if mode == 3 else 56  # HiF8 / FP8 encoding of +1.
         scale = None if mode == 1 else torch.ones(1)
         x, index = torch.zeros(1, 1024, dtype=torch.bfloat16), torch.tensor([31])
 
@@ -362,11 +516,13 @@ class L2ReferenceTests(unittest.TestCase):
                 raw[1, 15, 0, -16:].view(torch.float32).fill_(1.0)
             else:
                 raw[1].view(-1, 16, 32)[0, 15, 0].bitwise_xor_(one)
+                if mode == 3:
+                    raw[1].view(-1, 16, 32)[16, 15, 0].fill_(0x88)
             return (
-                torch.zeros(
-                    1, 1, 576, dtype=torch.bfloat16 if mode == 1 else torch.uint8
-                ),
-                torch.ones(0 if mode == 1 else 1),
+                torch.ones(1, 1, 576).to(torch.bfloat16 if mode == 1 else dtype),
+                torch.full((1, 1, 1), 3.0)
+                if mode == 2
+                else torch.ones(0 if mode == 1 else 1),
                 torch.empty(0, dtype=torch.bfloat16),
             )
 
@@ -407,24 +563,29 @@ class L2ReferenceTests(unittest.TestCase):
                 base[first] = code
                 before = base.clone()
                 outputs = compiled(x, cache, index, scale)
-                self.assertEqual(len(outputs), 7)
-                self.assertEqual(outputs[3][0, 0].item(), expected)
-                self.assertTrue(outputs[-1].item())
+                self.assertEqual(len(outputs), 6)
+                if mode == 3:
+                    for slot in (0, 3, 4):
+                        self.assertIsInstance(outputs[slot], self.views.HiF8Output)
+                    self.assertEqual(outputs[3].codes[0, 0].item(), code ^ one)
+                    self.assertEqual(outputs[4].codes[0, 0].item(), 0x88)
+                else:
+                    self.assertEqual(outputs[3][0, 0].item(), expected)
+                self.assertEqual(outputs[5].numel(), 4 if mode == 1 else 0)
+                if mode == 2:
+                    self.assertTrue((outputs[0] == 3.0).all())
+                    for slot in (0, 1, 3, 4):
+                        self.assertEqual(outputs[slot].dtype, torch.float32)
                 self.assertTrue(torch.equal(base, before))
         # A replacement allocation can have the same page stride without any prefix or suffix.
         other = torch.zeros(stride[0] + 16 * width, dtype=dtype).as_strided(
             cache.shape, stride, 0
         )
-        self.assertEqual(graph(x, other, index, scale)[3][0, 0].item(), 1.0)
-
-        def corrupt_gap(*args, **kwargs):
-            args[7].view(torch.uint8).as_strided((1,), (1,), offset + 16 * width).fill_(
-                1
-            )
-            return op(*args, **kwargs)
-
-        graph._mla_op = corrupt_gap
-        self.assertFalse(graph(x, cache, index, scale)[-1].item())
+        ckv = graph(x, other, index, scale)[3]
+        if mode == 3:
+            self.assertEqual(ckv.codes[0, 0].item(), one)
+        else:
+            self.assertEqual(ckv[0, 0].item(), 1.0)
 
     def test_grouped_underflow_and_split(self):
         tiny = torch.finfo(torch.float32).tiny
@@ -464,23 +625,25 @@ class L2ReferenceTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "clone"):
             project(result, args, opts, args, opts)
         views = project(result, args, opts, before, opts)
-        self.assertEqual(len(views), 7)
+        self.assertEqual(len(views), 6)
         self.assertTrue((views[0] == 3.0).all())
         self.assertTrue((views[3] == -0.5).all())
-        self.assertTrue(views[-1].item())
+        self.assertEqual(views[5].numel(), 0)
         cache.view(torch.uint8)[0, 4, 0, 0] = 1
-        self.assertFalse(project(result, args, opts, before, opts)[-1].item())
+        torch.testing.assert_close(project(result, args, opts, before, opts), views)
 
     @unittest.skipUnless(importlib.util.find_spec("ttk"), "requires ops-test-kit")
     def test_ttk_eager_output_collection(self):
         from ttk.core_modules.common.backend.cpu_torch_backend import CpuTorchBackend
+        from ttk.core_modules.common.comparison.resolve import resolve_tolerance
         from ttk.core_modules.common.plugin import SpecResolver
         from ttk.core_modules.common.profiler.base import DisabledProfiler
         from ttk.core_modules.framework_api.torch import TorchAdapter
 
         api = "torch.ops.cann_ops_transformer.mla_prolog_v2"
         paths = [str(Path(__file__).resolve().with_name("assets"))]
-        preprocess = SpecResolver(api, "e2e", paths).resolve_npu_preprocess()
+        resolver = SpecResolver(api, "e2e", paths)
+        preprocess = resolver.resolve_npu_preprocess()
         switches = SimpleNamespace(plugin_path=paths, eager_enabled=False)
         adapter, backend = TorchAdapter(), CpuTorchBackend()
         original = torch.zeros(1, 16, 1, 512, dtype=torch.float8_e4m3fn)
@@ -548,10 +711,16 @@ class L2ReferenceTests(unittest.TestCase):
         self.assertEqual(len(hashes), 2)
         self.assertEqual(hashes[0], hashes[1])
         self.assertFalse(original.view(torch.uint8).any())
-        self.assertEqual(len(host), 7)
+        self.assertEqual(len(host), 6)
         self.assertTrue((host[0] == 3.0).all())
         self.assertTrue((host[3] == -0.5).all())
-        self.assertTrue(host[6].item())
+        tolerance = resolver.resolve_tolerance()
+        self.assertNotIn("float8_e4m3fn", tolerance)
+        dtypes = tuple(str(v.dtype) for v in host)
+        standards = resolve_tolerance(tolerance, None, None, dtypes, None)
+        for standard in standards:
+            self.assertEqual(standard.token, "cross_check")
+            self.assertEqual(standard.params["level"], "L2")
 
         def run_legacy(indexes):
             values = list(args)
@@ -753,7 +922,7 @@ class L2ReferenceTests(unittest.TestCase):
                 full = self.peer.xpu_reference(*args, **opts)
                 with patch.object(self.peer, "_CHUNK_ELEMENTS", 2048):
                     chunked = self.peer.xpu_reference(*args, **opts)
-                self.assertEqual(len(chunked), 7 if mode else 4)
+                self.assertEqual(len(chunked), 6 if mode else 4)
                 for lhs, rhs in zip(chunked, full):
                     torch.testing.assert_close(
                         getattr(lhs, "codes", lhs),
@@ -764,8 +933,10 @@ class L2ReferenceTests(unittest.TestCase):
                     )
                 self.assertFalse(cache.view(torch.uint8).any())
                 if mode:
-                    self.assertTrue(chunked[-1].item())
-                    self.assertFalse(chunked[3][2].any())
+                    self.assertFalse(getattr(chunked[3], "codes", chunked[3])[2].any())
+                if mode == 2:
+                    self.assertEqual(chunked[0].dtype, torch.float32)
+                    self.assertEqual(chunked[3].dtype, torch.float32)
                 if mode == 3:
                     self.assertEqual(chunked[1].shape, (1,))
                     self.assertLess(

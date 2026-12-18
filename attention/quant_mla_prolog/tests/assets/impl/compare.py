@@ -248,7 +248,7 @@ _LOGGED = False
 def _reference_context(context):
     if context is None:
         raise ValueError("missing TTK compare_context; precision is unverified")
-    ref = _load_sibling("pytest_reference")
+    ref = _load_sibling("reference")
     tensors = list(getattr(context, "input_tensors", None) or [])
     if len(tensors) < 13:
         raise ValueError("incomplete TTK comparison inputs")

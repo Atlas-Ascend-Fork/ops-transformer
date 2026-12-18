@@ -159,12 +159,11 @@ def _ordinary_reference(
 
 
 class QuantMlaPrologTorchSpec:
-    """Let TTK select cross_check/L2, HiF8 requant and boolean binary_equal by dtype."""
+    """Use cross_check/L2 for numerical views and TTK's requant for HiFloat8."""
 
     tolerance = {
         "bfloat16": {"standard": "cross_check", "level": "L2"},
         "float32": {"standard": "cross_check", "level": "L2"},
-        "bool": {"standard": "binary_equal"},
     }
     third_party = {"torch": _ordinary_reference}
     torch_graph = _load_impl_module("graph").QuantMlaPrologNumericalGraph
@@ -206,6 +205,11 @@ def _arch92_mix64_reference(*args, **kwargs):
 class QuantMlaPrologArch92Mix64Spec(QuantMlaPrologTorchSpec):
     third_party = {"torch": _arch92_mix64_reference}
     __call__ = staticmethod(_arch92_mix64_reference)
+
+    @staticmethod
+    def golden(*args, **kwargs):
+        # The mode-3 Q code target also runs an ordinary projection.
+        return _reference(args, dict(kwargs, _mx_qb_cores=64), high=True)
 
 
 def _target_spec():

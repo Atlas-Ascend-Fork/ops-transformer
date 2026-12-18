@@ -7,7 +7,7 @@
 # INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 # See LICENSE in the root of the software repository for the full text of the License.
 
-"""Collect the eight Quant MLA L2 slots in an unmodified ops-test-kit worker."""
+"""Collect the seven Quant MLA L2 slots in an unmodified ops-test-kit worker."""
 
 import logging
 from functools import wraps
@@ -82,7 +82,7 @@ def enable(spec):
         with ctx.backend.device_scope(ctx.dev_id):
             views = spec.eager_outputs(result, args, kwargs, before, named)
             host = ctx.backend.result_to_numpy(views)
-        if len(views) != 8 or len(host) != 8:
+        if len(views) != 7 or len(host) != 7:
             raise RuntimeError("Incomplete Quant MLA L2 Eager outputs")
         return views, host, hashes
 

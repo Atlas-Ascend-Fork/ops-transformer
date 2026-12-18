@@ -98,6 +98,11 @@ def _mx_grouped_dot(left, right, parts):
             dot = lhs[:, k : k + 32] @ rhs[:, k : k + 32].T
             acc = (acc + dot).float()
         partials.append(acc)
+    return _merge_partials(partials)
+
+
+def _merge_partials(partials):
+    parts = len(partials)
     if parts == 1:
         return partials[0]
     total = partials[0] + partials[1]
@@ -108,18 +113,157 @@ def _mx_grouped_dot(left, right, parts):
     return total
 
 
-def _mx_kv_parts(tokens, heads, shape):
-    # arch92 MIX64 MX_PREFILL_SHAPES: the 1024-row window splits WKVA in two.
-    # Larger full windows and split-M use a single K partition.
+def _mix64_front_parts(rows, dim, width, *, mx):
+    """K groups for a MIX64 WKVA window, before the reference chunks tokens.
+
+    Specialize arch92 _front_tiling to N512/N576, one-byte operands and
+    64 pairs. The remote Torch worker does not import the NPU DSL.
+    """
+    padded = (rows + 15) // 16 * 16
+    tile = next(m for m in (64, 32, 16) if padded % m == 0)
+    best = None
+    tiles = (tile, 128) if rows % 128 == 0 else (tile,)
+    for m in tiles:
+        blocks = (rows + m - 1) // m
+        valid = min(m, rows)
+        for ng in range(1, width // 64 + 1):
+            if width % (ng * 32):
+                continue
+            cols = next(c for c in (128, 96, 64, 32) if width % (ng * c) == 0)
+            for parts in range(1, min(64 // ng, 16384 // width) + 1):
+                if dim % (parts * (256 if mx else 64)):
+                    continue
+                k = dim // parts
+                size = k + k // 32 if mx else k
+                tasks = width // cols * parts
+                waves = (blocks * tasks + 63) // 64
+                resident = m * k <= 128 * 1024 and (
+                    parts == 1 or 64 % (ng * parts) == 0
+                )
+                reuse = cols * k <= (64 if mx else 128) * 1024 and 64 % tasks == 0
+                loads = min(waves, blocks) if resident else waves
+                load = size * (loads * valid + (1 if reuse else waves) * cols)
+                cost = max(load, waves * m * cols * k // 32) + waves * valid * cols * 4
+                cost += (parts - 1) * ((rows + 63) // 64) * width * 4
+                score = (cost, load, parts)
+                if best is None or score < best:
+                    best = score
+    return best[2] if best else 0
+
+
+def _mx_kv_parts(tokens, heads, shape, *, nz=True):
     if shape not in ((7168, 1536, 128, 64), (6144, 2048, 192, 64)):
         return 0
+    if not nz:
+        if not 0 < tokens <= 512:
+            return 0
+        prefill = tokens >= 256 and tokens % 128 == 0 and heads >= 64
+        rows = tokens if prefill else min(tokens, 128)
+        return _mix64_front_parts(rows, shape[0], 576, mx=True)
+    # NZ prefill uses two partitions for a 1024-row window, one for larger windows.
     if tokens < 1024 or tokens % 1024 or 32 < heads < 64:
         return 0
     return 2 if tokens == 1024 or heads <= 32 else 1
 
 
+def _hif8_kv_parts(tokens, heads, shape):
+    """WKVA K partitions for the arch92 MIX64 HiF8 NZ projection schedules."""
+    if shape not in ((7168, 1536, 128, 64), (6144, 2048, 192, 64)) or not tokens:
+        return 0
+    if tokens >= 1024 and heads <= 32:
+        return 2
+    if shape[0] == 6144:
+        return 3 if 32 < tokens <= 48 or tokens > 112 else 6
+    if 64 < tokens <= 80:
+        return 2
+    return 1 if 96 < tokens <= 112 else 7
+
+
+def _hif8_cache_parts(tokens, heads, dim, dn):
+    """MIX64 mode 0 uses compact windows except for the few-head prefill."""
+    if not tokens:
+        return 0
+    if tokens >= 1024 and heads <= 32:
+        rows = 1024
+    elif tokens >= 2048 and heads == 128 and dn == 192:
+        rows = 256
+    else:
+        rows = min(tokens, 128 if dn == 128 or (dn == 192 and tokens > 112) else 64)
+    return _mix64_front_parts(rows, dim, 512 if dn == 256 else 576, mx=False)
+
+
+def _hif8_qa_parts(tokens, heads, shape):
+    """MIX64 WQA K groups for the two HiF8 NZ profiles, before CPU chunking."""
+    # Bound this replay to short inputs. 1024 rows retain at most 8 MiB of QA.
+    if not 0 < tokens <= 1024:
+        return 0
+    if shape == (6144, 2048, 192, 64):
+        if tokens > 112:
+            return 1
+        return 4 if 12 < tokens <= 48 else 2
+    if shape != (7168, 1536, 128, 64):
+        return 0
+    # _split_n_window selects M1024 for few heads, otherwise at most M128.
+    if tokens == 1024 and heads <= 32:
+        return 1
+    if tokens > 112:
+        return 2
+    if 64 < tokens <= 80:
+        return 1
+    return 8 if 32 < tokens <= 48 or tokens > 80 else 4
+
+
+def _hif8_lanes(values):
+    # Keep the four consecutive K lanes separate. Zero has no alignment exponent.
+    lanes = values.unflatten(1, (-1, 4)).movedim(-1, 0).contiguous()
+    exponent = torch.frexp(lanes)[1]
+    powers = torch.ldexp((lanes != 0).float(), exponent - 1)
+    return lanes, powers
+
+
+def _hif8_kv_tile(lhs, rhs, parts):
+    """Approximate HiF8 product alignment on arch92, independent of DUT outputs."""
+    x, px = lhs
+    w, pw = rhs
+    # Each four-product group shares the largest sum of operand exponents.
+    # The floor is the smallest nonzero HiF8 product and protects zero groups.
+    step = (px[:, :, None] * pw[:, None]).amax(0).clamp_min_(2.0**-44)
+    step.mul_(2.0**-16)
+    products = x[:, :, None] * w[:, None]
+    groups = products.div_(step).trunc_().sum(0).mul_(step)
+    # Align eight groups with two guard bits beyond the FP32 fraction.
+    groups = groups.unflatten(-1, (parts, -1, 8))
+    unit = step.view_as(groups).amax(-1, keepdim=True).mul_(2.0**-9)
+    dots = groups.div_(unit).trunc_().sum(-1, dtype=torch.float64)
+    dots.mul_(unit.squeeze(-1))
+    # Preserve the aligned sum until rounding into each FP32 accumulator.
+    acc = x.new_zeros(dots.shape[:-1])
+    for dot in dots.unbind(-1):
+        acc.add_(dot)
+    return _merge_partials(acc.unbind(-1))
+
+
+def _hif8_kv_dot(left, right, parts):
+    # Bound the temporary products independently of the prefill length.
+    budget = 2**24 if left.is_cuda else 2**21
+    width = max(1, budget // left.shape[1] // len(right))
+    rhs = _hif8_lanes(right)
+    tiles = [_hif8_kv_tile(_hif8_lanes(rows), rhs, parts) for rows in left.split(width)]
+    return torch.cat(tiles)
+
+
 def _project(
-    x, w, sx, sw, weight_mode, high, table, *, preserve_overflow=False, kv_parts=0
+    x,
+    w,
+    sx,
+    sw,
+    weight_mode,
+    high,
+    table,
+    *,
+    preserve_overflow=False,
+    kv_parts=0,
+    ckv_only=False,
 ):
     ref = adapter._transport().reference()
     dtype = torch.float64 if high else torch.float32
@@ -141,7 +285,15 @@ def _project(
         weight = w[part]
         if weight_mode == 2:
             right = _hif8_input(weight, table).to(dtype)
-            values = (left @ right.T) * sw.flatten()[part].to(dtype)
+            if kv_parts and not high and (not ckv_only or part.stop <= 512):
+                dot = _hif8_kv_dot(left, right, kv_parts)
+            else:
+                dot = left @ right.T
+                if ckv_only and kv_parts and not high and start < 512:
+                    # Keep the original GEMM shape and rounding for KR.
+                    kv = right[: 512 - start]
+                    dot[:, : len(kv)] = _hif8_kv_dot(left, kv, kv_parts)
+            values = dot * sw.flatten()[part].to(dtype)
             out[:, part] = values * sx.to(dtype) if sx is not None else values
         elif high:
             out[:, part] = left @ _mx_real(weight, sw[part]).T
@@ -281,9 +433,11 @@ def _arch92_wkb(left, right, result):
 
 
 def _normalized_qa(
-    x, weights, scales, gamma, weight_mode, high, table, opts, arch92_codes
+    x, weights, scales, gamma, weight_mode, high, table, opts, arch92_codes, qa_parts=0
 ):
-    qa = _project(x, weights[0], scales[0], scales[1], weight_mode, high, table)
+    qa = _project(
+        x, weights[0], scales[0], scales[1], weight_mode, high, table, kv_parts=qa_parts
+    )
     # arch92 vector division flushes a subnormal numerator. Multiplication
     # by gamma follows the division and can itself produce a subnormal.
     return _normalize(
@@ -308,13 +462,16 @@ def _query(
     q_global=None,
     peak_only=False,
     arch92_codes=False,
+    normalized_qa=None,
 ):
     wqb, sqb = weights[1], scales[2]
     rope_mode, return_qr, qb_parts = opts[3:]
     ref = adapter._transport().reference()
-    cq = _normalized_qa(
-        x, weights, scales, gamma, weight_mode, high, table, opts, arch92_codes
-    )
+    cq = normalized_qa
+    if cq is None:
+        cq = _normalized_qa(
+            x, weights, scales, gamma, weight_mode, high, table, opts, arch92_codes
+        )
     empty = cq.new_empty(0)
     if high:
         qr = cq if return_qr else empty
@@ -469,6 +626,7 @@ def _query_blocks(
     opts,
     parts,
     arch92_codes,
+    qa_parts=0,
 ):
     """Keep HiF8 QR and Q scales global even when their peaks are in different blocks."""
 
@@ -477,7 +635,23 @@ def _query_blocks(
         return x[part], weights, (sx, *scales[1:])
 
     qr_global = q_global = None
-    if not high and weight_mode == 2 and len(parts) > 1:
+    normalized_qa = None
+    if qa_parts and not high:
+        # Share one WQA replay across the QR peak, Q peak and encoding passes.
+        normalized_qa = _normalized_qa(
+            x,
+            weights,
+            scales,
+            gamma,
+            weight_mode,
+            high,
+            table,
+            opts,
+            arch92_codes,
+            qa_parts,
+        )
+        qr_global = _global_scale(normalized_qa)
+    elif not high and weight_mode == 2 and len(parts) > 1:
         qr_global = gamma.new_zeros(1)
         for part in parts:
             cq = _normalized_qa(
@@ -501,6 +675,7 @@ def _query_blocks(
             q_global,
             peak_only,
             arch92_codes,
+            normalized_qa=None if normalized_qa is None else normalized_qa[part],
         )
 
     if not high and mode == 3 and len(parts) > 1:
@@ -529,6 +704,9 @@ def _assemble(
     opts,
     arch92,
     kv_parts=0,
+    qa_parts=0,
+    ckv_only=False,
+    flush_kv=False,
 ):
     t, heads, width = len(x), len(wkb), len(weights[2])
     chunk = max(1, _CHUNK_ELEMENTS // max(heads * width, x.shape[1], len(gamma)))
@@ -569,12 +747,32 @@ def _assemble(
             opts,
             parts,
             arch92_codes=arch92 and high and not promote and mode == 3,
+            qa_parts=qa_parts if not promote else 0,
         )
 
+    # Mode 3 compares packed Cache codes, with no real-domain Cache slot.
+    high_cache = high and mode != 3
+    hif8_qr = weight_mode == 2 and opts[4]
     for part, outputs in queries(high):
         if not high:
             outputs = numeric_query(*outputs, mode, weight_mode, table)
         for slot, value in enumerate(outputs):
+            if high and hif8_qr and slot == 2:
+                if mode == 3:
+                    continue  # Reuse QR from the Q requant pass below.
+                # Tiny FP32 activations or descales can round to zero before
+                # encoding. Keep the independent FP64 scale in slot 3 for L2.
+                value = _normalized_qa(
+                    x[part],
+                    weights,
+                    scales,
+                    gamma,
+                    weight_mode,
+                    False,
+                    table,
+                    opts,
+                    arch92,
+                )
             if value is not None:
                 save(
                     slot, part, value.codes if isinstance(value, HiF8Output) else value
@@ -586,11 +784,15 @@ def _assemble(
             sx,
             scales[3],
             weight_mode,
-            high,
+            high_cache,
             table,
             preserve_overflow=True,
             kv_parts=kv_parts,
+            ckv_only=ckv_only,
         )
+        if flush_kv:
+            # Only Div's FP32 numerator is flushed, before gamma. Leave KR intact.
+            kva[:, :512] = _flush_subnormal(kva[:, :512])
         rows = _cache_rows(
             kva,
             gamma_kv,
@@ -598,24 +800,33 @@ def _assemble(
             cos[part] if cos is not None else None,
             static_scale,
             mode,
-            high,
+            high_cache,
             opts,
         )
         slots = index[part]
-        if high:
+        if high_cache:
             views = tuple(mask_rows(v, slots) if v.ndim == 2 else v for v in rows)
         else:
-            views = numeric_cache(rows, slots, mode, width - 512, table, static_scale)
+            views = numeric_cache(rows, slots, mode, width - 512, static_scale)
         for slot, value in enumerate(views, start=4):
             save(slot, part, value)
 
     if mode == 3:
         if high:
-            # Requant compares encoded Q, independently of the FP64 L2 descale.
+            # Requant compares encoded Q and QR independently of their FP64 descales.
             for part, outputs in queries(False):
                 save(0, part, outputs[0])
-        result[0] = HiF8Output(result[0])
-    return (*result, torch.ones(1, device=device, dtype=torch.bool))
+                if hif8_qr:
+                    save(2, part, outputs[2])
+            result[6] = result[1].new_empty(0)
+        for slot in (0, 4, 5):
+            result[slot] = HiF8Output(result[slot])
+    if hif8_qr:
+        if high and mode == 0:
+            # Use the QR peak across all chunks, never a per-chunk descale.
+            result[2] = _hif8_codes(result[2], _global_scale(result[2]))
+        result[2] = HiF8Output(result[2])
+    return tuple(result)
 
 
 @torch.no_grad()
@@ -685,7 +896,6 @@ def _hif4_l2_reference_block(
         cache = cache.view(torch.uint8)
     rows = cache.reshape(-1, cache.shape[-1])[index.clamp_min(0)]
     static_scale = transport.to_torch(quant_scale_kv)
-    guard = index.new_ones((1,), dtype=torch.bool)
     if high:
         if mode == 2 and static_scale.item() == 0:
             rows = torch.zeros_like(rows)
@@ -706,13 +916,12 @@ def _hif4_l2_reference_block(
             mask_rows(kv, index),
             mask_rows(kr, index),
             descale_q.new_empty(0),
-            guard,
         )
     query = numeric_query(q, descale_q, qr, qr_scale, mode, 3, None)
     cache_outputs = numeric_cache(
-        rows.contiguous(), index, mode, q.shape[-1] - 512, None, static_scale
+        rows.contiguous(), index, mode, q.shape[-1] - 512, static_scale
     )
-    return (*query, *cache_outputs, guard)
+    return (*query, *cache_outputs)
 
 
 def _hif4_l2_reference(
@@ -790,8 +999,7 @@ def _hif4_l2_reference(
         if tokens <= chunk:
             return values
         block = [
-            value.codes if isinstance(value, HiF4Output) else value
-            for value in values[:-1]
+            value.codes if isinstance(value, HiF4Output) else value for value in values
         ]
         if assembled is None:
             assembled = [
@@ -800,13 +1008,12 @@ def _hif4_l2_reference(
                 else value.new_empty((tokens, *value.shape[1:]))
                 for value in block
             ]
-            guard = values[-1]
         for dest, value in zip(assembled, block):
             if value.shape != (0,):
                 dest[part].copy_(value)
     if assembled[2].numel():
         assembled[2] = HiF4Output(assembled[2])
-    return (*assembled, guard)
+    return tuple(assembled)
 
 
 def reference(
@@ -927,10 +1134,36 @@ def reference(
     if (
         not high
         and _mx_qb_cores == 64
-        and nz
+        and (nz or cache_mode == 0)
         and (weight_mode, mode, rope) == (1, 0, 1)
     ):
-        kv_parts = _mx_kv_parts(len(x), heads, (dim, rank, dn, dr))
+        kv_parts = _mx_kv_parts(len(x), heads, (dim, rank, dn, dr), nz=nz)
+    # The MIX64 spec supplies the core count for both ordinary Q paths.
+    qa_parts = 0
+    if (
+        _mx_qb_cores == 64
+        and nz
+        and weight_mode == 2
+        and mode in (0, 3)
+        and cache_mode == 0
+        and rope == 1
+    ):
+        shape = (dim, rank, dn, dr)
+        if not high or mode == 3:
+            kv_parts = _hif8_kv_parts(len(x), heads, shape)
+        if mode == 3 and not return_qr:
+            qa_parts = _hif8_qa_parts(len(x), heads, shape)
+    mix64_peer = not high and _mx_qb_cores == 64
+    # Extend only the BF16 CKV peer for NZ/PA_NZ and no-RoPE PA_BSND.
+    # Existing QA, KR and high-precision projections retain their own paths.
+    ckv_only = (
+        mix64_peer
+        and weight_mode == 2
+        and mode == 0
+        and ((nz and cache_mode == 1) or (not dr and cache_mode == 0))
+    )
+    if ckv_only:
+        kv_parts = _hif8_cache_parts(len(x), heads, dim, dn)
     opts = (*scalars, rope, return_qr, qb_parts)
     table = hif8_table().to(device) if weight_mode == 2 else None
     scales = (sx, *sw)
@@ -954,4 +1187,7 @@ def reference(
         opts,
         arch92,
         kv_parts,
+        qa_parts=qa_parts,
+        ckv_only=ckv_only,
+        flush_kv=_mx_qb_cores == 64 and mode == 3,
     )

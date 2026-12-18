@@ -66,7 +66,7 @@ def enable(spec):
             raise ValueError("MLA L2 requires inplace_input_indexes=(7,)")
 
         # TTK replaces args[7] with a fresh clone per round. Keep the source
-        # for the storage guard and leave timing and raw determinism hashes to TTK.
+        # for layout checks and leave timing and raw determinism hashes to TTK.
         args, kwargs = options["args"], options["kwargs"]
         before, named = tuple(args), dict(kwargs)
         result, host, hashes = original(ctx, **options)
@@ -83,7 +83,7 @@ def enable(spec):
             views = spec.eager_outputs(result, args, kwargs, before, named)
             if host is None:
                 host = ctx.backend.result_to_numpy(views)
-        if len(host) != len(views) or len(host) != (7 if mode else 4):
+        if len(host) != len(views) or len(host) != (6 if mode else 4):
             raise RuntimeError("Incomplete MLA L2 Eager outputs")
         return views, host, hashes
 

@@ -16,3 +16,9 @@ __spec__ = {"torch.ops.cann_ops_transformer.mla_prolog_v2": "RawCacheSpec"}
 
 class RawCacheSpec(MlaPrologV2RawSpec):
     """Keep ABI and performance runs separate from numerical L2."""
+
+    tolerance = {
+        **MlaPrologV2RawSpec.tolerance,
+        # Raw mixed caches also contain BF16 and FP32 bytes.
+        "float8_e4m3fn": {"standard": "binary_equal"},
+    }

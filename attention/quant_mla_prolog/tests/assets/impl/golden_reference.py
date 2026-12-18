@@ -17,7 +17,7 @@ from pathlib import Path
 _NAME = "quant_mla_prolog_pytest_9eeace4"
 if _NAME not in sys.modules:
     _spec = importlib.util.spec_from_file_location(
-        _NAME, Path(__file__).with_name("pytest_reference.py")
+        _NAME, Path(__file__).with_name("reference.py")
     )
     _module = importlib.util.module_from_spec(_spec)
     sys.modules[_NAME] = _module

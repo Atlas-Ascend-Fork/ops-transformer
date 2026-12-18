@@ -3,7 +3,7 @@
 The assets directory contains the TTK end-to-end test resources for this operator: test cases, API adapters, input preparation, CPU Golden references, precision comparison, and graph execution support.
 
 Use the E2E mode of [ops-test-kit](https://gitcode.com/cann/ops-test-kit) to test the public `mla_prolog_v2` operator in this repository. Supports unquantized weights, with `qkv_quant_mode` values 0, 1, 2, and 3.
-The operator returns `q`, `descale_q` and `qr` and updates `kv_cache` in place. TTK compares these three outputs and the full cache in mode 0, and seven plugin outputs in modes 1–3. See [Precision criteria](#precision-criteria).
+The operator returns `q`, `descale_q` and `qr` and updates `kv_cache` in place. TTK compares these three outputs and the full cache in mode 0. In modes 1–3 the six slots are `q`, `descale_q`, `qr`, written CKV, written KR and group descales, in that order. See [Precision criteria](#precision-criteria).
 
 Supported platforms are Ascend 950PR/950DTand Ascend 960DT. The build targets are `ascend950` and `ascend960dt`, respectively.
 
@@ -36,7 +36,7 @@ attention/mla_prolog_v4/tests/assets/
 │   ├── l2_views.py  # L2 comparison outputs
 │   ├── npu_preprocess.py  # Device preprocessing before timing and capture
 │   ├── numerics.py  # Numerical helpers
-│   ├── pytest_reference.py  # Independent numeric references and acceptance rules
+│   ├── reference.py  # Independent numeric references and acceptance rules
 │   ├── transport.py  # Data carriers and storage-layout transport
 │   └── xpu_reference.py  # XPU reference computation
 ├── README.md
@@ -152,7 +152,22 @@ Other useful options:
 
 To retest Ascend 960DT redline cases, pass `"$ASSETS/mla_prolog_v4_redline.csv"` to `-i`. Add `--ti=1,9` for the mode 2 cases `…000002` and `…000008_stride_nc_gap_64elem` or `--ti=6,11` for the two HiF8 Q cases. Use the original seed to reproduce the inputs.
 
-## Reuse saved inputs and Golden data
+## Dump XPU outputs
+
+Start the XPU service as described above. On the NPU host, run the following command to perform online L2 comparisons and save the XPU outputs. Add `--aclgraph` to also test graph execution.
+
+```bash
+python3 -m ttk e2e -i "$ASSETS/mla_prolog_v4.csv" \
+    --config "$TTK_CONFIG" --provider torch --plugin "$ASSETS" \
+    --devices 0 --run 1 --warmup false --seed 42 \
+    --dump xpu --dump-format bin -o mla_prolog_v4_xpu_result.csv
+```
+
+TTK saves each comparison slot as `dump/<case_directory>/xpu_torch_<slot>_<dtype>_shape_<dims>.bin`. For example, mode 2 saves dequantized FP32 Q as a file such as `xpu_torch_0_float32_shape_2x1x576.bin`. Keep the dtype and shape in each filename for replay.
+
+The default `dump` directory is under the TTK run directory. Set `NPU_DUMP_PATH` to override it. Use `--dump full` to save inputs, NPU outputs, Golden and XPU outputs together.
+
+## Reuse saved inputs, Golden and XPU outputs
 
 Generate and save data first, then load it with the same CSV to avoid regenerating inputs and recomputing the CPU Golden.
 `MANUAL_DATA` below must refer to a directory dedicated to the current case set.
@@ -160,17 +175,19 @@ Generate and save data first, then load it with the same CSV to avoid regenerati
 ```bash
 export MANUAL_DATA="$PWD/manual_data/mla_prolog_v4"
 
-# Prepare data without device execution
+# Collect remote XPU outputs and skip local NPU execution
 python3 -m ttk e2e -i "$ASSETS/mla_prolog_v4.csv" \
     --config "$TTK_CONFIG" --provider torch \
-    --plugin "$ASSETS" --no-prof --manual-data-dirs "$MANUAL_DATA" \
-    --dump in,golden,xpu --dump-format pt
+    --plugin "$ASSETS" --seed 42 --no-prof --manual-data-dirs "$MANUAL_DATA" \
+    --dump in,golden,xpu --dump-format bin
 
 # Load data and execute on the device
 python3 -m ttk e2e -i "$ASSETS/mla_prolog_v4.csv" \
     --plugin "$ASSETS" --manual-data-dirs "$MANUAL_DATA" --devices 0 \
     -o mla_prolog_v4_manual_result.csv
 ```
+
+With matching saved inputs and Golden data, replace `--dump in,golden,xpu` in the preparation command with `--dump xpu` to refresh only XPU outputs. Regenerate older seven-slot datasets and mode 3 datasets containing decoded floating-point CKV and KR. Use matching plugins on both hosts and save six-slot Golden and XPU data in a fresh directory. In mode 3, filenames for slots 0, 3 and 4 should contain `hifloat8`.
 
 Keep the default `--golden-mode Enable` when loading data. Do not combine this workflow with `--validate` or `--backend cpu`.
 Specify a single output directory for data preparation. When loading, the CSV shapes and data types are checked against the saved files.
@@ -183,12 +200,12 @@ Use a new data directory after changing the case input definitions or reference 
 
 | Output | Criterion |
 |---|---|
-| Q | Compare BF16 in modes 0 and 1. In mode 2, dequantize using the per-token, per-head descale. In mode 3, `requant` compares signed HiF8 codes from the NPU and Golden. At most 0.1% may differ by more than 1. |
+| Q | Compare BF16 in modes 0 and 1. In mode 2, convert E4M3FN to FP32, multiply by the per-token, per-head `descale_q` and apply `cross_check/L2`. In mode 3, TTK selects `requant` automatically for `hifloat8`. At most 0.1% of signed codes may differ from Golden by more than 1. |
 | descale_q | Compare as FP32 when nonempty. |
 | QR | Compare as BF16 when nonempty. |
-| kv_cache | Compare the full cache in mode 0. Modes 1–3 use four slots for written CKV, written KR, group descales (nonempty only in mode 1), and a storage guard. The guard checks untouched regions and page gaps byte for byte. TTK compares the guard using `binary_equal`. |
+| kv_cache | Compare the full cache in mode 0. Modes 1–3 compare written CKV, written KR and group descales (nonempty only in mode 1). Mode 2 uses `cross_check/L2` on decoded FP32 CKV and KR. Mode 3 keeps the HiFloat8 codes for CKV and KR (slots 3 and 4) and applies the same `requant` criterion as Q to each slot separately. |
 
 Shapes and data types must satisfy the output contract. Missing comparison context, comparison errors, and unverified results do not establish a precision pass.
-In modes 2 and 3, divide decoded cache values by `quant_scale_kv`. For a zero scale, compare the decoded values directly with zero. The test plugin checks finiteness before timing and graph capture, allowing zero and negative values. The host side of the operator checks only the tensor metadata.
+In mode 2, divide decoded cache values by `quant_scale_kv`. For a zero scale, compare the decoded values directly with zero. In mode 3, Golden computes CKV and KR at ordinary precision, multiplies by `quant_scale_kv` and encodes the results as HiFloat8 for code comparison. Rows with negative indices use the zero code. In both modes the test plugin checks finiteness before timing and graph capture, allowing zero and negative values. The host side of the operator checks only the tensor metadata.
 
-Check `standard`, `level` and `pass` for nonempty L2 slots in `*_compare_detail.csv`. Check `precision_metrics` in the main report for `requant` and `binary_equal` results.
+Check `standard`, `level` and `pass` for nonempty L2 slots in `*_compare_detail.csv`. Check `precision_metrics` in the main report for `requant` results. Use `--plugin "$ASSETS"` and omit the global `--compare` override to retain the per-slot criteria. The separate `tests/abi` plugin supports raw output regression and profiling.

@@ -93,8 +93,6 @@ class MlaPrologV4AclGraph(torch.nn.Module):
 
         self._mla_op = mla_prolog_v2
         if self.numerical_views and qkv_mode:
-            from .l2_views import hif8_table
-
             self.storage_size = kv_cache.untyped_storage().nbytes()
             self.offset = kv_cache.storage_offset()
             # TTK passes the same Cache to __init__ and forward. Expose the
@@ -125,8 +123,6 @@ class MlaPrologV4AclGraph(torch.nn.Module):
                     },
                 )
             self.register_buffer("cache_storage", storage, persistent=False)
-            table = hif8_table().to(wkb.device) if qkv_mode == 3 else None
-            self.register_buffer("hif8_table", table)
 
     def forward(
         self,
@@ -158,7 +154,6 @@ class MlaPrologV4AclGraph(torch.nn.Module):
                 storage_size=self.storage_size,
                 offset=self.offset,
                 cache_storage=storage,
-                table=self.hif8_table,
                 quant_scale_kv=quant_scale_kv,
                 rope_sin=rope_sin,
                 rope_cos=rope_cos,

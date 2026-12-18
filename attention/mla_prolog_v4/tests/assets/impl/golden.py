@@ -12,7 +12,7 @@
 
 """MLA v4 的独立 CPU Golden 适配。
 
-L2 使用 FP64 数学参考。HiF8 Q 的两方比较使用普通精度参考的量化字节。
+L2 使用 FP64 数学参考。HiF8 Q、CKV 和 KR 的两方比较使用普通精度参考的量化字节。
 两者均在 Cache 的独立副本或暂存区上计算。
 """
 
@@ -138,7 +138,7 @@ def _repair_dots(left, right, projected, rows, cols, parts):
         projected[idx] = torch.where(tiny[idx], repaired, projected[idx])
 
 
-def _qa_partitions(tokens, dim, rank, options):
+def _arch92_front():
     # Only scheduling metadata is shared with the installed package. No
     # numerical input, intermediate or output is obtained from the operator.
     import cannbotdsl
@@ -150,12 +150,22 @@ def _qa_partitions(tokens, dim, rank, options):
     )
     cores = min(int(info.cube_core_num), int(info.vector_core_num))
     if not info.available or cores <= 0:
-        raise RuntimeError("Cannot determine the arch92 MIX core count for HiF8 QA")
+        raise RuntimeError("Cannot determine the arch92 MIX core count for HiF8")
+    return kernel, cores
+
+
+def _qa_partitions(tokens, dim, rank, options, heads=0):
+    kernel, cores = _arch92_front()
     rows = min(tokens, kernel.PREFILL_ROWS)
     short = (
         options["weight_format"] == "ND"
         and options["return_qr"]
         and rows == kernel.PREFILL_ROWS
+    ) or (
+        options["weight_format"] == "NZ"
+        and cores == 64
+        and tokens <= 8
+        and heads >= cores
     )
     _, parts = kernel._select_front_kn(
         rank,
@@ -188,20 +198,53 @@ def _cube_ftz(left, right, parts=1):
     return result
 
 
+def _arch92_qa_norm(qa, gamma, epsilon):
+    # QaRmsNorm accumulates one FP32 scalar per 64-lane reduction. A
+    # whole-row mean can round QR to the other BF16 neighbour before WQB.
+    def mean_square(rows):
+        sums = rows.square().unflatten(-1, (-1, 64)).sum(-1, keepdim=True)
+        total = sums[:, 0]
+        for segment in sums.unbind(1)[1:]:
+            total = total + segment
+        return total * (1.0 / rows.shape[-1])
+
+    mean = mean_square(qa) + epsilon
+    root = mean.sqrt()
+    large = (mean > 2.0**126).flatten()
+    if large.any():
+        scaled = mean_square(qa[large] * 2.0**-72)
+        root[large] = (scaled + epsilon * 2.0**-144).sqrt() * 2.0**72
+    return _ftz(qa) / root * gamma.float()
+
+
 def _ordinary_query(ref, x, weights, gamma, sin, cos, options, arch92, tokens):
     from .numerics import rms_norm
 
     wqa, wqb, wkb = weights
     heads, dn = wkb.shape[:2]
-    qa = x.float() @ wqa.T
-    if arch92:
-        _replay_tiny(
-            x, wqa.T, qa, lambda: _qa_partitions(tokens, x.shape[1], len(wqa), options)
-        )
+    # In one arch92 window even one rounded QA channel can affect a
+    # significant fraction of the HiF8 codes. Bound full K16 replay to
+    # that window, using the original token count, never the chunk length.
+    single_window = arch92 and tokens <= 128
+    if single_window:
+        parts = _qa_partitions(tokens, x.shape[1], len(wqa), options, heads)
+        qa = _cube_ftz(x, wqa.T, parts)
+    else:
+        qa = x.float() @ wqa.T
+        if arch92:
+            _replay_tiny(
+                x,
+                wqa.T,
+                qa,
+                lambda: _qa_partitions(tokens, x.shape[1], len(wqa), options),
+            )
     qa = qa.bfloat16().float()
     # Div flushes subnormal inputs. The following multiplication by gamma
     # can produce a representable BF16 subnormal and must preserve it.
-    cq = rms_norm(_ftz(qa) if arch92 else qa, gamma, options["norm_eps"])
+    if single_window:
+        cq = _arch92_qa_norm(qa, gamma, options["norm_eps"])
+    else:
+        cq = rms_norm(_ftz(qa) if arch92 else qa, gamma, options["norm_eps"])
     cq = (cq * options["qr_scale"]).bfloat16().float()
     qb = cq @ wqb.T
     if arch92:
@@ -262,6 +305,35 @@ def _hif8_query(ref, x, wqa, wqb, wkb, gamma, sin, cos, options, *, arch92=False
     return codes
 
 
+def _hif8_cache(ref, x, wkva, gamma, scale, sin, cos, options, arch92, tokens):
+    """Encode ordinary KVA after the public BF16 projection and static scaling."""
+    from .numerics import rms_norm
+
+    kva = x.float() @ wkva.T
+    if arch92:
+        _replay_tiny(x, wkva.T, kva)
+    kva = kva.bfloat16().float()
+    latent = kva[:, :512]
+    ckv = rms_norm(_ftz(latent) if arch92 else latent, gamma, options["norm_eps"])
+    ckv = ckv * options["kvr_scale"]
+    rotary = kva[:, 512:]
+    if arch92:
+        # Adding opposite infinities from separate K partitions produces NaN.
+        # Replay only affected KR rows, using the original KVA tile shape.
+        overflow = ~torch.isfinite(rotary).all(dim=1)
+        if overflow.any():
+            kernel, cores = _arch92_front()
+            _, parts = kernel._select_front_kn(
+                len(wkva), x.shape[1], min(tokens, kernel.PREFILL_ROWS), 2, False, cores
+            )
+            replay = _cube_ftz(x[overflow], wkva[512:].T, parts)
+            rotary[overflow] = replay.bfloat16().float()
+    else:
+        rotary = ref._kr_projection(x, wkva[512:], rotary)
+    kr = ref._rope(rotary, sin, cos, options["rope_mode"])
+    return ref._cache_payload(ckv, kr, 3, scale)
+
+
 def _store_reference(target, section, values, protect_bf16):
     # TTK subtracts before accumulating errors in FP64. A finite reference can
     # overflow on conversion to FP32 or when subtracting an opposite-sign BF16.
@@ -303,7 +375,10 @@ def _math_outputs(
     dtype = torch.float64 if numeric_views else torch.float32
     q = None if mode == 3 else torch.empty((tokens, heads, width), dtype=dtype)
     qr = torch.empty((tokens, rank) if options["return_qr"] else (0,), dtype=dtype)
-    rows = torch.empty((tokens, width), dtype=dtype)
+    hif8_cache = numeric_views and mode == 3
+    rows = torch.empty((tokens, width), dtype=torch.uint8 if hif8_cache else dtype)
+    if hif8_cache:
+        wkva_fp32 = wkva.float()
     groups = torch.empty(
         (tokens, 4) if numeric_views and mode == 1 else (0,), dtype=dtype
     )
@@ -311,7 +386,7 @@ def _math_outputs(
         (tokens, heads, 1) if mode == 2 else (1,) if mode == 3 and tokens else (0,)
     )
     descale = torch.zeros(scale_shape, dtype=dtype)
-    zero_static_scale = numeric_views and mode in (2, 3) and scale.item() == 0
+    zero_static_scale = numeric_views and mode == 2 and scale.item() == 0
     # Limit each FP64 token-dependent intermediate to 64 MiB, including wide Q.
     widest = max(x.shape[1], rank, wqb.shape[0], heads * width)
     chunk = max(1, _MATH_CHUNK_BYTES // (8 * widest))
@@ -322,6 +397,8 @@ def _math_outputs(
             (max(1, (count + 15) // 16), 16, 1, width), dtype=torch.float64
         )
         section = slice(start, stop)
+        sin_part = sin[section] if sin is not None else None
+        cos_part = cos[section] if cos is not None else None
         high_q, high_descale, high_qr = ref.mla_prolog_v4(
             x[section],
             wqa,
@@ -333,8 +410,8 @@ def _math_outputs(
             scratch,
             torch.arange(count),
             scale,
-            sin[section] if sin is not None else None,
-            cos[section] if cos is not None else None,
+            sin_part,
+            cos_part,
             cache_mode=ref.CacheMode.PA_BSND,
             action_type="bm_output_gold",
             **options,
@@ -347,6 +424,22 @@ def _math_outputs(
             descale[section] = high_descale
         elif mode == 3 and count:
             descale = torch.maximum(descale, high_descale.to(descale.dtype))
+        if hif8_cache:
+            # Keep FP64 descale_q and QR above. Only the two cache slots use codes.
+            if count:
+                rows[section] = _hif8_cache(
+                    ref,
+                    x[section],
+                    wkva_fp32,
+                    gamma_kv,
+                    scale,
+                    sin_part,
+                    cos_part,
+                    options,
+                    arch92,
+                    tokens,
+                )
+            continue
         payload = scratch.reshape(-1, width)[:count]
         if mode in (0, 1):
             # These modes store KR with a saturating BF16 cast. Apply its range
@@ -482,37 +575,36 @@ def mla_prolog_v4_golden(
         arch92=arch92,
     )
     if numeric_views:
-        from .l2_views import HiF8Output, mask_rows
+        from .l2_views import comparison_outputs, mask_rows
 
         if qkv_mode == 1:
             groups = mask_rows(groups, cache_index)
         elif qkv_mode == 3:
             code_options = dict(options, weight_format=weight_format)
-            q_ref = HiF8Output(
-                _hif8_query(
-                    reference,
-                    x,
-                    wqa,
-                    wqb,
-                    wkb,
-                    norm_weight_qa,
-                    rope_sin,
-                    rope_cos,
-                    code_options,
-                    arch92=arch92,
-                )
+            q_ref = _hif8_query(
+                reference,
+                x,
+                wqa,
+                wqb,
+                wkb,
+                norm_weight_qa,
+                rope_sin,
+                rope_cos,
+                code_options,
+                arch92=arch92,
             )
         elif qkv_mode != 2:
             raise ValueError("quantized numerical views require mode 1, 2 or 3")
-        return [
+        outputs = comparison_outputs(
+            qkv_mode,
             q_ref,
             descale_q_ref,
             qr_ref,
             mask_rows(rows[:, :512], cache_index),
             mask_rows(rows[:, 512:], cache_index),
             groups,
-            torch.ones(1, dtype=torch.bool),
-        ]
+        )
+        return list(outputs)
 
     if qkv_mode == 0:
         # Keep the original BF16 layout (16 elements per NZ lane).

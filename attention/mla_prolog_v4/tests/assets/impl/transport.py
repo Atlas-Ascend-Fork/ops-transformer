@@ -10,7 +10,7 @@
 
 """适配 HiF8 实数 CSV、CPU 编码和 uint8 接口载体。
 
-数值定义保留在 pytest_reference 中，此模块只连接 TTK 的传输表示。
+数值定义保留在 reference 中，此模块只连接 TTK 的传输表示。
 """
 
 import importlib.util
@@ -29,7 +29,7 @@ def reference():
     name = "mla_prolog_v4_pytest_9eeace4"
     if name not in sys.modules:
         spec = importlib.util.spec_from_file_location(
-            name, Path(__file__).with_name("pytest_reference.py")
+            name, Path(__file__).with_name("reference.py")
         )
         module = importlib.util.module_from_spec(spec)
         sys.modules[name] = module

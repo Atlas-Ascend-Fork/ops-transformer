@@ -3,7 +3,7 @@
 The assets directory contains the TTK end-to-end test resources for this operator: test cases, API adapters, input preparation, CPU Golden references, precision comparison, and graph execution support.
 
 Use the E2E mode of [ops-test-kit](https://gitcode.com/cann/ops-test-kit) to test the public `quant_mla_prolog` operator in this repository.
-TTK calls `torch.ops.cann_ops_transformer.quant_mla_prolog`. The operator updates `kv_cache` in place. The eight L2 comparison slots are `q`, `descale_q`, `qr`, `descale_qr`, written KV, written KR, KV group descales and the storage guard, in that order.
+TTK calls `torch.ops.cann_ops_transformer.quant_mla_prolog`. The operator returns four tensors and updates `kv_cache` in place. The L2 plugin exposes seven slots (0–6) in order, `q`, `descale_q`, `qr`, `descale_qr`, written CKV, written KR and per-group KV descales. Slot 6 is populated only for `qkv_quant_mode=1`. Empty slots keep their indices.
 
 | Weight quantization | `w_qr_quant_mode` | Supported `qkv_quant_mode` values |
 | --- | --- | --- |
@@ -39,9 +39,9 @@ attention/quant_mla_prolog/tests/assets/
 │   ├── graph.py  # ACLGraph execution entry
 │   ├── inputs.py  # Input preparation after generation
 │   ├── npu_preprocess.py  # Device preprocessing before timing and capture
-│   ├── pytest_reference.py  # Independent numeric references and acceptance rules
+│   ├── reference.py  # Independent numeric references and acceptance rules
 │   ├── quant_l2_reference.py  # Mathematical Golden and torch peer for L2
-│   ├── quant_l2_views.py  # Device numerical views, HiF8 codes and storage guard
+│   ├── quant_l2_views.py  # Device numerical views and HiF8 codes
 │   └── transport.py  # Data carriers and storage-layout transport
 ├── README.md
 └── README_en.md
@@ -158,29 +158,30 @@ Other useful options:
 - `--seed 42`: fix the random input seed.
 - `--dump-on-fail`: save inputs, outputs, and Golden data on failure.
 
-## Reuse saved inputs and Golden data
+## Save and replay XPU results, inputs and Golden data
 
-Generate and save data first, then load it with the same CSV to avoid regenerating inputs and recomputing the CPU Golden.
-`MANUAL_DATA` below must refer to a directory dedicated to the current case set.
+To save just the XPU results during a normal device run, add `--dump xpu --dump-format bin` to the eager or ACLGraph command with a configured Torch XPU service. TTK writes a subdirectory per case under `dump` or `$NPU_DUMP_PATH`.
+
+For offline replay, set `TTK_CONFIG` to the config file with the Torch XPU endpoint. Use a fresh directory for each case set, target and seed. Regenerate older eight-slot or decoded HiF8 data. Dumping inputs again rebuilds the matching case directories.
 
 ```bash
-export MANUAL_DATA="$PWD/manual_data/quant_mla_prolog"
+export MANUAL_DATA="$PWD/manual_data/quant_mla_prolog_7slots_seed42_bin"
 
-# Prepare data without device execution
+# Save inputs, CPU Golden and remote Torch XPU results without running the DUT
 python3 -m ttk e2e -i "$ASSETS/quant_mla_prolog.csv" \
-    --plugin "$ASSETS" --no-prof --manual-data-dirs "$MANUAL_DATA" \
-    --dump in,golden,xpu --dump-format pt
+    --plugin "$ASSETS" --seed 42 --config "$TTK_CONFIG" --provider torch \
+    --no-prof --dump in,golden,xpu --dump-format bin \
+    --manual-data-dirs "$MANUAL_DATA" -o quant_mla_prolog_dump_result.csv
 
-# Load data and execute on the device
+# Replay the same files in eager and ACLGraph
 python3 -m ttk e2e -i "$ASSETS/quant_mla_prolog.csv" \
     --plugin "$ASSETS" --manual-data-dirs "$MANUAL_DATA" --devices 0 \
-    -o quant_mla_prolog_manual_result.csv
+    --aclgraph --run 1 --warmup false -o quant_mla_prolog_manual_result.csv
 ```
 
-Keep the default `--golden-mode Enable` when loading data. Do not combine this workflow with `--validate` or `--cpu`.
-Specify a single output directory for data preparation. When loading, the CSV shapes and data types are checked against the saved files.
-Loading saved data does not run the input customization hook; random seeds and generation parameters do not change the saved inputs.
-Use a new data directory after changing the case input definitions or reference computation.
+Check each case directory for seven Golden files and seven `xpu_torch_<slot>_<dtype>_shape_<dims>.bin` files. Keep the names and zero-byte files for empty slots. To save PT files instead, use `--dump-format pt`.
+
+Replay with the same CSV, plugin and default `--golden-mode Enable`. Omit `--no-prof` and `--dump`. Stored inputs bypass input customization and seed changes. Remove `--aclgraph` for eager only or add `--eager=false` for graph only. A `PASS` for `manual_xpu_binaries` in `xpu_metrics` confirms file loading. Check precision separately for each execution mode.
 
 ## Precision criteria
 
@@ -189,13 +190,13 @@ For HiF4 with `return_qr=True`, the L2 plugin checks the following two slots. Sl
 - Slot 2 (`qr`) unpacks each byte into two signed HiF4 results, low nibble first. The plugin maps the results to comparison codes and applies TTK's HiFloat8 `requant` criterion without requantizing QR to HiFloat8.
 - Slot 3 (`descale_qr`) compares dequantized QR values. The NPU and XPU paths each decode their own QR and scale bit patterns in FP32 and cast the result to BF16. The plugin compares both results with the high-precision FP32 CPU reference using three-way `cross_check/L2`. It does not score the scale bit patterns in the FP32 carrier separately.
 
-The plugin uses `requant` for HiF8 Q (`qkv_quant_mode=3`), `binary_equal` for the storage guard and `cross_check/L2` for other nonempty numerical outputs.
+HiF8 QR (slot 2 when enabled) and mode 3 Q, CKV and KR (slots 0, 4 and 5) retain their HiFloat8 codes. TTK selects `requant` by dtype. The FP32 descales and mode 0 BF16 outputs use `cross_check/L2`. MXFP8 keeps its existing L2 numerical views, including E8M0 scales decoded to FP32.
 
-In the high-precision CPU Golden path, MXFP8 and HiF8 use FP64 for projections and normalization. HiF4 uses FP32 for the QA and QB projections and for normalization. Its KVA projection accumulates in FP64 and converts the result back to FP32.
+The CPU Golden uses FP64 projections and normalization for MXFP8 and HiF8 L2 references. HiF8 code targets use the ordinary quantized path. HiF4 uses FP32 for the QA and QB projections and for normalization. Its KVA projection accumulates in FP64 and converts the result back to FP32.
 
 ## MXFP8 and HiF8 raw output criteria (`--plugin "$ASSETS/../abi"`)
 
-`impl/compare.py` calls `compare_for_acceptance` in `impl/pytest_reference.py` to organize two-way comparison, three-way comparison, and acceptance decisions.
+`impl/compare.py` calls `compare_for_acceptance` in `impl/reference.py` to organize two-way comparison, three-way comparison, and acceptance decisions.
 The `descale_qr` criteria use E8M0 raw codes or FP32 scales according to the weight quantization mode.
 
 The numeric decision log records each item, whether it passed, whether it contributes to the final decision, and the acceptance route.

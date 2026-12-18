@@ -3128,14 +3128,25 @@ def _rms_root(total, scaled, inverse, epsilon, one):
     return vselect(vmuls(root, RMS_UP, mask=one), root, cond_mask=large)
 
 
+@jit
+def _sum_residual(left, right, total):
+    mask = full_mask()
+    delta = vsub(total, left, mask=mask)
+    low = vsub(left, vsub(total, delta, mask=mask), mask=mask)
+    return vadd(low, vsub(right, delta, mask=mask), mask=mask)
+
+
 class SplitKRowReader:
-    def __init__(self, capacity, parts):
+    def __init__(self, capacity, parts, wide=False):
         self.parts = parts
+        self.wide = wide
+        # Use the same 128 KiB for one wide QA stripe or two ordinary rows.
+        depth = 1 if wide else 2
         self.input = RingBuffer(
             MemLoc.UB,
             dtypes.float32,
-            make_layout((1, FRONT_PARTIAL_BYTES // ITEM_F32)),
-            depth=2,
+            make_layout((1, FRONT_INPUT_BYTES // (depth * ITEM_F32))),
+            depth=depth,
         )
         self.output = RingBuffer(
             MemLoc.UB, dtypes.float32, make_layout((1, capacity)), depth=2
@@ -3143,27 +3154,47 @@ class SplitKRowReader:
 
     @jit
     def reduce_segment(self, src, columns, offset):
-        value = vadd(vload(src, offset), vload(src, columns + offset), mask=full_mask())
-        for pair in cannbotdsl.range(1, self.parts // 2):
-            second = vadd(
-                vload(src, 2 * pair * columns + offset),
-                vload(src, (2 * pair + 1) * columns + offset),
-                mask=full_mask(),
+        if const_expr(self.wide):
+            # TwoSum keeps the low bits that become significant when the
+            # large K panels nearly cancel. Round only the corrected QA.
+            mask = full_mask()
+            total = vload(src, offset)
+            error = vdups(0.0, dtypes.float32, mask=mask)
+            for part in cannbotdsl.range(1, self.parts):
+                term = vload(src, part * columns + offset)
+                updated = vadd(total, term, mask=mask)
+                error = vadd(error, _sum_residual(total, term, updated), mask=mask)
+                total = updated
+            # Inf - Inf in the correction must preserve the original sum.
+            value = vselect(
+                vadd(total, error, mask=mask),
+                total,
+                cond_mask=veq(error, error, mask=mask),
             )
-            value = vadd(value, second, mask=full_mask())
-        if self.parts % 2 != 0:
+        else:
             value = vadd(
-                value, vload(src, (self.parts - 1) * columns + offset), mask=full_mask()
+                vload(src, offset), vload(src, columns + offset), mask=full_mask()
             )
+            for pair in cannbotdsl.range(1, self.parts // 2):
+                second = vadd(
+                    vload(src, 2 * pair * columns + offset),
+                    vload(src, (2 * pair + 1) * columns + offset),
+                    mask=full_mask(),
+                )
+                value = vadd(value, second, mask=full_mask())
+            if self.parts % 2 != 0:
+                value = vadd(
+                    value,
+                    vload(src, (self.parts - 1) * columns + offset),
+                    mask=full_mask(),
+                )
         value = vcast(
             value, dtypes.bfloat16, mask=full_mask(), rounding=RoundingMode.RN
         )
         return vcast(value, dtypes.float32, mask=full_mask())
 
     @jit
-    def read(
-        self, source, columns, token, rms_scalar=None, inv_columns=0.0, norm_eps=0.0
-    ):
+    def _load_parts(self, source, columns, token, start):
         rows = source.shape[0] // self.parts
         # One strided GM -> UB transfer gathers this token from every K group.
         packed = make_layout((self.parts, columns))
@@ -3175,10 +3206,31 @@ class SplitKRowReader:
                     (self.parts, columns),
                     stride=(rows * source.stride[0], source.stride[1]),
                 ),
-                offset=token * source.stride[0] * ITEM_F32,
+                offset=(token * source.stride[0] + start) * ITEM_F32,
             ),
         )
-        src = self.input.next_read()
+        return self.input.next_read()
+
+    @jit
+    def read_wide(self, source, columns, token):
+        # At most 64 K groups. Keep one N stripe per UB slot and assemble
+        # the BF16-rounded row before the ordinary, ordered RMS reduction.
+        stripe = KV_LORA
+        dst = self.output.next_write()
+        for start in cannbotdsl.range(0, columns, stripe):
+            src = self._load_parts(source, stripe, token, start)
+            with vf(mode="simd"):
+                for offset in cannbotdsl.range(0, stripe, VECTOR_SEG):
+                    value = self.reduce_segment(src, stripe, offset)
+                    vstore(dst, start + offset, value, full_mask())
+                vmem_bar(mode="vst_vld")
+        return self.output.next_read()
+
+    @jit
+    def read(
+        self, source, columns, token, rms_scalar=None, inv_columns=0.0, norm_eps=0.0
+    ):
+        src = self._load_parts(source, columns, token, 0)
         dst = self.output.next_write()
         if const_expr(rms_scalar is not None):
             with vf(mode="simd"):
@@ -3207,9 +3259,12 @@ class SplitKRowReader:
 
 
 class QaRmsNorm:
-    def __init__(self, split=False, parts=1):
+    def __init__(self, split=False, parts=1, wide=False):
+        self.wide = wide
         self.row = (
-            SplitKRowReader(Q_LORA_MAX, parts) if split else Bf16RowReader(Q_LORA_MAX)
+            SplitKRowReader(Q_LORA_MAX, parts, wide)
+            if split
+            else Bf16RowReader(Q_LORA_MAX)
         )
         self.gamma = RingBuffer(
             MemLoc.UB, dtypes.float32, make_layout((1, Q_LORA_MAX)), depth=1
@@ -3259,7 +3314,10 @@ class QaRmsNorm:
                     ws_raw, q_lora, token, self.scalar, inv_q_lora, norm_eps
                 )
             else:
-                row_read = self.row.read(ws_raw, q_lora, token)
+                if const_expr(self.wide):
+                    row_read = self.row.read_wide(ws_raw, q_lora, token)
+                else:
+                    row_read = self.row.read(ws_raw, q_lora, token)
                 with vf(mode="simd"):
                     one = update_mask(1, elem_bits=32)[0]
                     total = vdups(0.0, dtypes.float32, mask=one)
@@ -3408,6 +3466,8 @@ def cast_hif8(value):
 
 
 FP32_INF_BITS = 0x7F800000
+KR_SMALL = 2.0**-10
+KR_EXTREME_BITS = 0x7E800000  # 2**126
 
 
 class KvChain:
@@ -3456,7 +3516,9 @@ class KvChain:
             vmem_bar(mode="vst_vld")
 
     @jit
-    def _recover_kr(self, x, kr_source, token, nz, row, sin, cos, rope_mode):
+    def _recover_kr(
+        self, x, kr_source, token, nz, row, sin, cos, rope_mode, refine=False
+    ):
         # ND stores one output per row, NZ packs 16 outputs per input in each plane.
         pack = 16 if const_expr(nz) else 1
         tile = (VECTOR_SEG // pack, VECTOR_SEG * pack)
@@ -3475,7 +3537,12 @@ class KvChain:
         acc = Buffer(MemLoc.UB, dtypes.float32, make_layout((1, VECTOR_SEG)))
         saved = Buffer(MemLoc.UB, dtypes.float32, make_layout((1, VECTOR_SEG)))
         with vf(mode="simd"):
-            vstore(saved, 0, vload(self.rope.out, 0), full_mask())
+            if const_expr(refine):
+                vstore(
+                    saved, 0, vdups(0.0, dtypes.float32, mask=full_mask()), full_mask()
+                )
+            else:
+                vstore(saved, 0, vload(self.rope.out, 0), full_mask())
             vstore(acc, 0, vdups(0.0, dtypes.float32, mask=full_mask()), full_mask())
             vmem_bar(mode="vst_vld")
         for panel in cannbotdsl.range(0, x.shape[1] // VECTOR_SEG):
@@ -3488,21 +3555,66 @@ class KvChain:
                 idx = vadd(
                     lane, vmuls(plane, (VECTOR_SEG - 1) * pack, mask=mask), mask=mask
                 )
-                part = vdups(0.0, dtypes.float32, mask=mask)
+                if const_expr(refine):
+                    part = vload(acc, 0)
+                    error = vload(saved, 0)
+                else:
+                    part = vdups(0.0, dtypes.float32, mask=mask)
+                    error = part
                 for k in cannbotdsl.range(0, VECTOR_SEG):
                     a = vcast(vload_broadcast(inputs, k), dtypes.float32, mask=mask)
                     b = vcast(
                         vgather(weights, idx, mask=mask), dtypes.float32, mask=mask
                     )
-                    product = vmul(
-                        vmuls(a, RMS_DOWN, mask=mask),
-                        vmuls(b, RMS_DOWN, mask=mask),
-                        mask=mask,
-                    )
-                    part = vadd(part, product, mask=mask)
+                    if const_expr(refine):
+                        product = vmul(a, b, mask=mask)
+                        updated = vadd(part, product, mask=mask)
+                        error = vadd(
+                            error, _sum_residual(part, product, updated), mask=mask
+                        )
+                        part = updated
+                    else:
+                        product = vmul(
+                            vmuls(a, RMS_DOWN, mask=mask),
+                            vmuls(b, RMS_DOWN, mask=mask),
+                            mask=mask,
+                        )
+                        part = vadd(part, product, mask=mask)
                     idx = vadds(idx, pack, mask=mask)
-                vstore(acc, 0, vadd(vload(acc, 0), part, mask=mask), mask)
+                if const_expr(refine):
+                    vstore(acc, 0, part, mask)
+                    vstore(saved, 0, error, mask)
+                else:
+                    vstore(acc, 0, vadd(vload(acc, 0), part, mask=mask), mask)
                 vmem_bar(mode="vst_vld")
+        if const_expr(refine):
+            with vf(mode="simd"):
+                mask = full_mask()
+                original = vload(row, KV_LORA)
+                corrected = vadd(vload(acc, 0), vload(saved, 0), mask=mask)
+                rounded = vcast(
+                    corrected, dtypes.bfloat16, mask=mask, rounding=RoundingMode.RN
+                )
+                value = vcast(rounded, dtypes.float32, mask=mask)
+                valid = vlt(
+                    vreinterpret(vabs(value, mask=mask), dtypes.int32),
+                    vdups(FP32_INF_BITS, dtypes.int32, mask=mask),
+                    mask=mask,
+                )
+                value = vselect(value, original, cond_mask=valid)
+                small = vlt(
+                    vabs(original, mask=mask),
+                    vdups(KR_SMALL, dtypes.float32, mask=mask),
+                    mask=mask,
+                )
+                vstore(acc, 0, vselect(value, original, cond_mask=small), mask)
+                vmem_bar(mode="vst_vld")
+            self.rope.rotate(acc, 0, sin, cos, rope_mode)
+        else:
+            self._restore_kr(row, acc, saved, sin, cos, rope_mode)
+
+    @jit
+    def _restore_kr(self, row, acc, saved, sin, cos, rope_mode):
         # Restore the exponent only after rotation. Keep the original result of every finite pair.
         self.rope.rotate(acc, 0, sin, cos, rope_mode)
         step, gap = 1, HALF
@@ -3902,6 +4014,30 @@ class KvChain:
             cos_read = self.rope.load_table(rope_cos, token)
             self.rope.rotate(row_read, KV_LORA, sin_read, cos_read, rope_mode)
             if const_expr(kr_peak is not None):
+                # Guard the replay on device. NZ mode 0 keeps the original
+                # fast path. Avoid a host scalar read during graph capture.
+                if const_expr(not nz or is_fp8_group_quant):
+                    with vf(mode="simd"):
+                        mask = full_mask()
+                        trig = vmax(
+                            vabs(vload(sin_read, 0), mask=mask),
+                            vabs(vload(cos_read, 0), mask=mask),
+                            mask=mask,
+                        )
+                        small = vlt(
+                            vabs(vload(row_read, KV_LORA), mask=mask),
+                            vdups(KR_SMALL, dtypes.float32, mask=mask),
+                            mask=mask,
+                        )
+                        peak = vreduce_max(vreinterpret(trig, dtypes.int32), mask=mask)
+                        vstore_first(kr_peak, 1, peak)
+                        hit = vselect(
+                            vdups(1, dtypes.int32, mask=mask),
+                            vdups(0, dtypes.int32, mask=mask),
+                            cond_mask=small,
+                        )
+                        vstore_first(kr_peak, 2, vreduce_max(hit, mask=mask))
+                        vmem_bar(mode="vst_vld")
                 if is_aiv():
                     if kr_peak[0, 0] >= FP32_INF_BITS:
                         self._recover_kr(
@@ -3914,6 +4050,23 @@ class KvChain:
                             cos_read,
                             rope_mode,
                         )
+                    elif const_expr(not nz or is_fp8_group_quant):
+                        if (
+                            kr_peak[0, 1] >= KR_EXTREME_BITS
+                            and kr_peak[0, 1] < FP32_INF_BITS
+                            and kr_peak[0, 2] != 0
+                        ):
+                            self._recover_kr(
+                                x,
+                                kr_source,
+                                token,
+                                nz,
+                                row_read,
+                                sin_read,
+                                cos_read,
+                                rope_mode,
+                                True,
+                            )
             if is_hif8_quant:
                 payload_write = self.payload_m3.next_write()
                 self._scale_pack_payload(
@@ -4831,6 +4984,8 @@ _HIF8_WIDTH_ARG = next(
 
 def _surface_signature(mode, *, host_surface=False):
     fields = (_HOST_FIELDS if host_surface else _KERNEL_FIELDS)[mode]
+    if host_surface:
+        fields = (_ArgumentField("kernel_config", cannbotdsl.Constexpr[tuple]), *fields)
 
     def decorate(function):
         parameters = [
@@ -4845,6 +5000,10 @@ def _surface_signature(mode, *, host_surface=False):
             for field in fields
         )
         function.__signature__ = inspect.Signature(parameters)
+        if host_surface:
+            function.__annotations__ = {
+                field.name: field.annotation for field in fields
+            }
         return function
 
     return decorate
@@ -5176,7 +5335,30 @@ def _project_front(bm, width, work, grid, options, qa, compact, bf16, both_unspl
 @jit
 def _normalize_qa(bm, raw, qb_input, inputs, options, grid, split, pad_tail):
     parts = raw.shape[0] // grid.rows if const_expr(split) else 1
-    if const_expr(options.nz and split and 8 < bm <= 64 and grid.q_lora == 1536):
+    if const_expr(
+        split
+        and bm == PREFILL_ROWS
+        and (
+            options.fp8
+            or (
+                options.nz
+                and not options.hif8
+                and (
+                    grid.q_lora == Q_LORA_MAX
+                    or inputs.kv_cache.dtype == dtypes.float8_e4m3fn
+                )
+            )
+        )
+    ):
+        if parts * grid.q_lora * ITEM_F32 > FRONT_PARTIAL_BYTES:
+            _normalize_qa_rows(
+                bm, raw, qb_input, inputs, options, grid, split, parts, pad_tail, True
+            )
+        else:
+            _normalize_qa_rows(
+                bm, raw, qb_input, inputs, options, grid, split, parts, pad_tail
+            )
+    elif const_expr(options.nz and split and 8 < bm <= 64 and grid.q_lora == 1536):
         if raw.shape[0] == 4 * bm:
             onchip_rewind(reset_sync_id=True)
             if grid.block < grid.tokens:
@@ -5207,10 +5389,10 @@ def _normalize_qa(bm, raw, qb_input, inputs, options, grid, split, pad_tail):
 
 @jit
 def _normalize_qa_rows(
-    bm, raw, qb_input, inputs, options, grid, split, parts, pad_tail
+    bm, raw, qb_input, inputs, options, grid, split, parts, pad_tail, wide=False
 ):
     _rewind_branch_buffers(grid.windowed, cube=False)
-    qa_norm = QaRmsNorm(split, parts)
+    qa_norm = QaRmsNorm(split, parts, wide)
     if grid.block < grid.tokens:
         qa_norm.process_rows_bf16(
             raw,
@@ -5978,10 +6160,7 @@ def _run_window(bm, inputs, ws, options, windowed=False, m80=False):
     else:
         _process_kv(ws.kva_raw, inputs, options, grid, False, rope_active)
 
-    if const_expr(
-        (options.fp8 and _static_fp8_head(options.nz, bm))
-        or (options.hif8 and windowed)
-    ):
+    if const_expr(options.fp8 or (options.hif8 and windowed)):
         # Trace only the selected projection. The fused and staged FP8
         # paths use different workspaces and different grid barriers.
         if const_expr(options.fused_nope != 0):
@@ -6225,15 +6404,10 @@ class MlaPrologKernel:
     @_surface_signature(2)
     def run_fp8(self, *args):
         # Mode 2 inserts quant_scale_kv at 9, descale_q at 13 and the FP32 Q workspace at 21.
-        # Preserve the host ABI. Static profiles use the width carried by the compile key.
-        width = (
-            self.fused_nope
-            if const_expr(self.fused_nope >= 0)
-            else args[_FP8_WIDTH_ARG]
-        )
+        # Keep the runtime width slot in the ABI and specialize on the compile key.
         options = _WindowOptions(
             *args[22:_FP8_WIDTH_ARG],
-            width,
+            self.fused_nope,
             *args[_FP8_WIDTH_ARG + 1 :],
             self.nz,
             True,
@@ -6388,30 +6562,27 @@ def normalize_four_qa_parts(
 
 
 class MlaPrologLauncher:
-    def __init__(self, nz, profile, window_head_width):
-        self.nz = nz
-        self.profile = profile
-        self.window_head_width = window_head_width
-
-    # _HOST_FIELDS appends core_num. The final argument sets the block count at launch.
+    # kernel_config is compile-time only. The last runtime argument is core_num.
     @host
     @_surface_signature(0, host_surface=True)
-    def run(self, *args):
-        MlaPrologKernel(self.nz, self.profile)[args[-1]].run(*args[:-1])
+    def run(self, kernel_config, *args):
+        MlaPrologKernel(*kernel_config[:2])[args[-1]].run(*args[:-1])
+
+    # Modes 0 and 1 share the runtime ABI but specialize different KV cache code.
+    @host
+    @_surface_signature(1, host_surface=True)
+    def run_kv_fp8(self, kernel_config, *args):
+        MlaPrologKernel(*kernel_config[:2])[args[-1]].run(*args[:-1])
 
     @host
     @_surface_signature(2, host_surface=True)
-    def run_fp8(self, *args):
-        MlaPrologKernel(self.nz, self.profile, self.window_head_width)[
-            args[-1]
-        ].run_fp8(*args[:-1])
+    def run_fp8(self, kernel_config, *args):
+        MlaPrologKernel(*kernel_config[:3])[args[-1]].run_fp8(*args[:-1])
 
     @host
     @_surface_signature(3, host_surface=True)
-    def run_hif8(self, *args):
-        MlaPrologKernel(self.nz, self.profile, self.window_head_width)[
-            args[-1]
-        ].run_hif8(*args[:-1])
+    def run_hif8(self, kernel_config, *args):
+        MlaPrologKernel(*kernel_config[:3])[args[-1]].run_hif8(*args[:-1])
 
 
 TOKEN_PROFILE_BOUNDS = {
@@ -6440,6 +6611,9 @@ ITEM_A16 = 2
 ITEM_F32 = 4
 FRONT_BASE_N = 128
 FRONT_PARTIAL_BYTES = 64 * 1024
+FRONT_INPUT_BYTES = 2 * FRONT_PARTIAL_BYTES
+# Host scheduling limit for a full row of K panels, before UB striping.
+QA_WIDE_PARTIAL_BYTES = 144 * 1024
 # Prefer at most 32 BF16 K16 updates per Cube accumulator before merging
 # partials in FP32. Long sums lose low bits near cancellation in the returned QR.
 QR_MAX_PARTIAL_K = 512
@@ -6582,11 +6756,9 @@ def _head_fits(bm, nope):
 
 
 def _supports_fused_head(key, nope):
-    # NZ M128 FP8 with a 64-column tail fails in the DSL pass pipeline.
-    # The fused entry traces both RoPE branches even when rotation is disabled.
-    # Select the staged QB/WKB and row quantizer before sizing the workspaces.
-    nz_fp8 = key.fmt == "nz" and key.qkv_quant_mode == 2
-    if nz_fp8 and key.profile in (PREFILL_ROWS, GENERIC_PROFILE) and nope in (128, 192):
+    # AutoBufferSync can fail on the fused FP8 64-column tail, even without RoPE.
+    # Select staged QB/WKB before sizing the workspaces for ND and NZ.
+    if key.qkv_quant_mode == 2 and nope in (128, 192):
         return False
     return _head_fits(key.profile or PREFILL_ROWS, nope)
 
@@ -6855,9 +7027,10 @@ def assert_resource_budget(bm):
         assert head_l0b <= L0B_BYTES, "small-head MM4 L0B budget exceeded"
         assert wkb_l1 <= L1_BYTES, "full-head WKB L1 budget exceeded"
         assert wkb_l0c <= L0C_BYTES, "full-head WKB L0C budget exceeded"
-    # Each split-K reader double-buffers up to one 64 KiB row of FP32 partials.
+    # Wide M128 QA gathers one stripe, not the entire split row.
+    assert 64 * KV_LORA * ITEM_F32 <= FRONT_INPUT_BYTES
     qa_ub = (
-        FRONT_PARTIAL_BYTES * 2
+        FRONT_INPUT_BYTES
         + Q_LORA_MAX * ITEM_F32 * 2
         + Q_LORA_MAX * ITEM_F32  # Gamma; normalized rows are written directly as BF16.
         + Q_LORA_MAX * ITEM_A16 * 2
@@ -6869,7 +7042,7 @@ def assert_resource_budget(bm):
         + 2 * PAD_SEG * ITEM_F32
     )
     kv_ub = (
-        FRONT_PARTIAL_BYTES * 2
+        FRONT_INPUT_BYTES
         + KVR_MAX * ITEM_F32 * 2
         + KV_LORA * ITEM_F32
         + KVR_MAX * ITEM_A16 * 2
@@ -7202,17 +7375,10 @@ def _device_profiles(key):
     return profiles
 
 
-def _static_fp8_head(nz, profile):
-    # Avoid tracing the unused fused heads for single-token ND FP8 decode.
-    return profile in (PREFILL_ROWS, GENERIC_PROFILE) or (profile == 1 and not nz)
-
-
 def _static_head_width(key):
-    return (
-        key.qkv_quant_mode == 2
-        and _static_fp8_head(key.fmt == "nz", key.profile)
-        or key.qkv_quant_mode == 3
-        and key.profile == GENERIC_PROFILE
+    # A dynamic FP8 key would also trace the unsupported fused tail branches.
+    return key.qkv_quant_mode == 2 or (
+        key.qkv_quant_mode == 3 and key.profile == GENERIC_PROFILE
     )
 
 
@@ -7292,11 +7458,18 @@ def build_program(key):
             (Dim("AmaxSlots", min=AMAX_VECTOR_LANES, multiple_of=AMAX_VECTOR_LANES),),
             dtypes.float32,
         )
-    # Both AOT and JIT trace only the device entry selected by this key.
-    launcher = MlaPrologLauncher(nz, key.profile, key.window_head_width)
-    entry = (launcher.run, launcher.run, launcher.run_fp8, launcher.run_hif8)[mode]
+    # Bind static schedule and NZ Ql to the symbol even when runtime arguments match.
+    kernel_config = (nz, key.profile, key.window_head_width, key.q_lora)
+    launcher = MlaPrologLauncher()
+    entry = (
+        launcher.run,
+        launcher.run_kv_fp8,
+        launcher.run_fp8,
+        launcher.run_hif8,
+    )[mode]
     return cannbotdsl.compile(
         entry,
+        kernel_config,
         *(
             field.annotation
             if field.annotation is not Tensor
@@ -8140,11 +8313,34 @@ def _select_schedule(meta, core_num):
     ):
         key = replace(key, profile=COMPACT_HEAD_ROWS)
     step_batch = min(meta.tokens, PREFILL_ROWS)
+    # For a returned BF16 QR, reduce cancellation in long NZ accumulations.
+    # Keep the existing NZ plan if filling the partial buffer would require
+    # a sub-K128 tile or still exceed the QR accumulation budget.
+    max_qa_parts = FRONT_PARTIAL_BYTES // (meta.q_lora * ITEM_F32)
+    short_nz_qr = (
+        key.fmt == "nz"
+        and core_num == 64
+        and meta.qkv_quant_mode == 0
+        and meta.dim % (max_qa_parts * CUBE_BK) == 0
+        and meta.dim <= max_qa_parts * QR_MAX_PARTIAL_K
+    )
     qa_max_k = (
         QR_MAX_PARTIAL_K
-        if key.fmt == "nd" and meta.return_qr and step_batch == PREFILL_ROWS
+        if (key.fmt == "nd" or short_nz_qr)
+        and meta.return_qr
+        and step_batch == PREFILL_ROWS
         else None
     )
+    # A single large HiF8 head batch shares one peak. Bound the QA
+    # accumulation before the peak is taken, leaving small heads alone.
+    if (
+        key.fmt == "nz"
+        and meta.qkv_quant_mode == 3
+        and core_num == 64
+        and meta.tokens <= 8
+        and meta.heads >= core_num
+    ):
+        qa_max_k = QR_MAX_PARTIAL_K
     # Mode 1 exposes KR directly as BF16. Avoid sub-panel KVA splits for
     # prefill: the extra FP32 partial merges amplify cancellation before RoPE.
     kva_min_k = (
@@ -8170,6 +8366,57 @@ def _select_schedule(meta, core_num):
         kva_min_partial_k=kva_min_k,
         kva_max_partial_k=kva_max_k,
     )
+    # Allow one wave of short, equal K groups when a returned QR would
+    # otherwise be built from long FP32 accumulations. The wide reader
+    # merges at most 64 groups with TwoSum, one N stripe at a time.
+    panels = meta.dim // NZ_PANEL_K
+    row_bytes = panels * meta.q_lora * ITEM_F32
+    if (
+        key.fmt == "nd"
+        and core_num == 64
+        and meta.qkv_quant_mode == 2
+        and qa_max_k is not None
+        and meta.dim > qa_parts * qa_max_k
+        and meta.dim % NZ_PANEL_K == 0
+        and meta.q_lora % (2 * CUBE_BN) == 0
+        and 3 * core_num <= 8 * panels <= 4 * core_num
+        and FRONT_PARTIAL_BYTES < row_bytes <= QA_WIDE_PARTIAL_BYTES
+    ):
+        if meta.dim % (core_num * 32) == 0:
+            qa_parts, qa_single_n = core_num, meta.q_lora
+        else:
+            qa_parts, qa_single_n = panels, meta.q_lora // 2
+    elif (
+        core_num == 64
+        and step_batch == PREFILL_ROWS
+        and key.fmt == "nz"
+        and meta.return_qr
+        and meta.q_lora == Q_LORA_MAX
+    ):
+        if (
+            meta.qkv_quant_mode == 2
+            and meta.kvr == KV_LORA
+            and meta.dim > qa_parts * QR_MAX_PARTIAL_K
+            and meta.dim <= core_num * CUBE_BK
+        ):
+            qa_parts, qa_single_n = meta.dim // CUBE_BK, meta.q_lora
+        elif short_nz_qr and meta.dim > max_qa_parts * NZ_PANEL_K:
+            qa_parts = 2 * max_qa_parts
+            qa_single_n = meta.q_lora // (core_num // qa_parts)
+    # Limit cancellation before a large gamma amplifies the returned QR.
+    # Keep a complete K64 group per Cube task on short NZ projections.
+    if (
+        core_num == 64
+        and step_batch == PREFILL_ROWS
+        and key.fmt == "nz"
+        and meta.qkv_quant_mode == 1
+        and meta.return_qr
+        and meta.rope_active
+        and not key.fused_nope
+        and meta.q_lora == 2 * KV_LORA
+        and max_qa_parts * 64 < meta.dim <= 2 * meta.q_lora
+    ):
+        qa_parts = meta.dim // 64
     key = replace(
         key,
         front_split=(qa_parts > 1, kva_parts > 1),
@@ -8470,7 +8717,8 @@ _NATIVE_PROFILES = (
     # NZ with quantized cache. The staged FP8 prefill covers both 64-column tail layouts.
     CompileKey("nz", 1, 1536, 8),
     CompileKey("nz", 1, 1536, GENERIC_PROFILE),
-    CompileKey("nz", 2, 1536, 8),
+    CompileKey("nz", 2, 1536, 8, 0),
+    CompileKey("nz", 2, 1536, 8, 256),
     CompileKey("nz", 2, 1536, GENERIC_PROFILE, 0),
     CompileKey("nz", 3, 1536, 8),
     CompileKey("nz", 3, 1536, GENERIC_PROFILE, 0),
@@ -8482,7 +8730,8 @@ _NATIVE_PROFILES = (
     CompileKey("nd", 0, 0, 8),
     CompileKey("nd", 0, 0, GENERIC_PROFILE),
     CompileKey("nd", 1, 0, GENERIC_PROFILE),
-    CompileKey("nd", 2, 0, 16),
+    CompileKey("nd", 2, 0, 16, 0),
+    CompileKey("nd", 2, 0, 16, 256),
     CompileKey("nd", 2, 0, GENERIC_PROFILE, 0),
     CompileKey("nd", 3, 0, GENERIC_PROFILE, 0),
 )

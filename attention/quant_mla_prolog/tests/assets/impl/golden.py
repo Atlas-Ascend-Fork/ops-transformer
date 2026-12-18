@@ -12,7 +12,7 @@
 
 """Quant MLA 的独立 CPU Golden 适配。
 
-参考实现位于本地 golden_reference.py 和 pytest_reference.py，不依赖 pytest 目录。
+参考实现位于本地 golden_reference.py 和 reference.py，不依赖 pytest 目录。
 参考按权重张量维度识别存储格式：二维为 ND，其余为 NZ。
 输出槽位为 [q(T,N,512+Dr), descale_q, qr, descale_qr, kv_cache]。
 算子与参考原地修改 Cache，适配层将其作为第五个槽位返回；
