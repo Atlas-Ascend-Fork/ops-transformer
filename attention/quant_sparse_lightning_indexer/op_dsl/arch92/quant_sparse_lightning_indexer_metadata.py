@@ -1,0 +1,616 @@
+# Copyright (c) 2026 Huawei Technologies Co., Ltd.
+# This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+# CANN Open Software License Agreement Version 2.0 (the "License").
+# Please refer to the License for details. You may not use this file except in compliance with the License.
+# THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+# INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+# See LICENSE in the root of the software repository for the full text of the License.
+
+# fmt: off
+
+"""QSLI AICPU scheduling for the A6 LI/LD metadata layout.
+
+A6 stores the actual AIC/AIV counts in an eight-word header. LI records
+follow the header and LD records follow the last AIC slot. Each record
+contains eight int32 values. The remaining output capacity is cleared.
+"""
+
+__all__ = ["quant_sparse_lightning_indexer_metadata"]
+
+from functools import lru_cache
+import tempfile
+import torch
+import cannbotdsl as cbd
+import cannbotdsl.aicpu as aicpu
+
+
+from .impl.quant_sparse_lightning_indexer_common import (
+    A6_LI_RECORD_START,
+    A6_MAX_CUBE_WORKERS,
+    A6_METADATA_AIC_INDEX,
+    A6_METADATA_AIV_INDEX,
+    A6_METADATA_ELEMENTS,
+    METADATA_FIELDS,
+    CANDIDATE_CAPACITY,
+    TOPK_TRUNK_LEN,
+    TILE_N as S2_TILE_TOKENS,
+    MAX_MERGE_PARTS,
+    uses_a6_qsli_layout,)
+
+LI_WORKSPACE_OFFSET_FIELD = 7  # LI 记录第 7 字段：本行首个 LD 工作区位置。
+SCHEDULER_FIELDS = 8
+SCHEDULER_QUERY_OFFSET_FIELD = 7  # 临时调度记录第 7 字段：组内 query 偏移。
+
+
+class Args:
+    cu: aicpu.gm_in(aicpu.I32)
+    cu_k: aicpu.gm_in(aicpu.I32)
+    used_q: aicpu.gm_in(aicpu.I32)
+    used_k: aicpu.gm_in(aicpu.I32)
+    residual: aicpu.gm_in(aicpu.I32)
+    candidate_length: aicpu.gm_in(aicpu.I32)
+    output_offset: aicpu.gm_in(aicpu.I32)
+    output: aicpu.gm_out(aicpu.I32)
+    scratch: aicpu.gm_out(aicpu.I64)
+    has_cu: aicpu.U32
+    has_cu_k: aicpu.U32
+    has_q: aicpu.U32
+    has_k: aicpu.U32
+    has_residual: aicpu.U32
+    sparse: aicpu.U32
+    mask: aicpu.U32
+    ratio: aicpu.U32
+    total_q: aicpu.I64
+    batch: aicpu.I64
+    max_tasks: aicpu.I64
+    capacity: aicpu.I64
+    splits: aicpu.I64
+    workers: aicpu.I64
+    groups: aicpu.I64
+    query_rows: aicpu.I64
+    heads: aicpu.I64
+    ld: aicpu.U32
+    has_offset: aicpu.U32
+
+
+def _check_sequence(cu, used, has_cu, has_used, batch, fixed_length):
+    if has_cu != 0 and cu[0] != 0:
+        return 0
+    for i in range(batch):
+        if has_cu != 0 and cu[i] > cu[i + 1]:
+            return 0
+        if has_used != 0:
+            if used[i] < 0:
+                return 0
+            if has_cu == 0 and fixed_length > 0 and used[i] > fixed_length:
+                return 0
+            if has_cu != 0 and used[i] > cu[i + 1] - cu[i]:
+                return 0
+    return 1
+
+
+@aicpu.aicpu_kernel
+def metadata_kernel(args: Args):
+    elements = A6_METADATA_ELEMENTS
+    li_start = A6_LI_RECORD_START
+    ld_start = li_start + args.workers
+    vectors = args.workers
+    for i in range(elements):
+        args.output[i] = 0
+    fixed_q = args.total_q // args.batch
+    if _check_sequence(args.cu, args.used_q, args.has_cu, args.has_q, args.batch, fixed_q) == 0:
+        return 1
+    if _check_sequence(args.cu_k, args.used_k, args.has_cu_k, args.has_k, args.batch, args.capacity) == 0:
+        return 1
+    if args.has_residual != 0:
+        for i in range(args.batch):
+            if args.residual[i] < 0 or args.residual[i] >= args.ratio:
+                return 1
+    total_q = args.total_q
+    if args.has_cu != 0:
+        total_q = args.cu[args.batch]
+    groups = args.groups
+    if args.sparse != 0:
+        if total_q != args.total_q:
+            return 1
+        for i in range(total_q):
+            if args.candidate_length[i] < 0 or args.candidate_length[i] > CANDIDATE_CAPACITY:
+                return 1
+        groups = total_q
+    workers = args.workers
+    args.output[A6_METADATA_AIC_INDEX] = workers
+    args.output[A6_METADATA_AIV_INDEX] = vectors
+    # 调度开销按有效 M 轴长度计算，尾组只计入实际 query 行。
+    # Variable-size scheduler state belongs in GM, not the AICPU local arena.
+    for i in range(0, groups * (12 + 3 * args.splits)):
+        args.scratch[i] = 0
+    total_cost = 0
+    batch_idx = 0
+    for g in range(0, groups):
+        qoff = 0
+        begin = 0
+        end = total_q
+        group_size = args.query_rows
+        if args.sparse != 0:
+            group_size = 1
+            if args.has_cu != 0:
+                while batch_idx + 1 < args.batch and g >= args.cu[batch_idx + 1]:
+                    batch_idx += 1
+                begin = args.cu[batch_idx]
+                end = args.cu[batch_idx + 1]
+            else:
+                batch_idx = g // fixed_q
+                begin = batch_idx * fixed_q
+                end = begin + fixed_q
+            qoff = g - begin
+        else:
+            batch_idx = g // args.max_tasks
+            qoff = (g % args.max_tasks) * args.query_rows
+            if args.has_cu != 0:
+                begin = args.cu[batch_idx]
+                end = args.cu[batch_idx + 1]
+        used = end - begin
+        if args.has_q != 0:
+            used = args.used_q[batch_idx]
+        span = min(group_size, max(0, end - begin - qoff))
+        active = min(span, max(0, used - qoff))
+        actual = args.capacity
+        if args.has_k != 0:
+            actual = args.used_k[batch_idx]
+        elif args.has_cu_k != 0:
+            actual = args.cu_k[batch_idx + 1] - args.cu_k[batch_idx]
+        rem = 0
+        if args.mask == 3 and args.ratio != 1 and args.has_residual != 0:
+            rem = args.residual[batch_idx]
+        visible = actual
+        if args.mask == 3:
+            visible = min(
+                actual, max(0, (actual * args.ratio + rem - used + qoff + active) // args.ratio))
+        if active == 0:
+            visible = 0
+        length = visible
+        if args.sparse != 0:
+            length = args.candidate_length[g] * 8
+            if visible == 0:
+                length = 0
+        n = (length + S2_TILE_TOKENS - 1) // S2_TILE_TOKENS
+        args.scratch[0 + (g)] = n
+        args.scratch[groups + (g)] = 4 * (6 * ((active * args.heads + 15) // 16) + 20)
+        tail = length % S2_TILE_TOKENS
+        args.scratch[2 * groups + (g)] = args.scratch[groups + (g)]
+        if tail != 0:
+            args.scratch[2 * groups + (g)] = ((tail + 127) // 128) * 6 * (
+                (active * args.heads + 15) // 16) + 10 * ((tail + 63) // 64)
+        if n > 0:
+            row_cost = (n - 1) * args.scratch[groups + (g)] + args.scratch[2 * groups + (g)]
+            total_cost += row_cost
+        row = begin + qoff
+        field1 = span
+        if args.sparse != 0:
+            row = batch_idx
+            field1 = qoff
+        args.scratch[3 * groups + (g * 8)] = row
+        args.scratch[3 * groups + (g * 8 + 1)] = field1
+        args.scratch[3 * groups + (g * 8 + 2)] = active
+        args.scratch[3 * groups + (g * 8 + 3)] = used
+        args.scratch[3 * groups + (g * 8 + 4)] = actual
+        args.scratch[3 * groups + (g * 8 + 5)] = rem
+        args.scratch[3 * groups + (g * 8 + 6)] = batch_idx
+        args.scratch[3 * groups + (g * SCHEDULER_FIELDS + SCHEDULER_QUERY_OFFSET_FIELD)] = qoff
+    # ASC AssignByBatch -> AssignByRow -> AssignByBlock -> ForceAssign.
+    # The cursor is a lexicographic (B, M, S2) boundary. No per-query split cap.
+    first_group = zeros(aicpu.I64, workers)
+    last_group = zeros(aicpu.I64, workers)
+    first_tile = zeros(aicpu.I64, workers)
+    last_tile = zeros(aicpu.I64, workers)
+    max_row_cost = 0
+    for g in range(groups):
+        n = args.scratch[g]
+        if n > 0:
+            max_row_cost = max(
+                max_row_cost, (n - 1) * args.scratch[groups + g] + args.scratch[2 * groups + g])
+    g = 0
+    at = 0
+    remaining = total_cost
+    used_cores = 0
+    for c in range(workers):
+        if g >= groups or remaining <= 0:
+            break
+        first_group[c] = g
+        first_tile[c] = at
+        limit = remaining // (workers - c)
+        if args.ld == 0:
+            limit = max(limit, max_row_cost)
+        used = 0
+        blocks = 0
+        # Assign remaining complete batches with ASC half-last-block tolerance.
+        while g < groups:
+            batch_idx = args.scratch[3 * groups + g * 8 + 6]
+            end = g
+            batch_cost = 0
+            batch_blocks = 0
+            batch_last = 0
+            while end < groups and args.scratch[3 * groups + end * 8 + 6] == batch_idx:
+                n = args.scratch[end]
+                start = 0
+                if end == g:
+                    start = at
+                if n > start:
+                    batch_cost += (n - start - 1) * args.scratch[groups + end] + args.scratch[
+                        2 * groups + end]
+                    batch_blocks += n - start
+                    batch_last = args.scratch[2 * groups + end]
+                end += 1
+            if batch_cost != 0 and used + batch_cost > limit + batch_last // 2:
+                break
+            used += batch_cost
+            blocks += batch_blocks
+            g = end
+            at = 0
+        # Assign complete M rows.
+        while g < groups:
+            n = args.scratch[g]
+            row_cost = 0
+            if n > at:
+                row_cost = (n - at - 1) * args.scratch[groups + g] + args.scratch[2 * groups + g]
+            if used + row_cost > limit + args.scratch[2 * groups + g] // 2:
+                break
+            used += row_cost
+            blocks += n - at
+            g += 1
+            at = 0
+        # Assign S2 blocks only when LD is enabled.
+        if args.ld != 0 and g < groups:
+            n = args.scratch[g]
+            while at < n:
+                cost = args.scratch[groups + g]
+                if at == n - 1:
+                    cost = args.scratch[2 * groups + g]
+                if used + cost > limit + cost // 2:
+                    break
+                used += cost
+                blocks += 1
+                at += 1
+            if blocks == 0 and at < n:
+                cost = args.scratch[groups + g]
+                if at == n - 1:
+                    cost = args.scratch[2 * groups + g]
+                used += cost
+                at += 1
+            if at >= n:
+                g += 1
+                at = 0
+        remaining -= used
+        if remaining <= 0:
+            g = groups
+            at = 0
+        last_group[c] = g
+        last_tile[c] = at
+        used_cores = c + 1
+    if used_cores == 0:
+        used_cores = 1
+        first_group[0] = 0
+        last_group[0] = groups
+    for c in range(used_cores):
+        li_dst = (li_start + c) * METADATA_FIELDS
+        args.output[li_dst] = 1
+        start = first_group[c]
+        end = last_group[c]
+        if start < groups:
+            args.output[li_dst + 1] = args.scratch[3 * groups + start * 8 + 6]
+            m = args.scratch[3 * groups + start * SCHEDULER_FIELDS + SCHEDULER_QUERY_OFFSET_FIELD]
+            if args.sparse == 0:
+                m = m // args.query_rows
+            args.output[li_dst + 2] = m
+            args.output[li_dst + 3] = first_tile[c]
+        if end < groups:
+            args.output[li_dst + 4] = args.scratch[3 * groups + end * 8 + 6]
+            m = args.scratch[3 * groups + end * SCHEDULER_FIELDS + SCHEDULER_QUERY_OFFSET_FIELD]
+            if args.sparse == 0:
+                m = m // args.query_rows
+            args.output[li_dst + 5] = m
+            args.output[li_dst + 6] = last_tile[c]
+        else:
+            args.output[li_dst + 4] = args.batch
+    # Record only cross-core rows. Compact workspace slots follow ASC FD order.
+    fd_group = zeros(aicpu.I64, workers)
+    fd_parts = zeros(aicpu.I64, workers)
+    fd_base = zeros(aicpu.I64, workers)
+    fd_rows = zeros(aicpu.I64, workers)
+    fd_num = 0
+    workspace = 0
+    total_fd_load = 0
+    c = 0
+    while c < used_cores - 1:
+        if last_tile[c] > 0:
+            group = last_group[c]
+            first = c
+            end = c + 1
+            while end < used_cores - 1 and last_group[end] == group and last_tile[end] > 0:
+                end += 1
+            parts = end - first + 1
+            fd_group[fd_num] = group
+            fd_parts[fd_num] = parts
+            fd_base[fd_num] = workspace
+            fd_rows[fd_num] = args.scratch[3 * groups + group * 8 + 2]
+            total_fd_load += parts * fd_rows[fd_num]
+            workspace += parts
+            fd_num += 1
+            c = end
+        else:
+            c += 1
+    # ASC firstFdDataWorkspaceIdx is the running partial-slot cursor, including
+    # cores whose work is entirely unsplit.
+    for owner in range(used_cores):
+        cursor = workspace
+        for f in range(fd_num):
+            if first_group[owner] <= fd_group[f]:
+                cursor = fd_base[f]
+                if first_group[owner] == fd_group[f]:
+                    for previous in range(owner):
+                        if last_group[previous] == fd_group[f] and last_tile[previous] > 0:
+                            cursor += 1
+                break
+        args.output[(li_start + owner) * METADATA_FIELDS + LI_WORKSPACE_OFFSET_FIELD] = cursor
+    # ASC SplitFD balances parts * M rows over the available AIVs.
+    average = (total_fd_load + vectors - 1) // vectors
+    spare = vectors - fd_num
+    vector = 0
+    for f in range(fd_num):
+        count = 1
+        row_chunk = fd_rows[f]
+        if spare > 0:
+            count = max(1, fd_parts[f] * fd_rows[f] // average)
+            row_chunk = (fd_rows[f] + count - 1) // count
+            count = (fd_rows[f] + row_chunk - 1) // row_chunk
+            count = min(count, spare + 1)
+        group = fd_group[f]
+        m = args.scratch[3 * groups + group * SCHEDULER_FIELDS + SCHEDULER_QUERY_OFFSET_FIELD]
+        if args.sparse == 0:
+            m = m // args.query_rows
+        for v in range(count):
+            dst = (ld_start + vector) * METADATA_FIELDS
+            args.output[dst] = 1
+            args.output[dst + 1] = args.scratch[3 * groups + group * 8 + 6]
+            args.output[dst + 2] = m
+            args.output[dst + 3] = fd_base[f]
+            args.output[dst + 4] = fd_parts[f]
+            args.output[dst + 5] = v * row_chunk
+            rows = row_chunk
+            if v == count - 1:
+                rows = fd_rows[f] - v * row_chunk
+            args.output[dst + 6] = rows
+            vector += 1
+        spare -= count - 1
+
+    return 0
+
+
+@lru_cache(None)
+def compiled_metadata():
+    from pathlib import Path
+    from cannbotdsl.aicpu import toolchain
+
+    binary = Path(__file__).parent / "_aicpu" / "qsli_metadata_kernel_a6_cv11.so"
+    if binary.is_file():
+        return None, toolchain.CompiledAicpuKernel(
+            str(binary), metadata_kernel.spec, name="metadata_kernel", launch_mode="interface")
+    directory = tempfile.TemporaryDirectory(prefix="qsli_metadata_aicpu_")
+    return directory, toolchain.compile_aicpu_kernel(
+        metadata_kernel, workdir=directory.name, launch_mode="interface")
+
+
+def choose_splits(topk):
+    # UB capacity for one streaming merge pass, not a limit on LD partitions.
+    # AICPU computes the actual partition count and per-core ownership.
+    return max(1, min(MAX_MERGE_PARTS, TOPK_TRUNK_LEN // topk))
+
+
+def build_metadata(q, cu, used_q, used_k, residual, candidate_length, *, batch, max_tasks, capacity, splits, mask,
+                   ratio, sparse=False, query_rows=6, ld=True, output_idx_offset=None, cu_k=None):
+    groups = q.shape[0] if sparse else batch * max_tasks
+    device_index = q.device.index
+    stream = torch.npu.current_stream(device_index)
+    platform = cbd.get_platform_info(stream=stream)
+    workers = int(platform.cube_core_num)
+    if not uses_a6_qsli_layout():
+        raise RuntimeError("QSLI CV1:1 requires an A6 target")
+    worker_limit = A6_MAX_CUBE_WORKERS
+    if not 1 <= workers <= worker_limit:
+        raise RuntimeError(
+            f"Unsupported Cube core count {workers}; LI metadata supports 1..{worker_limit}")
+    if int(platform.vector_core_num) != workers:
+        raise RuntimeError("A6 QSLI requires one Vector core per Cube core")
+    elements = A6_METADATA_ELEMENTS
+    output = torch.empty((elements,), dtype=torch.int32, device=q.device)
+    scratch = torch.empty((groups * (12 + 3 * splits),), dtype=torch.int64, device=q.device)
+    _, compiled = compiled_metadata()
+    tensors = dict(cu=cu, cu_k=cu_k, used_q=used_q, used_k=used_k, residual=residual,
+                   candidate_length=candidate_length, output_offset=output_idx_offset)
+    compiled.launch(aicpu.current_raw_stream(q.device.index),
+                    **{k: 0 if v is None else v.data_ptr() for k, v in tensors.items()}, output=output.data_ptr(),
+                    scratch=scratch.data_ptr(), has_cu=int(cu is not None), has_cu_k=int(cu_k is not None),
+                    has_q=int(used_q is not None), has_k=int(used_k is not None),
+                    has_residual=int(residual is not None), sparse=int(sparse), mask=mask, ratio=ratio,
+                    total_q=q.shape[0], batch=batch, max_tasks=max_tasks, capacity=capacity, splits=splits,
+                    workers=workers, groups=groups, query_rows=query_rows, heads=q.shape[1], ld=int(ld),
+                    has_offset=int(output_idx_offset is not None))
+    stream = torch.npu.current_stream(q.device)
+    scratch.record_stream(stream)
+    for v in tensors.values():
+        if v is not None:
+            v.record_stream(stream)
+    return output
+
+
+def metadata_geometry(cu_seqlens_q, seqused_q, seqused_k, cmp_residual_k, *, batch_size, max_seqlen_q, max_seqlen_k,
+                      num_heads_q, num_heads_k, head_dim, topk, mask_mode, cmp_ratio, layout_q, layout_k,
+                      total_query_rows):
+    from types import SimpleNamespace
+
+    if layout_q != "TND" or layout_k != "PA_BBND":
+        raise ValueError("Metadata supports TND queries and PA_BBND keys")
+    if not (1 <= int(num_heads_q) <= 32 or num_heads_q == 64) or num_heads_k != 1 or head_dim != 128:
+        raise ValueError("MX4 metadata requires Nq=32/64, Nk=1 and logical head_dim=128")
+    if mask_mode not in (0, 3):
+        raise ValueError(f"mask_mode must be 0 or 3, got {mask_mode}")
+    if not 1 <= cmp_ratio <= 128:
+        raise ValueError(f"cmp_ratio must be in [1, 128], got {cmp_ratio}")
+    if not 1 <= topk <= 8192:
+        raise ValueError(f"topk must be in [1, 8192], got {topk}")
+    tensors = [x for x in (cu_seqlens_q, seqused_q, seqused_k, cmp_residual_k) if x is not None]
+    device = tensors[0].device if tensors else torch.device("npu", torch.npu.current_device())
+    if device.type != "npu":
+        raise ValueError("Metadata sequence inputs must be on NPU")
+    if any(
+        x.dtype != torch.int32 or x.ndim != 1 or x.device != device or not x.is_contiguous()
+        for x in tensors):
+        raise ValueError("Sequence inputs must be one-dimensional int32 tensors on one device")
+    batch = (
+        cu_seqlens_q.numel() - 1
+        if cu_seqlens_q is not None
+        else (seqused_q.numel() if seqused_q is not None else (batch_size or 1)))
+    if batch <= 0 or (batch_size is not None and batch_size != batch):
+        raise ValueError("Batch_size disagrees with sequence input shapes")
+    if any(x is not None and x.numel() != batch for x in (seqused_q, seqused_k, cmp_residual_k)):
+        raise ValueError("Sequence length tensors must have B elements")
+    # Packed query capacity comes from candidate lengths, not sequence values.
+    # AICPU reads cu/used_q/used_k on every invocation, including graph replay.
+    max_q = int(max_seqlen_q)
+    max_k = int(max_seqlen_k)
+    if max_q == 0 or max_q < -1 or max_k < -1:
+        raise ValueError("Invalid maximum sequence length")
+    geometry = SimpleNamespace(shape=(total_query_rows, num_heads_q), device=device)
+    return geometry, batch, max_q, max_k
+
+
+def quant_sparse_lightning_indexer_metadata(candidate_block_length, cu_seqlens_q=None, cu_seqlens_k=None,
+                                            seqused_q=None, seqused_k=None, cmp_residual_k=None, *, batch_size=None,
+                                            max_seqlen_q=-1, max_seqlen_k=-1, num_heads_q, num_heads_k, head_dim,
+                                            topk, quant_mode, candidate_block_size, mask_mode=0, cmp_ratio=1,
+                                            layout_q="TND", layout_k="TND"):
+    if layout_k == "PA_BBND":
+        if seqused_k is None:
+            raise ValueError("PA_BBND metadata requires seqused_k")
+        if cu_seqlens_k is not None:
+            raise ValueError("PA_BBND must not supply cu_seqlens_k")
+        if mask_mode == 3 and cmp_ratio != 1 and cmp_residual_k is None:
+            raise ValueError("Cmp_residual_k is required for causal compressed K")
+    if layout_q == "TND" and cu_seqlens_q is None:
+        raise ValueError("When layout_q is TND, cu_seqlens_q must be provided.")
+    if layout_k == "TND" and cu_seqlens_k is None:
+        raise ValueError("When layout_k is TND, cu_seqlens_k must be provided.")
+    if not 1 <= int(num_heads_q) <= 32 or (num_heads_k, head_dim) != (1, 128):
+        raise ValueError("QSLI metadata requires N1=1..32, N2=1 and logical D=128")
+    fixed_batch = None
+    if layout_q == "BSND":
+        if layout_k not in ("PA_BBND", "BSND"):
+            raise ValueError("BSND Q requires PA_BBND or BSND K")
+        if cu_seqlens_q is not None or cu_seqlens_k is not None:
+            raise ValueError("BSND metadata must not supply cu_seqlens_q/k")
+        if candidate_block_length.ndim != 3 or candidate_block_length.shape[2] != 1:
+            raise ValueError("BSND candidate_block_length must have shape (B,S1,1)")
+        batch, query_length = map(int, candidate_block_length.shape[:2])
+        if batch <= 0 or query_length <= 0 or batch * query_length >= 2**31:
+            raise ValueError("BSND query capacity must be positive and fit int32")
+        if batch_size is not None and int(batch_size) != batch:
+            raise ValueError("Batch_size disagrees with BSND candidate lengths")
+        fixed_batch = batch
+        candidate_block_length = candidate_block_length.view(-1, 1)
+        if int(max_seqlen_q) == -1:
+            max_seqlen_q = query_length
+        if layout_k == "BSND":
+            if int(max_seqlen_k) <= 0 or batch * int(max_seqlen_k) >= 2**31:
+                raise ValueError("BSND metadata requires positive physical max_seqlen_k fitting int32")
+            layout_k = "TND"
+        batch_size = None
+        layout_q = "TND"
+    if layout_k == "TND":
+        if batch_size is not None:
+            raise ValueError("TND metadata infers batch from cu arrays; batch_size must be None")
+        if int(quant_mode) != 5 or (num_heads_k, head_dim, candidate_block_size) != (1, 128, 8):
+            raise ValueError("TND QSLI requires Nq=1..32, Nk=1, D=128, MXFP4 quant_mode=5, block size=8")
+        if layout_q != "TND" or int(max_seqlen_q) < -1 or int(max_seqlen_k) < -1:
+            raise ValueError("Invalid TND layout or maximum sequence length")
+        batch = _tnd_geometry(candidate_block_length, cu_seqlens_q, cu_seqlens_k, seqused_q, seqused_k,
+                              cmp_residual_k, topk=topk, mask_mode=mask_mode, cmp_ratio=cmp_ratio,
+                              fixed_batch=fixed_batch)
+        return _build_tnd_metadata(candidate_block_length, cu_seqlens_q, cu_seqlens_k, seqused_q, seqused_k,
+                                   cmp_residual_k, batch=batch, topk=topk, mask_mode=mask_mode, cmp_ratio=cmp_ratio,
+                                   capacity=int(max_seqlen_k) if fixed_batch is not None else 0)
+
+    if int(quant_mode) != 5 or candidate_block_size != 8:
+        raise ValueError("QSLI requires MXFP4 quant_mode=5, candidate block size8")
+    q, batch, _, _ = metadata_geometry(cu_seqlens_q, seqused_q, seqused_k, cmp_residual_k,
+                                              batch_size=fixed_batch or batch_size, max_seqlen_q=max_seqlen_q,
+                                              max_seqlen_k=max_seqlen_k, num_heads_q=num_heads_q,
+                                              num_heads_k=num_heads_k, head_dim=head_dim, topk=topk,
+                                              mask_mode=mask_mode, cmp_ratio=cmp_ratio, layout_q=layout_q,
+                                              layout_k=layout_k, total_query_rows=candidate_block_length.numel())
+    invalid_dtype_or_rank = (
+        candidate_block_length.dtype != torch.int32
+        or candidate_block_length.ndim not in (1, 2)
+    )
+    if (
+        invalid_dtype_or_rank
+        or candidate_block_length.numel() == 0
+        or not candidate_block_length.is_contiguous()):
+        raise ValueError("Candidate_block_length must be contiguous int32 [T] or [T,1], T>0")
+    if candidate_block_length.ndim == 2 and candidate_block_length.shape[1] != 1:
+        raise ValueError("Candidate_block_length must have one KV head")
+    if candidate_block_length.device != q.device:
+        raise ValueError("Candidate lengths and sequence lengths must share a device")
+    # PA always supplies seqused_k. Its max_seqlen_k is not a fixed BSND stride.
+    return build_metadata(q, cu_seqlens_q, seqused_q, seqused_k, cmp_residual_k,
+                          candidate_block_length.reshape(-1, 1), batch=batch, max_tasks=1, capacity=-1,
+                          splits=choose_splits(topk), mask=mask_mode, ratio=cmp_ratio, sparse=True)
+
+
+def _sequence(tensor, name, device, count=None):
+    if tensor is None or tensor.dtype != torch.int32 or tensor.ndim != 1:
+        raise ValueError(f"{name} must be a one-dimensional int32 tensor")
+    if tensor.device != device or device.type != "npu" or not tensor.is_contiguous():
+        raise ValueError(f"{name} must be contiguous on the input NPU device")
+    if count is not None and tensor.numel() != count:
+        raise ValueError(f"{name} must have {count} entries")
+
+
+def _tnd_geometry(lengths, cu_q, cu_k, used_q, used_k, residual, *, topk, mask_mode, cmp_ratio,
+                  fixed_batch=None):
+    invalid_input = lengths.ndim != 2 or lengths.shape[1] != 1 or lengths.shape[0] <= 0
+    invalid_input = invalid_input or lengths.dtype != torch.int32 or lengths.device.type != "npu"
+    if invalid_input or not lengths.is_contiguous():
+        raise ValueError("Candidate_block_length must be contiguous NPU int32 (T1,1), T1>0")
+    device = lengths.device
+    batch = fixed_batch
+    if batch is None:
+        _sequence(cu_q, "cu_seqlens_q", device)
+        if cu_q.numel() < 2:
+            raise ValueError("Cu_seqlens_q must contain at least two boundaries")
+        batch = cu_q.numel() - 1
+        _sequence(cu_k, "cu_seqlens_k", device, batch + 1)
+    for name, tensor in (("seqused_q", used_q), ("seqused_k", used_k)):
+        if tensor is not None:
+            _sequence(tensor, name, device, batch)
+    if int(mask_mode) not in (0, 3):
+        raise ValueError(f"mask_mode must be 0 or 3, got {mask_mode}")
+    if not 1 <= int(cmp_ratio) <= 128:
+        raise ValueError(f"cmp_ratio must be in [1, 128], got {cmp_ratio}")
+    if not 1 <= int(topk) <= 8192:
+        raise ValueError(f"topk must be in [1, 8192], got {topk}")
+    if int(mask_mode) == 3 and int(cmp_ratio) != 1:
+        _sequence(residual, "cmp_residual_k", device, batch)
+    elif residual is not None:
+        raise ValueError("Cmp_residual_k requires mask_mode=3 and cmp_ratio!=1")
+    return batch
+
+
+def _build_tnd_metadata(lengths, cu_q, cu_k, used_q, used_k, residual, *, batch, topk, mask_mode, cmp_ratio,
+                        capacity=0, output_idx_offset=None):
+    from types import SimpleNamespace
+
+    geometry = SimpleNamespace(shape=(lengths.shape[0], 32), device=lengths.device)
+    return build_metadata(geometry, cu_q, used_q, used_k, residual, lengths, batch=batch, max_tasks=1,
+                          capacity=capacity,
+                          splits=choose_splits(int(topk)), mask=int(mask_mode), ratio=int(cmp_ratio), sparse=True,
+                          output_idx_offset=output_idx_offset, cu_k=cu_k)

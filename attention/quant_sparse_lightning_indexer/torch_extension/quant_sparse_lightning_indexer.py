@@ -7,6 +7,7 @@
 # INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 # See LICENSE in the root of the software repository for the full text of the License.
 # -----------------------------------------------------------------------------------------------------------
+from importlib import import_module
 from typing import Optional
 import torch
 from torch.library import impl
@@ -15,9 +16,8 @@ from cann_ops_transformer.op_builder import OpBuilder, get_as_library
 
 QLI_METADATA_SIZE = 1024
 QLI_METADATA_OP_NAME = "quant_lightning_indexer_metadata"
-# 第二级 consumer 算子自带的 metadata 入口：输出长度固定 QLI_METADATA_SIZE（与 tiling 的
-# METADATA_LIMIT 对齐），不依赖第一级 metadata 算子的设备相关长度。
 QSLI_METADATA_OP_NAME = "quant_sparse_lightning_indexer_metadata"
+QSLI_A6_METADATA_SIZE = 2048
 
 
 def _is_ascend_950(device):
@@ -25,6 +25,25 @@ def _is_ascend_950(device):
     return device.type == "npu" and torch.npu.get_device_name(device.index).startswith(
         "Ascend950"
     )
+
+
+def _is_ascend_960(device):
+    device = torch.device(device)
+    return device.type == "npu" and torch.npu.get_device_name(device.index).startswith(
+        "Ascend960"
+    )
+
+
+def _get_dsl_arch(device):
+    if _is_ascend_950(device):
+        return "arch35"
+    if _is_ascend_960(device):
+        return "arch92"
+    return None
+
+
+def _get_dsl_module(arch, name):
+    return import_module(f".op_dsl.{arch}.{name}", __package__)
 
 
 def _check_required_compute_tensors(
@@ -73,15 +92,15 @@ def _as_e8m0_storage(tensor, allow_bytes=False):
     return tensor.view(torch.uint8)
 
 
-def _validate_950_mode(quant_mode):
+def _validate_dsl_mode(quant_mode):
     if quant_mode != 5:
         raise ValueError(
-            "When using quant_sparse_lightning_indexer on Ascend 950, "
+            "When using quant_sparse_lightning_indexer on the DSL path, "
             f"quant_mode must be 5, but got {quant_mode}."
         )
 
 
-def _validate_950_layout(layout_q, layout_k, return_value=0):
+def _validate_dsl_layout(layout_q, layout_k, return_value=0):
     if (layout_q, layout_k) not in (
         ("TND", "TND"),
         ("TND", "PA_BBND"),
@@ -93,7 +112,8 @@ def _validate_950_layout(layout_q, layout_k, return_value=0):
         raise ValueError("return_value must be 0 or 1")
 
 
-def _quant_sparse_lightning_indexer_950(
+def _quant_sparse_lightning_indexer_dsl(
+    arch,
     q,
     k,
     w,
@@ -123,10 +143,10 @@ def _quant_sparse_lightning_indexer_950(
     """Run QSLI with the public candidate and quantization contract."""
     if candidate_block_length is None:
         raise TypeError(
-            "candidate_block_length must be a Tensor on Ascend 950, got None"
+            "candidate_block_length must be a Tensor on the DSL path, got None"
         )
-    _validate_950_layout(layout_q, layout_k, return_value)
-    _validate_950_mode(quant_mode)
+    _validate_dsl_layout(layout_q, layout_k, return_value)
+    _validate_dsl_mode(quant_mode)
     if candidate_block_size != 8:
         raise ValueError("candidate_block_size must be 8")
     _check_tensor_devices(
@@ -161,11 +181,8 @@ def _quant_sparse_lightning_indexer_950(
     else:
         key_scale = _as_e8m0_storage(descale_k, allow_bytes=True)
     with torch.npu.device(q.device):
-        from .op_dsl.quant_sparse_lightning_indexer import (
-            quant_sparse_lightning_indexer as compute_950,
-        )
-
-        return compute_950(
+        module = _get_dsl_module(arch, "quant_sparse_lightning_indexer")
+        return module.quant_sparse_lightning_indexer(
             _as_mxfp4_storage(q),
             _as_mxfp4_storage(k),
             w,
@@ -193,7 +210,8 @@ def _quant_sparse_lightning_indexer_950(
         )
 
 
-def _quant_sparse_lightning_indexer_metadata_950(
+def _quant_sparse_lightning_indexer_metadata_dsl(
+    arch,
     num_heads_q,
     num_heads_k,
     head_dim,
@@ -216,8 +234,8 @@ def _quant_sparse_lightning_indexer_metadata_950(
     candidate_block_size,
 ):
     if candidate_block_length is None:
-        raise ValueError("Ascend 950 requires candidate_block_length")
-    _validate_950_mode(quant_mode)
+        raise ValueError("QSLI DSL requires candidate_block_length")
+    _validate_dsl_mode(quant_mode)
     if candidate_block_size != 8:
         raise ValueError("candidate_block_size must be 8")
     device = _get_metadata_device(
@@ -234,13 +252,10 @@ def _quant_sparse_lightning_indexer_metadata_950(
     layout_k = "BSND" if layout_k is None else layout_k
     mask_mode = 0 if mask_mode is None else mask_mode
     cmp_ratio = 1 if cmp_ratio is None else cmp_ratio
-    _validate_950_layout(layout_q, layout_k)
+    _validate_dsl_layout(layout_q, layout_k)
     with torch.npu.device(device):
-        from .op_dsl.quant_sparse_lightning_indexer_metadata import (
-            quant_sparse_lightning_indexer_metadata as metadata_950,
-        )
-
-        return metadata_950(
+        module = _get_dsl_module(arch, "quant_sparse_lightning_indexer_metadata")
+        return module.quant_sparse_lightning_indexer_metadata(
             candidate_block_length,
             num_heads_q=num_heads_q,
             num_heads_k=num_heads_k,
@@ -326,18 +341,21 @@ class QuantSparseLightningIndexerOpBuilder(OpBuilder):
             candidate_block_length: Optional[torch.Tensor] = None,
             candidate_block_size: int = 8,
         ):
-            return torch.empty(
-                (QLI_METADATA_SIZE,),
-                dtype=torch.int32,
-                device=_get_metadata_device(
-                    cu_seqlens_q,
-                    cu_seqlens_k,
-                    seqused_q,
-                    seqused_k,
-                    cmp_residual_k,
-                    candidate_block_length,
-                ),
+            device = _get_metadata_device(
+                cu_seqlens_q,
+                cu_seqlens_k,
+                seqused_q,
+                seqused_k,
+                cmp_residual_k,
+                candidate_block_length,
             )
+            target = device
+            if device.type == "meta" and torch.npu.is_available():
+                target = torch.device("npu", torch.npu.current_device())
+            size = (
+                QSLI_A6_METADATA_SIZE if _is_ascend_960(target) else QLI_METADATA_SIZE
+            )
+            return torch.empty((size,), dtype=torch.int32, device=device)
 
         @torch.library.register_fake(
             "cann_ops_transformer::quant_sparse_lightning_indexer"
@@ -472,8 +490,10 @@ def _quant_sparse_lightning_indexer_npu(
     )
     if query.device.type == "cpu":
         raise ValueError("Query must be an NPU tensor")
-    if _is_ascend_950(query.device):
-        return _quant_sparse_lightning_indexer_950(
+    arch = _get_dsl_arch(query.device)
+    if arch:
+        return _quant_sparse_lightning_indexer_dsl(
+            arch,
             query,
             key,
             weights,
@@ -500,7 +520,7 @@ def _quant_sparse_lightning_indexer_npu(
             return_value=return_value,
         )
     if return_value != 0:
-        raise ValueError("return_value=1 requires Ascend 950")
+        raise ValueError("return_value=1 requires Ascend 950 or Ascend 960")
     op_module = quant_sparse_lightning_indexer_op_builder.load()
     return op_module.quant_sparse_lightning_indexer(
         query,
@@ -551,12 +571,7 @@ def _quant_sparse_lightning_indexer_metadata_impl(
     candidate_block_length=None,
     candidate_block_size=8,
 ):
-    """第二级 consumer 算子的分核信息（metadata）生成入口，输出固定 1024 个 int32。
-
-    与第一级 metadata 的差异：长度不随设备核数变化，直接对齐本算子 tiling 的
-    METADATA_LIMIT（1024），因此可以被 quant_sparse_lightning_indexer 直接消费，
-    不需要调用方再做补齐。
-    """
+    """Generate the LI/LD schedule in the device-specific metadata layout."""
     device = None
     for tensor in (
         cu_seqlens_q,
@@ -573,8 +588,10 @@ def _quant_sparse_lightning_indexer_metadata_impl(
         device = torch.device("npu", torch.npu.current_device())
     if device.type == "cpu":
         raise ValueError("Metadata sequence inputs must be on NPU")
-    if _is_ascend_950(device):
-        return _quant_sparse_lightning_indexer_metadata_950(
+    arch = _get_dsl_arch(device)
+    if arch:
+        return _quant_sparse_lightning_indexer_metadata_dsl(
+            arch,
             num_heads_q,
             num_heads_k,
             head_dim,
