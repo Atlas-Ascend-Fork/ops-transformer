@@ -293,8 +293,11 @@ class _BlockAttentionResidualsFunction(torch.autograd.Function):
         partial_block, block_res, proj_weight, norm_weight, inv_norm, probs = (
             ctx.saved_tensors
         )
-        return (
-            *block_attention_residuals_backward(
+        is_1d = proj_weight.dim() == PROJ_WEIGHT_RANK
+        if is_1d:
+            proj_weight = proj_weight.unsqueeze(0)
+        grad_partial_block, grad_block_res, grad_proj_weight, grad_norm_weight = (
+            block_attention_residuals_backward(
                 partial_block,
                 block_res,
                 proj_weight,
@@ -303,7 +306,15 @@ class _BlockAttentionResidualsFunction(torch.autograd.Function):
                 inv_norm,
                 probs,
                 valid_block_num=ctx.valid_block_num,
-            ),
+            )
+        )
+        if is_1d:
+            grad_proj_weight = grad_proj_weight.squeeze(0)
+        return (
+            grad_partial_block,
+            grad_block_res,
+            grad_proj_weight,
+            grad_norm_weight,
             None,
             None,
         )
