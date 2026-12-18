@@ -56,6 +56,16 @@ UB_DSB_NZ_MD_CUR_ADDR = 0x28000  # dsb_nz_md_cur
 UB_DKV_ADDR = 0x2C000  # dkv / dkv_cast / moveX1 / reduce_ld1
 UB_DKV_NZ_ADDR = 0x34000  # dkv_nz / dkv_nz_md_prev
 UB_DKV_NZ_MD_CUR_ADDR = 0x38000  # dkv_nz_md_cur
+# coff=2 & cmpRatio=4：mini 附加块 tiles——置于 kv/ape 区域尾部
+# （scatter 后 kv 已死 / ape 累加仅用 0x0C000-0x0C800），与 kv/ape 共享 mutex [2]；
+# 生存期 = mini-pass → 本 chunk cast 尾部搬移，chunk 串行复用无跨 chunk 残留依赖
+UB_MINI_DC_F16_ADDR = 0x0D000  # mini dc_f16 [1,64]
+UB_MINI_DC_F32_ADDR = 0x0D200  # mini dc_f32 [1,64]
+UB_MINI_KV_ADDR = 0x0D400  # mini kv [8,64] fp32
+UB_MINI_SM_ADDR = 0x0DC00  # mini softmax/dsb [8,64] fp32
+UB_MINI_DKV_ADDR = 0x0E400  # mini dkv [8,64] fp32
+UB_MINI_DKV_CAST_ADDR = 0x0EC00  # mini dkv cast [8,64] bf16（md 视图 [4,128]）
+UB_MINI_DSB_CAST_ADDR = 0x0F000  # mini dsb cast [8,64] bf16（md 视图 [4,128]）
 L1_KV0_ADDR = 0x00000  # L1Kv0 (NZ/ZN)
 L1_KV1_ADDR = 0x10000  # L1Kv1 (NZ/ZN)
 L1_SB0_ADDR = 0x20000  # L1Score0 (NZ/ZN)
@@ -646,6 +656,176 @@ def _mm1_sub_tile(
         )
 
 
+def _mm1_merged_phase(
+    mph_matmul_ctx,
+    mph_sub_vec_idx,
+    mph_w_idx,
+    mph_first,
+    mph_lc0,
+    mph_lc1,
+    mph_cv_l0a,
+    mph_cv_l0b,
+    mph_l1_w_db,
+    mph_l1_kv0,
+    mph_l1_kv1,
+    mph_l1_sb0,
+    mph_l1_sb1,
+    mph_wkv_t,
+    mph_wgate_t,
+    mph_n_start,
+    mph_h,
+):
+    """单 (sv,wIdx) 相位——l0a 装载 + wkv/wgate L1 加载 + l0b 双块
+    + matmul/matmul_acc（首相位覆盖写，其余原地累加）进同一对 l0c"""
+    n_tile_rows = mph_matmul_ctx.n_tile_rows0
+    w_l1 = mph_l1_w_db.next()
+    src_l1 = (
+        (mph_l1_kv0 if mph_sub_vec_idx == 0 else mph_l1_kv1)
+        if mph_w_idx == 0
+        else (mph_l1_sb0 if mph_sub_vec_idx == 0 else mph_l1_sb1)
+    )
+    # KHS（coff=1 & cr=2 & headDim=512）：sv 即 K 半区序号，wkv/wgate 行偏移 =
+    # k*D_BASE（本核 K 范围 [nStart, nStart+2*D_BASE) 内的半区）；C4 语义不变
+    w_row_off = (
+        mph_sub_vec_idx * D_BASE_SIZE
+        if (
+            Coff == 1
+            and mph_matmul_ctx.cmp_ratio == 2
+            and mph_matmul_ctx.head_dim == 512
+        )
+        else mph_sub_vec_idx * mph_matmul_ctx.head_dim
+    )
+    l0a = mph_cv_l0a.next()
+    pl.set_validshape(l0a, [n_tile_rows, D_BASE_SIZE])
+    pl.set_validshape(src_l1, [n_tile_rows, D_BASE_SIZE])
+    pl.move(l0a, src_l1)
+    pl.set_validshape(w_l1, [D_BASE_SIZE, H_L1_BASE_SIZE])
+    if mph_w_idx == 0:
+        pl.load(w_l1, mph_wkv_t, [mph_n_start + w_row_off, mph_h])
+    else:
+        pl.load(w_l1, mph_wgate_t, [mph_n_start + w_row_off, mph_h])
+    lb0 = mph_cv_l0b.next()
+    lb1 = mph_cv_l0b.next()
+    pl.set_validshape(lb0, [D_BASE_SIZE, H_BASE_SIZE])
+    pl.set_validshape(lb1, [D_BASE_SIZE, H_BASE_SIZE])
+    pl.move(lb0, w_l1, offset=[0, 0])
+    pl.move(lb1, w_l1, offset=[0, H_BASE_SIZE])
+    if mph_first:
+        pl.matmul(mph_lc0, l0a, lb0)
+        pl.matmul(mph_lc1, l0a, lb1)
+    else:
+        pl.matmul_acc(mph_lc0, mph_lc0, l0a, lb0)
+        pl.matmul_acc(mph_lc1, mph_lc1, l0a, lb1)
+
+
+def _mm1_sub_tile_merged(
+    m1sm_matmul_ctx,
+    m1sm_h,
+    m1sm_cv_l0a,
+    m1sm_cv_l0b,
+    m1sm_cv_l0c,
+    m1sm_l1_w_db,
+    m1sm_l1_kv0,
+    m1sm_l1_kv1,
+    m1sm_l1_sb0,
+    m1sm_l1_sb1,
+    m1sm_wkv_t,
+    m1sm_wgate_t,
+    m1sm_d_x_result_gm,
+    m1sm_n_start,
+    m1sm_dx_row_base,
+):
+    """coff=2 & cmpRatio=4 单 h 块——prev/cur 双通道 × wkv/wgate
+    4 相位连 acc 进同一对 l0c，末尾一次覆盖写 plane 0（完整 dX）。
+
+    l0c 每 h 块 next()×2，4 缓冲组按 h 奇偶轮换 {#0,#1}/{#2,#3} 保持跨 h 流水重叠；
+    sv0/sv1 结果合入同一次 store，同地址写写对与原子加 RMW 全部消除（det 非确定
+    根治），store 次数较原始 4→2。"""
+    n_tile_rows = m1sm_matmul_ctx.n_tile_rows0
+    lc0 = m1sm_cv_l0c.next()
+    lc1 = m1sm_cv_l0c.next()
+    pl.set_validshape(lc0, [n_tile_rows, H_BASE_SIZE])
+    pl.set_validshape(lc1, [n_tile_rows, H_BASE_SIZE])
+    _mm1_merged_phase(
+        m1sm_matmul_ctx,
+        0,
+        0,
+        True,
+        lc0,
+        lc1,
+        m1sm_cv_l0a,
+        m1sm_cv_l0b,
+        m1sm_l1_w_db,
+        m1sm_l1_kv0,
+        m1sm_l1_kv1,
+        m1sm_l1_sb0,
+        m1sm_l1_sb1,
+        m1sm_wkv_t,
+        m1sm_wgate_t,
+        m1sm_n_start,
+        m1sm_h,
+    )
+    _mm1_merged_phase(
+        m1sm_matmul_ctx,
+        1,
+        0,
+        False,
+        lc0,
+        lc1,
+        m1sm_cv_l0a,
+        m1sm_cv_l0b,
+        m1sm_l1_w_db,
+        m1sm_l1_kv0,
+        m1sm_l1_kv1,
+        m1sm_l1_sb0,
+        m1sm_l1_sb1,
+        m1sm_wkv_t,
+        m1sm_wgate_t,
+        m1sm_n_start,
+        m1sm_h,
+    )
+    _mm1_merged_phase(
+        m1sm_matmul_ctx,
+        0,
+        1,
+        False,
+        lc0,
+        lc1,
+        m1sm_cv_l0a,
+        m1sm_cv_l0b,
+        m1sm_l1_w_db,
+        m1sm_l1_kv0,
+        m1sm_l1_kv1,
+        m1sm_l1_sb0,
+        m1sm_l1_sb1,
+        m1sm_wkv_t,
+        m1sm_wgate_t,
+        m1sm_n_start,
+        m1sm_h,
+    )
+    _mm1_merged_phase(
+        m1sm_matmul_ctx,
+        1,
+        1,
+        False,
+        lc0,
+        lc1,
+        m1sm_cv_l0a,
+        m1sm_cv_l0b,
+        m1sm_l1_w_db,
+        m1sm_l1_kv0,
+        m1sm_l1_kv1,
+        m1sm_l1_sb0,
+        m1sm_l1_sb1,
+        m1sm_wkv_t,
+        m1sm_wgate_t,
+        m1sm_n_start,
+        m1sm_h,
+    )
+    pl.store(m1sm_d_x_result_gm, lc0, [0, m1sm_dx_row_base, m1sm_h])
+    pl.store(m1sm_d_x_result_gm, lc1, [0, m1sm_dx_row_base, m1sm_h + H_BASE_SIZE])
+
+
 def _compute_dx_partial(
     dx_matmul_ctx,
     dx_db_idx,
@@ -667,33 +847,77 @@ def _compute_dx_partial(
     group_num = dx_matmul_ctx.group_num
     group_idx = cube_core_idx // group_size
     intra_group_idx = cube_core_idx % group_size
-    n_start = intra_group_idx * D_BASE_SIZE
+    # KHS（coff=1 & cr=2 & headDim=512）：组内按 K 半区切（每核 K 范围 2*D_BASE）
+    n_start = (
+        intra_group_idx * D_BASE_SIZE * 2
+        if (
+            Coff == 1 and dx_matmul_ctx.cmp_ratio == 2 and dx_matmul_ctx.head_dim == 512
+        )
+        else intra_group_idx * D_BASE_SIZE
+    )
     dx_row_base = (
         dx_db_idx * dx_matmul_ctx.cube_core_num + cube_core_idx
     ) * dx_matmul_ctx.cube_m_base_size
-    for h in pl.range(0, dx_matmul_ctx.hidden_size, H_L1_BASE_SIZE):
-        for w_idx in pl.range(0, 2):
-            for sub_vec_idx in pl.range(0, 2):
-                _mm1_sub_tile(
-                    dx_matmul_ctx,
-                    h,
-                    w_idx,
-                    sub_vec_idx,
-                    dx_db_idx,
-                    dx_cv_l0a,
-                    dx_cv_l0b,
-                    dx_cv_l0c,
-                    dx_l1_w_db,
-                    dx_l1_kv0,
-                    dx_l1_kv1,
-                    dx_l1_sb0,
-                    dx_l1_sb1,
-                    dx_wkv_t,
-                    dx_wgate_t,
-                    dx_d_x_result_gm,
-                    n_start,
-                    dx_row_base,
-                )
+    # h-split: 本核 hidden 列分片 [h_lo, h_hi)（组内 K 覆盖不变，仅列收窄；
+    # dX ws 槽位仍按核，列分片写）
+    h_split = dx_matmul_ctx.h_split
+    if h_split > 1:
+        dx_h_part = group_idx % h_split
+        dx_h_slice = dx_matmul_ctx.hidden_size // h_split
+        dx_h_lo = dx_h_part * dx_h_slice
+        dx_h_hi = dx_h_lo + dx_h_slice
+    else:
+        dx_h_lo = 0
+        dx_h_hi = dx_matmul_ctx.hidden_size
+    # coff=2 & cmpRatio=4 走 4 相位连 acc 单 store 路径
+    # （plane0 直接落完整 dX；phase-3 只读 plane 0，next-block/dXCache 分支失活）
+    # KHS: coff=1 & cr=2 & headDim=512 同走 merged——sv=K 半区，4 相位
+    # （kv/sb × k0/k1）连 acc 落 K 合并 partial（组内 plane 数 4→2）
+    dx_merged = (Coff == 2 and dx_matmul_ctx.cmp_ratio == 4) or (
+        Coff == 1 and dx_matmul_ctx.cmp_ratio == 2 and dx_matmul_ctx.head_dim == 512
+    )
+    for h in pl.range(dx_h_lo, dx_h_hi, H_L1_BASE_SIZE):
+        if dx_merged:
+            _mm1_sub_tile_merged(
+                dx_matmul_ctx,
+                h,
+                dx_cv_l0a,
+                dx_cv_l0b,
+                dx_cv_l0c,
+                dx_l1_w_db,
+                dx_l1_kv0,
+                dx_l1_kv1,
+                dx_l1_sb0,
+                dx_l1_sb1,
+                dx_wkv_t,
+                dx_wgate_t,
+                dx_d_x_result_gm,
+                n_start,
+                dx_row_base,
+            )
+        else:
+            for w_idx in pl.range(0, 2):
+                for sub_vec_idx in pl.range(0, 2):
+                    _mm1_sub_tile(
+                        dx_matmul_ctx,
+                        h,
+                        w_idx,
+                        sub_vec_idx,
+                        dx_db_idx,
+                        dx_cv_l0a,
+                        dx_cv_l0b,
+                        dx_cv_l0c,
+                        dx_l1_w_db,
+                        dx_l1_kv0,
+                        dx_l1_kv1,
+                        dx_l1_sb0,
+                        dx_l1_sb1,
+                        dx_wkv_t,
+                        dx_wgate_t,
+                        dx_d_x_result_gm,
+                        n_start,
+                        dx_row_base,
+                    )
 
 
 def _mm2_store(
@@ -755,7 +979,9 @@ def _mm2_l0a_load(
             if Coff == 1
             else m2l_m_start
         )
-        if Coff == 2 and m2l_sub_vec_idx == 0:
+        # sv0 的 L1 已是移位 prev（= block v+1 的 prev 通道），
+        # x 行 = block v 自身槽位行 [mStart, mStart+dts*cr)，不再回退 cr（头部行）
+        if Coff == 2 and m2l_sub_vec_idx == 0 and m2l_matmul_ctx.cmp_ratio != 4:
             x_off = x_off - m2l_matmul_ctx.cmp_ratio
         pl.set_validshape(m2l_w_l1, [m2l_n_tile_rows, H_L1_BASE_SIZE])
         # x 单平面（组内成员 0 在 Phase 1 写入）
@@ -833,6 +1059,84 @@ def _mm2_core(
             m2c_d_wkv_result_gm,
             m2c_d_w_gate_result_gm,
         )
+
+
+def _mm2_core_khs_pair(
+    m2k_matmul_ctx,
+    m2k_round_idx,
+    m2k_k_half,
+    m2k_w_idx,
+    m2k_n_l0,
+    m2k_h,
+    m2k_dw_row_base,
+    m2k_m_start_a,
+    m2k_m_start_b,
+    m2k_n_rows_a,
+    m2k_n_rows_b,
+    m2k_w_l1_a,
+    m2k_w_l1_b,
+    m2k_cv_l0a,
+    m2k_cv_l0b,
+    m2k_cv_l0c,
+    m2k_l1_kv0_a,
+    m2k_l1_kv1_a,
+    m2k_l1_sb0_a,
+    m2k_l1_sb1_a,
+    m2k_l1_kv0_b,
+    m2k_l1_kv1_b,
+    m2k_l1_sb0_b,
+    m2k_l1_sb1_b,
+    m2k_d_wkv_result_gm,
+    m2k_d_w_gate_result_gm,
+):
+    """KHS-P mm2 核心块：配对窗口 (wA, wB) 双累加单写回
+
+    单 (kHalf, wIdx, nL0) 调用：l0a 两槽分别驻留 wA/wB 的 dkv/dsb 半区
+    tile（仅 nL0==0 装载；每 (k,w) 4 次 next 恰好 2 槽轮转对齐，nL0=128
+    复用同槽）；l0b 先后搬 wA/wB 的 x 列块，matmul(wA) 覆盖写 +
+    matmul_acc(wB) 原地累加进同一 l0c，单次 store——dW ws 写流量减半。
+    store 轮门 = 激活序 r//2（首激活覆盖写，后续原子加）。
+    nB==0（wB 缺席：组工作止于偶轮 / 末窗收尾）时 wB 装载/搬移/累加跳过。
+    """
+    l0a_a = m2k_cv_l0a.next()
+    l0a_b = m2k_cv_l0a.next()
+    pl.set_validshape(l0a_a, [D_BASE_SIZE, m2k_n_rows_a])
+    pl.set_validshape(l0a_b, [D_BASE_SIZE, m2k_n_rows_b])
+    if m2k_n_l0 == 0:
+        src_l1_a = (
+            (m2k_l1_kv0_a if m2k_k_half == 0 else m2k_l1_kv1_a)
+            if m2k_w_idx == 0
+            else (m2k_l1_sb0_a if m2k_k_half == 0 else m2k_l1_sb1_a)
+        )
+        src_l1_b = (
+            (m2k_l1_kv0_b if m2k_k_half == 0 else m2k_l1_kv1_b)
+            if m2k_w_idx == 0
+            else (m2k_l1_sb0_b if m2k_k_half == 0 else m2k_l1_sb1_b)
+        )
+        pl.set_validshape(src_l1_a, [D_BASE_SIZE, m2k_n_rows_a])
+        pl.move(l0a_a, src_l1_a)
+        if m2k_n_rows_b > 0:
+            pl.set_validshape(src_l1_b, [D_BASE_SIZE, m2k_n_rows_b])
+            pl.move(l0a_b, src_l1_b)
+    l0b = m2k_cv_l0b.next()
+    l0c = m2k_cv_l0c.next()
+    pl.set_validshape(l0b, [m2k_n_rows_a, H_BASE_SIZE])
+    pl.set_validshape(l0c, [D_BASE_SIZE, H_BASE_SIZE])
+    pl.move(l0b, m2k_w_l1_a, offset=[0, m2k_n_l0])
+    pl.matmul(l0c, l0a_a, l0b)
+    if m2k_n_rows_b > 0:
+        pl.set_validshape(l0b, [m2k_n_rows_b, H_BASE_SIZE])
+        pl.move(l0b, m2k_w_l1_b, offset=[0, m2k_n_l0])
+        pl.matmul_acc(l0c, l0c, l0a_b, l0b)
+    _mm2_store(
+        m2k_round_idx // 2,
+        m2k_w_idx,
+        m2k_dw_row_base + m2k_k_half * D_BASE_SIZE,
+        m2k_h + m2k_n_l0,
+        l0c,
+        m2k_d_wkv_result_gm,
+        m2k_d_w_gate_result_gm,
+    )
 
 
 def _mm2_sub_block(
@@ -950,15 +1254,32 @@ def _compute_dw_partial(
     group_idx = cube_core_idx // group_size
     intra_group_idx = cube_core_idx % group_size
     total_head_dim = dw_matmul_ctx.total_head_dim
-    dw_row_base = group_idx * total_head_dim + intra_group_idx * D_BASE_SIZE
+    h_split = dw_matmul_ctx.h_split
+    # h-split: dW ws 槽位 = 窗口号（team 内 H 个 group 列分片共写同槽，列不相交
+    # 无冲突；槽位号与原始 group t 同构，reduce 侧零改动）；x 读 = lead 区域
+    if h_split > 1:
+        dw_window_idx = group_idx // h_split
+        dw_lead_group_idx = dw_window_idx * h_split
+        dw_h_part = group_idx % h_split
+        dw_h_slice = dw_matmul_ctx.hidden_size // h_split
+        dw_h_lo = dw_h_part * dw_h_slice
+        dw_h_hi = dw_h_lo + dw_h_slice
+    else:
+        dw_window_idx = group_idx
+        dw_lead_group_idx = group_idx
+        dw_h_lo = 0
+        dw_h_hi = dw_matmul_ctx.hidden_size
+    # KHS（coff=1 & cr=2 & headDim=512）走 _compute_dw_partial_khs_pair，
+    # 本函数仅保留原始 sv 路径
+    dw_row_base = dw_window_idx * total_head_dim + intra_group_idx * D_BASE_SIZE
     db_row_cnt = dw_matmul_ctx.db_row_cnt
     # group 区域步长用实际值 groupRowStride（与 _arrange_x 写方逐字节对齐）
     m_start = (
         dw_db_idx * db_row_cnt
-        + group_idx * dw_matmul_ctx.group_row_stride
+        + dw_lead_group_idx * dw_matmul_ctx.group_row_stride
         + (Coff - 1) * dw_matmul_ctx.cmp_ratio
     )
-    for h in pl.range(0, dw_matmul_ctx.hidden_size, H_L1_BASE_SIZE):
+    for h in pl.range(dw_h_lo, dw_h_hi, H_L1_BASE_SIZE):
         for sub_vec_idx in pl.range(0, 2):
             _mm2_sub_vec(
                 dw_matmul_ctx,
@@ -979,6 +1300,108 @@ def _compute_dw_partial(
                 dw_d_wkv_result_gm,
                 dw_d_w_gate_result_gm,
             )
+
+
+def _compute_dw_partial_khs_pair(
+    dw_matmul_ctx,
+    dw_round_idx,
+    dw_round_cnt,
+    dw_n_tile_rows_prev,
+    dw_cv_l0a,
+    dw_cv_l0b,
+    dw_cv_l0c,
+    dw_l1_w_db,
+    dw_l1_kv0_a,
+    dw_l1_kv1_a,
+    dw_l1_sb0_a,
+    dw_l1_sb1_a,
+    dw_l1_kv0_b,
+    dw_l1_kv1_b,
+    dw_l1_sb0_b,
+    dw_l1_sb1_b,
+    dw_x_arrange_gm,
+    dw_d_wkv_result_gm,
+    dw_d_w_gate_result_gm,
+):
+    """KHS-P mm2：配对窗口 (wA=偶窗, wB=奇窗) 合并累加，dW 写回减半
+
+    激活规则（与主循环 khs_pair/khs_tail 门一致）：奇数轮 r 配对
+    (r-1, r)；round_cnt 奇数时末窗（偶号）在 r=round_cnt-1 单独收尾
+    （wB 置 0 退化）。wA 恒偶号窗 → x 恒读 db 平面 0；wB 恒奇号窗 →
+    平面 1。zn tile 组每次激活恰双 next（vec 侧按轮写 slot=round%2，
+    偶数轮 mm2 不激活不推进 → 激活时游标恒指 slot0=wA 轮）。
+    nA==0（本组无工作）整体跳过；nB==0 时 wB 侧全部跳过。
+    """
+    cube_core_idx = pl.get_block_idx()
+    group_size = dw_matmul_ctx.group_size
+    group_idx = cube_core_idx // group_size
+    intra_group_idx = cube_core_idx % group_size
+    total_head_dim = dw_matmul_ctx.total_head_dim
+    h_split = dw_matmul_ctx.h_split
+    if h_split > 1:
+        dw_window_idx = group_idx // h_split
+        dw_lead_group_idx = dw_window_idx * h_split
+        dw_h_part = group_idx % h_split
+        dw_h_slice = dw_matmul_ctx.hidden_size // h_split
+        dw_h_lo = dw_h_part * dw_h_slice
+        dw_h_hi = dw_h_lo + dw_h_slice
+    else:
+        dw_window_idx = group_idx
+        dw_lead_group_idx = group_idx
+        dw_h_lo = 0
+        dw_h_hi = dw_matmul_ctx.hidden_size
+    # KHS：本核 K 范围 [intra*2*D_BASE, +2*D_BASE)
+    dw_row_base = dw_window_idx * total_head_dim + intra_group_idx * (D_BASE_SIZE * 2)
+    is_pair = dw_round_idx % 2 == 1
+    n_rows_a = dw_n_tile_rows_prev if is_pair else dw_matmul_ctx.n_tile_rows0
+    n_rows_b = dw_matmul_ctx.n_tile_rows0 if is_pair else 0
+    if n_rows_a > 0:
+        m_base = (
+            dw_lead_group_idx * dw_matmul_ctx.group_row_stride
+            + (Coff - 1) * dw_matmul_ctx.cmp_ratio
+        )
+        m_start_a = m_base
+        m_start_b = dw_matmul_ctx.db_row_cnt + m_base
+        for h in pl.range(dw_h_lo, dw_h_hi, H_L1_BASE_SIZE):
+            w_l1_a = dw_l1_w_db.next()
+            w_l1_b = dw_l1_w_db.next()
+            # x 单平面（组内成员 0 在 Phase 1 写入）；k 半区共读同一行窗
+            pl.set_validshape(w_l1_a, [n_rows_a, H_L1_BASE_SIZE])
+            pl.load(w_l1_a, dw_x_arrange_gm, [0, m_start_a, h])
+            if n_rows_b > 0:
+                pl.set_validshape(w_l1_b, [n_rows_b, H_L1_BASE_SIZE])
+                pl.load(w_l1_b, dw_x_arrange_gm, [0, m_start_b, h])
+            for k_half in pl.range(0, 2):
+                for w_idx in pl.range(0, 2):
+                    for n_l0 in pl.range(0, H_L1_BASE_SIZE, H_BASE_SIZE):
+                        _mm2_core_khs_pair(
+                            dw_matmul_ctx,
+                            dw_round_idx,
+                            k_half,
+                            w_idx,
+                            n_l0,
+                            h,
+                            dw_row_base,
+                            m_start_a,
+                            m_start_b,
+                            n_rows_a,
+                            n_rows_b,
+                            w_l1_a,
+                            w_l1_b,
+                            dw_cv_l0a,
+                            dw_cv_l0b,
+                            dw_cv_l0c,
+                            dw_l1_kv0_a,
+                            dw_l1_kv1_a,
+                            dw_l1_sb0_a,
+                            dw_l1_sb1_a,
+                            dw_l1_kv0_b,
+                            dw_l1_kv1_b,
+                            dw_l1_sb0_b,
+                            dw_l1_sb1_b,
+                            dw_d_wkv_result_gm,
+                            dw_d_w_gate_result_gm,
+                        )
 
 
 # ================================================================
@@ -1212,8 +1635,13 @@ def _cast_to_l1_channel(
     tile_nz_md_cur,
     src_tile,
     temp_tile_group,
+    tile_mini_md,
 ):
-    """单通路（dkv/dsb 对称共用）：FP32→FP16 cast + ND→NZ + prev/cur 拆分（coff=1/2 统一）"""
+    """单通路（dkv/dsb 对称共用）：FP32→FP16 cast + ND→NZ + prev/cur 拆分（coff=1/2 统一）
+
+    coff=2 & cmpRatio=4: prev 通道改为移位提取——md rows [cr, dts*cr)
+    （= 各块 v 的 prev(v+1)）+ mini 附加块尾 cr 行，在 temp 内拼接为完整
+    [dts*cr, d_deal] 后走原 ND→NZ + insert 路径（nz/L1 侧零改动）；cur 通道不变。"""
     d_deal_size = vec_ctx.d_deal_size
     cmp_ratio = vec_ctx.cmp_ratio
     pl.set_validshape(tile_cast, [n_tile_rows, d_deal_size])
@@ -1223,12 +1651,29 @@ def _cast_to_l1_channel(
         pl.set_validshape(tile_nz, [n_tile_rows, d_deal_size])
         pl.move(tile_nz, tile_cast)
     else:
-        temp_tile = temp_tile_group.next()
-        pl.set_validshape(tile_cast_md, [deal_tc_size * cmp_ratio, d_deal_size])
-        pl.set_validshape(tile_nz_md_prev, [deal_tc_size * cmp_ratio, d_deal_size])
-        pl.set_validshape(temp_tile, [deal_tc_size * cmp_ratio, d_deal_size])
-        pl.move(temp_tile, tile_cast_md, offset=[0, 0])
-        pl.move(tile_nz_md_prev, temp_tile)
+        if cmp_ratio == 4:
+            # ── merged prev：主段（移位 cr 行）+ mini 尾段，单 temp 拼接 ──
+            main_rows = deal_tc_size * cmp_ratio - cmp_ratio
+            temp_tile = temp_tile_group.next()
+            if main_rows > 0:
+                pl.set_validshape(tile_cast_md, [main_rows, d_deal_size])
+                pl.set_validshape(temp_tile, [main_rows, d_deal_size])
+                pl.move(temp_tile, tile_cast_md, offset=[cmp_ratio, 0])
+            pl.set_validshape(temp_tile, [deal_tc_size * cmp_ratio, d_deal_size])
+            temp_tail = temp_tile[main_rows:, :]
+            pl.set_validshape(temp_tail, [cmp_ratio, d_deal_size])
+            pl.set_validshape(tile_mini_md, [cmp_ratio, d_deal_size])
+            pl.move(temp_tail, tile_mini_md)
+            pl.set_validshape(temp_tile, [deal_tc_size * cmp_ratio, d_deal_size])
+            pl.set_validshape(tile_nz_md_prev, [deal_tc_size * cmp_ratio, d_deal_size])
+            pl.move(tile_nz_md_prev, temp_tile)
+        else:
+            temp_tile = temp_tile_group.next()
+            pl.set_validshape(tile_cast_md, [deal_tc_size * cmp_ratio, d_deal_size])
+            pl.set_validshape(tile_nz_md_prev, [deal_tc_size * cmp_ratio, d_deal_size])
+            pl.set_validshape(temp_tile, [deal_tc_size * cmp_ratio, d_deal_size])
+            pl.move(temp_tile, tile_cast_md, offset=[0, 0])
+            pl.move(tile_nz_md_prev, temp_tile)
         temp_tile = temp_tile_group.next()
         pl.set_validshape(
             tile_cast_md[:, d_deal_size:], [deal_tc_size * cmp_ratio, d_deal_size]
@@ -1257,6 +1702,8 @@ def _cast_dkv_dsb_to_l1(
     cdt_tile_dsb_nz_md_prev,
     cdt_tile_dsb_nz_md_cur,
     cdt_temp_tile_group,
+    cdt_tile_mini_dkv_md,
+    cdt_tile_mini_dsb_md,
     cdt_l1_kv0,
     cdt_l1_kv1,
     cdt_l1_sb0,
@@ -1277,6 +1724,7 @@ def _cast_dkv_dsb_to_l1(
         cdt_tile_dkv_nz_md_cur,
         cdt_tile_temp,
         cdt_temp_tile_group,
+        cdt_tile_mini_dkv_md,
     )
     # dsb 通路
     _cast_to_l1_channel(
@@ -1290,6 +1738,7 @@ def _cast_dkv_dsb_to_l1(
         cdt_tile_dsb_nz_md_cur,
         cdt_tile_softmax,
         cdt_temp_tile_group,
+        cdt_tile_mini_dsb_md,
     )
     # insert L1：next() 已在主循环按轮提升（每通道每轮 1 次，槽位 = round%2 与 cube
     # 锁步），两 chunk 复用同轮句柄——coff=1 各用一对通道；coff=2 同通道分列写入
@@ -1322,12 +1771,15 @@ def _reduce_dx_ws_offset(
     p3l_sc_idx,
     prev_sc_idx,
     sc_inner_idx,
+    h_split,
 ):
-    """dX partial workspace 槽位偏移（相对块号 → group/块内序号映射）"""
+    """dX partial workspace 槽位偏移（相对块号 → group/块内序号映射）
+    h-split: 窗口 w 的 team 占核 [w*H*gs, (w+1)*H*gs)，槽位基址按 team 起点；
+    team 内第 p 个 group 的第 r 核 = 偏移 (p*gs+r)*m（调用方按 p 分列读取）"""
     rel_sc = p3l_sc_idx - prev_sc_idx
     return (
         db_idx * cube_core_num * cube_m_base_size
-        + (rel_sc // group_deal_sc_num) * group_size * cube_m_base_size
+        + (rel_sc // group_deal_sc_num) * (h_split * group_size) * cube_m_base_size
         + (rel_sc % group_deal_sc_num) * cmp_ratio
         + sc_inner_idx
     )
@@ -1354,7 +1806,9 @@ def _reduce_dx_setup(
     # start 节点局部副本（避免别名修改传入的 scIdxStart）
     start_sc_idx = rdsu_sc_idx_start
     prev_sc_idx = 0
-    if Coff == 2 and start_sc_idx != 0:
+    # plane0 行 v 已含 prev(v+1)+cur(v) 完整 dX——首块（v=0）
+    # 的 prev 产品由上一轮窗口 mini 计入，无需领先块回读（cache 分支自然失效）
+    if Coff == 2 and start_sc_idx != 0 and rdsu_vec_ctx.cmp_ratio != 4:
         start_sc_idx -= 1
         prev_sc_idx += 1
     b_start = rdsu_b_idx_start
@@ -1417,33 +1871,38 @@ def _reduce_dx_row(
     rdr_round_end_sc_idx,
     rdr_batch_end_sc_idx,
     rdr_sc_inner_idx,
+    rdr_p_idx,
+    rdr_slice_w,
     rdr_reduce_acc,
     rdr_reduce_ld_group,
     rdr_d_x_cache_gm,
     rdr_d_x_result_gm,
 ):
-    """单行压缩区累加：跨轮 cache 起算或 result 槽位起算 + 组间累加 + coff=2 下一块累加"""
+    """单行压缩区累加：跨轮 cache 起算或 result 槽位起算 + 组间累加 + coff=2 下一块累加
+    h-split: 按 p 分片（宽 slice_w、列偏移 p*slice_w），team 内第 p 个 group 的
+    group_size 个核槽位求和；跨轮 cache 分支仅 H=1 可达（round_cnt>=2 不启用 h-split）"""
     cube_core_num = rdr_vec_ctx.cube_core_num
-    hidden_size = rdr_vec_ctx.hidden_size
     group_size = rdr_vec_ctx.group_size
     cube_m_base_size = rdr_vec_ctx.cube_m_base_size
     cmp_ratio = rdr_vec_ctx.cmp_ratio
     group_deal_sc_num = rdr_vec_ctx.group_deal_sc_num
+    h_split = rdr_vec_ctx.h_split
+    col_off = rdr_p_idx * rdr_slice_w
     if rdr_p3l_sc_idx < rdr_prev_sc_idx:
         ws_offset = rdr_db_idx * cube_core_num * cube_m_base_size + rdr_sc_inner_idx
-        pl.set_validshape(rdr_reduce_acc, [1, hidden_size])
+        pl.set_validshape(rdr_reduce_acc, [1, rdr_slice_w])
         pl.load(
             rdr_reduce_acc,
             rdr_d_x_cache_gm,
-            [rdr_db_idx * cmp_ratio + rdr_sc_inner_idx, 0],
+            [rdr_db_idx * cmp_ratio + rdr_sc_inner_idx, col_off],
         )
         for r in pl.range(0, group_size):
             reduce_ld = rdr_reduce_ld_group.next()
-            pl.set_validshape(reduce_ld, [1, hidden_size])
+            pl.set_validshape(reduce_ld, [1, rdr_slice_w])
             pl.load(
                 reduce_ld,
                 rdr_d_x_result_gm,
-                [0, ws_offset + r * cube_m_base_size, 0],
+                [0, ws_offset + r * cube_m_base_size, col_off],
             )
             pl.add(rdr_reduce_acc, rdr_reduce_acc, reduce_ld)
     else:
@@ -1457,25 +1916,30 @@ def _reduce_dx_row(
             rdr_p3l_sc_idx,
             rdr_prev_sc_idx,
             rdr_sc_inner_idx,
+            h_split,
         )
-        pl.set_validshape(rdr_reduce_acc, [1, hidden_size])
-        pl.load(rdr_reduce_acc, rdr_d_x_result_gm, [Coff - 1, ws_offset, 0])
+        team_off = ws_offset + rdr_p_idx * group_size * cube_m_base_size
+        # plane 0 已含完整 dX（mm1 4 相位连 acc 单次覆盖写）
+        rdr_plane = 0 if (Coff == 2 and cmp_ratio == 4) else Coff - 1
+        pl.set_validshape(rdr_reduce_acc, [1, rdr_slice_w])
+        pl.load(rdr_reduce_acc, rdr_d_x_result_gm, [rdr_plane, team_off, col_off])
         if group_size > 1:
             for r in pl.range(1, group_size):
                 reduce_ld = rdr_reduce_ld_group.next()
-                pl.set_validshape(reduce_ld, [1, hidden_size])
+                pl.set_validshape(reduce_ld, [1, rdr_slice_w])
                 pl.load(
                     reduce_ld,
                     rdr_d_x_result_gm,
-                    [Coff - 1, ws_offset + r * cube_m_base_size, 0],
+                    [rdr_plane, team_off + r * cube_m_base_size, col_off],
                 )
                 pl.add(rdr_reduce_acc, rdr_reduce_acc, reduce_ld)
         if (
             Coff == 2
+            and rdr_vec_ctx.cmp_ratio != 4
             and rdr_p3l_sc_idx != rdr_round_end_sc_idx
             and rdr_p3l_sc_idx != rdr_batch_end_sc_idx
         ):
-            pl.set_validshape(rdr_reduce_acc, [1, hidden_size])
+            pl.set_validshape(rdr_reduce_acc, [1, rdr_slice_w])
             next_ws_offset = _reduce_dx_ws_offset(
                 rdr_db_idx,
                 cube_core_num,
@@ -1486,10 +1950,12 @@ def _reduce_dx_row(
                 rdr_p3l_sc_idx + 1,
                 rdr_prev_sc_idx,
                 rdr_sc_inner_idx,
+                h_split,
             )
+            next_team_off = next_ws_offset + rdr_p_idx * group_size * cube_m_base_size
             for r in pl.range(0, group_size):
                 reduce_ld = rdr_reduce_ld_group.next()
-                pl.set_validshape(reduce_ld, [1, hidden_size])
+                pl.set_validshape(reduce_ld, [1, rdr_slice_w])
                 pl.load(
                     reduce_ld,
                     rdr_d_x_result_gm,
@@ -1506,29 +1972,37 @@ def _reduce_dx_store(
     rdst_batch_end_sc_idx,
     rdst_sc_inner_idx,
     rdst_t_idx,
+    rdst_p_idx,
+    rdst_slice_w,
     rdst_reduce_acc,
     rdst_p3_cast,
     rdst_d_x_cache_gm,
     rdst_d_x_out_gm,
 ):
-    """行结果写回：coff=2 轮末块存 dXCache（下轮跨轮累加），否则 cast+store d_x"""
+    """行结果写回：coff=2 轮末块存 dXCache（下轮跨轮累加），否则 cast+store d_x
+    h-split: 按 p 列分片写（dXCache 分支仅 H=1 可达，H>1 时 round_cnt==1 无跨轮）"""
     cmp_ratio = rdst_vec_ctx.cmp_ratio
-    hidden_size = rdst_vec_ctx.hidden_size
     db_ratio = rdst_vec_ctx.db_ratio
+    # 轮末块 prev 产品已由本窗口 mini 计入 plane 0——完整 dX
+    # 直接写 d_x，无跨轮 dXCache 缓存/回读
     if (
         Coff == 2
+        and rdst_vec_ctx.cmp_ratio != 4
         and rdst_p3l_sc_idx == rdst_round_end_sc_idx
         and rdst_p3l_sc_idx != rdst_batch_end_sc_idx
     ):
         pl.store(
             rdst_d_x_cache_gm,
             rdst_reduce_acc,
-            [(rdst_db_idx + 1) % db_ratio * cmp_ratio + rdst_sc_inner_idx, 0],
+            [
+                (rdst_db_idx + 1) % db_ratio * cmp_ratio + rdst_sc_inner_idx,
+                rdst_p_idx * rdst_slice_w,
+            ],
         )
     else:
-        pl.set_validshape(rdst_p3_cast, [1, hidden_size])
+        pl.set_validshape(rdst_p3_cast, [1, rdst_slice_w])
         pl.cast(rdst_p3_cast, rdst_reduce_acc, mode=pl.RoundMode.CAST_ROUND)
-        pl.store(rdst_d_x_out_gm, rdst_p3_cast, [rdst_t_idx, 0])
+        pl.store(rdst_d_x_out_gm, rdst_p3_cast, [rdst_t_idx, rdst_p_idx * rdst_slice_w])
 
 
 def _reduce_dx_row_batched(
@@ -1540,33 +2014,38 @@ def _reduce_dx_row_batched(
     rdr_batch_end_sc_idx,
     rdr_sc_inner_idx,
     rdr_run_len,
+    rdr_p_idx,
+    rdr_slice_w,
     rdr_reduce_acc2d,
     rdr_reduce_ld2d_group,
     rdr_d_x_cache_gm,
     rdr_d_x_result_gm,
 ):
-    """批量行压缩区累加(同块内连续run_len行)"""
+    """批量行压缩区累加(同块内连续run_len行)
+    h-split: 按 p 分片（宽 slice_w、列偏移 p*slice_w）；跨轮 cache 分支仅
+    H=1 可达（round_cnt>=2 不启用 h-split）"""
     cube_core_num = rdr_vec_ctx.cube_core_num
-    hidden_size = rdr_vec_ctx.hidden_size
     group_size = rdr_vec_ctx.group_size
     cube_m_base_size = rdr_vec_ctx.cube_m_base_size
     cmp_ratio = rdr_vec_ctx.cmp_ratio
     group_deal_sc_num = rdr_vec_ctx.group_deal_sc_num
+    h_split = rdr_vec_ctx.h_split
+    col_off = rdr_p_idx * rdr_slice_w
     if rdr_p3l_sc_idx < rdr_prev_sc_idx:
         ws_offset = rdr_db_idx * cube_core_num * cube_m_base_size + rdr_sc_inner_idx
-        pl.set_validshape(rdr_reduce_acc2d, [rdr_run_len, hidden_size])
+        pl.set_validshape(rdr_reduce_acc2d, [rdr_run_len, rdr_slice_w])
         pl.load(
             rdr_reduce_acc2d,
             rdr_d_x_cache_gm,
-            [rdr_db_idx * cmp_ratio + rdr_sc_inner_idx, 0],
+            [rdr_db_idx * cmp_ratio + rdr_sc_inner_idx, col_off],
         )
         for r in pl.range(0, group_size):
             reduce_ld2d = rdr_reduce_ld2d_group.next()
-            pl.set_validshape(reduce_ld2d, [rdr_run_len, hidden_size])
+            pl.set_validshape(reduce_ld2d, [rdr_run_len, rdr_slice_w])
             pl.load(
                 reduce_ld2d,
                 rdr_d_x_result_gm,
-                [0, ws_offset + r * cube_m_base_size, 0],
+                [0, ws_offset + r * cube_m_base_size, col_off],
             )
             pl.add(rdr_reduce_acc2d, rdr_reduce_acc2d, reduce_ld2d)
     else:
@@ -1580,26 +2059,31 @@ def _reduce_dx_row_batched(
             rdr_p3l_sc_idx,
             rdr_prev_sc_idx,
             rdr_sc_inner_idx,
+            h_split,
         )
-        pl.set_validshape(rdr_reduce_acc2d, [rdr_run_len, hidden_size])
-        pl.load(rdr_reduce_acc2d, rdr_d_x_result_gm, [Coff - 1, ws_offset, 0])
+        team_off = ws_offset + rdr_p_idx * group_size * cube_m_base_size
+        # plane 0 已含完整 dX（mm1 4 相位连 acc 单次覆盖写）
+        rdr_plane = 0 if (Coff == 2 and cmp_ratio == 4) else Coff - 1
+        pl.set_validshape(rdr_reduce_acc2d, [rdr_run_len, rdr_slice_w])
+        pl.load(rdr_reduce_acc2d, rdr_d_x_result_gm, [rdr_plane, team_off, col_off])
         if group_size > 1:
             for r in pl.range(1, group_size):
                 reduce_ld2d = rdr_reduce_ld2d_group.next()
-                pl.set_validshape(reduce_ld2d, [rdr_run_len, hidden_size])
+                pl.set_validshape(reduce_ld2d, [rdr_run_len, rdr_slice_w])
                 pl.load(
                     reduce_ld2d,
                     rdr_d_x_result_gm,
-                    [Coff - 1, ws_offset + r * cube_m_base_size, 0],
+                    [rdr_plane, team_off + r * cube_m_base_size, col_off],
                 )
                 pl.add(rdr_reduce_acc2d, rdr_reduce_acc2d, reduce_ld2d)
 
         if (
             Coff == 2
+            and rdr_vec_ctx.cmp_ratio != 4
             and rdr_p3l_sc_idx != rdr_round_end_sc_idx
             and rdr_p3l_sc_idx != rdr_batch_end_sc_idx
         ):
-            pl.set_validshape(rdr_reduce_acc2d, [rdr_run_len, hidden_size])
+            pl.set_validshape(rdr_reduce_acc2d, [rdr_run_len, rdr_slice_w])
             next_ws_offset = _reduce_dx_ws_offset(
                 rdr_db_idx,
                 cube_core_num,
@@ -1610,14 +2094,16 @@ def _reduce_dx_row_batched(
                 rdr_p3l_sc_idx + 1,
                 rdr_prev_sc_idx,
                 rdr_sc_inner_idx,
+                h_split,
             )
+            next_team_off = next_ws_offset + rdr_p_idx * group_size * cube_m_base_size
             for r in pl.range(0, group_size):
                 reduce_ld2d = rdr_reduce_ld2d_group.next()
-                pl.set_validshape(reduce_ld2d, [rdr_run_len, hidden_size])
+                pl.set_validshape(reduce_ld2d, [rdr_run_len, rdr_slice_w])
                 pl.load(
                     reduce_ld2d,
                     rdr_d_x_result_gm,
-                    [0, next_ws_offset + r * cube_m_base_size, 0],
+                    [0, next_team_off + r * cube_m_base_size, col_off],
                 )
                 pl.add(rdr_reduce_acc2d, rdr_reduce_acc2d, reduce_ld2d)
 
@@ -1631,29 +2117,37 @@ def _reduce_dx_store_batched(
     rdst_sc_inner_idx,
     rdst_t_idx,
     rdst_run_len,
+    rdst_p_idx,
+    rdst_slice_w,
     rdst_reduce_acc2d,
     rdst_cast2d,
     rdst_d_x_cache_gm,
     rdst_d_x_out_gm,
 ):
-    """批量行结果写回：coff=2 轮末块存 dXCache，否则 cast+store d_x（整 run 2D 写）"""
+    """批量行结果写回：coff=2 轮末块存 dXCache，否则 cast+store d_x（整 run 2D 写）
+    h-split: 按 p 列分片写（dXCache 分支仅 H=1 可达，H>1 时 round_cnt==1 无跨轮）"""
     cmp_ratio = rdst_vec_ctx.cmp_ratio
-    hidden_size = rdst_vec_ctx.hidden_size
     db_ratio = rdst_vec_ctx.db_ratio
+    # 轮末块 prev 产品已由本窗口 mini 计入 plane 0——完整 dX
+    # 直接写 d_x，无跨轮 dXCache 缓存/回读
     if (
         Coff == 2
+        and rdst_vec_ctx.cmp_ratio != 4
         and rdst_p3l_sc_idx == rdst_round_end_sc_idx
         and rdst_p3l_sc_idx != rdst_batch_end_sc_idx
     ):
         pl.store(
             rdst_d_x_cache_gm,
             rdst_reduce_acc2d,
-            [(rdst_db_idx + 1) % db_ratio * cmp_ratio + rdst_sc_inner_idx, 0],
+            [
+                (rdst_db_idx + 1) % db_ratio * cmp_ratio + rdst_sc_inner_idx,
+                rdst_p_idx * rdst_slice_w,
+            ],
         )
     else:
-        pl.set_validshape(rdst_cast2d, [rdst_run_len, hidden_size])
+        pl.set_validshape(rdst_cast2d, [rdst_run_len, rdst_slice_w])
         pl.cast(rdst_cast2d, rdst_reduce_acc2d, mode=pl.RoundMode.CAST_ROUND)
-        pl.store(rdst_d_x_out_gm, rdst_cast2d, [rdst_t_idx, 0])
+        pl.store(rdst_d_x_out_gm, rdst_cast2d, [rdst_t_idx, rdst_p_idx * rdst_slice_w])
 
 
 def _reduce_dx_zero_row(p3_cast, hidden_size, d_x_out_gm, t_idx):
@@ -1869,7 +2363,9 @@ def _reduce_dx(
             rdx_cu_seqlens,
             rdx_seq_ctx,
         )
-        batched = hidden_size <= DX_B_COLS
+        batched = hidden_size // rdx_vec_ctx.h_split <= DX_B_COLS
+        rdx_slice_w = hidden_size // rdx_vec_ctx.h_split
+        rdx_h_split = rdx_vec_ctx.h_split
         row_left = my_row_e - my_row_s
         while row_left > 0:
             in_compress = local_s < cmp_limit
@@ -1886,63 +2382,73 @@ def _reduce_dx(
                 if run_len > b_seq_length - local_s:
                     run_len = b_seq_length - local_s
                 if batched:
-                    _reduce_dx_row_batched(
-                        rdx_vec_ctx,
-                        rdx_db_idx,
-                        prev_sc_idx,
-                        p3l_sc_idx,
-                        round_end_sc_idx,
-                        batch_end_sc_idx,
-                        sc_inner_idx,
-                        run_len,
-                        rdx_reduce_acc2d,
-                        rdx_reduce_ld2d_group,
-                        rdx_d_x_cache_gm,
-                        rdx_d_x_result_gm,
-                    )
-                    _reduce_dx_store_batched(
-                        rdx_vec_ctx,
-                        rdx_db_idx,
-                        p3l_sc_idx,
-                        round_end_sc_idx,
-                        batch_end_sc_idx,
-                        sc_inner_idx,
-                        t_idx,
-                        run_len,
-                        rdx_reduce_acc2d,
-                        rdx_cast2d,
-                        rdx_d_x_cache_gm,
-                        rdx_d_x_out_gm,
-                    )
+                    for p_idx in pl.range(0, rdx_h_split):
+                        _reduce_dx_row_batched(
+                            rdx_vec_ctx,
+                            rdx_db_idx,
+                            prev_sc_idx,
+                            p3l_sc_idx,
+                            round_end_sc_idx,
+                            batch_end_sc_idx,
+                            sc_inner_idx,
+                            run_len,
+                            p_idx,
+                            rdx_slice_w,
+                            rdx_reduce_acc2d,
+                            rdx_reduce_ld2d_group,
+                            rdx_d_x_cache_gm,
+                            rdx_d_x_result_gm,
+                        )
+                        _reduce_dx_store_batched(
+                            rdx_vec_ctx,
+                            rdx_db_idx,
+                            p3l_sc_idx,
+                            round_end_sc_idx,
+                            batch_end_sc_idx,
+                            sc_inner_idx,
+                            t_idx,
+                            run_len,
+                            p_idx,
+                            rdx_slice_w,
+                            rdx_reduce_acc2d,
+                            rdx_cast2d,
+                            rdx_d_x_cache_gm,
+                            rdx_d_x_out_gm,
+                        )
                 else:
-                    # hidden 超 2D tile 列上限（>DX_B_COLS）：保持逐行路径（单行步进）
+                    # hidden 分片超 2D tile 列上限（>DX_B_COLS）：保持逐行路径（单行步进）
                     run_len = 1
-                    _reduce_dx_row(
-                        rdx_vec_ctx,
-                        rdx_db_idx,
-                        prev_sc_idx,
-                        p3l_sc_idx,
-                        round_end_sc_idx,
-                        batch_end_sc_idx,
-                        sc_inner_idx,
-                        rdx_reduce_acc,
-                        rdx_reduce_ld_group,
-                        rdx_d_x_cache_gm,
-                        rdx_d_x_result_gm,
-                    )
-                    _reduce_dx_store(
-                        rdx_vec_ctx,
-                        rdx_db_idx,
-                        p3l_sc_idx,
-                        round_end_sc_idx,
-                        batch_end_sc_idx,
-                        sc_inner_idx,
-                        t_idx,
-                        rdx_reduce_acc,
-                        rdx_p3_cast,
-                        rdx_d_x_cache_gm,
-                        rdx_d_x_out_gm,
-                    )
+                    for p_idx in pl.range(0, rdx_h_split):
+                        _reduce_dx_row(
+                            rdx_vec_ctx,
+                            rdx_db_idx,
+                            prev_sc_idx,
+                            p3l_sc_idx,
+                            round_end_sc_idx,
+                            batch_end_sc_idx,
+                            sc_inner_idx,
+                            p_idx,
+                            rdx_slice_w,
+                            rdx_reduce_acc,
+                            rdx_reduce_ld_group,
+                            rdx_d_x_cache_gm,
+                            rdx_d_x_result_gm,
+                        )
+                        _reduce_dx_store(
+                            rdx_vec_ctx,
+                            rdx_db_idx,
+                            p3l_sc_idx,
+                            round_end_sc_idx,
+                            batch_end_sc_idx,
+                            sc_inner_idx,
+                            t_idx,
+                            p_idx,
+                            rdx_slice_w,
+                            rdx_reduce_acc,
+                            rdx_p3_cast,
+                            rdx_d_x_cache_gm,
+                            rdx_d_x_out_gm,
+                        )
                 step = run_len
             else:
                 if p3l_sc_idx < prev_sc_idx:
@@ -2289,7 +2795,12 @@ def _arrange_x_batch_slice(
             cur_base,
             hidden_size,
         )
-    if Coff == 2 and axbs_processed == 0 and axbs_group_idx > 0:
+    if (
+        Coff == 2
+        and axbs_vec_ctx.cmp_ratio != 4
+        and axbs_processed == 0
+        and axbs_group_idx > 0
+    ):
         _arrange_x_prev_head(
             axbs_vec_ctx,
             axbs_intra_group_idx,
@@ -2337,7 +2848,9 @@ def _arrange_x(
     db_ratio = ax_vec_ctx.db_ratio
     # cache copy（coff=2, group 0 跨 db 头部）：源 = 上一 db 区域最后一个块的 cr 行。
     # 紧凑布局下区域排满，末块起点恰好 = dbRowCnt − cmpRatio。
-    if Coff == 2 and ax_group_idx == 0 and ax_sc_idx != 0:
+    # 头部 cr 行不再被读取（mm2 sv0 改读 [mStart, +dts*cr) 槽位行），
+    # 三处头部补写整体跳过
+    if Coff == 2 and ax_vec_ctx.cmp_ratio != 4 and ax_group_idx == 0 and ax_sc_idx != 0:
         first_src_idx = (
             ((ax_db_idx + db_ratio - 1) % db_ratio) * ax_db_row_cnt
             + ax_db_row_cnt
@@ -2354,7 +2867,9 @@ def _arrange_x(
             first_dst_idx,
             hidden_size,
         )
-    elif Coff == 2 and ax_group_idx == 0 and ax_sc_idx == 0:
+    elif (
+        Coff == 2 and ax_vec_ctx.cmp_ratio != 4 and ax_group_idx == 0 and ax_sc_idx == 0
+    ):
         # 轮首/批次首块：prev 头部无有效数据（对应 dkv prev 半区已被 scatter mask
         # 为 0，matmul 贡献恒 0），显式清零——防止 mm2 读到未初始化 workspace
         # （FP32 随机位模式按 FP16 视图解释 → NaN/Inf → 0×NaN 传染 d_wkv/d_wgate）
@@ -2438,6 +2953,101 @@ def _accumulate_ape(
     pl.store(aa_tensor_ape, aa_tile_ape_local, [local_slot, aa_n_start])
 
 
+def _mini_scatter(
+    ms_vec_ctx,
+    ms_round_idx,
+    ms_total_sc_num_per_round,
+    ms_pre_deal_tc_size,
+    ms_deal_tc_size,
+    ms_extra_b_idx,
+    ms_extra_sc_idx,
+    ms_n_start,
+    ms_tile_mini_dc_f16,
+    ms_tile_mini_dc_f32,
+    ms_tile_mini_kv,
+    ms_tile_mini_sm,
+    ms_tile_mini_dkv,
+    ms_tile_mini_dkv_cast,
+    ms_tile_mini_dkv_cast_md,
+    ms_tile_mini_dsb_cast,
+    ms_tile_mini_dsb_cast_md,
+    ms_d_cmp_kv_gm,
+    ms_kv_gm,
+    ms_softmax_score_gm,
+    ms_start_pos,
+    ms_seq_used,
+    ms_cu_seqlens,
+    ms_seq_ctx,
+):
+    """mini 附加块 scatter——窗口后继块的 prev 通道预计算（全核各算各的 L1 尾块）
+
+    merged 模式下 plane0[v] = prev(block v+1) 产品，v=dts-1 需要窗口外后继块的
+    prev 通道（dkv/dsb）；此处对该块单独跑一遍 load→cast→VF→mask→cast，产出
+    [cr, d_deal] io 的 md 视图供 _cast_dkv_dsb_to_l1 移位提取尾段拼接。
+    掩码语义与主通路 _process_mask_fill 完全一致（taken=1：sc==0 → prev 全掩、
+    sc==1 → bStart%cr 行、sc≥2 → 无）；块不存在（遍历耗尽）时 md 视图清零
+    （对应产品恒 0）。tiles 位于 kv/ape 区域尾部（scatter 后该区域已死，
+    mutex [2] 程序序保证与下一 chunk 的 kv 覆写不冲突）。"""
+    cmp_ratio = ms_vec_ctx.cmp_ratio
+    cmp_row_cnt = ms_vec_ctx.cmp_row_cnt
+    d_deal_size = ms_vec_ctx.d_deal_size
+    batch_size = ms_vec_ctx.batch_size
+    if ms_extra_b_idx < batch_size:
+        # 全局块索引（与 _process_scatter_slice 同一枚举：Layout==1 按轮-major
+        # 走序；pre+dts 耗尽本轮时恰为 (round+1)*T 起点即下轮首块）
+        if Layout == 1:
+            global_blk_idx = (
+                ms_round_idx * ms_total_sc_num_per_round
+                + ms_pre_deal_tc_size
+                + ms_deal_tc_size
+            )
+        else:
+            global_blk_idx = (
+                ms_extra_b_idx * ms_vec_ctx.cmp_kv_batch_stride + ms_extra_sc_idx
+            )
+        b_start_pos = _get_start_pos(ms_extra_b_idx, ms_start_pos, ms_seq_ctx)
+        pl.set_validshape(ms_tile_mini_dc_f16, [1, d_deal_size])
+        pl.set_validshape(ms_tile_mini_dc_f32, [1, d_deal_size])
+        pl.set_validshape(ms_tile_mini_kv, [cmp_row_cnt, d_deal_size])
+        pl.set_validshape(ms_tile_mini_sm, [cmp_row_cnt, d_deal_size])
+        pl.set_validshape(ms_tile_mini_dkv, [cmp_row_cnt, d_deal_size])
+        pl.load(ms_tile_mini_dc_f16, ms_d_cmp_kv_gm, [global_blk_idx, ms_n_start])
+        pl.load(ms_tile_mini_kv, ms_kv_gm, [global_blk_idx, 0, ms_n_start])
+        pl.load(ms_tile_mini_sm, ms_softmax_score_gm, [global_blk_idx, 0, ms_n_start])
+        pl.cast(ms_tile_mini_dc_f32, ms_tile_mini_dc_f16, mode=pl.RoundMode.CAST_ROUND)
+        _vf_scatter_backward(
+            ms_tile_mini_dc_f32,
+            ms_tile_mini_kv,
+            ms_tile_mini_sm,
+            ms_tile_mini_dkv,
+            1,
+            cmp_row_cnt,
+            d_deal_size,
+        )
+        _process_mask_fill(
+            ms_tile_mini_sm,
+            ms_tile_mini_dkv,
+            b_start_pos,
+            ms_extra_sc_idx,
+            cmp_ratio,
+            d_deal_size,
+            1,
+        )
+        pl.set_validshape(ms_tile_mini_dkv_cast, [cmp_row_cnt, d_deal_size])
+        pl.cast(ms_tile_mini_dkv_cast, ms_tile_mini_dkv, mode=pl.RoundMode.CAST_ROUND)
+        pl.set_validshape(ms_tile_mini_dsb_cast, [cmp_row_cnt, d_deal_size])
+        pl.cast(ms_tile_mini_dsb_cast, ms_tile_mini_sm, mode=pl.RoundMode.CAST_ROUND)
+    else:
+        # 后继块不存在：md 视图整体清零（[cr, 2*d_deal] 覆盖 cast 1KB 区域——
+        # [8,64] 紧凑 tile 列宽 64 无法直接用 128-lane 清零，走 md 视图）
+        if DataType == 0:
+            _vf_tile_zero_bf16(ms_tile_mini_dkv_cast_md, cmp_ratio, 2 * d_deal_size)
+            _vf_tile_zero_bf16(ms_tile_mini_dsb_cast_md, cmp_ratio, 2 * d_deal_size)
+        else:
+            _vf_tile_zero_f16(ms_tile_mini_dkv_cast_md, cmp_ratio, 2 * d_deal_size)
+            _vf_tile_zero_f16(ms_tile_mini_dsb_cast_md, cmp_ratio, 2 * d_deal_size)
+
+
 # ================================================================
 #  Phase 1/2/3 循环骨架函数（从 kernel 主函数 round 循环提取）
 # ================================================================
@@ -2450,6 +3060,7 @@ def _phase1_scatter(
     p1s_sc_idx,
     p1s_chunk_idx,
     p1s_group_idx,
+    p1s_h_split,
     p1s_n_start,
     p1s_db_idx,
     p1s_cmp_ratio,
@@ -2488,6 +3099,17 @@ def _phase1_scatter(
     p1s_tile_dsb_nz_md_prev,
     p1s_tile_dsb_nz_md_cur,
     p1s_temp_tile_group,
+    p1s_extra_b_idx,
+    p1s_extra_sc_idx,
+    p1s_tile_mini_dc_f16,
+    p1s_tile_mini_dc_f32,
+    p1s_tile_mini_kv,
+    p1s_tile_mini_sm,
+    p1s_tile_mini_dkv,
+    p1s_tile_mini_dkv_cast,
+    p1s_tile_mini_dkv_cast_md,
+    p1s_tile_mini_dsb_cast,
+    p1s_tile_mini_dsb_cast_md,
     p1s_l1_kv0,
     p1s_l1_kv1,
     p1s_l1_sb0,
@@ -2554,13 +3176,31 @@ def _phase1_scatter(
 
     n_tile_rows = p1s_deal_tc_size * p1s_cmp_row_cnt
 
+    # KHS（coff=1 & cr=2 & headDim=512）：chunk = K 半区（同块集），仅 chunk 0
+    # 累加 ape / 写 x 单平面（chunk 1 为同块的 K 右半，重复即双计）
+    khs = Coff == 1 and p1s_vec_ctx.cmp_ratio == 2 and p1s_head_dim == 512
+
+    # ── h-split 身份派生：lead group（g%H==0）写 ape/xArrange 单份拷贝 ──
+    #    ape 槽位 = 窗口号（与原始 group t 槽位同构，reduce 侧零改动）；
+    #    x 区域 = lead group 区域（team 内其余 group 的 mm2 改读 lead 区域）
+    if p1s_h_split > 1:
+        p1s_is_team_lead = p1s_group_idx % p1s_h_split == 0
+        p1s_ape_slot_group = p1s_group_idx // p1s_h_split
+        p1s_ax_region_group = (p1s_group_idx // p1s_h_split) * p1s_h_split
+    else:
+        p1s_is_team_lead = True
+        p1s_ape_slot_group = p1s_group_idx
+        p1s_ax_region_group = p1s_group_idx
+
     # APE: local_ape 累加 + 写 workspace（round0 清零 / round>0 读旧值，VF 内累加，一次 MTE3）
-    if EnableApe:
+    # h-split: 仅 lead group 累加（非 lead 跳过，避免窗口 ape 被 H 倍重复计入）
+    # KHS: 仅 chunk 0 累加（chunk 1 = 同块集 K 右半）
+    if EnableApe and p1s_is_team_lead and not (khs and p1s_chunk_idx == 1):
         _accumulate_ape(
             p1s_vec_ctx,
             p1s_round_idx,
             p1s_chunk_idx,
-            p1s_group_idx,
+            p1s_ape_slot_group,
             p1s_n_start,
             p1s_tile_ape_local,
             p1s_tile_softmax,
@@ -2569,6 +3209,35 @@ def _phase1_scatter(
             p1s_cmp_row_cnt,
             p1s_d_deal_size,
             p1s_coff_coef,
+        )
+    # ── mini 附加块 scatter（coff=2 & cmpRatio=4；全核无条件——
+    #    各核 L1 尾段自用；ape 为 lead-gated 与此无关）──
+    if Coff == 2 and p1s_cmp_ratio == 4:
+        _mini_scatter(
+            p1s_vec_ctx,
+            p1s_round_idx,
+            p1s_total_sc_num_per_round,
+            p1s_pre_deal_tc_size,
+            p1s_deal_tc_size,
+            p1s_extra_b_idx,
+            p1s_extra_sc_idx,
+            p1s_n_start,
+            p1s_tile_mini_dc_f16,
+            p1s_tile_mini_dc_f32,
+            p1s_tile_mini_kv,
+            p1s_tile_mini_sm,
+            p1s_tile_mini_dkv,
+            p1s_tile_mini_dkv_cast,
+            p1s_tile_mini_dkv_cast_md,
+            p1s_tile_mini_dsb_cast,
+            p1s_tile_mini_dsb_cast_md,
+            d_cmp_kv_gm,
+            kv_gm,
+            softmax_score_gm,
+            p1s_start_pos,
+            p1s_seq_used,
+            p1s_cu_seqlens,
+            p1s_seq_ctx,
         )
     # ── Cast dkv/dsb FP32→BF16/FP16 + ND→NZ + insert L1（子函数；L1 句柄由主循环
     #    按轮 next() 提升后传入，两 chunk 复用同轮句柄）──
@@ -2590,6 +3259,8 @@ def _phase1_scatter(
         p1s_tile_dsb_nz_md_prev,
         p1s_tile_dsb_nz_md_cur,
         p1s_temp_tile_group,
+        p1s_tile_mini_dkv_cast_md,
+        p1s_tile_mini_dsb_cast_md,
         p1s_l1_kv0,
         p1s_l1_kv1,
         p1s_l1_sb0,
@@ -2599,13 +3270,19 @@ def _phase1_scatter(
     # 搬运x（chunkSlot: coff=1 的 M 轴 chunk 槽位偏移；coff=2 恒 0——与 a5 subSlot 等值）
     # 仅组内成员 0 写单平面（各成员窗口数据相同，写方/读方冗余消除）；
     # 跨块可见性由 C1(r) FFTS 全核汇合传递保证
-    chunk_slot = p1s_chunk_idx * p1s_deal_sc_num if Coff == 1 else 0
-    if (Coff == 1 or p1s_chunk_idx == 0) and p1s_intra_group_idx == 0:
+    # h-split: 仅 lead group 的成员 0 写（写 lead 区域；team 其余 group 的
+    # mm2 经重映射读 lead 区域，避免 H 倍 x-ws 写流量）
+    chunk_slot = p1s_chunk_idx * p1s_deal_sc_num if (Coff == 1 and not khs) else 0
+    if (
+        ((Coff == 1 and not khs) or p1s_chunk_idx == 0)
+        and p1s_intra_group_idx == 0
+        and p1s_is_team_lead
+    ):
         _arrange_x(
             p1s_vec_ctx,
             p1s_intra_group_idx,
             p1s_db_idx,
-            p1s_group_idx,
+            p1s_ax_region_group,
             p1s_db_row_cnt,
             p1s_deal_tc_size,
             p1s_b_idx,
@@ -2623,8 +3300,10 @@ def _phase1_scatter(
 
 def _phase2_matmul(
     p2m_round_idx,
+    p2m_round_cnt,
     p2m_db_idx,
     p2m_deal_tc_size,
+    p2m_prev_deal_tc_size,
     p2m_hidden_size,
     p2m_head_dim,
     p2m_deal_sc_num,
@@ -2633,6 +3312,7 @@ def _phase2_matmul(
     p2m_cube_core_num,
     p2m_group_size,
     p2m_group_num,
+    p2m_h_split,
     p2m_total_head_dim,
     p2m_db_row_cnt,
     p2m_group_row_stride,
@@ -2670,15 +3350,29 @@ def _phase2_matmul(
         [p2m_hidden_size, 1],
         dtype=p2m_io_d_type,
     )
-    l1_kv0 = p2m_l1_kv0_tile_group_nz.next()
-    l1_kv1 = p2m_l1_kv1_tile_group_nz.next()
-    l1_sb0 = p2m_l1_score0_tile_group_nz.next()
-    l1_sb1 = p2m_l1_score1_tile_group_nz.next()
-
-    l1_kv0_t = p2m_l1_kv0_tile_group_zn.next()
-    l1_kv1_t = p2m_l1_kv1_tile_group_zn.next()
-    l1_sb0_t = p2m_l1_score0_tile_group_zn.next()
-    l1_sb1_t = p2m_l1_score1_tile_group_zn.next()
+    # ── L1 通道句柄：nz（mm1 消费）仅在本轮有工作时推进（与 vec 侧
+    #    scatter 的推进条件 pre<roundBlocks 锁步）；配对-only 调用
+    #    （本轮无 dx 工作）取 current() 不推进游标 ──
+    l1_kv0 = (
+        p2m_l1_kv0_tile_group_nz.next()
+        if p2m_deal_tc_size > 0
+        else p2m_l1_kv0_tile_group_nz.current()
+    )
+    l1_kv1 = (
+        p2m_l1_kv1_tile_group_nz.next()
+        if p2m_deal_tc_size > 0
+        else p2m_l1_kv1_tile_group_nz.current()
+    )
+    l1_sb0 = (
+        p2m_l1_score0_tile_group_nz.next()
+        if p2m_deal_tc_size > 0
+        else p2m_l1_score0_tile_group_nz.current()
+    )
+    l1_sb1 = (
+        p2m_l1_score1_tile_group_nz.next()
+        if p2m_deal_tc_size > 0
+        else p2m_l1_score1_tile_group_nz.current()
+    )
 
     n_tile_rows0 = (
         min(p2m_deal_tc_size, p2m_deal_sc_num) * p2m_cmp_ratio
@@ -2703,6 +3397,7 @@ def _phase2_matmul(
         cube_core_num=p2m_cube_core_num,
         group_size=p2m_group_size,
         group_num=p2m_group_num,
+        h_split=p2m_h_split,
         total_head_dim=p2m_total_head_dim,
         db_row_cnt=p2m_db_row_cnt,
         group_row_stride=p2m_group_row_stride,
@@ -2710,37 +3405,86 @@ def _phase2_matmul(
     )
 
     # ── Matmul #1/#2：提取子函数（coff=1/2 统一）──
-    _compute_dx_partial(
-        matmul_ctx,
-        p2m_db_idx,
-        p2m_cv_l0a,
-        p2m_cv_l0b,
-        p2m_cv_l0c,
-        p2m_l1_w_db,
-        l1_kv0,
-        l1_kv1,
-        l1_sb0,
-        l1_sb1,
-        wkv_t,
-        wgate_t,
-        p2m_d_x_result_gm,
+    # KHS-P：mm2 仅激活轮跑（奇数轮配对 (r-1,r)；roundCnt 奇数时末轮收尾），
+    # 激活时 zn 组恰双 next（偶数轮不激活不推进 → 游标恒指 slot0=偶号窗）
+    khs_path = Coff == 1 and p2m_cmp_ratio == 2 and p2m_head_dim == 512
+    khs_active = khs_path and (
+        (p2m_round_idx % 2 == 1 and p2m_prev_deal_tc_size > 0)
+        or (p2m_round_idx == p2m_round_cnt - 1 and p2m_round_cnt % 2 == 1)
     )
-    _compute_dw_partial(
-        matmul_ctx,
-        p2m_round_idx,
-        p2m_db_idx,
-        p2m_cv_l0a,
-        p2m_cv_l0b,
-        p2m_cv_l0c,
-        p2m_l1_w_db,
-        l1_kv0_t,
-        l1_kv1_t,
-        l1_sb0_t,
-        l1_sb1_t,
-        p2m_x_arrange_gm,
-        p2m_d_wkv_result_gm,
-        p2m_d_w_gate_result_gm,
-    )
+    if p2m_deal_tc_size > 0:
+        _compute_dx_partial(
+            matmul_ctx,
+            p2m_db_idx,
+            p2m_cv_l0a,
+            p2m_cv_l0b,
+            p2m_cv_l0c,
+            p2m_l1_w_db,
+            l1_kv0,
+            l1_kv1,
+            l1_sb0,
+            l1_sb1,
+            wkv_t,
+            wgate_t,
+            p2m_d_x_result_gm,
+        )
+    if khs_path:
+        if khs_active:
+            l1_kv0_t_a = p2m_l1_kv0_tile_group_zn.next()
+            l1_kv0_t_b = p2m_l1_kv0_tile_group_zn.next()
+            l1_kv1_t_a = p2m_l1_kv1_tile_group_zn.next()
+            l1_kv1_t_b = p2m_l1_kv1_tile_group_zn.next()
+            l1_sb0_t_a = p2m_l1_score0_tile_group_zn.next()
+            l1_sb0_t_b = p2m_l1_score0_tile_group_zn.next()
+            l1_sb1_t_a = p2m_l1_score1_tile_group_zn.next()
+            l1_sb1_t_b = p2m_l1_score1_tile_group_zn.next()
+            n_tile_rows_prev = (
+                min(p2m_deal_sc_num, p2m_prev_deal_tc_size) * p2m_cmp_ratio
+                if Coff == 1
+                else p2m_prev_deal_tc_size * p2m_cmp_ratio
+            )
+            _compute_dw_partial_khs_pair(
+                matmul_ctx,
+                p2m_round_idx,
+                p2m_round_cnt,
+                n_tile_rows_prev,
+                p2m_cv_l0a,
+                p2m_cv_l0b,
+                p2m_cv_l0c,
+                p2m_l1_w_db,
+                l1_kv0_t_a,
+                l1_kv1_t_a,
+                l1_sb0_t_a,
+                l1_sb1_t_a,
+                l1_kv0_t_b,
+                l1_kv1_t_b,
+                l1_sb0_t_b,
+                l1_sb1_t_b,
+                p2m_x_arrange_gm,
+                p2m_d_wkv_result_gm,
+                p2m_d_w_gate_result_gm,
+            )
+    else:
+        l1_kv0_t = p2m_l1_kv0_tile_group_zn.next()
+        l1_kv1_t = p2m_l1_kv1_tile_group_zn.next()
+        l1_sb0_t = p2m_l1_score0_tile_group_zn.next()
+        l1_sb1_t = p2m_l1_score1_tile_group_zn.next()
+        _compute_dw_partial(
+            matmul_ctx,
+            p2m_round_idx,
+            p2m_db_idx,
+            p2m_cv_l0a,
+            p2m_cv_l0b,
+            p2m_cv_l0c,
+            p2m_l1_w_db,
+            l1_kv0_t,
+            l1_kv1_t,
+            l1_sb0_t,
+            l1_sb1_t,
+            p2m_x_arrange_gm,
+            p2m_d_wkv_result_gm,
+            p2m_d_w_gate_result_gm,
+        )
 
 
 def _phase3_reduce(
@@ -3092,6 +3836,7 @@ def _init_vec_tile_groups(ivg_io_d_type, ivg_group_size, ivg_d_deal_size):
     #          | dsb_nz           | 0x24000   | 32768  | [5]   |
     #          | dkv_cast         | 0x2C000   | 32768  | [4]   |
     #          | dkv_nz           | 0x34000   | 32768  | [6]   |
+    #          | mini             | 0x0D000-0x0F400（kv/ape 尾部，访问量裁剪，[2]）|
     d_cmp_kv_tile_group = pl.make_tile_group(
         type=d_cmp_kv_tile_type, addrs=[UB_DC_F16_ADDR], mutex_ids=[0]
     )
@@ -3151,6 +3896,36 @@ def _init_vec_tile_groups(ivg_io_d_type, ivg_group_size, ivg_d_deal_size):
         type=temp_tile_type, addrs=UB_DC_F16_ADDR, mutex_ids=[0, 1]
     )  # 16kB = 0x4000
 
+    # ── mini 附加块 tile_group（kv/ape 区域尾部，mutex [2] 共享；
+    #    静态 type 复用主通路，validshape 裁剪至 [1,64]/[8,64]/[4,64] 实际访问量）──
+    mini_dc_f16_tile_group = pl.make_tile_group(
+        type=d_cmp_kv_tile_type, addrs=[UB_MINI_DC_F16_ADDR], mutex_ids=[2]
+    )
+    mini_dc_f32_tile_group = pl.make_tile_group(
+        type=d_cmp_kv_fp32_tile_type, addrs=[UB_MINI_DC_F32_ADDR], mutex_ids=[2]
+    )
+    mini_kv_tile_group = pl.make_tile_group(
+        type=normal_tile_type, addrs=[UB_MINI_KV_ADDR], mutex_ids=[2]
+    )
+    mini_sm_tile_group = pl.make_tile_group(
+        type=normal_tile_type, addrs=[UB_MINI_SM_ADDR], mutex_ids=[2]
+    )
+    mini_dkv_tile_group = pl.make_tile_group(
+        type=normal_tile_type, addrs=[UB_MINI_DKV_ADDR], mutex_ids=[2]
+    )
+    mini_dkv_cast_tile_group = pl.make_tile_group(
+        type=cast_tile_type, addrs=[UB_MINI_DKV_CAST_ADDR], mutex_ids=[2]
+    )
+    mini_dkv_cast_md_tile_group = pl.make_tile_group(
+        type=cast_md_tile_type, addrs=[UB_MINI_DKV_CAST_ADDR], mutex_ids=[2]
+    )
+    mini_dsb_cast_tile_group = pl.make_tile_group(
+        type=cast_tile_type, addrs=[UB_MINI_DSB_CAST_ADDR], mutex_ids=[2]
+    )
+    mini_dsb_cast_md_tile_group = pl.make_tile_group(
+        type=cast_md_tile_type, addrs=[UB_MINI_DSB_CAST_ADDR], mutex_ids=[2]
+    )
+
     move_x_tile_group = pl.make_tile_group(
         type=move_x_tile_type, addrs=[UB_SM_DSB_ADDR, UB_DKV_ADDR], mutex_ids=[3, 4]
     )
@@ -3201,6 +3976,17 @@ def _init_vec_tile_groups(ivg_io_d_type, ivg_group_size, ivg_d_deal_size):
     tile_dsb_nz_md_prev = d_score_nz_md_prev_tile_group.next()
     tile_dkv_nz_md_cur = d_kv_nz_md_cur_tile_group.next()
     tile_dsb_nz_md_cur = d_score_nz_md_cur_tile_group.next()
+
+    # mini 附加块 tiles（单缓冲，主循环按 chunk 传入 _phase1_scatter）
+    tile_mini_dc_f16 = mini_dc_f16_tile_group.next()
+    tile_mini_dc_f32 = mini_dc_f32_tile_group.next()
+    tile_mini_kv = mini_kv_tile_group.next()
+    tile_mini_sm = mini_sm_tile_group.next()
+    tile_mini_dkv = mini_dkv_tile_group.next()
+    tile_mini_dkv_cast = mini_dkv_cast_tile_group.next()
+    tile_mini_dkv_cast_md = mini_dkv_cast_md_tile_group.next()
+    tile_mini_dsb_cast = mini_dsb_cast_tile_group.next()
+    tile_mini_dsb_cast_md = mini_dsb_cast_md_tile_group.next()
 
     reduce_acc = reduce_acc_tile_group.next()
     reduce_comp = reduce_comp_tile_group.next()
@@ -3253,6 +4039,15 @@ def _init_vec_tile_groups(ivg_io_d_type, ivg_group_size, ivg_d_deal_size):
         reduce_result_tile_group,
         dx_ld2d_tile_group,
         temp_tile_group,
+        tile_mini_dc_f16,
+        tile_mini_dc_f32,
+        tile_mini_kv,
+        tile_mini_sm,
+        tile_mini_dkv,
+        tile_mini_dkv_cast,
+        tile_mini_dkv_cast_md,
+        tile_mini_dsb_cast,
+        tile_mini_dsb_cast_md,
     )
 
 
@@ -3322,38 +4117,6 @@ def _init_cube_tile_groups(io_d_type, group_size):
     return (cube_core_idx, group_idx, intra_group_idx, l1_w_db, cv_l0a, cv_l0b, cv_l0c)
 
 
-def _mix_sync_vec(inst):
-    # inst: 屏障实例序号（vec 侧第 inst 次到达，0 基，见上方配对规则）
-    slot = inst % 2
-    a_id = 0 + slot
-    b_id = 8 + slot * 2
-    pl.system.set_cross_core(
-        pipe=pl.PipeType.MTE3, event_id=a_id, sync_mode=pl.CrossCoreSyncMode.INTRA_BLOCK
-    )
-    pl.system.wait_cross_core(
-        pipe=pl.PipeType.S, event_id=b_id, sync_mode=pl.CrossCoreSyncMode.INTRA_BLOCK
-    )
-
-
-def _mix_sync_cube(inst):
-    # inst: 屏障实例序号（cube 侧第 inst 次到达，0 基，见上方配对规则）
-    slot = inst % 2
-    a_id = 0 + slot
-    b_id = 8 + slot * 2
-    pl.system.wait_cross_core(
-        pipe=pl.PipeType.S, event_id=a_id, sync_mode=pl.CrossCoreSyncMode.INTRA_BLOCK
-    )
-    pl.system.set_cross_core(
-        pipe=pl.PipeType.FIX, event_id=3, sync_mode=pl.CrossCoreSyncMode.INTER_BLOCK
-    )
-    pl.system.wait_cross_core(
-        pipe=pl.PipeType.S, event_id=3, sync_mode=pl.CrossCoreSyncMode.INTER_BLOCK
-    )
-    pl.system.set_cross_core(
-        pipe=pl.PipeType.S, event_id=b_id, sync_mode=pl.CrossCoreSyncMode.INTRA_BLOCK
-    )
-
-
 @pl.jit(tiling_key=CompressorGradTilingKey, auto_mutex=True, arch="9201")
 def compressor_grad(
     # ── 输入（前向参数） ──
@@ -3406,6 +4169,25 @@ def compressor_grad(
     # 单轮实际块数上限 = 首轮块数（各轮最大值）：归约侧有效行数依据
     # （不满轮时空闲 group 的 ws 区域未写，归约只读写过数据的行）
     max_round_blocks = min(tiling.total_sc_num_per_round, compressed_cnt)
+    # ── h-split（hidden 维拆分）：仅 round_cnt==1 且存在空闲 group 时启用。
+    #    team t = groups [t*H, (t+1)*H)（连续 H*groupSize 核）处理窗口 t
+    #    （blocks [t*gds, (t+1)*gds)），group g 只算 hidden 列
+    #    [(g%H)*hidden/H, (g%H+1)*hidden/H)。窗口/槽位映射与原始 group t
+    #    同构（ape 行 / dW 槽 = 窗口号），跨轮累加路径（round_cnt>=2）不启用，
+    #    dXCache 读写均不触发；各 ws 写区域按 (p, intra, sv, h) 列/行不相交，
+    #    无原子冲突，求和顺序与 H=1 逐列一致 → 位级确定性保持 ──
+    h_split = 1
+    if round_cnt == 1:
+        w_active = _ceil_div(compressed_cnt, tiling.group_deal_sc_num)
+        if w_active < tiling.group_num:
+            h_steps = tiling.hidden_size // H_L1_BASE_SIZE
+            h_cap = tiling.group_num // w_active
+            h_cand = h_cap if h_cap < h_steps else h_steps
+            while h_cand > 1:
+                if tiling.group_num % h_cand == 0 and h_steps % h_cand == 0:
+                    break
+                h_cand -= 1
+            h_split = h_cand
     # ── Vec 子函数共享 ctx（int64 稳定值，派生配置经 tiling 传入）──
     vec_ctx = pl.struct(
         "VecCtx",
@@ -3431,6 +4213,7 @@ def compressor_grad(
         db_row_cnt=tiling.db_row_cnt,
         group_row_stride=group_row_stride,
         round_cnt=round_cnt,
+        h_split=h_split,
     )
 
     # ── Workspace 分块: APE 区域 + dX 区域──
@@ -3540,6 +4323,15 @@ def compressor_grad(
             reduce_result_tile_group,
             dx_ld2d_tile_group,
             temp_tile_group,
+            tile_mini_dc_f16,
+            tile_mini_dc_f32,
+            tile_mini_kv,
+            tile_mini_sm,
+            tile_mini_dkv,
+            tile_mini_dkv_cast,
+            tile_mini_dkv_cast_md,
+            tile_mini_dsb_cast,
+            tile_mini_dsb_cast_md,
         ) = _init_vec_tile_groups(io_d_type, tiling.group_size, tiling.d_deal_size)
 
     # ════════════════════════════════════════════════════════════
@@ -3582,6 +4374,9 @@ def compressor_grad(
     prev_b_idx_end, prev_sc_idx_end = 0, 0
     cur_db_idx, cur_b_idx_start, cur_sc_idx_start = 0, 0, 0
     cur_b_idx_end, cur_sc_idx_end = 0, 0
+    # KHS-P：上轮本组 deal 块数（携带；mm2 奇数轮配对 (r-1,r) 需要前轮
+    # 行数；组工作前缀单调 → prevDeal==0 ⟹ 本轮及以后均无工作）
+    prev_deal_tc_size = 0
     for round_idx in pl.range(0, round_cnt + 1):
         round_blocks = min(
             tiling.total_sc_num_per_round,
@@ -3591,10 +4386,33 @@ def compressor_grad(
 
         with pl.section_vector():
             if round_idx < round_cnt:
+                # KHS-P 竞态修复（偶数轮 r>=2）：V1(r) 提前到本轮 scatter 之前。
+                # 奇数轮 r-1 的 mm2(r-1) 配对同时读 db 双平面与 zn 双槽（A 侧 =
+                # 偶号窗 r-1 的平面 0/槽 0），而偶数轮 scatter(r) 恰写平面 0/
+                # 槽 0；原 gating（V2(r-1)↔C1(r-1)）仅保证 cube 进入 r-1 轮，
+                # mm2(r-1) 可能仍在读 → 覆写竞态（golden 表现：dW 后段 h 列
+                # 带状全错、PctRlt≈39%）。V1(r)↔C2(r-1)（mm2 完成）前置后偶轮
+                # scatter 串行于 mm2 之后；奇轮 scatter 保持原序（仍与 mm1 的
+                # mm 阶段重叠，流水损失仅偶轮）。屏障实例序（0,1,2,…）不变，
+                # 仅 scatter 工作相对 V1 的位置移动，配对关系不受影响。
+                v1_early = (
+                    Coff == 1
+                    and tiling.cmp_ratio == 2
+                    and tiling.head_dim == 512
+                    and round_idx >= 2
+                    and round_idx % 2 == 0
+                )
+                if v1_early:
+                    pl.system.sync_all(core_type=pl.SyncCoreType.MIX)
                 # ── 9201 窗口规划：每核独占一个 group 的整窗，两个 chunk 顺序处理 ──
                 #    coff=1: chunk0/1 = 窗口 M 前后半（a5 由 core 奇偶两条车道并行分担）
                 #    coff=2: chunk0/1 = 同窗口 D 左右半（a5 由同 cube 核两条车道分担）
-                pre_deal_tc_size = group_idx * tiling.group_deal_sc_num
+                #    h-split>1: 窗口重映射到 team（group_idx//H），同 team 的 H 个
+                #    group 冗余 scatter 同一窗口（各自 L1/列分片消费），列由 mm 侧分
+                if h_split > 1:
+                    pre_deal_tc_size = (group_idx // h_split) * tiling.group_deal_sc_num
+                else:
+                    pre_deal_tc_size = group_idx * tiling.group_deal_sc_num
                 group_deal_tc_size = min(
                     tiling.group_deal_sc_num,
                     max(0, round_blocks - pre_deal_tc_size),
@@ -3641,11 +4459,21 @@ def compressor_grad(
                     l1_sb0 = l1_score0_tile_group_nz.next()
                     l1_sb1 = l1_score1_tile_group_nz.next()
 
-                    # ── chunk 0：coff=1 M 前半 / coff=2 D 左半 ──
+                    # ── chunk 0：coff=1 M 前半 / coff=2 D 左半;
+                    #    KHS（coff=1 & cr=2 & headDim=512）= K 左半区 ──
                     chunk0_deal = (
                         min(tiling.deal_sc_num, group_deal_tc_size)
                         if Coff == 1
                         else group_deal_tc_size
+                    )
+                    chunk0_n_start = (
+                        n_start_base * 2
+                        if (
+                            Coff == 1
+                            and tiling.cmp_ratio == 2
+                            and tiling.head_dim == 512
+                        )
+                        else n_start_base
                     )
                     _phase1_scatter(
                         vec_ctx,
@@ -3656,7 +4484,8 @@ def compressor_grad(
                         sc_idx_before,
                         0,
                         group_idx,
-                        n_start_base,
+                        h_split,
+                        chunk0_n_start,
                         db_idx,
                         tiling.cmp_ratio,
                         tiling.cmp_row_cnt,
@@ -3694,6 +4523,17 @@ def compressor_grad(
                         tile_dsb_nz_md_prev,
                         tile_dsb_nz_md_cur,
                         temp_tile_group,
+                        b_idx_after,
+                        sc_idx_after,
+                        tile_mini_dc_f16,
+                        tile_mini_dc_f32,
+                        tile_mini_kv,
+                        tile_mini_sm,
+                        tile_mini_dkv,
+                        tile_mini_dkv_cast,
+                        tile_mini_dkv_cast_md,
+                        tile_mini_dsb_cast,
+                        tile_mini_dsb_cast_md,
                         l1_kv0,
                         l1_kv1,
                         l1_sb0,
@@ -3709,21 +4549,31 @@ def compressor_grad(
                     # ── chunk 1：coff=1 M 后半（窗口 [pre+ds, pre+groupDeal)，
                     #    起点 = mid 节点（chunk0 实际终点 before+min(ds,groupDeal)；
                     #    after 是 group 整窗终点 = chunk1 终点，不可作起点）/
-                    #    coff=2 D 右半（同 M 窗口，起点 = before，列偏移分半）──
+                    #    coff=2 D 右半（同 M 窗口，起点 = before，列偏移分半）；
+                    #    KHS（coff=1 & cr=2 & headDim=512）= 同块集 K 右半区
+                    #    （起点 = before，列偏移 = d_deal_size）──
                     if Coff == 1:
-                        chunk1_pre = pre_deal_tc_size + tiling.deal_sc_num
-                        chunk1_deal = max(0, group_deal_tc_size - tiling.deal_sc_num)
-                        b_idx_mid, sc_idx_mid = _skip_blocks(
-                            min(tiling.deal_sc_num, group_deal_tc_size),
-                            b_idx_before,
-                            sc_idx_before,
-                            start_pos,
-                            seq_used,
-                            cu_seqlens,
-                            seq_ctx,
-                        )
-                        chunk1_b_idx, chunk1_sc_idx = b_idx_mid, sc_idx_mid
-                        chunk1_n_start = n_start_base
+                        if tiling.cmp_ratio == 2 and tiling.head_dim == 512:
+                            chunk1_pre = pre_deal_tc_size
+                            chunk1_deal = min(tiling.deal_sc_num, group_deal_tc_size)
+                            chunk1_b_idx, chunk1_sc_idx = b_idx_before, sc_idx_before
+                            chunk1_n_start = n_start_base * 2 + tiling.d_deal_size
+                        else:
+                            chunk1_pre = pre_deal_tc_size + tiling.deal_sc_num
+                            chunk1_deal = max(
+                                0, group_deal_tc_size - tiling.deal_sc_num
+                            )
+                            b_idx_mid, sc_idx_mid = _skip_blocks(
+                                min(tiling.deal_sc_num, group_deal_tc_size),
+                                b_idx_before,
+                                sc_idx_before,
+                                start_pos,
+                                seq_used,
+                                cu_seqlens,
+                                seq_ctx,
+                            )
+                            chunk1_b_idx, chunk1_sc_idx = b_idx_mid, sc_idx_mid
+                            chunk1_n_start = n_start_base
                     else:
                         chunk1_pre = pre_deal_tc_size
                         chunk1_deal = group_deal_tc_size
@@ -3739,6 +4589,7 @@ def compressor_grad(
                             chunk1_sc_idx,
                             1,
                             group_idx,
+                            h_split,
                             chunk1_n_start,
                             db_idx,
                             tiling.cmp_ratio,
@@ -3777,6 +4628,17 @@ def compressor_grad(
                             tile_dsb_nz_md_prev,
                             tile_dsb_nz_md_cur,
                             temp_tile_group,
+                            b_idx_after,
+                            sc_idx_after,
+                            tile_mini_dc_f16,
+                            tile_mini_dc_f32,
+                            tile_mini_kv,
+                            tile_mini_sm,
+                            tile_mini_dkv,
+                            tile_mini_dkv_cast,
+                            tile_mini_dkv_cast_md,
+                            tile_mini_dsb_cast,
+                            tile_mini_dsb_cast_md,
                             l1_kv0,
                             l1_kv1,
                             l1_sb0,
@@ -3791,12 +4653,11 @@ def compressor_grad(
 
                 # ── CV 通路: 本轮 v1 完成即发信号（供 cube c1(i) 消费）──
                 b_idx, sc_idx = b_idx_end, sc_idx_end
-                # V1(r) 屏障实例 = 0 (r=0) / 2r-1 (r>=1)，与 cube 第 2r-1 次到达
-                # （r>=1 时为 C2(r-1)）配对——sync_all 全局屏障语义
+                # （KHS-P 偶数轮 r>=2 已提前到本轮 scatter 之前调用，此处跳过防重复）
                 if round_idx == 0:
-                    _mix_sync_vec(0)  # V1: scatter 完成 → cube c1 消费
-                else:
-                    _mix_sync_vec(2 * round_idx - 1)  # V1: ↔ C2(r-1)
+                    pl.system.sync_all(core_type=pl.SyncCoreType.MIX)
+                elif not v1_early:
+                    pl.system.sync_all(core_type=pl.SyncCoreType.MIX)
 
                 # ── 本轮快照存入 cur（V2(i-1) 结束后才轮换为 prev，避免被本轮 V2 读到）──
                 cur_db_idx, cur_b_idx_start, cur_sc_idx_start = (
@@ -3814,12 +4675,10 @@ def compressor_grad(
                     prev_b_idx_end, prev_sc_idx_end = cur_b_idx_end, cur_sc_idx_end
 
             if round_idx > 0:
-                # V2(r) 屏障实例 = 2r (r<R) / 2R-1 (r=R)，与 cube 第 2r/2R-1 次
-                # 到达（C1(r)/C2(R-1)）配对——sync_all 全局屏障语义
                 if round_idx < round_cnt:
-                    _mix_sync_vec(2 * round_idx)  # V2: 等本轮 cube c1（mm r-1 已完成）
+                    pl.system.sync_all(core_type=pl.SyncCoreType.MIX)
                 else:
-                    _mix_sync_vec(2 * round_cnt - 1)  # V2: 等末轮 cube c2 matmul 完成
+                    pl.system.sync_all(core_type=pl.SyncCoreType.MIX)
 
                 _phase3_reduce(
                     vec_ctx,
@@ -3881,22 +4740,38 @@ def compressor_grad(
         # ════════════════════════════════════════════════════════════
         with pl.section_cube():
             if round_idx < round_cnt:
-                pre_deal_tc_size = group_idx * tiling.group_deal_sc_num
+                if h_split > 1:
+                    pre_deal_tc_size = (group_idx // h_split) * tiling.group_deal_sc_num
+                else:
+                    pre_deal_tc_size = group_idx * tiling.group_deal_sc_num
                 deal_tc_size = min(
                     tiling.group_deal_sc_num, max(0, round_blocks - pre_deal_tc_size)
                 )
-                # C1(r) 屏障实例 = 2r，与 vec 第 2r 次到达（r>=1 时为 V2(r)，
-                # r=0 时为 V1(0)）配对——sync_all 全局屏障语义
-                # C1 恒保留 FFTS（mm2(r) 的跨核 x-ws 读、dX 零基可见性、
-                # P3(r-1)/scatter(r+2) 的全核 mm2(r-1) 完成保证均由它承载）
-                _mix_sync_cube(
-                    2 * round_idx
-                )  # C1: 等本核 vec scatter，全 cube FFTS 汇合
-                if pre_deal_tc_size < round_blocks:
+                pl.system.sync_all(core_type=pl.SyncCoreType.MIX)
+                # KHS-P mm2 激活门：奇数轮且上轮有工作（配对 (r-1,r)；组工作
+                # 止于偶轮时本轮虽无 dx 工作也须激活收尾 wA），或 roundCnt 奇数
+                # 的末轮（偶号末窗单独跑）。激活判定与 _phase2_matmul 内部一致。
+                khs_pair = (
+                    Coff == 1
+                    and tiling.cmp_ratio == 2
+                    and tiling.head_dim == 512
+                    and round_idx % 2 == 1
+                    and prev_deal_tc_size > 0
+                )
+                khs_tail = (
+                    Coff == 1
+                    and tiling.cmp_ratio == 2
+                    and tiling.head_dim == 512
+                    and round_idx == round_cnt - 1
+                    and round_cnt % 2 == 1
+                )
+                if pre_deal_tc_size < round_blocks or khs_pair or khs_tail:
                     _phase2_matmul(
                         round_idx,
+                        round_cnt,
                         db_idx,
                         deal_tc_size,
+                        prev_deal_tc_size,
                         tiling.hidden_size,
                         tiling.head_dim,
                         tiling.deal_sc_num,
@@ -3905,6 +4780,7 @@ def compressor_grad(
                         tiling.cube_core_num,
                         tiling.group_size,
                         tiling.group_num,
+                        h_split,
                         tiling.total_head_dim,
                         tiling.db_row_cnt,
                         group_row_stride,
@@ -3930,6 +4806,5 @@ def compressor_grad(
                         d_w_gate_result_gm,
                     )
 
-                # C2(r) 屏障实例 = 2r+1，与 vec 第 2r+1 次到达（r+1<R 时为
-                # V1(r+1)，r+1=R 时为 V2(R)）配对——sync_all 全局屏障语义
-                _mix_sync_cube(2 * round_idx + 1)  # C2: matmul 完成 → 配对 vec 屏障
+                prev_deal_tc_size = deal_tc_size
+                pl.system.sync_all(core_type=pl.SyncCoreType.MIX)

@@ -229,6 +229,8 @@ ge::graphStatus CompressorGradTilingImpl::GetNpuInfo()
 
     aivNum_ = ascendcPlatform.GetCoreNumAiv();
     aicNum_ = ascendcPlatform.GetCoreNumAic();
+    auto npuArch = ascendcPlatform.GetCurNpuArch();
+    isArch92_ = (npuArch == NpuArch::DAV_9201) || (npuArch == NpuArch::DAV_9202);
     OP_CHECK_IF(aicNum_ == 0 || aivNum_ == 0,
                 OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(opName_.c_str(), "aicNum/aivNum", "num of core obtained is 0"),
                 return GRAPH_FAILED);
@@ -272,20 +274,28 @@ ge::graphStatus CompressorGradTilingImpl::CalcWorkSpace()
     uint32_t headDim = baseParams_.headDim;
     uint32_t hiddenSize = baseParams_.hiddenSize;
     uint32_t cubeCoreNum = aicNum_;
-    uint32_t groupSize = headDim / D_BASE_SIZE; // 与 kernel groupSize = headDim // D_BASE_SIZE 一致
+    // KHS (K half split, coff=1 & cmpRatio=2 & heaDim=512): 组内 K 左右半区x行半区 2x2
+    // (groupSize 4->2、窗口 = 1 chunk、cubeM 256->128, dX ws 减半)。
+    // 仅 arch92 kernel 实现KHS。
+    // tile大小 128 * 256 -> 256 * 128, 总大小不变。
+    // groupSize 减半，x, dX, dW 搬运、合并次数减半，获得性能收益。
+    const bool khsSplit = isArch92_ && (coff_ == 1) && (cmpRatio == 2) && (headDim == D_BASE_SIZE * 4);
+    uint32_t groupSize = headDim / D_BASE_SIZE / (khsSplit ? 2 : 1); // 与 kernel groupSize 一致
     uint32_t groupNum = cubeCoreNum / groupSize;
     uint32_t cmpSize = coff_ * cmpRatio * headDim;
     uint32_t totalHeadDim = coff_ * headDim;
     uint32_t coffCoef = COFF_MAX / coff_;
+    // khsSplit时，dX每核容量减半
+    uint32_t cubeMBaseSIze = M_BASE_SIZE * COFF_MAX / (khsSplit ? 2 : 1);
     uint32_t dealScNum = D_BASE_SIZE / cmpRatio;
-    uint32_t groupDealScNum = dealScNum * coffCoef;
+    uint32_t groupDealScNum = dealScNum * coffCoef / (khsSplit ? 2 : 1);
     uint32_t groupRowStride = groupDealScNum * cmpRatio + (coff_ - 1) * cmpRatio; // 与 kernel 一致
     uint32_t dbRatio = DB_RATIO;
 
     // 与 kernel 的 workspace 指针链逐分区对齐（元素数，FP32）:
     //   ape / dWkv / dWgate 单缓冲；dX / x / dXCache 按 dbRatio=2 双缓冲
     uint64_t apeWorkSpaceSize = static_cast<uint64_t>(groupNum) * cmpSize * coffCoef;
-    uint64_t dXWorkSpaceSize = static_cast<uint64_t>(dbRatio) * cubeCoreNum * (M_BASE_SIZE * COFF_MAX) * hiddenSize;
+    uint64_t dXWorkSpaceSize = static_cast<uint64_t>(dbRatio) * cubeCoreNum * cubeMBaseSIze * hiddenSize;
     uint64_t dWeightWorkSpaceSize = static_cast<uint64_t>(groupNum) * totalHeadDim * hiddenSize;
     // dWkv / dWGate 各占一份 dWeightWorkSpaceSize
     uint64_t xWorkSpaceSize = static_cast<uint64_t>(dbRatio) * groupNum * groupRowStride * hiddenSize * groupSize;
@@ -965,12 +975,14 @@ ge::graphStatus CompressorGradTilingImpl::SetTilingData()
             static_cast<uint64_t>(baseParams_.tokenSize) / baseParams_.cmpRatio + baseParams_.batchSize);
     }
     // ── 分核派生 ──
-    tilingData->group_size = baseParams_.headDim / D_BASE_SIZE;
+    const bool khsSplit =
+        isArch92_ && (coff_ == 1) && (baseParams_.cmpRatio == 2) && (baseParams_.headDim == D_BASE_SIZE * 4);
+    tilingData->group_size = baseParams_.headDim / D_BASE_SIZE / (khsSplit ? 2 : 1);
     tilingData->group_num = aicNum_ / tilingData->group_size;
-    tilingData->cube_m_base_size = M_BASE_SIZE * (COFF_MAX / coff_);
+    tilingData->cube_m_base_size = M_BASE_SIZE * (COFF_MAX / coff_) / (khsSplit ? 2 : 1);
     // coff=1 时每 group 每轮只布置 2*dealScNum 块（保证子槽 dealScNum*cmpRatio <= 128，不超 L1/L0 物理行）
     tilingData->deal_sc_num = D_BASE_SIZE / baseParams_.cmpRatio;
-    tilingData->group_deal_sc_num = tilingData->deal_sc_num * (COFF_MAX / coff_);
+    tilingData->group_deal_sc_num = tilingData->deal_sc_num * (COFF_MAX / coff_) / (khsSplit ? 2 : 1);
     tilingData->total_sc_num_per_round = tilingData->group_num * tilingData->group_deal_sc_num;
     // xArrangeGm 每 group 实际行数 = 数据行(gs 块 × cr) + coff=2 时 1 个 cr 头部（紧凑布局）
     tilingData->group_row_stride =
@@ -982,7 +994,8 @@ ge::graphStatus CompressorGradTilingImpl::SetTilingData()
     tilingData->m_deal_size = M_BASE_SIZE * coff_;
     // ── workspace 分区（FP32 元素数；ape/dW 单缓冲，dX/x/dXCache 双缓冲 dbRatio=2）──
     tilingData->dape_ws_size = tilingData->group_num * tilingData->cmp_size * tilingData->coff_coef;
-    tilingData->d_x_ws_size = DB_RATIO * tilingData->cube_core_num * (M_BASE_SIZE * COFF_MAX) * baseParams_.hiddenSize;
+    tilingData->d_x_ws_size =
+        DB_RATIO * tilingData->cube_core_num * (M_BASE_SIZE * COFF_MAX / (khsSplit ? 2 : 1)) * baseParams_.hiddenSize;
     tilingData->d_w_weight_ws_size = tilingData->group_num * tilingData->total_head_dim * baseParams_.hiddenSize;
     tilingData->x_ws_size = DB_RATIO * tilingData->group_num * tilingData->group_row_stride * baseParams_.hiddenSize *
                             tilingData->group_size;

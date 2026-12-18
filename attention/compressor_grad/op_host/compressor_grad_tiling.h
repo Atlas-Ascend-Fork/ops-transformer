@@ -354,6 +354,7 @@ private:
     CompressorGradBaseParams baseParams_;
     CompressorGradContext* context_ = nullptr;
     const std::string opName_;
+    bool isArch92_ = false;
 };
 
 } // namespace optiling
