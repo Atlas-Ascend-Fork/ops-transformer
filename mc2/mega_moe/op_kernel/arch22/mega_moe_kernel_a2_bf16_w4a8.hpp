@@ -212,14 +212,17 @@ public:
     }
     CATLASS_DEVICE static uint32_t RoutingPadding(Params const& params)
     {
-        return BatchedDispatch ? BYTE_PER_BLK : ALIGN_512;
+        return BatchedDispatch ? MegaMoeConfig::A2_BATCHED_ROW_PADDING : ALIGN_512;
     }
 
+    // The batched dispatch feeds GMM1 from the receive window when the GMM1 row stride is that of a
+    // dispatched token row. The rows that the senders preprocess and the raw rows that arrive from
+    // another server, which the receiver preprocesses in place, then share one layout; with another
+    // stride the two would overlap, so GMM1 keeps its rows in the workspace (MegaMoeConfig::W4A8Gmm1RowStride).
     CATLASS_DEVICE static bool UseSenderMsd(Params const& params)
     {
-        const uint32_t h = params.problemShape.k();
-        return BatchedDispatch && params.gmmA1PreRowStride >= h &&
-               params.gmmA1PreRowStride <= h + RoutingPadding(params);
+        return BatchedDispatch &&
+               params.gmmA1PreRowStride == static_cast<uint32_t>(params.problemShape.k()) + RoutingPadding(params);
     }
     CATLASS_DEVICE bool UseExpertParallelDispatch(Params const& params)
     {
@@ -374,8 +377,9 @@ private:
                                                      AscendC::GlobalTensor<int8_t> src, int32_t rows,
                                                      int32_t hiddenSize, uint32_t aStride)
     {
-        if (BatchedDispatch && hiddenSize == kBatchHiddenSize && routingPadding_ == BYTE_PER_BLK &&
-            aStride >= static_cast<uint32_t>(hiddenSize) && aStride % BYTE_PER_BLK == 0) {
+        if (BatchedDispatch && hiddenSize == kBatchHiddenSize &&
+            routingPadding_ == MegaMoeConfig::A2_BATCHED_ROW_PADDING && aStride >= static_cast<uint32_t>(hiddenSize) &&
+            aStride % BYTE_PER_BLK == 0) {
             // Same UB budget as CopyTokensWithinServer: the UB below the route-table cache.
             Detail::FetchAndPreprocessInt8ToInt4BatchedShared<ArchTag>(resource, gmA1I4_I8, gmOffsetA, dstScale, src,
                                                                        rows, hiddenSize, aStride, routingPadding_,
@@ -792,6 +796,32 @@ private:
         AscendC::PipeBarrier<PIPE_ALL>();
     }
 
+    // Sends one cell (destination rank, expert group) of the batched dispatch, or slice `worker` of `workers` of it.
+    CATLASS_DEVICE void SendExpertBatchCell(Params const& params, uint32_t peer, uint32_t group, uint32_t workers,
+                                            uint32_t worker, uint32_t stride,
+                                            AscendC::GlobalTensor<ElementABefore>& src)
+    {
+        const uint32_t index = peer * params.expertPerRank + group;
+        const uint32_t base = ubBatchSendBase.GetValue(index);
+        if (base >= params.maxOutputSize) {
+            return;
+        }
+        const uint32_t rows = min(static_cast<uint32_t>(ubTpeSendCache.GetValue(index)),
+                                  static_cast<uint32_t>(params.maxOutputSize - base));
+        uint32_t first;
+        const uint32_t workerRows = Detail::PartitionDispatchRows(rows, workers, worker, first);
+        if (first >= rows) {
+            return;
+        }
+        const uint32_t source = ubPreSumDispatchCache.GetValue(index) + first;
+        AscendC::GlobalTensor<ElementABefore> dst;
+        dst.SetGlobalBuffer(reinterpret_cast<__gm__ ElementABefore*>(shmem(0, peer) + peermemInfo.offsetA));
+        SendTokensV3<ElementABefore>(dst[static_cast<int64_t>(base + first) * stride],
+                                     src[static_cast<int64_t>(source) * stride], workerRows, params.problemShape.k(),
+                                     peer, group, base + first, params,
+                                     static_cast<uint64_t>(base + first) * params.gmmA1PreRowStride, false);
+    }
+
     CATLASS_DEVICE void SendExpertBatch(Params const& params, uint32_t firstGroup, uint32_t groups)
     {
         const uint32_t tasks = groups * params.EP;
@@ -799,37 +829,35 @@ private:
             Detail::DispatchWorkerCount(params.decodeFastPath, coreNum, tasks, DISPATCH_PEER_WORKERS);
         const uint32_t worker = coreIdx % workers;
         const uint32_t stride = params.problemShape.k() + RoutingPadding(params);
-        AscendC::GlobalTensor<ElementABefore> src, dst;
+        AscendC::GlobalTensor<ElementABefore> src;
         src.SetGlobalBuffer(
             reinterpret_cast<__gm__ ElementABefore*>(shmem.windowsOutAddr() + peermemInfo.offsetWinOutA));
-        for (uint32_t task = coreIdx / workers; task < tasks; task += coreNum / workers) {
-            const uint32_t peer = task % params.EP;
-            const uint32_t group = firstGroup + task / params.EP;
-            const uint32_t index = peer * params.expertPerRank + group;
-            const uint32_t base = ubBatchSendBase.GetValue(index);
-            if (base >= params.maxOutputSize) {
-                continue;
-            }
-            const uint32_t rows = min(static_cast<uint32_t>(ubTpeSendCache.GetValue(index)),
-                                      static_cast<uint32_t>(params.maxOutputSize - base));
-            uint32_t first;
-            const uint32_t workerRows = Detail::PartitionDispatchRows(rows, workers, worker, first);
-            if (first >= rows) {
-                continue;
-            }
-            const uint32_t source = ubPreSumDispatchCache.GetValue(index) + first;
-            dst.SetGlobalBuffer(reinterpret_cast<__gm__ ElementABefore*>(shmem(0, peer) + peermemInfo.offsetA));
-            SendTokensV3<ElementABefore>(dst[static_cast<int64_t>(base + first) * stride],
-                                         src[static_cast<int64_t>(source) * stride], workerRows,
-                                         params.problemShape.k(), peer, group, base + first, params,
-                                         static_cast<uint64_t>(base + first) * params.gmmA1PreRowStride, false);
-        }
+        // Ranks on another server are reached through RDMA, and one core owns each of them
+        // (MegaMoeConfig::CrossServerSendOwner): concurrent posts to one destination queue overwrite
+        // each other's request, so the core that owns the rank sends all of its groups itself. The ranks
+        // on the local server keep the task loop, which spreads their cells over all cores. The loops
+        // live in the tiling policy header, so the host unit tests run the same code as the kernel.
+        MegaMoeConfig::ForEachOwnedSendCell(
+            coreIdx, coreNum, workers, tasks, params.EP, serverId_, [&](uint32_t task, bool crossServer) {
+                const uint32_t peer = task % params.EP;
+                const uint32_t group = firstGroup + task / params.EP;
+                if (crossServer) {
+                    SendExpertBatchCell(params, peer, group, 1U, 0U, stride, src);
+                } else {
+                    SendExpertBatchCell(params, peer, group, workers, worker, stride, src);
+                }
+            });
     }
     CATLASS_DEVICE void PublishExpertBatch(Params const& params, int32_t rank, uint32_t firstGroup, uint32_t groups)
     {
         // All producers have completed MTE3 and passed the full-AIV send barrier.
         // Assign each peer to one publisher, including when EP exceeds the AIV count.
         for (uint32_t peer = coreIdx; peer < params.EP; peer += coreNum) {
+            // The flag of a rank on another server is written by RDMA in SendTokensAcrossServers, after
+            // the data on the same queue. A direct store cannot take that ordered path, so it is not attempted.
+            if (MegaMoeConfig::IsCrossServerRank(peer, serverId_)) {
+                continue;
+            }
             for (uint32_t group = firstGroup; group < firstGroup + groups; ++group) {
                 const uint32_t index = peer * params.expertPerRank + group;
                 const bool hasRows =
@@ -1085,7 +1113,7 @@ private:
         using Prologue = std::conditional_t<
             BatchedDispatch,
             MoePermute::MoePermutePrologue<PROLOGUE_UB_STAGES, ProloguePolicy, PrologueSrc, PrologueDst, false,
-                                           kBatchPrologueTokens, BYTE_PER_BLK>,
+                                           kBatchPrologueTokens, MegaMoeConfig::A2_BATCHED_ROW_PADDING>,
             MoePermute::MoePermutePrologue<PROLOGUE_UB_STAGES, ProloguePolicy, PrologueSrc, PrologueDst>>;
         typename Prologue::Params prologueParams(chunkTokens, hidden, topK, params.expertPerRank * params.EP);
         Prologue prologue(resource, prologueParams);

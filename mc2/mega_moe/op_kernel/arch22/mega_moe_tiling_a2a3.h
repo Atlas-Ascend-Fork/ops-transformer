@@ -119,6 +119,99 @@ MEGA_MOE_POLICY_HOST_DEVICE constexpr int64_t GetPermuteChunk(bool useBatchedDis
     return useBatchedDispatch ? BATCHED_PERMUTE_CHUNK_TOKENS : DEFAULT_PERMUTE_CHUNK_TOKENS;
 }
 
+// Task ownership of the Atlas A2 batched-dispatch sender. One batch sends `groups` expert groups to
+// every rank of the EP group; a cell (destination rank, expert group) is sent by one or more vector
+// cores, which split its rows.
+constexpr uint32_t A2_RANKS_PER_SERVER = 8U;
+
+MEGA_MOE_POLICY_HOST_DEVICE constexpr bool IsCrossServerRank(uint32_t rank, int32_t serverId)
+{
+    return static_cast<int32_t>(rank / A2_RANKS_PER_SERVER) != serverId;
+}
+
+// A rank on another server is reached through RDMA. AIVRDMAPostSend (utils/hccl_shmem.hpp) reads the
+// head of the destination queue, writes one request and publishes the next head without any mutual
+// exclusion, so two cores posting to the same queue at the same time overwrite each other's request
+// and the flag of the lost request never arrives. Every cross-server rank therefore has one owner among
+// the vector cores, and that core sends all of the rank's groups itself. The legacy dispatch, the route
+// table allgather and the combine let one core own each destination rank in the same way. Ranks on the
+// local server are written directly and are spread over the cores by the task loop.
+MEGA_MOE_POLICY_HOST_DEVICE constexpr uint32_t CrossServerSendOwner(uint32_t rank, uint32_t coreNum)
+{
+    return rank % coreNum;
+}
+
+// Number of vector cores that split one cell of the local-server loop.
+MEGA_MOE_POLICY_HOST_DEVICE constexpr uint32_t DispatchWorkerCount(bool decodeFastPath, uint32_t coreNum,
+                                                                   uint32_t tasks, uint32_t maxWorkers)
+{
+    if (decodeFastPath) {
+        return 1U;
+    }
+    uint32_t workers = coreNum / tasks;
+    if (workers > maxWorkers) {
+        workers = maxWorkers;
+    }
+    return workers == 0U ? 1U : workers;
+}
+
+// Visits the cells that core `coreIdx` of `coreNum` sends for one batch of the Atlas A2 batched dispatch and
+// calls `sendCell(task, crossServer)` once for each. A task is the cell (task % ep, task / ep): the
+// destination rank and the expert group of the batch. First come the cells of the ranks on another server
+// that the core owns (CrossServerSendOwner), one core sending every group of such a rank itself; then the
+// share of the local-server cells, which the cores split with the task loop of the legacy dispatch: the
+// tasks coreIdx / workers, coreIdx / workers + coreNum / workers, ... The cells of the other-server ranks
+// are skipped in that loop, because their owner sent them already. Both loops step over the tasks once,
+// so the work of a core grows linearly with the number of its cells. A cell whose rank has no rows is
+// visited as well; the caller decides what to send.
+template <class SendCell>
+MEGA_MOE_POLICY_HOST_DEVICE void ForEachOwnedSendCell(uint32_t coreIdx, uint32_t coreNum, uint32_t workers,
+                                                      uint32_t tasks, uint32_t ep, int32_t serverId,
+                                                      SendCell&& sendCell)
+{
+    for (uint32_t rank = coreIdx; rank < ep; rank += coreNum) {
+        if (!IsCrossServerRank(rank, serverId)) {
+            continue;
+        }
+        for (uint32_t task = rank; task < tasks; task += ep) {
+            sendCell(task, true);
+        }
+    }
+    const uint32_t step = coreNum / workers;
+    for (uint32_t task = coreIdx / workers; task < tasks; task += step) {
+        if (!IsCrossServerRank(task % ep, serverId)) {
+            sendCell(task, false);
+        }
+    }
+}
+
+// Rows of one cell that fall to worker `worker` of `workers`; `first` is the first of those rows. The
+// slices of the workers cover [0, rows) without a gap or an overlap.
+MEGA_MOE_POLICY_HOST_DEVICE constexpr uint32_t SplitCellRows(uint32_t rows, uint32_t workers, uint32_t worker,
+                                                             uint32_t& first)
+{
+    const uint32_t capacity = (rows + workers - 1U) / workers;
+    first = worker * capacity;
+    const uint32_t rest = rows > first ? rows - first : 0U;
+    return rest < capacity ? rest : capacity;
+}
+
+// Row padding that the Atlas A2 batched dispatch keeps on every token row; the per-token scale rides in it.
+// Both A2 kernels and the W4A8 preprocess take the padding of a dispatched row from this one constant.
+constexpr uint32_t A2_BATCHED_ROW_PADDING = 32U;
+
+// Row stride, in bytes, of the GMM1 input of the Atlas A2 W4A8 kernel. With the batched dispatch GMM1 reads its
+// rows from the receive window. The rows that the senders preprocess and the rows that arrive from another
+// server have to share that window: the latter are raw token rows (stride hiddenSize + A2_BATCHED_ROW_PADDING)
+// that the receiver preprocesses in place, so the stride of a preprocessed row is the same. A GMM2 input row
+// wider than hiddenSize keeps the stride that covers it; GMM1 then reads its rows from the workspace instead.
+MEGA_MOE_POLICY_HOST_DEVICE constexpr uint32_t W4A8Gmm1RowStride(uint32_t hiddenSize, uint32_t gmm2RowBytes,
+                                                                 bool batchedDispatch)
+{
+    const uint32_t wide = hiddenSize > gmm2RowBytes ? hiddenSize : gmm2RowBytes;
+    return batchedDispatch && wide == hiddenSize ? hiddenSize + A2_BATCHED_ROW_PADDING : wide;
+}
+
 // Largest batch in [0, 4] of the sender-MSD int8 -> int4 preprocess that fits ubBudgetBytes. One layout
 // takes 10 * batchRows * hiddenSize + 64 * batchRows + 320 bytes. 0 means that not even one row fits; the
 // caller then uses the row-wise preprocess.

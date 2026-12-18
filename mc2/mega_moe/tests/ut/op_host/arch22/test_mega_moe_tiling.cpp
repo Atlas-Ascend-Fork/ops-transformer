@@ -1902,6 +1902,144 @@ TEST_F(MegaMoeArch22TilingTest, MsdBatchRowsFitTheUbBudget)
     EXPECT_EQ(MegaMoeConfig::SelectMsdBatchRows(5120U, 205376U), 4U);
 }
 
+// Task ownership of the Atlas A2 batched-dispatch sender. The two kernels (mega_moe_kernel_a2.hpp and
+// mega_moe_kernel_a2_bf16_w4a8.hpp) send the cells (destination rank, expert group) of a batch through the
+// same two loops: the cross-server loop, in which the one core that owns a rank on another server sends
+// all of its groups, and the local-server task loop, in which the vector cores split the cells of the
+// ranks on the local server. Both kernels visit their cells through ForEachOwnedSendCell in the tiling
+// policy header, and this test runs that function on the host: every cell of a rank on another server is
+// visited once by the core that owns the rank, no local-server cell is visited as a cross-server one or
+// twice by one core, and every row of every cell is delivered exactly once.
+TEST_F(MegaMoeArch22TilingTest, A2BatchedSendOwnership)
+{
+    // Rows of a cell; some cells are empty, so the loops also visit cells that have nothing to send.
+    auto rowsOf = [](uint32_t peer, uint32_t group) { return (peer * 7U + group * 3U) % 5U; };
+    auto checkBatch = [&](uint32_t coreNum, uint32_t ep, int32_t serverId, uint32_t firstGroup, uint32_t groups) {
+        const uint32_t tasks = groups * ep;
+        const uint32_t workers =
+            MegaMoeConfig::DispatchWorkerCount(false, coreNum, tasks, MegaMoeConfig::A2_DISPATCH_PEER_WORKERS);
+        ASSERT_GE(coreNum / workers, 1U);
+        const auto cellOf = [&](uint32_t peer, uint32_t group) { return (group - firstGroup) * ep + peer; };
+        // The local ranks of this server are [serverId * 8, (serverId + 1) * 8); write the range out
+        // independently of IsCrossServerRank, which is under test here.
+        const uint32_t localBegin = static_cast<uint32_t>(serverId) * 8U;
+        const uint32_t localEnd = localBegin + 8U;
+        const auto isLocalPeer = [&](uint32_t peer) { return peer >= localBegin && peer < localEnd; };
+        // Per cell: visits as a cross-server cell, cores with rows in the local-server share, rows delivered
+        // and which rows were delivered (rowsOf returns less than 8).
+        std::vector<uint32_t> ownerVisits(tasks, 0U);
+        std::vector<uint32_t> rowSenders(tasks, 0U);
+        std::vector<uint32_t> rowsSent(tasks, 0U);
+        std::vector<uint8_t> rowMask(tasks, 0U);
+        for (uint32_t coreIdx = 0; coreIdx < coreNum; ++coreIdx) {
+            bool localCellSeen = false;
+            MegaMoeConfig::ForEachOwnedSendCell(
+                coreIdx, coreNum, workers, tasks, ep, serverId, [&](uint32_t task, bool crossServer) {
+                    const uint32_t peer = task % ep;
+                    const uint32_t group = firstGroup + task / ep;
+                    const uint32_t cell = cellOf(peer, group);
+                    const uint32_t rows = rowsOf(peer, group);
+                    if (crossServer) {
+                        // The other-server cells come first, and only the core that
+                        // owns the rank sends them.
+                        ASSERT_FALSE(localCellSeen);
+                        ASSERT_FALSE(isLocalPeer(peer));
+                        ASSERT_EQ(MegaMoeConfig::CrossServerSendOwner(peer, coreNum), coreIdx);
+                        ++ownerVisits[cell];
+                        rowsSent[cell] += rows;
+                        rowMask[cell] |= static_cast<uint8_t>((1U << rows) - 1U);
+                        return;
+                    }
+                    // A cell of a rank on another server is never sent in the
+                    // local-server share.
+                    ASSERT_TRUE(isLocalPeer(peer));
+                    localCellSeen = true;
+                    uint32_t first = 0U;
+                    const uint32_t slice = MegaMoeConfig::SplitCellRows(rows, workers, coreIdx % workers, first);
+                    if (first >= rows) {
+                        return;
+                    }
+                    ASSERT_GT(slice, 0U);
+                    ASSERT_LE(first + slice, rows);
+                    ++rowSenders[cell];
+                    rowsSent[cell] += slice;
+                    rowMask[cell] |= static_cast<uint8_t>(((1U << slice) - 1U) << first);
+                });
+        }
+        for (uint32_t group = firstGroup; group < firstGroup + groups; ++group) {
+            for (uint32_t peer = 0; peer < ep; ++peer) {
+                SCOPED_TRACE(testing::Message() << "coreNum=" << coreNum << " ep=" << ep << " serverId=" << serverId
+                                                << " peer=" << peer << " group=" << group);
+                const uint32_t cell = cellOf(peer, group);
+                const uint32_t rows = rowsOf(peer, group);
+                if (!isLocalPeer(peer)) {
+                    EXPECT_EQ(ownerVisits[cell], 1U);
+                    EXPECT_EQ(rowSenders[cell], 0U);
+                } else {
+                    EXPECT_EQ(ownerVisits[cell], 0U);
+                    // SplitCellRows gives each worker ceil(rows / workers) rows, so the last workers may
+                    // get nothing.
+                    const uint32_t capacity = (rows + workers - 1U) / workers;
+                    EXPECT_EQ(rowSenders[cell], rows == 0U ? 0U : (rows + capacity - 1U) / capacity);
+                }
+                EXPECT_EQ(rowsSent[cell], rows);
+                EXPECT_EQ(rowMask[cell], static_cast<uint8_t>((1U << rows) - 1U));
+            }
+        }
+    };
+    // 40 and 48 are the vector-core counts of the Atlas A2 chip variants; 64 covers a wider layout.
+    for (const uint32_t coreNum : {40U, 48U, 64U}) {
+        for (const uint32_t ep : {8U, 16U, 24U, 32U}) {
+            for (int32_t serverId = 0; serverId < static_cast<int32_t>(ep / MegaMoeConfig::A2_RANKS_PER_SERVER);
+                 ++serverId) {
+                // Expert counts below, around and above coreNum / EP give 1 to 4 workers per cell.
+                for (const uint32_t expertPerRank : {1U, 3U, 8U, 9U}) {
+                    checkBatch(coreNum, ep, serverId, 0U, expertPerRank);
+                    if (expertPerRank >= 3U) {
+                        checkBatch(coreNum, ep, serverId, 1U, expertPerRank - 2U);
+                    }
+                }
+            }
+        }
+    }
+    EXPECT_EQ(MegaMoeConfig::IsCrossServerRank(8U, 0), true);
+    EXPECT_EQ(MegaMoeConfig::IsCrossServerRank(7U, 0), false);
+    // Server 1 owns ranks 8..15; peer 7 and peer 16 are its neighbours on server 0 and 2.
+    EXPECT_EQ(MegaMoeConfig::IsCrossServerRank(7U, 1), true);
+    EXPECT_EQ(MegaMoeConfig::IsCrossServerRank(8U, 1), false);
+    EXPECT_EQ(MegaMoeConfig::IsCrossServerRank(15U, 1), false);
+    EXPECT_EQ(MegaMoeConfig::IsCrossServerRank(16U, 1), true);
+}
+
+TEST_F(MegaMoeArch22TilingTest, A2W4A8Gmm1RowStride)
+{
+    // GMM2 of the W4A8 kernel reads the intermediate columns as int4 pairs, so its input row is as many
+    // bytes long as there are intermediate columns.
+    const auto gmm2RowBytes = [](const Shape& shape) { return static_cast<uint32_t>(shape.intermediate); };
+    const auto dispatchedRowStride = [](const Shape& shape) {
+        return static_cast<uint32_t>(shape.hidden) + MegaMoeConfig::A2_BATCHED_ROW_PADDING;
+    };
+    // The shapes that the batched dispatch admits on Atlas A2 with W4A8 weights.
+    constexpr Shape kW4A8Shapes[]{
+        {2048, 512, 32, 8, 8}, {2560, 640, 64, 8, 10}, {5120, 2304, 48, 8, 6}, {6144, 3072, 8, 16, 4}};
+    for (const auto& shape : kW4A8Shapes) {
+        SCOPED_TRACE(testing::Message() << "hidden=" << shape.hidden << " intermediate=" << shape.intermediate);
+        // Batched dispatch: GMM1 reads the receive window with the stride of a dispatched token row, which
+        // is also the stride of a token row that arrives from another server.
+        EXPECT_EQ(MegaMoeConfig::W4A8Gmm1RowStride(static_cast<uint32_t>(shape.hidden), gmm2RowBytes(shape), true),
+                  dispatchedRowStride(shape));
+        // Legacy dispatch: GMM1 reads the workspace and the stride carries no padding.
+        EXPECT_EQ(MegaMoeConfig::W4A8Gmm1RowStride(static_cast<uint32_t>(shape.hidden), gmm2RowBytes(shape), false),
+                  static_cast<uint32_t>(shape.hidden));
+    }
+    // A GMM2 input row wider than the hidden size keeps the stride that covers it in both modes.
+    EXPECT_EQ(MegaMoeConfig::W4A8Gmm1RowStride(2048U, 4096U, true), 4096U);
+    EXPECT_EQ(MegaMoeConfig::W4A8Gmm1RowStride(2048U, 4096U, false), 4096U);
+    EXPECT_EQ(MegaMoeConfig::W4A8Gmm1RowStride(2048U, 2048U, true), 2048U + MegaMoeConfig::A2_BATCHED_ROW_PADDING);
+    // The padding is one 32-byte block.
+    EXPECT_EQ(MegaMoeConfig::A2_BATCHED_ROW_PADDING, 32U);
+}
+
 TEST_F(MegaMoeArch22TilingTest, A2W4A8BatchedDispatchRollbackSwitch)
 {
     const std::vector<float> params{std::numeric_limits<float>::max()};

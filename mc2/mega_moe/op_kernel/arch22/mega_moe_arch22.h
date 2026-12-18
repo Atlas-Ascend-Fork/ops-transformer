@@ -515,9 +515,13 @@ MegaMoe<MegaMoeFunc>::CreateDispatchGeometry()
     const uint32_t n2 = k_;
     const LayoutB layoutB1 = LayoutBInitializer<LayoutB, BElement>::create(k_, n_);
     const LayoutB layoutB2 = LayoutBInitializer<LayoutB, BElement>::create(k2, n2);
-    // A2 W4A8 reuses the GMM1 input workspace; only this path pads its row stride.
-    uint32_t layoutA1RowStride =
-        IS_A2_ && IsW4A8 ? static_cast<uint32_t>(k_ > k2 ? k_ : k2) : static_cast<uint32_t>(k_);
+    // A2 W4A8: the batched dispatch feeds GMM1 from the receive window, whose rows keep the routing padding
+    // (MegaMoeConfig::W4A8Gmm1RowStride); the other paths take the stride that covers the wider of the two
+    // GMM inputs.
+    uint32_t layoutA1RowStride = static_cast<uint32_t>(k_);
+    if constexpr (IS_A2_ && IsW4A8) {
+        layoutA1RowStride = MegaMoeConfig::W4A8Gmm1RowStride(k_, k2, useBatchedDispatch_);
+    }
     layout::RowMajor layoutA1{static_cast<uint32_t>(m_), static_cast<uint32_t>(k_), layoutA1RowStride};
     layout::RowMajor layoutA2{static_cast<uint32_t>(m_), static_cast<uint32_t>(k2)};
     layout::VectorLayout layoutScale1{static_cast<uint32_t>(n_)};

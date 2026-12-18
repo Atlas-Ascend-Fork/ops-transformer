@@ -208,7 +208,7 @@ public:
 
     CATLASS_DEVICE static uint32_t RoutingPadding(Params const& params)
     {
-        return COMPACT_DISPATCH_ROWS && BatchedDispatch ? BYTE_PER_BLK : ALIGN_512;
+        return COMPACT_DISPATCH_ROWS && BatchedDispatch ? MegaMoeConfig::A2_BATCHED_ROW_PADDING : ALIGN_512;
     }
 
     CATLASS_DEVICE void DispatchExpertGroups(Params const& params, int32_t rank, uint16_t& syncgmm1Idx,
@@ -1316,7 +1316,8 @@ private:
                           GM_ADDR localTokenPerExpert)
     {
         if (PermuteChunk(params) > PERMUTE_CHUNK) {
-            RunChunkPrologueCapacity<LARGE_PERMUTE_CHUNK, COMPACT_DISPATCH_ROWS ? BYTE_PER_BLK : ALIGN_512>(
+            RunChunkPrologueCapacity<LARGE_PERMUTE_CHUNK,
+                                     COMPACT_DISPATCH_ROWS ? MegaMoeConfig::A2_BATCHED_ROW_PADDING : ALIGN_512>(
                 params, chunkTokens, hidden, topK, tokenBase, localTokenPerExpert);
         } else {
             RunChunkPrologueCapacity<PERMUTE_CHUNK>(params, chunkTokens, hidden, topK, tokenBase, localTokenPerExpert);
@@ -1426,36 +1427,29 @@ private:
         const uint32_t stride = params.problemShape.k() + (IS_INT8 ? RoutingPadding(params) : 0);
         AscendC::GlobalTensor<ElementA> src;
         src.SetGlobalBuffer(reinterpret_cast<__gm__ ElementA*>(shmem.windowsOutAddr() + peermemInfo.offsetWinOutA));
-        // Ranks on another server are reached through RDMA. AIVRDMAPostSend (utils/hccl_shmem.hpp) reads the head of
-        // the destination queue, writes one request and publishes the next head without any mutual exclusion, so two
-        // cores posting to the same queue at the same time overwrite each other's request, and the receiver waits for
-        // a flag that never arrives. The legacy dispatch, the allgather and the combine each let one core own every
-        // destination rank; the task loop below interleaves the destination ranks across cores, so the ranks on other
-        // servers are sent here with the same single-owner rule (measured on Atlas A2 with 16 ranks on two servers:
-        // with the task loop alone the first call did not return, and after the flag wait got a timeout it failed on
-        // that timeout).
-        for (uint32_t peer = coreIdx; peer < params.EP; peer += coreNum) {
-            if ((peer / SERVER_RANK_SIZE_A2) == static_cast<uint32_t>(serverId_)) {
-                continue;
-            }
-            for (uint32_t group = firstGroup; group < firstGroup + groups; ++group) {
-                SendExpertBatchCell(params, peer, group, 1U, 0U, stride, src);
-            }
-        }
-        for (uint32_t task = coreIdx / workers; task < tasks; task += coreNum / workers) {
-            const uint32_t peer = task % params.EP;
-            if ((peer / SERVER_RANK_SIZE_A2) != static_cast<uint32_t>(serverId_)) {
-                continue; // Sent above by the core that owns this destination rank.
-            }
-            const uint32_t group = firstGroup + task / params.EP;
-            SendExpertBatchCell(params, peer, group, workers, worker, stride, src);
-        }
+        // Ranks on another server are reached through RDMA, and one core owns each of them
+        // (MegaMoeConfig::CrossServerSendOwner), because concurrent posts to one destination queue
+        // overwrite each other's request. That core sends all of the rank's groups itself. The ranks on
+        // the local server keep the task loop, which spreads their cells over all cores. The loops live in
+        // the tiling policy header, so the host unit tests run the same code as the kernel.
+        MegaMoeConfig::ForEachOwnedSendCell(
+            coreIdx, coreNum, workers, tasks, params.EP, serverId_, [&](uint32_t task, bool crossServer) {
+                const uint32_t peer = task % params.EP;
+                const uint32_t group = firstGroup + task / params.EP;
+                if (crossServer) {
+                    SendExpertBatchCell(params, peer, group, 1U, 0U, stride, src);
+                } else {
+                    SendExpertBatchCell(params, peer, group, workers, worker, stride, src);
+                }
+            });
     }
 
     CATLASS_DEVICE void PublishExpertBatch(Params const& params, int32_t rank, uint32_t firstGroup, uint32_t groups)
     {
         for (uint32_t peer = coreIdx; peer < params.EP; peer += coreNum) {
-            if (peer == static_cast<uint32_t>(rank)) {
+            // The flag of a rank on another server is written by RDMA in SendCrossServerTokens, after the
+            // data on the same queue. A direct store cannot take that ordered path, so it is not attempted.
+            if (peer == static_cast<uint32_t>(rank) || MegaMoeConfig::IsCrossServerRank(peer, serverId_)) {
                 continue;
             }
             for (uint32_t group = firstGroup; group < firstGroup + groups; ++group) {

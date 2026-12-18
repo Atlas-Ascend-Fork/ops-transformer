@@ -187,9 +187,13 @@ CATLASS_DEVICE void PrepareSharedQuantInput(Arch::Resource<ArchTag>& resource, G
     AscendC::WaitFlag<AscendC::HardEvent::MTE3_MTE2>(EVENT_ID6);
 }
 
+// The ownership rules of the batched-dispatch sender live in the tiling policy header, where the host
+// unit tests can exercise them.
+static_assert(SERVER_RANK_SIZE_A2 == MegaMoeConfig::A2_RANKS_PER_SERVER, "A2 server size mismatch");
+
 CATLASS_DEVICE uint32_t DispatchWorkerCount(bool fastPath, uint32_t coreNum, uint32_t tasks, uint32_t maxWorkers)
 {
-    return fastPath ? 1U : max(1U, min(maxWorkers, coreNum / tasks));
+    return MegaMoeConfig::DispatchWorkerCount(fastPath, coreNum, tasks, maxWorkers);
 }
 
 template <class Params>
@@ -218,9 +222,7 @@ CATLASS_DEVICE bool CanSkipCombineExpertSync(uint32_t ep, uint32_t coreNum, uint
 // Contiguous slices preserve row order for payload and per-token scales.
 CATLASS_DEVICE uint32_t PartitionDispatchRows(uint32_t rows, uint32_t workers, uint32_t worker, uint32_t& first)
 {
-    const uint32_t capacity = (rows + workers - 1) / workers;
-    first = worker * capacity;
-    return first < rows ? min(capacity, rows - first) : 0;
+    return MegaMoeConfig::SplitCellRows(rows, workers, worker, first);
 }
 
 template <uint32_t BatchRows, typename T, typename CopyIn, typename CopyOut>
