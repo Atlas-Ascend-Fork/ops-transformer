@@ -61,6 +61,12 @@ jobs:
             ${{ env.obs_path }}/check_distributed_compile.sh
           path: ${{ steps.process_checkout.outputs.path }}
       -
+        name: compile_script_regression
+        if: ${{ inputs.task_name == 'Compile_Ascend_X86' }}
+        run: |
+          cd ${{ steps.process_checkout.outputs.path }}
+          bash .gitcode/scripts/tests/test_compile_empty_run.sh
+      -
         name: compile_acc
         identifier: compile
         uses: build-accelerate

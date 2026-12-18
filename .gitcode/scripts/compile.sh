@@ -144,6 +144,44 @@ function LOG_ERROR() {
     echo -e "${BRed}[ERROR] ${date_time} ${assert_msg}${Color_Off}"
 }
 
+# 列出 build_out 下的 .run 产物; 同名目录或非普通文件直接报错, 避免被当成安装包
+function GET_RUN_PACKAGES() {
+    local build_out_dir="${1:-build_out}"
+    local entry
+    while IFS= read -r -d '' entry; do
+        if [ -d "${entry}" ]; then
+            LOG_ERROR "run package path is a directory: ${entry}"
+            return 1
+        fi
+        if [ ! -f "${entry}" ]; then
+            LOG_ERROR "run package path is not a regular file: ${entry}"
+            return 1
+        fi
+        printf '%s\n' "${entry}"
+    done < <(find "${build_out_dir}" -maxdepth 1 -name '*.run' -print0 2>/dev/null)
+    return 0
+}
+
+# 清理 build_out 中上一轮残留的 run 包, 保证后续扫描到的是本轮产物
+function CLEAN_STALE_RUNS() {
+    local build_out_dir="${1:-build_out}"
+    local stale_runs
+    local stale_run
+    if ! stale_runs=$(GET_RUN_PACKAGES "${build_out_dir}"); then
+        return 1
+    fi
+    if [ -n "${stale_runs}" ]; then
+        LOG_INFO "remove stale run packages before build: ${stale_runs}"
+        while IFS= read -r stale_run; do
+            if ! rm -f -- "${stale_run}"; then
+                LOG_ERROR "failed to remove stale run package: ${stale_run}"
+                return 1
+            fi
+        done <<< "${stale_runs}"
+    fi
+    return 0
+}
+
 
 LOG_HEAD "Build ${REPOSITORY_NAME}."
 cd "${WORKSPACE}/" || exit 1
@@ -332,9 +370,12 @@ else
         fi
     elif [ "${GE_ST_RT2}X" == "experimental_950X" ]; then
         if [ "${GIT_TARGET_BRANCH}" = "master" ]; then
-            LOG_DO bash build.sh --experimental --PR_PKG "pr_filelist.txt" --soc=ascend950 --PR_PKG "pr_filelist.txt" -j16 --cann_3rd_lib_path=${ASCEND_3RD_LIB_PATH}
+            if ! CLEAN_STALE_RUNS; then
+                exit 1
+            fi
+            LOG_DO bash build.sh --experimental --PR_PKG "pr_filelist.txt" --soc=ascend950 -j16 --cann_3rd_lib_path=${ASCEND_3RD_LIB_PATH}
             BUILD_EXIT_CODE=$?
-            DP_ASSERT_CHECK_SKIP "$?" "0" "Build ${REPOSITORY_NAME}"
+            DP_ASSERT_CHECK_SKIP "$BUILD_EXIT_CODE" "Build ${REPOSITORY_NAME}"
         else
             echo "not need build experimental_950"
             mkdir build_out
@@ -343,18 +384,21 @@ else
         fi
     elif [[ "${task_name}" =~ monitor ]]; then
         if [ "${GIT_TARGET_BRANCH}" = "master" ]; then
+            if ! CLEAN_STALE_RUNS; then
+                exit 1
+            fi
             if [[ "${task_name}" =~ "910c" ]]; then
                 LOG_DO bash build.sh --pkg --jit --PR_PKG "pr_filelist.txt" --cann_3rd_lib_path=${ASCEND_3RD_LIB_PATH} -j16 --soc=ascend910_93
                 BUILD_EXIT_CODE=$?
-                DP_ASSERT_CHECK_SKIP "$?" "0" "exec cmd: [bash build.sh --pkg --jit -j16 --soc=ascend910_93]"
+                DP_ASSERT_CHECK_SKIP "$BUILD_EXIT_CODE" "exec cmd: [bash build.sh --pkg --jit -j16 --soc=ascend910_93]"
             elif [[ "${task_name}" =~ "950" ]]; then
                 LOG_DO bash build.sh --pkg --jit --PR_PKG "pr_filelist.txt" --cann_3rd_lib_path=${ASCEND_3RD_LIB_PATH} -j16 --soc=ascend950
                 BUILD_EXIT_CODE=$?
-                DP_ASSERT_CHECK_SKIP "$?" "0" "exec cmd: [bash build.sh --pkg --jit -j16 --soc=ascend950]"
+                DP_ASSERT_CHECK_SKIP "$BUILD_EXIT_CODE" "exec cmd: [bash build.sh --pkg --jit -j16 --soc=ascend950]"
             else
                 LOG_DO bash build.sh --pkg --jit --PR_PKG "pr_filelist.txt" --cann_3rd_lib_path=${ASCEND_3RD_LIB_PATH} -j16 --soc=ascend910b
                 BUILD_EXIT_CODE=$?
-                DP_ASSERT_CHECK_SKIP "$?" "0" "exec cmd: [bash build.sh --pkg --jit -j16 --soc=ascend910b]"
+                DP_ASSERT_CHECK_SKIP "$BUILD_EXIT_CODE" "exec cmd: [bash build.sh --pkg --jit -j16 --soc=ascend910b]"
             fi
         else
             echo "not need build monitor"
@@ -363,21 +407,41 @@ else
             exit 0
         fi
     else
+        if ! CLEAN_STALE_RUNS; then
+            exit 1
+        fi
         LOG_DO bash build.sh --pkg --jit --PR_PKG "pr_filelist.txt" --cann_3rd_lib_path=${ASCEND_3RD_LIB_PATH} -j16
         BUILD_EXIT_CODE=$?
-        DP_ASSERT_CHECK_SKIP "$?" "0" "Build ${REPOSITORY_NAME}"
+        DP_ASSERT_CHECK_SKIP "$BUILD_EXIT_CODE" "Build ${REPOSITORY_NAME}"
     fi
 fi
-compile_package_name=$(ls "${WORKSPACE}/build_out/" |grep -E "*.run$"|head -n1)
-if [[ -z "${compile_package_name}" ]]; then
-    if [[ "${BUILD_EXIT_CODE}" == "200" ]]; then
-        echo "not need compile"
-        mkdir build_out
-        touch build_out/cann-ops-transformer_linux-${OS_TYPE}.run
-        echo "api-check=continue" >> "${ATOMGIT_OUTPUT}"
-        exit 0
-    else
-        echo "ERROR: Not find *.run in  ${WORKSPACE}/output/package/!"
+# 空跑兼容: build.sh 返回 200 表示无编译范围, 必须先于产物扫描分流;
+# 否则 build_out 中残留的旧 .run 会被当成本轮产物交给下游
+build_out_dir="${WORKSPACE}/build_out"
+if [[ "${BUILD_EXIT_CODE}" == "200" ]]; then
+    echo "not need compile"
+    if ! mkdir -p "${build_out_dir}"; then
+        echo "ERROR: failed to create ${build_out_dir}"
         exit 1
     fi
+    if ! CLEAN_STALE_RUNS "${build_out_dir}"; then
+        exit 1
+    fi
+    placeholder="${build_out_dir}/cann-ops-transformer_linux-${OS_TYPE}.run"
+    if ! touch "${placeholder}"; then
+        echo "ERROR: failed to create placeholder ${placeholder}"
+        exit 1
+    fi
+    if ! echo "api-check=continue" >> "${ATOMGIT_OUTPUT}"; then
+        echo "ERROR: failed to write api-check marker to ${ATOMGIT_OUTPUT}"
+        exit 1
+    fi
+    exit 0
+fi
+run_packages=$(GET_RUN_PACKAGES "${build_out_dir}") || exit 1
+compile_package_name=$(printf '%s\n' "${run_packages}" | sort | head -n1)
+compile_package_name=$(basename -- "${compile_package_name}")
+if [[ -z "${compile_package_name}" ]]; then
+    echo "ERROR: Not find *.run in ${build_out_dir}/!"
+    exit 1
 fi
