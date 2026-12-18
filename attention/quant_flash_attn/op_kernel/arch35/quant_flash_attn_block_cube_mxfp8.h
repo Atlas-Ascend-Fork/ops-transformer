@@ -230,6 +230,14 @@ public:
     uint32_t l1PBufId_ = 0U;
     uint32_t qL1BufId_ = 0U;
     uint32_t kvL1BufId_ = 0U;
+    // Prefetch state for K slices and the V0 slice; slots come from the shared KV ring (L1_KV_BUFCNT=4).
+    uint32_t kPrefetchSlot_ = 0U;
+    uint64_t kPrefetchLoop_ = 0U;
+    uint32_t kPrefetchSubLoop_ = 0U;
+    bool kPrefetchValid_ = false;
+    uint32_t vPrefetchSlot_ = 0U;
+    uint64_t vPrefetchLoop_ = 0U;
+    bool vPrefetchValid_ = false;
     uint32_t l0cBufId_ = 0U;
 
     // 仅L0A/L0B保留BufferManager, 使用EXTERNAL eventId避免依赖TPipe
@@ -654,7 +662,13 @@ public:
         valueGm_.offsetCalculator.Init(*this->kvSeqParserPtr_);
     }
 
-    __aicore__ inline void IterateBmm1(RunInfoX& runInfo, uint32_t subLoop)
+    __aicore__ inline void ResetPrefetchState()
+    {
+        kPrefetchValid_ = false;
+        vPrefetchValid_ = false;
+    }
+
+    __aicore__ inline void IterateBmm1(RunInfoX& runInfo, uint32_t subLoop, RunInfoX* nextBmm2Info = nullptr)
     {
         uint32_t bmm1ResBufId = bmm1ResBufId_;
         bmm1ResBufId_ = (bmm1ResBufId_ + 1U) % UB_MM1_RES_BUFCNT;
@@ -671,12 +685,13 @@ public:
         if constexpr (USE_DN) {
             IterateBmm1Dn(bmm1ResBufId, runInfo, subLoop);
         } else {
-            IterateBmm1Nd(bmm1ResBufId, runInfo, subLoop);
+            IterateBmm1Nd(bmm1ResBufId, runInfo, subLoop, nextBmm2Info);
         }
     }
 
     /* 针对S1Base=128, S2Base = 256, D = 128场景, L1全载/L0全载, 左矩阵驻留. GS1<=80, S=S1*S2 */
-    __aicore__ inline void IterateBmm1Nd(uint32_t bmm1ResBufId, RunInfoX& runInfo, uint32_t subLoop)
+    __aicore__ inline void IterateBmm1Nd(uint32_t bmm1ResBufId, RunInfoX& runInfo, uint32_t subLoop,
+                                         RunInfoX* nextBmm2Info = nullptr)
     {
         uint32_t s2CurSize = s2SplitSize;
         if (unlikely(runInfo.actSingleLoopS2Size < s2BaseSize)) {
@@ -709,23 +724,74 @@ public:
             SetFlag<HardEvent::MTE2_MTE1>(Q_L1_BUFFER_ID0 + qL1BufId);
         }
 
+        // Previous subLoop or previous BMM2 may already have launched this K slice.
+        bool kvPreloaded = (kPrefetchValid_ && kPrefetchLoop_ == runInfo.loop && kPrefetchSubLoop_ == subLoop);
         uint32_t kvL1BufId = kvL1BufId_;
-        kvL1BufId_ = (kvL1BufId_ + 1U) % L1_KV_BUFCNT;
-        LocalTensor<uint8_t> mm1B = l1KVBuffers_[kvL1BufId * MM_KV_BUF_BYTES];
-        WaitFlag<HardEvent::MTE1_MTE2>(KV_L1_BUFFER_ID0 + kvL1BufId);
-        LocalTensor<KV_T> mm1BTensor = mm1B.ReinterpretCast<KV_T>();
-        if constexpr (!isDAligned) {
-            InitValueL1BufferNAxis(mm1BTensor, s2SplitSize, dBaseSize);
-            AscendC::PipeBarrier<PIPE_MTE2>();
+        if (kvPreloaded) {
+            kvL1BufId = kPrefetchSlot_;
+            kPrefetchValid_ = false;
+        } else {
+            kvL1BufId_ = (kvL1BufId_ + 1U) % L1_KV_BUFCNT;
         }
-        CopyKeyTile(mm1BTensor, runInfo, s2CurSize, subLoop);
-
+        LocalTensor<uint8_t> mm1B = l1KVBuffers_[kvL1BufId * MM_KV_BUF_BYTES];
+        LocalTensor<KV_T> mm1BTensor = mm1B.ReinterpretCast<KV_T>();
         uint32_t kScaleOffset = ((s2CurSize + 31) >> 5 << 5) * dBaseSize;
-        LocalTensor<SCALE_T> mm1BScaleTensor = mm1B.ReinterpretCast<SCALE_T>()[kScaleOffset];
-        CopyKeyScaleTile(mm1BScaleTensor, runInfo, s2CurSize, subLoop);
-        SetFlag<HardEvent::MTE2_MTE1>(KV_L1_BUFFER_ID0 + kvL1BufId);
+        if (!kvPreloaded) {
+            WaitFlag<HardEvent::MTE1_MTE2>(KV_L1_BUFFER_ID0 + kvL1BufId);
+            if constexpr (!isDAligned) {
+                InitValueL1BufferNAxis(mm1BTensor, s2SplitSize, dBaseSize);
+                AscendC::PipeBarrier<PIPE_MTE2>();
+            }
+            CopyKeyTile(mm1BTensor, runInfo, s2CurSize, subLoop);
+
+            LocalTensor<SCALE_T> mm1BScaleTensor = mm1B.ReinterpretCast<SCALE_T>()[kScaleOffset];
+            CopyKeyScaleTile(mm1BScaleTensor, runInfo, s2CurSize, subLoop);
+            SetFlag<HardEvent::MTE2_MTE1>(KV_L1_BUFFER_ID0 + kvL1BufId);
+        }
+        // Launch the next subLoop's K slice right here, so its DMA flies while this
+        // subLoop waits on the P credit and runs its MMAD. One slot per subLoop is still
+        // consumed, so L1 slot accounting and bmm2's V slots are unchanged.
+        const uint32_t pfLoopNum = (runInfo.actSingleLoopS2Size + s2SplitSize - 1U) / s2SplitSize;
+        if (subLoop + 1U < pfLoopNum) {
+            const uint32_t pfSubLoop = subLoop + 1U;
+            const uint32_t pfS2Size =
+                (runInfo.actSingleLoopS2Size < s2BaseSize) ? (runInfo.actSingleLoopS2Size - s2SplitSize) : s2SplitSize;
+            uint32_t pfSlot = kvL1BufId_;
+            kvL1BufId_ = (pfSlot + 1U) % L1_KV_BUFCNT;
+            WaitFlag<HardEvent::MTE1_MTE2>(KV_L1_BUFFER_ID0 + pfSlot);
+            LocalTensor<uint8_t> pfBuf = l1KVBuffers_[pfSlot * MM_KV_BUF_BYTES];
+            LocalTensor<KV_T> pfTensor = pfBuf.ReinterpretCast<KV_T>();
+            if constexpr (!isDAligned) {
+                InitValueL1BufferNAxis(pfTensor, s2SplitSize, dBaseSize);
+                AscendC::PipeBarrier<PIPE_MTE2>();
+            }
+            CopyKeyTile(pfTensor, runInfo, pfS2Size, pfSubLoop);
+            uint32_t pfScaleOffset = ((pfS2Size + 31) >> 5 << 5) * dBaseSize;
+            LocalTensor<SCALE_T> pfScaleTensor = pfBuf.ReinterpretCast<SCALE_T>()[pfScaleOffset];
+            CopyKeyScaleTile(pfScaleTensor, runInfo, pfS2Size, pfSubLoop);
+            SetFlag<HardEvent::MTE2_MTE1>(KV_L1_BUFFER_ID0 + pfSlot);
+            kPrefetchSlot_ = pfSlot;
+            kPrefetchLoop_ = runInfo.loop;
+            kPrefetchSubLoop_ = pfSubLoop;
+            kPrefetchValid_ = true;
+        } else if constexpr (!HAS_V_TAIL) {
+            if (nextBmm2Info != nullptr) {
+                uint32_t vKMain = nextBmm2Info->actSingleLoopS2Size;
+                uint32_t vKLoops = (vKMain + s2SplitSize - 1U) / s2SplitSize;
+                if (vKLoops > 0U) {
+                    IssueValueSlice(*nextBmm2Info, 0U, (vKLoops == 1U) ? vKMain : s2SplitSize, vPrefetchSlot_);
+                    vPrefetchLoop_ = nextBmm2Info->loop;
+                    vPrefetchValid_ = true;
+                }
+            }
+        }
         WaitFlag<HardEvent::MTE2_MTE1>(Q_L1_BUFFER_ID0 + qL1BufId);
         WaitFlag<HardEvent::MTE2_MTE1>(KV_L1_BUFFER_ID0 + kvL1BufId);
+        // AIV-return credit registered on the FIX pipe before the MMAD is issued: the
+        // round trip overlaps this sub-block's matmul instead of sitting right before fixpipe.
+        const uint32_t mmFreeSyncIdx = CC_MM1_FREE_0 + bmm1ResBufId;
+        CrossCoreWaitFlag<CROSS_CORE_SYNC_MODE, PIPE_FIX>(mmFreeSyncIdx);
+        CrossCoreWaitFlag<CROSS_CORE_SYNC_MODE, PIPE_FIX>(mmFreeSyncIdx + AIV0_AIV1_OFFSET);
 
         uint32_t l0cBufId = l0cBufId_;
         l0cBufId_ = (l0cBufId_ + 1U) % L0C_BUFCNT;
@@ -757,10 +823,7 @@ public:
 
         LocalTensor<T> mmResUbTensor =
             ubBmm1ResBuffers_[UB_MM1_RES_BUF_BYTES * bmm1ResBufId].template ReinterpretCast<T>();
-        uint32_t mmFreeSyncIdx = bmm1ResBufId + CC_MM1_FREE_0;
         uint32_t mmReadySyncIdx = bmm1ResBufId + CC_MM1_READY_0;
-        CrossCoreWaitFlag<CROSS_CORE_SYNC_MODE, PIPE_FIX>(mmFreeSyncIdx);
-        CrossCoreWaitFlag<CROSS_CORE_SYNC_MODE, PIPE_FIX>(mmFreeSyncIdx + AIV0_AIV1_OFFSET);
 
         FixpipeMm1(mmResUbTensor, mm1ResL0C, runInfo, s2CurSize);
 
@@ -1107,7 +1170,7 @@ public:
         CrossCoreSetFlag<CROSS_CORE_SYNC_MODE, PIPE_FIX>(mmReadySyncIdx + AIV0_AIV1_OFFSET);
     }
 
-    __aicore__ inline void IterateBmm2(RunInfoX& runInfo)
+    __aicore__ inline void IterateBmm2(RunInfoX& runInfo, RunInfoX* curBmm1Info = nullptr)
     {
         uint32_t pL1BufId = l1PBufId_;
         l1PBufId_ = (l1PBufId_ + 1U) % L1_P_BUFCNT;
@@ -1126,11 +1189,34 @@ public:
                     return;
                 }
             }
-            IterateBmm2Nd(pL1BufId, runInfo);
+            IterateBmm2Nd(pL1BufId, runInfo, curBmm1Info);
         }
     }
 
-    __aicore__ inline void IterateBmm2Nd(uint32_t pL1BufId, RunInfoX& runInfo)
+    // 发一片 V（含 v-scale）到 L1 的一个槽位：只发不等到齐，供双缓冲预取用。
+    __aicore__ inline void IssueValueSlice(RunInfoX& runInfo, uint32_t s2Off, uint32_t realK, uint32_t& slot)
+    {
+        slot = kvL1BufId_;
+        kvL1BufId_ = (slot + 1U) % L1_KV_BUFCNT;
+        LocalTensor<uint8_t> buf = l1KVBuffers_[slot * MM_KV_BUF_BYTES];
+        WaitFlag<HardEvent::MTE1_MTE2>(KV_L1_BUFFER_ID0 + slot);
+        LocalTensor<KV_T> kvTensor = buf.ReinterpretCast<KV_T>();
+        if (unlikely(runInfo.isLastS2Loop)) {
+            InitValueL1BufferNoTrans(kvTensor, realK, (uint32_t)constInfo_.dSizeV);
+        }
+        if constexpr (!isDAligned) {
+            InitValueL1BufferNAxis(kvTensor, s2SplitSize + s2SplitSize / MXFP_GROUP_SIZE, dVBaseSize);
+            AscendC::PipeBarrier<PIPE_MTE2>();
+        }
+        CopyValueSlice(kvTensor, runInfo.s2Idx + s2Off, realK, 0, constInfo_.dSizeV, runInfo);
+        uint32_t scaleOff = (((realK) + 63) >> 6 << 6) * dVBaseSize;
+        LocalTensor<SCALE_T> scaleTensor = buf.ReinterpretCast<SCALE_T>()[scaleOff];
+        CopyValueScaleSlice(scaleTensor, (runInfo.s2Idx + s2Off) / MXFP_DIVISOR_SIZE, (realK + 63) / MXFP_DIVISOR_SIZE,
+                            0, constInfo_.dSizeV * MXFP_MULTI_BASE_SIZE, runInfo);
+        SetFlag<HardEvent::MTE2_MTE1>(KV_L1_BUFFER_ID0 + slot);
+    }
+
+    __aicore__ inline void IterateBmm2Nd(uint32_t pL1BufId, RunInfoX& runInfo, RunInfoX* curBmm1Info = nullptr)
     {
         LocalTensor<uint8_t> mm2A = l1PBuffers_[pL1BufId * L1_P_BUF_BYTES];
         uint32_t pSyncIdx = CC_L1P_0 + pL1BufId;
@@ -1144,6 +1230,10 @@ public:
         l0cBufId_ = (l0cBufId_ + 1U) % L0C_BUFCNT;
         WaitFlag<HardEvent::FIX_M>(L0C_BUFFER_ID0 + l0cBufId);
         LocalTensor<T> mm2ResL0C = l0CBuffers_[l0cBufId * L0C_BUF_BYTES].template ReinterpretCast<T>();
+        // AIV-return credit registered on the FIX pipe ahead of the MMAD loop: the
+        // round trip overlaps the PV matmul instead of sitting right before the fixpipe.
+        CrossCoreWaitFlag<CROSS_CORE_SYNC_MODE, PIPE_FIX>(CC_MM2_FREE);
+        CrossCoreWaitFlag<CROSS_CORE_SYNC_MODE, PIPE_FIX>(CC_MM2_FREE + AIV0_AIV1_OFFSET);
 
         constexpr uint32_t baseK = s2SplitSize;
         uint64_t l1BaseKOffset = baseK * mBaseSize;
@@ -1157,31 +1247,56 @@ public:
         }
         uint32_t kMainSize = runInfo.actSingleLoopS2Size - tailLen;
         uint32_t kLoops = (kMainSize + baseK - 1) / baseK;
-        uint32_t realK = baseK;
+        // 双缓冲：先把第 0 片 V 发出去；之后每片都在上一片 MMAD 之前发下一片，
+        // 让两片 V 同时在飞（L1 有 L1_KV_BUFCNT 个槽），把单次搬运延迟藏到 PV 计算后面。
+        uint32_t curSlot = 0;
+        uint32_t nextSlot = 0;
+        if (kLoops > 0) {
+            if (vPrefetchValid_ && vPrefetchLoop_ == runInfo.loop) {
+                curSlot = vPrefetchSlot_;
+                vPrefetchValid_ = false;
+            } else {
+                IssueValueSlice(runInfo, 0, (kLoops == 1) ? kMainSize : baseK, curSlot);
+            }
+        }
         for (uint32_t kIdx = 0; kIdx < kLoops; kIdx++) {
-            uint32_t kvL1BufId = kvL1BufId_;
-            kvL1BufId_ = (kvL1BufId_ + 1U) % L1_KV_BUFCNT;
-            LocalTensor<uint8_t> mm2B = l1KVBuffers_[kvL1BufId * MM_KV_BUF_BYTES];
-            if (kIdx == kLoops - 1) {
-                realK = kMainSize - kIdx * baseK;
+            uint32_t realK = (kIdx == kLoops - 1) ? (kMainSize - kIdx * baseK) : baseK;
+            if (kIdx + 1 < kLoops) {
+                uint32_t nextRealK = (kIdx + 1 == kLoops - 1) ? (kMainSize - (kIdx + 1) * baseK) : baseK;
+                IssueValueSlice(runInfo, (kIdx + 1) * baseK, nextRealK, nextSlot);
+            } else if constexpr (!HAS_V_TAIL) {
+                if (curBmm1Info != nullptr) {
+                    uint32_t nextS2Idx = curBmm1Info->s2Idx + s2BaseSize;
+                    if (nextS2Idx < curBmm1Info->actS2Size) {
+                        uint32_t nextS2Rem = curBmm1Info->actS2Size - nextS2Idx;
+                        uint32_t nextS2Size = (nextS2Rem < s2SplitSize) ? nextS2Rem : s2SplitSize;
+                        uint32_t pfSlot = kvL1BufId_;
+                        kvL1BufId_ = (pfSlot + 1U) % L1_KV_BUFCNT;
+                        WaitFlag<HardEvent::MTE1_MTE2>(KV_L1_BUFFER_ID0 + pfSlot);
+                        LocalTensor<uint8_t> pfBuf = l1KVBuffers_[pfSlot * MM_KV_BUF_BYTES];
+                        LocalTensor<KV_T> pfTensor = pfBuf.ReinterpretCast<KV_T>();
+                        if constexpr (!isDAligned) {
+                            InitValueL1BufferNAxis(pfTensor, s2SplitSize, dBaseSize);
+                            AscendC::PipeBarrier<PIPE_MTE2>();
+                        }
+                        CopyKeySlice(pfTensor, nextS2Idx, nextS2Size, 0, constInfo_.dSize, *curBmm1Info);
+                        uint32_t pfScaleOff = ((nextS2Size + 31) >> 5 << 5) * dBaseSize;
+                        LocalTensor<SCALE_T> pfScaleTensor = pfBuf.ReinterpretCast<SCALE_T>()[pfScaleOff];
+                        CopyKeyScaleSlice(pfScaleTensor, nextS2Idx, nextS2Size, 0, dBaseSize / MXFP_GROUP_SIZE,
+                                          *curBmm1Info);
+                        SetFlag<HardEvent::MTE2_MTE1>(KV_L1_BUFFER_ID0 + pfSlot);
+                        kPrefetchSlot_ = pfSlot;
+                        kPrefetchLoop_ = curBmm1Info->loop + 1U;
+                        kPrefetchSubLoop_ = 0U;
+                        kPrefetchValid_ = true;
+                    }
+                }
             }
-            WaitFlag<HardEvent::MTE1_MTE2>(KV_L1_BUFFER_ID0 + kvL1BufId);
-            LocalTensor<KV_T> mm2BTensor = mm2B.ReinterpretCast<KV_T>();
-            if (unlikely(runInfo.isLastS2Loop)) {
-                InitValueL1BufferNoTrans(mm2BTensor, realK, (uint32_t)constInfo_.dSizeV);
-            }
-            if constexpr (!isDAligned) {
-                InitValueL1BufferNAxis(mm2BTensor, baseK + baseK / MXFP_GROUP_SIZE, dVBaseSize);
-                AscendC::PipeBarrier<PIPE_MTE2>();
-            }
-            CopyValueSlice(mm2BTensor, runInfo.s2Idx + kIdx * baseK, realK, 0, constInfo_.dSizeV, runInfo);
-            uint32_t vScaleOffset = (((realK) + 63) >> 6 << 6) * dVBaseSize;
-            LocalTensor<SCALE_T> mm2BScaleTensor = mm2B.ReinterpretCast<SCALE_T>()[vScaleOffset];
-            CopyValueScaleSlice(mm2BScaleTensor, (runInfo.s2Idx + kIdx * baseK) / MXFP_DIVISOR_SIZE,
-                                (realK + 63) / MXFP_DIVISOR_SIZE, 0, constInfo_.dSizeV * MXFP_MULTI_BASE_SIZE, runInfo);
-            SetFlag<HardEvent::MTE2_MTE1>(KV_L1_BUFFER_ID0 + kvL1BufId);
-
-            WaitFlag<HardEvent::MTE2_MTE1>(KV_L1_BUFFER_ID0 + kvL1BufId);
+            LocalTensor<uint8_t> curBuf = l1KVBuffers_[curSlot * MM_KV_BUF_BYTES];
+            LocalTensor<KV_T> curTensor = curBuf.ReinterpretCast<KV_T>();
+            uint32_t curScaleOff = (((realK) + 63) >> 6 << 6) * dVBaseSize;
+            LocalTensor<SCALE_T> curScale = curBuf.ReinterpretCast<SCALE_T>()[curScaleOff];
+            WaitFlag<HardEvent::MTE2_MTE1>(KV_L1_BUFFER_ID0 + curSlot);
             MMParam param =
                 MakeMMParam((uint32_t)mBaseSize, dVBaseSize, (realK + 63) / MXFP_DIVISOR_SIZE * MXFP_DIVISOR_SIZE,
                             false, false, kIdx == 0, kIdx == 0);
@@ -1190,15 +1305,14 @@ public:
             }
             MatmulFullMX<INPUT_T, KV_T, T, MATMUL_BASE_M_128, dVBaseSize, baseK, ABLayout::MK, ABLayout::KN, L0AType,
                          L0BType, SCALE_T, SCALE_T, mx_fp8_e4m3_t, mx_fp8_e4m3_t>(
-                mm2A.ReinterpretCast<INPUT_T>()[kIdx * l1BaseKOffset], mm2BTensor, mmL0ABuffers_, mmL0BBuffers_,
-                mm2ResL0C, param, mm2AScaleFakeTensor[kIdx * l1ScaleOffset], mm2BScaleTensor);
-            SetFlag<HardEvent::MTE1_MTE2>(KV_L1_BUFFER_ID0 + kvL1BufId);
+                mm2A.ReinterpretCast<INPUT_T>()[kIdx * l1BaseKOffset], curTensor, mmL0ABuffers_, mmL0BBuffers_,
+                mm2ResL0C, param, mm2AScaleFakeTensor[kIdx * l1ScaleOffset], curScale);
+            SetFlag<HardEvent::MTE1_MTE2>(KV_L1_BUFFER_ID0 + curSlot);
+            curSlot = nextSlot;
         }
         SetFlag<HardEvent::M_FIX>(L0C_BUFFER_ID0 + l0cBufId);
         WaitFlag<HardEvent::M_FIX>(L0C_BUFFER_ID0 + l0cBufId);
         LocalTensor<T> mm2UbTensor = ubBmm2ResBuf_.template ReinterpretCast<T>();
-        CrossCoreWaitFlag<CROSS_CORE_SYNC_MODE, PIPE_FIX>(CC_MM2_FREE);
-        CrossCoreWaitFlag<CROSS_CORE_SYNC_MODE, PIPE_FIX>(CC_MM2_FREE + AIV0_AIV1_OFFSET);
         FixpipeMm2(mm2UbTensor, mm2ResL0C, runInfo); // 数据搬出
         SetFlag<HardEvent::FIX_M>(L0C_BUFFER_ID0 + l0cBufId);
         CrossCoreSetFlag<CROSS_CORE_SYNC_MODE, PIPE_FIX>(CC_MM2_READY);
@@ -1528,6 +1642,7 @@ public:
     __aicore__ inline QuantFlashAttnBlockCubeMxfp8Dummy(ConstInfoX& constInfo){};
     __aicore__ inline void InitCrossCoreSync() {}
     __aicore__ inline void UnInitCrossCoreSync() {}
+    __aicore__ inline void ResetPrefetchState() {}
 };
 } // namespace BaseApi
 

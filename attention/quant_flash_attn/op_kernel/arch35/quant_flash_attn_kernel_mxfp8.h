@@ -396,6 +396,9 @@ public:
         if constexpr (HAS_V_TAIL) {
             this->tailSplitStep_ = 0;
         }
+        if ASCEND_IS_AIC {
+            cubeBlock_.ResetPrefetchState();
+        }
 
         uint32_t bN2CurMx = bN2Start_;
         uint32_t gS1CurMx = gS1OStart_;
@@ -642,9 +645,10 @@ public:
         RunInfoX& runInfoNegN = taskRunInfo[(loop - PRELOAD_N) % PRELOAD_TASK_CACHE_SIZE]; // 上PRELOAD_N轮任务
         if (runInfo0.isValid) {
             uint32_t c1v1Loop = CeilDiv(runInfo0.actSingleLoopS2Size, s2SplitSize);
+            RunInfoX* nextBmm2Info = (loop >= PRELOAD_N && runInfoNegN.isValid) ? &runInfoNegN : nullptr;
             for (uint32_t subLoop = 0; subLoop < c1v1Loop; ++subLoop) {
                 if ASCEND_IS_AIC {
-                    ComputeMm1(runInfo0, subLoop);
+                    ComputeMm1(runInfo0, subLoop, nextBmm2Info);
                 } else {
                     ComputeVec1(runInfo0, subLoop);
                 }
@@ -654,7 +658,8 @@ public:
         if (loop >= PRELOAD_N) {
             if (runInfoNegN.isValid) {
                 if ASCEND_IS_AIC {
-                    ComputeMm2(runInfoNegN);
+                    RunInfoX* curBmm1Info = (runInfo0.isValid && !runInfo0.isLastS2Loop) ? &runInfo0 : nullptr;
+                    ComputeMm2(runInfoNegN, curBmm1Info);
                 } else {
                     ComputeVec2(runInfoNegN);
                 }
@@ -663,14 +668,14 @@ public:
         }
     }
 
-    __aicore__ inline void ComputeMm1(RunInfoX& runInfo, uint32_t subLoop)
+    __aicore__ inline void ComputeMm1(RunInfoX& runInfo, uint32_t subLoop, RunInfoX* nextBmm2Info = nullptr)
     {
-        cubeBlock_.IterateBmm1(runInfo, subLoop);
+        cubeBlock_.IterateBmm1(runInfo, subLoop, nextBmm2Info);
     }
 
-    __aicore__ inline void ComputeMm2(RunInfoX& runInfo)
+    __aicore__ inline void ComputeMm2(RunInfoX& runInfo, RunInfoX* curBmm1Info = nullptr)
     {
-        cubeBlock_.IterateBmm2(runInfo);
+        cubeBlock_.IterateBmm2(runInfo, curBmm1Info);
     }
 
     __aicore__ inline void ComputeVec1(RunInfoX& runInfo, uint32_t subLoop)
@@ -894,6 +899,12 @@ public:
 
     __aicore__ inline void Process()
     {
+        // small/mid workload hint.
+        const uint32_t pfPanels = (constInfoMx_.s2Size + s2BaseSize - 1U) / s2BaseSize;
+        const uint64_t pfWork = static_cast<uint64_t>(constInfoMx_.bSize) * constInfoMx_.n2Size * pfPanels;
+        if (pfWork != 0U && pfWork <= 4ULL * constInfoMx_.coreNum) {
+            AscendC::ICachePreLoad(7);
+        }
         if (constInfoMx_.aicIdx < constInfoMx_.coreNum) {
             CrossCoreBufferInit();
             if ASCEND_IS_AIV {
@@ -903,6 +914,10 @@ public:
                 cubeBlock_.InitBuffers();
                 cubeBlock_.AllocEventID();
             }
+        }
+        // large-workload hint right before the section loop (the hot path starts here).
+        if (pfWork > 4ULL * constInfoMx_.coreNum) {
+            AscendC::ICachePreLoad(7);
         }
         for (uint32_t sectionIdx = 0; sectionIdx < sectionNum_; sectionIdx++) {
             if (constInfoMx_.aicIdx < constInfoMx_.coreNum) {
