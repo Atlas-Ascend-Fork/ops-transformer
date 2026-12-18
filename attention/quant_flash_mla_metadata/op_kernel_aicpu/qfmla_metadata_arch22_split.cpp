@@ -16,7 +16,7 @@
 #include "../../common/op_kernel/aicpu_common.h"
 #include "qfmla_metadata_arch22_split.h"
 
-namespace aicpu {
+namespace aicpu::qfmla_metadata {
 namespace arch22 {
 namespace {
 
@@ -1429,4 +1429,4 @@ bool GenMetaDataArch22(const Arch22ScheduleResult& result, int32_t* metadataPtr,
 }
 
 } // namespace arch22
-} // namespace aicpu
+} // namespace aicpu::qfmla_metadata

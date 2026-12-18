@@ -30,7 +30,7 @@ using namespace optiling;
 using namespace std;
 using namespace load_balance;
 
-namespace aicpu {
+namespace aicpu::qfmla_metadata {
 
 // MLA固定切分: SOuter=64, SInner=256
 static const int64_t NUM_256 = 256L;
@@ -91,6 +91,11 @@ private:
         metaData = 0,
     };
 };
+} // namespace aicpu::qfmla_metadata
+
+namespace aicpu {
+// Preserve the kernel class name used by existing callers and tests.
+using QuantFlashMlaMetadataCpuKernel = qfmla_metadata::QuantFlashMlaMetadataCpuKernel;
 } // namespace aicpu
 
 #endif
