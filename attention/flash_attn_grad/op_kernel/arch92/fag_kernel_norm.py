@@ -34,11 +34,28 @@ _bind_helpers()
 def run_cube_arch92(constInfo, sched, gm, buf, runInfos):
     pl.system.set_cross_core(pipe=pl.PipeType.MTE1, event_id=DS_RELEASE)
     pl.system.set_cross_core(pipe=pl.PipeType.MTE1, event_id=POUT_RELEASE)
+    # 3 槽 runInfos:task T 的信息固定在槽 (T+1) % 3。迭代 t 时 cur=task t、
+    # prev=task t-1、并把 task t+1 的 set_run_info 提到 MM12(t) 之前(3 槽前瞻),
+    # 让它对 cu/seqused 的 GM 读延迟藏在本 task 的 MM12 之下(对齐 C++ 的
+    # pre/cur/next 三槽,消除 cube 侧流水降档)。
     taskId = 0
     issued = 0
     cursor = sched.blockStart
     last_index = -1
     batchCursor = init_tnd_batch_cursor()
+    # K 常驻门控: 仅当省下 K/V 重装的 task 数 B*N2*G*S2O*(s1o-1) 足够多时才启用。
+    # GQA 下同一份 K/V 被 G 个 g 头按列各重装一遍,实际省载数远大于
+    # B*N2*(s1o-1); 小 case(省得少)下常驻机制的开销 > 收益(实测 +~2us 回归),
+    # 低于阈值回退逐 task 重装。
+    kvRes = (
+        d_align <= 192
+        and constInfo.bSize
+        * constInfo.n2Size
+        * constInfo.gSize
+        * constInfo.s2Outer
+        * (constInfo.s1Outer - 1)
+        >= 32
+    )
     while True:
         index = skip_invalid(
             constInfo,
@@ -51,28 +68,76 @@ def run_cube_arch92(constInfo, sched, gm, buf, runInfos):
             batchCursor,
         )
         hasCurrent = 0
+        kPrev = hasCurrent
+        # 末迭代(index<0)不读 following;无条件初始化以保跨块引用可解析。
+        following = -1
+        # cur 无条件取槽(parser 不做跨块条件推导;末迭代 index<0 时该槽值不被读)。
+        cur = runInfos[(taskId + 1) % 3]
         if index >= 0:
             hasCurrent = 1
-            cur = runInfos[taskId % 2]
-            set_run_info(
+            if taskId == 0:
+                set_run_info(
+                    constInfo,
+                    runInfos[1],
+                    0,
+                    index,
+                    0,
+                    0,
+                    sched.cuQ,
+                    sched.cuKv,
+                    sched.usedQ,
+                    sched.usedKv,
+                    batchCursor,
+                )
+            if layout == 1 and constInfo.tndVariable == 1:
+                apply_l0c_s2_tnd(runInfos, cur, taskId, kvRes)
+            elif last_index >= 0:
+                # TND 等长档新序: (b,n2,s2o) 列链跨 g 连续，列号按 gS1o 分桶
+                # (mask 0/3/4，镜像 BuildTnd 路径选择)；BSND/旁路 mask1/2
+                # 保持旧 (b,n2,g,s2o) 列判定。
+                if layout == 1 and mask_mode in (0, 3, 4):
+                    gS1o = constInfo.gSize * constInfo.s1Outer
+                    sameCol = last_index // gS1o == index // gS1o
+                else:
+                    sameCol = kv_block_same(constInfo, last_index, index)
+                if sameCol:
+                    cur.dkvAcc = 1
+                    # 同列时 dK/dV 必须跨 s1o 累加; K 常驻仅额外门控 loadKV。
+                    if kvRes:
+                        cur.loadKV = 0
+            last_index = index
+            # K 常驻:MM3 读 K 的环槽由「当前 task 是否转环」决定(仅 <=192 档生效)。
+            if d_align <= 192:
+                kPrev = cur.loadKV
+            else:
+                kPrev = hasCurrent
+            # run-ahead:task 0 无前置预取,stripe0 前 just-in-time 装 Q/dO 进 slot0。
+            if d_align <= 128 and taskId == 0:
+                prefetch_qdo(constInfo, cur, gm, buf, 0)
+            following = skip_invalid(
                 constInfo,
-                cur,
-                taskId,
-                index,
-                0,
-                taskId,
+                index + 1,
+                sched.blockEnd,
                 sched.cuQ,
                 sched.cuKv,
                 sched.usedQ,
                 sched.usedKv,
                 batchCursor,
             )
-            if layout == 1 and constInfo.tndVariable == 1:
-                apply_l0c_s2_tnd(runInfos, cur, taskId)
-            elif last_index >= 0:
-                if last_index // constInfo.s1Outer == index // constInfo.s1Outer:
-                    cur.dkvAcc = 1
-            last_index = index
+            if following >= 0:
+                set_run_info(
+                    constInfo,
+                    runInfos[(taskId + 2) % 3],
+                    taskId + 1,
+                    following,
+                    0,
+                    taskId + 1,
+                    sched.cuQ,
+                    sched.cuKv,
+                    sched.usedQ,
+                    sched.usedKv,
+                    batchCursor,
+                )
             for stripe in pl.range(
                 0, (cur.s1RealSize + VECTOR_BASEM - 1) // VECTOR_BASEM
             ):
@@ -83,25 +148,56 @@ def run_cube_arch92(constInfo, sched, gm, buf, runInfos):
                     )
                 mm1 = buf.mm1_res.next()
                 mm2 = buf.mm2_res.next()
-                iterate_mm12(constInfo, cur, gm, buf, stripe, mm1, mm2)
+                iterate_mm12(constInfo, cur, gm, buf, stripe, mm1, mm2, taskId % 2, 1)
                 pl.system.set_cross_core(
                     pipe=pl.PipeType.FIX, event_id=QKDXV_RES_READY[slot]
                 )
                 issued = issued + 1
         if taskId > 0:
-            prev = runInfos[(taskId + 1) % 2]
+            prev = runInfos[taskId % 3]
             if not (layout == 1 and constInfo.tndVariable == 1):
                 prev.flushDkv = 1
                 if index >= 0:
-                    if index // constInfo.s1Outer == prev.gIdx // constInfo.s1Outer:
+                    # 同 KV 块(bo,n2o,s2o)续积不 flush;不含 g 维,口径同上。
+                    if layout == 1 and mask_mode in (0, 3, 4):
+                        gS1oP = constInfo.gSize * constInfo.s1Outer
+                        sameColP = index // gS1oP == prev.gIdx // gS1oP
+                    else:
+                        sameColP = kv_block_same(constInfo, index, prev.gIdx)
+                    if sameColP:
                         prev.flushDkv = 0
+            # K 槽内容与 MM12(t) stripe 0 的装载一致;块相同则 MM3(prev) 免重装。
+            # 末迭代(index<0)无 cur,且上一个迭代里 MM3(prev-1) 若 kReuse==0 会把
+            # K(prev-1) 装进单槽,所以槽里不一定是 prev 的 K:必须重装。
+            if index >= 0:
+                prev.kReuse = (
+                    (cur.idx0KV == prev.idx0KV)
+                    * (cur.keyOffset == prev.keyOffset)
+                    * (cur.idx2KV == prev.idx2KV)
+                    * (cur.s2RealSizeP8 == prev.s2RealSizeP8)
+                )
+            else:
+                prev.kReuse = 0
             pl.system.wait_cross_core(pipe=pl.PipeType.MTE1, event_id=DS_READY)
-            iterate_mm_dsk(constInfo, prev, gm, buf, hasCurrent)
-            iterate_mm_dsq(constInfo, prev, gm, buf, hasCurrent)
+            iterate_mm_dsk(constInfo, prev, gm, buf, kPrev)
+            iterate_mm_dsq(constInfo, prev, gm, buf, hasCurrent, (taskId + 1) % 2, 1)
             pl.system.set_cross_core(pipe=pl.PipeType.MTE1, event_id=DS_RELEASE)
             pl.system.wait_cross_core(pipe=pl.PipeType.MTE1, event_id=POUT_READY)
-            iterate_mm_pdy(constInfo, prev, gm, buf, hasCurrent)
+            iterate_mm_pdy(constInfo, prev, gm, buf, hasCurrent, (taskId + 1) % 2, 1)
             pl.system.set_cross_core(pipe=pl.PipeType.MTE1, event_id=POUT_RELEASE)
+        # run-ahead:把下一 task 的 Q/dO 预取进 slot(taskId+1)%2,与其 MM12 重叠,
+        # 免 cube 在每个 task 边界空等 MTE1 GM->L1 装填。放在 MM345(prev) 之后:
+        # 该槽此刻正被 MM5(prev) 读取,MTE1 顺序保证本预取的写在其后。
+        if d_align <= 128:
+            if index >= 0:
+                if following >= 0:
+                    prefetch_qdo(
+                        constInfo,
+                        runInfos[(taskId + 2) % 3],
+                        gm,
+                        buf,
+                        (taskId + 1) % 2,
+                    )
         if index < 0:
             break
         cursor = index + 1

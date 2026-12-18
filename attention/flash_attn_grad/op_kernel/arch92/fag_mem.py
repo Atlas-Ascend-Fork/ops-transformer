@@ -199,6 +199,46 @@ def _build_l0c(width, pool):
     return {"acc": acc, "dk": dk, "dv": dv, "_arenas": [ar]}
 
 
+def _build_l0c_d192dv128(pool):
+    """D192/Dv128 常驻档：acc 96K + dK 96K 常驻 + dV 64K 常驻 = 256K。
+
+    对齐 david 的 isDkvL0CResidentForD192Dv128 与 arch35 的 gs_dv128 表：
+    dK/dV 跨任务驻留（init/flush 由 dkvAcc/flushDkv 决定，不再每任务
+    L0C<->GM 往返）；dQ 用 acc 整段单槽，MM12 的 qk/dxv 别名在 acc 段头部
+    （+0/+32K），由共享 mutex 串行。acc/dK 各为 96K 一段，配 N128(+0)/
+    N64(+64K) 两个紧凑视图；与 _build_l0c(192) 的 4 槽共享池互斥
+    （不同 tiling key），地址重叠无害。
+    """
+    ar = _Arena("L0C d192 dv128", _L0C_BYTES, pool)
+    acc = ar.buf("acc_dv128", 128 * 192 * 4)
+    dk = ar.buf("dk192", 128 * 192 * 4)
+    dv = ar.buf("dv128", 128 * 128 * 4)
+    return {"acc": acc, "dk": dk, "dv": dv, "_arenas": [ar]}
+
+
+def _build_l0c_dv_resident(pool, width):
+    """(192,192)/(256,256) 仅 dV 常驻档：共享环 2×64K + dV 96K/128K。
+
+    对齐 david isDvL0CResidentForD192ToD256（l0cSharedBufNum=2）与 arch35 的
+    iterate_mm_pdy_gs_dv256 / _resident_n_pair：dV 跨任务在专属段续积（init 由
+    dkvAcc==0 决定、flush 由 flushDkv 决定），dK/dQ/MM12 的瞬态 FIX 全部走
+    2×64K 共享环。dV 段配 N128(+0)/Ntail(+64K) 两个紧凑视图，尾宽运行期按
+    dvSize 钳制（arch35 口径）。与 _build_l0c(width) 的 4 槽环不同 tiling key，
+    地址重叠无害。
+    """
+    ar = _Arena(f"L0C d{width} dv-resident", _L0C_BYTES, pool)
+    acc = ar.buf("acc_ring", 128 * 128 * 4, slots=2)
+    dv = ar.buf("dv_res", 128 * width * 4)
+    return {"acc": acc, "dv": dv, "_arenas": [ar]}
+
+
+UB_HEAD_RESERVE = 4096
+_UB_ROW_SLOT = 512
+PRE_ELEMS = {64: 63488, 128: 63488, 192: 63360, 256: 63360, 768: 63360}
+POST_ELEMS = {w: 128 * 224 for w in _TIERS}
+# 零环与 16-bit 拷贝 staging 分区：4 个 48KB 零槽挂在 2 个 mutex id 上
+# (2 深 DMA 流水；槽 0/2 与 1/3 共享 id 只是过度串行化，安全)。拷贝区独立
+# 48KB 独立 mutex，让零 store 与 pad 拷贝 load 可在不同核 DMA 队列上并发。
 UB_HEAD_RESERVE = 4096
 _UB_ROW_SLOT = 512
 # Streaming pre-zero chunk, sized per d_align so it stays disjoint from the
@@ -209,7 +249,11 @@ PRE_CHUNK_BYTES = {
     128: 256 * 1024,
     192: 192 * 1024,
     256: 192 * 1024,
-    768: 8 * 1024,
+    # 768: 64K (was upstream's 8K). D>256 workspaces are the largest, so the
+    # streaming zero's per-store overhead dominated there; 64K cuts the store
+    # count 8x. Front rows drop 60 -> 48 to pay for it (still one full-Dv pass
+    # per row): 4*48*768*2 + 2*48*8*4 = 297984B, front ends 0x59C00 < sink 0x5E000.
+    768: 64 * 1024,
 }
 PRE_CHUNK_ELEMS = {w: b // 4 for w, b in PRE_CHUNK_BYTES.items()}
 POST_ELEMS = {w: 128 * 224 for w in _TIERS}
@@ -220,8 +264,9 @@ POST_ELEMS = {w: 128 * 224 for w in _TIERS}
 # the 64-column tail chunk inside its own row for the 128-lane VF load.
 PRE_STRIDE = {64: 128, 128: 128, 192: 256, 256: 256, 768: 768}
 # Rows per front loop. 768 keeps the four input buffers + two outputs under
-# the 384KiB UB cap: 4*60*768*2 + 2*60*8*4 = 372480B, ending at 0x5DF00.
-FRONT_ROWS = {64: 64, 128: 64, 192: 64, 256: 64, 768: 60}
+# the 384KiB UB cap with a 64K streaming pre-zero tile:
+# 4*48*768*2 + 2*48*8*4 = 297984B from base 0x11000, ending at 0x59C00.
+FRONT_ROWS = {64: 64, 128: 64, 192: 64, 256: 64, 768: 48}
 # DN-layout fp32 tiles require Rows * sizeof(float) to be 32B aligned.
 FRONT_SFMG_ROWS = {w: (r + 7) // 8 * 8 for w, r in FRONT_ROWS.items()}
 
@@ -313,6 +358,37 @@ _VEC_POOL = {w: _MutexPool("vector", f"d_align={w}") for w in _TIERS}
 _L1 = {w: _build_l1(w, _CUBE_POOL[w]) for w in _TIERS}
 _L0AB = {w: _build_l0ab(w, _CUBE_POOL[w]) for w in _TIERS}
 _L0C = {w: _build_l0c(w, _CUBE_POOL[w]) for w in _TIERS}
+# D192/Dv128 常驻档的独立 L0C 图（与普通 192 档不同 tiling key，互斥使用）
+_L0C_D192DV128 = _build_l0c_d192dv128(_CUBE_POOL[192])
+L0C_ACC_D192DV128_ADDRS = _L0C_D192DV128["acc"]["addrs"]
+L0C_ACC_D192DV128_MUTEX = _L0C_D192DV128["acc"]["mutex"]
+L0C_ACC_D192DV128_N64_ADDR = L0C_ACC_D192DV128_ADDRS[0] + 128 * 128 * 4
+L0C_DK_D192DV128_ADDRS = _L0C_D192DV128["dk"]["addrs"]
+L0C_DK_D192DV128_MUTEX = _L0C_D192DV128["dk"]["mutex"]
+L0C_DK_D192DV128_N64_ADDR = L0C_DK_D192DV128_ADDRS[0] + 128 * 128 * 4
+L0C_DV_D192DV128_ADDRS = _L0C_D192DV128["dv"]["addrs"]
+L0C_DV_D192DV128_MUTEX = _L0C_D192DV128["dv"]["mutex"]
+# (192,192)/(256,256) 仅 dV 常驻档的独立 L0C 图（不同 tiling key，互斥使用）。
+# dv 的尾块视图基址 = 专属段 +64K（N128 视图占 0..64K），两个档位偏移一致。
+_L0C_DVRES = {w: _build_l0c_dv_resident(_CUBE_POOL[w], w) for w in (192, 256)}
+L0C_ACC_DVRES_ADDRS = {w: _L0C_DVRES[w]["acc"]["addrs"] for w in (192, 256)}
+L0C_DXV_DVRES_ADDRS = {
+    w: [a + 32768 for a in L0C_ACC_DVRES_ADDRS[w]] for w in (192, 256)
+}
+L0C_DV_DVRES_ADDRS = {w: _L0C_DVRES[w]["dv"]["addrs"][0] for w in (192, 256)}
+# 尾块地址/mutex 铺满全档：make_l0c_dv_tail 在 kernel 里无条件调用，非 DVRES
+# 档也需要合法键（d_align 是 trace 期常量，缺键会退化成 dict 闭包捕获而报
+# INVALID_TYPE）。回退指到该档默认 dv 槽、不挂 mutex——这些档从不解引用
+# dv_tail，声明会被剪掉，永不生效。
+L0C_DV_DVRES_TAIL_ADDR = {
+    w: L0C_DV_DVRES_ADDRS[w] + 128 * 128 * 4
+    if w in (192, 256)
+    else _L0C[w]["dv"]["addrs"][0]
+    for w in _TIERS
+}
+L0C_DV_DVRES_MUTEX = {
+    w: _L0C_DVRES[w]["dv"]["mutex"] if w in (192, 256) else None for w in _TIERS
+}
 _UB = {w: _build_ub(w, _VEC_POOL[w]) for w in _TIERS}
 L1_Q_ADDRS = _addrs(_L1, "q")
 L1_Q_MUTEX = _mutex(_L1, "q")

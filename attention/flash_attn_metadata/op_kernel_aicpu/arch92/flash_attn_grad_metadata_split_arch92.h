@@ -11,6 +11,7 @@
 #define FLASH_ATTN_GRAD_METADATA_ARCH92_H
 
 #include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -35,6 +36,13 @@ constexpr Index DQ_ENDS = DQ_STARTS + MAX_CORES;
 constexpr Index DKV_STARTS = DQ_ENDS + MAX_CORES;
 constexpr Index DKV_ENDS = DKV_STARTS + MAX_CORES;
 constexpr Index ELEMENTS = DKV_ENDS + MAX_CORES;
+// True per-batch max lengths (from cu) so the kernel prologue can drop its
+// B-scan, plus the s2 8-alignment flag for the kvpad decision.
+constexpr Index S1MAX_REAL = ELEMENTS;
+constexpr Index S2MAX_REAL = ELEMENTS + 1;
+constexpr Index S2_ALIGNED = ELEMENTS + 2;
+constexpr Index S1S2_NONEMPTY = ELEMENTS + 3;
+constexpr Index ELEMENTS2 = ELEMENTS + 4;
 constexpr Index MAX_I32 = 2147483647;
 
 constexpr Index Min(Index a, Index b)
@@ -220,24 +228,52 @@ inline bool Build(const Params& p, Split& out)
 
 // TND variable-length dense grid: metadata only decides which core scans which
 // slice of the dense index space, so any partition is numerically correct.
-// Splitting by raw dense index leaves cores idle when per-batch lengths differ
-// a lot; balance the *valid* block count instead. Only mask 0/3 are handled
-// exactly here (the enabled non-deterministic TND variants); mask 4 falls back
-// to the legacy split, and the deterministic kernel ignores this metadata.
-inline bool TndSpatialValid(const Params& p, Index sq, Index sk, Index s1o, Index s2o)
+// Cost model mirrors the arch92 david load balance (FillBlockInfoLoadBalanceForBn2):
+// a valid block costs its real S1 rows / BASE_M tile units plus a small fixed
+// part; every dense index additionally costs a small scan unit (kernel runtime
+// validity check). Uniform dense splitting starves this model: it hands a huge
+// batch's full tiles to a few cores while its mostly-invalid dense tail costs
+// almost nothing. Mask 0/3/4 handled; the deterministic kernel ignores this
+// metadata.
+constexpr float kTndScanCost = 0.01f;
+constexpr float kTndBlockFixed = 0.05f;
+
+struct TndWork {
+    Index sq = 0;
+    Index sk = 0;
+};
+
+inline float TndBlockWork(const Params& p, const TndWork& w, Index s1o, Index s2o, bool& valid)
 {
     const Index s1Left = s1o * BASE_M;
     const Index s2Left = s2o * BASE_N;
-    const bool rowOk = sq > s1Left;
+    const bool rowOk = w.sq > s1Left;
     if (p.mask == 0) {
-        return rowOk && sk > s2Left;
+        valid = rowOk && w.sk > s2Left;
+    } else if (p.mask == 3) {
+        const Index s2EndLen = Min(Max(w.sk - w.sq + BASE_M * (s1o + 1), 0), w.sk);
+        valid = rowOk && s2EndLen > s2Left;
+    } else {
+        // Band: mirror the kernel _is_block_valid_tnd_dense mask 4 branch
+        // (s1Token = winLeft + s1 - s2, so the physical terms cancel).
+        const Index m = Ceil(w.sq, BASE_M);
+        const Index calcS1 = (p.left == -1 ? MAX_I32 : p.left) + w.sq - w.sk;
+        const Index calcS2 = (p.right == -1 ? MAX_I32 : p.right) - w.sq + w.sk;
+        const Index colR = Min(s2Left + BASE_N, w.sk);
+        const Index leftIP = Max(s2Left - calcS2, 0);
+        const Index begin = (leftIP > w.sq) ? m : leftIP / BASE_M;
+        const Index end = Ceil(Min(w.sq, Max(colR + calcS1, 0)), BASE_M);
+        valid = rowOk && w.sk > s2Left && s1o >= begin && s1o < end;
     }
-    const Index s2EndLen = Min(Max(sk - sq + BASE_M * (s1o + 1), 0), sk);
-    return rowOk && s2EndLen > s2Left;
+    if (!valid) {
+        return 0.0f;
+    }
+    const Index s1Real = Min(Max(w.sq - s1Left, 0), BASE_M);
+    return static_cast<float>(s1Real) / static_cast<float>(BASE_M) + kTndBlockFixed;
 }
 
 inline bool DoTndBalancedSplit(const Params& p, const std::vector<int64_t>& cuQ, const std::vector<int64_t>& cuK,
-                               Split& out)
+                               const std::vector<int64_t>& sequsedQ, const std::vector<int64_t>& sequsedKv, Split& out)
 {
     const Index s1Outer = out.s1Outer;
     const Index s2Outer = out.s2Outer;
@@ -247,79 +283,125 @@ inline bool DoTndBalancedSplit(const Params& p, const std::vector<int64_t>& cuQ,
         return true;
     }
     out.factor = Ceil(fusedOuter, p.cores);
-
-    // spatialValid is head-independent: dense index order is
-    // b -> n1 -> s2o -> s1o, and validity only depends on (b, s2o, s1o).
-    std::vector<unsigned char> spatialValid(static_cast<std::size_t>(p.b * spatial), 0);
-    Index totalValid = 0;
+    const Index used = Min(p.cores, fusedOuter);
+    out.used = used;
+    // Per dense index cost: scan unit + (valid ? real S1 work + fixed : 0).
+    // spatialCost is head-independent: the dense walk order is
+    // b -> n2 -> s2o -> g -> s1o (one (b,n2,s2o) column's g heads contiguous,
+    // matching the deter==0 TND decode in fag_schedule.set_run_info), and
+    // validity/work only depend on (b, s2o, s1o). Length source mirrors the
+    // kernel tnd_sequence_length: a present seqused tensor (int32,
+    // host-validated <= physical) wins over the cu delta, per tensor.
+    const bool hasUsedQ = sequsedQ.size() >= static_cast<std::size_t>(p.b);
+    const bool hasUsedKv = sequsedKv.size() >= static_cast<std::size_t>(p.b);
+    std::vector<double> spatialCost(static_cast<std::size_t>(p.b) * static_cast<std::size_t>(spatial), 0.0);
+    double totalCost = 0.0;
     for (Index b = 0; b < p.b; ++b) {
-        const Index sq = cuQ[b + 1] - cuQ[b];
-        const Index sk = cuK[b + 1] - cuK[b];
+        TndWork w;
+        w.sq = hasUsedQ ? sequsedQ[static_cast<std::size_t>(b)] : Max(cuQ[b + 1] - cuQ[b], 0);
+        w.sk = hasUsedKv ? sequsedKv[static_cast<std::size_t>(b)] : Max(cuK[b + 1] - cuK[b], 0);
         for (Index s2o = 0; s2o < s2Outer; ++s2o) {
             for (Index s1o = 0; s1o < s1Outer; ++s1o) {
-                if (TndSpatialValid(p, sq, sk, s1o, s2o)) {
-                    spatialValid[static_cast<std::size_t>(b * spatial + s2o * s1Outer + s1o)] = 1;
-                    ++totalValid;
-                }
+                bool valid = false;
+                const double c =
+                    static_cast<double>(kTndScanCost) + static_cast<double>(TndBlockWork(p, w, s1o, s2o, valid));
+                const std::size_t sIdx = static_cast<std::size_t>(b) * static_cast<std::size_t>(spatial) +
+                                         static_cast<std::size_t>(s2o) * static_cast<std::size_t>(s1Outer) +
+                                         static_cast<std::size_t>(s1o);
+                spatialCost[sIdx] = c;
+                totalCost += c * static_cast<double>(p.n1);
             }
         }
     }
-    totalValid *= p.n1;
-    // Cost model: scanning one dense index costs 1; a valid block costs
-    // kValidCost extra (decode + real cube/vector work). Pure valid-count
-    // balancing would hand a huge mostly-invalid batch tail to a single core,
-    // so weight dense scanning too. Balanced dense batches (valid==dense)
-    // degenerate to the old dense split.
-    const Index kValidCost = 4;
-    const Index totalCost = fusedOuter + kValidCost * totalValid;
-    const Index used = Min(p.cores, fusedOuter);
-    out.used = used;
-    const Index base = totalCost / used;
-    const Index rem = totalCost % used;
-    Index nextTarget = base + (rem > 0 ? 1 : 0);
-    Index cumCost = 0;
+    if (totalCost <= 0.0) {
+        return true;
+    }
     Index core = 0;
-    Index idx = 0;
-    bool done = false;
-    out.starts[0] = 0;
-    for (Index b = 0; b < p.b && !done; ++b) {
-        for (Index h = 0; h < p.n1 && !done; ++h) {
-            for (Index s2o = 0; s2o < s2Outer && !done; ++s2o) {
-                for (Index s1o = 0; s1o < s1Outer; ++s1o, ++idx) {
-                    const bool valid = spatialValid[static_cast<std::size_t>(b * spatial + s2o * s1Outer + s1o)] != 0;
-                    cumCost += 1 + (valid ? kValidCost : 0);
-                    if (cumCost >= nextTarget) {
-                        out.ends[core] = idx + 1;
-                        ++core;
-                        if (core >= used) {
-                            done = true;
-                            break;
+    {
+        // Column-level target tracking (the former unitAtomic branch cut only
+        // at whole (b,h) unit edges, quantizing load to whole units and
+        // producing up to ~1.65x imbalance when a unit cost is ~0.5-1.6x the
+        // target step, e.g. 0315_003 b7 heads). Cutting at (b,h,s2o) column
+        // starts keeps each column's s1o chain inside one core, so the dK/dV
+        // L0C plain-store accumulator flushes once per column - same safety,
+        // finer balance.
+        // Free greedy: boundary may fall at any dense index.
+        double nextTarget = totalCost / static_cast<double>(used);
+        double cum = 0.0;
+        Index idx = 0;
+        bool done = false;
+        out.starts[0] = 0;
+        // Walk (b, n2, s2o, g, s1o): one (b,n2,s2o) column's g heads stay
+        // contiguous, so the kernel keeps K/V resident across the whole
+        // column chain (kvRes) and accumulates dK/dV in L0C across g heads
+        // with a single flush per chain. GQA flushes are atomicAdd, so a
+        // chain split at a g boundary (s1o==0) stays numerically correct;
+        // MHA (g==1) columns are never split and keep the plain store.
+        const Index g = p.n1 / p.n2;
+        for (Index b = 0; b < p.b && !done; ++b) {
+            for (Index n2 = 0; n2 < p.n2 && !done; ++n2) {
+                for (Index s2o = 0; s2o < s2Outer && !done; ++s2o) {
+                    for (Index gi = 0; gi < g && !done; ++gi) {
+                        for (Index s1o = 0; s1o < s1Outer; ++s1o, ++idx) {
+                            const std::size_t sIdx = static_cast<std::size_t>(b) * static_cast<std::size_t>(spatial) +
+                                                     static_cast<std::size_t>(s2o) * static_cast<std::size_t>(s1Outer) +
+                                                     static_cast<std::size_t>(s1o);
+                            cum += spatialCost[sIdx];
+                            if (core < used && cum >= nextTarget) {
+                                // Column-safe boundary: the next core's first
+                                // tuple (0-based idx e) must start at s1o==0.
+                                // In this order that is a g-sub-run start; a
+                                // GQA column chain may split there and both
+                                // halves flush via atomicAdd (split-safe),
+                                // while MHA (g==1) chains are never split.
+                                Index e = idx + 1;
+                                const Index r = e % out.s1Outer;
+                                if (r != 0) {
+                                    e += out.s1Outer - r;
+                                }
+                                if (e > fusedOuter) {
+                                    e = fusedOuter;
+                                }
+                                // A duplicate/empty boundary is invalid: only
+                                // cut when strictly ahead of the previous
+                                // boundary, else the current core absorbs to
+                                // the next start.
+                                if (core == 0 || e > out.ends[core - 1]) {
+                                    out.ends[core] = e;
+                                    ++core;
+                                    if (core >= used) {
+                                        done = true;
+                                        break;
+                                    }
+                                    out.starts[core] = e;
+                                    nextTarget = totalCost * static_cast<double>(core + 1) / static_cast<double>(used);
+                                }
+                            }
                         }
-                        out.starts[core] = idx + 1;
-                        nextTarget += base + (core < rem ? 1 : 0);
                     }
                 }
             }
         }
     }
-    // Cost targets can overshoot on small grids, so the greedy may close fewer
-    // than `used` cores. Never emit empty intervals: report only the cores that
-    // were actually filled and let the last one cover the remaining tail.
-    if (core == 0) {
-        out.used = 0;
-        return true;
+    // The split may close fewer than `used` cores. Never emit empty intervals:
+    // report only the cores that were actually filled; the last covers the tail.
+    // The current core is empty when the grid exhausted exactly on a boundary
+    // (its start is already fusedOuter).
+    Index filled = core;
+    if (core < used && out.starts[core] < fusedOuter) {
+        filled = core + 1;
     }
-    out.used = core;
-    out.ends[core - 1] = fusedOuter;
-    for (Index c = core; c < MAX_CORES; ++c) {
+    out.used = filled;
+    out.ends[filled - 1] = fusedOuter;
+    for (Index c = filled; c < MAX_CORES; ++c) {
         out.starts[c] = 0;
         out.ends[c] = 0;
     }
     return true;
 }
 
-inline bool BuildTnd(const Params& p, const std::vector<int64_t>& cuQ, const std::vector<int64_t>& cuK, bool hasSeqused,
-                     Split& out)
+inline bool BuildTnd(const Params& p, const std::vector<int64_t>& cuQ, const std::vector<int64_t>& cuK,
+                     const std::vector<int64_t>& sequsedQ, const std::vector<int64_t>& sequsedKv, Split& out)
 {
     if (!InitParams(p, out)) {
         return false;
@@ -327,15 +409,16 @@ inline bool BuildTnd(const Params& p, const std::vector<int64_t>& cuQ, const std
     if (p.b == 0 || p.s1 == 0 || p.s2 == 0) {
         return true;
     }
-    if (!hasSeqused && (p.mask == 0 || p.mask == 3) && static_cast<Index>(cuQ.size()) >= p.b + 1 &&
+    if ((p.mask == 0 || p.mask == 3 || p.mask == 4) && static_cast<Index>(cuQ.size()) >= p.b + 1 &&
         static_cast<Index>(cuK.size()) >= p.b + 1) {
-        return DoTndBalancedSplit(p, cuQ, cuK, out);
+        return DoTndBalancedSplit(p, cuQ, cuK, sequsedQ, sequsedKv, out);
     }
     return Build(p, out);
 }
 
 template <class T>
-constexpr void Write(const Params& p, const Split& split, Index layout, T* dst)
+constexpr void Write(const Params& p, const Split& split, Index layout, T* dst, Index compactT1 = 0,
+                     Index compactT2 = 0)
 {
     for (Index i = 0; i < ELEMENTS; ++i) {
         dst[i] = 0;
@@ -355,8 +438,17 @@ constexpr void Write(const Params& p, const Split& split, Index layout, T* dst)
     dst[MASK_MODE + 4] = static_cast<T>(p.s2);
     // Launch all requested pairs: empty workers still join pre/post barriers.
     dst[PRE_CORES] = static_cast<T>(p.cores);
-    const Index dqRows = p.b * p.n1 * p.s1;
-    const Index dkvRows = p.b * p.n2 * p.s2;
+    Index dqRows;
+    Index dkvRows;
+    if (compactT1 > 0) {
+        // TND: fp32 workspaces are compact [totalTokens, N, D]; rows beyond
+        // totalTokens are never read, so zero only the compact row space.
+        dqRows = compactT1 * p.n1;
+        dkvRows = compactT2 * p.n2;
+    } else {
+        dqRows = p.b * p.n1 * p.s1;
+        dkvRows = p.b * p.n2 * p.s2;
+    }
     dst[DQ_ROWS] = static_cast<T>(dqRows);
     dst[DKV_ROWS] = static_cast<T>(dkvRows);
     for (Index core = 0; core < p.cores; ++core) {

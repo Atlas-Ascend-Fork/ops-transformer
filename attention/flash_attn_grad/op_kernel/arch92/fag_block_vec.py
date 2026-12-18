@@ -182,61 +182,51 @@ def process_front_tnd(
 ):
     """Token-major SFMG precompute for variable TND.
 
-    Flatten (head, batch, FRONT_ROWS window) into a single job list and give
-    each core one contiguous slice. The writes are still disjoint [head,
-    token] rows with identical values, but all launched AIVs participate
-    instead of only the first N1 cores.
+    The compact TND token space is flat [T, n1] (T = total tokens = t1Size):
+    consecutive tokens are contiguous in GM even across batch boundaries, so
+    chunk it directly into (head, FRONT_ROWS window) jobs with no per-batch
+    walk or cu reads. Mirrors AscendC's flat Pre tiling (DoSoftmaxGrad):
+    job count n1*ceil(T/fr) <= the per-batch sum (ceil is subadditive), and
+    every chunk except the tail is a full fr-row VF. The computed row set and
+    the [head, token] write layout are identical to the per-batch walk.
     """
     heads = constInfo.n1Size
     infos = make_run_infos()
     info = infos[0]
     fr = FRONT_ROWS[v1w]
-
-    totalWin = pl.astype(0, pl.DT_INT64)
-    for b in pl.range(0, constInfo.bSize):
-        base = pl.astype(pl.getval(cu_q_tensor, b), pl.DT_INT64)
-        end = pl.astype(pl.getval(cu_q_tensor, b + 1), pl.DT_INT64)
-        s1 = pl.max(end - base, 0)
-        totalWin = totalWin + (s1 + fr - 1) // fr
-    totalJobs = totalWin * heads
+    totalT = constInfo.t1Size
+    nChunks = (totalT + fr - 1) // fr
+    totalJobs = nChunks * heads
     jobStart = totalJobs * cBlockIdx // coreNum
     jobEnd = totalJobs * (cBlockIdx + 1) // coreNum
-    job = pl.astype(0, pl.DT_INT64)
-    for h in pl.range(0, heads):
-        for b in pl.range(0, constInfo.bSize):
-            base = pl.astype(pl.getval(cu_q_tensor, b), pl.DT_INT64)
-            end = pl.astype(pl.getval(cu_q_tensor, b + 1), pl.DT_INT64)
-            s1 = pl.max(end - base, 0)
-            nWin = (s1 + fr - 1) // fr
-            for w in pl.range(0, nWin):
-                if job >= jobStart:
-                    if job < jobEnd:
-                        start = base + w * fr
-                        rows = pl.min(fr, base + s1 - start)
-                        info.idx0Q = 0
-                        info.idx2Q = h
-                        info.loadBase = start
-                        info.rowShift = 0
-                        info.s1RealSize = rows
-                        info.halfS1RealSize = rows
-                        info.s2RealSize = 0
-                        sfmg = buf.sfmg.next()
-                        pl.set_validshape(sfmg, [rows, 1])
-                        process_vec1(
-                            constInfo,
-                            info,
-                            0,
-                            gm.tensor_y,
-                            gm.tensor_dy,
-                            buf.y.next(),
-                            buf.dy.next(),
-                            sfmg,
-                            v1w,
-                            gm.tensor_sfmg_tnd,
-                            [h, start, 0],
-                            [1, 2],
-                        )
-                job = job + 1
+    for j in pl.range(jobStart, jobEnd):
+        h = j // nChunks
+        c = j - h * nChunks
+        start = c * fr
+        rows = pl.min(fr, totalT - start)
+        info.idx0Q = 0
+        info.idx2Q = h
+        info.loadBase = start
+        info.rowShift = 0
+        info.s1RealSize = rows
+        info.halfS1RealSize = rows
+        info.s2RealSize = 0
+        sfmg = buf.sfmg.next()
+        pl.set_validshape(sfmg, [rows, 1])
+        process_vec1(
+            constInfo,
+            info,
+            0,
+            gm.tensor_y,
+            gm.tensor_dy,
+            buf.y.next(),
+            buf.dy.next(),
+            sfmg,
+            v1w,
+            gm.tensor_sfmg_tnd,
+            [h, start, 0],
+            [1, 2],
+        )
 
 
 def process_front_arch92(constInfo, gm, buf, infos, firstRow, endRow, v1w):
@@ -404,70 +394,102 @@ def process_kvpad_pre_arch92(
     rowsPerBatch = s2 * n2
 
     if layout == 1 and constInfo.tndVariable == 1:
-        # Packed TND K/V is [T2, N2, D] token-major. A whole batch segment is
-        # contiguous on both sides: source tokens [cu[b], cu[b+1]) and target
-        # rows [b*S2pad + s, ...) both advance token by token. Split the same
-        # per-core token interval as before, then copy it batch-by-batch so a
-        # segment becomes one (or a few chunk-sized) bulk DMA instead of one
-        # tiny copy per token. The bytes moved and their destinations are
-        # identical, so results stay bit-exact.
+        # Packed TND K/V is [T2, N2, D] token-major: a token's N2*D block is
+        # contiguous in both the source and the padded [B,S2pad,N2,D] dest.
+        # Multi-slot tiers (d_align != 256) copy a whole batch segment in one
+        # bulk DMA, replacing one tiny copy per token with a few large MTE2
+        # transfers. The single-slot K tier (d_align == 256) keeps the per-token
+        # loop, which is the validated form there.
         tokens = constInfo.t2Size
         tokStart = tokens * cBlockIdx // constInfo.coreNum
         tokEnd = tokens * (cBlockIdx + 1) // constInfo.coreNum
-        kRow = n2 * dQ
-        vRow = n2 * dV
         b = 0
-        cur = tokStart
-        while cur < tokEnd:
-            while cur >= pl.getval(cu_kv_tensor, b + 1):
-                b = b + 1
-            segEnd = pl.min(
-                tokEnd, pl.astype(pl.getval(cu_kv_tensor, b + 1), pl.DT_INT64)
-            )
-            segTokens = segEnd - cur
-            s = cur - pl.getval(cu_kv_tensor, b)
-            srcRow = cur * n2
-            dstRow = (b * s2pad + s) * n2
-            _kvpad_flat_copy(
-                copy_ub,
-                gm.tensor_k_flat,
-                gm.tensor_kpad_flat,
-                srcRow * dQ,
-                dstRow * dQ,
-                segTokens * kRow,
-                chunk,
-            )
-            _kvpad_flat_copy(
-                copy_ub,
-                gm.tensor_v_flat,
-                gm.tensor_vpad_flat,
-                srcRow * dV,
-                dstRow * dV,
-                segTokens * vRow,
-                chunk,
-            )
-            cur = segEnd
-        if cBlockIdx == 0:
-            fill_zero16_vf(copy_ub, (chunk + VF_LANES_F16 - 1) // VF_LANES_F16)
-            for bb in pl.range(0, constInfo.bSize):
-                sq = pl.getval(cu_kv_tensor, bb + 1) - pl.getval(cu_kv_tensor, bb)
-                padEnd = (sq + 7) // 8 * 8
-                padRows = padEnd - sq
-                if padRows > 0:
-                    _kvpad_zero_store(
-                        copy_ub,
-                        gm.tensor_kpad_flat,
-                        (bb * s2pad + sq) * n2 * dQ,
-                        padRows * n2 * dQ,
-                        chunk,
-                    )
-                    _kvpad_zero_store(
-                        copy_ub,
-                        gm.tensor_vpad_flat,
-                        (bb * s2pad + sq) * n2 * dV,
-                        padRows * n2 * dV,
-                        chunk,
-                    )
+        if d_align == 256:
+            nTokens = tokEnd - tokStart
+            kTok = n2 * dQ
+            vTok = n2 * dV
+            for i in pl.range(0, nTokens):
+                token = tokStart + i
+                while token >= pl.getval(cu_kv_tensor, b + 1):
+                    b = b + 1
+                s = token - pl.getval(cu_kv_tensor, b)
+                srcRow = token * n2
+                dstRow = (b * s2pad + s) * n2
+                _kvpad_flat_copy(
+                    copy_ub,
+                    gm.tensor_k_flat,
+                    gm.tensor_kpad_flat,
+                    srcRow * dQ,
+                    dstRow * dQ,
+                    kTok,
+                    chunk,
+                )
+                _kvpad_flat_copy(
+                    copy_ub,
+                    gm.tensor_v_flat,
+                    gm.tensor_vpad_flat,
+                    srcRow * dV,
+                    dstRow * dV,
+                    vTok,
+                    chunk,
+                )
+        else:
+            kRow = n2 * dQ
+            vRow = n2 * dV
+            cur = tokStart
+            while cur < tokEnd:
+                while cur >= pl.getval(cu_kv_tensor, b + 1):
+                    b = b + 1
+                segEnd = pl.min(
+                    tokEnd, pl.astype(pl.getval(cu_kv_tensor, b + 1), pl.DT_INT64)
+                )
+                segTokens = segEnd - cur
+                s = cur - pl.getval(cu_kv_tensor, b)
+                srcRow = cur * n2
+                dstRow = (b * s2pad + s) * n2
+                _kvpad_flat_copy(
+                    copy_ub,
+                    gm.tensor_k_flat,
+                    gm.tensor_kpad_flat,
+                    srcRow * dQ,
+                    dstRow * dQ,
+                    segTokens * kRow,
+                    chunk,
+                )
+                _kvpad_flat_copy(
+                    copy_ub,
+                    gm.tensor_v_flat,
+                    gm.tensor_vpad_flat,
+                    srcRow * dV,
+                    dstRow * dV,
+                    segTokens * vRow,
+                    chunk,
+                )
+                cur = segEnd
+        # Tail zero is sharded over all cores: core 0 alone walking all B
+        # batches in a dependent scalar loop cost ~0.5us per batch.
+        bLo = constInfo.bSize * cBlockIdx // constInfo.coreNum
+        bHi = constInfo.bSize * (cBlockIdx + 1) // constInfo.coreNum
+        fill_zero16_vf(copy_ub, (chunk + VF_LANES_F16 - 1) // VF_LANES_F16)
+        for bb in pl.range(bLo, bHi):
+            sq = pl.getval(cu_kv_tensor, bb + 1) - pl.getval(cu_kv_tensor, bb)
+            padEnd = (sq + 7) // 8 * 8
+            padRows = padEnd - sq
+            if padRows > 0:
+                _kvpad_zero_store(
+                    copy_ub,
+                    gm.tensor_kpad_flat,
+                    (bb * s2pad + sq) * n2 * dQ,
+                    padRows * n2 * dQ,
+                    chunk,
+                )
+                _kvpad_zero_store(
+                    copy_ub,
+                    gm.tensor_vpad_flat,
+                    (bb * s2pad + sq) * n2 * dV,
+                    padRows * n2 * dV,
+                    chunk,
+                )
         return
 
     if constInfo.coefN2 == 1:

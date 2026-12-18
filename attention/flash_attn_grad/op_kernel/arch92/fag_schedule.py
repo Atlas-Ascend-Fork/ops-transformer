@@ -72,7 +72,13 @@ def is_block_valid_i(
     """
     if layout == 1 and constInfo.tndVariable == 1:
         return _is_block_valid_tnd_dense(
-            constInfo, index, cu_q_tensor, cu_kv_tensor, used_q_tensor, used_kv_tensor
+            constInfo,
+            index,
+            cu_q_tensor,
+            cu_kv_tensor,
+            used_q_tensor,
+            used_kv_tensor,
+            batch_cursor,
         )
     if constInfo.sequsedQOptional + constInfo.sequsedKvOptional > 0:
         return _is_block_valid_seqused_dense(
@@ -80,9 +86,19 @@ def is_block_valid_i(
         )
     if mask_mode == 0:
         return 1
-    gDimTail = index % constInfo.s1oS2o
-    s2o = gDimTail // constInfo.s1Outer
-    s1o = gDimTail % constInfo.s1Outer
+    if layout == 1 and deter == 0 and mask_mode in (0, 3, 4):
+        # TND 等长档 mask3/4 的逐点裁剪也按新序 walk 解码（见 set_run_info；
+        # mask 0 已提前返回，此处实际是 3/4）。
+        # 模恒等式: s1Outer | gS1o | gS1oS2o | n2GS1oS2o，故
+        # s1o = index % s1Outer、s2o = (index % gS1oS2o) // gS1o，
+        # 本处只需 (s2o, s1o)，共 2 mod + 1 mult + 1 div。
+        gS1o = constInfo.gSize * constInfo.s1Outer
+        s1o = index % constInfo.s1Outer
+        s2o = (index % constInfo.gS1oS2o) // gS1o
+    else:
+        gDimTail = index % constInfo.s1oS2o
+        s2o = gDimTail // constInfo.s1Outer
+        s1o = gDimTail % constInfo.s1Outer
     s2Left = s2o * CUBE_BASEN
     if mask_mode == 3:
         s2Ignored = constInfo.s1Size - CUBE_BASEM * (s1o + 1)
@@ -119,6 +135,20 @@ def skip_invalid(
         and constInfo.sequsedQOptional + constInfo.sequsedKvOptional == 0
     ):
         return pl.astype(idx, pl.DT_INT64)
+    if layout == 1 and constInfo.tndVariable == 1 and mask_mode in (0, 3, 4):
+        # TND 变长 0/3/4: 列界跳转支。逐索引公式 walk 在 mask3/4 下每索引
+        # ~0.9us 标量链，换成按列一次列界 + 无效段解析跳转，
+        # O(dense) -> O(valid + columns)。
+        return _skip_invalid_tnd_coljump(
+            constInfo,
+            idx,
+            blockEnd,
+            cu_q_tensor,
+            cu_kv_tensor,
+            used_q_tensor,
+            used_kv_tensor,
+            batch_cursor,
+        )
     v = is_block_valid_i(
         constInfo,
         checkIdx,
@@ -149,6 +179,125 @@ def skip_invalid(
     return pl.astype(idx, pl.DT_INT64)
 
 
+def _skip_invalid_tnd_coljump(
+    constInfo,
+    idx,
+    blockEnd,
+    cu_q_tensor,
+    cu_kv_tensor,
+    used_q_tensor,
+    used_kv_tensor,
+    batch_cursor,
+):
+    """列界跳转支: TND 变长 mask 0/3/4。
+
+    同一列 (bo, s2o) 内有效 s1o 是连续区间 [lo, hi)——三模式公式都按列
+    单调 (mask0: 行界, mask3: s2EndLen 随 s1o 单调增, mask4: band 的
+    begin/end 本就是列界)。列界在 cursor 上缓存, 无效索引解析跳转:
+    s1o < lo 跳到 lo, s1o >= hi 跳到下一列首。本树块序为旧序
+    (b,n2,g,s2o,s1o)，解码同 _is_block_valid_tnd_dense；列界缓存键
+    (bo,s2o) 不含 n2/g——有效性只依赖 (bo,s2o,s1o)，跨 n2/g 仍命中。
+    """
+    index = idx
+    v = pl.astype(0, pl.DT_INT64)
+    while v == 0:
+        if deter == 0:
+            # 新序 (b,n2,s2o,g,s1o): 列尾跳转落到同列下一个 g 子段首，跳转
+            # 步长算术与旧序一致; 列界缓存键 (bo,s2o) 不含 n2/g，跨 g 仍命中。
+            # 解码同 is_block_valid_i 用模恒等式（此处不需要 go）。
+            gS1o = constInfo.gSize * constInfo.s1Outer
+            s1o = index % constInfo.s1Outer
+            s2o = (index % constInfo.gS1oS2o) // gS1o
+        else:
+            gDimTail = index % constInfo.s1oS2o
+            s2o = gDimTail // constInfo.s1Outer
+            s1o = gDimTail % constInfo.s1Outer
+        bo = index // constInfo.n2GS1oS2o
+        if bo != batch_cursor.dBo:
+            batch_cursor.dBo = bo
+            batch_cursor.dSq = tnd_sequence_length(
+                cu_q_tensor, used_q_tensor, bo, constInfo.sequsedQOptional
+            )
+            batch_cursor.dSk = tnd_sequence_length(
+                cu_kv_tensor, used_kv_tensor, bo, constInfo.sequsedKvOptional
+            )
+            if constInfo.sequsedQOptional == 0 and constInfo.sequsedKvOptional == 0:
+                batch_cursor.batch = bo
+                load_tnd_batch_cursor(
+                    constInfo, batch_cursor, cu_q_tensor, cu_kv_tensor
+                )
+        sq = batch_cursor.dSq
+        sk = batch_cursor.dSk
+        if bo != batch_cursor.colBo or s2o != batch_cursor.colS2o:
+            batch_cursor.colBo = bo
+            batch_cursor.colS2o = s2o
+            m = (sq + CUBE_BASEM - 1) // CUBE_BASEM
+            colL = s2o * CUBE_BASEN
+            colOk = pl.min(pl.max(sk - colL, 0), 1)
+            lo = pl.astype(0, pl.DT_INT64)
+            hi = pl.astype(0, pl.DT_INT64)
+            if mask_mode == 0:
+                # 旧: rowOk(s1o<m) * colOk -> 整列 [0,m) 或空
+                lo = pl.astype(0, pl.DT_INT64)
+                hi = m * colOk
+            if mask_mode == 3:
+                # 旧: s2EndLen = clamp(sk-sq+256*(s1o+1), 0, sk) > colL, 对 s1o
+                # 单调 -> lo = floor((colL+sq-sk)/256) 钳 0; hi = m
+                raw = colL + sq - sk
+                qPos = pl.max(raw, 0) // CUBE_BASEM
+                qNeg = (pl.max(-raw, 0) + CUBE_BASEM - 1) // CUBE_BASEM
+                lo = pl.max(qPos - qNeg, 0) * colOk
+                hi = m * colOk
+            if mask_mode == 4:
+                # 旧 band 公式逐点给出的就是列界, 原样转录
+                maxD = constInfo.s1Size - constInfo.s2Size
+                calcS1 = constInfo.s1Token - maxD + sq - sk
+                calcS2 = constInfo.s2Token + maxD - sq + sk
+                colR = pl.min(colL + CUBE_BASEN, sk)
+                leftIP = pl.max(colL - calcS2, 0)
+                overLeft = pl.min(pl.max(leftIP - sq, 0), 1)
+                begin = (1 - overLeft) * (leftIP // CUBE_BASEM) + overLeft * m
+                end = (
+                    pl.min(sq, pl.max(colR + calcS1, 0)) + CUBE_BASEM - 1
+                ) // CUBE_BASEM
+                lo = begin * colOk
+                hi = pl.min(end, m) * colOk
+            batch_cursor.colLo = lo
+            batch_cursor.colHi = hi
+        lo = batch_cursor.colLo
+        hi = batch_cursor.colHi
+        belowLo = pl.min(pl.max(lo - s1o, 0), 1)
+        aboveHi = pl.min(pl.max(s1o - hi + 1, 0), 1)
+        valid = pl.max(1 - belowLo - aboveHi, 0)
+        jumpUp = (lo - s1o) * belowLo
+        jumpNext = (constInfo.s1Outer - s1o) * aboveHi
+        index = index + jumpUp + jumpNext
+        oor = pl.min(pl.max(index - blockEnd + 1, 0), 1)
+        v = pl.min(valid + oor, 1)
+    if index >= blockEnd:
+        return pl.astype(-1, pl.DT_INT64)
+    return pl.astype(index, pl.DT_INT64)
+
+
+def kv_block_same(constInfo, ia, ib):
+    """C++ isS2IdxNoChange 口径:两个块是否同 (bo, n2o, s2o)。
+
+    dK/dV 按 KV head 共享、与 g 无关,续积/flush 判据不含 g 维。块网格为
+    b -> n2 -> g -> s2o -> s1o;mask 剪枝会把 (g=k 尾, s2o) 与 (g=k+1 头, s2o)
+    变成相邻有效块,此时必须判为可续积(否则 GQA+mask 下每 g 提前 flush 一次)。
+    g==1 或与稠密相邻块相同时,结果与旧的 index//s1Outer 商判据一致。
+    """
+    aTail = ia % constInfo.n2GS1oS2o
+    bTail = ib % constInfo.n2GS1oS2o
+    aBo = ia // constInfo.n2GS1oS2o
+    bBo = ib // constInfo.n2GS1oS2o
+    aN2 = aTail // constInfo.gS1oS2o
+    bN2 = bTail // constInfo.gS1oS2o
+    aS2 = (ia % constInfo.s1oS2o) // constInfo.s1Outer
+    bS2 = (ib % constInfo.s1oS2o) // constInfo.s1Outer
+    return (aBo == bBo) * (aN2 == bN2) * (aS2 == bS2)
+
+
 def init_tnd_batch_cursor():
     return pl.struct(
         "FagTndBatchCursor",
@@ -162,6 +311,13 @@ def init_tnd_batch_cursor():
         n=pl.astype(0, pl.DT_INT64),
         qBase=pl.astype(0, pl.DT_INT64),
         kvBase=pl.astype(0, pl.DT_INT64),
+        dBo=pl.astype(-1, pl.DT_INT64),
+        dSq=pl.astype(0, pl.DT_INT64),
+        dSk=pl.astype(0, pl.DT_INT64),
+        colBo=pl.astype(-1, pl.DT_INT64),
+        colS2o=pl.astype(-1, pl.DT_INT64),
+        colLo=pl.astype(0, pl.DT_INT64),
+        colHi=pl.astype(0, pl.DT_INT64),
     )
 
 
@@ -242,17 +398,40 @@ def tnd_sequence_length(cu_tensor, used_tensor, batch, has_used):
 
 
 def _is_block_valid_tnd_dense(
-    constInfo, index, cu_q_tensor, cu_kv_tensor, used_q_tensor, used_kv_tensor
+    constInfo,
+    index,
+    cu_q_tensor,
+    cu_kv_tensor,
+    used_q_tensor,
+    used_kv_tensor,
+    batch_cursor,
 ):
-    """Dense N1 task grid with per-batch real lengths; prunes empty blocks."""
+    """Dense N1 task grid with per-batch real lengths; prunes empty blocks.
+
+    cu reads are memoized per batch: the dense grid is batch-major, so the
+    (sq, sk) pair reloads only at batch boundaries instead of per index.
+    无 seqused 时顺带经 load_tnd_batch_cursor 维护 cursor 的
+    qBase/kvBase/ready，set_run_info 的复用支因此命中。
+    """
     gDimTail = index % constInfo.s1oS2o
     s2o = gDimTail // constInfo.s1Outer
     s1o = gDimTail % constInfo.s1Outer
     bo = index // constInfo.n2GS1oS2o
-    sq = tnd_sequence_length(cu_q_tensor, used_q_tensor, bo, constInfo.sequsedQOptional)
-    sk = tnd_sequence_length(
-        cu_kv_tensor, used_kv_tensor, bo, constInfo.sequsedKvOptional
-    )
+    if bo != batch_cursor.dBo:
+        batch_cursor.dBo = bo
+        batch_cursor.dSq = tnd_sequence_length(
+            cu_q_tensor, used_q_tensor, bo, constInfo.sequsedQOptional
+        )
+        batch_cursor.dSk = tnd_sequence_length(
+            cu_kv_tensor, used_kv_tensor, bo, constInfo.sequsedKvOptional
+        )
+        if constInfo.sequsedQOptional == 0 and constInfo.sequsedKvOptional == 0:
+            # 无 seqused 时顺带维护 cursor 的 qBase/kvBase/ready，
+            # set_run_info 的复用支因此命中（省每 task ~4 次 GM 读）。
+            batch_cursor.batch = bo
+            load_tnd_batch_cursor(constInfo, batch_cursor, cu_q_tensor, cu_kv_tensor)
+    sq = batch_cursor.dSq
+    sk = batch_cursor.dSk
     s1Left = s1o * CUBE_BASEM
     s2Left = s2o * CUBE_BASEN
     rowOk = pl.min(pl.max(sq - s1Left, 0), 1)
@@ -343,21 +522,23 @@ def _set_run_info_tnd_varlen(
     runInfo.dqLast = 1
 
 
-def apply_l0c_s2_tnd(runInfos, curInfo, taskId):
+def apply_l0c_s2_tnd(runInfos, curInfo, taskId, kvRes):
     if taskId == 0:
         curInfo.loadKV = 1
         curInfo.dkvAcc = 0
         curInfo.flushDkv = 1
         return
-    prevR = runInfos[(taskId + 1) % 2]
+    # 3 槽:cur=槽 (taskId+1)%3,prev=槽 taskId%3。
+    # 同列判定只影响 dK/dV 累加(dkvAcc/flushDkv); K 常驻仅额外门控 loadKV。
+    prevR = runInfos[taskId % 3]
     if (
         prevR.s2oIdx == curInfo.s2oIdx
         and prevR.boIdx == curInfo.boIdx
         and prevR.n2oIdx == curInfo.n2oIdx
     ):
-        curInfo.loadKV = 0
         curInfo.dkvAcc = 1
         prevR.flushDkv = 0
+        curInfo.loadKV = 0 if kvRes else 1
     else:
         curInfo.loadKV = 1
         curInfo.dkvAcc = 0
@@ -381,18 +562,61 @@ def set_run_info(
     if layout == 1 and constInfo.tndVariable == 1:
         bDimTail = index % constInfo.n2GS1oS2o
         n2DimTail = bDimTail % constInfo.gS1oS2o
-        gDimTail = index % constInfo.s1oS2o
         runInfo.boIdx = index // constInfo.n2GS1oS2o
         runInfo.n2oIdx = bDimTail // constInfo.gS1oS2o
-        runInfo.goIdx = n2DimTail // constInfo.s1oS2o
-        runInfo.s2oIdx = gDimTail // constInfo.s1Outer
-        runInfo.s1oIdx = gDimTail % constInfo.s1Outer
-        sq = tnd_sequence_length(
-            cu_q_tensor, used_q_tensor, runInfo.boIdx, constInfo.sequsedQOptional
-        )
-        sk = tnd_sequence_length(
-            cu_kv_tensor, used_kv_tensor, runInfo.boIdx, constInfo.sequsedKvOptional
-        )
+        if deter == 0 and mask_mode in (0, 3, 4):
+            # GQA 列链重排: walk 为 (b,n2,s2o,g,s1o)，同一 (b,n2,s2o) 列的全部
+            # g 头连续——K/V 每链装一次(kvRes)、dK/dV 在 L0C 跨 g 累加、链尾
+            # 一次 flush(GQA 恒 atomicAdd;MHA gSize==1 时新序退化为旧序)。
+            # 门控镜像 BuildTnd: mask 0/3/4 走 DoTndBalancedSplit 新序
+            # (AICPU InitParams 拒绝其余 mask，python 旁路 _build 旧序)；
+            # deter 档核上闭式 walk 保持旧序。
+            if constInfo.gSize == 1:
+                # MHA: g 维退化，go 恒 0，免 gS1o 链（省 1 mult + 1 div + 2 mod）。
+                runInfo.s2oIdx = n2DimTail // constInfo.s1Outer
+                runInfo.goIdx = 0
+                runInfo.s1oIdx = n2DimTail % constInfo.s1Outer
+            elif constInfo.s1Outer == 1 and constInfo.s2Outer == 1:
+                # 单块列（3706 类）: s2o/s1o 恒 0，go 即列内尾值，免整条解码链。
+                runInfo.s2oIdx = 0
+                runInfo.goIdx = n2DimTail
+                runInfo.s1oIdx = 0
+            else:
+                gS1o = constInfo.gSize * constInfo.s1Outer
+                s2DimTail = n2DimTail % gS1o
+                runInfo.s2oIdx = n2DimTail // gS1o
+                runInfo.goIdx = s2DimTail // constInfo.s1Outer
+                runInfo.s1oIdx = s2DimTail % constInfo.s1Outer
+        else:
+            gDimTail = index % constInfo.s1oS2o
+            runInfo.goIdx = n2DimTail // constInfo.s1oS2o
+            runInfo.s2oIdx = gDimTail // constInfo.s1Outer
+            runInfo.s1oIdx = gDimTail % constInfo.s1Outer
+        # 游走刚解析过的 cursor 已持有本批 sq/sk/qBase/kvBase（无 seqused 时），
+        # 复用省每 task ~4 次 GM 标量读；seqused 在场（cursor 只缓存 cu 口径）
+        # 或 cursor 未到本批时回退直读。
+        if (
+            constInfo.sequsedQOptional == 0
+            and constInfo.sequsedKvOptional == 0
+            and batch_cursor.ready == 1
+            and batch_cursor.batch == runInfo.boIdx
+        ):
+            sq = pl.max(batch_cursor.sq, 0)
+            sk = pl.max(batch_cursor.sk, 0)
+            tokenBaseQ = batch_cursor.qBase
+            tokenBaseKV = batch_cursor.kvBase
+        else:
+            sq = tnd_sequence_length(
+                cu_q_tensor, used_q_tensor, runInfo.boIdx, constInfo.sequsedQOptional
+            )
+            sk = tnd_sequence_length(
+                cu_kv_tensor,
+                used_kv_tensor,
+                runInfo.boIdx,
+                constInfo.sequsedKvOptional,
+            )
+            tokenBaseQ = pl.astype(pl.getval(cu_q_tensor, runInfo.boIdx), pl.DT_INT64)
+            tokenBaseKV = pl.astype(pl.getval(cu_kv_tensor, runInfo.boIdx), pl.DT_INT64)
         runInfo.batchS1Len = sq
         runInfo.batchS2Len = sk
         s1Real = pl.max(
@@ -407,12 +631,8 @@ def set_run_info(
         runInfo.halfS1RealSize = pl.max(
             pl.min(s1Real - subIdx * VECTOR_BASEM, VECTOR_BASEM), 0
         )
-        runInfo.tokenBaseQ = pl.astype(
-            pl.getval(cu_q_tensor, runInfo.boIdx), pl.DT_INT64
-        )
-        runInfo.tokenBaseKV = pl.astype(
-            pl.getval(cu_kv_tensor, runInfo.boIdx), pl.DT_INT64
-        )
+        runInfo.tokenBaseQ = tokenBaseQ
+        runInfo.tokenBaseKV = tokenBaseKV
         runInfo.queryOffset = runInfo.tokenBaseQ + runInfo.s1oIdx * CUBE_BASEM
         runInfo.keyOffset = runInfo.tokenBaseKV + runInfo.s2oIdx * CUBE_BASEN
         runInfo.queryOffsetLocal = runInfo.s1oIdx * CUBE_BASEM
@@ -434,17 +654,37 @@ def set_run_info(
         runInfo.dkvAcc = 0
         runInfo.flushDkv = 1
         runInfo.gIdx = index
-        runInfo.dqFirst = 1
-        runInfo.dqLast = 1
+        runInfo.dqFirst = 0
+        runInfo.dqLast = 0
         return
     bDimTail = index % constInfo.n2GS1oS2o
     n2DimTail = bDimTail % constInfo.gS1oS2o
-    gDimTail = index % constInfo.s1oS2o
     runInfo.boIdx = index // constInfo.n2GS1oS2o
     runInfo.n2oIdx = bDimTail // constInfo.gS1oS2o
-    runInfo.goIdx = n2DimTail // constInfo.s1oS2o
-    runInfo.s2oIdx = gDimTail // constInfo.s1Outer
-    runInfo.s1oIdx = gDimTail % constInfo.s1Outer
+    if layout == 1 and deter == 0 and mask_mode in (0, 3, 4):
+        # TND 等长档(含 BSND 视图)与变长档同一新序 walk，门控同变长分支
+        # (镜像 BuildTnd: mask 0/3/4 新序，BSND/旁路 mask1/2 保持旧序)。
+        if constInfo.gSize == 1:
+            # MHA: g 维退化，go 恒 0，免 gS1o 链（省 1 mult + 1 div + 2 mod）。
+            runInfo.s2oIdx = n2DimTail // constInfo.s1Outer
+            runInfo.goIdx = 0
+            runInfo.s1oIdx = n2DimTail % constInfo.s1Outer
+        elif constInfo.s1Outer == 1 and constInfo.s2Outer == 1:
+            # 单块列（3706 类）: s2o/s1o 恒 0，go 即列内尾值，免整条解码链。
+            runInfo.s2oIdx = 0
+            runInfo.goIdx = n2DimTail
+            runInfo.s1oIdx = 0
+        else:
+            gS1o = constInfo.gSize * constInfo.s1Outer
+            s2DimTail = n2DimTail % gS1o
+            runInfo.s2oIdx = n2DimTail // gS1o
+            runInfo.goIdx = s2DimTail // constInfo.s1Outer
+            runInfo.s1oIdx = s2DimTail % constInfo.s1Outer
+    else:
+        gDimTail = index % constInfo.s1oS2o
+        runInfo.goIdx = n2DimTail // constInfo.s1oS2o
+        runInfo.s2oIdx = gDimTail // constInfo.s1Outer
+        runInfo.s1oIdx = gDimTail % constInfo.s1Outer
     sq = padded_sequence_length(
         used_q_tensor, runInfo.boIdx, constInfo.sequsedQOptional, constInfo.s1Size
     )
@@ -483,8 +723,14 @@ def set_run_info(
     runInfo.flushDkv = 1
     runInfo.directDkv = constInfo.directDkv
     runInfo.gIdx = index
-    runInfo.dqFirst = 1
-    runInfo.dqLast = 1
+    # Sole-writer plain-store flags (TND): a dQ row is owned by one task
+    # iff the batch has a single s2 tile; a dK/dV row iff a single s1 tile.
+    runInfo.dqFirst = 0
+    if runInfo.s2oIdx == 0 and runInfo.batchS2Len <= CUBE_BASEN:
+        runInfo.dqFirst = 1
+    runInfo.dqLast = 0
+    if runInfo.s1oIdx == 0 and runInfo.batchS1Len <= CUBE_BASEM:
+        runInfo.dqLast = 1
 
 
 def set_stripe_info(constInfo, runInfo, stripe):
@@ -519,3 +765,9 @@ META_DQ_STARTS = 256
 META_DQ_ENDS = 336
 META_DKV_STARTS = 416
 META_DKV_ENDS = 496
+
+META_S1MAX_REAL = 576
+META_S2MAX_REAL = 577
+META_S2_ALIGNED = 578
+
+META_S1S2_NONEMPTY = 579

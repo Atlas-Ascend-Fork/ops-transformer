@@ -76,8 +76,25 @@ def flash_attn_grad_arch92(
     cu_kv_tensor = pl.make_tensor(cu_seqlens_kv, [tiling.b + 1], [1], dtype=pl.DT_INT32)
     used_q_tensor = pl.make_tensor(seqused_q, [tiling.b], [1], dtype=pl.DT_INT32)
     used_kv_tensor = pl.make_tensor(seqused_kv, [tiling.b], [1], dtype=pl.DT_INT32)
+    meta = pl.make_tensor(metadata, [META_VIEW_LEN], [1], dtype=pl.DT_INT32)
+    one64 = pl.const(1, pl.DT_INT64)
+    fagOff = pl.getval(meta, META_HEAD_FAG_START_INDEX) * one64
+    s1maxMeta = pl.getval(meta, fagOff + META_S1MAX_REAL)
+    s2maxMeta = pl.getval(meta, fagOff + META_S2MAX_REAL)
+    s2alignedMeta = pl.getval(meta, fagOff + META_S2_ALIGNED)
+    allNonEmptyMeta = pl.getval(meta, fagOff + META_S1S2_NONEMPTY)
     constInfo = set_const_info(
-        tiling, coreNum, cu_q_tensor, cu_kv_tensor, used_q_tensor, used_kv_tensor, deter
+        tiling,
+        coreNum,
+        cu_q_tensor,
+        cu_kv_tensor,
+        used_q_tensor,
+        used_kv_tensor,
+        deter,
+        s1maxMeta,
+        s2maxMeta,
+        s2alignedMeta,
+        allNonEmptyMeta,
     )
     dQ = constInfo.dSize
     viewD2Q = constInfo.viewD2Q
@@ -273,9 +290,6 @@ def flash_attn_grad_arch92(
         tensor_mask = tensor_lse
     cBlockIdx = pl.get_block_idx()
     coreNum = constInfo.coreNum
-    meta = pl.make_tensor(metadata, [META_VIEW_LEN], [1], dtype=pl.DT_INT32)
-    one64 = pl.const(1, pl.DT_INT64)
-    fagOff = pl.getval(meta, META_HEAD_FAG_START_INDEX) * one64
     blockStart = (
         pl.getval(meta, fagOff + META_FAG_BLOCK_STARTS_OFFSET + cBlockIdx) * one64
     )
@@ -371,6 +385,15 @@ def flash_attn_grad_arch92(
         do_st = make_do_stripe_l1()
         left = make_l0a()
         right = make_l0b()
+        # 64 档窄 L0 别名（同址同 mutex）：MM12 的 A/B 侧与 MM345 的 B 侧。
+        # 其余档位不引用，声明会被剪掉。
+        left_narrow = make_l0a_narrow()
+        right_tall = make_l0b_tall()
+        right_short = make_l0b_short()
+        acc_n64 = make_l0c_acc_n64()
+        dk_n64 = make_l0c_dk_n64()
+        # (192,192)/(256,256) 仅 dV 驻留档的尾块视图；其余档位不引用，声明会被剪掉。
+        dv_tail = make_l0c_dv_tail()
         acc = make_l0c_acc()
         acc_qk = make_l0c_qk()
         acc_dxv = make_l0c_dxv()
@@ -417,6 +440,12 @@ def flash_attn_grad_arch92(
             do_st=do_st,
             left=left,
             right=right,
+            left_narrow=left_narrow,
+            right_tall=right_tall,
+            right_short=right_short,
+            acc_n64=acc_n64,
+            dk_n64=dk_n64,
+            dv_tail=dv_tail,
             acc=acc,
             acc_qk=acc_qk,
             acc_dxv=acc_dxv,

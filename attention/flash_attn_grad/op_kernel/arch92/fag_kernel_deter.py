@@ -271,7 +271,7 @@ def run_cube_deter(constInfo, sched, gm, buf, runInfos):
                     )
                 mm1 = buf.mm1_res.next()
                 mm2 = buf.mm2_res.next()
-                iterate_mm12(constInfo, cur, gm, buf, stripe, mm1, mm2)
+                iterate_mm12(constInfo, cur, gm, buf, stripe, mm1, mm2, taskId % 2, 0)
                 pl.system.set_cross_core(
                     pipe=pl.PipeType.FIX, event_id=QKDXV_RES_READY[slot]
                 )
@@ -300,7 +300,9 @@ def run_cube_deter(constInfo, sched, gm, buf, runInfos):
                     sync_mode=pl.CrossCoreSyncMode.INTER_BLOCK,
                 )
                 iterate_mm_dsk(constInfo, prev, gm, buf, hasCurrent)
-                iterate_mm_dsq(constInfo, prev, gm, buf, hasCurrent)
+                iterate_mm_dsq(
+                    constInfo, prev, gm, buf, hasCurrent, (taskId + 1) % 2, 0
+                )
                 pl.system.set_cross_core(
                     pipe=pl.PipeType.FIX,
                     event_id=SYNC_DQ_DETER_FIX_FLAG,
@@ -313,7 +315,9 @@ def run_cube_deter(constInfo, sched, gm, buf, runInfos):
                     event_id=SYNC_DV_DETER_FIX_FLAG,
                     sync_mode=pl.CrossCoreSyncMode.INTER_BLOCK,
                 )
-                iterate_mm_pdy(constInfo, prev, gm, buf, hasCurrent)
+                iterate_mm_pdy(
+                    constInfo, prev, gm, buf, hasCurrent, (taskId + 1) % 2, 0
+                )
                 pl.system.set_cross_core(
                     pipe=pl.PipeType.FIX,
                     event_id=SYNC_DV_DETER_FIX_FLAG,

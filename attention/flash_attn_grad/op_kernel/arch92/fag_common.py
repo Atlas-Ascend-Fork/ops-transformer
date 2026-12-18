@@ -40,8 +40,11 @@ D_CHUNK_W0 = {64: 128, 128: 128, 192: 128, 256: 128, 768: 128}
 D_CHUNK_OFF1 = {64: 0, 128: 0, 192: 128, 256: 128, 768: 128}
 D_CHUNK_W1 = {64: 0, 128: 0, 192: 64, 256: 128, 768: 128}
 D_CHUNK_MAXW = {64: 128, 128: 128, 192: 128, 256: 128, 768: 128}
+# 64 档物理宽对齐 native A6(dAlign=64)：Q/dO/K/V 的 L1 行宽取 64，GM->L1
+# 按物理行宽传输，128 宽对 D=32/64 是 2x/4x 字节浪费。L0 微块用同址窄别名
+# (fag_buffers.make_l0a_narrow 等)承接 64 宽维的 move。
 # 768 档物理宽仍是 256：L1 只驻留一个窗，其余按窗重装。
-D_PHYS_W = {64: 128, 128: 128, 192: 192, 256: 256, 768: 256}
+D_PHYS_W = {64: 64, 128: 128, 192: 192, 256: 256, 768: 256}
 
 # 768 档的窗几何：D_WIN 是 L1 一次能驻留的列数，D_STEP 是窗内 L0 微块列宽。
 # 二者与老 arch92 的 l1LoopSize(256) / l0BaseN(128) 一一对应。
@@ -51,6 +54,10 @@ D_WIN = 256
 D_STEP = 128
 # 整头常驻 L1 的 D 上限；超过就走 D_WIN 按窗重装。
 D_FULL_LOAD_MAX = 256
+
+# (192,192)/(256,256) 仅 dV 驻留档（2x64K 共享环 + dV 专属段）总开关。
+# 置 0 回退默认 4 槽共享环（HEAD 布局），仅作问题定位用；正式构建保持 1。
+L0C_DVRES_EQ_ENABLE = 1
 
 CV_CORE_RATIO = 1
 VECTOR_BASEM = 64  # one AIV processes up to four stripes per task
@@ -102,7 +109,17 @@ SYNC_DV_DETER_FIX_FLAG = 7
 #  SetConstInfo
 # ==================================================================
 def set_const_info(
-    tiling, coreNum, cu_q_tensor, cu_kv_tensor, used_q_tensor, used_kv_tensor, deter
+    tiling,
+    coreNum,
+    cu_q_tensor,
+    cu_kv_tensor,
+    used_q_tensor,
+    used_kv_tensor,
+    deter,
+    s1maxMeta,
+    s2maxMeta,
+    s2alignedMeta,
+    allNonEmptyMeta,
 ):
     s1Size = tiling.s1
     s2Size = tiling.s2
@@ -116,10 +133,9 @@ def set_const_info(
     s2ViewSize = tiling.s2
     tndVariable = 0
     s2Aligned = 1
-    # 1 iff every batch has both a non-empty Q and KV prefix. TND single-writer
-    # dQ/dK/dV fast paths skip the fp32 workspace zero fill, so they must know
-    # that no batch is pruned away (an empty batch would otherwise leave
-    # garbage in the workspace instead of zeros).
+    # 1 iff every batch has both a non-empty Q and KV prefix (variable TND reads
+    # the real flag from metadata below). TND single-writer dK/dV/dQ fast paths
+    # skip the fp32 workspace zero fill, so they must know no batch is pruned.
     allNonEmpty = pl.astype(1, pl.DT_INT64)
     if layout == 1:
         t1Size = pl.astype(pl.getval(cu_q_tensor, tiling.b), pl.DT_INT64)
@@ -137,25 +153,14 @@ def set_const_info(
             viewD0KV = 1
             s1ViewSize = t1Size
             s2ViewSize = t2Size
-            # Host may only know T1/T2 when max_seqlen is omitted; the dense
-            # task grid must use the max per-batch length, same as AICPU.
-            s1Max = 0
-            s2Max = 0
-            s2Aligned = 1
-            for b in pl.range(0, tiling.b):
-                sq = pl.astype(pl.getval(cu_q_tensor, b + 1), pl.DT_INT64) - pl.astype(
-                    pl.getval(cu_q_tensor, b), pl.DT_INT64
-                )
-                sk = pl.astype(pl.getval(cu_kv_tensor, b + 1), pl.DT_INT64) - pl.astype(
-                    pl.getval(cu_kv_tensor, b), pl.DT_INT64
-                )
-                s1Max = pl.max(s1Max, sq)
-                s2Max = pl.max(s2Max, sk)
-                allNonEmpty = allNonEmpty * pl.min(pl.max(pl.min(sq, sk), 0), 1)
-                usedSk = sk
-                if tiling.sequsedKvOptional == 1:
-                    usedSk = pl.astype(pl.getval(used_kv_tensor, b), pl.DT_INT64)
-                s2Aligned = s2Aligned * (1 - pl.min(pl.max(usedSk % 8, 0), 1))
+            # The AICPU split builder already walked the cu offsets; the true
+            # per-batch maxes, the s2 8-alignment flag and the "no empty batch"
+            # flag ride in the metadata instead of a dependent on-device B-scan
+            # (~14us per batch step).
+            s1Max = s1maxMeta
+            s2Max = s2maxMeta
+            s2Aligned = s2alignedMeta
+            allNonEmpty = allNonEmptyMeta
         s1Size = s1Max
         s2Size = s2Max
     s1Outer = (s1Size + CUBE_BASEM - 1) // CUBE_BASEM
@@ -275,7 +280,7 @@ def set_const_info(
 
 def make_run_infos():
     return pl.struct_array(
-        2,  # == PRELOAD_TIMES，parser 要求字面量整数
+        3,  # 统一 3 槽:cube 侧 3 槽前瞻(pre/cur/next),vector/deter 侧只用槽 0/1;parser 要求字面量整数
         "FagRunInfo",
         boIdx=0,
         n2oIdx=0,
@@ -303,6 +308,9 @@ def make_run_infos():
         loadKV=0,
         dkvAcc=0,
         flushDkv=0,
+        # D=256 档 MM3: 单 K 槽刚被本 task 的 MM12(stripe 0) 装过,
+        # 若与上一 task 的 KV 块相同(kReuse==1)则 MM3 免重装。
+        kReuse=0,
         directDkv=0,
         readyRound=0,
         gIdx=0,

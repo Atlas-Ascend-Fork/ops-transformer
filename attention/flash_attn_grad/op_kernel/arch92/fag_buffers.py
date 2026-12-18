@@ -188,6 +188,7 @@ def make_l0b():
 
 
 def make_l0c_acc():
+    addrs, depth = _l0c_ring()
     return pl.make_tile_group(
         type=pl.TileType(
             shape=[128, mem.ACC_COLS[d_align]],
@@ -195,9 +196,11 @@ def make_l0c_acc():
             target_memory=pl.MemorySpace.Acc,
             compact=1,
         ),
-        addrs=mem.L0C_ACC_ADDRS[d_align],
-        mutex_ids=None,  # unitFlag/phase owns L0C
-        depth=len(mem.L0C_ACC_ADDRS[d_align]),
+        addrs=addrs,
+        mutex_ids=mem.L0C_ACC_D192DV128_MUTEX
+        if (d_align == 192 and dv_align == 128)
+        else None,  # unitFlag/phase owns L0C
+        depth=depth,
     )
 
 
@@ -437,13 +440,34 @@ def make_l0c_dk():
             target_memory=pl.MemorySpace.Acc,
             compact=1,
         ),
-        addrs=mem.L0C_DK_ADDRS[d_align],
-        mutex_ids=None,  # unitFlag/phase owns L0C
-        depth=len(mem.L0C_DK_ADDRS[d_align]),
+        addrs=mem.L0C_DK_D192DV128_ADDRS
+        if (d_align == 192 and dv_align == 128)
+        else mem.L0C_DK_ADDRS[d_align],
+        mutex_ids=mem.L0C_DK_D192DV128_MUTEX
+        if (d_align == 192 and dv_align == 128)
+        else None,  # unitFlag/phase owns L0C
+        depth=1
+        if (d_align == 192 and dv_align == 128)
+        else len(mem.L0C_DK_ADDRS[d_align]),
     )
 
 
 def make_l0c_dv():
+    # 单出口（内联函数的早退 return 会让调用点结果退化为 NoneType）；
+    # addrs/depth 走 if/elif/else 局部（普通 list/int 局部合法），mutex 三档
+    # 只能以 kwarg 嵌套三元式表达——None 仅可作直传字面量，不能当局部。
+    if d_align == 192 and dv_align == 128:
+        addrs = mem.L0C_DV_D192DV128_ADDRS
+        depth = 1
+    elif (
+        L0C_DVRES_EQ_ENABLE and d_align == dv_align and d_align > 128 and d_align <= 256
+    ):
+        # 仅 dV 驻留档：专属段跨任务续积，显式 mutex 串行 FIX。
+        addrs = [mem.L0C_DV_DVRES_ADDRS[d_align]]
+        depth = 1
+    else:
+        addrs = mem.L0C_DV_ADDRS[d_align]
+        depth = len(mem.L0C_DV_ADDRS[d_align])
     return pl.make_tile_group(
         type=pl.TileType(
             shape=[128, mem.ACC_COLS[d_align]],
@@ -451,13 +475,25 @@ def make_l0c_dv():
             target_memory=pl.MemorySpace.Acc,
             compact=1,
         ),
-        addrs=mem.L0C_DV_ADDRS[d_align],
-        mutex_ids=None,  # unitFlag/phase owns L0C
-        depth=len(mem.L0C_DV_ADDRS[d_align]),
+        addrs=addrs,
+        mutex_ids=mem.L0C_DV_D192DV128_MUTEX
+        if (d_align == 192 and dv_align == 128)
+        else (
+            mem.L0C_DV_DVRES_MUTEX[d_align]
+            if (
+                L0C_DVRES_EQ_ENABLE
+                and d_align == dv_align
+                and d_align > 128
+                and d_align <= 256
+            )
+            else None
+        ),  # unitFlag/phase owns L0C (default tiers)
+        depth=depth,
     )
 
 
 def make_l0c_qk():
+    addrs, depth = _l0c_ring()
     return pl.make_tile_group(
         type=pl.TileType(
             shape=[64, 128],
@@ -465,13 +501,16 @@ def make_l0c_qk():
             target_memory=pl.MemorySpace.Acc,
             compact=1,
         ),
-        addrs=mem.L0C_ACC_ADDRS[d_align],
-        mutex_ids=None,  # unitFlag/phase owns L0C
-        depth=len(mem.L0C_ACC_ADDRS[d_align]),
+        addrs=addrs,
+        mutex_ids=mem.L0C_ACC_D192DV128_MUTEX
+        if (d_align == 192 and dv_align == 128)
+        else None,  # unitFlag/phase owns L0C
+        depth=depth,
     )
 
 
 def make_l0c_dxv():
+    addrs, depth = _l0c_ring(True)
     return pl.make_tile_group(
         type=pl.TileType(
             shape=[64, 128],
@@ -479,9 +518,11 @@ def make_l0c_dxv():
             target_memory=pl.MemorySpace.Acc,
             compact=1,
         ),
-        addrs=mem.L0C_DXV_ADDRS[d_align],
-        mutex_ids=None,  # unitFlag/phase owns L0C
-        depth=len(mem.L0C_DXV_ADDRS[d_align]),
+        addrs=addrs,
+        mutex_ids=mem.L0C_ACC_D192DV128_MUTEX
+        if (d_align == 192 and dv_align == 128)
+        else None,  # unitFlag/phase owns L0C
+        depth=depth,
     )
 
 
@@ -641,4 +682,119 @@ def make_do_stripe_l1():
         ),
         addrs=mem.L1_DO_ADDRS[d_align],
         mutex_ids=mem.L1_DO_MUTEX[d_align],
+    )
+
+
+def make_l0a_narrow():
+    return pl.make_tile_group(
+        type=pl.TileType(
+            shape=[128, 64],
+            dtype=input_dtype,
+            target_memory=pl.MemorySpace.Left,
+            compact=1,
+        ),
+        addrs=mem.L0AB_ADDRS[d_align],
+        mutex_ids=mem.MTX_L0A[d_align],
+    )
+
+
+def make_l0b_tall():
+    return pl.make_tile_group(
+        type=pl.TileType(
+            shape=[64, 128],
+            dtype=input_dtype,
+            target_memory=pl.MemorySpace.Right,
+            compact=1,
+        ),
+        addrs=mem.L0AB_ADDRS[d_align],
+        mutex_ids=mem.MTX_L0B[d_align],
+    )
+
+
+def make_l0b_short():
+    return pl.make_tile_group(
+        type=pl.TileType(
+            shape=[128, 64],
+            dtype=input_dtype,
+            target_memory=pl.MemorySpace.Right,
+            compact=1,
+        ),
+        addrs=mem.L0AB_ADDRS[d_align],
+        mutex_ids=mem.MTX_L0B[d_align],
+    )
+
+
+def _l0c_ring(dxv=False):
+    """按档选 L0C 共享环的槽位表 (addrs, depth)。
+
+    D192/Dv128 双驻留档：单槽 96K acc 段（depth 1）。
+    (192,192)/(256,256) 仅 dV 驻留档：2×64K 环（dK/dQ/MM12 瞬态共用）。
+    其余档：默认 4 槽环（均 unitFlag/phase 管 L0C 时序，不挂 mutex）。
+    mutex 不进返回元组（trace 元组禁 None/空表）：调用方按档以 kwarg 三元式
+    直传（None 作直传 kwarg 合法，Part A make_l0c_dk 同款）。
+    ``dxv`` 取 +32K 的 MM1 输出别名段（与 acc 槽同址同 mutex 族）。
+    """
+    if d_align == 192 and dv_align == 128:
+        addrs = (
+            [mem.L0C_ACC_D192DV128_ADDRS[0] + 32768]
+            if dxv
+            else list(mem.L0C_ACC_D192DV128_ADDRS)
+        )
+    elif (
+        L0C_DVRES_EQ_ENABLE and d_align == dv_align and d_align > 128 and d_align <= 256
+    ):
+        addrs = (
+            mem.L0C_DXV_DVRES_ADDRS[d_align]
+            if dxv
+            else mem.L0C_ACC_DVRES_ADDRS[d_align]
+        )
+    else:
+        addrs = mem.L0C_DXV_ADDRS[d_align] if dxv else mem.L0C_ACC_ADDRS[d_align]
+    return addrs, len(addrs)
+
+
+def make_l0c_acc_n64():
+    """D192/Dv128：acc 段的 N64 视图（+64K），与 chunk0 共享 mutex。"""
+    return pl.make_tile_group(
+        type=pl.TileType(
+            shape=[128, 64],
+            dtype=pl.DT_FP32,
+            target_memory=pl.MemorySpace.Acc,
+            compact=1,
+        ),
+        addrs=[mem.L0C_ACC_D192DV128_N64_ADDR],
+        mutex_ids=mem.L0C_ACC_D192DV128_MUTEX,
+    )
+
+
+def make_l0c_dk_n64():
+    """D192/Dv128：常驻 dK 的 N64 视图（+64K），与 chunk0 共享 mutex。"""
+    return pl.make_tile_group(
+        type=pl.TileType(
+            shape=[128, 64],
+            dtype=pl.DT_FP32,
+            target_memory=pl.MemorySpace.Acc,
+            compact=1,
+        ),
+        addrs=[mem.L0C_DK_D192DV128_N64_ADDR],
+        mutex_ids=mem.L0C_DK_D192DV128_MUTEX,
+    )
+
+
+def make_l0c_dv_tail():
+    """(192,192)/(256,256) 仅 dV 驻留档：dV 专属段的 Ntail 紧凑视图（+64K）。
+
+    尾块物理宽度按档取 64/128（D192/D256），运行期 validshape 再按 dvSize
+    钳制（arch35 _resident_n_pair 口径）；与 chunk0 共享同一 mutex。
+    """
+    return pl.make_tile_group(
+        type=pl.TileType(
+            shape=[128, 128 if d_align == 256 else 64],
+            dtype=pl.DT_FP32,
+            target_memory=pl.MemorySpace.Acc,
+            compact=1,
+        ),
+        addrs=[mem.L0C_DV_DVRES_TAIL_ADDR[d_align]],
+        mutex_ids=mem.L0C_DV_DVRES_MUTEX[d_align],
+        depth=1,
     )

@@ -204,12 +204,16 @@ bool FlashAttnMetadataCpuKernel::GenFagMetadataArch92(uint32_t sectionNum)
             false, "arch92 TND cu_seqlens size mismatch");
         int64_t maxS1 = 0;
         int64_t maxS2 = 0;
+        int64_t allNonEmpty = 1;
         for (int64_t i = 0; i < batchSize_; ++i) {
             const int64_t sq = static_cast<int64_t>(cuQ[i + 1]) - static_cast<int64_t>(cuQ[i]);
             const int64_t sk = static_cast<int64_t>(cuK[i + 1]) - static_cast<int64_t>(cuK[i]);
             KERNEL_CHECK_FALSE(sq >= 0 && sk >= 0, false, "arch92 TND cu_seqlens must be nondecreasing");
             maxS1 = std::max(maxS1, sq);
             maxS2 = std::max(maxS2, sk);
+            if (sq <= 0 || sk <= 0) {
+                allNonEmpty = 0;
+            }
         }
         KERNEL_CHECK_FALSE(maxS1 > 0 && maxS2 > 0, false, "arch92 TND requires non-empty sequences");
         // arch92 TND uses the dense B*N1*maxS1Outer*maxS2Outer task grid, like
@@ -218,7 +222,7 @@ bool FlashAttnMetadataCpuKernel::GenFagMetadataArch92(uint32_t sectionNum)
             static_cast<int64_t>(METADATA_STRIDE) +
             static_cast<int64_t>(sectionNum) * (static_cast<int64_t>(aicCoreNum_) + aivCoreNum_) * METADATA_STRIDE;
         KERNEL_CHECK_FALSE(metadata_ != nullptr && metadata_->GetData() != nullptr && offset <= fag_arch92::MAX_I32 &&
-                               metadata_->NumElements() >= offset + fag_arch92::ELEMENTS,
+                               metadata_->NumElements() >= offset + fag_arch92::ELEMENTS2,
                            false, "arch92 FAG output needs an additional 576 int32 elements after FA/FD");
         auto* base = static_cast<FA_METADATA_T*>(metadata_->GetData());
         const fag_arch92::Params params{batchSize_,  numHeadsQ_, numHeadsKv_, maxS1,    maxS2,
@@ -226,16 +230,45 @@ bool FlashAttnMetadataCpuKernel::GenFagMetadataArch92(uint32_t sectionNum)
         fag_arch92::Split split{};
         // Balance valid blocks across cores for variable TND; the deterministic
         // kernel ignores these intervals (closed-form on-device schedule).
-        const bool hasSeqused = hasData(sequsedQ_) || hasData(sequsedKv_);
-        KERNEL_CHECK_FALSE(fag_arch92::BuildTnd(params, cuQ, cuK, hasSeqused, split), false,
+        // A present seqused tensor (host-validated, per tensor) refines the
+        // per-batch length the split cost model sees, like the kernel.
+        std::vector<int64_t> sequsedQ;
+        std::vector<int64_t> sequsedKv;
+        if (hasData(sequsedQ_)) {
+            sequsedQ = GetTensorDataAsInt64(sequsedQ_);
+        }
+        if (hasData(sequsedKv_)) {
+            sequsedKv = GetTensorDataAsInt64(sequsedKv_);
+        }
+        KERNEL_CHECK_FALSE((sequsedQ.empty() || sequsedQ.size() == static_cast<size_t>(batchSize_)) &&
+                               (sequsedKv.empty() || sequsedKv.size() == static_cast<size_t>(batchSize_)),
+                           false, "arch92 TND seqused size mismatch");
+        KERNEL_CHECK_FALSE(fag_arch92::BuildTnd(params, cuQ, cuK, sequsedQ, sequsedKv, split), false,
                            "Invalid arch92 TND split parameters");
-        fag_arch92::Write(params, split, FAG_INPUT_FORMAT_TND, base + offset);
+        // TND workspaces are compact [totalTokens, N, D]; the pre-zero row
+        // intervals must span the compact rows only, not B*N*Smax.
+        fag_arch92::Write(params, split, FAG_INPUT_FORMAT_TND, base + offset,
+                          static_cast<fag_arch92::Index>(cuQ.back()), static_cast<fag_arch92::Index>(cuK.back()));
         auto* dst = base + offset;
         for (fag_arch92::Index c = split.used; c < fag_arch92::MAX_CORES; ++c) {
             dst[fag_arch92::STARTS + c] = 0;
             dst[fag_arch92::ENDS + c] = 0;
             dst[fag_arch92::TND_STARTS + c] = 0;
         }
+        // Prologue-free geometry for the kernel: true cu maxes, the s2
+        // 8-alignment flag (seqused refines the per-batch length) and the
+        // "no empty batch" flag (TND single-writer zero-fill skip needs it).
+        dst[fag_arch92::S1MAX_REAL] = static_cast<fag_arch92::Index>(maxS1);
+        dst[fag_arch92::S2MAX_REAL] = static_cast<fag_arch92::Index>(maxS2);
+        int64_t s2aligned = 1;
+        for (int64_t i = 0; i < batchSize_; ++i) {
+            const int64_t usedSk = !sequsedKv.empty() ? sequsedKv[i] : cuK[i + 1] - cuK[i];
+            if (usedSk % 8 != 0) {
+                s2aligned = 0;
+            }
+        }
+        dst[fag_arch92::S2_ALIGNED] = static_cast<fag_arch92::Index>(s2aligned);
+        dst[fag_arch92::S1S2_NONEMPTY] = static_cast<fag_arch92::Index>(allNonEmpty);
         base[HEAD_FAG_START_OFFSET_INDEX] = static_cast<FA_METADATA_T>(offset);
         return true;
     }
@@ -246,7 +279,7 @@ bool FlashAttnMetadataCpuKernel::GenFagMetadataArch92(uint32_t sectionNum)
         static_cast<int64_t>(METADATA_STRIDE) +
         static_cast<int64_t>(sectionNum) * (static_cast<int64_t>(aicCoreNum_) + aivCoreNum_) * METADATA_STRIDE;
     KERNEL_CHECK_FALSE(metadata_ != nullptr && metadata_->GetData() != nullptr && offset <= fag_arch92::MAX_I32 &&
-                           metadata_->NumElements() >= offset + fag_arch92::ELEMENTS,
+                           metadata_->NumElements() >= offset + fag_arch92::ELEMENTS2,
                        false, "arch92 FAG output needs an additional 576 int32 elements after FA/FD");
     const fag_arch92::Params params{batchSize_,  numHeadsQ_, numHeadsKv_, s1,       s2,
                                     aicCoreNum_, maskMode_,  winLeft_,    winRight_};
@@ -255,6 +288,11 @@ bool FlashAttnMetadataCpuKernel::GenFagMetadataArch92(uint32_t sectionNum)
     auto* base = static_cast<FA_METADATA_T*>(metadata_->GetData());
     fag_arch92::Write(params, split, layoutQ_ == "BNSD" ? FAG_INPUT_FORMAT_BN2GS2D : FAG_INPUT_FORMAT_BS2N2GD,
                       base + offset);
+    // Non-TND kernels keep the dense geometry; record it for uniformity.
+    base[offset + fag_arch92::S1MAX_REAL] = static_cast<FA_METADATA_T>(s1);
+    base[offset + fag_arch92::S2MAX_REAL] = static_cast<FA_METADATA_T>(s2);
+    base[offset + fag_arch92::S2_ALIGNED] = static_cast<FA_METADATA_T>(s2 % 8 == 0 ? 1 : 0);
+    base[offset + fag_arch92::S1S2_NONEMPTY] = static_cast<FA_METADATA_T>(1);
     base[HEAD_FAG_START_OFFSET_INDEX] = static_cast<FA_METADATA_T>(offset);
     return true;
 }
@@ -485,7 +523,7 @@ bool FlashAttnMetadataCpuKernel::GenFagDeterMetadataArch92()
     }
 
     const uint64_t oldEnd =
-        static_cast<uint64_t>(metadata[HEAD_FAG_START_OFFSET_INDEX]) + static_cast<uint64_t>(fag_arch92::ELEMENTS);
+        static_cast<uint64_t>(metadata[HEAD_FAG_START_OFFSET_INDEX]) + static_cast<uint64_t>(fag_arch92::ELEMENTS2);
     const uint64_t off = (oldEnd + 15) / 16 * 16;
     namespace fd = optiling::fag_deter;
     if (off > UINT32_MAX || off > capacity || fd::METADATA_I32_WORDS > capacity - off) {
