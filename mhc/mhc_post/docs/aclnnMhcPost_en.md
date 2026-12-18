@@ -45,7 +45,7 @@
 
 The operator execution APIs are [two-phase APIs](../../../docs/en/context/two_phase_api.md). You must first call the "aclnnMhcPostGetWorkspaceSize" API to obtain the workspace size required for computation and the executor containing the operator computation process, and then call the "aclnnMhcPost" API to execute the computation.
 
-```c++
+```Cpp
 aclnnStatus aclnnMhcPostGetWorkspaceSize(
     const aclTensor  *x,
     const aclTensor  *hRes,
@@ -56,7 +56,7 @@ aclnnStatus aclnnMhcPostGetWorkspaceSize(
     aclOpExecutor    **executor)
 ```
 
-```c++
+```Cpp
 aclnnStatus aclnnMhcPost(
     void           *workspace,
     uint64_t        workspaceSize,
@@ -94,7 +94,7 @@ aclnnStatus aclnnMhcPost(
       <td>x</td>
       <td>Input</td>
       <td>Tensor to be computed, representing the mHC layer input data in the network.</td>
-      <td>-</td>
+      <td>Supports empty tensors.</td>
       <td>FLOAT16, BFLOAT16</td>
       <td>ND</td>
       <td>[B,S,N,D], [T,N,D]</td>
@@ -104,7 +104,7 @@ aclnnStatus aclnnMhcPost(
       <td>hRes</td>
       <td>Input (optional)</td>
       <td>hRes transformation matrix of mHC, which is a doubly stochastic matrix after the Sinkhorn transformation. Passing nullptr degrades it to a direct residual connection (supported only on Ascend 950PR&950DT products).</td>
-      <td>-</td>
+      <td>Passing nullptr omits hRes. Empty tensors are supported.</td>
       <td>FLOAT32</td>
       <td>ND</td>
       <td>[B,S,N,N], [T,N,N]</td>
@@ -114,7 +114,7 @@ aclnnStatus aclnnMhcPost(
       <td>hOut</td>
       <td>Input</td>
       <td>Output of the Attention/MLP layer.</td>
-      <td>Same data type as x.</td>
+      <td>Same data type as x. Empty tensors are supported.</td>
       <td>FLOAT16, BFLOAT16</td>
       <td>ND</td>
       <td>[B,S,D], [T,D]</td>
@@ -124,7 +124,7 @@ aclnnStatus aclnnMhcPost(
       <td>hPost</td>
       <td>Input</td>
       <td>hPost transformation matrix of mHC.</td>
-      <td>-</td>
+      <td>Supports empty tensors.</td>
       <td>FLOAT32</td>
       <td>ND</td>
       <td>[B,S,N], [T,N]</td>
@@ -134,7 +134,7 @@ aclnnStatus aclnnMhcPost(
       <td>out</td>
       <td>Output</td>
       <td>Output data of the mHC layer in the network, serving as the layer input of the next layer.</td>
-      <td>The data type is the same as that of x.</td>
+      <td>The data type is the same as that of x. Empty tensors are supported.</td>
       <td>FLOAT16, BFLOAT16</td>
       <td>ND</td>
       <td>[B,S,N,D], [T,N,D]</td>
@@ -174,26 +174,28 @@ aclnnStatus aclnnMhcPost(
     <col style="width: 550px">
     </colgroup>
       <thead>
+        <tr>
           <th>Return Value</th>
           <th>Error Code</th>
           <th>Description</th>
+        </tr>
       </thead>
       <tbody>
           <tr>
               <td>ACLNN_ERR_PARAM_NULLPTR</td>
               <td>161001</td>
-              <td>x, hOut, hPost, or out is a null pointer.</td>
+              <td>x, hOut, hPost, out, workspaceSize, executor, or hRes when required is a null pointer.</td>
           </tr>
           <tr>
               <td rowspan="3">ACLNN_ERR_PARAM_INVALID</td>
               <td rowspan="3">161002</td>
-              <td>The data type of x, hRes (when non-empty), hOut, hPost, or out is not within the supported range.</td>
+              <td>The data type of x, hRes (when non-null), hOut, hPost, or out is unsupported.</td>
           </tr>
             <tr>
-              <td>The shape dimensions of x, hRes (when non-empty), hOut, hPost, or out are not within the supported range.</td>
+              <td>The shape dimensions of x, hRes (when non-null), hOut, hPost, or out are not within the supported range.</td>
           </tr>
           <tr>
-              <td>The data type or shape of x, hRes (when non-empty), hOut, hPost, or out does not match.</td>
+              <td>The data type or shape of x, hRes (when non-null), hOut, hPost, or out does not match.</td>
           </tr>
       </tbody>
   </table>
@@ -263,7 +265,8 @@ aclnnStatus aclnnMhcPost(
 
 The following sample code is for reference only. For details about compilation and execution, see [Compile and Run Samples](../../../docs/en/context/compile_and_run_sample.md).
 
-```c++
+<!-- npu="950,A3,910b" id9 -->
+```Cpp
 #include <iostream>
 #include <vector>
 #include <cmath>
@@ -474,3 +477,4 @@ int main() {
     return 0;
 }
 ```
+<!-- end id9 -->

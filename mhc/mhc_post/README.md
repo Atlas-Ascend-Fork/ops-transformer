@@ -100,4 +100,5 @@
 | 调用方式      | 调用样例                 | 说明                                                         |
 |--------------|-------------------------|--------------------------------------------------------------|
 | aclnn调用 | [test_aclnn_mhc_post](examples/test_aclnn_mhc_post.cpp) | 通过[aclnnMhcPost](docs/aclnnMhcPost.md)接口方式调用MhcPost算子。 |
+| GEIR调用 | [test_geir_mhc_post](examples/test_geir_mhc_post.cpp) | 通过[算子IR](op_graph/mhc_post_proto.h)构图方式调用MhcPost算子。 |
 | PyTorch API | - | 通过[mhc_post](../../mhc/mhc_post/docs/torchapi_mhc_post.md)接口方式调用MhcPost算子。 |

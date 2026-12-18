@@ -43,7 +43,7 @@
 
 算子执行接口为[两段式接口](../../../docs/zh/context/two_phase_api.md)，必须先调用“aclnnMhcPostGetWorkspaceSize”接口获取计算所需workspace大小以及包含了算子计算流程的执行器，再调用“aclnnMhcPost”接口执行计算。
 
-```c++
+```Cpp
 aclnnStatus aclnnMhcPostGetWorkspaceSize(
     const aclTensor  *x,
     const aclTensor  *hRes,
@@ -54,7 +54,7 @@ aclnnStatus aclnnMhcPostGetWorkspaceSize(
     aclOpExecutor    **executor)
 ```
 
-```c++
+```Cpp
 aclnnStatus aclnnMhcPost(
     void           *workspace,
     uint64_t        workspaceSize,
@@ -92,7 +92,7 @@ aclnnStatus aclnnMhcPost(
       <td>x</td>
       <td>输入</td>
       <td>待计算的张量，表示网络中mHC层的输入数据。</td>
-      <td>-</td>
+      <td>支持空Tensor。</td>
       <td>FLOAT16、BFLOAT16</td>
       <td>ND</td>
       <td>[B,S,N,D]、[T,N,D]</td>
@@ -102,7 +102,7 @@ aclnnStatus aclnnMhcPost(
       <td>hRes</td>
       <td>输入（可选）</td>
       <td>mHC的hRes变换矩阵，是做完Sinkhorn变换后的双随机矩阵。传nullptr时退化为直接残差连接（仅Ascend 950支持）。</td>
-      <td>-</td>
+      <td>传入nullptr时表示缺省；支持空Tensor。</td>
       <td>FLOAT32</td>
       <td>ND</td>
       <td>[B,S,N,N]、[T,N,N]</td>
@@ -112,7 +112,7 @@ aclnnStatus aclnnMhcPost(
       <td>hOut</td>
       <td>输入</td>
       <td>Attention/MLP层的输出。</td>
-      <td>数据类型与x相同。</td>
+      <td>数据类型与x相同；支持空Tensor。</td>
       <td>FLOAT16、BFLOAT16</td>
       <td>ND</td>
       <td>[B,S,D]、[T,D]</td>
@@ -122,7 +122,7 @@ aclnnStatus aclnnMhcPost(
       <td>hPost</td>
       <td>输入</td>
       <td>mHC的hPost变换矩阵。</td>
-      <td>-</td>
+      <td>支持空Tensor。</td>
       <td>FLOAT32</td>
       <td>ND</td>
       <td>[B,S,N]、[T,N]</td>
@@ -132,7 +132,7 @@ aclnnStatus aclnnMhcPost(
       <td>out</td>
       <td>输出</td>
       <td>网络中mHC层的输出数据，作为下一层的输入。</td>
-      <td>数据类型与x相同。</td>
+      <td>数据类型与x相同；支持空Tensor。</td>
       <td>FLOAT16、BFLOAT16</td>
       <td>ND</td>
       <td>[B,S,N,D]、[T,N,D]</td>
@@ -182,18 +182,18 @@ aclnnStatus aclnnMhcPost(
           <tr>
               <td>ACLNN_ERR_PARAM_NULLPTR</td>
               <td>161001</td>
-              <td>x、hOut、hPost、out存在空指针。</td>
+              <td>x、hOut、hPost、out、workspaceSize、executor或必传场景下的hRes存在空指针。</td>
           </tr>
           <tr>
               <td rowspan="3">ACLNN_ERR_PARAM_INVALID</td>
               <td rowspan="3">161002</td>
-              <td>x、hRes（非空时）、hOut、hPost、out的数据类型不在支持的范围内。</td>
+              <td>x、hRes（非nullptr时）、hOut、hPost、out的数据类型不在支持的范围内。</td>
           </tr>
             <tr>
-              <td>x、hRes（非空时）、hOut、hPost、out的shape维度不在支持的范围内。</td>
+              <td>x、hRes（非nullptr时）、hOut、hPost、out的shape维度不在支持的范围内。</td>
           </tr>
           <tr>
-              <td>x、hRes（非空时）、hOut、hPost、out的数据类型或shape不匹配。</td>
+              <td>x、hRes（非nullptr时）、hOut、hPost、out的数据类型或shape不匹配。</td>
           </tr>
       </tbody>
   </table>
@@ -263,7 +263,8 @@ aclnnStatus aclnnMhcPost(
 
 示例代码如下，仅供参考，具体编译和执行过程请参考[编译与运行样例](../../../docs/zh/context/compile_and_run_sample.md)。
 
-```c++
+<!-- npu="950,A3,910b" id9 -->
+```Cpp
 #include <iostream>
 #include <vector>
 #include <cmath>
@@ -474,3 +475,4 @@ int main() {
     return 0;
 }
 ```
+<!-- end id9 -->

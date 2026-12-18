@@ -102,4 +102,5 @@ English | [简体中文](./README.md)
 | Calling Method      | Calling Sample                 | Description                                                         |
 |--------------|-------------------------|--------------------------------------------------------------|
 | aclnn invocation | [test_aclnn_mhc_post](examples/test_aclnn_mhc_post.cpp) | Calls the MhcPost operator through the [aclnnMhcPost](docs/aclnnMhcPost_en.md) API. |
+| GEIR invocation | [test_geir_mhc_post](examples/test_geir_mhc_post.cpp) | Calls the MhcPost operator by building a graph through the [operator IR](op_graph/mhc_post_proto.h). |
 | PyTorch API | - | Calls the MhcPost operator through the [mhc_post](docs/torchapi_mhc_post_en.md) API. |
