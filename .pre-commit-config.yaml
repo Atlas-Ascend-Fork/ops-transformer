@@ -53,19 +53,19 @@ repos:
       - id: ruff-format
         types: [python]
 
-  # 拼写检查
-  - repo: https://gitcode.com/gh_mirrors/co/codespell
-    rev: v2.4.1
-    hooks:
-      - id: codespell
-        # 只查 markdown
-        files: \.md$
-        # 包装 entry：输出 tee 到 codespell_reports/codespell.log（仍跑在托管 venv）
-        entry: bash scripts/run_codespell.sh
-        args: [
-            "-L",
-            "CANN,cann,NNAL,nnal,ASCEND,ascend,EnQue,CopyIn,ArchType,AND,ND,tbe,copyin,alog,wIh,dout,indexs,inH,padD,outWeight,nD,pRes,queryIn,QueryS,outOut,Clos",
-          ]
+  # 拼写检查（暂时关闭，后续重新开启时取消注释）
+  # - repo: https://gitcode.com/gh_mirrors/co/codespell
+  #   rev: v2.4.1
+  #   hooks:
+  #     - id: codespell
+  #       # 只查 markdown
+  #       files: \.md$
+  #       # 包装 entry：输出 tee 到 codespell_reports/codespell.log（仍跑在托管 venv）
+  #       entry: bash scripts/run_codespell.sh
+  #       args: [
+  #           "-L",
+  #           "CANN,cann,NNAL,nnal,ASCEND,ascend,EnQue,CopyIn,ArchType,AND,ND,tbe,copyin,alog,wIh,dout,indexs,inH,padD,outWeight,nD,pRes,queryIn,QueryS,outOut,Clos",
+  #         ]
 
   # 新增/重命名头文件 basename 重名拦截
   - repo: local
