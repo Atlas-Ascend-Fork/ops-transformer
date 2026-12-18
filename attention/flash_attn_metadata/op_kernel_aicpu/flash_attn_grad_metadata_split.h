@@ -35,9 +35,8 @@
 #include <numeric>
 #include <vector>
 
+namespace aicpu::fa_metadata {
 using namespace optiling;
-
-namespace aicpu {
 
 // ===== FAG metadata start =====
 
@@ -1427,6 +1426,6 @@ void FlashAttnMetadataCpuKernel::GenFagMetadata(uint32_t sectionNum)
 
 // ===== FAG metadata end =====
 
-} // namespace aicpu
+} // namespace aicpu::fa_metadata
 
 #endif // FLASH_ATTN_GRAD_METADATA_SPLIT_H

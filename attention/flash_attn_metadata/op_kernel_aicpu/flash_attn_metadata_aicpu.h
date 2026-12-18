@@ -428,7 +428,7 @@ PlanResult BuildMetadataPlans(const PlanInputs& inputs, const int32_t* cuQ, size
 
 } // namespace optiling::fag_deter
 
-namespace aicpu {
+namespace aicpu::fa_metadata {
 
 using optiling::FAG_CORE_LIST_NUM;
 using optiling::FAG_ARRAY_LENGTH;
@@ -461,9 +461,9 @@ private:
     void LoadActualKvSeq();
     static int64_t CostFunc(uint32_t basicM, uint32_t basicS2);
 
-    void SetMetadataHead(const load_balance::SectionStreamKResult& splitRes, optiling::detail::FaMetadata& faMetadata);
-    void SetMetadataFa(const load_balance::SectionStreamKResult& splitRes, optiling::detail::FaMetadata& faMetadata);
-    void SetMetadataFd(const load_balance::SectionStreamKResult& splitRes, optiling::detail::FaMetadata& faMetadata);
+    void SetMetadataHead(const load_balance::SectionStreamKResult& splitRes, detail::FaMetadata& faMetadata);
+    void SetMetadataFa(const load_balance::SectionStreamKResult& splitRes, detail::FaMetadata& faMetadata);
+    void SetMetadataFd(const load_balance::SectionStreamKResult& splitRes, detail::FaMetadata& faMetadata);
 
 private:
     CpuKernelContext* context_ = nullptr;
@@ -596,6 +596,10 @@ private:
         metaData = 0,
     };
 };
+} // namespace aicpu::fa_metadata
+
+namespace aicpu {
+using FlashAttnMetadataCpuKernel = fa_metadata::FlashAttnMetadataCpuKernel;
 } // namespace aicpu
 
 #endif

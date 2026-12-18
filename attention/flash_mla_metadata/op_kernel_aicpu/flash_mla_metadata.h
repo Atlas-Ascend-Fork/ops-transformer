@@ -16,11 +16,12 @@
 #ifndef FLASH_MLA_METADATA_H
 #define FLASH_MLA_METADATA_H
 
+#include <cassert>
+#include <cstddef>
 #include <cstdint>
 #include "../../flash_mla/op_kernel/flash_mla_shared.h"
-#include <cassert>
 
-namespace optiling {
+namespace aicpu::fmla_metadata {
 
 using FA_METADATA_T = uint32_t;
 
@@ -74,13 +75,13 @@ struct FaMetadata {
 
     void Clear()
     {
-        for (size_t i = 0; i < FlashMlaCommon::HEAD_METADATA_STRIDE; ++i) {
+        for (std::size_t i = 0; i < FlashMlaCommon::HEAD_METADATA_STRIDE; ++i) {
             headMetadata[i] = 0U;
         }
-        for (size_t i = 0; i < sectionNum * aicCoreNum * FlashMlaCommon::FA_METADATA_STRIDE; ++i) {
+        for (std::size_t i = 0; i < sectionNum * aicCoreNum * FlashMlaCommon::FA_METADATA_STRIDE; ++i) {
             faMetadata[i] = 0U;
         }
-        for (size_t i = 0; i < sectionNum * aivCoreNum * FlashMlaCommon::FD_METADATA_STRIDE; ++i) {
+        for (std::size_t i = 0; i < sectionNum * aivCoreNum * FlashMlaCommon::FD_METADATA_STRIDE; ++i) {
             fdMetadata[i] = 0U;
         }
     }
@@ -135,6 +136,6 @@ struct FaMetadata {
 };
 } // namespace detail
 
-} // namespace optiling
+} // namespace aicpu::fmla_metadata
 
 #endif

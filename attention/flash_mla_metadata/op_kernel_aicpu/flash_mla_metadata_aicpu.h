@@ -22,7 +22,7 @@
 #include "cpu_tensor.h"
 #include "../../common/op_kernel/load_balance/section_stream_k/section_stream_k.h"
 
-namespace aicpu {
+namespace aicpu::fmla_metadata {
 
 class FlashMlaMetadataCpuKernel : public CpuKernel {
 public:
@@ -86,6 +86,10 @@ private:
         metaData = 0,
     };
 };
+} // namespace aicpu::fmla_metadata
+
+namespace aicpu {
+using FlashMlaMetadataCpuKernel = fmla_metadata::FlashMlaMetadataCpuKernel;
 } // namespace aicpu
 
 #endif
