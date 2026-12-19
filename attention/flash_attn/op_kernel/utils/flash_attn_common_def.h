@@ -57,21 +57,6 @@ enum class FAMaskMode : int32_t {
     BAND = 4,
 };
 
-enum class inferFaLayOutTypeEnum {
-    None = 0,
-    LAYOUT_BSH = 1,
-    LAYOUT_SBH = 2,
-    LAYOUT_BNSD = 3,
-    LAYOUT_TND = 4,
-    LAYOUT_NTD_TND = 5,
-    LAYOUT_NTD = 6
-};
-enum class inferPFALayoutTypeEnum {
-    LAYOUT_BSH = 0,
-    LAYOUT_BNSD = 1,
-    LAYOUT_TND = 2,
-    LAYOUT_NTD = 3
-};
 enum class inferDTemplateType {
     Aligned16 = 16,
     Aligned32 = 32,
@@ -109,27 +94,6 @@ enum class inferS2TemplateType {
     Aligned512 = 512,
     Aligned1024 = 1024,
     NotAligned,
-};
-
-// q_out layout → (inputLayout, outputLayout)
-//   0=BSND → (BSND, BSND)
-//   1=BNSD → (BNSD, BNSD)
-//   2=TND  → (TND, TND)
-//   3=BNSD_BSND → (BNSD, BSND)
-static constexpr inferFaLayOutTypeEnum InOutLayoutTypeValue[5][2] = {
-    {inferFaLayOutTypeEnum::LAYOUT_BSH, inferFaLayOutTypeEnum::LAYOUT_BSH},
-    {inferFaLayOutTypeEnum::LAYOUT_BNSD, inferFaLayOutTypeEnum::LAYOUT_BNSD},
-    {inferFaLayOutTypeEnum::LAYOUT_TND, inferFaLayOutTypeEnum::LAYOUT_TND},
-    {inferFaLayOutTypeEnum::LAYOUT_BNSD, inferFaLayOutTypeEnum::LAYOUT_BSH},
-    {inferFaLayOutTypeEnum::LAYOUT_NTD, inferFaLayOutTypeEnum::LAYOUT_NTD},
-};
-
-static constexpr inferPFALayoutTypeEnum InOutLayoutPFATypeValue[5][2] = {
-    {inferPFALayoutTypeEnum::LAYOUT_BNSD, inferPFALayoutTypeEnum::LAYOUT_BNSD},
-    {inferPFALayoutTypeEnum::LAYOUT_BSH, inferPFALayoutTypeEnum::LAYOUT_BSH},
-    {inferPFALayoutTypeEnum::LAYOUT_TND, inferPFALayoutTypeEnum::LAYOUT_TND},
-    {inferPFALayoutTypeEnum::LAYOUT_BNSD, inferPFALayoutTypeEnum::LAYOUT_BSH}, // bsndout占位
-    {inferPFALayoutTypeEnum::LAYOUT_NTD, inferPFALayoutTypeEnum::LAYOUT_NTD},
 };
 
 // q_out layout
@@ -172,17 +136,6 @@ struct ConfigParams {
     // 任务流水预取深度：C1/V1 之后延迟多少个任务再执行其 C2/V2，决定在飞任务数与任务环容量。
     uint32_t preloadN;
 };
-
-// PseMode
-#define PSE_MODE_PSE_OUTER_MUL_ADD_TYPE 0
-#define PSE_MODE_PSE_OUTER_ADD_MUL_TYPE 1
-#define PSE_MODE_PSE_INNER_MUL_ADD_TYPE 2
-#define PSE_MODE_PSE_INNER_MUL_ADD_SQRT_TYPE 3
-#define PSE_MODE_PSE_INVALID_TYPE 4
-#define PSE_MODE_PSE_NONE_TYPE 9
-
-// QuantModeEnum
-#define NoQuantMode 31
 
 // bool
 #define false 0
