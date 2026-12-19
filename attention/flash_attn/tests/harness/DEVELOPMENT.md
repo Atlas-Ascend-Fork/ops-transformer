@@ -63,7 +63,7 @@ perf是`run`的模式，不是独立阶段；该模式只由`perf_benchmark`使�
 
 | 文件 | 用途 | 职责 |
 |---|---|---|
-| `case.py`、`loader.py` | 输入准备 | 解析`case/v1`、构造`Case`、计算稳定`case_id`、按过滤条件筛选 |
+| `case.py`、`loader.py` | 输入准备 | 解析`case/v1`、构造`Case`、优先使用 `case_name`，缺省时计算 `case_id`、按过滤条件筛选 |
 | `runner.py` | 阶段调度 | 调用算子`build_inputs`，处理异常和结果记录 |
 | `files.py` | 输入持久化 | 计算`inputs_digest`，`--save-data`时保存`inputs.pt`/`inputs_meta.json` |
 | `guards.py` | 生成前门禁 | 调用`legalize`，估算host/HBM峰值并判断是否`skip` |
@@ -260,7 +260,7 @@ perf是`run`的模式，不是独立阶段；该模式只由`perf_benchmark`使�
 
 ## 5. 兼容性与版本
 
-- Case JSON使用`case/v1`；`NORM_VERSION`变化会改变稳定`case_id`，必须重新确认基线；
+- Case JSON使用`case/v1`；`NORM_VERSION` 参与自动 ID 和缓存指纹计算。自定义 `case_name` 时，复用 golden 前需校验参数指纹；
 - `GoldenSpec`新字段必须同步更新`fingerprint()`和`describe()`，否则不同配置会被当成同一配置，旧`golden.pt`可能被误用；
 - `run.py`的mode名称和参数透传规则属于稳定接口，新增前端不应改变已有模式；
 - 修改结果schema、case schema或默认路径时，必须同步用户README、开发文档和测试。

@@ -92,6 +92,89 @@ def test_load_cases_validates_structure(tmp_path):
     assert cases[0].op == "flash_attn"
 
 
+@pytest.mark.parametrize("name", ["debug_scale", "custom__deadbeef", "debug [small]"])
+def test_json_case_name_overrides_generated_id(tmp_path, name):
+    path = tmp_path / "debug.json"
+    row = {"case_id": _case().id, "case_name": name, "params": dict(BASE)}
+    _write_case_json(path, [row])
+    (before,) = loader.load_from_json([path])
+    row["params"]["S1"] = 64
+    _write_case_json(path, [row])
+    (after,) = loader.select(loader.load_from_json([path]), case_ids=[name])
+
+    assert before.id == after.id == name
+    assert after.params["S1"] == 64
+    assert before.signature_digest() != after.signature_digest()
+    assert Case.from_dict(after.to_dict()).id == name
+    assert not loader.select([after], case_ids=[row["case_id"]])
+    assert not loader.select([after], skip=[name])
+
+    del row["case_name"]
+    _write_case_json(path, [row])
+    (automatic,) = loader.load_from_json([path])
+    assert automatic.id == _case(S1=64).id != row["case_id"]
+    assert "case_name" not in automatic.to_dict()
+
+
+@pytest.mark.parametrize("name", [None, "", "  "])
+def test_empty_case_name_uses_generated_id(name):
+    case = Case.from_dict({"case_name": name, "case_id": "old", "params": BASE})
+    assert case.id == _case().id
+
+
+def test_json_duplicate_case_names(tmp_path):
+    rows = [
+        {"case_name": "debug", "params": BASE},
+        {"case_name": "debug", "params": dict(BASE, S1=1)},
+    ]
+    path = _write_case_json(tmp_path / "debug.json", rows)
+    with pytest.raises(loader.CaseSelectionError, match="debug"):
+        loader.select(loader.load_from_json([path]))
+
+
+def test_json_rejects_invalid_case_name(tmp_path):
+    path = _write_case_json(tmp_path / "debug.json", [{"params": BASE, "case_name": 1}])
+    with pytest.raises(ValueError, match="case_name must be a string"):
+        loader.load_from_json([path])
+
+
+def test_saved_golden_requires_same_params(tmp_path):
+    from harness.files import CaseFiles
+    from harness.runner import Runner
+
+    case = _case(seed=7, scale=0.5)
+    case.case_name = "debug_scale"
+    spec = parse_spec("device=cpu")
+    art = CaseFiles(tmp_path, case.id)
+    art.save_tensors("golden.pt", {"out": torch.ones(1)})
+    art.save_json(
+        "golden.json",
+        {
+            "case_sig": case.signature_digest(),
+            "spec_fp": spec.fingerprint(),
+            "inputs_digest": "same_inputs",
+        },
+    )
+    assert Runner._load_golden(case, "same_inputs", art, spec) is not None
+    case.params["scale"] = 0.25
+    assert Runner._load_golden(case, "same_inputs", art, spec) is None
+    assert Runner._load_golden(case, "same_inputs", art) is None
+
+
+def test_automatic_id_can_reuse_legacy_golden(tmp_path):
+    from harness.files import CaseFiles
+    from harness.runner import Runner
+
+    case = _case()
+    spec = parse_spec("device=cpu")
+    art = CaseFiles(tmp_path, case.id)
+    art.save_tensors("golden.pt", {"out": torch.ones(1)})
+    art.save_json(
+        "golden.json", {"spec_fp": spec.fingerprint(), "inputs_digest": "same_inputs"}
+    )
+    assert Runner._load_golden(case, "same_inputs", art, spec) is not None
+
+
 def test_load_cases_rejects_count_mismatch(tmp_path):
     path = _write_case_json(
         tmp_path / "bad.json",

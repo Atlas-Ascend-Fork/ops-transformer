@@ -63,7 +63,7 @@ perf is a mode of `run`, not a separate stage; only `perf_benchmark` uses it.
 
 | File | Purpose | Responsibility |
 |---|---|---|
-| `case.py`, `loader.py` | input preparation | parse `case/v1`, build `Case`, compute stable `case_id`, filter by the requested conditions |
+| `case.py`, `loader.py` | input preparation | parse `case/v1`, build `Case`, use `case_name` if set or generate `case_id`, filter by the requested conditions |
 | `runner.py` | stage scheduling | call operator `build_inputs`, handle exceptions and result records |
 | `files.py` | input persistence | compute `inputs_digest`; with `--save-data`, save `inputs.pt`/`inputs_meta.json` |
 | `guards.py` | pre-generation guards | call `legalize`, estimate host/HBM peaks, decide `skip` |
@@ -260,7 +260,7 @@ Performance chain: `perf_benchmark/run_perf.py` → `perf_worker.py` (`Runner(pe
 
 ## 5. Compatibility and Versions
 
-- Case JSON uses `case/v1`; a `NORM_VERSION` change changes stable `case_id` and requires re-confirming the baseline;
+- Case JSON uses `case/v1`; `NORM_VERSION` contributes to generated IDs and cache signatures. For a custom `case_name`, verify the parameter signature before reusing saved golden data;
 - New `GoldenSpec` fields must update both `fingerprint()` and `describe()`; otherwise different configurations are treated as identical and an old `golden.pt` may be reused;
 - `run.py` mode names and argument pass-through are stable interfaces; new frontends must not change existing modes;
 - When changing the result schema, case schema, or default paths, update the user READMEs, development docs, and tests.

@@ -135,7 +135,7 @@ python3 -m pytest -q --cases=cases/ --case-id=decode_BSND
 
 `--save-data`会在`<out-dir>/<case_id>/`下保存`inputs.pt`、`golden.pt`和`npu_out.pt`；默认不保存。
 
-`case_id`从`results.csv`读取；同一组`params`的case_id稳定，不受机器、路径和时间影响。
+默认按 shape 和参数哈希生成用例 ID。调试时，在 JSON 中与 `params` 同级的位置添加 `"case_name": "lny_debug_001"`，即可使用 `--case-id=lny_debug_001` 选中用例。可以保留已有的 `case_id` 字段。修改 `params` 后，pytest 和 `results.csv` 仍使用自定义名称。删除 `case_name` 即可恢复自动命名。
 
 ## 6. 精度用例的构造
 
@@ -147,6 +147,7 @@ python3 -m pytest -q --cases=cases/ --case-id=decode_BSND
   "count": 2,
   "cases": [
     {
+      "case_name": "lny_debug_001",
       "op": "flash_attn",
       "params": {
         "dtype": "fp16",
@@ -193,6 +194,7 @@ python3 -m pytest -q --cases=cases/ --case-id=decode_BSND
 | `schema` | case文件格式版本 | 否 | 按`case/v1`处理；填写其他值会报错 |
 | `count` | `cases`数量 | 否 | 不校验；填写时必须等于数组长度 |
 | `cases` | 单条case的数组 | 是 | 文件校验失败 |
+| `case_name` | 自定义用例名，不同配置请使用不同名称 | 否 | 按 shape 和参数哈希生成 ID |
 | `op` | 单条case的算子名 | 否 | 默认`flash_attn` |
 | `params` | 单条case的算子参数对象 | 是 | 文件校验失败 |
 | `tags` | pytest marker | 否 | 默认为空 |

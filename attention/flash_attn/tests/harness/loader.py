@@ -26,9 +26,11 @@ def _match(case: Case, patterns: Sequence[str]) -> bool:
     """模式匹配：无通配符按子串；有通配符匹配全名/短名/可读前缀（hash 后缀不影响）。"""
     cid = case.id.lower()
     short = cid.split("/", 1)[-1]
-    readable = short.split("__", 1)[0]
+    readable = short if case.case_name else short.split("__", 1)[0]
     for pat in patterns:
         target = pat.lower()
+        if target == cid or target == short:
+            return True
         if any(ch in target for ch in "*?["):
             if (
                 fnmatch.fnmatch(cid, target)
@@ -72,7 +74,13 @@ def select(
     # 去重（同一 case_id 只保留第一次出现）
     seen: Dict[str, Case] = {}
     for case in picked:
-        seen.setdefault(case.id, case)
+        previous = seen.setdefault(case.id, case)
+        if previous is case or not (case.case_name or previous.case_name):
+            continue
+        if previous.signature() != case.signature():
+            raise CaseSelectionError(
+                f"duplicate case_name {case.id!r} for different parameters"
+            )
     return list(seen.values())
 
 

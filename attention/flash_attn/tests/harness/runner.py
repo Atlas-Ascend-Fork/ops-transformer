@@ -147,18 +147,31 @@ class Runner:
         self.hbm_guard_gb = guards.resolve_hbm_guard(config.device_id)
 
     # ---------------------------------------------------------------- helpers
+    @staticmethod
+    def _load_golden(
+        case: Case, digest: str, art: CaseFiles, spec: Optional[GoldenSpec] = None
+    ):
+        if spec is None and not case.case_name:
+            return art.load_tensors("golden.pt")
+        meta = art.load_json("golden.json") or {}
+        if spec is not None and meta.get("spec_fp") != spec.fingerprint():
+            return None
+        if meta.get("inputs_digest") != digest:
+            return None
+        # 自定义名称可跨配置复用，固定 seed 时还需校验 scale 等参数。
+        if case.case_name and meta.get("case_sig") != case.signature_digest():
+            return None
+        return art.load_tensors("golden.pt")
+
     def _golden(
         self, inputs, case: Case, spec: GoldenSpec, digest: str, art: CaseFiles
     ):
         # inputs/golden 同目录；只有分阶段执行时持久化，peer 参考不落盘
         store = spec.provider != "peer"
         if store and art.exists("golden.pt"):
-            meta = art.load_json("golden.json") or {}
-            if (
-                meta.get("spec_fp") == spec.fingerprint()
-                and meta.get("inputs_digest") == digest
-            ):
-                return art.load_tensors("golden.pt")
+            cached = self._load_golden(case, digest, art, spec)
+            if cached is not None:
+                return cached
         started = time.time()
         payload = self.op.golden(
             inputs, case.params, spec, keep_on_device=self.on_device
@@ -169,6 +182,7 @@ class Runner:
                 "golden.json",
                 {
                     "case_id": case.id,
+                    "case_sig": case.signature_digest(),
                     "spec": spec.describe(),
                     "spec_fp": spec.fingerprint(),
                     "inputs_digest": digest,
@@ -416,7 +430,11 @@ class Runner:
             inputs, digest = self._stage_gen(case, stages, device, art)
             golden = self._stage_golden(case, stages, inputs, digest, device, art)
             if "compare" in stages and golden is None:
-                golden = art.load_tensors("golden.pt")
+                golden = self._load_golden(case, digest, art)
+                if golden is None:
+                    raise RuntimeError(
+                        f"no matching saved golden for {case.id}; rerun the golden stage with --save-data"
+                    )
             npu_out = self._stage_run(case, stages, inputs, device, art, result, golden)
             if not self.config.perf:
                 self._stage_compare(

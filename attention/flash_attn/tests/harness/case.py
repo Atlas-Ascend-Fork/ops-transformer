@@ -15,7 +15,7 @@ import hashlib
 import json
 import math
 from dataclasses import dataclass, field
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 SCHEMA = "case/v1"
 NORM_VERSION = "n2"  # 归一化规则版本：规则变更需 bump，避免旧 id 被误复用
@@ -61,6 +61,7 @@ class Case:
     op: str
     params: Dict[str, Any]
     tags: List[str] = field(default_factory=list)
+    case_name: Optional[str] = None
 
     def __post_init__(self):
         from .ops.flash_attn import PACKAGE
@@ -69,6 +70,9 @@ class Case:
 
     @property
     def id(self) -> str:
+        if self.case_name:
+            return self.case_name
+
         from .ops.flash_attn import PACKAGE
 
         return make_case_id(self.op, self.params, PACKAGE.case_name(self.params))
@@ -90,12 +94,15 @@ class Case:
         return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
 
     def to_dict(self) -> Dict[str, Any]:
-        return {
+        data = {
             "op": self.op,
             "case_id": self.id,
             "params": self.params,
             "tags": list(self.tags),
         }
+        if self.case_name:
+            data["case_name"] = self.case_name
+        return data
 
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> "Case":
@@ -104,6 +111,7 @@ class Case:
             op=str(data.get("op") or "flash_attn"),
             params=params,
             tags=list(data.get("tags") or []),
+            case_name=(data.get("case_name") or "").strip() or None,
         )
 
 
@@ -138,6 +146,9 @@ def _validate_case_payload(data, path):
             raise ValueError(f"{where} must be an object")
         if not isinstance(row.get("params"), dict):
             raise ValueError(f"{where}.params must be an object")
+        name = row.get("case_name")
+        if name is not None and not isinstance(name, str):
+            raise ValueError(f"{where}.case_name must be a string")
         tags = row.get("tags")
         if tags is not None and (
             not isinstance(tags, list) or any(not isinstance(tag, str) for tag in tags)

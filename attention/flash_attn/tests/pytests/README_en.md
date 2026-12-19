@@ -135,7 +135,7 @@ Results are written to `<out-dir>/results.csv`, one row per case:
 
 With `--save-data`, `inputs.pt`, `golden.pt`, and `npu_out.pt` are saved under `<out-dir>/<case_id>/`; nothing is saved by default.
 
-Read `case_id` from `results.csv`. It is stable for the same `params`, independent of machine, path, and time.
+By default, pytest generates the ID from the shape and a parameter hash. To keep a stable name while debugging, add `"case_name": "lny_debug_001"` alongside `params` and select it with `--case-id=lny_debug_001`. You can keep the existing `case_id` field. Pytest and `results.csv` use the custom name even after you edit `params`. Remove `case_name` to resume automatic naming.
 
 ## 6. Precision case construction
 
@@ -147,6 +147,7 @@ Case format (two cases):
   "count": 2,
   "cases": [
     {
+      "case_name": "lny_debug_001",
       "op": "flash_attn",
       "params": {
         "dtype": "fp16",
@@ -193,6 +194,7 @@ File fields:
 | `schema` | case file format version | no | treated as `case/v1`; any other value is an error |
 | `count` | number of `cases` | no | not checked; when present it must equal the array length |
 | `cases` | array of single cases | yes | file validation fails |
+| `case_name` | custom name, unique across distinct configurations | no | generate the ID from the shape and parameter hash |
 | `op` | operator name of a single case | no | defaults to `flash_attn` |
 | `params` | operator parameter object of a single case | yes | file validation fails |
 | `tags` | pytest markers | no | empty by default |
