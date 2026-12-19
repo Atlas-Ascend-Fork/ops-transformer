@@ -15,14 +15,24 @@
 #include "kernel_tiling/kernel_tiling.h"
 #include "kernel_operator.h"
 
+#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 3510 || __NPU_ARCH__ == 9201 || __NPU_ARCH__ == 9202)
+#define RQK_FP32_ROPE 1
+#else
+#define RQK_FP32_ROPE 0
+#endif
+
 namespace RopeQuantKvcacheND {
 using namespace AscendC;
 constexpr static int64_t TASK_NUM = 2;
 constexpr static int64_t ROPE_TENSOR_NUM = 2;
 constexpr static int64_t QUANTIZE_TENSOR_NUM = 2;
 constexpr static int64_t ROPE_LAST_DIM_SPLIT = 2;
+#if RQK_FP32_ROPE
+constexpr static int64_t ROPE_SCRATCH_ROWS = 4; // cos, sin, input and rotated product
+#else
 constexpr static int64_t FP16_ONE_BLOCK_NUM = 16;
 constexpr static int64_t FP16_ONE_REPEAT_NUM = 128;
+#endif
 class RopeQuantKvcache {
 public:
     __aicore__ inline RopeQuantKvcache(const RopeQuantKvcacheTilingData* tilingData)
@@ -40,6 +50,9 @@ public:
                                 GM_ADDR k_cache, GM_ADDR v_cache, GM_ADDR indice, GM_ADDR q_out, GM_ADDR k_cache_out,
                                 GM_ADDR v_cache_out)
     {
+#if RQK_FP32_ROPE
+        pipe.InitBuffer(ropeBuffer, ROPE_SCRATCH_ROWS * this->hiddenSize * sizeof(float));
+#endif
         auto blockIdx = GetBlockIdx();
         auto batchId = (blockIdx / TASK_NUM);
         uint64_t kvDataNum = this->kvHeadNum * this->hiddenSize;
@@ -114,6 +127,43 @@ public:
     }
 
 private:
+#if RQK_FP32_ROPE
+    // Accumulate RoPE in FP32 to avoid intermediate overflow and rounding before quantization.
+    // Reuse the same four rows for each head, independent of the number of heads.
+    template <typename T>
+    __aicore__ inline void ApplyRope(LocalTensor<T> output, LocalTensor<half> input, LocalTensor<half> cosUb,
+                                     LocalTensor<half> sinUb, uint64_t heads)
+    {
+        const uint64_t halfSize = this->hiddenSize / ROPE_LAST_DIM_SPLIT;
+        LocalTensor<float> cosF32 = ropeBuffer.Get<float>();
+        LocalTensor<float> sinF32 = cosF32[this->hiddenSize];
+        LocalTensor<float> row = sinF32[this->hiddenSize];
+        LocalTensor<float> rotated = row[this->hiddenSize];
+        Cast(cosF32, cosUb, RoundMode::CAST_NONE, this->hiddenSize);
+        Cast(sinF32, sinUb, RoundMode::CAST_NONE, this->hiddenSize);
+        PipeBarrier<PIPE_V>();
+        Muls(sinF32, sinF32, -1.0f, halfSize);
+        for (uint64_t r = 0; r < heads; ++r) {
+            const uint64_t offset = r * this->hiddenSize;
+            Cast(row, input[offset], RoundMode::CAST_NONE, this->hiddenSize);
+            PipeBarrier<PIPE_V>();
+            Mul(rotated, row[halfSize], sinF32, halfSize);
+            Mul(rotated[halfSize], row, sinF32[halfSize], halfSize);
+            PipeBarrier<PIPE_V>();
+            Mul(row, row, cosF32, this->hiddenSize);
+            PipeBarrier<PIPE_V>();
+            if constexpr (std::is_same_v<T, half>) {
+                Add(row, row, rotated, this->hiddenSize);
+                PipeBarrier<PIPE_V>();
+                Cast(output[offset], row, RoundMode::CAST_RINT, this->hiddenSize);
+            } else {
+                Add(output[offset], row, rotated, this->hiddenSize);
+            }
+            PipeBarrier<PIPE_V>();
+        }
+    }
+
+#endif
     __aicore__ inline void ProcessQV()
     {
         // copy in cos/sin
@@ -133,13 +183,17 @@ private:
         DataCopy(vInUb, inputGm[this->qHiddenSize + this->kHiddenSize], this->kvHeadNum * this->hiddenSize);
         inQueue.EnQue(qInUb);
         qInUb = inQueue.DeQue<half>();
+#if !RQK_FP32_ROPE
         Muls(sinUb, sinUb, (half)-1.0, this->hiddenSize / ROPE_LAST_DIM_SPLIT);
+#endif
         Cast(quantOffsetUb, quantOffsetUbOri, RoundMode::CAST_NONE, this->hiddenSize);
         PipeBarrier<PIPE_V>();
 
-        // caculate q
         LocalTensor<half> qOutUb = outQueue.AllocTensor<half>();
         LocalTensor<half> vOutUb = qOutUb[this->qHeadNum * this->hiddenSize];
+#if RQK_FP32_ROPE
+        ApplyRope(qOutUb, qInUb, cosUb, sinUb, this->qHeadNum);
+#else
         // step 1
         if (this->hiddenSize <= FP16_ONE_REPEAT_NUM) {
             uint64_t halfSize = this->hiddenSize / ROPE_LAST_DIM_SPLIT;
@@ -155,9 +209,11 @@ private:
                 Mul(qOutUb[rowOffset + halfSize], qInUb[rowOffset], sinUb[halfSize], halfSize);
             }
         }
+#endif
         LocalTensor<float> vOutUbF32 = vOutUb.ReinterpretCast<float>();
         Cast(vOutUbF32, vInUb, RoundMode::CAST_NONE, this->kvHeadNum * this->hiddenSize);
         PipeBarrier<PIPE_V>();
+#if !RQK_FP32_ROPE
         // step 2
         if (this->hiddenSize <= FP16_ONE_REPEAT_NUM) {
             uint8_t repeatStride = this->hiddenSize / FP16_ONE_BLOCK_NUM;
@@ -168,13 +224,15 @@ private:
                 Mul(qInUb[rowOffset], qInUb[rowOffset], cosUb, this->hiddenSize);
             }
         }
+#endif
         for (uint64_t r = 0; r < this->kvHeadNum; r++) {
             uint64_t rowOffset = r * this->hiddenSize;
             Div(vOutUbF32[rowOffset], vOutUbF32[rowOffset], quantScaleUb, this->hiddenSize);
         }
         PipeBarrier<PIPE_V>();
-        // step 3
+#if !RQK_FP32_ROPE
         Add(qOutUb, qOutUb, qInUb, this->qHeadNum * this->hiddenSize);
+#endif
         for (uint64_t r = 0; r < this->kvHeadNum; r++) {
             uint64_t rowOffset = r * this->hiddenSize;
             Add(vOutUbF32[rowOffset], vOutUbF32[rowOffset], quantOffsetUb, this->hiddenSize);
@@ -218,12 +276,17 @@ private:
 
         inQueue.EnQue(kInUb);
         kInUb = inQueue.DeQue<half>();
-
+#if !RQK_FP32_ROPE
         Muls(sinUb, sinUb, (half)-1.0, this->hiddenSize / ROPE_LAST_DIM_SPLIT);
+#endif
         Cast(quantOffsetUb, quantOffsetUbOri, RoundMode::CAST_NONE, this->hiddenSize);
         PipeBarrier<PIPE_V>();
 
         LocalTensor<half> kOutUb = outQueue.AllocTensor<half>();
+        LocalTensor<float> kOutUbF32 = kOutUb.ReinterpretCast<float>();
+#if RQK_FP32_ROPE
+        ApplyRope(kOutUbF32, kInUb, cosUb, sinUb, this->kvHeadNum);
+#else
         if (this->hiddenSize <= FP16_ONE_REPEAT_NUM) {
             uint64_t halfSize = this->hiddenSize / ROPE_LAST_DIM_SPLIT;
             uint8_t repeatStride = this->hiddenSize / FP16_ONE_BLOCK_NUM;
@@ -249,10 +312,9 @@ private:
         Add(kInUb, kOutUb, kInUb, this->hiddenSize * this->kvHeadNum);
         PipeBarrier<PIPE_V>();
 
-        LocalTensor<float> kOutUbF32 = kOutUb.ReinterpretCast<float>();
         Cast(kOutUbF32, kInUb, RoundMode::CAST_NONE, this->kvHeadNum * this->hiddenSize);
         PipeBarrier<PIPE_V>();
-
+#endif
         for (uint64_t r = 0; r < this->kvHeadNum; r++) {
             uint64_t rowOffset = r * this->hiddenSize;
             Div(kOutUbF32[rowOffset], kOutUbF32[rowOffset], quantScaleUb, this->hiddenSize);
@@ -307,9 +369,15 @@ private:
 
     /* ascendc variable */
     TPipe pipe;
+#if RQK_FP32_ROPE
+    TBuf<QuePosition::VECCALC> ropeBuffer;
+#else
     TQue<QuePosition::VECIN, 1> othersQueue;
+#endif
 
     TQue<QuePosition::VECIN, 1> inQueue;
     TQue<QuePosition::VECOUT, 1> outQueue;
 };
 } // namespace RopeQuantKvcacheND
+
+#undef RQK_FP32_ROPE
