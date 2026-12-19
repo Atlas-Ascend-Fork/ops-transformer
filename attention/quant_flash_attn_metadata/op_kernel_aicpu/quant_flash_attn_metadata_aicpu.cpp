@@ -82,6 +82,8 @@ bool QuantFlashAttnMetadataCpuKernel::Prepare(CpuKernelContext& ctx)
         GetAttrValue(ctx, "head_dim", headDim_) && GetAttrValue(ctx, "soc_version", socVersion_) &&
         GetAttrValue(ctx, "aic_core_num", aicCoreNum_) && GetAttrValue(ctx, "aiv_core_num", aivCoreNum_);
     if (!requiredAttrs) {
+        KERNEL_LOG_ERROR("failed to get required attrs: num_heads_q/num_heads_kv/head_dim/soc_version/aic_core_num/"
+                         "aiv_core_num");
         return false;
     }
     // 核数用于分核及 aivCoreNum_/aicCoreNum_ 除法, 必须为正数
@@ -860,6 +862,21 @@ bool QuantFlashAttnMetadataCpuKernel::ParamsInit()
     baseInfo.kvSeqSize = maxSeqlenKv_;
     baseInfo.isCumulativeQuerySeq = layoutQ_ == "TND" || layoutQ_ == "NTD";
     baseInfo.isCumulativeKvSeq = layoutKv_ == "TND" || layoutKv_ == "NTD";
+    // varlen 张量派生出的 batch 必须一致: 不一致会让后续按 batchSize_ 读取其它长度为 batch 的张量
+    // (cu_seqlens/seqused) 时越界。这里统一做交叉校验。
+    auto checkVarlenBatch = [this](int64_t dim, bool isCumulative, const char* name) -> bool {
+        const int64_t batch = isCumulative ? (dim - 1) : dim;
+        if (batch <= 0) {
+            KERNEL_LOG_ERROR("%s has invalid batch size %ld", name, static_cast<long>(batch));
+            return false;
+        }
+        if (batchSize_ > 0 && static_cast<int64_t>(batchSize_) != batch) {
+            KERNEL_LOG_ERROR("%s batch mismatch: tensor=%ld, previous=%d", name, static_cast<long>(batch), batchSize_);
+            return false;
+        }
+        batchSize_ = static_cast<int32_t>(batch);
+        return true;
+    };
     if (batchSize_ > 0) {
         baseInfo.actualQuerySeqSize.resize(batchSize_, baseInfo.querySeqSize);
         baseInfo.actualKvSeqSize.resize(batchSize_, baseInfo.kvSeqSize);
@@ -875,7 +892,9 @@ bool QuantFlashAttnMetadataCpuKernel::ParamsInit()
         }
     }
     if (baseInfo.isCumulativeQuerySeq && cuSeqlensQ_ != nullptr && cuSeqlensQ_->GetData() != nullptr) {
-        batchSize_ = cuSeqlensQ_->GetTensorShape()->GetDimSize(0) - 1;
+        if (!checkVarlenBatch(cuSeqlensQ_->GetTensorShape()->GetDimSize(0), true, "cu_seqlens_q")) {
+            return false;
+        }
         auto cuSeqlensQ = GetTensorDataAsInt64(cuSeqlensQ_, batchSize_ + 1);
         if (cuSeqlensQ.empty() || cuSeqlensQ[0] != 0) {
             KERNEL_LOG_ERROR("cu_seqlens_q must start at zero, but got %ld",
@@ -899,7 +918,9 @@ bool QuantFlashAttnMetadataCpuKernel::ParamsInit()
         }
     }
     if (sequsedQ_ != nullptr && sequsedQ_->GetData() != nullptr) {
-        batchSize_ = sequsedQ_->GetTensorShape()->GetDimSize(0);
+        if (!checkVarlenBatch(sequsedQ_->GetTensorShape()->GetDimSize(0), false, "seqused_q")) {
+            return false;
+        }
         auto sequsedQ = GetTensorDataAsInt64(sequsedQ_, batchSize_);
         baseInfo.actualQuerySeqSize.resize(batchSize_, baseInfo.querySeqSize);
         for (uint32_t i = 0; i < batchSize_; ++i) {
@@ -911,7 +932,9 @@ bool QuantFlashAttnMetadataCpuKernel::ParamsInit()
         }
     }
     if (baseInfo.isCumulativeKvSeq && cuSeqlensKv_ != nullptr && cuSeqlensKv_->GetData() != nullptr) {
-        batchSize_ = cuSeqlensKv_->GetTensorShape()->GetDimSize(0) - 1;
+        if (!checkVarlenBatch(cuSeqlensKv_->GetTensorShape()->GetDimSize(0), true, "cu_seqlens_kv")) {
+            return false;
+        }
         auto cuSeqlensKv = GetTensorDataAsInt64(cuSeqlensKv_, batchSize_ + 1);
         if (cuSeqlensKv.empty() || cuSeqlensKv[0] != 0) {
             KERNEL_LOG_ERROR("cu_seqlens_kv must start at zero, but got %ld",
@@ -935,7 +958,9 @@ bool QuantFlashAttnMetadataCpuKernel::ParamsInit()
         }
     }
     if (sequsedKv_ != nullptr && sequsedKv_->GetData() != nullptr) {
-        batchSize_ = sequsedKv_->GetTensorShape()->GetDimSize(0);
+        if (!checkVarlenBatch(sequsedKv_->GetTensorShape()->GetDimSize(0), false, "seqused_kv")) {
+            return false;
+        }
         auto sequsedKv = GetTensorDataAsInt64(sequsedKv_, batchSize_);
         baseInfo.actualKvSeqSize.resize(batchSize_, baseInfo.kvSeqSize);
         for (uint32_t i = 0; i < batchSize_; ++i) {
@@ -945,6 +970,11 @@ bool QuantFlashAttnMetadataCpuKernel::ParamsInit()
             }
             baseInfo.kvSeqSize = std::max(static_cast<int64_t>(baseInfo.kvSeqSize), sequsedKv[i]);
         }
+    }
+    if (batchSize_ > 0) {
+        // 单侧 varlen 时另一侧的实际长度向量可能尚未建立，按全局长度补齐，保证长度与 batchSize_ 一致
+        baseInfo.actualQuerySeqSize.resize(batchSize_, baseInfo.querySeqSize);
+        baseInfo.actualKvSeqSize.resize(batchSize_, baseInfo.kvSeqSize);
     }
     baseInfo.batchSize = batchSize_;
     baseInfo.queryHeadNum = numHeadsQ_;
@@ -1515,7 +1545,7 @@ bool QuantFlashAttnMetadataCpuKernel::CalDeterSwizzleSchedule(std::vector<int64_
         return false;
     }
 
-    const bool sparse = maskMode_ == 3 || maskMode_ == 4;
+    const bool sparse = maskMode_ == MASK_MODE_CAUSAL || maskMode_ == MASK_MODE_BAND;
     sparseData.assign(optiling::QUANT_FAG_SPARSE_ARRAY_COUNT, std::vector<int64_t>(bSize));
     roundPrefix.assign(bSize + 1, 0);
     s1OuterList.assign(bSize, 0);

@@ -475,7 +475,6 @@ public:
     __aicore__ inline void CopyQuerySlice(const LocalTensor<Q_T>& dstTensor, uint32_t dOffset, uint32_t dRealSize,
                                           RunInfoX& runInfo)
     {
-        constexpr uint32_t blockNumDtype = 32 / sizeof(Q_T);
         uint32_t dstStride = (runInfo.actMSize + 31) >> 5 << 5;
         uint32_t nopeDealSize = dRealSize;
         FaL1Tensor<Q_T, L1Format::NZ> l1Tensor{.tensor = dstTensor, .rowCount = dstStride};
@@ -543,7 +542,6 @@ public:
     __aicore__ inline void CopyKeySlice(const LocalTensor<KV_T>& dstTensor, uint32_t s2Offset, uint32_t s2RealSize,
                                         uint32_t dOffset, uint32_t dRealSize, RunInfoX& runInfo)
     {
-        constexpr uint32_t blockNumDtype = 32 / sizeof(KV_T);
         uint32_t nopeDealSize = dRealSize;
         uint32_t dstStride = (s2RealSize + 31) >> 5 << 5;
 

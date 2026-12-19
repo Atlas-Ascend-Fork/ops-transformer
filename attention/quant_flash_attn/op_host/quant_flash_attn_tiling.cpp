@@ -34,12 +34,6 @@ using namespace Ops::Transformer::OpTiling;
 namespace optiling {
 using namespace quant_flash_attn;
 
-static bool IsEmptyInput(gert::TilingContext* context)
-{
-    (void)context;
-    return false;
-}
-
 ASCENDC_EXTERN_C ge::graphStatus TilingQuantFlashAttn(gert::TilingContext* context)
 {
     OP_CHECK_IF(context == nullptr, OP_LOGE("QuantFlashAttn", "Tiling context is nullptr."), return ge::GRAPH_FAILED);
@@ -75,13 +69,6 @@ ASCENDC_EXTERN_C ge::graphStatus TilingQuantFlashAttn(gert::TilingContext* conte
         OP_LOGE(context, "A2/A3 requires quant_mode=12 for INT8 prefill or paged decode.");
         return ge::GRAPH_FAILED;
     }
-    if (ascendcPlatform.GetCurNpuArch() == NpuArch::DAV_3510 || ascendcPlatform.GetCurNpuArch() == NpuArch::DAV_9201 ||
-        ascendcPlatform.GetCurNpuArch() == NpuArch::DAV_9202) {
-        if (IsEmptyInput(context)) {
-            return ge::GRAPH_SUCCESS;
-        }
-    }
-
     QfaTilingInfo qfaInfo;
     QfaInfoParser qfaInfoParser(context);
     if (qfaInfoParser.Parse(qfaInfo) != ge::GRAPH_SUCCESS) {

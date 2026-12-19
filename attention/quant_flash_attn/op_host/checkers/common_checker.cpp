@@ -290,7 +290,7 @@ ge::graphStatus CommonChecker::CheckHeadNum(const QfaTilingInfo& qfaInfo)
 ge::graphStatus CommonChecker::CheckAxis(const QfaTilingInfo& qfaInfo)
 {
     // 约束(特性交叉校验):
-    //   65536 > B > 0；Q_S ≥ 0；KV_S ≥ 0；Q_T ≥ 0、KV_T ≥ 0；D 仅支持 64 或 128
+    //   65536 > B > 0；Q_S ≥ 0；KV_S ≥ 0；Q_T ≥ 0、KV_T ≥ 0
     if (qfaInfo.bSize >= B_LIMIT || qfaInfo.bSize <= 0) {
         std::string reason = "The value of B must be within the range (0, " + std::to_string(B_LIMIT) + ")";
         OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(qfaInfo.opName, "axis B", std::to_string(qfaInfo.bSize).c_str(),
