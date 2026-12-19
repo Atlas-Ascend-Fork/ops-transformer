@@ -5604,6 +5604,12 @@ def _check_saved_input_contracts(g, checks, torch):
                             snapshots.clear()
                             g._validate_backward_inputs(**args)
                             assert waits == snapshots == [meta]
+                            args["dt_bias"].last_stride = 2
+                            with case.assertRaisesRegex(
+                                ValueError, "dt_bias must have last-dimension stride 1"
+                            ):
+                                g._validate_backward_inputs(**args)
+                            args["dt_bias"].last_stride = 1
                             tested += 1
         waits.clear()
         snapshots.clear()

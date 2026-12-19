@@ -364,6 +364,8 @@ def _validate_saved_cache_contract(inputs, shape, host_info):
     # These inputs are read from GM in the selected path. Preserve strides
     # on outer axes and reject a non-unit innermost stride before launch.
     read_tensors = ("q", "k", "v", "Aqk", "Akk")
+    if inputs.dt_bias is not None:
+        read_tensors += ("dt_bias",)
     if inputs.disable_recompute:
         read_tensors += ("chunk_states", "w", "v_new", "qg", "kg", "g_cumsum")
     # TND scalar caches were checked in their public [N, T] layout.
@@ -389,14 +391,14 @@ def _validate_state_backward_inputs(
     if layout not in ("TND", "BNSD", "BSND"):
         raise ValueError("layout must be TND, BNSD, or BSND")
     is_tnd = layout == "TND"
-    if is_tnd:
-        if qg.shape[2] != SUPPORTED_HEAD_DIM:
-            raise ValueError("TND qg width is invalid")
-        heads = qg.shape[1]
-    else:
-        heads = qg.shape[1] if layout == "BNSD" else qg.shape[2]
-        if qg.shape[-1] != SUPPORTED_HEAD_DIM or qg.ndim != 4:
-            raise ValueError("qg physical cache shape is invalid")
+    expected_rank = 3 if is_tnd else 4
+    if not isinstance(qg, torch.Tensor) or qg.ndim != expected_rank:
+        raise ValueError(f"{layout} qg must have rank {expected_rank}")
+    if qg.shape[-1] != SUPPORTED_HEAD_DIM:
+        raise ValueError(f"{layout} qg width must be {SUPPORTED_HEAD_DIM}")
+    heads = qg.shape[2 if layout == "BSND" else 1]
+    if heads < 1:
+        raise ValueError("qg heads must be positive")
     if (
         metadata.ndim != 1
         or metadata.dtype != torch.int32

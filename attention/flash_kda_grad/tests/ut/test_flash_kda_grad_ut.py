@@ -3959,6 +3959,33 @@ def _metadata(q, v, layout, offsets=None):
     return flash_kda_grad_metadata(**_metadata_arguments(q, v, layout, offsets))
 
 
+@pytest.mark.parametrize(
+    "layout,shape,error",
+    [
+        ("TND", (1, 128), "rank"),
+        ("TND", (1, 1, 128, 1), "rank"),
+        ("BNSD", (), "rank"),
+        ("BSND", (1,), "rank"),
+        ("TND", (3, 0, 128), "heads must be positive"),
+        ("BNSD", (1, 0, 3, 128), "heads must be positive"),
+        ("BSND", (1, 3, 0, 128), "heads must be positive"),
+    ],
+)
+def test_state_cache_shape_checked_before_metadata(layout, shape, error):
+    with pytest.raises(ValueError, match=error):
+        check_module._validate_state_backward_inputs(
+            qg=torch.empty(shape),
+            layout=layout,
+            aqk=None,
+            kg=None,
+            w=None,
+            v_new=None,
+            g_cumsum=None,
+            chunk_states=None,
+            metadata=None,
+        )
+
+
 def test_forward_tuple_maps_to_backward_cache_abi(monkeypatch):
     adapter = getattr(integration, "flash_kda_grad_from_forward", None)
     assert adapter is not None, "backward needs the training forward's cache order"

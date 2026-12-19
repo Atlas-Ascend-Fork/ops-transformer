@@ -2625,6 +2625,8 @@ def flash_kda_grad_npu(
     def kernel_cache(tensor):
         if tensor is None:
             return None
+        # TND forward caches are [N, T, ...]. Backward indexes [T, N, ...]
+        # by token, so swap the axes as a view without copying the data.
         return tensor.transpose(0, 1) if layout == "TND" else tensor
 
     def kernel_chunks(tensor):
