@@ -30,7 +30,7 @@ elseif("${CONDITION_UNIT}" STREQUAL "ascend350")
         COMPUTE_UNIT Ascend350_355e
         OPTIONS -DENABLE_CV_COMM_VIA_SSBUF=true
     )
-elseif("${CONDITION_UNIT}" STREQUAL "ascend960dt")
+elseif("${CONDITION_UNIT}" STREQUAL "ascend960dt" OR "${CONDITION_UNIT}" STREQUAL "ascend960pr")
     set(flash_attn_depends attention/common CACHE INTERNAL "Dependencies for flash_attn")
 endif()
 

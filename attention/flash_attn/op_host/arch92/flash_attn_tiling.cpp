@@ -125,5 +125,7 @@ using flash_attn::FlashAttnTilingImplArch92;
 
 // 值越小表示优先级越高
 REGISTER_TILING_TEMPLATE_FIA(FlashAttn, FlashAttnTilingImplArch92,
-                             std::vector<int32_t>({static_cast<int32_t>(NpuArch::DAV_9201)}), 1);
+                             std::vector<int32_t>({static_cast<int32_t>(NpuArch::DAV_9201),
+                                                   static_cast<int32_t>(NpuArch::DAV_9202)}),
+                             1);
 } // namespace optiling
