@@ -17,7 +17,7 @@
 
 #include "qfmla_metadata_arch22_layout.h"
 
-namespace aicpu {
+namespace aicpu::qfmla_metadata {
 namespace arch22 {
 
 struct Arch22ScheduleInput {
@@ -313,6 +313,6 @@ bool Arch22Schedule(const Arch22ScheduleInput& input, Arch22ScheduleResult& resu
 bool GenMetaDataArch22(const Arch22ScheduleResult& result, int32_t* metadataPtr, int64_t rowSize, int64_t dimNum);
 
 } // namespace arch22
-} // namespace aicpu
+} // namespace aicpu::qfmla_metadata
 
 #endif

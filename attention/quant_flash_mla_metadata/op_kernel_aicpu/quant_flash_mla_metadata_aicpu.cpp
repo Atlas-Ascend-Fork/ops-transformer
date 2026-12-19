@@ -22,7 +22,7 @@
 #define KERNEL_STATUS_OK 0
 #define KERNEL_STATUS_PARAM_INVALID 1
 
-namespace aicpu {
+namespace aicpu::qfmla_metadata {
 uint32_t QuantFlashMlaMetadataCpuKernel::Compute(CpuKernelContext& ctx)
 {
     bool success = Prepare(ctx);
@@ -33,7 +33,7 @@ uint32_t QuantFlashMlaMetadataCpuKernel::Compute(CpuKernelContext& ctx)
         // arch22(Ascend910B/910_93) int8 MLA 全量化: 移植IFA host tiling分核逻辑,
         // 由AICPU在device侧读序列值做分核决策(消除host tiling的D2H同步空泡),
         // 输出arch22专属布局metadata(qfmla_metadata_arch22_layout.h), 由quant_flash_mla arch22 kernel读侧消费
-        aicpu::arch22::Arch22ScheduleInput input;
+        arch22::Arch22ScheduleInput input;
         if (cacheSeqlens_ != nullptr && cacheSeqlens_->GetData() != nullptr) {
             input.cacheSeqlens = GetTensorDataAsInt64(cacheSeqlens_, cacheSeqlens_->NumElements());
         }
@@ -55,8 +55,8 @@ uint32_t QuantFlashMlaMetadataCpuKernel::Compute(CpuKernelContext& ctx)
         input.aicCoreNum = static_cast<uint32_t>(aicCoreNum_);
         input.aivCoreNum = static_cast<uint32_t>(aivCoreNum_);
 
-        aicpu::arch22::Arch22ScheduleResult splitRes;
-        success = aicpu::arch22::Arch22Schedule(input, splitRes);
+        arch22::Arch22ScheduleResult splitRes;
+        success = arch22::Arch22Schedule(input, splitRes);
         if (!success) {
             return KERNEL_STATUS_PARAM_INVALID;
         }
@@ -69,8 +69,7 @@ uint32_t QuantFlashMlaMetadataCpuKernel::Compute(CpuKernelContext& ctx)
             KERNEL_LOG_ERROR("metadata is empty");
             return KERNEL_STATUS_PARAM_INVALID;
         }
-        success =
-            aicpu::arch22::GenMetaDataArch22(splitRes, static_cast<int32_t*>(metaData_->GetData()), rowSize, dimNum);
+        success = arch22::GenMetaDataArch22(splitRes, static_cast<int32_t*>(metaData_->GetData()), rowSize, dimNum);
         return success ? KERNEL_STATUS_OK : KERNEL_STATUS_PARAM_INVALID;
     }
     // arch35(A5)路径: SectionStreamK负载均衡分核, 零行为变化
@@ -596,4 +595,4 @@ static const char* kernelType = "QuantFlashMlaMetadata";
 REGISTER_CPU_KERNEL(kernelType, QuantFlashMlaMetadataCpuKernel);
 } // namespace
 
-} // namespace aicpu
+} // namespace aicpu::qfmla_metadata

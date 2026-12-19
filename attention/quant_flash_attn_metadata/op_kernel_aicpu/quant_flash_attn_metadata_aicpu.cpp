@@ -32,7 +32,7 @@
 #define KERNEL_STATUS_OK 0
 #define KERNEL_STATUS_PARAM_INVALID 1
 
-namespace aicpu {
+namespace aicpu::qfa_metadata {
 uint32_t QuantFlashAttnMetadataCpuKernel::Compute(CpuKernelContext& ctx)
 {
     bool success = Prepare(ctx);
@@ -1934,4 +1934,4 @@ static const char* kernelType = "QuantFlashAttnMetadata";
 REGISTER_CPU_KERNEL(kernelType, QuantFlashAttnMetadataCpuKernel);
 } // namespace
 
-} // namespace aicpu
+} // namespace aicpu::qfa_metadata

@@ -31,7 +31,7 @@ using namespace optiling;
 using namespace std;
 using namespace load_balance;
 
-namespace aicpu {
+namespace aicpu::qfa_metadata {
 
 static const int64_t NUM_8192 = 8192L;
 static const int64_t NUM_4096 = 4096L;
@@ -152,6 +152,11 @@ private:
         metaData = 0,
     };
 };
+} // namespace aicpu::qfa_metadata
+
+namespace aicpu {
+// Preserve the kernel class name used by existing callers and tests.
+using QuantFlashAttnMetadataCpuKernel = qfa_metadata::QuantFlashAttnMetadataCpuKernel;
 } // namespace aicpu
 
 #endif
