@@ -484,6 +484,93 @@ def mm(x, w, xs, ws, groups, group_type=1, *, hif4_weight=False, hif4_x=False):
     return result
 
 
+def _is_swiglu_a8w4(meta):
+    soc = meta.get("short_soc_version")
+    return (
+        meta["f_family"] == "swiglu"
+        and meta["f_route"] in ("kernel", "aclnn")
+        and meta.get("f_format") in ("FRACTAL_NZ", "FRACTAL_NZ_C0_32")
+        and tuple(meta["f_types"]) == ("int8", "int4")
+        and meta.get("f_sd") in ("uint64", "int64")
+        and str(soc).lower().startswith("ascend950")
+    )
+
+
+def _a8w4_dequant_mode(meta):
+    dequant_mode = attr(
+        meta, "dequant_mode", "dequantMode", meta.get("f_dequant_mode", 0)
+    )
+    quant_mode = attr(meta, "quant_mode", "quantMode", meta.get("f_quant_mode", 0))
+    if (
+        dequant_mode not in (0, 1)
+        or quant_mode != 0
+        or meta["f_trans"]
+        or meta["f_out"] != "int8"
+        or meta["f_mode"] != 0
+    ):
+        raise ValueError(
+            "A8W4 SwiGLU requires WeightNZ, no transpose, dequantMode in {0,1}, "
+            "quantMode=0, swigluMode=0 and INT8 output"
+        )
+    return dequant_mode
+
+
+def _a8w4_scale(value):
+    """Decode the complete FP32 low word; the upper word is reserved."""
+    value = np.asarray(value)
+    if value.dtype not in (np.dtype("uint64"), np.dtype("int64")):
+        raise ValueError("A8W4 weight scale requires a UINT64 or INT64 bit carrier")
+    words = value.astype(np.uint64)
+    if np.any(words >> np.uint64(32)):
+        raise ValueError("A8W4 weight scale requires zero upper 32 bits")
+    decoded = words.astype(np.uint32).view(np.float32)
+    if not np.all(np.isfinite(decoded)):
+        raise ValueError("A8W4 weight scale must encode finite FP32 values")
+    return decoded
+
+
+def _a8w4_mm(x, w, xs, ws, groups, group_type, dequant_mode):
+    """Integer group dots, FP32 weight dequantization, then per-token scale."""
+    x, w = np.asarray(x, np.int32), np.asarray(w, np.int32)
+    if w.ndim == 2:
+        w = w[None]
+    if x.ndim != 2 or w.ndim != 3 or x.shape[1] != w.shape[1]:
+        raise ValueError("A8W4 expects x=[M,K] and weight=[E,K,N]")
+    e, k, n = w.shape
+    xs, ws, groups = np.asarray(xs, np.float32), np.asarray(ws), np.asarray(groups)
+    if e == 1 and ws.ndim == 1 + dequant_mode:
+        ws = ws[None]
+    if (
+        xs.shape != (x.shape[0],)
+        or ws.ndim != 2 + dequant_mode
+        or ws.shape[0] != e
+        or ws.shape[-1] != n
+        or group_type not in (0, 1)
+        or groups.shape != (e,)
+        or not np.issubdtype(groups.dtype, np.integer)
+    ):
+        raise ValueError("A8W4 scale and group-list shapes do not match x/weight")
+    counts = groups if group_type == 1 else np.diff(np.r_[0, groups])
+    if x.shape[0] == 0 or np.any(counts < 0) or np.sum(counts) != x.shape[0]:
+        raise ValueError("A8W4 group counts must be nonnegative and sum to M > 0")
+    scales = ws[:, None, :] if dequant_mode == 0 else ws
+    q = scales.shape[1]
+    if q == 0 or k % q:
+        raise ValueError("A8W4 K must be divisible by the weight-scale group count")
+    result = np.zeros((x.shape[0], n), np.float32)
+    start, group_k = 0, k // q
+    for expert, count in enumerate(counts):
+        stop = start + int(count)
+        if count == 0:
+            continue
+        for group in range(q):
+            section = slice(group * group_k, (group + 1) * group_k)
+            dot = x[start:stop, section] @ w[expert, section]
+            result[start:stop] += dot.astype(np.float32) * scales[expert, group]
+        start = stop
+    return result * xs[:, None]
+
+
 def quantize(value, dtype, scale_alg=0, dst_type_max=0):
     value = _to_bfloat16_float32(value)
     if scale_alg == 0:
@@ -648,6 +735,9 @@ def _hook_customize(*args, **meta):
     args = tensor_args(args, meta)
     route, family = meta["f_route"], meta["f_family"]
     ports = meta["f_ports"]
+    a8w4 = _is_swiglu_a8w4(meta)
+    if a8w4:
+        _a8w4_dequant_mode(meta)
     for key in ("xs", "ws"):
         if key not in ports:
             continue
@@ -656,6 +746,39 @@ def _hook_customize(*args, **meta):
             continue
         seq = seq if isinstance(seq, (list, tuple)) else [seq]
         for scale_index, value in enumerate(seq):
+            if a8w4 and key == "ws":
+                count = value.numel() if hasattr(value, "numel") else value.size
+                limits = np.finfo(np.float32)
+                scale_values = np.array(
+                    [
+                        0,
+                        1 / 257,
+                        -1 / 257,
+                        2 / 257,
+                        -2 / 257,
+                        3 / 257,
+                        -3 / 257,
+                        7 / 257,
+                        -7 / 257,
+                        17 / 257,
+                        -17 / 257,
+                        1e-30,
+                        -1e-30,
+                        limits.tiny,
+                        -limits.tiny,
+                        limits.tiny / 2,
+                        -limits.tiny / 2,
+                        limits.smallest_subnormal,
+                        -limits.smallest_subnormal,
+                    ],
+                    dtype=np.float32,
+                )
+                data = scale_values[
+                    (np.arange(count) + scale_index) % scale_values.size
+                ]
+                data = data.reshape(value.shape)
+                _copy(value, data.view(np.uint32).astype(np.uint64))
+                continue
             scale_dtype = meta["f_sd"]
             if key == "xs" and meta["f_types"][1] == "hifloat4":
                 scale_dtype = (
@@ -816,6 +939,17 @@ def _hook_golden(*args, _routing_trace=None, **meta):
     ports, route = meta["f_ports"], meta["f_route"]
     family = meta["f_family"]
     xd, wd = meta["f_types"]
+    a8w4 = _is_swiglu_a8w4(meta)
+    if a8w4:
+        dequant_mode = _a8w4_dequant_mode(meta)
+        optional_ports = (5, 6, 7) if route == "kernel" else (3, 4, 6)
+        for port in optional_ports:
+            value = args[port] if port < len(args) else None
+            values = value if isinstance(value, (list, tuple)) else [value]
+            if any(v is not None and np.asarray(array(v)).size for v in values):
+                raise ValueError(
+                    "A8W4 SwiGLU requires empty assist, bias and smooth-scale inputs"
+                )
     x = array(args[ports["x"]], xd)
     if isinstance(x, list):
         x = x[0]
@@ -829,6 +963,8 @@ def _hook_golden(*args, _routing_trace=None, **meta):
     xs = array(args[ports["xs"]], xsd) if "xs" in ports else None
     if isinstance(ws, list):
         ws = np.stack(ws) if len(ws) > 1 else ws[0]
+    if a8w4:
+        ws = _a8w4_scale(ws)
     value = args[ports["w"]]
     if route == "e2e":
         if family == "swiglu" and meta["f_trans"] and not meta.get("f_graph_source"):
@@ -846,16 +982,28 @@ def _hook_golden(*args, _routing_trace=None, **meta):
         if family == "routing" and meta["f_trans"]:
             values = [v.swapaxes(-1, -2) for v in values]
         c0 = meta["f_c0"] if meta["f_format"] != "ND" else 0
+        carrier = "int4" if wd == "int4" else ""
+        if a8w4 and str(array(values[0]).dtype) == "int4":
+            # TTK's NumPy INT4 stores one logical value per host byte.
+            # Native Torch INT32 carriers retain the eight-values-per-word path.
+            carrier = ""
         decoded = _weights(
             values,
             wd,
             meta["f_trans"],
             c0,
-            "int4" if wd == "int4" else "",
+            carrier,
             meta["f_shape"][-2],
             meta["f_shape"][-1],
         )
         w = np.stack(decoded) if len(decoded) > 1 else decoded[0]
+    elif a8w4 and len(meta["f_shape"]) == 2:
+        w = np.stack(
+            [
+                _nd(array(tensor, wd), meta["f_format"], meta["f_shape"])
+                for tensor in value
+            ]
+        )
     else:
         w = matrix(value, meta["f_format"], meta["f_trans"], tuple(meta["f_shape"]), wd)
     if meta.get("f_graph_source"):
@@ -869,6 +1017,8 @@ def _hook_golden(*args, _routing_trace=None, **meta):
     ):
         ws = ws.transpose(0, 2, 1, 3)
     if xs is None:
+        if a8w4:
+            raise ValueError("A8W4 SwiGLU requires a per-token xScale input")
         xs = np.ones(x.shape[0], np.float32)
     if wd == "hifloat4" and np.asarray(ws).ndim == 4:
         if meta["f_trans"]:
@@ -877,16 +1027,19 @@ def _hook_golden(*args, _routing_trace=None, **meta):
             )
         else:
             ws = np.stack(_CODEC["split_hif4_scale"](ws, x.shape[1]))
-    result = mm(
-        x,
-        w,
-        xs,
-        ws,
-        groups,
-        meta["f_gltype"],
-        hif4_weight=wd == "hifloat4",
-        hif4_x=xd == "hifloat4",
-    )
+    if a8w4:
+        result = _a8w4_mm(x, w, xs, ws, groups, meta["f_gltype"], dequant_mode)
+    else:
+        result = mm(
+            x,
+            w,
+            xs,
+            ws,
+            groups,
+            meta["f_gltype"],
+            hif4_weight=wd == "hifloat4",
+            hif4_x=xd == "hifloat4",
+        )
     if family == "swiglu":
         activated = swiglu(
             result,
@@ -912,9 +1065,19 @@ def _hook_golden(*args, _routing_trace=None, **meta):
                 "hifloat8": 32768,
             }
             limit = limits[meta["f_out"]]
-            scale = np.max(np.abs(activated), axis=1) / np.float32(limit)
+            maxabs = np.max(np.abs(activated), axis=1)
+            scale = maxabs / np.float32(limit)
             safe = np.where(scale == 0, 1, scale)
             y = activated / safe[:, None]
+            if a8w4:
+                # A nonzero row can have an FP32 output scale rounded to zero.
+                underflow = (scale == 0) & (maxabs != 0)
+                if np.any(underflow):
+                    y[underflow] = (
+                        activated[underflow]
+                        / maxabs[underflow, None]
+                        * np.float32(limit)
+                    )
             y = (
                 np.clip(np.rint(y), -128, 127).astype(np.int8)
                 if meta["f_out"] == "int8"
@@ -1217,6 +1380,129 @@ def _hook_compare_routing(output, expected, *, compare_context):
     }
 
 
+def _swiglu_compare_field(context, name):
+    value = context.csv_fields.get(name, context.attributes.get(name))
+    return literal_eval(value) if isinstance(value, str) and value else value
+
+
+def _is_a8w4_comparison(route, context):
+    reference = context.attributes.get("ttk_reference")
+    if reference is None:
+        prefix = "input" if route == "kernel" else "tensor"
+        ports = _PORTS["swiglu", route]
+        types = _swiglu_compare_field(context, prefix + "_dtypes")
+        if not isinstance(types, (list, tuple)) or len(types) <= ports["ws"]:
+            return False
+        xd, wd, sd = (
+            _dtype_name(_first_tensor(types[ports[key]])) for key in ("x", "w", "ws")
+        )
+        if (xd, wd) != ("int8", "int4"):
+            return False
+        formats = _swiglu_compare_field(context, prefix + "_formats")
+        if not isinstance(formats, (list, tuple)) or not formats:
+            return False
+        index = 0 if len(formats) == 1 else ports["w"]
+        if index >= len(formats):
+            return False
+        reference = dict(
+            types=(xd, wd),
+            sd=sd,
+            format=_torch_case_format(_first_tensor(formats[index])),
+        )
+    if tuple(reference.get("types") or ()) != ("int8", "int4"):
+        return False
+
+    from ttk.switches import get_global_storage
+
+    meta = _reference_metadata("swiglu", route, reference)
+    meta["short_soc_version"] = get_global_storage().short_soc_version
+    return _is_swiglu_a8w4(meta)
+
+
+def _hook_compare_a8w4(outputs, expected, route, context):
+    """Allow one INT8 quantization step and compare the FP32 scale independently."""
+    from ttk.core_modules.common.comparison import get_comparison
+    from ttk.core_modules.common.comparison.resolve import resolve_tolerance
+    from ttk.core_modules.common.testcase.base import TestcaseBase
+    from ttk.switches import get_global_storage
+
+    def dtype_field(name, minimum=1):
+        value = _swiglu_compare_field(context, name)
+        if not isinstance(value, (list, tuple)) or len(value) < minimum:
+            raise ValueError(
+                f"SwiGLU comparison '{context.testcase_name}': "
+                f"{name} requires at least {minimum} dtype entries"
+            )
+        return value
+
+    declared = dtype_field(
+        "input_dtypes" if route == "kernel" else "tensor_dtypes",
+        1 if route == "kernel" else 2,
+    )
+    declared_outputs = (
+        dtype_field("output_dtypes") if route == "kernel" else declared[-2:]
+    )
+    declared_inputs = declared if route == "kernel" else declared[:-2]
+    output_dtypes = tuple(
+        _dtype_name(_first_tensor(value)) for value in declared_outputs
+    )
+    input_dtypes = tuple(
+        _dtype_name(_first_tensor(value))
+        for value in declared_inputs
+        if value is not None and (not isinstance(value, (list, tuple)) or value)
+    )
+    switches = get_global_storage()
+    tolerance = {"int8": {"standard": "quant", "ptol": 0}}
+    legacy = TestcaseBase()
+    legacy.testcase_name = context.testcase_name
+    for name in ("precision_tolerances", "absolute_precision"):
+        value = context.csv_fields.get(name, context.attributes.get(name))
+        if value is not None and value != "":
+            setattr(
+                legacy,
+                name,
+                legacy.get_header_func(name)(value)
+                if isinstance(value, str)
+                else value,
+            )
+    # Each SwiGLU output is one tensor; CSV may broadcast one tolerance to both.
+    output_dist = (0,) * len(output_dtypes)
+    legacy._normalize_range_field_by_dist("precision_tolerances", output_dist)
+    legacy._normalize_scalar_field_by_dist("absolute_precision", output_dist)
+    if not legacy.is_valid:
+        raise ValueError("SwiGLU comparison has invalid per-output tolerances")
+    standards = resolve_tolerance(
+        tolerance,
+        legacy.precision_tolerances,
+        legacy.absolute_precision,
+        output_dtypes,
+        switches.compare_method,
+        input_dtypes=input_dtypes,
+    )
+    if not len(outputs) == len(expected) == len(output_dtypes) == len(standards):
+        raise ValueError("SwiGLU comparison requires matching output and dtype counts")
+    results = []
+    for index, (actual, golden, dtype, standard) in enumerate(
+        zip(outputs, expected, output_dtypes, standards)
+    ):
+        if golden is None:
+            results.append({"pass": True, "precision": "SUPPRESSED"})
+            continue
+        comparator = get_comparison(standard.token)(
+            actual, golden, index, dtype, standard.params
+        )
+        precision, log, passed, metrics = comparator.compare()
+        results.append(
+            {
+                "pass": passed,
+                "precision": precision,
+                "error_info": log if not passed else "",
+                "metrics": metrics,
+            }
+        )
+    return results
+
+
 _NAMES = {
     ("routing", "aclnn"): (
         "x1",
@@ -1359,7 +1645,7 @@ def _case_reference(family, route, args, meta):
         resweight = meta.get("shared_input_weight", 1)
     group_values = meta["ttk_group_list"]
     counts = np.diff(group_values, prepend=0) if gltype == 0 else tuple(group_values)
-    return dict(
+    data = dict(
         counts=counts,
         types=(xd, wd),
         sd=sd,
@@ -1373,6 +1659,21 @@ def _case_reference(family, route, args, meta):
         bs=bs,
         resweight=resweight,
     )
+    if _is_swiglu_a8w4(
+        {
+            **_reference_metadata(family, route, data),
+            "short_soc_version": meta.get("short_soc_version"),
+        }
+    ):
+        data.update(
+            dequant_mode=args[8]
+            if route == "aclnn"
+            else attr(meta, "dequant_mode", "dequantMode", 0),
+            quant_mode=args[10]
+            if route == "aclnn"
+            else attr(meta, "quant_mode", "quantMode", 0),
+        )
+    return data
 
 
 def _reference_metadata(family, route, data):
@@ -1472,6 +1773,11 @@ def make_spec(family, route):
         )
         return _hook_compare_routing(output, expected, compare_context=comparison)
 
+    def compare_swiglu(*values, compare_context):
+        if not _is_a8w4_comparison(route, compare_context):
+            return _hook_compare_hif4_swiglu(*values, compare_context=compare_context)
+        return _hook_compare_a8w4(values[:2], values[2:], route, compare_context)
+
     members = dict(
         golden=staticmethod(golden),
         customize_inputs=staticmethod(customize),
@@ -1481,6 +1787,8 @@ def make_spec(family, route):
         members["npu_preprocess"] = staticmethod(preprocess)
     if family == "routing":
         members["compare"] = staticmethod(compare)
+    elif family == "swiglu" and route in ("kernel", "aclnn"):
+        members["compare"] = staticmethod(compare_swiglu)
     elif family == "swiglu":
         members["compare"] = staticmethod(_hook_compare_hif4_swiglu)
     return type("FusedSpec", (), members)
