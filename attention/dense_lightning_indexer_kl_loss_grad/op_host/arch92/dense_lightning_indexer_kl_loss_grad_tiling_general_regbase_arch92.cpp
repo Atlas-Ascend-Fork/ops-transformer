@@ -1011,7 +1011,6 @@ ge::graphStatus DenseLightningIndexerKLLossGradTilingGeneralRegbaseArch92::GetWo
 {
     int64_t coreNum = dlikGradMultiCoreParams_->get_coreNum();
     size_t* workspaces = context_->GetWorkspaceSizes(1);
-    int64_t s2BlockSize = 8192;
     int64_t bmm3Size = dlikGradBaseParams_->get_bSize() * dlikGradBaseParams_->get_n2Size() *
                        dlikGradBaseParams_->get_s2Size() * dSizeQueryIndex * sizeof(float);
     // TND时候要按照真实的query的num数计算
@@ -1019,16 +1018,20 @@ ge::graphStatus DenseLightningIndexerKLLossGradTilingGeneralRegbaseArch92::GetWo
         bmm3Size =
             dlikGradBaseParams_->get_t2Size() * dlikGradBaseParams_->get_n2Size() * dSizeQueryIndex * sizeof(float);
     }
-    int64_t bmm3WorkSpace = s2BlockSize * dlikGradBaseParams_->get_n2Size() * dSizeQueryIndex * sizeof(float);
+
     int64_t singlecoreTotalSize = 0;
     int64_t multicoreTotalsize = 0;
     if (deterministic) {
-        singlecoreTotalSize = THREE_BUFFER_VALUE * bmm3WorkSpace;
+        constexpr int64_t maxBlockRows = 8192;
+        constexpr int64_t tileRows = SIZE_128;
+        const int64_t blockRows = std::min<int64_t>(dlikGradBaseParams_->get_maxSeqlenK(), maxBlockRows);
+        const int64_t strideRows = CeilDivision(blockRows, tileRows) * tileRows;
+        singlecoreTotalSize = THREE_BUFFER_VALUE * strideRows * dSizeQueryIndex * sizeof(float);
     }
     multicoreTotalsize = singlecoreTotalSize * static_cast<int64_t>(coreNum) + bmm3Size;
     int64_t workspaceOffsets = singlecoreTotalSize * coreNum;
     dlikGradBaseParams_->set_mm3ResWorkSpaceOffset(workspaceOffsets);
-    workspaces[0] = static_cast<size_t>(multicoreTotalsize) + WORK_SPACE_RESERVE_SIZE; // 预留16M空间必须加;
+    workspaces[0] = static_cast<size_t>(multicoreTotalsize) + WORK_SPACE_RESERVE_SIZE;
     OP_LOGW(context_, "workspace size:[%ld], multicoreTotalsize:[%ld]", workspaces[0], multicoreTotalsize);
     return ge::GRAPH_SUCCESS;
 }

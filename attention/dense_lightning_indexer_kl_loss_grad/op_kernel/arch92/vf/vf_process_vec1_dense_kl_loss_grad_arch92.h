@@ -68,7 +68,9 @@ __simd_vf__ inline void ProcessVec1BasicVF(__ubuf__ T* dstUb, __ubuf__ T* srcUb,
 
     for (uint16_t idx = 0; idx < repeatTime; idx++) {
         RegTensor<float> vreg_output;
+        RegTensor<float> secondSum;
         Duplicate(vreg_output, 0, preg_all_b32);
+        Duplicate(secondSum, 0, preg_all_b32);
         for (uint16_t i = 0; i < loopNum; i++) {
             LoadAlign<INPUT_T, Reg::LoadDist::DIST_BRC_B32>(vreg_weight1, weightUb + i * UNROLL_SIZE);
             LoadAlign(vreg_input_x1, srcUb + (i * UNROLL_SIZE + 0) * nBaseSize + idx * floatRepSize);
@@ -132,9 +134,11 @@ __simd_vf__ inline void ProcessVec1BasicVF(__ubuf__ T* dstUb, __ubuf__ T* srcUb,
             Add(vreg_output_x45, vreg_input_x4, vreg_input_x5, preg_all_b32);
             Add(vreg_output_x18, vreg_output_x18, vreg_output_x27, preg_all_b32);
             Add(vreg_output_x36, vreg_output_x36, vreg_output_x45, preg_all_b32);
-            Add(vreg_output_x18, vreg_output_x18, vreg_output_x36, preg_all_b32);
+            // Accumulate the two four-head sums independently across groups.
             Add(vreg_output, vreg_output, vreg_output_x18, preg_all_b32);
+            Add(secondSum, secondSum, vreg_output_x36, preg_all_b32);
         }
+        Add(vreg_output, vreg_output, secondSum, preg_all_b32);
         for (uint16_t j = 0; j < tailSize; j++) {
             LoadAlign<INPUT_T, Reg::LoadDist::DIST_BRC_B32>(vreg_weight1, weightUb + loopNum * UNROLL_SIZE + j);
             LoadAlign(vreg_input_x1, srcUb + (loopNum * UNROLL_SIZE + j) * nBaseSize + idx * floatRepSize);
@@ -151,14 +155,14 @@ __simd_vf__ inline void ProcessVec1BasicVF(__ubuf__ T* dstUb, __ubuf__ T* srcUb,
 template <typename T, typename INPUT_T>
 __aicore__ inline void ProcessVec1Vf(const LocalTensor<T>& dstTensor, const LocalTensor<T>& srcTensor,
                                      const LocalTensor<INPUT_T>& weightTensor, const uint32_t nSize,
-                                     const uint32_t nBaseSize)
+                                     const uint32_t nBaseSize, const uint32_t kProcessSize)
 {
     __ubuf__ T* dstUb = (__ubuf__ T*)dstTensor.GetPhyAddr();
     __ubuf__ T* srcUb = (__ubuf__ T*)srcTensor.GetPhyAddr();
     __ubuf__ INPUT_T* weightUb = (__ubuf__ INPUT_T*)weightTensor.GetPhyAddr();
     uint32_t loopNum = nSize / UNROLL_SIZE;
     uint32_t tailSize = nSize % UNROLL_SIZE;
-    uint32_t repeatTime = nBaseSize / floatRepSize;
+    const uint32_t repeatTime = (kProcessSize + floatRepSize - 1) / floatRepSize;
     ProcessVec1BasicVF<T, INPUT_T>(dstUb, srcUb, weightUb, loopNum, tailSize, repeatTime, nBaseSize);
 }
 } // namespace AscendC

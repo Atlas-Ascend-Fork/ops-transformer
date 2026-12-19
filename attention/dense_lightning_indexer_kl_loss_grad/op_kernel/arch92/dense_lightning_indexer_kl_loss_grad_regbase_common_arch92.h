@@ -41,7 +41,7 @@ enum class DLISparseMode {
 
 constexpr uint32_t L0_MAX_SIZE = 64 * 1024;
 constexpr uint32_t L1_MAX_SIZE = 512 * 1024;
-constexpr uint32_t SHARED_UB_MANAGER_SIZE = 96 * 1024;
+constexpr uint32_t SHARED_UB_MANAGER_SIZE = 192 * 1024;
 constexpr uint32_t L0C_MAX_SIZE = 256 * 1024;
 constexpr uint32_t MODE_NUM_3 = 3;
 constexpr uint32_t ALIGN_NUM_2 = 2;
@@ -87,6 +87,7 @@ struct DLIKGradConstInfo {
     uint32_t remainCoreNum;
     uint32_t usedCoreNum;
     uint32_t maxSeqKV;
+    int64_t deterCoreStride = 0; // 同一轮内相邻来源核的步长，单位为 FP32 元素
 
     /* * \brief TilingData中的信息 */
     uint32_t bSize;

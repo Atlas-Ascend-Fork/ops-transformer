@@ -321,8 +321,6 @@ __aicore__ inline void DenseLightningIndexerKLLossGradKernelBase<CubeBlockType, 
     int64_t deterTaskId = 0;
     DLIKGradRunInfo runInfo[MODE_NUM_3];
     DLIKGradRunInfo deterRunInfo[MODE_NUM_3];
-    DLIKGradRunInfo deterInfo;
-    DLIKGradRunInfo tailRunInfo;
     for (int32_t i = 0; i < processBS1ByCore; i++) {
         this->usedT1Index = this->cBlockIdx + this->usedCoreNum * i;
         GetTndSeqLen(usedT1Index, bIndex);
@@ -402,7 +400,6 @@ __aicore__ inline void DenseLightningIndexerKLLossGradKernelBase<CubeBlockType, 
             }
             SetDeterRunInfo(deterRunInfo[deterTaskId % 3], s2TaskId, sTaskId, deterTaskId, this->s2BlockOffset);
             if (deterTaskId >= 2) {
-                deterInfo = deterRunInfo[(deterTaskId + 1) % 3];
                 if ASCEND_IS_AIC {
                     CrossCoreWaitFlag<2, PIPE_FIX>(DETER_TO_FIX_SYNC_FLAG);
                     CrossCoreSetFlag<0, PIPE_FIX>(SCATTER_CUBE_SYNC_FLAG);
@@ -410,7 +407,7 @@ __aicore__ inline void DenseLightningIndexerKLLossGradKernelBase<CubeBlockType, 
                     CrossCoreSetFlag<2, PIPE_FIX>(SYNC_C3_TO_V3_FLAG);
                 } else {
                     CrossCoreWaitFlag<2, PIPE_MTE2>(SYNC_C3_TO_V3_FLAG);
-                    vecBlock.ProcessVector3Deter(deterInfo);
+                    vecBlock.ProcessVector3Deter(deterRunInfo[(deterTaskId + 1) % 3]);
                     CrossCoreSetFlag<2, PIPE_MTE3>(DETER_TO_FIX_SYNC_FLAG);
                 }
             }
@@ -446,7 +443,6 @@ __aicore__ inline void DenseLightningIndexerKLLossGradKernelBase<CubeBlockType, 
     }
 
     if (deterTaskId >= 2) {
-        deterInfo = deterRunInfo[(deterTaskId + 1) % 3];
         if ASCEND_IS_AIC {
             CrossCoreWaitFlag<2, PIPE_FIX>(DETER_TO_FIX_SYNC_FLAG);
             CrossCoreSetFlag<0, PIPE_FIX>(SCATTER_CUBE_SYNC_FLAG);
@@ -454,13 +450,12 @@ __aicore__ inline void DenseLightningIndexerKLLossGradKernelBase<CubeBlockType, 
             CrossCoreSetFlag<2, PIPE_FIX>(SYNC_C3_TO_V3_FLAG);
         } else {
             CrossCoreWaitFlag<2, PIPE_MTE2>(SYNC_C3_TO_V3_FLAG);
-            vecBlock.ProcessVector3Deter(deterInfo);
+            vecBlock.ProcessVector3Deter(deterRunInfo[(deterTaskId + 1) % 3]);
             CrossCoreSetFlag<2, PIPE_MTE3>(DETER_TO_FIX_SYNC_FLAG);
         }
     }
     deterTaskId++;
     if (deterTaskId >= 2) {
-        deterInfo = deterRunInfo[(deterTaskId + 1) % 3];
         if ASCEND_IS_AIC {
             CrossCoreWaitFlag<2, PIPE_FIX>(DETER_TO_FIX_SYNC_FLAG);
             CrossCoreSetFlag<0, PIPE_FIX>(SCATTER_CUBE_SYNC_FLAG);
@@ -468,7 +463,7 @@ __aicore__ inline void DenseLightningIndexerKLLossGradKernelBase<CubeBlockType, 
             CrossCoreSetFlag<2, PIPE_FIX>(SYNC_C3_TO_V3_FLAG);
         } else {
             CrossCoreWaitFlag<2, PIPE_MTE2>(SYNC_C3_TO_V3_FLAG);
-            vecBlock.ProcessVector3Deter(deterInfo);
+            vecBlock.ProcessVector3Deter(deterRunInfo[(deterTaskId + 1) % 3]);
             CrossCoreSetFlag<2, PIPE_MTE3>(DETER_TO_FIX_SYNC_FLAG);
         }
     }
@@ -478,7 +473,6 @@ __aicore__ inline void DenseLightningIndexerKLLossGradKernelBase<CubeBlockType, 
         for (this->s2BlockOffset = 0; this->s2BlockOffset < constInfo.maxSeqKV;
              this->s2BlockOffset += PROCESS_KV_SIZE) {
             SetDeterRunInfo(deterRunInfo[(deterTaskId + 1) % 3], s2TaskId, sTaskId, deterTaskId, this->s2BlockOffset);
-            deterInfo = deterRunInfo[(deterTaskId + 1) % 3];
             if ASCEND_IS_AIC {
                 CrossCoreWaitFlag<2, PIPE_FIX>(DETER_TO_FIX_SYNC_FLAG);
                 CrossCoreSetFlag<0, PIPE_FIX>(SCATTER_CUBE_SYNC_FLAG);
@@ -486,7 +480,7 @@ __aicore__ inline void DenseLightningIndexerKLLossGradKernelBase<CubeBlockType, 
                 CrossCoreSetFlag<2, PIPE_FIX>(SYNC_C3_TO_V3_FLAG);
             } else {
                 CrossCoreWaitFlag<2, PIPE_MTE2>(SYNC_C3_TO_V3_FLAG);
-                vecBlock.ProcessVector3Deter(deterInfo);
+                vecBlock.ProcessVector3Deter(deterRunInfo[(deterTaskId + 1) % 3]);
                 CrossCoreSetFlag<2, PIPE_MTE3>(DETER_TO_FIX_SYNC_FLAG);
             }
             deterTaskId++;
@@ -520,38 +514,23 @@ __aicore__ inline void DenseLightningIndexerKLLossGradKernelBase<CubeBlockType, 
     runInfo.sTaskId = sTaskId;
     runInfo.sTaskIdMod3 = sTaskId % 3;
     runInfo.taskId = taskId;
-    runInfo.taskIdMod2 = taskId & 1;
     runInfo.taskIdMod3 = taskId % 3;
     runInfo.bIdx = bIndex;
     runInfo.t1Index = t1Index;
     runInfo.t2Index = t2Index;
     runInfo.s1Idx = s1Index;
-    runInfo.actS1Size = usedS1;
-    runInfo.actS2Size = usedS2;
-    runInfo.accumS1Idx = runInfo.t1Index;
-    runInfo.accumS2Idx = runInfo.t2Index;
     runInfo.taskStep = TASK_INIT;
-    runInfo.kBaseSize = 2048;
-    runInfo.s2SparseLen = currentS2Size;
     runInfo.s2RealSize = currentS2Size;
-    runInfo.kRealSize = currentS2Size;
     runInfo.s2Offset = s2Offset;
     runInfo.isLastBlock = s2Offset + VEC_SY_BASESIZE >= currentS2Size;
     runInfo.kProcessSize = runInfo.s2RealSize - runInfo.s2Offset > 128 ? 128 : runInfo.s2RealSize - runInfo.s2Offset;
     runInfo.isAlign64 = runInfo.kProcessSize % 64 == 0;
-    runInfo.kRealSizeAlign8 = (runInfo.kRealSize + 7) >> 3 << 3;
-    runInfo.s2LoopTimes = CeilDiv(runInfo.s2RealSize, constInfo.syKBaseSize);
-    runInfo.s2TailSize = (runInfo.s2RealSize % constInfo.syKBaseSize == 0) ?
-                             constInfo.syKBaseSize :
-                             (runInfo.s2RealSize % constInfo.syKBaseSize);
-    runInfo.s2BaseSize = VEC_SY_BASESIZE;
 
     if constexpr (Deterministic) {
         runInfo.deterTaskId = deterTaskId;
         runInfo.deterTaskIdMod3 = deterTaskId % 3;
         runInfo.s2BlockOffset = s2BlockOffset;
-        runInfo.deterResOffset = runInfo.deterTaskIdMod3 * PROCESS_KV_SIZE * constInfo.dSizeQueryIndex * coreNum +
-                                 constInfo.aicIdx * PROCESS_KV_SIZE * constInfo.dSizeQueryIndex +
+        runInfo.deterResOffset = (runInfo.deterTaskIdMod3 * coreNum + constInfo.aicIdx) * constInfo.deterCoreStride +
                                  (s2Offset - s2BlockOffset) * constInfo.dSizeQueryIndex;
     }
     runInfo.keyIndexTensorOffset =
@@ -570,7 +549,6 @@ __aicore__ inline void DenseLightningIndexerKLLossGradKernelBase<CubeBlockType, 
     runInfo.sTaskId = sTaskId;
     runInfo.sTaskIdMod3 = sTaskId % 3;
     runInfo.taskId = taskId;
-    runInfo.taskIdMod2 = taskId & 1;
     runInfo.taskIdMod3 = taskId % 3;
     runInfo.deterTaskId = deterTaskId;
     runInfo.deterTaskIdMod3 = deterTaskId % 3;
@@ -632,7 +610,7 @@ __aicore__ inline void DenseLightningIndexerKLLossGradKernelBase<CubeBlockType, 
     l1BufferManager.Init(pipe, L1_MAX_SIZE);
     reluGradResL1Buf.Init(l1BufferManager, 128 * 128 * sizeof(INPUT_T));
     ubBufferManager.Init(pipe, SHARED_UB_MANAGER_SIZE);
-    bmm1Buffers.Init(ubBufferManager, 64 * 128 * sizeof(T));
+    bmm1Buffers.Init(ubBufferManager, 128 * 128 * sizeof(T));
     if ASCEND_IS_AIV {
         CrossCoreSetFlag<2, PIPE_V>(SYNC_MM2_TO_V1_FLAG[0]);
         CrossCoreSetFlag<2, PIPE_V>(SYNC_MM2_TO_V1_FLAG[1]);
@@ -667,11 +645,7 @@ template <typename CubeBlockType, typename VecBlockType>
 __aicore__ inline void DenseLightningIndexerKLLossGradKernelBase<CubeBlockType, VecBlockType>::InitWorkspace(
     __gm__ uint8_t* workspace)
 {
-    int64_t deterResOffset = 0;
-    if constexpr (Deterministic) {
-        deterResOffset = 3 * PROCESS_KV_SIZE * constInfo.dSizeQueryIndex * sizeof(float);
-    }
-    int64_t totalOffset = 0;
+    const int64_t bmm3OffsetBytes = tilingData->baseParams.mm3ResWorkSpaceOffset;
 
     if constexpr (Layout_Q == DLILayout::TND) {
         constInfo.totalCost = ((__gm__ int32_t*)actualSeqKvlenAddr)[constInfo.bSize];
@@ -679,10 +653,11 @@ __aicore__ inline void DenseLightningIndexerKLLossGradKernelBase<CubeBlockType, 
         constInfo.totalCost = constInfo.bSize * constInfo.s2Size;
     }
     if constexpr (Deterministic) {
-        deterRes.SetGlobalBuffer((__gm__ T*)(workspace + totalOffset));
-        totalOffset += GetBlockNum() * deterResOffset;
+        // Host 传入字节偏移，Cube 写入和 V3 读取均按元素寻址。
+        constInfo.deterCoreStride = bmm3OffsetBytes / (MODE_NUM_3 * coreNum * sizeof(T));
+        deterRes.SetGlobalBuffer((__gm__ T*)workspace);
     }
-    bmm3Res.SetGlobalBuffer((__gm__ T*)(workspace + totalOffset));
+    bmm3Res.SetGlobalBuffer((__gm__ T*)(workspace + bmm3OffsetBytes));
 
     if ASCEND_IS_AIV {
         qPreBlockFactor = tilingData->multiCoreParams.qPreBlockFactor;
@@ -698,19 +673,28 @@ __aicore__ inline void DenseLightningIndexerKLLossGradKernelBase<CubeBlockType, 
         softmaxOutPreBlockTotal = tilingData->multiCoreParams.softmaxOutPreBlockTotal;
         softmaxOutPreBlockTail = tilingData->multiCoreParams.softmaxOutPreBlockTail;
 
-        initdqSize = vBlockIdx == qPreBlockTotal - 1 ? qPreBlockTail : qPreBlockFactor;
-        initdkSize = vBlockIdx == kPreBlockTotal - 1 ? kPreBlockTail : kPreBlockFactor;
-        dqOffset = (uint64_t)vBlockIdx * qPreBlockFactor;
-        dkOffset = (uint64_t)vBlockIdx * kPreBlockFactor;
-        initdweightSize = vBlockIdx == weightPreBlockTotal - 1 ? weightPreBlockTail : weightPreBlockFactor;
-        dweightOffset = (uint64_t)vBlockIdx * weightPreBlockFactor;
-        initsoftMaxSize = vBlockIdx == softmaxOutPreBlockTotal - 1 ? softmaxOutPreBlockTail : softmaxOutPreBlockFactor;
-        softMaxOffset = (uint64_t)vBlockIdx * softmaxOutPreBlockFactor;
-        InitOutput<float>(softmaxOutGm[softMaxOffset], initsoftMaxSize, 0);
-        InitOutput<float>(dWeightGm[dweightOffset], initdweightSize, 0);
-        InitOutput<OUT_T>(dqGm[dqOffset], initdqSize, 0);
-        InitOutput<OUT_T>(dkGm[dkOffset], initdkSize, 0);
-        InitOutput<T>(bmm3Res[dkOffset], initdkSize, 0);
+        if (vBlockIdx < softmaxOutPreBlockTotal) {
+            initsoftMaxSize =
+                vBlockIdx == softmaxOutPreBlockTotal - 1 ? softmaxOutPreBlockTail : softmaxOutPreBlockFactor;
+            softMaxOffset = static_cast<uint64_t>(vBlockIdx) * softmaxOutPreBlockFactor;
+            InitOutput<float>(softmaxOutGm[softMaxOffset], initsoftMaxSize, 0);
+        }
+        if (vBlockIdx < weightPreBlockTotal) {
+            initdweightSize = vBlockIdx == weightPreBlockTotal - 1 ? weightPreBlockTail : weightPreBlockFactor;
+            dweightOffset = static_cast<uint64_t>(vBlockIdx) * weightPreBlockFactor;
+            InitOutput<float>(dWeightGm[dweightOffset], initdweightSize, 0);
+        }
+        if (vBlockIdx < qPreBlockTotal) {
+            initdqSize = vBlockIdx == qPreBlockTotal - 1 ? qPreBlockTail : qPreBlockFactor;
+            dqOffset = static_cast<uint64_t>(vBlockIdx) * qPreBlockFactor;
+            InitOutput<OUT_T>(dqGm[dqOffset], initdqSize, 0);
+        }
+        if (vBlockIdx < kPreBlockTotal) {
+            initdkSize = vBlockIdx == kPreBlockTotal - 1 ? kPreBlockTail : kPreBlockFactor;
+            dkOffset = static_cast<uint64_t>(vBlockIdx) * kPreBlockFactor;
+            InitOutput<OUT_T>(dkGm[dkOffset], initdkSize, 0);
+            InitOutput<T>(bmm3Res[dkOffset], initdkSize, 0);
+        }
     }
     SyncAll<false>();
 }

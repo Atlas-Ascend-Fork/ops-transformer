@@ -168,10 +168,7 @@ __aicore__ inline void DlikgBlockCube<TEMPLATE_ARGS>::ComputeMmSy(Buffer<BufferT
                                                                   DLIKGradRunInfo& runInfo,
                                                                   DLIKGradConstInfo& constInfo)
 {
-    uint32_t dSize = constInfo.dSizeQueryIndex;
     uint32_t kSize = runInfo.kProcessSize;
-    uint32_t kLoopTimes = CeilDiv(kSize, VEC_SY_BASESIZE);
-    uint32_t tailLoopKSize = kSize - (kLoopTimes - 1) * VEC_SY_BASESIZE;
     LocalTensor<T> outTensor = bmm2ResBuf.template GetTensor<T>();
     MMParam mmParam = {constInfo.gSizeQueryIndex, kSize, constInfo.dSizeQueryIndex, false, true, true, true,
                        UNITFLAG_DISABLE};
@@ -196,11 +193,8 @@ __aicore__ inline void DlikgBlockCube<TEMPLATE_ARGS>::ComputeMmSy(Buffer<BufferT
     LocalTensor<T> mm2L0CTensor = mm2L0CBuffer.GetTensor<T>();
 
     mm2L0CBuffer.Wait<HardEvent::FIX_M>();
-    for (uint32_t kIdx = 0; kIdx < kLoopTimes; kIdx++) {
-        uint64_t l0cOffset = kIdx * VEC_SY_BASESIZE * constInfo.gSizeQueryIndex;
-        MatmulBase<INPUT_T, INPUT_T, T, QUERY_INDEX_SIZE, N_SPLIT_SIZE, K_SPLIT_SIZE, ABLayout::MK, ABLayout::KN>(
-            sYQL1Tensor[runInfo.sTaskIdMod3], syKL1Tensor, l0aBuf, l0bBuf, mm2L0CTensor[l0cOffset], mmParam);
-    }
+    MatmulBase<INPUT_T, INPUT_T, T, QUERY_INDEX_SIZE, N_SPLIT_SIZE, K_SPLIT_SIZE, ABLayout::MK, ABLayout::KN>(
+        sYQL1Tensor[runInfo.sTaskIdMod3], syKL1Tensor, l0aBuf, l0bBuf, mm2L0CTensor, mmParam);
     mm2L0CBuffer.Set<HardEvent::M_FIX>();
     mm2L0CBuffer.Wait<HardEvent::M_FIX>();
     // fix2ub
@@ -226,57 +220,46 @@ __aicore__ inline void DlikgBlockCube<TEMPLATE_ARGS>::ComputeMmDk(
     Buffer<BufferType::L1, SyncType::NO_SYNC>& reluGradResL1Buf, DLIKGradRunInfo& runInfo, DLIKGradConstInfo& constInfo)
 {
     uint32_t kSize = runInfo.kProcessSize;
-    uint32_t kLoopTimes = CeilDiv(kSize, VEC_P_BASESIZE);
-    uint32_t tailLoopKSize = kSize - (kLoopTimes - 1) * VEC_P_BASESIZE;
-    LocalTensor<INPUT_T> reluGradL1Tensor;
     MMParam mmParam = {kSize, constInfo.dSizeQueryIndex, constInfo.gSizeQueryIndex, true, false, true,
                        true,  UNITFLAG_DISABLE};
     CrossCoreWaitFlag<SYNC_MODE, PIPE_MTE1>(SYNC_V2_TO_C3_FLAG[runInfo.taskIdMod3]);
-    for (uint32_t kIdx = 0; kIdx < kLoopTimes; kIdx++) {
-        if (kIdx == kLoopTimes - 1) {
-            mmParam.singleM = tailLoopKSize;
-        }
-        reluGradL1Tensor = reluGradResL1Buf.GetTensor<INPUT_T>();
-        int64_t reluGradOffset =
-            kIdx * VEC_P_BASESIZE * AlignTo(constInfo.gSizeQueryIndex, static_cast<uint32_t>(C0_SIZE));
-        // 拷贝左矩阵
-        Buffer<BufferType::L0C> mm3L0CBuffer = commonL0CBuf.Get();
-        mm3L0CBuffer.Wait<HardEvent::FIX_M>();
-        MatmulBase<INPUT_T, INPUT_T, T, M_SPLIT_SIZE, N_SPLIT_SIZE, QUERY_INDEX_SIZE, ABLayout::MK, ABLayout::KN>(
-            reluGradL1Tensor[reluGradOffset], sYQL1Tensor[runInfo.sTaskIdMod3], l0aBuf, l0bBuf,
-            mm3L0CBuffer.GetTensor<T>(), mmParam);
-        mm3L0CBuffer.Set<HardEvent::M_FIX>();
-        mm3L0CBuffer.Wait<HardEvent::M_FIX>();
-        // fix2ub
-        if constexpr (!Deterministic) {
-            SetAtomicAdd<T>();
-            FixpipeParamsC310<CO2Layout::ROW_MAJOR> fixpipe2GmParams;
-            fixpipe2GmParams.nSize = mmParam.singleN;
-            fixpipe2GmParams.mSize = mmParam.singleM;
-            fixpipe2GmParams.srcStride = AlignTo(fixpipe2GmParams.mSize, static_cast<uint16_t>(C0_SIZE));
-            fixpipe2GmParams.dstStride = AlignTo(constInfo.dSizeQueryIndex, static_cast<uint32_t>(C0_SIZE));
-            fixpipe2GmParams.dualDstCtl = 0;
-            fixpipe2GmParams.params.ndNum = 1;
-            fixpipe2GmParams.params.srcNdStride = 0;
-            fixpipe2GmParams.params.dstNdStride = 0;
-            Fixpipe<T, T, PFA_CFG_ROW_MAJOR_GM>(bmm3Res[runInfo.keyIndexTensorOffset], mm3L0CBuffer.GetTensor<T>(),
-                                                fixpipe2GmParams);
-            mm3L0CBuffer.Set<HardEvent::FIX_M>();
-            SetAtomicNone();
-        } else {
-            FixpipeParamsC310<CO2Layout::ROW_MAJOR> fixpipe2GmParams;
-            fixpipe2GmParams.nSize = mmParam.singleN;
-            fixpipe2GmParams.mSize = mmParam.singleM;
-            fixpipe2GmParams.srcStride = AlignTo(fixpipe2GmParams.mSize, static_cast<uint16_t>(C0_SIZE));
-            fixpipe2GmParams.dstStride = AlignTo(constInfo.dSizeQueryIndex, static_cast<uint32_t>(C0_SIZE));
-            fixpipe2GmParams.dualDstCtl = 0;
-            fixpipe2GmParams.params.ndNum = 1;
-            fixpipe2GmParams.params.srcNdStride = 0;
-            fixpipe2GmParams.params.dstNdStride = 0;
-            Fixpipe<T, T, PFA_CFG_ROW_MAJOR_GM>(deterRes[runInfo.deterResOffset], mm3L0CBuffer.GetTensor<T>(),
-                                                fixpipe2GmParams);
-            mm3L0CBuffer.Set<HardEvent::FIX_M>();
-        }
+    LocalTensor<INPUT_T> reluGradL1Tensor = reluGradResL1Buf.GetTensor<INPUT_T>();
+    // 拷贝左矩阵
+    Buffer<BufferType::L0C> mm3L0CBuffer = commonL0CBuf.Get();
+    mm3L0CBuffer.Wait<HardEvent::FIX_M>();
+    MatmulBase<INPUT_T, INPUT_T, T, M_SPLIT_SIZE, N_SPLIT_SIZE, QUERY_INDEX_SIZE, ABLayout::MK, ABLayout::KN>(
+        reluGradL1Tensor, sYQL1Tensor[runInfo.sTaskIdMod3], l0aBuf, l0bBuf, mm3L0CBuffer.GetTensor<T>(), mmParam);
+    mm3L0CBuffer.Set<HardEvent::M_FIX>();
+    mm3L0CBuffer.Wait<HardEvent::M_FIX>();
+    // fix2ub
+    if constexpr (!Deterministic) {
+        SetAtomicAdd<T>();
+        FixpipeParamsC310<CO2Layout::ROW_MAJOR> fixpipe2GmParams;
+        fixpipe2GmParams.nSize = mmParam.singleN;
+        fixpipe2GmParams.mSize = mmParam.singleM;
+        fixpipe2GmParams.srcStride = AlignTo(fixpipe2GmParams.mSize, static_cast<uint16_t>(C0_SIZE));
+        fixpipe2GmParams.dstStride = AlignTo(constInfo.dSizeQueryIndex, static_cast<uint32_t>(C0_SIZE));
+        fixpipe2GmParams.dualDstCtl = 0;
+        fixpipe2GmParams.params.ndNum = 1;
+        fixpipe2GmParams.params.srcNdStride = 0;
+        fixpipe2GmParams.params.dstNdStride = 0;
+        Fixpipe<T, T, PFA_CFG_ROW_MAJOR_GM>(bmm3Res[runInfo.keyIndexTensorOffset], mm3L0CBuffer.GetTensor<T>(),
+                                            fixpipe2GmParams);
+        mm3L0CBuffer.Set<HardEvent::FIX_M>();
+        SetAtomicNone();
+    } else {
+        FixpipeParamsC310<CO2Layout::ROW_MAJOR> fixpipe2GmParams;
+        fixpipe2GmParams.nSize = mmParam.singleN;
+        fixpipe2GmParams.mSize = mmParam.singleM;
+        fixpipe2GmParams.srcStride = AlignTo(fixpipe2GmParams.mSize, static_cast<uint16_t>(C0_SIZE));
+        fixpipe2GmParams.dstStride = AlignTo(constInfo.dSizeQueryIndex, static_cast<uint32_t>(C0_SIZE));
+        fixpipe2GmParams.dualDstCtl = 0;
+        fixpipe2GmParams.params.ndNum = 1;
+        fixpipe2GmParams.params.srcNdStride = 0;
+        fixpipe2GmParams.params.dstNdStride = 0;
+        Fixpipe<T, T, PFA_CFG_ROW_MAJOR_GM>(deterRes[runInfo.deterResOffset], mm3L0CBuffer.GetTensor<T>(),
+                                            fixpipe2GmParams);
+        mm3L0CBuffer.Set<HardEvent::FIX_M>();
     }
     if (runInfo.isLastBlock) {
         sYQL1Buffer[runInfo.sTaskIdMod3].Set<HardEvent::MTE1_MTE2>();
@@ -289,32 +272,21 @@ __aicore__ inline void DlikgBlockCube<TEMPLATE_ARGS>::ComputeMmDq(
     bool isFixOut)
 {
     uint32_t kSize = runInfo.kProcessSize;
-    uint32_t kLoopTimes = CeilDiv(kSize, VEC_P_BASESIZE);
-    uint32_t tailLoopKSize = kSize - (kLoopTimes - 1) * VEC_P_BASESIZE;
     uint32_t dSize = constInfo.dSizeQueryIndex;
 
-    LocalTensor<INPUT_T> reluGradL1Tensor;
     LocalTensor<INPUT_T> syKL1Tensor = sYKL1Buffer[runInfo.taskIdMod3].GetTensor<INPUT_T>();
-    MMParam mmParam = {constInfo.gSizeQueryIndex, dSize, K_SPLIT_SIZE, false, false, true, true, UNITFLAG_DISABLE};
+    MMParam mmParam = {constInfo.gSizeQueryIndex, dSize, kSize, false, false, true, true, UNITFLAG_DISABLE};
     Buffer<BufferType::L0C> mm4L0CBuffer = mm4L0CSpecialBuf.Get();
-    for (uint32_t kIdx = 0; kIdx < kLoopTimes; kIdx++) {
-        if (kIdx == kLoopTimes - 1) {
-            mmParam.singleK = tailLoopKSize;
-        }
-        reluGradL1Tensor = reluGradResL1Buf.GetTensor<INPUT_T>();
-        int64_t reluGradOffset =
-            kIdx * VEC_P_BASESIZE * AlignTo(constInfo.gSizeQueryIndex, static_cast<uint32_t>(C0_SIZE));
-        int64_t gatherWorkspaceOffset = (runInfo.s2Offset + kIdx * VEC_P_BASESIZE) * dSize;
+    LocalTensor<INPUT_T> reluGradL1Tensor = reluGradResL1Buf.GetTensor<INPUT_T>();
 
-        if (runInfo.s2Offset == 0) {
-            mm4L0CBuffer.Wait<HardEvent::FIX_M>();
-            mmParam.isOutKFisrt = true;
-        } else {
-            mmParam.isOutKFisrt = false;
-        }
-        MatmulBase<INPUT_T, INPUT_T, T, QUERY_INDEX_SIZE, N_SPLIT_SIZE, K_SPLIT_SIZE, ABLayout::MK, ABLayout::KN>(
-            reluGradL1Tensor[reluGradOffset], syKL1Tensor, l0aBuf, l0bBuf, mm4L0CBuffer.GetTensor<T>(), mmParam);
+    if (runInfo.s2Offset == 0) {
+        mm4L0CBuffer.Wait<HardEvent::FIX_M>();
+        mmParam.isOutKFisrt = true;
+    } else {
+        mmParam.isOutKFisrt = false;
     }
+    MatmulBase<INPUT_T, INPUT_T, T, QUERY_INDEX_SIZE, N_SPLIT_SIZE, K_SPLIT_SIZE, ABLayout::MK, ABLayout::KN>(
+        reluGradL1Tensor, syKL1Tensor, l0aBuf, l0bBuf, mm4L0CBuffer.GetTensor<T>(), mmParam);
     mm4L0CBuffer.Set<HardEvent::M_FIX>();
     mm4L0CBuffer.Wait<HardEvent::M_FIX>();
     sYKL1Buffer[runInfo.taskIdMod3].Set<HardEvent::MTE1_MTE2>();

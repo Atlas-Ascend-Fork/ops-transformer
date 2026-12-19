@@ -100,6 +100,8 @@ private:
     TQue<QuePosition::VECIN, 1> scatterAddInQue2[2];
     TQue<QuePosition::VECOUT, 1> dKeyOutQue[2];
     event_t softmaxMte2VEventId;
+    event_t deterMte2VEventId[2];
+    event_t deterMte3VEventId[2];
 };
 
 TEMPLATES_DEF_NO_DEFAULT
@@ -139,7 +141,7 @@ __aicore__ inline void DlikgBlockVec<TEMPLATE_ARGS>::InitBuffers(TPipe* pipe)
 {
     softmaxMte2VEventId = static_cast<event_t>(GetTPipePtr()->FetchEventID(HardEvent::MTE2_V));
     pipe->InitBuffer(this->attnSoftmaxL1Que, 1, DLIKGradConstInfo::BUFFER_SIZE_BYTE_32K);
-    pipe->InitBuffer(this->dkQue, 1, DLIKGradConstInfo::BUFFER_SIZE_BYTE_64K);
+    pipe->InitBuffer(this->dkQue, 1, DLIKGradConstInfo::BUFFER_SIZE_BYTE_32K);
     pipe->InitBuffer(this->reduceSumOutQue[0], 1, DLIKGradConstInfo::BUFFER_SIZE_BYTE_512);
     pipe->InitBuffer(this->reduceSumOutQue[1], 1, DLIKGradConstInfo::BUFFER_SIZE_BYTE_512);
     pipe->InitBuffer(this->reduceSumOutQue[2], 1, DLIKGradConstInfo::BUFFER_SIZE_BYTE_512);
@@ -359,7 +361,8 @@ __aicore__ inline void DlikgBlockVec<TEMPLATE_ARGS>::ProcessVector2(
 
     CrossCoreWaitFlag<2, PIPE_V>(SYNC_MM2_TO_V1_FLAG[runInfo.taskIdMod3]);
     LocalTensor<T> mmRes = bmm1ResBuf.template GetTensor<T>();
-    ProcessVec1Vf<T, float>(reduceSumTensor, mmRes, weightInUb, runInfo.nIndexSize, constInfo.syKBaseSize);
+    ProcessVec1Vf<T, float>(reduceSumTensor, mmRes, weightInUb, runInfo.nIndexSize, constInfo.syKBaseSize,
+                            runInfo.kProcessSize);
 
     WaitFlag<HardEvent::MTE2_V>(softmaxMte2VEventId);
     if (runInfo.isAlign64) {
@@ -419,73 +422,94 @@ __aicore__ inline void DlikgBlockVec<TEMPLATE_ARGS>::ProcessVector2(
 TEMPLATES_DEF_NO_DEFAULT
 __aicore__ inline void DlikgBlockVec<TEMPLATE_ARGS>::ProcessVector3Deter(DLIKGradRunInfo& runInfo)
 {
-    CrossCoreSetFlag<0, PIPE_MTE2>(SYNC_C3_TO_V3_DETER_MTE2_FLAG);
-    CrossCoreWaitFlag<0, PIPE_MTE2>(SYNC_C3_TO_V3_DETER_MTE2_FLAG);
-    LocalTensor<T> dkTensor = this->dkQue.template AllocTensor<T>();
-    int32_t coreNum = GetBlockNum();
-    // Keep each output row on the same V core for every source query in this
-    // K block. Source-dependent partitions would require a barrier per idx to
-    // preserve the order of atomic additions to overlapping output rows.
-    int64_t blockKSize =
+    // 单轮时，所有C核完成FIX同步后才通知各自的V核，且没有上一轮V3任务
+    const bool singleRound = constInfo.formerCoreProcessNNum == 1 && constInfo.maxSeqKV <= PROCESS_KV_SIZE;
+    if (!singleRound) {
+        CrossCoreSetFlag<0, PIPE_MTE2>(SYNC_C3_TO_V3_DETER_MTE2_FLAG);
+        CrossCoreWaitFlag<0, PIPE_MTE2>(SYNC_C3_TO_V3_DETER_MTE2_FLAG);
+    }
+    // 同一 K 行的所有来源由同一 V 核按序累加，只需在轮次边界同步。
+    const int32_t coreNum = GetBlockNum();
+    const int64_t blockKSize =
         Min(static_cast<int64_t>(PROCESS_KV_SIZE),
             Max(static_cast<int64_t>(constInfo.maxSeqKV) - runInfo.s2BlockOffset, static_cast<int64_t>(0)));
-    int64_t perCoreKSize = CeilDiv(blockKSize, static_cast<int64_t>(coreNum));
-    int64_t vCoreKOffset = static_cast<int64_t>(constInfo.aicIdx) * perCoreKSize;
-    int64_t bIdx;
-    int64_t s1Idx;
-    int64_t accumS1Len = 0;
-    int64_t accumS2Len = 0;
-    int32_t actualSeqLensQ = 0;
-    int32_t actualSeqLensK = 0;
-    int64_t deterOffset = runInfo.deterTaskIdMod3 * PROCESS_KV_SIZE * constInfo.dSizeQueryIndex * coreNum;
-    GlobalTensor<T> mm3DeterResGm = deterRes[deterOffset];
-    int64_t usedBS1Index = -1;
-    int64_t bS1Index = -1;
-    int64_t currentS2Size = 0;
-    event_t mte3WaitMte2EventId = static_cast<event_t>(GetTPipePtr()->AllocEventID<AscendC::HardEvent::MTE2_MTE3>());
-    event_t mte2WaitMte3EventId = static_cast<event_t>(GetTPipePtr()->AllocEventID<AscendC::HardEvent::MTE3_MTE2>());
-    SetFlag<AscendC::HardEvent::MTE3_MTE2>(mte2WaitMte3EventId);
-    SetAtomicAdd<T>();
-    for (int32_t idx = 0; idx < coreNum; idx++) {
-        usedBS1Index = runInfo.sTaskId * coreNum + idx;
-        // 重新获取b和S1的值
-        if (!GetBS1Index(usedBS1Index, bIdx, s1Idx, bS1Index, accumS1Len, accumS2Len, actualSeqLensQ, actualSeqLensK,
-                         runInfo.taskId, currentS2Size)) {
-            continue;
+    const int64_t perCoreKSize = CeilDiv(blockKSize, static_cast<int64_t>(coreNum));
+    const int64_t vCoreKOffset = static_cast<int64_t>(constInfo.aicIdx) * perCoreKSize;
+    // Clip the source loop only. Workspace strides still use the full core count.
+    const int64_t firstBS1Index = static_cast<int64_t>(runInfo.sTaskId) * coreNum;
+    const int64_t remaining = static_cast<int64_t>(constInfo.totalNum) - firstBS1Index;
+    if (vCoreKOffset < blockKSize && remaining > 0) {
+        const int32_t validCoreNum = static_cast<int32_t>(Min(remaining, static_cast<int64_t>(coreNum)));
+        LocalTensor<T> dkTensor = this->dkQue.template AllocTensor<T>();
+        const int64_t roundOffset = runInfo.deterTaskIdMod3 * constInfo.deterCoreStride * coreNum;
+        GlobalTensor<T> mm3DeterResGm = deterRes[roundOffset];
+
+        constexpr uint32_t dkCopyElems = DLIKGradConstInfo::BUFFER_SIZE_BYTE_32K / (ALIGN_NUM_2 * sizeof(T));
+        // 每个槽独立同步读写，跨来源交替使用，避免覆盖尚未写回的数据。
+        const int32_t dkCopyRows = static_cast<int32_t>(dkCopyElems / constInfo.dSizeQueryIndex);
+        for (uint32_t i = 0; i < ALIGN_NUM_2; ++i) {
+            deterMte2VEventId[i] = static_cast<event_t>(GetTPipePtr()->AllocEventID<HardEvent::MTE2_MTE3>());
+            deterMte3VEventId[i] = static_cast<event_t>(GetTPipePtr()->AllocEventID<HardEvent::MTE3_MTE2>());
+            SetFlag<HardEvent::MTE3_MTE2>(deterMte3VEventId[i]);
         }
-        int64_t processSize = Min(Max(currentS2Size - runInfo.s2BlockOffset, static_cast<int64_t>(0)), blockKSize);
-        int32_t vRealKSize =
-            static_cast<int32_t>(Min(Max(processSize - vCoreKOffset, static_cast<int64_t>(0)), perCoreKSize));
-        if (vRealKSize <= 0) {
-            continue;
+
+        int64_t bIdx;
+        int64_t s1Idx;
+        int64_t accumS1Len = 0;
+        int64_t accumS2Len = 0;
+        int32_t actualSeqLensQ = 0;
+        int32_t actualSeqLensK = 0;
+        int64_t bS1Index = -1;
+        int64_t currentS2Size = 0;
+        constexpr bool reuseBatch =
+            Layout_Q == DLILayout::TND && !HasSequsedQ && SparseMode == DLISparseMode::DefaultMask;
+        uint32_t slot = 0;
+        SetAtomicAdd<T>();
+        for (int32_t idx = 0; idx < validCoreNum; idx++) {
+            const int64_t usedBS1Index = firstBS1Index + idx;
+            if ((!reuseBatch || usedBS1Index >= accumS1Len + actualSeqLensQ) &&
+                !GetBS1Index(usedBS1Index, bIdx, s1Idx, bS1Index, accumS1Len, accumS2Len, actualSeqLensQ,
+                             actualSeqLensK, runInfo.taskId, currentS2Size)) {
+                continue;
+            }
+            const int64_t processSize =
+                Min(Max(currentS2Size - runInfo.s2BlockOffset, static_cast<int64_t>(0)), blockKSize);
+            const int32_t vRealKSize =
+                static_cast<int32_t>(Min(Max(processSize - vCoreKOffset, static_cast<int64_t>(0)), perCoreKSize));
+            if (vRealKSize <= 0) {
+                continue;
+            }
+            for (int32_t rowOffset = 0; rowOffset < vRealKSize; rowOffset += dkCopyRows) {
+                const int32_t copyRows = Min(vRealKSize - rowOffset, dkCopyRows);
+                const uint32_t copyElems = copyRows * constInfo.dSizeQueryIndex;
+                const int64_t blockRow = vCoreKOffset + rowOffset;
+                const int64_t srcOffset = idx * constInfo.deterCoreStride + blockRow * constInfo.dSizeQueryIndex;
+                const int64_t dstOffset = (accumS2Len + runInfo.s2BlockOffset + blockRow) * constInfo.dSizeQueryIndex;
+                GlobalTensor<T> srcGm = mm3DeterResGm[srcOffset];
+                LocalTensor<T> dkTile = dkTensor[slot * dkCopyElems];
+                WaitFlag<HardEvent::MTE3_MTE2>(deterMte3VEventId[slot]);
+                DataCopy(dkTile, srcGm, copyElems);
+                SetFlag<HardEvent::MTE2_MTE3>(deterMte2VEventId[slot]);
+                WaitFlag<HardEvent::MTE2_MTE3>(deterMte2VEventId[slot]);
+                DataCopy(bmm3Res[dstOffset], dkTile, copyElems);
+                SetFlag<HardEvent::MTE3_MTE2>(deterMte3VEventId[slot]);
+                slot ^= 1U;
+            }
         }
-        const int32_t dkCopyRows = static_cast<int32_t>(
-            Min(static_cast<int64_t>(128), static_cast<int64_t>(DLIKGradConstInfo::BUFFER_SIZE_BYTE_64K) /
-                                               (constInfo.dSizeQueryIndex * static_cast<int64_t>(sizeof(T)))));
-        for (int32_t rowOffset = 0; rowOffset < vRealKSize; rowOffset += dkCopyRows) {
-            int32_t copyRows = Min(vRealKSize - rowOffset, dkCopyRows);
-            int64_t mm3GmBaseOffset = idx * PROCESS_KV_SIZE * constInfo.dSizeQueryIndex +
-                                      (vCoreKOffset + rowOffset) * constInfo.dSizeQueryIndex;
-            int64_t bmm3Offset =
-                (accumS2Len + runInfo.s2BlockOffset + vCoreKOffset + rowOffset) * constInfo.dSizeQueryIndex;
-            GlobalTensor<T> srcGm = mm3DeterResGm[mm3GmBaseOffset];
-            WaitFlag<AscendC::HardEvent::MTE3_MTE2>(mte2WaitMte3EventId);
-            DataCopy(dkTensor, srcGm, copyRows * constInfo.dSizeQueryIndex);
-            SetFlag<AscendC::HardEvent::MTE2_MTE3>(mte3WaitMte2EventId);
-            WaitFlag<AscendC::HardEvent::MTE2_MTE3>(mte3WaitMte2EventId);
-            DataCopy(bmm3Res[bmm3Offset], dkTensor, copyRows * constInfo.dSizeQueryIndex);
-            SetFlag<AscendC::HardEvent::MTE3_MTE2>(mte2WaitMte3EventId);
+        SetAtomicNone();
+
+        for (uint32_t i = 0; i < ALIGN_NUM_2; ++i) {
+            WaitFlag<HardEvent::MTE3_MTE2>(deterMte3VEventId[i]);
+            GetTPipePtr()->ReleaseEventID<HardEvent::MTE2_MTE3>(deterMte2VEventId[i]);
+            GetTPipePtr()->ReleaseEventID<HardEvent::MTE3_MTE2>(deterMte3VEventId[i]);
         }
+        this->dkQue.template FreeTensor(dkTensor);
     }
-    SetAtomicNone();
-    WaitFlag<AscendC::HardEvent::MTE3_MTE2>(mte2WaitMte3EventId);
-    GetTPipePtr()->ReleaseEventID<AscendC::HardEvent::MTE2_MTE3>(mte3WaitMte2EventId);
-    GetTPipePtr()->ReleaseEventID<AscendC::HardEvent::MTE3_MTE2>(mte2WaitMte3EventId);
-    this->dkQue.template FreeTensor(dkTensor);
-    // All V cores, including idle ones, finish reading the workspace before
-    // notifying the C cores that the next deterministic round may proceed.
-    CrossCoreSetFlag<0, PIPE_MTE3>(SYNC_C3_TO_V3_DETER_SA_FLAG);
-    CrossCoreWaitFlag<0, PIPE_MTE3>(SYNC_C3_TO_V3_DETER_SA_FLAG);
+    // 单轮无后续工作区复用，由 ProcessDeter 末尾的 SyncAll 收尾。所有核使用相同的全局条件。
+    if (!singleRound) {
+        CrossCoreSetFlag<0, PIPE_MTE3>(SYNC_C3_TO_V3_DETER_SA_FLAG);
+        CrossCoreWaitFlag<0, PIPE_MTE3>(SYNC_C3_TO_V3_DETER_SA_FLAG);
+    }
 }
 
 TEMPLATES_DEF
