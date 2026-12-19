@@ -58,18 +58,21 @@ __aicore__ inline void BoolCopyInRegbase(const LocalTensor<uint8_t>& dstTensor, 
     if (s1Size == 0 || s2Size == 0) {
         return;
     }
-    DataCopyParams dataCopyParams;
-    dataCopyParams.blockCount = s1Size;
-    dataCopyParams.blockLen = CeilDiv(s2Size, blockBytes);
-    dataCopyParams.dstStride = CeilDiv(s2BaseSize, blockBytes) - dataCopyParams.blockLen;
     if (totalS2Size % blockBytes == 0) {
+        DataCopyParams dataCopyParams;
+        dataCopyParams.blockCount = s1Size;
+        dataCopyParams.blockLen = CeilDiv(s2Size, blockBytes);
+        dataCopyParams.dstStride = CeilDiv(s2BaseSize, blockBytes) - dataCopyParams.blockLen;
         dataCopyParams.srcStride = (totalS2Size - s2Size) / blockBytes;
         DataCopy(dstTensor, srcTensor[srcOffset], dataCopyParams);
     } else {
-        dataCopyParams.blockLen = s2Size;
-        dataCopyParams.srcStride = totalS2Size - s2Size;
-        DataCopyPadParams dataCopyPadParams;
-        DataCopyPad(dstTensor, srcTensor[srcOffset], dataCopyParams, dataCopyPadParams);
+        DataCopyExtParams dataCopyExtParams{};
+        dataCopyExtParams.blockCount = s1Size;
+        dataCopyExtParams.blockLen = s2Size;
+        dataCopyExtParams.srcStride = totalS2Size - s2Size;
+        dataCopyExtParams.dstStride = CeilDiv(s2BaseSize, blockBytes) - CeilDiv(s2Size, blockBytes);
+        DataCopyPadExtParams<uint8_t> dataCopyPadParams{false, 0, 0, 0};
+        DataCopyPad(dstTensor, srcTensor[srcOffset], dataCopyExtParams, dataCopyPadParams);
     }
 }
 

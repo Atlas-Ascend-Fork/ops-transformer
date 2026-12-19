@@ -221,9 +221,14 @@ __aicore__ inline void CopyInMaxSumWithTbuf(FagConstInfo& constInfo, FagRunInfo&
     uint16_t srcStride = 0;
 
     if (constInfo.tndMaxSumLayout == MAX_SUM_TND) {
-        maxSumGmOffset = (runInfo.queryGmOffset / constInfo.commonConstInfo.dSize +
-                          runInfo.commonRunInfo.vecS1Offset * constInfo.commonConstInfo.n2G) *
-                         MAX_SUM_REDUCE_AXIS_SIZE / sizeof(T2);
+        // The physical query stride excludes RoPE. Index TND statistics by token and head directly.
+        maxSumGmOffset = runInfo.lastBatchTotalS1BOffset / constInfo.commonConstInfo.n2GD +
+                         runInfo.commonRunInfo.s1oIdx * constInfo.commonConstInfo.s1BaseSize +
+                         runInfo.commonRunInfo.vecS1Offset;
+        maxSumGmOffset =
+            (maxSumGmOffset * constInfo.commonConstInfo.n2G +
+             runInfo.commonRunInfo.n2oIdx * constInfo.commonConstInfo.gSize + runInfo.commonRunInfo.goIdx) *
+            MAX_SUM_REDUCE_AXIS_SIZE / sizeof(T2);
         sfmgGmOffset = GetBNSOffset<T2, VECTOR_BASEM>(constInfo, runInfo);
     } else if (constInfo.commonConstInfo.layoutType == TND) {
         maxSumGmOffset = GetBNSOffset<T2, VECTOR_BASEM>(constInfo, runInfo);
