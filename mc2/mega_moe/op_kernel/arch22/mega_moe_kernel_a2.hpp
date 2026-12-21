@@ -64,6 +64,7 @@ public:
     static constexpr uint32_t SCALE_BATCH_ROWS = 32;
     static constexpr uint32_t DISPATCH_EXPERT_BATCH = 8;
     static constexpr uint32_t RECV_PEER_WORKERS = 4;
+    static constexpr int64_t A2_PERMUTE_CHUNK = MegaMoeConfig::A2_DEFAULT_PERMUTE_CHUNK_TOKENS;
     static constexpr uint32_t LARGE_PERMUTE_CHUNK = 8192;
     static constexpr bool COMPACT_DISPATCH_ROWS = true;
     static constexpr bool IS_W4A8 = IsW4A8_;
@@ -135,6 +136,7 @@ public:
         int64_t topK;
         uint32_t epilogueCoreNum;
         uint32_t epilogueGranularity{0};
+        // Group-level pipeline tuning (shared CreateDispatchParams; A2 keeps defaults).
         float swigluLimit;
         uint32_t activationCode{0};
         float activationParams1{Epilogue::SwigluOaiActivation::DEFAULT_ALPHA};
@@ -1315,12 +1317,13 @@ private:
     void RunChunkPrologue(Params const& params, int64_t chunkTokens, int64_t hidden, int64_t topK, int64_t tokenBase,
                           GM_ADDR localTokenPerExpert)
     {
-        if (PermuteChunk(params) > PERMUTE_CHUNK) {
+        if (PermuteChunk(params) > A2_PERMUTE_CHUNK) {
             RunChunkPrologueCapacity<LARGE_PERMUTE_CHUNK,
                                      COMPACT_DISPATCH_ROWS ? MegaMoeConfig::A2_BATCHED_ROW_PADDING : ALIGN_512>(
                 params, chunkTokens, hidden, topK, tokenBase, localTokenPerExpert);
         } else {
-            RunChunkPrologueCapacity<PERMUTE_CHUNK>(params, chunkTokens, hidden, topK, tokenBase, localTokenPerExpert);
+            RunChunkPrologueCapacity<A2_PERMUTE_CHUNK>(params, chunkTokens, hidden, topK, tokenBase,
+                                                       localTokenPerExpert);
         }
     }
 

@@ -70,6 +70,7 @@ public:
         int32_t EP;
         int32_t expertPerRank;
         int32_t n2;
+        int32_t eventBase{0};
 
         CATLASS_DEVICE
         Params() {};
@@ -88,10 +89,10 @@ public:
         : params(params)
     {
         size_t ubOffset = 0;
-        int32_t eventVMTE2 = 0;
-        int32_t eventMTE2V = 0;
-        int32_t eventMTE3V = 0;
-        int32_t eventVMTE3 = 0;
+        int32_t eventVMTE2 = params.eventBase;
+        int32_t eventMTE2V = params.eventBase;
+        int32_t eventMTE3V = params.eventBase;
+        int32_t eventVMTE3 = params.eventBase;
         int32_t blockN = params.n2;
         for (uint32_t i = 0; i < UB_STAGES; ++i) {
             ubCList[i] = resource.ubBuf.template GetBufferByByte<ElementC>(ubOffset);

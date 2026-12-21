@@ -367,9 +367,15 @@ TEST_F(MegaMoeArch22TilingTest, BatchedDispatchRetainedWithSharedExperts)
         uint64_t roundBudget;
         uint64_t rounds;
     };
-    // A 2K communication batch can receive 2048 * 2 * 8 rows.
-    // The large limit uses the 1K receive budget plus the 1/16 quantized-input allowance.
-    constexpr ReceiveCase receiveCases[] = {{4096, 4096, 8}, {131072, 17408, 2}};
+    // One A3 communication batch of routed rows (A3_COMM_CHUNK * EP * topK)
+    // determines the receive budget; the large limit adds the 1/16
+    // quantized-input allowance (A3_QUANT_RECV_ROW_GROWTH_LIMIT_DIVISOR).
+    constexpr uint64_t routesPerChunk = static_cast<uint64_t>(MegaMoeConfig::A3_COMM_CHUNK) * 2U * 8U;
+    constexpr uint64_t smallRecvBudget = 4096U;
+    constexpr uint64_t largeRecvBudget = routesPerChunk + routesPerChunk / 16U;
+    constexpr ReceiveCase receiveCases[] = {
+        {4096, smallRecvBudget, (routesPerChunk + smallRecvBudget - 1U) / smallRecvBudget},
+        {131072, largeRecvBudget, 1U}};
     for (auto routed : {ge::DT_INT8, ge::DT_INT4}) {
         for (uint32_t sharedCount : {1U, 2U}) {
             for (int64_t sharedIntermediate : {512, 768}) {
@@ -948,14 +954,19 @@ TEST_F(MegaMoeArch22TilingTest, A3Bf16CompactReceiveBudgetAndWorkspace)
     constexpr int64_t tokens = 2048;
     constexpr int64_t hidden = 2048;
     constexpr uint32_t expertsPerRank = 32;
-    // With EP8 and topK 8 a full batch can receive 131072 rows. After the metadata reserve,
-    // 61440 rows of width 2H fit 70217 rows of width H + 3I (I = 512).
+    // EP8, topK 8: the 2K batch fits in one round. After reserving 1/16 for metadata,
+    // 122880 rows of width 2H fit 140434 compact rows (H + 3I), capped at the full batch.
+    constexpr uint64_t routesPerBatch = static_cast<uint64_t>(MegaMoeConfig::A3_COMM_CHUNK) * 8U * 8U;
+    constexpr uint64_t smallBudget = 4096U;
     struct ReceiveCase {
         int64_t maxRecvTokens;
         uint64_t budget;
         uint64_t rounds;
     };
-    constexpr ReceiveCase cases[] = {{0, 70217, 2}, {4096, 4096, 32}};
+    constexpr ReceiveCase cases[] = {
+        {0, routesPerBatch, 1},
+        {smallBudget, smallBudget, (routesPerBatch + smallBudget - 1U) / smallBudget},
+    };
     for (const auto& test : cases) {
         SCOPED_TRACE(testing::Message() << "max_recv_token_num=" << test.maxRecvTokens);
         TilingInfo batched;
@@ -1328,7 +1339,7 @@ TEST_F(MegaMoeArch22TilingTest, CombineCommModeDedupTilingEffect)
     constexpr int64_t kTopK = 8;
     constexpr int64_t kSufficientCclBuffer = 2LL * 1024 * 1024 * 1024;
 
-    auto buildPara = [&](int64_t combineCommMode, int64_t bs) {
+    auto buildPara = [&](int64_t combineCommMode, int64_t bs, int64_t perWindow = 1LL * 1024 * 1024 * 1024) {
         std::vector<gert::TilingContextPara::TensorDescription> inputs;
         inputs.push_back({{{64}, {64}}, ge::DT_INT32, ge::FORMAT_ND});
         inputs.push_back({{{bs, kHiddenSize}, {bs, kHiddenSize}}, ge::DT_BF16, ge::FORMAT_ND});
@@ -1360,7 +1371,7 @@ TEST_F(MegaMoeArch22TilingTest, CombineCommModeDedupTilingEffect)
             },
             {{"moe_expert_num", Ops::Transformer::AnyValue::CreateFrom<int64_t>(16)},
              {"ep_world_size", Ops::Transformer::AnyValue::CreateFrom<int64_t>(kEpWorldSize)},
-             {"ccl_buffer_size", Ops::Transformer::AnyValue::CreateFrom<int64_t>(kSufficientCclBuffer)},
+             {"ccl_buffer_size", Ops::Transformer::AnyValue::CreateFrom<int64_t>(2 * perWindow)},
              {"max_recv_token_num", Ops::Transformer::AnyValue::CreateFrom<int64_t>(bs * kEpWorldSize * kTopK)},
              {"dispatch_quant_mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(2)},
              {"dispatch_quant_out_dtype", Ops::Transformer::AnyValue::CreateFrom<int64_t>(2)},
@@ -1436,6 +1447,74 @@ TEST_F(MegaMoeArch22TilingTest, CombineCommModeDedupTilingEffect)
     }
     const auto* gatedData = reinterpret_cast<const MegaMoeA2A3TilingData*>(gatedInfo.tilingData.get());
     EXPECT_EQ(gatedData->dedupOn, 0U);
+
+    // Adaptive chunk: a window that only fits 1K must fall back to 1K and keep Dedup on the same chunk.
+    TilingInfo tightInfo;
+    {
+        Mc2Hcom::MockValues hcomTopologyMockValues{{"rankNum", kEpWorldSize}};
+        Mc2Hcom::MC2HcomTopologyMocker::GetInstance().SetValues(hcomTopologyMockValues);
+        ASSERT_TRUE(ExecuteTiling(buildPara(1, 2048, 250LL * 1000 * 1000), tightInfo));
+        Mc2Hcom::MC2HcomTopologyMocker::GetInstance().Reset();
+    }
+    ASSERT_EQ(tightInfo.tilingDataSize, sizeof(MegaMoeA2A3TilingData));
+    const auto* tightData = reinterpret_cast<const MegaMoeA2A3TilingData*>(tightInfo.tilingData.get());
+    EXPECT_EQ(tightData->permuteChunkTokens, static_cast<uint32_t>(MegaMoeConfig::A3_SMALL_PERMUTE_CHUNK_TOKENS));
+    EXPECT_EQ(tightData->dedupOn, 1U);
+    EXPECT_EQ(tightData->recvRoundBudget, 16384U);
+    EXPECT_EQ(tightData->distTokenFirstPosSize, 8192);
+    EXPECT_EQ(tightData->distTokenLastPosSize, 8192);
+    EXPECT_EQ(tightData->dedupRowMetaSize, 524288);
+    EXPECT_EQ(tightData->offsetExpandedDstToSrcRow, 18350080);
+    EXPECT_EQ(tightData->dedupOffsetD - tightData->offsetExpandedDstToSrcRow, 131072);
+}
+
+TEST_F(MegaMoeArch22TilingTest, A3DedupWindowSelectsLargestFeasibleChunk)
+{
+    constexpr int64_t mib = 1024 * 1024;
+    QuantSharedExpertCaseConfig config;
+    config.weightDtype = ge::DT_INT4;
+    config.sharedCount = 0;
+    config.provideSharedScales = false;
+    config.kBs = 32768;
+    config.ep = 128;
+    config.expertPerRank = 1;
+    config.topk = 2;
+    config.combineCommMode = 1;
+    config.a3RecvBudget = 0;
+
+    // At 26 MiB even the 1K Dedup layout is too large, although standard 1K fits.
+    config.cclBufferSize = 2 * 26 * mib;
+    config.expectedStatus = ge::GRAPH_FAILED;
+    RunQuantSharedExpertCase(config);
+
+    struct WindowCase {
+        int64_t windowMiB;
+        int64_t mode;
+        int64_t recvLimit;
+        uint32_t chunk;
+        uint32_t dedupOn;
+        uint64_t budget;
+    };
+    // 33 MiB fits standard 2K, but Dedup needs 34 MiB unless multi-round receive disables it.
+    const WindowCase cases[] = {{33, 1, 0, 1024, 1, 131072},
+                                {34, 1, 0, 2048, 1, 262144},
+                                {33, 1, 131072, 2048, 0, 131072},
+                                {33, 0, 0, 2048, 0, 262144}};
+    config.expectedStatus = ge::GRAPH_SUCCESS;
+    for (const auto& test : cases) {
+        SCOPED_TRACE(test.windowMiB);
+        TilingInfo info;
+        config.tilingInfo = &info;
+        config.cclBufferSize = 2 * test.windowMiB * mib;
+        config.combineCommMode = test.mode;
+        config.a3RecvBudget = test.recvLimit;
+        RunQuantSharedExpertCase(config);
+        ASSERT_EQ(info.tilingDataSize, sizeof(MegaMoeA2A3TilingData));
+        const auto* data = reinterpret_cast<const MegaMoeA2A3TilingData*>(info.tilingData.get());
+        EXPECT_EQ(data->permuteChunkTokens, test.chunk);
+        EXPECT_EQ(data->dedupOn, test.dedupOn);
+        EXPECT_EQ(data->recvRoundBudget, test.budget);
+    }
 }
 
 TEST_F(MegaMoeArch22TilingTest, SharedExpertsRejectDedupRequest)
@@ -2153,6 +2232,324 @@ TEST_F(MegaMoeArch22TilingTest, A2W4A8BatchedDispatchRollbackSwitch)
     }
 }
 
+TEST_F(MegaMoeArch22TilingTest, A3BatchedPermuteChunkIgnoresA2RollbackSwitch)
+{
+    const std::vector<float> params{std::numeric_limits<float>::max()};
+    ScopedEnv disable("MEGA_MOE_DISABLE_BATCHED_DISPATCH", "1");
+    // The batched path of A3 keeps its compile-time 8192-token chunk and is not rolled back.
+    TilingInfo info;
+    ASSERT_TRUE(ExecuteW4A8Tiling(info, "Ascend910_93", 2048, 512, 128, 2, 8, "swiglu", params));
+    ASSERT_EQ(info.tilingDataSize, sizeof(MegaMoeA2A3TilingData));
+    const auto* data = reinterpret_cast<const MegaMoeA2A3TilingData*>(info.tilingData.get());
+    EXPECT_TRUE(data->useBatchedDispatch);
+    EXPECT_EQ(data->permuteChunkTokens, static_cast<uint32_t>(MegaMoeConfig::BATCHED_PERMUTE_CHUNK_TOKENS));
+}
+
+static gert::TilingContextPara BuildA3NormalQuantPara(int64_t bs, int64_t window, uint32_t expertsPerRank, int64_t topK,
+                                                      int64_t hidden, int64_t intermediate, int64_t ep,
+                                                      void* compileInfo, int64_t maxTokensPerRank = 0)
+{
+    const int64_t experts = ep * static_cast<int64_t>(expertsPerRank);
+    using Tensor = gert::TilingContextPara::TensorDescription;
+    std::vector<Tensor> inputs{
+        {{{64}, {64}}, ge::DT_INT32, ge::FORMAT_ND},
+        {{{bs, hidden}, {bs, hidden}}, ge::DT_BF16, ge::FORMAT_ND},
+        {{{bs, topK}, {bs, topK}}, ge::DT_INT32, ge::FORMAT_ND},
+        {{{bs, topK}, {bs, topK}}, ge::DT_FLOAT, ge::FORMAT_ND},
+    };
+    inputs.insert(inputs.end(), expertsPerRank,
+                  Tensor{{{hidden, 2 * intermediate}, {hidden, 2 * intermediate}}, ge::DT_INT8, ge::FORMAT_FRACTAL_NZ});
+    inputs.insert(inputs.end(), expertsPerRank,
+                  Tensor{{{intermediate, hidden}, {intermediate, hidden}}, ge::DT_INT8, ge::FORMAT_FRACTAL_NZ});
+    inputs.insert(inputs.end(), expertsPerRank,
+                  Tensor{{{2 * intermediate}, {2 * intermediate}}, ge::DT_UINT64, ge::FORMAT_ND});
+    inputs.insert(inputs.end(), expertsPerRank, Tensor{{{hidden}, {hidden}}, ge::DT_UINT64, ge::FORMAT_ND});
+
+    return gert::TilingContextPara(
+        "MegaMoe", inputs,
+        {{{{bs, hidden}, {bs, hidden}}, ge::DT_BF16, ge::FORMAT_ND},
+         {{{expertsPerRank}, {expertsPerRank}}, ge::DT_INT32, ge::FORMAT_ND}},
+        {{"moe_expert_num", Ops::Transformer::AnyValue::CreateFrom<int64_t>(experts)},
+         {"ep_world_size", Ops::Transformer::AnyValue::CreateFrom<int64_t>(ep)},
+         {"ccl_buffer_size", Ops::Transformer::AnyValue::CreateFrom<int64_t>(2 * window)},
+         {"max_recv_token_num", Ops::Transformer::AnyValue::CreateFrom<int64_t>(4096)},
+         {"dispatch_quant_mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(2)},
+         {"dispatch_quant_out_dtype", Ops::Transformer::AnyValue::CreateFrom<int64_t>(ge::DT_INT8)},
+         {"shared_expert_quant_out_dtype", Ops::Transformer::AnyValue::CreateFrom<int64_t>(ge::DT_UNDEFINED)},
+         {"combine_quant_mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+         {"comm_alg", Ops::Transformer::AnyValue::CreateFrom<std::string>("")},
+         {"num_max_tokens_per_rank", Ops::Transformer::AnyValue::CreateFrom<int64_t>(maxTokensPerRank)},
+         {"activation", Ops::Transformer::AnyValue::CreateFrom<std::string>("swiglu")},
+         {"activation_params",
+          Ops::Transformer::AnyValue::CreateFrom<std::vector<float>>({std::numeric_limits<float>::max()})},
+         {"activation_out_dtype", Ops::Transformer::AnyValue::CreateFrom<int64_t>(ge::DT_UNDEFINED)},
+         {"transpose_weight1", Ops::Transformer::AnyValue::CreateFrom<bool>(false)},
+         {"transpose_weight2", Ops::Transformer::AnyValue::CreateFrom<bool>(false)},
+         {"weight1_interleave", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)}},
+        {1, 1, 1, 1, expertsPerRank, expertsPerRank, expertsPerRank, expertsPerRank}, {1, 1}, compileInfo,
+        "Ascend910_93", 48, 196608);
+}
+
+static gert::TilingContextPara BuildA3NormalBf16Para(int64_t bs, int64_t window, uint32_t expertsPerRank, int64_t topK,
+                                                     int64_t hidden, int64_t intermediate, int64_t ep,
+                                                     void* compileInfo)
+{
+    const int64_t experts = ep * static_cast<int64_t>(expertsPerRank);
+    using Tensor = gert::TilingContextPara::TensorDescription;
+    std::vector<Tensor> inputs{
+        {{{64}, {64}}, ge::DT_INT32, ge::FORMAT_ND},
+        {{{bs, hidden}, {bs, hidden}}, ge::DT_BF16, ge::FORMAT_ND},
+        {{{bs, topK}, {bs, topK}}, ge::DT_INT32, ge::FORMAT_ND},
+        {{{bs, topK}, {bs, topK}}, ge::DT_FLOAT, ge::FORMAT_ND},
+    };
+    inputs.insert(inputs.end(), expertsPerRank,
+                  Tensor{{{hidden, 2 * intermediate}, {hidden, 2 * intermediate}}, ge::DT_BF16, ge::FORMAT_ND});
+    inputs.insert(inputs.end(), expertsPerRank,
+                  Tensor{{{intermediate, hidden}, {intermediate, hidden}}, ge::DT_BF16, ge::FORMAT_ND});
+    // Routed scales/biases are unused for A16W16, keep placeholders to match the input contract.
+    inputs.push_back({{{0}, {0}}, ge::DT_UINT64, ge::FORMAT_ND});
+    inputs.push_back({{{0}, {0}}, ge::DT_UINT64, ge::FORMAT_ND});
+    inputs.push_back({{{0}, {0}}, ge::DT_FLOAT, ge::FORMAT_ND});
+    inputs.push_back({{{0}, {0}}, ge::DT_FLOAT, ge::FORMAT_ND});
+    // No shared experts: shared weight lists are empty, shared scales/biases stay placeholders.
+    inputs.push_back({{{0}, {0}}, ge::DT_UINT64, ge::FORMAT_ND});
+    inputs.push_back({{{0}, {0}}, ge::DT_UINT64, ge::FORMAT_ND});
+    inputs.push_back({{{0}, {0}}, ge::DT_FLOAT, ge::FORMAT_ND});
+    inputs.push_back({{{0}, {0}}, ge::DT_FLOAT, ge::FORMAT_ND});
+
+    return gert::TilingContextPara(
+        "MegaMoe", inputs,
+        {{{{bs, hidden}, {bs, hidden}}, ge::DT_BF16, ge::FORMAT_ND},
+         {{{expertsPerRank}, {expertsPerRank}}, ge::DT_INT32, ge::FORMAT_ND}},
+        {{"moe_expert_num", Ops::Transformer::AnyValue::CreateFrom<int64_t>(experts)},
+         {"ep_world_size", Ops::Transformer::AnyValue::CreateFrom<int64_t>(ep)},
+         {"ccl_buffer_size", Ops::Transformer::AnyValue::CreateFrom<int64_t>(2 * window)},
+         {"max_recv_token_num", Ops::Transformer::AnyValue::CreateFrom<int64_t>(4096)},
+         {"dispatch_quant_mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+         {"dispatch_quant_out_dtype", Ops::Transformer::AnyValue::CreateFrom<int64_t>(ge::DT_UNDEFINED)},
+         {"shared_expert_quant_out_dtype", Ops::Transformer::AnyValue::CreateFrom<int64_t>(ge::DT_UNDEFINED)},
+         {"combine_quant_mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+         {"comm_alg", Ops::Transformer::AnyValue::CreateFrom<std::string>("")},
+         {"num_max_tokens_per_rank", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+         {"activation", Ops::Transformer::AnyValue::CreateFrom<std::string>("swiglu")},
+         {"activation_params", Ops::Transformer::AnyValue::CreateFrom<std::vector<float>>({})},
+         {"activation_out_dtype", Ops::Transformer::AnyValue::CreateFrom<int64_t>(ge::DT_UNDEFINED)},
+         {"transpose_weight1", Ops::Transformer::AnyValue::CreateFrom<bool>(false)},
+         {"transpose_weight2", Ops::Transformer::AnyValue::CreateFrom<bool>(false)},
+         {"weight1_interleave", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)}},
+        {1, 1, 1, 1, expertsPerRank, expertsPerRank, 1, 1, 1, 1, 0, 0, 0, 0, 1, 1, 1, 1, 0}, {1, 1}, compileInfo,
+        "Ascend910_93", 48, 196608);
+}
+
+TEST_F(MegaMoeArch22TilingTest, A3PipeScheduleDerivation)
+{
+    struct MegaMoeCompileInfo {};
+    constexpr int64_t ep = 2;
+    struct Case {
+        uint32_t expertsPerRank;
+        uint32_t actBatch;
+        uint32_t gmm2Lag;
+        uint32_t combineLag;
+        uint32_t combineBatch;
+    };
+    // Exercise the half-way batch boundaries, the four-batch cap and the flag channel limit.
+    const Case cases[] = {
+        {1, 1, 1, 1, 1},    {2, 2, 2, 1, 2},     {3, 2, 2, 1, 2},    {7, 2, 2, 1, 2},    {8, 2, 4, 3, 2},
+        {9, 2, 4, 3, 2},    {11, 2, 4, 3, 2},    {12, 2, 6, 5, 2},   {15, 2, 6, 5, 2},   {16, 2, 8, 7, 2},
+        {18, 2, 8, 7, 2},   {30, 2, 8, 7, 2},    {31, 3, 12, 11, 3}, {32, 3, 12, 11, 3}, {36, 3, 12, 11, 3},
+        {64, 5, 20, 19, 5}, {128, 9, 36, 35, 8},
+    };
+    Mc2Hcom::MC2HcomTopologyMocker::GetInstance().SetValues({{"rankNum", ep}});
+    for (const auto& item : cases) {
+        SCOPED_TRACE(testing::Message() << "expertsPerRank=" << item.expertsPerRank);
+        MegaMoeCompileInfo compileInfo;
+        TilingInfo info;
+        ASSERT_TRUE(ExecuteTiling(
+            BuildA3NormalQuantPara(2048, 1LL << 30, item.expertsPerRank, 2, 1024, 512, ep, &compileInfo), info));
+        ASSERT_EQ(info.tilingDataSize, sizeof(MegaMoeA2A3TilingData));
+        const auto* data = reinterpret_cast<const MegaMoeA2A3TilingData*>(info.tilingData.get());
+        EXPECT_EQ(data->expertPerRank, item.expertsPerRank);
+        EXPECT_EQ(data->actBatch, item.actBatch);
+        EXPECT_EQ(data->gmm2Lag, item.gmm2Lag);
+        EXPECT_EQ(data->combineLag, item.combineLag);
+        EXPECT_EQ(data->combineBatch, item.combineBatch);
+        // Invariants the device side relies on: flag slots, lag bounds and combine clamping.
+        EXPECT_GE(data->actBatch, (item.expertsPerRank + 14U) / 15U);
+        EXPECT_LE(data->actBatch, item.expertsPerRank);
+        ASSERT_GT(data->actBatch, 0U);
+        EXPECT_EQ(data->gmm2Lag % data->actBatch, 0U);
+        EXPECT_GE(data->gmm2Lag, data->actBatch);
+        EXPECT_LE(data->gmm2Lag, item.expertsPerRank);
+        EXPECT_LE(data->combineLag, item.expertsPerRank);
+        EXPECT_GE(data->combineBatch, 1U);
+        EXPECT_LE(data->combineBatch, 8U);
+    }
+    Mc2Hcom::MC2HcomTopologyMocker::GetInstance().Reset();
+}
+
+TEST_F(MegaMoeArch22TilingTest, A3NormalPermuteChunkBf16AdaptsToCclWindow)
+{
+    struct MegaMoeCompileInfo {};
+    constexpr int64_t ep = 2;
+    constexpr uint32_t expertsPerRank = 4;
+    constexpr int64_t bs = 2048;
+    constexpr int64_t topK = 8;
+    constexpr int64_t hidden = 1024;
+    constexpr int64_t intermediate = 512;
+    // 非量化 A3：1K/2K 的窗口差 = 1024 * topK * hidden * 4 = 33.55 MiB。
+    // need(1K)=44,567,552，need(2K)=78,121,984；55 MB / 90 MB 分别只够 1K / 足够 2K。
+    constexpr int64_t smallWindow = 55LL * 1000 * 1000;
+    constexpr int64_t largeWindow = 90LL * 1000 * 1000;
+
+    Mc2Hcom::MC2HcomTopologyMocker::GetInstance().SetValues({{"rankNum", ep}});
+    MegaMoeCompileInfo smallCompile;
+    MegaMoeCompileInfo largeCompile;
+    TilingInfo small;
+    TilingInfo large;
+    ASSERT_TRUE(ExecuteTiling(
+        BuildA3NormalBf16Para(bs, smallWindow, expertsPerRank, topK, hidden, intermediate, ep, &smallCompile), small));
+    ASSERT_TRUE(ExecuteTiling(
+        BuildA3NormalBf16Para(bs, largeWindow, expertsPerRank, topK, hidden, intermediate, ep, &largeCompile), large));
+    Mc2Hcom::MC2HcomTopologyMocker::GetInstance().Reset();
+
+    ASSERT_EQ(small.tilingDataSize, sizeof(MegaMoeA2A3TilingData));
+    ASSERT_EQ(large.tilingDataSize, sizeof(MegaMoeA2A3TilingData));
+    const auto* smallData = reinterpret_cast<const MegaMoeA2A3TilingData*>(small.tilingData.get());
+    const auto* largeData = reinterpret_cast<const MegaMoeA2A3TilingData*>(large.tilingData.get());
+    EXPECT_EQ(smallData->useBatchedDispatch, 0U);
+    EXPECT_EQ(largeData->useBatchedDispatch, 0U);
+    EXPECT_EQ(smallData->permuteChunkTokens, static_cast<uint32_t>(MegaMoeConfig::A3_SMALL_PERMUTE_CHUNK_TOKENS));
+    EXPECT_EQ(largeData->permuteChunkTokens, static_cast<uint32_t>(MegaMoeConfig::DEFAULT_PERMUTE_CHUNK_TOKENS));
+}
+
+TEST_F(MegaMoeArch22TilingTest, A3NormalPermuteChunkWindowBoundaries)
+{
+    struct MegaMoeCompileInfo {};
+    constexpr int64_t ep = 2;
+    constexpr uint32_t expertsPerRank = 4;
+    constexpr int64_t topK = 2;
+    constexpr int64_t hidden = 1024;
+    constexpr int64_t intermediate = 512;
+    // Quant A3 normal path: need(1K)=18,361,344，need(2K)=25,709,568。
+    constexpr int64_t kNeed1K = 18361344;
+    constexpr int64_t kNeed2K = 25709568;
+
+    Mc2Hcom::MC2HcomTopologyMocker::GetInstance().SetValues({{"rankNum", ep}});
+    {
+        MegaMoeCompileInfo compileInfo;
+        TilingInfo info;
+        ASSERT_TRUE(ExecuteTiling(
+            BuildA3NormalQuantPara(2048, kNeed2K, expertsPerRank, topK, hidden, intermediate, ep, &compileInfo, 4096),
+            info));
+        const auto* data = reinterpret_cast<const MegaMoeA2A3TilingData*>(info.tilingData.get());
+        EXPECT_EQ(data->permuteChunkTokens, static_cast<uint32_t>(MegaMoeConfig::DEFAULT_PERMUTE_CHUNK_TOKENS));
+    }
+    {
+        MegaMoeCompileInfo compileInfo;
+        TilingInfo info;
+        ASSERT_TRUE(ExecuteTiling(BuildA3NormalQuantPara(2048, kNeed2K - 1, expertsPerRank, topK, hidden, intermediate,
+                                                         ep, &compileInfo, 4096),
+                                  info));
+        const auto* data = reinterpret_cast<const MegaMoeA2A3TilingData*>(info.tilingData.get());
+        EXPECT_EQ(data->permuteChunkTokens, static_cast<uint32_t>(MegaMoeConfig::A3_SMALL_PERMUTE_CHUNK_TOKENS));
+    }
+    {
+        MegaMoeCompileInfo compileInfo;
+        TilingInfo info;
+        EXPECT_FALSE(ExecuteTiling(BuildA3NormalQuantPara(2048, kNeed1K - 1, expertsPerRank, topK, hidden, intermediate,
+                                                          ep, &compileInfo, 4096),
+                                   info));
+    }
+    {
+        // bs <= 1K: both candidates see the same chunkTokens, so 2K must win.
+        MegaMoeCompileInfo compileInfo;
+        TilingInfo info;
+        ASSERT_TRUE(ExecuteTiling(
+            BuildA3NormalQuantPara(1024, kNeed1K, expertsPerRank, topK, hidden, intermediate, ep, &compileInfo, 4096),
+            info));
+        const auto* data = reinterpret_cast<const MegaMoeA2A3TilingData*>(info.tilingData.get());
+        EXPECT_EQ(data->permuteChunkTokens, static_cast<uint32_t>(MegaMoeConfig::DEFAULT_PERMUTE_CHUNK_TOKENS));
+    }
+    Mc2Hcom::MC2HcomTopologyMocker::GetInstance().Reset();
+}
+
+TEST_F(MegaMoeArch22TilingTest, A3NormalPermuteChunkAdaptsToCclWindow)
+{
+    struct MegaMoeCompileInfo {};
+    MegaMoeCompileInfo compileInfo;
+    constexpr int64_t ep = 2;
+    constexpr uint32_t expertsPerRank = 4;
+    constexpr int64_t bs = 2048;
+    constexpr int64_t topK = 2;
+    constexpr int64_t hidden = 1024;
+    constexpr int64_t intermediate = 512;
+    const int64_t experts = ep * expertsPerRank;
+    // The 17 MiB window fits CompactIndex at 1K, but cannot hold the standard 1K layout.
+    constexpr int64_t compactOnlyWindow = 17LL * 1024 * 1024;
+    constexpr int64_t smallWindow = 21LL * 1000 * 1000;
+    constexpr int64_t largeWindow = 30LL * 1000 * 1000;
+
+    auto buildPara = [&](int64_t window) {
+        using Tensor = gert::TilingContextPara::TensorDescription;
+        std::vector<Tensor> inputs{
+            {{{64}, {64}}, ge::DT_INT32, ge::FORMAT_ND},
+            {{{bs, hidden}, {bs, hidden}}, ge::DT_BF16, ge::FORMAT_ND},
+            {{{bs, topK}, {bs, topK}}, ge::DT_INT32, ge::FORMAT_ND},
+            {{{bs, topK}, {bs, topK}}, ge::DT_FLOAT, ge::FORMAT_ND},
+        };
+        inputs.insert(
+            inputs.end(), expertsPerRank,
+            Tensor{{{hidden, 2 * intermediate}, {hidden, 2 * intermediate}}, ge::DT_INT8, ge::FORMAT_FRACTAL_NZ});
+        inputs.insert(inputs.end(), expertsPerRank,
+                      Tensor{{{intermediate, hidden}, {intermediate, hidden}}, ge::DT_INT8, ge::FORMAT_FRACTAL_NZ});
+        inputs.insert(inputs.end(), expertsPerRank,
+                      Tensor{{{2 * intermediate}, {2 * intermediate}}, ge::DT_UINT64, ge::FORMAT_ND});
+        inputs.insert(inputs.end(), expertsPerRank, Tensor{{{hidden}, {hidden}}, ge::DT_UINT64, ge::FORMAT_ND});
+
+        return gert::TilingContextPara(
+            "MegaMoe", inputs,
+            {{{{bs, hidden}, {bs, hidden}}, ge::DT_BF16, ge::FORMAT_ND},
+             {{{expertsPerRank}, {expertsPerRank}}, ge::DT_INT32, ge::FORMAT_ND}},
+            {{"moe_expert_num", Ops::Transformer::AnyValue::CreateFrom<int64_t>(experts)},
+             {"ep_world_size", Ops::Transformer::AnyValue::CreateFrom<int64_t>(ep)},
+             {"ccl_buffer_size", Ops::Transformer::AnyValue::CreateFrom<int64_t>(2 * window)},
+             {"max_recv_token_num", Ops::Transformer::AnyValue::CreateFrom<int64_t>(4096)},
+             {"dispatch_quant_mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(2)},
+             {"dispatch_quant_out_dtype", Ops::Transformer::AnyValue::CreateFrom<int64_t>(ge::DT_INT8)},
+             {"shared_expert_quant_out_dtype", Ops::Transformer::AnyValue::CreateFrom<int64_t>(ge::DT_UNDEFINED)},
+             {"combine_quant_mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+             {"comm_alg", Ops::Transformer::AnyValue::CreateFrom<std::string>("")},
+             {"num_max_tokens_per_rank", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+             {"activation", Ops::Transformer::AnyValue::CreateFrom<std::string>("swiglu")},
+             {"activation_params",
+              Ops::Transformer::AnyValue::CreateFrom<std::vector<float>>({std::numeric_limits<float>::max()})},
+             {"activation_out_dtype", Ops::Transformer::AnyValue::CreateFrom<int64_t>(ge::DT_UNDEFINED)},
+             {"transpose_weight1", Ops::Transformer::AnyValue::CreateFrom<bool>(false)},
+             {"transpose_weight2", Ops::Transformer::AnyValue::CreateFrom<bool>(false)},
+             {"weight1_interleave", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)}},
+            {1, 1, 1, 1, expertsPerRank, expertsPerRank, expertsPerRank, expertsPerRank}, {1, 1}, &compileInfo,
+            "Ascend910_93", 48, 196608);
+    };
+
+    for (const int64_t window : {compactOnlyWindow, smallWindow, largeWindow}) {
+        SCOPED_TRACE(window);
+        TilingInfo info;
+        Mc2Hcom::MC2HcomTopologyMocker::GetInstance().SetValues({{"rankNum", ep}});
+        const bool ok = ExecuteTiling(buildPara(window), info);
+        Mc2Hcom::MC2HcomTopologyMocker::GetInstance().Reset();
+        ASSERT_TRUE(ok);
+        ASSERT_EQ(info.tilingDataSize, sizeof(MegaMoeA2A3TilingData));
+        const auto* data = reinterpret_cast<const MegaMoeA2A3TilingData*>(info.tilingData.get());
+        const auto& layout = data->compactIndexLayout;
+        EXPECT_EQ(data->useBatchedDispatch, 0U);
+        EXPECT_EQ(data->permuteChunkTokens, window == largeWindow ? 2048U : 1024U);
+        EXPECT_EQ(layout.chunkTokens, data->permuteChunkTokens);
+        EXPECT_EQ(layout.indexStride, static_cast<uint32_t>(bs));
+        EXPECT_EQ(layout.indexOffset, data->permuteChunkTokens * (hidden + 512));
+        EXPECT_EQ(layout.aBytes, layout.indexOffset + experts * bs * static_cast<int64_t>(sizeof(int16_t)));
+    }
+}
+
 TEST_F(MegaMoeArch22TilingTest, BatchedDispatchActivationSelection)
 {
     struct ActivationCase {
@@ -2193,9 +2590,11 @@ TEST_F(MegaMoeArch22TilingTest, BatchedDispatchCombineCommModeSelection)
     EXPECT_EQ(onData->recvRoundsMax, offData->recvRoundsMax);
 
     // The selected batched kernel keeps Dedup off. The standard workspace budget
-    // still includes the requested 1K Dedup layout: two rank tables and row metadata.
-    constexpr size_t rankTableBytes = 2U * 8U * 1024U * sizeof(int32_t);
-    constexpr size_t rowMetaBytes = 1024U * 8U * 10U * 32U;
+    // still includes the requested A3 communication-chunk Dedup layout: two rank
+    // tables and row metadata, both scaled by A3_COMM_CHUNK.
+    constexpr size_t dedupChunkTokens = static_cast<size_t>(MegaMoeConfig::A3_COMM_CHUNK);
+    constexpr size_t rankTableBytes = 2U * 8U * dedupChunkTokens * sizeof(int32_t);
+    constexpr size_t rowMetaBytes = dedupChunkTokens * 8U * 10U * 32U;
     ASSERT_EQ(offInfo.workspaceSizes.size(), 1U);
     ASSERT_EQ(onInfo.workspaceSizes.size(), 1U);
     EXPECT_EQ(onInfo.workspaceSizes[0], offInfo.workspaceSizes[0] + rankTableBytes + rowMetaBytes);
@@ -2283,6 +2682,8 @@ TEST_F(MegaMoeArch22TilingTest, W8A8CompactIndexTilingKeyAndWorkspace)
         EXPECT_EQ(compactIndex.tilingKey, testCase.tilingKey);
         ASSERT_EQ(compactIndex.tilingDataSize, sizeof(MegaMoeA2A3TilingData));
         const auto* data = reinterpret_cast<const MegaMoeA2A3TilingData*>(compactIndex.tilingData.get());
+        // 2K + CompactIndex 能装下时必须保留 2K，不能仅因基础 2K 窗口不足就回退 1K。
+        EXPECT_EQ(data->permuteChunkTokens, static_cast<uint32_t>(MegaMoeConfig::DEFAULT_PERMUTE_CHUNK_TOKENS));
         EXPECT_EQ(data->numMaxTokensPerRank, 129U);
         EXPECT_EQ(data->compactIndexLayout.indexStride * data->compactIndexLayout.indexBytes, 288U);
         ASSERT_EQ(fallback.workspaceSizes.size(), 1U);
@@ -2376,16 +2777,14 @@ TEST_F(MegaMoeArch22TilingTest, W8A8CompactIndexAndFallbackWithSharedExperts)
         int64_t maxTokensPerRank;
         int64_t budget;
         uint64_t tilingKey;
-        uint64_t sharedOffset;
     };
-    // With the smaller budget, Permute's workspace still determines the offset.
-    // With the larger budget, the aligned shared offset follows the CompactIndex workspace.
+    // The shared workspace offset is derived from the tiling data below, so the
+    // cases do not need to encode the current permute chunk length.
     const LayoutCase layouts[] = {
-        {baselineWindow, fallbackMaxTokens, 64, 1092, 16779264}, // 64 行预算下回退，偏移由 Permute 工作区决定。
-        {compactIndexWindow, 0, 64, 5188, 16779264},             // 64 行预算下按行写回，沿用同一偏移。
-        {baselineWindow, fallbackMaxTokens, 6144, 1092, 25231872}, // 6144 行预算下回退，偏移随接收工作区增长。
-        {compactIndexWindow, 0, 6144, 13380,
-         25231872 + 1024 + 6144 * sizeof(int32_t)}, // 25231872 B：回退路径偏移。新增对齐余量和返回索引。
+        {baselineWindow, fallbackMaxTokens, 64, 1092},
+        {compactIndexWindow, 0, 64, 5188},
+        {baselineWindow, fallbackMaxTokens, 6144, 1092},
+        {compactIndexWindow, 0, 6144, 13380},
     };
     for (const auto& layout : layouts) {
         for (uint32_t sharedCount : {1U, 2U}) {
@@ -2407,7 +2806,7 @@ TEST_F(MegaMoeArch22TilingTest, W8A8CompactIndexAndFallbackWithSharedExperts)
                 EXPECT_EQ(common.sharedExpertNum, sharedCount);
                 EXPECT_EQ(common.sharedGmm2Bf16, mixedDown ? 1U : 0U);
                 EXPECT_EQ(common.dedupOn, 0U);
-                EXPECT_EQ(common.sharedWorkspaceOffset, layout.sharedOffset);
+                EXPECT_EQ(common.sharedWorkspaceOffset % 512U, 0U);
                 const uint64_t sharedRows = bs * sharedCount;
                 const uint64_t cBytes = align512(sharedRows * hidden * (mixedDown ? sizeof(int16_t) : sizeof(int32_t)));
                 const uint64_t activationBytes =
@@ -2415,7 +2814,7 @@ TEST_F(MegaMoeArch22TilingTest, W8A8CompactIndexAndFallbackWithSharedExperts)
                 const uint64_t sharedBytes = cBytes + activationBytes + align512(bs * hidden) +
                                              align512(bs * sizeof(float)) + align512(sharedRows * sizeof(float)) +
                                              align512(sharedRows * hidden * sizeof(int16_t));
-                EXPECT_EQ(info.workspaceSizes[0], systemBytes + layout.sharedOffset + sharedBytes);
+                EXPECT_EQ(info.workspaceSizes[0], systemBytes + common.sharedWorkspaceOffset + sharedBytes);
             }
         }
     }

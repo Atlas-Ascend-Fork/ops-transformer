@@ -115,6 +115,21 @@ class TestMegaMoeA3Validation(unittest.TestCase):
                 dispatch_quant_mode=2,
             )
 
+    def test_dedup_buffer_query_reserves_full_2k_chunk(self):
+        window_mb = self.query_buffer(
+            128,
+            256,
+            2048,
+            2,
+            1024,
+            512,
+            dispatch_quant_mode=2,
+            dispatch_quant_out_dtype=self.torch.int8,
+            combine_comm_mode=1,
+        )
+        # A 2K chunk needs 35,194,880 bytes for Dedup, versus 34,160,640 for standard routing.
+        self.assertEqual(window_mb, 34)
+
     def test_buffer_query_matches_tiling_hidden_and_topk_bounds(self):
         for hidden, topk in ((1024, 1), (8192, 16)):
             with self.subTest(hidden=hidden, topk=topk):

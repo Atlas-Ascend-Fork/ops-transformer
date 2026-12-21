@@ -19,7 +19,7 @@
 #endif
 
 namespace MegaMoeSharedGmm2 {
-constexpr uint32_t CHUNK = 1024;
+constexpr uint32_t CHUNK = 2048;
 // All ranks must make the same scheduling decision from immutable call parameters.
 MEGA_MOE_SHARED_HOST_DEVICE bool CanOverlap(uint32_t m, uint32_t shared, bool supportedType, bool mask,
                                             uint64_t roundsMax, uint64_t budget, uint32_t ep, uint32_t topK,

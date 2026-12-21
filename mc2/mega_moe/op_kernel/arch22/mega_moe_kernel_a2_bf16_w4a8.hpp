@@ -138,6 +138,7 @@ public:
         // behavior (no special throttling). INT8 path historically uses
         // `expertPerRank - 1`; BF16 path historically uses `expertPerRank - 2`.
         uint32_t epilogueGranularity{0};
+        // Group-level pipeline tuning (shared CreateDispatchParams; A2 keeps defaults).
         float swigluLimit;
         uint32_t activationCode{0};
         float activationParams1{Epilogue::SwigluOaiActivation::DEFAULT_ALPHA};

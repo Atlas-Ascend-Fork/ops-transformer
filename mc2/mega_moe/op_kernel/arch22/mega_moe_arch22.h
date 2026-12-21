@@ -336,9 +336,12 @@ struct MegaMoe<MegaMoeFunc>::DispatchTypes {
     using CElement = std::conditional_t<isW4A8 || isInt8, float16_t, CType_>;
     using D1Element = std::conditional_t<isW4A8 || isInt8, int8_t, CType_>;
 
+    // 权重按 ABI 的 FRACTAL_NZ(zN) 交付；上层负责传入与格式一致的权重。
     using LayoutB =
         typename std::conditional<Nz_, layout::zN,
                                   typename std::conditional<TB1_, layout::ColumnMajor, layout::RowMajor>::type>::type;
+    // 共享专家权重同样按 ABI 的 zN 交付。
+    using LayoutBShared = std::conditional_t<Nz_, layout::zN, LayoutB>;
 
     using W8L1TileShape = GemmShape<GEMM_TILE_M, GEMM_TILE_N, W8A8_L1_TILE_K>;
     using W8L0TileShape = GemmShape<GEMM_TILE_M, GEMM_TILE_N, W8A8_L0_TILE_K>;
@@ -350,13 +353,15 @@ struct MegaMoe<MegaMoeFunc>::DispatchTypes {
                                            std::conditional_t<isInt8, W8L0TileShape, Bf16L0TileShape>>;
 
     static constexpr uint32_t preloadStages = 1;
+    // W4A8、W8A8 和 BF16 均使用两级 L1 缓冲。
     static constexpr uint32_t l1Stages = 2;
     static constexpr uint32_t l0AStages = 2;
     static constexpr uint32_t l0BStages = 2;
     static constexpr uint32_t l0CStages = 1;
 
-    using DispatchPolicy = Gemm::MmadDispatchPolicyFor_t<BElement, IS_A2_, preloadStages, l1Stages, l0AStages,
-                                                         l0BStages, l0CStages, enableUnitFlag, enableShuffleK>;
+    using DispatchPolicy =
+        Gemm::MmadDispatchPolicyFor_t<BElement, IS_A2_, preloadStages, l1Stages, l0AStages, l0BStages, l0CStages,
+                                      isW4A8 ? true : enableUnitFlag, isW4A8 ? false : enableShuffleK>;
 
     using AType = Gemm::GemmType<AElement, layout::RowMajor>;
     using BType = Gemm::GemmType<BElement, LayoutB>;
@@ -430,7 +435,7 @@ struct MegaMoe<MegaMoeFunc>::DispatchTypes {
     // The mixed shared path retains INT8 GMM1, but does not quantize its
     // activation again. GMM2 selects its own BF16 ND/NZ weight layout.
     using SharedBf16Type = Gemm::GemmType<bfloat16_t, layout::RowMajor>;
-    using SharedBf16Layout = std::conditional_t<SharedGmm2Bf16_ && !SharedW2Nz_, layout::RowMajor, LayoutB>;
+    using SharedBf16Layout = std::conditional_t<SharedGmm2Bf16_ && !SharedW2Nz_, layout::RowMajor, LayoutBShared>;
     using SharedBf16Weight = Gemm::GemmType<bfloat16_t, SharedBf16Layout>;
     using SharedBf16Dispatch = Gemm::MmadDispatchPolicyFor_t<bfloat16_t, IS_A2_, preloadStages, l1Stages, l0AStages,
                                                              l0BStages, l0CStages, enableUnitFlag, enableShuffleK>;
@@ -449,7 +454,8 @@ struct MegaMoe<MegaMoeFunc>::DispatchTypes {
     static constexpr bool sharedW8Pair = !IS_A2_ && std::is_same_v<SharedBType_, int8_t> && !SharedGmm2Bf16_;
     using SharedW8C = Gemm::GemmType<int32_t, layout::RowMajor>;
     using SharedW8Type = Gemm::GemmType<int8_t, layout::RowMajor>;
-    using SharedW8Weight = Gemm::GemmType<int8_t, LayoutB>;
+    // W4A8 routed weights use nZ; shared expert weights stay zN per the ABI.
+    using SharedW8Weight = Gemm::GemmType<int8_t, LayoutBShared>;
     using SharedW8Dispatch = Gemm::MmadDispatchPolicyFor_t<int8_t, false, preloadStages, l1Stages, l0AStages, l0BStages,
                                                            l0CStages, enableUnitFlag, enableShuffleK>;
     using SharedW8Mmad =
@@ -489,7 +495,9 @@ __aicore__ inline void MegaMoe<MegaMoeFunc>::GetDispatchSchedule(uint32_t& epilo
 {
     if constexpr (Types::isW4A8) {
         epilogueCoreNum = static_cast<uint32_t>(aivNum_);
-        epilogueGranularity = 0U;
+        epilogueGranularity = (expertPerRank_ > 4) ? static_cast<uint32_t>(expertPerRank_ - 3) :
+                              (expertPerRank_ > 1) ? static_cast<uint32_t>(expertPerRank_ - 1) :
+                                                     1u;
     } else if constexpr (Types::isInt8) {
         if constexpr (IS_A2_) {
             epilogueCoreNum = aivNum_ / 2;
@@ -541,7 +549,7 @@ __aicore__ inline Params MegaMoe<MegaMoeFunc>::CreateDispatchParams()
     uint32_t epilogueCoreNum;
     uint32_t epilogueGranularity;
     GetDispatchSchedule<Types>(epilogueCoreNum, epilogueGranularity);
-    return {
+    Params params{
         geometry.problemShape,
         static_cast<uint32_t>(epWorldSize_),
         static_cast<uint32_t>(listLen_),
@@ -582,6 +590,36 @@ __aicore__ inline Params MegaMoe<MegaMoeFunc>::CreateDispatchParams()
         activationParams2_,
         tilingGM_,
     };
+    if constexpr (!IS_A2_) {
+        // Host 按通信域容量选择的普通路径 chunk（1024/2048），kernel 侧仅普通路径使用。
+        params.permuteChunkTokens = common_.permuteChunkTokens;
+        params.gmm2Lag = common_.gmm2Lag != 0U ? common_.gmm2Lag : 8U;
+        if (params.gmm2Lag > static_cast<uint32_t>(params.expertPerRank)) {
+            params.gmm2Lag = static_cast<uint32_t>(params.expertPerRank);
+        }
+        params.actBatch = common_.actBatch >= 2U ? common_.actBatch : 2U;
+        if (params.actBatch > static_cast<uint32_t>(params.expertPerRank)) {
+            params.actBatch = static_cast<uint32_t>(params.expertPerRank);
+        }
+        // C2V/V2C batch flag id = SYNCFLAG + (groupIdx / actBatch) / 15, and the
+        // protocol reserves one channel per direction. Raise actBatch so
+        // expertPerRank <= 15 * actBatch and every batch stays on channel 0.
+        const uint32_t minActBatchForFlagSlots =
+            (static_cast<uint32_t>(params.expertPerRank) + CROSS_CORE_FLAG_MAX_SET_COUNT - 1U) /
+            CROSS_CORE_FLAG_MAX_SET_COUNT;
+        if (params.actBatch < minActBatchForFlagSlots) {
+            params.actBatch = minActBatchForFlagSlots;
+        }
+        params.combineLag = common_.combineLag != 0U ? common_.combineLag : 7U;
+        if (params.combineLag > static_cast<uint32_t>(params.expertPerRank)) {
+            params.combineLag = static_cast<uint32_t>(params.expertPerRank);
+        }
+        params.combineBatch = common_.combineBatch != 0U ? common_.combineBatch : 2U;
+        if (params.combineBatch > static_cast<uint32_t>(params.expertPerRank)) {
+            params.combineBatch = static_cast<uint32_t>(params.expertPerRank);
+        }
+    }
+    return params;
 }
 
 template <MegaMoeClass>
@@ -604,7 +642,8 @@ __aicore__ inline void MegaMoe<MegaMoeFunc>::ConfigureSharedDispatch(Params& par
         params.distTokenLastPosSize = distTokenLastPosSize_;
         params.dedupRowMetaSize = dedupRowMetaSize_;
         using SharedElementB = typename Types::A3MatmulKernel::SharedElementB;
-        using LayoutB = typename Types::LayoutB;
+        // 共享专家权重布局跟随实际参与共享 GMM 的 BlockMmad（int8 共享仍为 zN）。
+        using LayoutBShared = typename Types::OverlapSharedMmad::LayoutB;
         using SharedBf16Layout = typename Types::SharedBf16Layout;
         const uint32_t k2 = n_ / 2;
         const uint32_t n2 = k_;
@@ -616,8 +655,9 @@ __aicore__ inline void MegaMoe<MegaMoeFunc>::ConfigureSharedDispatch(Params& par
         params.ptrSharedBias2 = reinterpret_cast<__gm__ float*>(sharedBias2GM_);
         params.sharedWorkspaceOffset = sharedWorkspaceOffset_;
         params.sharedN = common_.sharedN;
-        params.layoutSharedB1 = LayoutBInitializer<LayoutB, SharedElementB>::create(k_, common_.sharedN);
-        params.layoutSharedWeight2 = LayoutBInitializer<LayoutB, SharedElementB>::create(common_.sharedN / 2U, n2);
+        params.layoutSharedB1 = LayoutBInitializer<LayoutBShared, SharedElementB>::create(k_, common_.sharedN);
+        params.layoutSharedWeight2 =
+            LayoutBInitializer<LayoutBShared, SharedElementB>::create(common_.sharedN / 2U, n2);
         params.layoutSharedB2 = LayoutBInitializer<SharedBf16Layout, bfloat16_t>::create(k2, n2);
     }
 }

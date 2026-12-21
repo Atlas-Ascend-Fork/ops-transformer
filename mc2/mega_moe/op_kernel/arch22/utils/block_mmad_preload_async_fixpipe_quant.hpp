@@ -153,6 +153,7 @@ public:
                                      int32_t expertPerRank = 0, uint32_t l1BufAddrStart = 0, uint32_t fpAddrStart = 0)
     {
         syncGroupIdx = 0;
+        syncCombineIdx = 0;
         ptrSoftFlagBase_ = flagPtr;
         expertPerRank_ = expertPerRank;
         InitL1(resource, l1BufAddrStart);
@@ -300,6 +301,11 @@ public:
             flagGlobal.SetGlobalBuffer(reinterpret_cast<__gm__ int32_t*>(ptrSoftFlagBase_) +
                                        (expertPerRank_ + AscendC::GetBlockIdx()) * FLAGSTRIDE);
             AscendC::DataCopy(flagGlobal, l1FTensor[target * 16], FLAGSTRIDE);
+        } else if (flag < 0) {
+            for (; syncCombineIdx <= target; syncCombineIdx++) {
+                int32_t flagId = syncCombineIdx / 15;
+                AscendC::CrossCoreSetFlag<0x2, PIPE_FIX>(flagId);
+            }
         } else {
             for (; syncGroupIdx <= target; syncGroupIdx++) {
                 int32_t flagId = syncGroupIdx / 15 + flag;
@@ -546,6 +552,7 @@ private:
     AscendC::LocalTensor<uint64_t> l1STensor;
     AscendC::LocalTensor<int32_t> l1FTensor;
     int32_t syncGroupIdx;
+    int32_t syncCombineIdx;
     int32_t l1AEventList[L1_STAGES];
     int32_t l1BEventList[L1_STAGES];
     uint32_t l1ListId{0};

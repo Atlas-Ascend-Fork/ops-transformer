@@ -46,7 +46,7 @@ constexpr static uint32_t SERVER_RANK_SIZE_A2 = 8;
 constexpr static uint32_t kMaxDequantSyncGroups = 16;
 constexpr static uint64_t RESERVED_SPACE_SIZE = 10 * 1024 * 1024;
 // 发送侧逐 chunk 的 token 数（A2/A3 发送侧 prologue chunk 语义；A3 kernel 内另有同名 namespace 级定义）
-constexpr static int64_t PERMUTE_CHUNK = 1024;
+constexpr static int64_t PERMUTE_CHUNK = 2048;
 // prologue 每核计数区核数上限（host 侧 workspace 须按实际 aivNum 分配且 <= 此值）
 constexpr static int64_t PERMUTE_MAX_CORES = 128;
 // Flag 同步 magic 值（精确匹配，避免上一轮残留误判）

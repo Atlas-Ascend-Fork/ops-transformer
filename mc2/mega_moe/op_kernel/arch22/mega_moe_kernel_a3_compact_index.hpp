@@ -220,7 +220,7 @@ CATLASS_DEVICE void MegaMoeKernel<BlockMmad_, BlockScheduler_, ElementGroupList_
     if (coreIdx < metadataCores) {
         AllGatherTokenPerExpert(p, countOffset, metadataCores);
     } else {
-        constexpr uint32_t cap = static_cast<uint32_t>(MegaMoeConfig::GetPermuteChunk(BatchedDispatch));
+        constexpr uint32_t cap = static_cast<uint32_t>(MegaMoeConfig::GetA3PermuteChunk(BatchedDispatch));
         using Quant = MoePermute::MoePermutePrologue<PROLOGUE_UB_STAGES, MoePermute::MoePermuteProloguePolicy,
                                                      bfloat16_t, int8_t, true, cap>;
         typename Quant::Params qp(tokens, p.problemShape.k(), p.topK, p.EP * p.expertPerRank);

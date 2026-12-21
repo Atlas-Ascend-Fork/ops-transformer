@@ -29,7 +29,10 @@
 #endif
 
 namespace MegaMoeConfig {
-constexpr int64_t DEFAULT_PERMUTE_CHUNK_TOKENS = 1024;
+constexpr int64_t DEFAULT_PERMUTE_CHUNK_TOKENS = 2048;
+// A3 普通路径在通信域只够旧版 1K 窗口时回退的最小 chunk；2K 能装下时仍优先 2K。
+constexpr int64_t A3_SMALL_PERMUTE_CHUNK_TOKENS = 1024;
+constexpr int64_t A2_DEFAULT_PERMUTE_CHUNK_TOKENS = 1024;
 constexpr int64_t BATCHED_PERMUTE_CHUNK_TOKENS = 8192;
 constexpr uint64_t A3_SINGLE_HISTOGRAM_MAX_RECV_ROWS = 4096;
 constexpr uint32_t A3_BF16_INTERMEDIATE_FACTOR = 3; // GMM1 输出占 2I 列，激活结果占 I 列。
@@ -122,7 +125,14 @@ MEGA_MOE_POLICY_HOST_DEVICE constexpr bool SupportsBatchedDispatch(Platform plat
            MatchesBatchedDispatchShape(platform, hiddenSize, firstProjectionWidth, expertCount, topK, epSize);
 }
 
+// A2 permute chunk; keep this name and behavior for the torch extension's buffer-size query.
 MEGA_MOE_POLICY_HOST_DEVICE constexpr int64_t GetPermuteChunk(bool useBatchedDispatch)
+{
+    return useBatchedDispatch ? BATCHED_PERMUTE_CHUNK_TOKENS : A2_DEFAULT_PERMUTE_CHUNK_TOKENS;
+}
+
+// A3 permute chunk: normal dispatch prefers the 2K default (host may fall back to 1K).
+MEGA_MOE_POLICY_HOST_DEVICE constexpr int64_t GetA3PermuteChunk(bool useBatchedDispatch)
 {
     return useBatchedDispatch ? BATCHED_PERMUTE_CHUNK_TOKENS : DEFAULT_PERMUTE_CHUNK_TOKENS;
 }
@@ -270,23 +280,21 @@ MEGA_MOE_POLICY_HOST_DEVICE constexpr int64_t CompactIndexExpandedRowBytes(int64
 }
 
 MEGA_MOE_POLICY_HOST_DEVICE constexpr A3CompactIndexWindowLayout GetA3CompactIndexWindowLayout(
-    bool batched, int64_t maxTokens, int64_t experts, int64_t topK, int64_t hidden, int64_t commChunk = 0)
+    bool batched, int64_t maxTokens, int64_t experts, int64_t topK, int64_t hidden, int64_t permuteChunk)
 {
     constexpr int64_t windowAlign = 512; // 512：通信窗口内各数据区的对齐粒度，单位为字节。
     constexpr int64_t indexAlign = 32;   // 32：索引槽按 UB 数据块的字节数向上对齐。
-    const int64_t permuteChunk = commChunk > 0 ? commChunk : GetPermuteChunk(batched);
     const int64_t chunkTokens = maxTokens < permuteChunk ? maxTokens : permuteChunk;
     const int64_t indexBytes = A3CompactUsesInt16(maxTokens, topK) ? sizeof(int16_t) : sizeof(int32_t);
-    // At most one slot per token for a source/expert pair in a communication batch.
-    // The encoded slot remains absolute, so index width still uses maxTokens.
-    const int64_t indexRows = commChunk > 0 ? chunkTokens : maxTokens;
+    // Only split windows keep chunk-local indices; ordinary windows retain the domain stride.
+    const int64_t indexRows = batched ? chunkTokens : maxTokens;
     const int64_t indexStrideBytes = (indexRows * indexBytes + indexAlign - 1) / indexAlign * indexAlign;
     const int64_t tokenBytes =
         chunkTokens * (hidden + windowAlign); // 每行 int8 token 附带 512 B 行尾保留区，包含量化 scale。
     const int64_t indexOffset = (tokenBytes + windowAlign - 1) / windowAlign * windowAlign;
     const int64_t indexEnd = indexOffset + indexStrideBytes * experts;
     const int64_t aBytes = (indexEnd + windowAlign - 1) / windowAlign * windowAlign +
-                           (commChunk > 0 ? CompactIndexExpandedRowBytes(chunkTokens, topK) : 0);
+                           (batched ? CompactIndexExpandedRowBytes(chunkTokens, topK) : 0);
     return {indexOffset, aBytes, static_cast<uint32_t>(chunkTokens),
             static_cast<uint32_t>(indexStrideBytes / indexBytes), static_cast<uint32_t>(indexBytes)};
 }
@@ -395,7 +403,15 @@ struct MegaMoeA2A3TilingData {
     // Independent shared intermediate width (2 * I_s).
     uint32_t sharedN;
     uint32_t useBatchedDispatch; // Final host-selected execution policy.
+    // A3 sender chunk: normal dispatch selects 2048 or 1024; batched dispatch uses an 8192-token schedule.
+    uint32_t permuteChunkTokens;
     MegaMoeConfig::A3CompactIndexWindowLayout compactIndexLayout;
+
+    // The host derives the A3 pipeline schedule from the number of experts per rank.
+    uint32_t gmm2Lag;      // Expert groups by which GMM2 trails GMM1 in the merged AIC loop.
+    uint32_t combineLag;   // Target lag in expert groups between activation and Combine before the final drain.
+    uint32_t actBatch;     // Expert groups per activation batch, with at most 15 batches per round.
+    uint32_t combineBatch; // Maximum expert groups per Combine batch (1 to 8).
 };
 
 struct MegaMoeTilingDataQuant {

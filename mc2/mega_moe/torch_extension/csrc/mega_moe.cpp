@@ -500,7 +500,6 @@ constexpr int64_t MXFP_SCALE_GROUP_NUM = 32LL;
 constexpr int64_t Y_DTYPE_SIZE = 2LL;
 constexpr int64_t URMA_H_ALIGN = 64LL;
 constexpr int64_t MTE_H_ALIGN = 64LL;
-constexpr int64_t MOE_PERMUTE_CHUNK = 1024LL;
 // 异常 Dump 区
 constexpr int64_t EXCEPTION_DUMP_REGION_SIZE = 60LL * 1024LL;
 // rankSyncInWorld 同步区
@@ -593,7 +592,7 @@ int64_t CalcLeastCclBufferSizeDedupA3(int64_t h, int64_t epWorldSize, int64_t bs
     int64_t offsetTokenPerExpert = epWorldSize * CeilAlign(epWorldSize * MAX_EXPERTS_PER_RANK_A2A3 + 1, ALIGN_128) *
                                    static_cast<int64_t>(sizeof(int32_t));
 
-    const int64_t chunkTokens = std::min(bs, MOE_PERMUTE_CHUNK);
+    const int64_t chunkTokens = std::min(bs, MegaMoeConfig::DEFAULT_PERMUTE_CHUNK_TOKENS);
     // A 区：原始序 chunkTokens 行 × (h+512)（不乘 topK——跨卡去重后同一 token 只发一次）
     int64_t offsetA = chunkTokens * (h + ALIGN_512);
     // 打包区：每 rank 段 [slots|probs] 各 chunkTokens·topK·i32，总 EP·chunkTokens·topK·8B
@@ -1033,7 +1032,7 @@ int64_t GetMegaMoeCclBufferSize(int64_t epWorldSize, int64_t moeExpertNum, int64
                     const int64_t chunk =
                         batched ? MegaMoeConfig::A3_COMM_CHUNK : MegaMoeConfig::DEFAULT_PERMUTE_CHUNK_TOKENS;
                     const auto layout = MegaMoeConfig::GetA3CompactIndexWindowLayout(
-                        batched, numMaxTokensPerRank, moeExpertNum, numTopk, hidden, batched ? chunk : 0);
+                        batched, numMaxTokensPerRank, moeExpertNum, numTopk, hidden, chunk);
                     requiredWindowSizeMb = std::max(
                         requiredWindowSizeMb, CalcLeastCclBufferSizeA3(hidden, epWorldSize, true, numMaxTokensPerRank,
                                                                        numTopk, chunk, layout.aBytes, batched));

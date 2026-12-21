@@ -79,6 +79,9 @@ constexpr uint16_t SYNCFLAG_SHARED_GMM1_V2C = 12;
 constexpr uint16_t SYNCFLAG_SHARED_GMM2_C2V = 13;
 constexpr uint16_t SYNCFLAG_SHARED_INPUT_V2C = SYNCFLAG_SHARED_GMM1_V2C;
 constexpr int32_t UB_MOVE_NUM = 16 * 1024;
+// Sentinel: use a dedicated combine-ready counter for GMM2 per-group notify, so the
+// shared BlockMmad keeps C2V (flag 9) and combine (flag 0/1) channels independent.
+constexpr int32_t kFinalizeCombineFlag = -1;
 
 constexpr int64_t PERMUTE_CHUNK = Mc2Tiling::MEGA_MOE_PERMUTE_CHUNK;
 static_assert(PERMUTE_CHUNK == ::PERMUTE_CHUNK);
@@ -220,6 +223,7 @@ public:
         LayoutD2 layoutD2;
         GM_ADDR ptrWorkspace;
         GM_ADDR ptrExpertTokenNums;
+        // workspace tail trace region offset (0 = disabled; set by A3 host only)
         int32_t EP;
         int32_t listLen;
         int32_t expertPerRank;
@@ -231,6 +235,8 @@ public:
         MegaMoeConfig::A3CompactIndexWindowLayout compactIndexLayout{};
         bool useA3SplitWindows{false};
         uint32_t permuteCountCoreNum{0};
+        // 运行期选中的普通路径 permute chunk（host 按通信域容量选 1024/2048）；0 表示用编译期默认。
+        uint32_t permuteChunkTokens{0};
         // for reuse workspace, gmm1 out preRow Stride use max(n,k)
         // single axis must lower than uint32, layoutC need uint32
         uint32_t gmmOutPreRowStride;
@@ -258,6 +264,11 @@ public:
         // behavior (no special throttling). INT8 path historically uses
         // `expertPerRank - 1`; BF16 path historically uses `expertPerRank - 2`.
         uint32_t epilogueGranularity{0};
+        // Group-level pipeline tuning (tiling/env; defaults keep legacy behavior).
+        uint32_t gmm2Lag{8};
+        uint32_t combineLag{7};
+        uint32_t actBatch{2};
+        uint32_t combineBatch{2};
         float swigluLimit;
         uint32_t activationCode{0};
         float activationParams1{Epilogue::SwigluOaiActivation::DEFAULT_ALPHA};
@@ -272,8 +283,8 @@ public:
         uint32_t sharedExpertNum{0};
         uint64_t sharedWorkspaceOffset{0};
         uint32_t sharedN{0};
-        LayoutB layoutSharedB1{};
-        LayoutB layoutSharedWeight2{};
+        typename SharedBlockMmad::LayoutB layoutSharedB1{};
+        typename SharedBlockMmad::LayoutB layoutSharedWeight2{};
         typename SharedBf16Mmad_::LayoutB layoutSharedB2{}; // BF16 GMM2 in the existing INT8/BF16 path.
         // 算子tiling数据地址（GM），ADump启动时由0核dump到Tiling段
         GM_ADDR tilingGM{nullptr};
@@ -411,34 +422,150 @@ public:
         return w1PrefetchRangeThisRound;
     }
 
-    CATLASS_DEVICE void RunRoundGmm2(Params const& params, int64_t chunkIdx, int64_t roundIdx)
+    CATLASS_DEVICE void RunScheduledSharedGmm2(Params const& params, int64_t chunkIdx,
+                                               MegaMoeSharedGmm2::Schedule const& schedule)
     {
-        const auto sharedSchedule =
-            MegaMoeSharedGmm2::ForRound(params.sharedExpertNum, SharedGmm2Chunked(params), chunkIdx, roundIdx);
-        const bool sameChunkLate = SharedGmm2Chunked(params);
-        if (sharedSchedule.gmm2 && !sameChunkLate) {
-            if (sharedSchedule.activation) {
-                AscendC::CrossCoreWaitFlag<0x2>(SYNCFLAG_SHARED_GMM1_V2C);
+        if (!schedule.gmm2) {
+            return;
+        }
+        // Shared activation covers the full input and is published only once, even for chunked GMM2.
+        if (schedule.activation) {
+            AscendC::CrossCoreWaitFlag<0x2>(SYNCFLAG_SHARED_GMM1_V2C);
+        }
+        const auto range = SharedGmm2Range(params, chunkIdx);
+        SharedGMM2(params, range.base, range.rows);
+    }
+
+    CATLASS_DEVICE void RunAicRound(Params const& params, int64_t chunkIdx, int64_t roundIdx,
+                                    W1PrefetchRange const& w1PrefetchRangeThisRound)
+    {
+        const bool chunked = SharedGmm2Chunked(params);
+        const auto schedule = MegaMoeSharedGmm2::ForRound(params.sharedExpertNum, chunked, chunkIdx, roundIdx);
+        if constexpr (std::is_same_v<ElementB, int8_t>) {
+            if (PipeEligible(params)) {
+                RunMergedGmmInt8(params, chunkIdx, w1PrefetchRangeThisRound);
+                // The merged MMAD has released L1/L0. Run shared GMM2 while AIV drains routed Combine.
+                RunScheduledSharedGmm2(params, chunkIdx, schedule);
+                return;
             }
-            const auto range = SharedGmm2Range(params, chunkIdx);
-            SharedGMM2(params, range.base, range.rows);
+        }
+
+        GMM1(params, chunkIdx, w1PrefetchRangeThisRound);
+        if (!chunked) {
+            RunScheduledSharedGmm2(params, chunkIdx, schedule);
         }
         if constexpr (!std::is_same_v<ElementB, AscendC::int4b_t>) {
-            {
-                AscendC::CrossCoreWaitFlag<0x2>(SYNCFLAGV2C + chunkIdx * PERMUTE_CHUNK_FLAG_STRIDE);
-            }
-            GMM2(params, chunkIdx);
-        } else {
-            GMM2(params, chunkIdx);
+            AscendC::CrossCoreWaitFlag<0x2>(SYNCFLAGV2C + chunkIdx * PERMUTE_CHUNK_FLAG_STRIDE);
         }
-        if (sharedSchedule.gmm2 && sameChunkLate) {
-            // Routed GMM2 releases its L1/L0 before shared GMM2 reuses them.
-            if (sharedSchedule.activation) {
-                AscendC::CrossCoreWaitFlag<0x2>(SYNCFLAG_SHARED_GMM1_V2C);
-            }
-            const auto range = SharedGmm2Range(params, chunkIdx);
-            SharedGMM2(params, range.base, range.rows);
+        GMM2(params, chunkIdx);
+        if (chunked) {
+            RunScheduledSharedGmm2(params, chunkIdx, schedule);
         }
+    }
+
+    CATLASS_DEVICE static uint32_t ClampRowsToBudget(int64_t preSum, uint32_t currentM, uint64_t maxOutputSize)
+    {
+        const int64_t budget = static_cast<int64_t>(maxOutputSize);
+        if (preSum >= budget) {
+            return 0U;
+        }
+        if (preSum + static_cast<int64_t>(currentM) >= budget) {
+            return static_cast<uint32_t>(budget - preSum);
+        }
+        return currentM;
+    }
+
+    struct MergedGmmCursor {
+        uint32_t syncGroupIdx{0};
+        int32_t syncLoopIdx1{-1};
+        int32_t syncLoopIdx2{-1};
+        int64_t preSum1{0};
+        int64_t preSum2{0};
+        int64_t offA1{0};
+        int64_t offB1{0};
+        int64_t offC1{0};
+        int64_t offA2{0};
+        int64_t offB2{0};
+        int64_t offC2{0};
+        uint32_t start1{0};
+        uint32_t start2{0};
+    };
+
+    CATLASS_DEVICE void RunMergedGmm1Step(Params const& params, BlockScheduler& blockScheduler, BlockMmad& blockMmad,
+                                          uint32_t groupIdx, MergedGmmCursor& cursor,
+                                          W1PrefetchRange const& w1PrefetchRangeThisRound, int64_t chunkIdx,
+                                          AscendC::GlobalTensor<ElementB>& gmB1)
+    {
+        uint32_t currentM = ClampRowsToBudget(
+            cursor.preSum1, cumsumMM.GetValue((params.EP - 1) * params.expertPerRank + groupIdx), params.maxOutputSize);
+        const uint32_t coreLoops =
+            RunGmm1Expert(params, blockScheduler, blockMmad, groupIdx, currentM, cursor.start1, cursor.syncGroupIdx, 1U,
+                          w1PrefetchRangeThisRound, gmB1, cursor.offA1, cursor.offB1, cursor.offC1);
+        NotifyGmm1Expert(params, blockMmad, groupIdx, cursor.syncLoopIdx1, chunkIdx);
+        cursor.start1 = (cursor.start1 + coreLoops) % coreNum;
+        cursor.preSum1 += currentM;
+        cursor.offA1 += static_cast<int64_t>(currentM) * params.gmm1InputExpertSlotWidth;
+        if (params.listLen == 1) {
+            cursor.offB1 += static_cast<int64_t>(params.problemShape.k()) * params.problemShape.n();
+        }
+        cursor.offC1 += static_cast<int64_t>(currentM) * params.gmmOutPreRowStride;
+    }
+
+    CATLASS_DEVICE void RunMergedGmm2Step(Params const& params, BlockScheduler& blockScheduler, BlockMmad& blockMmad,
+                                          uint32_t groupIdx, uint32_t n2, uint32_t k2, MergedGmmCursor& cursor,
+                                          int64_t chunkIdx)
+    {
+        uint32_t currentM = ClampRowsToBudget(
+            cursor.preSum2, cumsumMM.GetValue((params.EP - 1) * params.expertPerRank + groupIdx), params.maxOutputSize);
+        if ((groupIdx % params.actBatch) == 0) {
+            const uint32_t batchFlagIdx = (groupIdx / params.actBatch) / CROSS_CORE_FLAG_MAX_SET_COUNT;
+            AscendC::CrossCoreWaitFlag<0x2>(SYNCFLAGV2C + chunkIdx * PERMUTE_CHUNK_FLAG_STRIDE + batchFlagIdx);
+        }
+        const uint32_t coreLoops =
+            RunGmm2Expert(params, blockScheduler, blockMmad, groupIdx, currentM, n2, k2, cursor.start2,
+                          cursor.syncLoopIdx2, cursor.offA2, cursor.offB2, cursor.offC2);
+        cursor.start2 = (cursor.start2 + coreLoops) % coreNum;
+        cursor.preSum2 += currentM;
+        cursor.offA2 += static_cast<int64_t>(currentM) * k2;
+        if (params.listLen == 1) {
+            cursor.offB2 += static_cast<int64_t>(k2) * n2;
+        }
+        cursor.offC2 += static_cast<int64_t>(currentM) * n2;
+    }
+
+    // 让 GMM2 的第一个组在 GMM1 早期即可开始，从而 combine 从头部就铺开，而不是堆在 GMM2 之后。
+    CATLASS_DEVICE void RunMergedGmmInt8(Params const& params, int64_t chunkIdx,
+                                         W1PrefetchRange const& w1PrefetchRangeThisRound)
+    {
+        icache_preload(ICACHE_PRELOAD_LINES);
+        BlockScheduler blockScheduler;
+        BlockMmad blockMmad(resource);
+
+        const uint32_t kLag = params.gmm2Lag;
+        const uint32_t n2 = params.problemShape.k();
+        const uint32_t k2 = params.problemShape.n() / 2;
+        AscendC::GlobalTensor<ElementB> gmB1;
+        MergedGmmCursor cursor;
+
+        for (uint32_t step = 0; step < params.expertPerRank + kLag; ++step) {
+            if (step < params.expertPerRank) {
+                RunMergedGmm1Step(params, blockScheduler, blockMmad, step, cursor, w1PrefetchRangeThisRound, chunkIdx,
+                                  gmB1);
+            }
+            if (step >= kLag) {
+                RunMergedGmm2Step(params, blockScheduler, blockMmad, step - kLag, n2, k2, cursor, chunkIdx);
+            }
+        }
+
+        for (; cursor.syncGroupIdx < params.expertPerRank; ++cursor.syncGroupIdx) {
+            AscendC::CrossCoreWaitFlag<0x2>(syncgmmIdx / CROSS_CORE_FLAG_MAX_SET_COUNT);
+            syncgmmIdx++;
+        }
+
+        if constexpr (BlockMmad::DispatchPolicy::ASYNC) {
+            blockMmad.SynchronizeBlock();
+        }
+        blockMmad.Finalize(params.expertPerRank - 1, kFinalizeCombineFlag);
     }
 
     CATLASS_DEVICE void RunAicChunkRounds(Params const& params, int64_t chunkIdx)
@@ -461,12 +588,13 @@ public:
             const auto w1PrefetchRangeThisRound = PrefetchFirstRoundW1(params, chunkIdx, roundIdx);
             if (roundIdx == 0) {
                 numRecvRounds = ComputeNumRecvRounds(params);
+                singleRecvRound_ = (numRecvRounds == 1);
+                pipeEligible_ = ComputePipeEligible(params);
             }
             if (numRecvRounds > 1) {
                 SetRoundTableBuffers(params, chunkIdx, roundIdx);
             }
-            GMM1(params, chunkIdx, w1PrefetchRangeThisRound);
-            RunRoundGmm2(params, chunkIdx, roundIdx);
+            RunAicRound(params, chunkIdx, roundIdx, w1PrefetchRangeThisRound);
             syncgmmIdx = 0; // 轮间从 flag 0 复用 syncgmm 握手（与 AIV syncgmm1Idx 对称）
             if (roundIdx + 1 >= numRecvRounds) {
                 break;
@@ -484,6 +612,7 @@ public:
             if constexpr (kSharedIsQuant) {
                 AscendC::CrossCoreWaitFlag<0x2>(SYNCFLAG_SHARED_INPUT_V2C);
             }
+
             SharedGMM1(params);
         }
         syncgmmIdx = 0;
@@ -551,9 +680,22 @@ private:
     }
 
     // 返回实际通信批长。8K 调度块只用于组织多个 2K 批的专家计数准备。
+    // 普通路径跟随 host 下发的运行期 chunk（1024/2048）；双窗口路径固定 2K。
     CATLASS_DEVICE static int64_t GetPermuteChunk(Params const& params)
     {
-        return UseA3SplitWindows(params) ? MegaMoeConfig::A3_COMM_CHUNK : MegaMoeConfig::DEFAULT_PERMUTE_CHUNK_TOKENS;
+        if (UseA3SplitWindows(params)) {
+            return MegaMoeConfig::A3_COMM_CHUNK;
+        }
+        return params.permuteChunkTokens != 0U ? static_cast<int64_t>(params.permuteChunkTokens) :
+                                                 MegaMoeConfig::DEFAULT_PERMUTE_CHUNK_TOKENS;
+    }
+
+    CATLASS_DEVICE static int32_t GetDedupLayoutChunkTokens(Params const& params)
+    {
+        // A short final chunk still uses the same rank and probability strides.
+        const int64_t bs = params.problemShape.m();
+        const int64_t chunk = GetPermuteChunk(params);
+        return static_cast<int32_t>(bs < chunk ? bs : chunk);
     }
 
     CATLASS_DEVICE
@@ -711,6 +853,19 @@ private:
                 isCombineV1 = false;
             }
         }
+    }
+
+    CATLASS_DEVICE bool ComputePipeEligible(Params const& params) const
+    {
+        if constexpr (!std::is_same_v<ElementB, int8_t> || COMPACT_INDEX_ROUTING || DedupOn_) {
+            return false;
+        }
+        return singleRecvRound_ && !UseDecodeFastPath<BatchedDispatch>(params) && isCombineV1;
+    }
+
+    CATLASS_DEVICE bool PipeEligible(Params const&) const
+    {
+        return pipeEligible_;
     }
 
     CATLASS_DEVICE
@@ -1514,7 +1669,24 @@ private:
                 blockMmad.Finalize(syncLoopIdx, SYNCFLAGC2V + chunkIdx * PERMUTE_CHUNK_FLAG_STRIDE);
             }
         } else {
-            if ((groupIdx + 1) == params.epilogueGranularity && (groupIdx < params.expertPerRank - 1)) {
+            if constexpr (std::is_same_v<ElementB, int8_t>) {
+                if (PipeEligible(params)) {
+                    // 每 actBatch 组发一次 C2V，供 activation 分批流水
+                    if (((groupIdx + 1) % params.actBatch == 0) || (groupIdx + 1 == params.expertPerRank)) {
+                        syncLoopIdx++;
+                        if constexpr (BlockMmad::DispatchPolicy::ASYNC) {
+                            blockMmad.SynchronizeBlock();
+                        }
+                        blockMmad.Finalize(syncLoopIdx, SYNCFLAGC2V + chunkIdx * PERMUTE_CHUNK_FLAG_STRIDE);
+                    }
+                } else if ((groupIdx + 1) == params.epilogueGranularity && (groupIdx < params.expertPerRank - 1)) {
+                    syncLoopIdx++;
+                    if constexpr (BlockMmad::DispatchPolicy::ASYNC) {
+                        blockMmad.SynchronizeBlock();
+                    }
+                    blockMmad.Finalize(syncLoopIdx, SYNCFLAGC2V + chunkIdx * PERMUTE_CHUNK_FLAG_STRIDE);
+                }
+            } else if ((groupIdx + 1) == params.epilogueGranularity && (groupIdx < params.expertPerRank - 1)) {
                 syncLoopIdx++;
                 if constexpr (BlockMmad::DispatchPolicy::ASYNC) {
                     blockMmad.SynchronizeBlock();
@@ -1538,7 +1710,7 @@ private:
             GetTensorAddr<int64_t>(arrayGroupIdx, reinterpret_cast<GM_ADDR>(params.ptrScale1))));
 
         if constexpr (!std::is_same_v<ElementB, AscendC::int4b_t>) {
-            if (!UseA3SplitWindows(params)) {
+            if (!PipeEligible(params) && !UseA3SplitWindows(params)) {
                 AscendC::PipeBarrier<PIPE_ALL>();
             }
         }
@@ -1571,6 +1743,7 @@ private:
             }
             for (; syncGroupIdx <= groupIdx; syncGroupIdx += readyExperts) {
                 AscendC::CrossCoreWaitFlag<0x2>(syncgmmIdx / CROSS_CORE_FLAG_MAX_SET_COUNT);
+
                 syncgmmIdx++;
             }
             // 按专家循环平移 tile 提交顺序，错开各核最先发起的搬运。
@@ -1582,6 +1755,7 @@ private:
             GemmCoord actualBlockShape = blockScheduler.GetActualBlockShape(blockCoord);
             // Scalar submission interval, not an added Cube completion wait.
             // Compute initial location in logical coordinates
+
             RunGmm1Tile(params, blockMmad, blockCoord, actualBlockShape, groupIdx, currentM, layoutA, layoutB1, layoutC,
                         layoutScale, gmB1, gmGroupOffsetA, gmGroupOffsetB, gmGroupOffsetC);
         }
@@ -1609,11 +1783,7 @@ private:
         for (uint32_t groupIdx = 0; groupIdx < params.expertPerRank;) {
             uint32_t currentM = cumsumMM.GetValue((params.EP - 1) * params.expertPerRank + groupIdx);
             currentM -= expertRow;
-            if (preCurrentmSum >= params.maxOutputSize) {
-                currentM = 0;
-            } else if (preCurrentmSum + currentM >= params.maxOutputSize) {
-                currentM = params.maxOutputSize - preCurrentmSum;
-            }
+            currentM = ClampRowsToBudget(preCurrentmSum, currentM, params.maxOutputSize);
 
             const uint32_t remainingRows = currentM;
             if (rowActivation) {
@@ -1626,7 +1796,8 @@ private:
             }
 
             if (UseDecodeFastPath<BatchedDispatch>(params) && currentM == 0 &&
-                groupIdx + 1 != params.epilogueGranularity && groupIdx + 1 != params.expertPerRank) {
+                groupIdx + 1 != params.epilogueGranularity && groupIdx + 1 != params.expertPerRank &&
+                ((groupIdx + 1) % static_cast<int32_t>(params.actBatch)) != 0) {
                 if (params.listLen == 1) {
                     gmGroupOffsetB += static_cast<int64_t>(params.problemShape.k()) * params.problemShape.n();
                 }
@@ -1653,11 +1824,11 @@ private:
                 preCurrentmSum += currentM;
             }
             // 每个专家之间在k小于k2的时候不是密排，所以这里不取k
-            gmGroupOffsetA += currentM * params.gmm1InputExpertSlotWidth;
+            gmGroupOffsetA += static_cast<int64_t>(currentM) * params.gmm1InputExpertSlotWidth;
             if (endOfExpert && params.listLen == 1) {
                 gmGroupOffsetB += params.problemShape.k() * params.problemShape.n();
             }
-            gmGroupOffsetC += currentM * params.gmmOutPreRowStride;
+            gmGroupOffsetC += static_cast<int64_t>(currentM) * params.gmmOutPreRowStride;
             if (endOfExpert) {
                 ++groupIdx;
                 expertRow = 0;
@@ -1700,7 +1871,11 @@ private:
             if constexpr (BlockMmad::DispatchPolicy::ASYNC) {
                 blockMmad.SynchronizeBlock();
             }
-            blockMmad.Finalize(syncLoopIdx + 1, SYNCFLAGC2V + chunkIdx * PERMUTE_CHUNK_FLAG_STRIDE);
+            if constexpr (!std::is_same_v<ElementB, int8_t>) {
+                blockMmad.Finalize(syncLoopIdx + 1, SYNCFLAGC2V + chunkIdx * PERMUTE_CHUNK_FLAG_STRIDE);
+            } else if (!PipeEligible(params)) {
+                blockMmad.Finalize(syncLoopIdx + 1, SYNCFLAGC2V + chunkIdx * PERMUTE_CHUNK_FLAG_STRIDE);
+            }
         }
     }
 
@@ -1725,7 +1900,7 @@ private:
                 int64_t gmOffsetS = blockCoord.n() * L1TileShape::N + (params.listLen == 1 ? groupIdx * n2 : 0);
                 blockMmad(gmPermutedToken[gmGroupOffsetA + gmOffsetA], layoutA, gmB2[gmGroupOffsetB + gmOffsetB],
                           layoutB2, gmC2[gmGroupOffsetC + gmOffsetC], layoutC, gmS2[gmOffsetS], layoutScale,
-                          actualBlockShape, syncLoopIdx, 0);
+                          actualBlockShape, syncLoopIdx, PipeEligible(params) ? kFinalizeCombineFlag : 0);
             } else {
                 blockMmad(gmPermutedToken[gmGroupOffsetA + gmOffsetA], layoutA, gmB2[gmGroupOffsetB + gmOffsetB],
                           layoutB2, gmC2[gmGroupOffsetC + gmOffsetC], layoutC, gmS2, layoutScale, actualBlockShape,
@@ -1777,6 +1952,19 @@ private:
         // Determine the starting loopIdx of the current core under the current groupIdx
         uint32_t startLoopIdx = ((coreIdx < startCoreIdx) ? (coreIdx + coreNum) : coreIdx) - startCoreIdx;
 
+        // 本核没有分到 GMM2 tile 时（整组为空，或组非空但 startLoopIdx 已越界），
+        // 本核不会进入 RunGmm2Tile，也就不会置位 groupIdx/15 的跨核 flag。
+        // CrossCoreSetFlag 是 per-AI-Core 语义，配对的 AIV 会一直等这个 flag，
+        // 因此这里需要按组节拍补发；先排空本核已提交的 fixpipe 保证顺序。
+        // 非 pipe 路径的 combine 在全部 GMM2 之后执行，循环末尾的 Finalize 已覆盖，
+        // 这里只处理 merged pipe。
+        if (PipeEligible(params) && (coreLoops == 0 || startLoopIdx >= coreLoops)) {
+            if constexpr (BlockMmad::DispatchPolicy::ASYNC) {
+                blockMmad.SynchronizeBlock();
+            }
+            blockMmad.Finalize(groupIdx, kFinalizeCombineFlag);
+        }
+
         for (uint32_t loopIdx = startLoopIdx; loopIdx < coreLoops; loopIdx += coreNum) {
             if (loopIdx + coreNum >= coreLoops) {
                 syncLoopIdx = groupIdx;
@@ -1786,6 +1974,7 @@ private:
             GemmCoord actualBlockShape = blockScheduler.GetActualBlockShape(blockCoord);
 
             // Compute initial location in logical coordinates
+
             RunGmm2Tile(params, blockMmad, blockCoord, actualBlockShape, groupIdx, currentM, layoutA, layoutB2, layoutC,
                         layoutScale, gmB2, gmGroupOffsetA, gmGroupOffsetB, gmGroupOffsetC, n2, syncLoopIdx);
         }
@@ -1804,11 +1993,7 @@ private:
         int32_t syncLoopIdx = -1;
         for (uint32_t groupIdx = 0; groupIdx < params.expertPerRank; ++groupIdx) {
             uint32_t currentM = cumsumMM.GetValue((params.EP - 1) * params.expertPerRank + groupIdx);
-            if (preCurrentmSum >= params.maxOutputSize) {
-                currentM = 0;
-            } else if (preCurrentmSum + currentM > params.maxOutputSize) {
-                currentM = params.maxOutputSize - preCurrentmSum;
-            }
+            currentM = ClampRowsToBudget(preCurrentmSum, currentM, params.maxOutputSize);
 
             if constexpr (std::is_same_v<ElementB, AscendC::int4b_t>) {
                 currentM = currentM * MSD_ROWS_PER_TOKEN;
@@ -1829,11 +2014,11 @@ private:
             } else {
                 preCurrentmSum += currentM;
             }
-            gmGroupOffsetA += currentM * k2;
+            gmGroupOffsetA += static_cast<int64_t>(currentM) * k2;
             if (params.listLen == 1) {
                 gmGroupOffsetB += k2 * n2;
             }
-            gmGroupOffsetC += currentM * n2;
+            gmGroupOffsetC += static_cast<int64_t>(currentM) * n2;
 
             startCoreIdx = (startCoreIdx + coreLoops) % coreNum;
         }
@@ -1863,6 +2048,7 @@ private:
         RunGmm2Experts(params, chunkIdx, blockScheduler, blockMmad, n2, k2, lastDequantExpertNum);
         if constexpr (BlockMmad::DispatchPolicy::ASYNC) {
             blockMmad.SynchronizeBlock();
+
             if constexpr (std::is_same_v<ElementB, AscendC::int4b_t>) {
                 blockMmad.Finalize(params.expertPerRank - 1, 0);
             }
@@ -1967,8 +2153,7 @@ private:
 
         int32_t runtimeRank = RuntimeRank(params);
         // Dedup 打包段元素数（slots+probs 两段，N = layoutChunkTokens·topK）
-        const int64_t dedupLayoutChunkTokens =
-            (params.problemShape.m() < GetPermuteChunk(params)) ? params.problemShape.m() : GetPermuteChunk(params);
+        const int64_t dedupLayoutChunkTokens = GetDedupLayoutChunkTokens(params);
         const int32_t dedupPackElems =
             static_cast<int32_t>(DEDUP_PACK_SECTION_COUNT * dedupLayoutChunkTokens * params.topK);
         SendExpertCounts(params, localTokenPerExpertOffset, commCoreNum, runtimeRank, dedupPackElems, numPerCore,
@@ -2600,10 +2785,12 @@ private:
         const int32_t runtimeRank = RuntimeRank(params);
         uint32_t n2 = params.problemShape.k();
 
+        const int32_t combineEventBase = (!COMPACT_INDEX_ROUTING && PipeEligible(params)) ? 2 : 0;
         typename BlockEpilogue2::Params epilogueParams2{
             static_cast<int32_t>(params.EP), static_cast<int32_t>(params.expertPerRank),
             reinterpret_cast<__gm__ int32_t*>(shmem() + peermemInfo.offsetPeerTokenPerExpert),
             static_cast<int32_t>(n2)};
+        epilogueParams2.eventBase = combineEventBase;
 
         auto epilogueParams3 = MakeCombineEpilogueParams<CombineEpilogue>(params, runtimeRank, n2);
         uint32_t n = params.problemShape.n();
@@ -2619,13 +2806,70 @@ private:
                 blockEpilogue1.EnableRowBatch(true, resource);
             }
         }
+        if constexpr (std::is_same_v<ElementB, int8_t> && !COMPACT_INDEX_ROUTING) {
+            if (PipeEligible(params)) {
+                // Group-level pipeline: activate batch b while the combine of
+                // batch b-1 drains to the peer ranks (combine epilogue uses
+                // independent pipe event ids 2/3, activation keeps 0/1).
+                blockEpilogue2.SetFlag();
+                combineGroupCursor = 0;
+                combinePrevGroupSum2 = 0;
+
+                uint32_t rowStart = 0;
+                for (uint32_t batchFirst = 0; batchFirst < params.expertPerRank; batchFirst += params.actBatch) {
+                    const uint32_t batchEnd =
+                        min(batchFirst + params.actBatch, static_cast<uint32_t>(params.expertPerRank));
+                    const uint32_t batchFlagIdx = (batchFirst / params.actBatch) / CROSS_CORE_FLAG_MAX_SET_COUNT;
+                    uint32_t rows = 0;
+                    for (uint32_t g = batchFirst; g < batchEnd; ++g) {
+                        rows += cumsumMM.GetValue((params.EP - 1) * params.expertPerRank + g);
+                    }
+                    rows = ClampRowsToBudget(rowStart, rows, params.maxOutputSize);
+
+                    AscendC::CrossCoreWaitFlag<0x2>(SYNCFLAGC2V + chunkIdx * PERMUTE_CHUNK_FLAG_STRIDE + batchFlagIdx);
+                    AscendC::SyncAll<true>();
+
+                    RunNonW4A8ActivationPass(params, rows, rowStart, params.epilogueCoreNum, blockEpilogue1);
+                    AscendC::SyncAll<true>();
+                    AscendC::CrossCoreSetFlag<0x2, PIPE_MTE3>(SYNCFLAGV2C + chunkIdx * PERMUTE_CHUNK_FLAG_STRIDE +
+                                                              batchFlagIdx);
+                    rowStart += rows;
+
+                    // Bound the target by the current activation batch. CombineV1Range
+                    // waits for the corresponding GMM2 completion flags before copying.
+                    const uint32_t combineTarget = batchEnd > params.combineLag ? (batchEnd - params.combineLag) : 0U;
+                    if (combineTarget > combineGroupCursor) {
+                        exceptionDump_.UpdateStage(MC2MegaMoeAdump::Stage::COMBINE);
+                        CombineV1Range(params, blockEpilogue2, combineTarget, params.combineBatch);
+                    }
+                }
+                blockEpilogue1.Finalize();
+
+                if (combineGroupCursor < static_cast<uint32_t>(params.expertPerRank)) {
+                    exceptionDump_.UpdateStage(MC2MegaMoeAdump::Stage::COMBINE);
+                    CombineV1Range(params, blockEpilogue2, static_cast<uint32_t>(params.expertPerRank),
+                                   params.combineBatch);
+                }
+                blockEpilogue2.Finalize();
+                // Drain routed writes before the shared epilogue reuses UB. Chunked shared
+                // GMM2 keeps its existing join point before Unpermute.
+                if (finishSharedGmm2 && !SharedGmm2Chunked(params)) {
+                    const auto range = SharedGmm2Range(params, chunkIdx);
+                    SharedGMM2Epilogue(params, range.base, range.rows);
+                }
+                return;
+            }
+        }
+
         if constexpr (std::is_same_v<ElementB, AscendC::int4b_t>) {
             RunW4A8Activation(params, chunkIdx, runtimeRank, blockEpilogue1);
         } else {
             RunNonW4A8Activation(params, chunkIdx, dequantSum1, dequantSum2, blockEpilogue1);
         }
         blockEpilogue1.Finalize();
+
         const bool sameChunkLate = SharedGmm2Chunked(params);
+
         if (finishSharedGmm2 && !sameChunkLate) {
             // All AIVs consume the completion signal exactly once, before
             // split-subblock Unpermute. Quantized results retain the BF16
@@ -2633,6 +2877,7 @@ private:
             const auto range = SharedGmm2Range(params, chunkIdx);
             SharedGMM2Epilogue(params, range.base, range.rows);
         }
+
         RunRoutedCombine(params, blockEpilogue2, blockEpilogue3);
     }
 
@@ -2840,7 +3085,7 @@ private:
     }
 
     CATLASS_DEVICE
-    void RunDedupChunkPrologue(Params const& params, int32_t runtimeRank, int64_t bs, int64_t hidden, int64_t topK,
+    void RunDedupChunkPrologue(Params const& params, int32_t runtimeRank, int64_t hidden, int64_t topK,
                                int64_t chunkTokens, int64_t tokenBase, GM_ADDR localTokenPerExpert)
     {
         using PrologueSrc = bfloat16_t;
@@ -2862,7 +3107,7 @@ private:
         // 打包段本 rank 槽：[slots N·i32 | probs N·f32]，段步长 2N·4B（rankOrdinal
         // 内联 slots 高 8bit，不占独立平面）；N = layoutChunkTokens·topK
         // （尾 chunk 不改步长，布局口径见 dedup_layout）
-        const int64_t layoutChunkTokens = (bs < GetPermuteChunk(params)) ? bs : GetPermuteChunk(params);
+        const int64_t layoutChunkTokens = GetDedupLayoutChunkTokens(params);
         GM_ADDR packBase = shmem() + peermemInfo.offsetExpandedDstToSrcRow +
                            runtimeRank * DEDUP_PACK_SECTION_COUNT * layoutChunkTokens * topK * sizeof(int32_t);
         AscendC::GlobalTensor<int32_t> gmPackSlots;
@@ -2889,15 +3134,13 @@ private:
     }
 
     CATLASS_DEVICE
-    void RunChunkPrologue(Params const& params, int32_t runtimeRank, int64_t bs, int64_t hidden, int64_t topK,
-                          int64_t chunkTokens, int64_t tokenBase, GM_ADDR localTokenPerExpert,
-                          int64_t localTokenPerExpertOffset)
+    void RunChunkPrologue(Params const& params, int32_t runtimeRank, int64_t hidden, int64_t topK, int64_t chunkTokens,
+                          int64_t tokenBase, GM_ADDR localTokenPerExpert, int64_t localTokenPerExpertOffset)
     {
         exceptionDump_.UpdateStage(MC2MegaMoeAdump::Stage::MOE_INIT_ROUTING);
         {
             if constexpr (DedupOn_) {
-                RunDedupChunkPrologue(params, runtimeRank, bs, hidden, topK, chunkTokens, tokenBase,
-                                      localTokenPerExpert);
+                RunDedupChunkPrologue(params, runtimeRank, hidden, topK, chunkTokens, tokenBase, localTokenPerExpert);
             } else if constexpr (COMPACT_INDEX_ROUTING) {
                 compactSlotBase_ = tokenBase * topK;
                 CompactIndexPrologue(params, tokenBase, chunkTokens, localTokenPerExpertOffset);
@@ -2942,9 +3185,7 @@ private:
             // FP/LP 每 chunk 清零（cot 键空间 EP·layoutChunkTokens，尾 chunk 不改步长，
             // 布局口径见 dedup_layout）。函数自带写侧回执 + PipeBarrier；全核 barrier 由
             // 下方既有 SyncAll 合并收口，零新增 barrier。
-            const int64_t dedupBs = params.problemShape.m();
-            const int32_t dedupLayoutChunkTokens =
-                static_cast<int32_t>(dedupBs < GetPermuteChunk(params) ? dedupBs : GetPermuteChunk(params));
+            const int32_t dedupLayoutChunkTokens = GetDedupLayoutChunkTokens(params);
             ResetDistTokenFirstPosV2(workspaceInfo.ptrDistTokenFirstPos, workspaceInfo.ptrDistTokenLastPos,
                                      static_cast<int32_t>(params.EP) * dedupLayoutChunkTokens, coreIdx, coreNum);
         }
@@ -2964,6 +3205,8 @@ private:
         // 此处 cumsumMM 仍指向 chunk 级缓冲，轮数推导必须在切换轮表之前完成；
         // AIC/AIV 两侧独立推导，结果一致，无需额外跨核通信。
         const int64_t numRecvRounds = ComputeNumRecvRounds(params);
+        singleRecvRound_ = (numRecvRounds == 1);
+        pipeEligible_ = ComputePipeEligible(params);
         if constexpr (COMPACT_INDEX_ROUTING) {
             this->compactIndexMultipleRounds_ = numRecvRounds > 1;
         }
@@ -2991,6 +3234,7 @@ private:
             if constexpr (COMPACT_INDEX_ROUTING) {
                 this->compactIndexRoundIdx_ = roundIdx;
             }
+
             ProcessRecvRound(params, chunkIdx, sharedSchedule.activation, sharedSchedule.gmm2,
                              roundIdx + 1 >= numRecvRounds, numRecvRounds > 1, earlyDispatch);
             if (roundIdx + 1 >= numRecvRounds) {
@@ -3199,9 +3443,11 @@ private:
         const uint32_t n2 = params.problemShape.k(); // unpermute 的隐藏维（GMM2 输出列数）
 
         // ExpertTokenNums 输出清零（进入 chunk 循环前一次）
+
         {
             ResetChunkExpertOutputs(params);
         }
+
         if (params.sharedExpertNum > 0U) {
             PrepareSharedInput(params);
         }
@@ -3231,7 +3477,7 @@ private:
                     CacheRouteTablesToUb(params);
                 }
             } else {
-                RunChunkPrologue(params, runtimeRank, bs, hidden, topK, chunkTokens, tokenBase, localTokenPerExpert,
+                RunChunkPrologue(params, runtimeRank, hidden, topK, chunkTokens, tokenBase, localTokenPerExpert,
                                  localTokenPerExpertOffset);
                 PrepareChunkRoutes(params, localTokenPerExpertOffset, runtimeRank);
             }
@@ -3256,49 +3502,73 @@ private:
     // CombineV1: selected when ElementB == int8_t && m * topK > 4096.
     void CombineV1(Params const& params, BlockEpilogue2& blockEpilogue)
     {
+        combineGroupCursor = 0;
+        combinePrevGroupSum2 = 0;
+        CombineV1Range(params, blockEpilogue, static_cast<uint32_t>(params.expertPerRank), params.combineBatch);
+        blockEpilogue.Finalize();
+    }
+
+    CATLASS_DEVICE
+    // Combine groups [combineGroupCursor, groupEnd); keeps offset state across calls
+    // so the combine can be interleaved with activation batches.
+    void CombineV1Range(Params const& params, BlockEpilogue2& blockEpilogue, uint32_t groupEnd, uint32_t maxBatch = 0U)
+    {
         uint32_t n2 = params.problemShape.k();
-        int32_t prevGroupSum2 = 0;
         int32_t runtimeRank = RuntimeRank(params);
+        const uint32_t end = groupEnd < static_cast<uint32_t>(params.expertPerRank) ?
+                                 groupEnd :
+                                 static_cast<uint32_t>(params.expertPerRank);
 
         icache_preload(ICACHE_PRELOAD_LINES);
-        for (uint32_t t_groupIdx = 0; t_groupIdx < params.expertPerRank; ++t_groupIdx) {
-            int32_t flagId = t_groupIdx / CROSS_CORE_FLAG_MAX_SET_COUNT;
-            AscendC::CrossCoreWaitFlag<0x2>(flagId);
-            AscendC::SyncAll<true>();
-
-            uint32_t groupIdx = t_groupIdx;
-
-            for (int32_t dstEpIdx = coreIdx; dstEpIdx < params.EP; dstEpIdx += coreNum) {
-                if (IsRankMasked(dstEpIdx)) {
-                    continue;
+        while (combineGroupCursor < end) {
+            const uint32_t batchEnd =
+                (maxBatch > 1U) ? min(end, combineGroupCursor + maxBatch) : (combineGroupCursor + 1U);
+            if (maxBatch > 1U) {
+                for (uint32_t waitGroup = combineGroupCursor; waitGroup < batchEnd; ++waitGroup) {
+                    AscendC::CrossCoreWaitFlag<0x2>(waitGroup / CROSS_CORE_FLAG_MAX_SET_COUNT);
                 }
-                __gm__ void* dstPeermemPtr = shmem(peermemInfo.offsetD, dstEpIdx);
-                AscendC::GlobalTensor<ElementD2> gmRemotePeer;
-                gmRemotePeer.SetGlobalBuffer(reinterpret_cast<__gm__ ElementD2*>(dstPeermemPtr));
-                uint32_t srcRowOffset =
-                    (dstEpIdx == 0 ? 0 : cumsumMM.GetValue((dstEpIdx - 1) * params.expertPerRank + groupIdx)) +
-                    prevGroupSum2;
-                if (srcRowOffset < params.maxOutputSize) {
-                    uint32_t dataRows = ubTokenPerExpertCache.GetValue(dstEpIdx * expertPerRankAligned + groupIdx);
-                    if (srcRowOffset + dataRows > params.maxOutputSize) {
-                        dataRows = params.maxOutputSize - srcRowOffset;
-                    }
-                    uint32_t dstRowOffset =
-                        ubPreSumBeforeRankCache.GetValue(dstEpIdx * params.expertPerRank + groupIdx);
-                    MatrixCoord offsetC{srcRowOffset, 0};
-                    MatrixCoord offsetPeer{dstRowOffset, 0};
-                    MatrixCoord shapeC{dataRows, n2};
-                    int64_t gmOffsetC = params.layoutD2.GetOffset(offsetC);
-                    int64_t gmOffsetPeer = params.layoutD2.GetOffset(offsetPeer);
-                    if constexpr (std::is_same_v<ElementA, int8_t>) {
-                        blockEpilogue(gmC2[gmOffsetC], shapeC, gmPerTokenScale2[srcRowOffset],
-                                      gmRemotePeer[gmOffsetPeer]);
-                    }
-                }
+                AscendC::SyncAll<true>();
             }
-            prevGroupSum2 += cumsumMM.GetValue((params.EP - 1) * params.expertPerRank + groupIdx);
+            for (uint32_t groupIdx = combineGroupCursor; groupIdx < batchEnd; ++groupIdx) {
+                if (maxBatch <= 1U) {
+                    int32_t flagId = groupIdx / CROSS_CORE_FLAG_MAX_SET_COUNT;
+
+                    AscendC::CrossCoreWaitFlag<0x2>(flagId);
+                    AscendC::SyncAll<true>();
+                }
+
+                for (int32_t dstEpIdx = coreIdx; dstEpIdx < params.EP; dstEpIdx += coreNum) {
+                    if (IsRankMasked(dstEpIdx)) {
+                        continue;
+                    }
+                    __gm__ void* dstPeermemPtr = shmem(peermemInfo.offsetD, dstEpIdx);
+                    AscendC::GlobalTensor<ElementD2> gmRemotePeer;
+                    gmRemotePeer.SetGlobalBuffer(reinterpret_cast<__gm__ ElementD2*>(dstPeermemPtr));
+                    uint32_t srcRowOffset =
+                        (dstEpIdx == 0 ? 0 : cumsumMM.GetValue((dstEpIdx - 1) * params.expertPerRank + groupIdx)) +
+                        combinePrevGroupSum2;
+                    if (srcRowOffset < params.maxOutputSize) {
+                        uint32_t dataRows = ubTokenPerExpertCache.GetValue(dstEpIdx * expertPerRankAligned + groupIdx);
+                        if (srcRowOffset + dataRows > params.maxOutputSize) {
+                            dataRows = params.maxOutputSize - srcRowOffset;
+                        }
+                        uint32_t dstRowOffset =
+                            ubPreSumBeforeRankCache.GetValue(dstEpIdx * params.expertPerRank + groupIdx);
+                        MatrixCoord offsetC{srcRowOffset, 0};
+                        MatrixCoord offsetPeer{dstRowOffset, 0};
+                        MatrixCoord shapeC{dataRows, n2};
+                        int64_t gmOffsetC = params.layoutD2.GetOffset(offsetC);
+                        int64_t gmOffsetPeer = params.layoutD2.GetOffset(offsetPeer);
+                        if constexpr (std::is_same_v<ElementA, int8_t>) {
+                            blockEpilogue(gmC2[gmOffsetC], shapeC, gmPerTokenScale2[srcRowOffset],
+                                          gmRemotePeer[gmOffsetPeer]);
+                        }
+                    }
+                }
+                combinePrevGroupSum2 += cumsumMM.GetValue((params.EP - 1) * params.expertPerRank + groupIdx);
+            }
+            combineGroupCursor = batchEnd;
         }
-        blockEpilogue.Finalize();
     }
 
     // CombineV2: selected when W4A8 (int4b_t), or ElementB == int8_t && m * topK <= 4096,
@@ -3777,6 +4047,10 @@ private:
         BatchedDispatch && !COMPACT_INDEX_ROUTING && std::is_same_v<ElementB, int8_t> ? BYTE_PER_BLK : ALIGN_512;
 
     bool isCombineV1;
+    bool singleRecvRound_{true};
+    bool pipeEligible_{false};
+    uint32_t combineGroupCursor{0};
+    int32_t combinePrevGroupSum2{0};
 
     template <AscendC::HardEvent EVENT, AscendC::TEventID ID = EVENT_ID0>
     CATLASS_DEVICE static void SyncEvent()

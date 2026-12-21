@@ -255,6 +255,32 @@ static int64_t CalcLeastCclBufferSize(int64_t maxRecvTokenNum, int64_t h, int64_
     return offsetTokenPerExpert + offsetTensor + offsetFlag + RESERVED_SPACE_SIZE;
 }
 
+static int64_t GetCombineCommMode(const gert::TilingContext* context)
+{
+    const auto* attrs = context->GetAttrs();
+    const auto* mode = attrs == nullptr ? nullptr : attrs->GetAttrPointer<int64_t>(ATTR_COMBINE_COMM_MODE_INDEX);
+    return mode == nullptr ? 0 : *mode;
+}
+
+static int64_t SelectA3NormalPermuteChunk(const MegaMoeA2A3TilingData& info, int64_t availableWindowBytes,
+                                          bool requestDedup)
+{
+    constexpr int64_t chunk = MegaMoeConfig::DEFAULT_PERMUTE_CHUNK_TOKENS;
+    int64_t required = CalcLeastCclBufferSize(info.maxRecvTokenNum, info.K, info.epWorldSize, info.expertPerRank,
+                                              info.isQuantRouting, info.isW4A8, true, info.M, info.topK, chunk, false);
+    if (requestDedup) {
+        const int64_t tokens = std::min<int64_t>(info.M, chunk);
+        const uint64_t rows =
+            static_cast<uint64_t>(tokens) * info.epWorldSize * std::min(info.topK, info.expertPerRank);
+        // 多轮接收直接回基线，只有单轮请求才需要同时容纳 Dedup 布局。
+        if (rows <= info.maxRecvTokenNum) {
+            required = std::max(required,
+                                MegaMoeDedup::CalcLeastCclBufferSizeDedup(tokens, info.K, info.topK, info.epWorldSize));
+        }
+    }
+    return availableWindowBytes >= required ? chunk : MegaMoeConfig::A3_SMALL_PERMUTE_CHUNK_TOKENS;
+}
+
 static int64_t ConfigureA3CompactIndexWindow(MegaMoeA2A3TilingData& info, int64_t availableWindowBytes)
 {
     const bool batched = info.useBatchedDispatch != 0U;
@@ -265,9 +291,9 @@ static int64_t ConfigureA3CompactIndexWindow(MegaMoeA2A3TilingData& info, int64_
         return 0;
     }
     // The protocol and all peer offsets use the same token bound on every rank.
-    const int64_t permuteChunk = batched ? MegaMoeConfig::A3_COMM_CHUNK : MOE_PERMUTE_CHUNK;
+    const int64_t permuteChunk = batched ? MegaMoeConfig::A3_COMM_CHUNK : info.permuteChunkTokens;
     const auto layout = MegaMoeConfig::GetA3CompactIndexWindowLayout(batched, maxTokens, info.moeExpertNum, info.topK,
-                                                                     info.K, batched ? permuteChunk : 0);
+                                                                     info.K, permuteChunk);
     const int64_t required =
         CalcLeastCclBufferSize(info.maxRecvTokenNum, info.K, info.epWorldSize, info.expertPerRank, info.isQuantRouting,
                                info.isW4A8, true, maxTokens, info.topK, permuteChunk, batched, layout.aBytes);
@@ -1867,10 +1893,18 @@ static ge::graphStatus MegaMoeA2A3CheckHcclBuffSize(const gert::TilingContext* c
     info.useBatchedDispatch = useBatchedDispatch ? 1U : 0U;
     const bool useA3SplitWindows = isA3 && info.useBatchedDispatch;
     // A2 按内核的发送批长校验，A3 双窗口按独立的 2K 通信批长校验。
+    info.permuteChunkTokens = isA3 ? static_cast<uint32_t>(MegaMoeConfig::GetA3PermuteChunk(useBatchedDispatch)) : 0U;
     int64_t permuteChunk = isA3 ? (useA3SplitWindows ? MegaMoeConfig::A3_COMM_CHUNK : MOE_PERMUTE_CHUNK) :
-                                  MegaMoeConfig::GetPermuteChunk(info.useBatchedDispatch != 0U);
-    // The dispatch policy is selected per call (MEGA_MOE_DISABLE_BATCHED_DISPATCH is read every time), and the
-    // buffer check below can still fall back to the legacy chunk. Log the policy with the chunk it implies.
+                                  MegaMoeConfig::GetPermuteChunk(useBatchedDispatch);
+    if (isA3 && !useA3SplitWindows) {
+        // 先按 2K 试 CompactIndex：2K + CI 能装下时保留 2K，避免仅因基础窗口不足就回退 1K。
+        ConfigureA3CompactIndexWindow(info, cclBufferSize);
+        if (info.compactIndexLayout.indexStride == 0U) {
+            const bool requestDedup = isW4A8 && GetCombineCommMode(context) == 1;
+            permuteChunk = SelectA3NormalPermuteChunk(info, cclBufferSize, requestDedup);
+        }
+        info.permuteChunkTokens = static_cast<uint32_t>(permuteChunk);
+    }
     OP_LOGD(nodeName, "useBatchedDispatch=%u permuteChunk=%ld", info.useBatchedDispatch, permuteChunk);
     if (useA3SplitWindows) {
         SetA3SplitWindowRecvBudget(info, socVersion, permuteChunk);
@@ -2191,6 +2225,51 @@ static void SetA2WorkspaceSize(const MegaMoeA2A3TilingData& info, uint32_t n2, u
     }
 }
 
+// Batch notifications must fit in one flag channel. The lag is measured in
+// whole activation batches so GMM2 never waits on a partially produced batch.
+static void DerivePipeSchedule(MegaMoeA2A3TilingData& info)
+{
+    // Must match CROSS_CORE_FLAG_MAX_SET_COUNT in
+    // op_kernel/arch22/utils/const_args.hpp.
+    constexpr uint32_t kFlagSets = 15U;
+    const uint32_t experts = static_cast<uint32_t>(info.expertPerRank);
+    if (experts == 0U) {
+        info.actBatch = 2U;
+        info.gmm2Lag = 8U;
+        info.combineLag = 7U;
+        info.combineBatch = 2U;
+        return;
+    }
+
+    uint32_t actBatch = (experts + kFlagSets - 1U) / kFlagSets;
+    if (actBatch < 2U) {
+        actBatch = 2U;
+    }
+    if (actBatch > experts) {
+        actBatch = experts;
+    }
+
+    // Start GMM2 near the midpoint for short expert lists. Keep the original
+    // four-batch lead for longer lists and at least one batch for activation.
+    constexpr uint32_t kMaxLagBatches = 4U;
+    const uint32_t lagBatches = std::clamp(experts / (2U * actBatch), 1U, kMaxLagBatches);
+    const uint32_t gmm2Lag = lagBatches * actBatch;
+    const uint32_t combineLag = std::max(gmm2Lag - 1U, 1U);
+
+    uint32_t combineBatch = actBatch;
+    if (combineBatch < 1U) {
+        combineBatch = 1U;
+    }
+    if (combineBatch > 8U) {
+        combineBatch = 8U;
+    }
+
+    info.actBatch = actBatch;
+    info.gmm2Lag = gmm2Lag;
+    info.combineLag = combineLag;
+    info.combineBatch = combineBatch;
+}
+
 static void SetA2BatchedWorkspaceSize(const MegaMoeA2A3TilingData& info, uint32_t n2, uint32_t k2,
                                       uint64_t& megeMoeWorkspace)
 {
@@ -2202,6 +2281,7 @@ static void SetA2BatchedWorkspaceSize(const MegaMoeA2A3TilingData& info, uint32_
 
 static ge::graphStatus StoreMegaMoeCommonTiling(gert::TilingContext* context, MegaMoeA2A3TilingData& info)
 {
+    DerivePipeSchedule(info);
     if (info.isQuantRouting != 0U) {
         MegaMoeTilingDataQuant* quantTilingData = context->GetTilingData<MegaMoeTilingDataQuant>();
         OP_TILING_CHECK(quantTilingData == nullptr,
@@ -2244,7 +2324,9 @@ static ge::graphStatus SetDedupWorkspace(MegaMoeA2A3TilingData& info, int64_t ch
 
 static ge::graphStatus ConfigureRequestedDedup(MegaMoeA2A3TilingData& info, uint64_t& megeMoeWorkspace)
 {
-    const int64_t chunkTokens = std::min<int64_t>(info.M, MOE_PERMUTE_CHUNK);
+    // 普通路径跟随运行期 chunk；批处理路径固定 2K 通信批。
+    const int64_t chunkTokens =
+        std::min<int64_t>(info.M, info.useBatchedDispatch ? MOE_PERMUTE_CHUNK : info.permuteChunkTokens);
     uint64_t dedupRecvBudget = info.recvRoundBudget;
     if (info.useBatchedDispatch) {
         const uint64_t chunkRecvMax =
@@ -2300,10 +2382,7 @@ static ge::graphStatus ConfigureDedupTiling(gert::TilingContext* context, MegaMo
     info.distTokenLastPosSize = 0;
     info.dedupRowMetaSize = 0;
     {
-        auto attrs = context->GetAttrs();
-        auto combineCommModePtr =
-            (attrs == nullptr) ? nullptr : attrs->GetAttrPointer<int64_t>(ATTR_COMBINE_COMM_MODE_INDEX);
-        const int64_t combineCommMode = (combineCommModePtr == nullptr) ? 0 : *combineCommModePtr;
+        const int64_t combineCommMode = GetCombineCommMode(context);
         OP_TILING_CHECK(
             combineCommMode != 0 && combineCommMode != 1,
             OP_LOGE_WITHOUT_REPORT(K_INNER_DEBUG, "[DEDUP] combine_comm_mode only supports 0 or 1, but got %ld",
@@ -2400,12 +2479,12 @@ static RoutedWorkspaceResult CalcRoutedWorkspace(const MegaMoeA2A3TilingData& in
     std::optional<uint64_t> compactIndexTilingKey;
     if (archCode == SOC_ASCEND910_93) {
         SetA3WorkspaceSize(info, n2, k2, megeMoeWorkspace,
-                           info.useBatchedDispatch ? MegaMoeConfig::A3_COMM_CHUNK : MOE_PERMUTE_CHUNK);
+                           info.useBatchedDispatch ? MegaMoeConfig::A3_COMM_CHUNK : info.permuteChunkTokens);
     } else if (archCode == SOC_ASCEND910B) {
         if (info.useBatchedDispatch) {
             SetA2BatchedWorkspaceSize(info, n2, k2, megeMoeWorkspace);
         } else {
-            SetA2WorkspaceSize(info, n2, k2, megeMoeWorkspace, MOE_PERMUTE_CHUNK);
+            SetA2WorkspaceSize(info, n2, k2, megeMoeWorkspace, MegaMoeConfig::A2_DEFAULT_PERMUTE_CHUNK_TOKENS);
         }
     }
 
@@ -2419,7 +2498,7 @@ static RoutedWorkspaceResult CalcRoutedWorkspace(const MegaMoeA2A3TilingData& in
         compactIndexTilingKey = GET_TPL_TILING_KEY(
             static_cast<int64_t>(info.isTransposeW1), static_cast<int64_t>(info.isTransposeW2),
             static_cast<int64_t>(MEGA_MOE_QUANT_MODE_PER_TOKEN), static_cast<int64_t>(MEGA_MOE_QUANT_OUT_TYPE_INT8),
-            static_cast<int64_t>(archCode), true, blockedOutput, useInt32);
+            static_cast<int64_t>(archCode), true, blockedOutput, useInt32, false);
         OP_LOGI(K_INNER_DEBUG,
                 "[COMPACT_INDEX] selected: M=%u topK=%u EP=%u batch=%u chunk=%llu indexBytes=%u stride=%u key=%llu "
                 "compact=1",
@@ -2507,6 +2586,7 @@ static ge::graphStatus MegaMoeA2A3TilingFuncImpl(gert::TilingContext* context)
         standardDispatchInfo.useBatchedDispatch = 0;
         standardDispatchInfo.compactIndexLayout = {};
         if (archCode == SOC_ASCEND910_93) {
+            standardDispatchInfo.permuteChunkTokens = MOE_PERMUTE_CHUNK;
             SetRecvRoundBudget(standardDispatchInfo, "Ascend910_93", MOE_PERMUTE_CHUNK);
         }
         uint64_t standardWorkspaceBytes = CalcRoutedWorkspace(standardDispatchInfo, archCode).workspaceSize;
@@ -2525,7 +2605,8 @@ static ge::graphStatus MegaMoeA2A3TilingFuncImpl(gert::TilingContext* context)
     if (CalcSharedExpertWorkspace(info, archCode, sharedExpertWorkspace) != ge::GRAPH_SUCCESS) {
         return ge::GRAPH_FAILED;
     }
-    workSpaces[0] = SYSTEM_NEED_WORKSPACE + info.sharedWorkspaceOffset + sharedExpertWorkspace;
+    const uint64_t userWorkspaceBytes = info.sharedWorkspaceOffset + sharedExpertWorkspace;
+    workSpaces[0] = SYSTEM_NEED_WORKSPACE + userWorkspaceBytes;
 
     if (StoreMegaMoeCommonTiling(context, info) != ge::GRAPH_SUCCESS) {
         return ge::GRAPH_FAILED;

@@ -21,7 +21,7 @@
 
 namespace Mc2Tiling {
 
-constexpr int64_t MEGA_MOE_PERMUTE_CHUNK = 1024;
+constexpr int64_t MEGA_MOE_PERMUTE_CHUNK = 2048;
 
 namespace MegaMoeCompactIndex {
 constexpr uint32_t MAX_EP_WORLD_SIZE = 16;          // 16：支持的 EP rank 数上限。

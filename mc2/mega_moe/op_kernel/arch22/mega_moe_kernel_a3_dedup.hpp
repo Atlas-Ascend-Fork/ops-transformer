@@ -125,8 +125,7 @@ CATLASS_DEVICE void MegaMoeKernel<BlockMmad_, BlockScheduler_, ElementGroupList_
     const int32_t slotWidth = static_cast<int32_t>(params.gmm1InputExpertSlotWidth);
     const int32_t aRowStride = k + static_cast<int32_t>(ALIGN_512);
     const uint32_t maxOut = static_cast<uint32_t>(params.maxOutputSize);
-    const int64_t bs = params.problemShape.m();
-    const int32_t layoutChunkTokens = static_cast<int32_t>(bs < PERMUTE_CHUNK ? bs : PERMUTE_CHUNK);
+    const int32_t layoutChunkTokens = GetDedupLayoutChunkTokens(params);
 
     // Dedup 标量 UB 区：路由缓存高址区以下 1KB
     const uint32_t rankMaskReserved = AlignUp(params.EP * sizeof(int32_t), BYTE_PER_BLK);
@@ -458,8 +457,7 @@ CATLASS_DEVICE void MegaMoeKernel<BlockMmad_, BlockScheduler_, ElementGroupList_
     const int32_t n2 = static_cast<int32_t>(params.problemShape.k());
     const int32_t er = static_cast<int32_t>(params.expertPerRank);
     const uint32_t maxOut = static_cast<uint32_t>(params.maxOutputSize);
-    const int64_t bs = params.problemShape.m();
-    const int32_t layoutChunkTokens = static_cast<int32_t>(bs < PERMUTE_CHUNK ? bs : PERMUTE_CHUNK);
+    const int32_t layoutChunkTokens = GetDedupLayoutChunkTokens(params);
 
     AscendC::GlobalTensor<int32_t> rowMetaGm;
     rowMetaGm.SetGlobalBuffer(reinterpret_cast<__gm__ int32_t*>(workspaceInfo.ptrDedupRowMeta));

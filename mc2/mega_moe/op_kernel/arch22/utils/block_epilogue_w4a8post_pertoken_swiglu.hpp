@@ -305,8 +305,8 @@ public:
 
         constexpr float DEFAULT_MUL_SCALE = 16.0f;
         for (uint32_t loopIdx = loopStartIdx; loopIdx < loopStartIdx + tasksForIdx; ++loopIdx) {
-            auto gmTileC = gmC[loopIdx * gmmOutPreRowStride * MSD_ROWS_PER_TOKEN];
-            auto gmTileD = gmD[loopIdx * branchLength];
+            auto gmTileC = gmC[static_cast<int64_t>(loopIdx) * gmmOutPreRowStride * MSD_ROWS_PER_TOKEN];
+            auto gmTileD = gmD[static_cast<int64_t>(loopIdx) * branchLength];
             uint32_t weightAuxOffset;
             auto weightAux = GetExpertWeightAux(cumsumMM, MOffset + loopIdx, expertPerRank, EP, listLen, gmWeightAux,
                                                 shapeC, weightAuxOffset);
