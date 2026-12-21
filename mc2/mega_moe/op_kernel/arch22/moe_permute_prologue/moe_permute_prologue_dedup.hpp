@@ -27,6 +27,7 @@
 #include "catlass/catlass.hpp"
 #include "catlass/arch/resource.hpp"
 #include "../utils/const_args.hpp"
+#include "../utils/token_quant_scale.hpp"
 
 namespace MegaMoeDedup {
 
@@ -340,8 +341,7 @@ private:
         }
     }
 
-    // bf16 -> int8 per-token 量化：scale = 127/max|x|，写行尾；与基线 QuantizeToken
-    // 逐行对齐，修改须两边同步
+    // Match the regular prologue and store the dequantization scale after the INT8 row.
     CATLASS_DEVICE
     void QuantizeToken(AscendC::LocalTensor<ElementDst>& dstTensor, AscendC::LocalTensor<float>& sharedTmpBuffer,
                        AscendC::LocalTensor<ElementSrc>& srcTensor, uint32_t count)
@@ -353,9 +353,8 @@ private:
         AscendC::PipeBarrier<PIPE_V>();
         AscendC::ReduceMax(sharedTmpBuffer[count], sharedTmpBuffer[count], sharedTmpBuffer[count], count);
         AscendC::PipeBarrier<PIPE_V>();
-        float maxAbs = sharedTmpBuffer.GetValue(count);
-        float dynamicScale = (maxAbs > 0.0f) ? (127.0f / maxAbs) : 127.0f;
-        AscendC::Muls(sharedTmpBuffer, sharedTmpBuffer, dynamicScale, count);
+        const auto scales = MegaMoeImpl::ComputeTokenQuantScales(sharedTmpBuffer.GetValue(count));
+        AscendC::Muls(sharedTmpBuffer, sharedTmpBuffer, scales.quant, count);
         AscendC::PipeBarrier<PIPE_V>();
         auto intTmpBuffer = sharedTmpBuffer.ReinterpretCast<int32_t>();
         auto halfTmpTensor = sharedTmpBuffer.ReinterpretCast<half>();
@@ -367,7 +366,7 @@ private:
         AscendC::Cast(dstTensor, halfTmpTensor, AscendC::RoundMode::CAST_TRUNC, count);
         AscendC::PipeBarrier<PIPE_V>();
         AscendC::Duplicate(dstTensor.template ReinterpretCast<float>()[count / static_cast<uint32_t>(sizeof(float))],
-                           1.0f / dynamicScale, Catlass::BYTE_PER_BLK / sizeof(float));
+                           scales.dequant, Catlass::BYTE_PER_BLK / sizeof(float));
     }
 
     // 按源序打包并按专家桶直写 GM。rankOrdinal 是同一 token 按 topK 展开顺序去重后，

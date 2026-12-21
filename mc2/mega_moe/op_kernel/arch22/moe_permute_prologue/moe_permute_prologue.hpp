@@ -23,6 +23,7 @@
 #include "catlass/catlass.hpp"
 #include "catlass/arch/resource.hpp"
 #include "../utils/const_args.hpp"
+#include "../utils/token_quant_scale.hpp"
 
 namespace MoePermute {
 
@@ -451,9 +452,8 @@ private:
         AscendC::PipeBarrier<PIPE_V>();
         AscendC::ReduceMax(sharedTmpBuffer[count], sharedTmpBuffer[count], sharedTmpBuffer[count], count);
         AscendC::PipeBarrier<PIPE_V>();
-        float maxAbs = sharedTmpBuffer.GetValue(count);
-        float dynamicScale = (maxAbs > 0.0f) ? (127.0f / maxAbs) : 127.0f;
-        AscendC::Muls(sharedTmpBuffer, sharedTmpBuffer, dynamicScale, count);
+        const auto scales = MegaMoeImpl::ComputeTokenQuantScales(sharedTmpBuffer.GetValue(count));
+        AscendC::Muls(sharedTmpBuffer, sharedTmpBuffer, scales.quant, count);
         AscendC::PipeBarrier<PIPE_V>();
         auto intTmpBuffer = sharedTmpBuffer.ReinterpretCast<int32_t>();
         auto halfTmpTensor = sharedTmpBuffer.ReinterpretCast<half>();
@@ -466,7 +466,7 @@ private:
         AscendC::PipeBarrier<PIPE_V>();
         // The transfer includes a full scale block after the quantized row.
         AscendC::Duplicate(dstTensor.template ReinterpretCast<float>()[count / static_cast<uint32_t>(sizeof(float))],
-                           1.0f / dynamicScale, Catlass::BYTE_PER_BLK / sizeof(float));
+                           scales.dequant, Catlass::BYTE_PER_BLK / sizeof(float));
     }
 };
 

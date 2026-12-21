@@ -15,6 +15,7 @@
 #include "catlass/arch/resource.hpp"
 #include "catlass/epilogue/tile/tile_copy.hpp"
 #include "catlass/gemm/gemm_type.hpp"
+#include "utils/token_quant_scale.hpp"
 #include "utils/const_args.hpp"
 #include "mega_moe_tiling_a2a3.h"
 
@@ -82,11 +83,10 @@ CATLASS_DEVICE float QuantizeSharedInputRow(SharedInputQuantBuffers<ElementD2>& 
     AscendC::WaitFlag<AscendC::HardEvent::V_S>(EVENT_ID6);
 
     const float absMax = buffers.reduceMaxLocal.GetValue(0U);
-    const float quantScale = absMax > 0.0F ? 127.0F / absMax : 127.0F;
-    const float dequantScale = 1.0F / quantScale;
+    const auto scales = MegaMoeImpl::ComputeTokenQuantScales(absMax);
     AscendC::SetFlag<AscendC::HardEvent::S_V>(EVENT_ID6);
     AscendC::WaitFlag<AscendC::HardEvent::S_V>(EVENT_ID6);
-    AscendC::Muls(buffers.tempFp32, buffers.inputFp32, quantScale, k);
+    AscendC::Muls(buffers.tempFp32, buffers.inputFp32, scales.quant, k);
     AscendC::PipeBarrier<PIPE_V>();
     // Match routed quantization: round in FP32 before narrowing.
     auto quantInt32 = buffers.inputFp32.template ReinterpretCast<int32_t>();
@@ -98,7 +98,7 @@ CATLASS_DEVICE float QuantizeSharedInputRow(SharedInputQuantBuffers<ElementD2>& 
     AscendC::PipeBarrier<PIPE_V>();
     AscendC::Cast(buffers.quantLocal, quantHalf, AscendC::RoundMode::CAST_TRUNC, k);
     AscendC::PipeBarrier<PIPE_V>();
-    return dequantScale;
+    return scales.dequant;
 }
 
 template <class ElementD2>

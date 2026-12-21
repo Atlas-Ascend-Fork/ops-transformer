@@ -15,6 +15,7 @@
 #include <map>
 #include <vector>
 #include <string>
+#include <cmath>
 #include <limits>
 #include <utility>
 
@@ -29,6 +30,7 @@
 
 #include "../../../../op_kernel/arch22/mega_moe_tiling_a2a3.h"
 #include "../../../../op_kernel/arch22/mega_moe_shared_schedule.h"
+#include "../../../../op_kernel/arch22/utils/token_quant_scale.hpp"
 
 namespace MegaMoeUT {
 
@@ -95,6 +97,28 @@ private:
 };
 
 } // namespace
+
+TEST(MegaMoeTokenScaleTest, AllNanTokenPreservesNanScale)
+{
+    // ReduceMax(abs(x)) returns NaN for an all-NaN token on A2/A3.
+    const auto scales = MegaMoeImpl::ComputeTokenQuantScales(std::numeric_limits<float>::quiet_NaN());
+    EXPECT_TRUE(std::isnan(scales.quant));
+    EXPECT_TRUE(std::isnan(scales.dequant));
+}
+
+TEST(MegaMoeTokenScaleTest, ZeroTokenUsesFiniteFallback)
+{
+    const auto scales = MegaMoeImpl::ComputeTokenQuantScales(0.0F);
+    EXPECT_FLOAT_EQ(scales.quant, 127.0F);
+    EXPECT_FLOAT_EQ(scales.dequant, 1.0F / 127.0F);
+}
+
+TEST(MegaMoeTokenScaleTest, FiniteTokenUsesAbsoluteMaximum)
+{
+    const auto scales = MegaMoeImpl::ComputeTokenQuantScales(2.0F);
+    EXPECT_FLOAT_EQ(scales.quant, 63.5F);
+    EXPECT_FLOAT_EQ(scales.dequant, 2.0F / 127.0F);
+}
 
 class MegaMoeArch22TilingTest : public testing::Test {
 protected:
