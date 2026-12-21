@@ -69,7 +69,7 @@ Some figures and code fields still use S1 and S2, which refer to Q_S and KV_S, r
 | 10 | `A4C4_QKV_HIF4_P_FP8_E4M3_SOFTMAX_FP16` | HiF4; HIFLOAT4_SCALE scales, one group per 64 elements (4D/5D) | per-tensor FP8_E4M3, FP16 softmax intermediate | `op_kernel/arch92/quant_flash_attn_kernel_hifp4.h` | arch92 |
 | 12 | `A8C8_QK_INT8_PER_TOKEN_HEAD_V_INT8_PER_HEAD_P_INT8_PER_TENSOR` | Q/K are INT8 per-token-head and V is INT8 per-head; FLOAT scales, q/k_scale has one dimension fewer than the input and v_scale is (KV_N,) | per-tensor INT8 | `op_kernel/arch22/quant_flash_attn_kernel_int8.h` | arch22 |
 
-  This document focuses on arch35 (Ascend 950). For implementation differences on arch22, see [§2.4](#24-kernel-side).
+  This document focuses on arch35 (Ascend 950). For implementation differences on arch92 (Ascend 960DT) and arch22, see [§2.4](#24-kernel-side).
 
 - Supported scope:
 
@@ -204,6 +204,9 @@ Test case definitions:
 |:---------|:---------|
 | `tests/ut/op_host/arch35/test_quant_flash_attn_tiling.csv` | Tiling case set for Ascend 950 |
 | `tests/ut/op_host/arch35/test_quant_flash_attn_vtail_tiling.cpp` | VTail tiling cases for Ascend 950 |
+| `tests/ut/op_host/arch92/test_quant_flash_attn_tiling.csv` | Tiling case set for Ascend 960DT |
+| `tests/ut/op_host/arch92/test_quant_flash_attn_hifp4_decode_tiling.cpp` | HiF4 decode tiling cases for Ascend 960DT |
+| `tests/ut/op_host/arch92/test_quant_flash_attn_vtail_tiling.cpp` | VTail tiling cases for Ascend 960DT |
 | `tests/ut/op_host/arch22/test_quant_flash_attn_tiling.csv` | INT8 tiling case set for Atlas A2/A3 |
 | `tests/ut/op_host/arch22/test_quant_flash_attn_int8_schedule_tiling.cpp` | INT8 scheduling tiling cases |
 | `tests/ut/op_host/test_quant_flash_attn_shape_infershape.cpp` | inferShape cases |
@@ -326,11 +329,12 @@ Test case definitions:
 | `SoftmaxLSEChecker` | `return_softmax_lse` and the `softmax_lse` output (SoftmaxLSE parameter group) |
 
 - Information parsing: `op_host/qfa_tiling_info_parser.cpp` converts framework parameters into `QfaTilingInfo`, and `op_host/qfa_tiling_shape.cpp` handles shape inference and alignment.
-- Tiling implementations are organized by architecture: `op_host/arch35/quant_flash_attn_tiling_mxfp8.cpp` and `op_host/arch22/quant_flash_attn_tiling_int8.cpp`.
+- Tiling implementations are organized by architecture: `op_host/arch35/quant_flash_attn_tiling_mxfp8.cpp`, `op_host/arch92/quant_flash_attn_tiling_{mxfp8,hifp4}.cpp`, and `op_host/arch22/quant_flash_attn_tiling_int8.cpp`.
 
 #### 2.4 Kernel Side
 
-- Entries are organized by architecture and quantization mode: `op_kernel/arch35/quant_flash_attn_kernel_{mxfp8,hif8,fp8}.h` covers the three 8-bit quantization modes and `op_kernel/arch22/quant_flash_attn_kernel_int8.h` covers INT8.
+- Entries are organized by architecture and quantization mode: `op_kernel/arch35/quant_flash_attn_kernel_{mxfp8,hif8,fp8}.h` covers the three 8-bit quantization modes; `op_kernel/arch92/quant_flash_attn_kernel_mxfp8_arch92.h`, `quant_flash_attn_kernel_mxfp8_nd_arch92.h`, and `quant_flash_attn_kernel_hifp4.h` cover MXFP8 and HiF4; `op_kernel/arch22/quant_flash_attn_kernel_int8.h` covers INT8.
+- The arch92 block and FD implementations are in `op_kernel/arch92/quant_flash_attn_block_{cube,vec}_mxfp8*_arch92.h`, `quant_flash_attn_block_{cube,vec}_hifp4*.h`, and `quant_flash_attn_block_vec_flashdecode_arch92.h`.
 - Each quantization mode provides two dataflows, DN and ND. They differ in how Q is organized along the M direction: DN expands along Q_S one by one, whereas ND merges the g Q heads that share the same KV head with Q_S (`InnerMLayout::GS1_MERGE_LAYOUT`). The template parameter `useDn` selects the dataflow, and both coexist in the same `block_cube_*`/`block_vec_*` file under `if constexpr (USE_DN)` branches.
 - Each kernel file handles only the scheduling framework and task dispatch, and the computation is delegated to three types of blocks:
   - `block_cube_*`: Matrix multiplication implementations of bmm1 (QK^T) and bmm2 (PV), including the L1 buffer partition.
@@ -361,7 +365,7 @@ The metadata and the main operator share the following coupling points: `tile_M`
 
 ### 5. TilingKey
 
-The template has eight dimensions, defined in `op_kernel/arch35/quant_flash_attn_template_tiling_key.h`:
+The arch35 template has eight dimensions, defined in `op_kernel/arch35/quant_flash_attn_template_tiling_key.h`:
 
 | Dimension | Bit width | Values | Description |
 |:-----|:-----|:-----|:-----|
@@ -379,6 +383,8 @@ The `ASCENDC_TPL_SEL` of arch35 expands the valid combinations of (QuantMode, In
 - `BNSD` generates prefill templates only (decode does not support BNSD), whereas `BSND` and `TND` generate templates for both prefill and decode.
 - `HasVTail=true` combinations are limited to PA layouts (`PA_BBND`/`PA_BNBD`/`PA_NZ`) and exist separately for prefill and decode, without `NO_PA`.
 - Each combination is further expanded by `Config` (4 values), `HasAttenMask` (2 values), and `HasSink` (2 values) into specific kernel instances.
+- The arch92 template parameters are defined in `op_kernel/arch92/quant_flash_attn_template_tiling_key_arch92.h` and have seven dimensions (`InOutLayoutType`, `Config`, `QuantMode`, `HasAttenMask`, `KvLayoutType`, `IsFd`, `HasVTail`; no `HasSink`). `QuantMode` covers MXFP8 prefill/decode (`QFA_MXFP8_FP32_PREFILL`/`QFA_MXFP8_FP32_DECODE`) and HiF4 prefill/decode (`QFA_HIFP4_FP16_PREFILL`/`QFA_HIFP4_FP16_DECODE`, plus level1 `QFA_HIF4_LEVEL1_FP16_PREFILL`). `ASCENDC_TPL_SEL` expands MXFP8 DN/ND (`IsFd=1`, optional `HasVTail`) and HiF4 prefill (`BNSD`, `NO_PA`, `IsFd=0`) / decode (`TND`, `PA_NZ`, `IsFd=1`).
+- Like MXFP8, HiF4 uses `layout_q_descale` to select the prefill or decode template: `layout_q_descale=N2TGD` selects the decode template (`QFA_HIFP4_FP16_DECODE`), and `layout_q_descale=BNSD` selects the prefill template (`QFA_HIFP4_FP16_PREFILL`).
 - The INT8 templates of arch22 are expanded by `Config` (D128/D96/D64), `M`, `TASK_MAP`, and `LSE`.
 
 ### 6. Kernel Entry and Template Scope
@@ -430,7 +436,7 @@ The `ASCENDC_TPL_SEL` of arch35 expands the valid combinations of (QuantMode, In
 - **Changing the API**: After you add or remove parameters in `quant_flash_attn_def.cpp`, synchronize `checkers/`, `op_host/quant_flash_attn_infershape.cpp`, torch_extension (`torch_extension/quant_flash_attn.py` and `torch_extension/csrc/quant_flash_attn.cpp`), and the API document; the input parameters of the main operator and `quant_flash_attn_metadata` must be consistent, so the function prototypes and parameter parsing on the metadata side must be updated as well.
 - **Changing the partitioning strategy**: `op_host/qfa_adjust_sinner_souter.h` (shared by the main operator and the metadata and must be kept consistent) and `attention/common/op_kernel/load_balance/section_stream_k/`; the scheduling entries on the metadata side are `BalanceSchedule` and `GenMetaData`.
 - **Changing kernel computation**: First confirm the template scope in `op_kernel/arch35/quant_flash_attn_template_tiling_key.h`; the AIC side focuses on `quant_flash_attn_block_cube_*`, the AIV side focuses on `quant_flash_attn_block_vec_*`, and the FD reduction is in `quant_flash_attn_block_vec_flashdecode.h`.
-- **Adding tests**: Add tiling cases to `tests/ut/op_host/arch35/test_quant_flash_attn_tiling.csv` and VTail-specific cases to `tests/ut/op_host/arch35/test_quant_flash_attn_vtail_tiling.cpp`; add e2e cases to the corresponding directories `tests/pytest/qfa_mxfp8_test/`, `qfa_hif8_test/`, `qfa_fp8_test/`, and `qfa_int8_test/`.
+- **Adding tests**: Add tiling cases to `tests/ut/op_host/arch35/test_quant_flash_attn_tiling.csv` and VTail-specific cases to `tests/ut/op_host/arch35/test_quant_flash_attn_vtail_tiling.cpp`; add arch92 cases to the corresponding files under `tests/ut/op_host/arch92/` (`test_quant_flash_attn_tiling.csv`, `test_quant_flash_attn_vtail_tiling.cpp`, and `test_quant_flash_attn_hifp4_decode_tiling.cpp`); add e2e cases to the corresponding directories `tests/pytest/qfa_mxfp8_test/`, `qfa_hif8_test/`, `qfa_fp8_test/`, and `qfa_int8_test/`.
 - **Precautions**: The kernel side has no standalone unit tests and relies on pytests on real devices; when you modify the 16-word-per-core encoding of the metadata, you must keep it synchronized with the parsing on the kernel side, and the field order follows the index constants in `op_kernel/arch35/quant_flash_attn_tiling_data.h`; the value validation of tensor inputs such as `cu_seqlens` is performed on the AICPU side, not during tiling; adding a quantization mode requires changes to the `QfaQuantMode` enum, `checkers/`, the `ASCENDC_TPL_SEL` combinations in the tiling key, and the kernel/block templates, and the number of compiled combinations grows significantly with the number of modes.
 
 ## References

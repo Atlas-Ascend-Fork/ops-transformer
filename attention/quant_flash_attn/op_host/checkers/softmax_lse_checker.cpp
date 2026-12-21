@@ -65,6 +65,20 @@ ge::graphStatus SoftmaxLSEChecker::CheckSinglePara(const QfaTilingInfo& qfaInfo)
     return ge::GRAPH_SUCCESS;
 }
 
+ge::graphStatus SoftmaxLSEChecker::CheckFeature(const QfaTilingInfo& qfaInfo)
+{
+    // 特性交叉校验:
+    // HiF4 decode 场景(quant_mode=10 且 layout_q_descale=N2TGD)不支持 return_softmax_lse
+    if (qfaInfo.quantMode == QfaQuantMode::A4C4_QKV_HIF4_P_FP8_E4M3_SOFTMAX_FP16 &&
+        qfaInfo.layoutQDescale == QfaLayout::N2TGD) {
+        OP_CHECK_IF(qfaInfo.softmaxLseFlag,
+                    OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(qfaInfo.opName, RETURN_SOFTMAX_LSE_NAME.c_str(), "true",
+                                                          "In HiF4 decode scenario, return_softmax_lse must be False"),
+                    return ge::GRAPH_FAILED);
+    }
+    return ge::GRAPH_SUCCESS;
+}
+
 ge::graphStatus SoftmaxLSEChecker::CheckMultiPara(const QfaTilingInfo& qfaInfo)
 {
     // 约束(一致性校验列):

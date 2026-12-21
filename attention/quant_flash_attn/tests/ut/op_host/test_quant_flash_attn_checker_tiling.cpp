@@ -18,6 +18,7 @@
 #include "experiment/metadef/common/util/error_manager/error_manager.h"
 #include "../../../op_host/checkers/common_checker_quant_flash_attn.h"
 #include "../../../op_host/checkers/quant_checker.h"
+#include "../../../op_host/checkers/softmax_lse_checker_quant_flash_attn.h"
 #include "../../../op_host/qfa_tiling_info_parser.h"
 #include "../../../op_host/quant_flash_attn_tiling_common.h"
 
@@ -248,6 +249,55 @@ TEST(QuantFlashAttnHostChecker, RejectsMismatchedOutputLayout)
         QuantChecker checker;
         EXPECT_EQ(checker.CheckFeature(info), ge::GRAPH_FAILED);
     });
+}
+
+TEST(QuantFlashAttnHostChecker, SoftmaxLseRejectedForHiF4Decode)
+{
+    QfaTilingInfo info;
+    info.opName = "QuantFlashAttn";
+    info.quantMode = QfaQuantMode::A4C4_QKV_HIF4_P_FP8_E4M3_SOFTMAX_FP16;
+    info.layoutQDescale = QfaLayout::N2TGD;
+    info.softmaxLseFlag = true;
+
+    SoftmaxLSEChecker checker;
+    (void)ErrorManager::GetInstance().GetRawErrorMessages();
+    EXPECT_EQ(checker.CheckFeature(info), ge::GRAPH_FAILED);
+    const std::string messages = TakeErrorMessages();
+    EXPECT_NE(messages.find("EZ0026"), std::string::npos) << messages;
+    EXPECT_NE(messages.find("return_softmax_lse"), std::string::npos) << messages;
+}
+
+TEST(QuantFlashAttnHostChecker, SoftmaxLseAllowedForHiF4DecodeWhenDisabled)
+{
+    QfaTilingInfo info;
+    info.opName = "QuantFlashAttn";
+    info.quantMode = QfaQuantMode::A4C4_QKV_HIF4_P_FP8_E4M3_SOFTMAX_FP16;
+    info.layoutQDescale = QfaLayout::N2TGD;
+    info.softmaxLseFlag = false;
+
+    SoftmaxLSEChecker checker;
+    EXPECT_EQ(checker.CheckFeature(info), ge::GRAPH_SUCCESS);
+}
+
+TEST(QuantFlashAttnHostChecker, SoftmaxLseAllowedOutsideHiF4Decode)
+{
+    SoftmaxLSEChecker checker;
+    {
+        QfaTilingInfo info;
+        info.opName = "QuantFlashAttn";
+        info.quantMode = QfaQuantMode::A4C4_QKV_HIF4_P_FP8_E4M3_SOFTMAX_FP16;
+        info.layoutQDescale = QfaLayout::BNSD;
+        info.softmaxLseFlag = true;
+        EXPECT_EQ(checker.CheckFeature(info), ge::GRAPH_SUCCESS);
+    }
+    {
+        QfaTilingInfo info;
+        info.opName = "QuantFlashAttn";
+        info.quantMode = QfaQuantMode::A8C8_QKV_MXFP8_P_FP8_E4M3_PER_TENSOR_SOFTMAX_FP32;
+        info.layoutQDescale = QfaLayout::N2TGD;
+        info.softmaxLseFlag = true;
+        EXPECT_EQ(checker.CheckFeature(info), ge::GRAPH_SUCCESS);
+    }
 }
 } // namespace
 } // namespace QuantFlashAttnUT

@@ -56,7 +56,7 @@
   <term>Ascend 960DT products</term>:
 
   - MXFP8 use case: Q, K, and V use MXFP8 quantization (`quant_mode=1`). During Paged Attention decode and prefill, you can keep the V values for the remaining tokens (fewer than 64) in BFLOAT16. Pass the tail block using `v_tail`, `block_table_tail`, and `seqused_v_tail`.
-  - HiF4 use case: Q, K, and V use HiF4 quantization, and P uses FP8_E4M3 quantization (`quant_mode=10`). Both prefill and decode are supported.
+  - HiF4 use case: Q, K, and V use HiF4 quantization, and P uses FP8_E4M3 quantization (`quant_mode=10`). Both prefill and decode are supported and are distinguished by `layout_q_descale`: `BNSD` indicates prefill, and `N2TGD` indicates decode.
 
   <!-- end id26 -->
 
@@ -333,6 +333,10 @@ The tables list the combined support across products. Use values that satisfy th
 - <term>Ascend 950PR&950DT products</term>: In Paged Attention, when `quant_mode=6`, `v_descale` must be contiguous.
 <!-- end id31 -->
 
+<!-- npu="960" id38 -->
+- <term>Ascend 960DT products</term>: In the HiF4 (`quant_mode=10`) decode use case, `k`, `v`, `k_descale`, and `v_descale` must be contiguous.
+<!-- end id38 -->
+
 <!-- npu="960,950" id28 -->
 ### MXFP8 Specification Differences
 
@@ -447,7 +451,7 @@ For the quantization modes supported by each product, see [Function](#function).
     <tr>
         <td>q</td>
         <td>            <ul>
-                <li>tensor_type supports float8_e4m3fn/hifloat8.</li>
+                <li>tensor_type supports float8_e4m3fn/hifloat8/hifloat4.</li>
                 <li>shape dim supports 3, 4.</li>
             </ul>
         </td>
@@ -476,7 +480,7 @@ For the quantization modes supported by each product, see [Function](#function).
     <tr>
         <td>k</td>
         <td rowspan="2">            <ul>
-                <li>tensor_type supports float8_e4m3fn/hifloat8.</li>
+                <li>tensor_type supports float8_e4m3fn/hifloat8/hifloat4.</li>
                 <li>shape dim supports 3, 4, 5.</li>
             </ul>
         </td>
@@ -739,7 +743,7 @@ layout matching relationship table:<a name="layout-matching-relationship-table">
 >
 > In the MxFP8 use case (`quant_mode=1`), for performance priority, it is recommended to use `TND` for `layout_q` and `layout_out`.
 >
-> In the HiF4 use case (`quant_mode=10`), for prefill, layout_q, layout_kv, and layout_out are all BNSD, Paged Attention is not supported, layout_q_descale is BNSD, and mask_mode supports only 0. For decode, layout_q and layout_out are TND, layout_kv is PA_NZ, and layout_q_descale is N2TGD. In this case, Paged Attention is mandatory (block_table and seqused_kv are required), mask_mode supports 0 and 3, and layout_q_descale applies to decode use cases with a small G*Q_S (such as autoregressive decoding).
+> In the HiF4 use case (`quant_mode=10`), as in the MxFP8 use case, `layout_q_descale` distinguishes prefill from decode, and layout_out must be the same as layout_q. When layout_q=BNSD, layout_q_descale supports only BNSD (layout_kv is BNSD, non-Paged Attention, prefill use case), and mask_mode supports only 0. When layout_q=TND, layout_q_descale is N2TGD (layout_kv is PA_NZ, decode use case). In this case, Paged Attention is mandatory (block_table and seqused_kv are required), mask_mode supports 0 and 3, and layout_q_descale applies to decode use cases with a small G*Q_S (such as autoregressive decoding).
 
 q/k/v descale dtype matching relationship table:<a name="descale_dtype-matching-relationship-table"></a>
 
@@ -1380,9 +1384,9 @@ Paged Attention is enabled when block_table is not empty.
                     <li>If layout_kv is PA, seqused_kv must be passed.</li>
                     <li>If layout_kv is PA, block_table must not be empty.</li>
                     <li>In the Paged Attention use case, k/v/k_descale/v_descale support non-contiguous tensors. The supported non-contiguous axes depend on layout_kv: when layout_kv is PA_BNBD/PA_NZ, axis 0 or axes 0 and 1 can be non-contiguous; when layout_kv is PA_BBND, only axis 0 can be non-contiguous. For product- and mode-specific exceptions, see <a href="#constraints">Constraints</a>.</li>
-                    <li>Block size is supported only in the MxFP8 use case. The value can be 64, 128, 256, 512, or 1024.</li>
+                    <li>Block size is supported only in the MxFP8 and HiF4 decode use cases. The value can be 64, 128, 256, 512, or 1024.</li>
                     <li>FP8 (quant_mode=6) enforces the PA use case. block_table is required, and Bs is fixed to 128.</li>
-                    <li>HiF4 decode (quant_mode=10) enforces the PA use case (layout_kv is PA_NZ), and block_table is required. k_descale requires Bs to be an integer multiple of 16, and v_descale requires Bs to be an integer multiple of 64.</li>
+                    <li>HiF4 decode (quant_mode=10) enforces the PA use case (layout_kv is PA_NZ), and block_table is required. k, v, k_descale, and v_descale must be contiguous. k_descale requires Bs to be an integer multiple of 16, and v_descale requires Bs to be an integer multiple of 64.</li>
                 </ul>
             </td>
         </tr>
@@ -1441,7 +1445,7 @@ The high-precision tail block is supported only in the Paged Attention use case 
             <td rowspan="3">
                 <ul>
                     <li>Only the Paged Attention use case with quant_mode=1 is supported.</li>
-                    <li>The Q/K head dimensions must each belong to <code>{64, 72, 128, 192, 256}</code>, and the V head dimension must belong to <code>{64, 72, 128, 256}</code>, satisfying the dimension matching constraints of the main API. <code>PA_NZ</code> additionally requires that D be divisible by 16, so D=72 is not supported.</li>
+                    <li>The Q/K head dimensions must each belong to <code>{64, 72, 128, 192, 256}</code> (<code>D=192</code> is supported only on Ascend 950), and the V head dimension must belong to <code>{64, 72, 128, 256}</code>, satisfying the dimension matching constraints of the main API. <code>PA_NZ</code> additionally requires that D be divisible by 16, so D=72 is not supported.</li>
                 </ul>
             </td>
         </tr>
@@ -1602,6 +1606,10 @@ The tail block pool must be able to contain at least one 64-token window and pro
 </table>
 
 <!-- end id24 -->
+
+<!-- npu="960" id39 -->
+- <term>Ascend 960DT products</term>: In the HiF4 (`quant_mode=10`) decode use case, `return_softmax_lse` is not supported.
+<!-- end id39 -->
 
 <!-- npu="A3,910b" id18 -->
 ### Atlas A2/A3 INT8 Constraints

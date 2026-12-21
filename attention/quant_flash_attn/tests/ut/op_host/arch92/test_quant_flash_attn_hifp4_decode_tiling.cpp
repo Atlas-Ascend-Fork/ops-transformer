@@ -12,6 +12,7 @@
 #include <array>
 #include <cstring>
 #include <gtest/gtest.h>
+#include "experiment/metadef/common/util/error_manager/error_manager.h"
 #include "../quant_flash_attn_param.h"
 #include "../../../../op_host/quant_flash_attn_tiling_common.h"
 #include "../../../../op_kernel/arch92/quant_flash_attn_template_tiling_key_arch92.h"
@@ -61,7 +62,7 @@ struct HiF4DecodeParams {
 
     explicit HiF4DecodeParams(const std::string& kvLayout = "PA_NZ", const std::string& qLayout = "TND",
                               const std::string& qDescaleLayout = "N2TGD", const std::string& outLayout = "TND",
-                              int64_t blockSize = 128)
+                              int64_t blockSize = 128, bool returnSoftmaxLse = false)
     {
         constexpr int64_t bn = 2;  // totalBlockNum: 2 batch × 1 block (blockSize=128 时)
         constexpr int64_t nkv = 2; // N_kv
@@ -141,7 +142,7 @@ struct HiF4DecodeParams {
             {"layout_q_descale", Ops::Transformer::AnyValue::CreateFrom<std::string>(qDescaleLayout)},
             {"layout_kv", Ops::Transformer::AnyValue::CreateFrom<std::string>(kvLayout)},
             {"layout_out", Ops::Transformer::AnyValue::CreateFrom<std::string>(outLayout)},
-            {"return_softmax_lse", Ops::Transformer::AnyValue::CreateFrom<bool>(false)},
+            {"return_softmax_lse", Ops::Transformer::AnyValue::CreateFrom<bool>(returnSoftmaxLse)},
         };
     }
 
@@ -161,6 +162,45 @@ struct HiF4DecodeParams {
 
 // 现有 prefill 模板键(与本目录 vtail 单测的 LEGACY_HIFP4_KEY 一致), 用于区分 decode 与 prefill 特化。
 constexpr uint64_t PREFILL_KEY = 2623489ULL;
+
+void DrainErrorMessages()
+{
+    (void)ErrorManager::GetInstance().GetRawErrorMessages();
+}
+
+void ExpectReportedError(const std::string& expectCode, const std::string& expectField)
+{
+    const auto errors = ErrorManager::GetInstance().GetRawErrorMessages();
+    auto it = std::find_if(errors.begin(), errors.end(),
+                           [&expectCode](const auto& item) { return item.error_id == expectCode; });
+    ASSERT_TRUE(it != errors.end()) << "expected error code: " << expectCode;
+    if (!expectField.empty()) {
+        EXPECT_NE(it->error_message.find(expectField), std::string::npos) << "actual message: " << it->error_message;
+    }
+}
+
+enum class HiF4DecodeNonContigTarget : size_t {
+    KEY = 1U,
+    VALUE = 2U,
+    K_DESCALE = 4U,
+    V_DESCALE = 5U,
+};
+
+void RunHiF4DecodeNonContiguousCase(HiF4DecodeNonContigTarget target, const std::string& expectField)
+{
+    HiF4DecodeParams params;
+    for (size_t index : {1U, 2U, 4U, 5U}) {
+        params.inputs[index].stride_ = MakeContiguousStride(params.inputs[index].shape_);
+        params.inputs[index].hasStride_ = true;
+    }
+    auto& targetInput = params.inputs[static_cast<size_t>(target)];
+    targetInput.stride_.SetStride(0, targetInput.stride_.GetStride(0) * 2);
+
+    DrainErrorMessages();
+    ::TilingInfo result;
+    EXPECT_FALSE(ExecuteTiling(params.Context(), result));
+    ExpectReportedError("EZ0037", expectField);
+}
 } // namespace
 
 TEST(QuantFlashAttnArch92HiF4DecodeTiling, DecodePANzSelectsTemplateAndReservesFdWorkspace)
@@ -271,5 +311,39 @@ TEST(QuantFlashAttnArch92HiF4DecodeTiling, DecodeRejectsUnsupportedBlockSize)
     HiF4DecodeParams params("PA_NZ", "TND", "N2TGD", "TND", 100);
     ::TilingInfo result;
     EXPECT_FALSE(ExecuteTiling(params.Context(), result));
+}
+
+// HiF4 decode 不支持 return_softmax_lse -> EZ0026
+TEST(QuantFlashAttnArch92HiF4DecodeTiling, HiF4DecodeReturnSoftmaxLseRejected)
+{
+    HiF4DecodeParams params("PA_NZ", "TND", "N2TGD", "TND", 128, true);
+    DrainErrorMessages();
+    ::TilingInfo result;
+    EXPECT_FALSE(ExecuteTiling(params.Context(), result));
+    ExpectReportedError("EZ0026", "return_softmax_lse");
+}
+
+// HiF4 decode 场景下 k 非连续 -> EZ0037
+TEST(QuantFlashAttnArch92HiF4DecodeTiling, HiF4DecodeNonContiguousKeyRejected)
+{
+    RunHiF4DecodeNonContiguousCase(HiF4DecodeNonContigTarget::KEY, "key");
+}
+
+// HiF4 decode 场景下 v 非连续 -> EZ0037
+TEST(QuantFlashAttnArch92HiF4DecodeTiling, HiF4DecodeNonContiguousValueRejected)
+{
+    RunHiF4DecodeNonContiguousCase(HiF4DecodeNonContigTarget::VALUE, "value");
+}
+
+// HiF4 decode 场景下 k_descale 非连续 -> EZ0037
+TEST(QuantFlashAttnArch92HiF4DecodeTiling, HiF4DecodeNonContiguousKDescaleRejected)
+{
+    RunHiF4DecodeNonContiguousCase(HiF4DecodeNonContigTarget::K_DESCALE, "k_descale");
+}
+
+// HiF4 decode 场景下 v_descale 非连续 -> EZ0037
+TEST(QuantFlashAttnArch92HiF4DecodeTiling, HiF4DecodeNonContiguousVDescaleRejected)
+{
+    RunHiF4DecodeNonContiguousCase(HiF4DecodeNonContigTarget::V_DESCALE, "v_descale");
 }
 } // namespace QuantFlashAttnUT

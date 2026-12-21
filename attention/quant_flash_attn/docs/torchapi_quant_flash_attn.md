@@ -54,7 +54,7 @@
   <term>Ascend 960DT系列产品</term>：
 
   - MXFP8场景：Q/K/V均采用MXFP8量化（`quant_mode=1`）。在Paged Attention的decode/prefill场景下，可将最后不足64个token的V保留为BFLOAT16高精尾块，通过`v_tail`、`block_table_tail`和`seqused_v_tail`三个参数传入。
-  - HiF4场景：Q/K/V均采用HiF4量化，P采用FP8_E4M3量化（`quant_mode=10`），支持prefill和decode场景。
+  - HiF4场景：Q/K/V均采用HiF4量化，P采用FP8_E4M3量化（`quant_mode=10`），支持prefill和decode场景，通过`layout_q_descale`区分：`layout_q_descale`为`BNSD`时是prefill场景，为`N2TGD`时是decode场景。
 
   <!-- end id26 -->
 
@@ -334,6 +334,10 @@ cann_ops_transformer.ops.quant_flash_attn(
 - <term>Ascend 950PR&950DT系列产品</term>：Paged Attention场景下，`quant_mode=6`时，`v_descale`必须连续。
 <!-- end id31 -->
 
+<!-- npu="960" id38 -->
+- <term>Ascend 960DT系列产品</term>：HiF4（`quant_mode=10`）decode场景下，`k`、`v`、`k_descale`和`v_descale`必须连续。
+<!-- end id38 -->
+
 <!-- npu="960,950" id28 -->
 ### MXFP8规格差异
 
@@ -449,7 +453,7 @@ aclnnQuantFlashAttnGetWorkspaceSize(..., attn_mask, metadata, v_tail, block_tabl
         <td>q</td>
         <td>
             <ul>
-                <li>tensor_type支持float8_e4m3fn/hifloat8</li>
+                <li>tensor_type支持float8_e4m3fn/hifloat8/hifloat4</li>
                 <li>shape dim支持3、4</li>
             </ul>
         </td>
@@ -482,7 +486,7 @@ aclnnQuantFlashAttnGetWorkspaceSize(..., attn_mask, metadata, v_tail, block_tabl
         <td>k</td>
         <td rowspan="2">
             <ul>
-                <li>tensor_type支持float8_e4m3fn/hifloat8</li>
+                <li>tensor_type支持float8_e4m3fn/hifloat8/hifloat4</li>
                 <li>shape dim支持3、4、5</li>
             </ul>
         </td>
@@ -761,7 +765,7 @@ layout匹配关系表：<a name="layout匹配关系表"></a>
 >
 > MxFP8场景（`quant_mode=1`）下：出于性能优先考虑，推荐`layout_q`和`layout_out`使用`TND`。
 >
-> HiF4场景（`quant_mode=10`）下：prefill场景layout_q、layout_kv、layout_out均为BNSD且不支持Paged Attention，layout_q_descale为BNSD，mask_mode仅支持0；decode场景layout_q与layout_out为TND、layout_kv为PA_NZ、layout_q_descale为N2TGD，此时强制Paged Attention（block_table与seqused_kv必选），mask_mode支持0和3，layout_q_descale用于G*Q_S较小的decode场景（如自回归解码）。
+> HiF4场景（`quant_mode=10`）下：与MxFP8场景一致，通过`layout_q_descale`区分prefill和decode场景，layout_out必须与layout_q相同。layout_q=BNSD时，layout_q_descale仅支持BNSD（layout_kv为BNSD，非Paged Attention场景，prefill场景），mask_mode仅支持0；layout_q=TND时，layout_q_descale为N2TGD（layout_kv为PA_NZ，decode场景），此时强制Paged Attention（block_table与seqused_kv必选），mask_mode支持0和3，layout_q_descale用于G*Q_S较小的decode场景（如自回归解码）。
 
 q/k/v descale dtype匹配关系表：<a name="descale_dtype匹配关系表"></a>
 
@@ -1422,9 +1426,9 @@ mask_mode参数解释：
                     <li>当layout_kv为PA场景时，必须传入seqused_kv</li>
                     <li>当layout_kv为PA场景时，block_table必须不为空</li>
                     <li>Paged Attention场景下k/v/k_descale/v_descale支持非连续Tensor，支持的轴非连续与layout_kv相关：layout_kv为PA_BNBD/PA_NZ时，支持0轴或0轴1轴非连续；layout_kv为PA_BBND时，仅支持0轴非连续；具体产品和模式的例外约束见<a href="#约束说明">约束说明</a></li>
-                    <li>块大小仅MxFP8场景支持，取值为64、128、256、512或1024</li>
+                    <li>块大小仅MxFP8和HiF4 decode场景支持，取值为64、128、256、512或1024</li>
                     <li>FP8（quant_mode=6）强制PA场景，block_table必选，且Bs固定为128</li>
-                    <li>HiF4 decode（quant_mode=10）强制PA场景（layout_kv为PA_NZ），block_table必选；k_descale要求Bs为16的整数倍、v_descale要求Bs为64的整数倍</li>
+                    <li>HiF4 decode（quant_mode=10）强制PA场景（layout_kv为PA_NZ），block_table必选；k、v、k_descale和v_descale必须连续；k_descale要求Bs为16的整数倍、v_descale要求Bs为64的整数倍</li>
                 </ul>
             </td>
         </tr>
@@ -1483,7 +1487,7 @@ mask_mode参数解释：
             <td rowspan="3">
                 <ul>
                     <li>仅支持quant_mode=1的Paged Attention场景。</li>
-                    <li>Q/K head dimension需分别属于<code>{64, 72, 128, 192, 256}</code>，V head dimension需分别属于<code>{64, 72, 128, 256}</code>，并满足主接口的维度匹配约束；<code>PA_NZ</code>另外要求D能被16整除，因此不支持D=72。</li>
+                    <li>Q/K head dimension需分别属于<code>{64, 72, 128, 192, 256}</code>（其中<code>D=192</code>仅Ascend 950支持），V head dimension需分别属于<code>{64, 72, 128, 256}</code>，并满足主接口的维度匹配约束；<code>PA_NZ</code>另外要求D能被16整除，因此不支持D=72。</li>
                 </ul>
             </td>
         </tr>
@@ -1647,6 +1651,10 @@ mask_mode参数解释：
     </tbody>
 </table>
 <!-- end id24 -->
+
+<!-- npu="960" id39 -->
+- <term>Ascend 960DT系列产品</term>：HiF4（`quant_mode=10`）decode场景不支持`return_softmax_lse`。
+<!-- end id39 -->
 
 <!-- npu="A3,910b" id18 -->
 ### Atlas A2/A3 INT8 约束

@@ -69,7 +69,7 @@
 | 10 | `A4C4_QKV_HIF4_P_FP8_E4M3_SOFTMAX_FP16` | HiF4；系数HIFLOAT4_SCALE，每64元素一组（4D/5D） | per-tensor FP8_E4M3，softmax中间量FP16 | `op_kernel/arch92/quant_flash_attn_kernel_hifp4.h` | arch92 |
 | 12 | `A8C8_QK_INT8_PER_TOKEN_HEAD_V_INT8_PER_HEAD_P_INT8_PER_TENSOR` | Q/K为INT8 per-token-head，V为INT8 per-head；系数FLOAT，q/k_scale比输入少一维，v_scale为(KV_N,) | per-tensor INT8 | `op_kernel/arch22/quant_flash_attn_kernel_int8.h` | arch22 |
 
-  本文正文以arch35（Ascend 950）为主线；arch22的实现差异见[§2.4](#24-kernel侧)。
+  本文正文以arch35（Ascend 950）为主线；arch92（Ascend 960DT）和arch22的实现差异见[§2.4](#24-kernel侧)。
 
 - 支持范围：
 
@@ -204,6 +204,9 @@ bash build.sh -u --noexec --ophost --soc=ascend950
 |:---------|:---------|
 | `tests/ut/op_host/arch35/test_quant_flash_attn_tiling.csv` | Ascend 950的tiling用例集 |
 | `tests/ut/op_host/arch35/test_quant_flash_attn_vtail_tiling.cpp` | Ascend 950的VTail tiling用例 |
+| `tests/ut/op_host/arch92/test_quant_flash_attn_tiling.csv` | Ascend 960DT的tiling用例集 |
+| `tests/ut/op_host/arch92/test_quant_flash_attn_hifp4_decode_tiling.cpp` | Ascend 960DT的HiF4 decode tiling用例 |
+| `tests/ut/op_host/arch92/test_quant_flash_attn_vtail_tiling.cpp` | Ascend 960DT的VTail tiling用例 |
 | `tests/ut/op_host/arch22/test_quant_flash_attn_tiling.csv` | Atlas A2/A3的INT8 tiling用例集 |
 | `tests/ut/op_host/arch22/test_quant_flash_attn_int8_schedule_tiling.cpp` | INT8调度tiling用例 |
 | `tests/ut/op_host/test_quant_flash_attn_shape_infershape.cpp` | inferShape用例 |
@@ -326,11 +329,12 @@ bash build.sh -u --noexec --ophost --soc=ascend950
 | `SoftmaxLSEChecker` | `return_softmax_lse`与`softmax_lse`输出（SoftmaxLSE参数组） |
 
 - 信息解析：`op_host/qfa_tiling_info_parser.cpp`把框架参数转换为`QfaTilingInfo`，`op_host/qfa_tiling_shape.cpp`负责形状推导与对齐。
-- Tiling实现按架构分目录：`op_host/arch35/quant_flash_attn_tiling_mxfp8.cpp`、`op_host/arch22/quant_flash_attn_tiling_int8.cpp`。
+- Tiling实现按架构分目录：`op_host/arch35/quant_flash_attn_tiling_mxfp8.cpp`、`op_host/arch92/quant_flash_attn_tiling_{mxfp8,hifp4}.cpp`、`op_host/arch22/quant_flash_attn_tiling_int8.cpp`。
 
 #### 2.4 Kernel侧
 
-- 入口按架构与量化模式分文件：`op_kernel/arch35/quant_flash_attn_kernel_{mxfp8,hif8,fp8}.h`对应三种8bit量化模式；`op_kernel/arch22/quant_flash_attn_kernel_int8.h`对应INT8。
+- 入口按架构与量化模式分文件：`op_kernel/arch35/quant_flash_attn_kernel_{mxfp8,hif8,fp8}.h`对应三种8bit量化模式；`op_kernel/arch92/quant_flash_attn_kernel_mxfp8_arch92.h`、`quant_flash_attn_kernel_mxfp8_nd_arch92.h`与`quant_flash_attn_kernel_hifp4.h`对应MXFP8和HiF4；`op_kernel/arch22/quant_flash_attn_kernel_int8.h`对应INT8。
+- arch92的block与FD实现位于`op_kernel/arch92/`下的`quant_flash_attn_block_{cube,vec}_mxfp8*_arch92.h`、`quant_flash_attn_block_{cube,vec}_hifp4*.h`和`quant_flash_attn_block_vec_flashdecode_arch92.h`。
 - 每种量化模式内部又分DN与ND两套数据流，区别在于Q在M方向的组织方式：DN按Q_S方向逐一展开，ND把同一KV head对应的g个Q head与Q_S合并展开（`InnerMLayout::GS1_MERGE_LAYOUT`），由模板参数`useDn`选择；两者在同一`block_cube_*`/`block_vec_*`文件内以`if constexpr (USE_DN)`分支共存。
 - 每个kernel文件只负责调度框架与任务派发，具体计算下沉到三类block：
   - `block_cube_*`：bmm1（QK^T）与bmm2（PV）的矩阵乘实现，含L1 buffer划分。
@@ -361,7 +365,7 @@ metadata与主算子的口径耦合点：`tile_M`、`tile_N`、`aicNum`/`aivNum`
 
 ### 5. TilingKey
 
-模板参数共8个维度，定义于`op_kernel/arch35/quant_flash_attn_template_tiling_key.h`：
+arch35模板参数共8个维度，定义于`op_kernel/arch35/quant_flash_attn_template_tiling_key.h`：
 
 | 维度 | 位宽 | 取值 | 说明 |
 |:-----|:-----|:-----|:-----|
@@ -379,6 +383,8 @@ arch35的`ASCENDC_TPL_SEL`按 (QuantMode, InOutLayoutType, KvLayoutType, HasVTai
 - `BNSD`仅生成prefill模板（decode不支持BNSD），`BSND`与`TND`在prefill与decode下均生成。
 - `HasVTail=true`的组合仅限PA布局（`PA_BBND`/`PA_BNBD`/`PA_NZ`），且prefill与decode各有一套，不含`NO_PA`。
 - 每个组合再乘以`Config`（4种）、`HasAttenMask`（2种）、`HasSink`（2种）展开为具体kernel实例。
+- arch92的模板参数定义于`op_kernel/arch92/quant_flash_attn_template_tiling_key_arch92.h`，共7个维度（`InOutLayoutType`、`Config`、`QuantMode`、`HasAttenMask`、`KvLayoutType`、`IsFd`、`HasVTail`，无`HasSink`）；`QuantMode`覆盖MXFP8 prefill/decode（`QFA_MXFP8_FP32_PREFILL`/`QFA_MXFP8_FP32_DECODE`）和HiF4 prefill/decode（`QFA_HIFP4_FP16_PREFILL`/`QFA_HIFP4_FP16_DECODE`，另有level1 `QFA_HIF4_LEVEL1_FP16_PREFILL`）。`ASCENDC_TPL_SEL`按MXFP8 DN/ND（`IsFd=1`，可选`HasVTail`）和HiF4 prefill（`BNSD`、`NO_PA`、`IsFd=0`）/decode（`TND`、`PA_NZ`、`IsFd=1`）展开。
+- HiF4与MXFP8一致，由`layout_q_descale`决定prefill/decode模板：`layout_q_descale=N2TGD`时选用decode模板（`QFA_HIFP4_FP16_DECODE`），为`BNSD`时选用prefill模板（`QFA_HIFP4_FP16_PREFILL`）。
 - arch22的INT8模板按`Config`（D128/D96/D64）、`M`、`TASK_MAP`、`LSE`展开。
 
 ### 6. kernel入口与模板范围
@@ -430,7 +436,7 @@ arch35的`ASCENDC_TPL_SEL`按 (QuantMode, InOutLayoutType, KvLayoutType, HasVTai
 - **改接口**：`quant_flash_attn_def.cpp`增删参数后，需同步`checkers/`、`op_host/quant_flash_attn_infershape.cpp`、torch_extension（`torch_extension/quant_flash_attn.py`与`torch_extension/csrc/quant_flash_attn.cpp`）及接口文档；主算子与`quant_flash_attn_metadata`的入参必须一致，metadata侧的函数原型与参数解析也需同步修改。
 - **改切分策略**：`op_host/qfa_adjust_sinner_souter.h`（主算子与metadata共用，必须保持一致）与`attention/common/op_kernel/load_balance/section_stream_k/`；metadata侧的调度入口为`BalanceSchedule`与`GenMetaData`。
 - **改kernel计算**：先在`op_kernel/arch35/quant_flash_attn_template_tiling_key.h`确认模板范围；AIC侧重`quant_flash_attn_block_cube_*`，AIV侧重`quant_flash_attn_block_vec_*`，FD归约在`quant_flash_attn_block_vec_flashdecode.h`。
-- **新增测试**：tiling用例加进`tests/ut/op_host/arch35/test_quant_flash_attn_tiling.csv`，VTail专项加进`tests/ut/op_host/arch35/test_quant_flash_attn_vtail_tiling.cpp`；e2e用例加进`tests/pytest/qfa_mxfp8_test/`、`qfa_hif8_test/`、`qfa_fp8_test/`、`qfa_int8_test/`对应目录。
+- **新增测试**：tiling用例加进`tests/ut/op_host/arch35/test_quant_flash_attn_tiling.csv`，VTail专项加进`tests/ut/op_host/arch35/test_quant_flash_attn_vtail_tiling.cpp`；arch92用例加进`tests/ut/op_host/arch92/`对应目录（`test_quant_flash_attn_tiling.csv`、`test_quant_flash_attn_vtail_tiling.cpp`、`test_quant_flash_attn_hifp4_decode_tiling.cpp`）；e2e用例加进`tests/pytest/qfa_mxfp8_test/`、`qfa_hif8_test/`、`qfa_fp8_test/`、`qfa_int8_test/`对应目录。
 - **注意事项**：kernel侧无独立单测，依赖pytests真机验证；修改metadata的16字/核编码时必须与kernel侧解析同步，字段顺序以`op_kernel/arch35/quant_flash_attn_tiling_data.h`的索引常量为准；`cu_seqlens`等tensor入参的值校验在AICPU侧完成，tiling侧不校验；新增量化模式需同时改`QfaQuantMode`枚举、`checkers/`、tiling key的`ASCENDC_TPL_SEL`组合与kernel/block模板，编译组合数会随模式数显著增加。
 
 ## 参考资源
