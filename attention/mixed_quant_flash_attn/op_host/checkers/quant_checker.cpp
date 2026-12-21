@@ -19,6 +19,33 @@ using namespace ge;
 using namespace arch35FA;
 using namespace Ops::Base;
 
+namespace {
+struct DescaleDimRule {
+    FaLayout kvLayout;
+    FaQuantMode quantMode;
+    uint32_t dimNum;
+};
+
+constexpr DescaleDimRule DESCALE_DIM_RULES[] = {
+    {FaLayout::PA_NZ, FaQuantMode::A16C4_KV_MXFP4_SOFTMAX_FP32, DIM_NUM_6},
+    {FaLayout::PA_NZ, FaQuantMode::A16C4_KV_HIF4_SOFTMAX_FP32, DIM_NUM_5},
+    {FaLayout::PA_BNBD, FaQuantMode::A16C4_KV_MXFP4_SOFTMAX_FP32, DIM_NUM_4},
+    {FaLayout::PA_BNBD, FaQuantMode::A16C4_KV_HIF4_SOFTMAX_FP32, DIM_NUM_4},
+    {FaLayout::PA_BBND, FaQuantMode::A16C4_KV_MXFP4_SOFTMAX_FP32, DIM_NUM_4},
+    {FaLayout::PA_BBND, FaQuantMode::A16C4_KV_HIF4_SOFTMAX_FP32, DIM_NUM_4},
+};
+
+uint32_t GetDescaleExpectedDimNum(const FaTilingInfo& faInfo)
+{
+    for (const auto& rule : DESCALE_DIM_RULES) {
+        if (rule.kvLayout == faInfo.kvLayout && rule.quantMode == faInfo.faQuantMode) {
+            return rule.dimNum;
+        }
+    }
+    return 0;
+}
+} // namespace
+
 ge::graphStatus QuantChecker::CheckSinglePara(const FaTilingInfo& faInfo)
 {
     const std::vector<int64_t> supportedQuantModes = {QUANT_MODE_A16C4_KV_MXFP4_SOFTMAX_FP32,
@@ -44,18 +71,25 @@ ge::graphStatus QuantChecker::CheckSinglePara(const FaTilingInfo& faInfo)
                                           "FLOAT4_E2M1 or HIFLOAT4"),
                 return ge::GRAPH_FAILED);
 
-    // Shape dimension checks (single-para: only dim count, no layout dependency)
+    // Shape dimension checks: descale rank depends on layout_kv and quant_mode.
     const auto& kDescaleShape = faInfo.opParamInfo.kDescale.shape->GetStorageShape();
     const auto& vDescaleShape = faInfo.opParamInfo.vDescale.shape->GetStorageShape();
-    OP_CHECK_IF(kDescaleShape.GetDimNum() != DIM_NUM_4 && kDescaleShape.GetDimNum() != DIM_NUM_5 &&
-                    kDescaleShape.GetDimNum() != DIM_NUM_6,
-                OP_LOGE_FOR_INVALID_SHAPEDIM(faInfo.opName, "k_descale",
-                                             (std::to_string(kDescaleShape.GetDimNum()) + "D").c_str(), "4D, 5D or 6D"),
+    const uint32_t expectedDescaleDimNum = GetDescaleExpectedDimNum(faInfo);
+    OP_CHECK_IF(expectedDescaleDimNum != 0 && kDescaleShape.GetDimNum() != expectedDescaleDimNum,
+                OP_LOGE_FOR_INVALID_SHAPEDIM_WITH_REASON(
+                    faInfo.opName, "k_descale", (std::to_string(kDescaleShape.GetDimNum()) + "D").c_str(),
+                    ("When layout_kv is " + LayoutToSerialString(faInfo.kvLayout) + " and quant_mode is " +
+                     std::to_string(static_cast<int64_t>(faInfo.faQuantMode)) +
+                     ", the shape dim of k_descale must be " + std::to_string(expectedDescaleDimNum) + "D")
+                        .c_str()),
                 return ge::GRAPH_FAILED);
-    OP_CHECK_IF(vDescaleShape.GetDimNum() != DIM_NUM_4 && vDescaleShape.GetDimNum() != DIM_NUM_5 &&
-                    vDescaleShape.GetDimNum() != DIM_NUM_6,
-                OP_LOGE_FOR_INVALID_SHAPEDIM(faInfo.opName, "v_descale",
-                                             (std::to_string(vDescaleShape.GetDimNum()) + "D").c_str(), "4D, 5D or 6D"),
+    OP_CHECK_IF(expectedDescaleDimNum != 0 && vDescaleShape.GetDimNum() != expectedDescaleDimNum,
+                OP_LOGE_FOR_INVALID_SHAPEDIM_WITH_REASON(
+                    faInfo.opName, "v_descale", (std::to_string(vDescaleShape.GetDimNum()) + "D").c_str(),
+                    ("When layout_kv is " + LayoutToSerialString(faInfo.kvLayout) + " and quant_mode is " +
+                     std::to_string(static_cast<int64_t>(faInfo.faQuantMode)) +
+                     ", the shape dim of v_descale must be " + std::to_string(expectedDescaleDimNum) + "D")
+                        .c_str()),
                 return ge::GRAPH_FAILED);
 
     return ge::GRAPH_SUCCESS;

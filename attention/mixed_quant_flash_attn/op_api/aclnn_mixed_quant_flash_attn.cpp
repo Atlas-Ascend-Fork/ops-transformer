@@ -63,9 +63,6 @@ aclnnStatus aclnnMixedQuantFlashAttnGetWorkspaceSize(
 {
     OP_LOGD("start aclnnMixedQuantFlashAttnGetWorkspaceSize");
 
-    // sinks shape为{0}时置nullptr
-    MixedQuantFlashAttnProcessSinks(sinksOptional);
-
     const aclTensor* placeHolder = nullptr;
     const aclTensor* tempTensor = nullptr;
 

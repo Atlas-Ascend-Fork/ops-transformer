@@ -33,8 +33,6 @@ extern aclnnStatus aclnnInnerMixedQuantFlashAttn(void* workspace, uint64_t works
 void MixedQuantFlashAttnProcessSoftmaxLse(bool returnSoftmaxLse, const aclTensor* softmaxLse,
                                           const aclTensor*& tempTensor, const aclTensor*& placeHolder);
 
-void MixedQuantFlashAttnProcessSinks(const aclTensor*& sinksOptional);
-
 #ifdef __cplusplus
 }
 #endif

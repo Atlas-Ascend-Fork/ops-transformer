@@ -51,6 +51,19 @@ std::tuple<at::Tensor, at::Tensor> mixed_quant_flash_attn(
         nSize = q.size(1);
         sSize = q.size(2);
     }
+    // V 的末轴每字节存两个 FP4 元素，PA_NZ 的逻辑 D 还包含 D1 轴。
+    int64_t dSize = v.size(-1) * FP4_IN_INT8;
+    if (layout_kv == "PA_NZ") {
+        dSize *= v.size(DIM_TWO);
+    }
+    // 全空输出会被框架直接跳过 tiling/Checker，因此在这里提前拦截 q_n 或 v_d 为 0 的非法输入。
+    // q_n 为 0 时 attn_out 和 softmax_lse 都会为空，需拦截。
+    TORCH_CHECK(nSize > 0, "MixedQuantFlashAttn: the number of heads of q must be greater than 0, but got ", nSize);
+    // return_softmax_lse=True 时 softmax_lse 非空，仍会进入 tiling/Checker；仅 False 时需提前拦截 v_d=0。
+    if (!return_softmax_lse) {
+        TORCH_CHECK(dSize > 0, "MixedQuantFlashAttn: the head dimension of v must be greater than 0, but got ", dSize);
+    }
+
     if (return_softmax_lse) {
         if (q.dim() == DIM_THREE) {
             softmaxOutSize = {tSize, nSize};
@@ -61,12 +74,6 @@ std::tuple<at::Tensor, at::Tensor> mixed_quant_flash_attn(
         softmaxOutSize = {0};
     }
     at::Tensor softmaxLse = at::empty(softmaxOutSize, q.options().dtype(at::kFloat));
-
-    // V 的末轴每字节存两个 FP4 元素，PA_NZ 的逻辑 D 还包含 D1 轴。
-    int64_t dSize = v.size(-1) * FP4_IN_INT8;
-    if (layout_kv == "PA_NZ") {
-        dSize *= v.size(DIM_TWO);
-    }
     if (layout_attn_out == "TND") {
         attentionOutSize = {tSize, nSize, dSize};
     } else if (layout_attn_out == "BNSD") {

@@ -34,17 +34,6 @@ void MixedQuantFlashAttnProcessSoftmaxLse(bool returnSoftmaxLse, const aclTensor
     }
 }
 
-void MixedQuantFlashAttnProcessSinks(const aclTensor*& sinksOptional)
-{
-    if (sinksOptional != nullptr) {
-        const auto& shape = sinksOptional->GetViewShape();
-        if (shape.GetDimNum() == 1U && shape[0] == 0) {
-            OP_LOGD("sinks shape is {0}, treat as nullptr.");
-            sinksOptional = nullptr;
-        }
-    }
-}
-
 } // namespace
 
 #ifdef __cplusplus

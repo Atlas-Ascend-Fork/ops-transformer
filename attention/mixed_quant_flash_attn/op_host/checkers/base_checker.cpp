@@ -38,6 +38,17 @@ constexpr size_t TUPLE_STRIDE_POS = 0;
 constexpr size_t TUPLE_SIZE_POS = 1;
 constexpr size_t TUPLE_AXIS_POS = 2;
 
+// 校验tensor shape size是否为0
+bool FABaseChecker::IsEmptyTensorShape(const gert::Shape& shape)
+{
+    for (size_t i = 0; i < shape.GetDimNum(); i++) {
+        if (shape.GetDim(i) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
 ge::graphStatus FABaseChecker::CheckDtypeSupport(const gert::CompileTimeTensorDesc* desc, const std::string& name) const
 {
     if (desc != nullptr) {

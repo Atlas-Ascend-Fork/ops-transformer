@@ -70,6 +70,7 @@ public:
 
     std::string DataTypeToSerialString(ge::DataType type) const;
     static uint32_t GetTypeSize(ge::DataType dtype);
+    static bool IsEmptyTensorShape(const gert::Shape& shape);
 };
 } // namespace mixed_quant_flash_attn
 } // namespace optiling

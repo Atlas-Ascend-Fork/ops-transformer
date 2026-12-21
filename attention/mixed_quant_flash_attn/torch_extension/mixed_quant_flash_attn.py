@@ -76,10 +76,10 @@ class MixedQuantFlashAttenOpBuilder(OpBuilder):
             "int? mask_mode=0, int? win_left=-1, int? win_right=-1, "
             'str? layout_q="BSND", str? layout_kv="PA_BBND", str? layout_attn_out="BSND") -> Tensor',
             "mixed_quant_flash_attn(Tensor q, Tensor k, Tensor v, Tensor k_descale, Tensor v_descale,"
+            "int quant_mode, *, "
             "Tensor? block_table=None, Tensor? cu_seqlens_q=None,"
             "Tensor? seqused_q=None, Tensor? seqused_kv=None, Tensor? sinks=None, Tensor? attn_mask=None,"
-            "Tensor? metadata=None,"
-            "int quant_mode=1, float softmax_scale=1.0, int mask_mode=0, int win_left=-1, int win_right=-1,"
+            "Tensor? metadata=None, float softmax_scale=1.0, int mask_mode=0, int win_left=-1, int win_right=-1,"
             "int max_seqlen_q=-1, int max_seqlen_kv=-1,"
             'str layout_q="BSND", str layout_kv="PA_BBND", str layout_attn_out="BSND",'
             "bool return_softmax_lse=False) -> (Tensor, Tensor)",
@@ -125,6 +125,8 @@ class MixedQuantFlashAttenOpBuilder(OpBuilder):
             v: torch.Tensor,
             k_descale: torch.Tensor,
             v_descale: torch.Tensor,
+            quant_mode: QuantMode,
+            *,
             block_table: Optional[torch.Tensor] = None,
             cu_seqlens_q: Optional[torch.Tensor] = None,
             seqused_q: Optional[torch.Tensor] = None,
@@ -132,7 +134,6 @@ class MixedQuantFlashAttenOpBuilder(OpBuilder):
             sinks: Optional[torch.Tensor] = None,
             attn_mask: Optional[torch.Tensor] = None,
             metadata: Optional[torch.Tensor] = None,
-            quant_mode: Optional[QuantMode] = QuantMode.A16C4_KV_MXFP4_SOFTMAX_FP32,
             softmax_scale: Optional[float] = 1.0,
             mask_mode: Optional[MaskMode] = MaskMode.NO_MASK,
             win_left: Optional[int] = -1,
@@ -302,6 +303,8 @@ def mixed_quant_flash_attn(
     v: torch.Tensor,
     k_descale: torch.Tensor,
     v_descale: torch.Tensor,
+    quant_mode: QuantMode,
+    *,
     block_table: Optional[torch.Tensor] = None,
     cu_seqlens_q: Optional[torch.Tensor] = None,
     seqused_q: Optional[torch.Tensor] = None,
@@ -309,7 +312,6 @@ def mixed_quant_flash_attn(
     sinks: Optional[torch.Tensor] = None,
     attn_mask: Optional[torch.Tensor] = None,
     metadata: Optional[torch.Tensor] = None,
-    quant_mode: Optional[QuantMode] = QuantMode.A16C4_KV_MXFP4_SOFTMAX_FP32,
     softmax_scale: Optional[float] = 1.0,
     mask_mode: Optional[MaskMode] = MaskMode.NO_MASK,
     win_left: Optional[int] = -1,

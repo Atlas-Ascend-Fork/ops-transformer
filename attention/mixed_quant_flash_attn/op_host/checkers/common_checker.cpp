@@ -633,6 +633,13 @@ ge::graphStatus CommonChecker::CheckDescaleContiguous(const FaTilingInfo& faInfo
 
 ge::graphStatus CommonChecker::CheckStride(const FaTilingInfo& faInfo) const
 {
+    // 空tensor（任一维为0）无元素，stride无实际访存语义，不应参与stride校验
+    if (IsEmptyTensorShape(faInfo.opParamInfo.key.shape->GetStorageShape()) ||
+        IsEmptyTensorShape(faInfo.opParamInfo.value.shape->GetStorageShape()) ||
+        IsEmptyTensorShape(faInfo.opParamInfo.kDescale.shape->GetStorageShape()) ||
+        IsEmptyTensorShape(faInfo.opParamInfo.vDescale.shape->GetStorageShape())) {
+        return ge::GRAPH_SUCCESS;
+    }
     if (ge::GRAPH_SUCCESS != CheckParamStridesPositive(faInfo, "k", faInfo.opParamInfo.key.strides) ||
         ge::GRAPH_SUCCESS != CheckParamStridesPositive(faInfo, "v", faInfo.opParamInfo.value.strides) ||
         ge::GRAPH_SUCCESS != CheckParamStridesPositive(faInfo, "k_descale", faInfo.opParamInfo.kDescale.strides) ||

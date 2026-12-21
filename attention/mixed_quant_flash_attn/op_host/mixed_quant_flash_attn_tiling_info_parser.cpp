@@ -705,10 +705,6 @@ ge::graphStatus FaInfoParser::Parse(FaTilingInfo& faInfo)
         return ge::GRAPH_FAILED;
     }
     sinksFlag_ = opParamInfo_.sinks.tensor != nullptr;
-    if (sinksFlag_) {
-        const auto& sinksShape = opParamInfo_.sinks.tensor->GetStorageShape();
-        sinksFlag_ = !(sinksShape.GetDimNum() == DIM_NUM_1 && sinksShape.GetDim(DIM_0) == 0);
-    }
     if (emptyTensorFlag_) {
         SetFaShape();
         if (ge::GRAPH_SUCCESS != GetBatchSize() || ge::GRAPH_SUCCESS != GetN1Size() ||

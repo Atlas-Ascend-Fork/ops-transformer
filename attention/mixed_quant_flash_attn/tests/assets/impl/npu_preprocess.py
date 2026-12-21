@@ -33,6 +33,82 @@ import torch
 
 RUN_METHOD = "npu"
 
+_UNSET = object()
+
+
+def expect_error(kwargs):
+    """异常用例标记：与 inputs.py 保持一致，支持 bool / 字符串两种写法。"""
+    value = kwargs.get("expect_error", False)
+    if isinstance(value, str):
+        return value.strip().lower() in ("1", "true", "yes", "on")
+    return bool(value)
+
+
+def _resolve_torch_dtype(dtype_name):
+    """将 CSV 声明的 dtype 名称解析为真实的 torch/torch_npu dtype 对象。"""
+    if isinstance(dtype_name, torch.dtype):
+        return dtype_name
+    if not isinstance(dtype_name, str):
+        return None
+
+    try:
+        from ttk.utilities.dtypes import DTYPE_MAP, str_to_torch_dtype
+
+        canonical = DTYPE_MAP.get(dtype_name, dtype_name)
+        dtype = str_to_torch_dtype(canonical)
+        if isinstance(dtype, torch.dtype):
+            return dtype
+    except Exception:
+        pass
+
+    aliases = {
+        "float": "float32",
+        "fp32": "float32",
+        "f32": "float32",
+        "fp16": "float16",
+        "f16": "float16",
+        "bf16": "bfloat16",
+        "s32": "int32",
+        "s16": "int16",
+        "s8": "int8",
+        "u8": "uint8",
+    }
+    parts = dtype_name.split(".")
+    canonical = aliases.get(parts[-1].lower(), parts[-1])
+    module = torch
+    if dtype_name.startswith("torch_npu."):
+        try:
+            import torch_npu
+
+            module = torch_npu
+        except Exception:
+            return None
+    dtype = getattr(module, canonical, None)
+    return dtype if isinstance(dtype, torch.dtype) else None
+
+
+def _declared_metadata_dtype(kwargs):
+    """metadata 是算子最后一个输入张量，返回其 CSV 声明的真实 dtype。"""
+    dtypes = kwargs.get("tensor_dtypes") or ()
+    if not dtypes:
+        return torch.int32
+    return _resolve_torch_dtype(dtypes[-1])
+
+
+def _error_metadata_placeholder(args, kwargs):
+    """为动态 -1 metadata 槽构造最小占位，满足 TTK 物化契约。
+
+    不重算 metadata，只保留 CSV 声明的 dtype，
+    让主算子 Checker 能报出预期的 dtype / 必选输入错误。
+    """
+    dtype = _declared_metadata_dtype(kwargs)
+    if not isinstance(dtype, torch.dtype):
+        return None
+    anchor = next((item for item in args if torch.is_tensor(item)), None)
+    if anchor is None:
+        return None
+    return torch.empty((1,), dtype=dtype, device=anchor.device)
+
 
 def get_attribute(kwargs, name, default=None):
     """Resolve an attribute from ``kwargs`` with an optional ``pytest_`` alias."""
@@ -96,6 +172,50 @@ def _batch_size(q_shape, layout_q, cu_seqlens_q, seqused_q, kwargs):
     return int(q_shape[0]) if len(q_shape) else 1
 
 
+def _build_metadata_arguments_expect_error(
+    q, k, cu_seqlens_q, seqused_q, seqused_kv, kwargs
+):
+    """Derive ``mixed_quant_flash_attn_metadata`` arguments from the invocation.
+
+    Returns both the scalar args used to size the metadata and the (possibly via
+    kwargs) sidecar seqused/cu_seqlens lists.
+    """
+    layout_q = get_attribute(kwargs, "layout_q")
+    layout_kv = get_attribute(kwargs, "layout_kv")
+    layout_attn_out = get_attribute(kwargs, "layout_attn_out")
+    quant_mode = get_attribute(
+        kwargs, "quant_mode", get_attribute(kwargs, "quant_compute_mode")
+    )
+    num_heads_q = get_attribute(kwargs, "num_heads_q")
+    num_heads_kv = get_attribute(kwargs, "num_heads_kv")
+    head_dim = get_attribute(kwargs, "head_dim")
+    batch_size = get_attribute(kwargs, "batch_size")
+    max_seqlen_q = get_attribute(kwargs, "max_seqlen_q")
+    max_seqlen_kv = get_attribute(kwargs, "max_seqlen_kv")
+    mask_mode = get_attribute(kwargs, "mask_mode")
+    win_left = get_attribute(kwargs, "win_left")
+    win_right = get_attribute(kwargs, "win_right")
+
+    return {
+        "num_heads_q": None if num_heads_q is None else int(num_heads_q),
+        "num_heads_kv": None if num_heads_kv is None else int(num_heads_kv),
+        "head_dim": None if head_dim is None else int(head_dim),
+        "quant_mode": None if quant_mode is None else int(quant_mode),
+        "cu_seqlens_q": cu_seqlens_q,
+        "seqused_q": seqused_q,
+        "seqused_kv": seqused_kv,
+        "batch_size": None if batch_size is None else int(batch_size),
+        "max_seqlen_q": None if max_seqlen_q is None else int(max_seqlen_q),
+        "max_seqlen_kv": None if max_seqlen_kv is None else int(max_seqlen_kv),
+        "mask_mode": None if mask_mode is None else int(mask_mode),
+        "win_left": None if win_left is None else int(win_left),
+        "win_right": None if win_right is None else int(win_right),
+        "layout_q": None if layout_q is None else str(layout_q),
+        "layout_kv": None if layout_kv is None else str(layout_kv),
+        "layout_attn_out": (None if layout_attn_out is None else str(layout_attn_out)),
+    }
+
+
 def build_metadata_arguments(q, k, cu_seqlens_q, seqused_q, seqused_kv, kwargs):
     """Derive ``mixed_quant_flash_attn_metadata`` arguments from the invocation.
 
@@ -145,6 +265,81 @@ def _move_to_device(value, anchor):
     if torch.is_tensor(value):
         return value.to(device=anchor.device)
     return torch.as_tensor(_to_int_list(value), dtype=torch.int32, device=anchor.device)
+
+
+def _run_metadata_on_host_expect_error(arguments, anchor):
+    """ESL 路径：host 侧计算 metadata 再搬上设备。
+
+    原生 ``mixed_quant_flash_attn_metadata`` 算子内核在 ESL 仿真器上不可用，
+    因此对齐 pytest ``core.npu.run_npu`` 的 RUN_METHOD == "esl" 路径：用
+    ``core.meta_cpu`` 的辅助二进制在 host 侧算出 metadata，再上设备。
+    """
+    from core.meta_cpu.mixed_quant_flash_attn_metadata_op import (
+        MixedQuantFlashAttnMetadataOp,
+    )
+
+    metadata_args = {}
+    if arguments.get("num_heads_q") is not None:
+        metadata_args["num_heads_q"] = int(arguments["num_heads_q"])
+    if arguments.get("num_heads_kv") is not None:
+        metadata_args["num_heads_kv"] = int(arguments["num_heads_kv"])
+    if arguments.get("head_dim") is not None:
+        metadata_args["head_dim"] = int(arguments["head_dim"])
+    if arguments.get("batch_size") is not None:
+        metadata_args["batch_size"] = int(arguments["batch_size"])
+    if arguments.get("quant_mode") is not None:
+        metadata_args["quant_compute_mode"] = int(arguments["quant_mode"])
+    for name in ("cu_seqlens_q", "seqused_q", "seqused_kv"):
+        if arguments.get(name) is not None:
+            metadata_args[name] = _to_int_list(arguments[name])
+    for name in ("max_seqlen_q", "max_seqlen_kv", "mask_mode", "win_left", "win_right"):
+        if arguments.get(name) is not None:
+            metadata_args[name] = int(arguments[name])
+    for name in ("layout_q", "layout_kv"):
+        if arguments.get(name) is not None:
+            metadata_args[name] = str(arguments[name])
+    if arguments.get("layout_attn_out") is not None:
+        metadata_args["layout_out"] = str(arguments["layout_attn_out"])
+    metadata = MixedQuantFlashAttnMetadataOp().npu_mixed_quant_flash_attn_metadata(
+        **metadata_args
+    )
+    return torch.tensor(metadata, dtype=torch.int32).to(device=anchor.device)
+
+
+def _run_metadata_expect_error(arguments, anchor):
+    """Invoke the companion metadata op on device, anchored on ``anchor``.
+
+    ESL 仿真环境走 host 侧计算（见 ``run_metadata_on_host``）；真机仍走原生
+    ``mixed_quant_flash_attn_metadata`` 算子。
+    """
+    if RUN_METHOD == "esl":
+        return _run_metadata_on_host_expect_error(arguments, anchor)
+
+    import cann_ops_transformer  # noqa: F401  (ensure op registration)
+
+    metadata_kwargs = {}
+    if arguments.get("num_heads_q") is not None:
+        metadata_kwargs["num_heads_q"] = int(arguments["num_heads_q"])
+    if arguments.get("num_heads_kv") is not None:
+        metadata_kwargs["num_heads_kv"] = int(arguments["num_heads_kv"])
+    if arguments.get("head_dim") is not None:
+        metadata_kwargs["head_dim"] = int(arguments["head_dim"])
+    if arguments.get("batch_size") is not None:
+        metadata_kwargs["batch_size"] = int(arguments["batch_size"])
+    if arguments.get("quant_mode") is not None:
+        metadata_kwargs["quant_mode"] = int(arguments["quant_mode"])
+    for name in ("cu_seqlens_q", "seqused_q", "seqused_kv"):
+        if arguments.get(name) is not None:
+            metadata_kwargs[name] = _move_to_device(arguments[name], anchor)
+    for name in ("max_seqlen_q", "max_seqlen_kv", "mask_mode", "win_left", "win_right"):
+        if arguments.get(name) is not None:
+            metadata_kwargs[name] = int(arguments[name])
+    for name in ("layout_q", "layout_kv", "layout_attn_out"):
+        if arguments.get(name) is not None:
+            metadata_kwargs[name] = str(arguments[name])
+    return torch.ops.cann_ops_transformer.mixed_quant_flash_attn_metadata(
+        **metadata_kwargs
+    )
 
 
 def run_metadata_on_host(arguments, anchor):
@@ -216,6 +411,8 @@ def run(
     v,
     k_descale,
     v_descale,
+    quant_mode=_UNSET,
+    *,
     block_table=None,
     cu_seqlens_q=None,
     seqused_q=None,
@@ -223,16 +420,15 @@ def run(
     sinks=None,
     attn_mask=None,
     metadata=None,
-    quant_mode=1,
     softmax_scale=1.0,
-    mask_mode=0,
-    win_left=-1,
-    win_right=-1,
-    max_seqlen_q=-1,
-    max_seqlen_kv=-1,
-    layout_q="BSND",
-    layout_kv="PA_BBND",
-    layout_attn_out="BSND",
+    mask_mode=_UNSET,
+    win_left=_UNSET,
+    win_right=_UNSET,
+    max_seqlen_q=_UNSET,
+    max_seqlen_kv=_UNSET,
+    layout_q=_UNSET,
+    layout_kv=_UNSET,
+    layout_attn_out=_UNSET,
     return_softmax_lse=False,
     **kwargs,
 ):
@@ -245,7 +441,9 @@ def run(
 
     Dynamic slot (CSV ``tensor_view_shapes`` carries ``(-1,)``, metadata is None):
     return ``{"metadata": generated}`` for TTK to back-fill the main call.
-    Static slot (existing placeholder tensor): resize_/copy_ in place and return None.
+    Static slot (existing placeholder tensor): when ``expect_error`` is enabled,
+    pass the declared metadata through unchanged by returning None; otherwise
+    resize_/copy_ the generated metadata into the placeholder in place.
     """
 
     # 把只读、地址固定的 KV cache 及 k/v descale 归入 npugraph_ex 的静态/参数桶（parameter_user_inputs），
@@ -259,17 +457,90 @@ def run(
     except Exception:
         pass
 
-    # 位置标量参数桥接进 kwargs，供 build_metadata_arguments 统一读取。
+    if expect_error(kwargs):
+        # 静态 metadata 原样透传，由主算子 Checker 报 shape/dtype 错误，不构造伴随算子参数。
+        if metadata is not None:
+            return None
+
+        # 异常用例路径：所有 metadata 参数都不兜底，只有显式非 None 时才补充。
+        hook_kwargs = dict(kwargs)
+        for name, value in (
+            ("quant_mode", quant_mode),
+            ("mask_mode", mask_mode),
+            ("max_seqlen_q", max_seqlen_q),
+            ("max_seqlen_kv", max_seqlen_kv),
+            ("layout_q", layout_q),
+            ("layout_kv", layout_kv),
+            ("layout_attn_out", layout_attn_out),
+            ("win_left", win_left),
+            ("win_right", win_right),
+        ):
+            if value is not _UNSET and value is not None:
+                hook_kwargs.setdefault(name, value)
+
+        # metadata 的 dtype 不是 INT32 时构造最小占位，透传错误 dtype 给算子侧拦截。
+        if _declared_metadata_dtype(kwargs) != torch.int32:
+            placeholder = _error_metadata_placeholder(
+                (
+                    q,
+                    k,
+                    v,
+                    k_descale,
+                    v_descale,
+                    block_table,
+                    cu_seqlens_q,
+                    seqused_q,
+                    seqused_kv,
+                    sinks,
+                    attn_mask,
+                ),
+                kwargs,
+            )
+            return {"metadata": placeholder} if placeholder is not None else None
+
+        arguments = _build_metadata_arguments_expect_error(
+            q, k, cu_seqlens_q, seqused_q, seqused_kv, hook_kwargs
+        )
+        anchor = next(
+            (
+                item
+                for item in (
+                    q,
+                    k,
+                    v,
+                    k_descale,
+                    v_descale,
+                    block_table,
+                    cu_seqlens_q,
+                    seqused_q,
+                    seqused_kv,
+                    sinks,
+                    attn_mask,
+                )
+                if torch.is_tensor(item)
+            ),
+            None,
+        )
+        generated = _run_metadata_expect_error(arguments, anchor)
+        return {"metadata": generated}
+
+    # 非异常用例路径：位置标量参数桥接进 kwargs，供 build_metadata_arguments 统一读取。
     hook_kwargs = dict(kwargs)
-    hook_kwargs.setdefault("quant_mode", quant_mode)
-    hook_kwargs.setdefault("mask_mode", mask_mode)
-    hook_kwargs.setdefault("max_seqlen_q", max_seqlen_q)
-    hook_kwargs.setdefault("max_seqlen_kv", max_seqlen_kv)
-    hook_kwargs.setdefault("layout_q", layout_q)
-    hook_kwargs.setdefault("layout_kv", layout_kv)
-    hook_kwargs.setdefault("layout_attn_out", layout_attn_out)
-    hook_kwargs.setdefault("win_left", win_left)
-    hook_kwargs.setdefault("win_right", win_right)
+    hook_kwargs.setdefault("quant_mode", 1 if quant_mode is _UNSET else quant_mode)
+    hook_kwargs.setdefault("mask_mode", 0 if mask_mode is _UNSET else mask_mode)
+    hook_kwargs.setdefault(
+        "max_seqlen_q", -1 if max_seqlen_q is _UNSET else max_seqlen_q
+    )
+    hook_kwargs.setdefault(
+        "max_seqlen_kv", -1 if max_seqlen_kv is _UNSET else max_seqlen_kv
+    )
+    hook_kwargs.setdefault("layout_q", "BSND" if layout_q is _UNSET else layout_q)
+    hook_kwargs.setdefault("layout_kv", "PA_BBND" if layout_kv is _UNSET else layout_kv)
+    hook_kwargs.setdefault(
+        "layout_attn_out", "BSND" if layout_attn_out is _UNSET else layout_attn_out
+    )
+    hook_kwargs.setdefault("win_left", -1 if win_left is _UNSET else win_left)
+    hook_kwargs.setdefault("win_right", -1 if win_right is _UNSET else win_right)
 
     arguments = build_metadata_arguments(
         q, k, cu_seqlens_q, seqused_q, seqused_kv, hook_kwargs
