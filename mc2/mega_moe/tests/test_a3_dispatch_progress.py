@@ -304,8 +304,10 @@ void creditRounds() {
 void selector() {
     using MegaMoeConfig::Platform;
     for (const auto platform : {Platform::A2, Platform::A3}) {
-        assert(MegaMoeConfig::SupportsBatchedDispatch(platform, 4096, 2048, 512, 10, 8, true) ==
-               (platform == Platform::A3));
+        // The hidden 4096 shape is admitted on both platforms at EP8, and on Atlas A2 at EP16 as well.
+        assert(MegaMoeConfig::SupportsBatchedDispatch(platform, 4096, 2048, 512, 10, 8, true));
+        assert(MegaMoeConfig::SupportsBatchedDispatch(platform, 4096, 2048, 512, 10, 16, true) ==
+               (platform == Platform::A2));
         assert(MegaMoeConfig::SupportsBatchedDispatch(platform, 2048, 1024, 256, 8, 2, true));
         assert(MegaMoeConfig::SupportsBatchedDispatch(platform, 2560, 1280, 512, 10, 8, true));
         assert(!MegaMoeConfig::SupportsBatchedDispatch(platform, 4096, 2048, 512, 10, 8, false));
@@ -408,7 +410,7 @@ class A3DispatchRegression(unittest.TestCase):
             timeout=60,
         )
 
-    def test_a3_only_dispatch_shape(self):
+    def test_batched_dispatch_shape_by_platform(self):
         subprocess.run([str(self.binary), "selector"], check=True, timeout=10)
 
     def test_uneven_dispatch_two_rounds(self):

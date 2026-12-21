@@ -2143,7 +2143,8 @@ private:
             // WinOut: A/D 从前向后布局（winIn == winOut，flag/TPE offset 复用 winIn）
             // ABeforeDispatchSize: dispatch 发送数据区（BF16，无 perTokenScale），原始token
             // 按单 chunk（不超过 bs）分配，逐 chunk 复用，与 host winOut A 区下限公式一致
-            int64_t ABeforeDispatchSize = (bs < PERMUTE_CHUNK ? bs : PERMUTE_CHUNK) * topK * h * sizeof(int16_t);
+            const int64_t permuteChunk = PermuteChunk(params);
+            int64_t ABeforeDispatchSize = (bs < permuteChunk ? bs : permuteChunk) * topK * h * sizeof(int16_t);
             offsetWinOutA = RESERVED_SPACE_SIZE;
             offsetWinOutD = offsetWinOutA + ABeforeDispatchSize;
         }

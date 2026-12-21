@@ -1554,11 +1554,12 @@ TEST_F(MegaMoeArch22TilingTest, IntermediateHiddenValidation)
     }
 }
 
-TEST_F(MegaMoeArch22TilingTest, BatchedDispatch4096IsA3Only)
+// The hidden 4096 shape with gate/up 2048: Atlas A3 admits it at EP8 and Atlas A2 at EP8 and EP16. The A2 side,
+// including its tiling, is covered by A2Hidden4096E512BatchedDispatch.
+TEST_F(MegaMoeArch22TilingTest, BatchedDispatchOfHidden4096WithGateUp2048)
 {
     using MegaMoeConfig::Platform;
     EXPECT_TRUE(MegaMoeConfig::SupportsBatchedDispatch(Platform::A3, 4096, 2048, 512, 10, 8, true));
-    EXPECT_FALSE(MegaMoeConfig::SupportsBatchedDispatch(Platform::A2, 4096, 2048, 512, 10, 8, true));
     EXPECT_FALSE(MegaMoeConfig::SupportsBatchedDispatch(Platform::A3, 4096, 2048, 512, 10, 8, false));
     EXPECT_FALSE(MegaMoeConfig::SupportsBatchedDispatch(Platform::A3, 4096, 2048, 512, 10, 4, true));
     for (const auto platform : {Platform::A2, Platform::A3}) {
@@ -1877,6 +1878,76 @@ TEST_F(MegaMoeArch22TilingTest, A3BatchedDispatchIgnoresRollbackSwitch)
     }
 }
 
+// Hidden 4096 with 512 routed experts on Atlas A2: gate/up 2048, topK 10, EP8 (one server) or EP16 (two
+// servers of eight ranks). The shape gate does not look at the weight dtype; the tiling runs with W8A8,
+// W4A8 and BF16 weights alike, so every weight type must select the batched dispatch.
+TEST_F(MegaMoeArch22TilingTest, A2Hidden4096E512BatchedDispatch)
+{
+    using MegaMoeConfig::Platform;
+    for (const int64_t ep : {8, 16}) {
+        SCOPED_TRACE(ep);
+        EXPECT_TRUE(MegaMoeConfig::SupportsBatchedDispatch(Platform::A2, 4096, 2048, 512, 10, ep, true));
+        // The BF16 output is required, and A3 keeps its own clause for this shape (EP8 only).
+        EXPECT_FALSE(MegaMoeConfig::SupportsBatchedDispatch(Platform::A2, 4096, 2048, 512, 10, ep, false));
+        EXPECT_EQ(MegaMoeConfig::SupportsBatchedDispatch(Platform::A3, 4096, 2048, 512, 10, ep, true), ep == 8);
+    }
+    EXPECT_FALSE(MegaMoeConfig::SupportsBatchedDispatch(Platform::A2, 4096, 2048, 512, 10, 4, true));
+    EXPECT_FALSE(MegaMoeConfig::SupportsBatchedDispatch(Platform::A2, 4096, 2048, 512, 10, 32, true));
+    EXPECT_FALSE(MegaMoeConfig::SupportsBatchedDispatch(Platform::A2, 4096, 2048, 256, 10, 8, true));
+    EXPECT_FALSE(MegaMoeConfig::SupportsBatchedDispatch(Platform::A2, 4096, 2048, 512, 8, 8, true));
+    EXPECT_FALSE(MegaMoeConfig::SupportsBatchedDispatch(Platform::A2, 4096, 4096, 512, 10, 8, true));
+    EXPECT_FALSE(MegaMoeConfig::SupportsBatchedDispatch(Platform::A2, 2560, 2048, 512, 10, 16, true));
+
+    // The host tiling selects the batched dispatch at EP8 and EP16 for W8A8, W4A8 and BF16 weights alike, and
+    // the A2-wide rollback switch turns the same tiling back to legacy dispatch without changing the workspace
+    // size or the weight quantization mode.
+    enum class Weights : uint32_t {
+        W8A8,
+        W4A8,
+        BF16
+    };
+    const std::vector<float> params{std::numeric_limits<float>::max()};
+    for (const int64_t ep : {8, 16}) {
+        for (const Weights weights : {Weights::W8A8, Weights::W4A8, Weights::BF16}) {
+            SCOPED_TRACE(testing::Message() << "ep=" << ep << " weights=" << static_cast<uint32_t>(weights));
+            const uint32_t expertsPerRank = static_cast<uint32_t>(512 / ep);
+            auto runTiling = [&](TilingInfo& out) {
+                if (weights == Weights::W8A8) {
+                    return ExecuteW8A8Tiling(out, "Ascend910B", 4096, 1024, expertsPerRank, ep, 10, "swiglu", params);
+                }
+                if (weights == Weights::W4A8) {
+                    return ExecuteW4A8Tiling(out, "Ascend910B", 4096, 1024, expertsPerRank, ep, 10, "swiglu", params);
+                }
+                return ExecuteA2Bf16Tiling(out, "Ascend910B", 4096, 1024, expertsPerRank, ep, 10);
+            };
+            const uint32_t expectedIsW4A8 = weights == Weights::W4A8 ? 1U : 0U;
+            const uint32_t expectedIsQuantRouting = weights == Weights::BF16 ? 0U : 1U;
+            ScopedEnv clearSwitch("MEGA_MOE_DISABLE_BATCHED_DISPATCH", "0");
+            TilingInfo info;
+            ASSERT_TRUE(runTiling(info));
+            ASSERT_EQ(info.tilingDataSize, sizeof(MegaMoeA2A3TilingData));
+            const auto* data = reinterpret_cast<const MegaMoeA2A3TilingData*>(info.tilingData.get());
+            EXPECT_TRUE(data->useBatchedDispatch);
+            EXPECT_EQ(data->isQuantRouting, expectedIsQuantRouting);
+            EXPECT_EQ(data->isW4A8, expectedIsW4A8);
+            ASSERT_EQ(info.workspaceSizes.size(), 1U);
+            EXPECT_GT(info.workspaceSizes[0], 0U);
+            TilingInfo legacyInfo;
+            {
+                ScopedEnv disable("MEGA_MOE_DISABLE_BATCHED_DISPATCH", "1");
+                ASSERT_TRUE(runTiling(legacyInfo));
+            }
+            ASSERT_EQ(legacyInfo.tilingDataSize, sizeof(MegaMoeA2A3TilingData));
+            const auto* legacyData = reinterpret_cast<const MegaMoeA2A3TilingData*>(legacyInfo.tilingData.get());
+            EXPECT_FALSE(legacyData->useBatchedDispatch);
+            EXPECT_EQ(legacyData->isQuantRouting, expectedIsQuantRouting);
+            EXPECT_EQ(legacyData->isW4A8, expectedIsW4A8);
+            ASSERT_EQ(legacyInfo.workspaceSizes.size(), 1U);
+            EXPECT_EQ(legacyInfo.workspaceSizes[0], info.workspaceSizes[0]);
+        }
+    }
+}
+
 // A MoE shape in the terms used by the tiling: hidden size, gate/up output width per expert divided by two,
 // experts per rank, EP world size and topK.
 struct Shape {
@@ -2020,8 +2091,9 @@ TEST_F(MegaMoeArch22TilingTest, A2W4A8Gmm1RowStride)
         return static_cast<uint32_t>(shape.hidden) + MegaMoeConfig::A2_BATCHED_ROW_PADDING;
     };
     // The shapes that the batched dispatch admits on Atlas A2 with W4A8 weights.
-    constexpr Shape kW4A8Shapes[]{
-        {2048, 512, 32, 8, 8}, {2560, 640, 64, 8, 10}, {5120, 2304, 48, 8, 6}, {6144, 3072, 8, 16, 4}};
+    constexpr Shape kW4A8Shapes[]{{2048, 512, 32, 8, 8},    {2560, 640, 64, 8, 10}, {4096, 1024, 64, 8, 10},
+                                  {4096, 1024, 32, 16, 10}, {4096, 2048, 32, 8, 6}, {5120, 2304, 48, 8, 6},
+                                  {6144, 3072, 8, 16, 4}};
     for (const auto& shape : kW4A8Shapes) {
         SCOPED_TRACE(testing::Message() << "hidden=" << shape.hidden << " intermediate=" << shape.intermediate);
         // Batched dispatch: GMM1 reads the receive window with the stride of a dispatched token row, which

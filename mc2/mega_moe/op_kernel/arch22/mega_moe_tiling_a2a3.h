@@ -92,7 +92,15 @@ MEGA_MOE_POLICY_HOST_DEVICE constexpr bool MatchesBatchedDispatchShape(Platform 
     // The gate does not look at the weight dtype; the shape was verified with W8A8 weights.
     const bool a2Hidden4096E256TopK6 = platform == Platform::A2 && hiddenSize == 4096 && firstProjectionWidth == 4096 &&
                                        expertCount == 256 && topK == 6 && epSize == 8;
-    return small || large || ds41W4A8A2 || a2Hidden6144E128TopK4 || a2Hidden4096E256TopK6;
+    // Hidden 4096 MoE shape on Atlas A2: gate/up 2048, 512 routed experts, topK 10, EP8 (one server) or
+    // EP16 (two servers of eight ranks). The gate does not look at the weight dtype, so it admits the W4A8
+    // and the W8A8 expert weights alike, also when a model mixes them between its layers. With W4A8 weights
+    // the shape relies on SelectMsdBatchRows (a2_a3_copy_helpers.hpp) to fit the sender-side preprocess
+    // into 192 KB UB.
+    const bool a2Hidden4096E512TopK10 = platform == Platform::A2 && hiddenSize == 4096 &&
+                                        firstProjectionWidth == 2048 && expertCount == 512 && topK == 10 &&
+                                        (epSize == 8 || epSize == 16);
+    return small || large || ds41W4A8A2 || a2Hidden6144E128TopK4 || a2Hidden4096E256TopK6 || a2Hidden4096E512TopK10;
 }
 
 // Rollback switch of the Atlas A2 batched dispatch: MEGA_MOE_DISABLE_BATCHED_DISPATCH=1 keeps the
