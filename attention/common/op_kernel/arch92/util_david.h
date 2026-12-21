@@ -16,7 +16,7 @@
 #ifndef FLASH_ATTENTION_UTIL_DAVID_H
 #define FLASH_ATTENTION_UTIL_DAVID_H
 
-#include "../util.h"
+#include "util.h"
 
 using AscendC::TQue;
 using AscendC::QuePosition;

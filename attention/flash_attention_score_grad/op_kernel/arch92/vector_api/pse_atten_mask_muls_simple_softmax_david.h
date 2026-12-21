@@ -15,8 +15,8 @@
 #ifndef PSE_ATTEN_MASK_MULS_SIMPLE_SOFTMAX_DAVID_
 #define PSE_ATTEN_MASK_MULS_SIMPLE_SOFTMAX_DAVID_
 #include "../flash_attention_score_grad_common_david.h"
-#include "david/pse_david.h"
-#include "david/attenmask_david.h"
+#include "../../../../common/op_kernel/arch92/pse_david.h"
+#include "../../../../common/op_kernel/arch92/attenmask_david.h"
 #include "vf_muls_sel_simple_softmax_david.h"
 
 using namespace commondef;
