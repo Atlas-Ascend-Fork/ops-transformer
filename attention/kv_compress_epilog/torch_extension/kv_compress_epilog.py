@@ -36,6 +36,10 @@ class KvCompressQuantMode(IntEnum):
     HIFLOAT4 = 5  # 全尾轴 HiF4（packed E2M1），d 按 64 元素一组，每组一个 fp32 scale
     HIFLOAT8 = 6  # 全尾轴 HiF8 静态量化（整行共用 x_scale，无 per-group scale 段）
 
+    # 全行分组量化，每组保存一个 E8M0 缩放因子。
+    NOPE_ROPE_FP4_E8M0 = 7
+    NOPE_ROPE_FP8_E8M0 = 8
+
 
 DEFAULT_QUANT_MODE = "fp8_e8m0"
 
@@ -57,6 +61,55 @@ def _resolve_quant_mode(quant_mode: Union[str, int]) -> int:
         raise ValueError(
             f"quant_mode should be one of [{valid}], but got {quant_mode!r}"
         ) from exc
+
+
+# Modes 7/8 require unique valid slots within each call.
+# Uniqueness is a caller precondition, avoiding device-to-host synchronization.
+def _check_nope_rope_fp_e8m0_inputs(
+    cache, x, slot_mapping, quant_group_size, round_scale, x_scale, mode
+):
+    fp4 = mode == KvCompressQuantMode.NOPE_ROPE_FP4_E8M0
+    if quant_group_size not in ((32,) if fp4 else (32, 128)):
+        expected = "32" if fp4 else "32 or 128"
+        raise ValueError(
+            f"quant_group_size must be {expected} for quant_mode={mode}, got {quant_group_size}"
+        )
+    if not round_scale:
+        raise ValueError(
+            f"round_scale must be True for quant_mode={mode}, got {round_scale}"
+        )
+    if x_scale != 1.0:
+        raise ValueError(f"x_scale must be 1.0 for quant_mode={mode}, got {x_scale}")
+
+    cache_types = (torch.uint8,) if fp4 else (torch.float8_e4m3fn, torch.float8_e5m2)
+    if cache.dtype not in cache_types:
+        expected = "uint8" if fp4 else "float8_e4m3fn or float8_e5m2"
+        raise ValueError(
+            f"cache dtype must be {expected} for quant_mode={mode}, got {cache.dtype}"
+        )
+    if x.dtype != torch.bfloat16:
+        raise ValueError(f"x dtype must be bfloat16, got {x.dtype}")
+    if slot_mapping.dtype not in (torch.int32, torch.int64):
+        raise ValueError(
+            f"slot_mapping dtype must be int32 or int64, got {slot_mapping.dtype}"
+        )
+
+    if x.dim() != 2 or slot_mapping.dim() != 1 or cache.dim() not in (2, 4):
+        raise ValueError(
+            f"expected x[T, D], slot_mapping[T] and a 2D or 4D cache, got "
+            f"x {x.shape}, slot_mapping {slot_mapping.shape} and cache {cache.shape}"
+        )
+    t, d = x.shape
+    alignment = max(64, quant_group_size)
+    torch._check(t > 0, lambda: f"x batch size T must be positive, got {t}")
+    torch._check(
+        slot_mapping.shape[0] == t,
+        lambda: f"slot_mapping length must equal x batch size {t}, got {slot_mapping.shape[0]}",
+    )
+    torch._check(
+        (d > 0) & (d <= 8192) & (d % alignment == 0),
+        lambda: f"x last dimension D must be in (0, 8192] and divisible by {alignment}, got {d}",
+    )
 
 
 class KvCompressEpilogOpBuilder(OpBuilder):
@@ -93,7 +146,7 @@ class KvCompressEpilogOpBuilder(OpBuilder):
             round_scale=True,
             x_scale=1.0,
         ) -> None:
-            # mode 3/4/5/6 早失败校验（与 csrc TORCH_CHECK 同步；legacy mode 0/1/2 维持 v1 行为不在 meta 拦截）
+            # mode 3/4/5/6/7/8 早失败校验（与 csrc TORCH_CHECK 同步；legacy mode 0/1/2 维持 v1 行为不在 meta 拦截）
             mode = _resolve_quant_mode(quant_mode)
             if mode in (
                 KvCompressQuantMode.NOPE_ROPE_FP8_BF16,
@@ -185,6 +238,13 @@ class KvCompressEpilogOpBuilder(OpBuilder):
                         "slot_mapping dtype should be int32 or int64 when quant_mode is 5/6, "
                         f"but got {slot_mapping.dtype}"
                     )
+            elif mode in (
+                KvCompressQuantMode.NOPE_ROPE_FP4_E8M0,
+                KvCompressQuantMode.NOPE_ROPE_FP8_E8M0,
+            ):
+                _check_nope_rope_fp_e8m0_inputs(
+                    cache, x, slot_mapping, quant_group_size, round_scale, x_scale, mode
+                )
             return None
 
 

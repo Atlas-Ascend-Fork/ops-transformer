@@ -14,7 +14,7 @@
  *        同此约定）：
  *        - __CCE_AICORE__ == 220 (DAV_2201: A2 ascend910b / A3 ascend910_93) → arch22/ 下
  *          quant_mode=1 (int8) kernel，KERNEL_TYPE_AIV_ONLY；
- *        - 其余 (arch35: ascend950/ascend960dt/ascend350) → arch35/ 下 mode 0/1/2/3/4/5/6 kernel。
+ *        - 其余 (arch35: ascend950/ascend960dt/ascend350) → arch35/ 下 mode 0/1/2/3/4/5/6/7/8 kernel。
  *        两个分支互斥编译，arch22 kernel 不引用任何 arch35 头文件，
  *        删除 op_kernel/arch35 不影响 arch22 (quant_mode=1) 的编译与运行。
  */
@@ -31,6 +31,8 @@
 #if defined(__NPU_ARCH__) && ((__NPU_ARCH__ == 9201) || (__NPU_ARCH__ == 9202))
 #include "arch35/kv_compress_epilog_quant_hif4.h"
 #endif
+#include "arch35/kv_compress_epilog_fp4_e8m0.h"
+#include "arch35/kv_compress_epilog_fp8_e8m0.h"
 #endif
 
 using namespace AscendC;
@@ -42,6 +44,8 @@ using namespace AscendC;
 //   key 2002/2102    -> mode 4 MXFP4-g16 全行量化
 //   key 3000/3100    -> mode 5 HiF4 尾轴量化（仅 9201/9202，2D 平铺 / 4D 分页）
 //   key 4000/4100    -> mode 6 HiF8 尾轴量化（所有 arch35 芯片，2D 平铺 / 4D 分页）
+//   key 2003/2103    -> mode 7 MXFP4_E8M0
+//   key 2004/2104    -> mode 8 MXFP8_E8M0
 extern "C" __global__ __aicore__ void kv_compress_epilog(GM_ADDR cache, GM_ADDR x, GM_ADDR slot_mapping,
                                                          GM_ADDR cache_out, GM_ADDR workspace, GM_ADDR tiling)
 {
@@ -116,6 +120,23 @@ extern "C" __global__ __aicore__ void kv_compress_epilog(GM_ADDR cache, GM_ADDR 
         op.Process();
     }
 #endif
+    else if (TILING_KEY_IS(2003)) {
+        KvCompressEpilogMx::MxFp4E8m0<DTYPE_SLOT_MAPPING, false> op;
+        op.Init(x, slot_mapping, cache, tilingData, &pipe);
+        op.Process();
+    } else if (TILING_KEY_IS(2103)) {
+        KvCompressEpilogMx::MxFp4E8m0<DTYPE_SLOT_MAPPING, true> op;
+        op.Init(x, slot_mapping, cache, tilingData, &pipe);
+        op.Process();
+    } else if (TILING_KEY_IS(2004)) {
+        KvCompressEpilogMx::MxFp8E8m0<DTYPE_CACHE, DTYPE_SLOT_MAPPING, false> op;
+        op.Init(x, slot_mapping, cache, tilingData, &pipe);
+        op.Process();
+    } else if (TILING_KEY_IS(2104)) {
+        KvCompressEpilogMx::MxFp8E8m0<DTYPE_CACHE, DTYPE_SLOT_MAPPING, true> op;
+        op.Init(x, slot_mapping, cache, tilingData, &pipe);
+        op.Process();
+    }
     AscendC::SetCtrlSpr<FLOAT_OVERFLOW_MODE_CTRL, FLOAT_OVERFLOW_MODE_CTRL>(oriOverflowMode);
 #endif
 }

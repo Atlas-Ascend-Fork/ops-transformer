@@ -23,12 +23,43 @@ namespace {
 constexpr int64_t MIN_TAIL_DIM = 64;
 constexpr int64_t TAIL_DIM_ALIGN = 64;
 constexpr int64_t QUANT_MODE_MIN = 0;
-constexpr int64_t QUANT_MODE_MAX = 6;            // 0:group(bf16) 1:group(e8m0) 2:rope hifloat8 + nope FLOAT4_E2M1
-                                                 // 3:MXFP8 全行量化 4:MXFP4 packed 全行量化
-                                                 // 5:HiF4 全尾轴量化 6:HiF8 全尾轴静态量化
 constexpr int64_t MXFP_TAIL_DIM_ALIGN = 128;     // mode3/4 的 d 对齐约束（v1.12）
 constexpr int64_t HIFLOAT_TAIL_DIM_LIMIT = 8192; // mode5/6 的 d 取值上限
 constexpr int64_t HIF4_GROUP_SIZE = 64;          // mode5 固定 64 元素/group
+constexpr int64_t QUANT_MODE_NOPE_ROPE_FP4_E8M0 = 7;
+constexpr int64_t QUANT_MODE_NOPE_ROPE_FP8_E8M0 = 8;
+// 0-2: 分段量化，3/4: 全行 FP8/FP4，5/6: HiF4/HiF8，7/8: 全行 FP4/FP8 + E8M0。
+constexpr int64_t QUANT_MODE_MAX = QUANT_MODE_NOPE_ROPE_FP8_E8M0;
+
+void CheckNopeRopeFpE8m0Inputs(const at::Tensor& cache, const at::Tensor& x, const at::Tensor& slotMapping,
+                               int64_t quantGroupSize, int64_t quantMode, bool roundScale, double xScale)
+{
+    // ACLNN 异步下发，参数错误需要在当前 Torch 调用中抛出。
+    const bool isFp4 = quantMode == QUANT_MODE_NOPE_ROPE_FP4_E8M0;
+    TORCH_CHECK(x.device() == cache.device() && x.device() == slotMapping.device(),
+                "cache, x and slot_mapping must be on the same device");
+    TORCH_CHECK(quantGroupSize == 32 || (!isFp4 && quantGroupSize == 128), "quant_group_size must be ",
+                isFp4 ? "32" : "32 or 128", ", got ", quantGroupSize);
+    TORCH_CHECK(roundScale, "round_scale must be true for quant_mode 7/8");
+    TORCH_CHECK(xScale == 1.0, "x_scale must be exactly 1.0 for quant_mode 7/8");
+    TORCH_CHECK(x.scalar_type() == at::kBFloat16, "x must be bfloat16, got ", x.scalar_type());
+    TORCH_CHECK(slotMapping.scalar_type() == at::kInt || slotMapping.scalar_type() == at::kLong,
+                "slot_mapping must be int32 or int64, got ", slotMapping.scalar_type());
+    const auto cacheType = cache.scalar_type();
+    TORCH_CHECK(isFp4 ? cacheType == at::kByte : (cacheType == at::kFloat8_e4m3fn || cacheType == at::kFloat8_e5m2),
+                "cache must be ", isFp4 ? "uint8" : "float8_e4m3fn or float8_e5m2", ", got ", cacheType);
+    TORCH_CHECK(x.dim() == 2 && slotMapping.size(0) == x.size(0), "expected x[T, D] and slot_mapping[T], got ",
+                x.sizes(), " and ", slotMapping.sizes());
+    const int64_t tailDim = x.size(1);
+    const int64_t alignment = quantGroupSize == 32 ? TAIL_DIM_ALIGN : quantGroupSize;
+    TORCH_CHECK(tailDim > 0 && tailDim <= 8192 && tailDim % alignment == 0,
+                "x last dimension must be in (0, 8192] and divisible by ", alignment, ", got ", tailDim);
+    const int64_t recordBytes = (isFp4 ? tailDim / 2 : tailDim) + tailDim / quantGroupSize;
+    // ACLNN GetWorkspaceSize 同步校验 cache 步长。
+    TORCH_CHECK((cache.dim() == 2 && cache.size(1) == recordBytes) ||
+                    (cache.dim() == 4 && cache.size(2) == 1 && cache.size(3) == 8 * recordBytes),
+                "expected cache [N, ", recordBytes, "] or [B, H, 1, ", 8 * recordBytes, "], got ", cache.sizes());
+}
 } // namespace
 
 void KvCompressEpilog(at::Tensor& cache, const at::Tensor& x, const at::Tensor& slotMapping, int64_t quantGroupSize,
@@ -39,8 +70,9 @@ void KvCompressEpilog(at::Tensor& cache, const at::Tensor& x, const at::Tensor& 
     TORCH_CHECK(slotMapping.dim() == x.dim() - 1, "slot_mapping dim should equal x dim - 1, but got slot_mapping dim ",
                 slotMapping.dim(), " and x dim ", x.dim());
     TORCH_CHECK(quantMode >= QUANT_MODE_MIN && quantMode <= QUANT_MODE_MAX,
-                "quant_mode should be one of 0/1/2/3/4/5/6 "
-                "(fp8_bf16/fp8_e8m0/hifloat8_fp4/nope_rope_fp8_bf16/nope_rope_fp4_bf16/hifloat4/hifloat8), but got ",
+                "quant_mode should be one of 0/1/2/3/4/5/6/7/8 "
+                "(fp8_bf16/fp8_e8m0/hifloat8_fp4/nope_rope_fp8_bf16/nope_rope_fp4_bf16/hifloat4/hifloat8/"
+                "nope_rope_fp4_e8m0/nope_rope_fp8_e8m0), but got ",
                 quantMode);
     int64_t tailDim = x.size(x.dim() - 1);
     if (quantMode == 3 || quantMode == 4) {
@@ -93,6 +125,8 @@ void KvCompressEpilog(at::Tensor& cache, const at::Tensor& x, const at::Tensor& 
                     slotMapping.scalar_type());
         TORCH_CHECK(cache.dim() == 2 || cache.dim() == 4,
                     "cache should be 2D (flat) or 4D (paged) when quant_mode is 5/6, but got ", cache.dim(), "-dim");
+    } else if (quantMode == QUANT_MODE_NOPE_ROPE_FP4_E8M0 || quantMode == QUANT_MODE_NOPE_ROPE_FP8_E8M0) {
+        CheckNopeRopeFpE8m0Inputs(cache, x, slotMapping, quantGroupSize, quantMode, roundScale, xScale);
     } else {
         TORCH_CHECK(tailDim > MIN_TAIL_DIM && tailDim % TAIL_DIM_ALIGN == 0,
                     "The last dim (d) of x should be greater than 64 and 64-aligned, but got ", tailDim);

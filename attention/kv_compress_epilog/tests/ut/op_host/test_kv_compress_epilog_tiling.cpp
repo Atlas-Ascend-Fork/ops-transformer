@@ -242,14 +242,15 @@ TEST_F(KvCompressEpilogTiling, kv_compress_epilog_tiling_cache_dim2_not_one_reje
 // 其余 arch35 用例仍用 "Ascend950"(DAV_3510)。
 static gert::TilingContextPara MakeMxfpPara(std::initializer_list<int64_t> cacheShape, ge::DataType cacheDtype,
                                             int64_t mode, int64_t group, float xScale = 1.0f, int64_t d = 512,
-                                            const char* soc = "Ascend950")
+                                            const char* soc = "Ascend950", int64_t tokens = 1024,
+                                            ge::DataType slotDtype = ge::DT_INT32)
 {
     const gert::StorageShape cacheStorageShape(cacheShape, cacheShape);
     return gert::TilingContextPara("KvCompressEpilog",
                                    {
                                        {cacheStorageShape, cacheDtype, ge::FORMAT_ND},
-                                       {{{1024, d}, {1024, d}}, ge::DT_BF16, ge::FORMAT_ND},
-                                       {{{1024}, {1024}}, ge::DT_INT32, ge::FORMAT_ND},
+                                       {{{tokens, d}, {tokens, d}}, ge::DT_BF16, ge::FORMAT_ND},
+                                       {{{tokens}, {tokens}}, slotDtype, ge::FORMAT_ND},
                                    },
                                    {
                                        {cacheStorageShape, cacheDtype, ge::FORMAT_ND},
@@ -475,7 +476,7 @@ TEST_F(KvCompressEpilogTiling, kv_compress_epilog_tiling_arch22_mode2_rejected)
     ExecuteTestCase(para, ge::GRAPH_FAILED, std::numeric_limits<uint64_t>::max());
 }
 
-// (r) 错误: arch35 (Ascend950) 上未定义的 quant_mode 取值显式报错 -> GRAPH_FAILED。
+// (r) 错误: arch35 (Ascend950) 上 quant_mode=7 仅支持 quant_group_size=32，传入 64 应返回 GRAPH_FAILED。
 TEST_F(KvCompressEpilogTiling, kv_compress_epilog_tiling_arch35_mode7_rejected)
 {
     auto para = MakeInt8Para(1024, 512, 608, 64, 7, ge::DT_INT32, "Ascend950");
@@ -844,4 +845,237 @@ TEST_F(KvCompressEpilogTiling, hif8_cache_rank3_rejected)
 {
     auto para = MakeMxfpPara({64, 16, 512}, ge::DT_UINT8, 6, 64, 1.0f, 512, "Ascend950");
     ExecuteTestCase(para, ge::GRAPH_FAILED, std::numeric_limits<uint64_t>::max());
+}
+
+TEST_F(KvCompressEpilogTiling, full_row_fp_e8m0_flat_minimum_dim)
+{
+    auto para = MakeMxfpPara({7, 68}, ge::DT_UINT8, 7, 32, 1.0f, 128);
+    ExecuteTestCase(para, ge::GRAPH_SUCCESS, 2003, "", {0});
+}
+
+TEST_F(KvCompressEpilogTiling, full_row_fp_e8m0_paged_maximum_dim)
+{
+    auto para = MakeMxfpPara({2, 2, 1, 8 * 4352}, ge::DT_UINT8, 7, 32, 1.0f, 8192);
+    ExecuteTestCase(para, ge::GRAPH_SUCCESS, 2103, "", {0});
+}
+
+TEST_F(KvCompressEpilogTiling, full_row_fp_e8m0_input_rows_ceil_partition)
+{
+    // The fixture provides 48 AIVs. Cover fewer rows than cores, exact
+    // divisibility, a short final core, and configurations using fewer AIVs.
+    const int64_t cases[][4] = {{1, 1, 1, 1},   {47, 47, 1, 1}, {48, 48, 1, 1}, {49, 25, 2, 1},
+                                {95, 48, 2, 1}, {96, 48, 2, 2}, {97, 33, 3, 1}, {1024, 47, 22, 12}};
+    for (int64_t mode : {7, 8}) {
+        const auto dtype = mode == 7 ? ge::DT_UINT8 : ge::DT_FLOAT8_E4M3FN;
+        const int64_t record = (mode == 7 ? 256 : 512) + 16;
+        for (const auto& test : cases) {
+            auto para = MakeMxfpPara({1024, record}, dtype, mode, 32, 1.0f, 512, "Ascend950", test[0]);
+            TilingInfo info;
+            ASSERT_TRUE(ExecuteTiling(para, info));
+            EXPECT_EQ(info.blockNum, static_cast<size_t>(test[1]));
+            EXPECT_EQ(TdSlot(info, 13), test[2]); // rowOfFormerBlock
+            EXPECT_EQ(TdSlot(info, 14), test[3]); // rowOfTailBlock
+            EXPECT_EQ(TdSlot(info, 15), 1);       // rowLoopOfFormerBlock
+            EXPECT_EQ(TdSlot(info, 16), 1);       // rowLoopOfTailBlock
+            EXPECT_EQ(TdSlot(info, 18), test[2]); // tailRowFactorOfFormerBlock
+            EXPECT_EQ(TdSlot(info, 19), test[3]); // tailRowFactorOfTailBlock
+        }
+    }
+}
+
+TEST_F(KvCompressEpilogTiling, full_row_fp_e8m0_group32_accepts_64_aligned_rows)
+{
+    for (int64_t d : {64, 192, 320, 448, 8128}) {
+        for (int64_t mode : {7, 8}) {
+            const auto dtype = mode == 7 ? ge::DT_UINT8 : ge::DT_FLOAT8_E4M3FN;
+            const int64_t record = (mode == 7 ? d / 2 : d) + d / 32;
+            auto para = MakeMxfpPara({1024, record}, dtype, mode, 32, 1.0f, d);
+            ExecuteTestCase(para, ge::GRAPH_SUCCESS, mode == 7 ? 2003 : 2004, "", {0});
+        }
+    }
+}
+
+TEST_F(KvCompressEpilogTiling, full_row_fp_e8m0_group128_rejects_partial_groups)
+{
+    for (int64_t d : {64, 192, 320, 8128}) {
+        auto para = MakeMxfpPara({1024, d + d / 128}, ge::DT_FLOAT8_E4M3FN, 8, 128, 1.0f, d);
+        ExecuteTestCase(para, ge::GRAPH_FAILED, std::numeric_limits<uint64_t>::max());
+    }
+}
+
+TEST_F(KvCompressEpilogTiling, full_row_fp_e8m0_ub_boundaries)
+{
+    constexpr size_t rowFactorField = 17;
+    for (int64_t d : {64, 128, 192, 256, 320, 384, 512, 2048, 2112, 8192}) {
+        for (int64_t mode : {7, 8}) {
+            for (int64_t group : {32, 128}) {
+                if ((mode == 7 && group != 32) || d % group != 0) {
+                    continue;
+                }
+                const int64_t data = mode == 7 ? d / 2 : d;
+                const int64_t record = data + d / group;
+                const auto dtype = mode == 7 ? ge::DT_UINT8 : ge::DT_FLOAT8_E4M3FN;
+                auto para = MakeMxfpPara({1024, record}, dtype, mode, group, 1.0f, d);
+                const int64_t rowBytes = 2 * d + data + (d / group + 31) / 32 * 32;
+                for (int64_t rows : {1, 2, 8, 9, 33}) {
+                    // Group 32 pads input loads to 256 values and scale scratch to 64 groups.
+                    const int64_t guardBytes = group == 32 ? (256 - d % 256) % 256 * 4 : 512;
+                    const int64_t scratchRowBytes = group == 32 ? (d / 32 + 63) / 64 * 64 * 6 : 0;
+                    para.ubSize_ = guardBytes + rows * (2 * rowBytes + scratchRowBytes);
+                    TilingInfo info;
+                    ASSERT_TRUE(ExecuteTiling(para, info));
+                    EXPECT_EQ(TdSlot(info, rowFactorField), rows);
+                    --para.ubSize_;
+                    if (rows == 1) {
+                        ExecuteTestCase(para, ge::GRAPH_FAILED, std::numeric_limits<uint64_t>::max());
+                    } else {
+                        ASSERT_TRUE(ExecuteTiling(para, info));
+                        EXPECT_EQ(TdSlot(info, rowFactorField), rows - 1);
+                    }
+                }
+            }
+        }
+    }
+}
+
+TEST_F(KvCompressEpilogTiling, full_row_fp_e8m0_rejects_per_token_bf16_scale_record)
+{
+    auto para = MakeMxfpPara({32, 72}, ge::DT_UINT8, 7, 32, 1.0f, 128);
+    ExecuteTestCase(para, ge::GRAPH_FAILED, std::numeric_limits<uint64_t>::max());
+}
+
+TEST_F(KvCompressEpilogTiling, full_row_fp_e8m0_flat_view_capacity_and_stride)
+{
+    for (int64_t mode : {7, 8}) {
+        const auto dtype = mode == 7 ? ge::DT_UINT8 : ge::DT_FLOAT8_E4M3FN;
+        const int64_t record = mode == 7 ? 272 : 528;
+        auto para = MakeMxfpStridedPara({64, record}, dtype, mode, 32, {record + 11, 1});
+        TilingInfo info;
+        ASSERT_TRUE(ExecuteTiling(para, info));
+        EXPECT_EQ(info.tilingKey, mode == 7 ? 2003UL : 2004UL);
+        EXPECT_EQ(TdSlot(info, TD_CACHE_ROWS), 64);
+        EXPECT_EQ(TdSlot(info, TD_KV_CACHE_ROW_STRIDE), record + 11);
+    }
+    auto single = MakeMxfpStridedPara({1, 272}, ge::DT_UINT8, 7, 32, {0, 1});
+    ExecuteTestCase(single, ge::GRAPH_SUCCESS, 2003, "", {0});
+}
+
+TEST_F(KvCompressEpilogTiling, full_row_fp_e8m0_rejects_invalid_flat_strides)
+{
+    auto overlap = MakeMxfpStridedPara({2, 272}, ge::DT_UINT8, 7, 32, {271, 1});
+    auto inner = MakeMxfpStridedPara({2, 272}, ge::DT_UINT8, 7, 32, {544, 2});
+    ExecuteTestCase(overlap, ge::GRAPH_FAILED, std::numeric_limits<uint64_t>::max());
+    ExecuteTestCase(inner, ge::GRAPH_FAILED, std::numeric_limits<uint64_t>::max());
+}
+
+TEST_F(KvCompressEpilogTiling, full_row_fp_e8m0_paged_view_capacity_and_stride)
+{
+    auto para = MakeMxfpStridedPara({2, 3, 1, 2176}, ge::DT_UINT8, 7, 32, {6561, 2187, 2176, 1});
+    TilingInfo info;
+    ASSERT_TRUE(ExecuteTiling(para, info));
+    EXPECT_EQ(info.tilingKey, 2103UL);
+    EXPECT_EQ(TdSlot(info, TD_CACHE_ROWS), 48);
+    EXPECT_EQ(TdSlot(info, TD_KV_CACHE_ROW_STRIDE), 2187);
+}
+
+TEST_F(KvCompressEpilogTiling, full_row_fp_e8m0_rejects_overlapping_physical_rows)
+{
+    auto para = MakeMxfpStridedPara({2, 3, 1, 2176}, ge::DT_UINT8, 7, 32, {6525, 2175, 2176, 1});
+    ExecuteTestCase(para, ge::GRAPH_FAILED, std::numeric_limits<uint64_t>::max());
+}
+
+TEST_F(KvCompressEpilogTiling, full_row_fp_e8m0_fp8_layouts_and_groups)
+{
+    for (auto dtype : {ge::DT_FLOAT8_E4M3FN, ge::DT_FLOAT8_E5M2}) {
+        for (int64_t group : {32, 128}) {
+            const int64_t record = 512 + 512 / group;
+            auto flat = MakeMxfpPara({64, record}, dtype, 8, group);
+            ExecuteTestCase(flat, ge::GRAPH_SUCCESS, 2004, "", {0});
+            auto paged = MakeMxfpPara({2, 4, 1, 8 * record}, dtype, 8, group);
+            ExecuteTestCase(paged, ge::GRAPH_SUCCESS, 2104, "", {0});
+        }
+    }
+}
+
+TEST_F(KvCompressEpilogTiling, full_row_fp_e8m0_rejects_invalid_dim_mode_format_and_group)
+{
+    for (int64_t dim : {32, 96, 160}) {
+        auto fp4 = MakeMxfpPara({2, dim / 2 + dim / 32}, ge::DT_UINT8, 7, 32, 1.0f, dim);
+        auto fp8 = MakeMxfpPara({2, dim + dim / 32}, ge::DT_FLOAT8_E4M3FN, 8, 32, 1.0f, dim);
+        ExecuteTestCase(fp4, ge::GRAPH_FAILED, std::numeric_limits<uint64_t>::max());
+        ExecuteTestCase(fp8, ge::GRAPH_FAILED, std::numeric_limits<uint64_t>::max());
+    }
+    for (int64_t mode : {-1, 9}) {
+        auto para = MakeMxfpPara({2, 272}, ge::DT_UINT8, mode, 32);
+        ExecuteTestCase(para, ge::GRAPH_FAILED, std::numeric_limits<uint64_t>::max());
+    }
+    auto raw = MakeMxfpPara({2, 516}, ge::DT_UINT8, 8, 128);
+    auto group64 = MakeMxfpPara({2, 520}, ge::DT_FLOAT8_E5M2, 8, 64);
+    ExecuteTestCase(raw, ge::GRAPH_FAILED, std::numeric_limits<uint64_t>::max());
+    ExecuteTestCase(group64, ge::GRAPH_FAILED, std::numeric_limits<uint64_t>::max());
+}
+
+TEST_F(KvCompressEpilogTiling, full_row_fp_e8m0_arch_dispatch)
+{
+    for (int64_t mode : {7, 8}) {
+        const auto dtype = mode == 7 ? ge::DT_UINT8 : ge::DT_FLOAT8_E4M3FN;
+        const int64_t record = mode == 7 ? 272 : 528;
+        // Cover the architectures registered by KvCompressEpilog. Only Arch22 has a separate tiling entry.
+        auto arch22 = MakeMxfpPara({32, record}, dtype, mode, 32, 1.0f, 512, "2201");
+        ExecuteTestCase(arch22, ge::GRAPH_FAILED, std::numeric_limits<uint64_t>::max());
+        for (const char* arch : {"3510", "9201", "9202"}) {
+            auto para = MakeMxfpPara({32, record}, dtype, mode, 32, 1.0f, 512, arch);
+            ExecuteTestCase(para, ge::GRAPH_SUCCESS, mode == 7 ? 2003 : 2004, "", {0});
+        }
+    }
+}
+
+TEST_F(KvCompressEpilogTiling, full_row_fp_e8m0_slot_types_and_dim_limit)
+{
+    for (int64_t mode : {7, 8}) {
+        const auto dtype = mode == 7 ? ge::DT_UINT8 : ge::DT_FLOAT8_E4M3FN;
+        for (auto slotDtype : {ge::DT_INT32, ge::DT_INT64}) {
+            for (int64_t d : {128, 8192, 8320, 16384}) {
+                const int64_t record = (mode == 7 ? d / 2 : d) + d / 32;
+                for (bool paged : {false, true}) {
+                    auto para =
+                        paged ?
+                            MakeMxfpPara({1, 4, 1, 8 * record}, dtype, mode, 32, 1.0f, d, "Ascend950", 17, slotDtype) :
+                            MakeMxfpPara({32, record}, dtype, mode, 32, 1.0f, d, "Ascend950", 17, slotDtype);
+                    const bool valid = d <= 8192;
+                    ExecuteTestCase(para, valid ? ge::GRAPH_SUCCESS : ge::GRAPH_FAILED,
+                                    valid ? (mode == 7 ? 2003UL : 2004UL) + (paged ? 100UL : 0UL) :
+                                            std::numeric_limits<uint64_t>::max());
+                }
+            }
+        }
+        auto invalid =
+            MakeMxfpPara({32, mode == 7 ? 68 : 132}, dtype, mode, 32, 1.0f, 128, "Ascend950", 17, ge::DT_INT16);
+        ExecuteTestCase(invalid, ge::GRAPH_FAILED, std::numeric_limits<uint64_t>::max());
+    }
+}
+
+TEST_F(KvCompressEpilogTiling, full_row_fp_e8m0_multitile_former_and_tail_block_fields)
+{
+    // UB=196608, 48 AIVs, T=40003: former blocks contain 834 rows, the last 805.
+    // FP4 has room for four rows with group-level scratch. FP8 fits three rows.
+    // Explicit expectations exercise full final tiles and partial final tiles.
+    const int64_t cases[][6] = {{7, 4, 209, 202, 2, 1}, {8, 3, 278, 269, 3, 1}};
+    for (const auto& test : cases) {
+        const int64_t mode = test[0];
+        const auto dtype = mode == 7 ? ge::DT_UINT8 : ge::DT_FLOAT8_E4M3FN;
+        const int64_t record = (mode == 7 ? 4096 : 8192) + 256;
+        auto para = MakeMxfpPara({40008, record}, dtype, mode, 32, 1.0f, 8192, "Ascend950", 40003);
+        TilingInfo info;
+        ASSERT_TRUE(ExecuteTiling(para, info));
+        EXPECT_EQ(info.blockNum, 48UL);
+        EXPECT_EQ(TdSlot(info, 7), 256);  // scaleCol: group count, not BF16 bytes
+        EXPECT_EQ(TdSlot(info, 13), 834); // rowOfFormerBlock
+        EXPECT_EQ(TdSlot(info, 14), 805); // rowOfTailBlock
+        EXPECT_EQ(TdSlot(info, 15), test[2]);
+        EXPECT_EQ(TdSlot(info, 16), test[3]);
+        EXPECT_EQ(TdSlot(info, 17), test[1]);
+        EXPECT_EQ(TdSlot(info, 18), test[4]);
+        EXPECT_EQ(TdSlot(info, 19), test[5]);
+    }
 }

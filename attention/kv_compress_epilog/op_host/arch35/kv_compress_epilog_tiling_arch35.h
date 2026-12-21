@@ -10,7 +10,7 @@
 
 /*!
  * \file kv_compress_epilog_tiling_arch35.h
- * \brief Architecture-specific tiling for KvCompressEpilog quant_mode=0/1/2/3/4/5/6 (arch35: ascend950 /
+ * \brief Architecture-specific tiling for KvCompressEpilog quant_mode=0/1/2/3/4/5/6/7/8 (arch35: ascend950 /
  * ascend960dt / ascend350)。本文件与 arch22 实现相互独立，仅依赖架构无关的公共头 kv_compress_epilog_tiling.h。
  */
 
@@ -80,6 +80,14 @@ constexpr int64_t REPEAT_SIZE = 256;
 constexpr int64_t TMP_BUFFER_ALIGN = 8;
 // per_block量化,每128个f16需要量化出一个scale, 因此切分尾轴时，以128为factor进行切分
 
+// ------- quant_mode 7/8 使用常量
+constexpr int64_t QUANT_MODE_ROW_FP4_E8M0 = 7;
+constexpr int64_t QUANT_MODE_ROW_FP8_E8M0 = 8;
+constexpr int64_t ROW_FP_E8M0_D_ALIGNMENT = 64;
+constexpr int64_t ROW_FP_E8M0_GROUP_SIZE_128 = 128;
+constexpr int64_t ROW_FP_E8M0_SLOTS_PER_ROW = 8;
+constexpr int64_t VECTOR_REG_BYTES = 256;
+
 // ---------- arch35 Tiling Class ----------
 class KvCompressEpilogTilingArch35 {
 public:
@@ -126,6 +134,12 @@ protected:
     ge::graphStatus DoHif8Tiling();
     uint64_t GetHif8TilingKey() const;
 
+    // mode 7/8 (FP4/FP8 E8M0) 路径
+    bool IsFullRowFpE8m0() const;
+    ge::graphStatus ValidateRowFpE8m0Shapes();
+    ge::graphStatus GetRowFpE8m0CacheLayout();
+    ge::graphStatus DoFullRowFpE8m0Tiling();
+
     // Utilities
     uint64_t GetTilingKey() const;
     void DumpTilingInfo();
@@ -161,7 +175,7 @@ private:
     // mode 5 (HiF4) 专用：group 容量公式产出
     int64_t alignGroupNum_ = 0; // 整批 group 数 = RoundUp(rowUbCap, 256)
 
-    // mode 3/4/5/6 (MXFP8/MXFP4/HiF4/HiF8) 路径专用
+    // mode 3～8 全行量化路径
     int64_t layout_ = 0;                 // 0=legacy(不写) 1=layout1(2D) 2=layout2(4D)
     int64_t cacheRows_ = 0;              // cache 逻辑总行数（token 槽位）
     int64_t dataCol_ = 0;                // 量化数据字节数（fp8=d / fp4=hif4=d/2）

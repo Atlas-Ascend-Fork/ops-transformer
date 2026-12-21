@@ -13,6 +13,7 @@
  * \brief Architecture-specific tiling implementation for KvCompressEpilog (arch35)
  */
 
+#include <cstdint>
 #include <sstream>
 #include "kv_compress_epilog_tiling_arch35.h"
 #include "log/log.h"
@@ -121,13 +122,11 @@ ge::graphStatus KvCompressEpilogTilingArch35::GetAttributes()
     if (attrQuantMode != nullptr) {
         quantMode_ = *attrQuantMode;
     }
-    // arch35 支持 quant_mode 0/1/2/3/4/5/6；其余取值（输入值）显式报错拦截
+    // arch35 支持 quant_mode 0/1/2/3/4/5/6/7/8；其余取值（输入值）显式报错拦截
     OP_CHECK_IF(
-        quantMode_ != QUANT_MODE_GROUP_QUANT_BF16 && quantMode_ != QUANT_MODE_GROUP_QUANT_E8M0 &&
-            quantMode_ != QUANT_MODE_HIF8_FP4 && quantMode_ != QUANT_MODE_MXFP8 && quantMode_ != QUANT_MODE_MXFP4 &&
-            quantMode_ != QUANT_MODE_HIF4 && quantMode_ != QUANT_MODE_HIF8,
+        quantMode_ < QUANT_MODE_GROUP_QUANT_BF16 || quantMode_ > QUANT_MODE_ROW_FP8_E8M0,
         OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context_->GetNodeName(), "quant_mode", std::to_string(quantMode_).c_str(),
-                                              "The value of attribute quant_mode must be 0, 1, 2, 3, 4, 5 or 6"),
+                                              "The value of attribute quant_mode must be 0, 1, 2, 3, 4, 5, 6, 7 or 8"),
         return ge::GRAPH_FAILED);
 
     // mode2(rope hifloat8 + nope FLOAT4_E2M1) 仅支持 16/32/64 的 per-group 量化粒度
@@ -172,6 +171,27 @@ ge::graphStatus KvCompressEpilogTilingArch35::GetAttributes()
         OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context_->GetNodeName(), "x_scale", std::to_string(scalesAttr_).c_str(),
                                               "The value of attribute x_scale must be 1.0f when quant_mode is 3/4/5"),
         return ge::GRAPH_FAILED);
+
+    if (IsFullRowFpE8m0()) {
+        const bool validGroup =
+            quantGroupSize_ == MXFP_GROUP_SIZE_32 ||
+            (quantMode_ == QUANT_MODE_ROW_FP8_E8M0 && quantGroupSize_ == ROW_FP_E8M0_GROUP_SIZE_128);
+        OP_CHECK_IF(
+            !validGroup,
+            OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
+                context_->GetNodeName(), "quant_group_size", std::to_string(quantGroupSize_),
+                quantMode_ == QUANT_MODE_ROW_FP4_E8M0 ? "quant_mode 7 requires 32" : "quant_mode 8 requires 32 or 128"),
+            return ge::GRAPH_FAILED);
+        OP_CHECK_IF(!roundScale_,
+                    OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context_->GetNodeName(), "round_scale", "false",
+                                                          "round_scale must be true for quant_mode 7/8"),
+                    return ge::GRAPH_FAILED);
+        OP_CHECK_IF(
+            scalesAttr_ != 1.0f,
+            OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context_->GetNodeName(), "x_scale", std::to_string(scalesAttr_),
+                                                  "x_scale must be 1.0 for quant_mode 7/8"),
+            return ge::GRAPH_FAILED);
+    }
 
     OP_LOGI(context_->GetNodeName(), "quant_group_size: %ld quantMode_: %ld roundScale_: %ld x_scale: %f",
             quantGroupSize_, quantMode_, roundScale_, scalesAttr_);
@@ -266,6 +286,10 @@ ge::graphStatus KvCompressEpilogTilingArch35::ValidateShapes()
         return ge::GRAPH_SUCCESS;
     }
 
+    if (IsFullRowFpE8m0()) {
+        return ValidateRowFpE8m0Shapes();
+    }
+
     OP_CHECK_IF(d_ <= SLICE_SIZE,
                 OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(context_->GetNodeName(), "x", std::to_string(d_).c_str(),
                                                       "The last dim of input x must be greater than 64"),
@@ -308,6 +332,21 @@ ge::graphStatus KvCompressEpilogTilingArch35::ValidateDtypes()
                 "The dtype of input cache must be FLOAT8_E4M3FN or FLOAT8_E5M2 when quant_mode is 3, and UINT8 "
                 "when quant_mode is 4, 5 or 6"),
             return ge::GRAPH_FAILED);
+        return ge::GRAPH_SUCCESS;
+    }
+
+    if (IsFullRowFpE8m0()) {
+        const auto* cacheDesc = context_->GetInputDesc(KV_COMPRESS_CACHE_INPUT_INDEX);
+        OP_CHECK_NULL_WITH_CONTEXT(context_, cacheDesc);
+        const ge::DataType cacheDtype = cacheDesc->GetDataType();
+        const bool validFp8Dtype = cacheDtype == ge::DT_FLOAT8_E4M3FN || cacheDtype == ge::DT_FLOAT8_E5M2;
+        OP_CHECK_IF((quantMode_ == QUANT_MODE_ROW_FP4_E8M0 && cacheDtype != ge::DT_UINT8) ||
+                        (quantMode_ == QUANT_MODE_ROW_FP8_E8M0 && !validFp8Dtype),
+                    OP_LOGE_FOR_INVALID_DTYPE_WITH_REASON(
+                        context_->GetNodeName(), "cache", Ops::Base::ToString(cacheDtype).c_str(),
+                        "The dtype of input cache must be UINT8 for quant_mode 7 and FLOAT8_E4M3FN or FLOAT8_E5M2 for "
+                        "quant_mode 8"),
+                    return ge::GRAPH_FAILED);
         return ge::GRAPH_SUCCESS;
     }
 
@@ -603,6 +642,9 @@ ge::graphStatus KvCompressEpilogTilingArch35::DoOpTiling()
     if (IsMxfpMode()) {
         return DoMxfpTiling();
     }
+    if (IsFullRowFpE8m0()) {
+        return DoFullRowFpE8m0Tiling();
+    }
 
     rowOfFormerBlock_ = CeilDiv(bs_, static_cast<int64_t>(coreNum_));
     usedCoreNums_ = std::min(CeilDiv(bs_, rowOfFormerBlock_), static_cast<int64_t>(coreNum_));
@@ -788,6 +830,10 @@ uint64_t KvCompressEpilogTilingArch35::GetTilingKey() const
     }
     if (IsHif8Mode()) {
         return GetHif8TilingKey();
+    }
+    if (IsFullRowFpE8m0()) {
+        const uint64_t base = quantMode_ == QUANT_MODE_ROW_FP4_E8M0 ? 2003UL : 2004UL;
+        return layout_ == MXFP_LAYOUT_2 ? base + 100 : base;
     }
     // legacy mode 0/1/2 单一 tiling key; kernel 内按 tilingData->quantMode 运行时分支量化路径
     return 0UL;
@@ -1056,6 +1102,169 @@ uint64_t KvCompressEpilogTilingArch35::GetHif8TilingKey() const
 {
     // 百位区分布局（40xx=layout1 2D，41xx=layout2 4D）；个位预留。
     return layout_ == MXFP_LAYOUT_2 ? 4100UL : 4000UL;
+}
+
+bool KvCompressEpilogTilingArch35::IsFullRowFpE8m0() const
+{
+    return quantMode_ == QUANT_MODE_ROW_FP4_E8M0 || quantMode_ == QUANT_MODE_ROW_FP8_E8M0;
+}
+
+static std::string RowFpE8m0StridesToString(const gert::Stride& strides)
+{
+    std::ostringstream result;
+    result << "[";
+    const int64_t rank = static_cast<int64_t>(strides.GetDimNum());
+    for (int64_t i = 0; i < rank; ++i) {
+        result << (i == 0 ? "" : ", ") << strides.GetStride(i);
+    }
+    result << "]";
+    return result.str();
+}
+
+ge::graphStatus KvCompressEpilogTilingArch35::ValidateRowFpE8m0Shapes()
+{
+    const auto& xShape = context_->GetInputShape(X_INPUT_INDEX)->GetStorageShape();
+    OP_CHECK_IF(xShape.GetDimNum() != 2,
+                OP_LOGE_FOR_INVALID_SHAPEDIM(context_->GetNodeName(), "x", std::to_string(xShape.GetDimNum()), "2"),
+                return ge::GRAPH_FAILED);
+    OP_CHECK_IF(
+        d_ <= 0 || d_ > MXFP_D_LENGTH_MAX || d_ % ROW_FP_E8M0_D_ALIGNMENT != 0 || d_ % quantGroupSize_ != 0,
+        OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(context_->GetNodeName(), "x", Ops::Base::ToString(xShape),
+                                              "Expected [T, D] with 0 < D <= 8192 and D divisible by " +
+                                                  std::to_string(std::max(ROW_FP_E8M0_D_ALIGNMENT, quantGroupSize_)) +
+                                                  " for quant_group_size " + std::to_string(quantGroupSize_)),
+        return ge::GRAPH_FAILED);
+    // A dense TensorV2 may carry an empty stride descriptor.
+    const auto* xStride = context_->GetInputStride(X_INPUT_INDEX);
+    const auto* slotStride = context_->GetInputStride(SLOT_MAPPING_INDEX);
+    OP_CHECK_IF(xStride && xStride->GetDimNum() == 2 &&
+                    (xStride->GetStride(1) != 1 || (bs_ > 1 && xStride->GetStride(0) != d_)),
+                OP_LOGE_FOR_INVALID_STRIDE(context_->GetNodeName(), "x", RowFpE8m0StridesToString(*xStride),
+                                           "[" + std::to_string(d_) + ", 1] (the first stride is ignored for T=1)"),
+                return ge::GRAPH_FAILED);
+    OP_CHECK_IF(slotStride && slotStride->GetDimNum() == 1 && bs_ > 1 && slotStride->GetStride(0) != 1,
+                OP_LOGE_FOR_INVALID_STRIDE(context_->GetNodeName(), "slot_mapping",
+                                           RowFpE8m0StridesToString(*slotStride), "[1]"),
+                return ge::GRAPH_FAILED);
+    return GetRowFpE8m0CacheLayout();
+}
+
+ge::graphStatus KvCompressEpilogTilingArch35::GetRowFpE8m0CacheLayout()
+{
+    const auto* cache = context_->GetInputShape(KV_COMPRESS_CACHE_INPUT_INDEX);
+    OP_CHECK_NULL_WITH_CONTEXT(context_, cache);
+    const auto& shape = cache->GetShape();
+    const int64_t rank = static_cast<int64_t>(shape.GetDimNum());
+    OP_CHECK_IF(rank != 2 && rank != 4,
+                OP_LOGE_FOR_INVALID_SHAPEDIM(context_->GetNodeName(), "cache", std::to_string(rank), "2 or 4"),
+                return ge::GRAPH_FAILED);
+    const auto* strides = context_->GetInputStride(KV_COMPRESS_CACHE_INPUT_INDEX);
+    const bool hasStrides = strides != nullptr && static_cast<int64_t>(strides->GetDimNum()) == rank;
+    dataCol_ = quantMode_ == QUANT_MODE_ROW_FP4_E8M0 ? d_ / 2 : d_;
+    scaleCol_ = d_ / quantGroupSize_;
+    const int64_t recordBytes = dataCol_ + scaleCol_;
+    const int64_t width = rank == 2 ? recordBytes : ROW_FP_E8M0_SLOTS_PER_ROW * recordBytes;
+    if (rank == 2) {
+        const int64_t rows = shape.GetDim(0);
+        OP_CHECK_IF(rows <= 0 || shape.GetDim(1) != width,
+                    OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(context_->GetNodeName(), "cache", Ops::Base::ToString(shape),
+                                                          "Expected [N, " + std::to_string(width) + "] with N > 0"),
+                    return ge::GRAPH_FAILED);
+        // A single row never uses stride(0).
+        kvCacheRowStride_ = hasStrides && rows > 1 ? strides->GetStride(0) : width;
+        OP_CHECK_IF(hasStrides && (strides->GetStride(1) != 1 || kvCacheRowStride_ < width),
+                    OP_LOGE_FOR_INVALID_STRIDE(context_->GetNodeName(), "cache", RowFpE8m0StridesToString(*strides),
+                                               "[s, 1] with s >= " + std::to_string(width) + " when N > 1"),
+                    return ge::GRAPH_FAILED);
+        layout_ = MXFP_LAYOUT_1;
+        cacheRows_ = rows;
+    } else {
+        const int64_t blocks = shape.GetDim(0);
+        const int64_t rows = shape.GetDim(1);
+        OP_CHECK_IF(blocks <= 0 || rows <= 0 || shape.GetDim(2) != 1 || shape.GetDim(3) != width,
+                    OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
+                        context_->GetNodeName(), "cache", Ops::Base::ToString(shape),
+                        "Expected [B, H, 1, " + std::to_string(width) + "] with B > 0 and H > 0"),
+                    return ge::GRAPH_FAILED);
+        kvCacheRowStride_ = hasStrides ? strides->GetStride(1) : width;
+        const int64_t blockStride = hasStrides ? strides->GetStride(0) : 0;
+        OP_CHECK_IF(hasStrides && (kvCacheRowStride_ < width || blockStride != rows * kvCacheRowStride_ ||
+                                   strides->GetStride(2) != width || strides->GetStride(3) != 1),
+                    OP_LOGE_FOR_INVALID_STRIDE(context_->GetNodeName(), "cache", RowFpE8m0StridesToString(*strides),
+                                               "[" + std::to_string(rows) + "*s, s, " + std::to_string(width) +
+                                                   ", 1] with s >= " + std::to_string(width)),
+                    return ge::GRAPH_FAILED);
+        layout_ = MXFP_LAYOUT_2;
+        cacheRows_ = blocks * rows * ROW_FP_E8M0_SLOTS_PER_ROW;
+    }
+    return ge::GRAPH_SUCCESS;
+}
+
+ge::graphStatus KvCompressEpilogTilingArch35::DoFullRowFpE8m0Tiling()
+{
+    // Both MX formats reserve two complete input/output buffers and a VF guard per input.
+    const int64_t xRowBytes = d_ * X_ELEMENT_BYTES;
+    const int64_t cacheRowBytes = dataCol_ + RoundUp(scaleCol_, BLOCK_SIZE);
+    constexpr int64_t bufferNum = 2;
+    int64_t scratchRowBytes = 0;
+    int64_t inputGuardBytes = VECTOR_REG_BYTES;
+    if (quantGroupSize_ == MXFP_GROUP_SIZE_32) {
+        // One FP32 amax and one BF16 inverse per group. Scale VF loads a full FP32 register.
+        constexpr int64_t groupsPerReg = VECTOR_REG_BYTES / sizeof(float);
+        scratchRowBytes = RoundUp(scaleCol_, groupsPerReg) * (sizeof(float) + sizeof(uint16_t));
+        // The last deinterleaved load reads two registers, even for a partial row.
+        inputGuardBytes = RoundUp(xRowBytes, 2 * VECTOR_REG_BYTES) - xRowBytes;
+    }
+    const int64_t singleRowBytes = bufferNum * (xRowBytes + cacheRowBytes) + scratchRowBytes;
+    const int64_t guardBytes = bufferNum * inputGuardBytes;
+
+    rowFactor_ = 0;
+    int64_t low = 1;
+    int64_t high = std::min<int64_t>(bs_, UINT16_MAX);
+    while (low <= high) {
+        const int64_t mid = low + (high - low) / 2;
+        if (static_cast<uint64_t>(guardBytes + mid * singleRowBytes) <= ubSize_) {
+            rowFactor_ = mid;
+            low = mid + 1;
+        } else {
+            high = mid - 1;
+        }
+    }
+
+    OP_CHECK_IF(rowFactor_ == 0,
+                OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
+                    context_->GetNodeName(), "x", "[" + std::to_string(bs_) + ", " + std::to_string(d_) + "]",
+                    "Reduce D so one row fits in UB. Required " + std::to_string(guardBytes + singleRowBytes) +
+                        " bytes including double buffers and scratch, available " + std::to_string(ubSize_) + " bytes"),
+                return ge::GRAPH_FAILED);
+
+    // Use the same former/tail block tiling fields as SwigluGroupQuant.
+    rowOfFormerBlock_ = CeilDiv(bs_, static_cast<int64_t>(coreNum_));
+    usedCoreNums_ = std::min(CeilDiv(bs_, rowOfFormerBlock_), static_cast<int64_t>(coreNum_));
+    rowOfTailBlock_ = bs_ - (usedCoreNums_ - 1) * rowOfFormerBlock_;
+    rowLoopOfFormerBlock_ = CeilDiv(rowOfFormerBlock_, rowFactor_);
+    rowLoopOfTailBlock_ = CeilDiv(rowOfTailBlock_, rowFactor_);
+    tailRowFactorOfFormerBlock_ = rowOfFormerBlock_ % rowFactor_ == 0 ? rowFactor_ : rowOfFormerBlock_ % rowFactor_;
+    tailRowFactorOfTailBlock_ = rowOfTailBlock_ % rowFactor_ == 0 ? rowFactor_ : rowOfTailBlock_ % rowFactor_;
+
+    tilingData_.set_quantMode(quantMode_);
+    tilingData_.set_bs(bs_);
+    tilingData_.set_d(d_);
+    tilingData_.set_layout(layout_);
+    tilingData_.set_perGroupSize(quantGroupSize_);
+    tilingData_.set_cacheRows(cacheRows_);
+    tilingData_.set_kvCacheRowStride(kvCacheRowStride_);
+    tilingData_.set_rowOfFormerBlock(rowOfFormerBlock_);
+    tilingData_.set_rowOfTailBlock(rowOfTailBlock_);
+    tilingData_.set_rowLoopOfFormerBlock(rowLoopOfFormerBlock_);
+    tilingData_.set_rowLoopOfTailBlock(rowLoopOfTailBlock_);
+    tilingData_.set_rowFactor(rowFactor_);
+    tilingData_.set_tailRowFactorOfFormerBlock(tailRowFactorOfFormerBlock_);
+    tilingData_.set_tailRowFactorOfTailBlock(tailRowFactorOfTailBlock_);
+    tilingData_.set_scaleCol(scaleCol_);
+    tilingData_.set_dataCol(dataCol_);
+    tilingData_.set_scaleBytes(scaleCol_);
+    return ge::GRAPH_SUCCESS;
 }
 
 ge::graphStatus KvCompressEpilogTilingArch35::GetShapeAttrsInfo()

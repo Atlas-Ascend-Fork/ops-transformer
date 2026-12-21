@@ -121,7 +121,7 @@ TILING_DATA_FIELD_DEF(int64_t, rowFactor);
 TILING_DATA_FIELD_DEF(int64_t, tailRowFactorOfFormerBlock);
 TILING_DATA_FIELD_DEF(int64_t, tailRowFactorOfTailBlock);
 TILING_DATA_FIELD_DEF(float, scalesAttr);
-// ===== 以下 6 字段仅 mode 3/4/5/6 路径（TilingKey 2xxx/21xx/3xxx/4xxx）写入并读取；=====
+// ===== 以下 6 字段仅 mode 3/4/5/6/7/8 路径（TilingKey 2xxx/21xx/3xxx/4xxx）写入并读取；=====
 // ===== legacy 路径（key 0）不读不写，其值无意义。=====
 TILING_DATA_FIELD_DEF(int64_t, layout);
 // cache 布局标记，由 cache rank 派生：1 = layout1 平铺 2D [N, kvCacheCol]；
@@ -133,11 +133,12 @@ TILING_DATA_FIELD_DEF(int64_t, cacheRows);
 // 仅用于 slot 越界静默跳过判断（slot 值在 [-1, cacheRows) 之外跳过）。
 TILING_DATA_FIELD_DEF(int64_t, dataCol);
 // 单行量化数据字节数，单位：字节。
-// mode3(MXFP8) = d；mode4(MXFP4 packed，2 元素/字节) = d/2；mode5(HiF4 packed) = d/2。
+// mode3/8(MXFP8) = d；mode4/7(MXFP4 packed，2 元素/字节) = d/2；mode5(HiF4 packed) = d/2。
 TILING_DATA_FIELD_DEF(int64_t, scaleBytes);
 // 单行 scale 总字节数，单位：字节。
 // mode3/4：scaleCol * 2（每个 scale 为一个 bf16）；mode5：scaleCol * 4（每个 scale 槽位 fp32，
 // e8 码字 + e1p8/e1p16 标志位拼装）。
+// mode7/8：scaleCol（E8M0）。
 // 注意与 scaleCol（scale 个数）区分：个数 vs 字节数。
 TILING_DATA_FIELD_DEF(int64_t, layout2TokenBundleSize);
 // 【仅 layout2】单个 token 交错 bundle（[dataCol 数据 | scaleBytes scale]）的总大小，

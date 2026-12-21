@@ -15,7 +15,7 @@
 kvCacheCol 字节；slot == -1 的 token 跳过；行内 [kvCacheCol, headDim) 与未被
 引用的行保持 cache 原值。输出为 cache 的副本（输入不可变）。
 
-quant_mode（int，缺省 1；支持 0/1/2/3/4/5/6，其余抛 NotImplementedError）决定编码格式（arch22 A2/A3 上 1 承载 INT8）：
+quant_mode（int，缺省 1；支持 0/1/2/3/4/5/6/7/8，其余抛 NotImplementedError）决定编码格式（arch22 A2/A3 上 1 承载 INT8）：
   0  nope 逐 64 元素组动态量化为 FP8 E4M3，每组 scale 以 bf16（2B 小端）存储；
      rope 段以 bf16 原始位（128B）原样写入。
   1  同 0，但每组 scale 以 E8M0 指数（1B = f32 偏置指数，bias 127）存储；
@@ -82,6 +82,11 @@ mode 5/6（arch35，layout1 2D / layout2 4D，逐行尾轴量化）：
      SAT + RNA），无 scale 输出，行布局 [data d B]；d∈(0,8192] 任意、x_scale 可负。
   两种模式都逐行编码（for i in range(bs) 每次一行），scatter 落点与 mode3/4 的
   layout1/layout2 相同（bundle = d/2 + scale / d）。
+
+mode 7/8（E8M0 scale，逐行量化，layout 2D和4D，其中4D布局采用每8行一个block）：
+  7 E2M1 group32；8 E4M3FN/E5M2 group32/128。amax 传播 NaN，保留 Inf；
+  直接对 FP32 amax 提取 scale 指数，倒数也按位构造；
+  原生转换不作有限裁剪。NaN 数据规范为 FP4 +0 / FP8 0x7F。
 """
 
 __spec__ = {
@@ -883,6 +888,8 @@ _V2_QUANT_MODE_NAMES = {
     "hifloat8_fp4": 2,
     "nope_rope_fp8_bf16": 3,
     "nope_rope_fp4_bf16": 4,
+    "nope_rope_fp4_e8m0": 7,
+    "nope_rope_fp8_e8m0": 8,
 }
 
 
@@ -1364,14 +1371,112 @@ def _V2_core_layout2(
     return out.view(cache_np.dtype)
 
 
+def _full_row_fp_e8m0_quantize_torch(x, dtype, mode, group):
+    """Quantize BF16 rows and return packed data and scale bytes on the input device."""
+    import torch
+
+    fp4 = mode == 7
+    if group not in ((32,) if fp4 else (32, 128)):
+        raise ValueError(f"unsupported quant_group_size={group} for quant_mode={mode}")
+    if fp4:
+        if dtype != torch.uint8:
+            raise TypeError("mode 7 requires uint8 cache")
+        max_value, floor, inf_scale = 6.0, 6.0 * 2.0**-126, 253
+    elif dtype == torch.float8_e4m3fn:
+        max_value, floor, inf_scale = 448.0, 1e-4, 247
+    elif dtype == torch.float8_e5m2:
+        max_value, floor, inf_scale = 57344.0, 1e-4, 240
+    else:
+        raise TypeError("mode 8 requires float8_e4m3fn or float8_e5m2 cache")
+
+    tokens, dim = x.shape
+    groups = x.contiguous().float().view(tokens, dim // group, group)
+    amax = groups.abs().amax(dim=-1)
+    # Compute ceil(log2(ratio)) without rounding an exact power up when
+    # CUDA log2 returns a value just above the integer boundary.
+    safe_amax = amax.double().clamp_min(floor)
+    exponent = torch.round(torch.log2(safe_amax / max_value))
+    exponent = exponent + (safe_amax > torch.exp2(exponent) * max_value)
+    # Ascend assigns consecutive E8M0 codes to Inf and NaN groups.
+    scales = torch.where(amax.isinf(), inf_scale, exponent + 127)
+    scales = torch.where(amax.isnan(), inf_scale + 1, scales)
+    inverse = torch.exp2(127 - scales).float()
+    if fp4:
+        inverse = torch.where(amax.isnan(), 0.0, inverse)
+    normalized = (groups * inverse.unsqueeze(-1)).reshape(tokens, dim)
+
+    if fp4:
+        # E2M1 ties go to the even code. NaN maps to +0, including its sign.
+        mag = normalized.abs()
+        codes = (mag > 0.25).to(torch.uint8)
+        for midpoint in (0.75, 1.75, 3.5):
+            codes += mag >= midpoint
+        for midpoint in (1.25, 2.5, 5.0):
+            codes += mag > midpoint
+        codes += (
+            torch.logical_and(normalized.signbit(), ~normalized.isnan()).to(torch.uint8)
+            * 8
+        )
+        data = codes[:, ::2] + 16 * codes[:, 1::2]
+    else:
+        # Round in units of the local FP8 spacing. Subnormals use the
+        # smallest normal exponent. A mantissa carry advances the exponent.
+        e5m2 = dtype == torch.float8_e5m2
+        bias, steps = (15, 4) if e5m2 else (7, 8)
+        mag = normalized.abs()
+        exp = torch.floor(torch.log2(mag.clamp_min(2.0 ** (1 - bias))))
+        spacing = torch.exp2(exp) / steps
+        codes = (exp + bias - 1) * steps + torch.round(mag / spacing)
+        codes += normalized.signbit().float() * 128
+        if e5m2:
+            infinity = torch.where(normalized.signbit(), 252.0, 124.0)
+            codes = torch.where(mag >= 61440.0, infinity, codes)
+        else:
+            codes = torch.where(mag > 464.0, 127.0, codes)
+        data = torch.where(mag.isnan(), 127.0, codes).to(torch.uint8)
+
+    return data, scales.to(torch.uint8)
+
+
+_FULL_ROW_FP_E8M0_COMPILED = None
+
+
+def _full_row_fp_e8m0_torch(cache, x, slot_mapping, mode, group):
+    """Keep data-dependent slot selection outside the compiled quantization graph."""
+    import torch
+
+    global _FULL_ROW_FP_E8M0_COMPILED
+    quantize = _full_row_fp_e8m0_quantize_torch
+    if x.is_cuda:
+        if _FULL_ROW_FP_E8M0_COMPILED is None:
+            _FULL_ROW_FP_E8M0_COMPILED = torch.compile(
+                quantize, dynamic=True, fullgraph=True
+            )
+        quantize = _FULL_ROW_FP_E8M0_COMPILED
+    data, scales = quantize(x, cache.dtype, mode, group)
+
+    # 4D rows store eight data records followed by their eight scale records.
+    per_row = 8 if cache.dim() == 4 else 1
+    rows = cache.view(torch.uint8).view(-1, cache.size(-1))
+    data_end = per_row * data.size(1)
+    data_rows = rows[:, :data_end].view(len(rows), per_row, data.size(1))
+    scale_rows = rows[:, data_end:].view(len(rows), per_row, scales.size(1))
+    valid = torch.where((slot_mapping >= 0) & (slot_mapping < len(rows) * per_row))[0]
+    slots = slot_mapping[valid].long()
+    row, sub = slots // per_row, slots % per_row
+    data_rows[row, sub] = data[valid]
+    scale_rows[row, sub] = scales[valid]
+    return [cache]
+
+
 class KvCompressEpilogThirdPartyTorch:
-    """Torch GPU reference for mode 3/4, used by TTK --xpu-perf."""
+    """Torch GPU reference for modes 3/4/7/8, used by TTK --xpu-perf."""
 
     def __call__(
         self,
-        cache,
-        x,
-        slot_mapping,
+        cache=None,
+        x=None,
+        slot_mapping=None,
         quant_group_size=64,
         quant_mode=1,
         round_scale=True,
@@ -1380,15 +1485,24 @@ class KvCompressEpilogThirdPartyTorch:
     ):
         import torch
 
+        # ACLNN binds C header names, GEIR and E2E bind snake_case names.
+        cache = kwargs.pop("cacheRef", cache)
+        slot_mapping = kwargs.pop("slotMapping", slot_mapping)
         quant_group_size = kwargs.pop("quantGroupSize", quant_group_size)
         quant_mode = kwargs.pop("quantMode", quant_mode)
         round_scale = kwargs.pop("roundScale", round_scale)
         x_scale = kwargs.pop("xScale", x_scale)
         cache_dtype = kwargs.pop("cache_dtype", kwargs.pop("cacheDtype", ""))
         mode = _V2_quant_mode_int(quant_mode)
+        if mode in (7, 8):
+            if not round_scale or float(x_scale) != 1.0:
+                raise ValueError("modes 7/8 require round_scale=True and x_scale=1.0")
+            return _full_row_fp_e8m0_torch(
+                cache, x, slot_mapping, mode, int(quant_group_size)
+            )
         if mode not in (3, 4):
             raise NotImplementedError(
-                "third_party torch reference currently supports quant_mode 3/4, got %d"
+                "third_party torch reference currently supports quant_mode 3/4/7/8, got %d"
                 % mode
             )
         if float(x_scale) != 1.0:
@@ -1569,6 +1683,109 @@ def _inject_case_npz(cache, x, slot_mapping, bundle):
     return (cache, x, slot_mapping)
 
 
+def _full_row_fp_e8m0_make_slots(cache, x, slot_mapping):
+    """模式 7/8：二维每行 1 个 slot，四维每行 8 个，超出容量的 token 跳过。"""
+    tokens = int(np.prod(x.shape[:-1]))
+    num_slots = int(cache.shape[0])
+    if cache.ndim == 4:
+        num_slots *= int(cache.shape[1]) * 8
+
+    slots = np.arange(tokens, dtype=np.int64)
+    if tokens > num_slots:
+        slots[num_slots:] = -1
+    elif tokens:
+        slots = slots * num_slots // tokens
+    if tokens > 1:
+        slots[-1] = -1
+
+    slots = slots.reshape(slot_mapping.shape)
+    if hasattr(slot_mapping, "copy_"):
+        import torch
+
+        slot_mapping.copy_(
+            torch.as_tensor(slots, dtype=slot_mapping.dtype, device=slot_mapping.device)
+        )
+        return cache, x, slot_mapping
+    slot_data = slots.astype(slot_mapping.dtype)
+    slot_mapping[...] = slot_data
+    return cache, x, slot_data
+
+
+def _full_row_fp_e8m0_quantize(x, fp4=True, group=32, fp8_type=None):
+    """Compute E8M0 scales and round to the nearest representable value, ties to even."""
+    _V2_ensure_dtypes()
+    e5m2 = fp8_type == _V2_F8E5M2
+    if fp4:  # 类型对应的最大值，clamp下限，和特殊值的inf_scale
+        max_value, floor, inf_scale = 6.0, 6.0 * 2.0**-126, 253
+        midpoints = _V2_FP4_MIDS
+    else:
+        max_value, floor, inf_scale = (
+            (57344.0, 1e-4, 240) if e5m2 else (448.0, 1e-4, 247)
+        )
+        # 构造fp8的编码，包含subnormal
+        bias, steps, last_code = (15, 4, 123) if e5m2 else (7, 8, 126)
+        exp, frac = np.divmod(np.arange(last_code + 1), steps)
+        levels = ((exp != 0) + frac / steps) * np.exp2(np.maximum(exp, 1) - bias)
+        midpoints = ((levels[1:] + levels[:-1]) / 2).astype(np.float32)
+
+    values = _V2_to_numpy(x).astype(np.float32)
+    tokens, dim = values.shape
+    groups = values.reshape(tokens, dim // group, group)
+    amax = np.max(np.abs(groups), axis=-1)
+    exponent = np.ceil(np.log2(np.maximum(amax.astype(np.float64), floor) / max_value))
+    # 对inf/nan进行处理
+    scale = np.where(np.isinf(amax), inf_scale, exponent + 127)
+    scale = np.where(np.isnan(amax), inf_scale + 1, scale).astype(np.uint8)
+    inverse = np.exp2(127 - scale.astype(np.int32)).astype(np.float32)
+    if fp4:  # fp4 nan对应为正0
+        inverse = np.where(np.isnan(amax), np.float32(0), inverse)
+    with np.errstate(invalid="ignore", under="ignore", over="ignore"):
+        normalized = groups * inverse[..., None]
+
+    magnitude = np.abs(normalized)
+    # 寻找舍入中点，左边界
+    codes = np.searchsorted(midpoints, magnitude, side="left").astype(np.uint8)
+    # 如果恰好等于中点值，根据RNE，向偶数舍入
+    tie = magnitude == midpoints[np.minimum(codes, len(midpoints) - 1)]
+    codes += tie * (codes % 2)  # 判断codes是否是偶数，不是则进位
+    if not fp4 and e5m2:
+        codes = np.where(
+            magnitude >= 61440, 124, codes
+        )  # 61440为e5m2下一个中点值，进位为inf
+    codes += np.signbit(normalized).astype(np.uint8) * (8 if fp4 else 128)  # 添加符号位
+    if fp4:
+        codes = np.where(np.isnan(normalized), 0, codes)  # fp4的nan对应为正0
+        packed = codes[..., ::2] + 16 * codes[..., 1::2]
+    else:
+        invalid = np.isnan(normalized)
+        if not e5m2:
+            invalid = np.logical_or(
+                invalid, magnitude > 464
+            )  # 464为e4m3最大值的下一个中点值，进位为nan(e4m3无inf)
+        packed = np.where(invalid, 127, codes)
+    return packed.reshape(tokens, -1).astype(np.uint8, copy=False), scale
+
+
+def _full_row_fp_e8m0_golden(cache, x, slots, mode=7, group=32):
+    """quant_mode 7/8 quantization followed by the cache scatter layout."""
+    _V2_ensure_dtypes()
+    out = _V2_to_numpy(cache).copy()
+    fp8_type = _V2_F8E5M2 if out.dtype == _V2_F8E5M2 else _V2_F8E4M3
+    data, scale = _full_row_fp_e8m0_quantize(x, mode == 7, group, fp8_type)
+    data_bytes = data.shape[1]
+    scale_bytes = scale.shape[1]
+    records = out.view(np.uint8).reshape(-1, out.shape[-1])
+    per_row = 8 if out.ndim == 4 else 1
+    for token, slot in enumerate(_V2_to_numpy(slots).tolist()):
+        if 0 <= slot < len(records) * per_row:
+            row, sub = divmod(slot, per_row)
+            start = sub * data_bytes
+            scale_start = per_row * data_bytes + sub * scale_bytes
+            records[row, start : start + data_bytes] = data[token]
+            records[row, scale_start : scale_start + scale_bytes] = scale[token]
+    return out
+
+
 class KvCompressEpilogTestSpec:
     """KvCompressEpilog 测试规范（kernel/geir 流程 numpy 入参，aclnn 亦可复用）。
 
@@ -1604,6 +1821,12 @@ class KvCompressEpilogTestSpec:
                 x_scale=float(x_scale),
             )
             return [np.ascontiguousarray(out)]
+        if mode in (7, 8):
+            return [
+                _full_row_fp_e8m0_golden(
+                    cache, x, slot_mapping, mode, int(quant_group_size)
+                )
+            ]
         if mode in (3, 4):
             _V2_ensure_dtypes()
             x_np = _V2_to_numpy(x)
@@ -1657,15 +1880,18 @@ class KvCompressEpilogTestSpec:
         quant_mode = kwargs.get("quant_mode", kwargs.get("quantMode", quant_mode))
         if quant_mode is None:
             quant_mode = 1
-        if _quant_mode_int_any(quant_mode) == 1 and _is_arch22_platform():
+        mode = _quant_mode_int_any(quant_mode)
+        if mode == 1 and _is_arch22_platform():
             bundle = _load_case_npz(_resolve_case_name(kwargs))
             if bundle is not None:
                 return _inject_case_npz(cache, x, slot_mapping, bundle)
-        if _quant_mode_int_any(quant_mode) in (3, 4):
+        if mode in (3, 4):
             return _V2_make_slots(cache, x, slot_mapping)
+        if mode in (7, 8):
+            return _full_row_fp_e8m0_make_slots(cache, x, slot_mapping)
 
         bs = int(np.prod(tuple(x.shape[:-1])))
-        if _quant_mode_int_any(quant_mode) in (5, 6) and np.ndim(cache) == 2:
+        if mode in (5, 6) and np.ndim(cache) == 2:
             num_slots = int(cache.shape[0])  # layout1: cache [N, rowStride]
         else:
             num_slots = int(

@@ -28,16 +28,18 @@
 
 - **接口功能**：
 
-    在KV Cache的Epilog阶段对cache进行原地量化压缩更新，封装aclnnKvCompressEpilog，将BFLOAT16激活值x量化压缩后，按slot_mapping散写到cache，slot_mapping中值为-1的token跳过不处理，取值越界的token静默跳过。quant_mode=0/1/2下x尾轴d的后64列为rope段、前d-64列为nope段；quant_mode=3/4/5/6对整行量化（无rope/nope拆分）。支持七种量化模式：
+    在KV Cache的Epilog阶段对cache进行原地量化压缩更新，封装aclnnKvCompressEpilog，将BFLOAT16激活值x量化压缩后，按slot_mapping散写到cache，slot_mapping中值为-1的token跳过不处理，取值越界的token静默跳过。quant_mode=0/1/2下x尾轴d的后64列为rope段、前d-64列为nope段；quant_mode=3/4/5/6/7/8对整行量化（无rope/nope拆分）。支持九种量化模式：
   - `"fp8_bf16"`/`"fp8_e8m0"`（内部0/1）：逐组动态量化压缩为FP8（uint8打包），rope段保留BFLOAT16；两者区别仅为每组scale的表示（BFLOAT16 / e8m0）。
   - `"hifloat8_fp4"`（内部2）：rope段HiFloat8**静态**量化（乘x_scale后取HiFloat8），nope段per-group **float4_E2M1 动态**量化（scale=组内amax/6以BFLOAT16写出）。
   <!-- npu="A3,910b" id8 -->
   - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：`"int8_bf16"`（内部1）的nope段（前448列，每64元素一组共7组）做INT8**对称动态**量化（scale=组内amax/127以BFLOAT16写出），rope段保留BFLOAT16；要求d=512。
   <!-- end id8 -->
-  - `"nope_rope_fp8_bf16"`（内部3，枚举NOPE_ROPE_FP8_BF16）：对整行x按quant_group_size（仅支持32）做**MXFP8全行**动态量化（cache为float8_e4m3fn/float8_e5m2，scale=组内amax/FP8_MAX以BFLOAT16写出，round_scale=True时scale向上取到2的幂），无rope/nope拆分。
-  - `"nope_rope_fp4_bf16"`（内部4，枚举NOPE_ROPE_FP4_BF16）：对整行x做**MXFP4 packed全行**量化（每两元素一字节E2M1，共享指数scale按位编码为BFLOAT16，quant_group_size支持16/32，主场景为16）。
+  - `"nope_rope_fp8_bf16"`（内部3，枚举NOPE_ROPE_FP8_BF16）：对整行x按quant_group_size（仅支持32）做**MXFP8_BF16全行**动态量化（cache为float8_e4m3fn/float8_e5m2，scale=组内amax/FP8_MAX以BFLOAT16写出，round_scale=True时scale向上取到2的幂），无rope/nope拆分。
+  - `"nope_rope_fp4_bf16"`（内部4，枚举NOPE_ROPE_FP4_BF16）：对整行x做**MXFP4_BF16全行**量化（每两元素一字节E2M1，共享指数scale按位编码为BFLOAT16，quant_group_size支持16/32，主场景为16）。
   - `"hifloat4"`（内部5，枚举HIFLOAT4）：对整行x做**HiF4全尾轴**量化（HiF4两元素打包一字节，quant_group_size固定64，每组一个4字节共享指数scale；cache为uint8），仅<term>Ascend 960DT系列产品</term>支持此量化模式；
   - `"hifloat8"`（内部6，枚举HIFLOAT8）：对整行x做**HiF8全尾轴静态**量化（乘x_scale后取HiF8，无per-group scale段；cache为uint8；quant_group_size与round_scale不生效）。
+  - `"nope_rope_fp4_e8m0"`（内部7，枚举NOPE_ROPE_FP4_E8M0）：对整行x做**MXFP4_E8M0**量化，每组保存1字节E8M0缩放因子。
+  - `"nope_rope_fp8_e8m0"`（内部8，枚举NOPE_ROPE_FP8_E8M0）：对整行x做**MXFP8_E8M0**量化，每组保存1字节E8M0缩放因子。
 
 - 语义说明：
 
@@ -74,15 +76,15 @@ cann_ops_transformer.kv_compress_epilog(cache, x, slot_mapping, *, quant_group_s
         <td>cache</td>
         <td>Tensor</td>
         <td>必选</td>
-        <td>当前层的KV Cache，原地更新。<code>quant_mode=0/1/2</code>仅支持四维分页<code>[blockNum, blockSize, 1, headDim]</code>（num_slots = blockNum × blockSize）；<code>quant_mode=3/4/5/6</code>支持二维平铺<code>[N, concatCol]</code>或四维分页<code>[blockNum, blockSize, 1, cacheCol]</code>。<b>尾轴须 ≥ 每行写出字节数</b>（见约束说明）；分页布局仅在blockNum维支持非连续，2D平铺支持行stride非连续。数据格式为$ND$。</td>
+        <td>当前层的KV Cache，原地更新。<code>quant_mode=0/1/2</code>仅支持四维分页<code>[blockNum, blockSize, 1, headDim]</code>（num_slots = blockNum × blockSize）；<code>quant_mode=3/4/5/6</code>支持二维平铺<code>[N, concatCol]</code>或四维分页<code>[blockNum, blockSize, 1, cacheCol]</code>。<b>尾轴须 ≥ 每行写出字节数</b>（见约束说明）；分页布局仅在blockNum维支持非连续，2D平铺支持行stride非连续。<br><code>quant_mode=7/8</code>：二维<code>[N, R]</code>步长为<code>(s, 1)</code>，N &gt; 1时s ≥ R；四维<code>[B, H, 1, 8R]</code>步长为<code>(H*k, k, 8R, 1)</code>，k ≥ 8R。R为每个token含缩放因子的总字节数。数据格式为$ND$。</td>
         <td>uint8、float8_e4m3fn、float8_e5m2</td>
-        <td>2D (N, concatCol) 或 4D (blockNum, blockSize, 1, cacheCol)</td>
+        <td>2D(N, concatCol)或4D(blockNum, blockSize, 1, cacheCol)<br>quant_mode=7/8：(N, R)或(B, H, 1, 8R)</td>
     </tr>
     <tr>
         <td>x</td>
         <td>Tensor</td>
         <td>必选</td>
-        <td>待量化的激活输入，quant_mode=0/1/2时d需满足d % 64 == 0且64 < d ≤ 8192；quant_mode=3/4时d需满足0 < d ≤ 8192、d % quant_group_size == 0且d % 128 == 0；quant_mode=5时d需满足0 < d ≤ 8192且d % 64 == 0；quant_mode=6时d仅需0 < d ≤ 8192。数据格式为$ND$。</td>
+        <td>待量化的激活输入，quant_mode=0/1/2时d需满足d % 64 == 0且64 < d ≤ 8192；quant_mode=3/4时d需满足0 < d ≤ 8192、d % quant_group_size == 0且d % 128 == 0；quant_mode=5时d需满足0 < d ≤ 8192且d % 64 == 0；quant_mode=6时d仅需0 < d ≤ 8192。quant_mode=7/8时，0 &lt; d ≤ 8192。quant_group_size=32时，d须为64的倍数；quant_group_size=128时，d须为128的倍数。数据格式为$ND$。</td>
         <td>BFLOAT16</td>
         <td>(bs, d)</td>
     </tr>
@@ -90,7 +92,7 @@ cann_ops_transformer.kv_compress_epilog(cache, x, slot_mapping, *, quant_group_s
         <td>slot_mapping</td>
         <td>Tensor</td>
         <td>必选</td>
-        <td>token到cache slot的索引映射，元素取值范围[-1, num_slots - 1]（num_slots = blockNum × blockSize），-1表示跳过该token；维度需等于x的维度减1。数据格式为$ND$。</td>
+        <td>token到cache slot的索引映射，元素取值范围[-1, num_slots - 1]（num_slots为cache可容纳的token数），-1表示跳过该token；维度需等于x的维度减1。数据格式为$ND$。</td>
         <td>int32、int64</td>
         <td>(bs)</td>
     </tr>
@@ -98,7 +100,7 @@ cann_ops_transformer.kv_compress_epilog(cache, x, slot_mapping, *, quant_group_s
         <td>quant_group_size</td>
         <td>int</td>
         <td>可选</td>
-        <td>量化分组大小，默认值64，quant_mode=0/1时内核固定按64处理；quant_mode=2时仅支持16/32/64，且要求(d-64) % quant_group_size == 0；quant_mode=3时仅支持32；quant_mode=4时支持16/32；quant_mode=5时必须为64；quant_mode=6时忽略该属性；<term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>上quant_mode=1时必须为64。</td>
+        <td>量化分组大小，默认值64，quant_mode=0/1时内核固定按64处理；quant_mode=2时仅支持16/32/64，且要求(d-64) % quant_group_size == 0；quant_mode=3时仅支持32；quant_mode=4时支持16/32；quant_mode=5时必须为64；quant_mode=6时忽略该属性；quant_mode=7时仅支持32；quant_mode=8时支持32或128；<term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>上quant_mode=1时必须为64。</td>
         <td>int</td>
         <td>-</td>
     </tr>
@@ -112,12 +114,14 @@ cann_ops_transformer.kv_compress_epilog(cache, x, slot_mapping, *, quant_group_s
                 <li><code>"fp8_e8m0"</code>（内部1）：per-group FP8量化，每组一个<b>e8m0</b>（2的幂指数）scale，即MX-FP8微缩放。</li>
                 <li><code>"hifloat8_fp4"</code>（内部2）：rope段（尾轴后64列）HiF8<b>静态</b>量化（乘x_scale后取HiFloat8）；nope段（前d-64列）per-group <b>FLOAT4_E2M1动态</b>量化（scale=组内amax/6，以BFLOAT16写出）。</li>
                 <li><code>"int8_bf16"</code>（内部1，仅<term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>承载）：nope段（前448列，每64元素一组共7组）<b>INT8对称动态</b>量化（scale=组内amax/127，以BFLOAT16写出），rope段保留BFLOAT16原始位型；要求d=512、headDim≥608，每token行定长608B。</li>
-                <li><code>"nope_rope_fp8_bf16"</code>（内部3）：整行MXFP8量化（枚举NOPE_ROPE_FP8_BF16=3，覆盖nope+rope全行，x为BFLOAT16），cache须为float8_e4m3fn/float8_e5m2，quant_group_size仅支持32，cache支持2D平铺/4D分页布局。</li>
-                <li><code>"nope_rope_fp4_bf16"</code>（内部4）：整行MXFP4 packed量化（枚举 NOPE_ROPE_FP4_BF16=4），cache须为uint8，quant_group_size支持16/32，cache支持2D平铺/4D分页布局（主场景group=16）。</li>
+                <li><code>"nope_rope_fp8_bf16"</code>（内部3）：整行MXFP8_BF16量化（枚举NOPE_ROPE_FP8_BF16=3，覆盖nope+rope全行，x为BFLOAT16），cache须为float8_e4m3fn/float8_e5m2，quant_group_size仅支持32，cache支持2D平铺/4D分页布局。</li>
+                <li><code>"nope_rope_fp4_bf16"</code>（内部4）：整行MXFP4_BF16量化（枚举NOPE_ROPE_FP4_BF16=4），cache须为uint8，quant_group_size支持16/32，cache支持2D平铺/4D分页布局（主场景group=16）。</li>
                 <li><code>"hifloat4"</code>(内部5，仅<term>Ascend 960DT系列产品</term>支持)：整行HiF4量化（枚举HIFLOAT4=5），cache须为uint8，quant_group_size固定64，每组一个4字节共享指数scale，cache支持2D平铺/4D分页布局。</li>
                 <li><code>"hifloat8"</code>(内部6)：整行HiF8静态量化（枚举HIFLOAT8=6），cache须为uint8，整行共用x_scale，无per-group scale段，quant_group_size/round_scale不生效，cache支持2D平铺/4D分页布局。</li>
+                <li><code>"nope_rope_fp4_e8m0"</code>（7）整行MXFP4_E8M0量化，cache支持二维平铺或四维分页布局。</li>
+                <li><code>"nope_rope_fp8_e8m0"</code>（8）整行MXFP8_E8M0量化，cache支持二维平铺或四维分页布局。</li>
             </ul>
-            下文约束说明中出现的quant_mode=0/1/2/3/4/5/6指上表对应的内部int取值（int8_bf16与fp8_e8m0同为1，按平台分流）。</td>
+            下文约束说明中出现的quant_mode=0/1/2/3/4/5/6/7/8指上表对应的内部int取值（int8_bf16与fp8_e8m0同为1，按平台分流）。</td>
         <td>STR</td>
         <td>-</td>
     </tr>
@@ -142,13 +146,13 @@ cann_ops_transformer.kv_compress_epilog(cache, x, slot_mapping, *, quant_group_s
 
 <!-- npu="960" id9 -->
 - <term>Ascend 960DT系列产品</term>：
-  - cache数据类型：quant_mode=0/1/2/4/5/6时为uint8，quant_mode=3时为float8_e4m3fn或float8_e5m2。
-  - quant_mode支持范围与<term>Ascend 950PR&950DT系列产品</term>一致，且额外支持quant_mode=5。
+  - cache数据类型：quant_mode=0/1/2/4/5/6/7时为uint8，quant_mode=3/8时为float8_e4m3fn或float8_e5m2。
+  - quant_mode支持0/1/2/3/4/5/6/7/8。
 <!-- end id9 -->
 <!-- npu="950" id10 -->
 - <term>Ascend 950PR&950DT系列产品</term>：
-  - cache数据类型：quant_mode=0/1/2/4/6时为uint8，quant_mode=3时为float8_e4m3fn或float8_e5m2。
-  - quant_mode支持0/1/2/3/4/6。
+  - cache数据类型：quant_mode=0/1/2/4/6/7时为uint8，quant_mode=3/8时为float8_e4m3fn或float8_e5m2。
+  - quant_mode支持0/1/2/3/4/6/7/8。
 <!-- end id10 -->
 <!-- npu="A3,910b" id11 -->
 - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：
@@ -179,15 +183,20 @@ cann_ops_transformer.kv_compress_epilog(cache, x, slot_mapping, *, quant_group_s
 - quant_mode=2时，quant_group_size仅支持16/32/64，且nope段长度(d-64)需能被quant_group_size整除。
 - quant_mode=6时，x的最后一维（d轴）需满足0 < d ≤ 8192（无需64对齐）、quant_mode=6时quant_group_size与round_scale不生效、x_scale为整行静态量化系数。
 <!-- npu="960" id12 -->
-- <term>Ascend 960DT系列产品</term>上quant_mode支持0/1/2/3/4/5/6，quant_mode=5时，x的最后一维（d轴）需满足0 < d ≤ 8192且d % 64 == 0、quant_group_size必须为64、x_scale必须为1.0、round_scale不生效。
+- <term>Ascend 960DT系列产品</term>上quant_mode支持0/1/2/3/4/5/6/7/8，quant_mode=5时，x的最后一维（d轴）需满足0 < d ≤ 8192且d % 64 == 0、quant_group_size必须为64、x_scale必须为1.0、round_scale不生效。
 <!-- end id12 -->
 <!-- npu="950" id13 -->
-- <term>Ascend 950PR&950DT系列产品</term>上quant_mode=1为group（e8m0）量化，quant_mode支持0/1/2/3/4/6。
+- <term>Ascend 950PR&950DT系列产品</term>上quant_mode=1为group（e8m0）量化，quant_mode支持0/1/2/3/4/6/7/8。
 <!-- end id13 -->
 <!-- npu="A3,910b" id14 -->
 - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>上，quant_mode仅支持1（INT8量化）：d必须等于512、quant_group_size必须为64、headDim须 ≥ 608；round_scale/x_scale不生效，其他取值报错。
 <!-- end id14 -->
-- slot_mapping中值为-1的token会被跳过不处理；其余有效元素取值范围为[0, num_slots - 1]，且元素值应保证不重复，重复时不保证结果正确性。
+- `slot_mapping`的有效索引范围为`[0, num_slots - 1]`，有效索引须唯一，重复时不保证结果正确性。索引为`-1`的token会被跳过。`quant_mode=3/4/5/6/7/8`时，所有越界索引均会被跳过。
+- quant_mode=7/8时，须显式指定`quant_group_size`（组长Q）。
+  - `x[bs, d]`和`slot_mapping[bs]`均支持非连续Tensor。`bs > 0`，`0 < d ≤ 8192`。`quant_group_size=32`时，`d`须为64的倍数。`quant_group_size=128`时，`d`须为128的倍数。
+  - `round_scale`仅支持`True`，`x_scale`仅支持默认值`1.0`。
+  - 每个token占`R = V + d/Q`字节。`d`为输入`x`的最后一维大小，即每个token的元素个数。`V`为每个token的量化数据字节数，不含缩放因子。`quant_mode=7`时`V = d/2`，`quant_mode=8`时`V = d`。缩放因子共占`d/Q`字节。
+  - 二维缓存`[N, R]`的步长为`(s, 1)`。当`N > 1`时，`s ≥ R`，行间隙保持原值。四维缓存`[B, H, 1, 8R]`的步长为`(H*k, k, 8R, 1)`，`k ≥ 8R`。每行先存放8份数据，再存放8份缩放因子。二维和四维缓存分别可容纳`N`和`8 × B × H`个token。
 
 ## 确定性计算
 

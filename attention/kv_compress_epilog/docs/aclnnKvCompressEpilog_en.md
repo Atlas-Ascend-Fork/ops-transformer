@@ -28,7 +28,7 @@
 
 ## Function
 
-- Description: In the epilog phase of the KV Cache, performs in-place compressed updates on the KV Cache. Quantizes and compresses the `bfloat16` activations, and then scatters them into the cache based on `slotMapping`. Tokens with the value -1 are skipped and not processed, and tokens with out-of-range values are silently skipped. For `quantMode=0/1/2`, the last 64 columns of the last dimension `d` of `x` form the rope segment and the first `d-64` columns form the nope segment; `quantMode=3/4` quantizes the entire row (without rope/nope split). Supports five quantization modes: group(bf16 scale), group(e8m0 scale), rope hifloat8 static + nope FLOAT4_E2M1 dynamic, MXFP8 full-row, and MXFP4 packed full-row.
+- Description: In the epilog phase of the KV Cache, performs in-place compressed updates on the KV Cache. Quantizes and compresses the `bfloat16` activations, and then scatters them into the cache based on `slotMapping`. Tokens with the value -1 are skipped and not processed, and tokens with out-of-range values are silently skipped. For `quantMode=0/1/2`, the last 64 columns of the last dimension `d` of `x` form the rope segment and the first `d-64` columns form the nope segment; `quantMode=3/4/5/6/7/8` quantizes the entire row (without rope/nope split). Supports nine quantization modes: group(bf16 scale), group(e8m0 scale), rope hifloat8 static + nope FLOAT4_E2M1 dynamic, MXFP8_BF16 full-row, MXFP4_BF16 full-row, HiF4, HiF8, MXFP4_E8M0 full-row, and MXFP8_E8M0 full-row.
 <!-- npu="A3,910b" id10 -->
 - On <term>Atlas A2 products</term> and <term>Atlas A3 products</term>, `quantMode=1` carries nope INT8 symmetric dynamic quantization (rope remains bfloat16).
 <!-- end id10 -->
@@ -60,7 +60,7 @@
     q_i = \mathrm{clip}\left(\mathrm{RNE}\left(\frac{x_i}{scale_g}\right), -128, 127\right)
     $$
 
-  - Scenario 5 (quantMode=3, MXFP8 full-row): the entire row is grouped by `quantGroupSize` (only 32 is supported) for MXFP8 dynamic quantization, with the cache being `float8_e4m3fn/float8_e5m2` (`FP8\_MAX` takes 448/57344 respectively):
+  - Scenario 5 (quantMode=3, MXFP8_BF16 full-row): the entire row is grouped by `quantGroupSize` (only 32 is supported) for MXFP8 dynamic quantization, with the cache being `float8_e4m3fn/float8_e5m2` (`FP8\_MAX` takes 448/57344 respectively):
 
     $$
     scale_g = \frac{\max(|x_g|, 10^{-4})}{FP8\_MAX}, \quad q_i = \mathrm{round}\left(\frac{x_i}{scale_g}\right)
@@ -68,9 +68,35 @@
 
     When `roundScale=true`, `scale` is rounded up to a power of 2; `scale` is written as `bfloat16`.
 
-  - Scenario 6 (quantMode=4, MXFP4 packed full-row): the entire row undergoes MXFP4 quantization, where every two elements are packed into one E2M1 byte (RNE), and the shared exponent `scale` is bit-encoded as `bfloat16` (with bit-level correction for Inf/NaN/0). `quantGroupSize` supports 16/32.
+  - Scenario 6 (quantMode=4, MXFP4_BF16 full-row): the entire row undergoes MXFP4 quantization, where every two elements are packed into one E2M1 byte (RNE), and the shared exponent `scale` is bit-encoded as `bfloat16` (with bit-level correction for Inf/NaN/0). `quantGroupSize` supports 16/32.
 
-- cache layout: `quantMode=0/1/2` supports only the four-dimension `[blockNum, blockSize, 1, headDim]`; `quantMode=3/4` additionally supports the two-dimension flattened `[N, kvCacheCol]` (slot is the row index) and the four-dimension paged `[blockNum, blockSize, 1, cacheCol]` (each token interleaves a `[data|scale]` bundle; the block tail / stride gaps are not written, and the block stride is derived from the cache view stride). Row layout (`quantMode=3/4`, flattened): `[dataCol data][scaleCol bf16 scales]`, with no padding and the row tail not written; dataCol is d for FP8 / d/2 for FP4, and scaleCol is d/quantGroupSize.
+  - Scenario 7 (quantMode=5, full-row HiF4): Quantize groups of 64 elements to HiF4 and store one FP32 scale per group. Only <term>Ascend 960DT products</term> support this mode.
+
+  - Scenario 8 (quantMode=6, static full-row HiF8): Multiply the entire row by `xScale` and convert it to HiF8. No per-group scales are stored.
+
+  - Scenario 9 (quantMode=7, MXFP4_E8M0 full-row): Quantize each row in groups of $Q=32$ elements to $F=\mathrm{E2M1}$. Pack each pair into one byte, with the even-indexed element in the low four bits. For finite inputs, use $M=6$ and $L=6\times 2^{-126}$ in the following formulas.
+
+    $$
+    a_g = \max_{0 \le j < Q} |x_{g,j}|, \qquad
+    k_g = \left\lceil \log_2\left(\frac{\max(a_g,L)}{M}\right) \right\rceil
+    $$
+
+    $$
+    s_g = 2^{k_g}, \qquad b_g = k_g + 127, \qquad
+    q_{g,j} = \mathrm{RNE}_{F}\left(\frac{x_{g,j}}{s_g}\right)
+    $$
+
+    Here $x_{g,j}$ is element $j$ of group $g$, $M$ is the largest finite value of format $F$, and $L$ is the lower bound applied to the group maximum. Each group stores its scale $s_g$ as one E8M0 byte $b_g$. $\mathrm{RNE}_{F}$ rounds to the nearest value in $F$, breaking ties in favor of the even encoding.
+
+  - Scenario 10 (quantMode=8, MXFP8_E8M0 full-row): Use the same formulas as in Scenario 9 with $Q=32$ or $128$. For E4M3FN, $M=448$. For E5M2, $M=57344$. Both formats use $L=10^{-4}$ and store one byte per quantized element.
+
+<!-- list separator -->
+
+- Cache layout:
+
+  - `quantMode=0/1/2`: Only the 4D layout `[blockNum, blockSize, 1, headDim]` is supported.
+  - `quantMode=3/4/5/6`: The flat 2D layout `[N, kvCacheCol]` stores one token per row. The paged 4D layout `[blockNum, blockSize, 1, cacheCol]` stores consecutive per-token `[data|scale]` records. The block stride follows the cache view. Block tails and stride gaps remain unchanged. For each token, FP8 and HiF8 use d data bytes, while FP4 and HiF4 use d/2. Each group has a 2-byte BF16 scale for `quantMode=3/4` or a 4-byte FP32 scale for `quantMode=5`. `quantMode=6` has no scale segment.
+  - `quantMode=7/8`: Each token occupies `R = V + d/Q` bytes. The last dimension `d` of `x` is the number of elements per token, and `Q` is the group size specified by `quantGroupSize`. The quantized data for each token occupies `V` bytes, excluding scales. For `quantMode=7`, `V = d/2`. For `quantMode=8`, `V = d`. Each group stores one E8M0 scale byte, for a total of `d/Q` scale bytes per token. In the flat 2D layout `[N, R]`, each row stores one token's data followed by its scales. In the paged 4D layout `[B, H, 1, 8R]`, each row stores eight data records followed by eight scale records.
 
 - Example:
 
@@ -94,7 +120,7 @@
   ```
 
   ```python
-  # MXFP4-g16 main scenario (quantMode=4, flattened 2D cache)
+  # MXFP4_BF16-g16 main scenario (quantMode=4, flattened 2D cache)
   cache shape:        [4096, 320]         # 2D [N, concatCol], concatCol = d/2 + 2*(d/16) = 320 (no padding)
   x shape:            [1024, 512]
   slot_mapping shape: [1024]
@@ -103,6 +129,28 @@
   roundScale = true
   xScale = 1.0
   cache out shape:    [4096, 320]         (in-place update)
+  ```
+
+  ```python
+  # Scenario 9 (quantMode=7, MXFP4_E8M0, flat 2D cache)
+  cache shape:        [4096, 272]         # R = 512/2 + 512/32 = 272
+  x shape:            [1024, 512]
+  slot_mapping shape: [1024]
+  quantGroupSize = 32
+  quantMode = 7
+  roundScale = true
+  xScale = 1.0
+  cache out shape:    [4096, 272]         (in-place update)
+
+  # Scenario 10 (quantMode=8, MXFP8_E8M0, paged 4D cache)
+  cache shape:        [32, 16, 1, 4128]   # R = 512 + 512/128 = 516, 8R = 4128
+  x shape:            [1024, 512]
+  slot_mapping shape: [1024]
+  quantGroupSize = 128
+  quantMode = 8
+  roundScale = true
+  xScale = 1.0
+  cache out shape:    [32, 16, 1, 4128]   (in-place update)
   ```
 
 ## Function Prototype
@@ -160,17 +208,17 @@ aclnnStatus aclnnKvCompressEpilog(
       <td>cacheRef (aclTensor*)</td>
       <td>Input/Output</td>
       <td>Indicates the KV Cache vector cache of the current layer, updated in place, corresponding to the quantization target in the formula.</td>
-      <td><li>Empty tensors are not supported.</li><li>Serves as both input and output.</li><li>quantMode=0/1/2: only the four-dimension shape [blockNum, blockSize, 1, headDim] is supported, where dim2 is fixed to 1.</li><li>quantMode=3/4: supports the two-dimension [N, concatCol] (flattened, no padding) or the four-dimension [blockNum, blockSize, 1, cacheCol] (paged).</li></td>
+      <td><li>Empty tensors are not supported.</li><li>Serves as both input and output.</li><li>quantMode=0/1/2: only the four-dimension shape [blockNum, blockSize, 1, headDim] is supported, where dim2 is fixed to 1.</li><li>quantMode=3/4: supports the two-dimension [N, concatCol] (flattened, no padding) or the four-dimension [blockNum, blockSize, 1, cacheCol] (paged).</li><li>For quantMode=7/8, the cache supports [N, R] or [B, H, 1, 8R]. See Constraints for R.</li></td>
       <td>UINT8, FLOAT8_E4M3FN, FLOAT8_E5M2</td>
       <td>ND</td>
       <td>See Instruction.</td>
-      <td>quantMode=0/1/2 supports non-contiguous only along the blockNum dimension; for quantMode=3/4, the two-dimension flattened layout supports non-contiguous row strides, and the four-dimension paged layout supports non-contiguous blocks (blockNum dimension), with gaps retaining their original values.</td>
+      <td>quantMode=0/1/2 supports non-contiguous only along the blockNum dimension; for quantMode=3/4, the two-dimension flattened layout supports non-contiguous row strides, and the four-dimension paged layout supports non-contiguous blocks (blockNum dimension), with gaps retaining their original values. For quantMode=7/8, the cache allows gaps between rows in both 2D and 4D caches. Gap bytes remain unchanged.</td>
     </tr>
     <tr>
       <td>x (const aclTensor*)</td>
       <td>Input</td>
       <td>Activation input to be quantized, corresponding to x in the formula.</td>
-      <td><li>Empty tensors are not supported.</li><li>The last dimension d must meet d % 64 == 0 and 64 < d ≤ 8192.</li><li>On <term>Atlas A2 products</term> and <term>Atlas A3 products</term>, d must be 512 when quantMode=1.</li></td>
+      <td><li>Empty tensors are not supported.</li><li>For modes 0/1/2, the last dimension d must meet d % 64 == 0 and 64 < d ≤ 8192.</li><li>For quantMode=3/4/5/6/7/8, see Constraints for the requirements on d.</li><li>On <term>Atlas A2 products</term> and <term>Atlas A3 products</term>, d must be 512 when quantMode=1.</li></td>
       <td>BFLOAT16</td>
       <td>ND</td>
       <td>[bs, d]</td>
@@ -190,7 +238,7 @@ aclnnStatus aclnnKvCompressEpilog(
       <td>quantGroupSize (int64_t)</td>
       <td>Input</td>
       <td>Quantization group size.</td>
-      <td>The default value is 64. When quantMode=2, only 16/32/64 are supported, and (d-64) % quantGroupSize == 0 must be satisfied; on <term>Atlas A2 products</term> and <term>Atlas A3 products</term>, it must be 64 when quantMode=1.</td>
+      <td>The default value is 64. When quantMode=2, only 16/32/64 are supported, and (d-64) % quantGroupSize == 0 must be satisfied. quantMode=3 requires 32. quantMode=4 supports 16 or 32. quantMode=5 requires 64. quantMode=6 ignores this attribute. quantMode=7 requires 32. quantMode=8 supports 32 or 128. On <term>Atlas A2 products</term> and <term>Atlas A3 products</term>, it must be 64 when quantMode=1.</td>
       <td>-</td>
       <td>-</td>
       <td>-</td>
@@ -200,7 +248,7 @@ aclnnStatus aclnnKvCompressEpilog(
       <td>quantMode (int64_t)</td>
       <td>Input</td>
       <td>Quantization mode.</td>
-      <td>Supported enumeration values are 0, 1, 2, 3, and 4, where 0 indicates group quantization (scale stored as bfloat16), 1 indicates group quantization (scale stored as float8_e8m0), 2 indicates hifloat8 static quantization for the rope part + FLOAT4_E2M1 dynamic quantization for the nope part (scale stored as bfloat16), 3 indicates MXFP8 full-row quantization (cache is float8_e4m3fn/float8_e5m2, group supports only 32), and 4 indicates MXFP4 packed full-row quantization (cache is uint8, group supports 16/32). The default value is 1.</td>
+      <td>Supported enumeration values are 0, 1, 2, 3, 4, 5, 6, 7, and 8, where 0 indicates group quantization (scale stored as bfloat16), 1 indicates group quantization (scale stored as float8_e8m0), 2 indicates hifloat8 static quantization for the rope part + FLOAT4_E2M1 dynamic quantization for the nope part (scale stored as bfloat16), 3 indicates MXFP8_BF16 full-row quantization (cache is float8_e4m3fn/float8_e5m2, group supports only 32), 4 indicates MXFP4_BF16 full-row quantization (cache is uint8, group supports 16/32), 5 indicates HiF4, 6 indicates static HiF8, 7 indicates MXFP4_E8M0 full-row quantization, and 8 indicates MXFP8_E8M0 full-row quantization. The default value is 1.</td>
       <td>-</td>
       <td>-</td>
       <td>-</td>
@@ -210,7 +258,7 @@ aclnnStatus aclnnKvCompressEpilog(
       <td>roundScale (bool)</td>
       <td>Input</td>
       <td>Indicates whether the scale of each group is rounded up to a power of 2 in group mode.</td>
-      <td>The default value is true. This parameter does not take effect when quantMode=2, nor for quantMode=1 on <term>Atlas A2 products</term> and <term>Atlas A3 products</term>.</td>
+      <td>The default value is true. This parameter does not take effect when quantMode=2, nor for quantMode=1 on <term>Atlas A2 products</term> and <term>Atlas A3 products</term>. For quantMode=7/8, only true is supported.</td>
       <td>-</td>
       <td>-</td>
       <td>-</td>
@@ -248,10 +296,15 @@ aclnnStatus aclnnKvCompressEpilog(
     </tr>
   </tbody></table>
 
+<!-- npu="960" id18 -->
+- <term>Ascend 960DT products</term>:
+  - Cache data type: UINT8 for quantMode=0/1/2/4/5/6/7 and FLOAT8_E4M3FN or FLOAT8_E5M2 for quantMode=3/8.
+  - quantMode supports 0/1/2/3/4/5/6/7/8.
+<!-- end id18 -->
 <!-- npu="950" id11 -->
 - <term>Ascend 950PR&950DT products</term>:
-  - cache data type: UINT8 for quantMode=0/1/2/4, and FLOAT8_E4M3FN or FLOAT8_E5M2 for quantMode=3.
-  - quantMode supports 0/1/2/3/4, where quantMode=1 indicates group quantization (scale stored as float8_e8m0).
+  - cache data type: UINT8 for quantMode=0/1/2/4/6/7, and FLOAT8_E4M3FN or FLOAT8_E5M2 for quantMode=3/8.
+  - quantMode supports 0/1/2/3/4/6/7/8, where quantMode=1 indicates group quantization (scale stored as float8_e8m0).
 <!-- end id11 -->
 <!-- npu="A3,910b" id12 -->
 - <term>Atlas A2 products</term>, <term>Atlas A3 products</term>:
@@ -286,7 +339,7 @@ aclnnStatus aclnnKvCompressEpilog(
     <tr>
       <td>ACLNN_ERR_PARAM_INVALID</td>
       <td>161002</td>
-      <td>cacheRef, x, or slotMapping is an empty tensor; or the cacheRef layout violates the constraint (must be contiguous or non-contiguous only along the blockNum dimension).</td>
+      <td>cacheRef, x, or slotMapping is empty, or cacheRef fails the first-stage layout check. For quantMode=7/8, this check validates the rank and strides of cacheRef. Both 2D and 4D caches allow gaps between rows.</td>
     </tr>
   </tbody></table>
 
@@ -342,13 +395,21 @@ aclnnStatus aclnnKvCompressEpilog(
 - The dimension of slotMapping must be the dimension of x minus 1, indicating that slotMapping is obtained by flattening all dimensions of x except the last one.
 - The last dimension of x (d axis): quantMode=0/1/2 must satisfy d % 64 == 0 and 64 < d ≤ 8192; quantMode=3/4 must satisfy 0 < d ≤ 8192, d % quantGroupSize == 0, and d % 128 == 0 (no rope/nope split).
 - When quantMode=2, quantGroupSize supports only 16/32/64, the length of the nope segment (d-64) must be divisible by quantGroupSize, and x must be bfloat16.
+<!-- npu="960" id19 -->
+- On <term>Ascend 960DT products</term>, quantMode supports 0/1/2/3/4/5/6/7/8. For quantMode=5, quantGroupSize must be 64 and xScale must be 1.0. roundScale has no effect.
+<!-- end id19 -->
 <!-- npu="950" id8 -->
-- On <term>Ascend 950PR&950DT products</term>, quantMode=1 is group (e8m0) quantization, and quantMode supports 0/1/2/3/4.
+- On <term>Ascend 950PR&950DT products</term>, quantMode=1 is group (e8m0) quantization, and quantMode supports 0/1/2/3/4/6/7/8.
 <!-- end id8 -->
 <!-- npu="A3,910b" id9 -->
 - On <term>Atlas A2 products</term> and <term>Atlas A3 products</term>, quantMode supports only 1 (INT8 quantization): d must be 512 (448 columns of nope + 64 columns of rope), quantGroupSize must be 64, and headDim must be ≥ 608; roundScale/xScale do not take effect, and other values report an error.
 <!-- end id9 -->
-- Tokens with a value of -1 in slotMapping are skipped and not processed. Other valid elements must be in the range [0, num_slots - 1] and must not be duplicated; otherwise, result correctness is not guaranteed.
+- Valid indices in `slotMapping` must be unique and in the range `[0, num_slots - 1]`. Duplicate indices can produce incorrect results. The operator skips tokens with index `-1`. For `quantMode=3/4/5/6/7/8`, it skips all out-of-range indices.
+- For quantMode=7/8, Q denotes `quantGroupSize`.
+  - Both `x[bs, d]` and `slotMapping[bs]` may be non-contiguous. The input dimensions must satisfy `bs > 0` and `0 < d ≤ 8192`. When `quantGroupSize=32`, `d` must be a multiple of 64. When `quantGroupSize=128`, `d` must be a multiple of 128.
+  - `roundScale` only supports `true`. `xScale` only supports `1.0`.
+  - Each token occupies `R = V + d/Q` bytes. V is d/2 for quantMode=7 and d for quantMode=8.
+  - A 2D cache `[N, R]` must have strides `(s, 1)` with `s ≥ R` when `N > 1`. Gap bytes remain unchanged. A 4D cache `[B, H, 1, 8R]` must have strides `(H*k, k, 8R, 1)` with `k ≥ 8R`. Each row stores eight data records followed by eight scale records.
 
 ## Example
 

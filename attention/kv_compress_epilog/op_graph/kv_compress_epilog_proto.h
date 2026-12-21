@@ -44,6 +44,7 @@ namespace ge {
  *   For quant_mode 2 only 16/32/64 are supported and (d-64) must be divisible by it.
  *   quant_mode 3 requires 32; quant_mode 4 supports 16/32 and d must be divisible by it;
  *   quant_mode 5 requires 64; quant_mode 6 ignores it.
+ *   quant_mode 7 requires 32; quant_mode 8 accepts 32 or 128.
  * @li quant_mode: An optional int attribute. Quantization mode.
  *   - 0: nope per-group(64) FP8(E4M3) dynamic quant, scale stored as bfloat16, rope kept as bf16
  *   - 1: same as 0 but scale stored as float8_e8m0 (default).
@@ -64,13 +65,15 @@ namespace ge {
  *        Ascend 960DT products.
  *   - 6: HiF8 whole-tail-axis static quant (all d elements cast to hifloat8 after
  *        multiplying by x_scale, no scale segment; cache dtype uint8)
+ *   - 7: MXFP4_E8M0 (uint8 cache), packed E2M1, group 32.
+ *   - 8: MXFP8_E8M0, cache dtype selects E4M3FN or E5M2, group 32/128.
  *   For quant_mode 3/4/5/6 the whole x row is quantized (no rope/nope split). Row layout:
  *   [dataCol data][scaleCol scales] (no padding) for the 2D flat cache;
  *   per-token interleaved [data|scale] bundles for the 4D paged cache (block tails untouched).
  *   quant_mode 5 row layout: [hif4 data d/2 B][fp32 scales (d/64)*4 B]; quant_mode 6: [hif8 data d B].
  * @li round_scale: An optional bool attribute. Whether to round the group scale value to
  *   a power of two. Applies to quant_mode 0/1/3. Ignored for quant_mode 2/4/5/6; also ignored
- *   for the arch22 INT8 mode. Defaults to true.
+ *   for the arch22 INT8 mode. For quant_mode 7/8, only true is supported. Defaults to true.
  * @li x_scale: An optional float attribute. For quant_mode 2 it is the rope hifloat8 static
  *   quant scale; for quant_mode 6 it is the whole-row static quant scale. Reserved for other
  *   modes and must be 1.0. Defaults to 1.0.
@@ -96,8 +99,16 @@ namespace ge {
  *  - quant_mode 5/6: 0 < d <= 8192; mode 5 additionally requires d % 64 == 0,
  *    quant_group_size == 64 and x_scale == 1.0. cache must be uint8 and may be 2D
  *    (flat) or 4D (paged).
- *  - Ascend 950PR&950DT products support quant_mode 0/1/2/3/4/6. Ascend 960DT products
- *    support quant_mode 0/1/2/3/4/5/6 (mode 5 is supported only on Ascend 960DT products).
+ *  - Modes 7/8 require contiguous BF16 x[T,D] and int32/int64 slot_mapping[T].
+ *    T > 0 and 0 < D <= 8192. D must be divisible by 64 for group 32 or by 128 for group 128.
+ *    Set round_scale=true and x_scale=1.0. The cache must not overlap x or slot_mapping.
+ *    R = V + D/quant_group_size, where V is D/2 for mode 7 and D for mode 8.
+ *    A 2D cache [N,R] has strides (s,1), with s >= R when N > 1.
+ *    A 4D cache [B,H,1,8R] has strides (H*k,k,8R,1), with k >= 8R.
+ *    Each paged row holds eight data records followed by eight scale records.
+ *    Invalid slots are skipped. Valid slots must be unique.
+ *  - Ascend 950PR&950DT products support quant_mode 0/1/2/3/4/6/7/8. Ascend 960DT products
+ *    support quant_mode 0/1/2/3/4/5/6/7/8 (mode 5 is supported only on Ascend 960DT products).
  * @endcode
  */
 REG_OP(KvCompressEpilog)

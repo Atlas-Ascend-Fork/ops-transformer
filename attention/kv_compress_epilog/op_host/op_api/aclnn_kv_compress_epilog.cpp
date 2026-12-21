@@ -36,6 +36,10 @@ constexpr size_t CACHE_BLOCKNUM_DIM = 0;
 constexpr size_t CACHE_BLOCKSIZE_DIM = 1;
 constexpr size_t CACHE_HEAD_DIM = 3;
 
+// ------- quant_mode 7/8 使用常量
+constexpr int64_t QUANT_MODE_FULL_ROW_FP4_E8M0 = 7;
+constexpr int64_t QUANT_MODE_FULL_ROW_FP8_E8M0 = 8;
+
 // EZ 码细分上报使用的 aclnn 接口名与 dtype 文案
 constexpr const char* ACLNN_OP_NAME = "aclnnKvCompressEpilog";
 
@@ -99,6 +103,52 @@ bool CheckCacheLayout(const aclTensor* t, const char* name)
                 "%s: stride of blockNum(dim0) must be >= blockSize * headDim(%ld), got %ld. Blocks must not overlap.",
                 name, static_cast<long>(blockSize * headDim), static_cast<long>(blockStride));
         return false;
+    }
+    return true;
+}
+
+bool IsFullRowFpE8m0QuantMode(int64_t mode)
+{
+    return mode == QUANT_MODE_FULL_ROW_FP4_E8M0 || mode == QUANT_MODE_FULL_ROW_FP8_E8M0;
+}
+
+// 模式 7/8 允许行间留空，行内必须连续。四维分页布局跨块时也必须保持相同行距。
+bool CheckQuantMode78CacheLayout(const aclTensor* cache, const char* name)
+{
+    const auto& viewShape = cache->GetViewShape();
+    const auto rank = viewShape.GetDimNum();
+    if (rank != 2 && rank != CACHE_VIEW_DIM_NUM) {
+        OP_LOGE_FOR_INVALID_SHAPEDIM(ACLNN_OP_NAME, name, std::to_string(rank), "2 or 4");
+        return false;
+    }
+    const auto& strides = cache->GetViewStrides();
+    if (strides.size() == 0) {
+        return true; // 无 stride 信息，按连续布局处理
+    }
+    if (strides.size() != rank) {
+        OP_LOGE_FOR_INVALID_STRIDE(ACLNN_OP_NAME, name, op::ToString(strides).GetString(),
+                                   "one stride per dimension (" + std::to_string(rank) + ")");
+        return false;
+    }
+    const int64_t width = viewShape.GetDim(rank - 1);
+    if (rank == 2) {
+        const int64_t rows = viewShape.GetDim(0);
+        if (strides[1] != 1 || (rows > 1 && strides[0] < width)) {
+            OP_LOGE_FOR_INVALID_STRIDE(ACLNN_OP_NAME, name, op::ToString(strides).GetString(),
+                                       "[s, 1] with s >= " + std::to_string(width) + " when N > 1");
+            return false;
+        }
+    } else {
+        const int64_t blockSize = viewShape.GetDim(CACHE_BLOCKSIZE_DIM);
+        const int64_t rowStride = strides[CACHE_BLOCKSIZE_DIM];
+        const int64_t blockStride = strides[CACHE_BLOCKNUM_DIM];
+        if (rowStride < width || blockStride != blockSize * rowStride || strides[2] != width ||
+            strides[CACHE_HEAD_DIM] != 1) {
+            OP_LOGE_FOR_INVALID_STRIDE(ACLNN_OP_NAME, name, op::ToString(strides).GetString(),
+                                       "[" + std::to_string(blockSize) + "*s, s, " + std::to_string(width) +
+                                           ", 1] with s >= " + std::to_string(width));
+            return false;
+        }
     }
     return true;
 }
@@ -212,8 +262,13 @@ aclnnStatus aclnnKvCompressEpilogGetWorkspaceSize(aclTensor* cacheRef, const acl
         }
     }
 
-    // cacheRef 布局契约校验: 连续或仅 blockNum 维非连续(分页), 其余布局直接报错。
-    CHECK_RET(CheckCacheLayout(cacheRef, "cacheRef"), ACLNN_ERR_PARAM_INVALID);
+    if (IsFullRowFpE8m0QuantMode(quantMode)) {
+        // 模式 7/8 的二维和四维 cache 均要求行内连续，允许行间留空。
+        CHECK_RET(CheckQuantMode78CacheLayout(cacheRef, "cacheRef"), ACLNN_ERR_PARAM_INVALID);
+    } else {
+        // cacheRef 布局契约校验: 连续或仅 blockNum 维非连续(分页), 其余布局直接报错。
+        CHECK_RET(CheckCacheLayout(cacheRef, "cacheRef"), ACLNN_ERR_PARAM_INVALID);
+    }
 
     auto kvCacheView = uniqueExecutor->CreateView(cacheRef, cacheRef->GetViewShape(), cacheRef->GetStorageShape(),
                                                   cacheRef->GetViewStrides(), cacheRef->GetViewOffset());
