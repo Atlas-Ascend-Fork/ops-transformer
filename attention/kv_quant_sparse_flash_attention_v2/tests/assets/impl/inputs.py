@@ -13,6 +13,7 @@
 """Input adapter that delegates KvQuantSparseFlashAttentionV2 construction to pytest."""
 
 import logging
+import random
 
 import torch
 
@@ -135,7 +136,7 @@ class KvQuantSparseFlashAttentionV2InputAdapter:
         testcase_name=None,
         **kwargs,
     ):
-        """Generate final packed API tensors and the CPU golden through pytest."""
+        """Generate the final packed API inputs with the pytest generators."""
         golden_module = self.golden_module()
         params, pytest_golden = (
             golden_module.KvQuantSparseFlashAttentionV2PytestAdapter.convert_params(
@@ -170,12 +171,12 @@ class KvQuantSparseFlashAttentionV2InputAdapter:
                 raise ValueError(
                     f"{name}={declared} conflicts with pytest lengths {lengths}"
                 )
-        generated = pytest_golden.generate_input_tensors(params)
-        outputs, generated, _ = pytest_golden.compute_cpu(generated, params)
-        if outputs is None:
-            raise RuntimeError(
-                "KvQuantSparseFlashAttentionV2 pytest compute_cpu failed"
-            )
+        # TTK seeds Python per case. Keep the CPU torch stream local to both
+        # tensor generation and the later sparse-index and page permutations.
+        with torch.random.fork_rng(devices=[]):
+            torch.random.default_generator.manual_seed(random.getrandbits(32))
+            generated = pytest_golden.generate_input_tensors(params)
+            pytest_golden.prepare_api_inputs(generated, params)
 
         self.copy_tensor(query, generated.get("query_cache"), "query")
         self.copy_tensor(key, generated.get("key_cache"), "key")

@@ -27,13 +27,13 @@ if __package__.endswith(".assets.impl"):
     from ...pytest.kv_quant_sparse_flash_attention_v2_golden import (
         compute_golden_row,
         padding_statistics,
-        uses_arch35_reference,
+        softmax_reference_arch,
     )
 else:
     from .kv_quant_sparse_flash_attention_v2_golden import (
         compute_golden_row,
         padding_statistics,
-        uses_arch35_reference,
+        softmax_reference_arch,
     )
 
 
@@ -379,6 +379,7 @@ def prepare_reference(
     key_quant_mode,
     value_quant_mode,
     *,
+    arch,
     key_dequant_scale=None,
     value_dequant_scale=None,
     block_table=None,
@@ -398,7 +399,6 @@ def prepare_reference(
     value_dtype=None,
     sinks=None,
     return_softmax_lse=False,
-    short_soc_version=None,
     **_context,
 ):
     """Decode the packed cache and expose visible rows with their output/stat indices.
@@ -501,9 +501,7 @@ def prepare_reference(
         statistic_shape = (batch, kv_heads, query.shape[1], group)
     else:
         statistic_shape = (kv_heads, query.shape[0], group)
-    statistics = padding_statistics(
-        statistic_shape, output.device, soc_hint=short_soc_version
-    )
+    statistics = padding_statistics(statistic_shape, output.device, arch=arch)
     sink_values = None if sinks is None else sinks.detach().cpu().float()
     if sink_values is not None and sink_values.shape != (heads,):
         raise ValueError("sinks must match query heads")
@@ -530,6 +528,9 @@ def prepare_reference(
                     if sparse_mode == 0
                     else max(0, kv_lengths[b] - length + row + 1)
                 )
+                # A5 and A6 skip these rows before reading indices or applying sinks.
+                if arch in ("arch35", "arch92") and visible == 0:
+                    continue
                 for head in range(kv_heads):
                     positions = []
                     count = min(
@@ -590,6 +591,7 @@ def reference_from_inputs(
     *,
     promote=False,
     testcase_name=None,
+    short_soc_version=None,
     **kwargs,
 ):
     """Address final API tensors once and pass each visible row to the operator's pytest golden."""
@@ -604,6 +606,7 @@ def reference_from_inputs(
         )
     if (key_quant_mode, value_quant_mode) != (2, 2):
         raise ValueError("QSFA V2 reference supports per-tile quantization only")
+    arch = softmax_reference_arch(short_soc_version)
     output, statistics, rows, dtype, scale = prepare_reference(
         query,
         key,
@@ -612,6 +615,7 @@ def reference_from_inputs(
         scale_value,
         key_quant_mode,
         value_quant_mode,
+        arch=arch,
         **kwargs,
     )
     if promote:
@@ -623,10 +627,9 @@ def reference_from_inputs(
             value_quant_mode,
         )
     rope = kwargs.get("rope_head_dim", 64)
-    arch35_reference = uses_arch35_reference(kwargs.get("short_soc_version"))
     for q, k, v, sink, out_index, stat_index in rows(mixed=not promote):
         if not k.shape[0]:
-            if not arch35_reference and sink is not None:
+            if arch == "arch22" and sink is not None:
                 statistics[0][stat_index], statistics[1][stat_index] = sink, 1.0
             continue
         result, maximum, total = compute_golden_row(
@@ -638,7 +641,7 @@ def reference_from_inputs(
             dtype,
             rope,
             promote=promote,
-            arch35_reference=arch35_reference,
+            arch=arch,
         )
         output[out_index] = result
         statistics[0][stat_index], statistics[1][stat_index] = (

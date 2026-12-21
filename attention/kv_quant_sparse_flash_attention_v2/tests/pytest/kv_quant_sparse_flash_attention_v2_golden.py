@@ -75,9 +75,9 @@ def _soc_from_device(visible_devices):
             _read_soc_tool(command, "info", "-r=status", f"-d={device_id}"),
             re.IGNORECASE | re.MULTILINE,
         )
-        if match and match[1].lower() not in ("910", "960"):
+        if match and match[1].lower() != "910":
             return "ascend" + match[1].lower()
-    return "ascend950" if chip == "950" else ""
+    return "ascend" + chip if chip in ("950", "960") else ""
 
 
 def _soc_from_cann():
@@ -133,19 +133,24 @@ def _reference_soc(soc_hint=None):
     return "" if soc == "cpu" else soc
 
 
-def uses_arch35_reference(soc_hint=None):
+def softmax_reference_arch(soc_hint=None):
+    """Resolve the target for both ordinary and promoted softmax statistics."""
     soc = _reference_soc(soc_hint)
-    return soc in ("a5", "arch35") or soc.startswith("ascend950")
-
-
-def padding_statistics(shape, device, *, soc_hint=None):
-    """Initialize untouched rows as the target kernel does, in both precision modes."""
-    soc = _reference_soc(soc_hint)
-    arch22 = soc in ("a2", "a3", "arch22") or soc.startswith(
+    if soc in ("a5", "arch35", "dav_3510") or soc.startswith("ascend950"):
+        return "arch35"
+    if soc in ("a6", "arch92", "dav_9201", "dav_9202") or soc.startswith("ascend960"):
+        return "arch92"
+    if soc in ("a2", "a3", "arch22", "dav_2201") or soc.startswith(
         ("ascend910b", "ascend910_93")
-    )
-    maximum = ARCH22_EMPTY_MAX if arch22 else float("-inf")
-    total = 1.0 if arch22 else 0.0
+    ):
+        return "arch22"
+    return ""
+
+
+def padding_statistics(shape, device, *, arch):
+    """Initialize untouched rows as the target kernel does, in both precision modes."""
+    maximum = ARCH22_EMPTY_MAX if arch == "arch22" else float("-inf")
+    total = 1.0 if arch == "arch22" else 0.0
     return (
         torch.full(shape, maximum, dtype=torch.float32, device=device),
         torch.full(shape, total, dtype=torch.float32, device=device),
@@ -950,9 +955,8 @@ def _generate_block_table_and_cache(
     return None
 
 
-def compute_golden(input_tensor_dict, params, *, promote=False):
-    """Compute the pytest golden, retaining FP32 intermediates when promote=True."""
-    print("cpu执行中...")
+def prepare_api_inputs(input_tensor_dict, params):
+    """Pack the API tensors once, including sparse indices and the page table."""
 
     # CPU golden 链路工作在 float32 torch tensor
     def _to_cpu_float32_tensor(val):
@@ -967,7 +971,7 @@ def compute_golden(input_tensor_dict, params, *, promote=False):
     }
     fa_param = _prepare_fa_param(cpu_input, params)
     if not fa_param["normal_flag"]:
-        return torch.zeros(fa_param["out_shape"]), torch.empty(0), torch.empty(0)
+        return fa_param, None
 
     out_shape = fa_param["out_shape"]
     layoutQuery = fa_param["layout_query"]
@@ -994,9 +998,20 @@ def compute_golden(input_tensor_dict, params, *, promote=False):
     early_exit = _generate_block_table_and_cache(
         input_tensor_dict, fa_param, params, actualSeqLengths_kv, out_shape
     )
+    return fa_param, early_exit
+
+
+def compute_golden(input_tensor_dict, params, *, promote=False):
+    """Compute the pytest golden, retaining FP32 intermediates when promote=True."""
+    print("cpu执行中...")
+    fa_param, early_exit = prepare_api_inputs(input_tensor_dict, params)
+    if not fa_param["normal_flag"]:
+        return torch.zeros(fa_param["out_shape"]), torch.empty(0), torch.empty(0)
     if early_exit is not None:
         return early_exit, torch.empty(0), torch.empty(0)
 
+    out_shape = fa_param["out_shape"]
+    layoutQuery = fa_param["layout_query"]
     # ===计算入口===
     y_all, softmax_max, softmax_sum = _t_increattention_bnsd(fa_param, promote=promote)
     y_all = trans_bnsd_to_layout(
@@ -1130,7 +1145,7 @@ def _attention_from_scores(scores, v, sink, q_dtype, promote):
 
 
 def compute_golden_row(
-    q, k, v, scale, sink, q_dtype, rope_dim, *, promote=False, arch35_reference=False
+    q, k, v, scale, sink, q_dtype, rope_dim, *, promote=False, arch=""
 ):
     """Compute attention, max and shifted sum for one nonempty query/KV-head group."""
     wide_rope = None
@@ -1143,25 +1158,20 @@ def compute_golden_row(
             q[:, start : start + 16].double() @ k[:, start : start + 16].double().T
             for start in range(nope, q.shape[-1], 16)
         ]
-        if arch35_reference and q_dtype == torch.float16 and rope_parts:
-            # Apply the A5 NoPE model where the RoPE accumulator's FP32 spacing
-            # reaches the 1/16 rounding grid.
-            nope_step = 1.0 / 16.0
+        if arch in ("arch35", "arch92") and q_dtype == torch.float16 and rope_parts:
+            # Keep the FP32 accumulation once the RoPE spacing reaches 1/16.
+            rope_spacing = 1.0 / 16.0
             rope_peak = torch.stack(rope_parts).cumsum(dim=0).abs().amax(dim=0)
-            wide_rope = rope_peak >= nope_step / torch.finfo(torch.float32).eps
-            nope_sum = torch.where(
-                wide_rope, torch.ceil(nope_sum / nope_step) * nope_step, nope_sum
-            )
+            wide_rope = rope_peak >= rope_spacing / torch.finfo(torch.float32).eps
         # Round each 16-element RoPE addition to FP32.
         acc = nope_sum.float()
         for partial in rope_parts:
             acc = (acc.double() + partial).float()
         dots = acc
-    # The ordinary A5 reference keeps the rounded accumulator in this range.
     scores = _repair_qk_cancellation(q, k, dots, preserve_rounded=wide_rope) * scale
     result, maximum, total = _attention_from_scores(scores, v, sink, q_dtype, promote)
-    if not promote and arch35_reference:
-        # Match A5 ordinary-precision overflow for TTK special-value comparison.
+    if not promote and arch in ("arch35", "arch92"):
+        # Keep the nonfinite results of ordinary A5/A6 FP32 accumulation.
         return result, maximum, total
     overflow = ~scores.isfinite().all(dim=-1) | ~result.isfinite().all(dim=-1)
     if overflow.any():
@@ -1219,8 +1229,10 @@ def _t_increattention_bnsd(fa_param, *, promote=False):
     else:
         total_t1 = sum(actualSeqLengths_q)
         lse_shape = [numKeyValueHeads, total_t1, g]
-    softmax_max_all, softmax_sum_all = padding_statistics(lse_shape, y.device)
-    arch35_reference = uses_arch35_reference()
+    arch = softmax_reference_arch()
+    softmax_max_all, softmax_sum_all = padding_statistics(
+        lse_shape, y.device, arch=arch
+    )
 
     t_offset = 0
     for batch in range(batch_size):
@@ -1236,14 +1248,13 @@ def _t_increattention_bnsd(fa_param, *, promote=False):
                     if layout_query == "BSND"
                     else (n2Idx, t_offset + s1Idx)
                 )
-                # Empty rows keep the initial statistics on A5 or when sinks are absent.
-                if not arch35_reference and cur_sinks is not None:
+                # Only arch22 writes the sink for an empty row. Nonempty rows overwrite it below.
+                if arch == "arch22" and cur_sinks is not None:
                     softmax_max_all[stat_index] = cur_sinks
                     softmax_sum_all[stat_index] = 1.0
-                if s1Idx < curr_actualSeq_q - curr_actualSeq and sparse_mode != 0:
-                    y[batch, n2Idx * g : (n2Idx + 1) * g, s1Idx, :] = torch.zeros(
-                        [g, out_shape_bnsd[-1]], dtype=torch.float32
-                    )
+                if curr_actualSeq == 0 or (
+                    sparse_mode == 3 and s1Idx < curr_actualSeq_q - curr_actualSeq
+                ):
                     continue
                 q_curr = q_bnsd_tensor[batch, n2Idx * g : (n2Idx + 1) * g, s1Idx, :]
                 sparse_indices_Indices = sparseIndicesIndices[batch, n2Idx, s1Idx, :]
@@ -1272,7 +1283,7 @@ def _t_increattention_bnsd(fa_param, *, promote=False):
                     q_torch_dtype,
                     q_curr.shape[-1] - v_sparse.shape[-1],
                     promote=promote,
-                    arch35_reference=arch35_reference,
+                    arch=arch,
                 )
                 y[batch, n2Idx * g : (n2Idx + 1) * g, s1Idx, :] = bmm2Res
 

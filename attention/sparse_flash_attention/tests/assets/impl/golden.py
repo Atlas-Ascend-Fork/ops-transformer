@@ -437,6 +437,9 @@ def prepare_reference(
 
     def rows():
         for b, q_length in enumerate(q_lengths):
+            # The kernel skips batches with no KV before applying sinks.
+            if kv_lengths[b] == 0:
+                continue
             # Right-down causal leading rows keep the zero-filled outputs.
             first_visible_row = (
                 max(0, q_length - kv_lengths[b]) if sparse_mode == 3 else 0
@@ -565,7 +568,8 @@ def reference_from_inputs(
             output.dtype,
         )
     if not promote:
-        if arch != "arch35":
+        # On arch35 and arch92, CAST_ROUND overflows to infinity for both FP16 and BF16.
+        if arch == "arch22":
             finite = torch.isfinite(output)
             limit = torch.finfo(dtype).max
             output = torch.where(finite, output.clamp(-limit, limit), output)

@@ -134,12 +134,16 @@ def _reference_soc(soc_hint=None):
 
 
 def softmax_reference_arch(soc_hint=None):
-    """Identify SFA kernels with architecture-specific FP32 overflow handling."""
+    """Resolve the target for SFA overflow handling and output conversion."""
     soc = _reference_soc(soc_hint)
     if soc in ("a5", "arch35", "dav_3510") or soc.startswith("ascend950"):
         return "arch35"
     if soc in ("a6", "arch92", "dav_9201", "dav_9202") or soc.startswith("ascend960"):
         return "arch92"
+    if soc in ("a2", "a3", "arch22", "dav_2201") or soc.startswith(
+        ("ascend910b", "ascend910_93")
+    ):
+        return "arch22"
     return ""
 
 
@@ -1042,6 +1046,9 @@ def _t_increattention_bnsd(fa_param, quantize_exp=True, *, promote=False):
     for batch in range(batch_size):
         curr_actualSeq_q = actualSeqLengths_q[batch]
         curr_actualSeq = actualSeqLengths_kv[batch]
+        # The kernel skips batches with no KV before applying sinks.
+        if curr_actualSeq == 0:
+            continue
         qLastPrefill = 0 if batch == 0 else sum(actualSeqLengths_q[0:batch])
         # Preserve the zero statistics for rows before the causal diagonal.
         first_visible_row = (
