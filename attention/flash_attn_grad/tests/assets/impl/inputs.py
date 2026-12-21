@@ -14,6 +14,7 @@ import math
 
 import torch
 
+from . import fusionop_enabled
 from .golden import forward_saved
 
 
@@ -84,7 +85,9 @@ def make_inputs(case):
         return torch.tensor(result, dtype=torch.int32)
 
     used_q, used_k = lengths("seqused_q", physical_q), lengths("seqused_kv", physical_k)
-    generator = torch.Generator(device="cpu").manual_seed(int(case.get("seed", 42)))
+    fusionop = fusionop_enabled()
+    seed = int(case.get("seed", 42))
+    generator = torch.Generator(device="cpu").manual_seed(seed)
 
     def shape(heads, physical, dim_):
         if layout == "TND":
@@ -93,7 +96,7 @@ def make_inputs(case):
             return (batch, heads, physical[0], dim_)
         return (batch, physical[0], heads, dim_)
 
-    def random_tensor(dims):
+    def truncated_normal(dims):
         # Inverse-CDF sampling is torch.nn.init.trunc_normal_'s algorithm,
         # with an explicit local generator to avoid changing global RNG state.
         lo = (1.0 + math.erf(-3.0 / math.sqrt(2.0))) / 2.0
@@ -101,27 +104,42 @@ def make_inputs(case):
         uniform = torch.empty(dims, dtype=torch.float32).uniform_(
             2.0 * lo - 1.0, 2.0 * hi - 1.0, generator=generator
         )
-        values = uniform.erfinv_().mul_(math.sqrt(2.0)).clamp_(-3.0, 3.0).to(dtype)
+        return uniform.erfinv_().mul_(math.sqrt(2.0)).clamp_(-3.0, 3.0).to(dtype)
+
+    def random_tensor(heads, physical, width, offset):
+        if fusionop:
+            # FusionOp range_type=0 samples BNSD before converting to the API layout.
+            b, s = (1, sum(physical)) if layout == "TND" else (batch, physical[0])
+            values = torch.randn(
+                (b, heads, s, width),
+                dtype=torch.float32,
+                generator=generator.manual_seed(seed + offset),
+            ).to(dtype)
+            if layout != "BNSD":
+                values = values.transpose(1, 2).contiguous()
+            if layout == "TND":
+                values = values.squeeze(0)
+        else:
+            values = truncated_normal(shape(heads, physical, width))
         return (
             _padded_last_dim_view(values)
             if case.get("noncontiguous", False)
             else values
         )
 
-    q, k = (
-        random_tensor(shape(n1, physical_q, dim)),
-        random_tensor(shape(n2, physical_k, dim)),
-    )
-    v, dout = (
-        random_tensor(shape(n2, physical_k, dim_v)),
-        random_tensor(shape(n1, physical_q, dim_v)),
-    )
-    sinks = (
-        torch.randn((n1,), dtype=torch.float32, generator=generator) * 0.5
-        + float(case.get("sink_scale", 1.0))
-        if case.get("use_sinks", False)
-        else None
-    )
+    q = random_tensor(n1, physical_q, dim, 0)
+    k = random_tensor(n2, physical_k, dim, 1)
+    v = random_tensor(n2, physical_k, dim_v, 2)
+    dout = random_tensor(n1, physical_q, dim_v, 3)
+    sinks = None
+    if case.get("use_sinks", False):
+        if fusionop:
+            generator.manual_seed(seed + 100)
+        noise = torch.randn((n1,), dtype=torch.float32, generator=generator)
+        if fusionop:
+            sinks = noise * 0.3
+        else:
+            sinks = noise * 0.5 + float(case.get("sink_scale", 1.0))
     mode = int(case.get("mask_mode", 0))
     attn_mask = (
         torch.triu(torch.ones((2048, 2048), dtype=torch.int8), diagonal=1)
@@ -155,7 +173,8 @@ def make_inputs(case):
         layout_out=layout,
     )
     output, lse = forward_saved(inputs, **attrs)
-    output = output.to(dtype)
+    # FusionOp materializes FP32 output before saving the operator input.
+    output = (output.float() if fusionop else output).to(dtype)
     inputs[4] = (
         _padded_last_dim_view(output) if case.get("noncontiguous", False) else output
     )

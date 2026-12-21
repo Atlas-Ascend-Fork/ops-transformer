@@ -8,4 +8,14 @@
 # See LICENSE in the root of the software repository for the full text of the License.
 # -----------------------------------------------------------------------------------------------------------
 
-"""Independent CPU references and input construction for FlashAttnGrad."""
+"""Input construction, references and comparison for FlashAttnGrad."""
+
+import os
+
+
+def fusionop_enabled():
+    """Use one profile across input generation, reference and comparison workers."""
+    profile = os.environ.get("FAG_TEST_PROFILE", "native")
+    if profile not in ("native", "fusionop"):
+        raise ValueError(f"unsupported FAG_TEST_PROFILE: {profile!r}")
+    return profile == "fusionop"

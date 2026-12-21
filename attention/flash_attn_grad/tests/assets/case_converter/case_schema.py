@@ -45,7 +45,10 @@ ACLNN_INPUT_NAMES = (
     "sinksOptional",
     "attnMaskOptional",
     "metadataOptional",
+    "seedOptional",
+    "offsetOptional",
 )
+E2E_DROPOUT_ARGS = ("dropout_p", "seed", "offset")
 OUTPUT_NAMES = ("dqOut", "dkOut", "dvOut", "dsinkOut")
 ATTRIBUTE_NAMES = (
     "softmax_scale",
@@ -160,6 +163,8 @@ def _lengths(value, name, batch):
 
 def normalize_case(source):
     c = dict(source)
+    if float(c.get("dropout_p") or c.get("dropoutP") or 0) != 0:
+        raise ValueError("FAG references require dropout_p=0")
     aliases = {"q_type": "dtype", "use_sink": "use_sinks", "is_deter": "deterministic"}
     for old, new in aliases.items():
         if old in c and new not in c:
@@ -314,6 +319,9 @@ def tensor_specs(case, mode="e2e"):
         "int32",
     ]
     if mode == "aclnn":
+        # The inner API requires explicit seed/offset slots before the outputs.
+        shapes.extend([None, None])
+        dtypes.extend([None, None])
         shapes.extend([q, k, v, (c["N1"],)])
         dtypes.extend([c["dtype"]] * 3 + ["float32"])
     dtypes = [d if s is not None else None for s, d in zip(shapes, dtypes)]
@@ -334,6 +342,7 @@ def ttk_row(case, mode="e2e"):
     attrs = api_attributes(c)
     if mode == "aclnn":
         attrs = {ATTRIBUTE_MAP[k]: v for k, v in attrs.items()}
+        attrs["dropoutP"] = 0.0
     attrs["fag_case"] = c
     ranges = tuple(
         None if dt is None else ((0, 1) if dt.startswith("int") else (-3.0, 3.0))
@@ -345,7 +354,7 @@ def ttk_row(case, mode="e2e"):
         tensor_view_shapes=repr(shapes),
         tensor_dtypes=repr(dtypes),
         attributes=repr(attrs),
-        output_tensor_indexes="()" if mode == "e2e" else "(13, 14, 15, 16)",
+        output_tensor_indexes="()" if mode == "e2e" else "(15, 16, 17, 18)",
         golden_api="",
         input_data_ranges=repr(ranges),
         priority=c["priority"],

@@ -28,6 +28,7 @@ from assets.case_converter.case_schema import (
     ATTRIBUTE_MAP,
     ATTRIBUTE_NAMES,
     E2E_API,
+    E2E_DROPOUT_ARGS,
     INPUT_NAMES,
     OUTPUT_NAMES,
     api_attributes,
@@ -62,7 +63,8 @@ class IntegrationTests(unittest.TestCase):
                         all(x["pass"] for x in compare(*(r + g), compare_context=ctx))
                     )
                     buffers = tuple(torch.empty_like(x) for x in r)
-                    acl = dict(zip(ACLNN_INPUT_NAMES, values))
+                    acl_inputs = values + (None, None)
+                    acl = dict(zip(ACLNN_INPUT_NAMES, acl_inputs))
                     acl.update({ATTRIBUTE_MAP[k]: v for k, v in attrs.items()})
                     acl.update(dict(zip(OUTPUT_NAMES, buffers)))
                     g2 = spec.aclnn_golden(**acl)
@@ -72,7 +74,7 @@ class IntegrationTests(unittest.TestCase):
                     ctx2 = SimpleNamespace(
                         api_name=ACLNN_API,
                         testcase_name="binding_aclnn",
-                        input_tensors=values + buffers,
+                        input_tensors=acl_inputs + buffers,
                         attributes=ac,
                     )
                     self.assertTrue(
@@ -80,7 +82,8 @@ class IntegrationTests(unittest.TestCase):
                     )
                     regenerated = spec.aclnn_inputs(**acl, fag_case=case)
                     # TTK excludes pure output buffers from customize_inputs results.
-                    self.assertEqual(len(regenerated), 13)
+                    self.assertEqual(len(regenerated), 15)
+                    self.assertEqual(regenerated[13:], (None, None))
                     for old, new in zip(values[:6], regenerated[:6]):
                         self.assertTrue(torch.equal(old, new))
 
@@ -138,7 +141,7 @@ class IntegrationTests(unittest.TestCase):
         entries = [x.strip().split("=", 1)[0].split() for x in signature.split(",")]
         names = [entry[-1] for entry in entries]
         self.assertEqual(names[:13], list(INPUT_NAMES))
-        self.assertEqual(names[13:], list(ATTRIBUTE_NAMES))
+        self.assertEqual(names[13:], list(ATTRIBUTE_NAMES + E2E_DROPOUT_ARGS))
 
     def test_aclnn_schema_matches_real_generated_header(self):
         root = os.environ.get("TTK_OP_API_HEADER_PATH")
@@ -164,6 +167,7 @@ class IntegrationTests(unittest.TestCase):
             names,
             list(ACLNN_INPUT_NAMES)
             + list(ACLNN_ATTRIBUTE_NAMES)
+            + ["dropoutP"]
             + list(OUTPUT_NAMES)
             + ["workspaceSize", "executor"],
         )

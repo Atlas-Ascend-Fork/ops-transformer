@@ -8,9 +8,9 @@
 # See LICENSE in the root of the software repository for the full text of the License.
 # -----------------------------------------------------------------------------------------------------------
 
-"""Independent CPU low-precision benchmark for Fusion three-way comparison.
+"""Independent low-precision benchmarks for three-way comparison.
 
-This is not GPU execution. Q/K/V/dOut and saved out/LSE are the actual input
+The default CPU path uses Q/K/V/dOut and saved out/LSE from the actual input
 tensors. Arithmetic/accumulation is FP32; P and unscaled dS are rounded to the
 input dtype before gradient matmuls, as in the SFAG benchmark. Scaling follows
 the gradient matmul. dSink uses unrounded P/dP and remains FP32.
@@ -18,12 +18,18 @@ the gradient matmul. dSink uses unrounded P/dP and remains FP32.
 
 import torch
 
+from . import fusionop_enabled
 from .reference_common import batch_views, prepare, row_blocks, score_mask, stats_batch
 
 
 @torch.no_grad()
 def backward(inputs, **attrs):
     data = prepare(inputs, attrs)
+    if fusionop_enabled():
+        from .fusionop_reference import backward_npu
+
+        return backward_npu(data)
+
     accum_q = torch.zeros_like(data["q"], dtype=torch.float32)
     accum_k = torch.zeros_like(data["k"], dtype=torch.float32)
     accum_v = torch.zeros_like(data["v"], dtype=torch.float32)

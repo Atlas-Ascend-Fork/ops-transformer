@@ -187,16 +187,20 @@ def batch_views(data, tensors, batch, *, query_side=True):
     return [tensor_batch(t, data["layout"], batch, offset, length) for t in tensors]
 
 
-def score_mask(begin, end, q_used, kv_used, mode, left=-1, right=-1):
+def score_mask(
+    begin, end, q_used, kv_used, mode, left=-1, right=-1, *, kv_begin=0, kv_end=None
+):
     """Logical attention mask, right-bottom aligned using effective lengths."""
+    if kv_end is None:
+        kv_end = kv_used
     rows = torch.arange(begin, end, dtype=torch.int64)[:, None]
-    cols = torch.arange(kv_used, dtype=torch.int64)[None, :]
+    cols = torch.arange(kv_begin, kv_end, dtype=torch.int64)[None, :]
     if mode == 0 or (mode == 4 and left == right == -1):
-        return torch.ones((end - begin, kv_used), dtype=torch.bool)
+        return torch.ones((end - begin, kv_end - kv_begin), dtype=torch.bool)
     center = rows + kv_used - q_used
     if mode == 3:
         return cols <= center
-    valid = torch.ones((end - begin, kv_used), dtype=torch.bool)
+    valid = torch.ones((end - begin, kv_end - kv_begin), dtype=torch.bool)
     if left != -1:
         valid &= cols >= center - left
     if right != -1:

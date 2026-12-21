@@ -19,8 +19,8 @@ import time
 import numpy as np
 import torch
 
-from .fusion_compare import POLICY, compare_with_metrics
-from ..case_converter.case_schema import ATTRIBUTE_MAP
+from .fusion_compare import compare_with_metrics, current_policy
+from ..case_converter.case_schema import ACLNN_INPUT_NAMES, ATTRIBUTE_MAP, INPUT_NAMES
 
 OUTPUT_NAMES = ("dq", "dk", "dv", "dsink")
 ATTR_MAP = ATTRIBUTE_MAP
@@ -45,7 +45,7 @@ def _record(context, results):
     record = {
         "time_ns": time.time_ns(),
         "pid": os.getpid(),
-        "policy": POLICY,
+        "policy": current_policy(),
         "api_name": getattr(context, "api_name", None),
         "testcase_name": getattr(context, "testcase_name", None),
         "outputs": results,
@@ -78,13 +78,15 @@ def _context_reference(context):
     ):
         raise ValueError(f"unexpected FAG API: {api}")
     aclnn = api.startswith("aclnn")
-    count = 17 if aclnn else 13
+    count = len(ACLNN_INPUT_NAMES) + len(OUTPUT_NAMES) if aclnn else len(INPUT_NAMES)
     if len(context.input_tensors) != count:
         raise ValueError(
             f"expected {count} tensor slots, got {len(context.input_tensors)}"
         )
-    inputs = tuple(to_tensor(x) for x in context.input_tensors[:13])
+    inputs = tuple(to_tensor(x) for x in context.input_tensors[: len(INPUT_NAMES)])
     attrs = context.attributes
+    if attrs.get("dropoutP" if aclnn else "dropout_p", 0.0) != 0:
+        raise ValueError("FAG references require dropout_p=0")
     mapping = ATTR_MAP if aclnn else {k: k for k in ATTR_MAP}
     missing = [src for src in mapping.values() if src not in attrs]
     if missing:
@@ -96,7 +98,7 @@ def compare(*outputs, compare_context=None, reference_outputs=None, **kwargs):
     """Exactly four actual outputs followed by four FP64 goldens.
 
     reference_outputs is an explicit CPU unit-test injection point only.
-    No old-precision, builtin cross_check, or silent missing-golden fallback.
+    Only the three-way comparison gates the result. Standard accuracy is diagnostic.
     """
     if len(outputs) != 8:
         return _record(

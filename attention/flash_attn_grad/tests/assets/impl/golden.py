@@ -18,6 +18,7 @@ FAG LSE includes the sink contribution, unlike the SFAG example's LSE mode.
 
 import torch
 
+from . import fusionop_enabled
 from .reference_common import batch_views, prepare, row_blocks, score_mask, stats_batch
 
 
@@ -72,6 +73,7 @@ def forward_saved(inputs, **attrs):
 def backward(inputs, **attrs):
     """FP64 gradients, preserving saved-state quantization as part of the input."""
     data = prepare(inputs, attrs)
+    fusionop = fusionop_enabled()
     dq, dk, dv = [
         torch.zeros_like(data[name], dtype=torch.float64) for name in ("q", "k", "v")
     ]
@@ -116,5 +118,9 @@ def backward(inputs, **attrs):
                 gv[kv_head, :nk] += p.T @ dh
                 if dsink is not None:
                     p_sink = (data["sinks"][head].double() - saved_lse).exp()
-                    dsink[head] -= (p_sink * (p * dp).sum(dim=-1)).sum()
+                    if fusionop:
+                        # FusionOp multiplies each contribution before reducing keys.
+                        dsink[head] -= (p_sink[:, None] * (p * dp)).sum()
+                    else:
+                        dsink[head] -= (p_sink * (p * dp).sum(dim=-1)).sum()
     return [dq, dk, dv, dsink]

@@ -105,6 +105,18 @@ python -B -m pytest -p no:cacheprovider tests/pytests
 
 ## 精度口径
 
+### FusionOp 输入与 NPU 参考
+
+在执行上面的 TTK E2E 或 ACLNN 命令前设置 `export FAG_TEST_PROFILE=fusionop`。默认值是 `native`，用 `unset FAG_TEST_PROFILE` 恢复。两种模式请分别设置 `FAG_TTK_METRICS_DIR`。当前用例只覆盖 `dropout_p=0`，ACLNN 表为 seed 和 offset 保留两个空槽，旧表需用转换器重新生成。
+
+该模式下 Q、K、V、dOut 按 BNSD 顺序分别用 seed 到 seed+3 采样，再转换布局。sinks 使用 seed+100 和 `0.3 * randn`。用例的 seed 只控制造数。低精度参考使用当前 NPU 上的 PyTorch `bmm` 和 FP32 累加，缺少可用设备时显式失败。FP64 Golden 的 dQ、dK、dV 在比较前转为 FP32，dSink 保留 FP64。
+
+**小值按绝对值划分**，条件为 `abs(golden) <= threshold`。例如 −0.5 和 0.5 都计入普通值的最大相对误差、平均相对误差与 RMSE。原 FusionOp 按有符号值划分，比较历史结果时需区分两种统计范围。阈值和 L2 倍率见下表及公式。
+
+JSONL 中的 `policy` 为 `fag_fusionop_l2_abs_npu_v1`。每个有效输出的 `metrics.standard` 单独记录标准精度、达标率和最大超限误差。`metrics.statuses` 记录新精度各项判定，`satisfy_level` 展示评级时用小值 atol 作为分母下限。实际 L2 判定仍直接比较误差与参考值的倍数，包含 EB、小值和异常值检查。以输出的 `pass` 查看最终结果。
+
+### 默认模式
+
 采用 FP64 CPU Golden、NPU 实际输出、独立 CPU 低精度参考的三方比较；低精度参考并非 GPU 实测。前向保存的 out/LSE 和反向计算保持现有实现，FAG 的 LSE 已包含 sink。
 
 小值条件为 `abs(golden) < threshold`，等于阈值归普通值。小值错误点需满足绝对误差大于 atol；NPU 错误数超过 `2 * max(reference_error_count, 1)` 才失败。

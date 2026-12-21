@@ -65,14 +65,16 @@ class CaseConverterTests(unittest.TestCase):
                     shapes = ast.literal_eval(row["tensor_view_shapes"])
                     dtypes = ast.literal_eval(row["tensor_dtypes"])
                     ranges = ast.literal_eval(row["input_data_ranges"])
-                    self.assertEqual(len(shapes), 13 if mode == "e2e" else 17)
+                    self.assertEqual(len(shapes), 13 if mode == "e2e" else 19)
+                    if mode == "aclnn":
+                        self.assertEqual(shapes[13:15], (None, None))
                     self.assertEqual(len(shapes), len(dtypes))
                     self.assertEqual(len(shapes), len(ranges))
                     self.assertEqual(shapes[12], (-1,))
                     self.assertEqual(dtypes[12], "int32")
                     self.assertEqual(
                         ast.literal_eval(row["output_tensor_indexes"]),
-                        () if mode == "e2e" else (13, 14, 15, 16),
+                        () if mode == "e2e" else (15, 16, 17, 18),
                     )
                     self.assertTrue(
                         all((s is None) == (d is None) for s, d in zip(shapes, dtypes))
@@ -178,7 +180,8 @@ class CaseConverterTests(unittest.TestCase):
                         main(["--suite", suite, "--mode", mode, "--output", str(path)])
                         self.assertEqual(load_cases(path), cases)
                         self.assertEqual(
-                            path.read_bytes(), (shipped / path.name).read_bytes()
+                            path.read_text(encoding="utf-8"),
+                            (shipped / path.name).read_text(encoding="utf-8"),
                         )
                         self.assertEqual(
                             path.with_suffix(".cases.json").read_text(encoding="utf-8"),
@@ -312,8 +315,9 @@ class SpecContractTests(unittest.TestCase):
                 params = list(
                     inspect.signature(getattr(self.spec, f"{mode}_{kind}")).parameters
                 )
-                self.assertEqual(params[:13], list(expected_names))
-                self.assertEqual(params[13:22], list(attrs))
+                tail = schema.E2E_DROPOUT_ARGS if mode == "e2e" else ("dropoutP",)
+                expected = expected_names + attrs + tail
+                self.assertEqual(params[: len(expected)], list(expected))
                 self.assertNotIn("context", params)
 
     def test_generation_preserves_aclnn_output_buffers(self):
@@ -333,8 +337,20 @@ class SpecContractTests(unittest.TestCase):
             side_effect=lambda n: inputs if n == "impl.inputs" else original(n),
         ):
             actual = self.spec.aclnn_inputs(**args)
-        self.assertEqual(actual, made)
-        self.assertEqual(len(actual), 13)
+        self.assertEqual(actual, made + (None, None))
+        self.assertEqual(len(actual), 15)
+
+    def test_dropout_is_not_silently_ignored(self):
+        case = schema.smoke_cases()[0]
+        with self.assertRaisesRegex(ValueError, "dropout_p=0"):
+            self.spec.e2e_inputs(
+                *([None] * 13),
+                fag_case=case,
+                dropout_p=0.1,
+                **schema.api_attributes(case),
+            )
+        with self.assertRaisesRegex(ValueError, "dropout_p=0"):
+            schema.ttk_row(dict(case, dropout_p=0.1), "aclnn")
 
     def test_call_attributes_cannot_silently_disagree_with_case(self):
         c = schema.smoke_cases()[0]

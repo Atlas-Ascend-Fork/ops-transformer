@@ -38,7 +38,10 @@ def _canonical(arguments, aclnn=False):
     schema = _module("case_converter.case_schema")
     input_names = schema.ACLNN_INPUT_NAMES if aclnn else schema.INPUT_NAMES
     attr_names = schema.ACLNN_ATTRIBUTE_NAMES if aclnn else schema.ATTRIBUTE_NAMES
-    tensors = tuple(arguments[name] for name in input_names)
+    dropout = arguments["dropoutP" if aclnn else "dropout_p"]
+    if dropout != 0:
+        raise ValueError("FAG references require dropout_p=0")
+    tensors = tuple(arguments[name] for name in input_names[: len(schema.INPUT_NAMES)])
     attrs = dict(zip(schema.ATTRIBUTE_NAMES, (arguments[name] for name in attr_names)))
     return tensors, attrs
 
@@ -60,7 +63,7 @@ def _generate(arguments, aclnn=False):
         raise ValueError("make_inputs must return 13 slots with dynamic metadata=None")
     # ACLNN's custom-input return contract excludes pure output slots.
     # Its four allocated output buffers remain untouched in the testcase.
-    return inputs
+    return inputs + (None, None) if aclnn else inputs
 
 
 def e2e_inputs(
@@ -86,6 +89,9 @@ def e2e_inputs(
     layout_q="BSND",
     layout_kv="BSND",
     layout_out="BSND",
+    dropout_p=0.0,
+    seed=None,
+    offset=None,
     fag_case=None,
     **kwargs,
 ):
@@ -115,6 +121,9 @@ def e2e_golden(
     layout_q="BSND",
     layout_kv="BSND",
     layout_out="BSND",
+    dropout_p=0.0,
+    seed=None,
+    offset=None,
     **kwargs,
 ):
     inputs, attrs = _canonical(locals())
@@ -135,6 +144,8 @@ def aclnn_inputs(
     sinksOptional,
     attnMaskOptional,
     metadataOptional,
+    seedOptional,
+    offsetOptional,
     softmaxScale,
     maskMode,
     winLeft,
@@ -144,6 +155,7 @@ def aclnn_inputs(
     layoutQOptional,
     layoutKvOptional,
     layoutOutOptional,
+    dropoutP=0.0,
     dqOut=None,
     dkOut=None,
     dvOut=None,
@@ -168,6 +180,8 @@ def aclnn_golden(
     sinksOptional,
     attnMaskOptional,
     metadataOptional,
+    seedOptional,
+    offsetOptional,
     softmaxScale,
     maskMode,
     winLeft,
@@ -177,6 +191,7 @@ def aclnn_golden(
     layoutQOptional,
     layoutKvOptional,
     layoutOutOptional,
+    dropoutP=0.0,
     dqOut=None,
     dkOut=None,
     dvOut=None,
@@ -217,6 +232,9 @@ def e2e_preprocess(
     layout_q="BSND",
     layout_kv="BSND",
     layout_out="BSND",
+    dropout_p=0.0,
+    seed=None,
+    offset=None,
     **kwargs,
 ):
     inputs, attrs = _canonical(locals())
@@ -239,6 +257,8 @@ def aclnn_preprocess(
     sinksOptional,
     attnMaskOptional,
     metadataOptional,
+    seedOptional,
+    offsetOptional,
     softmaxScale,
     maskMode,
     winLeft,
@@ -248,6 +268,7 @@ def aclnn_preprocess(
     layoutQOptional,
     layoutKvOptional,
     layoutOutOptional,
+    dropoutP=0.0,
     dqOut=None,
     dkOut=None,
     dvOut=None,

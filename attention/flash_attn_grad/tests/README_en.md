@@ -105,6 +105,18 @@ python -B -m pytest -p no:cacheprovider tests/pytests
 
 ## Precision Criteria
 
+### FusionOp inputs and NPU reference
+
+Run `export FAG_TEST_PROFILE=fusionop` before the TTK E2E or ACLNN commands above. Use separate `FAG_TTK_METRICS_DIR` directories for each profile. Run `unset FAG_TEST_PROFILE` to restore the default `native` profile. These tests require `dropout_p=0`. Regenerate older ACLNN tables with the converter to include empty seed and offset slots.
+
+This profile samples Q, K, V and dOut in BNSD order with seeds from seed to seed+3 before layout conversion. Sinks use seed+100 and `0.3 * randn`. The case seed only controls input generation. The benchmark uses PyTorch `bmm` with FP32 accumulation on the current NPU and fails explicitly if the NPU is unavailable. The comparator casts the FP64 golden dQ, dK and dV to FP32 and keeps dSink in FP64.
+
+**Small values use magnitude** with `abs(golden) <= threshold`. Both −0.5 and 0.5 contribute to maximum and mean relative error and RMSE. Historical FusionOp results used a signed comparison, which changes the population. The thresholds and L2 factors below apply to both profiles.
+
+The JSONL policy is `fag_fusionop_l2_abs_npu_v1`. For each defined output, `metrics.standard` reports standard accuracy, the percentage within tolerance and the maximum over-limit error. The L2 checks appear in `metrics.statuses`. Only the displayed `satisfy_level` floors reference denominators at the small-value atol. The final `pass` uses direct multiplication gates and includes EB, small values and special values.
+
+### Default profile
+
 Comparison uses three results: the FP64 CPU Golden, the actual NPU output, and an independent CPU low-precision reference. The low-precision reference is not a measured GPU result. The saved forward out/LSE and backward calculations retain the existing implementation, and FAG's LSE already includes sink.
 
 The small-value condition is `abs(golden) < threshold`; values equal to the threshold belong to the normal-value domain. A small-value element counts as an error when its absolute error exceeds atol. The small-value count check fails only when the NPU error count exceeds `2 * max(reference_error_count, 1)`.
