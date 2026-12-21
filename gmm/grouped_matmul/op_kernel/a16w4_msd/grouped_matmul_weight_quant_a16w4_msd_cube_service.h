@@ -374,13 +374,13 @@ __aicore__ inline void GMM_WQ_A16W4_MSD_CUBE_SERVICE_CLASS::DataCopyGmToL1(
     nd2nzPara.dValue = kL1RealSize;
     nd2nzPara.srcDValue = constParams.kSize;
     nd2nzPara.dstNzC0Stride = CeilAlign(curOffsetParam.mL1Size, (uint64_t)BLOCK_CUBE); // 对齐到16 单位block
-    // 默认一块buf最多放两份
+    // GM stores all a1 rows followed by all a2 rows of the group.
     DataCopy(aUnfoldS8L1_[(loopIdx % S8_L1_BUF_NUM) * A_UNFOLD_L1_BUFFER_OFFSET],
              aUnfoldGm_[curOffsetParam.mOffset * constParams.kSize + kGmOffset + curOffsetParam.kOffset], nd2nzPara);
     DataCopy(
         aUnfoldS8L1_[(loopIdx % S8_L1_BUF_NUM) * A_UNFOLD_L1_BUFFER_OFFSET + nd2nzPara.dstNzC0Stride * K_L1_BASE_SIZE],
         aUnfoldGm_[curOffsetParam.mOffset * constParams.kSize + kGmOffset + curOffsetParam.kOffset +
-                   curOffsetParam.mL1Size * constParams.kSize],
+                   curOffsetParam.mSize * constParams.kSize],
         nd2nzPara);
 }
 

@@ -445,8 +445,8 @@ __aicore__ inline void GMM_WQ_A16W4_MSD_VEC_SERVICE_CLASS::PostProcess(
     LocalTensor<float> aMaxUb = aMaxUb_[(mte2BufIdx_ % WEIGHT_BUFFER_NUM) * 256];
     if (curOffsetParam.kOffset + BASE_KUB_SIZE >= constParams.kSize) {
         aMaxGm_.SetGlobalBuffer((__gm__ float*)curOffsetParam.aMaxGmAddr);
-        DataCopyPad2D(aMaxUb, aMaxGm_[curOffsetParam.mOffset + mOffset * 8], 1, curMSize * 8, curMSize * 8,
-                      curMSize * 8);
+        DataCopyPad2D(aMaxUb, aMaxGm_[(curOffsetParam.mOffset + mOffset) * FP32_BLOCK_SIZE], 1,
+                      curMSize * FP32_BLOCK_SIZE, curMSize * FP32_BLOCK_SIZE, curMSize * FP32_BLOCK_SIZE);
     }
 
     uint64_t groupNumBatch = C_F32_UB_OFFSET / curOffsetParam.nL1Size / (curMSize + 1);
