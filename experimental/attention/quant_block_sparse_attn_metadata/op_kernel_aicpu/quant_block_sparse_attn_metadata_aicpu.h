@@ -26,7 +26,7 @@
 #include "quant_block_sparse_attn_metadata.h"
 #include "../../../../attention/common/op_kernel/aicpu_common.h"
 
-namespace aicpu {
+namespace aicpu::qbsa_metadata {
 
 static const int64_t NUM_128 = 128L;
 static const uint32_t BLOCK_TOLERANCE_RATIO = 2U;
@@ -153,6 +153,10 @@ private:
         metadata = 0,
     };
 };
+} // namespace aicpu::qbsa_metadata
+
+namespace aicpu {
+using QuantBlockSparseAttnMetadataCpuKernel = qbsa_metadata::QuantBlockSparseAttnMetadataCpuKernel;
 } // namespace aicpu
 
 #endif

@@ -22,7 +22,7 @@
 #define KERNEL_STATUS_OK 0
 #define KERNEL_STATUS_PARAM_INVALID 1
 
-namespace aicpu {
+namespace aicpu::stem_indexer_metadata {
 namespace {
 constexpr uint32_t STEM_M_BASE_SIZE = 64U;
 constexpr uint32_t STEM_S2_BASE_SIZE = 256U;
@@ -241,4 +241,4 @@ static const char* kernelType = "StemIndexerMetadata";
 REGISTER_CPU_KERNEL(kernelType, StemIndexerMetadataCpuKernel);
 } // namespace
 
-} // namespace aicpu
+} // namespace aicpu::stem_indexer_metadata

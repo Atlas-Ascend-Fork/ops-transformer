@@ -24,7 +24,7 @@
 #define KERNEL_STATUS_OK 0
 #define KERNEL_STATUS_PARAM_INVALID 1
 
-namespace aicpu {
+namespace aicpu::qbsa_metadata {
 uint32_t QuantBlockSparseAttnMetadataCpuKernel::Compute(CpuKernelContext& ctx)
 {
     bool success = Prepare(ctx);
@@ -528,4 +528,4 @@ static const char* kernelType = "QuantBlockSparseAttnMetadata";
 REGISTER_CPU_KERNEL(kernelType, QuantBlockSparseAttnMetadataCpuKernel);
 } // namespace
 
-} // namespace aicpu
+} // namespace aicpu::qbsa_metadata
