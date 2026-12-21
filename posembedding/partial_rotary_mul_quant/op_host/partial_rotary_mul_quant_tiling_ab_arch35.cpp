@@ -13,6 +13,7 @@
  * \brief
  */
 
+#include <algorithm>
 #include "partial_rotary_mul_quant_tiling.h"
 #include "log/log.h"
 

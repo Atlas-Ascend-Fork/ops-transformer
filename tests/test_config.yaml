@@ -1628,6 +1628,22 @@ posembedding:
     options:
       - inplace_partial_rotary_mul
 
+  partial_rotary_mul_quant:
+    module: True
+    src:
+      - posembedding/partial_rotary_mul_quant
+    exclude:
+      - posembedding/partial_rotary_mul_quant/docs
+      - posembedding/partial_rotary_mul_quant/README.md
+    ut_cov_exclude:
+      - posembedding/partial_rotary_mul_quant/op_kernel
+      - posembedding/partial_rotary_mul_quant/op_host/partial_rotary_mul_quant_def.cpp
+    test:
+      examples: False
+      ut: True
+    options:
+      - partial_rotary_mul_quant
+
   kv_rms_norm_rope_cache:
     module: True
     src:

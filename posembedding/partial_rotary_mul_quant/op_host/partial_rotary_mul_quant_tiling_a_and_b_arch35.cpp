@@ -12,6 +12,7 @@
  * \file rope_regbase_tiling_a_and_b.cc
  * \brief
  */
+#include <algorithm>
 #include <string>
 #include "partial_rotary_mul_quant_tiling.h"
 #include "log/log.h"
