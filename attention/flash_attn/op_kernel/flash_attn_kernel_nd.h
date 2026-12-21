@@ -132,6 +132,14 @@ public:
             }
         }
         constInfo_.learnableSinkFlag = (learnableSink != nullptr);
+        if ASCEND_IS_AIV {
+            if constexpr (FA_T::hasDrop) {
+                constexpr uint64_t bytesPerCounter = 16;
+                constInfo_.seed = seed == nullptr ? 0 : *reinterpret_cast<const __gm__ uint64_t*>(seed);
+                uint64_t offsetValue = offset == nullptr ? 0 : *reinterpret_cast<const __gm__ uint64_t*>(offset);
+                constInfo_.dropCounter = offsetValue / bytesPerCounter + (offsetValue % bytesPerCounter != 0);
+            }
+        }
 
         faMetaDataGm_.SetGlobalBuffer((__gm__ uint32_t*)(fiaMetaData + METADATA_HEADER_OFFSET),
                                       sectionNum_ * metadataAicNum_ * METADATA_STRIDE);
@@ -144,14 +152,6 @@ public:
             cubeBlock_.InitBlock(query, key, value, blockTable);
         }
         if ASCEND_IS_AIV {
-#if __NPU_ARCH__ == 3510
-            if constexpr (FA_T::hasDrop) {
-                constexpr uint64_t bytesPerCounter = regbaseutil::philoxRandomNumAlignSize;
-                constInfo_.seed = seed == nullptr ? 0 : *reinterpret_cast<__gm__ uint64_t*>(seed);
-                uint64_t offsetValue = offset == nullptr ? 0 : *reinterpret_cast<__gm__ uint64_t*>(offset);
-                constInfo_.dropCounter = offsetValue / bytesPerCounter + (offsetValue % bytesPerCounter != 0);
-            }
-#endif
             vecFaBlock_.InitBlock(attenMask, learnableSink, softmaxLse, attentionOut, workspace);
             vecFaBlock_.ClearOutput();
             if (constInfo_.enableFlashDecode) {
