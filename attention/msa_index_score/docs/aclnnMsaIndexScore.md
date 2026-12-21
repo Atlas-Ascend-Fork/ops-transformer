@@ -5,11 +5,11 @@
 <!-- npu="950" id1 -->
 - <term>Ascend 950PR&950DT系列产品</term>：支持
 <!-- end id1 -->
-<!-- npu="910b" id2 -->
-- <term>Atlas A2系列产品</term>：支持
-<!-- end id2 -->
-<!-- npu="A3" id3 -->
+<!-- npu="A3" id2 -->
 - <term>Atlas A3系列产品</term>：支持
+<!-- end id2 -->
+<!-- npu="910b" id3 -->
+- <term>Atlas A2系列产品</term>：支持
 <!-- end id3 -->
 <!-- npu="310b" id4 -->
 - <term>Atlas 200I/500 A2推理产品</term>：不支持
@@ -61,7 +61,7 @@
     2. 按`sparseMode`叠加$atten\_mask$：`sparseMode=0`不做因果截断，`sparseMode=3`按rightDownCausal屏蔽不可见位置。
     3. 在每个逻辑块内做Maxpool，得到该块的重要性分数。逻辑块长固定为128个token。
     4. 用`startLoc`、`initBlocks`、`localBlocks`生成$local\_mask$，对强制保留的block写入高分，得到输出`score`。
-    5. `returnChoice`为1或2时继续做TopK。入选按分数从高到低，分数相同则列号更小者优先。写出时前缀列号从小到大，尾块列号放在该行有效结果的最后。尾块是有效列数按1024对齐后的余数。不足k的索引为-1。同一轮写出`sparseCount`，值为该行非`-1`块号的个数。输出TopK结果时，Ascend 950PR&950DT系列产品支持FLOAT16、BFLOAT16、FP8与MXFP4；Atlas A2/A3系列产品只支持FLOAT16和BFLOAT16。
+    5. `returnChoice`为1或2时继续做TopK。入选按分数从高到低，分数相同则列号更小者优先。写出时前缀列号从小到大，尾块列号放在该行有效结果的最后。尾块是有效列数按1024对齐后的余数。不足k的索引为-1。同一轮写出`sparseCount`，值为该行非`-1`块号的个数。
 
 - **参数介绍**：
 
@@ -133,8 +133,8 @@ aclnnStatus aclnnMsaIndexScore(
       <td>query</td>
       <td>输入</td>
       <td>公式中的Q_idx。</td>
-      <td>支持的shape为：TND。</td>
-      <td>BFLOAT16、FLOAT16；950还支持FP8和MXFP4（FLOAT4_E2M1）</td>
+      <td>按 query 布局读取。</td>
+      <td>BFLOAT16、FLOAT16、FLOAT8_E5M2、FLOAT8_E4M3FN、FLOAT4_E2M1</td>
       <td>ND</td>
       <td>3（[T1, N1, D]）</td>
     </tr>
@@ -142,7 +142,7 @@ aclnnStatus aclnnMsaIndexScore(
       <td>key</td>
       <td>输入</td>
       <td>公式中的K_idx。</td>
-      <td>支持TND [T2, N2, D]、BSND [B, S2, N2, D]、BNSD [B, N2, S2, D]、BBND、BNBD。query仍为TND。BSND / BNSD不传blockTableOptional。PA key允许dim0（物理page）非连续；size&gt;1的非首轴须连续，否则tiling拒绝。TND / BSND / BNSD不允许非连续。</td>
+      <td>按 key 布局读取。</td>
       <td>与query同型</td>
       <td>ND</td>
       <td>3（[T2, N2, D]）或4（[B, S2, N2, D]、[B, N2, S2, D]、[block_num, block_size, N2, D]、[block_num, N2, block_size, D]）</td>
@@ -151,7 +151,7 @@ aclnnStatus aclnnMsaIndexScore(
       <td>startLoc</td>
       <td>输入</td>
       <td>当前query所在逻辑block索引（非token前缀）。</td>
-      <td>与initBlocks / localBlocks一起生成local_mask。</td>
+      <td>按请求指定局部窗口位置。</td>
       <td>INT32</td>
       <td>ND</td>
       <td>1（[B]）</td>
@@ -160,7 +160,7 @@ aclnnStatus aclnnMsaIndexScore(
       <td>blockTableOptional</td>
       <td>输入</td>
       <td>表示当前传入的使用PageAttention存储的block映射表。</td>
-      <td>PageAttention场景下，blockTableOptional需为2维；第二维长度不能小于maxBlockNumPerSeq。</td>
+      <td>用于分页寻址。</td>
       <td>INT32</td>
       <td>ND</td>
       <td>2（[B, S2/block_size]）</td>
@@ -169,7 +169,7 @@ aclnnStatus aclnnMsaIndexScore(
       <td>queryScaleOptional</td>
       <td>输入</td>
       <td>Q的MXFP4逐组系数。</td>
-      <td>MXFP4必须提供；非MXFP4传nullptr。</td>
+      <td>与 query 配套使用。</td>
       <td>FLOAT8_E8M0</td>
       <td>ND</td>
       <td>形状前缀与query相同，末维为逻辑D/32。</td>
@@ -178,7 +178,7 @@ aclnnStatus aclnnMsaIndexScore(
       <td>keyScaleOptional</td>
       <td>输入</td>
       <td>K的反量化系数；MXFP4为逐组E8M0系数。</td>
-      <td>MXFP4必须提供；其他路径沿用原有约束。</td>
+      <td>与 key 配套使用。</td>
       <td>FLOAT、FLOAT8_E8M0</td>
       <td>ND</td>
       <td>MXFP4形状前缀与key相同，末维为逻辑D/32。</td>
@@ -187,7 +187,7 @@ aclnnStatus aclnnMsaIndexScore(
       <td>attenMaskOptional</td>
       <td>输入</td>
       <td>因果模式的占位张量。</td>
-      <td>sparseMode=3时必传，固定右下因果规则决定可见性，与张量内容无关，不支持自定义掩码；sparseMode=0时传nullptr。</td>
+      <td>用于右下对齐因果模式。</td>
       <td>INT8</td>
       <td>ND</td>
       <td>2（[2048, 2048]）</td>
@@ -196,7 +196,7 @@ aclnnStatus aclnnMsaIndexScore(
       <td>actualSeqQlenOptional</td>
       <td>输入</td>
       <td>每个Batch中，Query的有效token数。</td>
-      <td>当传入TND时，该入参必须传入，单调不减（前缀和）。</td>
+      <td>按请求划分 query。</td>
       <td>INT32</td>
       <td>ND</td>
       <td>1（[B+1]）</td>
@@ -205,7 +205,7 @@ aclnnStatus aclnnMsaIndexScore(
       <td>actualSeqKlenOptional</td>
       <td>输入</td>
       <td>每个Batch中，Key的有效token数。</td>
-      <td>TND / BSND / BNSD为单调不减的前缀和[B+1]；其中BSND / BNSD每个请求的长度差不超过S2。PageAttention为各请求可见S2（[B]）。</td>
+      <td>按请求确定有效 KV 范围。</td>
       <td>INT32</td>
       <td>ND</td>
       <td>1（[B]或[B+1]）</td>
@@ -214,7 +214,7 @@ aclnnStatus aclnnMsaIndexScore(
       <td>layoutKeyOptional</td>
       <td>输入</td>
       <td>key的数据排布。</td>
-      <td>取值"TND" / "BSND" / "BNSD" / "BBND" / "BNBD"。不传或空串时默认"BBND"。必须与key实际shape一致。</td>
+      <td>指定 key 的布局。</td>
       <td>CHAR*</td>
       <td>-</td>
       <td>-</td>
@@ -223,7 +223,7 @@ aclnnStatus aclnnMsaIndexScore(
       <td>sparseMode</td>
       <td>输入</td>
       <td>表示sparse的模式。</td>
-      <td>为0时，代表defaultMask模式；为3时，代表rightDownCausal模式的mask，对应以右顶点为划分的下三角场景。</td>
+      <td>选择掩码模式。</td>
       <td>INT64</td>
       <td>-</td>
       <td>-</td>
@@ -232,7 +232,7 @@ aclnnStatus aclnnMsaIndexScore(
       <td>initBlocks</td>
       <td>输入</td>
       <td>local_mask强制选中的头部block数。</td>
-      <td>对逻辑block [0, initBlocks)写入高分1e30。可选，默认0；须≥ 0且≤ maxBlockNumPerSeq。</td>
+      <td>设置前缀窗口大小。</td>
       <td>INT64</td>
       <td>-</td>
       <td>-</td>
@@ -241,7 +241,7 @@ aclnnStatus aclnnMsaIndexScore(
       <td>localBlocks</td>
       <td>输入</td>
       <td>local_mask强制选中的局部窗口长度。</td>
-      <td>窗口为[max(0, startLoc+1-localBlocks), startLoc]，写入高分1e29（覆盖同位置init）。可选，默认1。</td>
+      <td>设置局部窗口大小。</td>
       <td>INT64</td>
       <td>-</td>
       <td>-</td>
@@ -250,7 +250,7 @@ aclnnStatus aclnnMsaIndexScore(
       <td>returnChoice</td>
       <td>输入</td>
       <td>输出模式。</td>
-      <td>默认0，只输出score。为1时写sparseIndices和sparseCount，为2时再写sparseValues。取值0、1、2。</td>
+      <td>选择输出组合。</td>
       <td>INT64</td>
       <td>-</td>
       <td>-</td>
@@ -259,7 +259,7 @@ aclnnStatus aclnnMsaIndexScore(
       <td>topk</td>
       <td>输入</td>
       <td>每行的TopK输出槽数。</td>
-      <td>默认16，范围1到128，只在returnChoice非0时生效。</td>
+      <td>设置每行输出槽数。</td>
       <td>INT64</td>
       <td>-</td>
       <td>-</td>
@@ -268,7 +268,7 @@ aclnnStatus aclnnMsaIndexScore(
       <td>compressFactor</td>
       <td>输入</td>
       <td>key的压缩倍数。</td>
-      <td>1表示不压缩。4表示输入时已把4个token压成一行，当前仅预留，须传1。</td>
+      <td>指定每行 key 对应的原始 token 数。</td>
       <td>INT64</td>
       <td>-</td>
       <td>-</td>
@@ -277,7 +277,7 @@ aclnnStatus aclnnMsaIndexScore(
       <td>score</td>
       <td>输出</td>
       <td>公式中的score。</td>
-      <td>逐block的重要性分数；末维为对齐后的逻辑block数。仅returnChoice=0时写入，为1或2时传nullptr。</td>
+      <td>接收完整分数。</td>
       <td>FLOAT</td>
       <td>ND</td>
       <td>3（[N1, T1, RoundUp(maxBlockNumPerSeq, 16)]）</td>
@@ -286,7 +286,7 @@ aclnnStatus aclnnMsaIndexScore(
       <td>sparseIndices</td>
       <td>输出</td>
       <td>TopK选中的逻辑block列号。</td>
-      <td>returnChoice为1或2时必选，禁止传入nullptr。returnChoice=0时传nullptr。不足k为-1。</td>
+      <td>接收入选块号。</td>
       <td>INT32</td>
       <td>ND</td>
       <td>3（[N1, T1, topk]）</td>
@@ -295,7 +295,7 @@ aclnnStatus aclnnMsaIndexScore(
       <td>sparseValues</td>
       <td>输出</td>
       <td>与sparseIndices同序的块分数。</td>
-      <td>仅returnChoice=2时写入，禁止传入nullptr。returnChoice为0或1时传nullptr。不足k为-inf。</td>
+      <td>接收入选块的分数。</td>
       <td>FLOAT</td>
       <td>ND</td>
       <td>3（[N1, T1, topk]）</td>
@@ -304,7 +304,7 @@ aclnnStatus aclnnMsaIndexScore(
       <td>sparseCount</td>
       <td>输出</td>
       <td>每行有效块个数。</td>
-      <td>returnChoice为1或2时必选，禁止传入nullptr。returnChoice=0时传nullptr。sparseCount[h,t]等于sparseIndices[h,t,:]中大于等于0的个数，即该行实际入选的KV块数。可直接作为后续generic_block_sparse_attention的sparseBlockCount。</td>
+      <td>接收每行有效块数。</td>
       <td>INT32</td>
       <td>ND</td>
       <td>2（[N1, T1]）</td>
@@ -330,15 +330,44 @@ aclnnStatus aclnnMsaIndexScore(
   </tbody>
   </table>
 
+  **参数约束**
+
+  - `query`：支持的shape为：TND。
+  - `key`：支持TND [T2, N2, D]、BSND [B, S2, N2, D]、BNSD [B, N2, S2, D]、BBND、BNBD。query仍为TND。BSND / BNSD不传blockTableOptional。PA key允许dim0（物理page）非连续；size&gt;1的非首轴须连续，否则tiling拒绝。TND / BSND / BNSD不允许非连续。
+  - `startLoc`：与initBlocks / localBlocks一起生成local_mask。
+  - `blockTableOptional`：PageAttention场景下，blockTableOptional需为2维；第二维长度不能小于maxBlockNumPerSeq。
+  - `queryScaleOptional`：MXFP4必须提供；非MXFP4传nullptr。
+  - `keyScaleOptional`：MXFP4必须提供；其他路径沿用原有约束。
+  - `attenMaskOptional`：sparseMode=3时必传，固定右下因果规则决定可见性，与张量内容无关，不支持自定义掩码；sparseMode=0时传nullptr。
+  - `actualSeqQlenOptional`：当传入TND时，该入参必须传入，单调不减（前缀和）。
+  - `actualSeqKlenOptional`：TND / BSND / BNSD为单调不减的前缀和[B+1]；其中BSND / BNSD每个请求的长度差不超过S2。PageAttention为各请求可见S2（[B]）。
+  - `layoutKeyOptional`：取值"TND" / "BSND" / "BNSD" / "BBND" / "BNBD"。不传或空串时默认"BBND"。必须与key实际shape一致。
+  - `sparseMode`：为0时，代表defaultMask模式；为3时，代表rightDownCausal模式的mask，对应以右顶点为划分的下三角场景。
+  - `initBlocks`：对逻辑block [0, initBlocks)写入高分1e30。可选，默认0；须≥ 0且≤ maxBlockNumPerSeq。
+  - `localBlocks`：窗口为[max(0, startLoc+1-localBlocks), startLoc]，写入高分1e29（覆盖同位置init）。可选，默认1。
+  - `returnChoice`：默认0，只输出score。为1时写sparseIndices和sparseCount，为2时再写sparseValues。取值0、1、2。
+  - `topk`：默认16，范围1到128，只在returnChoice非0时生效。
+  - `compressFactor`：1表示不压缩。4表示输入时已把4个token压成一行，当前仅预留，须传1。
+  - `score`：逐block的重要性分数；末维为对齐后的逻辑block数。仅returnChoice=0时写入，为1或2时传nullptr。
+  - `sparseIndices`：returnChoice为1或2时必选，禁止传入nullptr。returnChoice=0时传nullptr。不足k为-1。
+  - `sparseValues`：仅returnChoice=2时写入，禁止传入nullptr。returnChoice为0或1时传nullptr。不足k为-inf。
+  - `sparseCount`：returnChoice为1或2时必选，禁止传入nullptr。returnChoice=0时传nullptr。sparseCount[h,t]等于sparseIndices[h,t,:]中大于等于0的个数，即该行实际入选的KV块数。可直接作为后续generic_block_sparse_attention的sparseBlockCount。
+
   <!-- npu="A3,910b" id8 -->
-  - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：
+  - <term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>：
       - query、key：数据类型支持BFLOAT16、FLOAT16。
   <!-- end id8 -->
   <!-- npu="950" id7 -->
   - <term>Ascend 950PR&950DT系列产品</term>：
       - query、key：数据类型除BFLOAT16、FLOAT16外，还支持FLOAT8_E5M2、FLOAT8_E4M3FN，以及配套双侧E8M0系数的FLOAT4_E2M1。
   <!-- end id7 -->
-  - 原型另预留、当前实现会拒绝的组合：A2/A3的FLOAT16 `score`/`sparseValues`、INT8 query+INT8 key；Ascend 950的BFLOAT16/FLOAT16的FLOAT16输出，以及FLOAT8_E4M3FN query配FLOAT4_E2M1 key。已实现路径的score与sparse values仍为FLOAT。
+  <!-- npu="A3,910b" id10 -->
+  - <term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>：不支持FLOAT16类型的`score`和`sparseValues`，不支持INT8 query配INT8 key。
+  <!-- end id10 -->
+  <!-- npu="950" id11 -->
+  - <term>Ascend 950PR&950DT系列产品</term>：不支持BFLOAT16/FLOAT16输入配FLOAT16输出，不支持FLOAT8_E4M3FN query配FLOAT4_E2M1 key。
+  <!-- end id11 -->
+  - 已实现路径的score与sparse values均为FLOAT。
 
 - **返回值：**
 
@@ -451,7 +480,9 @@ aclnnStatus aclnnMsaIndexScore(
 
 - 对FLOAT16或BFLOAT16输入，query和key的D须相同，且D为16到128之间的16的倍数；N2须大于0，N1须能被N2整除。
 
-- MXFP4仅支持Ascend 950：Q/K均为FLOAT4_E2M1，逻辑D为64或128，N2=1；Q/K分别使用E8M0 group32系数，先逐组还原再点积。原公式中的点积后标量scale不适用于MXFP4分组缩放。
+<!-- npu="950" id12 -->
+- <term>Ascend 950PR&950DT系列产品</term>：MXFP4的Q/K均为FLOAT4_E2M1，逻辑D为64或128，N2=1。Q/K分别使用E8M0 group32系数，先逐组还原再点积。原公式中的点积后标量scale不适用于MXFP4分组缩放。
+<!-- end id12 -->
 
 - 直接调用ACLNN时，所有传入的Tensor数据地址（包括实际序列长度）必须位于当前设备，不会自动搬运普通Host内存。
 
@@ -464,7 +495,13 @@ aclnnStatus aclnnMsaIndexScore(
 - `initBlocks`、`localBlocks`必须$\ge 0$且不超过逻辑block数（PA为`blockTableOptional`第二维；TND为score末维对齐宽度）。两者均为0时跳过$local\_mask$。
 - 每条请求的有效 query 长度（`actualSeqQlenOptional`）和有效 KV 长度（`actualSeqKlenOptional`）均可为 0。使用前缀和时，相邻元素相等表示对应请求的长度为 0。KV 长度为 0 时，该请求的 `score` 填充为 $-\infty$。
 - `returnChoice`默认0，与原先只输出score一致。为1时写`sparseIndicesOptional`和`sparseCountOptional`，为2时再写`sparseValuesOptional`。`topk`默认16，范围是1到128，只在非0时生效。
-- 输出TopK结果时，Ascend 950PR&950DT系列产品支持FLOAT16、BFLOAT16、FP8与MXFP4。Atlas A2/A3系列产品只支持FLOAT16和BFLOAT16，score经GM workspace。索引是逻辑block列号，从0开始。不足k为-1。尾块列号位于该行其它入选列号之后。
+<!-- npu="950" id13 -->
+- <term>Ascend 950PR&950DT系列产品</term>：TopK支持FLOAT16、BFLOAT16、FP8与MXFP4输入。
+<!-- end id13 -->
+<!-- npu="A3,910b" id14 -->
+- <term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>：TopK只支持FLOAT16和BFLOAT16输入，score经GM workspace。
+<!-- end id14 -->
+- 索引是逻辑block列号，从0开始。不足k为-1。尾块列号位于该行其它入选列号之后。
 - 确定性计算：相同输入下输出确定。
 
 ## 调用示例
@@ -574,11 +611,11 @@ struct TestCase {
     bool useInt8Key; // true: key=int8，scale=[NP,N_kv,P] 或 TND [T2,N2]
     int64_t sparseMode = kSparseModeRightDown;
     KeyLayout keyLayout = KeyLayout::BBND;
-    // 0=无；1=float8_e4m3fn；2=float8_e5m2。仅 950，query/key 同型。
+    // 0=无；1=float8_e4m3fn；2=float8_e5m2。query/key 同型。
     int fp8Kind = 0;
-    // PA key dim0 间隔：1=紧凑；>1 时 storage 为 key|gap|key|...（A2/A3 与 950）。
+    // PA key dim0 间隔：1=紧凑；>1 时 storage 为 key|gap|key|...。
     int64_t keyDim0Gap = 1;
-    // PA 页表宽度。为 0 时根据 kvLen 计算 maxBlocks。>256 覆盖 950 C2UB 滑窗 flush。
+    // PA 页表宽度。为 0 时根据 kvLen 计算 maxBlocks。>256 覆盖 C2UB 滑窗 flush。
     int64_t tableWidth = 0;
 };
 
@@ -1318,7 +1355,7 @@ int main()
         {"L1-pad-q0-kv0", 8, 128, 8, {0, 32}, {0, 256}, {0, 1}, false, false},
         {"L1-pad-mid-q0", 8, 128, 8, {16, 0, 16}, {200, 0, 200}, {1, 0, 1}, false, false},
         {"L1-tnd-pad-q0-kv0", 8, 128, 0, {0, 32}, {0, 256}, {0, 1}, false, false, kSparseModeRightDown, KeyLayout::TND},
-        // 整 batch 空序列：host 跳过计算（A2/A3 与 950）。
+        // 整 batch 空序列：host 跳过计算。
         {"L0-all-q0", 8, 128, 8, {0}, {256}, {1}, false, false},
         {"L0-all-kv0", 8, 128, 8, {32}, {0}, {0}, false, false},
         {"L0-all-q0-kv0", 8, 128, 8, {0}, {0}, {0}, false, false},
@@ -1326,7 +1363,7 @@ int main()
         {"L0-tnd-all-q0", 8, 128, 0, {0}, {256}, {1}, false, false, kSparseModeRightDown, KeyLayout::TND},
         {"L0-tnd-all-kv0", 8, 128, 0, {32}, {0}, {0}, false, false, kSparseModeRightDown, KeyLayout::TND},
         {"L0-tnd-all-q0-kv0", 8, 128, 0, {0}, {0}, {0}, false, false, kSparseModeRightDown, KeyLayout::TND},
-        // PA key dim0 非连续（A2/A3 与 950）：间隔槽下毒，错 stride 会读到 poison。
+        // PA key dim0 非连续：间隔槽下毒，错 stride 会读到 poison。
         {"L0-stride-bbnd", 2, 16, 2, {2}, {5}, {16}, false, false, kSparseModeRightDown, KeyLayout::BBND, 0, 2},
         {"L1-stride-bbnd",
          8,
@@ -1354,7 +1391,7 @@ int main()
          KeyLayout::BNBD,
          0,
          2},
-        // block_table 宽 257：score 末维 RoundUp=272 > UB 单窗 256，950 C2UB 滑窗 flush。
+        // block_table 宽 257：score 末维 RoundUp=272 > UB 单窗 256，C2UB 滑窗 flush。
         {"L0-wide-table-257", 2, 16, 2, {2}, {5}, {16}, false, false, kSparseModeRightDown, KeyLayout::BBND, 0, 1, 257},
         {"L0-fp8-wide-table-257",
          2,
@@ -1387,7 +1424,7 @@ int main()
         // 短 decode：少量 M-tile + 可选宽 block_table（对齐 vLLM decode 类输入）。
         {"L0-decode-q4-kv4", 4, 128, 4, {4}, {4}, {16}, false, false},
         {"L0-decode-q4-kv4-b2", 4, 128, 8, {4, 4}, {4, 8}, {16, 16}, false, false},
-        // vLLM A5 decode 类：T1=4 Hq=4、275 可见 page（跨 C2UB 256 列窗 + 950 S-split）。
+        // vLLM Decode 类：T1=4 Hq=4、275 可见 page（跨 C2UB 256 列窗 + S-split）。
         {"L0-decode-q4-kv275", 4, 128, 275, {4}, {35200}, {274}, false, false},
         {"L0-decode-q4-kv4-table275",
          4,
@@ -1481,7 +1518,7 @@ int main()
     (void)printf("running %zu MsaIndexScore cases (soc=%s)\n", cases.size(), soc.empty() ? "?" : soc.c_str());
     for (const auto& tc : cases) {
         if (tc.fp8Kind != 0 && !isAscend950) {
-            (void)printf("  [%s] SKIP: FP8 is Ascend 950 only\n", tc.name.c_str());
+            (void)printf("  [%s] SKIP: FP8 is not supported on this device\n", tc.name.c_str());
             ++skipped;
             continue;
         }

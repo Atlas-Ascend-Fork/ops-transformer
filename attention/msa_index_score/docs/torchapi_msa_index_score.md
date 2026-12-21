@@ -5,11 +5,11 @@
 <!-- npu="950" id1 -->
 - <term>Ascend 950PR&950DT系列产品</term>：支持
 <!-- end id1 -->
-<!-- npu="910b" id2 -->
-- <term>Atlas A2系列产品</term>：支持
-<!-- end id2 -->
-<!-- npu="A3" id3 -->
+<!-- npu="A3" id2 -->
 - <term>Atlas A3系列产品</term>：支持
+<!-- end id2 -->
+<!-- npu="910b" id3 -->
+- <term>Atlas A2系列产品</term>：支持
 <!-- end id3 -->
 <!-- npu="310b" id4 -->
 - <term>Atlas 200I/500 A2推理产品</term>：不支持
@@ -52,7 +52,7 @@ $$
   2. 按`sparse_mode`叠加$atten\_mask$：`sparse_mode=0`不做因果截断，`sparse_mode=3`按rightDownCausal屏蔽不可见位置。
   3. 在每个逻辑块内做Maxpool，得到该块的重要性分数。逻辑块长固定为128个token，接口不接受`pool_block_size`参数。
   4. 用`start_loc`、`init_blocks`、`local_blocks`生成$local\_mask$，对强制保留的block写入高分，得到输出`score`。
-  5. `return_choice`为1或2时做TopK。前缀列号从小到大写出，尾块列号接在后面。尾块是有效列数按1024取余。不足k的索引为-1，值为`-inf`。输出TopK结果时，Ascend 950PR&950DT系列产品支持FLOAT16、BFLOAT16、fp8与MXFP4；Atlas A2/A3系列产品只支持FLOAT16和BFLOAT16。
+  5. `return_choice`为1或2时做TopK。前缀列号从小到大写出，尾块列号接在后面。尾块是有效列数按1024取余。不足k的索引为-1，值为`-inf`。
 
 ## 函数原型
 
@@ -101,13 +101,13 @@ cann_ops_transformer.msa_index_score(
     <td>query</td>
     <td>必选</td>
     <td>Q_idx，TND</td>
-    <td>FLOAT16 / BFLOAT16</td>
+    <td>float16 / bfloat16 / float8_e4m3fn / float8_e5m2 / float4_e2m1fn_x2 / uint8</td>
     <td>[T1,N1,D]</td>
   </tr>
   <tr>
     <td>key</td>
     <td>必选</td>
-    <td>K_idx。PA允许dim0非连续</td>
+    <td>K_idx。</td>
     <td>与query同型。</td>
     <td>[NP,P,N2,D] / [NP,N2,P,D] / [T2,N2,D] / [B,S2,N2,D] / [B,N2,S2,D]</td>
   </tr>
@@ -120,29 +120,29 @@ cann_ops_transformer.msa_index_score(
   </tr>
   <tr>
     <td>block_table</td>
-    <td>PA必选</td>
-    <td>逻辑块到物理page。TND / BSND / BNSD不传</td>
+    <td>可选</td>
+    <td>逻辑块到物理页的映射。</td>
     <td>int32</td>
     <td>[B,MB]</td>
   </tr>
   <tr>
     <td>query_scale</td>
     <td>可选</td>
-    <td>MXFP4的Q逐组系数，其他类型为None</td>
+    <td>MXFP4 的 Q 逐组缩放系数。</td>
     <td>float8_e8m0fnu / uint8（E8M0 编码）</td>
     <td>Q形状前缀相同，末维D/32</td>
   </tr>
   <tr>
     <td>key_scale</td>
     <td>可选</td>
-    <td>MXFP4的K逐组系数，原生浮点不传</td>
+    <td>MXFP4 的 K 逐组缩放系数。</td>
     <td>float32 / float8_e8m0fnu / uint8（E8M0 编码）</td>
     <td>MXFP4与K形状前缀相同，末维D/32</td>
   </tr>
   <tr>
     <td>atten_mask</td>
-    <td>sparse_mode=3时必选</td>
-    <td>占位张量；固定右下因果规则决定可见性，与张量内容无关，不支持自定义掩码。sparse_mode=0时传None。</td>
+    <td>可选</td>
+    <td>右下对齐因果掩码的占位张量。</td>
     <td>int8</td>
     <td>[2048,2048]</td>
   </tr>
@@ -170,7 +170,7 @@ cann_ops_transformer.msa_index_score(
   <tr>
     <td>sparse_mode</td>
     <td>可选</td>
-    <td>0或3，默认3</td>
+    <td>掩码模式，默认 3。</td>
     <td>int</td>
     <td>-</td>
   </tr>
@@ -198,14 +198,14 @@ cann_ops_transformer.msa_index_score(
   <tr>
     <td>topk</td>
     <td>可选</td>
-    <td>每个query token在每个head上选取的块数。return_choice为1或2时生效，取值范围为[1, 128]，默认16。</td>
+    <td>每个query token在每个head上选取的块数，默认16。</td>
     <td>int</td>
     <td>-</td>
   </tr>
   <tr>
     <td>compress_factor</td>
     <td>可选</td>
-    <td>key压缩倍数，默认1。当前只支持1</td>
+    <td>key压缩倍数，默认1。</td>
     <td>int</td>
     <td>-</td>
   </tr>
@@ -213,13 +213,13 @@ cann_ops_transformer.msa_index_score(
 </table>
 
 <!-- npu="A3,910b" id8 -->
-- <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：
-    - query、key：数据类型支持BFLOAT16、FLOAT16。
+- <term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>：
+    - query、key：数据类型支持 bfloat16、float16，不支持 int8。
 <!-- end id8 -->
 <!-- npu="950" id7 -->
 - <term>Ascend 950PR&950DT系列产品</term>：
-    - query、key：数据类型除FLOAT16/BFLOAT16外，还支持float8_e4m3fn / float8_e5m2。
-- 原型预留但当前会拒绝：A2/A3的FLOAT16 score/values、int8 query+int8 key；BFLOAT16/FLOAT16的FLOAT16输出，以及float8_e4m3fn query配float4_e2m1 key。
+    - query、key：除 float16 / bfloat16 外，还支持同型 float8_e4m3fn、float8_e5m2 和 MXFP4。
+    - query 和 key 不支持混用 float8_e4m3fn 与 float4_e2m1fn_x2。
 <!-- end id7 -->
 
 ## 返回值说明
@@ -238,13 +238,21 @@ cann_ops_transformer.msa_index_score(
 
 ## 约束说明
 
-- 对FLOAT16或BFLOAT16输入，query和key的D须相同，且D为16到128之间的16的倍数；N2须为1。
+- 分页布局必须传入 `block_table`，其他布局传 `None`。
+- MXFP4 输入必须同时传入 `query_scale` 和 `key_scale`，其他类型传 `None`。
+- `sparse_mode` 仅支持 0 或 3。`sparse_mode=3` 时必须传入 `atten_mask`，掩码内容不参与计算，不支持自定义掩码。`sparse_mode=0` 时传 `None`。
+- PageAttention 布局允许 key 的第 0 维非连续。
+- `compress_factor` 当前只支持 1。
+- `topk` 在 `return_choice=1` 或 2 时生效，取值范围为 [1, 128]。
+- score 和 sparse_values 的数据类型为 float32，不支持 float16 输出。
+
+- 对float16或bfloat16输入，query和key的D须相同，且D为16到128之间的16的倍数；N2须为1。
 
 - `actual_seq_qlen` 和 `actual_seq_klen` 可在 CPU 或 query 所在 NPU；CPU 长度会复制到设备，并在调用返回前等待当前 NPU 流完成；该路径不支持外部流或 NPU 图捕获。其他已传入的 Tensor 必须位于 query 所在 NPU。
 
 - query固定TND，逻辑块长128。BSND / BNSD的$S2$是定长槽，`actual_seq_klen[b+1] - actual_seq_klen[b]`不超过$S2$，且不传`block_table`。
 - 每条请求的有效 query 长度（`actual_seq_qlen`）和有效 KV 长度（`actual_seq_klen`）均可为 0。使用前缀和时，相邻元素相等表示对应请求的长度为 0。KV 长度为 0 时，该请求的 `score` 填充为 `-inf`。
-- `return_choice`默认0，返回score。为1时返回`(sparse_indices, sparse_count)`，为2时返回`(sparse_indices, sparse_values, sparse_count)`。`sparse_count`是该行大于等于0的块号个数。`topk`默认16，范围1到128。输出TopK结果时，Ascend 950PR&950DT系列产品支持FLOAT16、BFLOAT16、fp8与MXFP4；Atlas A2/A3系列产品只支持FLOAT16和BFLOAT16。
+- `return_choice`默认0，返回score。为1时返回`(sparse_indices, sparse_count)`，为2时返回`(sparse_indices, sparse_values, sparse_count)`。`sparse_count`是该行大于等于0的块号个数。`topk`默认16，范围1到128。
 
 ## 确定性计算
 
@@ -301,8 +309,10 @@ score_bsnd = cann_ops_transformer.msa_index_score(
     layout_key="BSND")
 ```
 
+<!-- npu="950" id9 -->
 ### MXFP4（A4C4）
 
-仅Ascend 950支持Q/K均为`float4_e2m1fn_x2`，逻辑D为64或128、N2=1。Torch每个元素打包两个FP4值，因此输入末维为D/2；两份独立`float8_e8m0fnu`系数的形状前缀与对应Q/K相同、末维D/32，按每32个元素分别缩放后再点积。
+<term>Ascend 950PR&950DT系列产品</term>支持Q/K均为`float4_e2m1fn_x2`，逻辑D为64或128、N2=1。Torch每个元素打包两个FP4值，因此输入末维为D/2；两份独立`float8_e8m0fnu`系数的形状前缀与对应Q/K相同、末维D/32，按每32个元素分别缩放后再点积。
 
 也支持将 Q、K、`query_scale` 和 `key_scale` 均以 `torch.uint8` 传入，各张量沿用上述形状。Q/K 每字节存两个 E2M1 值，scale 每字节存一个 E8M0 编码。
+<!-- end id9 -->

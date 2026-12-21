@@ -1,15 +1,15 @@
 # aclnnMsaIndexScore
 
-## Applicable Products
+## Product Support Status
 
 <!-- npu="950" id1 -->
 - <term>Ascend 950PR&950DT products</term>: Supported
 <!-- end id1 -->
-<!-- npu="910b" id2 -->
-- <term>Atlas A2 products</term>: Supported
-<!-- end id2 -->
-<!-- npu="A3" id3 -->
+<!-- npu="A3" id2 -->
 - <term>Atlas A3 products</term>: Supported
+<!-- end id2 -->
+<!-- npu="910b" id3 -->
+- <term>Atlas A2 products</term>: Supported
 <!-- end id3 -->
 <!-- npu="310b" id4 -->
 - <term>Atlas 200I/500 A2 inference products</term>: Not supported
@@ -61,7 +61,7 @@
     2. When `sparseMode=0`, no causal mask is applied. When `sparseMode=3`, apply $atten\_mask$ to exclude positions hidden by the rightDownCausal rule.
     3. Apply max pooling to each logical block of 128 tokens to obtain its importance score.
     4. Generate $local\_mask$ from `startLoc`, `initBlocks`, and `localBlocks`, write high scores to blocks that must be kept, and produce `score`.
-    5. When `returnChoice` is 1 or 2, continue with TopK. Higher scores are selected first; equal scores keep the smaller column index. Prefix column indices are written in ascending order, and indices from the tail segment follow them. The tail is the remainder of the valid column count modulo 1024. Slots past the valid count are -1. The same step writes `sparseCount`, the number of non-`-1` block indices in that row. For TopK output, Ascend 950PR&950DT products support fp16, bf16, fp8 and MXFP4. Atlas A2/A3 products support only fp16 and bf16.
+    5. When `returnChoice` is 1 or 2, continue with TopK. Higher scores are selected first; equal scores keep the smaller column index. Prefix column indices are written in ascending order, and indices from the tail segment follow them. The tail is the remainder of the valid column count modulo 1024. Slots past the valid count are -1. The same step writes `sparseCount`, the number of non-`-1` block indices in that row.
 
 - **Parameters**:
 
@@ -133,8 +133,8 @@ aclnnStatus aclnnMsaIndexScore(
       <td>query</td>
       <td>Input</td>
       <td>Q_idx in the formula.</td>
-      <td>Supported layout: TND.</td>
-      <td>BFLOAT16, FLOAT16; Ascend 950 also supports FLOAT8_E5M2, FLOAT8_E4M3FN and FLOAT4_E2M1</td>
+      <td>Read according to the query layout.</td>
+      <td>BFLOAT16, FLOAT16, FLOAT8_E5M2, FLOAT8_E4M3FN, FLOAT4_E2M1</td>
       <td>ND</td>
       <td>3 ([T1, N1, D])</td>
     </tr>
@@ -142,7 +142,7 @@ aclnnStatus aclnnMsaIndexScore(
       <td>key</td>
       <td>Input</td>
       <td>K_idx in the formula.</td>
-      <td>TND [T2, N2, D], BSND [B, S2, N2, D], BNSD [B, N2, S2, D], BBND, and BNBD. Query stays TND. BSND / BNSD do not pass blockTableOptional. A PageAttention key may be non-contiguous on dim0 (physical page). Non-leading axes with size greater than 1 must be contiguous; otherwise tiling rejects the input. TND / BSND / BNSD must be contiguous.</td>
+      <td>Read according to the key layout.</td>
       <td>Same dtype as query</td>
       <td>ND</td>
       <td>3 ([T2, N2, D]) or 4 ([B, S2, N2, D], [B, N2, S2, D], [block_num, block_size, N2, D], [block_num, N2, block_size, D])</td>
@@ -151,7 +151,7 @@ aclnnStatus aclnnMsaIndexScore(
       <td>startLoc</td>
       <td>Input</td>
       <td>Logical block index of the current query (not a token prefix).</td>
-      <td>Generates local_mask together with initBlocks and localBlocks.</td>
+      <td>Specify the local window position for each request.</td>
       <td>INT32</td>
       <td>ND</td>
       <td>1 ([B])</td>
@@ -160,7 +160,7 @@ aclnnStatus aclnnMsaIndexScore(
       <td>blockTableOptional</td>
       <td>Input</td>
       <td>Block mapping table for PageAttention storage.</td>
-      <td>In the PageAttention scenario, blockTableOptional must be 2D. The second dimension must be at least maxBlockNumPerSeq.</td>
+      <td>Used for paged addressing.</td>
       <td>INT32</td>
       <td>ND</td>
       <td>2 ([B, S2/block_size])</td>
@@ -169,7 +169,7 @@ aclnnStatus aclnnMsaIndexScore(
       <td>queryScaleOptional</td>
       <td>Input</td>
       <td>MXFP4 Q group scales.</td>
-      <td>Required for MXFP4; pass nullptr for other dtypes.</td>
+      <td>Used with query.</td>
       <td>FLOAT8_E8M0</td>
       <td>ND</td>
       <td>Same outer dimensions as query; last dimension D/32</td>
@@ -178,7 +178,7 @@ aclnnStatus aclnnMsaIndexScore(
       <td>keyScaleOptional</td>
       <td>Input</td>
       <td>Key dequantization scales.</td>
-      <td>MXFP4 requires independent E8M0 group32 scales; native floating-point inputs pass nullptr.</td>
+      <td>Used with key.</td>
       <td>FLOAT, FLOAT8_E8M0</td>
       <td>ND</td>
       <td>For MXFP4, same outer dimensions as key; last dimension D/32</td>
@@ -187,7 +187,7 @@ aclnnStatus aclnnMsaIndexScore(
       <td>attenMaskOptional</td>
       <td>Input</td>
       <td>Placeholder tensor for causal mode.</td>
-      <td>Required for sparseMode=3. Fixed right-down causal rules determine visibility independently of its contents; custom masks are unsupported. Pass nullptr for sparseMode=0.</td>
+      <td>Used for right-down causal mode.</td>
       <td>INT8</td>
       <td>ND</td>
       <td>2 ([2048, 2048])</td>
@@ -196,7 +196,7 @@ aclnnStatus aclnnMsaIndexScore(
       <td>actualSeqQlenOptional</td>
       <td>Input</td>
       <td>Number of valid query tokens in each batch.</td>
-      <td>Required for TND. Monotonically non-decreasing prefix sum.</td>
+      <td>Partition query by request.</td>
       <td>INT32</td>
       <td>ND</td>
       <td>1 ([B+1])</td>
@@ -205,7 +205,7 @@ aclnnStatus aclnnMsaIndexScore(
       <td>actualSeqKlenOptional</td>
       <td>Input</td>
       <td>Number of valid key tokens in each batch.</td>
-      <td>TND / BSND / BNSD use a monotonically non-decreasing prefix sum [B+1]. For BSND / BNSD, each per-request length difference must not exceed S2. PageAttention uses the visible S2 of each request ([B]).</td>
+      <td>Determine the valid KV range for each request.</td>
       <td>INT32</td>
       <td>ND</td>
       <td>1 ([B] or [B+1])</td>
@@ -214,7 +214,7 @@ aclnnStatus aclnnMsaIndexScore(
       <td>layoutKeyOptional</td>
       <td>Input</td>
       <td>Data layout of key.</td>
-      <td>One of "TND", "BSND", "BNSD", "BBND", or "BNBD". Defaults to "BBND" when omitted or empty. Must match the actual shape of key. Query stays TND on this API; key may still be BSND / BNSD.</td>
+      <td>Specify the key layout.</td>
       <td>CHAR*</td>
       <td>-</td>
       <td>-</td>
@@ -223,7 +223,7 @@ aclnnStatus aclnnMsaIndexScore(
       <td>sparseMode</td>
       <td>Input</td>
       <td>Sparse mode.</td>
-      <td>0 is defaultMask. 3 is the rightDownCausal mask, the lower triangle divided at the right vertex.</td>
+      <td>Select the mask mode.</td>
       <td>INT64</td>
       <td>-</td>
       <td>-</td>
@@ -232,7 +232,7 @@ aclnnStatus aclnnMsaIndexScore(
       <td>initBlocks</td>
       <td>Input</td>
       <td>Number of leading blocks forced by local_mask.</td>
-      <td>Writes the high score 1e30 to logical blocks [0, initBlocks). Optional. Default 0. Must be ≥ 0 and ≤ maxBlockNumPerSeq.</td>
+      <td>Set the prefix window size.</td>
       <td>INT64</td>
       <td>-</td>
       <td>-</td>
@@ -241,7 +241,7 @@ aclnnStatus aclnnMsaIndexScore(
       <td>localBlocks</td>
       <td>Input</td>
       <td>Local window length forced by local_mask.</td>
-      <td>The window is [max(0, startLoc+1-localBlocks), startLoc]. It writes the high score 1e29 and overrides init at the same positions. Optional. Default 1.</td>
+      <td>Set the local window size.</td>
       <td>INT64</td>
       <td>-</td>
       <td>-</td>
@@ -250,7 +250,7 @@ aclnnStatus aclnnMsaIndexScore(
       <td>returnChoice</td>
       <td>Input</td>
       <td>Output mode.</td>
-      <td>Defaults to 0 and writes score only. 1 writes sparseIndices and sparseCount. 2 also writes sparseValues. The supported values are 0, 1 and 2.</td>
+      <td>Select the output combination.</td>
       <td>INT64</td>
       <td>-</td>
       <td>-</td>
@@ -259,7 +259,7 @@ aclnnStatus aclnnMsaIndexScore(
       <td>topk</td>
       <td>Input</td>
       <td>Number of TopK output slots per row.</td>
-      <td>Defaults to 16 and must be in [1, 128]. It takes effect only when returnChoice is not 0.</td>
+      <td>Set the number of output slots per row.</td>
       <td>INT64</td>
       <td>-</td>
       <td>-</td>
@@ -268,7 +268,7 @@ aclnnStatus aclnnMsaIndexScore(
       <td>compressFactor</td>
       <td>Input</td>
       <td>Key compression factor.</td>
-      <td>1 means no compression. 4 means four tokens are already packed into one row. Reserved. Pass 1.</td>
+      <td>Specify the number of original tokens represented by each key row.</td>
       <td>INT64</td>
       <td>-</td>
       <td>-</td>
@@ -277,7 +277,7 @@ aclnnStatus aclnnMsaIndexScore(
       <td>score</td>
       <td>Output</td>
       <td>score in the formula.</td>
-      <td>Per-block importance score. The last dimension is the aligned logical block count. Written only when returnChoice is 0. Pass nullptr when returnChoice is 1 or 2.</td>
+      <td>Receive the complete scores.</td>
       <td>FLOAT</td>
       <td>ND</td>
       <td>3 ([N1, T1, RoundUp(maxBlockNumPerSeq, 16)])</td>
@@ -286,7 +286,7 @@ aclnnStatus aclnnMsaIndexScore(
       <td>sparseIndices</td>
       <td>Output</td>
       <td>Logical block columns selected by TopK.</td>
-      <td>Required when returnChoice is 1 or 2. Must not be nullptr. Pass nullptr when returnChoice is 0. Slots past the valid count are -1.</td>
+      <td>Receive the selected block indices.</td>
       <td>INT32</td>
       <td>ND</td>
       <td>3 ([N1, T1, topk])</td>
@@ -295,7 +295,7 @@ aclnnStatus aclnnMsaIndexScore(
       <td>sparseValues</td>
       <td>Output</td>
       <td>Block scores in the same order as sparseIndices.</td>
-      <td>Written only when returnChoice is 2. Must not be nullptr. Pass nullptr when returnChoice is 0 or 1. Slots past the valid count are -inf.</td>
+      <td>Receive the scores of the selected blocks.</td>
       <td>FLOAT</td>
       <td>ND</td>
       <td>3 ([N1, T1, topk])</td>
@@ -304,7 +304,7 @@ aclnnStatus aclnnMsaIndexScore(
       <td>sparseCount</td>
       <td>Output</td>
       <td>Valid block count of each row.</td>
-      <td>Required when returnChoice is 1 or 2. Must not be nullptr. Pass nullptr when returnChoice is 0. sparseCount[h,t] is the number of entries in sparseIndices[h,t,:] that are greater than or equal to 0, that is, the number of KV blocks actually selected for that row. It can be passed to generic_block_sparse_attention as sparseBlockCount.</td>
+      <td>Receive the valid block count of each row.</td>
       <td>INT32</td>
       <td>ND</td>
       <td>2 ([N1, T1])</td>
@@ -330,14 +330,44 @@ aclnnStatus aclnnMsaIndexScore(
   </tbody>
   </table>
 
+  **Parameter Constraints**
+
+  - `query`: Supported layout: TND.
+  - `key`: TND [T2, N2, D], BSND [B, S2, N2, D], BNSD [B, N2, S2, D], BBND, and BNBD. Query stays TND. BSND / BNSD do not pass blockTableOptional. A PageAttention key may be non-contiguous on dim0 (physical page). Non-leading axes with size greater than 1 must be contiguous; otherwise tiling rejects the input. TND / BSND / BNSD must be contiguous.
+  - `startLoc`: Generates local_mask together with initBlocks and localBlocks.
+  - `blockTableOptional`: In the PageAttention scenario, blockTableOptional must be 2D. The second dimension must be at least maxBlockNumPerSeq.
+  - `queryScaleOptional`: Required for MXFP4; pass nullptr for other dtypes.
+  - `keyScaleOptional`: Required for MXFP4. Other paths retain their existing constraints.
+  - `attenMaskOptional`: Required for sparseMode=3. Fixed right-down causal rules determine visibility independently of its contents; custom masks are unsupported. Pass nullptr for sparseMode=0.
+  - `actualSeqQlenOptional`: Required for TND. Monotonically non-decreasing prefix sum.
+  - `actualSeqKlenOptional`: TND / BSND / BNSD use a monotonically non-decreasing prefix sum [B+1]. For BSND / BNSD, each per-request length difference must not exceed S2. PageAttention uses the visible S2 of each request ([B]).
+  - `layoutKeyOptional`: One of "TND", "BSND", "BNSD", "BBND", or "BNBD". Defaults to "BBND" when omitted or empty. Must match the actual shape of key.
+  - `sparseMode`: 0 is defaultMask. 3 is the rightDownCausal mask, the lower triangle divided at the right vertex.
+  - `initBlocks`: Writes the high score 1e30 to logical blocks [0, initBlocks). Optional. Default 0. Must be ≥ 0 and ≤ maxBlockNumPerSeq.
+  - `localBlocks`: The window is [max(0, startLoc+1-localBlocks), startLoc]. It writes the high score 1e29 and overrides init at the same positions. Optional. Default 1.
+  - `returnChoice`: Defaults to 0 and writes score only. 1 writes sparseIndices and sparseCount. 2 also writes sparseValues. The supported values are 0, 1 and 2.
+  - `topk`: Defaults to 16 and must be in [1, 128]. It takes effect only when returnChoice is not 0.
+  - `compressFactor`: 1 means no compression. 4 means four tokens are already packed into one row. Reserved. Pass 1.
+  - `score`: Per-block importance score. The last dimension is the aligned logical block count. Written only when returnChoice is 0. Pass nullptr when returnChoice is 1 or 2.
+  - `sparseIndices`: Required when returnChoice is 1 or 2. Must not be nullptr. Pass nullptr when returnChoice is 0. Slots past the valid count are -1.
+  - `sparseValues`: Written only when returnChoice is 2. Must not be nullptr. Pass nullptr when returnChoice is 0 or 1. Slots past the valid count are -inf.
+  - `sparseCount`: Required when returnChoice is 1 or 2. Must not be nullptr. Pass nullptr when returnChoice is 0. sparseCount[h,t] is the number of entries in sparseIndices[h,t,:] that are greater than or equal to 0, that is, the number of KV blocks actually selected for that row. It can be passed to generic_block_sparse_attention as sparseBlockCount.
+
   <!-- npu="A3,910b" id8 -->
-  - <term>Atlas A2 products</term>, <term>Atlas A3 products</term>:
+  - <term>Atlas A3 products</term>, <term>Atlas A2 products</term>:
       - query and key: BFLOAT16 and FLOAT16 are supported.
   <!-- end id8 -->
   <!-- npu="950" id7 -->
   - <term>Ascend 950PR&950DT products</term>:
-      - query and key: In addition to BFLOAT16 and FLOAT16, FLOAT8_E5M2 and FLOAT8_E4M3FN are supported.
+      - query and key: In addition to BFLOAT16 and FLOAT16, FLOAT8_E5M2, FLOAT8_E4M3FN, and FLOAT4_E2M1 with E8M0 scales for both inputs are supported.
   <!-- end id7 -->
+  <!-- npu="A3,910b" id10 -->
+  - <term>Atlas A3 products</term>, <term>Atlas A2 products</term>: FLOAT16 `score` and `sparseValues` are not supported. INT8 query with INT8 key is not supported.
+  <!-- end id10 -->
+  <!-- npu="950" id11 -->
+  - <term>Ascend 950PR&950DT products</term>: BFLOAT16/FLOAT16 inputs with FLOAT16 outputs are not supported. FLOAT8_E4M3FN query with FLOAT4_E2M1 key is not supported.
+  <!-- end id11 -->
+  - The implemented paths use FLOAT for both score and sparse values.
 
 - **Return value:**
 
@@ -450,7 +480,9 @@ aclnnStatus aclnnMsaIndexScore(
 
 - For FLOAT16 or BFLOAT16 inputs, query and key must have the same D, which must be a multiple of 16 in [16, 128]. N2 must be greater than 0 and N1 must be divisible by N2.
 
-- MXFP4 requires matching FLOAT4_E2M1 Q/K on Ascend 950, logical D=64 or 128, and N2=1. Apply each independent E8M0 group32 scale before the dot product; the original scalar post-matmul scale formula does not describe MXFP4 group scaling.
+<!-- npu="950" id12 -->
+- <term>Ascend 950PR&950DT products</term>: MXFP4 requires matching FLOAT4_E2M1 Q/K, logical D=64 or 128, and N2=1. Apply the independent E8M0 group32 scales for Q and K before the dot product. The original scalar post-matmul scale formula does not describe MXFP4 group scaling.
+<!-- end id12 -->
 
 - When calling ACLNN directly, all tensor data addresses, including sequence lengths, must be on the current device. Ordinary host memory is not copied automatically.
 
@@ -462,7 +494,14 @@ aclnnStatus aclnnMsaIndexScore(
     - 3 is rightDownCausal. `attenMaskOptional` is a required placeholder with shape $[2048, 2048]$. Fixed right-down causal rules determine visibility independently of its contents; custom masks are unsupported.
 - `initBlocks` and `localBlocks` must be $\ge 0$ and must not exceed the number of logical blocks (the second dimension of `blockTableOptional` for PageAttention; the aligned last dimension of score for TND). When both are 0, $local\_mask$ is skipped.
 - The query length encoded by `actualSeqQlenOptional` and the KV length encoded by `actualSeqKlenOptional` can each be zero for any request. In a prefix sum, equal adjacent entries indicate a zero length for the corresponding request. If the KV length is zero, the operator fills `score` for that request with $-\infty$.
-- `returnChoice` defaults to 0 and keeps the score-only behavior. 1 writes `sparseIndicesOptional` and `sparseCountOptional`. 2 also writes `sparseValuesOptional`. `topk` defaults to 16 and must be in [1, 128]. For TopK output, Ascend 950PR&950DT products support fp16, bf16, fp8 and MXFP4. Atlas A2/A3 products support only fp16 and bf16, with the score kept in GM workspace.
+- `returnChoice` defaults to 0 and keeps the score-only behavior. 1 writes `sparseIndicesOptional` and `sparseCountOptional`. 2 also writes `sparseValuesOptional`. `topk` defaults to 16 and must be in [1, 128]. It takes effect only when `returnChoice` is not 0.
+<!-- npu="950" id13 -->
+- <term>Ascend 950PR&950DT products</term>: TopK supports FLOAT16, BFLOAT16, FP8, and MXFP4 inputs.
+<!-- end id13 -->
+<!-- npu="A3,910b" id14 -->
+- <term>Atlas A3 products</term>, <term>Atlas A2 products</term>: TopK supports only FLOAT16 and BFLOAT16 inputs, with score kept in GM workspace.
+<!-- end id14 -->
+- Indices are zero-based logical block columns. Slots past the valid count are -1. Tail segment indices follow the other selected indices of that row.
 - Deterministic computation: the same inputs produce the same output.
 
 ## Example
@@ -572,11 +611,11 @@ struct TestCase {
     bool useInt8Key; // true: key=int8，scale=[NP,N_kv,P] 或 TND [T2,N2]
     int64_t sparseMode = kSparseModeRightDown;
     KeyLayout keyLayout = KeyLayout::BBND;
-    // 0=无；1=float8_e4m3fn；2=float8_e5m2。仅 950，query/key 同型。
+    // 0 = none, 1 = float8_e4m3fn, 2 = float8_e5m2. Query and key have the same type.
     int fp8Kind = 0;
-    // PA key dim0 间隔：1=紧凑；>1 时 storage 为 key|gap|key|...（A2/A3 与 950）。
+    // PA key spacing along dimension 0. Use 1 for compact storage or a larger value for key|gap|key|... storage.
     int64_t keyDim0Gap = 1;
-    // PA 页表宽度。为 0 时根据 kvLen 计算 maxBlocks。>256 覆盖 950 C2UB 滑窗 flush。
+    // PA table width. Use 0 to derive maxBlocks from kvLen or a value above 256 to test C2UB window flushing.
     int64_t tableWidth = 0;
 };
 
@@ -1316,7 +1355,7 @@ int main()
         {"L1-pad-q0-kv0", 8, 128, 8, {0, 32}, {0, 256}, {0, 1}, false, false},
         {"L1-pad-mid-q0", 8, 128, 8, {16, 0, 16}, {200, 0, 200}, {1, 0, 1}, false, false},
         {"L1-tnd-pad-q0-kv0", 8, 128, 0, {0, 32}, {0, 256}, {0, 1}, false, false, kSparseModeRightDown, KeyLayout::TND},
-        // 整 batch 空序列：host 跳过计算（A2/A3 与 950）。
+        // All sequences are empty, so the host skips computation.
         {"L0-all-q0", 8, 128, 8, {0}, {256}, {1}, false, false},
         {"L0-all-kv0", 8, 128, 8, {32}, {0}, {0}, false, false},
         {"L0-all-q0-kv0", 8, 128, 8, {0}, {0}, {0}, false, false},
@@ -1324,7 +1363,7 @@ int main()
         {"L0-tnd-all-q0", 8, 128, 0, {0}, {256}, {1}, false, false, kSparseModeRightDown, KeyLayout::TND},
         {"L0-tnd-all-kv0", 8, 128, 0, {32}, {0}, {0}, false, false, kSparseModeRightDown, KeyLayout::TND},
         {"L0-tnd-all-q0-kv0", 8, 128, 0, {0}, {0}, {0}, false, false, kSparseModeRightDown, KeyLayout::TND},
-        // PA key dim0 非连续（A2/A3 与 950）：间隔槽下毒，错 stride 会读到 poison。
+        // Noncontiguous PA keys. Fill gaps with poison values to detect an incorrect stride.
         {"L0-stride-bbnd", 2, 16, 2, {2}, {5}, {16}, false, false, kSparseModeRightDown, KeyLayout::BBND, 0, 2},
         {"L1-stride-bbnd",
          8,
@@ -1352,7 +1391,7 @@ int main()
          KeyLayout::BNBD,
          0,
          2},
-        // block_table 宽 257：score 末维 RoundUp=272 > UB 单窗 256，950 C2UB 滑窗 flush。
+        // A block_table width of 257 rounds the score width up to 272, forcing a flush of the 256-column C2UB window.
         {"L0-wide-table-257", 2, 16, 2, {2}, {5}, {16}, false, false, kSparseModeRightDown, KeyLayout::BBND, 0, 1, 257},
         {"L0-fp8-wide-table-257",
          2,
@@ -1385,7 +1424,7 @@ int main()
         // 短 decode：少量 M-tile + 可选宽 block_table（对齐 vLLM decode 类输入）。
         {"L0-decode-q4-kv4", 4, 128, 4, {4}, {4}, {16}, false, false},
         {"L0-decode-q4-kv4-b2", 4, 128, 8, {4, 4}, {4, 8}, {16, 16}, false, false},
-        // vLLM A5 decode 类：T1=4 Hq=4、275 可见 page（跨 C2UB 256 列窗 + 950 S-split）。
+        // vLLM Decode case with T1=4, Hq=4, and 275 visible pages. Exercises the 256-column C2UB window and S-split.
         {"L0-decode-q4-kv275", 4, 128, 275, {4}, {35200}, {274}, false, false},
         {"L0-decode-q4-kv4-table275",
          4,
@@ -1479,7 +1518,7 @@ int main()
     (void)printf("running %zu MsaIndexScore cases (soc=%s)\n", cases.size(), soc.empty() ? "?" : soc.c_str());
     for (const auto& tc : cases) {
         if (tc.fp8Kind != 0 && !isAscend950) {
-            (void)printf("  [%s] SKIP: FP8 is Ascend 950 only\n", tc.name.c_str());
+            (void)printf("  [%s] SKIP: FP8 is supported only on Ascend 950PR&950DT products\n", tc.name.c_str());
             ++skipped;
             continue;
         }
