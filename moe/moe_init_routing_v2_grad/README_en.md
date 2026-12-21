@@ -17,11 +17,19 @@ English | [简体中文](./README.md)
 ## Functional Description
 
 - **Operator function**: Backpropagation of [aclnnMoeInitRoutingV2](../moe_init_routing_v2/docs/aclnnMoeInitRoutingV2_en.md), which performs the weighted summation of tokens.
-- **Computation formulas**:
+- **Computation formula**: Each token has `topK` routing indices. Output row `i` is the sum of the gradients for these routes.
 
   $$
-  gradX_i=\sum_{t=0}^{topK}gradExpandedX[expandedRowIdx[i * topK + t]]
+  gradX_i = \sum_{t=0}^{topK-1} G(expandedRowIdx[i * topK + t])
   $$
+
+  Let `r` be a routing index and `G(r)` the gradient vector contributed by that route.
+
+  - Dropless (`dropPadMode=0`, `activeNum=0`): Use `gradExpandedX[r]`.
+  - Active (`dropPadMode=0`, `activeNum>0`): Use `gradExpandedX[r]` only if `0 <= r < activeNum`. If `r >= activeNum`, the route contributes a zero vector.
+  - DropPad (`dropPadMode=1`): Reshape `gradExpandedX` from `[E, C, H]` to `[E*C, H]`. If `r = -1`, the route is dropped and contributes a zero vector. Otherwise, use row `r` of the reshaped tensor.
+
+In DropPad mode, if `topK=2` and a token has routing indices `[0, -1]`, the second route is dropped. The gradient for that token equals row 0 of the flattened `gradExpandedX`.
 
 ## Parameter Description
 
@@ -60,14 +68,14 @@ English | [简体中文](./README.md)
     <tr>
       <td>dropPadMode</td>
       <td>Attribute</td>
-      <td>Indicates whether the scenario is a Drop type.</td>
+      <td>Set to 0 for Dropless or 1 for DropPad.</td>
       <td>INT64</td>
       <td>-</td>
     </tr>
     <tr>
       <td>activeNum</td>
       <td>Attribute</td>
-      <td>Indicates whether the Active scenario is used.</td>
+      <td>Applies only when dropPadMode is 0. A value of 0 disables truncation. A positive value specifies the number of active rows.</td>
       <td>INT64</td>
       <td>-</td>
     </tr>

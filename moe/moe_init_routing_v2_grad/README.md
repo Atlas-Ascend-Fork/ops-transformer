@@ -15,11 +15,19 @@
 ## 功能说明
 
 - **算子功能**：[aclnnMoeInitRoutingV2](../moe_init_routing_v2/docs/aclnnMoeInitRoutingV2.md)的反向传播，完成tokens的加权求和。
-- **计算公式**：
+- **计算公式**：每个 token 对应 `topK` 个路由索引。输出的第 `i` 行是这些路由的梯度之和。
 
   $$
-  gradX_i=\sum_{t=0}^{topK}gradExpandedX[expandedRowIdx[i * topK + t]]
+  gradX_i = \sum_{t=0}^{topK-1} G(expandedRowIdx[i * topK + t])
   $$
+
+  设 `r` 为路由索引，`G(r)` 为该路由贡献的梯度向量。
+
+  - Dropless（`dropPadMode=0`，`activeNum=0`）：取 `gradExpandedX[r]`。
+  - Active（`dropPadMode=0`，`activeNum>0`）：仅当 `0 <= r < activeNum` 时取 `gradExpandedX[r]`。若 `r >= activeNum`，该路由贡献零向量。
+  - DropPad（`dropPadMode=1`）：将 `gradExpandedX` 从 `[E, C, H]` 展平为 `[E*C, H]`。若 `r = -1`，该路由已丢弃，贡献零向量。否则取展平后的第 `r` 行。
+
+在 DropPad 模式下，若 `topK=2`，某个 token 的路由索引为 `[0, -1]`，则第二条路由被丢弃，该 token 的梯度等于 `gradExpandedX` 展平后的第 0 行。
 
 ## 参数说明
 
@@ -58,14 +66,14 @@
     <tr>
       <td>dropPadMode</td>
       <td>属性</td>
-      <td>表示场景是否为Drop类。</td>
+      <td>0 表示 Dropless，1 表示 DropPad。</td>
       <td>INT64</td>
       <td>-</td>
     </tr>
     <tr>
       <td>activeNum</td>
       <td>属性</td>
-      <td>表示是否为Active场景。</td>
+      <td>仅在 dropPadMode 为 0 时生效。0 表示不截断，大于 0 时指定参与累加的有效行数。</td>
       <td>INT64</td>
       <td>-</td>
     </tr>
