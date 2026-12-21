@@ -497,7 +497,7 @@ inline void SectionStreamKImpl::CalcMCacheCost(uint32_t mIdx, const ComputeConte
     bool isTailS2 =
         (mCache.s2End == gridInfo.s2BaseNum[batchCache.bIdx]) && (gridInfo.s2TailSize[batchCache.bIdx] != 0U);
     BlockType mType = (isTailM) ? TAIL_BLOCK : NORMAL_BLOCK;
-    BlockType lastS2Type = (isTailS2) ? TAIL_BLOCK : NORMAL_BLOCK;
+    BlockType lastBlockS2Type = (isTailS2) ? TAIL_BLOCK : NORMAL_BLOCK;
 
     int64_t tailBlockNum = (isTailS2) ? 1L : 0L;
 
@@ -508,15 +508,16 @@ inline void SectionStreamKImpl::CalcMCacheCost(uint32_t mIdx, const ComputeConte
 
     // HBM transfer cost
     mCache.prevS2End = preMCache.s2End;
-    int64_t hbmBlockNum = static_cast<int64_t>(mCache.s2End) - static_cast<int64_t>(mCache.prevS2End);
+    int64_t hbmBlockStart = static_cast<int64_t>(std::max(preMCache.s2End, mCache.s2Start));
+    int64_t hbmBlockNum = static_cast<int64_t>(mCache.s2End) - hbmBlockStart;
     int64_t hbmNormalBlockNum = hbmBlockNum - tailBlockNum;
-    hbmNormalBlockNum = std::max(hbmNormalBlockNum, int64_t{0});
+    hbmNormalBlockNum = std::max(hbmNormalBlockNum, INT64_ZERO);
     mCache.hbmNormalBlockCost = batchCache.hbmCost[mType][NORMAL_BLOCK];
     mCache.mCost += mCache.hbmNormalBlockCost * hbmNormalBlockNum;
 
     // Tail
-    mCache.mLastBlockCost += batchCache.typeCost[mType][lastS2Type];
-    mCache.mLastBlockCost += (hbmBlockNum > 0) ? batchCache.hbmCost[mType][lastS2Type] : 0;
+    mCache.mLastBlockCost += batchCache.typeCost[mType][lastBlockS2Type];
+    mCache.mLastBlockCost += (hbmBlockNum > 0) ? batchCache.hbmCost[mType][lastBlockS2Type] : 0;
     mCache.mCost += (isTailS2) ? mCache.mLastBlockCost : 0;
 
     // V0cost
@@ -543,7 +544,7 @@ inline int64_t SectionStreamKImpl::GetBlockCost(const MCache& mCache, uint32_t s
         blockCost += m_param.v0Cost;
     }
     // HBM
-    if (s2Idx >= mCache.prevS2End) {
+    if (s2Idx >= std::max(mCache.prevS2End, mCache.s2Start)) {
         blockCost += mCache.hbmNormalBlockCost;
     }
     return blockCost;
