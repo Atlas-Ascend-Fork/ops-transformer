@@ -15,7 +15,7 @@
 #pragma once
 
 #include "../flash_attention_score_grad_common_david.h"
-#include "../../../../common/op_kernel/arch92/dropmask_david.h"
+#include "david/dropmask_david.h"
 
 using namespace AscendC;
 using namespace AscendC::MicroAPI;

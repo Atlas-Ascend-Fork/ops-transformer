@@ -16,7 +16,7 @@
 #pragma once
 
 #include "kernel_operator.h"
-#include "../../../common/op_kernel/arch92/util_david.h"
+#include "david/util_david.h"
 #include <cstdint>
 
 using namespace davidutil;
