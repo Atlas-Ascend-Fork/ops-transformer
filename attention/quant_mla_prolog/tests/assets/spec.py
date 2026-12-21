@@ -198,6 +198,20 @@ class QuantMlaPrologTorchSpec:
 
 
 @wraps(_ordinary_reference, assigned=())
+def _arch35_reference(*args, **kwargs):
+    return _ordinary_reference(*args, _arch35=True, **kwargs)
+
+
+class QuantMlaPrologArch35Spec(QuantMlaPrologTorchSpec):
+    third_party = {"torch": _arch35_reference}
+    __call__ = staticmethod(_arch35_reference)
+
+    @staticmethod
+    def golden(*args, **kwargs):
+        return _reference(args, dict(kwargs, _arch35=True), high=True)
+
+
+@wraps(_ordinary_reference, assigned=())
 def _arch92_mix64_reference(*args, **kwargs):
     return _ordinary_reference(*args, _mx_qb_cores=64, **kwargs)
 
@@ -217,6 +231,10 @@ def _target_spec():
     switches = sys.modules.get("ttk.switches")
     config = switches.get_global_storage() if switches else None
     soc = str(getattr(config, "short_soc_version", "")).lower()
+    device = str(getattr(config, "dev_plat", "") or "").lower()
+    family = soc if device in ("", "auto") else device
+    if family.startswith(("ascend950", "dav-3510", "arch35", "3510", "a5")):
+        return QuantMlaPrologArch35Spec
     if not soc.startswith(("ascend960", "dav-9201", "arch92", "9201")):
         return QuantMlaPrologTorchSpec
     npu = getattr(sys.modules.get("torch"), "npu", None)

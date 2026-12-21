@@ -252,6 +252,49 @@ def _hif8_kv_dot(left, right, parts):
     return torch.cat(tiles)
 
 
+def _fp32_binade(value):
+    """Return the power of two of a normal FP32 magnitude, or zero for zero."""
+    return (value.view(torch.int32) & 0x7F800000).view(torch.float32)
+
+
+def _arch35_mx_wkva_block(lhs, rhs):
+    # K-major views keep independent output lanes contiguous during reduction.
+    acc = lhs.new_zeros((lhs.shape[1], rhs.shape[1]))
+    for x, w in zip(lhs.split(32), rhs.split(32)):
+        products = (x[:, :, None] * w[:, None, :]).unflatten(0, (2, 16))
+        # Each half has its own leading exponent and 18 fractional bits.
+        # The minimum nonzero product is 2**-80. Avoid dividing a zero tile by zero.
+        peak = products.abs().amax(1).clamp_min_(2.0**-80)
+        unit = _fp32_binade(peak).mul_(2.0**-18)
+        halves = products.div_(unit[:, None]).trunc_().sum(1).mul_(unit)
+
+        # Align the two nonzero partials to 23 fractional bits. A cancelled
+        # half must not determine the other half's exponent. FP64 holds the
+        # aligned integers exactly until the single FP32 accumulator rounding.
+        unit.masked_fill_(halves == 0, 0)
+        align = unit.amax(0).clamp_min_(2.0**-98).mul_(2.0**-5).double()
+        block = halves.double().div_(align).trunc_().sum(0).mul_(align)
+        step = torch.maximum(align, _fp32_binade(acc).mul_(2.0**-23))
+        total = ((acc / step).trunc_() + (block / step).trunc_()) * step
+        acc = torch.where(block == 0, acc, total.float())
+    return acc
+
+
+def _arch35_mx_wkva(left, right):
+    """Ordinary arch35 MXFP8 and HiF8 WKVA. Preserve the existing exceptional-value path."""
+    for operand in (left, right):
+        mag = operand.abs()
+        if not ((mag == 0) | ((mag >= 2.0**-40) & (mag <= 2.0**40))).all():
+            return left @ right.T
+
+    # Bound temporary products independently of token count and output width.
+    rows = max(1, _CHUNK_ELEMENTS // (32 * len(right)))
+    rhs = right.T.contiguous()
+    return torch.cat(
+        [_arch35_mx_wkva_block(x.T.contiguous(), rhs) for x in left.split(rows)]
+    )
+
+
 def _project(
     x,
     w,
@@ -264,6 +307,7 @@ def _project(
     preserve_overflow=False,
     kv_parts=0,
     ckv_only=False,
+    arch35_wkva=False,
 ):
     ref = adapter._transport().reference()
     dtype = torch.float64 if high else torch.float32
@@ -288,7 +332,7 @@ def _project(
             if kv_parts and not high and (not ckv_only or part.stop <= 512):
                 dot = _hif8_kv_dot(left, right, kv_parts)
             else:
-                dot = left @ right.T
+                dot = _arch35_mx_wkva(left, right) if arch35_wkva else left @ right.T
                 if ckv_only and kv_parts and not high and start < 512:
                     # Keep the original GEMM shape and rounding for KR.
                     kv = right[: 512 - start]
@@ -312,7 +356,7 @@ def _project(
                     preserve_group_overflow=preserve_overflow,
                 )
             else:
-                values = left @ right.T
+                values = _arch35_mx_wkva(left, right) if arch35_wkva else left @ right.T
                 if kv_parts and start < 512:
                     # Keep the original KR columns and exceptional-value path.
                     kv = right[: 512 - start]
@@ -356,9 +400,10 @@ def _rope(value, sin, cos, mode, high, *, cache=False):
     return value * cos + torch.cat((-second, first), dim=-1) * sin
 
 
-def _normalize(value, gamma, eps, scale):
+def _normalize(value, gamma, eps, scale, *, arch35_hif8=False):
     root = (value.square().mean(dim=-1, keepdim=True) + eps).sqrt()
-    if value.dtype == torch.float32:
+    # arch35 HiF8 uses the unscaled FP32 sum of squares for both QA and KV.
+    if value.dtype == torch.float32 and not arch35_hif8:
         overflow = root.isinf().flatten()
         if overflow.any():
             # A finite row can overflow the FP32 sum long before its RMS
@@ -433,15 +478,19 @@ def _arch92_wkb(left, right, result):
 
 
 def _normalized_qa(
-    x, weights, scales, gamma, weight_mode, high, table, opts, arch92_codes, qa_parts=0
+    x, weights, scales, gamma, weight_mode, high, table, opts, flush_qa, qa_parts=0
 ):
     qa = _project(
         x, weights[0], scales[0], scales[1], weight_mode, high, table, kv_parts=qa_parts
     )
-    # arch92 vector division flushes a subnormal numerator. Multiplication
+    # Vector division flushes a subnormal numerator. Multiplication
     # by gamma follows the division and can itself produce a subnormal.
     return _normalize(
-        _flush_subnormal(qa) if arch92_codes else qa, gamma, opts[0], opts[1]
+        _flush_subnormal(qa) if flush_qa else qa,
+        gamma,
+        opts[0],
+        opts[1],
+        arch35_hif8=opts[6],
     )
 
 
@@ -463,14 +512,23 @@ def _query(
     peak_only=False,
     arch92_codes=False,
     normalized_qa=None,
+    arch35_codes=False,
 ):
     wqb, sqb = weights[1], scales[2]
-    rope_mode, return_qr, qb_parts = opts[3:]
+    rope_mode, return_qr, qb_parts = opts[3:6]
     ref = adapter._transport().reference()
     cq = normalized_qa
     if cq is None:
         cq = _normalized_qa(
-            x, weights, scales, gamma, weight_mode, high, table, opts, arch92_codes
+            x,
+            weights,
+            scales,
+            gamma,
+            weight_mode,
+            high,
+            table,
+            opts,
+            arch92_codes or arch35_codes,
         )
     empty = cq.new_empty(0)
     if high:
@@ -502,6 +560,11 @@ def _query(
         )
         if qb_parts > 1:
             qb = _mx_qb_overflow(qr, wqb, qr_scale_out, sqb, qb, qb_parts)
+        if arch35_codes:
+            qb = _flush_subnormal(qb)
+            if return_qr and not peak_only:
+                # QR's encoding Div flushes subnormal FP32 inputs. Keep Q independent.
+                qr = qr.masked_fill(cq.abs() < torch.finfo(torch.float32).tiny, 0)
         if not return_qr:
             qr = qr.new_empty(0)
             qr_scale_out = qr_scale_out.new_empty(0)
@@ -567,7 +630,7 @@ def _query(
 def _cache_rows(kva, gamma, sin, cos, static_scale, mode, high, opts):
     eps, _, kvr_scale, rope_mode = opts[:4]
     ref = adapter._transport().reference()
-    kv = _normalize(kva[:, :512], gamma, eps, kvr_scale)
+    kv = _normalize(kva[:, :512], gamma, eps, kvr_scale, arch35_hif8=opts[6])
     kr = _rope(kva[:, 512:], sin, cos, rope_mode, high, cache=True)
     if high:
         groups = kva.new_empty(0)
@@ -627,6 +690,7 @@ def _query_blocks(
     parts,
     arch92_codes,
     qa_parts=0,
+    arch35_codes=False,
 ):
     """Keep HiF8 QR and Q scales global even when their peaks are in different blocks."""
 
@@ -655,7 +719,13 @@ def _query_blocks(
         qr_global = gamma.new_zeros(1)
         for part in parts:
             cq = _normalized_qa(
-                *inputs(part), gamma, weight_mode, False, table, opts, arch92_codes
+                *inputs(part),
+                gamma,
+                weight_mode,
+                False,
+                table,
+                opts,
+                arch92_codes or arch35_codes,
             )
             qr_global = torch.maximum(qr_global, _global_scale(cq))
 
@@ -676,6 +746,7 @@ def _query_blocks(
             peak_only,
             arch92_codes,
             normalized_qa=None if normalized_qa is None else normalized_qa[part],
+            arch35_codes=arch35_codes,
         )
 
     if not high and mode == 3 and len(parts) > 1:
@@ -707,6 +778,7 @@ def _assemble(
     qa_parts=0,
     ckv_only=False,
     flush_kv=False,
+    arch35_wkva=False,
 ):
     t, heads, width = len(x), len(wkb), len(weights[2])
     chunk = max(1, _CHUNK_ELEMENTS // max(heads * width, x.shape[1], len(gamma)))
@@ -731,7 +803,10 @@ def _assemble(
                 )
             result[slot][part].copy_(value)
 
+    arch35_hif8 = opts[6]
+
     def queries(promote):
+        requant = high and not promote and mode == 3
         return _query_blocks(
             x,
             weights,
@@ -746,8 +821,9 @@ def _assemble(
             table,
             opts,
             parts,
-            arch92_codes=arch92 and high and not promote and mode == 3,
+            arch92_codes=arch92 and requant,
             qa_parts=qa_parts if not promote else 0,
+            arch35_codes=arch35_hif8 and requant,
         )
 
     # Mode 3 compares packed Cache codes, with no real-domain Cache slot.
@@ -771,8 +847,10 @@ def _assemble(
                     False,
                     table,
                     opts,
-                    arch92,
+                    arch92 or arch35_hif8,
                 )
+                if arch35_hif8:
+                    value = _flush_subnormal(value)
             if value is not None:
                 save(
                     slot, part, value.codes if isinstance(value, HiF8Output) else value
@@ -789,6 +867,7 @@ def _assemble(
             preserve_overflow=True,
             kv_parts=kv_parts,
             ckv_only=ckv_only,
+            arch35_wkva=arch35_wkva,
         )
         if flush_kv:
             # Only Div's FP32 numerator is flushed, before gamma. Leave KR intact.
@@ -1045,6 +1124,7 @@ def reference(
     return_qr=False,
     weight_format=None,
     _mx_qb_cores=None,
+    _arch35=False,
     **context,
 ):
     adapter._validate_unknown_attributes(context)
@@ -1164,11 +1244,12 @@ def reference(
     )
     if ckv_only:
         kv_parts = _hif8_cache_parts(len(x), heads, dim, dn)
-    opts = (*scalars, rope, return_qr, qb_parts)
     table = hif8_table().to(device) if weight_mode == 2 else None
     scales = (sx, *sw)
     soc = str(context.get("short_soc_version", "")).lower()
     arch92 = soc.startswith(("ascend960", "dav-9201", "arch92", "9201"))
+    arch35 = _arch35 and not arch92
+    opts = (*scalars, rope, return_qr, qb_parts, arch35 and weight_mode == 2)
     return _assemble(
         x,
         weights,
@@ -1190,4 +1271,5 @@ def reference(
         qa_parts=qa_parts,
         ckv_only=ckv_only,
         flush_kv=_mx_qb_cores == 64 and mode == 3,
+        arch35_wkva=arch35 and not high and weight_mode in (1, 2),
     )

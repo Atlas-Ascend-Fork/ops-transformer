@@ -179,16 +179,21 @@ def _qa_partitions(tokens, dim, rank, options, heads=0):
     return parts
 
 
+def _k16_dot(left, right):
+    """Round each group of 16 BF16 products into the FP32 accumulator."""
+    acc = 0.0
+    for k in range(0, left.shape[-1], 16):
+        group = slice(k, k + 16)
+        dot = left[..., group].double() @ right[..., group, :].double()
+        acc = _ftz(dot.add_(acc).float())
+    return acc
+
+
 def _cube_ftz(left, right, parts=1):
     """Arch92 BF16 dot products with FP32 K=16 updates and split-K pair reduction."""
     partials = []
     for lhs, rhs in zip(left.chunk(parts, -1), right.chunk(parts, -2)):
-        acc = 0.0
-        for k in range(0, lhs.shape[-1], 16):
-            group = slice(k, k + 16)
-            dot = lhs[..., group].double() @ rhs[..., group, :].double()
-            acc = _ftz((acc + dot).float())
-        partials.append(acc)
+        partials.append(_k16_dot(lhs, rhs))
     result = 0.0
     for j in range(0, len(partials), 2):
         pair = partials[j]
@@ -199,20 +204,13 @@ def _cube_ftz(left, right, parts=1):
 
 
 def _arch92_qa_norm(qa, gamma, epsilon):
-    # QaRmsNorm accumulates one FP32 scalar per 64-lane reduction. A
-    # whole-row mean can round QR to the other BF16 neighbour before WQB.
-    def mean_square(rows):
-        sums = rows.square().unflatten(-1, (-1, 64)).sum(-1, keepdim=True)
-        total = sums[:, 0]
-        for segment in sums.unbind(1)[1:]:
-            total = total + segment
-        return total * (1.0 / rows.shape[-1])
+    from .numerics import qa_mean_square
 
-    mean = mean_square(qa) + epsilon
+    mean = qa_mean_square(qa) + epsilon
     root = mean.sqrt()
     large = (mean > 2.0**126).flatten()
     if large.any():
-        scaled = mean_square(qa[large] * 2.0**-72)
+        scaled = qa_mean_square(qa[large] * 2.0**-72)
         root[large] = (scaled + epsilon * 2.0**-144).sqrt() * 2.0**72
     return _ftz(qa) / root * gamma.float()
 
@@ -226,11 +224,13 @@ def _ordinary_query(ref, x, weights, gamma, sin, cos, options, arch92, tokens):
     # significant fraction of the HiF8 codes. Bound full K16 replay to
     # that window, using the original token count, never the chunk length.
     single_window = arch92 and tokens <= 128
+    arch35 = options.get("arch35", False)
+    dot = _k16_dot if arch35 else torch.matmul
     if single_window:
         parts = _qa_partitions(tokens, x.shape[1], len(wqa), options, heads)
         qa = _cube_ftz(x, wqa.T, parts)
     else:
-        qa = x.float() @ wqa.T
+        qa = dot(x.float(), wqa.T)
         if arch92:
             _replay_tiny(
                 x,
@@ -244,16 +244,18 @@ def _ordinary_query(ref, x, weights, gamma, sin, cos, options, arch92, tokens):
     if single_window:
         cq = _arch92_qa_norm(qa, gamma, options["norm_eps"])
     else:
-        cq = rms_norm(_ftz(qa) if arch92 else qa, gamma, options["norm_eps"])
+        cq = rms_norm(
+            _ftz(qa) if arch92 else qa, gamma, options["norm_eps"], arch35_qa=arch35
+        )
     cq = (cq * options["qr_scale"]).bfloat16().float()
-    qb = cq @ wqb.T
+    qb = dot(cq, wqb.T)
     if arch92:
         _replay_tiny(cq, wqb.T, qb)
     qb = ref._preserve_bf16_cube_overflow(cq, wqb, qb.bfloat16().float())
     qb = qb.reshape(len(x), heads, -1)
     latent, rotary = qb[..., :dn], qb[..., dn:]
     nope = torch.einsum("tnd,ndk->tnk", latent, wkb)
-    if arch92:
+    if arch92 or arch35:
         _replay_tiny(latent.transpose(0, 1), wkb, nope.transpose(0, 1))
     nope = ref._wkb_projection(latent, wkb, nope)
     rope = ref._rope(rotary, sin, cos, options["rope_mode"])
@@ -296,6 +298,8 @@ def _hif8_query(ref, x, wqa, wqb, wkb, gamma, sin, cos, options, *, arch92=False
         denominator = torch.where(
             peak == 0, 1.0, ref._dynamic_descale(peak, ref._HIF8_MAX)
         )
+        if options.get("arch35"):
+            denominator = _ftz(denominator)
         gain = 1.0
     for start in range(0, tokens, chunk):
         section = slice(start, start + chunk)
@@ -576,11 +580,14 @@ def mla_prolog_v4_golden(
     )
     if numeric_views:
         from .l2_views import comparison_outputs, mask_rows
+        from .numerics import is_arch35
 
         if qkv_mode == 1:
             groups = mask_rows(groups, cache_index)
         elif qkv_mode == 3:
-            code_options = dict(options, weight_format=weight_format)
+            code_options = dict(
+                options, weight_format=weight_format, arch35=is_arch35(soc)
+            )
             q_ref = _hif8_query(
                 reference,
                 x,

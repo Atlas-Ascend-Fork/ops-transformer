@@ -13,6 +13,7 @@
 import torch
 
 import mla_prolog_v4_ttk_ops as adapter
+from .golden import _k16_dot
 from .numerics import rms_norm
 from .l2_views import (
     cache_offsets,
@@ -82,11 +83,36 @@ def _front_projection(x, weight):
     return (x.float() @ weight.T).bfloat16()
 
 
-def _a5_cpu_projection(x, weight):
+def _arch35_cpu_projection(x, weight):
     from .golden import _cube_ftz
 
     # Round each group of 16 products into the FP32 accumulator.
     return _cube_ftz(x, weight.T).bfloat16()
+
+
+def _arch35_qa_sqrt(value):
+    """Approximate arch35 FP32 vsqrt for ordinary HiF8 QA, without a lookup table."""
+
+    mantissa, exponent = torch.frexp(value.double())
+    x = 2 * mantissa
+    narrow = x < 1.25
+    width = torch.where(narrow, 1 / 64, 1 / 32).double()
+    mid = ((x / width).floor() + 0.5) * width
+    # Interpolate sqrt at the midpoint and two symmetric nodes. On the
+    # wider intervals use Chebyshev nodes to bound the interpolation error.
+    radius = torch.where(narrow, width / 2, width * (3**0.5 / 4))
+    t = (x - mid) / radius
+    lo, hi = (mid - radius).sqrt(), (mid + radius).sqrt()
+    # Approximate the fixed-point stages with Q25 endpoints and a Q28 result.
+    lo = torch.where(narrow, (lo * 2**25).floor() / 2**25, lo)
+    hi = torch.where(narrow, (hi * 2**25).floor() / 2**25, hi)
+    center = mid.sqrt()
+    root = center + t * ((hi - lo) + t * (hi + lo - 2 * center)) / 2
+    root = (root * 2**28).floor() / 2**28
+    root = torch.where(exponent % 2 == 0, root * 2**0.5, root)
+    result = torch.ldexp(root, (exponent - 1) // 2).float()
+    normal = (value >= torch.finfo(value.dtype).tiny) & value.isfinite()
+    return torch.where(normal, result, value.sqrt())
 
 
 def _query(
@@ -101,15 +127,19 @@ def _query(
     rope_mode,
     *,
     front=_front_projection,
+    arch35_hif8=False,
     cq=None,
 ):
     wqa, wqb, wkb = weights
     heads, dn = wkb.shape[:2]
     if cq is None:
         qa = front(x, wqa)
-        cq = (rms_norm(qa, gamma, norm_eps) * qr_scale).bfloat16()
+        sqrt_fn = _arch35_qa_sqrt if arch35_hif8 else torch.sqrt
+        norm = rms_norm(qa, gamma, norm_eps, arch35_qa=arch35_hif8, sqrt_fn=sqrt_fn)
+        cq = (norm * qr_scale).bfloat16()
     activation = cq.float()
-    qb = (activation @ wqb.T).bfloat16().float()
+    qb_dot = _k16_dot if arch35_hif8 else torch.matmul
+    qb = qb_dot(activation, wqb.T).bfloat16().float()
     # Only replay finite dots at risk of FP32 overflow. A BLAS reduction
     # can otherwise cancel infinities from separate partial sums into NaN.
     qb = ref._preserve_bf16_cube_overflow(activation, wqb, qb).reshape(
@@ -189,8 +219,8 @@ def xpu_reference(
     **context,
 ):
     adapter._validate_unknown_attributes(context)
-    a5_cpu = _a5_reference and x.device.type == "cpu"
-    front = _a5_cpu_projection if a5_cpu else _front_projection
+    arch35_cpu = _a5_reference and x.device.type == "cpu"
+    front = _arch35_cpu_projection if arch35_cpu else _front_projection
     norm_eps, qr_scale, kvr_scale, mode, layout, rope_mode = (
         adapter._validate_attributes(
             norm_eps,
@@ -254,6 +284,7 @@ def xpu_reference(
             *trig(section),
             rope_mode,
             front=front,
+            arch35_hif8=arch35_cpu and mode == 3,
             cq=cq,
         )
 
@@ -261,8 +292,8 @@ def xpu_reference(
     try:
         torch.set_float32_matmul_precision("highest")
         peak = None
-        # Reuse the existing QR output for A5's second HiF8 pass only.
-        reuse_qr = a5_cpu and return_qr and mode == 3 and tokens > chunk
+        # Reuse the existing QR output for arch35's second HiF8 pass only.
+        reuse_qr = arch35_cpu and return_qr and mode == 3 and tokens > chunk
         if mode == 3 and tokens > chunk:
             # All heads and tokens share one scale, including across chunks.
             peak = x.new_zeros((1,), dtype=torch.float32)

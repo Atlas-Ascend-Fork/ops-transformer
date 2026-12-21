@@ -12,9 +12,41 @@
 import torch
 
 
-def rms_norm(value, gamma, epsilon):
+def is_arch35(soc):
+    family = str(soc).strip().lower().split("_", 1)[0]
+    return family in (
+        "ascend950",
+        "ascend950pr",
+        "ascend950dt",
+        "dav-3510",
+        "arch35",
+        "3510",
+        "a5",
+    )
+
+
+def qa_mean_square(value, *, arch35=False):
+    # Reduce each 64-lane register, then add its FP32 sum in register order.
+    sums = value.square().unflatten(-1, (-1, 64))
+    if arch35:
+        for _ in range(6):
+            sums = sums[..., 0::2] + sums[..., 1::2]
+    else:
+        sums = sums.sum(-1, keepdim=True)
+    total = sums[:, 0]
+    for segment in sums.unbind(1)[1:]:
+        total = total + segment
+    return total * (1.0 / value.shape[-1])
+
+
+def rms_norm(value, gamma, epsilon, *, arch35_qa=False, sqrt_fn=torch.sqrt):
     value = value.float()
-    root = (value.square().mean(-1, keepdim=True) + epsilon).sqrt()
+    mean = (
+        qa_mean_square(value, arch35=True)
+        if arch35_qa
+        else value.square().mean(-1, keepdim=True)
+    )
+    root = sqrt_fn(mean + epsilon)
     overflow = root.isinf().flatten()
     if overflow.any():
         # Independently recompute just the overflowing rows, using a power

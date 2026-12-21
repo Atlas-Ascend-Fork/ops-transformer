@@ -223,13 +223,13 @@ class QuantL2Tests(unittest.TestCase):
                 weight, mode = attrs["w_qr_quant_mode"], attrs["qkv_quant_mode"]
                 self.assertEqual(len(shapes), 16)
                 self.assertEqual(formats[11], "ND")
-                self.assertNotIn("weight_format", attrs)
                 if weight == 3:
                     self.assertEqual(suffix, "_redline")
                     self.assertEqual(row["is_enabled"], "TRUE")
                     hif4_modes.append(mode)
                     self._check_hif4_redline(shapes, formats, types, attrs)
                 else:
+                    self.assertNotIn("weight_format", attrs)
                     self.assertIn((weight, mode), MODES)
                     self.assertEqual(
                         types[0], "hifloat8" if weight == 2 else "float8_e4m3fn"

@@ -5547,6 +5547,7 @@ class _QuantMlaPrologKernel:
         split_m,
         hif_profile,
         prefill_cache=False,
+        staged_hif_decode=False,
     ):
         (
             qa_tiling,
@@ -5568,6 +5569,10 @@ class _QuantMlaPrologKernel:
         self.resident_qr_batch_rows = _hif_resident_qr_batch_rows(
             q_lora, qa_tiling[1], self.window_rows, hif_profile
         )
+        self.staged_hif_decode = staged_hif_decode
+        if staged_hif_decode:
+            # Each of the 64 workers owns two contiguous rows with one shared scale.
+            self.resident_qr_batch_rows = 2
         qa_rows, kva_rows, self.head_rows = tile_rows[:3]
         qb_rows = tile_rows[3] if len(tile_rows) > 3 else PROJECTION_ROWS
         self.head_waves = _uses_head_waves(schedule)
@@ -5685,6 +5690,9 @@ class _QuantMlaPrologKernel:
                 w_qr_quant_mode,
                 weight_is_nz,
                 qb_tiling,
+                # One task per core: keep QR in L1 and stream two K1024 WQB
+                # panels without changing the K128 MMAD accumulation order.
+                front_kn=staged_hif_decode,
                 tile_rows=qb_rows,
             )
         self.qa_tail, self.kva_tail, self.qb_tail = self.qa, self.kva, self.qb
@@ -6537,7 +6545,14 @@ class _QuantMlaPrologKernel:
                 # The prepare boundary drained Cube. Only Vector cache work intervened.
                 wkb_ctrl = get_ctrl()
                 if is_aic():
-                    set_ctrl(wkb_ctrl & ~GLOBAL_SATURATION_CTRL)
+                    # Mode 3 needs MMAD and Fixpipe to preserve NaN/Inf for the Q scale.
+                    if dsl.const_expr(self.qkv_mode == 3):
+                        set_ctrl(
+                            (wkb_ctrl & ~GLOBAL_SATURATION_CTRL)
+                            | FLOAT_NON_SATURATION_CTRL
+                        )
+                    else:
+                        set_ctrl(wkb_ctrl & ~GLOBAL_SATURATION_CTRL)
             _absorb_query(
                 q_nope_bf16,
                 wkb,
@@ -6548,7 +6563,8 @@ class _QuantMlaPrologKernel:
                 self.split_m,
                 self.head_rows,
             )
-            if dsl.const_expr(self.qr_mode == 2):
+            # Single-window BF16 decode exits directly through the final CTRL fence.
+            if dsl.const_expr(self.qr_mode == 2 and not self.staged_hif_decode):
                 _sync_set_cube_ctrl(wkb_ctrl)
         if dsl.const_expr(self.qkv_mode == 2 and not self.quantize_q):
             # Q quantization reads MM4 output. Split-M keeps the same row
@@ -13341,7 +13357,9 @@ def _build_fused_program(
     qr_rows = dsl.Dim("qr_rows", min=1)
     if w_qr_quant_mode == 2:
         window = schedule[-2]
-        if hif_profile in (QR_GLOBAL_PREPASS, QR_PREFILL_RESIDENT):
+        if tokens is not None:
+            T = tokens
+        elif hif_profile in (QR_GLOBAL_PREPASS, QR_PREFILL_RESIDENT):
             # A single wide window binds exactly its static token count on either QR path.
             T = window if schedule[-1] else dsl.Dim("tokens", min=window + 1)
             work_rows = window
@@ -13491,7 +13509,9 @@ def _build_fused_program(
     )
     # Existing long-window kernels already fuse cache RoPE. Only specialize
     # the exported host symbol when the full-token guard changes its behavior.
-    if prefill_cache and not (
+    if tokens is not None:
+        kernel_config += (prefill_cache, True)
+    elif prefill_cache and not (
         _use_worker_q_peaks(hif_profile, qkv_quant_mode, N, schedule)
         and schedule[-2] >= HIF_PREFILL_WINDOW_ROWS
     ):
@@ -14371,6 +14391,15 @@ def _program_parameters(
             hif_profile,
             prefill_cache,
         )
+        # Key the full MIX64 wave separately from shorter inputs sharing its window.
+        if (
+            (T, dim, q_lora, Dn, Dr, cores) == (128, 6144, 2048, 192, 64, 64)
+            and N in (2, 4)
+            and (w_qr_quant_mode, qkv_quant_mode, cache_mode, rope_mode) == (2, 0, 0, 1)
+            and weight_is_nz
+            and not return_qr
+        ):
+            parameters += (T,)
     return parameters
 
 
@@ -14502,8 +14531,9 @@ def execute_async(
         cache_mode,
         rope_mode,
         selected_core_num,
+        return_qr,
     )
-    schedule, split_m, hif_profile, _ = parameters[-4:]
+    schedule, split_m, hif_profile, _ = parameters[10:14]
     window = selected_core_num * schedule[4][2] if split_m else schedule[-2]
     work_rows = min(T, window)
     resident_qr = hif_profile in (
