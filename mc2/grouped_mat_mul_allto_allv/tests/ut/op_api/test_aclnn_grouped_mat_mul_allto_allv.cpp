@@ -425,4 +425,29 @@ TEST_F(L2GroupedMatMulAlltoAllvTest, TestSecondApiDirect)
     EXPECT_EQ(aclRet, ACLNN_SUCCESS);
 }
 
+extern "C" void NnopbaseSetUserHandle(void* executor, void* handle);
+
+// A5 second API: null handle → COMM_MODE_CCU; seeded handle → AICPU
+TEST_F(L2GroupedMatMulAlltoAllvTest, TestSecondApiDirectA5)
+{
+    op::SetPlatformNpuArch(Ops::Base::DAV_3510);
+    EXPECT_NE(aclnnGroupedMatMulAlltoAllv(nullptr, 0, nullptr, nullptr), ACLNN_ERR_PARAM_NULLPTR);
+
+    char fakeExecStorage = 0;
+    auto* fakeExec = reinterpret_cast<aclOpExecutor*>(&fakeExecStorage);
+    // COMM_MODE_AICPU == 1
+    NnopbaseSetUserHandle(fakeExec, reinterpret_cast<void*>(static_cast<uintptr_t>(1)));
+    EXPECT_NE(aclnnGroupedMatMulAlltoAllv(nullptr, 0, fakeExec, nullptr), ACLNN_ERR_PARAM_NULLPTR);
+    op::SetPlatformSocVersion(op::SocVersion::ASCEND910_93);
+}
+
+// A6 shares A5 second-API path
+TEST_F(L2GroupedMatMulAlltoAllvTest, TestSecondApiDirectA6)
+{
+    op::SetPlatformNpuArch(Ops::Base::DAV_9201);
+    aclnnStatus aclRet = aclnnGroupedMatMulAlltoAllv(nullptr, 0, nullptr, nullptr);
+    EXPECT_NE(aclRet, ACLNN_ERR_PARAM_NULLPTR);
+    op::SetPlatformSocVersion(op::SocVersion::ASCEND910_93);
+}
+
 } // namespace GroupedMatMulAlltoAllvUT

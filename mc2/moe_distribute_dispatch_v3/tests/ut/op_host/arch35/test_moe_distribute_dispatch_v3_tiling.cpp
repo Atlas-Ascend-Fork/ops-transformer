@@ -196,4 +196,384 @@ TEST_F(MoeDistributeDispatchV3Arch35TilingTest, Arch35_TestTilingParse)
     ASSERT_EQ(ret, ge::GRAPH_SUCCESS);
 }
 
+static std::vector<gert::TilingContextPara::OpAttr> MakeV3A5Attrs(int64_t quantMode, const char* commAlg,
+                                                                  int64_t sharedExpertNum = 1,
+                                                                  int64_t sharedExpertRankNum = 1)
+{
+    return {{"ep_world_size", Ops::Transformer::AnyValue::CreateFrom<int64_t>(8)},
+            {"ep_rank_id", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+            {"moe_expert_num", Ops::Transformer::AnyValue::CreateFrom<int64_t>(7)},
+            {"ccl_buffer_size", Ops::Transformer::AnyValue::CreateFrom<int64_t>(64LL * 1024 * 1024)},
+            {"tp_world_size", Ops::Transformer::AnyValue::CreateFrom<int64_t>(1)},
+            {"tp_rank_id", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+            {"expert_shard_type", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+            {"shared_expert_num", Ops::Transformer::AnyValue::CreateFrom<int64_t>(sharedExpertNum)},
+            {"shared_expert_rank_num", Ops::Transformer::AnyValue::CreateFrom<int64_t>(sharedExpertRankNum)},
+            {"quant_mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(quantMode)},
+            {"global_bs", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+            {"expert_token_nums_type", Ops::Transformer::AnyValue::CreateFrom<int64_t>(1)},
+            {"comm_alg", Ops::Transformer::AnyValue::CreateFrom<std::string>(commAlg)},
+            {"zero_expert_num", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+            {"copy_expert_num", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+            {"const_expert_num", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)}};
+}
+
+// 带 scales：命中 Helper::CheckScaleTensorDim(isScales=true) 静态量化 1D
+TEST_F(MoeDistributeDispatchV3Arch35TilingTest, A5StaticHif8OneDimScales)
+{
+    struct MoeDistributeDispatchV3CompileInfo {
+    } compileInfo;
+    gert::TilingContextPara tilingContextPara("MoeDistributeDispatchV3",
+                                              {
+                                                  {{{2052}, {2052}}, ge::DT_INT32, ge::FORMAT_ND},
+                                                  {{{8, 7168}, {8, 7168}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                                  {{{8, 7}, {8, 7}}, ge::DT_INT32, ge::FORMAT_ND},
+                                                  {{{1}, {1}}, ge::DT_FLOAT, ge::FORMAT_ND},
+                                              },
+                                              {
+                                                  {{{64, 7168}, {64, 7168}}, ge::DT_HIFLOAT8, ge::FORMAT_ND},
+                                                  {{{64}, {64}}, ge::DT_FLOAT, ge::FORMAT_ND},
+                                                  {{{8192}, {8192}}, ge::DT_INT32, ge::FORMAT_ND},
+                                                  {{{1}, {1}}, ge::DT_INT64, ge::FORMAT_ND},
+                                                  {{{8}, {8}}, ge::DT_INT32, ge::FORMAT_ND},
+                                                  {{{1}, {1}}, ge::DT_INT32, ge::FORMAT_ND},
+                                              },
+                                              MakeV3A5Attrs(1, "fullmesh_v2"), &compileInfo, "3510", 20, 196608);
+    Mc2ExecuteTestCase(tilingContextPara, {{"rankNum", 8}}, ge::GRAPH_SUCCESS, UINT64_MAX);
+}
+
+// 静态量化 2D scales
+TEST_F(MoeDistributeDispatchV3Arch35TilingTest, A5StaticInt8TwoDimScales)
+{
+    struct MoeDistributeDispatchV3CompileInfo {
+    } compileInfo;
+    gert::TilingContextPara tilingContextPara("MoeDistributeDispatchV3",
+                                              {
+                                                  {{{2052}, {2052}}, ge::DT_INT32, ge::FORMAT_ND},
+                                                  {{{8, 7168}, {8, 7168}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                                  {{{8, 7}, {8, 7}}, ge::DT_INT32, ge::FORMAT_ND},
+                                                  {{{8, 7168}, {8, 7168}}, ge::DT_FLOAT, ge::FORMAT_ND},
+                                              },
+                                              {
+                                                  {{{64, 7168}, {64, 7168}}, ge::DT_INT8, ge::FORMAT_ND},
+                                                  {{{64}, {64}}, ge::DT_FLOAT, ge::FORMAT_ND},
+                                                  {{{8192}, {8192}}, ge::DT_INT32, ge::FORMAT_ND},
+                                                  {{{1}, {1}}, ge::DT_INT64, ge::FORMAT_ND},
+                                                  {{{8}, {8}}, ge::DT_INT32, ge::FORMAT_ND},
+                                                  {{{1}, {1}}, ge::DT_INT32, ge::FORMAT_ND},
+                                              },
+                                              MakeV3A5Attrs(1, "fullmesh_v2"), &compileInfo, "3510", 20, 196608);
+    Mc2ExecuteTestCase(tilingContextPara, {{"rankNum", 8}}, ge::GRAPH_SUCCESS, UINT64_MAX);
+}
+
+// 非静态量化 + 错误 scales 维数 → CheckScaleTensorDim 失败分支
+TEST_F(MoeDistributeDispatchV3Arch35TilingTest, A5NonStaticScalesBadDim)
+{
+    struct MoeDistributeDispatchV3CompileInfo {
+    } compileInfo;
+    gert::TilingContextPara tilingContextPara("MoeDistributeDispatchV3",
+                                              {
+                                                  {{{2052}, {2052}}, ge::DT_INT32, ge::FORMAT_ND},
+                                                  {{{8, 7168}, {8, 7168}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                                  {{{8, 7}, {8, 7}}, ge::DT_INT32, ge::FORMAT_ND},
+                                                  {{{1}, {1}}, ge::DT_FLOAT, ge::FORMAT_ND},
+                                              },
+                                              {
+                                                  {{{64, 7168}, {64, 7168}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                                  {{{64}, {64}}, ge::DT_FLOAT, ge::FORMAT_ND},
+                                                  {{{8192}, {8192}}, ge::DT_INT32, ge::FORMAT_ND},
+                                                  {{{1}, {1}}, ge::DT_INT64, ge::FORMAT_ND},
+                                                  {{{8}, {8}}, ge::DT_INT32, ge::FORMAT_ND},
+                                                  {{{1}, {1}}, ge::DT_INT32, ge::FORMAT_ND},
+                                              },
+                                              MakeV3A5Attrs(0, "fullmesh_v2"), &compileInfo, "3510", 20, 196608);
+    Mc2ExecuteTestCase(tilingContextPara, {{"rankNum", 8}}, ge::GRAPH_FAILED, 0U);
+}
+
+// 静态量化 scales 三维非法
+TEST_F(MoeDistributeDispatchV3Arch35TilingTest, A5StaticScalesBad3Dim)
+{
+    struct MoeDistributeDispatchV3CompileInfo {
+    } compileInfo;
+    gert::TilingContextPara tilingContextPara("MoeDistributeDispatchV3",
+                                              {
+                                                  {{{2052}, {2052}}, ge::DT_INT32, ge::FORMAT_ND},
+                                                  {{{8, 7168}, {8, 7168}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                                  {{{8, 7}, {8, 7}}, ge::DT_INT32, ge::FORMAT_ND},
+                                                  {{{8, 7168, 1}, {8, 7168, 1}}, ge::DT_FLOAT, ge::FORMAT_ND},
+                                              },
+                                              {
+                                                  {{{64, 7168}, {64, 7168}}, ge::DT_HIFLOAT8, ge::FORMAT_ND},
+                                                  {{{64}, {64}}, ge::DT_FLOAT, ge::FORMAT_ND},
+                                                  {{{8192}, {8192}}, ge::DT_INT32, ge::FORMAT_ND},
+                                                  {{{1}, {1}}, ge::DT_INT64, ge::FORMAT_ND},
+                                                  {{{8}, {8}}, ge::DT_INT32, ge::FORMAT_ND},
+                                                  {{{1}, {1}}, ge::DT_INT32, ge::FORMAT_ND},
+                                              },
+                                              MakeV3A5Attrs(1, "fullmesh_v2"), &compileInfo, "3510", 20, 196608);
+    Mc2ExecuteTestCase(tilingContextPara, {{"rankNum", 8}}, ge::GRAPH_FAILED, 0U);
+}
+
+// —— 抬升 v2_tiling_arch35：量化 dtype / CheckQuantModeAndScales 分支 ——
+
+// A5 上 HIF4_QUANT 应失败（CheckHif4QuantOnCurrentPlatform）
+TEST_F(MoeDistributeDispatchV3Arch35TilingTest, A5Hif4QuantRejectedOn3510)
+{
+    struct MoeDistributeDispatchV3CompileInfo {
+    } compileInfo;
+    gert::TilingContextPara tilingContextPara("MoeDistributeDispatchV3",
+                                              {
+                                                  {{{2052}, {2052}}, ge::DT_INT32, ge::FORMAT_ND},
+                                                  {{{8, 7168}, {8, 7168}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                                  {{{8, 7}, {8, 7}}, ge::DT_INT32, ge::FORMAT_ND},
+                                              },
+                                              {
+                                                  {{{64, 7168}, {64, 7168}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                                  {{{64}, {64}}, ge::DT_FLOAT, ge::FORMAT_ND},
+                                                  {{{8192}, {8192}}, ge::DT_INT32, ge::FORMAT_ND},
+                                                  {{{1}, {1}}, ge::DT_INT64, ge::FORMAT_ND},
+                                                  {{{8}, {8}}, ge::DT_INT32, ge::FORMAT_ND},
+                                                  {{{1}, {1}}, ge::DT_INT32, ge::FORMAT_ND},
+                                              },
+                                              MakeV3A5Attrs(6, "fullmesh_v2"), &compileInfo, "3510", 20, 196608);
+    Mc2ExecuteTestCase(tilingContextPara, {{"rankNum", 8}}, ge::GRAPH_FAILED, 0U);
+}
+
+// MX_QUANT 成功路径 → CheckTensorDataTypeMxfp8
+TEST_F(MoeDistributeDispatchV3Arch35TilingTest, A5MxQuantE4M3Success)
+{
+    struct MoeDistributeDispatchV3CompileInfo {
+    } compileInfo;
+    gert::TilingContextPara tilingContextPara("MoeDistributeDispatchV3",
+                                              {
+                                                  {{{2052}, {2052}}, ge::DT_INT32, ge::FORMAT_ND},
+                                                  {{{8, 7168}, {8, 7168}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                                  {{{8, 7}, {8, 7}}, ge::DT_INT32, ge::FORMAT_ND},
+                                              },
+                                              {
+                                                  {{{64, 7168}, {64, 7168}}, ge::DT_FLOAT8_E4M3FN, ge::FORMAT_ND},
+                                                  {{{64, 224}, {64, 224}}, ge::DT_FLOAT8_E8M0, ge::FORMAT_ND},
+                                                  {{{8192}, {8192}}, ge::DT_INT32, ge::FORMAT_ND},
+                                                  {{{1}, {1}}, ge::DT_INT64, ge::FORMAT_ND},
+                                                  {{{8}, {8}}, ge::DT_INT32, ge::FORMAT_ND},
+                                                  {{{1}, {1}}, ge::DT_INT32, ge::FORMAT_ND},
+                                              },
+                                              MakeV3A5Attrs(4, "fullmesh_v2"), &compileInfo, "3510", 20, 196608);
+    Mc2ExecuteTestCase(tilingContextPara, {{"rankNum", 8}}, ge::GRAPH_SUCCESS, UINT64_MAX);
+}
+
+// MX_QUANT + 错误提供 scales → CheckQuantModeAndScales
+TEST_F(MoeDistributeDispatchV3Arch35TilingTest, A5MxQuantWithScalesRejected)
+{
+    struct MoeDistributeDispatchV3CompileInfo {
+    } compileInfo;
+    gert::TilingContextPara tilingContextPara("MoeDistributeDispatchV3",
+                                              {
+                                                  {{{2052}, {2052}}, ge::DT_INT32, ge::FORMAT_ND},
+                                                  {{{8, 7168}, {8, 7168}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                                  {{{8, 7}, {8, 7}}, ge::DT_INT32, ge::FORMAT_ND},
+                                                  {{{1}, {1}}, ge::DT_FLOAT, ge::FORMAT_ND},
+                                              },
+                                              {
+                                                  {{{64, 7168}, {64, 7168}}, ge::DT_FLOAT8_E4M3FN, ge::FORMAT_ND},
+                                                  {{{64, 224}, {64, 224}}, ge::DT_FLOAT8_E8M0, ge::FORMAT_ND},
+                                                  {{{8192}, {8192}}, ge::DT_INT32, ge::FORMAT_ND},
+                                                  {{{1}, {1}}, ge::DT_INT64, ge::FORMAT_ND},
+                                                  {{{8}, {8}}, ge::DT_INT32, ge::FORMAT_ND},
+                                                  {{{1}, {1}}, ge::DT_INT32, ge::FORMAT_ND},
+                                              },
+                                              MakeV3A5Attrs(4, "fullmesh_v2"), &compileInfo, "3510", 20, 196608);
+    Mc2ExecuteTestCase(tilingContextPara, {{"rankNum", 8}}, ge::GRAPH_FAILED, 0U);
+}
+
+// STATIC 缺 scales
+TEST_F(MoeDistributeDispatchV3Arch35TilingTest, A5StaticMissingScales)
+{
+    struct MoeDistributeDispatchV3CompileInfo {
+    } compileInfo;
+    gert::TilingContextPara tilingContextPara("MoeDistributeDispatchV3",
+                                              {
+                                                  {{{2052}, {2052}}, ge::DT_INT32, ge::FORMAT_ND},
+                                                  {{{8, 7168}, {8, 7168}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                                  {{{8, 7}, {8, 7}}, ge::DT_INT32, ge::FORMAT_ND},
+                                              },
+                                              {
+                                                  {{{64, 7168}, {64, 7168}}, ge::DT_INT8, ge::FORMAT_ND},
+                                                  {{{64}, {64}}, ge::DT_FLOAT, ge::FORMAT_ND},
+                                                  {{{8192}, {8192}}, ge::DT_INT32, ge::FORMAT_ND},
+                                                  {{{1}, {1}}, ge::DT_INT64, ge::FORMAT_ND},
+                                                  {{{8}, {8}}, ge::DT_INT32, ge::FORMAT_ND},
+                                                  {{{1}, {1}}, ge::DT_INT32, ge::FORMAT_ND},
+                                              },
+                                              MakeV3A5Attrs(1, "fullmesh_v2"), &compileInfo, "3510", 20, 196608);
+    Mc2ExecuteTestCase(tilingContextPara, {{"rankNum", 8}}, ge::GRAPH_FAILED, 0U);
+}
+
+// NON_QUANT HIF8 + float scales → CheckTensorDataTypeNonQuant(isScales)
+TEST_F(MoeDistributeDispatchV3Arch35TilingTest, A5NonQuantHif8Scales)
+{
+    struct MoeDistributeDispatchV3CompileInfo {
+    } compileInfo;
+    gert::TilingContextPara tilingContextPara("MoeDistributeDispatchV3",
+                                              {
+                                                  {{{2052}, {2052}}, ge::DT_INT32, ge::FORMAT_ND},
+                                                  {{{8, 7168}, {8, 7168}}, ge::DT_HIFLOAT8, ge::FORMAT_ND},
+                                                  {{{8, 7}, {8, 7}}, ge::DT_INT32, ge::FORMAT_ND},
+                                                  {{{8, 56}, {8, 56}}, ge::DT_FLOAT, ge::FORMAT_ND},
+                                              },
+                                              {
+                                                  {{{64, 7168}, {64, 7168}}, ge::DT_HIFLOAT8, ge::FORMAT_ND},
+                                                  {{{64}, {64}}, ge::DT_FLOAT, ge::FORMAT_ND},
+                                                  {{{8192}, {8192}}, ge::DT_INT32, ge::FORMAT_ND},
+                                                  {{{1}, {1}}, ge::DT_INT64, ge::FORMAT_ND},
+                                                  {{{8}, {8}}, ge::DT_INT32, ge::FORMAT_ND},
+                                                  {{{1}, {1}}, ge::DT_INT32, ge::FORMAT_ND},
+                                              },
+                                              MakeV3A5Attrs(0, "fullmesh_v2"), &compileInfo, "3510", 20, 196608);
+    Mc2ExecuteTestCase(tilingContextPara, {{"rankNum", 8}}, ge::GRAPH_SUCCESS, UINT64_MAX);
+}
+
+// NON_QUANT HIF8 + 错误 scales dtype
+TEST_F(MoeDistributeDispatchV3Arch35TilingTest, A5NonQuantHif8BadScalesDtype)
+{
+    struct MoeDistributeDispatchV3CompileInfo {
+    } compileInfo;
+    gert::TilingContextPara tilingContextPara("MoeDistributeDispatchV3",
+                                              {
+                                                  {{{2052}, {2052}}, ge::DT_INT32, ge::FORMAT_ND},
+                                                  {{{8, 7168}, {8, 7168}}, ge::DT_HIFLOAT8, ge::FORMAT_ND},
+                                                  {{{8, 7}, {8, 7}}, ge::DT_INT32, ge::FORMAT_ND},
+                                                  {{{1}, {1}}, ge::DT_BF16, ge::FORMAT_ND},
+                                              },
+                                              {
+                                                  {{{64, 7168}, {64, 7168}}, ge::DT_HIFLOAT8, ge::FORMAT_ND},
+                                                  {{{64}, {64}}, ge::DT_FLOAT, ge::FORMAT_ND},
+                                                  {{{8192}, {8192}}, ge::DT_INT32, ge::FORMAT_ND},
+                                                  {{{1}, {1}}, ge::DT_INT64, ge::FORMAT_ND},
+                                                  {{{8}, {8}}, ge::DT_INT32, ge::FORMAT_ND},
+                                                  {{{1}, {1}}, ge::DT_INT32, ge::FORMAT_ND},
+                                              },
+                                              MakeV3A5Attrs(0, "fullmesh_v2"), &compileInfo, "3510", 20, 196608);
+    Mc2ExecuteTestCase(tilingContextPara, {{"rankNum", 8}}, ge::GRAPH_FAILED, 0U);
+}
+
+// NON_QUANT FP8 缺 scales
+TEST_F(MoeDistributeDispatchV3Arch35TilingTest, A5NonQuantFp8MissingScales)
+{
+    struct MoeDistributeDispatchV3CompileInfo {
+    } compileInfo;
+    gert::TilingContextPara tilingContextPara("MoeDistributeDispatchV3",
+                                              {
+                                                  {{{2052}, {2052}}, ge::DT_INT32, ge::FORMAT_ND},
+                                                  {{{8, 7168}, {8, 7168}}, ge::DT_FLOAT8_E5M2, ge::FORMAT_ND},
+                                                  {{{8, 7}, {8, 7}}, ge::DT_INT32, ge::FORMAT_ND},
+                                              },
+                                              {
+                                                  {{{64, 7168}, {64, 7168}}, ge::DT_FLOAT8_E5M2, ge::FORMAT_ND},
+                                                  {{{64, 7168}, {64, 7168}}, ge::DT_FLOAT, ge::FORMAT_ND},
+                                                  {{{8192}, {8192}}, ge::DT_INT32, ge::FORMAT_ND},
+                                                  {{{1}, {1}}, ge::DT_INT64, ge::FORMAT_ND},
+                                                  {{{8}, {8}}, ge::DT_INT32, ge::FORMAT_ND},
+                                                  {{{1}, {1}}, ge::DT_INT32, ge::FORMAT_ND},
+                                              },
+                                              MakeV3A5Attrs(0, "fullmesh_v2"), &compileInfo, "3510", 20, 196608);
+    Mc2ExecuteTestCase(tilingContextPara, {{"rankNum", 8}}, ge::GRAPH_FAILED, 0U);
+}
+
+// MX_QUANT 错误 x dtype → CheckTensorDataTypeMxfp8 失败
+TEST_F(MoeDistributeDispatchV3Arch35TilingTest, A5MxQuantBadXDtype)
+{
+    struct MoeDistributeDispatchV3CompileInfo {
+    } compileInfo;
+    gert::TilingContextPara tilingContextPara("MoeDistributeDispatchV3",
+                                              {
+                                                  {{{2052}, {2052}}, ge::DT_INT32, ge::FORMAT_ND},
+                                                  {{{8, 7168}, {8, 7168}}, ge::DT_INT8, ge::FORMAT_ND},
+                                                  {{{8, 7}, {8, 7}}, ge::DT_INT32, ge::FORMAT_ND},
+                                              },
+                                              {
+                                                  {{{64, 7168}, {64, 7168}}, ge::DT_FLOAT8_E4M3FN, ge::FORMAT_ND},
+                                                  {{{64, 224}, {64, 224}}, ge::DT_FLOAT8_E8M0, ge::FORMAT_ND},
+                                                  {{{8192}, {8192}}, ge::DT_INT32, ge::FORMAT_ND},
+                                                  {{{1}, {1}}, ge::DT_INT64, ge::FORMAT_ND},
+                                                  {{{8}, {8}}, ge::DT_INT32, ge::FORMAT_ND},
+                                                  {{{1}, {1}}, ge::DT_INT32, ge::FORMAT_ND},
+                                              },
+                                              MakeV3A5Attrs(4, "fullmesh_v2"), &compileInfo, "3510", 20, 196608);
+    Mc2ExecuteTestCase(tilingContextPara, {{"rankNum", 8}}, ge::GRAPH_FAILED, 0U);
+}
+
+// MX_QUANT_CLIP 成功
+TEST_F(MoeDistributeDispatchV3Arch35TilingTest, A5MxQuantClipSuccess)
+{
+    struct MoeDistributeDispatchV3CompileInfo {
+    } compileInfo;
+    gert::TilingContextPara tilingContextPara("MoeDistributeDispatchV3",
+                                              {
+                                                  {{{2052}, {2052}}, ge::DT_INT32, ge::FORMAT_ND},
+                                                  {{{8, 7168}, {8, 7168}}, ge::DT_BF16, ge::FORMAT_ND},
+                                                  {{{8, 7}, {8, 7}}, ge::DT_INT32, ge::FORMAT_ND},
+                                              },
+                                              {
+                                                  {{{64, 7168}, {64, 7168}}, ge::DT_FLOAT8_E5M2, ge::FORMAT_ND},
+                                                  {{{64, 224}, {64, 224}}, ge::DT_FLOAT8_E8M0, ge::FORMAT_ND},
+                                                  {{{8192}, {8192}}, ge::DT_INT32, ge::FORMAT_ND},
+                                                  {{{1}, {1}}, ge::DT_INT64, ge::FORMAT_ND},
+                                                  {{{8}, {8}}, ge::DT_INT32, ge::FORMAT_ND},
+                                                  {{{1}, {1}}, ge::DT_INT32, ge::FORMAT_ND},
+                                              },
+                                              MakeV3A5Attrs(5, "fullmesh_v2"), &compileInfo, "3510", 20, 196608);
+    Mc2ExecuteTestCase(tilingContextPara, {{"rankNum", 8}}, ge::GRAPH_SUCCESS, UINT64_MAX);
+}
+
+// NON_QUANT FP8 + float scales 成功
+TEST_F(MoeDistributeDispatchV3Arch35TilingTest, A5NonQuantFp8FloatScales)
+{
+    struct MoeDistributeDispatchV3CompileInfo {
+    } compileInfo;
+    auto attrs = MakeV3A5Attrs(0, "fullmesh_v2", 0, 0);
+    // shared=0 时 moeExpertNum 须整除 epWorldSize
+    attrs[2] = {"moe_expert_num", Ops::Transformer::AnyValue::CreateFrom<int64_t>(8)};
+    gert::TilingContextPara tilingContextPara("MoeDistributeDispatchV3",
+                                              {
+                                                  {{{2052}, {2052}}, ge::DT_INT32, ge::FORMAT_ND},
+                                                  {{{8, 7168}, {8, 7168}}, ge::DT_FLOAT8_E5M2, ge::FORMAT_ND},
+                                                  {{{8, 7}, {8, 7}}, ge::DT_INT32, ge::FORMAT_ND},
+                                                  {{{8, 7168}, {8, 7168}}, ge::DT_FLOAT, ge::FORMAT_ND},
+                                              },
+                                              {
+                                                  {{{64, 7168}, {64, 7168}}, ge::DT_FLOAT8_E5M2, ge::FORMAT_ND},
+                                                  {{{64, 7168}, {64, 7168}}, ge::DT_FLOAT, ge::FORMAT_ND},
+                                                  {{{8192}, {8192}}, ge::DT_INT32, ge::FORMAT_ND},
+                                                  {{{1}, {1}}, ge::DT_INT64, ge::FORMAT_ND},
+                                                  {{{8}, {8}}, ge::DT_INT32, ge::FORMAT_ND},
+                                                  {{{1}, {1}}, ge::DT_INT32, ge::FORMAT_ND},
+                                              },
+                                              attrs, &compileInfo, "3510", 20, 196608);
+    Mc2ExecuteTestCase(tilingContextPara, {{"rankNum", 8}}, ge::GRAPH_SUCCESS, UINT64_MAX);
+}
+
+// PERTOKEN 动态量化
+TEST_F(MoeDistributeDispatchV3Arch35TilingTest, A5PertokenDynamicQuant)
+{
+    struct MoeDistributeDispatchV3CompileInfo {
+    } compileInfo;
+    gert::TilingContextPara tilingContextPara("MoeDistributeDispatchV3",
+                                              {
+                                                  {{{2052}, {2052}}, ge::DT_INT32, ge::FORMAT_ND},
+                                                  {{{8, 7168}, {8, 7168}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                                  {{{8, 7}, {8, 7}}, ge::DT_INT32, ge::FORMAT_ND},
+                                              },
+                                              {
+                                                  {{{64, 7168}, {64, 7168}}, ge::DT_INT8, ge::FORMAT_ND},
+                                                  {{{64}, {64}}, ge::DT_FLOAT, ge::FORMAT_ND},
+                                                  {{{8192}, {8192}}, ge::DT_INT32, ge::FORMAT_ND},
+                                                  {{{1}, {1}}, ge::DT_INT64, ge::FORMAT_ND},
+                                                  {{{8}, {8}}, ge::DT_INT32, ge::FORMAT_ND},
+                                                  {{{1}, {1}}, ge::DT_INT32, ge::FORMAT_ND},
+                                              },
+                                              MakeV3A5Attrs(2, "fullmesh_v2"), &compileInfo, "3510", 20, 196608);
+    Mc2ExecuteTestCase(tilingContextPara, {{"rankNum", 8}}, ge::GRAPH_SUCCESS, UINT64_MAX);
+}
+
 } // namespace MoeDistributeDispatchV3Arch35UT

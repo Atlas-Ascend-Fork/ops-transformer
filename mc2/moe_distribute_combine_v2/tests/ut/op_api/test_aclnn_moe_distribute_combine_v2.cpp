@@ -239,4 +239,39 @@ TEST(MoeDistributeCombineV2BaseHelperTest, CombineCheckParamsGroupTpTooLong)
                                  longGroup.c_str(), xOut.get()),
               ACLNN_ERR_PARAM_INVALID);
 }
+
+TEST(MoeDistributeCombineV2BaseHelperTest, CombineCheckParamsGroupTpNull)
+{
+    TensorDesc expandXDesc{{1}, ACL_FLOAT16, ACL_FORMAT_ND};
+    TensorDesc expertIdsDesc{{1}, ACL_INT32, ACL_FORMAT_ND};
+    TensorDesc assistDesc{{1}, ACL_INT32, ACL_FORMAT_ND};
+    TensorDesc epSendDesc{{1}, ACL_INT32, ACL_FORMAT_ND};
+    TensorDesc scalesDesc{{1}, ACL_FLOAT, ACL_FORMAT_ND};
+    TensorDesc xOutDesc{{1}, ACL_FLOAT16, ACL_FORMAT_ND};
+    auto expandX = expandXDesc.ToAclType();
+    auto expertIds = expertIdsDesc.ToAclType();
+    auto assist = assistDesc.ToAclType();
+    auto epSend = epSendDesc.ToAclType();
+    auto scales = scalesDesc.ToAclType();
+    auto xOut = xOutDesc.ToAclType();
+    EXPECT_EQ(CombineCheckParams(expandX.get(), expertIds.get(), assist.get(), epSend.get(), scales.get(), "group_ep",
+                                 nullptr, xOut.get()),
+              ACLNN_SUCCESS);
+}
+
+TEST(MoeDistributeCombineV2BaseHelperTest, CombineCheckNotNullExpandXNull)
+{
+    TensorDesc expertIdsDesc{{1}, ACL_INT32, ACL_FORMAT_ND};
+    TensorDesc assistDesc{{1}, ACL_INT32, ACL_FORMAT_ND};
+    TensorDesc epSendDesc{{1}, ACL_INT32, ACL_FORMAT_ND};
+    TensorDesc scalesDesc{{1}, ACL_FLOAT, ACL_FORMAT_ND};
+    TensorDesc xOutDesc{{1}, ACL_FLOAT16, ACL_FORMAT_ND};
+    auto expertIds = expertIdsDesc.ToAclType();
+    auto assist = assistDesc.ToAclType();
+    auto epSend = epSendDesc.ToAclType();
+    auto scales = scalesDesc.ToAclType();
+    auto xOut = xOutDesc.ToAclType();
+    EXPECT_FALSE(CombineCheckNotNull(nullptr, expertIds.get(), assist.get(), epSend.get(), scales.get(), "group_ep",
+                                     xOut.get()));
+}
 } // namespace MoeDistributeCombineV2

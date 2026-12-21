@@ -234,4 +234,122 @@ INSTANTIATE_TEST_SUITE_P(GroupedMatMulAlltoAllv, GroupedMatMulAlltoAllvInfershap
                          [](const testing::TestParamInfo<GroupedMatMulAlltoAllvInfershape::ParamType>& info) {
                              return info.param.testName;
                          });
+
+TEST(GroupedMatMulAlltoAllvInfershapeExtra, InferShapeNullContext)
+{
+    auto spaceRegistry = gert::DefaultOpImplSpaceRegistryV2::GetInstance().GetSpaceRegistry();
+    auto opImpl = spaceRegistry->GetOpImpl("GroupedMatMulAlltoAllv");
+    ASSERT_NE(opImpl, nullptr);
+    ASSERT_NE(opImpl->infer_shape, nullptr);
+    EXPECT_EQ(opImpl->infer_shape(nullptr), ge::GRAPH_FAILED);
+}
+
+TEST(GroupedMatMulAlltoAllvInfershapeExtra, InferShapeGmmXWrongRank)
+{
+    std::vector<int64_t> counts(32, 128);
+    gert::InfershapeContextPara para(
+        "GroupedMatMulAlltoAllv",
+        {
+            {{{4096, 7168, 1}, {}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+            {{{4, 7168, 4096}, {}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+            {{}, ge::DT_FLOAT16, ge::FORMAT_ND},
+            {{}, ge::DT_FLOAT16, ge::FORMAT_ND},
+            {{}, ge::DT_FLOAT16, ge::FORMAT_ND},
+            {{}, ge::DT_FLOAT16, ge::FORMAT_ND},
+        },
+        {
+            {{}, ge::DT_FLOAT16, ge::FORMAT_ND},
+            {{}, ge::DT_FLOAT16, ge::FORMAT_ND},
+        },
+        {{"group", Ops::Transformer::AnyValue::CreateFrom<std::string>("group")},
+         {"epWorldSize", Ops::Transformer::AnyValue::CreateFrom<int64_t>(8)},
+         {"sendCounts", Ops::Transformer::AnyValue::CreateFrom<std::vector<int64_t>>(counts)},
+         {"recvCounts", Ops::Transformer::AnyValue::CreateFrom<std::vector<int64_t>>(counts)},
+         {"transGmmWeight", Ops::Transformer::AnyValue::CreateFrom<bool>(false)},
+         {"transMmWeight", Ops::Transformer::AnyValue::CreateFrom<bool>(false)}});
+    Mc2Hcom::MockValues hcom{{"rankNum", 8}};
+    Mc2ExecuteTestCase(para, hcom, ge::GRAPH_FAILED);
+}
+
+TEST(GroupedMatMulAlltoAllvInfershapeExtra, InferShapeGmmWeightWrongRank)
+{
+    std::vector<int64_t> counts(32, 128);
+    gert::InfershapeContextPara para(
+        "GroupedMatMulAlltoAllv",
+        {
+            {{{4096, 7168}, {}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+            {{{4, 7168}, {}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+            {{}, ge::DT_FLOAT16, ge::FORMAT_ND},
+            {{}, ge::DT_FLOAT16, ge::FORMAT_ND},
+            {{}, ge::DT_FLOAT16, ge::FORMAT_ND},
+            {{}, ge::DT_FLOAT16, ge::FORMAT_ND},
+        },
+        {
+            {{}, ge::DT_FLOAT16, ge::FORMAT_ND},
+            {{}, ge::DT_FLOAT16, ge::FORMAT_ND},
+        },
+        {{"group", Ops::Transformer::AnyValue::CreateFrom<std::string>("group")},
+         {"epWorldSize", Ops::Transformer::AnyValue::CreateFrom<int64_t>(8)},
+         {"sendCounts", Ops::Transformer::AnyValue::CreateFrom<std::vector<int64_t>>(counts)},
+         {"recvCounts", Ops::Transformer::AnyValue::CreateFrom<std::vector<int64_t>>(counts)},
+         {"transGmmWeight", Ops::Transformer::AnyValue::CreateFrom<bool>(false)},
+         {"transMmWeight", Ops::Transformer::AnyValue::CreateFrom<bool>(false)}});
+    Mc2Hcom::MockValues hcom{{"rankNum", 8}};
+    Mc2ExecuteTestCase(para, hcom, ge::GRAPH_FAILED);
+}
+
+TEST(GroupedMatMulAlltoAllvInfershapeExtra, InferShapeMmXWrongRank)
+{
+    std::vector<int64_t> counts(32, 128);
+    gert::InfershapeContextPara para(
+        "GroupedMatMulAlltoAllv",
+        {
+            {{{4096, 7168}, {}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+            {{{4, 7168, 4096}, {}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+            {{}, ge::DT_FLOAT16, ge::FORMAT_ND},
+            {{}, ge::DT_FLOAT16, ge::FORMAT_ND},
+            {{{2048, 7168, 1}, {}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+            {{{7168, 4096}, {}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+        },
+        {
+            {{}, ge::DT_FLOAT16, ge::FORMAT_ND},
+            {{}, ge::DT_FLOAT16, ge::FORMAT_ND},
+        },
+        {{"group", Ops::Transformer::AnyValue::CreateFrom<std::string>("group")},
+         {"epWorldSize", Ops::Transformer::AnyValue::CreateFrom<int64_t>(8)},
+         {"sendCounts", Ops::Transformer::AnyValue::CreateFrom<std::vector<int64_t>>(counts)},
+         {"recvCounts", Ops::Transformer::AnyValue::CreateFrom<std::vector<int64_t>>(counts)},
+         {"transGmmWeight", Ops::Transformer::AnyValue::CreateFrom<bool>(false)},
+         {"transMmWeight", Ops::Transformer::AnyValue::CreateFrom<bool>(false)}});
+    Mc2Hcom::MockValues hcom{{"rankNum", 8}};
+    Mc2ExecuteTestCase(para, hcom, ge::GRAPH_FAILED);
+}
+
+TEST(GroupedMatMulAlltoAllvInfershapeExtra, InferShapeMmWeightWrongRank)
+{
+    std::vector<int64_t> counts(32, 128);
+    gert::InfershapeContextPara para(
+        "GroupedMatMulAlltoAllv",
+        {
+            {{{4096, 7168}, {}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+            {{{4, 7168, 4096}, {}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+            {{}, ge::DT_FLOAT16, ge::FORMAT_ND},
+            {{}, ge::DT_FLOAT16, ge::FORMAT_ND},
+            {{{2048, 7168}, {}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+            {{{7168, 4096, 1}, {}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+        },
+        {
+            {{}, ge::DT_FLOAT16, ge::FORMAT_ND},
+            {{}, ge::DT_FLOAT16, ge::FORMAT_ND},
+        },
+        {{"group", Ops::Transformer::AnyValue::CreateFrom<std::string>("group")},
+         {"epWorldSize", Ops::Transformer::AnyValue::CreateFrom<int64_t>(8)},
+         {"sendCounts", Ops::Transformer::AnyValue::CreateFrom<std::vector<int64_t>>(counts)},
+         {"recvCounts", Ops::Transformer::AnyValue::CreateFrom<std::vector<int64_t>>(counts)},
+         {"transGmmWeight", Ops::Transformer::AnyValue::CreateFrom<bool>(false)},
+         {"transMmWeight", Ops::Transformer::AnyValue::CreateFrom<bool>(false)}});
+    Mc2Hcom::MockValues hcom{{"rankNum", 8}};
+    Mc2ExecuteTestCase(para, hcom, ge::GRAPH_FAILED);
+}
+
 } // namespace GroupedMatMulAlltoAllvUT

@@ -353,6 +353,23 @@ static TestParam g_testParams[] = {
     {"Test_a5_aicpu_apace", {}, {}, {}, ge::GRAPH_SUCCESS, false, "Ascend950"},
     // A5 validates commMode in SetHcclTiling, before the final key conversion.
     {"Test_a5_missing_comm_mode_rejected", {}, {}, {}, ge::GRAPH_FAILED, true, "Ascend950"},
+    // A5: invalid commMode rejected in GetAndConvertCommMode
+    {"Test_a5_invalid_comm_mode_aiv", {}, {}, {}, ge::GRAPH_FAILED, false, "Ascend950", "aiv"},
+    // A5: expert-per-rank out of (0, 33)
+    {"Test_a5_invalid_ep_zero",
+     {{"e", "0"}},
+     {{"sendCounts", std::vector<int64_t>{}}, {"recvCounts", std::vector<int64_t>{}}},
+     {},
+     ge::GRAPH_FAILED,
+     false,
+     "Ascend950"},
+    {"Test_a5_invalid_ep_too_large",
+     {{"e", "40"}},
+     {{"sendCounts", std::vector<int64_t>(320, 1)}, {"recvCounts", std::vector<int64_t>(320, 1)}},
+     {},
+     ge::GRAPH_FAILED,
+     false,
+     "Ascend950"},
     {"Test_a5_aicpu_topk8", {{"BS", "512"}}, {}, {}, ge::GRAPH_SUCCESS, false, "Ascend950"},
     {"Test_a5_aicpu_topk9",
      {{"BS", "512"}, {"BSK", "4608"}},

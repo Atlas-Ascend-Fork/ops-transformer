@@ -20,9 +20,9 @@
 #include "op_tiling_parse_context_builder.h"
 #include "base/registry/op_impl_space_registry_v2.h"
 
-// 960dt 通信拟合符号对 UT executable 不可见，与 formulaic UT 相同通过 #include 编入本 TU。
-#include "../../../../../common/op_host/op_tiling/hccl_performance.cpp"
-#include "../../../../../common/op_host/op_tiling/hccl_performance_arch35.cpp"
+// 960dt 拟合实现由 agmm op_host/test_mc2_formulaic_common_symbols_tiling.cpp 统一编入。
+#include "../../../../../common/op_host/op_tiling/hccl_performance.h"
+#include "../../../../../common/matmul/op_host/op_tiling/hccl_performance_arch35.h"
 
 namespace MatmulAllReduceUT {
 
@@ -55,12 +55,40 @@ std::vector<gert::TilingContextPara::OpAttr> MakeArch35DefaultAttrs(bool isTrans
             {"comm_mode", Ops::Transformer::AnyValue::CreateFrom<std::string>("ai_cpu")}};
 }
 
-void RunArch35MatmulAllReduceTilingCase(const gert::TilingContextPara& tilingContextPara, uint64_t ranksize)
+void RunArch35MatmulAllReduceTilingCase(const gert::TilingContextPara& tilingContextPara, uint64_t ranksize,
+                                        ge::graphStatus expectResult = ge::GRAPH_SUCCESS)
 {
     Mc2Hcom::MockValues hcomTopologyMockValues{{"rankNum", ranksize}};
-    Mc2ExecuteTestCase(tilingContextPara, hcomTopologyMockValues, ge::GRAPH_SUCCESS, SKIP_TILING_KEY_VALIDATION, "", {},
-                       0, false);
+    Mc2ExecuteTestCase(tilingContextPara, hcomTopologyMockValues, expectResult, SKIP_TILING_KEY_VALIDATION, "", {}, 0,
+                       false);
 }
+
+class EnvVarGuard {
+public:
+    EnvVarGuard(const char* key, const char* value)
+        : key_(key)
+    {
+        const char* old = getenv(key_);
+        if (old != nullptr) {
+            hadOld_ = true;
+            old_ = old;
+        }
+        setenv(key_, value, 1);
+    }
+    ~EnvVarGuard()
+    {
+        if (hadOld_) {
+            setenv(key_, old_.c_str(), 1);
+        } else {
+            unsetenv(key_);
+        }
+    }
+
+private:
+    const char* key_;
+    bool hadOld_{false};
+    std::string old_;
+};
 
 void ExpectCcuCommTiling(const Mc2CcTiling& commTiling, HcclCMDType expectedOpType)
 {
@@ -388,6 +416,68 @@ TEST_F(MatmulAllReduceArch35TilingExtraTest, Int8QuantTail4097)
     RunArch35MatmulAllReduceTilingCase(tilingContextPara, 8);
 }
 
+TEST_F(MatmulAllReduceArch35TilingExtraTest, QuantFp8AicpuPertileFitBalanceRank8)
+{
+    // FitBalance AICPU + pertile FP8 + rank>=8 → AdjustAicpuPertileEqualSplit
+    std::vector<gert::TilingContextPara::TensorDescription> inputs = {MakeArch35TensorDesc("4096 1536", ge::DT_INT8),
+                                                                      MakeArch35TensorDesc("1536 8192", ge::DT_INT8),
+                                                                      TD_DEFAULT,
+                                                                      TD_DEFAULT,
+                                                                      TD_DEFAULT,
+                                                                      TD_DEFAULT,
+                                                                      MakeArch35TensorDesc("8192", ge::DT_UINT64),
+                                                                      TD_DEFAULT,
+                                                                      MakeArch35TensorDesc("8192", ge::DT_FLOAT16),
+                                                                      MakeArch35TensorDesc("8192", ge::DT_FLOAT16)};
+    std::vector<gert::TilingContextPara::TensorDescription> outputs = {
+        MakeArch35TensorDesc("4096 8192", ge::DT_FLOAT16)};
+    std::vector<gert::TilingContextPara::OpAttr> attrs = {
+        {"group", Ops::Transformer::AnyValue::CreateFrom<std::string>("group")},
+        {"reduce_op", Ops::Transformer::AnyValue::CreateFrom<std::string>("sum")},
+        {"is_trans_a", Ops::Transformer::AnyValue::CreateFrom<bool>(false)},
+        {"is_trans_b", Ops::Transformer::AnyValue::CreateFrom<bool>(false)},
+        {"comm_turn", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+        {"antiquant_group_size", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+        {"group_size", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+        {"y_dtype", Ops::Transformer::AnyValue::CreateFrom<int64_t>(static_cast<int64_t>(ge::DT_UNDEFINED))},
+        // SetCommQuantScale: Attr==1 → isInputCommQuantScale=QUANT_MODE_FP8(2)
+        {"comm_quant_mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(1)},
+        {"comm_mode", Ops::Transformer::AnyValue::CreateFrom<std::string>("ai_cpu")}};
+    gert::TilingContextPara tilingContextPara("MatmulAllReduce", inputs, outputs, attrs, &g_arch35ExtraTestCompileInfo,
+                                              "3510", 32, 262144);
+    RunArch35MatmulAllReduceTilingCase(tilingContextPara, 8);
+}
+
+TEST_F(MatmulAllReduceArch35TilingExtraTest, QuantFp8AicpuPertileFitBalanceLargeM)
+{
+    std::vector<gert::TilingContextPara::TensorDescription> inputs = {MakeArch35TensorDesc("10000 1536", ge::DT_INT8),
+                                                                      MakeArch35TensorDesc("1536 8192", ge::DT_INT8),
+                                                                      TD_DEFAULT,
+                                                                      TD_DEFAULT,
+                                                                      TD_DEFAULT,
+                                                                      TD_DEFAULT,
+                                                                      MakeArch35TensorDesc("8192", ge::DT_UINT64),
+                                                                      TD_DEFAULT,
+                                                                      MakeArch35TensorDesc("8192", ge::DT_FLOAT16),
+                                                                      MakeArch35TensorDesc("8192", ge::DT_FLOAT16)};
+    std::vector<gert::TilingContextPara::TensorDescription> outputs = {
+        MakeArch35TensorDesc("10000 8192", ge::DT_FLOAT16)};
+    std::vector<gert::TilingContextPara::OpAttr> attrs = {
+        {"group", Ops::Transformer::AnyValue::CreateFrom<std::string>("group")},
+        {"reduce_op", Ops::Transformer::AnyValue::CreateFrom<std::string>("sum")},
+        {"is_trans_a", Ops::Transformer::AnyValue::CreateFrom<bool>(false)},
+        {"is_trans_b", Ops::Transformer::AnyValue::CreateFrom<bool>(false)},
+        {"comm_turn", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+        {"antiquant_group_size", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+        {"group_size", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+        {"y_dtype", Ops::Transformer::AnyValue::CreateFrom<int64_t>(static_cast<int64_t>(ge::DT_UNDEFINED))},
+        {"comm_quant_mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(1)},
+        {"comm_mode", Ops::Transformer::AnyValue::CreateFrom<std::string>("ai_cpu")}};
+    gert::TilingContextPara tilingContextPara("MatmulAllReduce", inputs, outputs, attrs, &g_arch35ExtraTestCompileInfo,
+                                              "3510", 32, 262144);
+    RunArch35MatmulAllReduceTilingCase(tilingContextPara, 8);
+}
+
 TEST_F(MatmulAllReduceArch35TilingExtraTest, Float16Rank4FitBalanceLargeM)
 {
     std::vector<gert::TilingContextPara::TensorDescription> inputs = {
@@ -422,6 +512,176 @@ TEST_F(MatmulAllReduceArch35TilingExtraTest, TilingParseSuccess)
 
     auto ret = opImpl->tiling_parse(reinterpret_cast<gert::KernelContext*>(parseContext));
     EXPECT_EQ(ret, ge::GRAPH_SUCCESS);
+}
+
+TEST_F(MatmulAllReduceArch35TilingExtraTest, DebugModeAicpuBufferType)
+{
+    EnvVarGuard debugMode("ASCEND_MC2_DEBUG_MODE", "4");
+    std::vector<gert::TilingContextPara::TensorDescription> inputs = {MakeArch35TensorDesc("256 512", ge::DT_FLOAT16),
+                                                                      MakeArch35TensorDesc("512 8192", ge::DT_FLOAT16),
+                                                                      TD_DEFAULT,
+                                                                      TD_DEFAULT,
+                                                                      TD_DEFAULT,
+                                                                      TD_DEFAULT,
+                                                                      TD_DEFAULT,
+                                                                      TD_DEFAULT,
+                                                                      TD_DEFAULT,
+                                                                      TD_DEFAULT};
+    std::vector<gert::TilingContextPara::TensorDescription> outputs = {
+        MakeArch35TensorDesc("256 8192", ge::DT_FLOAT16)};
+    gert::TilingContextPara tilingContextPara("MatmulAllReduce", inputs, outputs, MakeArch35DefaultAttrs(),
+                                              &g_arch35ExtraTestCompileInfo, "3510", 32, 262144);
+    RunArch35MatmulAllReduceTilingCase(tilingContextPara, 8);
+}
+
+TEST_F(MatmulAllReduceArch35TilingExtraTest, HcclBuffsizeValidAndOverflow)
+{
+    // window=0 → tileSendOff+tailSendOff >= maxWindowSize 恒成立，强制 OUTPUT 分支
+    EnvVarGuard buffsize("HCCL_BUFFSIZE", "0");
+    std::vector<gert::TilingContextPara::TensorDescription> inputs = {MakeArch35TensorDesc("4096 1536", ge::DT_FLOAT16),
+                                                                      MakeArch35TensorDesc("1536 8192", ge::DT_FLOAT16),
+                                                                      TD_DEFAULT,
+                                                                      TD_DEFAULT,
+                                                                      TD_DEFAULT,
+                                                                      TD_DEFAULT,
+                                                                      TD_DEFAULT,
+                                                                      TD_DEFAULT,
+                                                                      TD_DEFAULT,
+                                                                      TD_DEFAULT};
+    std::vector<gert::TilingContextPara::TensorDescription> outputs = {
+        MakeArch35TensorDesc("4096 8192", ge::DT_FLOAT16)};
+    gert::TilingContextPara tilingContextPara("MatmulAllReduce", inputs, outputs, MakeArch35DefaultAttrs(),
+                                              &g_arch35ExtraTestCompileInfo, "3510", 32, 262144);
+    RunArch35MatmulAllReduceTilingCase(tilingContextPara, 2);
+}
+
+TEST_F(MatmulAllReduceArch35TilingExtraTest, HcclBuffsizeInvalid)
+{
+    EnvVarGuard buffsize("HCCL_BUFFSIZE", "invalid");
+    std::vector<gert::TilingContextPara::TensorDescription> inputs = {MakeArch35TensorDesc("256 512", ge::DT_FLOAT16),
+                                                                      MakeArch35TensorDesc("512 8192", ge::DT_FLOAT16),
+                                                                      TD_DEFAULT,
+                                                                      TD_DEFAULT,
+                                                                      TD_DEFAULT,
+                                                                      TD_DEFAULT,
+                                                                      TD_DEFAULT,
+                                                                      TD_DEFAULT,
+                                                                      TD_DEFAULT,
+                                                                      TD_DEFAULT};
+    std::vector<gert::TilingContextPara::TensorDescription> outputs = {
+        MakeArch35TensorDesc("256 8192", ge::DT_FLOAT16)};
+    gert::TilingContextPara tilingContextPara("MatmulAllReduce", inputs, outputs, MakeArch35DefaultAttrs(),
+                                              &g_arch35ExtraTestCompileInfo, "3510", 32, 262144);
+    RunArch35MatmulAllReduceTilingCase(tilingContextPara, 2);
+}
+
+TEST_F(MatmulAllReduceArch35TilingExtraTest, InvalidCommModeFoo)
+{
+    std::vector<gert::TilingContextPara::TensorDescription> inputs = {MakeArch35TensorDesc("256 512", ge::DT_FLOAT16),
+                                                                      MakeArch35TensorDesc("512 8192", ge::DT_FLOAT16),
+                                                                      TD_DEFAULT,
+                                                                      TD_DEFAULT,
+                                                                      TD_DEFAULT,
+                                                                      TD_DEFAULT,
+                                                                      TD_DEFAULT,
+                                                                      TD_DEFAULT,
+                                                                      TD_DEFAULT,
+                                                                      TD_DEFAULT};
+    std::vector<gert::TilingContextPara::TensorDescription> outputs = {
+        MakeArch35TensorDesc("256 8192", ge::DT_FLOAT16)};
+    std::vector<gert::TilingContextPara::OpAttr> attrs = {
+        {"group", Ops::Transformer::AnyValue::CreateFrom<std::string>("group")},
+        {"reduce_op", Ops::Transformer::AnyValue::CreateFrom<std::string>("sum")},
+        {"is_trans_a", Ops::Transformer::AnyValue::CreateFrom<bool>(false)},
+        {"is_trans_b", Ops::Transformer::AnyValue::CreateFrom<bool>(false)},
+        {"comm_turn", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+        {"antiquant_group_size", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+        {"group_size", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+        {"y_dtype", Ops::Transformer::AnyValue::CreateFrom<int64_t>(static_cast<int64_t>(ge::DT_UNDEFINED))},
+        {"comm_quant_mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+        {"comm_mode", Ops::Transformer::AnyValue::CreateFrom<std::string>("foo")}};
+    gert::TilingContextPara tilingContextPara("MatmulAllReduce", inputs, outputs, attrs, &g_arch35ExtraTestCompileInfo,
+                                              "3510", 32, 262144);
+    RunArch35MatmulAllReduceTilingCase(tilingContextPara, 8, ge::GRAPH_FAILED);
+}
+
+TEST_F(MatmulAllReduceArch35TilingExtraTest, CommModeOmittedDefaultsAicpu)
+{
+    // 不传 comm_mode → GetAndConvertCommMode / GetCommMode 走 nullptr 默认 AICPU
+    std::vector<gert::TilingContextPara::TensorDescription> inputs = {MakeArch35TensorDesc("256 512", ge::DT_FLOAT16),
+                                                                      MakeArch35TensorDesc("512 8192", ge::DT_FLOAT16),
+                                                                      TD_DEFAULT,
+                                                                      TD_DEFAULT,
+                                                                      TD_DEFAULT,
+                                                                      TD_DEFAULT,
+                                                                      TD_DEFAULT,
+                                                                      TD_DEFAULT,
+                                                                      TD_DEFAULT,
+                                                                      TD_DEFAULT};
+    std::vector<gert::TilingContextPara::TensorDescription> outputs = {
+        MakeArch35TensorDesc("256 8192", ge::DT_FLOAT16)};
+    std::vector<gert::TilingContextPara::OpAttr> attrs = {
+        {"group", Ops::Transformer::AnyValue::CreateFrom<std::string>("group")},
+        {"reduce_op", Ops::Transformer::AnyValue::CreateFrom<std::string>("sum")},
+        {"is_trans_a", Ops::Transformer::AnyValue::CreateFrom<bool>(false)},
+        {"is_trans_b", Ops::Transformer::AnyValue::CreateFrom<bool>(false)},
+        {"comm_turn", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+        {"antiquant_group_size", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+        {"group_size", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+        {"y_dtype", Ops::Transformer::AnyValue::CreateFrom<int64_t>(static_cast<int64_t>(ge::DT_UNDEFINED))},
+        {"comm_quant_mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)}};
+    gert::TilingContextPara tilingContextPara("MatmulAllReduce", inputs, outputs, attrs, &g_arch35ExtraTestCompileInfo,
+                                              "3510", 32, 262144);
+    RunArch35MatmulAllReduceTilingCase(tilingContextPara, 2);
+}
+
+TEST_F(MatmulAllReduceArch35TilingExtraTest, EmptyKZeroBufferType)
+{
+    std::vector<gert::TilingContextPara::TensorDescription> inputs = {MakeArch35TensorDesc("256 0", ge::DT_FLOAT16),
+                                                                      MakeArch35TensorDesc("0 8192", ge::DT_FLOAT16),
+                                                                      TD_DEFAULT,
+                                                                      TD_DEFAULT,
+                                                                      TD_DEFAULT,
+                                                                      TD_DEFAULT,
+                                                                      TD_DEFAULT,
+                                                                      TD_DEFAULT,
+                                                                      TD_DEFAULT,
+                                                                      TD_DEFAULT};
+    std::vector<gert::TilingContextPara::TensorDescription> outputs = {
+        MakeArch35TensorDesc("256 8192", ge::DT_FLOAT16)};
+    gert::TilingContextPara tilingContextPara("MatmulAllReduce", inputs, outputs, MakeArch35DefaultAttrs(),
+                                              &g_arch35ExtraTestCompileInfo, "3510", 32, 262144);
+    RunArch35MatmulAllReduceTilingCase(tilingContextPara, 8);
+}
+
+TEST_F(MatmulAllReduceArch35TilingExtraTest, A16W8BadAntiquantOffset)
+{
+    std::vector<gert::TilingContextPara::TensorDescription> inputs = {MakeArch35TensorDesc("256 1024", ge::DT_FLOAT16),
+                                                                      MakeArch35TensorDesc("1024 4096", ge::DT_INT8),
+                                                                      TD_DEFAULT,
+                                                                      TD_DEFAULT,
+                                                                      MakeArch35TensorDesc("4096", ge::DT_FLOAT16),
+                                                                      MakeArch35TensorDesc("2048", ge::DT_FLOAT16),
+                                                                      TD_DEFAULT,
+                                                                      TD_DEFAULT,
+                                                                      TD_DEFAULT,
+                                                                      TD_DEFAULT};
+    std::vector<gert::TilingContextPara::TensorDescription> outputs = {
+        MakeArch35TensorDesc("256 4096", ge::DT_FLOAT16)};
+    std::vector<gert::TilingContextPara::OpAttr> attrs = {
+        {"group", Ops::Transformer::AnyValue::CreateFrom<std::string>("group")},
+        {"reduce_op", Ops::Transformer::AnyValue::CreateFrom<std::string>("sum")},
+        {"is_trans_a", Ops::Transformer::AnyValue::CreateFrom<bool>(false)},
+        {"is_trans_b", Ops::Transformer::AnyValue::CreateFrom<bool>(true)},
+        {"comm_turn", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+        {"antiquant_group_size", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+        {"group_size", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+        {"y_dtype", Ops::Transformer::AnyValue::CreateFrom<int64_t>(static_cast<int64_t>(ge::DT_UNDEFINED))},
+        {"comm_quant_mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+        {"comm_mode", Ops::Transformer::AnyValue::CreateFrom<std::string>("ai_cpu")}};
+    gert::TilingContextPara tilingContextPara("MatmulAllReduce", inputs, outputs, attrs, &g_arch35ExtraTestCompileInfo,
+                                              "3510", 32, 262144);
+    RunArch35MatmulAllReduceTilingCase(tilingContextPara, 8, ge::GRAPH_FAILED);
 }
 
 TEST_F(MatmulAllReduceArch35TilingExtraTest, Hccl960dtCurveRoundTrip)

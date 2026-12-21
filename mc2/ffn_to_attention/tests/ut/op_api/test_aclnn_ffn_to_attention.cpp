@@ -11,6 +11,7 @@
 #include <cfloat>
 
 #include <array>
+#include <string>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -91,6 +92,78 @@ TEST_F(AclnnFfnToAttentionTest, TestFfnToAttentionNoAttnRankTable)
     aclOpExecutor* executor = nullptr;
     aclnnStatus aclRet = ut.TestGetWorkspaceSizeWithNNopbaseInner(&workspaceSize, executor);
     EXPECT_NE(aclRet, ACLNN_ERR_PARAM_INVALID);
+}
+
+TEST_F(AclnnFfnToAttentionTest, NullGroupReturnsParamNullptr)
+{
+    TensorDesc x = TensorDesc({1584, 7168}, ACL_FLOAT16, ACL_FORMAT_ND);
+    TensorDesc sessionIds = TensorDesc({1584}, ACL_INT32, ACL_FORMAT_ND);
+    TensorDesc microBatchIds = TensorDesc({1584}, ACL_INT32, ACL_FORMAT_ND);
+    TensorDesc tokenIds = TensorDesc({1584}, ACL_INT32, ACL_FORMAT_ND);
+    TensorDesc expertOffsets = TensorDesc({1584}, ACL_INT32, ACL_FORMAT_ND);
+    TensorDesc actualTokenNum = TensorDesc({1}, ACL_INT64, ACL_FORMAT_ND);
+    std::vector<int64_t> tokenInfoTable = {1, 16, 9};
+    std::vector<int64_t> tokenData = {1, 16, 9, 7168};
+    aclIntArray* tokenInfoTableShape = aclCreateIntArray(tokenInfoTable.data(), tokenInfoTable.size());
+    aclIntArray* tokenDataShape = aclCreateIntArray(tokenData.data(), tokenData.size());
+
+    auto ut = OP_API_UT(aclnnFFNToAttention,
+                        INPUT(x, sessionIds, microBatchIds, tokenIds, expertOffsets, actualTokenNum, nullptr, nullptr,
+                              16, tokenInfoTableShape, tokenDataShape),
+                        OUTPUT());
+    uint64_t workspaceSize = 0;
+    aclOpExecutor* executor = nullptr;
+    EXPECT_EQ(ut.TestGetWorkspaceSizeWithNNopbaseInner(&workspaceSize, executor), ACLNN_ERR_PARAM_NULLPTR);
+}
+
+TEST_F(AclnnFfnToAttentionTest, EmptyGroupReturnsParamNullptr)
+{
+    TensorDesc x = TensorDesc({1584, 7168}, ACL_FLOAT16, ACL_FORMAT_ND);
+    TensorDesc sessionIds = TensorDesc({1584}, ACL_INT32, ACL_FORMAT_ND);
+    TensorDesc microBatchIds = TensorDesc({1584}, ACL_INT32, ACL_FORMAT_ND);
+    TensorDesc tokenIds = TensorDesc({1584}, ACL_INT32, ACL_FORMAT_ND);
+    TensorDesc expertOffsets = TensorDesc({1584}, ACL_INT32, ACL_FORMAT_ND);
+    TensorDesc actualTokenNum = TensorDesc({1}, ACL_INT64, ACL_FORMAT_ND);
+    std::vector<int64_t> tokenInfoTable = {1, 16, 9};
+    std::vector<int64_t> tokenData = {1, 16, 9, 7168};
+    aclIntArray* tokenInfoTableShape = aclCreateIntArray(tokenInfoTable.data(), tokenInfoTable.size());
+    aclIntArray* tokenDataShape = aclCreateIntArray(tokenData.data(), tokenData.size());
+
+    auto ut = OP_API_UT(aclnnFFNToAttention,
+                        INPUT(x, sessionIds, microBatchIds, tokenIds, expertOffsets, actualTokenNum, nullptr, "", 16,
+                              tokenInfoTableShape, tokenDataShape),
+                        OUTPUT());
+    uint64_t workspaceSize = 0;
+    aclOpExecutor* executor = nullptr;
+    EXPECT_EQ(ut.TestGetWorkspaceSizeWithNNopbaseInner(&workspaceSize, executor), ACLNN_ERR_PARAM_NULLPTR);
+}
+
+TEST_F(AclnnFfnToAttentionTest, GroupTooLongReturnsParamInvalid)
+{
+    TensorDesc x = TensorDesc({1584, 7168}, ACL_FLOAT16, ACL_FORMAT_ND);
+    TensorDesc sessionIds = TensorDesc({1584}, ACL_INT32, ACL_FORMAT_ND);
+    TensorDesc microBatchIds = TensorDesc({1584}, ACL_INT32, ACL_FORMAT_ND);
+    TensorDesc tokenIds = TensorDesc({1584}, ACL_INT32, ACL_FORMAT_ND);
+    TensorDesc expertOffsets = TensorDesc({1584}, ACL_INT32, ACL_FORMAT_ND);
+    TensorDesc actualTokenNum = TensorDesc({1}, ACL_INT64, ACL_FORMAT_ND);
+    std::string longGroup(128, 'g');
+    std::vector<int64_t> tokenInfoTable = {1, 16, 9};
+    std::vector<int64_t> tokenData = {1, 16, 9, 7168};
+    aclIntArray* tokenInfoTableShape = aclCreateIntArray(tokenInfoTable.data(), tokenInfoTable.size());
+    aclIntArray* tokenDataShape = aclCreateIntArray(tokenData.data(), tokenData.size());
+
+    auto ut = OP_API_UT(aclnnFFNToAttention,
+                        INPUT(x, sessionIds, microBatchIds, tokenIds, expertOffsets, actualTokenNum, nullptr,
+                              longGroup.c_str(), 16, tokenInfoTableShape, tokenDataShape),
+                        OUTPUT());
+    uint64_t workspaceSize = 0;
+    aclOpExecutor* executor = nullptr;
+    EXPECT_EQ(ut.TestGetWorkspaceSizeWithNNopbaseInner(&workspaceSize, executor), ACLNN_ERR_PARAM_INVALID);
+}
+
+TEST_F(AclnnFfnToAttentionTest, SecondStageToleratesNullExecutor)
+{
+    EXPECT_EQ(aclnnFFNToAttention(nullptr, 0, nullptr, nullptr), ACLNN_SUCCESS);
 }
 
 } // namespace FFNToAttentionUT

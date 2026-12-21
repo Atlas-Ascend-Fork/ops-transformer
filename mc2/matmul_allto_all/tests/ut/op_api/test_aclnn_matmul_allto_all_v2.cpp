@@ -1562,3 +1562,36 @@ TEST_F(TestAclnnMatmulAlltoAllV2, EmptyX1WithSlicedX2Accepted960Pr)
 {
     RunMatmulAlltoAllV2EmptyX1SlicedX2Accepted(Ops::Base::DAV_9202);
 }
+
+TEST_F(TestAclnnMatmulAlltoAllV2, InvalidCommModeOnAscend910B)
+{
+    op::SetPlatformSocVersion(op::SocVersion::ASCEND910B);
+    TensorDesc x1 = TensorDesc({4, 16}, ACL_FLOAT16, ACL_FORMAT_ND);
+    TensorDesc x2 = TensorDesc({16, 8}, ACL_FLOAT16, ACL_FORMAT_ND);
+    TensorDesc output = TensorDesc({8, 4}, ACL_FLOAT16, ACL_FORMAT_ND);
+    int64_t axes[2] = {-1, -2};
+    aclIntArray* alltoAllAxes = aclCreateIntArray(axes, 2);
+    auto ut = OP_API_UT(aclnnMatmulAlltoAllV2,
+                        INPUT(x1, x2, nullptr, alltoAllAxes, "ut_test_matmul_allto_all", "ai_cpu", false, false),
+                        OUTPUT(output));
+    uint64_t workspaceSize = 0;
+    aclOpExecutor* executor = nullptr;
+    EXPECT_EQ(ut.TestGetWorkspaceSizeWithNNopbaseInner(&workspaceSize, executor), ACLNN_ERR_PARAM_INVALID);
+}
+
+TEST_F(TestAclnnMatmulAlltoAllV2, InvalidCommModeOnAscend910_93)
+{
+    op::SetPlatformSocVersion(op::SocVersion::ASCEND910_93);
+    TensorDesc x1 = TensorDesc({4, 16}, ACL_FLOAT16, ACL_FORMAT_ND);
+    TensorDesc x2 = TensorDesc({16, 8}, ACL_FLOAT16, ACL_FORMAT_ND);
+    TensorDesc output = TensorDesc({8, 4}, ACL_FLOAT16, ACL_FORMAT_ND);
+    int64_t axes[2] = {-1, -2};
+    aclIntArray* alltoAllAxes = aclCreateIntArray(axes, 2);
+    auto ut = OP_API_UT(aclnnMatmulAlltoAllV2,
+                        INPUT(x1, x2, nullptr, alltoAllAxes, "ut_test_matmul_allto_all", "aiv", false, false),
+                        OUTPUT(output));
+    uint64_t workspaceSize = 0;
+    aclOpExecutor* executor = nullptr;
+    EXPECT_EQ(ut.TestGetWorkspaceSizeWithNNopbaseInner(&workspaceSize, executor), ACLNN_ERR_PARAM_INVALID);
+    op::SetPlatformSocVersion(op::SocVersion::ASCEND910B);
+}

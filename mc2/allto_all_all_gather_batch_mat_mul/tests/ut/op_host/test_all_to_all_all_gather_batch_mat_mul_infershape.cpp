@@ -1166,4 +1166,158 @@ TEST_F(AlltoAllAllGatherBmmInfershape, InferDtype7)
     auto inferDtypeFunc = spaceRegistry->GetOpImpl("AlltoAllAllGatherBatchMatMul")->infer_datatype;
     ASSERT_NE(inferDtypeFunc(contextHolder.GetContext<gert::InferDataTypeContext>()), ge::GRAPH_SUCCESS);
 }
+
+TEST_F(AlltoAllAllGatherBmmInfershape, InferShapeActTypeInvalid)
+{
+    gert::StorageShape xShape = {{16, 1, 1024}, {}};
+    gert::StorageShape weightShape = {{4, 1024, 512}, {}};
+    gert::InfershapeContextPara infershapeContextPara(
+        "AlltoAllAllGatherBatchMatMul",
+        {{xShape, ge::DT_FLOAT16, ge::FORMAT_ND}, {weightShape, ge::DT_FLOAT16, ge::FORMAT_ND}},
+        {{{}, ge::DT_FLOAT16, ge::FORMAT_ND}, {{}, ge::DT_FLOAT16, ge::FORMAT_ND}, {{}, ge::DT_FLOAT16, ge::FORMAT_ND}},
+        {{"group_ep", Ops::Transformer::AnyValue::CreateFrom<std::string>("hcclComEp")},
+         {"group_tp", Ops::Transformer::AnyValue::CreateFrom<std::string>("hcclComTp")},
+         {"ep_world_size", Ops::Transformer::AnyValue::CreateFrom<int64_t>(4)},
+         {"tp_world_size", Ops::Transformer::AnyValue::CreateFrom<int64_t>(4)},
+         {"x_shard_type", Ops::Transformer::AnyValue::CreateFrom<int64_t>(1)},
+         {"act_type", Ops::Transformer::AnyValue::CreateFrom<int64_t>(99)},
+         {"transpose_weight", Ops::Transformer::AnyValue::CreateFrom<bool>(false)},
+         {"output_y2_flag", Ops::Transformer::AnyValue::CreateFrom<bool>(false)},
+         {"output_y3_flag", Ops::Transformer::AnyValue::CreateFrom<bool>(false)}});
+    Mc2Hcom::MockValues hcomTopologyMockValues{{"rankNum", 8}};
+    Mc2ExecuteTestCase(infershapeContextPara, hcomTopologyMockValues, ge::GRAPH_FAILED);
+}
+
+TEST_F(AlltoAllAllGatherBmmInfershape, InferShapeHTooLargeShard1)
+{
+    gert::StorageShape xShape = {{16, 1, 70000}, {}};
+    gert::StorageShape weightShape = {{4, 70000, 512}, {}};
+    gert::InfershapeContextPara infershapeContextPara(
+        "AlltoAllAllGatherBatchMatMul",
+        {{xShape, ge::DT_FLOAT16, ge::FORMAT_ND}, {weightShape, ge::DT_FLOAT16, ge::FORMAT_ND}},
+        {{{}, ge::DT_FLOAT16, ge::FORMAT_ND}, {{}, ge::DT_FLOAT16, ge::FORMAT_ND}, {{}, ge::DT_FLOAT16, ge::FORMAT_ND}},
+        {{"group_ep", Ops::Transformer::AnyValue::CreateFrom<std::string>("hcclComEp")},
+         {"group_tp", Ops::Transformer::AnyValue::CreateFrom<std::string>("hcclComTp")},
+         {"ep_world_size", Ops::Transformer::AnyValue::CreateFrom<int64_t>(4)},
+         {"tp_world_size", Ops::Transformer::AnyValue::CreateFrom<int64_t>(4)},
+         {"x_shard_type", Ops::Transformer::AnyValue::CreateFrom<int64_t>(1)},
+         {"act_type", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+         {"transpose_weight", Ops::Transformer::AnyValue::CreateFrom<bool>(false)},
+         {"output_y2_flag", Ops::Transformer::AnyValue::CreateFrom<bool>(false)},
+         {"output_y3_flag", Ops::Transformer::AnyValue::CreateFrom<bool>(false)}});
+    Mc2Hcom::MockValues hcomTopologyMockValues{{"rankNum", 8}};
+    Mc2ExecuteTestCase(infershapeContextPara, hcomTopologyMockValues, ge::GRAPH_FAILED);
+}
+
+TEST_F(AlltoAllAllGatherBmmInfershape, InferShapeHTooLargeShard0)
+{
+    // H/tp=20000, tp=4 → H=80000 > 65535
+    gert::StorageShape xShape = {{16, 4, 20000}, {}};
+    gert::StorageShape weightShape = {{4, 80000, 512}, {}};
+    gert::InfershapeContextPara infershapeContextPara(
+        "AlltoAllAllGatherBatchMatMul",
+        {{xShape, ge::DT_FLOAT16, ge::FORMAT_ND}, {weightShape, ge::DT_FLOAT16, ge::FORMAT_ND}},
+        {{{}, ge::DT_FLOAT16, ge::FORMAT_ND}, {{}, ge::DT_FLOAT16, ge::FORMAT_ND}, {{}, ge::DT_FLOAT16, ge::FORMAT_ND}},
+        {{"group_ep", Ops::Transformer::AnyValue::CreateFrom<std::string>("hcclComEp")},
+         {"group_tp", Ops::Transformer::AnyValue::CreateFrom<std::string>("hcclComTp")},
+         {"ep_world_size", Ops::Transformer::AnyValue::CreateFrom<int64_t>(4)},
+         {"tp_world_size", Ops::Transformer::AnyValue::CreateFrom<int64_t>(4)},
+         {"x_shard_type", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+         {"act_type", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+         {"transpose_weight", Ops::Transformer::AnyValue::CreateFrom<bool>(false)},
+         {"output_y2_flag", Ops::Transformer::AnyValue::CreateFrom<bool>(false)},
+         {"output_y3_flag", Ops::Transformer::AnyValue::CreateFrom<bool>(false)}});
+    Mc2Hcom::MockValues hcomTopologyMockValues{{"rankNum", 8}};
+    Mc2ExecuteTestCase(infershapeContextPara, hcomTopologyMockValues, ge::GRAPH_FAILED);
+}
+
+TEST_F(AlltoAllAllGatherBmmInfershape, InferShapeMOverTpTooLarge)
+{
+    gert::StorageShape xShape = {{16, 1, 1024}, {}};
+    gert::StorageShape weightShape = {{4, 1024, 70000}, {}};
+    gert::InfershapeContextPara infershapeContextPara(
+        "AlltoAllAllGatherBatchMatMul",
+        {{xShape, ge::DT_FLOAT16, ge::FORMAT_ND}, {weightShape, ge::DT_FLOAT16, ge::FORMAT_ND}},
+        {{{}, ge::DT_FLOAT16, ge::FORMAT_ND}, {{}, ge::DT_FLOAT16, ge::FORMAT_ND}, {{}, ge::DT_FLOAT16, ge::FORMAT_ND}},
+        {{"group_ep", Ops::Transformer::AnyValue::CreateFrom<std::string>("hcclComEp")},
+         {"group_tp", Ops::Transformer::AnyValue::CreateFrom<std::string>("hcclComTp")},
+         {"ep_world_size", Ops::Transformer::AnyValue::CreateFrom<int64_t>(4)},
+         {"tp_world_size", Ops::Transformer::AnyValue::CreateFrom<int64_t>(4)},
+         {"x_shard_type", Ops::Transformer::AnyValue::CreateFrom<int64_t>(1)},
+         {"act_type", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+         {"transpose_weight", Ops::Transformer::AnyValue::CreateFrom<bool>(false)},
+         {"output_y2_flag", Ops::Transformer::AnyValue::CreateFrom<bool>(false)},
+         {"output_y3_flag", Ops::Transformer::AnyValue::CreateFrom<bool>(false)}});
+    Mc2Hcom::MockValues hcomTopologyMockValues{{"rankNum", 8}};
+    Mc2ExecuteTestCase(infershapeContextPara, hcomTopologyMockValues, ge::GRAPH_FAILED);
+}
+
+TEST_F(AlltoAllAllGatherBmmInfershape, InferShapeBiasFirstDimMismatch)
+{
+    gert::StorageShape xShape = {{16, 1, 1024}, {}};
+    gert::StorageShape weightShape = {{4, 1024, 512}, {}};
+    gert::StorageShape biasShape = {{3, 1, 512}, {}};
+    gert::InfershapeContextPara infershapeContextPara(
+        "AlltoAllAllGatherBatchMatMul",
+        {{xShape, ge::DT_FLOAT16, ge::FORMAT_ND},
+         {weightShape, ge::DT_FLOAT16, ge::FORMAT_ND},
+         {biasShape, ge::DT_FLOAT16, ge::FORMAT_ND}},
+        {{{}, ge::DT_FLOAT16, ge::FORMAT_ND}, {{}, ge::DT_FLOAT16, ge::FORMAT_ND}, {{}, ge::DT_FLOAT16, ge::FORMAT_ND}},
+        {{"group_ep", Ops::Transformer::AnyValue::CreateFrom<std::string>("hcclComEp")},
+         {"group_tp", Ops::Transformer::AnyValue::CreateFrom<std::string>("hcclComTp")},
+         {"ep_world_size", Ops::Transformer::AnyValue::CreateFrom<int64_t>(4)},
+         {"tp_world_size", Ops::Transformer::AnyValue::CreateFrom<int64_t>(4)},
+         {"x_shard_type", Ops::Transformer::AnyValue::CreateFrom<int64_t>(1)},
+         {"act_type", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+         {"transpose_weight", Ops::Transformer::AnyValue::CreateFrom<bool>(false)},
+         {"output_y2_flag", Ops::Transformer::AnyValue::CreateFrom<bool>(false)},
+         {"output_y3_flag", Ops::Transformer::AnyValue::CreateFrom<bool>(false)}});
+    Mc2Hcom::MockValues hcomTopologyMockValues{{"rankNum", 8}};
+    Mc2ExecuteTestCase(infershapeContextPara, hcomTopologyMockValues, ge::GRAPH_FAILED);
+}
+
+TEST_F(AlltoAllAllGatherBmmInfershape, InferShapeDynamicY2)
+{
+    // 动态维 + y2 输出，覆盖 DynamicEmptyCheck 的 -1 分支
+    gert::StorageShape xShape = {{-1, -1, -1}, {}};
+    gert::StorageShape weightShape = {{1, -1, 512}, {}};
+    gert::InfershapeContextPara infershapeContextPara(
+        "AlltoAllAllGatherBatchMatMul",
+        {{xShape, ge::DT_FLOAT16, ge::FORMAT_ND}, {weightShape, ge::DT_FLOAT16, ge::FORMAT_ND}},
+        {{{}, ge::DT_FLOAT16, ge::FORMAT_ND}, {{}, ge::DT_FLOAT16, ge::FORMAT_ND}, {{}, ge::DT_FLOAT16, ge::FORMAT_ND}},
+        {{"group_ep", Ops::Transformer::AnyValue::CreateFrom<std::string>("hcclComEp")},
+         {"group_tp", Ops::Transformer::AnyValue::CreateFrom<std::string>("hcclComTp")},
+         {"ep_world_size", Ops::Transformer::AnyValue::CreateFrom<int64_t>(4)},
+         {"tp_world_size", Ops::Transformer::AnyValue::CreateFrom<int64_t>(4)},
+         {"x_shard_type", Ops::Transformer::AnyValue::CreateFrom<int64_t>(1)},
+         {"act_type", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+         {"transpose_weight", Ops::Transformer::AnyValue::CreateFrom<bool>(false)},
+         {"output_y2_flag", Ops::Transformer::AnyValue::CreateFrom<bool>(true)},
+         {"output_y3_flag", Ops::Transformer::AnyValue::CreateFrom<bool>(false)}});
+    Mc2Hcom::MockValues hcomTopologyMockValues{{"rankNum", 8}};
+    std::vector<std::vector<int64_t>> expertOutputShape = {{-1, -1, 512}};
+    Mc2ExecuteTestCase(infershapeContextPara, hcomTopologyMockValues, ge::GRAPH_SUCCESS, expertOutputShape);
+}
+
+TEST_F(AlltoAllAllGatherBmmInfershape, InferShapeEmptyCWithY2)
+{
+    gert::StorageShape xShape = {{16, 0, 1024}, {}};
+    gert::StorageShape weightShape = {{4, 1024, 512}, {}};
+    gert::InfershapeContextPara infershapeContextPara(
+        "AlltoAllAllGatherBatchMatMul",
+        {{xShape, ge::DT_FLOAT16, ge::FORMAT_ND}, {weightShape, ge::DT_FLOAT16, ge::FORMAT_ND}},
+        {{{}, ge::DT_FLOAT16, ge::FORMAT_ND}, {{}, ge::DT_FLOAT16, ge::FORMAT_ND}, {{}, ge::DT_FLOAT16, ge::FORMAT_ND}},
+        {{"group_ep", Ops::Transformer::AnyValue::CreateFrom<std::string>("hcclComEp")},
+         {"group_tp", Ops::Transformer::AnyValue::CreateFrom<std::string>("hcclComTp")},
+         {"ep_world_size", Ops::Transformer::AnyValue::CreateFrom<int64_t>(4)},
+         {"tp_world_size", Ops::Transformer::AnyValue::CreateFrom<int64_t>(4)},
+         {"x_shard_type", Ops::Transformer::AnyValue::CreateFrom<int64_t>(1)},
+         {"act_type", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+         {"transpose_weight", Ops::Transformer::AnyValue::CreateFrom<bool>(false)},
+         {"output_y2_flag", Ops::Transformer::AnyValue::CreateFrom<bool>(true)},
+         {"output_y3_flag", Ops::Transformer::AnyValue::CreateFrom<bool>(false)}});
+    Mc2Hcom::MockValues hcomTopologyMockValues{{"rankNum", 8}};
+    // C=0 在 CommonCheck 可能失败；若失败亦覆盖校验支
+    Mc2ExecuteTestCase(infershapeContextPara, hcomTopologyMockValues, ge::GRAPH_FAILED);
+}
 } // namespace AlltoAllAllGatherBmmInfershapeUT

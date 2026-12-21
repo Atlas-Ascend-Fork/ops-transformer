@@ -162,4 +162,48 @@ TEST(AllGatherMatmulV2Arch35TilingParseTest, TestTilingParse)
     ASSERT_EQ(tilingParseFunc(nullptr), ge::GRAPH_SUCCESS);
 }
 
+TEST(AllGatherMatmulV2A5Debug4Test, Debug4KGtNWithGatherOutHitsColumnNumBranch)
+{
+    // ASCEND_MC2_DEBUG_MODE=4 + gatherLen!=0 + K>N → SetMC2AllGatherDataInfo 的 columnNum=N 分支
+    (void)setenv("ASCEND_MC2_DEBUG_MODE", "4", 1);
+    csv_map csvMap = {
+        {"case_name", "ut_a5_debug4_k_gt_n_gatherout_DAV_3510"},
+        {"expectResult", "SUCCESS"},
+        {"x1_shape", "512 8192"},
+        {"x1_dtype", "FLOAT16"},
+        {"x1_format", "ND"},
+        {"x2_shape", "8192 1280"},
+        {"x2_dtype", "FLOAT16"},
+        {"x2_format", "ND"},
+        {"output_y_shape", "4096 1280"},
+        {"output_y_dtype", "FLOAT16"},
+        {"output_y_format", "ND"},
+        {"gather_out_shape", "4096 8192"},
+        {"gather_out_dtype", "FLOAT16"},
+        {"gather_out_format", "ND"},
+        {"group", "hcclCom"},
+        {"is_trans_a", "0"},
+        {"is_trans_b", "0"},
+        {"gather_index", "0"},
+        {"comm_turn", "0"},
+        {"rank_size", "8"},
+        {"block_size", "0"},
+        {"group_size", "0"},
+        {"is_gather_out", "1"},
+        {"is_amax_out", "0"},
+        {"y_dtype", "FLOAT"},
+        {"comm_mode", "ai_cpu"},
+        {"soc", "3510"},
+        {"core_num", "32"},
+        {"ubsize", "262144"},
+        {"expectTilingKey", "257"},
+    };
+    AllGatherMatmulV2TilingUtParam param(csvMap);
+    AllGatherMatmulV2CompileInfo compileInfo;
+    gert::TilingContextPara tilingContextPara = BuildTilingContextParam(param, &compileInfo);
+    Mc2Hcom::MockValues hcomTopologyMockValues{{"rankNum", param.rank_size}};
+    Mc2ExecuteTestCase(tilingContextPara, hcomTopologyMockValues, param.expectResult, param.expectTilingKey,
+                       param.expectTilingDataHash, {}, MC2_TILING_DATA_RESERVED_LEN, true);
+    (void)unsetenv("ASCEND_MC2_DEBUG_MODE");
+}
 } // namespace all_gather_matmul_v2_ut

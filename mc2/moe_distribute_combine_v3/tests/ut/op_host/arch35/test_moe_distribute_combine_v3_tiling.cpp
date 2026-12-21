@@ -11,6 +11,7 @@
 #include <iostream>
 #include <gtest/gtest.h>
 #include "mc2_tiling_case_executor.h"
+#include "base/registry/op_impl_space_registry_v2.h"
 
 using namespace std;
 
@@ -125,4 +126,17 @@ TEST_F(MoeDistributeCombineV3Arch35TilingTest, BasicNoShared)
     Mc2Hcom::MockValues hcomTopologyMockValues{{"rankNum", 8}};
     Mc2ExecuteTestCase(tilingContextPara, hcomTopologyMockValues);
 }
+
+// Cover TilingParseForMoeDistributeCombineV3 (registered, not invoked by tiling UT)
+TEST_F(MoeDistributeCombineV3Arch35TilingTest, CallTilingParse)
+{
+    auto spaceRegistry = gert::DefaultOpImplSpaceRegistryV2::GetInstance().GetSpaceRegistry();
+    ASSERT_NE(spaceRegistry, nullptr);
+    auto opImpl = spaceRegistry->GetOpImpl("MoeDistributeCombineV3");
+    ASSERT_NE(opImpl, nullptr);
+    ASSERT_NE(opImpl->tiling_parse, nullptr);
+    // TilingParse ignores context ((void)context); nullptr is safe.
+    EXPECT_EQ(opImpl->tiling_parse(nullptr), ge::GRAPH_SUCCESS);
+}
+
 } // namespace MoeDistributeCombineV3UT

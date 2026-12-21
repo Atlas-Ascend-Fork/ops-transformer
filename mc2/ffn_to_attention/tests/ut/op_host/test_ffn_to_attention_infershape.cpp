@@ -59,4 +59,28 @@ TEST_F(FFNToAttentionInferShapeTest, Basic)
     Mc2ExecuteTestCase(infershapeContextPara, hcomTopologyMockValues, ge::GRAPH_SUCCESS, expectOutputShape);
 }
 
+TEST_F(FFNToAttentionInferShapeTest, InferDataTypeBasic)
+{
+    ge::DataType xType = ge::DT_FLOAT16;
+    ge::DataType sessionIdsType = ge::DT_INT32;
+    ge::DataType microBatchIdsType = ge::DT_INT32;
+    ge::DataType tokenIdsType = ge::DT_INT32;
+    ge::DataType expertOffsetsType = ge::DT_INT32;
+    ge::DataType actualTokenNumType = ge::DT_INT64;
+    ge::DataType attnRankTableType = ge::DT_INT32;
+
+    auto contextHolder = gert::InferDataTypeContextFaker()
+                             .NodeIoNum(7, 0)
+                             .InputDataTypes({&xType, &sessionIdsType, &microBatchIdsType, &tokenIdsType,
+                                              &expertOffsetsType, &actualTokenNumType, &attnRankTableType})
+                             .Build();
+
+    auto spaceRegistry = gert::DefaultOpImplSpaceRegistryV2::GetInstance().GetSpaceRegistry();
+    ASSERT_NE(spaceRegistry, nullptr);
+    auto opImpl = spaceRegistry->GetOpImpl("FFNToAttention");
+    ASSERT_NE(opImpl, nullptr);
+    ASSERT_NE(opImpl->infer_datatype, nullptr);
+    ASSERT_EQ(opImpl->infer_datatype(contextHolder.GetContext<gert::InferDataTypeContext>()), ge::GRAPH_SUCCESS);
+}
+
 } // namespace FFNToAttentionUT

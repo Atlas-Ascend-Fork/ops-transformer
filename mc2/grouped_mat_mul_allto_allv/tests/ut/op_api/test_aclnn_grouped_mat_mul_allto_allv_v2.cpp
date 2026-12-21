@@ -444,4 +444,65 @@ TEST_F(L2GroupedMatMulAlltoAllvV2Test, TestSecondApiDirect)
     EXPECT_NE(aclRet, ACLNN_ERR_PARAM_NULLPTR);
 }
 
+static aclnnStatus RunV2CommModeCase(const char* commMode)
+{
+    TensorDesc gmmX = TensorDesc({4096, 7168}, ACL_BF16, ACL_FORMAT_ND);
+    TensorDesc gmmWeight = TensorDesc({4, 7168, 4096}, ACL_BF16, ACL_FORMAT_ND);
+    TensorDesc yDesc = TensorDesc({4096, 4096}, ACL_BF16, ACL_FORMAT_ND);
+    std::vector<int64_t> counts(32, 128);
+    aclIntArray* sendCounts = aclCreateIntArray(counts.data(), counts.size());
+    aclIntArray* recvCounts = aclCreateIntArray(counts.data(), counts.size());
+    auto ut =
+        OP_API_UT(aclnnGroupedMatMulAlltoAllvV2,
+                  INPUT(gmmX, gmmWeight, nullptr, nullptr, nullptr, nullptr, "test_grouped_mat_mul_allto_allv_ep_group",
+                        commMode, int64_t{8}, sendCounts, recvCounts, false, false),
+                  OUTPUT(yDesc, nullptr));
+    uint64_t workspaceSize = 0;
+    aclOpExecutor* executor = nullptr;
+    return ut.TestGetWorkspaceSizeWithNNopbaseInner(&workspaceSize, executor);
+}
+
+// A5/A6: CheckAndHandleCommMode accepts ai_cpu / ccu
+TEST_F(L2GroupedMatMulAlltoAllvV2Test, TestA5AiCpuAndCcuAccepted)
+{
+    op::SetPlatformNpuArch(Ops::Base::DAV_3510);
+    EXPECT_NE(RunV2CommModeCase("ai_cpu"), ACLNN_ERR_PARAM_INVALID);
+    EXPECT_NE(RunV2CommModeCase("ccu"), ACLNN_ERR_PARAM_INVALID);
+    op::SetPlatformSocVersion(op::SocVersion::ASCEND910_93);
+}
+
+// A5: invalid commMode (aiv) rejected
+TEST_F(L2GroupedMatMulAlltoAllvV2Test, TestA5InvalidCommModeRejected)
+{
+    op::SetPlatformNpuArch(Ops::Base::DAV_3510);
+    EXPECT_EQ(RunV2CommModeCase("aiv"), ACLNN_ERR_PARAM_INVALID);
+    EXPECT_EQ(RunV2CommModeCase("mte"), ACLNN_ERR_PARAM_INVALID);
+    op::SetPlatformSocVersion(op::SocVersion::ASCEND910_93);
+}
+
+// non-A5: invalid commMode (ccu) rejected — covers CheckAndHandleCommMode else-invalid
+TEST_F(L2GroupedMatMulAlltoAllvV2Test, TestNonA5InvalidCommModeRejected)
+{
+    op::SetPlatformSocVersion(op::SocVersion::ASCEND910_93);
+    EXPECT_EQ(RunV2CommModeCase("ccu"), ACLNN_ERR_PARAM_INVALID);
+    EXPECT_EQ(RunV2CommModeCase("mte"), ACLNN_ERR_PARAM_INVALID);
+}
+
+// A6 path shares A5 CheckAndHandleCommMode
+TEST_F(L2GroupedMatMulAlltoAllvV2Test, TestA6CcuAccepted)
+{
+    op::SetPlatformNpuArch(Ops::Base::DAV_9201);
+    EXPECT_NE(RunV2CommModeCase("ccu"), ACLNN_ERR_PARAM_INVALID);
+    op::SetPlatformSocVersion(op::SocVersion::ASCEND910_93);
+}
+
+// second API on A5: null handle → COMM_MODE_CCU branch
+TEST_F(L2GroupedMatMulAlltoAllvV2Test, TestSecondApiDirectA5)
+{
+    op::SetPlatformNpuArch(Ops::Base::DAV_3510);
+    aclnnStatus aclRet = aclnnGroupedMatMulAlltoAllvV2(nullptr, 0, nullptr, nullptr);
+    EXPECT_NE(aclRet, ACLNN_ERR_PARAM_NULLPTR);
+    op::SetPlatformSocVersion(op::SocVersion::ASCEND910_93);
+}
+
 } // namespace GroupedMatMulAlltoAllvV2UT

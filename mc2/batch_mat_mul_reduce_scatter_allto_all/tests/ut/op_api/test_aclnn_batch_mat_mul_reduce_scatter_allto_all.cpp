@@ -474,4 +474,98 @@ TEST_F(L2BatchMatmulReduceScatterAllToAllTest, TestBatchMatmulReduceScatterAllTo
     aclnnStatus aclRet = ut.TestGetWorkspaceSizeWithNNopbaseInner(&workspaceSize, executor);
     EXPECT_EQ(aclRet, ACLNN_ERR_PARAM_INVALID);
 }
+
+TEST_F(L2BatchMatmulReduceScatterAllToAllTest, LaunchApiCoverage)
+{
+    (void)aclnnBatchMatMulReduceScatterAlltoAll(nullptr, 0, nullptr, nullptr);
+}
+
+TEST_F(L2BatchMatmulReduceScatterAllToAllTest, Bf16BiasNotFloat32)
+{
+    TensorDesc x = TensorDesc({2, 4, 2}, ACL_BF16, ACL_FORMAT_ND);
+    TensorDesc weight = TensorDesc({2, 2, 6}, ACL_BF16, ACL_FORMAT_ND);
+    TensorDesc biasOptional = TensorDesc({2, 1, 6}, ACL_BF16, ACL_FORMAT_ND);
+    TensorDesc outDesc = TensorDesc({4, 1, 6}, ACL_BF16, ACL_FORMAT_ND);
+    auto ut = OP_API_UT(aclnnBatchMatMulReduceScatterAlltoAll,
+                        INPUT(x, weight, biasOptional, "ep_group", "tp_group", 2, 2, 1), OUTPUT(outDesc));
+    uint64_t workspaceSize = 0;
+    aclOpExecutor* executor = nullptr;
+    EXPECT_EQ(ut.TestGetWorkspaceSizeWithNNopbaseInner(&workspaceSize, executor), ACLNN_ERR_PARAM_INVALID);
+}
+
+TEST_F(L2BatchMatmulReduceScatterAllToAllTest, WeightNotThreeDim)
+{
+    TensorDesc x = TensorDesc({2, 4, 2}, ACL_FLOAT16, ACL_FORMAT_ND);
+    TensorDesc weight = TensorDesc({2, 6}, ACL_FLOAT16, ACL_FORMAT_ND);
+    TensorDesc outDesc = TensorDesc({4, 1, 6}, ACL_FLOAT16, ACL_FORMAT_ND);
+    auto ut = OP_API_UT(aclnnBatchMatMulReduceScatterAlltoAll,
+                        INPUT(x, weight, nullptr, "ep_group", "tp_group", 2, 2, 1), OUTPUT(outDesc));
+    uint64_t workspaceSize = 0;
+    aclOpExecutor* executor = nullptr;
+    EXPECT_EQ(ut.TestGetWorkspaceSizeWithNNopbaseInner(&workspaceSize, executor), ACLNN_ERR_PARAM_INVALID);
+}
+
+TEST_F(L2BatchMatmulReduceScatterAllToAllTest, OutNotThreeDim)
+{
+    TensorDesc x = TensorDesc({2, 4, 2}, ACL_FLOAT16, ACL_FORMAT_ND);
+    TensorDesc weight = TensorDesc({2, 2, 6}, ACL_FLOAT16, ACL_FORMAT_ND);
+    TensorDesc outDesc = TensorDesc({4, 6}, ACL_FLOAT16, ACL_FORMAT_ND);
+    auto ut = OP_API_UT(aclnnBatchMatMulReduceScatterAlltoAll,
+                        INPUT(x, weight, nullptr, "ep_group", "tp_group", 2, 2, 1), OUTPUT(outDesc));
+    uint64_t workspaceSize = 0;
+    aclOpExecutor* executor = nullptr;
+    EXPECT_EQ(ut.TestGetWorkspaceSizeWithNNopbaseInner(&workspaceSize, executor), ACLNN_ERR_PARAM_INVALID);
+}
+
+TEST_F(L2BatchMatmulReduceScatterAllToAllTest, BiasOneDimInvalid)
+{
+    TensorDesc x = TensorDesc({2, 4, 2}, ACL_FLOAT16, ACL_FORMAT_ND);
+    TensorDesc weight = TensorDesc({2, 2, 6}, ACL_FLOAT16, ACL_FORMAT_ND);
+    TensorDesc biasOptional = TensorDesc({2}, ACL_FLOAT16, ACL_FORMAT_ND);
+    TensorDesc outDesc = TensorDesc({4, 1, 6}, ACL_FLOAT16, ACL_FORMAT_ND);
+    auto ut = OP_API_UT(aclnnBatchMatMulReduceScatterAlltoAll,
+                        INPUT(x, weight, biasOptional, "ep_group", "tp_group", 2, 2, 1), OUTPUT(outDesc));
+    uint64_t workspaceSize = 0;
+    aclOpExecutor* executor = nullptr;
+    EXPECT_EQ(ut.TestGetWorkspaceSizeWithNNopbaseInner(&workspaceSize, executor), ACLNN_ERR_PARAM_INVALID);
+}
+
+TEST_F(L2BatchMatmulReduceScatterAllToAllTest, ExpertCountTooLarge)
+{
+    // E=out0=544 > EXPERT_UPPER_LIMIT(512)；x0=17<=32, ep=32；yShard=1 → x1=out1*ep*tp
+    TensorDesc x = TensorDesc({17, 64, 2}, ACL_FLOAT16, ACL_FORMAT_ND);
+    TensorDesc weight = TensorDesc({17, 2, 6}, ACL_FLOAT16, ACL_FORMAT_ND);
+    TensorDesc outDesc = TensorDesc({544, 1, 6}, ACL_FLOAT16, ACL_FORMAT_ND);
+    auto ut = OP_API_UT(aclnnBatchMatMulReduceScatterAlltoAll,
+                        INPUT(x, weight, nullptr, "ep_group", "tp_group", 32, 2, 1), OUTPUT(outDesc));
+    uint64_t workspaceSize = 0;
+    aclOpExecutor* executor = nullptr;
+    EXPECT_EQ(ut.TestGetWorkspaceSizeWithNNopbaseInner(&workspaceSize, executor), ACLNN_ERR_PARAM_INVALID);
+}
+
+TEST_F(L2BatchMatmulReduceScatterAllToAllTest, GroupEpNameTooLong)
+{
+    std::string longName(256, 'a');
+    TensorDesc x = TensorDesc({2, 4, 2}, ACL_FLOAT16, ACL_FORMAT_ND);
+    TensorDesc weight = TensorDesc({2, 2, 6}, ACL_FLOAT16, ACL_FORMAT_ND);
+    TensorDesc outDesc = TensorDesc({4, 1, 6}, ACL_FLOAT16, ACL_FORMAT_ND);
+    auto ut = OP_API_UT(aclnnBatchMatMulReduceScatterAlltoAll,
+                        INPUT(x, weight, nullptr, longName.c_str(), "tp_group", 2, 2, 1), OUTPUT(outDesc));
+    uint64_t workspaceSize = 0;
+    aclOpExecutor* executor = nullptr;
+    EXPECT_EQ(ut.TestGetWorkspaceSizeWithNNopbaseInner(&workspaceSize, executor), ACLNN_ERR_PARAM_INVALID);
+}
+
+TEST_F(L2BatchMatmulReduceScatterAllToAllTest, GroupTpNameTooLong)
+{
+    std::string longName(256, 'b');
+    TensorDesc x = TensorDesc({2, 4, 2}, ACL_FLOAT16, ACL_FORMAT_ND);
+    TensorDesc weight = TensorDesc({2, 2, 6}, ACL_FLOAT16, ACL_FORMAT_ND);
+    TensorDesc outDesc = TensorDesc({4, 1, 6}, ACL_FLOAT16, ACL_FORMAT_ND);
+    auto ut = OP_API_UT(aclnnBatchMatMulReduceScatterAlltoAll,
+                        INPUT(x, weight, nullptr, "ep_group", longName.c_str(), 2, 2, 1), OUTPUT(outDesc));
+    uint64_t workspaceSize = 0;
+    aclOpExecutor* executor = nullptr;
+    EXPECT_EQ(ut.TestGetWorkspaceSizeWithNNopbaseInner(&workspaceSize, executor), ACLNN_ERR_PARAM_INVALID);
+}
 } // namespace BatchMatmulReduceScatterAlltoAll
