@@ -7,8 +7,10 @@
 # See LICENSE in the root of the software repository for the full text of the License.
 from pathlib import Path
 from runpy import run_path
+from types import SimpleNamespace
 
 import numpy as np
+import pytest
 import torch
 
 _REFERENCE = run_path(
@@ -670,3 +672,59 @@ def test_swiglu_comparison_keeps_attribute_dtype_fallback(monkeypatch):
             context.attributes[name] = context.csv_fields.pop(name)
         results = _compare_swiglu_dtype_context(monkeypatch, route, context)
         assert len(results) == 2 and all(result["pass"] for result in results)
+
+
+@pytest.mark.parametrize(
+    "dtype", ["float4_e1m2", "float4_e2m1", "hifloat8", "float8_e8m0"]
+)
+def test_decoded_flat_output_keeps_semantic_elements(dtype):
+    import en_dtypes
+
+    expected = ((np.arange(16).reshape(2, 8) % 4 + 1) * 0.25).astype(
+        getattr(en_dtypes, dtype)
+    )
+    actual, golden = _REFERENCE["_hook_pre_compare"](expected.ravel(), expected)
+    np.testing.assert_array_equal(actual, golden)
+    assert actual.shape == expected.shape
+    assert actual.dtype == expected.dtype
+
+
+@pytest.mark.parametrize("dtype", [np.float16, np.float32, np.int8, np.int32])
+@pytest.mark.parametrize("shape", [(6, 128), (6, 256), (6, 512)])
+def test_flat_native_output_preserves_shape_mismatch(dtype, shape):
+    expected = np.ones(shape, dtype=dtype)
+    actual, golden = _REFERENCE["_hook_pre_compare"](expected.ravel(), expected)
+    assert actual.shape == (expected.size,)
+    assert golden.shape == shape
+    with pytest.raises(ValueError):
+        _REFERENCE["_compare_close_swiglu"](
+            actual,
+            golden,
+            compare_context=SimpleNamespace(attributes={}, csv_fields={}),
+        )
+
+
+def test_flat_fp4_normalization_does_not_hide_value_or_size_errors():
+    import en_dtypes
+
+    expected = np.ones((2, 8), dtype=en_dtypes.float4_e1m2)
+    wrong = expected.ravel().copy()
+    wrong[0] = 0
+    actual, golden = _REFERENCE["_hook_pre_compare"](wrong, expected)
+    result = _REFERENCE["_compare_close_swiglu"](
+        actual,
+        golden,
+        compare_context=SimpleNamespace(attributes={}, csv_fields={}),
+    )
+    assert not result["pass"]
+    assert result["metrics"]["outputs"][0]["bad_elements"] == 1
+    short, _ = _REFERENCE["_hook_pre_compare"](wrong[:-1], expected)
+    assert short.shape == (15,)
+    with pytest.raises(ValueError):
+        _REFERENCE["_compare_close_swiglu"](
+            short,
+            expected,
+            compare_context=SimpleNamespace(attributes={}, csv_fields={}),
+        )
+    matrix, _ = _REFERENCE["_hook_pre_compare"](wrong.reshape(4, 4), expected)
+    assert matrix.shape == (4, 4)

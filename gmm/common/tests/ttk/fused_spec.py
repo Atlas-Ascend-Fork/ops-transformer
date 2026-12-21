@@ -1186,6 +1186,20 @@ def _hook_pre_compare(*outputs, hif4_output=False):
                 .view(np.uint8)
                 .view(getattr(en_dtypes, name))
             )
+    # TTK may return decoded private-dtype outputs as flat host arrays (in
+    # particular unpacked FP4). Their elements are already semantic values;
+    # restore only the shape, rather than treating them as packed bytes again.
+    for i, expected in enumerate(values[count:]):
+        actual = values[i]
+        if (
+            isinstance(actual, np.ndarray)
+            and actual.ndim == 1
+            and str(expected.dtype)
+            in ("float4_e1m2", "float4_e2m1", "hifloat8", "float8_e8m0")
+            and actual.dtype == expected.dtype
+            and actual.size == expected.size
+        ):
+            values[i] = actual.reshape(expected.shape)
     return values
 
 
