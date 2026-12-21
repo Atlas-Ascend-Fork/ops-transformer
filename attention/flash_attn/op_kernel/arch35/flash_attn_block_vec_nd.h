@@ -538,11 +538,11 @@ public:
         LocalTensor<INPUT_T> mm2AL1Tensor = pL1Tensor;
         if (likely(runInfo.actVecMSize != 0)) {
             static constexpr uint32_t VEC1_SRC_STRIDE = (mBaseSize / CV_RATIO) + 1;
-            DataCopy(mm2AL1Tensor[constInfo_.subBlockIdx * (blockBytes / sizeof(INPUT_T)) *
-                                  (runInfo.actMSize - runInfo.actVecMSize)],
+            static constexpr uint32_t blockElementNum = blockBytes / sizeof(INPUT_T);
+            DataCopy(mm2AL1Tensor[constInfo_.subBlockIdx * blockElementNum * (runInfo.actMSize - runInfo.actVecMSize)],
                      stage1CastTensor,
-                     {s2BaseSize / 16, (uint16_t)runInfo.actVecMSize, (uint16_t)(VEC1_SRC_STRIDE - runInfo.actVecMSize),
-                      (uint16_t)(mBaseSize - runInfo.actVecMSize)});
+                     {s2BaseSize / blockElementNum, (uint16_t)runInfo.actVecMSize,
+                      (uint16_t)(VEC1_SRC_STRIDE - runInfo.actVecMSize), (uint16_t)(mBaseSize - runInfo.actVecMSize)});
         }
         Mutex::Unlock<PIPE_MTE3>(UB_OUT_VEC1_RES_EVENT0 + vec1ResUbBufId_);
         vec1ResUbBufId_ = (vec1ResUbBufId_ + 1U) % UB_VEC1_RES_BUFCNT;
@@ -712,7 +712,6 @@ public:
                     softmaxExpBuf_[(runInfo.loop % UB_SOFTMAX_EXP_BUFCNT) * (UB_SOFTMAX_EXP_BUF_BYTES / sizeof(T))];
                 LocalTensor<T> pScaleUb;
 
-                float deSCalePreVValue = 1.0f;
                 if (!runInfo.isLastS2Loop) {
                     FlashUpdateNew<T, INPUT_T, OUTPUT_T, dTemplateAlign64, false, false>(
                         ubVec2Res_, mm2ResUbTensor, ubVec2Res_, expUb, pScaleUb, runInfo.actVecMSize, dTemplateAlign64,

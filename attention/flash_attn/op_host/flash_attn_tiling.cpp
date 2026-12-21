@@ -71,9 +71,6 @@ ASCENDC_EXTERN_C ge::graphStatus TilingPrepareForFlashAttn(gert::TilingParseCont
 }
 
 // 注册tiling函数：
-IMPL_OP_OPTILING(FlashAttn)
-    .Tiling(TilingFlashAttn)
-
-    .TilingParse<FlashAttnCompileInfo>(TilingPrepareForFlashAttn);
+IMPL_OP_OPTILING(FlashAttn).Tiling(TilingFlashAttn).TilingParse<FlashAttnCompileInfo>(TilingPrepareForFlashAttn);
 
 } // namespace optiling

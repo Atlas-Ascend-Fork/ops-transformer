@@ -13,8 +13,8 @@
  * \brief FlashAttn arch35 tiling-key declarations and template selections.
  */
 
-#ifndef TEMPLATE_TILING_KEY_FLASH_ATTN_ARCH35_H_
-#define TEMPLATE_TILING_KEY_FLASH_ATTN_ARCH35_H_
+#ifndef FLASH_ATTN_TEMPLATE_TILING_KEY_H_
+#define FLASH_ATTN_TEMPLATE_TILING_KEY_H_
 
 #include "ascendc/host_api/tiling/template_argument.h"
 #include "flash_attn_config_def_arch35.h"
@@ -102,4 +102,4 @@ ASCENDC_TPL_SEL(
                          ASCENDC_TPL_UINT_SEL(Config, ASCENDC_TPL_UI_LIST, 10, 11, 12, 13),
                          ASCENDC_TPL_TILING_STRUCT_SEL(FlashAttnTilingData)));
 
-#endif // TEMPLATE_TILING_KEY_FLASH_ATTN_ARCH35_H_
+#endif // FLASH_ATTN_TEMPLATE_TILING_KEY_H_

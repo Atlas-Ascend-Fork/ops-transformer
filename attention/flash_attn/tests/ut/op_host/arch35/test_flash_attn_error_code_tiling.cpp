@@ -146,6 +146,14 @@ TEST(FlashAttnErrorCodeTest, ReportsEz0004WhenMetadataMissing)
     RunAndExpect(p, "EZ0004", "metadata");
 }
 
+TEST(FlashAttnErrorCodeTest, ReportsEz0020WhenMetadataDtypeIsUnmapped)
+{
+    constexpr ge::DataType dtype = ge::DT_FLOAT8_E5M2;
+    Para p;
+    p.metadata = TD(gert::StorageShape({1}, {1}), dtype, ge::FORMAT_ND);
+    RunAndExpect(p, "EZ0020", "UNKNOWN(" + std::to_string(static_cast<int32_t>(dtype)) + ")");
+}
+
 // 注: layout_kv/layout_out 组合约束(common_checker.cpp CheckMultiParaLayout)的 EZ0026 分支
 // 无法由单参数扰动触发 —— 实测 layout_kv="BNSD" 时更早的 shape 关系检查先首报 EZ0010
 // ("N of query must be an integer multiple of the same axis of key", 属既有已整改站点),

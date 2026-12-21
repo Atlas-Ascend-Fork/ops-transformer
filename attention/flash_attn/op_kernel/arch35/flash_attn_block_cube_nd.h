@@ -203,8 +203,9 @@ public:
             kvGmTensor.offsetCalculator.Init(n2Size, kvCacheBlockSize, headDim, blockTableGm_,
                                              constInfo_.maxBlockNumPerBatch, bnStride, n2Stride);
         } else if constexpr (GmLayoutParams<KV_FORMAT>::CATEGORY == FormatCategory::GM_KV_PA_NZ) {
-            uint32_t d0 = 32 / sizeof(KV_T);
-            uint32_t d1 = headDim / d0;
+            // PA_NZ 布局为 [numBlocks, N2, D1, blockSize, D0]
+            uint32_t d0 = AttentionCommon::BYTE_BLOCK / sizeof(KV_T); // D 轴上每个 32B 数据块的元素个数
+            uint32_t d1 = headDim / d0;                               // D 轴上的数据块个数
             kvGmTensor.offsetCalculator.Init(n2Size, kvCacheBlockSize, d1, d0, blockTableGm_,
                                              constInfo_.maxBlockNumPerBatch, bnStride, n2Stride);
         } else if constexpr (GmLayoutParams<KV_FORMAT>::CATEGORY == FormatCategory::GM_KV_BNSD) {

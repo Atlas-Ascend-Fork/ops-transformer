@@ -69,10 +69,8 @@ std::string FABaseChecker::DataTypeToSerialString(ge::DataType type) const
     const auto it = DATATYPE_TO_STRING_MAP.find(type);
     if (it != DATATYPE_TO_STRING_MAP.end()) {
         return it->second;
-    } else {
-        OP_LOGE("FlashAttn", "datatype %d is not supported", type);
-        return "UNDEFINED";
     }
+    return "UNKNOWN(" + std::to_string(static_cast<int32_t>(type)) + ")";
 }
 
 uint32_t FABaseChecker::GetTypeSize(ge::DataType dtype)

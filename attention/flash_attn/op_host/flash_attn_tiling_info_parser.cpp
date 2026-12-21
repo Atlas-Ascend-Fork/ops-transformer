@@ -203,7 +203,8 @@ void FaInfoParser::GetInputParaInfo()
 
 ge::graphStatus FaInfoParser::GetStrides()
 {
-    // 用opbase版本判断：老版本opbase的输入非view, 视为tensorv1, key/value必然连续
+    // 用opbase版本判断：TensorV1接口不支持传入stride等view信息，TensorV2接口支持。
+    // 通过InputIsView间接判断，key非view时按key/value连续处理。
     if (context_->InputIsView(KEY_INDEX) == false) {
         hasViewStride_ = false;
         return ge::GRAPH_SUCCESS;
