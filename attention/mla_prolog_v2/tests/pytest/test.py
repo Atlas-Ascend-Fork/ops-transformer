@@ -116,7 +116,7 @@ for _, params in enumerate(ENABLED_PARAMS):
             # testcase参数校验逻辑
             check_valid_param.validate_config(test_data)
         except ValueError as e:
-            pytest.skip(f"参数校验失败: {e}")
+            pytest.skip(f"Parameter validation failed: {e}")
         if input_layout == "BSH":
             test_data = (
                 batch_size,

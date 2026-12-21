@@ -588,7 +588,7 @@ def quant_mla_prolog_compare(
     metrics.append(untouched)
     records = _records(metrics)
     logging.info(
-        "数值判定结果: %s",
+        "Numerical comparison results: %s",
         [
             (m.get("name"), m.get("passed"), m.get("gating", True), m.get("route"))
             for m in metrics

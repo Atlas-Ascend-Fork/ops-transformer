@@ -2794,7 +2794,7 @@ class AclnnMlaPrologBaseApi(AclnnBaseApi):
                     fmt = backend_instance.get_format(index=cur_index)
                     return [self.torch_tensor_to_acl(empty_tensor, fmt)]
             if dtype not in TORCH_TO_ACLTYPE:
-                raise ValueError(f"TORCH_TO_ACLTYPE不支持的dtype：{dtype}")
+                raise ValueError(f"Unsupported dtype in TORCH_TO_ACLTYPE: {dtype}")
             empty_tensor = torch.zeros(out_shape, dtype=torch_dtype, device="npu")
             backend_instance.output_cache.append(empty_tensor)
             cur_index = index + len(backend_instance.input_args)

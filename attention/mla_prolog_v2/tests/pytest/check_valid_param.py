@@ -108,8 +108,8 @@ def check_result(expect, result):
         values = attn_out_diff[abs(attn_out_diff) > thres]
 
         if idx.numel() > 0:
-            logger.info(f"diff大于{thres}的元素索引: {idx}")
-            logger.info(f"diff大于{thres}的元素值: {values}")
+            logger.info(f"Indices with absolute error above {thres}: {idx}")
+            logger.info(f"Differences with absolute error above {thres}: {values}")
 
         pass_num = torch.sum(abs(attn_out_diff.squeeze()) <= thres)
         total_num = attn_out_diff.numel()

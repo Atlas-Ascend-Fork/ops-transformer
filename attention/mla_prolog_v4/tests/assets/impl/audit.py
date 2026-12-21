@@ -42,4 +42,6 @@ def run(sample, args, attrs):
         cache.storage_offset(),
     )
     # 由 TTK 控制被测算子的首次真实执行，此处不执行计算审计。
-    logging.info("非计算型契约检查通过；全部位于 TTK 计时之外")
+    logging.info(
+        "Non-computational contract checks passed outside the TTK timing window"
+    )
