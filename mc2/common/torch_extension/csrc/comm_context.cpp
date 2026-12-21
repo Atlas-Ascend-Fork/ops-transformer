@@ -23,7 +23,9 @@
 #include <limits>
 #include <utility>
 #include <vector>
+#include <hccl/hccl.h>
 #include "hccl_common.h"
+#include "moe_shared_jetty_adapter.h"
 
 namespace op_api {
 
@@ -71,6 +73,21 @@ struct MixLayeredInfo {
 };
 
 // ======================== 通信上下文 ==========================
+enum class UrmaTopology : uint32_t {
+    NONE = 0,
+    CLOS = 1,
+    FULL_MESH = 2
+};
+
+struct UrmaContext {
+    UrmaTopology topology = UrmaTopology::NONE;
+    uint32_t writers = 0;
+    uint32_t peers = 0;
+    uint32_t queueCount = 0;
+    uint64_t queueTableAddr = 0;
+    uint64_t remoteWindows[HCCL_MAX_RANK_SIZE] = {};
+};
+
 struct CommContext {
     uint32_t epRankId = 0;
     uint32_t rankSizePerServer = 0;
@@ -86,7 +103,16 @@ struct CommContext {
     uint64_t payloadBufferSize = 0; // payload 总字节
     uint64_t payloadSlotStride = 0; // 单个在飞轮槽的字节跨度
     uint32_t payloadSlotNum = 0;    // 在飞轮槽位数（= D）
+    UrmaContext urmaContext{};
 };
+
+constexpr size_t COMM_CONTEXT_BYTES = offsetof(CommContext, urmaContext);
+
+constexpr int64_t GetContextElementCount(bool hasUrmaContext)
+{
+    const size_t bytes = hasUrmaContext ? sizeof(CommContext) : COMM_CONTEXT_BYTES;
+    return static_cast<int64_t>(bytes / sizeof(int32_t));
+}
 
 // payload 区描述，构造 context 时由 manager 分配并注入到 CommContext 尾部字段。
 struct CommPayloadRegion {
@@ -156,10 +182,9 @@ BackendMode ResolveBackend(const py::object& backend)
     TORCH_CHECK(false, "backend must be a string ('kfc' or 'channel') or a dict");
 }
 
-static void CopyContextToTensor(const CommContext& context, at::Tensor& tensor)
+static void CopyContextToTensor(const CommContext& context, at::Tensor& tensor, int64_t validElements)
 {
-    at::Tensor hostContext =
-        at::from_blob(const_cast<CommContext*>(&context), {sizeof(CommContext) / sizeof(int32_t)}, at::kInt);
+    const auto hostContext = at::from_blob(const_cast<CommContext*>(&context), {validElements}, at::kInt);
     tensor.copy_(hostContext);
 }
 
@@ -175,7 +200,7 @@ public:
         *localDeviceBuffer = reinterpret_cast<void*>(mc2ContextHost.epHcclBuffer_[mc2ContextHost.epRankId]);
         ApplyPayloadRegion(mc2ContextHost, payload);
 
-        CopyContextToTensor(mc2ContextHost, contextTensor);
+        CopyContextToTensor(mc2ContextHost, contextTensor, GetContextElementCount(false));
     }
 
 private:
@@ -266,7 +291,8 @@ public:
                const std::string& commAlg, const std::string& opName, int64_t customCclBufferSize = 0,
                const py::object& customCclBufferSizeResolver = py::none(), void* userDeviceBuffer = nullptr,
                void** customDeviceBuffer = nullptr, HcclMemHandle* customMemHandle = nullptr, bool multiChannel = false,
-               const CommPayloadRegion& payload = {})
+               const CommPayloadRegion& payload = {}, HcclComm ownedUrmaComm = nullptr, bool fullMeshCombine = false,
+               uint32_t combineWriters = 0, at::Tensor* combineQueueTable = nullptr)
     {
         ASCEND_LOGI("Start to get CommContext Tensor, group: %s", group.c_str());
         InitHcclEngineCtxFunctions();
@@ -276,6 +302,10 @@ public:
         customMemHandle_ = customMemHandle;
         multiChannel_ = multiChannel;
         maxChannelsPerRank_ = opName == "attention_to_ffn" ? ATTENTION_FFN_MAX_CHANNELS : MOE_CHANNEL_HANDLE_NUM;
+        hasUrmaContext_ = ownedUrmaComm != nullptr;
+        fullMeshCombine_ = fullMeshCombine;
+        combineWriters_ = combineWriters;
+        combineQueueTable_ = combineQueueTable;
         // 两种 CCL buffer 供给方式并存：调用方显式给出 ccl_buffer_size（或外部 window 地址）时，
         // 由算子内部申请并注册通信 buffer；未给出时沿用通信域侧配置的 HCCL 默认 buffer（原路径），
         // 不在本接口内申请任何内存。
@@ -283,8 +313,10 @@ public:
         TORCH_CHECK(customCclBufferSizeResolver.is_none() || useInternalBuffer_,
                     "customCclBufferSizeResolver requires customCclBufferSize > 0 or an external device buffer");
 
-        HcclComm hcclHandle;
-        AcquireHcclHandle(group, hcclHandle);
+        HcclComm hcclHandle = ownedUrmaComm;
+        if (hcclHandle == nullptr) {
+            AcquireHcclHandle(group, hcclHandle);
+        }
 
         CommProtocol protocol;
         if (commAlg == "urma") {
@@ -292,7 +324,21 @@ public:
         } else {
             protocol = CommProtocol::COMM_PROTOCOL_UB_MEM;
         }
+        if (hasUrmaContext_) {
+#if !__has_include("adv_api/hcomm/hcomm_host.h")
+            TORCH_CHECK(false, "URMA Combine requires the CANN HCOMM host APIs");
+#endif
+            TORCH_CHECK(combineWriters_ != 0U && combineQueueTable_ != nullptr,
+                        "URMA Combine requires a valid writer count and queue table owner");
+            const uint32_t rankSize = GetRankSize(hcclHandle);
+            TORCH_CHECK(useInternalBuffer_ && !multiChannel_ && rankSize > 1U && rankSize <= HCCL_MAX_RANK_SIZE,
+                        "URMA Combine requires a registered internal buffer and 2 to ", HCCL_MAX_RANK_SIZE, " ranks");
+        }
         GetCommProtocol(hcclHandle, protocol);
+        if (hasUrmaContext_) {
+            TORCH_CHECK(topoType_ == TopoType::INTRA_SUPER_NODE,
+                        "URMA Combine requires one UB_MEM domain for Dispatch");
+        }
         rankNumPerServer_ = rankNumPerUbDomain_;
         ResolveCustomCclBufferSize(worldSize, customCclBufferSizeResolver);
         TORCH_CHECK(!useInternalBuffer_ || customCclBufferSize_ > 0,
@@ -315,7 +361,7 @@ public:
         commContextStruct.rankSizePerServer = rankNumPerServer_;
         ApplyPayloadRegion(commContextStruct, payload);
 
-        CopyContextToTensor(commContextStruct, contextTensor);
+        CopyContextToTensor(commContextStruct, contextTensor, GetContextElementCount(hasUrmaContext_));
         ASCEND_LOGI("Get CommContext Tensor Success, group: %s, ccl_buffer_size: %ld", group.c_str(), cclBufferSize);
     }
 
@@ -341,7 +387,10 @@ public:
     void BuildContext(const HcclComm& hcclHandle, const std::string& group, const std::string& opName,
                       const CommProtocol& protocol, CommContext& commContextStruct, int64_t& cclBufferSize)
     {
-        std::string mc2ContextTag = std::string(group) + opName;
+        std::string mc2ContextTag = group + opName;
+        if (hasUrmaContext_) {
+            mc2ContextTag += "_urma_combine";
+        }
         TORCH_CHECK(mc2ContextTag.size() <= HCCL_CONTEXT_TAG_MAX_LEN, "Mc2ContextTag is too long, max size is ",
                     HCCL_CONTEXT_TAG_MAX_LEN, ", got ", mc2ContextTag.size());
 
@@ -1025,6 +1074,126 @@ public:
     }
 
     // ---- Resource management helpers ----
+    void PopulateCombineUrmaWindows(const HcclComm& comm, CommContext& context,
+                                    const std::vector<ChannelHandle>& channels, const std::string& memTag)
+    {
+        for (uint32_t slot = 0; slot < channels.size(); ++slot) {
+            const uint32_t peer = slot < context.epRankId ? slot : slot + 1U;
+            context.urmaContext.remoteWindows[peer] = GetRegisteredWindow(comm, channels[slot], peer, memTag);
+        }
+    }
+
+    void CreateCombineUrmaQueues(const HcclComm& comm, const CommEngine& engine, CommContext& context,
+                                 uint32_t rankSize, const std::string& memTag)
+    {
+#if __has_include("adv_api/hcomm/hcomm_host.h")
+        auto& combine = context.urmaContext;
+        const uint32_t peers = rankSize - 1U;
+        const uint32_t lanes = std::max(1U, combineWriters_ / rankSize);
+        const uint32_t queueCount = fullMeshCombine_ ? peers * lanes : combineWriters_;
+        std::vector<uint64_t> handles(queueCount);
+        if (fullMeshCombine_) {
+            auto fullMeshPeers = SelectFullMeshCombinePeers(comm, context, rankSize);
+            TORCH_CHECK(!fullMeshPeers.empty(), "FullMesh Combine requires Layer 0 UB_MEM and UB_CTP to every peer");
+            CreateFullMeshCombineQueues(comm, engine, context, memTag, fullMeshPeers, lanes, handles);
+            combine.topology = UrmaTopology::FULL_MESH;
+        } else {
+            const auto channels =
+                Mc2Api::CreateMoeClosCombineQueues(comm, memTag, customMemHandle_, combineWriters_, handles.data());
+            TORCH_CHECK(channels.size() == peers, "Incomplete CLOS Combine channels");
+            PopulateCombineUrmaWindows(comm, context, channels, memTag);
+            combine.topology = UrmaTopology::CLOS;
+        }
+        const auto hostTable = at::from_blob(handles.data(), {queueCount}, at::kLong);
+        auto deviceTable = at::empty({queueCount}, hostTable.options().device(c10::DeviceType::PrivateUse1));
+        deviceTable.copy_(hostTable);
+        *combineQueueTable_ = std::move(deviceTable);
+        combine.peers = peers;
+        combine.writers = combineWriters_;
+        combine.queueCount = queueCount;
+        combine.queueTableAddr = reinterpret_cast<uint64_t>(combineQueueTable_->data_ptr());
+        ASCEND_LOGI("URMA Combine topology=%s, rank=%u, writers=%u, peers=%u",
+                    fullMeshCombine_ ? "FullMesh Layer 0" : "CLOS", context.epRankId, combine.writers, combine.peers);
+#endif
+    }
+
+    std::vector<HcclChannelDesc> SelectFullMeshCombinePeers(const HcclComm& comm, const CommContext& context,
+                                                            uint32_t rankSize)
+    {
+        const uint32_t rank = context.epRankId;
+        const uint32_t peerCount = rankSize - 1U;
+        if (rankLinkMap_.size() != peerCount) {
+            return {};
+        }
+        const bool allPeersHaveLayer0UbMem =
+            std::all_of(rankLinkMap_.begin(), rankLinkMap_.end(), [](const auto& link) {
+                return link.second.layer == HCCL_COMM_LAYERS_UB_MEM &&
+                       link.second.protocol == CommProtocol::COMM_PROTOCOL_UB_MEM;
+            });
+        if (!allPeersHaveLayer0UbMem) {
+            return {};
+        }
+        std::vector<HcclChannelDesc> peers(peerCount);
+        auto ret = HcclChannelDescInit(peers.data(), peerCount);
+        if (ret != HCCL_SUCCESS) {
+            return {};
+        }
+        constexpr auto protocol = CommProtocol::COMM_PROTOCOL_UB_CTP;
+        for (uint32_t peer = 0; peer < rankSize; ++peer) {
+            if (peer == rank) {
+                continue;
+            }
+            CommLink* links = nullptr;
+            uint32_t linkCount = 0;
+            ret = HcclRankGraphGetLinksFunc(comm, HCCL_COMM_LAYERS_UB_MEM, rank, peer, &links, &linkCount);
+            if (ret != HCCL_SUCCESS || links == nullptr) {
+                ASCEND_LOGI("Query FullMesh Combine Layer 0 links failed, rank=%u, peer=%u, ret=%d", rank, peer, ret);
+                return {};
+            }
+            const auto isCtp = [](const CommLink& link) { return link.linkAttr.linkProtocol == protocol; };
+            const auto ctpLinkCount = std::count_if(links, links + linkCount, isCtp);
+            if (ctpLinkCount != 1) {
+                ASCEND_LOGI("FullMesh Combine requires one Layer 0 UB_CTP link, rank=%u, peer=%u, found=%lld", rank,
+                            peer, static_cast<long long>(ctpLinkCount));
+                return {};
+            }
+            const auto& link = *std::find_if(links, links + linkCount, isCtp);
+            auto& desc = peers[ChannelIndex(&context, rank, peer)];
+            desc.channelProtocol = protocol;
+            desc.remoteRank = peer;
+            desc.localEndpoint = link.srcEndpointDesc;
+            desc.remoteEndpoint = link.dstEndpointDesc;
+            desc.memHandles = customMemHandle_;
+            desc.memHandleNum = 1U;
+        }
+        return peers;
+    }
+
+    void CreateFullMeshCombineQueues(const HcclComm& comm, const CommEngine& engine, CommContext& context,
+                                     const std::string& memTag, std::vector<HcclChannelDesc>& peers, uint32_t lanes,
+                                     std::vector<uint64_t>& handles)
+    {
+        const uint32_t rank = context.epRankId;
+        const uint32_t peerCount = static_cast<uint32_t>(peers.size());
+        // 通过 CTP 通道取得注册窗口地址，Dispatch 仍持有各对端的 UB_MEM 映射地址。
+        std::vector<ChannelHandle> ctpChannels(peerCount);
+        auto ret = HcclChannelAcquireFunc(comm, engine, peers.data(), peerCount, ctpChannels.data());
+        TORCH_CHECK(ret == HCCL_SUCCESS, "Acquire FullMesh UB_CTP channels failed, ret=", ret);
+        PopulateCombineUrmaWindows(comm, context, ctpChannels, memTag);
+        // 卡对两端按相同次序建链，组内 lane 编号相同。本卡的搬运组无需 Jetty。
+        for (uint32_t lane = 0; lane < lanes; ++lane) {
+            for (uint32_t slot = 0; slot < peerCount; ++slot) {
+                const uint32_t peer = slot < rank ? slot : slot + 1U;
+                const std::string queueTag = memTag + "_p" + std::to_string(std::min(rank, peer)) + "_" +
+                                             std::to_string(std::max(rank, peer)) + "w" + std::to_string(lane);
+                TORCH_CHECK(queueTag.size() <= HCCL_CONTEXT_TAG_MAX_LEN, "FullMesh queue tag is too long");
+                auto& handle = handles[slot * lanes + lane];
+                ret = Mc2Api::CreateMoeMultiChannelHandle(comm, queueTag.c_str(), &peers[slot], 1U, &handle);
+                TORCH_CHECK(ret == HCCL_SUCCESS && handle != 0U, "Create FullMesh Jetty failed, peer=", peer,
+                            ", lane=", lane, ", ret=", ret);
+            }
+        }
+    }
 
     void GetHcclCommResource(const HcclComm& commHandle, const CommEngine& engine, const CommProtocol& protocol,
                              CommContext* commContextStruct, uint32_t rankSize, uint64_t& hcclBuffSize,
@@ -1040,6 +1209,9 @@ public:
 
         if (useInternalBuffer_) {
             GetRegisteredCommResource(commHandle, commContextStruct, rankSize, targetTag);
+            if (hasUrmaContext_) {
+                CreateCombineUrmaQueues(commHandle, engine, *commContextStruct, rankSize, targetTag);
+            }
             hcclBuffSize = static_cast<uint64_t>(customCclBufferSize_);
         } else {
             // 外部 buffer 路径：不申请、不注册任何内存，各 rank 地址直接取自通信域已配置的 HCCL buffer。
@@ -1081,6 +1253,24 @@ public:
         }
     }
 
+    static uint64_t GetRegisteredWindow(const HcclComm& comm, ChannelHandle channel, uint32_t peer,
+                                        const std::string& targetTag)
+    {
+        uint32_t memNum = 0;
+        CommMem* remoteMems = nullptr;
+        char** tags = nullptr;
+        const auto ret = HcclChannelGetRemoteMemsFunc(comm, channel, &memNum, &remoteMems, &tags);
+        TORCH_CHECK(ret == HCCL_SUCCESS, "HcclChannelGetRemoteMems(peer=", peer, ") failed, ret=", ret);
+        if (tags != nullptr && remoteMems != nullptr) {
+            for (uint32_t i = 0; i < memNum; ++i) {
+                if (tags[i] != nullptr && targetTag == tags[i] && remoteMems[i].addr != nullptr) {
+                    return reinterpret_cast<uint64_t>(remoteMems[i].addr);
+                }
+            }
+        }
+        TORCH_CHECK(false, "Registered window not found, tag=", targetTag, ", peer=", peer);
+    }
+
     // 内部 buffer 路径：本 rank 用自建 buffer，其余 rank 从 channel 上报的远端内存里按注册 tag 取地址。
     void GetRegisteredCommResource(const HcclComm& commHandle, CommContext* commContextStruct, uint32_t rankSize,
                                    const std::string& targetTag)
@@ -1093,24 +1283,8 @@ public:
                 continue;
             }
             uint32_t idx = ChannelIndex(commContextStruct, rankId, peer);
-            uint32_t memNum = 0;
-            CommMem* remoteMems = nullptr;
-            char** memTags = nullptr;
-            auto hcclRet = HcclChannelGetRemoteMemsFunc(commHandle, commContextStruct->hcommHandle_[idx], &memNum,
-                                                        &remoteMems, &memTags);
-            TORCH_CHECK(hcclRet == HCCL_SUCCESS, "HcclChannelGetRemoteMems(peer=", peer, ") failed, ret=", hcclRet);
-            bool hasTargetMem = false;
-            for (uint32_t j = 0; j < memNum; ++j) {
-                if (memTags == nullptr || remoteMems == nullptr) {
-                    break;
-                }
-                if (memTags[j] != nullptr && targetTag == memTags[j]) {
-                    commContextStruct->epHcclBuffer_[peer] = reinterpret_cast<uint64_t>(remoteMems[j].addr);
-                    hasTargetMem = true;
-                    break;
-                }
-            }
-            TORCH_CHECK(hasTargetMem, "Target Mem : ", targetTag, " is not found, peer: ", peer);
+            commContextStruct->epHcclBuffer_[peer] =
+                GetRegisteredWindow(commHandle, commContextStruct->hcommHandle_[idx], peer, targetTag);
         }
     }
 
@@ -1156,12 +1330,17 @@ public:
                        const CommProtocol& protocol, void*& ctx, CommContext* commContextStruct, uint64_t& hcclBuffSize)
     {
         ASCEND_LOGI("Start to create HCCL context");
-        uint64_t commContextSize = sizeof(CommContext);
-        auto hcclRet = HcclEngineCtxCreateFunc(commHandle, mc2ContextTag.c_str(), engine, commContextSize, &ctx);
-        TORCH_CHECK(hcclRet == HCCL_SUCCESS, "Create HCCL context memory failed, ret: ", hcclRet);
-        ASCEND_LOGI("Create HCCL context success, ctx: %p", ctx);
+        const uint64_t commContextSize = hasUrmaContext_ ? sizeof(CommContext) : COMM_CONTEXT_BYTES;
+        const auto createContextMemory = [&]() {
+            const auto ret = HcclEngineCtxCreateFunc(commHandle, mc2ContextTag.c_str(), engine, commContextSize, &ctx);
+            TORCH_CHECK(ret == HCCL_SUCCESS, "Create HCCL context memory failed, ret: ", ret);
+            ASCEND_LOGI("Create HCCL context success, ctx: %p", ctx);
+        };
+        if (!hasUrmaContext_) {
+            createContextMemory();
+        }
 
-        hcclRet = HcclGetRankIdFunc(commHandle, &commContextStruct->epRankId);
+        auto hcclRet = HcclGetRankIdFunc(commHandle, &commContextStruct->epRankId);
         TORCH_CHECK(hcclRet == HCCL_SUCCESS, "Get rank ID failed, ret: ", hcclRet);
         ASCEND_LOGI("Get rank ID success, rankId is: %u", commContextStruct->epRankId);
 
@@ -1179,6 +1358,9 @@ public:
 
         GetHcclCommResource(commHandle, engine, protocol, commContextStruct, rankSize, hcclBuffSize, memBufferTag);
 
+        if (hasUrmaContext_) {
+            createContextMemory();
+        }
         hcclRet =
             HcclEngineCtxCopyFunc(commHandle, engine, mc2ContextTag.c_str(), commContextStruct, commContextSize, 0);
         TORCH_CHECK(hcclRet == HCCL_SUCCESS, "Copy context from host to device failed, ret: ", hcclRet);
@@ -1193,6 +1375,20 @@ public:
         auto hcclRet = HcclEngineCtxGetFunc(commHandle, mc2ContextTag.c_str(), engine, &ctx, &ctxSize);
         if (hcclRet != HCCL_SUCCESS) {
             CreateContext(commHandle, mc2ContextTag, engine, protocol, ctx, &commContextStruct, hcclBuffSize);
+        } else if (hasUrmaContext_) {
+            TORCH_CHECK(customDeviceBuffer_ != nullptr && *customDeviceBuffer_ != nullptr && ctx != nullptr &&
+                            ctxSize == sizeof(CommContext),
+                        "Reuse the same URMA Combine SymmBuffer for this communication group");
+            const auto ret =
+                aclrtMemcpy(&commContextStruct, sizeof(commContextStruct), ctx, ctxSize, ACL_MEMCPY_DEVICE_TO_HOST);
+            const auto& combine = commContextStruct.urmaContext;
+            const auto expectedTopology = fullMeshCombine_ ? UrmaTopology::FULL_MESH : UrmaTopology::CLOS;
+            TORCH_CHECK(ret == ACL_SUCCESS && combineQueueTable_->defined() && combine.topology == expectedTopology &&
+                            combine.writers == combineWriters_ && combine.queueCount == combineQueueTable_->numel() &&
+                            combine.queueTableAddr == reinterpret_cast<uint64_t>(combineQueueTable_->data_ptr()),
+                        "Restore URMA Combine communication context failed, ret=", ret);
+            localBuffer_ = *customDeviceBuffer_;
+            hcclBuffSize = static_cast<uint64_t>(customCclBufferSize_);
         } else if (useInternalBuffer_) {
             // 内部 buffer 容量由入参决定，通信域默认 buffer 的查询值与之无关。
             hcclBuffSize = static_cast<uint64_t>(customCclBufferSize_);
@@ -1278,6 +1474,10 @@ public:
     bool multiChannel_ = false;
     uint32_t maxChannelsPerRank_ = MOE_CHANNEL_HANDLE_NUM;
     bool useInternalBuffer_ = false;
+    bool hasUrmaContext_ = false;
+    bool fullMeshCombine_ = false;
+    uint32_t combineWriters_ = 0;
+    at::Tensor* combineQueueTable_ = nullptr;
     void* localBuffer_ = nullptr;
 };
 
@@ -1327,6 +1527,36 @@ public:
         return context;
     }
 
+    static py::bytes CreateUrmaRootInfo()
+    {
+        const auto getRootInfo = GetHcclFuncAddr<decltype(&HcclGetRootInfo)>("HcclGetRootInfo");
+        TORCH_CHECK(getRootInfo != nullptr, "HcclGetRootInfo is unavailable");
+        HcclRootInfo rootInfo{};
+        const auto ret = getRootInfo(&rootInfo);
+        TORCH_CHECK(ret == HCCL_SUCCESS, "HcclGetRootInfo for URMA Combine failed, ret=", ret);
+        return py::bytes(reinterpret_cast<const char*>(&rootInfo), sizeof(rootInfo));
+    }
+
+    void OpenUrmaCommunicator(const std::string& rootInfoBytes, uint32_t rank, bool fullMesh, uint32_t writers)
+    {
+        EnsureResolved();
+        TORCH_CHECK(mode_ == BackendMode::CHANNEL && writers != 0U && worldSize_ > 1 &&
+                        worldSize_ <= HCCL_MAX_RANK_SIZE && rank < worldSize_,
+                    "Invalid URMA Combine communicator configuration");
+        TORCH_CHECK(ownedUrmaComm_ == nullptr, "Destroy the previous URMA Combine communicator first");
+        HcclRootInfo rootInfo{};
+        TORCH_CHECK(rootInfoBytes.size() == sizeof(rootInfo), "Invalid URMA Combine HCCL root info size");
+        std::memcpy(&rootInfo, rootInfoBytes.data(), sizeof(rootInfo));
+        const auto init = GetHcclFuncAddr<decltype(&HcclCommInitRootInfo)>("HcclCommInitRootInfo");
+        TORCH_CHECK(init != nullptr && GetHcclFuncAddr<decltype(&HcclCommDestroy)>("HcclCommDestroy") != nullptr,
+                    "HCCL communicator creation or destruction is unavailable");
+        const auto ret = init(static_cast<uint32_t>(worldSize_), &rootInfo, rank, &ownedUrmaComm_);
+        TORCH_CHECK(ret == HCCL_SUCCESS && ownedUrmaComm_ != nullptr,
+                    "HcclCommInitRootInfo for URMA Combine failed, ret=", ret);
+        fullMeshCombine_ = fullMesh;
+        combineWriters_ = writers;
+    }
+
     at::Tensor GrowPayloadBuffer(int64_t newBufferSize, const at::Tensor& contextTensor)
     {
         TORCH_CHECK(payloadSlotNum_ > 0 && payloadDeviceBuffer_ != nullptr, "Payload buffer is not initialized.");
@@ -1334,8 +1564,9 @@ public:
                     "new payload size must exceed the current size and be divisible by payloadSlotNum");
         TORCH_CHECK(contextTensor.scalar_type() == at::kInt && contextTensor.numel() >= ContextTensorSize(),
                     "contextTensor has an invalid type or size");
-        static_assert(sizeof(CommPayloadRegion) == sizeof(CommContext) - offsetof(CommContext, payloadBufferAddr),
-                      "payload region must match the context tail layout");
+        static_assert(
+            sizeof(CommPayloadRegion) == offsetof(CommContext, urmaContext) - offsetof(CommContext, payloadBufferAddr),
+            "payload region must match its context layout");
         const c10::OptionalDeviceGuard deviceGuard(contextTensor.device());
 
         void* newBuffer = nullptr;
@@ -1371,6 +1602,15 @@ public:
             customCclBufferSizeResolver_.is_none() || (customMemHandle_ == nullptr && customDeviceBuffer_ == nullptr),
             "update_group cannot reuse an allocated channel buffer with customCclBufferSizeResolver; "
             "create a replacement CommContextManager instead");
+
+        const int64_t expectedElements = ContextTensorSize();
+        TORCH_CHECK(contextTensor.defined(), "update_group requires a defined contextTensor");
+        TORCH_CHECK(contextTensor.dim() == 1 && contextTensor.scalar_type() == at::kInt &&
+                        contextTensor.numel() == expectedElements,
+                    "update_group requires a 1-D int32 contextTensor with ", expectedElements,
+                    " elements, got dim=", contextTensor.dim(), ", dtype=", contextTensor.scalar_type(),
+                    ", numel=", contextTensor.numel());
+
         group_ = group;
         cclBufferSize_ = 0;
         EnsureResolved();
@@ -1383,6 +1623,15 @@ public:
             aclError aclRet = aclrtSynchronizeDevice();
             TORCH_CHECK(aclRet == ACL_SUCCESS, "aclrtSynchronizeDevice failed, ret=", aclRet);
         }
+        if (ownedUrmaComm_ != nullptr) {
+            // 通信域持有 Jetty、通道和注册窗口，先释放通信域，再释放底层显存。
+            const auto destroy = GetHcclFuncAddr<decltype(&HcclCommDestroy)>("HcclCommDestroy");
+            const auto ret = destroy(ownedUrmaComm_);
+            TORCH_CHECK(ret == HCCL_SUCCESS, "HcclCommDestroy for URMA Combine failed, ret=", ret);
+            ownedUrmaComm_ = nullptr;
+        }
+        combineQueueTable_ = at::Tensor{};
+        combineWriters_ = 0;
         if (customMemHandle_ != nullptr) {
             customMemHandle_ = nullptr;
         }
@@ -1459,9 +1708,9 @@ public:
     }
 
 private:
-    static int64_t ContextTensorSize()
+    int64_t ContextTensorSize() const
     {
-        return (sizeof(CommContext) + sizeof(int32_t) - 1) / sizeof(int32_t);
+        return GetContextElementCount(ownedUrmaComm_ != nullptr);
     }
 
     void EnsureResolved()
@@ -1493,7 +1742,8 @@ private:
                 HcclChannelContextBuilder builder;
                 builder.Build(group_, worldSize_, cclBufferSize_, tensor, commAlg_, opName_, customCclBufferSize_,
                               customCclBufferSizeResolver_, userDeviceBuffer, &customDeviceBuffer_, &customMemHandle_,
-                              multiChannel_, payload);
+                              multiChannel_, payload, ownedUrmaComm_, fullMeshCombine_, combineWriters_,
+                              &combineQueueTable_);
                 if (userDeviceBuffer != nullptr) {
                     TORCH_CHECK(customDeviceBuffer_ == userDeviceBuffer,
                                 "customDeviceBuffer was not adopted: a context for this group/opName already "
@@ -1575,6 +1825,10 @@ private:
     void* customDeviceBuffer_ = nullptr;
     void* localDeviceBuffer_ = nullptr;
     HcclMemHandle customMemHandle_ = nullptr;
+    HcclComm ownedUrmaComm_ = nullptr;
+    bool fullMeshCombine_ = false;
+    uint32_t combineWriters_ = 0;
+    at::Tensor combineQueueTable_;
     int64_t payloadBufferSize_ = 0;
     int64_t payloadSlotNum_ = 0;
     void* payloadDeviceBuffer_ = nullptr;
@@ -1594,6 +1848,8 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m)
              py::arg("customDeviceBufferAddr") = 0, py::arg("multiChannel") = false, py::arg("payloadBufferSize") = 0,
              py::arg("payloadSlotNum") = 0)
         .def("create_context", &CommContextManager::CreateContext)
+        .def_static("create_urma_root_info", &CommContextManager::CreateUrmaRootInfo)
+        .def("open_urma_communicator", &CommContextManager::OpenUrmaCommunicator)
         .def("grow_payload_buffer", &CommContextManager::GrowPayloadBuffer, py::arg("newBufferSize"),
              py::arg("contextTensor").noconvert())
         .def("update_group", &CommContextManager::UpdateGroup, py::arg("group"), py::arg("contextTensor").noconvert())

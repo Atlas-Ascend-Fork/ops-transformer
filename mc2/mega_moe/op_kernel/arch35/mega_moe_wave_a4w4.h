@@ -93,10 +93,10 @@ private:
                                                       WaveCombineBufferConfig& combineBufferConfig,
                                                       uint32_t& combineRowSequence,
                                                       const typename MegaMoeBase::A8W4BlockContext& context);
-    __aicore__ inline void ProcessCurrentWaveGmm2(const ExpertTokenRange& waveRange, ExpertLoopState& gmm2State,
-                                                  GMMAddrInfo& gmm2AddrInfo,
-                                                  WaveCombineBufferConfig& combineBufferConfig,
-                                                  uint32_t& combineRowSequence);
+    __aicore__ inline bool TryProcessCurrentWaveGmm2(const ExpertTokenRange& waveRange, ExpertLoopState& gmm2State,
+                                                     GMMAddrInfo& gmm2AddrInfo,
+                                                     WaveCombineBufferConfig& combineBufferConfig,
+                                                     uint32_t& combineRowSequence);
     __aicore__ inline void SyncBeforeMoeExpertStages();
     __aicore__ inline void ProcessMoeExpertStages(Gmm1ActivationSync& gmm1ActivationSync,
                                                   Gmm2CombineSync& gmm2CombineSync, TailBalanceDrainState& tailDrain);
@@ -244,7 +244,11 @@ __aicore__ inline void MegaMoeA4W4Wave<TemplateMegaMoeA4W4WaveTypeFunc>::Process
     const typename MegaMoeBase::A8W4BlockContext& context)
 {
     const auto& blockJob = gmmExecutionConfig_.blockJob;
-    const bool isFullRowCombineEnabled = IsFullRowCombineEnabled(params_.tilingData->compute);
+    bool usesTileBasedCombine = IsFullRowCombineEnabled(params_.tilingData->compute);
+#if defined(ENABLE_MEGA_MOE_LAYERED_KERNEL)
+    usesTileBasedCombine = usesTileBasedCombine && gmm2AddrInfo.fullMeshUrmaCombine == nullptr;
+#endif
+    const bool usesLinearGmm2Output = !params_.tilingData->compute.ring.gmm2;
     const uint32_t nTiles = Ops::Base::CeilDiv(commonConfig_.tokenHiddenDim, static_cast<uint32_t>(L1_TILE_N));
     uint32_t waveGmm2ExpertEndExclusive = waveRange.end.expertIdx + (waveRange.end.tokenIndexInExpert == 0U ? 0U : 1U);
     for (uint32_t expertIdx = waveRange.begin.expertIdx; expertIdx < waveGmm2ExpertEndExclusive; ++expertIdx) {
@@ -259,25 +263,28 @@ __aicore__ inline void MegaMoeA4W4Wave<TemplateMegaMoeA4W4WaveTypeFunc>::Process
         uint32_t sliceTokenCount = sliceTokenEndIndexInExpert - sliceTokenStartIndexInExpert;
         if (sliceTokenCount != 0U) {
             const uint32_t problemTileCount = GetMGroupCountForRows(sliceTokenCount, GMM1_TILE_M) * nTiles;
-            // 行组路径在完整地址准备前统一跳过无 tile 的计算、供权和消费调用。
-            if (isFullRowCombineEnabled &&
-                SkipProblemWithoutWorkOnAllRoles(problemTileCount, blockJob, startBlockIdx_)) {
-                continue;
-            }
-            if (isFullRowCombineEnabled && MegaMoeHardwarePolicy::GetSubBlockIdx() == 1U &&
-                !params_.tilingData->compute.ring.gmm2 && (sliceTokenCount - 1U) % GMM1_TILE_M + 1U < nTiles) {
-                // 线性短尾可能有 tile 却无 token 行；环形消费者仍须参与消费计数。
-                GmmKernel::BlockScheduler scheduler(
-                    {sliceTokenCount, commonConfig_.tokenHiddenDim, 0},
-                    GmmKernel::BlockScheduler::Params{
-                        asc::te::make_coord(static_cast<int64_t>(GMM1_TILE_M), static_cast<int64_t>(L1_TILE_N))});
-                const uint32_t firstTile =
-                    (blockJob.jobIndex < startBlockIdx_ ? blockJob.jobIndex + blockJob.totalJobs : blockJob.jobIndex) -
-                    startBlockIdx_;
-                if (!GmmKernel::HasFullRowCombineWork(scheduler, firstTile, problemTileCount, blockJob.totalJobs,
-                                                      nTiles)) {
-                    startBlockIdx_ = (startBlockIdx_ + problemTileCount) % blockJob.totalJobs;
+            // FullMesh URMA 按目标卡选择消费者，沿用 GMM2 tile 分工的路径可以提前跳过空任务。
+            if (usesTileBasedCombine) {
+                if (SkipProblemWithoutWorkOnAllRoles(problemTileCount, blockJob, startBlockIdx_)) {
                     continue;
+                }
+                const bool isAiv1 = MegaMoeHardwarePolicy::GetSubBlockIdx() == 1U;
+                const uint32_t tailRows = (sliceTokenCount - 1U) % GMM1_TILE_M + 1U;
+                if (isAiv1 && usesLinearGmm2Output && tailRows < nTiles) {
+                    // 线性短尾可能有 tile 却无 token 行；环形消费者仍须参与消费计数。
+                    GmmKernel::BlockScheduler scheduler(
+                        {sliceTokenCount, commonConfig_.tokenHiddenDim, 0},
+                        GmmKernel::BlockScheduler::Params{
+                            asc::te::make_coord(static_cast<int64_t>(GMM1_TILE_M), static_cast<int64_t>(L1_TILE_N))});
+                    const uint32_t firstTile =
+                        (blockJob.jobIndex < startBlockIdx_ ? blockJob.jobIndex + blockJob.totalJobs :
+                                                              blockJob.jobIndex) -
+                        startBlockIdx_;
+                    if (!GmmKernel::HasFullRowCombineWork(scheduler, firstTile, problemTileCount, blockJob.totalJobs,
+                                                          nTiles)) {
+                        startBlockIdx_ = (startBlockIdx_ + problemTileCount) % blockJob.totalJobs;
+                        continue;
+                    }
                 }
             }
             uint64_t sliceGlobalEndIndex =
@@ -291,11 +298,73 @@ __aicore__ inline void MegaMoeA4W4Wave<TemplateMegaMoeA4W4WaveTypeFunc>::Process
     }
 }
 
+#if defined(ENABLE_MEGA_MOE_LAYERED_KERNEL)
+__aicore__ inline bool InitWaveUrmaCombine(bool enabled, const __gm__ Mc2Aclnn::Mc2MoeContext* baseContext,
+                                           const MoeStageCommonConfig& common, uint32_t blockNum, GMMAddrInfo& info,
+                                           GmmKernel::ClosUrmaCombinePending& clos,
+                                           GmmKernel::FullMeshUrmaCombinePending& fullMesh)
+{
+    if (!enabled) {
+        return true;
+    }
+    const auto* context = reinterpret_cast<const __gm__ Mc2Aclnn::CommContextWithUrma*>(baseContext);
+    const auto& urmaContext = context->urmaContext;
+    if (urmaContext.writers < blockNum || urmaContext.peers + 1U != common.worldSize) {
+        ascendc_assert(false, "URMA Combine context does not match this launch");
+        return false;
+    }
+    const auto topology = urmaContext.topology;
+    if (topology == Mc2Aclnn::UrmaTopology::FULL_MESH) {
+        // AIC 和 AIV1 使用同一个消费计数目标。
+        const uint32_t nTiles = Ops::Base::CeilDiv(common.tokenHiddenDim, static_cast<uint32_t>(L1_TILE_N));
+        info.gmm2FullMeshConsumers = GmmKernel::GetFullMeshCombineConsumerCount(common.worldSize, blockNum, nTiles);
+    }
+    if constexpr (g_coreType == AIV) {
+        if (MegaMoeHardwarePolicy::GetSubBlockIdx() != 1U) {
+            return true;
+        }
+        if (topology == Mc2Aclnn::UrmaTopology::CLOS) {
+            clos.context = &urmaContext;
+            info.closUrmaCombine = &clos;
+        } else {
+            fullMesh.context = &urmaContext;
+            info.fullMeshUrmaCombine = &fullMesh;
+        }
+    }
+    return true;
+}
+
+__aicore__ inline void InitWaveUrmaCombineBuffers(const MoeStageCommonConfig& common, const GMMAddrInfo& info,
+                                                  uint32_t blockNum)
+{
+    if (info.fullMeshUrmaCombine != nullptr) {
+        GmmKernel::InitFullMeshCombineBuffers(common, info.gmm2FullMeshConsumers, blockNum, *info.fullMeshUrmaCombine);
+    }
+}
+
+__aicore__ inline bool TryRetireWaveUrmaCombine(const GMMAddrInfo& info)
+{
+    if (info.closUrmaCombine != nullptr) {
+        return GmmKernel::TryRetireClosUrmaCombine(*info.closUrmaCombine);
+    }
+    if (info.fullMeshUrmaCombine != nullptr) {
+        return GmmKernel::TryRetireFullMeshUrmaCombine(*info.fullMeshUrmaCombine);
+    }
+    return true;
+}
+#endif
+
 template <TemplateMegaMoeA4W4WaveTypeClass>
-__aicore__ inline void MegaMoeA4W4Wave<TemplateMegaMoeA4W4WaveTypeFunc>::ProcessCurrentWaveGmm2(
+__aicore__ inline bool MegaMoeA4W4Wave<TemplateMegaMoeA4W4WaveTypeFunc>::TryProcessCurrentWaveGmm2(
     const ExpertTokenRange& waveRange, ExpertLoopState& gmm2State, GMMAddrInfo& gmm2AddrInfo,
     WaveCombineBufferConfig& combineBufferConfig, uint32_t& combineRowSequence)
 {
+#if defined(ENABLE_MEGA_MOE_LAYERED_KERNEL)
+    // 上一轮尾批与本轮 Dispatch 重叠，等到完成后再回收 GMM2 的源槽。
+    if (!TryRetireWaveUrmaCombine(gmm2AddrInfo)) {
+        return false;
+    }
+#endif
     const uint8_t combineQuantMode = params_.tilingData->combineQuantMode;
     // 去重 combine：进 wave 前预挂事件（与函数尾的 Drain 配对，条件逐字一致）。
     if (combineQuantMode == COMBINE_NO_QUANT) {
@@ -318,6 +387,12 @@ __aicore__ inline void MegaMoeA4W4Wave<TemplateMegaMoeA4W4WaveTypeFunc>::Process
     } else if (IsCombineDedupOn(params_.tilingData->compute.dedupMode)) {
         DrainCombineRowBuffersDedup(combineRowSequence, combineBufferConfig.rowBufferCount);
     }
+#if defined(ENABLE_MEGA_MOE_LAYERED_KERNEL)
+    if (gmm2AddrInfo.fullMeshUrmaCombine != nullptr) {
+        return GmmKernel::TryFlushFullMeshBatches(commonConfig_, *gmm2AddrInfo.fullMeshUrmaCombine);
+    }
+#endif
+    return true;
 }
 
 // 由 arch35 在 AIV0 上调用：等待输入准备或共享计算的搬出完成，再由 MoE 复用 UB。
@@ -362,6 +437,14 @@ __aicore__ inline void MegaMoeA4W4Wave<TemplateMegaMoeA4W4WaveTypeFunc>::Process
     GMMAddrInfo gmm2AddrInfo{};
     InitMoeRingReuseBuffers(gmm1AddrInfo);
     InitMoeRingReuseBuffers(gmm2AddrInfo);
+#if defined(ENABLE_MEGA_MOE_LAYERED_KERNEL)
+    GmmKernel::ClosUrmaCombinePending closUrmaCombine{};
+    GmmKernel::FullMeshUrmaCombinePending fullMeshUrmaCombine{};
+    if (!InitWaveUrmaCombine(params_.tilingData->enableUrmaCombine, this->mc2Context_, commonConfig_,
+                             countWorkspace_.blockNum, gmm2AddrInfo, closUrmaCombine, fullMeshUrmaCombine)) {
+        return;
+    }
+#endif
     ActivationStorePipeline activationStores{};
     if (g_coreType == AIV && MegaMoeHardwarePolicy::GetSubBlockIdx() == 0U && !topkWeightsPrefetch) {
         gmm1AddrInfo.activationStores = &activationStores;
@@ -396,6 +479,10 @@ __aicore__ inline void MegaMoeA4W4Wave<TemplateMegaMoeA4W4WaveTypeFunc>::Process
             DispatchNextWave(dispatchPosition);
         }
     }
+#if defined(ENABLE_MEGA_MOE_LAYERED_KERNEL)
+    // 启动 Dispatch 结束后，FullMesh Combine 才能复用这段 UB。
+    InitWaveUrmaCombineBuffers(commonConfig_, gmm2AddrInfo, countWorkspace_.blockNum);
+#endif
     ExpertTokenPosition gmm1Position{};
     const bool considerTail = this->UseBalancedTailRotation();
     Gmm1TailRotation::WaveHistory tailHistory{};
@@ -410,10 +497,17 @@ __aicore__ inline void MegaMoeA4W4Wave<TemplateMegaMoeA4W4WaveTypeFunc>::Process
         startBlockIdx_ = Gmm1TailRotation::RestoreCore(startBlockIdx_, shift, countWorkspace_.blockNum);
         gmm1Position = waveRange.end;
         UpdateGmmLoopCount(gmmLoopCount_, LoopCountIndex::GMM1, ++gmm1Count);
-        ProcessCurrentWaveGmm2(waveRange, gmm2State, gmm2AddrInfo, combineBufferConfig, combineRowSequence);
+        if (!TryProcessCurrentWaveGmm2(waveRange, gmm2State, gmm2AddrInfo, combineBufferConfig, combineRowSequence)) {
+            return;
+        }
         UpdateGmmLoopCount(gmmLoopCount_, LoopCountIndex::GMM2, ++gmm2Count);
     }
 
+#if defined(ENABLE_MEGA_MOE_LAYERED_KERNEL)
+    if (!TryRetireWaveUrmaCombine(gmm2AddrInfo)) {
+        return;
+    }
+#endif
     if (!topkWeightsPrefetch) {
         Gmm1UbActivationSync::EndSync(gmm1RuntimeState.vecSetSyncCom, gmm1RuntimeState.pingpongIdx);
     }

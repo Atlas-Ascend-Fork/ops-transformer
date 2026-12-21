@@ -286,5 +286,6 @@ struct MegaMoeTilingData {
     uint32_t topkIndexTypeBytes;
     // 与 a8w4L1Layout 同属核内 L1 分块配置；尾部追加以保留已有 tiling 字段偏移。
     MegaMoeFp4Gmm1L1Layout fp4Gmm1L1Layout;
+    bool enableUrmaCombine;
 };
 #endif

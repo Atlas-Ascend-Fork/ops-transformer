@@ -9,6 +9,7 @@
  */
 
 #include "moe_shared_jetty_adapter.h"
+#if __has_include("adv_api/hcomm/hcomm_host.h")
 #include "adv_api/hcomm/hcomm_host.h"
 
 namespace Mc2Api {
@@ -18,3 +19,11 @@ HcclResult CreateMoeMultiChannelHandle(HcclComm comm, const char* queueTag, cons
     return MakeMultiChannelHandle(comm, queueTag, descs, channelNum, handle);
 }
 } // namespace Mc2Api
+#else
+namespace Mc2Api {
+HcclResult CreateMoeMultiChannelHandle(HcclComm, const char*, const HcclChannelDesc*, uint32_t, uint64_t*)
+{
+    return HCCL_E_NOT_SUPPORT;
+}
+} // namespace Mc2Api
+#endif

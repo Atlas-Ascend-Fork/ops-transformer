@@ -1144,9 +1144,68 @@ int64_t GetMegaMoeCclBufferSize(int64_t epWorldSize, int64_t moeExpertNum, int64
                                quantOutDtype);
 }
 
+// 由 Ascend950 A4W4 的 4P/8P FullMesh MTE 隔离实验拟合，用于 Torch 建链前估时。
+static bool MayBenefitFromUrmaCombine(int64_t numMaxTokensPerRank, int64_t topK, int64_t h, int64_t intermediateHidden,
+                                      int64_t moeExpertNum, int64_t epWorldSize, bool topkWeightsPrefetch,
+                                      int64_t aicNum)
+{
+    if (epWorldSize < 2 || moeExpertNum < epWorldSize) {
+        return false;
+    }
+    using MegaMoeImpl::MemoryLayoutDetail::CeilAlign;
+    using MegaMoeImpl::MemoryLayoutDetail::CeilDiv;
+    using MegaMoeImpl::MemoryLayoutDetail::L1_TILE_M_256;
+    constexpr int64_t MMAD_ROW_ALIGNMENT = 16;
+    constexpr double OPS_PER_TERAOP = 1.0e12;
+    constexpr double BYTES_PER_MIB = 1024.0 * 1024.0;
+    constexpr double AIC_US_PER_TERAOP = 1056.868552;
+    constexpr double AIC_US_PER_M_GROUP = 1.688616;
+    constexpr double COMM_US_PER_PEER_MIB = 31.847142;
+    constexpr double COMM_US_PER_EXPERT_SLICE = 0.116681;
+    constexpr double SHARED_EXPERT_AIC_COMPENSATION_US = 20.0;
+    constexpr double COMM_TO_AIC_THRESHOLD = 1.2;
+
+    // 全组按相同的 token 上限估算，A4W4 的基础 Wave 预算按设备 AIC 核数计算。
+    const int64_t hiddenDim = 2 * intermediateHidden;
+    const int64_t mGroupsPerWave = MegaMoeImpl::CalcMemoryMGroupsPerWave(hiddenDim, h, aicNum);
+    const int64_t moeExpertPerRank = moeExpertNum / epWorldSize;
+    const int64_t routedRows = numMaxTokensPerRank * topK;
+    const int64_t rowsPerExpert = routedRows / moeExpertPerRank;
+    const int64_t remainder = routedRows % moeExpertPerRank;
+    int64_t alignedRows = 0;
+    int64_t totalMGroups = 0;
+    int64_t expertSlices = 0;
+    for (int64_t expert = 0; expert < moeExpertPerRank; ++expert) {
+        const int64_t rows = rowsPerExpert + static_cast<int64_t>(expert < remainder);
+        if (rows == 0) {
+            break;
+        }
+        alignedRows += CeilAlign(rows, MMAD_ROW_ALIGNMENT);
+        const int64_t mGroups = CeilDiv(rows, L1_TILE_M_256);
+        const int64_t usedGroupsInWave = totalMGroups % mGroupsPerWave;
+        expertSlices += CeilDiv(usedGroupsInWave + mGroups, mGroupsPerWave);
+        totalMGroups += mGroups;
+    }
+
+    // 门控激活输出宽度为 N/2，共享专家耗时按固定值补偿。
+    const double teraOps = 2.0 * alignedRows * h * (hiddenDim + intermediateHidden) / OPS_PER_TERAOP;
+    const double aicUs =
+        AIC_US_PER_TERAOP * teraOps + AIC_US_PER_M_GROUP * totalMGroups + SHARED_EXPERT_AIC_COMPENSATION_US;
+    const int64_t dispatchRowBytes =
+        MegaMoeImpl::CalcTokenScaleLayout(h, {MegaMoeImpl::MemoryLayoutDetail::FP4_BITS}, topK, topkWeightsPrefetch)
+            .tokenScaleBytes;
+    const int64_t combineRowBytes = MegaMoeImpl::CalcCombineTokenBytes(h, MegaMoeImpl::SIZE_BF_16, false);
+    // 均衡路由下，每个远端收到 routedRows / EP 行。
+    const double peerMiB =
+        static_cast<double>(routedRows) * (dispatchRowBytes + combineRowBytes) / (epWorldSize * BYTES_PER_MIB);
+    const double dispatchCombineUs = COMM_US_PER_PEER_MIB * peerMiB + COMM_US_PER_EXPERT_SLICE * expertSlices;
+    return dispatchCombineUs > COMM_TO_AIC_THRESHOLD * aicUs;
+}
+
 PYBIND11_MODULE(TORCH_EXTENSION_NAME, m)
 {
     m.def("npu_mega_moe", &NpuMegaMoe, "npu_mega_moe");
+    m.def("_may_benefit_from_urma_combine", &MayBenefitFromUrmaCombine);
     m.def("get_mega_moe_ccl_buffer_size", &GetMegaMoeCclBufferSize, "get_mega_moe_ccl_buffer_size",
           py::arg("ep_world_size"), py::arg("moe_expert_num"), py::arg("num_max_tokens_per_rank"), py::arg("num_topk"),
           py::arg("hidden"), py::arg("intermediate_hidden"), py::arg("max_recv_token_num"),

@@ -1122,6 +1122,37 @@ public:
         }
     }
 
+    std::vector<ChannelHandle> CreateClosCombineQueues(HcclComm comm, const std::string& tag, HcclMemHandle* memHandle,
+                                                       uint32_t count, uint64_t* queueHandles)
+    {
+        comm_ = comm;
+        GetRankInfo();
+        context_.sharedJettyNum = count;
+        // 所有 rank 完成同一轮拓扑选择后，再开始分配该路径的队列。
+        SelectSharedLayer();
+        const auto schedule = BuildJettyGroupSchedule();
+        for (auto& group : sharedLinkGroups_) {
+            for (auto& peer : group.channelDescs) {
+                peer.memHandles = memHandle;
+                peer.memHandleNum = 1U;
+            }
+        }
+        std::vector<ChannelHandle> channels;
+        for (uint32_t writer = 0; writer < count; ++writer) {
+            const auto& peers = sharedLinkGroups_[schedule[writer]].channelDescs;
+            const auto queueTag = tag + "_clos_w" + std::to_string(writer);
+            TORCH_CHECK(queueTag.size() <= SHARED_JETTY_MAX_TAG_SIZE, "MegaMoe CLOS queue tag is too long");
+            if (writer == 0U) {
+                channels = AcquireSharedChannels(queueTag, peers);
+            }
+            CheckHccl(CreateMoeMultiChannelHandle(comm_, queueTag.c_str(), peers.data(),
+                                                  static_cast<uint32_t>(peers.size()), &queueHandles[writer]),
+                      "Create MegaMoe CLOS queue");
+            TORCH_CHECK(queueHandles[writer] != 0, "Null MegaMoe CLOS queue, writer=", writer);
+        }
+        return channels;
+    }
+
     at::Tensor Build(const std::string& groupName, uint64_t requiredBufferSize)
     {
         TORCH_CHECK(!groupName.empty(), "HCCL group name must not be empty");
@@ -1162,5 +1193,11 @@ at::Tensor BuildMoeSharedJettyContext(const std::string& groupName, uint64_t req
         builder.ReleaseResources();
         throw;
     }
+}
+std::vector<ChannelHandle> CreateMoeClosCombineQueues(HcclComm comm, const std::string& tag, HcclMemHandle* memHandle,
+                                                      uint32_t count, uint64_t* queueHandles)
+{
+    InitHcclSharedJettyFunctions();
+    return MoeSharedJettyContextBuilder().CreateClosCombineQueues(comm, tag, memHandle, count, queueHandles);
 }
 } // namespace Mc2Api

@@ -105,6 +105,13 @@ struct ActivationStorePipeline {
 };
 #endif
 
+#ifdef MEGA_MOE_ARCH35_DEVICE
+namespace GmmKernel {
+struct ClosUrmaCombinePending;
+struct FullMeshUrmaCombinePending;
+} // namespace GmmKernel
+#endif
+
 struct GMMAddrInfo {
     GM_ADDR aGlobal;
     GM_ADDR bGlobal;
@@ -125,6 +132,9 @@ struct GMMAddrInfo {
     uint64_t gmm2LogicalPaddedRow = 0U;
     __gm__ int32_t* gmm2ReadyTileCountByMGroup = nullptr;
     uint64_t gmm2OutputRingRows = 0U; // 为零时按线性行组寻址，否则按环形槽和代次寻址。
+    GmmKernel::ClosUrmaCombinePending* closUrmaCombine = nullptr;
+    GmmKernel::FullMeshUrmaCombinePending* fullMeshUrmaCombine = nullptr;
+    uint32_t gmm2FullMeshConsumers = 0U;
 #endif
     Gmm1ActivationSync* gmm1ActivationSync = nullptr;
     Gmm2CombineSync* gmm2CombineSync =

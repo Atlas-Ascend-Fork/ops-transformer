@@ -15,6 +15,7 @@ from torch.library import impl
 from torch_npu.utils._error_code import ErrCode, ops_error
 from cann_ops_transformer.op_builder import OpBuilder, get_as_library
 from ..common import CommContextManager
+from ..common.comm_context import _create_urma_context_with_fallback
 
 
 _CLAMP_DEFAULT = 3.4028234663852886e38
@@ -34,6 +35,8 @@ _BF16_DTYPE_VALUE = 15
 _FLOAT8_E5M2_DTYPE_VALUE = 23
 _FLOAT8_E4M3FN_DTYPE_VALUE = 24
 _FLOAT4_E2M1_DTYPE_VALUE = 296
+_DISPATCH_QUANT_MODE_PASSTHROUGH = 0
+_DISPATCH_QUANT_MODE_MXFP = 4
 _DISPATCH_QUANT_MODE_MXFP_SCALE_ALG = 5
 
 
@@ -42,7 +45,7 @@ def _is_packed_fp4_x(
     dispatch_quant_out_dtype: Optional[torch.dtype],
 ) -> bool:
     return (
-        dispatch_quant_mode == 0
+        dispatch_quant_mode == _DISPATCH_QUANT_MODE_PASSTHROUGH
         and _dtype_to_int(dispatch_quant_out_dtype) == _FLOAT4_E2M1_DTYPE_VALUE
     )
 
@@ -123,7 +126,7 @@ class _MegaMoeOpBuilder(OpBuilder):
             "Tensor[]? shared_bias1=None, Tensor[]? shared_bias2=None, "
             "Tensor? mask_buffer=None, "
             "int max_recv_token_num=0, "
-            "int dispatch_quant_mode=0, int combine_quant_mode=0, "
+            f"int dispatch_quant_mode={_DISPATCH_QUANT_MODE_PASSTHROUGH}, int combine_quant_mode=0, "
             'str comm_alg="", int combine_comm_mode=0, int num_max_tokens_per_rank=0, str activation="swiglu", '
             "float? activation_clamp=None, Dict(str, float)? activation_params=None, "
             "int? dispatch_quant_out_dtype=None, int? shared_expert_quant_out_dtype=None, "
@@ -158,7 +161,7 @@ class _MegaMoeOpBuilder(OpBuilder):
             shared_bias2=None,
             mask_buffer=None,
             max_recv_token_num=0,
-            dispatch_quant_mode=0,
+            dispatch_quant_mode=_DISPATCH_QUANT_MODE_PASSTHROUGH,
             combine_quant_mode=0,
             comm_alg="",
             combine_comm_mode=0,
@@ -217,7 +220,7 @@ def _npu_mega_moe(
     shared_bias2=None,
     mask_buffer=None,
     max_recv_token_num=0,
-    dispatch_quant_mode=0,
+    dispatch_quant_mode=_DISPATCH_QUANT_MODE_PASSTHROUGH,
     combine_quant_mode=0,
     comm_alg="",
     combine_comm_mode=0,
@@ -338,7 +341,7 @@ class SymmBuffer:
         hidden: int,
         intermediate_hidden: int,
         max_recv_token_num: int = 0,
-        dispatch_quant_mode: int = 0,
+        dispatch_quant_mode: int = _DISPATCH_QUANT_MODE_PASSTHROUGH,
         dispatch_quant_out_dtype: Optional[torch.dtype] = None,
         combine_quant_mode: int = 0,
         # comm_alg: 通信算法选择（历史平台语义）。Ascend950 的通信去重不读取本参数。
@@ -384,9 +387,28 @@ class SymmBuffer:
             combine_comm_mode=self.combine_comm_mode,
             topk_weights_type=topk_weights_type,
         )
-        # Use the exact MTE size initially; cross-super context replaces it with the URMA size before malloc.
-        required_ccl_buffer_size = ccl_buffer_size_params()
-        self._ctx_manager = CommContextManager(
+        self._ctx_manager = self._create_context_manager(ccl_buffer_size_params)
+        if self._supports_urma_combine():
+            self.context = _create_urma_context_with_fallback(
+                self._ctx_manager,
+                group,
+                self.rank_id,
+                self.ep_world_size,
+                self._requested_urma_writers,
+                context_key="mega_moe/urma_combine",
+            )
+        else:
+            self.context = self._ctx_manager.create_context()
+        self.ccl_buffer_size = self._ctx_manager.ccl_buffer_size
+        self.topo_type = self._ctx_manager.topo_type
+        self.rank_num_per_server = self._ctx_manager.rank_num_per_server
+        self.mask_buffer = None
+
+    def _create_context_manager(
+        self, ccl_buffer_size_params: _MegaMoeCclBufferSizeParams
+    ):
+        # 先按 MTE 计算容量，跨超节点拓扑确认后由管理器重新计算。
+        return CommContextManager(
             self.group_name,
             self.ep_world_size,
             backend={
@@ -395,14 +417,44 @@ class SymmBuffer:
                 "Ascend950": "channel",
                 "Ascend960DT": "channel",
             },
-            customCclBufferSize=required_ccl_buffer_size,
+            customCclBufferSize=ccl_buffer_size_params(),
             customCclBufferSizeResolver=ccl_buffer_size_params,
         )
-        self.context = self._ctx_manager.create_context()
-        self.ccl_buffer_size = self._ctx_manager.ccl_buffer_size
-        self.topo_type = self._ctx_manager.topo_type
-        self.rank_num_per_server = self._ctx_manager.rank_num_per_server
-        self.mask_buffer = None
+
+    def _supports_urma_combine(self):
+        return (
+            self.ep_world_size > 1
+            and self.dispatch_quant_mode
+            in (
+                _DISPATCH_QUANT_MODE_PASSTHROUGH,
+                _DISPATCH_QUANT_MODE_MXFP,
+                _DISPATCH_QUANT_MODE_MXFP_SCALE_ALG,
+            )
+            and _dtype_to_int(self.dispatch_quant_out_dtype) == _FLOAT4_E2M1_DTYPE_VALUE
+            and self.combine_quant_mode == 0
+            and self.combine_comm_mode == 0
+        )
+
+    def _requested_urma_writers(self):
+        if "Ascend950" not in torch.npu.get_device_name():
+            raise RuntimeError("URMA Combine requires Ascend950")
+        # 一个 AIC Block 对应一个由 AIV1 承担的发送任务，按设备核数准备队列。
+        writers = int(
+            torch.npu.get_device_properties(torch.npu.current_device()).cube_core_num
+        )
+        if writers <= 0:
+            raise RuntimeError(f"Invalid AIC core count for URMA Combine: {writers}")
+        may_benefit = _mega_moe_op_builder.load()._may_benefit_from_urma_combine(
+            self.num_max_tokens_per_rank,
+            self.num_topk,
+            self.hidden,
+            self.intermediate_hidden,
+            self.num_experts,
+            self.ep_world_size,
+            self.topk_weights_type == 1,
+            writers,
+        )
+        return writers if may_benefit else 0
 
     def _check_params(self) -> None:
         soc_name = torch.npu.get_device_name()
@@ -412,10 +464,13 @@ class SymmBuffer:
             # （输出 fp8 对应 scale_alg=1、fp4 对应 scale_alg=2）；只有 Ascend950 系列支持。
             is_ascend950 = "Ascend950" in soc_name
             allowed_modes = (
-                (0, 4, _DISPATCH_QUANT_MODE_MXFP_SCALE_ALG) if is_ascend950 else (0, 4)
+                _DISPATCH_QUANT_MODE_PASSTHROUGH,
+                _DISPATCH_QUANT_MODE_MXFP,
             )
+            if is_ascend950:
+                allowed_modes += (_DISPATCH_QUANT_MODE_MXFP_SCALE_ALG,)
             if self.dispatch_quant_mode not in allowed_modes:
-                allowed_text = "0 (passthrough) or 4 (MXFP)"
+                allowed_text = f"{_DISPATCH_QUANT_MODE_PASSTHROUGH} (passthrough) or {_DISPATCH_QUANT_MODE_MXFP} (MXFP)"
                 if is_ascend950:
                     allowed_text += f" or {_DISPATCH_QUANT_MODE_MXFP_SCALE_ALG} (MXFP with DynamicMxQuant scale_alg)"
                 raise ValueError(
@@ -424,7 +479,7 @@ class SymmBuffer:
                 )
             quant_dtype = _dtype_to_int(self.dispatch_quant_out_dtype)
             if quant_dtype is None:
-                if self.dispatch_quant_mode != 0:
+                if self.dispatch_quant_mode != _DISPATCH_QUANT_MODE_PASSTHROUGH:
                     raise ValueError(
                         "dispatch_quant_out_dtype must be specified when "
                         f"dispatch_quant_mode={self.dispatch_quant_mode}."
@@ -601,7 +656,7 @@ def _get_mega_moe_ccl_buffer_size(
     hidden: int,
     intermediate_hidden: int,
     max_recv_token_num: int = 0,
-    dispatch_quant_mode: int = 0,
+    dispatch_quant_mode: int = _DISPATCH_QUANT_MODE_PASSTHROUGH,
     dispatch_quant_out_dtype: Optional[torch.dtype] = None,
     combine_quant_mode: int = 0,
     comm_alg: str = "",
@@ -638,7 +693,7 @@ def get_symm_buffer_for_mega_moe(
     intermediate_hidden: int,
     *,
     max_recv_token_num: int = 0,
-    dispatch_quant_mode: int = 0,
+    dispatch_quant_mode: int = _DISPATCH_QUANT_MODE_PASSTHROUGH,
     dispatch_quant_out_dtype: Optional[torch.dtype] = None,
     combine_quant_mode: int = 0,
     comm_alg: str = "",

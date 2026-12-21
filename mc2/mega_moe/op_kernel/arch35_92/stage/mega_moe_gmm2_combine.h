@@ -12,6 +12,7 @@
 #define MEGA_MOE_GMM2_COMBINE_H
 
 #include "../common/mega_moe_sync.h"
+#include "mega_moe_combine_urma.h"
 #include <type_traits>
 
 #if ASC_DEVKIT_MAJOR >= 9
@@ -529,7 +530,8 @@ __aicore__ inline void WaitForGmm2OutputRingReuse(const GMMAddrInfo& info, uint3
     const uint64_t slot = GetMGroupCounterSlot(logicalRow, info.gmm2OutputRingRows);
     const uint64_t epoch = logicalRow / info.gmm2OutputRingRows;
     const uint32_t nTiles = Ops::Base::CeilDiv(outputN, static_cast<uint32_t>(L1_TILE_N));
-    const uint32_t target = static_cast<uint32_t>(epoch * nTiles);
+    const uint32_t consumers = info.gmm2FullMeshConsumers != 0U ? info.gmm2FullMeshConsumers : nTiles;
+    const uint32_t target = static_cast<uint32_t>(epoch * consumers);
     WaitUntilGmFlagEquals(info.ringReuse.gmm2ConsumedTileCountByMGroup + slot * INT_CACHELINE,
                           static_cast<int32_t>(target));
 }
@@ -569,6 +571,121 @@ __aicore__ inline bool HasFullRowCombineWork(Scheduler& scheduler, uint32_t star
     return false;
 }
 
+#if defined(ENABLE_MEGA_MOE_LAYERED_KERNEL)
+static_assert(META_INFO_TENSOR_ADDR + L1_TILE_M_256 * META_INFO_SIZE * sizeof(int32_t) <= COMBINE_URMA_SCRATCH_ADDR);
+
+__aicore__ inline bool TrySubmitClosUrmaMGroup(const MoeStageCommonConfig& common, const Params& params,
+                                               const WaveCombineScratch& scratch, ClosUrmaCombinePending& pending,
+                                               GM_ADDR output, uint32_t firstRow, uint32_t rowCount,
+                                               uint32_t lastRemoteRow)
+{
+    Hcomm<COMM_PROTOCOL_UB_CTP> comm;
+    comm.Init(LocalTensor<uint8_t>(TPosition::VECCALC, COMBINE_URMA_SCRATCH_ADDR, COMBINE_URMA_SCRATCH_BYTES),
+              COMBINE_URMA_SCRATCH_BYTES);
+    const uint32_t writer = MegaMoeHardwarePolicy::GetAicBlockIdx();
+    const auto* queueTable = reinterpret_cast<const __gm__ uint64_t*>(pending.context->queueTableAddr);
+    const auto jetty = static_cast<MultiChannelHandle>(queueTable[writer]);
+    const auto buffer = LocalTensor<uint8_t>(TPosition::VECCALC, COMBINE_URMA_BATCH_ADDR, COMBINE_URMA_BATCH_BYTES);
+    const uint32_t lastPeer = CombineImpl::LoadCombineTokenRoute(scratch.metaInfoTensor, lastRemoteRow).dstRankId;
+    auto* window = reinterpret_cast<GM_ADDR>(pending.context->remoteWindows[lastPeer]);
+    auto batch = comm.MakeBatchHandle(jetty, buffer, COMBINE_URMA_BATCH_BYTES, window);
+    auto& queue = pending.queue;
+    const uint32_t sqDepth = batch.handle.sq_context.contextInfo.ubJfs.sqDepth;
+    const uint32_t cqDepth = batch.handle.cq_context.contextInfo.ubJfc.cqDepth;
+    if (pending.batches >= COMBINE_URMA_MAX_PENDING_GROUPS || queue.rows + rowCount >= sqDepth ||
+        queue.submissions + 1U >= cqDepth) {
+        if (!TryRetireClosUrmaCombine(pending)) {
+            return false;
+        }
+        batch = comm.MakeBatchHandle(jetty, buffer, COMBINE_URMA_BATCH_BYTES, window);
+    }
+
+    const uint32_t rowBytes = common.tokenHiddenDim * sizeof(bfloat16_t);
+    const auto& layout = params.communication.layout;
+    uint32_t batchRows = 0U;
+    for (uint32_t row = 0; row <= lastRemoteRow; ++row) {
+        const auto route = CombineImpl::LoadCombineTokenRoute(scratch.metaInfoTensor, row);
+        if (route.dstRankId == common.rankId) {
+            continue;
+        }
+        const uint32_t peer = route.dstRankId;
+        const uint32_t slot = peer < common.rankId ? peer : peer - 1U;
+        auto* remoteWindow = reinterpret_cast<GM_ADDR>(pending.context->remoteWindows[peer]);
+        comm.GetHandleRef(batch, slot, remoteWindow);
+        const uint64_t dstOffset = layout.combineSend.offsetBytes +
+                                   CombineImpl::GetCombineDstRowIndex(route, params) * layout.combineRowStrideBytes;
+        auto* dst = remoteWindow + EXCEPTION_DUMP_REGION_SIZE + dstOffset;
+        auto* src = output + (static_cast<uint64_t>(firstRow) + row) * rowBytes;
+        ++batchRows;
+        if (row < lastRemoteRow && queue.rows + batchRows + 1U < sqDepth) {
+            comm.WriteNbi<COMBINE_URMA_WRITE>(batch.handle, dst, src, rowBytes);
+            continue;
+        }
+        comm.WriteNbi<COMBINE_URMA_TAIL>(batch.handle, dst, src, rowBytes);
+        const int32_t status = comm.BatchCommit(batch);
+        if (status != HCOMM_SUCCESS) {
+            AscendC::printf("CLOS Combine submission failed: %d\n", status);
+            AscendC::Trap();
+            return false;
+        }
+        queue.channel = batch.handle.channelHandle;
+        queue.rows += batchRows;
+        ++queue.submissions;
+        if (row < lastRemoteRow) {
+            // 行组大于 SQ 容量时分批完成，整组本地行读完后仍只归还一次信用。
+            if (!TryDrainCombineUrmaQueue(comm, queue)) {
+                return false;
+            }
+            batchRows = 0U;
+            batch = comm.MakeBatchHandle(jetty, buffer, COMBINE_URMA_BATCH_BYTES, window);
+        }
+    }
+    return true;
+}
+
+__aicore__ inline bool TryCombineClosUrmaMGroup(const MoeStageCommonConfig& common, const Params& params,
+                                                const WaveCombineBufferConfig& rowConfig, WaveCombineScratch& scratch,
+                                                ClosUrmaCombinePending& pending, __gm__ int32_t* consumed,
+                                                GM_ADDR output, uint32_t firstRow, uint32_t rowCount,
+                                                uint32_t& rowSequence, bool& remoteSubmitted)
+{
+    uint32_t remoteEndRow = rowCount;
+    while (remoteEndRow > 0U &&
+           CombineImpl::LoadCombineTokenRoute(scratch.metaInfoTensor, remoteEndRow - 1U).dstRankId == common.rankId) {
+        --remoteEndRow;
+    }
+    if (remoteEndRow == 0U) {
+        CombineWaveTokenRange(COMBINE_NO_QUANT, common, rowConfig, scratch, params, output, firstRow, rowCount, 0U,
+                              rowSequence);
+        return true;
+    }
+    if (rowSequence != 0U) {
+        DrainCombineRowBuffers(rowSequence, rowConfig.rowBufferCount);
+        PipeNotify<PIPE_MTE2, PIPE_S>(0);
+        PipeWait<PIPE_MTE2, PIPE_S>(0);
+    }
+    if (!TrySubmitClosUrmaMGroup(common, params, scratch, pending, output, firstRow, rowCount, remoteEndRow - 1U)) {
+        return false;
+    }
+    pending.consumed[pending.batches++] = consumed;
+    remoteSubmitted = true;
+
+    uint32_t localStart = 0U;
+    for (uint32_t row = 0; row <= rowCount; ++row) {
+        if (row < rowCount &&
+            CombineImpl::LoadCombineTokenRoute(scratch.metaInfoTensor, row).dstRankId == common.rankId) {
+            continue;
+        }
+        if (localStart < row) {
+            CombineWaveTokenRange(COMBINE_NO_QUANT, common, rowConfig, scratch, params, output, firstRow + localStart,
+                                  row - localStart, localStart, rowSequence);
+        }
+        localStart = row + 1U;
+    }
+    return true;
+}
+#endif
+
 template <typename Scheduler, typename Config>
 __aicore__ inline void CombineByMGroup(Scheduler& scheduler, const MoeStageCommonConfig& common, const Params& params,
                                        const GMMAddrInfo& info, const Config& config, uint32_t startLoopIdx,
@@ -582,6 +699,9 @@ __aicore__ inline void CombineByMGroup(Scheduler& scheduler, const MoeStageCommo
     WaveCombineScratch scratch{};
     const auto rowConfig = InitWaveCombineBuffers(COMBINE_NO_QUANT, common, scratch);
     uint32_t rowSequence = 0U;
+#if defined(ENABLE_MEGA_MOE_LAYERED_KERNEL)
+    auto* pending = info.closUrmaCombine;
+#endif
     for (uint32_t loopIdx = startLoopIdx; loopIdx < tileNum; loopIdx += config.blockNum) {
         auto coord = scheduler.GetBlockCoord(loopIdx);
         auto shape = scheduler.GetBlockShape(coord);
@@ -593,7 +713,12 @@ __aicore__ inline void CombineByMGroup(Scheduler& scheduler, const MoeStageCommo
             continue;
         }
         const uint64_t slot = baseSlot + mLoc / L1_TILE_M_256;
-        WaitUntilGmFlagEquals(info.gmm2ReadyTileCountByMGroup + slot * INT_CACHELINE, static_cast<int32_t>(target));
+        auto* ready = info.gmm2ReadyTileCountByMGroup + slot * INT_CACHELINE;
+        auto* consumed = info.gmm2OutputRingRows == 0U ?
+                             nullptr :
+                             info.ringReuse.gmm2ConsumedTileCountByMGroup + slot * INT_CACHELINE;
+        bool remoteSubmitted = false;
+        WaitUntilGmFlagEquals(ready, static_cast<int32_t>(target));
 
         // 保留原分工：由 N 方向 tile 下标划分互不重叠的完整 token 行。
         // 按实际行宽布局的缓冲槽循环复用，允许 MTE2 读取与 MTE3 发送异步重叠。
@@ -603,19 +728,31 @@ __aicore__ inline void CombineByMGroup(Scheduler& scheduler, const MoeStageCommo
             CopyGmToUb(scratch.metaInfoTensor, metaGm, rows.count * META_INFO_SIZE * sizeof(int32_t));
             PipeNotify<PIPE_MTE2, PIPE_S>(0);
             PipeWait<PIPE_MTE2, PIPE_S>(0);
-            CombineWaveTokenRange(COMBINE_NO_QUANT, common, rowConfig, scratch, params, info.gmm2OutGlobal,
-                                  static_cast<uint32_t>(firstRow), rows.count, 0U, rowSequence);
+#if defined(ENABLE_MEGA_MOE_LAYERED_KERNEL)
+            if (pending != nullptr) {
+                if (!TryCombineClosUrmaMGroup(common, params, rowConfig, scratch, *pending, consumed,
+                                              info.gmm2OutGlobal, static_cast<uint32_t>(firstRow), rows.count,
+                                              rowSequence, remoteSubmitted)) {
+                    return;
+                }
+            } else
+#endif
+            {
+                CombineWaveTokenRange(COMBINE_NO_QUANT, common, rowConfig, scratch, params, info.gmm2OutGlobal,
+                                      static_cast<uint32_t>(firstRow), rows.count, 0U, rowSequence);
+            }
             // 本消费者所需结果全部从 GM 读入后，即可归还 GM 消费计数。
             // 在途 MTE3 发送读取的是 UB，由各槽的 MTE3→MTE2 事件保护其复用。
             PipeNotify<PIPE_MTE2, PIPE_S>(0);
             PipeWait<PIPE_MTE2, PIPE_S>(0);
         }
-        if (info.gmm2OutputRingRows != 0U) {
-            // 环形布局中，每个原 N 向 tile 恰好累加一次消费计数，包括零行消费者。
-            // 线性结果不会回绕，不访问环形消费计数。
-            atomicAdd(info.ringReuse.gmm2ConsumedTileCountByMGroup + slot * INT_CACHELINE, int32_t(1));
-            GmDataBarrier();
+        // 线性布局不使用消费计数，已提交远端写的行组在 Drain 完成后归还。
+        if (consumed == nullptr || remoteSubmitted) {
+            continue;
         }
+        // 环形布局中，每个原 N 向 tile 恰好累加一次消费计数，包括零行消费者。
+        atomicAdd(consumed, int32_t(1));
+        GmDataBarrier();
     }
     if (rowSequence != 0U) {
         // 退出前回收所有在途槽位事件，避免 Dispatch 或下一切片复用 UB 和事件编号。

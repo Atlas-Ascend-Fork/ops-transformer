@@ -11,6 +11,7 @@
 #include "../../../op_kernel/arch35_92/common/mega_moe_gm_layout.h"
 #include "../arch35_92/mega_moe_tiling_check.h"
 #include "../arch35_92/mega_moe_tiling_print.h"
+#include "../../../../common/op_kernel/mc2_moe_context.h"
 
 namespace optiling {
 namespace {
@@ -650,6 +651,10 @@ ge::graphStatus MegaMoeTilingFuncImplArch35(gert::TilingContext* context, MegaMo
     tilingData->dispatchRowOrder = SelectDispatchRowOrder(*tilingData);
     SetWaveParams(tilingData, aicNum);
     SetAdaptiveBufferConfigs(context, config, expertParams, tilingData, static_cast<uint32_t>(ubSize));
+    const int64_t contextElements = context->GetInputShape(config.contextIndex)->GetStorageShape().GetDim(0);
+    // Torch 判定收益并完成建链后交付扩展上下文，这里只检查本次执行路径是否兼容。
+    tilingData->enableUrmaCombine =
+        contextElements == Mc2Aclnn::MC2_URMA_CONTEXT_ELEMS && IsFullRowCombineEnabled(tilingData->compute);
 
     return CommitTilingResult(context, config, expertParams, tilingData, nodeName);
 }

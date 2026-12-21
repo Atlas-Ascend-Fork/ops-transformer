@@ -23,6 +23,22 @@ constexpr uint32_t HCCL_MAX_RANK_SIZE = 1024;
 
 constexpr uint32_t ROCE_CHANNEL_PER_SERVER = 2;
 
+enum class UrmaTopology : uint32_t {
+    NONE = 0,
+    CLOS = 1,
+    FULL_MESH = 2
+};
+
+struct UrmaContext {
+    UrmaTopology topology;
+    uint32_t writers;
+    uint32_t peers;
+    uint32_t queueCount;
+    // 只存已建成的通路。CLOS 按发送核下标访问，FullMesh 按远端 Rank 和 lane 访问。
+    uint64_t queueTableAddr;
+    uint64_t remoteWindows[HCCL_MAX_RANK_SIZE];
+};
+
 struct Mc2MoeContext {
     uint32_t epRankId;
     uint32_t rankSizePerServer;
@@ -41,6 +57,13 @@ struct Mc2MoeContext {
 
 constexpr uint32_t MC2_CONTEXT_ELEMS = sizeof(Mc2MoeContext) / sizeof(int32_t);
 static_assert(MC2_CONTEXT_ELEMS % 2U == 0, "Legacy context length must be even");
+
+struct CommContextWithUrma {
+    Mc2MoeContext base;
+    UrmaContext urmaContext;
+};
+
+constexpr uint32_t MC2_URMA_CONTEXT_ELEMS = sizeof(CommContextWithUrma) / sizeof(int32_t);
 
 struct MoeCommContext {
     uint32_t epRankId;

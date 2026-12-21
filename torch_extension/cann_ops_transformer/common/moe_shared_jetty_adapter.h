@@ -13,6 +13,7 @@
 
 #include <cstdint>
 #include <string>
+#include <vector>
 
 #include "hccl/hccl_res.h"
 
@@ -26,6 +27,9 @@ constexpr const char* MOE_COMM_ALG_DEFAULT = MOE_COMM_ALG_AUTO;
 constexpr char MOE_COMM_ALG_CLOS_ONLY[] = "clos_only";
 
 at::Tensor BuildMoeSharedJettyContext(const std::string& groupName, uint64_t requiredBufferSize);
+
+std::vector<ChannelHandle> CreateMoeClosCombineQueues(HcclComm comm, const std::string& tag, HcclMemHandle* memHandle,
+                                                      uint32_t count, uint64_t* queueHandles);
 
 HcclResult CreateMoeMultiChannelHandle(HcclComm comm, const char* queueTag, const HcclChannelDesc* descs,
                                        uint32_t channelNum, uint64_t* handle);

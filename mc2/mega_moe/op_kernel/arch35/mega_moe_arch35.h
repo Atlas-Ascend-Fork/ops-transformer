@@ -37,6 +37,7 @@
 #include "../../../common/moe/op_kernel/quantize_functions.h"
 #include "stage/mega_moe_gmm1_activation_arch35.h"
 #include "stage/mega_moe_gmm2_combine_arch35.h"
+#include "../arch35_92/stage/mega_moe_fullmesh_urma_combine.h"
 #include "stage/mega_moe_paired_unpermute.h"
 #include "stage/mega_moe_gmm_bf16.h"
 #include "stage/mega_moe_gmm1_tail_rotation.h"
@@ -1185,6 +1186,16 @@ __aicore__ inline void MegaMoe<TemplateMegaMoeTypeFunc>::RunGmm2CombineForExpert
     uint32_t expertTokenCount = static_cast<uint32_t>(Get<M_VALUE>(state.problemShape));
     uint32_t gmm2NTileCount = Ops::Base::CeilDiv(commonConfig_.tokenHiddenDim, static_cast<uint32_t>(L1_TILE_N));
     uint32_t problemTileCount = GetMGroupCountForRows(sliceTokenCount, GMM1_TILE_M) * gmm2NTileCount;
+#if defined(ENABLE_MEGA_MOE_LAYERED_KERNEL)
+    if (gmmAddrInfo.fullMeshUrmaCombine != nullptr) {
+        UpdateMoeExpertGmm2GlobalBuffer<MoeWeightType, ActivationQuantOutType, QuantScaleOutType>(
+            gmmExecutionConfig_, syncWorkspaceLayout_, workspace, buffer, moeWeightTensorListAddrs_, gmmAddrInfo, state,
+            commonConfig_.gmm1OutputDim / commonConfig_.activationOutputDivisor, tokenStartIndexInExpert);
+        GmmKernel::CombineFullMeshByDestination(commonConfig_, params_, gmmAddrInfo, sliceTokenCount, gmm2NTileCount);
+        startBlockIdx = (startBlockIdx + problemTileCount) % gmmExecutionConfig_.blockJob.totalJobs;
+        return;
+    }
+#endif
     if (!HandleWaveProblemWithoutWork(problemTileCount, gmmExecutionConfig_.blockJob, startBlockIdx)) {
         UpdateMoeExpertGmm2GlobalBuffer<MoeWeightType, ActivationQuantOutType, QuantScaleOutType>(
             gmmExecutionConfig_, syncWorkspaceLayout_, workspace, buffer, moeWeightTensorListAddrs_, gmmAddrInfo, state,
