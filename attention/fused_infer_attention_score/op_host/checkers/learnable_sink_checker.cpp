@@ -36,7 +36,7 @@ ge::graphStatus LearnableSinkChecker::CheckSinkDtypeSupport(const FiaTilingInfo&
 {
     const gert::CompileTimeTensorDesc* learnableSinkDesc = fiaInfo.opParamInfo.learnableSink.desc;
     if (learnableSinkDesc != nullptr) {
-        if (fiaInfo.npuArch == Ops::Base::DAV_3510) {
+        if (fiaInfo.npuArch != Ops::Base::DAV_2201) {
             if (learnableSinkDesc->GetDataType() != ge::DT_FLOAT16 && learnableSinkDesc->GetDataType() != ge::DT_BF16) {
                 OP_LOGE_FOR_INVALID_DTYPE_WITH_REASON(
                     fiaInfo.opName, "learnable_sink", ToString(learnableSinkDesc->GetDataType()).c_str(),
@@ -178,8 +178,8 @@ ge::graphStatus LearnableSinkChecker::CheckParaExistence(const FiaTilingInfo& fi
 
 ge::graphStatus LearnableSinkChecker::CheckCrossFeature(const FiaTilingInfo& fiaInfo)
 {
-    if ((ge::GRAPH_SUCCESS != CheckFeatureSupport(fiaInfo) || ge::GRAPH_SUCCESS != CheckAxisSupport(fiaInfo)) &&
-        fiaInfo.npuArch == Ops::Base::DAV_3510) {
+    if (fiaInfo.npuArch != Ops::Base::DAV_2201 &&
+        (ge::GRAPH_SUCCESS != CheckFeatureSupport(fiaInfo) || ge::GRAPH_SUCCESS != CheckAxisSupport(fiaInfo))) {
         return ge::GRAPH_FAILED;
     }
 

@@ -216,10 +216,10 @@ protected:
                                   "}";
 
     using TD = gert::TilingContextPara::TensorDescription;
-    optiling::FusedInferAttentionScoreCompileInfo paCompileInfo = {};
+    optiling::FusedInferAttentionScoreCompileInfo tilingCompileInfo = {};
 
-    gert::TilingContextPara MakePaContext(const std::string& layout, int64_t blockSize, int64_t kvHeads,
-                                          int64_t qHeads = 32)
+    gert::TilingContextPara MakeContext(const std::string& layout, int64_t blockSize, int64_t kvHeads, int64_t qHeads,
+                                        int64_t sparseMode)
     {
         using Ops::Transformer::AnyValue;
         const bool tnd = layout == "TND";
@@ -232,7 +232,7 @@ protected:
                                            {"next_tokens", AnyValue::CreateFrom<int64_t>(2147483647)},
                                            {"input_layout", AnyValue::CreateFrom<std::string>(layout)},
                                            {"num_key_value_heads", AnyValue::CreateFrom<int64_t>(kvHeads)},
-                                           {"sparse_mode", AnyValue::CreateFrom<int64_t>(tnd ? 0 : 1)},
+                                           {"sparse_mode", AnyValue::CreateFrom<int64_t>(sparseMode)},
                                            {"inner_precise", AnyValue::CreateFrom<int64_t>(0)},
                                            {"block_size", AnyValue::CreateFrom<int64_t>(blockSize)},
                                            {"antiquant_mode", AnyValue::CreateFrom<int64_t>(0)},
@@ -243,7 +243,13 @@ protected:
                                            {"pse_type", AnyValue::CreateFrom<int64_t>(0)},
                                            {"out_dtype", AnyValue::CreateFrom<int64_t>(0)},
                                        },
-                                       &paCompileInfo, "Ascend950", 64, 196608, 16384, A5SocInfo);
+                                       &tilingCompileInfo, "Ascend950", 64, 196608, 16384, A5SocInfo);
+    }
+
+    gert::TilingContextPara MakePaContext(const std::string& layout, int64_t blockSize, int64_t kvHeads,
+                                          int64_t qHeads = 32)
+    {
+        return MakeContext(layout, blockSize, kvHeads, qHeads, layout == "TND" ? 0 : 1);
     }
 
     void CheckSingleTokenPseWorkspace(int64_t qHeads, int64_t kvHeads, int64_t headDim, int64_t kvLen)
@@ -326,6 +332,29 @@ TEST_F(FusedInferAttentionScoreArch35ManualTilingTest, tnd_pa_sink_checks_block_
         TilingInfo estimate;
         EXPECT_EQ(ExecuteTiling(ctx, estimate), blockSize == 336 || blockSize == 640) << "blockSize=" << blockSize;
     }
+}
+
+TEST_F(FusedInferAttentionScoreArch35ManualTilingTest, ascend960dt_no_quant_bnsd_different_qk_v_dims)
+{
+    auto ctx = MakeContext("BNSD", 0, 4, 16, 0);
+    ctx.socVersion_ = "Ascend960DT";
+    ctx.coreNum_ = 32;
+    ctx.ubSize_ = 262144;
+    ctx.socInfoString_ = R"({
+        "hardware_info": {
+            "socVersion": "Ascend960DT", "CORE_NUM": 32, "vector_core_cnt": 32, "cube_core_cnt": 32,
+            "UB_SIZE": 262144, "L2_SIZE": 134217728, "L1_SIZE": 524288,
+            "L0A_SIZE": 65536, "L0B_SIZE": 65536, "L0C_SIZE": 262144
+        }
+    })";
+    auto& inputs = ctx.inputTensorDesc_;
+    inputs[0] = TD({{1, 16, 16, 128}, {1, 16, 16, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND);
+    inputs[1] = TD({{1, 4, 512, 128}, {1, 4, 512, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND);
+    inputs[2] = TD({{1, 4, 512, 64}, {1, 4, 512, 64}}, ge::DT_FLOAT16, ge::FORMAT_ND);
+    ctx.outputTensorDesc_[0] = TD({{1, 16, 16, 64}, {1, 16, 16, 64}}, ge::DT_FLOAT16, ge::FORMAT_ND);
+
+    constexpr uint64_t expectedTilingKey64x128 = 132391680ULL;
+    ExecuteTestCase(ctx, ge::GRAPH_SUCCESS, expectedTilingKey64x128);
 }
 
 TEST_F(FusedInferAttentionScoreArch35ManualTilingTest, pa_pse_single_token_sink_covers_flash_decode)

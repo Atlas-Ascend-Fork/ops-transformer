@@ -1249,7 +1249,7 @@ ge::graphStatus FiaInfoParser::GetRopeMode()
         ((opParamInfo_.queryRope.tensor != nullptr) && (opParamInfo_.queryRope.desc != nullptr));
     bool existKeySplitRopeTensor = ((opParamInfo_.keyRope.tensor != nullptr) && (opParamInfo_.keyRope.desc != nullptr));
     bool existSplitRopeTensor = existQuerySplitRopeTensor && existKeySplitRopeTensor;
-    if (npuArch_ == Ops::Base::DAV_3510) {
+    if (npuArch_ != Ops::Base::DAV_2201) {
         if (existSplitRopeTensor) {
             ropeMode_ = RopeMode::ROPE_SPLIT;
         } else if (qkHeadDim_ == 192 && vHeadDim_ == 128) {
@@ -1509,7 +1509,7 @@ ge::graphStatus FiaInfoParser::GetAttenMaskInfo()
             return ge::GRAPH_FAILED;
         }
         int32_t sparseMode = *opParamInfo_.sparseMode;
-        if (sparseMode == 9U && npuArch_ == Ops::Base::DAV_3510) {
+        if (sparseMode == 9U && npuArch_ != Ops::Base::DAV_2201) {
             ReportTilingFailure(context_, (std::string("NpuArch[") + std::to_string(static_cast<int32_t>(npuArch_)) +
                                            "] currently does not support sparse9.")
                                               .c_str());
@@ -1550,7 +1550,7 @@ ge::graphStatus FiaInfoParser::GetAttenMaskInfo()
 void FiaInfoParser::GetPaddingSizeFlag()
 {
     qPaddingSizeFlag_ =
-        ((!isLegacyIfa_ || npuArch_ == Ops::Base::DAV_3510) && (opParamInfo_.queryPaddingSize.tensor != nullptr));
+        (!isLegacyIfa_ || npuArch_ != Ops::Base::DAV_2201) && opParamInfo_.queryPaddingSize.tensor != nullptr;
 
     if (isLegacyIfa_) {
         if ((opParamInfo_.kvPaddingSize.tensor != nullptr &&

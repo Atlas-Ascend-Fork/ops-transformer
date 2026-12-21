@@ -54,7 +54,7 @@ ge::graphStatus MaskChecker::CheckSparseMode(const FiaTilingInfo& fiaInfo) const
     // SparseMode only supports 0/1/2/3/4/9. SparseMode 9 only support in ascend910B.
     const std::vector<int32_t> sparseModeListWithoutTree = {
         SPARSE_MODE_NO_MASK, SPARSE_MODE_ALL_MASK, SPARSE_MODE_LEFT_UP, SPARSE_MODE_RIGHT_DOWN, SPARSE_MODE_BAND};
-    if (fiaInfo.npuArch == Ops::Base::DAV_3510) {
+    if (fiaInfo.npuArch != Ops::Base::DAV_2201) {
         OP_CHECK_IF(ge::GRAPH_SUCCESS != CheckValueSupport(fiaInfo.sparseMode, sparseModeListWithoutTree),
                     OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(fiaInfo.opName, "sparse_mode",
                                                           std::to_string(fiaInfo.sparseMode).c_str(),

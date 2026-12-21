@@ -171,16 +171,14 @@ ge::graphStatus PagedAttentionChecker::CheckFeatureSupport(const FiaTilingInfo& 
                     fiaInfo.opName, "key_shared_prefix or value_shared_prefix",
                     "When page attention is enabled, key_shared_prefix and value_shared_prefix must both be empty"),
                 return ge::GRAPH_FAILED);
-    if (fiaInfo.npuArch == Ops::Base::DAV_3510) {
-        if (fiaInfo.isQKVDDifferent) {
-            std::string shapeMsg = ToString(fiaInfo.opParamInfo.query.shape->GetStorageShape()) + ", " +
-                                   ToString(fiaInfo.opParamInfo.key.shape->GetStorageShape()) + " and " +
-                                   ToString(fiaInfo.opParamInfo.value.shape->GetStorageShape());
-            OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(
-                fiaInfo.opName, "query, key and value", shapeMsg.c_str(),
-                "When page attention is enabled, the headDim of query, key and value must be the same");
-            return ge::GRAPH_FAILED;
-        }
+    if (fiaInfo.npuArch != Ops::Base::DAV_2201 && fiaInfo.isQKVDDifferent) {
+        std::string shapeMsg = ToString(fiaInfo.opParamInfo.query.shape->GetStorageShape()) + ", " +
+                               ToString(fiaInfo.opParamInfo.key.shape->GetStorageShape()) + " and " +
+                               ToString(fiaInfo.opParamInfo.value.shape->GetStorageShape());
+        OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(
+            fiaInfo.opName, "query, key and value", shapeMsg.c_str(),
+            "When page attention is enabled, the headDim of query, key and value must be the same");
+        return ge::GRAPH_FAILED;
     }
     return ge::GRAPH_SUCCESS;
 }

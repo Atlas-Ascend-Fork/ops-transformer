@@ -294,8 +294,7 @@ ge::graphStatus SystemPrefixChecker::CheckUnSupportFeature(const FiaTilingInfo& 
                                                          "prefix must be empty when page attention is enabled"),
                 return ge::GRAPH_FAILED);
     // 不支持tensorlist
-    if ((fiaInfo.s1Size > 1U && fiaInfo.socVersion == platform_ascendc::SocVersion::ASCEND910B) ||
-        fiaInfo.npuArch == Ops::Base::DAV_3510) {
+    if (fiaInfo.s1Size > 1U || fiaInfo.npuArch != Ops::Base::DAV_2201) {
         OP_CHECK_IF((fiaInfo.kvStorageMode == KvStorageMode::TENSOR_LIST),
                     OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(fiaInfo.opName, "prefix",
                                                              "prefix must be empty when tensorlist is enabled"),

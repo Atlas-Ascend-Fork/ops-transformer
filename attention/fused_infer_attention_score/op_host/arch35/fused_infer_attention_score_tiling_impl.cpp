@@ -389,9 +389,8 @@ ge::graphStatus FusedInferAttentionScoreTilingImpl::AdjustSinnerAndSouter(const 
         sOuterFactor_ = SOUTER_64;
         sInnerFactor_ = SINNER_512;
     }
-    auto platformInfoPtr = context->GetPlatformInfo();
-    auto ascendcPlatform = platform_ascendc::PlatformAscendC(platformInfoPtr);
-    if (ascendcPlatform.GetCurNpuArch() == NpuArch::DAV_9201 && fiaInfo.quantMode == FiaQuantMode::NO_QUANT) {
+    if ((fiaInfo.npuArch == Ops::Base::DAV_9201 || fiaInfo.npuArch == Ops::Base::DAV_9202) &&
+        fiaInfo.quantMode == FiaQuantMode::NO_QUANT) {
         sOuterFactor_ = SOUTER_64;
         sInnerFactor_ = SINNER_128;
         if (fiaInfo.mlaMode == MlaMode::ROPE_SPLIT_D512) {
