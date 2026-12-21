@@ -66,7 +66,7 @@
 |[aclnnFFNToAttention](../../mc2/ffn_to_attention/docs/aclnnFFNToAttention.md)|将FFN节点上的token数据发往Attention节点。|-|默认确定性实现|-|-|
 |[aclnnFfnWorkerBatching](../../ffn/ffn_worker_batching/docs/aclnnFfnWorkerBatching.md)|Attention和FFN分离场景下，FFN侧数据扫描及token重排。|默认确定性实现|默认确定性实现|默认确定性实现|-|
 |[aclnnFfnWorkerBatchingV2](../../ffn/ffn_worker_batching/docs/aclnnFfnWorkerBatchingV2.md)|Attention和FFN分离场景下，FFN侧数据扫描及token重排。相比aclnnFfnWorkerBatching新增syncFlag参数，用于开启异步接收模式。|-|-|默认确定性实现|-|
-|[aclnnDequantRopeQuantKvcache](../../posembedding/dequant_rope_quant_kvcache/docs/aclnnDequantRopeQuantKvcache.md)|对输入张量进行dequant后，对尾轴进行切分，划分为q、k、vOut，对q、k进行旋转位置编码，并进行量化。|默认确定性实现|默认确定性实现|默认确定性实现|-|
+|[aclnnDequantRopeQuantKvcache](../../posembedding/dequant_rope_quant_kvcache/docs/aclnnDequantRopeQuantKvcache.md)|对输入张量进行dequant后，对尾轴进行切分，划分为q、k、vOut，对q、k进行旋转位置编码，并进行量化。|默认确定性实现|默认确定性实现|默认确定性实现|默认确定性实现|
 |[aclnnDistributeBarrier](../../mc2/distribute_barrier/docs/aclnnDistributeBarrier.md)|完成通信域内的全卡同步，xRef仅用于构建Tensor依赖，接口内不对xRef做任何操作。|-|默认确定性实现|默认确定性实现|-|
 |[aclnnDistributeBarrierV2](../../mc2/distribute_barrier/docs/aclnnDistributeBarrierV2.md)|完成通信域内的全卡同步，xRef仅用于构建Tensor依赖，接口内不对xRef做任何操作。|-|默认确定性实现|默认确定性实现|-|
 |[aclnnDenseLightningIndexerGradKLLoss](../../attention/dense_lightning_indexer_grad_kl_loss/docs/aclnnDenseLightningIndexerGradKLLoss.md)|dense场景LightningIndexer的反向算子，再额外融合了Loss计算功能。|默认非确定性实现，支持配置开启|默认非确定性实现，支持配置开启|默认非确定性实现，支持配置开启|-|
@@ -212,14 +212,14 @@
 |[aclnnMhcPreBackwardV2](../../mhc/mhc_pre_backward/docs/aclnnMhcPreBackwardV2.md)|兼容[aclnnMhcPreBackward](../../mhc/mhc_pre_backward/docs/aclnnMhcPreBackward.md)支持的功能，在此基础上新增opImplMode参数，供用户选择MhcPreBackward的Cube计算模式。|-|-|默认确定性实现|-|
 |[aclnnMhcPreSinkhorn](../../mhc/mhc_pre_sinkhorn/docs/aclnnMhcPreSinkhorn.md)|基于一系列计算得到MHC架构中hidden层的$\mathbf{H}'_{\text{res}}$和$\mathbf{H}_{\text{post}}$投影矩阵以及Attention或MLP层的输入矩阵$\mathbf{h}_{\text{in}}$。对$\mathbf{H}'_{\text{res}}$矩阵执行Sinkhorn迭代归一化变换，最终得到双随机矩阵$\mathbf{H}_{\text{res}}$；支持输出中间计算结果，用于反向梯度计算。其中，该接口在Cube中使用的计算模式为HF32。|默认确定性实现|默认确定性实现|默认确定性实现| 默认确定性实现 |
 |[aclnnMhcPreSinkhornV2](../../mhc/mhc_pre_sinkhorn/docs/aclnnMhcPreSinkhornV2.md)|基于一系列计算得到MHC架构中hidden层的$\mathbf{H}'_{\text{res}}$和$\mathbf{H}_{\text{post}}$投影矩阵以及Attention或MLP层的输入矩阵$\mathbf{h}_{\text{in}}$。对$\mathbf{H}'_{\text{res}}$矩阵执行Sinkhorn迭代归一化变换，最终得到双随机矩阵$\mathbf{H}_{\text{res}}$；支持输出中间计算结果，用于反向梯度计算。包括sigmoid计算之后的$\mathbf{H^{pre}_l}$矩阵、$\vec{x^{'}_{l}}$与$\mathbf{\varphi}$矩阵乘的结果，输入x的RmsNorm结果$\mathbf{\vec{x^{'}_{l}}}$、迭代过程中的中间归一化结果$\mathbf{normOut}$和求和结果$\mathbf{sumOut}$。其中，该接口在Cube中默认使用HF32计算模式（与premix能力合入前一致）；Atlas A2系列、Atlas A3系列产品可通过可选属性`enable_hf32`控制，传入false时切换为FLOAT32计算模式（默认true）。|默认确定性实现|默认确定性实现|默认确定性实现| 默认确定性实现 |
-|[aclnnMhcPost](../../mhc/mhc_post/docs/aclnnMhcPost.md)|基于一系列计算对mHC架构中上一层输出进行Post Mapping，对上一层的输入进行Res Mapping，然后对二者进行残差连接，得到下一层的输入。|默认确定性实现|默认确定性实现|默认确定性实现|-|
+|[aclnnMhcPost](../../mhc/mhc_post/docs/aclnnMhcPost.md)|基于一系列计算对mHC架构中上一层输出进行Post Mapping，对上一层的输入进行Res Mapping，然后对二者进行残差连接，得到下一层的输入。|默认确定性实现|默认确定性实现|默认确定性实现|默认确定性实现|
 |[aclnnMhcPostBackward](../../mhc/mhc_post_backward/docs/aclnnMhcPostBackward.md)|mhc_post基于一系列计算对mHC架构中上一层输出进行Post Mapping，对上一层的输入进行Res Mapping，然后对二者进行残差连接，得到下一层的输入。该算子实现前述过程的反向。|默认确定性实现|默认确定性实现|默认确定性实现| 默认确定性实现 |
 |[aclnnMhcSinkhorn](../../mhc/mhc_sinkhorn/docs/aclnnMhcSinkhorn.md)|对mHC架构中的$\mathbf{H}'_{\text{res}}$矩阵执行Sinkhorn迭代归一化变换，最终得到双随机矩阵$\mathbf{H}_{\text{res}}$；支持输出迭代过程中的中间归一化结果（norm_out）和求和结果（sum_out），用于反向梯度计算。|-|-|默认确定性实现| 默认确定性实现 |
 |[aclnnMhcSinkhornBackward](../../mhc/mhc_sinkhorn_backward/docs/aclnnMhcSinkhornBackward.md)|[aclnnMhcSinkhorn](../../mhc/mhc_sinkhorn/docs/aclnnMhcSinkhorn.md)的反向传播。|-|-|默认确定性实现| 默认确定性实现 |
 |[aclnnMhcPreSinkhornBackward](../../mhc/mhc_pre_sinkhorn_backward/docs/aclnnMhcPreSinkhornBackward.md)|[aclnnMhcPreSinkhorn](../../mhc/mhc_pre_sinkhorn/docs/aclnnMhcPreSinkhorn.md)的反向传播。|默认非确定性实现，支持配置开启|默认非确定性实现，支持配置开启|默认确定性实现| 默认确定性实现 |
 |[aclnnMhcPreSinkhornBackwardV2](../../mhc/mhc_pre_sinkhorn_backward/docs/aclnnMhcPreSinkhornBackwardV2.md)|[aclnnMhcPreSinkhornV2](../../mhc/mhc_pre_sinkhorn/docs/aclnnMhcPreSinkhornV2.md)的反向传播。|默认非确定性实现，支持配置开启|默认非确定性实现，支持配置开启|默认确定性实现| 默认确定性实现 |
-|[aclnnNormRopeConcat](../../posembedding/norm_rope_concat/docs/aclnnNormRopeConcat.md)|transformer注意力机制中，针对query、key和Value实现归一化（Norm）、旋转位置编码（RoPE）、特征拼接（Concat）。|默认确定性实现|默认确定性实现|默认确定性实现|-|
-|[aclnnNormRopeConcatBackward](../../posembedding/norm_rope_concat_grad/docs/aclnnNormRopeConcatBackward.md)|transformer注意力机制中，针对query、key和Value实现归一化（Norm）、旋转位置编码（RoPE）、特征拼接（Concat）融合算子功能反向推导。|默认非确定性实现，支持配置开启|默认非确定性实现，支持配置开启|默认确定性实现|-|
+|[aclnnNormRopeConcat](../../posembedding/norm_rope_concat/docs/aclnnNormRopeConcat.md)|transformer注意力机制中，针对query、key和Value实现归一化（Norm）、旋转位置编码（RoPE）、特征拼接（Concat）。|默认确定性实现|默认确定性实现|默认确定性实现|默认确定性实现|
+|[aclnnNormRopeConcatBackward](../../posembedding/norm_rope_concat_grad/docs/aclnnNormRopeConcatBackward.md)|transformer注意力机制中，针对query、key和Value实现归一化（Norm）、旋转位置编码（RoPE）、特征拼接（Concat）融合算子功能反向推导。|默认非确定性实现，支持配置开启|默认非确定性实现，支持配置开启|默认确定性实现|默认确定性实现|
 |[aclnnNsaCompress](../../attention/nsa_compress/docs/aclnnNsaCompress.md)|训练场景下，使用NSA Compress算法减轻long-context的注意力计算，实现在KV序列维度进行压缩。|默认确定性实现|-|-|-|
 |[aclnnNsaCompressAttention](../../attention/nsa_compress_attention/docs/aclnnNsaCompressAttention.md)|NSA中compress attention以及select topk索引计算。|默认确定性实现|默认确定性实现|-|-|
 |[aclnnNsaCompressAttentionInfer](../../attention/nsa_compress_attention_infer/docs/aclnnNsaCompressAttentionInfer.md)|Native Sparse Attention推理过程中，Compress Attention的计算。|默认确定性实现|默认确定性实现|-|-|
@@ -278,7 +278,7 @@
 |[aclnnSparseLightningIndexerGradKLLossV2](../../attention/sparse_lightning_indexer_grad_kl_loss/docs/aclnnSparseLightningIndexerGradKLLossV2.md)|LightningIndexer的反向算子，再额外融合了Loss计算功能，该接口支持A5的sinks场景计算P概率归一化。|-|-|默认确定性实现|-|
 |[aclnnSparseLightningIndexerKLLossGrad](../../attention/sparse_lightning_indexer_kl_loss_grad/docs/aclnnSparseLightningIndexerKLLossGrad.md)|LightningIndexer的反向算子，支持输出Loss计算所需Index部分的分数。|默认非确定性实现，支持配置开启|默认非确定性实现，支持配置开启|默认非确定性实现，支持配置开启|默认非确定性实现，支持配置开启|
 |[aclnnSparseLightningIndexerKLLossGradMetadata](../../attention/sparse_lightning_indexer_kl_loss_grad_metadata/docs/aclnnSparseLightningIndexerKLLossGradMetadata.md)|aclnnSparseLightningIndexerKLLossGrad接口的前置接口，用于计算aclnnSparseLightningIndexerKLLossGrad的负载均衡。|默认确定性实现|默认确定性实现|默认确定性实现|默认确定性实现|
-|[aclnnStemOamPrepPagedKv](../../attention/stem_oam_prep_paged_kv/docs/aclnnStemOamPrepPagedKv.md)|大模型推理动态稀疏注意力机制的前置评分模块，为block-sparse-attention提供前置评分。|-|-|默认确定性实现|-|
+|[aclnnStemOamPrepPagedKv](../../attention/stem_oam_prep_paged_kv/docs/aclnnStemOamPrepPagedKv.md)|大模型推理动态稀疏注意力机制的前置评分模块，为block-sparse-attention提供前置评分。|-|-|默认确定性实现|默认确定性实现|
 |[aclnnStemOamPrepVarlenQ](../../attention/stem_oam_prep_varlen_q/docs/aclnnStemOamPrepVarlenQ.md)|Stem OAM block-sparse attention中Q侧预处理，将变长Q Tensor转化为按stem block分组的flattened qFlat输出。|-|-|默认确定性实现| 默认确定性实现 |
 |[aclnnSwinAttentionScoreQuant](../../attention/swin_attention_score_quant/docs/aclnnSwinAttentionScoreQuant.md)|完成swin-transformer场景的Attention计算。|-|-|-|-|
 |[aclnnSwinTransformerLnQkvQuant](../../ffn/swin_transformer_ln_qkv_quant/docs/aclnnSwinTransformerLnQkvQuant.md)|Swin Transformer网络模型完成Q、K、V的计算。|-|-|-|-|

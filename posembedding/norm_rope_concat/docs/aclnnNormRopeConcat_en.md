@@ -6,6 +6,9 @@ Disclaimer: This document is licensed under the [Creative Commons License versio
 
 ## Applicable Products
 
+<!-- npu="960" id7 -->
+- <term>Ascend 960DT products</term>: Supported
+<!-- end id7 -->
 <!-- npu="950" id1 -->
 - <term>Ascend 950PR&950DT products</term>: Supported
 <!-- end id1 -->

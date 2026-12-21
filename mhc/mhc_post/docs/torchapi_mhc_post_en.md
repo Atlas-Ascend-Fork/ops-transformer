@@ -2,6 +2,9 @@
 
 ## Applicable Products
 
+<!-- npu="960" id7 -->
+- <term>Ascend 960DT products</term>: Supported
+<!-- end id7 -->
 <!-- npu="950" id1 -->
 - <term>Ascend 950PR&950DT products</term>: Supported
 <!-- end id1 -->
@@ -67,7 +70,7 @@
 cann_ops_transformer.mhc_post(x, h_res, h_out, h_post) -> Tensor
 ```
 
-Where `h_res` is an optional input and can be passed as None (only supported in single operator mode for Ascend 950PR&950DT products; not supported in graph mode).
+Where `h_res` is an optional input. Passing None is supported only in single operator mode and not in graph mode; whether None is supported depends on the product, see Constraints.
 
 ## Parameters
 
@@ -107,7 +110,7 @@ Where `h_res` is an optional input and can be passed as None (only supported in 
         <td>h_res</td>
         <td>Tensor</td>
         <td>Optional</td>
-        <td>Residual connection matrix, corresponding to H<sub>l</sub><sup>res</sup> in the formula. When passed as None, the Res Mapping is skipped, and the formula degrades to a direct residual connection. Only Ascend 950PR&950DT products support passing None. Passing None for other product forms will cause an error.</td>
+        <td>Residual connection matrix, corresponding to H<sub>l</sub><sup>res</sup> in the formula. When passed as None, the Res Mapping is skipped, and the formula degrades to a direct residual connection. Whether None can be passed depends on the product, see Constraints.</td>
         <td>float32</td>
         <td>
             <ul>
@@ -191,8 +194,14 @@ Where `h_res` is an optional input and can be passed as None (only supported in 
   - The data type of output `y` must be the same as `x`.
 
 - `h_res` optional constraints:
-  - When `h_res` is passed as None, the Res Mapping is skipped. Only Ascend 950PR&950DT products support this. For Atlas A2/A3 Series Products, `h_res` is a required parameter, and passing None will cause an error.
   - Passing None for `h_res` is only supported in single operator mode. In graph mode (torch.compile), `h_res` must be passed, and passing None will cause an error during the GE compilation phase.
+
+<!-- npu="950,960" id8 -->
+- <term>Ascend 950PR&950DT products</term>, <term>Ascend 960DT products</term>: `h_res` supports being passed as None. In this case, the Res Mapping is skipped and the formula degrades to a direct residual connection.
+<!-- end id8 -->
+<!-- npu="A3,910b" id9 -->
+- <term>Atlas A2 products</term>, <term>Atlas A3 products</term>: `h_res` is a required parameter, and passing None causes an error.
+<!-- end id9 -->
 
 - Dimension constraints:
   - The dimension of `h_res` must match the dimension format of `x`: (B, S, n, n) for 4D, and (T, n, n) for 3D.
@@ -237,7 +246,7 @@ Deterministic computation is supported by default.
   y = mhc_post(x, h_res, h_out, h_post)
   print(f"output shape: {y.shape}")
 
-  # When h_res is omitted (only supported by Ascend 950PR&950DT products, and only in single operator mode)
+  # When h_res is omitted (single operator mode only; see Constraints for the products that support omitting h_res)
   y = mhc_post(x, None, h_out, h_post)
   print(f"output shape: {y.shape}")
   ```

@@ -82,7 +82,7 @@
 |[mega_moe](../../mc2/mega_moe/docs/torchapi_mega_moe.md)|MoE端到端通算融合算子，将Dispatch+GroupMatmul1+SwiGLUQuant+GroupMatmul2+Combine融合为单算子；配套get_mega_moe_ccl_buffer_size、get_symm_buffer_for_mega_moe使用。|-|默认支持确定性计算|-|
 |[mega_mhc](../../mhc/mega_mhc/docs/torchapi_mega_mhc.md)|融合RMS0、Post、可选Mid、Pre和RMS1，保留阶段舍入。|-|默认支持确定性计算|-|
 |[text_gated_residual](../../mhc/text_gated_residual/docs/torchapi_text_gated_residual.md)|融合分组RMSNorm、低秩变换、门控混合及可选inject。|-|默认支持确定性计算|-|
-|[mhc_post](../../mhc/mhc_post/docs/torchapi_mhc_post.md)|实现MHC Post组件的前向计算，用于Transformer模型中多层残差连接的后处理阶段。该算子将残差矩阵变换与输出状态投影融合为单次计算，避免多次独立算子调用带来的额外开销。|默认支持确定性计算|-|-|
+|[mhc_post](../../mhc/mhc_post/docs/torchapi_mhc_post.md)|实现MHC Post组件的前向计算，用于Transformer模型中多层残差连接的后处理阶段。该算子将残差矩阵变换与输出状态投影融合为单次计算，避免多次独立算子调用带来的额外开销。|默认支持确定性计算|-|默认支持确定性计算|
 |[mhc_pre_sinkhorn](../../mhc/mhc_pre_sinkhorn/docs/torchapi_mhc_pre_sinkhorn.md)|基于一系列计算得到MHC架构中hidden层的$\mathbf{H}'_{\text{res}}$和$\mathbf{H}_{\text{post}}$投影矩阵以及Attention或MLP层的输入矩阵$\mathbf{h}_{\text{in}}$。对$\mathbf{H}'_{\text{res}}$矩阵执行Sinkhorn迭代归一化变换，最终得到双随机矩阵$\mathbf{H}_{\text{res}}$；支持输出中间计算结果，用于反向梯度计算。其中，该接口在Cube中的计算模式为HF32。|默认支持确定性计算|默认支持确定性计算|-|
 |[mixed_quant_flash_attn](../../attention/mixed_quant_flash_attn/docs/torchapi_mixed_quant_flash_attn.md)|基于伪量化策略完成Attention计算，query保持高精度不量化，key、value采用低精度量化存储（MXFP4/HIF4），通过`k_descale`、`v_descale`反量化。需与`mixed_quant_flash_attn_metadata`配套使用。|-|-|支持确定性计算|
 |[mixed_quant_sparse_flash_mla](../../attention/mixed_quant_sparse_flash_mla/docs/torchapi_mixed_quant_sparse_flash_mla.md)|量化场景下基于共享KV完成MixedQuantSparseFlashMla稀疏注意力计算。需与`mixed_quant_sparse_flash_mla_metadata`配套使用。|默认支持确定性计算|默认支持确定性计算|-|
@@ -120,5 +120,5 @@
 |[stem_oam_prep_varlen_q](../../attention/stem_oam_prep_varlen_q/docs/torchapi_stem_oam_prep_varlen_q.md)|完成Stem OAM block-sparse attention中Q侧预处理计算，将变长Q Tensor转化为按stem block分组的flattened qFlat输出。|-|默认支持确定性计算| 默认支持确定性计算 |
 |[dense_lightning_indexer_kl_loss_grad](../../attention/dense_lightning_indexer_kl_loss_grad/docs/torchapi_dense_lightning_indexer_kl_loss_grad.md)| Lightning Indexer KL Loss训练Dense场景下的反向输出。需与`dense_lightning_indexer_kl_loss_grad_metadata`配套使用。| - |默认支持确定性计算|-|
 |[sparse_flash_mla_softmax_l1_norm](../../attention/sparse_flash_mla_softmax_l1_norm/docs/torchapi_sparse_flash_mla_softmax_l1_norm.md)|`dense_lightning_indexer_kl_loss_grad`的前置接口，生成attn_softmax_l1_norm。需与`sparse_flash_mla_softmax_l1_norm_metadata`配套使用。 |-|默认支持确定性计算|-|
-|[stem_oam_prep_paged_kv](../../attention/stem_oam_prep_paged_kv/docs/torchapi_stem_oam_prep_paged_kv.md)| 大模型推理动态稀疏注意力机制的前置评分模块，为block-sparse-attention提供前置评分。| - |默认支持确定性计算|-|
+|[stem_oam_prep_paged_kv](../../attention/stem_oam_prep_paged_kv/docs/torchapi_stem_oam_prep_paged_kv.md)| 大模型推理动态稀疏注意力机制的前置评分模块，为block-sparse-attention提供前置评分。| - |默认支持确定性计算|默认支持确定性计算|
 |[und_gen_qkv_rms_norm_rope_cache](../../posembedding/und_gen_qkv_rms_norm_rope_cache/docs/torchapi_und_gen_qkv_rms_norm_rope_cache.md)|融合und/gen两段QKV的间接寻址拼接、Q/K RMSNorm、MRoPE和分页KV Cache更新，返回Q、k_cache/v_cache原地更新。|-|默认支持确定性计算|默认支持确定性计算|

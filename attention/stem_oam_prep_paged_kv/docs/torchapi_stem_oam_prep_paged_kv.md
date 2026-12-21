@@ -2,6 +2,9 @@
 
 ## 产品支持情况
 
+<!-- npu="960" id10 -->
+- <term>Ascend 960DT系列产品</term>：支持
+<!-- end id10 -->
 <!-- npu="950" id1 -->
 - <term>Ascend 950PR&950DT系列产品</term>：支持
 <!-- end id1 -->
@@ -96,7 +99,9 @@ cann_ops_transformer.stem_oam_prep_paged_kv(
 - stem_block_size % 32 == 0，≤256；stem_stride % 16 == 0，≤64，且stem_stride ≤ stem_block_size，stem_block_size必须是stem_stride的整数倍。
 - 派生值：R = stem_block_size / stem_stride，kflat_dim = stem_stride × 128，k_down_len = num_Kb × R。
 - 边界：kv_seq_lens[b]=0时该batch对应的k_flat/v_bias输出全零；k_scale_cache padding rows（beyond kv_len）→ zero。
-- 仅支持arch35架构（Ascend 950PR&950DT系列产品）。
+<!-- npu="950,960" id11 -->
+- <term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：仅支持arch35架构。
+<!-- end id11 -->
 
 ## 确定性计算
 

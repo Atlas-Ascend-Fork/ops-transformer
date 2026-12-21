@@ -2,6 +2,9 @@
 
 ## 产品支持情况
 
+<!-- npu="960" id10 -->
+- <term>Ascend 960DT系列产品</term>：支持
+<!-- end id10 -->
 <!-- npu="950" id1 -->
 - <term>Ascend 950PR&950DT系列产品</term>：支持
 <!-- end id1 -->
@@ -33,7 +36,7 @@
   x_{l+1} = (H_{l}^{res})^{T} \times x_l + h_{l}^{out} \otimes H_{t}^{post}
   $$
 
-  当hRes缺省时（仅Ascend 950支持）：
+  当hRes缺省时：
 
   $$
   x_{l+1} = x_l + h_{l}^{out} \otimes H_{t}^{post}
@@ -101,7 +104,7 @@ aclnnStatus aclnnMhcPost(
     <tr>
       <td>hRes</td>
       <td>输入（可选）</td>
-      <td>mHC的hRes变换矩阵，是做完Sinkhorn变换后的双随机矩阵。传nullptr时退化为直接残差连接（仅Ascend 950支持）。</td>
+      <td>mHC的hRes变换矩阵，是做完Sinkhorn变换后的双随机矩阵。是否支持传入nullptr见约束说明。</td>
       <td>传入nullptr时表示缺省；支持空Tensor。</td>
       <td>FLOAT32</td>
       <td>ND</td>
@@ -246,8 +249,8 @@ aclnnStatus aclnnMhcPost(
 - aclnnMhcPost默认确定性实现。
 - 参数校验通过后，若x、hOut、hPost中任一为空张量，或hRes不为nullptr且为空张量，两段式接口均返回成功，workspaceSize为0，不生成计算任务，且不写入out；调用方需自行跳过输出消费。
 
-<!-- npu="950" id7 -->
-- <term>Ascend 950PR&950DT系列产品</term>：hRes支持传入nullptr，此时退化为直接残差连接。
+<!-- npu="950,960" id7 -->
+- <term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：hRes支持传入nullptr，此时退化为直接残差连接。
 <!-- end id7 -->
 <!-- npu="A3,910b" id8 -->
 - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：hRes为必传参数，不支持传入nullptr。
@@ -263,7 +266,7 @@ aclnnStatus aclnnMhcPost(
 
 示例代码如下，仅供参考，具体编译和执行过程请参考[编译与运行样例](../../../docs/zh/context/compile_and_run_sample.md)。
 
-<!-- npu="950,A3,910b" id9 -->
+<!-- npu="950,960,A3,910b" id9 -->
 ```Cpp
 #include <iostream>
 #include <vector>

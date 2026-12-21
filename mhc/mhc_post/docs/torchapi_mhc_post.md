@@ -2,6 +2,9 @@
 
 ## 产品支持情况
 
+<!-- npu="960" id7 -->
+- <term>Ascend 960DT系列产品</term>：支持
+<!-- end id7 -->
 <!-- npu="950" id1 -->
 - <term>Ascend 950PR&950DT系列产品</term>：支持
 <!-- end id1 -->
@@ -67,7 +70,7 @@
 cann_ops_transformer.mhc_post(x, h_res, h_out, h_post) -> Tensor
 ```
 
-其中`h_res`为可选输入，可传入None（仅Ascend 950PR&950DT系列产品的单算子模式支持传入None，图模式不支持）。
+其中`h_res`为可选输入，仅单算子模式下支持传入None，图模式不支持；各产品是否支持传入None见约束说明。
 
 ## 参数说明
 
@@ -107,7 +110,7 @@ cann_ops_transformer.mhc_post(x, h_res, h_out, h_post) -> Tensor
         <td>h_res</td>
         <td>Tensor</td>
         <td>可选</td>
-        <td>残差连接矩阵，对应公式中的H<sub>l</sub><sup>res</sup>。传入None时跳过Res Mapping，计算公式退化为直接残差连接，仅Ascend 950PR&950DT系列产品支持传入None，其他产品形态传入None会报错。</td>
+        <td>残差连接矩阵，对应公式中的H<sub>l</sub><sup>res</sup>。传入None时跳过Res Mapping，计算公式退化为直接残差连接；各产品是否支持传入None见约束说明。</td>
         <td>float32</td>
         <td>
             <ul>
@@ -191,8 +194,14 @@ cann_ops_transformer.mhc_post(x, h_res, h_out, h_post) -> Tensor
   - 输出`y`的数据类型与`x`保持一致。
 
 - `h_res`可选约束：
-  - `h_res`传入None时跳过Res Mapping，仅Ascend 950PR&950DT系列产品支持；Atlas A2/A3系列产品`h_res`为必传参数，传入None会报错。
   - `h_res`传入None仅支持单算子模式调用；图模式（torch.compile）下`h_res`必须传入，传入None会在GE编译阶段报错。
+
+<!-- npu="950,960" id8 -->
+- <term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：`h_res`支持传入None，此时跳过Res Mapping，计算公式退化为直接残差连接。
+<!-- end id8 -->
+<!-- npu="A3,910b" id9 -->
+- <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：`h_res`为必传参数，传入None会报错。
+<!-- end id9 -->
 
 - 维度约束：
   - `h_res`的维度需与`x`维度格式匹配：4维时为(B, S, n, n)，3维时为(T, n, n)。
@@ -236,7 +245,7 @@ cann_ops_transformer.mhc_post(x, h_res, h_out, h_post) -> Tensor
   y = mhc_post(x, h_res, h_out, h_post)
   print(f"output shape: {y.shape}")
 
-  # h_res缺省时（仅Ascend 950PR&950DT系列产品支持，且仅支持单算子模式）
+  # h_res缺省时（仅支持单算子模式；支持h_res缺省的产品见约束说明）
   y = mhc_post(x, None, h_out, h_post)
   print(f"output shape: {y.shape}")
   ```

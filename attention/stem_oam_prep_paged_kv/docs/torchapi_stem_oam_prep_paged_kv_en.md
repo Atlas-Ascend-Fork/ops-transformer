@@ -4,6 +4,9 @@
 
 ## Applicable Products
 
+<!-- npu="960" id10 -->
+- <term>Ascend 960DT products</term>: Supported
+<!-- end id10 -->
 <!-- npu="950" id1 -->
 - <term>Ascend 950PR&950DT products</term>: Supported
 <!-- end id1 -->
@@ -98,7 +101,9 @@ cann_ops_transformer.stem_oam_prep_paged_kv(
 - stem_block_size % 32 == 0 and ≤256; stem_stride % 16 == 0 and ≤64, stem_stride ≤ stem_block_size, and stem_block_size must be an integer multiple of stem_stride.
 - Derived values: R = stem_block_size / stem_stride, kflat_dim = stem_stride × 128, k_down_len = num_Kb × R.
 - Boundaries: When kv_seq_lens[b]=0, the k_flat/v_bias outputs of the corresponding batch are all zeros; k_scale_cache padding rows (beyond kv_len) → zero.
-- Supports only the arch35 architecture (Ascend 950PR&950DT products).
+<!-- npu="950,960" id11 -->
+- <term>Ascend 950PR&950DT products</term>, <term>Ascend 960DT products</term>: Only the arch35 architecture is supported.
+<!-- end id11 -->
 
 ## Deterministic Computation
 

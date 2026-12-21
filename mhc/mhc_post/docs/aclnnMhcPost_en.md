@@ -4,6 +4,9 @@
 
 ## Applicable Products
 
+<!-- npu="960" id10 -->
+- <term>Ascend 960DT products</term>: Supported
+<!-- end id10 -->
 <!-- npu="950" id1 -->
 - <term>Ascend 950PR&950DT products</term>: Supported
 <!-- end id1 -->
@@ -35,7 +38,7 @@
   x_{l+1} = (H_{l}^{res})^{T} \times x_l + h_{l}^{out} \otimes H_{t}^{post}
   $$
 
-  When hRes is not provided (supported only on Ascend 950PR&950DT products):
+  When hRes is not provided:
 
   $$
   x_{l+1} = x_l + h_{l}^{out} \otimes H_{t}^{post}
@@ -103,7 +106,7 @@ aclnnStatus aclnnMhcPost(
     <tr>
       <td>hRes</td>
       <td>Input (optional)</td>
-      <td>hRes transformation matrix of mHC, which is a doubly stochastic matrix after the Sinkhorn transformation. Passing nullptr degrades it to a direct residual connection (supported only on Ascend 950PR&950DT products).</td>
+      <td>hRes transformation matrix of mHC, which is a doubly stochastic matrix after the Sinkhorn transformation. Whether nullptr is supported is described in Constraints.</td>
       <td>Passing nullptr omits hRes. Empty tensors are supported.</td>
       <td>FLOAT32</td>
       <td>ND</td>
@@ -248,8 +251,8 @@ aclnnStatus aclnnMhcPost(
 - aclnnMhcPost defaults to a deterministic implementation.
 - After parameter validation succeeds, if any of x, hOut, or hPost is an empty tensor, or if hRes is non-null and is an empty tensor, the two-phase API calls return success, workspaceSize is 0, no computation task is generated, and out is not written. The caller must skip consuming the output.
 
-<!-- npu="950" id7 -->
-- <term>Ascend 950PR&950DT products</term>: hRes supports passing in nullptr. In this case, it degrades to a direct residual connection.
+<!-- npu="950,960" id7 -->
+- <term>Ascend 950PR&950DT products</term>, <term>Ascend 960DT products</term>: hRes supports passing in nullptr. In this case, it degrades to a direct residual connection.
 <!-- end id7 -->
 <!-- npu="A3,910b" id8 -->
 - <term>Atlas A2 products</term>, <term>Atlas A3 products</term>: hRes is a required parameter and does not support passing in nullptr.
@@ -265,7 +268,7 @@ aclnnStatus aclnnMhcPost(
 
 The following sample code is for reference only. For details about compilation and execution, see [Compile and Run Samples](../../../docs/en/context/compile_and_run_sample.md).
 
-<!-- npu="950,A3,910b" id9 -->
+<!-- npu="950,960,A3,910b" id9 -->
 ```Cpp
 #include <iostream>
 #include <vector>
