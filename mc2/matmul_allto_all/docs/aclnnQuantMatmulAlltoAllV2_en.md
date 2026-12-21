@@ -850,6 +850,7 @@ Note: This sample code calls some HCCL collective communication library APIs: Hc
     #include <vector>
     #include <acl/acl.h>
     #include <hccl/hccl.h>
+    #include "aclnn/opdev/fp16_t.h"
     #include "aclnnop/aclnn_quant_matmul_allto_all_v2.h"
 
     int ndev = 2;
