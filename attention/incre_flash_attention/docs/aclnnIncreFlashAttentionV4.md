@@ -265,7 +265,7 @@ aclnnStatus aclnnIncreFlashAttentionV4(
         <td>表示每个Batch对应的kv左padding长度，单位为token个数。该参数仅支持非page attention的连续KV场景；取值小于0时按0处理。</td>
         <td>支持空Tensor。</td>
         <td>INT64</td>
-        <td>-</td>
+        <td>ND</td>
         <td>-</td>
         <td>×</td>
       </tr>
@@ -393,7 +393,7 @@ aclnnStatus aclnnIncreFlashAttentionV4(
     <tr>
       <td>ACLNN_ERR_RUNTIME_ERROR</td>
       <td>361001</td>
-      <td>API内部调用NPU runtime的接口异常。</td>
+      <td>当前平台不支持该接口，详见“产品支持情况”。</td>
     </tr>
   </tbody>
   </table>

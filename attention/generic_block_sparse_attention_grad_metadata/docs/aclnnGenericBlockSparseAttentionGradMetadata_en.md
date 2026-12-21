@@ -412,10 +412,10 @@ aclnnStatus aclnnGenericBlockSparseAttentionGradMetadata(
         <tr>
           <td class="merged-cell" rowspan="3">ACLNN_ERR_PARAM_INVALID</td>
           <td class="merged-cell" rowspan="3">161002</td>
-          <td>sparseBlockIdx/sparseBlockCount/metadata is null or shape/dtype is invalid.</td>
+          <td>sparseBlockIdx/sparseBlockCount/metadata is null or shape/dtype is invalid.<br>maskType is not 1 or softmaxPrecision is not 0.<br>maxQSeqlen or maxKvSeqlen is not positive.<br>numQHeads or numKvHeads is outside [1, 128], or numQHeads is not divisible by numKvHeads.<br>layoutQ and layoutKv differ, or either is not TND, BNSD, or BSND.<br>The number of AI Cores or Vector Cores is zero.</td>
         </tr>
         <tr>
-          <td>cuSeqLengths is not provided when layout is TND; headDim, blockShape, layoutSparsePattern, residualBlockMode, isConsistentTopk, and winLeft/winRight parameters are out of the supported range.</td>
+          <td>cuSeqLengths is not provided when layout is TND; headDim, blockShape, layoutSparsePattern, residualBlockMode, and winLeft/winRight parameters are out of the supported range.</td>
         </tr>
         <tr>
           <td>The J dimension of sparseBlockIdx is inconsistent with ceilDiv(maxKvSeqlen, blockShapeY); the metadata length is insufficient; B×N1×J exceeds the task count limit (1048576).</td>

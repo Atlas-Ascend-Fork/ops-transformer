@@ -62,21 +62,21 @@
     <td>query</td>
     <td >输入</td>
     <td >公式中的输入Q。</td>
-    <td >FLOAT、FLOAT16</td>
+    <td >BFLOAT16、FLOAT16</td>
     <td >ND</td>
   </tr>
   <tr>
     <td>key</td>
     <td >输入</td>
     <td >公式中的输入K。</td>
-    <td >FLOAT、INT8、FLOAT16</td>
+    <td >BFLOAT16、INT8、FLOAT16</td>
     <td >ND</td>
   </tr>
   <tr>
     <td>value</td>
     <td >输入</td>
     <td >公式中的输入V。</td>
-    <td >FLOAT、INT8、FLOAT16</td>
+    <td >BFLOAT16、INT8、FLOAT16</td>
     <td >ND</td>
   </tr>
   <tr>
@@ -90,7 +90,7 @@
     <td>attentionOut</td>
     <td >输出</td>
     <td >公式中的输出。</td>
-    <td >FLOAT、INT8、FLOAT16</td>
+    <td >BFLOAT16、INT8、FLOAT16</td>
     <td >ND</td>
   </tr>
 </tbody>

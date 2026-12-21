@@ -187,6 +187,15 @@ aclnnStatus aclnnLightningIndexerKLLoss(
 
   aclnnStatus: return status code. For details, see [aclnn Return Codes](../../../docs/en/context/aclnn_return_code.md).
 
+  The first API checks the input parameters and returns errors in the following cases:
+
+  | Error code | Value | Description |
+  | --- | --- | --- |
+  | ACLNN_ERR_PARAM_NULLPTR | 161001 | targetScore, indexProbs, weightType, or loss is null. |
+  | ACLNN_ERR_PARAM_INVALID | 161002 | eps is not positive, or targetScore and indexProbs differ in shape or data type.<br>targetScore is neither 2D nor 3D, its last dimension is outside [1, 8192], or its first dimension for a 3D input is outside [1, 512].<br>weightType is neither logits nor probs.<br>The shape of loss is not (1,), or its data type differs from that of targetScore. |
+  | ACLNN_ERR_INNER_CREATE_EXECUTOR | 561101 | Failed to create the internal aclOpExecutor. |
+  | ACLNN_ERR_INNER_NULLPTR | 561103 | An internal operator call returns a null pointer. |
+
 ## aclnnLightningIndexerKLLoss
 
 - **Parameters**

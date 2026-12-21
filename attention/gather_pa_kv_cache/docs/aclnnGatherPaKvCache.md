@@ -256,7 +256,7 @@ aclnnStatus aclnnGatherPaKvCache(
       <tr>
         <td rowspan="2">ACLNN_ERR_PARAM_INVALID</td>
         <td rowspan="2">161002</td>
-        <td>输入数据类型不在支持的范围内。</td>
+        <td>输入数据类型不在支持范围内。<br>keyCache与keyRef或valueCache与valueRef的数据类型不一致。<br>seqLens或传入的seqOffsetOptional与blockTables的数据类型不一致。</td>
       </tr>
       <tr>
         <td>输入的维数不匹配。</td>

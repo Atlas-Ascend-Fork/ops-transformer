@@ -4,7 +4,7 @@
 
 | 产品                                                     | 是否支持 |
 | :------------------------------------------------------- | :------: |
-| <term>Ascend 950PR&950DT系列产品</term>                   |    x    |
+| <term>Ascend 950PR&950DT系列产品</term>                   |    ×    |
 | <term>Atlas A3系列产品</term> |    √    |
 | <term>Atlas A2系列产品</term> |    √    |
 | <term>Atlas 200I/500 A2推理产品</term>                  |    ×    |
@@ -67,14 +67,14 @@
     <tr>
       <td>target_score</td>
       <td>输入</td>
-      <td>公式中的 y，表示 teacher 未归一化的原始主注意力分数，不支持空 tensor 和非连续。shape 为 (B, D) 或 (B, H, D)。</td>
+      <td>公式中的 y，表示 teacher 未归一化的原始主注意力分数，不支持非连续。shape 为 (B, D) 或 (B, H, D)。</td>
       <td>FLOAT16、BFLOAT16、FLOAT</td>
       <td>ND</td>
     </tr>
     <tr>
       <td>index_probs</td>
       <td>输入</td>
-      <td>公式中的 Y，表示 student softmax 后的概率分布，不支持空 tensor 和非连续。shape 与 target_score 一致。</td>
+      <td>公式中的 Y，表示 student softmax 后的概率分布，不支持非连续。shape 与 target_score 一致。</td>
       <td>FLOAT16、BFLOAT16、FLOAT</td>
       <td>ND</td>
     </tr>
@@ -99,19 +99,12 @@
       <td>STRING</td>
       <td>-</td>
     </tr>
-    <tr>
-      <td>deterministic</td>
-      <td>属性</td>
-      <td>确定性计算标志。默认值为 false。true 时使用 per-core workspace 进行确定性累加；false 时使用 atomicAdd 进行跨核累加。</td>
-      <td>BOOL</td>
-      <td>-</td>
-    </tr>
   </tbody>
   </table>
 
 ## 约束说明
 
-- 输入 tensor 不支持空 tensor 和非连续。
+- 输入 tensor 不支持非连续。当空输入满足 shape 约束时，loss 为 0。
 - target_score 和 index_probs 的 shape 必须一致，支持 shape 为 (B, S, K) 或 (T, K)，B的取值范围为1\~512，最后一维 K 的取值范围为 1\~8192。
 - 数据排布仅支持 ND 格式。
 - 支持 FLOAT16、BFLOAT16、FLOAT 三种数据类型，两个输入的数据类型必须一致。

@@ -504,7 +504,7 @@ aclnnStatus aclnnGenericBlockSparseAttentionGrad(
         <tr>
           <td>ACLNN_ERR_PARAM_NULLPTR</td>
           <td>161001</td>
-          <td>A required parameter or output is a null pointer; metadataOptional is not passed in when layoutSparsePattern=1.</td>
+          <td>A required input or output gradient tensor is null, or metadataOptional is missing when layoutSparsePattern is 1.</td>
         </tr>
         <tr>
           <td class="merged-cell" rowspan="2">ACLNN_ERR_PARAM_INVALID</td>
@@ -518,6 +518,11 @@ aclnnStatus aclnnGenericBlockSparseAttentionGrad(
           <td>ACLNN_ERR_RUNTIME_ERROR</td>
           <td>361001</td>
           <td>An exception occurs when the API calls the npu runtime API for memory.</td>
+        </tr>
+        <tr>
+          <td>ACLNN_ERR_INNER_NULLPTR</td>
+          <td>561103</td>
+          <td>workspaceSize or executor is null, or an internal operation returns a null pointer during gradient computation or output copying.</td>
         </tr>
       </tbody>
     </table>

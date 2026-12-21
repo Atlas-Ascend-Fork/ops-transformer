@@ -538,7 +538,7 @@ aclnnStatus aclnnGenericBlockSparseAttention(
     <tr>
       <td>ACLNN_ERR_PARAM_NULLPTR</td>
       <td>161001</td>
-      <td>Required pointers such as query/key/value/sparseBlockIdx/sparseBlockCount/attentionOut are null.</td>
+      <td>A required argument such as query, key, value, sparseBlockIdx, sparseBlockCount, metadataOptional, or attentionOut is null.<br>blockTableOptional is null when layoutKv is PA_BBND or PA_BNBD.</td>
     </tr>
     <tr>
       <td>ACLNN_ERR_PARAM_INVALID</td>
@@ -548,7 +548,7 @@ aclnnStatus aclnnGenericBlockSparseAttention(
     <tr>
       <td>ACLNN_ERR_INNER_NULLPTR</td>
       <td>561103</td>
-      <td>metadata is null, or Contiguous/InferShape fails (for example, layout is not supported, or blockTable is missing).</td>
+      <td>An internal operation returns a null pointer, for example, when copying an output.</td>
     </tr>
   </tbody>
   </table>

@@ -541,7 +541,7 @@ aclnnStatus aclnnGenericBlockSparseAttention(
     <tr>
       <td>ACLNN_ERR_PARAM_NULLPTR</td>
       <td>161001</td>
-      <td>query/key/value/sparseBlockIdx/sparseBlockCount/metadataOptional/attentionOut等当前必传指针为空。</td>
+      <td>query、key、value、sparseBlockIdx、sparseBlockCount、metadataOptional或attentionOut等必传参数为空指针。<br>layoutKv为PA_BBND或PA_BNBD时，blockTableOptional为空指针。</td>
     </tr>
     <tr>
       <td>ACLNN_ERR_PARAM_INVALID</td>
@@ -551,7 +551,7 @@ aclnnStatus aclnnGenericBlockSparseAttention(
     <tr>
       <td>ACLNN_ERR_INNER_NULLPTR</td>
       <td>561103</td>
-      <td>Contiguous/InferShape失败（如layout不支持、缺少blockTable等）。</td>
+      <td>内部算子返回空指针，例如输出拷贝失败。</td>
     </tr>
   </tbody>
   </table>

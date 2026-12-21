@@ -6,7 +6,7 @@ English | [简体中文](./README.md)
 
 | Product                                                     | Supported |
 | :------------------------------------------------------- | :------: |
-| <term>Ascend 950PR&950DT products</term>                   |    x    |
+| <term>Ascend 950PR&950DT products</term>                   |    ×    |
 | <term>Atlas A3 products</term> |    √    |
 | <term>Atlas A2 products</term> |    √    |
 | <term>Atlas 200I/500 A2 inference products</term>                  |    ×    |
@@ -69,14 +69,14 @@ English | [简体中文](./README.md)
     <tr>
       <td>target_score</td>
       <td>Input</td>
-      <td>y in the formula. It represents the raw, unnormalized main attention scores on the teacher side. Empty tensors and non-contiguous tensors are not supported. The shape is (B, D) or (B, H, D).</td>
+      <td>y in the formula. It represents the raw, unnormalized main attention scores on the teacher side. Non-contiguous tensors are not supported. The shape is (B, D) or (B, H, D).</td>
       <td>FLOAT16, BFLOAT16, FLOAT</td>
       <td>ND</td>
     </tr>
     <tr>
       <td>index_probs</td>
       <td>Input</td>
-      <td>Y in the formula. It represents the probability distribution after the softmax on the student side. Empty tensors and non-contiguous tensors are not supported. The shape is the same as that of target_score.</td>
+      <td>Y in the formula. It represents the probability distribution after the softmax on the student side. Non-contiguous tensors are not supported. The shape is the same as that of target_score.</td>
       <td>FLOAT16, BFLOAT16, FLOAT</td>
       <td>ND</td>
     </tr>
@@ -101,19 +101,12 @@ English | [简体中文](./README.md)
       <td>STRING</td>
       <td>-</td>
     </tr>
-    <tr>
-      <td>deterministic</td>
-      <td>Attribute</td>
-      <td>Deterministic computation flag. The default value is false. If the value is true, a per-core workspace is used for deterministic accumulation; if the value is false, atomicAdd is used for cross-core accumulation.</td>
-      <td>BOOL</td>
-      <td>-</td>
-    </tr>
   </tbody>
   </table>
 
 ## Constraints
 
-- Empty tensors and non-contiguous tensors are not supported for input tensors.
+- Non-contiguous tensors are not supported for input tensors. Empty inputs that satisfy the shape constraints produce a loss of 0.
 - The shapes of target_score and index_probs must be the same. The supported shapes are (B, S, K) or (T, K). The value of B ranges from 1\~512, and the value of the last dimension K ranges from 1\~8192.
 - Only the ND format is supported for data layout.
 - FLOAT16, BFLOAT16, and FLOAT are supported. The data types of the two inputs must be the same.

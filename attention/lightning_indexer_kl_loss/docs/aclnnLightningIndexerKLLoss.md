@@ -185,6 +185,15 @@ aclnnStatus aclnnLightningIndexerKLLoss(
 
   返回aclnnStatus状态码，具体参见[aclnn返回码](../../../docs/zh/context/aclnn_return_code.md)。
 
+  第一段接口会完成入参校验，出现以下场景时报错：
+
+  | 错误码 | 码值 | 描述 |
+  | --- | --- | --- |
+  | ACLNN_ERR_PARAM_NULLPTR | 161001 | targetScore、indexProbs、weightType或loss为空指针。 |
+  | ACLNN_ERR_PARAM_INVALID | 161002 | eps不为正数，或targetScore和indexProbs的shape或数据类型不一致。<br>targetScore不是二维或三维，最后一维不在[1, 8192]内，或三维时第一维不在[1, 512]内。<br>weightType不是logits或probs。<br>loss的shape不是(1,)，或数据类型与targetScore不一致。 |
+  | ACLNN_ERR_INNER_CREATE_EXECUTOR | 561101 | 内部创建aclOpExecutor失败。 |
+  | ACLNN_ERR_INNER_NULLPTR | 561103 | 内部算子调用返回空指针。 |
+
 ## aclnnLightningIndexerKLLoss
 
 - **参数说明**

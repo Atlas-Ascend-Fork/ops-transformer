@@ -410,10 +410,10 @@ aclnnStatus aclnnGenericBlockSparseAttentionGradMetadata(
         <tr>
           <td class="merged-cell" rowspan="3">ACLNN_ERR_PARAM_INVALID</td>
           <td class="merged-cell" rowspan="3">161002</td>
-          <td>sparseBlockIdx/sparseBlockCount/metadata为空或shape/dtype非法。</td>
+          <td>sparseBlockIdx/sparseBlockCount/metadata为空或shape/dtype非法。<br>maskType不为1或softmaxPrecision不为0。<br>maxQSeqlen或maxKvSeqlen不为正数。<br>numQHeads或numKvHeads超出[1, 128]，或numQHeads不能被numKvHeads整除。<br>layoutQ与layoutKv不一致，或任一布局不是TND、BNSD或BSND。<br>AI Core或Vector Core数量为0。</td>
         </tr>
         <tr>
-          <td>layout为TND时未提供cuSeqLengths；headDim、blockShape、layoutSparsePattern、residualBlockMode、isConsistentTopk、winLeft/winRight参数不在支持范围。</td>
+          <td>layout为TND时未提供cuSeqLengths；headDim、blockShape、layoutSparsePattern、residualBlockMode、winLeft/winRight参数不在支持范围。</td>
         </tr>
         <tr>
           <td>sparseBlockIdx的J维与ceilDiv(maxKvSeqlen, blockShapeY)不一致；metadata长度不足；B×N1×J超过任务数上限（1048576）。</td>

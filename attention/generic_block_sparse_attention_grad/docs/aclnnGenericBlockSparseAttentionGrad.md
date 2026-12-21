@@ -511,7 +511,7 @@ aclnnStatus aclnnGenericBlockSparseAttentionGrad(
         <tr>
           <td>ACLNN_ERR_PARAM_NULLPTR</td>
           <td>161001</td>
-          <td>必选参数或输出为空指针；layoutSparsePattern=1时metadataOptional未传入。</td>
+          <td>必选输入或梯度输出Tensor为空指针，或layoutSparsePattern=1时未传入metadataOptional。</td>
         </tr>
         <tr>
           <td class="merged-cell" rowspan="2">ACLNN_ERR_PARAM_INVALID</td>
@@ -525,6 +525,11 @@ aclnnStatus aclnnGenericBlockSparseAttentionGrad(
           <td>ACLNN_ERR_RUNTIME_ERROR</td>
           <td>361001</td>
           <td>API内部调用NPU Runtime的接口异常。</td>
+        </tr>
+        <tr>
+          <td>ACLNN_ERR_INNER_NULLPTR</td>
+          <td>561103</td>
+          <td>workspaceSize或executor为空指针，或梯度计算或输出拷贝操作返回空指针。</td>
         </tr>
       </tbody>
     </table>

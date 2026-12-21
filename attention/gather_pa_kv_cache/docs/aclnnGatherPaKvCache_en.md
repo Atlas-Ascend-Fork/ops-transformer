@@ -258,7 +258,7 @@ aclnnStatus aclnnGatherPaKvCache(
       <tr>
         <td rowspan="2">ACLNN_ERR_PARAM_INVALID</td>
         <td rowspan="2">161002</td>
-        <td>The input data type is not in the supported range.</td>
+        <td>An input data type is unsupported.<br>The data types differ between keyCache and keyRef or between valueCache and valueRef.<br>The data type of seqLens or the supplied seqOffsetOptional differs from that of blockTables.</td>
       </tr>
       <tr>
         <td>The input dimensions do not match.</td>

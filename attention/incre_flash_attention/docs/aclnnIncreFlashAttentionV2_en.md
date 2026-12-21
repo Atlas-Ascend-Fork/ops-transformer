@@ -328,7 +328,7 @@ aclnnStatus aclnnIncreFlashAttentionV2(
     <tr>
       <td>ACLNN_ERR_RUNTIME_ERROR</td>
       <td>361001</td>
-      <td>An exception occurs when the API calls the NPU runtime API for memory.</td>
+      <td>The current platform does not support this API. See Applicable Products.</td>
     </tr>
   </tbody>
   </table>

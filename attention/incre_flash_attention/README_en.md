@@ -64,21 +64,21 @@ English | [简体中文](./README.md)
     <td>query</td>
     <td >Input</td>
     <td >Input Q in the formula.</td>
-    <td >FLOAT, FLOAT16</td>
+    <td >BFLOAT16, FLOAT16</td>
     <td >ND</td>
   </tr>
   <tr>
     <td>key</td>
     <td >Input</td>
     <td >Input K in the formula.</td>
-    <td >FLOAT, INT8, FLOAT16</td>
+    <td >BFLOAT16, INT8, FLOAT16</td>
     <td >ND</td>
   </tr>
   <tr>
     <td>value</td>
     <td >Input</td>
     <td >Input V in the formula.</td>
-    <td >FLOAT, INT8, FLOAT16</td>
+    <td >BFLOAT16, INT8, FLOAT16</td>
     <td >ND</td>
   </tr>
   <tr>
@@ -92,7 +92,7 @@ English | [简体中文](./README.md)
     <td>attentionOut</td>
     <td >Output</td>
     <td >The output in the formula.</td>
-    <td >FLOAT, INT8, FLOAT16</td>
+    <td >BFLOAT16, INT8, FLOAT16</td>
     <td >ND</td>
   </tr>
 </tbody>

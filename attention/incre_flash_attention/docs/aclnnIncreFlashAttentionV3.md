@@ -382,7 +382,7 @@ aclnnStatus aclnnIncreFlashAttentionV3(
     <tr>
       <td>ACLNN_ERR_RUNTIME_ERROR</td>
       <td>361001</td>
-      <td>API内部调用NPU runtime的接口异常。</td>
+      <td>当前平台不支持该接口，详见“产品支持情况”。</td>
     </tr>
   </tbody>
   </table>

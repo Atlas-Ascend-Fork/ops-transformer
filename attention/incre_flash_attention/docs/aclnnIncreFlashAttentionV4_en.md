@@ -267,7 +267,7 @@ aclnnStatus aclnnIncreFlashAttentionV4(
         <td>Indicates the KV left padding length for each batch, in tokens. This parameter supports only contiguous KV in non-PageAttention scenarios. Values less than 0 are treated as 0.</td>
         <td>Supports empty tensors.</td>
         <td>INT64</td>
-        <td>-</td>
+        <td>ND</td>
         <td>-</td>
         <td>×</td>
       </tr>
@@ -395,7 +395,7 @@ aclnnStatus aclnnIncreFlashAttentionV4(
     <tr>
       <td>ACLNN_ERR_RUNTIME_ERROR</td>
       <td>361001</td>
-      <td>An exception occurs when the API calls the npu runtime API for memory operations.</td>
+      <td>The current platform does not support this API. See Applicable Products.</td>
     </tr>
   </tbody>
   </table>
