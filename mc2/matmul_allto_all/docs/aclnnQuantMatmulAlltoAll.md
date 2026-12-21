@@ -816,6 +816,7 @@ aclnnStatus aclnnQuantMatmulAlltoAll(
     #include <vector>
     #include <acl/acl.h>
     #include <hccl/hccl.h>
+    #include "aclnn/opdev/fp16_t.h"
     #include "aclnnop/aclnn_quant_matmul_allto_all.h"
 
     int ndev = 2;
