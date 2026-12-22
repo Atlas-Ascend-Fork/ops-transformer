@@ -199,6 +199,43 @@ __aicore__ inline void RotaryPositionEmbeddingAAndB<T, IsBoardCast>::CopyInCosAn
     copyPadExtparams.rightPadding = 0;
     copyPadExtparams.paddingValue = 0;
     DataCopyExtParams copyExtParams;
+    if (tilingData_->rotaryMode == static_cast<int64_t>(InplacePartialRotaryPosEmbeddingMode::HALF)) {
+        if constexpr (!IsBoardCast) {
+            const bool mergeHalfCopy =
+                (tilingData_->sliceLength * static_cast<int64_t>(sizeof(T))) % BLOCK_TYPE_SIZE == 0 &&
+                dAlign_ == tilingData_->sliceLength && (tilingData_->sliceStart == 0 || tilingData_->sliceEnd == D_);
+            if (mergeHalfCopy) {
+                copyExtParams.blockCount = bLength;
+                copyExtParams.blockLen = tilingData_->sliceLength * sizeof(T);
+                copyExtParams.srcStride = 0;
+                copyExtParams.dstStride = 0;
+                DataCopyPad(cosUb, this->cosGm_[bStart * tilingData_->sliceLength], copyExtParams, copyPadExtparams);
+                DataCopyPad(sinUb, this->sinGm_[bStart * tilingData_->sliceLength], copyExtParams, copyPadExtparams);
+                this->cosInQueue_.template EnQue(cosUb);
+                this->sinInQueue_.template EnQue(sinUb);
+                return;
+            }
+        }
+        const int64_t halfLength = tilingData_->sliceLength / HALF_INTERLEAVE_COEF;
+        const int64_t halfStride = dAlign_ / HALF_INTERLEAVE_COEF;
+        const int64_t ubGap =
+            (dAlign_ * sizeof(T) - ops::CeilAlign<int64_t>(halfLength * sizeof(T), BLOCK_TYPE_SIZE)) / BLOCK_TYPE_SIZE;
+        copyExtParams.blockCount = bLength;
+        copyExtParams.blockLen = halfLength * sizeof(T);
+        copyExtParams.srcStride = halfLength * sizeof(T);
+        copyExtParams.dstStride = ubGap;
+        DataCopyPad(cosUb, this->cosGm_[bStart * tilingData_->sliceLength], copyExtParams, copyPadExtparams);
+        DataCopyPad(sinUb, this->sinGm_[bStart * tilingData_->sliceLength], copyExtParams, copyPadExtparams);
+        copyExtParams.srcStride = halfLength * sizeof(T);
+        copyExtParams.dstStride = ubGap;
+        DataCopyPad(cosUb[halfStride], this->cosGm_[bStart * tilingData_->sliceLength + halfLength], copyExtParams,
+                    copyPadExtparams);
+        DataCopyPad(sinUb[halfStride], this->sinGm_[bStart * tilingData_->sliceLength + halfLength], copyExtParams,
+                    copyPadExtparams);
+        this->cosInQueue_.template EnQue(cosUb);
+        this->sinInQueue_.template EnQue(sinUb);
+        return;
+    }
     copyExtParams.blockCount = bLength * dSplitCoef_;
     copyExtParams.blockLen = tilingData_->sliceLength * sizeof(T) / dSplitCoef_;
     copyExtParams.srcStride = 0;
@@ -215,6 +252,37 @@ __aicore__ inline void RotaryPositionEmbeddingAAndB<T, IsBoardCast>::CopyInQ(Glo
 {
     LocalTensor<T> target = this->qInQueue_.template AllocTensor<T>();
     DataCopyExtParams copyExtParams;
+    if (tilingData_->rotaryMode == static_cast<int64_t>(InplacePartialRotaryPosEmbeddingMode::HALF)) {
+        if constexpr (!IsBoardCast) {
+            const bool mergeHalfCopy =
+                (tilingData_->sliceLength * static_cast<int64_t>(sizeof(T))) % BLOCK_TYPE_SIZE == 0 &&
+                dAlign_ == tilingData_->sliceLength && (tilingData_->sliceStart == 0 || tilingData_->sliceEnd == D_);
+            if (mergeHalfCopy) {
+                copyExtParams.blockCount = bLength;
+                copyExtParams.blockLen = tilingData_->sliceLength * sizeof(T);
+                copyExtParams.srcStride = (tilingData_->D - tilingData_->sliceLength) * sizeof(T);
+                copyExtParams.dstStride = 0;
+                DataCopyPadExtParams<T> copyPadExtparams{false, 0, 0, 0};
+                DataCopyPad(target, source[bStart * D_ + tilingData_->sliceStart], copyExtParams, copyPadExtparams);
+                this->qInQueue_.template EnQue(target);
+                return;
+            }
+        }
+        const int64_t halfLength = tilingData_->sliceLength / HALF_INTERLEAVE_COEF;
+        const int64_t halfStride = dAlign_ / HALF_INTERLEAVE_COEF;
+        const int64_t ubGap =
+            (dAlign_ * sizeof(T) - ops::CeilAlign<int64_t>(halfLength * sizeof(T), BLOCK_TYPE_SIZE)) / BLOCK_TYPE_SIZE;
+        copyExtParams.blockCount = bLength;
+        copyExtParams.blockLen = halfLength * sizeof(T);
+        copyExtParams.srcStride = (tilingData_->D - halfLength) * sizeof(T);
+        copyExtParams.dstStride = ubGap;
+        DataCopyPadExtParams<T> copyPadExtparams{false, 0, 0, 0};
+        DataCopyPad(target, source[bStart * D_ + tilingData_->sliceStart], copyExtParams, copyPadExtparams);
+        DataCopyPad(target[halfStride], source[bStart * D_ + tilingData_->sliceStart + halfLength], copyExtParams,
+                    copyPadExtparams);
+        this->qInQueue_.template EnQue(target);
+        return;
+    }
     copyExtParams.blockCount = bLength * copyInQSplitCoef_;
     copyExtParams.blockLen = tilingData_->sliceLength * sizeof(T) / copyInQSplitCoef_;
     copyExtParams.srcStride = (tilingData_->D - tilingData_->sliceLength) * sizeof(T);
@@ -234,6 +302,34 @@ __aicore__ inline void RotaryPositionEmbeddingAAndB<T, IsBoardCast>::CopyOutQ(Gl
 {
     LocalTensor<T> source = this->qOutQueue_.template DeQue<T>();
     DataCopyExtParams copyExtParams;
+    if (tilingData_->rotaryMode == static_cast<int64_t>(InplacePartialRotaryPosEmbeddingMode::HALF)) {
+        if constexpr (!IsBoardCast) {
+            const bool mergeHalfCopy =
+                (tilingData_->sliceLength * static_cast<int64_t>(sizeof(T))) % BLOCK_TYPE_SIZE == 0 &&
+                dAlign_ == tilingData_->sliceLength && (tilingData_->sliceStart == 0 || tilingData_->sliceEnd == D_);
+            if (mergeHalfCopy) {
+                copyExtParams.blockCount = bLength;
+                copyExtParams.blockLen = tilingData_->sliceLength * sizeof(T);
+                copyExtParams.srcStride = 0;
+                copyExtParams.dstStride = (tilingData_->D - tilingData_->sliceLength) * sizeof(T);
+                DataCopyPad(target[bStart * D_ + tilingData_->sliceStart], source, copyExtParams);
+                this->qOutQueue_.FreeTensor(source);
+                return;
+            }
+        }
+        const int64_t halfLength = tilingData_->sliceLength / HALF_INTERLEAVE_COEF;
+        const int64_t halfStride = dAlign_ / HALF_INTERLEAVE_COEF;
+        const int64_t ubGap =
+            (dAlign_ * sizeof(T) - ops::CeilAlign<int64_t>(halfLength * sizeof(T), BLOCK_TYPE_SIZE)) / BLOCK_TYPE_SIZE;
+        copyExtParams.blockCount = bLength;
+        copyExtParams.blockLen = halfLength * sizeof(T);
+        copyExtParams.srcStride = ubGap;
+        copyExtParams.dstStride = (tilingData_->D - halfLength) * sizeof(T);
+        DataCopyPad(target[bStart * D_ + tilingData_->sliceStart], source, copyExtParams);
+        DataCopyPad(target[bStart * D_ + tilingData_->sliceStart + halfLength], source[halfStride], copyExtParams);
+        this->qOutQueue_.FreeTensor(source);
+        return;
+    }
     copyExtParams.blockCount = bLength * dSplitCoef_;
     copyExtParams.blockLen = tilingData_->sliceLength * sizeof(T) / dSplitCoef_;
     copyExtParams.srcStride = 0;

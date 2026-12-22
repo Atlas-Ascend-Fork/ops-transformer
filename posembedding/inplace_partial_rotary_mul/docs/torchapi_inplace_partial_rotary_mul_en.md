@@ -50,6 +50,20 @@
 
     Finally, $x_{out}$ is written back to `x[..., start:end]` in place. Here, $x$ indicates the parameter `x`, $\cos$ indicates the parameter `r1`, and $\sin$ indicates the parameter `r2`. When `start` equals `end`, rotary position encoding is not executed and `x` remains unchanged. The backward operator `inplace_partial_rotary_mul_backward` also supports use cases with empty tensors and zero-length slices (a no-op is executed. For details, see [Constraints](#constraints)).
 
+    In half mode (`rotary_mode` is `"half"`), when `partial_slice=[start, end]` and L=end-start, the rotated partial tensor is:
+
+    $$x_{slice} = x[..., start:end]$$
+
+    $$x_1 = x_{slice}[..., :L/2]$$
+
+    $$x_2 = x_{slice}[..., L/2:]$$
+
+    $$x_{rotate} = \mathrm{cat}((-x_2, x_1), \mathrm{dim}=-1)$$
+
+    $$x_{out} = x_{slice} \cdot \cos + x_{rotate} \cdot \sin$$
+
+    Finally, $x_{out}$ is written back to `x[..., start:end]` in place.
+
 - **NOTE**
 
   - The input `x` uses the BSND dimension format, where B (Batch) indicates the batch size, S (Seq-Length) indicates the sequence length, N (Head-Num) indicates the number of heads, and D (Head-Dim) indicates the hidden dimension size of each head.
@@ -68,7 +82,7 @@ cann_ops_transformer.inplace_partial_rotary_mul(x, r1, r2, *, rotary_mode="inter
 | x | Tensor | Required | Tensor on which rotary position encoding is executed, corresponding to x in the formula. In Inplace mode, the computation result is directly written back to this tensor. | bfloat16, float16, float32 | (B, S, N, D) |
 | r1 | Tensor | Required | Position encoding tensor, corresponding to the cos component in the formula. | bfloat16, float16, float32 | 4D, must satisfy broadcasting with x |
 | r2 | Tensor | Required | Position encoding tensor, corresponding to the sin component in the formula. The data type of `r2` must be the same as that of `r1`. | bfloat16, float16, float32 | 4D, must satisfy broadcasting with x |
-| rotary_mode | str | Optional | Rotary mode. Currently, only "interleave" is supported. The default value is "interleave". | - | - |
+| rotary_mode | str | Optional | Rotary mode. Supports "half" and "interleave". The default value is "interleave". | - | - |
 | partial_slice | List[int] | Optional | Slice range [start, end) for partial rotation, which applies to the last dimension (D) of x. The default value is None, which is internally processed as [0, 0]. | - | - |
 
 ## Return Values
@@ -81,14 +95,15 @@ This API has no return value (`None`). The computation result is written in plac
 
 - This API supports training and inference use cases.
 - This API supports calls in single-operator mode and graph mode.
+- The current version supports the half mode (`rotary_mode="half"`) and the interleave mode (`rotary_mode="interleave"`). The quarter (2) and interleave-half (3) modes are not yet supported.
 - Non-contiguous tensors are not supported.
 - The last dimension D of `x` must not exceed 1024, and D must be a multiple of 2.
 - `partial_slice` must contain two integers that satisfy `start >= 0`, `end >= 0`, `end <= D`, and `end - start >= 0`.
 - The slice length of `partial_slice` (that is, `end - start`) must be a multiple of 2. When `end` equals `start` (the slice length is zero), both forward and backward computation execute no-op and return directly.
 - The last dimension of `r1` and `r2` must be the same and must equal the slice length of `partial_slice` (that is, `end - start`).
 - The shapes of `r1` and `r2` must satisfy the broadcasting relationship with `x[..., start:end]`. The following constraints apply:
-  <!-- npu="950" id8 -->
-  - <term>Ascend 950PR&950DT products</term>: Currently, the shapes of `r1` and `r2` support only BSND, B1ND, B11D, and 111D layouts.
+  <!-- npu="950,960" id8 -->
+  - <term>Ascend 950PR&950DT products</term>, <term>Ascend 960DT products</term>: Currently, the shapes of `r1` and `r2` support only BSND, B1ND, B11D, and 111D layouts.
   <!-- end id8 -->
   <!-- npu="A3,910b" id9 -->
   - <term>Atlas A3 products</term> and <term>Atlas A2 products</term>: Currently, the shapes of `r1` and `r2` support only BS1D and B11D layouts.

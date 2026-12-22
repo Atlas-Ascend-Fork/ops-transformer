@@ -47,6 +47,24 @@
     x = x * cos + x\_rotate * sin
     $$
 
+    （2）half模式（rotary_mode等于0），公式作用于切片区间[start, end)，L=end-start：
+
+    $$
+    x1 = x[..., :L/2].view(-1, 1)
+    $$
+
+    $$
+    x2 = x[..., L/2:].view(-1, 1)
+    $$
+
+    $$
+    x\_rotate = torch.cat((-x2, x1), dim=-1).view(x.shape[0], x.shape[1], x.shape[2], x.shape[3])
+    $$
+
+    $$
+    x = x * cos + x\_rotate * sin
+    $$
+
 - partialSlice参数说明：支持对输入张量的最后一维进行部分旋转位置编码计算。通过`partialSlice`指定[start, end)范围，仅对该范围内的数据进行旋转位置编码。
 
 ## 函数原型
@@ -133,7 +151,7 @@ aclnnStatus aclnnInplacePartialRotaryMul(
       <td>rotary_mode</td>
       <td>输入</td>
       <td>旋转模式。</td>
-      <td>0为half模式，1为interleave模式，当前仅支持interleave模式。</td>
+      <td>0为half模式，1为interleave模式。</td>
       <td>INT64</td>
       <td>-</td>
       <td>-</td>
@@ -248,16 +266,16 @@ aclnnStatus aclnnInplacePartialRotaryMul(
 - 确定性计算：
   - aclnnInplacePartialRotaryMul默认确定性实现。
 - 输入张量xRef仅支持连续Tensor，不支持非连续Tensor（xRef为Inplace模式原地写回，非连续时无法正确写回结果）；cos、sin支持非连续Tensor。
-- 仅支持interleave模式（rotary_mode = 1）。
+- Ascend 950PR&950DT和Ascend 960DT系列产品支持half模式（rotary_mode = 0）与interleave模式（rotary_mode = 1）；Atlas A3和Atlas A2系列产品仅支持interleave模式（rotary_mode = 1）。
 - Inplace执行：输入xRef和输出共享同一个Tensor，计算结果直接写回输入xRef。
 - 输入张量xRef的shape为BSND排布。各参数的shape约束可以描述如下：
   - 输入张量xRef的最后一维（D）大小不超过1024。
-  - interleave模式（rotary_mode = 1）下，xRef最后一维（D）大小必须为2的倍数。partialSlice切片长度（即partialSlice[1] - partialSlice[0]）必须为2的倍数。
+  - rotary_mode = 0（half）或1（interleave）下，xRef最后一维（D）大小必须为2的倍数。partialSlice切片长度（即partialSlice[1] - partialSlice[0]）必须为2的倍数。
   - 输入张量cos、sin最后一维大小必须相同，当切片长度大于0时，必须等于partialSlice的切片长度（即partialSlice[1] - partialSlice[0]）。
   - cos/sin的shape必须与xRef满足[broadcast关系](../../../docs/zh/context/broadcast_relationship.md)，且存在如下约束：
 
-    <!-- npu="950" id8 -->
-    - <term>Ascend 950PR&950DT系列产品</term>：cos/sin的shape当前只支持BSND、B1ND、B11D、111D排布。
+    <!-- npu="950,960" id8 -->
+    - <term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：cos/sin的shape当前只支持BSND、B1ND、B11D、111D排布。
     <!-- end id8 -->
     <!-- npu="A3,910b" id9 -->
     - <term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>：cos/sin的shape当前只支持BS1D、B11D排布，即要求B轴保持相等。

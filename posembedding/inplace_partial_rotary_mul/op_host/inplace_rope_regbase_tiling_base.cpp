@@ -346,9 +346,11 @@ ge::graphStatus InplacePartialRopeRegBaseTilingClass::GetShapeAttrsInfo()
     OP_CHECK_NULL_WITH_CONTEXT(context_, attrs);
     const int32_t* mode = attrs->GetAttrPointer<int32_t>(0);
     int32_t modeValue = (mode == nullptr) ? 0 : static_cast<int32_t>(*mode);
-    OP_CHECK_IF(modeValue != static_cast<int32_t>(InplacePartialRotaryPosEmbeddingMode::INTERLEAVE),
-                OP_LOGE(context_->GetNodeName(),
-                        "InplacePartialRotaryMul only supports interleave mode (mode=1), actual %d.", modeValue),
+    OP_CHECK_IF(modeValue != static_cast<int32_t>(InplacePartialRotaryPosEmbeddingMode::HALF) &&
+                    modeValue != static_cast<int32_t>(InplacePartialRotaryPosEmbeddingMode::INTERLEAVE),
+                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
+                    context_->GetNodeName(), "rotary_mode",
+                    "only rotary_mode 0 (half) and 1 (interleave) are supported, actual " + std::to_string(modeValue)),
                 return ge::GRAPH_FAILED);
     rotaryMode_ = static_cast<InplacePartialRotaryPosEmbeddingMode>(modeValue);
 

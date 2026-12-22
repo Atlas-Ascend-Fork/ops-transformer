@@ -75,7 +75,13 @@ __aicore__ inline void RotaryPositionEmbeddingAB<T>::Init(GM_ADDR x, GM_ADDR cos
     this->xGm_.SetGlobalBuffer((__gm__ T*)x + xOffset);
     this->yGm_.SetGlobalBuffer((__gm__ T*)y + xOffset);
 
-    sliceAlign_ = ops::CeilDiv(tilingData_->sliceLength * sizeof(T), GetUbBlockSize()) * GetUbBlockSize() / sizeof(T);
+    if (tilingData_->rotaryMode == static_cast<int64_t>(InplacePartialRotaryPosEmbeddingMode::HALF)) {
+        const int64_t halfLength = tilingData_->sliceLength / HALF_INTERLEAVE_COEF;
+        sliceAlign_ = ops::CeilDiv(halfLength * sizeof(T), GetUbBlockSize()) * GetUbBlockSize() / sizeof(T) * 2;
+    } else {
+        sliceAlign_ =
+            ops::CeilDiv(tilingData_->sliceLength * sizeof(T), GetUbBlockSize()) * GetUbBlockSize() / sizeof(T);
+    }
     int64_t bufferSize = sliceAlign_ * sizeof(T) * tilingData_->ubFactorBS;
     pipe_->InitBuffer(xInQueue_, DB_FLAG, bufferSize * tilingData_->ubFactorN);
     pipe_->InitBuffer(cosInQueue_, DB_FLAG, bufferSize);
@@ -98,12 +104,50 @@ __aicore__ inline void RotaryPositionEmbeddingAB<T>::Process()
 
         LocalTensor<T> cosBuffer = cosInQueue_.AllocTensor<T>();
         LocalTensor<T> sinBuffer = sinInQueue_.AllocTensor<T>();
-        DataCopyPad(cosBuffer, cosGm_[bsLoopIdx * tilingData_->ubFactorBS * tilingData_->sliceLength], cosParams,
-                    padParams_);
+        if (tilingData_->rotaryMode == static_cast<int64_t>(InplacePartialRotaryPosEmbeddingMode::HALF)) {
+            if (sliceAlign_ == tilingData_->sliceLength) {
+                // Both halves are 32B aligned, so they are contiguous in UB; one descriptor covers the whole slice.
+                cosParams = {static_cast<uint16_t>(currBSNum),
+                             static_cast<uint32_t>(tilingData_->sliceLength * sizeof(T)), 0, 0, 0};
+                DataCopyPad(cosBuffer, cosGm_[bsLoopIdx * tilingData_->ubFactorBS * tilingData_->sliceLength],
+                            cosParams, padParams_);
+            } else {
+                const int64_t halfLength = tilingData_->sliceLength / HALF_INTERLEAVE_COEF;
+                const int64_t halfStride = sliceAlign_ / HALF_INTERLEAVE_COEF;
+                const int64_t ubGap =
+                    (sliceAlign_ * sizeof(T) - ops::CeilAlign<int64_t>(halfLength * sizeof(T), GetUbBlockSize())) /
+                    GetUbBlockSize();
+                cosParams = {static_cast<uint16_t>(currBSNum), static_cast<uint32_t>(halfLength * sizeof(T)),
+                             static_cast<uint32_t>(halfLength * sizeof(T)), static_cast<uint32_t>(ubGap), 0};
+                DataCopyPad(cosBuffer, cosGm_[bsLoopIdx * tilingData_->ubFactorBS * tilingData_->sliceLength],
+                            cosParams, padParams_);
+                DataCopyPad(cosBuffer[halfStride],
+                            cosGm_[bsLoopIdx * tilingData_->ubFactorBS * tilingData_->sliceLength + halfLength],
+                            cosParams, padParams_);
+            }
+        } else {
+            DataCopyPad(cosBuffer, cosGm_[bsLoopIdx * tilingData_->ubFactorBS * tilingData_->sliceLength], cosParams,
+                        padParams_);
+        }
         cosInQueue_.EnQue(cosBuffer);
         cosBuffer = cosInQueue_.DeQue<T>();
-        DataCopyPad(sinBuffer, sinGm_[bsLoopIdx * tilingData_->ubFactorBS * tilingData_->sliceLength], cosParams,
-                    padParams_);
+        if (tilingData_->rotaryMode == static_cast<int64_t>(InplacePartialRotaryPosEmbeddingMode::HALF)) {
+            if (sliceAlign_ == tilingData_->sliceLength) {
+                DataCopyPad(sinBuffer, sinGm_[bsLoopIdx * tilingData_->ubFactorBS * tilingData_->sliceLength],
+                            cosParams, padParams_);
+            } else {
+                const int64_t halfLength = tilingData_->sliceLength / HALF_INTERLEAVE_COEF;
+                const int64_t halfStride = sliceAlign_ / HALF_INTERLEAVE_COEF;
+                DataCopyPad(sinBuffer, sinGm_[bsLoopIdx * tilingData_->ubFactorBS * tilingData_->sliceLength],
+                            cosParams, padParams_);
+                DataCopyPad(sinBuffer[halfStride],
+                            sinGm_[bsLoopIdx * tilingData_->ubFactorBS * tilingData_->sliceLength + halfLength],
+                            cosParams, padParams_);
+            }
+        } else {
+            DataCopyPad(sinBuffer, sinGm_[bsLoopIdx * tilingData_->ubFactorBS * tilingData_->sliceLength], cosParams,
+                        padParams_);
+        }
         sinInQueue_.EnQue(sinBuffer);
         sinBuffer = sinInQueue_.DeQue<T>();
 
@@ -136,7 +180,31 @@ __aicore__ inline void RotaryPositionEmbeddingAB<T>::ProcessLoop(int64_t xGmOffs
     LocalTensor<T> inBuffer = xInQueue_.AllocTensor<T>();
     LocalTensor<T> outBuffer = yOutQueue_.AllocTensor<T>();
 
-    DataCopyPad(inBuffer, xGm_[xGmOffset + ubIdx * tilingData_->ubFactorN * tilingData_->D], inParams, padParams_);
+    if (tilingData_->rotaryMode == static_cast<int64_t>(InplacePartialRotaryPosEmbeddingMode::HALF)) {
+        if (sliceAlign_ == tilingData_->sliceLength) {
+            // Halves are contiguous in UB; a single descriptor covers the whole slice.
+            inParams = {static_cast<uint16_t>(totalCount), static_cast<uint32_t>(tilingData_->sliceLength * sizeof(T)),
+                        static_cast<uint32_t>((tilingData_->D - tilingData_->sliceLength) * sizeof(T)), 0, 0};
+            DataCopyPad(inBuffer, xGm_[xGmOffset + ubIdx * tilingData_->ubFactorN * tilingData_->D], inParams,
+                        padParams_);
+        } else {
+            const int64_t halfLength = tilingData_->sliceLength / HALF_INTERLEAVE_COEF;
+            const int64_t halfStride = sliceAlign_ / HALF_INTERLEAVE_COEF;
+            const int64_t ubGap =
+                (sliceAlign_ * sizeof(T) - ops::CeilAlign<int64_t>(halfLength * sizeof(T), GetUbBlockSize())) /
+                GetUbBlockSize();
+            inParams = {static_cast<uint16_t>(totalCount), static_cast<uint32_t>(halfLength * sizeof(T)),
+                        static_cast<uint32_t>((tilingData_->D - halfLength) * sizeof(T)), static_cast<uint32_t>(ubGap),
+                        0};
+            DataCopyPad(inBuffer, xGm_[xGmOffset + ubIdx * tilingData_->ubFactorN * tilingData_->D], inParams,
+                        padParams_);
+            DataCopyPad(inBuffer[halfStride],
+                        xGm_[xGmOffset + ubIdx * tilingData_->ubFactorN * tilingData_->D + halfLength], inParams,
+                        padParams_);
+        }
+    } else {
+        DataCopyPad(inBuffer, xGm_[xGmOffset + ubIdx * tilingData_->ubFactorN * tilingData_->D], inParams, padParams_);
+    }
 
     xInQueue_.EnQue(inBuffer);
     inBuffer = xInQueue_.DeQue<T>();
@@ -157,7 +225,28 @@ __aicore__ inline void RotaryPositionEmbeddingAB<T>::ProcessLoop(int64_t xGmOffs
     outBuffer = yOutQueue_.DeQue<T>();
     xInQueue_.FreeTensor(inBuffer);
 
-    DataCopyPad(yGm_[xGmOffset + ubIdx * tilingData_->ubFactorN * tilingData_->D], outBuffer, outParams);
+    if (tilingData_->rotaryMode == static_cast<int64_t>(InplacePartialRotaryPosEmbeddingMode::HALF)) {
+        if (sliceAlign_ == tilingData_->sliceLength) {
+            // Halves are contiguous in UB; a single descriptor covers the whole slice.
+            outParams = {static_cast<uint16_t>(totalCount), static_cast<uint32_t>(tilingData_->sliceLength * sizeof(T)),
+                         0, static_cast<uint32_t>((tilingData_->D - tilingData_->sliceLength) * sizeof(T)), 0};
+            DataCopyPad(yGm_[xGmOffset + ubIdx * tilingData_->ubFactorN * tilingData_->D], outBuffer, outParams);
+        } else {
+            const int64_t halfLength = tilingData_->sliceLength / HALF_INTERLEAVE_COEF;
+            const int64_t halfStride = sliceAlign_ / HALF_INTERLEAVE_COEF;
+            const int64_t ubGap =
+                (sliceAlign_ * sizeof(T) - ops::CeilAlign<int64_t>(halfLength * sizeof(T), GetUbBlockSize())) /
+                GetUbBlockSize();
+            outParams = {static_cast<uint16_t>(totalCount), static_cast<uint32_t>(halfLength * sizeof(T)),
+                         static_cast<uint32_t>(ubGap), static_cast<uint32_t>((tilingData_->D - halfLength) * sizeof(T)),
+                         0};
+            DataCopyPad(yGm_[xGmOffset + ubIdx * tilingData_->ubFactorN * tilingData_->D], outBuffer, outParams);
+            DataCopyPad(yGm_[xGmOffset + ubIdx * tilingData_->ubFactorN * tilingData_->D + halfLength],
+                        outBuffer[halfStride], outParams);
+        }
+    } else {
+        DataCopyPad(yGm_[xGmOffset + ubIdx * tilingData_->ubFactorN * tilingData_->D], outBuffer, outParams);
+    }
 
     yOutQueue_.FreeTensor(outBuffer);
 }

@@ -128,8 +128,30 @@ __aicore__ inline void RotaryPositionEmbeddingBAB<T>::ProcessNLoop(const int64_t
     int64_t offset = sIdx * tilingData_->sliceLength;
     DataCopyExtParams copyParams{static_cast<uint16_t>(currSNum * dSplitCoef_), dSplitSize_, 0, 0, 0};
     DataCopyPadExtParams<T> padParams{false, 0, 0, 0};
-    DataCopyPad(sinTensor, sinGm_[offset], copyParams, padParams);
-    DataCopyPad(cosTensor, cosGm_[offset], copyParams, padParams);
+    if (tilingData_->rotaryMode == static_cast<int64_t>(InplacePartialRotaryPosEmbeddingMode::HALF)) {
+        if (dAlign_ == tilingData_->sliceLength) {
+            // 前后半区均已按 32B 对齐，在 UB 中连续，一个描述符即可覆盖整个切片。
+            copyParams = {static_cast<uint16_t>(currSNum), static_cast<uint32_t>(tilingData_->sliceLength * sizeof(T)),
+                          0, 0, 0};
+            DataCopyPad(sinTensor, sinGm_[offset], copyParams, padParams);
+            DataCopyPad(cosTensor, cosGm_[offset], copyParams, padParams);
+        } else {
+            const int64_t halfLength = tilingData_->sliceLength / HALF_INTERLEAVE_COEF;
+            const int64_t halfStride = dAlign_ / HALF_INTERLEAVE_COEF;
+            const int64_t ubGap =
+                (dAlign_ * sizeof(T) - ops::CeilAlign<int64_t>(halfLength * sizeof(T), BLOCK_TYPE_SIZE)) /
+                BLOCK_TYPE_SIZE;
+            copyParams = {static_cast<uint16_t>(currSNum), static_cast<uint32_t>(halfLength * sizeof(T)),
+                          static_cast<uint32_t>(halfLength * sizeof(T)), static_cast<uint32_t>(ubGap), 0};
+            DataCopyPad(sinTensor, sinGm_[offset], copyParams, padParams);
+            DataCopyPad(cosTensor, cosGm_[offset], copyParams, padParams);
+            DataCopyPad(sinTensor[halfStride], sinGm_[offset + halfLength], copyParams, padParams);
+            DataCopyPad(cosTensor[halfStride], cosGm_[offset + halfLength], copyParams, padParams);
+        }
+    } else {
+        DataCopyPad(sinTensor, sinGm_[offset], copyParams, padParams);
+        DataCopyPad(cosTensor, cosGm_[offset], copyParams, padParams);
+    }
     sinInQue_.EnQue(sinTensor);
     cosInQue_.EnQue(cosTensor);
     sinTensor = sinInQue_.DeQue<T>();
@@ -164,7 +186,28 @@ __aicore__ inline void RotaryPositionEmbeddingBAB<T>::ProcessN(const LocalTensor
                             static_cast<uint32_t>((tilingData_->D - tilingData_->sliceLength) * sizeof(T)), 0, 0};
         }
         DataCopyPadExtParams<T> padParams{false, 0, 0, 0};
-        DataCopyPad(xTensor, xGm_[offset], copyInParams, padParams);
+        if (tilingData_->rotaryMode == static_cast<int64_t>(InplacePartialRotaryPosEmbeddingMode::HALF)) {
+            if (dAlign_ == tilingData_->sliceLength) {
+                // 前后半区在 UB 中连续，一个描述符即可覆盖整个切片。
+                copyInParams = {static_cast<uint16_t>(currSNum * currDNum),
+                                static_cast<uint32_t>(tilingData_->sliceLength * sizeof(T)),
+                                static_cast<uint32_t>((tilingData_->D - tilingData_->sliceLength) * sizeof(T)), 0, 0};
+                DataCopyPad(xTensor, xGm_[offset], copyInParams, padParams);
+            } else {
+                const int64_t halfLength = tilingData_->sliceLength / HALF_INTERLEAVE_COEF;
+                const int64_t halfStride = dAlign_ / HALF_INTERLEAVE_COEF;
+                const int64_t ubGap =
+                    (dAlign_ * sizeof(T) - ops::CeilAlign<int64_t>(halfLength * sizeof(T), BLOCK_TYPE_SIZE)) /
+                    BLOCK_TYPE_SIZE;
+                copyInParams = {
+                    static_cast<uint16_t>(currSNum * currDNum), static_cast<uint32_t>(halfLength * sizeof(T)),
+                    static_cast<uint32_t>((tilingData_->D - halfLength) * sizeof(T)), static_cast<uint32_t>(ubGap), 0};
+                DataCopyPad(xTensor, xGm_[offset], copyInParams, padParams);
+                DataCopyPad(xTensor[halfStride], xGm_[offset + halfLength], copyInParams, padParams);
+            }
+        } else {
+            DataCopyPad(xTensor, xGm_[offset], copyInParams, padParams);
+        }
         xInQue_.EnQue(xTensor);
         xTensor = xInQue_.DeQue<T>();
         yTensor = yOutQue_.AllocTensor<T>();
@@ -172,7 +215,28 @@ __aicore__ inline void RotaryPositionEmbeddingBAB<T>::ProcessN(const LocalTensor
         xInQue_.FreeTensor(xTensor);
         yOutQue_.EnQue(yTensor);
         yTensor = yOutQue_.DeQue<T>();
-        DataCopyPad(yOutGm_[offset], yTensor, copyOutParams);
+        if (tilingData_->rotaryMode == static_cast<int64_t>(InplacePartialRotaryPosEmbeddingMode::HALF)) {
+            if (dAlign_ == tilingData_->sliceLength) {
+                // 前后半区在 UB 中连续，一个描述符即可覆盖整个切片。
+                copyOutParams = {static_cast<uint16_t>(currSNum * currDNum),
+                                 static_cast<uint32_t>(tilingData_->sliceLength * sizeof(T)), 0,
+                                 static_cast<uint32_t>((tilingData_->D - tilingData_->sliceLength) * sizeof(T)), 0};
+                DataCopyPad(yOutGm_[offset], yTensor, copyOutParams);
+            } else {
+                const int64_t halfLength = tilingData_->sliceLength / HALF_INTERLEAVE_COEF;
+                const int64_t halfStride = dAlign_ / HALF_INTERLEAVE_COEF;
+                const int64_t ubGap =
+                    (dAlign_ * sizeof(T) - ops::CeilAlign<int64_t>(halfLength * sizeof(T), BLOCK_TYPE_SIZE)) /
+                    BLOCK_TYPE_SIZE;
+                copyOutParams = {static_cast<uint16_t>(currSNum * currDNum),
+                                 static_cast<uint32_t>(halfLength * sizeof(T)), static_cast<uint32_t>(ubGap),
+                                 static_cast<uint32_t>((tilingData_->D - halfLength) * sizeof(T)), 0};
+                DataCopyPad(yOutGm_[offset], yTensor, copyOutParams);
+                DataCopyPad(yOutGm_[offset + halfLength], yTensor[halfStride], copyOutParams);
+            }
+        } else {
+            DataCopyPad(yOutGm_[offset], yTensor, copyOutParams);
+        }
         yOutQue_.FreeTensor(yTensor);
     }
 }

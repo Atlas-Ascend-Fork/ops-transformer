@@ -948,6 +948,130 @@ __aicore__ inline void InterleaveModeVFMixed(const LocalTensor<TX>& inTensor, co
     }
 }
 
+// 混合精度 HALF 模式：输入/输出为 TX，cos/sin 为 float。
+template <typename TX>
+__aicore__ inline void HalfAlignVFMixed(const LocalTensor<TX>& inTensor, const LocalTensor<float>& cosTensor,
+                                        const LocalTensor<float>& sinTensor, const LocalTensor<TX>& outTensor,
+                                        uint32_t dLen, uint32_t dAlignX, uint32_t dAlignFloat, uint16_t currSNum,
+                                        uint16_t currDNum)
+{
+    __ubuf__ TX* inUb = (__ubuf__ TX*)inTensor.GetPhyAddr();
+    __ubuf__ float* cosUb = (__ubuf__ float*)cosTensor.GetPhyAddr();
+    __ubuf__ float* sinUb = (__ubuf__ float*)sinTensor.GetPhyAddr();
+    __ubuf__ TX* outUb = (__ubuf__ TX*)outTensor.GetPhyAddr();
+    uint32_t halfD = dLen / HALF_INTERLEAVE_COEF;
+    uint32_t halfDAlignX = ops::CeilAlign(halfD, static_cast<uint32_t>(BLOCK_TYPE_SIZE / sizeof(TX)));
+    uint32_t halfDAlignFloat = ops::CeilAlign(halfD, static_cast<uint32_t>(BLOCK_TYPE_SIZE / sizeof(float)));
+    uint16_t repeatTimes = ops::CeilDiv(halfD, VL_FLOAT32_SIZE);
+
+    __VEC_SCOPE__
+    {
+        Reg::RegTensor<float> inPart1Reg;
+        Reg::RegTensor<float> inPart2Reg;
+        Reg::RegTensor<float> cosPart1Reg;
+        Reg::RegTensor<float> cosPart2Reg;
+        Reg::RegTensor<float> sinPart1Reg;
+        Reg::RegTensor<float> sinPart2Reg;
+        Reg::MaskReg pregLoop;
+        __ubuf__ TX* currInUb;
+        __ubuf__ TX* currOutUb;
+        __ubuf__ float* currSinUb;
+        __ubuf__ float* currCosUb;
+        for (uint16_t sIdx = 0; sIdx < currSNum; sIdx++) {
+            currSinUb = sinUb + sIdx * dAlignFloat;
+            currCosUb = cosUb + sIdx * dAlignFloat;
+            for (uint16_t row = 0; row < currDNum; row++) {
+                currInUb = inUb + (sIdx * currDNum + row) * dAlignX;
+                currOutUb = outUb + (sIdx * currDNum + row) * dAlignX;
+                uint32_t count = halfD;
+                for (uint16_t i = 0; i < repeatTimes; i++) {
+                    pregLoop = Reg::UpdateMask<float>(count);
+                    uint32_t offset = i * VL_FLOAT32_SIZE;
+                    ops::LoadOneTensorForDtypeT<TX>(currInUb, inPart1Reg, pregLoop, offset);
+                    ops::LoadOneTensorForDtypeT<TX>(currInUb, inPart2Reg, pregLoop, offset + halfDAlignX);
+                    ops::LoadOneTensorForDtypeT<float>(currCosUb, cosPart1Reg, pregLoop, offset);
+                    ops::LoadOneTensorForDtypeT<float>(currCosUb, cosPart2Reg, pregLoop, offset + halfDAlignFloat);
+                    ops::LoadOneTensorForDtypeT<float>(currSinUb, sinPart1Reg, pregLoop, offset);
+                    ops::LoadOneTensorForDtypeT<float>(currSinUb, sinPart2Reg, pregLoop, offset + halfDAlignFloat);
+                    Reg::Mul(cosPart1Reg, inPart1Reg, cosPart1Reg, pregLoop);
+                    Reg::Mul(sinPart1Reg, inPart2Reg, sinPart1Reg, pregLoop);
+                    Reg::Sub(cosPart1Reg, cosPart1Reg, sinPart1Reg, pregLoop);
+                    Reg::Mul(cosPart2Reg, inPart2Reg, cosPart2Reg, pregLoop);
+                    Reg::Mul(sinPart2Reg, sinPart2Reg, inPart1Reg, pregLoop);
+                    Reg::Add(cosPart2Reg, cosPart2Reg, sinPart2Reg, pregLoop);
+                    ops::StoreOneTensorForDtypeT<TX>(currOutUb, cosPart1Reg, pregLoop, offset);
+                    ops::StoreOneTensorForDtypeT<TX>(currOutUb, cosPart2Reg, pregLoop, offset + halfDAlignX);
+                }
+            }
+        }
+    }
+}
+
+template <typename TX, bool IsBBoardcast>
+__aicore__ inline void BatchHalfAlignVFMixed(__ubuf__ TX* in, __ubuf__ float* cos, __ubuf__ float* sin,
+                                             __ubuf__ TX* out, uint16_t sLength, uint16_t bLength, uint16_t nLength,
+                                             int64_t d, int64_t dAlignX, int64_t dAlignFloat, int64_t ubFactorS,
+                                             int64_t ubFactorN)
+{
+    uint32_t halfD = d / HALF_INTERLEAVE_COEF;
+    uint16_t repeatTimes = ops::CeilDiv(halfD, VL_FLOAT32_SIZE);
+    uint32_t halfDAlignX = ops::CeilAlign(halfD, static_cast<uint32_t>(BLOCK_TYPE_SIZE / sizeof(TX)));
+    uint32_t halfDAlignFloat = ops::CeilAlign(halfD, static_cast<uint32_t>(BLOCK_TYPE_SIZE / sizeof(float)));
+    int32_t bStepUb = ubFactorN * ubFactorS * dAlignX;
+    int32_t nStepUb = ubFactorS * dAlignX;
+    int32_t cosSinBStepUb = ubFactorS * dAlignFloat;
+    int32_t cosSinSStepUb = dAlignFloat;
+
+    __VEC_SCOPE__
+    {
+        Reg::RegTensor<float> inPart1Reg;
+        Reg::RegTensor<float> inPart2Reg;
+        Reg::RegTensor<float> cosPart1Reg;
+        Reg::RegTensor<float> cosPart2Reg;
+        Reg::RegTensor<float> sinPart1Reg;
+        Reg::RegTensor<float> sinPart2Reg;
+        Reg::MaskReg pregLoop;
+        __ubuf__ TX* currInUb;
+        __ubuf__ TX* currOutUb;
+        __ubuf__ float* currSinUb;
+        __ubuf__ float* currCosUb;
+        for (uint16_t bIdx = 0; bIdx < bLength; bIdx++) {
+            for (uint16_t nIdx = 0; nIdx < nLength; nIdx++) {
+                for (uint16_t sIdx = 0; sIdx < sLength; sIdx++) {
+                    currInUb = in + bIdx * bStepUb + nIdx * nStepUb + sIdx * dAlignX;
+                    currOutUb = out + bIdx * bStepUb + nIdx * nStepUb + sIdx * dAlignX;
+                    if constexpr (IsBBoardcast) {
+                        currCosUb = cos + sIdx * cosSinSStepUb;
+                        currSinUb = sin + sIdx * cosSinSStepUb;
+                    } else {
+                        currCosUb = cos + bIdx * cosSinBStepUb + sIdx * cosSinSStepUb;
+                        currSinUb = sin + bIdx * cosSinBStepUb + sIdx * cosSinSStepUb;
+                    }
+                    uint32_t count = halfD;
+                    for (uint16_t i = 0; i < repeatTimes; i++) {
+                        pregLoop = Reg::UpdateMask<float>(count);
+                        uint32_t offset = i * VL_FLOAT32_SIZE;
+                        ops::LoadOneTensorForDtypeT<TX>(currInUb, inPart1Reg, pregLoop, offset);
+                        ops::LoadOneTensorForDtypeT<TX>(currInUb, inPart2Reg, pregLoop, offset + halfDAlignX);
+                        ops::LoadOneTensorForDtypeT<float>(currCosUb, cosPart1Reg, pregLoop, offset);
+                        ops::LoadOneTensorForDtypeT<float>(currCosUb, cosPart2Reg, pregLoop, offset + halfDAlignFloat);
+                        ops::LoadOneTensorForDtypeT<float>(currSinUb, sinPart1Reg, pregLoop, offset);
+                        ops::LoadOneTensorForDtypeT<float>(currSinUb, sinPart2Reg, pregLoop, offset + halfDAlignFloat);
+                        Reg::Mul(cosPart1Reg, inPart1Reg, cosPart1Reg, pregLoop);
+                        Reg::Mul(sinPart1Reg, inPart2Reg, sinPart1Reg, pregLoop);
+                        Reg::Sub(cosPart1Reg, cosPart1Reg, sinPart1Reg, pregLoop);
+                        Reg::Mul(cosPart2Reg, inPart2Reg, cosPart2Reg, pregLoop);
+                        Reg::Mul(sinPart2Reg, sinPart2Reg, inPart1Reg, pregLoop);
+                        Reg::Add(cosPart2Reg, cosPart2Reg, sinPart2Reg, pregLoop);
+                        ops::StoreOneTensorForDtypeT<TX>(currOutUb, cosPart1Reg, pregLoop, offset);
+                        ops::StoreOneTensorForDtypeT<TX>(currOutUb, cosPart2Reg, pregLoop, offset + halfDAlignX);
+                    }
+                }
+            }
+        }
+    }
+}
+
 // Mixed precision BatchInterleaveModeVF for ABA layout
 template <typename TX, bool IsBBoardcast>
 __aicore__ inline void BatchInterleaveModeVFMixed(__ubuf__ TX* in, __ubuf__ float* cos, __ubuf__ float* sin,

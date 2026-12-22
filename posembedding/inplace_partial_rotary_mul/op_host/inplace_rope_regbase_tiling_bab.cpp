@@ -13,6 +13,7 @@
  * \brief
  */
 
+#include <limits>
 #include "inplace_partial_rotary_mul_tiling.h"
 
 namespace optiling {
@@ -24,6 +25,57 @@ constexpr size_t WORK_SPACE_SIZE = static_cast<size_t>(16) * 1024 * 1024;
 constexpr int64_t TILING_KEY_BAB = 20020;
 constexpr int64_t TILING_KEY_BAB_BF16_FP32 = 20120;
 constexpr int64_t TILING_KEY_BAB_FP16_FP32 = 20220;
+// HALF BAB kernel 峰值并行存活 4 个 X/Y 槽（X、Y 各双缓冲）和 2 个 COS/SIN 槽。
+constexpr int64_t BAB_XY_BUFFER_SLOTS = 4;
+constexpr int64_t BAB_COS_SIN_BUFFER_SLOTS = 2;
+
+namespace {
+// 按峰值并行存活槽数将 UB 总空间折算到每个 S 行：
+// 峰值占用 = rowBytes * S * (BAB_XY_BUFFER_SLOTS * B * N + BAB_COS_SIN_BUFFER_SLOTS)。
+int64_t CalculateHalfBabBytesPerS(int64_t rowBytes, int64_t factorB, int64_t factorN)
+{
+    __int128 bytesPerS = static_cast<__int128>(rowBytes) *
+                         (BAB_XY_BUFFER_SLOTS * static_cast<__int128>(factorB) * factorN + BAB_COS_SIN_BUFFER_SLOTS);
+    if (bytesPerS <= 0 || bytesPerS > std::numeric_limits<int64_t>::max()) {
+        return 0;
+    }
+    return static_cast<int64_t>(bytesPerS);
+}
+
+bool PlanHalfBabUb(int64_t ubSize, int64_t rowBytes, int64_t totalB, int64_t totalS, int64_t totalN, int64_t& factorB,
+                   int64_t& factorS, int64_t& factorN)
+{
+    factorB = 0;
+    factorS = 0;
+    factorN = 0;
+    int64_t bestRows = 0;
+    int64_t maxFactorN = std::min(totalN, MAX_COPY_BLOCK_COUNT);
+    for (int64_t candidateN = maxFactorN; candidateN >= 1; --candidateN) {
+        // 仅当全部 N 头都驻留时才允许多个 B 行共用一个描述符，否则保持 B=1。
+        int64_t maxFactorB = (candidateN == totalN) ? std::min(totalB, MAX_COPY_BLOCK_COUNT / candidateN) : 1;
+        for (int64_t candidateB = maxFactorB; candidateB >= 1; --candidateB) {
+            int64_t bytesPerS = CalculateHalfBabBytesPerS(rowBytes, candidateB, candidateN);
+            if (bytesPerS <= 0 || bytesPerS > ubSize) {
+                continue;
+            }
+            int64_t maxSByCopy = MAX_COPY_BLOCK_COUNT / (candidateB * candidateN);
+            int64_t maxSByUb = ubSize / bytesPerS;
+            int64_t candidateS = std::min(totalS, std::min(maxSByCopy, maxSByUb));
+            if (candidateS < 1) {
+                continue;
+            }
+            int64_t candidateRows = candidateB * candidateS * candidateN;
+            if (candidateRows > bestRows || (candidateRows == bestRows && candidateB > factorB)) {
+                bestRows = candidateRows;
+                factorB = candidateB;
+                factorS = candidateS;
+                factorN = candidateN;
+            }
+        }
+    }
+    return bestRows > 0;
+}
+} // namespace
 
 ge::graphStatus InplacePartialRopeRegBaseTilingClassBAB::DoOpTiling()
 {
@@ -31,13 +83,30 @@ ge::graphStatus InplacePartialRopeRegBaseTilingClassBAB::DoOpTiling()
     coreNum_ = aicoreParams_.blockDim;
     ge::graphStatus status = SplitUb();
     if (status != ge::GRAPH_SUCCESS) {
-        OP_LOGE(context_->GetNodeName(), "SplitUb Failed.");
-        return ge::GRAPH_FAILED;
+        OP_LOGE_WITHOUT_REPORT(context_->GetNodeName(), "SplitUb failed, rc=%d", static_cast<int>(status));
+        return status;
     }
     status = SplitCore();
     if (status != ge::GRAPH_SUCCESS) {
-        OP_LOGE(context_->GetNodeName(), "SplitCore Failed.");
-        return ge::GRAPH_FAILED;
+        OP_LOGE_WITHOUT_REPORT(context_->GetNodeName(), "SplitCore failed, rc=%d", static_cast<int>(status));
+        return status;
+    }
+    if (rotaryMode_ == InplacePartialRotaryPosEmbeddingMode::HALF) {
+        const uint32_t typeSize = ge::GetSizeByDataType(dtype_);
+        const uint32_t cosTypeSize = ge::GetSizeByDataType(context_->GetInputDesc(1)->GetDataType());
+        const bool useHalfBatchedPath =
+            typeSize == cosTypeSize && typeSize != sizeof(float) && (sliceStart_ == 0 || sliceEnd_ == d_);
+        if (useHalfBatchedPath) {
+            const int64_t dAlignX = CeilAlign(sliceLength_ * typeSize / dSplitCoef_, blockSize_) * dSplitCoef_;
+            OP_CHECK_IF(
+                !PlanHalfBabUb(ubSize_, dAlignX, blockFactorB_, blockFactorS_, n_, ubFactorB_, ubFactorS_, ubFactorN_),
+                OP_LOGE(context_->GetNodeName(),
+                        "No valid HALF BAB tile fits UB: ubSize=%ld, rowBytes=%ld, B=%ld, S=%ld, N=%ld.", ubSize_,
+                        dAlignX, blockFactorB_, blockFactorS_, n_),
+                return ge::GRAPH_FAILED);
+            ubLoopNumN_ = CeilDiv(n_, ubFactorN_);
+            ubTailFactorN_ = (n_ % ubFactorN_ == 0) ? ubFactorN_ : n_ % ubFactorN_;
+        }
     }
     if (blockNumB_ * blockNumS_ > coreNum_) {
         OP_LOGE(context_->GetNodeName(), "split coreNum [%ld] larger than coreNum [%ld]", blockNumB_ * blockNumS_,
@@ -105,9 +174,24 @@ ge::graphStatus InplacePartialRopeRegBaseTilingClassBAB::SplitUb()
     int64_t dAlignX = CeilAlign(sliceLength_ * typeSize / dSplitCoef_, blockSize_) * dSplitCoef_;
     int64_t dAlignCosSin = CeilAlign(sliceLength_ * cosTypeSize / dSplitCoef_, blockSize_) * dSplitCoef_;
 
+    const bool useHalfBatchedPath = rotaryMode_ == InplacePartialRotaryPosEmbeddingMode::HALF &&
+                                    typeSize == cosTypeSize && typeSize != sizeof(float) &&
+                                    (sliceStart_ == 0 || sliceEnd_ == d_);
+    if (useHalfBatchedPath) {
+        OP_CHECK_IF(!PlanHalfBabUb(ubSize_, dAlignX, b_, s_, n_, ubFactorB_, ubFactorS_, ubFactorN_),
+                    OP_LOGE(context_->GetNodeName(),
+                            "No valid HALF BAB tile fits UB: ubSize=%ld, rowBytes=%ld, B=%ld, S=%ld, N=%ld.", ubSize_,
+                            dAlignX, b_, s_, n_),
+                    return ge::GRAPH_FAILED);
+        ubLoopNumN_ = CeilDiv(n_, ubFactorN_);
+        ubTailFactorN_ = (n_ % ubFactorN_ == 0) ? ubFactorN_ : n_ % ubFactorN_;
+        return ge::GRAPH_SUCCESS;
+    }
+
     // Total buffer needed per element: x buffer + cos buffer + sin buffer + output buffer
     // For double buffer mode, need to multiply by DOUBLE_BUFFER
-    int64_t totalDAlign = dAlignX * 2 + dAlignCosSin * 2; // x/y queue double buffer + cos/sin queue double buffer
+    // x/y queue double buffer + cos/sin queue double buffer
+    int64_t totalDAlign = dAlignX * DOUBLE_BUFFER + dAlignCosSin * DOUBLE_BUFFER;
 
     int64_t canLoadDNum = FloorDiv(ubSize_, totalDAlign);
     if (canLoadDNum < MIN_UB_LOAD_D_NUM) {
@@ -125,6 +209,7 @@ ge::graphStatus InplacePartialRopeRegBaseTilingClassBAB::SplitUb()
     ubTailFactorN_ = (n_ % ubFactorN_ == 0) ? ubFactorN_ : n_ % ubFactorN_;
     int64_t ubFactorS = FloorDiv(canLoadDNum, n_ + 1);
     ubFactorS_ = (ubFactorS == 0) ? 1 : ubFactorS;
+
     return ge::GRAPH_SUCCESS;
 }
 

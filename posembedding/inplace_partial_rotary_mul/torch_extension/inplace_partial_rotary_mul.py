@@ -91,8 +91,8 @@ class InplacePartialRotaryMulOpBuilder(OpBuilder):
                 raise ValueError(
                     f"Input tensor x's dim num should be 4, actual {x.dim()}."
                 )
-            if rotary_mode != "interleave":
-                raise ValueError("rotary_mode only supports 'interleave'.")
+            if rotary_mode not in ("half", "interleave"):
+                raise ValueError("rotary_mode only supports 'half' and 'interleave'.")
             if len(partial_slice) != 2:
                 raise ValueError("partial_slice must contain exactly two integers.")
             return
@@ -146,7 +146,7 @@ def inplace_partial_rotary_mul(
         x (Tensor): Input tensor to be modified in-place.
         r1 (Tensor): Cosine component tensor.
         r2 (Tensor): Sine component tensor.
-        rotary_mode (str): Only ``"interleave"`` is currently supported.
+        rotary_mode (str): ``"half"`` or ``"interleave"``.
             Defaults to ``"interleave"``.
         partial_slice (List[int]): Two-element slice range along the head
             dimension. Defaults to ``[0, 0]``.

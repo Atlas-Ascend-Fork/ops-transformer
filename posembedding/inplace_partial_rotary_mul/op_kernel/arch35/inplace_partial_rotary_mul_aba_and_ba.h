@@ -258,16 +258,43 @@ __aicore__ inline void RotaryPositionEmbeddingABAAndBA<T, IsBBoardcast>::CopyInC
     copyPadExtparams.rightPadding = 0;
     copyPadExtparams.paddingValue = 0;
     DataCopyExtParams copyExtParams;
-    copyExtParams.blockCount = sLength * dSplitCoef_;
-    copyExtParams.blockLen = tilingData_->sliceLength * sizeof(T) / dSplitCoef_;
-    copyExtParams.srcStride = 0;
-    copyExtParams.dstStride = 0;
-    DataCopyPad(cosUb,
-                this->cosGm_[bStart * tilingData_->S * tilingData_->sliceLength + sStart * tilingData_->sliceLength],
-                copyExtParams, copyPadExtparams);
-    DataCopyPad(sinUb,
-                this->sinGm_[bStart * tilingData_->S * tilingData_->sliceLength + sStart * tilingData_->sliceLength],
-                copyExtParams, copyPadExtparams);
+    if (tilingData_->rotaryMode == static_cast<int64_t>(InplacePartialRotaryPosEmbeddingMode::HALF)) {
+        const int64_t offset = bStart * tilingData_->S * tilingData_->sliceLength + sStart * tilingData_->sliceLength;
+        if (dAlign_ == tilingData_->sliceLength) {
+            // 前后半区均已按 32B 对齐，在 UB 中连续，一个描述符即可覆盖整个切片。
+            copyExtParams.blockCount = sLength;
+            copyExtParams.blockLen = tilingData_->sliceLength * sizeof(T);
+            copyExtParams.srcStride = 0;
+            copyExtParams.dstStride = 0;
+            DataCopyPad(cosUb, this->cosGm_[offset], copyExtParams, copyPadExtparams);
+            DataCopyPad(sinUb, this->sinGm_[offset], copyExtParams, copyPadExtparams);
+        } else {
+            const int64_t halfLength = tilingData_->sliceLength / HALF_INTERLEAVE_COEF;
+            const int64_t halfStride = dAlign_ / HALF_INTERLEAVE_COEF;
+            const int64_t ubGap =
+                (dAlign_ * sizeof(T) - ops::CeilAlign<int64_t>(halfLength * sizeof(T), BLOCK_TYPE_SIZE)) /
+                BLOCK_TYPE_SIZE;
+            copyExtParams.blockCount = sLength;
+            copyExtParams.blockLen = halfLength * sizeof(T);
+            copyExtParams.srcStride = halfLength * sizeof(T);
+            copyExtParams.dstStride = ubGap;
+            DataCopyPad(cosUb, this->cosGm_[offset], copyExtParams, copyPadExtparams);
+            DataCopyPad(sinUb, this->sinGm_[offset], copyExtParams, copyPadExtparams);
+            DataCopyPad(cosUb[halfStride], this->cosGm_[offset + halfLength], copyExtParams, copyPadExtparams);
+            DataCopyPad(sinUb[halfStride], this->sinGm_[offset + halfLength], copyExtParams, copyPadExtparams);
+        }
+    } else {
+        copyExtParams.blockCount = sLength * dSplitCoef_;
+        copyExtParams.blockLen = tilingData_->sliceLength * sizeof(T) / dSplitCoef_;
+        copyExtParams.srcStride = 0;
+        copyExtParams.dstStride = 0;
+        DataCopyPad(
+            cosUb, this->cosGm_[bStart * tilingData_->S * tilingData_->sliceLength + sStart * tilingData_->sliceLength],
+            copyExtParams, copyPadExtparams);
+        DataCopyPad(
+            sinUb, this->sinGm_[bStart * tilingData_->S * tilingData_->sliceLength + sStart * tilingData_->sliceLength],
+            copyExtParams, copyPadExtparams);
+    }
     ResetLoopModePara(DataCopyMVType::OUT_TO_UB);
     this->cosInQueue_.template EnQue(cosUb);
     this->sinInQueue_.template EnQue(sinUb);
@@ -291,19 +318,41 @@ __aicore__ inline void RotaryPositionEmbeddingABAAndBA<T, IsBBoardcast>::CopyInQ
     loopParams.loop1DstStride = ubFactorS_ * dAlign_ * sizeof(T);
     SetLoopModePara(loopParams, DataCopyMVType::OUT_TO_UB);
     DataCopyExtParams copyExtParams;
-    copyExtParams.blockCount = sLength * copyInQSplitCoef_;
-    copyExtParams.blockLen = tilingData_->sliceLength * sizeof(T) / copyInQSplitCoef_;
-    copyExtParams.srcStride = (tilingData_->D - tilingData_->sliceLength) * sizeof(T);
-    copyExtParams.dstStride = ubCopyInStride;
+    const int64_t copyOffset = bStart * nTotalSize * tilingData_->S * D_ + nStart * tilingData_->S * D_ + sStart * D_ +
+                               tilingData_->sliceStart;
     DataCopyPadExtParams<T> copyPadExtparams;
     copyPadExtparams.isPad = false;
     copyPadExtparams.leftPadding = 0;
     copyPadExtparams.rightPadding = 0;
     copyPadExtparams.paddingValue = 0;
-    DataCopyPad(target,
-                source[bStart * nTotalSize * tilingData_->S * D_ + nStart * tilingData_->S * D_ + sStart * D_ +
-                       tilingData_->sliceStart],
-                copyExtParams, copyPadExtparams);
+    if (tilingData_->rotaryMode == static_cast<int64_t>(InplacePartialRotaryPosEmbeddingMode::HALF)) {
+        if (dAlign_ == tilingData_->sliceLength) {
+            // 前后半区在 UB 中连续，一个描述符即可覆盖整个切片。
+            copyExtParams.blockCount = sLength;
+            copyExtParams.blockLen = tilingData_->sliceLength * sizeof(T);
+            copyExtParams.srcStride = (tilingData_->D - tilingData_->sliceLength) * sizeof(T);
+            copyExtParams.dstStride = 0;
+            DataCopyPad(target, source[copyOffset], copyExtParams, copyPadExtparams);
+        } else {
+            const int64_t halfLength = tilingData_->sliceLength / HALF_INTERLEAVE_COEF;
+            const int64_t halfStride = dAlign_ / HALF_INTERLEAVE_COEF;
+            const int64_t ubGap =
+                (dAlign_ * sizeof(T) - ops::CeilAlign<int64_t>(halfLength * sizeof(T), BLOCK_TYPE_SIZE)) /
+                BLOCK_TYPE_SIZE;
+            copyExtParams.blockCount = sLength;
+            copyExtParams.blockLen = halfLength * sizeof(T);
+            copyExtParams.srcStride = (tilingData_->D - halfLength) * sizeof(T);
+            copyExtParams.dstStride = ubGap;
+            DataCopyPad(target, source[copyOffset], copyExtParams, copyPadExtparams);
+            DataCopyPad(target[halfStride], source[copyOffset + halfLength], copyExtParams, copyPadExtparams);
+        }
+    } else {
+        copyExtParams.blockCount = sLength * copyInQSplitCoef_;
+        copyExtParams.blockLen = tilingData_->sliceLength * sizeof(T) / copyInQSplitCoef_;
+        copyExtParams.srcStride = (tilingData_->D - tilingData_->sliceLength) * sizeof(T);
+        copyExtParams.dstStride = ubCopyInStride;
+        DataCopyPad(target, source[copyOffset], copyExtParams, copyPadExtparams);
+    }
     ResetLoopModePara(DataCopyMVType::OUT_TO_UB);
     this->qInQueue_.template EnQue(target);
 }
@@ -326,13 +375,36 @@ __aicore__ inline void RotaryPositionEmbeddingABAAndBA<T, IsBBoardcast>::CopyOut
     loopParams.loop1SrcStride = ubFactorS_ * dAlign_ * sizeof(T);
     SetLoopModePara(loopParams, DataCopyMVType::UB_TO_OUT);
     DataCopyExtParams copyExtParams;
-    copyExtParams.blockCount = sLength * dSplitCoef_;
-    copyExtParams.blockLen = tilingData_->sliceLength * sizeof(T) / dSplitCoef_;
-    copyExtParams.srcStride = 0;
-    copyExtParams.dstStride = (tilingData_->D - tilingData_->sliceLength) * sizeof(T);
-    DataCopyPad(target[bStart * nTotalSize * tilingData_->S * D_ + nStart * tilingData_->S * D_ + sStart * D_ +
-                       tilingData_->sliceStart],
-                source, copyExtParams);
+    const int64_t copyOffset = bStart * nTotalSize * tilingData_->S * D_ + nStart * tilingData_->S * D_ + sStart * D_ +
+                               tilingData_->sliceStart;
+    if (tilingData_->rotaryMode == static_cast<int64_t>(InplacePartialRotaryPosEmbeddingMode::HALF)) {
+        if (dAlign_ == tilingData_->sliceLength) {
+            // 前后半区在 UB 中连续，一个描述符即可覆盖整个切片。
+            copyExtParams.blockCount = sLength;
+            copyExtParams.blockLen = tilingData_->sliceLength * sizeof(T);
+            copyExtParams.srcStride = 0;
+            copyExtParams.dstStride = (tilingData_->D - tilingData_->sliceLength) * sizeof(T);
+            DataCopyPad(target[copyOffset], source, copyExtParams);
+        } else {
+            const int64_t halfLength = tilingData_->sliceLength / HALF_INTERLEAVE_COEF;
+            const int64_t halfStride = dAlign_ / HALF_INTERLEAVE_COEF;
+            const int64_t ubGap =
+                (dAlign_ * sizeof(T) - ops::CeilAlign<int64_t>(halfLength * sizeof(T), BLOCK_TYPE_SIZE)) /
+                BLOCK_TYPE_SIZE;
+            copyExtParams.blockCount = sLength;
+            copyExtParams.blockLen = halfLength * sizeof(T);
+            copyExtParams.srcStride = ubGap;
+            copyExtParams.dstStride = (tilingData_->D - halfLength) * sizeof(T);
+            DataCopyPad(target[copyOffset], source, copyExtParams);
+            DataCopyPad(target[copyOffset + halfLength], source[halfStride], copyExtParams);
+        }
+    } else {
+        copyExtParams.blockCount = sLength * dSplitCoef_;
+        copyExtParams.blockLen = tilingData_->sliceLength * sizeof(T) / dSplitCoef_;
+        copyExtParams.srcStride = 0;
+        copyExtParams.dstStride = (tilingData_->D - tilingData_->sliceLength) * sizeof(T);
+        DataCopyPad(target[copyOffset], source, copyExtParams);
+    }
     ResetLoopModePara(DataCopyMVType::UB_TO_OUT);
     this->qOutQueue_.FreeTensor(source);
 }

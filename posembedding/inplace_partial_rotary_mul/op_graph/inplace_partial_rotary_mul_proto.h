@@ -31,8 +31,8 @@ namespace ge {
  * x: A tensor which is the result of inplace rotary position embedding, format supports ND, data type must be
  * the same as input "x", and shape must be the same as input "x".
  * @par Attributes:
- * rotary_mode: An optional attribute of type int, specifying the mode of rotary position embedding. Currently only
- * supports interleave mode (rotary_mode=1). Defaults to 0.
+ * rotary_mode: An optional attribute of type int, specifying the mode of rotary position embedding, must be
+ * 0-"half" or 1-"interleave". Defaults to 0.
  * partial_slice: An optional attribute of type list int, specifying the slice range [start, end) for partial rotary.
  * Defaults to [0, 0]. When sliceEnd equals sliceStart, no rotary position embedding is performed.
  * @attention Constraints:
@@ -40,12 +40,12 @@ namespace ge {
  * parameter can be described as follows:
  * @li Non-contiguous tensors are not supported.
  * @li The D of "x" must not exceed 1024.
- * @li In interleave mode (rotary_mode=1), D of "x" must be a multiple of 2.
+ * @li In half mode (rotary_mode=0) and interleave mode (rotary_mode=1), D of "x" must be a multiple of 2.
  * @li The last dimension sizes of "cos" and "sin" must be equal, and must equal the partialSlice length
  * (partialSlice[1] - partialSlice[0]) when the slice length is greater than zero.
  * @li partialSlice constraints: sliceStart >= 0, sliceEnd >= 0, sliceEnd <= D of "x",
  * sliceLength = sliceEnd - sliceStart >= 0.
- * @li Only interleave mode (rotary_mode=1) is supported.
+ * @li Currently half (rotary_mode=0) and interleave (rotary_mode=1) modes are supported.
  * @li Inplace execution: input "x" and output "x" share the same tensor, results are written back to input "x".
  * @li cos/sin shapes must satisfy broadcast relationship with "x".
  * @li On Ascend 950PR&950DT products: inputs "cos" and "sin" support only BSND, B1ND, B11D, 111D layouts.

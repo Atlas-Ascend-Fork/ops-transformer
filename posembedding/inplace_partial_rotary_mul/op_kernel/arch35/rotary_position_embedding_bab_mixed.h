@@ -132,8 +132,30 @@ __aicore__ inline void RotaryPositionEmbeddingBABMixed<TX>::ProcessNLoop(const i
     uint32_t dSplitSizeFloat = tilingData_->sliceLength / dSplitCoef_ * sizeof(float);
     DataCopyExtParams copyParams{static_cast<uint16_t>(currSNum * dSplitCoef_), dSplitSizeFloat, 0, 0, 0};
     DataCopyPadExtParams<float> padParams{false, 0, 0, 0};
-    DataCopyPad(sinTensor, sinGm_[offset], copyParams, padParams);
-    DataCopyPad(cosTensor, cosGm_[offset], copyParams, padParams);
+    if (tilingData_->rotaryMode == static_cast<int64_t>(InplacePartialRotaryPosEmbeddingMode::HALF)) {
+        if (dAlignFloat_ == tilingData_->sliceLength) {
+            // Both halves are 32B aligned, so they are contiguous in UB; one descriptor covers the whole slice.
+            copyParams = {static_cast<uint16_t>(currSNum),
+                          static_cast<uint32_t>(tilingData_->sliceLength * sizeof(float)), 0, 0, 0};
+            DataCopyPad(sinTensor, sinGm_[offset], copyParams, padParams);
+            DataCopyPad(cosTensor, cosGm_[offset], copyParams, padParams);
+        } else {
+            const int64_t halfLength = tilingData_->sliceLength / HALF_INTERLEAVE_COEF;
+            const int64_t halfStride = dAlignFloat_ / HALF_INTERLEAVE_COEF;
+            const int64_t ubGap =
+                (dAlignFloat_ * sizeof(float) - ops::CeilAlign<int64_t>(halfLength * sizeof(float), BLOCK_TYPE_SIZE)) /
+                BLOCK_TYPE_SIZE;
+            copyParams = {static_cast<uint16_t>(currSNum), static_cast<uint32_t>(halfLength * sizeof(float)),
+                          static_cast<uint32_t>(halfLength * sizeof(float)), static_cast<uint32_t>(ubGap), 0};
+            DataCopyPad(sinTensor, sinGm_[offset], copyParams, padParams);
+            DataCopyPad(cosTensor, cosGm_[offset], copyParams, padParams);
+            DataCopyPad(sinTensor[halfStride], sinGm_[offset + halfLength], copyParams, padParams);
+            DataCopyPad(cosTensor[halfStride], cosGm_[offset + halfLength], copyParams, padParams);
+        }
+    } else {
+        DataCopyPad(sinTensor, sinGm_[offset], copyParams, padParams);
+        DataCopyPad(cosTensor, cosGm_[offset], copyParams, padParams);
+    }
     sinInQue_.EnQue(sinTensor);
     cosInQue_.EnQue(cosTensor);
     sinTensor = sinInQue_.DeQue<float>();
@@ -168,7 +190,28 @@ __aicore__ inline void RotaryPositionEmbeddingBABMixed<TX>::ProcessN(const Local
                             static_cast<uint32_t>((tilingData_->D - tilingData_->sliceLength) * sizeof(TX)), 0, 0};
         }
         DataCopyPadExtParams<TX> padParams{false, 0, 0, 0};
-        DataCopyPad(xTensor, xGm_[offset], copyInParams, padParams);
+        if (tilingData_->rotaryMode == static_cast<int64_t>(InplacePartialRotaryPosEmbeddingMode::HALF)) {
+            if (dAlign_ == tilingData_->sliceLength) {
+                // Halves are contiguous in UB; a single descriptor covers the whole slice.
+                copyInParams = {static_cast<uint16_t>(currSNum * currDNum),
+                                static_cast<uint32_t>(tilingData_->sliceLength * sizeof(TX)),
+                                static_cast<uint32_t>((tilingData_->D - tilingData_->sliceLength) * sizeof(TX)), 0, 0};
+                DataCopyPad(xTensor, xGm_[offset], copyInParams, padParams);
+            } else {
+                const int64_t halfLength = tilingData_->sliceLength / HALF_INTERLEAVE_COEF;
+                const int64_t halfStride = dAlign_ / HALF_INTERLEAVE_COEF;
+                const int64_t ubGap =
+                    (dAlign_ * sizeof(TX) - ops::CeilAlign<int64_t>(halfLength * sizeof(TX), BLOCK_TYPE_SIZE)) /
+                    BLOCK_TYPE_SIZE;
+                copyInParams = {
+                    static_cast<uint16_t>(currSNum * currDNum), static_cast<uint32_t>(halfLength * sizeof(TX)),
+                    static_cast<uint32_t>((tilingData_->D - halfLength) * sizeof(TX)), static_cast<uint32_t>(ubGap), 0};
+                DataCopyPad(xTensor, xGm_[offset], copyInParams, padParams);
+                DataCopyPad(xTensor[halfStride], xGm_[offset + halfLength], copyInParams, padParams);
+            }
+        } else {
+            DataCopyPad(xTensor, xGm_[offset], copyInParams, padParams);
+        }
         xInQue_.EnQue(xTensor);
         xTensor = xInQue_.DeQue<TX>();
         yTensor = yOutQue_.AllocTensor<TX>();
@@ -176,7 +219,28 @@ __aicore__ inline void RotaryPositionEmbeddingBABMixed<TX>::ProcessN(const Local
         xInQue_.FreeTensor(xTensor);
         yOutQue_.EnQue(yTensor);
         yTensor = yOutQue_.DeQue<TX>();
-        DataCopyPad(yOutGm_[offset], yTensor, copyOutParams);
+        if (tilingData_->rotaryMode == static_cast<int64_t>(InplacePartialRotaryPosEmbeddingMode::HALF)) {
+            if (dAlign_ == tilingData_->sliceLength) {
+                // Halves are contiguous in UB; a single descriptor covers the whole slice.
+                copyOutParams = {static_cast<uint16_t>(currSNum * currDNum),
+                                 static_cast<uint32_t>(tilingData_->sliceLength * sizeof(TX)), 0,
+                                 static_cast<uint32_t>((tilingData_->D - tilingData_->sliceLength) * sizeof(TX)), 0};
+                DataCopyPad(yOutGm_[offset], yTensor, copyOutParams);
+            } else {
+                const int64_t halfLength = tilingData_->sliceLength / HALF_INTERLEAVE_COEF;
+                const int64_t halfStride = dAlign_ / HALF_INTERLEAVE_COEF;
+                const int64_t ubGap =
+                    (dAlign_ * sizeof(TX) - ops::CeilAlign<int64_t>(halfLength * sizeof(TX), BLOCK_TYPE_SIZE)) /
+                    BLOCK_TYPE_SIZE;
+                copyOutParams = {static_cast<uint16_t>(currSNum * currDNum),
+                                 static_cast<uint32_t>(halfLength * sizeof(TX)), static_cast<uint32_t>(ubGap),
+                                 static_cast<uint32_t>((tilingData_->D - halfLength) * sizeof(TX)), 0};
+                DataCopyPad(yOutGm_[offset], yTensor, copyOutParams);
+                DataCopyPad(yOutGm_[offset + halfLength], yTensor[halfStride], copyOutParams);
+            }
+        } else {
+            DataCopyPad(yOutGm_[offset], yTensor, copyOutParams);
+        }
         yOutQue_.FreeTensor(yTensor);
     }
 }
@@ -192,9 +256,8 @@ __aicore__ inline void RotaryPositionEmbeddingBABMixed<TX>::Compute(const LocalT
         InterleaveModeVFMixed<TX>(inTensor, cosTensor, sinTensor, outTensor, tilingData_->sliceLength, currSNum,
                                   currDNum);
     } else if (tilingData_->rotaryMode == static_cast<int64_t>(InplacePartialRotaryPosEmbeddingMode::HALF)) {
-        // For HALF mode, need to implement HalfAlignVFMixed
-        InterleaveModeVFMixed<TX>(inTensor, cosTensor, sinTensor, outTensor, tilingData_->sliceLength, currSNum,
-                                  currDNum);
+        HalfAlignVFMixed<TX>(inTensor, cosTensor, sinTensor, outTensor, tilingData_->sliceLength, dAlign_, dAlignFloat_,
+                             currSNum, currDNum);
     } else if (tilingData_->rotaryMode == static_cast<int64_t>(InplacePartialRotaryPosEmbeddingMode::QUARTER)) {
         // For QUARTER mode, need to implement QuarterAlignVFMixed
         InterleaveModeVFMixed<TX>(inTensor, cosTensor, sinTensor, outTensor, tilingData_->sliceLength, currSNum,

@@ -193,35 +193,53 @@ class AclnnInplacePartialRotaryMulTestSpec:
         return _torch_rotary_golden(xRef, cos, sin, int(rotary_mode), partialSlice)
 
 
+_TORCH_MODE_INT = {"half": 0, "interleave": 1, "quarter": 2, "interleave-half": 3}
+
+
+def _torch_mode(rotary_mode):
+    if isinstance(rotary_mode, str):
+        key = rotary_mode.lower()
+        if key not in _TORCH_MODE_INT:
+            raise ValueError("invalid rotary_mode: %s" % rotary_mode)
+        return _TORCH_MODE_INT[key]
+    return int(rotary_mode)
+
+
 class TorchInplacePartialRotaryMulTestSpec:
     @staticmethod
     def golden(x, r1, r2, *, rotary_mode="interleave", partial_slice=None, **kwargs):
-        if rotary_mode != "interleave":
-            raise ValueError("rotary_mode only supports interleave")
-        return _torch_rotary_golden(x, r1, r2, 1, partial_slice)
+        mode = _torch_mode(rotary_mode)
+        if mode not in (0, 1):
+            raise ValueError("rotary_mode only supports 'half' and 'interleave'")
+        return _torch_rotary_golden(x, r1, r2, mode, partial_slice)
 
 
 def _torch_forward_third_party(
     x, cos, sin, rotary_mode=0, partial_slice=(0, 0), **kwargs
 ):
-    """Torch composition using indexed pairs, independent of apply_rotary."""
+    """Torch composition independent of apply_rotary, for half and interleave modes."""
     import torch
 
     start, end = partial_slice
     result = x.clone()
     if start == end:
         return [result]
-    if int(rotary_mode) != 1:
-        raise ValueError("third-party reference only supports interleave")
+    mode = int(rotary_mode)
+    if mode not in (0, 1):
+        raise ValueError("third-party reference only supports half and interleave")
     # BF16 products can overflow a float32 intermediate before cancellation.
     compute_dtype = (
         torch.float64 if x.dtype in (torch.bfloat16, torch.float64) else torch.float32
     )
     part = x[..., start:end].to(compute_dtype)
-    indexes = torch.arange(end - start, device=x.device) ^ 1
-    signs = torch.ones(end - start, dtype=part.dtype, device=x.device)
-    signs[::2] = -1
-    rotated = torch.index_select(part, -1, indexes) * signs
+    if mode == 0:
+        half = (end - start) // 2
+        rotated = torch.cat((-part[..., half:], part[..., :half]), dim=-1)
+    else:
+        indexes = torch.arange(end - start, device=x.device) ^ 1
+        signs = torch.ones(end - start, dtype=part.dtype, device=x.device)
+        signs[::2] = -1
+        rotated = torch.index_select(part, -1, indexes) * signs
     result[..., start:end] = (
         part * cos.to(compute_dtype) + rotated * sin.to(compute_dtype)
     ).to(x.dtype)
@@ -239,10 +257,11 @@ def _aclnn_forward_third_party(
 def _e2e_forward_third_party(
     x, r1, r2, *, rotary_mode="interleave", partial_slice=None, **kwargs
 ):
-    if rotary_mode != "interleave":
-        raise ValueError("rotary_mode only supports interleave")
+    mode = _torch_mode(rotary_mode)
+    if mode not in (0, 1):
+        raise ValueError("rotary_mode only supports 'half' and 'interleave'")
     return _torch_forward_third_party(
-        x, r1, r2, 1, (0, 0) if partial_slice is None else partial_slice
+        x, r1, r2, mode, (0, 0) if partial_slice is None else partial_slice
     )
 
 

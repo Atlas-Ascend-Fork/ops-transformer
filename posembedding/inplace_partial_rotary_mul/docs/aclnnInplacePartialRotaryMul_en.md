@@ -49,6 +49,24 @@
     x = x * cos + x\_rotate * sin
     $$
 
+    (2) half mode (rotary_mode = 0), applied to the slice [start, end), L=end-start:
+
+    $$
+    x1 = x[..., :L/2].view(-1, 1)
+    $$
+
+    $$
+    x2 = x[..., L/2:].view(-1, 1)
+    $$
+
+    $$
+    x\_rotate = torch.cat((-x2, x1), dim=-1).view(x.shape[0], x.shape[1], x.shape[2], x.shape[3])
+    $$
+
+    $$
+    x = x * cos + x\_rotate * sin
+    $$
+
 - partialSlice parameter description: Supports partial rotary position encoding on the last dimension of the input tensor. The `partialSlice` parameter specifies the [start, end) range. Rotary position encoding is performed only on the data in this range.
 
 ## Function Prototype
@@ -135,7 +153,7 @@ aclnnStatus aclnnInplacePartialRotaryMul(
       <td>rotary_mode</td>
       <td>Input</td>
       <td>Rotary mode.</td>
-      <td>0 indicates half mode, 1 indicates interleave mode. Currently, only interleave mode is supported.</td>
+      <td>0 indicates half mode, 1 indicates interleave mode.</td>
       <td>INT64</td>
       <td>-</td>
       <td>-</td>
@@ -195,7 +213,7 @@ aclnnStatus aclnnInplacePartialRotaryMul(
   <td rowspan="4" align="left">161002</td>
   <td align="left">The data type of the passed-in xRef, cos, or sin is not in the supported range, or the data types of cos and sin are inconsistent, or the precision combination does not meet the requirement.</td>
   </tr>
-  <tr><td align="left">The passed-in rotary_mode is not 1 (only the interleave mode is supported).</td></tr>
+  <tr><td align="left">The passed-in rotary_mode is not 0 or 1 (only the half and interleave modes are supported).</td></tr>
   <tr><td align="left">The passed-in partialSlice length is not 2, or the value range is invalid.</td></tr>
   <tr><td align="left">The shapes of the passed-in xRef, cos, and sin do not meet the constraints (the number of dimensions is not 4, or the shapes of cos and sin are inconsistent, or the size of the last dimension of xRef exceeds 1024, or the last dimension of xRef is not a multiple of 2, or the length of the partialSlice slice is not a multiple of 2).</td></tr>
   </table>
@@ -248,16 +266,16 @@ aclnnStatus aclnnInplacePartialRotaryMul(
 - Deterministic computation:
   - aclnnInplacePartialRotaryMul defaults to a deterministic implementation.
 - Non-contiguous tensors are not supported.
-- Only the interleave mode (rotary_mode = 1) is supported.
+- Ascend 950PR&950DT and Ascend 960DT products support the half mode (rotary_mode = 0) and the interleave mode (rotary_mode = 1); Atlas A3 and Atlas A2 products support only the interleave mode (rotary_mode = 1).
 - Inplace execution: the input xRef and the output share the same tensor, and the computation result is written back to the input xRef directly.
 - The shape of the input tensor xRef is in BSND layout. The shape constraints of each parameter are as follows:
   - The size of the last dimension (D) of the input tensor xRef does not exceed 1024.
-  - In interleave mode (rotary_mode = 1), the size of the last dimension (D) of xRef must be a multiple of 2. The partialSlice slice length (that is, partialSlice[1] - partialSlice[0]) must be a multiple of 2.
+  - In half mode (rotary_mode = 0) or interleave mode (rotary_mode = 1), the size of the last dimension (D) of xRef must be a multiple of 2. The partialSlice slice length (that is, partialSlice[1] - partialSlice[0]) must be a multiple of 2.
   - The size of the last dimension of the input tensors cos and sin must be the same and must equal the partialSlice slice length (that is, partialSlice[1] - partialSlice[0]).
   - The shape of cos/sin must satisfy the [broadcast relationship](../../../docs/en/context/broadcast_relationship.md) with xRef. The following constraints apply:
 
-    <!-- npu="950" id8 -->
-    - <term>Ascend 950PR&950DT products</term>: Currently, only BSND, B1ND, B11D, and 111D layouts are supported for the shape of cos/sin.
+    <!-- npu="950,960" id8 -->
+    - <term>Ascend 950PR&950DT products</term>, <term>Ascend 960DT products</term>: Currently, only BSND, B1ND, B11D, and 111D layouts are supported for the shape of cos/sin.
     <!-- end id8 -->
     <!-- npu="A3,910b" id9 -->
     - <term>Atlas A3 products</term> and <term>Atlas A2 products</term>: Currently, only BS1D and B11D layouts are supported for the shape of cos/sin, which requires the B axis to be the same.

@@ -48,6 +48,20 @@
 
     最终将$x_{out}$原地写回`x[..., start:end]`。其中，$x$表示参数`x`，$\cos$表示参数`r1`，$\sin$表示参数`r2`。当`start`与`end`相等时，不执行旋转位置编码，`x`保持不变。反向算子`inplace_partial_rotary_mul_backward`同样支持空Tensor和切片长度为零的场景（执行no-op，详见[约束说明](#约束说明)）。
 
+    half模式（`rotary_mode`为`"half"`）下，设`partial_slice=[start, end]`，L=end-start，被旋转的局部张量为：
+
+    $$x_{slice} = x[..., start:end]$$
+
+    $$x_1 = x_{slice}[..., :L/2]$$
+
+    $$x_2 = x_{slice}[..., L/2:]$$
+
+    $$x_{rotate} = \mathrm{cat}((-x_2, x_1), \mathrm{dim}=-1)$$
+
+    $$x_{out} = x_{slice} \cdot \cos + x_{rotate} \cdot \sin$$
+
+    最终将$x_{out}$原地写回`x[..., start:end]`。
+
 - **说明**：
 
   - 输入`x`采用BSND维度格式，其中B（Batch）表示批量大小，S（Seq-Length）表示序列长度，N（Head-Num）表示多头数，D（Head-Dim）表示每个头的隐藏维度大小。
@@ -66,7 +80,7 @@ cann_ops_transformer.inplace_partial_rotary_mul(x, r1, r2, *, rotary_mode="inter
 | x | Tensor | 必选 | 待执行旋转位置编码的张量，对应公式中的x，Inplace模式下，计算结果直接写回该Tensor。 | bfloat16、float16、float32 | (B, S, N, D) |
 | r1 | Tensor | 必选 | 位置编码张量，对应公式中的cos分量。 | bfloat16、float16、float32 | 4维，需与x满足广播关系 |
 | r2 | Tensor | 必选 | 位置编码张量，对应公式中的sin分量，`r2`和`r1`的数据类型必须一致。 | bfloat16、float16、float32 | 4维，需与x满足广播关系 |
-| rotary_mode | str | 可选 | 旋转模式。当前仅支持"interleave"，默认值为"interleave"。 | - | - |
+| rotary_mode | str | 可选 | 旋转模式。支持"half"和"interleave"，默认值为"interleave"。 | - | - |
 | partial_slice | List[int] | 可选 | 部分旋转的切片范围[start, end)，作用于x的最后一维D维。默认值为None，接口内部按[0, 0]处理。 | - | - |
 
 ## 返回值说明
@@ -79,14 +93,15 @@ cann_ops_transformer.inplace_partial_rotary_mul(x, r1, r2, *, rotary_mode="inter
 
 - 该接口支持训练、推理场景下使用。
 - 该接口支持单算子模式和图模式调用。
+- 该算子当前版本支持half模式（`rotary_mode="half"`）和interleave模式（`rotary_mode="interleave"`）。quarter（2）、interleave-half（3）模式暂未实现。
 - 不支持非连续Tensor。
 - `x`最后一维D大小不超过1024，且D必须为2的倍数。
 - `partial_slice`必须包含两个整数，满足`start >= 0`、`end >= 0`、`end <= D`、`end - start >= 0`。
 - `partial_slice`切片长度（即`end - start`）必须为2的倍数。当`end`和`start`相等时（切片长度为零），正向和反向计算均执行no-op，直接返回。
 - `r1`、`r2`最后一维大小必须相同，且必须等于`partial_slice`的切片长度（即`end - start`）。
 - `r1`、`r2`的shape必须与`x[..., start:end]`满足广播关系，且存在如下约束：
-  <!-- npu="950" id8 -->
-  - <term>Ascend 950PR&950DT系列产品</term>：`r1`、`r2`的shape当前只支持BSND、B1ND、B11D、111D排布。
+  <!-- npu="950,960" id8 -->
+  - <term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：`r1`、`r2`的shape当前只支持BSND、B1ND、B11D、111D排布。
   <!-- end id8 -->
   <!-- npu="A3,910b" id9 -->
   - <term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>：`r1`、`r2`的shape当前只支持BS1D、B11D排布。

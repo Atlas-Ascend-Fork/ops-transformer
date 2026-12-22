@@ -29,7 +29,8 @@ void InplacePartialRotaryMul(at::Tensor& x, const at::Tensor& r1, const at::Tens
     TORCH_CHECK(it != mode_map.end(),
                 "rotary_mode must be one of 'half', 'interleave', 'quarter', 'interleave-half', got '", rotaryMode,
                 "'.");
-    TORCH_CHECK(rotaryMode == "interleave", "rotary_mode only supports 'interleave', got '", rotaryMode, "'.");
+    TORCH_CHECK(rotaryMode == "half" || rotaryMode == "interleave",
+                "rotary_mode only supports 'half' and 'interleave', got '", rotaryMode, "'.");
     int64_t modeInt = it->second;
 
     ACLNN_CMD(aclnnInplacePartialRotaryMul, x, r1, r2, modeInt, partialSlice);

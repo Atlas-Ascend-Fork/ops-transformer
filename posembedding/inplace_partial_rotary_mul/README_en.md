@@ -38,6 +38,23 @@ English | [简体中文](./README.md)
     x = x * cos + x\_rotate * sin
     $$
 
+    half mode (rotary_mode equals 0), applied to the slice [start, end), L=end-start:
+    $$
+    x1 = x[..., :L/2]
+    $$
+
+    $$
+    x2 = x[..., L/2:]
+    $$
+
+    $$
+    x\_rotate = torch.cat((-x2, x1), dim=-1)
+    $$
+
+    $$
+    x = x * cos + x\_rotate * sin
+    $$
+
 ## Parameter Description
 
 <table style="undefined;table-layout: fixed; width: 1200px">
@@ -82,7 +99,7 @@ English | [简体中文](./README.md)
   <tr>
     <td>rotary_mode</td>
     <td>Input</td>
-    <td>Rotary mode in the formula. Currently only the interleave mode (rotary_mode=1) is supported.</td>
+    <td>Rotary mode in the formula: 0 indicates half mode and 1 indicates interleave mode.</td>
     <td>INT64</td>
     <td>-</td>
   </tr>
@@ -100,15 +117,15 @@ English | [简体中文](./README.md)
 
 - Input tensor xRef supports only contiguous tensors. Non-contiguous tensors are not supported (xRef is written back in place in Inplace mode; a non-contiguous xRef cannot be written back correctly). cos and sin support non-contiguous tensors.
 - The last dimension (D) of the input tensor xRef must not exceed 1024.
-- In interleave mode (rotary_mode = 1), the last dimension (D) of xRef must be a multiple of 2.
+- In half mode (rotary_mode = 0) or interleave mode (rotary_mode = 1), the last dimension (D) of xRef must be a multiple of 2, and the partialSlice slice length (that is, partialSlice[1] - partialSlice[0]) must be a multiple of 2.
 - The last dimensions of cos and sin must have the same size. If the slice is nonempty, this size must equal the slice length (`partialSlice[1] - partialSlice[0]`).
 - partialSlice constraints: sliceStart ≥ 0, sliceEnd ≥ 0, sliceEnd ≤ the size of the last dimension (D) of xRef, sliceLength = sliceEnd - sliceStart >= 0. When sliceEnd equals sliceStart, rotary position encoding is not performed and the function returns directly.
-- Only the interleave mode (rotary_mode = 1) is supported.
+- Ascend 950PR&950DT and Ascend 960DT products support the half mode (rotary_mode = 0) and the interleave mode (rotary_mode = 1); Atlas A3 and Atlas A2 products support only the interleave mode (rotary_mode = 1).
 - In-place execution: the input xRef and the output share the same tensor, and the computation result is written back to the input xRef directly.
 - The shape of xRef is BSND.
 - The shapes of cos/sin must be broadcastable to xRef, subject to the following constraints:
 
-  - <term>Ascend 950PR&950DT products</term>:
+  - <term>Ascend 950PR&950DT products</term>, <term>Ascend 960DT products</term>:
     The shapes of cos/sin currently support only the BSND, B1ND, B11D, and 111D layouts.
 
   - <term>Atlas A3 products</term>, <term>Atlas A2 products</term>:

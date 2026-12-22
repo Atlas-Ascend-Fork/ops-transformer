@@ -14,6 +14,7 @@
  */
 #include "kernel_operator.h"
 #include "arch35/inplace_partial_rotary_mul_bab.h"
+#include "arch35/inplace_partial_rotary_mul_bab_batched.h"
 #include "arch35/inplace_partial_rotary_mul_ab.h"
 #include "arch35/inplace_partial_rotary_mul_aba_and_ba.h"
 #include "arch35/inplace_partial_rotary_mul_a_and_b.h"
@@ -74,9 +75,19 @@ extern "C" __global__ __aicore__ void inplace_partial_rotary_mul(GM_ADDR x, GM_A
     } else if (TILING_KEY_IS(TILING_KEY_BAB)) {
         GET_TILING_DATA_WITH_STRUCT(InplacePartialRopeRegbaseTilingData, tiling_data_in, tiling);
         const InplacePartialRopeRegbaseTilingData* __restrict tilingData = &tiling_data_in;
-        InplacePartialRotaryMul::RotaryPositionEmbeddingBAB<DTYPE_X> op(&pipe, tilingData);
-        op.Init(x, cos, sin, y);
-        op.Process();
+        // Fast batched path is validated for non-fp32 and prefix/suffix slices.
+        // fp32 BAB and middle slices regress (precision / MTE2-MTE3), so fall
+        // back to the original BAB implementation for those shapes.
+        if (tilingData->rotaryMode == static_cast<int64_t>(InplacePartialRotaryPosEmbeddingMode::HALF) &&
+            sizeof(DTYPE_X) != 4 && (tilingData->sliceStart == 0 || tilingData->sliceEnd == tilingData->D)) {
+            InplacePartialRotaryMul::RotaryPositionEmbeddingBABBatched<DTYPE_X> op(&pipe, tilingData);
+            op.Init(x, cos, sin, y);
+            op.Process();
+        } else {
+            InplacePartialRotaryMul::RotaryPositionEmbeddingBAB<DTYPE_X> op(&pipe, tilingData);
+            op.Init(x, cos, sin, y);
+            op.Process();
+        }
     } else if (TILING_KEY_IS(TILING_KEY_AB)) {
         GET_TILING_DATA_WITH_STRUCT(InplacePartialRopeRegbaseTilingData, tiling_data_in, tiling);
         const InplacePartialRopeRegbaseTilingData* __restrict tilingData = &tiling_data_in;

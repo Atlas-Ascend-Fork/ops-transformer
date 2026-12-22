@@ -48,6 +48,109 @@ protected:
     }
 };
 
+struct InplacePartialRotaryMulTilingDataMirror {
+    int64_t b;
+    int64_t cosB;
+    int64_t s;
+    int64_t d;
+    int64_t n;
+    int64_t blockNumB;
+    int64_t blockFactorB;
+    int64_t blockNumS;
+    int64_t blockFactorS;
+    int64_t ubLoopNumS;
+    int64_t ubFactorS;
+    int64_t ubTailFactorS;
+    int64_t ubLoopNumB;
+    int64_t ubFactorB;
+    int64_t ubTailFactorB;
+    int64_t ubLoopNumN;
+    int64_t ubFactorN;
+    int64_t ubTailFactorN;
+    int64_t rotaryMode;
+};
+
+struct InplacePartialRotaryMulHalfLayoutCase {
+    const char* name;
+    vector<int64_t> xShape;
+    vector<int64_t> cosSinShape;
+    ge::DataType xDtype;
+    ge::DataType cosSinDtype;
+    uint64_t tilingKey;
+};
+
+class InplacePartialRotaryMulHalfLayoutTiling : public testing::TestWithParam<InplacePartialRotaryMulHalfLayoutCase> {};
+
+static gert::StorageShape MakeStorageShape(const vector<int64_t>& dims)
+{
+    gert::StorageShape shape;
+    for (int64_t dim : dims) {
+        shape.MutableOriginShape().AppendDim(dim);
+        shape.MutableStorageShape().AppendDim(dim);
+    }
+    return shape;
+}
+
+TEST_P(InplacePartialRotaryMulHalfLayoutTiling, SupportsHalf)
+{
+    const auto& testCase = GetParam();
+    optiling::InplacePartialRotaryPositionEmbeddingCompileInfo compileInfo = {};
+    gert::TilingContextPara::TensorDescription xDesc(MakeStorageShape(testCase.xShape), testCase.xDtype, ge::FORMAT_ND);
+    gert::TilingContextPara::TensorDescription cosSinDesc(MakeStorageShape(testCase.cosSinShape), testCase.cosSinDtype,
+                                                          ge::FORMAT_ND);
+    gert::TilingContextPara tilingPara(
+        "InplacePartialRotaryMul", {xDesc, cosSinDesc, cosSinDesc}, {xDesc},
+        {
+            {"rotary_mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+            {"partial_slice", Ops::Transformer::AnyValue::CreateFrom<vector<int64_t>>({3, 37})},
+        },
+        &compileInfo, "Ascend950", 64, 253952);
+
+    ExecuteTestCase(tilingPara, ge::GRAPH_SUCCESS, testCase.tilingKey, "", {16 * 1024 * 1024});
+}
+
+INSTANTIATE_TEST_SUITE_P(AllLayoutsAndDtypes, InplacePartialRotaryMulHalfLayoutTiling,
+                         testing::Values(
+                             InplacePartialRotaryMulHalfLayoutCase{
+                                 "A_FP16", {2, 4, 8, 96}, {2, 4, 8, 34}, ge::DT_FLOAT16, ge::DT_FLOAT16, 20040},
+                             InplacePartialRotaryMulHalfLayoutCase{
+                                 "B_FP16", {2, 4, 8, 96}, {1, 1, 1, 34}, ge::DT_FLOAT16, ge::DT_FLOAT16, 20041},
+                             InplacePartialRotaryMulHalfLayoutCase{
+                                 "AB_FP16", {4, 2, 8, 96}, {4, 1, 1, 34}, ge::DT_FLOAT16, ge::DT_FLOAT16, 20030},
+                             InplacePartialRotaryMulHalfLayoutCase{
+                                 "ABA_FP16", {2, 8, 4, 96}, {2, 1, 4, 34}, ge::DT_FLOAT16, ge::DT_FLOAT16, 20010},
+                             InplacePartialRotaryMulHalfLayoutCase{
+                                 "BA_FP16", {2, 8, 4, 96}, {1, 1, 4, 34}, ge::DT_FLOAT16, ge::DT_FLOAT16, 20011},
+                             InplacePartialRotaryMulHalfLayoutCase{
+                                 "BAB_FP16", {2, 4, 8, 96}, {1, 4, 1, 34}, ge::DT_FLOAT16, ge::DT_FLOAT16, 20020},
+                             InplacePartialRotaryMulHalfLayoutCase{
+                                 "A_BF16_FP32", {2, 4, 8, 96}, {2, 4, 8, 34}, ge::DT_BF16, ge::DT_FLOAT, 20140},
+                             InplacePartialRotaryMulHalfLayoutCase{
+                                 "B_BF16_FP32", {2, 4, 8, 96}, {1, 1, 1, 34}, ge::DT_BF16, ge::DT_FLOAT, 20141},
+                             InplacePartialRotaryMulHalfLayoutCase{
+                                 "AB_BF16_FP32", {4, 2, 8, 96}, {4, 1, 1, 34}, ge::DT_BF16, ge::DT_FLOAT, 20130},
+                             InplacePartialRotaryMulHalfLayoutCase{
+                                 "ABA_BF16_FP32", {2, 8, 4, 96}, {2, 1, 4, 34}, ge::DT_BF16, ge::DT_FLOAT, 20110},
+                             InplacePartialRotaryMulHalfLayoutCase{
+                                 "BA_BF16_FP32", {2, 8, 4, 96}, {1, 1, 4, 34}, ge::DT_BF16, ge::DT_FLOAT, 20111},
+                             InplacePartialRotaryMulHalfLayoutCase{
+                                 "BAB_BF16_FP32", {2, 4, 8, 96}, {1, 4, 1, 34}, ge::DT_BF16, ge::DT_FLOAT, 20120},
+                             InplacePartialRotaryMulHalfLayoutCase{
+                                 "A_FP16_FP32", {2, 4, 8, 96}, {2, 4, 8, 34}, ge::DT_FLOAT16, ge::DT_FLOAT, 20240},
+                             InplacePartialRotaryMulHalfLayoutCase{
+                                 "B_FP16_FP32", {2, 4, 8, 96}, {1, 1, 1, 34}, ge::DT_FLOAT16, ge::DT_FLOAT, 20241},
+                             InplacePartialRotaryMulHalfLayoutCase{
+                                 "AB_FP16_FP32", {4, 2, 8, 96}, {4, 1, 1, 34}, ge::DT_FLOAT16, ge::DT_FLOAT, 20230},
+                             InplacePartialRotaryMulHalfLayoutCase{
+                                 "ABA_FP16_FP32", {2, 8, 4, 96}, {2, 1, 4, 34}, ge::DT_FLOAT16, ge::DT_FLOAT, 20210},
+                             InplacePartialRotaryMulHalfLayoutCase{
+                                 "BA_FP16_FP32", {2, 8, 4, 96}, {1, 1, 4, 34}, ge::DT_FLOAT16, ge::DT_FLOAT, 20211},
+                             InplacePartialRotaryMulHalfLayoutCase{
+                                 "BAB_FP16_FP32", {2, 4, 8, 96}, {1, 4, 1, 34}, ge::DT_FLOAT16, ge::DT_FLOAT, 20220}),
+                         [](const testing::TestParamInfo<InplacePartialRotaryMulHalfLayoutCase>& info) {
+                             return info.param.name;
+                         });
+
 // ============================================================================
 // 1. AAndB TilingClass — NO_BROADCAST layout (TilingKey A: 20040)
 // ============================================================================
@@ -699,7 +802,128 @@ TEST_F(InplacePartialRotaryMulTilingA5, boundary_large_b)
 // 10. 参数校验 — 非法输入（预期 GRAPH_FAILED）
 // ============================================================================
 
-// mode != 1 非法
+// mode=0 HALF 在非空且长度为偶数的切片下可接受。
+TEST_F(InplacePartialRotaryMulTilingA5, half_mode_partial_slice_fp16)
+{
+    optiling::InplacePartialRotaryPositionEmbeddingCompileInfo compileInfo = {};
+    gert::TilingContextPara tilingPara(
+        "InplacePartialRotaryMul",
+        {
+            {{{2, 4, 8, 96}, {2, 4, 8, 96}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+            {{{2, 4, 8, 34}, {2, 4, 8, 34}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+            {{{2, 4, 8, 34}, {2, 4, 8, 34}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+        },
+        {
+            {{{2, 4, 8, 96}, {2, 4, 8, 96}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+        },
+        {
+            {"rotary_mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+            {"partial_slice", Ops::Transformer::AnyValue::CreateFrom<vector<int64_t>>({3, 37})},
+        },
+        &compileInfo, kSocVersion, k950CoreNum, k950UbSize);
+
+    uint64_t expectTilingKey = 20040;
+    vector<size_t> expectWorkspaces = {16 * 1024 * 1024};
+    ExecuteTestCase(tilingPara, ge::GRAPH_SUCCESS, expectTilingKey, "", expectWorkspaces);
+}
+
+// INTERLEAVE BAB 保持原有 tile 因子；HALF 规划不得改变既有路由。
+TEST_F(InplacePartialRotaryMulTilingA5, interleave_bab_tiling_is_unchanged)
+{
+    optiling::InplacePartialRotaryPositionEmbeddingCompileInfo compileInfo = {};
+    gert::TilingContextPara tilingPara(
+        "InplacePartialRotaryMul",
+        {
+            {{{2, 4, 8, 64}, {2, 4, 8, 64}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+            {{{1, 4, 1, 64}, {1, 4, 1, 64}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+            {{{1, 4, 1, 64}, {1, 4, 1, 64}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+        },
+        {
+            {{{2, 4, 8, 64}, {2, 4, 8, 64}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+        },
+        {
+            {"rotary_mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(1)},
+            {"partial_slice", Ops::Transformer::AnyValue::CreateFrom<vector<int64_t>>({0, 64})},
+        },
+        &compileInfo, kSocVersion, k950CoreNum, k950UbSize);
+
+    TilingInfo tilingInfo;
+    ASSERT_TRUE(ExecuteTiling(tilingPara, tilingInfo));
+    ASSERT_EQ(tilingInfo.tilingKey, 20020);
+    const auto* tilingData =
+        reinterpret_cast<const InplacePartialRotaryMulTilingDataMirror*>(tilingInfo.tilingData.get());
+    EXPECT_EQ(tilingData->rotaryMode, 1);
+    EXPECT_EQ(tilingData->ubFactorB, 1);
+    EXPECT_EQ(tilingData->ubFactorS, 1);
+    EXPECT_EQ(tilingData->ubFactorN, 8);
+}
+
+// HALF BAB 按存活 UB 缓冲峰值推导 tile：X*2 + Y*2 + COS*1 + SIN*1。
+TEST_F(InplacePartialRotaryMulTilingA5, half_bab_tiling_fits_peak_live_buffers)
+{
+    optiling::InplacePartialRotaryPositionEmbeddingCompileInfo compileInfo = {};
+    gert::TilingContextPara tilingPara(
+        "InplacePartialRotaryMul",
+        {
+            {{{128, 4, 8, 64}, {128, 4, 8, 64}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+            {{{1, 4, 1, 64}, {1, 4, 1, 64}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+            {{{1, 4, 1, 64}, {1, 4, 1, 64}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+        },
+        {
+            {{{128, 4, 8, 64}, {128, 4, 8, 64}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+        },
+        {
+            {"rotary_mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+            {"partial_slice", Ops::Transformer::AnyValue::CreateFrom<vector<int64_t>>({0, 64})},
+        },
+        &compileInfo, kSocVersion, k950CoreNum, k950UbSize);
+
+    TilingInfo tilingInfo;
+    ASSERT_TRUE(ExecuteTiling(tilingPara, tilingInfo));
+    ASSERT_EQ(tilingInfo.tilingKey, 20020);
+    const auto* tilingData =
+        reinterpret_cast<const InplacePartialRotaryMulTilingDataMirror*>(tilingInfo.tilingData.get());
+    const int64_t rowBytes = 64 * sizeof(uint16_t);
+    const int64_t xOrYBytes = tilingData->ubFactorB * tilingData->ubFactorS * tilingData->ubFactorN * rowBytes;
+    const int64_t cosOrSinBytes = tilingData->ubFactorS * rowBytes;
+    const int64_t peakUbBytes = 2 * xOrYBytes + 2 * xOrYBytes + cosOrSinBytes + cosOrSinBytes;
+    EXPECT_LE(peakUbBytes, static_cast<int64_t>(k950UbSize));
+    EXPECT_GT(tilingData->ubFactorB, 1);
+}
+
+// UB 较小时 planner 自动缩小 tile，而不是固定 tile 后失败。
+TEST_F(InplacePartialRotaryMulTilingA5, half_bab_tiling_adapts_to_small_ub)
+{
+    constexpr uint64_t kSmallUbSize = 4096;
+    optiling::InplacePartialRotaryPositionEmbeddingCompileInfo compileInfo = {};
+    gert::TilingContextPara tilingPara(
+        "InplacePartialRotaryMul",
+        {
+            {{{128, 4, 8, 64}, {128, 4, 8, 64}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+            {{{1, 4, 1, 64}, {1, 4, 1, 64}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+            {{{1, 4, 1, 64}, {1, 4, 1, 64}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+        },
+        {
+            {{{128, 4, 8, 64}, {128, 4, 8, 64}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+        },
+        {
+            {"rotary_mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+            {"partial_slice", Ops::Transformer::AnyValue::CreateFrom<vector<int64_t>>({0, 64})},
+        },
+        &compileInfo, kSocVersion, k950CoreNum, kSmallUbSize);
+
+    TilingInfo tilingInfo;
+    ASSERT_TRUE(ExecuteTiling(tilingPara, tilingInfo));
+    const auto* tilingData =
+        reinterpret_cast<const InplacePartialRotaryMulTilingDataMirror*>(tilingInfo.tilingData.get());
+    const int64_t rowBytes = 64 * sizeof(uint16_t);
+    const int64_t xOrYBytes = tilingData->ubFactorB * tilingData->ubFactorS * tilingData->ubFactorN * rowBytes;
+    const int64_t cosOrSinBytes = tilingData->ubFactorS * rowBytes;
+    EXPECT_LE(4 * xOrYBytes + 2 * cosOrSinBytes, static_cast<int64_t>(kSmallUbSize));
+    EXPECT_LT(tilingData->ubFactorB * tilingData->ubFactorS * tilingData->ubFactorN, 128 * 4 * 8);
+}
+
+// 非 0/1 的 mode 非法。
 TEST_F(InplacePartialRotaryMulTilingA5, invalid_mode)
 {
     optiling::InplacePartialRotaryPositionEmbeddingCompileInfo compileInfo = {};
@@ -714,7 +938,7 @@ TEST_F(InplacePartialRotaryMulTilingA5, invalid_mode)
             {{{2, 4, 8, 64}, {2, 4, 8, 64}}, ge::DT_FLOAT16, ge::FORMAT_ND},
         },
         {
-            {"rotary_mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+            {"rotary_mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(2)},
             {"partial_slice", Ops::Transformer::AnyValue::CreateFrom<vector<int64_t>>({0, 64})},
         },
         &compileInfo, kSocVersion, k950CoreNum, k950UbSize);
