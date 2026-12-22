@@ -544,6 +544,7 @@ aclnnStatus aclnnSparseFlashAttention(
 - <term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>：
   - N1支持1~128。
   - sparseBlockSizeOptional支持[1,128]，且要求是2的幂次方，在PageAttention场景下要求sparseBlockSizeOptional整除blockSize。
+  - 当sparseMode为3时，sparseIndices中每个有效索引对应的block须至少包含一个当前query可见的KV token。每行有效索引无需按升序排列，无效位置仅在尾部填充-1。
   - 仅在layoutKvOptional为PA_BSND时，key、value和keyRopeOptional支持首轴非连续，其余轴必须连续。
   - <term>Atlas A2系列产品</term>和<term>Atlas A3系列产品</term>的PA_BSND场景下，key、value和传入的keyRopeOptional的首轴stride须为各自每个token元素数的整数倍，换算成token行数后的物理页间距不得小于逻辑页大小。key和value的物理页间距必须一致，RoPE缓存可使用独立的物理页间距。
   - returnSoftmaxLse为True时，支持layoutKvOptional为PA_BSND，返回softmaxMax和softmaxSum；默认值仍为False。
@@ -680,7 +681,6 @@ int InitializeTensors(TensorResources& resources) {
     int64_t queryShapeSize = GetShapeSize(queryShape);
     int64_t keyShapeSize = GetShapeSize(keyShape);
     int64_t valueShapeSize = GetShapeSize(valueShape);
-    int64_t sparseIndicesShapeSize =  GetShapeSize(sparseIndicesShape);
     int64_t attentionOutShapeSize = GetShapeSize(attentionOutShape);
     int64_t softmaxMaxShapeSize = GetShapeSize(softmaxMaxShape);
     int64_t softmaxSumShapeSize = GetShapeSize(softmaxSumShape);
@@ -690,7 +690,7 @@ int InitializeTensors(TensorResources& resources) {
     std::vector<aclFloat16> queryHostData(queryShapeSize, 1);
     std::vector<aclFloat16> keyHostData(keyShapeSize, 1);
     std::vector<aclFloat16> valueHostData(valueShapeSize, 1);
-    std::vector<int32_t> sparseIndicesHostData(sparseIndicesShapeSize, 1);
+    std::vector<int32_t> sparseIndicesHostData = {0, -1, 1, 0};
     std::vector<aclFloat16> attentionOutHostData(attentionOutShapeSize, 1);
     std::vector<float> softmaxMaxHostData(softmaxMaxShapeSize, 1);
     std::vector<float> softmaxSumHostData(softmaxSumShapeSize, 1);

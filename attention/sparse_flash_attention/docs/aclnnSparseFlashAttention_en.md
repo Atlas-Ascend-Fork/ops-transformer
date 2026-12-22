@@ -526,6 +526,7 @@ aclnnStatus aclnnSparseFlashAttention(
 - <term>Atlas A3 products</term>, <term>Atlas A2 products</term>:
   - N1 supports any integer from 1 to 128.
   - sparseBlockSizeOptional supports [1,128] and must be a power of 2. In the PageAttention use case, sparseBlockSizeOptional must be divisible by blockSize.
+  - When sparseMode is 3, each valid index in sparseIndices must refer to a block containing at least one KV token visible to the current query. Valid indices in each row need not be in ascending order. Use -1 to pad unused positions only at the end of the row.
   - On <term>Atlas A2 products</term> and <term>Atlas A3 products</term>, key, value, and keyRopeOptional support axis-0 non-contiguity only when layoutKvOptional is PA_BSND; all other axes must be contiguous.
   - For PA_BSND on <term>Atlas A2 products</term> and <term>Atlas A3 products</term>, each cache axis-0 stride must be divisible by its number of elements per token. The physical page pitches, measured in token rows, must be at least the logical page size. The pitches of key and value must match. The pitch of keyRopeOptional may differ.
   - On <term>Atlas A2 products</term> and <term>Atlas A3 products</term>, returnSoftmaxLse=true supports PA_BSND and returns softmaxMax and softmaxSum for both contiguous and supported axis-0 non-contiguous inputs. The default remains false.
@@ -662,7 +663,6 @@ int InitializeTensors(TensorResources& resources) {
     int64_t queryShapeSize = GetShapeSize(queryShape);
     int64_t keyShapeSize = GetShapeSize(keyShape);
     int64_t valueShapeSize = GetShapeSize(valueShape);
-    int64_t sparseIndicesShapeSize =  GetShapeSize(sparseIndicesShape);
     int64_t attentionOutShapeSize = GetShapeSize(attentionOutShape);
     int64_t softmaxMaxShapeSize = GetShapeSize(softmaxMaxShape);
     int64_t softmaxSumShapeSize = GetShapeSize(softmaxSumShape);
@@ -672,7 +672,7 @@ int InitializeTensors(TensorResources& resources) {
     std::vector<aclFloat16> queryHostData(queryShapeSize, 1);
     std::vector<aclFloat16> keyHostData(keyShapeSize, 1);
     std::vector<aclFloat16> valueHostData(valueShapeSize, 1);
-    std::vector<int32_t> sparseIndicesHostData(sparseIndicesShapeSize, 1);
+    std::vector<int32_t> sparseIndicesHostData = {0, -1, 1, 0};
     std::vector<aclFloat16> attentionOutHostData(attentionOutShapeSize, 1);
     std::vector<float> softmaxMaxHostData(softmaxMaxShapeSize, 1);
     std::vector<float> softmaxSumHostData(softmaxSumShapeSize, 1);
