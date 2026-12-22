@@ -112,11 +112,17 @@ __simd_vf__ inline void FlashUpdateLastBasicVF(__ubuf__ float* dstUb, __ubuf__ f
     RegTensor<float> vreg_add;
     RegTensor<float> vreg_div;
     RegTensor<float> vreg_pre_exp_sum;
+    RegTensor<float> vreg_exp_sum_safe;
+    RegTensor<float> vreg_zero;
+    RegTensor<float> vreg_one;
 
     MaskReg preg_all = CreateMask<float, MaskPattern::ALL>();
     MaskReg preg_all_b16 = CreateMask<half, MaskPattern::ALL>();
+    MaskReg preg_eq_zero;
 
     LocalMemBar<MemType::VEC_STORE, MemType::VEC_LOAD>();
+    MicroAPI::Duplicate<float, float>(vreg_zero, 0.0f);
+    MicroAPI::Duplicate<float, float>(vreg_one, 1.0f);
 
     for (uint16_t i = 0; i < m; ++i) {
         DataCopy<half, MicroAPI::LoadDist::DIST_BRC_B16>(vreg_exp_max_half, expMaxUb + i * reduceSize);
@@ -126,13 +132,16 @@ __simd_vf__ inline void FlashUpdateLastBasicVF(__ubuf__ float* dstUb, __ubuf__ f
         Mul(vreg_pre_exp_sum, vreg_pre_exp_sum, vreg_exp_max, preg_all);
         Add(vreg_exp_sum, vreg_exp_sum, vreg_pre_exp_sum, preg_all);
         Store((__ubuf__ float*&)preExpSumUb + i, vreg_exp_sum, 1);
+        // 全 mask 行 expSum==0，避免 0/0 产生 NaN：分母 0 时替换为 1，输出自然为 0
+        MicroAPI::Compare<float, CMPMODE::EQ>(preg_eq_zero, vreg_exp_sum, vreg_zero, preg_all);
+        MicroAPI::Select<float>(vreg_exp_sum_safe, vreg_one, vreg_exp_sum, preg_eq_zero);
         for (uint16_t j = 0; j < dLoops; ++j) {
             DataCopy(vreg_input_pre, preUb + i * d + j * floatRepSize);
             DataCopy(vreg_input_cur, curUb + i * d + j * floatRepSize);
 
             Mul(vreg_mul, vreg_exp_max, vreg_input_pre, preg_all);
             Add(vreg_add, vreg_mul, vreg_input_cur, preg_all);
-            Div(vreg_div, vreg_add, vreg_exp_sum, preg_all);
+            Div(vreg_div, vreg_add, vreg_exp_sum_safe, preg_all);
 
             DataCopy<float, MicroAPI::StoreDist::DIST_NORM_B32>((__ubuf__ float*&)dstUb + i * d + j * floatRepSize,
                                                                 vreg_div, preg_all);
@@ -174,15 +183,24 @@ __simd_vf__ inline void LastDivNewVF(__ubuf__ float* dstUb, __ubuf__ float* preU
     constexpr uint16_t floatRepSize = 64;
     constexpr uint16_t dLoops = srcD / floatRepSize;
     RegTensor<float> vreg_exp_sum;
+    RegTensor<float> vreg_exp_sum_safe;
+    RegTensor<float> vreg_zero;
+    RegTensor<float> vreg_one;
     RegTensor<float> vreg_input_pre;
     RegTensor<float> vreg_div;
     MaskReg preg_all = CreateMask<float, MaskPattern::ALL>();
+    MaskReg preg_eq_zero;
 
+    MicroAPI::Duplicate<float, float>(vreg_zero, 0.0f);
+    MicroAPI::Duplicate<float, float>(vreg_one, 1.0f);
     for (uint16_t i = 0; i < m; ++i) {
         DataCopy<float, MicroAPI::LoadDist::DIST_BRC_B32>(vreg_exp_sum, expSumUb + i * REDUCE_SIZE);
+        // 全 mask 行 expSum==0，避免 0/0 产生 NaN：分母 0 时替换为 1，输出自然为 0
+        MicroAPI::Compare<float, CMPMODE::EQ>(preg_eq_zero, vreg_exp_sum, vreg_zero, preg_all);
+        MicroAPI::Select<float>(vreg_exp_sum_safe, vreg_one, vreg_exp_sum, preg_eq_zero);
         for (uint16_t j = 0; j < dLoops; ++j) {
             DataCopy(vreg_input_pre, preUb + i * d + j * floatRepSize);
-            Div(vreg_div, vreg_input_pre, vreg_exp_sum, preg_all);
+            Div(vreg_div, vreg_input_pre, vreg_exp_sum_safe, preg_all);
 
             DataCopy<float, MicroAPI::StoreDist::DIST_NORM_B32>((__ubuf__ float*&)dstUb + i * d + j * floatRepSize,
                                                                 vreg_div, preg_all);

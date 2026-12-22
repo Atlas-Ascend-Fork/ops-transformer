@@ -76,7 +76,6 @@ public:
 
     ConstInfoX constInfo;
 
-    const __gm__ QuantFlashAttnTilingData* __restrict tilingData;
     CubeBlockType cubeBlock;
     VecFaBlockType vecFaBlock;
     VecFdBlockType vecFdBlock;
@@ -132,10 +131,9 @@ public:
                                 __gm__ uint8_t* dequantScaleValue, __gm__ uint8_t* pScale, __gm__ uint8_t* softmaxLse,
                                 __gm__ uint8_t* attnOut, __gm__ uint8_t* workspace, __gm__ uint8_t* metadata,
                                 __gm__ uint8_t* sequsedQ, __gm__ uint8_t* sequsedKv,
-                                const __gm__ QuantFlashAttnTilingData* __restrict tiling)
+                                const QuantFlashAttnTilingData& tiling)
     {
-        this->tilingData = tiling;
-        InitConstInfo();
+        InitConstInfo(tiling);
         keyPtr = key;
         valuePtr = value;
 
@@ -211,7 +209,7 @@ public:
         }
     }
 
-    __aicore__ inline void InitConstInfo()
+    __aicore__ inline void InitConstInfo(const QuantFlashAttnTilingData& tiling)
     {
         if ASCEND_IS_AIC {
             constInfo.aicIdx = GetBlockIdx();
@@ -221,10 +219,10 @@ public:
             constInfo.subBlockIdx = 0;
         }
 
-        const auto& qfaBaseParams = this->tilingData->baseTiling.quantFlashAttnBaseParams;
-        const auto& qfaAttenMaskParams = this->tilingData->baseTiling.quantFlashAttnAttenMaskParams;
-        const auto& qfaPageAttentionParams = this->tilingData->baseTiling.quantFlashAttnPageAttentionParams;
-        const auto& qfaWorkspaceParams = this->tilingData->baseTiling.quantFlashAttnWorkspaceParams;
+        const auto& qfaBaseParams = tiling.baseTiling.quantFlashAttnBaseParams;
+        const auto& qfaAttenMaskParams = tiling.baseTiling.quantFlashAttnAttenMaskParams;
+        const auto& qfaPageAttentionParams = tiling.baseTiling.quantFlashAttnPageAttentionParams;
+        const auto& qfaWorkspaceParams = tiling.baseTiling.quantFlashAttnWorkspaceParams;
 
         constInfo.bSize = qfaBaseParams.bSize;
         constInfo.t1Size = qfaBaseParams.t1Size;

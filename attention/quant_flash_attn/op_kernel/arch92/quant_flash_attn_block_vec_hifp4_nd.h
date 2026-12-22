@@ -63,6 +63,8 @@ public:
 
     // mask GM->UB搬运(MTE2)与V消费的同步事件, MTE2_V事件ID空间独立, 0未占用
     static constexpr int32_t EVENT_ID_MASK_MTE2_V = 0;
+    // V消费完attenMaskUb后通知MTE2可复用该UB，避免下一subLoop搬运mask时踩踏上一subLoop仍在读取的mask
+    static constexpr int32_t EVENT_ID_MASK_V_MTE2 = 0;
 
     static constexpr ActualSeqLensMode Q_MODE = GetQActSeqMode<layout>();
 
@@ -373,6 +375,7 @@ public:
         LocalTensor<uint8_t> attenMaskUb = attenMaskUB;
 
         if constexpr (HAS_MASK) {
+            WaitFlag<HardEvent::V_MTE2>(EVENT_ID_MASK_V_MTE2);
             AttenMaskCopyIn(attenMaskUb, runInfo, subLoop, s2CalcSize);
         }
 
@@ -413,6 +416,9 @@ public:
                     actVecMSizeAlign, BASE_S2_C1_SIZE, s2CalcSize, static_cast<T>(pScaleValue), negativeFloatScalar,
                     subLoop, c1v1Loop, attenMaskUb);
             }
+        }
+        if constexpr (HAS_MASK) {
+            SetFlag<HardEvent::V_MTE2>(EVENT_ID_MASK_V_MTE2);
         }
         CrossCoreSetFlag<SYNC_MODE, PIPE_V>(FLAG_ID_V1_C1_BUFFER0 + subLoop % BUFFER_CNT4); // V1.calc trigger C1.Fix
 
@@ -808,6 +814,9 @@ public:
         SetFlag<HardEvent::MTE3_V>(EVENT_ID_PSCALE_MTE3_V_PING);
         SetFlag<HardEvent::MTE3_V>(EVENT_ID_PSCALE_MTE3_V_PONG);
         SetFlag<HardEvent::MTE3_V>(EVENT_ID_V2_MTE3_V);
+        if constexpr (HAS_MASK) {
+            SetFlag<HardEvent::V_MTE2>(EVENT_ID_MASK_V_MTE2);
+        }
         if constexpr (FLASH_DECODE) {
             SetFlag<HardEvent::MTE3_V>(EVENT_ID_FD_SUM_MTE3_V);
             SetFlag<HardEvent::MTE3_V>(EVENT_ID_FD_MAX_MTE3_V);
@@ -824,6 +833,9 @@ public:
         WaitFlag<HardEvent::MTE3_V>(EVENT_ID_PSCALE_MTE3_V_PING);
         WaitFlag<HardEvent::MTE3_V>(EVENT_ID_PSCALE_MTE3_V_PONG);
         WaitFlag<HardEvent::MTE3_V>(EVENT_ID_V2_MTE3_V);
+        if constexpr (HAS_MASK) {
+            WaitFlag<HardEvent::V_MTE2>(EVENT_ID_MASK_V_MTE2);
+        }
         if constexpr (FLASH_DECODE) {
             WaitFlag<HardEvent::MTE3_V>(EVENT_ID_FD_SUM_MTE3_V);
             WaitFlag<HardEvent::MTE3_V>(EVENT_ID_FD_MAX_MTE3_V);

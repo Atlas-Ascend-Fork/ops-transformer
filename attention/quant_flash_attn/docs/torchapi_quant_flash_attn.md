@@ -1428,7 +1428,7 @@ mask_mode参数解释：
                     <li>Paged Attention场景下k/v/k_descale/v_descale支持非连续Tensor，支持的轴非连续与layout_kv相关：layout_kv为PA_BNBD/PA_NZ时，支持0轴或0轴1轴非连续；layout_kv为PA_BBND时，仅支持0轴非连续；具体产品和模式的例外约束见<a href="#约束说明">约束说明</a></li>
                     <li>块大小仅MxFP8和HiF4 decode场景支持，取值为64、128、256、512或1024</li>
                     <li>FP8（quant_mode=6）强制PA场景，block_table必选，且Bs固定为128</li>
-                    <li>HiF4 decode（quant_mode=10）强制PA场景（layout_kv为PA_NZ），block_table必选；k、v、k_descale和v_descale必须连续；k_descale要求Bs为16的整数倍、v_descale要求Bs为64的整数倍</li>
+                    <li>HiF4 decode（quant_mode=10）强制PA场景（layout_kv为PA_NZ），block_table必选；k、v、k_descale和v_descale必须连续</li>
                 </ul>
             </td>
         </tr>
