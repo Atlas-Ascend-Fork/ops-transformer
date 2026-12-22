@@ -246,12 +246,12 @@ aclnnStatus aclnnEngramGate(
     <tr>
       <td>ACLNN_ERR_PARAM_INVALID</td>
       <td>161002</td>
-      <td>The data type or data format of a mandatory input or output is not within the supported range.</td>
+      <td>The data type or data format of a mandatory input or output is not within the supported range. The data type of an optional output is validated in the tiling phase; if the validation fails, 561002 is returned.</td>
     </tr>
     <tr>
       <td>ACLNN_ERR_INNER_TILING_ERROR</td>
       <td>561002</td>
-      <td>The shape of the input or output is not within the supported range.</td>
+      <td>The tiling-phase validation fails, including: the shape of the input or output is not within the supported range; an optional output (dotOutOptional, gateScoreOutOptional, rstdXOutOptional, or rstdKOutOptional) is passed in but its data type is not FLOAT32, or these optional outputs are not passed in when saveForBackward is true; eps or clampValue is not a finite positive number.</td>
     </tr>
   </tbody>
   </table>

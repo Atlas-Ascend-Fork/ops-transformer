@@ -244,12 +244,12 @@ aclnnStatus aclnnEngramGate(
     <tr>
       <td>ACLNN_ERR_PARAM_INVALID</td>
       <td>161002</td>
-      <td>必选输入或输出的数据类型、数据格式不在支持的范围内。</td>
+      <td>必选输入或输出的数据类型、数据格式不在支持的范围内。可选输出的数据类型在tiling阶段校验，不满足时返回561002。</td>
     </tr>
     <tr>
       <td>ACLNN_ERR_INNER_TILING_ERROR</td>
       <td>561002</td>
-      <td>输入或输出的shape不在支持的范围内。</td>
+      <td>tiling阶段校验失败，包括：输入或输出的shape不在支持的范围内；可选输出dotOutOptional、gateScoreOutOptional、rstdXOutOptional、rstdKOutOptional已传入但数据类型不是FLOAT32，或saveForBackward为true时未传入上述可选输出；eps或clampValue不是有限正数。</td>
     </tr>
   </tbody>
   </table>
