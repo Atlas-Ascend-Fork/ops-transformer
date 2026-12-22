@@ -115,6 +115,7 @@ void QuantRopeRegBaseTilingClassAAndB::SetTilingData()
     tilingData_.set_sliceLength(static_cast<int64_t>(sliceLength_));
     tilingData_.set_scale(scaleAttr_);
     tilingData_.set_hasScale(hasScale_);
+    tilingData_.set_scaleAlg(scaleAlg_);
 
     OP_LOGI(context_->GetNodeName(),
             "QuantRopeRegBaseTilingClassAAndB tilingData: "
@@ -122,14 +123,15 @@ void QuantRopeRegBaseTilingClassAAndB::SetTilingData()
             "blockFactorB_ is %ld, blockNumS %ld, blockFactorS is %ld, ubLoopNumS is %ld,"
             "ubFactorS is %ld, ubTailFactorS %ld, ubLoopNumB is %ld, ubFactorB is %ld,"
             "ubTailFactorB is %ld, ubLoopNumN is %ld, ubFactorN is %ld, ubTailFactorN is %ld,"
-            "rotaryMode is %ld, tilingKey is %ld, sliceStart is %ld, sliceEnd is %ld, sliceLength is %ld",
+            "rotaryMode is %ld, tilingKey is %ld, sliceStart is %ld, sliceEnd is %ld, sliceLength is %ld, "
+            "scaleAlg is %ld",
             tilingData_.get_B(), tilingData_.get_CosB(), tilingData_.get_S(), tilingData_.get_D(), tilingData_.get_N(),
             tilingData_.get_blockNumB(), tilingData_.get_blockFactorB(), tilingData_.get_blockNumS(),
             tilingData_.get_blockFactorS(), tilingData_.get_ubLoopNumS(), tilingData_.get_ubFactorS(),
             tilingData_.get_ubTailFactorS(), tilingData_.get_ubLoopNumB(), tilingData_.get_ubFactorB(),
             tilingData_.get_ubTailFactorB(), tilingData_.get_ubLoopNumN(), tilingData_.get_ubFactorN(),
             tilingData_.get_ubTailFactorN(), tilingData_.get_rotaryMode(), GetTilingKey(), tilingData_.get_sliceStart(),
-            tilingData_.get_sliceEnd(), tilingData_.get_sliceLength());
+            tilingData_.get_sliceEnd(), tilingData_.get_sliceLength(), tilingData_.get_scaleAlg());
 }
 
 ge::graphStatus QuantRopeRegBaseTilingClassAAndB::DoOpTiling()

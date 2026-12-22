@@ -89,6 +89,7 @@ TILING_DATA_FIELD_DEF(int64_t, ubCalcNTail);
 
 TILING_DATA_FIELD_DEF(float, scale);
 TILING_DATA_FIELD_DEF(uint32_t, hasScale);
+TILING_DATA_FIELD_DEF(int64_t, scaleAlg);
 END_TILING_DATA_DEF;
 
 REGISTER_TILING_DATA_CLASS(PartialRotaryMulQuant, QuantRopeRegbaseTilingData)
@@ -229,6 +230,7 @@ protected:
     bool hybridRound_{false};
     uint32_t hasScale_{0};
     bool noRope_{false};
+    int64_t scaleAlg_{0};
 };
 
 class PartialRotaryMulQuantNoRopeTiling : public QuantRopeRegBaseTilingClass {

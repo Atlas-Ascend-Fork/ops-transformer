@@ -43,6 +43,7 @@ constexpr int64_t ATTR_IDX_Y_DTYPE = 0;
 constexpr int64_t ATTR_IDX_ROUND_MODE = 2;
 constexpr int32_t ATTR_IDX_ROTARY_MODE = 4;
 constexpr int32_t ATTR_IDX_SLICE = 5;
+constexpr int32_t ATTR_IDX_SCALE_ALG = 6;
 constexpr int32_t HIFLOAT4_QUANT_GROUP = 64;
 constexpr int32_t WORKSPACE_SIZE = 16 * 1024 * 1024;
 const std::vector<ge::DataType> SUPPORT_DTYPE = {ge::DT_FLOAT, ge::DT_BF16, ge::DT_FLOAT16};
@@ -395,6 +396,20 @@ ge::graphStatus QuantRopeRegBaseTilingClass::GetShapeAttrsInfo()
                 OP_LOGE(context_->GetNodeName(), "rotary_mode only support 0, 1, 2, 3, actual %ld.", modeValue),
                 return ge::GRAPH_FAILED);
     rotaryMode_ = static_cast<RotaryPosEmbeddingMode>(modeValue);
+
+    const int64_t* scaleAlg = attrs->GetAttrPointer<int64_t>(ATTR_IDX_SCALE_ALG);
+    scaleAlg_ = scaleAlg == nullptr ? 0 : *scaleAlg;
+    OP_CHECK_IF(
+        scaleAlg_ != 0 && scaleAlg_ != 1,
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context_->GetNodeName(), "scale_alg", std::to_string(scaleAlg_).c_str(),
+                                              "The value of attribute scale_alg must be 0 (mse_first) or 1 (unbiased)"),
+        return ge::GRAPH_FAILED);
+    OP_CHECK_IF(yDtype_ == 0 && scaleAlg_ != 0,
+                OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
+                    context_->GetNodeName(), "scale_alg", std::to_string(scaleAlg_).c_str(),
+                    "The value of attribute scale_alg must be 0 (mse_first) when y_dtype is 0 (HiFloat8); 1 (unbiased) "
+                    "is only supported when y_dtype is 1 (HiFloat4)"),
+                return ge::GRAPH_FAILED);
 
     const gert::ContinuousVector* sliceRangeListPtr = attrs->GetAttrPointer<gert::ContinuousVector>(ATTR_IDX_SLICE);
     const bool omittedSlice = sliceRangeListPtr == nullptr || sliceRangeListPtr->GetSize() == 0;

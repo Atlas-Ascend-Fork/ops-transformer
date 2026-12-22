@@ -5,12 +5,12 @@
 # THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
 # INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 # See LICENSE in the root of the software repository for the full text of the License.
-"""TTK CPU Golden for the Ascend950 HiFloat8 implementation.
+"""TTK CPU Golden for PartialRotaryMulQuant (HiFloat8 and HiFloat4).
 
 RoPE, scaling and HiFloat8 rounding use CPU Torch operations in FP32. The
 standalone float32_to_hifloat8 function returns uint8 encoding bytes and supports
-ROUND (TA) and HYBRID (TA/SSR). NumPy/en_dtypes are used only at the input/output
-boundary. Comparison is delegated to TTK's built-in criteria. GEIR and Torch
+ROUND (TA) and HYBRID (TA/SSR). HiFloat4 uses BF16 group maxima and packed
+scale bytes. Comparison is delegated to TTK's built-in criteria. GEIR and Torch
 E2E adapters expose the same reference with their respective signatures.
 
 Quarter/deepseek_interleave follow the local arch35 kernel. The TA/SSR encoding
@@ -20,7 +20,7 @@ deterministic for a fixed input; it does not draw independent random numbers.
 
 Accepts NumPy arrays (TTK's HiFloat8 fallback) and CPU Torch tensors. No NPU
 runtime, custom_ops, or TTK internal registration is needed by this file.
-Inputs are assumed valid; the Golden does not validate operator arguments.
+The reference assumes valid input shapes and checks the algorithm selection.
 """
 
 import math
@@ -32,6 +32,7 @@ from en_dtypes import hifloat8
 __spec__ = {
     "partial_rotary_mul_quant": "PartialRotaryMulQuantTestSpec",
     "aclnnPartialRotaryMulQuant": "PartialRotaryMulQuantAclnnTestSpec",
+    "aclnnPartialRotaryMulQuantV2": "PartialRotaryMulQuantV2AclnnTestSpec",
     "torch.ops.cann_ops_transformer.partial_rotary_mul_quant": "PartialRotaryMulQuantE2eTestSpec",
 }
 
@@ -179,10 +180,76 @@ def _fp32_chunks(x, cos, sin, start, end, mode, scale):
         yield first, last, result
 
 
-class PartialRotaryMulQuantAclnnTestSpec:
-    """Torch Golden with native HiFloat8 output and TTK built-in comparison."""
+def _ea_and_reciprocal(maximum):
+    """Encode the group scale as E6M2, then use the rounded BF16 reciprocal.
 
-    # HiFloat8 uses TTK's default requant; the empty FP32 scale is binary equal.
+    Follows moe_init_routing_v4/tests/assets/golden.py. The kernel multiplies
+    by the BF16 bit pattern 0x3e12 before rounding to two fraction bits.
+    """
+    # 0x3e12 represents exactly 146 / 1024. Keep the multiplication in BF16.
+    sf = (maximum * (146 / 1024)).float()
+    # E6M2 has no zero. SAT maps zero and underflow to 0x00 (2^-48).
+    sf = sf.clamp_min(2.0**-48)
+    valid = sf < 1.625 * 2.0**15
+    fraction, exponent = torch.frexp(torch.where(valid, sf, 1.0))
+    # frexp returns [0.5, 1). Rounding to 8 carries into the next exponent.
+    significand = torch.round(fraction * 8).int()
+    code = ((exponent - 1 + 48) * 4 + significand - 4).byte()
+    ea = torch.ldexp(significand.float(), exponent - 3)
+    reciprocal = ea.reciprocal().bfloat16()
+    return code.masked_fill(~valid, 0xFF), reciprocal.masked_fill(~valid, float("nan"))
+
+
+def _quantize_hif4(result, alg):
+    from en_dtypes import float4_e1m2
+
+    eb_threshold, ec_threshold = (4.0, 2.0) if alg == 0 else (3.75, 1.875)
+    groups = result.bfloat16().reshape(-1, 16, 4)
+    max4 = groups.abs().amax(dim=-1)
+    max8 = max4.reshape(-1, 8, 2).amax(dim=-1)
+    ea, inv = _ea_and_reciprocal(max8.amax(dim=-1, keepdim=True))
+    eb = max8 * inv >= eb_threshold
+    inv8 = (inv * torch.where(eb, 0.5, 1.0)).bfloat16().repeat_interleave(2, dim=-1)
+    ec = max4 * inv8 >= ec_threshold
+    inv4 = (inv8 * torch.where(ec, 0.5, 1.0)).bfloat16()
+    y = (groups * inv4.unsqueeze(-1)).float().numpy().astype(float4_e1m2)
+    # Each group occupies four bytes, with the first subgroup in the low bit.
+    scale = np.concatenate(
+        (
+            ea.numpy(),
+            np.packbits(eb.numpy(), axis=-1, bitorder="little"),
+            np.packbits(ec.numpy(), axis=-1, bitorder="little"),
+        ),
+        axis=-1,
+    )
+    return y.reshape(result.shape), scale.view(np.float32).reshape(
+        *result.shape[:-1], -1, 1
+    )
+
+
+def _hif4_golden(x, cos, sin, bounds, mode, alg):
+    from en_dtypes import float4_e1m2
+
+    shape = tuple(x.shape)
+    start, end = bounds
+    if mode not in (0, 1):
+        raise ValueError("HiFloat4 requires half or interleave rotary mode")
+    if not 0 <= start < end == shape[-1]:
+        raise ValueError("HiFloat4 requires a nonempty slice ending at D")
+    if start % 64 or end % 64:
+        raise ValueError("HiFloat4 requires 64-aligned slice boundaries")
+    y = np.empty(shape, dtype=float4_e1m2)
+    scales = np.empty((*shape[:-1], shape[-1] // 64, 1), dtype=np.float32)
+    # The HiFloat4 kernel quantizes RoPE directly, without the HiFloat8 multiplier.
+    for first, last, result in _fp32_chunks(x, cos, sin, start, end, mode, 1.0):
+        y[first:last], scales[first:last] = _quantize_hif4(result, alg)
+    return [y, scales]
+
+
+class PartialRotaryMulQuantAclnnTestSpec:
+    """Legacy ACLNN entry point. Keep both positional output arguments intact."""
+
+    # Compare packed scale bits exactly, including payloads that look like FP32 NaNs.
     tolerance = {"float32": {"standard": "binary_equal"}}
 
     @staticmethod
@@ -201,16 +268,52 @@ class PartialRotaryMulQuantAclnnTestSpec:
         yScaleOut=None,
         **kwargs,
     ):
-        """Parameters follow aclnnPartialRotaryMulQuantGetWorkspaceSize.
+        return PartialRotaryMulQuantV2AclnnTestSpec.golden(
+            x,
+            cos,
+            sin,
+            scaleOptional,
+            yDtype,
+            quantMode,
+            roundModeOptional,
+            axis,
+            rotaryMode,
+            partialSliceOptional,
+            0,
+            yOut,
+            yScaleOut,
+        )
 
-        Pure output templates and TTK metadata are unused. quantMode and axis
-        are ignored by the HiFloat8 kernel. Inverse RoPE is supplied as -sin;
-        the Golden must not negate it a second time.
 
-        All four rotary modes and round/hybrid are supported for HiFloat8.
-        Both modes return their actual encoding reference for TTK's built-in
-        HiFloat8 comparison.
-        """
+class PartialRotaryMulQuantV2AclnnTestSpec:
+    tolerance = PartialRotaryMulQuantAclnnTestSpec.tolerance
+
+    @staticmethod
+    def golden(
+        x,
+        cos,
+        sin,
+        scaleOptional=None,
+        yDtype=0,
+        quantMode=0,
+        roundModeOptional="round",
+        axis=-1,
+        rotaryMode=0,
+        partialSliceOptional=None,
+        scaleAlg=0,
+        yOut=None,
+        yScaleOut=None,
+        **kwargs,
+    ):
+        if scaleAlg not in (0, 1) or (yDtype == 0 and scaleAlg != 0):
+            raise ValueError("scaleAlg must be 0 or 1, and must be 0 for HiFloat8")
+        if yDtype == 1:
+            if partialSliceOptional is None:
+                raise ValueError("Pass an explicit nonempty ACLNN slice for HiFloat4")
+            bounds = list(partialSliceOptional) or [0, x.shape[-1]]
+            return _hif4_golden(x, cos, sin, bounds, rotaryMode, scaleAlg)
+        if yDtype != 0:
+            raise ValueError("yDtype must be 0 or 1")
         shape = tuple(x.shape)
         bounds = [] if partialSliceOptional is None else list(partialSliceOptional)
         start, end = bounds or (0, 0)
@@ -233,7 +336,7 @@ class PartialRotaryMulQuantAclnnTestSpec:
 
 
 class PartialRotaryMulQuantTestSpec:
-    """GEIR/Kernel adapter returning native HiFloat8 outputs."""
+    """GEIR/Kernel adapter returning logical elements and scale storage."""
 
     tolerance = PartialRotaryMulQuantAclnnTestSpec.tolerance
 
@@ -249,9 +352,10 @@ class PartialRotaryMulQuantTestSpec:
         axis=-1,
         rotary_mode=0,
         partial_slice=None,
+        scale_alg=0,
         **kwargs,
     ):
-        return PartialRotaryMulQuantAclnnTestSpec.golden(
+        return PartialRotaryMulQuantV2AclnnTestSpec.golden(
             x,
             cos,
             sin,
@@ -262,11 +366,12 @@ class PartialRotaryMulQuantTestSpec:
             axis=axis,
             rotaryMode=rotary_mode,
             partialSliceOptional=partial_slice,
+            scaleAlg=scale_alg,
         )
 
 
 class PartialRotaryMulQuantE2eTestSpec:
-    """Adapt the ACLNN reference to Torch's snake_case API and HiFloat8 bytes."""
+    """Adapt the ACLNN reference to Torch's snake_case API and packed output bytes."""
 
     # uint8 encoding bytes use TTK's default binary comparison in the E2E path.
     tolerance = PartialRotaryMulQuantAclnnTestSpec.tolerance
@@ -283,19 +388,25 @@ class PartialRotaryMulQuantE2eTestSpec:
         axis=-1,
         rotary_mode=0,
         partial_slice=None,
+        scale_alg=0,
         **kwargs,
     ):
-        y, y_scale = PartialRotaryMulQuantAclnnTestSpec.golden(
+        if y_dtype == 1 and (partial_slice is None or len(partial_slice) == 0):
+            partial_slice = [0, x.shape[-1]]
+        y, y_scale = PartialRotaryMulQuantTestSpec.golden(
             x,
             cos,
             sin,
             scale,
-            yDtype=y_dtype,
-            quantMode=quant_mode,
-            roundModeOptional=round_mode,
-            axis=axis,
-            rotaryMode=rotary_mode,
-            partialSliceOptional=partial_slice,
+            y_dtype,
+            quant_mode,
+            round_mode,
+            axis,
+            rotary_mode,
+            partial_slice,
+            scale_alg,
         )
-        # Torch exposes the encoding as uint8, not numeric integer values.
-        return [y.view(np.uint8), y_scale]
+        raw = y.view(np.uint8)
+        if y_dtype == 1:
+            raw = raw[..., ::2] | (raw[..., 1::2] << 4)
+        return [raw, y_scale]

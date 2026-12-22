@@ -17,9 +17,17 @@ _HIFLOAT4_BLOCK_SIZE = 64
 _HIFLOAT4_PER_BYTE = 2
 
 
-def _validate(x, cos, sin, scale, y_dtype, round_mode, rotary_mode, partial_slice):
+def _validate(
+    x, cos, sin, scale, y_dtype, round_mode, rotary_mode, partial_slice, scale_alg
+):
     if y_dtype not in (0, 1):
         raise ValueError("y_dtype must be 0 (HiFloat8) or 1 (HiFloat4).")
+    if scale_alg not in (0, 1):
+        raise ValueError("scale_alg must be 0 (mse_first) or 1 (unbiased).")
+    if y_dtype == 0 and scale_alg != 0:
+        raise ValueError(
+            "scale_alg=1 (unbiased) is only supported when y_dtype=1 (HiFloat4)."
+        )
     if rotary_mode not in (0, 1, 2, 3):
         raise ValueError("rotary_mode must be 0, 1, 2 or 3.")
     if y_dtype == 1 and rotary_mode not in (0, 1):
@@ -88,7 +96,7 @@ class PartialRotaryMulQuantOpBuilder(OpBuilder):
             "partial_rotary_mul_quant(Tensor x, Tensor cos, Tensor sin, "
             "Tensor? scale=None, int y_dtype=0, int quant_mode=0, "
             'str round_mode="round", int axis=-1, int rotary_mode=0, '
-            "int[]? partial_slice=None) -> (Tensor, Tensor)"
+            "int[]? partial_slice=None, int scale_alg=0) -> (Tensor, Tensor)"
         )
 
     def register_meta(self):
@@ -104,9 +112,18 @@ class PartialRotaryMulQuantOpBuilder(OpBuilder):
             axis=-1,
             rotary_mode=0,
             partial_slice=None,
+            scale_alg=0,
         ):
             _validate(
-                x, cos, sin, scale, y_dtype, round_mode, rotary_mode, partial_slice
+                x,
+                cos,
+                sin,
+                scale,
+                y_dtype,
+                round_mode,
+                rotary_mode,
+                partial_slice,
+                scale_alg,
             )
             if y_dtype == 1:
                 leading = x.shape[:-1]
@@ -141,6 +158,7 @@ def _partial_rotary_mul_quant(
     axis=-1,
     rotary_mode=0,
     partial_slice=None,
+    scale_alg=0,
 ):
     return partial_rotary_mul_quant_op_builder.load().partial_rotary_mul_quant(
         x,
@@ -153,6 +171,7 @@ def _partial_rotary_mul_quant(
         axis,
         rotary_mode,
         partial_slice or [],
+        scale_alg,
     )
 
 
@@ -167,6 +186,7 @@ def partial_rotary_mul_quant(
     axis: int = -1,
     rotary_mode: int = 0,
     partial_slice: Optional[List[int]] = None,
+    scale_alg: int = 0,
 ) -> Tuple[torch.Tensor, torch.Tensor]:
     """Apply partial RoPE and quantize the full result to HiFloat8 or HiFloat4.
 
@@ -191,6 +211,11 @@ def partial_rotary_mul_quant(
     as FP32 of shape (*x.shape[:-1], D // 64, 1). The HiFloat4 kernel ignores
     the optional input scale and round_mode.
 
+    scale_alg selects the HiFloat4 scale-halving thresholds: 0 (mse_first, the
+    default) uses 4 and 2 and minimizes MSE; 1 (unbiased) uses 3.75 and 1.875
+    and is recommended for training. scale_alg must be 0 when y_dtype=0 (HiFloat8);
+    passing 1 with HiFloat8 raises an error.
+
     quant_mode and axis are retained for ACLNN compatibility. This inference
     operator does not implement backward.
     """
@@ -205,4 +230,5 @@ def partial_rotary_mul_quant(
         axis,
         rotary_mode,
         partial_slice,
+        scale_alg,
     )

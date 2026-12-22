@@ -18,11 +18,13 @@ std::tuple<at::Tensor, at::Tensor> PartialRotaryMulQuant(const at::Tensor& x, co
                                                          const at::Tensor& sin, const c10::optional<at::Tensor>& scale,
                                                          int64_t yDtype, int64_t quantMode,
                                                          const std::string& roundMode, int64_t axis, int64_t rotaryMode,
-                                                         at::IntArrayRef partialSlice)
+                                                         at::IntArrayRef partialSlice, int64_t scaleAlg)
 {
     TORCH_CHECK(x.device().type() == c10::DeviceType::PrivateUse1, "x must be an NPU tensor");
     const c10::OptionalDeviceGuard deviceGuard(x.device());
     TORCH_CHECK(yDtype == 0 || yDtype == 1, "y_dtype must be 0 (HiFloat8) or 1 (HiFloat4)");
+    TORCH_CHECK(scaleAlg == 0 || scaleAlg == 1, "scale_alg must be 0 (mse_first) or 1 (unbiased)");
+    TORCH_CHECK(yDtype == 1 || scaleAlg == 0, "scale_alg=1 (unbiased) is only supported when y_dtype=1 (HiFloat4)");
     const bool hiFloat4 = yDtype == 1;
     TORCH_CHECK(rotaryMode >= 0 && rotaryMode <= 3, "rotary_mode must be 0, 1, 2 or 3");
     TORCH_CHECK(!hiFloat4 || rotaryMode <= 1, "HiFloat4 requires rotary_mode=0 (half) or 1 (interleave)");
@@ -81,8 +83,14 @@ std::tuple<at::Tensor, at::Tensor> PartialRotaryMulQuant(const at::Tensor& x, co
     TensorWrapper yWrapper{y, hiFloat4 ? cann_ops_transformer::ACL_HIFLOAT4 : ACL_HIFLOAT8};
     TensorWrapper yScaleWrapper{yScale, hiFloat4 ? cann_ops_transformer::ACL_HIFLOAT4_SCALE : ACL_FLOAT};
     const char* roundModePtr = roundMode.c_str();
-    ACLNN_CMD(aclnnPartialRotaryMulQuant, x, cos, sin, scale, yDtype, quantMode, roundModePtr, axis, rotaryMode, slice,
-              yWrapper, yScaleWrapper);
+    // Use V1 when scaleAlg is 0 for compatibility with older CANN versions.
+    if (scaleAlg == 0) {
+        ACLNN_CMD(aclnnPartialRotaryMulQuant, x, cos, sin, scale, yDtype, quantMode, roundModePtr, axis, rotaryMode,
+                  slice, yWrapper, yScaleWrapper);
+    } else {
+        ACLNN_CMD(aclnnPartialRotaryMulQuantV2, x, cos, sin, scale, yDtype, quantMode, roundModePtr, axis, rotaryMode,
+                  slice, scaleAlg, yWrapper, yScaleWrapper);
+    }
     return std::make_tuple(y, yScale);
 }
 

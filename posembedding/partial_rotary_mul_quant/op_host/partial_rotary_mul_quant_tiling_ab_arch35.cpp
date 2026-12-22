@@ -113,6 +113,7 @@ ge::graphStatus QuantRopeRegBaseTilingClassAB::PostTiling()
     tilingData_.set_sliceLength(static_cast<int64_t>(sliceLength_));
     tilingData_.set_scale(scaleAttr_);
     tilingData_.set_hasScale(hasScale_);
+    tilingData_.set_scaleAlg(scaleAlg_);
 
     context_->SetTilingKey(GetTilingKey());
     context_->SetBlockDim(blockNumBS_ * blockNumN_);
@@ -125,13 +126,13 @@ ge::graphStatus QuantRopeRegBaseTilingClassAB::PostTiling()
             "QuantRopeRegBaseTilingClassAB tilingData is B: %ld, CosB: %ld, S: %ld, D: %ld, N: %ld, kAlign: %ld, "
             "dSplitCoef: %ld, BlockNumBS: %ld, BlockFactorBS: %ld, BlockTailBS: %ld, BlockNumN: %ld, "
             "BlockFactorN: %ld, BlockTailN: %ld, UBFactorBS: %ld, UBFactorN: %ld, RotaryMode: %ld, TilingKey: %ld, "
-            "sliceStart is %ld, sliceEnd is %ld, sliceLength is %ld",
+            "sliceStart is %ld, sliceEnd is %ld, sliceLength is %ld, ScaleAlg is %ld",
             tilingData_.get_B(), tilingData_.get_CosB(), tilingData_.get_S(), tilingData_.get_D(), tilingData_.get_N(),
             tilingData_.get_dAlign(), tilingData_.get_dSplitCoef(), tilingData_.get_blockNumBS(),
             tilingData_.get_blockFactorBS(), tilingData_.get_blockTailBS(), tilingData_.get_blockNumN(),
             tilingData_.get_blockFactorN(), tilingData_.get_blockTailN(), tilingData_.get_ubFactorBS(),
             tilingData_.get_ubFactorN(), tilingData_.get_rotaryMode(), GetTilingKey(), tilingData_.get_sliceStart(),
-            tilingData_.get_sliceEnd(), tilingData_.get_sliceLength());
+            tilingData_.get_sliceEnd(), tilingData_.get_sliceLength(), tilingData_.get_scaleAlg());
 
     return ge::GRAPH_SUCCESS;
 }

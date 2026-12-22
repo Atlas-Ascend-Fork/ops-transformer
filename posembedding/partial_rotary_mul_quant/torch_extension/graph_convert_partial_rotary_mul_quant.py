@@ -46,6 +46,7 @@ if _TORCHAIR_AVAILABLE:
         axis=-1,
         rotary_mode=0,
         partial_slice=None,
+        scale_alg=0,
     ):
         return ge_op(
             op_type="PartialRotaryMulQuant",
@@ -60,6 +61,7 @@ if _TORCHAIR_AVAILABLE:
                 "partial_slice": attr.ListInt(
                     partial_slice or ([] if y_dtype == 1 else [0, 0])
                 ),
+                "scale_alg": attr.Int(scale_alg),
             },
             outputs=["y", "y_scale"],
             ir=IrDef("PartialRotaryMulQuant")
@@ -73,6 +75,7 @@ if _TORCHAIR_AVAILABLE:
             .attr("axis", attr.Int(-1))
             .attr("rotary_mode", attr.Int(0))
             .attr("partial_slice", attr.ListInt([0, 0]))
+            .attr("scale_alg", attr.Int(0))
             .output(
                 "y",
                 "DT_HIFLOAT8, DT_HIFLOAT4" if _HIFLOAT4_AVAILABLE else "DT_HIFLOAT8",
@@ -110,10 +113,17 @@ if _TORCHAIR_AVAILABLE:
         axis=-1,
         rotary_mode=0,
         partial_slice=None,
+        scale_alg=0,
         meta_outputs=None,
     ):
         if y_dtype not in (0, 1):
             raise ValueError("y_dtype must be 0 (HiFloat8) or 1 (HiFloat4).")
+        if scale_alg not in (0, 1):
+            raise ValueError("scale_alg must be 0 (mse_first) or 1 (unbiased).")
+        if y_dtype == 0 and scale_alg != 0:
+            raise ValueError(
+                "scale_alg=1 (unbiased) is only supported when y_dtype=1 (HiFloat4)."
+            )
         if y_dtype == 1 and not _HIFLOAT4_AVAILABLE:
             raise RuntimeError(
                 "HiFloat4 graph mode requires TorchAir with DT_HIFLOAT4 and DT_HIFLOAT4_SCALE support."
@@ -131,6 +141,7 @@ if _TORCHAIR_AVAILABLE:
             axis=axis,
             rotary_mode=rotary_mode,
             partial_slice=partial_slice,
+            scale_alg=scale_alg,
         )
         if y_dtype == 1:
             y.desc.dtype = _ge_dtype_to_ge_proto_dtype(_HIFLOAT4_GE_DTYPE)

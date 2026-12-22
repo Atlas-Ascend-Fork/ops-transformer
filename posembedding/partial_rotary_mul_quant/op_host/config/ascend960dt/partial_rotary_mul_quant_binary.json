@@ -91,6 +91,11 @@
           "name": "partial_slice",
           "dtype": "list_int",
           "value": [0, 0]
+        },
+        {
+          "name": "scale_alg",
+          "dtype": "int",
+          "value": 0
         }
       ]
     },
@@ -184,6 +189,11 @@
           "name": "partial_slice",
           "dtype": "list_int",
           "value": [0, 0]
+        },
+        {
+          "name": "scale_alg",
+          "dtype": "int",
+          "value": 0
         }
       ]
     },
@@ -277,6 +287,11 @@
           "name": "partial_slice",
           "dtype": "list_int",
           "value": [0, 0]
+        },
+        {
+          "name": "scale_alg",
+          "dtype": "int",
+          "value": 0
         }
       ]
     },
@@ -370,6 +385,11 @@
           "name": "partial_slice",
           "dtype": "list_int",
           "value": [0, 0]
+        },
+        {
+          "name": "scale_alg",
+          "dtype": "int",
+          "value": 0
         }
       ]
     },
@@ -463,6 +483,11 @@
           "name": "partial_slice",
           "dtype": "list_int",
           "value": [0, 0]
+        },
+        {
+          "name": "scale_alg",
+          "dtype": "int",
+          "value": 0
         }
       ]
     },
@@ -556,6 +581,11 @@
           "name": "partial_slice",
           "dtype": "list_int",
           "value": [0, 0]
+        },
+        {
+          "name": "scale_alg",
+          "dtype": "int",
+          "value": 0
         }
       ]
     }

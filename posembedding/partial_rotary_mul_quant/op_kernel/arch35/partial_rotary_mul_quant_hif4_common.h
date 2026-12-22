@@ -51,6 +51,16 @@ enum class RotaryPosEmbeddingMode : int64_t {
     DEEPSEEK_INTERLEAVE = 3
 };
 
+enum class ScaleAlg : int64_t {
+    MSE_FIRST = 0,
+    UNBIASED = 1
+};
+
+constexpr float SCALE_HALVING_THRESHOLD_EB_MSE_FIRST = 4.0f;
+constexpr float SCALE_HALVING_THRESHOLD_EC_MSE_FIRST = 2.0f;
+constexpr float SCALE_HALVING_THRESHOLD_EB_UNBIASED = 3.75f;
+constexpr float SCALE_HALVING_THRESHOLD_EC_UNBIASED = 1.875f;
+
 /*
     qOut[0] = q[0] * cos[0] - q[1] * sin[0]
     qOut[1] = q[1] * cos[1] + q[0] * sin[1]
@@ -480,10 +490,18 @@ __aicore__ inline void BatchInterleaveModeVF(__local_mem__ T* in, __local_mem__ 
     }
 }
 
-__aicore__ inline void VFProcessSwigluHiF4InvScaleAndQuant(
-    const LocalTensor<int32_t>& yQuantLocal, const LocalTensor<float>& xLocal, const LocalTensor<uint8_t>& eaLocal,
-    const LocalTensor<uint32_t>& ebLocal, const LocalTensor<uint8_t>& ecLocal, const uint32_t curColNum)
+__aicore__ inline void VFProcessSwigluHiF4InvScaleAndQuant(const LocalTensor<int32_t>& yQuantLocal,
+                                                           const LocalTensor<float>& xLocal,
+                                                           const LocalTensor<uint8_t>& eaLocal,
+                                                           const LocalTensor<uint32_t>& ebLocal,
+                                                           const LocalTensor<uint8_t>& ecLocal,
+                                                           const uint32_t curColNum, const int64_t scaleAlg)
 {
+    const bool unbiased = scaleAlg == static_cast<int64_t>(ScaleAlg::UNBIASED);
+    const bfloat16_t ebThreshold =
+        static_cast<bfloat16_t>(unbiased ? SCALE_HALVING_THRESHOLD_EB_UNBIASED : SCALE_HALVING_THRESHOLD_EB_MSE_FIRST);
+    const bfloat16_t ecThreshold =
+        static_cast<bfloat16_t>(unbiased ? SCALE_HALVING_THRESHOLD_EC_UNBIASED : SCALE_HALVING_THRESHOLD_EC_MSE_FIRST);
     // 512个数 -128个ec 64个eb和8个ea  1 0 1 0
     __local_mem__ int32_t* yQuantLocalAddr = (__local_mem__ int32_t*)yQuantLocal.GetPhyAddr();
     __local_mem__ float* xLocalAddr = (__local_mem__ float*)xLocal.GetPhyAddr();
@@ -594,13 +612,13 @@ __aicore__ inline void VFProcessSwigluHiF4InvScaleAndQuant(
             Interleave(maxPer8, tmp, maxPer8, maxPer8); // 64 -> 128
 
             Mul(maxPer8, maxPer8, vb16EaRecBf16, maskAll);
-            CompareScalar<bfloat16_t, CMPMODE::GE>(ebMask, maxPer8, 4, maskAll);
+            CompareScalar<bfloat16_t, CMPMODE::GE>(ebMask, maxPer8, ebThreshold, maskAll);
             DataCopyUnAlign<uint32_t>(ebLocalAddr, ebMask, uregEb);
             Select(maxPer8Coeff, numHalf, numOne, ebMask);
 
             Mul(maxPer4, maxPer4, vb16EaRecBf16, maskAll);
             Mul(maxPer4, maxPer4, maxPer8Coeff, maskAll);
-            CompareScalar<bfloat16_t, CMPMODE::GE>(ecMask, maxPer4, 2, maskAll);
+            CompareScalar<bfloat16_t, CMPMODE::GE>(ecMask, maxPer4, ecThreshold, maskAll);
             Select(maxPer4Coeff, numHalf, numOne, ecMask);
             DataCopy<uint8_t, PostLiteral::POST_MODE_UPDATE, MaskDist::DIST_PACK>(ecLocalAddr, ecMask, 16);
 

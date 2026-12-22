@@ -39,5 +39,5 @@ if (BUILD_OPS_RTY_KERNEL)
                     --op_relocatable_kernel_binary=true
     )
 else()
-    add_modules_sources(OPTYPE partial_rotary_mul_quant ACLNNTYPE aclnn)
+    add_modules_sources(OPTYPE partial_rotary_mul_quant ACLNNTYPE aclnn ACLNN_EXTRA_VERSION v2)
 endif()

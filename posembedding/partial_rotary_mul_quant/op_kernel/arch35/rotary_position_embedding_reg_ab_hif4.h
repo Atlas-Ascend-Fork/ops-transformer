@@ -208,7 +208,7 @@ __aicore__ inline void RotaryPositionEmbeddingAB<T>::ComputeAndQuantize(
     LocalTensor<uint8_t> ecLocal = ecBuf_.Get<uint8_t>();
 
     VFProcessSwigluHiF4InvScaleAndQuant(yQuantLocal, outUb, eaLocal, ebLocal.ReinterpretCast<uint32_t>(), ecLocal,
-                                        bsCount * nCount * tilingData_->D);
+                                        bsCount * nCount * tilingData_->D, tilingData_->scaleAlg);
     VFProcessSwigluGroupQuantScale(scaleLocal, eaLocal, ebLocal, ecLocal.ReinterpretCast<uint16_t>(),
                                    bsCount * nCount * tilingData_->D);
 

@@ -10,11 +10,13 @@
 
 #include <iostream>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <gtest/gtest.h>
 #include "../../../op_host/partial_rotary_mul_quant_tiling.h"
 #include "common/include/op_host/op_const_def_transformer.h"
+#include "securec.h"
 #include "tiling_case_executor.h"
 #include "tiling_context_faker.h"
 
@@ -170,6 +172,40 @@ void ExpectFailure(const PartialRotaryMulQuantCase& cfg)
 {
     auto para = BuildTilingPara(cfg);
     ExecuteTestCase(para, ge::GRAPH_FAILED);
+}
+
+const vector<int64_t> X_SHAPE{2, 128, 4, 128};
+const vector<int64_t> FULL_BROADCAST{1, 1, 1, 128};
+const vector<int64_t> HEAD_BROADCAST{2, 128, 1, 128};
+
+gert::TilingContextPara BuildScaleAlgCase(bool hif4, const vector<int64_t>& trigShape, ge::DataType dtype,
+                                          const string& soc, bool noRope = false)
+{
+    const vector<int64_t> slice{0, noRope ? 0 : X_SHAPE.back()};
+    auto cfg = hif4 ? MakeHiF4Case(X_SHAPE, trigShape, slice, 0, dtype, soc) :
+                      MakeCase(X_SHAPE, trigShape, slice, 0, "round", dtype, soc);
+    cfg.withScale = true;
+    return BuildTilingPara(cfg);
+}
+
+void AddScaleAlg(gert::TilingContextPara& param, int64_t alg)
+{
+    param.attrs_.emplace_back("scale_alg", Ops::Transformer::AnyValue::CreateFrom<int64_t>(alg));
+}
+
+void CheckScaleAlg(const gert::TilingContextPara& param, int64_t key, int64_t expected)
+{
+    TilingInfo result;
+    ASSERT_TRUE(ExecuteTiling(param, result));
+    ASSERT_EQ(result.tilingKey, key);
+    optiling::QuantRopeRegbaseTilingData layout;
+    ASSERT_EQ(result.tilingDataSize, layout.GetDataSize());
+    // The last int64_t in the serialized tiling buffer is scaleAlg.
+    int64_t actual = -1;
+    ASSERT_GE(result.tilingDataSize, sizeof(actual));
+    const size_t offset = result.tilingDataSize - sizeof(actual);
+    ASSERT_EQ(memcpy_s(&actual, sizeof(actual), result.tilingData.get() + offset, sizeof(actual)), EOK);
+    EXPECT_EQ(actual, expected);
 }
 } // namespace
 
@@ -763,4 +799,63 @@ TEST_F(PartialRotaryMulQuantTiling, hif8_scale_shape_invalid_failed)
     cfg.withScale = true;
     cfg.scaleShape = {2};
     ExpectFailure(cfg);
+}
+
+TEST_F(PartialRotaryMulQuantTiling, Hif4Layouts)
+{
+    for (const auto& [shape, key] :
+         vector<pair<vector<int64_t>, int64_t>>{{HEAD_BROADCAST, 20030}, {X_SHAPE, 20040}, {FULL_BROADCAST, 20041}}) {
+        SCOPED_TRACE(key);
+        auto legacy = BuildScaleAlgCase(true, shape, ge::DT_FLOAT16, kSoc960Dt);
+        CheckScaleAlg(legacy, key, 0);
+        for (int64_t alg : {0, 1}) {
+            auto param = legacy;
+            AddScaleAlg(param, alg);
+            CheckScaleAlg(param, key, alg);
+        }
+    }
+}
+
+TEST_F(PartialRotaryMulQuantTiling, Hif4InvalidScaleAlg)
+{
+    for (int64_t alg : {-1, 2}) {
+        auto param = BuildScaleAlgCase(true, FULL_BROADCAST, ge::DT_FLOAT16, kSoc960Dt);
+        AddScaleAlg(param, alg);
+        ExecuteTestCase(param, ge::GRAPH_FAILED);
+    }
+}
+
+TEST_F(PartialRotaryMulQuantTiling, Hif8ScaleAlg)
+{
+    for (const auto& soc : {kSoc950, kSoc960Dt, kSoc960Pr}) {
+        SCOPED_TRACE(soc);
+        for (bool noRope : {false, true}) {
+            auto legacy = BuildScaleAlgCase(false, FULL_BROADCAST, ge::DT_FLOAT16, soc, noRope);
+            const uint64_t key = noRope ? 30050 : 30041;
+            ExecuteTestCase(legacy, ge::GRAPH_SUCCESS, key);
+            for (int64_t alg : {0, 1}) {
+                auto param = legacy;
+                AddScaleAlg(param, alg);
+                ExecuteTestCase(param, alg == 0 ? ge::GRAPH_SUCCESS : ge::GRAPH_FAILED, alg == 0 ? key : 0);
+            }
+        }
+    }
+}
+
+TEST_F(PartialRotaryMulQuantTiling, InputTypes)
+{
+    constexpr uint64_t kHiFloat8FullBroadcastKey = 30041;
+    constexpr uint64_t kHiFloat4FullBroadcastKey = 20041;
+    for (auto dtype : {ge::DT_FLOAT16, ge::DT_FLOAT, ge::DT_BF16}) {
+        ExecuteTestCase(BuildScaleAlgCase(false, FULL_BROADCAST, dtype, kSoc950), ge::GRAPH_SUCCESS,
+                        kHiFloat8FullBroadcastKey);
+        for (const auto& soc : {kSoc960Dt, kSoc960Pr}) {
+            SCOPED_TRACE(soc);
+            ExecuteTestCase(BuildScaleAlgCase(false, FULL_BROADCAST, dtype, soc), ge::GRAPH_SUCCESS,
+                            kHiFloat8FullBroadcastKey);
+            ExecuteTestCase(BuildScaleAlgCase(true, FULL_BROADCAST, dtype, soc), ge::GRAPH_SUCCESS,
+                            kHiFloat4FullBroadcastKey);
+        }
+    }
+    ExecuteTestCase(BuildScaleAlgCase(false, FULL_BROADCAST, ge::DT_INT32, kSoc950), ge::GRAPH_FAILED);
 }

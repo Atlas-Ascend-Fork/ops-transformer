@@ -16,7 +16,9 @@ English | [简体中文](./README.md)
 
 ## Function Description
 
-- **Operator function**: Performs partial rotary position embedding on the `partial_slice = [start, end)` interval of the last dimension of the input tensor `x`, then multiplies the complete result by the optional scalar `scale` and quantizes the result to the HiFloat8 output `y`. The non-rotated prefix keeps its original values and participates in scaling and quantization. `y_scale` is an empty FLOAT32 tensor.
+- Apply partial RoPE on the last dimension and quantize the entire result to HiFloat8 or HiFloat4. HiFloat4 uses one scale per 64 values and selects thresholds with `scale_alg`.
+
+The formulas below cover HiFloat8. HiFloat4 uses the first two rotation modes and [group quantization](./docs/aclnnPartialRotaryMulQuantV2_en.md).
 - **Computation formula**:
 
     Let `D = x.shape[-1]` and `L = end - start`. For a non-empty rotation interval, `end = D` is required. Define:
@@ -128,28 +130,28 @@ English | [简体中文](./README.md)
   <tr>
     <td>scale</td>
     <td>Input</td>
-    <td>Optional single-element scaling tensor. It multiplies the complete result including the non-rotated prefix. The default value is 1 when this parameter is not passed in.</td>
+    <td>Optional single-element multiplier for HiFloat8 only. Defaults to 1.</td>
     <td>FLOAT32</td>
     <td>ND</td>
   </tr>
   <tr>
     <td>y</td>
     <td>Output</td>
-    <td>HiFloat8 quantization result. The shape is the same as that of x.</td>
-    <td>HIFLOAT8</td>
+    <td>Quantized output with the logical shape of x.</td>
+    <td>HIFLOAT8, HIFLOAT4</td>
     <td>ND</td>
   </tr>
   <tr>
     <td>y_scale</td>
     <td>Output</td>
-    <td>Empty FLOAT32 tensor with the shape [0].</td>
-    <td>FLOAT32</td>
+    <td>[0] for HiFloat8 or (B,S,N,D/64,1) for HiFloat4.</td>
+    <td>FLOAT32, HIFLOAT4_SCALE</td>
     <td>ND</td>
   </tr>
   <tr>
     <td>y_dtype</td>
     <td>Attribute</td>
-    <td>Output quantization type. Currently only 0 is supported, indicating HiFloat8. The default value is 0.</td>
+    <td>0 for HiFloat8 (default), 1 for HiFloat4.</td>
     <td>INT64</td>
     <td>-</td>
   </tr>
@@ -177,15 +179,22 @@ English | [简体中文](./README.md)
   <tr>
     <td>rotary_mode</td>
     <td>Attribute</td>
-    <td>Rotation mode. 0 indicates half, 1 indicates interleave, 2 indicates quarter, and 3 indicates deepseek_interleave. The default value is 0.</td>
+    <td>0 for half (default), 1 for interleave. Only HiFloat8 supports 2 (quarter) and 3 (deepseek_interleave).</td>
     <td>INT64</td>
     <td>-</td>
   </tr>
   <tr>
     <td>partial_slice</td>
     <td>Attribute</td>
-    <td>Rotation interval [start, end) on the last dimension. The default value is [0, 0]. When start equals end, RoPE is skipped, while scaling and quantization are still performed.</td>
+    <td>Last-dimension interval [start,end). HiFloat8 defaults to [0,0]. Specify a nonempty interval for HiFloat4.</td>
     <td>INT64 array</td>
+    <td>-</td>
+  </tr>
+  <tr>
+    <td>scale_alg</td>
+    <td>Attribute</td>
+    <td>HiFloat4 scale algorithm. The default value is 0. 0 is mse_first (biased; the second- and third-level scale-halving thresholds are 4 and 2, which gives better MSE and is recommended for PTQ inference). 1 is unbiased (thresholds 3.75 and 1.875, recommended for training). Must be 0 when y_dtype is 0 (HiFloat8); an error is raised for 1. This attribute is passed through the aclnnPartialRotaryMulQuantV2 API; the original aclnnPartialRotaryMulQuant API has no such attribute and always uses 0.</td>
+    <td>INT64</td>
     <td>-</td>
   </tr>
 </tbody>
@@ -199,7 +208,14 @@ English | [简体中文](./README.md)
 - A non-empty rotation interval requires that each dimension size of `cos` and `sin` be positive and that the first three dimensions be broadcastable with `x`.
 - The ACLNN API makes non-contiguous inputs contiguous.
 
-- `y_dtype` must be 0, and four rotation modes are supported.
+### HiFloat4 (Ascend 960DT)
+
+- Set `y_dtype=1`. Only half and interleave are supported. Both D and start must be multiples of 64, with `0 <= start < end == D`.
+- Shapes for cos and sin are (B,S,N,L), (1,1,1,L), (B,1,1,L) or (B,S,1,L). Group quantization ignores scale and round_mode.
+
+### HiFloat8 (Ascend 950PR/950DT and Ascend 960DT)
+
+- Set `y_dtype=0` and `scale_alg=0`. All four rotation modes are supported.
 - For a non-empty rotation interval, the half, interleave, and deepseek_interleave modes require that both `D` and `L` be multiples of 2, and the quarter mode requires that both `D` and `L` be multiples of 4. `D` or `start` does not need to be aligned to 64.
 - For a non-empty rotation interval, each of the first three dimensions of `cos` and `sin` must be 1 or equal to the corresponding dimension of `x`.
 - When `partial_slice` is not passed in or an empty array is passed in, it is processed as `[0, 0]`. When `start == end`, RoPE and the rotation dimension divisibility check are skipped. `cos` and `sin` do not need to satisfy the broadcast relationship or the last-dimension length constraint, but four-dimensional tensors with the same shape and the same data type as `x` must still be provided.
@@ -212,5 +228,6 @@ English | [简体中文](./README.md)
 | Calling Method | Calling Sample | Description |
 |----------------|-----------------------------------------------------------------------------------------|-----------------------------------------------------------------------------------------------------|
 | aclnn invocation | [test_aclnn_partial_rotary_mul_quant](./examples/test_aclnn_partial_rotary_mul_quant.cpp) | Calls the PartialRotaryMulQuant operator through the [aclnnPartialRotaryMulQuant](./docs/aclnnPartialRotaryMulQuant.md) API. |
-| PyTorch API | [test_torch_partial_rotary_mul_quant](./examples/test_torch_partial_rotary_mul_quant.py) | Calls the operator through the [cann_ops_transformer.partial_rotary_mul_quant](./torch_extension/partial_rotary_mul_quant.py) API and returns a uint8 tensor encoded in HiFloat8 and an empty FLOAT32 tensor. |
-| Graph mode invocation | [Operator IR](./op_graph/partial_rotary_mul_quant_proto.h) | Calls the operator through PartialRotaryMulQuant operator IR graph construction, with y_dtype set to 0. |
+| aclnn invocation (V2) | [test_aclnn_partial_rotary_mul_quant_v2](./examples/test_aclnn_partial_rotary_mul_quant_v2.cpp) | Calls the PartialRotaryMulQuant operator through the [aclnnPartialRotaryMulQuantV2](./docs/aclnnPartialRotaryMulQuantV2_en.md) API, with scale_alg available. |
+| PyTorch API | [test_torch_partial_rotary_mul_quant](./examples/test_torch_partial_rotary_mul_quant.py) | The PyTorch API returns uint8 codes and FLOAT32 scale storage. HiFloat4 packs two values per byte. HiFloat8 has an empty scale output. |
+| Graph mode invocation | [Operator IR](./op_graph/partial_rotary_mul_quant_proto.h) | Select y_dtype and scale_alg for the output type. |

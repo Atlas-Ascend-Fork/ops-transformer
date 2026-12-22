@@ -15,6 +15,7 @@
 #include "common/include/op_host/op_const_def_transformer.h"
 #include "op_common/op_host/util/op_arch_helper.h"
 #include "register/op_def_registry.h"
+constexpr uint32_t PARTIAL_ROTARY_MUL_QUANT_VERSION_TWO = 2;
 
 namespace ops {
 class PartialRotaryMulQuant : public OpDef {
@@ -61,6 +62,8 @@ public:
         this->Attr("axis").AttrType(OPTIONAL).Int(-1);
         this->Attr("rotary_mode").AttrType(OPTIONAL).Int(0);
         this->Attr("partial_slice").AttrType(OPTIONAL).ListInt({0, 0});
+        this->Attr("scale_alg").AttrType(OPTIONAL).Version(PARTIAL_ROTARY_MUL_QUANT_VERSION_TWO).Int(0);
+
         // Ascend950: HiFloat8
         OpAICoreConfig ascend950Cfg;
         ascend950Cfg.DynamicCompileStaticFlag(true)

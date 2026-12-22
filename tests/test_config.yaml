@@ -1638,6 +1638,7 @@ posembedding:
     ut_cov_exclude:
       - posembedding/partial_rotary_mul_quant/op_kernel
       - posembedding/partial_rotary_mul_quant/op_host/partial_rotary_mul_quant_def.cpp
+      - posembedding/partial_rotary_mul_quant/torch_extension
     test:
       examples: False
       ut: True

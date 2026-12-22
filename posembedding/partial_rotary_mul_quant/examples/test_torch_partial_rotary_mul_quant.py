@@ -7,7 +7,7 @@
 # INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 # See LICENSE in the root of the software repository for the full text of the License.
 
-"""CPU Golden validation for eager, TorchAir GE and ACL graph on Ascend950.
+"""CPU Golden validation for eager, TorchAir GE and ACL graph on Ascend950 and Ascend960.
 
 Requires torch, matching torch_npu/torchair, numpy and en_dtypes.
 Import the installed extension via --package (default: cann_ops_transformer).
@@ -194,6 +194,8 @@ def validate_rejections(device):
             dict(y_dtype=1, partial_slice=[0, 0]),
             dict(y_dtype=1, partial_slice=[32, 128]),
             dict(rotary_mode=4),
+            dict(scale_alg=2),
+            dict(scale_alg=1),
             dict(round_mode="invalid"),
             dict(partial_slice=[0]),
             dict(partial_slice=[64, 120]),
@@ -229,6 +231,9 @@ def validate_hif4_meta(public_op):
         )
         assert y.shape == (2, 3, 4, 64) and y.dtype == torch.uint8
         assert y_scale.shape == (2, 3, 4, 2, 1) and y_scale.dtype == torch.float32
+    c = x.new_empty((1, 1, 1, 128))
+    y, _ = public_op(x, c, c, y_dtype=1, scale_alg=1)
+    assert y.shape == (2, 3, 4, 64) and y.dtype == torch.uint8
 
 
 def run(args, report):
