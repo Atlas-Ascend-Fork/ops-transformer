@@ -495,6 +495,10 @@ constexpr int64_t ALIGN_512 = 512LL;
 constexpr int64_t MB_SIZE = 1024LL * 1024LL;
 constexpr int64_t RESERVED_SPACE_SIZE = 10LL * 1024 * 1024;
 constexpr int64_t MAX_EXPERTS_PER_RANK_A2A3 = 128LL;
+// The torch extension copy of the winOut routing layout limits must match the values shared with the kernels.
+static_assert(MegaMoeConfig::A2_MAX_EXPERTS_PER_RANK == MAX_EXPERTS_PER_RANK_A2A3,
+              "MAX_EXPERTS_PER_RANK_A2A3 differs from MegaMoeConfig::A2_MAX_EXPERTS_PER_RANK");
+static_assert(MegaMoeConfig::A2_TPE_ALIGN == ALIGN_128, "ALIGN_128 differs from MegaMoeConfig::A2_TPE_ALIGN");
 constexpr int64_t SYNC_STATE_RESERVED_SIZE = 512LL * 1024;
 constexpr int64_t MXFP_SCALE_GROUP_NUM = 32LL;
 constexpr int64_t Y_DTYPE_SIZE = 2LL;
@@ -529,10 +533,9 @@ int64_t CeilDiv(int64_t val, int64_t divisor)
 }
 
 int64_t CalcLeastCclBufferSizeA2(int64_t maxRecvTokenNum, int64_t h, int64_t epWorldSize, bool isQuantRouting,
-                                 int64_t bs, int64_t topK, int64_t permuteChunk)
+                                 int64_t bs, int64_t topK, int64_t permuteChunk, int64_t expertPerRank)
 {
-    int64_t offsetTokenPerExpert = epWorldSize * CeilAlign(epWorldSize * MAX_EXPERTS_PER_RANK_A2A3 + 1, ALIGN_128) *
-                                   static_cast<int64_t>(sizeof(int32_t));
+    int64_t offsetTokenPerExpert = MegaMoeConfig::A2TokenPerExpertReservedBytes(epWorldSize, expertPerRank);
 
     int64_t offsetAAfterDispatch =
         maxRecvTokenNum * (isQuantRouting ? (h + ALIGN_512) : h * static_cast<int64_t>(sizeof(int16_t)));
@@ -1057,7 +1060,8 @@ int64_t GetMegaMoeCclBufferSize(int64_t epWorldSize, int64_t moeExpertNum, int64
                 0,
             moeExpertNum, numTopk, epWorldSize);
         return CalcLeastCclBufferSizeA2(maxRecvTokenNum, hidden, epWorldSize, isQuantRouting, numMaxTokensPerRank,
-                                        numTopk, MegaMoeConfig::GetPermuteChunk(matchesBatchShape));
+                                        numTopk, MegaMoeConfig::GetPermuteChunk(matchesBatchShape),
+                                        moeExpertNum / epWorldSize);
     }
 
     TORCH_CHECK(epWorldSize >= 2 && epWorldSize <= 1024, "ep_world_size only support in [2, 1024], but got ",

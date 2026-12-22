@@ -66,44 +66,177 @@ enum class Platform : uint32_t {
     A3
 };
 
+// Limits of the Atlas A2 winOut routing layout, shared by the host tiling, the torch extension and the kernels.
+// The host and kernel copies of these values are tied to them by static_assert.
+constexpr int64_t A2_MAX_EXPERTS_PER_RANK = 128;     // largest expertPerRank the fixed TPE and flag layout covers
+constexpr int64_t A2_TPE_ALIGN = 128;                // alignment, in int32, of one TPE row (epSize * expertPerRank + 1)
+constexpr int64_t A2_ALLGATHER_FLAG_SLOT_BYTES = 64; // one cache line per allgather flag slot (16 int32)
+
+// Cross-server allgather staging inside the Atlas A2 winOut TPE reserve, with offsets relative to the start of
+// that reserve. The staging shares the reserve with the TPE rows instead of extending it: it begins right after
+// the rows that ResetTokenPerExpert clears, so the reserve has to hold the larger of the two, not their sum.
+struct A2AllGatherStagingLayout {
+    int64_t usedBytes;         // TPE rows in use: epSize * paddedExpertNumAligned int32
+    int64_t dataStagingOffset; // epSize RDMA source blocks of paddedExpertNumAligned int32
+    int64_t flagStagingOffset; // epSize flag slots of A2_ALLGATHER_FLAG_SLOT_BYTES
+    int64_t stagingEnd;        // end of the staging
+};
+
+MEGA_MOE_POLICY_HOST_DEVICE constexpr A2AllGatherStagingLayout MakeA2AllGatherStagingLayout(
+    int64_t epSize, int64_t paddedExpertNumAligned)
+{
+    const int64_t int32Bytes = static_cast<int64_t>(sizeof(int32_t));
+    const int64_t usedBytes = epSize * paddedExpertNumAligned * int32Bytes;
+    return A2AllGatherStagingLayout{usedBytes, usedBytes, 2 * usedBytes,
+                                    2 * usedBytes + epSize * A2_ALLGATHER_FLAG_SLOT_BYTES};
+}
+
+// Bytes reserved at the back of the Atlas A2 winOut for TPE together with the allgather staging that shares it.
+// TPE alone is sized for A2_MAX_EXPERTS_PER_RANK experts per rank; the staging grows with the experts in use.
+// The host ccl_buffer_size check and the kernel offsets both take this value. Every term is computed in int64
+// and stays below 2^25 for the largest configuration the tiling admits (epSize 128, expertPerRank 128).
+MEGA_MOE_POLICY_HOST_DEVICE constexpr int64_t A2TokenPerExpertReservedBytes(int64_t epSize, int64_t expertPerRank)
+{
+    const int64_t maxPadded = (epSize * A2_MAX_EXPERTS_PER_RANK + 1 + A2_TPE_ALIGN - 1) / A2_TPE_ALIGN * A2_TPE_ALIGN;
+    const int64_t usedPadded = (epSize * expertPerRank + 1 + A2_TPE_ALIGN - 1) / A2_TPE_ALIGN * A2_TPE_ALIGN;
+    const int64_t baseBytes = epSize * maxPadded * static_cast<int64_t>(sizeof(int32_t));
+    const int64_t stagingEnd = MakeA2AllGatherStagingLayout(epSize, usedPadded).stagingEnd;
+    return baseBytes > stagingEnd ? baseBytes : stagingEnd;
+}
+
+// Route-table caches that the Atlas A2 kernels keep at the top of UB. They grow downwards from the end of UB in
+// this order: TPE send view, TPE receive view, preSum for dispatch, preSum for combine and, with the batched
+// dispatch, the batch send bases and the batch receive bases. Both A2 kernels build their tensors from it.
+struct A2RouteCacheUbLayout {
+    int64_t routeCacheNum;        // entries of one flat route table: epSize * expertPerRank
+    int64_t expertPerRankAligned; // expertPerRank padded to 32 bytes
+    int64_t routeCacheBytes;      // bytes of one flat route table, padded to 32 bytes
+    int64_t tpeCacheBytes;        // bytes of the padded [epSize][expertPerRankAligned] receive layout
+    int64_t batchSendBytes;       // bytes of the batch send bases, 0 without the batched dispatch
+    int64_t batchRecvBytes;       // bytes of the batch receive bases, 0 without the batched dispatch
+    int64_t totalBytes;           // bytes the caches occupy at the top of UB
+};
+
+MEGA_MOE_POLICY_HOST_DEVICE constexpr A2RouteCacheUbLayout MakeA2RouteCacheUbLayout(int64_t epSize,
+                                                                                    int64_t expertPerRank,
+                                                                                    bool batchedDispatch)
+{
+    constexpr int64_t alignBytes = 32; // one UB block
+    const int64_t int32Bytes = static_cast<int64_t>(sizeof(int32_t));
+    const int64_t routeCacheNum = epSize * expertPerRank;
+    const int64_t routeCacheNumBytes = routeCacheNum * int32Bytes;
+    const int64_t routeCacheBytes = (routeCacheNumBytes + alignBytes - 1) / alignBytes * alignBytes;
+    // The receive bases are indexed [peer][group] with the padded expert count, so the padding of every peer
+    // row lies inside their region.
+    const int64_t alignedNumBytes = (expertPerRank * int32Bytes + alignBytes - 1) / alignBytes * alignBytes;
+    const int64_t expertPerRankAligned = alignedNumBytes / int32Bytes;
+    const int64_t tpeCacheNumBytes = epSize * expertPerRankAligned * int32Bytes;
+    const int64_t tpeCacheBytes = (tpeCacheNumBytes + alignBytes - 1) / alignBytes * alignBytes;
+    const int64_t batchSendBytes = batchedDispatch ? routeCacheBytes : 0;
+    const int64_t batchRecvBytes = batchedDispatch ? tpeCacheBytes : 0;
+    return A2RouteCacheUbLayout{routeCacheNum,
+                                expertPerRankAligned,
+                                routeCacheBytes,
+                                tpeCacheBytes,
+                                batchSendBytes,
+                                batchRecvBytes,
+                                3 * routeCacheBytes + tpeCacheBytes + batchSendBytes + batchRecvBytes};
+}
+
+// One entry of the batched-dispatch allowlist: the MoE shape it admits and the EP sizes it was verified with.
+// The admitted EP sizes of an entry are the powers of two from minEpSize to maxEpSize. firstProjectionWidth is
+// the gate/up output width (2 * intermediate size). The gate does not look at the weight dtype.
+struct BatchedDispatchShape {
+    int64_t hiddenSize;
+    int64_t firstProjectionWidth;
+    int64_t expertCount;
+    int64_t topK;
+    int64_t minEpSize;
+    int64_t maxEpSize;
+};
+
+// Admission to the batched dispatch is an allowlist: platform, hidden, gate/up width, expert count, topK and EP
+// size must all equal one entry of the tables below. Each entry was verified for its UB budget, its winOut
+// window size and its cross-server behaviour, and those depend on the whole combination, so a new model shape is
+// added to a table together with a tiling test rather than derived from a range. A shape that differs in any
+// field keeps the legacy dispatch; the batched-dispatch tests of the host tiling list such shapes.
+// Shapes admitted on Atlas A2 and Atlas A3 alike, sorted by hidden, gate/up width, expert count, topK and EP size.
+constexpr BatchedDispatchShape kA2A3BatchedDispatchShapes[] = {
+    {2048, 1024, 256, 8, 2, 8},  // EP2, EP4 and EP8
+    {2560, 1280, 512, 10, 8, 8}, // EP8 on both platforms; EP16 is admitted on Atlas A3 only
+};
+// Shapes admitted on Atlas A2 only, sorted by hidden, gate/up width, expert count, topK and EP size.
+constexpr BatchedDispatchShape kA2BatchedDispatchShapes[] = {
+    // One server (EP8) or two servers of eight ranks (EP16), also when a model mixes W4A8 and W8A8 weights
+    // between its layers. With W4A8 weights the shape relies on SelectMsdBatchRows (a2_a3_copy_helpers.hpp) to
+    // fit the sender-side preprocess into 192 KB UB.
+    {4096, 2048, 512, 10, 8, 16},
+    // One server; verified with W8A8 weights.
+    {4096, 4096, 256, 6, 8, 8},
+    // GLM-5.3-Flash: four servers of eight ranks (EP32).
+    {4096, 4096, 288, 8, 32, 32},
+    // DeepSeek-V4.1-Flash W4A8, one server. The sender-side MSD preprocess sizes its UB by hidden, so this shape
+    // additionally relies on SelectMsdBatchRows (a2_a3_copy_helpers.hpp) to fit 192 KB UB.
+    {5120, 4608, 384, 6, 8, 8},
+    // GLM-5.3: four servers of eight ranks (EP32). With W4A8 weights the sender-side MSD preprocess sizes its
+    // UB by hidden, so this shape relies on SelectMsdBatchRows (a2_a3_copy_helpers.hpp) to fit 192 KB UB.
+    {6144, 4096, 256, 8, 32, 32},
+    // One server (EP8) or two servers of eight ranks (EP16). With W4A8 weights the sender-side MSD preprocess
+    // sizes its UB by hidden, so this shape relies on SelectMsdBatchRows (a2_a3_copy_helpers.hpp) as well.
+    {6144, 6144, 128, 4, 8, 16},
+};
+// Shapes admitted on Atlas A3 only, in the same order.
+constexpr BatchedDispatchShape kA3BatchedDispatchShapes[] = {
+    {2560, 1280, 512, 10, 16, 16}, // two servers of eight ranks
+    {4096, 2048, 512, 10, 8, 8},   // one server
+};
+
+// A shape matches an entry when hidden, gate/up width, expert count and topK are equal and the EP size is one of
+// the powers of two of the entry's range.
+MEGA_MOE_POLICY_HOST_DEVICE constexpr bool MatchesBatchedDispatchShapes(const BatchedDispatchShape* shapes,
+                                                                        int64_t count, int64_t hiddenSize,
+                                                                        int64_t firstProjectionWidth,
+                                                                        int64_t expertCount, int64_t topK,
+                                                                        int64_t epSize)
+{
+    if (epSize <= 0 || (epSize & (epSize - 1)) != 0) {
+        return false;
+    }
+    for (int64_t i = 0; i < count; ++i) {
+        const BatchedDispatchShape& shape = shapes[i];
+        if (hiddenSize == shape.hiddenSize && firstProjectionWidth == shape.firstProjectionWidth &&
+            expertCount == shape.expertCount && topK == shape.topK && epSize >= shape.minEpSize &&
+            epSize <= shape.maxEpSize) {
+            return true;
+        }
+    }
+    return false;
+}
+
+#define MEGA_MOE_BATCHED_DISPATCH_ENTRY_COUNT(table) (sizeof(table) / sizeof(table[0]))
+
 // The operator input checker validates BF16 input before either host or kernel uses this policy.
-// firstProjectionWidth is the gate/up output width (2 * intermediate size).
 MEGA_MOE_POLICY_HOST_DEVICE constexpr bool MatchesBatchedDispatchShape(Platform platform, int64_t hiddenSize,
                                                                        int64_t firstProjectionWidth,
                                                                        int64_t expertCount, int64_t topK,
                                                                        int64_t epSize)
 {
-    const bool small = hiddenSize == 2048 && firstProjectionWidth == 1024 && expertCount == 256 && topK == 8 &&
-                       (epSize == 2 || epSize == 4 || epSize == 8);
-    const bool large = hiddenSize == 2560 && firstProjectionWidth == 1280 && expertCount == 512 && topK == 10 &&
-                           (epSize == 8 || (platform == Platform::A3 && epSize == 16)) ||
-                       (platform == Platform::A3 && hiddenSize == 4096 && firstProjectionWidth == 2048 &&
-                        expertCount == 512 && topK == 10 && epSize == 8);
-    // DeepSeek-V4.1-Flash W4A8 @ Atlas A2, single server: hidden 5120, gate/up 2 * 2304 = 4608,
-    // 384 routed experts, topK 6, EP8. The sender-side MSD preprocess sizes its UB by hidden, so
-    // this shape additionally relies on SelectMsdBatchRows (a2_a3_copy_helpers.hpp) to fit 192 KB UB.
-    const bool ds41W4A8A2 = platform == Platform::A2 && hiddenSize == 5120 && firstProjectionWidth == 4608 &&
-                            expertCount == 384 && topK == 6 && epSize == 8;
-    // Hidden 6144 MoE shape on Atlas A2: gate/up 6144, 128 routed experts, topK 4, EP8 (one server)
-    // or EP16 (two servers of eight ranks). The gate does not look at the weight dtype, so it admits
-    // the W4A8 and the W8A8 weights alike. With W4A8 weights the sender-side MSD preprocess sizes
-    // its UB by hidden, so this shape relies on SelectMsdBatchRows (a2_a3_copy_helpers.hpp) to fit
-    // 192 KB UB as well.
-    const bool a2Hidden6144E128TopK4 = platform == Platform::A2 && hiddenSize == 6144 && firstProjectionWidth == 6144 &&
-                                       expertCount == 128 && topK == 4 && (epSize == 8 || epSize == 16);
-    // Hidden 4096 MoE shape on Atlas A2, single server: gate/up 4096, 256 routed experts, topK 6, EP8.
-    // The gate does not look at the weight dtype; the shape was verified with W8A8 weights.
-    const bool a2Hidden4096E256TopK6 = platform == Platform::A2 && hiddenSize == 4096 && firstProjectionWidth == 4096 &&
-                                       expertCount == 256 && topK == 6 && epSize == 8;
-    // Hidden 4096 MoE shape on Atlas A2: gate/up 2048, 512 routed experts, topK 10, EP8 (one server) or
-    // EP16 (two servers of eight ranks). The gate does not look at the weight dtype, so it admits the W4A8
-    // and the W8A8 expert weights alike, also when a model mixes them between its layers. With W4A8 weights
-    // the shape relies on SelectMsdBatchRows (a2_a3_copy_helpers.hpp) to fit the sender-side preprocess
-    // into 192 KB UB.
-    const bool a2Hidden4096E512TopK10 = platform == Platform::A2 && hiddenSize == 4096 &&
-                                        firstProjectionWidth == 2048 && expertCount == 512 && topK == 10 &&
-                                        (epSize == 8 || epSize == 16);
-    return small || large || ds41W4A8A2 || a2Hidden6144E128TopK4 || a2Hidden4096E256TopK6 || a2Hidden4096E512TopK10;
+    if (MatchesBatchedDispatchShapes(kA2A3BatchedDispatchShapes,
+                                     MEGA_MOE_BATCHED_DISPATCH_ENTRY_COUNT(kA2A3BatchedDispatchShapes), hiddenSize,
+                                     firstProjectionWidth, expertCount, topK, epSize)) {
+        return true;
+    }
+    if (platform == Platform::A2) {
+        return MatchesBatchedDispatchShapes(kA2BatchedDispatchShapes,
+                                            MEGA_MOE_BATCHED_DISPATCH_ENTRY_COUNT(kA2BatchedDispatchShapes), hiddenSize,
+                                            firstProjectionWidth, expertCount, topK, epSize);
+    }
+    if (platform == Platform::A3) {
+        return MatchesBatchedDispatchShapes(kA3BatchedDispatchShapes,
+                                            MEGA_MOE_BATCHED_DISPATCH_ENTRY_COUNT(kA3BatchedDispatchShapes), hiddenSize,
+                                            firstProjectionWidth, expertCount, topK, epSize);
+    }
+    return false;
 }
 
 // Rollback switch of the Atlas A2 batched dispatch: MEGA_MOE_DISABLE_BATCHED_DISPATCH=1 keeps the

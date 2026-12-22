@@ -140,6 +140,10 @@ constexpr int64_t MIN_EXPERT_PER_RANK = 1;
 constexpr int64_t MAX_EXPERT_PER_RANK = 128;
 constexpr int64_t HIDDEN_SIZE_ALIGN = 512;
 constexpr int64_t INTERMEDIATE_HIDDEN_ALIGN = 128;
+// The host copy of the winOut routing layout limits must match the values shared with the kernels.
+static_assert(MegaMoeConfig::A2_MAX_EXPERTS_PER_RANK == MAX_EXPERT_PER_RANK,
+              "host MAX_EXPERT_PER_RANK differs from MegaMoeConfig::A2_MAX_EXPERTS_PER_RANK");
+static_assert(MegaMoeConfig::A2_TPE_ALIGN == ALIGN_128, "host ALIGN_128 differs from MegaMoeConfig::A2_TPE_ALIGN");
 
 // 属性范围限制
 constexpr int64_t MIN_MOE_EXPERT_NUM = 1;
@@ -188,9 +192,12 @@ static int64_t CalcLeastCclBufferSize(int64_t maxRecvTokenNum, int64_t h, int64_
                                       int64_t permuteChunk, bool useA3SplitWindows, int64_t compactIndexABytes = 0)
 {
     // ccl buff的承载的数据块 1（winIn）：
-    // TPE = epWorldSize × CeilAlign(epWorldSize × MAX_EXPERT_PER_RANK + 1, 128) × 4B
-    int64_t offsetTokenPerExpert = epWorldSize * ops::CeilAlign(epWorldSize * MAX_EXPERT_PER_RANK + 1, ALIGN_128) *
-                                   static_cast<int64_t>(sizeof(int32_t));
+    // TPE = epWorldSize × CeilAlign(epWorldSize × MAX_EXPERT_PER_RANK + 1, 128) × 4B；
+    // A2 还要覆盖 TPE 已用行之后的跨 server allgather 暂存区（与 kernel PeermemInfo 同口径）。
+    int64_t offsetTokenPerExpert = isA3 ?
+                                       epWorldSize * ops::CeilAlign(epWorldSize * MAX_EXPERT_PER_RANK + 1, ALIGN_128) *
+                                           static_cast<int64_t>(sizeof(int32_t)) :
+                                       MegaMoeConfig::A2TokenPerExpertReservedBytes(epWorldSize, expertPerRank);
 
     // ccl buff的承载的数据块 2：
     // ============================== winIn ==============================

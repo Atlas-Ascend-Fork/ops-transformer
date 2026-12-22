@@ -19,9 +19,15 @@
 #include "utils/layout3d.hpp"
 #include "utils/hccl_shmem.hpp"
 #include "utils/const_args.hpp"
+#include "mega_moe_tiling_a2a3.h"
 
 namespace Catlass::Gemm::Kernel::Detail {
 using namespace AscendC;
+
+// kernel 里的 winOut 路由布局常量必须与 host tiling 共用的取值保持一致。
+static_assert(MegaMoeConfig::A2_MAX_EXPERTS_PER_RANK == MAX_EXPERTS_PER_RANK,
+              "kernel MAX_EXPERTS_PER_RANK differs from MegaMoeConfig::A2_MAX_EXPERTS_PER_RANK");
+static_assert(MegaMoeConfig::A2_TPE_ALIGN == ALIGN_128, "kernel ALIGN_128 differs from MegaMoeConfig::A2_TPE_ALIGN");
 
 constexpr int32_t kA2UbMoveNum = 16 * 1024;
 
@@ -166,7 +172,7 @@ CATLASS_DEVICE void CrossRankAllGatherRemoteSendShared(
     HcclShmem<true>& shmem, const PeerInfo& peermemInfo, __gm__ HcclAiRMAInfo* qp_info_, int32_t rank, int32_t dstEpIdx,
     uint32_t numPerCore, AscendC::GlobalTensor<int32_t>& dstAddress, AscendC::GlobalTensor<int32_t>& localDstAddress,
     AscendC::LocalTensor<int32_t>& tmpBuffer, CopyUbToGm& copyUbToGm, AscendC::LocalTensor<uint64_t>& rdmaUbLocal,
-    AscendC::LocalTensor<uint32_t>& rdmaUbLocalHead, AscendC::LocalTensor<int32_t>& flagUb)
+    AscendC::LocalTensor<uint32_t>& rdmaUbLocalHead, AscendC::LocalTensor<int32_t>& flagUb, int64_t flagStagingOffset)
 {
     // 路径 C：跨 server，先 RDMA 数据，再 RDMA 32B flag
     copyUbToGm(localDstAddress, tmpBuffer, layout::RowMajor{1, numPerCore}, layout::RowMajor{1, numPerCore});
@@ -183,11 +189,13 @@ CATLASS_DEVICE void CrossRankAllGatherRemoteSendShared(
     AscendC::SetFlag<AscendC::HardEvent::S_MTE3>(EVENT_ID0);
     AscendC::WaitFlag<AscendC::HardEvent::S_MTE3>(EVENT_ID0);
 
-    // UB → 本地 winOut allgather flag 槽（32B 一次写）
+    // UB → 本地 winOut 暂存槽（32B 一次写）。按目的 rank 分槽，且放在 winOut TPE 预留区中
+    // ResetTokenPerExpert 不清零的部分：本端拿到全部 flag 后就会继续 dispatch/combine 并清零
+    // winOut flag 槽，而慢的对端可能仍在等这条跨 server flag 的 RDMA 完成，放在会清零的区域
+    // 会让 NIC 读到被重置后的数据。
     AscendC::GlobalTensor<int32_t> localAgFlagGm;
-    localAgFlagGm.SetGlobalBuffer(
-        reinterpret_cast<__gm__ int32_t*>(shmem.windowsOutAddr() + peermemInfo.offsetAllgatherFlag) +
-        rank * PeerInfo::kFlagSlotI32);
+    localAgFlagGm.SetGlobalBuffer(reinterpret_cast<__gm__ int32_t*>(shmem.windowsOutAddr() + flagStagingOffset) +
+                                  dstEpIdx * PeerInfo::kFlagSlotI32);
     AscendC::DataCopy(localAgFlagGm, flagUb, PeerInfo::kFlagPayloadI32);
     AscendC::PipeBarrier<PIPE_ALL>();
 
@@ -203,11 +211,26 @@ CATLASS_DEVICE void CrossRankAllGatherRemoteSendShared(
 
 template <class ArchTag, class PeerInfo, class ServerId>
 CATLASS_DEVICE void CrossRankAllGatherSendShared(
-    HcclShmem<true>& shmem, const PeerInfo& peermemInfo, Layout3D& tokenPerExpertLayout, __gm__ HcclAiRMAInfo* qp_info_,
+    HcclShmem<true>& shmem, const PeerInfo& peermemInfo, __gm__ HcclAiRMAInfo* qp_info_,
     int64_t localTokenPerExpertOffset, int32_t rank, uint32_t coreIdx, uint32_t coreNum, ServerId serverId, int32_t EP,
     uint32_t numPerCore, AscendC::LocalTensor<int32_t>& tmpBuffer, AscendC::LocalTensor<uint64_t>& rdmaUbLocal,
     AscendC::LocalTensor<uint32_t>& rdmaUbLocalHead, AscendC::LocalTensor<int32_t>& flagUb)
 {
+    // 每个 flag 暂存槽占一个 cache line，共享预留区的大小也按此计算。
+    static_assert(
+        PeerInfo::kFlagSlotI32 * static_cast<int64_t>(sizeof(int32_t)) == MegaMoeConfig::A2_ALLGATHER_FLAG_SLOT_BYTES,
+        "PeerInfo::kFlagSlotI32 differs from MegaMoeConfig::A2_ALLGATHER_FLAG_SLOT_BYTES");
+    // 跨 server 发送的 RDMA 源数据暂存区和 flag 暂存槽都放在 winOut TPE 预留区内、ResetTokenPerExpert 清零范围
+    // 之后，布局由 MakeA2AllGatherStagingLayout 给出。A2TokenPerExpertReservedBytes 取 TPE 与暂存区的较大值，
+    // 这里再校验暂存区末尾不超过 TPE 预留区末尾（即 allgather flag 区起点）。
+    const MegaMoeConfig::A2AllGatherStagingLayout staging =
+        MegaMoeConfig::MakeA2AllGatherStagingLayout(EP, static_cast<int64_t>(numPerCore));
+    const int64_t dataStagingOffset = peermemInfo.offsetPeerTokenPerExpert + staging.dataStagingOffset;
+    const int64_t flagStagingOffset = peermemInfo.offsetPeerTokenPerExpert + staging.flagStagingOffset;
+    if (peermemInfo.offsetPeerTokenPerExpert + staging.stagingEnd > peermemInfo.offsetAllgatherFlag) {
+        AscendC::Trap();
+    }
+
     // Stage 1：发送（每 core 处理若干 dstEpIdx）
     for (int32_t dstEpIdx = coreIdx, dstServerId = 0; dstEpIdx < EP; dstEpIdx += coreNum) {
         dstServerId = dstEpIdx / SERVER_RANK_SIZE_A2;
@@ -219,8 +242,8 @@ CATLASS_DEVICE void CrossRankAllGatherSendShared(
 
         dstAddress.SetGlobalBuffer((__gm__ int32_t*)dstPeermemPtr);
         AscendC::GlobalTensor<int32_t> localDstAddress;
-        GM_ADDR localDstPeermemPtr = shmem.windowsOutAddr() + peermemInfo.offsetPeerTokenPerExpert +
-                                     tokenPerExpertLayout(dstEpIdx, 0, 0) * sizeof(int32_t);
+        GM_ADDR localDstPeermemPtr =
+            shmem.windowsOutAddr() + dataStagingOffset + static_cast<int64_t>(dstEpIdx) * numPerCore * sizeof(int32_t);
         localDstAddress.SetGlobalBuffer((__gm__ int32_t*)localDstPeermemPtr);
 
         AscendC::SetFlag<AscendC::HardEvent::MTE3_MTE2>(EVENT_ID0);
@@ -245,14 +268,18 @@ CATLASS_DEVICE void CrossRankAllGatherSendShared(
         } else {
             CrossRankAllGatherRemoteSendShared(shmem, peermemInfo, qp_info_, rank, dstEpIdx, numPerCore, dstAddress,
                                                localDstAddress, tmpBuffer, copyUbToGm, rdmaUbLocal, rdmaUbLocalHead,
-                                               flagUb);
+                                               flagUb, flagStagingOffset);
         }
     }
 }
 
-template <bool BatchedDispatch, class ArchTag>
-CATLASS_DEVICE bool WaitA2DispatchFlag(Arch::Resource<ArchTag>& resource, __gm__ int32_t* flagAddr,
-                                       uint32_t flagPayloadI32)
+constexpr uint32_t kA2FlagWaitCheckMask = 1024U - 1U;
+constexpr uint64_t kA2DispatchFlagWaitTimeoutCycles = 5ULL * 1000ULL * 1000ULL * 50ULL;
+constexpr uint64_t kA2AllGatherFlagWaitTimeoutCycles = 15ULL * 1000ULL * 1000ULL * 50ULL;
+
+template <bool RejectSkipFlag>
+CATLASS_DEVICE bool WaitA2FlagSlotShared(__gm__ int32_t* flagAddr, uint32_t flagPayloadI32,
+                                         AscendC::LocalTensor<int32_t>& flagPollUb, uint64_t timeoutCycles)
 {
     // flag 由对端核（同 server gm_store / 跨 server RDMA）写入本 rank GM。
     // 这里用 MTE2 DMA 读轮询，而不是 scalar dcci+load：后者会在 NIC 正在写的
@@ -260,19 +287,13 @@ CATLASS_DEVICE bool WaitA2DispatchFlag(Arch::Resource<ArchTag>& resource, __gm__
     // AI-RDMA QP 的完成拖住（HW tail 长时间不推进，flag WQE 一直不执行）。
     // 产品 A2 dispatch 算子（moe_distribute_dispatch_a2_layered.h）的 flag 等待
     // 同样使用 MTE2 读。
-    // 批量分发（BatchedDispatch）在 EP 跨 server 时同样靠 RDMA 递送 dispatch flag，
-    // 所以也必须走这条 MTE2 读的路径。原先批量分发用 scalar dcci+load 轮询且没有超时，
-    // 在 Atlas A2 的 16 卡（跨两台机器）专家并行下，第一次调用就卡死不返回
-    // （2026-12-15，hidden 6144 的 W8A8 形状，每个 rank 8 个 token 即可复现）。
     // 等待按经过时间设上限，不用轮询次数：A2 的 GetSystemCycle() 为 50 cycles/us，
-    // 5s 远大于正常 flag 到达延迟，且远小于 234s 设备看门狗；每 1024 轮检查一次。
-    constexpr uint32_t kFlagWaitCheckMask = 1024U - 1U;
-    constexpr uint64_t kFlagWaitTimeoutCycles = 5ULL * 1000ULL * 1000ULL * 50ULL;
-    const int64_t flagWaitStart = AscendC::GetSystemCycle();
-    uint32_t flagWaitPoll = 0;
-    AscendC::LocalTensor<int32_t> flagPollUb = resource.ubBuf.template GetBufferByByte<int32_t>(4 * UB_ALIGN);
+    // 5s/15s 均远大于正常 flag 到达延迟，且远小于 234s 设备看门狗和 549s 算子超时；
+    // 每 1024 轮检查一次。
     AscendC::GlobalTensor<int32_t> flagSlotGm;
     flagSlotGm.SetGlobalBuffer(flagAddr);
+    const int64_t flagWaitStart = AscendC::GetSystemCycle();
+    uint32_t flagWaitPoll = 0;
     while (true) {
         AscendC::DataCopy(flagPollUb, flagSlotGm, flagPayloadI32);
         AscendC::SetFlag<AscendC::HardEvent::MTE2_S>(EVENT_ID0);
@@ -282,15 +303,15 @@ CATLASS_DEVICE bool WaitA2DispatchFlag(Arch::Resource<ArchTag>& resource, __gm__
             break;
         }
         if (flagVal == FLAG_VALUE_MAGIC + 1) {
-            if constexpr (BatchedDispatch) {
+            if constexpr (RejectSkipFlag) {
                 // 批量分发的收发两侧按同一份路由表跳过 0 行的 (源 rank, 专家组)，不写跳过标记。
                 // 读到跳过标记说明两侧对路由表的理解不一致，数据不完整，不能带着它继续算。
                 AscendC::Trap();
             }
             return false;
         }
-        if ((++flagWaitPoll & kFlagWaitCheckMask) == 0U &&
-            static_cast<uint64_t>(AscendC::GetSystemCycle() - flagWaitStart) >= kFlagWaitTimeoutCycles) {
+        if ((++flagWaitPoll & kA2FlagWaitCheckMask) == 0U &&
+            static_cast<uint64_t>(AscendC::GetSystemCycle() - flagWaitStart) >= timeoutCycles) {
             AscendC::Trap();
             return false;
         }
@@ -298,20 +319,27 @@ CATLASS_DEVICE bool WaitA2DispatchFlag(Arch::Resource<ArchTag>& resource, __gm__
     return true;
 }
 
+template <bool BatchedDispatch, class ArchTag>
+CATLASS_DEVICE bool WaitA2DispatchFlag(Arch::Resource<ArchTag>& resource, __gm__ int32_t* flagAddr,
+                                       uint32_t flagPayloadI32)
+{
+    AscendC::LocalTensor<int32_t> flagPollUb = resource.ubBuf.template GetBufferByByte<int32_t>(4 * UB_ALIGN);
+    return WaitA2FlagSlotShared<BatchedDispatch>(flagAddr, flagPayloadI32, flagPollUb,
+                                                 kA2DispatchFlagWaitTimeoutCycles);
+}
+
 template <class PeerInfo>
 CATLASS_DEVICE void WaitAllGatherFlagShared(HcclShmem<true>& shmem, const PeerInfo& peermemInfo, int32_t dstEpIdx,
-                                            int32_t rank)
+                                            int32_t rank, AscendC::LocalTensor<int32_t>& flagPollUb)
 {
     // self-rank 已在发送阶段本地搬运完毕，无 flag。
     if (dstEpIdx != rank) {
         __gm__ int32_t* flagAddr = reinterpret_cast<__gm__ int32_t*>(shmem() + peermemInfo.offsetAllgatherFlag) +
                                    dstEpIdx * PeerInfo::kFlagSlotI32;
-        while (true) {
-            gm_dcci(flagAddr);
-            if (gm_load(flagAddr) == FLAG_VALUE_MAGIC) {
-                break;
-            }
-        }
+        // 15s 上限：allgather 在每层开头等所有 rank 进入本层，正常到达在毫秒级；15s 给跨机调度抖动留足
+        // 余量，同时仍远小于设备看门狗。allgather 不使用跳过标记，读到 MAGIC+1 直接 Trap。
+        (void)WaitA2FlagSlotShared<true>(flagAddr, PeerInfo::kFlagPayloadI32, flagPollUb,
+                                         kA2AllGatherFlagWaitTimeoutCycles);
     }
 }
 
@@ -321,11 +349,11 @@ CATLASS_DEVICE void CrossRankAllGatherCollectShared(
     AscendC::GlobalTensor<int32_t>& tokenPerExpert, AscendC::GlobalTensor<int32_t>& preSumBeforeRankForDispatch,
     AscendC::GlobalTensor<int32_t>& preSumBeforeRankForCombine, int32_t rank, uint32_t coreIdx, uint32_t coreNum,
     int32_t EP, int32_t expertPerRank, uint32_t numPerCore, AscendC::LocalTensor<int32_t>& tmpBuffer,
-    AscendC::LocalTensor<int32_t>& prevSumBuf)
+    AscendC::LocalTensor<int32_t>& prevSumBuf, AscendC::LocalTensor<int32_t>& flagPollUb)
 {
     // Stage 2：等 flag + 读 tokenPerExpert + 算 preSumBeforeRank
     for (int32_t dstEpIdx = coreIdx; dstEpIdx < EP; dstEpIdx += coreNum) {
-        WaitAllGatherFlagShared(shmem, peermemInfo, dstEpIdx, rank);
+        WaitAllGatherFlagShared(shmem, peermemInfo, dstEpIdx, rank, flagPollUb);
 
         AscendC::DataCopy(tmpBuffer, tokenPerExpert[tokenPerExpertLayout(dstEpIdx, 0, 0)], numPerCore);
         AscendC::SetFlag<AscendC::HardEvent::MTE2_S>(EVENT_ID0);
@@ -381,13 +409,14 @@ CATLASS_DEVICE void CrossRankAllGatherShared(Arch::Resource<ArchTag>& resource, 
         resource.ubBuf.template GetBufferByByte<uint32_t>(ubOffet + UB_ALIGN);
     // flagUb：用于路径 C 拼 32B flag payload，放在 rdmaUbLocalHead 之后
     AscendC::LocalTensor<int32_t> flagUb = resource.ubBuf.template GetBufferByByte<int32_t>(ubOffet + 2 * UB_ALIGN);
+    AscendC::LocalTensor<int32_t> flagPollUb = resource.ubBuf.template GetBufferByByte<int32_t>(ubOffet + 3 * UB_ALIGN);
 
-    CrossRankAllGatherSendShared<ArchTag>(shmem, peermemInfo, tokenPerExpertLayout, qp_info_, localTokenPerExpertOffset,
-                                          rank, coreIdx, coreNum, serverId, EP, numPerCore, tmpBuffer, rdmaUbLocal,
-                                          rdmaUbLocalHead, flagUb);
+    CrossRankAllGatherSendShared<ArchTag>(shmem, peermemInfo, qp_info_, localTokenPerExpertOffset, rank, coreIdx,
+                                          coreNum, serverId, EP, numPerCore, tmpBuffer, rdmaUbLocal, rdmaUbLocalHead,
+                                          flagUb);
     CrossRankAllGatherCollectShared(shmem, peermemInfo, tokenPerExpertLayout, tokenPerExpert,
                                     preSumBeforeRankForDispatch, preSumBeforeRankForCombine, rank, coreIdx, coreNum, EP,
-                                    expertPerRank, numPerCore, tmpBuffer, prevSumBuf);
+                                    expertPerRank, numPerCore, tmpBuffer, prevSumBuf, flagPollUb);
 
     AscendC::SyncAll<true>();
 }

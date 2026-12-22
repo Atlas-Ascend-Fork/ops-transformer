@@ -1898,6 +1898,321 @@ TEST_F(MegaMoeArch22TilingTest, A2Hidden4096BatchedDispatch)
     }
 }
 
+// The winOut TPE reserve holds the cross-server allgather staging that the kernel places inside it, so it must
+// be at least as large as the staging end the kernel computes for the same epSize and expertPerRank. The
+// expected reserves are written out as numbers and the staging layout is checked on fixed inputs, so the test
+// does not restate the formulas of the implementation.
+TEST(MegaMoeConfigBudgetTest, A2TokenPerExpertReserveCoversAllgatherStaging)
+{
+    struct ReserveCase {
+        int64_t ep;
+        int64_t expertPerRank;
+        int64_t expectedBytes;
+    };
+    // The TPE rows sized for 128 experts per rank decide the reserves of (2,1), (8,8) and (32,9); the staging
+    // decides the other three.
+    for (const ReserveCase& c :
+         {ReserveCase{2, 1, 3072}, ReserveCase{8, 8, 36864}, ReserveCase{16, 64, 148480}, ReserveCase{32, 9, 540672},
+          ReserveCase{8, 128, 74240}, ReserveCase{32, 128, 1083392}}) {
+        EXPECT_EQ(MegaMoeConfig::A2TokenPerExpertReservedBytes(c.ep, c.expertPerRank), c.expectedBytes)
+            << "ep=" << c.ep << " expertPerRank=" << c.expertPerRank;
+    }
+
+    // Staging layout of the kernel: the data blocks follow the TPE rows in use, the flag slots follow them.
+    const auto staging16 = MegaMoeConfig::MakeA2AllGatherStagingLayout(16, 1152);
+    EXPECT_EQ(staging16.usedBytes, 73728);
+    EXPECT_EQ(staging16.dataStagingOffset, 73728);
+    EXPECT_EQ(staging16.flagStagingOffset, 147456);
+    EXPECT_EQ(staging16.stagingEnd, 148480);
+    const auto staging32 = MegaMoeConfig::MakeA2AllGatherStagingLayout(32, 384);
+    EXPECT_EQ(staging32.usedBytes, 49152);
+    EXPECT_EQ(staging32.dataStagingOffset, 49152);
+    EXPECT_EQ(staging32.flagStagingOffset, 98304);
+    EXPECT_EQ(staging32.stagingEnd, 100352);
+
+    for (int64_t ep : {2, 4, 8, 16, 32, 48, 64, 96, 128}) {
+        for (int64_t expertPerRank : {1, 8, 9, 16, 32, 64, 128}) {
+            SCOPED_TRACE(testing::Message() << "ep=" << ep << " expertPerRank=" << expertPerRank);
+            const int64_t reserve = MegaMoeConfig::A2TokenPerExpertReservedBytes(ep, expertPerRank);
+            // Smallest multiple of 128 int32 that holds one TPE row of epSize * expertPerRank counts.
+            int64_t paddedExpertNum = 0;
+            while (paddedExpertNum < ep * expertPerRank + 1) {
+                paddedExpertNum += 128;
+            }
+            EXPECT_LE(MegaMoeConfig::MakeA2AllGatherStagingLayout(ep, paddedExpertNum).stagingEnd, reserve);
+            // One TPE row of epSize * 128 counts, each row padded the same way.
+            int64_t paddedMaxExpertNum = 0;
+            while (paddedMaxExpertNum < ep * 128 + 1) {
+                paddedMaxExpertNum += 128;
+            }
+            EXPECT_LE(ep * paddedMaxExpertNum * static_cast<int64_t>(sizeof(int32_t)), reserve);
+        }
+    }
+}
+
+// Both A2 kernels take the layout of the route-table caches at the top of UB from MakeA2RouteCacheUbLayout:
+// three flat route tables, the padded receive layout and, with the batched dispatch, the batch send and receive
+// bases. The bytes of every tensor's element count must fit what the layout gives it, the caches must fill the
+// top of the 192 KB UB exactly, and the shapes admitted to the batched dispatch must leave most of the UB free.
+TEST(MegaMoeConfigBudgetTest, A2RouteCacheUbLayout)
+{
+    constexpr int64_t ubSize = 192 * 1024;
+    constexpr int64_t int32Bytes = static_cast<int64_t>(sizeof(int32_t));
+    const auto check = [ubSize, int32Bytes](int64_t ep, int64_t expertPerRank, bool batched) {
+        SCOPED_TRACE(testing::Message() << "ep=" << ep << " expertPerRank=" << expertPerRank << " batched=" << batched);
+        const auto layout = MegaMoeConfig::MakeA2RouteCacheUbLayout(ep, expertPerRank, batched);
+        EXPECT_EQ(layout.routeCacheNum, ep * expertPerRank);
+        // Receive bases are indexed [peer][group] with the padded expert count, 32 bytes per row at least.
+        EXPECT_GE(layout.expertPerRankAligned, expertPerRank);
+        EXPECT_LT(layout.expertPerRankAligned, expertPerRank + 8);
+        EXPECT_EQ(layout.tpeCacheBytes, ep * layout.expertPerRankAligned * int32Bytes);
+        EXPECT_EQ(layout.tpeCacheBytes % 32, 0);
+        // Flat tables hold every entry and no more than one block of padding.
+        EXPECT_LE(layout.routeCacheNum * int32Bytes, layout.routeCacheBytes);
+        EXPECT_GT(layout.routeCacheBytes, (layout.routeCacheNum - 1) * int32Bytes);
+        EXPECT_EQ(layout.routeCacheBytes % 32, 0);
+        EXPECT_EQ(layout.batchSendBytes, batched ? layout.routeCacheBytes : 0);
+        EXPECT_EQ(layout.batchRecvBytes, batched ? layout.tpeCacheBytes : 0);
+        // [TPE send][TPE receive][preSum dispatch][preSum combine] ends where the batch send bases begin.
+        const int64_t routeCacheUbOffset = ubSize - layout.totalBytes;
+        EXPECT_EQ(routeCacheUbOffset + 3 * layout.routeCacheBytes + layout.tpeCacheBytes,
+                  ubSize - layout.batchSendBytes - layout.batchRecvBytes);
+        return layout;
+    };
+    for (int64_t ep : {2, 8, 16, 32, 128}) {
+        for (int64_t expertPerRank : {1, 8, 9, 64, 128}) {
+            for (bool batched : {false, true}) {
+                check(ep, expertPerRank, batched);
+            }
+        }
+    }
+
+    // Admitted batched-dispatch shapes on Atlas A2 as (epSize, expertPerRank): 256 experts on EP2/4/8,
+    // 384 experts on EP8, 512 experts on EP8/EP16, 128 experts on EP8/EP16, 256 and 288 experts on EP32.
+    struct Shape {
+        int64_t ep;
+        int64_t expertPerRank;
+    };
+    for (const Shape& shape : {Shape{2, 128}, Shape{4, 64}, Shape{8, 32}, Shape{8, 48}, Shape{8, 64}, Shape{16, 32},
+                               Shape{16, 8}, Shape{32, 8}, Shape{32, 9}}) {
+        const auto layout = check(shape.ep, shape.expertPerRank, true);
+        EXPECT_LE(layout.totalBytes, ubSize / 4) << "ep=" << shape.ep << " expertPerRank=" << shape.expertPerRank;
+    }
+    // With the batched send bases the admitted shapes with the largest tables are the 512-expert shapes on
+    // EP8 and EP16, which take the same bytes.
+    const auto largest = MegaMoeConfig::MakeA2RouteCacheUbLayout(8, 64, true);
+    EXPECT_EQ(largest.routeCacheNum, 512);
+    EXPECT_EQ(largest.routeCacheBytes, 2048);
+    EXPECT_EQ(largest.tpeCacheBytes, 2048);
+    EXPECT_EQ(largest.totalBytes, 12288);
+    // Padding case of the batch receive bases: 9 experts per rank take 16 int32 per peer row.
+    const auto padded = MegaMoeConfig::MakeA2RouteCacheUbLayout(32, 9, true);
+    EXPECT_EQ(padded.expertPerRankAligned, 16);
+    EXPECT_EQ(padded.tpeCacheBytes, 2048);
+    EXPECT_EQ(padded.totalBytes, 8704);
+    // A configuration wider than UB is reported by totalBytes; the kernels stop on it.
+    EXPECT_GT(MegaMoeConfig::MakeA2RouteCacheUbLayout(128, 128, true).totalBytes, ubSize);
+}
+
+// The allowlist of the batched dispatch is one table of shapes for both platforms and one table per platform. An
+// entry admits the powers of two from its minEpSize to its maxEpSize when hidden, gate/up width, expert count and
+// topK are equal, so a shape is admitted on a platform exactly when one of the tables that apply to the platform
+// holds such an entry. The tables are sorted by shape, so no entry repeats and none hides behind another one.
+TEST(MegaMoeConfigBudgetTest, BatchedDispatchShapeTables)
+{
+    using MegaMoeConfig::BatchedDispatchShape;
+    using MegaMoeConfig::Platform;
+    const auto entryCount = [](const BatchedDispatchShape* table, size_t bytes) {
+        return bytes / sizeof(BatchedDispatchShape);
+    };
+    const auto admittedOn = [](Platform platform, int64_t hidden, int64_t width, int64_t experts, int64_t topK,
+                               int64_t ep) {
+        return MegaMoeConfig::MatchesBatchedDispatchShape(platform, hidden, width, experts, topK, ep);
+    };
+    const auto shapeLess = [](const BatchedDispatchShape& a, const BatchedDispatchShape& b) {
+        if (a.hiddenSize != b.hiddenSize) {
+            return a.hiddenSize < b.hiddenSize;
+        }
+        if (a.firstProjectionWidth != b.firstProjectionWidth) {
+            return a.firstProjectionWidth < b.firstProjectionWidth;
+        }
+        if (a.expertCount != b.expertCount) {
+            return a.expertCount < b.expertCount;
+        }
+        if (a.topK != b.topK) {
+            return a.topK < b.topK;
+        }
+        return a.minEpSize < b.minEpSize;
+    };
+    // Entry matching on a single row: the powers of two of its range and nothing else.
+    const BatchedDispatchShape row[] = {{4096, 4096, 288, 8, 8, 32}};
+    EXPECT_TRUE(MegaMoeConfig::MatchesBatchedDispatchShapes(row, 1, 4096, 4096, 288, 8, 8));
+    EXPECT_TRUE(MegaMoeConfig::MatchesBatchedDispatchShapes(row, 1, 4096, 4096, 288, 8, 16));
+    EXPECT_TRUE(MegaMoeConfig::MatchesBatchedDispatchShapes(row, 1, 4096, 4096, 288, 8, 32));
+    for (int64_t ep : {-2, 0, 1, 2, 3, 4, 5, 6, 7, 12, 24, 31, 33, 48, 64, 128}) {
+        EXPECT_FALSE(MegaMoeConfig::MatchesBatchedDispatchShapes(row, 1, 4096, 4096, 288, 8, ep)) << "ep=" << ep;
+    }
+    EXPECT_FALSE(MegaMoeConfig::MatchesBatchedDispatchShapes(row, 1, 4608, 4096, 288, 8, 8));
+    EXPECT_FALSE(MegaMoeConfig::MatchesBatchedDispatchShapes(row, 1, 4096, 4608, 288, 8, 8));
+    EXPECT_FALSE(MegaMoeConfig::MatchesBatchedDispatchShapes(row, 1, 4096, 4096, 289, 8, 8));
+    EXPECT_FALSE(MegaMoeConfig::MatchesBatchedDispatchShapes(row, 1, 4096, 4096, 288, 9, 8));
+    EXPECT_FALSE(MegaMoeConfig::MatchesBatchedDispatchShapes(row, 0, 4096, 4096, 288, 8, 8));
+    // What the tables describe for a shape: the shared table and the platform's own table, each read as "the four
+    // shape fields are equal and the EP size lies in the range of an entry".
+    const auto inTable = [&](const BatchedDispatchShape* table, size_t bytes, int64_t hidden, int64_t width,
+                             int64_t experts, int64_t topK, int64_t ep) {
+        for (size_t i = 0; i < entryCount(table, bytes); ++i) {
+            const BatchedDispatchShape& shape = table[i];
+            if (hidden == shape.hiddenSize && width == shape.firstProjectionWidth && experts == shape.expertCount &&
+                topK == shape.topK && ep >= shape.minEpSize && ep <= shape.maxEpSize) {
+                return true;
+            }
+        }
+        return false;
+    };
+    const auto described = [&](Platform platform, int64_t hidden, int64_t width, int64_t experts, int64_t topK,
+                               int64_t ep) {
+        if (inTable(MegaMoeConfig::kA2A3BatchedDispatchShapes, sizeof(MegaMoeConfig::kA2A3BatchedDispatchShapes),
+                    hidden, width, experts, topK, ep)) {
+            return true;
+        }
+        if (platform == Platform::A2) {
+            return inTable(MegaMoeConfig::kA2BatchedDispatchShapes, sizeof(MegaMoeConfig::kA2BatchedDispatchShapes),
+                           hidden, width, experts, topK, ep);
+        }
+        if (platform == Platform::A3) {
+            return inTable(MegaMoeConfig::kA3BatchedDispatchShapes, sizeof(MegaMoeConfig::kA3BatchedDispatchShapes),
+                           hidden, width, experts, topK, ep);
+        }
+        return false;
+    };
+    const auto checkTable = [&](const BatchedDispatchShape* table, size_t bytes, Platform platform) {
+        for (size_t i = 0; i < entryCount(table, bytes); ++i) {
+            const BatchedDispatchShape& shape = table[i];
+            SCOPED_TRACE(testing::Message()
+                         << "platform=" << static_cast<uint32_t>(platform) << " hidden=" << shape.hiddenSize
+                         << " experts=" << shape.expertCount << " topK=" << shape.topK);
+            EXPECT_GE(shape.minEpSize, 2);
+            EXPECT_LE(shape.minEpSize, shape.maxEpSize);
+            // Every EP size up to the largest one the tiling admits: admitted only as a power of two that an
+            // entry of the platform's tables covers. A neighbouring entry may cover the next power of two.
+            for (int64_t ep = 1; ep <= 128; ++ep) {
+                const bool powerOfTwo = (ep & (ep - 1)) == 0;
+                EXPECT_EQ(admittedOn(platform, shape.hiddenSize, shape.firstProjectionWidth, shape.expertCount,
+                                     shape.topK, ep),
+                          powerOfTwo && described(platform, shape.hiddenSize, shape.firstProjectionWidth,
+                                                  shape.expertCount, shape.topK, ep))
+                    << " ep=" << ep;
+            }
+            EXPECT_FALSE(admittedOn(platform, shape.hiddenSize + 512, shape.firstProjectionWidth, shape.expertCount,
+                                    shape.topK, shape.minEpSize));
+            EXPECT_FALSE(admittedOn(platform, shape.hiddenSize, shape.firstProjectionWidth + 512, shape.expertCount,
+                                    shape.topK, shape.minEpSize));
+            EXPECT_FALSE(admittedOn(platform, shape.hiddenSize, shape.firstProjectionWidth, shape.expertCount + 1,
+                                    shape.topK, shape.minEpSize));
+            EXPECT_FALSE(admittedOn(platform, shape.hiddenSize, shape.firstProjectionWidth, shape.expertCount,
+                                    shape.topK + 1, shape.minEpSize));
+            if (i > 0) {
+                EXPECT_TRUE(shapeLess(table[i - 1], shape));
+            }
+        }
+    };
+    checkTable(MegaMoeConfig::kA2A3BatchedDispatchShapes, sizeof(MegaMoeConfig::kA2A3BatchedDispatchShapes),
+               Platform::A2);
+    checkTable(MegaMoeConfig::kA2A3BatchedDispatchShapes, sizeof(MegaMoeConfig::kA2A3BatchedDispatchShapes),
+               Platform::A3);
+    checkTable(MegaMoeConfig::kA2BatchedDispatchShapes, sizeof(MegaMoeConfig::kA2BatchedDispatchShapes), Platform::A2);
+    checkTable(MegaMoeConfig::kA3BatchedDispatchShapes, sizeof(MegaMoeConfig::kA3BatchedDispatchShapes), Platform::A3);
+    EXPECT_EQ(entryCount(MegaMoeConfig::kA2A3BatchedDispatchShapes, sizeof(MegaMoeConfig::kA2A3BatchedDispatchShapes)),
+              2U);
+    EXPECT_EQ(entryCount(MegaMoeConfig::kA2BatchedDispatchShapes, sizeof(MegaMoeConfig::kA2BatchedDispatchShapes)), 6U);
+    EXPECT_EQ(entryCount(MegaMoeConfig::kA3BatchedDispatchShapes, sizeof(MegaMoeConfig::kA3BatchedDispatchShapes)), 2U);
+    // The EP16 size of the 2560-hidden shape is admitted on Atlas A3 only; EP8 is admitted on both.
+    EXPECT_FALSE(admittedOn(Platform::A2, 2560, 1280, 512, 10, 16));
+    EXPECT_TRUE(admittedOn(Platform::A3, 2560, 1280, 512, 10, 16));
+    EXPECT_TRUE(admittedOn(Platform::A2, 2560, 1280, 512, 10, 8));
+    EXPECT_TRUE(admittedOn(Platform::A3, 2560, 1280, 512, 10, 8));
+    // A platform value outside the enum admits the shared table only.
+    const Platform unknown = static_cast<Platform>(7);
+    EXPECT_TRUE(admittedOn(unknown, 2048, 1024, 256, 8, 4));
+    EXPECT_TRUE(admittedOn(unknown, 2560, 1280, 512, 10, 8));
+    EXPECT_FALSE(admittedOn(unknown, 2560, 1280, 512, 10, 16));
+    EXPECT_FALSE(admittedOn(unknown, 4096, 4096, 288, 8, 32));
+    EXPECT_FALSE(admittedOn(unknown, 4096, 2048, 512, 10, 8));
+}
+
+// GLM-5.3-Flash and GLM-5.3 MoE shapes on Atlas A2 at EP32 (four servers of eight ranks): hidden 4096 with
+// gate/up 4096, 288 experts, topK 8; and hidden 6144 with gate/up 4096, 256 experts, topK 8. The shape gate
+// does not look at the weight dtype, so both W8A8 and W4A8 weights must select the batched dispatch.
+TEST_F(MegaMoeArch22TilingTest, A2Glm53BatchedDispatch)
+{
+    using MegaMoeConfig::Platform;
+    EXPECT_TRUE(MegaMoeConfig::SupportsBatchedDispatch(Platform::A2, 4096, 4096, 288, 8, 32, true));
+    EXPECT_TRUE(MegaMoeConfig::SupportsBatchedDispatch(Platform::A2, 6144, 4096, 256, 8, 32, true));
+    // Shapes that differ from the two entries in one field keep the legacy dispatch.
+    EXPECT_FALSE(MegaMoeConfig::SupportsBatchedDispatch(Platform::A2, 4096, 4096, 288, 8, 32, false));
+    EXPECT_FALSE(MegaMoeConfig::SupportsBatchedDispatch(Platform::A3, 4096, 4096, 288, 8, 32, true));
+    EXPECT_FALSE(MegaMoeConfig::SupportsBatchedDispatch(Platform::A3, 6144, 4096, 256, 8, 32, true));
+    EXPECT_FALSE(MegaMoeConfig::SupportsBatchedDispatch(Platform::A2, 4096, 4096, 288, 8, 16, true));
+    EXPECT_FALSE(MegaMoeConfig::SupportsBatchedDispatch(Platform::A2, 4096, 4096, 288, 8, 8, true));
+    EXPECT_FALSE(MegaMoeConfig::SupportsBatchedDispatch(Platform::A2, 4096, 4096, 288, 8, 64, true));
+    EXPECT_FALSE(MegaMoeConfig::SupportsBatchedDispatch(Platform::A2, 4096, 4096, 288, 6, 32, true));
+    EXPECT_FALSE(MegaMoeConfig::SupportsBatchedDispatch(Platform::A2, 4096, 4096, 256, 8, 32, true));
+    EXPECT_FALSE(MegaMoeConfig::SupportsBatchedDispatch(Platform::A2, 4096, 2048, 288, 8, 32, true));
+    EXPECT_FALSE(MegaMoeConfig::SupportsBatchedDispatch(Platform::A2, 5120, 4096, 288, 8, 32, true));
+    EXPECT_FALSE(MegaMoeConfig::SupportsBatchedDispatch(Platform::A2, 6144, 4096, 256, 8, 16, true));
+    EXPECT_FALSE(MegaMoeConfig::SupportsBatchedDispatch(Platform::A2, 6144, 4096, 256, 8, 8, true));
+    EXPECT_FALSE(MegaMoeConfig::SupportsBatchedDispatch(Platform::A2, 6144, 4096, 256, 8, 64, true));
+    EXPECT_FALSE(MegaMoeConfig::SupportsBatchedDispatch(Platform::A2, 6144, 4096, 128, 8, 32, true));
+    EXPECT_FALSE(MegaMoeConfig::SupportsBatchedDispatch(Platform::A2, 6144, 6144, 256, 8, 32, true));
+    EXPECT_FALSE(MegaMoeConfig::SupportsBatchedDispatch(Platform::A2, 4096, 4096, 256, 8, 32, true));
+
+    struct ShapeCase {
+        int64_t hidden;
+        int64_t intermediate;
+        uint32_t experts;
+        uint32_t expertsPerRank;
+    };
+    const std::vector<float> params{std::numeric_limits<float>::max()};
+    for (const ShapeCase& shape : {ShapeCase{4096, 2048, 288, 9}, ShapeCase{6144, 2048, 256, 8}}) {
+        SCOPED_TRACE(testing::Message() << "hidden=" << shape.hidden << " experts=" << shape.experts);
+        enum class Weights : uint32_t {
+            W8A8,
+            W4A8
+        };
+        for (const Weights weights : {Weights::W8A8, Weights::W4A8}) {
+            SCOPED_TRACE(static_cast<uint32_t>(weights));
+            auto runTiling = [&](TilingInfo& out) {
+                if (weights == Weights::W8A8) {
+                    return ExecuteW8A8Tiling(out, "Ascend910B", shape.hidden, shape.intermediate, shape.expertsPerRank,
+                                             32, 8, "swiglu", params);
+                }
+                return ExecuteW4A8Tiling(out, "Ascend910B", shape.hidden, shape.intermediate, shape.expertsPerRank, 32,
+                                         8, "swiglu", params);
+            };
+            ScopedEnv clearSwitch("MEGA_MOE_DISABLE_BATCHED_DISPATCH", "0");
+            TilingInfo info;
+            ASSERT_TRUE(runTiling(info));
+            ASSERT_EQ(info.tilingDataSize, sizeof(MegaMoeA2A3TilingData));
+            const auto* data = reinterpret_cast<const MegaMoeA2A3TilingData*>(info.tilingData.get());
+            EXPECT_TRUE(data->useBatchedDispatch);
+            ASSERT_EQ(info.workspaceSizes.size(), 1U);
+            EXPECT_GT(info.workspaceSizes[0], 0U);
+
+            TilingInfo legacyInfo;
+            {
+                ScopedEnv disable("MEGA_MOE_DISABLE_BATCHED_DISPATCH", "1");
+                ASSERT_TRUE(runTiling(legacyInfo));
+            }
+            ASSERT_EQ(legacyInfo.tilingDataSize, sizeof(MegaMoeA2A3TilingData));
+            const auto* legacyData = reinterpret_cast<const MegaMoeA2A3TilingData*>(legacyInfo.tilingData.get());
+            EXPECT_FALSE(legacyData->useBatchedDispatch);
+            ASSERT_EQ(legacyInfo.workspaceSizes.size(), 1U);
+            EXPECT_EQ(legacyInfo.workspaceSizes[0], info.workspaceSizes[0]);
+        }
+    }
+}
+
 // Hidden 4096 MoE shape on Atlas A2 with W8A8 weights: the batched sender chunk (8192 tokens) enlarges the A2
 // winOut A region over the legacy chunk (1024 tokens). A ccl_buffer_size that fits only the legacy chunk must
 // fall back to the legacy dispatch instead of failing tiling.

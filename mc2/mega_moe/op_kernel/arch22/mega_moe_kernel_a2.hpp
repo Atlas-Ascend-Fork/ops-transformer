@@ -337,12 +337,27 @@ private:
             // 布局：UB 顶部往下依次 4 份 EP*expertPerRank（[TPE 发送视图][TPE 接收视图]
             // [preSumDispatch][preSumCombine]），低地址区为既有临时缓冲区（SendTokensV3 / epilogue /
             // CombineV2 rdma），互不踩踏；每 chunk 在 allgather + cumsum 完成后由 CacheRouteTablesToUb 刷新。
-            routeCacheNum = params.EP * params.expertPerRank;
-            expertPerRankAligned = AlignUp(params.expertPerRank, 8);
-            uint32_t routeCacheBytes = AlignUp(routeCacheNum * sizeof(int32_t), BYTE_PER_BLK);
-            uint32_t tpeCacheBytes = AlignUp(params.EP * expertPerRankAligned * sizeof(int32_t), BYTE_PER_BLK);
-            const uint32_t batchOffsetBytes = BatchedDispatch ? 2 * routeCacheBytes : 0;
-            uint32_t routeCacheUbOffset = ArchTag::UB_SIZE - 3 * routeCacheBytes - tpeCacheBytes - batchOffsetBytes;
+            // The caches fill the top of UB, so a layout wider than UB would wrap the unsigned offset below onto
+            // the stage buffers. Stop instead. The admitted shape with the largest route tables (512 experts on
+            // EP8) fits with room to spare; the A2RouteCacheUbLayout tests of the host tiling cover the others.
+            const MegaMoeConfig::A2RouteCacheUbLayout layout =
+                MegaMoeConfig::MakeA2RouteCacheUbLayout(params.EP, params.expertPerRank, BatchedDispatch);
+            static_assert(MegaMoeConfig::MakeA2RouteCacheUbLayout(8, 64, true).totalBytes <=
+                              static_cast<int64_t>(ArchTag::UB_SIZE),
+                          "route-table caches of the admitted shape with the largest route tables exceed UB");
+            if (layout.totalBytes > static_cast<int64_t>(ArchTag::UB_SIZE)) {
+                AscendC::Trap();
+            }
+            routeCacheNum = static_cast<int32_t>(layout.routeCacheNum);
+            expertPerRankAligned = static_cast<int32_t>(layout.expertPerRankAligned);
+            const uint32_t routeCacheBytes = static_cast<uint32_t>(layout.routeCacheBytes);
+            const uint32_t tpeCacheBytes = static_cast<uint32_t>(layout.tpeCacheBytes);
+            // Send bases are indexed flat [peer][group]; receive bases use the padded [peer][expertPerRankAligned]
+            // layout shared with ubTpeRecvCache, so they need tpeCacheBytes when expertPerRank is not 32B aligned.
+            const uint32_t batchSendBytes = static_cast<uint32_t>(layout.batchSendBytes);
+            const uint32_t batchRecvBytes = static_cast<uint32_t>(layout.batchRecvBytes);
+            uint32_t routeCacheUbOffset =
+                static_cast<uint32_t>(static_cast<int64_t>(ArchTag::UB_SIZE) - layout.totalBytes);
             ubTpeSendCache = resource.ubBuf.template GetBufferByByte<int32_t>(routeCacheUbOffset);
             ubTpeSendCache.SetSize(routeCacheNum);
             ubTpeRecvCache = resource.ubBuf.template GetBufferByByte<int32_t>(routeCacheUbOffset + routeCacheBytes);
@@ -353,8 +368,11 @@ private:
                 routeCacheUbOffset + 2 * routeCacheBytes + tpeCacheBytes);
             ubPreSumCombineCache.SetSize(routeCacheNum);
             if constexpr (BatchedDispatch) {
-                ubBatchSendBase = resource.ubBuf.template GetBufferByByte<int32_t>(ArchTag::UB_SIZE - batchOffsetBytes);
-                ubBatchRecvBase = resource.ubBuf.template GetBufferByByte<int32_t>(ArchTag::UB_SIZE - routeCacheBytes);
+                ubBatchSendBase = resource.ubBuf.template GetBufferByByte<int32_t>(ArchTag::UB_SIZE - batchSendBytes -
+                                                                                   batchRecvBytes);
+                ubBatchSendBase.SetSize(routeCacheNum);
+                ubBatchRecvBase = resource.ubBuf.template GetBufferByByte<int32_t>(ArchTag::UB_SIZE - batchRecvBytes);
+                ubBatchRecvBase.SetSize(params.EP * expertPerRankAligned);
             }
         }
     }
@@ -2062,10 +2080,8 @@ private:
 
             int64_t usableEnd =
                 static_cast<int64_t>(shmem.SegmentSize()) - static_cast<int64_t>(shmem.TailReservedSize());
-            // TPE size: EP × paddedExpertNumAligned × sizeof(int32_t)
-            // （与 ResetTokenPerExpert 中 num 一致）
-            int64_t tpeSize =
-                EP * AlignUp(EP * MAX_EXPERTS_PER_RANK + 1, ALIGN_128) * static_cast<int64_t>(sizeof(int32_t));
+            // TPE + 跨 server allgather 暂存区预留；与 host 的 ccl_buffer_size 校验同口径。
+            int64_t tpeSize = MegaMoeConfig::A2TokenPerExpertReservedBytes(EP, E);
 
             // WinIn: A/scale/D 从前向后；flag 紧贴 usableEnd，allgatherFlag/TPE 从后往前
             offsetA = RESERVED_SPACE_SIZE;
@@ -2131,10 +2147,8 @@ private:
             // 布局：RESERVED → A → D → (空闲) → TPE → allgatherFlag → flag → [CrossRankSync tail]
             int64_t usableEnd =
                 static_cast<int64_t>(shmem.SegmentSize()) - static_cast<int64_t>(shmem.TailReservedSize());
-            // TPE size: EP × paddedExpertNumAligned × sizeof(int32_t)
-            // （与 ResetTokenPerExpert 中 num 一致）
-            int64_t tpeSize =
-                EP * AlignUp(EP * MAX_EXPERTS_PER_RANK + 1, ALIGN_128) * static_cast<int64_t>(sizeof(int32_t));
+            // TPE + 跨 server allgather 暂存区预留；与 host 的 ccl_buffer_size 校验同口径。
+            int64_t tpeSize = MegaMoeConfig::A2TokenPerExpertReservedBytes(EP, E);
 
             // winIn == winOut：A/D 从前向后；flag/allgatherFlag/TPE 从后往前
             offsetA = RESERVED_SPACE_SIZE;
