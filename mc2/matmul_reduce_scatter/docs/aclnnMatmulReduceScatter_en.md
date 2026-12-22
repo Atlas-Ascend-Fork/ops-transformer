@@ -346,12 +346,13 @@ NOTE: This sample code calls some HCCL collective communication library APIs: Hc
 <!-- npu="950,A3,910b" id13 -->
 - <term>Atlas A2 products</term>, <term>Atlas A3 products</term>, <term>Ascend 950PR&950DT products</term>:
 
-    ```Cpp
+    ```cpp
     #include <thread>
     #include <iostream>
     #include <vector>
     #include <memory>
     #include <cstdio>
+    #include <cstdint>
     #include "hccl/hccl.h"
     #include "aclnn/opdev/fp16_t.h"
     #include "aclnnop/aclnn_matmul_reduce_scatter.h"
@@ -369,6 +370,8 @@ NOTE: This sample code calls some HCCL collective communication library APIs: Hc
         } while (0)
 
     constexpr int DEV_NUM = 2;
+    // The sample waits up to 10 seconds for stream tasks to finish. Adjust the timeout based on the task duration.
+    constexpr std::int32_t kSyncTimeoutMs = 10000;
 
     int64_t GetShapeSize(const std::vector<int64_t> &shape)
     {
@@ -415,15 +418,12 @@ NOTE: This sample code calls some HCCL collective communication library APIs: Hc
         LOG_PRINT("[INFO] rank = %d, hcomName = %s, stream = %p\n", args.rankId, hcomName, args.stream);
         std::vector<int64_t> x1Shape = {1024, 256};
         std::vector<int64_t> x2Shape = {256, 512};
-        std::vector<int64_t> biasShape = {512};
         std::vector<int64_t> outShape = {1024 / DEV_NUM, 512};
         void *x1DeviceAddr = nullptr;
         void *x2DeviceAddr = nullptr;
-        void *biasDeviceAddr = nullptr;
         void *outDeviceAddr = nullptr;
         aclTensor *x1 = nullptr;
         aclTensor *x2 = nullptr;
-        aclTensor *bias = nullptr;
         aclTensor *out = nullptr;
 
         int64_t commTurn = 0;
@@ -434,12 +434,10 @@ NOTE: This sample code calls some HCCL collective communication library APIs: Hc
 
         long long x1ShapeSize = GetShapeSize(x1Shape);
         long long x2ShapeSize = GetShapeSize(x2Shape);
-        long long biasShapeSize = GetShapeSize(biasShape);
         long long outShapeSize = GetShapeSize(outShape);
 
         std::vector<op::fp16_t> x1HostData(x1ShapeSize, 0);
         std::vector<op::fp16_t> x2HostData(x2ShapeSize, 0);
-        std::vector<op::fp16_t> biasHostData(biasShapeSize, 0);
         std::vector<op::fp16_t> outHostData(outShapeSize, 0);
         // Create a tensor.
         ret = CreateAclTensor(x1HostData, x1Shape, &x1DeviceAddr, aclDataType::ACL_FLOAT16, &x1);
@@ -451,7 +449,7 @@ NOTE: This sample code calls some HCCL collective communication library APIs: Hc
 
         // Call the first-phase API.
         ret = aclnnMatmulReduceScatterGetWorkspaceSize(
-            x1, x2, bias, hcomName, "sum", commTurn, streamMode, out, &workspaceSize, &executor);
+            x1, x2, nullptr, hcomName, "sum", commTurn, streamMode, out, &workspaceSize, &executor);
         CHECK_RET(ret == ACL_SUCCESS,
             LOG_PRINT("[ERROR] aclnnMatmulReduceScatterGetWorkspaceSize failed. ret = %d \n", ret); return ret);
         // Allocate device memory based on the workspaceSize calculated by the first-phase API.
@@ -462,8 +460,8 @@ NOTE: This sample code calls some HCCL collective communication library APIs: Hc
         // Call the second-phase API.
         ret = aclnnMatmulReduceScatter(workspaceAddr, workspaceSize, executor, args.stream);
         CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("[ERROR] aclnnMatmulReduceScatter failed. ret = %d \n", ret); return ret);
-        // (Boilerplate) Synchronize and wait for the task to complete.
-        ret = aclrtSynchronizeStreamWithTimeout(args.stream, 10000);
+        // Wait for the tasks on the stream to complete.
+        ret = aclrtSynchronizeStreamWithTimeout(args.stream, kSyncTimeoutMs);
         CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("[ERROR] aclrtSynchronizeStreamWithTimeout failed. ret = %d \n", ret);
             return ret);
         LOG_PRINT("[INFO] device_%d aclnnMatmulReduceScatter execute successfully.\n", args.rankId);
@@ -474,9 +472,6 @@ NOTE: This sample code calls some HCCL collective communication library APIs: Hc
         if (x2 != nullptr) {
             aclDestroyTensor(x2);
         }
-        if (bias != nullptr) {
-            aclDestroyTensor(bias);
-        }
         if (out != nullptr) {
             aclDestroyTensor(out);
         }
@@ -485,9 +480,6 @@ NOTE: This sample code calls some HCCL collective communication library APIs: Hc
         }
         if (x2DeviceAddr != nullptr) {
             aclrtFree(x2DeviceAddr);
-        }
-        if (biasDeviceAddr != nullptr) {
-            aclrtFree(biasDeviceAddr);
         }
         if (outDeviceAddr != nullptr) {
             aclrtFree(outDeviceAddr);
@@ -530,6 +522,7 @@ NOTE: This sample code calls some HCCL collective communication library APIs: Hc
         CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("[ERROR] HcclCommInitAll failed. ret = %d \n", ret); return ret);
 
         Args args[DEV_NUM];
+        int results[DEV_NUM] = {};
         // Start multiple threads.
         std::vector<std::unique_ptr<std::thread>> threads(DEV_NUM);
         for (uint32_t rankId = 0; rankId < DEV_NUM; rankId++) {
@@ -537,12 +530,19 @@ NOTE: This sample code calls some HCCL collective communication library APIs: Hc
             args[rankId].hcclComm = comms[rankId];
             args[rankId].context = context[rankId];
             args[rankId].stream = stream[rankId];
-            threads[rankId].reset(new(std::nothrow) std::thread(&launchOneThread_MmReduceScatter, std::ref(args[rankId])));
+            threads[rankId].reset(new std::thread([&args, &results, rankId]() {
+                results[rankId] = launchOneThread_MmReduceScatter(args[rankId]);
+            }));
         }
         for (uint32_t rankId = 0; rankId < DEV_NUM; rankId++) {
             threads[rankId]->join();
         }
         aclFinalize();
+        for (int result : results) {
+            if (result != ACL_SUCCESS) {
+                return 1;
+            }
+        }
         return 0;
     }
     ```

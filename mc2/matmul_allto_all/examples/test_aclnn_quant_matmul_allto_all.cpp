@@ -190,6 +190,12 @@ int launchOneThreadQuantMatmulAlltoAll(Args& args)
     if (outDeviceAddr != nullptr) {
         aclrtFree(outDeviceAddr);
     }
+    if (x1ScaleDeviceAddr != nullptr) {
+        aclrtFree(x1ScaleDeviceAddr);
+    }
+    if (x2ScaleDeviceAddr != nullptr) {
+        aclrtFree(x2ScaleDeviceAddr);
+    }
     if (workspaceSize > 0) {
         aclrtFree(workspaceAddr);
     }

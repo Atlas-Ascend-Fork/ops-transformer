@@ -108,7 +108,7 @@ aclnnStatus aclnnQuantMatmulAlltoAllV2(
   void*          workspace,
   uint64_t       workspaceSize,
   aclOpExecutor* executor,
-  aclrtStream    stream)
+  aclrtStream    stream);
 ```
 
 ## aclnnQuantMatmulAlltoAllV2GetWorkspaceSize
@@ -464,7 +464,7 @@ aclnnStatus aclnnQuantMatmulAlltoAllV2(
   - <term>Ascend 950PR&950DT products</term>: Supports 2, 4, 8, or 16 cards.
   <!-- end id12 -->
 
-- The variable H2 used in the shape in Parameters must be divisible by the number of NPU cards.
+- H2 in Parameters must be divisible by the number of NPU cards (`rankSize`). That is, `H2 % rankSize == 0`.
 - The values of BS * rankSize and H2 must not exceed 2147483647 (INT32_MAX). The value of BS must not be less than 1, and the value of H2 must not be less than 2.
 - Empty tensors are not supported.
 - Support for non-contiguous tensors varies by device model:
@@ -606,7 +606,7 @@ Note: This sample code calls some HCCL collective communication library APIs: Hc
 <!-- npu="910b" id22 -->
 - <term>Atlas A2 products</term>:
 
-    ```Cpp
+    ```cpp
     #include <thread>
     #include <iostream>
     #include <string>
@@ -779,6 +779,12 @@ Note: This sample code calls some HCCL collective communication library APIs: Hc
         }
         if (biasDeviceAddr != nullptr) {
             aclrtFree(biasDeviceAddr);
+        }
+        if (x1ScaleDeviceAddr != nullptr) {
+            aclrtFree(x1ScaleDeviceAddr);
+        }
+        if (x2ScaleDeviceAddr != nullptr) {
+            aclrtFree(x2ScaleDeviceAddr);
         }
         if (outDeviceAddr != nullptr) {
             aclrtFree(outDeviceAddr);

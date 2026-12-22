@@ -120,6 +120,41 @@ int launchOneThreadAlltoAllQuantMatmul(Args& args)
     aclOpExecutor* executor;
     void* workspaceAddr = nullptr;
 
+    auto cleanup = [&]() {
+        aclrtDestroyStream(args.stream);
+        if (alltoAllAxesOptional != nullptr) {
+            aclDestroyIntArray(alltoAllAxesOptional);
+        }
+        for (auto* tensor : {x1, x2, bias, x2Scale, out, allToAllOut}) {
+            if (tensor != nullptr) {
+                aclDestroyTensor(tensor);
+            }
+        }
+        for (auto* addr : {x1DeviceAddr, x2DeviceAddr, biasDeviceAddr, outDeviceAddr, x2ScaleDeviceAddr,
+                           allToAllOutDeviceAddr, workspaceAddr}) {
+            if (addr != nullptr) {
+                aclrtFree(addr);
+            }
+        }
+        HcclCommDestroy(args.hcclComm);
+        aclrtDestroyContext(args.context);
+        aclrtResetDevice(args.rankId);
+    };
+    struct ResourceGuard {
+        decltype(cleanup)& release;
+
+        explicit ResourceGuard(decltype(cleanup)& fn)
+            : release(fn)
+        {}
+        ResourceGuard(const ResourceGuard&) = delete;
+        ResourceGuard& operator=(const ResourceGuard&) = delete;
+
+        ~ResourceGuard()
+        {
+            release();
+        }
+    } guard{cleanup};
+
     long long x1ShapeSize = GetShapeSize(x1Shape);
     long long x2ShapeSize = GetShapeSize(x2Shape);
     long long biasShapeSize = GetShapeSize(biasShape);
@@ -166,45 +201,7 @@ int launchOneThreadAlltoAllQuantMatmul(Args& args)
     ret = aclrtSynchronizeStreamWithTimeout(args.stream, 10000);
     CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclrtSynchronizeStream failed. ERROR: %d\n", ret); return ret);
     LOG_PRINT("device%u aclnnAlltoAllQuantMatmul execute success \n", args.rankId);
-    // 释放device资源，需要根据具体API的接口定义修改
-    if (x1 != nullptr) {
-        aclDestroyTensor(x1);
-    }
-    if (x2 != nullptr) {
-        aclDestroyTensor(x2);
-    }
-    if (bias != nullptr) {
-        aclDestroyTensor(bias);
-    }
-    if (x2Scale != nullptr) {
-        aclDestroyTensor(x2Scale);
-    }
-    if (out != nullptr) {
-        aclDestroyTensor(out);
-    }
-    if (allToAllOut != nullptr) {
-        aclDestroyTensor(allToAllOut);
-    }
-    if (x1DeviceAddr != nullptr) {
-        aclrtFree(x1DeviceAddr);
-    }
-    if (x2DeviceAddr != nullptr) {
-        aclrtFree(x2DeviceAddr);
-    }
-    if (biasDeviceAddr != nullptr) {
-        aclrtFree(biasDeviceAddr);
-    }
-    if (outDeviceAddr != nullptr) {
-        aclrtFree(outDeviceAddr);
-    }
-    if (workspaceSize > 0) {
-        aclrtFree(workspaceAddr);
-    }
-    aclrtDestroyStream(args.stream);
-    HcclCommDestroy(args.hcclComm);
-    aclrtDestroyContext(args.context);
-    aclrtResetDevice(args.rankId);
-    return 0;
+    return ret;
 }
 
 int main(int argc, char* argv[])
@@ -224,7 +221,7 @@ int main(int argc, char* argv[])
     }
     ret = HcclCommInitAll(ndev, devices, comms);
     CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("HcclCommInitAll failed. ERROR: %d\n", ret); return ret);
-    Args args[ndev];
+    std::vector<Args> args(ndev);
     aclrtStream stream[ndev];
     aclrtContext context[ndev];
     for (uint32_t rankId = 0; rankId < ndev; rankId++) {
@@ -236,18 +233,25 @@ int main(int argc, char* argv[])
         CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclrtCreateStream failed. ERROR: %d\n", ret); return ret);
     }
     // 启动多线程
-    std::vector<std::unique_ptr<std::thread>> threads(ndev);
+    std::vector<int> results(ndev, ACL_SUCCESS);
+    std::vector<std::thread> threads;
+    threads.reserve(ndev);
     for (uint32_t rankId = 0; rankId < ndev; rankId++) {
         args[rankId].rankId = rankId;
         args[rankId].hcclComm = comms[rankId];
         args[rankId].stream = stream[rankId];
         args[rankId].context = context[rankId];
-        threads[rankId].reset(new (std::nothrow)
-                                  std::thread(&launchOneThreadAlltoAllQuantMatmul, std::ref(args[rankId])));
+        threads.emplace_back(
+            [&args, &results, rankId]() { results[rankId] = launchOneThreadAlltoAllQuantMatmul(args[rankId]); });
     }
-    for (uint32_t rankId = 0; rankId < ndev; rankId++) {
-        threads[rankId]->join();
+    for (auto& thread : threads) {
+        thread.join();
     }
     aclFinalize();
+    for (int result : results) {
+        if (result != ACL_SUCCESS) {
+            return 1;
+        }
+    }
     return 0;
 }
