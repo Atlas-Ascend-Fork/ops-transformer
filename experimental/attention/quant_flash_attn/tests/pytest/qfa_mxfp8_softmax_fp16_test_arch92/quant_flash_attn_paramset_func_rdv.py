@@ -14,20 +14,21 @@
 功能正确性 func_rdv 用例集：布局 x KV 模式 x 形状 x (mask, LSE) 的均衡矩阵。
 
 矩阵 = 12 组合(BNSD/TND/BSND x 非PA/PA_BNBD/PA_BBND/PA_NZ)
-     x 24 形状(D128 12 个 + D256 12 个)
+     x 26 形状(D128 13 个 + D256 13 个)
      x 4 变体(mask0/3 x 是否输出 LSE)
-每个组合 24x4 = 96 条，合计 1152 条；每种布局 384 条，PA 864 条、非 PA 288 条。
+每个组合 26x4 = 104 条，合计 1248 条；每种布局 416 条，PA 936 条、非 PA 312 条。
 
 形状按基本块取值：m=128, n=512(D=128)/n=256(D=256)，VSCALE 组=64。
   S1 覆盖 m 的 ±1/倍数与 1；S2 覆盖 n 的 ±1/倍数、<n、>n 与长 K；
   GQA 覆盖 G=2/4/8/10；B 覆盖 1/2/4/8/32/64；变长覆盖均衡/不均衡/空批；
-  QGTKV 覆盖 causal 且 KV<Q（前 Q-KV 行无可见 key）；p_scale 覆盖 1/<1/>1 与 448 上限。
+  QGTKV 覆盖 causal 且 KV<Q（前 Q-KV 行无可见 key）；p_scale 覆盖 1/<1/>1 与 448 上限；
+  EMPTY 专项覆盖 Q=0 与 KV=0 batch，且 KV=0 用例分别覆盖 max_seqlen_q=-1 与显式值。
 
 不构造表 padding：槽位长度等于 seqused（TND 由 cu_seqlens 差分表达），与 arch35 参考套件一致。
 """
 
 # ===== 形状表 =====
-# (name, B, N_q, N_kv, seqused_q, seqused_kv, p_scale)
+# (name, B, N_q, N_kv, seqused_q, seqused_kv, p_scale[, max_seqlen_q])
 _D128_SHAPES = [
     ("SMOKE_S1_128_S2_512", 1, 1, 1, [128], [512], 1.0),
     ("S1E_129_S2_512", 1, 1, 1, [129], [512], 46.0),
@@ -55,6 +56,15 @@ _D128_SHAPES = [
         1,
         [512, 0, 512, 0, 512, 0, 512, 0],
         [512] * 8,
+        1.0,
+    ),
+    (
+        "EMPTY_KV_S1_512_B8",
+        8,
+        8,
+        1,
+        [512] * 8,
+        [512, 0, 256, 0, 512, 0, 256, 0],
         1.0,
     ),
 ]
@@ -87,6 +97,16 @@ _D256_SHAPES = [
         [512, 512, 512, 0],
         [512] * 4,
         1.0,
+    ),
+    (
+        "D256_EMPTY_KV_MAXQ_S1_512_B4",
+        4,
+        8,
+        1,
+        [512] * 4,
+        [512, 0, 256, 0],
+        1.0,
+        512,
     ),
 ]
 
@@ -125,7 +145,8 @@ def _cum_seqlens(lens):
 
 
 def _build_case(d, shape, shape_idx, combo, variant):
-    name, b, n_q, n_kv, sq_q, sq_kv, p_scale = shape
+    name, b, n_q, n_kv, sq_q, sq_kv, p_scale = shape[:7]
+    max_seqlen_q = shape[7] if len(shape) > 7 else -1
     layout, pa_layout, pa_tag = combo
     v_tag, mask_mode, enable_lse = variant
 
@@ -140,7 +161,7 @@ def _build_case(d, shape, shape_idx, combo, variant):
         "cu_seqlens_kv": _cum_seqlens(sq_kv) if layout == "TND" else None,
         "seqused_q": list(sq_q),
         "seqused_kv": list(sq_kv),
-        "max_seqlen_q": -1,
+        "max_seqlen_q": max_seqlen_q,
         "max_seqlen_kv": -1,
         "enable_pa": pa_layout is not None,
         "kv_cache_layout": pa_layout,
@@ -177,21 +198,37 @@ for _c in CASES:
     _key = (_c["input_layout"], _c["kv_cache_layout"])
     _combo_count[_key] = _combo_count.get(_key, 0) + 1
 for _key, _n in _combo_count.items():
-    assert _n == 96, f"组合 {_key} 用例数 {_n} 应为 96"
+    assert _n == 104, f"组合 {_key} 用例数 {_n} 应为 104"
 
 _n_layout = {}
 for _c in CASES:
     _n_layout[_c["input_layout"]] = _n_layout.get(_c["input_layout"], 0) + 1
-assert _n_layout == {"BNSD": 384, "TND": 384, "BSND": 384}, _n_layout
+assert _n_layout == {"BNSD": 416, "TND": 416, "BSND": 416}, _n_layout
 
 _n_pa = sum(1 for _c in CASES if _c["enable_pa"])
-assert _n_pa == 864 and len(CASES) - _n_pa == 288, (len(CASES), _n_pa)
-assert len(CASES) == 1152, f"用例总数 {len(CASES)} 应为 1152"
+assert _n_pa == 936 and len(CASES) - _n_pa == 312, (len(CASES), _n_pa)
+assert len(CASES) == 1248, f"用例总数 {len(CASES)} 应为 1248"
 
-assert not any(_c["max_seqlen_q"] > 0 for _c in CASES), "不构造表 padding"
+for _c in CASES:
+    assert _c["max_seqlen_q"] in (-1, max(_c["seqused_q"])), (
+        _c["name"] + " max_seqlen_q 应为 -1 或 max(seqused_q)"
+    )
 
 _n_lse = sum(1 for _c in CASES if _c["enable_lse"])
-assert _n_lse == 576, f"LSE 用例 {_n_lse} 应为 576"
+assert _n_lse == 624, f"LSE 用例 {_n_lse} 应为 624"
+
+_zero_kv_lse_tnd = [
+    _c
+    for _c in CASES
+    if _c["input_layout"] == "TND"
+    and _c["enable_lse"]
+    and any(_v == 0 for _v in _c["seqused_kv"])
+    and any(_v > 0 for _v in _c["seqused_q"])
+]
+assert any(_c["max_seqlen_q"] == -1 for _c in _zero_kv_lse_tnd)
+assert any(_c["max_seqlen_q"] > 0 for _c in _zero_kv_lse_tnd)
+assert any(_c["enable_pa"] for _c in _zero_kv_lse_tnd)
+assert any(not _c["enable_pa"] for _c in _zero_kv_lse_tnd)
 
 _ps = {_c["p_scale"] for _c in CASES}
 assert {1.0, 0.5, 0.25, 46.0, 109.6, 194.1, 289.7, 430.307, 448.0} <= _ps, _ps

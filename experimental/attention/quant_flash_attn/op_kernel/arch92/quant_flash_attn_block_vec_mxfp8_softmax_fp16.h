@@ -207,25 +207,6 @@ public:
     }
 
     // =================================Private Functions=================================
-    // 无效批(DEAL_ZERO)的 LSE 填 FLOAT_INF(3e+99, 即 fp32 +inf)
-    __aicore__ inline void WriteLseInf(uint32_t bIdx, uint32_t realN2Idx, uint32_t rowCount)
-    {
-        // 输出缓冲走 VECOUT 队列: Alloc/Free 负责 V 与 MTE3 同步
-        LocalTensor<float> lseInfUb = this->softmaxLseQueue_.template AllocTensor<float>();
-        Duplicate(lseInfUb, FLOAT_INF, 2 * mBaseSize);
-        this->softmaxLseQueue_.template EnQue(lseInfUb);
-        this->softmaxLseQueue_.template DeQue<float>();
-
-        uint64_t base = ((uint64_t)bIdx * constInfo_.realN2Size + realN2Idx) * constInfo_.s1Size;
-        uint32_t offset = 0U;
-        while (offset < rowCount) {
-            uint32_t chunk = AttentionCommon::Min(rowCount - offset, 2 * mBaseSize);
-            SafeStrideCopy<float>(softmaxLseGm_[base + offset], lseInfUb, 1U, chunk * sizeof(float), 0U, 0U);
-            offset += chunk;
-        }
-        this->softmaxLseQueue_.template FreeTensor(lseInfUb);
-    }
-
     // 块内遮挡线: maskLine = nextTokens + s1Start - s2Start
     // 第 r 行可见列 c <= maskLine + r
     __aicore__ inline int64_t ComputeMaskLineDN(const RunInfoX& runInfo, uint32_t subLoop)
@@ -587,7 +568,7 @@ public:
         tPipe_->InitBuffer(firstLoopSumF32Buf_, mBaseSize * sizeof(float));
         tPipe_->InitBuffer(expF32Buf_, mBaseSize * sizeof(float));
         tPipe_->InitBuffer(lseTmpBuf_, mBaseSize * sizeof(float));
-        // LSE 输出 buffer: 2*mBaseSize 个 float(结果 + WriteLseInf 的 FLOAT_INF 填充块)
+        // LSE 输出 buffer: 2*mBaseSize 个 float
         tPipe_->InitBuffer(softmaxLseQueue_, 1, 2 * mBaseSize * sizeof(float));
 
         // DN->NZ 重排索引表(预留参数, 当前未使用): 位置 128i+j 取值 i+2j,

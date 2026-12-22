@@ -307,12 +307,6 @@ public:
                     validTaskCount++;
                     UpdateAxisInfo(taskDealMode, bN2Cur, gS1Cur, s2Cur);
                 } else if (taskDealMode == TASK_DEAL_MODE::DEAL_ZERO) {
-                    if ASCEND_IS_AIV {
-                        if (constInfo_.isSoftmaxLseEnable && actSeqLensQ_ > 0) {
-                            vecFaBlock_.WriteLseInf(bN2Cur / constInfo_.realN2Size, bN2Cur % constInfo_.realN2Size,
-                                                    static_cast<uint32_t>(actSeqLensQ_));
-                        }
-                    }
                     UpdateAxisInfo(taskDealMode, bN2Cur, gS1Cur, s2Cur);
                     continue;
                 } else {
