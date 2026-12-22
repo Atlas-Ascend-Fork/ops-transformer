@@ -32,6 +32,7 @@
 #include "opdev/tensor_view_utils.h"
 #include "opdev/platform.h"
 #include "aclnn_kernels/common/op_error_check.h"
+#include "op_common/op_host/util/op_const_def.h"
 
 using namespace op;
 
@@ -217,7 +218,7 @@ aclnnStatus aclnnQkvRmsNormRopeCacheGetWorkspaceSize(
     // arch35 regbase 家族(A5/950 与 960DT/960PR 同内核):dtype 非法在 GetWorkspaceSize 阶段直接返回 161002;
     const auto curNpuArch = op::GetCurrentPlatformInfo().GetCurNpuArch();
     const bool isRegbase =
-        curNpuArch == NpuArch::DAV_3510 || curNpuArch == NpuArch::DAV_9201 || curNpuArch == NpuArch::DAV_9202;
+        curNpuArch == Ops::Base::DAV_3510 || curNpuArch == Ops::Base::DAV_9201 || curNpuArch == Ops::Base::DAV_9202;
     if (isRegbase) {
         const bool paramValid =
             qkv_rms_norm_rope_cache::CheckA5DtypeValid(qkv, qGamma, kGamma, cos, sin, index, qOut, kCache, vCache,
