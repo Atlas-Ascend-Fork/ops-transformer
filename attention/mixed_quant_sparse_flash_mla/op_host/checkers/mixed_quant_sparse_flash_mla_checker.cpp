@@ -26,8 +26,6 @@ CheckContext BuildContext(const MQSMLATilingInfo& info)
     context.qHeadDim = info.qkHeadDim;
     context.quantMode = info.quantMode;
     context.ropeHeadDim = info.ropeHeadDim;
-    context.oriKvStrides = info.oriKvStrides;
-    context.cmpKvStrides = info.cmpKvStrides;
     return context;
 }
 } // namespace

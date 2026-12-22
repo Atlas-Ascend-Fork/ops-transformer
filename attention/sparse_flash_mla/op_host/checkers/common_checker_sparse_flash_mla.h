@@ -28,7 +28,8 @@ private:
     ge::graphStatus CheckKv(const CheckContext& context, const TensorParam& kv, const char* name) const;
     ge::graphStatus CheckOutput(const CheckContext& context) const;
     ge::graphStatus CheckQueryAxes(const CheckContext& context) const;
-    ge::graphStatus CheckKvAxes(const CheckContext& context, const TensorParam& kv, const char* name) const;
+    ge::graphStatus CheckKvAxes(const CheckContext& context, const TensorParam& kv, const char* name,
+                                const std::vector<int64_t>& strides) const;
 };
 
 } // namespace sparse_mla_checker

@@ -29,8 +29,6 @@ CheckContext BuildContext(const QSMLATilingInfo& info)
     context.cmpKvDescale = sparse_mla_checker::MakeOptionalTensor(param.cmpKvDescale);
     context.qHeadDim = info.qkHeadDim;
     context.quantMode = info.quantMode;
-    context.oriKvStrides = info.oriKvStrides;
-    context.cmpKvStrides = info.cmpKvStrides;
     return context;
 }
 } // namespace

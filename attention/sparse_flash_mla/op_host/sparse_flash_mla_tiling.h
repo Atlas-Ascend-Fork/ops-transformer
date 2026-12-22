@@ -192,8 +192,10 @@ public:
     uint32_t actualLenDimsCmpKV = 0;
     uint32_t cmpResidualKVSize = 0;
 
-    uint32_t oriKeyStride0 = 0; // A5
-    uint32_t cmpKeyStride0 = 0; // A5
+    int64_t oriKeyStride0 = 0; // A5/A6
+    int64_t cmpKeyStride0 = 0; // A5/A6
+    std::vector<int64_t> oriKvStrides;
+    std::vector<int64_t> cmpKvStrides;
 
     float softmaxScale = 0;
     int64_t cmpRatio = 1;
@@ -457,8 +459,8 @@ public:
     uint32_t actualLenDimsCmpKV_ = 0;
     uint32_t cmpResidualKVSize_ = 0;
 
-    std::vector<uint32_t> oriKeyStridesVec_; // A5
-    std::vector<uint32_t> cmpKeyStridesVec_; // A5
+    std::vector<int64_t> oriKeyStridesVec_;
+    std::vector<int64_t> cmpKeyStridesVec_;
 
     uint32_t aicNum_ = 0;
     uint32_t aivNum_ = 0;

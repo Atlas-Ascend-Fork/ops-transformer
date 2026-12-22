@@ -13,6 +13,7 @@
 #include "base/registry/op_impl_space_registry_v2.h"
 #include "tiling_context_faker.h"
 #include "tiling_case_executor.h"
+#include "../../../../sparse_flash_mla/tests/ut/op_host/smla_pa_stride_test.h"
 #include "../../../../sparse_flash_mla/tests/ut/op_host/test_sparse_flash_mla_tiling.h"
 
 using namespace std;
@@ -43,6 +44,8 @@ struct QSmlaCase {
     std::vector<int64_t> qShape = {512, 64, 512};
     std::vector<int64_t> oriKvShape = {128, 128, 1, 512};
     std::vector<int64_t> cmpKvShape = {};
+    std::vector<int64_t> oriKvStride;
+    std::vector<int64_t> cmpKvStride;
     std::vector<int64_t> qDescaleShape = {1};
     std::vector<int64_t> oriKvDescaleShape = {1};
     std::vector<int64_t> cmpKvDescaleShape = {};
@@ -111,8 +114,8 @@ void RunQSmlaTilingCase(const QSmlaCase& c, ge::graphStatus expect, uint64_t exp
     gert::TilingContextPara tilingContextPara(
         "QuantSparseFlashMla",
         {Desc(c.qShape, c.qType),
-         Desc(c.oriKvShape, c.kvType),
-         Desc(c.cmpKvShape, c.kvType),
+         smla_ut::WithStride(Desc(c.oriKvShape, c.kvType), c.oriKvStride),
+         smla_ut::WithStride(Desc(c.cmpKvShape, c.kvType), c.cmpKvStride),
          Desc(c.qDescaleShape, c.descaleType),
          Desc(c.oriKvDescaleShape, c.descaleType),
          Desc(c.cmpKvDescaleShape, c.descaleType),
@@ -152,6 +155,17 @@ void RunQSmlaTilingCase(const QSmlaCase& c, ge::graphStatus expect, uint64_t exp
     ExecuteTestCase(tilingContextPara, expect, expectTilingKey);
 }
 } // namespace
+
+TEST_F(QuantSparseFlashMlaTiling, test_tiling_pa_kv_strides)
+{
+    QSmlaCase testCase;
+    testCase.cmpKvDescaleShape = {1};
+    for (const auto* soc : {"Ascend950", "Ascend960DT", "Ascend960PR"}) {
+        SCOPED_TRACE(soc);
+        testCase.socVersion = soc;
+        smla_ut::RunPaKvStrideCases(testCase, RunQSmlaTilingCase, INT32_MAX);
+    }
+}
 
 // SWA only, ori_kv hif8, TND/PA_BBND success
 TEST_F(QuantSparseFlashMlaTiling, test_tiling_swa_only_ori_kv_tnd_pa_nd_success)

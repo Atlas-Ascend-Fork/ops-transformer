@@ -9,7 +9,9 @@
  */
 
 #include "common_checker_sparse_flash_mla.h"
+#include <array>
 #include <cmath>
+#include <cstdint>
 #include <vector>
 #include "log/log.h"
 
@@ -28,6 +30,36 @@ bool IsTurboQuantEmptyTndTensor(const CheckContext& context, const TensorParam& 
 {
     return IsTurboQuant(context) && context.qLayout == Layout::TND && param.shape != nullptr &&
            param.shape->GetDimNum() > 0 && param.shape->GetDim(0) == 0;
+}
+
+ge::graphStatus CheckPaKvStrides(const CheckContext& context, const char* name, const std::vector<int64_t>& strides,
+                                 int64_t numHeads, int64_t headDim)
+{
+    const bool isA5OrA6 = context.npuArch == NpuArch::DAV_3510 || context.npuArch == NpuArch::DAV_9201 ||
+                          context.npuArch == NpuArch::DAV_9202;
+    if (!isA5OrA6 || strides.empty()) {
+        return ge::GRAPH_SUCCESS;
+    }
+
+    const std::array<int64_t, 3> innerStrides = {numHeads * headDim, headDim, 1};
+    OP_CHECK_IF(strides.size() != innerStrides.size() + 1,
+                OP_LOGE_FOR_INVALID_STRIDE(Op(context), name, std::to_string(strides.size()) + " strides",
+                                           "4 strides for PA_BBND"),
+                return ge::GRAPH_FAILED);
+
+    // PA allows a custom page stride as long as it is positive and fits the tiling field.
+    const int64_t maxPageStride = context.variant == OperatorVariant::SPARSE ? UINT32_MAX : INT32_MAX;
+    OP_CHECK_IF(strides[0] <= 0 || strides[0] > maxPageStride,
+                OP_LOGE_FOR_INVALID_STRIDE(Op(context), std::string(name) + " axis 0", std::to_string(strides[0]),
+                                           "[1, " + std::to_string(maxPageStride) + "]"),
+                return ge::GRAPH_FAILED);
+    for (size_t axis = 1; axis < strides.size(); ++axis) {
+        OP_CHECK_IF(strides[axis] != innerStrides[axis - 1],
+                    OP_LOGE_FOR_INVALID_STRIDE(Op(context), std::string(name) + " axis " + std::to_string(axis),
+                                               std::to_string(strides[axis]), std::to_string(innerStrides[axis - 1])),
+                    return ge::GRAPH_FAILED);
+    }
+    return ge::GRAPH_SUCCESS;
 }
 } // namespace
 
@@ -186,7 +218,8 @@ ge::graphStatus CommonChecker::CheckQueryAxes(const CheckContext& context) const
     return ge::GRAPH_SUCCESS;
 }
 
-ge::graphStatus CommonChecker::CheckKvAxes(const CheckContext& context, const TensorParam& kv, const char* name) const
+ge::graphStatus CommonChecker::CheckKvAxes(const CheckContext& context, const TensorParam& kv, const char* name,
+                                           const std::vector<int64_t>& strides) const
 {
     if (!kv.present) {
         return ge::GRAPH_SUCCESS;
@@ -225,6 +258,7 @@ ge::graphStatus CommonChecker::CheckKvAxes(const CheckContext& context, const Te
                     OP_LOGE_FOR_INVALID_VALUE(Op(context), (std::string(name) + " block size").c_str(),
                                               std::to_string(blockSize).c_str(), "[1, 1024]"),
                     return ge::GRAPH_FAILED);
+        return CheckPaKvStrides(context, name, strides, numHeads, headDim);
     }
     return ge::GRAPH_SUCCESS;
 }
@@ -233,8 +267,8 @@ ge::graphStatus CommonChecker::CheckMultiPara(const CheckContext& context) const
 {
     if (CheckSameShape(context, context.q, "q", context.attentionOut, "attention_out") != ge::GRAPH_SUCCESS ||
         CheckQueryAxes(context) != ge::GRAPH_SUCCESS ||
-        CheckKvAxes(context, context.oriKv, "ori_kv") != ge::GRAPH_SUCCESS ||
-        CheckKvAxes(context, context.cmpKv, "cmp_kv") != ge::GRAPH_SUCCESS) {
+        CheckKvAxes(context, context.oriKv, "ori_kv", context.oriKvStrides) != ge::GRAPH_SUCCESS ||
+        CheckKvAxes(context, context.cmpKv, "cmp_kv", context.cmpKvStrides) != ge::GRAPH_SUCCESS) {
         return ge::GRAPH_FAILED;
     }
     OP_CHECK_IF((context.variant == OperatorVariant::SPARSE || IsTurboQuant(context) || IsInt8GroupQuant(context)) &&

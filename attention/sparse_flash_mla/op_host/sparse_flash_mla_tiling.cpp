@@ -1229,13 +1229,13 @@ void SMLAInfoParser::GenerateInfo(SMLATilingInfo& smlaInfo)
         smlaInfo.cmpKeyStride0 = 0;
     } else {
         if (!oriKeyStridesVec_.empty()) {
-            smlaInfo.oriKeyStride0 = static_cast<uint32_t>(oriKeyStridesVec_[0]);
+            smlaInfo.oriKeyStride0 = oriKeyStridesVec_[0];
         } else {
             smlaInfo.oriKeyStride0 = GetKvstride(oriKvShape_, kvLayout_)[0];
         }
 
         if (!cmpKeyStridesVec_.empty()) {
-            smlaInfo.cmpKeyStride0 = static_cast<uint32_t>(cmpKeyStridesVec_[0]);
+            smlaInfo.cmpKeyStride0 = cmpKeyStridesVec_[0];
         } else {
             smlaInfo.cmpKeyStride0 = GetKvstride(cmpKvShape_, kvLayout_)[0];
         }
@@ -1272,10 +1272,16 @@ ge::graphStatus SMLAInfoParser::Parse(SMLATilingInfo& smlaInfo)
     if (ge::GRAPH_SUCCESS != GetActualseqInfo()) {
         return ge::GRAPH_FAILED;
     }
-    if (ge::GRAPH_SUCCESS != CheckContiguous()) {
+    // The common checker validates PA strides on A5/A6 before they are written to the tiling data.
+    const bool checkPaStrides = kvLayout_ == SMLALayout::PA_BBND && (IsA5Arch(npuArch_) || IsA6Arch(npuArch_));
+    if (!checkPaStrides && ge::GRAPH_SUCCESS != CheckContiguous()) {
         return ge::GRAPH_FAILED;
     }
     GenerateInfo(smlaInfo);
+    if (checkPaStrides) {
+        smlaInfo.oriKvStrides.swap(oriKeyStridesVec_);
+        smlaInfo.cmpKvStrides.swap(cmpKeyStridesVec_);
+    }
     return ge::GRAPH_SUCCESS;
 }
 
@@ -2628,10 +2634,10 @@ ge::graphStatus SparseFlashMlaTiling::DoOpTiling(SMLATilingInfo* tilingInfo)
     tilingData_.baseParams.set_actualLenDimsOriKV(tilingInfo->actualLenDimsOriKV);
     tilingData_.baseParams.set_actualLenDimsCmpKV(tilingInfo->actualLenDimsCmpKV);
     tilingData_.baseParams.set_cmpResidualKVSize(tilingInfo->cmpResidualKVSize);
-    tilingData_.baseParams.set_oriKeyStride0(tilingInfo->oriKeyStride0);
+    tilingData_.baseParams.set_oriKeyStride0(static_cast<uint32_t>(tilingInfo->oriKeyStride0));
     tilingData_.baseParams.set_hasOriSparseIndices(tilingInfo->hasOriSparseIndices ? 1U : 0U);
     tilingData_.baseParams.set_oriSparseIndexWidth(tilingInfo->oriSparseIndexWidth);
-    tilingData_.cmpParams.set_cmpKeyStride0(tilingInfo->cmpKeyStride0);
+    tilingData_.cmpParams.set_cmpKeyStride0(static_cast<uint32_t>(tilingInfo->cmpKeyStride0));
 
     if (IsA5Arch(tilingInfo->npuArch) || IsA6Arch(tilingInfo->npuArch)) {
         tilingData_.baseParams.set_oriSparseBlockCount(tilingInfo->oriSparseBlockCount);

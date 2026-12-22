@@ -61,6 +61,8 @@ void PopulateCommonContext(CheckContext& context, const TilingInfo& info)
     context.q = MakeRequiredTensor(param.q);
     context.oriKv = MakeOptionalTensor(param.oriKv);
     context.cmpKv = MakeOptionalTensor(param.cmpKv);
+    context.oriKvStrides = info.oriKvStrides;
+    context.cmpKvStrides = info.cmpKvStrides;
     context.oriSparseIndices = MakeOptionalTensor(param.oriSparseIndices);
     context.cmpSparseIndices = MakeOptionalTensor(param.cmpSparseIndices);
     context.oriBlockTable = MakeOptionalTensor(param.oriBlockTable);

@@ -12,6 +12,7 @@
 #include <gtest/gtest.h>
 #include "tiling_context_faker.h"
 #include "tiling_case_executor.h"
+#include "../smla_pa_stride_test.h"
 #include "../test_sparse_flash_mla_tiling.h"
 
 using namespace std;
@@ -106,18 +107,6 @@ gert::TilingContextPara::TensorDescription Desc(const std::vector<int64_t>& dims
     return gert::TilingContextPara::TensorDescription(ToStorageShape(dims), dtype, ge::FORMAT_ND);
 }
 
-gert::TilingContextPara::TensorDescription DescWithStride(const std::vector<int64_t>& dims, ge::DataType dtype,
-                                                          const std::vector<int64_t>& strides)
-{
-    auto desc = gert::TilingContextPara::TensorDescription(ToStorageShape(dims), dtype, ge::FORMAT_ND);
-    desc.hasStride_ = true;
-    desc.stride_.SetDimNum(static_cast<uint32_t>(strides.size()));
-    for (size_t i = 0; i < strides.size(); i++) {
-        desc.stride_.SetStride(static_cast<uint32_t>(i), strides[i]);
-    }
-    return desc;
-}
-
 void RunSmlaTilingCase(const SmlaCase& c, ge::graphStatus expect, uint64_t expectTilingKey = SKIP_TILING_KEY)
 {
     struct SMLACompileInfo {
@@ -129,10 +118,8 @@ void RunSmlaTilingCase(const SmlaCase& c, ge::graphStatus expect, uint64_t expec
     int64_t metadataData[kMetadataSize] = {0};
     smla_ut::InitMetadataGm(reinterpret_cast<int32_t*>(metadataData), static_cast<uint32_t>(kBatchSize),
                             static_cast<uint32_t>(kNumHeadsKv));
-    auto oriKvDesc =
-        c.oriKvStride.empty() ? Desc(c.oriKvShape, c.qType) : DescWithStride(c.oriKvShape, c.qType, c.oriKvStride);
-    auto cmpKvDesc =
-        c.cmpKvStride.empty() ? Desc(c.cmpKvShape, c.qType) : DescWithStride(c.cmpKvShape, c.qType, c.cmpKvStride);
+    auto oriKvDesc = smla_ut::WithStride(Desc(c.oriKvShape, c.qType), c.oriKvStride);
+    auto cmpKvDesc = smla_ut::WithStride(Desc(c.cmpKvShape, c.qType), c.cmpKvStride);
     const auto& attnOutShape = c.attnOutShape.empty() ? c.qShape : c.attnOutShape;
     gert::TilingContextPara tilingContextPara(
         "SparseFlashMla",
@@ -640,6 +627,45 @@ TEST_F(SparseFlashMlaTilingArch35, test_tiling_950_block_table_dim1_zero_failed)
     SmlaCase c;
     c.oriBlockTableShape = {4, 0};
     RunSmlaTilingCase(c, ge::GRAPH_FAILED);
+}
+
+// Unlike PA, BSND requires a contiguous batch stride for both KV tensors.
+TEST_F(SparseFlashMlaTilingArch35, test_tiling_950_bsnd_kv_strides)
+{
+    SmlaCase testCase;
+    testCase.layoutQ = "BSND";
+    testCase.layoutKv = "BSND";
+    testCase.qShape = {4, 128, 64, 512};
+    testCase.oriKvShape = {4, 128, 1, 512};
+    testCase.cmpKvShape = {4, 1, 1, 512};
+    testCase.oriBlockTableShape = {};
+    testCase.cuSeqLensQShape = {};
+    testCase.sequsedCmpKvShape = {4};
+    testCase.cmpResidualKvShape = {4};
+    testCase.cmpRatio = 128;
+    testCase.cmpMaskMode = 3;
+    testCase.oriKvStride = {65536, 512, 512, 1};
+    testCase.cmpKvStride = {512, 512, 512, 1};
+    RunSmlaTilingCase(testCase, ge::GRAPH_SUCCESS);
+
+    ++testCase.oriKvStride[0];
+    RunSmlaTilingCase(testCase, ge::GRAPH_FAILED);
+    --testCase.oriKvStride[0];
+    ++testCase.cmpKvStride[0];
+    RunSmlaTilingCase(testCase, ge::GRAPH_FAILED);
+}
+
+TEST_F(SparseFlashMlaTilingArch35, test_tiling_pa_kv_strides)
+{
+    for (const auto* soc : {"Ascend950", "Ascend960DT", "Ascend960PR"}) {
+        SCOPED_TRACE(soc);
+        SmlaCase testCase;
+        testCase.soc = soc;
+        smla_ut::RunPaKvStrideCases(testCase, RunSmlaTilingCase, UINT32_MAX);
+        // The low 32 bits alone would look like a valid stride.
+        testCase.oriKvStride = {65536, 512, 512, (1LL << 32) + 1};
+        RunSmlaTilingCase(testCase, ge::GRAPH_FAILED);
+    }
 }
 
 // PA_BBND with non-contiguous stride on axis 0 of ori_kv is allowed

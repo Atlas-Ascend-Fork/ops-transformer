@@ -13,6 +13,7 @@
 #include "tiling_context_faker.h"
 #include "tiling_case_executor.h"
 #include "register/tilingdata_base.h"
+#include "../../../../sparse_flash_mla/tests/ut/op_host/smla_pa_stride_test.h"
 #include "../../../../sparse_flash_mla/tests/ut/op_host/test_sparse_flash_mla_tiling.h"
 
 using namespace std;
@@ -44,6 +45,8 @@ struct MQSmlaCase {
     std::vector<int64_t> oriKvShape = {128, 128, 1, 608};
     int64_t oriKvStride0 = 0;
     std::vector<int64_t> cmpKvShape = {};
+    std::vector<int64_t> oriKvStride;
+    std::vector<int64_t> cmpKvStride;
     std::vector<int64_t> oriSparseIndicesShape = {};
     std::vector<int64_t> cmpSparseIndicesShape = {};
     std::vector<int64_t> oriBlockTableShape = {4, 32};
@@ -109,7 +112,8 @@ void RunMQSmlaTilingCase(const MQSmlaCase& c, ge::graphStatus expect, uint64_t e
     int64_t metadataData[kMetadataSize] = {0};
     smla_ut::InitMetadataGm(reinterpret_cast<int32_t*>(metadataData), static_cast<uint32_t>(kBatchSize),
                             static_cast<uint32_t>(kNumHeadsKv));
-    gert::TilingContextPara::TensorDescription oriKvDesc = Desc(c.oriKvShape, c.kvType);
+    auto oriKvDesc = smla_ut::WithStride(Desc(c.oriKvShape, c.kvType), c.oriKvStride);
+    auto cmpKvDesc = smla_ut::WithStride(Desc(c.cmpKvShape, c.cmpKvType), c.cmpKvStride);
     // Non-zero oriKvStride0 injects a full PA stride descriptor so the tiling
     // reads the first-axis stride via GetDynamicInputStride, like the runtime.
     if (c.oriKvStride0 != 0) {
@@ -119,9 +123,9 @@ void RunMQSmlaTilingCase(const MQSmlaCase& c, ge::graphStatus expect, uint64_t e
     }
     gert::TilingContextPara tilingContextPara(
         "MixedQuantSparseFlashMla",
-        {Desc(c.qShape, c.qType), oriKvDesc, Desc(c.cmpKvShape, c.cmpKvType),
-         Desc(c.oriSparseIndicesShape, ge::DT_INT32), Desc(c.cmpSparseIndicesShape, ge::DT_INT32),
-         Desc(c.oriBlockTableShape, ge::DT_INT32), Desc(c.cmpBlockTableShape, ge::DT_INT32),
+        {Desc(c.qShape, c.qType), oriKvDesc, cmpKvDesc, Desc(c.oriSparseIndicesShape, ge::DT_INT32),
+         Desc(c.cmpSparseIndicesShape, ge::DT_INT32), Desc(c.oriBlockTableShape, ge::DT_INT32),
+         Desc(c.cmpBlockTableShape, ge::DT_INT32),
          gert::TilingContextPara::TensorDescription(ToStorageShape(c.cuSeqLensQShape), ge::DT_INT32, ge::FORMAT_ND,
                                                     true, cuSeqLensQData),
          Desc(c.cuSeqLensOriKvShape, ge::DT_INT32), Desc(c.cuSeqLensCmpKvShape, ge::DT_INT32),
@@ -173,6 +177,19 @@ MQSmlaCase MakeArch22TurboQuantCase(ge::DataType dtype, int64_t topk)
     return c;
 }
 } // namespace
+
+TEST_F(MixedQuantSparseFlashMlaTiling, test_tiling_pa_kv_strides)
+{
+    for (const auto* soc : {"Ascend950", "Ascend960DT", "Ascend960PR"}) {
+        SCOPED_TRACE(soc);
+        MQSmlaCase testCase;
+        testCase.socVersion = soc;
+        smla_ut::RunPaKvStrideCases(testCase, RunMQSmlaTilingCase, INT32_MAX);
+        testCase.quantMode = 2;
+        testCase.oriKvShape.back() = 584;
+        smla_ut::RunPaKvStrideCases(testCase, RunMQSmlaTilingCase, INT32_MAX);
+    }
+}
 
 // SWA only, ori_kv fp8, TND/PA_BBND success, quant_mode=1 (kv head dim 608)
 TEST_F(MixedQuantSparseFlashMlaTiling, test_tiling_swa_only_ori_kv_tnd_pa_nd_success)
