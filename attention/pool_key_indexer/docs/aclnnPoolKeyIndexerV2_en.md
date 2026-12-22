@@ -55,29 +55,21 @@
 
   1. Scaled dot product:
 
-      $$
-      S = Q \otimes K_{pool}^T \odot \frac{1}{\sqrt{headDim}}
-      $$
+      $$ S = Q \otimes K_{pool}^T \odot \frac{1}{\sqrt{headDim}} $$
 
   2. ReLU activation to filter negative correlation signals:
 
-      $$
-      S' = \text{ReLU}(S)
-      $$
+      $$ S' = \text{ReLU}(S) $$
 
   3. Multi-head weight aggregation:
 
-      $$
-      PoolScores = W \otimes S'
-      $$
+      $$ PoolScores = W \otimes S' $$
 
-  4. Visibility filtering: Marks valid candidate pools based on causality and padding states, and sets invalid pool scores to $-\infty$.
+  4. Visibility filtering: Marks valid candidate pools based on causality and padding states, and sets invalid pool scores to $-\infty$. When maskMode is 3 (rightDownCausal, right-aligned lower triangle), the pool-level visibility criterion is as follows: denote the global token position of a query within its batch as $g = L_k - S_1 + i$ ($L_k$ is the total number of valid tokens of the batch, that is, number of complete pools $\times pool\_size + poolTailK$; $S_1$ is the actual number of query rows of the batch; $i$ is the query row index within the batch; all starting from 0). A complete pool $p$ covering tokens $[p \times pool\_size,\ (p+1) \times pool\_size - 1]$ is visible if and only if the global position of its last token does not exceed $g$, that is, the number of visible complete pools is $\lfloor (g+1) / pool\_size \rfloor$. The pool is the smallest granularity of the visibility determination: if a query falls inside a pool but has not reached the last token of that pool, the entire pool is invisible to the query.
 
   5. Top-k selection:
 
-      $$
-      TopK\_pool = \text{Top-}k(PoolScores)
-      $$
+      $$ TopK\_pool = \text{Top-}k(PoolScores) $$
 
       where $k = \lfloor topk / pool\_size \rfloor$, that is, the first $k$ pools are selected.
 
@@ -94,6 +86,23 @@
   - If sparseIndicesMode is 0 (legacy layout, default), tail tokens are written starting from the fixed offset $topk$, that is, occupying $[topk,\ topk+visibleTailK)$. For short sequences (the number of valid pools is less than $topk/pool\_size$), a -1 gap $[expandTotal,\ topk)$ exists between the expansion region and the tail region.
   - If sparseIndicesMode is 1 (compact layout), tail tokens are written immediately after the valid expanded tokens, that is, occupying $[expandTotal,\ expandTotal+visibleTailK)$, and all -1 values are located at the end of the row, eliminating the gap.
   - The set and number of valid tokens in each row are completely identical in both layouts; only the position layout differs. For long sequences (the number of valid pools is not less than $topk/pool\_size$), expandTotal equals $topk$, and the two layouts are identical.
+
+  When maskMode is 3, the number of visible tail tokens is determined by causally truncating at the actual start position of the tail pool based on the global position of the query:
+
+  $$
+  visibleTailK = \min(poolTailK,\ \max(0,\ g - (L_k - poolTailK) + 1))
+  $$
+
+  where $L_k - poolTailK$ is the start position of the tail pool (incomplete pool) in the original sequence, that is, number of complete pools $\times pool\_size$; $g$ is the global token position of the query within its batch (defined in the visibility filtering above). When maskMode is 0, all $poolTailK$ tail tokens are visible.
+
+  The following is an example of a right-aligned multi-query scenario ($pool\_size=16$, number of complete pools $3$, $poolTailK=5$, $L_k = 3 \times 16 + 5 = 53$, tail tokens occupy global positions $48 \sim 52$; $S_1=8$, row index $i = 0 \ldots 7$ corresponds to $g = 45 \ldots 52$):
+
+  | Query case | Global position $g$ | Number of visible complete pools $\lfloor (g+1)/pool\_size \rfloor$ | $visibleTailK$ |
+  |----|----|----|----|
+  | Before the tail (last token 47 of pool 2 $> g$; pool 2 is entirely invisible) | 45 | 2 | $\max(0, \min(5,\ 45-48+1)) = 0$ |
+  | Before the tail (last token exactly visible) | 47 | 3 | $\max(0, \min(5,\ 47-48+1)) = 0$ |
+  | Just entering the tail | 48 | 3 | $\max(0, \min(5,\ 48-48+1)) = 1$ |
+  | Last row | 52 | 3 | $\max(0, \min(5,\ 52-48+1)) = 5$ |
 
   **Output:**
 
@@ -292,7 +301,7 @@ aclnnStatus aclnnPoolKeyIndexerV2(
                 <li>Optional input. If seqlen is not specified, a null pointer can be passed in, indicating that the value is the same as the length of S in the shape of poolKey. When layoutKeyOptional is BSND, this input must be a null pointer.</li>
                 <li>Empty tensors are not supported.</li>
                 <li>The number of valid pools of each Batch in this parameter must not exceed the dimension S of poolKey (BSND/TND) or the total number of pools of blockSize (PA_BBND), and must not be less than 0. A one-dimensional tensor of length B is supported.</li>
-                <li>This parameter is mandatory when layoutKeyOptional is TND or PA_BBND. If layoutKeyOptional is TND, the value of each element in this parameter indicates the total number of tokens of the current batch and all preceding batches, that is, the prefix sum. Therefore, the value of an element must be greater than or equal to that of its preceding element. If layoutKeyOptional is PA_BBND, the value of each element in this parameter indicates the number of pools of the current batch (that is, the number of pools obtained by dividing the number of valid tokens of the batch by pool_size and rounding down, not in prefix-sum form).</li>
+                <li>This parameter is mandatory when layoutKeyOptional is TND or PA_BBND. If layoutKeyOptional is TND, the value of each element in this parameter indicates the total number of complete pools of the current batch and all preceding batches, that is, the prefix sum. Therefore, the value of an element must be greater than or equal to that of its preceding element, and the value of the last element must equal the T2 of poolKey (total number of complete pools). If layoutKeyOptional is PA_BBND, the value of each element in this parameter indicates the number of pools of the current batch (that is, the number of pools obtained by dividing the number of valid tokens of the batch by pool_size and rounding down, not in prefix-sum form).</li>
                 <li>The shape is (B,).</li>
           </ul>
       </td>
@@ -537,6 +546,7 @@ aclnnStatus aclnnPoolKeyIndexerV2(
           <ul>
                 <li>When returnValue is true, valid results are output. Empty tensors are not supported.</li>
                 <li>When returnValue is false, an empty tensor with shape (0,) is output.</li>
+                <li>The in-row order is implementation-defined. Callers should consume the outputs as (index, value) pairs or sort them by themselves.</li>
                 <li>When layoutQueryOptional is BSND, the output shape is (B, S1, topk // pool_size).</li>
                 <li>When layoutQueryOptional is TND, the output shape is (T1, topk // pool_size).</li>
           </ul>

@@ -58,29 +58,21 @@
 
   1. 缩放点积：
 
-      $$
-      S = Q \otimes K_{pool}^T \odot \frac{1}{\sqrt{headDim}}
-      $$
+      $$ S = Q \otimes K_{pool}^T \odot \frac{1}{\sqrt{headDim}} $$
 
   2. ReLU激活，过滤负相关信号：
 
-      $$
-      S' = \text{ReLU}(S)
-      $$
+      $$ S' = \text{ReLU}(S) $$
 
   3. 多头权重聚合：
 
-      $$
-      PoolScores = W \otimes S'
-      $$
+      $$ PoolScores = W \otimes S' $$
 
-  4. 可见性过滤：根据因果性和padding状态标记有效候选pool，将无效pool分数置为$-\infty$。
+  4. 可见性过滤：根据因果性和padding状态标记有效候选pool，将无效pool分数置为$-\infty$。maskMode为3（rightDownCausal，右对齐下三角）时，pool级可见性判定为：记查询在batch内的全局token位置为$g = L_k - S_1 + i$（$L_k$为该batch的有效token总数，即完整pool数$\times pool\_size + poolTailK$；$S_1$为该batch的实际query行数；$i$为该batch内的query行号，均从0起），则覆盖token $[p \times pool\_size,\ (p+1) \times pool\_size - 1]$的完整pool $p$可见当且仅当其末token的全局位置不超过$g$，即可见完整pool数为$\lfloor (g+1) / pool\_size \rfloor$。pool是可见性判定的最小粒度：查询位于某pool内部但未达其末token时，该pool整体不可见。
 
   5. Top-k选择：
 
-      $$
-      TopK\_pool = \text{Top-}k(PoolScores)
-      $$
+      $$ TopK\_pool = \text{Top-}k(PoolScores) $$
 
       其中$k = \lfloor topk / pool\_size \rfloor$，即选取前$k$个pool。
 
@@ -97,6 +89,23 @@
   - sparseIndicesMode为0（legacy布局，默认）：尾部token固定从偏移$topk$处开始写入，即占据$[topk,\ topk+visibleTailK)$；短序列（有效pool数小于$topk/pool\_size$）时展开区与尾区之间存在$[expandTotal,\ topk)$的-1缝隙。
   - sparseIndicesMode为1（compact布局）：尾部token紧跟有效展开token写入，即占据$[expandTotal,\ expandTotal+visibleTailK)$，-1全部位于行尾，消除中间缝隙。
   - 两种布局下每行有效token的集合与数量完全一致，仅位置布局不同；长序列（有效pool数不小于$topk/pool\_size$）时expandTotal等于$topk$，两种布局完全一致。
+
+  maskMode为3时，尾部可见token数由查询全局位置对尾池真实起点因果截断决定：
+
+  $$
+  visibleTailK = \min(poolTailK,\ \max(0,\ g - (L_k - poolTailK) + 1))
+  $$
+
+  其中$L_k - poolTailK$为尾池（不完整pool）在原始序列中的起始位置，即完整pool数$\times pool\_size$；$g$为查询在batch内的全局token位置（定义见上文可见性过滤）。maskMode为0时，全部$poolTailK$个尾token可见。
+
+  以右对齐多查询场景为例（$pool\_size=16$，完整pool数$3$，$poolTailK=5$，$L_k = 3 \times 16 + 5 = 53$，尾token占全局位置$48 \sim 52$；$S_1=8$，行号$i = 0 \ldots 7$对应$g = 45 \ldots 52$）：
+
+  | 查询情形 | 全局位置$g$ | 可见完整pool数 $\lfloor (g+1)/pool\_size \rfloor$ | $visibleTailK$ |
+  |----|----|----|----|
+  | 落在尾部之前（pool 2末token 47 $> g$，pool 2整体不可见） | 45 | 2 | $\max(0, \min(5,\ 45-48+1)) = 0$ |
+  | 落在尾部之前（末token恰好可见） | 47 | 3 | $\max(0, \min(5,\ 47-48+1)) = 0$ |
+  | 刚进入尾部 | 48 | 3 | $\max(0, \min(5,\ 48-48+1)) = 1$ |
+  | 最后一行 | 52 | 3 | $\max(0, \min(5,\ 52-48+1)) = 5$ |
 
   **输出：**
 
@@ -322,7 +331,7 @@ aclnnStatus aclnnPoolKeyIndexerV2(
                 <li>可选输入，不指定seqlen时可传入空指针，表示与poolKey的shape的S长度相同；layoutKeyOptional为BSND时，该入参必须传入空指针。</li>
                 <li>不支持空Tensor。</li>
                 <li>该参数中每个Batch的有效pool数不超过poolKey的维度S（BSND/TND）或blockSize总池数（PA_BBND）大小且不小于0，支持长度为B的一维tensor。</li>
-                <li>当layoutKeyOptional为TND或PA_BBND时，该入参必须传入。layoutKeyOptional为TND时，该参数中每个元素的值表示当前batch与之前所有batch的token数总和，即前缀和，因此后一个元素的值必须大于等于前一个元素的值；layoutKeyOptional为PA_BBND时，该参数中每个元素的值表示当前batch的pool数（即该batch有效token数除以pool_size后向下取整的池数，非前缀和形式）。</li>
+                <li>当layoutKeyOptional为TND或PA_BBND时，该入参必须传入。layoutKeyOptional为TND时，该参数中每个元素的值表示当前batch与之前所有batch的完整pool数总和，即前缀和，因此后一个元素的值必须大于等于前一个元素的值，且最后一个元素的值等于poolKey的T2（完整pool数总和）；layoutKeyOptional为PA_BBND时，该参数中每个元素的值表示当前batch的pool数（即该batch有效token数除以pool_size后向下取整的池数，非前缀和形式）。</li>
                 <li>shape为(B,)。</li>
           </ul>
       </td>
@@ -567,6 +576,7 @@ aclnnStatus aclnnPoolKeyIndexerV2(
           <ul>
                 <li>当returnValue为true时，输出有效结果，不支持空Tensor。</li>
                 <li>当returnValue为false时，输出shape为(0,)的空tensor。</li>
+                <li>行内次序由实现定义，调用方应按 (index, value) 成对消费或自行排序。</li>
                 <li>layoutQueryOptional为BSND时，输出shape为(B, S1, topk // pool_size)。</li>
                 <li>layoutQueryOptional为TND时，输出shape为(T1, topk // pool_size)。</li>
           </ul>
@@ -774,7 +784,7 @@ aclnnStatus aclnnPoolKeyIndexerV2(
                 <li>可选输入，不指定seqlen时可传入空指针，表示与poolKey的shape的S长度相同；layoutKeyOptional为BSND时，该入参必须传入空指针。</li>
                 <li>不支持空Tensor。</li>
                 <li>该参数中每个Batch的有效pool数不超过poolKey的维度S（BSND/TND）或blockSize总池数（PA_BBND）大小且不小于0，支持长度为B的一维tensor。</li>
-                <li>当layoutKeyOptional为TND或PA_BBND时，该入参必须传入。layoutKeyOptional为TND时，该参数中每个元素的值表示当前batch与之前所有batch的token数总和，即前缀和，因此后一个元素的值必须大于等于前一个元素的值；layoutKeyOptional为PA_BBND时，该参数中每个元素的值表示当前batch的pool数（即该batch有效token数除以pool_size后向下取整的池数，非前缀和形式）。</li>
+                <li>当layoutKeyOptional为TND或PA_BBND时，该入参必须传入。layoutKeyOptional为TND时，该参数中每个元素的值表示当前batch与之前所有batch的完整pool数总和，即前缀和，因此后一个元素的值必须大于等于前一个元素的值，且最后一个元素的值等于poolKey的T2（完整pool数总和）；layoutKeyOptional为PA_BBND时，该参数中每个元素的值表示当前batch的pool数（即该batch有效token数除以pool_size后向下取整的池数，非前缀和形式）。</li>
                 <li>shape为(B,)。</li>
           </ul>
       </td>
@@ -1019,6 +1029,7 @@ aclnnStatus aclnnPoolKeyIndexerV2(
           <ul>
                 <li>当returnValue为true时，输出有效结果，不支持空Tensor。</li>
                 <li>当returnValue为false时，输出shape为(0,)的空tensor。</li>
+                <li>行内次序由实现定义，调用方应按 (index, value) 成对消费或自行排序。</li>
                 <li>layoutQueryOptional为BSND时，输出shape为(B, S1, topk // pool_size)。</li>
                 <li>layoutQueryOptional为TND时，输出shape为(T1, topk // pool_size)。</li>
           </ul>
