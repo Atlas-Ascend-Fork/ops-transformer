@@ -4,24 +4,27 @@
 
 ## Applicable Products
 
-<!-- npu="950" id1 -->
-- <term>Ascend 950PR&950DT products</term>: Supported
+<!-- npu="960" id1 -->
+- <term>Ascend 960DT products</term>: Supported
 <!-- end id1 -->
-<!-- npu="A3" id2 -->
-- <term>Atlas A3 products</term>: Supported
+<!-- npu="950" id2 -->
+- <term>Ascend 950PR&950DT products</term>: Supported
 <!-- end id2 -->
-<!-- npu="910b" id3 -->
-- <term>Atlas A2 products</term>: Supported
+<!-- npu="A3" id3 -->
+- <term>Atlas A3 products</term>: Supported
 <!-- end id3 -->
-<!-- npu="310b" id4 -->
-- <term>Atlas 200I/500 A2 inference products</term>: Not supported
+<!-- npu="910b" id4 -->
+- <term>Atlas A2 products</term>: Supported
 <!-- end id4 -->
-<!-- npu="310p" id5 -->
-- <term>Atlas inference products</term>: Not supported
+<!-- npu="310b" id5 -->
+- <term>Atlas 200I/500 A2 inference products</term>: Not supported
 <!-- end id5 -->
-<!-- npu="910" id6 -->
-- <term>Atlas training products</term>: Not supported
+<!-- npu="310p" id6 -->
+- <term>Atlas inference products</term>: Not supported
 <!-- end id6 -->
+<!-- npu="910" id7 -->
+- <term>Atlas training products</term>: Not supported
+<!-- end id7 -->
 
 ## Function
 
@@ -523,13 +526,13 @@ aclnnStatus aclnnSparseFlashMla(
   </tbody>
   </table>
 
-  <!-- npu="A3,910b" id7 -->
+  <!-- npu="A3,910b" id8 -->
   - <term>Atlas A2 products</term>, <term>Atlas A3 products</term>: N1/N2 supports any integer in [1, 128]; for SWA, cmpKvOptional is not passed in and cmpRatio does not participate in the computation; CSA supports passing in 1, 2, or 4, and HCA supports passing in 128; block_size must be a multiple of 16, with a maximum of 1024; the SWA sparse oriKvOptional scenario supports oriSparseIndicesOptional and oriTopkLengthOptional, layoutQOptional and layoutKvOptional support the combinations "BSND"/"BSND", "TND"/"TND", and "TND"/"PA_BBND", oriWinLeft and oriWinRight each support -1 or a non-negative value, and the last dimension K2 of cmpSparseIndicesOptional currently supports any integer within [1, 8192].
-  <!-- end id7 -->
-  <!-- npu="950" id8 -->
-  - <term>Ascend 950PR&950DT products</term>: N1 supports 1-128, and N2 only supports 1.
-
   <!-- end id8 -->
+  <!-- npu="950,960" id9 -->
+  - <term>Ascend 950PR&950DT products</term> and <term>Ascend 960DT products</term>: N1 supports 1-128, and N2 only supports 1.
+
+  <!-- end id9 -->
 
 - **Return Value**
 
@@ -537,7 +540,7 @@ aclnnStatus aclnnSparseFlashMla(
 
   The first-phase API performs input parameter validation and returns an error in the following scenarios:
 
-  <!-- npu="A3,910b" id9 -->
+  <!-- npu="A3,910b" id10 -->
   - <term>Atlas A2 products</term>, <term>Atlas A3 products</term>:
 
     <table style="undefined;table-layout: fixed;width: 1200px"><colgroup>
@@ -584,9 +587,9 @@ aclnnStatus aclnnSparseFlashMla(
     </tbody>
     </table>
 
-  <!-- end id9 -->
-  <!-- npu="950" id10 -->
-  - <term>Ascend 950PR&950DT products</term>:
+  <!-- end id10 -->
+  <!-- npu="950,960" id11 -->
+  - <term>Ascend 950PR&950DT products</term> and <term>Ascend 960DT products</term>:
 
     <table style="undefined;table-layout: fixed;width: 1200px"><colgroup>
     <col style="width: 262px">
@@ -632,7 +635,7 @@ aclnnStatus aclnnSparseFlashMla(
     </tbody>
     </table>
 
-  <!-- end id10 -->
+  <!-- end id11 -->
 
 ## aclnnSparseFlashMla
 

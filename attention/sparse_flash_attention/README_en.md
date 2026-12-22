@@ -6,6 +6,7 @@ English | [简体中文](./README.md)
 
 | Product                                                     | Supported |
 | :------------------------------------------------------- | :------: |
+| <term>Ascend 960DT products</term>                   |    √    |
 | <term>Ascend 950PR&950DT products</term>                   |    √    |
 | <term>Atlas A3 products</term> |    √    |
 | <term>Atlas A2 products</term> |    √    |
@@ -213,8 +214,8 @@ English | [简体中文](./README.md)
 - Q_D of query and KV_D of key and value must both be 512, and Dr of query_rope and Dr of key_rope must both be 64.
 - The data types of query, key, and value must be the same.
 - query_rope and key_rope must either both be provided or both be null. When both are null, the RoPE dimension is 0.
-- sinks is supported only on Ascend 950PR&950DT products.
-- <term>Ascend 950PR&950DT products</term>:
+- sinks is supported only on Ascend 950PR&950DT and Ascend 960DT products.
+- <term>Ascend 950PR&950DT products</term> and <term>Ascend 960DT products</term>:
   - Q_N supports 1 to 128.
   - sparse_block_size supports only 1.
   - Only when layout_kv is PA_BSND, key, value, and key_rope support a non-contiguous axis 0.

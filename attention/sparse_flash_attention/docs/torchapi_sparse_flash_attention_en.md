@@ -4,15 +4,18 @@
 
 ## Applicable Products
 
-<!-- npu="950" id1 -->
-- <term>Ascend 950PR&950DT products</term>: Supported
+<!-- npu="960" id1 -->
+- <term>Ascend 960DT products</term>: Supported
 <!-- end id1 -->
-<!-- npu="A3" id2 -->
-- <term>Atlas A3 inference products</term>: Not supported
+<!-- npu="950" id2 -->
+- <term>Ascend 950PR&950DT products</term>: Supported
 <!-- end id2 -->
-<!-- npu="910b" id3 -->
-- <term>Atlas A2 inference products</term>: Not support
+<!-- npu="A3" id3 -->
+- <term>Atlas A3 inference products</term>: Not supported
 <!-- end id3 -->
+<!-- npu="910b" id4 -->
+- <term>Atlas A2 inference products</term>: Not support
+<!-- end id4 -->
 
 ## Function
 

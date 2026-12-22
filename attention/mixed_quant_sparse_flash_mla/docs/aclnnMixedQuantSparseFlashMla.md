@@ -2,24 +2,27 @@
 
 ## 产品支持情况
 
-<!-- npu="950" id1 -->
-- <term>Ascend 950PR&950DT系列产品</term>：支持
+<!-- npu="960" id1 -->
+- <term>Ascend 960DT系列产品</term>：支持
 <!-- end id1 -->
-<!-- npu="A3" id2 -->
-- <term>Atlas A3系列产品</term>：支持
+<!-- npu="950" id2 -->
+- <term>Ascend 950PR&950DT系列产品</term>：支持
 <!-- end id2 -->
-<!-- npu="910b" id3 -->
-- <term>Atlas A2系列产品</term>：支持
+<!-- npu="A3" id3 -->
+- <term>Atlas A3系列产品</term>：支持
 <!-- end id3 -->
-<!-- npu="310b" id4 -->
-- <term>Atlas 200I/500 A2推理产品</term>：不支持
+<!-- npu="910b" id4 -->
+- <term>Atlas A2系列产品</term>：支持
 <!-- end id4 -->
-<!-- npu="310p" id5 -->
-- <term>Atlas推理系列产品</term>：不支持
+<!-- npu="310b" id5 -->
+- <term>Atlas 200I/500 A2推理产品</term>：不支持
 <!-- end id5 -->
-<!-- npu="910" id6 -->
-- <term>Atlas训练系列产品</term>：不支持
+<!-- npu="310p" id6 -->
+- <term>Atlas推理系列产品</term>：不支持
 <!-- end id6 -->
+<!-- npu="910" id7 -->
+- <term>Atlas训练系列产品</term>：不支持
+<!-- end id7 -->
 
 ## 功能说明
 
@@ -30,19 +33,19 @@
   - **CSA（Compressed Sparse Attention）**：同时传入oriKvOptional、cmpKvOptional和cmpSparseIndicesOptional，对原始KV窗口和topK选择出的压缩KV共同做注意力。
   - **HCA（Heavily Compressed Attention）**：同时传入oriKvOptional和cmpKvOptional，对原始KV窗口和连续压缩KV段共同做注意力。
 
-  <!-- npu="950,A3,910b" id9 -->
+  <!-- npu="A3,910b" id8 -->
   <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：支持TurboQuant TQ4，通过原有量化模式参数`quantMode=3`启用，仅支持CSA路径。DeepSeek V4框架当前仅对C4压缩KV启用此能力。
 
-  <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>新增支持INT8 CSA场景，详见[INT8 CSA使用说明](#int8-csa使用说明)。原有`quantMode=1/2`的FP8记录说明适用于<term>Ascend 950PR&950DT系列产品</term>，新增INT8场景的类型组合和存储协议以该小节为准。
+  <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>新增支持INT8 CSA场景，详见[INT8 CSA使用说明](#int8-csa使用说明)。新增INT8场景的类型组合和存储协议以该小节为准。
+  <!-- end id8 -->
+
+  <!-- npu="950,960" id9 -->
+  <term>Ascend 950PR&950DT系列产品</term>和<term>Ascend 960DT系列产品</term>：使用`quantMode=1`和`quantMode=2`量化模式。
   <!-- end id9 -->
 
-  <!-- npu="950" id11 -->
-  <term>Ascend 950PR&950DT系列产品</term>：使用`quantMode=1`和`quantMode=2`量化模式。
-  <!-- end id11 -->
-
-  <!-- npu="A3,910b" id12 -->
+  <!-- npu="A3,910b" id10 -->
   TurboQuant TQ4的KV数据类型、存储布局及码本约定详见quantMode参数说明。相对512维BFLOAT16的1KB，单个被量化token的有效载荷减少约74.8%（约3.97倍压缩）。整个KV cache的收益还需计入未量化部分、物理页步长和对齐开销，不能直接按此倍率估算。
-  <!-- end id12 -->
+  <!-- end id10 -->
 
   `aclnnMixedQuantSparseFlashMlaMetadata`是`aclnnMixedQuantSparseFlashMla`的分核信息，在主算子执行前生成。当前版本主算子必须传入该metadata。典型调用流程如下：
 
@@ -64,7 +67,7 @@
 
   - 压缩KV部分（cmpKvOptional）：因果边界阈值为$\text{cmpThreshold} = \lfloor \frac{\text{oriThreshold}}{\text{cmpRatio}} \rfloor$。HCA场景取$[0, \text{cmpThreshold})$内的连续压缩KV；CSA场景通过TopK索引从压缩KV中按需收集，仅保留$\text{beginIdx} < \text{cmpThreshold}$的块。
 
-  Atlas A2/A3新增的INT8 CSA复用已有的S2方向512分块计算流程：Vector将两路KV的INT8记录反量化为与Q同类型的浮点块，交给Cube完成QK和PV矩阵乘；Softmax和输出更新沿用下述Online Softmax数学关系。
+  INT8 CSA复用已有的S2方向512分块计算流程：Vector将两路KV的INT8记录反量化为与Q同类型的浮点块，交给Cube完成QK和PV矩阵乘；Softmax和输出更新沿用下述Online Softmax数学关系。
 
   注意力计算采用Online Softmax（Flash Attention V2），S2方向按512分块循环，sinks作为每行softmax的初始最大值：
 
@@ -207,7 +210,7 @@ aclnnStatus aclnnMixedQuantSparseFlashMla(
       <td>oriKvOptional（aclTensor*）</td>
       <td>输入</td>
       <td>原始KV输入张量，Key与Value共享同一份数据。</td>
-      <td>必须传入。quantMode=1/2保持原量化KV布局：模式1依次拼接rope（64，BFLOAT16）、nope（448，FLOAT8_E4M3FN）、scale（7，BFLOAT16）、pad（18字节）；模式2依次拼接nope（448，FLOAT8_E4M3FN）、rope（64，BFLOAT16）、scale（7，FLOAT8_E8M0）、pad（1字节）。quantMode=3使用与q相同的FLOAT16或BFLOAT16原始KV，kvD=512。</td>
+      <td>必须传入。模式1支持INT8和FP8记录，kvD=608。模式2支持FP8记录，kvD=584。FP8记录布局如下：模式1依次拼接rope（64，BFLOAT16）、nope（448，FLOAT8_E4M3FN）、scale（7，BFLOAT16）、pad（18字节）；模式2依次拼接nope（448，FLOAT8_E4M3FN）、rope（64，BFLOAT16）、scale（7，FLOAT8_E8M0）、pad（1字节）。quantMode=3使用与q相同的FLOAT16或BFLOAT16原始KV，kvD=512。</td>
       <td>FLOAT8_E4M3FN、FLOAT16、BFLOAT16、INT8</td>
       <td>ND</td>
       <td>
@@ -412,8 +415,8 @@ aclnnStatus aclnnMixedQuantSparseFlashMla(
     <tr>
       <td>quantMode（int64_t）</td>
       <td>输入</td>
-      <td>表示量化模式，支持1、2、3，Q不量化。<ul><li>quantMode=1：q使用BFLOAT16，oriKvOptional和cmpKvOptional的nope采用per-token-group量化，groupSize=64。每个token依次由rope（64个BFLOAT16）、nope（448个FLOAT8_E4M3FN）、scale（7个BFLOAT16）、pad（18字节）拼接，kvD=608。</li><li>quantMode=2：q使用BFLOAT16，oriKvOptional和cmpKvOptional的nope采用per-token-group量化，groupSize=64。每个token包含nope（448个FLOAT8_E4M3FN）、rope（64个BFLOAT16）、scale（7个FLOAT8_E8M0）、pad（1字节），kvD=584；仅支持layoutKvOptional为PA_BBND，块内按blockSize*(nope+rope)+blockSize*(scale+pad)组织。</li><li>quantMode=1或quantMode=2时，oriKvOptional和cmpKvOptional支持使用UINT8或FLOAT8_E4M3FN作为单字节存储视图，底层字节内容保持不变；各字段的实际类型如上所述。</li><li>quantMode=3：表示融合TQ4反量化的TurboQuant路径，仅支持CSA场景。q使用FLOAT16或BFLOAT16；oriKvOptional保持非量化，数据类型与q一致，kvD=512；cmpKvOptional使用UINT8存储TQ4数据，每个token的512维数据编码为256字节的4位码本索引，再拼接2字节FLOAT16逐token scale，共258字节，kvD=258。两路KV均使用PA_BBND布局，shape分别为(blockNum, blockSize, 1, 512)和(blockNum, blockSize, 1, 258)。码本与TurboQuant量化端约定一致，不新增外部码本或scale参数。</li></ul></td>
-      <td>表示量化模式。支持1、2、3：模式1的scale类型为BFLOAT16；模式2的scale类型为FLOAT8_E8M0且仅支持layoutKvOptional为PA_BBND；模式3表示融合TQ4反量化的TurboQuant路径。具体产品支持的量化模式见约束说明。</td>
+      <td>表示量化模式，支持1、2、3，Q不量化。<ul><li>quantMode=1（INT8 CSA）：q使用FLOAT16或BFLOAT16，两路KV均使用INT8，每个token占608字节。</li><li>quantMode=1（FP8）：q使用BFLOAT16，oriKvOptional和cmpKvOptional的nope采用per-token-group量化，groupSize=64。每个token依次由rope（64个BFLOAT16）、nope（448个FLOAT8_E4M3FN）、scale（7个BFLOAT16）、pad（18字节）拼接，kvD=608。</li><li>quantMode=2：q使用BFLOAT16，oriKvOptional和cmpKvOptional的nope采用per-token-group量化，groupSize=64。每个token包含nope（448个FLOAT8_E4M3FN）、rope（64个BFLOAT16）、scale（7个FLOAT8_E8M0）、pad（1字节），kvD=584；仅支持layoutKvOptional为PA_BBND，块内按blockSize*(nope+rope)+blockSize*(scale+pad)组织。</li><li>quantMode=1或quantMode=2的FP8场景下，oriKvOptional和cmpKvOptional支持使用UINT8或FLOAT8_E4M3FN作为单字节存储视图，底层字节内容保持不变；各字段的实际类型如上所述。</li><li>quantMode=3：表示融合TQ4反量化的TurboQuant路径，仅支持CSA场景。q使用FLOAT16或BFLOAT16；oriKvOptional保持非量化，数据类型与q一致，kvD=512；cmpKvOptional使用UINT8存储TQ4数据，每个token的512维数据编码为256字节的4位码本索引，再拼接2字节FLOAT16逐token scale，共258字节，kvD=258。两路KV均使用PA_BBND布局，shape分别为(blockNum, blockSize, 1, 512)和(blockNum, blockSize, 1, 258)。码本与TurboQuant量化端约定一致，不新增外部码本或scale参数。</li></ul></td>
+      <td>表示量化模式。支持1、2、3：模式1支持INT8 CSA和FP8，scale类型为BFLOAT16；模式2的scale类型为FLOAT8_E8M0且仅支持layoutKvOptional为PA_BBND；模式3表示融合TQ4反量化的TurboQuant路径。具体产品支持的量化模式见约束说明。</td>
       <td>-</td>
       <td>-</td>
       <td>-</td>
@@ -698,22 +701,22 @@ aclnnStatus aclnnMixedQuantSparseFlashMla(
 
 ### 产品差异化约束
 
-<!-- npu="950" id7 -->
-- <term>Ascend 950PR&950DT系列产品</term>：
+<!-- npu="950,960" id11 -->
+- <term>Ascend 950PR&950DT系列产品</term>和<term>Ascend 960DT系列产品</term>：
   - 仅支持`quantMode=1/2`。q、attnOut的数据类型为BFLOAT16，oriKvOptional、cmpKvOptional的数据类型为FLOAT8_E4M3FN。
   - 下文参数组约束适用于`quantMode=1/2`场景。
-<!-- end id7 -->
+<!-- end id11 -->
 
-<!-- npu="A3,910b" id8 -->
+<!-- npu="A3,910b" id12 -->
 - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：
-  - 新增支持INT8 CSA场景，约束见下文“INT8 CSA使用说明”；以下各项为原有TurboQuant路径的约束。
+  - INT8 CSA场景使用`quantMode=1`，两路KV均须使用INT8记录，`kvD=608`。约束见下文“INT8 CSA使用说明”；以下各项为原有TurboQuant路径的约束。
   - 支持`quantMode=3`的TurboQuant路径。
   - q、attnOut：`layoutQOptional`为TND；数据类型为FLOAT16或BFLOAT16且保持一致；qN为4到128的4的倍数，qD为512，qT允许为0。
   - oriKvOptional、cmpKvOptional：均必须传入，`layoutKvOptional`为PA_BBND。oriKvOptional的数据类型与q一致且kvD为512；cmpKvOptional的数据类型为UINT8且kvD为258。两者blockSize均为16到1024的16的倍数。
   - 稀疏与PA参数：cmpSparseIndicesOptional、oriBlockTableOptional、cmpBlockTableOptional必须传入；cmpSparseIndicesOptional的shape为(qT, 1, 512)或(qT, 1, 1024)。oriSparseIndicesOptional、oriTopkLengthOptional、cmpTopkLengthOptional不支持传入。
   - 序列参数：cuSeqlensQOptional、sequsedOriKvOptional必须传入；cuSeqlensOriKvOptional、cuSeqlensCmpKvOptional、sequsedQOptional、sequsedCmpKvOptional不支持传入。
   - Mask与压缩参数：`oriMaskMode=4`、`cmpMaskMode=3`、`oriWinLeft>=0`、`oriWinRight=0`，`cmpRatio`仅支持4或128；cmpResidualKvOptional不支持传入。
-<!-- end id8 -->
+<!-- end id12 -->
 
 ### 特性参数组
 
@@ -1458,7 +1461,7 @@ metadataOptional校验：
     </tbody>
 </table>
 
-<!-- npu="A3,910b" id14 -->
+<!-- npu="A3,910b" id13 -->
 #### INT8 CSA使用说明
 
 <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：通过`quantMode=1`启用INT8 CSA路径，两路KV均须为INT8；使用下述参考A5 mode 1的608字节排布，INT8输入不支持`quantMode=2/3`。Q和attnOut均为FLOAT16或BFLOAT16且类型、shape一致；Q头维512、头数1到128，KV头数为1。oriKvOptional、cmpKvOptional均必传INT8 Tensor，尾维608；cmpSparseIndicesOptional必传，oriSparseIndicesOptional不传，`topkValueMode=1`。
@@ -1480,9 +1483,9 @@ metadataOptional校验：
 
 完整参数及记录协议见[README中的INT8 CSA参数约束](../README.md#INT8-csa参数约束)。
 
-<!-- end id14 -->
+<!-- end id13 -->
 
-<!-- npu="A3,910b" id13 -->
+<!-- npu="A3,910b" id14 -->
 #### 量化模式3使用说明
 
 <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：以下约束适用于`quantMode=3`场景。以下字段均为原有参数，不增加新的位置参数；新增的Tensor数据类型和布局仅在`quantMode=3`下生效。
@@ -1502,7 +1505,7 @@ metadataOptional校验：
 | metadataOptional | 必传，由前置Metadata接口以相同`quantMode=3`及相同输入属性生成，INT32、shape为`(ceil((9 × AIC + 8 × AIV) / 1024) × 1024,)` |
 
 `sinksOptional`和Softmax LSE继续使用原有参数及返回形式。
-<!-- end id13 -->
+<!-- end id14 -->
 
 ## 调用示例
 

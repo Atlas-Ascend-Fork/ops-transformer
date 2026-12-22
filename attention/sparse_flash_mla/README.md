@@ -4,6 +4,7 @@
 
 | 产品                                                          | 是否支持 |
 | :------------------------------------------------------------ | :------: |
+|<term>Ascend 960DT系列产品</term>                         |     √    |
 |<term>Ascend 950PR&950DT系列产品</term>                         |     √    |
 |<term>Atlas A3系列产品</term>         |     √    |
 |<term>Atlas A2系列产品</term>         |     √    |
@@ -162,7 +163,7 @@
     <tr>
       <td>cmp_topk_length</td>
       <td>可选输入</td>
-      <td>Ascend 950PR/950DT系列CSA场景中表示每个q token和KV head对应的cmp_sparse_indices有效条目数；cmp_mask_mode=0且传入cmp_sparse_indices时必须传入。TND下shape为(T1, 1)，BSND下为(B, S1, 1)，与cmp_sparse_indices去掉末维K2后保持一致；Atlas A2/A3不支持传入非空Tensor。默认值为None。</td>
+      <td>Ascend 950PR&950DT和Ascend 960DT系列CSA场景中表示每个q token和KV head对应的cmp_sparse_indices有效条目数；cmp_mask_mode=0且传入cmp_sparse_indices时必须传入。TND下shape为(T1, 1)，BSND下为(B, S1, 1)，与cmp_sparse_indices去掉末维K2后保持一致；Atlas A2/A3不支持传入非空Tensor。默认值为None。</td>
       <td>INT32</td>
       <td>ND</td>
     </tr>
@@ -282,7 +283,7 @@
   - SWA稀疏ori_kv场景下，`ori_topk_length`必须传入，配套Metadata接口的`ori_topk`为`ori_sparse_indices`最后一维K，且`ori_topk_length`的元素取值应在[0, K]范围内；其他场景`ori_topk_length`传入nullptr或空Tensor。
 - 产品型号约束如下：
   - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：Q\_N支持[1, 128]内的任意整数，KV\_N只支持1；SWA不传入`cmp_kv`，cmp_ratio不参与计算，CSA支持传入1、2或4，HCA支持传入128；block_size取值为16的倍数，最大支持1024；SWA稀疏ori_kv场景支持`ori_sparse_indices`和`ori_topk_length`，`layout_q`和`layout_kv`支持"TND"/"PA_BBND"、"TND"/"TND"、"BSND"/"BSND"组合，`ori_mask_mode`为0，`ori_win_left`和`ori_win_right`支持-1或非负数，`cmp_sparse_indices`的最后一维K2支持[1, 8192]内的任意整数，`cmp_mask_mode`仅支持3，topk_value_mode只支持1。
-  - <term>Ascend 950PR&950DT系列产品</term>：Q\_N支持1-128，KV\_N只支持1。仅传入`ori_kv`时，`cmp_ratio`须为1；CSA/HCA场景支持1到128。`ori_mask_mode`支持0、3、4，`cmp_mask_mode`支持0、3；`ori_win_left`和`ori_win_right`支持-1或非负数，-1表示对应方向不受限。只有`ori_mask_mode`为4时，`ori_win_left`和`ori_win_right`可以>=0，topk_value_mode支持1和2。
+  - <term>Ascend 950PR&950DT系列产品</term>和<term>Ascend 960DT系列产品</term>：Q\_N支持1-128，KV\_N只支持1。仅传入`ori_kv`时，`cmp_ratio`须为1；CSA/HCA场景支持1到128。`ori_mask_mode`支持0、3、4，`cmp_mask_mode`支持0、3；`ori_win_left`和`ori_win_right`支持-1或非负数，-1表示对应方向不受限。只有`ori_mask_mode`为4时，`ori_win_left`和`ori_win_right`可以>=0，topk_value_mode支持1和2。
 
 - 当`layout_q`为TND时，功能使用限制如下：
   - `q`的shape需要为[Q\_T, Q\_N, D]。

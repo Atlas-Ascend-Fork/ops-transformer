@@ -2,24 +2,27 @@
 
 ## 产品支持情况
 
-<!-- npu="950" id1 -->
-- <term>Ascend 950PR&950DT系列产品</term>：支持
+<!-- npu="960" id1 -->
+- <term>Ascend 960DT系列产品</term>：支持
 <!-- end id1 -->
-<!-- npu="A3" id2 -->
-- <term>Atlas A3系列产品</term>：支持
+<!-- npu="950" id2 -->
+- <term>Ascend 950PR&950DT系列产品</term>：支持
 <!-- end id2 -->
-<!-- npu="910b" id3 -->
-- <term>Atlas A2系列产品</term>：支持
+<!-- npu="A3" id3 -->
+- <term>Atlas A3系列产品</term>：支持
 <!-- end id3 -->
-<!-- npu="310b" id4 -->
-- <term>Atlas 200I/500 A2推理产品</term>：不支持
+<!-- npu="910b" id4 -->
+- <term>Atlas A2系列产品</term>：支持
 <!-- end id4 -->
-<!-- npu="310p" id5 -->
-- <term>Atlas推理系列产品</term>：不支持
+<!-- npu="310b" id5 -->
+- <term>Atlas 200I/500 A2推理产品</term>：不支持
 <!-- end id5 -->
-<!-- npu="910" id6 -->
-- <term>Atlas训练系列产品</term>：不支持
+<!-- npu="310p" id6 -->
+- <term>Atlas推理系列产品</term>：不支持
 <!-- end id6 -->
+<!-- npu="910" id7 -->
+- <term>Atlas训练系列产品</term>：不支持
+<!-- end id7 -->
 
 ## 功能说明
 
@@ -30,19 +33,19 @@
   - **CSA（Compressed Sparse Attention）**：同时传入`ori_kv`、`cmp_kv`和`cmp_sparse_indices`，对原始KV窗口和topK选择出的压缩KV共同做注意力。
   - **HCA（Heavily Compressed Attention）**：同时传入`ori_kv`和`cmp_kv`，对原始KV窗口和连续压缩KV段共同做注意力。
 
-  <!-- npu="950,A3,910b" id9 -->
+  <!-- npu="A3,910b" id8 -->
   <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：支持TurboQuant TQ4，通过原有量化模式参数`quant_mode=3`启用，仅支持CSA路径。DeepSeek V4框架当前仅对C4压缩KV启用此能力。
 
-  <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>新增支持INT8 CSA场景，详见[INT8 CSA使用说明](#int8-csa使用说明)。原有`quant_mode=1/2`的FP8记录说明适用于<term>Ascend 950PR&950DT系列产品</term>，新增INT8场景的类型组合和存储协议以该小节为准。
+  <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>新增支持INT8 CSA场景，详见[INT8 CSA使用说明](#int8-csa使用说明)。新增INT8场景的类型组合和存储协议以该小节为准。
+  <!-- end id8 -->
+
+  <!-- npu="950,960" id9 -->
+  <term>Ascend 950PR&950DT系列产品</term>和<term>Ascend 960DT系列产品</term>：支持 `quant_mode=1/2` 以及 `quant_mode=4`量化模式。
   <!-- end id9 -->
 
-  <!-- npu="950" id11 -->
-  <term>Ascend 950PR&950DT系列产品</term>：支持 `quant_mode=1/2` 以及 `quant_mode=4`量化模式。
-  <!-- end id11 -->
-
-  <!-- npu="A3,910b" id12 -->
+  <!-- npu="A3,910b" id10 -->
   TurboQuant TQ4的KV数据类型、存储布局及码本约定详见`quant_mode`参数说明。相对512维BFLOAT16的1千字节（1KB），单个被量化token的有效载荷减少约74.8%（约3.97倍压缩）。整个KV cache的收益还需计入未量化部分、物理页步长和对齐开销，不能直接按此倍率估算。
-  <!-- end id12 -->
+  <!-- end id10 -->
 
   `mixed_quant_sparse_flash_mla_metadata`是`mixed_quant_sparse_flash_mla`的分核信息，在主算子执行前生成。当前版本主算子必须传入该metadata。典型调用流程如下：
 
@@ -202,7 +205,7 @@ torch.ops.cann_ops_transformer.mixed_quant_sparse_flash_mla(
 | 参数名 | 参数类型 | 可选/必选 | 描述 | 数据类型 | 数据格式 | 维度 |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
 | q | tensor | 必选 | 表示公式中的q | FLOAT16、BFLOAT16 | ND | <ul><li>(b, q_s, q_n, q_d)</li><li>(q_t, q_n, q_d)</li></ul> |
-| quant_mode | int | 必选 | 量化模式。支持1、2、3、4，Q不量化。<ul><li>quant_mode=1：q使用BFLOAT16，ori_kv和cmp_kv的nope采用per-token-group量化，groupSize=64。每个token依次由rope（64个BFLOAT16）、nope（448个FLOAT8_E4M3FN）、scale（7个BFLOAT16）、pad（18字节）拼接，kv_d=608。Atlas A2/A3系列产品的INT8模式1见[INT8 CSA使用说明](#int8-csa使用说明)。</li><li>quant_mode=2：q使用BFLOAT16，ori_kv和cmp_kv的nope采用per-token-group量化，groupSize=64。每个token包含nope（448个FLOAT8_E4M3FN）、rope（64个BFLOAT16）、scale（7个FLOAT8_E8M0）、pad（1字节），kv_d=584；仅支持layout_kv为PA_BBND，块内按block_size*(nope+rope)+block_size*(scale+pad)组织。</li><li>quant_mode=1或quant_mode=2时，ori_kv和cmp_kv支持使用UINT8或FLOAT8_E4M3FN作为单字节存储视图，底层字节内容保持不变；各字段的实际类型如上所述。</li><li>quant_mode=3：表示融合TQ4反量化的TurboQuant路径，仅支持CSA场景。q使用FLOAT16或BFLOAT16；ori_kv保持非量化，数据类型与q一致，kv_d=512；cmp_kv使用UINT8存储TQ4数据，每个token的512维数据编码为256字节的4比特（bit）码本索引，再拼接2字节FLOAT16逐token scale，共258字节，kv_d=258。两路KV均使用PA_BBND布局，shape分别为(block_num, block_size, 1, 512)和(block_num, block_size, 1, 258)。码本与TurboQuant量化端约定一致，不新增外部码本或scale参数。</li><li>quant_mode=4：q使用BFLOAT16，ori_kv使用FP8 E4M3FN，cmp_kv使用FP4 E2M1。两路均以UINT8存储打包数据。每个token依次拼接nope（448个值）、rope（64个值）和BFLOAT16 scale。ori_kv的nope和rope使用FP8 E4M3FN，每组32个值，共512字节量化数据和16个BFLOAT16 scale，kv_d=544。cmp_kv的nope和rope使用FP4 E2M1，每组16个值，共256字节量化数据和32个BFLOAT16 scale，kv_d=320。FP4每字节存两个值，偶数下标在低4位，奇数下标在高4位。</li></ul> | INT32 | - | - |
+| quant_mode | int | 必选 | 量化模式。支持1、2、3、4，Q不量化。<ul><li>quant_mode=1（INT8）：q使用FLOAT16或BFLOAT16。CSA传入ori_kv和cmp_kv，纯SWA仅传入ori_kv。每路KV使用INT8记录，每个token占608字节，详见[INT8 CSA使用说明](#int8-csa使用说明)。</li><li>quant_mode=1（FP8）：q使用BFLOAT16，ori_kv和cmp_kv的nope采用per-token-group量化，groupSize=64。每个token依次由rope（64个BFLOAT16）、nope（448个FLOAT8_E4M3FN）、scale（7个BFLOAT16）、pad（18字节）拼接，kv_d=608。</li><li>quant_mode=2：q使用BFLOAT16，ori_kv和cmp_kv的nope采用per-token-group量化，groupSize=64。每个token包含nope（448个FLOAT8_E4M3FN）、rope（64个BFLOAT16）、scale（7个FLOAT8_E8M0）、pad（1字节），kv_d=584；仅支持layout_kv为PA_BBND，块内按block_size*(nope+rope)+block_size*(scale+pad)组织。</li><li>quant_mode=1或quant_mode=2的FP8场景下，ori_kv和cmp_kv支持使用UINT8或FLOAT8_E4M3FN作为单字节存储视图，底层字节内容保持不变；各字段的实际类型如上所述。</li><li>quant_mode=3：表示融合TQ4反量化的TurboQuant路径，仅支持CSA场景。q使用FLOAT16或BFLOAT16；ori_kv保持非量化，数据类型与q一致，kv_d=512；cmp_kv使用UINT8存储TQ4数据，每个token的512维数据编码为256字节的4比特（bit）码本索引，再拼接2字节FLOAT16逐token scale，共258字节，kv_d=258。两路KV均使用PA_BBND布局，shape分别为(block_num, block_size, 1, 512)和(block_num, block_size, 1, 258)。码本与TurboQuant量化端约定一致，不新增外部码本或scale参数。</li><li>quant_mode=4：q使用BFLOAT16，ori_kv使用FP8 E4M3FN，cmp_kv使用FP4 E2M1。两路均以UINT8存储打包数据。每个token依次拼接nope（448个值）、rope（64个值）和BFLOAT16 scale。ori_kv的nope和rope使用FP8 E4M3FN，每组32个值，共512字节量化数据和16个BFLOAT16 scale，kv_d=544。cmp_kv的nope和rope使用FP4 E2M1，每组16个值，共256字节量化数据和32个BFLOAT16 scale，kv_d=320。FP4每字节存两个值，偶数下标在低4位，奇数下标在高4位。</li></ul> | INT32 | - | - |
 | ori_kv | tensor | 可选 | 原始KV。quant_mode=1时支持int8和fp8_e4m3; quant_mode=2时使用fp8_e4m3；quant_mode=3时必须传入且dtype与q一致、kv_d=512；quant_mode=4时使用UINT8存储float8_e4m3记录，`kv_d=544`。 | fp8_e4m3、FLOAT16、BFLOAT16、INT8、UINT8 | ND | <ul><li>(b, ori_kv_s, kv_n, kv_d)</li><li>(ori_kv_t, kv_n, kv_d)</li><li>(ori_kv_block_nums, ori_kv_block_size, kv_n, kv_d)</li></ul> |
 | cmp_kv | tensor | 可选 | 压缩KV。quant_mode=1时支持int8和fp8_e4m3; quant_mode=2时使用fp8_e4m3；quant_mode=3时必须传入UINT8 TQ4数据、kv_d=258；quant_mode=4时使用UINT8存储fp4_e2m1类型，`kv_d=320`。 | fp8_e4m3、UINT8、INT8 | ND | <ul><li>(b, cmp_kv_s, kv_n, kv_d)</li><li>(cmp_kv_t, kv_n, kv_d)</li><li>(cmp_kv_block_nums, cmp_kv_block_size, kv_n, kv_d)</li></ul> |
 | ori_sparse_indices | tensor | 可选 | 表示原始KV topK索引，无效位置填-1 | INT32 | ND | <ul><li>(q_t, kv_n, ori_kv_k)</li><li>(b, q_s, kv_n, ori_kv_k)</li></ul> |
@@ -265,18 +268,18 @@ torch.ops.cann_ops_transformer.mixed_quant_sparse_flash_mla(
 
 ### 产品差异化约束
 
-<!-- npu="950" id7 -->
-- <term>Ascend 950PR&950DT系列产品</term>：
+<!-- npu="950,960" id11 -->
+- <term>Ascend 950PR&950DT系列产品</term>和<term>Ascend 960DT系列产品</term>：
   - 仅支持`quant_mode=1/2/4`。
   - `quant_mode=1/2`时，q、attention_out的数据类型为BFLOAT16，ori_kv、cmp_kv的数据类型为fp8_e4m3。
   - `quant_mode=1/2`时，`topk_value_mode`默认值为1，支持1和2。
   - `quant_mode=4`时，q和attention_out的数据类型为BFLOAT16。传入的ori_kv和cmp_kv的dtype只能为`UINT8`。ori_kv存储FP8_E4M3FN量化数据，cmp_kv存储FP4_E2M1量化数据。
    - 下文参数组约束适用于`quant_mode=1/2/4`场景。
-<!-- end id7 -->
+<!-- end id11 -->
 
-<!-- npu="A3,910b" id8 -->
+<!-- npu="A3,910b" id12 -->
 - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：
-  - 新增支持INT8 CSA场景，约束见下文“INT8 CSA使用说明”；以下各项为原有TurboQuant路径的约束。
+  - INT8场景使用`quant_mode=1`，`kv_d=608`。CSA须传入`ori_kv`和`cmp_kv`，纯SWA仅传入`ori_kv`且要求`layout_kv=PA_BBND`。详见[INT8 CSA使用说明](#int8-csa使用说明)。以下为TurboQuant约束。
   - 支持`quant_mode=3`的TurboQuant路径。
   - q、attention_out：`layout_q`为TND；数据类型为FLOAT16或BFLOAT16且保持一致；q_n为4到128的4的倍数，q_d为512，q_t允许为0。
   - ori_kv、cmp_kv：均必须传入，`layout_kv`为PA_BBND。ori_kv的数据类型与q一致且kv_d为512；cmp_kv的数据类型为UINT8且kv_d为258。两者block_size均为16到1024的16的倍数。
@@ -284,7 +287,7 @@ torch.ops.cann_ops_transformer.mixed_quant_sparse_flash_mla(
   - 序列参数：cu_seqlens_q、seqused_ori_kv必须传入；cu_seqlens_ori_kv、cu_seqlens_cmp_kv、seqused_q、seqused_cmp_kv不支持传入。
   - Mask与压缩参数：`ori_mask_mode=4`、`cmp_mask_mode=3`、`ori_win_left>=0`、`ori_win_right=0`，`cmp_ratio`仅支持4或128；cmp_residual_kv不支持传入。
   - topk_value_mode只支持1。
-<!-- end id8 -->
+<!-- end id12 -->
 
 ### 特性参数组
 
@@ -1053,7 +1056,7 @@ metadata校验：
     </tbody>
 </table>
 
-<!-- npu="A3,910b" id14 -->
+<!-- npu="A3,910b" id13 -->
 #### INT8 CSA使用说明
 
 <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：INT8场景使用`quant_mode=1`，每个token使用下述608字节混合记录。q和attention_out均为FLOAT16或BFLOAT16且类型、shape一致；Q头维512、头数1到128，KV头数为1。CSA场景下ori_kv、cmp_kv均必传torch.int8混合记录、尾维608；cmp_sparse_indices必传，ori_sparse_indices不传，`topk_value_mode=1`。INT8纯SWA场景仅支持layout_kv为PA_BBND，只传ori_kv及原始KV侧参数，省略cmp_kv和压缩KV侧参数，不传ori_sparse_indices。以下压缩KV约束适用于CSA场景。
@@ -1066,9 +1069,9 @@ metadata校验：
 - 本路径不支持batch一致性。空有效KV时attention_out和有效Softmax LSE均为0；padding query也输出0。物理Tensor仍需满足非空shape约束。
 
 完整参数及记录协议见[README中的INT8 CSA参数约束](../README.md#INT8-csa参数约束)。
-<!-- end id14 -->
+<!-- end id13 -->
 
-<!-- npu="A3,910b" id13 -->
+<!-- npu="A3,910b" id14 -->
 #### 量化模式3使用说明
 
 <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：以下约束适用于`quant_mode=3`场景。以下字段均为原有参数，不增加新的位置参数；新增的Tensor数据类型和布局仅在`quant_mode=3`下生效。
@@ -1088,12 +1091,12 @@ metadata校验：
 | `metadata` | 必传，由前置Metadata接口以相同`quant_mode=3`及相同输入属性生成，INT32、shape为`(ceil((9 × AIC + 8 × AIV) / 1024) × 1024,)` |
 
 `sinks`和Softmax LSE继续使用原有参数及返回形式。调用时建议显式使用`quant_mode=3`。原有Torch实现还保留`key_dtype=None`、`value_dtype=None`两个参数；它们在TurboQuant适配前已存在。上文函数原型沿用基线文档，完整注册签名以`torch.ops.cann_ops_transformer.mixed_quant_sparse_flash_mla.default._schema`为准。
-<!-- end id13 -->
+<!-- end id14 -->
 
 ## 调用示例<a name="zh-cn_topic_0000002168254826_section14459801435"></a>
 
-<!-- npu="950" id15 -->
-以下三个FP8示例适用于Ascend 950PR&950DT系列产品。
+<!-- npu="950,960" id15 -->
+以下三个FP8示例适用于Ascend 950PR&950DT和Ascend 960DT系列产品。
 
 ### SWA场景（BSND输入）
 
@@ -1490,7 +1493,7 @@ torch.npu.synchronize()
 <!-- npu="A3,910b" id16 -->
 ### INT8 CSA场景（layout_q=TND，layout_kv=PA_BBND）
 
-本示例适用于Atlas A2系列产品和Atlas A3系列产品。两路KV各使用一个物理块。示例在CPU上拼接已量化的nope、RoPE和scale等字段，再将完整记录搬到NPU。
+本示例适用于<term>Atlas A2系列产品</term>和<term>Atlas A3系列产品</term>。两路KV各使用一个物理块。示例在CPU上拼接已量化的nope、RoPE和scale等字段，再将完整记录搬到NPU。
 
 ```python
 import torch

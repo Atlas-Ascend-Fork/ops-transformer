@@ -6,24 +6,27 @@
 
 ## Applicable Products
 
-<!-- npu="950" id1 -->
-- <term>Ascend 950PR&950DT products</term>: Not supported
+<!-- npu="960" id1 -->
+- <term>Ascend 960DT products</term>: Not supported
 <!-- end id1 -->
-<!-- npu="A3" id2 -->
-- <term>Atlas A3 products</term>: Supported
+<!-- npu="950" id2 -->
+- <term>Ascend 950PR&950DT products</term>: Not supported
 <!-- end id2 -->
-<!-- npu="910b" id3 -->
-- <term>Atlas A2 products</term>: Supported
+<!-- npu="A3" id3 -->
+- <term>Atlas A3 products</term>: Supported
 <!-- end id3 -->
-<!-- npu="310b" id4 -->
-- <term>Atlas 200I/500 A2 inference products</term>: Not supported
+<!-- npu="910b" id4 -->
+- <term>Atlas A2 products</term>: Supported
 <!-- end id4 -->
-<!-- npu="310p" id5 -->
-- <term>Atlas inference products</term>: Not supported
+<!-- npu="310b" id5 -->
+- <term>Atlas 200I/500 A2 inference products</term>: Not supported
 <!-- end id5 -->
-<!-- npu="910" id6 -->
-- <term>Atlas training products</term>: Not supported
+<!-- npu="310p" id6 -->
+- <term>Atlas inference products</term>: Not supported
 <!-- end id6 -->
+<!-- npu="910" id7 -->
+- <term>Atlas training products</term>: Not supported
+<!-- end id7 -->
 
 ## Function
 
@@ -190,9 +193,9 @@ aclnnStatus aclnnSparseFlashAttentionV3(
 - When `layoutKvOptional` is `BSND` or `TND`, it must be consistent with `layoutQueryOptional`. When it is `PA_BSND`, Query supports `BSND` or `TND`.
 - attentionOut must be consistent with the type of query when it is FLOAT16 or BFLOAT16.
 
-  <!-- npu="A3,910b" id14 -->
+  <!-- npu="A3,910b" id9 -->
   - <term>Atlas A3 products</term>, <term>Atlas A2 products</term>: FLOAT32 output of attentionOut is supported.
-  <!-- end id14 -->
+  <!-- end id9 -->
 
 - sparseBlockSizeOptional divisible by block_size is supported.
 
@@ -203,16 +206,16 @@ aclnnStatus aclnnSparseFlashAttentionV3(
 
 - When returnSoftmaxLse is True, the constraints of layoutKvOptional are as follows:
 
-  <!-- npu="A3,910b" id12 -->
+  <!-- npu="A3,910b" id11 -->
   - <term>Atlas A3 products</term>, <term>Atlas A2 products</term>:
     - layoutKvOptional must be PA_BSND.
-  <!-- end id12 -->
+  <!-- end id11 -->
 
 - key, value, and keyRopeOptional support axis-0 non-contiguity only when layoutKvOptional is PA_BSND. All other axes must be contiguous.
 
-  <!-- npu="A3,910b" id15 -->
+  <!-- npu="A3,910b" id12 -->
   - <term>Atlas A3 products</term>, <term>Atlas A2 products</term>: In the PA_BSND scenario, the axis-0 stride of key, value, and the passed keyRopeOptional must be an integer multiple of the number of elements per token of each. The physical page pitches after conversion to token rows must be at least the logical page size. The pitches of key and value must match. The RoPE cache can use a different pitch.
-  <!-- end id15 -->
+  <!-- end id12 -->
 
 - The sinksOptional parameter does not support being passed.
 

@@ -2,24 +2,27 @@
 
 ## 产品支持情况
 
-<!-- npu="950" id1 -->
-- <term>Ascend 950PR&950DT系列产品</term>：支持
+<!-- npu="960" id1 -->
+- <term>Ascend 960DT系列产品</term>：支持
 <!-- end id1 -->
-<!-- npu="A3" id2 -->
-- <term>Atlas A3系列产品</term>：支持
+<!-- npu="950" id2 -->
+- <term>Ascend 950PR&950DT系列产品</term>：支持
 <!-- end id2 -->
-<!-- npu="910b" id3 -->
-- <term>Atlas A2系列产品</term>：支持
+<!-- npu="A3" id3 -->
+- <term>Atlas A3系列产品</term>：支持
 <!-- end id3 -->
-<!-- npu="310b" id4 -->
-- <term>Atlas 200I/500 A2推理产品</term>：不支持
+<!-- npu="910b" id4 -->
+- <term>Atlas A2系列产品</term>：支持
 <!-- end id4 -->
-<!-- npu="310p" id5 -->
-- <term>Atlas推理系列产品</term>：不支持
+<!-- npu="310b" id5 -->
+- <term>Atlas 200I/500 A2推理产品</term>：不支持
 <!-- end id5 -->
-<!-- npu="910" id6 -->
-- <term>Atlas训练系列产品</term>：不支持
+<!-- npu="310p" id6 -->
+- <term>Atlas推理系列产品</term>：不支持
 <!-- end id6 -->
+<!-- npu="910" id7 -->
+- <term>Atlas训练系列产品</term>：不支持
+<!-- end id7 -->
 
 ## 功能说明
 
@@ -179,7 +182,7 @@ REG_OP(SparseFlashAttention)
       <td>sinks（tensor）</td>
       <td>可选输入</td>
       <td>attention结构中的可学习的sinks信息。</td>
-      <td>仅支持<term>Ascend 950PR&950DT系列产品</term>。</td>
+      <td>可选。支持的产品范围见约束说明。</td>
       <td>float32</td>
       <td>ND</td>
       <td>[Q_N]</td>
@@ -300,7 +303,7 @@ REG_OP(SparseFlashAttention)
           <li>默认值为false。</li>
         </ul>
       </td>
-      <td>True表示返回，False表示不返回；A2/A3支持layout_kv为PA_BSND，返回softmax_max和softmax_sum，默认值仍为False。</td>
+      <td>True表示返回softmax_max和softmax_sum，False表示不返回，默认值为False。</td>
       <td>bool</td>
       <td>-</td>
       <td>-</td>
@@ -347,14 +350,29 @@ REG_OP(SparseFlashAttention)
 - query_rope与key_rope须成对为空指针或成对传入非空tensor：均为空指针时表示不使用rope，仅对512维nope部分做注意力计算；均传入非空tensor时Dr相等为64。不支持空tensor。
 - sparse_block_size约束：
   - 支持sparse_block_size整除block_size。
-  - <term>Ascend 950PR&950DT系列产品</term>：仅支持sparse_block_size为1。
+  <!-- npu="950,960" id8 -->
+  - <term>Ascend 950PR&950DT系列产品</term>和<term>Ascend 960DT系列产品</term>：仅支持sparse_block_size为1。
+  <!-- end id8 -->
+  <!-- npu="A3,910b" id9 -->
   - <term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>：支持[1,128]，且要求是2的幂次方，在PageAttention场景下要求sparse_block_size整除block_size。
+  <!-- end id9 -->
 - Q_N支持情况：
-  - <term>Ascend 950PR&950DT系列产品</term>：Q_N支持1~128；仅在layout_kv为PA_BSND时，key、value和key_rope支持0轴非连续。
+  <!-- npu="950,960" id10 -->
+  - <term>Ascend 950PR&950DT系列产品</term>和<term>Ascend 960DT系列产品</term>：Q_N支持1~128；仅在layout_kv为PA_BSND时，key、value和key_rope支持0轴非连续。
+  <!-- end id10 -->
+  <!-- npu="A3,910b" id11 -->
   - <term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>：Q_N支持1~128的任意整数；仅在layout_kv为PA_BSND时，key、value和key_rope支持首轴非连续，其余轴必须连续。
-- <term>Ascend 950PR&950DT系列产品</term>的PA_BSND场景下，key、value和传入的key_rope的首轴stride须为各自每个token元素数的整数倍，换算成token行数后的物理页间距不得小于逻辑页大小。
-- A2/A3的PA_BSND场景下，key、value和传入的key_rope的首轴stride须为各自每个token元素数的整数倍，换算成token行数后的物理页间距不得小于逻辑页大小。key和value的物理页间距必须一致，RoPE缓存可使用独立的物理页间距。
-- sinks仅支持<term>Ascend 950PR&950DT系列产品</term>。
+  <!-- end id11 -->
+<!-- npu="950,960" id12 -->
+- <term>Ascend 950PR&950DT系列产品</term>和<term>Ascend 960DT系列产品</term>的PA_BSND场景下，key、value和传入的key_rope的首轴stride须为各自每个token元素数的整数倍，换算成token行数后的物理页间距不得小于逻辑页大小。
+<!-- end id12 -->
+<!-- npu="A3,910b" id13 -->
+- <term>Atlas A2系列产品</term>和<term>Atlas A3系列产品</term>的PA_BSND场景下，key、value和传入的key_rope的首轴stride须为各自每个token元素数的整数倍，换算成token行数后的物理页间距不得小于逻辑页大小。key和value的物理页间距必须一致，RoPE缓存可使用独立的物理页间距。
+- <term>Atlas A2系列产品</term>和<term>Atlas A3系列产品</term>在`return_softmax_lse`为True时支持`layout_kv=PA_BSND`，返回`softmax_max`和`softmax_sum`。
+<!-- end id13 -->
+<!-- npu="950,960" id14 -->
+- sinks仅支持<term>Ascend 950PR&950DT系列产品</term>和<term>Ascend 960DT系列产品</term>。
+<!-- end id14 -->
 
 ## 调用示例
 

@@ -4,24 +4,27 @@
 
 ## Applicable Products
 
-<!-- npu="950" id1 -->
-- <term>Ascend 950PR&950DT products</term>: Supported
+<!-- npu="960" id1 -->
+- <term>Ascend 960DT products</term>: Supported
 <!-- end id1 -->
-<!-- npu="A3" id2 -->
-- <term>Atlas A3 products</term>: Supported
+<!-- npu="950" id2 -->
+- <term>Ascend 950PR&950DT products</term>: Supported
 <!-- end id2 -->
-<!-- npu="910b" id3 -->
-- <term>Atlas A2 products</term>: Supported
+<!-- npu="A3" id3 -->
+- <term>Atlas A3 products</term>: Supported
 <!-- end id3 -->
-<!-- npu="310b" id4 -->
-- <term>Atlas 200I/500 A2 inference products</term>: Not supported
+<!-- npu="910b" id4 -->
+- <term>Atlas A2 products</term>: Supported
 <!-- end id4 -->
-<!-- npu="310p" id5 -->
-- <term>Atlas inference products</term>: Not supported
+<!-- npu="310b" id5 -->
+- <term>Atlas 200I/500 A2 inference products</term>: Not supported
 <!-- end id5 -->
-<!-- npu="910" id6 -->
-- <term>Atlas training products</term>: Not supported
+<!-- npu="310p" id6 -->
+- <term>Atlas inference products</term>: Not supported
 <!-- end id6 -->
+<!-- npu="910" id7 -->
+- <term>Atlas training products</term>: Not supported
+<!-- end id7 -->
 
 ## Function
 
@@ -352,7 +355,6 @@ aclnnStatus aclnnSparseFlashAttention(
       <td>Indicates whether to return softmaxMax and softmaxSum.</td>
       <td>          <ul>
                 <li>True indicates return, and False indicates no return; the default value is False.</li>
-                <li>Atlas A2/A3 products also support PA_BSND.</li>
           </ul>
       </td>
       <td>BOOL</td>
@@ -512,18 +514,22 @@ aclnnStatus aclnnSparseFlashAttention(
 - The D of query is equal to the D of key and value, which is 512.
 - queryRopeOptional and keyRopeOptional must be both null pointers or both non-null tensors: if both are null pointers, it indicates that rope is not used and the attention computation is performed only on the 512-dimensional nope part; if both are non-null tensors, Dr must be 64. The API does not support null tensors.
 - The data types of the query, key, and value parameters must be consistent.
-- <term>Ascend 950PR&950DT products</term>:
+<!-- npu="950,960" id8 -->
+- <term>Ascend 950PR&950DT products</term> and <term>Ascend 960DT products</term>:
   - N1 supports 1-128.
   - Only sparseBlockSizeOptional 1 is supported.
   - When returnSoftmaxLse is True, layoutKvOptional is supported as PA_BSND.
   - When layoutKvOptional is PA_BSND, key, value, and keyRopeOptional support axis-0 non-contiguity, and the stride of each dimension of a non-contiguous tensor must not be 0. Other non-contiguity is not supported.
   - When layoutKvOptional is PA_BSND, each cache axis-0 stride must be divisible by its number of elements per token. The physical page pitches, measured in token rows, must be at least the logical page size.
+<!-- end id8 -->
+<!-- npu="A3,910b" id9 -->
 - <term>Atlas A3 products</term>, <term>Atlas A2 products</term>:
   - N1 supports any integer from 1 to 128.
   - sparseBlockSizeOptional supports [1,128] and must be a power of 2. In the PageAttention use case, sparseBlockSizeOptional must be divisible by blockSize.
-  - On Atlas A2/A3 products, key, value, and keyRopeOptional support axis-0 non-contiguity only when layoutKvOptional is PA_BSND; all other axes must be contiguous.
-  - For PA_BSND on Atlas A2/A3 products, each cache axis-0 stride must be divisible by its number of elements per token. The physical page pitches, measured in token rows, must be at least the logical page size. The pitches of key and value must match. The pitch of keyRopeOptional may differ.
-  - On Atlas A2/A3 products, returnSoftmaxLse=true supports PA_BSND and returns softmaxMax and softmaxSum for both contiguous and supported axis-0 non-contiguous inputs. The default remains false.
+  - On <term>Atlas A2 products</term> and <term>Atlas A3 products</term>, key, value, and keyRopeOptional support axis-0 non-contiguity only when layoutKvOptional is PA_BSND; all other axes must be contiguous.
+  - For PA_BSND on <term>Atlas A2 products</term> and <term>Atlas A3 products</term>, each cache axis-0 stride must be divisible by its number of elements per token. The physical page pitches, measured in token rows, must be at least the logical page size. The pitches of key and value must match. The pitch of keyRopeOptional may differ.
+  - On <term>Atlas A2 products</term> and <term>Atlas A3 products</term>, returnSoftmaxLse=true supports PA_BSND and returns softmaxMax and softmaxSum for both contiguous and supported axis-0 non-contiguous inputs. The default remains false.
+<!-- end id9 -->
 
 ## Example
 

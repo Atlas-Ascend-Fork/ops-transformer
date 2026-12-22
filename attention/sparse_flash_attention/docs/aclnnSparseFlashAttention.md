@@ -2,24 +2,27 @@
 
 ## 产品支持情况
 
-<!-- npu="950" id1 -->
-- <term>Ascend 950PR&950DT系列产品</term>：支持
+<!-- npu="960" id1 -->
+- <term>Ascend 960DT系列产品</term>：支持
 <!-- end id1 -->
-<!-- npu="A3" id2 -->
-- <term>Atlas A3系列产品</term>：支持
+<!-- npu="950" id2 -->
+- <term>Ascend 950PR&950DT系列产品</term>：支持
 <!-- end id2 -->
-<!-- npu="910b" id3 -->
-- <term>Atlas A2系列产品</term>：支持
+<!-- npu="A3" id3 -->
+- <term>Atlas A3系列产品</term>：支持
 <!-- end id3 -->
-<!-- npu="310b" id4 -->
-- <term>Atlas 200I/500 A2推理产品</term>：不支持
+<!-- npu="910b" id4 -->
+- <term>Atlas A2系列产品</term>：支持
 <!-- end id4 -->
-<!-- npu="310p" id5 -->
-- <term>Atlas推理系列产品</term>：不支持
+<!-- npu="310b" id5 -->
+- <term>Atlas 200I/500 A2推理产品</term>：不支持
 <!-- end id5 -->
-<!-- npu="910" id6 -->
-- <term>Atlas训练系列产品</term>：不支持
+<!-- npu="310p" id6 -->
+- <term>Atlas推理系列产品</term>：不支持
 <!-- end id6 -->
+<!-- npu="910" id7 -->
+- <term>Atlas训练系列产品</term>：不支持
+<!-- end id7 -->
 
 ## 功能说明
 
@@ -529,22 +532,22 @@ aclnnStatus aclnnSparseFlashAttention(
 - 参数query中的D和key、value的D值相等为512。
 - queryRopeOptional与keyRopeOptional须成对为空指针或成对传入非空tensor：均为空指针时表示不使用RoPE，仅对512维nope部分做注意力计算；均传入非空tensor时Dr相等为64。不支持空tensor。
 - 参数query、key、value的数据类型必须保持一致。
-<!-- npu="950" id7 -->
-- <term>Ascend 950PR&950DT系列产品</term>：
+<!-- npu="950,960" id8 -->
+- <term>Ascend 950PR&950DT系列产品</term>和<term>Ascend 960DT系列产品</term>：
   - N1支持1~128。
   - 仅支持sparseBlockSizeOptional为1。
   - returnSoftmaxLse为True时，支持layoutKvOptional为PA_BSND。
   - 当layoutKvOptional为PA_BSND时，key、value和keyRopeOptional支持0轴非连续，非连续Tensor的每一维的stride均不能为0。不支持其他非连续。
   - 当layoutKvOptional为PA_BSND时，key、value和传入的keyRopeOptional的首轴stride须为各自每个token元素数的整数倍，换算成token行数后的物理页间距不得小于逻辑页大小。
-<!-- end id7 -->
-<!-- npu="A3,910b" id8 -->
+<!-- end id8 -->
+<!-- npu="A3,910b" id9 -->
 - <term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>：
   - N1支持1~128。
   - sparseBlockSizeOptional支持[1,128]，且要求是2的幂次方，在PageAttention场景下要求sparseBlockSizeOptional整除blockSize。
   - 仅在layoutKvOptional为PA_BSND时，key、value和keyRopeOptional支持首轴非连续，其余轴必须连续。
-  - A2/A3的PA_BSND场景下，key、value和传入的keyRopeOptional的首轴stride须为各自每个token元素数的整数倍，换算成token行数后的物理页间距不得小于逻辑页大小。key和value的物理页间距必须一致，RoPE缓存可使用独立的物理页间距。
+  - <term>Atlas A2系列产品</term>和<term>Atlas A3系列产品</term>的PA_BSND场景下，key、value和传入的keyRopeOptional的首轴stride须为各自每个token元素数的整数倍，换算成token行数后的物理页间距不得小于逻辑页大小。key和value的物理页间距必须一致，RoPE缓存可使用独立的物理页间距。
   - returnSoftmaxLse为True时，支持layoutKvOptional为PA_BSND，返回softmaxMax和softmaxSum；默认值仍为False。
-<!-- end id8 -->
+<!-- end id9 -->
 
 ## 调用示例
 

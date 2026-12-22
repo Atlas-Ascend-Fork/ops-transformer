@@ -2,15 +2,18 @@
 
 ## 产品支持情况
 
-<!-- npu="950" id1 -->
-- <term>Ascend 950PR&950DT系列产品</term>：支持
+<!-- npu="960" id1 -->
+- <term>Ascend 960DT系列产品</term>：支持
 <!-- end id1 -->
-<!-- npu="A3" id2 -->
-- <term>Atlas A3推理系列产品</term>：不支持
+<!-- npu="950" id2 -->
+- <term>Ascend 950PR&950DT系列产品</term>：支持
 <!-- end id2 -->
-<!-- npu="910b" id3 -->
-- <term>Atlas A2推理系列产品</term>：不支持
+<!-- npu="A3" id3 -->
+- <term>Atlas A3推理系列产品</term>：不支持
 <!-- end id3 -->
+<!-- npu="910b" id4 -->
+- <term>Atlas A2推理系列产品</term>：不支持
+<!-- end id4 -->
 
 ## 功能说明
 

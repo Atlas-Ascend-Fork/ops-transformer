@@ -4,24 +4,27 @@
 
 ## Applicable Products
 
-<!-- npu="950" id1 -->
-- <term>Ascend 950PR&950DT products</term>: Supported
+<!-- npu="960" id1 -->
+- <term>Ascend 960DT products</term>: Supported
 <!-- end id1 -->
-<!-- npu="A3" id2 -->
-- <term>Atlas A3 products</term>: Not supported
+<!-- npu="950" id2 -->
+- <term>Ascend 950PR&950DT products</term>: Supported
 <!-- end id2 -->
-<!-- npu="910b" id3 -->
-- <term>Atlas A2 products</term>: Not supported
+<!-- npu="A3" id3 -->
+- <term>Atlas A3 products</term>: Not supported
 <!-- end id3 -->
-<!-- npu="310b" id4 -->
-- <term>Atlas 200I/500 A2 inference products</term>: Not supported
+<!-- npu="910b" id4 -->
+- <term>Atlas A2 products</term>: Not supported
 <!-- end id4 -->
-<!-- npu="310p" id5 -->
-- <term>Atlas inference products</term>: Not supported
+<!-- npu="310b" id5 -->
+- <term>Atlas 200I/500 A2 inference products</term>: Not supported
 <!-- end id5 -->
-<!-- npu="910" id6 -->
-- <term>Atlas training products</term>: Not supported
+<!-- npu="310p" id6 -->
+- <term>Atlas inference products</term>: Not supported
 <!-- end id6 -->
+<!-- npu="910" id7 -->
+- <term>Atlas training products</term>: Not supported
+<!-- end id7 -->
 
 ## Function
 
@@ -247,12 +250,12 @@ cann_ops_transformer.quant_sparse_flash_mla(
   - The main operator always returns `(attention_out, softmax_lse)`. When return_softmax_lse=False, LSE is not computed, and the second return value of a direct call is a float32 empty Tensor with shape `(0,)`. Meta shape inference uses a scalar placeholder with shape `()`, which is not used as the output shape convention for graph execution.
   - cu_seqlens_q, cu_seqlens_ori_kv, and cu_seqlens_cmp_kv must start with 0 and be non-decreasing; that is, each element is not smaller than its previous element.
   - When layout_kv is PA_BBND, ori_kv and cmp_kv support a non-contiguous axis 0.
-  <!-- npu="950" id7 -->
+  <!-- npu="A3,910b" id8 -->
   - <term>Atlas A2 products</term>, <term>Atlas A3 products</term>: only 1 is supported for `topk_value_mode`.
-  <!-- end id7 -->
-  <!-- npu="950" id8 -->
-  - <term>Ascend 950PR&950DT products</term>: both 1 and 2 are supported for `topk_value_mode`.
   <!-- end id8 -->
+  <!-- npu="950,960" id9 -->
+  - <term>Ascend 950PR&950DT products</term> and <term>Ascend 960DT products</term>: both 1 and 2 are supported for `topk_value_mode`.
+  <!-- end id9 -->
   - For dimensions denoted by the same symbol in the shapes of these parameters, the actual values of the corresponding axes must be consistent.
 
 ### Feature Parameter Group

@@ -4,6 +4,7 @@
 
 | 产品                                                     | 是否支持 |
 | :------------------------------------------------------- | :------: |
+| <term>Ascend 960DT系列产品</term>                   |    √    |
 | <term>Ascend 950PR&950DT系列产品</term>                   |    √    |
 | <term>Atlas A3系列产品</term> |    √    |
 | <term>Atlas A2系列产品</term> |    √    |
@@ -211,8 +212,8 @@
 - 参数query中的Q_D和key、value的KV_D值相等为512，参数query_rope中的Dr和key_rope的Dr值相等为64。
 - 参数query、key、value的数据类型必须保持一致。
 - query_rope和key_rope须同时传入或同时为空；同时为空时，表示RoPE维度为0。
-- sinks仅支持Ascend 950PR&950DT系列产品。
-- <term>Ascend 950PR&950DT系列产品</term>：
+- sinks仅支持Ascend 950PR&950DT和Ascend 960DT系列产品。
+- <term>Ascend 950PR&950DT系列产品</term>和<term>Ascend 960DT系列产品</term>：
   - Q_N支持1~128。
   - sparse_block_size仅支持1。
   - 仅在layout_kv为PA_BSND时，key、value和key_rope支持0轴非连续。

@@ -6,6 +6,7 @@ English | [简体中文](./README.md)
 
 | Product                                                         |  Supported |
 | :----------------------------------------------------------  | :------: |
+|<term>Ascend 960DT products</term>                        |     √    |
 |<term>Ascend 950PR&950DT products</term>                        |     √    |
 |<term>Atlas A3 products</term>                                  |     √    |
 |<term>Atlas A2 products</term>                                  |     √    |
@@ -41,7 +42,7 @@ English | [简体中文](./README.md)
 
 ## Parameter Description
 
-For INT8 CSA on <term>Atlas A2 products</term> and <term>Atlas A3 products</term>, see [INT8 CSA Parameter Constraints](#int8-csa-parameter-constraints) for data types and packing. The quantized KV record descriptions for `quant_mode=1/2/4` in the table below apply to <term>Ascend 950PR&950DT products</term>; the INT8 type combinations are specified in that section.
+For INT8 CSA on <term>Atlas A2 products</term> and <term>Atlas A3 products</term>, see [INT8 CSA Parameter Constraints](#int8-csa-parameter-constraints) for data types and packing. The quantized KV record descriptions for `quant_mode=1/2/4` in the table below apply to <term>Ascend 950PR&950DT products</term> and <term>Ascend 960DT products</term>; the INT8 type combinations are specified in that section.
 
 <table style="undefined;table-layout: fixed; width: 1576px">
   <colgroup>
@@ -290,7 +291,7 @@ For INT8 CSA on <term>Atlas A2 products</term> and <term>Atlas A3 products</term
 
 ## Constraints
 
-- <term>Ascend 950PR&950DT products</term> support <code>quant_mode=1/2/4</code>. <code>q</code> and <code>attn_out</code> support only BFLOAT16, with <code>q_d=512</code> and <code>kv_n=1</code>.
+- <term>Ascend 950PR&950DT products</term> and <term>Ascend 960DT products</term> support <code>quant_mode=1/2/4</code>. <code>q</code> and <code>attn_out</code> support only BFLOAT16, with <code>q_d=512</code> and <code>kv_n=1</code>.
   - For <code>quant_mode=1</code>, <code>ori_kv</code> and <code>cmp_kv</code> support FLOAT8_E4M3FN and UINT8 storage, with <code>kv_d=608</code> for both. <code>q_n</code> ranges from 1 to 128, <code>layout_kv</code> supports BSND, TND, and PA_BBND, and <code>topk_value_mode</code> supports 1 and 2.
   - For <code>quant_mode=2</code>, <code>ori_kv</code> and <code>cmp_kv</code> support FLOAT8_E4M3FN and UINT8 storage, with <code>kv_d=584</code> for both. <code>q_n</code> ranges from 1 to 128, <code>layout_kv</code> supports only PA_BBND, and <code>topk_value_mode</code> supports 1 and 2.
   - For <code>quant_mode=4</code>, <code>ori_kv</code> and <code>cmp_kv</code> support only UINT8 storage, with <code>kv_d=544</code> and <code>kv_d=320</code>, respectively. <code>q_n</code> ranges from 1 to 64, <code>layout_kv</code> supports BSND, TND, and PA_BBND, and <code>topk_value_mode</code> supports only 1.
@@ -411,7 +412,7 @@ The following constraints apply to the `quant_mode=3` scenario of <term>Atlas A2
 
 `sinks` and Softmax LSE continue to use the original parameters and return forms.
 
-The parameter validation conditions of `quant_mode=1` and `quant_mode=2` of <term>Ascend 950PR&950DT products</term> remain unchanged.
+The parameter validation conditions of `quant_mode=1` and `quant_mode=2` of <term>Ascend 950PR&950DT products</term> and <term>Ascend 960DT products</term> remain unchanged.
 
 ### Performance Samples
 

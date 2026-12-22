@@ -73,7 +73,7 @@
 |[inplace_partial_rotary_mul_backward](../../posembedding/inplace_partial_rotary_mul_grad/docs/torchapi_inplace_partial_rotary_mul_backward.md)|执行`inplace_partial_rotary_mul`的反向计算，对输入梯度张量执行inplace更新，切片内替换为RoPE梯度，切片外保持不变。|-|默认支持确定性计算|-|
 |[key_pool](../../attention/key_pool/docs/torchapi_key_pool.md)|推理场景下的Key压缩算子：对输入token做K/Gate投影，按cmp_ratio分组加权池化为Key，尚不完整的组的状态经state_cache跨调用保存。|-|-|-|
 |[kv_compress_epilog](../../attention/kv_compress_epilog/docs/torchapi_kv_compress_epilog.md)| 在KV Cache的Epilog阶段对cache进行原地量化压缩更新，封装aclnnKvCompressEpilog。|默认支持确定性计算|默认支持确定性计算|默认支持确定性计算|
-|[kv_quant_sparse_flash_attention](../../attention/kv_quant_sparse_flash_attention_v2/docs/torchapi_kv_quant_sparse_flash_attention.md)|调用`KvQuantSparseFlashAttentionV2`完成量化和稀疏场景下的注意力计算，支持Per-Token-Head-Tile-128量化输入。|-|默认支持确定性计算|-|
+|[kv_quant_sparse_flash_attention](../../attention/kv_quant_sparse_flash_attention_v2/docs/torchapi_kv_quant_sparse_flash_attention.md)|调用`KvQuantSparseFlashAttentionV2`完成量化和稀疏场景下的注意力计算，支持Per-Token-Head-Tile-128量化输入。|-|默认支持确定性计算|默认支持确定性计算|
 |[lightning_indexer_metadata](../../attention/lightning_indexer_v2/docs/torchapi_lightning_indexer.md)| 基于一系列操作得到每一个token对应的Top-k个位置。支持KV压缩场景。已融合candidate（两级TopK）候选源模式：传入可选参数candidate_topk_blocks时额外返回候选块号两个输出（供`sparse_lightning_indexer`消费），未传入时保持2输出不变。|默认支持确定性计算|-|-|
 |[lightning_indexer_metadata](../../attention/lightning_indexer_v2/docs/torchapi_lightning_indexer.md)| lightning_indexer接口的前置接口，用于计算lightning_indexer的负载均衡。|默认支持确定性计算|默认支持确定性计算|-|
 |[lightning_indexer_kl_loss](../../attention/lightning_indexer_kl_loss/docs/torchapi_lightning_indexer_kl_loss.md)|计算Lightning Indexer中teacher分布与student分布之间的KL散度损失。|默认非确定性，支持通过`torch.use_deterministic_algorithms`开启确定性计算。|-|-|
@@ -85,7 +85,7 @@
 |[mhc_post](../../mhc/mhc_post/docs/torchapi_mhc_post.md)|实现MHC Post组件的前向计算，用于Transformer模型中多层残差连接的后处理阶段。该算子将残差矩阵变换与输出状态投影融合为单次计算，避免多次独立算子调用带来的额外开销。|默认支持确定性计算|-|默认支持确定性计算|
 |[mhc_pre_sinkhorn](../../mhc/mhc_pre_sinkhorn/docs/torchapi_mhc_pre_sinkhorn.md)|基于一系列计算得到MHC架构中hidden层的$\mathbf{H}'_{\text{res}}$和$\mathbf{H}_{\text{post}}$投影矩阵以及Attention或MLP层的输入矩阵$\mathbf{h}_{\text{in}}$。对$\mathbf{H}'_{\text{res}}$矩阵执行Sinkhorn迭代归一化变换，最终得到双随机矩阵$\mathbf{H}_{\text{res}}$；支持输出中间计算结果，用于反向梯度计算。其中，该接口在Cube中的计算模式为HF32。|默认支持确定性计算|默认支持确定性计算|-|
 |[mixed_quant_flash_attn](../../attention/mixed_quant_flash_attn/docs/torchapi_mixed_quant_flash_attn.md)|基于伪量化策略完成Attention计算，query保持高精度不量化，key、value采用低精度量化存储（MXFP4/HIF4），通过`k_descale`、`v_descale`反量化。需与`mixed_quant_flash_attn_metadata`配套使用。|-|-|支持确定性计算|
-|[mixed_quant_sparse_flash_mla](../../attention/mixed_quant_sparse_flash_mla/docs/torchapi_mixed_quant_sparse_flash_mla.md)|量化场景下基于共享KV完成MixedQuantSparseFlashMla稀疏注意力计算。需与`mixed_quant_sparse_flash_mla_metadata`配套使用。|默认支持确定性计算|默认支持确定性计算|-|
+|[mixed_quant_sparse_flash_mla](../../attention/mixed_quant_sparse_flash_mla/docs/torchapi_mixed_quant_sparse_flash_mla.md)|量化场景下基于共享KV完成MixedQuantSparseFlashMla稀疏注意力计算。需与`mixed_quant_sparse_flash_mla_metadata`配套使用。|默认支持确定性计算|默认支持确定性计算|默认支持确定性计算|
 |[mla_prolog](../../attention/mla_prolog_v3/docs/torchapi_mla_prolog.md)|调用`MlaPrologV4WeightNz`完成MLA Decoder前向中Query/KV相关预处理。|默认支持确定性计算|默认支持确定性计算|默认支持确定性计算|
 |[mla_prolog_v2](../../attention/mla_prolog_v4/docs/torchapi_mla_prolog_v2.md)|非量化输入的MLA前处理，支持Q和Cache量化。|-|默认支持确定性计算|默认支持确定性计算|
 |[moe_finalize_routing](../../moe/moe_finalize_routing_v2/docs/torchapi_moe_finalize_routing.md)|将各专家FFN的输出结果按路由权重加权合并，还原为原始token序列。|默认支持确定性计算|默认支持确定性计算|默认支持确定性计算|
@@ -108,12 +108,13 @@
 |[quant_lightning_indexer_metadata](../../attention/quant_lightning_indexer_v2/docs/torchapi_quant_lightning_indexer.md#quant_lightning_indexer_metadata)| 生成quant_lightning_indexer所需的任务划分信息，支持候选配置与DCP参数。|默认支持确定性计算。|默认支持确定性计算。|-|
 |[quant_mla_prolog](../../attention/quant_mla_prolog/docs/torchapi_quant_mla_prolog.md)|量化输入的MLA前处理。|-|默认支持确定性计算|-|
 |[quant_reduce_scatter](../../mc2/quant_reduce_scatter/docs/torchapi_quant_reduce_scatter.md)|实现quant + reduceScatter融合计算。|-|-|-|
-|[quant_sparse_flash_mla](../../attention/quant_sparse_flash_mla/docs/torchapi_quant_sparse_flash_mla.md)|调用`QuantSparseFlashMla`算子完成共享KV（Key和Value使用同一份输入）的稀疏注意力计算。|-|默认支持确定性计算|-|
+|[quant_sparse_flash_mla](../../attention/quant_sparse_flash_mla/docs/torchapi_quant_sparse_flash_mla.md)|调用`QuantSparseFlashMla`算子完成共享KV（Key和Value使用同一份输入）的稀疏注意力计算。|-|默认支持确定性计算|默认支持确定性计算|
 |[quant_sparse_lightning_indexer](../../attention/quant_sparse_lightning_indexer/docs/torchapi_quant_sparse_lightning_indexer.md)|`quant_lightning_indexer`候选模式（candidate consumer）的torch接口，消费第一级输出的块级候选索引，只在候选块范围内做token级TopK。需与`quant_lightning_indexer`配对使用。|默认支持确定性计算|默认支持确定性计算|-|
 |[quant_sparse_lightning_indexer_metadata](../../attention/quant_sparse_lightning_indexer_metadata/docs/torchapi_quant_sparse_lightning_indexer_metadata.md)| quant_sparse_lightning_indexer接口的前置接口，用于计算quant_sparse_lightning_indexer的负载均衡。|默认支持确定性计算|默认支持确定性计算|-|
 |[recurrent_kda](../../attention/recurrent_kda/docs/torchapi_recurrent_kda.md)|完成KDA（Kimi Delta Attention）的递归前向计算，面向decode和MTP短序列场景。|默认支持确定性计算|默认支持确定性计算|-|
 |[scatter_pa_kv_cache_with_k_scale](../../attention/scatter_pa_kv_cache_with_k_scale/docs/torchapi_scatter_pa_kv_cache_with_k_scale.md)|训练场景下，更新KvCache中指定位置的key和value，同时更新key的scale值。|-|默认支持确定性计算|默认支持确定性计算|
-|[sparse_flash_mla](../../attention/sparse_flash_mla/docs/torchapi_sparse_flash_mla.md)|基于共享KV完成SparseFlashMla稀疏注意力计算。需与`sparse_flash_mla_metadata`配套使用。 |默认支持确定性计算|默认支持确定性计算|-|
+|[sparse_flash_attention](../../attention/sparse_flash_attention/docs/torchapi_sparse_flash_attention.md)|根据`sparse_indices`选取key和value，完成稀疏注意力计算。|-|默认支持确定性计算|默认支持确定性计算|
+|[sparse_flash_mla](../../attention/sparse_flash_mla/docs/torchapi_sparse_flash_mla.md)|基于共享KV完成SparseFlashMla稀疏注意力计算。需与`sparse_flash_mla_metadata`配套使用。 |默认支持确定性计算|默认支持确定性计算|默认支持确定性计算|
 |[sparse_flash_mla_grad](../../attention/sparse_flash_mla_grad/docs/torchapi_sparse_flash_mla_grad.md)|计算`SparseFlashMla`训练场景下注意力的反向输出，支持Sliding Window Attention、Compressed Attention以及Sparse Compressed Attention。需与`sparse_flash_mla_grad_metadata`配套使用。 |-|默认支持确定性计算|-|
 |[sparse_lightning_indexer](../../attention/sparse_lightning_indexer/docs/torchapi_sparse_lightning_indexer.md)|`lightning_indexer`候选模式（candidate consumer）的torch接口，消费source输出的候选块索引，对候选外可达位置做leak降级TopK。需与`lightning_indexer`配对使用。|默认支持确定性计算|-|-|
 |[sparse_lightning_indexer_kl_loss_grad](../../attention/sparse_lightning_indexer_kl_loss_grad/docs/torchapi_sparse_lightning_indexer_kl_loss_grad.md)| Lightning Indexer KL Loss训练场景下的反向输出。需与`sparse_lightning_indexer_kl_loss_grad_metadata`配套使用。|默认支持确定性计算|默认支持确定性计算|-|

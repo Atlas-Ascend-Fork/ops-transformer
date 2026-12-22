@@ -6,6 +6,7 @@ English | [简体中文](./README.md)
 
 | Product                                                          | Supported |
 | :------------------------------------------------------------ | :------: |
+|<term>Ascend 960DT products</term>                         |     √    |
 |<term>Ascend 950PR&950DT products</term>                         |     √    |
 |<term>Atlas A3 products</term>         |     √    |
 |<term>Atlas A2 products</term>         |     √    |
@@ -164,7 +165,7 @@ English | [简体中文](./README.md)
     <tr>
       <td>cmp_topk_length</td>
       <td>Optional input</td>
-      <td>In the CSA scenario of the Ascend 950PR/950DT series, indicates the number of valid entries in cmp_sparse_indices corresponding to each q token and KV head. This parameter is mandatory when cmp_mask_mode=0 and cmp_sparse_indices is passed in. The shape is (T1, 1) under TND and (B, S1, 1) under BSND, consistent with cmp_sparse_indices after removing the last dimension K2. Atlas A2/A3 do not support passing in a non-empty Tensor. Default value: None.</td>
+      <td>In the CSA scenario of the Ascend 950PR&950DT and Ascend 960DT series, indicates the number of valid entries in cmp_sparse_indices corresponding to each q token and KV head. This parameter is mandatory when cmp_mask_mode=0 and cmp_sparse_indices is passed in. The shape is (T1, 1) under TND and (B, S1, 1) under BSND, consistent with cmp_sparse_indices after removing the last dimension K2. Atlas A2/A3 do not support passing in a non-empty Tensor. Default value: None.</td>
       <td>INT32</td>
       <td>ND</td>
     </tr>
@@ -284,7 +285,7 @@ English | [简体中文](./README.md)
   - In the SWA sparse ori_kv scenario, `ori_topk_length` must be passed in. The `ori_topk` of the accompanying Metadata API is the last dimension K of `ori_sparse_indices`, and the element values of `ori_topk_length` must be in the range [0, K]. In other scenarios, pass in nullptr or an empty Tensor for `ori_topk_length`.
 - The product model constraints are as follows:
   - <term>Atlas A2 products</term> and <term>Atlas A3 products</term>: Q\_N supports any integer in [1, 128], and KV\_N supports only 1. SWA does not pass in `cmp_kv`, and cmp_ratio does not participate in the computation. CSA supports passing in 1, 2, or 4, and HCA supports passing in 128. block_size must be a multiple of 16, and the maximum supported value is 1024. The SWA sparse ori_kv scenario supports `ori_sparse_indices` and `ori_topk_length`; `layout_q` and `layout_kv` support the "TND"/"PA_BBND", "TND"/"TND", and "BSND"/"BSND" combinations; `ori_mask_mode` is 0; `ori_win_left` and `ori_win_right` support -1 or non-negative numbers. In non-SWA sparse ori_kv scenarios, `ori_mask_mode` is 4, `ori_win_left` is 127, and `ori_win_right` is 0. The last dimension K2 of `cmp_sparse_indices` supports any integer in [1, 8192]; `cmp_mask_mode` supports only 3, and topk_value_mode supports only 1.
-  - <term>Ascend 950PR&950DT products</term>: Q\_N supports 1-128, and KV\_N supports only 1. When only `ori_kv` is passed in, `cmp_ratio` must be 1. The CSA/HCA scenarios support 1 to 128. `ori_mask_mode` supports 0, 3, and 4, and `cmp_mask_mode` supports 0 and 3. `ori_win_left` and `ori_win_right` support -1 or non-negative numbers, where -1 indicates that the corresponding direction is unlimited. Only when `ori_mask_mode` is 4, `ori_win_left` and `ori_win_right` can be >=0. topk_value_mode supports 1 and 2.
+  - <term>Ascend 950PR&950DT products</term> and <term>Ascend 960DT products</term>: Q\_N supports 1-128, and KV\_N supports only 1. When only `ori_kv` is passed in, `cmp_ratio` must be 1. The CSA/HCA scenarios support 1 to 128. `ori_mask_mode` supports 0, 3, and 4, and `cmp_mask_mode` supports 0 and 3. `ori_win_left` and `ori_win_right` support -1 or non-negative numbers, where -1 indicates that the corresponding direction is unlimited. Only when `ori_mask_mode` is 4, `ori_win_left` and `ori_win_right` can be >=0. topk_value_mode supports 1 and 2.
 
 - When `layout_q` is TND, the function usage restrictions are as follows:
   - The shape of `q` must be [Q\_T, Q\_N, D].

@@ -6,6 +6,7 @@ English | [简体中文](./README.md)
 
 |Product      | Supported |
 |:----------------------------|:-----------:|
+|<term>Ascend 960DT products</term>|      √     |
 |<term>Ascend 950PR&950DT products</term>|      √     |
 |<term>Atlas A3 products</term>|      √     |
 |<term>Atlas A2 products</term>|      √     |
@@ -243,8 +244,8 @@ The released `kv_quant_sparse_flash_attention_v2` is a new operator designed for
 
 - This API supports graph mode.
 - In non-PageAttention scenarios, layout\_query and layout\_kv must be set to the same value.
-<!-- npu="950" id1 -->
-- <term>Ascend 950PR&950DT products</term>:
+<!-- npu="950,960" id1 -->
+- <term>Ascend 950PR&950DT products</term> and <term>Ascend 960DT products</term>:
   - The data types of key and value support only float8_e4m3, int8, and hifloat8.
   - sparse\_block\_size supports only 1.
   - Only when layout_kv is PA_BSND does key support non-contiguous input along axis 0.

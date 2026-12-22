@@ -2,24 +2,27 @@
 
 ## 产品支持情况
 
-<!-- npu="950" id1 -->
-- <term>Ascend 950PR&950DT系列产品</term>：支持
+<!-- npu="960" id1 -->
+- <term>Ascend 960DT系列产品</term>：支持
 <!-- end id1 -->
-<!-- npu="A3" id2 -->
-- <term>Atlas A3系列产品</term>：支持
+<!-- npu="950" id2 -->
+- <term>Ascend 950PR&950DT系列产品</term>：支持
 <!-- end id2 -->
-<!-- npu="910b" id3 -->
-- <term>Atlas A2系列产品</term>：支持
+<!-- npu="A3" id3 -->
+- <term>Atlas A3系列产品</term>：支持
 <!-- end id3 -->
-<!-- npu="310b" id4 -->
-- <term>Atlas 200I/500 A2推理产品</term>：不支持
+<!-- npu="910b" id4 -->
+- <term>Atlas A2系列产品</term>：支持
 <!-- end id4 -->
-<!-- npu="310p" id8 -->
+<!-- npu="310b" id5 -->
+- <term>Atlas 200I/500 A2推理产品</term>：不支持
+<!-- end id5 -->
+<!-- npu="310p" id6 -->
 - <term>Atlas推理系列产品</term>：不支持
-<!-- end id8 -->
-<!-- npu="910" id9 -->
+<!-- end id6 -->
+<!-- npu="910" id7 -->
 - <term>Atlas训练系列产品</term>：不支持
-<!-- end id9 -->
+<!-- end id7 -->
 
 ## 功能说明<a name="zh-cn_topic_sparse_flash_mla_function"></a>
 
@@ -239,12 +242,12 @@ cann_ops_transformer.sparse_flash_mla(
   - `cmp_residual_kv`配合`cmp_ratio`使用，可恢复压缩前KV长度，且每个batch的值需要小于`cmp_ratio`，即`cmp_residual_kv[i]` < `cmp_ratio`。仅当`cmp_kv`存在、`cmp_mask_mode=3`且`cmp_ratio!=1`时传入；`cmp_mask_mode=0`或`cmp_ratio=1`时不允许传入。
   - `attention_out`：Tensor类型，公式中的输出，数据类型支持bfloat16和float16。数据格式支持ND。限制：该输出参数的shape与入参q的shape保持一致，dtype与q一致。
   - `return_softmax_lse=False` 时，`softmax_lse` 是 shape 为 `[0]` 的 `float32` 空张量。`return_softmax_lse=True` 时，`softmax_lse` 是 `float32` 的 log-sum-exp 结果。
-  <!-- npu="A3,910b" id5 -->
+  <!-- npu="A3,910b" id8 -->
   - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：`topk_value_mode`仅支持1。
-  <!-- end id5 -->
-  <!-- npu="950" id6 -->
-  - <term>Ascend 950PR&950DT系列产品</term>：`topk_value_mode`支持1和2。
-  <!-- end id6 -->
+  <!-- end id8 -->
+  <!-- npu="950,960" id9 -->
+  - <term>Ascend 950PR&950DT系列产品</term>和<term>Ascend 960DT系列产品</term>：`topk_value_mode`支持1和2。
+  <!-- end id9 -->
   - `sparse_flash_mla_metadata`和`sparse_flash_mla`分两段调用。两次调用中参与任务切分的入参必须一致；不一致时可能产生未定义行为。
   - 本接口支持单算子模式和TorchAir图模式调用，可用于训练和推理场景。
 
@@ -278,38 +281,39 @@ cann_ops_transformer.sparse_flash_mla(
 | max_seqlen_q | int32；必须大于0。 | TND场景必传。 | 必须等于`q`各Batch实际长度的最大值。 | 与`cu_seqlens_q`及q的q_t维一致。 |
 | max_seqlen_ori_kv | int32；必须大于0。 | `ori_kv`为TND布局时必传。 | 必须等于`ori_kv`各Batch实际长度的最大值。 | 与`cu_seqlens_ori_kv`及ori_kv_t一致。 |
 | max_seqlen_cmp_kv | int32；必须大于0。 | `cmp_kv`为TND布局时必传。 | 必须等于`cmp_kv`各Batch实际长度的最大值。 | 与`cu_seqlens_cmp_kv`及cmp_kv_t一致。 |
-| ori_topk | int32；0表示原始KV非稀疏场景，大于0表示原始KV稀疏索引的容量。 | DSpark场景必须传入且大于0。 | 必须等于主接口`ori_sparse_indices`的最后一维大小。 | Atlas A2/A3的DSpark场景需同时向metadata和主接口传入`ori_topk_length`，并设置`ori_mask_mode=0`。 |
+| ori_topk | int32；0表示原始KV非稀疏场景，大于0表示原始KV稀疏索引的容量。 | DSpark场景必须传入且大于0。 | 必须等于主接口`ori_sparse_indices`的最后一维大小。 | - |
 | cmp_topk | int32；SWA/HCA场景取值为0，CSA场景取值为压缩kv的TopK长度且大于0。 | CSA场景必传且非0；其他场景为0。 | 必须等于`cmp_sparse_indices`最后一维。 | - |
 | cmp_ratio | int32；SWA场景取值为1，CSA/HCA场景取值1-128。 | 可选，默认None。 | 必须与主接口、`cmp_residual_kv`和`cmp_kv`压缩关系一致。 | - |
-| ori_mask_mode | int32；接口定义支持0、3、4。 | 可选。 | 必须与主接口一致。 | Atlas A2/A3的DSpark场景必须为0；当传入4时，与`ori_win_left`、`ori_win_right`组合使用。 |
+| ori_mask_mode | int32；接口定义支持0、3、4。 | 可选。 | 必须与主接口一致。 | 当传入4时，与`ori_win_left`、`ori_win_right`组合使用。 |
 | cmp_mask_mode | int32；接口定义支持0、3。 | 可选。 | 无。 | SWA为0；CSA/HCA为3。 |
 | ori_win_left | int32；接口定义为-1或非负数。 | 可选。 | 必须与主接口一致。 | 仅作用于`ori_kv`侧。 |
 | ori_win_right | int32；接口定义为-1或非负数。 | 可选。 | 必须与主接口一致。 | 仅作用于`ori_kv`侧。 |
-| layout_q | string；仅支持`BSND`、`TND`。 | 可选，默认None。 | 必须与q的维度、主接口和长度类Tensor一致。 | 仅支持与`layout_kv`组合为`BSND`/`BSND`、`TND`/`TND`、`BSND`/`PA_BBND`或`TND`/`PA_BBND`；其中Atlas A2/A3的DSpark场景不支持`BSND`/`PA_BBND`。 |
+| layout_q | string；仅支持`BSND`、`TND`。 | 可选，默认None。 | 必须与q的维度、主接口和长度类Tensor一致。 | 仅支持与`layout_kv`组合为`BSND`/`BSND`、`TND`/`TND`、`BSND`/`PA_BBND`或`TND`/`PA_BBND`。 |
 | layout_kv | string；仅支持`BSND`、`TND`、`PA_BBND`。 | 可选，默认None。 | 必须与`ori_kv`、`cmp_kv`的维度和主接口一致。 | 非PA场景必须与`layout_q`相同；PA场景要求Block Table和`seqused_ori_kv`。 |
 | has_ori_kv | bool。 | 可选，None按True处理；生效值需与主接口实际传入状态一致。 | 必须等价于`ori_kv is not None`。 | 三种已支持场景均要求为True。 |
 | has_cmp_kv | bool。 | 必选，与主接口实际传入状态一致。 | 必须等价于`cmp_kv is not None`。 | SWA为False；CSA/HCA为True。 |
 | metadata（输出） | Tensor；`int32`、ND、shape为(ceil((9 × AIC + 8 × AIV) / 1024) × 1024,)。 | 必然输出。 | 必须作为同一组参数下主接口的`metadata`输入。 | 不允许复用由不同布局、长度或模式参数生成的`metadata`。 |
 
-<!-- npu="A3" id12 -->
+<!-- npu="A3" id10 -->
 - <term>Atlas A3系列产品</term>：
   - num_heads_q：取值小于1或大于128时拦截。
   - cmp_topk：CSA取大于8192或小于等于0、或SWA/HCA取非0时拦截。
   - cmp_ratio：SWA无限制、CSA取非1、2、4、HCA取非128时拦截。
-<!-- end id12 -->
-<!-- npu="A3,910b" id13 -->
+<!-- end id10 -->
+<!-- npu="A3,910b" id11 -->
 - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：
+  - DSpark场景下，metadata接口和主接口均须传入`ori_topk_length`，并设置`ori_mask_mode=0`。当`layout_kv=PA_BBND`时，`layout_q`仅支持TND。
   - ori_win_left：DSpark场景支持-1或非负数，非DSpark场景仅支持127。
   - ori_win_right：DSpark场景支持-1或非负数，非DSpark场景仅支持0。
-<!-- end id13 -->
-<!-- npu="950" id14 -->
-- <term>Ascend 950PR&950DT系列产品</term>：
+<!-- end id11 -->
+<!-- npu="950,960" id12 -->
+- <term>Ascend 950PR&950DT系列产品</term>和<term>Ascend 960DT系列产品</term>：
   - num_heads_q：取值小于1或大于128时拦截。
   - cmp_topk：CSA取小于等于0、或SWA/HCA取非0时拦截。
   - cmp_ratio：SWA取非1或CSA/HCA取非1-128时拦截。
   - ori_win_left：取值小于-1时拦截。
   - ori_win_right：取值小于-1时拦截。
-<!-- end id14 -->
+<!-- end id12 -->
 
 长度与可选Tensor校验：
 
@@ -328,7 +332,7 @@ cann_ops_transformer.sparse_flash_mla(
 #### 公共参数组
 
 - `q`、`ori_kv`、`cmp_kv`的数据类型必须一致，且仅支持`float16`和`bfloat16`。
-- `layout_q`和`layout_kv`仅支持`BSND`/`BSND`、`TND`/`TND`、`BSND`/`PA_BBND`、`TND`/`PA_BBND`组合。非`PA_BBND`场景下，两者必须一致。Atlas A2/A3的DSpark场景不支持`BSND`/`PA_BBND`。
+- `layout_q`和`layout_kv`仅支持`BSND`/`BSND`、`TND`/`TND`、`BSND`/`PA_BBND`、`TND`/`PA_BBND`组合。非`PA_BBND`场景下，两者必须一致。
 - `layout_q="BSND"`时`q`必须为4维；`layout_q="TND"`时`q`必须为3维，并且必须传入`cu_seqlens_q`。
 - `layout_kv="BSND"`或`layout_kv="PA_BBND"`时，kv必须为4维；`layout_kv="TND"`时，kv必须为3维。`layout_kv="TND"`时必须传入`cu_seqlens_ori_kv`；传入`cmp_kv`时，还必须传入`cu_seqlens_cmp_kv`。
 - `metadata`必须为至少 `ceil((9 × AIC + 8 × AIV) / 1024) × 1024` 个`int32`元素。
@@ -337,7 +341,7 @@ cann_ops_transformer.sparse_flash_mla(
 | 参数 | 单参数校验 | 存在性拦截 | 一致性拦截 | 特性交叉拦截 |
 | :--- | :--- | :--- | :--- | :--- |
 | q | `float16`或`bfloat16`；`BSND`为(b, q_s, q_n, d)，`TND`为(q_t, q_n, d)；任一轴为0时拦截。 | 必传。 | `q`、`attention_out`的dtype、shape需相同。 | b > 0；d必须为512，q_n/kv_n必须为正整数；布局必须符合下表。q_s > 0；0 < q_n <= 128；q_t > 0。 |
-| ori_kv | 与`q`相同的数据类型；`BSND`为(b, ori_kv_s, kv_n, d)，`TND`为(ori_kv_t, kv_n, d)，`PA_BBND`为(ori_kv_block_nums, ori_kv_block_size, kv_n, d)。 | 已支持的SWA、CSA、HCA场景均必传。 | layout_kv不为PA_BBND时，layout_q和layout_kv需保持一致；layout_kv为PA_BBND时，layout_q可为BSND或TND，Atlas A2/A3的DSpark场景仅支持TND。 | PA场景必须有`ori_block_table`和`seqused_ori_kv`；block_size满足产品规格。ori_kv_s > 0；ori_kv_n = 1；ori_kv_t > 0；ori_kv_block_nums > 0；1 <= ori_kv_block_size <= 1024。 |
+| ori_kv | 与`q`相同的数据类型；`BSND`为(b, ori_kv_s, kv_n, d)，`TND`为(ori_kv_t, kv_n, d)，`PA_BBND`为(ori_kv_block_nums, ori_kv_block_size, kv_n, d)。 | 已支持的SWA、CSA、HCA场景均必传。 | layout_kv不为PA_BBND时，layout_q和layout_kv需保持一致；layout_kv为PA_BBND时，layout_q可为BSND或TND。 | PA场景必须有`ori_block_table`和`seqused_ori_kv`；block_size满足产品规格。ori_kv_s > 0；ori_kv_n = 1；ori_kv_t > 0；ori_kv_block_nums > 0；1 <= ori_kv_block_size <= 1024。 |
 | cmp_kv | 与`q`相同的数据类型；`BSND`为(b, cmp_kv_s, kv_n, d)，`TND`为(cmp_kv_t, kv_n, d)，`PA_BBND`为(cmp_kv_block_nums, cmp_kv_block_size, kv_n, d)。 | SWA必须不传；CSA/HCA必传。 | 若cmp_kv传入，ori_kv与cmp_kv的dtype需一致。 | CSA要求`cmp_sparse_indices`；HCA禁止传该索引；PA场景要求`cmp_block_table`。cmp_kv_s > 0；cmp_kv_n = 1；cmp_kv_t > 0；cmp_kv_block_nums > 0；1 <= cmp_kv_block_size <= 1024。 |
 | metadata | `int32`、ND、shape为(ceil((9 × AIC + 8 × AIV) / 1024) × 1024,)。 | 必传；缺失应拦截。 | 必须是使用本次layout、序列长度、模式、窗口、压缩率和kv存在性生成的结果。 | 与前置接口不一致或复用其他输入生成的metadata应拦截。 |
 | softmax_scale | float，必须为有限值。 | 可选，默认1.0。 | 应与用户期望的缩放策略一致。 | 不参与metadata生成；常用设置为`1.0 / sqrt(d)`。 |
@@ -372,23 +376,23 @@ layout匹配关系表：
 | cmp_ratio | int32；SWA场景取值为1，CSA/HCA场景取值范围1-128。 | 可选，默认1。 | 必须同时与`metadata`、`cmp_kv`长度和`cmp_residual_kv`一致。 | - |
 | topk_value_mode | int32；支持1和2。 | 可选，默认1。 | 必须与`cmp_sparse_indices`的索引取值约定一致。 | 不参与`metadata`生成。取2时还要求`layout_kv=PA_BBND`且`ori_sparse_indices`、`cmp_sparse_indices`至少传入一个。 |
 
-<!-- npu="A3" id15 -->
+<!-- npu="A3" id13 -->
 - <term>Atlas A3系列产品</term>：
   - cmp_sparse_indices：cmp_kv_k取大于8192或小于等于0时拦截。
   - cmp_ratio：SWA无限制、CSA取非1、2、4、HCA取非128时拦截。
-<!-- end id15 -->
-<!-- npu="950" id16 -->
-- <term>Ascend 950PR&950DT系列产品</term>：
+<!-- end id13 -->
+<!-- npu="950,960" id14 -->
+- <term>Ascend 950PR&950DT系列产品</term>和<term>Ascend 960DT系列产品</term>：
   - cmp_sparse_indices：cmp_kv_k取小于等于0时拦截。
   - cmp_ratio：SWA取非1或CSA/HCA取非1-128时拦截。
-<!-- end id16 -->
+<!-- end id14 -->
 
-<!-- npu="A3,910b" id10 -->
+<!-- npu="A3,910b" id15 -->
 - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：DSpark场景下必须传入 `ori_sparse_indices`。在其他场景下，存在性校验不限制传入 `ori_topk_length` 和 `cmp_topk_length`。
-<!-- end id10 -->
-<!-- npu="950" id11 -->
-- <term>Ascend 950PR&950DT系列产品</term>：仅当对应的掩码模式为0且已传入对应的稀疏索引时，才允许传入 `ori_topk_length` 或 `cmp_topk_length`。
-<!-- end id11 -->
+<!-- end id15 -->
+<!-- npu="950,960" id16 -->
+- <term>Ascend 950PR&950DT系列产品</term>和<term>Ascend 960DT系列产品</term>：仅当对应的掩码模式为0且已传入对应的稀疏索引时，才允许传入 `ori_topk_length` 或 `cmp_topk_length`。
+<!-- end id16 -->
 
 #### SeqLengths和Mask参数组
 
@@ -406,7 +410,7 @@ layout匹配关系表：
 | seqused_ori_kv | `int32`、ND、shape为(b,)；每项非负整数且不超过对应`ori_kv`长度。 | PA场景必传；其他场景可选。 | b必须与`ori_kv`、`ori_block_table`和`metadata`一致。 | 无。 |
 | seqused_cmp_kv | `int32`、ND、shape为(b,)；每项非负整数且不超过对应`cmp_kv`长度。 | 可选。 | b必须与`cmp_kv`和`metadata`一致。 | 无。 |
 | cmp_residual_kv | `int32`、ND、shape为(b,)；每项范围[0, cmp_ratio)。 | `cmp_mask_mode=0`或`cmp_ratio=1`时不允许传入 | 必须与`metadata`、`cmp_ratio`和`cmp_kv`长度一致。 | 恢复长度必须满足`cmp_len * cmp_ratio + residual = ori_len_for_cmp_mask`。 |
-| ori_mask_mode | `int32`；接口定义支持0、3、4。 | 可选。 | 必须与`metadata`一致。 | Atlas A2/A3的DSpark场景必须为0。 |
+| ori_mask_mode | `int32`；接口定义支持0、3、4。 | 可选。 | 必须与`metadata`一致。 | - |
 | cmp_mask_mode | `int32`；接口定义支持0、3。 | 可选。 | 必须与`metadata`一致。 | 当前支持0、3。 |
 | ori_win_left | `int32`；接口定义为-1或非负数。 | 可选。 | 必须与`metadata`一致。 | - |
 | ori_win_right | `int32`；接口定义为-1或非负数。 | 可选。 | 必须与`metadata`一致。 | - |
@@ -416,8 +420,8 @@ layout匹配关系表：
   - ori_win_left：DSpark场景支持-1或非负数，非DSpark场景仅支持127。
   - ori_win_right：DSpark场景支持-1或非负数，非DSpark场景仅支持0。
 <!-- end id17 -->
-<!-- npu="950" id18 -->
-- <term>Ascend 950PR&950DT系列产品</term>：
+<!-- npu="950,960" id18 -->
+- <term>Ascend 950PR&950DT系列产品</term>和<term>Ascend 960DT系列产品</term>：
   - ori_win_left：取值小于-1时拦截。
   - ori_win_right：取值小于-1时拦截。
 <!-- end id18 -->
@@ -425,9 +429,13 @@ layout匹配关系表：
 #### PagedAttention参数组
 
 - `layout_kv="PA_BBND"`时，必须传入`seqused_ori_kv`和`ori_block_table`；传入`cmp_kv`时，还必须传入`cmp_block_table`。
-<!-- npu="950,A3,910b" id19 -->
-- PagedAttention的`block_size`取值必须大于0。对于<term>Atlas A2系列产品</term>和<term>Atlas A3系列产品</term>，取非16的倍数或大于1024时拦截；对于<term>Ascend 950PR&950DT系列产品</term>，取小于等于0时拦截。
-<!-- end id19 -->
+- PagedAttention的`block_size`取值必须大于0。
+  <!-- npu="A3,910b" id19 -->
+  - 对于<term>Atlas A2系列产品</term>和<term>Atlas A3系列产品</term>，取非16的倍数或大于1024时拦截。
+  <!-- end id19 -->
+  <!-- npu="950,960" id20 -->
+  - 对于<term>Ascend 950PR&950DT系列产品</term>和<term>Ascend 960DT系列产品</term>，取小于等于0时拦截。
+  <!-- end id20 -->
 - topk_value_mode=2时 `ori_block_table`、`cmp_block_table`均可不传。
 
 | 参数 | 单参数校验 | 存在性拦截 | 一致性拦截 | 特性交叉拦截 |

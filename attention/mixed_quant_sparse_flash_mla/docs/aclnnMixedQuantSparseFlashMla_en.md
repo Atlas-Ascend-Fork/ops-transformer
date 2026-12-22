@@ -4,24 +4,27 @@
 
 ## Applicable Products
 
-<!-- npu="950" id1 -->
-- <term>Ascend 950PR&950DT products</term>: Supported
+<!-- npu="960" id1 -->
+- <term>Ascend 960DT products</term>: Supported
 <!-- end id1 -->
-<!-- npu="A3" id2 -->
-- <term>Atlas A3 products</term>: Supported (CSA)
+<!-- npu="950" id2 -->
+- <term>Ascend 950PR&950DT products</term>: Supported
 <!-- end id2 -->
-<!-- npu="910b" id3 -->
-- <term>Atlas A2 products</term>: Supported (CSA)
+<!-- npu="A3" id3 -->
+- <term>Atlas A3 products</term>: Supported (CSA)
 <!-- end id3 -->
-<!-- npu="310b" id4 -->
-- <term>Atlas 200I/500 A2 inference products</term>: Not supported
+<!-- npu="910b" id4 -->
+- <term>Atlas A2 products</term>: Supported (CSA)
 <!-- end id4 -->
-<!-- npu="310p" id5 -->
-- <term>Atlas inference products</term>: Not supported
+<!-- npu="310b" id5 -->
+- <term>Atlas 200I/500 A2 inference products</term>: Not supported
 <!-- end id5 -->
-<!-- npu="910" id6 -->
-- <term>Atlas training products</term>: Not supported
+<!-- npu="310p" id6 -->
+- <term>Atlas inference products</term>: Not supported
 <!-- end id6 -->
+<!-- npu="910" id7 -->
+- <term>Atlas training products</term>: Not supported
+<!-- end id7 -->
 
 ## Function
 
@@ -32,19 +35,19 @@
   - **CSA (Compressed Sparse Attention)**: Pass in `oriKvOptional`, `cmpKvOptional`, and `cmpSparseIndicesOptional` simultaneously to perform attention on the original KV window and the compressed KV selected by topK.
   - **HCA (Heavily Compressed Attention)**: Pass in `oriKvOptional` and `cmpKvOptional` to perform attention on both the original KV window and the contiguous compressed KV segments.
 
-  <!-- npu="A3,910b" id10 -->
+  <!-- npu="A3,910b" id8 -->
   <term>Atlas A2 products</term> and <term>Atlas A3 products</term>: TurboQuant TQ4 is supported. It is enabled through the original quantization mode parameter `quantMode=3` and only supports the CSA path. The DeepSeek V4 framework currently enables this capability only for C4 compressed KV.
 
-  <term>Atlas A2 products</term> and <term>Atlas A3 products</term> newly support the INT8 CSA scenario. For details, see [INT8 CSA Usage](#int8-csa-usage). The original FP8 record description for `quantMode=1/2` applies to <term>Ascend 950PR&950DT products</term>. The type combination and storage protocol of the new INT8 scenario are subject to that section.
-  <!-- end id10 -->
+  <term>Atlas A2 products</term> and <term>Atlas A3 products</term> newly support the INT8 CSA scenario. For details, see [INT8 CSA Usage](#int8-csa-usage). The type combination and storage protocol of the new INT8 scenario are subject to that section.
+  <!-- end id8 -->
 
-  <!-- npu="950" id11 -->
-  <term>Ascend 950PR&950DT products</term>: use the `quantMode=1` and `quantMode=2` quantization modes.
-  <!-- end id11 -->
+  <!-- npu="950,960" id9 -->
+  <term>Ascend 950PR&950DT products</term> and <term>Ascend 960DT products</term>: use the `quantMode=1` and `quantMode=2` quantization modes.
+  <!-- end id9 -->
 
-  <!-- npu="A3,910b" id12 -->
+  <!-- npu="A3,910b" id10 -->
   For the KV data type, storage layout, and codebook convention of TurboQuant TQ4, see the quantMode parameter description. Compared with 1 KB of 512-dimensional BFLOAT16, the payload of a single quantized token is reduced by about 74.8% (about 3.97x compression). The benefit of the entire KV cache still needs to account for the unquantized part, physical page stride, and alignment overhead, and cannot be estimated directly at this ratio.
-  <!-- end id12 -->
+  <!-- end id10 -->
 
   `aclnnMixedQuantSparseFlashMlaMetadata` is the core split information of `aclnnMixedQuantSparseFlashMla` and is generated before the main operator is executed. In the current version, this metadata must be passed in for the main operator. The typical call procedure is as follows:
 
@@ -66,7 +69,7 @@
 
   - Compressed KV part (cmpKv): The causal boundary threshold is $\text{cmpThreshold} = \lfloor \frac{\text{oriThreshold}}{\text{cmpRatio}} \rfloor$. In HCA use cases, the contiguous compressed KV within $[0, \text{cmpThreshold})$ is used; in CSA use cases, the compressed KV is collected on demand using TopK indices, and only the blocks where $\text{beginIdx} < \text{cmpThreshold}$ are retained.
 
-  The newly added INT8 CSA on Atlas A2/A3 reuses the existing 512-block computation flow in the S2 direction: the Vector dequantizes the INT8 records of the two KV inputs into floating-point blocks of the same type as Q and hands them to the Cube to complete the QK and PV matrix multiplications. Softmax and output updates follow the Online Softmax mathematical relations described below.
+  INT8 CSA reuses the existing 512-block computation flow in the S2 direction: the Vector dequantizes the INT8 records of the two KV inputs into floating-point blocks of the same type as Q and hands them to the Cube to complete the QK and PV matrix multiplications. Softmax and output updates follow the Online Softmax mathematical relations described below.
 
   The attention computation uses Online Softmax (Flash Attention V2). The S2 dimension is processed in a loop with a tile size of 512, and sinks is used as the initial maximum value of the softmax for each row:
 
@@ -208,7 +211,7 @@ aclnnStatus aclnnMixedQuantSparseFlashMla(
       <td>oriKvOptional (aclTensor*)</td>
       <td>Input</td>
       <td>Original KV input tensor. Key and Value share the same data.</td>
-      <td>For A2/A3 INT8 CSA, mandatory INT8 packed records with kvD=608; see INT8 CSA Usage. For Ascend 950PR&950DT modes 1/2, the FP8 record packing is described under quantMode. For A2/A3 TurboQuant mode 3, use the same FLOAT16 or BFLOAT16 type as q, with kvD=512.</td>
+      <td>Required. Mode 1 uses INT8 or FP8 records (kvD=608). Mode 2 uses FP8 records (kvD=584). Mode 3 uses the same FLOAT16 or BFLOAT16 type as q (kvD=512).</td>
       <td>FLOAT8_E4M3FN, FLOAT16, BFLOAT16, INT8</td>
       <td>ND</td>
       <td>        <ul>
@@ -216,7 +219,7 @@ aclnnStatus aclnnMixedQuantSparseFlashMla(
           <li>If layoutKv is BSND: (b, oriKvS, kvN, kvD)</li>
           <li>If layoutKv is TND: (oriKvT, kvN, kvD)</li>
         </ul>
-        kvN supports only 1. For A2/A3 INT8 CSA, kvD=608 for all supported quantMode values; other paths use the kvD specified for their quantMode.
+        kvN must be 1. The value of kvD depends on quantMode.
       </td>
       <td>√</td>
     </tr>
@@ -224,7 +227,7 @@ aclnnStatus aclnnMixedQuantSparseFlashMla(
       <td>cmpKvOptional (aclTensor*)</td>
       <td>Input</td>
       <td>Compressed KV input tensor. Key and Value share the same data.</td>
-      <td>Mandatory for CSA/HCA and omitted for SWA. A2/A3 INT8 CSA requires INT8 packed records with kvD=608. Ascend 950PR&950DT modes 1/2 use the FP8 packing described under quantMode. A2/A3 TurboQuant mode 3 uses UINT8 TQ4 records with kvD=258.</td>
+      <td>Required for CSA/HCA and omitted for SWA. Modes 1 and 2 use the same record layout as oriKvOptional. Mode 3 uses UINT8 TQ4 records (kvD=258).</td>
       <td>FLOAT8_E4M3FN, UINT8, INT8</td>
       <td>ND</td>
       <td>        <ul>
@@ -232,7 +235,7 @@ aclnnStatus aclnnMixedQuantSparseFlashMla(
           <li>When layoutKv is BSND: (b, cmpKvS, kvN, kvD)</li>
           <li>When layoutKv is TND: (cmpKvT, kvN, kvD)</li>
         </ul>
-        kvN supports only 1. For A2/A3 INT8 CSA, kvD=608 for all supported quantMode values; other paths use the kvD specified for their quantMode.
+        kvN must be 1. The value of kvD depends on quantMode.
       </td>
       <td>√</td>
     </tr>
@@ -407,8 +410,8 @@ aclnnStatus aclnnMixedQuantSparseFlashMla(
     <tr>
       <td>quantMode (int64_t)</td>
       <td>Input</td>
-      <td>Indicates the quantization mode. Supports 1, 2, and 3, and Q is not quantized.<ul><li>quantMode=1: q uses BFLOAT16, and the nope part of oriKvOptional and cmpKvOptional uses per-token-group quantization with groupSize=64. Each token is formed by concatenating rope (64 BFLOAT16 values), nope (448 FLOAT8_E4M3FN values), scale (7 BFLOAT16 values), and pad (18 bytes), with kvD=608.</li><li>quantMode=2: q uses BFLOAT16, and the nope part of oriKvOptional and cmpKvOptional uses per-token-group quantization with groupSize=64. Each token contains nope (448 FLOAT8_E4M3FN values), rope (64 BFLOAT16 values), scale (7 FLOAT8_E8M0 values), and pad (1 byte), with kvD=584. Only layoutKvOptional=PA_BBND is supported, and within a block the data is organized as blockSize*(nope+rope)+blockSize*(scale+pad).</li><li>For quantMode=1 or quantMode=2, oriKvOptional and cmpKvOptional support using UINT8 or FLOAT8_E4M3FN as a single-byte storage view, while the underlying byte content remains unchanged. The actual type of each field is as described above.</li><li>quantMode=3: indicates the TurboQuant path with fused TQ4 dequantization, which only supports the CSA scenario. q uses FLOAT16 or BFLOAT16; oriKvOptional remains unquantized with the same data type as q and kvD=512; cmpKvOptional uses UINT8 to store TQ4 data. The 512-dimensional data of each token is encoded as 256 bytes of 4-bit codebook indices, followed by a 2-byte FLOAT16 per-token scale, totaling 258 bytes with kvD=258. Both KV inputs use the PA_BBND layout with shapes (blockNum, blockSize, 1, 512) and (blockNum, blockSize, 1, 258), respectively. The codebook is consistent with the TurboQuant quantization side, and no external codebook or scale parameter is added.</li></ul></td>
-      <td>A2/A3 INT8 CSA requires quantMode=1 and the 608-byte INT8 record; see INT8 CSA Usage. A2/A3 TurboQuant uses 3. Ascend 950PR&950DT supports 1/2: mode 1 packs rope (64 BFLOAT16), nope (448 FLOAT8_E4M3FN), scale (7 BFLOAT16), and pad (18 bytes), totaling 608 bytes; mode 2 packs nope (448 FLOAT8_E4M3FN), rope (64 BFLOAT16), scale (7 FLOAT8_E8M0), and pad (1 byte), totaling 584 bytes, with PA_BBND only. FP8 storage views preserve the underlying bytes and must not be used as INT8 numeric payloads.</td>
+      <td>Indicates the quantization mode. Supports 1, 2, and 3, and Q is not quantized.<ul><li>quantMode=1 (INT8 CSA): q uses FLOAT16 or BFLOAT16. Both KV inputs use 608-byte INT8 records per token.</li><li>quantMode=1 (FP8): q uses BFLOAT16, and the nope part of oriKvOptional and cmpKvOptional uses per-token-group quantization with groupSize=64. Each token is formed by concatenating rope (64 BFLOAT16 values), nope (448 FLOAT8_E4M3FN values), scale (7 BFLOAT16 values), and pad (18 bytes), with kvD=608.</li><li>quantMode=2: q uses BFLOAT16, and the nope part of oriKvOptional and cmpKvOptional uses per-token-group quantization with groupSize=64. Each token contains nope (448 FLOAT8_E4M3FN values), rope (64 BFLOAT16 values), scale (7 FLOAT8_E8M0 values), and pad (1 byte), with kvD=584. Only layoutKvOptional=PA_BBND is supported, and within a block the data is organized as blockSize*(nope+rope)+blockSize*(scale+pad).</li><li>For FP8 in modes 1 and 2, oriKvOptional and cmpKvOptional support using UINT8 or FLOAT8_E4M3FN as a single-byte storage view, while the underlying byte content remains unchanged. The actual type of each field is as described above.</li><li>quantMode=3: indicates the TurboQuant path with fused TQ4 dequantization, which only supports the CSA scenario. q uses FLOAT16 or BFLOAT16; oriKvOptional remains unquantized with the same data type as q and kvD=512; cmpKvOptional uses UINT8 to store TQ4 data. The 512-dimensional data of each token is encoded as 256 bytes of 4-bit codebook indices, followed by a 2-byte FLOAT16 per-token scale, totaling 258 bytes with kvD=258. Both KV inputs use the PA_BBND layout with shapes (blockNum, blockSize, 1, 512) and (blockNum, blockSize, 1, 258), respectively. The codebook is consistent with the TurboQuant quantization side, and no external codebook or scale parameter is added.</li></ul></td>
+      <td>Mode 1 supports INT8 CSA and FP8. Mode 2 supports FP8 with PA_BBND only. Mode 3 uses TurboQuant TQ4. See Constraints for the modes supported by each product.</td>
       <td>-</td>
       <td>-</td>
       <td>-</td>
@@ -673,8 +676,6 @@ aclnnStatus aclnnMixedQuantSparseFlashMla(
 
 ## Constraints
 
-For A2/A3 INT8 CSA, use [INT8 CSA Usage](#int8-csa-usage) for data types, packing, required inputs, and supported combinations. The detailed FP8 validation tables below describe the Ascend 950PR&950DT path. For A2/A3 TurboQuant, see [TurboQuant Parameter Constraints](../README_en.md#turboquant-parameter-constraints).
-
 - Deterministic computation
 
   - aclnnMixedQuantSparseFlashMla defaults to a deterministic implementation. The same input yields the same result across multiple calls.
@@ -686,7 +687,7 @@ For A2/A3 INT8 CSA, use [INT8 CSA Usage](#int8-csa-usage) for data types, packin
   - In sparse computation scenarios where `quantMode=1/2` and the corresponding `oriMaskMode` or `cmpMaskMode` is 0, `oriTopkLengthOptional` and `cmpTopkLengthOptional` indicate the length of `oriSparseIndicesOptional` and `cmpSparseIndicesOptional` that actually participates in computation, respectively. The length value at valid q positions must be non-negative. The actual computation length is the smaller of this value and the size of the last dimension of the corresponding index Tensor, and the part exceeding the index width does not participate in computation. `quantMode=3` does not support these two length inputs.
   - When calling `aclnnMixedQuantSparseFlashMlaMetadata`, if the main operator passes in `oriSparseIndicesOptional` or `cmpSparseIndicesOptional`, the corresponding `oriTopk` or `cmpTopk` must equal the size of the last dimension of that index Tensor, ensuring that the core splitting and the main operator use the same index width.
   - cmpResidualKvOptional is used with cmpRatio to restore the KV length before compression. The value of each batch must be less than cmpRatio. This parameter can be passed in only when cmpMaskMode is 3 and cmpRatio is not 1; it cannot be passed in when cmpMaskMode is 0 or cmpRatio is 1.
-  - attnOut: tensor type, the output in the formula. The supported data types are FLOAT16 and BFLOAT16 for A2/A3 CSA, and BFLOAT16 for Ascend 950PR&950DT. The supported data format is ND. Constraint: The shape of this output parameter must be the same as that of input parameter q, and the dtype must be the same as q.
+  - attnOut: tensor type, the output in the formula. The supported data types are FLOAT16 and BFLOAT16. The supported data format is ND. Constraint: The shape of this output parameter must be the same as that of input parameter q, and the dtype must be the same as q.
   - When returnSoftmaxLse=False, an empty tensor with shape [0] is returned (as a placeholder, carrying no valid data); when returnSoftmaxLse=True, a FLOAT32 log-sum-exp result is returned.
   - cuSeqlensQOptional, cuSeqlensOriKvOptional, and cuSeqlensCmpKvOptional must satisfy that the first element is 0 and the sequence is non-decreasing overall, that is, each element is not less than its previous value.
   - When layoutKv is PA_BBND, oriKvOptional and cmpKvOptional support non-contiguous storage along axis 0. For a non-contiguous Tensor, the stride of each dimension must not be 0. Other forms of non-contiguity are not supported.
@@ -694,22 +695,22 @@ For A2/A3 INT8 CSA, use [INT8 CSA Usage](#int8-csa-usage) for data types, packin
 
 ### Product Differentiation Constraints
 
-<!-- npu="950" id7 -->
-- <term>Ascend 950PR&950DT products</term>:
+<!-- npu="950,960" id11 -->
+- <term>Ascend 950PR&950DT products</term> and <term>Ascend 960DT products</term>:
   - Only `quantMode=1/2` is supported. The data types of q and attnOut are BFLOAT16, and the data types of oriKvOptional and cmpKvOptional are FLOAT8_E4M3FN.
   - The parameter group constraints below apply to the `quantMode=1/2` use case.
-<!-- end id7 -->
+<!-- end id11 -->
 
-<!-- npu="A3,910b" id8 -->
+<!-- npu="A3,910b" id12 -->
 - <term>Atlas A2 products</term> and <term>Atlas A3 products</term>:
-  - INT8 CSA is newly supported. See "INT8 CSA Usage" below for the constraints; the following items are the constraints of the original TurboQuant path.
+  - Use `quantMode=1` for INT8 CSA. Both KV inputs require INT8 records with `kvD=608`. See "INT8 CSA Usage" below for the constraints; the following items are the constraints of the original TurboQuant path.
   - The `quantMode=3` TurboQuant path is supported.
   - q and attnOut: `layoutQOptional` is TND; the data type is FLOAT16 or BFLOAT16 and must be consistent; qN is a multiple of 4 from 4 to 128, qD is 512, and qT is allowed to be 0.
   - oriKvOptional and cmpKvOptional: both must be passed in, and `layoutKvOptional` is PA_BBND. The data type of oriKvOptional is consistent with q, and kvD is 512; the data type of cmpKvOptional is UINT8, and kvD is 258. The blockSize of both is a multiple of 16 from 16 to 1024.
   - Sparse and PA parameters: cmpSparseIndicesOptional, oriBlockTableOptional, and cmpBlockTableOptional must be passed in. The shape of cmpSparseIndicesOptional is (qT, 1, 512) or (qT, 1, 1024). oriSparseIndicesOptional, oriTopkLengthOptional, and cmpTopkLengthOptional must not be passed in.
   - Sequence parameters: cuSeqlensQOptional and sequsedOriKvOptional must be passed in. cuSeqlensOriKvOptional, cuSeqlensCmpKvOptional, sequsedQOptional, and sequsedCmpKvOptional must not be passed in.
   - Mask and compression parameters: `oriMaskMode=4`, `cmpMaskMode=3`, `oriWinLeft>=0`, `oriWinRight=0`, and `cmpRatio` supports only 4 and 128. cmpResidualKvOptional must not be passed in.
-<!-- end id8 -->
+<!-- end id12 -->
 
 ### Feature Parameter Group
 
@@ -1388,7 +1389,7 @@ PagedAttention is enabled when layoutKv is PA_BBND.
     </tbody>
 </table>
 
-<!-- npu="A3,910b" id14 -->
+<!-- npu="A3,910b" id13 -->
 #### INT8 CSA Usage
 
 On <term>Atlas A2 products</term> and <term>Atlas A3 products</term>, enable INT8 CSA with `quantMode=1` and both KV inputs using INT8. The 608-byte packing below references A5 mode 1. INT8 inputs do not support `quantMode=2/3`. q and attnOut use FLOAT16 or BFLOAT16, with matching types and shapes. The Q head dimension is 512, the number of Q heads is 1 to 128, and the number of KV heads is 1. oriKvOptional and cmpKvOptional are both mandatory INT8 Tensors with a last dimension of 608; cmpSparseIndicesOptional is mandatory, oriSparseIndicesOptional must not be passed in, and `topkValueMode=1`.
@@ -1410,9 +1411,9 @@ In the pure SWA scenario, only `oriKvOptional` is passed for sliding-window atte
 
 See [INT8 CSA Parameter Constraints in the README](../README_en.md#int8-csa-parameter-constraints) for the complete parameter and byte protocol constraints.
 
-<!-- end id14 -->
+<!-- end id13 -->
 
-<!-- npu="A3,910b" id13 -->
+<!-- npu="A3,910b" id14 -->
 #### Quantization Mode 3 Usage
 
 <term>Atlas A2 products</term> and <term>Atlas A3 products</term>: The following constraints apply to the `quantMode=3` use case. All the following fields are existing parameters, and no new positional parameters are added. The newly added Tensor data types and layouts take effect only under `quantMode=3`.
@@ -1432,11 +1433,11 @@ See [INT8 CSA Parameter Constraints in the README](../README_en.md#int8-csa-para
 | metadataOptional | Mandatory, generated by the preceding Metadata API using the same `quantMode=3` and the same input attributes. INT32, shape `(ceil((9 × AIC + 8 × AIV) / 1024) × 1024,)` |
 
 `sinksOptional` and Softmax LSE continue to use the original parameters and return format.
-<!-- end id13 -->
+<!-- end id14 -->
 
 ## Example
 
-The existing FP8 example below applies to Ascend 950PR&950DT products. For A2/A3 INT8 CSA, prepare the packed INT8 records and inputs specified above.
+The example below uses FP8 records. For INT8 CSA, prepare the packed records and inputs described in [INT8 CSA Usage](#int8-csa-usage).
 
 The sample code is as follows, for reference only. For details about the compilation and execution process, see [Compile and Run Samples](../../../docs/en/context/compile_and_run_sample.md).
 

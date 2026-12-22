@@ -4,24 +4,27 @@
 
 ## 产品支持情况
 
-<!-- npu="950" id1 -->
-- <term>Ascend 950PR&950DT系列产品</term>：不支持
+<!-- npu="960" id1 -->
+- <term>Ascend 960DT系列产品</term>：不支持
 <!-- end id1 -->
-<!-- npu="A3" id2 -->
-- <term>Atlas A3系列产品</term>：支持
+<!-- npu="950" id2 -->
+- <term>Ascend 950PR&950DT系列产品</term>：不支持
 <!-- end id2 -->
-<!-- npu="910b" id3 -->
-- <term>Atlas A2系列产品</term>：支持
+<!-- npu="A3" id3 -->
+- <term>Atlas A3系列产品</term>：支持
 <!-- end id3 -->
-<!-- npu="310b" id4 -->
-- <term>Atlas 200I/500 A2推理产品</term>：不支持
+<!-- npu="910b" id4 -->
+- <term>Atlas A2系列产品</term>：支持
 <!-- end id4 -->
-<!-- npu="310p" id5 -->
-- <term>Atlas推理系列产品</term>：不支持
+<!-- npu="310b" id5 -->
+- <term>Atlas 200I/500 A2推理产品</term>：不支持
 <!-- end id5 -->
-<!-- npu="910" id6 -->
-- <term>Atlas训练系列产品</term>：不支持
+<!-- npu="310p" id6 -->
+- <term>Atlas推理系列产品</term>：不支持
 <!-- end id6 -->
+<!-- npu="910" id7 -->
+- <term>Atlas训练系列产品</term>：不支持
+<!-- end id7 -->
 
 ## 功能说明
 
@@ -188,9 +191,9 @@ aclnnStatus aclnnSparseFlashAttentionV3(
 - `layoutKvOptional`为`BSND`或`TND`时，必须与`layoutQueryOptional`一致；为`PA_BSND`时，Query支持`BSND`或`TND`。
 - attentionOut为FLOAT16或BFLOAT16时须与query类型一致。
 
-  <!-- npu="A3,910b" id14 -->
+  <!-- npu="A3,910b" id9 -->
   - <term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>：支持attentionOut输出FLOAT32。
-  <!-- end id14 -->
+  <!-- end id9 -->
 
 - 支持sparseBlockSizeOptional整除block_size。
 
@@ -201,16 +204,16 @@ aclnnStatus aclnnSparseFlashAttentionV3(
 
 - returnSoftmaxLse为True时，layoutKvOptional约束如下：
 
-  <!-- npu="A3,910b" id12 -->
+  <!-- npu="A3,910b" id11 -->
   - <term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>：
     - 支持layoutKvOptional为PA_BSND。
-  <!-- end id12 -->
+  <!-- end id11 -->
 
 - 仅在layoutKvOptional为PA_BSND时，key、value和keyRopeOptional支持首轴非连续，其余轴必须连续。
 
-  <!-- npu="A3,910b" id15 -->
+  <!-- npu="A3,910b" id12 -->
   - <term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>：PA_BSND场景下，key、value和传入的keyRopeOptional的首轴stride须为各自每个token元素数的整数倍，换算成token行数后的物理页间距不得小于逻辑页大小。key和value的物理页间距必须一致，RoPE缓存可使用独立的物理页间距。
-  <!-- end id15 -->
+  <!-- end id12 -->
 
 - 参数sinksOptional不支持传入。
 

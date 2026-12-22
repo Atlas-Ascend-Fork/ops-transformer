@@ -4,24 +4,27 @@
 
 ## Applicable Products
 
-<!-- npu="950" id1 -->
-- <term>Ascend 950PR&950DT products</term>: Supported
+<!-- npu="960" id1 -->
+- <term>Ascend 960DT products</term>: Supported
 <!-- end id1 -->
-<!-- npu="A3" id2 -->
-- <term>Atlas A3 products</term>: Supported
+<!-- npu="950" id2 -->
+- <term>Ascend 950PR&950DT products</term>: Supported
 <!-- end id2 -->
-<!-- npu="910b" id3 -->
-- <term>Atlas A2 products</term>: Supported
+<!-- npu="A3" id3 -->
+- <term>Atlas A3 products</term>: Supported
 <!-- end id3 -->
-<!-- npu="310b" id4 -->
-- <term>Atlas 200I/500 A2 inference products</term>: Not supported
+<!-- npu="910b" id4 -->
+- <term>Atlas A2 products</term>: Supported
 <!-- end id4 -->
-<!-- npu="310p" id5 -->
-- <term>Atlas inference products</term>: Not supported
+<!-- npu="310b" id5 -->
+- <term>Atlas 200I/500 A2 inference products</term>: Not supported
 <!-- end id5 -->
-<!-- npu="910" id6 -->
-- <term>Atlas training products</term>: Not supported
+<!-- npu="310p" id6 -->
+- <term>Atlas inference products</term>: Not supported
 <!-- end id6 -->
+<!-- npu="910" id7 -->
+- <term>Atlas training products</term>: Not supported
+<!-- end id7 -->
 
 ## Function
 
@@ -143,7 +146,7 @@ aclnnStatus aclnnSparseFlashAttentionV2(
       <td>value (aclTensor)</td>
       <td>Input</td>
       <td>Value input of the attention structure.</td>
-      <td>Supports passing a null pointer. When a null pointer is passed, key is used as value. Does not support null tensor.<br>On Atlas A2/A3 with sparseBlockSizeOptional set to 1, 2, or 4, and on Ascend 950PR/950DT with it set to 1, the operator uses key as value. A non-null value must match key element by element.</td>
+      <td>A null pointer is allowed and causes key to be used as value. Empty tensors are not supported. When sparseBlockSizeOptional is 1, 2, or 4, key is used as value. A non-null value must match key element by element. See Constraints for the values supported by each product.</td>
       <td>FLOAT16, BFLOAT16</td>
       <td>ND</td>
       <td>The shape is the same as that of key.</td>
@@ -518,14 +521,14 @@ aclnnStatus aclnnSparseFlashAttentionV2(
 - This API supports use in inference scenarios.
 - N1 support:
 
-  <!-- npu="950" id7 -->
-  - <term>Ascend 950PR&950DT products</term>:
+  <!-- npu="950,960" id8 -->
+  - <term>Ascend 950PR&950DT products</term> and <term>Ascend 960DT products</term>:
     - N1 supports a range of 1-128.
-  <!-- end id7 -->
-  <!-- npu="A3,910b" id8 -->
+  <!-- end id8 -->
+  <!-- npu="A3,910b" id9 -->
   - <term>Atlas A3 products</term>, <term>Atlas A2 products</term>:
     - N1 supports any integer from 1 to 128.
-  <!-- end id8 -->
+  <!-- end id9 -->
 
 - N2 supports only 1.
 - block_size is the number of tokens in a block. The value of block_size must be a multiple of 16, with a maximum of 1024.
@@ -534,30 +537,38 @@ aclnnStatus aclnnSparseFlashAttentionV2(
 - The data types of the query, key, and value parameters must be consistent.
 - sparse_block_size must be divisible by block_size.
 
-  <!-- npu="950" id9 -->
-  - <term>Ascend 950PR&950DT products</term>:
+  <!-- npu="950,960" id10 -->
+  - <term>Ascend 950PR&950DT products</term> and <term>Ascend 960DT products</term>:
     - Only sparse_block_size 1 is supported.
-  <!-- end id9 -->
-  <!-- npu="A3,910b" id10 -->
+    - If supplied, `value` must match `key` element by element.
+  <!-- end id10 -->
+  <!-- npu="A3,910b" id11 -->
   - <term>Atlas A3 products</term>, <term>Atlas A2 products</term>:
     - Supports [1,128], and the value must be a power of 2. In the PageAttention use case, sparse_block_size must be divisible by block_size.
-  <!-- end id10 -->
+    - When `sparseBlockSizeOptional` is 1, 2, or 4, the operator uses `key` as `value`. If supplied, `value` must match `key` element by element.
+  <!-- end id11 -->
 
 - When returnSoftmaxLse is True, layoutKvOptional is constrained as follows:
 
-  <!-- npu="950" id11 -->
-  - <term>Ascend 950PR&950DT products</term>:
+  <!-- npu="950,960" id12 -->
+  - <term>Ascend 950PR&950DT products</term> and <term>Ascend 960DT products</term>:
     - layoutKvOptional must be PA_BSND.
-  <!-- end id11 -->
-  <!-- npu="A3,910b" id12 -->
+  <!-- end id12 -->
+  <!-- npu="A3,910b" id13 -->
   - <term>Atlas A3 products</term>, <term>Atlas A2 products</term>:
     - layoutKvOptional must be PA_BSND, returning softmaxMax and softmaxSum. The default value is still False.
-  <!-- end id12 -->
+  <!-- end id13 -->
 
 - key, value, and keyRopeOptional support axis-0 non-contiguity only when layoutKvOptional is PA_BSND; all other axes must be contiguous.
-- For PA_BSND on <term>Ascend 950PR&950DT products</term>, each cache axis-0 stride must be divisible by its number of elements per token. The physical page pitches, measured in token rows, must be at least the logical page size.
-- For PA_BSND on Atlas A2/A3 products, each cache axis-0 stride must be divisible by its number of elements per token. The physical page pitches, measured in token rows, must be at least the logical page size. The pitches of key and value must match. The pitch of keyRopeOptional may differ.
-- The sinks parameter is supported only on Ascend 950PR&950DT products.
+<!-- npu="950,960" id14 -->
+- For PA_BSND on <term>Ascend 950PR&950DT products</term> and <term>Ascend 960DT products</term>, each cache axis-0 stride must be divisible by its number of elements per token. The physical page pitches, measured in token rows, must be at least the logical page size.
+<!-- end id14 -->
+<!-- npu="A3,910b" id15 -->
+- For PA_BSND on <term>Atlas A2 products</term> and <term>Atlas A3 products</term>, each cache axis-0 stride must be divisible by its number of elements per token. The physical page pitches, measured in token rows, must be at least the logical page size. The pitches of key and value must match. The pitch of keyRopeOptional may differ.
+<!-- end id15 -->
+<!-- npu="950,960" id16 -->
+- The sinks parameter is supported only on Ascend 950PR&950DT and Ascend 960DT products.
+<!-- end id16 -->
 
 ## Example
 

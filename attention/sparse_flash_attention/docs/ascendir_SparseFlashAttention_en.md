@@ -2,24 +2,27 @@
 
 ## Product Support
 
-<!-- npu="950" id1 -->
-- <term>Ascend 950PR&950DT products</term>: supported
+<!-- npu="960" id1 -->
+- <term>Ascend 960DT products</term>: supported
 <!-- end id1 -->
-<!-- npu="A3" id2 -->
-- <term>Atlas A3 products</term>: supported
+<!-- npu="950" id2 -->
+- <term>Ascend 950PR&950DT products</term>: supported
 <!-- end id2 -->
-<!-- npu="910b" id3 -->
-- <term>Atlas A2 products</term>: supported
+<!-- npu="A3" id3 -->
+- <term>Atlas A3 products</term>: supported
 <!-- end id3 -->
-<!-- npu="310b" id4 -->
-- <term>Atlas 200I/500 A2 inference products</term>: not supported
+<!-- npu="910b" id4 -->
+- <term>Atlas A2 products</term>: supported
 <!-- end id4 -->
-<!-- npu="310p" id5 -->
-- <term>Atlas inference products</term>: not supported
+<!-- npu="310b" id5 -->
+- <term>Atlas 200I/500 A2 inference products</term>: not supported
 <!-- end id5 -->
-<!-- npu="910" id6 -->
-- <term>Atlas training products</term>: not supported
+<!-- npu="310p" id6 -->
+- <term>Atlas inference products</term>: not supported
 <!-- end id6 -->
+<!-- npu="910" id7 -->
+- <term>Atlas training products</term>: not supported
+<!-- end id7 -->
 
 ## Description
 
@@ -179,7 +182,7 @@ REG_OP(SparseFlashAttention)
       <td>sinks (tensor)</td>
       <td>Optional input</td>
       <td>Learnable sinks information in the attention structure.</td>
-      <td>Only <term>Ascend 950PR&950DT products</term> are supported.</td>
+      <td>Optional. See Constraints for supported products.</td>
       <td>float32</td>
       <td>ND</td>
       <td>[Q_N]</td>
@@ -300,7 +303,7 @@ REG_OP(SparseFlashAttention)
           <li>Default value: false.</li>
         </ul>
       </td>
-      <td>True returns the statistics and false does not. Atlas A2/A3 products support PA_BSND and return softmax_max and softmax_sum. The default remains false.</td>
+      <td>True returns softmax_max and softmax_sum. False (default) returns neither.</td>
       <td>bool</td>
       <td>-</td>
       <td>-</td>
@@ -347,14 +350,29 @@ REG_OP(SparseFlashAttention)
 - query_rope and key_rope must be both null pointers or both non-null tensors: if both are null pointers, rope is not used and attention is computed only on the 512-dimensional nope part; if both are non-null tensors, their Dr values are equal to 64. Empty tensors are not supported.
 - sparse_block_size constraints:
   - sparse_block_size must evenly divide block_size.
-  - <term>Ascend 950PR&950DT products</term>: only sparse_block_size of 1 is supported.
+  <!-- npu="950,960" id8 -->
+  - <term>Ascend 950PR&950DT products</term> and <term>Ascend 960DT products</term>: only sparse_block_size of 1 is supported.
+  <!-- end id8 -->
+  <!-- npu="A3,910b" id9 -->
   - <term>Atlas A3 products</term> and <term>Atlas A2 products</term>: values in [1,128] are supported and must be powers of 2. In the PageAttention scenario, sparse_block_size must evenly divide block_size.
+  <!-- end id9 -->
 - Q_N support:
-  - <term>Ascend 950PR&950DT products</term>: Q_N values from 1 to 128 are supported. Only when layout_kv is PA_BSND, key, value, and key_rope support non-contiguous tensors on axis 0.
+  <!-- npu="950,960" id10 -->
+  - <term>Ascend 950PR&950DT products</term> and <term>Ascend 960DT products</term>: Q_N values from 1 to 128 are supported. Only when layout_kv is PA_BSND, key, value, and key_rope support non-contiguous tensors on axis 0.
+  <!-- end id10 -->
+  <!-- npu="A3,910b" id11 -->
   - <term>Atlas A3 products</term> and <term>Atlas A2 products</term>: Q_N values from 1 to 128 (any integer) are supported. Only PA_BSND supports axis-0 non-contiguity of key, value, and key_rope; all other axes must be contiguous.
-- For PA_BSND on <term>Ascend 950PR&950DT products</term>, each cache axis-0 stride must be divisible by its number of elements per token. The physical page pitches, measured in token rows, must be at least the logical page size.
-- For PA_BSND on Atlas A2/A3 products, each cache axis-0 stride must be divisible by its number of elements per token. The physical page pitches, measured in token rows, must be at least the logical page size. The pitches of key and value must match. The pitch of key_rope may differ.
-- sinks is supported only on <term>Ascend 950PR&950DT products</term>.
+  <!-- end id11 -->
+<!-- npu="950,960" id12 -->
+- For PA_BSND on <term>Ascend 950PR&950DT products</term> and <term>Ascend 960DT products</term>, each cache axis-0 stride must be divisible by its number of elements per token. The physical page pitches, measured in token rows, must be at least the logical page size.
+<!-- end id12 -->
+<!-- npu="A3,910b" id13 -->
+- For PA_BSND on <term>Atlas A2 products</term> and <term>Atlas A3 products</term>, each cache axis-0 stride must be divisible by its number of elements per token. The physical page pitches, measured in token rows, must be at least the logical page size. The pitches of key and value must match. The pitch of key_rope may differ.
+- On <term>Atlas A2 products</term> and <term>Atlas A3 products</term>, setting `return_softmax_lse` to True supports `layout_kv=PA_BSND` and returns `softmax_max` and `softmax_sum`.
+<!-- end id13 -->
+<!-- npu="950,960" id14 -->
+- sinks is supported only on <term>Ascend 950PR&950DT products</term> and <term>Ascend 960DT products</term>.
+<!-- end id14 -->
 
 ## Invocation Example
 

@@ -4,24 +4,27 @@
 
 ## Applicable Products
 
-<!-- npu="950" id1 -->
-- <term>Ascend 950PR&950DT products</term>: Supported
+<!-- npu="960" id1 -->
+- <term>Ascend 960DT products</term>: Supported
 <!-- end id1 -->
-<!-- npu="A3" id2 -->
-- <term>Atlas A3 products</term>: Supported
+<!-- npu="950" id2 -->
+- <term>Ascend 950PR&950DT products</term>: Supported
 <!-- end id2 -->
-<!-- npu="910b" id3 -->
-- <term>Atlas A2 products</term>: Supported
+<!-- npu="A3" id3 -->
+- <term>Atlas A3 products</term>: Supported
 <!-- end id3 -->
-<!-- npu="310b" id4 -->
-- <term>Atlas 200I/500 A2 inference products</term>: Not supported
+<!-- npu="910b" id4 -->
+- <term>Atlas A2 products</term>: Supported
 <!-- end id4 -->
-<!-- npu="310p" id5 -->
-- <term>Atlas inference products</term>: Not supported
+<!-- npu="310b" id5 -->
+- <term>Atlas 200I/500 A2 inference products</term>: Not supported
 <!-- end id5 -->
-<!-- npu="910" id6 -->
-- <term>Atlas training products</term>: Not supported
+<!-- npu="310p" id6 -->
+- <term>Atlas inference products</term>: Not supported
 <!-- end id6 -->
+<!-- npu="910" id7 -->
+- <term>Atlas training products</term>: Not supported
+<!-- end id7 -->
 
 ## Function
 
@@ -137,8 +140,8 @@ cann_ops_transformer.kv_quant_sparse_flash_attention(
 - This API can be called in single-operator mode.
 - In non-PageAttention use cases, `layout_query` and `layout_kv` must be set to the same value.
 - If `return_softmax_lse=False`, an empty float32 placeholder tensor of shape `[0]` is returned. If `return_softmax_lse=True`, the float32 softmax_max and softmax_sum results are returned.
-<!-- npu="950" id7 -->
-- <term>Ascend 950PR&950DT products</term>:
+<!-- npu="950,960" id8 -->
+- <term>Ascend 950PR&950DT products</term> and <term>Ascend 960DT products</term>:
   - The data types of key and value support only float8_e4m3, int8, and hifloat8.
   - The parameter `sparse_block_size` supports only 1.
   - key supports non-contiguous axis 0 only when `layout_kv` is `PA_BSND`.
@@ -146,16 +149,16 @@ cann_ops_transformer.kv_quant_sparse_flash_attention(
   - If key/value is hifloat8, `sparse_size` (the last dimension of sparse_indices) supports only 2048.
   - TQ4 INT4 mode (key\_quant\_mode=3, value\_quant\_mode=3) is not supported. If 3 is passed in, the tiling check rejects it.
   - `rope_head_dim` supports only 64. If 0 is passed in, the tiling check rejects it.
-<!-- end id7 -->
+<!-- end id8 -->
 
-<!-- npu="A3,910b" id8 -->
+<!-- npu="A3,910b" id9 -->
 - <term>Atlas A3 products</term> and <term>Atlas A2 products</term>:
   - The parameter `sparse_block_size` supports only 1.
   - Q_N of query supports 1 to 128.
   - The data types of key and value support only int8.
   - TQ4 INT4 mode (key\_quant\_mode=value\_quant\_mode=3) is supported. The KV_D of key/value is 386, and both quantization modes must be set to 3 at the same time. A TQ4 slot consists of 512 int4 values, 64 BF16 RoPE values, and 1 FP16 scale.
   - When rope\_head\_dim is 0, only key\_quant\_mode=value\_quant\_mode=2, quant\_scale\_repo\_mode=1, and tile\_size=128 are supported. The Q_D of query is 512, and the KV_D of key/value is 528. Each slot consists of 512 INT8 values and 4 FLOAT32 scales.
-<!-- end id8 -->
+<!-- end id9 -->
 
 ## Deterministic Computation
 

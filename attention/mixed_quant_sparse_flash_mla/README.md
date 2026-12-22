@@ -4,6 +4,7 @@
 
 | 产品                                                         |  是否支持 |
 | :----------------------------------------------------------  | :------: |
+|<term>Ascend 960DT系列产品</term>                        |     √    |
 |<term>Ascend 950PR&950DT系列产品</term>                        |     √    |
 |<term>Atlas A3系列产品</term>                                  |     √    |
 |<term>Atlas A2系列产品</term>                                  |     √    |
@@ -39,7 +40,7 @@
 
 ## 参数说明
 
-<term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>的INT8 CSA场景，数据类型及存储协议见[INT8 CSA参数约束](#int8-csa参数约束)。下表`quant_mode=1/2/4`的量化记录说明适用于<term>Ascend 950PR&950DT系列产品</term>；A2/A3的INT8场景使用该小节列出的类型组合。
+<term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>的INT8 CSA场景，数据类型及存储协议见[INT8 CSA参数约束](#int8-csa参数约束)。下表`quant_mode=1/2/4`的量化记录说明适用于<term>Ascend 950PR&950DT系列产品</term>和<term>Ascend 960DT系列产品</term>；A2/A3的INT8场景使用该小节列出的类型组合。
 
 <table style="undefined;table-layout: fixed; width: 1576px">
   <colgroup>
@@ -288,7 +289,7 @@
 
 ## 约束说明
 
-- <term>Ascend 950PR&950DT系列产品</term>：支持<code>quant_mode=1/2/4</code>。<code>q</code>和<code>attn_out</code>仅支持BFLOAT16，<code>q_d=512</code>，<code>kv_n=1</code>。
+- <term>Ascend 950PR&950DT系列产品</term>和<term>Ascend 960DT系列产品</term>：支持<code>quant_mode=1/2/4</code>。<code>q</code>和<code>attn_out</code>仅支持BFLOAT16，<code>q_d=512</code>，<code>kv_n=1</code>。
   - <code>quant_mode=1</code>：<code>ori_kv</code>和<code>cmp_kv</code>的存储类型支持FLOAT8_E4M3FN和UINT8，<code>kv_d</code>均为608。<code>q_n</code>支持1到128，<code>layout_kv</code>支持BSND、TND和PA_BBND，<code>topk_value_mode</code>支持1和2。
   - <code>quant_mode=2</code>：<code>ori_kv</code>和<code>cmp_kv</code>的存储类型支持FLOAT8_E4M3FN和UINT8，<code>kv_d</code>均为584。<code>q_n</code>支持1到128，<code>layout_kv</code>仅支持PA_BBND，<code>topk_value_mode</code>支持1和2。
   - <code>quant_mode=4</code>：<code>ori_kv</code>和<code>cmp_kv</code>的存储类型仅支持UINT8，<code>kv_d</code>分别为544和320。<code>q_n</code>支持1到64，<code>layout_kv</code>支持BSND、TND和PA_BBND，<code>topk_value_mode</code>仅支持1。
@@ -409,7 +410,7 @@
 
 `sinks`和Softmax LSE继续使用原有参数及返回形式。
 
-<term>Ascend 950PR&950DT系列产品</term>的`quant_mode=1`和`quant_mode=2`参数校验条件保持不变。
+<term>Ascend 950PR&950DT系列产品</term>和<term>Ascend 960DT系列产品</term>的`quant_mode=1`和`quant_mode=2`参数校验条件保持不变。
 
 ### 性能样例
 
