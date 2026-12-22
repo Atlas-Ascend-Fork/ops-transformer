@@ -36,11 +36,29 @@ constexpr AscendC::MicroAPI::CastTrait castTraitReciprocal = {
     AscendC::RoundMode::CAST_RINT,
 };
 
+enum class ScaleAlg : int64_t {
+    MSE_FIRST = 0,
+    UNBIASED = 1
+};
+
+constexpr float SCALE_HALVING_THRESHOLD_EB_MSE_FIRST = 4.0f;
+constexpr float SCALE_HALVING_THRESHOLD_EC_MSE_FIRST = 2.0f;
+constexpr float SCALE_HALVING_THRESHOLD_EB_UNBIASED = 3.75f;
+constexpr float SCALE_HALVING_THRESHOLD_EC_UNBIASED = 1.875f;
+
 template <typename TX>
-__aicore__ inline void VFProcessSwigluHiF4InvScaleAndQuant(
-    const LocalTensor<int32_t>& yQuantLocal, const LocalTensor<float>& xLocal, const LocalTensor<uint8_t>& eaLocal,
-    const LocalTensor<uint32_t>& ebLocal, const LocalTensor<uint8_t>& ecLocal, const uint32_t curColNum)
+__aicore__ inline void VFProcessSwigluHiF4InvScaleAndQuant(const LocalTensor<int32_t>& yQuantLocal,
+                                                           const LocalTensor<float>& xLocal,
+                                                           const LocalTensor<uint8_t>& eaLocal,
+                                                           const LocalTensor<uint32_t>& ebLocal,
+                                                           const LocalTensor<uint8_t>& ecLocal,
+                                                           const uint32_t curColNum, const int64_t scaleAlg)
 {
+    const bool unbiased = scaleAlg == static_cast<int64_t>(ScaleAlg::UNBIASED);
+    const bfloat16_t ebThreshold =
+        static_cast<bfloat16_t>(unbiased ? SCALE_HALVING_THRESHOLD_EB_UNBIASED : SCALE_HALVING_THRESHOLD_EB_MSE_FIRST);
+    const bfloat16_t ecThreshold =
+        static_cast<bfloat16_t>(unbiased ? SCALE_HALVING_THRESHOLD_EC_UNBIASED : SCALE_HALVING_THRESHOLD_EC_MSE_FIRST);
     __local_mem__ int32_t* yQuantLocalAddr = (__local_mem__ int32_t*)yQuantLocal.GetPhyAddr();
     __local_mem__ float* xLocalAddr = (__local_mem__ float*)xLocal.GetPhyAddr();
     __local_mem__ uint8_t* eaLocalAddr = (__local_mem__ uint8_t*)eaLocal.GetPhyAddr();
@@ -167,13 +185,13 @@ __aicore__ inline void VFProcessSwigluHiF4InvScaleAndQuant(
             Interleave(maxPer8, tmp, maxPer8, maxPer8); // 64 -> 128
 
             Mul(maxPer8, maxPer8, vb16EaRecBf16, maskAll);
-            CompareScalar<bfloat16_t, CMPMODE::GE>(ebMask, maxPer8, 4, maskAll);
+            CompareScalar<bfloat16_t, CMPMODE::GE>(ebMask, maxPer8, ebThreshold, maskAll);
             DataCopyUnAlign<uint32_t>(ebLocalAddr, ebMask, uregEb);
             Select(maxPer8Coeff, numHalf, numOne, ebMask);
 
             Mul(maxPer4, maxPer4, vb16EaRecBf16, maskAll);
             Mul(maxPer4, maxPer4, maxPer8Coeff, maskAll);
-            CompareScalar<bfloat16_t, CMPMODE::GE>(ecMask, maxPer4, 2, maskAll);
+            CompareScalar<bfloat16_t, CMPMODE::GE>(ecMask, maxPer4, ecThreshold, maskAll);
             Select(maxPer4Coeff, numHalf, numOne, ecMask);
             DataCopy<uint8_t, PostLiteral::POST_MODE_UPDATE, MaskDist::DIST_PACK>(ecLocalAddr, ecMask, 16);
 
@@ -259,7 +277,7 @@ __aicore__ inline void VFProcessDynamicHiFp4Quant(const LocalTensor<int8_t>& yLo
                                                   const LocalTensor<uint32_t>& ebBuf,
                                                   const LocalTensor<uint8_t>& ecWriteBuf,
                                                   const LocalTensor<uint16_t>& ecReadBuf, const uint16_t curRowNum,
-                                                  const uint32_t curColNum)
+                                                  const uint32_t curColNum, const int64_t scaleAlg)
 {
     const uint32_t xRowStride = CeilAlign(RoundUp<TX>(curColNum), 512);
     const uint32_t cacheCol = (curColNum + 1) / 2;
@@ -274,7 +292,7 @@ __aicore__ inline void VFProcessDynamicHiFp4Quant(const LocalTensor<int8_t>& yLo
         LocalTensor<int32_t> quantOutI32 = yLocal.template ReinterpretCast<int32_t>();
 
         VFProcessSwigluHiF4InvScaleAndQuant<TX>(quantOutI32[r * cacheRowStride / sizeof(int32_t)], xFloat, eaBuf, ebBuf,
-                                                ecWriteBuf, curColNum);
+                                                ecWriteBuf, curColNum, scaleAlg);
         VFProcessSwigluGroupQuantScale(scaleLocal[r * scaleRowStrideTs].template ReinterpretCast<uint16_t>(), eaBuf,
                                        ebBuf.template ReinterpretCast<uint8_t>(), ecReadBuf, curColNum);
     }

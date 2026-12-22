@@ -1458,7 +1458,7 @@
       ]
     },
     {
-      "bin_filename": "IndexerQuantCache_float4_e2m1_float8_e8m0_bf16",
+      "bin_filename": "IndexerQuantCache_hifloat4_hifloat4_scale_fp16",
       "inputs": [
         {
           "name": "cache",
@@ -1483,7 +1483,7 @@
         {
           "name": "x",
           "index": 2,
-          "dtype": "bf16",
+          "dtype": "float16",
           "format": "ND",
           "paramType": "required",
           "shape": [

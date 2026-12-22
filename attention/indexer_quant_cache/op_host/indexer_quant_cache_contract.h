@@ -22,6 +22,12 @@ constexpr int64_t HIFLOAT_QUANT_MODE = 2;
 constexpr int64_t MXFP4_QUANT_MODE = 3;
 constexpr int64_t HIFP4_QUANT_MODE = 4;
 
+inline bool IsValidScaleAlg(int64_t mode, int64_t alg, ge::DataType cache)
+{
+    return alg == 0 || (alg == 1 && ((mode == MXFP4_QUANT_MODE && cache == ge::DT_FLOAT4_E2M1) ||
+                                     (mode == HIFP4_QUANT_MODE && cache == Ops::Transformer::DT_HIFLOAT4)));
+}
+
 inline bool IsValidQuantTypes(int64_t mode, ge::DataType cache, ge::DataType scale, ge::DataType x, ge::DataType slots)
 {
     if ((x != ge::DT_FLOAT16 && x != ge::DT_BF16) || slots != ge::DT_INT32) {

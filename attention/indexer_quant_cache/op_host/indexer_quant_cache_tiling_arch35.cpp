@@ -152,6 +152,31 @@ bool IndexerQuantCacheTiling::GetCacheViewLayout(size_t inputIdx, int64_t& block
     return true;
 }
 
+ge::graphStatus IndexerQuantCacheTiling::GetHiFloat4BlockStride(size_t inputIdx, int64_t width, int64_t& stride)
+{
+    const auto* shape = context_->GetInputShape(inputIdx);
+    const int64_t blocks = shape->GetShape().GetDim(CACHE_BLOCKNUM_DIM);
+    OP_CHECK_IF(blockSize_ > std::numeric_limits<int64_t>::max() / width,
+                OP_LOGE(context_->GetNodeName(), "HiFloat4 block size overflow"), return ge::GRAPH_FAILED);
+    const int64_t blockWidth = blockSize_ * width;
+    stride = blockWidth;
+    if (context_->InputIsView(inputIdx)) {
+        const auto* view = context_->GetInputStride(inputIdx);
+        OP_CHECK_IF(view == nullptr || view->GetDimNum() != CACHE_VIEW_DIM_NUM ||
+                        (width > 1 && view->GetStride(CACHE_HEAD_DIM) != 1) ||
+                        (blockSize_ > 1 && view->GetStride(CACHE_BLOCKSIZE_DIM) != width),
+                    OP_LOGE(context_->GetNodeName(), "HiFloat4 requires a contiguous layout within each block"),
+                    return ge::GRAPH_FAILED);
+        if (blocks > 1) {
+            stride = view->GetStride(CACHE_BLOCKNUM_DIM);
+        }
+    }
+    const int64_t capacity = shape->GetStorageShape().GetShapeSize();
+    OP_CHECK_IF(stride < blockWidth || capacity < blockWidth || (blocks - 1) > (capacity - blockWidth) / stride,
+                OP_LOGE(context_->GetNodeName(), "HiFloat4 blocks overlap or exceed storage"), return ge::GRAPH_FAILED);
+    return ge::GRAPH_SUCCESS;
+}
+
 ge::graphStatus IndexerQuantCacheTiling::ValidateCache4D(size_t inputIdx, const char* inputName, int64_t& lastDim)
 {
     // 4D-only 契约: 用逻辑(origin/view) shape 做维数门禁。连续 4D tensor 与 4D 分页 strided view
@@ -258,10 +283,11 @@ ge::graphStatus IndexerQuantCacheTiling::GetShapeAttrsInfoInner()
                 OP_LOGE(context_->GetNodeName(), "quant_mode should be in [0,4], got %ld", quantMode_),
                 return ge::GRAPH_FAILED);
 
-    OP_CHECK_IF(quantMode_ == HIFP4_QUANT_MODE &&
-                    (npuArch_ != Ops::Base::DAV_9201 && npuArch_ != Ops::Base::DAV_9202 || d_ % HIFP4_GROUP_SIZE != 0),
-                OP_LOGE(context_->GetNodeName(), "HiFloat4 requires ASCEND960DT and d aligned to 64."),
-                return ge::GRAPH_FAILED);
+    OP_CHECK_IF(
+        quantMode_ == HIFP4_QUANT_MODE &&
+            ((npuArch_ != Ops::Base::DAV_9201 && npuArch_ != Ops::Base::DAV_9202) || d_ % HIFP4_GROUP_SIZE != 0),
+        OP_LOGE(context_->GetNodeName(), "HiFloat4 requires a supported Ascend 960 device and d aligned to 64."),
+        return ge::GRAPH_FAILED);
 
     for (size_t idx = 0; idx < INPUT_COUNT; ++idx) {
         OP_CHECK_NULL_WITH_CONTEXT(context_, context_->GetInputDesc(idx));
@@ -271,11 +297,10 @@ ge::graphStatus IndexerQuantCacheTiling::GetShapeAttrsInfoInner()
                     context_->GetInputDesc(2)->GetDataType(), context_->GetInputDesc(3)->GetDataType()),
                 OP_LOGE(context_->GetNodeName(), "input dtypes do not match quant_mode"), return ge::GRAPH_FAILED);
 
-    OP_CHECK_IF(
-        scaleAlg_ < 0 || scaleAlg_ > 1 ||
-            (scaleAlg_ == 1 &&
-             (quantMode_ != MXFP4_QUANT_MODE || context_->GetInputDesc(0)->GetDataType() != ge::DT_FLOAT4_E2M1)),
-        OP_LOGE(context_->GetNodeName(), "scale_alg must be 0 or 1; 1 requires MXFP4 E2M1"), return ge::GRAPH_FAILED);
+    OP_CHECK_IF(!indexer_quant_cache::IsValidScaleAlg(quantMode_, scaleAlg_,
+                                                      context_->GetInputDesc(INPUT_CACHE_IDX)->GetDataType()),
+                OP_LOGE(context_->GetNodeName(), "scale_alg must be 0 or 1. Value 1 requires MXFP4 E2M1 or HiFloat4."),
+                return ge::GRAPH_FAILED);
 
     // 每行 scale 个数:
     //   mode0 MX-FP8 / mode3 MX-FP4 : 每 32 个元素一个 scale (标准 MX 块)
@@ -394,8 +419,9 @@ ge::graphStatus IndexerQuantCacheTiling::CalcOpTiling()
     }
     const auto& cacheShape = context_->GetInputShape(INPUT_CACHE_IDX)->GetShape();
     const auto& scaleShape = context_->GetInputShape(INPUT_SCALE_IDX)->GetShape();
-    OP_CHECK_IF(scaleAlg_ == 1 && (cacheShape.GetDim(CACHE_BLOCKNUM_DIM) != scaleShape.GetDim(CACHE_BLOCKNUM_DIM) ||
-                                   cacheShape.GetDim(CACHE_BLOCKSIZE_DIM) != scaleShape.GetDim(CACHE_BLOCKSIZE_DIM)),
+    OP_CHECK_IF((scaleAlg_ == 1 || quantMode_ == HIFP4_QUANT_MODE) &&
+                    (cacheShape.GetDim(CACHE_BLOCKNUM_DIM) != scaleShape.GetDim(CACHE_BLOCKNUM_DIM) ||
+                     cacheShape.GetDim(CACHE_BLOCKSIZE_DIM) != scaleShape.GetDim(CACHE_BLOCKSIZE_DIM)),
                 OP_LOGE(context_->GetNodeName(), "cache and cache_scale blockNum/blockSize must match"),
                 return ge::GRAPH_FAILED);
     scaleRowStride_ = scaleLastDim;
@@ -409,11 +435,23 @@ ge::graphStatus IndexerQuantCacheTiling::CalcOpTiling()
     int64_t scaleViewBlockSize = 0;
     int64_t scaleViewRowStride = 0;
     int64_t scaleViewBlockStride = 0;
-    bool cacheHasView =
+    const bool cacheHasView =
+        quantMode_ != HIFP4_QUANT_MODE &&
         GetCacheViewLayout(INPUT_CACHE_IDX, cacheViewBlockSize, cacheViewRowStride, cacheViewBlockStride);
-    bool scaleHasView =
+    const bool scaleHasView =
+        quantMode_ != HIFP4_QUANT_MODE &&
         GetCacheViewLayout(INPUT_SCALE_IDX, scaleViewBlockSize, scaleViewRowStride, scaleViewBlockStride);
-    if (cacheHasView && scaleHasView) {
+    if (quantMode_ == HIFP4_QUANT_MODE &&
+        (context_->InputIsView(INPUT_CACHE_IDX) || context_->InputIsView(INPUT_SCALE_IDX))) {
+        // Either tensor may be paged independently. Cache strides are in 4-bit elements, scale strides in 32-bit words.
+        blockSize_ = cacheShape.GetDim(CACHE_BLOCKSIZE_DIM);
+        if (GetHiFloat4BlockStride(INPUT_CACHE_IDX, cacheLastDim, cacheBlockStride_) != ge::GRAPH_SUCCESS ||
+            GetHiFloat4BlockStride(INPUT_SCALE_IDX, scaleLastDim, scaleBlockStride_) != ge::GRAPH_SUCCESS ||
+            CheckMxfp4EvenStride(cacheBlockStride_, "paged-view block stride") != ge::GRAPH_SUCCESS) {
+            return ge::GRAPH_FAILED;
+        }
+        cacheBlockStride_ /= FP4_PACK_NUM;
+    } else if (cacheHasView && scaleHasView) {
         blockSize_ = cacheViewBlockSize;
         cacheRowStride_ = cacheViewRowStride;
         cacheBlockStride_ = cacheViewBlockStride;
@@ -423,7 +461,7 @@ ge::graphStatus IndexerQuantCacheTiling::CalcOpTiling()
         // returns the cache view strides in fp4 ELEMENTS, but the kernel byte-addresses the packed
         // cache (int8 GM), so convert the cache strides to BYTES (÷2). scale (e8m0, 1 byte) is
         // already byte-equal so it is left unchanged.
-        if (quantMode_ == MXFP4_QUANT_MODE || quantMode_ == HIFP4_QUANT_MODE) {
+        if (quantMode_ == MXFP4_QUANT_MODE) {
             // 分页 view 下同样以整字节寻址, row/block stride(fp4 元素)必须为偶数, 否则半字节偏移
             // 无法表达(与上面连续场景 cacheLastDim 的校验同理)。
             if (CheckMxfp4EvenStride(cacheRowStride_, "paged-view row stride") != ge::GRAPH_SUCCESS ||

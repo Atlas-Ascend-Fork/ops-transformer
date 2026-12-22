@@ -23,16 +23,16 @@ namespace ge {
 
 /**
  * @brief Compresses cached key/value data in the Indexer attention epilog stage
- *        by applying block-wise dynamic quantization (FP8/INT8/MX-FP4) with scale factors. \n
+ *        by applying block-wise dynamic quantization (FP8/HiFloat8/MX-FP4/HiFloat4) with scale factors. \n
  *        Supports per-block quantization on the last dimension with optional MX-FP8/MX-FP4 scale format. \n
 
  * @par Inputs:
  * Inputs including:
  * @li cache: The existing key/value cache tensor to be updated in-place. \n
- *   - Data types: float8_e4m3fn, float8_e5m2, uint8, float4_e2m1, float4_e1m2.
+ *   - Data types: float8_e4m3fn, float8_e5m2, uint8, float4_e2m1, float4_e1m2, hifloat4.
  *   - format: ND
  * @li cache_scale: Scale factors for per-block quantization.
- *   - Data types: float32, float8_e8m0.
+ *   - Data types: float32, float8_e8m0, hifloat4_scale.
  *   - format: ND
  * @li x: Input activation tensor to be quantized and written into the cache.
  *   - Data types: float16, bfloat16.
@@ -47,12 +47,14 @@ namespace ge {
  *   - 1: Normal block-wise quantization (default, scale stored as float32)
  *   - 2: HiFloat8 quantization (scale attribute applied)
  *   - 3: MX-FP4 quantization (cache packed as uint8, scale stored as float8_e8m0)
- * @li round_scale: An optional bool attribute. Whether to round the MX-FP8 scale value. Defaults to true.
+ *   - 4: HiFloat4 quantization (one HIFLOAT4_SCALE per 64 elements)
+ * @li round_scale: Round the Normal mode scale up to a power of two. Optional bool, default true.
  * @li x_scale: An optional float attribute. Global scale multiplier for HiFloat8 mode. Defaults to 1.0.
 
  * @li scale_alg: Optional int, default 0 (legacy). 1 uses FP32 amax and power-of-two ceiling
- *   for MX-FP4 E2M1 only, with amax clamped to at least 6 * 2^-126.
+ *   for MX-FP4 E2M1, with amax clamped to at least 6 * 2^-126.
  *   In this mode, a 32-element group containing Inf/NaN produces scale code 0xFF and FP4 +0.
+ *   For HiFloat4, 0 selects mse_first and 1 selects unbiased quantization.
  *   Values outside {0, 1}, or 1 with any other quantization mode/FP4 format, are invalid.
  *
  * @par Outputs:
@@ -63,9 +65,8 @@ namespace ge {
  * @code{.c}
  *  - cache and cache_scale are both input and output (in-place update).
  *  - slot_mapping dimensions should equal x dimensions minus 1.
- *  - The last dimension (d) of x is quantized per 128 elements per block;
- *    MX-FP4 (quant_mode=3) quantizes per 32 elements (standard MX block).
- *  - Ascend 950PR&950DT products.
+ *  - The last dimension (d) of x must be a multiple of 32 and at most 8192.
+ *    HiFloat4 requires a multiple of 64 on supported Ascend 960 devices.
  * @endcode
  */
 REG_OP(IndexerQuantCache)

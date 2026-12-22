@@ -23,15 +23,15 @@
 
 ## Function
 
-- Description: Performs in-place compressed updates on the KV Cache in the Epilog phase of the Indexer attention mechanism. Compresses `float16`/`bfloat16` activations into FP8 (E4M3/E5M2), HiFloat8 (floating-point codes stored in UINT8), or MX-FP4 format through per-block dynamic quantization, and scatters the quantization results and the corresponding `cacheScale` values to the cache based on `slotMapping`. Tokens with a value of -1 are skipped. Supports four quantization modes (MX-FP8, Normal, HiFloat8, and MX-FP4) and allows selecting the scale computation algorithm via `scaleAlg`.
+- Description: Performs in-place compressed updates on the KV Cache in the Epilog phase of the Indexer attention mechanism. Compresses `float16`/`bfloat16` activations into FP8 (E4M3/E5M2), HiFloat8 (floating-point codes stored in UINT8), MX-FP4, or HiFloat4 format through per-block dynamic quantization, and scatters the quantization results and the corresponding `cacheScale` values to the cache based on `slotMapping`. Tokens with a value of -1 are skipped. Supports five quantization modes (MX-FP8, Normal, HiFloat8, MX-FP4, and HiFloat4) and allows selecting the scale computation algorithm via `scaleAlg`.
 
-- Version Evolution: Compatible with [aclnnIndexerQuantCache](aclnnIndexerQuantCache_en.md), and adds the `scaleAlg` parameter to support FP32 amax and scale computation for MX-FP4 (`quantMode=3`) E2M1.
+- Version Evolution: Compatible with [aclnnIndexerQuantCache](aclnnIndexerQuantCache_en.md), and adds the `scaleAlg` parameter to support FP32 amax and scale computation for MX-FP4 (`quantMode=3`) E2M1. It also supports unbiased HiFloat4 quantization on Ascend 960DT.
 
 - Formula:
 
-  Calculates the amax of each group along the last dimension (d axis) of `x` based on the quantization granularity and quantizes each group into the target dtype. Let $x_g$ denote group g (one group per 32 elements in MX-FP8/MX-FP4 mode; the entire row as one group in Normal/HiFloat8 mode):
+  Calculates the amax of each group along the last dimension (d axis) of `x` based on the quantization granularity and quantizes each group into the target dtype. Let $x_g$ denote group g (one group per 32 elements in MX-FP8/MX-FP4 mode; 64 elements in HiFloat4 mode, the entire row as one group in Normal/HiFloat8 mode):
 
-  - Use case 1 (`scaleAlg=0`): Same formula as [aclnnIndexerQuantCache](aclnnIndexerQuantCache_en.md), supporting `quantMode=0/1/2/3`:
+  - Use case 1 (`scaleAlg=0`): Same formula as [aclnnIndexerQuantCache](aclnnIndexerQuantCache_en.md), supporting `quantMode=0/1/2/3/4`:
 
     $$
     scale_g = \frac{\max(|x_g|)}{Q\_MAX}, \quad q_i = \mathrm{round}\left(\frac{x_i}{scale_g}\right)
@@ -43,8 +43,9 @@
     - `quantMode=1` (Normal): dynamic per-row quantization; `scale` is stored as `float32`. When `roundScale=true`, positive `scale` is rounded up to $2^{\lceil\log_2(scale)\rceil}$ for quantization and writeback.
     - `quantMode=2` (HiFloat8): outputs HiFloat8 after $x \times xScale$ without updating `cacheScaleRef`.
     - `quantMode=3` (MX-FP4): quantizes every 32 elements to FP4 (2 FP4 values packed per byte), and stores `scale` as `float8_e8m0`.
+    - `quantMode=4` (HiFloat4) uses mse_first. The Eb and Ec thresholds are 4 and 2.
 
-  - Use case 2 (`scaleAlg=1`): Supported only when `quantMode=3` and `cacheRef` has data type `FLOAT4_E2M1`. For each 32-element finite group $x_g$, computes amax, scale, and quantized values in FP32:
+  - Use case 2 (`scaleAlg=1`): For `quantMode=3` and `FLOAT4_E2M1`, the operator computes amax, scale and quantized values in FP32 for each finite group of 32 elements $x_g$.
 
     $$
     amax_g = \max\left(\max(|x_g|),\ 6 \times 2^{-126}\right), \quad t_g = \mathrm{FP32}\left(amax_g \times \mathrm{FP32}\left(\frac{1}{6}\right)\right)
@@ -55,6 +56,8 @@
     $$
 
     The scale is stored in `float8_e8m0` (all-zero groups produce scale code 1), and two FP4 values are packed per byte. If a group contains Inf or NaN, its scale is written as E8M0 NaN code `0xFF` and its FP4 values are written as positive zeros without affecting other groups. `roundScale` and `xScale` have no effect in this mode.
+
+    For `quantMode=4`, unbiased HiFloat4 quantization uses thresholds of 3.75 for Eb and 1.875 for Ec. Each group of 64 values shares one E6M2 scale Ea. An eight-value subgroup sets its Eb bit when its maximum absolute value scaled by 1/Ea reaches 3.75. Each four-value subgroup applies an additional factor of 1/2 when Eb is set, then sets Ec if the scaled maximum reaches 1.875. The four scale bytes encode Ea, eight Eb bits and sixteen Ec bits. `roundScale` and `xScale` have no effect.
 
 - Example:
 
@@ -127,9 +130,9 @@ aclnnStatus aclnnIndexerQuantCacheV2(
     <tr>
       <td>cacheRef (aclTensor*)</td>
       <td>Input/Output</td>
-      <td>Paged KV Cache of the current layer, updated in place, corresponding to the quantization target in the formula. In MX-FP4 mode, two FP4 values are packed per byte.</td>
+      <td>Paged KV Cache of the current layer, updated in place, corresponding to the quantization target in the formula. In MX-FP4 and HiFloat4 modes, two FP4 values are packed per byte.</td>
       <td><ul><li>Empty tensors are not supported.</li><li>Serves as both input and output (in-place operation).</li><li>The data type must match quantMode and scaleAlg.</li><li>Only 4D shape [blockNum, blockSize, 1, headDim] is supported, with dim2 fixed to 1; non-contiguity is supported only along blockNum (paging).</li></ul></td>
-      <td>FLOAT8_E4M3FN, FLOAT8_E5M2, UINT8, FLOAT4_E2M1, FLOAT4_E1M2</td>
+      <td>FLOAT8_E4M3FN, FLOAT8_E5M2, UINT8, FLOAT4_E2M1, FLOAT4_E1M2, HIFLOAT4</td>
       <td>ND</td>
       <td>[blockNum, blockSize, 1, headDim] (num_slots = blockNum × blockSize)</td>
       <td>√</td>
@@ -139,7 +142,7 @@ aclnnStatus aclnnIndexerQuantCacheV2(
       <td>Input/Output</td>
       <td>Per-block quantization scale factor, updated in place, corresponding to scale in the formula.</td>
       <td><ul><li>Empty tensors are not supported.</li><li>Serves as both input and output (in-place operation); unchanged in HiFloat8 mode.</li><li>The data type must match quantMode.</li><li>Only 4D shape [blockNum, blockSize, 1, scaleHeadDim] is supported, with dim2 fixed to 1 and scaleHeadDim ≥ scaleCol; non-contiguity is supported only along blockNum (paging).</li></ul></td>
-      <td>FLOAT, FLOAT8_E8M0</td>
+      <td>FLOAT, FLOAT8_E8M0, HIFLOAT4_SCALE</td>
       <td>ND</td>
       <td>[blockNum, blockSize, 1, scaleHeadDim] (scaleHeadDim ≥ scaleCol)</td>
       <td>√</td>
@@ -148,7 +151,7 @@ aclnnStatus aclnnIndexerQuantCacheV2(
       <td>x (const aclTensor*)</td>
       <td>Input</td>
       <td>Activation input to be quantized, corresponding to x in the formula.</td>
-      <td><ul><li>Empty tensors are not supported.</li><li>The last dimension d must be divisible by 32 and d ≤ 8192.</li></ul></td>
+      <td><ul><li>Empty tensors are not supported.</li><li>The last dimension d must be divisible by 32 and d ≤ 8192. HiFloat4 requires a multiple of 64.</li></ul></td>
       <td>FLOAT16, BFLOAT16</td>
       <td>ND</td>
       <td>[..., d] (product of leading dimensions is bs)</td>
@@ -168,7 +171,7 @@ aclnnStatus aclnnIndexerQuantCacheV2(
       <td>quantMode (int64_t)</td>
       <td>Input</td>
       <td>Quantization mode.</td>
-      <td>Supported values: 0 (MX-FP8), 1 (Normal), 2 (HiFloat8), 3 (MX-FP4). Only 3 is supported when scaleAlg=1.</td>
+      <td>Supported values are 0 (MX-FP8), 1 (Normal), 2 (HiFloat8), 3 (MX-FP4) and 4 (HiFloat4). With scaleAlg=1, use 3 (E2M1) or 4.</td>
       <td>-</td>
       <td>-</td>
       <td>-</td>
@@ -198,7 +201,7 @@ aclnnStatus aclnnIndexerQuantCacheV2(
       <td>scaleAlg (int64_t)</td>
       <td>Input</td>
       <td>Scale computation algorithm selector.</td>
-      <td>Supported values: 0 (existing algorithm) and 1 (FP32 quantization algorithm for MX-FP4 E2M1). Recommended value: 0.</td>
+      <td>0 preserves the original algorithm. 1 selects FP32 scale computation for MX-FP4 E2M1 or unbiased quantization for HiFloat4.</td>
       <td>-</td>
       <td>-</td>
       <td>-</td>
@@ -253,7 +256,7 @@ aclnnStatus aclnnIndexerQuantCacheV2(
     <tr>
       <td rowspan="4">ACLNN_ERR_PARAM_INVALID</td>
       <td rowspan="4">161002</td>
-      <td>scaleAlg is outside {0, 1}, or scaleAlg=1 with quantMode != 3 or cacheRef dtype != FLOAT4_E2M1.</td>
+      <td>scaleAlg is outside {0, 1}, or scaleAlg=1 is used with a format other than MX-FP4 E2M1 or HiFloat4.</td>
     </tr>
     <tr>
       <td>Any of cacheRef, cacheScaleRef, x, or slotMapping is an empty tensor.</td>
@@ -296,12 +299,13 @@ aclnnStatus aclnnIndexerQuantCacheV2(
 - Batch consistency: aclnnIndexerQuantCacheV2 defaults to a batch-consistent implementation.
 - Data type combinations must match `quantMode` and `scaleAlg`:
   - `scaleAlg=0`: for `quantMode=0` (MX-FP8), `cacheRef` is `FLOAT8_E4M3FN`/`FLOAT8_E5M2` and `cacheScaleRef` is `FLOAT8_E8M0`; for `quantMode=1/2` (Normal/HiFloat8), `cacheRef` is `FLOAT8_E4M3FN`/`FLOAT8_E5M2`/`UINT8` and `cacheScaleRef` is `FLOAT`; for `quantMode=3` (MX-FP4), `cacheRef` is `FLOAT4_E2M1`/`FLOAT4_E1M2` and `cacheScaleRef` is `FLOAT8_E8M0`.
-  - `scaleAlg=1`: supports only `quantMode=3`, `cacheRef` of `FLOAT4_E2M1`, and `cacheScaleRef` of `FLOAT8_E8M0`.
-- Both `cacheRef` and `cacheScaleRef` support only 4D shapes `[blockNum, blockSize, 1, headDim]` with dim2 fixed to 1, contiguous within each block, and non-contiguous only along `blockNum` (paging). When `scaleAlg=1`, `cacheRef` and `cacheScaleRef` must have equal `blockNum` and equal `blockSize`.
+  - For `quantMode=3` and `scaleAlg=1`, use `FLOAT4_E2M1` for `cacheRef` and `FLOAT8_E8M0` for `cacheScaleRef`.
+  - For `quantMode=4` on Ascend 960DT, both algorithms require `HIFLOAT4` for `cacheRef` and `HIFLOAT4_SCALE` for `cacheScaleRef`.
+- Both `cacheRef` and `cacheScaleRef` support only 4D shapes `[blockNum, blockSize, 1, headDim]` with dim2 fixed to 1, contiguous within each block, and non-contiguous only along `blockNum` (paging). When `scaleAlg=1` or `quantMode=4`, `cacheRef` and `cacheScaleRef` must have equal `blockNum` and equal `blockSize`.
 - `headDim` length constraints:
-  - `cacheRef.headDim` must be at least `d` (counted in logical FP4 elements in MX-FP4 mode, and must be even).
-  - `cacheScaleRef.scaleHeadDim` must be at least `scaleCol` (`scaleCol = d / 32` for `quantMode=0/3`; `scaleCol = 1` for `quantMode=1/2`).
-- The last dimension `d` of `x` must be divisible by 32 and `d <= 8192`.
+  - `cacheRef.headDim` must be at least `d` (counted in logical FP4 elements in MX-FP4 and HiFloat4 modes, and must be even).
+  - `cacheScaleRef.scaleHeadDim` must be at least `scaleCol` (`scaleCol = d / 32` for `quantMode=0/3`; `scaleCol = d / 64` for `quantMode=4`, `scaleCol = 1` for `quantMode=1/2`).
+- The last dimension `d` of `x` must be divisible by 32 and `d <= 8192`. For HiFloat4, `d` must be divisible by 64.
 - The rank of `slotMapping` must equal `rank(x) - 1`. Tokens with value -1 are skipped; valid elements must be in `[0, blockNum × blockSize - 1]` and must be unique (duplicate slots yield undefined results).
 
 ## Sample Code

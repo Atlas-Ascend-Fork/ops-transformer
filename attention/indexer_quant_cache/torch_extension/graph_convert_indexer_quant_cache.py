@@ -129,9 +129,10 @@ if _TORCHAIR_AVAILABLE:
         meta_outputs: TensorSpec = None,
     ):
         # 对外 str quant_mode → 算子侧 int（与 eager 路径共用同一映射）
-        from .indexer_quant_cache import _resolve_quant_mode
+        from .indexer_quant_cache import _resolve_quant_mode, _validate_scale_alg
 
         quant_mode_int = _resolve_quant_mode(quant_mode)
+        _validate_scale_alg(quant_mode_int, scale_alg)
         if quant_mode_int == 4:
             raise NotImplementedError(
                 "IndexerQuantCache hifloat4 currently supports eager execution only."

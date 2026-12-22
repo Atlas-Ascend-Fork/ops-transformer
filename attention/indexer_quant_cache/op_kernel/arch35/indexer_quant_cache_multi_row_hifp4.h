@@ -105,7 +105,8 @@ public:
             LocalTensor<uint16_t> ecReadLocal = ecBuf.Get<uint16_t>();
 
             VFProcessDynamicHiFp4Quant<T0, T2>(cacheLocal, cacheScaleLocal, xLocal, eaLocal, ebLocal, ecWriteLocal,
-                                               ecReadLocal, validIdx, CeilAlign(tilingData->d, ALIGN_PARAM3));
+                                               ecReadLocal, validIdx, CeilAlign(tilingData->d, ALIGN_PARAM3),
+                                               tilingData->scaleAlg);
 
             xQue.template FreeTensor(xLocal);
             cacheQue.template EnQue(cacheLocal);

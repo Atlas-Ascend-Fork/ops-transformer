@@ -40,6 +40,16 @@ def _resolve_quant_mode(quant_mode: Union[str, int]) -> int:
     return int(IndexerQuantMode(quant_mode))  # int/IntEnum：校验取值合法性
 
 
+def _validate_scale_alg(mode: int, scale_alg: int) -> None:
+    if scale_alg not in (0, 1) or (
+        scale_alg == 1
+        and mode not in (IndexerQuantMode.MXFP4, IndexerQuantMode.HIFLOAT4)
+    ):
+        raise ValueError(
+            "scale_alg must be 0 or 1. Value 1 requires mxfp4 E2M1 or hifloat4"
+        )
+
+
 class IndexerQuantCacheOpBuilder(OpBuilder):
     def __init__(self):
         super(IndexerQuantCacheOpBuilder, self).__init__(
@@ -75,6 +85,7 @@ class IndexerQuantCacheOpBuilder(OpBuilder):
             x_scale=1.0,
             scale_alg=0,
         ) -> None:
+            _validate_scale_alg(_resolve_quant_mode(quant_mode), scale_alg)
             return None
 
 
@@ -96,6 +107,7 @@ def _indexer_quant_cache(
     scale_alg: int = 0,
 ) -> None:
     quant_mode_int = _resolve_quant_mode(quant_mode)
+    _validate_scale_alg(quant_mode_int, scale_alg)
     op_module = indexer_quant_cache_op_builder.load()
     args = (cache, cache_scale, x, slot_mapping, quant_mode_int, round_scale, x_scale)
     if scale_alg == 0:

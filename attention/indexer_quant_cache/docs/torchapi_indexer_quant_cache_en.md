@@ -30,7 +30,7 @@
 
 - **Description**:
 
-    Performs in-place quantization and compression updates on the KV Cache in the Epilog phase of the Indexer attention mechanism, encapsulating aclnnIndexerQuantCache. Quantizes float16/bfloat16 activation values x into FP8 (E4M3/E5M2), HiFloat8, or MX-FP4 based on the quantization granularity (32 elements per group in mxfp8/mxfp4 mode, and an entire row per group in fp8/hifloat8 mode), and scatters the quantization results and corresponding scales to cache/cache_scale based on slot_mapping. Tokens with a value of -1 in slot_mapping are skipped. Supports four quantization modes: mxfp8, fp8, hifloat8, and mxfp4 (see quant_mode in Parameters for the meaning of each mode).
+    IndexerQuantCache quantizes float16 or bfloat16 activations and updates the KV cache in place. It supports mxfp8, fp8, hifloat8, mxfp4 and hifloat4. A slot_mapping value of -1 skips the token. The Torch operator calls aclnnIndexerQuantCache for scale_alg=0 and aclnnIndexerQuantCacheV2 for scale_alg=1.
 
 - Semantics:
 
@@ -105,8 +105,9 @@ cann_ops_transformer.indexer_quant_cache(cache, cache_scale, x, slot_mapping, *,
                 <li><code>"fp8"</code> (internal 1): per-token dynamic FP8 quantization. An entire row (headDim) is one group, the output is FP8 (e4m3/e5m2), each row has one float32 scale (scaleCol=1), and cache_scale is float.</li>
                 <li><code>"hifloat8"</code> (internal 2): HiFloat8 static quantization (scaled by x_scale and then converted to HiFloat8). An entire row is one group, and cache_scale is float.</li>
                 <li><code>"mxfp4"</code> (internal 3): MX-FP4 microscaling quantization. x is grouped every 32 elements, the output is FP4 (2 values packed per byte), each group has one e8m0 scale, and cache_scale is float8_e8m0.</li>
+                <li><code>"hifloat4"</code> (internal 4) quantizes groups of 64 elements on Ascend 960DT in eager mode only.</li>
             </ul>
-            In the following Constraints section, quant_mode=0/1/2/3 refers to the corresponding internal int values listed above.</td>
+            In the following Constraints section, quant_mode=0/1/2/3/4 refers to the corresponding internal int values listed above.</td>
         <td>STR</td>
         <td>-</td>
     </tr>
@@ -130,7 +131,7 @@ cann_ops_transformer.indexer_quant_cache(cache, cache_scale, x, slot_mapping, *,
         <td>scale_alg</td>
         <td>int</td>
         <td>Optional</td>
-        <td>Scale algorithm selection: 0 preserves the existing algorithm; 1 supports mxfp4 (quant_mode=3) E2M1 only, computing per-32-element amax in FP32 and using <code>2^ceil(log2(amax/6))</code> (rounded up to a power of 2) as scale. Default value: 0.</td>
+        <td>Scale algorithm selection: 0 preserves the existing algorithm; 1 for mxfp4 E2M1 computes per-32-element amax in FP32 and uses <code>2^ceil(log2(amax/6))</code> (rounded up to a power of 2) as scale. For HiFloat4, 0 selects mse_first and 1 selects unbiased quantization. The default is 0.</td>
         <td>INT</td>
         <td>-</td>
     </tr>
@@ -148,11 +149,12 @@ This API has no return value. The computation results are written in-place direc
 - This API supports use in inference scenarios.
 - This API can be called in single-operator mode.
 - The combination of data types of cache and cache_scale must match quant_mode: for fp8/hifloat8 mode, cache_scale is float; for mxfp8/mxfp4 mode, cache_scale is float8_e8m0; for mxfp4 mode, cache is FP4 (packed as uint8).
+- In `hifloat4` mode, `d` must be a multiple of 64. Use `torch.uint8` for `cache` (at least `d / 2` bytes per row) and `torch.float32` for `cache_scale` (at least `d / 64` encoded scale words per row). The float32 tensor stores raw HIFLOAT4_SCALE bits. Both tensors must have matching block counts and block sizes.
 - Both cache and cache_scale (in all quantization modes, including HiFloat8) support only the four-dimensional shape `[blockNum, blockSize, 1, headDim]`, where the second-to-last dimension is fixed to 1 (one quantization vector per token); num_slots = blockNum × blockSize.
 - cache/cache_scale supports non-contiguous layout only along the blockNum dimension: blocks need not be tightly packed, but data within each block must be contiguous.
 - headDim length constraints:
-  - cache.headDim ≥ d (MX-FP4 is counted in fp4 elements; d fp4 values occupy ⌈d/2⌉ bytes);
-  - cache_scale.headDim ≥ scaleCol, where scaleCol = ⌈d/32⌉ for mxfp8/mxfp4, and 1 for fp8/hifloat8;
+  - cache.headDim ≥ d (MX-FP4 and HiFloat4 are counted in fp4 elements; d fp4 values occupy ⌈d/2⌉ bytes);
+  - cache_scale.headDim ≥ scaleCol, where scaleCol = ⌈d/32⌉ for mxfp8/mxfp4, d/64 for hifloat4 and 1 for fp8/hifloat8;
   - Example: d=128, quant_mode=0 → scaleCol=4 → cache.headDim ≥ 128 and cache_scale.headDim ≥ 4.
 - The dimension of slot_mapping must equal the dimension of x minus 1, meaning slot_mapping is obtained by flattening all dimensions of x except the last dimension.
 - Tokens with a value of -1 in slot_mapping are skipped without processing; other valid elements must be in the range [0, num_slots - 1] and must not be duplicated. Otherwise, result correctness is not guaranteed.

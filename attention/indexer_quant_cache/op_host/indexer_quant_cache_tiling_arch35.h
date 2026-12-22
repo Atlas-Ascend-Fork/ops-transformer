@@ -96,6 +96,7 @@ public:
     ge::graphStatus CheckMxfp4EvenStride(int64_t stride, const char* name);
 
 private:
+    ge::graphStatus GetHiFloat4BlockStride(size_t inputIdx, int64_t width, int64_t& stride);
     gert::TilingContext* context_ = nullptr;
     IndexerQuantCacheTilingData tilingData_;
     uint64_t coreNum_ = 0;

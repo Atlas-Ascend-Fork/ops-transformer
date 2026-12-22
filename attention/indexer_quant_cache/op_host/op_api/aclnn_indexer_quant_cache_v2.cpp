@@ -14,8 +14,11 @@
 #include "../indexer_quant_cache_contract.h"
 
 #include "aclnn_kernels/common/op_error_check.h"
+#include <limits>
 #include "aclnn_kernels/contiguous.h"
 #include "opdev/make_op_executor.h"
+#include "opdev/platform.h"
+#include "op_host/util/op_const_def.h"
 #include "opdev/op_dfx.h"
 #include "opdev/op_executor.h"
 #include "opdev/op_log.h"
@@ -65,6 +68,10 @@ bool CheckCacheLayout(const aclTensor* t, const char* name)
                 name, static_cast<long>(headDim), static_cast<long>(rowStride));
         return false;
     }
+    if (blockSize <= 0 || headDim <= 0 || blockSize > std::numeric_limits<int64_t>::max() / headDim) {
+        OP_LOGE(ACLNN_ERR_PARAM_INVALID, "%s: invalid blockSize or headDim.", name);
+        return false;
+    }
     if (blockNum > 1 && blockStride < blockSize * headDim) {
         OP_LOGE(ACLNN_ERR_PARAM_INVALID,
                 "%s: stride of blockNum(dim0) must be >= blockSize * headDim(%ld), got %ld. Blocks must not overlap.",
@@ -101,10 +108,19 @@ aclnnStatus aclnnIndexerQuantCacheV2GetWorkspaceSize(aclTensor* cacheRef, aclTen
     OP_CHECK_NULL(x, return ACLNN_ERR_PARAM_NULLPTR);
     OP_CHECK_NULL(slotMapping, return ACLNN_ERR_PARAM_NULLPTR);
 
-    if (scaleAlg != 1 || quantMode != indexer_quant_cache::MXFP4_QUANT_MODE ||
-        cacheRef->GetDataType() != op::DataType::DT_FLOAT4_E2M1) {
-        OP_LOGE(ACLNN_ERR_PARAM_INVALID, "scaleAlg must be 0 or 1; 1 requires MXFP4 E2M1.");
+    if (!indexer_quant_cache::IsValidScaleAlg(quantMode, scaleAlg, cacheRef->GetDataType())) {
+        OP_LOGE(ACLNN_ERR_PARAM_INVALID, "scaleAlg must be 0 or 1. Value 1 requires MXFP4 E2M1 or HiFloat4.");
         return ACLNN_ERR_PARAM_INVALID;
+    }
+    if (quantMode == indexer_quant_cache::HIFP4_QUANT_MODE) {
+        const auto arch = GetCurrentPlatformInfo().GetCurNpuArch();
+        if ((arch != Ops::Base::DAV_9201 && arch != Ops::Base::DAV_9202) ||
+            !indexer_quant_cache::IsValidQuantTypes(quantMode, cacheRef->GetDataType(), cacheScaleRef->GetDataType(),
+                                                    x->GetDataType(), slotMapping->GetDataType())) {
+            OP_LOGE(ACLNN_ERR_PARAM_INVALID,
+                    "HiFloat4 requires a supported Ascend 960 device and matching tensor types.");
+            return ACLNN_ERR_PARAM_INVALID;
+        }
     }
 
     if (cacheRef->IsEmpty() || cacheScaleRef->IsEmpty() || x->IsEmpty() || slotMapping->IsEmpty()) {

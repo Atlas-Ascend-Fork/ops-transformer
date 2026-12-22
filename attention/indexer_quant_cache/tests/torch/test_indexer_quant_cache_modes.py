@@ -98,6 +98,43 @@ class IndexerQuantCacheModes(unittest.TestCase):
             self.assertIs(received, original)
         self.assertEqual(actual[4:], (4, False, 2.0))
 
+    def test_scale_alg_default_and_dispatch(self):
+        args = (object(), object(), object(), object())
+        extension = types.SimpleNamespace(indexer_quant_cache=Mock())
+        with patch.object(
+            self.module.indexer_quant_cache_op_builder,
+            "load",
+            return_value=extension,
+            create=True,
+        ):
+            for mode, number in (("mxfp4", 3), ("hifloat4", 4)):
+                for alg in (0, 1):
+                    self.implementations["Meta"](*args, quant_mode=mode, scale_alg=alg)
+                    self.implementations["PrivateUse1"](
+                        *args, quant_mode=mode, scale_alg=alg
+                    )
+                    suffix = (1,) if alg else ()
+                    extension.indexer_quant_cache.assert_called_with(
+                        *args, number, True, 1.0, *suffix
+                    )
+
+    def test_scale_alg_invalid_before_loading_extension(self):
+        for dispatch in ("Meta", "PrivateUse1"):
+            for mode, alg in (
+                ("fp8", 1),
+                ("hifloat8", 1),
+                ("mxfp8", 1),
+                ("hifloat4", -1),
+                ("hifloat4", 2),
+            ):
+                with (
+                    self.subTest(dispatch=dispatch, mode=mode, alg=alg),
+                    self.assertRaisesRegex(ValueError, "scale_alg"),
+                ):
+                    self.implementations[dispatch](
+                        None, None, None, None, quant_mode=mode, scale_alg=alg
+                    )
+
 
 if __name__ == "__main__":
     unittest.main()

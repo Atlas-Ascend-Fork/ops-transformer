@@ -9,8 +9,8 @@
 # See LICENSE in the root of the software repository for the full text of the License.
 """Torch composition reference. NumPy is used only for TTK dtype/byte bridges.
 
-Modes 0/1/2/3 are supported. HiFloat4 (mode 4) is not implemented by this
-reference. UINT8 means HiFloat8 for the ACLNN Normal interface, but E4M3FN
+HiFloat4 uses packed cache bytes and four encoded scale bytes per group.
+UINT8 means HiFloat8 for the ACLNN Normal interface, but E4M3FN
 for the Torch Normal interface. Both mutable outputs are always compared.
 """
 
@@ -85,12 +85,12 @@ def _attrs(quant_mode, round_scale, x_scale, scale_alg, kwargs):
         ]
     mode = int(mode)
     alg = int(kwargs.get("scaleAlg", scale_alg))
-    if alg not in (0, 1) or (alg == 1 and mode != 3):
-        raise ValueError("scale_alg=1 requires MXFP4 E2M1; scale_alg must be 0 or 1")
-    if mode not in (0, 1, 2, 3):
-        raise NotImplementedError(
-            "Torch reference supports quant_mode 0/1/2/3, not HiFloat4"
+    if alg not in (0, 1) or (alg == 1 and mode not in (3, 4)):
+        raise ValueError(
+            "scale_alg must be 0 or 1. Value 1 requires MXFP4 E2M1 or HiFloat4"
         )
+    if mode not in (0, 1, 2, 3, 4):
+        raise ValueError("quant_mode must be in [0, 4]")
     return (
         mode,
         bool(kwargs.get("roundScale", round_scale)),
@@ -219,6 +219,40 @@ def _fp8(values, mode, round_scale, dtype_name):
     return data.reshape(values.shape), codes if mode == 0 else scales
 
 
+def _hifloat4(values, alg):
+    """One E6M2 scale, eight Eb flags and sixteen Ec flags per 64 values."""
+    rows, d = values.shape
+    if d <= 0 or d > 8192 or d % 64:
+        raise ValueError("HiFloat4 requires d in [64, 8192] aligned to 64")
+    groups = values.bfloat16().reshape(-1, 16, 4)
+    max4 = groups.abs().amax(dim=-1)
+    max8 = max4.reshape(-1, 8, 2).amax(dim=-1)
+    # Kernel constant 0x3e12 in BF16. Round the significand to two fractional bits.
+    sf = (max8.amax(dim=-1, keepdim=True) * (146 / 1024)).float()
+    # E6M2 has no zero. SAT maps zero and underflow to 0x00 (2^-48).
+    sf = sf.clamp_min(2.0**-48)
+    valid = sf < 1.625 * 2.0**15
+    fraction, exponent = torch.frexp(torch.where(valid, sf, 1.0))
+    sig = torch.round(fraction * 8).int()
+    ea = ((exponent - 1 + 48) * 4 + sig - 4).byte().masked_fill(~valid, 255)
+    inv = torch.ldexp(sig.float(), exponent - 3).reciprocal().bfloat16()
+    inv = inv.masked_fill(~valid, float("nan"))
+    eb = max8 * inv >= (3.75 if alg else 4.0)
+    inv8 = (inv * torch.where(eb, 0.5, 1.0)).bfloat16().repeat_interleave(2, dim=-1)
+    ec = max4 * inv8 >= (1.875 if alg else 2.0)
+    inv4 = (inv8 * torch.where(ec, 0.5, 1.0)).bfloat16()
+    # E1M2 has a constant step of 1/4. Ties round to even, with a separate sign bit.
+    scaled = (groups * inv4.unsqueeze(-1)).float().nan_to_num(nan=0.0)
+    codes = torch.round(scaled.abs() * 4).clamp(max=7).byte() | (
+        scaled.signbit().byte() << 3
+    )
+    weights = 1 << torch.arange(8, device=values.device)
+    flags = torch.cat((eb, ec), dim=1).reshape(-1, 3, 8)
+    packed_flags = (flags * weights).sum(dim=-1).byte()
+    scales = torch.cat((ea, packed_flags), dim=1).view(torch.float32)
+    return codes.reshape(rows, d), scales.reshape(rows, d // 64)
+
+
 def _reference(
     cache,
     cache_scale,
@@ -253,8 +287,15 @@ def _reference(
     if slots[valid].unique().numel() != slots[valid].numel():
         raise ValueError("Duplicate nonnegative slots have no deterministic reference")
     name = str(cache.dtype)
-    if mode == 3:
-        data, scales = _fp4(values, alg, "e1m2" in name)
+    if mode in (3, 4):
+        if mode == 4:
+            if cache.shape[:3] != cache_scale.shape[:3]:
+                raise ValueError(
+                    "HiFloat4 cache and cache_scale must have matching leading dimensions"
+                )
+            data, scales = _hifloat4(values, alg)
+        else:
+            data, scales = _fp4(values, alg, "e1m2" in name)
         logical_numpy_fp4 = not isinstance(cache, torch.Tensor) and "float4" in name
         if not logical_numpy_fp4:
             data = data[:, ::2] | (data[:, 1::2] << 4)
@@ -315,7 +356,7 @@ def _encode_mxfp4_ceil_row(x_row, d):
 
 
 class IndexerQuantCacheReference:
-    """GPU Torch composition, not a fused competitor. Modes 0/1/2/3 only."""
+    """GPU Torch composition, not a fused competitor. Supports modes 0 through 4."""
 
     torch_api = False
 
@@ -434,6 +475,9 @@ class IndexerQuantCacheTestSpec:
     # Row scales follow the FP32 amax/coefficient computation and power-of-two
     # rounding above. Compare their stored bits too, including untouched slots.
     tolerance = {
+        "uint8": {"standard": "binary_equal"},
+        "hifloat4": {"standard": "binary_equal"},
+        "hifloat4_scale": {"standard": "binary_equal"},
         "float8_e4m3fn": {"standard": "binary_equal"},
         "float8_e5m2": {"standard": "binary_equal"},
         "float32": {"standard": "binary_equal"},

@@ -11,7 +11,7 @@
 indexer_quant_cache kernel (single-op direct-invoke) golden -- SELF-CONTAINED.
 
 Per-block quantize x and scatter into cache[slot] (+ per-block scale). Two in-place outputs
-(cache, scale). quant_mode 0=MXFP8 1=Normal 2=HiFloat8(scale unchanged) 3=MXFP4. Mirrors
+(cache, scale). quant_mode 0=MXFP8 1=Normal 2=HiFloat8(scale unchanged) 3=MXFP4 4=HiFloat4. Mirrors
 the kernel math; reuses no external module (per-mode independent-golden convention of this repo).
 
 Normal mode stores HiFloat8 encodings in uint8 caches. Only finite elements contribute
@@ -381,6 +381,37 @@ def _encode_mxfp4_ceil_row(x_row, d):
     return data, np.where(bad, 255, exponent + 127).astype(np.uint8)
 
 
+def _encode_hifloat4_row(row, alg, packed):
+    """Independent NumPy reference for 64-element HiFloat4 groups."""
+    from en_dtypes import float4_e1m2
+
+    if row.size == 0 or row.size > 8192 or row.size % 64:
+        raise ValueError("HiFloat4 requires d in [64, 8192] aligned to 64")
+    groups = row.astype(BF16).reshape(-1, 16, 4)
+    max4 = np.abs(groups).max(axis=-1)
+    max8 = max4.reshape(-1, 8, 2).max(axis=-1)
+    sf = (max8.max(axis=-1, keepdims=True) * BF16(146 / 1024)).astype(np.float32)
+    # E6M2 has no zero. SAT maps zero and underflow to 0x00 (2^-48).
+    sf = np.maximum(sf, np.float32(2.0**-48))
+    valid = sf < 1.625 * 2.0**15
+    safe = np.where(valid, sf, np.float32(1))
+    exponent = np.floor(np.log2(safe)).astype(np.int32)
+    mantissa = np.rint(np.ldexp(safe, 2 - exponent))
+    ea = np.where(valid, (exponent + 48) * 4 + mantissa - 4, 255).astype(np.uint8)
+    inv = np.where(valid, 1 / np.ldexp(mantissa, exponent - 2), np.nan).astype(BF16)
+    eb = max8 * inv >= (3.75 if alg else 4.0)
+    inv8 = np.repeat(inv * np.where(eb, BF16(0.5), BF16(1)), 2, axis=-1)
+    ec = max4 * inv8 >= (1.875 if alg else 2.0)
+    inv4 = inv8 * np.where(ec, BF16(0.5), BF16(1))
+    scaled = (groups * inv4[..., None]).astype(np.float32)
+    codes = scaled.astype(float4_e1m2).view(np.uint8).reshape(-1)
+    if packed:
+        codes = codes[::2] | (codes[1::2] << 4)
+    flags = np.packbits(np.concatenate([eb, ec], axis=-1), axis=-1, bitorder="little")
+    scales = np.concatenate([ea, flags], axis=-1).view(np.float32).reshape(-1)
+    return codes, scales
+
+
 def _indexer_core(
     indexer_compress_cache,
     indexer_compress_cache_scale,
@@ -436,9 +467,17 @@ def _indexer_core(
     # MX-FP4 sub-format (E2M1 vs E1M2) is determined by the cache output dtype, not an attr.
     cache_is_e1m2 = "e1m2" in str(cache2d.dtype).lower()
     if scale_alg not in (0, 1) or (
-        scale_alg == 1 and (quant_mode != 3 or "e2m1" not in cache_dtype_name)
+        scale_alg == 1
+        and quant_mode != 4
+        and (quant_mode != 3 or "e2m1" not in cache_dtype_name)
     ):
-        raise ValueError("scale_alg=1 requires MXFP4 E2M1; scale_alg must be 0 or 1")
+        raise ValueError(
+            "scale_alg must be 0 or 1. Value 1 requires MXFP4 E2M1 or HiFloat4"
+        )
+    if quant_mode == 4 and cache.shape[:3] != scale_arr.shape[:3]:
+        raise ValueError(
+            "HiFloat4 cache and cache_scale must have matching leading dimensions"
+        )
 
     for i in range(bs):
         slot = int(sm[i])
@@ -465,9 +504,13 @@ def _indexer_core(
                 c, s = _encode_mxfp4_row_fp16(
                     x_f32[i].astype(np.float16), d, is_e1m2=cache_is_e1m2
                 )
+        elif quant_mode == 4:
+            c, s = _encode_hifloat4_row(
+                x_f32[i], scale_alg, "float4" not in cache_dtype_name
+            )
         else:
             raise NotImplementedError(
-                "indexer_quant_cache golden: quant_mode should be in [0,3], got %d"
+                "indexer_quant_cache golden: quant_mode should be in [0,4], got %d"
                 % quant_mode
             )
         # cache: same itemsize as cache2d -> bit-reinterpret。只写前 len(c) 列, cache 行更宽时余下保持原值。
@@ -526,7 +569,7 @@ class IndexerQuantCacheTestSpec:
             quant_mode=int(quant_mode),
             round_scale=int(round_scale),
             scale=float(x_scale),
-            scale_alg=int(kwargs.get("scale_alg", 0)),
+            scale_alg=int(kwargs.get("scaleAlg", kwargs.get("scale_alg", 0))),
         )
         return [np.ascontiguousarray(cache_out), np.ascontiguousarray(scale_out)]
 
@@ -578,6 +621,8 @@ class IndexerQuantCacheTestSpec:
     #   - fp8 cache  -> binary_equal (official quantized-output rule)
     #   - float32    -> isclose (1e-4 relative by default; exact for pow2 scales)
     tolerance = {
+        "hifloat4": {"standard": "binary_equal"},
+        "hifloat4_scale": {"standard": "binary_equal"},
         "float4_e2m1": {"standard": "binary_equal"},
         "float4_e1m2": {"standard": "binary_equal"},
         "float8_e8m0": {"standard": "binary_equal"},

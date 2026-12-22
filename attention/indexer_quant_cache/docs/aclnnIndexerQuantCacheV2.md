@@ -23,15 +23,15 @@
 
 ## 功能说明
 
-- 接口功能：在Indexer注意力机制的Epilogue阶段，对KV Cache进行原地压缩更新。将`float16`/`bfloat16`的激活值按逐块动态量化（Per-Block Dynamic Quantization）压缩为FP8（E4M3/E5M2）、HiFloat8（UINT8承载浮点编码）、MX-FP4格式，并按`slotMapping`将量化结果与对应`cacheScale`散写到cache，值为-1的token跳过不处理。支持MX-FP8、Normal、HiFloat8、MX-FP4四种量化模式，并支持通过`scaleAlg`选择量化scale计算算法。
+- 接口功能：在Indexer注意力机制的Epilogue阶段，对KV Cache进行原地压缩更新。将`float16`/`bfloat16`的激活值按逐块动态量化（Per-Block Dynamic Quantization）压缩为FP8（E4M3/E5M2）、HiFloat8（UINT8承载浮点编码）、MX-FP4或HiFloat4格式，并按`slotMapping`将量化结果与对应`cacheScale`散写到cache，值为-1的token跳过不处理。支持MX-FP8、Normal、HiFloat8、MX-FP4、HiFloat4五种量化模式，并支持通过`scaleAlg`选择量化scale计算算法。
 
-- 版本演进：本接口兼容[aclnnIndexerQuantCache](aclnnIndexerQuantCache.md)功能，在其基础上新增`scaleAlg`参数，支持MX-FP4（`quantMode=3`）E2M1格式下基于FP32的amax与scale计算算法。
+- 版本演进：本接口兼容[aclnnIndexerQuantCache](aclnnIndexerQuantCache.md)功能，在其基础上新增`scaleAlg`参数，支持MX-FP4（`quantMode=3`）E2M1格式下基于FP32的amax与scale计算算法。在Ascend 960DT上还支持HiFloat4无偏量化。
 
 - 计算公式：
 
-  对`x`的最后一维（d轴）按量化粒度计算每组的amax并量化为目标dtype，记第g组为$x_g$（MX-FP8/MX-FP4模式每32个元素一组；Normal/HiFloat8模式整行一组）：
+  对`x`的最后一维（d轴）按量化粒度计算每组的amax并量化为目标dtype，记第g组为$x_g$（MX-FP8/MX-FP4模式每32个元素一组；HiFloat4模式每64个元素一组，Normal/HiFloat8模式整行一组）：
 
-  - 场景1（`scaleAlg=0`）：与[aclnnIndexerQuantCache](aclnnIndexerQuantCache.md)计算公式一致，支持`quantMode=0/1/2/3`四种量化模式：
+  - 场景1（`scaleAlg=0`）：与[aclnnIndexerQuantCache](aclnnIndexerQuantCache.md)计算公式一致，支持`quantMode=0/1/2/3/4`五种量化模式：
 
     $$
     scale_g = \frac{\max(|x_g|)}{Q\_MAX}, \quad q_i = \mathrm{round}\left(\frac{x_i}{scale_g}\right)
@@ -43,8 +43,9 @@
     - `quantMode=1`（Normal）：按行动态量化，scale存储为`float32`；`roundScale=true`时，对正scale取$2^{\lceil\log_2(scale)\rceil}$用于量化并写回。
     - `quantMode=2`（HiFloat8）：输出为$x \times xScale$后的hifloat8，不更新`cacheScaleRef`。
     - `quantMode=3`（MX-FP4）：按每32个元素量化为FP4（每字节打包2个fp4值），scale存储为`float8_e8m0`。
+    - `quantMode=4`（HiFloat4）采用mse_first算法，Eb和Ec的判定阈值分别为4和2。
 
-  - 场景2（`scaleAlg=1`）：仅支持`quantMode=3`且`cacheRef`数据类型为`FLOAT4_E2M1`。对每32个元素组成的有限值组$x_g$，在FP32精度下计算真实amax、scale和量化值：
+  - 场景2（`scaleAlg=1`）：当`quantMode=3`且`cacheRef`数据类型为`FLOAT4_E2M1`时，对每32个元素组成的有限值组$x_g$，在FP32精度下计算真实amax、scale和量化值：
 
     $$
     amax_g = \max\left(\max(|x_g|),\ 6 \times 2^{-126}\right), \quad t_g = \mathrm{FP32}\left(amax_g \times \mathrm{FP32}\left(\frac{1}{6}\right)\right)
@@ -55,6 +56,8 @@
     $$
 
     其中，scale以`float8_e8m0`存储（全零组的scale编码为1），FP4每字节打包2个值；若组内包含Inf或NaN，该组scale写为E8M0 NaN编码`0xFF`，该组FP4数据写为正零，不影响其他组。`roundScale`与`xScale`在该模式下不生效。
+
+    当`quantMode=4`时，HiFloat4采用无偏量化。每64个元素共享一个E6M2尺度Ea。每8个元素的绝对值最大值乘以Ea的倒数后，大于等于3.75时置Eb为1。每4个元素的绝对值最大值乘以Ea的倒数后，若所在组的Eb为1则再乘以0.5，结果大于等于1.875时置Ec为1。每组4字节的scale依次存储Ea、8个Eb位和16个Ec位。`roundScale`和`xScale`均不生效。
 
 - 示例：
 
@@ -127,9 +130,9 @@ aclnnStatus aclnnIndexerQuantCacheV2(
     <tr>
       <td>cacheRef（aclTensor*）</td>
       <td>输入/输出</td>
-      <td>表示当前层的分页KV Cache，原地更新，对应计算公式中的量化目标。MX-FP4模式下每字节打包2个fp4值。</td>
+      <td>表示当前层的分页KV Cache，原地更新，对应计算公式中的量化目标。MX-FP4和HiFloat4模式下每字节打包2个fp4值。</td>
       <td><ul><li>不支持空Tensor。</li><li>既是输入也是输出（原地操作）。</li><li>数据类型需与quantMode、scaleAlg匹配。</li><li>仅支持四维[blockNum, blockSize, 1, headDim]，dim2固定为1，仅在blockNum维支持非连续（分页）。</li></ul></td>
-      <td>FLOAT8_E4M3FN、FLOAT8_E5M2、UINT8、FLOAT4_E2M1、FLOAT4_E1M2</td>
+      <td>FLOAT8_E4M3FN、FLOAT8_E5M2、UINT8、FLOAT4_E2M1、FLOAT4_E1M2、HIFLOAT4</td>
       <td>ND</td>
       <td>[blockNum, blockSize, 1, headDim]（num_slots=blockNum×blockSize）</td>
       <td>√</td>
@@ -139,7 +142,7 @@ aclnnStatus aclnnIndexerQuantCacheV2(
       <td>输入/输出</td>
       <td>表示每块量化的scale因子，原地更新，对应计算公式中scale。</td>
       <td><ul><li>不支持空Tensor。</li><li>既是输入也是输出（原地操作）；HiFloat8模式下保持原值不变。</li><li>数据类型需与quantMode匹配。</li><li>仅支持四维[blockNum, blockSize, 1, scaleHeadDim]，dim2固定为1，scaleHeadDim≥scaleCol，仅在blockNum维支持非连续（分页）。</li></ul></td>
-      <td>FLOAT、FLOAT8_E8M0</td>
+      <td>FLOAT、FLOAT8_E8M0、HIFLOAT4_SCALE</td>
       <td>ND</td>
       <td>[blockNum, blockSize, 1, scaleHeadDim]（scaleHeadDim≥scaleCol）</td>
       <td>√</td>
@@ -148,7 +151,7 @@ aclnnStatus aclnnIndexerQuantCacheV2(
       <td>x（const aclTensor*）</td>
       <td>输入</td>
       <td>待量化的激活输入，对应计算公式中x。</td>
-      <td><ul><li>不支持空Tensor。</li><li>最后一维d须能被32整除且d≤8192。</li></ul></td>
+      <td><ul><li>不支持空Tensor。</li><li>最后一维d须能被32整除且d≤8192。HiFloat4模式下d须为64的倍数。</li></ul></td>
       <td>FLOAT16、BFLOAT16</td>
       <td>ND</td>
       <td>[..., d]（前导维乘积为bs）</td>
@@ -168,7 +171,7 @@ aclnnStatus aclnnIndexerQuantCacheV2(
       <td>quantMode（int64_t）</td>
       <td>输入</td>
       <td>量化模式。</td>
-      <td>枚举值支持0、1、2、3，分别表示MX-FP8、Normal、HiFloat8、MX-FP4；scaleAlg=1时仅支持3。</td>
+      <td>支持0（MX-FP8）、1（Normal）、2（HiFloat8）、3（MX-FP4）、4（HiFloat4）。scaleAlg=1时仅支持3（E2M1）或4。</td>
       <td>-</td>
       <td>-</td>
       <td>-</td>
@@ -198,7 +201,7 @@ aclnnStatus aclnnIndexerQuantCacheV2(
       <td>scaleAlg（int64_t）</td>
       <td>输入</td>
       <td>量化scale算法选择。</td>
-      <td>枚举值支持0、1，其中0表示保持原量化算法，1表示MX-FP4 E2M1的FP32量化算法。建议值为0。</td>
+      <td>0保持原量化算法。1在MX-FP4 E2M1下采用FP32计算scale，在HiFloat4下采用无偏量化。</td>
       <td>-</td>
       <td>-</td>
       <td>-</td>
@@ -253,7 +256,7 @@ aclnnStatus aclnnIndexerQuantCacheV2(
     <tr>
       <td rowspan="4">ACLNN_ERR_PARAM_INVALID</td>
       <td rowspan="4">161002</td>
-      <td>scaleAlg取值不在{0, 1}范围内，或scaleAlg=1时quantMode不为3或cacheRef数据类型不为FLOAT4_E2M1。</td>
+      <td>scaleAlg取值不在{0, 1}范围内，或scaleAlg=1时使用了MX-FP4 E2M1和HiFloat4以外的量化格式。</td>
     </tr>
     <tr>
       <td>cacheRef、cacheScaleRef、x或slotMapping为空Tensor。</td>
@@ -296,12 +299,13 @@ aclnnStatus aclnnIndexerQuantCacheV2(
 - Batch一致性：aclnnIndexerQuantCacheV2默认Batch一致性实现。
 - 数据类型组合需与`quantMode`、`scaleAlg`匹配：
   - `scaleAlg=0`：`quantMode=0`（MX-FP8）时`cacheRef`为`FLOAT8_E4M3FN`/`FLOAT8_E5M2`且`cacheScaleRef`为`FLOAT8_E8M0`；`quantMode=1/2`（Normal/HiFloat8）时`cacheRef`为`FLOAT8_E4M3FN`/`FLOAT8_E5M2`/`UINT8`且`cacheScaleRef`为`FLOAT`；`quantMode=3`（MX-FP4）时`cacheRef`为`FLOAT4_E2M1`/`FLOAT4_E1M2`且`cacheScaleRef`为`FLOAT8_E8M0`。
-  - `scaleAlg=1`：仅支持`quantMode=3`、`cacheRef`为`FLOAT4_E2M1`且`cacheScaleRef`为`FLOAT8_E8M0`。
-- `cacheRef`与`cacheScaleRef`均仅支持四维shape `[blockNum, blockSize, 1, headDim]`，倒数第二维固定为1，各block内连续，仅在`blockNum`维支持非连续（分页）；其中`scaleAlg=1`时要求两者的`blockNum`和`blockSize`分别相等。
+  - `quantMode=3`且`scaleAlg=1`时，`cacheRef`须为`FLOAT4_E2M1`，`cacheScaleRef`须为`FLOAT8_E8M0`。
+  - Ascend 960DT的`quantMode=4`模式下，两种算法均要求`cacheRef`为`HIFLOAT4`，`cacheScaleRef`为`HIFLOAT4_SCALE`。
+- `cacheRef`与`cacheScaleRef`均仅支持四维shape `[blockNum, blockSize, 1, headDim]`，倒数第二维固定为1，各block内连续，仅在`blockNum`维支持非连续（分页）；其中`scaleAlg=1`或`quantMode=4`时要求两者的`blockNum`和`blockSize`分别相等。
 - `headDim`长度约束：
-  - `cacheRef`的`headDim`须大于等于`d`（MX-FP4模式按逻辑FP4元素计且必须为偶数）。
-  - `cacheScaleRef`的`scaleHeadDim`须大于等于`scaleCol`（`quantMode=0/3`时`scaleCol=d/32`，`quantMode=1/2`时`scaleCol=1`）。
-- `x`的最后一维（d轴）须能被32整除且`d≤8192`。
+  - `cacheRef`的`headDim`须大于等于`d`（MX-FP4和HiFloat4模式按逻辑FP4元素计且必须为偶数）。
+  - `cacheScaleRef`的`scaleHeadDim`须大于等于`scaleCol`（`quantMode=0/3`时`scaleCol=d/32`，`quantMode=4`时`scaleCol=d/64`，`quantMode=1/2`时`scaleCol=1`）。
+- `x`的最后一维（d轴）须能被32整除且`d≤8192`。HiFloat4模式下`d`须为64的倍数。
 - `slotMapping`的维度应等于`x`的维度减1；值为-1的token会被跳过不处理，其余有效元素取值范围为`[0, blockNum × blockSize - 1]`，且元素值应保证不重复，重复时不保证结果正确性。
 
 ## 调用示例

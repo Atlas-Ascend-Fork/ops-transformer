@@ -10,6 +10,7 @@
 
 #include "common/include/op_host/op_const_def_transformer.h"
 #include <gtest/gtest.h>
+#include <initializer_list>
 #include <iostream>
 #include <limits>
 #include "securec.h"
@@ -688,5 +689,156 @@ TEST_F(IndexerQuantCacheTiling, ScaleAlgContract)
              {"scale_alg", Ops::Transformer::AnyValue::CreateFrom<int64_t>(c.alg)}},
             &compileInfo, "Ascend950");
         ExecuteTestCase(params, c.valid ? ge::GRAPH_SUCCESS : ge::GRAPH_FAILED, std::numeric_limits<uint64_t>::max());
+    }
+}
+
+namespace {
+constexpr int64_t FP4_VALUES_PER_BYTE = 2;
+constexpr int64_t HIF4_GROUP_SIZE = 64;
+constexpr int64_t HIF4_SINGLE_ROW_KEY = 10003;
+constexpr int64_t HIF4_MULTI_ROW_KEY = 10013;
+constexpr int64_t SINGLE_ROW = 1;
+constexpr int64_t TEST_HEAD_DIM = 128;
+constexpr int64_t BLOCK_COUNT = 4;
+constexpr int64_t ROWS_PER_BLOCK = 2;
+constexpr int64_t PADDED_ROWS_PER_BLOCK = 4;
+constexpr int64_t UNBIASED_SCALE_ALG = 1;
+constexpr char TEST_SOC[] = "9201";
+
+gert::TilingContextPara MakeHiFloat4Case(int64_t rows, int64_t d, ge::DataType dtype, int64_t alg)
+{
+    constexpr uint64_t testCoreCount = 48;
+    constexpr uint64_t testUbBytes = 192 * 1024;
+    static optiling::IndexerQuantCacheCompileInfo info{testCoreCount, testUbBytes, Ops::Base::DAV_9201};
+    const int64_t scalesPerRow = d / HIF4_GROUP_SIZE;
+    const std::initializer_list<int64_t> cacheShape{BLOCK_COUNT, ROWS_PER_BLOCK, 1, d};
+    const std::initializer_list<int64_t> scaleShape{BLOCK_COUNT, ROWS_PER_BLOCK, 1, scalesPerRow};
+    const gert::TilingContextPara::TensorDescription cache({cacheShape, cacheShape}, Ops::Transformer::DT_HIFLOAT4,
+                                                           ge::FORMAT_ND);
+    const gert::TilingContextPara::TensorDescription scale({scaleShape, scaleShape},
+                                                           Ops::Transformer::DT_HIFLOAT4_SCALE, ge::FORMAT_ND);
+    return gert::TilingContextPara(
+        "IndexerQuantCache",
+        {cache, scale, {{{rows, d}, {rows, d}}, dtype, ge::FORMAT_ND}, {{{rows}, {rows}}, ge::DT_INT32, ge::FORMAT_ND}},
+        {cache, scale},
+        {{"quant_mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(indexer_quant_cache::HIFP4_QUANT_MODE)},
+         {"round_scale", Ops::Transformer::AnyValue::CreateFrom<bool>(true)},
+         {"x_scale", Ops::Transformer::AnyValue::CreateFrom<float>(1.0f)},
+         {"scale_alg", Ops::Transformer::AnyValue::CreateFrom<int64_t>(alg)}},
+        &info, TEST_SOC, testCoreCount, testUbBytes);
+}
+
+void SetPagedStride(gert::TilingContextPara::TensorDescription& tensor, int64_t width, int64_t blockStride)
+{
+    tensor.shape_.MutableStorageShape() = {BLOCK_COUNT, PADDED_ROWS_PER_BLOCK, 1, width};
+    tensor.hasStride_ = true;
+    tensor.stride_ = gert::Stride({blockStride, width, width, 1});
+}
+
+// Final six int64 fields in IndexerQuantCacheTilingData, in serialization order.
+struct CacheLayoutAndAlgorithm {
+    int64_t blockSize;
+    int64_t cacheRow;
+    int64_t cacheBlock;
+    int64_t scaleRow;
+    int64_t scaleBlock;
+    int64_t scaleAlg;
+};
+
+void ReadLayout(const gert::TilingContextPara& params, int64_t expectedKey, CacheLayoutAndAlgorithm& layout)
+{
+    TilingInfo result;
+    ASSERT_TRUE(ExecuteTiling(params, result));
+    ASSERT_EQ(result.tilingKey, expectedKey);
+    const size_t size = optiling::IndexerQuantCacheTilingData().GetDataSize();
+    ASSERT_GE(result.tilingDataSize, size);
+    ASSERT_GE(size, sizeof(layout));
+    ASSERT_EQ(memcpy_s(&layout, sizeof(layout), result.tilingData.get() + size - sizeof(layout), sizeof(layout)), EOK);
+}
+} // namespace
+
+TEST_F(IndexerQuantCacheTiling, HiFloat4ScaleAlg)
+{
+    for (const auto* arch : {TEST_SOC, "9202"}) {
+        for (auto dtype : {ge::DT_FLOAT16, ge::DT_BF16}) {
+            for (int64_t rows : {1, 1024}) {
+                for (int64_t d : {64, 128, 576, 8192}) {
+                    for (int64_t alg : {0, 1}) {
+                        auto params = MakeHiFloat4Case(rows, d, dtype, alg);
+                        params.socVersion_ = arch;
+                        CacheLayoutAndAlgorithm layout{};
+                        const int64_t key = rows == SINGLE_ROW ? HIF4_SINGLE_ROW_KEY : HIF4_MULTI_ROW_KEY;
+                        ASSERT_NO_FATAL_FAILURE(ReadLayout(params, key, layout));
+                        EXPECT_EQ(layout.scaleAlg, alg);
+                        EXPECT_EQ(layout.cacheRow, d / FP4_VALUES_PER_BYTE);
+                        EXPECT_EQ(layout.scaleRow, d / HIF4_GROUP_SIZE);
+                        if (alg == 0) {
+                            params.attrs_.pop_back();
+                            layout.scaleAlg = -1;
+                            ASSERT_NO_FATAL_FAILURE(ReadLayout(params, key, layout));
+                            EXPECT_EQ(layout.scaleAlg, 0);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+TEST_F(IndexerQuantCacheTiling, HiFloat4PagedStrides)
+{
+    constexpr int64_t cacheBytesPerRow = TEST_HEAD_DIM / FP4_VALUES_PER_BYTE;
+    constexpr int64_t scalesPerRow = TEST_HEAD_DIM / HIF4_GROUP_SIZE;
+    constexpr int64_t firstSlotOfSecondBlock = ROWS_PER_BLOCK;
+    for (bool pagedCache : {false, true}) {
+        for (bool pagedScale : {false, true}) {
+            auto params = MakeHiFloat4Case(SINGLE_ROW, TEST_HEAD_DIM, ge::DT_FLOAT16, UNBIASED_SCALE_ALG);
+            auto& cache = params.inputTensorDesc_[0];
+            auto& scale = params.inputTensorDesc_[1];
+            if (pagedCache) {
+                SetPagedStride(cache, TEST_HEAD_DIM, PADDED_ROWS_PER_BLOCK * TEST_HEAD_DIM);
+            }
+            if (pagedScale) {
+                SetPagedStride(scale, scalesPerRow, PADDED_ROWS_PER_BLOCK * scalesPerRow);
+            }
+            params.outputTensorDesc_[0] = cache;
+            params.outputTensorDesc_[1] = scale;
+            CacheLayoutAndAlgorithm layout{};
+            ASSERT_NO_FATAL_FAILURE(ReadLayout(params, HIF4_SINGLE_ROW_KEY, layout));
+            ASSERT_GT(layout.blockSize, 0);
+            // A contiguous layout addresses individual slots, while a paged layout addresses blocks.
+            const int64_t blockIndex = firstSlotOfSecondBlock / layout.blockSize;
+            const int64_t cacheRows = pagedCache ? PADDED_ROWS_PER_BLOCK : ROWS_PER_BLOCK;
+            const int64_t scaleRows = pagedScale ? PADDED_ROWS_PER_BLOCK : ROWS_PER_BLOCK;
+            EXPECT_EQ(blockIndex * layout.cacheBlock, cacheRows * cacheBytesPerRow);
+            EXPECT_EQ(blockIndex * layout.scaleBlock, scaleRows * scalesPerRow);
+        }
+    }
+}
+
+TEST_F(IndexerQuantCacheTiling, HiFloat4ScaleAlgInvalid)
+{
+    for (int64_t alg : {-1, 2}) {
+        ExecuteTestCase(MakeHiFloat4Case(SINGLE_ROW, TEST_HEAD_DIM, ge::DT_FLOAT16, alg), ge::GRAPH_FAILED);
+    }
+    auto params = MakeHiFloat4Case(SINGLE_ROW, TEST_HEAD_DIM, ge::DT_FLOAT16, UNBIASED_SCALE_ALG);
+    params.socVersion_ = "Ascend950";
+    ExecuteTestCase(params, ge::GRAPH_FAILED);
+    params.socVersion_ = TEST_SOC;
+    params.inputTensorDesc_[1].dtype_ = ge::DT_FLOAT;
+    ExecuteTestCase(params, ge::GRAPH_FAILED);
+    for (int64_t alg : {0, 1}) {
+        auto invalid = MakeHiFloat4Case(SINGLE_ROW, TEST_HEAD_DIM, ge::DT_BF16, alg);
+        invalid.inputTensorDesc_[1].shape_ = {{1, 2, 1, 2}, {1, 2, 1, 2}};
+        ExecuteTestCase(invalid, ge::GRAPH_FAILED);
+    }
+    constexpr int64_t overlappingStride = TEST_HEAD_DIM;
+    constexpr int64_t oddStride = ROWS_PER_BLOCK * TEST_HEAD_DIM + 1;
+    constexpr int64_t outOfBoundsStride = BLOCK_COUNT * ROWS_PER_BLOCK * TEST_HEAD_DIM;
+    for (int64_t stride : {overlappingStride, oddStride, outOfBoundsStride}) {
+        auto invalid = MakeHiFloat4Case(SINGLE_ROW, TEST_HEAD_DIM, ge::DT_BF16, UNBIASED_SCALE_ALG);
+        auto& cache = invalid.inputTensorDesc_[0];
+        SetPagedStride(cache, TEST_HEAD_DIM, stride);
+        ExecuteTestCase(invalid, ge::GRAPH_FAILED);
     }
 }

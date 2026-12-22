@@ -113,8 +113,8 @@ void IndexerQuantCache(at::Tensor& cache, at::Tensor& cacheScale, const at::Tens
                 slotMapping.dim(), " and x dim ", x.dim());
     TORCH_CHECK(quantMode >= QUANT_MODE_MIN && quantMode <= QUANT_MODE_MAX,
                 "quant_mode should be one of mxfp8, fp8, hifloat8, mxfp4 or hifloat4");
-    TORCH_CHECK(scaleAlg == 0 || (scaleAlg == 1 && quantMode == MXFP4_QUANT_MODE),
-                "scale_alg must be 0 or 1; 1 requires mxfp4 E2M1");
+    TORCH_CHECK(scaleAlg == 0 || (scaleAlg == 1 && (quantMode == MXFP4_QUANT_MODE || quantMode == HIFLOAT4_QUANT_MODE)),
+                "scale_alg must be 0 or 1. Value 1 requires mxfp4 E2M1 or hifloat4");
     int64_t tailDim = x.size(x.dim() - 1);
     const int64_t tailAlign = quantMode == HIFLOAT4_QUANT_MODE ? HIFLOAT4_GROUP_SIZE : TAIL_DIM_ALIGN;
     TORCH_CHECK(tailDim > 0 && tailDim % tailAlign == 0, "The last dim (d) of x should be positive and aligned to ",
