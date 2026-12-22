@@ -556,7 +556,7 @@ void ComputeGoldenCompressed(const TestCase& tc, const std::vector<int32_t>& act
     golden.resize(static_cast<size_t>(totalQ * scoreStride));
 }
 
-/// CPU 参考：score = Maxpool[(scale·)Q@Kᵀ + atten_mask] + local_mask
+/// 仅块长 128 对 score 写入前缀和局部高分。块长 16 的 initBlocks/localBlocks 只影响 TopK 选块。
 void ComputeGolden(const TestCase& tc, const std::vector<int32_t>& actualSeqQlen,
                    const std::vector<int32_t>& actualSeqKlen, const std::vector<int32_t>& blockTable, int64_t maxBlocks,
                    int64_t scoreStride, int64_t totalQ, const std::vector<float>& queryF,
@@ -1877,6 +1877,8 @@ int main(int argc, char** argv)
            0);
     addCf4("L0-cf4-sparse0-tnd", false, 0, {4}, {18}, KeyLayout::TND, QueryLayout::TND, 0, kSparseModeDefault, 0, 0);
     addCf4("L0-cf4-local-tnd", false, 0, {8}, {80}, KeyLayout::TND, QueryLayout::TND, 0, kSparseModeRightDown, 1, 2);
+    addCf4("L0-cf4-packed-tnd", false, 0, {1, 1}, {257, 65}, KeyLayout::TND, QueryLayout::TND, 0, kSparseModeDefault, 1,
+           2);
     addCf4("L0-cf4-topk-idx-tnd", false, 1, {2}, {200}, KeyLayout::TND, QueryLayout::TND, 0, kSparseModeRightDown, 0,
            1);
     addCf4("L0-cf4-topk-val-tnd", false, 2, {2}, {200}, KeyLayout::TND, QueryLayout::TND, 0, kSparseModeRightDown, 0,

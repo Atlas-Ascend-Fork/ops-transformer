@@ -131,9 +131,21 @@ protected:
             &executor);
     }
 
+    aclnnStatus WorkspaceV2(const aclTensor* q, const aclTensor* k, const aclTensor* queryScale = nullptr,
+                            const aclTensor* keyScale = nullptr)
+    {
+        auto mask = TensorDesc({MASK_EXTENT, MASK_EXTENT}, ACL_INT8, ACL_FORMAT_ND).ToAclType();
+        char keyLayout[] = "BBND", queryLayout[] = "TND";
+        return aclnnMsaIndexScoreV2GetWorkspaceSize(q, k, startLoc.get(), table.get(), queryScale, keyScale, mask.get(),
+                                                    qlen.get(), klen.get(), keyLayout, RIGHT_DOWN_SPARSE_MODE, 0, 0,
+                                                    queryLayout, PAGE_SIZE, 0, 16, 1, score.get(), nullptr, nullptr,
+                                                    nullptr, &workspaceSize, &executor);
+    }
+
     void TearDown() override
     {
         DestroyExecutor();
+        op::SetPlatformSocVersion(op::SocVersion::ASCEND910B);
     }
 
     void DestroyExecutor()
@@ -244,6 +256,45 @@ TEST_F(MsaIndexScoreOpapiUt, V1RejectsInt8Query)
 {
     query = TensorDesc({QUERY_TOKENS, QUERY_HEADS, HEAD_DIM}, ACL_INT8, ACL_FORMAT_ND).ToAclType();
     ExpectInvalid(Workspace(0, nullptr));
+}
+
+TEST_F(MsaIndexScoreOpapiUt, V2RejectsUnsupportedAndMismatchedDtypes)
+{
+    op::SetPlatformSocVersion(op::SocVersion::ASCEND950);
+    ExpectSuccess(WorkspaceV2(query.get(), key.get()));
+    for (auto dtype : {ACL_FLOAT, ACL_INT32, ACL_INT64, ACL_DOUBLE, ACL_BOOL, ACL_INT8, ACL_HIFLOAT8}) {
+        SCOPED_TRACE(dtype);
+        auto q = TensorDesc({QUERY_TOKENS, QUERY_HEADS, HEAD_DIM}, dtype, ACL_FORMAT_ND).ToAclType();
+        auto k = TensorDesc({PAGED_LOGICAL_BLOCKS, PAGE_SIZE, 1, HEAD_DIM}, dtype, ACL_FORMAT_ND).ToAclType();
+        ExpectInvalid(WorkspaceV2(q.get(), k.get()));
+    }
+    auto bf16Key = TensorDesc({PAGED_LOGICAL_BLOCKS, PAGE_SIZE, 1, HEAD_DIM}, ACL_BF16, ACL_FORMAT_ND).ToAclType();
+    ExpectInvalid(WorkspaceV2(query.get(), bf16Key.get()));
+    EXPECT_EQ(WorkspaceV2(nullptr, key.get()), ACLNN_ERR_PARAM_NULLPTR);
+    EXPECT_EQ(WorkspaceV2(query.get(), nullptr), ACLNN_ERR_PARAM_NULLPTR);
+}
+
+TEST_F(MsaIndexScoreOpapiUt, V2FloatingPointDtypesByPlatform)
+{
+    constexpr int64_t groups = HEAD_DIM / 32;
+    auto qs = TensorDesc({QUERY_TOKENS, QUERY_HEADS, groups}, ACL_FLOAT8_E8M0, ACL_FORMAT_ND).ToAclType();
+    auto ks = TensorDesc({PAGED_LOGICAL_BLOCKS, PAGE_SIZE, 1, groups}, ACL_FLOAT8_E8M0, ACL_FORMAT_ND).ToAclType();
+    for (auto dtype : {ACL_BF16, ACL_FLOAT8_E5M2, ACL_FLOAT8_E4M3FN, ACL_FLOAT4_E2M1}) {
+        SCOPED_TRACE(dtype);
+        auto q = TensorDesc({QUERY_TOKENS, QUERY_HEADS, HEAD_DIM}, dtype, ACL_FORMAT_ND).ToAclType();
+        auto k = TensorDesc({PAGED_LOGICAL_BLOCKS, PAGE_SIZE, 1, HEAD_DIM}, dtype, ACL_FORMAT_ND).ToAclType();
+        for (auto soc : {op::SocVersion::ASCEND910B, op::SocVersion::ASCEND910_93, op::SocVersion::ASCEND950}) {
+            SCOPED_TRACE(static_cast<int>(soc));
+            op::SetPlatformSocVersion(soc);
+            const bool mx = dtype == ACL_FLOAT4_E2M1;
+            const auto status = WorkspaceV2(q.get(), k.get(), mx ? qs.get() : nullptr, mx ? ks.get() : nullptr);
+            if (dtype == ACL_BF16 || soc == op::SocVersion::ASCEND950) {
+                ExpectSuccess(status);
+            } else {
+                ExpectInvalid(status);
+            }
+        }
+    }
 }
 
 TEST_F(MsaIndexScoreOpapiUt, V2ForwardsA8c8Pool16VariableCompressionAndTopk)
