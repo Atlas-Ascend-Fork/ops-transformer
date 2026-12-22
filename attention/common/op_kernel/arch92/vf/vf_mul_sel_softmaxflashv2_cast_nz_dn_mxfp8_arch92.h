@@ -42,24 +42,22 @@ constexpr static AscendC::Reg::CastTrait castTraitRintThreeMerge = {
     AscendC::RoundMode::CAST_RINT,
 };
 
-template <typename T, typename T2, bool hasAtten = false, uint16_t ubN = 128>
+template <typename T, typename T2, bool hasAtten = false, uint16_t ubN = 128, bool pipeline = false,
+          uint32_t mFixed = 0>
 __simd_vf__ inline void ProcessVec1DnNoUpdateMxfp8VF(__ubuf__ T2* x_exp, __ubuf__ float* input_x_local_UB,
                                                      __ubuf__ float* exp_max_fp32, __ubuf__ float* new_global_sum,
                                                      __ubuf__ float* new_global_max, __ubuf__ uint8_t* indexesUb,
-                                                     __ubuf__ fp8_e8m0_t* pScaleSubLoop0, const uint32_t m,
+                                                     __ubuf__ fp8_e8m0_t* pScaleSubLoop0, const uint32_t mRuntime,
                                                      const uint32_t n, const uint32_t originN, const T scale,
                                                      float deScaleQK, float pScale, const T minValue, float keepProb,
                                                      const float dScale, const uint32_t blockStride,
                                                      const uint32_t repeatStride, int32_t subLoop, int64_t maskLine)
 {
+    static_assert(mFixed == 0 || mFixed == 64, "pipeline schedule assumes m == 64");
+    // pipeline 分支仅在 m == 64 时启用；固定为编译期常量后偏移量可常量折叠。
+    const uint32_t m = (mFixed != 0) ? mFixed : mRuntime;
     RegTensor<float> vreg_x_sum_0;
-    RegTensor<float> vreg_x_sum_1;
-    RegTensor<float> vreg_x_sum_2;
-    RegTensor<float> vreg_x_sum_3;
     RegTensor<float> vreg_x_sum_4;
-    RegTensor<float> vreg_x_sum_5;
-    RegTensor<float> vreg_x_sum_6;
-    RegTensor<float> vreg_x_sum_7;
 
     RegTensor<float> vreg_x_exp_0;
     RegTensor<float> vreg_x_exp_1;
@@ -192,88 +190,373 @@ __simd_vf__ inline void ProcessVec1DnNoUpdateMxfp8VF(__ubuf__ T2* x_exp, __ubuf_
     StoreAlign<T, MicroAPI::StoreDist::DIST_NORM_B16>((__ubuf__ T*&)new_global_max, max0, preg_108);
 
     Duplicate<T, MicroAPI::MaskMergeMode::ZEROING, T>(vreg_x_sum_0, 0, preg_134);
-    Duplicate<T, MicroAPI::MaskMergeMode::ZEROING, T>(vreg_x_sum_1, 0, preg_134);
-    Duplicate<T, MicroAPI::MaskMergeMode::ZEROING, T>(vreg_x_sum_2, 0, preg_134);
-    Duplicate<T, MicroAPI::MaskMergeMode::ZEROING, T>(vreg_x_sum_3, 0, preg_134);
     Duplicate<T, MicroAPI::MaskMergeMode::ZEROING, T>(vreg_x_sum_4, 0, preg_134);
-    Duplicate<T, MicroAPI::MaskMergeMode::ZEROING, T>(vreg_x_sum_5, 0, preg_134);
-    Duplicate<T, MicroAPI::MaskMergeMode::ZEROING, T>(vreg_x_sum_6, 0, preg_134);
-    Duplicate<T, MicroAPI::MaskMergeMode::ZEROING, T>(vreg_x_sum_7, 0, preg_134);
     RegTensor<uint8_t> idx_nd2nz;
     LoadAlign(idx_nd2nz, indexesUb);
-    uint16_t loopNum = ubN / 8; // 一个寄存器 64 个元素，每轮处理 8 个元素
+    constexpr uint16_t loopNum = ubN / 8; // 一个寄存器 64 个元素，每轮处理 8 个元素
 
     if constexpr (hasAtten == true) {
         LocalMemBar<MemType::VEC_STORE, MemType::VEC_LOAD>();
     }
-    for (uint16_t i0 = 0; i0 < loopNum; ++i0) {
-        LoadAlign(vreg_x_f32_0, input_x_local_UB + i0 * m * 2);
-        LoadAlign(vreg_x_f32_4, input_x_local_UB + i0 * m * 2 + 64);
-        LoadAlign(vreg_x_f32_1, input_x_local_UB + ubN * m / 4 + i0 * m * 2);
-        LoadAlign(vreg_x_f32_5, input_x_local_UB + ubN * m / 4 + i0 * m * 2 + 64);
-        LoadAlign(vreg_x_f32_2, input_x_local_UB + ubN * m / 2 + i0 * m * 2);
-        LoadAlign(vreg_x_f32_6, input_x_local_UB + ubN * m / 2 + i0 * m * 2 + 64);
-        LoadAlign(vreg_x_f32_3, input_x_local_UB + ubN * m / 2 + ubN * m / 4 + i0 * m * 2);
-        LoadAlign(vreg_x_f32_7, input_x_local_UB + ubN * m / 2 + ubN * m / 4 + i0 * m * 2 + 64);
-
+    // Interleave score loading/scaling with exponent, conversion and writeback.
+    if constexpr (pipeline && ubN == 128) {
+        constexpr uint16_t kMainBlocks = loopNum - 2; // prologue/epilogue 各覆盖 2 块
+        constexpr uint16_t kLastBlock = loopNum - 1;
+        // Prime score loads and scaling for the first iteration.
+        LoadAlign(vreg_x_f32_0, input_x_local_UB + 0 * m * 2);
+        LoadAlign(vreg_x_f32_1, input_x_local_UB + ubN * m / 4 + 0 * m * 2);
+        LoadAlign(vreg_x_f32_2, input_x_local_UB + ubN * m / 2 + 0 * m * 2);
+        LoadAlign(vreg_x_f32_3, input_x_local_UB + ubN * m / 2 + ubN * m / 4 + 0 * m * 2);
         Muls(vreg_x_f32_0, vreg_x_f32_0, dScale, preg_108);
+        LoadAlign(vreg_x_f32_4, input_x_local_UB + 0 * m * 2 + 64);
         Muls(vreg_x_f32_1, vreg_x_f32_1, dScale, preg_108);
+        LoadAlign(vreg_x_f32_5, input_x_local_UB + ubN * m / 4 + 0 * m * 2 + 64);
         Muls(vreg_x_f32_2, vreg_x_f32_2, dScale, preg_108);
-        Muls(vreg_x_f32_3, vreg_x_f32_3, dScale, preg_108);
-
         FusedExpSub(vreg_x_exp_0, vreg_x_f32_0, max0, preg_134);
+        LoadAlign(vreg_x_f32_6, input_x_local_UB + ubN * m / 2 + 0 * m * 2 + 64);
+        Muls(vreg_x_f32_3, vreg_x_f32_3, dScale, preg_108);
         FusedExpSub(vreg_x_exp_1, vreg_x_f32_1, max0, preg_134);
+        LoadAlign(vreg_x_f32_7, input_x_local_UB + ubN * m / 2 + ubN * m / 4 + 0 * m * 2 + 64);
+        Muls(vreg_x_f32_4, vreg_x_f32_4, dScale, preg_108);
         FusedExpSub(vreg_x_exp_2, vreg_x_f32_2, max0, preg_134);
+        LoadAlign(vreg_x_f32_0, input_x_local_UB + 1 * m * 2);
+        Muls(vreg_x_f32_5, vreg_x_f32_5, dScale, preg_108);
         FusedExpSub(vreg_x_exp_3, vreg_x_f32_3, max0, preg_134);
+        LoadAlign(vreg_x_f32_1, input_x_local_UB + ubN * m / 4 + 1 * m * 2);
+        Muls(vreg_x_f32_6, vreg_x_f32_6, dScale, preg_108);
+        FusedExpSub(vreg_x_exp_4, vreg_x_f32_4, max0, preg_134);
+        LoadAlign(vreg_x_f32_2, input_x_local_UB + ubN * m / 2 + 1 * m * 2);
+        Muls(vreg_x_f32_7, vreg_x_f32_7, dScale, preg_108);
 
-        Cast<T2, T, castTraitRintZero>(vreg_x_exp_fp8_0, vreg_x_exp_0, preg_135);
+        // Keep 8 columns in each loop iteration.
+        for (uint16_t block = 0; block < kMainBlocks; ++block) {
+            FusedExpSub(vreg_x_exp_5, vreg_x_f32_5, max0, preg_134);
+            Add(vreg_x_sum_0, vreg_x_exp_0, vreg_x_sum_0, preg_134);
+            Cast<T2, T, castTraitRintZero>(vreg_x_exp_fp8_0, vreg_x_exp_0, preg_135);
+            LoadAlign(vreg_x_f32_3, input_x_local_UB + ubN * m / 2 + ubN * m / 4 + (block + 1) * m * 2);
+            Muls(vreg_x_f32_0, vreg_x_f32_0, dScale, preg_108);
+            FusedExpSub(vreg_x_exp_6, vreg_x_f32_6, max0, preg_134);
+            Add(vreg_x_sum_0, vreg_x_exp_1, vreg_x_sum_0, preg_134);
+            Cast<T2, T, castTraitRintOneMerge>((RegTensor<T2>&)vreg_x_exp_fp8_0, vreg_x_exp_1, preg_135);
+            LoadAlign(vreg_x_f32_4, input_x_local_UB + (block + 1) * m * 2 + 64);
+            Muls(vreg_x_f32_1, vreg_x_f32_1, dScale, preg_108);
+            FusedExpSub(vreg_x_exp_7, vreg_x_f32_7, max0, preg_134);
+            Add(vreg_x_sum_0, vreg_x_exp_2, vreg_x_sum_0, preg_134);
+            Cast<T2, T, castTraitRintTwoMerge>((RegTensor<T2>&)vreg_x_exp_fp8_0, vreg_x_exp_2, preg_135);
+            LoadAlign(vreg_x_f32_5, input_x_local_UB + ubN * m / 4 + (block + 1) * m * 2 + 64);
+            Muls(vreg_x_f32_2, vreg_x_f32_2, dScale, preg_108);
+            FusedExpSub(vreg_x_exp_0, vreg_x_f32_0, max0, preg_134);
+            Add(vreg_x_sum_0, vreg_x_exp_3, vreg_x_sum_0, preg_134);
+            Cast<T2, T, castTraitRintThreeMerge>((RegTensor<T2>&)vreg_x_exp_fp8_0, vreg_x_exp_3, preg_135);
+            Gather(vreg_x_exp_f8_pack_0, vreg_x_exp_fp8_0, idx_nd2nz);
+            StoreAlign<T2, MicroAPI::DataCopyMode::DATA_BLOCK_COPY, MicroAPI::PostLiteral::POST_MODE_UPDATE>(
+                ((__ubuf__ T2*&)x_exp), vreg_x_exp_f8_pack_0, blockStride, repeatStride, preg_134);
+            LoadAlign(vreg_x_f32_6, input_x_local_UB + ubN * m / 2 + (block + 1) * m * 2 + 64);
+            Muls(vreg_x_f32_3, vreg_x_f32_3, dScale, preg_108);
+            FusedExpSub(vreg_x_exp_1, vreg_x_f32_1, max0, preg_134);
+            Add(vreg_x_sum_4, vreg_x_exp_4, vreg_x_sum_4, preg_134);
+            Cast<T2, T, castTraitRintZero>(vreg_x_exp_fp8_1, vreg_x_exp_4, preg_135);
+            LoadAlign(vreg_x_f32_7, input_x_local_UB + ubN * m / 2 + ubN * m / 4 + (block + 1) * m * 2 + 64);
+            Muls(vreg_x_f32_4, vreg_x_f32_4, dScale, preg_108);
+            FusedExpSub(vreg_x_exp_2, vreg_x_f32_2, max0, preg_134);
+            Add(vreg_x_sum_4, vreg_x_exp_5, vreg_x_sum_4, preg_134);
+            Cast<T2, T, castTraitRintOneMerge>((RegTensor<T2>&)vreg_x_exp_fp8_1, vreg_x_exp_5, preg_135);
+            LoadAlign(vreg_x_f32_0, input_x_local_UB + (block + 2) * m * 2);
+            Muls(vreg_x_f32_5, vreg_x_f32_5, dScale, preg_108);
+            FusedExpSub(vreg_x_exp_3, vreg_x_f32_3, max0, preg_134);
+            Add(vreg_x_sum_4, vreg_x_exp_6, vreg_x_sum_4, preg_134);
+            Cast<T2, T, castTraitRintTwoMerge>((RegTensor<T2>&)vreg_x_exp_fp8_1, vreg_x_exp_6, preg_135);
+            LoadAlign(vreg_x_f32_1, input_x_local_UB + ubN * m / 4 + (block + 2) * m * 2);
+            Muls(vreg_x_f32_6, vreg_x_f32_6, dScale, preg_108);
+            FusedExpSub(vreg_x_exp_4, vreg_x_f32_4, max0, preg_134);
+            Add(vreg_x_sum_4, vreg_x_exp_7, vreg_x_sum_4, preg_134);
+            Cast<T2, T, castTraitRintThreeMerge>((RegTensor<T2>&)vreg_x_exp_fp8_1, vreg_x_exp_7, preg_135);
+            Gather(vreg_x_exp_f8_pack_1, vreg_x_exp_fp8_1, idx_nd2nz);
+            StoreAlign<T2, MicroAPI::DataCopyMode::DATA_BLOCK_COPY, MicroAPI::PostLiteral::POST_MODE_UPDATE>(
+                ((__ubuf__ T2*&)x_exp_1), vreg_x_exp_f8_pack_1, blockStride, repeatStride, preg_134);
+            LoadAlign(vreg_x_f32_2, input_x_local_UB + ubN * m / 2 + (block + 2) * m * 2);
+            Muls(vreg_x_f32_7, vreg_x_f32_7, dScale, preg_108);
+        }
+
+        // Drain the scheduled operations and complete the NZ stores.
+        FusedExpSub(vreg_x_exp_5, vreg_x_f32_5, max0, preg_134);
         Add(vreg_x_sum_0, vreg_x_exp_0, vreg_x_sum_0, preg_134);
-
+        Cast<T2, T, castTraitRintZero>(vreg_x_exp_fp8_0, vreg_x_exp_0, preg_135);
+        LoadAlign(vreg_x_f32_3, input_x_local_UB + ubN * m / 2 + ubN * m / 4 + kLastBlock * m * 2);
+        Muls(vreg_x_f32_0, vreg_x_f32_0, dScale, preg_108);
+        FusedExpSub(vreg_x_exp_6, vreg_x_f32_6, max0, preg_134);
+        Add(vreg_x_sum_0, vreg_x_exp_1, vreg_x_sum_0, preg_134);
         Cast<T2, T, castTraitRintOneMerge>((RegTensor<T2>&)vreg_x_exp_fp8_0, vreg_x_exp_1, preg_135);
-        Add(vreg_x_sum_1, vreg_x_exp_1, vreg_x_sum_1, preg_134);
-
+        LoadAlign(vreg_x_f32_4, input_x_local_UB + kLastBlock * m * 2 + 64);
+        Muls(vreg_x_f32_1, vreg_x_f32_1, dScale, preg_108);
+        FusedExpSub(vreg_x_exp_7, vreg_x_f32_7, max0, preg_134);
+        Add(vreg_x_sum_0, vreg_x_exp_2, vreg_x_sum_0, preg_134);
         Cast<T2, T, castTraitRintTwoMerge>((RegTensor<T2>&)vreg_x_exp_fp8_0, vreg_x_exp_2, preg_135);
-        Add(vreg_x_sum_2, vreg_x_exp_2, vreg_x_sum_2, preg_134);
-
+        LoadAlign(vreg_x_f32_5, input_x_local_UB + ubN * m / 4 + kLastBlock * m * 2 + 64);
+        Muls(vreg_x_f32_2, vreg_x_f32_2, dScale, preg_108);
+        FusedExpSub(vreg_x_exp_0, vreg_x_f32_0, max0, preg_134);
+        Add(vreg_x_sum_0, vreg_x_exp_3, vreg_x_sum_0, preg_134);
         Cast<T2, T, castTraitRintThreeMerge>((RegTensor<T2>&)vreg_x_exp_fp8_0, vreg_x_exp_3, preg_135);
-        Add(vreg_x_sum_3, vreg_x_exp_3, vreg_x_sum_3, preg_134);
-
         Gather(vreg_x_exp_f8_pack_0, vreg_x_exp_fp8_0, idx_nd2nz);
         StoreAlign<T2, MicroAPI::DataCopyMode::DATA_BLOCK_COPY, MicroAPI::PostLiteral::POST_MODE_UPDATE>(
             ((__ubuf__ T2*&)x_exp), vreg_x_exp_f8_pack_0, blockStride, repeatStride, preg_134);
-
-        Muls(vreg_x_f32_4, vreg_x_f32_4, dScale, preg_108);
-        Muls(vreg_x_f32_5, vreg_x_f32_5, dScale, preg_108);
-        Muls(vreg_x_f32_6, vreg_x_f32_6, dScale, preg_108);
-        Muls(vreg_x_f32_7, vreg_x_f32_7, dScale, preg_108);
-
-        FusedExpSub(vreg_x_exp_4, vreg_x_f32_4, max0, preg_134);
-        FusedExpSub(vreg_x_exp_5, vreg_x_f32_5, max0, preg_134);
-        FusedExpSub(vreg_x_exp_6, vreg_x_f32_6, max0, preg_134);
-        FusedExpSub(vreg_x_exp_7, vreg_x_f32_7, max0, preg_134); // vreg_x_exp_i softmax分子
-
-        Cast<T2, T, castTraitRintZero>(vreg_x_exp_fp8_1, vreg_x_exp_4, preg_135);
+        LoadAlign(vreg_x_f32_6, input_x_local_UB + ubN * m / 2 + kLastBlock * m * 2 + 64);
+        Muls(vreg_x_f32_3, vreg_x_f32_3, dScale, preg_108);
+        FusedExpSub(vreg_x_exp_1, vreg_x_f32_1, max0, preg_134);
         Add(vreg_x_sum_4, vreg_x_exp_4, vreg_x_sum_4, preg_134);
-
+        Cast<T2, T, castTraitRintZero>(vreg_x_exp_fp8_1, vreg_x_exp_4, preg_135);
+        LoadAlign(vreg_x_f32_7, input_x_local_UB + ubN * m / 2 + ubN * m / 4 + kLastBlock * m * 2 + 64);
+        Muls(vreg_x_f32_4, vreg_x_f32_4, dScale, preg_108);
+        FusedExpSub(vreg_x_exp_2, vreg_x_f32_2, max0, preg_134);
+        Add(vreg_x_sum_4, vreg_x_exp_5, vreg_x_sum_4, preg_134);
         Cast<T2, T, castTraitRintOneMerge>((RegTensor<T2>&)vreg_x_exp_fp8_1, vreg_x_exp_5, preg_135);
-        Add(vreg_x_sum_5, vreg_x_exp_5, vreg_x_sum_5, preg_134);
-
+        Muls(vreg_x_f32_5, vreg_x_f32_5, dScale, preg_108);
+        FusedExpSub(vreg_x_exp_3, vreg_x_f32_3, max0, preg_134);
+        Add(vreg_x_sum_4, vreg_x_exp_6, vreg_x_sum_4, preg_134);
         Cast<T2, T, castTraitRintTwoMerge>((RegTensor<T2>&)vreg_x_exp_fp8_1, vreg_x_exp_6, preg_135);
-        Add(vreg_x_sum_6, vreg_x_exp_6, vreg_x_sum_6, preg_134);
-
+        Muls(vreg_x_f32_6, vreg_x_f32_6, dScale, preg_108);
+        FusedExpSub(vreg_x_exp_4, vreg_x_f32_4, max0, preg_134);
+        Add(vreg_x_sum_4, vreg_x_exp_7, vreg_x_sum_4, preg_134);
         Cast<T2, T, castTraitRintThreeMerge>((RegTensor<T2>&)vreg_x_exp_fp8_1, vreg_x_exp_7, preg_135);
-        Add(vreg_x_sum_7, vreg_x_exp_7, vreg_x_sum_7, preg_134);
-
         Gather(vreg_x_exp_f8_pack_1, vreg_x_exp_fp8_1, idx_nd2nz);
         StoreAlign<T2, MicroAPI::DataCopyMode::DATA_BLOCK_COPY, MicroAPI::PostLiteral::POST_MODE_UPDATE>(
             ((__ubuf__ T2*&)x_exp_1), vreg_x_exp_f8_pack_1, blockStride, repeatStride, preg_134);
+        Muls(vreg_x_f32_7, vreg_x_f32_7, dScale, preg_108);
+        FusedExpSub(vreg_x_exp_5, vreg_x_f32_5, max0, preg_134);
+        Add(vreg_x_sum_0, vreg_x_exp_0, vreg_x_sum_0, preg_134);
+        Cast<T2, T, castTraitRintZero>(vreg_x_exp_fp8_0, vreg_x_exp_0, preg_135);
+        FusedExpSub(vreg_x_exp_6, vreg_x_f32_6, max0, preg_134);
+        Add(vreg_x_sum_0, vreg_x_exp_1, vreg_x_sum_0, preg_134);
+        Cast<T2, T, castTraitRintOneMerge>((RegTensor<T2>&)vreg_x_exp_fp8_0, vreg_x_exp_1, preg_135);
+        FusedExpSub(vreg_x_exp_7, vreg_x_f32_7, max0, preg_134);
+        Add(vreg_x_sum_0, vreg_x_exp_2, vreg_x_sum_0, preg_134);
+        Cast<T2, T, castTraitRintTwoMerge>((RegTensor<T2>&)vreg_x_exp_fp8_0, vreg_x_exp_2, preg_135);
+        Add(vreg_x_sum_0, vreg_x_exp_3, vreg_x_sum_0, preg_134);
+        Cast<T2, T, castTraitRintThreeMerge>((RegTensor<T2>&)vreg_x_exp_fp8_0, vreg_x_exp_3, preg_135);
+        Gather(vreg_x_exp_f8_pack_0, vreg_x_exp_fp8_0, idx_nd2nz);
+        StoreAlign<T2, MicroAPI::DataCopyMode::DATA_BLOCK_COPY, MicroAPI::PostLiteral::POST_MODE_UPDATE>(
+            ((__ubuf__ T2*&)x_exp), vreg_x_exp_f8_pack_0, blockStride, repeatStride, preg_134);
+        Add(vreg_x_sum_4, vreg_x_exp_4, vreg_x_sum_4, preg_134);
+        Cast<T2, T, castTraitRintZero>(vreg_x_exp_fp8_1, vreg_x_exp_4, preg_135);
+        Add(vreg_x_sum_4, vreg_x_exp_5, vreg_x_sum_4, preg_134);
+        Cast<T2, T, castTraitRintOneMerge>((RegTensor<T2>&)vreg_x_exp_fp8_1, vreg_x_exp_5, preg_135);
+        Add(vreg_x_sum_4, vreg_x_exp_6, vreg_x_sum_4, preg_134);
+        Cast<T2, T, castTraitRintTwoMerge>((RegTensor<T2>&)vreg_x_exp_fp8_1, vreg_x_exp_6, preg_135);
+        Add(vreg_x_sum_4, vreg_x_exp_7, vreg_x_sum_4, preg_134);
+        Cast<T2, T, castTraitRintThreeMerge>((RegTensor<T2>&)vreg_x_exp_fp8_1, vreg_x_exp_7, preg_135);
+        Gather(vreg_x_exp_f8_pack_1, vreg_x_exp_fp8_1, idx_nd2nz);
+        StoreAlign<T2, MicroAPI::DataCopyMode::DATA_BLOCK_COPY, MicroAPI::PostLiteral::POST_MODE_UPDATE>(
+            ((__ubuf__ T2*&)x_exp_1), vreg_x_exp_f8_pack_1, blockStride, repeatStride, preg_134);
+    } else if constexpr (pipeline && ubN == 256) {
+        constexpr uint16_t kMainBlocks = loopNum - 2; // prologue/epilogue 各覆盖 2 块
+        constexpr uint16_t kLastBlock = loopNum - 1;
+        // 8 columns per iteration. Relative to exponent j, load j+7 and scale j+4.
+        // Pack j-6 and accumulate j-7 before reusing the eight registers.
+        // The prologue and epilogue cover the remaining columns.
+        LoadAlign(vreg_x_f32_0, input_x_local_UB + 0 * m * 2);
+        LoadAlign(vreg_x_f32_1, input_x_local_UB + ubN * m / 4 + 0 * m * 2);
+        LoadAlign(vreg_x_f32_2, input_x_local_UB + ubN * m / 2 + 0 * m * 2);
+        LoadAlign(vreg_x_f32_3, input_x_local_UB + ubN * m / 2 + ubN * m / 4 + 0 * m * 2);
+        Muls(vreg_x_f32_0, vreg_x_f32_0, dScale, preg_108);
+        LoadAlign(vreg_x_f32_4, input_x_local_UB + 0 * m * 2 + 64);
+        Muls(vreg_x_f32_1, vreg_x_f32_1, dScale, preg_108);
+        LoadAlign(vreg_x_f32_5, input_x_local_UB + ubN * m / 4 + 0 * m * 2 + 64);
+        Muls(vreg_x_f32_2, vreg_x_f32_2, dScale, preg_108);
+        LoadAlign(vreg_x_f32_6, input_x_local_UB + ubN * m / 2 + 0 * m * 2 + 64);
+        Muls(vreg_x_f32_3, vreg_x_f32_3, dScale, preg_108);
+        LoadAlign(vreg_x_f32_7, input_x_local_UB + ubN * m / 2 + ubN * m / 4 + 0 * m * 2 + 64);
+        FusedExpSub(vreg_x_exp_0, vreg_x_f32_0, max0, preg_134);
+        Muls(vreg_x_f32_4, vreg_x_f32_4, dScale, preg_108);
+        LoadAlign(vreg_x_f32_0, input_x_local_UB + 1 * m * 2);
+        FusedExpSub(vreg_x_exp_1, vreg_x_f32_1, max0, preg_134);
+        Muls(vreg_x_f32_5, vreg_x_f32_5, dScale, preg_108);
+        LoadAlign(vreg_x_f32_1, input_x_local_UB + ubN * m / 4 + 1 * m * 2);
+        FusedExpSub(vreg_x_exp_2, vreg_x_f32_2, max0, preg_134);
+        Muls(vreg_x_f32_6, vreg_x_f32_6, dScale, preg_108);
+        LoadAlign(vreg_x_f32_2, input_x_local_UB + ubN * m / 2 + 1 * m * 2);
+        FusedExpSub(vreg_x_exp_3, vreg_x_f32_3, max0, preg_134);
+        Muls(vreg_x_f32_7, vreg_x_f32_7, dScale, preg_108);
+        LoadAlign(vreg_x_f32_3, input_x_local_UB + ubN * m / 2 + ubN * m / 4 + 1 * m * 2);
+        FusedExpSub(vreg_x_exp_4, vreg_x_f32_4, max0, preg_134);
+        Muls(vreg_x_f32_0, vreg_x_f32_0, dScale, preg_108);
+        LoadAlign(vreg_x_f32_4, input_x_local_UB + 1 * m * 2 + 64);
+        FusedExpSub(vreg_x_exp_5, vreg_x_f32_5, max0, preg_134);
+        Muls(vreg_x_f32_1, vreg_x_f32_1, dScale, preg_108);
+        Cast<T2, T, castTraitRintZero>(vreg_x_exp_fp8_0, vreg_x_exp_0, preg_135);
+        LoadAlign(vreg_x_f32_5, input_x_local_UB + ubN * m / 4 + 1 * m * 2 + 64);
+        FusedExpSub(vreg_x_exp_6, vreg_x_f32_6, max0, preg_134);
+        Muls(vreg_x_f32_2, vreg_x_f32_2, dScale, preg_108);
+        for (uint16_t block = 0; block < kMainBlocks; ++block) {
+            Cast<T2, T, castTraitRintOneMerge>((RegTensor<T2>&)vreg_x_exp_fp8_0, vreg_x_exp_1, preg_135);
+            Add(vreg_x_sum_0, vreg_x_exp_0, vreg_x_sum_0, preg_134);
+            LoadAlign(vreg_x_f32_6, input_x_local_UB + ubN * m / 2 + (block + 1) * m * 2 + 64);
+            FusedExpSub(vreg_x_exp_7, vreg_x_f32_7, max0, preg_134);
+            Muls(vreg_x_f32_3, vreg_x_f32_3, dScale, preg_108);
+            Cast<T2, T, castTraitRintTwoMerge>((RegTensor<T2>&)vreg_x_exp_fp8_0, vreg_x_exp_2, preg_135);
+            Add(vreg_x_sum_0, vreg_x_exp_1, vreg_x_sum_0, preg_134);
+            LoadAlign(vreg_x_f32_7, input_x_local_UB + ubN * m / 2 + ubN * m / 4 + (block + 1) * m * 2 + 64);
+            FusedExpSub(vreg_x_exp_0, vreg_x_f32_0, max0, preg_134);
+            Muls(vreg_x_f32_4, vreg_x_f32_4, dScale, preg_108);
+            Cast<T2, T, castTraitRintThreeMerge>((RegTensor<T2>&)vreg_x_exp_fp8_0, vreg_x_exp_3, preg_135);
+            Gather(vreg_x_exp_f8_pack_0, vreg_x_exp_fp8_0, idx_nd2nz);
+            StoreAlign<T2, MicroAPI::DataCopyMode::DATA_BLOCK_COPY, MicroAPI::PostLiteral::POST_MODE_UPDATE>(
+                ((__ubuf__ T2*&)x_exp), vreg_x_exp_f8_pack_0, blockStride, repeatStride, preg_134);
+            Add(vreg_x_sum_0, vreg_x_exp_2, vreg_x_sum_0, preg_134);
+            LoadAlign(vreg_x_f32_0, input_x_local_UB + (block + 2) * m * 2);
+            FusedExpSub(vreg_x_exp_1, vreg_x_f32_1, max0, preg_134);
+            Muls(vreg_x_f32_5, vreg_x_f32_5, dScale, preg_108);
+            Cast<T2, T, castTraitRintZero>(vreg_x_exp_fp8_1, vreg_x_exp_4, preg_135);
+            Add(vreg_x_sum_0, vreg_x_exp_3, vreg_x_sum_0, preg_134);
+            LoadAlign(vreg_x_f32_1, input_x_local_UB + ubN * m / 4 + (block + 2) * m * 2);
+            FusedExpSub(vreg_x_exp_2, vreg_x_f32_2, max0, preg_134);
+            Muls(vreg_x_f32_6, vreg_x_f32_6, dScale, preg_108);
+            Cast<T2, T, castTraitRintOneMerge>((RegTensor<T2>&)vreg_x_exp_fp8_1, vreg_x_exp_5, preg_135);
+            Add(vreg_x_sum_4, vreg_x_exp_4, vreg_x_sum_4, preg_134);
+            LoadAlign(vreg_x_f32_2, input_x_local_UB + ubN * m / 2 + (block + 2) * m * 2);
+            FusedExpSub(vreg_x_exp_3, vreg_x_f32_3, max0, preg_134);
+            Muls(vreg_x_f32_7, vreg_x_f32_7, dScale, preg_108);
+            Cast<T2, T, castTraitRintTwoMerge>((RegTensor<T2>&)vreg_x_exp_fp8_1, vreg_x_exp_6, preg_135);
+            Add(vreg_x_sum_4, vreg_x_exp_5, vreg_x_sum_4, preg_134);
+            LoadAlign(vreg_x_f32_3, input_x_local_UB + ubN * m / 2 + ubN * m / 4 + (block + 2) * m * 2);
+            FusedExpSub(vreg_x_exp_4, vreg_x_f32_4, max0, preg_134);
+            Muls(vreg_x_f32_0, vreg_x_f32_0, dScale, preg_108);
+            Cast<T2, T, castTraitRintThreeMerge>((RegTensor<T2>&)vreg_x_exp_fp8_1, vreg_x_exp_7, preg_135);
+            Gather(vreg_x_exp_f8_pack_1, vreg_x_exp_fp8_1, idx_nd2nz);
+            StoreAlign<T2, MicroAPI::DataCopyMode::DATA_BLOCK_COPY, MicroAPI::PostLiteral::POST_MODE_UPDATE>(
+                ((__ubuf__ T2*&)x_exp_1), vreg_x_exp_f8_pack_1, blockStride, repeatStride, preg_134);
+            Add(vreg_x_sum_4, vreg_x_exp_6, vreg_x_sum_4, preg_134);
+            LoadAlign(vreg_x_f32_4, input_x_local_UB + (block + 2) * m * 2 + 64);
+            FusedExpSub(vreg_x_exp_5, vreg_x_f32_5, max0, preg_134);
+            Muls(vreg_x_f32_1, vreg_x_f32_1, dScale, preg_108);
+            Cast<T2, T, castTraitRintZero>(vreg_x_exp_fp8_0, vreg_x_exp_0, preg_135);
+            Add(vreg_x_sum_4, vreg_x_exp_7, vreg_x_sum_4, preg_134);
+            LoadAlign(vreg_x_f32_5, input_x_local_UB + ubN * m / 4 + (block + 2) * m * 2 + 64);
+            FusedExpSub(vreg_x_exp_6, vreg_x_f32_6, max0, preg_134);
+            Muls(vreg_x_f32_2, vreg_x_f32_2, dScale, preg_108);
+        }
+        Cast<T2, T, castTraitRintOneMerge>((RegTensor<T2>&)vreg_x_exp_fp8_0, vreg_x_exp_1, preg_135);
+        Add(vreg_x_sum_0, vreg_x_exp_0, vreg_x_sum_0, preg_134);
+        LoadAlign(vreg_x_f32_6, input_x_local_UB + ubN * m / 2 + kLastBlock * m * 2 + 64);
+        FusedExpSub(vreg_x_exp_7, vreg_x_f32_7, max0, preg_134);
+        Muls(vreg_x_f32_3, vreg_x_f32_3, dScale, preg_108);
+        Cast<T2, T, castTraitRintTwoMerge>((RegTensor<T2>&)vreg_x_exp_fp8_0, vreg_x_exp_2, preg_135);
+        Add(vreg_x_sum_0, vreg_x_exp_1, vreg_x_sum_0, preg_134);
+        LoadAlign(vreg_x_f32_7, input_x_local_UB + ubN * m / 2 + ubN * m / 4 + kLastBlock * m * 2 + 64);
+        FusedExpSub(vreg_x_exp_0, vreg_x_f32_0, max0, preg_134);
+        Muls(vreg_x_f32_4, vreg_x_f32_4, dScale, preg_108);
+        Cast<T2, T, castTraitRintThreeMerge>((RegTensor<T2>&)vreg_x_exp_fp8_0, vreg_x_exp_3, preg_135);
+        Gather(vreg_x_exp_f8_pack_0, vreg_x_exp_fp8_0, idx_nd2nz);
+        StoreAlign<T2, MicroAPI::DataCopyMode::DATA_BLOCK_COPY, MicroAPI::PostLiteral::POST_MODE_UPDATE>(
+            ((__ubuf__ T2*&)x_exp), vreg_x_exp_f8_pack_0, blockStride, repeatStride, preg_134);
+        Add(vreg_x_sum_0, vreg_x_exp_2, vreg_x_sum_0, preg_134);
+        FusedExpSub(vreg_x_exp_1, vreg_x_f32_1, max0, preg_134);
+        Muls(vreg_x_f32_5, vreg_x_f32_5, dScale, preg_108);
+        Cast<T2, T, castTraitRintZero>(vreg_x_exp_fp8_1, vreg_x_exp_4, preg_135);
+        Add(vreg_x_sum_0, vreg_x_exp_3, vreg_x_sum_0, preg_134);
+        FusedExpSub(vreg_x_exp_2, vreg_x_f32_2, max0, preg_134);
+        Muls(vreg_x_f32_6, vreg_x_f32_6, dScale, preg_108);
+        Cast<T2, T, castTraitRintOneMerge>((RegTensor<T2>&)vreg_x_exp_fp8_1, vreg_x_exp_5, preg_135);
+        Add(vreg_x_sum_4, vreg_x_exp_4, vreg_x_sum_4, preg_134);
+        FusedExpSub(vreg_x_exp_3, vreg_x_f32_3, max0, preg_134);
+        Muls(vreg_x_f32_7, vreg_x_f32_7, dScale, preg_108);
+        Cast<T2, T, castTraitRintTwoMerge>((RegTensor<T2>&)vreg_x_exp_fp8_1, vreg_x_exp_6, preg_135);
+        Add(vreg_x_sum_4, vreg_x_exp_5, vreg_x_sum_4, preg_134);
+        FusedExpSub(vreg_x_exp_4, vreg_x_f32_4, max0, preg_134);
+        Cast<T2, T, castTraitRintThreeMerge>((RegTensor<T2>&)vreg_x_exp_fp8_1, vreg_x_exp_7, preg_135);
+        Gather(vreg_x_exp_f8_pack_1, vreg_x_exp_fp8_1, idx_nd2nz);
+        StoreAlign<T2, MicroAPI::DataCopyMode::DATA_BLOCK_COPY, MicroAPI::PostLiteral::POST_MODE_UPDATE>(
+            ((__ubuf__ T2*&)x_exp_1), vreg_x_exp_f8_pack_1, blockStride, repeatStride, preg_134);
+        Add(vreg_x_sum_4, vreg_x_exp_6, vreg_x_sum_4, preg_134);
+        FusedExpSub(vreg_x_exp_5, vreg_x_f32_5, max0, preg_134);
+        Cast<T2, T, castTraitRintZero>(vreg_x_exp_fp8_0, vreg_x_exp_0, preg_135);
+        Add(vreg_x_sum_4, vreg_x_exp_7, vreg_x_sum_4, preg_134);
+        FusedExpSub(vreg_x_exp_6, vreg_x_f32_6, max0, preg_134);
+        Cast<T2, T, castTraitRintOneMerge>((RegTensor<T2>&)vreg_x_exp_fp8_0, vreg_x_exp_1, preg_135);
+        Add(vreg_x_sum_0, vreg_x_exp_0, vreg_x_sum_0, preg_134);
+        FusedExpSub(vreg_x_exp_7, vreg_x_f32_7, max0, preg_134);
+        Cast<T2, T, castTraitRintTwoMerge>((RegTensor<T2>&)vreg_x_exp_fp8_0, vreg_x_exp_2, preg_135);
+        Add(vreg_x_sum_0, vreg_x_exp_1, vreg_x_sum_0, preg_134);
+        Cast<T2, T, castTraitRintThreeMerge>((RegTensor<T2>&)vreg_x_exp_fp8_0, vreg_x_exp_3, preg_135);
+        Gather(vreg_x_exp_f8_pack_0, vreg_x_exp_fp8_0, idx_nd2nz);
+        StoreAlign<T2, MicroAPI::DataCopyMode::DATA_BLOCK_COPY, MicroAPI::PostLiteral::POST_MODE_UPDATE>(
+            ((__ubuf__ T2*&)x_exp), vreg_x_exp_f8_pack_0, blockStride, repeatStride, preg_134);
+        Add(vreg_x_sum_0, vreg_x_exp_2, vreg_x_sum_0, preg_134);
+        Cast<T2, T, castTraitRintZero>(vreg_x_exp_fp8_1, vreg_x_exp_4, preg_135);
+        Add(vreg_x_sum_0, vreg_x_exp_3, vreg_x_sum_0, preg_134);
+        Cast<T2, T, castTraitRintOneMerge>((RegTensor<T2>&)vreg_x_exp_fp8_1, vreg_x_exp_5, preg_135);
+        Add(vreg_x_sum_4, vreg_x_exp_4, vreg_x_sum_4, preg_134);
+        Cast<T2, T, castTraitRintTwoMerge>((RegTensor<T2>&)vreg_x_exp_fp8_1, vreg_x_exp_6, preg_135);
+        Add(vreg_x_sum_4, vreg_x_exp_5, vreg_x_sum_4, preg_134);
+        Cast<T2, T, castTraitRintThreeMerge>((RegTensor<T2>&)vreg_x_exp_fp8_1, vreg_x_exp_7, preg_135);
+        Gather(vreg_x_exp_f8_pack_1, vreg_x_exp_fp8_1, idx_nd2nz);
+        StoreAlign<T2, MicroAPI::DataCopyMode::DATA_BLOCK_COPY, MicroAPI::PostLiteral::POST_MODE_UPDATE>(
+            ((__ubuf__ T2*&)x_exp_1), vreg_x_exp_f8_pack_1, blockStride, repeatStride, preg_134);
+        Add(vreg_x_sum_4, vreg_x_exp_6, vreg_x_sum_4, preg_134);
+        Add(vreg_x_sum_4, vreg_x_exp_7, vreg_x_sum_4, preg_134);
+    } else {
+        for (uint16_t i0 = 0; i0 < loopNum; ++i0) {
+            LoadAlign(vreg_x_f32_0, input_x_local_UB + i0 * m * 2);
+            LoadAlign(vreg_x_f32_4, input_x_local_UB + i0 * m * 2 + 64);
+            LoadAlign(vreg_x_f32_1, input_x_local_UB + ubN * m / 4 + i0 * m * 2);
+            LoadAlign(vreg_x_f32_5, input_x_local_UB + ubN * m / 4 + i0 * m * 2 + 64);
+            LoadAlign(vreg_x_f32_2, input_x_local_UB + ubN * m / 2 + i0 * m * 2);
+            LoadAlign(vreg_x_f32_6, input_x_local_UB + ubN * m / 2 + i0 * m * 2 + 64);
+            LoadAlign(vreg_x_f32_3, input_x_local_UB + ubN * m / 2 + ubN * m / 4 + i0 * m * 2);
+            LoadAlign(vreg_x_f32_7, input_x_local_UB + ubN * m / 2 + ubN * m / 4 + i0 * m * 2 + 64);
+
+            Muls(vreg_x_f32_0, vreg_x_f32_0, dScale, preg_108);
+            Muls(vreg_x_f32_1, vreg_x_f32_1, dScale, preg_108);
+            Muls(vreg_x_f32_2, vreg_x_f32_2, dScale, preg_108);
+            Muls(vreg_x_f32_3, vreg_x_f32_3, dScale, preg_108);
+
+            FusedExpSub(vreg_x_exp_0, vreg_x_f32_0, max0, preg_134);
+            FusedExpSub(vreg_x_exp_1, vreg_x_f32_1, max0, preg_134);
+            FusedExpSub(vreg_x_exp_2, vreg_x_f32_2, max0, preg_134);
+            FusedExpSub(vreg_x_exp_3, vreg_x_f32_3, max0, preg_134);
+
+            Cast<T2, T, castTraitRintZero>(vreg_x_exp_fp8_0, vreg_x_exp_0, preg_135);
+            Add(vreg_x_sum_0, vreg_x_exp_0, vreg_x_sum_0, preg_134);
+
+            Cast<T2, T, castTraitRintOneMerge>((RegTensor<T2>&)vreg_x_exp_fp8_0, vreg_x_exp_1, preg_135);
+            Add(vreg_x_sum_0, vreg_x_exp_1, vreg_x_sum_0, preg_134);
+
+            Cast<T2, T, castTraitRintTwoMerge>((RegTensor<T2>&)vreg_x_exp_fp8_0, vreg_x_exp_2, preg_135);
+            Add(vreg_x_sum_0, vreg_x_exp_2, vreg_x_sum_0, preg_134);
+
+            Cast<T2, T, castTraitRintThreeMerge>((RegTensor<T2>&)vreg_x_exp_fp8_0, vreg_x_exp_3, preg_135);
+            Add(vreg_x_sum_0, vreg_x_exp_3, vreg_x_sum_0, preg_134);
+
+            Gather(vreg_x_exp_f8_pack_0, vreg_x_exp_fp8_0, idx_nd2nz);
+            StoreAlign<T2, MicroAPI::DataCopyMode::DATA_BLOCK_COPY, MicroAPI::PostLiteral::POST_MODE_UPDATE>(
+                ((__ubuf__ T2*&)x_exp), vreg_x_exp_f8_pack_0, blockStride, repeatStride, preg_134);
+
+            Muls(vreg_x_f32_4, vreg_x_f32_4, dScale, preg_108);
+            Muls(vreg_x_f32_5, vreg_x_f32_5, dScale, preg_108);
+            Muls(vreg_x_f32_6, vreg_x_f32_6, dScale, preg_108);
+            Muls(vreg_x_f32_7, vreg_x_f32_7, dScale, preg_108);
+
+            FusedExpSub(vreg_x_exp_4, vreg_x_f32_4, max0, preg_134);
+            FusedExpSub(vreg_x_exp_5, vreg_x_f32_5, max0, preg_134);
+            FusedExpSub(vreg_x_exp_6, vreg_x_f32_6, max0, preg_134);
+            FusedExpSub(vreg_x_exp_7, vreg_x_f32_7, max0, preg_134); // vreg_x_exp_i softmax分子
+
+            Cast<T2, T, castTraitRintZero>(vreg_x_exp_fp8_1, vreg_x_exp_4, preg_135);
+            Add(vreg_x_sum_4, vreg_x_exp_4, vreg_x_sum_4, preg_134);
+
+            Cast<T2, T, castTraitRintOneMerge>((RegTensor<T2>&)vreg_x_exp_fp8_1, vreg_x_exp_5, preg_135);
+            Add(vreg_x_sum_4, vreg_x_exp_5, vreg_x_sum_4, preg_134);
+
+            Cast<T2, T, castTraitRintTwoMerge>((RegTensor<T2>&)vreg_x_exp_fp8_1, vreg_x_exp_6, preg_135);
+            Add(vreg_x_sum_4, vreg_x_exp_6, vreg_x_sum_4, preg_134);
+
+            Cast<T2, T, castTraitRintThreeMerge>((RegTensor<T2>&)vreg_x_exp_fp8_1, vreg_x_exp_7, preg_135);
+            Add(vreg_x_sum_4, vreg_x_exp_7, vreg_x_sum_4, preg_134);
+
+            Gather(vreg_x_exp_f8_pack_1, vreg_x_exp_fp8_1, idx_nd2nz);
+            StoreAlign<T2, MicroAPI::DataCopyMode::DATA_BLOCK_COPY, MicroAPI::PostLiteral::POST_MODE_UPDATE>(
+                ((__ubuf__ T2*&)x_exp_1), vreg_x_exp_f8_pack_1, blockStride, repeatStride, preg_134);
+        }
     }
-    Add(vreg_x_sum_0, vreg_x_sum_0, vreg_x_sum_1, preg_134);
-    Add(vreg_x_sum_2, vreg_x_sum_2, vreg_x_sum_3, preg_134);
-    Add(vreg_x_sum_4, vreg_x_sum_4, vreg_x_sum_5, preg_134);
-    Add(vreg_x_sum_6, vreg_x_sum_6, vreg_x_sum_7, preg_134);
-    Add(vreg_x_sum_0, vreg_x_sum_0, vreg_x_sum_2, preg_134);
-    Add(vreg_x_sum_4, vreg_x_sum_4, vreg_x_sum_6, preg_134);
     Add(vreg_x_sum_0, vreg_x_sum_0, vreg_x_sum_4, preg_134);
 
     if (subLoop == 0) {
@@ -327,28 +610,41 @@ __aicore__ inline void ProcessVec1DnNoUpdateMxfp8(const LocalTensor<T2>& dstTens
         repeatStride = 1;
     }
 
+    if constexpr (!hasAtten && (ubN == 128 || ubN == 256) && IsSameType<T, float>::value &&
+                  IsSameType<T2, fp8_e4m3fn_t>::value) {
+        // 两段 VSSTB 每次迭代各写八个 32 字节块，需保证 x_exp 与 score 的 UB 区间不重叠。
+        constexpr uint32_t nzBytes = 32 + (ubN / 8 - 1) * 64 + 7 * ((ubN >> 2) | 1) * 32 + 32;
+        const auto inputBegin = reinterpret_cast<uint64_t>(input_x_local_UB);
+        const auto outputBegin = reinterpret_cast<uint64_t>(x_exp);
+        if (m == 64 && n == ubN && originN == ubN &&
+            (outputBegin + nzBytes <= inputBegin || inputBegin + 64 * ubN * sizeof(float) <= outputBegin)) {
+            ProcessVec1DnNoUpdateMxfp8VF<T, T2, hasAtten, ubN, true, 64>(
+                x_exp, input_x_local_UB, exp_max_fp32, new_global_sum, new_global_max, indexesUb, pScaleSubLoop0Ub, m,
+                n, originN, scale, deScaleQK, pScale, minValue, keepProb, dScale, blockStride, repeatStride, subLoop,
+                maskLine);
+            return;
+        }
+    }
     ProcessVec1DnNoUpdateMxfp8VF<T, T2, hasAtten, ubN>(
         x_exp, input_x_local_UB, exp_max_fp32, new_global_sum, new_global_max, indexesUb, pScaleSubLoop0Ub, m, n,
         originN, scale, deScaleQK, pScale, minValue, keepProb, dScale, blockStride, repeatStride, subLoop, maskLine);
 }
 
-template <typename T, typename T2, bool hasAtten = false, uint16_t ubN = 128>
+template <typename T, typename T2, bool hasAtten = false, uint16_t ubN = 128, bool pipeline = false,
+          uint32_t mFixed = 0>
 __simd_vf__ inline void ProcessVec1DnUpdateMxfp8VF(
     __ubuf__ T2* x_exp, __ubuf__ float* input_x_local_UB, __ubuf__ float* exp_max_fp32, __ubuf__ float* new_global_sum,
-    __ubuf__ float* new_global_max, __ubuf__ uint8_t* indexesUb, __ubuf__ fp8_e8m0_t* pScaleSubLoop0, const uint32_t m,
-    const uint32_t n, const uint32_t originN, const T scale, float deScaleQK, float pScale, const T minValue,
-    float keepProb, const float dScale, const uint32_t blockStride, const uint32_t repeatStride,
+    __ubuf__ float* new_global_max, __ubuf__ uint8_t* indexesUb, __ubuf__ fp8_e8m0_t* pScaleSubLoop0,
+    const uint32_t mRuntime, const uint32_t n, const uint32_t originN, const T scale, float deScaleQK, float pScale,
+    const T minValue, float keepProb, const float dScale, const uint32_t blockStride, const uint32_t repeatStride,
     __ubuf__ float* pre_loop_max, __ubuf__ float* pre_loop_sum, __ubuf__ float* first_loop_sum, int32_t subLoop,
     int64_t maskLine)
 {
+    static_assert(mFixed == 0 || mFixed == 64, "pipeline schedule assumes m == 64");
+    // pipeline 分支仅在 m == 64 时启用；固定为编译期常量后偏移量可常量折叠。
+    const uint32_t m = (mFixed != 0) ? mFixed : mRuntime;
     RegTensor<float> vreg_x_sum_0;
-    RegTensor<float> vreg_x_sum_1;
-    RegTensor<float> vreg_x_sum_2;
-    RegTensor<float> vreg_x_sum_3;
     RegTensor<float> vreg_x_sum_4;
-    RegTensor<float> vreg_x_sum_5;
-    RegTensor<float> vreg_x_sum_6;
-    RegTensor<float> vreg_x_sum_7;
 
     RegTensor<float> vreg_x_exp_0;
     RegTensor<float> vreg_x_exp_1;
@@ -486,89 +782,373 @@ __simd_vf__ inline void ProcessVec1DnUpdateMxfp8VF(
     StoreAlign<T, MicroAPI::StoreDist::DIST_NORM_B16>((__ubuf__ T*&)exp_max_fp32, vreg_x_max_f32_b, preg_108);
 
     Duplicate<T, MicroAPI::MaskMergeMode::ZEROING, float>(vreg_x_sum_0, 0, preg_134);
-    Duplicate<T, MicroAPI::MaskMergeMode::ZEROING, float>(vreg_x_sum_1, 0, preg_134);
-    Duplicate<T, MicroAPI::MaskMergeMode::ZEROING, float>(vreg_x_sum_2, 0, preg_134);
-    Duplicate<T, MicroAPI::MaskMergeMode::ZEROING, float>(vreg_x_sum_3, 0, preg_134);
     RegTensor<uint8_t> idx_nd2nz;
-    uint16_t loopNum;
+    constexpr uint16_t loopNum = ubN / 8;
     Duplicate<T, MicroAPI::MaskMergeMode::ZEROING, float>(vreg_x_sum_4, 0, preg_134);
-    Duplicate<T, MicroAPI::MaskMergeMode::ZEROING, float>(vreg_x_sum_5, 0, preg_134);
-    Duplicate<T, MicroAPI::MaskMergeMode::ZEROING, float>(vreg_x_sum_6, 0, preg_134);
-    Duplicate<T, MicroAPI::MaskMergeMode::ZEROING, float>(vreg_x_sum_7, 0, preg_134);
     LoadAlign(idx_nd2nz, indexesUb);
-    loopNum = ubN / 8;
 
     if constexpr (hasAtten == true) {
         LocalMemBar<MemType::VEC_STORE, MemType::VEC_LOAD>();
     }
-    for (uint16_t i0 = 0; i0 < loopNum; ++i0) {
-        LoadAlign(vreg_x_f32_0, input_x_local_UB + i0 * m * 2);
-        LoadAlign(vreg_x_f32_4, input_x_local_UB + i0 * m * 2 + 64);
-        LoadAlign(vreg_x_f32_1, input_x_local_UB + ubN * m / 4 + i0 * m * 2);
-        LoadAlign(vreg_x_f32_5, input_x_local_UB + ubN * m / 4 + i0 * m * 2 + 64);
-        LoadAlign(vreg_x_f32_2, input_x_local_UB + ubN * m / 2 + i0 * m * 2);
-        LoadAlign(vreg_x_f32_6, input_x_local_UB + ubN * m / 2 + i0 * m * 2 + 64);
-        LoadAlign(vreg_x_f32_3, input_x_local_UB + ubN * m / 2 + ubN * m / 4 + i0 * m * 2);
-        LoadAlign(vreg_x_f32_7, input_x_local_UB + ubN * m / 2 + ubN * m / 4 + i0 * m * 2 + 64);
-
+    // Interleave score loading/scaling with exponent, conversion and writeback.
+    if constexpr (pipeline && ubN == 128) {
+        constexpr uint16_t kMainBlocks = loopNum - 2; // prologue/epilogue 各覆盖 2 块
+        constexpr uint16_t kLastBlock = loopNum - 1;
+        // Prime score loads and scaling for the first iteration.
+        LoadAlign(vreg_x_f32_0, input_x_local_UB + 0 * m * 2);
+        LoadAlign(vreg_x_f32_1, input_x_local_UB + ubN * m / 4 + 0 * m * 2);
+        LoadAlign(vreg_x_f32_2, input_x_local_UB + ubN * m / 2 + 0 * m * 2);
+        LoadAlign(vreg_x_f32_3, input_x_local_UB + ubN * m / 2 + ubN * m / 4 + 0 * m * 2);
         Muls(vreg_x_f32_0, vreg_x_f32_0, dScale, preg_108);
+        LoadAlign(vreg_x_f32_4, input_x_local_UB + 0 * m * 2 + 64);
         Muls(vreg_x_f32_1, vreg_x_f32_1, dScale, preg_108);
+        LoadAlign(vreg_x_f32_5, input_x_local_UB + ubN * m / 4 + 0 * m * 2 + 64);
         Muls(vreg_x_f32_2, vreg_x_f32_2, dScale, preg_108);
-        Muls(vreg_x_f32_3, vreg_x_f32_3, dScale, preg_108);
-
         FusedExpSub(vreg_x_exp_0, vreg_x_f32_0, max0, preg_134);
+        LoadAlign(vreg_x_f32_6, input_x_local_UB + ubN * m / 2 + 0 * m * 2 + 64);
+        Muls(vreg_x_f32_3, vreg_x_f32_3, dScale, preg_108);
         FusedExpSub(vreg_x_exp_1, vreg_x_f32_1, max0, preg_134);
+        LoadAlign(vreg_x_f32_7, input_x_local_UB + ubN * m / 2 + ubN * m / 4 + 0 * m * 2 + 64);
+        Muls(vreg_x_f32_4, vreg_x_f32_4, dScale, preg_108);
         FusedExpSub(vreg_x_exp_2, vreg_x_f32_2, max0, preg_134);
+        LoadAlign(vreg_x_f32_0, input_x_local_UB + 1 * m * 2);
+        Muls(vreg_x_f32_5, vreg_x_f32_5, dScale, preg_108);
         FusedExpSub(vreg_x_exp_3, vreg_x_f32_3, max0, preg_134);
+        LoadAlign(vreg_x_f32_1, input_x_local_UB + ubN * m / 4 + 1 * m * 2);
+        Muls(vreg_x_f32_6, vreg_x_f32_6, dScale, preg_108);
+        FusedExpSub(vreg_x_exp_4, vreg_x_f32_4, max0, preg_134);
+        LoadAlign(vreg_x_f32_2, input_x_local_UB + ubN * m / 2 + 1 * m * 2);
+        Muls(vreg_x_f32_7, vreg_x_f32_7, dScale, preg_108);
 
-        Cast<T2, T, castTraitRintZero>(vreg_x_exp_fp8_0, vreg_x_exp_0, preg_135);
+        // Keep 8 columns in each loop iteration.
+        for (uint16_t block = 0; block < kMainBlocks; ++block) {
+            FusedExpSub(vreg_x_exp_5, vreg_x_f32_5, max0, preg_134);
+            Add(vreg_x_sum_0, vreg_x_exp_0, vreg_x_sum_0, preg_134);
+            Cast<T2, T, castTraitRintZero>(vreg_x_exp_fp8_0, vreg_x_exp_0, preg_135);
+            LoadAlign(vreg_x_f32_3, input_x_local_UB + ubN * m / 2 + ubN * m / 4 + (block + 1) * m * 2);
+            Muls(vreg_x_f32_0, vreg_x_f32_0, dScale, preg_108);
+            FusedExpSub(vreg_x_exp_6, vreg_x_f32_6, max0, preg_134);
+            Add(vreg_x_sum_0, vreg_x_exp_1, vreg_x_sum_0, preg_134);
+            Cast<T2, T, castTraitRintOneMerge>((RegTensor<T2>&)vreg_x_exp_fp8_0, vreg_x_exp_1, preg_135);
+            LoadAlign(vreg_x_f32_4, input_x_local_UB + (block + 1) * m * 2 + 64);
+            Muls(vreg_x_f32_1, vreg_x_f32_1, dScale, preg_108);
+            FusedExpSub(vreg_x_exp_7, vreg_x_f32_7, max0, preg_134);
+            Add(vreg_x_sum_0, vreg_x_exp_2, vreg_x_sum_0, preg_134);
+            Cast<T2, T, castTraitRintTwoMerge>((RegTensor<T2>&)vreg_x_exp_fp8_0, vreg_x_exp_2, preg_135);
+            LoadAlign(vreg_x_f32_5, input_x_local_UB + ubN * m / 4 + (block + 1) * m * 2 + 64);
+            Muls(vreg_x_f32_2, vreg_x_f32_2, dScale, preg_108);
+            FusedExpSub(vreg_x_exp_0, vreg_x_f32_0, max0, preg_134);
+            Add(vreg_x_sum_0, vreg_x_exp_3, vreg_x_sum_0, preg_134);
+            Cast<T2, T, castTraitRintThreeMerge>((RegTensor<T2>&)vreg_x_exp_fp8_0, vreg_x_exp_3, preg_135);
+            Gather(vreg_x_exp_f8_pack_0, vreg_x_exp_fp8_0, idx_nd2nz);
+            StoreAlign<T2, MicroAPI::DataCopyMode::DATA_BLOCK_COPY, MicroAPI::PostLiteral::POST_MODE_UPDATE>(
+                ((__ubuf__ T2*&)x_exp), vreg_x_exp_f8_pack_0, blockStride, repeatStride, preg_134);
+            LoadAlign(vreg_x_f32_6, input_x_local_UB + ubN * m / 2 + (block + 1) * m * 2 + 64);
+            Muls(vreg_x_f32_3, vreg_x_f32_3, dScale, preg_108);
+            FusedExpSub(vreg_x_exp_1, vreg_x_f32_1, max0, preg_134);
+            Add(vreg_x_sum_4, vreg_x_exp_4, vreg_x_sum_4, preg_134);
+            Cast<T2, T, castTraitRintZero>(vreg_x_exp_fp8_1, vreg_x_exp_4, preg_135);
+            LoadAlign(vreg_x_f32_7, input_x_local_UB + ubN * m / 2 + ubN * m / 4 + (block + 1) * m * 2 + 64);
+            Muls(vreg_x_f32_4, vreg_x_f32_4, dScale, preg_108);
+            FusedExpSub(vreg_x_exp_2, vreg_x_f32_2, max0, preg_134);
+            Add(vreg_x_sum_4, vreg_x_exp_5, vreg_x_sum_4, preg_134);
+            Cast<T2, T, castTraitRintOneMerge>((RegTensor<T2>&)vreg_x_exp_fp8_1, vreg_x_exp_5, preg_135);
+            LoadAlign(vreg_x_f32_0, input_x_local_UB + (block + 2) * m * 2);
+            Muls(vreg_x_f32_5, vreg_x_f32_5, dScale, preg_108);
+            FusedExpSub(vreg_x_exp_3, vreg_x_f32_3, max0, preg_134);
+            Add(vreg_x_sum_4, vreg_x_exp_6, vreg_x_sum_4, preg_134);
+            Cast<T2, T, castTraitRintTwoMerge>((RegTensor<T2>&)vreg_x_exp_fp8_1, vreg_x_exp_6, preg_135);
+            LoadAlign(vreg_x_f32_1, input_x_local_UB + ubN * m / 4 + (block + 2) * m * 2);
+            Muls(vreg_x_f32_6, vreg_x_f32_6, dScale, preg_108);
+            FusedExpSub(vreg_x_exp_4, vreg_x_f32_4, max0, preg_134);
+            Add(vreg_x_sum_4, vreg_x_exp_7, vreg_x_sum_4, preg_134);
+            Cast<T2, T, castTraitRintThreeMerge>((RegTensor<T2>&)vreg_x_exp_fp8_1, vreg_x_exp_7, preg_135);
+            Gather(vreg_x_exp_f8_pack_1, vreg_x_exp_fp8_1, idx_nd2nz);
+            StoreAlign<T2, MicroAPI::DataCopyMode::DATA_BLOCK_COPY, MicroAPI::PostLiteral::POST_MODE_UPDATE>(
+                ((__ubuf__ T2*&)x_exp_1), vreg_x_exp_f8_pack_1, blockStride, repeatStride, preg_134);
+            LoadAlign(vreg_x_f32_2, input_x_local_UB + ubN * m / 2 + (block + 2) * m * 2);
+            Muls(vreg_x_f32_7, vreg_x_f32_7, dScale, preg_108);
+        }
+
+        // Drain the scheduled operations and complete the NZ stores.
+        FusedExpSub(vreg_x_exp_5, vreg_x_f32_5, max0, preg_134);
         Add(vreg_x_sum_0, vreg_x_exp_0, vreg_x_sum_0, preg_134);
-
+        Cast<T2, T, castTraitRintZero>(vreg_x_exp_fp8_0, vreg_x_exp_0, preg_135);
+        LoadAlign(vreg_x_f32_3, input_x_local_UB + ubN * m / 2 + ubN * m / 4 + kLastBlock * m * 2);
+        Muls(vreg_x_f32_0, vreg_x_f32_0, dScale, preg_108);
+        FusedExpSub(vreg_x_exp_6, vreg_x_f32_6, max0, preg_134);
+        Add(vreg_x_sum_0, vreg_x_exp_1, vreg_x_sum_0, preg_134);
         Cast<T2, T, castTraitRintOneMerge>((RegTensor<T2>&)vreg_x_exp_fp8_0, vreg_x_exp_1, preg_135);
-        Add(vreg_x_sum_1, vreg_x_exp_1, vreg_x_sum_1, preg_134);
-
+        LoadAlign(vreg_x_f32_4, input_x_local_UB + kLastBlock * m * 2 + 64);
+        Muls(vreg_x_f32_1, vreg_x_f32_1, dScale, preg_108);
+        FusedExpSub(vreg_x_exp_7, vreg_x_f32_7, max0, preg_134);
+        Add(vreg_x_sum_0, vreg_x_exp_2, vreg_x_sum_0, preg_134);
         Cast<T2, T, castTraitRintTwoMerge>((RegTensor<T2>&)vreg_x_exp_fp8_0, vreg_x_exp_2, preg_135);
-        Add(vreg_x_sum_2, vreg_x_exp_2, vreg_x_sum_2, preg_134);
-
+        LoadAlign(vreg_x_f32_5, input_x_local_UB + ubN * m / 4 + kLastBlock * m * 2 + 64);
+        Muls(vreg_x_f32_2, vreg_x_f32_2, dScale, preg_108);
+        FusedExpSub(vreg_x_exp_0, vreg_x_f32_0, max0, preg_134);
+        Add(vreg_x_sum_0, vreg_x_exp_3, vreg_x_sum_0, preg_134);
         Cast<T2, T, castTraitRintThreeMerge>((RegTensor<T2>&)vreg_x_exp_fp8_0, vreg_x_exp_3, preg_135);
-        Add(vreg_x_sum_3, vreg_x_exp_3, vreg_x_sum_3, preg_134);
-
         Gather(vreg_x_exp_f8_pack_0, vreg_x_exp_fp8_0, idx_nd2nz);
         StoreAlign<T2, MicroAPI::DataCopyMode::DATA_BLOCK_COPY, MicroAPI::PostLiteral::POST_MODE_UPDATE>(
             ((__ubuf__ T2*&)x_exp), vreg_x_exp_f8_pack_0, blockStride, repeatStride, preg_134);
-
-        Muls(vreg_x_f32_4, vreg_x_f32_4, dScale, preg_108);
-        Muls(vreg_x_f32_5, vreg_x_f32_5, dScale, preg_108);
-        Muls(vreg_x_f32_6, vreg_x_f32_6, dScale, preg_108);
-        Muls(vreg_x_f32_7, vreg_x_f32_7, dScale, preg_108);
-
-        FusedExpSub(vreg_x_exp_4, vreg_x_f32_4, max0, preg_134);
-        FusedExpSub(vreg_x_exp_5, vreg_x_f32_5, max0, preg_134);
-        FusedExpSub(vreg_x_exp_6, vreg_x_f32_6, max0, preg_134);
-        FusedExpSub(vreg_x_exp_7, vreg_x_f32_7, max0, preg_134); // vreg_x_exp_i softmax分子
-
-        Cast<T2, T, castTraitRintZero>(vreg_x_exp_fp8_1, vreg_x_exp_4, preg_135);
+        LoadAlign(vreg_x_f32_6, input_x_local_UB + ubN * m / 2 + kLastBlock * m * 2 + 64);
+        Muls(vreg_x_f32_3, vreg_x_f32_3, dScale, preg_108);
+        FusedExpSub(vreg_x_exp_1, vreg_x_f32_1, max0, preg_134);
         Add(vreg_x_sum_4, vreg_x_exp_4, vreg_x_sum_4, preg_134);
-
+        Cast<T2, T, castTraitRintZero>(vreg_x_exp_fp8_1, vreg_x_exp_4, preg_135);
+        LoadAlign(vreg_x_f32_7, input_x_local_UB + ubN * m / 2 + ubN * m / 4 + kLastBlock * m * 2 + 64);
+        Muls(vreg_x_f32_4, vreg_x_f32_4, dScale, preg_108);
+        FusedExpSub(vreg_x_exp_2, vreg_x_f32_2, max0, preg_134);
+        Add(vreg_x_sum_4, vreg_x_exp_5, vreg_x_sum_4, preg_134);
         Cast<T2, T, castTraitRintOneMerge>((RegTensor<T2>&)vreg_x_exp_fp8_1, vreg_x_exp_5, preg_135);
-        Add(vreg_x_sum_5, vreg_x_exp_5, vreg_x_sum_5, preg_134);
-
+        Muls(vreg_x_f32_5, vreg_x_f32_5, dScale, preg_108);
+        FusedExpSub(vreg_x_exp_3, vreg_x_f32_3, max0, preg_134);
+        Add(vreg_x_sum_4, vreg_x_exp_6, vreg_x_sum_4, preg_134);
         Cast<T2, T, castTraitRintTwoMerge>((RegTensor<T2>&)vreg_x_exp_fp8_1, vreg_x_exp_6, preg_135);
-        Add(vreg_x_sum_6, vreg_x_exp_6, vreg_x_sum_6, preg_134);
-
+        Muls(vreg_x_f32_6, vreg_x_f32_6, dScale, preg_108);
+        FusedExpSub(vreg_x_exp_4, vreg_x_f32_4, max0, preg_134);
+        Add(vreg_x_sum_4, vreg_x_exp_7, vreg_x_sum_4, preg_134);
         Cast<T2, T, castTraitRintThreeMerge>((RegTensor<T2>&)vreg_x_exp_fp8_1, vreg_x_exp_7, preg_135);
-        Add(vreg_x_sum_7, vreg_x_exp_7, vreg_x_sum_7, preg_134);
-
         Gather(vreg_x_exp_f8_pack_1, vreg_x_exp_fp8_1, idx_nd2nz);
         StoreAlign<T2, MicroAPI::DataCopyMode::DATA_BLOCK_COPY, MicroAPI::PostLiteral::POST_MODE_UPDATE>(
             ((__ubuf__ T2*&)x_exp_1), vreg_x_exp_f8_pack_1, blockStride, repeatStride, preg_134);
+        Muls(vreg_x_f32_7, vreg_x_f32_7, dScale, preg_108);
+        FusedExpSub(vreg_x_exp_5, vreg_x_f32_5, max0, preg_134);
+        Add(vreg_x_sum_0, vreg_x_exp_0, vreg_x_sum_0, preg_134);
+        Cast<T2, T, castTraitRintZero>(vreg_x_exp_fp8_0, vreg_x_exp_0, preg_135);
+        FusedExpSub(vreg_x_exp_6, vreg_x_f32_6, max0, preg_134);
+        Add(vreg_x_sum_0, vreg_x_exp_1, vreg_x_sum_0, preg_134);
+        Cast<T2, T, castTraitRintOneMerge>((RegTensor<T2>&)vreg_x_exp_fp8_0, vreg_x_exp_1, preg_135);
+        FusedExpSub(vreg_x_exp_7, vreg_x_f32_7, max0, preg_134);
+        Add(vreg_x_sum_0, vreg_x_exp_2, vreg_x_sum_0, preg_134);
+        Cast<T2, T, castTraitRintTwoMerge>((RegTensor<T2>&)vreg_x_exp_fp8_0, vreg_x_exp_2, preg_135);
+        Add(vreg_x_sum_0, vreg_x_exp_3, vreg_x_sum_0, preg_134);
+        Cast<T2, T, castTraitRintThreeMerge>((RegTensor<T2>&)vreg_x_exp_fp8_0, vreg_x_exp_3, preg_135);
+        Gather(vreg_x_exp_f8_pack_0, vreg_x_exp_fp8_0, idx_nd2nz);
+        StoreAlign<T2, MicroAPI::DataCopyMode::DATA_BLOCK_COPY, MicroAPI::PostLiteral::POST_MODE_UPDATE>(
+            ((__ubuf__ T2*&)x_exp), vreg_x_exp_f8_pack_0, blockStride, repeatStride, preg_134);
+        Add(vreg_x_sum_4, vreg_x_exp_4, vreg_x_sum_4, preg_134);
+        Cast<T2, T, castTraitRintZero>(vreg_x_exp_fp8_1, vreg_x_exp_4, preg_135);
+        Add(vreg_x_sum_4, vreg_x_exp_5, vreg_x_sum_4, preg_134);
+        Cast<T2, T, castTraitRintOneMerge>((RegTensor<T2>&)vreg_x_exp_fp8_1, vreg_x_exp_5, preg_135);
+        Add(vreg_x_sum_4, vreg_x_exp_6, vreg_x_sum_4, preg_134);
+        Cast<T2, T, castTraitRintTwoMerge>((RegTensor<T2>&)vreg_x_exp_fp8_1, vreg_x_exp_6, preg_135);
+        Add(vreg_x_sum_4, vreg_x_exp_7, vreg_x_sum_4, preg_134);
+        Cast<T2, T, castTraitRintThreeMerge>((RegTensor<T2>&)vreg_x_exp_fp8_1, vreg_x_exp_7, preg_135);
+        Gather(vreg_x_exp_f8_pack_1, vreg_x_exp_fp8_1, idx_nd2nz);
+        StoreAlign<T2, MicroAPI::DataCopyMode::DATA_BLOCK_COPY, MicroAPI::PostLiteral::POST_MODE_UPDATE>(
+            ((__ubuf__ T2*&)x_exp_1), vreg_x_exp_f8_pack_1, blockStride, repeatStride, preg_134);
+    } else if constexpr (pipeline && ubN == 256) {
+        constexpr uint16_t kMainBlocks = loopNum - 2; // prologue/epilogue 各覆盖 2 块
+        constexpr uint16_t kLastBlock = loopNum - 1;
+        // 8 columns per iteration. Relative to exponent j, load j+7 and scale j+4.
+        // Pack j-6 and accumulate j-7 before reusing the eight registers.
+        // The prologue and epilogue cover the remaining columns.
+        LoadAlign(vreg_x_f32_0, input_x_local_UB + 0 * m * 2);
+        LoadAlign(vreg_x_f32_1, input_x_local_UB + ubN * m / 4 + 0 * m * 2);
+        LoadAlign(vreg_x_f32_2, input_x_local_UB + ubN * m / 2 + 0 * m * 2);
+        LoadAlign(vreg_x_f32_3, input_x_local_UB + ubN * m / 2 + ubN * m / 4 + 0 * m * 2);
+        Muls(vreg_x_f32_0, vreg_x_f32_0, dScale, preg_108);
+        LoadAlign(vreg_x_f32_4, input_x_local_UB + 0 * m * 2 + 64);
+        Muls(vreg_x_f32_1, vreg_x_f32_1, dScale, preg_108);
+        LoadAlign(vreg_x_f32_5, input_x_local_UB + ubN * m / 4 + 0 * m * 2 + 64);
+        Muls(vreg_x_f32_2, vreg_x_f32_2, dScale, preg_108);
+        LoadAlign(vreg_x_f32_6, input_x_local_UB + ubN * m / 2 + 0 * m * 2 + 64);
+        Muls(vreg_x_f32_3, vreg_x_f32_3, dScale, preg_108);
+        LoadAlign(vreg_x_f32_7, input_x_local_UB + ubN * m / 2 + ubN * m / 4 + 0 * m * 2 + 64);
+        FusedExpSub(vreg_x_exp_0, vreg_x_f32_0, max0, preg_134);
+        Muls(vreg_x_f32_4, vreg_x_f32_4, dScale, preg_108);
+        LoadAlign(vreg_x_f32_0, input_x_local_UB + 1 * m * 2);
+        FusedExpSub(vreg_x_exp_1, vreg_x_f32_1, max0, preg_134);
+        Muls(vreg_x_f32_5, vreg_x_f32_5, dScale, preg_108);
+        LoadAlign(vreg_x_f32_1, input_x_local_UB + ubN * m / 4 + 1 * m * 2);
+        FusedExpSub(vreg_x_exp_2, vreg_x_f32_2, max0, preg_134);
+        Muls(vreg_x_f32_6, vreg_x_f32_6, dScale, preg_108);
+        LoadAlign(vreg_x_f32_2, input_x_local_UB + ubN * m / 2 + 1 * m * 2);
+        FusedExpSub(vreg_x_exp_3, vreg_x_f32_3, max0, preg_134);
+        Muls(vreg_x_f32_7, vreg_x_f32_7, dScale, preg_108);
+        LoadAlign(vreg_x_f32_3, input_x_local_UB + ubN * m / 2 + ubN * m / 4 + 1 * m * 2);
+        FusedExpSub(vreg_x_exp_4, vreg_x_f32_4, max0, preg_134);
+        Muls(vreg_x_f32_0, vreg_x_f32_0, dScale, preg_108);
+        LoadAlign(vreg_x_f32_4, input_x_local_UB + 1 * m * 2 + 64);
+        FusedExpSub(vreg_x_exp_5, vreg_x_f32_5, max0, preg_134);
+        Muls(vreg_x_f32_1, vreg_x_f32_1, dScale, preg_108);
+        Cast<T2, T, castTraitRintZero>(vreg_x_exp_fp8_0, vreg_x_exp_0, preg_135);
+        LoadAlign(vreg_x_f32_5, input_x_local_UB + ubN * m / 4 + 1 * m * 2 + 64);
+        FusedExpSub(vreg_x_exp_6, vreg_x_f32_6, max0, preg_134);
+        Muls(vreg_x_f32_2, vreg_x_f32_2, dScale, preg_108);
+        for (uint16_t block = 0; block < kMainBlocks; ++block) {
+            Cast<T2, T, castTraitRintOneMerge>((RegTensor<T2>&)vreg_x_exp_fp8_0, vreg_x_exp_1, preg_135);
+            Add(vreg_x_sum_0, vreg_x_exp_0, vreg_x_sum_0, preg_134);
+            LoadAlign(vreg_x_f32_6, input_x_local_UB + ubN * m / 2 + (block + 1) * m * 2 + 64);
+            FusedExpSub(vreg_x_exp_7, vreg_x_f32_7, max0, preg_134);
+            Muls(vreg_x_f32_3, vreg_x_f32_3, dScale, preg_108);
+            Cast<T2, T, castTraitRintTwoMerge>((RegTensor<T2>&)vreg_x_exp_fp8_0, vreg_x_exp_2, preg_135);
+            Add(vreg_x_sum_0, vreg_x_exp_1, vreg_x_sum_0, preg_134);
+            LoadAlign(vreg_x_f32_7, input_x_local_UB + ubN * m / 2 + ubN * m / 4 + (block + 1) * m * 2 + 64);
+            FusedExpSub(vreg_x_exp_0, vreg_x_f32_0, max0, preg_134);
+            Muls(vreg_x_f32_4, vreg_x_f32_4, dScale, preg_108);
+            Cast<T2, T, castTraitRintThreeMerge>((RegTensor<T2>&)vreg_x_exp_fp8_0, vreg_x_exp_3, preg_135);
+            Gather(vreg_x_exp_f8_pack_0, vreg_x_exp_fp8_0, idx_nd2nz);
+            StoreAlign<T2, MicroAPI::DataCopyMode::DATA_BLOCK_COPY, MicroAPI::PostLiteral::POST_MODE_UPDATE>(
+                ((__ubuf__ T2*&)x_exp), vreg_x_exp_f8_pack_0, blockStride, repeatStride, preg_134);
+            Add(vreg_x_sum_0, vreg_x_exp_2, vreg_x_sum_0, preg_134);
+            LoadAlign(vreg_x_f32_0, input_x_local_UB + (block + 2) * m * 2);
+            FusedExpSub(vreg_x_exp_1, vreg_x_f32_1, max0, preg_134);
+            Muls(vreg_x_f32_5, vreg_x_f32_5, dScale, preg_108);
+            Cast<T2, T, castTraitRintZero>(vreg_x_exp_fp8_1, vreg_x_exp_4, preg_135);
+            Add(vreg_x_sum_0, vreg_x_exp_3, vreg_x_sum_0, preg_134);
+            LoadAlign(vreg_x_f32_1, input_x_local_UB + ubN * m / 4 + (block + 2) * m * 2);
+            FusedExpSub(vreg_x_exp_2, vreg_x_f32_2, max0, preg_134);
+            Muls(vreg_x_f32_6, vreg_x_f32_6, dScale, preg_108);
+            Cast<T2, T, castTraitRintOneMerge>((RegTensor<T2>&)vreg_x_exp_fp8_1, vreg_x_exp_5, preg_135);
+            Add(vreg_x_sum_4, vreg_x_exp_4, vreg_x_sum_4, preg_134);
+            LoadAlign(vreg_x_f32_2, input_x_local_UB + ubN * m / 2 + (block + 2) * m * 2);
+            FusedExpSub(vreg_x_exp_3, vreg_x_f32_3, max0, preg_134);
+            Muls(vreg_x_f32_7, vreg_x_f32_7, dScale, preg_108);
+            Cast<T2, T, castTraitRintTwoMerge>((RegTensor<T2>&)vreg_x_exp_fp8_1, vreg_x_exp_6, preg_135);
+            Add(vreg_x_sum_4, vreg_x_exp_5, vreg_x_sum_4, preg_134);
+            LoadAlign(vreg_x_f32_3, input_x_local_UB + ubN * m / 2 + ubN * m / 4 + (block + 2) * m * 2);
+            FusedExpSub(vreg_x_exp_4, vreg_x_f32_4, max0, preg_134);
+            Muls(vreg_x_f32_0, vreg_x_f32_0, dScale, preg_108);
+            Cast<T2, T, castTraitRintThreeMerge>((RegTensor<T2>&)vreg_x_exp_fp8_1, vreg_x_exp_7, preg_135);
+            Gather(vreg_x_exp_f8_pack_1, vreg_x_exp_fp8_1, idx_nd2nz);
+            StoreAlign<T2, MicroAPI::DataCopyMode::DATA_BLOCK_COPY, MicroAPI::PostLiteral::POST_MODE_UPDATE>(
+                ((__ubuf__ T2*&)x_exp_1), vreg_x_exp_f8_pack_1, blockStride, repeatStride, preg_134);
+            Add(vreg_x_sum_4, vreg_x_exp_6, vreg_x_sum_4, preg_134);
+            LoadAlign(vreg_x_f32_4, input_x_local_UB + (block + 2) * m * 2 + 64);
+            FusedExpSub(vreg_x_exp_5, vreg_x_f32_5, max0, preg_134);
+            Muls(vreg_x_f32_1, vreg_x_f32_1, dScale, preg_108);
+            Cast<T2, T, castTraitRintZero>(vreg_x_exp_fp8_0, vreg_x_exp_0, preg_135);
+            Add(vreg_x_sum_4, vreg_x_exp_7, vreg_x_sum_4, preg_134);
+            LoadAlign(vreg_x_f32_5, input_x_local_UB + ubN * m / 4 + (block + 2) * m * 2 + 64);
+            FusedExpSub(vreg_x_exp_6, vreg_x_f32_6, max0, preg_134);
+            Muls(vreg_x_f32_2, vreg_x_f32_2, dScale, preg_108);
+        }
+        Cast<T2, T, castTraitRintOneMerge>((RegTensor<T2>&)vreg_x_exp_fp8_0, vreg_x_exp_1, preg_135);
+        Add(vreg_x_sum_0, vreg_x_exp_0, vreg_x_sum_0, preg_134);
+        LoadAlign(vreg_x_f32_6, input_x_local_UB + ubN * m / 2 + kLastBlock * m * 2 + 64);
+        FusedExpSub(vreg_x_exp_7, vreg_x_f32_7, max0, preg_134);
+        Muls(vreg_x_f32_3, vreg_x_f32_3, dScale, preg_108);
+        Cast<T2, T, castTraitRintTwoMerge>((RegTensor<T2>&)vreg_x_exp_fp8_0, vreg_x_exp_2, preg_135);
+        Add(vreg_x_sum_0, vreg_x_exp_1, vreg_x_sum_0, preg_134);
+        LoadAlign(vreg_x_f32_7, input_x_local_UB + ubN * m / 2 + ubN * m / 4 + kLastBlock * m * 2 + 64);
+        FusedExpSub(vreg_x_exp_0, vreg_x_f32_0, max0, preg_134);
+        Muls(vreg_x_f32_4, vreg_x_f32_4, dScale, preg_108);
+        Cast<T2, T, castTraitRintThreeMerge>((RegTensor<T2>&)vreg_x_exp_fp8_0, vreg_x_exp_3, preg_135);
+        Gather(vreg_x_exp_f8_pack_0, vreg_x_exp_fp8_0, idx_nd2nz);
+        StoreAlign<T2, MicroAPI::DataCopyMode::DATA_BLOCK_COPY, MicroAPI::PostLiteral::POST_MODE_UPDATE>(
+            ((__ubuf__ T2*&)x_exp), vreg_x_exp_f8_pack_0, blockStride, repeatStride, preg_134);
+        Add(vreg_x_sum_0, vreg_x_exp_2, vreg_x_sum_0, preg_134);
+        FusedExpSub(vreg_x_exp_1, vreg_x_f32_1, max0, preg_134);
+        Muls(vreg_x_f32_5, vreg_x_f32_5, dScale, preg_108);
+        Cast<T2, T, castTraitRintZero>(vreg_x_exp_fp8_1, vreg_x_exp_4, preg_135);
+        Add(vreg_x_sum_0, vreg_x_exp_3, vreg_x_sum_0, preg_134);
+        FusedExpSub(vreg_x_exp_2, vreg_x_f32_2, max0, preg_134);
+        Muls(vreg_x_f32_6, vreg_x_f32_6, dScale, preg_108);
+        Cast<T2, T, castTraitRintOneMerge>((RegTensor<T2>&)vreg_x_exp_fp8_1, vreg_x_exp_5, preg_135);
+        Add(vreg_x_sum_4, vreg_x_exp_4, vreg_x_sum_4, preg_134);
+        FusedExpSub(vreg_x_exp_3, vreg_x_f32_3, max0, preg_134);
+        Muls(vreg_x_f32_7, vreg_x_f32_7, dScale, preg_108);
+        Cast<T2, T, castTraitRintTwoMerge>((RegTensor<T2>&)vreg_x_exp_fp8_1, vreg_x_exp_6, preg_135);
+        Add(vreg_x_sum_4, vreg_x_exp_5, vreg_x_sum_4, preg_134);
+        FusedExpSub(vreg_x_exp_4, vreg_x_f32_4, max0, preg_134);
+        Cast<T2, T, castTraitRintThreeMerge>((RegTensor<T2>&)vreg_x_exp_fp8_1, vreg_x_exp_7, preg_135);
+        Gather(vreg_x_exp_f8_pack_1, vreg_x_exp_fp8_1, idx_nd2nz);
+        StoreAlign<T2, MicroAPI::DataCopyMode::DATA_BLOCK_COPY, MicroAPI::PostLiteral::POST_MODE_UPDATE>(
+            ((__ubuf__ T2*&)x_exp_1), vreg_x_exp_f8_pack_1, blockStride, repeatStride, preg_134);
+        Add(vreg_x_sum_4, vreg_x_exp_6, vreg_x_sum_4, preg_134);
+        FusedExpSub(vreg_x_exp_5, vreg_x_f32_5, max0, preg_134);
+        Cast<T2, T, castTraitRintZero>(vreg_x_exp_fp8_0, vreg_x_exp_0, preg_135);
+        Add(vreg_x_sum_4, vreg_x_exp_7, vreg_x_sum_4, preg_134);
+        FusedExpSub(vreg_x_exp_6, vreg_x_f32_6, max0, preg_134);
+        Cast<T2, T, castTraitRintOneMerge>((RegTensor<T2>&)vreg_x_exp_fp8_0, vreg_x_exp_1, preg_135);
+        Add(vreg_x_sum_0, vreg_x_exp_0, vreg_x_sum_0, preg_134);
+        FusedExpSub(vreg_x_exp_7, vreg_x_f32_7, max0, preg_134);
+        Cast<T2, T, castTraitRintTwoMerge>((RegTensor<T2>&)vreg_x_exp_fp8_0, vreg_x_exp_2, preg_135);
+        Add(vreg_x_sum_0, vreg_x_exp_1, vreg_x_sum_0, preg_134);
+        Cast<T2, T, castTraitRintThreeMerge>((RegTensor<T2>&)vreg_x_exp_fp8_0, vreg_x_exp_3, preg_135);
+        Gather(vreg_x_exp_f8_pack_0, vreg_x_exp_fp8_0, idx_nd2nz);
+        StoreAlign<T2, MicroAPI::DataCopyMode::DATA_BLOCK_COPY, MicroAPI::PostLiteral::POST_MODE_UPDATE>(
+            ((__ubuf__ T2*&)x_exp), vreg_x_exp_f8_pack_0, blockStride, repeatStride, preg_134);
+        Add(vreg_x_sum_0, vreg_x_exp_2, vreg_x_sum_0, preg_134);
+        Cast<T2, T, castTraitRintZero>(vreg_x_exp_fp8_1, vreg_x_exp_4, preg_135);
+        Add(vreg_x_sum_0, vreg_x_exp_3, vreg_x_sum_0, preg_134);
+        Cast<T2, T, castTraitRintOneMerge>((RegTensor<T2>&)vreg_x_exp_fp8_1, vreg_x_exp_5, preg_135);
+        Add(vreg_x_sum_4, vreg_x_exp_4, vreg_x_sum_4, preg_134);
+        Cast<T2, T, castTraitRintTwoMerge>((RegTensor<T2>&)vreg_x_exp_fp8_1, vreg_x_exp_6, preg_135);
+        Add(vreg_x_sum_4, vreg_x_exp_5, vreg_x_sum_4, preg_134);
+        Cast<T2, T, castTraitRintThreeMerge>((RegTensor<T2>&)vreg_x_exp_fp8_1, vreg_x_exp_7, preg_135);
+        Gather(vreg_x_exp_f8_pack_1, vreg_x_exp_fp8_1, idx_nd2nz);
+        StoreAlign<T2, MicroAPI::DataCopyMode::DATA_BLOCK_COPY, MicroAPI::PostLiteral::POST_MODE_UPDATE>(
+            ((__ubuf__ T2*&)x_exp_1), vreg_x_exp_f8_pack_1, blockStride, repeatStride, preg_134);
+        Add(vreg_x_sum_4, vreg_x_exp_6, vreg_x_sum_4, preg_134);
+        Add(vreg_x_sum_4, vreg_x_exp_7, vreg_x_sum_4, preg_134);
+    } else {
+        for (uint16_t i0 = 0; i0 < loopNum; ++i0) {
+            LoadAlign(vreg_x_f32_0, input_x_local_UB + i0 * m * 2);
+            LoadAlign(vreg_x_f32_4, input_x_local_UB + i0 * m * 2 + 64);
+            LoadAlign(vreg_x_f32_1, input_x_local_UB + ubN * m / 4 + i0 * m * 2);
+            LoadAlign(vreg_x_f32_5, input_x_local_UB + ubN * m / 4 + i0 * m * 2 + 64);
+            LoadAlign(vreg_x_f32_2, input_x_local_UB + ubN * m / 2 + i0 * m * 2);
+            LoadAlign(vreg_x_f32_6, input_x_local_UB + ubN * m / 2 + i0 * m * 2 + 64);
+            LoadAlign(vreg_x_f32_3, input_x_local_UB + ubN * m / 2 + ubN * m / 4 + i0 * m * 2);
+            LoadAlign(vreg_x_f32_7, input_x_local_UB + ubN * m / 2 + ubN * m / 4 + i0 * m * 2 + 64);
+
+            Muls(vreg_x_f32_0, vreg_x_f32_0, dScale, preg_108);
+            Muls(vreg_x_f32_1, vreg_x_f32_1, dScale, preg_108);
+            Muls(vreg_x_f32_2, vreg_x_f32_2, dScale, preg_108);
+            Muls(vreg_x_f32_3, vreg_x_f32_3, dScale, preg_108);
+
+            FusedExpSub(vreg_x_exp_0, vreg_x_f32_0, max0, preg_134);
+            FusedExpSub(vreg_x_exp_1, vreg_x_f32_1, max0, preg_134);
+            FusedExpSub(vreg_x_exp_2, vreg_x_f32_2, max0, preg_134);
+            FusedExpSub(vreg_x_exp_3, vreg_x_f32_3, max0, preg_134);
+
+            Cast<T2, T, castTraitRintZero>(vreg_x_exp_fp8_0, vreg_x_exp_0, preg_135);
+            Add(vreg_x_sum_0, vreg_x_exp_0, vreg_x_sum_0, preg_134);
+
+            Cast<T2, T, castTraitRintOneMerge>((RegTensor<T2>&)vreg_x_exp_fp8_0, vreg_x_exp_1, preg_135);
+            Add(vreg_x_sum_0, vreg_x_exp_1, vreg_x_sum_0, preg_134);
+
+            Cast<T2, T, castTraitRintTwoMerge>((RegTensor<T2>&)vreg_x_exp_fp8_0, vreg_x_exp_2, preg_135);
+            Add(vreg_x_sum_0, vreg_x_exp_2, vreg_x_sum_0, preg_134);
+
+            Cast<T2, T, castTraitRintThreeMerge>((RegTensor<T2>&)vreg_x_exp_fp8_0, vreg_x_exp_3, preg_135);
+            Add(vreg_x_sum_0, vreg_x_exp_3, vreg_x_sum_0, preg_134);
+
+            Gather(vreg_x_exp_f8_pack_0, vreg_x_exp_fp8_0, idx_nd2nz);
+            StoreAlign<T2, MicroAPI::DataCopyMode::DATA_BLOCK_COPY, MicroAPI::PostLiteral::POST_MODE_UPDATE>(
+                ((__ubuf__ T2*&)x_exp), vreg_x_exp_f8_pack_0, blockStride, repeatStride, preg_134);
+
+            Muls(vreg_x_f32_4, vreg_x_f32_4, dScale, preg_108);
+            Muls(vreg_x_f32_5, vreg_x_f32_5, dScale, preg_108);
+            Muls(vreg_x_f32_6, vreg_x_f32_6, dScale, preg_108);
+            Muls(vreg_x_f32_7, vreg_x_f32_7, dScale, preg_108);
+
+            FusedExpSub(vreg_x_exp_4, vreg_x_f32_4, max0, preg_134);
+            FusedExpSub(vreg_x_exp_5, vreg_x_f32_5, max0, preg_134);
+            FusedExpSub(vreg_x_exp_6, vreg_x_f32_6, max0, preg_134);
+            FusedExpSub(vreg_x_exp_7, vreg_x_f32_7, max0, preg_134); // vreg_x_exp_i softmax分子
+
+            Cast<T2, T, castTraitRintZero>(vreg_x_exp_fp8_1, vreg_x_exp_4, preg_135);
+            Add(vreg_x_sum_4, vreg_x_exp_4, vreg_x_sum_4, preg_134);
+
+            Cast<T2, T, castTraitRintOneMerge>((RegTensor<T2>&)vreg_x_exp_fp8_1, vreg_x_exp_5, preg_135);
+            Add(vreg_x_sum_4, vreg_x_exp_5, vreg_x_sum_4, preg_134);
+
+            Cast<T2, T, castTraitRintTwoMerge>((RegTensor<T2>&)vreg_x_exp_fp8_1, vreg_x_exp_6, preg_135);
+            Add(vreg_x_sum_4, vreg_x_exp_6, vreg_x_sum_4, preg_134);
+
+            Cast<T2, T, castTraitRintThreeMerge>((RegTensor<T2>&)vreg_x_exp_fp8_1, vreg_x_exp_7, preg_135);
+            Add(vreg_x_sum_4, vreg_x_exp_7, vreg_x_sum_4, preg_134);
+
+            Gather(vreg_x_exp_f8_pack_1, vreg_x_exp_fp8_1, idx_nd2nz);
+            StoreAlign<T2, MicroAPI::DataCopyMode::DATA_BLOCK_COPY, MicroAPI::PostLiteral::POST_MODE_UPDATE>(
+                ((__ubuf__ T2*&)x_exp_1), vreg_x_exp_f8_pack_1, blockStride, repeatStride, preg_134);
+        }
     }
-    Add(vreg_x_sum_0, vreg_x_sum_0, vreg_x_sum_1, preg_134);
-    Add(vreg_x_sum_2, vreg_x_sum_2, vreg_x_sum_3, preg_134);
-    Add(vreg_x_sum_4, vreg_x_sum_4, vreg_x_sum_5, preg_134);
-    Add(vreg_x_sum_6, vreg_x_sum_6, vreg_x_sum_7, preg_134);
-    Add(vreg_x_sum_0, vreg_x_sum_0, vreg_x_sum_2, preg_134);
-    Add(vreg_x_sum_4, vreg_x_sum_4, vreg_x_sum_6, preg_134);
     Add(vreg_x_sum_0, vreg_x_sum_0, vreg_x_sum_4, preg_134);
 
     RegTensor<float> vreg_l0;
@@ -634,6 +1214,21 @@ __aicore__ inline void ProcessVec1DnUpdateMxfp8(
         repeatStride = 1;
     }
 
+    if constexpr (!hasAtten && (ubN == 128 || ubN == 256) && IsSameType<T, float>::value &&
+                  IsSameType<T2, fp8_e4m3fn_t>::value) {
+        // Two VSSTB streams each write eight 32-byte blocks per iteration.
+        constexpr uint32_t nzBytes = 32 + (ubN / 8 - 1) * 64 + 7 * ((ubN >> 2) | 1) * 32 + 32;
+        const auto inputBegin = reinterpret_cast<uint64_t>(input_x_local_UB);
+        const auto outputBegin = reinterpret_cast<uint64_t>(x_exp);
+        if (m == 64 && n == ubN && originN == ubN && (subLoop == 0 || subLoop == 1) &&
+            (outputBegin + nzBytes <= inputBegin || inputBegin + 64 * ubN * sizeof(float) <= outputBegin)) {
+            ProcessVec1DnUpdateMxfp8VF<T, T2, hasAtten, ubN, true, 64>(
+                x_exp, input_x_local_UB, exp_max_fp32, new_global_sum, new_global_max, indexesUb, pScaleSubLoop0Ub, m,
+                n, originN, scale, deScaleQK, pScale, minValue, keepProb, dScale, blockStride, repeatStride,
+                pre_loop_max, pre_loop_sum, first_loop_sum, subLoop, maskLine);
+            return;
+        }
+    }
     ProcessVec1DnUpdateMxfp8VF<T, T2, hasAtten, ubN>(
         x_exp, input_x_local_UB, exp_max_fp32, new_global_sum, new_global_max, indexesUb, pScaleSubLoop0Ub, m, n,
         originN, scale, deScaleQK, pScale, minValue, keepProb, dScale, blockStride, repeatStride, pre_loop_max,

@@ -97,6 +97,10 @@ public:
     static constexpr LayOutTypeEnum LAYOUT = layout;
     static constexpr bool PAGE_ATTENTION = (KvLayoutType > 0);
     static constexpr bool USE_DN = useDn;
+    // VEC2 输出也走 DN：[dV][mBaseSize]（mBaseSize==64，每 AIV 一个 64 行 tile）。
+    // dV==256 时 s2SplitSize 降为 128，A=V^T 只有 256x128 fp8=32KB，L0A 双缓冲仍放得下；V-tail 沿用 ND。
+    static constexpr bool V2_DN_ENABLE = true;
+    static constexpr bool V2_DN = V2_DN_ENABLE && USE_DN && !hasVTail && (mBaseSize == 64U) && (dVBaseSize <= 256U);
     static constexpr InnerMLayout Q_M_LAYOUT = InnerMLayout::S1_ONLY_LAYOUT;
 
     static constexpr FixpipeConfig BMM2_FIXPIPE_CONFIG = {CO2Layout::ROW_MAJOR, true};
@@ -533,9 +537,13 @@ public:
 
     // copy key with full s2
     __aicore__ inline void CopyValueSlice(const LocalTensor<KV_T>& dstTensor, uint32_t s2Offset, uint32_t s2RealSize,
-                                          uint32_t dOffset, uint32_t dRealSize, RunInfoX& runInfo)
+                                          uint32_t dOffset, uint32_t dRealSize, RunInfoX& runInfo,
+                                          bool dnGeometry = false)
     {
-        uint32_t dstStride = (s2RealSize + 63) >> 6 << 6;
+        // V 在 L1 的 Nd2Nz 行数决定 K 方向分形步长：
+        // ND（V 作 B）按 align64(realK) 拷贝；V2_DN（V 作 A^T）固定按 baseK 拷贝，
+        // 与 LoadDataToL0AMx 中按 baseK 计算 srcStride 的转置搬运保持一致。
+        uint32_t dstStride = dnGeometry ? s2SplitSize : ((s2RealSize + 63) >> 6 << 6);
         FaL1Tensor<KV_T, L1Format::NZ> l1Tensor{.tensor = dstTensor, .rowCount = dstStride};
 
         GmKvCoord gmCoord{.bIdx = runInfo.bIdx,
@@ -919,6 +927,25 @@ public:
         Fixpipe<T, T, BMM2_FIXPIPE_CONFIG>(dstTensor, l0C, fixpipeParams);
     }
 
+    // DN 输出：L0C [dV][mBaseSize] -> UB [dSizeV][mBaseSize]，供 VEC2 以 acc[d*64+m] 直接消费。
+    template <typename DST_TENSOR_T>
+    __aicore__ inline void FixpipeMm2Dn(const DST_TENSOR_T& dstTensor, const LocalTensor<T>& l0C, RunInfoX& runInfo)
+    {
+        FixpipeParamsC310<CO2Layout::ROW_MAJOR> fixpipeParams;
+        fixpipeParams.mSize = ((constInfo_.dSizeV + 15) >> 4) << 4;
+        fixpipeParams.nSize = mBaseSize;
+        // srcStride 是 L0C 中相邻 N 列的间隔，等于 MMAD 实际 M 轴宽度（此处 singleM=dVBaseSize），
+        // 不能取 mSize（dSizeV 未对齐 dVBaseSize 时二者不同，如 D=72 时 80 vs 128）。
+        fixpipeParams.srcStride = dVBaseSize;
+        fixpipeParams.dstStride = mBaseSize;
+        fixpipeParams.dualDstCtl = 0; // arch92 每个 mTile 独立出，单目标
+        fixpipeParams.subBlockId = 0;
+        fixpipeParams.params.ndNum = 1;
+        fixpipeParams.params.srcNdStride = 0;
+        fixpipeParams.params.dstNdStride = 0;
+        Fixpipe<T, T, BMM2_FIXPIPE_CONFIG>(dstTensor, l0C, fixpipeParams);
+    }
+
     __aicore__ inline void IterateBmm2Dn(MM2_DBUF_T& outputBuf, MM2_ABUF_POLICY_T& inputBuf, RunInfoX& runInfo)
     {
         MM2_ABUF_T mm2A = runInfo.mTileIdx == 0 ? inputBuf.Get() : inputBuf.GetPre();
@@ -959,18 +986,19 @@ public:
                 realK = runInfo.actSingleLoopS2Size - k * baseK;
             }
             LocalTensor<KV_T> mm2BTensor = mm2B.GetTensor<KV_T>();
-            const uint32_t vScaleOffset = ((realK + 63U) / 64U * 64U) * dVBaseSize;
+            // V2_DN 时 V 的 L1 数据按 baseK 行数排布，scale 区固定放在 baseK 行之后的偏移，避免与数据区重叠。
+            const uint32_t vScaleOffset = (V2_DN ? baseK : ((realK + 63U) / 64U * 64U)) * dVBaseSize;
             LocalTensor<SCALE_T> mm2BScaleTensor = mm2B.GetTensor<SCALE_T>(vScaleOffset);
             if (runInfo.mTileIdx == 0) {
                 mm2B.Wait<HardEvent::MTE1_MTE2>();
                 if (unlikely(runInfo.isLastS2Loop)) {
-                    InitValueL1BufferNoTrans(mm2BTensor, realK, (uint32_t)constInfo_.dSizeV);
+                    InitValueL1BufferNoTrans(mm2BTensor, realK, (uint32_t)constInfo_.dSizeV, V2_DN);
                 }
                 if constexpr (!isDAligned) {
                     InitValueL1BufferNAxis(mm2BTensor, baseK + baseK / MXFP_GROUP_SIZE, dVBaseSize);
                     AscendC::PipeBarrier<PIPE_MTE2>();
                 }
-                CopyValueSlice(mm2BTensor, runInfo.s2Idx + k * baseK, realK, 0, constInfo_.dSizeV, runInfo);
+                CopyValueSlice(mm2BTensor, runInfo.s2Idx + k * baseK, realK, 0, constInfo_.dSizeV, runInfo, V2_DN);
                 CopyValueScaleSlice(mm2BScaleTensor, (runInfo.s2Idx + k * baseK) / MXFP_DIVISOR_SIZE,
                                     (realK + MXFP_DIVISOR_SIZE - 1) / MXFP_DIVISOR_SIZE, 0, // 按64向上取整
                                     constInfo_.dSizeV * MXFP_MULTI_BASE_SIZE, runInfo);
@@ -978,17 +1006,31 @@ public:
             mm2B.Set<HardEvent::MTE2_MTE1>();
 
             mm2B.Wait<HardEvent::MTE2_MTE1>();
-            MMParam param =
-                MakeMMParam((uint32_t)mBaseSize, dVBaseSize, (realK + 63) / MXFP_DIVISOR_SIZE * MXFP_DIVISOR_SIZE,
-                            USE_DN, false, k == 0, k == 0);
-            if constexpr (!USE_DN) {
-                param.realM = (uint32_t)runInfo.actMSize;
+            if constexpr (V2_DN) {
+                // V2_DN：A=V^T[dV][K]、B=P[m][K]；MMAD 只累加 align64(realK) 行，
+                // 而 P 在 L1 中固定按 baseK 行分组，故用 loadK=baseK 描述 K 方向寻址宽度。
+                // 注意：不要设置 param.realM（LoadDataToL0AMx 在 transpose 分支会用 realM 覆盖 mStep）。
+                MMParam param =
+                    MakeMMParam(dVBaseSize, (uint32_t)mBaseSize, (realK + 63) / MXFP_DIVISOR_SIZE * MXFP_DIVISOR_SIZE,
+                                true, false, k == 0, k == 0, 0, 0, baseK, 0);
+                MatmulFullMX<KV_T, INPUT_T, T, dVBaseSize, mBaseSize, baseK, ABLayout::MK, ABLayout::KN, L0AType,
+                             L0BType, SCALE_T, SCALE_T, mx_fp8_e4m3_t, mx_fp8_e4m3_t>(
+                    mm2BTensor, mm2A.GetTensor<INPUT_T>(pChildOffset / sizeof(INPUT_T))[k * l1BaseKOffset],
+                    mmL0ABuffers_, mmL0BBuffers_, mm2ResL0C.GetTensor<T>(), param, mm2BScaleTensor,
+                    mm2AScaleFakeTensor[k * l1ScaleOffset]);
+            } else {
+                MMParam param =
+                    MakeMMParam((uint32_t)mBaseSize, dVBaseSize, (realK + 63) / MXFP_DIVISOR_SIZE * MXFP_DIVISOR_SIZE,
+                                USE_DN, false, k == 0, k == 0);
+                if constexpr (!USE_DN) {
+                    param.realM = (uint32_t)runInfo.actMSize;
+                }
+                MatmulFullMX<INPUT_T, KV_T, T, mBaseSize, dVBaseSize, baseK, ABLayout::MK, ABLayout::KN, L0AType,
+                             L0BType, SCALE_T, SCALE_T, mx_fp8_e4m3_t, mx_fp8_e4m3_t>(
+                    mm2A.GetTensor<INPUT_T>(pChildOffset / sizeof(INPUT_T))[k * l1BaseKOffset], mm2BTensor,
+                    mmL0ABuffers_, mmL0BBuffers_, mm2ResL0C.GetTensor<T>(), param,
+                    mm2AScaleFakeTensor[k * l1ScaleOffset], mm2BScaleTensor);
             }
-            MatmulFullMX<INPUT_T, KV_T, T, mBaseSize, dVBaseSize, baseK, ABLayout::MK, ABLayout::KN, L0AType, L0BType,
-                         SCALE_T, SCALE_T, mx_fp8_e4m3_t, mx_fp8_e4m3_t>(
-                mm2A.GetTensor<INPUT_T>(pChildOffset / sizeof(INPUT_T))[k * l1BaseKOffset], mm2BTensor, mmL0ABuffers_,
-                mmL0BBuffers_, mm2ResL0C.GetTensor<T>(), param, mm2AScaleFakeTensor[k * l1ScaleOffset],
-                mm2BScaleTensor);
             if (runInfo.isLastMTile) {
                 mm2B.Set<HardEvent::MTE1_MTE2>();
             }
@@ -998,7 +1040,11 @@ public:
         mm2ResL0C.Wait<HardEvent::M_FIX>();
 
         outputBuf.WaitCrossCore();
-        FixpipeMm2(outputBuf.template GetTensor<T>(), mm2ResL0C.GetTensor<T>(), runInfo);
+        if constexpr (V2_DN) {
+            FixpipeMm2Dn(outputBuf.template GetTensor<T>(), mm2ResL0C.GetTensor<T>(), runInfo);
+        } else {
+            FixpipeMm2(outputBuf.template GetTensor<T>(), mm2ResL0C.GetTensor<T>(), runInfo);
+        }
         mm2ResL0C.Set<HardEvent::FIX_M>();
 
         outputBuf.SetCrossCore();
@@ -1088,11 +1134,12 @@ public:
     }
 
     __aicore__ inline void InitValueL1BufferNoTrans(const LocalTensor<KV_T>& valueL1, const uint32_t realK,
-                                                    const uint32_t curN)
+                                                    const uint32_t curN, bool padToBaseK = false)
     {
         InitConstValueParams<half> initConstValueParams;
         uint64_t offset = 0;
-        uint32_t curPadK = (realK + 63) >> 6 << 6;
+        // 与 CopyValueSlice 的 Nd2Nz 行数保持一致：padToBaseK 时补齐到 baseK，保证分形步长与搬运一致。
+        uint32_t curPadK = padToBaseK ? s2SplitSize : ((realK + 63) >> 6 << 6);
         // nd2nz pading to k 64 align, (k,n)->(n1,k1,k0,n0)
         uint32_t movK = realK;
         if (curPadK == movK) {

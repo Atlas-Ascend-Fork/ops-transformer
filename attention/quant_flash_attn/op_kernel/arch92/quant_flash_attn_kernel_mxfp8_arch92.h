@@ -118,6 +118,7 @@ public:
     uint64_t actSeqLensQ_ = 0;
     uint32_t curS2Start_ = 0;
     uint32_t curS2End_ = 0;
+    uint32_t curS2LastToken_ = 0; // 当前行块末行的最后一个可见 S2 token，用于裁剪 task 内列数
     uint32_t prevBIdx_ = 0;
     uint32_t prevBN2Idx_ = 0;
     uint32_t prevGS1Idx_ = 0;
@@ -634,11 +635,13 @@ public:
         if (s2FirstToken >= static_cast<int64_t>(actSeqLensKv_) || s2LastToken < 0 || s2LastToken < s2FirstToken) {
             curS2Start_ = 0U;
             curS2End_ = 0U;
+            curS2LastToken_ = 0U;
             return;
         }
         // get valid range
         s2FirstToken = ClipSInnerToken(s2FirstToken, 0, static_cast<int64_t>(actSeqLensKv_ - 1));
         s2LastToken = ClipSInnerToken(s2LastToken, 0, static_cast<int64_t>(actSeqLensKv_ - 1));
+        curS2LastToken_ = static_cast<uint32_t>(s2LastToken);
 
         s2StartWithSparse = static_cast<uint32_t>(s2FirstToken) / s2BaseSize;
         s2EndWithSparse = static_cast<uint32_t>(s2LastToken) / s2BaseSize + 1U;
@@ -769,6 +772,20 @@ public:
         info.actSingleLoopS2Size = s2BaseSize;
         if (((s2Cur + 1) * s2BaseSize) > info.actS2Size) {
             info.actSingleLoopS2Size = info.actS2Size - s2Cur * s2BaseSize;
+        }
+        if constexpr (!HAS_V_TAIL && HAS_MASK) {
+            // 稀疏(causal等)模式下按本行块末行的可见 S2 末端裁剪单个 task 的列数，避免对角块尾部
+            // 对全部 M 行都不可见的整段列仍被 cube/vector 计算。同一行块内各行的可见 S2 不同，
+            // curS2LastToken_ 是块内末行的最后一个可见 token；actS2Size 仍是整条 kv 长度
+            // (mask 线依赖 actS2Size)，被裁掉的列不再进入 cube 的 BMM1/BMM2 与 vector 处理。
+            const int64_t visibleS2 = static_cast<int64_t>(curS2LastToken_) + 1 - static_cast<int64_t>(info.s2Idx);
+            if (visibleS2 > 0 && visibleS2 < static_cast<int64_t>(info.actSingleLoopS2Size)) {
+                constexpr uint32_t alignUnit = static_cast<uint32_t>(AttentionCommon::BYTE_BLOCK / sizeof(INPUT_T));
+                const uint32_t cutSize = AttentionCommon::Align(static_cast<uint32_t>(visibleS2), alignUnit);
+                if (cutSize < info.actSingleLoopS2Size) {
+                    info.actSingleLoopS2Size = cutSize;
+                }
+            }
         }
         bool splitCurBlock = false;
         if constexpr (HAS_V_TAIL) {

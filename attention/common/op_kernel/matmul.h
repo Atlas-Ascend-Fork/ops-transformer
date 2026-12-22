@@ -357,7 +357,11 @@ __aicore__ inline void LoadDataToL0BMx(LocalTensor<U>& bL0Tensor, const LocalTen
                    // element,取值范围：mStep属于[0,255]
             loadData2DParamsB.kStep = GetBlockNum<T>(
                 nSplitSize); // 以M*K矩阵为例,源矩阵K轴方向搬运长度(qkD个f16)，单位为32B,取值范围：nStep属于[0,255]
-            loadData2DParamsB.srcStride = ((kSplitSize + 31) >> 5 << 5) >> 4;
+            // B 在 L1 中的分形行组宽度可能与实际累加长度不同（如 P 固定按 baseK 分组），
+            // 此时用 loadK 描述 K 方向寻址宽度，保证寻址组数与 L1 写入组数一致；
+            // loadK==0 时保持原有按 kSplitSize 取整的行为。
+            uint32_t loadKB = mmParam.loadK ? mmParam.loadK : kSplitSize;
+            loadData2DParamsB.srcStride = ((loadKB + 31) >> 5 << 5) >> 4;
             loadData2DParamsB.dstStride = (nSplitSize + 15) >> 4;
         }
     } else {

@@ -21,6 +21,7 @@
 #include "../../../common/op_kernel/arch92/vf/vf_mul_sel_softmaxflashv2_cast_nz_mxfp8_arch92.h"
 #include "../../../common/op_kernel/arch92/vf/vf_mul_sel_softmaxflashv2_cast_nz_dn_mxfp8_arch92.h"
 #include "../../../common/op_kernel/arch35/vf/vf_flashupdate_new.h"
+#include "../../../common/op_kernel/arch92/vf/vf_flashupdate_dn_arch92.h"
 #include "../../../common/op_kernel/arch35/vf/vf_flash_decode_arch35.h"
 #include "../arch35/memory_copy_arch35_quant_flash_attn.h"
 #include "../../../common/op_kernel/arch35/attenmask_gs1_arch35.h"
@@ -106,6 +107,11 @@ public:
     static constexpr MaskFormat MASK_LAYOUT = MaskFormat::SG;
 
     static constexpr bool USE_DN = useDn;
+    // VEC2 输出也走 DN：[dV][mBaseSize]（mBaseSize==64，每 AIV 一个 64 行 tile）。
+    // dV==256 时 s2SplitSize 降为 128，A=V^T 只有 256x128 fp8=32KB，L0A 双缓冲仍放得下；V-tail 沿用 ND。
+    static constexpr bool V2_DN_ENABLE = true;
+    static constexpr bool V2_DN =
+        V2_DN_ENABLE && USE_DN && !hasVTail && (mBaseSize == 64U) && ((uint32_t)dVTemplateType <= 256U);
     static constexpr UbFormat OUT_UB_FORMAT = UbFormat::S1_ONLY;
     using OutGmCoord = std::conditional_t<USE_DN, GmCoordS1Only, GmCoordGs1Merge>;
 
@@ -172,6 +178,18 @@ public:
     TBuf<> pairedPScale_[S2_SUB_LOOP_NUM];
     TQue<QuePosition::VECIN, 1> attenMaskInQue_[2];
     TBuf<> stage2OutBuf_;
+    // V2_DN 尾轮转置中转：
+    //   dV<=128：两个 mTile 各占一槽（64 行整块），尾轮两个 tile 可并行 VF/搬出；
+    //   dV==256：两 tile 共用一槽，按行分段写同一个 16KB 槽（UB 放不下双份）：
+    //     非 FD 输出 bf16 每行 512B -> 32 行；FD 输出 fp32 workspace 每行 1KB -> 16 行。
+    static constexpr bool V2_DN_SEG = V2_DN && ((uint32_t)dVTemplateType > 128U);
+    static constexpr uint32_t dnTransRows =
+        V2_DN_SEG ? (FLASH_DECODE ? (mBaseSize / 4U) : (mBaseSize / 2U)) : mBaseSize;
+    static constexpr uint32_t dnTransSlotBytes =
+        dnTransRows * dTemplateAlign64 * (FLASH_DECODE ? sizeof(T) : sizeof(OUTPUT_T));
+    // 尾轮散写要发出的 8 行组数：槽有几行就发几组（32 行 -> 4 组）
+    static constexpr uint16_t transRowGroups = V2_DN_SEG ? 4U : 8U;
+    TBuf<> dnTransBuf_[2];
     TEventID mte3ToVId_[2]; // 存放MTE3_V的eventId, 2份表示可能存在pingpong
     TEventID vToMte3Id_[2]; // 存放V_MTE3的eventId, 2份表示可能存在pingpong
     TBuf<> softmaxMaxBuf_[PRELOAD_N + 1];
@@ -670,7 +688,111 @@ public:
         LocalTensor<T> vec2ResUb =
             this->stage2OutBuf_.template Get<T>()[runInfo.mTileIdx * mBaseSize * dTemplateAlign64];
         LocalTensor<T> mmRes = bmm2ResBuf.template GetTensor<T>();
-        WaitFlag<HardEvent::MTE3_V>(mte3ToVId_[0]);
+        // 两个 mTile 各自占 stage2OutBuf_ 的一半；尾轮转置中转 dnTransBuf_ 也按 mTileIdx 分开，
+        // 因此 V2_DN 的 MTE3_V credit 按 mTileIdx 独立，tile1 的 VF 不必等 tile0 搬出。
+        // V 排空（V_MTE3）是尾轮内自旋的 Set/Wait 对，两个 tile 共用一个 event 即可。
+        TEventID mte3ToVId = mte3ToVId_[runInfo.mTileIdx];
+        if constexpr (!V2_DN) {
+            WaitFlag<HardEvent::MTE3_V>(mte3ToVId);
+        }
+        if constexpr (V2_DN) {
+            // DN 布局：acc[d * mBaseSize + m]，d 为 dV 列，m 为 64 行。
+            uint16_t dnColumns = (uint16_t)(((constInfo_.dSizeV + 15U) >> 4) << 4);
+            if (unlikely(runInfo.isFirstS2Loop)) {
+                // 首轮仅搬运 DN 的 BMM2 结果
+                DataCopy(vec2ResUb, mmRes, (uint32_t)dnColumns * mBaseSize);
+            } else {
+                LocalTensor<T> expUb =
+                    softmaxExpBuf_[runInfo.loop % (PRELOAD_N + 1)].template Get<T>()[stateOffset(runInfo)];
+                FlashUpdateDn(vec2ResUb, mmRes, expUb, vecMSize, dnColumns);
+            }
+            bmm2ResBuf.SetCrossCore();
+            if (unlikely(runInfo.isLastS2Loop)) {
+                LocalTensor<float> sumUb =
+                    this->softmaxSumBuf_[runInfo.mloop % (PRELOAD_N + 1)].template Get<float>()[stateOffset(runInfo)];
+                uint32_t dealRowCount = runInfo.actVecMSize;
+                bool isFdSplit = false;
+                if constexpr (FLASH_DECODE) {
+                    isFdSplit = constInfo_.enableFlashDecode && runInfo.isS2SplitCore;
+                    if (isFdSplit && likely(dealRowCount > 0)) {
+                        // FD 切分行：转置回 fp32 行主序写 workspace
+                        if constexpr (V2_DN_SEG) {
+                            // dV==256：两 tile 共用一槽，按 16 行分段写同一个 16KB 槽
+                            LocalTensor<float> fdOutUb = dnTransBuf_[0].template Get<float>();
+                            uint32_t segOffset = 0U;
+                            do {
+                                uint32_t segRest = dealRowCount - segOffset;
+                                uint32_t segRows = (segRest > dnTransRows) ? dnTransRows : segRest;
+                                // 等本槽上一段的 MTE3 搬出完成
+                                WaitFlag<HardEvent::MTE3_V>(mte3ToVId_[0]);
+                                FlashOutputDnWorkspace(fdOutUb, vec2ResUb[segOffset], sumUb[segOffset],
+                                                       (uint16_t)segRows, (uint16_t)constInfo_.dSizeV,
+                                                       (uint16_t)dTemplateAlign64);
+                                Bmm2ResForFDCopyOut(runInfo, fdOutUb, segOffset, segRows);
+                                SetFlag<HardEvent::MTE3_V>(mte3ToVId_[0]);
+                                segOffset += segRows;
+                            } while (segOffset < dealRowCount);
+                        } else {
+                            LocalTensor<float> fdOutUb = dnTransBuf_[runInfo.mTileIdx].template Get<float>();
+                            // 每个 tile 独占一槽，只需等本 tile 上一次（上一个 Q block）的 MTE3 搬出完成
+                            WaitFlag<HardEvent::MTE3_V>(mte3ToVId);
+                            FlashOutputDnWorkspace(fdOutUb, vec2ResUb, sumUb, (uint16_t)vecMSize,
+                                                   (uint16_t)constInfo_.dSizeV, (uint16_t)dTemplateAlign64);
+                            Bmm2ResForFDCopyOut(runInfo, fdOutUb, 0, vecMSize);
+                            SetFlag<HardEvent::MTE3_V>(mte3ToVId);
+                        }
+                    }
+                }
+                if (!isFdSplit && likely(dealRowCount > 0)) {
+                    // 尾轮：归一 + Cast + 转置 + 搬出
+                    LocalTensor<float> maxUb = this->softmaxMaxBuf_[runInfo.mloop % (PRELOAD_N + 1)]
+                                                   .template Get<float>()[stateOffset(runInfo)];
+                    constexpr uint16_t dBlocks = (uint16_t)(dTemplateAlign64 / 16U);
+                    uint16_t groups = (uint16_t)(dnColumns / 16U);
+                    if constexpr (V2_DN_SEG) {
+                        // dV==256：两 tile 共用一槽，按 32 行分段写同一个 16KB 槽
+                        LocalTensor<OUTPUT_T> dnOutUb = dnTransBuf_[0].template Get<OUTPUT_T>();
+                        uint32_t segOffset = 0U;
+                        do {
+                            uint32_t segRest = dealRowCount - segOffset;
+                            uint32_t segRows = (segRest > dnTransRows) ? dnTransRows : segRest;
+                            // 等本槽上一段的 MTE3 搬出完成
+                            WaitFlag<HardEvent::MTE3_V>(mte3ToVId_[0]);
+                            if (NeedRowInvalid(runInfo)) {
+                                FlashUpdateDnLastTrans<OUTPUT_T, true, transRowGroups>(
+                                    dnOutUb, vec2ResUb[segOffset], sumUb[segOffset], maxUb[segOffset], segRows, 1,
+                                    dBlocks, groups, minValue_);
+                            } else {
+                                FlashUpdateDnLastTrans<OUTPUT_T, false, transRowGroups>(
+                                    dnOutUb, vec2ResUb[segOffset], sumUb[segOffset], maxUb[segOffset], segRows, 0,
+                                    dBlocks, groups, minValue_);
+                            }
+                            SetFlag<HardEvent::V_MTE3>(vToMte3Id_[0]);
+                            WaitFlag<HardEvent::V_MTE3>(vToMte3Id_[0]);
+                            Bmm2DataCopyOutTrans(runInfo, dnOutUb, segOffset, segRows, segRows);
+                            SetFlag<HardEvent::MTE3_V>(mte3ToVId_[0]);
+                            segOffset += segRows;
+                        } while (segOffset < dealRowCount);
+                    } else {
+                        // dV<=128：每个 tile 独占一槽，整块一次写完
+                        LocalTensor<OUTPUT_T> dnOutUb = dnTransBuf_[runInfo.mTileIdx].template Get<OUTPUT_T>();
+                        WaitFlag<HardEvent::MTE3_V>(mte3ToVId);
+                        if (NeedRowInvalid(runInfo)) {
+                            FlashUpdateDnLastTrans<OUTPUT_T, true>(dnOutUb, vec2ResUb, sumUb, maxUb, vecMSize, 1,
+                                                                   dBlocks, groups, minValue_);
+                        } else {
+                            FlashUpdateDnLastTrans<OUTPUT_T, false>(dnOutUb, vec2ResUb, sumUb, maxUb, vecMSize, 0,
+                                                                    dBlocks, groups, minValue_);
+                        }
+                        SetFlag<HardEvent::V_MTE3>(vToMte3Id_[0]);
+                        WaitFlag<HardEvent::V_MTE3>(vToMte3Id_[0]);
+                        Bmm2DataCopyOutTrans(runInfo, dnOutUb, 0, vecMSize, dealRowCount);
+                        SetFlag<HardEvent::MTE3_V>(mte3ToVId);
+                    }
+                }
+            }
+            return;
+        }
         if (unlikely(runInfo.isFirstS2Loop)) {
             DataCopy(vec2ResUb, mmRes, vec2CalcSize);
         } else {
@@ -699,12 +821,12 @@ public:
             }
             uint32_t DealRowCount = runInfo.actVecMSize;
             if (DealRowCount == 0) {
-                SetFlag<HardEvent::MTE3_V>(mte3ToVId_[0]);
+                SetFlag<HardEvent::MTE3_V>(mte3ToVId);
                 return;
             }
             CopyOutAttentionOut(runInfo, vec2ResUb, 0, vecMSize, DealRowCount);
         }
-        SetFlag<HardEvent::MTE3_V>(mte3ToVId_[0]);
+        SetFlag<HardEvent::MTE3_V>(mte3ToVId);
     }
 
     __aicore__ inline void Bmm2ResCastAndCopyOut(RunInfoX& runInfo, LocalTensor<T>& vec2ResUb, uint32_t mStartVec,
@@ -782,11 +904,11 @@ public:
         return ret;
     }
 
-    template <typename VEC2_RES_T>
-    __aicore__ inline void RowInvalid(LocalTensor<VEC2_RES_T>& vec2ResUb, int64_t mStartVec, int64_t mDealSize,
-                                      RunInfoX& runInfo, int64_t dSizeAligned64)
+    __aicore__ inline bool NeedRowInvalid(RunInfoX& runInfo)
     {
-        if constexpr (HAS_MASK) {
+        if constexpr (!HAS_MASK) {
+            return false;
+        } else {
             int64_t s1FirstValidToken =
                 AttentionCommon::Min(AttentionCommon::Max(-runInfo.nextTokensLeftUp, 0), runInfo.actS1Size);
             int64_t s1LastValidToken = AttentionCommon::Min(
@@ -796,12 +918,18 @@ public:
             bool batchNeedRowInvalid = ((constInfo_.sparseMode != SparseMode::LEFT_UP_CAUSAL) &&
                                         hasValidRow); // sparse = 0 or 3 or 4，preToekens or nextTokens负数
             if (!batchNeedRowInvalid) {
-                return;
+                return false;
             }
+            return CalcBlockNeedRowInvalid(runInfo, s1FirstValidToken, s1LastValidToken);
+        }
+    }
 
-            bool blockNeedRowInvalid = CalcBlockNeedRowInvalid(runInfo, s1FirstValidToken, s1LastValidToken);
-
-            if (blockNeedRowInvalid) {
+    template <typename VEC2_RES_T>
+    __aicore__ inline void RowInvalid(LocalTensor<VEC2_RES_T>& vec2ResUb, int64_t mStartVec, int64_t mDealSize,
+                                      RunInfoX& runInfo, int64_t dSizeAligned64)
+    {
+        if constexpr (HAS_MASK) {
+            if (NeedRowInvalid(runInfo)) {
                 LocalTensor<float> maxTensor = softmaxMaxBuf_[runInfo.mloop % (PRELOAD_N + 1)]
                                                    .template Get<float>()[stateOffset(runInfo)][mStartVec];
                 if constexpr (!POST_QUANT) {
@@ -960,6 +1088,12 @@ public:
         SoftmaxInitBuffer();
         // stage2 保持原来的 128 行 FP32 累计输出，后续各缓冲的申请顺序不变。
         tPipe_->InitBuffer(stage2OutBuf_, mScheduleSize * dTemplateAlign64 * sizeof(T));
+        if constexpr (V2_DN) {
+            constexpr uint32_t slotCount = V2_DN_SEG ? 1U : 2U;
+            for (uint32_t i = 0; i < slotCount; ++i) {
+                tPipe_->InitBuffer(dnTransBuf_[i], dnTransSlotBytes);
+            }
+        }
         // 每个子循环一个 stage1 / pScale 槽，两个 M tile 复用同一组槽。
         for (uint32_t i = 0; i < S2_SUB_LOOP_NUM; ++i) {
             tPipe_->InitBuffer(stage1OutQue_[i], 1, FIRST_STAGE1_BYTES);
@@ -1011,14 +1145,18 @@ public:
     __aicore__ inline void AllocEventID()
     {
         mte3ToVId_[0] = GetTPipePtr()->AllocEventID<HardEvent::MTE3_V>();
+        mte3ToVId_[1] = GetTPipePtr()->AllocEventID<HardEvent::MTE3_V>();
         vToMte3Id_[0] = GetTPipePtr()->AllocEventID<HardEvent::V_MTE3>();
         SetFlag<HardEvent::MTE3_V>(mte3ToVId_[0]);
+        SetFlag<HardEvent::MTE3_V>(mte3ToVId_[1]);
     }
 
     __aicore__ inline void FreeEventID()
     {
         WaitFlag<AscendC::HardEvent::MTE3_V>(mte3ToVId_[0]);
+        WaitFlag<AscendC::HardEvent::MTE3_V>(mte3ToVId_[1]);
         GetTPipePtr()->ReleaseEventID<HardEvent::MTE3_V>(mte3ToVId_[0]);
+        GetTPipePtr()->ReleaseEventID<HardEvent::MTE3_V>(mte3ToVId_[1]);
         GetTPipePtr()->ReleaseEventID<HardEvent::V_MTE3>(vToMte3Id_[0]);
     }
 
