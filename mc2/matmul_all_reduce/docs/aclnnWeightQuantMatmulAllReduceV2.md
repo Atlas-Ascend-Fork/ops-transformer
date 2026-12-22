@@ -106,7 +106,7 @@ aclnnStatus aclnnWeightQuantMatmulAllReduceV2(
           <td><ul><li>支持转置/不转置场景。</li><li>ND格式下支持最后两轴转置情况下的非连续的tensor，其他非连续tensor不支持。</li></ul></td>
           <td>参见<a href="#约束说明">约束说明</a>。</td>
           <td>ND、FRACTAL_NZ。各产品支持的格式参见<a href="#约束说明">约束说明</a>。</td>
-          <td>逻辑shape为2维。ND存储shape为2维。<term>Atlas A2系列产品</term>的FRACTAL_NZ存储shape为4维。</td>
+          <td>逻辑shape为2维。ND存储shape为2维。</td>
           <td>×</td>
         </tr>
         <tr>
@@ -241,6 +241,10 @@ aclnnStatus aclnnWeightQuantMatmulAllReduceV2(
         </tr>
       </tbody>
     </table>
+    <!-- npu="910b" id17 -->
+    - <term>Atlas A2系列产品</term>：
+      - 维度(shape)：FRACTAL_NZ存储shape为4维。
+    <!-- end id17 -->
 
 - **返回值**
 
@@ -427,7 +431,8 @@ aclnnStatus aclnnWeightQuantMatmulAllReduceV2(
   </table>
 
 <!-- end id15 -->
-- Ascend 950PR&950DT系列产品：
+<!-- npu="950" id18 -->
+- <term>Ascend 950PR&950DT系列产品</term>：
   <table style="undefined;table-layout: fixed; width: 600px">
     <col style="width: 90px">
     <col style="width: 125px">
@@ -492,6 +497,8 @@ aclnnStatus aclnnWeightQuantMatmulAllReduceV2(
       </tr>
     </tbody>
   </table>
+
+<!-- end id18 -->
 
 ## 调用示例
 

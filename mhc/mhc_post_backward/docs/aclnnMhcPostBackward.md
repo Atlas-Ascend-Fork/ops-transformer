@@ -52,7 +52,9 @@
   grad\_h\_post=({grad\_output} * (h_{l}^{out}.unsqueeze(-2))).sum(dim=-1)
   $$
 
+  > <!-- npu="950,960" id12 -->
   > 注：hRes作为可选参数（支持置为nullptr）仅在 <term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term> 上支持。
+  > <!-- end id12 -->
 
 ## 函数原型
 
@@ -264,7 +266,7 @@ aclnnStatus aclnnMhcPostBackward(
         <tr>
           <td>ACLNN_ERR_PARAM_NULLPTR</td>
           <td>161001</td>
-          <td>gradOutput、x、hOut、hPost、gradX、gradHRes、gradHOut、gradHPost存在空指针；Atlas A2系列产品、Atlas A3系列产品上hRes存在空指针。</td>
+          <td>gradOutput、x、hOut、hPost、gradX、gradHRes、gradHOut、gradHPost存在空指针。</td>
         </tr>
         <tr>
           <td rowspan="3">ACLNN_ERR_PARAM_INVALID</td>
@@ -278,6 +280,10 @@ aclnnStatus aclnnMhcPostBackward(
           <td>gradOutput、x、hRes、hOut、hPost的数据类型或shape不匹配。</td>
         </tr>
   </tbody></table>
+
+<!-- npu="A3,910b" id13 -->
+- <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：hRes存在空指针。
+<!-- end id13 -->
 
 ## aclnnMhcPostBackward
 

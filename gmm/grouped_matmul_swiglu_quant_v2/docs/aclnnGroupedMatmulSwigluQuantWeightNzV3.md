@@ -23,7 +23,9 @@
 
 ## 功能说明
 
+<!-- npu="950" id11 -->
 - 接口功能：融合GroupedMatmul、dequant、SwiGLU和quant。该接口为weight NZ特化版本，支持Ascend 950PR&950DT系列产品的单Tensor MX A8W8和MX A8W4场景。`weight`必须为三维FRACTAL_NZ格式，MX A8W8支持转置和非转置weightNZ；MX A8W4仅支持转置weightNZ。`x`仅支持非转置输入。
+<!-- end id11 -->
 
 - 相比V2，V3增加SwiGLU计算参数`swigluMode`、`clampLimit`、`gluAlpha`和`gluBias`，以及MX量化参数`roundMode`、`scaleAlg`和`dstTypeMax`。量化输出路径的`swigluMode`仅支持2。
 

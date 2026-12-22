@@ -291,7 +291,6 @@ MoeDistributeBuffer.low_latency_dispatch(x, topk_idx, num_experts, *, quant_mode
         <td>
             表示通信亲和内存布局算法。指定 "fullmesh_v1" 或 "fullmesh_v2" 时启用对应模板。默认值为 ""，按平台选择模板。
             <ul>
-                <li>Ascend 950PR&950DT系列产品上，通信窗口满足"fullmesh_v2"的容量要求时选择"fullmesh_v2"，否则选择"fullmesh_v1"。</li>
                 <li>其他平台选择 "fullmesh_v1"。</li>
             </ul>
         </td>
@@ -453,6 +452,9 @@ MoeDistributeBuffer.low_latency_dispatch(x, topk_idx, num_experts, *, quant_mode
 <!-- npu="950" id15 -->
 - num_experts：对于<term>Ascend 950PR&950DT系列产品</term>，取值范围为[1, 2048]。
 <!-- end id15 -->
+<!-- npu="950" id21 -->
+- comm_alg：对于<term>Ascend 950PR&950DT系列产品</term>，通信窗口满足"fullmesh_v2"的容量要求时选择"fullmesh_v2"，否则选择"fullmesh_v1"。
+<!-- end id21 -->
 <!-- npu="950" id17 -->
 - y_dtype：<term>Ascend 950PR&950DT系列产品</term>场景可通过该参数指定低精度输出类型。
 <!-- end id17 -->

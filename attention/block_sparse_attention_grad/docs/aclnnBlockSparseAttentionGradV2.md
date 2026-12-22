@@ -33,7 +33,9 @@
 
   相比于 [aclnnBlockSparseAttentionGrad](aclnnBlockSparseAttentionGrad.md)，本接口新增qDequantScaleOptional、kDequantScaleOptional、vDequantScaleOptional、doDequantScaleOptional、pQuantScaleOptional、dsQuantScaleOptional六个Tensor参数和quantMode模式参数。原接口的参数列表保持不变，仅支持FP16/BF16；所有HiF8量化功能通过V2提供。
 
+  <!-- npu="950" id9 -->
   quantMode=0 使用FP16/BF16，六个scale均传nullptr；quantMode=5 使用HiF8 per-tensor，六个scale均必传。模式必须与输入dtype一致。quantMode经V2 ACLNN、L0传入底层BlockSparseAttentionGrad的同名属性（默认值0）。Tiling校验模式与dtype一致，并据此选择HiF8或非量化内核；六个scale作为Tensor输入传入。原ACLNN内部固定传quantMode=0，原参数列表保持不变。HiF8仅支持 <term>Ascend 950PR&950DT系列产品</term>。
+  <!-- end id9 -->
 
 - **计算公式**：记 $Q$、$K$、$V$ 为query、key、value，$O$ 为前向输出attentionOut，$dO$ 为上游梯度dout，$\alpha$ 为scaleValue。在掩码保留的位置，使用前向输出的softmaxLse重构注意力概率 $P$。
 
@@ -100,10 +102,12 @@ dsScaleUsed = 1              # amax <= 1e-12
 
 qInputLayout指定query、dout、attentionOut和dq的轴顺序，kvInputLayout指定key、value、dk和dv的轴顺序。B表示批量大小，N表示注意力头数，S表示序列长度，D表示每个头的维度，T表示沿token轴拼接各样本后的总token数。
 
-| 产品 | 支持的Q/KV布局 |
-| --- | --- |
-| <term>Ascend 950PR&950DT系列产品</term> | BNSD、BSND、TND |
-| <term>Atlas A2训练系列产品</term>、<term>Atlas A3训练系列产品</term> | BNSD、TND |
+<!-- npu="950" id10 -->
+- <term>Ascend 950PR&950DT系列产品</term>：支持BNSD、BSND、TND。
+<!-- end id10 -->
+<!-- npu="A3,910b" id11 -->
+- <term>Atlas A2训练系列产品</term>、<term>Atlas A3训练系列产品</term>：支持BNSD、TND。
+<!-- end id11 -->
 
 qInputLayout与kvInputLayout必须一致。softmaxLse的轴顺序见参数表。
 
@@ -551,8 +555,12 @@ aclnnStatus aclnnBlockSparseAttentionGradV2(
 - 张量的数据格式为ND。HiF8的六个缩放参数各自为一维Tensor，唯一维度的长度为1。Q/K/V/dO各自使用一个per-tensor反量化因子，P使用一个静态量化倍率；dS为正数时使用一个静态倍率，为0时只表示动态模式开关，实际倍率由每个稀疏任务独立计算，不能将该0值理解为量化倍率。取值范围见参数表。
 - Ascend 950 产品要求headDim取128。query的头数必须为KV头数的正整数倍。dq、dk、dv由调用方按query、key、value的shape分别分配。
 - attentionOut和softmaxLse须来自同一次前向计算。反向使用相同的Q、K、V、缩放系数和掩码设置。
+<!-- npu="950" id12 -->
 - 在 <term>Ascend 950PR&950DT系列产品</term>上，BNSD/BSND的Q、K、V序列长度须相等，TND的Q、K、V总token数须相等。
+<!-- end id12 -->
+<!-- npu="950,A3,910b" id13 -->
 - TND布局时，两个长度数组均须包含batch个元素，各样本按batch顺序沿token轴拼接。例如，某一侧的两个样本分别有64、96 个token，Atlas A2/A3训练系列产品传 [64, 96]，Ascend 950PR&950DT系列产品传 [64, 160]。950 的数组恰好包含B个累计结束位置，省略起始偏移0；Q、KV数组的末项分别须等于query、key的T轴长度。BNSD/BSND布局直接使用shape中的S轴长度。
+<!-- end id13 -->
 - HiF8路径中blockShapeOptional的blockShapeX和blockShapeY均须为 32 的倍数，且在 [32, 128] 范围内。
 - 块稀疏掩码的qBlockNum = ceilDiv(maxQSeqLength, blockShapeX)，kvBlockNum = ceilDiv(maxKvSeqLength, blockShapeY)。BNSD/BSND取各自shape的S轴作为最大序列长度，TND取对应方向的最大单样本长度，累计长度须先差分。序列长度无需整除块大小，尾块只覆盖剩余token。
 

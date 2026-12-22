@@ -36,7 +36,9 @@
   <!-- end id8 -->
   - `"nope_rope_fp8_bf16"`（内部3，枚举NOPE_ROPE_FP8_BF16）：对整行x按quant_group_size（仅支持32）做**MXFP8_BF16全行**动态量化（cache为float8_e4m3fn/float8_e5m2，scale=组内amax/FP8_MAX以BFLOAT16写出，round_scale=True时scale向上取到2的幂），无rope/nope拆分。
   - `"nope_rope_fp4_bf16"`（内部4，枚举NOPE_ROPE_FP4_BF16）：对整行x做**MXFP4_BF16全行**量化（每两元素一字节E2M1，共享指数scale按位编码为BFLOAT16，quant_group_size支持16/32，主场景为16）。
+  <!-- npu="960" id16 -->
   - `"hifloat4"`（内部5，枚举HIFLOAT4）：对整行x做**HiF4全尾轴**量化（HiF4两元素打包一字节，quant_group_size固定64，每组一个4字节共享指数scale；cache为uint8），仅<term>Ascend 960DT系列产品</term>支持此量化模式；
+  <!-- end id16 -->
   - `"hifloat8"`（内部6，枚举HIFLOAT8）：对整行x做**HiF8全尾轴静态**量化（乘x_scale后取HiF8，无per-group scale段；cache为uint8；quant_group_size与round_scale不生效）。
   - `"nope_rope_fp4_e8m0"`（内部7，枚举NOPE_ROPE_FP4_E8M0）：对整行x做**MXFP4_E8M0**量化，每组保存1字节E8M0缩放因子。
   - `"nope_rope_fp8_e8m0"`（内部8，枚举NOPE_ROPE_FP8_E8M0）：对整行x做**MXFP8_E8M0**量化，每组保存1字节E8M0缩放因子。
@@ -100,7 +102,7 @@ cann_ops_transformer.kv_compress_epilog(cache, x, slot_mapping, *, quant_group_s
         <td>quant_group_size</td>
         <td>int</td>
         <td>可选</td>
-        <td>量化分组大小，默认值64，quant_mode=0/1时内核固定按64处理；quant_mode=2时仅支持16/32/64，且要求(d-64) % quant_group_size == 0；quant_mode=3时仅支持32；quant_mode=4时支持16/32；quant_mode=5时必须为64；quant_mode=6时忽略该属性；quant_mode=7时仅支持32；quant_mode=8时支持32或128；<term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>上quant_mode=1时必须为64。</td>
+        <td>量化分组大小，默认值64，quant_mode=0/1时内核固定按64处理；quant_mode=2时仅支持16/32/64，且要求(d-64) % quant_group_size == 0；quant_mode=3时仅支持32；quant_mode=4时支持16/32；quant_mode=5时必须为64；quant_mode=6时忽略该属性；quant_mode=7时仅支持32；quant_mode=8时支持32或128。</td>
         <td>int</td>
         <td>-</td>
     </tr>
@@ -113,10 +115,10 @@ cann_ops_transformer.kv_compress_epilog(cache, x, slot_mapping, *, quant_group_s
                 <li><code>"fp8_bf16"</code>（内部0）：per-group FP8量化，组大小由quant_group_size决定（内核固定按64），每组一个<b>BFLOAT16</b> scale。</li>
                 <li><code>"fp8_e8m0"</code>（内部1）：per-group FP8量化，每组一个<b>e8m0</b>（2的幂指数）scale，即MX-FP8微缩放。</li>
                 <li><code>"hifloat8_fp4"</code>（内部2）：rope段（尾轴后64列）HiF8<b>静态</b>量化（乘x_scale后取HiFloat8）；nope段（前d-64列）per-group <b>FLOAT4_E2M1动态</b>量化（scale=组内amax/6，以BFLOAT16写出）。</li>
-                <li><code>"int8_bf16"</code>（内部1，仅<term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>承载）：nope段（前448列，每64元素一组共7组）<b>INT8对称动态</b>量化（scale=组内amax/127，以BFLOAT16写出），rope段保留BFLOAT16原始位型；要求d=512、headDim≥608，每token行定长608B。</li>
+                <li><code>"int8_bf16"</code>（内部1）：nope段（前448列，每64元素一组共7组）<b>INT8对称动态</b>量化（scale=组内amax/127，以BFLOAT16写出），rope段保留BFLOAT16原始位型；要求d=512、headDim≥608，每token行定长608B。</li>
                 <li><code>"nope_rope_fp8_bf16"</code>（内部3）：整行MXFP8_BF16量化（枚举NOPE_ROPE_FP8_BF16=3，覆盖nope+rope全行，x为BFLOAT16），cache须为float8_e4m3fn/float8_e5m2，quant_group_size仅支持32，cache支持2D平铺/4D分页布局。</li>
                 <li><code>"nope_rope_fp4_bf16"</code>（内部4）：整行MXFP4_BF16量化（枚举NOPE_ROPE_FP4_BF16=4），cache须为uint8，quant_group_size支持16/32，cache支持2D平铺/4D分页布局（主场景group=16）。</li>
-                <li><code>"hifloat4"</code>(内部5，仅<term>Ascend 960DT系列产品</term>支持)：整行HiF4量化（枚举HIFLOAT4=5），cache须为uint8，quant_group_size固定64，每组一个4字节共享指数scale，cache支持2D平铺/4D分页布局。</li>
+                <li><code>"hifloat4"</code>(内部5)：整行HiF4量化（枚举HIFLOAT4=5），cache须为uint8，quant_group_size固定64，每组一个4字节共享指数scale，cache支持2D平铺/4D分页布局。</li>
                 <li><code>"hifloat8"</code>(内部6)：整行HiF8静态量化（枚举HIFLOAT8=6），cache须为uint8，整行共用x_scale，无per-group scale段，quant_group_size/round_scale不生效，cache支持2D平铺/4D分页布局。</li>
                 <li><code>"nope_rope_fp4_e8m0"</code>（7）整行MXFP4_E8M0量化，cache支持二维平铺或四维分页布局。</li>
                 <li><code>"nope_rope_fp8_e8m0"</code>（8）整行MXFP8_E8M0量化，cache支持二维平铺或四维分页布局。</li>
@@ -159,6 +161,11 @@ cann_ops_transformer.kv_compress_epilog(cache, x, slot_mapping, *, quant_group_s
   - cache数据类型仅支持uint8。
   - quant_mode=1时，x的最后一维d必须等于512。
 <!-- end id11 -->
+<!-- npu="A3,910b" id15 -->
+- <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：
+  - quant_group_size：quant_mode=1（int8_bf16）时必须为64。
+  - quant_mode：int8_bf16（内部1）仅本系列产品承载。
+<!-- end id15 -->
 
 ## 返回值说明
 

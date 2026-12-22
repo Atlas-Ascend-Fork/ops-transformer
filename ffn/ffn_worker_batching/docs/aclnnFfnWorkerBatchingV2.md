@@ -299,10 +299,15 @@ aclnnStatus aclnnFfnWorkerBatchingV2(
             <tr>
                 <td>ACLNN_ERR_INNER_TILING_ERROR</td>
                 <td>561002</td>
-                <td>tiling阶段校验的参数非法：属性取值越界（如maxOutShape分量越界或长度不为4、needSchedule不在[0, 1]、layerNum不整除expertNum），或<term>Ascend 950PR&950DT系列产品</term>上输出shape与推导值不一致（如y非(Y, H)、groupList非(expertNum, 2)、actualTokenNum非(1)）。</td>
+                <td>tiling阶段校验的参数非法：属性取值越界（如maxOutShape分量越界或长度不为4、needSchedule不在[0, 1]、layerNum不整除expertNum）。</td>
             </tr>
         </tbody>
     </table>
+
+    <!-- npu="950" id8 -->
+    - <term>Ascend 950PR&950DT系列产品</term>：
+      - 输出shape：与推导值不一致时报错（如y非(Y, H)、groupList非(expertNum, 2)、actualTokenNum非(1)）。
+    <!-- end id8 -->
 
 ## aclnnFfnWorkerBatchingV2
 

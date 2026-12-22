@@ -45,8 +45,10 @@
 
   当前支持的布局：
 
+    <!-- npu="950" id19 -->
     - qInputLayout: "TND"、"BNSD"；"BSND"仅<term>Ascend 950PR&950DT系列产品</term>支持
     - kvInputLayout: "TND"、"BNSD"；"BSND"仅<term>Ascend 950PR&950DT系列产品</term>支持
+    <!-- end id19 -->
 
 <!-- npu="950" id10 -->
 - **MXFP4/MXFP8特性说明(仅<term>Ascend 950PR&950DT系列产品</term>支持)**
@@ -382,7 +384,7 @@ aclnnStatus aclnnBlockSparseAttentionV3(
       <td>qInputLayout（char*）</td>
       <td>输入</td>
       <td>代表输入query的数据排布格式。</td>
-      <td>当前支持"TND"和"BNSD"；"BSND"仅<term>Ascend 950PR&950DT系列产品</term>支持，且qInputLayout与kvInputLayout需要保持一致。</td>
+      <td>当前支持"TND"和"BNSD"，且qInputLayout与kvInputLayout需要保持一致。</td>
       <td>String</td>
       <td>-</td>
       <td>-</td>
@@ -392,7 +394,7 @@ aclnnStatus aclnnBlockSparseAttentionV3(
       <td>kvInputLayout（char*）</td>
       <td>输入</td>
       <td>代表输入key、value的数据排布格式。</td>
-      <td>当前支持"TND"和"BNSD"；"BSND"仅<term>Ascend 950PR&950DT系列产品</term>支持，且qInputLayout与kvInputLayout需要保持一致。</td>
+      <td>当前支持"TND"和"BNSD"，且qInputLayout与kvInputLayout需要保持一致。</td>
       <td>String</td>
       <td>-</td>
       <td>-</td>
@@ -583,6 +585,12 @@ aclnnStatus aclnnBlockSparseAttentionV3(
     </tr>
   </tbody>
   </table>
+
+  <!-- npu="950" id20 -->
+  - <term>Ascend 950PR&950DT系列产品</term>：
+    - qInputLayout/kvInputLayout：支持"BSND"布局。
+  <!-- end id20 -->
+
 - **返回值**
   aclnnStatus：
   返回状态码，具体参见[aclnn返回码](../../../docs/zh/context/aclnn_return_code.md)。
@@ -670,7 +678,9 @@ aclnnStatus aclnnBlockSparseAttentionV3(
 
   - aclnnBlockSparseAttentionV3默认确定性实现。
 - 该接口与PyTorch配合使用时，需要保证CANN相关包与PyTorch相关包的版本匹配。
+<!-- npu="950" id21 -->
 - qInputLayout和kvInputLayout当前仅支持相同的"TND"、"BNSD"或"BSND"布局；其中"BSND"仅<term>Ascend 950PR&950DT系列产品</term>支持。
+<!-- end id21 -->
 - 当前query、key、value的InputLayout必须保持一致。
 - 非量化模式（quantMode=0）下，query、key、value的数据类型必须一致，支持FLOAT16和BFLOAT16。
 <!-- npu="950" id18 -->

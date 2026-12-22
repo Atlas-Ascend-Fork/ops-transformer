@@ -40,7 +40,7 @@
   其中Q的量化参数`q_descale`数据类型为FLOAT32，shape取决于`layout_q`；K的量化参数`k_descale`为per-tensor静态量化，shape为(1,)，数据类型为FLOAT32。
 
   <!-- npu="A3,910b" id8 -->
-  <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>仅支持 **INT8全量化** 场景，量化形式与<term>Ascend 960DT系列产品</term>、<term>Ascend 950PR&950DT系列产品</term>不同：
+  <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>仅支持 **INT8全量化** 场景，量化形式与Ascend系列产品不同：
 
   - **Q**：per-token-head 动态量化，数据类型为 INT8（nope 维度 D=512）；
   - **K（KV cache）/V**：per-tensor 静态量化，数据类型为 INT8（nope 维度 D=512），K/V 共用 cache；
@@ -254,7 +254,7 @@ cann_ops_transformer.quant_flash_mla(
 - 该接口仅支持Paged Attention（PA）场景，不传入block_table将被拦截。
 - 当 layout_q 不为 TND 且未传入 seqused_q 时，max_seqlen_q 必须等于 q 张量 shape 中 S 维的长度。
 <!-- npu="960" id9 -->
-- <term>Ascend 960DT系列产品</term>：量化形态、数据类型、layout取值、序列长度及block_size约束与<term>Ascend 950PR&950DT系列产品</term>一致。
+- <term>Ascend 960DT系列产品</term>：量化形态、数据类型、layout取值、序列长度及block_size约束与Ascend系列产品一致。
 <!-- end id9 -->
 <!-- npu="A3,910b" id10 -->
 - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>约束如下：
@@ -630,7 +630,7 @@ mask_mode参数解释
             <td rowspan="4">无</td>
             <td>
                 <ul>
-                    <li>当layout_q不为TND时，seqused_q与max_seqlen_q至少传入其中一个（Atlas A2系列产品/Atlas A3系列产品下例外：必须传入max_seqlen_q且取值[1,32]，seqused_q可选、不可替代）</li>
+                    <li>当layout_q不为TND时，seqused_q与max_seqlen_q至少传入其中一个</li>
                 </ul>
             </td>
         </tr>
@@ -657,13 +657,12 @@ mask_mode参数解释
                 <ul>
                     <li>data_type支持int32</li>
                     <li>值需为-1，或[0,16]范围内的整数（传入时上限16对所有layout生效）</li>
-                    <li>Atlas A2系列产品/Atlas A3系列产品下（INT8全量化）：layout_q为BSH时必须为[1,32]的整数，不允许-1；layout_q为TND时忽略该参数</li>
                     <li>默认值为-1</li>
                 </ul>
             </td>
             <td>
                 <ul>
-                    <li>当layout_q不为TND时与seqused_q至少传入其中一个（Atlas A2系列产品/Atlas A3系列产品下必须传入，取值[1,32]，seqused_q不可替代）</li>
+                    <li>当layout_q不为TND时与seqused_q至少传入其中一个</li>
                 </ul>
             </td>
         </tr>
@@ -680,6 +679,13 @@ mask_mode参数解释
         </tr>
     </tbody>
 </table>
+
+<!-- npu="A3,910b" id11 -->
+- <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：
+  - seqused_q：必须传入max_seqlen_q且取值[1,32]，seqused_q可选、不可替代。
+  - max_seqlen_q：INT8全量化下，layout_q为BSH时必须为[1,32]的整数，不允许-1；layout_q为TND时忽略该参数。
+  - max_seqlen_q：必须传入，取值[1,32]，seqused_q不可替代。
+<!-- end id11 -->
 
 > [!NOTE]
 >

@@ -39,11 +39,15 @@
 
         其中max_out_dtype_size为token类型转换为字节数，scale_expand_index_buffer为scale（32Byte）+ expand_idx（3 × 4Byte）。
 
+        <!-- npu="950" id8 -->
         对于<term>Ascend 950PR&950DT系列产品</term>，按scales最大占位（`hidden * 4B`）计算，`token_actual_len`取上式与`Align32(Align32(hidden * max_out_dtype_size) + hidden * 4) + 12B(expand_idx) + 4B(expert scale)`中的较大值。
+        <!-- end id8 -->
 
   - 根据`comm_alg`计算dispatch阶段每个token所需大小：
 
+        <!-- npu="950" id9 -->
         若`comm_alg`为“fullmesh_v2”，或在<term>Ascend 950PR&950DT系列产品</term>上为“”：
+        <!-- end id9 -->
 
         $$token\_need\_size\_dispatch = Align480(token\_actual\_len) / full\_mesh\_data\_align * win\_addr\_align$$
 
@@ -55,7 +59,9 @@
 
         $$token\_need\_size\_combine = Align512(hidden * max\_out\_dtype\_size)$$
 
+        <!-- npu="950" id10 -->
         对于<term>Ascend 950PR&950DT系列产品</term>，combine阶段按480B对齐：
+        <!-- end id10 -->
 
         $$token\_need\_size\_combine = Align480(hidden * max\_out\_dtype\_size) / full\_mesh\_data\_align * win\_addr\_align$$
 
@@ -67,7 +73,9 @@
         $$combine\_buffer\_size = 2 * num\_max\_dispatch\_tokens\_per\_rank * token\_need\_size\_combine * (topk + num\_shared\_expert)$$
         $$ccl\_buffer\_size = Align2(Align1MB(dispatch\_buffer\_size + combine\_buffer\_size + 1MB) / 1MB) / 2$$
 
+        <!-- npu="950" id11 -->
         对于<term>Ascend 950PR&950DT系列产品</term>，上式中还需加入 `world_size * 1024B` 的 rank offset 预留。
+        <!-- end id11 -->
 
 ## 函数原型
 
@@ -100,7 +108,7 @@ MoeDistributeBuffer.get_low_latency_ccl_buffer_size(world_size, num_max_dispatch
         <td>world_size</td>
         <td>int</td>
         <td>必选</td>
-        <td>表示通信域的大小。取值范围[2, 768]；对于<term>Ascend 950PR&950DT系列产品</term>，取值范围为[2, 1024]。</td>
+        <td>表示通信域的大小。取值范围[2, 768]。</td>
         <td>int</td>
         <td>-</td>
     </tr>
@@ -124,7 +132,7 @@ MoeDistributeBuffer.get_low_latency_ccl_buffer_size(world_size, num_max_dispatch
         <td>num_moe_expert</td>
         <td>int</td>
         <td>必选</td>
-        <td>MoE专家数量，取值范围[1, 1024]；对于<term>Ascend 950PR&950DT系列产品</term>，取值范围为[1, 2048]。并且满足以下条件：num_moe_expert % (world_size - num_shared_expert_ranks) = 0。</td>
+        <td>MoE专家数量，取值范围[1, 1024]。并且满足以下条件：num_moe_expert % (world_size - num_shared_expert_ranks) = 0。</td>
         <td>int</td>
         <td>-</td>
     </tr>
@@ -132,7 +140,7 @@ MoeDistributeBuffer.get_low_latency_ccl_buffer_size(world_size, num_max_dispatch
         <td>topk</td>
         <td>int</td>
         <td>必选</td>
-        <td>表示选取topK个专家。对于<term>Ascend 950PR&950DT系列产品</term>，`comm_alg`为“fullmesh_v2”或“”时，取值范围为0 < K ≤ 32。其余情况取值范围为0 < K ≤ 16。配套算子调用还需满足0 < K ≤ num_experts + zero_expert_num + copy_expert_num + const_expert_num。</td>
+        <td>表示选取topK个专家。其余情况取值范围为0 < K ≤ 16。配套算子调用还需满足0 < K ≤ num_experts + zero_expert_num + copy_expert_num + const_expert_num。</td>
         <td>int</td>
         <td>-</td>
     </tr>
@@ -162,6 +170,12 @@ MoeDistributeBuffer.get_low_latency_ccl_buffer_size(world_size, num_max_dispatch
     </tr>
 </tbody>
 </table>
+<!-- npu="950" id12 -->
+- <term>Ascend 950PR&950DT系列产品</term>：
+  - world_size：取值范围为[2, 1024]。
+  - num_moe_expert：取值范围为[1, 2048]。
+  - topk：`comm_alg`为“fullmesh_v2”或“”时，取值范围为0 < K ≤ 32。
+<!-- end id12 -->
 
 ## 返回值说明
 
@@ -201,7 +215,9 @@ MoeDistributeBuffer.get_low_latency_ccl_buffer_size(world_size, num_max_dispatch
 - 该接口支持单算子模式和torchair图模式调用。
 - get_low_latency_ccl_buffer_size、low_latency_dispatch和low_latency_combine必须配套使用。
 - 本文公式中的“/”表示整除。
-- 对于<term>Ascend 950PR&950DT系列产品</term>，local_moe_expert_num * world_size应满足0 < local_moe_expert_num * world_size ≤ 4096；其他平台应满足0 < local_moe_expert_num * world_size ≤ 2048。
+<!-- npu="950" id13 -->
+- 对于<term>Ascend 950PR&950DT系列产品</term>，local_moe_expert_num \* world_size应满足0 < local_moe_expert_num \* world_size ≤ 4096；其他平台应满足0 < local_moe_expert_num * world_size ≤ 2048。
+<!-- end id13 -->
 
 变量说明：
 

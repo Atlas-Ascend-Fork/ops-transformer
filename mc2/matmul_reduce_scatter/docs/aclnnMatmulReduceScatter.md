@@ -130,8 +130,6 @@ aclnnStatus aclnnMatmulReduceScatter(
             <ul>
                 <li>shape为（n）。</li>
                 <li>支持传入空指针场景。</li>
-                <li><term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：暂不支持输入为非0的场景。</li>
-                <li><term>Ascend 950PR&950DT系列产品</term>：支持输入为非0的场景。</li>
             </ul>
         </td>
         <td>FLOAT16、BFLOAT16</td>
@@ -218,6 +216,14 @@ aclnnStatus aclnnMatmulReduceScatter(
         <td>-</td>
     </tr>
     </tbody></table>
+    <!-- npu="A3,910b" id14 -->
+    - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：
+      - bias：暂不支持输入为非0的场景。
+    <!-- end id14 -->
+    <!-- npu="950" id15 -->
+    - <term>Ascend 950PR&950DT系列产品</term>：
+      - bias：支持输入为非0的场景。
+    <!-- end id15 -->
 
 - **返回值：**
 

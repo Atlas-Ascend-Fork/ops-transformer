@@ -125,9 +125,9 @@ aclnnStatus aclnnCompressorGrad(
     | dWgateOut | 输出 | 公式中的$dW^{Gate}$，权重wgate的梯度。 | 不支持空Tensor。| FLOAT16、BFLOAT16         | ND          |[coff* D,H]|×|
     | dApeOut | 输出 | 公式中的$dApe$，APE位置编码的梯度。 | 不支持空Tensor；enableApe=false时算子跳过计算，内容无效。| FLOAT32         | ND          |[cmp_ratio,coff* D]|×|
 
-<!-- npu="A3,910b" id7 -->
+<!-- npu="A3,910b" id8 -->
 - <term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>：enableApe不生效，dApe仍会正常计算。
-<!-- end id7 -->
+<!-- end id8 -->
 
 - **返回值**
 

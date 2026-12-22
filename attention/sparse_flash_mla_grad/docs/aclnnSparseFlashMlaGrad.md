@@ -26,7 +26,9 @@
 
 ## 功能说明
 
-- **接口功能**：计算`SparseFlashMla`训练场景下注意力的反向输出，支持Sliding Window Attention、Compressed Attention、Sparse Compressed Attention，以及Atlas A2系列产品、Atlas A3系列产品上对 `ori_kv` 的Topk稀疏。
+<!-- npu="A3,910b" id20 -->
+- **接口功能**：计算`SparseFlashMla`训练场景下注意力的反向输出，支持Sliding Window Attention、Compressed Attention、Sparse Compressed Attention，以及<term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>上对 `ori_kv` 的Topk稀疏。
+<!-- end id20 -->
 
 - **计算公式**：
 

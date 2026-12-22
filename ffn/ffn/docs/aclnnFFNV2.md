@@ -91,7 +91,9 @@ K1表示第一个matmul的输入通道数，对应transformer中的H（Head-Size
 N1表示第一个matmul的输出通道数。
 K2表示第二个matmul的输入通道数。
 N2表示第二个matmul的输出通道数，对应transformer中的H。
+<!-- npu="910b" id10 -->
 <term>Atlas A2系列产品</term>：E表示有专家场景的专家数；G表示伪量化per-group场景下，antiquantOffset、antiquantScale的组数。
+<!-- end id10 -->
 
 - **参数说明**
 
@@ -470,9 +472,11 @@ N2表示第二个matmul的输出通道数，对应transformer中的H。
   - tokensIndexFlag为true且有专家（expertTokens不为空）时，expertTokens中的数值必须满足：如果i和j都是expertTokens中有效的数组索引，且j大于i，那么expertTokens中第j个元素的数值大于或者等于expertTokens中第i个元素的数值。
 
 <!-- end id9 -->
+<!-- npu="310p" id11 -->
 - <term>Atlas推理系列产品</term>：
   - 只支持无专家场景。
   - 需满足N1=K2。
+<!-- end id11 -->
 
 ## 调用示例
 

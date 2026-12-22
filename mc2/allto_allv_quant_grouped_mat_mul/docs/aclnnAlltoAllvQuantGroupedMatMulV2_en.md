@@ -568,9 +568,9 @@ aclnnStatus aclnnAlltoAllvQuantGroupedMatMulV2(
 
 The following is sample code for reference only. For details about compilation and execution, see Compile and Run Samples.
 
-<!-- npu="950" id8 -->
+<!-- npu="950" id10 -->
 Note: The quantization API supports only <term>Ascend 950PR&950DT products</term>. The following example is implemented based on this series. The sample code uses 2 devices as an example. Modify `EP_WORLD_SIZE` according to the actual number of devices in the environment.
-<!-- end id8 -->
+<!-- end id10 -->
 
 ```cpp
 #include <thread>

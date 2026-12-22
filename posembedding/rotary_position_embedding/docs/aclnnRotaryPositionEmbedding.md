@@ -259,7 +259,9 @@ aclnnStatus aclnnRotaryPositionEmbedding(
     - <term>Atlas推理系列产品</term>：0=half。
 
     <!-- end id12 -->
+    <!-- npu="950,A3,910b" id23 -->
     - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>上传入这两个值时，接口**不返回错误码**，而是打印 **warning** 日志，提示该mode仅 <term>Ascend 950PR&950DT系列产品</term> 支持；实际计算按 `0=half` 语义执行，输出与quarter / interleave-half不一致。
+    <!-- end id23 -->
 
 - **返回值：**
 
@@ -322,7 +324,7 @@ aclnnStatus aclnnRotaryPositionEmbedding(
   <!-- end id17 -->
 
   <!-- npu="310p" id22 -->
-  - <term>Atlas推理系列产品</term>：第一段接口与后续阶段的校验行为及错误码与 Atlas A3系列产品、Atlas A2系列产品一致。
+  - <term>Atlas推理系列产品</term>：第一段接口与后续阶段的校验行为及错误码与Atlas A2/A3系列产品一致。
   <!-- end id22 -->
 
 ## aclnnRotaryPositionEmbedding

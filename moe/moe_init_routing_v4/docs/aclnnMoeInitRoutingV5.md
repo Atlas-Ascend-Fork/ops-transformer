@@ -629,8 +629,12 @@ aclnnStatus aclnnMoeInitRoutingV5(
 - scaleAlg取值为0或1；scaleAlg为1仅对受支持的量化场景生效，其他场景必须为0，否则第一段接口返回ACLNN_ERR_PARAM_INVALID。
 
 - 空Tensor处理：
+  <!-- npu="950,960" id9 -->
   - <term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：NUM_ROWS=0或K=0时没有路由元素，进入空Tensor处理路径，专家计数为0；输出shape仍需满足相应模式的约束。
+  <!-- end id9 -->
+  <!-- npu="950,960" id10 -->
   - <term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：NUM_ROWS*K&gt;0且H=0时仍走正常路由流程，生成expandedRowIdxOut和expertTokensCountOrCumsumOut。
+  <!-- end id10 -->
 
 ## 调用示例
 

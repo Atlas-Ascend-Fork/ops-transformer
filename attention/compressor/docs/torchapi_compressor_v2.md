@@ -177,14 +177,14 @@ cann_ops_transformer.compressor_v2(
   - C4Li: D=128, coff=2, cmp_ratio=4。
   - C128A: D=512, coff=1, cmp_ratio=128。
 
-<!-- npu="A3,910b" id7 -->
+<!-- npu="A3,910b" id9 -->
 - <term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>：
   - cmp_ratio仅支持2/4/8/16/32/64/128。
   - cache_mode=2时仅支持coff=1。
-<!-- end id7 -->
+<!-- end id9 -->
 
 <!-- npu="950" id8 -->
-- <term>Ascend 950PR&950DT系列产品</term>：传入ape时保持压缩尾部刷新[alignDown(start_pos + seqused, cmp_ratio) - (coff - 1) * cmp_ratio, start_pos + seqused)，此时需满足block_size >= S + coff * cmp_ratio - 1。
+- <term>Ascend 950PR&950DT系列产品</term>：传入ape时保持压缩尾部刷新[alignDown(start_pos + seqused, cmp_ratio) - (coff - 1) \* cmp_ratio, start_pos + seqused)，此时需满足block_size >= S + coff * cmp_ratio - 1。
 <!-- end id8 -->
 
 ## 确定性/Batch一致性

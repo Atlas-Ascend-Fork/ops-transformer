@@ -162,8 +162,7 @@ aclnnStatus aclnnSparseFlashAttentionGrad(
             <td>BFLOAT16、FLOAT16</td>
             <td>ND</td>
             <td>(B,S1,N1,D)、(T1,N1,D)<br>
-            B：支持泛化；S1：支持泛化；D：512；T1：B × S1<br>
-            N1：<term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>支持1~128；<term>Ascend 950PR&950DT系列产品</term>支持1、2、3、4、6、8、12、16、24、32、48、64、128；<term>Ascend 960DT系列产品</term>支持1、2、3、4、6、8、12、16、24、32、48、64、128
+            B：支持泛化；S1：支持泛化；D：512；T1：B × S1
             </td>
             <td>√</td>
         </tr>
@@ -334,11 +333,7 @@ aclnnStatus aclnnSparseFlashAttentionGrad(
             <td>sparseBlockSize</td>
             <td>输入</td>
             <td>选择的块的大小。</td>
-            <td>
-            <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>支持1、8、16、32、64<br>
-            <term>Ascend 950PR&950DT系列产品</term>支持1<br>
-            <term>Ascend 960DT系列产品</term>支持1
-            </td>
+            <td>-</td>
             <td>INT64</td>
             <td>-</td>
             <td>-</td>
@@ -485,6 +480,23 @@ aclnnStatus aclnnSparseFlashAttentionGrad(
         </tr>
         </tbody>
     </table>
+
+<!-- npu="A3,910b" id8 -->
+- <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：
+  - query的N1：支持1~128。
+  - sparseBlockSize：支持1、8、16、32、64。
+<!-- end id8 -->
+<!-- npu="950" id9 -->
+- <term>Ascend 950PR&950DT系列产品</term>：
+  - query的N1：支持1、2、3、4、6、8、12、16、24、32、48、64、128。
+  - sparseBlockSize：支持1。
+<!-- end id9 -->
+
+<!-- npu="960" id13 -->
+- <term>Ascend 960DT系列产品</term>：
+  - query的N1：支持1、2、3、4、6、8、12、16、24、32、48、64、128。
+  - sparseBlockSize：支持1。
+<!-- end id13 -->
 
 - **返回值**
 
@@ -672,11 +684,7 @@ aclnnStatus aclnnSparseFlashAttentionGrad(
         </tr>
         <tr>
             <td>N1</td>
-            <td>
-            <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：1~128<br>
-            <term>Ascend 950PR&950DT系列产品</term>：1、2、3、4、6、8、12、16、24、32、48、64、128<br>
-            <term>Ascend 960DT系列产品</term>：1、2、3、4、6、8、12、16、24、32、48、64、128
-            </td>
+            <td>-</td>
             <td>SparseFA为MQA。</td>
         </tr>
         <tr>
@@ -707,8 +715,23 @@ aclnnStatus aclnnSparseFlashAttentionGrad(
         </tbody>
     </table>
 
+<!-- npu="A3,910b" id10 -->
+- <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：
+  - N1：支持1~128。
+<!-- end id10 -->
+<!-- npu="950" id11 -->
+- <term>Ascend 950PR&950DT系列产品</term>：
+  - N1：支持1、2、3、4、6、8、12、16、24、32、48、64、128。
+<!-- end id11 -->
+
+<!-- npu="960" id14 -->
+- <term>Ascend 960DT系列产品</term>：
+  - N1：支持1、2、3、4、6、8、12、16、24、32、48、64、128。
+<!-- end id14 -->
+
 ## 调用示例
 
+<!-- npu="910b" id12 -->
 调用示例代码如下（以<term>Atlas A2系列产品</term>为例），仅供参考，具体编译和执行过程请参考[编译与运行样例](../../../docs/zh/context/compile_and_run_sample.md)。
 
 ```c++
@@ -988,3 +1011,5 @@ int main() {
   return 0;
 }
 ```
+
+<!-- end id12 -->

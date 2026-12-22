@@ -478,9 +478,11 @@ aclnnStatus aclnnFFNV3(
   - tokensIndexFlag为true且有专家（expertTokens不为空）时，expertTokens中的数值必须满足：如果i和j都是expertTokens中有效的数组索引，且j大于i，那么expertTokens中第j个元素的数值大于或者等于expertTokens中第i个元素的数值。
 
 <!-- end id9 -->
+<!-- npu="310p" id10 -->
 - <term>Atlas推理系列产品</term>：
   - 只支持无专家场景。
   - 需满足N1=K2。
+<!-- end id10 -->
 
 ## 调用示例
 

@@ -1057,8 +1057,12 @@ aclnnStatus aclnnMlaPrologV4WeightNz(
   <details>
   <summary><a id="SupportScenes"></a>aclnnMlaPrologV4WeightNz接口支持场景</summary>
   <ul>
+    <!-- npu="A3,910b" id13 -->
     <li><term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：当前不支持fp8/hif8/mxfp8全量化场景</li>
+    <!-- end id13 -->
+    <!-- npu="950" id14 -->
     <li><term>Ascend 950PR&950DT系列产品</term>：当前支持所有量化场景</li>
+    <!-- end id14 -->
   </ul>
   <table style="table-layout: auto;" border="1">
     <tr>

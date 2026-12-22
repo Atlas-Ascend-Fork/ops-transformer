@@ -127,9 +127,9 @@ aclnnStatus aclnnCompressorGrad(
     | dWgateOut | Output | $dW^{Gate}$ in the formula, gradient of weight wgate. | Empty tensors are not supported.| FLOAT16, BFLOAT16 | ND |[coff* D,H]|×|
     | dApeOut | Output | $dApe$ in the formula, gradient of the APE positional encoding. | Empty tensors are not supported; when enableApe=false the operator skips the computation and the contents are invalid.| FLOAT32 | ND |[cmp_ratio,coff* D]|×|
 
-<!-- npu="A3,910b" id7 -->
+<!-- npu="A3,910b" id8 -->
 - <term>Atlas A3 products</term>, <term>Atlas A2 products</term>: enableApe has no effect and dApe is still computed.
-<!-- end id7 -->
+<!-- end id8 -->
 
 - **Return Value**
 

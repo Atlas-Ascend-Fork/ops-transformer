@@ -603,7 +603,9 @@ aclnnStatus aclnnGenericBlockSparseAttention(
 
 ### 产品差异约束
 
+<!-- npu="950" id22 -->
 - <term>Ascend 950PR&950DT系列产品</term>的A4C4（quantType=4）：D=192/256，blockShape=[1,Y]，Y∈{4,8,16,32,64,128}，GQA分组大小1～16，maskType=0/1、residualBlockMode=0/1、softmaxPrecision=0。Q/K/V使用FLOAT4_E2M1，scale为E8M0，输出FLOAT16/BFLOAT16，可选输出FLOAT32 LSE。详见[A4C4接口约束](#a4c4quanttype4)。
+<!-- end id22 -->
 <!-- npu="950" id10 -->
 - <term>Ascend 950PR&950DT系列产品</term>非量化FLOAT16/BFLOAT16场景：`headDim`支持1～256的任意值；`layoutQ/layoutKv`支持`TND/PA_BBND`、`TND/PA_BNBD`、`TND/TND`、`BSND/BSND`、`BNSD/BNSD`、`BSND/PA_BBND`、`BNSD/PA_BBND`、`BSND/PA_BNBD`和`BNSD/PA_BNBD`，不支持其他组合；`maskType`支持0（非因果）、1（causal）和3（union）；非union时`blockShape=[1,Y]`（`1≤Y≤128`），union时`blockShape=[X,Y]`（`unionSize`取自`blockShape[0]`，支持2至16的偶数）；`residualBlockMode`支持0或1（union仅支持0）。
 - <term>Ascend 950PR&950DT系列产品</term> Union（`maskType=3`）仅支持 `quantType=0`（FLOAT16/BFLOAT16非量化）和 `quantType=5`（FP8）。Q支持 `TND`、`BSND`、`BNSD`，分页K/V支持 `PA_BBND` 和 `PA_BNBD`，非分页K/V使用与Q相同的布局；`blockShape=[X,Y]`（X 为 2 至 16 的偶数，`1≤Y≤128`），`residualBlockMode=0`，`isConsistentTopk=false`；须传入INT32 exactMask。FP8 Union另要求 `headDim=128`；分页KV下另要求 `Y` 整除页大小128（`Y∈{1,2,4,8,16,32,64,128}`）。稀疏张量的group轴按batch顺序拼接，每个batch按实际Q长度每X个token分一组。
@@ -827,7 +829,9 @@ PA_BBND/PA_BNBD必须传入非空blockTable。TND/BSND/BNSD必须传入nullptr�
 
 ### 量化相关说明
 
+<!-- npu="A3,910b" id23 -->
 <term>Atlas A2系列产品</term>和<term>Atlas A3系列产品</term> INT8全量化使用`quantType=7`，Q/K/V均为INT8，输出为调用方指定的FLOAT16或BFLOAT16。四个scale均必传，数据类型为FLOAT32，取值须有限且大于0，不使用zero-point。PA_BBND/PA_BNBD下，K scale按物理页、V scale按KV head独立取首轴步长（分别不小于kvHeadNum×128、D），页内/head内连续；其余布局和scale须连续。Tq/Tkv表示Q/KV总token数，qHeadNum/kvHeadNum表示Q/KV head数，Sq/Sk表示单batch的存储容量。
+<!-- end id23 -->
 
 INT8计算中，`S=scaleValue×(Q_int8×K_int8ᵀ)×q_scale×k_scale`，`E=exp(S−row_max)`；q_scale按Q token/head应用，k_scale按K token/KV head应用。
 
@@ -1416,7 +1420,9 @@ int main()
 }
 ```
 
+<!-- npu="950" id24 -->
 ## A8C4（<term>Ascend 950PR&950DT系列产品</term>，quantType=8）
+<!-- end id24 -->
 
 A8C4的GQA分组大小为1～32。每个batch的实际Q序列长度不超过16。Q布局为BSND或BNSD时，Q张量的序列轴长度也不超过16。KV布局为PA_BBND、BSND或TND时，KV head数不超过5。BNSD和PA_BNBD不受此5个KV head的限制。
 

@@ -1030,8 +1030,12 @@ aclnnStatus aclnnMlaPrologV3WeightNz(
   <details>
   <summary><a id="SupportScenes"></a>aclnnMlaPrologV3WeightNz接口支持场景</summary>
   <ul>
+    <!-- npu="A3,910b" id11 -->
     <li><term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：当前不支持fp8/hif8/mxfp8全量化场景</li>
+    <!-- end id11 -->
+    <!-- npu="950" id12 -->
     <li><term>Ascend 950PR&950DT系列产品</term>：当前支持所有量化场景</li>
+    <!-- end id12 -->
   </ul>
   <table style="table-layout: auto;" border="1">
     <tr>
@@ -1654,6 +1658,7 @@ aclnnStatus aclnnMlaPrologV3WeightNz(
 
 ## 调用示例
 
+<!-- npu="A3,910b" id13 -->
 <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>示例代码如下，仅供参考，具体编译和执行过程请参考[编译与运行样例](../../../docs/zh/context/compile_and_run_sample.md)。
 
   ```cpp
@@ -2047,10 +2052,12 @@ aclnnStatus aclnnMlaPrologV3WeightNz(
       return 0;
   }
   ```
+<!-- end id13 -->
 
+<!-- npu="950" id14 -->
 <term>Ascend 950PR&950DT系列产品</term>示例代码如下，仅供参考。
 
-  ```cpp
+```cpp
 #include <iostream>
 #include <cstring>
 #include <vector>
@@ -2431,3 +2438,5 @@ int main() {
     _exit(0);
 }
   ```
+
+<!-- end id14 -->

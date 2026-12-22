@@ -30,7 +30,7 @@
     - 第三路是输入$x$乘以$W^{DKV}$进行下采样和RmsNorm后传入Cache中得到$k^C$。
     - 第四路是输入$x$乘以$W^{KR}$后经过旋转位置编码后传入另一个Cache中得到$k^R$。
     - 第五路是输出$q^N$经过DynamicQuant后得到的量化参数。
-    - 权重参数WeightDq、WeightUqQr和WeightDkvKr需要以NZ格式传入
+    - 权重参数WeightDq、WeightUqQr和WeightDkvKr需要以NZ格式传入。
 
 - **计算公式**：
 
@@ -1091,6 +1091,7 @@ aclnnStatus aclnnMlaPrologV2WeightNz(
 
 ## 调用示例
 
+<!-- npu="A3,910b" id7 -->
 <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>示例代码如下，仅供参考，具体编译和执行过程请参考[编译与运行样例](../../../docs/zh/context/compile_and_run_sample.md)。
 
   ```cpp
@@ -1463,3 +1464,5 @@ aclnnStatus aclnnMlaPrologV2WeightNz(
       return 0;
   }
   ```
+
+<!-- end id7 -->

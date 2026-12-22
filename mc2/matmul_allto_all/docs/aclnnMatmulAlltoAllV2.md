@@ -411,8 +411,12 @@ aclnnStatus aclnnMatmulAlltoAllV2(
 示例代码如下，仅供参考，具体编译和执行过程请参考编译与运行样例。
 
 说明：
+
 - 本示例代码调用了部分HCCL集合通信库接口：HcclGetCommName、HcclCommInitAll、HcclCommDestroy，请参考《[HCCL API (C)](https://hiascend.com/document/redirect/CannCommunityHcclCppApi)》。
+
+<!-- npu="910b,A3,950" id33 -->
 - 不同系列产品的`commMode`取值不同：Atlas A2系列产品仅支持`aiv`，Atlas A3系列产品仅支持`ai_cpu`，Ascend 950PR&950DT系列产品支持`ai_cpu`和`ccu`，请按目标产品选择对应示例，勿跨平台照抄。
+<!-- end id33 -->
 - `HcclCommInitAll`在CANN发布件的`hccl_comm.h`中声明为弱符号（`HCOMM_WEAK_SYMBOL`），其实现仅在`libhccl_v2.so`中提供，`libhccl.so`中无实现；按`-lhccl`链接时该弱符号会解析为空导致运行期崩溃，请链接`libhccl_v2.so`，或改用`HcclGetRootInfo`+`HcclCommInitRootInfo`方式建域。
 
 <!-- npu="910b" id30 -->

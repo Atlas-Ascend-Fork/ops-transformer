@@ -207,7 +207,7 @@ aclnnStatus aclnnLightningIndexerV3(
     <td>metadataOptional（aclTensor*）</td>
     <td>输入</td>
      <td>LightningIndexerV2Metadata算子传入的分核信息，包含使用核数、分块大小以及每个核处理数据的起始点等内容。shape固定为[2048]。</td>
-     <td><ul><li>Ascend 950PR&950DT系列产品必须传入，不支持空tensor。</li><li>Atlas A3系列、Atlas A2系列产品kernel不消费该参数，可传nullptr。</li></ul></td>
+     <td>-</td>
     <td>INT32</td>
     <td>ND</td>
     <td>1</td>
@@ -441,6 +441,15 @@ aclnnStatus aclnnLightningIndexerV3(
       </tr>
     </tbody>
   </table>
+
+<!-- npu="950" id9 -->
+- <term>Ascend 950PR&950DT系列产品</term>：
+  - metadataOptional：必须传入，不支持空tensor。
+<!-- end id9 -->
+<!-- npu="A3,910b" id10 -->
+- <term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>：
+  - metadataOptional：kernel不消费该参数，可传nullptr。
+<!-- end id10 -->
 
 - **返回值：**
 

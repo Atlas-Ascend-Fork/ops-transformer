@@ -423,11 +423,13 @@ aclnnStatus aclnnPromptFlashAttention(
         - 数据类型仅支持BFLOAT16。
         - 本接口不提供sparseMode和actualSeqLengthsKv参数。
     <!-- end id7 -->
+    <!-- npu="310p" id25 -->
     - <term>Atlas推理系列产品</term>：
         - 在inputLayout为BSH时，支持B轴小于等于300，其余情况B轴小于等于128。
         - 支持N轴小于等于256。
         - 支持S轴小于等于65535（64K），Q_S或KV_S非128对齐，Q_S和KV_S不等长的场景不支持配置attenMask。
         - 支持D轴小于等于512。
+    <!-- end id25 -->
   - 输入数据类型限制：
 
     <!-- npu="910b" id8 -->

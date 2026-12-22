@@ -50,7 +50,9 @@
     scale_g = \frac{\max(|x_g|)}{FP4\_MAX}, \quad nope_i = \mathrm{FLOAT4\_E2M1}\left(\frac{x_i}{scale_g}\right)
     $$
 
+  <!-- npu="A3,910b" id17 -->
   - 场景4（quantMode=1，<term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>上承载INT8）：`d`固定为512，前448列为nope段（每64元素一组共7组）做INT8**对称动态**量化，后64列为RoPE段按`bfloat16`原始位型写出；`scale`以`bfloat16`写出，`roundScale`、`xScale`不生效。每token行定长608B：rope 128B | nope 448B | scale 14B | pad 18B(写0)。取整为数学真值的RNE（四舍六入五取偶）：
+  <!-- end id17 -->
 
     $$
     amax_g = \max(|x_g|), \quad
@@ -68,7 +70,9 @@
 
   - 场景6（quantMode=4，MXFP4_BF16全行）：整行MXFP4量化，每两元素打包一字节E2M1（RNE），共享指数`scale`按位编码为`bfloat16`（含Inf/NaN/0位级修正），`quantGroupSize`支持16/32。
 
+  <!-- npu="960" id19 -->
   - 场景7（quantMode=5，HiF4全尾轴）：仅<term>Ascend 960DT系列产品</term>支持，整行按64元素一组做HiF4量化（HiF4两元素打包一字节），每组各自构造共享指数并按HiF4子块规则生成随行scale；`roundScale`不生效，`xScale`为保留参数须为1.0。
+  <!-- end id19 -->
 
   - 场景8（quantMode=6，HiF8全尾轴静态）：整行做HiF8**静态**量化，整行共用属性`xScale`；无per-group scale段，`roundScale`不生效，`quantGroupSize`忽略：
 
@@ -241,7 +245,7 @@ aclnnStatus aclnnKvCompressEpilog(
       <td>x（const aclTensor*）</td>
       <td>输入</td>
       <td>待量化的激活输入，对应计算公式中的x。</td>
-      <td><li>不支持空Tensor。</li><li>最后一维d：quantMode=0/1/2需满足d % 64 == 0且64 < d ≤ 8192；quantMode=3/4需满足0 < d ≤ 8192、d % quantGroupSize == 0且d % 128 == 0；quantMode=5需满足0 < d ≤ 8192且d % 64 == 0；quantMode=6仅需0 < d ≤ 8192；quantMode=7/8时，d约束见下文。</li><li><term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>上quantMode=1时d必须等于512。</li></td>
+      <td><li>不支持空Tensor。</li><li>最后一维d：quantMode=0/1/2需满足d % 64 == 0且64 < d ≤ 8192；quantMode=3/4需满足0 < d ≤ 8192、d % quantGroupSize == 0且d % 128 == 0；quantMode=5需满足0 < d ≤ 8192且d % 64 == 0；quantMode=6仅需0 < d ≤ 8192；quantMode=7/8时，d约束见下文。</li></td>
       <td>BFLOAT16</td>
       <td>ND</td>
       <td>[bs, d]</td>
@@ -261,7 +265,7 @@ aclnnStatus aclnnKvCompressEpilog(
       <td>quantGroupSize（int64_t）</td>
       <td>输入</td>
       <td>量化分组大小。</td>
-      <td>默认值为64。quantMode=2时仅支持16/32/64，且要求(d-64) % quantGroupSize == 0；quantMode=3仅支持32；quantMode=4支持16/32且要求d % quantGroupSize == 0；quantMode=5必须为64；quantMode=6忽略该属性；quantMode=7时仅支持32；quantMode=8时支持32或128；<term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>上quantMode=1时必须为64。</td>
+      <td>默认值为64。quantMode=2时仅支持16/32/64，且要求(d-64) % quantGroupSize == 0；quantMode=3仅支持32；quantMode=4支持16/32且要求d % quantGroupSize == 0；quantMode=5必须为64；quantMode=6忽略该属性；quantMode=7时仅支持32；quantMode=8时支持32或128。</td>
       <td>-</td>
       <td>-</td>
       <td>-</td>
@@ -281,7 +285,7 @@ aclnnStatus aclnnKvCompressEpilog(
       <td>roundScale（bool）</td>
       <td>输入</td>
       <td>group模式下是否对每组scale向上取到2的幂。</td>
-      <td>默认值为true。quantMode=2/4/5/6及<term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>的quantMode=1下不生效。quantMode=7/8时仅支持true。</td>
+      <td>默认值为true。quantMode=2/4/5/6下不生效。quantMode=7/8时仅支持true。</td>
       <td>-</td>
       <td>-</td>
       <td>-</td>
@@ -290,7 +294,7 @@ aclnnStatus aclnnKvCompressEpilog(
     <tr>
       <td>xScale（float）</td>
       <td>输入</td>
-      <td>quantMode=2时为RoPE段HiF8静态量化的缩放系数；quantMode=6时为整行HiF8静态量化的缩放系数；quantMode=0/1下预留未使用（<term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>的quantMode=1亦不生效）；quantMode=3/4/5下为保留参数，须为1.0。</td>
+      <td>quantMode=2时为RoPE段HiF8静态量化的缩放系数；quantMode=6时为整行HiF8静态量化的缩放系数；quantMode=0/1下预留未使用；quantMode=3/4/5下为保留参数，须为1.0。</td>
       <td>默认值为1.0。</td>
       <td>-</td>
       <td>-</td>
@@ -334,6 +338,13 @@ aclnnStatus aclnnKvCompressEpilog(
   - cache数据类型仅支持UINT8。
   - quantMode仅支持1，表示nope段INT8对称动态量化 + RoPE段保留bfloat16（scale存储为bfloat16，要求d=512）；其余取值报错。
 <!-- end id11 -->
+<!-- npu="A3,910b" id18 -->
+- <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：
+  - x：quantMode=1时d必须等于512。
+  - quantGroupSize：quantMode=1时必须为64。
+  - roundScale：quantMode=1下不生效。
+  - xScale：quantMode=1亦不生效。
+<!-- end id18 -->
 
 - **返回值**
 

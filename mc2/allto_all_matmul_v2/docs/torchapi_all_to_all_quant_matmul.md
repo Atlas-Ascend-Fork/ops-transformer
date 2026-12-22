@@ -115,7 +115,9 @@ cann_ops_transformer.all_to_all_quant_matmul(
 
 - 适用场景：该接口支持训练、推理场景下使用。
 - 调用方式：该接口支持单算子模式调用，需要在多卡通信域下使用。
+<!-- npu="950,960" id8 -->
 - 仅支持Ascend 950系列、Ascend 960DT系列产品。
+<!-- end id8 -->
 - `world_size`需为2、4、8、16之一。
 - `BS`需能被`world_size`整除。
 - `H`需能被64整除。

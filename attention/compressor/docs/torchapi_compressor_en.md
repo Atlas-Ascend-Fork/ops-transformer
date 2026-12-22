@@ -121,14 +121,14 @@ cann_ops_transformer.compressor(
 | coff | int | Optional | Indicates whether to perform overlap data rearrangement. The default value is 1.<br>Only 1/2 is supported:<br>coff=1: no overlap data rearrangement is required.<br>coff=2: overlap data rearrangement is required. | int | - |
 | cache_mode | int | Optional | Storage mode of state_cache. The default value is 1.<br>1: contiguous buffer.<br>2: circular buffer. | int | - |
 
-<!-- npu="A3,910b" id7 -->
+<!-- npu="A3,910b" id9 -->
 - <term>Atlas A3 products</term>, <term>Atlas A2 products</term>:
   - cmp_ratio supports only 2/4/8/16/32/64/128.
   - cache_mode=2 supports only coff=1.
-<!-- end id7 -->
+<!-- end id9 -->
 
 <!-- npu="950" id8 -->
-- <term>Ascend 950PR&950DT products</term>: the compression-tail window [alignDown(start_pos + seqused, cmp_ratio) - (coff - 1) * cmp_ratio, start_pos + seqused) is kept, and block_size >= S + coff * cmp_ratio - 1 is required.
+- <term>Ascend 950PR&950DT products</term>: the compression-tail window [alignDown(start_pos + seqused, cmp_ratio) - (coff - 1) \* cmp_ratio, start_pos + seqused) is kept, and block_size >= S + coff * cmp_ratio - 1 is required.
 <!-- end id8 -->
 
 ## Return Values

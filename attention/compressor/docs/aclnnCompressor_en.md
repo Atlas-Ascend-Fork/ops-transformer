@@ -342,11 +342,11 @@ aclnnStatus aclnnCompressor(
 
   - D (Head Dim) indicates the minimum unit size of the hidden layer. The value of D is obtained by dividing the size of the first dimension of wkv by coff.
 
-  <!-- npu="A3,910b" id7 -->
+  <!-- npu="A3,910b" id9 -->
   - <term>Atlas A3 products</term>, <term>Atlas A2 products</term>:
     - cmpRatio supports only 2/4/8/16/32/64/128.
     - cacheMode=2 supports only coff=1.
-  <!-- end id7 -->
+  <!-- end id9 -->
 
 - **Return Value**
 
