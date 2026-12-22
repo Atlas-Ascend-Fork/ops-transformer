@@ -46,7 +46,7 @@ English | [简体中文](./README.md)
     <tr>
       <td>schedule_context</td>
       <td>Input</td>
-      <td>Scheduling context data structure, which contains CommonArea, ControlArea, AttentionArea, and FfnArea. The operator reads token_info_buf and token_data_buf from the FfnArea to obtain the token data to be reordered and the description information, and obtains routing information such as layer_id, session_id, micro_batch_id, and expert_ids. It is a contiguous one-dimensional INT8 tensor with shape [1024]. It does not support an empty tensor.</td>
+      <td>Scheduling context data structure, which contains CommonArea, ControlArea, AttentionArea, and FfnArea. The operator reads token_info_buf and token_data_buf from the FfnArea to obtain the token data to be reordered and the description information, and obtains routing information such as layer_id, session_id, micro_batch_id, and expert_ids. It is a contiguous one-dimensional INT8 tensor of at least 1024 bytes, and only the first 1024 bytes are used. It does not support an empty tensor.</td>
       <td>INT8</td>
       <td>ND</td>
     </tr>
@@ -157,6 +157,7 @@ English | [简体中文](./README.md)
 
 - This API supports graph mode (GEIR) and single-operator mode (aclnn).
 - The value of parameter M (number of micro batches, taken from schedule_context.common.micro_batch_num) must be ≤ 64.
+- In NORM mode (`need_schedule=0`), the number of valid sessions is specified by schedule_context.ffn.out_num, whose value range is [0, session_num]: the operator processes only the data of the first out_num sessions, and when out_num is 0 the output is empty and `actual_token_num` is 0; receiving mode (`need_schedule=1`) does not use this field.
 - The upper limit of the number of output tokens is Y = A × BS × (topK+1), where A, BS, and topK+1 are the first, second, and third dimensions of max_out_shape respectively. BS has no independent hard upper limit (limited by memory).
 - On <term>Ascend 950PR&950DT products</term>, indices and counts use int32, enforced at the tiling stage: Y = A × BS × (topK+1) ≤ 2147483647; receiving mode (`need_schedule=1`) additionally enforces A × ⌈BS × (topK+1) / 8⌉ × 8 ≤ 2147483647.
 - On <term>Ascend 950PR&950DT products</term>, output shapes must match the shapes declared in the "Parameter Description" table; mismatches are rejected at the tiling stage. For other products, refer to the corresponding implementations.

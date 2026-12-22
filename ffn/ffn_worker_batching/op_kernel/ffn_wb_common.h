@@ -44,6 +44,8 @@ constexpr int64_t MERGE_LIST_IDX_THREE = 3;
 // ONE_REPEAT_COMPARE_NUM used for mask
 constexpr int64_t ONE_REPEAT_COMPARE_NUM = 64;
 constexpr int64_t BLOCK_BYTES = 32;
+constexpr int64_t BITS_PER_BYTE = 8;
+constexpr int64_t BITS_PER_UINT16 = BITS_PER_BYTE * static_cast<int64_t>(sizeof(uint16_t));
 
 constexpr int64_t MAX_EXPERT_NUM = 5120;
 constexpr int64_t EXPERT_ID_VALUE_NUM = 2;

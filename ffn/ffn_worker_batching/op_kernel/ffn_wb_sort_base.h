@@ -40,7 +40,6 @@ protected:
     int64_t bufferNum = 1;
     int64_t totalLength = 0;
 
-    int64_t expertStart_ = 1000000;
     int64_t n = 0;
     int64_t k = 0;
     int64_t rowIdxType_ = 0;

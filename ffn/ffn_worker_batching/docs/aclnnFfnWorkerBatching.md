@@ -120,7 +120,7 @@ aclnnStatus aclnnFfnWorkerBatching(
       <td>不支持空Tensor。</td>
       <td>INT8</td>
       <td>ND</td>
-      <td>1维，shape固定为(1024)</td>
+      <td>1维，长度至少1KB，仅前1024字节有效</td>
       <td>×</td>
     </tr>
     <tr>
@@ -314,7 +314,7 @@ aclnnStatus aclnnFfnWorkerBatching(
             <tr>
                 <td>ACLNN_ERR_PARAM_INVALID</td>
                 <td>161002</td>
-                <td>输入数据类型不在支持的范围内。</td>
+                <td>输入数据类型不在支持的范围内，或scheduleContext、输出为非连续的Tensor。</td>
             </tr>
             <tr>
                 <td>ACLNN_ERR_INNER_TILING_ERROR</td>
@@ -377,6 +377,7 @@ aclnnStatus aclnnFfnWorkerBatching(
 - 调度上下文中的缓冲区地址必须是有效Device地址，相关内存在算子执行完成前不得释放或被生产者覆盖；源行字节步长`attn_to_ffn_token_size`必须容纳完整token及scale数据。
 - 参数A（Attention worker数量）支持 ≤ 1024。
 - 调度上下文中的micro_batch_num（micro batch数量）支持 ≤ 64。
+- NORM模式（`needSchedule=0`）下，有效session数由调度上下文中的out_num指定，取值范围为[0, session_num]：算子仅处理前out_num个session的数据，out_num为0时输出为空且`actualTokenNum`为0；接收模式（`needSchedule=1`）不使用该字段。
 - 参数K+1（topK加共享专家数）支持 ≤ 64。
 - 参数BS（micro batch size）支持泛化，无独立硬上限（受内存限制）。
 - `y`、索引输出及有效的`dynamicScale`仅保证前`actualTokenNum`行有效；算子只做原始位模式搬运，不进行量化或反量化。

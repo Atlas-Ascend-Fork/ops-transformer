@@ -122,7 +122,7 @@ aclnnStatus aclnnFfnWorkerBatching(
       <td>Empty tensors are not supported.</td>
       <td>INT8</td>
       <td>ND</td>
-      <td>1D, shape fixed to (1024)</td>
+      <td>1D, length at least 1KB; only the first 1024 bytes are used</td>
       <td>×</td>
     </tr>
     <tr>
@@ -316,7 +316,7 @@ aclnnStatus aclnnFfnWorkerBatching(
             <tr>
                 <td>ACLNN_ERR_PARAM_INVALID</td>
                 <td>161002</td>
-                <td>The input data type is out of the supported range.</td>
+                <td>The input data type is out of the supported range, or scheduleContext or an output is a non-contiguous tensor.</td>
             </tr>
             <tr>
                 <td>ACLNN_ERR_INNER_TILING_ERROR</td>
@@ -374,6 +374,7 @@ aclnnStatus aclnnFfnWorkerBatching(
 - The buffer addresses in the scheduling context must be valid Device addresses, and the related memory must not be released or overwritten by the producer before the operator computation completes. The source row byte stride `attn_to_ffn_token_size` must accommodate the complete token and scale data.
 - Parameter A (number of Attention workers): ≤ 1024.
 - micro_batch_num in the scheduling context (number of micro batches): ≤ 64.
+- In NORM mode (`needSchedule=0`), the number of valid sessions is specified by out_num in the scheduling context, whose value range is [0, session_num]: the operator processes only the data of the first out_num sessions, and when out_num is 0 the output is empty and `actualTokenNum` is 0; receiving mode (`needSchedule=1`) does not use this field.
 - Parameter K+1 (topK plus the number of shared experts): ≤ 64.
 - Parameter BS (micro batch size) supports generalization with no independent hard upper limit (limited by memory).
 - `y`, index outputs, and the valid `dynamicScale` only guarantee the first `actualTokenNum` rows are valid. The operator only performs raw bit-pattern copying and does not perform quantization or dequantization.

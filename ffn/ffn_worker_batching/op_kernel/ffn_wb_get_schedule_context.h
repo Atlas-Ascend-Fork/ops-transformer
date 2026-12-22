@@ -97,6 +97,7 @@ __aicore__ inline void ScheduleContextInfoCompute(GM_ADDR schedule_context,
         // 读取 out_num (uint32_t)  // 576
         LocalTensor<uint32_t> localOutNum = valLocal[576].template ReinterpretCast<uint32_t>();
         contextInfo.outNum = localOutNum.GetValue(0);
+        ASSERT_MSG(contextInfo.outNum <= contextInfo.A, "contextInfo.outNum greater than contextInfo.A error");
     } else {
         LocalTensor<uint64_t> tokenInfoTensor = valLocal[384].template ReinterpretCast<uint64_t>();
         uint64_t tokenInfoValue = tokenInfoTensor.GetValue(0);

@@ -111,23 +111,27 @@ __aicore__ inline void KernelScanGetValidExperts::VBSCopyInAndClear(int64_t prog
 __aicore__ inline void KernelScanGetValidExperts::UBSortCompute(int64_t progress, int64_t size)
 {
     LocalTensor<int32_t> inLocal = sortDataCopyInQueue.DeQue<int32_t>();
-
     LocalTensor<float> expertIdsLocalFp32 = inLocal.ReinterpretCast<float>();
     Cast(expertIdsLocalFp32, inLocal, RoundMode::CAST_ROUND, size);
-    PipeBarrier<PIPE_V>();
 
-    // gathermask start
     LocalTensor<uint32_t> maskLocalTensor = sortedBuffer.Get<uint32_t>();
     uint64_t rsvdCnt = 0;
 
-    Muls(expertIdsLocalFp32, expertIdsLocalFp32, (float)-1, size);
+    const int64_t cmpCount = (size + ONE_REPEAT_COMPARE_NUM - 1) / ONE_REPEAT_COMPARE_NUM * ONE_REPEAT_COMPARE_NUM;
+    const int64_t lowerBoundMaskOffset = (cmpCount / BITS_PER_BYTE + BLOCK_BYTES - 1) / BLOCK_BYTES * BLOCK_BYTES;
+    LocalTensor<uint16_t> maskLocalUInt16 = maskLocalTensor.ReinterpretCast<uint16_t>();
+    LocalTensor<uint16_t> lowerBoundMaskUInt16 =
+        sortedBuffer.Get<uint16_t>()[lowerBoundMaskOffset / static_cast<int64_t>(sizeof(uint16_t))];
+    const float expertNumF = static_cast<float>(static_cast<int64_t>(contextInfo_->expertNum));
+    AscendC::CompareScalar(maskLocalUInt16.ReinterpretCast<uint8_t>(), expertIdsLocalFp32, expertNumF,
+                           AscendC::CMPMODE::LT, cmpCount);
+    AscendC::CompareScalar(lowerBoundMaskUInt16.ReinterpretCast<uint8_t>(), expertIdsLocalFp32, static_cast<float>(-1),
+                           AscendC::CMPMODE::GT, cmpCount);
+    PipeBarrier<PIPE_V>();
+    AscendC::And(maskLocalUInt16, maskLocalUInt16, lowerBoundMaskUInt16, cmpCount / BITS_PER_UINT16);
     PipeBarrier<PIPE_V>();
 
-    LocalTensor<uint8_t> maskLocalTensorUInt8 = maskLocalTensor.ReinterpretCast<uint8_t>();
-    AscendC::CompareScalar(maskLocalTensorUInt8, expertIdsLocalFp32, static_cast<float>(-expertStart_),
-                           AscendC::CMPMODE::GT,
-                           (size + ONE_REPEAT_COMPARE_NUM - 1) / ONE_REPEAT_COMPARE_NUM * ONE_REPEAT_COMPARE_NUM);
-    PipeBarrier<PIPE_V>();
+    Muls(expertIdsLocalFp32, expertIdsLocalFp32, (float)-1, size);
 
     GatherMaskParams gatherMaskParams;
     gatherMaskParams.repeatTimes = 1;
@@ -237,7 +241,8 @@ __aicore__ inline void KernelScanGetValidExperts::GatherOutProcess()
         LocalTensor<uint8_t> maskLocalTensorUInt8 = maskLocalUInt32.ReinterpretCast<uint8_t>();
         LocalTensor<float> tmpIds = sortedBuffer.Get<float>();
         AscendC::CompareScalar(
-            maskLocalTensorUInt8, expertIdsLocalFp32, static_cast<float>(expertStart_), AscendC::CMPMODE::LE,
+            maskLocalTensorUInt8, expertIdsLocalFp32, static_cast<float>(static_cast<int64_t>(contextInfo_->expertNum)),
+            AscendC::CMPMODE::LT,
             (inOffset + ONE_REPEAT_COMPARE_NUM - 1) / ONE_REPEAT_COMPARE_NUM * ONE_REPEAT_COMPARE_NUM);
         PipeBarrier<PIPE_V>();
 

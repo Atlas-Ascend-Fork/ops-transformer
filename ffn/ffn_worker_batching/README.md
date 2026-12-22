@@ -44,7 +44,7 @@
     <tr>
       <td>schedule_context</td>
       <td>输入</td>
-      <td>调度上下文数据结构，内含CommonArea、ControlArea、AttentionArea、FfnArea。算子从FfnArea中读取token_info_buf和token_data_buf获取待重排的token数据与描述信息，并获取layer_id、session_id、micro_batch_id、expert_ids等路由信息。为连续一维 INT8 Tensor，shape为 [1024]，不支持空Tensor。</td>
+      <td>调度上下文数据结构，内含CommonArea、ControlArea、AttentionArea、FfnArea。算子从FfnArea中读取token_info_buf和token_data_buf获取待重排的token数据与描述信息，并获取layer_id、session_id、micro_batch_id、expert_ids等路由信息。为连续一维INT8 Tensor，长度至少为1024字节，仅前1024字节有效，不支持空Tensor。</td>
       <td>INT8</td>
       <td>ND</td>
     </tr>
@@ -155,6 +155,7 @@
 
 - 该接口支持图模式（GEIR）和单算子模式（aclnn）。
 - 参数M（micro batch数量，取自schedule_context.common.micro_batch_num）支持 ≤ 64。
+- NORM模式（`need_schedule=0`）下，有效session数由schedule_context.ffn.out_num指定，取值范围为[0, session_num]：算子仅处理前out_num个session的数据，out_num为0时输出为空且`actual_token_num`为0；接收模式（`need_schedule=1`）不使用该字段。
 - 输出token数上限Y = A × BS × (topK+1)，其中A、BS、topK+1分别为max_out_shape的第1、2、3维；BS无独立硬上限（受内存限制）。
 - <term>Ascend 950PR&950DT系列产品</term>的索引与计数使用int32，在tiling阶段强制：Y = A × BS × (topK+1) ≤ 2147483647；接收模式（`need_schedule=1`）另强制A × ⌈BS × (topK+1) / 8⌉ × 8 ≤ 2147483647。
 - <term>Ascend 950PR&950DT系列产品</term>：各出参shape须与「参数说明」表声明的shape一致，不一致时算子在tiling阶段拒绝执行。其他产品以对应实现为准。

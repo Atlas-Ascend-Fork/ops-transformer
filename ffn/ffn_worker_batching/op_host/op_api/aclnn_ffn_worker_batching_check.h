@@ -24,6 +24,7 @@
 #include "opdev/common_types.h"
 #include "opdev/op_log.h"
 #include "opdev/shape_utils.h"
+#include "opdev/tensor_view_utils.h"
 
 namespace FfnWorkerBatchingCheck {
 constexpr size_t MAX_OUT_SHAPE_LEN = 4;
@@ -50,6 +51,28 @@ inline bool ShapeEquals(const aclTensor* tensor, const int64_t* dims, size_t dim
         }
     }
     return true;
+}
+
+inline aclnnStatus CheckTensorContiguous(const aclTensor* scheduleContext, const aclTensor* y,
+                                         const aclTensor* groupList, const aclTensor* sessionIds,
+                                         const aclTensor* microBatchIds, const aclTensor* tokenIds,
+                                         const aclTensor* expertOffsets, const aclTensor* dynamicScale,
+                                         const aclTensor* actualTokenNum)
+{
+    const aclTensor* tensors[] = {scheduleContext, y,        groupList,     sessionIds,
+                                  microBatchIds,   tokenIds, expertOffsets, dynamicScale,
+                                  actualTokenNum};
+    const char* tensorNames[] = {"scheduleContext", "y",        "groupList",     "sessionIds",
+                                 "microBatchIds",   "tokenIds", "expertOffsets", "dynamicScale",
+                                 "actualTokenNum"};
+    for (size_t i = 0; i < sizeof(tensors) / sizeof(tensors[0]); i++) {
+        if (tensors[i] != nullptr && !op::IsContiguous(tensors[i])) {
+            OP_LOGE(ACLNN_ERR_PARAM_INVALID, "%s must be contiguous: non-contiguous tensor is not supported.",
+                    tensorNames[i]);
+            return ACLNN_ERR_PARAM_INVALID;
+        }
+    }
+    return ACLNN_SUCCESS;
 }
 
 inline aclnnStatus CheckOutputShapes(int64_t expertNum, const aclIntArray* maxOutShape, int64_t tokenDtype,
