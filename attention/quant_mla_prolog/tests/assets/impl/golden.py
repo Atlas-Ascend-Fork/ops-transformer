@@ -164,7 +164,7 @@ def quant_mla_prolog_golden(
     weight_format = _adapter._resolve_weight_format(
         (wqa, wqb, wkva), kwargs.get("tensor_formats"), weight_format
     )
-    _adapter._is_nz(weight_format)  # 非法值直接报错，不静默按 ND 处理。
+    nz = _adapter._is_nz(weight_format)  # 非法值直接报错，不静默按 ND 处理。
     _adapter._validate_scalars(norm_eps, qr_scale, kvr_scale)
     _adapter._validate_modes(
         qkv_quant_mode, w_qr_quant_mode, cache_mode, rope_mode, return_qr
@@ -257,7 +257,7 @@ def quant_mla_prolog_golden(
         rope_mode=_mode_int(rope_mode, _ROPE_MODE),
         return_qr=bool(return_qr),
         action_type=_action_type,
-        _hif4_nd_prefill=weight_format == "ND" and total_tokens >= 1024,
+        _hif4_schedule=(total_tokens, nz),
     )
     # descale_qr 保留原生 E8M0 语义 dtype，不降为 uint8；HiF8/E8M0 CSV 使用 en-dtypes 完成 NumPy 传输。
 

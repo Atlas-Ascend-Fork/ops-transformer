@@ -539,6 +539,23 @@ class QuantL2Tests(unittest.TestCase):
         actual = self.views._decode_hif4_qr(data, scales, masks)
         torch.testing.assert_close(actual, expected, rtol=0, atol=0)
 
+    def test_hif4_front_parts_no_candidate(self):
+        parts = self.legacy._hif4_front_parts
+        self.assertEqual(parts(4, 1024, 65, False), 1)
+        self.assertEqual(parts(4, 1025, 576, True, kva=True), 1)
+
+    def test_hif4_mix64_dispatch(self):
+        ref = sys.modules[self.legacy.quant_mla_prolog_golden.__module__]
+        mix = self.plugin.QuantMlaPrologArch92Mix64Spec
+        args, kw = _tensors(3, 0)
+        kw["weight_format"] = "ND"
+        with patch.object(ref, "_hif4_projection", wraps=ref._hif4_projection) as dot:
+            mix.third_party["torch"](*args, **kw)
+            # Arch92 MIX64: QA, KVA and QB split counts and panel widths.
+            self.assertEqual(
+                [c.args[2:] for c in dot.call_args_list], [(16, 256), (8, 64), (1, 128)]
+            )
+
     @unittest.skipUnless(importlib.util.find_spec("ttk"), "requires ops-test-kit")
     def test_mx_qb_xpu_dispatch(self):
         config = SimpleNamespace(

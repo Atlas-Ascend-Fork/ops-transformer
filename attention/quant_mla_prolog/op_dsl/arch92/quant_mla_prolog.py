@@ -11341,8 +11341,13 @@ class _Hif4Kernel:
                 and (tokens >= FEW_HEAD_WINDOW_ROWS or qkv_quant_mode == 0)
             )
         )
+        # Compact windows can exhaust the 32 Cube buffer IDs when the next
+        # QA is emitted alongside QB. Project QA inside its own window instead.
         self.advance_window_qa = (
-            self.front_handshake and (not self.single_window) and (qkv_quant_mode == 0)
+            self.front_handshake
+            and not self.single_window
+            and qkv_quant_mode == 0
+            and self.window_rows == HIF4_PREFILL_ROWS
         )
         self.prefill_sync = (
             "merged"

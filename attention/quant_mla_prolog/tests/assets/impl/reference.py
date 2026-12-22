@@ -327,6 +327,7 @@ def _hif8_quantize(value: torch.Tensor) -> torch.Tensor:
 
 
 HIF4_GROUP = 64
+HIF4_MIX_CORES = 64
 HIF4_E1M2_MAX = 1.75
 HIF4_E6M2_MAX = 1.5 * 2.0**15  # 0xFE, the last finite base scale
 HIF4_QR_ABS_MAX = HIF4_E1M2_MAX * HIF4_E6M2_MAX * 4.0
@@ -487,15 +488,108 @@ def _hif4_descale_rows(
     return scale.permute(1, 0, 2).contiguous().reshape(outputs, groups)
 
 
-def _hif4_split_kva(left: torch.Tensor, right: torch.Tensor) -> torch.Tensor:
-    """Arch92 full ND windows use four K partitions for the 576-column KVA."""
-    a = left.unflatten(1, (4, -1)).transpose(0, 1)
-    b = right.unflatten(1, (4, -1)).permute(1, 2, 0)
-    partial = torch.bmm(a[..., :HIF4_GROUP], b[:, :HIF4_GROUP])
-    for start in range(HIF4_GROUP, a.shape[-1], HIF4_GROUP):
-        k = slice(start, start + HIF4_GROUP)
-        partial.add_(torch.bmm(a[..., k], b[:, k]))
-    return (partial[0] + partial[1]) + (partial[2] + partial[3])
+def _hif4_front_parts(tokens, dim, width, nz, *, kva=False):
+    """Match arch92 _hif4_front_tiling for QA and KVA windows."""
+    cores = HIF4_MIX_CORES
+    window = 1024 if tokens >= 1024 else min(tokens, 128)
+    rows = min(window, 128)
+    blocks = (window + 127) // 128
+    tile = (rows + 15) // 16 * 16
+    merge = ((window + cores - 1) // cores) * width * 4
+    best = None
+    selected = 1
+    for cols in (128, 96, 64):
+        if width % cols or (nz and cols % 64):
+            continue
+        # One N group admits every legal K split. More N groups cannot
+        # improve A residency or change the task count for fixed columns.
+        for parts in range(1, min(cores, 16384 // width) + 1):
+            if dim % (parts * HIF4_GROUP):
+                continue
+            k = dim // parts
+            tasks = width // cols * parts
+            waves = (blocks * tasks + cores - 1) // cores
+            resident = tile * k <= 128 * 1024 and cores % parts == 0
+            a_loads = min(waves, blocks) if resident else waves
+            b_loads = 1 if cols * k <= 64 * 1024 and cores % tasks == 0 else waves
+            packed = k // 2 + k // HIF4_GROUP * 4
+            load = packed * (a_loads * rows + b_loads * cols)
+            mac = waves * tile * cols * k // 32
+            extra = waves * rows * cols * 4 + (parts - 1) * merge
+            occupancy = blocks * tasks / waves
+            if kva and nz and blocks > 1:
+                groups = k // HIF4_GROUP
+                words = 1 if groups % 2 else 2
+                copies = 1 if groups == 2 else cols // 16 * (groups // words)
+                dma = 32 * (b_loads * copies + waves * ((k + 255) // 256))
+                score = (max(load + dma, mac) + extra, parts, -occupancy, load)
+            else:
+                score = (-occupancy, max(load, mac) + extra, load, parts)
+            if best is None or score < best:
+                best = score
+                selected = parts
+    return selected
+
+
+def _hif4_qb_plan(tokens, rank, heads, dn, dr, nz):
+    """Return QB split count, QB panel width and MM4 panel width."""
+    cores = HIF4_MIX_CORES
+    # A full 1024-row window already supplies 64 M16 tiles per head.
+    window = 128
+    tiles = window // 16
+    if tokens <= window or tokens >= 1024 or tiles * heads >= cores:
+        return 1, 256 if rank % 256 == 0 else 128, 64
+
+    # Striped QB: _hif4_qb_tiling and _Hif4Projection (not a front projection).
+    width = heads * (dn + dr)
+    selected = 1
+    if tiles * (width // 64) < cores:
+        best = None
+        for cols in (32, 64, 96, 128):
+            if width % cols or (nz and cols % 64):
+                continue
+            for parts in range(1, max(1, min(16384 // width, rank // 256)) + 1):
+                if parts > 1 and rank % (parts * 256):
+                    continue
+                k = rank // parts
+                count = tiles * (width // cols) * parts
+                waves = (count + cores - 1) // cores
+                merge = ((window + cores - 1) // cores) * (parts - 1) * width * 4
+                cost = waves * (max(k * (16 + cols), 16 * cols * k // 32) + 64 * cols)
+                score = (-min(count, cores), cost + merge, parts, -cols)
+                if best is None or score < best:
+                    best, selected = score, parts
+    return selected, 128, 64 if dn == 192 else 128
+
+
+def _panel_dot(a, b, panel, *, separate_add=False):
+    """Accumulate panels in increasing K order with a single initialization."""
+    partial = torch.bmm(a[..., :panel], b[:, :panel])
+    for start in range(panel, a.shape[-1], panel):
+        k = slice(start, start + panel)
+        if separate_add:
+            # KVA rounds each K64 dot before adding it to the FP32 accumulator.
+            partial.add_(torch.bmm(a[..., k], b[:, k]))
+        else:
+            partial.baddbmm_(a[..., k], b[:, k])
+    return partial
+
+
+def _hif4_projection(
+    left: torch.Tensor, right: torch.Tensor, parts: int, panel=256
+) -> torch.Tensor:
+    """Mirror _Hif4Projection K panels, then _sum_projection_vector."""
+    a = left.unflatten(1, (parts, -1)).transpose(0, 1)
+    b = right.unflatten(1, (parts, -1)).permute(1, 2, 0)
+    partial = _panel_dot(a, b, panel, separate_add=panel == HIF4_GROUP)
+    if parts == 1:
+        return partial[0]
+    result = partial[0] + partial[1]
+    for i in range(2, parts - 1, 2):
+        result = result + (partial[i] + partial[i + 1])
+    if parts % 2:
+        result = result + partial[-1]
+    return result
 
 
 def _hif4_matmul(
@@ -505,14 +599,13 @@ def _hif4_matmul(
     weight_descale: torch.Tensor,
     weight_format: str,
     *,
-    split_kva: bool = False,
+    k_parts: int = 1,
+    panel: int = 256,
 ) -> torch.Tensor:
     right = weight if weight_format == "ND" else _unpack_hif4_nz_weight(weight)
     left = dequantize_hif4_cpu(activation, activation_descale)
     right_deq = dequantize_hif4_cpu(right, weight_descale)
-    if split_kva:
-        return _hif4_split_kva(left, right_deq)
-    return left @ right_deq.T
+    return _hif4_projection(left, right_deq, k_parts, panel)
 
 
 def hif4_ko_bytes(weight: torch.Tensor) -> torch.Tensor:
@@ -744,7 +837,13 @@ def _finite_abs_peak(value, dim):
 
 
 def _bf16_wkb(
-    q_nope, wkb, *, saturate, group_size=BF16_CUBE_GROUP_SIZE, replay_inf=False
+    q_nope,
+    wkb,
+    *,
+    saturate,
+    group_size=BF16_CUBE_GROUP_SIZE,
+    replay_inf=False,
+    panel=None,
 ):
     """Model the BF16 Cube accumulation for reductions that can overflow."""
     fp32_limit = torch.finfo(torch.float32).max
@@ -757,7 +856,10 @@ def _bf16_wkb(
     q_peak = max(abs(q_low.item()), abs(q_high.item()))
     w_peak = max(abs(w_low.item()), abs(w_high.item()))
     bound = q_peak * w_peak * width
-    projected = torch.einsum("tnd,ndk->tnk", q_nope, wkb)
+    if panel is None:
+        projected = torch.einsum("tnd,ndk->tnk", q_nope, wkb)
+    else:
+        projected = _panel_dot(q_nope.transpose(0, 1), wkb, panel).transpose(0, 1)
     if bound <= fp32_limit:
         return projected
 
@@ -798,11 +900,7 @@ def _bf16_wkb(
     return projected
 
 
-def _hif4_e4m3_wkb(q_nope, wkb, *, high_precision):
-    if not high_precision:
-        # MM4 loads K64 panels but accumulates BF16 dots at K16 boundaries.
-        return _bf16_wkb(q_nope, wkb, saturate=False, replay_inf=True)
-
+def _hif4_e4m3_wkb(q_nope, wkb):
     # The independently accumulated reference is compared in the device's
     # output domain. Saturate the magnitude before conversion to FP32 so the
     # sign comes from the complete FP64 dot product. Preserve genuine NaNs.
@@ -886,19 +984,31 @@ def _e4_per_cache_group_quant(value: torch.Tensor) -> tuple[torch.Tensor, torch.
     return quantized, scale.to(torch.float32)
 
 
+def _hif4_square_sum(value):
+    # Emulate one vector reduction per 64 FP32 values, in offset order.
+    squares = value.square().unflatten(-1, (-1, 64))
+    while squares.shape[-1] > 1:
+        squares = squares[..., ::2] + squares[..., 1::2]
+    return sum(squares.unbind(-2))
+
+
 def _rms_norm(
-    value: torch.Tensor, gamma: torch.Tensor, epsilon: float, *, split_kva=False
+    value: torch.Tensor, gamma: torch.Tensor, epsilon: float, *, grouped_reduce=False
 ) -> torch.Tensor:
     value = value.float()
-    if split_kva:
-        # Reduce each vector pairwise, then add its scalar sum in vector order.
-        squares = value.square().unflatten(-1, (-1, 64))
-        while squares.shape[-1] > 1:
-            squares = squares[..., ::2] + squares[..., 1::2]
-        mean_square = sum(squares.unbind(-2)) / value.shape[-1]
+    if grouped_reduce:
+        # Match _rms_denominator: select the scaled path before division.
+        down = 2.0**-72
+        total = _hif4_square_sum(value)
+        eps = value.new_tensor(epsilon)
+        large = torch.maximum(total, eps) > 2.0**126
+        total = torch.where(large, _hif4_square_sum(value * down), total)
+        eps = torch.where(large, eps * down * down, eps)
+        root = torch.sqrt(total / value.shape[-1] + eps)
+        denominator = torch.where(large, root * (2.0**72), root)
     else:
-        mean_square = value.square().mean(dim=-1, keepdim=True)
-    return value / torch.sqrt(mean_square + epsilon) * gamma.float()
+        denominator = torch.sqrt(value.square().mean(dim=-1, keepdim=True) + epsilon)
+    return value / denominator * gamma.float()
 
 
 def _apply_norm_scale(value: torch.Tensor, scale: float) -> torch.Tensor:
@@ -1150,7 +1260,7 @@ def quant_mla_prolog_golden(
     rope_mode: int = 1,
     return_qr: bool = False,
     action_type: str = "bm_output",
-    _hif4_nd_prefill: bool | None = None,
+    _hif4_schedule=None,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
     """返回 (q, descale_q, qr, descale_qr)，并原地更新 kv_cache。
 
@@ -1451,11 +1561,12 @@ def quant_mla_prolog_golden(
             )
         return q, descale_q, qr, descale_qr
 
-    if _hif4_nd_prefill is None:
-        _hif4_nd_prefill = weight_format == "ND" and t >= 1024
-    split_kva = (
-        not high_precision and w_qr_quant_mode == 3 and dr == 64 and _hif4_nd_prefill
-    )
+    hif4 = not high_precision and w_qr_quant_mode == 3
+    if hif4:
+        tokens, nz = _hif4_schedule or (t, weight_format == "NZ")
+        qa_parts = _hif4_front_parts(tokens, dim, q_lora, nz)
+        kva_parts = _hif4_front_parts(tokens, dim, kv_lora + dr, nz, kva=True)
+        qb_parts, qb_panel, wkb_panel = _hif4_qb_plan(tokens, q_lora, n, dn, dr, nz)
     if high_precision:
         if w_qr_quant_mode == 1:
             x_real = _dequant_mxfp8_activation(x, descale_x)
@@ -1522,9 +1633,17 @@ def quant_mla_prolog_golden(
                 preserve_group_overflow=True,
             )
         elif w_qr_quant_mode == 3:
-            qa = _hif4_matmul(x, descale_x, wqa, descale_wqa, weight_format)
+            qa = _hif4_matmul(
+                x, descale_x, wqa, descale_wqa, weight_format, k_parts=qa_parts
+            )
             kva_proj = _hif4_matmul(
-                x, descale_x, wkva, descale_wkva, weight_format, split_kva=split_kva
+                x,
+                descale_x,
+                wkva,
+                descale_wkva,
+                weight_format,
+                k_parts=kva_parts,
+                panel=HIF4_GROUP,
             )
         else:
             qa = _hif8_matmul_dequant(x, wqa, descale_x, descale_wqa, weight_format)
@@ -1532,7 +1651,13 @@ def quant_mla_prolog_golden(
                 x, wkva, descale_x, descale_wkva, weight_format
             )
 
-        qa_scaled = _apply_norm_scale(_rms_norm(qa, norm_weight_qa, norm_eps), qr_scale)
+        if hif4:
+            # _Hif4Normalize uses vector reductions without the CKV overflow path.
+            root = torch.sqrt(_hif4_square_sum(qa) / q_lora + norm_eps)
+            qa_norm = qa / root * norm_weight_qa.float()
+        else:
+            qa_norm = _rms_norm(qa, norm_weight_qa, norm_eps)
+        qa_scaled = _apply_norm_scale(qa_norm, qr_scale)
         if w_qr_quant_mode == 1:
             qr_all, descale_qr_all, _ = _mxfp8_dynamic_quant(qa_scaled)
             q_proj = _mxfp8_matmul(
@@ -1546,7 +1671,13 @@ def quant_mla_prolog_golden(
         elif w_qr_quant_mode == 3:
             qr_all, descale_qr_all = quantize_hif4_cpu(qa_scaled)
             q_proj = _hif4_matmul(
-                qr_all, descale_qr_all, wqb, descale_wqb, weight_format
+                qr_all,
+                descale_qr_all,
+                wqb,
+                descale_wqb,
+                weight_format,
+                k_parts=qb_parts,
+                panel=qb_panel,
             )
         else:
             qr_all, descale_qr_all, _ = _hif8_dynamic_quant(qa_scaled)
@@ -1562,14 +1693,16 @@ def quant_mla_prolog_golden(
         q_nope = q_nope.to(torch.bfloat16).to(torch.float32)
     wkb_fp = wkb.to(torch.float32)
     hif8_bf16_query = w_qr_quant_mode == 2 and qkv_quant_mode == 0
-    if w_qr_quant_mode == 3 and qkv_quant_mode == 2:
-        q_nope = _hif4_e4m3_wkb(q_nope, wkb_fp, high_precision=high_precision)
+    if hif4:
+        q_nope = _bf16_wkb(
+            q_nope, wkb_fp, saturate=False, replay_inf=True, panel=wkb_panel
+        )
+    elif w_qr_quant_mode == 3 and qkv_quant_mode == 2:
+        q_nope = _hif4_e4m3_wkb(q_nope, wkb_fp)
     elif high_precision or qkv_quant_mode >= 2:
         q_nope = torch.einsum("tnd,ndk->tnk", q_nope, wkb_fp)
     else:
-        q_nope = _bf16_wkb(
-            q_nope, wkb_fp, saturate=hif8_bf16_query, replay_inf=w_qr_quant_mode == 3
-        )
+        q_nope = _bf16_wkb(q_nope, wkb_fp, saturate=hif8_bf16_query)
     if hif8_bf16_query:
         # Match the BF16 WKB Cube result before Q NoPE is written out.
         limit = torch.finfo(torch.bfloat16).max
@@ -1592,7 +1725,8 @@ def quant_mla_prolog_golden(
     kv_raw = kva_proj[..., :kv_lora]
     kr_raw = kva_proj[..., kv_lora:]
     kv_fp = _apply_norm_scale(
-        _rms_norm(kv_raw, norm_weight_kva, norm_eps, split_kva=split_kva), kvr_scale
+        _rms_norm(kv_raw, norm_weight_kva, norm_eps, grouped_reduce=hif4),
+        kvr_scale,
     )
     kr_fp = _apply_rope(
         kr_raw,
