@@ -35,7 +35,7 @@
   y_j = ReduceScatter\left(\sum_{i}\ \mathrm{dequant}(x1_i)\cdot\mathrm{dequant}(x2_i)\right)[j\cdot M/R : (j+1)\cdot M/R]
   $$
 
-  scale 按 K 轴每 32 个元素一个 e8m0 值（group size = 32）；scale 张量尾维为 2，对应同一 64 元素组的前、后两个 32 元素组。
+  scale 按 K 轴每 32 个元素一个 float8_e8m0fnu 值（group size = 32）；scale 张量尾维为 2，对应同一 64 元素组的前、后两个 32 元素组。
 
 - **执行形态**：
 
@@ -44,7 +44,7 @@
     x1[M,K] / x2[N,K]|[K,N]（本地）──▶ AIC: MX Matmul（L0C 结果 FP32）
                                           │ fixpipe（DualDst SplitM，M 对半）
                                           ▼
-                           两个 AIV 核的 UB（FP32 槽）──cast──▶ y dtype(bf16/fp16)
+                           两个 AIV 核的 UB（FP32 槽）──cast──▶ y dtype(bfloat16/float16)
                                           │ AllToAll（UB → 各 peer 的 ubmem 窗口）
                                           ▼
                     SyncAll + status flag barrier ──▶ ReduceAdd（读各 peer 窗口本 rank 的 M/R 行）
@@ -87,33 +87,103 @@ def quant_matmul_reduce_scatter(
 ) -> Tuple[torch.Tensor, torch.Tensor]:
 ```
 
+## 参数说明
+
+> 函数原型中 `*` 之前的参数为位置参数，`*` 之后的参数为关键字参数。当前支持的输入组合为：x1、x2 使用 float8_e4m3fn，x2 使用 FRACTAL_NZ 格式，y 使用 bfloat16 或 float16。
+
+### 参数列表
+
+| 参数名 | 类型 | 必选 | 说明 | 数据类型 | 格式 / Shape |
+| :--- | :--- | :---: | :--- | :--- | :--- |
+| `x1` | Tensor | 是 | Matmul 左矩阵（计算公式中的 x1），M 为总行数；M 须为 `rank_size` 的整数倍，不支持转置输入 | float8_e4m3fn | ND，`(M, K)`；M∈[1, 8192]，K∈[256, 10240] |
+| `x2` | Tensor | 是 | Matmul 右矩阵（计算公式中的 x2），2D view 恒为 `(K, N)`；非转置 B 传经 `torch_npu.npu_format_cast` 处理的 `(K, N)`，转置 B 传经 `torch_npu.npu_format_cast` 处理的 `(N, K)` 再 `.t()`；另支持 4D FRACTAL_NZ storage view（直接调用兼容形态） | float8_e4m3fn | FRACTAL_NZ，2D view `(K, N)`；N∈[256, 10240]，K 与 x1 一致 |
+| `group` | ProcessGroup | 是 | `torch.distributed` 通信组，用于获取 rank 信息、HCCL 通信名并创建 ubmem 通信上下文 | - | - |
+| `bias` | Tensor | 否 | 暂不支持 bias，必须为 `None` | - | - |
+| `x1_scale` | Tensor | 否（MX 量化场景必传） | x1 的 MX 量化缩放因子，接口声明为可选但 MX 路径必须传入 | float8_e8m0fnu | ND，`(M, ceil(K/64), 2)` |
+| `x2_scale` | Tensor | 否（MX 量化场景必传） | x2 的 MX 量化缩放因子，接口声明为可选但 MX 路径必须传入；shape 随 x2 转置/非转置方向变化，转置时也可传入对应转置 view（勿物化） | float8_e8m0fnu | ND；转置：`(N, ceil(K/64), 2)`；非转置：`(ceil(K/64), N, 2)` |
+| `group_sizes` | List[int] | 否 | 量化分组大小，顺序为 `[groupSizeM, groupSizeN, groupSizeK]`，长度 3，每个元素范围 [0, 65535]；传 `None`/`[]`/全 0 时按 x1/x2/scale 形状自动推导，字段为 0 时该维自动推导；最终必须收敛为 `[1, 1, 32]`；K 非 64 的整数倍时须显式传入 `[1, 1, 32]`（自动推导为整除语义） | int | - |
+| `x1_dtype` | int | 否 | x1 数据类型枚举；当前仅支持 float8_e4m3fn；`None` 表示按 Tensor 自身 dtype | int | - |
+| `x2_dtype` | int | 否 | x2 数据类型枚举；当前仅支持 float8_e4m3fn；`None` 表示按 Tensor 自身 dtype | int | - |
+| `x1_scale_dtype` | int | 否 | x1_scale 数据类型枚举；当前仅支持 float8_e8m0fnu；`None` 表示按 Tensor 自身 dtype | int | - |
+| `x2_scale_dtype` | int | 否 | x2_scale 数据类型枚举；当前仅支持 float8_e8m0fnu；`None` 表示按 Tensor 自身 dtype | int | - |
+| `y_dtype` | int | 否 | 输出数据类型，可选 bfloat16（默认）或 float16；`None` 时默认 bfloat16 | int | - |
+| `comm_mode` | str | 否 | 通信模式；当前仅支持 `"aiv"`；`None` 时按 `"aiv"` 处理 | str | - |
+
+### 返回值说明
+
+| 返回值 | 类型 | 说明 | 数据类型 | 格式 / Shape |
+| :--- | :--- | :--- | :--- | :--- |
+| `y` | Tensor | ReduceScatter 与 Matmul 融合计算的结果，各 rank 输出本卡负责的行分片 | 由 `y_dtype` 指定：bfloat16（默认）或 float16 | ND，`(M / rank_size, N)` |
+| `amax_out` | Tensor | 暂不支持 | float32 | `(0,)` |
+
+接口返回 `(y, amax_out)` 二元组；只使用结果时建议写成 `y, _ = quant_matmul_reduce_scatter(...)`。
+
 ## 约束说明
 
 - 产品与通信引擎约束：
   - 仅 <term>Ascend 950PR&950DT系列产品</term>
 - 参数说明中 shape 涉及的变量说明：
-  - m 支持范围 [1, 8192] 且为卡数 rank_size 的整数倍，rank_size 支持 2、4、8。
-  - k 支持范围 [256, 10240]。
-  - n 支持范围 [256, 10240]。
-- 性能优势区间：**total m ≤ 512**。
+  - M 支持范围 [1, 8192] 且为卡数 rank_size 的整数倍，rank_size 支持 2、4、8。
+  - K 支持范围 [256, 10240]。
+  - N 支持范围 [256, 10240]。
+- 性能优势区间：**M ≤ 512**。
 - dtype 配对约束：
-  - x1，x2 均仅支持 e4m3。
-  - x1_scale / x2_scale 固定为 e8m0；MX 量化场景为必传。
-  - y 支持 bf16 / fp16。
+  - x1、x2 均仅支持 float8_e4m3fn（`torch.float8_e4m3fn`）。
+  - x1_scale、x2_scale 固定为 float8_e8m0fnu（`torch.float8_e8m0fnu`）；MX 量化场景为必传。
+  - y 支持 bfloat16 或 float16。
 - format / 布局约束：
   - x1 恒为 ND，且不支持转置输入。
   - x2 仅支持 FRACTAL_NZ。
-  - 2D 输入 x2 的 viewshape 必须为（k，n），k 轴与 x1 一致；（n，k）连续直传不支持。
-  - x2 转置时，x2_scale 的 shape 为（n，ceil(k/64)，2）；x2 不转置时，x2_scale 的 shape 为（ceil(k/64)，n，2）。
+  - 2D 输入 x2 的 view shape 必须为 `(K, N)`，K 轴与 x1 一致；`(N, K)` 连续直传不支持。
+  - x2 转置时，x2_scale 的 shape 为 `(N, ceil(K/64), 2)`；x2 不转置时，x2_scale 的 shape 为 `(ceil(K/64), N, 2)`。
 - 通信模式约束：
-  - comm_mode 当前仅支持 "aiv"。
+  - comm_mode 当前仅支持 `"aiv"`。
 
 ## 调用说明
 
 | 调用方式  | 样例代码                                  | 说明                                                     |
 | :--------: | :----------------------------------------: | :-------------------------------------------------------: |
 | torch_extension | [quant_matmul_reduce_scatter.py](./torch_extension/quant_matmul_reduce_scatter.py) | Python 直调接口（含 x1_dtype/x2_dtype/y_dtype 等枚举），内部经 torch_extension csrc 调用算子。 |
-| 测试脚本 | [matmul_reduce_scatter_v3_test.py](./test/matmul_reduce_scatter_v3_test.py) | 覆盖当前支持的组合：x1 e4m3、x2 e4m3 + FRACTAL_NZ、y bf16/fp16、转置/非转置，用于精度与性能测试。 |
+| 测试脚本 | [matmul_reduce_scatter_v3_test.py](./test/matmul_reduce_scatter_v3_test.py) | 覆盖当前支持的组合：x1、x2 为 float8_e4m3fn，x2 为 FRACTAL_NZ，y 为 bfloat16 或 float16，支持转置/非转置，用于精度与性能测试。 |
+
+## 编译与安装
+
+以下命令均在仓库根目录执行。先激活已安装 `torch`、`torch_npu` 的 Python 环境，并加载 CANN 环境：
+
+```bash
+source "${CANN_HOME}/set_env.sh"
+```
+
+### 编译与安装 custom ops 包
+
+```bash
+# 1. 编译自定义算子包（experimental 算子需带 --experimental）
+bash build.sh --pkg --experimental --soc=ascend950 --ops=matmul_reduce_scatter_v3
+
+# 2. 安装算子包到默认 custom_transformer vendor 目录
+bash build_out/cann-ops-transformer-custom_linux-x86_64.run --quiet
+
+# 3. 激活自定义算子包环境（设置 ASCEND_CUSTOM_OPP_PATH 与 LD_LIBRARY_PATH）
+source "${ASCEND_OPP_PATH}/vendors/custom_transformer/bin/set_env.bash"
+```
+
+- 编译产物为 `build_out/cann-ops-transformer-custom_linux-x86_64.run`，默认安装到 `${ASCEND_OPP_PATH}/vendors/custom_transformer`。
+- 可通过 `--vendor_name=<name>` 自定义 vendor 名，通过 `--install-path=<path>` 指定隔离安装目录；指定 `--install-path` 后需 source `<path>/vendors/custom_transformer/bin/set_env.bash`。
+- 仅修改 `torch_extension/` 或测试脚本时，不需要重新编译和安装自定义算子包。
+
+### 编译与安装 torch extension whl 包
+
+```bash
+# 1. 编译 cann_ops_transformer_custom torch extension whl 包（需已安装 build、wheel）
+bash build.sh --torch_extension_only --experimental --ops=matmul_reduce_scatter_v3
+
+# 2. 安装 whl 包
+python3 -m pip install --force-reinstall --no-deps build_out/cann_ops_transformer_custom-*.whl
+```
+
+- 编译产物为 `build_out/cann_ops_transformer_custom-1.0.0-py3-none-any.whl`，安装后的 Python 包名为 `cann_ops_transformer_custom`。
+- 该 wheel 包含 Python 包装与 C++ 源码，首次调用算子时由 `OpBuilder` 通过 `torch.utils.cpp_extension.load` 进行 JIT 编译并缓存到 `~/.cache/torch_extensions`（依赖 gcc/g++、torch/torch_npu 头文件与 CANN include）；可通过 `MAX_JOBS` 限制编译并发度，通过 `TORCH_EXTENSIONS_DIR` 指定缓存目录。
+- 修改 `torch_extension/csrc` 后需要重新编译安装 whl，并在下次调用前清理或等待 JIT 扩展重新编译。
 
 ## 测试与验证
 
@@ -122,14 +192,14 @@ def quant_matmul_reduce_scatter(
 | 文件 | 功能 |
 | :--- | :--- |
 | [matmul_reduce_scatter_v3_test.py](./test/matmul_reduce_scatter_v3_test.py) | 精度（precision）/ 性能（perf）测试脚本：多卡（torch.distributed）执行，CPU 侧生成量化数据与 golden 参考，覆盖当前支持的 dtype 和转置方向组合，输出精度比对或性能统计；内置 `DEFAULT_CASES` 用例表。 |
-| [run_test.sh](./test/run_test.sh) | 一键入口：不带 dtype/format/orient 参数时，按当前支持的 4 组组合（e4m3 × bf16/fp16 × 转置/非转置，x2 固定 e4m3 + NZ）批跑；其他参数原样透传给测试脚本。 |
+| [run_test.sh](./test/run_test.sh) | 一键入口：不带 dtype/format/orient 参数时，按当前支持的 4 组组合（x1、x2 均为 float8_e4m3fn，y 为 bfloat16/float16 × 转置/非转置，x2 固定 FRACTAL_NZ）批跑；其他参数原样透传给测试脚本。 |
 
 ### 使用示例
 
-> 直接运行测试脚本前，请先 source CANN 环境并确认算子包与 torch_extension_custom 包已安装；`run_test.sh` 会额外设置算子 API 库路径和 `HCCL_BUFFSIZE`。
+> 直接运行测试脚本前，请先 source CANN 环境并确认算子包与 `cann_ops_transformer_custom` 包已安装；`run_test.sh` 会额外设置算子 API 库路径和 `HCCL_BUFFSIZE`。
 
 ```bash
-# 四卡精度（默认组合：e4m3 × e4m3，bf16，NZ 非转置）
+# 四卡精度（默认组合：x1、x2 均为 float8_e4m3fn，bfloat16 输出，FRACTAL_NZ 非转置）
 python3 matmul_reduce_scatter_v3_test.py --mode precision --x2-format nz --world-size 4
 
 # 指定内置用例（含边界回归用例）
@@ -138,8 +208,8 @@ python3 matmul_reduce_scatter_v3_test.py --mode precision --cases testcase1,tryc
 # 自定义形状（--m 为每卡输出行数，输入 M = m * world-size）
 python3 matmul_reduce_scatter_v3_test.py --mode precision --m 64 --k 2048 --n 3584 --world-size 4
 
-# fp16 输出、转置 B
-python3 matmul_reduce_scatter_v3_test.py --mode precision --x2-dtype e4m3 --y-dtype fp16 --x2-orient trans --world-size 4
+# float16 输出、转置 B（x2 默认 float8_e4m3fn、FRACTAL_NZ）
+python3 matmul_reduce_scatter_v3_test.py --mode precision --y-dtype fp16 --x2-orient trans --world-size 4
 
 # 小 M 边界（每卡 2 行）
 python3 matmul_reduce_scatter_v3_test.py --mode precision --m 2 --k 2048 --n 3584 --world-size 4
