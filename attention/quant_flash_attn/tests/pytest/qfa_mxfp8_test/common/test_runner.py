@@ -10,6 +10,8 @@
 # See LICENSE in the root of the software repository for the full text of the License.
 # -----------------------------------------------------------------------------------------------------------
 
+import os
+
 import pytest
 import torch
 
@@ -62,6 +64,10 @@ def execute_test(params, mode, cdir=None):
     # CPU golden 走 online softmax 注入(golden.SINKS); NPU 作为可选输入透传。
     sinks = params.get("sinks")
     golden.SINKS = sinks
+    if sinks is not None and os.environ.get("QFA_SUPER_KERNEL") == "1":
+        pytest.skip(
+            "sinks 仅支持 GRAPH_PATH == 0 (单算子模式), SuperKernel 图模式不支持"
+        )
     sinks_dev = (
         sinks.npu()
         if torch.is_tensor(sinks)

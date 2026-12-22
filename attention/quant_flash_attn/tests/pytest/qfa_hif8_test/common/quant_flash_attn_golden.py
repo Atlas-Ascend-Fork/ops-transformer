@@ -54,11 +54,13 @@ except ImportError as e:
 
 try:
     from . import result_compare_method
+    from . import super_kernel
 except ImportError:
     import sys
 
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     import result_compare_method
+    import super_kernel
 
 # ==============================================================================
 # 配置区
@@ -896,8 +898,49 @@ def _call_npu_fa_op(
     return atten_out, lse_out
 
 
+def _build_hif8_metadata(
+    q,
+    q_n,
+    kv_n,
+    cu_seqlens_q,
+    cu_seqlens_kv,
+    seqused_q,
+    seqused_kv,
+    sparse_mode,
+    layout_q,
+    layout_q_descale,
+    layout_kv,
+    layout_out,
+    max_seqlen_q,
+    max_seqlen_kv,
+    batch_size,
+):
+    """Generate metadata outside the graph; only the main op is captured."""
+    is_varlen_q = layout_q in ("TND", "NTD")
+    is_varlen_kv = layout_kv in ("TND", "NTD")
+    return quant_flash_attn_metadata(
+        num_heads_q=q_n,
+        num_heads_kv=kv_n,
+        head_dim=q.shape[-1],
+        quant_mode=0,
+        cu_seqlens_q=cu_seqlens_q if is_varlen_q else None,
+        cu_seqlens_kv=cu_seqlens_kv if is_varlen_kv else None,
+        seqused_q=seqused_q,
+        seqused_kv=seqused_kv,
+        head_dim_v=None,
+        batch_size=batch_size,
+        mask_mode=sparse_mode,
+        layout_q=layout_q,
+        layout_q_descale=layout_q_descale,
+        layout_kv=layout_kv,
+        layout_out=layout_out,
+        max_seqlen_q=max_seqlen_q,
+        max_seqlen_kv=max_seqlen_kv,
+    )
+
+
 class Network(nn.Module):
-    """aclgraph 编译目标"""
+    """aclgraph 编译目标: forward 只调用主算子, metadata 在图外生成。"""
 
     def __init__(self):
         super().__init__()
@@ -932,20 +975,27 @@ class Network(nn.Module):
         max_seqlen_q,
         max_seqlen_kv,
         batch_size,
+        metadata,
     ):
         is_varlen_q = layout_q in ("TND", "NTD")
         is_varlen_kv = layout_kv in ("TND", "NTD")
-        metadata = quant_flash_attn_metadata(
-            num_heads_q=q_n,
-            num_heads_kv=kv_n,
-            head_dim=q.shape[-1],
-            quant_mode=0,
+        atten_out, lse_out = torch.ops.cann_ops_transformer.quant_flash_attn(
+            q,
+            k,
+            v,
+            dequant_scale_q,
+            dequant_scale_k,
+            v_descale,
+            0,
+            block_table=block_table,
+            p_scale=p_scale,
             cu_seqlens_q=cu_seqlens_q if is_varlen_q else None,
             cu_seqlens_kv=cu_seqlens_kv if is_varlen_kv else None,
             seqused_q=seqused_q,
             seqused_kv=seqused_kv,
-            head_dim_v=None,
-            batch_size=batch_size,
+            attn_mask=mask,
+            metadata=metadata,
+            softmax_scale=softmax_scale,
             mask_mode=sparse_mode,
             layout_q=layout_q,
             layout_q_descale=layout_q_descale,
@@ -953,34 +1003,8 @@ class Network(nn.Module):
             layout_out=layout_out,
             max_seqlen_q=max_seqlen_q,
             max_seqlen_kv=max_seqlen_kv,
+            return_softmax_lse=_get_npu_fa_kwargs().get("return_softmax_lse", False),
         )
-        main_kwargs = {
-            "q": q,
-            "k": k,
-            "v": v,
-            "q_descale": dequant_scale_q,
-            "k_descale": dequant_scale_k,
-            "v_descale": v_descale,
-            "quant_mode": 0,
-            "block_table": block_table,
-            "p_scale": p_scale,
-            "cu_seqlens_q": cu_seqlens_q if is_varlen_q else None,
-            "cu_seqlens_kv": cu_seqlens_kv if is_varlen_kv else None,
-            "seqused_q": seqused_q,
-            "seqused_kv": seqused_kv,
-            "attn_mask": mask,
-            "metadata": metadata,
-            "softmax_scale": softmax_scale,
-            "mask_mode": sparse_mode,
-            "layout_q": layout_q,
-            "layout_q_descale": layout_q_descale,
-            "layout_kv": layout_kv,
-            "layout_out": layout_out,
-            "max_seqlen_q": max_seqlen_q,
-            "max_seqlen_kv": max_seqlen_kv,
-        }
-        main_kwargs.update(_get_npu_fa_kwargs())
-        atten_out, lse_out = quant_flash_attn(**main_kwargs)
         return atten_out, lse_out
 
 
@@ -1215,10 +1239,11 @@ def hif8_fa_torch_npu(
     out_dtype,
     sinks=None,
 ):
-    """NPU 调用入口, 支持 GRAPH_PATH=0 (单算子) 和 GRAPH_PATH=7 (aclgraph)"""
-    if sinks is not None and GRAPH_PATH != 0:
+    """NPU 调用入口, 支持 GRAPH_PATH=0 (单算子), GRAPH_PATH=7 (aclgraph) 和 --super-kernel."""
+    use_super_kernel = super_kernel.super_kernel_enabled()
+    if sinks is not None and (GRAPH_PATH != 0 or use_super_kernel):
         raise NotImplementedError("sinks 仅支持 GRAPH_PATH == 0 (单算子模式)")
-    if GRAPH_PATH == 0:
+    if GRAPH_PATH == 0 and not use_super_kernel:
         logger.info("[NPU] calling QFA single-op mode...")
         return _call_npu_fa_op(
             q,
@@ -1271,11 +1296,28 @@ def hif8_fa_torch_npu(
         if seqused_kv is not None
         else None
     )
+    batch_size = q.shape[0] if layout_q not in ("TND", "NTD") else None
 
-    npu_mode = Network().to(f"npu:{int(DEVICE_ID)}")
+    device = f"npu:{int(DEVICE_ID)}"
     with torch.no_grad():
         torch.npu.synchronize()
-
+        metadata = _build_hif8_metadata(
+            q,
+            q_n,
+            kv_n,
+            cu_seqlens_q_t,
+            cu_seqlens_kv_t,
+            seqused_q_t,
+            seqused_kv_t,
+            sparse_mode,
+            layout_q,
+            layout_q_descale,
+            layout_kv,
+            layout_out,
+            max_seqlen_q,
+            max_seqlen_kv,
+            batch_size,
+        )
         fa_args = (
             q,
             k,
@@ -1304,34 +1346,42 @@ def hif8_fa_torch_npu(
             out_dtype,
             max_seqlen_q,
             max_seqlen_kv,
-            q.shape[0] if layout_q not in ("TND", "NTD") else None,
+            batch_size,
+            metadata,
         )
 
-        logger.info("[NPU] calling aclgraph (npugraph_ex)...")
-        npu_backend = "npugraph_ex"
-        npu_mode = torch.compile(
-            npu_mode, fullgraph=False, backend=npu_backend, dynamic=False
-        )
-        for t in (
-            q,
-            k,
-            v,
-            q_rope,
-            k_rope,
-            mask,
-            cu_seqlens_q_t,
-            cu_seqlens_kv_t,
-            seqused_q_t,
-            seqused_kv_t,
-            dequant_scale_q,
-            dequant_scale_k,
-            v_descale,
-            p_scale,
-            block_table,
-        ):
-            if t is not None:
-                torch._dynamo.mark_static(t)
-        atten_out, lse_out = npu_mode(*fa_args)
+        if use_super_kernel:
+            logger.info("[NPU] calling aclgraph SuperKernel (npugraph_ex)...")
+            npu_mode = super_kernel.compile_super_kernel(Network().to(device))
+            atten_out, lse_out = npu_mode(*fa_args)
+        else:
+            npu_mode = Network().to(device)
+            logger.info("[NPU] calling aclgraph (npugraph_ex)...")
+            npu_backend = "npugraph_ex"
+            npu_mode = torch.compile(
+                npu_mode, fullgraph=False, backend=npu_backend, dynamic=False
+            )
+            for t in (
+                q,
+                k,
+                v,
+                q_rope,
+                k_rope,
+                mask,
+                cu_seqlens_q_t,
+                cu_seqlens_kv_t,
+                seqused_q_t,
+                seqused_kv_t,
+                dequant_scale_q,
+                dequant_scale_k,
+                v_descale,
+                p_scale,
+                block_table,
+                metadata,
+            ):
+                if t is not None:
+                    torch._dynamo.mark_static(t)
+            atten_out, lse_out = npu_mode(*fa_args)
 
         atten_out = atten_out.cpu().detach()
         lse_out = lse_out.cpu().detach()

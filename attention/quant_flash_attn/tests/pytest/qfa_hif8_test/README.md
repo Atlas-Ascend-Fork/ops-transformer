@@ -86,6 +86,22 @@ pytest -m func_rdv -v
 pytest -m ci -v
 ```
 
+### SuperKernel
+
+在命令末尾增加 `--super-kernel`，主算子走 ACLGraph SuperKernel 编译流程（默认关闭）：
+
+```bash
+pytest -m func_rdv --super-kernel -v
+pytest -m perf_rdv --super-kernel --msprof -v
+```
+
+- scope 名：`torch.ops.cann_ops_transformer.quant_flash_attn`；
+- metadata 在图外生成，图内只包含主算子；
+- 强制在线编译，`op_compiler` 失败会报 `KERNEL_COMPILE_FAILURE`，不会用回退二进制掩盖；
+- 开启后走 ACLGraph 图模式，`GRAPH_PATH=0` 也会切到图模式；
+- `sinks` 仍仅支持 `GRAPH_PATH=0` 单算子模式，`--super-kernel` 下包含 `sinks` 的用例会被跳过；
+- 其他约束与现有 ACLGraph 图模式一致。
+
 ### 性能快速模式与精度开关
 
 `perf_rdv` 用例默认只跑性能：优先复用 `--cache-dir` 中的输入，缺失时仅生成并缓存输入；执行 NPU 并同步等待完成。此模式不生成或加载 CPU golden，不做精度比对，也不将 NPU 输出搬回 CPU 或保存到磁盘。

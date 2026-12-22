@@ -49,12 +49,14 @@ except ImportError:
 
 try:
     from . import result_compare_method
+    from . import super_kernel
 except ImportError:
     import sys
     import os
 
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     import result_compare_method
+    import super_kernel
 
 logging.basicConfig(level=logging.INFO, format="%(message)s", force=True)
 logger = logging.getLogger(__name__)
@@ -2302,13 +2304,56 @@ def _call_npu_fa_op(
     return atten_out, lse_out
 
 
+def _build_mxfp8_metadata(
+    q,
+    q_n,
+    kv_n,
+    cu_seqlens_q,
+    cu_seqlens_kv,
+    seqused_q,
+    seqused_kv,
+    sparse_mode,
+    layout_q,
+    layout_q_descale,
+    layout_kv,
+    layout_out,
+    max_seqlen_q,
+    max_seqlen_kv,
+):
+    """Generate metadata outside the graph; only the main op is captured."""
+    is_tnd_q = layout_q == "TND"
+    is_tnd_kv = layout_kv == "TND"
+    return quant_flash_attn_metadata(
+        num_heads_q=q_n,
+        num_heads_kv=kv_n,
+        head_dim=q.shape[-1],
+        head_dim_v=D_v,
+        quant_mode=1,
+        cu_seqlens_q=cu_seqlens_q if is_tnd_q else None,
+        cu_seqlens_kv=cu_seqlens_kv if is_tnd_kv else None,
+        seqused_q=seqused_q,
+        seqused_kv=seqused_kv,
+        # BNSD_BATCHSIZE_ONLY 类用例既不传 cu_seqlens_q 也不传 seqused_q，
+        # 需要显式 batch_size；与 _call_npu_fa_op 保持一致。
+        batch_size=None if is_tnd_q else int(q.shape[0]),
+        mask_mode=sparse_mode,
+        layout_q=layout_q,
+        layout_q_descale=layout_q_descale,
+        layout_kv=layout_kv,
+        layout_out=layout_out,
+        max_seqlen_q=max_seqlen_q,
+        max_seqlen_kv=max_seqlen_kv,
+    )
+
+
 class Network(nn.Module):
-    """aclgraph 编译目标: forward 只包含两个 torch.library op 调用。
+    """aclgraph 编译目标: forward 只调用主算子, metadata 在图外生成。
 
     输入已预处理:
       - cu_seqlens_q/kv, seqused_q/kv: 由 mxfp8_fa_torch_npu 转好 NPU tensor
       - q/k/v/deq_*: 已转好 layout 的 NPU tensor
       - max_seqlen_q/kv: 已计算好的标量
+      - metadata: 图外生成的调度元数据
     """
 
     def __init__(self):
@@ -2343,44 +2388,32 @@ class Network(nn.Module):
         out_dtype,
         max_seqlen_q,
         max_seqlen_kv,
+        metadata,
         v_tail=None,
         block_table_tail=None,
         seqused_v_tail=None,
     ):
-        metadata = quant_flash_attn_metadata(
-            num_heads_q=q_n,
-            num_heads_kv=kv_n,
-            head_dim=q.shape[-1],
-            head_dim_v=D_v,
-            quant_mode=1,
-            cu_seqlens_q=cu_seqlens_q,
-            cu_seqlens_kv=cu_seqlens_kv,
-            seqused_q=seqused_q,
-            seqused_kv=seqused_kv,
-            mask_mode=sparse_mode,
-            layout_q=layout_q,
-            layout_q_descale=layout_q_descale,
-            layout_kv=layout_kv,
-            layout_out=layout_out,
-            max_seqlen_q=max_seqlen_q,
-            max_seqlen_kv=max_seqlen_kv,
-        )
-        main_kwargs = dict(
-            q=q,
-            k=k,
-            v=v,
-            q_descale=dequant_scale_q,
-            k_descale=dequant_scale_k,
-            v_descale=v_descale,
-            quant_mode=1,
+        is_tnd_q = layout_q == "TND"
+        is_tnd_kv = layout_kv == "TND"
+        atten_out, lse_out = torch.ops.cann_ops_transformer.quant_flash_attn(
+            q,
+            k,
+            v,
+            dequant_scale_q,
+            dequant_scale_k,
+            v_descale,
+            1,
             block_table=block_table,
             p_scale=p_scale,
-            cu_seqlens_q=cu_seqlens_q,
-            cu_seqlens_kv=cu_seqlens_kv,
+            cu_seqlens_q=cu_seqlens_q if is_tnd_q else None,
+            cu_seqlens_kv=cu_seqlens_kv if is_tnd_kv else None,
             seqused_q=seqused_q,
             seqused_kv=seqused_kv,
             attn_mask=mask,
             metadata=metadata,
+            v_tail=v_tail,
+            block_table_tail=block_table_tail,
+            seqused_v_tail=seqused_v_tail,
             softmax_scale=softmax_scale,
             mask_mode=sparse_mode,
             layout_q=layout_q,
@@ -2389,12 +2422,8 @@ class Network(nn.Module):
             layout_out=layout_out,
             max_seqlen_q=max_seqlen_q,
             max_seqlen_kv=max_seqlen_kv,
-            v_tail=v_tail,
-            block_table_tail=block_table_tail,
-            seqused_v_tail=seqused_v_tail,
+            return_softmax_lse=_get_npu_fa_kwargs().get("return_softmax_lse", False),
         )
-        main_kwargs.update(_get_npu_fa_kwargs())
-        atten_out, lse_out = quant_flash_attn(**main_kwargs)
         return atten_out, lse_out
 
 
@@ -2870,8 +2899,11 @@ def mxfp8_fa_torch_npu(
     seqused_v_tail=None,
     sinks=None,
 ):
-    """NPU 调用入口, 支持 GRAPH_PATH=0 (单算子) 和 GRAPH_PATH=7 (aclgraph)"""
-    if GRAPH_PATH == 0:
+    """NPU 调用入口, 支持 GRAPH_PATH=0 (单算子), GRAPH_PATH=7 (aclgraph) 和 --super-kernel."""
+    use_super_kernel = super_kernel.super_kernel_enabled()
+    if use_super_kernel and sinks is not None:
+        raise NotImplementedError("sinks 仅支持 GRAPH_PATH == 0 (单算子模式)")
+    if GRAPH_PATH == 0 and not use_super_kernel:
         logger.info("[NPU] calling QFA single-op mode...")
         return _call_npu_fa_op(
             q,
@@ -2907,7 +2939,6 @@ def mxfp8_fa_torch_npu(
             sinks=sinks,
         )
 
-    # GRAPH_PATH == 7: aclgraph
     # 预处理: list → NPU tensor (必须在编译区域之外完成)
     cu_seqlens_q_t = (
         torch.tensor(cu_seqlens_q, dtype=torch.int32).npu()
@@ -2930,11 +2961,27 @@ def mxfp8_fa_torch_npu(
         else None
     )
 
-    npu_mode = Network().to("npu:%s" % int(DEVICE_ID))
+    device = f"npu:{int(DEVICE_ID)}"
     with torch.no_grad():
         torch.npu.synchronize()
+        metadata = _build_mxfp8_metadata(
+            q,
+            q_n,
+            kv_n,
+            cu_seqlens_q_t,
+            cu_seqlens_kv_t,
+            seqused_q_t,
+            seqused_kv_t,
+            sparse_mode,
+            layout_q,
+            layout_q_descale,
+            layout_kv,
+            layout_out,
+            max_seqlen_q,
+            max_seqlen_kv,
+        )
 
-        # Network.forward 只调 torch.library op，Python 预处理结果通过参数传入
+        # Network.forward 只调主算子，Python 预处理结果通过参数传入
         fa_args = (
             q,
             k,
@@ -2963,41 +3010,49 @@ def mxfp8_fa_torch_npu(
             out_dtype,
             max_seqlen_q,
             max_seqlen_kv,
+            metadata,
             v_tail,
             block_table_tail,
             seqused_v_tail,
         )
 
-        # aclgraph: 直接使用 npugraph_ex backend
-        logger.info("[NPU] calling aclgraph (npugraph_ex)...")
-        npu_backend = "npugraph_ex"
-        npu_mode = torch.compile(
-            npu_mode, fullgraph=False, backend=npu_backend, dynamic=False
-        )
-        # mark_static 标记所有 tensor 输入
-        for t in (
-            q,
-            k,
-            v,
-            q_rope,
-            k_rope,
-            mask,
-            cu_seqlens_q_t,
-            cu_seqlens_kv_t,
-            seqused_q_t,
-            seqused_kv_t,
-            dequant_scale_q,
-            dequant_scale_k,
-            v_descale,
-            p_scale,
-            block_table,
-            v_tail,
-            block_table_tail,
-            seqused_v_tail,
-        ):
-            if t is not None:
-                torch._dynamo.mark_static(t)
-        atten_out, lse_out = npu_mode(*fa_args)
+        if use_super_kernel:
+            logger.info("[NPU] calling aclgraph SuperKernel (npugraph_ex)...")
+            npu_mode = super_kernel.compile_super_kernel(Network().to(device))
+            atten_out, lse_out = npu_mode(*fa_args)
+        else:
+            npu_mode = Network().to(device)
+            # aclgraph: 直接使用 npugraph_ex backend
+            logger.info("[NPU] calling aclgraph (npugraph_ex)...")
+            npu_backend = "npugraph_ex"
+            npu_mode = torch.compile(
+                npu_mode, fullgraph=False, backend=npu_backend, dynamic=False
+            )
+            # mark_static 标记所有 tensor 输入
+            for t in (
+                q,
+                k,
+                v,
+                q_rope,
+                k_rope,
+                mask,
+                cu_seqlens_q_t,
+                cu_seqlens_kv_t,
+                seqused_q_t,
+                seqused_kv_t,
+                dequant_scale_q,
+                dequant_scale_k,
+                v_descale,
+                p_scale,
+                block_table,
+                metadata,
+                v_tail,
+                block_table_tail,
+                seqused_v_tail,
+            ):
+                if t is not None:
+                    torch._dynamo.mark_static(t)
+            atten_out, lse_out = npu_mode(*fa_args)
 
         atten_out = atten_out.cpu().detach()
         lse_out = lse_out.cpu().detach()

@@ -88,6 +88,22 @@ pytest -m func_rdv -v
 pytest -m ci -v
 ```
 
+### SuperKernel
+
+Append `--super-kernel` to run the main operator through ACLGraph SuperKernel compilation (disabled by default):
+
+```bash
+pytest -m func_rdv --super-kernel -v
+pytest -m perf_rdv --super-kernel --msprof -v
+```
+
+- Scope name: `torch.ops.cann_ops_transformer.quant_flash_attn`.
+- Metadata is generated outside the graph; the graph contains only the main operator.
+- Online compilation is enforced; `op_compiler` failures raise `KERNEL_COMPILE_FAILURE` instead of being masked by fallback binaries.
+- Enabling this option selects ACLGraph mode even when `GRAPH_PATH=0`.
+- `sinks` is still supported only in `GRAPH_PATH=0` single-operator mode; cases with `sinks` are skipped under `--super-kernel`.
+- Other constraints match the existing ACLGraph graph mode.
+
 ### Performance Fast Mode and Accuracy Switch
 
 By default, `perf_rdv` cases run performance only: inputs in `--cache-dir` are reused first; if missing, only the inputs are generated and cached. Then NPU execution is performed and the run synchronously waits for completion. This mode does not generate or load the CPU golden, does not perform accuracy comparison, and does not move the NPU output back to the CPU or save it to disk.

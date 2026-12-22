@@ -9,6 +9,7 @@
 # -----------------------------------------------------------------------------------------------------------
 
 import logging
+import os
 
 import pytest
 import torch
@@ -59,6 +60,10 @@ def execute_test(params, mode, cdir=None):
     # attention sink (可选): params["sinks"] 为 [N_q] 的 list/tensor/None
     sinks = params.get("sinks")
     golden.SINKS = sinks
+    if sinks is not None and os.environ.get("QFA_SUPER_KERNEL") == "1":
+        pytest.skip(
+            "sinks 仅支持 GRAPH_PATH == 0 (单算子模式), SuperKernel 图模式不支持"
+        )
     sinks_dev = None
     if sinks is not None:
         sinks_dev = (

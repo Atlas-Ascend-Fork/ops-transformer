@@ -111,8 +111,13 @@ def test_aclgraph_forward_passes_optional_tail_inputs(with_tail):
     )
     namespace = {
         "nn": torch.nn,
-        "quant_flash_attn_metadata": lambda **kwargs: None,
-        "quant_flash_attn": lambda **kwargs: (kwargs, None),
+        "torch": SimpleNamespace(
+            ops=SimpleNamespace(
+                cann_ops_transformer=SimpleNamespace(
+                    quant_flash_attn=lambda *args, **kwargs: (kwargs, None)
+                )
+            )
+        ),
         "_get_npu_fa_kwargs": lambda: {},
     }
     exec(

@@ -83,6 +83,22 @@ pytest -m perf_rdv -v
 pytest -m ci -v
 ```
 
+### SuperKernel
+
+Append `--super-kernel` to run the main operator through ACLGraph SuperKernel compilation (disabled by default):
+
+```bash
+pytest -m func_rdv --super-kernel -v
+pytest -m perf_rdv --super-kernel --msprof -v
+```
+
+- Scope name: `torch.ops.cann_ops_transformer.quant_flash_attn`.
+- Metadata is generated outside the graph; the graph contains only the main operator.
+- Online compilation is enforced; `op_compiler` failures raise `KERNEL_COMPILE_FAILURE` instead of being masked by fallback binaries.
+- Enabling this option selects ACLGraph mode even when `GRAPH_PATH=0`.
+- `sinks` is still supported only in `GRAPH_PATH=0` single-operator mode; cases with `sinks` are skipped under `--super-kernel`.
+- Other constraints match the existing ACLGraph graph mode.
+
 ### 3.3 Filtering Cases (-k)
 
 ```bash

@@ -103,6 +103,15 @@ def pytest_addoption(parser):
         metavar="N",
         help="stream 控核：限制 vector 核数。与 --cube-cores 至少传一个即启用控核",
     )
+    parser.addoption(
+        "--super-kernel",
+        action="store_true",
+        default=False,
+        help=(
+            "Run quant_flash_attn with ACLGraph SuperKernel "
+            "(scope: torch.ops.cann_ops_transformer.quant_flash_attn)."
+        ),
+    )
 
 
 def _compare_baseline(config, results, tag="perf"):
@@ -170,6 +179,8 @@ def _run_msprof_and_parse(config):
 
 
 def pytest_configure(config):
+    if config.getoption("--super-kernel"):
+        os.environ["QFA_SUPER_KERNEL"] = "1"
     if config.getoption("--msprof", default=False):
         _run_msprof_and_parse(config)
         return
