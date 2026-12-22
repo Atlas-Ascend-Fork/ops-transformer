@@ -85,56 +85,79 @@ public:
         return GemmCoord{mActual, nActual, kActual};
     }
 
-    __aicore__ inline void RunMatmulReduceScatter(uint32_t dequantGroups, DEQUANT_ARGS_FUN())
+    struct Params {
+        uint32_t rowNum;
+        uint32_t colNum;
+        uint32_t tileM;
+        uint32_t tileN;
+        uint32_t pValue;
+        uint32_t swizzleDirect;
+        uint32_t swizzleCount;
+        uint32_t coreIdx;
+        uint32_t coreNum;
+        uint32_t rankIdx;
+        uint32_t rankSize;
+        uint32_t batchIdx;
+        __gm__ float32_t* perChannelScale;
+        __gm__ float32_t* perTokenScale;
+        __gm__ int32_t* workspace;
+        __gm__ OutputType* peerMem;
+        __gm__ OutputType* output;
+        __gm__ BiasType* bias;
+        bool needPerChannel;
+        bool needPerToken;
+    };
+
+    __aicore__ inline void RunMatmulReduceScatter(const Params& params, Arch::Resource<ArchTag> resource,
+                                                  uint32_t dequantGroups)
     {
-        m0 = tileM0;
-        n0 = tileN0;
-        uint32_t finalM = rowNum / rankSize;
-        uint32_t finalN = colNum;
+        m0 = params.tileM;
+        n0 = params.tileN;
+        uint32_t finalM = params.rowNum / params.rankSize;
+        uint32_t finalN = params.colNum;
         uint32_t mLoop = DivCeil(finalM, m0);
         uint32_t nLoop = DivCeil(finalN, n0);
         uint32_t blockLoop = mLoop * nLoop;
-        uint32_t totalLoop = blockLoop * rankSize;
+        uint32_t totalLoop = blockLoop * params.rankSize;
         uint32_t blockSize = m0 * n0;
-        uint32_t loopNumPerCom = pValue * coreNum;
-        uint32_t loopSt = calIdx * loopNumPerCom;
-        uint32_t peerMemBlockSize = blockSize * loopNumPerCom / rankSize;
+        uint32_t loopNumPerCom = params.pValue * params.coreNum;
+        uint32_t loopSt = params.batchIdx * loopNumPerCom;
+        uint32_t peerMemBlockSize = blockSize * loopNumPerCom / params.rankSize;
 
         BlockEpilogue blockEpilogue(resource);
         layout::RowMajor layoutBlock{m0, n0};
         layout::RowMajor layoutOutput{finalM, finalN};
-        __gm__ OutputType* gmPeerMem = reinterpret_cast<__gm__ OutputType*>(peerMem);
-        __gm__ OutputType* gmOutput = reinterpret_cast<__gm__ OutputType*>(output);
-        __gm__ BiasType* gmbias = reinterpret_cast<__gm__ BiasType*>(biasptr);
         // Keep both UB stages live across tiles in a communication batch.
         const bool pipelined = dequantGroups != 0;
-        const uint32_t stride = pipelined ? dequantGroups : coreNum;
+        const uint32_t stride = pipelined ? dequantGroups : params.coreNum;
         if (pipelined) {
             blockEpilogue.InitFlag();
         }
-        for (uint32_t tile = coreIdx; tile < loopNumPerCom; tile += stride) {
+        for (uint32_t tile = params.coreIdx; tile < loopNumPerCom; tile += stride) {
             int32_t loopIdx = loopSt + tile;
             if (loopIdx >= totalLoop) {
                 break;
             }
-            int32_t dstRankIdx = loopIdx % rankSize;
-            int32_t inRankIdx = loopIdx / rankSize;
-            GemmCoord blockIdxCoord = GetBlockIdCoord(inRankIdx, mLoop, nLoop, swizzlDirect, swizzlCount);
+            int32_t dstRankIdx = loopIdx % params.rankSize;
+            int32_t inRankIdx = loopIdx / params.rankSize;
+            GemmCoord blockIdxCoord =
+                GetBlockIdCoord(inRankIdx, mLoop, nLoop, params.swizzleDirect, params.swizzleCount);
             GemmCoord blockLocCoord = GetBlockLocCoord(blockIdxCoord);
             GemmCoord blockSizeCoord = GetBlockSizeCoord(blockIdxCoord, blockLocCoord, mLoop, finalM, nLoop, finalN, 0);
 
-            uint32_t dataBlockOffset = dstRankIdx * peerMemBlockSize + (loopIdx - loopSt) / rankSize * blockSize;
+            uint32_t dataBlockOffset = dstRankIdx * peerMemBlockSize + (loopIdx - loopSt) / params.rankSize * blockSize;
             layout::RowMajor layoutDst = layoutBlock;
-            __gm__ OutputType* gmDst = gmPeerMem + dataBlockOffset;
-            if (dstRankIdx == rankIdx) {
+            __gm__ OutputType* gmDst = params.peerMem + dataBlockOffset;
+            if (dstRankIdx == params.rankIdx) {
                 MatrixCoord offsetC{blockLocCoord.m(), blockLocCoord.n()};
                 layoutDst = layoutOutput;
-                gmDst = gmOutput + layoutOutput.GetOffset(offsetC);
+                gmDst = params.output + layoutOutput.GetOffset(offsetC);
             }
-            __gm__ BiasType* gmBiasOffset = (gmbias != nullptr) ? (gmbias + blockLocCoord.n()) : nullptr;
-            RunBlockEpilogue(blockEpilogue, perChannelScale, perTokenScale, workspace, needPerChannel, needPerToken,
-                             finalM, dstRankIdx, dataBlockOffset, blockLocCoord, blockSizeCoord, layoutBlock, gmPeerMem,
-                             gmDst, gmBiasOffset, layoutDst, pipelined);
+            __gm__ BiasType* gmBiasOffset = (params.bias != nullptr) ? (params.bias + blockLocCoord.n()) : nullptr;
+            RunBlockEpilogue(blockEpilogue, params.perChannelScale, params.perTokenScale, params.workspace,
+                             params.needPerChannel, params.needPerToken, finalM, dstRankIdx, dataBlockOffset,
+                             blockLocCoord, blockSizeCoord, layoutBlock, params.peerMem, gmDst, gmBiasOffset, layoutDst,
+                             pipelined);
         }
         if (pipelined) {
             blockEpilogue.WaitFlag();

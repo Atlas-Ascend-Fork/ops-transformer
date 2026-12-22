@@ -68,6 +68,8 @@ protected:
     __aicore__ inline void EndFirstStep();
 
 private:
+    static constexpr int32_t aivsPerAic = 2;
+
     __aicore__ inline void AIVInit();
     __aicore__ inline void AICInit();
     __aicore__ inline void CatlassMatmul();
@@ -76,7 +78,8 @@ private:
     template <typename LayoutB, int32_t TileM, int32_t TileN>
     __aicore__ inline void LaunchMatmul(const LayoutB& layoutB);
     __aicore__ inline void AIVComm();
-    __aicore__ inline void Dequant(int32_t calIdx, uint64_t flagIdx, uint32_t dequantGroups = 0);
+    __aicore__ inline void Dequant(int32_t calIdx, uint64_t flagIdx, uint32_t dequantGroups, bool needPerChannel,
+                                   bool needPerToken);
     __aicore__ inline void OverlapDequantAndReduce();
     __aicore__ inline void ReduceBatch(int32_t batch, int32_t worker);
     __aicore__ inline void SequentialComm();
@@ -177,41 +180,32 @@ __aicore__ inline void MatmulReduceScatterAivMode<TemplateMMReduceScatterV2Func,
 
 template <TemplateMMReduceScatterV2Class, typename Derived>
 __aicore__ inline void MatmulReduceScatterAivMode<TemplateMMReduceScatterV2Func, Derived>::Dequant(
-    int32_t calIdx, uint64_t flagIdx, uint32_t dequantGroups)
+    int32_t calIdx, uint64_t flagIdx, uint32_t dequantGroups, bool needPerChannel, bool needPerToken)
 {
-    // 仅在x2ScaleType为INT64,输出为FP16时走fixPipe，其余场景均需要AIV做反量化
-    bool needPerChannel = quantFlag && !(isX2ScaleTypeInt64 && std::is_same<cType, float16_t>::value);
-    // 可简化为只校验dequant_type；host侧校验，只有输入为quant场景，dequantType才能传有效值。
-    bool needPerToken = quantFlag && dequant_type == DequantType::PER_TOKEN;
-    if (!needPerChannel && !needPerToken) {
-        return;
-    }
+    const uint32_t pingpongOffset = flagIdx * gm_c_pingpong_size;
+    typename DequantRunner<biasType, cType>::Params params;
+    params.rowNum = m;
+    params.colNum = n;
+    params.tileM = m0;
+    params.tileN = n0;
+    params.pValue = p_value;
+    params.swizzleDirect = swizzl_direct;
+    params.swizzleCount = swizzl_count;
+    params.coreIdx = core_idx;
+    params.coreNum = core_num;
+    params.rankIdx = rank;
+    params.rankSize = rank_size;
+    params.batchIdx = calIdx;
+    params.perChannelScale = needPerChannel ? reinterpret_cast<__gm__ float32_t*>(perChannelScaleGM_) : nullptr;
+    params.perTokenScale = needPerToken ? reinterpret_cast<__gm__ float32_t*>(perTokenScaleGM_) : nullptr;
+    params.workspace = needPerChannel ? gm_accum + pingpongOffset : nullptr;
+    params.peerMem = reinterpret_cast<__gm__ cType*>(buff[rank]) + pingpongOffset;
+    params.output = reinterpret_cast<__gm__ cType*>(cGM_);
+    params.bias = reinterpret_cast<__gm__ biasType*>(biasGM_);
+    params.needPerChannel = needPerChannel;
+    params.needPerToken = needPerToken;
 
-    uint32_t pingpongSt = flagIdx * gm_c_pingpong_size;
-
-    uint32_t rowNum = m;
-    uint32_t colNum = n;
-    uint32_t tileM0 = m0;
-    uint32_t tileN0 = n0;
-    uint32_t coreIdx = core_idx;
-    uint32_t coreNum = core_num;
-    uint32_t rankIdx = rank;
-    uint32_t rankSize = rank_size;
-    uint32_t pValue = p_value;
-    uint32_t swizzlDirect = swizzl_direct;
-    uint32_t swizzlCount = swizzl_count;
-    __gm__ float32_t* perChannelScale =
-        needPerChannel ? reinterpret_cast<__gm__ float32_t*>(perChannelScaleGM_) : nullptr;
-    __gm__ float32_t* perTokenScale = needPerToken ? reinterpret_cast<__gm__ float32_t*>(perTokenScaleGM_) : nullptr;
-    __gm__ int32_t* workspace = needPerChannel ? reinterpret_cast<__gm__ int32_t*>(gm_accum) + pingpongSt : nullptr;
-    __gm__ cType* peerMem = reinterpret_cast<__gm__ cType*>(buff[rank]) + pingpongSt;
-    __gm__ cType* output = reinterpret_cast<__gm__ cType*>(cGM_);
-    __gm__ biasType* biasptr = reinterpret_cast<__gm__ biasType*>(biasGM_);
-
-    dequant_runner.RunMatmulReduceScatter(dequantGroups, DEQUANT_ARGS_CALL());
-    if (dequantGroups == 0) {
-        SetAndWaitAivSync(flagIdx);
-    }
+    dequant_runner.RunMatmulReduceScatter(params, resource, dequantGroups);
 }
 
 template <TemplateMMReduceScatterV2Class, typename Derived>
@@ -362,9 +356,13 @@ __aicore__ inline void MatmulReduceScatterAivMode<TemplateMMReduceScatterV2Func,
 template <TemplateMMReduceScatterV2Class, typename Derived>
 __aicore__ inline void MatmulReduceScatterAivMode<TemplateMMReduceScatterV2Func, Derived>::OverlapDequantAndReduce()
 {
-    // 16 pairs dequantize the current batch. The other 16 AIVs read the previous peer window.
-    constexpr int32_t dequantGroups = 16;
-    constexpr int32_t dequantWorkers = dequantGroups * 2;
+    // Each communication worker occupies one AIV. The remaining AIVs dequantize in pairs.
+    const int32_t reduceWorkers = comm_npu_split * comm_data_split;
+    const int32_t dequantWorkers = core_num * aivsPerAic - reduceWorkers;
+    const int32_t dequantGroups = dequantWorkers / aivsPerAic;
+    // AIVComm only selects overlap for INT8 per-token quantization with BF16 output.
+    constexpr bool needPerChannel = true;
+    constexpr bool needPerToken = true;
     max_ub_ping_pong_size = 4096; // Eight row-aligned transfers for either tile orientation.
     for (int32_t step = 0; step <= cal_count; ++step) {
         const uint64_t slot = step % MAX_BLOCK_COUNT;
@@ -372,7 +370,7 @@ __aicore__ inline void MatmulReduceScatterAivMode<TemplateMMReduceScatterV2Func,
             WaitEvent(slot);
             SetAndWaitAivSync(slot);
             if (block_id < dequantWorkers) {
-                Dequant(step, slot, dequantGroups);
+                Dequant(step, slot, dequantGroups, needPerChannel, needPerToken);
             }
         }
         if (step > 0 && block_id >= dequantWorkers) {
@@ -394,12 +392,18 @@ __aicore__ inline void MatmulReduceScatterAivMode<TemplateMMReduceScatterV2Func,
 template <TemplateMMReduceScatterV2Class, typename Derived>
 __aicore__ inline void MatmulReduceScatterAivMode<TemplateMMReduceScatterV2Func, Derived>::SequentialComm()
 {
+    // INT64 channel scales with FP16 output are handled by Fixpipe.
+    const bool needPerChannel = quantFlag && !(isX2ScaleTypeInt64 && std::is_same_v<cType, float16_t>);
+    const bool needPerToken = quantFlag && dequant_type == DequantType::PER_TOKEN;
     for (int32_t cal_idx = 0; cal_idx < cal_count; ++cal_idx) {
         uint64_t flag_idx = cal_idx % MAX_BLOCK_COUNT;
         WaitEvent(flag_idx);
 
         SetAndWaitAivSync(flag_idx);
-        Dequant(cal_idx, flag_idx);
+        if (needPerChannel || needPerToken) {
+            Dequant(cal_idx, flag_idx, 0, needPerChannel, needPerToken);
+            SetAndWaitAivSync(flag_idx);
+        }
         CrossRankSyncV1(FLAG_ZERO_IDX, cal_idx + 1);
         SetAndWaitAivSync(flag_idx);
 
@@ -428,11 +432,12 @@ __aicore__ inline void MatmulReduceScatterAivMode<TemplateMMReduceScatterV2Func,
 
         if constexpr (quantFlag && TB && !TA && !weight_nz && !hasBias && std::is_same_v<cType, bfloat16_t> &&
                       std::is_same_v<x2ScaleType, float>) {
-            // Short pipelines cannot amortize fill/drain. Large K makes the AIC the bottleneck.
-            constexpr int32_t minFullBatches = 4;
-            constexpr int32_t maxOverlapK = 2560;
+            constexpr int32_t minFullBatches = 4; // Amortize pipeline fill and drain.
+            constexpr int32_t maxOverlapK = 2560; // Empirical performance limit for the AIC stage.
             const bool supportedTile = (m0 == 128 && n0 == 256) || (m0 == 256 && n0 == 128);
-            if (is910C && rank_size == 8 && core_num == 24 && GetTaskRation() == 2 && supportedTile &&
+            const bool supportedRanksAndCores =
+                (rank_size == 8 && core_num == 24) || ((rank_size == 2 || rank_size == 4) && core_num == 20);
+            if (is910C && supportedRanksAndCores && GetTaskRation() == aivsPerAic && supportedTile &&
                 core_loop >= minFullBatches * loop_num_per_comm && k <= maxOverlapK &&
                 dequant_type == DequantType::PER_TOKEN && comm_npu_split == 1 && comm_data_split == 16) {
                 OverlapDequantAndReduce();
