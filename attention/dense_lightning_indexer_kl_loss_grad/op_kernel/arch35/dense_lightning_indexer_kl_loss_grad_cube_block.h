@@ -112,7 +112,8 @@ __aicore__ inline void DlikgBlockCube<TEMPLATE_ARGS>::InitCubeBuffers()
     // init l0c buffer
     l0cBufferManager.Init(pipe, L0C_MAX_SIZE);
     commonL0CBuf.Init(l0cBufferManager, L0C_SINGLE_BUFFER_SIZE);
-    mm4L0CSpecialBuf.Init(l0cBufferManager, L0_SINGLE_BUFFER_SIZE);
+    // mm4 输出为 gSizeQueryIndex x dSizeQueryIndex(fp32)，g>64 时需 64KiB，
+    mm4L0CSpecialBuf.Init(l0cBufferManager, L0C_SINGLE_BUFFER_SIZE);
 };
 
 TEMPLATES_DEF_NO_DEFAULT

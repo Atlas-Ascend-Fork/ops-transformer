@@ -296,13 +296,13 @@ bool DenseLightningIndexerKLLossGradTilingGeneralRegbase::AnalyzeDimLayout(const
         if (layoutQuery[0] == 'T' && layoutQuery[1] == 'N' && layoutQuery[2] == 'D') {
             const int64_t t1Dim = queryIndexShape.GetDim(0);
             const int64_t t2Dim = keyIndexShape.GetDim(0);
-            OP_CHECK_IF(t1Dim > std::numeric_limits<int32_t>::max(),
+            OP_CHECK_IF(t1Dim < 1 || t1Dim > std::numeric_limits<int32_t>::max(),
                         OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(opName, "q", Ops::Base::ToString(queryIndexShape).c_str(),
-                                                              "The T1 dimension must fit INT32"),
+                                                              "The T1 dimension must be in [1, INT32_MAX]"),
                         return false);
-            OP_CHECK_IF(t2Dim > std::numeric_limits<int32_t>::max(),
+            OP_CHECK_IF(t2Dim < 1 || t2Dim > std::numeric_limits<int32_t>::max(),
                         OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(opName, "k", Ops::Base::ToString(keyIndexShape).c_str(),
-                                                              "The T2 dimension must fit INT32"),
+                                                              "The T2 dimension must be in [1, INT32_MAX]"),
                         return false);
             t1Size = static_cast<int32_t>(t1Dim); // TND只有三个数值 T:0 N:1 D:2
             t2Size = static_cast<int32_t>(t2Dim);
@@ -627,6 +627,15 @@ bool DenseLightningIndexerKLLossGradTilingGeneralRegbase::CrossShapeVerify()
                         Ops::Base::ToString(std::vector<const gert::Shape*>{&queryIndexShape, &keyIndexShape}).c_str(),
                         "The query and key head dimensions D must match"),
                     return false);
+        // 验证S2：kernel 以 attnSoftmaxL1Norm 的 maxSeqlenK 作为行宽写 softmaxOut，
+        // 若 key 的 S2 更大，会越过 softmaxOut 张量边界，必须在 host 侧拒绝。
+        OP_CHECK_IF(
+            attnSoftmaxL1Shape[3] != s2Len,
+            OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(
+                opName, "k, attn_softmax_l1_norm",
+                Ops::Base::ToString(std::vector<const gert::Shape*>{&keyIndexShape, &attnSoftmaxL1Shape}).c_str(),
+                "The key sequence dimensions S2 of these inputs must match"),
+            return false);
     }
     return true;
 }

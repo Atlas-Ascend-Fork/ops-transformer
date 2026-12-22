@@ -528,12 +528,18 @@ __aicore__ inline void DlikgBlockVec<TEMPLATE_ARGS>::ProcessVector3Deter(DLIKGra
             idx * PROCESS_KV_SIZE * constInfo.dSizeQueryIndex + vCoreKOffset * constInfo.dSizeQueryIndex;
         int64_t bmm3Offset = (accumS2Len + runInfo.s2BlockOffset + vCoreKOffset) * constInfo.dSizeQueryIndex;
         GlobalTensor<T> srcGm = mm3DeterResGm[mm3GmBaseOffset];
-        WaitFlag<AscendC::HardEvent::MTE3_MTE2>(mte2WaitMte3EventId);
-        DataCopy(dkTensor, srcGm, vRealKSize * constInfo.dSizeQueryIndex);
-        SetFlag<AscendC::HardEvent::MTE2_MTE3>(mte3WaitMte2EventId);
-        WaitFlag<AscendC::HardEvent::MTE2_MTE3>(mte3WaitMte2EventId);
-        DataCopy(bmm3Res[bmm3Offset], dkTensor, vRealKSize * constInfo.dSizeQueryIndex);
-        SetFlag<AscendC::HardEvent::MTE3_MTE2>(mte2WaitMte3EventId);
+        const int64_t rowsPerChunk = dkTensor.GetSize() / constInfo.dSizeQueryIndex;
+        for (int64_t rowOff = 0; rowOff < vRealKSize; rowOff += rowsPerChunk) {
+            const int64_t rows = Min(static_cast<int64_t>(vRealKSize) - rowOff, rowsPerChunk);
+            WaitFlag<AscendC::HardEvent::MTE3_MTE2>(mte2WaitMte3EventId);
+            DataCopy(dkTensor, srcGm[rowOff * constInfo.dSizeQueryIndex], rows * constInfo.dSizeQueryIndex);
+            SetFlag<AscendC::HardEvent::MTE2_MTE3>(mte3WaitMte2EventId);
+            WaitFlag<AscendC::HardEvent::MTE2_MTE3>(mte3WaitMte2EventId);
+            DataCopy(bmm3Res[bmm3Offset + rowOff * constInfo.dSizeQueryIndex], dkTensor,
+                     rows * constInfo.dSizeQueryIndex);
+            SetFlag<AscendC::HardEvent::MTE3_MTE2>(mte2WaitMte3EventId);
+        }
+
         CrossCoreSetFlag<0, PIPE_MTE3>(SYNC_C3_TO_V3_DETER_SA_FLAG);
     }
     SetAtomicNone();
