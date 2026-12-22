@@ -27,33 +27,17 @@ static constexpr Reg::CastTrait castTraitP1 = {Reg::RegLayout::ZERO, Reg::SatMod
                                                RoundMode::CAST_HYBRID};
 
 template <typename T, typename OUTPUT_T>
-__simd_callee__ inline void CastToOutputFromMul(RegTensor<half>& vregCastB16, RegTensor<OUTPUT_T>& vregCast,
-                                                RegTensor<T>& vregMul, MaskReg& mask)
+__simd_callee__ inline void CastToOutput(RegTensor<half>& vregCastB16, RegTensor<OUTPUT_T>& vregCast,
+                                         RegTensor<T>& vregSrc, MaskReg& mask)
 {
     if constexpr (!IsSameType<OUTPUT_T, int8_t>::value) {
         if constexpr (IsSameType<OUTPUT_T, hifloat8_t>::value) {
-            Cast<OUTPUT_T, T, castTraitP1>(vregCast, vregMul, mask);
+            Cast<OUTPUT_T, T, castTraitP1>(vregCast, vregSrc, mask);
         } else {
-            Cast<OUTPUT_T, T, castTraitP0>(vregCast, vregMul, mask);
+            Cast<OUTPUT_T, T, castTraitP0>(vregCast, vregSrc, mask);
         }
     } else {
-        Cast<half, T, castTraitP0>(vregCastB16, vregMul, mask);
-        Cast<OUTPUT_T, half, castTraitP0>(vregCast, vregCastB16, mask);
-    }
-}
-
-template <typename T, typename OUTPUT_T>
-__simd_callee__ inline void CastToOutputFromAdd(RegTensor<half>& vregCastB16, RegTensor<OUTPUT_T>& vregCast,
-                                                RegTensor<T>& vregAdd, MaskReg& mask)
-{
-    if constexpr (!IsSameType<OUTPUT_T, int8_t>::value) {
-        if constexpr (IsSameType<OUTPUT_T, hifloat8_t>::value) {
-            Cast<OUTPUT_T, T, castTraitP1>(vregCast, vregAdd, mask);
-        } else {
-            Cast<OUTPUT_T, T, castTraitP0>(vregCast, vregAdd, mask);
-        }
-    } else {
-        Cast<half, T, castTraitP0>(vregCastB16, vregAdd, mask);
+        Cast<half, T, castTraitP0>(vregCastB16, vregSrc, mask);
         Cast<OUTPUT_T, half, castTraitP0>(vregCast, vregCastB16, mask);
     }
 }

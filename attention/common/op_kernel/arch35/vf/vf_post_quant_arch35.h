@@ -48,7 +48,7 @@ __simd_vf__ void PostQuantPerChnlOffsetImplVF(__ubuf__ OUTPUT_T* dstUb, __ubuf__
                 LoadAlign<T, LoadDist::DIST_NORM>(vregInput, srcUb + i * floatRepSize + j * srcD + m * srcD);
                 Mul<T, MaskMergeMode::ZEROING>(vregMul, vregInput, vScale, preg_all);
                 Add<T, MaskMergeMode::ZEROING>(vreg_add, vregMul, vOffset, preg_all);
-                CastToOutputFromAdd<T, OUTPUT_T>(vregCastB16, vregCast, vreg_add, preg_all);
+                CastToOutput<T, OUTPUT_T>(vregCastB16, vregCast, vreg_add, preg_all);
                 StoreAlign<OUTPUT_T, StoreDist::DIST_PACK4_B32>(dstUb + i * floatRepSize + j * srcD + m * srcD,
                                                                 vregCast, preg_all);
             }
@@ -60,7 +60,7 @@ __simd_vf__ void PostQuantPerChnlOffsetImplVF(__ubuf__ OUTPUT_T* dstUb, __ubuf__
                 LoadAlign<T, LoadDist::DIST_NORM>(vregInput, srcUb + dLoops * floatRepSize + j * srcD + m * srcD);
                 Mul<T, MaskMergeMode::ZEROING>(vregMul, vregInput, vScale, preg_tail);
                 Add<T, MaskMergeMode::ZEROING>(vreg_add, vregMul, vOffset, preg_tail);
-                CastToOutputFromAdd<T, OUTPUT_T>(vregCastB16, vregCast, vreg_add, preg_tail);
+                CastToOutput<T, OUTPUT_T>(vregCastB16, vregCast, vreg_add, preg_tail);
                 StoreAlign<OUTPUT_T, StoreDist::DIST_PACK4_B32>(dstUb + dLoops * floatRepSize + j * srcD + m * srcD,
                                                                 vregCast, preg_tail);
             }
@@ -112,7 +112,7 @@ __simd_vf__ void PostQuantPerChnlNoOffsetImplVF(__ubuf__ OUTPUT_T* dstUb, __ubuf
                                                       preg_all);
                 LoadAlign<T, LoadDist::DIST_NORM>(vregInput, srcUb + i * floatRepSize + j * srcD + m * srcD);
                 Mul<T, MaskMergeMode::ZEROING>(vregMul, vregInput, vScale, preg_all);
-                CastToOutputFromMul<T, OUTPUT_T>(vregCastB16, vregCast, vregMul, preg_all);
+                CastToOutput<T, OUTPUT_T>(vregCastB16, vregCast, vregMul, preg_all);
                 StoreAlign<OUTPUT_T, StoreDist::DIST_PACK4_B32>(dstUb + i * floatRepSize + j * srcD + m * srcD,
                                                                 vregCast, preg_all);
             }
@@ -121,7 +121,7 @@ __simd_vf__ void PostQuantPerChnlNoOffsetImplVF(__ubuf__ OUTPUT_T* dstUb, __ubuf
                                                       preg_tail);
                 LoadAlign<T, LoadDist::DIST_NORM>(vregInput, srcUb + dLoops * floatRepSize + j * srcD + m * srcD);
                 Mul<T, MaskMergeMode::ZEROING>(vregMul, vregInput, vScale, preg_tail);
-                CastToOutputFromMul<T, OUTPUT_T>(vregCastB16, vregCast, vregMul, preg_tail);
+                CastToOutput<T, OUTPUT_T>(vregCastB16, vregCast, vregMul, preg_tail);
                 StoreAlign<OUTPUT_T, StoreDist::DIST_PACK4_B32>(dstUb + dLoops * floatRepSize + j * srcD + m * srcD,
                                                                 vregCast, preg_tail);
             }
