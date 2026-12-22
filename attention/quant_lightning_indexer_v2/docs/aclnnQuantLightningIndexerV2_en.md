@@ -4,6 +4,9 @@
 
 ## Applicable Products
 
+<!-- npu="960" id12 -->
+- <term>Ascend 960DT products</term>: Supported
+<!-- end id12 -->
 <!-- npu="950" id1 -->
 - <term>Ascend 950PR&950DT products</term>: Supported
 <!-- end id1 -->
@@ -76,10 +79,10 @@ aclnnStatus aclnnQuantLightningIndexerV2GetWorkspaceSize(
 
 ```Cpp
 aclnnStatus aclnnQuantLightningIndexerV2(
-    void             *workspace,
-    uint64_t          workspaceSize,
-    aclOpExecutor    *executor,
-    const aclrtStream stream)
+    void          *workspace,
+    uint64_t       workspaceSize,
+    aclOpExecutor *executor,
+    aclrtStream    stream)
 ```
 
 ## aclnnQuantLightningIndexerV2GetWorkspaceSize
@@ -91,6 +94,7 @@ aclnnStatus aclnnQuantLightningIndexerV2(
 > - Parameter dimensions: B (Batch Size) indicates the batch size of input samples, S (Sequence Length) indicates the sequence length of input samples, H (Head Size) indicates the hidden layer size, N (Head Num) indicates the number of heads, and D (Head Dim) indicates the size of the smallest unit in the hidden layer, where D=H/N. T indicates the sum of sequence lengths of input samples across all batches.
 > - S1 indicates S in the query shape, S2 indicates S in the key shape, T1 indicates T in the query shape, T2 indicates T in the key shape, N1 indicates N in the query shape, and N2 indicates N in the key shape.
 > - maxBlockNumPerSeq indicates the number of blocks corresponding to the maximum sequsedKOptional in each batch, and S2_MAX indicates the maximum value in sequsedKOptional.
+> - The table lists all parameter values and data types supported across products. Product restrictions follow the table.
 
   <table style="undefined;table-layout: fixed; width: 1601px"><colgroup>
   <col style="width: 264px">
@@ -118,13 +122,12 @@ aclnnStatus aclnnQuantLightningIndexerV2(
       <td>q</td>
       <td>Input</td>
       <td>Quantized query in the formula.</td>
-      <td>Empty tensors are not supported.</td>
-      <td>INT8, FLOAT8_e4m3fn, HIFLOAT8, FLOAT4_e2m1, INT4</td>
+      <td>The tensor must be nonempty.</td>
+      <td>INT8, INT4, FLOAT8_E4M3FN, HIFLOAT8, FLOAT4_E2M1, HIFLOAT4</td>
       <td>ND</td>
       <td>          <ul>
                 <li>When layoutQOptional is BSND, the shape is (B,S1,N1,D).</li>
                 <li>When layoutQOptional is TND, the shape is (T1,N1,D).</li>
-                <li>When quantMode is 7, INT4 is stored in packed form, and the D axis of the shape is still filled with the logical value 128.</li>
           </ul>
       </td>
       <td>x</td>
@@ -134,24 +137,20 @@ aclnnStatus aclnnQuantLightningIndexerV2(
       <td>Input</td>
       <td>The quantized Key in the formula.</td>
       <td>          <ul>
-                <li>Empty tensors are not supported.</li>
+                <li>The tensor must be nonempty.</li>
                 <li>block_num is the total number of blocks in PageAttention, and block_size is the number of tokens in a block.</li>
           </ul>
       </td>
-      <td>INT8, FLOAT8_e4m3fn, HIFLOAT8, FLOAT4_e2m1, INT4</td>
+      <td>INT8, INT4, FLOAT8_E4M3FN, HIFLOAT8, FLOAT4_E2M1, HIFLOAT4</td>
       <td>ND</td>
-      <td>          <ul>
-                <li>If layoutKOptional is PA_BBND, the shape is (block_num, block_size, N2, D); if BSND, the shape is (B,S2,N2,D); if TND, the shape is (T2,N2,D).</li>
-                <li>When quantMode is 7, INT4 is stored in packed form, and the D axis of the shape is still filled with the logical value 128.</li>
-          </ul>
-      </td>
+      <td>BSND: (B, S2, N2, D). TND: (T2, N2, D). PA_BBND: (block_num, block_size, N2, D).</td>
       <td>Only axis 0 may be non-contiguous when layoutKOptional is PA_BBND. For all other layouts, the tensor must be contiguous.</td>
     </tr>
     <tr>
       <td>w</td>
       <td>Input</td>
       <td>The weight coefficient W in the formula.</td>
-      <td>Empty tensors are not supported.</td>
+      <td>The tensor must be nonempty.</td>
       <td>FLOAT16, FLOAT32</td>
       <td>ND</td>
       <td>          <ul>
@@ -165,30 +164,20 @@ aclnnStatus aclnnQuantLightningIndexerV2(
       <td>qDescale</td>
       <td>Input</td>
       <td>Dequantization scale of Query in the formula.</td>
-      <td>Empty tensors are not supported.</td>
-      <td>FLOAT16, FLOAT32, FLOAT8_e8m0</td>
+      <td>The tensor must be nonempty.</td>
+      <td>FLOAT16, FLOAT32, FLOAT8_E8M0</td>
       <td>ND</td>
-      <td>          <ul>
-                <li>When quantMode is 3/5, the shape is (B,S1,N1,D/64,2) when layoutQOptional is BSND and (T1,N1,D/64,2) when layoutQOptional is TND.</li>
-                <li>When quantMode is 4, the shape is (1,).</li>
-                <li>In other use cases, the shape is the same as weights.</li>
-          </ul>
-      </td>
+      <td>For modes 1, 2, and 7, remove the last dimension of q. For mode 4, use (1,). For modes 3 and 5, replace the last dimension with (D/64, 2). For mode 6, replace it with D/64.</td>
       <td>x</td>
     </tr>
     <tr>
       <td>kDescale</td>
       <td>Input</td>
       <td>The Key dequantization coefficient in the formula.</td>
-      <td>Empty tensors are not supported.</td>
-      <td>FLOAT16, FLOAT32, FLOAT8_e8m0</td>
+      <td>The tensor must be nonempty.</td>
+      <td>FLOAT16, FLOAT32, FLOAT8_E8M0</td>
       <td>ND</td>
-      <td>          <ul>
-                <li>When quantMode is 3/5, the shapes corresponding to layoutKOptional PA_BBND, BSND, and TND are (block_num,block_size,N2,D/64,2), (B,S2,N2,D/64,2), and (T2,N2,D/64,2), respectively.</li>
-                <li>When quantMode is 4, the shape is (1,).</li>
-                <li>In other use cases, the shapes corresponding to layoutKOptional PA_BBND, BSND, and TND are (block_num,block_size,N2), (B,S2,N2), and (T2,N2), respectively.</li>
-          </ul>
-      </td>
+      <td>For modes 1, 2, and 7, remove the last dimension of k. For mode 4, use (1,). For modes 3 and 5, replace the last dimension with (D/64, 2). For mode 6, replace it with D/64.</td>
       <td>Only axis 0 may be non-contiguous when layoutKOptional is PA_BBND. For all other layouts, the tensor must be contiguous.</td>
     </tr>
     <tr>
@@ -256,7 +245,7 @@ aclnnStatus aclnnQuantLightningIndexerV2(
       <td>Input</td>
       <td>Indicates the block mapping table used for KV storage in PageAttention.</td>
       <td>          <ul>
-                <li>Empty tensors are not supported.</li>
+                <li>The tensor must be nonempty.</li>
                 <li>In PageAttention use cases, block_table must be two-dimensional. The first dimension length must equal B, and the second dimension length must not be less than maxBlockNumPerSeq.</li>
           </ul>
       </td>
@@ -269,10 +258,10 @@ aclnnStatus aclnnQuantLightningIndexerV2(
       <td>outputIdxOffsetOptional</td>
       <td>Input</td>
       <td>Offset of the output index.</td>
-      <td>-</td>
+      <td>Offsets must be nonnegative. The resulting indices must not exceed the maximum INT32 value.</td>
       <td>INT32</td>
       <td>ND</td>
-      <td>Shape is (B,S1,N2) when layoutQOptional is BSND and (T1,N2) when layoutQOptional is TND.</td>
+      <td>(B, S1, N2) for BSND or (T1, N2) for TND.</td>
       <td>x</td>
     </tr>
     <tr>
@@ -281,7 +270,7 @@ aclnnStatus aclnnQuantLightningIndexerV2(
       <td>Core splitting information passed in by the QuantLightningIndexerV2Metadata operator.</td>
       <td>          <ul>
                 <li>Includes the number of used cores, block size, and the start point of data processed by each core.</li>
-                <li>The length must be at least the result of rounding 8 * (aic_num + aiv_num) up to a multiple of 1024 elements. The AIC and AIV core counts are obtained from the current device. Passing an empty value is currently not supported.</li>
+                <li>Pass a nonempty tensor. The values aic_num and aiv_num are the AIC and AIV core counts of the current device.</li>
           </ul>
       </td>
       <td>INT32</td>
@@ -293,7 +282,7 @@ aclnnStatus aclnnQuantLightningIndexerV2(
       <td>topk</td>
       <td>Input</td>
       <td>Number of key token indexes to retain in the topK stage.</td>
-      <td>Supported range: [1, 8192].</td>
+      <td>The range is [1, 8192].</td>
       <td>INT64</td>
       <td>-</td>
       <td>-</td>
@@ -303,10 +292,7 @@ aclnnStatus aclnnQuantLightningIndexerV2(
       <td>quantMode</td>
       <td>Input</td>
       <td>Quantization mode.</td>
-      <td>          <ul>
-                <li>Values 1 (FLOAT8_e4m3fn quantization), 2 (Per-Token-Head quantization), 3 (MXFP8 quantization), 4 (HIFLOAT8 quantization), and 5 (MXFP4 quantization) are supported.</li>
-          </ul>
-      </td>
+      <td>1 (FP8), 2 (INT8), 3 (MXFP8), 4 (HIFLOAT8), 5 (MXFP4), 6 (HIFLOAT4), or 7 (INT4).</td>
       <td>INT64</td>
       <td>-</td>
       <td>-</td>
@@ -339,10 +325,7 @@ aclnnStatus aclnnQuantLightningIndexerV2(
       <td>layoutKOptional</td>
       <td>Input</td>
       <td>Identifies the data layout of input Key.</td>
-      <td>          <ul>
-                <li>Supports PA_BBND, BSND, and TND.</li>
-          </ul>
-      </td>
+      <td>Supported layouts are BSND, TND, and PA_BBND.</td>
       <td>STRING</td>
       <td>-</td>
       <td>-</td>
@@ -366,10 +349,7 @@ aclnnStatus aclnnQuantLightningIndexerV2(
       <td>cmpRatio</td>
       <td>Input</td>
       <td>Compression ratio of key.</td>
-      <td>          <ul>
-                <li>A positive integer within (0, 128].</li>
-          </ul>
-      </td>
+      <td>An integer in [1, 128]. A value of 1 disables compression.</td>
       <td>INT64</td>
       <td>-</td>
       <td>-</td>
@@ -379,10 +359,7 @@ aclnnStatus aclnnQuantLightningIndexerV2(
       <td>returnValue</td>
       <td>Input</td>
       <td>Indicates whether to output sparseValuesOut.</td>
-      <td>          <ul>
-                <li>1: output; 0: no output</li>
-          </ul>
-      </td>
+      <td>Set to 0 to omit scores or 1 to return them.</td>
       <td>INT64</td>
       <td>-</td>
       <td>-</td>
@@ -392,7 +369,7 @@ aclnnStatus aclnnQuantLightningIndexerV2(
       <td>sparseIndicesOut</td>
       <td>Output</td>
       <td>Indices output in the formula.</td>
-      <td>Empty tensors are not supported.</td>
+      <td>The tensor must be nonempty.</td>
       <td>INT32</td>
       <td>ND</td>
       <td>          <ul>
@@ -406,13 +383,10 @@ aclnnStatus aclnnQuantLightningIndexerV2(
       <td>sparseValuesOut</td>
       <td>Output</td>
       <td>Values corresponding to the Indices output in the formula.</td>
-      <td>          <ul>
-                <li>If returnValue is 1, valid values are output and invalid parts are filled with negative infinity in bf16; if returnValue is 0, an empty tensor with shape (0,) is output.</li>
-          </ul>
-      </td>
+      <td>Invalid scores are filled with -inf.</td>
       <td>BFLOAT16</td>
       <td>ND</td>
-      <td>If returnValue is 1, the shape is the same as that of sparseIndicesOut; if returnValue is 0, the shape is (0,).</td>
+      <td>Same as sparseIndicesOut for returnValue=1, or (0,) for returnValue=0.</td>
       <td>x</td>
     </tr>
     <tr>
@@ -428,7 +402,7 @@ aclnnStatus aclnnQuantLightningIndexerV2(
     <tr>
       <td>executor</td>
       <td>Output</td>
-      <td>Returns the op executor, which contains the operator computation flow.</td>
+      <td>Returns the operator executor containing the computation workflow.</td>
       <td>-</td>
       <td>-</td>
       <td>-</td>
@@ -438,34 +412,32 @@ aclnnStatus aclnnQuantLightningIndexerV2(
   </tbody>
   </table>
 
-<!-- npu="950" id10 -->
-- <term>Ascend 950PR&950DT products</term>:
-  - `layoutKOptional` additionally supports BSND and TND; PA_BBND, BSND, and TND are supported.
-  - `quantMode` supports 1 (FLOAT8_e4m3fn quantization), 2 (INT8 quantization), 3 (MXFP8 quantization), 4 (HIFLOAT8 quantization), and 5 (MXFP4 quantization).
-  - `cmpRatio` supports any positive integer in (0, 128].
-  - `returnValue` is supported.
+<!-- npu="A3,910b" id11 -->
+- <term>Atlas A3 products</term>, <term>Atlas A2 products</term>: In base mode, `quantMode` supports 2 (INT8) and 7 (INT4). K supports TND and PA_BBND. topk ranges from 1 to 2048. The supported compression ratios are 1, 2, 4, 8, 16, 32, 64, and 128. When N1 of q is 64, use PA_BBND for K. Pass nullptr for outputIdxOffsetOptional and set returnValue to 0.
+  - Use INT8 for q and k in mode 2 and INT4 in mode 7. Both modes use FLOAT16 for w, qDescale, and kDescale.
+  - When `quantMode` is 7: query N1 supports [1, 64], and key N2 supports only 1; q and k are stored in packed INT4 (each byte carries 2 signed int4 elements, with the low nibble being the even-indexed element, two's complement representation of -8..7, zero_point=0), and the D axis of the shape is still filled with the logical value 128; the shapes of qDescale and kDescale are consistent with those when `quantMode` is 2 (per-token scale).
+  - For `quantMode` 7 and PA_BBND, the stride of k along axis 0 must be a positive even number of INT4 elements.
+  - When `layoutQOptional` is TND, the full lengths specified by `cuSeqlensQOptional` are used. Pass nullptr for `sequsedQOptional`.
+<!-- end id11 -->
+<!-- npu="950" id20 -->
+- <term>Ascend 950PR&950DT products</term>: `quantMode` supports modes 1 through 5.
+<!-- end id20 -->
+<!-- npu="960" id13 -->
+- <term>Ascend 960DT products</term>: `quantMode` supports modes 1 through 6.
+  - When `quantMode` is 6, q and k use HIFLOAT4, and w, qDescale, and kDescale use FLOAT32.
+  - The logical head dimension D of q and k is 128. Each byte stores two HIFLOAT4 elements. For PA_BBND, the stride of k along axis 0 must be a positive even number of HIFLOAT4 elements.
+  - qDescale and kDescale match the shapes of q and k, respectively, except that the last dimension is D/64 (2). Each FLOAT32 element holds 32 bits of encoded scale data. Preserve the original bit pattern.
+<!-- end id13 -->
+<!-- npu="950,960" id10 -->
+- <term>Ascend 950PR&950DT products</term>, <term>Ascend 960DT products</term>: Use outputIdxOffsetOptional to specify output index offsets. returnValue accepts 0 and 1. The following rules apply to modes 1 through 5.
   - query and key: FLOAT8_e4m3fn is supported when `quantMode` is 1/3, INT8 is supported when `quantMode` is 2, HIFLOAT8 is supported when `quantMode` is 4, and FLOAT4_e2m1 is supported when `quantMode` is 5.
   - qDescale and kDescale: FLOAT32 is supported when `quantMode` is 1/4, FLOAT16 is supported when `quantMode` is 2, and FLOAT8_e8m0 is supported when `quantMode` is 3/5.
   - weights: FLOAT16 is supported when `quantMode` is 2, and FLOAT32 is supported when `quantMode` is 1/3/4/5.
-  - query: N1 supports [1, 64]; key: N2 supports only 1.
-  - cuSeqlensQOptional cannot be passed in when layoutQOptional is BSND; cuSeqlensKOptional cannot be passed in when layoutKOptional is BSND or PA_BBND.
-  - When layoutKOptional is PA_BBND, blockTableOptional must be passed in; otherwise, it must not be passed in.
+  - When `quantMode` is 3/5, `qDescale` and `kDescale` have 1 more dimension than `q` and `k` respectively, with consistent prefix dimensions and the last two dimensions of (D/64, 2); D must be a multiple of 64, and each scale corresponds to 32 consecutive logical elements along the D dimension.
+  - cuSeqlensQOptional and cuSeqlensKOptional apply only to Q and K in TND layout, respectively.
+  - blockTableOptional is required and used only when layoutKOptional is PA_BBND.
+  - When the input parameter layoutQOptional is TND, cuSeqlensQOptional must be passed in. If sequsedQOptional is also passed in, ensure that the query length of each batch passed in by sequsedQOptional does not exceed the q sequence length of each batch calculated based on cuSeqlensQOptional. When the q sequence length seqlen1 passed in by sequsedQOptional for a batch is less than the query length seqlen2 calculated based on cuSeqlensQOptional, the TND Padding feature is enabled, and the sparseIndicesOut and sparseValuesOut of the query output for the difference between seqlen2 and seqlen1 in that batch are all set to invalid values. In some long-sequence use cases, if too much invalid data needs to be padded, aicore execution may time out due to hardware limitations. Calculate the amount of data to be padded using (seqlen2 - seqlen1) * topk. It is recommended to keep this amount within 400 million.
 <!-- end id10 -->
-<!-- npu="A3,910b" id11 -->
-- <term>Atlas A3 products</term>, <term>Atlas A2 products</term>:
-  - `layoutKOptional` supports PA_BBND and TND: when q N1 is 64, only PA_BBND is supported; for other N1 values, both PA_BBND and TND are supported. PA_BBND requires `blockTableOptional` and `sequsedKOptional`; TND requires `cuSeqlensKOptional`.
-  - `quantMode` supports 2 (Per-Token-Head INT8 quantization) and 7 (Per-Token-Head INT4 quantization, W4A4 full quantization; the torch side sends packed uint8 and quantMode=7 confirms the int4 carrier; the aclnn C++ side supports direct transfer of real int4 tensors).
-  - `cmpRatio` supports only powers of 2 in the range of [1, 128], namely 1/2/4/8/16/32/64/128.
-  - `outputIdxOffsetOptional` is not supported.
-  - `returnValue` is not supported.
-  - query and key: INT8 is supported when `quantMode` is 2, and INT4 is supported when `quantMode` is 7; FLOAT8_e4m3fn, HIFLOAT8, and FLOAT4_e2m1 are not supported.
-  - qDescale and kDescale: FLOAT16 is supported, while FLOAT32 and FLOAT8_e8m0 are not supported.
-  - weights: FLOAT16 is supported, while FLOAT32 is not supported.
-  - When `quantMode` is 7: query N1 supports [1, 64], and key N2 supports only 1; q and k are stored in packed INT4 (each byte carries 2 signed int4 elements, with the low nibble being the even-indexed element, two's complement representation of -8..7, zero_point=0), and the D axis of the shape is still filled with the logical value 128; the shapes of qDescale and kDescale are consistent with those when `quantMode` is 2 (per-token scale).
-  - query N1 supports [1, 64], and k N2 supports only 1.
-  - topk supports only [1, 2048].
-  - When `layoutQOptional` is TND, `sequsedQOptional` is not consumed (computation uses the full length of `cuSeqlensQOptional`); passing it in is not required.
-<!-- end id11 -->
 
 - **Return value**
 
@@ -479,8 +451,8 @@ aclnnStatus aclnnQuantLightningIndexerV2(
     <col style="width: 671px">
     </colgroup>
         <thead>
-            <th>Return Value</th>
             <th>Error Code</th>
+            <th>Value</th>
             <th>Description</th>
         </thead>
         <tbody>
@@ -547,385 +519,493 @@ aclnnStatus aclnnQuantLightningIndexerV2(
 
 ## Constraints
 
-- headdim supports 128 (when `quantMode` is 7, INT4 is stored in packed form, and the D axis of the shape is still filled with the logical value 128).
+- The supported head dimension is 128.
 - block_size must be a multiple of 16, with a maximum supported value of 1024.
-- When `quantMode` is 7 (Atlas A3/A2 series, W4A4 INT4 full quantization):
-  - The data type of q and k is INT4 (packed storage, each byte carries 2 signed int4 elements, with the low nibble being the even-indexed element, two's complement representation of -8..7, zero_point=0), and the D axis of the shape is still filled with the logical value 128.
-  - query N1 supports only 64, and key N2 supports only 1.
-  - qDescale and kDescale are FLOAT16, and their shapes are consistent with those when `quantMode` is 2 (per-token-head granularity).
-  - When `layoutKOptional` is PA_BBND, stride0 of k (the D-axis stride, counted in logical elements) must be an even number (2-element aligned).
 - When `layoutKOptional` is not PA_BBND, `layoutQOptional` and `layoutKOptional` must be consistent.
-- When `quantMode` is 3/5, `qDescale` and `kDescale` have 1 more dimension than `q` and `k` respectively, with consistent prefix dimensions and the last two dimensions of (D/64, 2); D must be a multiple of 64, and each scale corresponds to 32 consecutive logical elements along the D dimension.
-- When the input parameter layoutQOptional is TND, cuSeqlensQOptional must be passed in. If sequsedQOptional is also passed in, ensure that the query length of each batch passed in by sequsedQOptional does not exceed the q sequence length of each batch calculated based on cuSeqlensQOptional. When the q sequence length seqlen1 passed in by sequsedQOptional for a batch is less than the query length seqlen2 calculated based on cuSeqlensQOptional, the TND Padding feature is enabled, and the sparseIndicesOut and sparseValuesOut of the query output for the difference between seqlen2 and seqlen1 in that batch are all set to invalid values. In some long-sequence use cases, if too much invalid data needs to be padded, aicore execution may time out due to hardware limitations. Calculate the amount of data to be padded using (seqlen2 - seqlen1) * topk. It is recommended to keep this amount within 400 million. Note: on Atlas A3 products and Atlas A2 products, when `layoutQOptional` is TND, `sequsedQOptional` is not consumed (computation uses the full length of `cuSeqlensQOptional`).
 - **Deterministic computation:** aclnnQuantLightningIndexerV2 defaults to a deterministic implementation.
 - **Batch consistency:** Batch consistency is supported by default: provided that the input samples and their computation parameters remain unchanged and the accompanying metadata is regenerated for the current batch, the sparseIndicesOut of the same sample and its corresponding sparseValuesOut are independent of the size and position of the batch in which it resides.
 
-## Example
+## Examples
 
-The following sample code is for reference only. For details about compilation and execution, see [Compile and Run Samples](../../../docs/en/context/compile_and_run_sample.md).
+For build and run instructions, see [Compile and Run Samples](../../../docs/en/context/compile_and_run_sample.md).
 
-```Cpp
-/**
- * Copyright (c) 2026 Huawei Technologies Co., Ltd.
- * This program is free software, you can redistribute it and/or modify it under the terms and conditions of
- * CANN Open Software License Agreement Version 2.0 (the "License").
- * Please refer to the License for details. You may not use this file except in compliance with the License.
- * THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
- * INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
- * See LICENSE in the root of the software repository for the full text of the License.
- */
+<!-- npu="950,960" id31 -->
+- <term>Ascend 950PR&950DT products</term>, <term>Ascend 960DT products</term>
 
-/*!
- * \file test_aclnn_quant_lightning_indexer_v2.cpp
- * \brief
- */
-#include <iostream>
-#include <vector>
-#include <cmath>
-#include <cstring>
-#include "securec.h"
-#include "acl/acl.h"
-#include "aclnnop/aclnn_quant_lightning_indexer_v2.h"
-#include "aclnnop/aclnn_quant_lightning_indexer_v2_metadata.h"
-#include "aclnn/opdev/platform.h"
+  ```cpp
+  /**
+   * Copyright (c) 2026 Huawei Technologies Co., Ltd.
+   * This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+   * CANN Open Software License Agreement Version 2.0 (the "License").
+   * Please refer to the License for details. You may not use this file except in compliance with the License.
+   * THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+   * INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+   * See LICENSE in the root of the software repository for the full text of the License.
+   */
 
-using namespace std;
+  /*!
+   * \file test_aclnn_quant_lightning_indexer_v2.cpp
+   * \brief
+   */
+  #include <iostream>
+  #include <vector>
+  #include <cmath>
+  #include <cstring>
+  #include "securec.h"
+  #include "acl/acl.h"
+  #include "aclnnop/aclnn_quant_lightning_indexer_v2.h"
+  #include "aclnnop/aclnn_quant_lightning_indexer_v2_metadata.h"
+  #include "aclnn/opdev/platform.h"
 
-namespace {
+  using namespace std;
 
-#define CHECK_RET(cond) ((cond) ? true :(false))
+  namespace {
 
-#define LOG_PRINT(message, ...)     \
-  do {                              \
-    (void)printf(message, ##__VA_ARGS__); \
-  } while (0)
+  constexpr int64_t METADATA_ALIGNMENT = 1024; // int32元素数
 
-int64_t GetShapeSize(const std::vector<int64_t>& shape) {
-  int64_t shapeSize = 1;
-  for (auto i : shape) {
-    shapeSize *= i;
-  }
-  return shapeSize;
-}
+  #define CHECK_RET(cond) ((cond) ? true : (false))
 
-int Init(int32_t deviceId, aclrtStream* stream) {
-  auto ret = aclInit(nullptr);
-  if (!CHECK_RET(ret == ACL_SUCCESS)) {
-    LOG_PRINT("aclInit failed. ERROR: %d\n", ret);
-    return ret;
-  }
-  ret = aclrtSetDevice(deviceId);
-  if (!CHECK_RET(ret == ACL_SUCCESS)) {
-    LOG_PRINT("aclrtSetDevice failed. ERROR: %d\n", ret);
-    return ret;
-  }
-  ret = aclrtCreateStream(stream);
-  if (!CHECK_RET(ret == ACL_SUCCESS)) {
-    LOG_PRINT("aclrtCreateStream failed. ERROR: %d\n", ret);
-    return ret;
-  }
-  return 0;
-}
+  #define LOG_PRINT(message, ...) \
+      do { \
+          (void)printf(message, ##__VA_ARGS__); \
+      } while (0)
 
-template <typename T>
-int CreateAclTensor(const std::vector<T>& hostData, const std::vector<int64_t>& shape, void** deviceAddr,
-                    aclDataType dataType, aclTensor** tensor) {
-  auto size = GetShapeSize(shape) * sizeof(T);
-  auto ret = aclrtMalloc(deviceAddr, size, ACL_MEM_MALLOC_HUGE_FIRST);
-  if (!CHECK_RET(ret == ACL_SUCCESS)) {
-    LOG_PRINT("aclrtMalloc failed. ERROR: %d\n", ret);
-    return ret;
+  int64_t GetShapeSize(const std::vector<int64_t>& shape)
+  {
+      int64_t shapeSize = 1;
+      for (auto i : shape) {
+          shapeSize *= i;
+      }
+      return shapeSize;
   }
 
-  ret = aclrtMemcpy(*deviceAddr, size, hostData.data(), size, ACL_MEMCPY_HOST_TO_DEVICE);
-  if (!CHECK_RET(ret == ACL_SUCCESS)) {
-    LOG_PRINT("aclrtMemcpy failed. ERROR: %d\n", ret);
-    return ret;
+  int Init(int32_t deviceId, aclrtStream* stream)
+  {
+      auto ret = aclInit(nullptr);
+      if (!CHECK_RET(ret == ACL_SUCCESS)) {
+          LOG_PRINT("aclInit failed. ERROR: %d\n", ret);
+          return ret;
+      }
+      ret = aclrtSetDevice(deviceId);
+      if (!CHECK_RET(ret == ACL_SUCCESS)) {
+          LOG_PRINT("aclrtSetDevice failed. ERROR: %d\n", ret);
+          return ret;
+      }
+      ret = aclrtCreateStream(stream);
+      if (!CHECK_RET(ret == ACL_SUCCESS)) {
+          LOG_PRINT("aclrtCreateStream failed. ERROR: %d\n", ret);
+          return ret;
+      }
+      return 0;
   }
 
-  std::vector<int64_t> strides(shape.size(), 1);
-  for (int64_t i = shape.size() - 2; i >= 0; i--) {
-    strides[i] = shape[i + 1] * strides[i + 1];
+  template <typename T>
+  int CreateAclTensor(const std::vector<T>& hostData, const std::vector<int64_t>& shape, void** deviceAddr,
+                      aclDataType dataType, aclTensor** tensor)
+  {
+      auto size = GetShapeSize(shape) * sizeof(T);
+      auto ret = aclrtMalloc(deviceAddr, size, ACL_MEM_MALLOC_HUGE_FIRST);
+      if (!CHECK_RET(ret == ACL_SUCCESS)) {
+          LOG_PRINT("aclrtMalloc failed. ERROR: %d\n", ret);
+          return ret;
+      }
+
+      ret = aclrtMemcpy(*deviceAddr, size, hostData.data(), size, ACL_MEMCPY_HOST_TO_DEVICE);
+      if (!CHECK_RET(ret == ACL_SUCCESS)) {
+          LOG_PRINT("aclrtMemcpy failed. ERROR: %d\n", ret);
+          return ret;
+      }
+
+      std::vector<int64_t> strides(shape.size(), 1);
+      for (int64_t i = shape.size() - 2; i >= 0; i--) {
+          strides[i] = shape[i + 1] * strides[i + 1];
+      }
+
+      *tensor = aclCreateTensor(shape.data(), shape.size(), dataType, strides.data(), 0, aclFormat::ACL_FORMAT_ND,
+                                shape.data(), shape.size(), *deviceAddr);
+      return 0;
   }
 
-  *tensor = aclCreateTensor(shape.data(), shape.size(), dataType, strides.data(), 0, aclFormat::ACL_FORMAT_ND,
-                            shape.data(), shape.size(), *deviceAddr);
-  return 0;
-}
+  struct TensorResources {
+      void* queryDeviceAddr = nullptr;
+      void* keyDeviceAddr = nullptr;
+      void* weightsDeviceAddr = nullptr;
+      void* qScaleDeviceAddr = nullptr;
+      void* kScaleDeviceAddr = nullptr;
+      void* metadataDeviceAddr = nullptr;
+      void* sparseIndicesDeviceAddr = nullptr;
+      void* sparseValuesDeviceAddr = nullptr;
 
-struct TensorResources {
-    void* queryDeviceAddr = nullptr;
-    void* keyDeviceAddr = nullptr;
-    void* weightsDeviceAddr = nullptr;
-    void* qScaleDeviceAddr = nullptr;
-    void* kScaleDeviceAddr = nullptr;
-    void* metadataDeviceAddr = nullptr;
-    void* sparseIndicesDeviceAddr = nullptr;
-    void* sparseValuesDeviceAddr = nullptr;
+      aclTensor* queryTensor = nullptr;
+      aclTensor* keyTensor = nullptr;
+      aclTensor* weightsTensor = nullptr;
+      aclTensor* qScaleTensor = nullptr;
+      aclTensor* kScaleTensor = nullptr;
+      aclTensor* metadataTensor = nullptr;
+      aclTensor* sparseIndicesTensor = nullptr;
+      aclTensor* sparseValuesTensor = nullptr;
+  };
 
-    aclTensor* queryTensor = nullptr;
-    aclTensor* keyTensor = nullptr;
-    aclTensor* weightsTensor = nullptr;
-    aclTensor* qScaleTensor = nullptr;
-    aclTensor* kScaleTensor = nullptr;
-    aclTensor* metadataTensor = nullptr;
-    aclTensor* sparseIndicesTensor = nullptr;
-    aclTensor* sparseValuesTensor = nullptr;
-};
+  int InitializeTensors(TensorResources& resources)
+  {
+      int64_t B = 2;
+      int64_t S1 = 4;
+      int64_t S2 = 8;
+      int64_t N1 = 64;
+      int64_t N2 = 1;
+      int64_t D = 128;
+      int64_t topk = 512;
 
-int InitializeTensors(TensorResources& resources) {
-    int64_t B = 2;
-    int64_t S1 = 4;
-    int64_t S2 = 8;
-    int64_t N1 = 64;
-    int64_t N2 = 1;
-    int64_t D = 128;
-    int64_t topk = 512;
+      std::vector<int64_t> queryShape = {B, S1, N1, D};
+      std::vector<int64_t> keyShape = {B, S2, N2, D};
+      std::vector<int64_t> weightsShape = {B, S1, N1};
+      std::vector<int64_t> qScaleShape = {B, S1, N1};
+      std::vector<int64_t> kScaleShape = {B, S2, N2};
+      uint32_t aicCoreNum = 0;
+      uint32_t aivCoreNum = 0;
+      if (aclrtGetResInCurrentThread(ACL_RT_DEV_RES_CUBE_CORE, &aicCoreNum) != ACL_SUCCESS) {
+          LOG_PRINT("Failed to query AIC count\n");
+          return ACL_ERROR_INVALID_PARAM;
+      }
+      if (aclrtGetResInCurrentThread(ACL_RT_DEV_RES_VECTOR_CORE, &aivCoreNum) != ACL_SUCCESS) {
+          LOG_PRINT("Failed to query AIV count\n");
+          return ACL_ERROR_INVALID_PARAM;
+      }
+      const int64_t metadataCoreSize = 8LL * (aicCoreNum + aivCoreNum);
+      std::vector<int64_t> metadataShape = {(metadataCoreSize + METADATA_ALIGNMENT - 1) / METADATA_ALIGNMENT *
+                                            METADATA_ALIGNMENT};
+      std::vector<int64_t> sparseIndicesShape = {B, S1, N2, topk};
+      std::vector<int64_t> sparseValuesShape = {B, S1, N2, topk};
 
-    std::vector<int64_t> queryShape = {B, S1, N1, D};
-    std::vector<int64_t> keyShape = {B, S2, N2, D};
-    std::vector<int64_t> weightsShape = {B, S1, N1};
-    std::vector<int64_t> qScaleShape = {B, S1, N1};
-    std::vector<int64_t> kScaleShape = {B, S2, N2};
-    uint32_t aicCoreNum = 0;
-    uint32_t aivCoreNum = 0;
-    if (aclrtGetResInCurrentThread(ACL_RT_DEV_RES_CUBE_CORE, &aicCoreNum) != ACL_SUCCESS) {
-        LOG_PRINT("Failed to query AIC count\n");
-        return ACL_ERROR_INVALID_PARAM;
-    }
-    if (aclrtGetResInCurrentThread(ACL_RT_DEV_RES_VECTOR_CORE, &aivCoreNum) != ACL_SUCCESS) {
-        LOG_PRINT("Failed to query AIV count\n");
-        return ACL_ERROR_INVALID_PARAM;
-    }
-    constexpr int64_t METADATA_ALIGNMENT = 1024;
-    const int64_t metadataCoreSize = 8LL * (aicCoreNum + aivCoreNum);
-    std::vector<int64_t> metadataShape = {(metadataCoreSize + METADATA_ALIGNMENT - 1) / METADATA_ALIGNMENT *
-                                          METADATA_ALIGNMENT};
-    std::vector<int64_t> sparseIndicesShape = {B, S1, N2, topk};
-    std::vector<int64_t> sparseValuesShape = {B, S1, N2, topk};
+      int64_t queryShapeSize = GetShapeSize(queryShape);
+      int64_t keyShapeSize = GetShapeSize(keyShape);
+      int64_t weightsShapeSize = GetShapeSize(weightsShape);
+      int64_t qScaleShapeSize = GetShapeSize(qScaleShape);
+      int64_t kScaleShapeSize = GetShapeSize(kScaleShape);
+      int64_t metadataShapeSize = GetShapeSize(metadataShape);
+      int64_t sparseIndicesShapeSize = GetShapeSize(sparseIndicesShape);
+      int64_t sparseValuesShapeSize = GetShapeSize(sparseValuesShape);
 
-    int64_t queryShapeSize = GetShapeSize(queryShape);
-    int64_t keyShapeSize = GetShapeSize(keyShape);
-    int64_t weightsShapeSize = GetShapeSize(weightsShape);
-    int64_t qScaleShapeSize = GetShapeSize(qScaleShape);
-    int64_t kScaleShapeSize = GetShapeSize(kScaleShape);
-    int64_t metadataShapeSize = GetShapeSize(metadataShape);
-    int64_t sparseIndicesShapeSize = GetShapeSize(sparseIndicesShape);
-    int64_t sparseValuesShapeSize = GetShapeSize(sparseValuesShape);
+      std::vector<uint8_t> queryHostData(queryShapeSize, 0x38);
+      std::vector<uint8_t> keyHostData(keyShapeSize, 0x38);
+      std::vector<float> weightsHostData(weightsShapeSize, 0.01f);
+      std::vector<float> qScaleHostData(qScaleShapeSize, 1.0f);
+      std::vector<float> kScaleHostData(kScaleShapeSize, 1.0f);
+      std::vector<int32_t> metadataHostData(metadataShapeSize, 0);
+      std::vector<int32_t> sparseIndicesHostData(sparseIndicesShapeSize, 0);
+      std::vector<uint16_t> sparseValuesHostData(sparseValuesShapeSize, 0);
 
-    // 0x38 is the FLOAT8_E4M3FN encoding of 1.0.
-    std::vector<uint8_t> queryHostData(queryShapeSize, 0x38);
-    std::vector<uint8_t> keyHostData(keyShapeSize, 0x38);
-    std::vector<float> weightsHostData(weightsShapeSize, 0.01f);
-    std::vector<float> qScaleHostData(qScaleShapeSize, 1.0f);
-    std::vector<float> kScaleHostData(kScaleShapeSize, 1.0f);
-    std::vector<int32_t> metadataHostData(metadataShapeSize, 0);
-    std::vector<int32_t> sparseIndicesHostData(sparseIndicesShapeSize, 0);
-    std::vector<uint16_t> sparseValuesHostData(sparseValuesShapeSize, 0);
+      int ret = CreateAclTensor(queryHostData, queryShape, &resources.queryDeviceAddr, aclDataType::ACL_FLOAT8_E4M3FN,
+                                &resources.queryTensor);
+      if (!CHECK_RET(ret == ACL_SUCCESS)) {
+          return ret;
+      }
 
-    int ret = CreateAclTensor(queryHostData, queryShape, &resources.queryDeviceAddr,
-                              aclDataType::ACL_FLOAT8_E4M3FN, &resources.queryTensor);
-    if (!CHECK_RET(ret == ACL_SUCCESS)) { return ret; }
+      ret = CreateAclTensor(keyHostData, keyShape, &resources.keyDeviceAddr, aclDataType::ACL_FLOAT8_E4M3FN,
+                            &resources.keyTensor);
+      if (!CHECK_RET(ret == ACL_SUCCESS)) {
+          return ret;
+      }
 
-    ret = CreateAclTensor(keyHostData, keyShape, &resources.keyDeviceAddr,
-                          aclDataType::ACL_FLOAT8_E4M3FN, &resources.keyTensor);
-    if (!CHECK_RET(ret == ACL_SUCCESS)) { return ret; }
+      ret = CreateAclTensor(weightsHostData, weightsShape, &resources.weightsDeviceAddr, aclDataType::ACL_FLOAT,
+                            &resources.weightsTensor);
+      if (!CHECK_RET(ret == ACL_SUCCESS)) {
+          return ret;
+      }
 
-    ret = CreateAclTensor(weightsHostData, weightsShape, &resources.weightsDeviceAddr,
-                          aclDataType::ACL_FLOAT, &resources.weightsTensor);
-    if (!CHECK_RET(ret == ACL_SUCCESS)) { return ret; }
+      ret = CreateAclTensor(qScaleHostData, qScaleShape, &resources.qScaleDeviceAddr, aclDataType::ACL_FLOAT,
+                            &resources.qScaleTensor);
+      if (!CHECK_RET(ret == ACL_SUCCESS)) {
+          return ret;
+      }
 
-    ret = CreateAclTensor(qScaleHostData, qScaleShape, &resources.qScaleDeviceAddr,
-                          aclDataType::ACL_FLOAT, &resources.qScaleTensor);
-    if (!CHECK_RET(ret == ACL_SUCCESS)) { return ret; }
+      ret = CreateAclTensor(kScaleHostData, kScaleShape, &resources.kScaleDeviceAddr, aclDataType::ACL_FLOAT,
+                            &resources.kScaleTensor);
+      if (!CHECK_RET(ret == ACL_SUCCESS)) {
+          return ret;
+      }
 
-    ret = CreateAclTensor(kScaleHostData, kScaleShape, &resources.kScaleDeviceAddr,
-                          aclDataType::ACL_FLOAT, &resources.kScaleTensor);
-    if (!CHECK_RET(ret == ACL_SUCCESS)) { return ret; }
+      ret = CreateAclTensor(metadataHostData, metadataShape, &resources.metadataDeviceAddr, aclDataType::ACL_INT32,
+                            &resources.metadataTensor);
+      if (!CHECK_RET(ret == ACL_SUCCESS)) {
+          return ret;
+      }
 
-    ret = CreateAclTensor(metadataHostData, metadataShape, &resources.metadataDeviceAddr,
-                          aclDataType::ACL_INT32, &resources.metadataTensor);
-    if (!CHECK_RET(ret == ACL_SUCCESS)) { return ret; }
+      ret = CreateAclTensor(sparseIndicesHostData, sparseIndicesShape, &resources.sparseIndicesDeviceAddr,
+                            aclDataType::ACL_INT32, &resources.sparseIndicesTensor);
+      if (!CHECK_RET(ret == ACL_SUCCESS)) {
+          return ret;
+      }
 
-    ret = CreateAclTensor(sparseIndicesHostData, sparseIndicesShape, &resources.sparseIndicesDeviceAddr,
-                          aclDataType::ACL_INT32, &resources.sparseIndicesTensor);
-    if (!CHECK_RET(ret == ACL_SUCCESS)) { return ret; }
+      ret = CreateAclTensor(sparseValuesHostData, sparseValuesShape, &resources.sparseValuesDeviceAddr,
+                            aclDataType::ACL_BF16, &resources.sparseValuesTensor);
+      if (!CHECK_RET(ret == ACL_SUCCESS)) {
+          return ret;
+      }
 
-    ret = CreateAclTensor(sparseValuesHostData, sparseValuesShape, &resources.sparseValuesDeviceAddr,
-                          aclDataType::ACL_BF16, &resources.sparseValuesTensor);
-    if (!CHECK_RET(ret == ACL_SUCCESS)) { return ret; }
-
-    return ACL_SUCCESS;
-}
-
-int ExecuteQuantLightningIndexerV2(TensorResources& resources, aclrtStream stream,
-                                   void** workspaceAddr, uint64_t* workspaceSize) {
-    int64_t topk = 512;
-    int64_t quantMode = 1;
-    int64_t maskMode = 0;
-    int64_t cmpRatio = 1;
-    int64_t returnValue = 1;
-    constexpr const char layoutQStr[] = "BSND";
-    constexpr const char layoutKStr[] = "BSND";
-    constexpr size_t layoutQLen = sizeof(layoutQStr);
-    constexpr size_t layoutKLen = sizeof(layoutKStr);
-    char layoutQ[layoutQLen];
-    char layoutK[layoutKLen];
-    errno_t memcpyRet = memcpy_s(layoutQ, sizeof(layoutQ), layoutQStr, layoutQLen);
-    if (!CHECK_RET(memcpyRet == 0)) {
-        LOG_PRINT("memcpy_s layoutQ failed. ERROR: %d\n", memcpyRet);
-        return -1;
-    }
-    memcpyRet = memcpy_s(layoutK, sizeof(layoutK), layoutKStr, layoutKLen);
-    if (!CHECK_RET(memcpyRet == 0)) {
-        LOG_PRINT("memcpy_s layoutK failed. ERROR: %d\n", memcpyRet);
-        return -1;
-    }
-    // Generate the split metadata for the inputs before running the operator.
-    uint64_t metadataWorkspaceSize = 0;
-    aclOpExecutor* metadataExecutor = nullptr;
-    int ret = aclnnQuantLightningIndexerV2MetadataGetWorkspaceSize(
-        nullptr, nullptr, nullptr, nullptr, nullptr,
-        64, 1, 128, topk, quantMode, 2, 4, 8, layoutQ, layoutK, maskMode, cmpRatio,
-        resources.metadataTensor, &metadataWorkspaceSize, &metadataExecutor);
-    if (!CHECK_RET(ret == ACL_SUCCESS)) { return ret; }
-    void* metadataWorkspace = nullptr;
-    if (metadataWorkspaceSize > 0) {
-        ret = aclrtMalloc(&metadataWorkspace, metadataWorkspaceSize, ACL_MEM_MALLOC_HUGE_FIRST);
-        if (!CHECK_RET(ret == ACL_SUCCESS)) { return ret; }
-    }
-    ret = aclnnQuantLightningIndexerV2Metadata(metadataWorkspace, metadataWorkspaceSize, metadataExecutor, stream);
-    auto syncRet = aclrtSynchronizeStream(stream);
-    if (metadataWorkspace != nullptr) { aclrtFree(metadataWorkspace); }
-    if (!CHECK_RET(ret == ACL_SUCCESS)) { return ret; }
-    if (!CHECK_RET(syncRet == ACL_SUCCESS)) { return syncRet; }
-
-    aclOpExecutor* executor;
-
-    ret = aclnnQuantLightningIndexerV2GetWorkspaceSize(
-        resources.queryTensor, resources.keyTensor, resources.weightsTensor,
-        resources.qScaleTensor, resources.kScaleTensor,
-        nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
-        resources.metadataTensor,
-        topk, quantMode, -1, layoutQ, layoutK, maskMode, cmpRatio, returnValue,
-        resources.sparseIndicesTensor, resources.sparseValuesTensor,
-        workspaceSize, &executor);
-
-    if (!CHECK_RET(ret == ACL_SUCCESS)) {
-        LOG_PRINT("aclnnQuantLightningIndexerV2GetWorkspaceSize failed. ERROR: %d\n", ret);
-        return ret;
-    }
-
-    if (*workspaceSize > 0ULL) {
-        ret = aclrtMalloc(workspaceAddr, *workspaceSize, ACL_MEM_MALLOC_HUGE_FIRST);
-        if (!CHECK_RET(ret == ACL_SUCCESS)) {
-            LOG_PRINT("allocate workspace failed. ERROR: %d\n", ret);
-            return ret;
-        }
-    }
-
-    ret = aclnnQuantLightningIndexerV2(*workspaceAddr, *workspaceSize, executor, stream);
-    if (!CHECK_RET(ret == ACL_SUCCESS)) {
-        LOG_PRINT("aclnnQuantLightningIndexerV2 failed. ERROR: %d\n", ret);
-        return ret;
-    }
-
-    return ACL_SUCCESS;
-}
-
-int PrintOutResult(const std::vector<int64_t>& shape, void* deviceAddr) {
-  auto size = GetShapeSize(shape);
-  std::vector<int32_t> resultData(size, 0);
-  auto ret = aclrtMemcpy(resultData.data(), resultData.size() * sizeof(resultData[0]),
-                         deviceAddr, size * sizeof(resultData[0]), ACL_MEMCPY_DEVICE_TO_HOST);
-  if (!CHECK_RET(ret == ACL_SUCCESS)) {
-    LOG_PRINT("copy result from device to host failed. ERROR: %d\n", ret);
-    return ret;
+      return ACL_SUCCESS;
   }
-  LOG_PRINT("sparse_indices result (first 10 elements):\n");
-  for (int64_t i = 0; i < size && i < 10; i++) {
-    LOG_PRINT("  [%ld] = %d\n", i, resultData[i]);
+
+  int GenerateMetadata(TensorResources& resources, aclrtStream stream, int64_t B, int64_t S1, int64_t S2, int64_t N1,
+                       int64_t N2, int64_t D, int64_t topk, int64_t quantMode, int64_t maskMode, int64_t cmpRatio)
+  {
+      constexpr const char layoutQ[] = "BSND";
+      constexpr const char layoutK[] = "BSND";
+      constexpr size_t layoutLen = sizeof(layoutQ);
+      char layoutQCopy[layoutLen];
+      char layoutKCopy[layoutLen];
+      errno_t memcpyRet = memcpy_s(layoutQCopy, sizeof(layoutQCopy), layoutQ, layoutLen);
+      if (!CHECK_RET(memcpyRet == 0)) {
+          LOG_PRINT("metadata memcpy_s layoutQ failed. ERROR: %d\n", memcpyRet);
+          return -1;
+      }
+      memcpyRet = memcpy_s(layoutKCopy, sizeof(layoutKCopy), layoutK, layoutLen);
+      if (!CHECK_RET(memcpyRet == 0)) {
+          LOG_PRINT("metadata memcpy_s layoutK failed. ERROR: %d\n", memcpyRet);
+          return -1;
+      }
+
+      aclOpExecutor* executor;
+      uint64_t workspaceSize = 0;
+      int ret = aclnnQuantLightningIndexerV2MetadataGetWorkspaceSize(
+          nullptr, nullptr, nullptr, nullptr, nullptr, N1, N2, D, topk, quantMode, B, S1, S2, layoutQCopy, layoutKCopy,
+          maskMode, cmpRatio, resources.metadataTensor, &workspaceSize, &executor);
+      if (!CHECK_RET(ret == ACL_SUCCESS)) {
+          LOG_PRINT("aclnnQuantLightningIndexerV2MetadataGetWorkspaceSize failed. ERROR: %d\n", ret);
+          return ret;
+      }
+
+      void* metadataWsAddr = nullptr;
+      if (workspaceSize > 0ULL) {
+          ret = aclrtMalloc(&metadataWsAddr, workspaceSize, ACL_MEM_MALLOC_HUGE_FIRST);
+          if (!CHECK_RET(ret == ACL_SUCCESS)) {
+              LOG_PRINT("metadata allocate workspace failed. ERROR: %d\n", ret);
+              return ret;
+          }
+      }
+
+      ret = aclnnQuantLightningIndexerV2Metadata(metadataWsAddr, workspaceSize, executor, stream);
+      if (!CHECK_RET(ret == ACL_SUCCESS)) {
+          LOG_PRINT("aclnnQuantLightningIndexerV2Metadata failed. ERROR: %d\n", ret);
+          if (metadataWsAddr) {
+              (void)aclrtFree(metadataWsAddr);
+          }
+          return ret;
+      }
+
+      ret = aclrtSynchronizeStream(stream);
+      if (!CHECK_RET(ret == ACL_SUCCESS)) {
+          LOG_PRINT("metadata synchronize stream failed. ERROR: %d\n", ret);
+          if (metadataWsAddr) {
+              (void)aclrtFree(metadataWsAddr);
+          }
+          return ret;
+      }
+
+      if (metadataWsAddr) {
+          (void)aclrtFree(metadataWsAddr);
+      }
+      return ACL_SUCCESS;
   }
-  return ACL_SUCCESS;
-}
 
-void CleanupResources(TensorResources& resources, void* workspaceAddr,
-                     aclrtStream stream, int32_t deviceId) {
-    if (resources.queryTensor) { aclDestroyTensor(resources.queryTensor); }
-    if (resources.keyTensor) { aclDestroyTensor(resources.keyTensor); }
-    if (resources.weightsTensor) { aclDestroyTensor(resources.weightsTensor); }
-    if (resources.qScaleTensor) { aclDestroyTensor(resources.qScaleTensor); }
-    if (resources.kScaleTensor) { aclDestroyTensor(resources.kScaleTensor); }
-    if (resources.metadataTensor) { aclDestroyTensor(resources.metadataTensor); }
-    if (resources.sparseIndicesTensor) { aclDestroyTensor(resources.sparseIndicesTensor); }
-    if (resources.sparseValuesTensor) { aclDestroyTensor(resources.sparseValuesTensor); }
+  int ExecuteQuantLightningIndexerV2(TensorResources& resources, aclrtStream stream, void** workspaceAddr,
+                                     uint64_t* workspaceSize)
+  {
+      int64_t topk = 512;
+      int64_t quantMode = 1;
+      int64_t maskMode = 0;
+      int64_t cmpRatio = 1;
+      int64_t returnValue = 1;
+      constexpr const char layoutQStr[] = "BSND";
+      constexpr const char layoutKStr[] = "BSND";
+      constexpr size_t layoutQLen = sizeof(layoutQStr);
+      constexpr size_t layoutKLen = sizeof(layoutKStr);
+      char layoutQ[layoutQLen];
+      char layoutK[layoutKLen];
+      errno_t memcpyRet = memcpy_s(layoutQ, sizeof(layoutQ), layoutQStr, layoutQLen);
+      if (!CHECK_RET(memcpyRet == 0)) {
+          LOG_PRINT("memcpy_s layoutQ failed. ERROR: %d\n", memcpyRet);
+          return -1;
+      }
+      memcpyRet = memcpy_s(layoutK, sizeof(layoutK), layoutKStr, layoutKLen);
+      if (!CHECK_RET(memcpyRet == 0)) {
+          LOG_PRINT("memcpy_s layoutK failed. ERROR: %d\n", memcpyRet);
+          return -1;
+      }
+      aclOpExecutor* executor;
 
-    if (resources.queryDeviceAddr) { aclrtFree(resources.queryDeviceAddr); }
-    if (resources.keyDeviceAddr) { aclrtFree(resources.keyDeviceAddr); }
-    if (resources.weightsDeviceAddr) { aclrtFree(resources.weightsDeviceAddr); }
-    if (resources.qScaleDeviceAddr) { aclrtFree(resources.qScaleDeviceAddr); }
-    if (resources.kScaleDeviceAddr) { aclrtFree(resources.kScaleDeviceAddr); }
-    if (resources.metadataDeviceAddr) { aclrtFree(resources.metadataDeviceAddr); }
-    if (resources.sparseIndicesDeviceAddr) { aclrtFree(resources.sparseIndicesDeviceAddr); }
-    if (resources.sparseValuesDeviceAddr) { aclrtFree(resources.sparseValuesDeviceAddr); }
+      int ret = aclnnQuantLightningIndexerV2GetWorkspaceSize(
+          resources.queryTensor, resources.keyTensor, resources.weightsTensor, resources.qScaleTensor,
+          resources.kScaleTensor, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, resources.metadataTensor,
+          topk, quantMode, -1, layoutQ, layoutK, maskMode, cmpRatio, returnValue, resources.sparseIndicesTensor,
+          resources.sparseValuesTensor, workspaceSize, &executor);
 
-    if (workspaceAddr) { aclrtFree(workspaceAddr); }
-    if (stream) { aclrtDestroyStream(stream); }
-    aclrtResetDevice(deviceId);
-    aclFinalize();
-}
+      if (!CHECK_RET(ret == ACL_SUCCESS)) {
+          LOG_PRINT("aclnnQuantLightningIndexerV2GetWorkspaceSize failed. ERROR: %d\n", ret);
+          return ret;
+      }
 
-} // namespace
+      if (*workspaceSize > 0ULL) {
+          ret = aclrtMalloc(workspaceAddr, *workspaceSize, ACL_MEM_MALLOC_HUGE_FIRST);
+          if (!CHECK_RET(ret == ACL_SUCCESS)) {
+              LOG_PRINT("allocate workspace failed. ERROR: %d\n", ret);
+              return ret;
+          }
+      }
 
-int main() {
-    int32_t deviceId = 0;
-    aclrtStream stream = nullptr;
-    TensorResources resources = {};
-    void* workspaceAddr = nullptr;
-    uint64_t workspaceSize = 0;
-    int64_t B = 2;
-    int64_t S1 = 4;
-    int64_t N2 = 1;
-    int64_t topk = 512;
-    std::vector<int64_t> sparseIndicesShape = {B, S1, N2, topk};
-    int ret = ACL_SUCCESS;
+      ret = aclnnQuantLightningIndexerV2(*workspaceAddr, *workspaceSize, executor, stream);
+      if (!CHECK_RET(ret == ACL_SUCCESS)) {
+          LOG_PRINT("aclnnQuantLightningIndexerV2 failed. ERROR: %d\n", ret);
+          return ret;
+      }
 
-    ret = Init(deviceId, &stream);
-    if (!CHECK_RET(ret == ACL_SUCCESS)) {
-        LOG_PRINT("Init acl failed. ERROR: %d\n", ret);
-        return ret;
-    }
+      return ACL_SUCCESS;
+  }
 
-    if (op::GetCurrentPlatformInfo().GetCurNpuArch() != NpuArch::DAV_3510) {
-        LOG_PRINT("This example requires Ascend 950.\n");
-        CleanupResources(resources, workspaceAddr, stream, deviceId);
-        return 0;
-    }
+  int PrintOutResult(const std::vector<int64_t>& shape, void* deviceAddr)
+  {
+      auto size = GetShapeSize(shape);
+      std::vector<int32_t> resultData(size, 0);
+      auto ret = aclrtMemcpy(resultData.data(), resultData.size() * sizeof(resultData[0]), deviceAddr,
+                             size * sizeof(resultData[0]), ACL_MEMCPY_DEVICE_TO_HOST);
+      if (!CHECK_RET(ret == ACL_SUCCESS)) {
+          LOG_PRINT("copy result from device to host failed. ERROR: %d\n", ret);
+          return ret;
+      }
+      LOG_PRINT("sparse_indices result (first 10 elements):\n");
+      for (int64_t i = 0; i < size && i < 10; i++) {
+          LOG_PRINT("  [%ld] = %d\n", i, resultData[i]);
+      }
+      return ACL_SUCCESS;
+  }
 
-    ret = InitializeTensors(resources);
-    if (!CHECK_RET(ret == ACL_SUCCESS)) {
-        LOG_PRINT("InitializeTensors failed. ERROR: %d\n", ret);
-        CleanupResources(resources, workspaceAddr, stream, deviceId);
-        return ret;
-    }
+  void CleanupResources(TensorResources& resources, void* workspaceAddr, aclrtStream stream, int32_t deviceId)
+  {
+      if (resources.queryTensor) {
+          aclDestroyTensor(resources.queryTensor);
+      }
+      if (resources.keyTensor) {
+          aclDestroyTensor(resources.keyTensor);
+      }
+      if (resources.weightsTensor) {
+          aclDestroyTensor(resources.weightsTensor);
+      }
+      if (resources.qScaleTensor) {
+          aclDestroyTensor(resources.qScaleTensor);
+      }
+      if (resources.kScaleTensor) {
+          aclDestroyTensor(resources.kScaleTensor);
+      }
+      if (resources.metadataTensor) {
+          aclDestroyTensor(resources.metadataTensor);
+      }
+      if (resources.sparseIndicesTensor) {
+          aclDestroyTensor(resources.sparseIndicesTensor);
+      }
+      if (resources.sparseValuesTensor) {
+          aclDestroyTensor(resources.sparseValuesTensor);
+      }
 
-    ret = ExecuteQuantLightningIndexerV2(resources, stream, &workspaceAddr, &workspaceSize);
-    if (!CHECK_RET(ret == ACL_SUCCESS)) {
-        LOG_PRINT("ExecuteQuantLightningIndexerV2 failed. ERROR: %d\n", ret);
-        CleanupResources(resources, workspaceAddr, stream, deviceId);
-        return ret;
-    }
+      if (resources.queryDeviceAddr) {
+          aclrtFree(resources.queryDeviceAddr);
+      }
+      if (resources.keyDeviceAddr) {
+          aclrtFree(resources.keyDeviceAddr);
+      }
+      if (resources.weightsDeviceAddr) {
+          aclrtFree(resources.weightsDeviceAddr);
+      }
+      if (resources.qScaleDeviceAddr) {
+          aclrtFree(resources.qScaleDeviceAddr);
+      }
+      if (resources.kScaleDeviceAddr) {
+          aclrtFree(resources.kScaleDeviceAddr);
+      }
+      if (resources.metadataDeviceAddr) {
+          aclrtFree(resources.metadataDeviceAddr);
+      }
+      if (resources.sparseIndicesDeviceAddr) {
+          aclrtFree(resources.sparseIndicesDeviceAddr);
+      }
+      if (resources.sparseValuesDeviceAddr) {
+          aclrtFree(resources.sparseValuesDeviceAddr);
+      }
 
-    ret = aclrtSynchronizeStream(stream);
-    if (!CHECK_RET(ret == ACL_SUCCESS)) {
-        LOG_PRINT("aclrtSynchronizeStream failed. ERROR: %d\n", ret);
-        CleanupResources(resources, workspaceAddr, stream, deviceId);
-        return ret;
-    }
+      if (workspaceAddr) {
+          aclrtFree(workspaceAddr);
+      }
+      if (stream) {
+          aclrtDestroyStream(stream);
+      }
+      aclrtResetDevice(deviceId);
+      aclFinalize();
+  }
 
-    ret = PrintOutResult(sparseIndicesShape, resources.sparseIndicesDeviceAddr);
+  } // namespace
 
-    CleanupResources(resources, workspaceAddr, stream, deviceId);
-    return ret;
-}
-```
+  int main()
+  {
+      int32_t deviceId = 0;
+      aclrtStream stream = nullptr;
+      TensorResources resources = {};
+      void* workspaceAddr = nullptr;
+      uint64_t workspaceSize = 0;
+      int64_t B = 2;
+      int64_t S1 = 4;
+      int64_t S2 = 8;
+      int64_t N1 = 64;
+      int64_t N2 = 1;
+      int64_t D = 128;
+      int64_t topk = 512;
+      std::vector<int64_t> sparseIndicesShape = {B, S1, N2, topk};
+      int ret = ACL_SUCCESS;
+
+      ret = Init(deviceId, &stream);
+      if (!CHECK_RET(ret == ACL_SUCCESS)) {
+          LOG_PRINT("Init acl failed. ERROR: %d\n", ret);
+          return ret;
+      }
+
+      const NpuArch npuArch = op::GetCurrentPlatformInfo().GetCurNpuArch();
+      if (npuArch != NpuArch::DAV_3510 && npuArch != NpuArch::DAV_9201 && npuArch != NpuArch::DAV_9202) {
+          LOG_PRINT("skip: requires DAV_3510, DAV_9201 or DAV_9202, current arch = %u.\n",
+                    static_cast<uint32_t>(npuArch));
+          CleanupResources(resources, workspaceAddr, stream, deviceId);
+          return 0;
+      }
+
+      ret = InitializeTensors(resources);
+      if (!CHECK_RET(ret == ACL_SUCCESS)) {
+          LOG_PRINT("InitializeTensors failed. ERROR: %d\n", ret);
+          CleanupResources(resources, workspaceAddr, stream, deviceId);
+          return ret;
+      }
+
+      ret = GenerateMetadata(resources, stream, B, S1, S2, N1, N2, D, topk, 1, 0, 1);
+      if (!CHECK_RET(ret == ACL_SUCCESS)) {
+          LOG_PRINT("GenerateMetadata failed. ERROR: %d\n", ret);
+          CleanupResources(resources, workspaceAddr, stream, deviceId);
+          return ret;
+      }
+
+      ret = ExecuteQuantLightningIndexerV2(resources, stream, &workspaceAddr, &workspaceSize);
+      if (!CHECK_RET(ret == ACL_SUCCESS)) {
+          LOG_PRINT("ExecuteQuantLightningIndexerV2 failed. ERROR: %d\n", ret);
+          CleanupResources(resources, workspaceAddr, stream, deviceId);
+          return ret;
+      }
+
+      ret = aclrtSynchronizeStream(stream);
+      if (!CHECK_RET(ret == ACL_SUCCESS)) {
+          LOG_PRINT("aclrtSynchronizeStream failed. ERROR: %d\n", ret);
+          CleanupResources(resources, workspaceAddr, stream, deviceId);
+          return ret;
+      }
+
+      PrintOutResult(sparseIndicesShape, resources.sparseIndicesDeviceAddr);
+
+      CleanupResources(resources, workspaceAddr, stream, deviceId);
+      return 0;
+  }
+  ```
+<!-- end id31 -->

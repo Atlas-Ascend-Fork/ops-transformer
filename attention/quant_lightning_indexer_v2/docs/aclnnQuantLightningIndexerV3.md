@@ -2,9 +2,6 @@
 
 ## 产品支持情况
 
-<!-- npu="950" id1 -->
-- <term>Ascend 950PR&950DT系列产品</term>：不支持
-<!-- end id1 -->
 <!-- npu="A3" id2 -->
 - <term>Atlas A3系列产品</term>：支持
 <!-- end id2 -->
@@ -51,7 +48,7 @@
   visible = \min\left(L,\ \left\lfloor \frac{u}{P \times S} \right\rfloor S + \mathrm{clamp}\left(u \bmod (P \times S) - rS,\ 0,\ S\right)\right)
   $$
 
-  其中 `u = C - Q_len + i + 1`（Q_len为当前请求本次query数，i为请求内行号），P/r/S分别对应cpWorld/cpRank/cpKvCacheInterleaveSize，L为本地有效key长度。DCP场景下`maskMode`为3（rightDownCausal模式）；DCP与candidate互斥：启用DCP时candidateTopkBlocks、candidateBlockSize必须均为-1，两个候选输出传nullptr或空Tensor。DCP场景returnValue必须为1，sparseValuesOut为BFLOAT16（与arch35对齐），供跨rank合并；无效槽indices=-1、values=-inf。
+  其中 `u = C - Q_len + i + 1`（Q_len为当前请求本次query数，i为请求内行号），P/r/S分别对应cpWorld/cpRank/cpKvCacheInterleaveSize，L为本地有效key长度。DCP场景下`maskMode`为3（rightDownCausal模式）；DCP与candidate互斥：启用DCP时candidateTopkBlocks、candidateBlockSize必须均为-1，两个候选输出传nullptr或空Tensor。DCP场景returnValue必须为1，sparseValuesOut为BFLOAT16，供跨rank合并；无效槽indices=-1、values=-inf。
 
 - 与V2的关系：candidateTopkBlocks、candidateBlockSize均为-1时，关闭候选选择。在本接口支持的规格范围内，位置级计算与V2一致，两个候选输出均为空Tensor，shape为(0,)；也可传入nullptr，由接口内部创建空Tensor。关闭候选选择后，metadata仍必须由配套的aclnnQuantLightningIndexerV3Metadata生成。无需候选输出时，可直接使用V2接口。DCP参数仅在V3提供：V2接口没有causalSeqlensKvGlobalOptional与dcpParams，DCP场景必须使用V3（candidate关闭态）。
 
@@ -137,7 +134,7 @@ aclnnStatus aclnnQuantLightningIndexerV3(
       <td>q</td>
       <td>输入</td>
       <td>公式中量化后的Query。</td>
-      <td>不支持空Tensor，N1支持32、64。</td>
+      <td>须为非空Tensor，N1支持32、64。</td>
       <td>INT8</td>
       <td>ND</td>
       <td>
@@ -154,7 +151,7 @@ aclnnStatus aclnnQuantLightningIndexerV3(
       <td>公式中量化后的Key。</td>
       <td>
           <ul>
-                <li>不支持空tensor。</li>
+                <li>须为非空Tensor。</li>
                 <li>block_num为PageAttention时block总数，block_size为一个block的token数。</li>
           </ul>
       </td>
@@ -171,7 +168,7 @@ aclnnStatus aclnnQuantLightningIndexerV3(
       <td>w</td>
       <td>输入</td>
       <td>公式中的权重系数W。</td>
-      <td>不支持空tensor。</td>
+      <td>须为非空Tensor。</td>
       <td>FLOAT16</td>
       <td>ND</td>
       <td>
@@ -186,7 +183,7 @@ aclnnStatus aclnnQuantLightningIndexerV3(
       <td>qDescale</td>
       <td>输入</td>
       <td>公式中Query的反量化系数。</td>
-      <td>不支持空tensor。</td>
+      <td>须为非空Tensor。</td>
       <td>FLOAT16</td>
       <td>ND</td>
       <td>shape与w保持一致。</td>
@@ -196,7 +193,7 @@ aclnnStatus aclnnQuantLightningIndexerV3(
       <td>kDescale</td>
       <td>输入</td>
       <td>公式中Key的反量化系数。</td>
-      <td>不支持空tensor。</td>
+      <td>须为非空Tensor。</td>
       <td>FLOAT16</td>
       <td>ND</td>
       <td>layoutKOptional为PA_BBND时，shape为(block_num,block_size,N2)。</td>
@@ -209,7 +206,7 @@ aclnnStatus aclnnQuantLightningIndexerV3(
       <td>
           <ul>
                 <li>当layoutQOptional为TND时，该入参必须传入，且该入参元素的数量为B+1，该入参中每个元素的值表示当前batch与之前所有batch的token数总和，即前缀和。</li>
-                <li>当layoutQOptional为BSND时，不允许传入。</li>
+                <li>当layoutQOptional为BSND时，传入nullptr。</li>
           </ul>
       </td>
       <td>INT32</td>
@@ -221,7 +218,7 @@ aclnnStatus aclnnQuantLightningIndexerV3(
       <td>cuSeqlensKOptional</td>
       <td>输入</td>
       <td>每个Batch中，Key的有效token数（TND场景使用cu_seqlens格式）。</td>
-      <td>layoutKOptional为PA_BBND时，不允许传入。</td>
+      <td>layoutKOptional为PA_BBND时，传入nullptr。</td>
       <td>INT32</td>
       <td>ND</td>
       <td>(B+1,)</td>
@@ -268,7 +265,7 @@ aclnnStatus aclnnQuantLightningIndexerV3(
       <td>表示PageAttention中KV存储使用的block映射表。</td>
       <td>
           <ul>
-                <li>不支持空tensor。</li>
+                <li>须为非空Tensor。</li>
                 <li>PageAttention场景下，blockTableOptional必须为二维，第一维长度需要等于B，第二维长度不能小于maxBlockNumPerSeq。</li>
           </ul>
       </td>
@@ -281,7 +278,7 @@ aclnnStatus aclnnQuantLightningIndexerV3(
       <td>outputIdxOffsetOptional</td>
       <td>输入</td>
       <td>输出索引的偏移量。</td>
-      <td>当前不支持，传入nullptr。</td>
+      <td>传入nullptr。</td>
       <td>INT32</td>
       <td>ND</td>
       <td>layoutQOptional为BSND时shape为(B,S1,N2)，layoutQOptional为TND时shape为(T1,N2)。</td>
@@ -294,7 +291,7 @@ aclnnStatus aclnnQuantLightningIndexerV3(
       <td>
           <ul>
                 <li>包含使用核数、分块大小以及每个核处理数据的起始点等内容。</li>
-                <li>shape大小为[1024]，当前不支持传空。</li>
+                <li>必须传入非空Tensor。</li>
           </ul>
       </td>
       <td>INT32</td>
@@ -308,7 +305,7 @@ aclnnStatus aclnnQuantLightningIndexerV3(
       <td>DCP场景下每个请求的全局exclusive因果上界C（该请求本次最后一个query的全局位置+1）。</td>
       <td>
           <ul>
-                <li>cpWorld>1时必须传入，shape为(B,)；cpWorld为1时必须传nullptr。</li>
+                <li>cpWorld>1时必须传入非空Tensor，cpWorld为1时必须传nullptr。</li>
                 <li>值必须包含当前这段Q的token（即先写KV再传C），否则最后一行看不到自己。</li>
                 <li>仅支持INT32。</li>
           </ul>
@@ -459,7 +456,7 @@ aclnnStatus aclnnQuantLightningIndexerV3(
       <td>sparseIndicesOut</td>
       <td>输出</td>
       <td>公式中的Indices输出。</td>
-      <td>不支持空tensor。</td>
+      <td>须为非空Tensor。</td>
       <td>INT32</td>
       <td>ND</td>
       <td>
@@ -513,7 +510,7 @@ aclnnStatus aclnnQuantLightningIndexerV3(
     <tr>
       <td>executor</td>
       <td>输出</td>
-      <td>返回op执行器，包含了算子计算流程。</td>
+      <td>返回算子执行器，包含了算子计算流程。</td>
       <td>-</td>
       <td>-</td>
       <td>-</td>
@@ -535,8 +532,8 @@ aclnnStatus aclnnQuantLightningIndexerV3(
     <col style="width: 671px">
     </colgroup>
         <thead>
-            <th>返回值</th>
             <th>错误码</th>
+            <th>码值</th>
             <th>描述</th>
         </thead>
         <tbody>
@@ -618,202 +615,220 @@ aclnnStatus aclnnQuantLightningIndexerV3(
 
 ## 调用示例
 
-Q使用TND布局，K使用PA_BBND布局，quantMode=2，candidateTopkBlocks=2048，candidateBlockSize=8。先生成metadata，再在同一Stream中执行QLI V3；returnValue=0，非DCP场景（cpWorld=1，causal传nullptr）。DCP场景的差异见上方功能说明：candidateTopkBlocks/candidateBlockSize改为-1、causal传实际张量、cpWorld>1、returnValue=1、sparseValues使用BFLOAT16。
+编译与运行步骤请参见[编译与运行样例](../../../docs/zh/context/compile_and_run_sample.md)。
 
-```cpp
-#include <algorithm>
-#include <cstdint>
-#include <cstdio>
-#include <numeric>
-#include <vector>
-#include "acl/acl.h"
-#include "aclnnop/aclnn_quant_lightning_indexer_v3_metadata.h"
-#include "aclnnop/aclnn_quant_lightning_indexer_v3.h"
+<!-- npu="A3,910b" id30 -->
+- <term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>
 
-#define CHECK_RET(expr)                                      \
-    do {                                                     \
-        int ret = (expr);                                     \
-        if (ret != ACL_SUCCESS) {                            \
-            std::printf("%s failed: %d\n", #expr, ret);        \
-            return ret;                                      \
-        }                                                    \
-    } while (0)
+  ```cpp
+  #include <algorithm>
+  #include <cstdint>
+  #include <cstdio>
+  #include <numeric>
+  #include <vector>
+  #include "acl/acl.h"
+  #include "aclnnop/aclnn_quant_lightning_indexer_v3_metadata.h"
+  #include "aclnnop/aclnn_quant_lightning_indexer_v3.h"
 
-struct Resources {
-    aclrtStream stream;
-    std::vector<aclTensor *> tensors;
-    std::vector<void *> allocations;
+  #define CHECK_RET(expr)                                      \
+      do {                                                     \
+          int ret = (expr);                                     \
+          if (ret != ACL_SUCCESS) {                            \
+              std::printf("%s failed: %d\n", #expr, ret);        \
+              return ret;                                      \
+          }                                                    \
+      } while (0)
 
-    explicit Resources(aclrtStream inputStream) : stream(inputStream) {}
-    ~Resources()
-    {
-        // 异常返回时也先等待已提交任务，随后释放Tensor描述和Device内存。
-        aclrtSynchronizeStream(stream);
-        for (auto tensor : tensors) {
-            aclDestroyTensor(tensor);
-        }
-        for (auto address : allocations) {
-            aclrtFree(address);
-        }
-    }
+  void CheckCleanup(int cleanupRet, const char* operation, int& ret)
+  {
+      if (cleanupRet != ACL_SUCCESS) {
+          std::printf("%s failed: %d\n", operation, cleanupRet);
+          if (ret == ACL_SUCCESS) {
+              ret = cleanupRet;
+          }
+      }
+  }
 
-    int Allocate(uint64_t bytes, void **address)
-    {
-        CHECK_RET(aclrtMalloc(address, std::max<uint64_t>(bytes, 1), ACL_MEM_MALLOC_HUGE_FIRST));
-        allocations.push_back(*address);
-        return ACL_SUCCESS;
-    }
+  struct Resources {
+      aclrtStream stream;
+      int& cleanupRet;
+      std::vector<aclTensor *> tensors;
+      std::vector<void *> allocations;
 
-    template <typename T>
-    int CreateTensor(const std::vector<T> &host, const std::vector<int64_t> &shape,
-                     aclDataType dtype, aclTensor **tensor, void **address)
-    {
-        uint64_t bytes = host.size() * sizeof(T);
-        CHECK_RET(Allocate(bytes, address));
-        if (bytes != 0) {
-            CHECK_RET(aclrtMemcpy(*address, bytes, host.data(), bytes, ACL_MEMCPY_HOST_TO_DEVICE));
-        }
-        std::vector<int64_t> strides(shape.size(), 1);
-        for (int64_t i = static_cast<int64_t>(shape.size()) - 2; i >= 0; --i) {
-            strides[i] = shape[i + 1] * strides[i + 1];
-        }
-        *tensor = aclCreateTensor(shape.data(), shape.size(), dtype, strides.data(), 0,
-                                 ACL_FORMAT_ND, shape.data(), shape.size(), *address);
-        if (*tensor == nullptr) {
-            std::printf("aclCreateTensor failed\n");
-            return 1;
-        }
-        tensors.push_back(*tensor);
-        return ACL_SUCCESS;
-    }
-};
+      Resources(aclrtStream inputStream, int& cleanupStatus)
+          : stream(inputStream),
+            cleanupRet(cleanupStatus)
+      {}
+      ~Resources()
+      {
+          // 异常返回时也先等待已提交任务，随后释放Tensor描述和Device内存。
+          CheckCleanup(aclrtSynchronizeStream(stream), "aclrtSynchronizeStream", cleanupRet);
+          for (auto tensor : tensors) {
+              CheckCleanup(aclDestroyTensor(tensor), "aclDestroyTensor", cleanupRet);
+          }
+          for (auto address : allocations) {
+              CheckCleanup(aclrtFree(address), "aclrtFree", cleanupRet);
+          }
+      }
 
-int RunExample(aclrtStream stream)
-{
-    Resources resources(stream);
-    constexpr int64_t batch = 2;
-    constexpr int64_t queryHeads = 32;
-    constexpr int64_t keyHeads = 1;
-    constexpr int64_t headDim = 128;
-    constexpr int64_t keyLength = 2048;
-    constexpr int64_t topk = 2048;
-    constexpr int64_t candidateCapacity = 2048;
-    constexpr int64_t candidateBlockSize = 8;
-    char layoutQ[] = "TND";
-    char layoutK[] = "PA_BBND";
+      int Allocate(uint64_t bytes, void **address)
+      {
+          CHECK_RET(aclrtMalloc(address, std::max<uint64_t>(bytes, 1), ACL_MEM_MALLOC_HUGE_FIRST));
+          allocations.push_back(*address);
+          return ACL_SUCCESS;
+      }
 
-    // 每个batch一个Query，Key有效长度均为2048；metadata使用固定1024个INT32元素。
-    aclTensor *cuQ = nullptr;
-    aclTensor *usedK = nullptr;
-    aclTensor *metadata = nullptr;
-    void *cuQAddress = nullptr;
-    void *usedKAddress = nullptr;
-    void *metadataAddress = nullptr;
-    CHECK_RET(resources.CreateTensor<int32_t>({0, 1, 2}, {batch + 1}, ACL_INT32, &cuQ, &cuQAddress));
-    CHECK_RET(resources.CreateTensor<int32_t>({keyLength, keyLength}, {batch}, ACL_INT32,
-                                            &usedK, &usedKAddress));
-    CHECK_RET(resources.CreateTensor<int32_t>(std::vector<int32_t>(1024), {1024}, ACL_INT32,
-                                            &metadata, &metadataAddress));
+      template <typename T>
+      int CreateTensor(const std::vector<T> &host, const std::vector<int64_t> &shape,
+                       aclDataType dtype, aclTensor **tensor, void **address)
+      {
+          uint64_t bytes = host.size() * sizeof(T);
+          CHECK_RET(Allocate(bytes, address));
+          if (bytes != 0) {
+              CHECK_RET(aclrtMemcpy(*address, bytes, host.data(), bytes, ACL_MEMCPY_HOST_TO_DEVICE));
+          }
+          std::vector<int64_t> strides(shape.size(), 1);
+          for (int64_t i = static_cast<int64_t>(shape.size()) - 2; i >= 0; --i) {
+              strides[i] = shape[i + 1] * strides[i + 1];
+          }
+          *tensor = aclCreateTensor(shape.data(), shape.size(), dtype, strides.data(), 0,
+                                   ACL_FORMAT_ND, shape.data(), shape.size(), *address);
+          if (*tensor == nullptr) {
+              std::printf("aclCreateTensor failed\n");
+              return 1;
+          }
+          tensors.push_back(*tensor);
+          return ACL_SUCCESS;
+      }
+  };
 
-    // 先生成metadata；后续计算使用完全相同的序列信息及属性。
-    uint64_t metadataWorkspaceSize = 0;
-    aclOpExecutor *metadataExecutor = nullptr;
-    CHECK_RET(aclnnQuantLightningIndexerV3MetadataGetWorkspaceSize(
-        cuQ, nullptr, nullptr, usedK, nullptr, nullptr, queryHeads, keyHeads, headDim,
-        topk, 2, batch, 1, keyLength, layoutQ, layoutK, 0, 1,
-        candidateCapacity, candidateBlockSize, nullptr, metadata, &metadataWorkspaceSize, &metadataExecutor));
-    void *metadataWorkspace = nullptr;
-    if (metadataWorkspaceSize != 0) {
-        CHECK_RET(resources.Allocate(metadataWorkspaceSize, &metadataWorkspace));
-    }
-    CHECK_RET(aclnnQuantLightningIndexerV3Metadata(
-        metadataWorkspace, metadataWorkspaceSize, metadataExecutor, stream));
+  int RunExample(aclrtStream stream, int& cleanupRet)
+  {
+      Resources resources(stream, cleanupRet);
+      constexpr int64_t batch = 2;
+      constexpr int64_t queryHeads = 32;
+      constexpr int64_t keyHeads = 1;
+      constexpr int64_t headDim = 128;
+      constexpr int64_t keyLength = 2048;
+      constexpr int64_t topk = 2048;
+      constexpr int64_t candidateCapacity = 2048;
+      constexpr int64_t candidateBlockSize = 8;
+      char layoutQ[] = "TND";
+      char layoutK[] = "PA_BBND";
 
-    constexpr int64_t pageSize = 128;
-    constexpr int64_t pagesPerBatch = keyLength / pageSize;
-    constexpr int64_t pages = batch * pagesPerBatch;
-    aclTensor *q = nullptr;
-    aclTensor *k = nullptr;
-    aclTensor *w = nullptr;
-    aclTensor *qScale = nullptr;
-    aclTensor *kScale = nullptr;
-    aclTensor *blockTable = nullptr;
-    aclTensor *sparseIndices = nullptr;
-    aclTensor *sparseValues = nullptr;
-    aclTensor *candidateIndices = nullptr;
-    aclTensor *candidateLength = nullptr;
-    void *address = nullptr;
-    void *indicesAddress = nullptr;
-    void *lengthAddress = nullptr;
+      aclTensor *cuQ = nullptr;
+      aclTensor *usedK = nullptr;
+      aclTensor *metadata = nullptr;
+      void *cuQAddress = nullptr;
+      void *usedKAddress = nullptr;
+      void *metadataAddress = nullptr;
+      CHECK_RET(resources.CreateTensor<int32_t>({0, 1, 2}, {batch + 1}, ACL_INT32, &cuQ, &cuQAddress));
+      CHECK_RET(resources.CreateTensor<int32_t>({keyLength, keyLength}, {batch}, ACL_INT32,
+                                              &usedK, &usedKAddress));
+      CHECK_RET(resources.CreateTensor<int32_t>(std::vector<int32_t>(1024), {1024}, ACL_INT32,
+                                              &metadata, &metadataAddress));
 
-    // A3采用INT8的Q/K及FP16的权重和反量化系数。0x3c00是FP16数值1。
-    CHECK_RET(resources.CreateTensor<int8_t>(std::vector<int8_t>(batch * queryHeads * headDim, 1),
-        {batch, queryHeads, headDim}, ACL_INT8, &q, &address));
-    CHECK_RET(resources.CreateTensor<int8_t>(std::vector<int8_t>(pages * pageSize * keyHeads * headDim, 1),
-        {pages, pageSize, keyHeads, headDim}, ACL_INT8, &k, &address));
-    CHECK_RET(resources.CreateTensor<uint16_t>(std::vector<uint16_t>(batch * queryHeads, 0x3c00),
-        {batch, queryHeads}, ACL_FLOAT16, &w, &address));
-    CHECK_RET(resources.CreateTensor<uint16_t>(std::vector<uint16_t>(batch * queryHeads, 0x3c00),
-        {batch, queryHeads}, ACL_FLOAT16, &qScale, &address));
-    CHECK_RET(resources.CreateTensor<uint16_t>(std::vector<uint16_t>(pages * pageSize * keyHeads, 0x3c00),
-        {pages, pageSize, keyHeads}, ACL_FLOAT16, &kScale, &address));
-    std::vector<int32_t> pageIds(pages);
-    std::iota(pageIds.begin(), pageIds.end(), 0);
-    CHECK_RET(resources.CreateTensor<int32_t>(pageIds, {batch, pagesPerBatch}, ACL_INT32,
-        &blockTable, &address));
+      // 先生成metadata；后续计算使用完全相同的序列信息及属性。
+      uint64_t metadataWorkspaceSize = 0;
+      aclOpExecutor *metadataExecutor = nullptr;
+      CHECK_RET(aclnnQuantLightningIndexerV3MetadataGetWorkspaceSize(
+          cuQ, nullptr, nullptr, usedK, nullptr, nullptr, queryHeads, keyHeads, headDim,
+          topk, 2, batch, 1, keyLength, layoutQ, layoutK, 0, 1,
+          candidateCapacity, candidateBlockSize, nullptr, metadata, &metadataWorkspaceSize, &metadataExecutor));
+      void *metadataWorkspace = nullptr;
+      if (metadataWorkspaceSize != 0) {
+          CHECK_RET(resources.Allocate(metadataWorkspaceSize, &metadataWorkspace));
+      }
+      CHECK_RET(aclnnQuantLightningIndexerV3Metadata(
+          metadataWorkspace, metadataWorkspaceSize, metadataExecutor, stream));
 
-    // returnValue=0，稀疏值输出为shape (0,)；候选容量不等于实际有效候选数。
-    CHECK_RET(resources.CreateTensor<int32_t>(std::vector<int32_t>(batch * topk),
-        {batch, keyHeads, topk}, ACL_INT32, &sparseIndices, &indicesAddress));
-    CHECK_RET(resources.CreateTensor<uint16_t>({}, {0}, ACL_BF16, &sparseValues, &address));
-    CHECK_RET(resources.CreateTensor<int32_t>(std::vector<int32_t>(batch * candidateCapacity),
-        {batch, keyHeads, candidateCapacity}, ACL_INT32, &candidateIndices, &address));
-    CHECK_RET(resources.CreateTensor<int32_t>(std::vector<int32_t>(batch),
-        {batch, keyHeads}, ACL_INT32, &candidateLength, &lengthAddress));
+      constexpr int64_t pageSize = 128;
+      constexpr int64_t pagesPerBatch = keyLength / pageSize;
+      constexpr int64_t pages = batch * pagesPerBatch;
+      aclTensor *q = nullptr;
+      aclTensor *k = nullptr;
+      aclTensor *w = nullptr;
+      aclTensor *qScale = nullptr;
+      aclTensor *kScale = nullptr;
+      aclTensor *blockTable = nullptr;
+      aclTensor *sparseIndices = nullptr;
+      aclTensor *sparseValues = nullptr;
+      aclTensor *candidateIndices = nullptr;
+      aclTensor *candidateLength = nullptr;
+      void *address = nullptr;
+      void *indicesAddress = nullptr;
+      void *lengthAddress = nullptr;
 
-    uint64_t workspaceSize = 0;
-    aclOpExecutor *executor = nullptr;
-    CHECK_RET(aclnnQuantLightningIndexerV3GetWorkspaceSize(
-        q, k, w, qScale, kScale, cuQ, nullptr, nullptr, usedK, nullptr, blockTable,
-        nullptr, metadata, nullptr, topk, 2, 1, layoutQ, layoutK, 0, 1, 0,
-        candidateCapacity, candidateBlockSize, nullptr, sparseIndices, sparseValues,
-        candidateIndices, candidateLength, &workspaceSize, &executor));
-    void *workspace = nullptr;
-    if (workspaceSize != 0) {
-        CHECK_RET(resources.Allocate(workspaceSize, &workspace));
-    }
-    // 与metadata在同一Stream执行，保证先生成分核信息再消费。
-    CHECK_RET(aclnnQuantLightningIndexerV3(workspace, workspaceSize, executor, stream));
-    CHECK_RET(aclrtSynchronizeStream(stream));
-    std::vector<int32_t> hostLengths(batch);
-    CHECK_RET(aclrtMemcpy(hostLengths.data(), batch * sizeof(int32_t), lengthAddress,
-                         batch * sizeof(int32_t), ACL_MEMCPY_DEVICE_TO_HOST));
-    for (int64_t i = 0; i < batch; ++i) {
-        std::printf("row %ld candidate_block_length: %d\n", static_cast<long>(i), hostLengths[i]);
-    }
-    return ACL_SUCCESS;
-}
+      // 本例使用INT8的Q/K及FP16的权重和反量化系数。0x3c00是FP16数值1。
+      CHECK_RET(resources.CreateTensor<int8_t>(std::vector<int8_t>(batch * queryHeads * headDim, 1),
+          {batch, queryHeads, headDim}, ACL_INT8, &q, &address));
+      CHECK_RET(resources.CreateTensor<int8_t>(std::vector<int8_t>(pages * pageSize * keyHeads * headDim, 1),
+          {pages, pageSize, keyHeads, headDim}, ACL_INT8, &k, &address));
+      CHECK_RET(resources.CreateTensor<uint16_t>(std::vector<uint16_t>(batch * queryHeads, 0x3c00),
+          {batch, queryHeads}, ACL_FLOAT16, &w, &address));
+      CHECK_RET(resources.CreateTensor<uint16_t>(std::vector<uint16_t>(batch * queryHeads, 0x3c00),
+          {batch, queryHeads}, ACL_FLOAT16, &qScale, &address));
+      CHECK_RET(resources.CreateTensor<uint16_t>(std::vector<uint16_t>(pages * pageSize * keyHeads, 0x3c00),
+          {pages, pageSize, keyHeads}, ACL_FLOAT16, &kScale, &address));
+      std::vector<int32_t> pageIds(pages);
+      std::iota(pageIds.begin(), pageIds.end(), 0);
+      CHECK_RET(resources.CreateTensor<int32_t>(pageIds, {batch, pagesPerBatch}, ACL_INT32,
+          &blockTable, &address));
 
-int main()
-{
-    constexpr int32_t deviceId = 0;
-    int ret = aclInit(nullptr);
-    if (ret != ACL_SUCCESS) {
-        return ret;
-    }
-    ret = aclrtSetDevice(deviceId);
-    if (ret != ACL_SUCCESS) {
-        aclFinalize();
-        return ret;
-    }
-    aclrtStream stream = nullptr;
-    ret = aclrtCreateStream(&stream);
-    if (ret == ACL_SUCCESS) {
-        ret = RunExample(stream);
-        aclrtDestroyStream(stream);
-    }
-    aclrtResetDevice(deviceId);
-    aclFinalize();
-    return ret;
-}
-```
+      // returnValue=0，稀疏值输出为shape (0,)；候选容量不等于实际有效候选数。
+      CHECK_RET(resources.CreateTensor<int32_t>(std::vector<int32_t>(batch * topk),
+          {batch, keyHeads, topk}, ACL_INT32, &sparseIndices, &indicesAddress));
+      CHECK_RET(resources.CreateTensor<uint16_t>({}, {0}, ACL_BF16, &sparseValues, &address));
+      CHECK_RET(resources.CreateTensor<int32_t>(std::vector<int32_t>(batch * candidateCapacity),
+          {batch, keyHeads, candidateCapacity}, ACL_INT32, &candidateIndices, &address));
+      CHECK_RET(resources.CreateTensor<int32_t>(std::vector<int32_t>(batch),
+          {batch, keyHeads}, ACL_INT32, &candidateLength, &lengthAddress));
+
+      uint64_t workspaceSize = 0;
+      aclOpExecutor *executor = nullptr;
+      CHECK_RET(aclnnQuantLightningIndexerV3GetWorkspaceSize(
+          q, k, w, qScale, kScale, cuQ, nullptr, nullptr, usedK, nullptr, blockTable,
+          nullptr, metadata, nullptr, topk, 2, 1, layoutQ, layoutK, 0, 1, 0,
+          candidateCapacity, candidateBlockSize, nullptr, sparseIndices, sparseValues,
+          candidateIndices, candidateLength, &workspaceSize, &executor));
+      void *workspace = nullptr;
+      if (workspaceSize != 0) {
+          CHECK_RET(resources.Allocate(workspaceSize, &workspace));
+      }
+      // 与metadata在同一Stream执行，保证先生成分核信息再消费。
+      CHECK_RET(aclnnQuantLightningIndexerV3(workspace, workspaceSize, executor, stream));
+      CHECK_RET(aclrtSynchronizeStream(stream));
+      std::vector<int32_t> hostLengths(batch);
+      CHECK_RET(aclrtMemcpy(hostLengths.data(), batch * sizeof(int32_t), lengthAddress,
+                           batch * sizeof(int32_t), ACL_MEMCPY_DEVICE_TO_HOST));
+      for (int64_t i = 0; i < batch; ++i) {
+          std::printf("row %ld candidate_block_length: %d\n", static_cast<long>(i), hostLengths[i]);
+      }
+      return ACL_SUCCESS;
+  }
+
+  int main()
+  {
+      constexpr int32_t deviceId = 0;
+      int ret = aclInit(nullptr);
+      if (ret != ACL_SUCCESS) {
+          return ret;
+      }
+      ret = aclrtSetDevice(deviceId);
+      if (ret != ACL_SUCCESS) {
+          CheckCleanup(aclFinalize(), "aclFinalize", ret);
+          return ret;
+      }
+      int cleanupRet = ACL_SUCCESS;
+      aclrtStream stream = nullptr;
+      ret = aclrtCreateStream(&stream);
+      if (ret == ACL_SUCCESS) {
+          ret = RunExample(stream, cleanupRet);
+          CheckCleanup(aclrtDestroyStream(stream), "aclrtDestroyStream", cleanupRet);
+      }
+      CheckCleanup(aclrtResetDevice(deviceId), "aclrtResetDevice", cleanupRet);
+      CheckCleanup(aclFinalize(), "aclFinalize", cleanupRet);
+      return ret != ACL_SUCCESS ? ret : cleanupRet;
+  }
+  ```
+<!-- end id30 -->

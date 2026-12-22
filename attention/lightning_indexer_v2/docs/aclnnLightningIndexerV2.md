@@ -2,6 +2,9 @@
 
 ## 产品支持情况
 
+<!-- npu="960" id17 -->
+- <term>Ascend 960DT系列产品</term>：支持
+<!-- end id17 -->
 <!-- npu="950" id1 -->
 - <term>Ascend 950PR&950DT系列产品</term>：支持
 <!-- end id1 -->
@@ -37,7 +40,7 @@
   2. 通过激活函数$ReLU$过滤无效负相关信号后，得到当前Token与所有前序Token的相关性分数向量。
   3. 将其与权重系数`w`（$W$）相乘后，沿Key序列方向，选取前$Top-k$个索引值得到输出$sparseIndices$，并输出对应的$sparseValues$，作为Attention的输入。
 
-## 参数说明
+## 函数原型
 
 算子执行接口为[两段式接口](../../../docs/zh/context/two_phase_api.md)，必须先调用“aclnnLightningIndexerV2GetWorkspaceSize”接口获取计算所需workspace大小以及包含了算子计算流程的执行器，再调用“aclnnLightningIndexerV2”接口执行计算。
 
@@ -64,7 +67,7 @@ aclnnStatus aclnnLightningIndexerV2GetWorkspaceSize(
     const aclTensor     *sparseIndices,
     const aclTensor     *sparseValues,
     uint64_t            *workspaceSize,
-    aclOpExecutor       **executor)
+    aclOpExecutor      **executor)
 ```
 
 ```cpp
@@ -106,7 +109,7 @@ aclnnStatus aclnnLightningIndexerV2(
     <td>输入</td>
     <td>公式中的输入Q。支持的shape为：
         <ul><li>layoutQOptional为BSND时，shape为(B,S1,N1,D)。</li><li>layoutQOptional为TND时，shape为(T1,N1,D)。</li></ul></td>
-    <td>不支持空tensor。</td>
+    <td>须为非空Tensor。</td>
     <td>BFLOAT16、FLOAT16</td>
     <td>ND</td>
     <td>3-4</td>
@@ -117,7 +120,7 @@ aclnnStatus aclnnLightningIndexerV2(
     <td>输入</td>
     <td>公式中的输入K。支持的shape为：
         <ul><li>layoutKOptional为PA_BBND时，shape为(block_num, block_size, N2, D)。</li><li>layoutKOptional为BSND时，shape为(B, S2, N2, D)。</li><li>layoutKOptional为TND时，shape为(T2, N2, D)。</li></ul></td>
-    <td><ul><li>不支持空tensor；TND格式下，整个k的T2必须大于0。</li><li>block_num为PageAttention时block总数，block_size为一个block的token数。</li></ul></td>
+    <td><ul><li>须为非空Tensor；TND格式下，整个k的T2必须大于0。</li><li>block_num为PageAttention时block总数，block_size为一个block的token数。</li></ul></td>
     <td>BFLOAT16、FLOAT16</td>
     <td>ND</td>
     <td>3-4</td>
@@ -128,7 +131,7 @@ aclnnStatus aclnnLightningIndexerV2(
     <td>输入</td>
     <td>公式中的输入W。支持的shape为：
         <ul><li>layoutQOptional为BSND时，shape为(B,S1,N1)。</li><li>layoutQOptional为TND时，shape为(T1,N1)。</li></ul></td>
-    <td>不支持空tensor。</td>
+    <td>须为非空Tensor。</td>
     <td>FLOAT</td>
     <td>ND</td>
     <td>2-3</td>
@@ -137,7 +140,7 @@ aclnnStatus aclnnLightningIndexerV2(
     <tr>
     <td>cuSeqlensQOptional（aclTensor*）</td>
     <td>输入</td>
-    <td>Q为TND时为各Batch有效token数的累计和；Q为BSND时为[0, 各样本有效Q长度]，长度各自不超过S1。</td>
+    <td>TND布局下必传，首元素为0，后续元素为各样本有效Q长度的非递减累加和。BSND布局下可传入0及各样本的有效Q长度，每个长度不超过S1。</td>
     <td><ul><li>shape约束为长度为B+1的一维tensor。</li><li>不能出现负值。</li></ul></td>
     <td>INT32</td>
     <td>ND</td>
@@ -147,7 +150,7 @@ aclnnStatus aclnnLightningIndexerV2(
     <tr>
     <td>cuSeqlensKOptional（aclTensor*）</td>
     <td>输入</td>
-    <td>K为TND时为各Batch有效token数的累计和；K为BSND时不支持传入该参数。</td>
+    <td>仅用于K为TND的场景，表示各Batch有效token数的累计和。</td>
     <td><ul><li>shape约束为长度为B+1的一维tensor。</li><li>不能出现负值。</li></ul></td>
     <td>INT32</td>
     <td>ND</td>
@@ -158,7 +161,7 @@ aclnnStatus aclnnLightningIndexerV2(
     <td>sequsedQOptional（aclTensor*）</td>
     <td>输入</td>
     <td>不同Batch中q的真实使用长度。</td>
-    <td><ul><li>shape约束为长度为B的一维tensor。</li><li>不能出现负值。</li></ul></td>
+    <td>长度为B的一维非负整数数组。</td>
     <td>INT32</td>
     <td>ND</td>
     <td>1</td>
@@ -178,7 +181,7 @@ aclnnStatus aclnnLightningIndexerV2(
     <td>cmpResidualKOptional（aclTensor*）</td>
     <td>输入</td>
     <td>表示k压缩前token数量除以cmpRatio的余数。</td>
-    <td><ul><li>不支持空tensor。</li><li>需要在maskMode等于3，cmpRatio不等于1的场景下使用。</li><li>该参数每一个元素的值都应小于压缩率cmpRatio。</li></ul></td>
+    <td><ul><li>须为非空Tensor。</li><li>需要在maskMode等于3，cmpRatio不等于1的场景下使用。</li><li>该参数每一个元素的值都应小于压缩率cmpRatio。</li></ul></td>
     <td>INT32</td>
     <td>ND</td>
     <td>1</td>
@@ -188,7 +191,7 @@ aclnnStatus aclnnLightningIndexerV2(
     <td>blockTableOptional（aclTensor*）</td>
     <td>输入</td>
     <td>表示PageAttention中KV存储使用的block映射表。</td>
-    <td><ul><li>不支持空tensor。</li><li>PageAttention场景下，blockTableOptional必须为二维，第一维长度需要等于B，第二维长度不能小于maxBlockNumPerSeq（maxBlockNumPerSeq为每个batch中最大的序列长度对应的block数量）。</li></ul></td>
+    <td><ul><li>须为非空Tensor。</li><li>PageAttention场景下，blockTableOptional必须为二维，第一维长度需要等于B，第二维长度不能小于maxBlockNumPerSeq（maxBlockNumPerSeq为每个batch中最大的序列长度对应的block数量）。</li></ul></td>
     <td>INT32</td>
     <td>ND</td>
     <td>2</td>
@@ -197,9 +200,8 @@ aclnnStatus aclnnLightningIndexerV2(
     <tr>
     <td>outputIdxOffsetOptional（aclTensor*）</td>
     <td>输入</td>
-    <td>表示topK结果输出索引所需要加上的偏移。支持的shape为：
-        <ul><li>layoutQOptional为"BSND"时shape为[B, S1, N2]。</li><li>layoutQOptional为"TND"时shape为[T1, N2]。</li></ul></td>
-    <td><ul><li>值必须大于等于0。</li><li>加上偏移后，topK index不能超过INT32最大值。</li></ul></td>
+    <td>输出索引的偏移量。</td>
+    <td>shape在BSND布局下为(B, S1, N2)，TND布局下为(T1, N2)。偏移量必须非负，偏移后的索引不能超过INT32的最大值。</td>
     <td>INT32</td>
     <td>ND</td>
     <td>2-3</td>
@@ -208,8 +210,8 @@ aclnnStatus aclnnLightningIndexerV2(
     <tr>
     <td>metadataOptional（aclTensor*）</td>
     <td>输入</td>
-    <td>LightningIndexerV2Metadata算子传入的分核信息，包含使用核数、分块大小以及每个核处理数据的起始点等内容。shape为一维，长度为将8 * (aic_num + aiv_num)向上对齐至1024的整数倍所得的元素数。aic_num和aiv_num为当前设备的AIC和AIV核数。</td>
-    <td><ul><li>不支持空tensor。</li></ul></td>
+    <td>由aclnnLightningIndexerV2Metadata生成的一维分核信息。</td>
+    <td>长度为8 × (aic_num + aiv_num)向上对齐到1024的整数倍，aic_num和aiv_num分别为当前设备的AIC和AIV核数。</td>
     <td>INT32</td>
     <td>ND</td>
     <td>1</td>
@@ -219,7 +221,7 @@ aclnnStatus aclnnLightningIndexerV2(
     <td>topk（int64_t）</td>
     <td>输入</td>
     <td>topK阶段需要保留的Key token索引数量。</td>
-    <td><ul><li>当前支持[1, 8192]。</li></ul></td>
+    <td>取值范围为[1, 8192]。</td>
     <td>INT64</td>
     <td>-</td>
     <td>-</td>
@@ -229,8 +231,7 @@ aclnnStatus aclnnLightningIndexerV2(
     <td>maxSeqlenQ（int64_t）</td>
     <td>输入</td>
     <td>q的最大序列长度。</td>
-    <td><ul><li>当前支持[-1]或大于等于[0]。</li><li>-1表示任意可能长度。</li><li>建议值是-1。</li></ul>
-    </td>
+    <td>取值不小于-1。建议传入-1，表示不限制Q的序列长度。</td>
     <td>INT64</td>
     <td>-</td>
     <td>-</td>
@@ -259,7 +260,7 @@ aclnnStatus aclnnLightningIndexerV2(
     <tr>
     <td>maskMode（int64_t）</td>
     <td>输入</td>
-    <td>表示mask的模式，取值范围为0和3，其他取值不支持。</td>
+    <td>表示mask模式，支持0和3。</td>
     <td><ul><li>maskMode为0时，代表defaultMask模式。</li><li>maskMode为3时，代表rightDownCausal模式的mask，对应以右顶点为划分的下三角场景。</li><li>建议值是0。</li></ul></td>
     <td>INT64</td>
     <td>-</td>
@@ -291,7 +292,7 @@ aclnnStatus aclnnLightningIndexerV2(
     <td>输出</td>
     <td>公式中的Indices输出。支持的shape为：
         <ul><li>layoutQOptional为"BSND"时输出shape为[B, S1, N2, topk]。</li><li>layoutQOptional为"TND"时输出shape为[T1, N2, topk]。</li></ul></td>
-    <td>不支持空tensor。</td>
+    <td>须为非空Tensor。</td>
     <td>INT32</td>
     <td>ND</td>
     <td>3-4</td>
@@ -321,7 +322,7 @@ aclnnStatus aclnnLightningIndexerV2(
     <tr>
     <td>executor（aclOpExecutor**）</td>
     <td>输出</td>
-    <td>返回op执行器，包含了算子计算流程。</td>
+    <td>返回算子执行器，包含了算子计算流程。</td>
     <td>-</td>
     <td>-</td>
     <td>-</td>
@@ -330,6 +331,13 @@ aclnnStatus aclnnLightningIndexerV2(
     </tr>
     </tbody>
     </table>
+
+<!-- npu="A3,910b" id20 -->
+- <term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>：topk支持[1, 2048]以及3072、4096、5120、6144、7168、8192。sequsedQOptional、outputIdxOffsetOptional和metadataOptional传入nullptr，maxSeqlenQ取-1。
+<!-- end id20 -->
+<!-- npu="950,960" id21 -->
+- <term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：topk支持[1, 8192]。支持通过sequsedQOptional、outputIdxOffsetOptional和maxSeqlenQ指定Q的有效长度、输出索引偏移量和Q的最大序列长度。仅在layoutQOptional为TND时传入cuSeqlensQOptional，且该参数必传。metadataOptional必须传入非空Tensor。
+<!-- end id21 -->
 
   - q、k、w参数维度含义：B（Batch Size）表示输入样本批量大小、S（Sequence Length）表示输入样本序列长度、H（Head Size）表示hidden层的大小、N（Head Num）表示多头数、D（Head Dim）表示hidden层最小的单元尺寸，且满足D=H/N、T表示所有Batch输入样本序列长度的累加和。
   - 使用S1和S2分别表示q和k的输入样本序列长度，N1和N2分别表示q和k对应的多头数，topk表示最后选取的索引个数。参数q中的D和参数k中的D值相等为128。T1和T2分别表示q和k的输入样本序列长度的累加和。
@@ -346,8 +354,8 @@ aclnnStatus aclnnLightningIndexerV2(
   <col style="width: 671px">
   </colgroup>
     <thead>
-      <th>返回值</th>
       <th>错误码</th>
+      <th>码值</th>
       <th>描述</th>
     </thead>
     <tbody>
@@ -420,34 +428,42 @@ aclnnStatus aclnnLightningIndexerV2(
 - 仅当layoutKOptional为PA_BBND时，k的0轴可以非连续，其余轴必须连续；其他布局下k必须连续；block_size（k的block维度）支持1~1024，满足block大小32Byte对齐。
 - 参数q、k的数据类型应保持一致。
 - sparseIndices无效部分填-1；sparseValues无效部分填-inf。
-- 传入的cmpResidualKOptional中每一个元素的值都应小于压缩率cmpRatio。
 
 <!-- npu="A3,910b" id7 -->
 - <term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>：
+  - batch一致性，通过aclrtSetSysParamOpt()配置ACL_OPT_DETERMINISTIC为3来开启batch一致性，开启后可以保证计算结果和所在批次大小、位置无关。
   - topk取值范围当前仅支持[1, 2048]，以及3072、4096、5120、6144、7168、8192。
   - Q为BSND时，cuSeqlensQOptional可选；不传使用S1，传入格式为[0, 各样本有效Q长度…]，长度各自不超过S1
   - Q为TND时，cuSeqlensQOptional必传，使用累计长度，相邻值之差为样本长度。
   - K为BSND时，cuSeqlensKOptional不传；sequsedKOptional可选，不传使用S2，传入使用各样本有效K长度。
   - K为TND时，cuSeqlensKOptional必传，使用累计长度，相邻值之差为样本长度。
-  - 当前不支持sequsedQOptional、outputIdxOffsetOptional、maxSeqlenQ功能，不建议传入这些参数。
   - 当layoutKOptional为PA_BBND时，必须传入sequsedKOptional；当layoutKOptional为BSND或TND时，sequsedKOptional可选传入。
 <!-- end id7 -->
-<!-- npu="950" id8 -->
-- <term>Ascend 950PR&950DT系列产品</term>：
-  - 当传入的参数layoutQOptional为BSND时，不支持传入cuSeqlensQOptional；当layoutKOptional为BSND或PA_BBND时，不支持传入cuSeqlensKOptional。
-  - 当传入参数outputIdxOffsetOptional时，支持大于等于0的索引偏移值；且应满足约束：加上传入的索引偏移值后，得到的sparseIndices值不超过INT32的最大值。
+<!-- npu="950,960" id8 -->
+- <term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：
+  - `topk`支持[1, 8192]。
+  - cuSeqlensQOptional和cuSeqlensKOptional分别仅适用于Q和K采用TND布局的场景。
   - 当传入的参数layoutQOptional为TND时，必须传入cuSeqlensQOptional，如果也传入sequsedQOptional，应保证由sequsedQOptional传入的各个batch的q长度不超过根据cuSeqlensQOptional计算出的各个batch的q序列长度。当某个batch由sequsedQOptional传入的q序列长度seqlen1小于由cuSeqlensQOptional计算出的q长度seqlen2时，会启用TND Padding功能，将该batch的seqlen2与seqlen1差值部分的q输出的sparseIndices和sparseValues全部置为无效值。部分长序列场景下，如果需要填充的无效数据过多，由于硬件限制可能会导致AI Core执行超时，可以通过(seqlen2 - seqlen1) * topk来计算需要填充的数据量，建议将这个数据量控制在4亿以内。
-  - 当传入的cmpRatio > 1且maskMode = 3时，必须传入cmpResidualKOptional，其余情况不传入。
+  - cmpResidualKOptional仅在cmpRatio > 1且maskMode = 3时使用，此时必须传入。
   - 当传入的参数layoutKOptional为PA_BBND时，必须传入sequsedKOptional。
-  - 参数metadataOptional必须传入。
 
 <!-- end id8 -->
 
 ## 调用示例
 
-示例代码如下，仅供参考，具体编译和执行过程请参考[编译与运行样例](../../../docs/zh/context/compile_and_run_sample.md)。
+编译与运行步骤请参见[编译与运行样例](../../../docs/zh/context/compile_and_run_sample.md)。
 
 ```cpp
+/**
+ * Copyright (c) 2025 Huawei Technologies Co., Ltd.
+ * This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+ * CANN Open Software License Agreement Version 2.0 (the "License").
+ * Please refer to the License for details. You may not use this file except in compliance with the License.
+ * THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+ * INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+ * See LICENSE in the root of the software repository for the full text of the License.
+ */
+
 // 示例说明：构造q、k、w、cmpResidualK、metadata张量，在950平台先生成metadata分核信息，再调用两段式接口aclnnLightningIndexerV2GetWorkspaceSize与aclnnLightningIndexerV2完成计算
 // 输入：q(B,S1,N1,D)等上表参数；输出：sparseIndicesOut（shape为(B,S1,N2,topk)的topk索引），预期打印每个索引值
 #include <iostream>
@@ -851,13 +867,14 @@ int main()
         return ret;
     }
 
-    // 本算子支持 ascend950（arch35，metadata 前置分核流程）与 ascend910b/ascend910_93（arch22）；
+    // DAV_3510/DAV_9201/DAV_9202 走 metadata 前置分核流程，DAV_2201 保留原流程；
     // candidate（两级 TopK source）能力由 aclnnLightningIndexerV3 提供，见
     // test_aclnn_lightning_indexer_v3.cpp。平台信息须在设备初始化后读取（设备初始化前
     // GetCurNpuArch() 返回无效值，门控将恒命中早退导致示例空跑）。
     const NpuArch npuArch = op::GetCurrentPlatformInfo().GetCurNpuArch();
-    if (npuArch != NpuArch::DAV_3510 && npuArch != NpuArch::DAV_2201) {
-        LOG_PRINT("skip: requires DAV_3510 (ascend950) or DAV_2201 (ascend910b/ascend910_93), current arch = %u.\n",
+    if (npuArch != NpuArch::DAV_3510 && npuArch != NpuArch::DAV_9201 && npuArch != NpuArch::DAV_9202 &&
+        npuArch != NpuArch::DAV_2201) {
+        LOG_PRINT("skip: requires DAV_3510, DAV_9201, DAV_9202 or DAV_2201, current arch = %u.\n",
                   static_cast<uint32_t>(npuArch));
         CleanupResources(resources, workspaceAddr, stream, deviceId);
         return 0;
@@ -868,8 +885,8 @@ int main()
         CleanupResources(resources, workspaceAddr, stream, deviceId);
         return ret;
     }
-    if (npuArch == NpuArch::DAV_3510) {
-        // 950（arch35）：metadata 前置算子必传，先完成分核信息生成（既有流程）
+    if (npuArch == NpuArch::DAV_3510 || npuArch == NpuArch::DAV_9201 || npuArch == NpuArch::DAV_9202) {
+        // 先调用 metadata 前置算子，完成分核信息生成。
         ret = GenerateMetadata(resources, stream, B, S1, S2, N1, N2, D, topk, 3, 4);
         if (!CHECK_RET(ret == ACL_SUCCESS)) {
             LOG_PRINT("GenerateMetadata failed. ERROR: %d\n", ret);

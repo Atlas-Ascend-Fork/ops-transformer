@@ -4,6 +4,9 @@
 
 ## Applicable Products
 
+<!-- npu="960" id9 -->
+- <term>Ascend 960DT products</term>: Supported
+<!-- end id9 -->
 <!-- npu="950" id1 -->
 - <term>Ascend 950PR&950DT products</term>: Supported
 <!-- end id1 -->
@@ -39,7 +42,7 @@
   2. After filtering invalid negative relevance signals through the activation function $ReLU$, obtain the relevance score vector of the current token against all preceding tokens.
   3. After multiplying it with the weight coefficient `w` ($W$), select the top $Top-k$ index values along the Key sequence direction to obtain the output $sparseIndices$, and output the corresponding $sparseValues$ as the input of Attention.
 
-## Parameters
+## Function Prototype
 
 Each operator uses a [two-phase API](../../../docs/en/context/two_phase_api.md). First call the "aclnnLightningIndexerV2GetWorkspaceSize" API to obtain the workspace size required for computation and the executor containing the operator computation flow, and then call the "aclnnLightningIndexerV2" API to perform the computation.
 
@@ -66,15 +69,15 @@ aclnnStatus aclnnLightningIndexerV2GetWorkspaceSize(
     const aclTensor     *sparseIndices,
     const aclTensor     *sparseValues,
     uint64_t            *workspaceSize,
-    aclOpExecutor       **executor)
+    aclOpExecutor      **executor)
 ```
 
 ```Cpp
 aclnnStatus aclnnLightningIndexerV2(
-    void             *workspace,
-    uint64_t          workspaceSize,
-    aclOpExecutor    *executor,
-    aclrtStream       stream)
+    void              *workspace,
+    uint64_t           workspaceSize,
+    aclOpExecutor     *executor,
+    const aclrtStream  stream)
 ```
 
 ## aclnnLightningIndexerV2GetWorkspaceSize
@@ -107,17 +110,17 @@ aclnnStatus aclnnLightningIndexerV2(
     <td>q (aclTensor*)</td>
     <td>Input</td>
     <td>Input Q in the formula.</td>
-    <td>Empty tensor not supported.</td>
+    <td>The tensor must be nonempty.</td>
     <td>BFLOAT16, FLOAT16</td>
     <td>ND</td>
-    <td><ul><li>When layoutQOptional is BSND, the shape is (B,S1,N1,D).</li><li>When layoutQOptional is TND, the shape is (T1,N1,D).</li><li>Empty tensor not supported.</li></ul></td>
+    <td><ul><li>When layoutQOptional is BSND, the shape is (B,S1,N1,D).</li><li>When layoutQOptional is TND, the shape is (T1,N1,D).</li></ul></td>
     <td>x</td>
     </tr>
     <tr>
     <td>k (aclTensor*)</td>
     <td>Input</td>
     <td>Input K in the formula.</td>
-    <td><ul><li>Empty tensors are not supported; in TND format, T2 of the entire k tensor must be greater than 0.</li><li>block_num is the total number of blocks in PageAttention, and block_size is the number of tokens in a block.</li></ul></td>
+    <td><ul><li>The tensor must be nonempty. In TND format, T2 of the entire k tensor must be greater than 0.</li><li>block_num is the total number of blocks in PageAttention, and block_size is the number of tokens in a block.</li></ul></td>
     <td>BFLOAT16, FLOAT16</td>
     <td>ND</td>
     <td><ul><li>If layoutKOptional is PA_BBND, the shape is (block_num, block_size, N2, D).</li><li>If layoutKOptional is BSND, the shape is (B, S2, N2, D).</li><li>If layoutKOptional is TND, the shape is (T2, N2, D).</li></ul>
@@ -128,7 +131,7 @@ aclnnStatus aclnnLightningIndexerV2(
     <td>w (aclTensor*)</td>
     <td>Input</td>
     <td>Input W in the formula.</td>
-    <td>Empty tensors are not supported.</td>
+    <td>The tensor must be nonempty.</td>
     <td>FLOAT</td>
     <td>ND</td>
     <td><ul><li>When layoutQOptional is BSND, the shape is (B,S1,N1).</li><li>When layoutQOptional is TND, the shape is (T1,N1).</li></ul></td>
@@ -137,7 +140,7 @@ aclnnStatus aclnnLightningIndexerV2(
     <tr>
     <td>cuSeqlensQOptional (aclTensor*)</td>
     <td>Input</td>
-    <td>When Q is TND, the cumulative sum of the number of valid tokens in each batch; when Q is BSND, it is [0, valid Q length of each sample], and each length must not exceed S1.</td>
+    <td>Required for TND. Pass 0 followed by the nondecreasing cumulative Q lengths. For BSND, you can pass 0 followed by the valid Q length of each sample, up to S1.</td>
     <td><ul><li>The shape is constrained to a one-dimensional tensor of length B+1.</li><li>Negative values cannot appear.</li></ul></td>
     <td>INT32</td>
     <td>ND</td>
@@ -147,7 +150,7 @@ aclnnStatus aclnnLightningIndexerV2(
     <tr>
     <td>cuSeqlensKOptional (aclTensor*)</td>
     <td>Input</td>
-    <td>When K is TND, the cumulative sum of the number of valid tokens in each batch; when K is BSND, this parameter is not supported to be passed in.</td>
+    <td>Used only for K in TND layout. Each entry gives the cumulative number of valid tokens across batches.</td>
     <td><ul><li>The shape is a one-dimensional tensor constrained to length B+1.</li><li>Negative values cannot appear.</li></ul></td>
     <td>INT32</td>
     <td>ND</td>
@@ -158,7 +161,7 @@ aclnnStatus aclnnLightningIndexerV2(
     <td>sequsedQOptional (aclTensor*)</td>
     <td>Input</td>
     <td>The actual used length of q in different batches.</td>
-    <td><ul><li>The shape is constrained to a one-dimensional tensor of length B.</li><li>Negative values cannot appear.</li></ul></td>
+    <td>A one-dimensional array of B nonnegative integers.</td>
     <td>INT32</td>
     <td>ND</td>
     <td>(B,)</td>
@@ -178,7 +181,7 @@ aclnnStatus aclnnLightningIndexerV2(
     <td>cmpResidualKOptional (aclTensor*)</td>
     <td>Input</td>
     <td>Indicates the remainder of dividing the number of tokens in k before compression by cmpRatio.</td>
-    <td><ul><li>Empty tensors are not supported.</li><li>Must be used in the use case where maskMode is 3 and cmpRatio is not 1.</li><li>Each element value of this parameter must be less than the compression ratio cmpRatio.</li></ul></td>
+    <td><ul><li>The tensor must be nonempty.</li><li>Must be used in the use case where maskMode is 3 and cmpRatio is not 1.</li><li>Each element value of this parameter must be less than the compression ratio cmpRatio.</li></ul></td>
     <td>INT32</td>
     <td>ND</td>
     <td>(B,)</td>
@@ -188,7 +191,7 @@ aclnnStatus aclnnLightningIndexerV2(
     <td>blockTableOptional(aclTensor*)</td>
     <td>Input</td>
     <td>Indicates the block mapping table used for KV storage in PageAttention.</td>
-    <td><ul><li>Empty tensors are not supported.</li><li>In PageAttention use cases, block_table must be two-dimensional. The length of the first dimension must be equal to B, and the length of the second dimension cannot be less than maxBlockNumPerSeq (maxBlockNumPerSeq is the number of blocks corresponding to the maximum sequence length in each batch).</li></ul></td>
+    <td><ul><li>The tensor must be nonempty.</li><li>In PageAttention use cases, block_table must be two-dimensional. The length of the first dimension must be equal to B, and the length of the second dimension cannot be less than maxBlockNumPerSeq (maxBlockNumPerSeq is the number of blocks corresponding to the maximum sequence length in each batch).</li></ul></td>
     <td>INT32</td>
     <td>ND</td>
     <td>Supported shape (B,S2_max/block_size)</td>
@@ -197,28 +200,28 @@ aclnnStatus aclnnLightningIndexerV2(
     <tr>
     <td>outputIdxOffsetOptional (aclTensor*)</td>
     <td>Input</td>
-    <td>Indicates the offset to be added to the topK result output index.</td>
-    <td><ul><li>The value must be greater than or equal to 0.</li><li>After the offset is added, the topK index cannot exceed the maximum value of int32.</li></ul></td>
+    <td>Offset added to the output indices.</td>
+    <td>The shape is (B, S1, N2) for BSND or (T1, N2) for TND. Offsets must be nonnegative. The resulting indices must not exceed the maximum INT32 value.</td>
     <td>INT32</td>
     <td>ND</td>
-    <td><ul><li>When layoutQOptional is "BSND", the shape is [B, S1, N2].</li><li>When layoutQOptional is "TND", the shape is [T1, N2].</li></ul></td>
+    <td>2-3</td>
     <td>x</td>
     </tr>
     <tr>
     <td>metadataOptional (aclTensor*)</td>
     <td>Input</td>
-    <td>Split-core information passed in by the LightningIndexerV2Metadata operator, including the number of cores used, block size, and the start point of data processed by each core.</td>
-    <td><ul><li>Empty tensors are not supported.</li></ul></td>
+    <td>One-dimensional core allocation tensor generated by aclnnLightningIndexerV2Metadata.</td>
+    <td>The length is 8 × (aic_num + aiv_num) rounded up to a multiple of 1024. The two counts are the numbers of AIC and AIV cores on the device.</td>
     <td>INT32</td>
     <td>ND</td>
-    <td>The shape is [length], where length is 8 * (aic_num + aiv_num) rounded up to a multiple of 1024. aic_num and aiv_num are the current device's AIC and AIV core counts.</td>
+    <td>1</td>
     <td>x</td>
     </tr>
     <tr>
     <td>topk (int64_t)</td>
     <td>Input</td>
     <td>Number of Key token indexes to be retained in the topK phase.</td>
-    <td><ul><li>Currently supported [1, 8192].</li></ul></td>
+    <td>The range is [1, 8192].</td>
     <td>INT64</td>
     <td>-</td>
     <td>-</td>
@@ -228,8 +231,7 @@ aclnnStatus aclnnLightningIndexerV2(
     <td>maxSeqlenQ (int64_t)</td>
     <td>Input</td>
     <td>Maximum sequence length of q.</td>
-    <td><ul><li>Currently supported [-1] or greater than or equal to [0].</li><li>-1 indicates any possible length.</li><li>The recommended value is -1.</li></ul>
-    </td>
+    <td>The minimum is -1. Use -1 to leave the Q sequence length unrestricted.</td>
     <td>INT64</td>
     <td>-</td>
     <td>-</td>
@@ -258,7 +260,7 @@ aclnnStatus aclnnLightningIndexerV2(
     <tr>
     <td>maskMode (int64_t)</td>
     <td>Input</td>
-    <td>Indicates the mask mode, with the value range being 0 and 3. Other values are not supported.</td>
+    <td>Specifies the mask mode. Valid values are 0 and 3.</td>
     <td><ul><li>When maskMode is 0, defaultMask mode is used.</li><li>When maskMode is 3, the mask in rightDownCausal mode is used, corresponding to the lower triangle use case with the right vertex as the dividing point.</li><li>The recommended value is 0.</li></ul></td>
     <td>INT64</td>
     <td>-</td>
@@ -289,7 +291,7 @@ aclnnStatus aclnnLightningIndexerV2(
     <td>sparseIndices (aclTensor*)</td>
     <td>Output</td>
     <td>In the Formula, the Indices output.</td>
-    <td>Empty tensor not supported.</td>
+    <td>The tensor must be nonempty.</td>
     <td>INT32</td>
     <td>ND</td>
     <td><ul><li>Output shape is [B, S1, N2, topk] when layoutQOptional is "BSND".</li><li>Output shape is [T1, N2, topk] when layoutQOptional is "TND".</li></ul></td>
@@ -318,7 +320,7 @@ aclnnStatus aclnnLightningIndexerV2(
     <tr>
     <td>executor (aclOpExecutor**)</td>
     <td>Output</td>
-    <td>Returns the op executor containing the operator computation process.</td>
+    <td>Returns the operator executor containing the computation workflow.</td>
     <td>-</td>
     <td>-</td>
     <td>-</td>
@@ -327,6 +329,13 @@ aclnnStatus aclnnLightningIndexerV2(
     </tr>
     </tbody>
     </table>
+
+<!-- npu="A3,910b" id20 -->
+- <term>Atlas A3 products</term>, <term>Atlas A2 products</term>: Supported topk values are integers from 1 to 2048 and the values 3072, 4096, 5120, 6144, 7168, and 8192. Pass nullptr for sequsedQOptional, outputIdxOffsetOptional, and metadataOptional. Set maxSeqlenQ to -1.
+<!-- end id20 -->
+<!-- npu="950,960" id21 -->
+- <term>Ascend 950PR&950DT products</term>, <term>Ascend 960DT products</term>: topk ranges from 1 to 8192. Use sequsedQOptional, outputIdxOffsetOptional, and maxSeqlenQ to specify valid Q lengths, output index offsets, and the maximum Q length, respectively. Pass cuSeqlensQOptional only for TND queries, where it is required. Pass a nonempty tensor for metadataOptional.
+<!-- end id21 -->
 
   - Dimension meanings of parameters q, k, and w: B (Batch Size) indicates the batch size of input samples, S (Sequence Length) indicates the sequence length of input samples, H (Head Size) indicates the size of the hidden layer, N (Head Num) indicates the number of heads, D (Head Dim) indicates the size of the smallest unit of the hidden layer, and D = H/N. T indicates the sum of the sequence lengths of input samples in all batches.
   - S1 and S2 respectively represent the sequence lengths of the input samples of q and k, N1 and N2 respectively represent the numbers of heads corresponding to q and k, and topk indicates the number of indexes finally selected. The values of D in parameters q and k are both 128. T1 and T2 respectively represent the sums of the sequence lengths of the input samples of q and k.
@@ -343,8 +352,8 @@ aclnnStatus aclnnLightningIndexerV2(
   <col style="width: 671px">
   </colgroup>
     <thead>
-      <th>Return Value</th>
       <th>Error Code</th>
+      <th>Value</th>
       <th>Description</th>
     </thead>
     <tbody>
@@ -408,45 +417,49 @@ aclnnStatus aclnnLightningIndexerV2(
 
 - Deterministic computation and batch consistency:
   - A deterministic implementation is used by default, and the same input produces consistent results across multiple calls.
-  - <term>Atlas A3 products</term>, <term>Atlas A2 products</term>: For batch consistency, configure ACL_OPT_DETERMINISTIC to 3 through aclrtSetSysParamOpt() to enable batch consistency. After it is enabled, the computation result is guaranteed to be independent of the batch size and position.
 - The N of q supports 1-64. The N of k supports 1.
 - headdim supports 128.
 - Only axis 0 of k may be non-contiguous when layoutKOptional is PA_BBND. For other layouts, k must be contiguous. The block dimension of k (block_size) supports values from 1 to 1024, and each block must be aligned to 32 bytes.
 - The data types of q and k must be the same.
 - The invalid part of sparseIndices is filled with -1; the invalid part of sparseValues is filled with -inf.
-- Each element in the passed cmpResidualKOptional must be smaller than the compression ratio cmpRatio.
 
 <!-- npu="A3,910b" id7 -->
 - <term>Atlas A3 products</term>, <term>Atlas A2 products</term>:
+  - For batch consistency, configure ACL_OPT_DETERMINISTIC to 3 through aclrtSetSysParamOpt() to enable batch consistency. After it is enabled, the computation result is guaranteed to be independent of the batch size and position.
   - The value range of topk currently supports only [1, 2048], as well as 3072, 4096, 5120, 6144, 7168, and 8192.
   - When Q is BSND, cuSeqlensQOptional is optional; if not passed in, S1 is used. The passed-in format is [0, valid Q length of each sample ...], and each length must not exceed S1.
   - When Q is TND, cuSeqlensQOptional must be passed in, and the cumulative length is used. The difference between adjacent values is the sample length.
   - When K is BSND, cuSeqlensKOptional is not passed in; sequsedKOptional is optional. If not passed in, S2 is used; if passed in, the valid K length of each sample is used.
   - When K is TND, cuSeqlensKOptional must be passed in, and the cumulative length is used. The difference between adjacent values is the sample length.
-  - The sequsedQOptional, outputIdxOffsetOptional, and maxSeqlenQ functions are currently not supported. Passing in these parameters is not recommended.
   - When layoutKOptional is PA_BBND, sequsedKOptional must be passed in; when layoutKOptional is BSND or TND, sequsedKOptional is optional.
 <!-- end id7 -->
-<!-- npu="950" id8 -->
-- <term>Ascend 950PR&950DT products</term>:
-  - When the passed parameter layoutQOptional is BSND, passing in cuSeqlensQOptional is not supported; when layoutKOptional is BSND or PA_BBND, passing in cuSeqlensKOptional is not supported.
-  - When the parameter outputIdxOffsetOptional is passed in, index offset values greater than or equal to 0 are supported. The following constraint must be met: after the passed index offset is added, the resulting sparseIndice value must not exceed the maximum value of INT32.
+<!-- npu="950,960" id8 -->
+- <term>Ascend 950PR&950DT products</term>, <term>Ascend 960DT products</term>:
+  - `topk` ranges from 1 to 8192.
+  - cuSeqlensQOptional and cuSeqlensKOptional apply only to Q and K in TND layout, respectively.
   - When the passed parameter layoutQOptional is TND, cuSeqlensQOptional must be passed in. If sequsedQOptional is also passed in, ensure that the query length of each batch passed in by sequsedQOptional does not exceed the q sequence length of each batch calculated based on cuSeqlensQOptional. When the q sequence length seqlen1 passed in by sequsedQOptional for a batch is less than the query length seqlen2 calculated based on cuSeqlensQOptional, the TND Padding feature is enabled, and the sparseIndices and sparseValues outputs of the queries in the part corresponding to the difference between seqlen2 and seqlen1 in the batch are all set to invalid values. In some long sequence use cases, if too much invalid data needs to be padded, aicore execution may time out due to hardware limitations. You can calculate the amount of data to be padded using (seqlen2 - seqlen1) * topk. It is recommended to keep this amount within 400 million.
-  - When the passed cmpRatio > 1 and maskMode = 3, cmpResidualKOptional must be passed in. In other cases, do not pass it in.
+  - Pass cmpResidualKOptional if and only if cmpRatio > 1 and maskMode = 3.
   - When the passed parameter layoutKOptional is PA_BBND, sequsedKOptional must be passed in.
-  - Parameter metadataOptional must be passed in.
 
 <!-- end id8 -->
 
-## Example
+## Examples
 
-The following sample code is for reference only. For details about the compilation and execution process, see [Compile and Run Samples](../../../docs/en/context/compile_and_run_sample.md).
+For build and run instructions, see [Compile and Run Samples](../../../docs/en/context/compile_and_run_sample.md).
 
-```Cpp
-// Example description: construct the q, k, w, cmpResidualK, and metadata tensors, generate the metadata split-core
-// information first on the 950 platform, and then call the two-phase APIs aclnnLightningIndexerV2GetWorkspaceSize and
-// aclnnLightningIndexerV2 to complete the computation.
-// Input: q(B,S1,N1,D) and other parameters in the table above; output: sparseIndicesOut (topk indexes with the shape
-// (B,S1,N2,topk)); each index value is expected to be printed.
+```cpp
+/**
+ * Copyright (c) 2025 Huawei Technologies Co., Ltd.
+ * This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+ * CANN Open Software License Agreement Version 2.0 (the "License").
+ * Please refer to the License for details. You may not use this file except in compliance with the License.
+ * THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+ * INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+ * See LICENSE in the root of the software repository for the full text of the License.
+ */
+
+// 示例说明：构造q、k、w、cmpResidualK、metadata张量，在950平台先生成metadata分核信息，再调用两段式接口aclnnLightningIndexerV2GetWorkspaceSize与aclnnLightningIndexerV2完成计算
+// 输入：q(B,S1,N1,D)等上表参数；输出：sparseIndicesOut（shape为(B,S1,N2,topk)的topk索引），预期打印每个索引值
 #include <iostream>
 #include <vector>
 #include <cmath>
@@ -468,7 +481,7 @@ namespace {
         (void)printf(message, ##__VA_ARGS__); \
     } while (0)
 
-int64_t GetShapeSize(const std::vector<int64_t> &shape)
+int64_t GetShapeSize(const std::vector<int64_t>& shape)
 {
     int64_t shapeSize = 1;
     for (auto i : shape) {
@@ -477,7 +490,7 @@ int64_t GetShapeSize(const std::vector<int64_t> &shape)
     return shapeSize;
 }
 
-int Init(int32_t deviceId, aclrtStream *stream)
+int Init(int32_t deviceId, aclrtStream* stream)
 {
     auto ret = aclInit(nullptr);
     if (!CHECK_RET(ret == ACL_SUCCESS)) {
@@ -498,8 +511,8 @@ int Init(int32_t deviceId, aclrtStream *stream)
 }
 
 template <typename T>
-int CreateAclTensor(const std::vector<T> &hostData, const std::vector<int64_t> &shape, void **deviceAddr,
-                    aclDataType dataType, aclTensor **tensor)
+int CreateAclTensor(const std::vector<T>& hostData, const std::vector<int64_t>& shape, void** deviceAddr,
+                    aclDataType dataType, aclTensor** tensor)
 {
     auto size = GetShapeSize(shape) * sizeof(T);
     auto ret = aclrtMalloc(deviceAddr, size, ACL_MEM_MALLOC_HUGE_FIRST);
@@ -525,24 +538,24 @@ int CreateAclTensor(const std::vector<T> &hostData, const std::vector<int64_t> &
 }
 
 struct TensorResources {
-    void *queryDeviceAddr = nullptr;
-    void *keyDeviceAddr = nullptr;
-    void *weightsDeviceAddr = nullptr;
-    void *cmpResidualKDeviceAddr = nullptr;
-    void *metadataDeviceAddr = nullptr;
-    void *sparseIndicesDeviceAddr = nullptr;
-    void *sparseValuesDeviceAddr = nullptr;
+    void* queryDeviceAddr = nullptr;
+    void* keyDeviceAddr = nullptr;
+    void* weightsDeviceAddr = nullptr;
+    void* cmpResidualKDeviceAddr = nullptr;
+    void* metadataDeviceAddr = nullptr;
+    void* sparseIndicesDeviceAddr = nullptr;
+    void* sparseValuesDeviceAddr = nullptr;
 
-    aclTensor *queryTensor = nullptr;
-    aclTensor *keyTensor = nullptr;
-    aclTensor *weightsTensor = nullptr;
-    aclTensor *cmpResidualKTensor = nullptr;
-    aclTensor *metadataTensor = nullptr;
-    aclTensor *sparseIndicesTensor = nullptr;
-    aclTensor *sparseValuesTensor = nullptr;
+    aclTensor* queryTensor = nullptr;
+    aclTensor* keyTensor = nullptr;
+    aclTensor* weightsTensor = nullptr;
+    aclTensor* cmpResidualKTensor = nullptr;
+    aclTensor* metadataTensor = nullptr;
+    aclTensor* sparseIndicesTensor = nullptr;
+    aclTensor* sparseValuesTensor = nullptr;
 };
 
-int InitializeTensors(TensorResources &resources)
+int InitializeTensors(TensorResources& resources)
 {
     int64_t B = 2;
     int64_t S1 = 64;
@@ -634,7 +647,7 @@ int InitializeTensors(TensorResources &resources)
     return ACL_SUCCESS;
 }
 
-int GenerateMetadata(TensorResources &resources, aclrtStream stream, int64_t B, int64_t S1, int64_t S2, int64_t N1,
+int GenerateMetadata(TensorResources& resources, aclrtStream stream, int64_t B, int64_t S1, int64_t S2, int64_t N1,
                      int64_t N2, int64_t D, int64_t topk, int64_t maskMode, int64_t cmpRatio)
 {
     constexpr const char layoutQ[] = "BSND";
@@ -653,7 +666,7 @@ int GenerateMetadata(TensorResources &resources, aclrtStream stream, int64_t B, 
         return -1;
     }
 
-    aclOpExecutor *executor;
+    aclOpExecutor* executor;
     uint64_t workspaceSize = 0;
     int ret = aclnnLightningIndexerV2MetadataGetWorkspaceSize(
         nullptr, nullptr, nullptr, nullptr, resources.cmpResidualKTensor, N1, N2, D, topk, B, S1, S2, layoutQCopy,
@@ -663,7 +676,7 @@ int GenerateMetadata(TensorResources &resources, aclrtStream stream, int64_t B, 
         return ret;
     }
 
-    void *metadataWsAddr = nullptr;
+    void* metadataWsAddr = nullptr;
     if (workspaceSize > 0ULL) {
         ret = aclrtMalloc(&metadataWsAddr, workspaceSize, ACL_MEM_MALLOC_HUGE_FIRST);
         if (!CHECK_RET(ret == ACL_SUCCESS)) {
@@ -695,8 +708,8 @@ int GenerateMetadata(TensorResources &resources, aclrtStream stream, int64_t B, 
     }
     return ACL_SUCCESS;
 }
-int ExecuteLightningIndexerV2(TensorResources &resources, aclrtStream stream, void **workspaceAddr,
-                              uint64_t *workspaceSize)
+int ExecuteLightningIndexerV2(TensorResources& resources, aclrtStream stream, void** workspaceAddr,
+                              uint64_t* workspaceSize)
 {
     int64_t topk = 32;
     int64_t maxSeqlenQ = -1;
@@ -719,9 +732,9 @@ int ExecuteLightningIndexerV2(TensorResources &resources, aclrtStream stream, vo
         LOG_PRINT("memcpy_s layoutKey failed. ERROR: %d\n", memcpyRet);
         return -1;
     }
-    aclOpExecutor *executor;
+    aclOpExecutor* executor;
 
-    // V2-compatible signature: no candidate parameter (the candidate capability is handled by aclnnLightningIndexerV3)
+    // V2 兼容签名：无 candidate 参数（candidate 能力由 aclnnLightningIndexerV3 承接）
     int ret = aclnnLightningIndexerV2GetWorkspaceSize(
         resources.queryTensor, resources.keyTensor, resources.weightsTensor, nullptr, nullptr, nullptr, nullptr,
         resources.cmpResidualKTensor, nullptr, nullptr, resources.metadataTensor, topk, maxSeqlenQ, layoutQuery,
@@ -750,7 +763,7 @@ int ExecuteLightningIndexerV2(TensorResources &resources, aclrtStream stream, vo
     return ACL_SUCCESS;
 }
 
-int PrintOutResult(std::vector<int64_t> &shape, void **deviceAddr)
+int PrintOutResult(const char* name, std::vector<int64_t>& shape, void** deviceAddr)
 {
     auto size = GetShapeSize(shape);
     std::vector<int32_t> resultData(size, 0);
@@ -761,12 +774,12 @@ int PrintOutResult(std::vector<int64_t> &shape, void **deviceAddr)
         return ret;
     }
     for (int64_t i = 0; i < size; i++) {
-        LOG_PRINT("sparse_indices result[%ld] is: %d\n", i, resultData[i]);
+        LOG_PRINT("%s result[%ld] is: %d\n", name, i, resultData[i]);
     }
     return ACL_SUCCESS;
 }
 
-void CleanupResources(TensorResources &resources, void *workspaceAddr, aclrtStream stream, int32_t deviceId)
+void CleanupResources(TensorResources& resources, void* workspaceAddr, aclrtStream stream, int32_t deviceId)
 {
     if (resources.queryTensor) {
         aclDestroyTensor(resources.queryTensor);
@@ -830,7 +843,7 @@ int main()
     int32_t deviceId = 0;
     aclrtStream stream = nullptr;
     TensorResources resources = {};
-    void *workspaceAddr = nullptr;
+    void* workspaceAddr = nullptr;
     uint64_t workspaceSize = 0;
     int64_t B = 2;
     int64_t S1 = 64;
@@ -848,29 +861,26 @@ int main()
         return ret;
     }
 
-    // The operator supports ascend950 (arch35, metadata pre-partitioning flow) and
-    // ascend910b/ascend910_93 (arch22). The candidate (two-level TopK source)
-    // capability is provided by aclnnLightningIndexerV3; see
-    // test_aclnn_lightning_indexer_v3.cpp. Platform info must be read after device
-    // initialization (GetCurNpuArch() returns an invalid value before that, which
-    // would make the gate always hit and the example exit silently).
+    // DAV_3510/DAV_9201/DAV_9202 走 metadata 前置分核流程，DAV_2201 保留原流程；
+    // candidate（两级 TopK source）能力由 aclnnLightningIndexerV3 提供，见
+    // test_aclnn_lightning_indexer_v3.cpp。平台信息须在设备初始化后读取（设备初始化前
+    // GetCurNpuArch() 返回无效值，门控将恒命中早退导致示例空跑）。
     const NpuArch npuArch = op::GetCurrentPlatformInfo().GetCurNpuArch();
-    if (npuArch != NpuArch::DAV_3510 && npuArch != NpuArch::DAV_2201) {
-        LOG_PRINT("skip: requires DAV_3510 (ascend950) or DAV_2201 (ascend910b/ascend910_93), current arch = %u.\n",
+    if (npuArch != NpuArch::DAV_3510 && npuArch != NpuArch::DAV_9201 && npuArch != NpuArch::DAV_9202 &&
+        npuArch != NpuArch::DAV_2201) {
+        LOG_PRINT("skip: requires DAV_3510, DAV_9201, DAV_9202 or DAV_2201, current arch = %u.\n",
                   static_cast<uint32_t>(npuArch));
         CleanupResources(resources, workspaceAddr, stream, deviceId);
         return 0;
     }
-
     ret = InitializeTensors(resources);
     if (!CHECK_RET(ret == ACL_SUCCESS)) {
         LOG_PRINT("InitializeTensors failed. ERROR: %d\n", ret);
         CleanupResources(resources, workspaceAddr, stream, deviceId);
         return ret;
     }
-    if (npuArch == NpuArch::DAV_3510) {
-        // ascend950 (arch35): the metadata pre-operator is mandatory to generate core-partition
-        // info before the two-phase call. ascend910b/ascend910_93 (arch22) keeps the original flow.
+    if (npuArch == NpuArch::DAV_3510 || npuArch == NpuArch::DAV_9201 || npuArch == NpuArch::DAV_9202) {
+        // 先调用 metadata 前置算子，完成分核信息生成。
         ret = GenerateMetadata(resources, stream, B, S1, S2, N1, N2, D, topk, 3, 4);
         if (!CHECK_RET(ret == ACL_SUCCESS)) {
             LOG_PRINT("GenerateMetadata failed. ERROR: %d\n", ret);
@@ -892,7 +902,7 @@ int main()
         return ret;
     }
 
-    PrintOutResult(sparseIndicesShape, &resources.sparseIndicesDeviceAddr);
+    PrintOutResult("sparse_indices", sparseIndicesShape, &resources.sparseIndicesDeviceAddr);
 
     CleanupResources(resources, workspaceAddr, stream, deviceId);
     return 0;

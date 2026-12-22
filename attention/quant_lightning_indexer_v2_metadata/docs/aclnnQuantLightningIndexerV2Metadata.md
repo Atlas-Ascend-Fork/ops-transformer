@@ -2,6 +2,9 @@
 
 ## 产品支持情况
 
+<!-- npu="960" id9 -->
+- <term>Ascend 960DT系列产品</term>：支持
+<!-- end id9 -->
 <!-- npu="950" id1 -->
 - <term>Ascend 950PR&950DT系列产品</term>：支持
 <!-- end id1 -->
@@ -177,7 +180,7 @@ aclnnStatus aclnnQuantLightningIndexerV2Metadata(
       <td>topk（int64_t）</td>
       <td>输入</td>
       <td>表示为每个q token保留的k token索引数量。</td>
-      <td>当前仅支持[1, 8192]。</td>
+      <td>取值范围为[1, 8192]。</td>
       <td>-</td>
       <td>-</td>
       <td>-</td>
@@ -187,7 +190,7 @@ aclnnStatus aclnnQuantLightningIndexerV2Metadata(
       <td>quantMode（int64_t）</td>
       <td>输入</td>
       <td>表示量化模式。</td>
-      <td><ul><li>当前支持1/2/3/4/5。</li><li>1: qk: fp8(e4m3) per-token-head; scale: fp32。</li><li>2: qk: int8 per-token-head; scale: fp16 w: fp16。</li><li>3: qk: mxfp8(e4m3), scale: fp8(e8m0)。</li><li>4: qk: hif8 per-tensor; scale: fp32。</li><li>5: mxfp4(e2m1), scale: fp8(e8m0)。</li></ul></td>
+      <td>1（FP8）、2（INT8）、3（MXFP8）、4（HIFLOAT8）、5（MXFP4）、6（HIFLOAT4）、7（INT4）。</td>
       <td>-</td>
       <td>-</td>
       <td>-</td>
@@ -237,7 +240,7 @@ aclnnStatus aclnnQuantLightningIndexerV2Metadata(
       <td>layoutKOptional（char*）</td>
       <td>输入</td>
       <td>表示k的排列格式。</td>
-      <td><ul><li>支持BSND、TND、PA_BBND。</li><li>建议值为BSND。</li></ul></td>
+      <td>支持BSND、TND和PA_BBND。</td>
       <td>-</td>
       <td>-</td>
       <td>-</td>
@@ -257,7 +260,7 @@ aclnnStatus aclnnQuantLightningIndexerV2Metadata(
       <td>cmpRatio（int64_t）</td>
       <td>输入</td>
       <td>表示k的压缩率。</td>
-      <td><ul><li>取值范围[1,128]。</li><li>建议值1，表示无压缩。</li></ul></td>
+      <td>取值为[1, 128]内的整数，1表示不压缩。</td>
       <td>-</td>
       <td>-</td>
       <td>-</td>
@@ -296,14 +299,15 @@ aclnnStatus aclnnQuantLightningIndexerV2Metadata(
   </tbody>
   </table>
 
-  <ul>
-    <!-- npu="A3" id7 -->
-    <li><term>Atlas A3系列产品</term>：numHeadsQ支持64、32、24（为24/32时要求layoutQOptional=TND、maskMode=3、cmpRatio=1），不支持quantMode = 1/3/4/5，topk仅支持[1, 2048]，不支持layoutKOptional = BSND，不支持cmpRatio在[1,128]任意取值，仅支持cmpRatio = 1/2/4/8/16/32/64/128。</li>
-    <!-- end id7 -->
-    <!-- npu="910b" id8 -->
-    <li><term>Atlas A2系列产品</term>：numHeadsQ支持64、32、24（为24/32时要求layoutQOptional=TND、maskMode=3、cmpRatio=1），不支持quantMode = 1/3/4/5，topk仅支持[1, 2048]，不支持layoutKOptional = BSND，不支持cmpRatio在[1,128]任意取值，仅支持cmpRatio = 1/2/4/8/16/32/64/128。</li>
-    <!-- end id8 -->
-  </ul>
+<!-- npu="A3,910b" id20 -->
+- <term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>：基础模式下，`quantMode`支持2（INT8）和7（INT4）。K支持TND和PA_BBND布局。topk支持[1, 2048]，压缩率支持1、2、4、8、16、32、64、128。
+<!-- end id20 -->
+<!-- npu="950" id21 -->
+- <term>Ascend 950PR&950DT系列产品</term>：`quantMode`支持1至5。
+<!-- end id21 -->
+<!-- npu="960" id22 -->
+- <term>Ascend 960DT系列产品</term>：`quantMode`支持1至6。
+<!-- end id22 -->
 
 - **返回值：**
 
@@ -416,337 +420,349 @@ aclnnStatus aclnnQuantLightningIndexerV2Metadata(
 
 ## 调用示例
 
-示例代码如下，仅供参考，具体编译和执行过程请参考[编译与运行样例](../../../docs/zh/context/compile_and_run_sample.md)。
+编译与运行步骤请参见[编译与运行样例](../../../docs/zh/context/compile_and_run_sample.md)。
 
-``` cpp
-#include <iostream>
-#include <vector>
-#include <cmath>
-#include <cstring>
-#include <limits>
-#include <functional>
-#include <utility>
-#include "acl/acl.h"
-#include "aclnnop/aclnn_quant_lightning_indexer_v2_metadata.h"
+<!-- npu="950,960" id31 -->
+- <term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term>
 
-#define CHECK_LOG_RET(cond, ret_val, fmt, ...)      \
-    do {                                            \
-        if (!(cond)) {                              \
-            printf(fmt "\n", ##__VA_ARGS__);        \
-            return (ret_val);                       \
-        }                                           \
-    } while (0)
+  ```cpp
+  /**
+   * Copyright (c) 2026 Huawei Technologies Co., Ltd.
+   * This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+   * CANN Open Software License Agreement Version 2.0 (the "License").
+   * Please refer to the License for details. You may not use this file except in compliance with the License.
+   * THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+   * INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+   * See LICENSE in the root of the software repository for the full text of the License.
+   */
 
-// 参考 quant_lightning_indexer_v2_metadata.h
-uint32_t aicCoreNum = 0;
-uint32_t aivCoreNum = 0;
-uint32_t metadataSize = 0;
-constexpr uint32_t QLI_V2_METADATA_ALIGNMENT = 1024;
-constexpr uint32_t QLI_V2_METADATA_SIZE = 8;
-constexpr uint32_t QLD_V2_METADATA_SIZE = 8;
+  /**
+   * @file test_aclnn_quant_lightning_indexer_v2_metadata.cpp
+   */
+  #include <iostream>
+  #include <vector>
+  #include <cmath>
+  #include <cstring>
+  #include <limits>
+  #include <functional>
+  #include <utility>
+  #include "acl/acl.h"
+  #include "aclnnop/aclnn_quant_lightning_indexer_v2_metadata.h"
 
-// QLI Metadata Index Definitions
-constexpr uint32_t QLI_V2_CORE_ENABLE_INDEX = 0;
-constexpr uint32_t QLI_V2_BN2_START_INDEX = 1;
-constexpr uint32_t QLI_V2_M_START_INDEX = 2;
-constexpr uint32_t QLI_V2_S2_START_INDEX = 3;
-constexpr uint32_t QLI_V2_BN2_END_INDEX = 4;
-constexpr uint32_t QLI_V2_M_END_INDEX = 5;
-constexpr uint32_t QLI_V2_S2_END_INDEX = 6;
-constexpr uint32_t QLI_V2_FIRST_QLD_V2_DATA_WORKSPACE_IDX_INDEX = 7;
+  #define CHECK_LOG_RET(cond, ret_val, fmt, ...) \
+      do { \
+          if (!(cond)) { \
+              printf(fmt "\n", ##__VA_ARGS__); \
+              return (ret_val); \
+          } \
+      } while (0)
 
-// QLD Metadata Index Definitions
-constexpr uint32_t QLD_V2_CORE_ENABLE_INDEX = 0;
-constexpr uint32_t QLD_V2_BN2_IDX_INDEX = 1;
-constexpr uint32_t QLD_V2_M_IDX_INDEX = 2;
-constexpr uint32_t QLD_V2_WORKSPACE_IDX_INDEX = 3;
-constexpr uint32_t QLD_V2_WORKSPACE_NUM_INDEX = 4;
-constexpr uint32_t QLD_V2_M_START_INDEX = 5;
-constexpr uint32_t QLD_V2_M_NUM_INDEX = 6;
+  constexpr int64_t EXAMPLE_TOPK = 512;
 
+  // 参考 quant_lightning_indexer_v2_metadata_common.h
+  uint32_t aicCoreNum = 0;
+  uint32_t aivCoreNum = 0;
+  uint32_t metadataSize = 0;
+  constexpr uint32_t QLI_V2_METADATA_ALIGNMENT = 1024; // int32元素数
+  constexpr uint32_t QLI_V2_METADATA_SIZE = 8;
+  constexpr uint32_t QLD_V2_METADATA_SIZE = 8;
 
+  // QLI Metadata Index Definitions
+  constexpr uint32_t QLI_V2_CORE_ENABLE_INDEX = 0;
+  constexpr uint32_t QLI_V2_BN2_START_INDEX = 1;
+  constexpr uint32_t QLI_V2_M_START_INDEX = 2;
+  constexpr uint32_t QLI_V2_S2_START_INDEX = 3;
+  constexpr uint32_t QLI_V2_BN2_END_INDEX = 4;
+  constexpr uint32_t QLI_V2_M_END_INDEX = 5;
+  constexpr uint32_t QLI_V2_S2_END_INDEX = 6;
+  constexpr uint32_t QLI_V2_FIRST_QLD_V2_DATA_WORKSPACE_IDX_INDEX = 7;
 
-struct ScopeGuard
-{
-    explicit ScopeGuard(std::function<void()> onExitScope) : m_exitFunc(std::move(onExitScope)),
-        m_isDismissed(false) {}
-    // 禁止拷贝
-    ScopeGuard(const ScopeGuard&) = delete;
-    ScopeGuard& operator=(const ScopeGuard&) = delete;
+  // QLD Metadata Index Definitions
+  constexpr uint32_t QLD_V2_CORE_ENABLE_INDEX = 0;
+  constexpr uint32_t QLD_V2_BN2_IDX_INDEX = 1;
+  constexpr uint32_t QLD_V2_M_IDX_INDEX = 2;
+  constexpr uint32_t QLD_V2_WORKSPACE_IDX_INDEX = 3;
+  constexpr uint32_t QLD_V2_WORKSPACE_NUM_INDEX = 4;
+  constexpr uint32_t QLD_V2_M_START_INDEX = 5;
+  constexpr uint32_t QLD_V2_M_NUM_INDEX = 6;
 
-    ~ScopeGuard()
-    {
-        if (!m_isDismissed) {
-            m_exitFunc();
-        }
-    }
+  struct ScopeGuard {
+      explicit ScopeGuard(std::function<void()> onExitScope)
+          : m_exitFunc(std::move(onExitScope)),
+            m_isDismissed(false)
+      {}
+      // 禁止拷贝
+      ScopeGuard(const ScopeGuard&) = delete;
+      ScopeGuard& operator=(const ScopeGuard&) = delete;
 
-    void Dismiss()
-    {
-        m_isDismissed = true;
-    }
+      ~ScopeGuard()
+      {
+          if (!m_isDismissed) {
+              m_exitFunc();
+          }
+      }
 
-    std::function<void()> m_exitFunc;
-    bool m_isDismissed;
-};
+      void Dismiss()
+      {
+          m_isDismissed = true;
+      }
 
-struct Tensor {
-    void *hostAddr { nullptr };
-    void *deviceAddr { nullptr };
-    aclTensor *data { nullptr };
-};
+      std::function<void()> m_exitFunc;
+      bool m_isDismissed;
+  };
 
-struct ArgScenario {
-    bool hasCuSeq { false };
-    bool hasSeqused { false };
-};
+  struct Tensor {
+      void* hostAddr{nullptr};
+      void* deviceAddr{nullptr};
+      aclTensor* data{nullptr};
+  };
 
-struct ArgContext {
-    // required input
-    int64_t numHeadsQ { 0 };
-    int64_t numHeadsK { 0 };
-    int64_t headDim { 0 };
-    int64_t topk { 0 };
-    int64_t quantMode { 2 };
-    // optional input
-    Tensor cuSeqlensQOptional {};
-    Tensor cuSeqlensKOptional {};
-    Tensor sequsedQOptional {};
-    Tensor sequsedKOptional {};
-    Tensor cmpResidualKOptional {};
-    int64_t batchSize { 0 };
-    int64_t maxSeqlenQ { 0 };
-    int64_t maxSeqlenK { 0 };
-    char *layoutQOptional { nullptr };
-    char *layoutKOptional { nullptr };
-    int64_t maskMode { 0 };
-    int64_t cmpRatio { 0 };
-    // output
-    Tensor metadata {};
-};
+  struct ArgScenario {
+      bool hasCuSeq{false};
+      bool hasSeqused{false};
+  };
 
-int64_t GetShapeSize(const std::vector<int64_t>& shape)
-{
-    int64_t shapeSize = 1;
-    for (auto i : shape) {
-        shapeSize *= i;
-    }
-    return shapeSize;
-}
+  struct ArgContext {
+      // required input
+      int64_t numHeadsQ{0};
+      int64_t numHeadsK{0};
+      int64_t headDim{0};
+      int64_t topk{0};
+      int64_t quantMode{2};
+      // optional input
+      Tensor cuSeqlensQOptional{};
+      Tensor cuSeqlensKOptional{};
+      Tensor sequsedQOptional{};
+      Tensor sequsedKOptional{};
+      Tensor cmpResidualKOptional{};
+      int64_t batchSize{0};
+      int64_t maxSeqlenQ{0};
+      int64_t maxSeqlenK{0};
+      char* layoutQOptional{nullptr};
+      char* layoutKOptional{nullptr};
+      int64_t maskMode{0};
+      int64_t cmpRatio{0};
+      // output
+      Tensor metadata{};
+  };
 
-aclnnStatus Init(int32_t deviceId, aclrtStream* stream)
-{
-    // 固定写法，初始化
-    auto ret = aclInit(nullptr);
-    CHECK_LOG_RET(ret == ACL_SUCCESS, ret, "aclInit failed. ERROR: %d", ret);
-    ret = aclrtSetDevice(deviceId);
-    CHECK_LOG_RET(ret == ACL_SUCCESS, ret, "aclrtSetDevice failed. ERROR: %d", ret);
-    ret = aclrtCreateStream(stream);
-    CHECK_LOG_RET(ret == ACL_SUCCESS, ret, "aclrtCreateStream failed. ERROR: %d", ret);
-    return ACL_SUCCESS;
-}
+  int64_t GetShapeSize(const std::vector<int64_t>& shape)
+  {
+      int64_t shapeSize = 1;
+      for (auto i : shape) {
+          shapeSize *= i;
+      }
+      return shapeSize;
+  }
 
-void Finalize(int32_t deviceId, aclrtStream stream)
-{
-    aclrtDestroyStream(stream);
-    aclrtResetDevice(deviceId);
-    aclFinalize();
-}
+  aclnnStatus Init(int32_t deviceId, aclrtStream* stream)
+  {
+      // 固定写法，初始化
+      auto ret = aclInit(nullptr);
+      CHECK_LOG_RET(ret == ACL_SUCCESS, ret, "aclInit failed. ERROR: %d", ret);
+      ret = aclrtSetDevice(deviceId);
+      CHECK_LOG_RET(ret == ACL_SUCCESS, ret, "aclrtSetDevice failed. ERROR: %d", ret);
+      ret = aclrtCreateStream(stream);
+      CHECK_LOG_RET(ret == ACL_SUCCESS, ret, "aclrtCreateStream failed. ERROR: %d", ret);
+      return ACL_SUCCESS;
+  }
 
-aclnnStatus CreateTensor(aclDataType dataType, const std::vector<int64_t> &shape, Tensor &tensor)
-{
-    auto size = GetShapeSize(shape) * aclDataTypeSize(dataType);
-    // 调用aclrtMallocHost申请host侧内存
-    auto ret = aclrtMallocHost(&(tensor.hostAddr), size);
-    CHECK_LOG_RET(ret == ACL_SUCCESS, ret, "aclrtMallocHost failed. ERROR: %d", ret);
-    memset(tensor.hostAddr, 0, size);
-    // 调用aclrtMalloc申请device侧内存
-    ret = aclrtMalloc(&(tensor.deviceAddr), size, ACL_MEM_MALLOC_HUGE_FIRST);
-    CHECK_LOG_RET(ret == ACL_SUCCESS, ret, "aclrtMalloc failed. ERROR: %d", ret);
-    // 调用aclCreateTensor接口创建aclTensor
-    tensor.data = aclCreateTensor(shape.data(), shape.size(), dataType, nullptr, 0, aclFormat::ACL_FORMAT_ND,
-        shape.data(), shape.size(), tensor.deviceAddr);
+  void Finalize(int32_t deviceId, aclrtStream stream)
+  {
+      aclrtDestroyStream(stream);
+      aclrtResetDevice(deviceId);
+      aclFinalize();
+  }
 
-    // 调用aclrtMemcpy将host侧数据拷贝到device侧内存上
-    ret = aclrtMemcpy(tensor.deviceAddr, size, tensor.hostAddr, size, ACL_MEMCPY_HOST_TO_DEVICE);
-    CHECK_LOG_RET(ret == ACL_SUCCESS, ret, "aclrtMemcpy failed. ERROR: %d", ret);
-    return ACL_SUCCESS;
-}
+  aclnnStatus CreateTensor(aclDataType dataType, const std::vector<int64_t>& shape, Tensor& tensor)
+  {
+      auto size = GetShapeSize(shape) * aclDataTypeSize(dataType);
+      // 调用aclrtMallocHost申请host侧内存
+      auto ret = aclrtMallocHost(&(tensor.hostAddr), size);
+      CHECK_LOG_RET(ret == ACL_SUCCESS, ret, "aclrtMallocHost failed. ERROR: %d", ret);
+      memset(tensor.hostAddr, 0, size);
+      // 调用aclrtMalloc申请device侧内存
+      ret = aclrtMalloc(&(tensor.deviceAddr), size, ACL_MEM_MALLOC_HUGE_FIRST);
+      CHECK_LOG_RET(ret == ACL_SUCCESS, ret, "aclrtMalloc failed. ERROR: %d", ret);
+      // 调用aclCreateTensor接口创建aclTensor
+      tensor.data = aclCreateTensor(shape.data(), shape.size(), dataType, nullptr, 0, aclFormat::ACL_FORMAT_ND,
+                                    shape.data(), shape.size(), tensor.deviceAddr);
 
-void DestroyTensor(Tensor &tensor)
-{
-    if (tensor.data != nullptr) {
-        aclDestroyTensor(tensor.data);
-        tensor.data = nullptr;
-    }
-    if (tensor.deviceAddr != nullptr) {
-        aclrtFree(tensor.deviceAddr);
-        tensor.deviceAddr = nullptr;
-    }
-    if (tensor.hostAddr != nullptr) {
-        aclrtFreeHost(tensor.hostAddr);
-        tensor.hostAddr = nullptr;
-    }
-}
+      // 调用aclrtMemcpy将host侧数据拷贝到device侧内存上
+      ret = aclrtMemcpy(tensor.deviceAddr, size, tensor.hostAddr, size, ACL_MEMCPY_HOST_TO_DEVICE);
+      CHECK_LOG_RET(ret == ACL_SUCCESS, ret, "aclrtMemcpy failed. ERROR: %d", ret);
+      return ACL_SUCCESS;
+  }
 
-void DestroyArgs(ArgContext &context)
-{
-    DestroyTensor(context.metadata);
-    DestroyTensor(context.cuSeqlensQOptional);
-    DestroyTensor(context.cuSeqlensKOptional);
-    DestroyTensor(context.sequsedQOptional);
-    DestroyTensor(context.sequsedKOptional);
-    DestroyTensor(context.cmpResidualKOptional);
+  void DestroyTensor(Tensor& tensor)
+  {
+      if (tensor.data != nullptr) {
+          aclDestroyTensor(tensor.data);
+          tensor.data = nullptr;
+      }
+      if (tensor.deviceAddr != nullptr) {
+          aclrtFree(tensor.deviceAddr);
+          tensor.deviceAddr = nullptr;
+      }
+      if (tensor.hostAddr != nullptr) {
+          aclrtFreeHost(tensor.hostAddr);
+          tensor.hostAddr = nullptr;
+      }
+  }
 
-    if (context.layoutQOptional != nullptr) {
-        free(context.layoutQOptional);
-        context.layoutQOptional = nullptr;
-    }
-    if (context.layoutKOptional != nullptr) {
-        free(context.layoutKOptional);
-        context.layoutKOptional = nullptr;
-    }
-}
+  void DestroyArgs(ArgContext& context)
+  {
+      DestroyTensor(context.metadata);
+      DestroyTensor(context.cuSeqlensQOptional);
+      DestroyTensor(context.cuSeqlensKOptional);
+      DestroyTensor(context.sequsedQOptional);
+      DestroyTensor(context.sequsedKOptional);
+      DestroyTensor(context.cmpResidualKOptional);
 
-aclnnStatus CreateArgs(const ArgScenario &scenario, ArgContext &context)
-{
-    ScopeGuard argsGuard([&] { DestroyArgs(context); });
-    aclnnStatus ret;
-    int64_t batchSize = 4;
+      if (context.layoutQOptional != nullptr) {
+          free(context.layoutQOptional);
+          context.layoutQOptional = nullptr;
+      }
+      if (context.layoutKOptional != nullptr) {
+          free(context.layoutKOptional);
+          context.layoutKOptional = nullptr;
+      }
+  }
 
-    context.numHeadsQ = 1;
-    context.numHeadsK = 1;
-    context.headDim = 128;
-    context.topk = 512;
-    context.quantMode = 2;
-    ret = aclrtGetResInCurrentThread(ACL_RT_DEV_RES_CUBE_CORE, &aicCoreNum);
-    CHECK_LOG_RET(ret == ACL_SUCCESS, ret, "Failed to query AIC count\n");
-    ret = aclrtGetResInCurrentThread(ACL_RT_DEV_RES_VECTOR_CORE, &aivCoreNum);
-    CHECK_LOG_RET(ret == ACL_SUCCESS, ret, "Failed to query AIV count\n");
-    const uint32_t metadataCoreSize = aicCoreNum * QLI_V2_METADATA_SIZE + aivCoreNum * QLD_V2_METADATA_SIZE;
-    metadataSize =
-        (metadataCoreSize + QLI_V2_METADATA_ALIGNMENT - 1) / QLI_V2_METADATA_ALIGNMENT * QLI_V2_METADATA_ALIGNMENT;
-    ret = CreateTensor(aclDataType::ACL_INT32, {metadataSize}, context.metadata);
-    CHECK_LOG_RET(ret == ACL_SUCCESS, ret, "Create meta failed. Error: %d", ret);
+  aclnnStatus CreateArgs(const ArgScenario& scenario, ArgContext& context)
+  {
+      ScopeGuard argsGuard([&] { DestroyArgs(context); });
+      aclnnStatus ret;
+      int64_t batchSize = 4;
+      context.numHeadsQ = 1;
+      context.numHeadsK = 1;
+      context.headDim = 128;
+      context.topk = EXAMPLE_TOPK;
+      context.quantMode = 2; // 2: per-token-head / 3: group-scaling
+      ret = aclrtGetResInCurrentThread(ACL_RT_DEV_RES_CUBE_CORE, &aicCoreNum);
+      CHECK_LOG_RET(ret == ACL_SUCCESS, ret, "Failed to query AIC count\n");
+      ret = aclrtGetResInCurrentThread(ACL_RT_DEV_RES_VECTOR_CORE, &aivCoreNum);
+      CHECK_LOG_RET(ret == ACL_SUCCESS, ret, "Failed to query AIV count\n");
+      const uint32_t metadataCoreSize = aicCoreNum * QLI_V2_METADATA_SIZE + aivCoreNum * QLD_V2_METADATA_SIZE;
+      metadataSize =
+          (metadataCoreSize + QLI_V2_METADATA_ALIGNMENT - 1) / QLI_V2_METADATA_ALIGNMENT * QLI_V2_METADATA_ALIGNMENT;
+      ret = CreateTensor(aclDataType::ACL_INT32, {metadataSize}, context.metadata);
+      CHECK_LOG_RET(ret == ACL_SUCCESS, ret, "Create meta failed. Error: %d", ret);
 
-    context.maskMode = 0;
-    context.cmpRatio = 1;
-    context.layoutQOptional = (char *)malloc(sizeof(char) * 16);
-    context.layoutKOptional = (char *)malloc(sizeof(char) * 16);
-    strcpy(context.layoutQOptional, "BSND");
-    strcpy(context.layoutKOptional, "BSND");
+      context.maskMode = 0; // 0: no mask, 3: causal
+      context.cmpRatio = 1; // [1, 128], 1: no compress
+      context.layoutQOptional = (char*)malloc(sizeof(char) * 16);
+      context.layoutKOptional = (char*)malloc(sizeof(char) * 16);
+      strcpy(context.layoutQOptional, "BSND"); // BSND,TND
+      strcpy(context.layoutKOptional, "BSND"); // BSND,TND,PA_BBND
 
-    if (!scenario.hasCuSeq && !scenario.hasSeqused) {
-        context.batchSize = batchSize;
-        context.maxSeqlenK = 1024;
-        context.maxSeqlenQ = 1024;
-        argsGuard.Dismiss();
-        return ACL_SUCCESS;
-    }
+      context.batchSize = batchSize;
+      context.maxSeqlenK = 1024;
+      context.maxSeqlenQ = 1024;
 
-    if (scenario.hasCuSeq) {
-        // (B+1,), first element is always 0
-        ret = CreateTensor(aclDataType::ACL_INT32, { batchSize + 1 }, context.cuSeqlensQOptional);
-        CHECK_LOG_RET(ret == ACL_SUCCESS, ret, "Create cuSeqlensQOptional failed. Error: %d", ret);
-        ret = CreateTensor(aclDataType::ACL_INT32, { batchSize + 1 }, context.cuSeqlensKOptional);
-        CHECK_LOG_RET(ret == ACL_SUCCESS, ret, "Create cuSeqlensKOptional failed. Error: %d", ret);
-    }
+      if (scenario.hasCuSeq) {
+          // (B+1,), first element is always 0
+          ret = CreateTensor(aclDataType::ACL_INT32, {batchSize + 1}, context.cuSeqlensQOptional);
+          CHECK_LOG_RET(ret == ACL_SUCCESS, ret, "Create cuSeqlensQOptional failed. Error: %d", ret);
+          ret = CreateTensor(aclDataType::ACL_INT32, {batchSize + 1}, context.cuSeqlensKOptional);
+          CHECK_LOG_RET(ret == ACL_SUCCESS, ret, "Create cuSeqlensKOptional failed. Error: %d", ret);
+      }
 
-    if (scenario.hasSeqused) {
-        // (B,)
-        ret = CreateTensor(aclDataType::ACL_INT32, { batchSize }, context.sequsedQOptional);
-        CHECK_LOG_RET(ret == ACL_SUCCESS, ret, "Create sequsedQOptional failed. Error: %d", ret);
-        ret = CreateTensor(aclDataType::ACL_INT32, { batchSize }, context.sequsedKOptional);
-        CHECK_LOG_RET(ret == ACL_SUCCESS, ret, "Create sequsedKOptional failed. Error: %d", ret);
-    }
+      if (scenario.hasSeqused) {
+          // (B,)
+          ret = CreateTensor(aclDataType::ACL_INT32, {batchSize}, context.sequsedQOptional);
+          CHECK_LOG_RET(ret == ACL_SUCCESS, ret, "Create sequsedQOptional failed. Error: %d", ret);
+          ret = CreateTensor(aclDataType::ACL_INT32, {batchSize}, context.sequsedKOptional);
+          CHECK_LOG_RET(ret == ACL_SUCCESS, ret, "Create sequsedKOptional failed. Error: %d", ret);
+      }
 
-    argsGuard.Dismiss();
-    return ACL_SUCCESS;
-}
+      argsGuard.Dismiss();
+      return ACL_SUCCESS;
+  }
 
-int main() {
-    // 1.（固定写法）device/stream初始化，参考对外接口列表
-    // 根据自己的实际device填写deviceId
-    int32_t deviceId = 0;
-    aclrtStream stream;
-    auto ret = Init(deviceId, &stream);
-    CHECK_LOG_RET(ret == ACL_SUCCESS, ret, "Init acl failed. ERROR: %d", ret);
-    ScopeGuard sysGuard([&] { Finalize(deviceId, stream); });
+  int main()
+  {
+      // 1. （固定写法）device/stream初始化，参考对外接口列表
+      // 根据自己的实际device填写deviceId
+      int32_t deviceId = 0;
+      aclrtStream stream;
+      auto ret = Init(deviceId, &stream);
+      CHECK_LOG_RET(ret == ACL_SUCCESS, ret, "Init acl failed. ERROR: %d", ret);
+      ScopeGuard sysGuard([&] { Finalize(deviceId, stream); });
 
-    // 2. 构造输入与输出，需要根据API的接口定义构造
-    ArgScenario scenario {};
-    scenario.hasCuSeq = false;
-    scenario.hasSeqused = false;
-    ArgContext context {};
-    ret = CreateArgs(scenario, context);
-    CHECK_LOG_RET(ret == ACL_SUCCESS, ret, "Create input arguments failed. ERROR: %d", ret);
-    ScopeGuard argsGuard([&] { DestroyArgs(context); });
+      // 2. 构造输入与输出，需要根据API的接口定义构造
+      // Fixed-length BSND uses batchSize and maxSeqlenQ/K without sequence tensors.
+      ArgScenario scenario{};
+      ArgContext context{};
+      ret = CreateArgs(scenario, context);
+      CHECK_LOG_RET(ret == ACL_SUCCESS, ret, "Create input arguments failed. ERROR: %d", ret);
+      ScopeGuard argsGuard([&] { DestroyArgs(context); });
 
-    // 3. 调用CANN算子库API，需要修改为具体的API
-    // 调用aclnnQuantLightningIndexerV2Metadata第一段接口
-    uint64_t workspaceSize = 0;
-    aclOpExecutor *executor = nullptr;
-    void *workspaceAddr = nullptr;
-    ret = aclnnQuantLightningIndexerV2MetadataGetWorkspaceSize(
-        context.cuSeqlensQOptional.data, context.cuSeqlensKOptional.data, context.sequsedQOptional.data,
-        context.sequsedKOptional.data, context.cmpResidualKOptional.data,
-        context.numHeadsQ, context.numHeadsK, context.headDim, context.topk, context.quantMode,
-        context.batchSize, context.maxSeqlenQ, context.maxSeqlenK, context.layoutQOptional,
-        context.layoutKOptional, context.maskMode, context.cmpRatio,
-        context.metadata.data, &workspaceSize, &executor);
-    CHECK_LOG_RET(ret == ACL_SUCCESS, ret,
-        "aclnnQuantLightningIndexerV2MetadataGetWorkspaceSize failed. ERROR: %d\n", ret);
+      // 3. 调用CANN算子库API，需要修改为具体的API
+      // 调用aclnnLightningIndexerV2Metadata第一段接口
+      uint64_t workspaceSize = 0;
+      aclOpExecutor* executor = nullptr;
+      void* workspaceAddr = nullptr;
+      ret = aclnnQuantLightningIndexerV2MetadataGetWorkspaceSize(
+          context.cuSeqlensQOptional.data, context.cuSeqlensKOptional.data, context.sequsedQOptional.data,
+          context.sequsedKOptional.data, context.cmpResidualKOptional.data, context.numHeadsQ, context.numHeadsK,
+          context.headDim, context.topk, context.quantMode, context.batchSize, context.maxSeqlenQ, context.maxSeqlenK,
+          context.layoutQOptional, context.layoutKOptional, context.maskMode, context.cmpRatio, context.metadata.data,
+          &workspaceSize, &executor);
+      CHECK_LOG_RET(ret == ACL_SUCCESS, ret, "aclnnQuantLightningIndexerV2MetadataGetWorkspaceSize failed. ERROR: %d\n",
+                    ret);
 
-    if (workspaceSize > static_cast<uint64_t>(0)) {
-        ret = aclrtMalloc(&workspaceAddr, workspaceSize, ACL_MEM_MALLOC_HUGE_FIRST);
-        CHECK_LOG_RET(ret == ACL_SUCCESS, ret, "allocate workspace failed. ERROR: %d\n", ret);
-    }
-    ScopeGuard workspaceGuard([&] {
-        if (workspaceAddr != nullptr) {
-            aclrtFree(workspaceAddr);
-            workspaceAddr = nullptr;
-        }
-    });
+      if (workspaceSize > static_cast<uint64_t>(0)) {
+          ret = aclrtMalloc(&workspaceAddr, workspaceSize, ACL_MEM_MALLOC_HUGE_FIRST);
+          CHECK_LOG_RET(ret == ACL_SUCCESS, ret, "allocate workspace failed. ERROR: %d\n", ret);
+      }
+      ScopeGuard workspaceGuard([&] {
+          if (workspaceAddr != nullptr) {
+              aclrtFree(workspaceAddr);
+              workspaceAddr = nullptr;
+          }
+      });
 
-    // 调用aclnnQuantLightningIndexerV2Metadata第二段接口
-    ret = aclnnQuantLightningIndexerV2Metadata(workspaceAddr, workspaceSize, executor, stream);
-    CHECK_LOG_RET(ret == ACL_SUCCESS, ret, "aclnnQuantLightningIndexerV2Metadata failed. ERROR: %d\n", ret);
+      // 调用aclnnLightningIndexerV2Metadata第二段接口
+      ret = aclnnQuantLightningIndexerV2Metadata(workspaceAddr, workspaceSize, executor, stream);
+      CHECK_LOG_RET(ret == ACL_SUCCESS, ret, "aclnnQuantLightningIndexerV2Metadata failed. ERROR: %d\n", ret);
 
-    // 4.（固定写法）同步等待任务执行结束
-    ret = aclrtSynchronizeStream(stream);
-    CHECK_LOG_RET(ret == ACL_SUCCESS, ret, "aclrtSynchronizeStream failed. ERROR: %d\n", ret);
+      // 4. （固定写法）同步等待任务执行结束
+      ret = aclrtSynchronizeStream(stream);
+      CHECK_LOG_RET(ret == ACL_SUCCESS, ret, "aclrtSynchronizeStream failed. ERROR: %d\n", ret);
 
-    // 5. 打印输出
-    std::vector<uint32_t> result(metadataSize);
-    ret = aclrtMemcpy(result.data(), result.size() * sizeof(uint32_t), context.metadata.deviceAddr,
-                      result.size() * sizeof(uint32_t), ACL_MEMCPY_DEVICE_TO_HOST);
-    CHECK_LOG_RET(ret == ACL_SUCCESS, ret, "aclrtMemcpy failed. ERROR: %d\n", ret);
+      // 5. 打印输出
+      std::vector<uint32_t> result(metadataSize);
+      ret = aclrtMemcpy(result.data(), result.size() * sizeof(uint32_t), context.metadata.deviceAddr,
+                        result.size() * sizeof(uint32_t), ACL_MEMCPY_DEVICE_TO_HOST);
+      CHECK_LOG_RET(ret == ACL_SUCCESS, ret, "aclrtMemcpy failed. ERROR: %d\n", ret);
 
-    const auto* aicRecords = result.data();
-    const auto* aivRecords = aicRecords + aicCoreNum * QLI_V2_METADATA_SIZE;
-    for (uint32_t i = 0; i < aicCoreNum; ++i) {
-        printf("AIC Core%u\n", i);
-        printf("    Core Enable : %u\n", aicRecords[i * QLI_V2_METADATA_SIZE + QLI_V2_CORE_ENABLE_INDEX]);
-        printf("    Start BN2   : %u\n", aicRecords[i * QLI_V2_METADATA_SIZE + QLI_V2_BN2_START_INDEX]);
-        printf("    Start M     : %u\n", aicRecords[i * QLI_V2_METADATA_SIZE + QLI_V2_M_START_INDEX]);
-        printf("    Start S2    : %u\n", aicRecords[i * QLI_V2_METADATA_SIZE + QLI_V2_S2_START_INDEX]);
-        printf("    End BN2     : %u\n", aicRecords[i * QLI_V2_METADATA_SIZE + QLI_V2_BN2_END_INDEX]);
-        printf("    End M       : %u\n", aicRecords[i * QLI_V2_METADATA_SIZE + QLI_V2_M_END_INDEX]);
-        printf("    End S2      : %u\n", aicRecords[i * QLI_V2_METADATA_SIZE + QLI_V2_S2_END_INDEX]);
-        printf("    First Workspace Index : %u\n",
-               aicRecords[i * QLI_V2_METADATA_SIZE + QLI_V2_FIRST_QLD_V2_DATA_WORKSPACE_IDX_INDEX]);
-    }
-    for (uint32_t i = 0; i < aivCoreNum; ++i) {
-        printf("AIV Core%u\n", i);
-        printf("    Core Enable             : %u\n", aivRecords[i * QLD_V2_METADATA_SIZE + QLD_V2_CORE_ENABLE_INDEX]);
-        printf("    FD Task BN2 Idx         : %u\n", aivRecords[i * QLD_V2_METADATA_SIZE + QLD_V2_BN2_IDX_INDEX]);
-        printf("    FD Task M Idx           : %u\n", aivRecords[i * QLD_V2_METADATA_SIZE + QLD_V2_M_IDX_INDEX]);
-        printf("    FD Task Workspace Idx   : %u\n", aivRecords[i * QLD_V2_METADATA_SIZE + QLD_V2_WORKSPACE_IDX_INDEX]);
-        printf("    FD Task Workspace Num   : %u\n", aivRecords[i * QLD_V2_METADATA_SIZE + QLD_V2_WORKSPACE_NUM_INDEX]);
-        printf("    FD Subtask M Start      : %u\n", aivRecords[i * QLD_V2_METADATA_SIZE + QLD_V2_M_START_INDEX]);
-        printf("    FD Subtask M Num        : %u\n", aivRecords[i * QLD_V2_METADATA_SIZE + QLD_V2_M_NUM_INDEX]);
-    }
+      const auto* aicRecords = result.data();
+      const auto* aivRecords = aicRecords + aicCoreNum * QLI_V2_METADATA_SIZE;
+      for (uint32_t i = 0; i < aicCoreNum; ++i) {
+          printf("AIC Core%u\n", i);
+          printf("    Core Enable : %u\n", aicRecords[i * QLI_V2_METADATA_SIZE + QLI_V2_CORE_ENABLE_INDEX]);
+          printf("    Start BN2   : %u\n", aicRecords[i * QLI_V2_METADATA_SIZE + QLI_V2_BN2_START_INDEX]);
+          printf("    Start M     : %u\n", aicRecords[i * QLI_V2_METADATA_SIZE + QLI_V2_M_START_INDEX]);
+          printf("    Start S2    : %u\n", aicRecords[i * QLI_V2_METADATA_SIZE + QLI_V2_S2_START_INDEX]);
+          printf("    End BN2     : %u\n", aicRecords[i * QLI_V2_METADATA_SIZE + QLI_V2_BN2_END_INDEX]);
+          printf("    End M       : %u\n", aicRecords[i * QLI_V2_METADATA_SIZE + QLI_V2_M_END_INDEX]);
+          printf("    End S2      : %u\n", aicRecords[i * QLI_V2_METADATA_SIZE + QLI_V2_S2_END_INDEX]);
+          printf("    First Workspace Index : %u\n",
+                 aicRecords[i * QLI_V2_METADATA_SIZE + QLI_V2_FIRST_QLD_V2_DATA_WORKSPACE_IDX_INDEX]);
+      }
+      for (uint32_t i = 0; i < aivCoreNum; ++i) {
+          printf("AIV Core%u\n", i);
+          printf("    Core Enable             : %u\n", aivRecords[i * QLD_V2_METADATA_SIZE + QLD_V2_CORE_ENABLE_INDEX]);
+          printf("    FD Task BN2 Idx         : %u\n", aivRecords[i * QLD_V2_METADATA_SIZE + QLD_V2_BN2_IDX_INDEX]);
+          printf("    FD Task M Idx           : %u\n", aivRecords[i * QLD_V2_METADATA_SIZE + QLD_V2_M_IDX_INDEX]);
+          printf("    FD Task Workspace Idx   : %u\n", aivRecords[i * QLD_V2_METADATA_SIZE + QLD_V2_WORKSPACE_IDX_INDEX]);
+          printf("    FD Task Workspace Num   : %u\n", aivRecords[i * QLD_V2_METADATA_SIZE + QLD_V2_WORKSPACE_NUM_INDEX]);
+          printf("    FD Subtask M Start      : %u\n", aivRecords[i * QLD_V2_METADATA_SIZE + QLD_V2_M_START_INDEX]);
+          printf("    FD Subtask M Num        : %u\n", aivRecords[i * QLD_V2_METADATA_SIZE + QLD_V2_M_NUM_INDEX]);
+      }
 
-    return 0;
-}
-```
+      return 0;
+  }
+  ```
+<!-- end id31 -->
