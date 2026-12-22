@@ -6,6 +6,7 @@ English | [简体中文](./README.md)
 
 |Product      | Supported |
 |:----------------------------|:-----------:|
+|<term>Ascend 960DT products</term>|      √     |
 |<term>Ascend 950PR&950DT products</term>|      √     |
 |<term>Atlas A3 products</term>|      √     |
 |<term>Atlas A2 products</term>|      √     |
@@ -64,14 +65,14 @@ The released `kv_quant_sparse_flash_attention` is a new operator designed for Sp
       <tr>
           <td>query</td>
           <td>Input</td>
-          <td>Q input of the attention structure. Non-contiguous input is not supported. query is obtained by concatenating q_nope and q_rope of the same data type along the D dimension. When layout_query is "BSND", the shape is [B, Q_S, Q_N, Q_D]. When layout_query is "TND", the shape is [Q_T, Q_N, Q_D]. Q_D supports only 576, that is, q_nope+q_rope=512+64. Q_N supports all integers from 1 to 128 on A2/A3 and A5 platforms. On A6 platforms, Q_N supports 1/2/4/8/16/32/48/64/128.</td>
+          <td>Q input of the attention structure. Non-contiguous input is not supported. query is obtained by concatenating q_nope and q_rope of the same data type along the D dimension. When layout_query is "BSND", the shape is [B, Q_S, Q_N, Q_D]. When layout_query is "TND", the shape is [Q_T, Q_N, Q_D]. Q_D is 512 when rope_head_dim is 0 and 576 (512 + 64) when rope_head_dim is 64. Q_N ranges from 1 to 128. See Constraints for the values supported by each product.</td>
           <td>FLOAT16, BFLOAT16</td>
           <td>ND</td>
       </tr>
       <tr>
           <td>key</td>
           <td>Input</td>
-          <td>K input of the attention structure. key is obtained by concatenating k_nope, k_rope of the same data type as query, and the float32 quantization parameters along the D dimension. When layout_kv is "BSND", the shape is [B, KV_S, KV_N, KV_D]. When layout_kv is "TND", the shape is [KV_T, KV_N, KV_D]. When layout_kv is "PA_BSND", the shape is [block_num, block_size, KV_N, KV_D], where block_num is the total number of blocks in the PageAttention scenario and block_size is the number of tokens per block. block_size is a multiple of 16 and supports up to 1024. KV_N supports only 1. KV_D supports only 656, that is, nope+rope*2+dequant_scale*4=512+64*2+4*4. In TQ4 mode (key_quant_mode=3), the 386-byte packed slot is used instead.</td>
+          <td>K input of the attention structure. key is obtained by concatenating k_nope, k_rope of the same data type as query, and the float32 quantization parameters along the D dimension. When layout_kv is "BSND", the shape is [B, KV_S, KV_N, KV_D]. When layout_kv is "TND", the shape is [KV_T, KV_N, KV_D]. When layout_kv is "PA_BSND", the shape is [block_num, block_size, KV_N, KV_D], where block_num is the total number of blocks in the PageAttention scenario and block_size is the number of tokens per block. block_size is a multiple of 16 and supports up to 1024. KV_N supports only 1. KV_D is 528 when rope_head_dim is 0. When rope_head_dim is 64, KV_D is 656 for per-tile quantization (512 + 64 × 2 + 4 × 4) and 386 for TQ4.</td>
           <td>FLOAT8_E4M3, INT8, HIFLOAT8</td>
           <td>ND</td>
       </tr>
@@ -211,7 +212,7 @@ The released `kv_quant_sparse_flash_attention` is a new operator designed for Sp
       <tr>
           <td>rope_head_dim</td>
           <td>Optional attribute</td>
-          <td>Represents the size of rope_head_dim in the MLA architecture. It is valid only when attention_mode is 2. The default value is 64. In the INT8 per-tile mode of Atlas A2/A3 products, 0 and 64 are supported. In other modes, only 64 is supported.</td>
+          <td>Represents the size of rope_head_dim in the MLA architecture. It is valid only when attention_mode is 2. Supported values are 0 and 64 (default). See Constraints for product-specific restrictions.</td>
           <td>INT64</td>
           <td>-</td>
       </tr>
@@ -233,11 +234,13 @@ The released `kv_quant_sparse_flash_attention` is a new operator designed for Sp
 - The head dimension of TQ4 query is 576 (nope 512 + rope 64), `attention_mode=2`, and `rope_head_dim=64`. KV_N supports only 1.
 - The TQ4 token scale is an FP16 value in the KV cache slot. The attribute `scale_value` is still used for overall scaling after the query-key matrix multiplication. Do not confuse the two.
 - TQ4 currently supports the MLA-absorb scenario on Ascend 910B, and the single-operator test cases use `layout_kv=PA_BSND`.
-- <term>Ascend 950PR&950DT products</term>:
+- <term>Ascend 950PR&950DT products</term> and <term>Ascend 960DT products</term>:
   - The data types of key and value support only float8_e4m3, int8, and hifloat8.
   - sparse\_block\_size supports only 1.
   - Only when layout_kv is PA_BSND does key support non-contiguous input along axis 0.
-  - TQ4 INT4 mode (key\_quant\_mode=3, value\_quant\_mode=3) is not supported. If 3 is passed in, the tiling check rejects it.
+  - Only `rope_head_dim=64` is supported. TQ4 INT4 mode (`key_quant_mode=value_quant_mode=3`) is not supported.
+- On <term>Ascend 950PR&950DT products</term>, `Q_N` can be any integer from 1 to 128.
+- On <term>Ascend 960DT products</term>, `Q_N` must be one of 1, 2, 4, 8, 16, 32, 48, 64, or 128.
 - <term>Atlas A3 products</term> and <term>Atlas A2 products</term>:
   - Q_N of query supports all integers from 1 to 128.
   - The data types of key and value support only int8.

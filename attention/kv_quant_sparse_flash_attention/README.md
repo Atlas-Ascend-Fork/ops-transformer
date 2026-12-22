@@ -4,6 +4,7 @@
 
 |产品      | 是否支持 |
 |:----------------------------|:-----------:|
+|<term>Ascend 960DT系列产品</term>|      √     |
 |<term>Ascend 950PR&950DT系列产品</term>|      √     |
 |<term>Atlas A3系列产品</term>|      √     |
 |<term>Atlas A2系列产品</term>|      √     |
@@ -62,14 +63,14 @@ TQ4 当前面向 Ascend 910B 的 MLA-absorb 场景，query 支持 FLOAT16/BFLOAT
       <tr>
           <td>query</td>
           <td>输入</td>
-          <td>attention结构的Q输入，不支持非连续。query由相同数据类型的q_nope和q_rope按D维度拼接得到。layout_query为"BSND"时shape为[B, Q_S, Q_N, Q_D]。layout_query为"TND"时shape为[Q_T, Q_N, Q_D]。其中Q_D值仅支持576，即q_nope+q_rope=512+64；A2/A3和A5平台的Q_N值支持1-128，A6平台支持1/2/4/8/16/32/48/64/128。</td>
+          <td>attention结构的Q输入，不支持非连续。query由相同数据类型的q_nope和q_rope按D维度拼接得到。layout_query为"BSND"时shape为[B, Q_S, Q_N, Q_D]。layout_query为"TND"时shape为[Q_T, Q_N, Q_D]。rope_head_dim为0时，Q_D为512；rope_head_dim为64时，Q_D为576（512 + 64）。Q_N的取值范围为1到128，各产品支持的具体取值见约束说明。</td>
           <td>FLOAT16、BFLOAT16</td>
           <td>ND</td>
       </tr>
       <tr>
           <td>key</td>
           <td>输入</td>
-          <td>attention结构的K输入。k_nope、query相同数据类型的k_rope和float32的量化参数按D维度拼接得到。layout_kv为"BSND"时shape为[B, KV_S, KV_N, KV_D]。layout_kv为"TND"时shape为[KV_T, KV_N, KV_D]。layout_kv为"PA_BSND"时shape为[block_num, block_size, KV_N, KV_D]，其中block_num为PageAttention时block总数，block_size为一个block的token数，block_size取值为16的整数倍，最大支持到1024。KV_N仅支持1；KV_D值仅支持656，即nope+rope*2+dequant_scale*4=512+64*2+4*4。TQ4模式（key_quant_mode=3）时改为使用386字节packed槽位。</td>
+          <td>attention结构的K输入。k_nope、query相同数据类型的k_rope和float32的量化参数按D维度拼接得到。layout_kv为"BSND"时shape为[B, KV_S, KV_N, KV_D]。layout_kv为"TND"时shape为[KV_T, KV_N, KV_D]。layout_kv为"PA_BSND"时shape为[block_num, block_size, KV_N, KV_D]，其中block_num为PageAttention时block总数，block_size为一个block的token数，block_size取值为16的整数倍，最大支持到1024。KV_N仅支持1；rope_head_dim为0时，KV_D为528。rope_head_dim为64时，per-tile量化模式的KV_D为656（512 + 64 × 2 + 4 × 4），TQ4模式的KV_D为386。</td>
           <td>FLOAT8_E4M3、INT8、HIFLOAT8</td>
           <td>ND</td>
       </tr>
@@ -209,7 +210,7 @@ TQ4 当前面向 Ascend 910B 的 MLA-absorb 场景，query 支持 FLOAT16/BFLOAT
       <tr>
           <td>rope_head_dim</td>
           <td>可选属性</td>
-          <td>表示MLA架构下的rope_head_dim大小，仅在attention_mode为2时有效，默认值为64。Atlas A2/A3系列产品的INT8 per-tile模式支持0、64，其他模式仅支持64。</td>
+          <td>表示MLA架构下的rope_head_dim大小，仅在attention_mode为2时有效，支持0和64，默认值为64。各产品的取值限制见约束说明。</td>
           <td>INT64</td>
           <td>-</td>
       </tr>
@@ -231,11 +232,13 @@ TQ4 当前面向 Ascend 910B 的 MLA-absorb 场景，query 支持 FLOAT16/BFLOAT
 - TQ4 的 query 头维度为 576（nope 512 + rope 64），`attention_mode=2`，`rope_head_dim=64`，KV_N 仅支持 1。
 - TQ4 的 token scale 为 KV cache 槽位中的 FP16 值；属性 `scale_value` 仍用于 query-key 矩阵乘后的整体缩放，两者不可混淆。
 - TQ4 当前支持 Ascend 910B 的 MLA-absorb 场景，单算子测试用例采用 `layout_kv=PA_BSND`。
-- <term>Ascend 950PR&950DT系列产品</term>：
+- <term>Ascend 950PR&950DT系列产品</term>和<term>Ascend 960DT系列产品</term>：
   - 参数key、value数据类型仅支持float8_e4m3、int8、hifloat8数据类型。
   - 参数sparse\_block\_size仅支持1。
   - 仅在layout_kv为PA_BSND时，key支持0轴非连续。
-  - TQ4 INT4 模式（key\_quant\_mode=3、value\_quant\_mode=3）不支持，传入3会被tiling校验拦截。
+  - `rope_head_dim`仅支持64。不支持TQ4 INT4模式（`key_quant_mode=value_quant_mode=3`）。
+- <term>Ascend 950PR&950DT系列产品</term>的`Q_N`支持1到128之间的任意整数。
+- <term>Ascend 960DT系列产品</term>的`Q_N`仅支持1、2、4、8、16、32、48、64和128。
 - <term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>：
   - query Q_N支持1-128；
   - 参数key、value数据类型仅支持int8数据类型。
