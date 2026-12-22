@@ -893,13 +893,30 @@ def _expdif_to_fp8_scalar(s_bits, m_bits, fp8_dtype):
         )
 
 
+# AI processor float32 format for quantization parameters: 1 sign + 8 exponent
+# + 10 mantissa. Standard IEEE-754 float32 has a 23-bit mantissa; clear its low
+# 13 bits before quantization math. HiFP4 32-bit three-level scale tensors are
+# bit-packed and must not be masked with this helper.
+_AI_FLOAT32_MANTISSA_MASK = np.uint32(0xFFFFE000)
+
+
+def _hifp4_ai_float32(value):
+    """Truncate a float32 value to the AI processor's 1s+8e+10m format."""
+    arr = np.asarray(value, dtype=np.float32)
+    if arr.ndim == 0:
+        bits = arr.view(np.uint32) & _AI_FLOAT32_MANTISSA_MASK
+        return bits.view(np.float32).item()
+    arr = np.ascontiguousarray(arr)
+    return (arr.view(np.uint32) & _AI_FLOAT32_MANTISSA_MASK).view(np.float32)
+
+
 def _np_pfaattention_act_fp4_new(
     q_tensor,
     k_tensor,
     v_tensor,
     pse_tensor,
     mask_tensor,
-    scalar,
+    softmax_scale,
     act_seq,
     act_kv_seq,
     preTokens,
@@ -927,11 +944,19 @@ def _np_pfaattention_act_fp4_new(
     -inf。整块被 mask 的行 (如 q_len > kv_len 的前若干行) P 置 0, 最终无有效
     key 的行输出 0、lse=+inf, 对齐 fp8 的 all_masked_block / all_masked 语义。
     """
+    if softmax_scale is None:
+        softmax_scale = 1.0 / math.sqrt(D)
+    elif isinstance(softmax_scale, torch.Tensor):
+        softmax_scale = float(softmax_scale.item())
+    else:
+        softmax_scale = float(softmax_scale)
+    softmax_scale = _hifp4_ai_float32(softmax_scale)
     G = HIFP4_GROUP_SIZE
     FP8_DT = torch.float8_e4m3fn
     p_scale_val = (
         p_scale.item() if isinstance(p_scale, torch.Tensor) else float(p_scale)
     )
+    p_scale_val = _hifp4_ai_float32(p_scale_val)
     ln_p_scale = (
         np.float16(math.log(p_scale_val)) if p_scale_val != 1.0 else np.float16(0.0)
     )
@@ -1024,7 +1049,7 @@ def _np_pfaattention_act_fp4_new(
                     ).T
                 with _ProfileStage("qk_matmul"):
                     S_ik = np.matmul(Qi, ki[0, 0].astype(np.float32).T)
-                    S_ik = S_ik * 0.08837890625
+                    S_ik = S_ik * softmax_scale
                     if causal_offset is not None:
                         row_idx = np.arange(Sq_start, Sq_end)[:, None]
                         col_idx = np.arange(k_start, k_end)[None, :]

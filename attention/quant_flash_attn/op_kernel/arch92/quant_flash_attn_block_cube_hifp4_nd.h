@@ -814,7 +814,7 @@ public:
         fixpipeParams.dualDstCtl = 0;           // 单目标模式
         fixpipeParams.unitFlag = 0;
         fixpipeParams.quantPre = QuantMode_t::QF322F16_PRE;
-        float deScaleValue = 0.08837890625f; // 根号d=128分之一
+        float deScaleValue = constInfo.scaleValue; // 根号d=128分之一
         fixpipeParams.deqScalar = static_cast<uint64_t>(*reinterpret_cast<int32_t*>(&deScaleValue));
 
         Fixpipe<half, float, PFA_CFG_COLUMN_MAJOR_UB>(dstTensor, l0C, fixpipeParams);
