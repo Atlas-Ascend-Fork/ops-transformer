@@ -12,6 +12,7 @@
 """
 
 import pypto_pro.language as pl
+from fag_tiling import Tmpl
 
 
 def ceil_div_signed(x, y):
@@ -114,6 +115,25 @@ def col_invert(constInfo, t):
     p = constInfo.colP
     q = constInfo.colQ
     t = pl.astype(t, pl.DT_INT64)
+    if (
+        template == Tmpl.BN2GS1S2
+        and layout == 0
+        and swizzle == 1
+        and mask_mode == 3
+        and d_align == 64
+        and dv_align == 64
+        and deter == 0
+        and sink == 0
+        and has_drop == 0
+    ):
+        if constInfo.s2Outer <= 2:
+            # Only column zero precedes the physical tail. Its height is the
+            # intersection of the valid row range with [0, m).
+            first = pl.max(-q, 0)
+            height = pl.max(pl.min(m - 1, p) - first + 1, 0)
+            if constInfo.s2Outer == 2 and t >= height:
+                return pl.max(1 - q, 0) + t - height, pl.const(1, pl.DT_INT64)
+            return first + t, pl.const(0, pl.DT_INT64)
     lo = pl.astype(0, pl.DT_INT64)
     hi = pl.astype(constInfo.s2Outer - 1, pl.DT_INT64)
     while lo < hi:

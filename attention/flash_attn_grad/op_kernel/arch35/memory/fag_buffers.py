@@ -44,7 +44,7 @@ import pypto_pro.language as pl
 # 地址 / mutex 走 fag_mem 别名，避免把整张地址表摊在文件头。
 # shape 常量仍 from-import：工厂里到处写 shape=[CUBE_BASEM, ...]，裸名更干净。
 from memory import fag_mem as mem
-from fag_tiling import Tmpl
+from fag_tiling import Tmpl, reuse_score_k
 from fag_common import (
     CUBE_BASEM,
     CUBE_BASEN,
@@ -60,22 +60,10 @@ from fag_common import (
 )
 
 
-# 192 档 L0C 按模板分叉（BN2 用 dK/dV 常驻表 _B2，其余用 acc 双槽表）。
-# 模板分流写在工厂**自己体内**：tilingkey 常量（template / d_align）
-# 由 pypto 在 trace 时注入被内联函数的闭包，函数体里可以直接引用。
-#
-# 两条硬约束（都是 pypto 前端实测出来的，别绕）：
-#
-# 1. **不能把这个判定再包成一个小函数去调用**。当它出现在 ``addrs=`` /
-#    ``mutex_ids=`` 这类编译期表达式位置时，被调函数由 Python 直接执行、用
-#    **自己的模块 globals** 解析名字，看不到注入的 tilingkey 常量（实测报
-#    ``NameError: name 'template' is not defined``）。
-# 2. **条件表达式只能放在「选择项」位置**（list 元素、kwarg 值），不能塞进下标：
-#    ``mem.UB_Y_A[A if cond else v1w]`` 会让 parser 解析不出被内联的形参
-#    （``NameNotFound: v1w``，见 commit d5cbd345d）。正确写法是
-#    ``mem.UB_Y_A[A] if cond else mem.UB_Y_A[v1w]``。
-#
-# 所以这里一律写成内联条件表达式，不用辅助函数、也不用体内局部量。
+# 地址和 mutex 的分档规则可由 fag_mem 在编译期选择，见 make_y_ub。
+# template / d_align 等常量由 PyPTO 注入工厂，调用 fag_mem 时必须显式传入。
+# 辅助函数按自己的模块全局变量解析名字，直接读取这些隐式常量会报 NameError。
+# 直接索引资源表时，下标不能嵌入条件表达式，否则可能无法解析 v1w（见 d5cbd345d）。
 # 工厂保持单个顶层 return；条件早退会使已安装版本的隐式内联器将调用
 # 结果放进返回 guard，调用方 make_tuple 再读时判为可能未定义。
 
@@ -327,12 +315,12 @@ def make_k_l1(resource_bn2s2=False):
         addrs=[mem.L1_K_ADDR_bn2s2[d_align]]
         if resource_bn2s2
         else mem.L1_K_REUSE_ADDRS[d_align]
-        if template == Tmpl.BN2GS1S2 and d_align <= 256
+        if reuse_score_k()
         else [mem.L1_K_ADDR[d_align]],
         mutex_ids=mem.MTX_L1_K_bn2s2[d_align]
         if resource_bn2s2
         else mem.L1_K_REUSE_MUTEX[d_align]
-        if template == Tmpl.BN2GS1S2 and d_align <= 256
+        if reuse_score_k()
         else mem.MTX_L1_K[d_align],
     )
 
@@ -346,7 +334,7 @@ def make_k_nd_l1(resource_bn2s2=False):
     normal D192/Dv128 causal swizzle path. Other swizzle preload3 paths retain
     their two-round delay but consume the old C3 before issuing the current C2,
     so two K slots also suffice. Empty deterministic rounds advance neither
-    cursor. BN2 and wide-D retain separate loads."""
+    cursor. Narrow single-block BN2 uses the same two-slot lifetime."""
     # A5 Mat defaults to NZ, including the BN2S2 view. Keep one descriptor:
     # TileType ternaries and guarded factory returns are not supported here.
     return pl.make_tile_group(
@@ -362,12 +350,12 @@ def make_k_nd_l1(resource_bn2s2=False):
         addrs=[mem.L1_KND_ADDR_bn2s2[d_align]]
         if resource_bn2s2
         else mem.L1_K_REUSE_ADDRS[d_align]
-        if template == Tmpl.BN2GS1S2 and d_align <= 256
+        if reuse_score_k()
         else [mem.L1_KND_ADDR[d_align]],
         mutex_ids=mem.MTX_L1_K_ND_bn2s2[d_align]
         if resource_bn2s2
         else mem.L1_K_REUSE_MUTEX[d_align]
-        if template == Tmpl.BN2GS1S2 and d_align <= 256
+        if reuse_score_k()
         else mem.MTX_L1_K_ND[d_align],
     )
 
@@ -592,7 +580,10 @@ def make_l0c_acc(resource_bn2s2=False):
         and d_align == 192
         and (dv_align == 128)
         and (
-            swizzle == 0
+            has_drop == 1
+            or swizzle == 0
+            or deter_family == 2
+            or deter_family == 3
             or (swizzle == 1 and deter == 1 and (layout == 1) and (deter_family == 12))
             or (
                 swizzle == 1
@@ -627,7 +618,10 @@ def make_l0c_acc(resource_bn2s2=False):
         and d_align == 192
         and (dv_align == 128)
         and (
-            swizzle == 0
+            has_drop == 1
+            or swizzle == 0
+            or deter_family == 2
+            or deter_family == 3
             or (swizzle == 1 and deter == 1 and (layout == 1) and (deter_family == 12))
             or (
                 swizzle == 1
@@ -692,7 +686,10 @@ def _make_dkv_l0c_chunk(second_chunk=False, value_gradient=False, resource_bn2s2
                 and d_align == 192
                 and (dv_align == 128)
                 and (
-                    swizzle == 0
+                    has_drop == 1
+                    or swizzle == 0
+                    or deter_family == 2
+                    or deter_family == 3
                     or (
                         swizzle == 1
                         and deter == 1
@@ -746,7 +743,10 @@ def _make_dkv_l0c_chunk(second_chunk=False, value_gradient=False, resource_bn2s2
             and d_align == 192
             and (dv_align == 128)
             and (
-                swizzle == 0
+                has_drop == 1
+                or swizzle == 0
+                or deter_family == 2
+                or deter_family == 3
                 or (
                     swizzle == 1
                     and deter == 1
@@ -805,6 +805,14 @@ def _make_dkv_l0c_chunk(second_chunk=False, value_gradient=False, resource_bn2s2
                 else mem.MTX_L0C_DK0_bn2s2[d_align]
             )
             if resource_bn2s2
+            else mem.MTX_L0C_DV0[256]
+            if value_gradient
+            and template == Tmpl.BN2GS1S2
+            and d_align == 256
+            and dv_align == 256
+            and deter == 0
+            and nz_out == 0
+            and has_drop == 0
             else (
                 mem.MTX_L0C_DV128 if value_gradient else mem.L0C_DK_D192DV128_MUTEX[0]
             )
@@ -812,7 +820,10 @@ def _make_dkv_l0c_chunk(second_chunk=False, value_gradient=False, resource_bn2s2
             and d_align == 192
             and (dv_align == 128)
             and (
-                swizzle == 0
+                has_drop == 1
+                or swizzle == 0
+                or deter_family == 2
+                or deter_family == 3
                 or (
                     swizzle == 1
                     and deter == 1
@@ -913,14 +924,8 @@ def make_y_ub(v1w):
             valid_shape=[-1, -1],
             compact=0,
         ),
-        addrs=mem.UB_SFMG_WIDE_Y_A
-        if dv_align >= 512
-        else [
-            mem.UB_Y_A[HEAD_DIM_ALIGN]
-            if template == Tmpl.BN2 and d_align <= 128
-            else mem.UB_Y_A[v1w]
-        ],
-        mutex_ids=mem.MTX_UB_SFMG_WIDE_Y if dv_align >= 512 else mem.MTX_UB_Y,
+        addrs=mem.y_addrs(template, d_align, dv_align, v1w),
+        mutex_ids=mem.y_mutex(template, d_align, dv_align),
     )
 
 
@@ -945,7 +950,7 @@ def make_dy_ub(v1w):
     )
 
 
-def make_nzp_ub(v1w):
+def make_nzp_ub(v1w, probability=False):
     """BN2 v3/v4 shared NZ+1 buffer. Actual-M keeps a physical 65-row pitch.
 
     VF writes with block_stride=65; compact=2 would derive a different source
@@ -958,28 +963,16 @@ def make_nzp_ub(v1w):
             target_memory=pl.MemorySpace.Vec,
             layout=pl.NZ,
             valid_shape=[-1, -1],
-            compact=0
-            if template == Tmpl.BN2GS1S2
-            or (template == Tmpl.BN2 and has_drop)
-            or (
-                template == Tmpl.BN2
-                and d_align == 256
-                and dv_align == 256
-                and is_bn2_multiblk == 0
-                and deter == 0
-                and mask_mode == 0
-                and sink == 0
-                and swizzle == 0
-                and nz_out == 0
-            )
-            else 2,
+            compact=0 if template == Tmpl.BN2 or template == Tmpl.BN2GS1S2 else 2,
         ),
         addrs=[
-            mem.UB_NZP_A[HEAD_DIM_ALIGN]
+            mem.BN2_P_OUT_ADDR
+            if probability
+            else mem.UB_NZP_A[HEAD_DIM_ALIGN]
             if template == Tmpl.BN2 and d_align <= 128
             else mem.UB_NZP_A[v1w]
         ],
-        mutex_ids=mem.MTX_UB_NZP,
+        mutex_ids=mem.BN2_P_OUT_MUTEX if probability else mem.MTX_UB_NZP,
     )
 
 
@@ -1181,26 +1174,8 @@ def _make_mask_view(v1w, resource_bn2s2=False, forward_window=False):
             valid_shape=[-1, -1],
             compact=0,
         ),
-        addrs=[
-            mem.UB_MASK_PRE_A_bn2s2[v1w] if forward_window else mem.UB_MASK_A_bn2s2[v1w]
-        ]
-        if resource_bn2s2
-        else [
-            (
-                mem.UB_MASK_PRE_A[HEAD_DIM_ALIGN]
-                if forward_window
-                else mem.UB_MASK_A[HEAD_DIM_ALIGN]
-            )
-            if template == Tmpl.BN2 and d_align <= 128
-            else mem.UB_MASK_PRE_A[v1w]
-            if forward_window
-            else mem.UB_MASK_A[v1w]
-        ],
-        mutex_ids=(mem.MTX_UB_DY_bn2s2 if forward_window else mem.MTX_UB_Y_bn2s2)
-        if resource_bn2s2
-        else mem.MTX_UB_DY
-        if forward_window
-        else mem.MTX_UB_Y,
+        addrs=mem.mask_addrs(template, d_align, v1w, resource_bn2s2, forward_window),
+        mutex_ids=mem.mask_mutex(template, d_align, resource_bn2s2, forward_window),
     )
 
 
@@ -1236,7 +1211,7 @@ def make_ws_load_f32_ub():
             valid_shape=[-1, -1],
         ),
         addrs=[mem.UB_WSF32[d_align]],
-        mutex_ids=mem.MTX_UB_WSF32_WIDE if dv_align >= 512 else mem.MTX_UB_WSF32,
+        mutex_ids=mem.ws_load_f32_mutex(d_align, dv_align),
     )
 
 
@@ -1277,28 +1252,19 @@ def make_l0c_cast_ub():
 
 
 def make_l0c_load_ub():
-    """
-    （BN2 192）：dK chunk1 的 L0C→UB 出口，[64,128] fp32。
-     与 mm2_res 同宽同 stride，供 ``muls_cast_vf`` 一次搬完"""
+    """BN2 D192 的 dK chunk1 出口。Dv192 开启 dropout 时采用 96 列物理行宽。"""
     return pl.make_tile_group(
         type=pl.TileType(
             shape=[
                 VECTOR_BASEM,
-                D_CHUNK_MAXW[d_align]
-                if template == Tmpl.BN2
-                and has_drop
-                and d_align == 192
-                and dv_align == 192
-                else VECTOR_BASEN
-                if d_align == 192
-                else VECTOR_BASEN // 2,
+                D_CHUNK_MAXW[d_align] if has_drop and dv_align == 192 else VECTOR_BASEN,
             ],
             dtype=pl.DT_FP32,
             target_memory=pl.MemorySpace.Vec,
             valid_shape=[-1, -1],
         ),
-        addrs=[mem.UB_L0C_LOAD_A[d_align]],
-        mutex_ids=mem.MTX_UB_L0C_LOAD,
+        addrs=[mem.BN2_L0C_LOAD_ADDR],
+        mutex_ids=mem.BN2_L0C_LOAD_MUTEX,
     )
 
 
@@ -1433,6 +1399,21 @@ def _make_pre_zero_buffer(resource_bn2s2=False, output_dtype=False):
         ),
         addrs=[mem.UB_PRE_ZERO_bn2s2] if resource_bn2s2 else [mem.UB_PRE_ZERO],
         mutex_ids=mem.MTX_UB_ZERO_bn2s2 if resource_bn2s2 else mem.MTX_UB_ZERO,
+    )
+
+
+def make_empty_output_tile():
+    # The dedicated kernel uses the full FP32 clear region as one 16-bit tile.
+    return pl.make_tile_group(
+        type=pl.TileType(
+            shape=[1, 2 * mem.PRE_ELEMS_bn2s2[d_align]],
+            dtype=input_dtype,
+            target_memory=pl.MemorySpace.Vec,
+            valid_shape=[-1, -1],
+            compact=0,
+        ),
+        addrs=[mem.UB_PRE_ZERO_bn2s2],
+        mutex_ids=mem.MTX_UB_ZERO_bn2s2,
     )
 
 
@@ -1837,8 +1818,8 @@ def make_mask_pre_view_bn2s2(v1w):
 # (``BN2_UB_*``)；另外多一块 cast_ub 供 v5/v6 的 Muls+Cast 直出 GM。
 
 
-def make_cast_ub_bn2s2():
-    """换列写出的 16-bit 缓冲。地址跟当前 d_align 的主图，不借用 128 档的别名。"""
+def make_cast_ub_bn2s2(mixed192=False):
+    # D192/Dv128 uses the same 128-wide Y, dY and P layout as its cast buffer.
     return pl.make_tile_group(
         type=pl.TileType(
             shape=[VECTOR_BASEM_bn2s2, mem.BN2_CAST_W_bn2s2],
@@ -1846,7 +1827,7 @@ def make_cast_ub_bn2s2():
             target_memory=pl.MemorySpace.Vec,
             valid_shape=[-1, -1],
         ),
-        addrs=[mem.UB_CAST_A_bn2s2[d_align]],
+        addrs=[mem.UB_CAST_A_bn2s2[128 if mixed192 else d_align]],
         mutex_ids=mem.MTX_UB_CAST_bn2s2,
     )
 
@@ -1927,7 +1908,7 @@ def make_plan_post_cast_bn2s2():
     return _make_plan_post_column_bn2s2(True)
 
 
-def make_plan_column_f32_bn2s2(v1w):
+def make_plan_column_f32_bn2s2(v1w, normal=False):
     column_mutex = mem.MTX_UB_Y_bn2s2
     if d_align == 192 and dv_align == 128:
         column_mutex = mem.PLAN_COLUMN_FULL_MUTEX_bn2s2
@@ -1944,7 +1925,11 @@ def make_plan_column_f32_bn2s2(v1w):
         ),
         addrs=[
             mem.PLAN_COLUMN_MAIN_ADDR_bn2s2[
-                pre_sfmg * 16777216 + mask_mode * 1048576 + d_align * 1024 + dv_align
+                # Ordinary BN2S2 always keeps the uncompressed Y/dY and P layout.
+                (0 if normal else pre_sfmg) * 16777216
+                + mask_mode * 1048576
+                + d_align * 1024
+                + dv_align
             ]
         ],
         mutex_ids=column_mutex,
@@ -2221,6 +2206,46 @@ def make_plan_p_nzp_bn2s2(v1w):
 
 
 # Only ordinary BN2S2 calls these views; plan factories remain unchanged.
+def make_d32_operand_l1_bn2s2(dy):
+    # Ordinary BF16 D32. K/V and dS/P occupy [256,416) KiB in this layout.
+    return pl.make_tile_group(
+        type=pl.TileType(
+            shape=[128, 64],
+            dtype=input_dtype,
+            target_memory=pl.MemorySpace.Mat,
+            valid_shape=[-1, -1],
+            compact=1,
+        ),
+        addrs=[65536, 81920, 98304] if dy else [131072, 147456, 163840],
+        mutex_ids=[
+            mem.L1_DO_MUTEX_bn2s2[64][0],
+            mem.L1_DO_MUTEX_bn2s2[64][1],
+            mem.L1_DO_MUTEX_bn2s2[64][2],
+        ]
+        if dy
+        else [
+            mem.L1_Q_MUTEX_bn2s2[64][0],
+            mem.L1_Q_MUTEX_bn2s2[64][1],
+            mem.L1_Q_MUTEX_bn2s2[64][2],
+        ],
+    )
+
+
+def make_normal_full_dv_bn2s2():
+    # The two adjacent dV chunks form one compact parent. Use the first mutex
+    # for both N strips and the full-width FIX; no split view is used concurrently.
+    return pl.make_tile_group(
+        type=pl.TileType(
+            shape=[128, d_align],
+            dtype=pl.DT_FP32,
+            target_memory=pl.MemorySpace.Acc,
+            compact=1,
+        ),
+        addrs=[mem.NORM_DV0_ADDR_bn2s2[d_align]],
+        mutex_ids=[mem.NORM_DV0_MUTEX_bn2s2[d_align]],
+    )
+
+
 def _make_normal_dv_l0c_bn2s2(second_chunk=False):
     """Compile-time resource policy; every call creates its own original view."""
     return pl.make_tile_group(

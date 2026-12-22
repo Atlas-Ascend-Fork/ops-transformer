@@ -34,6 +34,9 @@ if _KERNEL_DIR not in sys.path:
     sys.path.insert(0, _KERNEL_DIR)
 
 from pipeline.fag_kernel import (
+    clear_empty_tnd_gs,
+    clear_empty_tnd_plan,
+    use_empty_tnd_gs,
     flash_attn_grad_preload2,
     flash_attn_grad_preload3,
 )
@@ -116,7 +119,11 @@ def flash_attn_grad(
         )
     else:
         drop_args = seed
-    if template == Tmpl.BN2S2 and deter != 0 and layout == 1:
+    if empty_gs != 0:
+        clear_empty_tnd_plan(tiling, dq, dk, dv)
+    elif use_empty_tnd_gs(tiling, metadata):
+        clear_empty_tnd_gs(tiling, dq, dk, dv)
+    elif template == Tmpl.BN2S2 and deter != 0 and layout == 1:
         expected = pl.struct(
             "FagPlanExpected",
             batch=tiling.b,

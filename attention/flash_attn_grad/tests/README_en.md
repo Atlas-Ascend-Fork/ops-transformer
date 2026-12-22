@@ -31,6 +31,16 @@ E2E calls `torch.ops.cann_ops_transformer.flash_attn_grad`; ACLNN calls `aclnnIn
 
 ## Running on the NPU
 
+Run the following from `attention/flash_attn_grad` to check physically empty TND inputs on an Ascend 950 with the operator package loaded.
+
+```bash
+PYTHONPATH="tests:${PYTHONPATH:-}" python -B -m unittest discover -s tests/pytests -p 'test_tnd_empty_npu.py' -v
+```
+
+`tests/assets/testcase/fag_tnd_empty.cases.json` also works as `--input` to the E2E case converter. The cases cover empty Q, empty KV, and both empty with sinks, masks and dropout disabled. The device test checks the shape, dtype and device of dQ, dK and dV. It fills each nonempty gradient buffer with 13 before the kernel runs and then checks every element for exact zero. On the 32-core device, the FAG tiling keys for these cases are `16777220`, `16777796`, `33554471` and `33555012`.
+
+The same command runs `tests/assets/testcase/fag_tnd_unpaired.cases.json`. These mixed batches exercise both GS1S2 preload pipelines and the BN2S2 fallback. The test compares gradients against the reference and checks that every dQ or dK/dV element without a matching sequence is exactly zero.
+
 Matching CANN, torch/torch_npu, an installed `cann_ops_transformer`, and a custom operator package are required. TTK must support `compare_context`; the verified `ops-test-kit` revision is `32e6197ed57f629171604b26d0cbd884a5d18518`. The shared libraries, inner headers, and Python extensions must come from the same matching build.
 
 Run the following in a Linux shell after replacing the repository, build, and installation paths with their actual locations. Set `FAG_RESULTS` to a new directory outside the repository; logs, dumps, and metrics are saved there.

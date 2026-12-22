@@ -52,6 +52,40 @@ def muls_sel_simple_softmax_vf(
 
 
 @pl.vector_function
+def softmax_visible_tile_bn2s2_vf(mm2, lse, scale: pl.DT_FP32, rows: pl.DT_INT64):
+    """A full-width tile strictly within the visible causal region."""
+    full = vf.create_mask(pattern=pl.MaskPattern.ALL, dtype=pl.DT_FP32)
+    for row in pl.range(0, rows):
+        logsum = vf.load_align(lse, row, dist=pl.LoadDist.BRC_B32)
+        for col in pl.range(0, VECTOR_BASEN // VF_LANES):
+            off = row * VECTOR_BASEN + col * VF_LANES
+            score = vf.load_align(mm2, off)
+            scaled = vf.muls(score, scale, full)
+            prob = vf.exp_sub(scaled, logsum, full)
+            vf.store_align(mm2 + off, prob, full)
+
+
+@pl.vector_function
+def masked_softmax_short_vf(
+    mm2_ub, lse_ub, mask_ub, scale: pl.DT_FP32, srcM: pl.DT_INT64, rowShift: pl.DT_INT64
+):
+    # Score rows have a 128-element pitch. Only the first vector is consumed when S2 <= 64.
+    full = vf.create_mask(pattern=pl.MaskPattern.ALL, dtype=pl.DT_FP32)
+    if mask_mode != 0:
+        minimum = vf.full(ATTEN_MASK_MIN, full, dtype=pl.DT_FP32)
+    for m in pl.range(0, srcM):
+        off = m * VECTOR_BASEN
+        lse = vf.load_align(lse_ub, m + rowShift, dist=pl.LoadDist.BRC_B32)
+        score = vf.muls(vf.load_align(mm2_ub, off), scale, full)
+        if mask_mode != 0:
+            masked = vf.load_align(mask_ub, off, dist=pl.LoadDist.DS)
+            prob = vf.exp_sub(vf.select(minimum, score, masked), lse, full)
+        else:
+            prob = vf.exp_sub(score, lse, full)
+        vf.store_align(mm2_ub + off, prob, full)
+
+
+@pl.vector_function
 def merge_band_mask_vf(mask_next_ub, mask_pre_ub, srcM: pl.DT_INT64):
     """band mask 合并：(~pre | next)，xor 常数 0x01 逐字节。"""
     preg = vf.create_mask(pattern=pl.MaskPattern.ALL, dtype=pl.DT_UINT8)

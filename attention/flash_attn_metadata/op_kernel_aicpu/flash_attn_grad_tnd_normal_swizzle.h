@@ -62,11 +62,14 @@ inline Wire Build(const std::vector<int64_t>& q, const std::vector<int64_t>& kv,
     out[13] = q.size();
     out[14] = n1;
     out[15] = cores;
-    if (!finalBn2s2Tnd || q.empty() || q.size() >= PREFIX_COUNT || q.size() != kv.size() || n1 <= 0 || d <= 0 ||
-        cores <= 0 || cores > 36 || blockOuter != cores || starts == nullptr || ends == nullptr) {
+    const bool compactDense = q.size() >= PREFIX_COUNT;
+    if (!finalBn2s2Tnd || q.empty() || (compactDense && (mask != 0 || sparse || q.size() > 65536)) ||
+        q.size() != kv.size() || n1 <= 0 || d <= 0 || cores <= 0 || cores > 36 || blockOuter != cores ||
+        starts == nullptr || ends == nullptr) {
         return out;
     }
     int64_t maxQ = 0, maxKv = 0;
+    size_t activeBatches = 0;
     bool same = true, less = true, greater = true;
     for (size_t b = 0; b < q.size(); ++b) {
         if (q[b] < 0 || kv[b] < 0 || q[b] > INT32_MAX || kv[b] > INT32_MAX) {
@@ -77,6 +80,9 @@ inline Wire Build(const std::vector<int64_t>& q, const std::vector<int64_t>& kv,
                 return out;
             }
             continue;
+        }
+        if (++activeBatches >= PREFIX_COUNT) {
+            return out;
         }
         maxQ = std::max(maxQ, q[b]);
         maxKv = std::max(maxKv, kv[b]);
@@ -95,7 +101,9 @@ inline Wire Build(const std::vector<int64_t>& q, const std::vector<int64_t>& kv,
     if (kind == 3) {
         return out;
     }
-    out[4] = q.size() + 1;
+    out[4] = (compactDense ? activeBatches : q.size()) + 1;
+    size_t slot = 0;
+    int64_t roundEnd = 0;
     std::array<int64_t, 36> validPerCore{};
     int64_t densePrefix = 0;
     __int128 workingBytes = 0;
@@ -103,7 +111,9 @@ inline Wire Build(const std::vector<int64_t>& q, const std::vector<int64_t>& kv,
         const int64_t m = Ceil(q[b], 128), n = Ceil(kv[b], 128);
         if (m == 0 || n == 0) {
             // Preserve physical batch indices while giving empty tile grids no work.
-            out[HEADER_I64 + b + 1] = out[HEADER_I64 + b];
+            if (!compactDense) {
+                out[HEADER_I64 + ++slot] = roundEnd;
+            }
             continue;
         }
         int64_t rounds = 0;
@@ -119,7 +129,25 @@ inline Wire Build(const std::vector<int64_t>& q, const std::vector<int64_t>& kv,
             const int64_t t = std::min(Ceil(next - q[b] + kv[b], 128) + 1, n);
             rounds = Ceil(n * n1, cores) * std::min(p + t - 1, m);
         }
-        out[HEADER_I64 + b + 1] = out[HEADER_I64 + b] + rounds;
+        roundEnd += rounds;
+        // For a large physical B every surviving entry describes one nonempty batch.
+        // Keep its original id in the high word and its end round in the low word.
+        // Empty batches have zero grid area; the kernel still uses original cu for GM.
+        if (compactDense && roundEnd > INT32_MAX) {
+            return out;
+        }
+        out[HEADER_I64 + ++slot] = compactDense ? (static_cast<int64_t>(b) << 32) + roundEnd : roundEnd;
+        if (!sparse) {
+            // Every dense tile is valid. Intersect contiguous task-id intervals
+            // instead of re-enumerating all M*N*heads tiles on AICPU.
+            const int64_t end = densePrefix + m * n * n1;
+            for (int64_t c = 0; c < blockOuter; ++c) {
+                validPerCore[c] += std::max<int64_t>(std::min(ends[c], end) - std::max(starts[c], densePrefix), 0);
+            }
+            workingBytes += (static_cast<__int128>(m) * 10 + static_cast<__int128>(n) * 12) * n1 * 128 * d;
+            densePrefix = end;
+            continue;
+        }
         std::vector<uint8_t> usedRows(m, 0);
         int64_t usedColumns = 0;
         // Count the same effective tiles that ASC CalValidBlockCount feeds to
@@ -155,7 +183,7 @@ inline Wire Build(const std::vector<int64_t>& q, const std::vector<int64_t>& kv,
     if (mask == 3 || mask == 4) {
         workingBytes += 2048 * 2048;
     }
-    out[5] = out[HEADER_I64 + q.size()];
+    out[5] = roundEnd;
     out[6] = static_cast<int64_t>(std::min(workingBytes, static_cast<__int128>(INT64_MAX)));
     // CheckIsLargeInvalidBlk applies only to LEFT_UP_CAUSAL, absent in this API.
     out[7] = 0;

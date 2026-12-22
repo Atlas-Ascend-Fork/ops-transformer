@@ -40,6 +40,10 @@ namespace optiling {
 //   bit16    pre_sfmg        metadata-backed BN2S2 static PreSFMG selection
 //   bit17..21 deter_family   确定性调度族，保留既有编码
 //   bit22    nz_out          仅 GS1S2、D/Dv 分档128；dqkv内部workspace为NZ
+//   bit23    has_drop        1 enables dropout
+//   bit24..25 empty_gs       1 clears dQ, 2 clears dK and dV for a zero physical TND axis
+constexpr uint64_t FAG_EMPTY_GS_SHIFT = 24;
+constexpr uint64_t FAG_EMPTY_GS_MASK = 3ULL << FAG_EMPTY_GS_SHIFT;
 uint64_t EncodeTilingKey(const FagParsedInfo& info, const FagKernelPlan& kernel, const FagSchedulePlan& schedule);
 
 } // namespace optiling

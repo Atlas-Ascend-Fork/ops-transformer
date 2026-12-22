@@ -65,8 +65,16 @@ from fag_common import (
     chunk_win,
     dv_chunk_valid,
 )
-from fag_tiling import Tmpl
+from fag_tiling import (
+    Tmpl,
+    bn2_live_rows,
+    bn2_no_dropout,
+    bn2_use_unitflag,
+    narrow_bn2,
+    reuse_score_k,
+)
 from memory.fag_buffers import (
+    make_ws_load_f32_ub,
     make_ds_l1_no_sync,
     make_ds_t_l1_no_sync,
     make_p_t_l1_no_sync,
@@ -199,7 +207,29 @@ def _mm_n_chunk(
         pl.set_validshape(at, [mReal, validD])
         pl.move(lt, srcL)
         pl.move(rt, srcR, [0, l1Off])
-        if resource_bn2s2:
+        # Short GS D256 dV reuses the same L0C ring as dQ/dK. Match their
+        # MMAD and FIX phases before the next tile can reuse the slot.
+        if (
+            resource_bn2s2
+            or (
+                template == Tmpl.BN2GS1S2
+                and d_align <= 128
+                and nz_out == 0
+                and has_drop == 0
+                and (
+                    deter == 0
+                    or (d_align == 128 and dv_align == 128 and deter_family == 16)
+                )
+            )
+            or (
+                template == Tmpl.BN2GS1S2
+                and d_align == 256
+                and dv_align == 256
+                and deter == 0
+                and nz_out == 0
+                and has_drop == 0
+            )
+        ):
             pl.matmul(at, lt, rt, phase=pl.AccPhase.Final)
             if is_first == 1:
                 pl.store(
@@ -310,7 +340,14 @@ def _mm_n_chunk_loaded_left(
         pl.set_validshape(rt, [kReal, validD])
         pl.set_validshape(at, [mReal, validD])
         pl.move(rt, srcR, [0, l1Off])
-        if template == Tmpl.BN2S2:
+        if template == Tmpl.BN2S2 or (
+            template == Tmpl.BN2GS1S2
+            and d_align == 256
+            and dv_align == 256
+            and deter == 0
+            and nz_out == 0
+            and has_drop == 0
+        ):
             pl.matmul(at, lt, rt, phase=pl.AccPhase.Final)
             if first_store:
                 pl.store(
@@ -332,13 +369,22 @@ def _mm_n_chunk_loaded_left(
                 )
         else:
             pl.matmul(at, lt, rt)
-            pl.store(
-                tensor_out,
-                at,
-                [outIdx[0], outIdx[1], outIdx[2], dOff],
-                order=[1, 3],
-                atomic=pl.AtomicType.AtomicAdd,
-            )
+            if first_store:
+                pl.store(
+                    tensor_out,
+                    at,
+                    [outIdx[0], outIdx[1], outIdx[2], dOff],
+                    order=[1, 3],
+                    atomic=pl.AtomicType.AtomicNone,
+                )
+            else:
+                pl.store(
+                    tensor_out,
+                    at,
+                    [outIdx[0], outIdx[1], outIdx[2], dOff],
+                    order=[1, 3],
+                    atomic=pl.AtomicType.AtomicAdd,
+                )
 
 
 def _mm_resident_chunk_loaded_left(
@@ -379,7 +425,7 @@ def _mm_resident_chunk_loaded_left(
             pl.matmul(at, lt, rt)
 
 
-def _mm_n128_64(
+def _mm_n128_tail(
     left,
     right,
     at0,
@@ -393,10 +439,11 @@ def _mm_n128_64(
     use_unitflag=False,
     is_final=True,
     slotState=0,
+    tail_width=64,
 ):
-    """GS D192/Dv128: two N chunks share one L0A load and double-buffer L0B.
+    """Two N chunks share one L0A load and double-buffer L0B.
 
-    at0/at1 are compact views at fixed offsets 0/64KiB of one 96KiB buffer.
+    at0/at1 are compact views at fixed offsets 0/64KiB of one resident buffer.
     Their common mutex also protects the full-width view used by full-M FIX.
     Phased C3 completes both regions each task. Phased resident dK completes
     both only when the caller has decided to flush this owner.
@@ -450,7 +497,7 @@ def _mm_n128_64(
         use_unitflag,
         is_final,
     )
-    nTail = pl.max(pl.min(64, nReal - 128), 0)
+    nTail = pl.max(pl.min(tail_width, nReal - 128), 0)
     if nTail > 0:
         _mm_resident_chunk_loaded_left(
             lt,
@@ -496,10 +543,12 @@ def _mm_n128_64(
         )
 
 
-def _store_n128_64(tensor_out, at0, at1, outIdx, mReal, nReal, use_unitflag=False):
+def _store_n128_tail(
+    tensor_out, at0, at1, outIdx, mReal, nReal, use_unitflag=False, tile_width=192
+):
     """Full-M chunks are contiguous; tail-M chunks need separate FIX reads."""
     if mReal == CUBE_BASEM:
-        full = pl.reinterpret(at0, shape=[CUBE_BASEM, 192])
+        full = pl.reinterpret(at0, shape=[CUBE_BASEM, tile_width])
         # reinterpret deliberately does not inherit valid_shape.
         pl.set_validshape(full, [mReal, nReal])
         if use_unitflag:
@@ -540,7 +589,7 @@ def _store_n128_64(tensor_out, at0, at1, outIdx, mReal, nReal, use_unitflag=Fals
                 order=[1, 3],
                 atomic=pl.AtomicType.AtomicAdd,
             )
-        nTail = pl.max(pl.min(64, nReal - 128), 0)
+        nTail = pl.max(pl.min(tile_width - 128, nReal - 128), 0)
         if nTail > 0:
             pl.set_validshape(at1, [mReal, nTail])
             if use_unitflag:
@@ -732,10 +781,10 @@ def iterate_mm_k(
 
     GS 的普通/确定性、swizzle/非 swizzle 都用实际 M；PTO 在
     DualModeSplitM 前将有效 M 补偶数，两个 AIV 按 ceil(M/2) 分界，
-    第二个 AIV 只消费 floor(M/2) 行。BN2 single D256 dense 非确族也采用
-    该映射，并由 schedule、NZ+1 物理 stride 和最终输出共同遵守；其它族保持原值。
+    第二个 AIV 只消费 floor(M/2) 行。BN2 无 dropout 时也采用该映射，
+    schedule、NZ+1 物理 stride 和最终输出按相同的分界处理。
     """
-    use_unitflag = (
+    use_unitflag = bn2_use_unitflag() or (
         template == Tmpl.BN2GS1S2
         and d_align == 192
         and dv_align == 128
@@ -765,19 +814,42 @@ def iterate_mm_k(
             )
         )
     )
-    r_t = r_l1.current()
-    mReal = CUBE_BASEM
-    if template == Tmpl.BN2GS1S2 or (
-        template == Tmpl.BN2
+    if (
+        template == Tmpl.BN2GS1S2
         and d_align == 256
         and dv_align == 256
-        and is_bn2_multiblk == 0
         and deter == 0
-        and mask_mode == 0
-        and sink == 0
-        and swizzle == 0
         and nz_out == 0
+        and has_drop == 0
     ):
+        use_unitflag = True
+    if (
+        template == Tmpl.BN2GS1S2
+        and d_align == 192
+        and dv_align == 128
+        and (
+            deter_family == 13
+            or deter_family == 2
+            or deter_family == 3
+            or deter_family == 22
+            or deter_family == 23
+            or deter == 0
+        )
+        and mask_mode == 3
+        and has_drop == 0
+    ):
+        use_unitflag = True
+    if (
+        template == Tmpl.BN2GS1S2
+        and d_align <= 128
+        and nz_out == 0
+        and has_drop == 0
+        and (deter == 0 or (d_align == 128 and dv_align == 128 and deter_family == 16))
+    ):
+        use_unitflag = True
+    r_t = r_l1.current()
+    mReal = CUBE_BASEM
+    if bn2_live_rows() or template == Tmpl.BN2GS1S2:
         mReal = runInfo.s1RealSize
     if (
         template == Tmpl.BN2GS1S2
@@ -805,7 +877,7 @@ def iterate_mm_k(
         )
     ) and not is_value:
         r_t = r_l1[kSlot]
-    elif template == Tmpl.BN2GS1S2 and d_align <= 256 and not is_value:
+    elif reuse_score_k() and not is_value:
         # K advances on KV changes, not on every Q task or next-task Q/dO prefetch.
         # The independent C3 cursor follows the same loadKV sequence. One-ahead
         # paths retain current/previous K; remaining two-round swizzle paths
@@ -871,7 +943,7 @@ def iterate_mm_k(
                 0,
                 True,
             )
-        if (
+        if narrow_bn2() or (
             template == Tmpl.BN2GS1S2
             and d_align == 192
             and dv_align == 128
@@ -975,6 +1047,8 @@ def iterate_mm_k(
         and (
             has_drop == 1
             or swizzle == 0
+            or deter_family == 2
+            or deter_family == 3
             or (swizzle == 1 and deter == 1 and (layout == 1) and (deter_family == 12))
             or (
                 swizzle == 1
@@ -1118,6 +1192,9 @@ def iterate_mm_k(
         )
     ):
         pl.system.mutex_unlock(pipe=pl.PipeType.MTE1, mutex_id=rightMutex)
+    if bn2_no_dropout():
+        # SplitM uses equal physical halves; an odd tail has one unused FIX row.
+        pl.set_validshape(at, [2 * runInfo.firstHalfS1RealSize, runInfo.s2RealSize])
     if use_unitflag:
         pl.move(
             mm_ub,
@@ -1327,13 +1404,13 @@ def iterate_mm_dsk(
         )
     ):
         k_t = k_l1[kSlot]
-    elif template == Tmpl.BN2GS1S2 and d_align <= 256:
+    elif reuse_score_k():
         if loadKV == 1:
             k_t = k_l1.next()
     outIdx = [runInfo.idx0Q, runInfo.queryOffset, runInfo.idx2Q]
     if d_align < 512:
         pl.set_validshape(k_t, [runInfo.s2RealSize, constInfo.dSize])
-        if loadKV == 1 and not (template == Tmpl.BN2GS1S2 and d_align <= 256):
+        if loadKV == 1 and not reuse_score_k():
             pl.load(
                 k_t,
                 tensor_k,
@@ -1347,6 +1424,8 @@ def iterate_mm_dsk(
         and (
             has_drop == 1
             or swizzle == 0
+            or deter_family == 2
+            or deter_family == 3
             or (swizzle == 1 and deter == 1 and (layout == 1) and (deter_family == 12))
             or (
                 swizzle == 1
@@ -1407,6 +1486,19 @@ def iterate_mm_dsk(
             )
         )
         if (
+            has_drop == 0
+            and mask_mode == 3
+            and (
+                deter_family == 13
+                or deter_family == 2
+                or deter_family == 3
+                or deter_family == 22
+                or deter_family == 23
+                or deter == 0
+            )
+        ):
+            use_unitflag = True
+        if (
             template == Tmpl.BN2GS1S2
             and d_align == 192
             and dv_align == 128
@@ -1435,7 +1527,7 @@ def iterate_mm_dsk(
             k_t = k_bare[kSlot]
             pl.set_validshape(k_t, [runInfo.s2RealSize, constInfo.dSize])
             pl.system.mutex_lock(pipe=pl.PipeType.MTE1, mutex_id=slotState.k_ids[kSlot])
-        _mm_n128_64(
+        _mm_n128_tail(
             left,
             right,
             at0,
@@ -1478,7 +1570,7 @@ def iterate_mm_dsk(
             pl.system.mutex_unlock(
                 pipe=pl.PipeType.MTE1, mutex_id=slotState.k_ids[kSlot]
             )
-        _store_n128_64(
+        _store_n128_tail(
             tensor_dq_ws,
             at0,
             at1,
@@ -1514,17 +1606,44 @@ def iterate_mm_dsk(
             rt = right.next()
             at = acc.next()
             if validD > 0:
-                pl.set_validshape(lt, [CUBE_BASEM, runInfo.s2RealSize])
+                rows = CUBE_BASEM
+                if narrow_bn2():
+                    rows = runInfo.s1RealSize
+                    if is_bn2_multiblk == 0:
+                        rows = 2 * runInfo.firstHalfS1RealSize
+                pl.set_validshape(lt, [rows, runInfo.s2RealSize])
                 pl.set_validshape(rt, [runInfo.s2RealSize, validD])
-                pl.set_validshape(at, [CUBE_BASEM, validD])
+                pl.set_validshape(at, [rows, validD])
                 pl.move(lt, ds_l1)
                 pl.move(rt, k_t, [0, localOff])
-                pl.matmul(at, lt, rt)
+                # C3 rotates through the same L0C slots as the phased score pair.
+                if bn2_use_unitflag():
+                    pl.matmul(at, lt, rt, phase=pl.AccPhase.Final)
+                else:
+                    pl.matmul(at, lt, rt)
                 if is_bn2_multiblk == 1:
                     rowOff = (
                         cBlockIdx * constInfo.s1Outer + runInfo.s1oIdx
                     ) * CUBE_BASEM
-                    if runInfo.dqFirst == 1:
+                    # Accumulation across S2 blocks happens in GM after each final FIX.
+                    if bn2_use_unitflag():
+                        if runInfo.dqFirst == 1:
+                            pl.store(
+                                tensor_dq_ws,
+                                at,
+                                [rowOff, 0],
+                                atomic=pl.AtomicType.AtomicNone,
+                                phase=pl.STPhase.Final,
+                            )
+                        else:
+                            pl.store(
+                                tensor_dq_ws,
+                                at,
+                                [rowOff, 0],
+                                atomic=pl.AtomicType.AtomicAdd,
+                                phase=pl.STPhase.Final,
+                            )
+                    elif runInfo.dqFirst == 1:
                         pl.store(
                             tensor_dq_ws,
                             at,
@@ -1540,26 +1659,44 @@ def iterate_mm_dsk(
                         )
                 else:
                     pl.set_validshape(mm1_ub, [VECTOR_BASEM, VECTOR_BASEN])
-                    pl.move(
-                        mm1_ub,
-                        at,
-                        acc_to_vec_mode=pl.AccToVecMode.DualModeSplitM,
-                    )
+                    if bn2_use_unitflag():
+                        pl.move(
+                            mm1_ub,
+                            at,
+                            acc_to_vec_mode=pl.AccToVecMode.DualModeSplitM,
+                            phase=pl.STPhase.Final,
+                        )
+                    else:
+                        pl.move(
+                            mm1_ub, at, acc_to_vec_mode=pl.AccToVecMode.DualModeSplitM
+                        )
         elif template == Tmpl.BN2:
-            # BN2 wide：dQ 每个 D 分块直接写 4D fp32 workspace；dQ[s1] 在核内
-            # 按 s2 累加，故本 s1 列的首个 s2 贡献（dqFirst）用 AtomicNone 覆盖，
-            # 其余 AtomicAdd，不需要全局清零；M 必须按 s1RealSize 裁
+            # A single D192 tile can hand both dQ chunks directly to its AIV pair.
             lt = left.next()
             rt = right.next()
             at = acc.next()
             if validD > 0:
-                pl.set_validshape(lt, [runInfo.s1RealSize, runInfo.s2RealSize])
+                m = runInfo.s1RealSize
+                if d_align == 192 and is_bn2_multiblk == 0 and has_drop == 0:
+                    m = 2 * runInfo.firstHalfS1RealSize  # match the AIV row split
+                pl.set_validshape(lt, [m, runInfo.s2RealSize])
                 pl.set_validshape(rt, [runInfo.s2RealSize, validD])
-                pl.set_validshape(at, [runInfo.s1RealSize, validD])
+                pl.set_validshape(at, [m, validD])
                 pl.move(lt, ds_l1)
                 pl.move(rt, k_t, [0, localOff])
                 pl.matmul(at, lt, rt)
-                if runInfo.dqFirst == 1:
+                if d_align == 192 and is_bn2_multiblk == 0 and has_drop == 0:
+                    # V3 has consumed dP and released the Y/mask scratch.
+                    if i == 0:
+                        dst = make_ws_load_f32_ub().current()
+                        pl.set_validshape(dst, [VECTOR_BASEM, D_CHUNK_MAXW[d_align]])
+                        pl.move(dst, at, acc_to_vec_mode=pl.AccToVecMode.DualModeSplitM)
+                    else:
+                        pl.set_validshape(mm1_ub, [VECTOR_BASEM, VECTOR_BASEN])
+                        pl.move(
+                            mm1_ub, at, acc_to_vec_mode=pl.AccToVecMode.DualModeSplitM
+                        )
+                elif runInfo.dqFirst == 1:
                     pl.store(
                         tensor_dq_ws,
                         at,
@@ -1589,6 +1726,7 @@ def iterate_mm_dsk(
                     dOff,
                     validD,
                     localOff,
+                    constInfo.singleKvDq,
                 )
         elif d_align >= 512 or validD > 0:
             _mm_n_chunk(
@@ -1793,6 +1931,8 @@ def iterate_mm_n_l0c(
         and (
             has_drop == 1
             or swizzle == 0
+            or deter_family == 2
+            or deter_family == 3
             or (swizzle == 1 and deter == 1 and (layout == 1) and (deter_family == 12))
             or (
                 swizzle == 1
@@ -1859,7 +1999,7 @@ def iterate_mm_n_l0c(
                 )
             )
         )
-        _mm_n128_64(
+        _mm_n128_tail(
             left,
             right,
             acc0.current(),
@@ -1930,6 +2070,8 @@ def iterate_mm_dsq(
         and (
             has_drop == 1
             or swizzle == 0
+            or deter_family == 2
+            or deter_family == 3
             or (swizzle == 1 and deter == 1 and (layout == 1) and (deter_family == 12))
             or (
                 swizzle == 1
@@ -2137,6 +2279,8 @@ def iterate_mm_pdy(
         and (
             has_drop == 1
             or swizzle == 0
+            or deter_family == 2
+            or deter_family == 3
             or (swizzle == 1 and deter == 1 and (layout == 1) and (deter_family == 12))
             or (
                 swizzle == 1
@@ -2310,6 +2454,25 @@ def iterate_mm_pdy_gs_dv256(
     not change the storage policy while a resident accumulator is live.
     """
     if constInfo.s1Size > 64 and constInfo.s2Size > 64:
+        if deter == 0 and dv_align == 256 and nz_out == 0 and has_drop == 0:
+            # P^T is common to both dY column panels. Advance the L0A ring once.
+            _mm_n128_tail(
+                left,
+                right,
+                dv_acc0.current(),
+                dv_acc1.current(),
+                p_t_l1,
+                do_t,
+                runInfo.s2RealSize,
+                runInfo.s1RealSize,
+                constInfo.dvSize,
+                runInfo.dkvAcc,
+                False,
+                True,
+                0,
+                128,
+            )
+            return
         iterate_mm_n_l0c(
             constInfo,
             runInfo,
@@ -2351,6 +2514,8 @@ def flush_dk(constInfo, runInfo, tensor_dk_ws, dk_acc0, dk_acc1):
         and (
             has_drop == 1
             or swizzle == 0
+            or deter_family == 2
+            or deter_family == 3
             or (swizzle == 1 and deter == 1 and (layout == 1) and (deter_family == 12))
             or (
                 swizzle == 1
@@ -2416,7 +2581,7 @@ def flush_dk(constInfo, runInfo, tensor_dk_ws, dk_acc0, dk_acc1):
                 )
             )
         )
-        _store_n128_64(
+        _store_n128_tail(
             tensor_dk_ws,
             dk_acc0.current(),
             dk_acc1.current(),
@@ -2460,6 +2625,8 @@ def flush_dv(constInfo, runInfo, tensor_dv_ws, dv_acc0, dv_acc1):
         and (
             has_drop == 1
             or swizzle == 0
+            or deter_family == 2
+            or deter_family == 3
             or (swizzle == 1 and deter == 1 and (layout == 1) and (deter_family == 12))
             or (
                 swizzle == 1
@@ -2544,6 +2711,25 @@ def flush_dv(constInfo, runInfo, tensor_dv_ws, dv_acc0, dv_acc1):
                 atomic=pl.AtomicType.AtomicAdd,
             )
         return
+    if (
+        template == Tmpl.BN2GS1S2
+        and d_align == 256
+        and dv_align == 256
+        and deter == 0
+        and nz_out == 0
+        and has_drop == 0
+    ):
+        _store_n128_tail(
+            tensor_dv_ws,
+            dv_acc0.current(),
+            dv_acc1.current(),
+            [i0, i1, i2, 0],
+            runInfo.s2RealSize,
+            constInfo.dvSize,
+            False,
+            256,
+        )
+        return
     if dv_chunk_valid(constInfo, 0) > 0:
         if nz_out == 1:
             store_nz_partial(
@@ -2611,6 +2797,35 @@ def flush_dkv(
     constInfo, runInfo, tensor_dk_ws, tensor_dv_ws, dk_acc0, dk_acc1, dv_acc0, dv_acc1
 ):
     """普通路径兼容入口；newDeter 在各自 FIX token 内分开 flush。"""
+    if (
+        template == Tmpl.BN2GS1S2
+        and layout == 0
+        and swizzle == 1
+        and mask_mode == 0
+        and d_align == 128
+        and dv_align == 128
+        and deter == 0
+        and sink == 0
+        and nz_out == 0
+        and has_drop == 0
+    ):
+        if constInfo.wholeDkvOwner:
+            index = [runInfo.idx0KV, runInfo.keyOffset, runInfo.idx2KV, 0]
+            pl.store(
+                tensor_dk_ws,
+                dk_acc0.current(),
+                index,
+                order=[1, 3],
+                atomic=pl.AtomicType.AtomicNone,
+            )
+            pl.store(
+                tensor_dv_ws,
+                dv_acc0.current(),
+                index,
+                order=[1, 3],
+                atomic=pl.AtomicType.AtomicNone,
+            )
+            return
     flush_dk(constInfo, runInfo, tensor_dk_ws, dk_acc0, dk_acc1)
     flush_dv(constInfo, runInfo, tensor_dv_ws, dv_acc0, dv_acc1)
 
@@ -2626,6 +2841,8 @@ from fag_common import (
     D_CHUNK_W1_bn2s2,
     D_NCHUNKS_bn2s2,
     SYNC_C1_TO_V2_FLAG_bn2s2,
+    SYNC_C4_TO_V6_FLAG_bn2s2,
+    SYNC_DETER_FIX_FLAG_bn2s2,
     SYNC_C2_TO_V2_FLAG_bn2s2,
     VECTOR_BASEM_bn2s2,
     VECTOR_BASEN_bn2s2,
@@ -2726,55 +2943,6 @@ def iterate_normal_n_left_reuse_bn2s2(
                     validD,
                     chunk_local(i, True),
                     first_store,
-                )
-        pl.system.mutex_unlock(pipe=pl.PipeType.M, mutex_id=left_mutex)
-
-
-def iterate_normal_n_left_reuse_l0c_bn2s2(
-    srcL, srcR, left, left_read, right, acc0, acc1, isAcc, mReal, kReal, dimSize, flush
-):
-    """D256 resident dV: retain L0A, leaving both L0C owners and flush unchanged."""
-    if dimSize > 0:
-        lt = left.next()
-        pl.set_validshape(lt, [mReal, kReal])
-        pl.move(lt, srcL)
-        left_slot = left.cursor.cursor % 2
-        lr = left_read[left_slot]
-        pl.set_validshape(lr, [mReal, kReal])
-        left_mutex = mem.MTX_L0A_bn2s2[d_align][left_slot]
-        pl.system.mutex_lock(pipe=pl.PipeType.M, mutex_id=left_mutex)
-        off0 = D_CHUNK_OFF0_bn2s2[d_align]
-        w0 = pl.max(pl.min(D_CHUNK_W0_bn2s2[d_align], dimSize - off0), 0)
-        if w0 > 0:
-            _mm_resident_chunk_loaded_left(
-                lr,
-                right,
-                acc0.current(),
-                srcR,
-                mReal,
-                kReal,
-                off0,
-                w0,
-                isAcc,
-                True,
-                flush,
-            )
-        if D_NCHUNKS_bn2s2[d_align] > 1:
-            off1 = D_CHUNK_OFF1_bn2s2[d_align]
-            w1 = pl.max(pl.min(D_CHUNK_W1_bn2s2[d_align], dimSize - off1), 0)
-            if w1 > 0:
-                _mm_resident_chunk_loaded_left(
-                    lr,
-                    right,
-                    acc1.current(),
-                    srcR,
-                    mReal,
-                    kReal,
-                    off1,
-                    w1,
-                    isAcc,
-                    True,
-                    flush,
                 )
         pl.system.mutex_unlock(pipe=pl.PipeType.M, mutex_id=left_mutex)
 
@@ -3074,6 +3242,7 @@ def iterate_mm_dsk_bn2s2(
     cBlockIdx,
     reuse_k=False,
     left_read=None,
+    scratch_path=False,
 ):
     """C3：``dQ = dS @ K``。
 
@@ -3092,7 +3261,7 @@ def iterate_mm_dsk_bn2s2(
                     [runInfo.idx0KV, runInfo.keyOffset, runInfo.idx2KV, 0],
                     order=[1, 3],
                 )
-    if template == Tmpl.BN2S2 and deter == 0 and d_align >= 256:
+    if scratch_path or (template == Tmpl.BN2S2 and deter == 0 and d_align >= 256):
         iterate_normal_n_left_reuse_bn2s2(
             ds_l1,
             k_t,
@@ -3472,25 +3641,16 @@ def store_resident_kv_bn2s2(
         and d_align == 192
         and (mask_mode == 0 or mask_mode == 3)
         and owned_path
+        and owner == 1
     ):
-        if owner == 1:
-            pl.store(
-                final_output,
-                accumulator,
-                [info.idx0KV, info.keyOffset, info.idx2KV, col],
-                order=[1, 3],
-                atomic=pl.AtomicType.AtomicNone,
-                phase=pl.STPhase.Final,
-            )
-        else:
-            pl.store(
-                target_ws,
-                accumulator,
-                [info.idx0KV, info.keyOffset, info.idx2KV, col],
-                order=[1, 3],
-                atomic=pl.AtomicType.AtomicAdd,
-                phase=pl.STPhase.Final,
-            )
+        pl.store(
+            final_output,
+            accumulator,
+            [info.idx0KV, info.keyOffset, info.idx2KV, col],
+            order=[1, 3],
+            atomic=pl.AtomicType.AtomicNone,
+            phase=pl.STPhase.Final,
+        )
     else:
         pl.store(
             target_ws,
@@ -4457,6 +4617,22 @@ def iterate_normal_score_dyv_bn2s2(
     )
 
 
+def load_task_q_operand_bn2s2(info, tensor, tile, dim):
+    pl.set_validshape(tile, [info.s1RealSize, dim])
+    _load_score_operand(tile, tensor, info.idx0Q, info.queryOffset, info.idx2Q, 0)
+
+
+def prefetch_score_side_bn2s2(info, task, q, k, qw, kt, dim, next_index, next_info):
+    # Load a new K or V generation only when the KV owner changes.
+    if task == 0:
+        load_task_q_operand_bn2s2(info, q, qw.next(), dim)
+    if info.loadKV == 1:
+        pl.set_validshape(kt, [dim, info.s2RealSize])
+        _load_score_operand(kt, k, info.idx0KV, info.keyOffset, info.idx2KV, 0, True)
+    if next_index >= 0:
+        load_task_q_operand_bn2s2(next_info, q, qw.next(), dim)
+
+
 def prefetch_normal_kv_bn2s2(ci, info, k, v, kt, vt):
     # K and its delayed dQ view must advance only on a changed KV owner.
     if info.loadKV == 1:
@@ -4464,6 +4640,17 @@ def prefetch_normal_kv_bn2s2(ci, info, k, v, kt, vt):
         pl.set_validshape(vt, [ci.dvSize, info.s2RealSize])
         _load_score_operand(kt, k, info.idx0KV, info.keyOffset, info.idx2KV, 0, True)
         _load_score_operand(vt, v, info.idx0KV, info.keyOffset, info.idx2KV, 0, True)
+
+
+def publish_d32_gradient_bn2s2(destination, acc, event):
+    pl.set_validshape(destination, [VECTOR_BASEM_bn2s2, VECTOR_BASEN_bn2s2])
+    pl.move(
+        destination,
+        acc,
+        acc_to_vec_mode=pl.AccToVecMode.DualModeSplitM,
+        phase=pl.STPhase.Final,
+    )
+    pl.system.set_cross_core(pipe=pl.PipeType.FIX, event_id=event)
 
 
 def normal_resident_full_held_bn2s2(
@@ -4480,13 +4667,9 @@ def normal_resident_full_held_bn2s2(
     owner,
     direct_out,
     owned_path,
+    local_slot=False,
+    resident_slot=False,
 ):
-    # Shared D192/Dv128 lifecycle for ordinary BN2S2 and its GS fallback:
-    # dK uses a 192-column parent (128+64); dV uses one 128-column parent.
-    # Preserve each parent across S1 tasks under the caller's dkvAcc/flushDkv
-    # owner. This helper performs its final FIX; callers must not also run the
-    # legacy 96-column flush_dkv_bn2s2 on these accumulators.
-    # Compiler verification of compact subviews is required.
     lt = left.next()
     pl.set_validshape(lt, [info.s2RealSize, info.s1RealSize])
     pl.move(lt, src_l)
@@ -4516,7 +4699,10 @@ def normal_resident_full_held_bn2s2(
             # static 128-row pitch. This storage coordinate therefore selects
             # byte offset ceil16(M)*128*sizeof(float), as ASC's second strip.
             tail_storage_col = ((info.s2RealSize + 15) // 16) * 16
-            second = at[0 : info.s2RealSize, tail_storage_col : tail_storage_col + 64]
+            second = at[
+                0 : info.s2RealSize,
+                tail_storage_col : tail_storage_col + (full_width - 128),
+            ]
             pl.set_validshape(second, [info.s2RealSize, dim - 128])
             _plan_resident_phase_mmad_bn2s2(
                 second,
@@ -4527,7 +4713,93 @@ def normal_resident_full_held_bn2s2(
             )
     pl.system.mutex_unlock(pipe=pl.PipeType.M, mutex_id=left_mutex)
     if info.flushDkv != 0:
-        store_resident_kv_bn2s2(info, tensor_out, at, 0, owner, direct_out, owned_path)
+        # The ordinary D192/Dv128 owner publishes FP32 at its private slot origin.
+        if resident_slot and owner == 1:
+            pl.store(
+                direct_out,
+                at,
+                [0, 0, 0, 0],
+                order=[1, 3],
+                atomic=pl.AtomicType.AtomicNone,
+                phase=pl.STPhase.Final,
+            )
+        elif local_slot:
+            if (
+                d_align == 256
+                and dv_align == 256
+                and input_dtype == pl.DT_FP16
+                and owner
+            ):
+                # FIX converts an exclusive dV column once, with the original TND stride.
+                pl.store(
+                    direct_out,
+                    at,
+                    [info.idx0KV, info.keyOffset, info.idx2KV, 0],
+                    order=[1, 3],
+                    atomic=pl.AtomicType.AtomicNone,
+                    phase=pl.STPhase.Final,
+                )
+            else:
+                pl.store(
+                    tensor_out,
+                    at,
+                    [0, 0, 0, 0],
+                    order=[1, 3],
+                    atomic=pl.AtomicType.AtomicNone,
+                    phase=pl.STPhase.Final,
+                )
+        else:
+            store_resident_kv_bn2s2(
+                info,
+                tensor_out,
+                at,
+                0,
+                owner,
+                direct_out,
+                owned_path and not resident_slot,
+            )
+
+
+def d192_stream_dk_bn2s2(ci, info, ds_t, q, left, right, acc, scratch, pending):
+    # V6 must finish reading the previous column before its slot can be replaced.
+    if info.dkvAcc == 0 and pending == 1:
+        pl.system.wait_cross_core(
+            pipe=pl.PipeType.FIX, event_id=SYNC_DETER_FIX_FLAG_bn2s2
+        )
+    for panel in pl.range(0, 2):
+        off = panel * 128
+        width = pl.min(128, ci.dSize - off)
+        _mm_n_chunk(
+            left,
+            right,
+            acc,
+            ds_t,
+            q,
+            scratch,
+            [0, 0, 0],
+            info.s2RealSize,
+            info.s1RealSize,
+            off,
+            width,
+            off,
+            info.dkvAcc == 0,
+            0,
+            0,
+            True,
+        )
+    # Complete both non-atomic initial stores before another Q block can
+    # accumulate into this column. Single-task columns have no such transition.
+    if info.dkvAcc == 0 and info.flushDkv == 0:
+        pl.system.sync_src(
+            set_pipe=pl.PipeType.FIX, wait_pipe=pl.PipeType.M, event_id=6
+        )
+        pl.system.sync_dst(
+            set_pipe=pl.PipeType.FIX, wait_pipe=pl.PipeType.M, event_id=6
+        )
+    if info.flushDkv == 1:
+        pl.system.set_cross_core(
+            pipe=pl.PipeType.FIX, event_id=SYNC_C4_TO_V6_FLAG_bn2s2
+        )
 
 
 def normal_full_dq_bn2s2(

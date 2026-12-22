@@ -75,7 +75,7 @@ from schedule.deterministic.tnd.fag_deter_tnd_sparse import (
     init_tnd_sparse_schedule,
     tnd_sparse_gidx,
 )
-from fag_tiling import Tmpl
+from fag_tiling import Tmpl, bn2_live_rows, bn2_no_dropout
 # --- end generated imports ---
 
 
@@ -722,17 +722,7 @@ def _decode_tnd_run_coords(runInfo, index, prefix, w, g, m, n):
 
 def _set_public_vector_split(runInfo, s1Real, subIdx):
     runInfo.firstHalfS1RealSize = VECTOR_BASEM
-    if template == Tmpl.BN2GS1S2 or (
-        template == Tmpl.BN2
-        and d_align == 256
-        and dv_align == 256
-        and is_bn2_multiblk == 0
-        and deter == 0
-        and mask_mode == 0
-        and sink == 0
-        and swizzle == 0
-        and nz_out == 0
-    ):
+    if bn2_live_rows() or template == Tmpl.BN2GS1S2:
         runInfo.firstHalfS1RealSize = (s1Real + 1) // 2
     runInfo.halfS1RealSize = pl.max(
         pl.min(
@@ -850,17 +840,7 @@ def set_run_info(
     # [N1, B*S1] token 主序视图）。BSND 时 loadBaseTnd == loadBase，
     # 统一用 loadBaseTnd 消除 kernel 侧 layout 分支。0930 bisect-sink 移植。
     runInfo.loadBaseTnd = runInfo.boIdx * constInfo.s1Size + runInfo.loadBase
-    if (
-        template == Tmpl.BN2
-        and d_align == 256
-        and dv_align == 256
-        and is_bn2_multiblk == 0
-        and deter == 0
-        and mask_mode == 0
-        and sink == 0
-        and swizzle == 0
-        and nz_out == 0
-    ):
+    if bn2_live_rows():
         # Match actual-M SplitM: each AIV loads exactly its owned Q rows.
         runInfo.loadBase = pl.min(rowBase, constInfo.s1ViewSize - 1)
         runInfo.rowShift = 0
@@ -1170,7 +1150,6 @@ def _set_run_info_tnd_varlen(
       idx0Q = 0，queryOffset = tokenBaseQ + s1oIdx * 128（全局 token 行）。
     0930 bisect-sink 定案移植。
     """
-    n2 = constInfo.n2Size
     g = constInfo.gSize
     w = 0
     prefix = 0
@@ -1186,6 +1165,17 @@ def _set_run_info_tnd_varlen(
             cu_kv_tensor, used_kv_tensor, w, constInfo.sequsedKvOptional
         )
         # Synthetic coordinates use max-S divisors, never packed-grid prefixes.
+        m = constInfo.s1Outer
+        n = constInfo.s2Outer
+    elif bn2_no_dropout() and (is_bn2_multiblk == 1 or bn2_need_zero == 0):
+        # MultiBlk always has uniform lengths. Its need_zero bit marks masked
+        # outer tiles, while single-block variable TND needs the cursor below.
+        w = index // constInfo.n2GS1oS2o
+        prefix = w * constInfo.n2GS1oS2o
+        batchS1Len = constInfo.s1Size
+        batchS2Len = constInfo.s2Size
+        tokenBaseQ = w * batchS1Len
+        tokenBaseKV = w * batchS2Len
         m = constInfo.s1Outer
         n = constInfo.s2Outer
     else:
@@ -1262,17 +1252,7 @@ def _set_run_info_tnd_varlen(
     runInfo.loadBase = pl.min(batchLoadBase, tensorCapQ)
     runInfo.loadBaseTnd = runInfo.loadBase
     runInfo.rowShift = rowBase - runInfo.loadBase
-    if (
-        template == Tmpl.BN2
-        and d_align == 256
-        and dv_align == 256
-        and is_bn2_multiblk == 0
-        and deter == 0
-        and mask_mode == 0
-        and sink == 0
-        and swizzle == 0
-        and nz_out == 0
-    ):
+    if bn2_live_rows():
         # Packed-TND addresses stay global; never borrow another batch's rows.
         runInfo.loadBase = pl.min(rowBase, constInfo.s1ViewSize - 1)
         runInfo.loadBaseTnd = runInfo.loadBase
@@ -1621,6 +1601,20 @@ def next_work_gidx_bn2s2(
     return block_idx_of_bn2s2(constInfo, cBlockIdx, coreNum, blockStart, localIdx)
 
 
+def use_fixed_gs_schedule_bn2s2():
+    return (
+        template == Tmpl.BN2S2
+        and deter == 0
+        and layout == 1
+        and swizzle == 1
+        and (
+            (mask_mode == 0 and ((not has_drop and d_align == 128) or d_align == 256))
+            or (mask_mode == 3 and d_align != 256)
+            or (mask_mode == 4 and d_align != 192 and d_align != 256)
+        )
+    )
+
+
 def fetch_work_gidx_bn2s2(
     constInfo,
     meta,
@@ -1658,17 +1652,7 @@ def fetch_work_gidx_bn2s2(
             denseCursor,
             deter_max_round_bn2s2(constInfo, coreNum),
         )
-    if (
-        template == Tmpl.BN2S2
-        and deter == 0
-        and layout == 1
-        and swizzle == 1
-        and (
-            (mask_mode == 0 and d_align == 256)
-            or (mask_mode == 3 and d_align != 256)
-            or (mask_mode == 4 and d_align != 192 and d_align != 256)
-        )
-    ):
+    if use_fixed_gs_schedule_bn2s2():
         if constInfo.normalSwizzleEnabled == 1:
             position = pl.astype(localIdx, pl.DT_INT64)
             if mask_mode != 0 and constInfo.fixedGsHasPadding == 1:
@@ -1740,6 +1724,7 @@ def swizzle_idx_bn2s2(constInfo, cBlockIdx, coreNum, localIdx):
 META_HEAD_FAG_START_INDEX_bn2s2 = 7
 META_FAG_BLOCK_STARTS_OFFSET_bn2s2 = 8
 META_FAG_BLOCK_ENDS_OFFSET_bn2s2 = 44
+META_FAG_TND_START_BIDX_bn2s2 = 80
 META_FAG_PRE_AIV_NUM_bn2s2 = 121
 META_FAG_DQ_ROWS_bn2s2 = 122
 META_FAG_DKV_ROWS_bn2s2 = 123
@@ -1764,17 +1749,7 @@ def fixed_gs_token_blocks(token):
 
 
 def set_fixed_gs_schedule_bn2s2(ci, meta, base):
-    if (
-        template == Tmpl.BN2S2
-        and deter == 0
-        and layout == 1
-        and swizzle == 1
-        and (
-            (mask_mode == 0 and d_align == 256)
-            or (mask_mode == 3 and d_align != 256)
-            or (mask_mode == 4 and d_align != 192 and d_align != 256)
-        )
-    ):
+    if use_fixed_gs_schedule_bn2s2():
         mode = pl.getval(meta, base + META_FAG_FIXED_GS_MODE_bn2s2)
         if mode > 0:
             q_tiles = pl.astype(
@@ -1819,8 +1794,6 @@ def set_fixed_gs_schedule_bn2s2(ci, meta, base):
 
 
 FAG_FALLBACK_TO_GS_bn2s2 = 1
-# fagOff 随 FA 段（aic * stride * B * N2）变大，与 shape 表无关。
-META_VIEW_LEN_bn2s2 = 1048576
 
 
 def bn2s2_next_bn2s2(
@@ -2427,6 +2400,25 @@ def normal_meta_i64_bn2s2(meta, word):
     return pl.astype(lo, pl.DT_INT64) + hi * 4294967296
 
 
+def normal_swizzle_end_bn2s2(meta, segment, slot, physical_batches):
+    word = segment + 32 + 2 * slot
+    if not has_drop and mask_mode == 0:
+        if physical_batches > 128:
+            return pl.astype(pl.getval(meta, word), pl.DT_INT64)
+    return normal_meta_i64_bn2s2(meta, word)
+
+
+def normal_swizzle_geometry_bn2s2(meta, tail, segment, slot, physical_batches):
+    batch = pl.astype(slot, pl.DT_INT64)
+    if not has_drop and mask_mode == 0:
+        if physical_batches > 128:
+            # The end entry for logical slot i also holds its original batch id.
+            batch = pl.astype(pl.getval(meta, segment + 35 + 2 * slot), pl.DT_INT64)
+    rows = (normal_meta_i64_bn2s2(meta, tail + 122 + 32 * batch) + 127) // 128
+    cols = (normal_meta_i64_bn2s2(meta, tail + 124 + 32 * batch) + 127) // 128
+    return rows, cols
+
+
 def make_normal_swizzle_bn2s2(meta, constInfo):
     state = pl.struct(
         "FagBn2s2NormalSwizzle",
@@ -2437,6 +2429,7 @@ def make_normal_swizzle_bn2s2(meta, constInfo):
         deltaCnt=pl.const(0, pl.DT_INT64),
         total=pl.const(0, pl.DT_INT64),
         kind=pl.const(0, pl.DT_INT64),
+        batches=pl.const(0, pl.DT_INT64),
         batch=pl.const(0, pl.DT_INT64),
         gridBase=pl.const(0, pl.DT_INT64),
         begin=pl.const(0, pl.DT_INT64),
@@ -2480,8 +2473,12 @@ def make_normal_swizzle_bn2s2(meta, constInfo):
                     batch = normal_meta_i64_bn2s2(meta, segment + 26)
                     heads = normal_meta_i64_bn2s2(meta, segment + 28)
                     cores = normal_meta_i64_bn2s2(meta, segment + 30)
+                    validCount = count == constInfo.bSize + 1
+                    if not has_drop and mask_mode == 0:
+                        if constInfo.bSize > 128:
+                            validCount = kind == 0 and count >= 2 and count <= 129
                     validIdentity = (
-                        count == constInfo.bSize + 1
+                        validCount
                         and batch == constInfo.bSize
                         and heads == constInfo.n1Size
                         and cores == constInfo.coreNum
@@ -2499,13 +2496,15 @@ def make_normal_swizzle_bn2s2(meta, constInfo):
                         state.segment = segment
                         state.kind = kind
                         state.total = total
-                        state.end = normal_meta_i64_bn2s2(meta, segment + 34)
-                        state.rows = (
-                            normal_meta_i64_bn2s2(meta, tail + 122) + 127
-                        ) // 128
-                        state.cols = (
-                            normal_meta_i64_bn2s2(meta, tail + 124) + 127
-                        ) // 128
+                        state.batches = count - 1
+                        state.end = normal_swizzle_end_bn2s2(
+                            meta, segment, 1, constInfo.bSize
+                        )
+                        rows, cols = normal_swizzle_geometry_bn2s2(
+                            meta, tail, segment, 0, constInfo.bSize
+                        )
+                        state.rows = rows
+                        state.cols = cols
                         state.pre = normal_meta_i64_bn2s2(meta, segment + 22)
                         state.nxt = normal_meta_i64_bn2s2(meta, segment + 24)
     return state
@@ -2629,19 +2628,18 @@ def next_normal_swizzle_bn2s2(meta, constInfo, state, core, cuQ, cuKv):
         loop = state.loop
         # Commit only prefixes exhausted by the monotone physical loop.
         # A speculative probe into a later batch must not advance this cursor.
-        while loop >= state.end and state.batch + 1 < constInfo.bSize:
+        while loop >= state.end and state.batch + 1 < state.batches:
             state.gridBase = state.gridBase + constInfo.n1Size * state.rows * state.cols
             state.batch = state.batch + 1
             state.begin = state.end
-            state.end = normal_meta_i64_bn2s2(
-                meta, state.segment + 32 + 2 * (state.batch + 1)
+            state.end = normal_swizzle_end_bn2s2(
+                meta, state.segment, state.batch + 1, constInfo.bSize
             )
-            state.rows = (
-                normal_meta_i64_bn2s2(meta, state.tail + 122 + 32 * state.batch) + 127
-            ) // 128
-            state.cols = (
-                normal_meta_i64_bn2s2(meta, state.tail + 124 + 32 * state.batch) + 127
-            ) // 128
+            rows, cols = normal_swizzle_geometry_bn2s2(
+                meta, state.tail, state.segment, state.batch, constInfo.bSize
+            )
+            state.rows = rows
+            state.cols = cols
         if mask_mode == 0:
             # A valid current-batch dense slot needs no speculative batch
             # search. Padding still takes the original cross-batch probe.
@@ -2658,20 +2656,21 @@ def next_normal_swizzle_bn2s2(meta, constInfo, state, core, cuQ, cuKv):
                     break
         gridPrefix = state.gridBase
         found = 0
-        for batch in pl.range(state.batch, constInfo.bSize):
+        for batch in pl.range(state.batch, state.batches):
             m = state.rows
             n = state.cols
             begin = state.begin
             end = state.end
             if batch != state.batch:
-                m = (
-                    normal_meta_i64_bn2s2(meta, state.tail + 122 + 32 * batch) + 127
-                ) // 128
-                n = (
-                    normal_meta_i64_bn2s2(meta, state.tail + 124 + 32 * batch) + 127
-                ) // 128
-                begin = normal_meta_i64_bn2s2(meta, state.segment + 32 + 2 * batch)
-                end = normal_meta_i64_bn2s2(meta, state.segment + 32 + 2 * (batch + 1))
+                m, n = normal_swizzle_geometry_bn2s2(
+                    meta, state.tail, state.segment, batch, constInfo.bSize
+                )
+                begin = normal_swizzle_end_bn2s2(
+                    meta, state.segment, batch, constInfo.bSize
+                )
+                end = normal_swizzle_end_bn2s2(
+                    meta, state.segment, batch + 1, constInfo.bSize
+                )
             if loop < end and end > begin:
                 delta = loop - begin + state.deltaCnt
                 if delta < 0:

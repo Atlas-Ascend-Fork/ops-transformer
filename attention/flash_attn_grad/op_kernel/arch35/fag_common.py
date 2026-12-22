@@ -17,6 +17,7 @@
 """
 
 import pypto_pro.language as pl
+from fag_tiling import Tmpl
 
 from fag_colsplit import ceil_div_signed, col_prefix_body
 
@@ -280,6 +281,28 @@ def set_const_info(tiling, coreNum, cu_q_tensor, cu_kv_tensor):
         packedPerHead = col_prefix_body(s1Outer, colP, colQ, s2Outer - 1) + pl.max(
             colLastHi - lastLo + 1, 0
         )
+    singleKvDq = False
+    if (
+        template == Tmpl.BN2GS1S2
+        and layout == 0
+        and swizzle == 1
+        and mask_mode == 4
+        and d_align == 192
+        and dv_align == 192
+        and deter == 0
+        and sink == 0
+        and nz_out == 0
+        and has_drop == 0
+    ):
+        # Every physical query row has exactly one KV tile, even if its input mask contains zeros.
+        singleKvDq = (
+            s2Outer == 1
+            and packedPerHead == s1Outer
+            and tiling.sequsedQOptional == 0
+            and tiling.sequsedKvOptional == 0
+            and tiling.s1Token >= tiling.s1 - 1
+            and tiling.s2Token >= tiling.s2 - 1
+        )
     # Normal GS uses the same maxValidBBLen as ASC's balanced valid-block split.
     # These are derived scalar fields, not additions to the public tiling ABI.
     normalMaxValidBlocks = (
@@ -291,7 +314,59 @@ def set_const_info(tiling, coreNum, cu_q_tensor, cu_kv_tensor):
     if tiling.s1 >= 16384:
         normalLengthLimit = (tiling.s1 // 16384) * 8
     normalContinuousBlocks = pl.max(pl.min(normalMaxValidBlocks, normalLengthLimit), 1)
+    if (
+        template == Tmpl.BN2GS1S2
+        and layout == 0
+        and swizzle == 1
+        and mask_mode == 3
+        and d_align == 64
+        and dv_align == 64
+        and deter == 0
+        and sink == 0
+        and has_drop == 0
+    ):
+        if (
+            s1Outer <= 2
+            and s2Outer <= 2
+            and tiling.d <= 16
+            and tiling.dv <= 16
+            and tiling.b * tiling.n2 >= coreNum
+        ):
+            # Own every query head of a KV head to keep its unaligned dK/dV updates on one core.
+            normalContinuousBlocks = pl.max(packedPerHead * tiling.gSize, 1)
     normalSwizzleKind = 0  # 0: contiguous valid blocks; 1: dense; 2: paired causal
+    wholeDkvOwner = False
+    if (
+        template == Tmpl.BN2GS1S2
+        and layout == 0
+        and swizzle == 1
+        and mask_mode == 0
+        and d_align == 128
+        and dv_align == 128
+        and deter == 0
+        and sink == 0
+        and nz_out == 0
+        and has_drop == 0
+    ):
+        # A complete column reuses K/V and accumulates dK/dV locally. Rotate
+        # Q rows across columns so neighboring cores update different dQ rows.
+        columns = pl.astype(tiling.b, pl.DT_INT64) * tiling.n1 * s2Outer
+        if (
+            tiling.sequsedQOptional == 0
+            and tiling.sequsedKvOptional == 0
+            and s1Outer >= normalLengthLimit
+            and s1Outer <= coreNum
+            and columns >= coreNum
+            and (columns % coreNum == 0 or columns >= 32 * coreNum)
+        ):
+            normalSwizzleKind = 1
+            # All query rows of the KV column stay together. With one column
+            # per core, each additional query head follows its predecessor.
+            wholeDkvOwner = (
+                (tiling.gSize == 1 or s2Outer == coreNum)
+                and tiling.d % 8 == 0
+                and tiling.dv % 8 == 0
+            )
     if layout == 0 and deter == 0:
         if tiling.sparseType == 0 and tiling.s1 >= 32768 and tiling.s2 >= 32768:
             normalSwizzleKind = 1
@@ -466,6 +541,8 @@ def set_const_info(tiling, coreNum, cu_q_tensor, cu_kv_tensor):
         deterBandTailPhase4TailRounds=tiling.deterBandTailPhase4TailRounds,
         colP=colP,
         colQ=colQ,
+        singleKvDq=singleKvDq,
+        wholeDkvOwner=wholeDkvOwner,
         packedPerHead=packedPerHead,
         normalSwizzleKind=normalSwizzleKind,
         normalContinuousBlocks=normalContinuousBlocks,
@@ -769,6 +846,7 @@ def set_const_info_bn2s2(tiling, coreNum, cu_q_tensor, cu_kv_tensor):
         normalSwizzleKind=pl.const(0, pl.DT_INT64),
         fixedGsHasPadding=pl.const(0, pl.DT_INT64),
         completeKvOwner=pl.const(0, pl.DT_INT64),
+        singleFallbackBatch=pl.const(-1, pl.DT_INT64),
         wideKvSlots=pl.const(0, pl.DT_INT64),
         wideKvDoubleBuffer=pl.const(0, pl.DT_INT64),
         normalContinuousBlocks=pl.const(1, pl.DT_INT64),

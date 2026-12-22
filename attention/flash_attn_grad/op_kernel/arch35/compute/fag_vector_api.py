@@ -626,6 +626,23 @@ def softmax_grad_front_row768_vf(
 
 
 @pl.vector_function
+def bn2_short_ds_vf(dp, prob, sfmg, rows: pl.DT_INT64, cols: pl.DT_INT64):
+    """Overwrite consumed dP with dS for the following NZ cast."""
+    full = vf.create_mask(pattern=pl.MaskPattern.ALL, dtype=pl.DT_FP32)
+    live = vf.update_mask(cols, dtype=pl.DT_FP32)
+    zero = vf.full(0.0, full, dtype=pl.DT_FP32)
+    for row in pl.range(0, rows):
+        offset = row * VECTOR_BASEN
+        front = vf.load_align(sfmg, row, dist=pl.LoadDist.BRC_B32)
+        grad = vf.load_align(dp, offset)
+        p = vf.load_align(prob, offset)
+        diff = vf.sub(grad, front, live)
+        ds = vf.mul(diff, p, live, mode=pl.MergeMode.ZEROING)
+        vf.store_align(dp + offset, ds, full)
+        vf.store_align(dp + offset + VF_LANES, zero, full)
+
+
+@pl.vector_function
 def broadcast_sub_mul_cast_vf(
     nzp_ub, mm1_ub, mm2_ub, sfmg_ub, scale: pl.DT_FP32, srcM: pl.DT_INT64
 ):
@@ -678,6 +695,63 @@ def broadcast_sub_mul_cast_vf(
 
 
 # ---- V4: P cast + ND2NZ ----
+
+
+@pl.vector_function
+def ds_first64_nz_vf(nzp, dp, prob, sfmg, rows: pl.DT_INT64):
+    """Compute one 64-column register per row and clear the second half of the NZ tile."""
+    mask32 = vf.create_mask(pattern=pl.MaskPattern.ALL, dtype=pl.DT_FP32)
+    mask16 = vf.create_mask(pattern=pl.MaskPattern.ALL, dtype=input_dtype)
+    zero = vf.full(0.0, mask16, dtype=input_dtype)
+    for row in pl.range(0, rows):
+        correction = vf.load_align(sfmg, row, dist=pl.LoadDist.BRC_B32)
+        grad = vf.load_align(dp, row * VECTOR_BASEN)
+        p = vf.load_align(prob, row * VECTOR_BASEN)
+        diff = vf.sub(grad, correction, mask32)
+        ds = vf.mul(diff, p, mask32)
+        even = vf.astype(ds, mask32, dtype=input_dtype, layout=pl.CastLayout.ZERO)
+        packed, unused = vf.de_interleave(even, zero)
+        vf.store_align(
+            nzp,
+            packed,
+            mask16,
+            data_copy_mode=pl.DataCopyMode.DATA_BLOCK_COPY,
+            block_stride=NZP_BLOCK_STRIDE,
+            repeat_stride=NZP_REPEAT_STRIDE,
+            post_update=True,
+        )
+
+
+@pl.vector_function
+def cast_p_first64_bn2s2_vf(nzp, prob, rows: pl.DT_INT64):
+    """Keep the NZ destination pitch; explicitly zero its unused 64 columns."""
+    mask32 = vf.create_mask(pattern=pl.MaskPattern.ALL, dtype=pl.DT_FP32)
+    mask16 = vf.create_mask(pattern=pl.MaskPattern.ALL, dtype=input_dtype)
+    zero = vf.full(0.0, mask16, dtype=input_dtype)
+    for row in pl.range(0, rows):
+        p = vf.load_align(prob, row * VECTOR_BASEN)
+        even = vf.astype(p, mask32, dtype=input_dtype, layout=pl.CastLayout.ZERO)
+        packed, unused = vf.de_interleave(even, zero)
+        vf.store_align(
+            nzp,
+            packed,
+            mask16,
+            data_copy_mode=pl.DataCopyMode.DATA_BLOCK_COPY,
+            block_stride=NZP_BLOCK_STRIDE,
+            repeat_stride=NZP_REPEAT_STRIDE,
+            post_update=True,
+        )
+
+
+@pl.vector_function
+def cast_d32_dv_rows_bn2s2_vf(dst, src, rows: pl.DT_INT64):
+    mask = vf.update_mask(32, dtype=input_dtype)
+    for row in pl.range(0, rows):
+        even, odd = vf.load_align(src, row * VECTOR_BASEN, dist=pl.LoadDist.DINTLV_B32)
+        even16 = vf.astype(even, mask, dtype=input_dtype, layout=pl.CastLayout.ZERO)
+        odd16 = vf.astype(odd, mask, dtype=input_dtype, layout=pl.CastLayout.ONE)
+        result = vf.or_(even16, odd16, mask)
+        vf.store_align(dst + row * VECTOR_BASEN, result, mask)
 
 
 @pl.vector_function
@@ -816,6 +890,23 @@ def dsink_negate_heads_vf(acc_ub, heads: pl.DT_INT64):
 
 
 # ---- post / V5 / V6: fp32 -> muls(scale) -> 16-bit ----
+
+
+@pl.vector_function
+def bn2_muls_cast_rows_vf(
+    dst, src, scale: pl.DT_FP32, rows: pl.DT_INT64, aligned_cols: pl.DT_INT64
+):
+    # FIX writes a physical 128-column row even for an unaligned head dimension.
+    lanes = vf.update_mask(aligned_cols // 2, dtype=pl.DT_FP32)
+    packed = vf.update_mask(aligned_cols, dtype=input_dtype)
+    for row in pl.range(0, rows):
+        even, odd = vf.load_align(src, row * VECTOR_BASEN, dist=pl.LoadDist.DINTLV_B32)
+        even = vf.muls(even, scale, lanes)
+        odd = vf.muls(odd, scale, lanes)
+        lo = vf.astype(even, packed, dtype=input_dtype, layout=pl.CastLayout.ZERO)
+        hi = vf.astype(odd, packed, dtype=input_dtype, layout=pl.CastLayout.ONE)
+        result = vf.or_(lo, hi, packed)
+        vf.store_align(dst + row * VECTOR_BASEN, result, packed)
 
 
 @pl.vector_function

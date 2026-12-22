@@ -10,11 +10,13 @@
 
 #include "flash_attn_grad_tiling_regbase.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 
 #include "../info/flash_attn_grad_tiling_info_parser.h" // IsEmptyShape：只用于日志
 #include "../plan/flash_attn_grad_tiling_plan.h"
+#include "../plan/flash_attn_grad_tiling_key.h"
 #include "op_host/tiling_util.h"
 
 namespace optiling {
@@ -136,6 +138,19 @@ ge::graphStatus FlashAttnGradTilingRegbase::DoOpTiling()
         return ret;
     }
 
+    const bool emptyGs = (plan.tilingKey & FAG_EMPTY_GS_MASK) != 0;
+    const bool emptyNative = emptyGs && plan.kernel.tmpl == TMPL_BN2GS1S2;
+    if (emptyNative) {
+        const int64_t rows = info.t2 == 0 ? info.t1 * info.n1 : info.t2 * info.n2;
+        const int64_t elements = rows * info.d;
+        // For outputs up to 2 MiB, budget 64 KiB for each of the two AIVs per Cube.
+        constexpr int64_t smallOutputLimit = 1024 * 1024;
+        constexpr int64_t elementsPerCube = 2 * 32768;
+        if (elements > 0 && elements <= smallOutputLimit) {
+            const uint32_t usefulCores = static_cast<uint32_t>((elements + elementsPerCube - 1) / elementsPerCube);
+            plan.schedule.blockDim = std::min(plan.schedule.blockDim, usefulCores);
+        }
+    }
     ret = SetNumBlocks(plan.schedule.blockDim);
     if (ret != ge::GRAPH_SUCCESS) {
         return ret;
@@ -144,8 +159,9 @@ ge::graphStatus FlashAttnGradTilingRegbase::DoOpTiling()
     // sync_all，sink 二进制（tilingkey sink=1）BN2 也有 sync_all。batch mode 在
     // 未满核启动时必须开，否则可能卡死。BN2S2 的 dq 跨核累加依赖 pre 清零 +
     // post/直出收尾的全核同步，必须开。
-    if (plan.kernel.tmpl == TMPL_BN2GS1S2 || plan.kernel.tmpl == TMPL_BN2S2 || plan.kernel.bn2NeedZero == 1 ||
-        info.hasSinks) {
+    // The ordinary BN2S2 fallback clears disjoint output spans without a cross-core barrier.
+    if ((!emptyGs || emptyNative) && (plan.kernel.tmpl == TMPL_BN2GS1S2 || plan.kernel.tmpl == TMPL_BN2S2 ||
+                                      plan.kernel.bn2NeedZero == 1 || info.hasSinks)) {
         ret = SetScheduleMode(FagScheduleMode::BATCH_MODE);
         if (ret != ge::GRAPH_SUCCESS) {
             return ret;
@@ -317,6 +333,17 @@ ge::graphStatus FlashAttnGradTilingRegbase::WriteTilingData(const FagParsedInfo&
     tilingData->planDeterministicLevel = 0; // Reserved ABI word: mode-independent plan.
     tilingData->planMaskPresent = cfg.schedule.hasMask;
     tilingData->planMaskShapeType = cfg.schedule.maskShapeType;
+    if ((plan.tilingKey & FAG_EMPTY_GS_MASK) != 0) {
+        const int64_t rows = info.t2 == 0 ? info.t1 * info.n1 : info.t2 * info.n2;
+        const int64_t workers = static_cast<int64_t>(plan.schedule.blockDim) * 2;
+        // Ordinary empty GS and the v3 deterministic plan cannot select the same key.
+        // Keep every existing field offset and the size of all ordinary tiling payloads.
+        constexpr int64_t elementsPerLine = 16;
+        const int64_t elements = rows * info.d;
+        tilingData->planLibapiBytes = elements;
+        tilingData->planDeterministicLevel =
+            (elements + workers * elementsPerLine - 1) / (workers * elementsPerLine) * elementsPerLine;
+    }
     tilingData->keepProbUint8 = static_cast<int64_t>(info.keepProb * UINT8_MAX);
     tilingData->seedTensorOptional = info.hasSeedTensor;
     tilingData->offsetTensorOptional = info.hasOffsetTensor;

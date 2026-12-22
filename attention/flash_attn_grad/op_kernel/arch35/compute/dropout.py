@@ -14,7 +14,6 @@ The vector operations follow ASC dropmask.h and dropout.h.
 import pypto_pro.language as pl
 
 from fag_common import NZP_BLOCK_STRIDE, NZP_REPEAT_STRIDE
-from fag_tiling import Tmpl
 from memory import fag_mem as mem
 
 
@@ -34,20 +33,16 @@ def make_drop_buffers():
         type=pl.TileType(
             shape=[64, 8], dtype=pl.DT_UINT32, target_memory=pl.MemorySpace.Vec
         ),
-        addrs=[mem.UB_DROP_HIGH_INDEX if d_align <= 128 else mem.UB_Y_A[64]],
-        mutex_ids=None if d_align <= 128 else mem.MTX_UB_Y,
+        addrs=[mem.UB_DROP_HIGH_ADDR[d_align]],
+        mutex_ids=mem.drop_index_mutex(template, d_align),
         depth=1,
     )
     indices = pl.make_tile_group(
         type=pl.TileType(
             shape=[64, 8], dtype=pl.DT_UINT32, target_memory=pl.MemorySpace.Vec
         ),
-        addrs=[
-            mem.UB_DROP_INDEX_BN2_D192_DV128
-            if template == Tmpl.BN2 and d_align == 192 and dv_align == 128
-            else mem.UB_DROP_INDEX
-        ],
-        mutex_ids=None if d_align <= 128 else mem.MTX_UB_Y,
+        addrs=[mem.drop_index_addr(template, d_align, dv_align)],
+        mutex_ids=mem.drop_index_mutex(template, d_align),
         depth=1,
     )
     return pl.make_tuple(

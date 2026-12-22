@@ -228,6 +228,7 @@ class FlashAttnGradTilingData:
     planAivNum: int
     planL2Bytes: int
     planUbBytes: int
+    # Mutually exclusive empty GS plan: output elements, then the aligned per-AIV stride.
     planLibapiBytes: int
     planDeterministicLevel: int
     planMaskPresent: int
@@ -284,6 +285,9 @@ class FlashAttnGradTilingKey:
     # bit22: NZ output, after pre_sfmg and deterministic family.
     nz_out = TilingKeyField(bits=1, values=[0, 1])
     has_drop = TilingKeyField(bits=1, values=[0, 1])  # bit 23, ASC IsDrop
+    empty_gs = TilingKeyField(
+        bits=2, values=[0, 1, 2]
+    )  # bits 24..25, empty TND output selection
 
     def is_valid(self, key):
         """剪掉本实现未走到的组合，控制二进制数量。"""
@@ -302,7 +306,22 @@ class FlashAttnGradTilingKey:
             deter_family,
             nz_out,
             has_drop,
+            empty_gs,
         ) = key
+        if empty_gs and not (
+            template in (Tmpl.BN2GS1S2, Tmpl.BN2S2)
+            and layout == 1
+            and mask_mode == 0
+            and deter == 0
+            and sink == 0
+            and d_align <= 128
+            and d_align == dv_align
+            and nz_out == 0
+            and pre_sfmg == 0
+            and deter_family == 0
+            and has_drop == 0
+        ):
+            return False
         if template == Tmpl.BN2S2:
             if has_drop and d_align > 128:
                 return False
@@ -488,3 +507,38 @@ def _bn2s2_key_valid(key):
     if d_align == 192 or d_align == 256 or d_align == 512 or (d_align == 768):
         return layout == 0 or swizzle == 0
     return True
+
+
+def bn2_no_dropout():
+    """BN2 shares the score and vector tile shapes across all head widths."""
+    return template == Tmpl.BN2 and deter == 0 and has_drop == 0
+
+
+def bn2_live_rows():
+    """Keep the existing dense D256 dropout split alongside non-dropout BN2."""
+    return bn2_no_dropout() or (
+        template == Tmpl.BN2
+        and d_align == 256
+        and dv_align == 256
+        and is_bn2_multiblk == 0
+        and deter == 0
+        and mask_mode == 0
+        and sink == 0
+        and swizzle == 0
+        and nz_out == 0
+    )
+
+
+def narrow_bn2():
+    """Four Q/dO L1 slots and a 128-column FIX-to-UB gradient tile."""
+    return bn2_no_dropout() and d_align <= 128
+
+
+def bn2_use_unitflag():
+    """C1/C2 and C3 share L0C slots. Each multi-block dQ partial is final in L0C."""
+    return narrow_bn2()
+
+
+def reuse_score_k():
+    """C2 and C3 can share a two-slot K ring only when the full head fits L1."""
+    return d_align <= 256 and (template == Tmpl.BN2GS1S2 or bn2_no_dropout())

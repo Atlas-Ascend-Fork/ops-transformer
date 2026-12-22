@@ -43,8 +43,11 @@ GS1S2 deterministic 完全隔离。
 from pipeline.fag_bindings import bind_codegen_helpers as _bind_codegen_helpers
 from pipeline.fag_kernel_deter import run_plan_cube_bn2s2, run_plan_vector_bn2s2
 from pipeline.fag_kernel_norm import (
+    configure_d192_scratch_bn2s2,
+    use_d192_scratch_key_bn2s2,
+    use_d192_v128_slots_key_bn2s2,
     normal_score_pair_bn2s2,
-    normal_vector_retire_bn2s2,
+    normal_vector_step_bn2s2,
     _run_preload2_cube_bn2s2,
     _run_preload2_vector_bn2s2,
     _run_preload2_cube_gs_normal_bn2s2,
@@ -249,6 +252,139 @@ def post_nz_gradients(
         constInfo.coefB0KV,
         1.0,
     )
+
+
+def pre_gs_gradients(
+    ci,
+    cuq,
+    cuk,
+    meta,
+    fagOff,
+    dq_ws,
+    dk_ws,
+    dv_ws,
+    dsink_ws,
+    y,
+    dy,
+    sfmg_ws,
+    v1w,
+):
+    """ND gradient workspace for both GS preloads, with a shared Pre/Post decision."""
+    aiv = pl.get_block_idx()
+    one = pl.const(1, pl.DT_INT64)
+    qs = pl.getval(meta, fagOff + META_FAG_DQ_ROW_STARTS + aiv) * one
+    qe = pl.getval(meta, fagOff + META_FAG_DQ_ROW_ENDS + aiv) * one
+    ks = pl.getval(meta, fagOff + META_FAG_DKV_ROW_STARTS + aiv) * one
+    ke = pl.getval(meta, fagOff + META_FAG_DKV_ROW_ENDS + aiv) * one
+    zero_ub = make_pre_zero_buffer_f32()
+    zero = zero_ub.current()
+    ys = make_sp_y_ub(v1w)
+    dys = make_sp_dy_ub(v1w)
+    outs = make_sp_out_ub(v1w)
+    flats = make_sp_out_flat(v1w)
+    unpaired = use_unpaired_tnd_gs(ci, cuq, cuk)
+    if unpaired:
+        process_unpaired_tnd_pre(
+            ci,
+            cuq,
+            cuk,
+            dq_ws,
+            dk_ws,
+            dv_ws,
+            qs,
+            qe,
+            ks,
+            ke,
+            zero,
+            y,
+            dy,
+            sfmg_ws,
+            ys,
+            dys,
+            outs,
+            flats,
+            fag_common.SP_WORK_W[v1w],
+        )
+    else:
+        # Keep the normal interleaved zero/SFMG pipeline and direct-write owners.
+        dq_elems = (qe - qs) * ci.dSize
+        dk_elems = (ke - ks) * ci.dSize
+        dv_elems = (ke - ks) * ci.dvSize
+        if ci.singleKvDq:
+            dq_elems = 0
+        if ci.wholeDkvOwner:
+            dk_elems = 0
+            dv_elems = 0
+        count = pl.min(PRE_ELEMS[d_align], pl.max(dq_elems, pl.max(dk_elems, dv_elems)))
+        fill_zero_vf(zero, (count + VF_LANES - 1) // VF_LANES)
+        if sink == 1:
+            process_sink_zero(dsink_ws, ci, zero, aiv)
+        process_presfmg(
+            ci,
+            y,
+            dy,
+            sfmg_ws,
+            ys,
+            dys,
+            outs,
+            flats,
+            fag_common.SP_WORK_W[v1w],
+            zero,
+            dq_ws,
+            dk_ws,
+            dv_ws,
+            qs * ci.dSize,
+            dq_elems,
+            ks * ci.dSize,
+            dq_elems + dk_elems,
+            ks * ci.dvSize,
+            dq_elems + dk_elems + dv_elems,
+        )
+    return unpaired
+
+
+def post_gs_gradients(
+    ci,
+    cuq,
+    cuk,
+    dq_ws,
+    dq,
+    dk_ws,
+    dk,
+    dv_ws,
+    dv,
+    qs,
+    qe,
+    ks,
+    ke,
+    unpaired,
+):
+    f32 = make_post_f32_buffer()
+    f16 = make_post_f16_buffer()
+    if unpaired:
+        # Unpaired rows were never initialized in Pre. Write zeros directly
+        # to their output spans and never load the corresponding workspace.
+        chunk = POST_ELEMS[d_align]
+        process_dense_dq_rows(ci, cuq, cuk, dq_ws, dq, qs, qe, f32, f16, True, chunk)
+        process_dense_dk_rows(ci, cuq, cuk, dk_ws, dk, ks, ke, f32, f16, True, chunk)
+        process_dense_dv_rows(ci, cuq, cuk, dv_ws, dv, ks, ke, f32, f16, True, chunk)
+    else:
+        process_post(
+            dq_ws, dq, f32, f16, ci.scaleValue, qs * ci.dSize, (qe - qs) * ci.dSize
+        )
+        process_post(
+            dk_ws, dk, f32, f16, ci.scaleValue, ks * ci.dSize, (ke - ks) * ci.dSize
+        )
+        process_post(
+            dv_ws,
+            dv,
+            f32,
+            f16,
+            1.0,
+            ks * ci.dvSize,
+            (ke - ks) * ci.dvSize,
+            template == Tmpl.BN2GS1S2 and has_drop == 0,
+        )
 
 
 def flash_attn_grad_preload3(
@@ -580,6 +716,7 @@ def flash_attn_grad_preload3(
     # 在 presfmg 的窗口循环里（每窗 kBatch 个，见 process_presfmg 的
     # _zero_step）——避免整段清零先灌满 MTE3 队列、拖延 sfmg 写的双缓冲
     # 周转（实测中小 S 用例清零占 pre 搬运 1/3~1/2）。
+    unpairedTnd = False
     if nz_out == 1:
         with pl.section_vector():
             pre_nz_gradients(
@@ -598,56 +735,20 @@ def flash_attn_grad_preload3(
             )
     elif dv_align >= 128:
         with pl.section_vector():
-            zero_ub = make_pre_zero_buffer_f32()
-            zt = zero_ub.current()
-            # 行区间与三段边界（原 process_pre_from_meta 的读法，见其文档）。
-            vBlockIdx = pl.get_block_idx()
-            one64 = pl.const(1, pl.DT_INT64)
-            dqRowStart = (
-                pl.getval(meta, fagOff + META_FAG_DQ_ROW_STARTS + vBlockIdx) * one64
-            )
-            dqRowEnd = (
-                pl.getval(meta, fagOff + META_FAG_DQ_ROW_ENDS + vBlockIdx) * one64
-            )
-            dkvRowStart = (
-                pl.getval(meta, fagOff + META_FAG_DKV_ROW_STARTS + vBlockIdx) * one64
-            )
-            dkvRowEnd = (
-                pl.getval(meta, fagOff + META_FAG_DKV_ROW_ENDS + vBlockIdx) * one64
-            )
-            dqNElems = (dqRowEnd - dqRowStart) * dQ
-            dkNElems = (dkvRowEnd - dkvRowStart) * dQ
-            dvNElems = (dkvRowEnd - dkvRowStart) * dV
-            preElems = pl.min(
-                PRE_ELEMS[d_align], pl.max(dqNElems, pl.max(dkNElems, dvNElems))
-            )
-            fill_zero_vf(zt, (preElems + VF_LANES - 1) // VF_LANES)
-            if sink == 1:
-                process_sink_zero(tensor_dsink_ws, constInfo, zt, pl.get_block_idx())
-            sp_y_ub = make_sp_y_ub(v1w)
-            sp_dy_ub = make_sp_dy_ub(v1w)
-            sp_out_ub = make_sp_out_ub(v1w)
-            sp_out_flat = make_sp_out_flat(v1w)
-            process_presfmg(
+            unpairedTnd = pre_gs_gradients(
                 constInfo,
-                tensor_y,
-                tensor_dy,
-                tensor_sfmg_ws,
-                sp_y_ub,
-                sp_dy_ub,
-                sp_out_ub,
-                sp_out_flat,
-                fag_common.SP_WORK_W[v1w],
-                zt,
+                cu_q_tensor,
+                cu_kv_tensor,
+                meta,
+                fagOff,
                 tensor_dq_ws_flat,
                 tensor_dk_ws_flat,
                 tensor_dv_ws_flat,
-                dqRowStart * dQ,
-                dqNElems,
-                dkvRowStart * dQ,
-                dqNElems + dkNElems,
-                dkvRowStart * dV,
-                dqNElems + dkNElems + dvNElems,
+                tensor_dsink_ws,
+                tensor_y,
+                tensor_dy,
+                tensor_sfmg_ws,
+                v1w,
             )
     else:
         with pl.section_vector():
@@ -841,34 +942,21 @@ def flash_attn_grad_preload3(
                 tensor_dv_out,
             )
         else:
-            post_f32 = make_post_f32_buffer()
-            post_f16 = make_post_f16_buffer()
-            process_post(
+            post_gs_gradients(
+                constInfo,
+                cu_q_tensor,
+                cu_kv_tensor,
                 tensor_dq_ws_flat,
                 tensor_dq_out,
-                post_f32,
-                post_f16,
-                constInfo.scaleValue,
-                dqRowStartP * dQ,
-                (dqRowEndP - dqRowStartP) * dQ,
-            )
-            process_post(
                 tensor_dk_ws_flat,
                 tensor_dk_out,
-                post_f32,
-                post_f16,
-                constInfo.scaleValue,
-                dkvRowStartP * dQ,
-                (dkvRowEndP - dkvRowStartP) * dQ,
-            )
-            process_post(
                 tensor_dv_ws_flat,
                 tensor_dv_out,
-                post_f32,
-                post_f16,
-                1.0,
-                dkvRowStartP * dV,
-                (dkvRowEndP - dkvRowStartP) * dV,
+                dqRowStartP,
+                dqRowEndP,
+                dkvRowStartP,
+                dkvRowEndP,
+                unpairedTnd,
             )
         if sink == 1:
             if pl.get_block_idx() == 0:
@@ -923,7 +1011,7 @@ def flash_attn_grad_preload2(
     ``Tmpl.BN2``：一个核独占整个 (b, n2) head；不跑全局 workspace pre/post
     （仅 ``bn2_need_zero`` 清 16-bit out，带 sink 时另清 dsink）。
     ``d_align<=128`` 的结果在 UB 里 Muls+Cast 直出；``d_align>128``（wide）只有
-    经 4D fp32 workspace 的那部分由 vector 逐 D 分块读回 cast：dQ 三档都走
+    经 4D fp32 workspace 的那部分由 vector 逐 D 分块读回 cast：除 D192 单块直出 UB 外，dQ 都走
     workspace；dK 仅 256/768 走（192 驻留 L0C，flush 时搬 UB 再 cast）；dV 仅
     768 走（192/256 驻留 L0C，flush 时 cube fixpipe 直出）。首写仍用 AtomicNone
     覆盖，所以同样不需要全局清零。
@@ -1039,7 +1127,7 @@ def flash_attn_grad_preload2(
     if template == Tmpl.BN2:
         # BN2 直出 16-bit。d_align<=128 的中间结果在 mm1/mm2 UB（MultiBlk 的
         # dQ 走 per-core 2D 条带）；d_align>128 放不下的段改走与 GS1S2 同布局的
-        # 4D fp32 workspace：dQ 三档全走，dK 走 256/768，dV 只走 768（192 的
+        # 4D fp32 workspace：D192 单块的 dQ 直接经 UB 写出，dK 走 256/768，dV 只走 768（192 的
         # dK 与 192/256 的 dV 驻留 L0C）。workspace 只作本核 staging，不做全局
         # pre/post：cube 首写 AtomicNone、vector 内联 cast。
         tensor_dq_out = pl.make_tensor(
@@ -1306,6 +1394,7 @@ def flash_attn_grad_preload2(
         # zero 与 sp 不同 mutex，框架不插 wait——清零写(MTE3)与 presfmg
         # 载入(MTE2)/VF 并行，且分块交替 issue（见 process_presfmg 的
         # _zero_step）。
+        unpairedTnd = False
         if nz_out == 1:
             with pl.section_vector():
                 pre_nz_gradients(
@@ -1324,59 +1413,20 @@ def flash_attn_grad_preload2(
                 )
         elif dv_align >= 128:
             with pl.section_vector():
-                zero_ub = make_pre_zero_buffer_f32()
-                zt = zero_ub.current()
-                # 行区间与三段边界（同 preload3，见 process_pre_from_meta 文档）。
-                vBlockIdx = pl.get_block_idx()
-                one64 = pl.const(1, pl.DT_INT64)
-                dqRowStart = (
-                    pl.getval(meta, fagOff + META_FAG_DQ_ROW_STARTS + vBlockIdx) * one64
-                )
-                dqRowEnd = (
-                    pl.getval(meta, fagOff + META_FAG_DQ_ROW_ENDS + vBlockIdx) * one64
-                )
-                dkvRowStart = (
-                    pl.getval(meta, fagOff + META_FAG_DKV_ROW_STARTS + vBlockIdx)
-                    * one64
-                )
-                dkvRowEnd = (
-                    pl.getval(meta, fagOff + META_FAG_DKV_ROW_ENDS + vBlockIdx) * one64
-                )
-                dqNElems = (dqRowEnd - dqRowStart) * dQ
-                dkNElems = (dkvRowEnd - dkvRowStart) * dQ
-                dvNElems = (dkvRowEnd - dkvRowStart) * dV
-                preElems = pl.min(
-                    PRE_ELEMS[d_align], pl.max(dqNElems, pl.max(dkNElems, dvNElems))
-                )
-                fill_zero_vf(zt, (preElems + VF_LANES - 1) // VF_LANES)
-                if sink == 1:
-                    process_sink_zero(
-                        tensor_dsink_ws, constInfo, zt, pl.get_block_idx()
-                    )
-                sp_y_ub = make_sp_y_ub(v1w)
-                sp_dy_ub = make_sp_dy_ub(v1w)
-                sp_out_ub = make_sp_out_ub(v1w)
-                sp_out_flat = make_sp_out_flat(v1w)
-                process_presfmg(
+                unpairedTnd = pre_gs_gradients(
                     constInfo,
-                    tensor_y,
-                    tensor_dy,
-                    tensor_sfmg_ws,
-                    sp_y_ub,
-                    sp_dy_ub,
-                    sp_out_ub,
-                    sp_out_flat,
-                    fag_common.SP_WORK_W[v1w],
-                    zt,
+                    cu_q_tensor,
+                    cu_kv_tensor,
+                    meta,
+                    fagOff,
                     tensor_dq_ws_flat,
                     tensor_dk_ws_flat,
                     tensor_dv_ws_flat,
-                    dqRowStart * dQ,
-                    dqNElems,
-                    dkvRowStart * dQ,
-                    dqNElems + dkNElems,
-                    dkvRowStart * dV,
-                    dqNElems + dkNElems + dvNElems,
+                    tensor_dsink_ws,
+                    tensor_y,
+                    tensor_dy,
+                    tensor_sfmg_ws,
+                    v1w,
                 )
         else:
             with pl.section_vector():
@@ -1423,9 +1473,10 @@ def flash_attn_grad_preload2(
             dk_c1 = make_dk_l0c_chunk1()
             dv_c0 = make_dv_l0c_chunk0()
             dv_c1 = make_dv_l0c_chunk1()
-            # BN2 192档使用，dK 从 L0C 搬到 UB，chunk0 → mm2_res、chunk1 → l0c_load_ub
-            l0c_load_ub = make_l0c_load_ub()
-            runInfos = make_run_infos_2()
+            if narrow_bn2():
+                runInfos = make_run_infos()
+            else:
+                runInfos = make_run_infos_2()
             sched = pl.make_tuple(
                 meta=meta,
                 fagOff=fagOff,
@@ -1476,7 +1527,6 @@ def flash_attn_grad_preload2(
                 dk_c1=dk_c1,
                 dv_c0=dv_c0,
                 dv_c1=dv_c1,
-                l0c_load_ub=l0c_load_ub,
                 ds_l1=ds_l1,
                 ds_t_l1=ds_t_l1,
                 p_t_l1=p_t_l1,
@@ -1608,8 +1658,6 @@ def flash_attn_grad_preload2(
             # gm_ws -> ws_load_ub -> muls_cast_vf -> ws_cast_ub -> gm_out
             ws_load_ub = make_ws_load_f32_ub()
             ws_cast_ub = make_ws_cast_f16_ub()
-            # BN2 192档使用，dK 从 L0C 搬到 UB，chunk0 → mm2_res、chunk1 → l0c_load_ub
-            l0c_load_ub = make_l0c_load_ub()
             l0c_cast_ub = make_l0c_cast_ub()
             sink_part_ub = make_sink_part_ub(v1w)
             runInfos = make_run_infos_2()
@@ -1660,7 +1708,6 @@ def flash_attn_grad_preload2(
                 ws_load_ub=ws_load_ub,
                 ws_cast_ub=ws_cast_ub,
                 l0c_cast_ub=l0c_cast_ub,
-                l0c_load_ub=l0c_load_ub,
                 ds_l1=ds_l1,
                 p_l1=p_l1,
             )
@@ -1679,8 +1726,6 @@ def flash_attn_grad_preload2(
             mask_ub = make_mask_view(d_align)
             mask_pre_ub = make_mask_pre_view(d_align)
             l0c_cast_ub = make_l0c_cast_ub()
-            # 同上：narrow 不实际使用，但 buf 字段要齐（函数顶部无条件 unpack）
-            l0c_load_ub = make_l0c_load_ub()
             ws_cast_ub = make_ws_cast_f16_ub()
             sink_part_ub = make_sink_part_ub(d_align)
             runInfos = make_run_infos_2()
@@ -1726,7 +1771,6 @@ def flash_attn_grad_preload2(
                 mask_pre_ub=mask_pre_ub,
                 ws_cast_ub=ws_cast_ub,
                 l0c_cast_ub=l0c_cast_ub,
-                l0c_load_ub=l0c_load_ub,
                 ds_l1=ds_l1,
                 p_l1=p_l1,
             )
@@ -1865,34 +1909,21 @@ def flash_attn_grad_preload2(
                     tensor_dv_out,
                 )
             else:
-                post_f32 = make_post_f32_buffer()
-                post_f16 = make_post_f16_buffer()
-                process_post(
+                post_gs_gradients(
+                    constInfo,
+                    cu_q_tensor,
+                    cu_kv_tensor,
                     tensor_dq_ws_flat,
                     tensor_dq_out,
-                    post_f32,
-                    post_f16,
-                    constInfo.scaleValue,
-                    dqRowStartP * dQ,
-                    (dqRowEndP - dqRowStartP) * dQ,
-                )
-                process_post(
                     tensor_dk_ws_flat,
                     tensor_dk_out,
-                    post_f32,
-                    post_f16,
-                    constInfo.scaleValue,
-                    dkvRowStartP * dQ,
-                    (dkvRowEndP - dkvRowStartP) * dQ,
-                )
-                process_post(
                     tensor_dv_ws_flat,
                     tensor_dv_out,
-                    post_f32,
-                    post_f16,
-                    1.0,
-                    dkvRowStartP * dV,
-                    (dkvRowEndP - dkvRowStartP) * dV,
+                    dqRowStartP,
+                    dqRowEndP,
+                    dkvRowStartP,
+                    dkvRowEndP,
+                    unpairedTnd,
                 )
             if sink == 1:
                 if pl.get_block_idx() == 0:
@@ -1926,6 +1957,109 @@ def flash_attn_grad_preload2(
 
 
 # BN2S2 entry/pipeline: separate resource and synchronization semantics.
+
+
+def use_empty_tnd_gs(tiling, metadata):
+    if (
+        layout == 1
+        and deter == 0
+        and mask_mode == 0
+        and sink == 0
+        and d_align <= 128
+        and has_drop == 0
+        and nz_out == 0
+    ):
+        if tiling.planT1 == 0 or tiling.planT2 == 0:
+            if template == Tmpl.BN2GS1S2:
+                return True
+            if template == Tmpl.BN2S2:
+                meta = pl.make_tensor(
+                    metadata, [tiling.metadataWordCount], [1], dtype=pl.DT_INT32
+                )
+                offset = pl.astype(
+                    pl.getval(meta, META_HEAD_FAG_START_INDEX_bn2s2), pl.DT_INT64
+                )
+                return pl.getval(meta, offset + META_FAG_FALLBACK_TO_GS_bn2s2) == 1
+    return False
+
+
+def clear_empty_tnd_output(ptr, size, worker, workers, zeros, scale, is_dv):
+    # Partition by complete 32-byte lines so adjacent workers own disjoint stores.
+    share = (size + 16 * workers - 1) // (16 * workers) * 16
+    start = pl.min(share * worker, size)
+    count = pl.min(share, size - start)
+    tensor = pl.make_tensor(ptr, [1, size], [size, 1], dtype=input_dtype)
+    store_isolated_zero(
+        tensor, zeros, scale, is_dv, start, count, PRE_ELEMS_bn2s2[d_align]
+    )
+
+
+def clear_empty_tnd_plan(tiling, dq, dk, dv):
+    with pl.section_cube():
+        pl.system.bar_all()
+    with pl.section_vector():
+        # This key has no deterministic plan. Its two reserved words form the empty-output descriptor.
+        size = tiling.planLibapiBytes
+        stride = tiling.planDeterministicLevel
+        start = pl.get_block_idx() * stride
+        if start < size:
+            count = pl.min(stride, size - start)
+            pool = make_empty_output_tile()
+            tile = pool.next()
+            if (
+                empty_gs == 1
+                and template == Tmpl.BN2GS1S2
+                and d_align == 128
+                and dv_align == 128
+            ):
+                q = pl.make_tensor(dq, [1, size], [size, 1], dtype=input_dtype)
+                # Fill a small buffer once and reuse it for each aligned DMA burst.
+                burst = 4096
+                pl.set_validshape(tile, [1, burst])
+                pl.expands(tile, 0)
+                rounds = count // burst
+                for i in pl.range(0, rounds):
+                    pl.store(q, tile, [0, start + i * burst])
+                tail = count - rounds * burst
+                if tail > 0:
+                    pl.set_validshape(tile, [1, tail])
+                    pl.store(q, tile, [0, start + rounds * burst])
+            else:
+                pl.set_validshape(tile, [1, count])
+                pl.expands(tile, 0)
+                if empty_gs == 1:
+                    q = pl.make_tensor(dq, [1, size], [size, 1], dtype=input_dtype)
+                    pl.store(q, tile, [0, start])
+                else:
+                    k = pl.make_tensor(dk, [1, size], [size, 1], dtype=input_dtype)
+                    v = pl.make_tensor(dv, [1, size], [size, 1], dtype=input_dtype)
+                    pl.store(k, tile, [0, start])
+                    pl.store(v, tile, [0, start])
+
+
+def clear_empty_tnd_gs(tiling, dq, dk, dv):
+    workers = pl.get_block_num() * 2
+    with pl.section_vector():
+        worker = pl.get_block_idx()
+        zeros = make_pre_zero_buffer_f16(True)
+        if tiling.planT1 > 0:
+            clear_empty_tnd_output(
+                dq,
+                tiling.planT1 * tiling.n1 * tiling.d,
+                worker,
+                workers,
+                zeros,
+                tiling.scaleValue,
+                False,
+            )
+        elif tiling.planT2 > 0:
+            rows = tiling.planT2 * tiling.n2
+            clear_empty_tnd_output(
+                dk, rows * tiling.d, worker, workers, zeros, tiling.scaleValue, False
+            )
+            clear_empty_tnd_output(
+                dv, rows * tiling.dv, worker, workers, zeros, 1.0, True
+            )
 
 
 def process_bn2s2(
@@ -2162,9 +2296,13 @@ def process_bn2s2(
     # cube/vector 的 numBlocks 不一致，set/wait 配不上。
     cBlockIdx = pl.get_block_idx() // pl.get_subblock_num()
     coreNum = constInfo.coreNum
-    meta = pl.make_tensor(metadata, [META_VIEW_LEN_bn2s2], [1], dtype=pl.DT_INT32)
+    meta = pl.make_tensor(
+        metadata, [constInfo.normalMetadataWords], [1], dtype=pl.DT_INT32
+    )
     one64 = pl.const(1, pl.DT_INT64)
     fagOff = pl.getval(meta, META_HEAD_FAG_START_INDEX_bn2s2) * one64
+    if layout == 1:
+        fbGs = pl.getval(meta, fagOff + META_FAG_FALLBACK_TO_GS_bn2s2)
     blockStart = (
         pl.getval(meta, fagOff + META_FAG_BLOCK_STARTS_OFFSET_bn2s2 + cBlockIdx) * one64
     )
@@ -2181,22 +2319,51 @@ def process_bn2s2(
         and (mask_mode == 0 or mask_mode == 3)
     ):
         if pl.getval(meta, fagOff + fag_schedule.META_FAG_FIXED_GS_MODE_bn2s2) == -1:
-            constInfo.completeKvOwner = 1
+            if use_d192_v128_slots_key_bn2s2():
+                # Both slots use the larger dK stride and need complete KV ownership.
+                if dQ == 192 and dV == 128 and wsRowsKV * dV >= coreNum * 128 * d_align:
+                    constInfo.completeKvOwner = 1
+                    constInfo.wideKvSlots = 1
+            else:
+                constInfo.completeKvOwner = 1
+    if use_d192_scratch_key_bn2s2():
+        configure_d192_scratch_bn2s2(
+            constInfo,
+            meta,
+            cu_q_tensor,
+            cu_kv_tensor,
+            fbGs,
+        )
+    whole_kv_columns = False
     if (
         layout == 1
         and deter == 0
-        and swizzle == 1
-        and (
-            (mask_mode == 0 and d_align == 256)
-            or (mask_mode == 3 and d_align != 256)
-            or (mask_mode == 4 and d_align != 192 and d_align != 256)
-        )
+        and d_align == 128
+        and dv_align == 128
+        and mask_mode == 0
+        and sink == 0
+        and has_drop == 0
     ):
-        set_fixed_gs_schedule_bn2s2(constInfo, meta, fagOff)
-        if constInfo.normalSwizzleEnabled == 1:
-            numBlocks = block_range_of(
-                constInfo, cBlockIdx, coreNum, blockStart, blockEnd
-            )
+        # With uniform positive lengths each whole KV column can have one writer.
+        whole_kv_columns = (
+            fbGs == 1
+            and dQ == dV
+            and dQ % 16 == 8
+            and constInfo.gSize == 1
+            and constInfo.sequsedQOptional + constInfo.sequsedKvOptional == 0
+            and constInfo.s1Size > 0
+            and constInfo.s2Size > 0
+            and constInfo.t1Size == constInfo.bSize * constInfo.s1Size
+            and constInfo.t2Size == constInfo.bSize * constInfo.s2Size
+            and constInfo.bSize * constInfo.n2Size * constInfo.s2Outer >= 4 * coreNum
+        )
+    if use_fixed_gs_schedule_bn2s2():
+        if not whole_kv_columns:
+            set_fixed_gs_schedule_bn2s2(constInfo, meta, fagOff)
+            if constInfo.normalSwizzleEnabled == 1:
+                numBlocks = block_range_of(
+                    constInfo, cBlockIdx, coreNum, blockStart, blockEnd
+                )
 
     if layout == 1 and deter == 0 and d_align >= 256:
         sw = make_normal_swizzle_bn2s2(meta, constInfo)
@@ -2215,7 +2382,7 @@ def process_bn2s2(
                     if qBlocks != kBlocks or qBlocks == 0:
                         ownsColumn = 0
         if (
-            pl.getval(meta, fagOff + META_FAG_FALLBACK_TO_GS_bn2s2) == 0
+            fbGs == 0
             and ownsColumn == 1
             and constInfo.gSize == 1
             and (dQ + 15) // 16 * 16 <= d_align
@@ -2224,18 +2391,31 @@ def process_bn2s2(
             and wsRowsKV * dV >= coreNum * 128 * d_align
         ):
             constInfo.wideKvSlots = 1
-            if d_align == 512 and dv_align == 512 and mask_mode == 3 and sink == 0:
-                if (
-                    sw.active == 0
-                    and constInfo.enablePreSfmg == 1
-                    and dQ > 256
-                    and dQ <= 384
-                    and dV > 256
-                    and dV <= 384
-                    and wsRowsKV * dQ >= 2 * coreNum * 128 * d_align
-                    and wsRowsKV * dV >= 2 * coreNum * 128 * d_align
+            if sink == 0 and wsRowsKV * pl.min(dQ, dV) >= 2 * coreNum * 128 * d_align:
+                if d_align == 512 and dv_align == 512:
+                    if pl.min(dQ, dV) > 256 and pl.max(dQ, dV) <= 384:
+                        if (
+                            mask_mode == 3
+                            and sw.active == 0
+                            and constInfo.enablePreSfmg == 1
+                        ):
+                            constInfo.wideKvDoubleBuffer = 1
+                        elif (
+                            mask_mode == 0
+                            and not has_drop
+                            and sw.active == 1
+                            and sw.kind == 0
+                        ):
+                            constInfo.wideKvDoubleBuffer = 1
+                elif (
+                    d_align == 256
+                    and dv_align == 256
+                    and mask_mode == 0
+                    and swizzle == 1
+                    and not has_drop
                 ):
-                    constInfo.wideKvDoubleBuffer = 1
+                    if sw.active == 1 and sw.kind == 0 and dQ == 256 and dV == 256:
+                        constInfo.wideKvDoubleBuffer = 1
 
     mm1_res = make_mm1_res(True)
     mm2_res = make_mm2_res(True)
@@ -2244,33 +2424,82 @@ def process_bn2s2(
     ds_t_l1 = make_ds_t_l1_bn2s2()
     p_t_l1 = make_p_t_l1_bn2s2()
 
-    pass
+    fallbackEmpty = False
     if layout == 1:
         # Wide D and the internal GS fallback accumulate K/V in FP32 workspace.
         # Their post covers every physical output row, including empty batches.
         with pl.section_vector():
             zero_ub = make_pre_zero_buffer_f32(True)
             if d_align <= 128:
-                clearKvWs = pl.getval(meta, fagOff + META_FAG_FALLBACK_TO_GS_bn2s2)
+                clearKvWs = fbGs
             elif deter == 0 and d_align >= 256:
                 clearKvWs = 1 - constInfo.wideKvSlots
             elif deter == 0 and d_align == 192 and (mask_mode == 0 or mask_mode == 3):
                 clearKvWs = 1 - constInfo.completeKvOwner
             else:
                 clearKvWs = 1
+            allPaired = False
+            if deter == 0 and mask_mode == 0 and has_drop == 0:
+                # AICPU tags word 414 only for untruncated lengths in mode 0.
+                # Older metadata keeps the physical length scan.
+                mode = pl.getval(meta, fagOff + META_FAG_FIXED_GS_MODE_bn2s2)
+                tag = pl.getval(meta, fagOff + META_FAG_FIXED_GS_Q_TILES_bn2s2)
+                allPaired = mode == 0 and tag == 4
             isolatedDense = False
+            sharedKvOnly = False
             if (
                 template == Tmpl.BN2S2
                 and deter == 0
-                and d_align == 128
+                and (d_align <= 128 or d_align == 256 or d_align == 512)
                 and mask_mode == 0
             ):
                 isolatedDense = (
                     clearKvWs == 0
+                    and not allPaired
+                    and constInfo.sequsedQOptional + constInfo.sequsedKvOptional == 0
+                    and (d_align >= 256 or (dQ % 16 == 0 and dV % 16 == 0))
+                )
+            if (
+                template == Tmpl.BN2S2
+                and deter == 0
+                and mask_mode == 0
+                and (d_align == 128 or d_align == 256)
+                and has_drop == 0
+            ):
+                if (
+                    fbGs == 1
+                    and not allPaired
+                    and constInfo.bSize > 1
                     and constInfo.sequsedQOptional + constInfo.sequsedKvOptional == 0
                     and dQ % 16 == 0
                     and dV % 16 == 0
-                )
+                ):
+                    fallbackEmpty = (
+                        has_unpaired_tokens(constInfo, cu_q_tensor, cu_kv_tensor) == 1
+                    )
+                    if (
+                        d_align == 128
+                        and dv_align == 128
+                        and sink == 0
+                        and swizzle == 1
+                        and input_dtype == pl.DT_FP16
+                    ):
+                        # Linear GS overwrites whole columns. Only tagged small
+                        # mixed batches use the matching shared-column clear.
+                        sharedKvOnly = (
+                            mode == 0
+                            and constInfo.bSize <= 8
+                            and (
+                                (tag == 6 and constInfo.singleFallbackBatch < 0)
+                                or (tag == 7 and constInfo.singleFallbackBatch >= 0)
+                            )
+                            and constInfo.normalSwizzleEnabled == 0
+                            and dQ == 128
+                            and dV == 128
+                            and constInfo.gSize == 1
+                            and constInfo.scaleValue > 0.0
+                            and constInfo.scaleValue <= 3.4028234663852886e38
+                        )
             if isolatedDense:
                 dense_zero16 = make_pre_zero_buffer_f16(True)
                 pre_dense_tnd_bn2s2(
@@ -2286,6 +2515,30 @@ def process_bn2s2(
                     zero_ub.current(),
                     dense_zero16.current(),
                 )
+            elif fallbackEmpty:
+                pre_fallback_dense_tnd_bn2s2(
+                    constInfo,
+                    cu_q_tensor,
+                    cu_kv_tensor,
+                    meta,
+                    fagOff,
+                    tensor_dq_ws_flat,
+                    tensor_dk_ws_flat,
+                    tensor_dv_ws_flat,
+                    zero_ub.current(),
+                    sharedKvOnly,
+                )
+                if sharedKvOnly:
+                    clear_split_kv_bn2s2(
+                        constInfo,
+                        cu_q_tensor,
+                        cu_kv_tensor,
+                        tensor_dk_ws,
+                        tensor_dv_ws,
+                        zero_ub.current(),
+                        blockStart,
+                        blockEnd,
+                    )
             else:
                 process_pre_from_meta_bn2s2(
                     meta,
@@ -2296,11 +2549,11 @@ def process_bn2s2(
                     dQ,
                     dV,
                     zero_ub.current(),
-                    clearKvWs,
+                    clearKvWs * (1 - whole_kv_columns),
                 )
             if d_align <= 128 or (deter == 0 and d_align >= 256):
                 zero16_ub = make_pre_zero_buffer_f16(True)
-                if clearKvWs == 0 and isolatedDense == 0:
+                if clearKvWs == 0 and isolatedDense == 0 and not allPaired:
                     # Non-sparse direct stores cover all K/V columns of a
                     # nonempty query batch when no seqused truncates it.
                     if (
@@ -2327,7 +2580,25 @@ def process_bn2s2(
                             and dv_align == 512
                         ):
                             covered = normal_causal_kv_covered_bn2s2(
-                                constInfo, cu_q_tensor, cu_kv_tensor, sw.active
+                                constInfo,
+                                cu_q_tensor,
+                                cu_kv_tensor,
+                                sw.active,
+                                constInfo.wideKvSlots,
+                            )
+                        elif (
+                            deter == 0
+                            and sink == 0
+                            and mask_mode == 3
+                            and d_align == 128
+                        ):
+                            narrow_sw = make_normal_swizzle_bn2s2(meta, constInfo)
+                            covered = normal_causal_kv_covered_bn2s2(
+                                constInfo,
+                                cu_q_tensor,
+                                cu_kv_tensor,
+                                narrow_sw.active,
+                                1,
                             )
                         if covered == 0:
                             process_pre_kv_out_zero_bn2s2(
@@ -2404,15 +2675,27 @@ def process_bn2s2(
                 sp_dy = make_sp_dy_ub(v1w)
                 sp_out = make_sp_out_ub(v1w)
                 sp_flat = make_sp_out_flat(v1w)
-                if (
-                    layout == 1
-                    and deter == 0
-                    and mask_mode == 3
-                    and d_align == 512
-                    and dv_align == 512
-                ):
+                if fallbackEmpty:
+                    process_unpaired_tnd_presfmg(
+                        constInfo,
+                        cu_q_tensor,
+                        cu_kv_tensor,
+                        tensor_y,
+                        tensor_dy,
+                        tensor_sfmg_ws,
+                        sp_y,
+                        sp_dy,
+                        sp_out,
+                        sp_flat,
+                        fag_common.SP_WORK_W[v1w],
+                        dsinkOffset + dsinkElems,
+                    )
+                elif layout == 1 and deter == 0:
                     normal_wide_tnd_presfmg_bn2s2(
                         constInfo,
+                        cu_q_tensor,
+                        cu_kv_tensor,
+                        isolatedDense,
                         tensor_y,
                         tensor_dy,
                         tensor_sfmg_ws,
@@ -2467,6 +2750,7 @@ def process_bn2s2(
         runInfos = make_normal_run_infos_bn2s2()
         sched = pl.make_tuple(
             meta=meta,
+            fagOff=fagOff,
             cBlockIdx=cBlockIdx,
             coreNum=coreNum,
             cuQ=cu_q_tensor,
@@ -2513,13 +2797,13 @@ def process_bn2s2(
             # TND：metadata 运行期回退标记（split.h DoFagSparse——老仓
             # DoSparse 饱和回退的迁移，host 读不到 cu_seqlens 判不了）。
             # 标记置位时 metadata 已按 GS1S2 口径重切块，此处切 GS 非确定
-            # 主循环：区间解码随 GS 线性化，dK/dV 走 ws 累加（pre 已清三
-            # 段、post 由 doKvPost 补全）。dense 不走此路：host step4 同式
+            # 主循环：区间解码随 GS 线性化，dK/dV 跨核列预清后累加，
+            # 独占列可直接覆盖，post 由 doKvPost 补全。dense 不走此路：host step4 同式
             # 判饱和，不饱和 shape 本就路由 GS1S2，且 dense 无 dk/dv ws
             # 视图（引用会在 trace 期 NameError）。
-            fbGs = pl.getval(meta, fagOff + META_FAG_FALLBACK_TO_GS_bn2s2)
             if fbGs == FAG_FALLBACK_TO_GS_bn2s2:
                 gsSched = pl.make_tuple(
+                    whole_kv_columns=whole_kv_columns,
                     meta=meta,
                     fagOff=fagOff,
                     cBlockIdx=cBlockIdx,
@@ -2561,10 +2845,11 @@ def process_bn2s2(
         sink_part_ub = make_sink_part_ub_bn2s2(v1w)
         mask_ub = make_mask_view_bn2s2(v1w)
         mask_pre_ub = make_mask_pre_view_bn2s2(v1w)
-        cast_ub = make_cast_ub_bn2s2()
+        cast_ub = make_cast_ub_bn2s2(use_d192_v128_slots_key_bn2s2())
         runInfos = make_normal_run_infos_bn2s2()
         sched = pl.make_tuple(
             meta=meta,
+            fagOff=fagOff,
             cBlockIdx=cBlockIdx,
             coreNum=coreNum,
             cuQ=cu_q_tensor,
@@ -2611,9 +2896,9 @@ def process_bn2s2(
             # TND：同 cube 侧的运行期回退（META_FAG_FALLBACK_TO_GS==1 时
             # metadata 已按 GS 口径重切，vector 切 GS 主循环；UB 缓冲与
             # BN2S2 分支同款 v1w 构造，直接复用，buf 为超集）。
-            fbGsV = pl.getval(meta, fagOff + META_FAG_FALLBACK_TO_GS_bn2s2)
-            if fbGsV == FAG_FALLBACK_TO_GS_bn2s2:
+            if fbGs == FAG_FALLBACK_TO_GS_bn2s2:
                 gsSchedV = pl.make_tuple(
+                    whole_kv_columns=whole_kv_columns,
                     meta=meta,
                     fagOff=fagOff,
                     cBlockIdx=cBlockIdx,
@@ -2668,11 +2953,19 @@ def process_bn2s2(
             layout == 1
             and template == Tmpl.BN2S2
             and deter == 0
-            and d_align == 128
+            and (d_align <= 128 or d_align == 256 or d_align == 512)
             and mask_mode == 0
         ):
-            if isolatedDense == 1:
-                process_dense_dq_rows_bn2s2(
+            if isolatedDense == 1 or fallbackEmpty:
+                if dQ % 16 != 0:
+                    dqRowStartP = pl.min(
+                        (dqRowStartP + 15) // 16 * 16,
+                        constInfo.t1Size * constInfo.n1Size,
+                    )
+                    dqRowEndP = pl.min(
+                        (dqRowEndP + 15) // 16 * 16, constInfo.t1Size * constInfo.n1Size
+                    )
+                process_dense_dq_rows(
                     constInfo,
                     cu_q_tensor,
                     cu_kv_tensor,
@@ -2681,9 +2974,10 @@ def process_bn2s2(
                     dqRowStartP,
                     dqRowEndP,
                     post_f32,
-                    post_f32,
                     post_f16,
                     True,
+                    POST_ELEMS_bn2s2[d_align],
+                    fallbackEmpty,
                 )
             else:
                 process_post(
@@ -2705,7 +2999,7 @@ def process_bn2s2(
                 dqRowStartP * dQ,
                 (dqRowEndP - dqRowStartP) * dQ,
             )
-        if template == Tmpl.BN2S2 and layout == 1 and deter == 0 and d_align >= 256:
+        if template == Tmpl.BN2S2 and layout == 1 and deter == 0 and d_align >= 192:
             doKvPost = constInfo.wideKvSlots == 0
         elif template != Tmpl.BN2S2 or d_align > 128:
             doKvPost = True
@@ -2715,10 +3009,7 @@ def process_bn2s2(
                post 只收 dq；运行期回退（FAG_FALLBACK_TO_GS==1）时主循环
                已切 GS 流程、dK/dV 改 ws 累加，post 补全三段。
             """
-            doKvPost = (
-                pl.getval(meta, fagOff + fag_schedule.META_FAG_FALLBACK_TO_GS_bn2s2)
-                == fag_schedule.FAG_FALLBACK_TO_GS_bn2s2
-            )
+            doKvPost = fbGs == FAG_FALLBACK_TO_GS_bn2s2
         else:
             doKvPost = False
         if doKvPost:
@@ -2744,34 +3035,67 @@ def process_bn2s2(
                 pl.getval(meta, fagOff + META_FAG_DKV_ROW_ENDS_bn2s2 + vBlockIdxP)
                 * one64
             )
-            process_post(
-                tensor_dk_ws_flat,
-                tensor_dk_out,
-                post_f32,
-                post_f16,
-                constInfo.scaleValue,
-                dkvRowStartP * dQ,
-                (dkvRowEndP - dkvRowStartP) * dQ,
-            )
-            if (
-                d_align == 192
-                and layout == 1
-                and deter == 0
-                and (mask_mode == 0 or mask_mode == 3)
-            ):
-                doDvPost = constInfo.completeKvOwner == 0
-            else:
-                doDvPost = True
-            if doDvPost:
-                process_post(
-                    tensor_dv_ws_flat,
-                    tensor_dv_out,
+            if fallbackEmpty:
+                process_dense_dk_rows(
+                    constInfo,
+                    cu_q_tensor,
+                    cu_kv_tensor,
+                    tensor_dk_ws_flat,
+                    tensor_dk_out,
+                    dkvRowStartP,
+                    dkvRowEndP,
                     post_f32,
                     post_f16,
-                    1.0,
-                    dkvRowStartP * dV,
-                    (dkvRowEndP - dkvRowStartP) * dV,
+                    True,
+                    POST_ELEMS_bn2s2[d_align],
                 )
+                process_dense_dv_rows(
+                    constInfo,
+                    cu_q_tensor,
+                    cu_kv_tensor,
+                    tensor_dv_ws_flat,
+                    tensor_dv_out,
+                    dkvRowStartP,
+                    dkvRowEndP,
+                    post_f32,
+                    post_f16,
+                    True,
+                    POST_ELEMS_bn2s2[d_align],
+                )
+            else:
+                process_post(
+                    tensor_dk_ws_flat,
+                    tensor_dk_out,
+                    post_f32,
+                    post_f16,
+                    constInfo.scaleValue,
+                    dkvRowStartP * dQ,
+                    (dkvRowEndP - dkvRowStartP) * dQ,
+                )
+                if (
+                    d_align == 192
+                    and layout == 1
+                    and deter == 0
+                    and (mask_mode == 0 or mask_mode == 3)
+                ):
+                    doDvPost = constInfo.completeKvOwner == 0
+                else:
+                    doDvPost = True
+                if doDvPost:
+                    process_post(
+                        tensor_dv_ws_flat,
+                        tensor_dv_out,
+                        post_f32,
+                        post_f16,
+                        1.0,
+                        dkvRowStartP * dV,
+                        (dkvRowEndP - dkvRowStartP) * dV,
+                        template == Tmpl.BN2S2
+                        and layout == 1
+                        and deter == 0
+                        and d_align <= 128
+                        and has_drop == 0,
+                    )
         if sink == 1:
             if pl.get_block_idx() == 0:
                 sink_red_ub = make_sink_red_post_ub(v1w, True)

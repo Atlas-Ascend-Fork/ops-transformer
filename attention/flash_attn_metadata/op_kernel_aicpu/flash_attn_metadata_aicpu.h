@@ -436,6 +436,9 @@ using optiling::FAG_SPLIT_AXIS_BN2GS1S2;
 using optiling::FAG_SPARSE_NO_MASK;
 using optiling::FAG_INPUT_FORMAT_BS2N2GD;
 
+constexpr uint32_t FA_KERNEL_STATUS_OK = 0;
+constexpr uint32_t FA_KERNEL_STATUS_PARAM_INVALID = 1;
+
 class FlashAttnMetadataCpuKernel : public CpuKernel {
 public:
     FlashAttnMetadataCpuKernel() = default;
@@ -542,8 +545,10 @@ private:
     bool fagUseTndSplit_ = false;
     bool fagIsSeqExistZero_ = false;
     bool fagFallbackToGs_ = false; // Ordinary TND BN2S2 runtime fallback; deterministic extension is independent.
+    uint32_t fagOrphanFlags_ = 0;
 
     // FAG method declarations
+    uint32_t ComputeFagMetadata(const load_balance::SectionStreamKResult& splitRes);
     void InitFagParams();
     void InitFagBaseDims();
     void InitFagLayoutAndSparse();

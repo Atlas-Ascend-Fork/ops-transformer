@@ -104,6 +104,11 @@ constexpr uint32_t FAG_FIXED_GS_MODE_INDEX = 413U;
 constexpr int32_t FAG_COMPLETE_KV_OWNER = -1;
 constexpr uint32_t FAG_FIXED_GS_Q_TILES_INDEX = 414U;
 constexpr uint32_t FAG_FIXED_GS_KV_TILES_INDEX = 415U;
+// With mode 0, word 414 is a tagged union: v1 physical one-sided batch flags.
+// Other modes retain the fixed geometry. Older producers leave this word zero.
+constexpr uint32_t FAG_ORPHAN_FLAGS_V1 = 4U;
+constexpr uint32_t FAG_ORPHAN_Q = 1U;
+constexpr uint32_t FAG_ORPHAN_KV = 2U;
 static_assert(FAG_FIXED_GS_KV_TILES_INDEX + 1 == FAG_METADATA_SIZE);
 
 // FAG internal constants
@@ -218,7 +223,7 @@ struct FaMetadata {
 } // namespace aicpu::fa_metadata::detail
 
 // Shared deterministic FAG metadata fields and descriptor-only workspace rules.
-// Actual cu-dependent scheduling belongs to flash_attn_metadata_aicpu.cpp.
+// Actual cu-dependent scheduling belongs to flash_attn_grad_metadata_impl.h.
 namespace optiling::fag_deter {
 
 constexpr int64_t PLAN_MAGIC = 0x46414744504C414ELL;

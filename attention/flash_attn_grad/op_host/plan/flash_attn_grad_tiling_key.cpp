@@ -10,6 +10,8 @@
 
 #include "flash_attn_grad_tiling_key.h"
 
+#include <cmath>
+
 namespace optiling {
 namespace {
 
@@ -64,6 +66,26 @@ uint64_t EncodeTilingKey(const FagParsedInfo& info, const FagKernelPlan& kernel,
     const bool preSfmg = info.useDeterPlan && kernel.tmpl == TMPL_BN2S2 &&
                          fag_deter::DecidePreSfmg(info.deterConfig.schedule.route, kernel.dvAlign, info.hasSinks,
                                                   info.s2, schedule.s1Outer);
+    // With a zero physical and maximum axis, ordinary TND has no attention tiles.
+    // The metadata producer reports zero occupied cores and falls back from BN2S2 to GS.
+    const bool hasDrop = info.keepProb < 1.0F;
+    const bool emptyGs = info.isTnd && !info.isDeterministic && !info.hasSinks && !hasDrop &&
+                         info.maskMode == MASK_MODE_NO_MASK && kernel.dAlign <= 128 &&
+                         (kernel.tmpl == TMPL_BN2GS1S2 || kernel.tmpl == TMPL_BN2S2) &&
+                         ((info.t1 == 0 && info.s1 == 0) || (info.t2 == 0 && info.s2 == 0));
+    // A single vector tile can clear each core's slice. Keep larger slices
+    // and signed/nonfinite scales on the general GS path.
+    uint64_t outputKind = 0;
+    if (emptyGs && !kernel.nzOut && !preSfmg && info.d == info.dv && std::isfinite(info.scaleValue) &&
+        info.scaleValue >= 0.0f && info.n1 > 0 && info.n2 > 0 && info.t1 <= INT32_MAX / info.n1 &&
+        info.t2 <= INT32_MAX / info.n2) {
+        constexpr int64_t elementsPerTile = 126976;
+        const int64_t rows = info.t2 == 0 ? info.t1 * info.n1 : info.t2 * info.n2;
+        const int64_t workers = static_cast<int64_t>(schedule.blockDim) * 2;
+        if (rows * info.d <= workers * elementsPerTile) {
+            outputKind = info.t2 == 0 ? 1ULL : 2ULL;
+        }
+    }
     return static_cast<uint64_t>(kernel.tmpl) | (static_cast<uint64_t>(info.layout) << KEY_SHIFT_LAYOUT) |
            (maskModeBits << KEY_SHIFT_MASK_MODE) | (static_cast<uint64_t>(schedule.swizzle) << KEY_SHIFT_SWIZZLE) |
            (AlignBits(kernel.dAlign) << KEY_SHIFT_D_ALIGN) | (AlignBits(kernel.dvAlign) << KEY_SHIFT_DV_ALIGN) |
@@ -73,7 +95,7 @@ uint64_t EncodeTilingKey(const FagParsedInfo& info, const FagKernelPlan& kernel,
            (static_cast<uint64_t>(preSfmg) << KEY_SHIFT_PRE_SFMG) |
            (static_cast<uint64_t>(schedule.deter.family) << KEY_SHIFT_DETER_FAMILY) |
            (static_cast<uint64_t>(kernel.nzOut) << KEY_SHIFT_NZ_OUT) |
-           (static_cast<uint64_t>(info.keepProb < 1.0F) << KEY_SHIFT_DROP);
+           (static_cast<uint64_t>(hasDrop) << KEY_SHIFT_DROP) | (outputKind << FAG_EMPTY_GS_SHIFT);
 }
 
 } // namespace optiling

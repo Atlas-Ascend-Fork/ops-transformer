@@ -1,0 +1,27 @@
+[
+  {
+    "testcase_name": "fag_tnd_unpaired_gs_preload3_fp16",
+    "layout": "TND", "dtype": "float16", "B": 6, "N1": 7, "N2": 1, "D": 128,
+    "S1": 129, "S2": 257, "q_lengths": [0, 129, 33, 0, 0, 97], "kv_lengths": [65, 99, 0, 0, 31, 257]
+  },
+  {
+    "testcase_name": "fag_tnd_unpaired_gs_preload2_bf16",
+    "layout": "TND", "dtype": "bfloat16", "B": 5, "N1": 6, "N2": 2, "D": 512,
+    "S1": 193, "S2": 257, "q_lengths": [193, 65, 0, 31, 0], "kv_lengths": [0, 257, 113, 33, 17]
+  },
+  {
+    "testcase_name": "fag_tnd_unpaired_bn2s2_fallback_fp16",
+    "layout": "TND", "dtype": "float16", "B": 8, "N1": 2, "N2": 2, "D": 128,
+    "S1": 193, "S2": 513, "q_lengths": [0, 193, 0, 0, 51, 0, 12, 0], "kv_lengths": [513, 0, 0, 0, 25, 0, 70, 0]
+  },
+  {
+    "testcase_name": "fag_tnd_unpaired_gs_inline_sfmg_fp16",
+    "layout": "TND", "dtype": "float16", "B": 8, "N1": 32, "N2": 4, "D": 128,
+    "S1": 513, "S2": 31, "q_lengths": [513, 0, 0, 0, 17, 0, 0, 0], "kv_lengths": [0, 0, 0, 0, 31, 0, 0, 0]
+  },
+  {
+    "testcase_name": "fag_tnd_unpaired_gs_disjoint_bf16",
+    "layout": "TND", "dtype": "bfloat16", "B": 3, "N1": 4, "N2": 2, "D": 128,
+    "S1": 77, "S2": 81, "q_lengths": [0, 77, 0], "kv_lengths": [81, 0, 13]
+  }
+]

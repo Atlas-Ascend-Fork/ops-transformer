@@ -48,6 +48,7 @@ from schedule.deterministic.fag_deter_band_owner import (
     cal_band_owner_plan_family,
 )
 from schedule.deterministic.fag_deter_band_plan import (
+    cal_band_phase,
     cal_band_piecewise_plan,
     cal_band_overlap_plan,
 )
@@ -345,6 +346,36 @@ def apply_tnd_normalized_plan(ci, k, metadata, offset, cuq, cuk, usedq, usedk, p
                     plan.maxRound = normalized_i64(metadata, chosen, 2)
                     plan.strategy = pl.astype(6, pl.DT_INT64)
                     plan.protocolStatus = pl.astype(0, pl.DT_INT64)
+                    if (
+                        has_drop == 0
+                        and mask_mode == 3
+                        and (
+                            deter_family == 13
+                            or deter_family == 15
+                            or deter_family == 16
+                            or deter_family == 18
+                        )
+                    ):
+                        if normalized_i64(metadata, chosen, 1) == 3:
+                            # All physical rounds and both engines use this same chosen plan.
+                            plan.normCausal = pl.astype(1, pl.DT_INT64)
+                            plan.normSq = sq
+                            plan.normSk = sk
+                            plan.normM = normalized_i64(metadata, chosen, 6)
+                            plan.normN = normalized_i64(metadata, chosen, 7)
+                            plan.normRowOffset = normalized_i64(metadata, chosen, 10)
+                            plan.normColOffset = normalized_i64(metadata, chosen, 11)
+                            plan.normPre = expected_pre
+                            plan.normNext = expected_next
+                            plan.normRoundsPerGroup = normalized_i64(
+                                metadata, chosen, 4
+                            )
+                    if has_drop == 0 and deter_family == 18 and mask_mode == 3:
+                        if plan.normFamily == 6:
+                            plan.normSq = sq
+                            plan.normSk = sk
+                            plan.normRowOffset = normalized_i64(metadata, chosen, 10)
+                            plan.normColOffset = normalized_i64(metadata, chosen, 11)
                     if deter_family == 14:
                         if plan.normFamily == 4:
                             plan = init_gqa_dense_plan(
@@ -387,7 +418,134 @@ def normalized_band_gidx_info(nci, k, j, r):
     return w, x, y
 
 
+def cached_normalized_causal_gidx(ci, core, cores, physical_round, plan):
+    groups = ci.bSize * ci.n2Size
+    j = core + 1
+    r = physical_round + 1
+    if deter_family == 15 or deter_family == 16 or deter_family == 18:
+        w, x, y = cal_gqa_causal_plan(
+            cores,
+            plan.normM,
+            plan.normN,
+            groups,
+            j,
+            r,
+            ci.gSize,
+            plan.normRoundsPerGroup,
+        )
+    elif plan.normFamily == 2:
+        w, x, y = cal_causal_swizzle(cores, plan.normM, plan.normN, groups, j, r)
+    else:
+        w, x, y = cal_source_mha_causal(cores, plan.normM, plan.normN, groups, j, r)
+    x = x + plan.normRowOffset
+    y = y + plan.normColOffset
+    if plan.normFamily == 22:
+        valid = source_baseline_valid(
+            plan.normSq, plan.normSk, plan.normPre, plan.normNext, x - 1, y - 1
+        )
+    else:
+        shape = pl.struct("FagCausalShape", s1Size=plan.normSq, s2Size=plan.normSk)
+        valid = fused_valid_for_mask(shape, x - 1, y - 1, 3)
+    if valid == 0:
+        w = pl.astype(-1, pl.DT_INT64)
+    return pack_fused(
+        w, x, y, ci.bSize, ci.n2Size, ci.gSize, ci.s1Outer, ci.s2Outer, 0, 0
+    )
+
+
+def normalized_piecewise_gidx(ci, core, physical_round, plan, metadata):
+    j = core + 1
+    r = physical_round + 1
+    if r < plan.normPhaseFirst or r > plan.normPhaseLast:
+        # Each table entry holds kind, M, N, row, col, full rounds, tail rounds.
+        # The phase is constant across this interval; prefetch may revisit a round.
+        base = plan.normOffset
+        k = normalized_i64(metadata, base, 14)
+        b = normalized_i64(metadata, base, 15)
+        g = normalized_i64(metadata, base, 16)
+        h = normalized_i64(metadata, base, 17)
+        full = normalized_i64(metadata, base, 18)
+        total = normalized_i64(metadata, base, 20)
+        plan.normPhaseFirst = pl.astype(1, pl.DT_INT64)
+        plan.normPhaseLast = pl.astype(0, pl.DT_INT64)
+        if j >= 1 and j <= k and r >= 1 and r <= total and h > 0 and full > 0:
+            full_chunks = b // h
+            full_end = full_chunks * full
+            chunk = (r - 1) // full
+            local = (r - 1) % full + 1
+            groups = h
+            table = pl.astype(21, pl.DT_INT64)
+            count = normalized_i64(metadata, base, 12)
+            tail = pl.astype(0, pl.DT_INT64)
+            if r > full_end:
+                chunk = full_chunks
+                local = r - full_end
+                groups = b % h
+                tail = pl.astype(1, pl.DT_INT64)
+                tail_count = normalized_i64(metadata, base, 13)
+                if tail_count > 0:
+                    table = pl.astype(56, pl.DT_INT64)
+                    count = tail_count
+            for phase in pl.range(0, count):
+                field = table + 7 * phase
+                rounds = normalized_i64(metadata, base, field + 5 + tail)
+                if local <= rounds:
+                    plan.normPhaseFirst = r - local + 1
+                    plan.normPhaseLast = plan.normPhaseFirst + rounds - 1
+                    plan.normPhaseK = k
+                    plan.normPhaseG = g
+                    plan.normPhaseGroups = groups
+                    plan.normPhaseHeadBase = chunk * h * g
+                    plan.normPhaseKind = normalized_i64(metadata, base, field)
+                    plan.normPhaseM = normalized_i64(metadata, base, field + 1)
+                    plan.normPhaseN = normalized_i64(metadata, base, field + 2)
+                    plan.normPhaseRow = normalized_i64(metadata, base, field + 3)
+                    plan.normPhaseCol = normalized_i64(metadata, base, field + 4)
+                    break
+                local = local - rounds
+    if r < plan.normPhaseFirst or r > plan.normPhaseLast:
+        return pl.astype(-1, pl.DT_INT64)
+    w, x, y = cal_band_phase(
+        plan.normPhaseK,
+        plan.normPhaseG,
+        plan.normPhaseGroups,
+        plan.normPhaseKind,
+        plan.normPhaseM,
+        plan.normPhaseN,
+        plan.normPhaseRow,
+        plan.normPhaseCol,
+        plan.normPhaseLast - plan.normPhaseFirst + 1,
+        r - plan.normPhaseFirst + 1,
+        j,
+    )
+    if w > 0:
+        w = w + plan.normPhaseHeadBase
+    x = x + plan.normRowOffset
+    y = y + plan.normColOffset
+    shape = pl.struct("FagNormalizedBandShape", s1Size=plan.normSq, s2Size=plan.normSk)
+    if fused_valid_for_mask(shape, x - 1, y - 1, 3) == 0:
+        w = pl.astype(-1, pl.DT_INT64)
+    return pack_fused(
+        w, x, y, ci.bSize, ci.n2Size, ci.gSize, ci.s1Outer, ci.s2Outer, 0, 0
+    )
+
+
 def tnd_normalized_gidx(ci, core, cores, physical_round, plan, metadata):
+    if has_drop == 0 and deter_family == 18 and mask_mode == 3:
+        if plan.normFamily == 6:
+            return normalized_piecewise_gidx(ci, core, physical_round, plan, metadata)
+    if (
+        has_drop == 0
+        and mask_mode == 3
+        and (
+            deter_family == 13
+            or deter_family == 15
+            or deter_family == 16
+            or deter_family == 18
+        )
+    ):
+        if plan.normCausal == 1:
+            return cached_normalized_causal_gidx(ci, core, cores, physical_round, plan)
     base = plan.metaOffset + 122 + 32 * ci.bSize
     nci = normalized_fixed_ci(ci, metadata, base, plan.normOffset)
     j = core + 1

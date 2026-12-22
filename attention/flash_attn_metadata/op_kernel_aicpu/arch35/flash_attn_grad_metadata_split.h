@@ -75,6 +75,7 @@ void FlashAttnMetadataCpuKernel::InitFagParams()
     fagBlockFactor_ = 0;
     fagIsAllSame_ = false;
     fagIsSeqExistZero_ = false;
+    fagOrphanFlags_ = 0;
     fagUseTndSplit_ = false;
     fagIsInvalidCol_ = false;
     fagIsInvalidRow_ = false;
@@ -219,9 +220,13 @@ void FlashAttnMetadataCpuKernel::InitFagActualSeqlen()
     // Detect zero-length sequences: TND with s1=0 or s2=0 in any batch
     // Source: normal_regbase.cpp:250-266 isSeqExistZero / sValueZeroUnderTND
     for (size_t i = 0; i < actualSeqlenQ_.size(); i++) {
-        if (actualSeqlenQ_[i] == 0 || (i < actualSeqlenKv_.size() && actualSeqlenKv_[i] == 0)) {
+        const bool noQ = actualSeqlenQ_[i] == 0;
+        const bool noKv = i < actualSeqlenKv_.size() && actualSeqlenKv_[i] == 0;
+        if (noQ || noKv) {
             fagIsSeqExistZero_ = true;
-            break;
+            if (noQ != noKv) {
+                fagOrphanFlags_ |= noQ ? FAG_ORPHAN_KV : FAG_ORPHAN_Q;
+            }
         }
     }
 }
@@ -905,7 +910,8 @@ void FlashAttnMetadataCpuKernel::FagFillBlockInfoLoadBalance(std::vector<std::ve
                              actualCalcS2Token);
 
         for (int64_t j = 0; j < fagS2Outer_; j++) {
-            if (fagCvS2Inner_ * j >= actualS2Len) {
+            // An empty Q contributes no (S1,S2) tiles, even if KV has physical rows.
+            if (actualS1Len == 0 || fagCvS2Inner_ * j >= actualS2Len) {
                 acturalBlockInfo[i][j] = 0;
             } else {
                 int64_t leftIntersectionPoint =
@@ -978,6 +984,15 @@ void FlashAttnMetadataCpuKernel::DoFagBn2s2DenseSplit()
     for (int64_t i = 0; i < blockOuter; i++) {
         fagBlockStarts_[i] = blockFactor * i;
         fagBlockEnds_[i] = std::min(blockFactor * (i + 1), totalBlock);
+    }
+    // ASC CaclePerCoreBlockInfo records the batch containing each core's
+    // first KV column. An underfilled split is retried or replaced by GS.
+    if (headDim_ == 192 && headDimV_ == 128 && fagLayoutType_ == FAG_INPUT_FORMAT_TND && fagIsAllSame_ &&
+        blockOuter >= aicNum) {
+        const int64_t columnsPerBatch = n2 * g * fagS2Outer_;
+        for (int64_t i = 1; i < blockOuter; ++i) {
+            fagTndStartBIdx_[i] = i * bns2Factor / columnsPerBatch;
+        }
     }
     for (uint32_t i = static_cast<uint32_t>(blockOuter); i < FAG_CORE_LIST_NUM; i++) {
         fagBlockStarts_[i] = 0;
@@ -1367,7 +1382,9 @@ void FlashAttnMetadataCpuKernel::GenFagMetadata(uint32_t sectionNum)
         const bool bandGeometry = maskMode_ == FAG_SPARSE_BAND && (headDim_ <= 128 || headDim_ > 256);
         const bool causalGeometry = maskMode_ == FAG_SPARSE_RIGHT_DOWN_CAUSAL && (headDim_ <= 192 || headDim_ > 256);
         const bool padded = geom[0] >= 4 && (bandGeometry || causalGeometry);
-        const bool denseReuse = geom[0] == 1 && maskMode_ == 0 && headDim_ == 256 && geom[1] > 2 * geom[2];
+        const bool denseReuse = geom[0] == 1 && maskMode_ == 0 &&
+                                ((headDim_ > 64 && headDim_ <= 128 && !FagHasDropout(dropoutP_)) ||
+                                 (headDim_ == 256 && geom[1] > 2 * geom[2]));
         if (padded || denseReuse) {
             fag[FAG_FIXED_GS_MODE_INDEX] = static_cast<FA_METADATA_T>(geom[0]);
             fag[FAG_FIXED_GS_Q_TILES_INDEX] = static_cast<FA_METADATA_T>(geom[1]);
@@ -1378,6 +1395,9 @@ void FlashAttnMetadataCpuKernel::GenFagMetadata(uint32_t sectionNum)
                (headDimV_ == 128 || headDimV_ == 192) &&
                (maskMode_ == 0 || maskMode_ == FAG_SPARSE_RIGHT_DOWN_CAUSAL) && fagBlockOuter_ > 0) {
         fag[FAG_FIXED_GS_MODE_INDEX] = static_cast<FA_METADATA_T>(FAG_COMPLETE_KV_OWNER);
+    }
+    if (fag[FAG_FIXED_GS_MODE_INDEX] == 0 && layoutQ_ == "TND" && !fagHasSeqused_ && !FagHasDropout(dropoutP_)) {
+        fag[FAG_FIXED_GS_Q_TILES_INDEX] = static_cast<FA_METADATA_T>(FAG_ORPHAN_FLAGS_V1 | fagOrphanFlags_);
     }
 
     // Write block arrays

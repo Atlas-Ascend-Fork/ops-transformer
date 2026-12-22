@@ -135,7 +135,8 @@ void DecideSwizzle(const FagParsedInfo& info, const FagKernelPlan& kernel, FagSc
     if (kernel.tmpl == TMPL_BN2S2 && info.isTnd) {
         // Runtime metadata knows the final split, actual lengths and load. A
         // swizzle-capable key still checks every ASC admission predicate there.
-        schedule.swizzle = info.l2CacheSize > 0 && info.b > 0 && info.b < 129 ? 1 : 0;
+        const bool compactDense = info.maskMode == MASK_MODE_NO_MASK && !info.hasSeqused && info.keepProb == 1.0F;
+        schedule.swizzle = info.l2CacheSize > 0 && info.b > 0 && (info.b < 129 || compactDense) ? 1 : 0;
         trace.swizzleReject = schedule.swizzle ? "runtime-tnd-bn2s2" : "tnd-bn2s2-bound";
         return;
     }

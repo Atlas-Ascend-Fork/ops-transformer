@@ -477,7 +477,12 @@ def deter_fixed_gidx(
         ci.deterRowOffset,
         ci.deterColOffset,
     )
-    if (deter_family >= 21 and deter_family <= 24) or deter_family == 26:
+    # A fully masked BAND tile keeps its physical round but has no gradient work.
+    if (
+        (deter_family == 3 and has_drop == 0)
+        or (deter_family >= 21 and deter_family <= 24)
+        or deter_family == 26
+    ):
         valid = source_baseline_valid(
             ci.s1Size,
             ci.s2Size,

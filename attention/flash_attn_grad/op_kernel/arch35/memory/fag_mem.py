@@ -38,6 +38,8 @@ pypto 的 tile 地址与 mutex id 都必须是 trace 期常量，所以布局在
 id 上限由 ``_MutexPool`` 守住（每核 32 个），越界都会在 import 期失败。
 """
 
+from fag_tiling import Tmpl
+
 # --- generated imports (fag_fiximports.py) ---
 from fag_common import (
     CUBE_BASEM,
@@ -65,6 +67,13 @@ _L1_BYTES = 512 * 1024
 _L0AB_BYTES = 64 * 1024
 _L0C_BYTES = 256 * 1024
 _UB_BYTES = 256 * 1024
+
+# A 64 x 128 packed predicate tile. The memory table assertions below check
+# both the normal and deterministic column-conversion working sets.
+UB_DROP_BITS = 0x3DC00
+UB_DROP_HIGH_INDEX = 0x3B000
+UB_DROP_INDEX = 0x3D000
+UB_DROP_INDEX_BN2_D192_DV128 = 0x2DA00
 
 
 # ==================================================================
@@ -100,6 +109,9 @@ def _build_cv_mutex(slots):
 
 _CV_MTX, _CV_RESERVED = _build_cv_mutex(_CV_SLOTS)
 
+# BN2 D192 shares the dK chunk 1 and dQ chunk 0 buffers across Cube and Vector.
+_CV_MTX_D192 = {"l0c_load_ub": [30], "ws_load_f32_ub": [31]}
+
 
 class _MutexPool(_MutexPoolBase):
     """一侧核的 buffer-id 顺序发号器。
@@ -116,7 +128,7 @@ class _MutexPool(_MutexPoolBase):
         return self._take(label, count, check_reserved=True)
 
     def reserve(self, label, ids):
-        """Reserve fixed CV ids without changing other tiers' sequential ids."""
+        """Reserve fixed ids without advancing the sequential allocator."""
         for i in ids:
             if i < 0 or i >= self.LIMIT or i in self.owners:
                 raise AssertionError(
@@ -375,22 +387,23 @@ def _build_ub(width, pool):
     lse = main.buf("lse", _UB_ROW_SLOT, slots=2)
     sink_part = main.buf("sink_part", _UB_ROW_SLOT, align=_UB_ROW_SLOT)
     cast = main.buf("cast", VECTOR_BASEM * VECTOR_BASEN * 2)
-    # BN2 192 档 dK 的 chunk1 从 L0C 搬进 UB 后在此 cast。声明成与
-    # mm2_res 同宽 [64,128]，保证 muls_cast_vf 的 flat stride 一致（32KB）。
-    # 其它档不用它，只占 [64,64]=16KB，避免撑爆 768 档预算。
-    _load_w = VECTOR_BASEN if width == 192 else VECTOR_BASEN // 2
-    l0c_load_ub = main.buf("l0c_load_ub", VECTOR_BASEM * _load_w * 4)
-    # GS 不创建 BN2 的 cast/l0c_load tile，可将这段空间作为独立 P 输出：
-    # 65*128*2B 比 cast 的 64*128*2B 多 256B，借用相邻 l0c_load 的头部。
-    # mutex 复用 cast 的记录，既不增加 id，也不改 BN2 的地址/号序。
-    # 这不是可与 BN2 scratch 同时使用的别名；仅 GS factory 引用 p_out。
-    # pre/SFMG/post 与主循环仍由原 sync_all 隔开，保持原来的分时复用。
+    # 仅 BN2 D192 通过此槽接收 dK chunk1，按最大物理行宽预留 32 KiB。
+    l0c_load_ub = None
+    if width == 192:
+        l0c_load_ub = main.buf(
+            "l0c_load_ub",
+            VECTOR_BASEM * VECTOR_BASEN * 4,
+            ids=_CV_MTX_D192["l0c_load_ub"],
+        )
     gs_out_bytes = NZP_ROWS * VECTOR_BASEN * 2
-    bn2_scratch_end = l0c_load_ub["addrs"][0] + VECTOR_BASEM * _load_w * 4
-    assert bn2_scratch_end <= _UB_BYTES
+    bn2_p_out = None
+    if width in (64, 128):
+        bn2_p_out = main.buf("bn2_p_out", gs_out_bytes, ids=[27])
+        assert bn2_p_out["addrs"][0] + gs_out_bytes <= 248 * 1024
+    # GS 与 BN2 互斥。GS P 从 cast 起址多用 256B，按自身大小检查 UB 边界。
     gs_out = _Arena(
         f"UB GS P output v1w={width} (aliases BN2 scratch)",
-        bn2_scratch_end,
+        UB_DROP_HIGH_INDEX if width <= 128 else UB_DROP_INDEX,
         pool,
         base=cast["addrs"][0],
     )
@@ -506,6 +519,7 @@ def _build_ub(width, pool):
         "sfmg_wide": sfmg_wide,
         "nzp": nzp,
         "p_out": p_out,
+        "bn2_p_out": bn2_p_out,
         "sfmg": sfmg,
         "lse": lse,
         "sink_part": sink_part,
@@ -531,14 +545,18 @@ def _build_ub(width, pool):
 _CUBE_POOL = {w: _MutexPool("cube", f"d_align={w}") for w in _TIERS}
 _VEC_POOL = {w: _MutexPool("vector", f"d_align={w}") for w in _TIERS}
 
-# The common CV prefix remains eight ids: increasing it would overflow the
-# D192 cube pool. Only narrow tiers reserve the four otherwise unused ids.
+# Narrow tiers reserve P on Vector only and the double-buffer slots on both sides.
 for _w in (64, 128):
+    _VEC_POOL[_w].reserve("bn2_p_out", [27])
     for _pool in (_CUBE_POOL[_w], _VEC_POOL[_w]):
         _pool.reserve("ds_db1(CV)", [28])
         _pool.reserve("p_db1(CV)", [29])
         _pool.reserve("ds_t_db1(CV)", [30])
         _pool.reserve("p_t_db1(CV)", [31])
+
+for _pool in (_CUBE_POOL[192], _VEC_POOL[192]):
+    for _name, _ids in _CV_MTX_D192.items():
+        _pool.reserve(f"{_name}(CV)", _ids)
 
 _L1 = {w: _build_l1(w, _CUBE_POOL[w]) for w in _TIERS}
 _L0AB = {w: _build_l0ab(w, _CUBE_POOL[w]) for w in _TIERS}
@@ -671,6 +689,9 @@ MTX_MM2_RES = list(_CV_MTX["mm2_res"])
 UB_Y_A = _addr(_UB, "y")
 UB_DY_A = _addr(_UB, "dy")
 UB_NZP_A = _addr(_UB, "nzp")
+# Both narrow BN2 tiers use the D128 address and the same Vector mutex.
+BN2_P_OUT_ADDR = _UB[HEAD_DIM_ALIGN]["bn2_p_out"]["addrs"][0]
+BN2_P_OUT_MUTEX = _UB[HEAD_DIM_ALIGN]["bn2_p_out"]["mutex"]
 UB_P_OUT_A = _addr(_UB, "p_out")  # GS only: BN2 scratch is inactive
 UB_SFMG_A = _addr(_UB, "sfmg")
 UB_LSE0_A = {w: _UB[w]["lse"]["addrs"][0] for w in _TIERS}
@@ -678,12 +699,6 @@ UB_LSE1_A = {w: _UB[w]["lse"]["addrs"][1] for w in _TIERS}
 # attenmask 复用 y/dy 的地址与号（vec1 之后 vec2 再用）。
 UB_MASK_A = UB_Y_A
 
-# A 64 x 128 packed predicate tile. The memory table assertions below check
-# both the normal and deterministic column-conversion working sets.
-UB_DROP_BITS = 0x3DC00
-UB_DROP_HIGH_INDEX = 0x3B000
-UB_DROP_INDEX = 0x3D000
-UB_DROP_INDEX_BN2_D192_DV128 = 0x2DA00
 UB_MASK_PRE_A = UB_DY_A
 MTX_UB_Y = _flat(_UB, "y")  # attenmask 复用
 MTX_UB_DY = _flat(_UB, "dy")  # attenmask(pre) 复用
@@ -692,9 +707,12 @@ MTX_UB_P_OUT = _flat(_UB, "p_out")
 MTX_UB_SFMG = _flat(_UB, "sfmg")
 MTX_UB_LSE = _flat(_UB, "lse")
 MTX_UB_CAST = _flat(_UB, "cast")  # 仅 BN2
-MTX_UB_L0C_LOAD = _flat(_UB, "l0c_load_ub")  # 仅 BN2 192
+BN2_L0C_LOAD_ADDR = _UB[192]["l0c_load_ub"]["addrs"][0]
+BN2_L0C_LOAD_MUTEX = _UB[192]["l0c_load_ub"]["mutex"]
 # 仅 wide：载入 tile 复用 y、出口复用 cast（同址必须同号）。
 MTX_UB_WSF32 = _flat(_UB, "y")
+# BN2 D192 的 Y、mask 与 FP32 载入视图同址，Dv128 也按 D192 选择互斥号。
+MTX_UB_WSF32_D192 = _CV_MTX_D192["ws_load_f32_ub"]
 # Both wide keys reserve the same two 16KiB slots; only the declared row
 # pitch differs (512 or 768). The flat aliases below must own the same ids.
 for _wide_field in ("y", "dy"):
@@ -746,7 +764,6 @@ MTX_UB_POST_F16 = _flat(_UB, "f16")
 # d=64 档的 cast 会与 128 档的 nzp 重叠。narrow 与 wide 每个 tilingkey 只编
 # 一个 template，两套用法不会同时活跃。
 CAST_W = VECTOR_BASEN  # 16-bit cast 出口的列宽（整块 [64,128]）
-UB_L0C_LOAD_A = _addr(_UB, "l0c_load_ub")  # dK chunk1 的 L0C→UB 搬入槽
 UB_CAST_A = _addr(_UB, "cast")  # 16-bit cast 出口（按档取图）
 UB_WSF32 = _addr(_UB, "y")  # wide 的 ws 载入 tile alias 到 y（V2 之后已死）
 UB_WSF16 = _addr(_UB, "cast")  # wide 的 16-bit 出口 alias 到 cast
@@ -1195,6 +1212,57 @@ MTX_UB_POST_F32_bn2s2 = _flat(_UB_bn2s2, "f32")
 MTX_UB_POST_F16_bn2s2 = _flat(_UB_bn2s2, "f16")
 
 
+# fag_buffers.py addrs、mutex 判断迁移
+def _y_width(tmpl, d, v1w):
+    return HEAD_DIM_ALIGN if tmpl == Tmpl.BN2 and d <= 128 else v1w
+
+
+def _y_alias_mutex(tmpl, d):
+    return MTX_UB_WSF32_D192 if tmpl == Tmpl.BN2 and d == 192 else MTX_UB_Y
+
+
+def y_addrs(tmpl, d, dv, v1w):
+    return UB_SFMG_WIDE_Y_A if dv >= 512 else [UB_Y_A[_y_width(tmpl, d, v1w)]]
+
+
+def y_mutex(tmpl, d, dv):
+    return MTX_UB_SFMG_WIDE_Y if dv >= 512 else _y_alias_mutex(tmpl, d)
+
+
+# mask
+def mask_addrs(tmpl, d, v1w, resource_bn2s2, forward_window):
+    if resource_bn2s2:
+        return [UB_MASK_PRE_A_bn2s2[v1w] if forward_window else UB_MASK_A_bn2s2[v1w]]
+    width = _y_width(tmpl, d, v1w)
+    return [UB_MASK_PRE_A[width] if forward_window else UB_MASK_A[width]]
+
+
+def mask_mutex(tmpl, d, resource_bn2s2, forward_window):
+    if resource_bn2s2:
+        return MTX_UB_DY_bn2s2 if forward_window else MTX_UB_Y_bn2s2
+    return MTX_UB_DY if forward_window else _y_alias_mutex(tmpl, d)
+
+
+# ws_load_f32
+def ws_load_f32_mutex(d, dv):
+    if d == 192:
+        return MTX_UB_WSF32_D192
+    return MTX_UB_WSF32_WIDE if dv >= 512 else MTX_UB_WSF32
+
+
+def drop_index_mutex(tmpl, d):
+    return None if d <= 128 else _y_alias_mutex(tmpl, d)
+
+
+def drop_index_addr(tmpl, d, dv):
+    if tmpl == Tmpl.BN2 and d == 192 and dv == 128:
+        return UB_DROP_INDEX_BN2_D192_DV128
+    return UB_DROP_INDEX
+
+
+UB_DROP_HIGH_ADDR = {d: UB_DROP_HIGH_INDEX if d <= 128 else UB_Y_A[64] for d in _TIERS}
+
+
 # ==================================================================
 #  BN2 模板专用的 UB 槽位
 # ==================================================================
@@ -1605,7 +1673,7 @@ assert max(UB_P_OUT_A.values()) + NZP_ROWS * VECTOR_BASEN * 2 <= UB_DROP_INDEX
 assert max(UB_CAST_A.values()) + VECTOR_BASEM * CAST_W * 2 <= UB_DROP_INDEX
 # For BN2 D=Dv=192 with dropout the private dK chunk-1 tile has its physical
 # 96-column row width on both FIX and V. The first dK chunk still uses mm2.
-assert UB_L0C_LOAD_A[192] + VECTOR_BASEM * 96 * 4 <= UB_DROP_INDEX
+assert BN2_L0C_LOAD_ADDR + VECTOR_BASEM * 96 * 4 <= UB_DROP_INDEX
 # BN2 D192/Dv128 uses its Dv-sized Vec1/Vec2/NZP/sink buffers, followed by
 # the separate D192 V5/V6 cast and L0C-to-UB buffers (see _run_preload2_vector_bn2).
 assert UB_SINK_PART_A[128] + _UB_ROW_SLOT <= UB_DROP_INDEX_BN2_D192_DV128

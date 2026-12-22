@@ -176,6 +176,7 @@ TILING_DATA_FIELD_DEF(int64_t, planAicNum)
 TILING_DATA_FIELD_DEF(int64_t, planAivNum)
 TILING_DATA_FIELD_DEF(int64_t, planL2Bytes)
 TILING_DATA_FIELD_DEF(int64_t, planUbBytes)
+// The non-deterministic empty GS key reuses these two reserved plan words for elements and stride.
 TILING_DATA_FIELD_DEF(int64_t, planLibapiBytes)
 TILING_DATA_FIELD_DEF(int64_t, planDeterministicLevel)
 TILING_DATA_FIELD_DEF(int64_t, planMaskPresent)

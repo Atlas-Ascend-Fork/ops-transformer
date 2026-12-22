@@ -46,8 +46,13 @@ from memory.fag_mem import (
 )
 from compute.fag_vector_api import (
     asc_sink_partial_vf,
+    bn2_muls_cast_rows_vf,
+    bn2_short_ds_vf,
     broadcast_sub_mul_cast_vf,
     cast_p_vf,
+    ds_first64_nz_vf,
+    cast_d32_dv_rows_bn2s2_vf,
+    cast_p_first64_bn2s2_vf,
     dsink_negate_heads_vf,
     dsink_partial_vf,
     dsink_reduce_add_vf,
@@ -69,8 +74,10 @@ from fag_common import (
     META_FAG_DQ_ROW_ENDS,
     META_FAG_DQ_ROW_STARTS,
 )
-from fag_tiling import Tmpl
+from fag_tiling import Tmpl, bn2_live_rows, bn2_no_dropout, narrow_bn2
 from compute.attenmask import (
+    masked_softmax_short_vf,
+    softmax_visible_tile_bn2s2_vf,
     copy_in_atten_mask,
     copy_in_atten_mask_rows,
     muls_sel_simple_softmax_vf,
@@ -121,17 +128,7 @@ def _vector_load_rows(constInfo, runInfo):
     tile's physical shape/stride unchanged; rowShift selects the valid rows
     inside this load window, including windows borrowed across TND batches.
     """
-    if (
-        template == Tmpl.BN2
-        and d_align == 256
-        and dv_align == 256
-        and is_bn2_multiblk == 0
-        and deter == 0
-        and mask_mode == 0
-        and sink == 0
-        and swizzle == 0
-        and nz_out == 0
-    ):
+    if bn2_live_rows():
         # A zero-row sibling keeps a legal one-row load; VFs/stores remain empty.
         return pl.max(runInfo.halfS1RealSize, 1)
     return pl.min(VECTOR_BASEM, pl.max(constInfo.s1ViewSize - runInfo.loadBase, 0))
@@ -380,24 +377,14 @@ def _zero_step(zt, zdq, zdk, zdv, dqStart, zS1, dkStart, zS2, dvStart, zS3, zc):
     return zc + n
 
 
-def normal_wide_tnd_presfmg_bn2s2(
-    ci, y, dy, ws, y_group, dy_group, out_group, flat_group, row_stride, ws_offset
+def write_wide_tnd_sfmg_range_bn2s2(
+    ci, y, dy, ws, y_group, dy_group, out_group, flat_group, row_stride, position, end
 ):
-    # Split physical token/head pairs at row granularity. The workspace is
-    # head-major; Y and dY are token-major and keep their original head stride.
-    total = ci.t1Size * ci.n1Size
-    aiv = pl.get_block_idx()
-    # Keep each 32-byte GM write block under one AIV. Only the physical end
-    # and head crossings within a single AIV may need a short store.
-    share = (total + 8 * ci.aivCount - 1) // (8 * ci.aivCount) * 8
-    # The first row may be inside a 32-byte GM block. Shift each interior
-    # boundary forward to the next absolute block, preserving the first row.
-    prefix = (8 - ws_offset % 8) % 8
-    position = aiv * share + pl.min(aiv, 1) * prefix
-    end = pl.min((aiv + 1) * share + prefix, total)
     # An integral number of 32-row input slots avoids an extra short VF
     # inside every full output window. The two output views share a mutex.
-    window = SP_ROWS[dv_align] // 32 * 32
+    window = SP_ROWS[dv_align]
+    if dv_align >= 512:
+        window = SP_ROWS[dv_align] // 32 * 32
     while position < end:
         head = position // ci.t1Size
         token = position - head * ci.t1Size
@@ -425,10 +412,161 @@ def normal_wide_tnd_presfmg_bn2s2(
         position = position + rows
 
 
-def normal_causal_kv_covered_bn2s2(ci, cuq, cuk, sw_active):
+def normal_wide_tnd_presfmg_bn2s2(
+    ci,
+    cuq,
+    cuk,
+    isolated,
+    y,
+    dy,
+    ws,
+    y_group,
+    dy_group,
+    out_group,
+    flat_group,
+    row_stride,
+    ws_offset,
+):
+    # Split physical token/head pairs at row granularity. The workspace is
+    # head-major; Y and dY are token-major and keep their original head stride.
+    total = ci.t1Size * ci.n1Size
+    aiv = pl.get_block_idx()
+    # Keep each 32-byte GM write block under one AIV. Only the physical end
+    # and head crossings within a single AIV may need a short store.
+    share = (total + 8 * ci.aivCount - 1) // (8 * ci.aivCount) * 8
+    # The first row may be inside a 32-byte GM block. Shift each interior
+    # boundary forward to the next absolute block, preserving the first row.
+    prefix = (8 - ws_offset % 8) % 8
+    position = aiv * share + pl.min(aiv, 1) * prefix
+    end = pl.min((aiv + 1) * share + prefix, total)
+    if isolated:
+        while position < end:
+            base = position // ci.t1Size * ci.t1Size
+            head_end = pl.min(end, base + ci.t1Size)
+            first = prefix_batch_bn2s2(cuq, ci.bSize, position - base)
+            for b in pl.range(first, ci.bSize):
+                stop = pl.min(head_end, base + pl.getval(cuq, b + 1))
+                if pl.getval(cuk, b) < pl.getval(cuk, b + 1):
+                    write_wide_tnd_sfmg_range_bn2s2(
+                        ci,
+                        y,
+                        dy,
+                        ws,
+                        y_group,
+                        dy_group,
+                        out_group,
+                        flat_group,
+                        row_stride,
+                        position,
+                        stop,
+                    )
+                position = stop
+                if position == head_end:
+                    break
+    else:
+        write_wide_tnd_sfmg_range_bn2s2(
+            ci,
+            y,
+            dy,
+            ws,
+            y_group,
+            dy_group,
+            out_group,
+            flat_group,
+            row_stride,
+            position,
+            end,
+        )
+
+
+def paired_sfmg_bounds_bn2s2(ci, cuq, cuk, live, ws_offset):
+    # Split only active rows, then map both boundaries back to the original
+    # head-major workspace. Adjacent workers round the same boundary forward.
+    start, end = split_active_tnd_rows(ci, pl.const(0, pl.DT_INT64), live * ci.n1Size)
+    first = start % live
+    last = end % live
+    for b in pl.range(0, ci.bSize):
+        if pl.getval(cuk, b) == pl.getval(cuk, b + 1):
+            q0 = pl.getval(cuq, b)
+            q1 = pl.getval(cuq, b + 1)
+            if first >= q0:
+                first = first + (q1 - q0)
+            if last >= q0:
+                last = last + (q1 - q0)
+    begin = start // live * ci.t1Size + first
+    stop = end // live * ci.t1Size + last
+    begin = (begin + ws_offset + 7) // 8 * 8 - ws_offset
+    stop = (stop + ws_offset + 7) // 8 * 8 - ws_offset
+    if start == 0:
+        begin = 0
+    if end == 0:
+        stop = 0
+    return begin, pl.min(stop, ci.t1Size * ci.n1Size)
+
+
+def process_unpaired_tnd_presfmg(
+    ci, cuq, cuk, y, dy, ws, ys, dys, outs, flats, stride, ws_offset
+):
+    # Keep each 32-byte output block on one AIV. The main GS loop consumes
+    # SFMG only for Q rows whose batch also has KV tokens.
+    total = ci.t1Size * ci.n1Size
+    core = pl.get_block_idx()
+    share = (total + 8 * ci.aivCount - 1) // (8 * ci.aivCount) * 8
+    prefix = (8 - ws_offset % 8) % 8
+    core_begin = core * share + pl.min(core, 1) * prefix
+    core_end = pl.min((core + 1) * share + prefix, total)
+    window = SP_ROWS[dv_align] // 32 * 32
+    if template == Tmpl.BN2S2:
+        live = ci.t1Size
+        for b in pl.range(0, ci.bSize):
+            if pl.getval(cuk, b) == pl.getval(cuk, b + 1):
+                live = live - (pl.getval(cuq, b + 1) - pl.getval(cuq, b))
+        if live == 0:
+            return
+        if live < ci.t1Size:
+            core_begin, core_end = paired_sfmg_bounds_bn2s2(
+                ci, cuq, cuk, live, ws_offset
+            )
+    if core_begin < core_end:
+        first_head = core_begin // ci.t1Size
+        head_limit = (core_end - 1) // ci.t1Size + 1
+        for batch in pl.range(0, ci.bSize):
+            q_begin = pl.getval(cuq, batch)
+            q_end = pl.getval(cuq, batch + 1)
+            if q_begin < q_end and pl.getval(cuk, batch) < pl.getval(cuk, batch + 1):
+                for head in pl.range(first_head, head_limit):
+                    head_start = head * ci.t1Size
+                    offset = pl.max(core_begin, head_start + q_begin)
+                    stop = pl.min(core_end, head_start + q_end)
+                    while offset < stop:
+                        rows = pl.min(window, stop - offset)
+                        out = outs.next()
+                        flat = flats.next()
+                        _sfmg_tile_compute(
+                            ci,
+                            y,
+                            dy,
+                            0,
+                            offset - head_start,
+                            head,
+                            rows,
+                            rows,
+                            0,
+                            ys,
+                            dys,
+                            out,
+                            stride,
+                            32,
+                        )
+                        pl.set_validshape(flat, [1, rows])
+                        pl.store(ws, flat, [0, offset])
+                        offset = offset + rows
+
+
+def normal_causal_kv_covered_bn2s2(ci, cuq, cuk, sw_active, direct):
     covered = pl.const(0, pl.DT_INT64)
     if (
-        ci.wideKvSlots == 1
+        direct == 1
         and sw_active == 0
         and ci.gSize == 1
         and ci.sequsedQOptional == 0
@@ -648,6 +786,24 @@ def process_vec2(
         copy_in_atten_mask(
             constInfo, runInfo, subIdx, tensor_mask, mask_ub, mask_pre_ub
         )
+    if (
+        template == Tmpl.BN2GS1S2
+        and d_align == 64
+        and mask_mode == 3
+        and deter == 0
+        and sink == 0
+        and has_drop == 0
+    ):
+        if runInfo.s2RealSize <= VF_LANES:
+            masked_softmax_short_vf(
+                mm2_ub,
+                lse_ub,
+                mask_ub,
+                constInfo.scaleValue,
+                runInfo.halfS1RealSize,
+                runInfo.rowShift,
+            )
+            return
     muls_sel_simple_softmax_vf(
         mm2_ub,
         lse_ub,
@@ -692,21 +848,7 @@ def process_vec3(
 ):
     rowOff = subIdx * runInfo.firstHalfS1RealSize
     rows = VECTOR_BASEM
-    if (
-        has_drop
-        or template == Tmpl.BN2GS1S2
-        or (
-            template == Tmpl.BN2
-            and d_align == 256
-            and dv_align == 256
-            and is_bn2_multiblk == 0
-            and deter == 0
-            and mask_mode == 0
-            and sink == 0
-            and swizzle == 0
-            and nz_out == 0
-        )
-    ):
+    if has_drop or bn2_live_rows() or template == Tmpl.BN2GS1S2:
         rows = runInfo.halfS1RealSize
     if rows > 0:
         if has_drop:
@@ -721,6 +863,9 @@ def process_vec3(
                 drop_bits,
                 inv_keep,
             )
+        elif bn2_no_dropout() and runInfo.s2RealSize <= VF_LANES:
+            bn2_short_ds_vf(mm1_ub, mm2_ub, sfmg_ub, rows, runInfo.s2RealSize)
+            cast_p_vf(nzp_ub, mm1_ub, rows)
         else:
             broadcast_sub_mul_cast_vf(
                 nzp_ub, mm1_ub, mm2_ub, sfmg_ub, constInfo.scaleValue, rows
@@ -746,21 +891,7 @@ def process_vec4(
 ):
     rowOff = subIdx * runInfo.firstHalfS1RealSize
     rows = VECTOR_BASEM
-    if (
-        has_drop
-        or template == Tmpl.BN2GS1S2
-        or (
-            template == Tmpl.BN2
-            and d_align == 256
-            and dv_align == 256
-            and is_bn2_multiblk == 0
-            and deter == 0
-            and mask_mode == 0
-            and sink == 0
-            and swizzle == 0
-            and nz_out == 0
-        )
-    ):
+    if has_drop or bn2_live_rows() or template == Tmpl.BN2GS1S2:
         rows = runInfo.halfS1RealSize
     if rows > 0:
         if has_drop:
@@ -998,7 +1129,9 @@ def process_nz_pre(tensor_ws, elems, aiv_count, zt):
 # ==================================================================
 
 
-def process_post(tensor_ws, tensor_out, f32_ub, f16_ub, scale, elemStart, nElems):
+def process_post(
+    tensor_ws, tensor_out, f32_ub, f16_ub, scale, elemStart, nElems, cast_only=False
+):
     """fp32 workspace -> muls(scale) -> cast 16-bit，按一维元素切。
 
     本核 [elemStart, elemStart+nElems)。full tile 的 VF 段数是编译期常量；
@@ -1015,7 +1148,10 @@ def process_post(tensor_ws, tensor_out, f32_ub, f16_ub, scale, elemStart, nElems
         pl.set_validshape(ft, [1, chunk])
         pl.set_validshape(ht, [1, chunk])
         pl.load(ft, tensor_ws, [0, off])
-        muls_cast_vf(ht, ft, scale, nsegsFull)
+        if cast_only:
+            plan_cast_only_vf(ht, ft, nsegsFull)
+        else:
+            muls_cast_vf(ht, ft, scale, nsegsFull)
         pl.store(tensor_out, ht, [0, off])
         off = off + chunk
     nTail = (rem + chunk - 1) // chunk
@@ -1026,7 +1162,10 @@ def process_post(tensor_ws, tensor_out, f32_ub, f16_ub, scale, elemStart, nElems
         pl.set_validshape(ft, [1, rem])
         pl.set_validshape(ht, [1, rem])
         pl.load(ft, tensor_ws, [0, off])
-        muls_cast_vf(ht, ft, scale, nsegsTail)
+        if cast_only:
+            plan_cast_only_vf(ht, ft, nsegsTail)
+        else:
+            muls_cast_vf(ht, ft, scale, nsegsTail)
         pl.store(tensor_out, ht, [0, off])
 
 
@@ -1036,12 +1175,22 @@ def process_post(tensor_ws, tensor_out, f32_ub, f16_ub, scale, elemStart, nElems
 
 
 def muls_cast_ub_out(
-    tensor_out, src_ub, dst_ub, idx0, row, idx2, rows, scale, dim_size, d_off=0
+    tensor_out,
+    src_ub,
+    dst_ub,
+    idx0,
+    row,
+    idx2,
+    rows,
+    scale,
+    dim_size,
+    d_off=0,
+    physical_width=VECTOR_BASEN,
 ):
     """UB 里的 fp32 结果 → Muls(scale) + Cast → out GM。
 
-    整块 ``[VECTOR_BASEM, VECTOR_BASEN]`` 一次 cast，再按 ``rows``/``dim_size``
-    收窄落盘。BN2 narrow 的 v5/v6 与 192 档 dK 的每个 D 分块（``d_off`` 指定列
+    ``physical_width`` 是 UB 中相邻两行起点之间的元素数，``dim_size`` 是每行写入 GM 的有效列数。
+    BN2 narrow 的 v5/v6 与 192 档 dK 的每个 D 分块（``d_off`` 指定列
     区间）都用这条；行区间由调用点算（``halfS1RealSize`` / ``firstHalfS2RealSize``，
     DualModeSplitM 的切点不能钉 64）。
     """
@@ -1055,7 +1204,7 @@ def muls_cast_ub_out(
         and d_off != 0
     ):
         # dK chunk 1 has its own 96-column FIX-to-UB tile. Match its row
-        # pitch on the cast side before the strided GM store.
+        # stride on the cast side before the strided GM store.
         chunk_dst = pl.reinterpret(dst_ub, shape=[VECTOR_BASEM, D_CHUNK_MAXW[d_align]])
         _muls_cast_ub_out(
             tensor_out,
@@ -1082,7 +1231,7 @@ def muls_cast_ub_out(
             scale,
             dim_size,
             d_off,
-            VECTOR_BASEN,
+            physical_width,
         )
 
 
@@ -1101,7 +1250,12 @@ def _muls_cast_ub_out(
 ):
     pl.set_validshape(src_ub, [VECTOR_BASEM, physical_width])
     pl.set_validshape(dst_ub, [VECTOR_BASEM, physical_width])
-    muls_cast_vf(dst_ub, src_ub, scale, VECTOR_BASEM * physical_width // VF_LANES_F16)
+    if narrow_bn2():
+        bn2_muls_cast_rows_vf(dst_ub, src_ub, scale, rows, (dim_size + 15) // 16 * 16)
+    else:
+        muls_cast_vf(
+            dst_ub, src_ub, scale, VECTOR_BASEM * physical_width // VF_LANES_F16
+        )
     pl.set_validshape(dst_ub, [rows, dim_size])
     pl.store(
         tensor_out,
@@ -1127,7 +1281,7 @@ def muls_cast_ws_out(
 ):
     """4D fp32 workspace → 逐 D 分块 load → Muls(scale) + Cast → out GM。
 
-    BN2 wide（d_align>128）：dQ 三档、dK 256/768、dV 768。cube 侧用
+    BN2 wide（d_align>128）：除 D192 单块外的 dQ、dK 256/768、dV 768。cube 侧用
     ``dqFirst``/``dkvAcc`` 保证首写 AtomicNone，故这里不需要 pre 清零，也没有
     全局 post。整块 cast（chunk=96/128 列）让 16-bit 行宽达到 192B/256B。
     """
@@ -1135,17 +1289,7 @@ def muls_cast_ws_out(
         return
     tile_w = D_CHUNK_MAXW[d_align]
     nSegs = tile_w * VECTOR_BASEM // VF_LANES_F16
-    if (
-        template == Tmpl.BN2
-        and d_align == 256
-        and dv_align == 256
-        and is_bn2_multiblk == 0
-        and deter == 0
-        and mask_mode == 0
-        and sink == 0
-        and swizzle == 0
-        and nz_out == 0
-    ):
+    if bn2_live_rows():
         nSegs = (tile_w * rows + VF_LANES_F16 - 1) // VF_LANES_F16
     for i in pl.range(0, D_NCHUNKS[d_align]):
         dOff = chunk_off(i)
@@ -1176,7 +1320,7 @@ def process_dq_multiblk(
     rows = runInfo.halfS1RealSize
     rowOff = (
         cBlockIdx * constInfo.s1Outer + runInfo.s1oIdx
-    ) * CUBE_BASEM + subIdx * VECTOR_BASEM
+    ) * CUBE_BASEM + subIdx * runInfo.firstHalfS1RealSize
     pl.set_validshape(src_ub, [VECTOR_BASEM, VECTOR_BASEN])
     if rows > 0:
         pl.set_validshape(src_ub, [rows, constInfo.dSize])
@@ -1187,7 +1331,7 @@ def process_dq_multiblk(
         src_ub,
         dst_ub,
         runInfo.idx0Q,
-        runInfo.queryOffset + subIdx * VECTOR_BASEM,
+        runInfo.queryOffset + subIdx * runInfo.firstHalfS1RealSize,
         runInfo.idx2Q,
         rows,
         constInfo.scaleValue,
@@ -1241,6 +1385,8 @@ from compute.fag_vector_api import (
     softmax_grad_front_single_bn2s2_vf,
 )
 from schedule.fag_schedule import (
+    init_tnd_batch_cursor,
+    locate_tnd_batch,
     META_FAG_DKV_ROW_ENDS_bn2s2,
     META_FAG_DKV_ROW_STARTS_bn2s2,
     META_FAG_DQ_ROW_ENDS_bn2s2,
@@ -1693,7 +1839,7 @@ def process_pre_bn2s2(tensor_ws, zt, elemStart, nElems):
     process_pre_chunked(tensor_ws, zt, elemStart, nElems, PRE_ELEMS_bn2s2[d_align])
 
 
-def store_isolated_zero_bn2s2(out, f16, scale, is_dv, begin, count, chunk):
+def store_isolated_zero(out, f16, scale, is_dv, begin, count, chunk):
     if count > 0:
         tile = f16.next()
         pl.set_validshape(tile, [1, chunk])
@@ -1705,56 +1851,377 @@ def store_isolated_zero_bn2s2(out, f16, scale, is_dv, begin, count, chunk):
         process_pre_chunked(out, tile, begin, count, chunk)
 
 
-def process_dense_dq_rows_bn2s2(
-    ci, cuq, cuk, ws, out, start, end, zero, f32, f16, post
+def split_active_tnd_rows(ci, start, end):
+    # Keep each uninterrupted run a single DMA span on each worker.
+    i = pl.get_block_idx()
+    rows = end - start
+    return start + rows * i // ci.aivCount, start + rows * (i + 1) // ci.aivCount
+
+
+def prefix_batch_bn2s2(prefix, batches, token):
+    # Upper bound on batch ends handles any run of equal prefixes.
+    low = pl.const(0, pl.DT_INT64)
+    high = batches
+    while low < high:
+        mid = (low + high) // 2
+        if pl.getval(prefix, mid + 1) <= token:
+            low = mid + 1
+        else:
+            high = mid
+    return low
+
+
+def process_dense_rows(
+    ci,
+    tokens,
+    peer,
+    heads,
+    width,
+    scale,
+    is_dv,
+    ws,
+    out,
+    start,
+    end,
+    f32,
+    f16,
+    post,
+    chunk,
+    split,
 ):
-    # Clip only physically Q-only intervals against this worker's metadata rows.
-    # Uninterrupted active rows keep the original bulk DMA and accumulation.
-    cursor = start
+    # Pre and post split the same live rows. Isolated outputs retain their
+    # physical metadata partition, including empty workers and scaled zeros.
     one64 = pl.const(1, pl.DT_INT64)
-    for b in pl.range(0, ci.bSize):
-        if pl.getval(cuk, b) == pl.getval(cuk, b + 1):
-            q0 = pl.getval(cuq, b) * one64 * ci.n1Size
-            q1 = pl.getval(cuq, b + 1) * one64 * ci.n1Size
-            lo = pl.max(start, q0)
-            hi = pl.min(end, q1)
+    cursor = start
+    limit = end
+    if split:
+        cursor = pl.const(0, pl.DT_INT64)
+        limit = pl.getval(tokens, ci.bSize) * one64 * heads
+    first = pl.const(0, pl.DT_INT64)
+    if template == Tmpl.BN2S2:
+        if not split and ci.bSize > 16:
+            first = prefix_batch_bn2s2(tokens, ci.bSize, start // heads)
+        if split and ci.singleFallbackBatch >= 0:
+            batch = ci.singleFallbackBatch
+            lo = pl.getval(tokens, batch) * one64 * heads
+            hi = pl.getval(tokens, batch + 1) * one64 * heads
+            if post:
+                store_isolated_zero(
+                    out,
+                    f16,
+                    scale,
+                    is_dv,
+                    start * width,
+                    (pl.min(end, lo) - start) * width,
+                    chunk,
+                )
+                tail = pl.max(start, hi)
+                store_isolated_zero(
+                    out,
+                    f16,
+                    scale,
+                    is_dv,
+                    tail * width,
+                    (end - tail) * width,
+                    chunk,
+                )
+            cursor = lo
+            limit = hi
+            first = ci.bSize
+    for b in pl.range(first, ci.bSize):
+        if not split and pl.getval(tokens, b) * one64 * heads >= limit:
+            break
+        if pl.getval(peer, b) == pl.getval(peer, b + 1):
+            lo = pl.max(cursor, pl.getval(tokens, b) * one64 * heads)
+            hi = pl.min(limit, pl.getval(tokens, b + 1) * one64 * heads)
             if hi > lo:
+                left = cursor
+                right = lo
+                if split:
+                    left, right = split_active_tnd_rows(ci, cursor, lo)
                 if post:
                     process_post(
                         ws,
                         out,
                         f32,
                         f16,
-                        ci.scaleValue,
-                        cursor * ci.dSize,
-                        (lo - cursor) * ci.dSize,
+                        scale,
+                        left * width,
+                        (right - left) * width,
+                        is_dv,
                     )
-                    store_isolated_zero_bn2s2(
+                    if split:
+                        lo = pl.max(start, lo)
+                    store_isolated_zero(
                         out,
                         f16,
-                        ci.scaleValue,
-                        False,
-                        lo * ci.dSize,
-                        (hi - lo) * ci.dSize,
-                        POST_ELEMS_bn2s2[d_align],
+                        scale,
+                        is_dv,
+                        lo * width,
+                        (pl.min(hi, end) - lo) * width,
+                        chunk,
                     )
                 else:
-                    process_pre_bn2s2(
-                        ws, zero, cursor * ci.dSize, (lo - cursor) * ci.dSize
+                    process_pre_chunked(
+                        ws, f32, left * width, (right - left) * width, chunk
                     )
                 cursor = hi
+    if split:
+        cursor, limit = split_active_tnd_rows(ci, cursor, limit)
     if post:
         process_post(
             ws,
             out,
             f32,
             f16,
-            ci.scaleValue,
-            cursor * ci.dSize,
-            (end - cursor) * ci.dSize,
+            scale,
+            cursor * width,
+            (limit - cursor) * width,
+            is_dv,
         )
     else:
-        process_pre_bn2s2(ws, zero, cursor * ci.dSize, (end - cursor) * ci.dSize)
+        process_pre_chunked(ws, f32, cursor * width, (limit - cursor) * width, chunk)
+
+
+def process_dense_dq_rows(
+    ci, cuq, cuk, ws, out, start, end, f32, f16, post, chunk, split=False
+):
+    process_dense_rows(
+        ci,
+        cuq,
+        cuk,
+        ci.n1Size,
+        ci.dSize,
+        ci.scaleValue,
+        False,
+        ws,
+        out,
+        start,
+        end,
+        f32,
+        f16,
+        post,
+        chunk,
+        split,
+    )
+
+
+def process_dense_dk_rows(ci, cuq, cuk, ws, out, start, end, f32, f16, post, chunk):
+    process_dense_rows(
+        ci,
+        cuk,
+        cuq,
+        ci.n2Size,
+        ci.dSize,
+        ci.scaleValue,
+        False,
+        ws,
+        out,
+        start,
+        end,
+        f32,
+        f16,
+        post,
+        chunk,
+        template == Tmpl.BN2S2,
+    )
+
+
+def process_dense_dv_rows(ci, cuq, cuk, ws, out, start, end, f32, f16, post, chunk):
+    process_dense_rows(
+        ci,
+        cuk,
+        cuq,
+        ci.n2Size,
+        ci.dvSize,
+        1.0,
+        True,
+        ws,
+        out,
+        start,
+        end,
+        f32,
+        f16,
+        post,
+        chunk,
+        template == Tmpl.BN2S2,
+    )
+
+
+def has_unpaired_tokens(ci, cuq, cuk):
+    unpaired = pl.const(0, pl.DT_INT64)
+    for b in pl.range(0, ci.bSize):
+        q_empty = pl.getval(cuq, b) == pl.getval(cuq, b + 1)
+        k_empty = pl.getval(cuk, b) == pl.getval(cuk, b + 1)
+        if q_empty != k_empty:
+            unpaired = pl.const(1, pl.DT_INT64)
+        if template == Tmpl.BN2S2:
+            if not q_empty and not k_empty:
+                if ci.singleFallbackBatch == -1:
+                    ci.singleFallbackBatch = b
+                else:
+                    ci.singleFallbackBatch = -2
+        elif unpaired == 1:
+            break
+    return unpaired
+
+
+def clear_paired_tnd_rows(
+    ci, cuq, cuk, dq_ws, dk_ws, dv_ws, qs, qe, ks, ke, zero, capacity, only_dq=False
+):
+    split = template == Tmpl.BN2S2
+    qrows = qe - qs
+    krows = ke - ks
+    if split:
+        # A worker can receive live rows even with an empty metadata interval.
+        qrows = (ci.t1Size * ci.n1Size + ci.aivCount - 1) // ci.aivCount
+        krows = (ci.t2Size * ci.n2Size + ci.aivCount - 1) // ci.aivCount
+    count = pl.max(qrows * ci.dSize, krows * pl.max(ci.dSize, ci.dvSize))
+    if only_dq:
+        # The following strided clear can span a full KV column on one AIV.
+        count = pl.max(count, 128 * 128)
+    pl.set_validshape(zero, [1, capacity])
+    fill_zero_vf(zero, (pl.min(capacity, count) + VF_LANES - 1) // VF_LANES)
+    process_dense_dq_rows(
+        ci, cuq, cuk, dq_ws, dq_ws, qs, qe, zero, zero, False, capacity, split
+    )
+    if only_dq:
+        return
+    process_dense_dk_rows(
+        ci, cuq, cuk, dk_ws, dk_ws, ks, ke, zero, zero, False, capacity
+    )
+    process_dense_dv_rows(
+        ci, cuq, cuk, dv_ws, dv_ws, ks, ke, zero, zero, False, capacity
+    )
+
+
+def use_unpaired_tnd_gs(ci, cuq, cuk):
+    if (
+        template == Tmpl.BN2GS1S2
+        and layout == 1
+        and mask_mode == 0
+        and deter == 0
+        and sink == 0
+        and has_drop == 0
+        and nz_out == 0
+        and dv_align >= 128
+    ):
+        # A zero-length batch is impossible if both totals exceed (B-1)*maxLen.
+        # Skip the cu_seqlens scan for those inputs, including all uniform batches.
+        unpaired = pl.const(0, pl.DT_INT64)
+        if (
+            ci.bSize > 1
+            and ci.t1Size > 0
+            and ci.t2Size > 0
+            and ci.sequsedQOptional + ci.sequsedKvOptional == 0
+            and ci.dSize % 16 == 0
+            and ci.dvSize % 16 == 0
+            and (
+                ci.t1Size <= (ci.bSize - 1) * ci.s1Size
+                or ci.t2Size <= (ci.bSize - 1) * ci.s2Size
+            )
+        ):
+            unpaired = has_unpaired_tokens(ci, cuq, cuk)
+        return unpaired == 1
+    return False
+
+
+def process_unpaired_tnd_pre(
+    ci,
+    cuq,
+    cuk,
+    dq_ws,
+    dk_ws,
+    dv_ws,
+    qs,
+    qe,
+    ks,
+    ke,
+    zero,
+    y,
+    dy,
+    sfmg_ws,
+    ys,
+    dys,
+    outs,
+    flats,
+    stride,
+):
+    # GS has separate zero and SFMG buffers. Only rows used by the main loop
+    # need an FP32 accumulator or a precomputed SFMG value.
+    clear_paired_tnd_rows(
+        ci, cuq, cuk, dq_ws, dk_ws, dv_ws, qs, qe, ks, ke, zero, PRE_ELEMS[d_align]
+    )
+    if ci.enablePreSfmg == 1:
+        # With 16-aligned D and Dv, all three workspaces and their padding
+        # are 32-byte aligned. Only the dsink slots can shift the SFMG base.
+        process_unpaired_tnd_presfmg(
+            ci,
+            cuq,
+            cuk,
+            y,
+            dy,
+            sfmg_ws,
+            ys,
+            dys,
+            outs,
+            flats,
+            stride,
+            ci.aivCount * ci.n1Size,
+        )
+
+
+def clear_split_kv_bn2s2(ci, cuq, cuk, dk_ws, dv_ws, f32, start, end):
+    # Q varies fastest. Only the core starting inside a column and reaching
+    # its last tile clears it, even if the column spans more than two cores.
+    if start > 0 and start < end:
+        cursor = init_tnd_batch_cursor()
+        # Empty batches contribute no tasks. No seqused inputs on this path.
+        cursor.batch = pl.max(0, ci.singleFallbackBatch)
+        locate_tnd_batch(ci, start, cursor, cuq, cuk, cuq, cuk)
+        if start < cursor.end:
+            delta = start - cursor.begin
+            row = delta % cursor.m
+            if row > 0 and end >= start + cursor.m - row:
+                column = delta // cursor.m
+                offset = column % cursor.n * 128
+                idx = [0, cursor.kvBase + offset, column // cursor.n, 0]
+                z = pl.reinterpret(f32, shape=[PRE_ELEMS_bn2s2[d_align] // 128, 128])
+                pl.set_validshape(z, [pl.min(128, cursor.sk - offset), 128])
+                if pl.get_subblock_idx() == 0:
+                    pl.store(
+                        dk_ws, z, idx, order=[1, 3], atomic=pl.AtomicType.AtomicNone
+                    )
+                else:
+                    pl.store(
+                        dv_ws, z, idx, order=[1, 3], atomic=pl.AtomicType.AtomicNone
+                    )
+
+
+def pre_fallback_dense_tnd_bn2s2(
+    ci, cuq, cuk, meta, fagOff, dq_ws, dk_ws, dv_ws, zero, only_dq=False
+):
+    aiv = pl.get_block_idx()
+    one = pl.const(1, pl.DT_INT64)
+    qs = pl.getval(meta, fagOff + META_FAG_DQ_ROW_STARTS_bn2s2 + aiv) * one
+    qe = pl.getval(meta, fagOff + META_FAG_DQ_ROW_ENDS_bn2s2 + aiv) * one
+    ks = pl.getval(meta, fagOff + META_FAG_DKV_ROW_STARTS_bn2s2 + aiv) * one
+    ke = pl.getval(meta, fagOff + META_FAG_DKV_ROW_ENDS_bn2s2 + aiv) * one
+    clear_paired_tnd_rows(
+        ci,
+        cuq,
+        cuk,
+        dq_ws,
+        dk_ws,
+        dv_ws,
+        qs,
+        qe,
+        ks,
+        ke,
+        zero,
+        PRE_ELEMS_bn2s2[d_align],
+        only_dq,
+    )
 
 
 def pre_dense_tnd_bn2s2(ci, cuq, cuk, meta, fagOff, dq_ws, dq, dk, dv, zero, zero16):
@@ -1762,30 +2229,35 @@ def pre_dense_tnd_bn2s2(ci, cuq, cuk, meta, fagOff, dq_ws, dq, dk, dv, zero, zer
     one64 = pl.const(1, pl.DT_INT64)
     start = pl.getval(meta, fagOff + META_FAG_DQ_ROW_STARTS_bn2s2 + aiv) * one64
     end = pl.getval(meta, fagOff + META_FAG_DQ_ROW_ENDS_bn2s2 + aiv) * one64
+    if ci.dSize % 16 != 0:
+        start = pl.min((start + 15) // 16 * 16, ci.t1Size * ci.n1Size)
+        end = pl.min((end + 15) // 16 * 16, ci.t1Size * ci.n1Size)
     capacity = PRE_ELEMS_bn2s2[d_align]
     pl.set_validshape(zero, [1, capacity])
     fill_zero_vf(zero, (pl.min(capacity, (end - start) * ci.dSize) + 63) // 64)
-    process_dense_dq_rows_bn2s2(
-        ci, cuq, cuk, dq_ws, dq, start, end, zero, zero, zero, False
+    process_dense_dq_rows(
+        ci, cuq, cuk, dq_ws, dq, start, end, zero, zero, False, capacity
     )
-    # AIVs divide EACH orphan KV span by physical head rows. Both dimensions
-    # are 16-element aligned at admission, including worker boundary stores.
-    filled = pl.const(0, pl.DT_INT64)
-    for b in pl.range(0, ci.bSize):
-        if pl.getval(cuq, b) == pl.getval(cuq, b + 1):
-            first = pl.getval(cuk, b) * one64 * ci.n2Size
-            last = pl.getval(cuk, b + 1) * one64 * ci.n2Size
-            rows = last - first
-            lo = first + rows * aiv // ci.aivCount
-            hi = first + rows * (aiv + 1) // ci.aivCount
-            if hi > lo:
-                needed = pl.min(capacity, (hi - lo) * pl.max(ci.dSize, ci.dvSize))
-                if needed > filled:
-                    pl.set_validshape(zero16, [1, capacity])
-                    fill_zero_f16_vf(zero16, (needed + 127) // 128)
-                    filled = needed
-                process_pre_bn2s2(dk, zero16, lo * ci.dSize, (hi - lo) * ci.dSize)
-                process_pre_bn2s2(dv, zero16, lo * ci.dvSize, (hi - lo) * ci.dvSize)
+    # Divide the physical K/V rows, including orphan spans, over the same
+    # AIV workers as post. Avoid scanning every batch on every worker.
+    row = pl.getval(meta, fagOff + META_FAG_DKV_ROW_STARTS_bn2s2 + aiv) * one64
+    stop = pl.getval(meta, fagOff + META_FAG_DKV_ROW_ENDS_bn2s2 + aiv) * one64
+    if ci.dSize % 16 != 0 or ci.dvSize % 16 != 0:
+        row = pl.min((row + 15) // 16 * 16, ci.t2Size * ci.n2Size)
+        stop = pl.min((stop + 15) // 16 * 16, ci.t2Size * ci.n2Size)
+    if row < stop:
+        pl.set_validshape(zero16, [1, capacity])
+        needed = pl.min(capacity, (stop - row) * pl.max(ci.dSize, ci.dvSize))
+        fill_zero_f16_vf(zero16, (needed + 127) // 128)
+        first = prefix_batch_bn2s2(cuk, ci.bSize, row // ci.n2Size)
+        for b in pl.range(first, ci.bSize):
+            last = pl.min(stop, pl.getval(cuk, b + 1) * one64 * ci.n2Size)
+            if last > row and pl.getval(cuq, b) == pl.getval(cuq, b + 1):
+                process_pre_bn2s2(dk, zero16, row * ci.dSize, (last - row) * ci.dSize)
+                process_pre_bn2s2(dv, zero16, row * ci.dvSize, (last - row) * ci.dvSize)
+            row = last
+            if row == stop:
+                break
 
 
 def process_pre_from_meta_bn2s2(
@@ -1864,6 +2336,20 @@ def _store_splitm_dkv_bn2s2(tensor_out, dst_ub, runInfo, subIdx, out_w):
         pl.set_validshape(dst_ub, [VECTOR_BASEM_bn2s2, BN2_CAST_W_bn2s2])
 
 
+def retire_d32_outputs_bn2s2(ci, info, sub, gm, mm1, mm2, cast_tile):
+    pl.system.wait_cross_core(pipe=pl.PipeType.V, event_id=SYNC_C4_TO_V6_FLAG_bn2s2)
+    process_muls_cast_dk_bn2_bn2s2(gm.tensor_dk_out, mm1, cast_tile, ci, info, sub)
+    pl.system.wait_cross_core(pipe=pl.PipeType.V, event_id=SYNC_C3_TO_V5_FLAG_bn2s2)
+    first = info.firstHalfS2RealSize
+    rows = pl.min(first, info.s2RealSize - sub * first)
+    pl.set_validshape(mm2, [VECTOR_BASEM_bn2s2, VECTOR_BASEN_bn2s2])
+    pl.set_validshape(cast_tile, [VECTOR_BASEM_bn2s2, VECTOR_BASEN_bn2s2])
+    cast_d32_dv_rows_bn2s2_vf(cast_tile, mm2, rows)
+    _store_splitm_dkv_bn2s2(gm.tensor_dv_out, cast_tile, info, sub, ci.dvSize)
+    # The next score pair can reuse both slots once both AIVs consumed dV.
+    pl.system.set_cross_core(pipe=pl.PipeType.V, event_id=SYNC_DETER_FIX_FLAG_bn2s2)
+
+
 def process_muls_cast_dk_bn2_bn2s2(
     tensor_dk, src_ub, dst_ub, constInfo, runInfo, subIdx
 ):
@@ -1873,12 +2359,27 @@ def process_muls_cast_dk_bn2_bn2s2(
     """
     pl.set_validshape(src_ub, [VECTOR_BASEM_bn2s2, BN2_CAST_W_bn2s2])
     pl.set_validshape(dst_ub, [VECTOR_BASEM_bn2s2, BN2_CAST_W_bn2s2])
-    muls_cast_vf(
-        dst_ub,
-        src_ub,
-        constInfo.scaleValue,
-        VECTOR_BASEM_bn2s2 * BN2_CAST_W_bn2s2 // VECTOR_BASEN_bn2s2,
-    )
+    if (
+        template == Tmpl.BN2S2
+        and layout == 1
+        and deter == 0
+        and sink == 0
+        and d_align <= 128
+    ):
+        first = runInfo.firstHalfS2RealSize
+        rows = pl.min(first, runInfo.s2RealSize - subIdx * first)
+        if constInfo.dSize == 128:
+            muls_cast_vf(dst_ub, src_ub, constInfo.scaleValue, rows)
+        else:
+            width = (constInfo.dSize + 15) // 16 * 16
+            bn2_muls_cast_rows_vf(dst_ub, src_ub, constInfo.scaleValue, rows, width)
+    else:
+        muls_cast_vf(
+            dst_ub,
+            src_ub,
+            constInfo.scaleValue,
+            VECTOR_BASEM_bn2s2 * BN2_CAST_W_bn2s2 // VECTOR_BASEN_bn2s2,
+        )
     _store_splitm_dkv_bn2s2(tensor_dk, dst_ub, runInfo, subIdx, constInfo.dSize)
 
 
@@ -2647,7 +3148,7 @@ def plan_post_tensor_bn2s2(
     if sink != 0 and (d_align == 192 or d_align == 256):
         if begin < prefix and begin < end:
             mid = pl.min(prefix, end)
-            store_isolated_zero_bn2s2(
+            store_isolated_zero(
                 tensor_out, f16, scale, is_dv, begin, mid - begin, 16384
             )
             begin = mid
@@ -3050,6 +3551,8 @@ def process_normal_vec3_bn2s2(
                 drop_bits,
                 inv_keep,
             )
+        elif layout == 1 and deter == 0 and sink == 0 and info.s2RealSize <= 64:
+            ds_first64_nz_vf(nzp, c1, c2, sfmg, rows)
         else:
             broadcast_sub_mul_cast_vf(nzp, c1, c2, sfmg, ci.scaleValue, rows)
         copy_ub2l1(ds, nzp, sub * info.firstHalfS1RealSize, rows)
@@ -3060,6 +3563,8 @@ def process_normal_vec4_bn2s2(ci, info, sub, p, c2, nzp, drop_bits=0, inv_keep=1
     if rows > 0:
         if has_drop:
             drop_p_cast_vf(nzp, c2, drop_bits, rows, inv_keep)
+        elif layout == 1 and deter == 0 and sink == 0 and info.s2RealSize <= 64:
+            cast_p_first64_bn2s2_vf(nzp, c2, rows)
         else:
             cast_p_vf(nzp, c2, rows)
         copy_ub2l1(p, nzp, sub * info.firstHalfS1RealSize, rows)
@@ -3076,25 +3581,57 @@ def process_normal_vec2_bn2s2(
     mask_ub,
     mask_pre_ub,
 ):
+    if layout == 1 and deter == 0 and sink == 0:
+        if runInfo.halfS1RealSize == 0:
+            return
+    if layout == 1 and deter == 0 and sink == 0 and mask_mode == 3:
+        # A right-aligned causal template admits k <= q + (Sk - Sq).
+        # Check the earliest query against the last key in the whole tile.
+        # Keep partial-width tiles on the existing masked/tail path.
+        q0 = runInfo.queryOffset - runInfo.tokenBaseQ
+        k0 = runInfo.keyOffset - runInfo.tokenBaseKV
+        if runInfo.s2RealSize == VECTOR_BASEN:
+            if k0 + VECTOR_BASEN - 1 <= q0 + runInfo.batchS2Len - runInfo.batchS1Len:
+                softmax_visible_tile_bn2s2_vf(
+                    mm2_ub, lse_ub, constInfo.scaleValue, runInfo.halfS1RealSize
+                )
+                return
     if mask_mode != 0:
         copy_in_atten_mask(
             constInfo, runInfo, subIdx, tensor_mask, mask_ub, mask_pre_ub
         )
+    shift = runInfo.rowShift
+    if layout == 1 and deter == 0 and sink == 0:
+        shift = pl.const(0, pl.DT_INT64)
+        if runInfo.s2RealSize <= 64:
+            masked_softmax_short_vf(
+                mm2_ub,
+                lse_ub,
+                mask_ub,
+                constInfo.scaleValue,
+                runInfo.halfS1RealSize,
+                shift,
+            )
+            return
     muls_sel_simple_softmax_vf(
-        mm2_ub,
-        lse_ub,
-        mask_ub,
-        constInfo.scaleValue,
-        runInfo.halfS1RealSize,
-        runInfo.rowShift,
+        mm2_ub, lse_ub, mask_ub, constInfo.scaleValue, runInfo.halfS1RealSize, shift
     )
 
 
 def load_normal_lse_bn2s2(constInfo, runInfo, tensor_lse, lse_ub):
-    load_vec_lse_rows(
-        constInfo,
-        runInfo,
-        tensor_lse,
-        lse_ub,
-        _vector_load_rows_bn2s2(constInfo, runInfo),
-    )
+    if layout == 1 and deter == 0 and sink == 0:
+        # The caller always advances the slot and signals the shared C/V events.
+        # The matching Vec2 LSE reader has the same nonempty-row predicate.
+        if runInfo.halfS1RealSize > 0:
+            head = runInfo.n2oIdx * constInfo.gSize + runInfo.goIdx
+            row = runInfo.loadBase + runInfo.rowShift
+            pl.set_validshape(lse_ub, [runInfo.halfS1RealSize, 1])
+            pl.load(lse_ub, tensor_lse, [head, row], order=[1, 0])
+    else:
+        load_vec_lse_rows(
+            constInfo,
+            runInfo,
+            tensor_lse,
+            lse_ub,
+            _vector_load_rows_bn2s2(constInfo, runInfo),
+        )

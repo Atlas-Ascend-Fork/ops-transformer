@@ -145,6 +145,8 @@ def _run_preload3_cube_deter(
         and dv_align == 128
         and (
             swizzle == 0
+            or deter_family == 2
+            or deter_family == 3
             or alignFixedDense
             or (swizzle == 1 and deter == 1 and layout == 1 and deter_family == 12)
         )
@@ -608,6 +610,8 @@ def _run_preload3_cube_deter(
                 and dv_align == 128
                 and (
                     swizzle == 0
+                    or deter_family == 2
+                    or deter_family == 3
                     or (
                         swizzle == 1
                         and deter == 1
@@ -652,6 +656,8 @@ def _run_preload3_cube_deter(
                     and dv_align == 128
                     and (
                         swizzle == 0
+                        or deter_family == 2
+                        or deter_family == 3
                         or (
                             swizzle == 1
                             and deter == 1

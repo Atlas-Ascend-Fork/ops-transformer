@@ -73,6 +73,16 @@ python -B -m ttk aclnn \
 
 ## 生成用例与自测
 
+在已加载 CANN 和算子包的 Ascend 950 环境中，从 `attention/flash_attn_grad` 目录执行下面的命令可单独验证 TND 物理空序列。
+
+```bash
+PYTHONPATH="tests:${PYTHONPATH:-}" python -B -m unittest discover -s tests/pytests -p 'test_tnd_empty_npu.py' -v
+```
+
+用例数据在 `tests/assets/testcase/fag_tnd_empty.cases.json`，也可用下面的转换器通过 `--input` 生成 E2E 用例表。用例关闭 sink、mask 和 dropout，覆盖整侧 Q 为空、整侧 KV 为空及两侧同时为空。设备测试检查 dQ、dK、dV 的形状、类型和设备，在调用 kernel 前将非空梯度缓冲区填为 13，再逐元素检查是否清零。32 核设备上这组用例的 FAG tiling key 为 `16777220`、`16777796`、`33554471` 和 `33555012`。
+
+同一命令也会运行 `tests/assets/testcase/fag_tnd_unpaired.cases.json`。这些用例包含部分 batch 只有 Q 或只有 KV 的情况，覆盖 GS1S2 的两种预加载流水和 BN2S2 回退路径。测试对有配对的梯度做精度比对，逐元素检查未配对的 dQ 或 dK、dV 为零。
+
 在仓库的 `attention/flash_attn_grad` 目录执行，生成器无需 torch：
 
 ```bash
