@@ -1450,7 +1450,7 @@ void SparseFlashMlaMetadataCpuKernel::CalcSplitPlan(int64_t costLimit, const Spl
     }
     uint32_t lastCore = assignContext.curCoreIdx;
     result.usedCoreNum = lastCore + 1;
-    // arch35 needs the final whole-row range to cover trailing zero-cost queries.
+    // Extend only a whole-row boundary. An S2 cut still belongs to the split query.
     if (coverEmptyQueryRows && assignContext.unassignedCost <= 0 && result.s2End[lastCore] == 0U) {
         result.bN2End[lastCore] = batchSize_ * numHeadsKv_;
         result.gS1End[lastCore] = 0U;
@@ -1516,13 +1516,14 @@ bool SparseFlashMlaMetadataCpuKernel::BalanceSchedule(SplitResult& splitRes)
     // 1、划分基本块，统计信息
     CalcSplitInfo(splitContext);
     const auto socVersion = ProcessSocVersion();
-    const bool coverEmptyQueryRows =
-        socVersion == ValidSocVersion::ASCEND950 || socVersion == ValidSocVersion::ASCEND350;
+    const bool coverEmptyQueryRows = socVersion == ValidSocVersion::ASCEND950 ||
+                                     socVersion == ValidSocVersion::ASCEND350 ||
+                                     socVersion == ValidSocVersion::ASCEND960;
     const bool isKvSeqAllZero = splitContext.splitInfo.isKvSeqAllZero;
     if (!isKvSeqAllZero) {
         CalcCostInfo(splitContext);
     }
-    // On arch35, preserve the Q range even if masking or TopK removes all KV blocks.
+    // Preserve the Q range even if masking or TopK removes all KV blocks.
     if (isKvSeqAllZero || (coverEmptyQueryRows && splitContext.costInfo.totalBlockNum == 0U)) {
         splitRes.usedCoreNum = 1U;
         splitRes.bN2End[0] = batchSize_ * numHeadsKv_;
