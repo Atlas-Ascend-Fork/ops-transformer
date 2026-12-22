@@ -26,7 +26,7 @@ public:
 
     template <bool PHASE>
     __aicore__ inline void Copy2Cache(AscendC::GlobalTensor<T>& inputCache, AscendC::GlobalTensor<T>& outputCache,
-                                      uint32_t srcStart, uint32_t dstStart)
+                                      uint64_t srcStart, uint64_t dstStart)
     {
         event_t eventID = EVENT_ID0;
         uint32_t totalCopyLoop = 0; // 需要搬多少次
