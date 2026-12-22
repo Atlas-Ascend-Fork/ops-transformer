@@ -182,7 +182,6 @@ public:
         constInfo_.seqUsedKvSize = tilingData_->flashAttnBaseParams.seqUsedKvSize;
         constInfo_.scaleValue = static_cast<float>(tilingData_->flashAttnBaseParams.scaleValue);
         constInfo_.coreNum = tilingData_->flashAttnBaseParams.coreNum;
-        constInfo_.outputLayout = static_cast<FA_LAYOUT>(tilingData_->flashAttnBaseParams.outputLayout);
 
         constInfo_.maskMode = tilingData_->flashAttnAttenMaskParams.maskMode;
         constInfo_.preTokens = tilingData_->flashAttnAttenMaskParams.winLefts;
