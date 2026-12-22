@@ -77,6 +77,7 @@ inline aclFormat ParseAclFormat(const std::string& format)
         {"FRACTAL_NZ", ACL_FORMAT_FRACTAL_NZ},
         {"FRACTAL_NZ_C0_2", ACL_FORMAT_FRACTAL_NZ_C0_2},
         {"FRACTAL_NZ_C0_4", ACL_FORMAT_FRACTAL_NZ_C0_4},
+        {"FRACTAL_NZ_C0_32", ACL_FORMAT_FRACTAL_NZ_C0_32},
         {"UNDEFINED", ACL_FORMAT_UNDEFINED},
     };
     const auto it = formatMap.find(Trim(format));
