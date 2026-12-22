@@ -164,8 +164,10 @@ public:
         LocalTensor<DTYPE_ROPE_SIN> rope = ropeQueue_.AllocTensor<DTYPE_ROPE_SIN>();
         DataCopyExtParams copyParams{1, static_cast<uint32_t>(ropeDim_ * sizeof(DTYPE_QUERY)), 0, 0, 0};
         DataCopyPadExtParams<DTYPE_QUERY> padParams{false, 0, 0, 0};
-        DataCopyPad(rope, sinGm_[curSeq * ropeDim_], copyParams, padParams);
-        DataCopyPad(rope[totalRopeDim_], cosGm_[curSeq * ropeDim_], copyParams, padParams);
+        // Compute the sin/cos row offset in 64 bits, otherwise curSeq * ropeDim_ wraps when seq * headDim >= 2^32
+        uint64_t ropeRowOffset = static_cast<uint64_t>(curSeq) * ropeDim_;
+        DataCopyPad(rope, sinGm_[ropeRowOffset], copyParams, padParams);
+        DataCopyPad(rope[totalRopeDim_], cosGm_[ropeRowOffset], copyParams, padParams);
         ropeQueue_.EnQue(rope);
         LocalTensor<DTYPE_ROPE_SIN> deQue = ropeQueue_.DeQue<DTYPE_ROPE_SIN>();
         if (sizeof(DTYPE_ROPE_SIN) < sizeof(float)) {
