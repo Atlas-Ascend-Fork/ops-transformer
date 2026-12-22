@@ -11,11 +11,11 @@
 #include <gtest/gtest.h>
 #include "graph/types.h"
 
-// common 拟合符号由 op_host/test_mc2_formulaic_common_symbols_tiling.cpp 统一提供；
-// 此处只拉声明 + 算子实现，避免与全量 --whole-archive 链接重复定义。
-#include "../../../../../common/op_host/op_tiling/hccl_performance.h"
-#include "../../../../../common/op_host/op_tiling/matmul_performance.h"
-#include "../../../../../common/matmul/op_host/op_tiling/hccl_formulaic_tiling.h"
+// formulaic 路径在 arch35 被 GetTilingResult override 绕过，且符号对 executable 不可见；
+// 将依赖 TU 编入本用例对象以直接驱动 AllGatherPlusMMV2（与 op_kernel UT include .cpp 惯例一致）。
+#include "../../../../../common/op_host/op_tiling/hccl_performance.cpp"
+#include "../../../../../common/op_host/op_tiling/matmul_performance.cpp"
+#include "../../../../../common/op_host/op_tiling/hccl_formulaic_tiling.cpp"
 #include "../../../../op_host/op_tiling/all_gather_matmul_v2_formulaic_tiling.cpp"
 
 namespace {

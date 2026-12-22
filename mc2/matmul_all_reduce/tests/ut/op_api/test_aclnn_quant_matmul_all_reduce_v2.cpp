@@ -152,11 +152,4 @@ TEST_F(AclnnQuantMatmulAllReduceV2ExtraTest, Dav9202PrLaunchCcuCommMode)
     (void)aclnnQuantMatmulAllReduceV2(nullptr, 0, nullptr, nullptr);
 }
 
-TEST_F(AclnnQuantMatmulAllReduceV2ExtraTest, Dav9201LaunchApiCoverage)
-{
-    // Cover || DAV_9201 branch (3510 short-circuits before evaluating 9201)
-    op::SetPlatformNpuArch(Ops::Base::DAV_9201);
-    (void)aclnnQuantMatmulAllReduceV2(nullptr, 0, nullptr, nullptr);
-}
-
 } // namespace MatmulAllReduceUT

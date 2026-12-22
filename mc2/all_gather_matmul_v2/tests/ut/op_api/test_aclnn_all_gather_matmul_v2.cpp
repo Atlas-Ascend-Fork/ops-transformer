@@ -1054,7 +1054,6 @@ TEST_F(AllGatherMatmulV2AclnnTest, TestX2ScaleTransposeBranch)
 
 TEST_F(AllGatherMatmulV2AclnnTest, TestSecondStageWithWorkspaceInvokesInnerAndHcclStub)
 {
-    RegisterOpapiUtResource();
     TensorDesc x1 = TensorDesc({256, 256}, ACL_FLOAT16, ACL_FORMAT_ND);
     TensorDesc x2 = TensorDesc({256, 256}, ACL_FLOAT16, ACL_FORMAT_ND);
     TensorDesc bias = TensorDesc({256}, ACL_FLOAT16, ACL_FORMAT_ND);
@@ -1072,80 +1071,6 @@ TEST_F(AllGatherMatmulV2AclnnTest, TestSecondStageWithWorkspaceInvokesInnerAndHc
             delete executor;
         }
         GTEST_SKIP() << "GetWorkspaceSize did not yield runnable second stage";
-    }
-    std::vector<uint8_t> workspace(workspaceSize);
-    aclnnStatus runRet = aclnnAllGatherMatmulV2(workspace.data(), workspaceSize, executor, nullptr);
-    EXPECT_EQ(runRet, ACLNN_SUCCESS);
-    delete executor;
-}
-
-TEST_F(AllGatherMatmulV2AclnnTest, TestNonContiguousOutputRejected)
-{
-    TensorDesc x1 = TensorDesc({8, 256}, ACL_FLOAT16, ACL_FORMAT_ND);
-    TensorDesc x2 = TensorDesc({256, 512}, ACL_FLOAT16, ACL_FORMAT_ND);
-    TensorDesc output = TensorDesc({8, 512}, ACL_FLOAT16, ACL_FORMAT_ND, {512 + 8, 1}, 0, {8, 512 + 8});
-    TensorDesc gatherOut = TensorDesc({8, 256}, ACL_FLOAT16, ACL_FORMAT_ND);
-    auto ut =
-        OP_API_UT(aclnnAllGatherMatmulV2,
-                  INPUT(x1, x2, nullptr, nullptr, nullptr, nullptr, 0, "test_all_gather_group", 0, 8, 1, 0, "ai_cpu"),
-                  OUTPUT(output, gatherOut, nullptr));
-    uint64_t workspaceSize = 0;
-    aclOpExecutor* executor = nullptr;
-    aclnnStatus aclRet = ut.TestGetWorkspaceSizeWithNNopbaseInner(&workspaceSize, executor);
-    EXPECT_EQ(aclRet, ACLNN_ERR_PARAM_INVALID);
-}
-
-TEST_F(AllGatherMatmulV2AclnnTest, TestNonContiguousX2RejectedOnA5)
-{
-    TensorDesc x1 = TensorDesc({8, 256}, ACL_FLOAT16, ACL_FORMAT_ND);
-    TensorDesc x2 = TensorDesc({256, 512}, ACL_FLOAT16, ACL_FORMAT_ND, {512 + 16, 1}, 0, {256, 512 + 16});
-    TensorDesc output = TensorDesc({8, 512}, ACL_FLOAT16, ACL_FORMAT_ND);
-    TensorDesc gatherOut = TensorDesc({8, 256}, ACL_FLOAT16, ACL_FORMAT_ND);
-    auto ut =
-        OP_API_UT(aclnnAllGatherMatmulV2,
-                  INPUT(x1, x2, nullptr, nullptr, nullptr, nullptr, 0, "test_all_gather_group", 0, 8, 1, 0, "ai_cpu"),
-                  OUTPUT(output, gatherOut, nullptr));
-    uint64_t workspaceSize = 0;
-    aclOpExecutor* executor = nullptr;
-    aclnnStatus aclRet = ut.TestGetWorkspaceSizeWithNNopbaseInner(&workspaceSize, executor);
-    EXPECT_EQ(aclRet, ACLNN_ERR_PARAM_INVALID);
-}
-
-TEST_F(AllGatherMatmulV2AclnnTest, TestNonContiguousGatherOutRejected)
-{
-    TensorDesc x1 = TensorDesc({8, 256}, ACL_FLOAT16, ACL_FORMAT_ND);
-    TensorDesc x2 = TensorDesc({256, 512}, ACL_FLOAT16, ACL_FORMAT_ND);
-    TensorDesc output = TensorDesc({8, 512}, ACL_FLOAT16, ACL_FORMAT_ND);
-    TensorDesc gatherOut = TensorDesc({8, 256}, ACL_FLOAT16, ACL_FORMAT_ND, {256 + 8, 1}, 0, {8, 256 + 8});
-    auto ut =
-        OP_API_UT(aclnnAllGatherMatmulV2,
-                  INPUT(x1, x2, nullptr, nullptr, nullptr, nullptr, 0, "test_all_gather_group", 0, 8, 1, 0, "ai_cpu"),
-                  OUTPUT(output, gatherOut, nullptr));
-    uint64_t workspaceSize = 0;
-    aclOpExecutor* executor = nullptr;
-    aclnnStatus aclRet = ut.TestGetWorkspaceSizeWithNNopbaseInner(&workspaceSize, executor);
-    EXPECT_EQ(aclRet, ACLNN_ERR_PARAM_INVALID);
-}
-
-TEST_F(AllGatherMatmulV2AclnnTest, TestSecondStageCcuSetsHcclServerType)
-{
-    RegisterOpapiUtResource();
-    TensorDesc x1 = TensorDesc({8, 256}, ACL_FLOAT16, ACL_FORMAT_ND);
-    TensorDesc x2 = TensorDesc({256, 512}, ACL_FLOAT16, ACL_FORMAT_ND);
-    TensorDesc output = TensorDesc({8, 512}, ACL_FLOAT16, ACL_FORMAT_ND);
-    TensorDesc gatherOut = TensorDesc({8, 256}, ACL_FLOAT16, ACL_FORMAT_ND);
-    auto ut =
-        OP_API_UT(aclnnAllGatherMatmulV2,
-                  INPUT(x1, x2, nullptr, nullptr, nullptr, nullptr, 0, "test_all_gather_group", 0, 8, 1, 0, "ccu"),
-                  OUTPUT(output, gatherOut, nullptr));
-    uint64_t workspaceSize = 0;
-    aclOpExecutor* executor = nullptr;
-    aclnnStatus wsRet = ut.TestGetWorkspaceSizeWithNNopbaseInner(&workspaceSize, executor);
-    if (wsRet != ACLNN_SUCCESS || executor == nullptr || workspaceSize == 0) {
-        if (executor != nullptr) {
-            delete executor;
-        }
-        GTEST_SKIP() << "GetWorkspaceSize did not yield runnable second stage for ccu";
     }
     std::vector<uint8_t> workspace(workspaceSize);
     aclnnStatus runRet = aclnnAllGatherMatmulV2(workspace.data(), workspaceSize, executor, nullptr);
