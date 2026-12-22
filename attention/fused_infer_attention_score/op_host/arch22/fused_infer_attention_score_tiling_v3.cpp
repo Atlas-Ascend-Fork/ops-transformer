@@ -1129,6 +1129,9 @@ bool CheckSpecCondNoPA(int64_t tempQD, int64_t tempKD, int64_t tempVD)
 
 bool CheckSpecCondPA3Dim(int64_t tempQD, const gert::Shape& kShape, const gert::Shape& vShape, int64_t kvHeadNum)
 {
+    if (kvHeadNum <= 0) {
+        return false;
+    }
     int64_t tempKD = kShape.GetDim(DIM_2) / kvHeadNum;
     int64_t tempVD = vShape.GetDim(DIM_2) / kvHeadNum;
     int64_t blockSize = kShape.GetDim(DIM_1);
@@ -1188,6 +1191,9 @@ bool CheckSpecConditions(const gert::TilingContext* context)
     string inputLayoutStr = string(attrs->GetAttrPointer<char>(ATTR_INPUT_LAYOUT_INDEX));
     int64_t headNum = *(attrs->GetAttrPointer<int64_t>(ATTR_N_INDEX));
     int64_t kvHeadNum = *(attrs->GetAttrPointer<int64_t>(ATTR_NUM_KV_HEADS_INDEX));
+    if (kvHeadNum == 0) {
+        kvHeadNum = headNum;
+    }
     int32_t innerPrecise = static_cast<int32_t>(*(attrs->GetAttrPointer<int64_t>(ATTR_INNER_PRECISE_INDEX)));
     int32_t sparseMode = static_cast<int32_t>(*(attrs->GetAttrPointer<int64_t>(ATTR_SPARSE_MODE_INDEX)));
 

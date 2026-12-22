@@ -1309,6 +1309,14 @@ ge::graphStatus CheckFAISinglePara(const gert::TilingContext* context, bool isPa
         int64_t inputBlockSize = *(attrs->GetAttrPointer<int64_t>(ATTR_BLOCK_SIZE_INDEX));
         int64_t cacheBlockSize = 0;
         if (tempK->GetStorageShape().GetDimNum() == 3U) {
+            if (kvHeadNum == 0) {
+                kvHeadNum = *(attrs->GetAttrPointer<int64_t>(ATTR_N_INDEX));
+            }
+            OP_CHECK_IF(kvHeadNum <= 0,
+                        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
+                            context->GetNodeName(), "num_key_value_heads", std::to_string(kvHeadNum),
+                            "The resolved number of key/value heads must be greater than 0"),
+                        return ge::GRAPH_FAILED);
             tempKD = (tempK->GetStorageShape().GetDim(DIM_2)) / kvHeadNum;
             tempVD = (tempV->GetStorageShape().GetDim(DIM_2)) / kvHeadNum;
             cacheBlockSize = tempK->GetStorageShape().GetDim(DIM_1);
@@ -2539,6 +2547,16 @@ ge::graphStatus TilingFusedInferAttentionScore(gert::TilingContext* context)
         OP_LOGE_WITHOUT_REPORT("FusedInferAttentionScore", "tiling context is nullptr");
         return ge::GRAPH_FAILED;
     }
+    auto attrs = context->GetAttrs();
+    OP_CHECK_IF(attrs == nullptr,
+                OP_LOGE_WITHOUT_REPORT(context->GetNodeName(), "Attributes returned from GetAttrs() is a nullptr"),
+                return ge::GRAPH_FAILED);
+    const int64_t numHeads = *(attrs->GetAttrPointer<int64_t>(ATTR_N_INDEX));
+    OP_CHECK_IF(numHeads <= 0,
+                OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context->GetNodeName(), "num_heads", std::to_string(numHeads),
+                                                      "The value of num_heads must be greater than 0"),
+                return ge::GRAPH_FAILED);
+
     if (RouteToFia(context)) {
         return TilingFusedInferAttentionScoreV3(context);
     }
@@ -2551,10 +2569,6 @@ ge::graphStatus TilingFusedInferAttentionScore(gert::TilingContext* context)
 
     OP_CHECK_IF(CheckQKV(*context) != ge::GRAPH_SUCCESS,
                 OP_LOGE_WITHOUT_REPORT(context->GetNodeName(), "check query/key/value failed"),
-                return ge::GRAPH_FAILED);
-    auto attrs = context->GetAttrs();
-    OP_CHECK_IF(attrs == nullptr,
-                OP_LOGE_WITHOUT_REPORT(context->GetNodeName(), "Attributes returned from GetAttrs() is a nullptr"),
                 return ge::GRAPH_FAILED);
     const string inputLayoutStr = string(attrs->GetAttrPointer<char>(ATTR_INPUT_LAYOUT_INDEX));
     // 获取关键轴信息
