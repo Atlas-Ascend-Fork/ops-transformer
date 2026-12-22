@@ -190,9 +190,11 @@ __aicore__ inline void KernelMoeTokenUnpermuteWithEpSingleRow<T1, T2, T3, PROBS,
     this->pipe->InitBuffer(outque, 1, hidden_splited_length_align512 * sizeof(T1));
 
     // temp_buffer0 前段用于 FP32 累加，尾部 256B 用于单行归约比较位图；
-    // float 模板只用尾部位图，累加缓冲从 outque 分配。
-    this->pipe->InitBuffer(temp_buffer0, hidden_splited_length_align512 * sizeof(float) + 256);
-    if constexpr (!IsSameType<T1, float>::value) {
+    // float 模板只用 256B 位图，累加缓冲从 outque 分配，避免超出 host 的 UB 预算。
+    if constexpr (IsSameType<T1, float>::value) {
+        this->pipe->InitBuffer(temp_buffer0, 256);
+    } else {
+        this->pipe->InitBuffer(temp_buffer0, hidden_splited_length_align512 * sizeof(float) + 256);
         this->pipe->InitBuffer(temp_buffer1, hidden_splited_length_align512 * sizeof(float));
         this->token_tensor0 = this->temp_buffer0.template Get<float>();
         this->token_tensor1 = this->temp_buffer1.template Get<float>();
@@ -339,9 +341,11 @@ __aicore__ inline uint32_t KernelMoeTokenUnpermuteWithEpSingleRow<T1, T2, T3, PR
     constexpr int64_t maxCompareCount = 2048;
     // 单次搬运元素上限：保证 length*sizeof(T2) 收窄到 uint32 时不会回绕
     constexpr int64_t maxCopyElems = int64_t{1} << 20;
-    const int64_t scratchOffset =
-        ((this->hidden_splited_length + static_cast<int64_t>(ALIGN_512) - 1) & ~(static_cast<int64_t>(ALIGN_512) - 1)) *
-        static_cast<int64_t>(sizeof(float));
+    const int64_t scratchOffset = IsSameType<T1, float>::value ?
+                                      0 :
+                                      ((this->hidden_splited_length + static_cast<int64_t>(ALIGN_512) - 1) &
+                                       ~(static_cast<int64_t>(ALIGN_512) - 1)) *
+                                          static_cast<int64_t>(sizeof(float));
     LocalTensor<uint8_t> mask = this->temp_buffer0.template Get<uint8_t>()[scratchOffset];
     LocalTensor<uint64_t> maskWords = mask.template ReinterpretCast<uint64_t>();
     int64_t chunkLength = this->topk_chunk_length > 0 ? this->topk_chunk_length : this->top_k;
