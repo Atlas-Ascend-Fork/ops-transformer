@@ -666,7 +666,7 @@ aclnnStatus aclnnSparseFlashAttentionGradV2(
         - query为空Tensor：直接返回。
     - 当前只支持value和key完全一致的场景。
     <!-- npu="950,910b" id11 -->
-    - KV merge场景下（<term>Ascend 950PR&950DT系列产品</term> 与 <term>Atlas A2训练/推理系列产品</term>支持），value和dValueOut需传入空指针，dKeyOut返回dK+dV，不再单独返回dValue。
+    - KV merge场景下（<term>Ascend 950PR&950DT系列产品</term> 与 <term>Atlas A2系列产品</term>支持），value和dValueOut需传入空指针，dKeyOut返回dK+dV，不再单独返回dValue。
     <!-- end id11 -->
     - OSS Sink：传入 sinksOptional 时未提供 dSinksOptional 会返回 ACLNN_ERR_PARAM_INVALID。
     <!-- npu="950" id12 -->
