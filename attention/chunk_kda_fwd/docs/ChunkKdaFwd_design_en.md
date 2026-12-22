@@ -1,311 +1,194 @@
-# ChunkKdaFwd Operator Design Introduction
+# ChunkKdaFwd Design
 
-## 1 Design Objectives
+## 1 Scope and interface
 
-1. The top-level interface aligns with the non-CP FLA `chunk_kda_fwd`.
-2. No public operator prototype is added; the A5 specialization reuses the existing
-   `ChunkKdaFwd` L0 calling interface and the `chunk_kda_fwd` device kernel launch entry.
-3. A2/A3/A5 use the same mathematical definition; A5 retains the regbase dual-issue specialization.
-4. The input layout and the output layout are decoupled.
-5. FwdH is maintained separately by KDA under arch22/arch35, and supports key-wise gate and `state_v_first`.
+`ChunkKdaFwd` performs Prepare, FwdH and Finalize within one device kernel invocation, with `aclnnChunkKdaFwd` and the Python API providing the public entry points. A single L0 operator schedules all three stages using shared input, output and attribute definitions.
 
-## 2 Computation Process
+`use_gate_in_kernel` controls internal gate computation, `safe_gate` selects the activation, and `a_log`, `dt_bias` and `lower_bound` provide the corresponding parameters. `state_v_first` specifies the order of the final two dimensions of public state tensors.
 
-### 2.1 Interface Layering
+| Item | Contract |
+| --- | --- |
+| q/k/v | A common FP16 or BF16 dtype |
+| g and beta | Independently FP32 or BF16 |
+| Head dimensions | K and V are each independently 16, 32, 48, 64, 80, 96, 112 or 128 (K != V supported) |
+| Public chunk size C | 64 or 128 |
+| Layout | BSND, BNSD, TND or NTD |
+| States | FP32 initial/final state; public h has q's dtype |
+| Head mapping | HV is a positive multiple of H; value head $h_v$ maps to q/k head $\lfloor h_v/(H_V/H)\rfloor$ |
+| Platforms | arch22 for A2/A3; arch35 for A5 |
 
-```text
-raw g -> ChunkKdaFwd[
-    gate cumsum -> Prepare/Post-WU -> FwdH -> Finalize
-] -> attn_out
-```
+Non-square dimensions, unsupported dimensions and invalid alignment are rejected before launching the kernel. D does not select a local-memory resource tier.
 
-The interface call chain is divided by layer:
-
-```text
-cann_ops_transformer.ops.chunk_kda_fwd
-  -> PyTorch custom op registration and wrapper
-  -> aclnnChunkKdaFwd
-  -> ChunkKdaFwd L0 registration and launcher
-  -> chunk_kda_fwd device kernel launch entry
-  -> Gate / Prepare / Post-WU / FwdH / Finalize internal stages
-```
-
-`aclnnChunkKdaFwd` is responsible for contiguizing the public layouts, performing necessary view
-transformations, and calling the registered `ChunkKdaFwd` L0 interface once. The L0 launcher continues to
-use the `chunk_kda_fwd` device kernel launch entry. Gate, Prepare, Post-WU, FwdH, and Finalize are only
-internal computation stages of this kernel; no `ChunkKdaFwdPrepare`, `ChunkKdaFwdPostWu`, or
-`ChunkKdaFwdFinalize` L0 operators are registered. All information required for template selection is
-derived from existing inputs, shapes, and attributes; no public attributes or interface fields are added.
-
-### 2.2 Computation Stages
-
-#### 2.2.1 Gate Cumsum
-
-Converts the raw/activated gate into FP32 chunk-local log2 cumulative values:
+## 2 One launch, three stages
 
 ```text
-gamma = g                                                        use_gate_in_kernel=false
-gamma = -exp(A_log) * softplus(g + dt_bias)                      use_gate_in_kernel=true, safe_gate=false
-gamma = lower_bound * sigmoid(exp(A_log) * (g + dt_bias))        use_gate_in_kernel=true, safe_gate=true
-gk = chunk_local_cumsum(gamma) / ln(2)
+Python / ACLNN
+  → ChunkKdaFwd L0
+  → chunk_kda_fwd (MIX_AIC_1_2)
+      Prepare all chunks
+      SyncAll<false>()
+      FwdH, sequential chunks within each sequence/head
+      SyncAll<false>()
+      Finalize all chunks
 ```
 
-#### 2.2.2 Prepare
+Prepare and Finalize distribute chunk/head work. FwdH distributes sequence/head work. Complete intermediate results reside in shared GM, so a consumer does not depend on the identity of the producing core.
 
-Reads only `q/k/v/gk/beta` and variable-length metadata, and produces:
+Both barriers occur after an entire stage, outside loops whose iteration counts differ across cores. All AICs and both AIV children participate, including cores with no stage work. blockDim is bounded by simultaneously resident physical mixed-core groups, and batch scheduling is retained.
 
-```text
-Aqk, Akk, qg, w_seed, u_seed
-```
+The three compute stages use separate, non-overlapping TPipe scopes. Each stage drains asynchronous transfers and its ready/free protocol, destroys its TPipe, and reaches SyncAll before the next stage constructs a new TPipe. A `PIPE_ALL` follows Finalize's TPipe destruction. SDK construction and destruction therefore manage reserved events throughout their lifetime; a cross-stage Reset must not clear ownership records while preset signals remain unconsumed. Public exports after the first barrier share FwdH's scope. Their local Reset runs only on AIVs and leaves the AIC event pool intact. Resetting a pipe does not replace the matching waits for outstanding cross-core counters.
 
-```text
-qg[i] = q[i] * exp2(gk[i])
-w_seed[i] = beta[i] * k[i] * exp2(gk[i])
-u_seed[i] = beta[i] * v[i]
-```
+## 3 Computation
 
-The score dot product takes BF16/FP16 as input and accumulates in FP32. The `L` of `Akk=(I+L)^{-1}`, the
-identity matrix, diagonal block inversion, block merging, Cube inputs/accumulation, and workspace are all
-FP32, with HF32 explicitly disabled. The public `Akk` is written back as the q dtype only after the
-complete FP32 solve finishes.
+The equations below describe one valid chunk of one logical sequence and one value head. Let $1\le n\le C$ be the number of valid tokens in the chunk, $i,j\in\{0,\ldots,n-1\}$ the token indices, $d\in\{0,\ldots,D-1\}$ the valid channel index, and $\ell=n-1$ the last valid token. $H$ and $H_V$ are the q/k and value head counts, respectively. $q$ and $k$ use head $\lfloor h_v/(H_V/H)\rfloor$; all other inputs use the current value head $h_v$. Sequence, head and current-chunk indices are omitted.
 
-On A2/A3, score products keep the right matrix resident in one L1 B slot for `K<=128` and two slots
-for `K>128`, so prefetching the next K tile cannot wait on the unconsumed current tile. A V pipe
-barrier separates Aqk scaling from clamping and casting, including short tail chunks.
+$\odot$ denotes elementwise multiplication, $\cdot$ denotes matrix multiplication, and $2^X$ applies exponentiation elementwise. $\boldsymbol{\beta}$ is broadcast from each token to all valid channels. $s$ is the caller's `scale`, $T$ is the FP16/BF16 dtype of $q$, and $\operatorname{cast}_T$ and $\operatorname{fp32}$ convert to $T$ and FP32, respectively. The equations describe the valid-region mathematical relationships; padding and intermediate conversions follow the implementation rules below.
 
-#### 2.2.3 Post-WU
+### 3.1 Prepare
 
-Reads only `k/gk/w_seed/Akk/u_seed`, and produces:
+The gate parameters determine the activation, which is accumulated within each public chunk as log2 values $G$. Let $b_g$ and $b_s$ be the Boolean values of `use_gate_in_kernel` and `safe_gate`, $a$ the current head's `a_log`, $\delta_d$ its per-channel `dt_bias`, $\lambda$ the `lower_bound`, and $\sigma$ the sigmoid function:
 
-```text
-w, u, kg
-w = Akk @ w_seed
-u = Akk @ u_seed
-kg[i] = k[i] * exp2(gk[last] - gk[i])
-```
+$$
+\begin{aligned}
+\gamma_{i,d}
+&=\begin{cases}
+g_{i,d}, & b_g=0,\\
+-e^a\operatorname{softplus}(g_{i,d}+\delta_d), & b_g=1,\ b_s=0,\\
+\lambda\,\sigma\!\left(e^a(g_{i,d}+\delta_d)\right), & b_g=1,\ b_s=1,
+\end{cases}\\
+G_{i,d}&=\frac{1}{\ln 2}\sum_{r=0}^{i}\gamma_{r,d}.
+\end{aligned}
+$$
 
-When `H_v>H_k`, the scenario is GVA (Grouped Value Attention): each group of `H_v/H_k` consecutive Value
-heads shares one q/k head. When head numbering starts from 0, the q/k head corresponding to Value head
-`h_v` is numbered `floor(h_v/(H_v/H_k))`. The head loop of `Akk` runs over `H_v`, and the GVA mapping is
-converted only when q/k heads are read, avoiding duplication or omission based on `H_k`.
-Whether Post-WU is executed as a separate internal stage is decided by tiling. When the A5 dense-aligned
-fusion conditions are met, Prepare directly calls the Post-WU computation components; in other scenarios,
-the internal Post-WU stage is executed after Prepare finishes and completes synchronization. Both modes
-reuse the same `ChunkKdaFwd` L0 calling interface and device kernel launch entry.
+When use_gate_in_kernel is true, a_log is required. An absent dt_bias uses zero bias. Public gk contains G.
 
-#### 2.2.4 FwdH
+$$
+\begin{aligned}
+\mathrm{qg}_{i,d}&=q_{i,d}\,2^{G_{i,d}},\\
+\mathrm{kg}_{i,d}&=k_{i,d}\,2^{G_{\ell,d}-G_{i,d}},\\
+\mathrm{Aqk}_{i,j}&=\mathbf{1}_{j\le i}\,s\sum_{d=0}^{D-1}
+q_{i,d}k_{j,d}\,2^{G_{i,d}-G_{j,d}},\\
+L_{i,j}&=\mathbf{1}_{j<i}\,\beta_i\sum_{d=0}^{D-1}
+k_{i,d}k_{j,d}\,2^{G_{i,d}-G_{j,d}},\\
+\mathrm{Akk}&=(I_n+L)^{-1},\\
+w&=\mathrm{Akk}\cdot\left(\boldsymbol{\beta}\odot k\odot 2^G\right),\\
+u&=\mathrm{Akk}\cdot\left(\boldsymbol{\beta}\odot v\right).
+\end{aligned}
+$$
 
-Reads `kg/w/u/gk` and the optional `initial_state`, and computes the cross-chunk state update:
+Here $\mathbf{1}_{\mathcal P}$ is 1 when condition $\mathcal P$ holds and 0 otherwise, and $I_n$ is the $n\times n$ identity matrix. $\mathrm{Aqk}$, $L$ and $\mathrm{Akk}$ in these equations denote their $n\times n$ submatrices for valid tokens.
 
-```text
-v_new = u - w @ h_prev
-h_next = exp2(gk_last) * h_prev + kg^T @ v_new
-h[chunk] = h_prev
-final_state = h_after_last_chunk
-```
+BF16 with C=64 uses a cooperative Cube/Vector Prepare pipeline with four-head groups and valid-D input handling. C=128 uses a Vector path to solve the complete 128-token triangular system. FP16 uses this Vector path for both C values, forming $G_{i,d}-G_{j,d}$ in FP32 before exponentiation and dot products. This avoids overflowing FP16 by separately converting large exponential factors that subsequently cancel. C=128 includes all cross-block terms; two independent 64-token chunks are not equivalent. Aqk/Akk have public row stride C.
 
-Both arch22 and arch35 use the KDA private FwdH implementation inside the `ChunkKdaFwd` directory and do
-not depend on kernel source code of other operators. The cross-chunk `h_prev/h_next` is always stored in
-the FP32 workspace or the FP32 `final_state`; the public `h` is written back as a snapshot for backward
-only, in the q dtype, and cannot participate in the state update of the next chunk.
+For BF16 with C=128, score factors remain FP32 through the dot product, avoiding extra quantization before the triangular system is formed. For BF16 with C=64, $\boldsymbol{\beta}\odot v$ retains the FP32 product and is split into BF16 high and residual components:
 
-On A2/A3, Post-WU splits the output K dimension of the W product into at most 128-column tiles,
-and FwdH splits `kg^T@v_new` into at most 128-row tiles to respect L1/L0C capacity. Tail Vector
-Post-WU writes W into the existing FP32 scratch first. An AIV-to-AIC-to-AIV handshake confirms
-that both AIVs have finished reading the seed before copying W back to its aliased GM storage.
-The FwdH state-update fast path also requires the subblock matrix to fit its 32 KiB FP32 calculation
-buffer; larger matrices use the existing 16-row loop to avoid overlapping adjacent UB buffers.
+$$
+\begin{aligned}
+X&=\operatorname{fp32}(\boldsymbol{\beta})\odot\operatorname{fp32}(v),\\
+\mathrm{hi}&=\operatorname{cast}_{\mathrm{BF16}}(X),\\
+\mathrm{lo}_{i,d}
+&=\begin{cases}
+\operatorname{cast}_{\mathrm{BF16}}\!\left(X_{i,d}-\operatorname{fp32}(\mathrm{hi}_{i,d})\right),
+& \mathrm{hi}_{i,d}\text{ is finite},\\
+0, & \text{otherwise}.
+\end{cases}
+\end{aligned}
+$$
 
-#### 2.2.5 Finalize
+The products $\mathrm{Akk}\cdot\mathrm{hi}$ and $\mathrm{Akk}\cdot\mathrm{lo}$ accumulate into the same FP32 L0C before the final conversion to the public u dtype. A nonfinite high component uses a zero residual to preserve its nonfinite propagation. The high and residual components each use an RHS transfer and matrix product, reusing retired UB, L1 and GM buffers.
 
-Reads only `qg/Aqk/v_new/h` and computes with FP32 accumulation:
+Public qg excludes scale. A separate private qgScaled feeds Finalize. The caller's scale is preserved rather than being recomputed from PAD_DIM. Gate processing and required accumulations use FP32, with low-precision conversions at the defined intermediate boundaries.
 
-```text
-attn_out = scale * (qg @ h) + Aqk @ v_new
-```
+### 3.2 FwdH
 
-`scale` is applied after the first term completes the FP32 dot product; it is not pre-quantized into the
-BF16 `qg`.
+Workgroups distribute sequence/head tasks and process each head's public chunks in order. Arch22 assigns one head per group; arch35 pairs two heads from the same sequence. State recurrence is decomposed into the following matrix products and vector computations:
 
-`attn_out` is written out directly in BSND/TND inside the kernel. Intermediate quantities for backward
-remain in BNSD/NTD.
+$$
+\begin{aligned}
+\mathrm{hCompute}^{(c)}&=\operatorname{cast}_T(h_c),\\
+P&=w\cdot\mathrm{hCompute}^{(c)},\\
+\mathrm{v\_new}&=\operatorname{cast}_T\!\left(\operatorname{fp32}(u)-P\right),\\
+\Delta h_c&=\mathrm{kg}^{\mathsf T}\cdot\mathrm{v\_new},\\
+h_{c+1}&=2^{G_{\ell,:}}\odot h_c+\Delta h_c.
+\end{aligned}
+$$
 
-## 3 Numerical Design
+Here $c$ is the chunk index within the sequence, $h_c\in\mathbb R^{D\times D}$ is the KV-ordered state before the current chunk's update, and $\Delta h_c$ corresponds to `update` in the implementation. $2^{G_{\ell,:}}$ scales state rows along K and broadcasts along V. The superscript $\mathsf T$ denotes matrix transpose.
 
-- The `q`, `k`, `v`, and intermediate quantities stored in the input dtype in the formula serve as matmul
-  inputs, and matmuls use FP32 accumulation.
-- The $L$ of `Akk=(I+L)^{-1}`, the identity matrix, diagonal block inversion, block merging, Cube inputs,
-  and accumulation remain FP32, and HF32 is not enabled.
-- The computation of the cross-chunk state $h_c$ and `final_state` remains FP32; the low-precision snapshot
-  of the public `h` is not used to continue state propagation to the next chunk.
-- The two matmuls and the addition of `attn_out` use FP32 accumulation, and the result is converted to the
-  output dtype during the final write-back.
+Cube uses Catlass copies, MMAD and Fixpipe, producing FP32 P and update. On arch22, AIV0 holds the 128×128 FP32 recurrent state and AIV1 participates in the handshake. On arch35, each AIV holds one head's complete state, while Cube interleaves P0, P1, update0 and update1. The low-precision hCompute snapshot supplies matrix products without replacing the FP32 recurrent state.
 
-## 4 Output Layout and Recomputation
+Arch35 gives each AIV a separate P/update GM slot. Before producing that head's next P, Cube consumes its previous UPDATE_DONE to protect slot reuse. After the last chunk, both completion signals are consumed before leaving the sequence task. A missing odd-HV peer performs every handshake without accessing tensors. Empty sequences produce no signals and perform no waits.
 
-### 4.1 State Layout
+Arch35 uses one Vector Function call for v_new and one for the state update, processing fixed 128-column rows in registers. State multiplication and addition retain two FP32 roundings without FMA contraction. Arch22 uses the corresponding high-level Vector APIs. Both paths preserve transfer boundaries, output conversions and workgroup handshakes.
 
-Internal states uniformly use `[...,K,V]`. When `state_v_first=true`, L2 transposes the initial state
-before entering FwdH. The internal `hCompute` always remains head-major for Finalize to consume; the
-public `hOut` is converted to sequence-major at the L2 export boundary, with the order of the last two
-dimensions decided by `state_v_first`. `final_state` is arranged by sequence, consistent with the FLA
-top-level output.
+For C=128, P covers the whole chunk, update reduces over all valid tokens, and the public chunk advances the state once. h stores the state before that update. An empty sequence has no chunks and returns its initial state, or zeros, when final_state is requested.
 
-### 4.2 Recomputation Policy
+Initial/final states use canonical KV order inside the kernel. The ACLNN wrapper uses state_v_first to convert between the public state layout and internal KV order.
 
-L2 does not understand autograd recomputation policies. `final_state/gk/w/u/qg/kg/v_new/h` are mutually
-independent `OPTIONAL_OUTPUT` items; a non-null pointer indicates export, and a null pointer indicates that
-the result is not exposed. The arch35 fast path passes fixed ABI placeholders for hidden outputs, and
-tiling receives the actual intermediate results in the kernel workspace; the generic path uses the same
-rule. When a public output exists, it is used directly as the internal target.
+### 3.3 Finalize
 
-The PyTorch API wrapper layer aligns with the fla-org `chunk_kda_fwd` commit
-`0f0f0c97af39343855b43bbbaddcedfda5cb9d77`:
+$$
+\begin{aligned}
+\mathrm{qgScaled}&=s\,\mathrm{qg},\\
+\mathrm{attn\_out}
+&=\operatorname{cast}_T\!\left(
+\mathrm{qgScaled}\cdot\mathrm{hCompute}^{(c)}
++\mathrm{Aqk}\cdot\mathrm{v\_new}\right).
+\end{aligned}
+$$
 
-- `attn_out` is always returned.
-- `final_state` is returned only when `output_final_state=true`.
-- `gk` is returned when `use_gate_in_kernel=false` or `disable_recompute=true`.
-- `Aqk` is always returned.
-- `Akk` is always returned.
-- `w` is returned when `disable_recompute=true`.
-- `u` is returned when `disable_recompute=true`.
-- `qg` is returned when `disable_recompute=true`.
-- `kg` is returned when `disable_recompute=true`.
-- `v_new` is returned when `disable_recompute=true`.
-- `h` is returned when `disable_recompute=true` or `return_intermediate_states=true`.
-- `initial_state` is passed through as the original object by the Python layer; it is not an aclnn output.
+Both products accumulate into one FP32 L0C tensor before conversion to q's dtype. Output rows use 64-token tiles. For C=128, each tile's second product still reduces over the entire public chunk. Output is written directly as BSND/TND, with only D valid columns. Cube reads inputs directly through the GM-to-L1 path, while AIVs participate in the fused kernel's outer synchronization.
 
-The internal `hCompute` and the public `hOut` have two lifecycles: `hCompute` is the required head-major
-stage result from FwdH to Finalize, and the kernel workspace holds it when `hOut` is empty; when `hOut` is
-not empty, L2 provides a head-major temporary output and converts it to sequence-major at the export
-boundary. This rule aligns with the non-CP low-level 12-return-value interface; the 12th item
-`initial_state` is passed through as the original object by the Python layer.
+## 4 Fixed 128-dimensional resources
 
-## 5 Tiling Design
+PAD_DIM is 128, and `validKDim` / `validVDim` hold the caller's K and V. For a given architecture, dtype and C, every supported (K, V) pair uses the same UB/L1 capacities, layouts, buffer counts and reuse rules. Neither tiling keys nor resource tiers depend on K or V.
 
-A "template" in this document refers to a computation path selected by tiling or kernel conditions that
-has an independent data split or pipeline organization. Ordinary C++ `template` helpers used only for
-dtype, constant propagation, or code reuse are not listed separately as scenario templates.
-
-### 5.1 Interface and Implementation Directory
-
-`ChunkKdaFwd` retains one set of L0 registration, launcher, and the `op_kernel/chunk_kda_fwd.cpp` device
-kernel launch entry. The A2/A3 generic implementations are located in `op_kernel/*.h`, the A5
-specializations are located in `op_kernel/arch35/*.h`, and the A5 host derived options are located in
-`op_host/arch35/chunk_kda_fwd_tiling_impl.h`. The `.h` files of Prepare, Post-WU, and Finalize are internal
-computation components of the same kernel, not independent L0 operator interfaces.
-
-### 5.2 Compile-Time Shape Templates
-
-| tiling key | Compile-Time Constants | A2/A3 Implementation | A5 Implementation | Covered Scenarios |
-| --- | --- | --- | --- | --- |
-| `key=1` generic shape template | `COMPILE_BT/K/V=0/0/0` | Generic implementation in the root directory | Generic implementation in the root directory | Scenarios that do not satisfy `chunk=64,K=128,V=128`, including dense, tail, varlen, and GVA |
-| `key=2` chunk64/K128/V128 template | `COMPILE_BT/K/V=64/128/128` | Generic implementation in the root directory, using compile-time constants | `arch35` specialized implementation | dense, tail, varlen, and different head counts with `chunk=64,K=V=128` |
-
-`SetTilingKey` checks only chunk, K, and V, and does not check the SoC, layout, whether the input is
-varlen, or whether a tail block exists. Therefore, the tiling key represents a family of shape templates,
-not a platform, interface, or operator version. Platform differences are selected by the architecture
-branches compiled under the same key.
-
-### 5.3 A5 key2 Execution Combination Templates
-
-`ConfigureChunkKdaFwdArch35` derives four internal options from the instantiated states of existing inputs
-and outputs. The options are not public attributes and do not change the L0, aclnn L2, or Python
-interfaces.
-
-| Execution Combination | Selection Condition | Internal Stage Order |
+| Data | Private representation | Valid region |
 | --- | --- | --- |
-| standalone Gate | `computeGateInPrepare=false` | Gate executes fully and synchronizes, then Prepare starts |
-| Prepare inline Gate | BF16 q/k/v, raw g in FP32, `A_log` present, `use_gate_in_kernel=true`, and `safe_gate=true` | The Prepare AIV computes chunk-local gk in the gate-product pipeline |
-| A5 dense FwdH | BF16 and non-varlen, and `T % 64 == 0` | Uses the `ChunkKdaFwdFwdH` arch35 dense template |
-| Intra-stage pipeline fusion of Prepare/Post-WU | A5 key2, BF16, `safe_gate=true`, dense-aligned, and `H_v % 2 == 0`, and the next-row template is not selected | After the Prepare AIC produces data by head pair, it directly calls the Post-WU components to consume data in batches |
-| Intra-stage pipeline fusion of Post-WU/FwdH | The conditions of the previous row hold, Gate has already been computed inside Prepare, and `qg/v_new/h` are not exported | The dense FwdH directly completes the computation required for W/U and state propagation |
-| Independent internal Post-WU stage | Neither of the two Post-WU fusions is selected | `RunChunkKdaPostWu` is called after Prepare finishes synchronization |
-| Generic FwdH backend | FP16, varlen, non-aligned tail blocks, or conditions of dense FwdH not satisfied | Selects the KDA private `KdaFwdHTileShapes128/256` templates |
+| q/k/v, w/u/kg/qgScaled/v_new | 128 columns per token | Public GM accesses use D; padded multiplicands are zero |
+| gk | 128 FP32 columns per token | Padded activated gate and cumulative values are zero; exponential factors are one |
+| hCompute | 128×128, dtype T, per chunk/head | Both axes masked; public h writes K×V |
+| Recurrent state | 128×128 FP32 | Padded rows/columns start at zero; final writes K×V |
+| Aqk/Akk | C columns per token | Full public triangular matrix semantics |
 
-Therefore, "Prepare/Post-WU fusion" describes only the execution combinations that satisfy the conditions
-in the table; it does not mean that all key2 scenarios remove the internal Post-WU stage. In particular,
-varlen and non-aligned tail blocks use the independent internal Post-WU stage.
+Padding is defined on every buffer reuse. Zeroing raw gate alone is insufficient; padded channels must remain neutral after gate activation. Token tails and padded head dimensions have separate masks.
 
-### 5.4 Gate and Prepare Internal Templates
+FwdH allocates 32 KiB each for L1 A/B and L0A/L0B, and 64 KiB for L0C. Each AIV holding state uses a fixed 162 KiB UB allocation: FP32 state, low-precision state/input storage, a shared FP32 P/update buffer, and temporary rows. This applies to AIV0 on arch22 and both AIVs on arch35. Finalize uses the same matrix product component. These allocations do not vary with D.
 
-| Template | Selection Condition | Main Implementation |
+On arch35, Cube omits L1 clearing when M/N/K are multiples of 16 and transfers completely overwrite the consumed fractals. A partial token fractal is still cleared first. This condition changes neither local capacities and slots nor the 128-wide padding strategy for public D. The producing stage still zeros D padding in the inputs.
+
+## 5 Workspace and synchronization lifetime
+
+| Buffer | Producer | Last consumer |
 | --- | --- | --- |
-| Gate generic chunk-cumsum | standalone Gate | Reuses `KdaGateCumsum::DispatchKdaGateCumsum`, supporting raw/activated gates and safe true/false |
-| Gate/Prepare arch35 regbase | A5 key2, BF16, raw FP32, `A_log`, and safe gate | 16-row gate tiles and two sets of UB staging, with MTE2 and VEC overlapped; gk, qg, w seed, and kg factors are generated in batches |
-| Prepare generic score/solve | key1, and A2/A3 key2 | Generic Aqk/Akk MMAD, causal mask, triangular solve, and seed write-back |
-| Prepare arch35 key2 generic boundary | A5 key2 scenarios that miss batched fusion, including odd heads, safe false, tail, and varlen | Retains the same mathematical definition, using a bounded score queue, AIC/AIV handshaking, and a padded tail |
-| Prepare arch35 safe-gate head-pair | A5 key2, safe gate, and `H_v % 2 == 0` | Two head lanes sharing two levels of score queues; 32-row score blocks; Akk solve overlapped with subsequent score movement |
-| Prepare arch35 full-chunk fused-score | The previous row with `curT=64`, hitting the fused Post-WU | The two QK/Akk MMADs use a manual L1/L0 pipeline, and the Aqk/Akk masks and beta seeds are completed before write-back |
+| gk, w, u, kg | Prepare | FwdH and optional public export |
+| qgScaled, Aqk | Prepare | Finalize |
+| qg, Akk | Prepare | Saved public outputs |
+| hCompute, v_new | FwdH | Finalize and optional public export |
+| P/update scratch | FwdH Cube | One slot per group on arch22; one per paired AIV on arch35; reusable after acknowledgement |
 
-### 5.5 Post-WU Internal Templates
+Private token tensors use BNSD/NTD with stride 128. hCompute is `[batch,chunks,HV,128,128]`. The L0 public h buffer is head-first; ACLNN converts it to the public chunk-first form and applies state_v_first to its final axes.
 
-| Template | Selection Condition | Main Implementation |
-| --- | --- | --- |
-| Post-WU generic template | key1, and A2/A3 key2 | Generic Cube/Vector computes `w=Akk@w_seed` and `u=Akk@u_seed`, and generates kg |
-| Post-WU arch35 full-chunk head-pair | A5 key2, `curT=64`, and fusion combination | At most 4 chunk tasks per batch and two head lanes per task; consumed directly after Prepare produces |
-| Post-WU arch35 full-chunk standalone | A5 key2, `curT=64`, and not fused | W/U uses two sets of MTE2 staging with the MMAD/Fixpipe pipeline; Kg uses 16-row tiles and 32-row double buffering |
-| Post-WU arch35 tail 16-63 | A5 key2, `16<=curT<64` | Padded Cube and write-back by valid rows, retaining the generic tail block synchronization protocol |
-| Post-WU arch35 BF16 sub-16 | A5 key2, BF16, and `1<=curT<16` | `ComputeTailWuRegbaseArch35` fully stages the W/U seeds and Akk first; a single AIV accumulates in FP32 regbase and writes back, avoiding cross-AIV read/write contention when the W seed and W output reuse memory in place |
-| Post-WU arch35 sub-16 fallback | A5 key2, non-BF16, and `1<=curT<16` | Uses the generic row-by-row Vector path; key1 and A2/A3 are covered by the Post-WU generic template |
+For the C=64 BF16 residual, arch35 reuses retired gate UB, Q-context GM and score L1. The RHS ready/free protocol covers all three RHS planes. Arch22 temporarily stores the residual in private u and finishes reading it before the final u store. It reuses temporary L1 only after the inverse computation retires, and returns lane-free after the last L1 read. Consecutive accumulation into the same L0C uses a PIPE_M barrier where required by the MMAD small-matrix constraint.
 
-The worst-case staging of the Post-WU sub-16 template is
-`2*15*128*sizeof(BF16)+15*64*sizeof(BF16)=9,600 B`, and no workspace or public output is added.
+A null optional output disables only its public write. Required private workspace remains available. Prepare outputs are exported after the first global barrier without overwriting downstream inputs.
 
-### 5.6 FwdH Internal Templates
+FwdH pairs H_READY, P_READY, V_READY, D_READY and UPDATE_DONE operations. A2/A3 use mode 2; A5 uses mode 4 with the 16-ID peer offset. IDs 0, 2, 4, 6 and 8 avoid reserved synchronization/transfer IDs. Local events are allocated for the actual producer/consumer pipes, waited on, and released. No stage leaves outstanding counters for the next stage.
 
-| Template | Selection Condition | Main Implementation |
-| --- | --- | --- |
-| `KdaFwdHTileShapes128` | Generic backend and `V<=128` | KDA private arch22/arch35 FwdH; on arch22, complete chunks and chunks of at least 16 rows compute `kg^T@v_new` with Cube MMAD using BF16 inputs and FP32 accumulation, and only sub-16 tail blocks use the bounded Vector fallback; cross-chunk states remain FP32; supports dense/varlen/tail |
-| `KdaFwdHTileShapes256` | Generic backend and `128<V<=256` | Chunked with V=256; other semantics are the same as the 128 template |
-| `ChunkKdaFwdFwdH` arch35 dense | A5 key2, BF16, non-varlen, and `T%64=0` | 16-token sub-chunks and 4-slot L1 staging, with AIC MMAD/Fixpipe cooperating with AIV gate/state updates |
-| arch35 dense fused Post-WU/FwdH | `fusePostWuIntoFwdH=true` | FwdH directly forms W/U and v_new from the Prepare seeds and does not export the unrequested qg/v_new/h |
+## 6 Organization and validation
 
-The state, W, and v_new L1 slots of the arch35 dense FwdH use ready/free credits to protect reuse. After
-the last task completes, the AIV explicitly consumes the terminal free credit returned by the AIC before
-exiting the kernel, preventing unconsumed credits from entering subsequent executions.
+```text
+op_kernel/
+  chunk_kda_fwd.cpp
+  chunk_kda_fwd_tiling_key.h
+  chunk_kda_fwd_struct.h
+  arch22/, arch35/
+    chunk_kda_pipeline.h
+    prepare/
+    fwdh/
+    finalize/
+```
 
-### 5.7 Finalize Internal Templates
+The root directory contains the kernel entry, tiling keys and argument structures. Each architecture directory implements its own three-stage pipeline with independent include dependencies. Public C selects the tiling key, while operator registration selects dtype. D is only a valid-region parameter.
 
-| Template | Selection Condition | Main Implementation |
-| --- | --- | --- |
-| Finalize generic template | key1, and A2/A3 key2 | Generic Cube computes the two matmuls, and the AIV completes the FP32 addition, type conversion, and sequence-major write-back |
-| Finalize arch35 dense-aligned pipeline | A5 key2, non-varlen, and `T%64=0` | `ProcessOutAicPipelinedArch35` uses dual L1 slots so that MTE2 of the next output tile overlaps with the current MTE1/MMAD/Fixpipe |
-| Finalize arch35 full-chunk staged | A5 key2, `curT=64`, and dense-aligned pipeline not hit | Computes `scale*(qg@h)` and `Aqk@v_new` in stages, keeping FP32 intermediate results |
-| Finalize arch35 tail 16-63 | A5 key2, `16<=curT<64` | Padded Cube computes the two results, and the AIV adds them by valid rows and writes back |
-| Finalize arch35 BF16 sub-16 | A5 key2, BF16, and `1<=curT<16` | `ComputeTailOutputRegbaseRows` stages h, v_new, qg, and Aqk at one time, and after a single MTE2-to-V handoff directly accumulates the two terms in FP32 regbase, bypassing the tail block scalar EventID chain |
-| Finalize arch35 sub-16 fallback | A5 key2, non-BF16, and `1<=curT<16` | Generic FP32 Vector row-by-row reduction; key1 and A2/A3 are covered by the Finalize generic template |
-
-The worst-case staging of the Finalize sub-16 template is
-`(128*128+2*15*128+15*16)*sizeof(BF16)=40,928 B`, which is smaller than the existing `40,960 B` of
-`gateWritebackBuf_` under key2 BF16. Therefore, the threshold is fixed at 16 and does not depend on
-runtime probing.
-
-All templates keep the same formulas, public output order, optional output semantics, and layout contract.
-Template selection must not change the interfaces of `ChunkKdaFwd` L0, `aclnnChunkKdaFwd`, or
-`cann_ops_transformer.ops.chunk_kda_fwd`.
-
-## 6 Pipeline Design
-
-- The right matrix of Prepare resides in L1, avoiding repeated movement and transposition of K/K^T.
-- The AIC organizes MTE2, MTE1, Cube, and Fixpipe with L1/L0 double buffering.
-- The AIV uses input staging ping-pong so that MTE2 of the next tile overlaps with VEC of the current tile.
-- The A5 VEC path uses regbase dual-issue; the main numerical computation remains FP32.
-- Inter-sub-chunk merging uses an independent workspace region to avoid blocking the main tile pipeline.
-
-Performance conclusions use only `msopprof`. Target regression cases are maintained by the test directory
-of this operator. For the A5 H96/T16K, K=V=128, chunk=64, and BF16 key scenario, the target value is
-10 ms; the gating check reads all valid samples of the `ChunkKdaFwd` main kernel and of the `beta` layout
-conversion for BSND inputs, and conservatively accumulates the maximum of each of the two components. The
-check fails if the total exceeds 11 ms or if no valid sample is collected for either component. The same
-key scenario is executed 50 consecutive times with non-zero inputs, and `attn_out/final_state/Aqk/Akk`
-must be binary identical.
-
-## 7 Verification Matrix
-
-- Platforms: A2/A3/A5.
-- dtypes: FP16/BF16.
-- layouts: BSND/BNSD/TND/NTD.
-- gates: raw/activated, safe true/false.
-- Shapes: K=128, V=128/256, chunk=64/128, dense/varlen/tail/GVA.
-- Attributes: final state, recomputation policy, and `state_v_first`.
+Validation must cover A2/A5 builds, all 10000 frozen ATK main cases, FP16/small-D/C128 supplements, negative checks for each public constraint, memory and determinism coverage for every tiling key, and msopprof measurements on representative shapes. Every requested intermediate output is compared. Actual execution records determine test status; this design does not assert that validation has passed.

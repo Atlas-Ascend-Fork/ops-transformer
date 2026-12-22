@@ -65,6 +65,31 @@ def test_optional_output_matrix(options, present):
             assert output is None, f"output {index} must not be materialized"
 
 
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+@pytest.mark.parametrize("chunk_size", [64, 128])
+@pytest.mark.parametrize("dim", [16, 32, 48, 64, 80, 96, 112, 128])
+def test_padding_is_independent_of_previous_dimension(dtype, chunk_size, dim):
+    inputs = make_inputs(tokens=chunk_size + 1, dim=dim, dtype=dtype)
+    expected = run(inputs, chunk_size=chunk_size, disable_recompute=True)
+    # Reuse device allocations after a different logical D has filled the same
+    # physical 128-dimensional kernel buffers.
+    run(
+        make_inputs(tokens=chunk_size + 1, dim=128, dtype=dtype, seed=731),
+        chunk_size=chunk_size,
+        disable_recompute=True,
+    )
+    actual = run(inputs, chunk_size=chunk_size, disable_recompute=True)
+    synchronize()
+    assert_binary_equal(actual, expected)
+    assert actual[0].shape == (1, chunk_size + 1, 2, dim)
+    assert actual[1].shape == (1, 2, dim, dim)
+    assert actual[3].shape[-1] == chunk_size
+    assert actual[4].shape[-1] == chunk_size
+    assert actual[10].shape == (1, 2, 2, dim, dim)
+    for output in actual[:11]:
+        assert torch.isfinite(output).all().item()
+
+
 def test_bf16_gate_parameters_match_promoted_fp32():
     inputs = make_inputs(tokens=64)
     inputs.a_log = inputs.a_log.to(torch.bfloat16)
@@ -112,3 +137,42 @@ def test_state_v_first_layout_contract():
     synchronize()
     assert_close(vk_outputs[0], kv_outputs[0])
     assert_close(vk_outputs[1], kv_outputs[1].transpose(-1, -2).contiguous())
+
+
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+@pytest.mark.parametrize("chunk_size", [64, 128])
+@pytest.mark.parametrize("k_dim,v_dim", [(128, 64), (64, 128), (32, 96)])
+def test_unequal_k_and_v_dimensions(dtype, chunk_size, k_dim, v_dim):
+    inputs = make_inputs(tokens=chunk_size + 5, dim=k_dim, v_dim=v_dim, dtype=dtype)
+    initial = torch.randn((1, 2, k_dim, v_dim), dtype=torch.float32).npu() * 0.01
+    kv_outputs = run(
+        inputs,
+        chunk_size=chunk_size,
+        initial_state=initial,
+        disable_recompute=True,
+        state_v_first=False,
+    )
+    vk_outputs = run(
+        inputs,
+        chunk_size=chunk_size,
+        initial_state=initial.transpose(-1, -2).contiguous(),
+        disable_recompute=True,
+        state_v_first=True,
+    )
+    synchronize()
+    assert kv_outputs[0].shape == (1, chunk_size + 5, 2, v_dim)
+    assert kv_outputs[1].shape == (1, 2, k_dim, v_dim)
+    assert kv_outputs[2].shape == (1, 2, chunk_size + 5, k_dim)
+    assert kv_outputs[5].shape == (1, 2, chunk_size + 5, k_dim)
+    assert kv_outputs[6].shape == (1, 2, chunk_size + 5, v_dim)
+    assert kv_outputs[7].shape == (1, 2, chunk_size + 5, k_dim)
+    assert kv_outputs[8].shape == (1, 2, chunk_size + 5, k_dim)
+    assert kv_outputs[9].shape == (1, 2, chunk_size + 5, v_dim)
+    assert kv_outputs[10].shape == (1, 2, 2, k_dim, v_dim)
+    assert vk_outputs[1].shape == (1, 2, v_dim, k_dim)
+    assert vk_outputs[10].shape == (1, 2, 2, v_dim, k_dim)
+    assert_close(vk_outputs[0], kv_outputs[0])
+    assert_close(vk_outputs[1], kv_outputs[1].transpose(-1, -2).contiguous())
+    assert_close(vk_outputs[10], kv_outputs[10].transpose(-1, -2).contiguous())
+    for output in kv_outputs[:11]:
+        assert torch.isfinite(output).all().item()

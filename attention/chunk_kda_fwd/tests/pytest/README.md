@@ -16,7 +16,8 @@
 | 测试项 | 覆盖内容 |
 | --- | --- |
 | 输入布局 | BSND、BNSD、TND、NTD |
-| 数据类型 | BFLOAT16主输入，FLOAT32 gate，BFLOAT16、FLOAT32 `A_log`和`dt_bias` |
+| 数据类型 | FLOAT16、BFLOAT16主输入，FLOAT32 gate，BFLOAT16、FLOAT32 `A_log`和`dt_bias` |
+| 固定资源与padding | K=V=16、32、48、64、80、96、112、128；C=64/128；先调用D=128，再核对各D的全部输出逐位一致 |
 | 可选输出 | 默认返回、`return_intermediate_states=True`、`disable_recompute=True` |
 | 变长序列 | NTD，`cu_seqlens=[0,64,65]`，序列尾块长度为1 |
 | 状态布局 | `state_v_first=False`和`state_v_first=True` |

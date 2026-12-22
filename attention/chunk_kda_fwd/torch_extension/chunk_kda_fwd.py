@@ -83,6 +83,7 @@ def _total_chunks(seqlen, shape_spec):
 
 def _shape_contract(q, v, layout, shape_spec, state_v_first):
     dims = _layout_dimensions(q, v, layout)
+    _check_head_dimensions(dims.k_dim, dims.v_dim)
     seq_num = (
         len(shape_spec.cu_seqlens) - 1
         if shape_spec.cu_seqlens is not None
@@ -124,6 +125,16 @@ def _shape_contract(q, v, layout, shape_spec, state_v_first):
     return _OutputShapes(
         attn_shape, matrix_shape, k_shape, v_shape, state_shape, h_shape
     )
+
+
+def _check_head_dimensions(k_dim, v_dim):
+    valid_k = 16 <= k_dim <= 128 and k_dim % 16 == 0
+    valid_v = 16 <= v_dim <= 128 and v_dim % 16 == 0
+    if not (valid_k and valid_v):
+        raise ValueError(
+            "chunk_kda_fwd: K and V must each be multiples of 16 in [16, 128], "
+            f"got K={k_dim}, V={v_dim}."
+        )
 
 
 class ChunkKdaFwdOpBuilder(OpBuilder):
@@ -337,6 +348,8 @@ def chunk_kda_fwd(
     layout: str = "BSND",
 ) -> Tuple[Optional[torch.Tensor], ...]:
     """Execute chunk KDA forward through ``aclnnChunkKdaFwd``."""
+    if q.ndim > 0 and v.ndim > 0:
+        _check_head_dimensions(q.shape[-1], v.shape[-1])
     host_cu_seqlens = _to_int_tuple(cu_seqlens_cpu, "cu_seqlens_cpu")
     if host_cu_seqlens is not None:
         if cu_seqlens is not None and not isinstance(cu_seqlens, torch.Tensor):

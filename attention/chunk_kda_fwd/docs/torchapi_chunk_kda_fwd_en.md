@@ -108,11 +108,11 @@ When the return condition is not satisfied, the corresponding item is `None`. Op
 ## Constraints
 
 - `H` and `HV` must be positive integers, satisfying `HV >= H`, `HV <= 128`, and `HV % H == 0`.
-- `K` and `V` must be within the range [16, 256] and both be multiples of 16.
+- `K` and `V` must each be multiples of 16 in [16, 128] (`K != V` is supported). Invalid dimensions are rejected before launching the kernel.
 - The data types of `q`, `k`, and `v` must be the same.
 - When `use_gate_in_kernel=true`, `A_log` must be passed in, and `dt_bias` is optional.
 - When `safe_gate=true` and `use_gate_in_kernel=true`, `lower_bound` must be within the range [-5, 0).
-- Rank-4 variable-length input requires `B=1`. Variable-length input supports at most 1024 logical sequences.
+- Rank-4 variable-length input requires `B=1`.
 - `layout` only describes the input layout. `attn_out` is fixed to sequence-major, and reverse intermediate quantities are fixed to head-major.
 - Deterministic computation is supported by default.
 

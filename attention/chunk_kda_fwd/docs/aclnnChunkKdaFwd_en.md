@@ -189,17 +189,17 @@ aclnnStatus aclnnChunkKdaFwd(
   | lowerBound | Input | Lower bound of the bounded gate. | When `safeGate=true` and `useGateInKernel=true`, the value range is [-5,0). | DOUBLE | - | - | - |
   | useGateInKernel | Input | Whether to compute the activated gate from the raw gate inside the operator. | Takes the value true or false. | BOOL | - | - | - |
   | stateVFirst | Input | Whether the status tensor uses (V,K) as the order of the last two dimensions. | Takes the value true or false. | BOOL | - | - | - |
-  | attnOut | Output | Attention output in the formula. | Does not support null tensor. The data type must be consistent with `q` and is fixed to the sequence-major layout. | FLOAT16, BFLOAT16 | ND | Four-dimensional input: [B,S,HV,V]<br>Three-dimensional input: [T,HV,V] | × |
-  | finalStateOut | Optional Outputs | Status $h_M$ updated by the last chunk of each logical sequence. | nullptr can be passed in, indicating not exporting this result. The order of the last two dimensions is determined by `stateVFirst`. | FLOAT32 | ND | `stateVFirst=false`: [N,HV,K,V]<br>`stateVFirst=true`: [N,HV,V,K] | × |
-  | gkOut | Optional Outputs | Cumulative gate with base 2 within a chunk. | nullptr can be passed in, indicating not exporting this result. Fixed to the head-major layout. | FLOAT32 | ND | Four-dimensional input: [B,HV,S,K]<br>Three-dimensional input: [HV,T,K] | × |
-  | aqkOut | Output | Query-Key coefficient matrix $Aqk$ within a chunk. | Does not support null tensor. The data type must be consistent with `q` and is fixed to the head-major layout. | FLOAT16, BFLOAT16 | ND | Four-dimensional input: [B,HV,S,C]<br>Three-dimensional input: [HV,T,C] | × |
-  | akkOut | Output | Triangular inversion result $Akk$ within a chunk. | Does not support null tensor. The data type must be consistent with `q` and is fixed to the head-major layout. | FLOAT16, BFLOAT16 | ND | Four-dimensional input: [B,HV,S,C]<br>Three-dimensional input: [HV,T,C] | × |
-  | wOut | Optional Outputs | Intermediate quantity $w$ in the formula. | nullptr can be passed in, indicating not exporting this result. If passed in, the data type must be consistent with `q` and is fixed to the head-major layout. | FLOAT16, BFLOAT16 | ND | Four-dimensional input: [B,HV,S,K]<br>Three-dimensional input: [HV,T,K] | × |
-  | uOut | Optional Outputs | Intermediate quantity $u$ in the formula. | nullptr can be passed in, indicating not exporting this result. If passed in, the data type must be consistent with `q` and is fixed to the head-major layout. | FLOAT16, BFLOAT16 | ND | Four-dimensional input: [B,HV,S,V]<br>Three-dimensional input: [HV,T,V] | × |
-  | qgOut | Optional Outputs | Gate-scaled Query. | nullptr can be passed in, indicating not exporting this result. If passed in, the data type must be consistent with `q` and is fixed to the head-major layout. | FLOAT16, BFLOAT16 | ND | Four-dimensional input: [B,HV,S,K]<br>Three-dimensional input: [HV,T,K] | × |
-  | kgOut | Optional Outputs | Gate-scaled Key. | nullptr can be passed in, indicating not exporting this result. If passed in, the data type must be consistent with `q` and is fixed to the head-major layout. | FLOAT16, BFLOAT16 | ND | Four-dimensional input: [B,HV,S,K]<br>Three-dimensional input: [HV,T,K] | × |
-  | vNewOut | Optional Outputs | Value after status correction. | nullptr can be passed in, indicating not exporting this result. If passed in, the data type must be consistent with `q` and is fixed to the head-major layout. | FLOAT16, BFLOAT16 | ND | Four-dimensional input: [B,HV,S,V]<br>Three-dimensional input: [HV,T,V] | × |
-  | hOut | Optional Outputs | Status $h_c$ before computation of each chunk. | nullptr can be passed in, indicating not exporting this result. If passed in, the data type must be consistent with `q`, and it is fixed to the sequence-major layout, with the order of the last two dimensions determined by `stateVFirst`. | FLOAT16, BFLOAT16 | ND | Four-dimensional input and `stateVFirst=false`: [B,NC,HV,K,V]<br>Four-dimensional input and `stateVFirst=true`: [B,NC,HV,V,K]<br>Three-dimensional input and `stateVFirst=false`: [NC,HV,K,V]<br>Three-dimensional input and `stateVFirst=true`: [NC,HV,V,K] | × |
+  | attnOut | Output | Attention output in the formula. | Does not support null tensor. The data type must be consistent with `q` and is fixed to the sequence-major layout. | FLOAT16, BFLOAT16 | ND | Four-dimensional input: [B,S,HV,V]<br>Three-dimensional input: [T,HV,V] | √ |
+  | finalStateOut | Optional Outputs | Status $h_M$ updated by the last chunk of each logical sequence. | nullptr can be passed in, indicating not exporting this result. The order of the last two dimensions is determined by `stateVFirst`. | FLOAT32 | ND | `stateVFirst=false`: [N,HV,K,V]<br>`stateVFirst=true`: [N,HV,V,K] | √ |
+  | gkOut | Optional Outputs | Cumulative gate with base 2 within a chunk. | nullptr can be passed in, indicating not exporting this result. Fixed to the head-major layout. | FLOAT32 | ND | Four-dimensional input: [B,HV,S,K]<br>Three-dimensional input: [HV,T,K] | √ |
+  | aqkOut | Output | Query-Key coefficient matrix $Aqk$ within a chunk. | Does not support null tensor. The data type must be consistent with `q` and is fixed to the head-major layout. | FLOAT16, BFLOAT16 | ND | Four-dimensional input: [B,HV,S,C]<br>Three-dimensional input: [HV,T,C] | √ |
+  | akkOut | Output | Triangular inversion result $Akk$ within a chunk. | Does not support null tensor. The data type must be consistent with `q` and is fixed to the head-major layout. | FLOAT16, BFLOAT16 | ND | Four-dimensional input: [B,HV,S,C]<br>Three-dimensional input: [HV,T,C] | √ |
+  | wOut | Optional Outputs | Intermediate quantity $w$ in the formula. | nullptr can be passed in, indicating not exporting this result. If passed in, the data type must be consistent with `q` and is fixed to the head-major layout. | FLOAT16, BFLOAT16 | ND | Four-dimensional input: [B,HV,S,K]<br>Three-dimensional input: [HV,T,K] | √ |
+  | uOut | Optional Outputs | Intermediate quantity $u$ in the formula. | nullptr can be passed in, indicating not exporting this result. If passed in, the data type must be consistent with `q` and is fixed to the head-major layout. | FLOAT16, BFLOAT16 | ND | Four-dimensional input: [B,HV,S,V]<br>Three-dimensional input: [HV,T,V] | √ |
+  | qgOut | Optional Outputs | Gate-scaled Query. | nullptr can be passed in, indicating not exporting this result. If passed in, the data type must be consistent with `q` and is fixed to the head-major layout. | FLOAT16, BFLOAT16 | ND | Four-dimensional input: [B,HV,S,K]<br>Three-dimensional input: [HV,T,K] | √ |
+  | kgOut | Optional Outputs | Gate-scaled Key. | nullptr can be passed in, indicating not exporting this result. If passed in, the data type must be consistent with `q` and is fixed to the head-major layout. | FLOAT16, BFLOAT16 | ND | Four-dimensional input: [B,HV,S,K]<br>Three-dimensional input: [HV,T,K] | √ |
+  | vNewOut | Optional Outputs | Value after status correction. | nullptr can be passed in, indicating not exporting this result. If passed in, the data type must be consistent with `q` and is fixed to the head-major layout. | FLOAT16, BFLOAT16 | ND | Four-dimensional input: [B,HV,S,V]<br>Three-dimensional input: [HV,T,V] | √ |
+  | hOut | Optional Outputs | Status $h_c$ before computation of each chunk. | nullptr can be passed in, indicating not exporting this result. If passed in, the data type must be consistent with `q`, and it is fixed to the sequence-major layout, with the order of the last two dimensions determined by `stateVFirst`. | FLOAT16, BFLOAT16 | ND | Four-dimensional input and `stateVFirst=false`: [B,NC,HV,K,V]<br>Four-dimensional input and `stateVFirst=true`: [B,NC,HV,V,K]<br>Three-dimensional input and `stateVFirst=false`: [NC,HV,K,V]<br>Three-dimensional input and `stateVFirst=true`: [NC,HV,V,K] | √ |
   | workspaceSize | Output | Returns the workspace size to be applied on the Device side. | The unit is byte. | - | - | - | - |
   | executor | Output | Returns the operator executor. | Contains the operator computation flow. | - | - | - | - |
 
@@ -212,7 +212,7 @@ aclnnStatus aclnnChunkKdaFwd(
   | Return Value | Error Code | Description |
   | --- | --- | --- |
   | ACLNN_ERR_PARAM_NULLPTR | 161001 | `q`, `k`, `v`, `g`, `beta`, `attnOut`, `aqkOut`, or `akkOut` is a null pointer; or `aLogOptional` is a null pointer when `useGateInKernel=true`. |
-  | ACLNN_ERR_PARAM_INVALID | 161002 | The shape, data type, data format, layout, chunk metadata, or attribute value of the input or output is out of the supported range. |
+  | ACLNN_ERR_PARAM_INVALID | 161002 | The shape, data type, data format, layout, chunk metadata, or attribute value is out of the supported range. |
 
 ## aclnnChunkKdaFwd
 
@@ -239,10 +239,9 @@ aclnnStatus aclnnChunkKdaFwd(
 - Dimension Constraints:
   - B, S, T, H, HV, K, and V must all be greater than 0. Null tensors are not supported.
   - H and HV must satisfy $0<H\le HV\le128$ and $HV\bmod H=0$.
-  - The value range of K and V is [16,256], and K and V must be multiples of 16.
+  - K and V must each be multiples of 16 in [16,128] (K != V is supported). Otherwise, the API returns `ACLNN_ERR_PARAM_INVALID` without launching the kernel.
   - `chunkSize` only supports 64 and 128.
   - The four-dimensional variable-length input requires B=1.
-  - Variable-length inputs support a maximum of 1024 logical sequences.
 - Parameter combination constraints:
   - The data types of `q`, `k`, and `v` must be the same.
   - When `useGateInKernel=true`, `aLogOptional` must be passed in, and `dtBiasOptional` can be passed in as nullptr.

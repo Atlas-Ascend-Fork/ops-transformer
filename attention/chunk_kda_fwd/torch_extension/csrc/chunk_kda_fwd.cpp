@@ -25,8 +25,7 @@
 namespace op_api {
 namespace {
 constexpr int64_t MAX_HEADS = 128;
-constexpr int64_t MAX_HEAD_DIM = 256;
-constexpr int64_t MAX_SEQUENCES = 1024;
+constexpr int64_t MAX_HEAD_DIM = 128;
 
 int64_t CeilDiv(int64_t value, int64_t divisor)
 {
@@ -125,14 +124,14 @@ ChunkKdaFwdResult ChunkKdaFwd(const at::Tensor& q, const at::Tensor& k, const at
     const int64_t vDim = v.size(v.dim() - 1);
     TORCH_CHECK(qHeads > 0 && vHeads >= qHeads && vHeads <= MAX_HEADS && vHeads % qHeads == 0,
                 "chunk_kda_fwd: heads must satisfy 0 < H <= HV <= 128 and HV % H == 0.");
-    TORCH_CHECK(
-        kDim >= 16 && kDim <= MAX_HEAD_DIM && kDim % 16 == 0 && vDim >= 16 && vDim <= MAX_HEAD_DIM && vDim % 16 == 0,
-        "chunk_kda_fwd: K and V must be multiples of 16 in [16, 256].");
+    const bool validKDim = kDim >= 16 && kDim <= MAX_HEAD_DIM && kDim % 16 == 0;
+    const bool validVDim = vDim >= 16 && vDim <= MAX_HEAD_DIM && vDim % 16 == 0;
+    TORCH_CHECK(validKDim && validVDim,
+                "chunk_kda_fwd: K and V must each be multiples of 16 in [16, 128], got K=", kDim, ", V=", vDim, ".");
     CheckCuSeqlens(cuSeqlens, seqlen);
     TORCH_CHECK(!cuSeqlens.has_value() || rank3 || batch == 1, "chunk_kda_fwd: rank-4 varlen input requires B=1.");
 
     const int64_t seqNum = cuSeqlens.has_value() ? static_cast<int64_t>(cuSeqlens->size()) - 1 : batch;
-    TORCH_CHECK(seqNum <= MAX_SEQUENCES, "chunk_kda_fwd: at most 1024 sequences are supported.");
     const int64_t totalChunks = GetTotalChunks(seqlen, chunkSize, cuSeqlens, chunkIndices);
     const std::vector<int64_t> attnShape =
         rank3 ? std::vector<int64_t>{seqlen, vHeads, vDim} : std::vector<int64_t>{batch, seqlen, vHeads, vDim};

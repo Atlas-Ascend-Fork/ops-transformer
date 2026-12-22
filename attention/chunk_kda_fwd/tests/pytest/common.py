@@ -35,21 +35,32 @@ def set_device(device: int = 0) -> None:
     torch.npu.set_device(device)
 
 
-def make_inputs(tokens: int, heads: int = 2, seed: int = 20260808) -> Inputs:
+def make_inputs(
+    tokens: int,
+    heads: int = 2,
+    seed: int = 20260808,
+    *,
+    dim: int = 128,
+    v_dim: int | None = None,
+    dtype: torch.dtype = torch.bfloat16,
+    batch: int = 1,
+) -> Inputs:
     generator = torch.Generator(device="cpu")
     generator.manual_seed(seed)
-    shape = (1, tokens, heads, 128)
-    q = (torch.randn(shape, generator=generator) * 0.05).to(torch.bfloat16).npu()
-    k = (torch.randn(shape, generator=generator) * 0.05).to(torch.bfloat16).npu()
-    v = (torch.randn(shape, generator=generator) * 0.05).to(torch.bfloat16).npu()
-    g = (torch.randn(shape, generator=generator) * 0.02 - 0.5).float().npu()
+    v_dim = dim if v_dim is None else v_dim
+    k_shape = (batch, tokens, heads, dim)
+    v_shape = (batch, tokens, heads, v_dim)
+    q = (torch.randn(k_shape, generator=generator) * 0.05).to(dtype).npu()
+    k = (torch.randn(k_shape, generator=generator) * 0.05).to(dtype).npu()
+    v = (torch.randn(v_shape, generator=generator) * 0.05).to(dtype).npu()
+    g = (torch.randn(k_shape, generator=generator) * 0.02 - 0.5).float().npu()
     beta = (
-        torch.sigmoid(torch.randn(shape[:-1], generator=generator))
+        torch.sigmoid(torch.randn(k_shape[:-1], generator=generator))
         .to(torch.bfloat16)
         .npu()
     )
     a_log = torch.linspace(-0.5, 0.5, heads, dtype=torch.float32).npu()
-    dt_bias = torch.linspace(-0.1, 0.1, heads * 128, dtype=torch.float32).npu()
+    dt_bias = torch.linspace(-0.1, 0.1, heads * dim, dtype=torch.float32).npu()
     return Inputs(q, k, v, g, beta, a_log, dt_bias)
 
 
@@ -70,13 +81,7 @@ def as_layout(tensor: torch.Tensor, layout: str, has_dim: bool = True) -> torch.
 
 
 def run(inputs: Inputs, layout: str = "BSND", **kwargs):
-    return chunk_kda_fwd(
-        as_layout(inputs.q, layout),
-        as_layout(inputs.k, layout),
-        as_layout(inputs.v, layout),
-        as_layout(inputs.g, layout),
-        as_layout(inputs.beta, layout, has_dim=False),
-        1.0 / math.sqrt(128),
+    options = dict(
         output_final_state=True,
         safe_gate=True,
         lower_bound=-5.0,
@@ -84,8 +89,17 @@ def run(inputs: Inputs, layout: str = "BSND", **kwargs):
         A_log=inputs.a_log,
         dt_bias=inputs.dt_bias,
         chunk_size=64,
+    )
+    options.update(kwargs)
+    return chunk_kda_fwd(
+        as_layout(inputs.q, layout),
+        as_layout(inputs.k, layout),
+        as_layout(inputs.v, layout),
+        as_layout(inputs.g, layout),
+        as_layout(inputs.beta, layout, has_dim=False),
+        1.0 / math.sqrt(inputs.q.shape[-1]),
         layout=layout,
-        **kwargs,
+        **options,
     )
 
 

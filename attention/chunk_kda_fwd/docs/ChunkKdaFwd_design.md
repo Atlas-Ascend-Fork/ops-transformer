@@ -1,287 +1,196 @@
-# ChunkKdaFwd算子设计介绍
+# ChunkKdaFwd 算子设计
 
-## 1 设计目标
+## 1 目标与接口
 
-1. 顶层接口对齐非 CP 的 FLA `chunk_kda_fwd`。
-2. 不新增公开算子原型；A5 特化复用既有 `ChunkKdaFwd` L0 调用接口和
-   `chunk_kda_fwd` device kernel launch 入口。
-3. A2/A3/A5 使用同一数学定义；A5 保留 regbase 双发射特化。
-4. 输入 layout 与输出 layout 解耦。
-5. FwdH 由 KDA 在 arch22/arch35 下分别维护，支持 key-wise gate 和 `state_v_first`。
+`ChunkKdaFwd` 在一次 device kernel 调用内完成 Prepare、FwdH、Finalize 三个计算阶段，通过 `aclnnChunkKdaFwd` 和 Python API 提供调用入口。三个阶段由同一 L0 算子调度，使用统一的输入、输出和属性定义。
 
-## 2 计算过程
+`use_gate_in_kernel` 控制 gate 的内部计算，`safe_gate` 选择 gate 激活方式，`a_log`、`dt_bias` 和 `lower_bound` 提供相应参数，`state_v_first` 指定公开状态张量末两维的顺序。
 
-### 2.1 接口分层
+支持范围：
 
-```text
-raw g -> ChunkKdaFwd[
-    gate cumsum -> Prepare/Post-WU -> FwdH -> Finalize
-] -> attn_out
-```
+| 项目 | 约束 |
+| --- | --- |
+| q/k/v | 相同的 FP16 或 BF16 类型 |
+| g、beta | 各自独立为 FP32 或 BF16 |
+| head dim | K、V 各自为 16、32、48、64、80、96、112、128（允许 K≠V） |
+| chunk size C | 64 或 128 |
+| layout | BSND、BNSD、TND、NTD |
+| state | initial/final 为 FP32；公开 h 与 q 同类型 |
+| head 映射 | HV 为 H 的正整数倍，value head $h_v$ 对应 q/k head $\lfloor h_v/(H_V/H)\rfloor$ |
+| 平台 | arch22 对应 A2/A3，arch35 对应 A5 |
 
-接口调用链按层级划分为：
+K≠V、D 超出范围或不是 16 的倍数在启动 kernel 前拒绝。实际 D 不改变本地资源策略。
 
-```text
-cann_ops_transformer.ops.chunk_kda_fwd
-  -> PyTorch custom op registration and wrapper
-  -> aclnnChunkKdaFwd
-  -> ChunkKdaFwd L0 注册与 launcher
-  -> chunk_kda_fwd device kernel launch 入口
-  -> Gate / Prepare / Post-WU / FwdH / Finalize 内部阶段
-```
-
-`aclnnChunkKdaFwd` 负责公开 layout 的连续化和必要视图转换，并调用一次已注册的
-`ChunkKdaFwd` L0 接口。L0 launcher 继续使用 `chunk_kda_fwd` device kernel launch 入口。
-Gate、Prepare、Post-WU、FwdH 和 Finalize 只是该 kernel 内部计算阶段，不注册
-`ChunkKdaFwdPrepare`、`ChunkKdaFwdPostWu` 或 `ChunkKdaFwdFinalize` L0 算子。模板选择所需信息
-均由既有输入、shape 和属性推导，不增加公开属性或接口字段。
-
-### 2.2 计算阶段
-
-#### 2.2.1 Gate Cumsum
-
-将 raw/已激活 gate 转为 FP32 chunk-local log2 累计值：
+## 2 单次 launch 的三阶段执行
 
 ```text
-gamma = g                                                        use_gate_in_kernel=false
-gamma = -exp(A_log) * softplus(g + dt_bias)                      use_gate_in_kernel=true, safe_gate=false
-gamma = lower_bound * sigmoid(exp(A_log) * (g + dt_bias))        use_gate_in_kernel=true, safe_gate=true
-gk = chunk_local_cumsum(gamma) / ln(2)
+Python / ACLNN
+  → ChunkKdaFwd（L0）
+  → chunk_kda_fwd（MIX_AIC_1_2）
+      Prepare（全部 chunk）
+      SyncAll<false>()
+      FwdH（各序列内部按 chunk 顺序递推）
+      SyncAll<false>()
+      Finalize（全部 chunk）
 ```
 
-#### 2.2.2 Prepare
+三阶段可以使用不同的任务分配方式，跨阶段结果全部通过共享 GM 交接。Prepare/Finalize 以 chunk/head 分配任务；FwdH 以 sequence/head 分配任务，保证同一状态的递推顺序。
 
-只读取 `q/k/v/gk/beta` 及变长元数据，产生：
+两处全核同步位于整个阶段结束处，不放在各核迭代次数可能不同的循环内。所有 AIC 和两个 AIV 子核均参加；无计算任务的核也不能提前退出外层 kernel。blockDim 不超过同时驻留的物理混核工作组数，并保留 batch 调度模式。
 
-```text
-Aqk, Akk, qg, w_seed, u_seed
-```
+三个计算阶段分别使用不重叠的 TPipe 作用域。阶段内部先排空异步读写和 ready/free 协议，再析构当前 TPipe、执行 SyncAll，最后构造下一阶段的 TPipe；Finalize 析构后执行 `PIPE_ALL`。这样由 SDK 构造和析构完整管理预留事件，避免跨阶段 Reset 清空事件占用记录后复用尚未消费的预置信号。第一处同步后的公开输出导出与 FwdH 共用阶段作用域；导出完成后的 Reset 仅在 AIV 执行，不重置 AIC 的事件池。Reset 不能替代未消费跨核 flag 的配对等待。
 
-```text
-qg[i] = q[i] * exp2(gk[i])
-w_seed[i] = beta[i] * k[i] * exp2(gk[i])
-u_seed[i] = beta[i] * v[i]
-```
+## 3 数学语义和计算实现
 
-score 点积以 BF16/FP16 为输入、FP32 累积。`Akk=(I+L)^{-1}` 的 `L`、单位阵、
-对角块求逆、分块合并、Cube 输入/累积和 workspace 均为 FP32，并显式关闭 HF32；只在完整
-FP32 求解结束后将公开 `Akk` 写回为 q dtype。
+以下公式针对同一逻辑序列、同一 value head 的一个有效 chunk。令 $1\le n\le C$ 为当前 chunk 的有效 token 数，$i,j\in\{0,\ldots,n-1\}$ 为块内 token 下标，$d\in\{0,\ldots,D-1\}$ 为有效通道下标，$\ell=n-1$ 为最后一个有效 token。$H$ 和 $H_V$ 分别为 q/k 与 value 的 head 数；$q$、$k$ 取 head $\lfloor h_v/(H_V/H)\rfloor$，其余输入取当前 value head $h_v$。公式省略序列、head 和当前 chunk 下标。
 
-A2/A3 的 score 在 `K<=128` 时使用一个 L1 B slot 驻留右矩阵；`K>128` 时使用两个
-slot，使下一 K 分片的预取不会等待尚未消费的当前分片。Aqk 缩放与后续截断、类型转换之间
-使用 V pipe 屏障，保证短尾块也读取缩放后的 UB 数据。
+$\odot$ 表示逐元素乘法，$\cdot$ 表示矩阵乘法，$2^X$ 对 $X$ 逐元素求幂。$\boldsymbol{\beta}$ 按 token 广播到全部有效通道。$s$ 表示调用方的 `scale`，$T$ 为 $q$ 的 FP16/BF16 类型，$\operatorname{cast}_T$ 和 $\operatorname{fp32}$ 分别表示转换为 $T$ 和 FP32。公式描述有效区的数学关系，padding 和中间量转换按后文实现规则处理。
 
-#### 2.2.3 Post-WU
+### 3.1 Prepare
 
-只读取 `k/gk/w_seed/Akk/u_seed`，产生：
+先根据 gate 参数计算激活值，再在每个公开 chunk 内累计为 log2 值 $G$。令 $b_g$、$b_s$ 分别表示 `use_gate_in_kernel`、`safe_gate` 的布尔值，$a$ 为当前 head 的 `a_log`，$\delta_d$ 为当前 head、通道的 `dt_bias`，$\lambda$ 为 `lower_bound`，$\sigma$ 为 sigmoid 函数：
 
-```text
-w, u, kg
-w = Akk @ w_seed
-u = Akk @ u_seed
-kg[i] = k[i] * exp2(gk[last] - gk[i])
-```
+$$
+\begin{aligned}
+\gamma_{i,d}
+&=\begin{cases}
+g_{i,d}, & b_g=0,\\
+-e^a\operatorname{softplus}(g_{i,d}+\delta_d), & b_g=1,\ b_s=0,\\
+\lambda\,\sigma\!\left(e^a(g_{i,d}+\delta_d)\right), & b_g=1,\ b_s=1,
+\end{cases}\\
+G_{i,d}&=\frac{1}{\ln 2}\sum_{r=0}^{i}\gamma_{r,d}.
+\end{aligned}
+$$
 
-`H_v>H_k` 时为 GVA（Grouped Value Attention，分组值注意力）场景：每组 `H_v/H_k` 个连续 Value head
-共享一个 q/k head；head 编号从 0 开始时，Value head `h_v` 对应的 q/k head 编号为
-`floor(h_v/(H_v/H_k))`。`Akk` 的 head 循环按 `H_v` 执行，GVA 映射只在读取 q/k head 时换算，
-避免按 `H_k` 重复或漏算。
-Post-WU 是否作为单独的内部阶段执行由 tiling 决定。满足 A5 dense-aligned 融合条件时，Prepare
-直接调用 Post-WU 计算组件；其他场景在 Prepare 结束并完成同步后执行内部 Post-WU 阶段。两种
-方式都复用同一 `ChunkKdaFwd` L0 调用接口和 device kernel launch 入口。
+`use_gate_in_kernel=true` 时必须传入 `a_log`；`dt_bias` 缺省时使用零偏置。公开 `gk` 为 G，不导出自然对数累计量。
 
-#### 2.2.4 FwdH
+$$
+\begin{aligned}
+\mathrm{qg}_{i,d}&=q_{i,d}\,2^{G_{i,d}},\\
+\mathrm{kg}_{i,d}&=k_{i,d}\,2^{G_{\ell,d}-G_{i,d}},\\
+\mathrm{Aqk}_{i,j}&=\mathbf{1}_{j\le i}\,s\sum_{d=0}^{D-1}
+q_{i,d}k_{j,d}\,2^{G_{i,d}-G_{j,d}},\\
+L_{i,j}&=\mathbf{1}_{j<i}\,\beta_i\sum_{d=0}^{D-1}
+k_{i,d}k_{j,d}\,2^{G_{i,d}-G_{j,d}},\\
+\mathrm{Akk}&=(I_n+L)^{-1},\\
+w&=\mathrm{Akk}\cdot\left(\boldsymbol{\beta}\odot k\odot 2^G\right),\\
+u&=\mathrm{Akk}\cdot\left(\boldsymbol{\beta}\odot v\right).
+\end{aligned}
+$$
 
-读取 `kg/w/u/gk` 和可选 `initial_state`，计算 chunk 间状态更新：
+其中 $\mathbf{1}_{\mathcal P}$ 在条件 $\mathcal P$ 成立时为 1，否则为 0；$I_n$ 为 $n\times n$ 单位矩阵。$\mathrm{Aqk}$、$L$ 和 $\mathrm{Akk}$ 在上述公式中表示有效 token 对应的 $n\times n$ 子矩阵。
 
-```text
-v_new = u - w @ h_prev
-h_next = exp2(gk_last) * h_prev + kg^T @ v_new
-h[chunk] = h_prev
-final_state = h_after_last_chunk
-```
+BF16、C=64 使用 Cube/Vector 协同的四 head 分组 Prepare 流水，按有效 D 处理输入。C=128 使用 Vector 路径计算完整 128-token 三角系统。FP16 的 C=64/128 均使用该 Vector 路径，在 FP32 中先形成 $G_{i,d}-G_{j,d}$ 再计算指数与点积，避免把互相抵消的大指数因子分别转换成 FP16 而溢出。C=128 包含所有跨 64-token 子块的项，不能视为两个独立 C=64 chunk。Aqk/Akk 的公开末维始终为 C。
 
-arch22 和 arch35 均使用 `ChunkKdaFwd` 目录内的 KDA 私有 FwdH 实现，不依赖其他算子的
-kernel 源码。跨 chunk 的 `h_prev/h_next` 固定保存在 FP32 workspace 或 FP32 `final_state` 中；
-公开 `h` 仅作为反向保存快照按 q dtype 写回，不能反向参与下一 chunk 的状态更新。
+BF16、C=128 的 score 因子保留 FP32 后进行点积，避免在计算三角矩阵之前重复量化。BF16、C=64 的 $\boldsymbol{\beta}\odot v$ 保留 FP32 乘积，并拆成 BF16 高位与残差：
 
-A2/A3 Post-WU 的 W 矩阵乘沿输出 K 维以最多 128 列分块，FwdH 的 `kg^T@v_new`
-沿输出 K 维以最多 128 行分块，避免超过 L1/L0C tile 容量。尾块 Vector Post-WU 先将 W
-写入现有 FP32 scratch，经 AIV→AIC→AIV 握手确认两个 AIV 均已读完 seed 后再回写 W，
-防止 W 与 seed 复用同一 GM 区域时覆盖尚未读取的数据。
-FwdH 状态更新仅在子核矩阵不超过 32 KiB FP32 计算缓冲区时使用整块快路径；其余情况
-沿用 16 行分块路径，避免较大的 K/V 组合覆盖相邻 UB 缓冲区。
+$$
+\begin{aligned}
+X&=\operatorname{fp32}(\boldsymbol{\beta})\odot\operatorname{fp32}(v),\\
+\mathrm{hi}&=\operatorname{cast}_{\mathrm{BF16}}(X),\\
+\mathrm{lo}_{i,d}
+&=\begin{cases}
+\operatorname{cast}_{\mathrm{BF16}}\!\left(X_{i,d}-\operatorname{fp32}(\mathrm{hi}_{i,d})\right),
+& \mathrm{hi}_{i,d}\text{ is finite},\\
+0, & \text{otherwise}.
+\end{cases}
+\end{aligned}
+$$
 
-#### 2.2.5 Finalize
+$\mathrm{Akk}\cdot\mathrm{hi}$ 和 $\mathrm{Akk}\cdot\mathrm{lo}$ 在同一 FP32 L0C 中累加，最后一次转换为公开 `u` 的类型；高位非有限时使用零残差，以保持高位的非有限值传播行为。高位和残差分别进行 RHS 搬运与矩阵乘，复用已结束生命周期的 UB/L1/GM 缓冲。
 
-只读取 `qg/Aqk/v_new/h`，以 FP32 累积计算：
+公开 `qg` 不含 scale；Finalize 使用另外的私有 `qgScaled`。scale 使用调用方值，不因内部对齐维度为 128 而重新推导。gate 和所需累加使用 FP32，低精度中间量在约定的保存位置转换。
 
-```text
-attn_out = scale * (qg @ h) + Aqk @ v_new
-```
+### 3.2 FwdH
 
-`scale` 在第一项完成 FP32 点积后施加，不预先量化进 BF16 `qg`。
+工作组按 sequence/head 分配任务，依次处理每个 head 的公开 chunk。arch22 每组处理一个 head；arch35 每组配对同一序列的两个 head。状态递推分解为以下矩阵乘法和向量计算：
 
-kernel 内直接按 BSND/TND 写出 `attn_out`。供反向使用的中间量保持 BNSD/NTD。
+$$
+\begin{aligned}
+\mathrm{hCompute}^{(c)}&=\operatorname{cast}_T(h_c),\\
+P&=w\cdot\mathrm{hCompute}^{(c)},\\
+\mathrm{v\_new}&=\operatorname{cast}_T\!\left(\operatorname{fp32}(u)-P\right),\\
+\Delta h_c&=\mathrm{kg}^{\mathsf T}\cdot\mathrm{v\_new},\\
+h_{c+1}&=2^{G_{\ell,:}}\odot h_c+\Delta h_c.
+\end{aligned}
+$$
 
-## 3 数值设计
+其中 $c$ 为序列内 chunk 下标，$h_c\in\mathbb R^{D\times D}$ 为当前 chunk 更新前的 KV 顺序状态，$\Delta h_c$ 对应实现中的 `update`。$2^{G_{\ell,:}}$ 沿状态的 K 维逐行缩放，并在 V 维广播；上标 $\mathsf T$ 表示矩阵转置。
 
-- `q`、`k`、`v`和公式中以输入dtype保存的中间量作为矩阵乘输入，矩阵乘使用FP32累加。
-- `Akk=(I+L)^{-1}`的$L$、单位阵、对角块求逆、分块合并、Cube输入和累加保持FP32，不启用HF32。
-- chunk间状态$h_c$和`final_state`的计算保持FP32，不使用公开`h`的低精度快照继续下一个chunk的状态传播。
-- `attn_out`的两项矩阵乘和加法使用FP32累加，在最终写回时转为输出dtype。
+Cube 使用 Catlass 的 GM/L1/L0 搬运、MMAD 和 Fixpipe，P 和 update 输出为 FP32。arch22 由 AIV0 持有 128×128 FP32 递推状态，AIV1 参加握手；arch35 的两个 AIV 各持有一个 head 的完整状态，Cube 按 P0、P1、update0、update1 顺序交错计算。低精度 hCompute 只用于矩阵乘及保存，FP32 递推状态不会被低精度快照覆盖。
 
-## 4 输出布局与重计算
+arch35 为每个 AIV 保留独立的 P/update GM 槽。在生成该 head 下一块 P 前消费上一块的 UPDATE_DONE，保护该槽复用；最后一块在退出序列任务前消费两个完成信号。奇数 HV 的空配对仍执行完整握手，但不访问张量。空子序列不产生这些信号，也不执行等待。
 
-### 4.1 状态布局
+arch35 将 `v_new` 和状态更新各合并为一次 Vector Function 调用，使用固定 128 列的寄存器分块处理；状态乘法与加法保留两次 FP32 舍入，不合并为 FMA。arch22 使用对应的高阶 Vector API。两种架构维持相同的搬运边界、输出转换和工作组握手。
 
-内部状态统一使用 `[...,K,V]`。`state_v_first=true` 时，L2 在进入 FwdH 前转置 initial state。
-内部 `hCompute` 始终保持 head-major 供 Finalize 消费；公开 `hOut` 在 L2 导出边界转为
-sequence-major，并按 `state_v_first` 决定末两维顺序。`final_state` 按序列排列，与 FLA 顶层
-输出一致。
+C=128 的 P 覆盖完整 chunk，update 沿完整有效 token 范围归约，只更新一次公开 chunk 的状态。每块 h 保存的是更新前状态。空子序列没有 chunk；请求 final_state 时，输出 initial_state 或全零。
 
-### 4.2 重计算策略
+内部 initial/final 均为 KV 顺序。ACLNN 包装层根据 `state_v_first` 完成公开状态布局与内部 KV 顺序之间的转换。
 
-L2 不理解 autograd 重计算策略。`final_state/gk/w/u/qg/kg/v_new/h` 是相互独立的
-`OPTIONAL_OUTPUT`；非空指针表示导出，空指针表示不公开该结果。arch35 快路径为隐藏输出传递
-固定 ABI 占位，并由 tiling 在 kernel workspace 中承接实际中间结果；通用路径使用同一规则。
-公开输出存在时直接作为内部目标使用。
+### 3.3 Finalize
 
-PyTorch API包装层对齐fla-org `chunk_kda_fwd`提交
-`0f0f0c97af39343855b43bbbaddcedfda5cb9d77`：
+$$
+\begin{aligned}
+\mathrm{qgScaled}&=s\,\mathrm{qg},\\
+\mathrm{attn\_out}
+&=\operatorname{cast}_T\!\left(
+\mathrm{qgScaled}\cdot\mathrm{hCompute}^{(c)}
++\mathrm{Aqk}\cdot\mathrm{v\_new}\right).
+\end{aligned}
+$$
 
-- `attn_out` 始终返回。
-- `final_state` 只在 `output_final_state=true` 时返回。
-- `gk` 在 `use_gate_in_kernel=false` 或 `disable_recompute=true` 时返回。
-- `Aqk` 始终返回。
-- `Akk` 始终返回。
-- `w` 在 `disable_recompute=true` 时返回。
-- `u` 在 `disable_recompute=true` 时返回。
-- `qg` 在 `disable_recompute=true` 时返回。
-- `kg` 在 `disable_recompute=true` 时返回。
-- `v_new` 在 `disable_recompute=true` 时返回。
-- `h` 在 `disable_recompute=true` 或 `return_intermediate_states=true` 时返回。
-- `initial_state` 由Python层原对象透传，不是aclnn输出。
+两项在同一个 FP32 L0C 累加，最后转换为 q 的类型。沿输出 token 维以 64 行分块；C=128 时每个输出分块的第二项仍归约整个公开 chunk。输出直接写成 BSND/TND，仅写实际 D 列。此阶段由 Cube 通过 GM→L1 路径直接读取输入；AIV 参与外层混核同步。
 
-内部 `hCompute` 与公开 `hOut` 是两个生命周期：`hCompute` 是 FwdH 到 Finalize 的必需
-head-major 阶段结果，`hOut` 为空时由 kernel workspace 承接；`hOut` 非空时，L2 提供 head-major
-临时输出并在导出边界转为 sequence-major。该规则对齐非 CP 的低层 12 返回值接口；
-第 12 项 `initial_state` 由 Python 层原对象透传。
+## 4 固定 128 维资源与 padding
 
-## 5 Tiling设计
+PAD_DIM 固定为 128，`validKDim` 与 `validVDim` 分别为调用方实际 K 与 V。同一架构、类型及 C 配置下，任意受支持 (K, V) 组合的 UB/L1 容量、地址布局、buffer 数量及复用规则与 K=V=128 一致。不按 K/V 选择 tiling key 或小维度资源档位。
 
-本文中的“模板”指由 tiling 或 kernel 条件选择、具有独立数据切分或流水组织的计算路径。
-C++ 中仅用于 dtype、常量传播或代码复用的普通 `template` helper 不单独列为场景模板。
-
-### 5.1 接口与实现目录
-
-`ChunkKdaFwd` 保留一套 L0 注册、launcher 和 `op_kernel/chunk_kda_fwd.cpp` device kernel launch
-入口。A2/A3 通用实现位于 `op_kernel/*.h`，A5 特化位于 `op_kernel/arch35/*.h`，A5 host 派生
-选项位于 `op_host/arch35/chunk_kda_fwd_tiling_impl.h`。Prepare、Post-WU 和 Finalize 的 `.h`
-文件是同一 kernel 内部计算组件，不是独立 L0 算子接口。
-
-### 5.2 编译期shape模板
-
-| tiling key | 编译期常量 | A2/A3 实现 | A5 实现 | 覆盖场景 |
-| --- | --- | --- | --- | --- |
-| `key=1` 通用 shape 模板 | `COMPILE_BT/K/V=0/0/0` | 根目录通用实现 | 根目录通用实现 | 不满足 `chunk=64,K=128,V=128` 的 dense、tail、varlen、GVA 等场景 |
-| `key=2` chunk64/K128/V128 模板 | `COMPILE_BT/K/V=64/128/128` | 根目录通用实现，使用编译期常量 | `arch35` 特化实现 | `chunk=64,K=V=128` 的 dense、tail、varlen 和不同 head 数 |
-
-`SetTilingKey` 只检查 chunk、K、V，不检查 SoC、layout、是否 varlen 或是否存在尾块。因此 tiling
-key 表示 shape 模板族，不表示平台、接口或算子版本。平台差异由同一 key 编译时的架构分支选择。
-
-### 5.3 A5 key2执行组合模板
-
-`ConfigureChunkKdaFwdArch35` 从既有输入和输出实例化状态派生四个内部选项。选项不属于公开
-属性，不改变 L0、aclnn L2 或 Python 接口。
-
-| 执行组合 | 选择条件 | 内部阶段顺序 |
+| 数据 | 私有布局 | 有效区处理 |
 | --- | --- | --- |
-| standalone Gate | `computeGateInPrepare=false` | Gate 完整执行并同步，再进入 Prepare |
-| Prepare 内联 Gate | BF16 q/k/v、raw g 为 FP32、存在 `A_log`、`use_gate_in_kernel=true`、`safe_gate=true` | Prepare AIV 在 gate-product 流水中计算 chunk-local gk |
-| A5 dense FwdH | BF16 且非 varlen、`T % 64 == 0` | 使用 `ChunkKdaFwdFwdH` arch35 dense 模板 |
-| Prepare/Post-WU 阶段内流水融合 | A5 key2、BF16、`safe_gate=true`、dense-aligned、`H_v % 2 == 0`，且未选择下一行模板 | Prepare AIC 按 head pair 生产后，直接调用 Post-WU 组件分批消费 |
-| Post-WU/FwdH 阶段内流水融合 | 上一行条件成立，同时 Gate 已在 Prepare 内计算，且不导出 `qg/v_new/h` | dense FwdH 直接完成 W/U 和状态传播所需计算 |
-| 独立内部 Post-WU 阶段 | 上述两种 Post-WU 融合均未选择 | Prepare 完成同步后调用 `RunChunkKdaPostWu` |
-| 通用 FwdH backend | FP16、varlen、存在非对齐尾块或不满足 dense FwdH 条件 | 选择 KDA 私有 `KdaFwdHTileShapes128/256` 模板 |
+| q/k/v、w/u/kg/qgScaled/v_new | 每 token 128 列 | 公开 GM 只搬运实际 D；乘法冗余项补零 |
+| gk | 每 token 128 个 FP32 | gate 激活后冗余通道置 0；累计值为 0，指数为 1 |
+| hCompute | 每 chunk/head 128×128，T 类型 | 行列同时屏蔽；公开 h 仅写 K×V |
+| 递推状态 | 128×128 FP32 | 初始冗余行列清零，final 只写 K×V |
+| Aqk/Akk | 每 token C 列 | 保持完整公开三角矩阵语义 |
 
-因此“Prepare/Post-WU 融合”只描述满足表中条件的执行组合，不表示所有 key2 场景都取消了
-内部 Post-WU 阶段。特别是 varlen 和非对齐尾块使用独立内部 Post-WU 阶段。
+padding 在每次 buffer 复用时定义，不能依赖首次运行清零。只把 raw gate 补零不足以保证激活后中性；无效通道必须在激活后保持零。token 尾块 mask 与 head dim mask 分别处理。
 
-### 5.4 Gate与Prepare内部模板
+FwdH 的 Cube 资源按 128×128 上限分配：L1 的 A/B 各 32 KiB，L0A/L0B 各 32 KiB，L0C 为 64 KiB。持有状态的每个 AIV 使用固定 162 KiB UB，包含 FP32 状态、低精度状态/输入复用区、FP32 P/update 复用区及临时行；arch22 为 AIV0，arch35 为两个 AIV。Finalize 复用同一矩阵乘组件。上述分配不随 D 变化。
 
-| 模板 | 选择条件 | 主要实现 |
+arch35 的 Cube 在 M/N/K 均按 16 对齐、搬运完整覆盖所用 fractal 时省去 L1 清零；尾 token 形成不完整 fractal 时仍先清零。该判断不改变本地容量、槽位或 public D 的 128 维对齐策略，输入的 D 维 padding 仍由生产阶段置零。
+
+## 5 workspace 与同步生命周期
+
+| 缓冲 | 生产者 | 最后消费者 |
 | --- | --- | --- |
-| Gate 通用 chunk-cumsum | standalone Gate | 复用 `KdaGateCumsum::DispatchKdaGateCumsum`，支持 raw/已激活 gate 和 safe true/false |
-| Gate/Prepare arch35 regbase | A5 key2、BF16、raw FP32、`A_log`、safe gate | 16-row gate tile、两套 UB staging，MTE2 与 VEC 交叠；gk、qg、w seed 和 kg 因子成批生成 |
-| Prepare 通用 score/solve | key1，以及 A2/A3 key2 | 通用 Aqk/Akk MMAD、causal mask、三角 solve 和 seed 写回 |
-| Prepare arch35 key2 通用边界 | A5 key2 的 odd head、safe false、tail 或 varlen 等未命中成批融合的场景 | 保留同一数学定义，使用有界 score queue、AIC/AIV 握手和 padded tail |
-| Prepare arch35 safe-gate head-pair | A5 key2、safe gate、`H_v % 2 == 0` | 两个 head lane，共享两级 score queue；32-row score block；Akk solve 与后续 score 搬运交叠 |
-| Prepare arch35 full-chunk fused-score | 上一行且 `curT=64`，并命中 fused Post-WU | QK/Akk 两次 MMAD 使用手工 L1/L0 流水，Aqk/Akk mask 和 beta seed 在写回前完成 |
+| gk、w、u、kg | Prepare | FwdH，以及可选公开导出 |
+| qgScaled、Aqk | Prepare | Finalize |
+| qg、Akk | Prepare | 公开保存输出 |
+| hCompute、v_new | FwdH | Finalize，以及可选公开导出 |
+| P/update scratch | FwdH Cube | arch22 每组一个槽，arch35 每个配对 AIV 各一个槽；完成握手后复用 |
 
-### 5.5 Post-WU内部模板
+私有 token 张量是 BNSD/NTD 的 128 宽布局，hCompute 为 `[batch,chunks,HV,128,128]`。L0 的公开 h 写为 head-first；ACLNN 再变换为对外的 chunk-first，并根据 state_v_first 调整末两维。
 
-| 模板 | 选择条件 | 主要实现 |
-| --- | --- | --- |
-| Post-WU 通用模板 | key1，以及 A2/A3 key2 | 通用 Cube/Vector 计算 `w=Akk@w_seed`、`u=Akk@u_seed`，并生成 kg |
-| Post-WU arch35 full-chunk head-pair | A5 key2、`curT=64`、融合组合 | 每批最多 4 个 chunk task、每 task 两个 head lane；Prepare 生产后直接消费 |
-| Post-WU arch35 full-chunk standalone | A5 key2、`curT=64`、未融合 | W/U 两套 MTE2 staging 与 MMAD/Fixpipe 流水；Kg 使用 16-row tile 和 32-row 双缓冲 |
-| Post-WU arch35 tail 16-63 | A5 key2、`16<=curT<64` | padded Cube 与按有效行写回，保留通用尾块同步协议 |
-| Post-WU arch35 BF16 sub-16 | A5 key2、BF16、`1<=curT<16` | `ComputeTailWuRegbaseArch35` 先完整暂存 W/U seed 和 Akk；单 AIV FP32 regbase 累加并写回，避免 W seed 与 W 输出原地复用时的跨 AIV 读写竞争 |
-| Post-WU arch35 sub-16 fallback | A5 key2、非 BF16、`1<=curT<16` | 使用通用逐行 Vector 路径；key1 和 A2/A3 由 Post-WU 通用模板覆盖 |
+C=64 的 BF16 残差在 arch35 中复用已消费的 gate UB、Q-context GM 和 score L1；RHS ready/free 协议覆盖三个 RHS 平面。arch22 暂借私有 `u` 保存残差，在最终 `u` 写出前完成读取；逆矩阵计算结束后才复用临时 L1，且最后一次 L1 读取后才归还 lane-free 信号。小矩阵对同一 L0C 连续累加时，按 MMAD 的尺寸约束执行 `PIPE_M` 同步。
 
-Post-WU sub-16 模板的最坏 staging 为
-`2*15*128*sizeof(BF16)+15*64*sizeof(BF16)=9,600 B`，不新增 workspace 或公开输出。
+可选公开输出为 null 时不写该输出，内部计算仍获得完整私有 workspace。Prepare 公开导出在第一处同步之后读取私有缓冲，不覆盖后续阶段的输入。
 
-### 5.6 FwdH内部模板
+FwdH 的 H_READY/P_READY/V_READY/D_READY/UPDATE_DONE 使用配对协议。A2/A3 使用 mode 2，A5 使用 mode 4 及配对 AIV 的 16-ID 偏移。ID 0、2、4、6、8 避开 SyncAll 及搬运保留 ID。核内硬事件按实际生产/消费 pipe 分配、成对等待并释放。不同阶段结束时不遗留未消费计数。
 
-| 模板 | 选择条件 | 主要实现 |
-| --- | --- | --- |
-| `KdaFwdHTileShapes128` | 通用 backend 且 `V<=128` | KDA 私有 arch22/arch35 FwdH；arch22 对完整/不小于 16 行的 chunk 使用 BF16 输入、FP32 累加的 Cube MMAD 计算 `kg^T@v_new`，仅 sub-16 尾块使用有界 Vector 兜底；跨 chunk 状态保持 FP32，支持 dense/varlen/tail |
-| `KdaFwdHTileShapes256` | 通用 backend 且 `128<V<=256` | V=256 分块，其他语义与 128 模板一致 |
-| `ChunkKdaFwdFwdH` arch35 dense | A5 key2、BF16、非 varlen、`T%64=0` | 16-token sub-chunk、4-slot L1 staging，AIC MMAD/Fixpipe 与 AIV gate/state 更新协作 |
-| arch35 dense fused Post-WU/FwdH | `fusePostWuIntoFwdH=true` | FwdH 从 Prepare seed 直接形成 W/U 与 v_new，不导出未请求的 qg/v_new/h |
+## 6 文件与验证
 
-arch35 dense FwdH 的 state、W 和 v_new L1 slot 使用 ready/free credit 保护复用。AIV 在最后一个
-task 完成后显式消费 AIC 返还的 terminal free credit，再退出 kernel，避免未消费 credit 进入后续执行。
+```text
+op_kernel/
+  chunk_kda_fwd.cpp
+  chunk_kda_fwd_tiling_key.h
+  chunk_kda_fwd_struct.h
+  arch22/、arch35/
+    chunk_kda_pipeline.h
+    prepare/
+    fwdh/
+    finalize/
+```
 
-### 5.7 Finalize内部模板
+根目录集中存放 kernel 入口、tiling key 和参数结构定义，两个架构目录各自实现三阶段流水，独立组织 include 关系。tiling key 由公开 C 选择，dtype 由算子注册选择；实际 D 仅为有效区参数。
 
-| 模板 | 选择条件 | 主要实现 |
-| --- | --- | --- |
-| Finalize 通用模板 | key1，以及 A2/A3 key2 | 通用 Cube 计算两项矩阵乘，AIV 完成 FP32 相加、类型转换与 sequence-major 写回 |
-| Finalize arch35 dense-aligned pipeline | A5 key2、非 varlen、`T%64=0` | `ProcessOutAicPipelinedArch35` 使用双 L1 slot，使下一输出 tile 的 MTE2 与当前 MTE1/MMAD/Fixpipe 交叠 |
-| Finalize arch35 full-chunk staged | A5 key2、`curT=64` 且未命中 dense-aligned pipeline | 分阶段计算 `scale*(qg@h)` 与 `Aqk@v_new`，保持 FP32 中间结果 |
-| Finalize arch35 tail 16-63 | A5 key2、`16<=curT<64` | padded Cube 计算两项结果，AIV 按有效行相加并写回 |
-| Finalize arch35 BF16 sub-16 | A5 key2、BF16、`1<=curT<16` | `ComputeTailOutputRegbaseRows` 一次暂存 h、v_new、qg 和 Aqk，单次 MTE2-to-V 交接后以 FP32 regbase 直接累加两项，绕开尾块标量 EventID 链 |
-| Finalize arch35 sub-16 fallback | A5 key2、非 BF16、`1<=curT<16` | 通用 FP32 Vector 逐行归约；key1 和 A2/A3 由 Finalize 通用模板覆盖 |
-
-Finalize sub-16 模板的最坏 staging 为
-`(128*128+2*15*128+15*16)*sizeof(BF16)=40,928 B`，小于现有 `gateWritebackBuf_`
-在 key2 BF16 下的 `40,960 B`，因此阈值固定为 16，不依赖运行时试探。
-
-所有模板保持相同公式、公开输出顺序、可选输出语义和 layout 契约。模板选择不得改变
-`ChunkKdaFwd` L0、`aclnnChunkKdaFwd` 或 `cann_ops_transformer.ops.chunk_kda_fwd` 的接口。
-
-## 6 流水设计
-
-- Prepare 的右矩阵在 L1 驻留，避免 K/K^T 重复搬运和重复转置。
-- AIC 使用 L1/L0 双缓冲组织 MTE2、MTE1、Cube、Fixpipe。
-- AIV 使用输入 staging ping-pong，使下一 tile MTE2 与当前 tile VEC 重叠。
-- A5 VEC 路径使用 regbase 双发射；数值主计算仍保持 FP32。
-- inter-sub-chunk 合并使用独立 workspace 区域，避免阻塞主 tile 流水。
-
-性能结论只使用 `msopprof`。目标回归 case 由本算子测试目录维护。
-A5 的 H96/T16K、K=V=128、chunk=64、BF16 关键场景以 10 ms 为目标值；门禁读取
-`ChunkKdaFwd` 主 kernel 和 BSND 输入的 `beta` 布局转换的全部有效样本，保守累加两个组件的
-各自最大值；合计超过 11 ms 或任一组件未采集到有效样本都失败。
-同一关键场景使用非零输入连续执行 50 次，要求 `attn_out/final_state/Aqk/Akk` 二进制一致。
-
-## 7 验证矩阵
-
-- 平台：A2/A3/A5。
-- dtype：FP16/BF16。
-- layout：BSND/BNSD/TND/NTD。
-- gate：raw/已激活、safe true/false。
-- Shape：K=128，V=128/256，chunk=64/128，dense/varlen/tail/GVA。
-- 属性：final state、重计算策略、`state_v_first`。
+验证需覆盖 A2/A5 编译、全部 10000 条冻结 ATK 主用例、FP16/小维度/C128 补充用例、每类公开约束的反向用例、全 tiling key 的内存与确定性检查，以及重点形状的 msopprof 性能。每个请求的中间输出都参与精度比较。测试结果以实际执行记录为准，本设计文档不构成已通过测试的结论。

@@ -187,17 +187,17 @@ aclnnStatus aclnnChunkKdaFwd(
   | lowerBound | 输入 | 有界gate下界。 | `safeGate=true`且`useGateInKernel=true`时，取值范围为[-5,0)。 | DOUBLE | - | - | - |
   | useGateInKernel | 输入 | 是否在算子内由raw gate计算激活后的gate。 | 取值为true或false。 | BOOL | - | - | - |
   | stateVFirst | 输入 | 状态张量是否使用(V,K)末两维顺序。 | 取值为true或false。 | BOOL | - | - | - |
-  | attnOut | 输出 | 公式中的注意力输出。 | 不支持空Tensor。数据类型必须与`q`相同，固定为sequence-major布局。 | FLOAT16、BFLOAT16 | ND | 四维输入：[B,S,HV,V]<br>三维输入：[T,HV,V] | × |
-  | finalStateOut | 可选输出 | 每条逻辑序列最后一个chunk更新后的状态$h_M$。 | 可以传入nullptr，表示不导出该结果。末两维顺序由`stateVFirst`决定。 | FLOAT32 | ND | `stateVFirst=false`：[N,HV,K,V]<br>`stateVFirst=true`：[N,HV,V,K] | × |
-  | gkOut | 可选输出 | chunk内以2为底的累计gate。 | 可以传入nullptr，表示不导出该结果。固定为head-major布局。 | FLOAT32 | ND | 四维输入：[B,HV,S,K]<br>三维输入：[HV,T,K] | × |
-  | aqkOut | 输出 | chunk内Query-Key系数矩阵$Aqk$。 | 不支持空Tensor。数据类型必须与`q`相同，固定为head-major布局。 | FLOAT16、BFLOAT16 | ND | 四维输入：[B,HV,S,C]<br>三维输入：[HV,T,C] | × |
-  | akkOut | 输出 | chunk内三角求逆结果$Akk$。 | 不支持空Tensor。数据类型必须与`q`相同，固定为head-major布局。 | FLOAT16、BFLOAT16 | ND | 四维输入：[B,HV,S,C]<br>三维输入：[HV,T,C] | × |
-  | wOut | 可选输出 | 公式中的$w$中间量。 | 可以传入nullptr，表示不导出该结果。传入时数据类型必须与`q`相同，固定为head-major布局。 | FLOAT16、BFLOAT16 | ND | 四维输入：[B,HV,S,K]<br>三维输入：[HV,T,K] | × |
-  | uOut | 可选输出 | 公式中的$u$中间量。 | 可以传入nullptr，表示不导出该结果。传入时数据类型必须与`q`相同，固定为head-major布局。 | FLOAT16、BFLOAT16 | ND | 四维输入：[B,HV,S,V]<br>三维输入：[HV,T,V] | × |
-  | qgOut | 可选输出 | gate缩放后的Query。 | 可以传入nullptr，表示不导出该结果。传入时数据类型必须与`q`相同，固定为head-major布局。 | FLOAT16、BFLOAT16 | ND | 四维输入：[B,HV,S,K]<br>三维输入：[HV,T,K] | × |
-  | kgOut | 可选输出 | gate缩放后的Key。 | 可以传入nullptr，表示不导出该结果。传入时数据类型必须与`q`相同，固定为head-major布局。 | FLOAT16、BFLOAT16 | ND | 四维输入：[B,HV,S,K]<br>三维输入：[HV,T,K] | × |
-  | vNewOut | 可选输出 | 状态校正后的Value。 | 可以传入nullptr，表示不导出该结果。传入时数据类型必须与`q`相同，固定为head-major布局。 | FLOAT16、BFLOAT16 | ND | 四维输入：[B,HV,S,V]<br>三维输入：[HV,T,V] | × |
-  | hOut | 可选输出 | 每个chunk计算前的状态$h_c$。 | 可以传入nullptr，表示不导出该结果。传入时数据类型必须与`q`相同，固定为sequence-major布局，末两维顺序由`stateVFirst`决定。 | FLOAT16、BFLOAT16 | ND | 四维输入且`stateVFirst=false`：[B,NC,HV,K,V]<br>四维输入且`stateVFirst=true`：[B,NC,HV,V,K]<br>三维输入且`stateVFirst=false`：[NC,HV,K,V]<br>三维输入且`stateVFirst=true`：[NC,HV,V,K] | × |
+  | attnOut | 输出 | 公式中的注意力输出。 | 不支持空Tensor。数据类型必须与`q`相同，固定为sequence-major布局。 | FLOAT16、BFLOAT16 | ND | 四维输入：[B,S,HV,V]<br>三维输入：[T,HV,V] | √ |
+  | finalStateOut | 可选输出 | 每条逻辑序列最后一个chunk更新后的状态$h_M$。 | 可以传入nullptr，表示不导出该结果。末两维顺序由`stateVFirst`决定。 | FLOAT32 | ND | `stateVFirst=false`：[N,HV,K,V]<br>`stateVFirst=true`：[N,HV,V,K] | √ |
+  | gkOut | 可选输出 | chunk内以2为底的累计gate。 | 可以传入nullptr，表示不导出该结果。固定为head-major布局。 | FLOAT32 | ND | 四维输入：[B,HV,S,K]<br>三维输入：[HV,T,K] | √ |
+  | aqkOut | 输出 | chunk内Query-Key系数矩阵$Aqk$。 | 不支持空Tensor。数据类型必须与`q`相同，固定为head-major布局。 | FLOAT16、BFLOAT16 | ND | 四维输入：[B,HV,S,C]<br>三维输入：[HV,T,C] | √ |
+  | akkOut | 输出 | chunk内三角求逆结果$Akk$。 | 不支持空Tensor。数据类型必须与`q`相同，固定为head-major布局。 | FLOAT16、BFLOAT16 | ND | 四维输入：[B,HV,S,C]<br>三维输入：[HV,T,C] | √ |
+  | wOut | 可选输出 | 公式中的$w$中间量。 | 可以传入nullptr，表示不导出该结果。传入时数据类型必须与`q`相同，固定为head-major布局。 | FLOAT16、BFLOAT16 | ND | 四维输入：[B,HV,S,K]<br>三维输入：[HV,T,K] | √ |
+  | uOut | 可选输出 | 公式中的$u$中间量。 | 可以传入nullptr，表示不导出该结果。传入时数据类型必须与`q`相同，固定为head-major布局。 | FLOAT16、BFLOAT16 | ND | 四维输入：[B,HV,S,V]<br>三维输入：[HV,T,V] | √ |
+  | qgOut | 可选输出 | gate缩放后的Query。 | 可以传入nullptr，表示不导出该结果。传入时数据类型必须与`q`相同，固定为head-major布局。 | FLOAT16、BFLOAT16 | ND | 四维输入：[B,HV,S,K]<br>三维输入：[HV,T,K] | √ |
+  | kgOut | 可选输出 | gate缩放后的Key。 | 可以传入nullptr，表示不导出该结果。传入时数据类型必须与`q`相同，固定为head-major布局。 | FLOAT16、BFLOAT16 | ND | 四维输入：[B,HV,S,K]<br>三维输入：[HV,T,K] | √ |
+  | vNewOut | 可选输出 | 状态校正后的Value。 | 可以传入nullptr，表示不导出该结果。传入时数据类型必须与`q`相同，固定为head-major布局。 | FLOAT16、BFLOAT16 | ND | 四维输入：[B,HV,S,V]<br>三维输入：[HV,T,V] | √ |
+  | hOut | 可选输出 | 每个chunk计算前的状态$h_c$。 | 可以传入nullptr，表示不导出该结果。传入时数据类型必须与`q`相同，固定为sequence-major布局，末两维顺序由`stateVFirst`决定。 | FLOAT16、BFLOAT16 | ND | 四维输入且`stateVFirst=false`：[B,NC,HV,K,V]<br>四维输入且`stateVFirst=true`：[B,NC,HV,V,K]<br>三维输入且`stateVFirst=false`：[NC,HV,K,V]<br>三维输入且`stateVFirst=true`：[NC,HV,V,K] | √ |
   | workspaceSize | 输出 | 返回需要在Device侧申请的workspace大小。 | 单位为Byte。 | - | - | - | - |
   | executor | 输出 | 返回算子执行器。 | 包含算子计算流程。 | - | - | - | - |
 
@@ -237,10 +237,9 @@ aclnnStatus aclnnChunkKdaFwd(
 - 维度约束：
   - B、S、T、H、HV、K和V均必须大于0，不支持空Tensor。
   - H和HV必须满足$0<H\le HV\le128$且$HV\bmod H=0$。
-  - K和V的取值范围为[16,256]，且必须为16的倍数。
+  - K和V均须为[16,128]内的16倍数（允许K≠V）；不满足时返回`ACLNN_ERR_PARAM_INVALID`，且不启动kernel。
   - `chunkSize`仅支持64、128。
   - 四维变长输入要求B=1。
-  - 变长输入最多支持1024条逻辑序列。
 - 参数组合约束：
   - `q`、`k`、`v`的数据类型必须相同。
   - `useGateInKernel=true`时必须传入`aLogOptional`，`dtBiasOptional`可以传入nullptr。

@@ -114,10 +114,12 @@ def _optional_tensor(value):
 def _normalize_int_list(value, name: str) -> Optional[list[int]]:
     if value is None:
         return None
+    if isinstance(value, (list, tuple)) and len(value) == 0:
+        return None
     if (
         isinstance(value, (list, tuple))
         and len(value) == 1
-        and value[0] in (None, "null")
+        and value[0] in (None, "null", -(1 << 63))
     ):
         return None
     if not isinstance(value, (list, tuple)):
@@ -238,10 +240,13 @@ def _derive_spec(
         raise ValueError("v, g, or beta shape does not match the selected layout")
     if not (0 < h_num <= hv_num <= 128 and hv_num % h_num == 0):
         raise ValueError("H/HV must satisfy 0 < H <= HV <= 128 and HV % H == 0")
-    if not (16 <= k_dim <= 256 and k_dim % 16 == 0):
-        raise ValueError("K must be a multiple of 16 in [16, 256]")
-    if not (16 <= v_dim <= 256 and v_dim % 16 == 0):
-        raise ValueError("V must be a multiple of 16 in [16, 256]")
+    if not (
+        16 <= k_dim <= 128
+        and k_dim % 16 == 0
+        and 16 <= v_dim <= 128
+        and v_dim % 16 == 0
+    ):
+        raise ValueError("K and V must each be multiples of 16 in [16, 128]")
 
     chunk_size = int(values.get("chunk_size", 64))
     if chunk_size not in {64, 128}:
@@ -256,8 +261,6 @@ def _derive_spec(
             raise ValueError("cu_seqlens must start at 0 and end at total_tokens")
         if any(left > right for left, right in zip(cu_seqlens, cu_seqlens[1:])):
             raise ValueError("cu_seqlens must be nondecreasing")
-        if len(cu_seqlens) - 1 > 1024:
-            raise ValueError("cu_seqlens supports at most 1024 logical sequences")
         if layout in {"BSND", "BNSD"} and batch != 1:
             raise ValueError("rank-4 varlen input requires B=1")
 
@@ -703,12 +706,17 @@ def _stable_causal_scores(
     kk = torch.zeros_like(qk)
     column_ids = torch.arange(length, device=q.device)
 
-    # A safe gate step is bounded by 5. Shifting each 16-row query tile by
-    # its final cumulative gate keeps both factors finite in float32 while
-    # preserving 2**(g_i - g_j) exactly up to normal rounding.
+    # The same-precision control forms scores from scaled q/k row blocks:
+    # arch22 ScorePayload and arch35 StageV0 use the middle row of each
+    # effective 16-row tile before quantizing the two operands. In exact
+    # arithmetic the reference cancels: 2**(g_i-r) * 2**(r-g_j).
+    # The FP64 golden uses the last row of each tile as its reference.
     for row_start in range(0, length, 16):
         row_end = min(row_start + 16, length)
-        shift = g[:, row_end - 1 : row_end]
+        reference_row = (
+            (row_start + row_end) // 2 if operand_dtype is not None else row_end - 1
+        )
+        shift = g[:, reference_row : reference_row + 1]
         left_factor = torch.exp2(g[:, row_start:row_end] - shift)
         right_factor = torch.exp2(shift - g[:, :row_end])
         right = k[:, :row_end] * right_factor
@@ -1450,14 +1458,34 @@ def _public_kwargs(inputs: _PreparedInputs, spec: dict) -> dict:
         "use_gate_in_kernel": _as_bool(spec["use_gate_in_kernel"]),
         "A_log": inputs.A_log,
         "dt_bias": inputs.dt_bias,
+        "chunk_size": int(spec["chunk_size"]),
         "disable_recompute": _as_bool(spec["disable_recompute"]),
         "return_intermediate_states": _as_bool(spec["return_intermediate_states"]),
         "state_v_first": _as_bool(spec["state_v_first"]),
     }
 
 
+def _validate_public_outputs(outputs, inputs: _PreparedInputs, spec: dict):
+    if not isinstance(outputs, (tuple, list)) or len(outputs) != len(_OUTPUT_NAMES):
+        raise RuntimeError(
+            "Transformer chunk_kda_fwd must return exactly 12 output slots"
+        )
+    expected = _apply_output_policy((True,) * 11 + (inputs.initial_state,), spec)
+    for name, actual, requested in zip(_OUTPUT_NAMES, outputs, expected):
+        if requested is None:
+            if actual is not None:
+                raise RuntimeError(f"{name} must be None under this output policy")
+        elif not isinstance(actual, torch.Tensor):
+            raise RuntimeError(f"requested output {name} is missing or is not a tensor")
+    if outputs[11] is not inputs.initial_state:
+        raise RuntimeError(
+            "initial_state_out must preserve the original initial_state object"
+        )
+    return tuple(outputs)
+
+
 def _run_positive_npu(inputs: _PreparedInputs, spec: dict):
-    from fla_npu.ops.ascendc import chunk_kda_fwd
+    from cann_ops_transformer.ops import chunk_kda_fwd
 
     args = (
         inputs.q,
@@ -1466,9 +1494,9 @@ def _run_positive_npu(inputs: _PreparedInputs, spec: dict):
         inputs.g,
         inputs.beta,
         float(spec["scale"]),
-        int(spec["chunk_size"]),
     )
-    return chunk_kda_fwd(*args, **_public_kwargs(inputs, spec))
+    outputs = chunk_kda_fwd(*args, **_public_kwargs(inputs, spec))
+    return _validate_public_outputs(outputs, inputs, spec)
 
 
 @register("executor_chunk_kda_fwd")

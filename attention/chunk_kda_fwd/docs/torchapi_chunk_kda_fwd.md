@@ -106,11 +106,11 @@ chunk_kda_fwd(
 ## 约束说明
 
 - `H`和`HV`必须为正整数，满足`HV >= H`、`HV <= 128`且`HV % H == 0`。
-- `K`和`V`必须在[16, 256]范围内，且均为16的倍数。
+- `K`和`V`均须为[16, 128]内的16倍数（允许`K != V`）；不满足时在启动kernel前报参数错误。
 - `q`、`k`、`v`的数据类型必须相同。
 - `use_gate_in_kernel=true`时`A_log`必须传入，`dt_bias`可选。
 - `safe_gate=true`且`use_gate_in_kernel=true`时，`lower_bound`必须在[-5, 0)范围内。
-- rank-4变长输入要求`B=1`，变长输入最多支持1024条逻辑序列。
+- rank-4变长输入要求`B=1`。
 - `layout`只描述输入布局；`attn_out`固定为sequence-major，反向中间量固定为head-major。
 - 默认支持确定性计算。
 

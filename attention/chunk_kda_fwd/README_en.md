@@ -154,13 +154,12 @@ This document uses the following dimension symbols:
 ## Constraints
 
 - H and HV must be positive integers and satisfy HV≥H, HV≤128, and HV % H=0.
-- K and V are in the range [16, 256] and must be multiples of 16.
+- K and V must each be multiples of 16 in [16, 128] (K != V is supported). Unaligned dimensions or dimensions above 128 are not supported.
 - Only 64 and 128 are supported for `chunk_size`.
 - The data types of `q`, `k`, and `v` must be the same.
 - When `use_gate_in_kernel=true`, `a_log` must be passed, and `dt_bias` does not need to be passed.
 - When `safe_gate=true` and `use_gate_in_kernel=true`, the value range of `lower_bound` is [-5, 0).
 - rank-4 variable-length inputs require B=1.
-- Variable-length inputs support at most 1024 logical sequences.
 - `layout` describes only the input. `attn_out` is always sequence-major; intermediate outputs for subsequent backward computation are always head-major; `final_state` and the exposed `h` are output as specified in the parameter table.
 - Deterministic computation is supported by default.
 

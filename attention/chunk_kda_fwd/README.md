@@ -152,13 +152,12 @@
 ## 约束说明
 
 - H和HV必须为正整数，且满足HV≥H、HV≤128、HV % H=0。
-- K和V取值范围为[16, 256]，且必须为16的倍数。
+- K和V均须为[16, 128]内的16倍数（允许K≠V）；不满足16对齐或任一维度超过128均不支持。
 - `chunk_size`仅支持64和128。
 - `q`、`k`、`v`的数据类型必须相同。
 - `use_gate_in_kernel=true`时，`a_log`必须传入；`dt_bias`可以不传入。
 - `safe_gate=true`且`use_gate_in_kernel=true`时，`lower_bound`取值范围为[-5, 0)。
 - rank-4变长输入要求B=1。
-- 变长输入最多支持1024条逻辑序列。
 - `layout`只描述输入。`attn_out`固定为sequence-major；供反向继续计算的中间输出固定为head-major；`final_state`和公开`h`按参数表约定输出。
 - 默认支持确定性计算。
 

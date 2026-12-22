@@ -850,6 +850,7 @@ attention:
     ut_cov_exclude:
       - attention/chunk_kda_fwd/tests
       - attention/chunk_kda_fwd/op_kernel
+      - attention/chunk_kda_fwd/torch_extension
     test:
       examples: False
       ut: True

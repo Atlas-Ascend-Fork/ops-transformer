@@ -18,7 +18,8 @@ Based on pytest and msopprof, this directory implements function, determinism, a
 | Test Item | Covered Content |
 | --- | --- |
 | Input layouts | BSND, BNSD, TND, NTD |
-| Data types | BFLOAT16 main inputs, FLOAT32 gate, and BFLOAT16 and FLOAT32 `A_log` and `dt_bias` |
+| Data types | FLOAT16 and BFLOAT16 main inputs, FLOAT32 gate, and BFLOAT16 and FLOAT32 `A_log` and `dt_bias` |
+| Fixed resources and padding | K=V=16, 32, 48, 64, 80, 96, 112, 128; C=64/128; compare all outputs bitwise before and after a D=128 invocation |
 | Optional outputs | Default return, `return_intermediate_states=True`, and `disable_recompute=True` |
 | Variable-length sequences | NTD, `cu_seqlens=[0,64,65]`, and a sequence tail block of length 1 |
 | State layout | `state_v_first=False` and `state_v_first=True` |
