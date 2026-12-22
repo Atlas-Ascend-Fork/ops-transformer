@@ -74,6 +74,7 @@ private:
     int64_t useFp32Vector_ = 0;
     int64_t expertTokensNumType_ = 0;
     int64_t expertCountElements_ = 0;
+    int64_t expertTokensGmElements_ = 0;
     int64_t coreNum_ = 0;
     int64_t dropPadMode_ = 0;
     int64_t needExpertTotalCount_ = 0;
@@ -184,6 +185,68 @@ __simt_vf__ __aicore__ LAUNCH_BOUND(SIMT_THREAD_NUM) inline void ComputeExpertCo
     }
 }
 
+// One warp scans contiguous expert ranges. All lanes participate in the
+// shuffles, including lanes whose range is empty, so partial warps need no
+// special case. Keep prefix sums in int64 to preserve the output semantics.
+constexpr int32_t EXPERT_SCAN_THREADS = 32;
+
+template <bool keyValue>
+__simt_vf__ __aicore__ LAUNCH_BOUND(EXPERT_SCAN_THREADS) inline void ComputeExpertPrefixSimt(int32_t expertCount,
+                                                                                             int64_t expertStart,
+                                                                                             __ubuf__ int32_t* counts,
+                                                                                             __ubuf__ int64_t* output,
+                                                                                             __ubuf__ int64_t* summary)
+{
+    int32_t lane = static_cast<int32_t>(threadIdx.x);
+    int32_t chunk = (expertCount + EXPERT_SCAN_THREADS - 1) / EXPERT_SCAN_THREADS;
+    int32_t begin = lane * chunk;
+    int32_t end = begin + chunk < expertCount ? begin + chunk : expertCount;
+    int64_t localSum = 0;
+    int32_t localNonzero = 0;
+    for (int32_t i = begin; i < end; ++i) {
+        int32_t count = counts[i];
+        localSum += static_cast<int64_t>(count);
+        if constexpr (keyValue) {
+            localNonzero += count != 0;
+        }
+    }
+    int64_t inclusiveSum = localSum;
+    int32_t inclusiveNonzero = localNonzero;
+    for (uint32_t offset = 1; offset < EXPERT_SCAN_THREADS; offset <<= 1) {
+        int64_t previousSum = asc_shfl_up(inclusiveSum, offset);
+        if (lane >= offset) {
+            inclusiveSum += previousSum;
+        }
+        if constexpr (keyValue) {
+            int32_t previousNonzero = asc_shfl_up(inclusiveNonzero, offset);
+            if (lane >= offset) {
+                inclusiveNonzero += previousNonzero;
+            }
+        }
+    }
+    int64_t prefix = inclusiveSum - localSum;
+    int32_t position = inclusiveNonzero - localNonzero;
+    for (int32_t i = begin; i < end; ++i) {
+        int64_t count = static_cast<int64_t>(counts[i]);
+        if constexpr (keyValue) {
+            if (count != 0) {
+                output[position * KEY_VALUE_MODE_DIM_NUM] = expertStart + i;
+                output[position * KEY_VALUE_MODE_DIM_NUM + 1] = count;
+                ++position;
+            }
+        } else {
+            prefix += count;
+            output[i] = prefix;
+        }
+    }
+    if (lane == EXPERT_SCAN_THREADS - 1) {
+        summary[0] = inclusiveSum;
+        if constexpr (keyValue) {
+            summary[1] = inclusiveNonzero;
+        }
+    }
+}
+
 __aicore__ inline void ExpertTokensCount::InitBasicParams(const MoeInitRoutingV3Arch35TilingData* tilingData,
                                                           TPipe* tPipe)
 {
@@ -219,10 +282,11 @@ __aicore__ inline void ExpertTokensCount::InitBasicParams(const MoeInitRoutingV3
         perCoreLastLoopElements_ = expertTokensCountTilingData_->perCoreLastLoopElements;
     }
     if (expertTokensNumType_ == KEY_VALUE_MODE) {
-        expertCountElements_ = ((actualExpertNum_ + 1) < expertNum_) ? (actualExpertNum_ + 1) * KEY_VALUE_MODE_DIM_NUM :
-                                                                       expertNum_ * KEY_VALUE_MODE_DIM_NUM;
+        expertCountElements_ = actualExpertNum_ * KEY_VALUE_MODE_DIM_NUM;
+        expertTokensGmElements_ = expertNum_ * KEY_VALUE_MODE_DIM_NUM;
     } else {
         expertCountElements_ = actualExpertNum_;
+        expertTokensGmElements_ = actualExpertNum_;
     }
 }
 
@@ -233,7 +297,7 @@ __aicore__ inline void ExpertTokensCount::Init(GM_ADDR expandedRowIdx, GM_ADDR e
 
     sortedExpertIdxGm_.SetGlobalBuffer((__gm__ int32_t*)workspace + blockIdx_ * perCoreElements_, curCoreElements_);
     if (expertTokensNumFlag_) {
-        expertTokensCountGm_.SetGlobalBuffer((__gm__ int64_t*)expertTokensCount, expertCountElements_);
+        expertTokensCountGm_.SetGlobalBuffer((__gm__ int64_t*)expertTokensCount, expertTokensGmElements_);
     }
     expertCountTempGm_.SetGlobalBuffer(
         (__gm__ int32_t*)workspace + Align(tilingData->n * tilingData->k, sizeof(int32_t)) * 2, actualExpertNum_);
@@ -374,27 +438,7 @@ __aicore__ inline void ExpertTokensCount::expertCountCompute()
 {
     LocalTensor<int32_t> expertCountTempInLocal = expertCountTempInQueue_.DeQue<int32_t>();
     LocalTensor<int64_t> expertCountOutLocal = expertIdxCountOutQueue_.AllocTensor<int64_t>();
-    event_t eventIDMte2ToS = static_cast<event_t>(GetTPipePtr()->FetchEventID(HardEvent::MTE2_S));
-    SetFlag<HardEvent::MTE2_S>(eventIDMte2ToS);
-    WaitFlag<HardEvent::MTE2_S>(eventIDMte2ToS);
-    if (expertTokensNumType_ == KEY_VALUE_MODE) {
-        int64_t expertOffset = 0;
-        Duplicate(expertCountOutLocal.ReinterpretCast<int32_t>(), static_cast<int32_t>(0),
-                  static_cast<int32_t>(expertCountElements_ * KEY_VALUE_MODE));
-        event_t eventIDVToS = static_cast<event_t>(GetTPipePtr()->FetchEventID(HardEvent::V_S));
-        SetFlag<HardEvent::V_S>(eventIDVToS);
-        WaitFlag<HardEvent::V_S>(eventIDVToS);
-        for (int64_t i = 0; i < actualExpertNum_; i++) {
-            int64_t expertCount = static_cast<int64_t>(expertCountTempInLocal.GetValue(i));
-            if (expertCount != 0) {
-                expertCountOutLocal.SetValue(expertOffset * KEY_VALUE_MODE_DIM_NUM, i + expertStart_);
-                expertCountOutLocal.SetValue(expertOffset * KEY_VALUE_MODE_DIM_NUM + 1, expertCount);
-                expertOffset++;
-                actualExpertTotalNum_ += expertCount;
-            }
-        }
-        expertCountElements_ = Min(expertCountElements_, static_cast<int64_t>((expertOffset + 1) * KEY_VALUE_MODE));
-    } else if (expertTokensNumType_ == COUNT_MODE) {
+    if (expertTokensNumType_ == COUNT_MODE) {
         Cast(expertCountOutLocal, expertCountTempInLocal, RoundMode::CAST_NONE, actualExpertNum_);
         PipeBarrier<PIPE_V>();
         if (needExpertTotalCount_ && useFp32Vector_) {
@@ -410,18 +454,38 @@ __aicore__ inline void ExpertTokensCount::expertCountCompute()
             WaitFlag<HardEvent::V_S>(eventIDVToS);
             actualExpertTotalNum_ = static_cast<int64_t>(reduceFloatLocal.GetValue(0));
         } else if (needExpertTotalCount_) {
+            // The queue hand-off only orders the vector pipe after the DMA copy; this scalar
+            // accumulate loop reads the histogram directly and needs its own MTE2-to-S sync.
+            event_t eventIDMte2ToS = static_cast<event_t>(GetTPipePtr()->FetchEventID(HardEvent::MTE2_S));
+            SetFlag<HardEvent::MTE2_S>(eventIDMte2ToS);
+            WaitFlag<HardEvent::MTE2_S>(eventIDMte2ToS);
             for (int64_t i = 0; i < actualExpertNum_; i++) {
                 actualExpertTotalNum_ += static_cast<int64_t>(expertCountTempInLocal.GetValue(i));
             }
         }
-    } else if (expertTokensNumType_ == CUMSUM_MODE) {
-        int64_t cumsumCount = 0;
-        for (int64_t i = 0; i < actualExpertNum_; i++) {
-            int64_t expertCount = static_cast<int64_t>(expertCountTempInLocal.GetValue(i));
-            cumsumCount += expertCount;
-            expertCountOutLocal.SetValue(i, cumsumCount);
-            actualExpertTotalNum_ += expertCount;
+    } else {
+        // The histogram queue is free after CopyOut. Its aligned allocation
+        // provides at least 32 bytes, enough for the two int64 summary values.
+        LocalTensor<int64_t> summary = expertCountOutToTempQueue_.AllocTensor<int64_t>();
+        auto* counts = (__ubuf__ int32_t*)expertCountTempInLocal.GetPhyAddr();
+        auto* output = (__ubuf__ int64_t*)expertCountOutLocal.GetPhyAddr();
+        auto* summaryAddr = (__ubuf__ int64_t*)summary.GetPhyAddr();
+        if (expertTokensNumType_ == KEY_VALUE_MODE) {
+            asc_vf_call<ComputeExpertPrefixSimt<true>>(dim3{EXPERT_SCAN_THREADS, 1, 1},
+                                                       static_cast<int32_t>(actualExpertNum_), expertStart_, counts,
+                                                       output, summaryAddr);
+        } else {
+            asc_vf_call<ComputeExpertPrefixSimt<false>>(dim3{EXPERT_SCAN_THREADS, 1, 1},
+                                                        static_cast<int32_t>(actualExpertNum_), expertStart_, counts,
+                                                        output, summaryAddr);
         }
+        SetWaitFlag<HardEvent::V_S>(HardEvent::V_S);
+        actualExpertTotalNum_ = summary.GetValue(0);
+        if (expertTokensNumType_ == KEY_VALUE_MODE) {
+            int64_t expertOffset = summary.GetValue(1);
+            expertCountElements_ = expertOffset * KEY_VALUE_MODE_DIM_NUM;
+        }
+        expertCountOutToTempQueue_.FreeTensor(summary);
     }
     event_t eventIDSToMte3 = static_cast<event_t>(GetTPipePtr()->FetchEventID(HardEvent::S_MTE3));
     SetFlag<HardEvent::S_MTE3>(eventIDSToMte3);
@@ -437,13 +501,18 @@ __aicore__ inline void ExpertTokensCount::expertCountCompute()
 
 __aicore__ inline void ExpertTokensCount::expertCountCopyOut()
 {
+    if (expertTokensNumType_ == KEY_VALUE_MODE) {
+        InitGlobalMemory(expertTokensCountGm_, expertTokensGmElements_, static_cast<int64_t>(0));
+    }
     LocalTensor<int64_t> expertCountOutLocal = expertIdxCountOutQueue_.DeQue<int64_t>();
-    DataCopyExtParams copyParams{static_cast<uint16_t>(1),
-                                 static_cast<uint32_t>(expertCountElements_ * sizeof(int64_t)), 0, 0, 0};
-    DataCopyPad(expertTokensCountGm_, expertCountOutLocal, copyParams);
+    if (expertCountElements_ > 0) {
+        DataCopyExtParams copyParams{static_cast<uint16_t>(1),
+                                     static_cast<uint32_t>(expertCountElements_ * sizeof(int64_t)), 0, 0, 0};
+        DataCopyPad(expertTokensCountGm_, expertCountOutLocal, copyParams);
+    }
+    DataCopyExtParams copyParams{static_cast<uint16_t>(1), static_cast<uint32_t>(sizeof(int32_t)), 0, 0, 0};
     if (needExpertTotalCount_) {
         LocalTensor<int32_t> expertTotalCountLocal = expertTotalCountQueue_.DeQue<int32_t>();
-        copyParams.blockLen = sizeof(int32_t);
         DataCopyPad(expertTotalCountGm_, expertTotalCountLocal, copyParams);
         expertTotalCountQueue_.FreeTensor(expertTotalCountLocal);
     }

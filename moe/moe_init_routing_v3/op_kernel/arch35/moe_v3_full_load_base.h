@@ -168,6 +168,7 @@ protected:
     int64_t actualExpertNum_ = 0;
     int64_t actualExpertIdxNum_ = 0;
     int64_t expertCountElements_ = 0;
+    int64_t expertTokensGmElements_ = 0;
     int64_t actualExpertTotalNum_ = 0;
     int64_t curIndexStart_;
     int64_t startXRow_;
@@ -241,11 +242,11 @@ __aicore__ inline void MoeV3FullLoadBase<T>::Init(GM_ADDR expertIdx, GM_ADDR exp
     isInputTopkWeight_ = tilingData->isInputTopkWeight;
 
     if (expertTokensNumType_ == EXPERT_TOKENS_KEY_VALUE) {
-        expertCountElements_ = ((actualExpertNum_ + 1) < expertNum_) ?
-                                   (actualExpertNum_ + 1) * EXPERT_TOKENS_KEY_VALUE :
-                                   expertNum_ * EXPERT_TOKENS_KEY_VALUE;
+        expertCountElements_ = actualExpertNum_ * EXPERT_TOKENS_KEY_VALUE;
+        expertTokensGmElements_ = expertNum_ * EXPERT_TOKENS_KEY_VALUE;
     } else {
         expertCountElements_ = actualExpertNum_;
+        expertTokensGmElements_ = actualExpertNum_;
     }
 
     int64_t buffSize = this->sortNum_ * sizeof(int32_t);
@@ -561,12 +562,9 @@ __aicore__ inline void MoeV3FullLoadBase<T>::CopyExpertCountToOutput()
     LocalTensor<int64_t> expertTokensOutLocal = expertTokensCopyOutQueue_.AllocTensor<int64_t>();
 
     if (expertTokensNumType_ == EXPERT_TOKENS_KEY_VALUE) {
+        // UB 里只写紧凑键值对，不写结束标记：GM 输出区在拷贝之前整体清零，
+        // 紧凑键值对之后的位置（包括结束标记 [0, 0]）都保持为 0
         int64_t expertOffset = 0;
-        Duplicate(expertTokensOutLocal.ReinterpretCast<int32_t>(), static_cast<int32_t>(0),
-                  static_cast<int32_t>(expertCountElements_ * KEY_VALUE_MODE));
-        event_t eventIDVToS = static_cast<event_t>(GetTPipePtr()->FetchEventID(HardEvent::V_S));
-        SetFlag<HardEvent::V_S>(eventIDVToS);
-        WaitFlag<HardEvent::V_S>(eventIDVToS);
         for (int64_t i = 0; i < actualExpertNum_; i++) {
             int64_t expertCount = static_cast<int64_t>(expertCountLocal.GetValue(i));
             if (expertCount != 0) {
@@ -576,7 +574,7 @@ __aicore__ inline void MoeV3FullLoadBase<T>::CopyExpertCountToOutput()
                 actualExpertTotalNum_ += expertCount;
             }
         }
-        expertCountElements_ = Min(expertCountElements_, static_cast<int64_t>((expertOffset + 1) * KEY_VALUE_MODE));
+        expertCountElements_ = expertOffset * EXPERT_TOKENS_KEY_VALUE;
     } else if (expertTokensNumType_ == EXPERT_TOKENS_COUNT) {
         for (int64_t i = 0; i < actualExpertNum_; i++) {
             int64_t expertCount = static_cast<int64_t>(expertCountLocal.GetValue(i));
@@ -592,12 +590,19 @@ __aicore__ inline void MoeV3FullLoadBase<T>::CopyExpertCountToOutput()
             actualExpertTotalNum_ += expertCount;
         }
     }
+    if (expertTokensNumType_ == EXPERT_TOKENS_KEY_VALUE) {
+        InitGlobalMemory(expertTokensCountOrCumsumGm_, expertTokensGmElements_, static_cast<int64_t>(0));
+    }
     event_t eventIDSToMte3 = static_cast<event_t>(GetTPipePtr()->FetchEventID(HardEvent::S_MTE3));
     SetFlag<HardEvent::S_MTE3>(eventIDSToMte3);
     WaitFlag<HardEvent::S_MTE3>(eventIDSToMte3);
-    DataCopyExtParams copyParams{static_cast<uint16_t>(1),
-                                 static_cast<uint32_t>(expertCountElements_ * sizeof(int64_t)), 0, 0, 0};
-    DataCopyPad(expertTokensCountOrCumsumGm_, expertTokensOutLocal, copyParams);
+    // KEY_VALUE 模式下所有专家都没有 token 时拷贝长度为 0，此时 GM 输出区已由上面的清零置为全 0，
+    // 不需要再搬运
+    if (expertCountElements_ > 0) {
+        DataCopyExtParams copyParams{static_cast<uint16_t>(1),
+                                     static_cast<uint32_t>(expertCountElements_ * sizeof(int64_t)), 0, 0, 0};
+        DataCopyPad(expertTokensCountOrCumsumGm_, expertTokensOutLocal, copyParams);
+    }
     expertTokensCopyOutQueue_.FreeTensor(expertTokensOutLocal);
 
     expertTotalCountGm_.SetValue(0, static_cast<int32_t>(actualExpertTotalNum_));

@@ -407,8 +407,9 @@ private:
     int64_t filteredCount_;
     int64_t entriesAligned_;
     int64_t maskBytes_;
-    int64_t expertTokensBufElems_; // expertTokensLocal 缓冲元素数（KEY_VALUE 需 2 倍）
-    int64_t expertCountElements_;  // 实际写出 expertTokens 的元素数
+    int64_t expertTokensBufElems_;   // expertTokensLocal 缓冲元素数（KEY_VALUE 需 2 倍）
+    int64_t expertCountElements_;    // 实际写出 expertTokens 的元素数
+    int64_t expertTokensGmElements_; // expertTokens GM 输出的元素数（KEY_VALUE 为 expertNum*2）
 
     // 公共 UB region offsets (byte offsets from buf_ start)
     int64_t xLocalOffset_;
@@ -554,9 +555,12 @@ __aicore__ inline void MoeV3CountingSortFullLoadUnquantized<T>::InitCommon(
     filteredCount_ = 0;
 
     if (expertTokensNumType_ == EXPERT_TOKENS_KEY_VALUE) {
-        expertTokensBufElems_ = Min(actualExpertNum_ + 1, expertNum_) * EXPERT_ID_VALUE_NUM;
+        // 每个专家一对 [专家 id, token 数]；结束标记 [0, 0] 由 GM 输出区的清零提供，UB 不再多留一对
+        expertTokensBufElems_ = actualExpertNum_ * EXPERT_ID_VALUE_NUM;
+        expertTokensGmElements_ = expertNum_ * EXPERT_ID_VALUE_NUM;
     } else {
         expertTokensBufElems_ = actualExpertNum_;
+        expertTokensGmElements_ = actualExpertNum_;
     }
     expertCountElements_ = expertTokensBufElems_;
 
@@ -888,7 +892,9 @@ __aicore__ inline int64_t MoeV3CountingSortFullLoadUnquantized<T>::ComputeSeedsA
     uint32_t vfExpertNum = static_cast<uint32_t>(expertNum);
 
     if (expertTokensNumType_ == EXPERT_TOKENS_KEY_VALUE) {
-        // 整块清零（含尾部哨兵 0,0）；与 VF 内的 Scatter 同在 PIPE_V 上按程序序执行，无需事件同步
+        // 整块清零必须保留：VF 只写入专家 id 和 token 数的低 32 位，每对键值对占 2 个 int64，
+        // 高 32 位靠这里的清零置 0；没有 token 的专家对应的位置也保持为 0。
+        // 清零与 VF 内的 Scatter 同在 PIPE_V 上按程序序执行，无需事件同步
         Duplicate(expertTokensLocal.ReinterpretCast<int32_t>(), static_cast<int32_t>(0),
                   static_cast<int32_t>(expertTokensBufElems_ * EXPERT_ID_VALUE_NUM));
         PipeBarrier<PIPE_V>();
@@ -912,8 +918,12 @@ __aicore__ inline void MoeV3CountingSortFullLoadUnquantized<T>::WriteExpertToken
     }
     LocalTensor<int64_t> expertTokensLocal = buf_.Get<int64_t>()[expertTokensLocalOffset_ / sizeof(int64_t)];
     SetWaitFlag<HardEvent::V_MTE3>(HardEvent::V_MTE3);
+    if (expertTokensNumType_ == EXPERT_TOKENS_KEY_VALUE) {
+        InitGlobalMemory(expertTokensGm_, expertTokensGmElements_, static_cast<int64_t>(0));
+    }
     SetWaitFlag<HardEvent::S_MTE3>(HardEvent::S_MTE3);
-    // COUNT/CUMSUM: expertCountElements_==actualExpertNum_；KEY_VALUE: 非零对*2+哨兵
+    // COUNT/CUMSUM: expertCountElements_==actualExpertNum_；
+    // KEY_VALUE: actualExpertNum_*2，UB 中紧凑键值对之后的部分已由清零置 0，整体拷出即可
     uint32_t expertCount = static_cast<uint32_t>(expertCountElements_);
     DataCopyExtParams copyParams{static_cast<uint16_t>(1), static_cast<uint32_t>(expertCount * sizeof(int64_t)), 0, 0,
                                  0};

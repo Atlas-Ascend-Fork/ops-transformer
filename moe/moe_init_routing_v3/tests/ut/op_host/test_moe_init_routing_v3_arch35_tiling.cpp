@@ -374,6 +374,71 @@ protected:
     }
 };
 
+TEST_F(MoeInitRoutingV3Tiling, TinyMxFp8RoutingUsesSingleCountCore)
+{
+    optiling::MoeInitRoutingV3CompileInfo compileInfo = {64, 262144, Ops::Base::DAV_3510};
+    for (int64_t quantMode : {QUANT_MODE_MXFP8_E5M2, QUANT_MODE_MXFP8_E4M3FN}) {
+        for (int64_t rowIdxType : {ROW_IDX_TYPE_GATHER, ROW_IDX_TYPE_SCATTER}) {
+            auto context = MakeArch35ExtendedTilingContextPara(
+                8, 5120, 6, 0, 0, EXPERT_TOKENS_TYPE_COUNT, true, quantMode, ge::DT_BF16, {0, EXPERT_NUM}, rowIdxType,
+                {}, ge::DT_FLOAT, {}, ge::DT_FLOAT, kExpandedXDtypeAuto, &compileInfo);
+            TilingInfo info;
+            ASSERT_TRUE(ExecuteTiling(context, info));
+            ASSERT_GE(info.tilingDataSize, sizeof(MoeInitRoutingV3Arch35TilingData));
+            const auto* data = reinterpret_cast<const MoeInitRoutingV3Arch35TilingData*>(info.tilingData.get());
+            EXPECT_EQ(data->expertTokensCountTilingDataOp.needCoreNum, 1);
+            EXPECT_EQ(data->expertTokensCountTilingDataOp.perCoreElements, 48);
+            EXPECT_EQ(data->expertTokensCountTilingDataOp.lastCoreElements, 48);
+            // Quantization keeps its own multicore split.
+            EXPECT_EQ(data->gatherOutComputeParamsOp.needCoreNum, 48);
+        }
+    }
+}
+
+TEST_F(MoeInitRoutingV3Tiling, CountCoreSplitBoundaryIndependentOfCoreCount)
+{
+    for (int64_t coreNum : {32, 56, 64}) {
+        optiling::MoeInitRoutingV3CompileInfo compileInfo = {static_cast<uint32_t>(coreNum), 262144,
+                                                             Ops::Base::DAV_3510};
+        for (int64_t n : {1023, 1024, 1025}) {
+            auto context = MakeArch35ExtendedTilingContextPara(
+                n, 5120, 1, 0, 0, EXPERT_TOKENS_TYPE_COUNT, true, QUANT_MODE_MXFP8_E4M3FN, ge::DT_BF16, {0, EXPERT_NUM},
+                ROW_IDX_TYPE_GATHER, {}, ge::DT_FLOAT, {}, ge::DT_FLOAT, kExpandedXDtypeAuto, &compileInfo);
+            TilingInfo info;
+            ASSERT_TRUE(ExecuteTiling(context, info));
+            ASSERT_GE(info.tilingDataSize, sizeof(MoeInitRoutingV3Arch35TilingData));
+            const auto* data = reinterpret_cast<const MoeInitRoutingV3Arch35TilingData*>(info.tilingData.get());
+            int64_t perCore = n <= 1024 ? n : CeilDiv(n, coreNum);
+            EXPECT_EQ(data->expertTokensCountTilingDataOp.needCoreNum, CeilDiv(n, perCore));
+            EXPECT_EQ(data->expertTokensCountTilingDataOp.perCoreElements, perCore);
+        }
+    }
+}
+
+TEST_F(MoeInitRoutingV3Tiling, SmallRoutingCountSplitAcrossQuantModes)
+{
+    optiling::MoeInitRoutingV3CompileInfo compileInfo = {64, 262144, Ops::Base::DAV_3510};
+    for (int64_t quantMode : {-1, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 13, 14, 15, 16, 17}) {
+        for (int64_t rowIdxType : {ROW_IDX_TYPE_GATHER, ROW_IDX_TYPE_SCATTER}) {
+            SCOPED_TRACE("quantMode=" + std::to_string(quantMode) + ", rowIdxType=" + std::to_string(rowIdxType));
+            std::vector<int64_t> scaleShape =
+                (quantMode == 0 || quantMode == 7) ? std::vector<int64_t>{1} : std::vector<int64_t>{};
+            std::vector<int64_t> offsetShape = quantMode == 0 ? std::vector<int64_t>{1} : std::vector<int64_t>{};
+            auto context = MakeArch35ExtendedTilingContextPara(
+                16, 5120, 8, 0, 0, EXPERT_TOKENS_TYPE_COUNT, true, quantMode,
+                quantMode == QUANT_MODE_INT4_DYNAMIC ? ge::DT_FLOAT : ge::DT_FLOAT16, {0, EXPERT_NUM}, rowIdxType,
+                scaleShape, ge::DT_FLOAT, offsetShape, ge::DT_FLOAT, kExpandedXDtypeAuto, &compileInfo);
+            TilingInfo info;
+            ASSERT_TRUE(ExecuteTiling(context, info));
+            ASSERT_GE(info.tilingDataSize, sizeof(MoeInitRoutingV3Arch35TilingData));
+            const auto* data = reinterpret_cast<const MoeInitRoutingV3Arch35TilingData*>(info.tilingData.get());
+            EXPECT_EQ(data->expertTokensCountTilingDataOp.needCoreNum, 1);
+            EXPECT_EQ(data->expertTokensCountTilingDataOp.perCoreElements, 128);
+            EXPECT_EQ(data->expertTokensCountTilingDataOp.lastCoreElements, 128);
+        }
+    }
+}
+
 void RunSuccessTestcase(int64_t N, int64_t H, int64_t K, int64_t expertCapacity, int64_t dropPadMode,
                         int64_t expertTokensNumType, bool expertTokensNumFlag, int64_t quantMode, int64_t isInputScale,
                         ge::DataType xDataType, ge::DataType expandedXDtype, std::vector<int64_t> aciveExpertRange,
@@ -596,10 +661,15 @@ TEST_F(MoeInitRoutingV3Tiling, moe_init_routing_v3_tiling_regbase_reject_active_
 // fullload + not quant 200000
 TEST_F(MoeInitRoutingV3Tiling, moe_init_routing_v3_tiling_regbase_01)
 {
-    std::string expectTilingData =
-        "40 1 83 27 180 192 12 -1 0 0 0 0 256 1 1 0 1 27 0 0 0 0 1 27 1 27 27 27 1 27 27 6144 0 1024 27 1 1 1 "
-        "1 1 1 1 1 1 27 1 1 1 1 1 1 1 1 1 83 83 27 6 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 "
-        "0 0 0 0 0 0 ";
+    std::string expectTilingData = "40 1 83 27 180 192 12 -1 0 0 0 "
+                                   "0 256 1 1 0 1 27 0 0 0 0 "
+                                   "1 27 1 27 27 27 1 27 27 6144 0 "
+                                   "1024 1 27 27 1 27 27 1 27 27 1 "
+                                   "27 1 1 1 1 1 1 1 1 1 83 "
+                                   "83 27 6 0 0 0 0 0 0 0 0 "
+                                   "0 0 0 0 0 0 0 0 0 0 0 "
+                                   "0 0 0 0 0 0 0 0 0 0 0 "
+                                   "0 0 0 0 ";
     std::vector<size_t> expectWorkspaces = {16780660};
     RunSuccessTestcase(1, 83, 27, 0, 0, 1, true, QUANT_MODE_UNQUANT, 1, ge::DT_FLOAT, ge::DT_FLOAT, {180, 192},
                        ROW_IDX_TYPE_GATHER, ge::GRAPH_SUCCESS, 200000, expectTilingData, expectWorkspaces);
@@ -608,10 +678,15 @@ TEST_F(MoeInitRoutingV3Tiling, moe_init_routing_v3_tiling_regbase_01)
 // fullload + not quant 200000
 TEST_F(MoeInitRoutingV3Tiling, moe_init_routing_v3_tiling_regbase_02)
 {
-    std::string expectTilingData =
-        "40 1 83 27 180 192 12 -1 1 0 0 0 256 1 1 0 1 27 0 0 0 0 1 27 1 27 27 27 1 27 27 6144 0 1024 27 1 1 1 "
-        "1 1 1 1 1 1 27 1 1 1 1 1 1 1 1 1 83 83 27 6 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 "
-        "0 0 0 0 0 0 ";
+    std::string expectTilingData = "40 1 83 27 180 192 12 -1 1 0 0 "
+                                   "0 256 1 1 0 1 27 0 0 0 0 "
+                                   "1 27 1 27 27 27 1 27 27 6144 0 "
+                                   "1024 1 27 27 1 27 27 1 27 27 1 "
+                                   "27 1 1 1 1 1 1 1 1 1 83 "
+                                   "83 27 6 0 0 0 0 0 0 0 0 "
+                                   "0 0 0 0 0 0 0 0 0 0 0 "
+                                   "0 0 0 0 0 0 0 0 0 0 0 "
+                                   "0 0 0 0 ";
     std::vector<size_t> expectWorkspaces = {16780660};
     RunSuccessTestcase(1, 83, 27, 0, 0, 1, true, QUANT_MODE_UNQUANT, 0, ge::DT_FLOAT, ge::DT_FLOAT, {180, 192},
                        ROW_IDX_TYPE_SCATTER, ge::GRAPH_SUCCESS, 200000, expectTilingData, expectWorkspaces);
@@ -644,10 +719,15 @@ TEST_F(MoeInitRoutingV3Tiling, moe_init_routing_v3_tiling_regbase_04)
 // fullload + dynamci quant 220000
 TEST_F(MoeInitRoutingV3Tiling, moe_init_routing_v3_tiling_regbase_05)
 {
-    std::string expectTilingData =
-        "40 1 83 27 180 192 12 1 0 0 0 0 256 1 1 0 1 27 0 0 0 0 1 27 1 27 27 27 1 27 27 6144 0 1024 27 1 1 1 "
-        "1 1 1 1 1 1 27 1 1 1 1 1 1 1 1 1 83 83 27 6 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 "
-        "0 0 0 0 0 0 ";
+    std::string expectTilingData = "40 1 83 27 180 192 12 1 0 0 0 "
+                                   "0 256 1 1 0 1 27 0 0 0 0 "
+                                   "1 27 1 27 27 27 1 27 27 6144 0 "
+                                   "1024 1 27 27 1 27 27 1 27 27 1 "
+                                   "27 1 1 1 1 1 1 1 1 1 83 "
+                                   "83 27 6 0 0 0 0 0 0 0 0 "
+                                   "0 0 0 0 0 0 0 0 0 0 0 "
+                                   "0 0 0 0 0 0 0 0 0 0 0 "
+                                   "0 0 0 0 ";
     std::vector<size_t> expectWorkspaces = {16793940};
     RunSuccessTestcase(1, 83, 27, 0, 0, 1, true, QUANT_MODE_DYNAMIC, 1, ge::DT_FLOAT, ge::DT_INT8, {180, 192},
                        ROW_IDX_TYPE_GATHER, ge::GRAPH_SUCCESS, 220000, expectTilingData, expectWorkspaces);
@@ -656,10 +736,15 @@ TEST_F(MoeInitRoutingV3Tiling, moe_init_routing_v3_tiling_regbase_05)
 // fullload + dynamci quant 220000
 TEST_F(MoeInitRoutingV3Tiling, moe_init_routing_v3_tiling_regbase_06)
 {
-    std::string expectTilingData =
-        "40 1 83 27 180 192 12 1 0 0 0 0 256 1 1 0 1 27 0 0 0 0 1 27 1 27 27 27 1 27 27 6144 0 1024 27 1 1 1 "
-        "1 1 1 1 1 1 27 1 1 1 1 1 1 1 1 1 83 83 27 6 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 "
-        "0 0 0 0 0 0 ";
+    std::string expectTilingData = "40 1 83 27 180 192 12 1 0 0 0 "
+                                   "0 256 1 1 0 1 27 0 0 0 0 "
+                                   "1 27 1 27 27 27 1 27 27 6144 0 "
+                                   "1024 1 27 27 1 27 27 1 27 27 1 "
+                                   "27 1 1 1 1 1 1 1 1 1 83 "
+                                   "83 27 6 0 0 0 0 0 0 0 0 "
+                                   "0 0 0 0 0 0 0 0 0 0 0 "
+                                   "0 0 0 0 0 0 0 0 0 0 0 "
+                                   "0 0 0 0 ";
     std::vector<size_t> expectWorkspaces = {16793940};
     RunSuccessTestcase(1, 83, 27, 0, 0, 1, true, QUANT_MODE_DYNAMIC, 0, ge::DT_FLOAT, ge::DT_INT8, {180, 192},
                        ROW_IDX_TYPE_GATHER, ge::GRAPH_SUCCESS, 220000, expectTilingData, expectWorkspaces);
@@ -668,10 +753,15 @@ TEST_F(MoeInitRoutingV3Tiling, moe_init_routing_v3_tiling_regbase_06)
 // fullload + dynamci quant 220000
 TEST_F(MoeInitRoutingV3Tiling, moe_init_routing_v3_tiling_regbase_07)
 {
-    std::string expectTilingData =
-        "40 8 60 32 0 100 100 1 1 0 0 0 256 1 1 0 1 256 0 0 0 0 1 256 1 256 256 256 1 256 256 6144 0 1024 37 "
-        "7 4 1 7 7 1 4 4 1 37 7 4 1 7 7 1 4 4 1 60 60 256 6 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 "
-        "0 0 0 0 0 0 0 0 0 ";
+    std::string expectTilingData = "40 8 60 32 0 100 100 1 1 0 0 "
+                                   "0 256 1 1 0 1 256 0 0 0 0 "
+                                   "1 256 1 256 256 256 1 256 256 6144 0 "
+                                   "1024 1 256 256 1 256 256 1 256 256 1 "
+                                   "37 7 4 1 7 7 1 4 4 1 60 "
+                                   "60 256 6 0 0 0 0 0 0 0 0 "
+                                   "0 0 0 0 0 0 0 0 0 0 0 "
+                                   "0 0 0 0 0 0 "
+                                   "0 0 0 0 0 0 0 0 0 ";
     std::vector<size_t> expectWorkspaces = {16797376};
     RunSuccessTestcase(8, 60, 32, 0, 0, 1, true, QUANT_MODE_DYNAMIC, 1, ge::DT_FLOAT, ge::DT_INT8, {0, 100},
                        ROW_IDX_TYPE_SCATTER, ge::GRAPH_SUCCESS, 220000, expectTilingData, expectWorkspaces);
@@ -680,10 +770,15 @@ TEST_F(MoeInitRoutingV3Tiling, moe_init_routing_v3_tiling_regbase_07)
 // fullload + dynamci quant 220000
 TEST_F(MoeInitRoutingV3Tiling, moe_init_routing_v3_tiling_regbase_08)
 {
-    std::string expectTilingData =
-        "40 8 60 32 0 100 100 1 1 0 0 0 256 1 1 0 1 256 0 0 0 0 1 256 1 256 256 256 1 256 256 6144 0 1024 37 "
-        "7 4 1 7 7 1 4 4 1 37 7 4 1 7 7 1 4 4 1 60 60 256 6 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 "
-        "0 0 0 0 0 0 0 0 0 ";
+    std::string expectTilingData = "40 8 60 32 0 100 100 1 1 0 0 "
+                                   "0 256 1 1 0 1 256 0 0 0 0 "
+                                   "1 256 1 256 256 256 1 256 256 6144 0 "
+                                   "1024 1 256 256 1 256 256 1 256 256 1 "
+                                   "37 7 4 1 7 7 1 4 4 1 60 "
+                                   "60 256 6 0 0 0 0 0 0 0 0 "
+                                   "0 0 0 0 0 0 0 0 0 0 0 "
+                                   "0 0 0 0 0 0 "
+                                   "0 0 0 0 0 0 0 0 0 ";
     std::vector<size_t> expectWorkspaces = {16797376};
     RunSuccessTestcase(8, 60, 32, 0, 0, 1, true, QUANT_MODE_DYNAMIC, 0, ge::DT_FLOAT, ge::DT_INT8, {0, 100},
                        ROW_IDX_TYPE_SCATTER, ge::GRAPH_SUCCESS, 220000, expectTilingData, expectWorkspaces);

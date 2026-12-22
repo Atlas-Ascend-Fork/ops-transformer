@@ -551,6 +551,8 @@ def _moe_init_routing_v4_numpy(
 
         expanded_x = expanded_x * scale
         expanded_x = numpy.clip(expanded_x, HIFLOAT8_MIN, HIFLOAT8_MAX)
+        # 与 kernel Reg::Cast(SatMode::SAT) 对齐：NaN 量化值按 0 处理（clip 后仅剩 NaN）
+        expanded_x = numpy.nan_to_num(expanded_x, nan=0.0, copy=False)
 
         expanded_x = expanded_x.astype(numpy_hifloat8(), copy=False)
 
@@ -568,6 +570,8 @@ def _moe_init_routing_v4_numpy(
         expanded_scale_safe = numpy.where(expanded_scale == 0, 1.0, expanded_scale)
         expanded_x = expanded_x / expanded_scale_safe
         expanded_x = numpy.clip(expanded_x, HIFLOAT8_MIN, HIFLOAT8_MAX)
+        # 与 kernel Reg::Cast(SatMode::SAT) 对齐：NaN 量化值按 0 处理（clip 后仅剩 NaN）
+        expanded_x = numpy.nan_to_num(expanded_x, nan=0.0, copy=False)
 
         expanded_x = expanded_x.astype(numpy_hifloat8(), copy=False)
 
@@ -833,6 +837,15 @@ def _moe_init_routing_v4_numpy(
             expert_tokens_count = numpy.concatenate(
                 (expert_tokens_count, [[0, 0]]), axis=0
             )
+        # 输出契约为 [expertNum, 2]：kernel 写出紧凑键值对后把尾部清零
+        expert_tokens_count = numpy.concatenate(
+            (
+                expert_tokens_count,
+                numpy.zeros((expert_num - expert_tokens_count.shape[0]) * 2)
+                .reshape(-1, 2)
+                .astype(numpy.int64),
+            )
+        )
 
     # Dropless output follows the valid sorted source indices used by expanded_x.
     expanded_topk_weight = None

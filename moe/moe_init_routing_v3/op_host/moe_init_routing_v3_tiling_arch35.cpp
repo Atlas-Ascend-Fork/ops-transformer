@@ -19,6 +19,7 @@
 namespace optiling {
 constexpr int64_t DIM_VALUE_ONE = 1LL;
 constexpr int64_t DIM_VALUE_TWO = 2LL;
+constexpr int64_t SINGLE_CORE_COUNT_THRESHOLD = 1024LL;
 
 // CountingSort 适用性常量
 const static int64_t DOUBLE_COUTSORT_FILTER_CHUNK_SIZE = 8192LL;
@@ -1532,7 +1533,11 @@ void MoeInitRoutingV3TilingArch35::Tiling4ExpertTokensCountCompute()
     auto* tokensCountTiling = &(tilingDataPtr_->expertTokensCountTilingDataOp);
     *tokensCountTiling = {};
     int64_t totalElements = tilingDataPtr_->n * tilingDataPtr_->k;
-    int64_t perCoreElements = Ops::Base::CeilDiv(totalElements, aivCoreNum_);
+    // Small routing tables use one histogram and one inverse-permutation writer.
+    // This split is independent of quantization; gather/quantization keeps its own split.
+    int64_t countCoreNum =
+        dropPadMode_ == DROP_PAD_MODE_DROPLESS && totalElements <= SINGLE_CORE_COUNT_THRESHOLD ? 1 : aivCoreNum_;
+    int64_t perCoreElements = Ops::Base::CeilDiv(totalElements, countCoreNum);
     int64_t needCoreNum = Ops::Base::CeilDiv(totalElements, perCoreElements);
     int64_t lastCoreElements = totalElements - (needCoreNum - 1) * perCoreElements;
     tokensCountTiling->needCoreNum = needCoreNum;

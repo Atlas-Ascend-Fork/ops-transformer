@@ -650,6 +650,14 @@ def _moe_init_routing_v3_numpy(
             expert_tokens_count = numpy.concatenate(
                 (expert_tokens_count, [[0, 0]]), axis=0
             )
+        expert_tokens_count = numpy.concatenate(
+            (
+                expert_tokens_count,
+                numpy.zeros((expert_num - expert_tokens_count.shape[0]) * 2)
+                .reshape(-1, 2)
+                .astype(numpy.int64),
+            )
+        )
     return (
         expanded_x,
         expanded_row_idx.astype(numpy.int32),

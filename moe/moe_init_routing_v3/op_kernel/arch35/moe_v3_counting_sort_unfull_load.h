@@ -809,10 +809,8 @@ __aicore__ inline void MoeV3CutOriginPhaseAB<T>::WriteExpertTokens()
             DataCopyPad(expertTokensGm_, expertTokensLocal, copyParams);
 
         } else if (expertTokensNumType_ == EXPERT_TOKENS_KEY_VALUE) {
-            int64_t kvTotalElements =
-                (actualExpertNum_ == expertNum_) ? actualExpertNum_ * 2 : (actualExpertNum_ + 1) * 2;
-            Duplicate(expertTokensLocal, static_cast<int64_t>(0), static_cast<int32_t>(kvTotalElements));
-            SetWaitFlag<HardEvent::V_S>(HardEvent::V_S);
+            // UB 里只写紧凑键值对，不写结束标记：GM 输出区在拷贝之前整体清零，
+            // 紧凑键值对之后的位置（包括结束标记 [0, 0]）都保持为 0
             int64_t kvOffset = 0;
             for (int64_t e = 0; e < actualExpertNum_; e++) {
                 int32_t count = totalCountLocal.GetValue(e);
@@ -822,10 +820,15 @@ __aicore__ inline void MoeV3CutOriginPhaseAB<T>::WriteExpertTokens()
                     kvOffset++;
                 }
             }
+            InitGlobalMemory(expertTokensGm_, expertNum_ * EXPERT_ID_VALUE_NUM, static_cast<int64_t>(0));
             SetWaitFlag<HardEvent::S_MTE3>(HardEvent::S_MTE3);
-            DataCopyExtParams copyParams{static_cast<uint16_t>(1),
-                                         static_cast<uint32_t>(kvTotalElements * sizeof(int64_t)), 0, 0, 0};
-            DataCopyPad(expertTokensGm_, expertTokensLocal, copyParams);
+            // 只拷贝紧凑键值对。所有专家都没有 token 时不搬运，GM 输出区保持全 0
+            if (kvOffset > 0) {
+                DataCopyExtParams copyParams{static_cast<uint16_t>(1),
+                                             static_cast<uint32_t>(kvOffset * EXPERT_ID_VALUE_NUM * sizeof(int64_t)), 0,
+                                             0, 0};
+                DataCopyPad(expertTokensGm_, expertTokensLocal, copyParams);
+            }
         }
     }
 }
