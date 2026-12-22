@@ -207,7 +207,7 @@ __aicore__ inline void BlockAttentionResidualsGrad<T>::Init(GM_ADDR prefixSum, G
 
     __gm__ float* userWksp = (__gm__ float*)AscendC::GetUserWorkspace(workspace);
 
-    // per-core batch range is computed in kernel, not host tiling
+    // per-core batch range is computed in kernel, not host tiling.
     int64_t blockIdx = static_cast<int64_t>(AscendC::GetBlockIdx());
     int64_t perCore = batchSize_ / coreNum_;
     int64_t rem = batchSize_ % coreNum_;
