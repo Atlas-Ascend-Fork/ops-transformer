@@ -34,6 +34,7 @@
 #include "arch92/flash_attn_block_vec_dn_unmerged_arch92.h"
 #include "arch92/flash_attn_block_cube_dn_unmerged_arch92_new.h"
 #include "arch92/flash_attn_block_vec_dn_unmerged_arch92_new.h"
+#include "arch92/flash_attn_block_cube_dn_unmerged_arch92_d192.h"
 #include "arch92/flash_attn_block_cube_nd_arch92.h"
 #include "arch92/flash_attn_block_vec_nd_arch92.h"
 #endif
@@ -163,6 +164,24 @@ __global__ __aicore__ void flash_attn(__gm__ uint8_t* query, __gm__ uint8_t* key
         using VecFdBlock = FlashAttnKernel::FiaBlockVecFlashDecode<FA_T, true>;
         using VecDummy = FlashAttnKernel::FANoQuantGqaBlockVecDummyDnUnmergedNew<FA_T>;
         using CubeDummy = FlashAttnKernel::FANoQuantGqaBlockCubeDummyDnUnmergedNew<FA_T>;
+#ifdef __DAV_CUBE__
+        using Kernel = FlashAttnKernel::FlashAttentionNoQuantGqaKernelDnUnmerged<FA_T, CubeBlock, VecDummy, VecDummy>;
+#else
+        using Kernel =
+            FlashAttnKernel::FlashAttentionNoQuantGqaKernelDnUnmerged<FA_T, CubeDummy, VecFaBlock, VecFdBlock>;
+#endif
+        Kernel op;
+        op.Init(query, key, value, blockTable, cuSeqLensQ, cuSeqLensKv, sequsedQ, sequsedKv, sinks, attnMask, metadata,
+                attnOut, softmaxLse, user, &tilingData->baseTiling);
+        op.Process();
+#endif
+    } else if constexpr (templateId == FA_Template_DN_Unmerged_Arch92_D192) {
+#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 9201 || __NPU_ARCH__ == 9202)
+        using CubeBlock = FlashAttnKernel::FANoQuantGqaBlockCubeDnUnmergedArch92D192<FA_T>;
+        using VecFaBlock = FlashAttnKernel::FANoQuantGqaBlockVecDnUnmergedNew<FA_T>;
+        using VecFdBlock = FlashAttnKernel::FiaBlockVecFlashDecode<FA_T, true>;
+        using VecDummy = FlashAttnKernel::FANoQuantGqaBlockVecDummyDnUnmergedNew<FA_T>;
+        using CubeDummy = FlashAttnKernel::FANoQuantGqaBlockCubeDummyDnUnmergedArch92D192<FA_T>;
 #ifdef __DAV_CUBE__
         using Kernel = FlashAttnKernel::FlashAttentionNoQuantGqaKernelDnUnmerged<FA_T, CubeBlock, VecDummy, VecDummy>;
 #else

@@ -329,13 +329,16 @@ public:
         CopyKeySlice(kL1Tensor, 0, constInfo_.dSize, runInfo);
         Mutex::Unlock<PIPE_MTE2>(KV_L1_BUFFER_ID0 + kvL1BufId_);
         Mutex::Lock<PIPE_MTE1>(KV_L1_BUFFER_ID0 + kvL1BufId_);
+        const uint32_t ldK = ((uint32_t)constInfo_.dSize + 15U) >> 4 << 4;
         if constexpr (dBaseSize > 128) {
             MMParam param = MakeMMParam(runInfo.actMSize, runInfo.actSingleLoopS2Size, constInfo_.dSize, false, true);
+            param.loadK = ldK;
             IterateBmmKnSplit(mm1ResUbTensor, qL1Tensor, kL1Tensor, param, 0, runInfo);
         } else {
             LocalTensor<MM_T> l0CSubTensor = l0CBuffers_[l0cBufId_ * L0C_BUF_BYTES].template ReinterpretCast<MM_T>();
             MMParam param = MakeMMParam((uint32_t)runInfo.actMSize, (uint32_t)runInfo.actSingleLoopS2Size,
                                         (uint32_t)(constInfo_.dSize), false, true, true, true, UNITFLAG_EN_OUTER_LAST);
+            param.loadK = ldK;
             MatmulBase<Q_T, KV_T, MM_T, 128, 128, dBaseSize, ABLayout::MK, ABLayout::KN>(
                 qL1Tensor, kL1Tensor, mmL0APolicy_, mmL0BPolicy_, l0CSubTensor, param);
 
@@ -469,6 +472,7 @@ public:
             };
             param.realM = (uint32_t)runInfo.actMSize;
             param.unitFlag = UNITFLAG_EN_OUTER_LAST;
+            param.loadN = ((uint32_t)constInfo_.dSizeV + 15U) >> 4 << 4;
 
             if constexpr (s2BaseSize == 128) {
                 MatmulFull<Q_T, KV_T, MM_T, 128, dVBaseSize, 128, ABLayout::MK, ABLayout::KN>(

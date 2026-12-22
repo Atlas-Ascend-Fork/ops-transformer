@@ -28,7 +28,7 @@ arch92/960DT 路由（见 ``op_host/arch92/fa_adjust_sinner_souter_arch92.h``）
 ===============  ============================================================  ===========
 模板              条件                                                          s2BaseSize
 ===============  ============================================================  ===========
-DN_Unmerged      qkHeadDim==vHeadDim==64, mask∈{0,3}, maxSeqQ>=128          384
+DN_Unmerged      (D,DV)∈{(64,64),(72,72),(128,128),(192,128)}, mask∈{0,3}, maxSeqQ>=128  384(DV64)/256
 ND               其余                                                          64/256 为 256，其他为 128
 ===============  ============================================================  ===========
 """
@@ -149,14 +149,9 @@ def _resolve_template_arch92(params: Dict[str, Any]) -> str:
     v_dim = _int(params, "DV", d_dim)
     max_q = _max_len(params, "q")
     mask_mode = _int(params, "mask_mode", 0)
-    # 20261211 起 arch92 新模板仅 D=64 路由（qkHeadDim 与 vHeadDim 均为 64），其余保持原模板。
-    if (
-        d_dim == 64
-        and v_dim == 64
-        and max_q != -1
-        and max_q >= 128
-        and mask_mode in (0, 3)
-    ):
+    # arch92 新模板路由：D64、D72、D128、D192-128。
+    supported_d = (d_dim, v_dim) in ((64, 64), (72, 72), (128, 128), (192, 128))
+    if supported_d and max_q != -1 and max_q >= 128 and mask_mode in (0, 3):
         return TEMPLATE_DN_UNMERGED
     return TEMPLATE_ND
 

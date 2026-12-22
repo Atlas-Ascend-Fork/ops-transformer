@@ -10,19 +10,20 @@
 
 /*!
  * \file flash_attn_block_vec_dn_unmerged_arch92_new.h
- * \brief FANoQuantGqaBlockVecDnUnmergedNew —— arch92 不合轴 DN 新模板（templateId=3）专用 Vec Block。
+ * \brief FANoQuantGqaBlockVecDnUnmergedNew —— arch92 不合轴 DN 共用 Vec Block
+ *        （templateId=3 的 D64/D72/D128 与 templateId=4 的 D192/DV128 专用模板共用）。
  *
- * 设计口径：
+ * 设计口径（QK head_dim 只影响 Cube 侧，Vec 只按 P 槽布局区分不同 D）：
  *   - task = 一个 Q block（s1=0/1 各 64 行）x 一个 S2 base block（D64=384，其余=256），不是整个 KV；
- *   - score 槽按 s1 各一个（64 x S2base FP32）；Vec1 每个 s1 只调用一次 VF
+ *   - score 按 s1 两槽（每槽 64 x S2base FP32，行距 64），所有 D 一致；Vec1 每个 s1 只调用一次 VF
  *     ProcessVec1VfDnLine（M=HALF_M=64，列数=整个 actS2），不做按 s2 分块的 VF，也没有块内 alpha
  *     重缩放逻辑；
- *   - P L1 6 槽，槽号=(loop*2+s1)%6；P ready/free 与 P L1 槽同 ID（4..9），每个 s1 各一次；
+ *   - P L1 6 槽，槽号=(loop*S1_SUBBLOCK_NUM+s1)%6；P ready/free 与 P L1 槽同 ID（4..9），每个 s1 各一次；
  *   - Vec2 每个 s1 消费一个 O_BLOCK（跨核 ready/free ID 2/3）：首个 S2 base 直接搬入 O_STATE，
  *     后续 S2 base 用 VF 输出的 expMax 做 FlashUpdateDn 累加，然后立即释放 O_BLOCK；只有本核
  *     S2 范围的最后一个 base 才输出：非 FD 走 FlashUpdateDnLastTrans -> O_OUT ->
  *     copyAttenOutUbToGm_，FD 走 FlashOutputDnWorkspace -> P_UB(FP32) -> DataCopyPad accumOutGm_；
- *   - sum/max/exp 统计量按 s1 各一份，4 槽覆盖流水 current/prev 两个 Q block；
+ *   - sum/max/exp 槽数 = PRELOAD_N+1（见下方注释），保证 Vec1 与延迟 PRELOAD_N 的 Vec2 不撞槽；
  *   - CV 1:1，单 AIV 串行处理 s1=0/1，无 AIV0/AIV1 offset。
  *
  * 说明：Cube 每个 (task, s1) 只产出当前 S2 base 的 O_BLOCK 分部；Vec2 必须按 S2 base 顺序
@@ -33,6 +34,8 @@
 #define FLASH_ATTN_BLOCK_VEC_DN_UNMERGED_ARCH92_NEW_H_
 
 #include <limits>
+
+#include <cstddef>
 
 #include "../utils/flash_attn_type.h"
 #include "../utils/attn_softmax_dn_bn1s1s2_vf.h"
@@ -71,12 +74,16 @@ public:
     static constexpr FA_LAYOUT LAYOUT_OUT = FA_T::attnOutLayout;
     static constexpr bool PAGE_ATTENTION = FA_T::pageAttention;
     static constexpr bool HAS_MASK = FA_T::hasMask;
-
-    // arch92 单 AIV 串行处理两个 64 行半区
-    static constexpr uint32_t HALF_M = mBaseSize / 2U;
+    static constexpr uint32_t L1_P_BUFCNT = FA_T::L1_P_BUFCNT;
+    static constexpr uint32_t L1_Q_BUFCNT = FA_T::L1_Q_BUFCNT;
+    static constexpr uint32_t L1_KV_BUFCNT = FA_T::L1_KV_BUFCNT;
     static_assert(mBaseSize == 128U, "arch92 DN unmerged template requires mBaseSize=128");
-    static_assert(HALF_M == 64U, "arch92 DN unmerged s1 half must be 64 rows");
-    static_assert(CV_RATIO == 1U, "arch92 DN unmerged vector block requires CV_RATIO=1");
+    static_assert(L1_P_BUFCNT == 6U && L1_Q_BUFCNT == 2U && L1_KV_BUFCNT % 2U == 0U,
+                  "Vec L1 expects 6 P slots, 2 Q slots and even KV slots");
+
+    // arch92 单 AIV 串行处理 S1_SUBBLOCK_NUM 个 S1 子块（每块 HALF_M=64 行）
+    static constexpr uint32_t HALF_M = mBaseSize / 2U;
+    static constexpr uint32_t S1_SUBBLOCK_NUM = 2U; // 一个 task 的 mBaseSize 行沿 S1/M 切成的子块数
 
     using T = float;
     static constexpr uint32_t dTemplateAlign64 = BaseApi::Align64Func((uint16_t)FA_T::dVBaseSize);
@@ -112,17 +119,36 @@ public:
     static constexpr uint32_t UB_OUT_LSE_OUT_EVENT0 = 4U;
     static constexpr uint32_t UB_OUT_LSE_OUT_EVENT1 = 5U;
 
-    // L1：P 6 槽，单槽 64 x S2base
-    static constexpr uint32_t L1_P_BUFCNT = 6U;
+    // L1：Vec 只写 P 槽，但用与 Cube 相同的 L1BankLayout 表达每半区 KV | Q | P 的排布，
+    // P 区起点由结构体成员偏移直接给出，避免两边各写一套偏移公式。
+    static constexpr uint32_t L1_HALF_BYTES = 256U * 1024U;
     static constexpr uint32_t L1_P_BUF_BYTES = HALF_M * s2BaseSize * sizeof(INPUT_T);
+    static constexpr uint32_t L1_Q_ROWS = mBaseSize; // 与 Cube 共用：Q 槽按合并两 s1 的 mBaseSize 行分配
+    static constexpr uint32_t L1_KV_BUF_BYTES = s2BaseSize * dBaseSize * sizeof(INPUT_T);
+    static constexpr uint32_t L1_Q_BUF_BYTES = L1_Q_ROWS * dBaseSize * sizeof(INPUT_T);
+    // 每个 bank 的显式布局（同 UbLayout）：成员偏移即 bank 内各区域起始地址；
+    // bank[1] 的槽地址在表里统一加 L1_HALF_BYTES，故这里不再补 reserved。
+    struct L1BankLayout {
+        uint8_t kvSlots[L1_KV_BUFCNT / 2U][L1_KV_BUF_BYTES];
+        uint8_t qSlots[L1_Q_BUFCNT / 2U][L1_Q_BUF_BYTES];
+        uint8_t pSlots[L1_P_BUFCNT / 2U][L1_P_BUF_BYTES];
+    };
+    static_assert(sizeof(L1BankLayout) <= L1_HALF_BYTES, "L1 bank must be <= 256KB");
+    static constexpr uint32_t L1_P_HALF_OFFSET = static_cast<uint32_t>(offsetof(L1BankLayout, pSlots));
+    static_assert(L1_P_BUFCNT % 2U == 0U, "Vec L1 P slots must be even");
+    static __aicore__ inline uint32_t L1POffset(uint32_t slot)
+    {
+        return (slot / (L1_P_BUFCNT / 2U)) * L1_HALF_BYTES + L1_P_HALF_OFFSET +
+               (slot % (L1_P_BUFCNT / 2U)) * L1_P_BUF_BYTES;
+    }
     LocalTensor<uint8_t> l1PBuffers_;
 
-    // UB：score 按 s1 两槽（64 x S2base FP32）
+    // UB：score 缓冲 2 槽（DB），Cube 的 fixpipe 按 s1 分别写入对应槽
     static constexpr uint32_t UB_SCORE_BUFCNT = 2U;
     static constexpr uint32_t UB_SCORE_BUF_BYTES = HALF_M * (s2BaseSize + 2U * DN_SCORE_GAP_COLS) * sizeof(T);
     LocalTensor<uint8_t> ubScoreBuffers_;
 
-    // UB：O_BLOCK 按 s1 两槽（[dV][64] FP32，DN 累加布局 acc[d*64+m]）
+    // UB：O_BLOCK 缓冲 2 槽（DB，[dV][64] FP32，DN 累加布局 acc[d*64+m]）
     static constexpr uint32_t UB_OBLOCK_BUFCNT = 2U;
     static constexpr uint32_t UB_OBLOCK_BUF_BYTES = HALF_M * dVBaseSize * sizeof(T);
     LocalTensor<uint8_t> ubOBlockBuffers_;
@@ -130,31 +156,30 @@ public:
     // UB：O_STATE 单槽，保存整个 Q block 两个 s1 的 DN 结果，每个 s1 64 行
     // 总大小 = mBaseSize(128) * dVBaseSize * sizeof(T)
     static constexpr uint32_t UB_O_STATE_BUF_BYTES = mBaseSize * dVBaseSize * sizeof(T);
-    static_assert(UB_OBLOCK_BUF_BYTES >= dTransCT * HALF_M * sizeof(T),
-                  "O_BLOCK slot must hold align16(originalDV) DN rows");
-    static_assert(UB_O_STATE_BUF_BYTES >= dTransCT * mBaseSize * sizeof(T),
-                  "O_STATE slot must hold align16(originalDV) DN rows for both s1 halves");
+    static_assert(dVBaseSize >= dTransCT, "template DV must cover align16(originalDV) rows");
     LocalTensor<T> ubOState_;
 
-    // UB：P_UB 按 s1 两槽，布局 32 列一组、组内 8 个 544B fractal
+    // UB：P_UB 缓冲 2 槽（DB，按 s1 使用），布局 32 列一组、组内 8 个 544B fractal
     static constexpr uint32_t UB_P_UB_BUFCNT = 2U;
     // P: [half][mFrac][half+1][16]；半区之间 1 列 pad，8-block store stride = half+1
     static constexpr uint32_t UB_P_UB_BUF_BYTES = 8U * (s2BaseSize / 2U + 1U) * 16U * sizeof(INPUT_T);
-    static_assert(UB_P_UB_BUF_BYTES >= HALF_M * s2BaseSize * sizeof(INPUT_T), "P_UB slot must hold 64 x S2base P");
     static_assert(UB_P_UB_BUF_BYTES >= HALF_M * dTemplateAlign64 * sizeof(T),
                   "P_UB slot must hold the FD fp32 workspace tile");
     LocalTensor<uint8_t> ubPUbBuffers_;
 
-    // UB：sum/max/exp 按 Q block 分配（每槽 mBaseSize=128，两个 s1 各占 64 行），2 槽覆盖流水 current/prev
-    static constexpr uint32_t UB_SOFTMAX_SUM_BUFCNT = 2U;
+    // UB：sum/max/exp 按 Q block 分配（每槽 mBaseSize=128，两个 s1 各占 64 行）。
+    // PRELOAD_N 延迟下 Vec1(task n) 与 Vec2(task n-PRELOAD_N) 同 step 执行，
+    // 缓冲槽数必须 > PRELOAD_N，否则 Vec1(n) 会覆盖 Vec2(n-PRELOAD_N) 仍在使用的槽。
+    static constexpr uint32_t UB_SOFTMAX_BUFCNT = static_cast<uint32_t>(FA_T::PRELOAD_N) + 1U;
+    static constexpr uint32_t UB_SOFTMAX_SUM_BUFCNT = UB_SOFTMAX_BUFCNT;
     static constexpr uint32_t UB_SOFTMAX_SUM_BUF_BYTES =
         AttentionCommon::Align(mBaseSize * static_cast<uint32_t>(sizeof(T)), 256U);
     LocalTensor<T> softmaxSumBuf_;
-    static constexpr uint32_t UB_SOFTMAX_MAX_BUFCNT = 2U;
+    static constexpr uint32_t UB_SOFTMAX_MAX_BUFCNT = UB_SOFTMAX_BUFCNT;
     static constexpr uint32_t UB_SOFTMAX_MAX_BUF_BYTES =
         AttentionCommon::Align(mBaseSize * static_cast<uint32_t>(sizeof(T)), 256U);
     LocalTensor<T> softmaxMaxBuf_;
-    static constexpr uint32_t UB_SOFTMAX_EXP_BUFCNT = 2U;
+    static constexpr uint32_t UB_SOFTMAX_EXP_BUFCNT = UB_SOFTMAX_BUFCNT;
     static constexpr uint32_t UB_SOFTMAX_EXP_BUF_BYTES =
         AttentionCommon::Align(mBaseSize * static_cast<uint32_t>(sizeof(T)), 256U);
     LocalTensor<T> softmaxExpBuf_;
@@ -240,8 +265,8 @@ public:
     __aicore__ inline void InitBuffers()
     {
         /*--------------------------------------------L1--------------------------------------------*/
-        // P 6 槽，每槽 64 x S2base；槽号 = (loop*2+s1)%6
-        l1PBuffers_ = LocalTensor<uint8_t>(TPosition::A1, 0U, L1_P_BUFCNT * L1_P_BUF_BYTES);
+        // P 6 槽，每槽 64 x S2base；槽号 = (loop*S1_SUBBLOCK_NUM+s1)%6；双半区布局与 Cube 的 P 槽一致
+        l1PBuffers_ = LocalTensor<uint8_t>(TPosition::A1, 0U, L1_HALF_BYTES + sizeof(L1BankLayout));
 
         /*--------------------------------------------UB--------------------------------------------*/
         struct UbLayout {
@@ -282,11 +307,13 @@ public:
 
     __aicore__ inline void InitCrossCoreSync()
     {
-        // 启动时由消费者发放空槽许可：score free 0/1、O free 2/3。
+        // 启动时由消费者发放空槽许可：score 每个 buffer 槽一个 free（0/1），O 每个 buffer 槽一个（2/3）。
         // P L1 的消费者是 AIC，P free 4..9 由 Cube 的 InitCrossCoreSync 发放。
-        for (uint32_t s1 = 0U; s1 < 2U; ++s1) {
-            CrossCoreSetFlag<CROSS_CORE_SYNC_MODE, PIPE_V>(CC_SCORE_0 + s1);
-            CrossCoreSetFlag<CROSS_CORE_SYNC_MODE, PIPE_V>(CC_O_0 + s1);
+        for (uint32_t bufId = 0U; bufId < UB_SCORE_BUFCNT; ++bufId) {
+            CrossCoreSetFlag<CROSS_CORE_SYNC_MODE, PIPE_V>(CC_SCORE_0 + bufId);
+        }
+        for (uint32_t bufId = 0U; bufId < UB_OBLOCK_BUFCNT; ++bufId) {
+            CrossCoreSetFlag<CROSS_CORE_SYNC_MODE, PIPE_V>(CC_O_0 + bufId);
         }
     }
 
@@ -317,8 +344,8 @@ public:
         return runInfo.mloop % UB_SOFTMAX_SUM_BUFCNT;
     }
 
-    // expMax(alpha) 跨 task 存活：Vec1(task n) 与 Vec2(task n-1) 同 step 执行，必须按 task 轮转，
-    // 不能与 sum/max 共用 mloop 槽，否则 Vec1(n) 会覆盖 Vec2(n-1) 要用的 alpha。
+    // expMax(alpha) 跨 task 存活：Vec1(task n) 与 Vec2(task n-PRELOAD_N) 同 step 执行，
+    // 必须按 task 轮转且槽数 > PRELOAD_N，不能与 sum/max 共用 mloop 槽。
     static __aicore__ inline uint32_t GetExpSlot(const RunInfo& runInfo, uint32_t s1)
     {
         return runInfo.loop % UB_SOFTMAX_EXP_BUFCNT;
@@ -326,7 +353,7 @@ public:
 
     static __aicore__ inline uint32_t GetPL1BufId(const RunInfo& runInfo, uint32_t s1)
     {
-        return (runInfo.loop * 2U + s1) % L1_P_BUFCNT;
+        return (runInfo.loop * S1_SUBBLOCK_NUM + s1) % L1_P_BUFCNT;
     }
 
     __aicore__ inline void ResetSoftmaxBuffer(uint32_t slotIdx, uint32_t s1, const RunInfo& runInfo)
@@ -414,7 +441,7 @@ public:
         CrossCoreSetFlag<CROSS_CORE_SYNC_MODE, PIPE_V>(scoreSyncId); // 本 s1 的 score 已读完
 
         // 整个 P（64 x actS2）按满列布局搬到 P L1 槽
-        LocalTensor<INPUT_T> pL1Tensor = l1PBuffers_[pL1BufId * L1_P_BUF_BYTES].template ReinterpretCast<INPUT_T>();
+        LocalTensor<INPUT_T> pL1Tensor = l1PBuffers_[L1POffset(pL1BufId)].template ReinterpretCast<INPUT_T>();
         Mutex::Lock<PIPE_MTE3>(UB_OUT_VEC1_RES_EVENT0 + s1);
         CopyPUbToL1(pL1Tensor, pUb, runInfo.actSingleLoopS2SizeAlign, actS2);
         Mutex::Unlock<PIPE_MTE3>(UB_OUT_VEC1_RES_EVENT0 + s1);

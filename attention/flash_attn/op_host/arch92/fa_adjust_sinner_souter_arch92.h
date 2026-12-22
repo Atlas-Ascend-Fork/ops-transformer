@@ -19,19 +19,26 @@ namespace optiling {
 namespace flash_attn {
 namespace fa_tiling_util {
 
+// arch92 不合轴 DN 公共路由条件：maxSeqQ 未知或 <128 时 ND 的 GS1 合轴更能打满 M 维；
+// BAND(mask=4) 的稀疏 S2 起止会破坏 DN inner 循环假设，只放开 NO_MASK/CAUSAL。
+inline bool IsDnUnmergedEligible(FAMaskMode maskMode, int32_t maxSeqQ)
+{
+    return maxSeqQ != -1 && maxSeqQ >= 128 && (maskMode == FAMaskMode::NO_MASK || maskMode == FAMaskMode::CAUSAL);
+}
+
+// D64/D72/D128 使用统一的 DN 不合轴新模板（D/DV 模板宽 128 + originalDV=72）。
 inline bool EnableDnUnmergedArch92(uint32_t qkHeadDim, uint32_t vHeadDim, FAMaskMode maskMode, int32_t maxSeqQ)
 {
-    // arch92 新模板仅在 D=64 路由；其余 D 的 ND/DN 选择保持原逻辑（arch35 不受此限制）。
-    if (qkHeadDim != V_HEAD_DIM_64 || vHeadDim != V_HEAD_DIM_64) {
-        return false;
-    }
-    if (maxSeqQ == -1 || maxSeqQ < 128) {
-        return false;
-    }
-    if (maskMode != FAMaskMode::NO_MASK && maskMode != FAMaskMode::CAUSAL) {
-        return false;
-    }
-    return true;
+    const bool supportedD = (qkHeadDim == V_HEAD_DIM_64 && vHeadDim == V_HEAD_DIM_64) ||
+                            (qkHeadDim == V_HEAD_DIM_72 && vHeadDim == V_HEAD_DIM_72) ||
+                            (qkHeadDim == V_HEAD_DIM_128 && vHeadDim == V_HEAD_DIM_128);
+    return supportedD && IsDnUnmergedEligible(maskMode, maxSeqQ);
+}
+
+// D192-128 由专用模板承载（templateId=4）：D/DV 不等长且 K 轴固定 64x3 块、KV 仅 2 槽。
+inline bool EnableDnUnmergedArch92D192(uint32_t qkHeadDim, uint32_t vHeadDim, FAMaskMode maskMode, int32_t maxSeqQ)
+{
+    return qkHeadDim == 192U && vHeadDim == V_HEAD_DIM_128 && IsDnUnmergedEligible(maskMode, maxSeqQ);
 }
 
 inline void SetMBaseSize(uint32_t vHeadDim, FAMaskMode maskMode, uint32_t& mBaseSize)
@@ -79,6 +86,8 @@ inline void SetS2BaseSize(uint32_t templateId, uint32_t vHeadDim, uint32_t& s2Ba
     s2BaseSize = 128;
     if (templateId == FA_Template_DN_Unmerged_Arch92) {
         s2BaseSize = (vHeadDim == V_HEAD_DIM_64) ? 384U : 256U;
+    } else if (templateId == FA_Template_DN_Unmerged_Arch92_D192) {
+        s2BaseSize = 256U;
     } else if (templateId == FA_Template_ND) {
         if (vHeadDim == V_HEAD_DIM_256 || vHeadDim == V_HEAD_DIM_64) {
             s2BaseSize = 256;
@@ -97,7 +106,7 @@ inline void SetS2BaseSize(uint32_t templateId, uint32_t vHeadDim, uint32_t& s2Ba
  * @param vHeadDim    V 的 head dim
  * @param maskMode    mask 模式（0/3/4）
  * @param maxSeqQ     Q 的最大序列长度，-1 表示默认值
- * @param templateId  [out] 模板类型（FA_Template_ND / FA_Template_DN）
+ * @param templateId  [out] 模板类型（FA_Template_ND / templateId=2/3/4 等）
  * @param mBaseSize   [out] mBase 切块大小
  * @param s2BaseSize  [out] s2 切块大小
  */
@@ -105,6 +114,12 @@ inline void GetConfigInfo(uint32_t qkHeadDim, uint32_t vHeadDim, int32_t maskMod
                           uint32_t& templateId, uint32_t& mBaseSize, uint32_t& s2BaseSize)
 {
     const FAMaskMode mask = static_cast<FAMaskMode>(maskMode);
+    if (EnableDnUnmergedArch92D192(qkHeadDim, vHeadDim, mask, maxSeqQ)) {
+        templateId = FA_Template_DN_Unmerged_Arch92_D192;
+        mBaseSize = 128U;
+        s2BaseSize = 256U;
+        return;
+    }
     if (EnableDnUnmergedArch92(qkHeadDim, vHeadDim, mask, maxSeqQ)) {
         templateId = FA_Template_DN_Unmerged_Arch92;
         mBaseSize = 128U;

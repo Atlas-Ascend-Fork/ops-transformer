@@ -115,8 +115,9 @@ enum class inferS2TemplateType {
 // templateId
 #define FA_Template_ND 0
 #define FA_Template_DN 1
-#define FA_Template_DN_Unmerged 2        // 不合轴 DN
-#define FA_Template_DN_Unmerged_Arch92 3 // arch92 不合轴 DN（Q block task）
+#define FA_Template_DN_Unmerged 2             // 不合轴 DN
+#define FA_Template_DN_Unmerged_Arch92 3      // arch92 不合轴 DN（Q block task, D64/72/128）
+#define FA_Template_DN_Unmerged_Arch92_D192 4 // arch92 不合轴 DN D192/DV128 专用模板
 
 struct ConfigParams {
     inferS1TemplateType s1; // M 方向模板块大小（arch35 为 sOuter*2）

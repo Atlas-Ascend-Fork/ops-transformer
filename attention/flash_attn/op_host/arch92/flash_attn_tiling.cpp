@@ -58,6 +58,8 @@ void FlashAttnTilingImplArch92::UpdateTilingKeyConfig()
     if (tilingKeyInfo_.templateId == FA_Template_ND) {
         if (faInfo_->qkHeadDim == 64) {
             tilingKeyInfo_.config = 1; // (M=64, S2=256, D=64)
+        } else if (faInfo_->qkHeadDim == 72 && faInfo_->vHeadDim == 72) {
+            tilingKeyInfo_.config = 11; // (M=64, S2=128, D/DV模板宽128, originalDV=72)
         } else if (faInfo_->qkHeadDim == 128) {
             tilingKeyInfo_.config = 2; // (M=128, S2=128, D=128)
         } else if (faInfo_->qkHeadDim == 192 && faInfo_->vHeadDim == 128) {
@@ -69,16 +71,32 @@ void FlashAttnTilingImplArch92::UpdateTilingKeyConfig()
         } else {
             OP_LOGE_FOR_INVALID_VALUES_WITH_REASON(
                 faInfo_->opName, "qkHeadDim(head_dim of Q/K)", std::to_string(faInfo_->qkHeadDim).c_str(),
-                "The value of qkHeadDim(head_dim of Q/K) can only be 64/128/192/256");
+                "The value of qkHeadDim(head_dim of Q/K) can only be 64/72/128/192/256");
         }
     } else if (tilingKeyInfo_.templateId == FA_Template_DN_Unmerged_Arch92) {
-        // arch92 DN unmerged Q-block 新模板：仅 D=64 路由到该模板，其余 D 保持原模板路由。
-        if (faInfo_->qkHeadDim == 64) {
+        // arch92 DN unmerged Q-block 新模板：D64/D72/D128（config 7/8/9）。
+        if (faInfo_->qkHeadDim == 64 && faInfo_->vHeadDim == 64) {
             tilingKeyInfo_.config = 7;
+        } else if (faInfo_->qkHeadDim == 72 && faInfo_->vHeadDim == 72) {
+            tilingKeyInfo_.config = 8;
+        } else if (faInfo_->qkHeadDim == 128 && faInfo_->vHeadDim == 128) {
+            tilingKeyInfo_.config = 9;
         } else {
             OP_LOGE_FOR_INVALID_VALUES_WITH_REASON(
-                faInfo_->opName, "qkHeadDim(head_dim of Q/K)", std::to_string(faInfo_->qkHeadDim).c_str(),
-                "The value of qkHeadDim(head_dim of Q/K) can only be 64 in the DN unmerged template");
+                faInfo_->opName, "qkHeadDim/vHeadDim(head_dim of Q/K and V)",
+                std::to_string(faInfo_->qkHeadDim).c_str() + std::string("/") +
+                    std::to_string(faInfo_->vHeadDim).c_str(),
+                "The DN unmerged template supports (D,DV)=(64,64)/(72,72)/(128,128)");
+        }
+    } else if (tilingKeyInfo_.templateId == FA_Template_DN_Unmerged_Arch92_D192) {
+        // D192/DV128 专用模板（templateId=4）独立映射到 config=10，避免与 D<=128 配置混用。
+        if (faInfo_->qkHeadDim == 192 && faInfo_->vHeadDim == 128) {
+            tilingKeyInfo_.config = 10;
+        } else {
+            OP_LOGE_FOR_INVALID_VALUES_WITH_REASON(faInfo_->opName, "qkHeadDim/vHeadDim(head_dim of Q/K and V)",
+                                                   std::to_string(faInfo_->qkHeadDim).c_str() + std::string("/") +
+                                                       std::to_string(faInfo_->vHeadDim).c_str(),
+                                                   "The arch92 D192 template supports (D,DV)=(192,128)");
         }
     } else { // FA_Template_DN
         if (faInfo_->qkHeadDim == 64) {
