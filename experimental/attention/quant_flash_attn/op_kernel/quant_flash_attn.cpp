@@ -163,7 +163,8 @@ __aicore__ inline void quant_flash_attn_mxfp8_softmax_fp16(
     __gm__ uint8_t* dequantScaleKey, __gm__ uint8_t* dequantScaleValue, __gm__ uint8_t* blockTable,
     __gm__ uint8_t* pScale, __gm__ uint8_t* cuSeqLensQ, __gm__ uint8_t* cuSeqLensKv, __gm__ uint8_t* sequsedQ,
     __gm__ uint8_t* sequsedKv, __gm__ uint8_t* sinks, __gm__ uint8_t* attnMask, __gm__ uint8_t* metadata,
-    __gm__ uint8_t* attnOut, __gm__ uint8_t* softmaxLse, __gm__ uint8_t* workspace, __gm__ uint8_t* tiling)
+    __gm__ uint8_t* attnOut, __gm__ uint8_t* softmaxLse, __gm__ uint8_t* workspace,
+    const QuantFlashAttnTilingData& tilingData)
 {
     using INPUT_T = fp8_e4m3fn_t;
     using OUT_T = bfloat16_t;
@@ -205,9 +206,6 @@ __aicore__ inline void quant_flash_attn_mxfp8_softmax_fp16(
     using Kernel = BaseApi::QuantFlashAttnKernelMxfp8SoftmaxFp16<CubeBlockDummy, VecFaBlock>;
 #endif
 
-    const __gm__ QuantFlashAttnTilingData* __restrict tilingData =
-        (const __gm__ QuantFlashAttnTilingData* __restrict)tiling;
-
     TPipe tPipe;
     Kernel op;
     op.Init(query, key, value, sinks, attnMask, cuSeqLensQ, cuSeqLensKv, blockTable, dequantScaleQuery, dequantScaleKey,
@@ -227,6 +225,7 @@ __global__ __aicore__ void quant_flash_attn(
     __gm__ uint8_t* softmaxLse, __gm__ uint8_t* workspace, __gm__ uint8_t* tiling)
 {
     REGISTER_TILING_DEFAULT(QuantFlashAttnTilingData);
+    GET_TILING_DATA(tilingData, tiling);
     __gm__ uint8_t* user = GetUserWorkspace(workspace);
     (void)user;
     KERNEL_TASK_TYPE_DEFAULT(KERNEL_TYPE_MIX_AIC_1_1);
@@ -243,7 +242,7 @@ __global__ __aicore__ void quant_flash_attn(
     if constexpr (quantMode == QFA_MXFP8_SOFTMAX_FP16) {
         quant_flash_attn_mxfp8_softmax_fp16<inOutLayoutType, config, quantMode, hasAttenMask, KvLayoutType, isFd>(
             query, key, value, dequantScaleQuery, dequantScaleKey, dequantScaleValue, blockTable, pScale, cuSeqLensQ,
-            cuSeqLensKv, sequsedQ, sequsedKv, sinks, attnMask, metadata, attnOut, softmaxLse, workspace, tiling);
+            cuSeqLensKv, sequsedQ, sequsedKv, sinks, attnMask, metadata, attnOut, softmaxLse, workspace, tilingData);
         AscendC::SetCtrlSpr<FP_SAT_MODE_CTRL, FP_SAT_MODE_CTRL>(fpSatOriMode);
         AscendC::SetCtrlSpr<GLOBAL_OVERFLOW_MODE_CTRL, GLOBAL_OVERFLOW_MODE_CTRL>(globalOriOverflowMode);
         return;
@@ -272,7 +271,7 @@ __aicore__ static __attribute__((noinline)) void QuantFlashAttnMxfp8SoftmaxFp16L
     __gm__ uint8_t* pScale, __gm__ uint8_t* cuSeqLensQ, __gm__ uint8_t* cuSeqLensKv, __gm__ uint8_t* sequsedQ,
     __gm__ uint8_t* sequsedKv, __gm__ uint8_t* sinks, __gm__ uint8_t* attnMask, __gm__ uint8_t* metadata,
     __gm__ uint8_t* attnOut, __gm__ uint8_t* softmaxLse, __gm__ uint8_t* workspace,
-    const __gm__ QuantFlashAttnTilingData* __restrict tilingData)
+    const QuantFlashAttnTilingData& tilingData)
 {
     using CubeBlock = QuantFlashAttnBlockCubeMxfp8SoftmaxFp16<fp8_e4m3fn_t, fp8_e8m0_t>;
     using VectorBlock = QuantFlashAttnBlockVectorMxfp8SoftmaxFp16<fp8_e4m3fn_t, fp8_e8m0_t, bfloat16_t, kLse>;
@@ -296,17 +295,15 @@ __aicore__ inline void quant_flash_attn_mxfp8_softmax_fp16(
     __gm__ uint8_t* pScale, __gm__ uint8_t* cuSeqLensQ, __gm__ uint8_t* cuSeqLensKv, __gm__ uint8_t* sequsedQ,
     __gm__ uint8_t* sequsedKv, __gm__ uint8_t* sinks, __gm__ uint8_t* attnMask, __gm__ uint8_t* metadata,
     __gm__ uint8_t* vTail, __gm__ uint8_t* blockTableTail, __gm__ uint8_t* sequsedVTail, __gm__ uint8_t* attnOut,
-    __gm__ uint8_t* softmaxLse, __gm__ uint8_t* workspace, __gm__ uint8_t* tiling)
+    __gm__ uint8_t* softmaxLse, __gm__ uint8_t* workspace, const QuantFlashAttnTilingData& tilingData)
 {
     InitSocState();
     (void)vTail;
     (void)blockTableTail;
     (void)sequsedVTail;
-    const __gm__ QuantFlashAttnTilingData* __restrict tilingData =
-        (const __gm__ QuantFlashAttnTilingData* __restrict)tiling;
 
     // LSE 开关走两个编译期实例：关闭时内核不含任何 LSE 代码（与基线一致）
-    const auto& lseBaseParams = tilingData->quantTiling.quantFlashAttnBaseParams;
+    const auto& lseBaseParams = tilingData.quantTiling.quantFlashAttnBaseParams;
     if (lseBaseParams.isSoftMaxLseEnable != 0U) {
         QuantFlashAttnMxfp8SoftmaxFp16Launch<true>(
             query, key, value, dequantScaleQuery, dequantScaleKey, dequantScaleValue, blockTable, pScale, cuSeqLensQ,
@@ -329,6 +326,7 @@ __global__ __aicore__ void quant_flash_attn(
     __gm__ uint8_t* softmaxLse, __gm__ uint8_t* workspace, __gm__ uint8_t* tiling)
 {
     REGISTER_TILING_DEFAULT(QuantFlashAttnTilingData);
+    GET_TILING_DATA(tilingData, tiling);
     KERNEL_TASK_TYPE_DEFAULT(KERNEL_TYPE_MIX_AIC_1_2);
     // 浮点饱和控制: 保存 CTRL[60]/CTRL[48] 原值并置 0, 结束后恢复
     int64_t globalOriOverflowMode = AscendC::GetCtrlSpr<GLOBAL_OVERFLOW_MODE_CTRL, GLOBAL_OVERFLOW_MODE_CTRL>();
@@ -341,7 +339,7 @@ __global__ __aicore__ void quant_flash_attn(
         quant_flash_attn_mxfp8_softmax_fp16<inOutLayoutType, config, quantMode, hasAttenMask, KvLayoutType, isFd>(
             query, key, value, dequantScaleQuery, dequantScaleKey, dequantScaleValue, blockTable, pScale, cuSeqLensQ,
             cuSeqLensKv, sequsedQ, sequsedKv, sinks, attnMask, metadata, vTail, blockTableTail, sequsedVTail, attnOut,
-            softmaxLse, workspace, tiling);
+            softmaxLse, workspace, tilingData);
     }
 #endif
     AscendC::SetCtrlSpr<FP_SAT_MODE_CTRL, FP_SAT_MODE_CTRL>(fpSatOriMode);

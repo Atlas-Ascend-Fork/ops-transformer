@@ -61,14 +61,13 @@ public:
                                 __gm__ uint8_t* cuSeqLensQ, __gm__ uint8_t* cuSeqLensKv, __gm__ uint8_t* sequsedQ,
                                 __gm__ uint8_t* sequsedKv, __gm__ uint8_t* sinks, __gm__ uint8_t* attnMask,
                                 __gm__ uint8_t* metadata, __gm__ uint8_t* attnOut, __gm__ uint8_t* softmaxLse,
-                                __gm__ uint8_t* workspace, const __gm__ QuantFlashAttnTilingData* __restrict tiling)
+                                __gm__ uint8_t* workspace, const QuantFlashAttnTilingData& tiling)
     {
-        this->tilingData_ = tiling;
         this->metadata_ = metadata;
         // [metadata 头] GlobalTensor 视图：superKernel 下 GetValue 自带 DCCI，比直接解引用 __gm__ 指针安全；长度 16 个
         // uint32
         metaHeadGm_.SetGlobalBuffer(reinterpret_cast<__gm__ uint32_t*>(metadata), META_HEAD_U32_NUM);
-        InitConstInfo();
+        InitConstInfo(tiling);
         // metadata 头由 AICPU 先于 kernel 写入：sectionNum >= 1、metaAicNum == 平台 aicNum、metaAivNum >= 1，
         // 不满足时走 !hasTask 空跑、不会越界读；容量上界 16 + sectionNum*(aicNum+aivNum)*16 由 metadata op 校验。
         const uint32_t metaSection = (constInfo_.sectionNum != 0U) ? constInfo_.sectionNum : 1U;
@@ -96,7 +95,7 @@ public:
         }
     }
 
-    __aicore__ inline void InitConstInfo()
+    __aicore__ inline void InitConstInfo(const QuantFlashAttnTilingData& tiling)
     {
         if ASCEND_IS_AIC {
             constInfo_.aicIdx = GetBlockIdx();
@@ -107,8 +106,7 @@ public:
             constInfo_.subBlockIdx = GetSubBlockIdx();
         }
 
-        // auto& 保留 __gm__ 地址空间；显式类型会丢掉它，编译报 address space 错误
-        const auto& p = this->tilingData_->quantTiling.quantFlashAttnBaseParams;
+        const auto& p = tiling.quantTiling.quantFlashAttnBaseParams;
         constInfo_.bSize = p.bSize;
         constInfo_.t1Size = p.t1Size;
         constInfo_.t2Size = p.t2Size;
@@ -529,7 +527,6 @@ public:
     VectorBlockType vectorBlock_;
 
 private:
-    const __gm__ QuantFlashAttnTilingData* __restrict tilingData_ = nullptr;
     __gm__ uint8_t* metadata_ = nullptr;
 
     __gm__ uint8_t* pScalePtr_ = nullptr;

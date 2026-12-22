@@ -70,7 +70,6 @@ public:
 
     ConstInfoX constInfo_;
 
-    const __gm__ QuantFlashAttnTilingData* __restrict tilingData_;
     TPipe* pipe_ = nullptr;
     CubeBlockType cubeBlock_;
     VecFaBlockType vecFaBlock_;
@@ -125,13 +124,12 @@ public:
                                 __gm__ uint8_t* dequantScaleValue, __gm__ uint8_t* pScale, __gm__ uint8_t* softmaxLse,
                                 __gm__ uint8_t* attnOut, __gm__ uint8_t* workspace, __gm__ uint8_t* metadata,
                                 __gm__ uint8_t* sequsedQ, __gm__ uint8_t* sequsedKv,
-                                const __gm__ QuantFlashAttnTilingData* __restrict tiling, TPipe* tPipe)
+                                const QuantFlashAttnTilingData& tiling, TPipe* tPipe)
     {
         AscendCUtils::SetOverflow(0); // 饱和模式(溢出钳位, 不回绕)
         this->pipe_ = tPipe;
-        this->tilingData_ = tiling;
 
-        InitConstInfo();
+        InitConstInfo(tiling);
         constInfo_.needInitOutput = ((__gm__ uint32_t*)metadata)[QFA_HEAD_NEED_INIT_OUTPUT_INDEX] != 0;
 
         seqUsedGmQ_.SetGlobalBuffer((__gm__ int32_t*)sequsedQ, constInfo_.seqUsedQSize);
@@ -174,7 +172,7 @@ public:
         bmm1Buffers_.Init(ubBufferManager_, mm1ResultSize);
     }
 
-    __aicore__ inline void InitConstInfo()
+    __aicore__ inline void InitConstInfo(const QuantFlashAttnTilingData& tiling)
     {
         if ASCEND_IS_AIC {
             constInfo_.aicIdx = GetBlockIdx();
@@ -184,7 +182,7 @@ public:
             constInfo_.subBlockIdx = GetSubBlockIdx();
         }
 
-        const auto& qfaBaseParams = this->tilingData_->baseTiling.quantFlashAttnBaseParams;
+        const auto& qfaBaseParams = tiling.baseTiling.quantFlashAttnBaseParams;
 
         constInfo_.bSize = qfaBaseParams.bSize;
         constInfo_.n2Size = qfaBaseParams.n2Size;
@@ -215,7 +213,7 @@ public:
         constInfo_.vDescaleStrides.n2Stride = qfaBaseParams.vDescaleStrides.n2Stride;
 
         // 分页 KV(PA_BNBD): 每块 token 数与每 batch 最大块数
-        const auto& qfaPaParams = this->tilingData_->baseTiling.quantFlashAttnPageAttentionParams;
+        const auto& qfaPaParams = tiling.baseTiling.quantFlashAttnPageAttentionParams;
         constInfo_.blockSize = qfaPaParams.blockSize;
         constInfo_.maxBlockNumPerBatch = qfaPaParams.maxBlockNumPerBatch;
 
@@ -223,7 +221,7 @@ public:
         constInfo_.isSoftmaxLseEnable = qfaBaseParams.isSoftMaxLseEnable;
 
         // atten mask: mask_mode=3(CAUSAL) 使用 maskLine 方式, 仅需 sparseMode/winLeft/winRight
-        const auto& qfaAttenMaskParams = this->tilingData_->baseTiling.quantFlashAttnAttenMaskParams;
+        const auto& qfaAttenMaskParams = tiling.baseTiling.quantFlashAttnAttenMaskParams;
         constInfo_.sparseMode = qfaAttenMaskParams.sparseMode;
         constInfo_.preTokens = qfaAttenMaskParams.winLefts;
         constInfo_.nextTokens = qfaAttenMaskParams.winRights;

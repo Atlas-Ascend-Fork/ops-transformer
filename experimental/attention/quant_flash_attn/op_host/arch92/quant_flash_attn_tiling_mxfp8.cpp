@@ -102,18 +102,32 @@ void QuantFlashAttnTilingImpl::InitImplParam()
 {
     const gert::Tensor* actSeqLenQ = qfaInfo_->opParamInfo.cuSeqlensQ.tensor;
     const gert::Tensor* actSeqLenKV = qfaInfo_->opParamInfo.cuSeqlensKv.tensor;
-    uint32_t actSeqLenQDims = (actSeqLenQ != nullptr) ? actSeqLenQ->GetShapeSize() : 0;
-    uint32_t actSeqLenKVDims = (actSeqLenKV != nullptr) ? actSeqLenKV->GetShapeSize() : 0;
-    cuSeqLenQFlag_ = !((actSeqLenQDims == 0) || (actSeqLenQ == nullptr) || (actSeqLenQ->GetData<int32_t>() == nullptr));
-    cuSeqLenKVFlag_ =
-        !((actSeqLenKVDims == 0) || (actSeqLenKV == nullptr) || (actSeqLenKV->GetData<int32_t>() == nullptr));
-
     const gert::Tensor* seqUsedQ = qfaInfo_->opParamInfo.sequsedQ.tensor;
     const gert::Tensor* seqUsedKv = qfaInfo_->opParamInfo.sequsedKv.tensor;
-    uint32_t seqUsedQDims = (seqUsedQ != nullptr) ? seqUsedQ->GetShapeSize() : 0;
-    uint32_t seqUsedKvDims = (seqUsedKv != nullptr) ? seqUsedKv->GetShapeSize() : 0;
-    seqUsedQFlag_ = !((seqUsedQDims == 0) || (seqUsedQ == nullptr) || (seqUsedQ->GetData<int32_t>() == nullptr));
-    seqUsedKvFlag_ = !((seqUsedKvDims == 0) || (seqUsedKv == nullptr) || (seqUsedKv->GetData<int32_t>() == nullptr));
+    bool hasAnyData = (actSeqLenQ != nullptr && actSeqLenQ->GetData<int32_t>() != nullptr) ||
+                      (actSeqLenKV != nullptr && actSeqLenKV->GetData<int32_t>() != nullptr) ||
+                      (seqUsedQ != nullptr && seqUsedQ->GetData<int32_t>() != nullptr) ||
+                      (seqUsedKv != nullptr && seqUsedKv->GetData<int32_t>() != nullptr);
+    if (!hasAnyData) {
+        // 静态编译只下发 shape，无运行时数据指针，按 shape 判定
+        cuSeqLenQFlag_ = (actSeqLenQ != nullptr) && (actSeqLenQ->GetShapeSize() > 0);
+        cuSeqLenKVFlag_ = (actSeqLenKV != nullptr) && (actSeqLenKV->GetShapeSize() > 0);
+        seqUsedQFlag_ = (seqUsedQ != nullptr) && (seqUsedQ->GetShapeSize() > 0);
+        seqUsedKvFlag_ = (seqUsedKv != nullptr) && (seqUsedKv->GetShapeSize() > 0);
+    } else {
+        uint32_t actSeqLenQDims = (actSeqLenQ != nullptr) ? actSeqLenQ->GetShapeSize() : 0;
+        uint32_t actSeqLenKVDims = (actSeqLenKV != nullptr) ? actSeqLenKV->GetShapeSize() : 0;
+        cuSeqLenQFlag_ =
+            !((actSeqLenQDims == 0) || (actSeqLenQ == nullptr) || (actSeqLenQ->GetData<int32_t>() == nullptr));
+        cuSeqLenKVFlag_ =
+            !((actSeqLenKVDims == 0) || (actSeqLenKV == nullptr) || (actSeqLenKV->GetData<int32_t>() == nullptr));
+
+        uint32_t seqUsedQDims = (seqUsedQ != nullptr) ? seqUsedQ->GetShapeSize() : 0;
+        uint32_t seqUsedKvDims = (seqUsedKv != nullptr) ? seqUsedKv->GetShapeSize() : 0;
+        seqUsedQFlag_ = !((seqUsedQDims == 0) || (seqUsedQ == nullptr) || (seqUsedQ->GetData<int32_t>() == nullptr));
+        seqUsedKvFlag_ =
+            !((seqUsedKvDims == 0) || (seqUsedKv == nullptr) || (seqUsedKv->GetData<int32_t>() == nullptr));
+    }
 
     decodeS1GMerge_ = (qfaInfo_->layoutQDescale == QfaLayout::N2TGD);
 }

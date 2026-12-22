@@ -15,6 +15,10 @@ if (BUILD_OPEN_PROJECT)
     target_sources(op_host_aclnnInner PRIVATE
         quant_flash_attn_def.cpp
     )
+    # 在线静态编译读取安装目录下的 op_kernel 源码，公共头需随算子一起安装
+    install(DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/../common/op_kernel/
+        DESTINATION ${IMPL_INSTALL_DIR}/ascendc/quant_flash_attn/common/op_kernel
+        FILES_MATCHING PATTERN "*.h" PATTERN "*.cpp")
 endif()
 
 set(CONDITION_UNIT ${ASCEND_COMPUTE_UNIT})
