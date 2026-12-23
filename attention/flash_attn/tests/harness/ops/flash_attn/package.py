@@ -404,15 +404,15 @@ class FlashAttnPackage:
 
         metrics = {"attn": attn}
         passed = True if attn.get("skipped") else bool(attn.get("passed", False))
-        expect_lse, got_lse = golden.get("lse"), actual.get("lse")
-        if expect_lse is not None and got_lse is not None:
-            placeholder = (
-                min(expect_lse.numel(), got_lse.numel()) <= 1
-                and expect_lse.shape != got_lse.shape
-            )
-            if not placeholder:
+        if _one(params, "return_softmax_lse", False):
+            expect_lse, got_lse = golden.get("lse"), actual.get("lse")
+            golden_lse_is_tensor = isinstance(expect_lse, torch.Tensor)
+            actual_lse_is_tensor = isinstance(got_lse, torch.Tensor)
+            if golden_lse_is_tensor and actual_lse_is_tensor:
                 metrics["lse"] = cmp.compare_two_way(expect_lse, got_lse, dtype="fp32")
-                passed = passed and bool(metrics["lse"].get("passed", False))
+            else:
+                metrics["lse"] = {"passed": False}
+            passed = passed and bool(metrics["lse"].get("passed", False))
         return metrics, passed
 
     def result_columns(self, params: Dict[str, Any]) -> Dict[str, Any]:

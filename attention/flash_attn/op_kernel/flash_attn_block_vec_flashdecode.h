@@ -104,7 +104,6 @@ private:
     // UB 总容量限制
     static constexpr uint32_t UB_SIZE_LIMIT = (ArchInfo::CV_RATIO == 1) ? 376 * 1024 : 248 * 1024;
 
-    static constexpr float FLOAT_INF = 3e+99;
     uint32_t preLoadNum_ = 2U;
     uint32_t dSizeV_Align_;
 
@@ -160,7 +159,7 @@ public:
     template <typename U> // 避免重名用U
     __aicore__ inline U Align(U num, U rnd)
     {
-        return (((rnd) == 0) ? 0 : (((num) + (rnd)-1) / (rnd) * (rnd)));
+        return (rnd == 0) ? 0 : ((num + rnd - 1) / rnd * rnd);
     }
 
     __aicore__ inline void InitBlock(__gm__ uint8_t* learnableSink, __gm__ uint8_t* softmaxLse,
@@ -315,7 +314,7 @@ protected:
         }
     }
     __aicore__ inline void ComputeScaleValue(LocalTensor<T>& lseExp, uint32_t dealRowCount,
-                                             uint32_t actualCombineLoopSize, uint32_t cntM, uint32_t startRow)
+                                             uint32_t actualCombineLoopSize, uint32_t cntM)
     {
         LocalTensor<T> lseSum = (cntM & 1) == 0 ? fdSumBuf1_ : fdSumBuf2_;
         LocalTensor<T> lseMax = (cntM & 1) == 0 ? fdMaxBuf1_ : fdMaxBuf2_;
@@ -478,7 +477,7 @@ public:
             }
             Mutex::Lock<PIPE_V>(SYNC_LSE_MAX_SUM_BUF1_FLAG + (reduceMLoop & 1));
             Mutex::Lock<PIPE_V>(SYNC_LSEOUTPUT_BUF_FLAG);
-            ComputeScaleValue(lseExp, actualGSplitSize, taskInfo_.actualCombineLoopSize, reduceMLoop, startRow);
+            ComputeScaleValue(lseExp, actualGSplitSize, taskInfo_.actualCombineLoopSize, reduceMLoop);
             Mutex::Unlock<PIPE_V>(SYNC_LSEOUTPUT_BUF_FLAG);
             Mutex::Unlock<PIPE_V>(SYNC_LSE_MAX_SUM_BUF1_FLAG + (reduceMLoop & 1));
             CalcPreNextTokens();

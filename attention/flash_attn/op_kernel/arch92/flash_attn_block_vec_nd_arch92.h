@@ -154,7 +154,7 @@ public:
     GlobalTensor<float> sinkGm_;
 
     static constexpr MaskFormat MASK_LAYOUT =
-        (LAYOUT_T == FA_LAYOUT::BSH || LAYOUT_T == FA_LAYOUT::TND) ? MaskFormat::SG : MaskFormat::GS;
+        (LAYOUT_T == FA_LAYOUT::BSND || LAYOUT_T == FA_LAYOUT::TND) ? MaskFormat::SG : MaskFormat::GS;
     T negativeFloatScalar_;
 
     // ==================== Functions ======================

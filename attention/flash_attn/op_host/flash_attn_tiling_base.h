@@ -86,9 +86,6 @@ protected:
     bool cuSeqLenKVFlag_ = false;
     bool seqUsedQFlag_ = false;
     bool seqUsedKvFlag_ = false;
-    std::vector<int64_t> cuSeqLengthsQ_ = {};
-    std::vector<int64_t> cuSeqLengthsKV_ = {};
-    bool needInit_ = false;
     uint64_t tilingKey_ = 0;
     uint64_t workspaceSize_ = 0;
     ScheduleMode scheduleMode_ = ScheduleMode::BATCH_MODE;

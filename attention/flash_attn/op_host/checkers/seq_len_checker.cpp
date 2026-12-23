@@ -9,7 +9,7 @@
  */
 
 /*!
- * \file actual_seq_len_checker.cpp
+ * \file seq_len_checker.cpp
  * \brief Checker for cu_seqlens_q/kv (B+1) and seqused_q/kv (B) parameters
  */
 

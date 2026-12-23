@@ -26,7 +26,6 @@ using std::pair;
 using std::string;
 using namespace ge;
 using namespace Ops::Base;
-// using namespace AscendC;
 namespace optiling {
 namespace flash_attn {
 

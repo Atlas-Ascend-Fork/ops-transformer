@@ -37,10 +37,7 @@ static constexpr uint32_t V_HEAD_DIM_72 = 72;
 static constexpr uint32_t V_HEAD_DIM_128 = 128;
 static constexpr uint32_t V_HEAD_DIM_256 = 256;
 
-#define ASCENDC_TPL_3_BW 3
-
 enum class FA_LAYOUT : uint32_t {
-    BSH = 0,
     BSND = 0,
     BNSD = 1,
     NZ = 2,
@@ -139,8 +136,8 @@ struct ConfigParams {
 };
 
 // bool
-#define false 0
-#define true 1
+#define BOOL_FALSE 0
+#define BOOL_TRUE 1
 
 namespace FlashAttnKernel {
 
@@ -178,7 +175,6 @@ struct RunInfo {
 
     uint32_t actSingleLoopS2Size = 0; // S2方向长度
     uint32_t actSingleLoopS2SizeAlign;
-    // uint32_t curS2LoopTimes = 0;
     bool isS2SplitCore = false;
     uint32_t faTmpOutWsPos = 0; // FA阶段，S2外切，需要写到workspace时，写出到第几块M*D的GM块
     bool isFirstFdBlock = false;
@@ -195,7 +191,6 @@ struct CommonConstInfo {
     uint32_t dSize;
     uint32_t dSizeV;
     uint32_t dBasicBlock;
-    uint32_t dSizeRope;
     uint32_t gSize; /* g轴的大小 */
     uint32_t n2Size;
     uint32_t n1Size = 0;      /* N1(query头)轴的大小, 不合轴 DN 使用，ND/合轴 DN 未使用 */
