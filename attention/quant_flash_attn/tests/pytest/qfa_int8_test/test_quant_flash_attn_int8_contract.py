@@ -49,6 +49,23 @@ def _metadata(qfa, args, options):
     return runner.prepare_attention(qfa, args, options)[1][0]
 
 
+@pytest.mark.parametrize("layout", ["BNSD", "BSND"])
+def test_d72_short_kv_panel_matches_reference(layout):
+    params, batches, vs, qfa, args, options = _case(
+        layout,
+        dim=72,
+        N_q=4,
+        N_kv=4,
+        actual_seq_q=(63, 63),
+        actual_seq_kv=(2, 2),
+        win_left=0,
+        win_right=1,
+    )
+    call, _ = runner.prepare_attention(qfa, args, options)
+    actual = tuple(t.cpu() for t in call())
+    runner.compare(params, runner.reference(params, batches, vs), actual)
+
+
 @pytest.mark.parametrize("layout", ["BNSD", "BSND", "TND"])
 @pytest.mark.parametrize("mask", [0, 3])
 def test_dense_prefill_contiguous_inputs(layout, mask):
