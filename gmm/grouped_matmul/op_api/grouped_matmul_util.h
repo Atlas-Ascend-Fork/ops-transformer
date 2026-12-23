@@ -191,6 +191,8 @@ const std::vector<op::DataType> DTYPE_SUPPORT_LIST = {DataType::DT_FLOAT, DataTy
 bool IsTransposeLastTwoDims(const aclTensor* tensor);
 bool IsTransposeForMxShape(const aclTensor* tensor);
 bool IsTransposeForHif4Shape(const aclTensor* tensor);
+aclTensor* CreateSplitKScaleView(const aclTensor* input, aclOpExecutor* executor);
+aclTensor* CreateContiguousSplitKScale(const aclTensor* input, aclOpExecutor* executor);
 bool CreateContiguousTensorListForPertoken(const aclTensorList* tensorList, std::vector<aclTensor*>& newTensorList,
                                            aclOpExecutor* executor);
 bool CreateContiguousTensorListForMXTypeMScale(const aclTensorList* tensorList, std::vector<aclTensor*>& newTensorList,

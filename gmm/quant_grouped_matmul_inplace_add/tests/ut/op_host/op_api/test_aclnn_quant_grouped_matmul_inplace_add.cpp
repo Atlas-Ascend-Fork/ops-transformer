@@ -54,12 +54,15 @@ struct QGmmInplaceAddOpApiCase {
             ops::ut::SetPlatformSocVersion(socVersion);
         }
 
-        TensorDesc x1Desc(ParseDims(x1Shape), ops::ut::ParseAclDtype(x1Dtype), ACL_FORMAT_ND, ParseDims(x1Stride));
+        const auto x1Spec = ops::ut::ParseAclTensorSpec(x1Shape);
+        const auto scale1Spec = ops::ut::ParseAclTensorSpec(scale1Shape);
+        TensorDesc x1Desc(x1Spec.viewDims, ops::ut::ParseAclDtype(x1Dtype), ACL_FORMAT_ND, ParseDims(x1Stride),
+                          0 /* view offset */, x1Spec.storageDims);
         TensorDesc x2Desc(ParseDims(x2Shape), ops::ut::ParseAclDtype(x2Dtype), ACL_FORMAT_ND, ParseDims(x2Stride));
         TensorDesc scale2Desc(ParseDims(scale2Shape), ops::ut::ParseAclDtype(scale2Dtype), ACL_FORMAT_ND);
         TensorDesc yDesc(ParseDims(yShape), ops::ut::ParseAclDtype(yDtype), ACL_FORMAT_ND);
-        TensorDesc scale1Desc(ParseDims(scale1Shape), ops::ut::ParseAclDtype(scale1Dtype), ACL_FORMAT_ND,
-                              ParseDims(scale1Stride));
+        TensorDesc scale1Desc(scale1Spec.viewDims, ops::ut::ParseAclDtype(scale1Dtype), ACL_FORMAT_ND,
+                              ParseDims(scale1Stride), 0 /* view offset */, scale1Spec.storageDims);
         TensorDesc groupListDesc(ParseDims(groupListShape), ACL_INT64, ACL_FORMAT_ND);
         const vector<int64_t> groupVals = ops::ut::ParseI64List(groupListValues);
         if (!groupVals.empty()) {

@@ -474,26 +474,6 @@ static aclnnStatus SetTransViewShape(const aclTensor*& inputTensor, aclOpExecuto
     return ACLNN_SUCCESS;
 }
 
-static aclnnStatus SetTransViewShapeForPertoken(const aclTensor*& inputTensor, aclOpExecutor* executor)
-{
-    op::Shape viewShape = inputTensor->GetViewShape();
-    op::Shape shape;
-    shape.SetScalar();
-    if (viewShape.GetDimNum() < 3) { // only pertoken in mx typek quant mode have to trans, which dim num is 3
-        OP_LOGE_FOR_INVALID_SHAPEDIM(QGMM_INPLACE_ADD_ACLNN_OP_NAME, "scale1", std::to_string(viewShape.GetDimNum()),
-                                     "3");
-        return ACLNN_ERR_PARAM_INVALID;
-    }
-    // swap first two dim
-    shape.AppendDim(viewShape.GetDim(1));
-    shape.AppendDim(viewShape.GetDim(0));
-    shape.AppendDim(viewShape.GetDim(2)); // 2 is last dim contiguous in k axis in mx typek quant mode
-    inputTensor =
-        executor->CreateView(inputTensor, shape, inputTensor->GetViewOffset()); // use executor to create tensor
-    CHECK_RET(inputTensor != nullptr, ACLNN_ERR_INNER_NULLPTR);
-    return ACLNN_SUCCESS;
-}
-
 static aclnnStatus DataContiguous(const aclTensor*& tensor, aclOpExecutor* executor)
 {
     tensor = l0op::Contiguous(tensor, executor);
@@ -541,31 +521,20 @@ static aclnnStatus aclnnQuantGroupedMatmulInplaceAddGetWorkspaceSizeCommon(
         uniqueExecutor.ReleaseTo(executor);
         return ACLNN_SUCCESS;
     }
-    bool transposeX = gmm::IsTransposeLastTwoDims(params.x1);      // check is transpose x
-    bool transposeWeight = gmm::IsTransposeLastTwoDims(params.x2); // check is transpose weight
-    // when the last two dims of weight are (1, 1), consider tranB as false
-    transposeWeight = transposeWeight && !IsSpecialTranspose(params.x2);
+    const bool transposeX = gmm::IsTransposeLastTwoDims(params.x1);
+    const bool transposeWeight = gmm::IsTransposeLastTwoDims(params.x2) && !IsSpecialTranspose(params.x2);
     QGMM_INPLACE_ADD_CHECK_REPORT(
-        transposeX == true && transposeWeight == false, return ACLNN_ERR_PARAM_INVALID,
+        transposeX && !transposeWeight, return ACLNN_ERR_PARAM_INVALID,
         OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(
             QGMM_INPLACE_ADD_ACLNN_OP_NAME, "x1 and x2",
             "x1=" + ViewShapeToString(params.x1) + ", x2=" + ViewShapeToString(params.x2),
             "when transpose of x1 is true and transpose of x2 is false, only this transposition combination is "
             "supported"));
 
-    if (transposeX) {
-        CHECK_RET(SetTransViewShape(params.x1, executorPtr) == ACLNN_SUCCESS, ACLNN_ERR_PARAM_INVALID);
-        if (params.scale1Optional->GetDataType() == DataType::DT_FLOAT8_E8M0) {
-            CHECK_RET(SetTransViewShapeForPertoken(params.scale1Optional, executorPtr) == ACLNN_SUCCESS,
-                      ACLNN_ERR_PARAM_INVALID);
-        }
-    }
-    if (transposeWeight) {
-        CHECK_RET(SetTransViewShape((params.x2), executorPtr) == ACLNN_SUCCESS, ACLNN_ERR_PARAM_INVALID);
-        if (params.scale2->GetDataType() == DataType::DT_FLOAT8_E8M0) {
-            CHECK_RET(SetTransViewShapeForPertoken(params.scale2, executorPtr) == ACLNN_SUCCESS,
-                      ACLNN_ERR_PARAM_INVALID);
-        }
+    CHECK_RET(SetTransViewShape(params.x1, executorPtr) == ACLNN_SUCCESS, ACLNN_ERR_PARAM_INVALID);
+    if (params.scale1Optional->GetDataType() == DataType::DT_FLOAT8_E8M0) {
+        params.scale1Optional = gmm::CreateContiguousSplitKScale(params.scale1Optional, executorPtr);
+        CHECK_RET(params.scale1Optional != nullptr, ACLNN_ERR_PARAM_INVALID);
     }
     CHECK_COND(ParamsDataContiguous(params, executorPtr) == ACLNN_SUCCESS, ACLNN_ERR_PARAM_INVALID,
                "ParamsDataContiguous failed.");

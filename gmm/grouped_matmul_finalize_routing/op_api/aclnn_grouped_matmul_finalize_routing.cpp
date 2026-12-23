@@ -11,6 +11,7 @@
 #include "gmm/common/op_api/gmm_tensor_storage_check.h"
 #include "common/include/op_host/op_const_def_transformer.h"
 #include <dlfcn.h>
+#include <utility>
 #include <vector>
 #include "aclnn_grouped_matmul_finalize_routing_weight_nz.h"
 #include "aclnn_grouped_matmul_finalize_routing_weight_nz_v2.h"
@@ -668,10 +669,11 @@ static bool IsLastTwoDimsTranspose(const aclTensor* tensor)
         int64_t tmpNxD = tensor->GetViewShape().GetDim(dim1) * tensor->GetViewShape().GetDim(dim2);
         // 多batch连续，3是batch索引
         for (int64_t batchDim = tensor->GetViewShape().GetDimNum() - 3; batchDim >= 0; batchDim--) {
-            if (tensor->GetViewStrides()[batchDim] != tmpNxD) {
+            const auto batchSize = tensor->GetViewShape().GetDim(batchDim);
+            if (batchSize != 1 && tensor->GetViewStrides()[batchDim] != tmpNxD) {
                 return false;
             }
-            tmpNxD *= tensor->GetViewShape().GetDim(batchDim);
+            tmpNxD *= batchSize;
         }
         if (tensor->GetViewShape().GetDim(dim1) == 1 && tensor->GetViewShape().GetDim(dim2) == 1) {
             return false;
@@ -679,6 +681,11 @@ static bool IsLastTwoDimsTranspose(const aclTensor* tensor)
         return true;
     }
     return false;
+}
+
+static bool HasSingletonMxScaleAxes(const op::Shape& shape)
+{
+    return shape.GetDimNum() == 4 && shape.GetDim(1) == 1 && shape.GetDim(2) == 1; // [G, 1, 1, pack]
 }
 
 static bool IsTransposeForMxScale(const aclTensor* tensor)
@@ -696,15 +703,13 @@ static bool IsTransposeForMxScale(const aclTensor* tensor)
         int64_t tmpNxD = tensor->GetViewShape().GetDim(dim1) * tensor->GetViewShape().GetDim(dim2) * mxScaleLastDim;
         // 从倒数第四维开始，检查前面的维度是否连续
         for (int64_t batchDim = tensor->GetViewShape().GetDimNum() - 4; batchDim >= 0; batchDim--) {
-            if (tensor->GetViewStrides()[batchDim] != tmpNxD) {
+            const auto batchSize = tensor->GetViewShape().GetDim(batchDim);
+            if (batchSize != 1 && tensor->GetViewStrides()[batchDim] != tmpNxD) {
                 return false;
             }
-            tmpNxD *= tensor->GetViewShape().GetDim(batchDim);
+            tmpNxD *= batchSize;
         }
-        if (tensor->GetViewShape().GetDim(dim1) == 1 && tensor->GetViewShape().GetDim(dim2) == 1) {
-            return false;
-        }
-        return true;
+        return !HasSingletonMxScaleAxes(tensor->GetViewShape());
     }
     return false;
 }
@@ -726,21 +731,35 @@ static op::Shape SwapLastTwoDimValue(const op::Shape tensorShape)
     return swapedShape;
 }
 
-static op::Shape SwapLastSecondAndThirdDimValue(const op::Shape& tensorShape)
+static const aclTensor* PrepareTransposedMxScale(const aclTensor* scale, bool explicitTranspose,
+                                                 aclOpExecutor* executor)
 {
-    op::Shape swapedShape = tensorShape;
-    int64_t dimNum = tensorShape.GetDimNum();
-    if (dimNum != FOUR_DIM) {
-        // 如果维度不是四维，直接不交换返回原shape
-        return swapedShape;
+    auto shape = scale->GetViewShape();
+    auto strides = scale->GetViewStrides();
+    const bool isE8M0 = scale->GetDataType() == DataType::DT_FLOAT8_E8M0;
+    // With transposeX2 set, scale already has the required [E, N, K blocks, pack] order.
+    if (!explicitTranspose) {
+        std::swap(shape[ONE_DIM], shape[TWO_DIM]);
+        if (!isE8M0 || strides[THREE_DIM] == 1) {
+            return executor->CreateView(scale, shape, scale->GetViewOffset());
+        }
+        std::swap(strides[ONE_DIM], strides[TWO_DIM]);
+    } else if (!isE8M0) {
+        return l0op::Contiguous(scale, executor);
     }
-    int64_t lastSecondDim = tensorShape.GetDim(dimNum - 2);
-    // dimNum - 2, 这里1指的是取倒数第二维的dim值。dimNum - 3, 这里3指的是取倒数第三维的dim值
-    swapedShape.SetDim(dimNum - 2, tensorShape.GetDim(dimNum - 3));
-    // dimNum - 3, 这里3指的是取倒数第三维的dim值
-    swapedShape.SetDim(dimNum - 3, lastSecondDim);
 
-    return swapedShape;
+    auto* view = executor->CreateView(scale, shape, scale->GetStorageShape(), strides, scale->GetViewOffset());
+    CHECK_RET(view != nullptr, nullptr);
+    view->SetStorageShape(scale->GetStorageShape());
+
+    // Copy as bytes because AICPU transpose does not support E8M0 on all releases.
+    view->SetDataType(DataType::DT_UINT8);
+    const auto* bytes = l0op::Contiguous(view, executor);
+    CHECK_RET(bytes != nullptr, nullptr);
+    auto* result = executor->CreateView(bytes, bytes->GetViewShape(), bytes->GetViewOffset());
+    CHECK_RET(result != nullptr, nullptr);
+    result->SetDataType(DataType::DT_FLOAT8_E8M0);
+    return result;
 }
 
 static inline bool TransposeTensorContiguousProcess(const aclTensor*& contiguousTensor, bool& transpose,
@@ -801,12 +820,8 @@ static inline bool TransposeTensorContiguousProcessForMXScale(const aclTensor*& 
         OP_LOGD("GroupedMatmulFinalizeRouting  scale no need to do contiguous process.");
         return true;
     }
-    auto transposeFlag = IsTransposeForMxScale(contiguousTensor);
-    // swap tensor if its viewshape not satisfy request shape without adding a transpose node
-    if (transposeFlag) {
-        contiguousTensor =
-            executor->CreateView(contiguousTensor, SwapLastSecondAndThirdDimValue(contiguousTensor->GetViewShape()),
-                                 contiguousTensor->GetViewOffset());
+    if (IsTransposeForMxScale(contiguousTensor)) {
+        contiguousTensor = PrepareTransposedMxScale(contiguousTensor, transpose, executor);
         transpose = true;
     } else {
         contiguousTensor = l0op::Contiguous(contiguousTensor, executor);
@@ -926,6 +941,20 @@ inline static int64_t CeilDiv(int64_t value, int64_t factor)
     return valueNum;
 }
 
+static bool IsMxScaleTransposeCompatible(const GroupedMatmulParams& params, bool transposeScale)
+{
+    if (params.transposeX2 == transposeScale) {
+        return true;
+    }
+
+    // MX A8W4 and HiFloat4 have separate scale layout rules.
+    if (IsMxA8W4(params) || IsMxA8Hif4(params) || IsHif4Quant(params)) {
+        return true;
+    }
+
+    return HasSingletonMxScaleAxes(params.scale->GetViewShape());
+}
+
 static aclnnStatus PreMatmulCalcProcess(GroupedMatmulParams& params, aclOpExecutor* executor)
 {
     auto& x1 = params.x1;
@@ -937,23 +966,22 @@ static aclnnStatus PreMatmulCalcProcess(GroupedMatmulParams& params, aclOpExecut
     CHECK_RET(executor != nullptr, ACLNN_ERR_INNER_CREATE_EXECUTOR);
     CHECK_RET(CheckNotNull(params), ACLNN_ERR_PARAM_NULLPTR);
     CHECK_RET(TransposeTensorContiguousProcess(x1, transposeX1, executor), ACLNN_ERR_INNER_NULLPTR);
+    // An explicit transpose describes both physical shapes. Infer view transposes independently.
+    bool transposeScale = transposeX2;
     auto ret = WeightNZCaseProcess(x2, transposeX2, executor);
     CHECK_RET(ret == ACLNN_SUCCESS, ret);
 
-    if (scale != nullptr && IsMxDataTypeSupported(x1->GetDataType()) && IsMxScaleTypeSupported(scale->GetDataType())) {
-        bool transposeScale = false;
+    const auto arch = op::GetCurrentPlatformInfo().GetCurNpuArch();
+    const bool supportsMx = arch == NpuArch::DAV_3510 || arch == NpuArch::DAV_9201 || arch == NpuArch::DAV_9202;
+    if (supportsMx && scale != nullptr && IsMxDataTypeSupported(x1->GetDataType()) &&
+        IsMxScaleTypeSupported(scale->GetDataType())) {
         ret = WeightNZCaseProcessForMXScale(scale, transposeScale, executor);
         CHECK_RET(ret == ACLNN_SUCCESS, ret);
-        // MxA8W4场景：scale按transposeX2对应的shape传入，跳过transpose一致性检查
-        if (!IsMxA8W4(params) && !IsMxA8Hif4(params) && !IsHif4Quant(params)) {
-            CHECK_RET(transposeX2 == transposeScale, ret);
-        }
+        CHECK_COND(IsMxScaleTransposeCompatible(params, transposeScale), ACLNN_ERR_PARAM_INVALID,
+                   "In MX quantization, x2 and scale must have the same transposition.");
     }
 
-    CHECK_RET(ret == ACLNN_SUCCESS, ret);
-    if (op::GetCurrentPlatformInfo().GetCurNpuArch() != NpuArch::DAV_3510 &&
-        op::GetCurrentPlatformInfo().GetCurNpuArch() != NpuArch::DAV_9201 &&
-        op::GetCurrentPlatformInfo().GetCurNpuArch() != NpuArch::DAV_9202) {
+    if (!supportsMx) {
         CHECK_RET(CheckDimRange(params), ACLNN_ERR_PARAM_INVALID);
     }
     return ACLNN_SUCCESS;

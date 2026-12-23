@@ -18,9 +18,12 @@
 
 #include "gmm/common/op_api/gmm_tensor_storage_check.h"
 #include "gmm/grouped_matmul/op_api/aclnn_grouped_matmul_v5.h"
+#include "gmm/grouped_matmul/op_api/grouped_matmul_util.h"
 #include "gmm_csv_acl_parse_utils.h"
 #include "op_api_ut_common/tensor_desc.h"
+#include "opdev/make_op_executor.h"
 #include "opdev/platform.h"
+#include "opdev/tensor_view_utils.h"
 
 namespace {
 
@@ -64,8 +67,43 @@ struct TensorStorageCase {
         EXPECT_EQ(gmm::CheckOutputListContiguous(list.get(), "grouped_matmul", "out"), expected);
     }
 
+    void RunSplitKScaleCase() const
+    {
+        ASSERT_EQ(shape.size(), gmm::MX_SPLIT_K_PER_TOKEN_SCALE_DIM); // [M, S, pack]
+        ASSERT_EQ(strides.size(), shape.size());
+        auto tensor = MakeDesc().ToAclType();
+        auto executor = CREATE_EXECUTOR();
+        ASSERT_NE(tensor.get(), nullptr);
+        ASSERT_NE(executor.get(), nullptr);
+        const op::Shape transposedShape({shape[1], shape[0], shape[2]}); // [S, M, pack]
+        auto* view = gmm::CreateSplitKScaleView(tensor.get(), executor.get());
+        ASSERT_NE(view, nullptr);
+        EXPECT_EQ(view->GetViewShape(), transposedShape);
+        EXPECT_EQ(view->GetStorageShape(), tensor->GetStorageShape());
+        EXPECT_EQ(view->GetViewOffset(), offset);
+        const auto& viewStrides = view->GetViewStrides();
+        ASSERT_EQ(viewStrides.size(), strides.size());
+        EXPECT_EQ(viewStrides[0], strides[1]); // S
+        EXPECT_EQ(viewStrides[1], strides[0]); // M, including row gaps
+        EXPECT_EQ(viewStrides[2], strides[2]); // Packed scales
+        EXPECT_EQ(op::IsContiguous(view), expected);
+        if (!expected) {
+            const auto inputType = tensor->GetDataType();
+            auto* scale = gmm::CreateContiguousSplitKScale(tensor.get(), executor.get());
+            ASSERT_NE(scale, nullptr);
+            EXPECT_TRUE(op::IsContiguous(scale));
+            EXPECT_EQ(scale->GetViewShape(), transposedShape);
+            EXPECT_EQ(scale->GetDataType(), inputType);
+            EXPECT_EQ(tensor->GetDataType(), inputType);
+        }
+    }
+
     void RunHelperCase() const
     {
+        if (target == "split_k_scale") {
+            RunSplitKScaleCase();
+            return;
+        }
         if (target == "null_tensor") {
             EXPECT_EQ(gmm::CheckTensorStorageBounds(nullptr, "grouped_matmul", "optionalTensor"), expected);
             return;
