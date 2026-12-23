@@ -10,6 +10,7 @@
 
 #include <cstdint>
 #include <iostream>
+#include <limits>
 #include <memory>
 #include <vector>
 
@@ -502,4 +503,99 @@ TEST_F(LightningIndexerKLLossOpapiUt, A9_empty_token_success)
 
     EXPECT_EQ(aclRet, ACLNN_SUCCESS);
     EXPECT_NE(executor, nullptr);
+}
+
+TEST_F(LightningIndexerKLLossOpapiUt, E16_eps_nan_failed)
+{
+    auto targetScore = MakeTensor({2, 8, 64}, ACL_FLOAT);
+    auto indexProbs = MakeTensor({2, 8, 64}, ACL_FLOAT);
+    auto loss = MakeTensor({1}, ACL_FLOAT);
+
+    double eps = numeric_limits<double>::quiet_NaN();
+    char weightType[] = "logits";
+
+    uint64_t workspaceSize = 0;
+    aclOpExecutor* executor = nullptr;
+
+    aclnnStatus aclRet = aclnnLightningIndexerKLLossGetWorkspaceSize(targetScore.get(), indexProbs.get(), eps,
+                                                                     weightType, loss.get(), &workspaceSize, &executor);
+
+    EXPECT_EQ(aclRet, ACLNN_ERR_PARAM_INVALID);
+    EXPECT_EQ(executor, nullptr);
+}
+
+TEST_F(LightningIndexerKLLossOpapiUt, E17_eps_pos_inf_failed)
+{
+    auto targetScore = MakeTensor({2, 8, 64}, ACL_FLOAT);
+    auto indexProbs = MakeTensor({2, 8, 64}, ACL_FLOAT);
+    auto loss = MakeTensor({1}, ACL_FLOAT);
+
+    double eps = numeric_limits<double>::infinity();
+    char weightType[] = "logits";
+
+    uint64_t workspaceSize = 0;
+    aclOpExecutor* executor = nullptr;
+
+    aclnnStatus aclRet = aclnnLightningIndexerKLLossGetWorkspaceSize(targetScore.get(), indexProbs.get(), eps,
+                                                                     weightType, loss.get(), &workspaceSize, &executor);
+
+    EXPECT_EQ(aclRet, ACLNN_ERR_PARAM_INVALID);
+    EXPECT_EQ(executor, nullptr);
+}
+
+TEST_F(LightningIndexerKLLossOpapiUt, E18_eps_neg_inf_failed)
+{
+    auto targetScore = MakeTensor({2, 8, 64}, ACL_FLOAT);
+    auto indexProbs = MakeTensor({2, 8, 64}, ACL_FLOAT);
+    auto loss = MakeTensor({1}, ACL_FLOAT);
+
+    double eps = -numeric_limits<double>::infinity();
+    char weightType[] = "logits";
+
+    uint64_t workspaceSize = 0;
+    aclOpExecutor* executor = nullptr;
+
+    aclnnStatus aclRet = aclnnLightningIndexerKLLossGetWorkspaceSize(targetScore.get(), indexProbs.get(), eps,
+                                                                     weightType, loss.get(), &workspaceSize, &executor);
+
+    EXPECT_EQ(aclRet, ACLNN_ERR_PARAM_INVALID);
+    EXPECT_EQ(executor, nullptr);
+}
+
+TEST_F(LightningIndexerKLLossOpapiUt, E19_eps_overflow_float_failed)
+{
+    auto targetScore = MakeTensor({2, 8, 64}, ACL_FLOAT);
+    auto indexProbs = MakeTensor({2, 8, 64}, ACL_FLOAT);
+    auto loss = MakeTensor({1}, ACL_FLOAT);
+
+    double eps = 1e300;
+    char weightType[] = "logits";
+
+    uint64_t workspaceSize = 0;
+    aclOpExecutor* executor = nullptr;
+
+    aclnnStatus aclRet = aclnnLightningIndexerKLLossGetWorkspaceSize(targetScore.get(), indexProbs.get(), eps,
+                                                                     weightType, loss.get(), &workspaceSize, &executor);
+
+    EXPECT_EQ(aclRet, ACLNN_ERR_PARAM_INVALID);
+    EXPECT_EQ(executor, nullptr);
+}
+
+TEST_F(LightningIndexerKLLossOpapiUt, E20_eps_underflow_float_failed)
+{
+    auto targetScore = MakeTensor({2, 8, 64}, ACL_FLOAT);
+    auto indexProbs = MakeTensor({2, 8, 64}, ACL_FLOAT);
+    auto loss = MakeTensor({1}, ACL_FLOAT);
+
+    double eps = 1e-300;
+    char weightType[] = "logits";
+
+    uint64_t workspaceSize = 0;
+    aclOpExecutor* executor = nullptr;
+
+    aclnnStatus aclRet = aclnnLightningIndexerKLLossGetWorkspaceSize(targetScore.get(), indexProbs.get(), eps,
+                                                                     weightType, loss.get(), &workspaceSize, &executor);
+
+    EXPECT_EQ(aclRet, ACLNN_ERR_PARAM_INVALID);
+    EXPECT_EQ(executor, nullptr);
 }

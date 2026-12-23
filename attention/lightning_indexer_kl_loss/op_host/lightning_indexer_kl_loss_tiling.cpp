@@ -8,6 +8,7 @@
  * See LICENSE in the root of the software repository for the full text of the License.
  */
 
+#include <cmath>
 #include "log/log.h"
 #include "util/math_util.h"
 #include "op_host/tiling_util.h"
@@ -157,7 +158,10 @@ static ge::graphStatus LightningIndexerKLLossTilingFunc(gert::TilingContext* con
     const float* epsPtr = attrs->GetFloat(0);
     OP_CHECK_NULL_WITH_CONTEXT(context, epsPtr);
     float eps = *epsPtr;
-    OP_CHECK_IF(eps <= 0.0f, OP_LOGE_WITHOUT_REPORT(context, "eps must be positive"), return ge::GRAPH_FAILED);
+    OP_CHECK_IF(!std::isfinite(eps) || eps <= 0.0f,
+                OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context->GetNodeName(), "eps", std::to_string(eps).c_str(),
+                                                      "eps must be finite and positive"),
+                return ge::GRAPH_FAILED);
     const char* weightTypeCStr = attrs->GetStr(1);
     OP_CHECK_NULL_WITH_CONTEXT(context, weightTypeCStr);
     std::string weightTypeStr(weightTypeCStr);

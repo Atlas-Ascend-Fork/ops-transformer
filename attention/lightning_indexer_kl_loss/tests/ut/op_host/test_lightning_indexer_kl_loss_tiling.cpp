@@ -10,6 +10,7 @@
 
 #include <cstdint>
 #include <iostream>
+#include <limits>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -169,5 +170,26 @@ TEST_F(LightningIndexerKLLossTiling, tiling_last_dim_ge_8192_failed)
 {
     auto compileInfo = MakeCompileInfo();
     auto para = MakePara(compileInfo, ge::DT_FLOAT, {4, 10, 8192});
+    ExecuteTestCase(para, ge::GRAPH_FAILED);
+}
+
+TEST_F(LightningIndexerKLLossTiling, tiling_nan_eps_failed)
+{
+    auto compileInfo = MakeCompileInfo();
+    auto para = MakePara(compileInfo, ge::DT_FLOAT, {8, 22}, std::numeric_limits<float>::quiet_NaN());
+    ExecuteTestCase(para, ge::GRAPH_FAILED);
+}
+
+TEST_F(LightningIndexerKLLossTiling, tiling_inf_eps_failed)
+{
+    auto compileInfo = MakeCompileInfo();
+    auto para = MakePara(compileInfo, ge::DT_FLOAT, {8, 22}, std::numeric_limits<float>::infinity());
+    ExecuteTestCase(para, ge::GRAPH_FAILED);
+}
+
+TEST_F(LightningIndexerKLLossTiling, tiling_neg_inf_eps_failed)
+{
+    auto compileInfo = MakeCompileInfo();
+    auto para = MakePara(compileInfo, ge::DT_FLOAT, {8, 22}, -std::numeric_limits<float>::infinity());
     ExecuteTestCase(para, ge::GRAPH_FAILED);
 }

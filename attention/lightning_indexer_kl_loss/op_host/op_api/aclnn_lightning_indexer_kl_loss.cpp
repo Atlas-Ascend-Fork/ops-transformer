@@ -8,6 +8,8 @@
  * See LICENSE in the root of the software repository for the full text of the License.
  */
 
+#include <cmath>
+#include <limits>
 #include "aclnn_lightning_indexer_kl_loss.h"
 #include "lightning_indexer_kl_loss.h"
 #include "acl/acl.h"
@@ -74,7 +76,10 @@ static aclnnStatus CheckParams(const LightningIndexerKLLossParams& params)
     CHECK_COND(params.indexProbs != nullptr, ACLNN_ERR_PARAM_NULLPTR, "indexProbs must not be nullptr.");
     CHECK_COND(params.weightType != nullptr, ACLNN_ERR_PARAM_NULLPTR, "weightType must not be nullptr.");
     CHECK_COND(params.loss != nullptr, ACLNN_ERR_PARAM_NULLPTR, "loss must not be nullptr.");
-    CHECK_COND(params.eps > 0.0, ACLNN_ERR_PARAM_INVALID, "eps must be positive.");
+    CHECK_COND(std::isfinite(params.eps) && params.eps > 0.0 &&
+                   params.eps <= static_cast<double>(std::numeric_limits<float>::max()) &&
+                   static_cast<float>(params.eps) > 0.0f,
+               ACLNN_ERR_PARAM_INVALID, "eps must be finite, positive, and representable as a positive float.");
 
     if (!CheckShape(params.targetScore)) {
         return ACLNN_ERR_PARAM_INVALID;

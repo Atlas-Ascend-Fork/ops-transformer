@@ -8,6 +8,8 @@
  * See LICENSE in the root of the software repository for the full text of the License.
  */
 
+#include <cmath>
+#include <limits>
 #include <torch/extension.h>
 #include "aclnn_common.h"
 
@@ -16,7 +18,9 @@ namespace op_api {
 at::Tensor lightning_indexer_kl_loss(const at::Tensor& targetScore, const at::Tensor& indexProbs, double eps,
                                      const std::string& weightType)
 {
-    TORCH_CHECK((eps > 0), "eps should be greater than 0, current is: ", eps);
+    TORCH_CHECK(std::isfinite(eps) && (eps > 0.0) && (eps <= static_cast<double>(std::numeric_limits<float>::max())) &&
+                    (static_cast<float>(eps) > 0.0f),
+                "eps should be finite, positive, and representable as a positive float, current is: ", eps);
     TORCH_CHECK((weightType == "logits" || weightType == "probs"),
                 "weightType must be 'logits' or 'probs', current is: ", weightType);
     TORCH_CHECK((targetScore.scalar_type() == indexProbs.scalar_type()),
