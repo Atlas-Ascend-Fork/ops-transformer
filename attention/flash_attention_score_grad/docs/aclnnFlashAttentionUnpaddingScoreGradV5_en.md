@@ -336,7 +336,7 @@ aclnnStatus aclnnFlashAttentionUnpaddingScoreGradV5(
         <td>-</td>
         <td>FLOAT</td>
         <td>ND</td>
-        <td>[TN8], [NT8]</td>
+        <td>[T, N, 8]</td>
         <td>√</td>
       </tr>
       <tr>
@@ -346,7 +346,7 @@ aclnnStatus aclnnFlashAttentionUnpaddingScoreGradV5(
         <td>-</td>
         <td>FLOAT</td>
         <td>ND</td>
-        <td>[TN8], [NT8]</td>
+        <td>[T, N, 8]</td>
         <td>√</td>
       </tr>
       <tr>
@@ -503,7 +503,7 @@ aclnnStatus aclnnFlashAttentionUnpaddingScoreGradV5(
         <td>softmaxInLayout</td>
         <td>Optional input</td>
         <td>Controls the actual data layout of softmaxMax and softmaxSum.</td>
-        <td>Pass "same_as_input" when the shape is TND and the actual data layout needs to be NTD; pass "" when the actual data layout is TND.</td>
+        <td>Pass "same_as_input" when stored in [T, N, 8] order (token-major, with all heads of a token stored consecutively). Pass "" when sequences are concatenated in batch order and each sequence i is stored in [N, Sq_i, 8] order (head-major within each sequence).</td>
         <td>String</td>
         <td>-</td>
         <td>-</td>
@@ -726,9 +726,12 @@ aclnnStatus aclnnFlashAttentionUnpaddingScoreGradV5(
 - In some scenarios, if the computation workload is too large, the operator execution may time out (aicore error with errorStr: timeout or trap error). In this case, axis splitting is recommended. Note: The computation workload here is affected by parameters such as B, S, N, and D. Larger values result in a heavier workload.
 - The prefixOptional sparse computation only supports the compressed scenario, sparseMode=6. When Sq > Skv, the N value range of prefix is [0, Skv]; when Sq <= Skv, the N value range of prefix is [Skv-Sq, Skv].
 - The actualSeqQLenOptional input supports a case where the S length of a batch is 0, but the optional input pseShiftOptional is not supported in this case.
-- Constraints on the softmaxMax and softmaxSum parameters: The input format is fixed as [B, N, S, 8], except for the TND input format, which is [T, N, 8]. Note: T=B*S.
+- Constraints on softmaxMaxOptional and softmaxSumOptional:
+  - Both tensors must be declared with shape [T, N, 8] (where T is the total number of query tokens and N is the number of query heads) and use the same storage order. All 8 FLOAT elements in each row must be filled with the same forward statistic (maximum or sum).
+  - The actual storage order is controlled by softmaxInLayout and must match the actual storage order of the forward outputs when reusing them. For sequence b with starting token offset p, sequence length Sq_b, local token index s, and head index h (all zero-based):
+    - When softmaxInLayout is "same_as_input", rows are stored in token-major order at row index `(p + s) * N + h` (element offset = `row index * 8` FLOAT elements).
+    - When softmaxInLayout is "", sequences are concatenated in batch order and each sequence is stored in [N, Sq_b, 8] order at row index `p * N + h * Sq_b + s` (not a global [N, T, 8] layout; they coincide only for a single sequence).
 - The value of headNum must be consistent with the N value in the input query.
-- When the data layout of softmaxSum and softmaxMax is NTD, softmaxInLayout must be "same_as_input".
 - The dimension of sinkInOptional is 1, and its length must be the same as the headNum of query.
 
 ## Example
@@ -820,19 +823,19 @@ int main() {
   CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("Init acl failed. ERROR: %d\n", ret); return ret);
 
   // 2. Construct input and output. Customize the construction based on the API.
-  std::vector<int64_t> qShape = {256, 1, 128};
-  std::vector<int64_t> kShape = {256, 1, 128};
-  std::vector<int64_t> vShape = {256, 1, 128};
-  std::vector<int64_t> dxShape = {256, 1, 128};
-  std::vector<int64_t> attenmaskShape = {256, 256};
-  std::vector<int64_t> softmaxMaxShape = {256, 1, 8};
-  std::vector<int64_t> softmaxSumShape = {256, 1, 8};
-  std::vector<int64_t> attentionInShape = {256, 1, 128};
-  std::vector<int64_t> sinkInOptionalShape = {1};
-  std::vector<int64_t> dqShape = {256, 1, 128};
-  std::vector<int64_t> dkShape = {256, 1, 128};
-  std::vector<int64_t> dvShape = {256, 1, 128};
-  std::vector<int64_t> dsinkShape = {1};
+  std::vector<int64_t> qShape = {256, 2, 128};
+  std::vector<int64_t> kShape = {256, 2, 128};
+  std::vector<int64_t> vShape = {256, 2, 128};
+  std::vector<int64_t> dxShape = {256, 2, 128};
+  std::vector<int64_t> attenmaskShape = {160, 160};
+  std::vector<int64_t> softmaxMaxShape = {256, 2, 8};
+  std::vector<int64_t> softmaxSumShape = {256, 2, 8};
+  std::vector<int64_t> attentionInShape = {256, 2, 128};
+  std::vector<int64_t> sinkInOptionalShape = {2};
+  std::vector<int64_t> dqShape = {256, 2, 128};
+  std::vector<int64_t> dkShape = {256, 2, 128};
+  std::vector<int64_t> dvShape = {256, 2, 128};
+  std::vector<int64_t> dsinkShape = {2};
 
   void* qDeviceAddr = nullptr;
   void* kDeviceAddr = nullptr;
@@ -868,19 +871,38 @@ int main() {
   aclTensor* dpse = nullptr;
   aclTensor* dsink = nullptr;
 
-  std::vector<float> qHostData(32768, 1);
-  std::vector<float> kHostData(32768, 1);
-  std::vector<float> vHostData(32768, 1);
-  std::vector<float> dxHostData(32768, 1);
-  std::vector<uint8_t> attenmaskHostData(65536, 0);
-  std::vector<float> softmaxMaxHostData(2048, 3.0);
-  std::vector<float> softmaxSumHostData(2048, 3.0);
-  std::vector<float> attentionInHostData(32768, 1);
-  std::vector<float> sinkInOptionalHostData(1, 0);
-  std::vector<float> dqHostData(32768, 0);
-  std::vector<float> dkHostData(32768, 0);
-  std::vector<float> dvHostData(32768, 0);
-  std::vector<float> dsinkHostData(1, 0);
+  std::vector<int64_t> acSeqQLenOp = {96, 256};
+  std::vector<int64_t> acSeqKvLenOp = {96, 256};
+  int64_t headNum = 2;
+  char softmaxInLayoutArr[] = "same_as_input";
+  std::vector<uint16_t> qHostData(65536, 0);
+  std::vector<uint16_t> kHostData(65536, 0);
+  std::vector<uint16_t> vHostData(65536, 0);
+  std::vector<uint16_t> dxHostData(65536, 0);
+  std::vector<uint8_t> attenmaskHostData(25600, 0);
+  std::vector<float> softmaxMaxHostData(4096, 0.0f);
+  std::vector<float> softmaxSumHostData(4096, 0.0f);
+  // Fill softmaxMax/softmaxSum according to softmaxInLayoutArr (all 8 FLOATs per row identical); pass forward outputs in practice.
+  int64_t p = 0;
+  for (int64_t end : acSeqQLenOp) {
+    int64_t seqLen = end - p;
+    for (int64_t s = 0; s < seqLen; ++s) {
+      for (int64_t h = 0; h < headNum; ++h) {
+        int64_t row = (softmaxInLayoutArr[0] == '\0') ? (p * headNum + h * seqLen + s) : ((p + s) * headNum + h);
+        for (int64_t i = 0; i < 8; ++i) {
+          softmaxMaxHostData[row * 8 + i] = 0.0f;
+          softmaxSumHostData[row * 8 + i] = static_cast<float>(seqLen + 1);
+        }
+      }
+    }
+    p = end;
+  }
+  std::vector<uint16_t> attentionInHostData(65536, 0);
+  std::vector<float> sinkInOptionalHostData(2, 0);
+  std::vector<uint16_t> dqHostData(65536, 0);
+  std::vector<uint16_t> dkHostData(65536, 0);
+  std::vector<uint16_t> dvHostData(65536, 0);
+  std::vector<float> dsinkHostData(2, 0);
   ret = CreateAclTensor(qHostData, qShape, &qDeviceAddr, aclDataType::ACL_FLOAT16, &q);
   CHECK_RET(ret == ACL_SUCCESS, return ret);
   ret = CreateAclTensor(kHostData, kShape, &kDeviceAddr, aclDataType::ACL_FLOAT16, &k);
@@ -909,8 +931,6 @@ int main() {
   CHECK_RET(ret == ACL_SUCCESS, return ret);
   std::vector<int64_t> prefixOp = {0};
   aclIntArray* prefix = aclCreateIntArray(prefixOp.data(), 1);
-  std::vector<int64_t>  acSeqQLenOp = {256};
-  std::vector<int64_t>  acSeqKvLenOp = {256};
   aclIntArray* acSeqQLen = aclCreateIntArray(acSeqQLenOp.data(), acSeqQLenOp.size());
   aclIntArray* acSeqKvLen = aclCreateIntArray(acSeqKvLenOp.data(), acSeqKvLenOp.size());
   std::vector<int64_t> qStartIdxOp = {0};
@@ -921,11 +941,9 @@ int main() {
   double keepProb = 1;
   int64_t preTokens = 65536;
   int64_t nextTokens = 65536;
-  int64_t headNum = 1;
   int64_t innerPrecise = 0;
   int64_t sparseMode = 0;
   int64_t pseType = 1;
-  char softmaxInLayoutArr[] = "same_as_input";
   char layOut[5] = {'T', 'N', 'D', 0};
 
   // 3. Call the CANN operator library API. Replace it with the specific API name.

@@ -334,7 +334,7 @@ aclnnStatus aclnnFlashAttentionUnpaddingScoreGradV5(
         <td>-</td>
         <td>FLOAT</td>
         <td>ND</td>
-        <td>[TN8]、[NT8]</td>
+        <td>[T, N, 8]</td>
         <td>√</td>
       </tr>
       <tr>
@@ -344,7 +344,7 @@ aclnnStatus aclnnFlashAttentionUnpaddingScoreGradV5(
         <td>-</td>
         <td>FLOAT</td>
         <td>ND</td>
-        <td>[TN8]、[NT8]</td>
+        <td>[T, N, 8]</td>
         <td>√</td>
       </tr>
       <tr>
@@ -501,7 +501,7 @@ aclnnStatus aclnnFlashAttentionUnpaddingScoreGradV5(
         <td>softmaxInLayout</td>
         <td>可选输入</td>
         <td>控制softmaxMax、softmaxSum的实际数据排布。</td>
-        <td>shape为TND，实际数据排布需要NTD时传"same_as_input"，TND时传""。</td>
+        <td>传入"same_as_input"时，按[T, N, 8]顺序（token优先，同一token的各head连续存放）存储；传入""时，按Batch顺序依次拼接各序列，第i条序列内部按[N, Sq_i, 8]顺序（段内head优先）存储。</td>
         <td>String</td>
         <td>-</td>
         <td>-</td>
@@ -724,9 +724,12 @@ aclnnStatus aclnnFlashAttentionUnpaddingScoreGradV5(
 - 部分场景下，如果计算量过大可能会导致算子执行超时（AI Core error类型报错，errorStr为：timeout or trap error），此时建议做轴切分处理，注：这里的计算量会受B、S、N、D等参数的影响，值越大计算量越大。
 - prefixOptional稀疏计算仅支持压缩场景，sparseMode=6，当Sq > Skv时，prefix的N值取值范围\[0, Skv\]，当Sq <= Skv时，prefix的N值取值范围\[Skv-Sq, Skv\]。
 - actualSeqQLenOptional输入支持某个Batch上的S长度为0，此时不支持可选输入pseShiftOptional。
-- 关于softmaxMax与softmaxSum参数的约束：输入格式固定为\[B, N, S, 8\]，TND的输入格式除外，此时为\[T, N, 8\]，注：T=B*S。
+- 关于softmaxMaxOptional与softmaxSumOptional参数的约束：
+  - 声明形状固定为\[T, N, 8\]（T为所有序列的query token总数，N为query头数），两个张量的存储顺序必须一致；每行的8个FLOAT元素必须填入同一个前向统计值（最大值或求和值）。
+  - 实际存储顺序由softmaxInLayout控制，直接使用前向输出时需与前向输出的实际存储顺序保持一致。设第b条序列的起始token偏移为p、序列长度为Sq_b、段内token下标为s、头下标为h（均从0开始）：
+    - softmaxInLayout为"same_as_input"时，按token优先存储，行号为`(p + s) * N + h`（偏移为`行号 * 8`个FLOAT）。
+    - softmaxInLayout为""时，按Batch顺序拼接各序列、段内按\[N, Sq_b, 8\]存储，行号为`p * N + h * Sq_b + s`（注意并非全局\[N, T, 8\]，仅单序列时二者等价）。
 - headNum的取值必须和传入的Query中的N值保持一致。
-- softmaxSum、softmaxMax数据排布为NTD时，softmaxInLayout需要为"same_as_input"。
 - sinkInOptional维度为1，长度需要与query的headNum相同。
 
 ## 调用示例
@@ -818,19 +821,19 @@ int main() {
   CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("Init acl failed. ERROR: %d\n", ret); return ret);
 
   // 2. 构造输入与输出，需要根据API的接口自定义构造
-  std::vector<int64_t> qShape = {256, 1, 128};
-  std::vector<int64_t> kShape = {256, 1, 128};
-  std::vector<int64_t> vShape = {256, 1, 128};
-  std::vector<int64_t> dxShape = {256, 1, 128};
-  std::vector<int64_t> attenmaskShape = {256, 256};
-  std::vector<int64_t> softmaxMaxShape = {256, 1, 8};
-  std::vector<int64_t> softmaxSumShape = {256, 1, 8};
-  std::vector<int64_t> attentionInShape = {256, 1, 128};
-  std::vector<int64_t> sinkInOptionalShape = {1};
-  std::vector<int64_t> dqShape = {256, 1, 128};
-  std::vector<int64_t> dkShape = {256, 1, 128};
-  std::vector<int64_t> dvShape = {256, 1, 128};
-  std::vector<int64_t> dsinkShape = {1};
+  std::vector<int64_t> qShape = {256, 2, 128};
+  std::vector<int64_t> kShape = {256, 2, 128};
+  std::vector<int64_t> vShape = {256, 2, 128};
+  std::vector<int64_t> dxShape = {256, 2, 128};
+  std::vector<int64_t> attenmaskShape = {160, 160};
+  std::vector<int64_t> softmaxMaxShape = {256, 2, 8};
+  std::vector<int64_t> softmaxSumShape = {256, 2, 8};
+  std::vector<int64_t> attentionInShape = {256, 2, 128};
+  std::vector<int64_t> sinkInOptionalShape = {2};
+  std::vector<int64_t> dqShape = {256, 2, 128};
+  std::vector<int64_t> dkShape = {256, 2, 128};
+  std::vector<int64_t> dvShape = {256, 2, 128};
+  std::vector<int64_t> dsinkShape = {2};
 
   void* qDeviceAddr = nullptr;
   void* kDeviceAddr = nullptr;
@@ -866,19 +869,38 @@ int main() {
   aclTensor* dpse = nullptr;
   aclTensor* dsink = nullptr;
 
-  std::vector<uint16_t> qHostData(32768, 0);
-  std::vector<uint16_t> kHostData(32768, 0);
-  std::vector<uint16_t> vHostData(32768, 0);
-  std::vector<uint16_t> dxHostData(32768, 0);
-  std::vector<uint8_t> attenmaskHostData(65536, 0);
-  std::vector<float> softmaxMaxHostData(2048, 3.0);
-  std::vector<float> softmaxSumHostData(2048, 3.0);
-  std::vector<uint16_t> attentionInHostData(32768, 0);
-  std::vector<float> sinkInOptionalHostData(1, 0);
-  std::vector<uint16_t> dqHostData(32768, 0);
-  std::vector<uint16_t> dkHostData(32768, 0);
-  std::vector<uint16_t> dvHostData(32768, 0);
-  std::vector<float> dsinkHostData(1, 0);
+  std::vector<int64_t> acSeqQLenOp = {96, 256};
+  std::vector<int64_t> acSeqKvLenOp = {96, 256};
+  int64_t headNum = 2;
+  char softmaxInLayoutArr[] = "same_as_input";
+  std::vector<uint16_t> qHostData(65536, 0);
+  std::vector<uint16_t> kHostData(65536, 0);
+  std::vector<uint16_t> vHostData(65536, 0);
+  std::vector<uint16_t> dxHostData(65536, 0);
+  std::vector<uint8_t> attenmaskHostData(25600, 0);
+  std::vector<float> softmaxMaxHostData(4096, 0.0f);
+  std::vector<float> softmaxSumHostData(4096, 0.0f);
+  // 按softmaxInLayoutArr指定的排布填充softmaxMax/softmaxSum（每行8个FLOAT同值），实际应传入前向输出
+  int64_t p = 0;
+  for (int64_t end : acSeqQLenOp) {
+    int64_t seqLen = end - p;
+    for (int64_t s = 0; s < seqLen; ++s) {
+      for (int64_t h = 0; h < headNum; ++h) {
+        int64_t row = (softmaxInLayoutArr[0] == '\0') ? (p * headNum + h * seqLen + s) : ((p + s) * headNum + h);
+        for (int64_t i = 0; i < 8; ++i) {
+          softmaxMaxHostData[row * 8 + i] = 0.0f;
+          softmaxSumHostData[row * 8 + i] = static_cast<float>(seqLen + 1);
+        }
+      }
+    }
+    p = end;
+  }
+  std::vector<uint16_t> attentionInHostData(65536, 0);
+  std::vector<float> sinkInOptionalHostData(2, 0);
+  std::vector<uint16_t> dqHostData(65536, 0);
+  std::vector<uint16_t> dkHostData(65536, 0);
+  std::vector<uint16_t> dvHostData(65536, 0);
+  std::vector<float> dsinkHostData(2, 0);
   ret = CreateAclTensor(qHostData, qShape, &qDeviceAddr, aclDataType::ACL_FLOAT16, &q);
   CHECK_RET(ret == ACL_SUCCESS, return ret);
   ret = CreateAclTensor(kHostData, kShape, &kDeviceAddr, aclDataType::ACL_FLOAT16, &k);
@@ -907,8 +929,6 @@ int main() {
   CHECK_RET(ret == ACL_SUCCESS, return ret);
   std::vector<int64_t> prefixOp = {0};
   aclIntArray* prefix = aclCreateIntArray(prefixOp.data(), 1);
-  std::vector<int64_t>  acSeqQLenOp = {256};
-  std::vector<int64_t>  acSeqKvLenOp = {256};
   aclIntArray* acSeqQLen = aclCreateIntArray(acSeqQLenOp.data(), acSeqQLenOp.size());
   aclIntArray* acSeqKvLen = aclCreateIntArray(acSeqKvLenOp.data(), acSeqKvLenOp.size());
   std::vector<int64_t> qStartIdxOp = {0};
@@ -919,11 +939,9 @@ int main() {
   double keepProb = 1;
   int64_t preTokens = 65536;
   int64_t nextTokens = 65536;
-  int64_t headNum = 1;
   int64_t innerPrecise = 0;
   int64_t sparseMode = 0;
   int64_t pseType = 1;
-  char softmaxInLayoutArr[] = "same_as_input";
   char layOut[5] = {'T', 'N', 'D', 0};
 
   // 3. 调用CANN算子库API，需要修改为具体的Api名称

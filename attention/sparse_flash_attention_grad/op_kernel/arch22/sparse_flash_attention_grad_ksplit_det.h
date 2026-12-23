@@ -106,6 +106,8 @@ private:
     uint32_t scatterTaskId{0};
     event_t processMte2WaitV{};
     event_t reduceVMte2{};
+    event_t reduceCastMte2{};
+    bool useScatterVCastBuffer{false};
     RunInfo runInfo[KSPLIT_SCATTER_SLOTS];
     int32_t scatterCntRing[KSPLIT_SCATTER_SLOTS]{0, 0, 0};
     int32_t reduceActualRing[KSPLIT_PARTIAL_SLOTS]{};
@@ -418,6 +420,13 @@ __aicore__ inline void SelectedAttentionGradKsplitDet<SFAGT>::AivProcess(
         dqOutGm.SetGlobalBuffer((__gm__ T1*)dq);
         dqRopeOutGm.SetGlobalBuffer((__gm__ T1*)dq_rope);
         SET_FLAG(MTE3, V, this->vWaitMte3);
+        const int64_t castRows = Min(this->dimG / kSplitReduceAivNum, REDUCE_CHUNK_ROWS);
+        const int64_t scatterVBytes = 2 * this->NON_OPT_UB_ROW_SIZE * this->dimD2Align * sizeof(float);
+        useScatterVCastBuffer = castRows * dimDTotal * sizeof(T1) <= scatterVBytes;
+        if (!useScatterVCastBuffer) {
+            reduceCastMte2 = static_cast<event_t>(GetTPipePtr()->AllocEventID<HardEvent::MTE3_MTE2>());
+            SET_FLAG(MTE3, MTE2, reduceCastMte2);
+        }
     }
 
     // Cube waits for this flag at mm12(0). Later rows are gathered after scatter.
@@ -480,6 +489,9 @@ __aicore__ inline void SelectedAttentionGradKsplitDet<SFAGT>::AivProcess(
     WAIT_FLAG(V, MTE2, reduceVMte2);
     if (isReduceAiv) {
         WAIT_FLAG(MTE3, V, this->vWaitMte3);
+        if (!useScatterVCastBuffer) {
+            WAIT_FLAG(MTE3, MTE2, reduceCastMte2);
+        }
     }
     SyncAll();
     pipeVec.Destroy();
@@ -607,9 +619,14 @@ __aicore__ inline void SelectedAttentionGradKsplitDet<SFAGT>::DqReduceRow(const 
     int64_t halfFloats = static_cast<int64_t>(this->NON_OPT_UB_ROW_SIZE) * this->dimDAlign;
     LocalTensor<float> accTensor = this->scatterAddTensorK;
     LocalTensor<float> bufTensor = this->scatterAddTensorK[halfFloats];
-    LocalTensor<T1> castOut = accTensor.template ReinterpretCast<T1>()[halfFloats * (sizeof(float) / sizeof(T1))];
+    // Reduce AIVs do not scatter KV. Keep cast output separate from the FP32 MTE2 input.
+    LocalTensor<float>& castSrc = useScatterVCastBuffer ? this->scatterAddTensorV : bufTensor;
+    LocalTensor<T1> castOut = castSrc.template ReinterpretCast<T1>();
 
     for (int64_t gChunk = 0; gChunk < gPerAiv; gChunk += REDUCE_CHUNK_ROWS) {
+        if (!useScatterVCastBuffer) {
+            WAIT_FLAG(MTE3, MTE2, reduceCastMte2);
+        }
         int64_t chunkRows = gPerAiv - gChunk;
         if (chunkRows > REDUCE_CHUNK_ROWS) {
             chunkRows = REDUCE_CHUNK_ROWS;
@@ -662,6 +679,9 @@ __aicore__ inline void SelectedAttentionGradKsplitDet<SFAGT>::DqReduceRow(const 
             DataCopy(dqRopeOutGm[headIdx * this->dimRope], castOut[this->dimDqk], dqRepeatParams);
         }
         SET_FLAG(MTE3, V, this->vWaitMte3);
+        if (!useScatterVCastBuffer) {
+            SET_FLAG(MTE3, MTE2, reduceCastMte2);
+        }
     }
 }
 
