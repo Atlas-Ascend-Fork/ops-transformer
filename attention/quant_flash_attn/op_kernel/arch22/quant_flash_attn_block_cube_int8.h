@@ -589,10 +589,11 @@ protected:
     __aicore__ inline void MmadTile(uint32_t c, uint32_t a, uint32_t b, uint32_t m, uint32_t n, uint32_t k,
                                     bool initialize = true)
     {
-        // ND2NZ already zero-fills the D72 tail in L1. Consume complete INT8 C0 groups in L0.
+        // Preserve MM1's 16-column L0B panel stride; MM2 already passes a 32-aligned N extent.
+        // ND2NZ zero-fills the D72 K tail in L1, so consume complete INT8 C0 groups in L0.
         const bool denseD72 = !D64_K_REUSE && PATH != Int8GqaPath::TND &&
                               tiling_.headDim == Int8GqaTnd::QFA_HEAD_DIM_72 && tiling_.groupSize == 1U;
-        MmadParams params(m, denseD72 ? Align32(n) : n, denseD72 ? Align32(k) : k, 0U, false, initialize);
+        MmadParams params(m, n, denseD72 ? Align32(k) : k, 0U, false, initialize);
         Mmad(cL0_[c * L0_C_ELEMS], aL0_[a * L0_AB_ELEMS], bL0_[b * L0_AB_ELEMS], params);
     }
 
