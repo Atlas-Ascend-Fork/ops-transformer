@@ -374,7 +374,7 @@ static bool CheckShape(const RecurrentKdaParams& params, RecurrentKdaLayout layo
             return false;
         }
     }
-    if (params.safeGate && (params.lowerBound < -5.0 || params.lowerBound >= 0.0)) {
+    if (params.safeGate && !(params.lowerBound >= -5.0 && params.lowerBound < 0.0)) {
         OP_LOGE(ACLNN_ERR_PARAM_INVALID, "npu_recurrent_kda: lower_bound must be in [-5, 0) when safe_gate=True.");
         return false;
     }

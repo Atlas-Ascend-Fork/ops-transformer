@@ -9,6 +9,7 @@
  */
 
 #include <array>
+#include <limits>
 #include "gtest/gtest.h"
 #include "../../../op_host/op_api/aclnn_recurrent_kda.h"
 #include "opdev/op_log.h"
@@ -72,5 +73,45 @@ TEST(RecurrentKdaLayoutTest, UnknownLayoutReturnsParamInvalid)
     EXPECT_EQ(ret, ACLNN_ERR_PARAM_INVALID);
     EXPECT_EQ(executor, nullptr);
     aclDestroyTensor(tensor);
+}
+TEST(RecurrentKdaLowerBoundTest, NonFiniteLowerBoundReturnsParamInvalid)
+{
+    const std::array<int64_t, 4> qkvShape = {1, 1, 1, 128};
+    const std::array<int64_t, 4> qkvStrides = {128, 128, 128, 1};
+    const std::array<int64_t, 3> betaShape = {1, 1, 1};
+    const std::array<int64_t, 3> betaStrides = {1, 1, 1};
+    const std::array<int64_t, 4> stateShape = {1, 1, 128, 128};
+    const std::array<int64_t, 4> stateStrides = {16384, 16384, 128, 1};
+    const std::array<int64_t, 1> alogShape = {1};
+    const std::array<int64_t, 1> alogStrides = {1};
+
+    auto* qkv = aclCreateTensor(qkvShape.data(), qkvShape.size(), ACL_BF16, qkvStrides.data(), 0, ACL_FORMAT_ND,
+                                qkvShape.data(), qkvShape.size(), nullptr);
+    auto* beta = aclCreateTensor(betaShape.data(), betaShape.size(), ACL_FLOAT, betaStrides.data(), 0, ACL_FORMAT_ND,
+                                 betaShape.data(), betaShape.size(), nullptr);
+    auto* state = aclCreateTensor(stateShape.data(), stateShape.size(), ACL_BF16, stateStrides.data(), 0, ACL_FORMAT_ND,
+                                  stateShape.data(), stateShape.size(), nullptr);
+    auto* aLog = aclCreateTensor(alogShape.data(), alogShape.size(), ACL_FLOAT, alogStrides.data(), 0, ACL_FORMAT_ND,
+                                 alogShape.data(), alogShape.size(), nullptr);
+    ASSERT_NE(qkv, nullptr);
+    ASSERT_NE(beta, nullptr);
+    ASSERT_NE(state, nullptr);
+    ASSERT_NE(aLog, nullptr);
+
+    for (double badLowerBound : {std::numeric_limits<double>::quiet_NaN(), std::numeric_limits<double>::infinity(),
+                                 -std::numeric_limits<double>::infinity()}) {
+        uint64_t workspaceSize = 0;
+        aclOpExecutor* executor = nullptr;
+        const auto ret = aclnnRecurrentKdaGetWorkspaceSize(
+            qkv, qkv, qkv, qkv, beta, state, nullptr, nullptr, aLog, nullptr, nullptr, "BSND", 1.0, false, true, false,
+            true, false, false, true, badLowerBound, false, qkv, state, &workspaceSize, &executor);
+        EXPECT_EQ(ret, ACLNN_ERR_PARAM_INVALID);
+        EXPECT_EQ(executor, nullptr);
+    }
+
+    aclDestroyTensor(aLog);
+    aclDestroyTensor(state);
+    aclDestroyTensor(beta);
+    aclDestroyTensor(qkv);
 }
 } // namespace
