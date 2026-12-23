@@ -324,6 +324,7 @@ The following sample code is for reference only. For details about the compilati
 
 ```c++
 #include <iostream>
+#include <memory>
 #include <vector>
 #include <cstdint>
 #include <cmath>
@@ -379,9 +380,18 @@ int Init(int32_t deviceId, aclrtStream* stream) {
   auto ret = aclInit(nullptr);
   CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclInit failed. ERROR: %d\n", ret); return ret);
   ret = aclrtSetDevice(deviceId);
-  CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclrtSetDevice failed. ERROR: %d\n", ret); return ret);
+  if (ret != ACL_SUCCESS) {
+    LOG_PRINT("aclrtSetDevice failed. ERROR: %d\n", ret);
+    aclFinalize();
+    return ret;
+  }
   ret = aclrtCreateStream(stream);
-  CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclrtCreateStream failed. ERROR: %d\n", ret); return ret);
+  if (ret != ACL_SUCCESS) {
+    LOG_PRINT("aclrtCreateStream failed. ERROR: %d\n", ret);
+    aclrtResetDevice(deviceId);
+    aclFinalize();
+    return ret;
+  }
   return 0;
 }
 
@@ -394,7 +404,12 @@ int CreateAclTensor(const std::vector<T>& hostData, const std::vector<int64_t>& 
   CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclrtMalloc failed. ERROR: %d\n", ret); return ret);
   // Call aclrtMemcpy to copy host-side data to device-side memory.
   ret = aclrtMemcpy(*deviceAddr, size, hostData.data(), size, ACL_MEMCPY_HOST_TO_DEVICE);
-  CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclrtMemcpy failed. ERROR: %d\n", ret); return ret);
+  if (ret != ACL_SUCCESS) {
+    LOG_PRINT("aclrtMemcpy failed. ERROR: %d\n", ret);
+    aclrtFree(*deviceAddr);
+    *deviceAddr = nullptr;
+    return ret;
+  }
 
   // Compute the strides of the contiguous tensor.
   std::vector<int64_t> strides(shape.size(), 1);
@@ -405,8 +420,49 @@ int CreateAclTensor(const std::vector<T>& hostData, const std::vector<int64_t>& 
   // Call aclCreateTensor to create an aclTensor.
   *tensor = aclCreateTensor(shape.data(), shape.size(), dataType, strides.data(), 0, aclFormat::ACL_FORMAT_ND,
                             shape.data(), shape.size(), *deviceAddr);
+  if (*tensor == nullptr) {
+    LOG_PRINT("aclCreateTensor failed.\n");
+    aclrtFree(*deviceAddr);
+    *deviceAddr = nullptr;
+    return -1;
+  }
   return 0;
 }
+
+struct AclRuntimeGuard {
+  int32_t deviceId;
+  aclrtStream stream;
+
+  AclRuntimeGuard(int32_t id, aclrtStream s) : deviceId(id), stream(s) {}
+  AclRuntimeGuard(const AclRuntimeGuard&) = delete;
+  AclRuntimeGuard& operator=(const AclRuntimeGuard&) = delete;
+
+  ~AclRuntimeGuard()
+  {
+    aclrtDestroyStream(stream);
+    aclrtResetDevice(deviceId);
+    aclFinalize();
+  }
+};
+
+struct TensorResource {
+  void* deviceAddr = nullptr;
+  aclTensor* tensor = nullptr;
+
+  TensorResource() = default;
+  TensorResource(const TensorResource&) = delete;
+  TensorResource& operator=(const TensorResource&) = delete;
+
+  ~TensorResource()
+  {
+    if (tensor != nullptr) {
+      aclDestroyTensor(tensor);
+    }
+    if (deviceAddr != nullptr) {
+      aclrtFree(deviceAddr);
+    }
+  }
+};
 
 int main() {
   // 1. (Boilerplate) Initialize device/stream. For details, see the AscendCL external API list.
@@ -415,6 +471,7 @@ int main() {
   aclrtStream stream;
   auto ret = Init(deviceId, &stream);
   CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("Init acl failed. ERROR: %d\n", ret); return ret);
+  AclRuntimeGuard runtime(deviceId, stream);
 
   // 2. Construct the input and output. Custom construction is required based on the API.
   int64_t B = 1;
@@ -440,26 +497,6 @@ int main() {
   std::vector<int64_t> softmaxMaxShape = {B, H, N, M, 8};
   std::vector<int64_t> softmaxSumShape = {B, H, N, M, 8};
 
-  void *qDeviceAddr = nullptr;
-  void *key1DeviceAddr = nullptr;
-  void *value1DeviceAddr = nullptr;
-  void *key2DeviceAddr = nullptr;
-  void *value2DeviceAddr = nullptr;
-  void *attenmaskDeviceAddr = nullptr;
-  void *attentionOutDeviceAddr = nullptr;
-  void *softmaxMaxDeviceAddr = nullptr;
-  void *softmaxSumDeviceAddr = nullptr;
-
-  aclTensor *q = nullptr;
-  aclTensor *key1 = nullptr;
-  aclTensor *value1 = nullptr;
-  aclTensor *key2 = nullptr;
-  aclTensor *value2 = nullptr;
-  aclTensor *attenMask = nullptr;
-  aclTensor *softmaxMax = nullptr;
-  aclTensor *softmaxSum = nullptr;
-  aclTensor *attentionOut = nullptr;
-
   std::vector<aclFloat16> qHostData(q_size, aclFloatToFloat16(1.0f));
   std::vector<aclFloat16> key1HostData(key1_size, aclFloatToFloat16(1.0f));
   std::vector<aclFloat16> value1HostData(key1_size, aclFloatToFloat16(1.0f));
@@ -470,23 +507,32 @@ int main() {
   std::vector<float> softmaxMaxHostData(B*H*N*M*8, 0.0);
   std::vector<float> softmaxSumHostData(B*H*N*M*8, 0.0);
 
-  ret = CreateAclTensor(qHostData, qShape, &qDeviceAddr, aclDataType::ACL_FLOAT16, &q);
+  TensorResource q;
+  ret = CreateAclTensor(qHostData, qShape, &q.deviceAddr, aclDataType::ACL_FLOAT16, &q.tensor);
   CHECK_RET(ret == ACL_SUCCESS, return ret);
-  ret = CreateAclTensor(key1HostData, key1Shape, &key1DeviceAddr, aclDataType::ACL_FLOAT16, &key1);
+  TensorResource key1;
+  ret = CreateAclTensor(key1HostData, key1Shape, &key1.deviceAddr, aclDataType::ACL_FLOAT16, &key1.tensor);
   CHECK_RET(ret == ACL_SUCCESS, return ret);
-  ret = CreateAclTensor(value1HostData, value1Shape, &value1DeviceAddr, aclDataType::ACL_FLOAT16, &value1);
+  TensorResource value1;
+  ret = CreateAclTensor(value1HostData, value1Shape, &value1.deviceAddr, aclDataType::ACL_FLOAT16, &value1.tensor);
   CHECK_RET(ret == ACL_SUCCESS, return ret);
-  ret = CreateAclTensor(key2HostData, key2Shape, &key2DeviceAddr, aclDataType::ACL_FLOAT16, &key2);
+  TensorResource key2;
+  ret = CreateAclTensor(key2HostData, key2Shape, &key2.deviceAddr, aclDataType::ACL_FLOAT16, &key2.tensor);
   CHECK_RET(ret == ACL_SUCCESS, return ret);
-  ret = CreateAclTensor(value2HostData, value2Shape, &value2DeviceAddr, aclDataType::ACL_FLOAT16, &value2);
+  TensorResource value2;
+  ret = CreateAclTensor(value2HostData, value2Shape, &value2.deviceAddr, aclDataType::ACL_FLOAT16, &value2.tensor);
   CHECK_RET(ret == ACL_SUCCESS, return ret);
-  ret = CreateAclTensor(attenmaskHostData, attenmaskShape, &attenmaskDeviceAddr, aclDataType::ACL_UINT8, &attenMask);
+  TensorResource attenMask;
+  ret = CreateAclTensor(attenmaskHostData, attenmaskShape, &attenMask.deviceAddr, aclDataType::ACL_UINT8, &attenMask.tensor);
   CHECK_RET(ret == ACL_SUCCESS, return ret);
-  ret = CreateAclTensor(attentionOutHostData, attentionOutShape , &attentionOutDeviceAddr, aclDataType::ACL_FLOAT16, &attentionOut);
+  TensorResource attentionOut;
+  ret = CreateAclTensor(attentionOutHostData, attentionOutShape , &attentionOut.deviceAddr, aclDataType::ACL_FLOAT16, &attentionOut.tensor);
   CHECK_RET(ret == ACL_SUCCESS, return ret);
-  ret = CreateAclTensor(softmaxMaxHostData, softmaxMaxShape, &softmaxMaxDeviceAddr, aclDataType::ACL_FLOAT, &softmaxMax);
+  TensorResource softmaxMax;
+  ret = CreateAclTensor(softmaxMaxHostData, softmaxMaxShape, &softmaxMax.deviceAddr, aclDataType::ACL_FLOAT, &softmaxMax.tensor);
   CHECK_RET(ret == ACL_SUCCESS, return ret);
-  ret = CreateAclTensor(softmaxSumHostData, softmaxSumShape, &softmaxSumDeviceAddr, aclDataType::ACL_FLOAT, &softmaxSum);
+  TensorResource softmaxSum;
+  ret = CreateAclTensor(softmaxSumHostData, softmaxSumShape, &softmaxSum.deviceAddr, aclDataType::ACL_FLOAT, &softmaxSum.tensor);
   CHECK_RET(ret == ACL_SUCCESS, return ret);
 
 
@@ -496,8 +542,8 @@ int main() {
 
   // Call the first-phase API of aclnnFusedFloydAttention
   ret = aclnnFusedFloydAttentionGetWorkspaceSize(
-      q, key1, value1, key2, value2, attenMask, scaleValue, softmaxMax, softmaxSum,
-      attentionOut, &workspaceSize, &executor);
+      q.tensor, key1.tensor, value1.tensor, key2.tensor, value2.tensor, attenMask.tensor, scaleValue, softmaxMax.tensor, softmaxSum.tensor,
+      attentionOut.tensor, &workspaceSize, &executor);
   CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclnnFusedFloydAttentionGetWorkspaceSize failed. ERROR: %d\n", ret); return ret);
 
 
@@ -507,9 +553,10 @@ int main() {
     ret = aclrtMalloc(&workspaceAddr, workspaceSize, ACL_MEM_MALLOC_HUGE_FIRST);
     CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("allocate workspace failed. ERROR: %d\n", ret); return ret);
   }
+  std::unique_ptr<void, decltype(&aclrtFree)> workspace(workspaceAddr, aclrtFree);
 
   // Call the second-phase API of aclnnFusedFloydAttention
-  ret = aclnnFusedFloydAttention(workspaceAddr, workspaceSize, executor, stream);
+  ret = aclnnFusedFloydAttention(workspace.get(), workspaceSize, executor, stream);
   CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclnnFusedFloydAttention failed. ERROR: %d\n", ret); return ret);
 
   // 4. (boilerplate) Synchronize and wait for the task execution to complete.
@@ -517,37 +564,9 @@ int main() {
   CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclrtSynchronizeStream failed. ERROR: %d\n", ret); return ret);
 
   // 5. Obtain the output value and copy the result from device memory to host memory.
-  PrintOutResultFp16(attentionOutShape, &attentionOutDeviceAddr);
-  PrintOutResult(softmaxMaxShape, &softmaxMaxDeviceAddr);
-  PrintOutResult(softmaxSumShape, &softmaxSumDeviceAddr);
-
-  // 6. Release aclTensor and aclScalar.
-  aclDestroyTensor(q);
-  aclDestroyTensor(key1);
-  aclDestroyTensor(value1);
-  aclDestroyTensor(key2);
-  aclDestroyTensor(value2);
-  aclDestroyTensor(attenMask);
-  aclDestroyTensor(attentionOut);
-  aclDestroyTensor(softmaxMax);
-  aclDestroyTensor(softmaxSum);
-
-  // 7. Release device resources.
-  aclrtFree(qDeviceAddr);
-  aclrtFree(key1DeviceAddr);
-  aclrtFree(value1DeviceAddr);
-  aclrtFree(key2DeviceAddr);
-  aclrtFree(value2DeviceAddr);
-  aclrtFree(attenmaskDeviceAddr);
-  aclrtFree(attentionOutDeviceAddr);
-  aclrtFree(softmaxMaxDeviceAddr);
-  aclrtFree(softmaxSumDeviceAddr);
-  if (workspaceSize > 0) {
-    aclrtFree(workspaceAddr);
-  }
-  aclrtDestroyStream(stream);
-  aclrtResetDevice(deviceId);
-  aclFinalize();
+  PrintOutResultFp16(attentionOutShape, &attentionOut.deviceAddr);
+  PrintOutResult(softmaxMaxShape, &softmaxMax.deviceAddr);
+  PrintOutResult(softmaxSumShape, &softmaxSum.deviceAddr);
 
   return 0;
 }
