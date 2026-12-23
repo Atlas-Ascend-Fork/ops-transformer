@@ -984,7 +984,7 @@ int64_t SparseLightningIndexerGradKLLossTilingBaseArch92Regbase::GetS2RealSize(i
 {
     int64_t s2RealSize = 0;
     // sparsemode = 3 的情形
-    if (sparseMode == static_cast<int32_t>(SparseMode::RIGHT_DOWN_CAUSAL)) {
+    if (sparseMode == static_cast<int32_t>(slig::SparseMode::RIGHT_DOWN_CAUSAL)) {
         s2RealSize = static_cast<int64_t>((s2Size - s1Size) + s1Idx + 1);
         if (s2RealSize <= 0) {
             s2RealSize = static_cast<int64_t>(s2Size);

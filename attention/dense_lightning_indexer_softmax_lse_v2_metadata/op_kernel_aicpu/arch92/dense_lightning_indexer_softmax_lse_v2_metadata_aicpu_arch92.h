@@ -23,7 +23,7 @@ See LICENSE in the root of the software repository for the full text of the Lice
 
 using namespace optiling;
 
-namespace aicpu {
+namespace aicpu::dli_lse_v2_metadata {
 
 inline bool DenseLightningIndexerSoftmaxLseV2MetadataCpuKernel::BuildMetadataArch92()
 {
@@ -283,6 +283,6 @@ inline bool DenseLightningIndexerSoftmaxLseV2MetadataCpuKernel::BuildMetadataArc
     return true;
 }
 
-} // namespace aicpu
+} // namespace aicpu::dli_lse_v2_metadata
 
 #endif // DENSE_LIGHTNING_INDEXER_SOFTMAX_LSE_V2_METADATA_AICPU_ARCH92_H

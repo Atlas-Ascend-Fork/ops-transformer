@@ -1482,7 +1482,7 @@ TEST_F(FlashAttentionScoreGradTiling9201, FlashAttentionScoreGrad_960_tiling_9)
 static void ExpectInvalidAttenMask(gert::TilingContextPara& context, int64_t rows, int64_t cols, const char* code,
                                    const char* actual, const char* expected)
 {
-    auto& mask = context.inputTensorDesc_[optiling::fag::INPUT_IDX_ATTEN_MASK];
+    auto& mask = context.inputTensorDesc_[optiling::fag::arch92::INPUT_IDX_ATTEN_MASK];
     mask.shape_ = gert::StorageShape({rows, cols}, {rows, cols});
     auto& manager = ErrorManager::GetInstance();
     (void)manager.GetRawErrorMessages();
@@ -11276,7 +11276,7 @@ TEST_F(FlashAttentionScoreGradTiling9201, FlashAttentionScoreGrad_960_non_tnd_co
     EXPECT_EQ(tilingData.s1s2BNGS1S2SplitCoreParams.get_s2Inner(), 128);
     EXPECT_EQ(tilingData.tndSwizzleParam.totalValidS2TaskNum, 32768);
     EXPECT_EQ(tilingData.tndSwizzleParam.activeCoreNum, 64);
-    EXPECT_EQ(tilingData.tndSwizzleParam.columnScheduleMode, optiling::fag::TND_VALID_S2_COLUMN_SIMPLE_CYCLIC);
+    EXPECT_EQ(tilingData.tndSwizzleParam.columnScheduleMode, optiling::fag::arch92::TND_VALID_S2_COLUMN_SIMPLE_CYCLIC);
 }
 
 TEST_F(FlashAttentionScoreGradTiling9201, FlashAttentionScoreGrad_960_non_tnd_column_Causal64K)
@@ -11383,7 +11383,7 @@ TEST_F(FlashAttentionScoreGradTiling9201, FlashAttentionScoreGrad_960_non_tnd_co
     EXPECT_EQ(tilingData.s1s2BNGS1S2SplitCoreParams.get_s2Inner(), 128);
     EXPECT_EQ(tilingData.tndSwizzleParam.totalValidS2TaskNum, 32768);
     EXPECT_EQ(tilingData.tndSwizzleParam.activeCoreNum, 64);
-    EXPECT_EQ(tilingData.tndSwizzleParam.columnScheduleMode, optiling::fag::NON_TND_COLUMN_PAIRED);
+    EXPECT_EQ(tilingData.tndSwizzleParam.columnScheduleMode, optiling::fag::arch92::NON_TND_COLUMN_PAIRED);
 }
 
 TEST_F(FlashAttentionScoreGradTiling9201, FlashAttentionScoreGrad_960_non_tnd_column_Causal32KThreshold)
@@ -11490,7 +11490,7 @@ TEST_F(FlashAttentionScoreGradTiling9201, FlashAttentionScoreGrad_960_non_tnd_co
     EXPECT_EQ(tilingData.s1s2BNGS1S2SplitCoreParams.get_s2Inner(), 128);
     EXPECT_EQ(tilingData.tndSwizzleParam.totalValidS2TaskNum, 16384);
     EXPECT_EQ(tilingData.tndSwizzleParam.activeCoreNum, 64);
-    EXPECT_EQ(tilingData.tndSwizzleParam.columnScheduleMode, optiling::fag::NON_TND_COLUMN_PAIRED);
+    EXPECT_EQ(tilingData.tndSwizzleParam.columnScheduleMode, optiling::fag::arch92::NON_TND_COLUMN_PAIRED);
 }
 
 TEST_F(FlashAttentionScoreGradTiling9201, FlashAttentionScoreGrad_960_non_tnd_column_DenseRectangularGqa)
@@ -11601,7 +11601,7 @@ TEST_F(FlashAttentionScoreGradTiling9201, FlashAttentionScoreGrad_960_non_tnd_co
     EXPECT_EQ(tilingData.s1s2BNGS1S2SplitCoreParams.get_s2Inner(), 128);
     EXPECT_EQ(tilingData.tndSwizzleParam.totalValidS2TaskNum, 3072);
     EXPECT_EQ(tilingData.tndSwizzleParam.activeCoreNum, 64);
-    EXPECT_EQ(tilingData.tndSwizzleParam.columnScheduleMode, optiling::fag::TND_VALID_S2_COLUMN_SIMPLE_CYCLIC);
+    EXPECT_EQ(tilingData.tndSwizzleParam.columnScheduleMode, optiling::fag::arch92::TND_VALID_S2_COLUMN_SIMPLE_CYCLIC);
 }
 
 TEST_F(FlashAttentionScoreGradTiling9201, FlashAttentionScoreGrad_960_non_tnd_column_CausalOddHeadsGqa)
@@ -11712,7 +11712,7 @@ TEST_F(FlashAttentionScoreGradTiling9201, FlashAttentionScoreGrad_960_non_tnd_co
     EXPECT_EQ(tilingData.s1s2BNGS1S2SplitCoreParams.get_s2Inner(), 128);
     EXPECT_EQ(tilingData.tndSwizzleParam.totalValidS2TaskNum, 768);
     EXPECT_EQ(tilingData.tndSwizzleParam.activeCoreNum, 64);
-    EXPECT_EQ(tilingData.tndSwizzleParam.columnScheduleMode, optiling::fag::NON_TND_COLUMN_PAIRED);
+    EXPECT_EQ(tilingData.tndSwizzleParam.columnScheduleMode, optiling::fag::arch92::NON_TND_COLUMN_PAIRED);
 }
 
 TEST_F(FlashAttentionScoreGradTiling9201, FlashAttentionScoreGrad_960_non_tnd_column_CausalSingleHeadBalanced)
@@ -11823,7 +11823,7 @@ TEST_F(FlashAttentionScoreGradTiling9201, FlashAttentionScoreGrad_960_non_tnd_co
     EXPECT_EQ(tilingData.s1s2BNGS1S2SplitCoreParams.get_s2Inner(), 128);
     EXPECT_EQ(tilingData.tndSwizzleParam.totalValidS2TaskNum, 512);
     EXPECT_EQ(tilingData.tndSwizzleParam.activeCoreNum, 64);
-    EXPECT_EQ(tilingData.tndSwizzleParam.columnScheduleMode, optiling::fag::NON_TND_COLUMN_PAIRED);
+    EXPECT_EQ(tilingData.tndSwizzleParam.columnScheduleMode, optiling::fag::arch92::NON_TND_COLUMN_PAIRED);
 }
 
 TEST_F(FlashAttentionScoreGradTiling9201, FlashAttentionScoreGrad_960_non_tnd_column_CausalSingleHeadImbalanced)
@@ -11935,7 +11935,7 @@ TEST_F(FlashAttentionScoreGradTiling9201, FlashAttentionScoreGrad_960_non_tnd_co
     // The single-head 32K workload has max/mean = 320/258 > 1.2, so it must fall back.
     EXPECT_EQ(tilingData.tndSwizzleParam.totalValidS2TaskNum, 0);
     EXPECT_EQ(tilingData.tndSwizzleParam.activeCoreNum, 0);
-    EXPECT_EQ(tilingData.tndSwizzleParam.columnScheduleMode, optiling::fag::TND_VALID_S2_COLUMN_SIMPLE_CYCLIC);
+    EXPECT_EQ(tilingData.tndSwizzleParam.columnScheduleMode, optiling::fag::arch92::TND_VALID_S2_COLUMN_SIMPLE_CYCLIC);
 }
 
 TEST_F(FlashAttentionScoreGradTiling9201, FlashAttentionScoreGrad_960_non_tnd_column_Causal8KFallback)
@@ -12042,7 +12042,7 @@ TEST_F(FlashAttentionScoreGradTiling9201, FlashAttentionScoreGrad_960_non_tnd_co
     EXPECT_EQ(tilingData.s1s2BNGS1S2SplitCoreParams.get_s2Inner(), 128);
     EXPECT_EQ(tilingData.tndSwizzleParam.totalValidS2TaskNum, 0);
     EXPECT_EQ(tilingData.tndSwizzleParam.activeCoreNum, 0);
-    EXPECT_EQ(tilingData.tndSwizzleParam.columnScheduleMode, optiling::fag::TND_VALID_S2_COLUMN_SIMPLE_CYCLIC);
+    EXPECT_EQ(tilingData.tndSwizzleParam.columnScheduleMode, optiling::fag::arch92::TND_VALID_S2_COLUMN_SIMPLE_CYCLIC);
 }
 
 TEST_F(FlashAttentionScoreGradTiling9201, FlashAttentionScoreGrad_960_non_tnd_column_ShortS1Fallback)
@@ -12149,7 +12149,7 @@ TEST_F(FlashAttentionScoreGradTiling9201, FlashAttentionScoreGrad_960_non_tnd_co
     EXPECT_EQ(tilingData.s1s2BNGS1S2SplitCoreParams.get_s2Inner(), 128);
     EXPECT_EQ(tilingData.tndSwizzleParam.totalValidS2TaskNum, 0);
     EXPECT_EQ(tilingData.tndSwizzleParam.activeCoreNum, 0);
-    EXPECT_EQ(tilingData.tndSwizzleParam.columnScheduleMode, optiling::fag::TND_VALID_S2_COLUMN_SIMPLE_CYCLIC);
+    EXPECT_EQ(tilingData.tndSwizzleParam.columnScheduleMode, optiling::fag::arch92::TND_VALID_S2_COLUMN_SIMPLE_CYCLIC);
 }
 
 TEST_F(FlashAttentionScoreGradTiling9201, FlashAttentionScoreGrad_960_non_tnd_column_ShortS2Fallback)
@@ -12256,7 +12256,7 @@ TEST_F(FlashAttentionScoreGradTiling9201, FlashAttentionScoreGrad_960_non_tnd_co
     EXPECT_EQ(tilingData.s1s2BNGS1S2SplitCoreParams.get_s2Inner(), 128);
     EXPECT_EQ(tilingData.tndSwizzleParam.totalValidS2TaskNum, 0);
     EXPECT_EQ(tilingData.tndSwizzleParam.activeCoreNum, 0);
-    EXPECT_EQ(tilingData.tndSwizzleParam.columnScheduleMode, optiling::fag::TND_VALID_S2_COLUMN_SIMPLE_CYCLIC);
+    EXPECT_EQ(tilingData.tndSwizzleParam.columnScheduleMode, optiling::fag::arch92::TND_VALID_S2_COLUMN_SIMPLE_CYCLIC);
 }
 
 TEST_F(FlashAttentionScoreGradTiling9201, FlashAttentionScoreGrad_960_non_tnd_column_RectangularCausalFallback)
@@ -12363,7 +12363,7 @@ TEST_F(FlashAttentionScoreGradTiling9201, FlashAttentionScoreGrad_960_non_tnd_co
     EXPECT_EQ(tilingData.s1s2BNGS1S2SplitCoreParams.get_s2Inner(), 128);
     EXPECT_EQ(tilingData.tndSwizzleParam.totalValidS2TaskNum, 0);
     EXPECT_EQ(tilingData.tndSwizzleParam.activeCoreNum, 0);
-    EXPECT_EQ(tilingData.tndSwizzleParam.columnScheduleMode, optiling::fag::TND_VALID_S2_COLUMN_SIMPLE_CYCLIC);
+    EXPECT_EQ(tilingData.tndSwizzleParam.columnScheduleMode, optiling::fag::arch92::TND_VALID_S2_COLUMN_SIMPLE_CYCLIC);
 }
 
 TEST_F(FlashAttentionScoreGradTiling9201, FlashAttentionScoreGrad_960_non_tnd_column_BandFallback)
@@ -12470,5 +12470,5 @@ TEST_F(FlashAttentionScoreGradTiling9201, FlashAttentionScoreGrad_960_non_tnd_co
     EXPECT_EQ(tilingData.s1s2BNGS1S2SplitCoreParams.get_s2Inner(), 128);
     EXPECT_EQ(tilingData.tndSwizzleParam.totalValidS2TaskNum, 0);
     EXPECT_EQ(tilingData.tndSwizzleParam.activeCoreNum, 0);
-    EXPECT_EQ(tilingData.tndSwizzleParam.columnScheduleMode, optiling::fag::TND_VALID_S2_COLUMN_SIMPLE_CYCLIC);
+    EXPECT_EQ(tilingData.tndSwizzleParam.columnScheduleMode, optiling::fag::arch92::TND_VALID_S2_COLUMN_SIMPLE_CYCLIC);
 }

@@ -22,7 +22,7 @@
 #include "cpu_kernel.h"
 #include "cpu_tensor.h"
 
-namespace aicpu {
+namespace aicpu::dli_lse_v2_metadata {
 
 enum class DliSparseMode : int32_t {
     NO_MASK = 0,
@@ -125,6 +125,6 @@ private:
     DliLayout layoutType_ = DliLayout::BSND;
 };
 
-} // namespace aicpu
+} // namespace aicpu::dli_lse_v2_metadata
 
 #endif // DENSE_LIGHTNING_INDEXER_SOFTMAX_LSE_V2_METADATA_AICPU_H

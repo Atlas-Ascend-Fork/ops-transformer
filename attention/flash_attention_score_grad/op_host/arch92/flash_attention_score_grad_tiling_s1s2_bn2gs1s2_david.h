@@ -26,7 +26,7 @@
 using namespace optiling::fag;
 using namespace Ops::Transformer::OpTiling;
 namespace optiling {
-namespace fag {
+namespace fag::arch92 {
 enum class ConstAxisTemplateType {
     AlignTo16 = 1,
     AlignTo32 = 2,
@@ -460,5 +460,5 @@ protected:
     bool IsCapable() override;
 };
 
-} // namespace fag
+} // namespace fag::arch92
 } // namespace optiling

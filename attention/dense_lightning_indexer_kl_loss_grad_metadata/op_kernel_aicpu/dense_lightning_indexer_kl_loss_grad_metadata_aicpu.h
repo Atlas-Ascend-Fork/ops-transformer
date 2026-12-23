@@ -25,7 +25,7 @@
 #include "cpu_tensor.h"
 #include "../../common/op_kernel/aicpu_common.h"
 
-namespace aicpu {
+namespace aicpu::dlikg_metadata {
 
 template <typename T>
 inline T CeilDiv(T num, T rnd)
@@ -46,6 +46,6 @@ inline int64_t AbsDiff(int64_t lhs, int64_t rhs)
     return lhs > rhs ? lhs - rhs : rhs - lhs;
 }
 
-} // namespace aicpu
+} // namespace aicpu::dlikg_metadata
 
 #endif // DENSE_LIGHTNING_INDEXER_KL_LOSS_GRAD_METADATA_AICPU_H

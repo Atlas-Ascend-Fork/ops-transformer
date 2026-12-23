@@ -22,7 +22,7 @@
 #include "op_host/tiling_type.h"
 
 namespace optiling {
-namespace sfag {
+namespace sfag::arch35 {
 struct TempParams {
     std::vector<int64_t> actualSeqQlen;
     std::vector<int64_t> actualSeqKvlen;
@@ -94,5 +94,5 @@ private:
 
     const char* opName;
 };
-} // namespace sfag
+} // namespace sfag::arch35
 } // namespace optiling

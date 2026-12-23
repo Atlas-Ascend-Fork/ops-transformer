@@ -39,6 +39,7 @@ SLIG_TILING_HOST_DEVICE constexpr int32_t GetSligDKeyYBase(int32_t rows)
 }
 
 // -----------算子TilingData定义---------------
+namespace slig::arch92 {
 class SLIGradKLLossBaseParamsRegbase {
 public:
     // 基础输入参数
@@ -299,6 +300,14 @@ public:
     SLIGradKLLossVecApiParamsRegbase vectorParams;
 };
 
+} // namespace slig::arch92
+
+// Keep the names used by the shared kernel entry and tiling registration.
+using slig::arch92::SLIGradKLLossBaseParamsRegbase;
+using slig::arch92::SLIGradKLLossMultiCoreParamsRegbase;
+using slig::arch92::SLIGradKLLossInitOutputParamsRegbase;
+using slig::arch92::SLIGradKLLossVecApiParamsRegbase;
+using slig::arch92::SparseLightningIndexerGradKLLossRegBaseTilingData;
 } // namespace optiling
 #undef SLIG_TILING_HOST_DEVICE
 #endif // SPARSE_LIGHTNING_INDEXER_GRAD_KL_LOSS_TILING_ARCH92_H

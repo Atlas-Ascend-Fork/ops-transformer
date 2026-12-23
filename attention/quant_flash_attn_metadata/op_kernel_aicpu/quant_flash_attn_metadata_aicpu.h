@@ -77,9 +77,9 @@ private:
     bool GenInt8MetaData();
     bool BalanceSchedule(SectionStreamKResult& splitRes);
     bool GenMetaData(SectionStreamKResult& splitRes);
-    void SetMetadataHead(const SectionStreamKResult& splitRes, optiling::detail::FaMetaData& faMetadata);
-    void SetMetadataFa(const SectionStreamKResult& splitRes, optiling::detail::FaMetaData& faMetadata);
-    void SetMetadataFd(const SectionStreamKResult& splitRes, optiling::detail::FaMetaData& faMetadata);
+    void SetMetadataHead(const SectionStreamKResult& splitRes, optiling::detail::QuantFlashAttnMetadata& faMetadata);
+    void SetMetadataFa(const SectionStreamKResult& splitRes, optiling::detail::QuantFlashAttnMetadata& faMetadata);
+    void SetMetadataFd(const SectionStreamKResult& splitRes, optiling::detail::QuantFlashAttnMetadata& faMetadata);
     bool ParamsInit();
     bool CheckNeedInitOutput();
     std::vector<int64_t> GetTensorDataAsInt64(Tensor* tensor, size_t size);

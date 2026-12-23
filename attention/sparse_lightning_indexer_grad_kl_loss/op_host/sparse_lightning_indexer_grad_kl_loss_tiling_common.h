@@ -72,9 +72,14 @@ struct InnerSplitParams {
     uint32_t s2BaseSize = 1;
 };
 
+namespace slig {
 enum class SparseMode : uint32_t {
     RIGHT_DOWN_CAUSAL = 3 // 右下角点划分的下三角部分
 };
+} // namespace slig
+
+// Keep the unqualified name used by the arch22 tiling code.
+using slig::SparseMode;
 
 struct AiCoreParams {
     uint64_t ubSize = 0;
@@ -99,11 +104,13 @@ struct SparseLightningIndexerGradKLLossCompileInfo {
     NpuArch npuArch;
 };
 
+namespace slig {
 template <typename T>
 inline T Align(T num, T rnd)
 {
     return (((rnd) == 0) ? 0 : (((num) + (rnd)-1) / (rnd) * (rnd)));
 }
+} // namespace slig
 
 } // namespace optiling
 

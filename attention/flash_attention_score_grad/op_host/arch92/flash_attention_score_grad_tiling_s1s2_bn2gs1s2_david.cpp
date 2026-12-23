@@ -21,7 +21,7 @@
 
 using namespace optiling::fag;
 namespace optiling {
-namespace fag {
+namespace fag::arch92 {
 
 uint64_t sumS1 = 0;
 int64_t sfmgSize = 0;
@@ -4929,5 +4929,5 @@ ge::graphStatus FlashAttentionScoreGradTilingUs1s2Bs2David::CheckUnpadTokensInfo
 REGISTER_TILING_TEMPLATE_WITH_ARCH(FlashAttentionScoreGrad, FlashAttentionScoreGradTilingUs1s2Bs2David,
                                    std::vector<int32_t>({(int32_t)Ops::Base::DAV_9201, (int32_t)Ops::Base::DAV_9202}),
                                    800);
-} // namespace fag
+} // namespace fag::arch92
 } // namespace optiling

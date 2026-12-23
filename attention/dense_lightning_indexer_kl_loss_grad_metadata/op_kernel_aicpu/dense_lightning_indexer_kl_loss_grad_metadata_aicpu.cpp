@@ -16,7 +16,7 @@
 #include "dense_lightning_indexer_kl_loss_grad_metadata_aicpu.h"
 #include "arch35/dense_lightning_indexer_kl_loss_grad_metadata_aicpu_arch35.h"
 
-namespace aicpu {
+namespace aicpu::dlikg_metadata {
 
 class DenseLightningIndexerKLLossGradMetadataCpuKernel : public CpuKernel {
 public:
@@ -46,4 +46,4 @@ static const char* kernelType = "DenseLightningIndexerKLLossGradMetadata";
 REGISTER_CPU_KERNEL(kernelType, DenseLightningIndexerKLLossGradMetadataCpuKernel);
 } // namespace
 
-} // namespace aicpu
+} // namespace aicpu::dlikg_metadata

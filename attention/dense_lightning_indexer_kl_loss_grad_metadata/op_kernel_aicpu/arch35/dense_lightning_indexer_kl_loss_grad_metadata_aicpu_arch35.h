@@ -18,7 +18,7 @@
 #include "../dense_lightning_indexer_kl_loss_grad_metadata_aicpu.h"
 #include "../../../dense_lightning_indexer_kl_loss_grad/op_kernel/arch35/dense_lightning_indexer_kl_loss_grad_metadata_arch35.h"
 
-namespace aicpu {
+namespace aicpu::dlikg_metadata {
 
 constexpr int64_t FA_TOLERANCE_RATIO = 2;
 
@@ -350,6 +350,6 @@ inline bool DenseLightningIndexerKLLossGradMetadataCpuKernelArch35::GenMetadata(
     return true;
 }
 
-} // namespace aicpu
+} // namespace aicpu::dlikg_metadata
 
 #endif // DENSE_LIGHTNING_INDEXER_KL_LOSS_GRAD_METADATA_AICPU_ARCH35_H

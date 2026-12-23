@@ -85,14 +85,14 @@ constexpr uint32_t QUANT_FAG_CUBE_BASE_M = 512U;
 constexpr uint32_t QUANT_FAG_CUBE_BASE_N = 512U;
 
 namespace detail {
-struct FaMetaData {
+struct QuantFlashAttnMetadata {
     uint32_t sectionNum;
     uint32_t aicNum;
     uint32_t aivNum;
     FA_METADATA_T* headMedata; // [METADATA_STRIDE];
     FA_METADATA_T* faMetadata; // [sectionNum][aicNum][METADATA_STRIDE];
     FA_METADATA_T* fdMetadata; // [sectionNum][aivNum][METADATA_STRIDE];
-    FaMetaData(uint32_t aicNum, uint32_t aivNum, uint32_t sectionNum, void* metadataPtr)
+    QuantFlashAttnMetadata(uint32_t aicNum, uint32_t aivNum, uint32_t sectionNum, void* metadataPtr)
         : sectionNum(sectionNum),
           aicNum(aicNum),
           aivNum(aivNum),

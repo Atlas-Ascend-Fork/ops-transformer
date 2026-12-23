@@ -22,7 +22,7 @@
 
 using namespace optiling;
 
-namespace aicpu {
+namespace aicpu::dli_lse_v2_metadata {
 
 inline bool DenseLightningIndexerSoftmaxLseV2MetadataCpuKernel::BuildMetadataArch35()
 {
@@ -69,6 +69,6 @@ inline bool DenseLightningIndexerSoftmaxLseV2MetadataCpuKernel::BuildMetadataArc
     return true;
 }
 
-} // namespace aicpu
+} // namespace aicpu::dli_lse_v2_metadata
 
 #endif // DENSE_LIGHTNING_INDEXER_SOFTMAX_LSE_V2_METADATA_AICPU_ARCH35_H

@@ -19,7 +19,7 @@
 #include "op_host/tiling_type.h"
 
 namespace optiling {
-namespace smlag {
+namespace smlag::arch35 {
 constexpr uint32_t WORKSPACE_BASE_CAL = 32 * 1024 * 1024; // 100MB系统预留
 constexpr uint32_t BLOCK = 32;                            // 32B
 constexpr uint32_t B32 = 4;                               // 4B
@@ -997,5 +997,5 @@ ge::graphStatus SparseFlashMlaGradTilingBs1Regbase::GetBaseShapeInfo()
 
 REGISTER_TILING_TEMPLATE_WITH_ARCH(SparseFlashMlaGrad, SparseFlashMlaGradTilingBs1Regbase,
                                    static_cast<int32_t>(Ops::Base::DAV_3510), 1);
-} // namespace smlag
+} // namespace smlag::arch35
 } // namespace optiling

@@ -22,7 +22,7 @@
 #include "op_host/tiling_type.h"
 
 namespace optiling {
-namespace smlag {
+namespace smlag::arch92 {
 struct TempParams {
     std::vector<int64_t> actualSeqQlen;
     std::vector<int64_t> actualSeqKvlen;
@@ -106,5 +106,5 @@ private:
 
     const char* opName;
 };
-} // namespace smlag
+} // namespace smlag::arch92
 } // namespace optiling

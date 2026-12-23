@@ -1826,7 +1826,7 @@ bool QuantFlashAttnMetadataCpuKernel::GenMetaData(SectionStreamKResult& splitRes
             return false;
         }
     }
-    detail::FaMetaData faMetadata(aicCoreNum_, aivCoreNum_, splitRes.sectionNum, metaData_->GetData());
+    detail::QuantFlashAttnMetadata faMetadata(aicCoreNum_, aivCoreNum_, splitRes.sectionNum, metaData_->GetData());
     faMetadata.Clear(); // set to all 0
 
     SetMetadataHead(splitRes, faMetadata);
@@ -1865,7 +1865,7 @@ uint32_t QuantFlashAttnMetadataCpuKernel::GetFagOffset()
     return (dimNum >= 2 && rowSize > 0) ? static_cast<uint32_t>(rowSize) : optiling::QUANT_FAG_METADATA_SIZE;
 }
 void QuantFlashAttnMetadataCpuKernel::SetMetadataHead(const SectionStreamKResult& splitRes,
-                                                      optiling::detail::FaMetaData& faMetadata)
+                                                      optiling::detail::QuantFlashAttnMetadata& faMetadata)
 {
     faMetadata.SetHeadMedata(optiling::HEAD_SECTION_NUM_INDEX, splitRes.sectionNum);
 
@@ -1885,7 +1885,7 @@ void QuantFlashAttnMetadataCpuKernel::SetMetadataHead(const SectionStreamKResult
 }
 
 void QuantFlashAttnMetadataCpuKernel::SetMetadataFa(const SectionStreamKResult& splitRes,
-                                                    optiling::detail::FaMetaData& faMetadata)
+                                                    optiling::detail::QuantFlashAttnMetadata& faMetadata)
 {
     for (uint32_t sectionId = 0; sectionId < splitRes.sectionNum; ++sectionId) {
         auto faSplitRes = splitRes.sectionFaResult[sectionId];
@@ -1913,7 +1913,7 @@ void QuantFlashAttnMetadataCpuKernel::SetMetadataFa(const SectionStreamKResult& 
 }
 
 void QuantFlashAttnMetadataCpuKernel::SetMetadataFd(const SectionStreamKResult& splitRes,
-                                                    optiling::detail::FaMetaData& faMetadata)
+                                                    optiling::detail::QuantFlashAttnMetadata& faMetadata)
 {
     for (uint32_t sectionId = 0; sectionId < splitRes.sectionNum; ++sectionId) {
         auto fdSplitRes = splitRes.sectionFdResult[sectionId];

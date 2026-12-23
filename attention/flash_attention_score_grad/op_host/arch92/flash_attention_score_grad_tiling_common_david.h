@@ -23,6 +23,7 @@
 
 namespace optiling {
 namespace fag {
+namespace arch92 {
 
 constexpr int64_t BYTE_PER_BLOCK = 32; // 32 B in block
 constexpr int HIGH_PRECISION = 0;
@@ -344,6 +345,9 @@ auto AlignUp(T num1, T num2) -> T
     }
     return (num1 + num2 - 1) / num2 * num2;
 }
+} // namespace arch92
+
+// The shape and dtype checks are shared with the arch35 tiling implementation.
 ge::graphStatus CheckSoftmaxMaxShape(const gert::TilingContext* context, int64_t b, int64_t n1, int64_t s1);
 ge::graphStatus CheckTndSoftmaxMaxShape(const gert::TilingContext* context, int64_t t1, int64_t n1);
 ge::graphStatus CheckSoftmaxSumShape(const gert::TilingContext* context, int64_t b, int64_t n1, int64_t s1);

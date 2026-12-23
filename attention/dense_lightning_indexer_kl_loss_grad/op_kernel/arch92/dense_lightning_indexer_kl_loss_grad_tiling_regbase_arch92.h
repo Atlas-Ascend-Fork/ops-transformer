@@ -23,6 +23,7 @@ const uint32_t DLIKG_MAX_AIC_CORE_NUM_REGBASE = 80;
 constexpr uint32_t MAX_CORE_NUM_REGBASE = 80; // 目前使用AIC核的最大值为80
 
 // -----------算子TilingData定义---------------
+namespace dlikg::arch92 {
 class DLIKGradBaseParamsRegbase {
 public:
     // 基础输入参数
@@ -424,5 +425,13 @@ public:
     DLIKGradInitOutputParamsRegbase initOutputParams;
     DLIKGradVecApiParamsRegbase vectorParams;
 };
+} // namespace dlikg::arch92
+
+// Keep the names used by the shared kernel entry and tiling registration.
+using dlikg::arch92::DLIKGradBaseParamsRegbase;
+using dlikg::arch92::DLIKGradMultiCoreParamsRegbase;
+using dlikg::arch92::DLIKGradInitOutputParamsRegbase;
+using dlikg::arch92::DLIKGradVecApiParamsRegbase;
+using dlikg::arch92::DenseLightningIndexerGradRegBaseTilingData;
 } // namespace optiling
 #endif // DENSE_LIGHTNING_INDEXER_KL_LOSS_GRAD_TILING_REGBASE_ARCH92_H

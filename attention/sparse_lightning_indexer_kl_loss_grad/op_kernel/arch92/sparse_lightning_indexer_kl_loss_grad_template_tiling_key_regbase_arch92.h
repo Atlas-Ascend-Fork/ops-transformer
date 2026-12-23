@@ -24,6 +24,7 @@ enum class LayoutTypeRegbase : uint8_t {
     LAYOUT_NONE
 };
 
+namespace optiling::slikg::arch92 {
 enum class TopKRangeRegbase : uint8_t {
     RANGE_0_2K = 0,
     RANGE_2K_8K = 1,
@@ -43,6 +44,8 @@ enum class TopKRangeRegbase : uint8_t {
     RANGE_BSND_SINGLE_HEAD_PANEL = 15,
     RANGE_NONE
 };
+} // namespace optiling::slikg::arch92
+using optiling::slikg::arch92::TopKRangeRegbase;
 
 #define MQA_SPARSE 3 // 当前仅支持MQAsparseMode3
 #define ASCENDC_TPL_4_BW 4

@@ -22,7 +22,7 @@
 
 using namespace optiling;
 
-namespace aicpu {
+namespace aicpu::dli_lse_v2_metadata {
 
 uint32_t DenseLightningIndexerSoftmaxLseV2MetadataCpuKernel::Compute(CpuKernelContext& ctx)
 {
@@ -250,4 +250,4 @@ int64_t DenseLightningIndexerSoftmaxLseV2MetadataCpuKernel::CalcTotalSize() cons
 
 static const char* kernelTypeDenseLiV2 = "DenseLightningIndexerSoftmaxLseV2Metadata";
 REGISTER_CPU_KERNEL(kernelTypeDenseLiV2, DenseLightningIndexerSoftmaxLseV2MetadataCpuKernel);
-} // namespace aicpu
+} // namespace aicpu::dli_lse_v2_metadata

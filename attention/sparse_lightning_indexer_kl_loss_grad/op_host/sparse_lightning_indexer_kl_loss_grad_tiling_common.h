@@ -70,11 +70,13 @@ struct InnerSplitParams {
     uint32_t s2BaseSize = 1;
 };
 
+namespace slikg {
 enum class SparseMode : uint32_t {
     DEFAULT_MASK = 0,      // 默认，全计算
     RIGHT_DOWN_CAUSAL = 3, // 右下角点划分的下三角部分
     // BAND = 4
 };
+} // namespace slikg
 
 struct AiCoreParams {
     uint64_t ubSize = 0;

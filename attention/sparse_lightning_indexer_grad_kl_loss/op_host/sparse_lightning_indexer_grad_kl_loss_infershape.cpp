@@ -25,6 +25,7 @@ static const uint64_t INDEX_LAYOUT = 1;
 static const uint64_t DIM_NUM_0 = 0;
 static const uint64_t SIZE_1 = 1;
 
+namespace {
 enum InputIdx {
     queryEnum = 0,
     keyEnum,
@@ -47,6 +48,7 @@ enum OutputIdx {
     dWeightEnum,
     lossEnum
 };
+} // namespace
 
 ge::graphStatus InferShapeSparseLightningIndexerGradKLLoss(gert::InferShapeContext* context)
 {

@@ -21,6 +21,7 @@
 using namespace ge;
 
 namespace ops {
+namespace {
 enum InputIdx {
     qEnum = 0,
     kEnum,
@@ -35,6 +36,7 @@ enum OutputIdx {
     dwEnum,
     softmaxOutEnum
 };
+} // namespace
 
 ge::graphStatus InferShapeSparseLightningIndexerKLLossGrad(gert::InferShapeContext* context)
 {

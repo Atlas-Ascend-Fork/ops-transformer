@@ -95,6 +95,7 @@ __aicore__
            path == KernelPath::DENSE_KV64_SPLIT_G || WritesSparseDq(path);
 }
 
+namespace arch92 {
 class SparseFlashMlaGradBaseParamsRegbase {
 public:
     int64_t b;
@@ -777,6 +778,14 @@ public:
     PreSfmgParamsRegbase preSfmgTilingData;
 };
 
+} // namespace arch92
+
+// Keep the names used by the shared kernel entry and tiling registration.
+using arch92::SparseFlashMlaGradBaseParamsRegbase;
+using arch92::PreParamsRegbase;
+using arch92::PostParamsRegbase;
+using arch92::PreSfmgParamsRegbase;
+using arch92::SparseFlashMlaGradTilingDataRegbase;
 } // namespace smlag
 } // namespace optiling
 #endif
