@@ -151,6 +151,7 @@ protected:
                                             __gm__ uint8_t* liV2CmpResidualK);
     // ================================Split Core================================
     __aicore__ inline void SplitCore(uint32_t curCoreIdx, uint32_t& coreNum, LIV2Common::SplitCoreInfo& info);
+    __aicore__ inline void ParseLdRunInfo(uint32_t vecCoreIdx, uint32_t aicNum, GlobalTensor<uint32_t>& metadataGm);
     __aicore__ inline void SplitCoreByAICPU(uint32_t cubeCoreIdx, uint32_t vecCoreIdx,
                                             GlobalTensor<uint32_t>& metadataGm);
     __aicore__ inline uint32_t GetTotalBaseBlockNum();
@@ -292,10 +293,55 @@ __aicore__ inline void LightningIndexerV2Kernel<LIT>::GetS1S2ActualSeqLen(uint32
 }
 
 template <typename LIT>
+__aicore__ inline void LightningIndexerV2Kernel<LIT>::ParseLdRunInfo(uint32_t vecCoreIdx, uint32_t aicNum,
+                                                                     GlobalTensor<uint32_t>& metadataGm)
+{
+    uint32_t ldCoreEnableIndex = GetAttrAbsIndex(vecCoreIdx, LD_V2_CORE_ENABLE_INDEX, aicNum, true);
+    liV2LoadInfo.isLdCoreEnable = metadataGm.GetValue(ldCoreEnableIndex);
+
+    if (!liV2LoadInfo.isLdCoreEnable) {
+        return;
+    }
+
+    uint32_t ldBn2IdxIndex = GetAttrAbsIndex(vecCoreIdx, LD_V2_BN2_IDX_INDEX, aicNum, true);
+    uint32_t ldMIdxIndex = GetAttrAbsIndex(vecCoreIdx, LD_V2_M_IDX_INDEX, aicNum, true);
+    uint32_t ldWorkspaceIdxIndex = GetAttrAbsIndex(vecCoreIdx, LD_V2_WORKSPACE_IDX_INDEX, aicNum, true);
+    uint32_t ldWorkspaceNumIndex = GetAttrAbsIndex(vecCoreIdx, LD_V2_WORKSPACE_NUM_INDEX, aicNum, true);
+    uint32_t ldMstartIndex = GetAttrAbsIndex(vecCoreIdx, LD_V2_M_START_INDEX, aicNum, true);
+    uint32_t ldMNumIndex = GetAttrAbsIndex(vecCoreIdx, LD_V2_M_NUM_INDEX, aicNum, true);
+
+    liV2LoadInfo.bn2Idx = metadataGm.GetValue(ldBn2IdxIndex);
+    liV2LoadInfo.bIdx = liV2LoadInfo.bn2Idx / liV2KernelConstInfo.kHeadNum;
+    liV2LoadInfo.n2Idx = liV2LoadInfo.bn2Idx % liV2KernelConstInfo.kHeadNum;
+    liV2LoadInfo.mIdx = metadataGm.GetValue(ldMIdxIndex);
+    liV2LoadInfo.workspaceIdx = metadataGm.GetValue(ldWorkspaceIdxIndex);
+    liV2LoadInfo.workspaceNum = metadataGm.GetValue(ldWorkspaceNumIndex);
+    liV2LoadInfo.mStart = metadataGm.GetValue(ldMstartIndex);
+    liV2LoadInfo.mNum = metadataGm.GetValue(ldMNumIndex);
+    uint64_t actualSeqQPrefixSum = 0;
+    if constexpr (LAYOUT_T == LI_V2_LAYOUT::TND) {
+        actualSeqQPrefixSum = cuSeqlensQGm.GetValue(liV2LoadInfo.bIdx);
+    } else { // BSND
+        actualSeqQPrefixSum =
+            (liV2LoadInfo.bIdx <= 0) ? 0 : static_cast<uint64_t>(liV2LoadInfo.bIdx) * liV2KernelConstInfo.qSeqSize;
+    }
+    liV2LoadInfo.indiceOutCoreOffset =
+        static_cast<uint64_t>(actualSeqQPrefixSum) * liV2KernelConstInfo.kHeadNum * liV2KernelConstInfo.topk +
+        liV2LoadInfo.n2Idx * liV2KernelConstInfo.topk +
+        static_cast<uint64_t>(liV2LoadInfo.mIdx) * liV2KernelConstInfo.s1BaseSize * liV2KernelConstInfo.kHeadNum *
+            liV2KernelConstInfo.topk;
+}
+
+template <typename LIT>
 __aicore__ inline void LightningIndexerV2Kernel<LIT>::SplitCoreByAICPU(uint32_t cubeCoreIdx, uint32_t vecCoreIdx,
                                                                        GlobalTensor<uint32_t>& metadataGm)
 {
     const uint32_t aicNum = GetBlockNum();
+
+    if ASCEND_IS_AIV {
+        ParseLdRunInfo(vecCoreIdx, aicNum, metadataGm);
+    }
+
     uint32_t liV2CoreEnableIndex = GetAttrAbsIndex(cubeCoreIdx, LI_V2_CORE_ENABLE_INDEX, aicNum);
     uint32_t liV2BN2StartIndex = GetAttrAbsIndex(cubeCoreIdx, LI_V2_BN2_START_INDEX, aicNum);
     uint32_t liV2MStartIndex = GetAttrAbsIndex(cubeCoreIdx, LI_V2_M_START_INDEX, aicNum);
@@ -370,42 +416,6 @@ __aicore__ inline void LightningIndexerV2Kernel<LIT>::SplitCoreByAICPU(uint32_t 
     uint32_t ldFirstWorkSpaceIndex =
         GetAttrAbsIndex(cubeCoreIdx, LI_V2_FIRST_LD_V2_DATA_WORKSPACE_IDX_INDEX, aicNum, false);
     liV2LoadInfo.saveWorkSpaceIdx = metadataGm.GetValue(ldFirstWorkSpaceIndex);
-    if ASCEND_IS_AIV {
-        uint32_t ldCoreEnableIndex = GetAttrAbsIndex(vecCoreIdx, LD_V2_CORE_ENABLE_INDEX, aicNum, true);
-        liV2LoadInfo.isLdCoreEnable = metadataGm.GetValue(ldCoreEnableIndex);
-
-        if (!liV2LoadInfo.isLdCoreEnable) {
-            return;
-        }
-
-        uint32_t ldBn2IdxIndex = GetAttrAbsIndex(vecCoreIdx, LD_V2_BN2_IDX_INDEX, aicNum, true);
-        uint32_t ldMIdxIndex = GetAttrAbsIndex(vecCoreIdx, LD_V2_M_IDX_INDEX, aicNum, true);
-        uint32_t ldWorkspaceIdxIndex = GetAttrAbsIndex(vecCoreIdx, LD_V2_WORKSPACE_IDX_INDEX, aicNum, true);
-        uint32_t ldWorkspaceNumIndex = GetAttrAbsIndex(vecCoreIdx, LD_V2_WORKSPACE_NUM_INDEX, aicNum, true);
-        uint32_t ldMstartIndex = GetAttrAbsIndex(vecCoreIdx, LD_V2_M_START_INDEX, aicNum, true);
-        uint32_t ldMNumIndex = GetAttrAbsIndex(vecCoreIdx, LD_V2_M_NUM_INDEX, aicNum, true);
-
-        liV2LoadInfo.bn2Idx = metadataGm.GetValue(ldBn2IdxIndex);
-        liV2LoadInfo.bIdx = liV2LoadInfo.bn2Idx / liV2KernelConstInfo.kHeadNum;
-        liV2LoadInfo.n2Idx = liV2LoadInfo.bn2Idx % liV2KernelConstInfo.kHeadNum;
-        liV2LoadInfo.mIdx = metadataGm.GetValue(ldMIdxIndex);
-        liV2LoadInfo.workspaceIdx = metadataGm.GetValue(ldWorkspaceIdxIndex);
-        liV2LoadInfo.workspaceNum = metadataGm.GetValue(ldWorkspaceNumIndex);
-        liV2LoadInfo.mStart = metadataGm.GetValue(ldMstartIndex);
-        liV2LoadInfo.mNum = metadataGm.GetValue(ldMNumIndex);
-        uint64_t actualSeqQPrefixSum = 0;
-        if constexpr (LAYOUT_T == LI_V2_LAYOUT::TND) {
-            actualSeqQPrefixSum = cuSeqlensQGm.GetValue(liV2LoadInfo.bIdx);
-        } else { // BSND
-            actualSeqQPrefixSum =
-                (liV2LoadInfo.bIdx <= 0) ? 0 : static_cast<uint64_t>(liV2LoadInfo.bIdx) * liV2KernelConstInfo.qSeqSize;
-        }
-        liV2LoadInfo.indiceOutCoreOffset =
-            static_cast<uint64_t>(actualSeqQPrefixSum) * liV2KernelConstInfo.kHeadNum * liV2KernelConstInfo.topk +
-            liV2LoadInfo.n2Idx * liV2KernelConstInfo.topk +
-            static_cast<uint64_t>(liV2LoadInfo.mIdx) * liV2KernelConstInfo.s1BaseSize * liV2KernelConstInfo.kHeadNum *
-                liV2KernelConstInfo.topk;
-    }
 }
 
 template <typename LIT>

@@ -161,6 +161,7 @@ protected:
                                             __gm__ uint8_t* sequsedQ, __gm__ uint8_t* qliV2SequsedK,
                                             __gm__ uint8_t* qliV2CmpResidualK);
     // ================================Split Core================================
+    __aicore__ inline void ParseLdRunInfo(uint32_t vecCoreIdx, uint32_t aicNum, GlobalTensor<uint32_t>& metadataGm);
     __aicore__ inline void SplitCoreByAICPU(uint32_t cubeCoreIdx, uint32_t vecCoreIdx,
                                             GlobalTensor<uint32_t>& metadataGm);
     __aicore__ inline uint32_t GetS2BaseBlockNumOnMask(uint32_t s1gIdx, uint32_t actS1Size, uint32_t actS2SizeOrig);
@@ -312,10 +313,56 @@ __aicore__ inline uint32_t QLIV2Preload<QLIV2T>::GetS2BaseBlockNumOnMask(uint32_
 }
 
 template <typename QLIV2T>
+__aicore__ inline void QLIV2Preload<QLIV2T>::ParseLdRunInfo(uint32_t vecCoreIdx, uint32_t aicNum,
+                                                            GlobalTensor<uint32_t>& metadataGm)
+{
+    uint32_t ldCoreEnableIndex = GetAttrAbsIndex(vecCoreIdx, QLD_V2_CORE_ENABLE_INDEX, aicNum, true);
+    qliV2LoadInfo.isLdCoreEnable = metadataGm.GetValue(ldCoreEnableIndex);
+
+    if (!qliV2LoadInfo.isLdCoreEnable) {
+        return;
+    }
+
+    // LD 参数信息
+    uint32_t ldBn2IdxIndex = GetAttrAbsIndex(vecCoreIdx, QLD_V2_BN2_IDX_INDEX, aicNum, true);
+    uint32_t ldMIdxIndex = GetAttrAbsIndex(vecCoreIdx, QLD_V2_M_IDX_INDEX, aicNum, true);
+    uint32_t ldWorkspaceIdxIndex = GetAttrAbsIndex(vecCoreIdx, QLD_V2_WORKSPACE_IDX_INDEX, aicNum, true);
+    uint32_t ldWorkspaceNumINDEX = GetAttrAbsIndex(vecCoreIdx, QLD_V2_WORKSPACE_NUM_INDEX, aicNum, true);
+    uint32_t ldMstartIndex = GetAttrAbsIndex(vecCoreIdx, QLD_V2_M_START_INDEX, aicNum, true);
+    uint32_t ldMNumIndex = GetAttrAbsIndex(vecCoreIdx, QLD_V2_M_NUM_INDEX, aicNum, true);
+
+    qliV2LoadInfo.bn2Idx = metadataGm.GetValue(ldBn2IdxIndex);
+    qliV2LoadInfo.bIdx = qliV2LoadInfo.bn2Idx / qliV2KernelConstInfo.kHeadNum;
+    qliV2LoadInfo.n2Idx = qliV2LoadInfo.bn2Idx % qliV2KernelConstInfo.kHeadNum;
+    qliV2LoadInfo.mIdx = metadataGm.GetValue(ldMIdxIndex);
+    qliV2LoadInfo.workspaceIdx = metadataGm.GetValue(ldWorkspaceIdxIndex);
+    qliV2LoadInfo.workspaceNum = metadataGm.GetValue(ldWorkspaceNumINDEX);
+    qliV2LoadInfo.mStart = metadataGm.GetValue(ldMstartIndex);
+    qliV2LoadInfo.mNum = metadataGm.GetValue(ldMNumIndex);
+    uint64_t actualSeqQPrefixSum = 0;
+    if constexpr (Q_LAYOUT_T == LI_LAYOUT::TND) {
+        actualSeqQPrefixSum = cuSeqlensQGm.GetValue(qliV2LoadInfo.bIdx);
+    } else { // BSND
+        actualSeqQPrefixSum =
+            (qliV2LoadInfo.bIdx <= 0) ? 0 : static_cast<uint64_t>(qliV2LoadInfo.bIdx) * qliV2KernelConstInfo.qSeqSize;
+    }
+    qliV2LoadInfo.indiceOutCoreOffset =
+        actualSeqQPrefixSum * qliV2KernelConstInfo.kHeadNum * qliV2KernelConstInfo.sparseCount +
+        static_cast<uint64_t>(qliV2LoadInfo.n2Idx) * qliV2KernelConstInfo.sparseCount +
+        static_cast<uint64_t>(qliV2LoadInfo.mIdx) * qliV2KernelConstInfo.s1BaseSize * qliV2KernelConstInfo.kHeadNum *
+            qliV2KernelConstInfo.sparseCount; // 搬出Topk的初始偏移地址
+}
+
+template <typename QLIV2T>
 __aicore__ inline void QLIV2Preload<QLIV2T>::SplitCoreByAICPU(uint32_t cubeCoreIdx, uint32_t vecCoreIdx,
                                                               GlobalTensor<uint32_t>& metadataGm)
 {
     const uint32_t aicNum = GetBlockNum();
+
+    if ASCEND_IS_AIV {
+        ParseLdRunInfo(vecCoreIdx, aicNum, metadataGm);
+    }
+
     uint32_t qliV2CoreEnableIndex = GetAttrAbsIndex(cubeCoreIdx, QLI_V2_CORE_ENABLE_INDEX, aicNum);
     uint32_t qliV2BN2StartIndex = GetAttrAbsIndex(cubeCoreIdx, QLI_V2_BN2_START_INDEX, aicNum);
     uint32_t qliV2MStartIndex = GetAttrAbsIndex(cubeCoreIdx, QLI_V2_M_START_INDEX, aicNum);
@@ -389,44 +436,6 @@ __aicore__ inline void QLIV2Preload<QLIV2T>::SplitCoreByAICPU(uint32_t cubeCoreI
     uint32_t ldFirstWorkSpaceIndex = GetAttrAbsIndex(cubeCoreIdx, QLI_V2_FIRST_QLD_V2_DATA_WORKSPACE_IDX_INDEX, aicNum,
                                                      false); // LD 第一个workspace的索引
     qliV2LoadInfo.saveWorkSpaceIdx = metadataGm.GetValue(ldFirstWorkSpaceIndex);
-    if ASCEND_IS_AIV {
-        uint32_t ldCoreEnableIndex = GetAttrAbsIndex(vecCoreIdx, QLD_V2_CORE_ENABLE_INDEX, aicNum, true);
-        qliV2LoadInfo.isLdCoreEnable = metadataGm.GetValue(ldCoreEnableIndex);
-
-        if (!qliV2LoadInfo.isLdCoreEnable) {
-            return;
-        }
-
-        // LD 参数信息
-        uint32_t ldBn2IdxIndex = GetAttrAbsIndex(vecCoreIdx, QLD_V2_BN2_IDX_INDEX, aicNum, true);
-        uint32_t ldMIdxIndex = GetAttrAbsIndex(vecCoreIdx, QLD_V2_M_IDX_INDEX, aicNum, true);
-        uint32_t ldWorkspaceIdxIndex = GetAttrAbsIndex(vecCoreIdx, QLD_V2_WORKSPACE_IDX_INDEX, aicNum, true);
-        uint32_t ldWorkspaceNumINDEX = GetAttrAbsIndex(vecCoreIdx, QLD_V2_WORKSPACE_NUM_INDEX, aicNum, true);
-        uint32_t ldMstartIndex = GetAttrAbsIndex(vecCoreIdx, QLD_V2_M_START_INDEX, aicNum, true);
-        uint32_t ldMNumIndex = GetAttrAbsIndex(vecCoreIdx, QLD_V2_M_NUM_INDEX, aicNum, true);
-
-        qliV2LoadInfo.bn2Idx = metadataGm.GetValue(ldBn2IdxIndex);
-        qliV2LoadInfo.bIdx = qliV2LoadInfo.bn2Idx / qliV2KernelConstInfo.kHeadNum;
-        qliV2LoadInfo.n2Idx = qliV2LoadInfo.bn2Idx % qliV2KernelConstInfo.kHeadNum;
-        qliV2LoadInfo.mIdx = metadataGm.GetValue(ldMIdxIndex);
-        qliV2LoadInfo.workspaceIdx = metadataGm.GetValue(ldWorkspaceIdxIndex);
-        qliV2LoadInfo.workspaceNum = metadataGm.GetValue(ldWorkspaceNumINDEX);
-        qliV2LoadInfo.mStart = metadataGm.GetValue(ldMstartIndex);
-        qliV2LoadInfo.mNum = metadataGm.GetValue(ldMNumIndex);
-        uint64_t actualSeqQPrefixSum = 0;
-        if constexpr (Q_LAYOUT_T == LI_LAYOUT::TND) {
-            actualSeqQPrefixSum = cuSeqlensQGm.GetValue(qliV2LoadInfo.bIdx);
-        } else { // BSND
-            actualSeqQPrefixSum = (qliV2LoadInfo.bIdx <= 0) ?
-                                      0 :
-                                      static_cast<uint64_t>(qliV2LoadInfo.bIdx) * qliV2KernelConstInfo.qSeqSize;
-        }
-        qliV2LoadInfo.indiceOutCoreOffset =
-            actualSeqQPrefixSum * qliV2KernelConstInfo.kHeadNum * qliV2KernelConstInfo.sparseCount +
-            static_cast<uint64_t>(qliV2LoadInfo.n2Idx) * qliV2KernelConstInfo.sparseCount +
-            static_cast<uint64_t>(qliV2LoadInfo.mIdx) * qliV2KernelConstInfo.s1BaseSize *
-                qliV2KernelConstInfo.kHeadNum * qliV2KernelConstInfo.sparseCount; // 搬出Topk的初始偏移地址
-    }
 }
 
 template <typename QLIV2T>
