@@ -32,6 +32,8 @@ public:
 
 protected:
     __aicore__ inline void ScatterOutX();
+    template <typename SrcT>
+    __aicore__ inline void ScatterOutXLoop(const GlobalTensor<SrcT>& xGm, int64_t startRowIdx, int64_t endRowIdx);
     __aicore__ inline void GatherOutX();
     __aicore__ inline void ProcessDropPadMode();
     __aicore__ inline void GatherOutXScatterLoop(const LocalTensor<int32_t>& expandedRowIdx,
@@ -45,6 +47,7 @@ protected:
 private:
     TQue<QuePosition::VECIN, 1> xCopyInQueue_;
     TQue<QuePosition::VECIN, 1> scaleCopyInQueue_;
+    TQueBind<TPosition::VECIN, TPosition::VECOUT, GATHER_OUT_BUFFER_NUM> xScatterOutQueue_;
 
     GlobalTensor<T> xGm_;
     GlobalTensor<uint8_t> xUint8tGm_;
@@ -65,6 +68,7 @@ __aicore__ inline void MoeV3FullLoadUnquantized<T>::Init(GM_ADDR x, GM_ADDR expe
                                workspace, tilingData, tPipe);
 
     if (this->cols_ == 0) {
+        this->InitQueBuffers();
         return;
     }
 
@@ -80,21 +84,28 @@ __aicore__ inline void MoeV3FullLoadUnquantized<T>::Init(GM_ADDR x, GM_ADDR expe
 
     expandedXGm_.SetGlobalBuffer((__gm__ T*)expandedX);
 
-    int64_t rowLength = this->endXRow_ - this->startXRow_ + 1;
+    if (this->dropPadMode_ == DROP_PAD_MODE && this->blockIdx_ < this->needCoreNum_) {
+        // InitGlobalMemory uses UB as scratch. Complete the zero writes before allocating the queues.
+        ZeroOutX();
+        if (this->isInputScale_) {
+            ZeroOutScale();
+        }
+        if (this->isInputTopkWeight_) {
+            this->TopkWeightZeroOut();
+        }
+        // Wait until MTE3 finishes reading the scratch UB before the queues reuse it.
+        SetWaitFlag<HardEvent::MTE3_S>(HardEvent::MTE3_S);
+    }
+    this->InitQueBuffers();
 
-    if (this->epFullload_) {
-        if constexpr (IsSameType<T, hifloat8_t>::value) {
-            this->pipe_->InitBuffer(xCopyInQueue_, this->bufferNum_, AlignBytes(this->cols_, sizeof(uint8_t)));
-        } else {
-            this->pipe_->InitBuffer(xCopyInQueue_, this->bufferNum_, AlignBytes(this->cols_, sizeof(T)));
-        }
+    constexpr int64_t xDtypeSize = IsSameType<T, hifloat8_t>::value ? sizeof(uint8_t) : sizeof(T);
+    if (this->epFullload_ && this->dropPadMode_ != DROP_PAD_MODE) {
+        const auto* gatherOutTiling = this->gatherOutTilingData_;
+        this->pipe_->InitBuffer(xScatterOutQueue_, gatherOutTiling->xCopyInQueueBufferNum,
+                                gatherOutTiling->perCorePerLoopIndicesElements * AlignBytes(this->cols_, xDtypeSize));
     } else {
-        if constexpr (IsSameType<T, hifloat8_t>::value) {
-            this->pipe_->InitBuffer(xCopyInQueue_, this->bufferNum_,
-                                    AlignBytes(this->cols_ * rowLength, sizeof(uint8_t)));
-        } else {
-            this->pipe_->InitBuffer(xCopyInQueue_, this->bufferNum_, AlignBytes(this->cols_ * rowLength, sizeof(T)));
-        }
+        int64_t rowLength = this->endXRow_ - this->startXRow_ + 1;
+        this->pipe_->InitBuffer(xCopyInQueue_, this->bufferNum_, AlignBytes(this->cols_, xDtypeSize) * rowLength);
     }
     this->pipe_->InitBuffer(scaleCopyInQueue_, 1, AlignBytes(1, sizeof(float)));
 }
@@ -162,14 +173,6 @@ __aicore__ inline void MoeV3FullLoadUnquantized<T>::ProcessDropPadMode()
             this->ComputeExpertTokenCount();
             this->CopyExpertCountToOutput();
         }
-
-        this->ZeroOutX();
-        if (this->isInputScale_) {
-            this->ZeroOutScale();
-        }
-        if (this->isInputTopkWeight_) {
-            this->TopkWeightZeroOut();
-        }
     }
 #ifndef __CCE_KT_TEST__
     AscendC::SyncAll();
@@ -187,60 +190,52 @@ __aicore__ inline void MoeV3FullLoadUnquantized<T>::ProcessDropPadMode()
 }
 
 template <typename T>
-__aicore__ inline void MoeV3FullLoadUnquantized<T>::ScatterOutX()
+template <typename SrcT>
+__aicore__ inline void MoeV3FullLoadUnquantized<T>::ScatterOutXLoop(const GlobalTensor<SrcT>& xGm, int64_t startRowIdx,
+                                                                    int64_t endRowIdx)
 {
     LocalTensor<int32_t> sortedRowIdx = this->sortedRowIdxQueue_.template DeQue<int32_t>();
-
-    LocalTensor<int32_t> sortedExpertIdx = this->sortedExpertIdxQueue_.template DeQue<int32_t>();
     SetWaitFlag<HardEvent::MTE2_S>(HardEvent::MTE2_S);
 
-    int64_t startRowIdx = this->blockIdx_ * this->perCoreIndicesElements_;
-    int64_t endRowIdx = startRowIdx + this->coreIndicesElements_;
-
-    DataCopyExtParams copyParams{static_cast<uint16_t>(1), static_cast<uint32_t>(this->cols_ * sizeof(T)), 0, 0, 0};
-
-    if constexpr (IsSameType<T, hifloat8_t>::value) {
-        DataCopyExtParams hif8CopyParams{static_cast<uint16_t>(1), static_cast<uint32_t>(this->cols_ * sizeof(uint8_t)),
-                                         0, 0, 0};
-        DataCopyPadExtParams<uint8_t> padParams{false, 0, 0, 0};
-        LocalTensor<uint8_t> xLocal = xCopyInQueue_.AllocTensor<uint8_t>();
-        for (int64_t i = startRowIdx; i < endRowIdx && i < this->activeNum_; i++) {
-            int32_t curExpertId = sortedExpertIdx.GetValue(i);
-            if (curExpertId < this->expertStart_ || curExpertId >= this->expertEnd_) {
-                break;
-            }
-            int64_t rowIdx = sortedRowIdx.GetValue(i);
-            int64_t srcOffset = rowIdx / this->k_ * this->cols_;
-            int64_t dstOffset = i * this->cols_;
-            SetWaitFlag<HardEvent::MTE3_MTE2>(HardEvent::MTE3_MTE2);
-            DataCopyPad(xLocal, xUint8tGm_[srcOffset], hif8CopyParams, padParams);
-            xCopyInQueue_.EnQue(xLocal);
-            LocalTensor<T> xOutLocal = xCopyInQueue_.DeQue<T>();
-            SetWaitFlag<HardEvent::MTE2_MTE3>(HardEvent::MTE2_MTE3);
-            DataCopyPad(expandedXGm_[dstOffset], xOutLocal, copyParams);
-            xCopyInQueue_.FreeTensor(xOutLocal);
+    const int64_t perLoopRows = this->gatherOutTilingData_->perCorePerLoopIndicesElements;
+    const int64_t alignedCols = Align(this->cols_, sizeof(SrcT));
+    const int64_t rowBytes = this->cols_ * sizeof(SrcT);
+    DataCopyExtParams copyInParams{1, static_cast<uint32_t>(rowBytes), 0, 0, 0};
+    DataCopyPadExtParams<SrcT> padParams{false, 0, 0, 0};
+    for (int64_t rowOffset = startRowIdx; rowOffset < endRowIdx; rowOffset += perLoopRows) {
+        const int64_t curLoopRows = Min(perLoopRows, endRowIdx - rowOffset);
+        LocalTensor<SrcT> xLocal = xScatterOutQueue_.template AllocTensor<SrcT>();
+        for (int64_t row = 0; row < curLoopRows; row++) {
+            const int64_t srcRow = sortedRowIdx.GetValue(rowOffset + row) / this->k_;
+            SetWaitFlag<HardEvent::S_MTE2>(HardEvent::S_MTE2);
+            DataCopyPad(xLocal[row * alignedCols], xGm[srcRow * this->cols_], copyInParams, padParams);
         }
-    } else {
-        DataCopyPadExtParams<T> padParams{false, 0, 0, 0};
-        LocalTensor<T> xLocal = xCopyInQueue_.AllocTensor<T>();
-        for (int64_t i = startRowIdx; i < endRowIdx && i < this->activeNum_; i++) {
-            int32_t curExpertId = sortedExpertIdx.GetValue(i);
-            if (curExpertId < this->expertStart_ || curExpertId >= this->expertEnd_) {
-                break;
-            }
-            int64_t rowIdx = sortedRowIdx.GetValue(i);
-            int64_t srcOffset = rowIdx / this->k_ * this->cols_;
-            int64_t dstOffset = i * this->cols_;
-            SetWaitFlag<HardEvent::MTE3_MTE2>(HardEvent::MTE3_MTE2);
-            DataCopyPad(xLocal, xGm_[srcOffset], copyParams, padParams);
-            SetWaitFlag<HardEvent::MTE2_MTE3>(HardEvent::MTE2_MTE3);
-            DataCopyPad(expandedXGm_[dstOffset], xLocal, copyParams);
-        }
-        xCopyInQueue_.FreeTensor(xLocal);
+        xScatterOutQueue_.EnQue(xLocal);
+
+        LocalTensor<T> xOutLocal = xScatterOutQueue_.template DeQue<T>();
+        // DataCopyPad skips the UB padding and writes consecutive rows to GM.
+        DataCopyExtParams copyOutParams{static_cast<uint16_t>(curLoopRows), static_cast<uint32_t>(rowBytes), 0, 0, 0};
+        DataCopyPad(expandedXGm_[rowOffset * this->cols_], xOutLocal, copyOutParams);
+        // TQueBind orders the next write to this buffer after the MTE3 copy.
+        xScatterOutQueue_.FreeTensor(xOutLocal);
+    }
+    this->sortedRowIdxQueue_.template EnQue<int32_t>(sortedRowIdx);
+}
+
+template <typename T>
+__aicore__ inline void MoeV3FullLoadUnquantized<T>::ScatterOutX()
+{
+    int64_t startRowIdx;
+    int64_t endRowIdx;
+    if (!this->GetScatterOutXRowRange(startRowIdx, endRowIdx)) {
+        return;
     }
 
-    this->sortedRowIdxQueue_.template EnQue<int32_t>(sortedRowIdx);
-    this->sortedExpertIdxQueue_.template EnQue<int32_t>(sortedExpertIdx);
+    if constexpr (IsSameType<T, hifloat8_t>::value) {
+        ScatterOutXLoop(xUint8tGm_, startRowIdx, endRowIdx);
+    } else {
+        ScatterOutXLoop(xGm_, startRowIdx, endRowIdx);
+    }
 }
 
 template <typename T>

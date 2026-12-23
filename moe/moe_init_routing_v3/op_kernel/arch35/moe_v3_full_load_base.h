@@ -17,6 +17,7 @@
 
 #include "moe_v3_common.h"
 #include "simt_api/asc_simt.h"
+#include "simt_api/device_warp_functions.h"
 
 namespace MoeInitRoutingV3 {
 using namespace AscendC;
@@ -59,6 +60,122 @@ __simt_vf__ __aicore__ LAUNCH_BOUND(SIMT_THREAD_NUM) inline void FullLoadCompute
     }
 }
 
+// One SIMT warp; asc_shfl_up scans the 32 lanes without cross-warp synchronization.
+constexpr int32_t FULLLOAD_EXPERT_SCAN_THREADS = 32;
+
+// Computes the inclusive prefix sum of expert token counts into cumsumLocalAddr using one SIMT warp:
+//   1. Split the experts into 32 contiguous chunks (ceil(expertCount / 32) experts per chunk).
+//   2. Sum each lane's chunk, then run a Hillis-Steele inclusive scan over the 32 lane sums via asc_shfl_up.
+//   3. Subtract the lane's own chunk sum to get the exclusive prefix for that chunk, then write the
+//      per-expert cumsum values inside the chunk.
+// Trailing lanes beyond expertCount own empty chunks and contribute 0, so the last lane's inclusive sum
+// is the total token count for all experts.
+//
+// Example: expertCount = 32, chunk = 1, one expert per lane (counts alternate 1, 2):
+//   lane           :   0   1   2   3   4   5   6   7 ...  30  31
+//   localSum       :   1   2   1   2   1   2   1   2 ...   1   2
+//   inclusiveSum   :   1   3   4   6   7   9  10  12 ...  46  48
+//   prefix         :   0   1   3   4   6   7   9  10 ...  45  46
+//   cumsum[l]      :   1   3   4   6   7   9  10  12 ...  46  48
+// After delta = 1, 2, 4, 8, 16, lane l has accumulated chunks [max(0, l - 2*delta + 1) .. l];
+// at delta = 16 every lane has accumulated up to 32 chunks, so lane 31 holds the total 48.
+__simt_vf__ __aicore__ LAUNCH_BOUND(FULLLOAD_EXPERT_SCAN_THREADS) inline void FullLoadCumsumExpertCountSimt(
+    int32_t expertCount, const __ubuf__ int32_t* expertCountLocalAddr, __ubuf__ int64_t* cumsumLocalAddr)
+{
+    int32_t lane = static_cast<int32_t>(threadIdx.x);
+    // Split experts into 32 contiguous chunks; lanes past expertCount get an empty range [begin, end).
+    int32_t chunk = (expertCount + FULLLOAD_EXPERT_SCAN_THREADS - 1) / FULLLOAD_EXPERT_SCAN_THREADS;
+    int32_t begin = lane * chunk;
+    int32_t end = begin + chunk < expertCount ? begin + chunk : expertCount;
+    int64_t localSum = 0;
+    // Step 1: sum the token counts in this lane's chunk.
+    for (int32_t i = begin; i < end; i++) {
+        localSum += static_cast<int64_t>(expertCountLocalAddr[i]);
+    }
+    // Step 2: Hillis-Steele inclusive scan across the 32 lanes; delta doubles each round (1, 2, 4, 8, 16).
+    // asc_shfl_up reads the value from lane - delta within the warp; lanes with lane < delta have no source lane
+    // and keep their current sum, so the update is guarded by lane >= delta.
+    int64_t inclusiveSum = localSum;
+    for (uint32_t delta = 1; delta < static_cast<uint32_t>(FULLLOAD_EXPERT_SCAN_THREADS); delta <<= 1) {
+        int64_t previousSum = asc_shfl_up(inclusiveSum, delta, FULLLOAD_EXPERT_SCAN_THREADS);
+        if (lane >= static_cast<int32_t>(delta)) {
+            inclusiveSum += previousSum;
+        }
+    }
+    // Step 3: subtract this lane's own sum to get the exclusive prefix before this chunk, then add the counts
+    // back one by one so each expert position receives its cumulative total.
+    int64_t prefix = inclusiveSum - localSum;
+    for (int32_t i = begin; i < end; i++) {
+        prefix += static_cast<int64_t>(expertCountLocalAddr[i]);
+        cumsumLocalAddr[i] = prefix;
+    }
+}
+
+// Builds the compact KEY_VALUE expert-token pairs with one SIMT warp. Each output element is an int64 pair
+// [expertId, tokenCount] (KEY_VALUE_MODE == 2); only experts with non-zero counts are written, in order.
+// The caller zeroes the whole GM output region before copying, so the tail (including the (0, 0) sentinel)
+// stays zero without being written here.
+//   1. Split the experts into 32 contiguous chunks and let each lane sum its counts and non-zero experts.
+//   2. Run a Hillis-Steele inclusive scan over both lane totals via asc_shfl_up.
+//   3. pairIdx = inclusiveNonZero - localNonZero is the first output pair index owned by this lane.
+//   4. Write [expertStart + expertIndex, count] for each non-zero expert in this lane's chunk.
+//   5. The last lane writes summary {totalTokens, nonZeroExperts}.
+//
+// Example: expertCount = 32, chunk = 1, counts = [2, 0, 2, 0, ..., 2, 0] (16 non-zero experts), expertStart = 0:
+//   lane              :   0   1   2   3   4   5 ...  30  31
+//   count             :   2   0   2   0   2   0 ...   2   0
+//   localNonZeroNum   :   1   0   1   0   1   0 ...   1   0
+//   inclusiveNonZero  :   1   1   2   2   3   3 ...  16  16
+//   pairIdx           :   0   1   1   2   2   3 ...  15  16
+//   write pair index  :   0   -   1   -   2   - ...  15   -     -> [(0,2), (2,2), (4,2), ..., (30,2)]
+//   last lane         : summary = {32, 16}
+__simt_vf__ __aicore__ LAUNCH_BOUND(FULLLOAD_EXPERT_SCAN_THREADS) inline void FullLoadBuildExpertKeyValueSimt(
+    int32_t expertCount, int32_t expertStart, const __ubuf__ int32_t* expertCountLocalAddr,
+    __ubuf__ int64_t* keyValuePairLocalAddr, __ubuf__ int64_t* summaryLocalAddr)
+{
+    int32_t lane = static_cast<int32_t>(threadIdx.x);
+    // Split experts into 32 contiguous chunks; lanes past expertCount get an empty range [begin, end).
+    int32_t chunk = (expertCount + FULLLOAD_EXPERT_SCAN_THREADS - 1) / FULLLOAD_EXPERT_SCAN_THREADS;
+    int32_t begin = lane * chunk;
+    int32_t end = begin + chunk < expertCount ? begin + chunk : expertCount;
+    int64_t localSum = 0;
+    int32_t localNonZeroNum = 0;
+    // Step 1: count both the total tokens and the non-zero experts in this lane's chunk.
+    for (int32_t i = begin; i < end; i++) {
+        int32_t expertCountValue = expertCountLocalAddr[i];
+        localSum += static_cast<int64_t>(expertCountValue);
+        localNonZeroNum += expertCountValue != 0 ? 1 : 0;
+    }
+    // Step 2: Hillis-Steele inclusive scan of the two per-lane totals across the 32 lanes.
+    // asc_shfl_up reads lane - delta; lanes with lane < delta have no source lane and are guarded.
+    int64_t inclusiveSum = localSum;
+    int32_t inclusiveNonZeroNum = localNonZeroNum;
+    for (uint32_t delta = 1; delta < static_cast<uint32_t>(FULLLOAD_EXPERT_SCAN_THREADS); delta <<= 1) {
+        int64_t previousSum = asc_shfl_up(inclusiveSum, delta, FULLLOAD_EXPERT_SCAN_THREADS);
+        int32_t previousNonZeroNum = asc_shfl_up(inclusiveNonZeroNum, delta, FULLLOAD_EXPERT_SCAN_THREADS);
+        if (lane >= static_cast<int32_t>(delta)) {
+            inclusiveSum += previousSum;
+            inclusiveNonZeroNum += previousNonZeroNum;
+        }
+    }
+    // Step 3: exclusive prefix of the non-zero expert count gives this lane's first output pair index.
+    int32_t pairIdx = inclusiveNonZeroNum - localNonZeroNum;
+    // Step 4: emit [expertId, count] pairs in expert order, skipping zero-count experts.
+    for (int32_t i = begin; i < end; i++) {
+        int32_t expertCountValue = expertCountLocalAddr[i];
+        if (expertCountValue != 0) {
+            keyValuePairLocalAddr[pairIdx * KEY_VALUE_MODE] = static_cast<int64_t>(expertStart + i);
+            keyValuePairLocalAddr[pairIdx * KEY_VALUE_MODE + 1] = static_cast<int64_t>(expertCountValue);
+            pairIdx++;
+        }
+    }
+    // Step 5: the last lane owns the full totals and writes the summary.
+    if (lane == FULLLOAD_EXPERT_SCAN_THREADS - 1) {
+        summaryLocalAddr[0] = inclusiveSum;
+        summaryLocalAddr[1] = static_cast<int64_t>(inclusiveNonZeroNum);
+    }
+}
+
 __simt_vf__ __aicore__ LAUNCH_BOUND(SIMT_THREAD_NUM) inline void FullLoadComputeActualIdxNumSimt(
     int32_t elementNum, int32_t expertStart, int32_t expertEnd, __ubuf__ int32_t* sortedExpertIdLocalAddr,
     __ubuf__ int32_t* actualIdxNumAddr)
@@ -73,14 +190,28 @@ __simt_vf__ __aicore__ LAUNCH_BOUND(SIMT_THREAD_NUM) inline void FullLoadCompute
     asc_atomic_add(actualIdxNumAddr, localCount);
 }
 
-__simt_vf__ __aicore__ LAUNCH_BOUND(SIMT_THREAD_NUM) inline void FullLoadFillInvalidRowIdxSimt(
-    int32_t invalidNum, int32_t validNum, __ubuf__ int32_t* sortedRowIdxLocalAddr,
-    __ubuf__ int32_t* expandedRowIdxLocalAddr)
+__simt_vf__ __aicore__ LAUNCH_BOUND(SIMT_THREAD_NUM) inline void FullLoadBuildGatherRowIdxSimt(
+    int32_t validNum, const __ubuf__ int32_t* sortedRowIdx, __ubuf__ int32_t* expandedRowIdx)
 {
-    for (auto offset = static_cast<int32_t>(threadIdx.x); offset < invalidNum;
-         offset += static_cast<int32_t>(blockDim.x)) {
-        int32_t invalidRouteIdx = sortedRowIdxLocalAddr[validNum + offset];
-        expandedRowIdxLocalAddr[invalidRouteIdx] = -1;
+    for (int32_t i = static_cast<int32_t>(threadIdx.x); i < validNum; i += static_cast<int32_t>(blockDim.x)) {
+        expandedRowIdx[sortedRowIdx[i]] = i;
+    }
+}
+
+__simt_vf__ __aicore__ LAUNCH_BOUND(SIMT_THREAD_NUM) inline void FullLoadBuildDropPadRowIdxSimt(
+    int32_t validNum, int32_t expertStart, int32_t expertEnd, int64_t expertCapacity,
+    const __ubuf__ int32_t* sortedExpertIdx, const __ubuf__ int32_t* sortedRowIdx,
+    const __ubuf__ int32_t* expertFirstIdx, __ubuf__ int32_t* expandedRowIdx)
+{
+    for (int32_t i = static_cast<int32_t>(threadIdx.x); i < validNum; i += static_cast<int32_t>(blockDim.x)) {
+        int32_t expertId = sortedExpertIdx[i];
+        if (expertId < expertStart || expertId >= expertEnd) {
+            continue;
+        }
+        int32_t rank = i - expertFirstIdx[expertId - expertStart];
+        if (rank < expertCapacity) {
+            expandedRowIdx[sortedRowIdx[i]] = static_cast<int32_t>(expertId * expertCapacity + rank);
+        }
     }
 }
 
@@ -131,11 +262,12 @@ protected:
     __aicore__ inline void SortCompute();
     __aicore__ inline void FilterExpertIdx(LocalTensor<int32_t>& expertIdxLocal,
                                            LocalTensor<float>& expertIdxLocalFp32);
-    __aicore__ inline void ComputeGatherIdx(LocalTensor<int32_t>& inLocal);
+    __aicore__ inline void ComputeGatherIdx();
     __aicore__ inline void ComputeGatherIdxWithCapacity();
     __aicore__ inline void CopyOutRowIdx();
     __aicore__ inline void ComputeExpertTokenCount();
     __aicore__ inline void CopyExpertCountToOutput();
+    __aicore__ inline bool GetScatterOutXRowRange(int64_t& startRow, int64_t& endRow) const;
     __aicore__ inline void FreeLocalTensor();
     __aicore__ inline void TopkWeightScatterOut();
     __aicore__ inline void TopkWeightGatherOut();
@@ -249,14 +381,11 @@ __aicore__ inline void MoeV3FullLoadBase<T>::Init(GM_ADDR expertIdx, GM_ADDR exp
         expertTokensGmElements_ = actualExpertNum_;
     }
 
-    int64_t buffSize = this->sortNum_ * sizeof(int32_t);
-
     curIndexStart_ = this->blockIdx_ * this->perCoreIndicesElements_;
     startXRow_ = curIndexStart_ / this->k_;
     endXRow_ = (curIndexStart_ + this->coreIndicesElements_ - 1) / this->k_;
 
     InitGlobalBuffers(expertIdx, expandedRowIdx, expertTokensCountOrCumsum, topkWeight, expandedTopkWeight, workspace);
-    InitQueBuffers();
 }
 
 template <typename T>
@@ -359,16 +488,13 @@ __aicore__ inline void MoeV3FullLoadBase<T>::SortCompute()
         return;
     }
 
-    if (actualExpertIdxNum_ < 1) {
-        LocalTensor<int32_t> expandedRowIdx = expandedRowIdxQueue_.AllocTensor<int32_t>();
-        Duplicate(expandedRowIdx, static_cast<int32_t>(-1), static_cast<int32_t>(totalLength_));
-        expandedRowIdxQueue_.EnQue<int32_t>(expandedRowIdx);
+    // EP dropless uses the first sort for scatter and builds the inverse map in CopyOutRowIdx.
+    if (epFullload_) {
         sortDataCopyInQueue_.FreeTensor(inLocal);
         return;
     }
 
-    ComputeGatherIdx(inLocal);
-
+    ComputeGatherIdx();
     sortDataCopyInQueue_.FreeTensor(inLocal);
 }
 
@@ -404,51 +530,24 @@ __aicore__ inline void MoeV3FullLoadBase<T>::FilterExpertIdx(LocalTensor<int32_t
 }
 
 template <typename T>
-__aicore__ inline void MoeV3FullLoadBase<T>::ComputeGatherIdx(LocalTensor<int32_t>& inLocal)
+__aicore__ inline void MoeV3FullLoadBase<T>::ComputeGatherIdx()
 {
-    LocalTensor<uint32_t> expandDstToSrcRowLocal = sortedRowIdxQueue_.DeQue<uint32_t>();
-    LocalTensor<float> expandDstToSrcRowLocalFp32 = expandDstToSrcRowLocal.ReinterpretCast<float>();
-
-    Cast(expandDstToSrcRowLocalFp32, expandDstToSrcRowLocal.ReinterpretCast<int32_t>(), RoundMode::CAST_ROUND,
-         totalLength_);
-    PipeBarrier<PIPE_V>();
-    Muls(expandDstToSrcRowLocalFp32, expandDstToSrcRowLocalFp32, static_cast<float>(-1), totalLength_);
-    PipeBarrier<PIPE_V>();
-
-    ArithProgression<int32_t>(inLocal[this->sortNum_], 0, 1, totalLength_);
-    PipeBarrier<PIPE_V>();
-
-    int64_t duplicateNum = totalLength_ % ONE_REPEAT_SORT_NUM;
-    if (duplicateNum > 0) {
-        int duplicateIndex = totalLength_ - duplicateNum;
-        uint64_t mask0 = (UINT64_MAX << duplicateNum) & (UINT64_MAX >> ONE_REPEAT_SORT_NUM);
-        uint64_t mask[2] = {mask0, 0};
-        Duplicate(expandDstToSrcRowLocalFp32[duplicateIndex], MIN_FP32, mask, 1, DST_BLK_STRIDE, DST_REP_STRIDE);
-        PipeBarrier<PIPE_V>();
+    LocalTensor<int32_t> expandedRowIdx = expandedRowIdxQueue_.AllocTensor<int32_t>();
+    if (actualExpertIdxNum_ < totalLength_) {
+        Duplicate(expandedRowIdx, static_cast<int32_t>(-1), static_cast<int32_t>(totalLength_));
     }
-
-    LocalTensor<float> concatLocal2 = inLocal[0].ReinterpretCast<float>();
-    LocalTensor<float> tempTensor = tempBuffer_.Get<float>(GetSortLen<float>(this->sortNum_));
-    Concat(concatLocal2, expandDstToSrcRowLocalFp32, tempTensor, this->sortNum_ / ONE_REPEAT_SORT_NUM);
-    PipeBarrier<PIPE_V>();
-
-    LocalTensor<uint32_t> rowIdxLocal = inLocal[this->sortNum_].template ReinterpretCast<uint32_t>();
-    LocalTensor<float> sortedLocal = sortedBuffer_.Get<float>(GetSortLen<float>(this->sortNum_));
-    Sort<float, true>(sortedLocal, concatLocal2, rowIdxLocal, tempTensor, this->sortNum_ / ONE_REPEAT_SORT_NUM);
-    PipeBarrier<PIPE_V>();
-
-    LocalTensor<uint32_t> expandedRowIdxLocal = expandedRowIdxQueue_.AllocTensor<uint32_t>();
-    Extract(tempTensor, expandedRowIdxLocal, sortedLocal, this->sortNum_ / ONE_REPEAT_SORT_NUM);
-    PipeBarrier<PIPE_V>();
-
-    Muls(expandDstToSrcRowLocalFp32, expandDstToSrcRowLocalFp32, static_cast<float>(-1), totalLength_);
-    PipeBarrier<PIPE_V>();
-    Cast(expandDstToSrcRowLocal.ReinterpretCast<int32_t>(), expandDstToSrcRowLocalFp32, RoundMode::CAST_RINT,
-         totalLength_);
-    PipeBarrier<PIPE_V>();
-
-    expandedRowIdxQueue_.EnQue<uint32_t>(expandedRowIdxLocal);
-    sortedRowIdxQueue_.EnQue<uint32_t>(expandDstToSrcRowLocal);
+    if (actualExpertIdxNum_ > 0) {
+        // Reuse the valid sorted prefix to build the inverse map for the EP=0 copy path.
+        LocalTensor<int32_t> sortedRowIdx = sortedRowIdxQueue_.DeQue<int32_t>();
+        PipeBarrier<PIPE_V>();
+        const uint32_t threadNum = static_cast<uint32_t>(Min(actualExpertIdxNum_, SIMT_THREAD_NUM));
+        asc_vf_call<FullLoadBuildGatherRowIdxSimt>(dim3{threadNum, 1, 1}, static_cast<int32_t>(actualExpertIdxNum_),
+                                                   (__ubuf__ int32_t*)sortedRowIdx.GetPhyAddr(),
+                                                   (__ubuf__ int32_t*)expandedRowIdx.GetPhyAddr());
+        sortedRowIdxQueue_.EnQue<int32_t>(sortedRowIdx);
+    }
+    SetWaitFlag<HardEvent::V_S>(HardEvent::V_S);
+    expandedRowIdxQueue_.EnQue<int32_t>(expandedRowIdx);
 }
 
 template <typename T>
@@ -458,29 +557,25 @@ __aicore__ inline void MoeV3FullLoadBase<T>::ComputeGatherIdxWithCapacity()
     LocalTensor<int32_t> sortedExpertIdx = sortedExpertIdxQueue_.DeQue<int32_t>();
     LocalTensor<int32_t> expandedRowIdx = expandedRowIdxQueue_.AllocTensor<int32_t>();
     Duplicate(expandedRowIdx, static_cast<int32_t>(-1), static_cast<int32_t>(this->totalLength_));
-    SetWaitFlag<HardEvent::V_S>(HardEvent::V_S);
+    if (actualExpertIdxNum_ > 0) {
+        // The valid route total is already saved. Reuse its UB for the first position of each expert.
+        LocalTensor<int32_t> expertFirstIdx = expertCountBuf_.Get<int32_t>(actualExpertNum_);
+        __ubuf__ int32_t* expertFirstIdxAddr = (__ubuf__ int32_t*)expertFirstIdx.GetPhyAddr();
+        __ubuf__ int32_t* sortedExpertIdxAddr = (__ubuf__ int32_t*)sortedExpertIdx.GetPhyAddr();
+        const int32_t validNum = static_cast<int32_t>(actualExpertIdxNum_);
+        const int32_t expertStart = static_cast<int32_t>(expertStart_);
+        const int32_t expertEnd = static_cast<int32_t>(expertEnd_);
+        const uint32_t threadNum = static_cast<uint32_t>(Min(actualExpertIdxNum_, SIMT_THREAD_NUM));
 
-    int32_t lastExpertId = -1;
-    int64_t tokenCount = 0;
-    for (int64_t i = 0; i < this->actualExpertIdxNum_; i++) {
-        int32_t curExpertId = sortedExpertIdx.GetValue(i);
-        if (curExpertId < this->expertStart_) {
-            continue;
-        }
-        if (curExpertId >= this->expertEnd_) {
-            break;
-        }
-        if (curExpertId != lastExpertId) {
-            lastExpertId = curExpertId;
-            tokenCount = 0;
-        }
-        if (tokenCount < this->expertCapacity_) {
-            int32_t srcIndex = sortedRowIdx.GetValue(i);
-            int32_t dstIndex = static_cast<int32_t>(curExpertId * this->expertCapacity_ + tokenCount);
-            expandedRowIdx.SetValue(srcIndex, dstIndex);
-        }
-        tokenCount++;
+        asc_vf_call<FullLoadComputeExpertFirstIndexSimt>(dim3{threadNum, 1, 1}, validNum, expertStart, expertEnd,
+                                                         sortedExpertIdxAddr, expertFirstIdxAddr);
+        PipeBarrier<PIPE_V>();
+        asc_vf_call<FullLoadBuildDropPadRowIdxSimt>(dim3{threadNum, 1, 1}, validNum, expertStart, expertEnd,
+                                                    expertCapacity_, sortedExpertIdxAddr,
+                                                    (__ubuf__ int32_t*)sortedRowIdx.GetPhyAddr(), expertFirstIdxAddr,
+                                                    (__ubuf__ int32_t*)expandedRowIdx.GetPhyAddr());
     }
+    SetWaitFlag<HardEvent::V_S>(HardEvent::V_S);
 
     expandedRowIdxQueue_.EnQue<int32_t>(expandedRowIdx);
     sortedRowIdxQueue_.EnQue<int32_t>(sortedRowIdx);
@@ -491,7 +586,6 @@ template <typename T>
 __aicore__ inline void MoeV3FullLoadBase<T>::CopyOutRowIdx()
 {
     LocalTensor<int32_t> sortedRowIdx = sortedRowIdxQueue_.DeQue<int32_t>();
-    LocalTensor<int32_t> expandedExpertIdx = sortedExpertIdxQueue_.DeQue<int32_t>();
     if (this->rowIdxType_ == SCATTER) {
         DataCopyExtParams copyParams{static_cast<uint16_t>(1), static_cast<uint32_t>(totalLength_ * sizeof(int32_t)), 0,
                                      0, 0};
@@ -500,29 +594,21 @@ __aicore__ inline void MoeV3FullLoadBase<T>::CopyOutRowIdx()
         if (this->epFullload_) {
             LocalTensor<int32_t> expandedRowIdx = expandedRowIdxQueue_.AllocTensor<int32_t>();
             Duplicate(expandedRowIdx, static_cast<int32_t>(-1), static_cast<int32_t>(totalLength_));
-            SetWaitFlag<HardEvent::V_S>(HardEvent::V_S);
-            for (int64_t i = 0; i < actualExpertIdxNum_; i++) {
-                int32_t curExpertId = expandedExpertIdx.GetValue(i);
-                if (curExpertId < expertStart_ || curExpertId >= expertEnd_) {
-                    break;
-                }
-                int64_t outIndices = sortedRowIdx.GetValue(i);
-                expandedRowIdx.SetValue(outIndices, i);
+            if (actualExpertIdxNum_ > 0) {
+                // Valid routes occupy the sorted prefix and have unique original route indices.
+                PipeBarrier<PIPE_V>();
+                uint32_t threadNum = static_cast<uint32_t>(Min(actualExpertIdxNum_, SIMT_THREAD_NUM));
+                asc_vf_call<FullLoadBuildGatherRowIdxSimt>(
+                    dim3{threadNum, 1, 1}, static_cast<int32_t>(actualExpertIdxNum_),
+                    (__ubuf__ int32_t*)sortedRowIdx.GetPhyAddr(), (__ubuf__ int32_t*)expandedRowIdx.GetPhyAddr());
             }
-            SetWaitFlag<HardEvent::S_MTE3>(HardEvent::S_MTE3);
+            SetWaitFlag<HardEvent::V_MTE3>(HardEvent::V_MTE3);
             DataCopyExtParams copyParams{static_cast<uint16_t>(1),
                                          static_cast<uint32_t>(totalLength_ * sizeof(int32_t)), 0, 0, 0};
             DataCopyPad(expandedRowIdxGm_, expandedRowIdx, copyParams);
             expandedRowIdxQueue_.FreeTensor(expandedRowIdx);
         } else {
             LocalTensor<int32_t> expandedRowIdx = expandedRowIdxQueue_.DeQue<int32_t>();
-            int64_t invalidNum = totalLength_ - actualExpertIdxNum_;
-            if (invalidNum > 0 && actualExpertIdxNum_ > 0) {
-                uint32_t threadNum = static_cast<uint32_t>(Min(invalidNum, SIMT_THREAD_NUM));
-                asc_vf_call<FullLoadFillInvalidRowIdxSimt>(
-                    dim3{threadNum, 1, 1}, static_cast<int32_t>(invalidNum), static_cast<int32_t>(actualExpertIdxNum_),
-                    (__ubuf__ int32_t*)sortedRowIdx.GetPhyAddr(), (__ubuf__ int32_t*)expandedRowIdx.GetPhyAddr());
-            }
             SetWaitFlag<HardEvent::V_MTE3>(HardEvent::V_MTE3);
             DataCopyExtParams copyParams{static_cast<uint16_t>(1),
                                          static_cast<uint32_t>(totalLength_ * sizeof(int32_t)), 0, 0, 0};
@@ -531,7 +617,6 @@ __aicore__ inline void MoeV3FullLoadBase<T>::CopyOutRowIdx()
         }
     }
     sortedRowIdxQueue_.EnQue<int32_t>(sortedRowIdx);
-    sortedExpertIdxQueue_.EnQue<int32_t>(expandedExpertIdx);
 }
 
 template <typename T>
@@ -564,35 +649,32 @@ __aicore__ inline void MoeV3FullLoadBase<T>::CopyExpertCountToOutput()
     if (expertTokensNumType_ == EXPERT_TOKENS_KEY_VALUE) {
         // UB 里只写紧凑键值对，不写结束标记：GM 输出区在拷贝之前整体清零，
         // 紧凑键值对之后的位置（包括结束标记 [0, 0]）都保持为 0
-        int64_t expertOffset = 0;
-        for (int64_t i = 0; i < actualExpertNum_; i++) {
-            int64_t expertCount = static_cast<int64_t>(expertCountLocal.GetValue(i));
-            if (expertCount != 0) {
-                expertTokensOutLocal.SetValue(expertOffset * EXPERT_TOKENS_KEY_VALUE, i + expertStart_);
-                expertTokensOutLocal.SetValue(expertOffset * EXPERT_TOKENS_KEY_VALUE + 1, expertCount);
-                expertOffset++;
-                actualExpertTotalNum_ += expertCount;
-            }
-        }
-        expertCountElements_ = expertOffset * EXPERT_TOKENS_KEY_VALUE;
+        LocalTensor<int64_t> summaryLocal = tempBuffer_.Get<int64_t>();
+        asc_vf_call<FullLoadBuildExpertKeyValueSimt>(
+            dim3{FULLLOAD_EXPERT_SCAN_THREADS, 1, 1}, static_cast<int32_t>(actualExpertNum_),
+            static_cast<int32_t>(expertStart_), (__ubuf__ int32_t*)expertCountLocal.GetPhyAddr(),
+            (__ubuf__ int64_t*)expertTokensOutLocal.GetPhyAddr(), (__ubuf__ int64_t*)summaryLocal.GetPhyAddr());
+        SetWaitFlag<HardEvent::V_S>(HardEvent::V_S);
+        actualExpertTotalNum_ = summaryLocal.GetValue(0);
+        const int64_t nonZeroExpertNum = summaryLocal.GetValue(1);
+        expertCountElements_ = Min(expertCountElements_, nonZeroExpertNum * KEY_VALUE_MODE);
     } else if (expertTokensNumType_ == EXPERT_TOKENS_COUNT) {
-        for (int64_t i = 0; i < actualExpertNum_; i++) {
-            int64_t expertCount = static_cast<int64_t>(expertCountLocal.GetValue(i));
-            expertTokensOutLocal.SetValue(i, expertCount);
-            actualExpertTotalNum_ += expertCount;
-        }
+        Cast(expertTokensOutLocal, expertCountLocal, RoundMode::CAST_NONE, actualExpertNum_);
+        // SortCompute already counted all routes in the active expert range.
+        actualExpertTotalNum_ = actualExpertIdxNum_;
     } else {
-        int64_t cumsumCount = 0;
-        for (int64_t i = 0; i < actualExpertNum_; i++) {
-            int64_t expertCount = static_cast<int64_t>(expertCountLocal.GetValue(i));
-            cumsumCount += expertCount;
-            expertTokensOutLocal.SetValue(i, cumsumCount);
-            actualExpertTotalNum_ += expertCount;
+        asc_vf_call<FullLoadCumsumExpertCountSimt>(
+            dim3{FULLLOAD_EXPERT_SCAN_THREADS, 1, 1}, static_cast<int32_t>(actualExpertNum_),
+            (__ubuf__ int32_t*)expertCountLocal.GetPhyAddr(), (__ubuf__ int64_t*)expertTokensOutLocal.GetPhyAddr());
+        SetWaitFlag<HardEvent::V_S>(HardEvent::V_S);
+        if (actualExpertNum_ > 0) {
+            actualExpertTotalNum_ = expertTokensOutLocal.GetValue(actualExpertNum_ - 1);
         }
     }
     if (expertTokensNumType_ == EXPERT_TOKENS_KEY_VALUE) {
         InitGlobalMemory(expertTokensCountOrCumsumGm_, expertTokensGmElements_, static_cast<int64_t>(0));
     }
+    SetWaitFlag<HardEvent::V_MTE3>(HardEvent::V_MTE3);
     event_t eventIDSToMte3 = static_cast<event_t>(GetTPipePtr()->FetchEventID(HardEvent::S_MTE3));
     SetFlag<HardEvent::S_MTE3>(eventIDSToMte3);
     WaitFlag<HardEvent::S_MTE3>(eventIDSToMte3);
@@ -611,6 +693,24 @@ __aicore__ inline void MoeV3FullLoadBase<T>::CopyExpertCountToOutput()
 }
 
 template <typename T>
+__aicore__ inline bool MoeV3FullLoadBase<T>::GetScatterOutXRowRange(int64_t& startRow, int64_t& endRow) const
+{
+    const int64_t outputRows = Min(actualExpertIdxNum_, activeNum_);
+    if (outputRows == 0) {
+        return false;
+    }
+    if (epFullload_) {
+        const int64_t rowsPerCore = Ceil(outputRows, needCoreNum_);
+        startRow = blockIdx_ * rowsPerCore;
+        endRow = Min(startRow + rowsPerCore, outputRows);
+    } else {
+        startRow = blockIdx_ * perCoreIndicesElements_;
+        endRow = Min(startRow + coreIndicesElements_, outputRows);
+    }
+    return startRow < endRow;
+}
+
+template <typename T>
 __aicore__ inline void MoeV3FullLoadBase<T>::FreeLocalTensor()
 {
     LocalTensor<int32_t> sortedExpertIdx = sortedExpertIdxQueue_.DeQue<int32_t>();
@@ -618,8 +718,10 @@ __aicore__ inline void MoeV3FullLoadBase<T>::FreeLocalTensor()
     sortedExpertIdxQueue_.FreeTensor(sortedExpertIdx);
     sortedRowIdxQueue_.FreeTensor(sortedRowIdx);
 
-    LocalTensor<int32_t> expandedRowIdx = expandedRowIdxQueue_.DeQue<int32_t>();
-    expandedRowIdxQueue_.FreeTensor(expandedRowIdx);
+    if (!epFullload_ || dropPadMode_ == DROP_PAD_MODE) {
+        LocalTensor<int32_t> expandedRowIdx = expandedRowIdxQueue_.DeQue<int32_t>();
+        expandedRowIdxQueue_.FreeTensor(expandedRowIdx);
+    }
 }
 
 template <typename T>
@@ -676,7 +778,6 @@ __aicore__ inline void MoeV3FullLoadBase<T>::TopkWeightZeroOut()
     topkWeightZeroGm.SetGlobalBuffer((__gm__ float*)expandedTopkWeightGm_.GetPhyAddr() + startRow, rowCount);
     SetWaitFlag<HardEvent::S_MTE3>(HardEvent::S_MTE3);
     InitGlobalMemory(topkWeightZeroGm, rowCount, 0.0f);
-    SetWaitFlag<HardEvent::MTE3_S>(HardEvent::MTE3_S);
 }
 
 } // namespace MoeInitRoutingV3

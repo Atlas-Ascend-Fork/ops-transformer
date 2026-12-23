@@ -41,6 +41,7 @@ const static int64_t NUM_128 = 128;
 const static int64_t MAX_EXPERT_NUM = 1024LL;
 const static int64_t HALF_MAX_EXPERT_NUM = 512LL;
 const static int64_t AGGRBUFBYTES_A5 = 10 * 1024; // A5一次搬出数据量（较好带宽）
+const static int64_t MAX_BLOCK_COUNT = 4095LL;    // DataCopyPad 单次搬运支持的最大块数
 
 ge::graphStatus MoeInitRoutingV3TilingArch35::GetPlatformInfo()
 {
@@ -1670,6 +1671,19 @@ void MoeInitRoutingV3TilingArch35::AlignInt4DynamicQuantPerLoopCols(PerLoopParam
 void MoeInitRoutingV3TilingArch35::SetPerLoopParams4NoQuantDropLess(PerLoopParams& perLoopParams,
                                                                     const int64_t perCoreIndicesElements)
 {
+    if (isFullload_ && ep_ == 1) {
+        const int64_t rowBytes = AlignBytes(perLoopParams.perLoopCols, inputXDtypeSize_);
+        // CalcFullLoadRemainUb(1) 已预留并扣除 1 行 X，这里加回该行。
+        const int64_t rowsInUb = 1 + CalcFullLoadRemainUb(1) / rowBytes;
+        const int64_t maxRowsPerLoop = std::min(perCoreIndicesElements, MAX_BLOCK_COUNT);
+        // 需要分批且双缓冲每块至少能放 2 行时使用双缓冲。
+        perLoopParams.xCopyInQueueBufferNum =
+            rowsInUb < maxRowsPerLoop && rowsInUb / DOUBLE_BUFFER >= NUM_TWO ? DOUBLE_BUFFER : 1;
+        perLoopParams.perLoopMaxIndicesElements =
+            std::min(maxRowsPerLoop, rowsInUb / perLoopParams.xCopyInQueueBufferNum);
+        return;
+    }
+
     if (tilingDataPtr_->useGatherCopy) {
         // Gather reuses one input row and its scale for all routes of that row.
         const int64_t ubBytesPerBuffer = availUbSize_ / DOUBLE_BUFFER;
@@ -2144,9 +2158,6 @@ int64_t MoeInitRoutingV3TilingArch35::CalcFullLoadRemainUb(int64_t perCoreTokens
 
 bool MoeInitRoutingV3TilingArch35::IsFullLoad()
 {
-    if (dropPadMode_ == DROP_PAD_MODE_DROPPAD) {
-        return false;
-    }
     // Zero-width inputs keep using the normal routing templates, which still produce row
     // indices and expert counts; the cols==0 exit in the kernel zero-fills expandedScale.
     if (cols_ == 0) {
@@ -2155,10 +2166,13 @@ bool MoeInitRoutingV3TilingArch35::IsFullLoad()
     int64_t perCoreTokens = 1;
     if (expertStart_ == 0 && expertEnd_ == expertNum_) {
         ep_ = 0;
-        if (!IsAnyDynamicQuantCase()) {
-            int64_t perCoreTokensEst = n_ / aivCoreNum_;
-            int64_t remainder = n_ % aivCoreNum_;
-            perCoreTokens = remainder <= 1 ? perCoreTokensEst + 1 : perCoreTokensEst + NUM_TWO;
+        // 按 Tiling4GatherOutCompute 的方式切分展平后的路由索引，取单核覆盖的最大 X 行数。
+        const int64_t perCoreIndicesElements = Ops::Base::CeilDiv(totalLength_, aivCoreNum_);
+        for (int64_t startIdx = 0; startIdx < totalLength_;) {
+            const int64_t coreIndicesElements = std::min(perCoreIndicesElements, totalLength_ - startIdx);
+            const int64_t endIdx = startIdx + coreIndicesElements;
+            perCoreTokens = std::max(perCoreTokens, (endIdx - 1) / k_ - startIdx / k_ + 1);
+            startIdx = endIdx;
         }
     } else {
         ep_ = 1;

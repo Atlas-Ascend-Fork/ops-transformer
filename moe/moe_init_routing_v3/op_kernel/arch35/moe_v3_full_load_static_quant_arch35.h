@@ -71,6 +71,7 @@ __aicore__ inline void MoeV3FullLoadStaticQuant<T>::Init(GM_ADDR x, GM_ADDR expe
 {
     MoeV3FullLoadBase<T>::Init(expertIdx, expandedRowIdx, expertTokensCountOrCumsum, topkWeight, expandedTopkWeight,
                                workspace, tilingData, tPipe);
+    this->InitQueBuffers();
 
     if (this->cols_ == 0) {
         return;
@@ -145,18 +146,20 @@ __aicore__ inline void MoeV3FullLoadStaticQuant<T>::Compute(int64_t rowLength)
 template <typename T>
 __aicore__ inline void MoeV3FullLoadStaticQuant<T>::ScatterOutXStaticQuant()
 {
+    int64_t startRowIdx;
+    int64_t endRowIdx;
+    if (!this->GetScatterOutXRowRange(startRowIdx, endRowIdx)) {
+        return;
+    }
+
     LocalTensor<int32_t> sortedRowIdx = this->sortedRowIdxQueue_.template DeQue<int32_t>();
     LocalTensor<int32_t> sortedExpertIdx = this->sortedExpertIdxQueue_.template DeQue<int32_t>();
     SetWaitFlag<HardEvent::MTE2_S>(HardEvent::MTE2_S);
 
-    int64_t startRowIdx = this->blockIdx_ * this->perCoreIndicesElements_;
-    int64_t endRowIdx = startRowIdx + this->coreIndicesElements_;
-    int64_t outputRows = Min(this->actualExpertIdxNum_, this->activeNum_);
-
     DataCopyExtParams copyInParams{1, static_cast<uint32_t>(this->cols_ * sizeof(T)), 0, 0, 0};
     DataCopyExtParams copyOutParams{1, static_cast<uint32_t>(this->cols_ * sizeof(int8_t)), 0, 0, 0};
 
-    for (int64_t i = startRowIdx; i < endRowIdx && i < outputRows; i++) {
+    for (int64_t i = startRowIdx; i < endRowIdx; i++) {
         int32_t curExpertId = sortedExpertIdx.GetValue(i);
         if (curExpertId < this->expertStart_ || curExpertId >= this->expertEnd_) {
             break;

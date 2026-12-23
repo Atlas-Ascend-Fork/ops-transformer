@@ -78,6 +78,7 @@ __aicore__ inline void MoeV3FullLoadDynamicQuant<T, QuantT>::Init(
 {
     MoeV3FullLoadBase<T>::Init(expertIdx, expandedRowIdx, expertTokensCountOrCumsum, topkWeight, expandedTopkWeight,
                                workspace, tilingData, tPipe);
+    this->InitQueBuffers();
 
     if (this->cols_ == 0) {
         return;
@@ -304,12 +305,15 @@ __aicore__ inline void MoeV3FullLoadDynamicQuant<T, QuantT>::ComputeMultiPass(Lo
 template <typename T, typename QuantT>
 __aicore__ inline void MoeV3FullLoadDynamicQuant<T, QuantT>::ScatterOutXDynamicQuant()
 {
+    int64_t startRowIdx;
+    int64_t endRowIdx;
+    if (!this->GetScatterOutXRowRange(startRowIdx, endRowIdx)) {
+        return;
+    }
+
     LocalTensor<int32_t> sortedRowIdx = this->sortedRowIdxQueue_.template DeQue<int32_t>();
     LocalTensor<int32_t> sortedExpertIdx = this->sortedExpertIdxQueue_.template DeQue<int32_t>();
     SetWaitFlag<HardEvent::MTE2_S>(HardEvent::MTE2_S);
-
-    int64_t startRowIdx = this->blockIdx_ * this->perCoreIndicesElements_;
-    int64_t endRowIdx = Min(startRowIdx + this->coreIndicesElements_, this->actualExpertIdxNum_);
 
     DataCopyExtParams copyInParams{1, static_cast<uint32_t>(this->cols_ * sizeof(T)), 0, 0, 0};
     DataCopyExtParams smoothParams{1, static_cast<uint32_t>(this->cols_ * sizeof(float)), 0, 0, 0};
@@ -318,7 +322,7 @@ __aicore__ inline void MoeV3FullLoadDynamicQuant<T, QuantT>::ScatterOutXDynamicQ
     LocalTensor<float> smoothLocal = smoothInQueue_.AllocTensor<float>();
     int32_t lastExpertIdx = -1;
 
-    for (int64_t i = startRowIdx; i < endRowIdx && i < this->activeNum_; i++) {
+    for (int64_t i = startRowIdx; i < endRowIdx; i++) {
         int32_t curExpertId = sortedExpertIdx.GetValue(i);
         int32_t srcIdx = sortedRowIdx.GetValue(i);
         int32_t expertIdx = curExpertId - this->expertStart_;

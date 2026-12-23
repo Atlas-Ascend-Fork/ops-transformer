@@ -546,6 +546,20 @@ void RunDropPadTilingTestcase(int64_t N, int64_t H, int64_t K, int64_t expertCap
     ExecuteTestCase(tilingContextPara, result, expectTilingKey);
 }
 
+TEST_F(MoeInitRoutingV3Tiling, moe_init_routing_v3_tiling_regbase_droppad_full_load_ub_row_boundary)
+{
+    constexpr uint64_t FULL_LOAD_TILING_KEY = 200000ULL;
+    constexpr uint64_t SORT_ONE_CORE_GATHER_DROP_TILING_KEY = 10000100ULL;
+    // 41×112 条路由按 40 核切分，最多跨三行 X。增大 H 后，三行的 UB 预算超限。
+    RunDropPadTilingTestcase(41, 1792, 112, 1, {0, EXPERT_NUM}, ROW_IDX_TYPE_GATHER, ge::GRAPH_SUCCESS,
+                             FULL_LOAD_TILING_KEY);
+    RunDropPadTilingTestcase(41, 2816, 112, 1, {0, EXPERT_NUM}, ROW_IDX_TYPE_GATHER, ge::GRAPH_SUCCESS,
+                             SORT_ONE_CORE_GATHER_DROP_TILING_KEY);
+    // 行字节数不是 32B 对齐时，UB 按对齐后的行跨度申请，仍可命中全载。
+    RunDropPadTilingTestcase(41, 1790, 112, 1, {0, EXPERT_NUM}, ROW_IDX_TYPE_GATHER, ge::GRAPH_SUCCESS,
+                             FULL_LOAD_TILING_KEY);
+}
+
 TEST_F(MoeInitRoutingV3Tiling, moe_init_routing_v3_tiling_regbase_droppad_non_full_load_multi_row_loop)
 {
     RunDropPadTilingTestcase(1000000, 16, 1, 1, {0, EXPERT_NUM}, ROW_IDX_TYPE_GATHER, ge::GRAPH_SUCCESS, 11000100);
@@ -578,6 +592,14 @@ TEST_F(MoeInitRoutingV3Tiling, moe_init_routing_v3_tiling_regbase_droppad_non_fu
 TEST_F(MoeInitRoutingV3Tiling, moe_init_routing_v3_tiling_regbase_droppad_non_full_load_multi_k)
 {
     RunDropPadTilingTestcase(1024, 16, 8, 1, {0, EXPERT_NUM}, ROW_IDX_TYPE_GATHER, ge::GRAPH_SUCCESS, 11000100);
+}
+
+TEST_F(MoeInitRoutingV3Tiling, moe_init_routing_v3_tiling_regbase_dropless_per_core_tokens_ub_boundary)
+{
+    // 40 核切分 41×112 条路由，blockIdx=37 实际跨 3 行 X，UB 预算不足应回退非全载模板。
+    RunArch35ExtendedTestcase(41, 2129, 112, 0, 0, EXPERT_TOKENS_TYPE_KEY_VALUE, true, QUANT_MODE_UNQUANT, ge::DT_FLOAT,
+                              {0, EXPERT_NUM}, ROW_IDX_TYPE_GATHER, {}, ge::DT_FLOAT, {}, ge::DT_FLOAT,
+                              kExpandedXDtypeAuto, ge::GRAPH_SUCCESS, 10000000);
 }
 
 TEST_F(MoeInitRoutingV3Tiling, moe_init_routing_v3_tiling_regbase_droppad_non_full_load_multi_col_loop)
@@ -666,7 +688,7 @@ TEST_F(MoeInitRoutingV3Tiling, moe_init_routing_v3_tiling_regbase_01)
                                    "1 27 1 27 27 27 1 27 27 6144 0 "
                                    "1024 1 27 27 1 27 27 1 27 27 1 "
                                    "27 1 1 1 1 1 1 1 1 1 83 "
-                                   "83 27 6 0 0 0 0 0 0 0 0 "
+                                   "83 27 1 0 0 0 0 0 0 0 0 "
                                    "0 0 0 0 0 0 0 0 0 0 0 "
                                    "0 0 0 0 0 0 0 0 0 0 0 "
                                    "0 0 0 0 ";
@@ -683,7 +705,7 @@ TEST_F(MoeInitRoutingV3Tiling, moe_init_routing_v3_tiling_regbase_02)
                                    "1 27 1 27 27 27 1 27 27 6144 0 "
                                    "1024 1 27 27 1 27 27 1 27 27 1 "
                                    "27 1 1 1 1 1 1 1 1 1 83 "
-                                   "83 27 6 0 0 0 0 0 0 0 0 "
+                                   "83 27 1 0 0 0 0 0 0 0 0 "
                                    "0 0 0 0 0 0 0 0 0 0 0 "
                                    "0 0 0 0 0 0 0 0 0 0 0 "
                                    "0 0 0 0 ";
