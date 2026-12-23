@@ -56,7 +56,7 @@
 
   - 公式2，perchannel量化 && pertensor量化：
 
-    x1，x2为INT8，无x1ScaleOptional，x2Scale为INT64/UINT64，可选biasOptional为INT32，out为BFLOAT16/FLOAT16：
+    x1，x2为INT8，无x1ScaleOptional，x2Scale为INT64/UINT64，可选biasOptional为INT32，output为FLOAT16：
 
     $$
     output = AllReduce((x1@x2 + biasOptional) * x2Scale + x3Optional)
@@ -226,7 +226,7 @@ aclnnStatus aclnnQuantMatmulAllReduceV4(
         </tr>
         <tr>
           <td>biasOptional</td>
-          <td>输入</td>
+          <td>可选输入</td>
           <td>bias偏移，即计算公式中的biasOptional。</td>
           <td><ul><li>当前版本仅支持一维输入。</li></ul></td>
           <td>INT32、FLOAT32</td>
@@ -236,9 +236,9 @@ aclnnStatus aclnnQuantMatmulAllReduceV4(
         </tr>
         <tr>
           <td>x3Optional</td>
-          <td>输入</td>
+          <td>可选输入</td>
           <td>MatMul计算后的add计算，即计算公式中的x3Optional。</td>
-          <td><ul><li>低bit通信场景下仅支持输出为BFLOAT16，且仅支持非空输入，要求数据类型、维度与output的维度一致。</li></ul></td>
+          <td><ul><li>可传入<code>nullptr</code>。传入Tensor时，Tensor必须非空，且数据类型和shape均须与output一致。</li><li>INT8低比特通信支持FLOAT16或BFLOAT16输出，具体组合参见对应产品的数据类型组合表。</li></ul></td>
           <td>FLOAT16、BFLOAT16、FLOAT32</td>
           <td>ND</td>
           <td>2-3</td>
@@ -246,7 +246,7 @@ aclnnStatus aclnnQuantMatmulAllReduceV4(
         </tr>
         <tr>
           <td>x1ScaleOptional</td>
-          <td>输入</td>
+          <td>可选输入</td>
           <td>MatMul计算后的pertoken反量化系数，即计算公式中的x1ScaleOptional。</td>
           <td><ul><li>pertoken场景下，x1为(b, m, k)时shape为(b*m)，x1为(m, k)时shape为(m)。</li><li>perblock场景下，x1为(b, m, k)时shape为[b, ceilDiv(m, 128), ceilDiv(k, 128)]，x1为(m, k)时shape为[ceilDiv(m, 128), ceilDiv(k, 128)]。</li><li>数据类型为FLOAT8_E8M0时，shape为[m, ceilDiv(k, 64), 2], x1为FLOAT4_E2M1时，必须保证ceilDiv(k, 32)为偶数。</li></ul></td>
           <td>FLOAT32、FLOAT8_E8M0</td>
@@ -266,9 +266,9 @@ aclnnStatus aclnnQuantMatmulAllReduceV4(
         </tr>
         <tr>
           <td>commQuantScale1Optional</td>
-          <td>输入</td>
+          <td>可选输入</td>
           <td>MatMul+Add计算后的perchannel量化系数，即计算公式中的commQuantScale1Optional。</td>
-          <td><ul><li>当前版本仅在输入为int8类型时支持，其他场景传入空。</li><li>x2为(k, n)时， shape可为(n)或者(1,n)</li></ul></td>
+          <td><ul><li>当前版本仅在输入为int8类型时支持，其他场景传入空。</li><li>x2为(k, n)时，shape可为(n)或者(1,n)</li></ul></td>
           <td>BFLOAT16、FLOAT16</td>
           <td>ND</td>
           <td>1-2</td>
@@ -276,9 +276,9 @@ aclnnStatus aclnnQuantMatmulAllReduceV4(
         </tr>
         <tr>
           <td>commQuantScale2Optional</td>
-          <td>输入</td>
+          <td>可选输入</td>
           <td>AllGather计算后的perchannel量化系数，即计算公式中的commQuantScale2Optional。</td>
-          <td><ul><li>当前版本仅在输入为int8类型时支持，其他场景传入空。</li><li>x2为(k, n)时， shape可为(n)或者(1,n)</li></ul></td>
+          <td><ul><li>当前版本仅在输入为int8类型时支持，其他场景传入空。</li><li>x2为(k, n)时，shape可为(n)或者(1,n)</li></ul></td>
           <td>BFLOAT16、FLOAT16</td>
           <td>ND</td>
           <td>1-2</td>
@@ -468,7 +468,7 @@ aclnnStatus aclnnQuantMatmulAllReduceV4(
   <!-- end id10 -->
 
 - 增量场景不开启MC2，全量场景开启MC2。
-- 输入x1可为2维或者3维，其shape为(b, s, k)或者(m, k)。x2必须是2维。其shape为(k, n)，k轴满足mm算子入参要求，k轴相等。
+- 输入x1可为2维或者3维，其shape为(b, s, k)或者(m, k)。x2必须是2维。其shape为(k, n)，x1和x2参与矩阵乘法的归约维度k的长度必须相等，并满足MatMul算子的入参约束。
 - 量化场景下，x2的n轴不支持为1；x2Scale数据类型为FLOAT8_E8M0时，shape [n, ceilDiv(k, 64), 2]中的ceilDiv(k, 64)轴不支持为1，pertensor场景shape (1)不受该约束影响。
 - m大小不超过2147483647，x1与x2的最后一维大小不超过65535，x1的最后一维指k，x2的最后一维指转置时的k或非转置时的n。
 - 传入的x1、x2、x2Scale或者output不为空指针。

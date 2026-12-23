@@ -192,7 +192,7 @@ aclnnStatus aclnnWeightQuantMatmulAllReduce(
           <td>antiquantGroupSize</td>
           <td>输入</td>
           <td>伪量化pergroup模式下，对x2进行反量化计算的groupSize输入。</td>
-          <td><ul><li>pergroup量化场景下需传入该参数，传入值的范围为[32,min(k-1,INT_MAX)]，且为32的倍数；k取值范围与mm接口保持一致，为[1,65535]。</li><li>非pergroup量化场景下仅支持传入0。</li></ul></td>
+          <td><ul><li>非空输入的k取值范围为[1, 65535]。pergroup量化场景还要求k大于32，antiquantGroupSize取[32, min(k-1, INT_MAX)]内的32的倍数。k为0时参见<a href="#约束说明">约束说明</a>中的空Tensor支持说明。</li><li>非pergroup量化场景下传入0。</li></ul></td>
           <td>INT64</td>
           <td>-</td>
           <td>-</td>
@@ -481,9 +481,21 @@ aclnnStatus aclnnWeightQuantMatmulAllReduce(
 - <term>Atlas A2系列产品</term>、<term>Ascend 950PR&950DT系列产品</term>：
 
   ```Cpp
+  // 在两张卡上调用两段式接口，执行FLOAT16 × INT8的per-channel权重量化MatMul和AllReduce。
+  // x1的shape为(32, 64)，x2为(64, 128)，bias、antiquantScale和antiquantOffset均为(128)，
+  // x3和output均为(32, 128)。输出为AllReduce(x1 @ ((x2 + antiquantOffset) * antiquantScale) + bias + x3)。
+  // main初始化ACL和HCCL，通信域名称由HcclGetCommName获取。
+  // reduceOp传入"sum"，commTurn为0，streamMode为1，antiquantGroupSize为0。
+
   #include <iostream>
   #include <vector>
   #include <thread>
+  #include <cstdint>
+  #include <cstdio>
+  #include <functional>
+  #include <memory>
+  #include <new>
+  #include "acl/acl.h"
   #include <string.h>
   #include "hccl/hccl.h"
   #include "aclnn/opdev/fp16_t.h"
@@ -500,7 +512,7 @@ aclnnStatus aclnnWeightQuantMatmulAllReduce(
 
   #define LOG_PRINT(message, ...)     \
   do {                              \
-      printf(message, ##__VA_ARGS__); \
+      std::printf(message, ##__VA_ARGS__); \
   } while (0)
 
   int64_t GetShapeSize(const std::vector<int64_t> &shape) {
@@ -539,7 +551,7 @@ aclnnStatus aclnnWeightQuantMatmulAllReduce(
       aclrtContext context;
   };
 
-  int launchOneThreadweightQuantmatmulAllReduce(Args &args) {
+  int launchOneThreadWeightQuantMatmulAllReduce(Args &args) {
       int ret;
       ret = aclrtSetCurrentContext(args.context);
       CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclrtSetCurrentContext failed. ERROR: %d\n", ret); return ret);
@@ -715,7 +727,7 @@ aclnnStatus aclnnWeightQuantMatmulAllReduce(
           args[rankId].stream = stream[rankId];
           args[rankId].context = context[rankId];
           threads[rankId].reset(
-                  new(std::nothrow) std::thread(&launchOneThreadweightQuantmatmulAllReduce, std::ref(args[rankId])));
+                  new(std::nothrow) std::thread(&launchOneThreadWeightQuantMatmulAllReduce, std::ref(args[rankId])));
       }
       for (uint32_t rankId = 0; rankId < ndev; rankId++) {
           threads[rankId]->join();

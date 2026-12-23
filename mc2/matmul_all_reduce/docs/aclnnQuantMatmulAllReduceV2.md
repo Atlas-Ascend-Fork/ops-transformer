@@ -120,7 +120,7 @@ aclnnStatus aclnnQuantMatmulAllReduceV2(
         </tr>
         <tr>
           <td>biasOptional</td>
-          <td>输入</td>
+          <td>可选输入</td>
           <td>计算公式中的biasOptional。</td>
           <td>当前版本仅支持一维输入。</td>
           <td>INT32</td>
@@ -130,12 +130,12 @@ aclnnStatus aclnnQuantMatmulAllReduceV2(
         </tr>
         <tr>
           <td>x3Optional</td>
-          <td>输入</td>
+          <td>可选输入</td>
           <td>MatMul计算后的add计算，即计算公式中的x3Optional。</td>
-          <td>shape与MatMul计算后的shape一致。</td>
+          <td>传入时，shape必须与output的shape一致。</td>
           <td>FLOAT16、BFLOAT16</td>
           <td>ND</td>
-          <td>2</td>
+          <td>2-3</td>
           <td>√</td>
         </tr>
         <tr>
@@ -145,17 +145,17 @@ aclnnStatus aclnnQuantMatmulAllReduceV2(
           <td><ul><li>shape在pertensor场景为(1)，PerChannel场景为(n)/(1, n)</li><li>输出为BFLOAT16时，直接将BFLOAT16类型的dequantScale传入本接口。</li><li>输出为FLOAT16时，如果pertokenScaleOptional不为空，可直接将FLOAT32类型的dequantScale传入本接口，如果pertokenScaleOptional为空，则需提前调用TransQuantParamV2算子的aclnn接口来将dequantScale转成INT64/UINT64数据类型。</li></ul></td>
           <td>INT64、UINT64、FLOAT32、BFLOAT16</td>
           <td>ND</td>
-          <td>2</td>
+          <td>1-2</td>
           <td>√</td>
         </tr>
         <tr>
           <td>pertokenScaleOptional</td>
-          <td>输入</td>
+          <td>可选输入</td>
           <td>MatMul计算后的pertoken去量化系数，即计算公式中的pertokenScaleOptional。</td>
           <td>x1为(b, s, k)时，shape为(b*s)；x1为(m, k)时shape为(m)。</td>
           <td>FLOAT32</td>
           <td>ND</td>
-          <td>2</td>
+          <td>1</td>
           <td>√</td>
         </tr>
         <tr>
@@ -376,6 +376,13 @@ aclnnStatus aclnnQuantMatmulAllReduceV2(
     #include <iostream>
     #include <vector>
     #include <thread>
+    #include <cstdint>
+    #include <cstdio>
+    #include <functional>
+    #include <memory>
+    #include <new>
+    #include <string>
+    #include "acl/acl.h"
     #include "hccl/hccl.h"
     #include "aclnn/opdev/fp16_t.h"
     #include "aclnnop/aclnn_trans_matmul_weight.h"
@@ -387,7 +394,7 @@ aclnnStatus aclnnQuantMatmulAllReduceV2(
         do {                                                                                                   \
             auto retcode = ret;                                                                                \
             if (retcode != ACL_SUCCESS) {                                                                      \
-                printf("[ERROR] acl interface return err %s:%d, retcode: %d \n", __FILE__, __LINE__, retcode); \
+                std::printf("[ERROR] acl interface return err %s:%d, retcode: %d \n", __FILE__, __LINE__, retcode); \
                 return retcode;                                                                                \
             }                                                                                                  \
         } while (0)
@@ -401,7 +408,7 @@ aclnnStatus aclnnQuantMatmulAllReduceV2(
 
     #define LOG_PRINT(message, ...)     \
     do {                              \
-        printf(message, ##__VA_ARGS__); \
+        std::printf(message, ##__VA_ARGS__); \
     } while (0)
 
     int64_t GetShapeSize(const std::vector<int64_t> &shape) {
@@ -450,10 +457,10 @@ aclnnStatus aclnnQuantMatmulAllReduceV2(
         void *transWorkspaceAddr = nullptr;
         ret = aclnnTransMatmulWeightGetWorkspaceSize(*tensor, &transWorkspaceSize, &executor);
         CHECK_RET(ret == ACL_SUCCESS && transWorkspaceSize > 0,
-                printf("[ERROR] aclnnTransMatmulWeightGetWorkspaceSize failed. ret = %d \n", ret); return ret);
+                std::printf("[ERROR] aclnnTransMatmulWeightGetWorkspaceSize failed. ret = %d \n", ret); return ret);
         ACL_CHECK(aclrtMalloc(&transWorkspaceAddr, transWorkspaceSize, ACL_MEM_MALLOC_HUGE_FIRST));
         ret = aclnnTransMatmulWeight(transWorkspaceAddr, transWorkspaceSize, executor, args.stream);
-        CHECK_RET(ret == ACL_SUCCESS, printf("[ERROR] aclnnTransMatmulWeight failed. ret = %d \n", ret);return ret);
+        CHECK_RET(ret == ACL_SUCCESS, std::printf("[ERROR] aclnnTransMatmulWeight failed. ret = %d \n", ret);return ret);
         ACL_CHECK(aclrtSynchronizeStreamWithTimeout(args.stream, 20000));
 
         return 0;

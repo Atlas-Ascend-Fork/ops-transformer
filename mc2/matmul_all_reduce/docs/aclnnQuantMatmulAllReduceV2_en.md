@@ -122,7 +122,7 @@ aclnnStatus aclnnQuantMatmulAllReduceV2(
         </tr>
         <tr>
           <td>biasOptional</td>
-          <td>Input</td>
+          <td>Optional input</td>
           <td>biasOptional in the formula.</td>
           <td>The current version supports only 1D inputs.</td>
           <td>INT32</td>
@@ -132,12 +132,12 @@ aclnnStatus aclnnQuantMatmulAllReduceV2(
         </tr>
         <tr>
           <td>x3Optional</td>
-          <td>Input</td>
+          <td>Optional input</td>
           <td>The add computation after the MatMul computation, that is, x3Optional in the computation formula.</td>
-          <td>The shape is the same as the shape after the MatMul computation.</td>
+          <td>If you provide x3Optional, its shape must match the shape of output.</td>
           <td>FLOAT16, BFLOAT16</td>
           <td>ND</td>
-          <td>2</td>
+          <td>2-3</td>
           <td>√</td>
         </tr>
         <tr>
@@ -147,17 +147,17 @@ aclnnStatus aclnnQuantMatmulAllReduceV2(
           <td><ul><li>shape is (1) for the pertensor use case and (n)/(1, n) for the PerChannel use case</li><li>When the output is BFLOAT16, directly pass the dequantScale of the BFLOAT16 type to this API.</li><li>When the output is FLOAT16, if pertokenScaleOptional is not empty, directly pass the dequantScale of the FLOAT32 type to this API. If pertokenScaleOptional is empty, call the aclnn API of the TransQuantParamV2 operator in advance to convert dequantScale to the INT64/UINT64 data type.</li></ul></td>
           <td>INT64, UINT64, FLOAT32, BFLOAT16</td>
           <td>ND</td>
-          <td>2</td>
+          <td>1-2</td>
           <td>√</td>
         </tr>
         <tr>
           <td>pertokenScaleOptional</td>
-          <td>Input</td>
+          <td>Optional input</td>
           <td>pertoken dequantization coefficient after the MatMul computation, that is, pertokenScaleOptional in the formula.</td>
           <td>If x1 is (b, s, k), the shape is (b*s); if x1 is (m, k), the shape is (m).</td>
           <td>FLOAT32</td>
           <td>ND</td>
-          <td>2</td>
+          <td>1</td>
           <td>√</td>
         </tr>
         <tr>
@@ -374,6 +374,13 @@ Note: The sample code calls some HCCL collective communication library APIs: Hcc
     #include <iostream>
     #include <vector>
     #include <thread>
+    #include <cstdint>
+    #include <cstdio>
+    #include <functional>
+    #include <memory>
+    #include <new>
+    #include <string>
+    #include "acl/acl.h"
     #include "hccl/hccl.h"
     #include "aclnn/opdev/fp16_t.h"
     #include "aclnnop/aclnn_trans_matmul_weight.h"
@@ -385,7 +392,7 @@ Note: The sample code calls some HCCL collective communication library APIs: Hcc
         do {                                                                                                   \
             auto retcode = ret;                                                                                \
             if (retcode != ACL_SUCCESS) {                                                                      \
-                printf("[ERROR] acl interface return err %s:%d, retcode: %d \n", __FILE__, __LINE__, retcode); \
+                std::printf("[ERROR] acl interface return err %s:%d, retcode: %d \n", __FILE__, __LINE__, retcode); \
                 return retcode;                                                                                \
             }                                                                                                  \
         } while (0)
@@ -399,7 +406,7 @@ Note: The sample code calls some HCCL collective communication library APIs: Hcc
 
     #define LOG_PRINT(message, ...)     \
     do {                              \
-        printf(message, ##__VA_ARGS__); \
+        std::printf(message, ##__VA_ARGS__); \
     } while (0)
 
     int64_t GetShapeSize(const std::vector<int64_t> &shape) {
@@ -448,10 +455,10 @@ Note: The sample code calls some HCCL collective communication library APIs: Hcc
         void *transWorkspaceAddr = nullptr;
         ret = aclnnTransMatmulWeightGetWorkspaceSize(*tensor, &transWorkspaceSize, &executor);
         CHECK_RET(ret == ACL_SUCCESS && transWorkspaceSize > 0,
-                printf("[ERROR] aclnnTransMatmulWeightGetWorkspaceSize failed. ret = %d \n", ret); return ret);
+                std::printf("[ERROR] aclnnTransMatmulWeightGetWorkspaceSize failed. ret = %d \n", ret); return ret);
         ACL_CHECK(aclrtMalloc(&transWorkspaceAddr, transWorkspaceSize, ACL_MEM_MALLOC_HUGE_FIRST));
         ret = aclnnTransMatmulWeight(transWorkspaceAddr, transWorkspaceSize, executor, args.stream);
-        CHECK_RET(ret == ACL_SUCCESS, printf("[ERROR] aclnnTransMatmulWeight failed. ret = %d \n", ret);return ret);
+        CHECK_RET(ret == ACL_SUCCESS, std::printf("[ERROR] aclnnTransMatmulWeight failed. ret = %d \n", ret);return ret);
         ACL_CHECK(aclrtSynchronizeStreamWithTimeout(args.stream, 20000));
 
         return 0;

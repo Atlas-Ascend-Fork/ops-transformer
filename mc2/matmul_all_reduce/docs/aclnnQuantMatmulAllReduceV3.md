@@ -25,40 +25,40 @@
 
 ## 功能说明
 
-- **接口功能**：`aclnnQuantMatmulAllReduceV3`接口是对`aclnnQuantMatmulAllReduceV2`接口的功能扩展，新增支持int8低比特通信：MatMul的计算结果依次进行AllToAll通信、ReduceSum计算、AllGather通信、dequant反量化，代替先dequant和pertoken计算、再AllReduce通信的原流程。支持pertensor、perchannel、pertoken[量化方式](../../../docs/zh/context/quant_mode_introduction.md)。
+- **接口功能**：`aclnnQuantMatmulAllReduceV3`接口是对`aclnnQuantMatmulAllReduceV2`接口的功能扩展，新增支持int8低比特通信：MatMul的计算结果依次进行AllToAll通信、ReduceSum计算、AllGather通信、反量化（dequant），代替先反量化和pertoken计算、再AllReduce通信的原流程。支持pertensor、perchannel、pertoken[量化方式](../../../docs/zh/context/quant_mode_introduction.md)。
 
 - **计算公式**：
 
     分为以下3种情形：
 
-    - 情形1：对量化后的入参x1、x2进行MatMul计算后，接着进行dequant计算，接着与x3进行Add操作，最后做AllReduce计算。
+    - 情形1：对量化后的入参x1、x2进行MatMul计算后，接着进行反量化，接着与x3进行Add操作，最后做AllReduce计算。
 
       $$
       output= AllReduce(dequantScale*(x1_{int8}@x2_{int8} + bias_{int32}) + x3)
       $$
 
-    - 情形2：对量化后的入参x1、x2进行MatMul计算后，接着进行dequant和pertoken计算，接着与x3进行Add操作，最后做AllReduce计算。
+    - 情形2：对量化后的入参x1、x2进行MatMul计算后，接着进行反量化和pertoken计算，接着与x3进行Add操作，最后做AllReduce计算。
 
       $$
       output= AllReduce(dequantScale * pertokenScaleOptional * (x1_{int8}@x2_{int8} + biasOptional_{int32}) + x3Optional)
       $$
 
-    - 情形3：对量化后的入参x1、x2进行MatMul、dequant和pertoken计算，接着与x3进行Add操作，再对输出进行perchannel量化，然后进行AllToAll通信，对第一次通信结果进行ReduceSum计算，接着进行AllGather通信，最后对第二次通信结果进行dequant，得到最终输出。
+    - 情形3：对量化后的入参x1、x2进行MatMul、反量化和pertoken计算，接着与x3进行Add操作，再对输出进行perchannel量化，然后进行AllToAll通信，对第一次通信结果进行ReduceSum计算，接着进行AllGather通信，最后对第二次通信结果进行反量化，得到最终输出。
 
       $$
-      matmulAddOutPut = (dequantScale * pertokenScaleOptional * (x1_{int8}@x2_{int8} + biasOptional_{int32}) + x3Optional);
-      $$
-
-      $$
-      alltoallOutPut_{int8} = AllToAll(matmulAddOutPut / commQuantScale1Optional);
+      matmulAddOutput = (dequantScale * pertokenScaleOptional * (x1_{int8}@x2_{int8} + biasOptional_{int32}) + x3Optional)
       $$
 
       $$
-      reduceSumOutPut_{int8} = (add(alltoallOutPut_{int8}) * (commQuantScale1Optional / commQuantScale2Optional));
+      alltoallOutput_{int8} = AllToAll(matmulAddOutput / commQuantScale1Optional)
       $$
 
       $$
-      outPut = (AllGather(reduceSumOutPut_{int8}) * commQuantScale2Optional);
+      reduceSumOutput_{int8} = (add(alltoallOutput_{int8}) * (commQuantScale1Optional / commQuantScale2Optional))
+      $$
+
+      $$
+      output = (AllGather(reduceSumOutput_{int8}) * commQuantScale2Optional)
       $$
 
 ## 函数原型
@@ -139,9 +139,9 @@ aclnnStatus aclnnQuantMatmulAllReduceV3(
         </tr>
         <tr>
           <td>biasOptional</td>
-          <td>输入</td>
+          <td>可选输入</td>
           <td>bias偏移，即计算公式中的biasOptional。</td>
-          <td>当前版本仅支持一维输入。</td>
+          <td><ul><li>当前版本仅支持一维输入。</li><li>传入<code>nullptr</code>时，跳过bias加法。</li></ul></td>
           <td>INT32</td>
           <td>ND</td>
           <td>1</td>
@@ -149,18 +149,18 @@ aclnnStatus aclnnQuantMatmulAllReduceV3(
         </tr>
         <tr>
           <td>x3Optional</td>
-          <td>输入</td>
+          <td>可选输入</td>
           <td>MatMul计算后的add计算，即计算公式中的x3Optional。</td>
-          <td>要求数据类型、维度和output一致。</td>
+          <td><ul><li>传入Tensor时，数据类型和shape均须与output一致。</li><li>传入<code>nullptr</code>时，跳过与x3Optional的加法。</li></ul></td>
           <td>FLOAT16、BFLOAT16</td>
           <td>ND</td>
-          <td>2</td>
+          <td>2-3</td>
           <td>√</td>
         </tr>
         <tr>
           <td>dequantScale</td>
           <td>输入</td>
-          <td>MatMul计算后的去量化系数，即计算公式中的dequantScale。</td>
+          <td>MatMul计算后的反量化系数，即计算公式中的dequantScale。</td>
           <td><ul><li>shape在pertensor场景为(1)，perchannel场景为(n)/(1, n)</li><li>输出为BFLOAT16时，直接将BFLOAT16类型的dequantScale传入本接口。</li><li>输出为FLOAT16时，如果pertokenScale不为空，可直接将FLOAT32类型的dequantScale传入本接口，如果pertokenScale为空，则需提前调用TransQuantParamV2算子的aclnn接口来将dequantScale转成INT64/UINT64数据类型。</li></ul></td>
           <td>INT64、UINT64、FLOAT32、BFLOAT16</td>
           <td>ND</td>
@@ -169,9 +169,9 @@ aclnnStatus aclnnQuantMatmulAllReduceV3(
         </tr>
         <tr>
           <td>pertokenScaleOptional</td>
-          <td>输入</td>
-          <td>MatMul计算后的pertoken去量化系数，即计算公式中的pertokenScaleOptional。</td>
-          <td>x1为(b, s, k)时，shape为(b*s)；x1为(m, k)时shape为(m)。</td>
+          <td>可选输入</td>
+          <td>MatMul计算后的pertoken反量化系数，即计算公式中的pertokenScaleOptional。</td>
+          <td><ul><li>x1的shape为(b, s, k)时，shape为(b*s)。x1的shape为(m, k)时，shape为(m)。</li><li>传入<code>nullptr</code>时，跳过pertoken缩放。此时若output为FLOAT16，dequantScale须为INT64或UINT64。</li></ul></td>
           <td>FLOAT32</td>
           <td>ND</td>
           <td>1</td>
@@ -179,9 +179,9 @@ aclnnStatus aclnnQuantMatmulAllReduceV3(
         </tr>
         <tr>
           <td>commQuantScale1Optional</td>
-          <td>输入</td>
-          <td>matmulAdd计算后的perchannel量化系数，即计算公式中的commQuantScale1Optional。</td>
-          <td>x2为(k, n)时，shape可为(n)或者(1,n)</td>
+          <td>可选输入</td>
+          <td>MatMul+Add计算后的perchannel量化系数，即计算公式中的commQuantScale1Optional。</td>
+          <td><ul><li>必须与commQuantScale2Optional同时提供或同时传入<code>nullptr</code>。</li><li>同时提供时启用INT8低比特通信。两个量化系数的shape必须相同，数据类型均须与output一致。x2的shape为(k, n)时，两者的shape必须同为(n)或同为(1, n)。</li><li>同时传入<code>nullptr</code>时使用常规AllReduce。</li></ul></td>
           <td>BFLOAT16、FLOAT16</td>
           <td>ND</td>
           <td>1-2</td>
@@ -189,9 +189,9 @@ aclnnStatus aclnnQuantMatmulAllReduceV3(
         </tr>
         <tr>
           <td>commQuantScale2Optional</td>
-          <td>输入</td>
+          <td>可选输入</td>
           <td>AllGather计算后的perchannel量化系数，即计算公式中的commQuantScale2Optional。</td>
-          <td>x2为(k, n)时，shape可为(n)或者(1,n)</td>
+          <td><ul><li>必须与commQuantScale1Optional同时提供或同时传入<code>nullptr</code>。</li><li>同时提供时启用INT8低比特通信。两个量化系数的shape必须相同，数据类型均须与output一致。x2的shape为(k, n)时，两者的shape必须同为(n)或同为(1, n)。</li><li>同时传入<code>nullptr</code>时使用常规AllReduce。</li></ul></td>
           <td>BFLOAT16、FLOAT16</td>
           <td>ND</td>
           <td>1-2</td>
@@ -379,8 +379,8 @@ aclnnStatus aclnnQuantMatmulAllReduceV3(
 - 输入x1可为2维或者3维，且不为空Tensor，其shape为(b, s, k)或者(m, k)。x2必须是2维，且不为空Tensor。其shape为(k, n)，k轴满足mm算子入参要求，k轴相等。
 - m大小不超过2147483647，x1与x2的最后一维大小不超过65535，x1的最后一维指k，x2的最后一维指转置时的k或非转置时的n。
 - 传入的x1、x2、dequantScale或者output不为空指针。
-- x1和x2、dequantScale、output、biasOptional（非空场景）、x3（非空场景）的数据类型和数据格式需要在支持的范围之内。
-- 若输出output类型为FLOAT16，当pertokenScale为空时，dequantScale的类型为INT64、UINT64，当pertokenScale不为空时，dequantScale的类型为FLOAT32；若输出output类型为BFLOAT16，dequantScale的类型为BFLOAT16，x3的类型为BFLOAT16。
+- x1和x2、dequantScale、output、biasOptional（非空场景）、x3Optional（非空场景）的数据类型和数据格式需要在支持的范围之内。
+- 当output为FLOAT16时，pertokenScaleOptional为空指针则dequantScale须为INT64或UINT64，否则须为FLOAT32。当output为BFLOAT16时，dequantScale必须为BFLOAT16。若传入x3Optional，其数据类型也必须为BFLOAT16。
 - 传入的commQuantScale1与commQuantScale2需要同时为空指针或同时不为空指针，若传入的commQuantScale1与commQuantScale2同时不为空指针，两个量化参数shape需保持一致，类型需与算子输出类型保持一致，且每张卡输入保持一致。
 - x1的shape为(b, s, k)时，pertokenScaleOptional的shape为(b*s)；当x1的shape为(m, k)时，pertokenScaleOptional的shape为(m)。
 - 仅支持HCCS链路all mesh组网。

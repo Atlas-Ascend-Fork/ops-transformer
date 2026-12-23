@@ -130,7 +130,7 @@ aclnnStatus aclnnQuantMatmulAllReduce(
           <td>dequantScale</td>
           <td>输入</td>
           <td>MatMul计算后的去量化系数，即计算公式中的dequantScale。</td>
-          <td>shape在per tensor场景为(1)，per channel场景为(n)/(1, n)</td>
+          <td>shape在pertensor场景为(1)，perchannel场景为(n)/(1, n)</td>
           <td>INT64、UINT64、BFLOAT16</td>
           <td>ND</td>
           <td>2</td>
@@ -347,6 +347,13 @@ aclnnStatus aclnnQuantMatmulAllReduce(
     #include <iostream>
     #include <vector>
     #include <thread>
+    #include <cstdint>
+    #include <cstdio>
+    #include <functional>
+    #include <memory>
+    #include <new>
+    #include <string>
+    #include "acl/acl.h"
     #include "hccl/hccl.h"
     #include "aclnn/opdev/fp16_t.h"
     #include "aclnnop/aclnn_trans_matmul_weight.h"
@@ -358,7 +365,7 @@ aclnnStatus aclnnQuantMatmulAllReduce(
         do {                                                                                                   \
             auto retcode = ret;                                                                                \
             if (retcode != ACL_SUCCESS) {                                                                      \
-                printf("[ERROR] acl interface return err %s:%d, retcode: %d \n", __FILE__, __LINE__, retcode); \
+                std::printf("[ERROR] acl interface return err %s:%d, retcode: %d \n", __FILE__, __LINE__, retcode); \
                 return retcode;                                                                                \
             }                                                                                                  \
         } while (0)
@@ -372,7 +379,7 @@ aclnnStatus aclnnQuantMatmulAllReduce(
 
     #define LOG_PRINT(message, ...)     \
     do {                              \
-        printf(message, ##__VA_ARGS__); \
+        std::printf(message, ##__VA_ARGS__); \
     } while (0)
 
     struct Args {
@@ -425,10 +432,10 @@ aclnnStatus aclnnQuantMatmulAllReduce(
         void *transWorkspaceAddr = nullptr;
         ret = aclnnTransMatmulWeightGetWorkspaceSize(*tensor, &transWorkspaceSize, &executor);
         CHECK_RET(ret == ACL_SUCCESS && transWorkspaceSize > 0,
-                printf("[ERROR] aclnnTransMatmulWeightGetWorkspaceSize failed. ret = %d \n", ret); return ret);
+                std::printf("[ERROR] aclnnTransMatmulWeightGetWorkspaceSize failed. ret = %d \n", ret); return ret);
         ACL_CHECK(aclrtMalloc(&transWorkspaceAddr, transWorkspaceSize, ACL_MEM_MALLOC_HUGE_FIRST));
         ret = aclnnTransMatmulWeight(transWorkspaceAddr, transWorkspaceSize, executor, args.stream);
-        CHECK_RET(ret == ACL_SUCCESS, printf("[ERROR] aclnnTransMatmulWeight failed. ret = %d \n", ret);return ret);
+        CHECK_RET(ret == ACL_SUCCESS, std::printf("[ERROR] aclnnTransMatmulWeight failed. ret = %d \n", ret);return ret);
         ACL_CHECK(aclrtSynchronizeStreamWithTimeout(args.stream, 20000));
 
         return 0;

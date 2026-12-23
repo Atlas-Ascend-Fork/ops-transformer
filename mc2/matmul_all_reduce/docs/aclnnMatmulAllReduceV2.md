@@ -102,16 +102,6 @@ aclnnStatus aclnnMatmulAllReduceV2(
           <td>FLOAT16、BFLOAT16</td>
           <td>ND</td>
           <td>2</td>
-          <td>×</td>
-        </tr>
-        <tr>
-          <td>x3</td>
-          <td>输入</td>
-          <td>MatMul计算后的add计算，即计算公式中的x3。</td>
-          <td>shape与MatMul计算后的shape一致。</td>
-          <td>FLOAT16、BFLOAT16</td>
-          <td>ND</td>
-          <td>2</td>
           <td>√</td>
         </tr>
         <tr>
@@ -122,6 +112,16 @@ aclnnStatus aclnnMatmulAllReduceV2(
           <td>FLOAT16、BFLOAT16</td>
           <td>ND</td>
           <td>0-1</td>
+          <td>√</td>
+        </tr>
+        <tr>
+          <td>x3</td>
+          <td>输入</td>
+          <td>MatMul计算后的add计算，即计算公式中的x3。</td>
+          <td>shape与MatMul计算后的shape一致。</td>
+          <td>FLOAT16、BFLOAT16</td>
+          <td>ND</td>
+          <td>2-3</td>
           <td>√</td>
         </tr>
         <tr>

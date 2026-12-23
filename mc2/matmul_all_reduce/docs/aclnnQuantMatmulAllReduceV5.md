@@ -107,7 +107,7 @@ aclnnStatus aclnnQuantMatmulAllReduceV5(
         </tr>
         <tr>
           <td>biasOptional</td>
-          <td>输入</td>
+          <td>可选输入</td>
           <td>bias偏移，即计算公式中的biasOptional。</td>
           <td><ul><li>当前版本仅支持一维输入。</li></ul></td>
           <td>INT32、FLOAT32</td>
@@ -117,9 +117,9 @@ aclnnStatus aclnnQuantMatmulAllReduceV5(
         </tr>
         <tr>
           <td>x3Optional</td>
-          <td>输入</td>
+          <td>可选输入</td>
           <td>MatMul计算后的add计算，即计算公式中的x3Optional。</td>
-          <td><ul><li>低比特通信场景下仅支持输出为BFLOAT16，且仅支持非空输入，要求数据类型、维度与output的维度一致。</li></ul></td>
+          <td><ul><li>可传入<code>nullptr</code>。传入Tensor时，Tensor必须非空，且数据类型和shape均须与output一致。</li><li>INT8低比特通信支持FLOAT16或BFLOAT16输出，具体组合参见对应产品的数据类型组合表。</li></ul></td>
           <td>FLOAT16、BFLOAT16、FLOAT32</td>
           <td>ND</td>
           <td>2-3</td>
@@ -127,7 +127,7 @@ aclnnStatus aclnnQuantMatmulAllReduceV5(
         </tr>
         <tr>
           <td>x1ScaleOptional</td>
-          <td>输入</td>
+          <td>可选输入</td>
           <td>MatMul计算后的pertoken反量化系数，即计算公式中的x1ScaleOptional。</td>
           <td><ul><li>pertoken场景下，x1为(b, m, k)时shape为(b*m)，x1为(m, k)时shape为(m)。</li><li>perblock场景下，x1为(b, m, k)时shape为[b, ceilDiv(m, 128), ceilDiv(k, 128)]，x1为(m, k)时shape为[ceilDiv(m, 128), ceilDiv(k, 128)]。</li><li>数据类型为FLOAT8_E8M0时，shape为[m, ceilDiv(k, 64), 2]，x1为FLOAT4_E2M1时，必须保证ceilDiv(k, 32)为偶数。</li></ul></td>
           <td>FLOAT32、FLOAT8_E8M0</td>
@@ -147,7 +147,7 @@ aclnnStatus aclnnQuantMatmulAllReduceV5(
         </tr>
         <tr>
           <td>commQuantScale1Optional</td>
-          <td>输入</td>
+          <td>可选输入</td>
           <td>MatMul+Add计算后的perchannel量化系数，即计算公式中的commQuantScale1Optional。</td>
           <td><ul><li>当前版本仅在输入为int8类型时支持，其他场景传入空。</li><li>x2为(k, n)时，shape可为(n)或者(1,n)</li></ul></td>
           <td>BFLOAT16、FLOAT16</td>
@@ -157,7 +157,7 @@ aclnnStatus aclnnQuantMatmulAllReduceV5(
         </tr>
         <tr>
           <td>commQuantScale2Optional</td>
-          <td>输入</td>
+          <td>可选输入</td>
           <td>AllGather计算后的perchannel量化系数，即计算公式中的commQuantScale2Optional。</td>
           <td><ul><li>当前版本仅在输入为int8类型时支持，其他场景传入空。</li><li>x2为(k, n)时，shape可为(n)或者(1,n)</li></ul></td>
           <td>BFLOAT16、FLOAT16</td>
