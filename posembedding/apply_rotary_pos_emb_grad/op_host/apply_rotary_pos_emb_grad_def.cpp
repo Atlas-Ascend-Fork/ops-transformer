@@ -80,6 +80,9 @@ public:
         this->Attr("rotary_mode").AttrType(OPTIONAL).String("half");
         this->Attr("layout").AttrType(OPTIONAL).Int(1);
 
+        // Let tiling validate shapes even when every output has zero elements.
+        this->AICore().LaunchWithZeroEleOutputTensors(true);
+
         OpAICoreConfig regbaseCfg;
         regbaseCfg.DynamicCompileStaticFlag(true)
             .DynamicRankSupportFlag(true)
