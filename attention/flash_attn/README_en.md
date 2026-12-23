@@ -233,6 +233,7 @@ Case definitions: `tests/ut/op_host/arch35/test_flash_attn_tiling.csv`. Addition
 
 - Dropout is disabled by default (`dropout_p=0.0`). When `dropout_p > 0`, the operator uses the `seed` and `offset` tensors to generate a Philox mask and apply inverted dropout. LSE is computed from the weights before dropout.
 - Dropout requires a contiguous K/V layout. During backward, `flash_attn_grad` regenerates the mask using the same `dropout_p`, `seed`, and `offset` as the forward pass.
+- Dropout is currently not supported on Ascend 960DT products. Keep `dropout_p` at its default value of 0.0 and do not pass `seed` or `offset` (`None`).
 
 ### 2. Code layering
 
@@ -391,7 +392,7 @@ The core of FA computation splits the attention matrix into blocks and performs 
 
 **Output row padding**: the entry parses `originalDV` from the configuration table and passes it through `FAType::originalDV` to each vector block and FlashDecode. `rowPad = (static_cast<uint32_t>(originalDV) % 16 != 0)`: true when the original DV is not aligned to 16, and false when it is aligned to 16. The currently supported DV values are 64/72/128/256, among which 72 is not aligned to 16 (the UB output row width is 128), so the padding path is used. After constructing `FaUbTensor<OUTPUT_T, rowPad>`, an ordinary call `copyAttenOutUbToGm_(outGmTensor_, ubTensor, gmCoord)` can derive the same `ROW_PAD` from the type of `ubTensor`, without explicitly specifying the template arguments of `operator()`. When there is no padding, the S1G and BSNGD/TNGD combinations can enable intermediate multi-row merged copy; D=72 retains the row-by-row cropped copy-out. The non-merged-axis DN uses `S1_ONLY`, whose copy function does not branch on `ROW_PAD` and handles padding by the actual column width and stride, so it keeps the default `FaUbTensor<OUTPUT_T>`. The shared FlashDecode also sets `rowPad` only in the merged-axis branch.
 
-**Architecture differences**: the table above applies to `ConfigValue` (arch35). arch92 uses `ConfigValueArch92`, with different S1/S2 and buffer tiers; the host only dispatches config 1/2/3/4, whose `originalDV` equals the template DV. arch92 does not support real D=DV=72, and config 8/9 are only compilation-time placeholders for the shared SEL; except for `originalDV=72`, they reuse the fields of arch92 config 2/3 respectively.
+**Architecture differences**: the table above applies to `ConfigValue` (arch35). arch92 uses `ConfigValueArch92`, with different S1/S2 and buffer tiers.
 
 **gS1 axis merging**:
 

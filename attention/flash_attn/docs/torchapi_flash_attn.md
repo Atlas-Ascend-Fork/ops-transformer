@@ -63,6 +63,10 @@
 
   其中$dropout\_mask$为算子内部根据`seed`和`offset`生成的0/1掩码，$\odot$表示逐元素乘。传入`sinks`时，$P$使用下述包含sink项的分母；dropout仅作用于与$V$相乘的权重，不改变softmax分母及LSE。
 
+  <!-- npu="960" id8 -->
+  - <term>Ascend 960DT系列产品</term>：暂不支持Dropout功能；请保持`dropout_p`为默认值0，且不传入`seed`、`offset`（None）。
+  <!-- end id8 -->
+
   增加**sink**之后计算逻辑如下所示，主要修改相关softmax_max和softmax_sum逻辑计算部分。
 
   $$

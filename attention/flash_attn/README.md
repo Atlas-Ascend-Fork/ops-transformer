@@ -233,6 +233,7 @@ cd build && ctest -R flash_attn_tiling --output-on-failure
 
 - Dropout默认关闭（`dropout_p=0.0`）。当`dropout_p > 0`时，算子根据`seed`和`offset`两个Tensor输入生成Philox掩码并执行inverted dropout。LSE基于施加dropout前的权重计算。
 - 开启 Dropout 时，K/V 须使用连续布局。反向算子 `flash_attn_grad` 使用与正向相同的 `dropout_p`、`seed` 和 `offset` 重新生成掩码。
+- Ascend 960DT系列产品暂不支持Dropout功能，请保持`dropout_p`为默认值0.0，且不传入`seed`、`offset`（None）。
 
 ### 2. 代码分层
 
@@ -391,7 +392,7 @@ FA计算的核心是把注意力矩阵按块切分、逐块online计算。基本
 
 **输出行padding**：入口从配置表解析`originalDV`，经`FAType::originalDV`传到各vector block和FlashDecode。`rowPad = (static_cast<uint32_t>(originalDV) % 16 != 0)`：原始DV非16对齐时为true，16对齐时为false。当前支持的DV为64/72/128/256，其中72非16对齐（UB输出行宽为128），因此走padding路径。构造`FaUbTensor<OUTPUT_T, rowPad>`后，普通调用`copyAttenOutUbToGm_(outGmTensor_, ubTensor, gmCoord)`即可从`ubTensor`的类型推导出相同的`ROW_PAD`，无需显式指定`operator()`的模板实参。无padding时，S1G与BSNGD/TNGD组合可启用中间多行合并拷贝；D=72保留逐行裁剪拷出。不合轴DN使用`S1_ONLY`，其拷贝函数不根据`ROW_PAD`分支，按实际列宽和stride处理padding，因此保留默认`FaUbTensor<OUTPUT_T>`。共享FlashDecode也仅在合轴分支设置`rowPad`。
 
-**架构差异**：上表适用于`ConfigValue`（arch35）。arch92使用`ConfigValueArch92`，S1/S2和buffer档位不同；host只下发config 1/2/3/4，其`originalDV`等于模板DV。arch92不支持真实D=DV=72，config 8/9仅为共享SEL的编译期占位；除`originalDV=72`外分别沿用arch92 config 2/3的字段。
+**架构差异**：上表适用于`ConfigValue`（arch35）。arch92使用`ConfigValueArch92`，S1/S2和buffer档位不同。
 
 **gS1合轴**：
 

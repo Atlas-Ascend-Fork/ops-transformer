@@ -65,6 +65,10 @@
 
   Here, $dropout\_mask$ is a 0/1 mask generated inside the operator from `seed` and `offset`, and $\odot$ denotes elementwise multiplication. When `sinks` is provided, $P$ uses the denominator including the sink term below. Dropout only affects the weights multiplied by $V$; it does not change the softmax denominator or LSE.
 
+  <!-- npu="960" id8 -->
+  - <term>Ascend 960DT products</term>: Dropout is currently not supported. Keep `dropout_p` at its default value of 0, and do not pass `seed` or `offset` (`None`).
+  <!-- end id8 -->
+
   After **sink** is added, the calculation logic is as follows. The softmax_max and softmax_sum calculation parts are mainly modified.
 
   $$
