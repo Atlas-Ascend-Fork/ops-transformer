@@ -15,13 +15,13 @@
 #include <iostream>
 #include <fstream>
 #include <string.h>
+#include <cstring>
 #include <stdint.h>
 #include <vector>
 #include <string>
 #include <map>
 #include <memory>
 #include "assert.h"
-#include "securec.h"
 
 #include "graph.h"
 #include "types.h"
@@ -161,9 +161,7 @@ uint32_t GetDataTypeSize(DataType dt)
 uint8_t FloatToFp8E4M3Bits(float value)
 {
     uint32_t floatBits = 0;
-    if (memcpy_s(&floatBits, sizeof(floatBits), &value, sizeof(floatBits)) != EOK) {
-        return 0;
-    }
+    std::memcpy(&floatBits, &value, sizeof(floatBits));
     uint32_t sign = (floatBits >> 24) & 0x80U;
     uint32_t mant = floatBits & 0x7FFFFFU;
     int32_t exp = static_cast<int32_t>((floatBits >> 23) & 0xFFU) - 127 + 7;
@@ -199,10 +197,7 @@ int32_t GenOnesData(vector<int64_t> shapes, Tensor& input_tensor, TensorDesc& in
     } else if (data_type == ge::DT_FLOAT) {
         float fv = static_cast<float>(value);
         for (size_t i = 0; i < size; i++) {
-            if (memcpy_s(pData + i * sizeof(float), sizeof(float), &fv, sizeof(fv)) != EOK) {
-                printf("%s - ERROR - [XIR]: Fill float data failed at %zu\n", GetTime().c_str(), i);
-                return FAILED;
-            }
+            std::memcpy(pData + i * sizeof(float), &fv, sizeof(float));
         }
     } else {
         uint8_t byteValue =
@@ -359,10 +354,7 @@ int main(int argc, char* argv[])
         for (int64_t j = 0; j < output_shape && j < 10; j++) {
             uint32_t resultBits = static_cast<uint32_t>(resultData[j]) << 16;
             float resultValue = 0.0F;
-            if (memcpy_s(&resultValue, sizeof(resultValue), &resultBits, sizeof(resultBits)) != EOK) {
-                LOG_PRINT("%s - ERROR - [XIR]: Decode result[%ld] failed\n", GetTime().c_str(), j);
-                continue;
-            }
+            std::memcpy(&resultValue, &resultBits, sizeof(resultBits));
             LOG_PRINT("result[%ld] is: %f\n", j, resultValue);
         }
     }

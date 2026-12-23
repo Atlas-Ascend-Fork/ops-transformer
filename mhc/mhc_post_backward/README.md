@@ -112,7 +112,8 @@
 
 ## 约束说明
 
-无
+- <term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：输入为TND（T,N,D）或BSND（B,S,N,D）布局时，维度N的取值仅支持4、6、8。
+- 输入任务数需大于0（TND布局为首维T，BSND布局为B*S），不支持空Tensor。
 
 ## 调用说明
 

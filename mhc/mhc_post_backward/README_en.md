@@ -114,7 +114,8 @@ English | [简体中文](./README.md)
 
 ## Constraints
 
-None
+- <term>Ascend 950PR&950DT products</term> and <term>Ascend 960DT products</term>: when inputs are in TND (T,N,D) or BSND (B,S,N,D) layout, the value of dimension N only supports 4, 6, and 8.
+- The input task count must be greater than 0 (T for the TND layout and B*S for the BSND layout). Empty tensors are not supported.
 
 ## Calling Instructions
 
