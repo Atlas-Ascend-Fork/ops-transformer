@@ -366,72 +366,98 @@ def analysis_run_num(arr_func: np.ndarray, card_num_func: int):
     return run_num_list, diff_indices, max_run_num
 
 
-# 对比com&dis的执行次数, 并将与次数最多的执行次数不同的核打印，并根据dsi&com的执行次数关系给出结论
-def compare_run_num(
-    parms: WinData, dis_diff_indices_func: list, com_diff_indices_func: list, d_c: str
+def _collect_core_run_num_errors(
+    parms: WinData, dis_diff_indices_func: list, com_diff_indices_func: list
 ) -> dict:
-    dis_run_num_list_func = parms.win_data_list_01
-    com_run_num_list_func = parms.win_data_list_02
-    max_dis_run_num_func = parms.win_data_01
-    max_com_run_num_func = parms.win_data_02
-    card_num_func = parms.card_num_class
-    run_num_error_dict = {}
-    dis_max_run_num = len(dis_run_num_list_func) - len(dis_diff_indices_func)
-    com_max_run_num = len(com_run_num_list_func) - len(com_diff_indices_func)
-    if len(dis_diff_indices_func) != 0:
-        for x in dis_diff_indices_func:
-            run_num_error_dict[f"d{card_num_func}_{x}core_dispatch"] = (
-                f"{x} core run_num should be {max_dis_run_num_func}"
-                f"({dis_max_run_num}/{len(dis_run_num_list_func)}) but got {dis_run_num_list_func[x]}"
+    """汇总 dispatch 与 combine 各核执行次数异常信息。"""
+    core_errors = {}
+    op_entries = (
+        ("dispatch", parms.win_data_list_01, dis_diff_indices_func, parms.win_data_01),
+        ("combine", parms.win_data_list_02, com_diff_indices_func, parms.win_data_02),
+    )
+    for op_name, run_num_list, diff_indices, expected_run_num in op_entries:
+        total_cores = len(run_num_list)
+        expected_count = total_cores - len(diff_indices)
+        for core_idx in diff_indices:
+            core_errors[f"d{parms.card_num_class}_{core_idx}core_{op_name}"] = (
+                f"{core_idx} core run_num should be {expected_run_num}"
+                f"({expected_count}/{total_cores}) but got {run_num_list[core_idx]}"
             )
-    if len(com_diff_indices_func) != 0:
-        for x in com_diff_indices_func:
-            run_num_error_dict[f"d{card_num_func}_{x}core_combine"] = (
-                f"{x} core run_num should be {max_com_run_num_func}"
-                f"({com_max_run_num}/{len(com_run_num_list_func)}) but got {com_run_num_list_func[x]}"
-            )
+    return core_errors
 
+
+def _infer_attached_operator(
+    max_dis_run_num_func: int, max_com_run_num_func: int
+) -> tuple[str | None, str]:
+    """根据 dispatch/combine 执行次数关系推断归属算子并输出摘要。"""
     if max_dis_run_num_func == max_com_run_num_func:
         logging.warning(
             "2.2 dispatch run count: %d = combine run count: %d, attached to combine",
             max_dis_run_num_func,
             max_com_run_num_func,
         )
-        run_num_error_dict[f"d{card_num_func}"] = (
+        summary = (
             f"dispatch执行次数:{max_dis_run_num_func} = "
-            f"combine执行次数:{max_dis_run_num_func},挂在combine上"
+            f"combine执行次数:{max_com_run_num_func},挂在combine上"
         )
-        if d_c != "combine":
-            logging.warning(
-                "2.2 file-based check indicates this card is attached to %s, which differs from the execution-order analysis"
-            )
-    elif max_dis_run_num_func == (max_com_run_num_func + 1):
+        return "combine", summary
+    if max_dis_run_num_func == (max_com_run_num_func + 1):
         logging.warning(
             "2.2 dispatch run count: %d = combine run count: %d + 1, attached to dispatch",
             max_dis_run_num_func,
             max_com_run_num_func,
         )
-        run_num_error_dict[f"d{card_num_func}"] = (
+        summary = (
             f"dispatch执行次数:{max_dis_run_num_func} = "
-            f"combine执行次数:{max_dis_run_num_func} + 1,挂在diapatch上"
+            f"combine执行次数:{max_com_run_num_func} + 1,挂在dispatch上"
         )
-        if d_c != "dispatch":
-            logging.warning(
-                "2.2 file-based check indicates this card is attached to %s, which differs from the execution-order analysis"
-            )
-    else:
+        return "dispatch", summary
+    logging.warning(
+        "2.2 dispatch run count: %d, combine run count: %d, cannot determine",
+        max_dis_run_num_func,
+        max_com_run_num_func,
+    )
+    summary = (
+        f"dispatch执行次数:{max_dis_run_num_func},"
+        f"combine执行次数:{max_com_run_num_func},无法判断"
+    )
+    return None, summary
+
+
+def _log_file_operator_check(d_c: str, inferred_op: str | None) -> None:
+    """结合文件名识别结果与执行序推断结果输出一致口径的告警日志。"""
+    if d_c not in ("dispatch", "combine"):
         logging.warning(
-            "2.2 dispatch run count: %d, combine run count: %d, cannot determine",
-            max_dis_run_num_func,
-            max_com_run_num_func,
+            "2.2 by file name, also failed to determine whether this card is "
+            "attached to the dispatch/combine operator"
         )
-        run_num_error_dict[f"d{card_num_func}"] = (
-            f"dispatch执行次数:{max_dis_run_num_func},combine执行次数:{max_dis_run_num_func},无法判断"
-        )
+    elif inferred_op is None:
         logging.warning(
-            "2.2 by file name, this card is attached to the operator corresponding to file %s",
+            "2.2 by file name, this card is attached to the operator "
+            "corresponding to file %s",
             d_c,
         )
+    elif d_c != inferred_op:
+        logging.warning(
+            "2.2 file-based check indicates this card is attached to %s, "
+            "which differs from the execution-order analysis",
+            d_c,
+        )
+
+
+# 对比com&dis的执行次数, 并将与次数最多的执行次数不同的核打印，并根据dis&com的执行次数关系给出结论
+def compare_run_num(
+    parms: WinData, dis_diff_indices_func: list, com_diff_indices_func: list, d_c: str
+) -> dict:
+    """汇总各核执行次数差异并核对文件名与执行序推断归属。"""
+    run_num_error_dict = _collect_core_run_num_errors(
+        parms, dis_diff_indices_func, com_diff_indices_func
+    )
+    inferred_op, summary = _infer_attached_operator(
+        parms.win_data_01, parms.win_data_02
+    )
+    run_num_error_dict[f"d{parms.card_num_class}"] = summary
+    _log_file_operator_check(d_c, inferred_op)
     return run_num_error_dict
 
 
