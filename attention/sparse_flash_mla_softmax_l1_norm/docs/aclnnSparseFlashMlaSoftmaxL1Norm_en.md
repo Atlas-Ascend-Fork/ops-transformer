@@ -343,7 +343,7 @@ aclnnStatus aclnnSparseFlashMlaSoftmaxL1Norm(
             <td>With sparse indices: same shape as sparseIndicesOptional.<br>Without sparse indices: BSND (B,S1,N2,S2); TND (T1,N2,maxSeqlenK).<br>
             B: consistent with the B of q; S1: consistent with the S1 of q; N2: 1; S2: consistent with the S2 of k; T1: sum of Query sequence lengths across batches; T2: sum of Key sequence lengths across batches
             </td>
-            <td>√</td>
+            <td>x</td>
         </tr>
         </tbody>
     </table>

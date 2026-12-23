@@ -361,7 +361,7 @@ aclnnStatus aclnnSparseFlashMlaSoftmaxL1Norm(
             <td>有稀疏索引时：与sparseIndicesOptional的shape相同。<br>无稀疏索引时：BSND为(B,S1,N2,S2)，TND为(T1,N2,maxSeqlenK)。<br>
             B：与q的B保持一致；S1：与q的S1保持一致；N2：1；S2：与k的S2保持一致；T1：各batch的Query序列长度之和；T2：各batch的Key序列长度之和
             </td>
-            <td>√</td>
+            <td>x</td>
         </tr>
         </tbody>
     </table>
