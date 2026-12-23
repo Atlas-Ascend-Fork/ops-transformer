@@ -149,6 +149,8 @@ cann_ops_transformer.ops.mixed_quant_flash_attn(
     v,
     k_descale,
     v_descale,
+    quant_mode,
+    *,
     block_table=None,
     cu_seqlens_q=None,
     seqused_q=None,
@@ -156,7 +158,6 @@ cann_ops_transformer.ops.mixed_quant_flash_attn(
     sinks=None,
     attn_mask=None,
     metadata=None,
-    quant_mode=1,
     softmax_scale=1.0,
     mask_mode=0,
     win_left=-1,
@@ -241,6 +242,7 @@ cann_ops_transformer.ops.mixed_quant_flash_attn(
 | v | Tensor | 必选 | 公式中的v | float4_e2m1/hifloat4 | ND | <ul><li>PA_BBND: (block_num, block_size, KV_N, D)</li><li>PA_BNBD:(block_num, KV_N, block_size, D)</li><li>PA_NZ: (block_num, KV_N, D/64, block_size, 64)</li></ul> | √ |
 | k_descale | Tensor | 必选 | k的反量化缩放因子 | float8_e8m0/hifloat4_scale | ND | <ul><li>quant_mode=1(MXFP4，group_size=32)：<ul><li>PA_BBND: (block_num, block_size, KV_N, D/32)</li><li>PA_BNBD: (block_num, KV_N, block_size, D/32)</li><li>PA_NZ: (block_num, KV_N, block_size/16, ceil(D/64), 16, 2)</li></ul></li><li>quant_mode=2(HIF4，group_size=64)：<ul><li>PA_BBND: (block_num, block_size, KV_N, D/64)</li><li>PA_BNBD: (block_num, KV_N, block_size, D/64)</li><li>PA_NZ: (block_num, KV_N, block_size/16, ceil(D/64), 16)</li></ul></li></ul> | √ |
 | v_descale | Tensor | 必选 | v的反量化缩放因子 | float8_e8m0/hifloat4_scale | ND | <ul><li>quant_mode=1(MXFP4，group_size=32)：<ul><li>PA_BBND: (block_num, KV_N, D, block_size/32)</li><li>PA_BNBD: (block_num, KV_N, D, block_size/32)</li><li>PA_NZ: (block_num, KV_N, D/16, ceil(block_size/64), 16, 2)</li></ul></li><li>quant_mode=2(HIF4，group_size=64)：<ul><li>PA_BBND: (block_num, KV_N, D, block_size/64)</li><li>PA_BNBD: (block_num, KV_N, D, block_size/64)</li><li>PA_NZ: (block_num, KV_N, D/16, ceil(block_size/64), 16)</li></ul></li></ul> | √ |
+| quant_mode | int | 必选 | 量化模式 | int32 | - | - | - |
 | block_table | Tensor | 可选 | 用于分块注意力计算中的块索引映射，当前仅支持PA场景，必须传入 | int32 | ND | (B, max_block_num_per_seq) | x |
 | cu_seqlens_q | Tensor | 可选 | 累积序列长度，用于处理变长序列，第一个元素必须为0。仅在layout_q为TND时支持配置 | int32 | ND | (B+1,) | x |
 | seqused_q | Tensor | 可选 | 指定每batch中实际使用的序列长度，截断冗余运算 | int32 | ND | (B,) | x |
@@ -248,7 +250,6 @@ cann_ops_transformer.ops.mixed_quant_flash_attn(
 | sinks | Tensor | 可选 | 表示通过可学习的"Sink Token"起到吸收Attention Score的作用 | float32 | ND | (Q_N,) | x |
 | attn_mask | Tensor | 可选 | 注意力掩码矩阵 | int8 | ND | (2048, 2048) | x |
 | metadata | Tensor | 可选 | `mixed_quant_flash_attn_metadata`生成的任务切分结果，传入后可优化调度 | int32 | ND | (max_schedule_size,) | x |
-| quant_mode | int | 必选 | 量化模式 | int32 | - | - | - |
 | softmax_scale | float | 可选 | 可显式设置缩放因子，覆盖默认计算。默认值为 1.0。 | float32 | - | - | - |
 | mask_mode | int | 可选 | 掩码模式。0 为全计算，3 为 Causal，4 为 Window 模式。 | int32 | - | - | - |
 | win_left | int | 可选 | window左界限 | int32 | - | - | - |
@@ -555,12 +556,11 @@ metadata校验
             <td>
                 <ul>
                     <li>tensor_type仅支持int32</li>
-                    <li>当前必须传入，未传入将发出拦截报警</li>
                 </ul>
             </td>
-            <td>可选参数</td>
+            <td>当前版本必传</td>
             <td>无</td>
-            <td>传入时需与mixed_quant_flash_attn_metadata生成的结果一致</td>
+            <td>需与mixed_quant_flash_attn_metadata生成的结果一致</td>
         </tr>
     </tbody>
 </table>
@@ -684,7 +684,7 @@ max_seqlen_q和max_seqlen_kv传入时必须等于实际的最大序列长度，�
         </tr>
         <tr>
             <td>seqused_kv</td>
-            <td rowspan="1">必选参数*</td>
+            <td rowspan="1">当前版本必传</td>
         </tr>
         <tr>
             <td>cu_seqlens_q</td>
@@ -751,15 +751,14 @@ mixed_quant_flash_attn的key、value仅支持PA_BBND/PA_BNBD/PA_NZ分页注意�
             <td>
                 <ul>
                     <li>tensor_type支持int32</li>
-                    <li>传入时，tensor_shape为(B, max_block_num_per_seq)</li>
+                    <li>tensor_shape为(B, max_block_num_per_seq)</li>
                     <li>值只能为正整数</li>
                 </ul>
             </td>
-            <td>可选参数</td>
+            <td>当前版本必传</td>
             <td>无</td>
             <td>
                 <ul>
-                    <li>当前仅支持PA场景，PA场景下block_table必须传入</li>
                     <li>PA场景下，必须同时传入seqused_kv</li>
                 </ul>
             </td>
@@ -851,8 +850,6 @@ mixed_quant_flash_attn的key、value仅支持PA_BBND/PA_BNBD/PA_NZ分页注意�
     </tbody>
 </table>
 
-> 注：标有 * 的必选参数为当前场景下必选，不代表算子定义中为必选参数
-
 ## 调用示例
 
 -   mixed_quant_flash_attn_metadata + mixed_quant_flash_attn 联合调用示例（BSND + PA_BBND）
@@ -874,8 +871,10 @@ mixed_quant_flash_attn的key、value仅支持PA_BBND/PA_BNBD/PA_NZ分页注意�
     block_size = 64
     num_blocks_per_seq = (KV_S + block_size - 1) // block_size
     block_num = B * num_blocks_per_seq
+    quant_mode = 1
 
     q = torch.randn(B, Q_S, Q_N, D, dtype=q_dtype, device="npu")
+    # K 和 V 各自沿最后一维将两个 4 位 MXFP4 元素打包到一个 uint8 中，因此 D 个元素只需 D // 2 个字节。
     k = torch.randint(0, 256, (block_num, block_size, KV_N, D // 2), dtype=torch.uint8).npu()
     v = torch.randint(0, 256, (block_num, block_size, KV_N, D // 2), dtype=torch.uint8).npu()
     group_size = 32
@@ -888,7 +887,7 @@ mixed_quant_flash_attn的key、value仅支持PA_BBND/PA_BNBD/PA_NZ分页注意�
         Q_N,
         KV_N,
         D,
-        1,
+        quant_mode,
         batch_size=B,
         seqused_kv=seqused_kv,
         max_seqlen_q=Q_S,
@@ -902,11 +901,10 @@ mixed_quant_flash_attn的key、value仅支持PA_BBND/PA_BNBD/PA_NZ分页注意�
     )
 
     attn_out, softmax_lse = torch.ops.cann_ops_transformer.mixed_quant_flash_attn(
-        q, k, v, k_descale, v_descale,
+        q, k, v, k_descale, v_descale, quant_mode,
         block_table=block_table,
         seqused_kv=seqused_kv,
         metadata=metadata,
-        quant_mode=1,
         softmax_scale=1.0 / (D ** 0.5),
         mask_mode=0,
         win_left=-1,
@@ -947,6 +945,7 @@ mixed_quant_flash_attn的key、value仅支持PA_BBND/PA_BNBD/PA_NZ分页注意�
             v,
             k_descale,
             v_descale,
+            quant_mode,
             block_table,
             cu_seqlens_q,
             seqused_q,
@@ -954,7 +953,6 @@ mixed_quant_flash_attn的key、value仅支持PA_BBND/PA_BNBD/PA_NZ分页注意�
             sinks,
             attn_mask,
             metadata,
-            quant_compute_mode,
             softmax_scale,
             mask_mode,
             win_left,
@@ -972,6 +970,7 @@ mixed_quant_flash_attn的key、value仅支持PA_BBND/PA_BNBD/PA_NZ分页注意�
                 v,
                 k_descale,
                 v_descale,
+                quant_mode,
                 block_table=block_table,
                 cu_seqlens_q=cu_seqlens_q,
                 seqused_q=seqused_q,
@@ -979,7 +978,6 @@ mixed_quant_flash_attn的key、value仅支持PA_BBND/PA_BNBD/PA_NZ分页注意�
                 sinks=sinks,
                 attn_mask=attn_mask,
                 metadata=metadata,
-                quant_mode=quant_compute_mode,
                 softmax_scale=softmax_scale,
                 mask_mode=mask_mode,
                 win_left=win_left,
@@ -1005,6 +1003,7 @@ mixed_quant_flash_attn的key、value仅支持PA_BBND/PA_BNBD/PA_NZ分页注意�
     block_num = B * num_blocks_per_seq
 
     q = torch.randn(B, Q_S, Q_N, D, dtype=q_dtype, device="npu")
+    # K 和 V 各自沿最后一维将两个 4 位 MXFP4 元素打包到一个 uint8 中，因此 D 个元素只需 D // 2 个字节。
     k = torch.randint(0, 256, (block_num, block_size, KV_N, D // 2), dtype=torch.uint8).npu()
     v = torch.randint(0, 256, (block_num, block_size, KV_N, D // 2), dtype=torch.uint8).npu()
     group_size = 32
@@ -1060,6 +1059,7 @@ mixed_quant_flash_attn的key、value仅支持PA_BBND/PA_BNBD/PA_NZ分页注意�
         v=v,
         k_descale=k_descale,
         v_descale=v_descale,
+        quant_mode=quant_mode,
         block_table=block_table,
         cu_seqlens_q=cu_seqlens_q,
         seqused_q=seqused_q,
@@ -1067,7 +1067,6 @@ mixed_quant_flash_attn的key、value仅支持PA_BBND/PA_BNBD/PA_NZ分页注意�
         sinks=sinks,
         attn_mask=attn_mask,
         metadata=metadata,
-        quant_compute_mode=quant_mode,
         softmax_scale=softmax_scale,
         mask_mode=mask_mode,
         win_left=win_left,
