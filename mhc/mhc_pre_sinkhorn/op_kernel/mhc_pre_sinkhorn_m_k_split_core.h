@@ -452,6 +452,16 @@ private:
     {
         int64_t rowFactor = tilingData->stage2RowFactor;
         int64_t xQueSize = rowFactor * tilingData->hcMult * RoundUp<T>(tilingData->dFactor);
+        // ProcessY finishes before the Sinkhorn loop. Reuse the cast buffer across these two phases.
+        // With a narrow D tile only the difference needs allocating. 32 K blocks bound the other queues
+        // to 16 KiB in this case (one row, four streams); a wider tile needs no extra UB.
+        const bool fitsHistory = xQueSize >= HISTORY_FLOATS || stage1UsedCoreNum <= 32;
+        // CopyOut converts the stride between two tokens of the same core to uint32_t bytes.
+        const bool fitsStride =
+            tilingData->bs > 0 && tilingData->bs - 1 <= UINT32_MAX / (COMPACT_MATRIX_SIZE * sizeof(float));
+        batchStates_ = needGrad_ && rowFactor == 1 && tilingData->hcMult == COMPACT_HC_MULT &&
+                       tilingData->iterTimes == BATCH_ITERS && fitsHistory && fitsStride;
+        const int64_t castFloats = batchStates_ && xQueSize < HISTORY_FLOATS ? HISTORY_FLOATS : xQueSize;
         InitCommonBuffers(stage1UsedCoreNum, rowFactor);
 
         pipe->InitBuffer(mixesQue01, NUM_TWO,
@@ -472,7 +482,7 @@ private:
         pipe->InitBuffer(mixes01ReduceBuf, rowFactor * tilingData->hcMultAlign * NUM_TWO * sizeof(float));
         pipe->InitBuffer(premixBuf, rowFactor * tilingData->hcMultAlign * sizeof(float));
         pipe->InitBuffer(mixes02ReduceBuf, rowFactor * tilingData->hcMult * tilingData->hcMultAlign * sizeof(float));
-        pipe->InitBuffer(xCastBuf, xQueSize * sizeof(float));
+        pipe->InitBuffer(xCastBuf, castFloats * sizeof(float));
         pipe->InitBuffer(yCastBuf, rowFactor * RoundUp<T>(tilingData->dFactor) * sizeof(float));
 
         hcBase0Local = hcBaseBuf0.Get<float>();
@@ -908,6 +918,110 @@ private:
         }
     }
 
+    __aicore__ inline void IterateOriginal(int64_t curRowFactor, int64_t globalRowOffset)
+    {
+        for (int64_t iter = 1; iter < tilingData->iterTimes; iter++) {
+            LastDimReduceSumPerf(reduceLocal, combFragLocal, curRowFactor * tilingData->hcMult, tilingData->hcMult);
+            Adds(reduceLocal, reduceLocal, tilingData->hcEps, curRowFactor * tilingData->hcMult);
+
+            if (needGrad_) {
+                VToMTE3Sync();
+                CopyOut(reduceLocal,
+                        sumOutGm[((iter * NUM_TWO) * tilingData->bs + globalRowOffset) * tilingData->hcMult],
+                        curRowFactor, tilingData->hcMult);
+                MTE3ToVSync();
+            }
+
+            PipeBarrier<PIPE_V>();
+            DivABLastDimBrcInline<float, true>(combFragLocal, combFragLocal, reduceLocal, hcBrcbLocal1,
+                                               curRowFactor * tilingData->hcMult, tilingData->hcMult);
+
+            if (needGrad_) {
+                VToMTE3Sync();
+                CopyOut(combFragLocal,
+                        normOutGm[((iter * NUM_TWO) * tilingData->bs + globalRowOffset) * tilingData->hcMult *
+                                  tilingData->hcMult],
+                        curRowFactor * tilingData->hcMult, tilingData->hcMult);
+                MTE3ToVSync();
+            }
+
+            ReduceSumARAPerf(reduceLocal, combFragLocal, curRowFactor, tilingData->hcMult, tilingData->hcMult);
+            Adds(reduceLocal, reduceLocal, tilingData->hcEps, curRowFactor * tilingData->hcMultAlign);
+
+            if (needGrad_) {
+                int64_t sumOutBaseOffset =
+                    ((iter * NUM_TWO + 1) * tilingData->bs + globalRowOffset) * tilingData->hcMult;
+                VToMTE3Sync();
+                CopyOut(reduceLocal, sumOutGm[sumOutBaseOffset], curRowFactor, tilingData->hcMult);
+                MTE3ToVSync();
+            }
+
+            PipeBarrier<PIPE_V>();
+            DivABABrcInline(combFragLocal, combFragLocal, reduceLocal, curRowFactor, tilingData->hcMult,
+                            tilingData->hcMult);
+
+            if (needGrad_) {
+                int64_t normOutBaseOffset =
+                    ((iter * NUM_TWO + 1) * tilingData->bs + globalRowOffset) * tilingData->hcMult * tilingData->hcMult;
+                VToMTE3Sync();
+                CopyOut(combFragLocal, normOutGm[normOutBaseOffset], curRowFactor * tilingData->hcMult,
+                        tilingData->hcMult);
+                MTE3ToVSync();
+            }
+        }
+    }
+
+    // One token per vector core. Keep both row and column states, including the odd slots.
+    static constexpr int64_t COMPACT_HC_MULT = 4;
+    static constexpr int64_t COMPACT_MATRIX_SIZE = COMPACT_HC_MULT * COMPACT_HC_MULT;
+    static constexpr int64_t BATCH_ITERS = 20;
+    static constexpr int64_t SAVED_STEPS = (BATCH_ITERS - 1) * NUM_TWO;
+    static constexpr int64_t SUM_STRIDE = BLOCK_SIZE / sizeof(float);
+    static constexpr int64_t STATE_STRIDE = COMPACT_HC_MULT * SUM_STRIDE;
+    static constexpr int64_t HISTORY_FLOATS =
+        SAVED_STEPS * (SUM_STRIDE + STATE_STRIDE + COMPACT_MATRIX_SIZE) + SUM_STRIDE;
+    bool batchStates_ = false;
+
+    __aicore__ inline void BatchTrainingStates(int64_t token)
+    {
+        auto sums = xCastLocal;
+        auto states = sums[SAVED_STEPS * SUM_STRIDE];
+        auto packed = states[SAVED_STEPS * STATE_STRIDE];
+        auto mask = packed[SAVED_STEPS * COMPACT_MATRIX_SIZE].template ReinterpretCast<uint32_t>();
+        LocalTensor<float> prev = combFragLocal;
+        for (int64_t step = 0; step < SAVED_STEPS; step += NUM_TWO) {
+            auto rowSum = sums[step * SUM_STRIDE];
+            auto colSum = sums[(step + 1) * SUM_STRIDE];
+            auto row = states[step * STATE_STRIDE];
+            auto col = states[(step + 1) * STATE_STRIDE];
+            LastDimReduceSumPerf(rowSum, prev, COMPACT_HC_MULT, COMPACT_HC_MULT);
+            Adds(rowSum, rowSum, tilingData->hcEps, COMPACT_HC_MULT);
+            PipeBarrier<PIPE_V>();
+            DivABLastDimBrcInline<float, true>(row, prev, rowSum, hcBrcbLocal1, COMPACT_HC_MULT, COMPACT_HC_MULT);
+            PipeBarrier<PIPE_V>();
+            ReduceSumARAPerf(colSum, row, 1, COMPACT_HC_MULT, COMPACT_HC_MULT);
+            Adds(colSum, colSum, tilingData->hcEps, SUM_STRIDE);
+            PipeBarrier<PIPE_V>();
+            DivABABrcInline(col, row, colSum, 1, COMPACT_HC_MULT, COMPACT_HC_MULT);
+            PipeBarrier<PIPE_V>();
+            prev = col;
+        }
+        Copy(combFragLocal, prev, STATE_STRIDE, 1, {1, 1, 0, 0});
+        // Each block holds four probabilities followed by four padding elements.
+        Duplicate(mask, static_cast<uint32_t>(0x0F0F0F0F), SUM_STRIDE);
+        PipeBarrier<PIPE_V>();
+        uint64_t count = 0;
+        // A row/column pair occupies 64 floats. Reuse the same mask for every pair.
+        GatherMask(packed, states, mask, false, 0, {1, BATCH_ITERS - 1, 8, 0}, count);
+        int64_t offset = NUM_TWO * tilingData->bs + token;
+        VToMTE3Sync();
+        CopyOut(sums, sumOutGm[offset * COMPACT_HC_MULT], SAVED_STEPS, COMPACT_HC_MULT,
+                (tilingData->bs - 1) * COMPACT_HC_MULT);
+        CopyOut(packed, normOutGm[offset * COMPACT_MATRIX_SIZE], SAVED_STEPS, COMPACT_MATRIX_SIZE,
+                (tilingData->bs - 1) * COMPACT_MATRIX_SIZE);
+        MTE3ToVSync();
+    }
+
     __aicore__ inline void ProcessOriginal()
     {
         if ASCEND_IS_AIC {
@@ -1097,54 +1211,10 @@ private:
                 MTE3ToVSync();
             }
 
-            for (int64_t iter = 1; iter < tilingData->iterTimes; iter++) {
-                LastDimReduceSumPerf(reduceLocal, combFragLocal, curRowFactor * tilingData->hcMult, tilingData->hcMult);
-                Adds(reduceLocal, reduceLocal, tilingData->hcEps, curRowFactor * tilingData->hcMult);
-
-                if (needGrad_) {
-                    VToMTE3Sync();
-                    CopyOut(reduceLocal,
-                            sumOutGm[((iter * NUM_TWO) * tilingData->bs + globalRowOffset) * tilingData->hcMult],
-                            curRowFactor, tilingData->hcMult);
-                    MTE3ToVSync();
-                }
-
-                PipeBarrier<PIPE_V>();
-                DivABLastDimBrcInline<float, true>(combFragLocal, combFragLocal, reduceLocal, hcBrcbLocal1,
-                                                   curRowFactor * tilingData->hcMult, tilingData->hcMult);
-
-                if (needGrad_) {
-                    VToMTE3Sync();
-                    CopyOut(combFragLocal,
-                            normOutGm[((iter * NUM_TWO) * tilingData->bs + globalRowOffset) * tilingData->hcMult *
-                                      tilingData->hcMult],
-                            curRowFactor * tilingData->hcMult, tilingData->hcMult);
-                    MTE3ToVSync();
-                }
-
-                ReduceSumARAPerf(reduceLocal, combFragLocal, curRowFactor, tilingData->hcMult, tilingData->hcMult);
-                Adds(reduceLocal, reduceLocal, tilingData->hcEps, curRowFactor * tilingData->hcMultAlign);
-
-                if (needGrad_) {
-                    int64_t sumOutBaseOffset =
-                        ((iter * NUM_TWO + 1) * tilingData->bs + globalRowOffset) * tilingData->hcMult;
-                    VToMTE3Sync();
-                    CopyOut(reduceLocal, sumOutGm[sumOutBaseOffset], curRowFactor, tilingData->hcMult);
-                    MTE3ToVSync();
-                }
-
-                PipeBarrier<PIPE_V>();
-                DivABABrcInline(combFragLocal, combFragLocal, reduceLocal, curRowFactor, tilingData->hcMult,
-                                tilingData->hcMult);
-
-                if (needGrad_) {
-                    int64_t normOutBaseOffset = ((iter * NUM_TWO + 1) * tilingData->bs + globalRowOffset) *
-                                                tilingData->hcMult * tilingData->hcMult;
-                    VToMTE3Sync();
-                    CopyOut(combFragLocal, normOutGm[normOutBaseOffset], curRowFactor * tilingData->hcMult,
-                            tilingData->hcMult);
-                    MTE3ToVSync();
-                }
+            if (batchStates_) {
+                BatchTrainingStates(globalRowOffset);
+            } else {
+                IterateOriginal(curRowFactor, globalRowOffset);
             }
             mixesQue2.FreeTensor(mixes2Local);
             squareSumQue.template FreeTensor(squareSumOutLocal);
@@ -1156,9 +1226,6 @@ private:
             combFragQue.FreeTensor(combFragLocal);
         }
     }
-
-    static constexpr int64_t COMPACT_HC_MULT = 4;
-    static constexpr int64_t COMPACT_MATRIX_SIZE = COMPACT_HC_MULT * COMPACT_HC_MULT;
 
     TPipe* pipe;
     const MhcPreSinkhornTilingData* tilingData;
