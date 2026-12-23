@@ -51,14 +51,31 @@ public:
     using ScaleBType = typename BlockMmadMxOp::ScaleBType;
     using TupleShape = AscendC::Shape<int64_t, int64_t, int64_t>;
 
+    template <bool alignScaleWindow = false>
     __aicore__ inline void Init(TCubeTiling* __restrict matmulTiling)
     {
         uint64_t scaleFactorA = matmulTiling->mxTypePara & MX_SCALE_FACTOR_MASK;
         uint64_t scaleFactorB = (matmulTiling->mxTypePara >> MX_SCALE_FACTOR_BIT) & MX_SCALE_FACTOR_MASK;
         uint64_t kAL1 = static_cast<uint64_t>(matmulTiling->stepKa) * static_cast<uint64_t>(matmulTiling->baseK);
         uint64_t kBL1 = static_cast<uint64_t>(matmulTiling->stepKb) * static_cast<uint64_t>(matmulTiling->baseK);
-        uint64_t scaleKL1 = Cgmct::Gemm::Min(Cgmct::Gemm::Max(scaleFactorA * kAL1, scaleFactorB * kBL1),
-                                             static_cast<uint64_t>(matmulTiling->Ka));
+        const uint64_t scaleKAL1 = scaleFactorA * kAL1;
+        const uint64_t scaleKBL1 = scaleFactorB * kBL1;
+        uint64_t scaleKL1;
+        if constexpr (alignScaleWindow) {
+            // GMMIA budgets A/B scales separately and reloads them only at outer K boundaries.
+            scaleKL1 = Cgmct::Gemm::Min(scaleKAL1, scaleKBL1);
+            uint64_t outerKL1 = Cgmct::Gemm::Max(kAL1, kBL1);
+            if (scaleKL1 < outerKL1) {
+                outerKL1 = Cgmct::Gemm::Min(kAL1, kBL1);
+                kAL1 = outerKL1;
+                kBL1 = outerKL1;
+            }
+            scaleKL1 = scaleKL1 / outerKL1 * outerKL1;
+        } else {
+            scaleKL1 = Cgmct::Gemm::Max(scaleKAL1, scaleKBL1);
+        }
+        // Clamp after alignment so a short K still has a nonzero scale window.
+        scaleKL1 = Cgmct::Gemm::Min(scaleKL1, static_cast<uint64_t>(matmulTiling->Ka));
         typename BlockMmadMxOp::L1Params l1Params{kAL1, kBL1, scaleKL1, MX_L1_BUFFER_NUM};
         AscendC::Shape<int64_t, int64_t, int64_t> problemShape{matmulTiling->M, matmulTiling->N, matmulTiling->Ka};
         AscendC::Shape<int64_t, int64_t, int64_t> l0TileShape{matmulTiling->baseM, matmulTiling->baseN,

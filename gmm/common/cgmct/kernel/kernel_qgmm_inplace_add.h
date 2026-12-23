@@ -103,7 +103,6 @@ public:
     using TupleShape = typename BlockSchedulerOp::TupleShape; // m, n, k
     using BlockShape = AscendC::Shape<int64_t, int64_t, int64_t, int64_t>;
     using BlockCoord = AscendC::Coord<int64_t, int64_t, int64_t, int64_t>;
-    using BlockTupleShape = TupleShape;
     // order by {x1, x2, scale1, scale2, bias, y}
     using BlockOffset = AscendC::Shape<int64_t, int64_t, int64_t, int64_t, int64_t, int64_t>;
     // coordinate
@@ -125,7 +124,6 @@ public:
     AscendC::GlobalTensor<int64_t> groupListGm_;
     // shape
     TupleShape problemShape_{};
-    BlockTupleShape blockTupleShape_{};
     BlockOffset baseOffset_{0, 0, 0, 0, 0, 0};
     BlockOffset blockOffset_{0, 0, 0, 0, 0, 0};
     uint64_t preOffset_ = 0;
@@ -309,8 +307,6 @@ public:
     {
         Get<M_VALUE>(problemShape_) = params.gmmParams.matmulTiling->M;
         Get<N_VALUE>(problemShape_) = params.gmmParams.matmulTiling->N;
-        Get<M_VALUE>(blockTupleShape_) = params.gmmParams.matmulTiling->M;
-        Get<N_VALUE>(blockTupleShape_) = params.gmmParams.matmulTiling->N;
         cGlobal_.SetL2CacheHint(AscendC::CacheMode::CACHE_MODE_DISABLE);
         groupListGm_.SetGlobalBuffer(reinterpret_cast<__gm__ int64_t*>(params.mmadParams.groupListGmAddr));
     }
@@ -466,7 +462,7 @@ public:
         BlockMmadOp blockMmadOp;
         if ASCEND_IS_AIC {
             if constexpr (AscendC::Std::is_base_of_v<MatmulWithScale<>, typename BlockMmadBuilder::BlockMatmulPolicy>) {
-                blockMmadOp.Init(const_cast<TCubeTiling* __restrict>(params.gmmParams.matmulTiling));
+                blockMmadOp.template Init<isHiF4>(const_cast<TCubeTiling* __restrict>(params.gmmParams.matmulTiling));
             } else {
                 blockMmadOp.Init(const_cast<TCubeTiling* __restrict>(params.gmmParams.matmulTiling), GetTPipePtr());
             }
@@ -479,8 +475,9 @@ public:
                 continue;
             }
             if constexpr (isHiF4) {
-                Get<K_VALUE>(blockTupleShape_) = Get<K_VALUE>(problemShape_);
-                blockMmadOp.UpdateParamsForNextProblem(blockTupleShape_);
+                AscendC::Shape<int64_t, int64_t, int64_t> mmadProblemShape{
+                    Get<M_VALUE>(problemShape_), Get<N_VALUE>(problemShape_), Get<K_VALUE>(problemShape_)};
+                blockMmadOp.UpdateParamsForNextProblem(mmadProblemShape);
             }
             bs.UpdateNextProblem(problemShape_);
             ProcessSingleGroup(params, bs, blockMmadOp);
