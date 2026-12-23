@@ -41,7 +41,7 @@
     When x1 and x2 are INT8, and commQuantScale1Optional and commQuantScale2Optional are not empty:
 
     $$
-    matmulAddOutput = (x2ScaleOptional * x1ScaleOptional * (x1_{int8}@x2_{int8} + biasOptional_{int32}) + x3Optional);
+    matmulAddOutput = (x2Scale * x1ScaleOptional * (x1_{int8}@x2_{int8} + biasOptional_{int32}) + x3Optional);
     $$
 
     $$
@@ -58,10 +58,10 @@
 
   - Formula 2, per-channel quantization && per-tensor quantization:
 
-    x1 and x2 are INT8, x1ScaleOptional is absent, x2ScaleOptional is INT64/UINT64, biasOptional is optional and INT32, and out is BFLOAT16/FLOAT16:
+    x1 and x2 are INT8, x1ScaleOptional is absent, and x2Scale is INT64/UINT64. If you provide biasOptional, it must be INT32. The output is FLOAT16:
 
     $$
-    output = AllReduce((x1@x2 + biasOptional) * x2ScaleOptional + x3Optional)
+    output = AllReduce((x1@x2 + biasOptional) * x2Scale + x3Optional)
     $$
 
   - Formula 3, pertoken-perchannel quantization && pertoken-pertensor quantization:
@@ -69,31 +69,31 @@
     x1 and x2 are INT8, x1ScaleOptional is FLOAT32, x2Scale is FLOAT32/BFLOAT16, optional biasOptional is INT32, and out is FLOAT16/BFLOAT16:
 
     $$
-    output = AllReduce((x1@x2 + biasOptional) * x2ScaleOptional * x1ScaleOptional + x3Optional)
+    output = AllReduce((x1@x2 + biasOptional) * x2Scale * x1ScaleOptional + x3Optional)
     $$
 
   - Formula 4, MXFP quantization:
 
-    x1 and x2 are `FLOAT4_E2M1`/`FLOAT8_E4M3FN`/`FLOAT8_E5M2`, x1ScaleOptional is `FLOAT8_E8M0`, x2ScaleOptional is `FLOAT8_E8M0`, optional biasOptional is FLOAT32, and out is FLOAT16/BFLOAT16/FLOAT32:
+    x1 and x2 are `FLOAT4_E2M1`/`FLOAT8_E4M3FN`/`FLOAT8_E5M2`, x1ScaleOptional is `FLOAT8_E8M0`, x2Scale is `FLOAT8_E8M0`, optional biasOptional is FLOAT32, and out is FLOAT16/BFLOAT16/FLOAT32:
 
     $$
-    output = AllReduce((x1* x1ScaleOptional)@(x2* x2ScaleOptional) + biasOptional + x3Optional)
+    output = AllReduce((x1* x1ScaleOptional)@(x2* x2Scale) + biasOptional + x3Optional)
     $$
 
   - Formula 5, perchannel quantization && pertensor quantization:
 
-    x1 and x2 are `FLOAT8_E4M3FN`/`FLOAT8_E5M2`/HIFLOAT8, x2ScaleOptional is UINT/INT64, optional bias is FLOAT32, and out is FLOAT16/BFLOAT16/FLOAT32:
+    x1 and x2 are `FLOAT8_E4M3FN`/`FLOAT8_E5M2`/HIFLOAT8, x2Scale is UINT/INT64, optional bias is FLOAT32, and out is FLOAT16/BFLOAT16/FLOAT32:
 
   $$
-  output = AllReduce((x1@x2 + biasOptional) * x2ScaleOptional  + x3Optional)
+  output = AllReduce((x1@x2 + biasOptional) * x2Scale  + x3Optional)
   $$
 
   - Formula 6, pertoken-perchannel quantization && pertoken-pertensor quantization:
 
-    x1 and x2 are `FLOAT8_E4M3FN`/`FLOAT8_E5M2`/HIFLOAT8, x1ScaleOptional is FLOAT32, x2ScaleOptional is FLOAT32, optional bias is FLOAT32, and out is FLOAT16/BFLOAT16/FLOAT32:
+    x1 and x2 are `FLOAT8_E4M3FN`/`FLOAT8_E5M2`/HIFLOAT8, x1ScaleOptional is FLOAT32, x2Scale is FLOAT32, optional bias is FLOAT32, and out is FLOAT16/BFLOAT16/FLOAT32:
 
     $$
-    output = AllReduce((x1@x2 + biasOptional) * x2ScaleOptional * x1ScaleOptional + x3Optional)
+    output = AllReduce((x1@x2 + biasOptional) * x2Scale * x1ScaleOptional + x3Optional)
     $$
 
   - Formula 7, perblock-perblock quantization:
@@ -109,7 +109,7 @@
     x1 and x2 are `FLOAT8_E4M3FN`/`FLOAT8_E5M2`, x1ScaleOptional is FLOAT32, x2Scale is FLOAT32, optional biasOptional is FLOAT32, commQuantMode is 1, and out is FLOAT16/BFLOAT16/FLOAT32:
 
     $$
-    matmulAddOutput_{fp32} = (x2ScaleOptional * x1ScaleOptional * (x1_{fp8}@x2_{fp8} + biasOptional_{fp32}) + x3Optional);
+    matmulAddOutput_{fp32} = (x2Scale * x1ScaleOptional * (x1_{fp8}@x2_{fp8} + biasOptional_{fp32}) + x3Optional);
     $$
 
     $$
@@ -159,7 +159,7 @@ aclnnStatus aclnnQuantMatmulAllReduceV4GetWorkspaceSize(
     const aclTensor *biasOptional,
     const aclTensor *x3Optional,
     const aclTensor *x1ScaleOptional,
-    const aclTensor *x2ScaleOptional,
+    const aclTensor *x2Scale,
     const aclTensor *commQuantScale1Optional,
     const aclTensor *commQuantScale2Optional,
     const char      *group,
@@ -228,7 +228,7 @@ aclnnStatus aclnnQuantMatmulAllReduceV4(
         </tr>
         <tr>
           <td>biasOptional</td>
-          <td>Input</td>
+          <td>Optional input</td>
           <td>Bias offset, corresponding to biasOptional in the formula.</td>
           <td><ul><li>The current version supports only one-dimensional inputs.</li></ul></td>
           <td>INT32, FLOAT32</td>
@@ -238,9 +238,9 @@ aclnnStatus aclnnQuantMatmulAllReduceV4(
         </tr>
         <tr>
           <td>x3Optional</td>
-          <td>Input</td>
+          <td>Optional input</td>
           <td>Add computation after the MatMul computation, that is, x3Optional in the formula.</td>
-          <td><ul><li>In low-bit communication scenarios, only the output BFLOAT16 case is supported, and only non-empty inputs are supported. The data type and dimensions must be consistent with those of output.</li></ul></td>
+          <td><ul><li>You can pass <code>nullptr</code>. If you provide a Tensor, it must be non-empty and have the same data type and shape as output.</li><li>INT8 low-bit communication supports FLOAT16 or BFLOAT16 output. See the data type combinations for the corresponding product.</li></ul></td>
           <td>FLOAT16, BFLOAT16, FLOAT32</td>
           <td>ND</td>
           <td>2-3</td>
@@ -248,7 +248,7 @@ aclnnStatus aclnnQuantMatmulAllReduceV4(
         </tr>
         <tr>
           <td>x1ScaleOptional</td>
-          <td>Input</td>
+          <td>Optional input</td>
           <td>Pertoken dequantization coefficient after the MatMul computation, that is, x1ScaleOptional in the formula.</td>
           <td><ul><li>In the pertoken scenario, if x1 is (b, m, k), the shape is (b*m); if x1 is (m, k), the shape is (m).</li><li>In the perblock scenario, if x1 is (b, m, k), the shape is [b, ceilDiv(m, 128), ceilDiv(k, 128)]; if x1 is (m, k), the shape is [ceilDiv(m, 128), ceilDiv(k, 128)].</li><li>If the data type is FLOAT8_E8M0, the shape is [m, ceilDiv(k, 64), 2]. If x1 is FLOAT4_E2M1, ceilDiv(k, 32) must be an even number.</li></ul></td>
           <td>FLOAT32, FLOAT8_E8M0</td>
@@ -257,10 +257,10 @@ aclnnStatus aclnnQuantMatmulAllReduceV4(
           <td>√</td>
         </tr>
         <tr>
-          <td>x2ScaleOptional</td>
+          <td>x2Scale</td>
           <td>Input</td>
           <td>Dequantization coefficient after MatMul computation, that is, x2Scale in the formula.</td>
-          <td><ul><li>The shape is (1) in the pertensor use case, and (n)/(1, n) in the perchannel use case.</li><li>When the input is int8 and the output is BFLOAT16, directly pass x2ScaleOptional of the BFLOAT16 type to this API.</li><li>When the output is FLOAT16 and the input is INT8, if x1ScaleOptional is not empty, directly pass x2ScaleOptional of the FLOAT32 type to this API; if x1ScaleOptional is empty, call the aclnn API of the TransQuantParamV2 operator in advance to convert x2ScaleOptional to the INT64/UINT64 data type.</li><li>When the data type is FLOAT8_E8M0, only transposition is supported, and the shape is [n, ceilDiv(k, 64), 2].</li> <li>When x2 is FLOAT4_E2M1, ensure that ceilDiv(k, 32) is an even number.</li><li>In the perblock use case, the shape of x2 is [ceilDiv(k, 128), ceilDiv(n, 128)]. When x2 is transposed, the shape of x2ScaleOptional is [ceilDiv(n, 128), ceilDiv(k, 128)].</li><li>When the dtype is FLOAT8_E8M0, the ceilDiv(k, 64) axis cannot be 1.</li></ul></td>
+          <td><ul><li>The shape is (1) in the pertensor use case, and (n)/(1, n) in the perchannel use case.</li><li>When the input is int8 and the output is BFLOAT16, directly pass x2Scale of the BFLOAT16 type to this API.</li><li>When the output is FLOAT16 and the input is INT8, if x1ScaleOptional is not empty, directly pass x2Scale of the FLOAT32 type to this API; if x1ScaleOptional is empty, call the aclnn API of the TransQuantParamV2 operator in advance to convert x2Scale to the INT64/UINT64 data type.</li><li>When the data type is FLOAT8_E8M0, only transposition is supported, and the shape is [n, ceilDiv(k, 64), 2].</li> <li>When x2 is FLOAT4_E2M1, ensure that ceilDiv(k, 32) is an even number.</li><li>In the perblock use case, the shape of x2 is [ceilDiv(k, 128), ceilDiv(n, 128)]. When x2 is transposed, the shape of x2Scale is [ceilDiv(n, 128), ceilDiv(k, 128)].</li><li>When the dtype is FLOAT8_E8M0, the ceilDiv(k, 64) axis cannot be 1.</li></ul></td>
           <td>INT64, UINT64, FLOAT32, BFLOAT16, FLOAT8_E8M0</td>
           <td>ND</td>
           <td>1-3</td>
@@ -268,9 +268,9 @@ aclnnStatus aclnnQuantMatmulAllReduceV4(
         </tr>
         <tr>
           <td>commQuantScale1Optional</td>
-          <td>Input</td>
+          <td>Optional input</td>
           <td>Perchannel quantization coefficient after MatMul+Add computation, that is, commQuantScale1Optional in the formula.</td>
-          <td><ul><li>Supported only when the input is of the int8 data type in the current version. Pass an empty tensor in other use cases.</li><li>When x2 is (k, n), the shape can be (n) or (1,n).</li></ul></td>
+          <td><ul><li>The current version supports this parameter only when the input type is int8. Pass a null pointer in other cases.</li><li>When x2 is (k, n), the shape can be (n) or (1, n).</li></ul></td>
           <td>BFLOAT16, FLOAT16</td>
           <td>ND</td>
           <td>1-2</td>
@@ -278,9 +278,9 @@ aclnnStatus aclnnQuantMatmulAllReduceV4(
         </tr>
         <tr>
           <td>commQuantScale2Optional</td>
-          <td>Input</td>
+          <td>Optional input</td>
           <td>Perchannel quantization scale after AllGather computation, that is, commQuantScale2Optional in the formula.</td>
-          <td><ul><li>Supported only when the input is of the int8 data type in the current version. Pass an empty tensor in other use cases.</li><li>When x2 is (k, n), the shape can be (n) or (1,n).</li></ul></td>
+          <td><ul><li>The current version supports this parameter only when the input type is int8. Pass a null pointer in other cases.</li><li>When x2 is (k, n), the shape can be (n) or (1, n).</li></ul></td>
           <td>BFLOAT16, FLOAT16</td>
           <td>ND</td>
           <td>1-2</td>
@@ -470,7 +470,7 @@ aclnnStatus aclnnQuantMatmulAllReduceV4(
   <!-- end id10 -->
 
 - MC2 is disabled in the incremental use case and enabled in the full use case.
-- The input x1 can be 2-dimensional or 3-dimensional, with its shape being (b, s, k) or (m, k). x2 must be 2-dimensional, with its shape being (k, n). The k axis must satisfy the mm operator input requirements, meaning the k axes must be equal.
+- The input x1 can be 2-dimensional or 3-dimensional, with its shape being (b, s, k) or (m, k). x2 must be 2-dimensional, with its shape being (k, n). The reduction dimension k must have the same length in x1 and x2 and satisfy the MatMul operator input requirements.
 - In quantization scenarios, the n axis of x2 cannot be 1. When the dtype of x2Scale is FLOAT8_E8M0, the ceilDiv(k, 64) axis in shape [n, ceilDiv(k, 64), 2] cannot be 1. The pertensor shape (1) is not affected by this constraint.
 - The size of m must not exceed 2147483647. The last dimension size of x1 and x2 must not exceed 65535. The last dimension of x1 refers to k, and the last dimension of x2 refers to k when transposed or n when not transposed.
 - The passed x1, x2, x2Scale, or output must not be null pointers.
@@ -508,7 +508,7 @@ The input and output support the following data type combinations:
         <th>biasOptional</th>
         <th>x3Optional</th>
         <th>x1ScaleOptional</th>
-        <th>x2ScaleOptional</th>
+        <th>x2Scale</th>
         <th>commQuantScale1Optional</th>
         <th>commQuantScale2Optional</th>
         <th>output</th>
@@ -568,7 +568,7 @@ The input and output support the following data type combinations:
         <th>biasOptional</th>
         <th>x3Optional</th>
         <th>x1ScaleOptional</th>
-        <th>x2ScaleOptional</th>
+        <th>x2Scale</th>
         <th>commQuantScale1Optional</th>
         <th>commQuantScale2Optional</th>
         <th>output</th>
@@ -624,7 +624,7 @@ The input and output support the following data type combinations:
         <th>biasOptional</th>
         <th>x3Optional</th>
         <th>x1ScaleOptional</th>
-        <th>x2ScaleOptional</th>
+        <th>x2Scale</th>
         <th>output</th>
         <th>Restriction</th>
         </tr>
@@ -672,7 +672,7 @@ The input and output support the following data type combinations:
         <th>biasOptional</th>
         <th>x3Optional</th>
         <th>x1ScaleOptional</th>
-        <th>x2ScaleOptional</th>
+        <th>x2Scale</th>
         <th>output</th>
         <th>Restriction</th>
         </tr>
@@ -720,7 +720,7 @@ The input and output support the following data type combinations:
         <th>biasOptional</th>
         <th>x3Optional</th>
         <th>x1ScaleOptional</th>
-        <th>x2ScaleOptional</th>
+        <th>x2Scale</th>
         <th>output</th>
         <th>Restriction</th>
         </tr>
@@ -910,7 +910,7 @@ NOTE: This sample code calls some APIs of the HCCL collective communication libr
       aclTensor *x1 = nullptr;
       aclTensor *x2 = nullptr;
       aclTensor *bias = nullptr;
-      aclTensor *x2ScaleOptional = nullptr;
+      aclTensor *x2Scale = nullptr;
       aclTensor *x1Scale = nullptr;
       aclTensor *commQuantScale1 = nullptr;
       aclTensor *commQuantScale2 = nullptr;
@@ -954,7 +954,7 @@ NOTE: This sample code calls some APIs of the HCCL collective communication libr
       ret = CreateAclTensor(biasHostData, biasShape, &biasDeviceAddr, aclDataType::ACL_INT32, &bias);
       CHECK_RET(ret == ACL_SUCCESS, return ret);
       ret = CreateAclTensor(dequantScaleHostData, dequantScaleShape, &dequantScaleDeviceAddr,
-                            aclDataType::ACL_FLOAT, &x2ScaleOptional);
+                            aclDataType::ACL_FLOAT, &x2Scale);
       CHECK_RET(ret == ACL_SUCCESS, return ret);
       ret = CreateAclTensor(x1ScaleHostData, x1ScaleShape, &x1ScaleDeviceAddr,
                             aclDataType::ACL_FLOAT, &x1Scale);
@@ -970,7 +970,7 @@ NOTE: This sample code calls some APIs of the HCCL collective communication libr
       ret = CreateAclTensor(outHostData, outShape, &outDeviceAddr, aclDataType::ACL_FLOAT16, &out);
       CHECK_RET(ret == ACL_SUCCESS, return ret);
       // Call the first-phase API.
-      ret = aclnnQuantMatmulAllReduceV4GetWorkspaceSize(x1, x2, bias, x3, x1Scale, x2ScaleOptional,
+      ret = aclnnQuantMatmulAllReduceV4GetWorkspaceSize(x1, x2, bias, x3, x1Scale, x2Scale,
                                                         commQuantScale1, commQuantScale2, hcom_name,
                                                         "sum", commTurn, streamMode, 0, 0, out,
                                                         &workspaceSize, &executor);
@@ -998,8 +998,8 @@ NOTE: This sample code calls some APIs of the HCCL collective communication libr
       if (bias != nullptr) {
           aclDestroyTensor(bias);
       }
-      if (x2ScaleOptional != nullptr) {
-          aclDestroyTensor(x2ScaleOptional);
+      if (x2Scale != nullptr) {
+          aclDestroyTensor(x2Scale);
       }
       if (x1Scale != nullptr) {
           aclDestroyTensor(x1Scale);

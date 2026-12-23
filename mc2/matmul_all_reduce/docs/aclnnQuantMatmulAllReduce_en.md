@@ -27,7 +27,7 @@
 
 ## Description
 
-- **Description**: Performs MatMul computation on the quantized inputs x1 and x2, then performs Dequant computation, then performs an Add operation with x3, and finally performs an AllReduce computation. Supports per-tensor and per-channel quantization modes.
+- **Description**: Performs MatMul computation on the quantized inputs x1 and x2, then performs Dequant computation, then performs an Add operation with x3, and finally performs an AllReduce computation. The API supports pertensor and perchannel quantization modes.
 - **Formula**:
 
   $$
@@ -132,7 +132,7 @@ aclnnStatus aclnnQuantMatmulAllReduce(
           <td>dequantScale</td>
           <td>Input</td>
           <td>Dequantization coefficient after MatMul computation, that is, dequantScale in the formula.</td>
-          <td>Shape is (1) in per tensor mode and (n)/(1, n) in per channel mode</td>
+          <td>Shape is (1) in pertensor mode and (n)/(1, n) in perchannel mode</td>
           <td>INT64, UINT64, BFLOAT16</td>
           <td>ND</td>
           <td>2</td>
@@ -349,6 +349,13 @@ NOTE: The sample code calls some APIs of the HCCL collective communication libra
     #include <iostream>
     #include <vector>
     #include <thread>
+    #include <cstdint>
+    #include <cstdio>
+    #include <functional>
+    #include <memory>
+    #include <new>
+    #include <string>
+    #include "acl/acl.h"
     #include "hccl/hccl.h"
     #include "aclnn/opdev/fp16_t.h"
     #include "aclnnop/aclnn_trans_matmul_weight.h"
@@ -360,7 +367,7 @@ NOTE: The sample code calls some APIs of the HCCL collective communication libra
         do {                                                                                                   \
             auto retcode = ret;                                                                                \
             if (retcode != ACL_SUCCESS) {                                                                      \
-                printf("[ERROR] acl interface return err %s:%d, retcode: %d \n", __FILE__, __LINE__, retcode); \
+                std::printf("[ERROR] acl interface return err %s:%d, retcode: %d \n", __FILE__, __LINE__, retcode); \
                 return retcode;                                                                                \
             }                                                                                                  \
         } while (0)
@@ -374,7 +381,7 @@ NOTE: The sample code calls some APIs of the HCCL collective communication libra
 
     #define LOG_PRINT(message, ...)     \
     do {                              \
-        printf(message, ##__VA_ARGS__); \
+        std::printf(message, ##__VA_ARGS__); \
     } while (0)
 
     struct Args {
@@ -427,10 +434,10 @@ NOTE: The sample code calls some APIs of the HCCL collective communication libra
         void *transWorkspaceAddr = nullptr;
         ret = aclnnTransMatmulWeightGetWorkspaceSize(*tensor, &transWorkspaceSize, &executor);
         CHECK_RET(ret == ACL_SUCCESS && transWorkspaceSize > 0,
-                printf("[ERROR] aclnnTransMatmulWeightGetWorkspaceSize failed. ret = %d \n", ret); return ret);
+                std::printf("[ERROR] aclnnTransMatmulWeightGetWorkspaceSize failed. ret = %d \n", ret); return ret);
         ACL_CHECK(aclrtMalloc(&transWorkspaceAddr, transWorkspaceSize, ACL_MEM_MALLOC_HUGE_FIRST));
         ret = aclnnTransMatmulWeight(transWorkspaceAddr, transWorkspaceSize, executor, args.stream);
-        CHECK_RET(ret == ACL_SUCCESS, printf("[ERROR] aclnnTransMatmulWeight failed. ret = %d \n", ret);return ret);
+        CHECK_RET(ret == ACL_SUCCESS, std::printf("[ERROR] aclnnTransMatmulWeight failed. ret = %d \n", ret);return ret);
         ACL_CHECK(aclrtSynchronizeStreamWithTimeout(args.stream, 20000));
 
         return 0;

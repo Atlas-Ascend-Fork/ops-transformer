@@ -41,13 +41,13 @@ aclnnStatus aclnnMatmulAllReduceGetWorkspaceSize(
     const aclTensor *x1,
     const aclTensor *x2,
     const aclTensor *bias,
-    const char*     group,
+    const char      *group,
     const char      *reduceOp,
-    int64_t         commTurn,
-    int64_t         streamMode,
+    int64_t          commTurn,
+    int64_t          streamMode,
     const aclTensor *output,
     uint64_t        *workspaceSize,
-    aclOpExecutor   **executor)
+    aclOpExecutor  **executor)
 ```
 
 ```cpp
@@ -102,7 +102,7 @@ aclnnStatus aclnnMatmulAllReduce(
           <td>BFLOAT16、FLOAT16</td>
           <td>ND</td>
           <td>2</td>
-          <td>×</td>
+          <td>√</td>
         </tr>
         <tr>
           <td>bias</td>
@@ -191,7 +191,7 @@ aclnnStatus aclnnMatmulAllReduce(
 
     返回aclnnStatus状态码，具体参见[aclnn返回码](../../../docs/zh/context/aclnn_return_code.md)。
 
-    第一阶段接口完成入参校验，出现以下场景时报错：
+    第一段接口完成入参校验，出现以下场景时报错：
 
     <table style="undefined;table-layout: fixed; width: 1149px"><colgroup>
     <col style="width: 282px">
@@ -311,6 +311,12 @@ aclnnStatus aclnnMatmulAllReduce(
     #include <iostream>
     #include <vector>
     #include <thread>
+    #include <cstdint>
+    #include <cstdio>
+    #include <functional>
+    #include <memory>
+    #include <new>
+    #include "acl/acl.h"
     #include "hccl/hccl.h"
     #include "aclnn/opdev/fp16_t.h"
     #include "aclnnop/aclnn_matmul_all_reduce.h"
@@ -326,11 +332,11 @@ aclnnStatus aclnnMatmulAllReduce(
 
     #define LOG_PRINT(message, ...)     \
     do {                              \
-        printf(message, ##__VA_ARGS__); \
+        std::printf(message, ##__VA_ARGS__); \
     } while (0)
 
-    int64_t GetShapeSize(const std::vector<int64_t> &shape) {
-        int64_t shapeSize = 1;
+    std::int64_t GetShapeSize(const std::vector<std::int64_t> &shape) {
+        std::int64_t shapeSize = 1;
         for (auto i: shape) {
             shapeSize *= i;
         }
@@ -338,7 +344,7 @@ aclnnStatus aclnnMatmulAllReduce(
     }
 
     template<typename T>
-    int CreateAclTensor(const std::vector<T> &hostData, const std::vector<int64_t> &shape, void **deviceAddr,
+    int CreateAclTensor(const std::vector<T> &hostData, const std::vector<std::int64_t> &shape, void **deviceAddr,
                         aclDataType dataType, aclTensor **tensor) {
         auto size = GetShapeSize(shape) * sizeof(T);
         // 调用aclrtMalloc申请device侧内存
@@ -348,8 +354,8 @@ aclnnStatus aclnnMatmulAllReduce(
         ret = aclrtMemcpy(*deviceAddr, size, hostData.data(), size, ACL_MEMCPY_HOST_TO_DEVICE);
         CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclrtMemcpy failed. ERROR: %d\n", ret); return ret);
         // 计算连续tensor的strides
-        std::vector<int64_t> strides(shape.size(), 1);
-        for (int64_t i = shape.size() - 2; i >= 0; i--) {
+        std::vector<std::int64_t> strides(shape.size(), 1);
+        for (std::int64_t i = shape.size() - 2; i >= 0; i--) {
             strides[i] = shape[i + 1] * strides[i + 1];
         }
         // 调用aclCreateTensor接口创建aclTensor
@@ -359,7 +365,7 @@ aclnnStatus aclnnMatmulAllReduce(
     }
 
     struct Args {
-        uint32_t rankId;
+        std::uint32_t rankId;
         HcclComm hcclComm;
         aclrtStream stream;
         aclrtContext context;
@@ -375,10 +381,10 @@ aclnnStatus aclnnMatmulAllReduce(
         LOG_PRINT("[INFO] rank %d hcom: %s stream: %p, context : %p\n", args.rankId, hcom_name, args.stream,
                 args.context);
 
-        std::vector<int64_t> x1Shape = {32, 64};
-        std::vector<int64_t> x2Shape = {64, 128};
-        std::vector<int64_t> biasShape = {128};
-        std::vector<int64_t> outShape = {32, 128};
+        std::vector<std::int64_t> x1Shape = {32, 64};
+        std::vector<std::int64_t> x2Shape = {64, 128};
+        std::vector<std::int64_t> biasShape = {128};
+        std::vector<std::int64_t> outShape = {32, 128};
         void *x1DeviceAddr = nullptr;
         void *x2DeviceAddr = nullptr;
         void *biasDeviceAddr = nullptr;
@@ -388,9 +394,9 @@ aclnnStatus aclnnMatmulAllReduce(
         aclTensor *bias = nullptr;
         aclTensor *out = nullptr;
 
-        int64_t commTurn = 0;
-        int64_t streamMode = 1;
-        uint64_t workspaceSize = 0;
+        std::int64_t commTurn = 0;
+        std::int64_t streamMode = 1;
+        std::uint64_t workspaceSize = 0;
         aclOpExecutor *executor;
         void *workspaceAddr = nullptr;
 
@@ -465,7 +471,7 @@ aclnnStatus aclnnMatmulAllReduce(
 
     int main(int argc, char *argv[]) {
         int ret;
-        int32_t devices[ndev];
+        std::int32_t devices[ndev];
         for (int i = 0; i < ndev; i++) {
             devices[i] = i;
         }
@@ -482,7 +488,7 @@ aclnnStatus aclnnMatmulAllReduce(
         Args args[ndev];
         aclrtStream stream[ndev];
         aclrtContext context[ndev];
-        for (uint32_t rankId = 0; rankId < ndev; rankId++) {
+        for (std::uint32_t rankId = 0; rankId < ndev; rankId++) {
             ret = aclrtSetDevice(rankId);
             CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclrtSetDevice failed. ERROR: %d\n", ret); return ret);
             ret = aclrtCreateContext(&context[rankId], rankId);
@@ -492,14 +498,14 @@ aclnnStatus aclnnMatmulAllReduce(
         }
         // 启动多线程
         std::vector<std::unique_ptr<std::thread>> threads(ndev);
-        for (uint32_t rankId = 0; rankId < ndev; rankId++) {
+        for (std::uint32_t rankId = 0; rankId < ndev; rankId++) {
             args[rankId].rankId = rankId;
             args[rankId].hcclComm = comms[rankId];
             args[rankId].stream = stream[rankId];
             args[rankId].context = context[rankId];
             threads[rankId].reset(new(std::nothrow) std::thread(&launchOneThreadMatmulAllReduce, std::ref(args[rankId])));
         }
-        for (uint32_t rankId = 0; rankId < ndev; rankId++) {
+        for (std::uint32_t rankId = 0; rankId < ndev; rankId++) {
             threads[rankId]->join();
         }
         aclFinalize();

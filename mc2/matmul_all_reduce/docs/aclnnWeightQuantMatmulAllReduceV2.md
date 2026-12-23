@@ -330,7 +330,7 @@ aclnnStatus aclnnWeightQuantMatmulAllReduceV2(
 - 通信引擎commMode支持度：
 
   <!-- npu="910b" id7 -->
-  - <term>Atlas A2系列产品</term>：目前不支持指定通信引擎，commMode仅允许输入为"ai_cpu"，使用AI CPU通信引擎。
+  - <term>Atlas A2系列产品</term>：commMode允许传入`nullptr`或`"ai_cpu"`，两者均使用AI CPU通信引擎。
   <!-- end id7 -->
   <!-- npu="950" id8 -->
   - <term>Ascend 950PR&950DT系列产品</term>：目前通信引擎支持AI CPU和CCU，commMode允许输入为"ai_cpu"或者"ccu"。CCU仅支持单机UB域内互联，AI CPU可支持跨机UB域内互联。
@@ -516,7 +516,7 @@ aclnnStatus aclnnWeightQuantMatmulAllReduceV2(
   #include <string.h>
   #include "hccl/hccl.h"
   #include "aclnn/opdev/fp16_t.h"
-  #include "aclnnop/aclnn_weight_quant_matmul_all_reduce.h"
+  #include "aclnnop/aclnn_weight_quant_matmul_all_reduce_v2.h"
 
   int ndev = 2;
 
@@ -640,7 +640,7 @@ aclnnStatus aclnnWeightQuantMatmulAllReduceV2(
       CHECK_RET(ret == ACL_SUCCESS, return ret);
       // 调用第一段接口
       ret = aclnnWeightQuantMatmulAllReduceV2GetWorkspaceSize(x1, x2, bias, antiquantScale, antiquantOffset, x3, hcom_name,
-                                                              "sum", "", commTurn, streamMode, antiquantGroupSize, out,
+                                                              "sum", "ai_cpu", commTurn, streamMode, antiquantGroupSize, out,
                                                               &workspaceSize, &executor);
       CHECK_RET(ret == ACL_SUCCESS,
               LOG_PRINT("aclnnWeightQuantMatmulAllReduceV2GetWorkspaceSize failed. ERROR: %d\n", ret); return ret);

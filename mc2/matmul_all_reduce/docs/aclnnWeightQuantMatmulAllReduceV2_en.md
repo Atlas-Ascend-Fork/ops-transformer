@@ -328,7 +328,7 @@ aclnnStatus aclnnWeightQuantMatmulAllReduceV2(
 - Communication Engine commMode support:
 
   <!-- npu="910b" id7 -->
-  - <term>Atlas A2 products</term>: Currently, specifying the communication engine is not supported. commMode only accepts "ai_cpu", which uses the AICPU communication engine.
+  - <term>Atlas A2 products</term>: commMode accepts `nullptr` or `"ai_cpu"`. Both use the AI CPU communication engine.
   <!-- end id7 -->
   <!-- npu="950" id8 -->
   - <term>Ascend 950PR&950DT products</term>: Currently, the communication engine supports AICPU and CCU, and commMode accepts "ai_cpu" or "ccu". CCU only supports interconnection within the UB domain of a single device, while AICPU supports interconnection within the UB domain across devices.
@@ -511,7 +511,7 @@ NOTE: This sample code calls some HCCL collective communication library APIs: Hc
   #include <string.h>
   #include "hccl/hccl.h"
   #include "aclnn/opdev/fp16_t.h"
-  #include "aclnnop/aclnn_weight_quant_matmul_all_reduce.h"
+  #include "aclnnop/aclnn_weight_quant_matmul_all_reduce_v2.h"
 
   int ndev = 2;
 
@@ -635,7 +635,7 @@ NOTE: This sample code calls some HCCL collective communication library APIs: Hc
       CHECK_RET(ret == ACL_SUCCESS, return ret);
       // Call the first-phase API.
       ret = aclnnWeightQuantMatmulAllReduceV2GetWorkspaceSize(x1, x2, bias, antiquantScale, antiquantOffset, x3, hcom_name,
-                                                              "sum", "", commTurn, streamMode, antiquantGroupSize, out,
+                                                              "sum", "ai_cpu", commTurn, streamMode, antiquantGroupSize, out,
                                                               &workspaceSize, &executor);
       CHECK_RET(ret == ACL_SUCCESS,
               LOG_PRINT("aclnnWeightQuantMatmulAllReduceV2GetWorkspaceSize failed. ERROR: %d\n", ret); return ret);

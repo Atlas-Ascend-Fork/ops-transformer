@@ -194,7 +194,7 @@ aclnnStatus aclnnWeightQuantMatmulAllReduce(
           <td>antiquantGroupSize</td>
           <td>Input</td>
           <td>groupSize input for the dequantization computation on x2 in pergroup pseudo-quantization mode.</td>
-          <td><ul><li>This parameter is required in pergroup quantization scenarios. The value ranges [32,min(k-1,INT_MAX)] and must be a multiple of 32; the value range of k is the same as that of the mm API, that is, [1,65535].</li><li>Only 0 is supported in non-pergroup quantization scenarios.</li></ul></td>
+          <td><ul><li>For non-empty inputs, k ranges from 1 to 65535. The pergroup quantization mode requires k greater than 32. Set antiquantGroupSize to a multiple of 32 in [32, min(k-1, INT_MAX)]. For k = 0, see empty Tensor support in <a href="#constraints">Constraints</a>.</li><li>For quantization modes other than pergroup, pass 0.</li></ul></td>
           <td>INT64</td>
           <td>-</td>
           <td>-</td>
@@ -481,9 +481,21 @@ NOTE: The sample code calls some HCCL collective communication library APIs: Hcc
 - <term>Atlas A2 products</term>, <term>Ascend 950PR&950DT products</term>:
 
   ```Cpp
+  // Use the two-phase API to run per-channel weight-quantized MatMul (FLOAT16 × INT8) and AllReduce on two cards.
+  // The shape of x1 is (32, 64) and the shape of x2 is (64, 128). The shape of bias, antiquantScale, and antiquantOffset is (128).
+  // The shape of x3 and output is (32, 128). The output is AllReduce(x1 @ ((x2 + antiquantOffset) * antiquantScale) + bias + x3).
+  // main initializes ACL and HCCL. HcclGetCommName retrieves the communicator name.
+  // Pass "sum" for reduceOp, 0 for commTurn, 1 for streamMode, and 0 for antiquantGroupSize.
+
   #include <iostream>
   #include <vector>
   #include <thread>
+  #include <cstdint>
+  #include <cstdio>
+  #include <functional>
+  #include <memory>
+  #include <new>
+  #include "acl/acl.h"
   #include <string.h>
   #include "hccl/hccl.h"
   #include "aclnn/opdev/fp16_t.h"
@@ -500,7 +512,7 @@ NOTE: The sample code calls some HCCL collective communication library APIs: Hcc
 
   #define LOG_PRINT(message, ...)     \
   do {                              \
-      printf(message, ##__VA_ARGS__); \
+      std::printf(message, ##__VA_ARGS__); \
   } while (0)
 
   int64_t GetShapeSize(const std::vector<int64_t> &shape) {
@@ -539,7 +551,7 @@ NOTE: The sample code calls some HCCL collective communication library APIs: Hcc
       aclrtContext context;
   };
 
-  int launchOneThreadweightQuantmatmulAllReduce(Args &args) {
+  int launchOneThreadWeightQuantMatmulAllReduce(Args &args) {
       int ret;
       ret = aclrtSetCurrentContext(args.context);
       CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclrtSetCurrentContext failed. ERROR: %d\n", ret); return ret);
@@ -715,7 +727,7 @@ NOTE: The sample code calls some HCCL collective communication library APIs: Hcc
           args[rankId].stream = stream[rankId];
           args[rankId].context = context[rankId];
           threads[rankId].reset(
-                  new(std::nothrow) std::thread(&launchOneThreadweightQuantmatmulAllReduce, std::ref(args[rankId])));
+                  new(std::nothrow) std::thread(&launchOneThreadWeightQuantMatmulAllReduce, std::ref(args[rankId])));
       }
       for (uint32_t rankId = 0; rankId < ndev; rankId++) {
           threads[rankId]->join();

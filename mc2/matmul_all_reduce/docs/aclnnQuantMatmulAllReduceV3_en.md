@@ -27,40 +27,40 @@
 
 ## Description
 
-- **Description**: The `aclnnQuantMatmulAllReduceV3` API extends the function of the `aclnnQuantMatmulAllReduceV2` API by adding support for low-bit communication: the MatMul computation result sequentially undergoes AllToAll communication, ReduceSum computation, AllGather communication, and dequant, replacing the original process of performing dequant and pertoken computation first and then AllReduce communication. Supports pertensor, perchannel, and pertoken [quantization modes](../../../docs/en/context/quant_mode_introduction.md).
+- **Description**: The `aclnnQuantMatmulAllReduceV3` API extends `aclnnQuantMatmulAllReduceV2` with INT8 low-bit communication. In this mode, the MatMul result goes through AllToAll, ReduceSum, AllGather, and dequantization (dequant), in that order. This replaces the original flow of dequantization and pertoken scaling followed by AllReduce. The API supports pertensor, perchannel, and pertoken [quantization modes](../../../docs/en/context/quant_mode_introduction.md).
 
 - **Formula**:
 
     into the following three scenarios:
 
-    - Scenario 1: After performing MatMul on the quantized inputs x1 and x2, dequantization is performed, followed by an Add operation with x3, and finally an AllReduce computation.
+    - Scenario 1: Apply MatMul to quantized inputs x1 and x2. Dequantize the result, add x3, and then perform AllReduce.
 
       $$
       output= AllReduce(dequantScale*(x1_{int8}@x2_{int8} + bias_{int32}) + x3)
       $$
 
-    - Scenario 2: After performing MatMul on the quantized inputs x1 and x2, dequantization and per-token computation are performed, followed by an Add operation with x3, and finally an AllReduce computation.
+    - Scenario 2: Apply MatMul to quantized inputs x1 and x2. Dequantize and apply pertoken scaling to the result, add x3, and then perform AllReduce.
 
       $$
       output= AllReduce(dequantScale * pertokenScaleOptional * (x1_{int8}@x2_{int8} + biasOptional_{int32}) + x3Optional)
       $$
 
-    - Scenario 3: Perform MatMul, dequant, and pertoken computation on the quantized inputs x1 and x2, then perform an Add operation with x3, apply perchannel quantization to the output, then perform AllToAll communication, perform ReduceSum computation on the first communication result, then perform AllGather communication, and finally dequant the second communication result to obtain the final output.
+    - Scenario 3: Apply MatMul to quantized inputs x1 and x2, then dequantize the result and apply pertoken scaling. Add x3, apply perchannel quantization, and then perform AllToAll. Apply ReduceSum to the AllToAll result, run AllGather, and dequantize the AllGather result to obtain the output.
 
       $$
-      matmulAddOutPut = (dequantScale * pertokenScaleOptional * (x1_{int8}@x2_{int8} + biasOptional_{int32}) + x3Optional);
-      $$
-
-      $$
-      alltoallOutPut_{int8} = AllToAll(matmulAddOutPut / commQuantScale1Optional);
+      matmulAddOutput = (dequantScale * pertokenScaleOptional * (x1_{int8}@x2_{int8} + biasOptional_{int32}) + x3Optional)
       $$
 
       $$
-      reduceSumOutPut_{int8} = (add(alltoallOutPut_{int8}) * (commQuantScale1Optional / commQuantScale2Optional));
+      alltoallOutput_{int8} = AllToAll(matmulAddOutput / commQuantScale1Optional)
       $$
 
       $$
-      outPut = (AllGather(reduceSumOutPut_{int8}) * commQuantScale2Optional);
+      reduceSumOutput_{int8} = (add(alltoallOutput_{int8}) * (commQuantScale1Optional / commQuantScale2Optional))
+      $$
+
+      $$
+      output = (AllGather(reduceSumOutput_{int8}) * commQuantScale2Optional)
       $$
 
 ## Prototype
@@ -141,9 +141,9 @@ aclnnStatus aclnnQuantMatmulAllReduceV3(
         </tr>
         <tr>
           <td>biasOptional</td>
-          <td>Input</td>
+          <td>Optional input</td>
           <td>Bias offset, that is, biasOptional in the computation formula.</td>
-          <td>The current version only supports one-dimensional input.</td>
+          <td><ul><li>The current version supports only one-dimensional input.</li><li>Pass <code>nullptr</code> to skip adding bias.</li></ul></td>
           <td>INT32</td>
           <td>ND</td>
           <td>1</td>
@@ -151,52 +151,52 @@ aclnnStatus aclnnQuantMatmulAllReduceV3(
         </tr>
         <tr>
           <td>x3Optional</td>
-          <td>Input</td>
+          <td>Optional input</td>
           <td>Add computation computed after MatMul, which is x3Optional in the computation formula.</td>
-          <td>The data type and dimensions must be consistent with output.</td>
+          <td><ul><li>If you provide a Tensor, its data type and shape must match output.</li><li>Pass <code>nullptr</code> to skip adding x3Optional.</li></ul></td>
           <td>FLOAT16, BFLOAT16</td>
           <td>ND</td>
-          <td>2</td>
+          <td>2-3</td>
           <td>√</td>
         </tr>
         <tr>
           <td>dequantScale</td>
           <td>Input</td>
-          <td>Dequantization scale computed by MatMul, that is, dequantScale in the computation formula.</td>
+          <td>Dequantization scale applied after MatMul, denoted by dequantScale in the formula.</td>
           <td><ul><li>Shape is (1) in the pertensor use case and (n)/(1, n) in the perchannel use case.</li><li>When the output is BFLOAT16, directly pass dequantScale of the BFLOAT16 type to this API.</li><li>When the output is FLOAT16, if pertokenScale is not empty, directly pass dequantScale of the FLOAT32 type to this API; if pertokenScale is empty, call the aclnn API of the TransQuantParamV2 operator in advance to convert dequantScale to the INT64/UINT64 data type.</li></ul></td>
           <td>INT64, UINT64, FLOAT32, BFLOAT16</td>
           <td>ND</td>
-          <td>2</td>
+          <td>1-2</td>
           <td>√</td>
         </tr>
         <tr>
           <td>pertokenScaleOptional</td>
-          <td>Input</td>
-          <td>pertoken dequantization scale computed by MatMul, that is, pertokenScaleOptional in the computation formula.</td>
-          <td>If x1 is (b, s, k), the shape is (b*s); if x1 is (m, k), the shape is (m).</td>
+          <td>Optional input</td>
+          <td>Pertoken dequantization scale applied after MatMul, denoted by pertokenScaleOptional in the formula.</td>
+          <td><ul><li>The shape is (b*s) when x1 has shape (b, s, k). It is (m) when x1 has shape (m, k).</li><li>Pass <code>nullptr</code> to skip pertoken scaling. In this case, dequantScale must be INT64 or UINT64 if output is FLOAT16.</li></ul></td>
           <td>FLOAT32</td>
           <td>ND</td>
-          <td>2</td>
+          <td>1</td>
           <td>√</td>
         </tr>
         <tr>
           <td>commQuantScale1Optional</td>
-          <td>Input</td>
-          <td>perchannel quantization scale computed by matmulAdd, that is, commQuantScale1Optional in the computation formula.</td>
-          <td>When x2 is (k, n), the shape can be (n) or (1,n).</td>
+          <td>Optional input</td>
+          <td>Perchannel quantization scale applied after MatMul+Add, denoted by commQuantScale1Optional in the formula.</td>
+          <td><ul><li>You must provide this parameter and commQuantScale2Optional together or pass <code>nullptr</code> for both.</li><li>Providing both scales enables INT8 low-bit communication. The scales must have the same shape, and each must have the same data type as output. When x2 has shape (k, n), both scales must have shape (n) or both must have shape (1, n).</li><li>Passing <code>nullptr</code> for both uses standard AllReduce.</li></ul></td>
           <td>BFLOAT16, FLOAT16</td>
           <td>ND</td>
-          <td>2</td>
+          <td>1-2</td>
           <td>√</td>
         </tr>
         <tr>
           <td>commQuantScale2Optional</td>
-          <td>Input</td>
+          <td>Optional input</td>
           <td>Perchannel quantization scale computed by allGather, that is, commQuantScale2Optional in the computation formula.</td>
-          <td>When x2 is (k, n), the shape can be (n) or (1,n).</td>
+          <td><ul><li>You must provide this parameter and commQuantScale1Optional together or pass <code>nullptr</code> for both.</li><li>Providing both scales enables INT8 low-bit communication. The scales must have the same shape, and each must have the same data type as output. When x2 has shape (k, n), both scales must have shape (n) or both must have shape (1, n).</li><li>Passing <code>nullptr</code> for both uses standard AllReduce.</li></ul></td>
           <td>BFLOAT16, FLOAT16</td>
           <td>ND</td>
-          <td>2</td>
+          <td>1-2</td>
           <td>√</td>
         </tr>
         <tr>
@@ -381,8 +381,8 @@ aclnnStatus aclnnQuantMatmulAllReduceV3(
 - The input x1 can be 2D or 3D and must not be an empty tensor, with shape (b, s, k) or (m, k). x2 must be 2D and must not be an empty tensor, with shape (k, n). The k axes must satisfy the input requirements of the mm operator, meaning the k axes must be equal.
 - The size of m must not exceed 2147483647. The last dimension size of x1 and x2 must not exceed 65535. The last dimension of x1 refers to k, and the last dimension of x2 refers to k when transposed or n when not transposed.
 - The passed x1, x2, dequantScale, or output must not be null pointers.
-- The data types and data formats of x1, x2, dequantScale, output, biasOptional (when not null), and x3 (when not null) must fall within the supported ranges.
-- If the output type is FLOAT16: when pertokenScale is null, the type of dequantScale is INT64 or UINT64; when pertokenScale is not null, the type of dequantScale is FLOAT32. If the output type is BFLOAT16, the type of dequantScale is BFLOAT16 and the type of x3 is BFLOAT16.
+- Use supported data types and formats for x1, x2, dequantScale, output, and any non-null biasOptional or x3Optional.
+- For FLOAT16 output, use INT64 or UINT64 for dequantScale when pertokenScaleOptional is null. Otherwise, use FLOAT32. For BFLOAT16 output, dequantScale must be BFLOAT16. If you provide x3Optional in this case, it must also be BFLOAT16.
 - The passed commQuantScale1 and commQuantScale2 must be either both null pointers or both non-null pointers. If both commQuantScale1 and commQuantScale2 are non-null pointers, the shapes of the two quantization parameters must be consistent, their types must be consistent with the operator output type, and the inputs on each card must be consistent.
 - When the shape of x1 is (b, s, k), the shape of pertokenScaleOptional is (b*s); when the shape of x1 is (m, k), the shape of pertokenScaleOptional is (m).
 - Only HCCS all-mesh networking is supported.

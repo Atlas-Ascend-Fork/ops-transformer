@@ -105,16 +105,6 @@ aclnnStatus aclnnMatmulAllReduceV3(
           <td>FLOAT16, BFLOAT16</td>
           <td>ND</td>
           <td>2</td>
-          <td>×</td>
-        </tr>
-        <tr>
-          <td>x3</td>
-          <td>Input</td>
-          <td>Add computation after the MatMul computation, that is, x3 in the formula.</td>
-          <td>The shape is the same as the shape after the MatMul computation.</td>
-          <td>FLOAT16, BFLOAT16</td>
-          <td>ND</td>
-          <td>2</td>
           <td>√</td>
         </tr>
         <tr>
@@ -125,6 +115,16 @@ aclnnStatus aclnnMatmulAllReduceV3(
           <td>FLOAT16, BFLOAT16</td>
           <td>ND</td>
           <td>0-1</td>
+          <td>√</td>
+        </tr>
+        <tr>
+          <td>x3</td>
+          <td>Input</td>
+          <td>Add computation after the MatMul computation, that is, x3 in the formula.</td>
+          <td>If you provide x3, its shape must match output: (m, n) or (b, s, n).</td>
+          <td>FLOAT16, BFLOAT16</td>
+          <td>ND</td>
+          <td>2-3</td>
           <td>√</td>
         </tr>
         <tr>
@@ -171,7 +171,7 @@ aclnnStatus aclnnMatmulAllReduceV3(
           <td>streamMode</td>
           <td>Input</td>
           <td>Enum of AscendCL stream modes.</td>
-          <td>Only enum value 1 is supported in the current version.</td>
+          <td>The only supported value is <code>1</code>, which corresponds to <code>ACL_STOP_ON_FAILURE</code> (stop on failure). If a task fails, subsequent tasks stop. The first-phase API returns <code>ACLNN_ERR_PARAM_INVALID</code> for any other value.</td>
           <td>INT64</td>
           <td>-</td>
           <td>-</td>

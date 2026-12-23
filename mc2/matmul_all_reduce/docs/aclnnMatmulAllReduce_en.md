@@ -43,13 +43,13 @@ aclnnStatus aclnnMatmulAllReduceGetWorkspaceSize(
     const aclTensor *x1,
     const aclTensor *x2,
     const aclTensor *bias,
-    const char*     group,
+    const char      *group,
     const char      *reduceOp,
-    int64_t         commTurn,
-    int64_t         streamMode,
+    int64_t          commTurn,
+    int64_t          streamMode,
     const aclTensor *output,
     uint64_t        *workspaceSize,
-    aclOpExecutor   **executor)
+    aclOpExecutor  **executor)
 ```
 
 ```cpp
@@ -104,7 +104,7 @@ aclnnStatus aclnnMatmulAllReduce(
           <td>BFLOAT16, FLOAT16</td>
           <td>ND</td>
           <td>2</td>
-          <td>×</td>
+          <td>√</td>
         </tr>
         <tr>
           <td>bias</td>
@@ -193,7 +193,7 @@ aclnnStatus aclnnMatmulAllReduce(
 
     Returns aclnnStatus. For details, see [aclnn Return Codes](../../../docs/en/context/aclnn_return_code.md).
 
-    The first-phase API performs input parameter validation and returns an error in the following scenarios:
+    The first-phase API validates its inputs and returns an error in the following cases:
 
     <table style="undefined;table-layout: fixed; width: 1149px"><colgroup>
     <col style="width: 282px">
@@ -313,6 +313,12 @@ NOTE: The sample code calls some HCCL APIs: HcclGetCommName, HcclCommInitAll, an
     #include <iostream>
     #include <vector>
     #include <thread>
+    #include <cstdint>
+    #include <cstdio>
+    #include <functional>
+    #include <memory>
+    #include <new>
+    #include "acl/acl.h"
     #include "hccl/hccl.h"
     #include "aclnn/opdev/fp16_t.h"
     #include "aclnnop/aclnn_matmul_all_reduce.h"
@@ -328,11 +334,11 @@ NOTE: The sample code calls some HCCL APIs: HcclGetCommName, HcclCommInitAll, an
 
     #define LOG_PRINT(message, ...)     \
     do {                              \
-        printf(message, ##__VA_ARGS__); \
+        std::printf(message, ##__VA_ARGS__); \
     } while (0)
 
-    int64_t GetShapeSize(const std::vector<int64_t> &shape) {
-        int64_t shapeSize = 1;
+    std::int64_t GetShapeSize(const std::vector<std::int64_t> &shape) {
+        std::int64_t shapeSize = 1;
         for (auto i: shape) {
             shapeSize *= i;
         }
@@ -340,7 +346,7 @@ NOTE: The sample code calls some HCCL APIs: HcclGetCommName, HcclCommInitAll, an
     }
 
     template<typename T>
-    int CreateAclTensor(const std::vector<T> &hostData, const std::vector<int64_t> &shape, void **deviceAddr,
+    int CreateAclTensor(const std::vector<T> &hostData, const std::vector<std::int64_t> &shape, void **deviceAddr,
                         aclDataType dataType, aclTensor **tensor) {
         auto size = GetShapeSize(shape) * sizeof(T);
         // Call aclrtMalloc to allocate device-side memory.
@@ -350,8 +356,8 @@ NOTE: The sample code calls some HCCL APIs: HcclGetCommName, HcclCommInitAll, an
         ret = aclrtMemcpy(*deviceAddr, size, hostData.data(), size, ACL_MEMCPY_HOST_TO_DEVICE);
         CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclrtMemcpy failed. ERROR: %d\n", ret); return ret);
         // Calculate the strides of the contiguous tensor.
-        std::vector<int64_t> strides(shape.size(), 1);
-        for (int64_t i = shape.size() - 2; i >= 0; i--) {
+        std::vector<std::int64_t> strides(shape.size(), 1);
+        for (std::int64_t i = shape.size() - 2; i >= 0; i--) {
             strides[i] = shape[i + 1] * strides[i + 1];
         }
         // Call the aclCreateTensor API to create an aclTensor.
@@ -361,7 +367,7 @@ NOTE: The sample code calls some HCCL APIs: HcclGetCommName, HcclCommInitAll, an
     }
 
     struct Args {
-        uint32_t rankId;
+        std::uint32_t rankId;
         HcclComm hcclComm;
         aclrtStream stream;
         aclrtContext context;
@@ -377,10 +383,10 @@ NOTE: The sample code calls some HCCL APIs: HcclGetCommName, HcclCommInitAll, an
         LOG_PRINT("[INFO] rank %d hcom: %s stream: %p, context : %p\n", args.rankId, hcom_name, args.stream,
                 args.context);
 
-        std::vector<int64_t> x1Shape = {32, 64};
-        std::vector<int64_t> x2Shape = {64, 128};
-        std::vector<int64_t> biasShape = {128};
-        std::vector<int64_t> outShape = {32, 128};
+        std::vector<std::int64_t> x1Shape = {32, 64};
+        std::vector<std::int64_t> x2Shape = {64, 128};
+        std::vector<std::int64_t> biasShape = {128};
+        std::vector<std::int64_t> outShape = {32, 128};
         void *x1DeviceAddr = nullptr;
         void *x2DeviceAddr = nullptr;
         void *biasDeviceAddr = nullptr;
@@ -390,9 +396,9 @@ NOTE: The sample code calls some HCCL APIs: HcclGetCommName, HcclCommInitAll, an
         aclTensor *bias = nullptr;
         aclTensor *out = nullptr;
 
-        int64_t commTurn = 0;
-        int64_t streamMode = 1;
-        uint64_t workspaceSize = 0;
+        std::int64_t commTurn = 0;
+        std::int64_t streamMode = 1;
+        std::uint64_t workspaceSize = 0;
         aclOpExecutor *executor;
         void *workspaceAddr = nullptr;
 
@@ -467,7 +473,7 @@ NOTE: The sample code calls some HCCL APIs: HcclGetCommName, HcclCommInitAll, an
 
     int main(int argc, char *argv[]) {
         int ret;
-        int32_t devices[ndev];
+        std::int32_t devices[ndev];
         for (int i = 0; i < ndev; i++) {
             devices[i] = i;
         }
@@ -484,7 +490,7 @@ NOTE: The sample code calls some HCCL APIs: HcclGetCommName, HcclCommInitAll, an
         Args args[ndev];
         aclrtStream stream[ndev];
         aclrtContext context[ndev];
-        for (uint32_t rankId = 0; rankId < ndev; rankId++) {
+        for (std::uint32_t rankId = 0; rankId < ndev; rankId++) {
             ret = aclrtSetDevice(rankId);
             CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclrtSetDevice failed. ERROR: %d\n", ret); return ret);
             ret = aclrtCreateContext(&context[rankId], rankId);
@@ -494,14 +500,14 @@ NOTE: The sample code calls some HCCL APIs: HcclGetCommName, HcclCommInitAll, an
         }
         // Start multiple threads.
         std::vector<std::unique_ptr<std::thread>> threads(ndev);
-        for (uint32_t rankId = 0; rankId < ndev; rankId++) {
+        for (std::uint32_t rankId = 0; rankId < ndev; rankId++) {
             args[rankId].rankId = rankId;
             args[rankId].hcclComm = comms[rankId];
             args[rankId].stream = stream[rankId];
             args[rankId].context = context[rankId];
             threads[rankId].reset(new(std::nothrow) std::thread(&launchOneThreadMatmulAllReduce, std::ref(args[rankId])));
         }
-        for (uint32_t rankId = 0; rankId < ndev; rankId++) {
+        for (std::uint32_t rankId = 0; rankId < ndev; rankId++) {
             threads[rankId]->join();
         }
         aclFinalize();

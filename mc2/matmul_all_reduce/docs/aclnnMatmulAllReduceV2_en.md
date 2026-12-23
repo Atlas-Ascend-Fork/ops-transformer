@@ -104,16 +104,6 @@ aclnnStatus aclnnMatmulAllReduceV2(
           <td>FLOAT16, BFLOAT16</td>
           <td>ND</td>
           <td>2</td>
-          <td>×</td>
-        </tr>
-        <tr>
-          <td>x3</td>
-          <td>Input</td>
-          <td>The add computation after MatMul, that is, x3 in the formula.</td>
-          <td>The shape is the same as the shape after the MatMul computation.</td>
-          <td>FLOAT16, BFLOAT16</td>
-          <td>ND</td>
-          <td>2</td>
           <td>√</td>
         </tr>
         <tr>
@@ -124,6 +114,16 @@ aclnnStatus aclnnMatmulAllReduceV2(
           <td>FLOAT16, BFLOAT16</td>
           <td>ND</td>
           <td>0-1</td>
+          <td>√</td>
+        </tr>
+        <tr>
+          <td>x3</td>
+          <td>Input</td>
+          <td>The add computation after MatMul, that is, x3 in the formula.</td>
+          <td>The shape is the same as the shape after the MatMul computation.</td>
+          <td>FLOAT16, BFLOAT16</td>
+          <td>ND</td>
+          <td>2-3</td>
           <td>√</td>
         </tr>
         <tr>

@@ -103,16 +103,6 @@ aclnnStatus aclnnMatmulAllReduceV3(
           <td>FLOAT16、BFLOAT16</td>
           <td>ND</td>
           <td>2</td>
-          <td>×</td>
-        </tr>
-        <tr>
-          <td>x3</td>
-          <td>输入</td>
-          <td>MatMul计算后的add计算，即计算公式中的x3。</td>
-          <td>shape与MatMul计算后的shape一致。</td>
-          <td>FLOAT16、BFLOAT16</td>
-          <td>ND</td>
-          <td>2</td>
           <td>√</td>
         </tr>
         <tr>
@@ -123,6 +113,16 @@ aclnnStatus aclnnMatmulAllReduceV3(
           <td>FLOAT16、BFLOAT16</td>
           <td>ND</td>
           <td>0-1</td>
+          <td>√</td>
+        </tr>
+        <tr>
+          <td>x3</td>
+          <td>输入</td>
+          <td>MatMul计算后的add计算，即计算公式中的x3。</td>
+          <td>传入时，shape必须与output一致，为(m, n)或(b, s, n)。</td>
+          <td>FLOAT16、BFLOAT16</td>
+          <td>ND</td>
+          <td>2-3</td>
           <td>√</td>
         </tr>
         <tr>
@@ -169,7 +169,7 @@ aclnnStatus aclnnMatmulAllReduceV3(
           <td>streamMode</td>
           <td>输入</td>
           <td>AscendCL流模式的枚举。</td>
-          <td>当前版本仅支持枚举值1。</td>
+          <td>仅支持<code>1</code>，对应<code>ACL_STOP_ON_FAILURE</code>（遇错即停）。该模式下，任务失败后停止执行后续任务。传入其他值时，第一段接口返回<code>ACLNN_ERR_PARAM_INVALID</code>。</td>
           <td>INT64</td>
           <td>-</td>
           <td>-</td>
