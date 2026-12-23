@@ -1207,8 +1207,10 @@ uint64_t SparseLightningIndexerKLLossGradTilingGeneralRegbaseArch92::GetTilingKe
         range = TopKRangeRegbase::RANGE_TND_SHORT_CAUSAL_WINDOW;
     }
     // Each core can revisit short physical K spans across many queries in a sentence.
-    if (range == TopKRangeRegbase::RANGE_TND_MIXED_SHORT && !hasSequsedQ && hasSequsedK && t1Size >= 32LL * bSize &&
-        gSizeQueryIndex <= 32 && kSize >= 128) {
+    if ((range == TopKRangeRegbase::RANGE_TND_MIXED_SHORT ||
+         (range == TopKRangeRegbase::RANGE_0_2K && tilingKeyLayout == LayoutTypeRegbase::LAYOUT_TND && !deterministic &&
+          bSize > 32 && t2Size <= 8LL * bSize && hasCuSeqlensQ && hasCuSeqlensK)) &&
+        !hasSequsedQ && hasSequsedK && t1Size >= 32LL * bSize && gSizeQueryIndex <= 32 && kSize >= 128) {
         range = TopKRangeRegbase::RANGE_TND_SHORT_SHARED_KEYS;
     }
     // With at most two physical queries per sentence on average, both saved ReLU tiles cover the short rows.
@@ -1289,9 +1291,17 @@ ge::graphStatus SparseLightningIndexerKLLossGradTilingGeneralRegbaseArch92::GetW
     int64_t singlecoreTotalSize = PING_PONG_VALUE * reduceSumOffset + reluOffset + gatherSYOffset;
     int64_t multicoreTotalsize = 0;
     if (deterministic) {
-        multicoreTotalsize =
-            (singlecoreTotalSize + bmm3Size) * static_cast<int64_t>(sliGradMultiCoreParams_->get_coreNum()) +
-            scatterAddOutSize * 2;
+        const bool hasSequsedQ = context_->GetOptionalInputTensor(SEQUSED_QUERY_INPUT_INDEX) != nullptr;
+        const int64_t coreCount = static_cast<int64_t>(sliGradMultiCoreParams_->get_coreNum());
+        const int64_t logicalQueries = static_cast<int64_t>(bSize) * s1Size;
+        const int64_t physicalKeys = static_cast<int64_t>(bSize) * s2Size;
+        const int64_t deterPlanes =
+            (tilingKeyLayout == LayoutTypeRegbase::LAYOUT_BSND && !hasSequsedQ && coreCount > 0 &&
+             coreCount <= static_cast<int64_t>(MAX_CORE_NUM_REGBASE) && kSize <= coreCount && physicalKeys > 0 &&
+             physicalKeys <= 16384 && logicalQueries >= 2 * physicalKeys && logicalQueries >= 2 * coreCount) ?
+                8L :
+                PING_PONG_VALUE;
+        multicoreTotalsize = (singlecoreTotalSize + bmm3Size) * coreCount + scatterAddOutSize * deterPlanes;
     } else {
         multicoreTotalsize =
             singlecoreTotalSize * static_cast<int64_t>(sliGradMultiCoreParams_->get_coreNum()) + scatterAddOutSize;

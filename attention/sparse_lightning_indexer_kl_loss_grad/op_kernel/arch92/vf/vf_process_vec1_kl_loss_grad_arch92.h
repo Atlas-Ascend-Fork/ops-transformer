@@ -53,7 +53,7 @@ __simd_callee__ inline void PermuteKeyPairValues(RegTensor<float>& result, RegTe
     Gather<float, uint32_t>(result, input, permutation);
 }
 
-template <typename T, typename INPUT_T>
+template <typename T, typename INPUT_T, bool SkipEmptyHalf = false>
 __simd_vf__ inline void ProcessVec1BasicVF(__ubuf__ T* dstUb, __ubuf__ T* srcUb, __ubuf__ INPUT_T* weightUb,
                                            const uint32_t m, const uint32_t nBaseSize, const uint32_t validSize,
                                            __ubuf__ int32_t* pairTags)
@@ -63,6 +63,12 @@ __simd_vf__ inline void ProcessVec1BasicVF(__ubuf__ T* dstUb, __ubuf__ T* srcUb,
     Duplicate(zero, 0.0f);
     for (uint16_t col = 0; col < nBaseSize; col += floatRepSize) {
         uint32_t remaining = validSize > col ? validSize - col : 0;
+        if constexpr (SkipEmptyHalf) {
+            if (remaining == 0) {
+                StoreAlign(dstUb + col, zero, full);
+                continue;
+            }
+        }
         MaskReg valid = UpdateMask<float>(remaining);
         RegTensor<float> sum;
         Duplicate(sum, 0.0f);
@@ -95,7 +101,7 @@ __simd_vf__ inline void ProcessVec1BasicVF(__ubuf__ T* dstUb, __ubuf__ T* srcUb,
     }
 }
 
-template <typename T, typename INPUT_T>
+template <typename T, typename INPUT_T, bool SkipEmptyHalf = false>
 __aicore__ inline void ProcessVec1Vf(const LocalTensor<T>& dstTensor, const LocalTensor<T>& srcTensor,
                                      const LocalTensor<INPUT_T>& weightTensor, const uint32_t m,
                                      const uint32_t nBaseSize, const uint32_t validSize, __ubuf__ int32_t* pairTags)
@@ -104,7 +110,7 @@ __aicore__ inline void ProcessVec1Vf(const LocalTensor<T>& dstTensor, const Loca
     __ubuf__ T* srcUb = (__ubuf__ T*)srcTensor.GetPhyAddr();
     __ubuf__ INPUT_T* weightUb = (__ubuf__ INPUT_T*)weightTensor.GetPhyAddr();
 
-    ProcessVec1BasicVF<T, INPUT_T>(dstUb, srcUb, weightUb, m, nBaseSize, validSize, pairTags);
+    ProcessVec1BasicVF<T, INPUT_T, SkipEmptyHalf>(dstUb, srcUb, weightUb, m, nBaseSize, validSize, pairTags);
 }
 
 // Process both 64-key registers with the same head weight and preserve head reduction order.

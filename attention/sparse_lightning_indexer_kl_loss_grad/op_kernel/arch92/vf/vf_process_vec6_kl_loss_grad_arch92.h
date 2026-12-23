@@ -98,6 +98,95 @@ __simd_vf__ inline void ShortPrefixGrad(__ubuf__ float* slots, __ubuf__ Output* 
     StoreUnAlignPost<float, Reg::PostLiteral::POST_MODE_UPDATE>(dw, buffered, 0);
 }
 
+template <typename Output>
+__simd_vf__ inline void ShortDirectGrad(__ubuf__ float* slotsOut, __ubuf__ Output* gradOut, __ubuf__ float* dwOut,
+                                        __ubuf__ float* mmRes, __ubuf__ float* weights, __ubuf__ float* target,
+                                        uint32_t heads, uint32_t validKeys, uint32_t kSize)
+{
+    MaskReg all = CreateMask<float, MaskPattern::ALL>();
+    MaskReg castMask = CreateMask<Output, MaskPattern::ALL>();
+    MaskReg accMask = CreateMask<float, MaskPattern::VL1>();
+    uint32_t validCnt = validKeys;
+    MaskReg valid = UpdateMask<float>(validCnt);
+    uint32_t kCnt = kSize;
+    MaskReg kMask = UpdateMask<float>(kCnt);
+    uint32_t storeLanes = (validKeys + 15U) & ~15U;
+    MaskReg storeMask = UpdateMask<uint16_t>(storeLanes);
+
+    RegTensor<float> zero, scores, minVal;
+    Duplicate(zero, 0.0f);
+    Duplicate(scores, 0.0f);
+    Duplicate(minVal, -3.4028234663852886e38f);
+
+    for (uint16_t h = 0; h < heads; ++h) {
+        RegTensor<float> w, val, masked, prod;
+        LoadAlign<float, Reg::LoadDist::DIST_BRC_B32>(w, weights + h);
+        LoadAlign(val, mmRes + h * 128);
+        Select(masked, val, zero, valid);
+        Max(masked, masked, zero, all);
+        Mul(prod, masked, w, all);
+        Add(scores, scores, prod, all);
+    }
+
+    RegTensor<float> z, maxLane, vMax, ex, sumLane, vSum, sm;
+    if (validKeys < 64U) {
+        Select(z, scores, minVal, valid);
+    } else {
+        Reg::Move(z, scores, all);
+    }
+    Reduce<Reg::ReduceType::MAX, float, float, Reg::MaskMergeMode::ZEROING>(maxLane, z, all);
+    Duplicate(vMax, maxLane, all);
+    ExpSub(ex, z, vMax, all);
+    Add(ex, ex, zero, all);
+    Reduce<Reg::ReduceType::SUM, float, float, Reg::MaskMergeMode::ZEROING>(sumLane, ex, all);
+    Duplicate(vSum, sumLane, all);
+    Div(sm, ex, vSum, all);
+    StoreAlign(slotsOut, sm, all);
+
+    RegTensor<float> tgt, tRed, tAcc, tSum, tgtValid, predValid, keyGrad;
+    LoadAlign(tgt, target);
+    Duplicate(tAcc, 0.0f);
+    Reduce<Reg::ReduceType::SUM>(tRed, tgt, kMask);
+    Add(tAcc, tAcc, tRed, accMask);
+    Duplicate(tSum, tAcc, all);
+
+    if (validKeys < 64U) {
+        Select(tgtValid, tgt, zero, valid);
+        Select(predValid, sm, zero, valid);
+    } else {
+        Reg::Move(tgtValid, tgt, all);
+        Reg::Move(predValid, sm, all);
+    }
+    Mul(predValid, predValid, tSum, all);
+    Sub(keyGrad, predValid, tgtValid, all);
+
+    UnalignRegForStore dwStore;
+    for (uint16_t h = 0; h < heads; ++h) {
+        RegTensor<float> relu, w, weightedGrad, reluGrad, dw;
+        LoadAlign(relu, mmRes + h * 128);
+        if (validKeys < 64U) {
+            Select(relu, relu, zero, valid);
+        }
+        LoadAlign<float, Reg::LoadDist::DIST_BRC_B32>(w, weights + h);
+        Mul(weightedGrad, keyGrad, relu, all);
+        Add(weightedGrad, weightedGrad, zero, all);
+        Mul(reluGrad, keyGrad, w, all);
+        MaskReg positive;
+        Compare<float, AscendC::CMPMODE::GT>(positive, relu, zero, valid);
+        Select(reluGrad, reluGrad, zero, positive);
+        RegTensor<Output> packed, even, odd;
+        Cast<Output, float, castTraitZero>(packed, reluGrad, castMask);
+        DeInterleave(even, odd, packed, packed);
+        StoreAlign<Output, Reg::DataCopyMode::DATA_BLOCK_COPY, Reg::PostLiteral::POST_MODE_UPDATE>(gradOut, even, heads,
+                                                                                                   1, storeMask);
+
+        Reduce<Reg::ReduceType::SUM, float, float, Reg::MaskMergeMode::ZEROING>(dw, weightedGrad, all);
+        Add(dw, dw, zero, all);
+        StoreUnAlign<float, Reg::PostLiteral::POST_MODE_UPDATE>(dwOut, dw, dwStore, 1);
+    }
+    StoreUnAlignPost<float, Reg::PostLiteral::POST_MODE_UPDATE>(dwOut, dwStore, 0);
+}
+
 template <typename T, typename INPUT_T, bool isAlign, bool SplitPeak = false>
 __simd_vf__ inline void ProcessVec6BasicVF(__ubuf__ INPUT_T* dstUb, __ubuf__ T* dwUb, __ubuf__ T* srcUb,
                                            __ubuf__ T* softmaxReduceSumUb, __ubuf__ T* weightUb,
@@ -276,7 +365,8 @@ __simd_vf__ inline void ProcessVec6CompensatedVF(__ubuf__ INPUT_T* dstUb, __ubuf
     StoreUnAlignPost<T, Reg::PostLiteral::POST_MODE_UPDATE>(dwLow, lowStore, 0);
 }
 
-template <typename T, typename INPUT_T, bool isAlign, bool CorrectPeak = false, bool SplitGrad = false>
+template <typename T, typename INPUT_T, bool isAlign, bool CorrectPeak = false, bool SplitGrad = false,
+          bool CompactTailStore = false>
 __aicore__ inline void ProcessVec6Vf(const LocalTensor<INPUT_T>& dstTensor, const LocalTensor<T>& dwTensor,
                                      const LocalTensor<T>& srcTensor, const LocalTensor<T>& softmaxReduceTensor,
                                      const LocalTensor<T>& weightTensor, const LocalTensor<T>& reduceSumTensor,
@@ -338,9 +428,10 @@ __aicore__ inline void ProcessVec6Vf(const LocalTensor<INPUT_T>& dstTensor, cons
                                                         reluUb, alignCnt, tailSize, nIndexSize, nBaseSize, repeatSize,
                                                         blockStride, dwLowUb, gradPlaneKeys);
         } else {
+            const uint32_t tailRepeatSize = (CompactTailStore && tailSize > 0) ? ((tailSize + 15U) & ~15U) : repeatSize;
             ProcessVec6BasicVF<T, INPUT_T, false>(dstUb, dwUb, srcUb, softmaxReduceSumUb, weightUb, reduceSumUb, reluUb,
-                                                  alignCnt, tailSize, nIndexSize, nBaseSize, repeatSize, blockStride,
-                                                  nullptr);
+                                                  alignCnt, tailSize, nIndexSize, nBaseSize, tailRepeatSize,
+                                                  blockStride, nullptr);
         }
     }
 }

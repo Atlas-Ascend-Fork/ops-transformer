@@ -33,6 +33,31 @@ enum class TndRowPipeline {
     SHORT_SHARED_KEYS
 };
 
+__aicore__ inline void LoadRegBaseTiling(GM_ADDR tiling, optiling::SparseLightningIndexerGradRegBaseTilingData& data)
+{
+    auto* gm = reinterpret_cast<const __gm__ optiling::SparseLightningIndexerGradRegBaseTilingData*>(tiling);
+    data.baseParams.bSize = gm->baseParams.bSize;
+    data.baseParams.n2Size = gm->baseParams.n2Size;
+    data.baseParams.gSizeQueryIndex = gm->baseParams.gSizeQueryIndex;
+    data.baseParams.s1Size = gm->baseParams.s1Size;
+    data.baseParams.s2Size = gm->baseParams.s2Size;
+    data.baseParams.kSize = gm->baseParams.kSize;
+    data.baseParams.sparseMode = gm->baseParams.sparseMode;
+    data.baseParams.cmpRatio = gm->baseParams.cmpRatio;
+    data.multiCoreParams.totalSize = gm->multiCoreParams.totalSize;
+    if ASCEND_IS_AIV {
+        data.multiCoreParams.qPreBlockFactor = gm->multiCoreParams.qPreBlockFactor;
+        data.multiCoreParams.qPreBlockTotal = gm->multiCoreParams.qPreBlockTotal;
+        data.multiCoreParams.qPreBlockTail = gm->multiCoreParams.qPreBlockTail;
+        data.multiCoreParams.weightPreBlockFactor = gm->multiCoreParams.weightPreBlockFactor;
+        data.multiCoreParams.weightPreBlockTotal = gm->multiCoreParams.weightPreBlockTotal;
+        data.multiCoreParams.weightPreBlockTail = gm->multiCoreParams.weightPreBlockTail;
+        data.multiCoreParams.softmaxOutPreBlockFactor = gm->multiCoreParams.softmaxOutPreBlockFactor;
+        data.multiCoreParams.softmaxOutPreBlockTotal = gm->multiCoreParams.softmaxOutPreBlockTotal;
+        data.multiCoreParams.softmaxOutPreBlockTail = gm->multiCoreParams.softmaxOutPreBlockTail;
+    }
+}
+
 __aicore__ inline void LoadShortTndTiling(GM_ADDR tiling, optiling::SparseLightningIndexerGradRegBaseTilingData& data)
 {
     auto* gm = reinterpret_cast<const __gm__ optiling::SparseLightningIndexerGradRegBaseTilingData*>(tiling);
@@ -356,6 +381,7 @@ public:
 private:
     template <TndRowPipeline Mode>
     __aicore__ inline void ProcessResidentRow(SLIGradRunInfo& row);
+    __aicore__ inline void ProcessResidentDeterRow(SLIGradRunInfo& row);
     template <bool SharedKeys>
     __aicore__ inline void ProcessSingleRow(SLIGradRunInfo& row, uint32_t slot, bool overlap, ShortKeySlots& held);
     __aicore__ inline void ProcessSY(SLIGradRunInfo& runInfo, int64_t taskId, int64_t bIdx, int64_t s1Idx);
@@ -563,8 +589,7 @@ __aicore__ inline void SparseLightningIndexerKLLossGradKernelBase<CubeBlockType,
                 VEC_SY_BASESIZE < (ARCH92_MM3_SLAB_BYTES / (SLIGradConstInfo::dSizeQueryIndex * sizeof(T))) ?
                     static_cast<int32_t>(VEC_SY_BASESIZE) :
                     static_cast<int32_t>(ARCH92_MM3_SLAB_BYTES / (SLIGradConstInfo::dSizeQueryIndex * sizeof(T)));
-            constexpr int32_t maxSingleKeys =
-                shortCausalWindow ? 31 : (Mode == TndRowPipeline::MIXED_SHORT ? mixedMaxKeys : 64);
+            constexpr int32_t maxSingleKeys = shortCausalWindow ? 31 : mixedMaxKeys;
             if (runInfo.kRealSize <= maxSingleKeys) {
                 ProcessSingleRow<sharedKeys>(runInfo, slot, lastSingle, held);
                 slot ^= 1;
@@ -578,11 +603,11 @@ __aicore__ inline void SparseLightningIndexerKLLossGradKernelBase<CubeBlockType,
                 }
             }
             lastSingle = false;
-            if constexpr (Mode == TndRowPipeline::MIXED_SHORT && mixedMaxKeys == VEC_SY_BASESIZE) {
+            if constexpr (sharedKeys && mixedMaxKeys == VEC_SY_BASESIZE) {
                 if (runInfo.s2LoopTimes <= constInfo.gatherL1Slots) {
                     runInfo.firstResidentReluTile =
                         Max(runInfo.s2LoopTimes - MaxSliceReluSlots(constInfo.gSizeQueryIndex), 0);
-                    ProcessResidentRow<Mode>(runInfo);
+                    ProcessResidentRow<TndRowPipeline::REUSED_RESIDENT>(runInfo);
                     ++taskId;
                     continue;
                 }
@@ -619,7 +644,7 @@ __aicore__ inline void SparseLightningIndexerKLLossGradKernelBase<CubeBlockType,
         taskId++;
     }
     SyncAll<false>();
-    if constexpr (Mode == TndRowPipeline::REUSED_RESIDENT) {
+    if constexpr (Mode == TndRowPipeline::REUSED_RESIDENT || Mode == TndRowPipeline::SHORT_SHARED_KEYS) {
         // Drain the resident row's cross-core flags before V8 resets the vector buffers.
         FreeBuf();
     }
@@ -633,7 +658,7 @@ __aicore__ inline void SparseLightningIndexerKLLossGradKernelBase<CubeBlockType,
             vecBlock.ProcessVector8();
         }
     }
-    if constexpr (Mode != TndRowPipeline::REUSED_RESIDENT) {
+    if constexpr (Mode != TndRowPipeline::REUSED_RESIDENT && Mode != TndRowPipeline::SHORT_SHARED_KEYS) {
         FreeBuf();
     }
 }
@@ -667,25 +692,29 @@ __aicore__ inline void SparseLightningIndexerKLLossGradKernelBase<CubeBlockType,
             }
             continue;
         }
-        ProcessSY(runInfo, taskId, bIndex, s1Index);
-        if ASCEND_IS_AIV {
-            if (runInfo.firstResidentReluTile > 0) {
-                CrossCoreWaitFlag<CROSS_CORE_SYNC_MODE, PIPE_MTE2>(SYNC_RELU_TO_V6_FLAG);
-            }
-            CrossCoreSetFlag<CROSS_CORE_SYNC_MODE, PIPE_MTE3>(SYNC_ST_TO_P_FLAG);
+        if (runInfo.s2LoopTimes <= constInfo.gatherL1Slots) {
+            ProcessResidentDeterRow(runInfo);
         } else {
-            if (runInfo.firstResidentReluTile > 0) {
-                CrossCoreSetFlag<CROSS_CORE_SYNC_MODE, PIPE_FIX>(SYNC_RELU_TO_V6_FLAG);
+            ProcessSY(runInfo, taskId, bIndex, s1Index);
+            if ASCEND_IS_AIV {
+                if (runInfo.firstResidentReluTile > 0) {
+                    CrossCoreWaitFlag<CROSS_CORE_SYNC_MODE, PIPE_MTE2>(SYNC_RELU_TO_V6_FLAG);
+                }
+                CrossCoreSetFlag<CROSS_CORE_SYNC_MODE, PIPE_MTE3>(SYNC_ST_TO_P_FLAG);
+            } else {
+                if (runInfo.firstResidentReluTile > 0) {
+                    CrossCoreSetFlag<CROSS_CORE_SYNC_MODE, PIPE_FIX>(SYNC_RELU_TO_V6_FLAG);
+                }
+                CrossCoreWaitFlag<CROSS_CORE_SYNC_MODE, PIPE_MTE2>(SYNC_ST_TO_P_FLAG);
             }
-            CrossCoreWaitFlag<CROSS_CORE_SYNC_MODE, PIPE_MTE2>(SYNC_ST_TO_P_FLAG);
-        }
-        SetRunInfoP(runInfo);
-        if ASCEND_IS_AIC {
-            CrossCoreWaitFlag<CROSS_CORE_SYNC_MODE, PIPE_FIX>(SYNC_V7_TO_C3_FLAG[runInfo.taskIdMod2]);
-        }
-        ProcessP(runInfo, taskId, bIndex, s1Index);
-        if ASCEND_IS_AIC {
-            CrossCoreSetFlag<CROSS_CORE_SYNC_MODE, PIPE_FIX>(SYNC_C3_TO_V7_FLAG[runInfo.taskIdMod2]);
+            SetRunInfoP(runInfo);
+            if ASCEND_IS_AIC {
+                CrossCoreWaitFlag<CROSS_CORE_SYNC_MODE, PIPE_FIX>(SYNC_V7_TO_C3_FLAG[runInfo.taskIdMod2]);
+            }
+            ProcessP(runInfo, taskId, bIndex, s1Index);
+            if ASCEND_IS_AIC {
+                CrossCoreSetFlag<CROSS_CORE_SYNC_MODE, PIPE_FIX>(SYNC_C3_TO_V7_FLAG[runInfo.taskIdMod2]);
+            }
         }
         if ASCEND_IS_AIV {
             vecBlock.ProcessVector7Deter(runInfo, batchCursor, this->bmm3Buffer.Get());
@@ -707,12 +736,14 @@ __aicore__ inline void SparseLightningIndexerKLLossGradKernelBase<CubeBlockType,
             CrossCoreSetFlag<CROSS_CORE_SYNC_MODE, PIPE_MTE3>(SYNC_V7_TO_C3_FLAG[extraSlot]);
         }
     }
+    FreeBuf();
     SyncAll<false>();
     if ASCEND_IS_AIV {
-        vecBlock.ReInitBuffers(pipe);
-        vecBlock.ProcessVector8();
+        if (!vecBlock.TryShortVector8()) {
+            vecBlock.ReInitBuffers(pipe);
+            vecBlock.ProcessVector8();
+        }
     }
-    FreeBuf();
 }
 
 template <typename CubeBlockType, typename VecBlockType>
@@ -878,6 +909,70 @@ __aicore__ inline void SparseLightningIndexerKLLossGradKernelBase<CubeBlockType,
                                  tile.isS2end);
         }
         CrossCoreSetFlag<CROSS_CORE_SYNC_MODE, PIPE_MTE1>(SYNC_V6_TO_RELU_FLAG);
+    }
+}
+
+template <typename CubeBlockType, typename VecBlockType>
+__aicore__ inline void SparseLightningIndexerKLLossGradKernelBase<CubeBlockType, VecBlockType>::ProcessResidentDeterRow(
+    SLIGradRunInfo& row)
+{
+    const uint32_t tiles = row.s2LoopTimes;
+    row.s2TailSize = (row.s2RealSize - 1) % VEC_SY_BASESIZE + 1;
+    if ASCEND_IS_AIV {
+        CrossCoreWaitFlag<CROSS_CORE_SYNC_MODE, PIPE_MTE3>(SYNC_V6_TO_RELU_FLAG);
+        if (vecBlock.CanFuseShortDirectRow(row)) {
+            auto tile = ResidentTile(row, 0);
+            row.s2CurSize = 0;
+            vecBlock.PrefetchShortDirectRow(row);
+            vecBlock.template ProcessVector0<false, false, true>(gatheredKeysL1, row, tile);
+            auto sy = bmm1Buffers.Get();
+            vecBlock.ShortDirectGradient(sy, reluGradResL1Buf.Get(), row, tile);
+            return;
+        }
+        vecBlock.CopyInWeight(row);
+        vecBlock.PrepareRowIndices(row);
+        auto last = ResidentTile(row, 0);
+        row.s2CurSize = 0;
+        vecBlock.ProcessVector0(gatheredKeysL1, row, last);
+        for (uint32_t t = 1; t < tiles; ++t) {
+            auto curr = ResidentTile(row, t);
+            row.s2CurSize = t * VEC_SY_BASESIZE;
+            vecBlock.ProcessVector0(gatheredKeysL1[curr.gatherL1Offset], row, curr);
+            row.s2CurSize -= VEC_SY_BASESIZE;
+            auto sy = bmm1Buffers.Get();
+            vecBlock.ProcessVector1(sy, row, last);
+            last = curr;
+        }
+        row.s2CurSize = (tiles - 1) * VEC_SY_BASESIZE;
+        auto sy = bmm1Buffers.Get();
+        vecBlock.ProcessVector1(sy, row, last);
+        vecBlock.ProcessVector2(row);
+        if (row.firstResidentReluTile > 0) {
+            CrossCoreWaitFlag<CROSS_CORE_SYNC_MODE, PIPE_MTE2>(SYNC_RELU_TO_V6_FLAG);
+        }
+        for (uint32_t t = 0; t < tiles; ++t) {
+            auto curr = ResidentTile(row, t);
+            row.s2CurSize = t * VEC_P_BASESIZE;
+            vecBlock.ProcessVector6(reluGradResL1Buf.Get(), gatheredKeysL1[curr.gatherL1Offset], bmm1Buffers, row,
+                                    curr);
+        }
+    } else {
+        for (uint32_t t = 0; t < tiles; ++t) {
+            auto tile = ResidentTile(row, t);
+            cubeBlock.ComputeMmSy(bmm1Buffers.Get(), gatheredKeysL1[tile.gatherL1Offset], row, constInfo, tile);
+        }
+        if (row.firstResidentReluTile > 0) {
+            CrossCoreSetFlag<CROSS_CORE_SYNC_MODE, PIPE_FIX>(SYNC_RELU_TO_V6_FLAG);
+        }
+        CrossCoreWaitFlag<CROSS_CORE_SYNC_MODE, PIPE_FIX>(SYNC_V7_TO_C3_FLAG[row.taskIdMod2]);
+        for (uint32_t t = 0; t < tiles; ++t) {
+            auto tile = ResidentTile(row, t);
+            cubeBlock.ComputeMm3(bmm3Buffer, reluGradResL1Buf.Get(), row, constInfo, tile);
+            cubeBlock.ComputeMm4(reluGradResL1Buf.Get(), gatheredKeysL1[tile.gatherL1Offset], row, constInfo, tile,
+                                 tile.isS2end);
+        }
+        CrossCoreSetFlag<CROSS_CORE_SYNC_MODE, PIPE_MTE1>(SYNC_V6_TO_RELU_FLAG);
+        CrossCoreSetFlag<CROSS_CORE_SYNC_MODE, PIPE_FIX>(SYNC_C3_TO_V7_FLAG[row.taskIdMod2]);
     }
 }
 
@@ -1274,7 +1369,15 @@ __aicore__ inline void SparseLightningIndexerKLLossGradKernelBase<CubeBlockType,
     }
     runInfo.kRealSize = runInfo.s2RealSize;
     runInfo.kRealSizeAlign8 = (runInfo.kRealSize + 7) >> 3 << 3;
-    runInfo.s2LoopTimes = CeilDiv(runInfo.s2RealSize, constInfo.syKBaseSize);
+    if constexpr (Deterministic) {
+        runInfo.s2LoopTimes =
+            static_cast<int32_t>((static_cast<uint32_t>(runInfo.s2RealSize) + VEC_SY_BASESIZE - 1U) / VEC_SY_BASESIZE);
+        if (runInfo.s2LoopTimes == 0) {
+            return;
+        }
+    } else {
+        runInfo.s2LoopTimes = CeilDiv(runInfo.s2RealSize, constInfo.syKBaseSize);
+    }
 
     if constexpr (Layout_Q == SLILayout::BSND && !Deterministic && std::is_same<INPUT_T, bfloat16_t>::value) {
         runInfo.peakCorrection = constInfo.bSize <= 32 && constInfo.kSize <= 1024 &&
@@ -1283,23 +1386,34 @@ __aicore__ inline void SparseLightningIndexerKLLossGradKernelBase<CubeBlockType,
     }
     // Only the final tiles can retain their MM2 slots until softmax has finished the row.
     // Large-B GeneralShape must keep reluSlots=0: those shapes always spill ReLU to GM so V1 releases SYNC_MM2_TO_V1.
-    int32_t reluSlots = constInfo.bSize <= 32 ? MODE_NUM_2 : 0;
+    int32_t reluSlots = (Deterministic || constInfo.bSize <= 32) ? MODE_NUM_2 : 0;
     if constexpr (CubeBlockTraits<CubeBlockType>::retainsNarrowRelu) {
         reluSlots = MaxSliceReluSlots(constInfo.gSizeQueryIndex);
     } else if constexpr (CubeBlockTraits<CubeBlockType>::multiSliceRelu) {
-        if (constInfo.bSize <= 32) {
+        if (Deterministic || constInfo.bSize <= 32) {
             reluSlots = MaxSliceReluSlots(constInfo.gSizeQueryIndex);
         }
     }
     runInfo.firstResidentReluTile = Max(runInfo.s2LoopTimes - reluSlots, 0);
-    runInfo.s2TailSize = (runInfo.s2RealSize % constInfo.syKBaseSize == 0) ?
-                             constInfo.syKBaseSize :
-                             (runInfo.s2RealSize % constInfo.syKBaseSize);
-    runInfo.s2BaseSize = VEC_SY_BASESIZE;
+    if constexpr (Deterministic) {
+        const uint32_t s2Rem = static_cast<uint32_t>(runInfo.s2RealSize) & (VEC_SY_BASESIZE - 1U);
+        runInfo.s2TailSize = (s2Rem == 0U) ? static_cast<int32_t>(VEC_SY_BASESIZE) : static_cast<int32_t>(s2Rem);
+        runInfo.s2BaseSize = VEC_SY_BASESIZE;
 
-    runInfo.kLoopTimes = CeilDiv(runInfo.kRealSize, runInfo.kBaseSize);
-    runInfo.kTailSize =
-        (runInfo.kRealSize % runInfo.kBaseSize == 0) ? runInfo.kBaseSize : (runInfo.kRealSize % runInfo.kBaseSize);
+        constexpr uint32_t kBaseConst = 2048U;
+        runInfo.kLoopTimes = (runInfo.kRealSize + kBaseConst - 1U) / kBaseConst;
+        const uint32_t kRem = runInfo.kRealSize & (kBaseConst - 1U);
+        runInfo.kTailSize = (kRem == 0U) ? kBaseConst : kRem;
+    } else {
+        runInfo.s2TailSize = (runInfo.s2RealSize % constInfo.syKBaseSize == 0) ?
+                                 constInfo.syKBaseSize :
+                                 (runInfo.s2RealSize % constInfo.syKBaseSize);
+        runInfo.s2BaseSize = VEC_SY_BASESIZE;
+
+        runInfo.kLoopTimes = CeilDiv(runInfo.kRealSize, runInfo.kBaseSize);
+        runInfo.kTailSize =
+            (runInfo.kRealSize % runInfo.kBaseSize == 0) ? runInfo.kBaseSize : (runInfo.kRealSize % runInfo.kBaseSize);
+    }
 
     runInfo.queryIndexTensorOffset = runInfo.t1Index * constInfo.gSizeQueryIndex * constInfo.dSizeQueryIndex;
     runInfo.firstNIndexSize = constInfo.gSizeQueryIndex;
@@ -1531,10 +1645,25 @@ __aicore__ inline void SparseLightningIndexerKLLossGradKernelBase<CubeBlockType,
     const LocalTensor<uint8_t>& zeros, GlobalTensor<DT> dst, uint64_t elements)
 {
     constexpr uint32_t capacity = 32768 / sizeof(DT);
-    for (uint64_t start = 0; start < elements; start += capacity) {
-        const uint32_t count = Min(static_cast<uint64_t>(capacity), elements - start);
-        const DataCopyExtParams copy{1, static_cast<uint32_t>(count * sizeof(DT)), 0, 0, 0};
-        DataCopyPad(dst[start], zeros.template ReinterpretCast<DT>(), copy);
+    if constexpr (Deterministic) {
+        constexpr uint32_t blockElems = SLIGradConstInfo::BUFFER_SIZE_BYTE_32 / sizeof(DT);
+        const bool alignedDst =
+            reinterpret_cast<uint64_t>(dst.GetPhyAddr()) % SLIGradConstInfo::BUFFER_SIZE_BYTE_32 == 0;
+        for (uint64_t start = 0; start < elements; start += capacity) {
+            const uint32_t count = Min(static_cast<uint64_t>(capacity), elements - start);
+            if (alignedDst && count % blockElems == 0) {
+                DataCopy(dst[start], zeros.template ReinterpretCast<DT>(), count);
+            } else {
+                const DataCopyExtParams copy{1, static_cast<uint32_t>(count * sizeof(DT)), 0, 0, 0};
+                DataCopyPad(dst[start], zeros.template ReinterpretCast<DT>(), copy);
+            }
+        }
+    } else {
+        for (uint64_t start = 0; start < elements; start += capacity) {
+            const uint32_t count = Min(static_cast<uint64_t>(capacity), elements - start);
+            const DataCopyExtParams copy{1, static_cast<uint32_t>(count * sizeof(DT)), 0, 0, 0};
+            DataCopyPad(dst[start], zeros.template ReinterpretCast<DT>(), copy);
+        }
     }
 }
 
@@ -1574,19 +1703,44 @@ __aicore__ inline void SparseLightningIndexerKLLossGradKernelBase<CubeBlockType,
     }
     scatterAddResGm.SetGlobalBuffer(reinterpret_cast<__gm__ T*>(workspace + totalOffset));
     if constexpr (Deterministic) {
+        constInfo.deterScatterPlanes = MODE_NUM_2;
+        constInfo.scatterPlaneElems = static_cast<uint64_t>(constInfo.totalCost) * constInfo.dSizeQueryIndex;
+        if constexpr (Layout_Q == SLILayout::BSND && !HasSequsedQ) {
+            const int64_t logicalQueries = static_cast<int64_t>(constInfo.bSize) * constInfo.s1Size;
+            const int64_t physicalKeys = static_cast<int64_t>(constInfo.bSize) * constInfo.s2Size;
+            if (blockNum > 0 && blockNum <= static_cast<int64_t>(optiling::MAX_CORE_NUM_REGBASE) &&
+                static_cast<uint64_t>(blockNum) * SLIGradConstInfo::dSizeQueryIndex * sizeof(T) <=
+                    ARCH92_MM3_SLAB_BYTES &&
+                static_cast<int64_t>(constInfo.kSize) <= blockNum && physicalKeys > 0 && physicalKeys <= 16384 &&
+                logicalQueries >= 2 * physicalKeys && logicalQueries >= 2 * blockNum) {
+                constInfo.deterScatterPlanes = SLIGradConstInfo::MAX_DETER_SCATTER_PLANES;
+            }
+        }
         totalOffset += scatterAddResOffset;
         scatterAddResPong.SetGlobalBuffer(reinterpret_cast<__gm__ T*>(workspace + totalOffset));
-        totalOffset += scatterAddResOffset;
+        totalOffset += static_cast<int64_t>(constInfo.deterScatterPlanes - 1) * scatterAddResOffset;
         bmm3Res.SetGlobalBuffer(reinterpret_cast<__gm__ T*>(workspace + totalOffset));
     }
 
     if ASCEND_IS_AIV {
-        const int64_t totalCost = constInfo.totalCost;
-        const int64_t totalCoreNum = blockNum * CV_CORE_RATIO;
-        const int64_t avgCost = CeilDiv(totalCost, totalCoreNum);
-        const int32_t t2Start = Min(constInfo.aivIdx * avgCost, totalCost);
-        const int32_t t2End = Min(t2Start + avgCost, totalCost);
-        const uint64_t dkSpanElems = static_cast<uint64_t>(t2End - t2Start) * constInfo.dSizeQueryIndex;
+        int64_t t2Start = 0;
+        uint64_t dkSpanElems = 0;
+        if constexpr (Deterministic) {
+            const int64_t totalCost = constInfo.totalCost * constInfo.deterScatterPlanes;
+            const int64_t totalCoreNum = blockNum * CV_CORE_RATIO;
+            const int64_t avgCost = CeilDiv(totalCost, totalCoreNum);
+            t2Start = Min(static_cast<int64_t>(constInfo.aivIdx) * avgCost, totalCost);
+            const int64_t t2End = Min(t2Start + avgCost, totalCost);
+            dkSpanElems = static_cast<uint64_t>(t2End - t2Start) * constInfo.dSizeQueryIndex;
+        } else {
+            const int64_t totalCost = constInfo.totalCost;
+            const int64_t totalCoreNum = blockNum * CV_CORE_RATIO;
+            const int64_t avgCost = CeilDiv(totalCost, totalCoreNum);
+            const int32_t t2Start32 = Min(constInfo.aivIdx * avgCost, totalCost);
+            const int32_t t2End32 = Min(t2Start32 + avgCost, totalCost);
+            t2Start = t2Start32;
+            dkSpanElems = static_cast<uint64_t>(t2End32 - t2Start32) * constInfo.dSizeQueryIndex;
+        }
 
         qPreBlockFactor = tilingData->multiCoreParams.qPreBlockFactor;
         qPreBlockTotal = tilingData->multiCoreParams.qPreBlockTotal;
@@ -1613,10 +1767,7 @@ __aicore__ inline void SparseLightningIndexerKLLossGradKernelBase<CubeBlockType,
         auto ready = static_cast<event_t>(pipe->FetchEventID(HardEvent::V_MTE3));
         SetFlag<HardEvent::V_MTE3>(ready);
         WaitFlag<HardEvent::V_MTE3>(ready);
-        WriteZeroSpan(zeros, scatterAddResGm[t2Start * constInfo.dSizeQueryIndex], dkSpanElems);
-        if constexpr (Deterministic) {
-            WriteZeroSpan(zeros, scatterAddResPong[t2Start * constInfo.dSizeQueryIndex], dkSpanElems);
-        }
+        WriteZeroSpan(zeros, scatterAddResGm[static_cast<uint64_t>(t2Start) * constInfo.dSizeQueryIndex], dkSpanElems);
         if (vBlockIdx < softmaxOutPreBlockTotal) {
             WriteZeroSpan(zeros, softmaxOutGm[softMaxOffset], initsoftMaxSize);
         }

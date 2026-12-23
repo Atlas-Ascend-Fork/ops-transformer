@@ -88,6 +88,7 @@ private:
                                           SLIGradConstInfo& constInfo);
     __aicore__ inline void CopyInMm4BToL1(LocalTensor<INPUT_T>& l1Tensor, uint64_t gatherOffset, uint32_t mSizeAct,
                                           uint32_t realDSize, uint32_t headOffset);
+    uint32_t mm3Slot = 0;
 };
 
 TEMPLATES_DEF_NO_DEFAULT
@@ -289,7 +290,11 @@ __aicore__ inline void SligBlockCube<TEMPLATE_ARGS>::ComputeMm3(
         mm3L0CBuffer.Wait<HardEvent::M_FIX>();
         // fix2ub
         if constexpr (!Deterministic) {
-            CrossCoreWaitFlag<CROSS_CORE_SYNC_MODE, PIPE_FIX>(SYNC_C3_TO_V7_FLAG[pRunInfo.kTaskIdMod2]);
+            const uint8_t mm3Flag = SYNC_C3_TO_V7_FLAG[SharedShortKeys ? mm3Slot : pRunInfo.kTaskIdMod2];
+            if constexpr (SharedShortKeys) {
+                mm3Slot ^= 1U;
+            }
+            CrossCoreWaitFlag<CROSS_CORE_SYNC_MODE, PIPE_FIX>(mm3Flag);
             FixpipeParamsC310<CO2Layout::ROW_MAJOR> fixpipe2UbParams;
             fixpipe2UbParams.nSize = (mmParam.singleN + 7) >> 3 << 3;
             fixpipe2UbParams.mSize = (mmParam.singleM + 1) >> 1 << 1;
@@ -305,7 +310,7 @@ __aicore__ inline void SligBlockCube<TEMPLATE_ARGS>::ComputeMm3(
             fixpipe2UbParams.params.dstNdStride = 0;
             Fixpipe<T, T, PFA_CFG_ROW_MAJOR_UB>(outTensor, mm3L0CBuffer.GetTensor<T>(), fixpipe2UbParams);
             mm3L0CBuffer.Set<HardEvent::FIX_M>();
-            CrossCoreSetFlag<CROSS_CORE_SYNC_MODE, PIPE_FIX>(SYNC_C3_TO_V7_FLAG[pRunInfo.kTaskIdMod2]);
+            CrossCoreSetFlag<CROSS_CORE_SYNC_MODE, PIPE_FIX>(mm3Flag);
         } else {
             int64_t gmOffset = (runInfo.taskIdMod2 * constInfo.kSize + pRunInfo.kTaskId * constInfo.pKBaseSize +
                                 kIdx * VEC_P_BASESIZE) *

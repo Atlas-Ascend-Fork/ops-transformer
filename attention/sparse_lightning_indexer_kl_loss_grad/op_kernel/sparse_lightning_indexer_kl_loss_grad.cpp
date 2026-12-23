@@ -62,6 +62,13 @@ using namespace Slig;
             op.template Init<true>(q, k, w, sparseIndices, attnSoftmaxL1, cuSeqlensQ, cuSeqlensK, sequsedQ, sequsedK, \
                                    cmpResidualK, metadata, dq, dk, dw, softmaxOut, user, &tiling_data, &tPipe); \
             op.template ProcessNormal<TndRowPipeline::SHORT>(); \
+        } else if constexpr (Deterministic) { \
+            tilingdataClass tiling_data; \
+            LoadRegBaseTiling(tiling, tiling_data); \
+            op.template Init<prefetchRows>(q, k, w, sparseIndices, attnSoftmaxL1, cuSeqlensQ, cuSeqlensK, sequsedQ, \
+                                           sequsedK, cmpResidualK, metadata, dq, dk, dw, softmaxOut, user, \
+                                           &tiling_data, &tPipe); \
+            op.Process(); \
         } else { \
             GET_TILING_DATA_WITH_STRUCT(tilingdataClass, tiling_data, tiling); \
             op.template Init<prefetchRows>(q, k, w, sparseIndices, attnSoftmaxL1, cuSeqlensQ, cuSeqlensK, sequsedQ, \
@@ -154,8 +161,8 @@ __global__ __aicore__ void sparse_lightning_indexer_kl_loss_grad(
     constexpr bool shortSharedKeys = range == TopKRangeRegbase::RANGE_TND_SHORT_SHARED_KEYS;
     constexpr bool mixedShortRows = range == TopKRangeRegbase::RANGE_TND_MIXED_SHORT;
     constexpr bool retainNarrowRelu = range == TopKRangeRegbase::RANGE_TND_NARROW_RELU;
-    constexpr bool reuseVerifiedKeys =
-        retainNarrowRelu || reusedResidentRows || mixedShortRows || range == TopKRangeRegbase::RANGE_TND_VERIFIED_REUSE;
+    constexpr bool reuseVerifiedKeys = retainNarrowRelu || reusedResidentRows || mixedShortRows || shortSharedKeys ||
+                                       range == TopKRangeRegbase::RANGE_TND_VERIFIED_REUSE;
     constexpr bool causalPreload = range == TopKRangeRegbase::RANGE_LONG_CAUSAL_PREFIX;
     constexpr bool generalShape = shortSharedKeys || mixedShortRows || shortCausalWindow ||
                                   range == TopKRangeRegbase::RANGE_0_2K || range == TopKRangeRegbase::RANGE_2K_8K;
@@ -166,14 +173,15 @@ __global__ __aicore__ void sparse_lightning_indexer_kl_loss_grad(
         SLI_OP_IMPL(SparseLightningIndexerKLLossGradKernelBase, optiling::SparseLightningIndexerGradRegBaseTilingData,
                     half, half, float, static_cast<SLILayout>(LayoutT_Q), static_cast<SLILayout>(LayoutT_KT),
                     static_cast<SLISparseMode>(SparseMode), HasCuSeqlensQ, HasCuSeqlensK, HasSequsedQ, HasSequsedK,
-                    HasCmpResidualK, Deterministic, generalShape, retainNarrowRelu, reuseVerifiedKeys, causalPreload);
+                    HasCmpResidualK, Deterministic, generalShape, retainNarrowRelu, reuseVerifiedKeys, causalPreload,
+                    false, shortSharedKeys);
     }
     if constexpr (ORIG_DTYPE_Q == DT_BF16 && ORIG_DTYPE_K == DT_BF16) {
         SLI_OP_IMPL(SparseLightningIndexerKLLossGradKernelBase, optiling::SparseLightningIndexerGradRegBaseTilingData,
                     bfloat16_t, bfloat16_t, float, static_cast<SLILayout>(LayoutT_Q),
                     static_cast<SLILayout>(LayoutT_KT), static_cast<SLISparseMode>(SparseMode), HasCuSeqlensQ,
                     HasCuSeqlensK, HasSequsedQ, HasSequsedK, HasCmpResidualK, Deterministic, generalShape,
-                    retainNarrowRelu, reuseVerifiedKeys, causalPreload, CompensateGrad);
+                    retainNarrowRelu, reuseVerifiedKeys, causalPreload, CompensateGrad, shortSharedKeys);
     }
 }
 #else

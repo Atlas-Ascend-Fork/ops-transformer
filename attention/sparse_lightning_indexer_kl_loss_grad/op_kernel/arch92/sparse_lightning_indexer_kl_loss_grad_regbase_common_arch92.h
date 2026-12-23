@@ -188,6 +188,9 @@ struct SLIGradConstInfo {
     int32_t syKBaseSize;
     int32_t pKBaseSize;
     int64_t bmm3BaseOffset = 0;
+    static constexpr uint32_t MAX_DETER_SCATTER_PLANES = 8;
+    uint32_t deterScatterPlanes = MODE_NUM_2;
+    uint64_t scatterPlaneElems = 0;
     __aicore__ inline bool UsesGradientResidual() const
     {
         return gSizeQueryIndex <= ARCH92_MAX_HEADS;
@@ -389,7 +392,7 @@ __aicore__ inline T AlignTo(const T n, const T alignSize)
     template <CUBE_BLOCK_TRAITS_TYPE_FIELDS(GEN_TYPE_PARAM) \
                   CUBE_BLOCK_TRAITS_CONST_FIELDS(GEN_CONST_PARAM) bool GeneralShape = true, \
               bool RetainNarrowRelu = false, bool ReuseVerifiedKeys = false, bool CausalPreload = false, \
-              bool CompensateGrad = false>
+              bool CompensateGrad = false, bool SharedShortKeys = false>
 
 /* 2. 生成不带带默认值的模版Template */
 #define GEN_TEMPLATE_TYPE_NODEF(name) typename name,
@@ -397,14 +400,15 @@ __aicore__ inline T AlignTo(const T n, const T alignSize)
 #define TEMPLATES_DEF_NO_DEFAULT \
     template <CUBE_BLOCK_TRAITS_TYPE_FIELDS(GEN_TEMPLATE_TYPE_NODEF) \
                   CUBE_BLOCK_TRAITS_CONST_FIELDS(GEN_TEMPLATE_CONST_NODEF) bool GeneralShape, \
-              bool RetainNarrowRelu, bool ReuseVerifiedKeys, bool CausalPreload, bool CompensateGrad>
+              bool RetainNarrowRelu, bool ReuseVerifiedKeys, bool CausalPreload, bool CompensateGrad, \
+              bool SharedShortKeys>
 
 /* 3. 生成有默认值, 不带ChildClass的Args */
 #define GEN_ARG_NAME(name, ...) name,
 #define TEMPLATE_ARGS \
     CUBE_BLOCK_TRAITS_TYPE_FIELDS(GEN_ARG_NAME) \
     CUBE_BLOCK_TRAITS_CONST_FIELDS(GEN_ARG_NAME) \
-    GeneralShape, RetainNarrowRelu, ReuseVerifiedKeys, CausalPreload, CompensateGrad
+    GeneralShape, RetainNarrowRelu, ReuseVerifiedKeys, CausalPreload, CompensateGrad, SharedShortKeys
 
 /* 4. 生成BASE的有默认值的Template, BASE带ChildClass */
 #define TEMPLATES_DEF_BASE \
@@ -412,19 +416,20 @@ __aicore__ inline T AlignTo(const T n, const T alignSize)
               CUBE_BLOCK_TRAITS_TYPE_FIELDS(GEN_TYPE_PARAM) \
                   CUBE_BLOCK_TRAITS_CONST_FIELDS(GEN_CONST_PARAM) bool GeneralShape = true, \
               bool RetainNarrowRelu = false, bool ReuseVerifiedKeys = false, bool CausalPreload = false, \
-              bool CompensateGrad = false>
+              bool CompensateGrad = false, bool SharedShortKeys = false>
 
 /* 5. 生成BASE的没有默认值的Template, BASE带ChildClass */
 #define TEMPLATES_DEF_BASE_NO_DEFAULT \
     template <typename ChildClass, \
               CUBE_BLOCK_TRAITS_TYPE_FIELDS(GEN_TEMPLATE_TYPE_NODEF) \
                   CUBE_BLOCK_TRAITS_CONST_FIELDS(GEN_TEMPLATE_CONST_NODEF) bool GeneralShape, \
-              bool RetainNarrowRelu, bool ReuseVerifiedKeys, bool CausalPreload, bool CompensateGrad>
+              bool RetainNarrowRelu, bool ReuseVerifiedKeys, bool CausalPreload, bool CompensateGrad, \
+              bool SharedShortKeys>
 
 /* 6. 生成BASE的BaseArgs, BASE带ChildClass */
 #define TEMPLATE_BASE_ARGS \
     ChildClass, CUBE_BLOCK_TRAITS_TYPE_FIELDS(GEN_ARG_NAME) CUBE_BLOCK_TRAITS_CONST_FIELDS(GEN_ARG_NAME) GeneralShape, \
-        RetainNarrowRelu, ReuseVerifiedKeys, CausalPreload, CompensateGrad
+        RetainNarrowRelu, ReuseVerifiedKeys, CausalPreload, CompensateGrad, SharedShortKeys
 
 template <typename T1, typename T2>
 __aicore__ inline T1 Max(T1 a, T2 b)
