@@ -86,25 +86,7 @@ at::Tensor grouped_matmul_activation(const at::Tensor& x, const at::Tensor& xSca
                 "A4W4 requires logical N to be divisible by 128.");
     at::Tensor groupListForOp = groupList;
     if (groupList.device().is_cpu()) {
-        TORCH_CHECK(groupList.dim() == 1, "group_list must be 1D.");
-        TORCH_CHECK(groupListType == 0 || groupListType == 1, "group_list_type must be 0 or 1.");
-        auto contiguousGroup = groupList.contiguous();
-        const int64_t* values = contiguousGroup.data_ptr<int64_t>();
-        int64_t previous = 0;
-        int64_t total = 0;
-        for (int64_t index = 0; index < contiguousGroup.numel(); ++index) {
-            const int64_t value = values[index];
-            TORCH_CHECK(value >= 0, "group_list values must be non-negative.");
-            if (groupListType == 0) {
-                TORCH_CHECK(value >= previous && value <= m, "group_list must be non-decreasing and not exceed M.");
-                previous = value;
-            } else {
-                TORCH_CHECK(value <= m - total, "group_list counts must not exceed M.");
-                total += value;
-            }
-        }
-        TORCH_CHECK((groupListType == 0 ? previous : total) == m, "group_list must cover exactly M rows.");
-        groupListForOp = contiguousGroup.to(x.device());
+        groupListForOp = groupList.contiguous().to(x.device());
     }
     at::Tensor y;
     {
