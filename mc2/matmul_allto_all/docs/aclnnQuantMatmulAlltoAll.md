@@ -92,7 +92,7 @@ aclnnStatus aclnnQuantMatmulAlltoAll(
   void*          workspace,
   uint64_t       workspaceSize,
   aclOpExecutor* executor,
-  aclrtStream    stream)
+  aclrtStream    stream);
 ```
 
 ## aclnnQuantMatmulAlltoAllGetWorkspaceSize
@@ -448,7 +448,7 @@ aclnnStatus aclnnQuantMatmulAlltoAll(
   - <term>Ascend 950PR&950DT系列产品</term>：支持2、4、8、16卡。
   <!-- end id10 -->
 
-* 参数说明中shape使用的变量H2必须整除NPU卡数。
+* 参数说明中的H2必须能被NPU卡数`rankSize`整除，即`H2 % rankSize == 0`。
 * H2的取值范围根据不同设备型号有不同的限制：
 
   <!-- npu="910b" id11 -->
@@ -758,6 +758,12 @@ aclnnStatus aclnnQuantMatmulAlltoAll(
         }
         if (outDeviceAddr != nullptr) {
             aclrtFree(outDeviceAddr);
+        }
+        if (x1ScaleDeviceAddr != nullptr) {
+            aclrtFree(x1ScaleDeviceAddr);
+        }
+        if (x2ScaleDeviceAddr != nullptr) {
+            aclrtFree(x2ScaleDeviceAddr);
         }
         if (workspaceSize > 0) {
             aclrtFree(workspaceAddr);

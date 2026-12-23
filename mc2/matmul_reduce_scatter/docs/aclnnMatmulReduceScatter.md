@@ -360,6 +360,7 @@ aclnnStatus aclnnMatmulReduceScatter(
     #include <vector>
     #include <memory>
     #include <cstdio>
+    #include <cstdint>
     #include "hccl/hccl.h"
     #include "aclnn/opdev/fp16_t.h"
     #include "aclnnop/aclnn_matmul_reduce_scatter.h"
@@ -377,6 +378,8 @@ aclnnStatus aclnnMatmulReduceScatter(
         } while (0)
 
     constexpr int DEV_NUM = 2;
+    // 示例等待Stream上任务完成的超时时间为10秒，可按实际任务耗时调整。
+    constexpr std::int32_t kSyncTimeoutMs = 10000;
 
     int64_t GetShapeSize(const std::vector<int64_t> &shape)
     {
@@ -423,15 +426,12 @@ aclnnStatus aclnnMatmulReduceScatter(
         LOG_PRINT("[INFO] rank = %d, hcomName = %s, stream = %p\n", args.rankId, hcomName, args.stream);
         std::vector<int64_t> x1Shape = {1024, 256};
         std::vector<int64_t> x2Shape = {256, 512};
-        std::vector<int64_t> biasShape = {512};
         std::vector<int64_t> outShape = {1024 / DEV_NUM, 512};
         void *x1DeviceAddr = nullptr;
         void *x2DeviceAddr = nullptr;
-        void *biasDeviceAddr = nullptr;
         void *outDeviceAddr = nullptr;
         aclTensor *x1 = nullptr;
         aclTensor *x2 = nullptr;
-        aclTensor *bias = nullptr;
         aclTensor *out = nullptr;
 
         int64_t commTurn = 0;
@@ -442,12 +442,10 @@ aclnnStatus aclnnMatmulReduceScatter(
 
         long long x1ShapeSize = GetShapeSize(x1Shape);
         long long x2ShapeSize = GetShapeSize(x2Shape);
-        long long biasShapeSize = GetShapeSize(biasShape);
         long long outShapeSize = GetShapeSize(outShape);
 
         std::vector<op::fp16_t> x1HostData(x1ShapeSize, 0);
         std::vector<op::fp16_t> x2HostData(x2ShapeSize, 0);
-        std::vector<op::fp16_t> biasHostData(biasShapeSize, 0);
         std::vector<op::fp16_t> outHostData(outShapeSize, 0);
         // 创建tensor
         ret = CreateAclTensor(x1HostData, x1Shape, &x1DeviceAddr, aclDataType::ACL_FLOAT16, &x1);
@@ -459,7 +457,7 @@ aclnnStatus aclnnMatmulReduceScatter(
 
         // 调用第一阶段接口
         ret = aclnnMatmulReduceScatterGetWorkspaceSize(
-            x1, x2, bias, hcomName, "sum", commTurn, streamMode, out, &workspaceSize, &executor);
+            x1, x2, nullptr, hcomName, "sum", commTurn, streamMode, out, &workspaceSize, &executor);
         CHECK_RET(ret == ACL_SUCCESS,
             LOG_PRINT("[ERROR] aclnnMatmulReduceScatterGetWorkspaceSize failed. ret = %d \n", ret); return ret);
         // 根据第一阶段接口计算出的workspaceSize申请device内存
@@ -470,8 +468,8 @@ aclnnStatus aclnnMatmulReduceScatter(
         // 调用第二阶段接口
         ret = aclnnMatmulReduceScatter(workspaceAddr, workspaceSize, executor, args.stream);
         CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("[ERROR] aclnnMatmulReduceScatter failed. ret = %d \n", ret); return ret);
-        //（固定写法）同步等待任务执行结束
-        ret = aclrtSynchronizeStreamWithTimeout(args.stream, 10000);
+        // 同步等待任务执行结束
+        ret = aclrtSynchronizeStreamWithTimeout(args.stream, kSyncTimeoutMs);
         CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("[ERROR] aclrtSynchronizeStreamWithTimeout failed. ret = %d \n", ret);
             return ret);
         LOG_PRINT("[INFO] device_%d aclnnMatmulReduceScatter execute successfully.\n", args.rankId);
@@ -482,9 +480,6 @@ aclnnStatus aclnnMatmulReduceScatter(
         if (x2 != nullptr) {
             aclDestroyTensor(x2);
         }
-        if (bias != nullptr) {
-            aclDestroyTensor(bias);
-        }
         if (out != nullptr) {
             aclDestroyTensor(out);
         }
@@ -493,9 +488,6 @@ aclnnStatus aclnnMatmulReduceScatter(
         }
         if (x2DeviceAddr != nullptr) {
             aclrtFree(x2DeviceAddr);
-        }
-        if (biasDeviceAddr != nullptr) {
-            aclrtFree(biasDeviceAddr);
         }
         if (outDeviceAddr != nullptr) {
             aclrtFree(outDeviceAddr);
@@ -538,6 +530,7 @@ aclnnStatus aclnnMatmulReduceScatter(
         CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("[ERROR] HcclCommInitAll failed. ret = %d \n", ret); return ret);
 
         Args args[DEV_NUM];
+        int results[DEV_NUM] = {};
         // 启动多线程
         std::vector<std::unique_ptr<std::thread>> threads(DEV_NUM);
         for (uint32_t rankId = 0; rankId < DEV_NUM; rankId++) {
@@ -545,12 +538,19 @@ aclnnStatus aclnnMatmulReduceScatter(
             args[rankId].hcclComm = comms[rankId];
             args[rankId].context = context[rankId];
             args[rankId].stream = stream[rankId];
-            threads[rankId].reset(new(std::nothrow) std::thread(&launchOneThread_MmReduceScatter, std::ref(args[rankId])));
+            threads[rankId].reset(new std::thread([&args, &results, rankId]() {
+                results[rankId] = launchOneThread_MmReduceScatter(args[rankId]);
+            }));
         }
         for (uint32_t rankId = 0; rankId < DEV_NUM; rankId++) {
             threads[rankId]->join();
         }
         aclFinalize();
+        for (int result : results) {
+            if (result != ACL_SUCCESS) {
+                return 1;
+            }
+        }
         return 0;
     }
     ```
