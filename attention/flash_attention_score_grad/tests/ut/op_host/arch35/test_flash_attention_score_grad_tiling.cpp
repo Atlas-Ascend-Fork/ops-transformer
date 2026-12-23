@@ -86,6 +86,36 @@ protected:
     }
 };
 
+static uint64_t SplitAxisKeyBits(optiling::fag::SplitAxisEnum splitAxis)
+{
+    switch (splitAxis) {
+        case optiling::fag::SplitAxisEnum::BN2S2:
+            return 2ULL;
+        case optiling::fag::SplitAxisEnum::BN2:
+            return 1ULL;
+        case optiling::fag::SplitAxisEnum::BN2GS1S2:
+        default:
+            return 0ULL;
+    }
+}
+
+static void CheckSparseRouteTokens(const TilingInfo& info, optiling::fag::SplitAxisEnum splitAxis, int64_t s1Token,
+                                   int64_t s2Token)
+{
+    const bool isTnd = splitAxis == optiling::fag::SplitAxisEnum::BN2S2;
+    const auto key = static_cast<uint64_t>(info.tilingKey);
+    EXPECT_EQ((key >> 1) & 7ULL, SplitAxisKeyBits(splitAxis));
+    EXPECT_EQ((key >> 7) & 1ULL, static_cast<uint64_t>(isTnd));
+    // Base, split and pre-tiling fields share the same offsets in both layouts.
+    ASSERT_GE(info.tilingDataSize, sizeof(FagTilingWithTemplateFFFF));
+    FagTilingWithTemplateFFFF data{};
+    std::memcpy(&data, info.tilingData.get(), sizeof(data));
+    EXPECT_EQ(data.s1s2BNGS1S2BaseParams.get_layout(),
+              isTnd ? optiling::fag::INPUT_FORMAT_TND : optiling::fag::INPUT_FORMAT_BS2N2GD);
+    EXPECT_EQ(data.s1s2BNGS1S2BaseParams.get_s1Token(), s1Token);
+    EXPECT_EQ(data.s1s2BNGS1S2BaseParams.get_s2Token(), s2Token);
+}
+
 TEST_F(FlashAttentionScoreGradTiling, ReportsMissingPostTilingData)
 {
     using Base = optiling::fag::FlashAttentionScoreGradTilingNormalRegbase;
@@ -11512,4 +11542,297 @@ TEST_F(FlashAttentionScoreGradTiling, FlashAttentionScoreGrad_950_tiling_101_war
     auto para = MakeTndDeterVarlenParaEx(&compileInfo, 1, 1, 769, 0, 65536, 65536, 1, seqQ, seqKv);
     TilingInfo tilingInfo;
     EXPECT_TRUE(ExecuteTiling(para, tilingInfo));
+}
+
+// BN2S2 uses the original tokens and shifts the window per batch.
+TEST_F(FlashAttentionScoreGradTiling, FlashAttentionScoreGrad_950_tiling_102_tnd_unipad_band_native_route)
+{
+    Ops::Transformer::OpTiling::FlashAttentionScoreGradCompileInfo compileInfo = {
+        64, 32, 196608, 524288, 65536, 65536, 131072, 134217728, 32, platform_ascendc::SocVersion::ASCEND950};
+    static int64_t seqQ[1] = {1024};
+    static int64_t seqKv[1] = {1025};
+    gert::TilingContextPara tilingContextPara(
+        "FlashAttentionScoreGrad",
+        {
+            // q: 总 token=1024, N1=16, D=128
+            {{{1024, 16, 128}, {1024, 16, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+            // k: 总 token=1025, N2=16
+            {{{1025, 16, 128}, {1025, 16, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+            // v
+            {{{1025, 16, 128}, {1025, 16, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+            // dy
+            {{{1024, 16, 128}, {1024, 16, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+            // pse_shift
+            {{{}, {}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+            // drop_mask
+            {{{}, {}}, ge::DT_UINT8, ge::FORMAT_ND},
+            // padding_mask
+            {{{}, {}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+            // atten_mask: band 压缩 mask(2048x2048)
+            {{{2048, 2048}, {2048, 2048}}, ge::DT_UINT8, ge::FORMAT_ND},
+            // softmax_max
+            {{{1024, 16, 8}, {1024, 16, 8}}, ge::DT_FLOAT, ge::FORMAT_ND},
+            // softmax_sum
+            {{{1024, 16, 8}, {1024, 16, 8}}, ge::DT_FLOAT, ge::FORMAT_ND},
+            // softmax_in
+            {{{}, {}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+            // attention_in
+            {{{1024, 16, 128}, {1024, 16, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+            // prefix
+            {{{}, {}}, ge::DT_INT64, ge::FORMAT_ND},
+            // actual_seq_qlen: 1 个等长 doc
+            {{{1}, {1}}, ge::DT_INT64, ge::FORMAT_ND, true, seqQ},
+            // actual_seq_kvlen
+            {{{1}, {1}}, ge::DT_INT64, ge::FORMAT_ND, true, seqKv},
+            // q_start_idx
+            {{{}, {}}, ge::DT_INT64, ge::FORMAT_ND},
+            // kv_start_idx
+            {{{}, {}}, ge::DT_INT64, ge::FORMAT_ND},
+            // dScaleQ
+            {{{}, {}}, ge::DT_FLOAT, ge::FORMAT_ND},
+            // dScaleK
+            {{{}, {}}, ge::DT_FLOAT, ge::FORMAT_ND},
+            // dScaleV
+            {{{}, {}}, ge::DT_FLOAT, ge::FORMAT_ND},
+            // dScaledy
+            {{{}, {}}, ge::DT_FLOAT, ge::FORMAT_ND},
+            // dScaleo
+            {{{}, {}}, ge::DT_FLOAT, ge::FORMAT_ND},
+            // queryRope
+            {{{}, {}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+            // keyRope
+            {{{}, {}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+        },
+        {
+            // dq
+            {{{1024, 16, 128}, {1024, 16, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+            // dk
+            {{{1025, 16, 128}, {1025, 16, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+            // dv
+            {{{1025, 16, 128}, {1025, 16, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+            // dpse
+            {{{}, {}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+            // dq_rope
+            {{{}, {}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+            // dk_rope
+            {{{}, {}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+        },
+        {{"scale_value", Ops::Transformer::AnyValue::CreateFrom<float>(0.088388f)},
+         {"keep_prob", Ops::Transformer::AnyValue::CreateFrom<float>(1.0f)},
+         {"pre_tockens", Ops::Transformer::AnyValue::CreateFrom<int64_t>(127)},
+         {"next_tockens", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+         {"head_num", Ops::Transformer::AnyValue::CreateFrom<int64_t>(16)},
+         {"input_layout", Ops::Transformer::AnyValue::CreateFrom<std::string>("TND")},
+         {"inner_precise", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+         {"sparse_mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(4)},
+         {"pse_type", Ops::Transformer::AnyValue::CreateFrom<int64_t>(1)},
+         {"seed", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+         {"offset", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+         {"out_dtype", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+         {"softmax_in_layout", Ops::Transformer::AnyValue::CreateFrom<std::string>("")}},
+        &compileInfo, "Ascend950", A5SocInfo, 4096);
+    TilingInfo tilingInfo;
+    ASSERT_TRUE(ExecuteTiling(tilingContextPara, tilingInfo));
+    CheckSparseRouteTokens(tilingInfo, optiling::fag::SplitAxisEnum::BN2S2, 127, 0);
+}
+
+// Case 103 has too few S2 columns for BN2S2 and falls back while retaining BSND and its tokens.
+TEST_F(FlashAttentionScoreGradTiling, FlashAttentionScoreGrad_950_tiling_103_tnd_unipad_band_fallback_route)
+{
+    Ops::Transformer::OpTiling::FlashAttentionScoreGradCompileInfo compileInfo = {
+        64, 32, 196608, 524288, 65536, 65536, 131072, 134217728, 32, platform_ascendc::SocVersion::ASCEND950};
+    static int64_t seqQ[1] = {256};
+    static int64_t seqKv[1] = {257};
+    gert::TilingContextPara tilingContextPara(
+        "FlashAttentionScoreGrad",
+        {
+            // q: 总 token=256, N1=1, D=128
+            {{{256, 1, 128}, {256, 1, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+            // k: 总 token=257, N2=1
+            {{{257, 1, 128}, {257, 1, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+            // v
+            {{{257, 1, 128}, {257, 1, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+            // dy
+            {{{256, 1, 128}, {256, 1, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+            // pse_shift
+            {{{}, {}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+            // drop_mask
+            {{{}, {}}, ge::DT_UINT8, ge::FORMAT_ND},
+            // padding_mask
+            {{{}, {}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+            // atten_mask: band 压缩 mask(2048x2048)
+            {{{2048, 2048}, {2048, 2048}}, ge::DT_UINT8, ge::FORMAT_ND},
+            // softmax_max
+            {{{256, 1, 8}, {256, 1, 8}}, ge::DT_FLOAT, ge::FORMAT_ND},
+            // softmax_sum
+            {{{256, 1, 8}, {256, 1, 8}}, ge::DT_FLOAT, ge::FORMAT_ND},
+            // softmax_in
+            {{{}, {}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+            // attention_in
+            {{{256, 1, 128}, {256, 1, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+            // prefix
+            {{{}, {}}, ge::DT_INT64, ge::FORMAT_ND},
+            // actual_seq_qlen: 1 个等长 doc
+            {{{1}, {1}}, ge::DT_INT64, ge::FORMAT_ND, true, seqQ},
+            // actual_seq_kvlen
+            {{{1}, {1}}, ge::DT_INT64, ge::FORMAT_ND, true, seqKv},
+            // q_start_idx
+            {{{}, {}}, ge::DT_INT64, ge::FORMAT_ND},
+            // kv_start_idx
+            {{{}, {}}, ge::DT_INT64, ge::FORMAT_ND},
+            // dScaleQ
+            {{{}, {}}, ge::DT_FLOAT, ge::FORMAT_ND},
+            // dScaleK
+            {{{}, {}}, ge::DT_FLOAT, ge::FORMAT_ND},
+            // dScaleV
+            {{{}, {}}, ge::DT_FLOAT, ge::FORMAT_ND},
+            // dScaledy
+            {{{}, {}}, ge::DT_FLOAT, ge::FORMAT_ND},
+            // dScaleo
+            {{{}, {}}, ge::DT_FLOAT, ge::FORMAT_ND},
+            // queryRope
+            {{{}, {}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+            // keyRope
+            {{{}, {}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+        },
+        {
+            // dq
+            {{{256, 1, 128}, {256, 1, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+            // dk
+            {{{257, 1, 128}, {257, 1, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+            // dv
+            {{{257, 1, 128}, {257, 1, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+            // dpse
+            {{{}, {}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+            // dq_rope
+            {{{}, {}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+            // dk_rope
+            {{{}, {}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+        },
+        {{"scale_value", Ops::Transformer::AnyValue::CreateFrom<float>(0.088388f)},
+         {"keep_prob", Ops::Transformer::AnyValue::CreateFrom<float>(1.0f)},
+         {"pre_tockens", Ops::Transformer::AnyValue::CreateFrom<int64_t>(127)},
+         {"next_tockens", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+         {"head_num", Ops::Transformer::AnyValue::CreateFrom<int64_t>(1)},
+         {"input_layout", Ops::Transformer::AnyValue::CreateFrom<std::string>("TND")},
+         {"inner_precise", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+         {"sparse_mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(4)},
+         {"pse_type", Ops::Transformer::AnyValue::CreateFrom<int64_t>(1)},
+         {"seed", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+         {"offset", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+         {"out_dtype", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+         {"softmax_in_layout", Ops::Transformer::AnyValue::CreateFrom<std::string>("")}},
+        &compileInfo, "Ascend950", A5SocInfo, 4096);
+    TilingInfo tilingInfo;
+    ASSERT_TRUE(ExecuteTiling(tilingContextPara, tilingInfo));
+    CheckSparseRouteTokens(tilingInfo, optiling::fag::SplitAxisEnum::BN2GS1S2, 126, 1);
+}
+
+TEST_F(FlashAttentionScoreGradTiling, EqualTndBn2s2InvalidColumnsSelectBothPreprocessingPaths)
+{
+    using namespace optiling::fag;
+    auto compileInfo = MakeA5CompileInfo();
+    int64_t seqQ[2] = {256, 512};
+    int64_t seqKv[2] = {512, 1024};
+    for (auto dtype : {ge::DT_FLOAT16, ge::DT_BF16}) {
+        for (int64_t d : {64, 128}) {
+            SCOPED_TRACE(::testing::Message() << "dtype=" << dtype << ", d=" << d);
+            auto para = MakeTndDeterVarlenParaEx(&compileInfo, 16, 16, d, 4, 0, 0, 2, seqQ, seqKv, dtype, 0);
+            TilingInfo info;
+            ASSERT_TRUE(ExecuteTiling(para, info));
+            ASSERT_NO_FATAL_FAILURE(CheckSparseRouteTokens(info, SplitAxisEnum::BN2S2, 0, 0));
+            FagTilingWithTemplateFFFF data{};
+            std::memcpy(&data, info.tilingData.get(), sizeof(data));
+            // Right-aligned diagonal: the first 256 K positions have no contributing Q rows.
+            EXPECT_TRUE(data.preTilingData.get_hasInvalidCol());
+            EXPECT_EQ(data.s1s2BNGS1S2BaseParams.get_enablePreSfmg(), d == 128);
+            EXPECT_GE(data.s1s2BNGS1S2SplitCoreParams.get_blockOuter(), 32);
+        }
+    }
+}
+
+TEST_F(FlashAttentionScoreGradTiling, NativeBsndBandKeepsOneGlobalTokenCorrection)
+{
+    auto compileInfo = MakeA5CompileInfo();
+    auto para = MakeGqaDeterPara(&compileInfo, 2, 256, 512, 16, 16, 128, 4, 0, 0, ge::DT_FLOAT16, 0);
+    TilingInfo info;
+    ASSERT_TRUE(ExecuteTiling(para, info));
+    CheckSparseRouteTokens(info, optiling::fag::SplitAxisEnum::BN2GS1S2, -256, 256);
+}
+
+TEST_F(FlashAttentionScoreGradTiling, TndBandColumnLoadMatchesRightAlignedMask)
+{
+    using namespace optiling::fag;
+    using Base = FlashAttentionScoreGradTilingNormalRegbase;
+    struct Probe : Base {
+        using Base::Base;
+        using Base::fBaseParams;
+        using Base::FillBlockInfoLoadBalance;
+    };
+    // qlen, kvlen, original preTokens, original nextTokens. Include Q<K, Q>K and a one-token tail.
+    const int64_t cases[][4] = {{256, 512, 0, 0}, {512, 256, 127, 0}, {1024, 1025, 127, 0}, {256, 512, 256, 0}};
+    for (const auto& c : cases) {
+        SCOPED_TRACE(::testing::Message() << "q=" << c[0] << ", k=" << c[1] << ", pre=" << c[2]);
+        Probe tiling(nullptr);
+        auto& p = tiling.fBaseParams;
+        p.layoutType = INPUT_FORMAT_TND;
+        p.sparseMode = static_cast<uint32_t>(SparseMode::BAND);
+        p.splitAxis = SplitAxisEnum::BN2S2;
+        p.b = 1;
+        p.n2 = 2;
+        p.g = 1;
+        p.s1 = c[0];
+        p.s2 = c[1];
+        p.s1CvInner = 128;
+        p.cvS2Inner = 128;
+        p.s2Outer = (c[1] + 127) / 128;
+        p.actualSeqQlen = {c[0]};
+        p.actualSeqKvlen = {c[1]};
+        p.s1Token = c[2];
+        p.s2Token = c[3];
+        std::vector<std::vector<int64_t>> total(1, std::vector<int64_t>(2));
+        std::vector<std::vector<float>> weights(3, std::vector<float>(p.s2Outer));
+        tiling.FillBlockInfoLoadBalance(total, weights);
+
+        float expectedTotal = 0;
+        float expectedMax = 0;
+        bool hasInvalidCol = false;
+        for (int64_t col = 0; col < p.s2Outer; ++col) {
+            const int64_t kBegin = col * 128;
+            const int64_t kEnd = std::min(kBegin + 128, c[1]);
+            int64_t contributingRows = 0;
+            // Enumerate the API mask directly, without using corrected tokens or the tiler's intersections.
+            for (int64_t q = 0; q < c[0]; ++q) {
+                for (int64_t k = kBegin; k < kEnd; ++k) {
+                    const int64_t distanceFromRightDiagonal = k - q - (c[1] - c[0]);
+                    if (distanceFromRightDiagonal >= -c[2] && distanceFromRightDiagonal <= c[3]) {
+                        ++contributingRows;
+                        break;
+                    }
+                }
+            }
+            const float expected = static_cast<float>(contributingRows + kEnd - kBegin) / 128;
+            EXPECT_FLOAT_EQ(weights[0][col], expected);
+            expectedTotal += expected * p.n2;
+            expectedMax = std::max(expectedMax, expected);
+            hasInvalidCol |= contributingRows == 0;
+        }
+        EXPECT_FLOAT_EQ(weights[1][0], expectedTotal);
+        EXPECT_FLOAT_EQ(weights[2][0], expectedMax);
+        EXPECT_EQ(p.isInvalidCol, hasInvalidCol);
+        EXPECT_EQ(total[0][0], ((c[0] + 127) / 128) * p.s2Outer);
+        EXPECT_EQ(total[0][1], total[0][0] * p.n2);
+    }
+}
+
+TEST_F(FlashAttentionScoreGradTiling, EqualTndRightDownCausalUsesNativeTokens)
+{
+    using namespace optiling::fag;
+    auto compileInfo = MakeA5CompileInfo();
+    int64_t seqQ[] = {1024};
+    int64_t seqKv[] = {1025};
+    auto para = MakeTndDeterVarlenParaEx(&compileInfo, 16, 16, 128, 3, 127, 0, 1, seqQ, seqKv, ge::DT_FLOAT16, 0);
+    TilingInfo info;
+    ASSERT_TRUE(ExecuteTiling(para, info));
+    CheckSparseRouteTokens(info, SplitAxisEnum::BN2S2, INT32_MAX, 0);
 }

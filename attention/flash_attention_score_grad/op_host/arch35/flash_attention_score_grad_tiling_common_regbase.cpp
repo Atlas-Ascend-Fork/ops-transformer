@@ -2308,6 +2308,19 @@ ge::graphStatus ProcessSparseModeInfo(const gert::TilingContext* context_, Fuzzy
     return ge::GRAPH_SUCCESS;
 }
 
+int64_t GetPadTokenOffset(const FuzzyBaseInfoParamsRegbase& params)
+{
+    if (params.attenMaskOptional == EMPTY_TENSOR) {
+        return 0;
+    }
+    if (params.sparseMode == static_cast<uint32_t>(SparseMode::BAND) ||
+        params.sparseMode == static_cast<uint32_t>(SparseMode::RIGHT_DOWN_CAUSAL)) {
+        // A positive offset shifts the attention window to the right along S2.
+        return params.s2 - params.s1;
+    }
+    return 0;
+}
+
 // 以下场景对外部输入token屏蔽，重新设置token值并做校验
 ge::graphStatus ProcessTokensInfo(FuzzyBaseInfoParamsRegbase& fBaseParams)
 {
@@ -2323,11 +2336,10 @@ ge::graphStatus ProcessTokensInfo(FuzzyBaseInfoParamsRegbase& fBaseParams)
 
     // 对pad场景做校正
     // sparse_mode =4 (band)时 或者sparse_mode ==3 (RIGHT_DOWN_CAUSAL) 时，token以右下角为基准，需要校正
-    if (fBaseParams.layoutType != INPUT_FORMAT_TND &&
-        (fBaseParams.sparseMode == static_cast<uint32_t>(SparseMode::RIGHT_DOWN_CAUSAL) ||
-         fBaseParams.sparseMode == static_cast<uint32_t>(SparseMode::BAND))) {
-        fBaseParams.s1Token = fBaseParams.s1Token + fBaseParams.s1 - fBaseParams.s2;
-        fBaseParams.s2Token = fBaseParams.s2Token - fBaseParams.s1 + fBaseParams.s2;
+    if (fBaseParams.layoutType != INPUT_FORMAT_TND) {
+        const int64_t offset = GetPadTokenOffset(fBaseParams);
+        fBaseParams.s1Token -= offset;
+        fBaseParams.s2Token += offset;
     }
 
     if (fBaseParams.sparseMode == static_cast<uint32_t>(SparseMode::ALL_MASK) ||
@@ -2699,7 +2711,13 @@ void SetSplitAxis(const gert::TilingContext* context_, FuzzyBaseInfoParamsRegbas
           fBaseParams.queryType == ge::DT_HIFLOAT8);
 
     if (!fBaseParams.isBn2 && bn2S2RouteLimit) {
-        fBaseParams.layoutType = fBaseParams.isAllSame ? INPUT_FORMAT_TND : fBaseParams.layoutType;
+        if (fBaseParams.isAllSame) {
+            // Native TND block splitting and the kernel apply the shift per batch.
+            fBaseParams.layoutType = INPUT_FORMAT_TND;
+            const int64_t offset = GetPadTokenOffset(fBaseParams);
+            fBaseParams.s1Token += offset;
+            fBaseParams.s2Token -= offset;
+        }
         fBaseParams.splitAxis = SplitAxisEnum::BN2S2;
     } else if (fBaseParams.isBn2) {
         fBaseParams.splitAxis = SplitAxisEnum::BN2;

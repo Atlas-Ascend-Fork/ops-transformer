@@ -1634,12 +1634,14 @@ ge::graphStatus FlashAttentionScoreGradTilingNormalRegbase::DoSparse()
     CalcleDeterParam();
     if (DoBn2s2Sparse() && fBaseParams.blockOuter >= fBaseParams.aicNum) {
         return ge::GRAPH_SUCCESS;
-    } else {
-        // TND S1 S2全等场景下if分支尝试走BN2S2分核优化,如果判断不能走则恢复layoutType赋值
-        if (SupportTrans2BS2N2GD(fBaseParams)) {
-            fBaseParams.layoutType = INPUT_FORMAT_BS2N2GD;
-            fBaseParams.sparseType = GetSparseType(); // 确保sparseType正确
-        }
+    }
+    if (SupportTrans2BS2N2GD(fBaseParams)) {
+        // BN2S2 fell back to the padded layout. Restore its globally shifted window.
+        fBaseParams.layoutType = INPUT_FORMAT_BS2N2GD;
+        const int64_t offset = GetPadTokenOffset(fBaseParams);
+        fBaseParams.s1Token -= offset;
+        fBaseParams.s2Token += offset;
+        fBaseParams.sparseType = GetSparseType();
     }
     if (fBaseParams.splitAxis == SplitAxisEnum::BN2 && fBaseParams.isBn2MultiBlk) {
         bool earlyReturn = true;

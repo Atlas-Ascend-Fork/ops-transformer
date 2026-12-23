@@ -641,6 +641,7 @@ ge::graphStatus ProcessDropoutInfo(const gert::TilingContext* context_, FuzzyBas
 ge::graphStatus ProcessQuantInfo(const gert::TilingContext* context_, FuzzyBaseInfoParamsRegbase& fBaseParams);
 ge::graphStatus ProcessSinkInfo(const gert::TilingContext* context_, FuzzyBaseInfoParamsRegbase& fBaseParams);
 ge::graphStatus ProcessSparseModeInfo(const gert::TilingContext* context_, FuzzyBaseInfoParamsRegbase& fBaseParams);
+int64_t GetPadTokenOffset(const FuzzyBaseInfoParamsRegbase& params);
 ge::graphStatus ProcessTokensInfo(FuzzyBaseInfoParamsRegbase& fBaseParams);
 void SetQKVStartIdx(const gert::TilingContext* context_, FuzzyBaseInfoParamsRegbase& fBaseParams);
 ge::graphStatus ProcessPseNormal(const gert::TilingContext* context_, FuzzyBaseInfoParamsRegbase& fBaseParams,
