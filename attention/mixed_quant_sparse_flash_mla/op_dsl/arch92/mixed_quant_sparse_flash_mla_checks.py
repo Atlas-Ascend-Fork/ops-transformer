@@ -62,6 +62,7 @@ _TOPK = ("ori_topk_length", "cmp_topk_length")
 _TABLES = ("ori_block_table", "cmp_block_table")
 _KV = ("ori_kv", "cmp_kv")
 _KV_RECORD_BYTES = {1: (608, 608), 2: (584, 584), 4: (544, 320)}
+_MAX_PAGE_STRIDE = (1 << 31) - 1
 
 
 @cannbotdsl.host
@@ -460,6 +461,8 @@ class CommonChecker(BaseChecker):
                     kv.shape[1],
                     "[1, 1024]",
                 )
+            if call.pa_mode:
+                self._check_pa_strides(call, name, kv)
 
         if call.layout_kv == "BSND":
             for name in _KV:
@@ -471,6 +474,26 @@ class CommonChecker(BaseChecker):
                         f"{call.q.shape[0]} and {kv.shape[0]}",
                         f"{name.capitalize()} batch must equal q batch",
                     )
+
+    @staticmethod
+    def _check_pa_strides(call, name, kv):
+        strides = kv.stride()
+        if not 1 <= strides[0] <= _MAX_PAGE_STRIDE:
+            call.reject(
+                cannbotdsl.log.error_for_invalid_stride,
+                f"{name} axis 0",
+                strides[0],
+                f"[1, {_MAX_PAGE_STRIDE}]",
+            )
+        n2, dim = kv.shape[-2:]
+        for axis, expected in enumerate((n2 * dim, dim, 1), start=1):
+            if strides[axis] != expected:
+                call.reject(
+                    cannbotdsl.log.error_for_invalid_stride,
+                    f"{name} axis {axis}",
+                    strides[axis],
+                    expected,
+                )
 
 
 class SeqLenChecker(BaseChecker):
@@ -951,23 +974,9 @@ class MixedQuantVariantChecker(BaseChecker):
                     name,
                     "Tensor must be on the same device as q",
                 )
-            if call.pa_mode and name in ("ori_kv", "cmp_kv"):
-                row_bytes = tensor.shape[-1]
-                if tensor.stride()[1:] != (row_bytes, row_bytes, 1):
-                    call.reject(
-                        cannbotdsl.log.error_for_invalid_argument_with_reason,
-                        name,
-                        f"{name.capitalize()} only support non-continuous keying on the 0-axis",
-                    )
-                min_stride = tensor.shape[1] * row_bytes
-                if tensor.stride(0) < min_stride:
-                    call.reject(
-                        cannbotdsl.log.error_for_invalid_stride,
-                        name,
-                        tensor.stride(0),
-                        f"at least {min_stride}",
-                    )
-            elif not tensor.is_contiguous():
+            if call.pa_mode and name in _KV:
+                continue  # CommonChecker validates PA strides for all quantization modes.
+            if not tensor.is_contiguous():
                 call.reject(
                     cannbotdsl.log.error_for_invalid_argument_with_reason,
                     name,

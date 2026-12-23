@@ -88,6 +88,7 @@ class SparseN64Layout:
 # ACLNN represents these base storage formats as strided ND descriptors.
 _ACL_BASE_FORMATS = (0, 1, 2, 30)
 _INT32_LIMIT = 1 << 31
+_MAX_PAGE_STRIDE = (1 << 32) - 1
 _MAX_PAGE_SIZE = 1024
 _METADATA_ALIGNMENT = 1024
 _FA_WORDS = 9
@@ -312,12 +313,8 @@ def _check_cache(call, side, batch):
         name,
         "Expected a single KV head of dimension 512",
     )
-    # is_contiguous() ignores singleton axes. The tiling parser checks this stride explicitly.
-    axis = 1 if call.pa_mode else 0
-    _require(
-        kv.stride(axis) == math.prod(kv.shape[axis + 1 :]), name, "Unexpected KV stride"
-    )
     if not call.pa_mode:
+        _require(kv.stride(0) == math.prod(kv.shape[1:]), name, "Unexpected KV stride")
         _require(
             getattr(call, table_name) is None,
             table_name,
@@ -328,17 +325,22 @@ def _check_cache(call, side, batch):
         return
     page = kv.shape[1]
     _require(page <= _MAX_PAGE_SIZE, name, "Page size must be in [1, 1024]")
-    # N2 is one, so its stride cannot affect any address. The kernel reads
-    # each D row as contiguous and advances between pages by stride(0).
+    strides = kv.stride()
     _require(
-        kv.stride(-1) == 1,
+        1 <= strides[0] <= _MAX_PAGE_STRIDE,
         name,
-        "PA inner rows must be contiguous",
+        f"axis 0 stride {strides[0]} must be in [1, {_MAX_PAGE_STRIDE}]",
     )
-    if kv.shape[0] > 1:
-        _require(kv.stride(0) >= page * _HEAD_DIM, name, "PA pages must not overlap")
+    # Check N2 explicitly even when it is a singleton dimension.
+    n2, dim = kv.shape[-2:]
+    for axis, expected in enumerate((n2 * dim, dim, 1), start=1):
+        _require(
+            strides[axis] == expected,
+            name,
+            f"axis {axis} stride {strides[axis]} must be {expected}",
+        )
     _require(
-        (kv.shape[0] - 1) * kv.stride(0) + page * _HEAD_DIM < 1 << 63,
+        (kv.shape[0] - 1) * strides[0] + page * _HEAD_DIM < 1 << 63,
         name,
         "Storage exceeds int64 addressing",
     )

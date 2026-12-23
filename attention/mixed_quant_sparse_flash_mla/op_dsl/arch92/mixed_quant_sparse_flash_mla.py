@@ -5279,18 +5279,10 @@ def _kv_row_bytes(quant_mode):
     return width, width
 
 
-def _normalize_grouped_kv_view(kv, mode2):
-    if not isinstance(kv, torch.Tensor):
-        return kv
-    if kv.dtype == torch.float8_e4m3fn:
-        kv = kv.view(torch.uint8)
-    # Singleton axes can have arbitrary strides on a packed PA tensor.
-    # A same-shape view canonicalizes them without moving data or padding.
-    if (
-        mode2
-        and kv.ndim == 4
-        and kv.stride()[1:] != (PAGE_QUANT_ROW_BYTES, PAGE_QUANT_ROW_BYTES, 1)):
-        kv = kv.view(kv.shape)
+def _normalize_grouped_kv_view(kv):
+    # Preserve the caller's strides, including singleton axes, for CommonChecker.
+    if isinstance(kv, torch.Tensor) and kv.dtype == torch.float8_e4m3fn:
+        return kv.view(torch.uint8)
     return kv
 
 
@@ -6164,9 +6156,8 @@ def mixed_quant_sparse_flash_mla(q, quant_mode, *args, **kwargs):
         call.cmp_mask_mode = call.cmp_mask_mode or 0
         call.ori_win_left = -1 if call.ori_win_left is None else call.ori_win_left
         call.ori_win_right = -1 if call.ori_win_right is None else call.ori_win_right
-        mode2 = quant_mode == GROUP_QUANT_MODE_2
-        call.ori_kv = _normalize_grouped_kv_view(call.ori_kv, mode2)
-        call.cmp_kv = _normalize_grouped_kv_view(call.cmp_kv, mode2)
+        call.ori_kv = _normalize_grouped_kv_view(call.ori_kv)
+        call.cmp_kv = _normalize_grouped_kv_view(call.cmp_kv)
     call.layout_q, call.layout_kv = normalize_layouts(call.layout_q, call.layout_kv)
     check_query_from_wrapper(q, call.layout_q)
     out = torch.empty(q.shape, dtype=q.dtype, device=q.device)

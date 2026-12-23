@@ -51,6 +51,7 @@ _publish_gathered_kv = _paged._publish_gathered_kv
 _span = _paged._span
 
 DIM = 512
+_MAX_PAGE_STRIDE = (1 << 31) - 1
 TILE = 128
 PV_COLUMNS = 256
 LANES = 64
@@ -2489,14 +2490,16 @@ def _validate_sparse(q, name, indices, lengths, mask):
 
 def _page_layout(cache, name):
     page = cache.shape[1]
-    pitch = cache.stride(0)
     if not 1 <= page <= 1024:
         _invalid(name, "page size must be in [1, 1024]")
-    if cache.stride()[1:] != (DIM, DIM, 1) or pitch <= 0:
-        _invalid(name, "only the page axis may be non-contiguous")
-    if cache.shape[0] > 1 and pitch < page * DIM:
-        _invalid(name, "pages must not overlap")
-    return page, pitch
+    strides = cache.stride()
+    if not 1 <= strides[0] <= _MAX_PAGE_STRIDE:
+        _invalid(name, f"axis 0 stride {strides[0]} must be in [1, {_MAX_PAGE_STRIDE}]")
+    n2, dim = cache.shape[-2:]
+    for axis, expected in enumerate((n2 * dim, dim, 1), start=1):
+        if strides[axis] != expected:
+            _invalid(name, f"axis {axis} stride {strides[axis]} must be {expected}")
+    return page, strides[0]
 
 
 def _prepare_cache(

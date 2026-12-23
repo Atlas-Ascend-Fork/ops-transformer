@@ -25,6 +25,7 @@ _BASE_TILE_SIZE = 128
 _QUERY_HEAD_TILE_SIZE = 64
 _TND_RANK = 3
 _BSND_RANK = 4
+_MAX_PAGE_STRIDE = (1 << 32) - 1
 _MASK_CAUSAL = 3
 _MASK_SLIDING_WINDOW = 4
 
@@ -331,9 +332,20 @@ class CommonChecker(BaseChecker):
 
     @staticmethod
     def _kv_stride_error(tensor, name, pa_mode) -> tuple[bool, tuple]:
-        first_checked_axis = 1 if pa_mode else 0
-        expected_stride = math.prod(tensor.shape[first_checked_axis + 1 :])
-        if tensor.stride(first_checked_axis) != expected_stride:
+        if pa_mode:
+            strides = tensor.stride()
+            if not 1 <= strides[0] <= _MAX_PAGE_STRIDE:
+                return CommonChecker._pa_stride_error(
+                    name, 0, strides[0], f"[1, {_MAX_PAGE_STRIDE}]"
+                )
+            # is_contiguous() ignores singleton dimensions, including N2 == 1.
+            n2, dim = tensor.shape[-2:]
+            for axis, expected in enumerate((n2 * dim, dim, 1), start=1):
+                if strides[axis] != expected:
+                    return CommonChecker._pa_stride_error(
+                        name, axis, strides[axis], expected
+                    )
+        elif tensor.stride(0) != math.prod(tensor.shape[1:]):
             reason = (
                 f"{name.capitalize()} only support non-continuous keying on the 0-axis"
             )
@@ -344,6 +356,16 @@ class CommonChecker(BaseChecker):
                 reason,
             )
         return False, ()
+
+    @staticmethod
+    def _pa_stride_error(name, axis, actual, expected):
+        return True, (
+            f"{name} axis {axis} has incorrect stride {actual}, expected {expected}",
+            cannbotdsl.log.error_for_invalid_stride,
+            f"{name} axis {axis}",
+            str(actual),
+            str(expected),
+        )
 
     @staticmethod
     def _kv_storage_covers_layout(tensor, pa_mode):

@@ -319,6 +319,7 @@ _TENSOR_RANK_2D = 2
 _TENSOR_RANK_3D = 3
 _TENSOR_RANK_4D = 4
 _MAX_PA_BLOCK_SIZE = 1024
+_MAX_PAGE_STRIDE = (1 << 31) - 1
 # OpKit discovers exports with a symbolic torch module.
 _FLOAT32_MAX = float.fromhex("0x1.fffffep+127")
 # UB/GM paired-copy source stride is encoded in an unsigned 39-bit field.
@@ -4148,20 +4149,16 @@ def _validate_pa_side(kv, block_table, *, name, row_bytes):
             f"[batch, num_blocks] tensor"
         )
     bs = int(kv.shape[1])
-    strides = tuple(kv.stride())
-    page_stride = int(
-        kv.stride(0)
-    )  # The uint8 page stride is measured in bytes, independently of page length.
-    if strides[1:] != (N2 * row_bytes, row_bytes, 1):
+    strides = kv.stride()
+    if not 1 <= strides[0] <= _MAX_PAGE_STRIDE:
         raise ValueError(
-            f"Invalid input: {name} only supports axis-0 non-contiguity; "
-            f"page dimensions must be contiguous, got strides {strides}"
+            f"Invalid input: {name} axis 0 stride {strides[0]} must be in [1, {_MAX_PAGE_STRIDE}]"
         )
-    if page_stride < bs * N2 * row_bytes:
-        raise ValueError(
-            f"Invalid input: {name} page stride must be at least {bs * N2 * row_bytes} "
-            "bytes (positive, non-overlapping pages)"
-        )
+    for axis, expected in enumerate((N2 * row_bytes, row_bytes, 1), start=1):
+        if strides[axis] != expected:
+            raise ValueError(
+                f"Invalid input: {name} axis {axis} stride {strides[axis]} must be {expected}"
+            )
     if bs > _MAX_PA_BLOCK_SIZE:
         raise ValueError("PA block size must be in 1..1024")
 
