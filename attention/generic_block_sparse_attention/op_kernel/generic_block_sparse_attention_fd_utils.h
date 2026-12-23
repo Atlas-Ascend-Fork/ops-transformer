@@ -16,7 +16,14 @@
 
 namespace GbsaFd {
 
-constexpr uint32_t GBSA_QUANT_TYPE_A4C4 = 4U;
+#if defined(__CCE_AICORE__) && (__CCE_AICORE__ == 310) && \
+    !(defined(__NPU_ARCH__) && (__NPU_ARCH__ == 9201 || __NPU_ARCH__ == 9202))
+constexpr GbsaSchedule::ScheduleArch CURRENT_ARCH = GbsaSchedule::ScheduleArch::ARCH35;
+#elif defined(__CCE_AICORE__) && (__CCE_AICORE__ == 220)
+constexpr GbsaSchedule::ScheduleArch CURRENT_ARCH = GbsaSchedule::ScheduleArch::ARCH22;
+#else
+constexpr GbsaSchedule::ScheduleArch CURRENT_ARCH = GbsaSchedule::ScheduleArch::LEGACY;
+#endif
 
 __aicore__ inline uint32_t HashConfigValue(uint32_t hash, uint32_t value)
 {
@@ -28,7 +35,7 @@ __aicore__ inline uint32_t HashConfigValue(uint32_t hash, uint32_t value)
     return hash;
 }
 
-template <bool isCausal = true, uint32_t QuantType = 0U>
+template <bool isCausal = true, uint32_t QuantType = 0U, uint32_t MaskType = 0U>
 __aicore__ inline uint32_t CalculateConfigSignature(
     const GenericBlockSparseAttn::GenericBlockSparseAttentionTilingData* tilingData)
 {
@@ -51,60 +58,91 @@ __aicore__ inline uint32_t CalculateConfigSignature(
 #if (__CCE_AICORE__ == 220)
     if (tilingData->maskType == 0U || tilingData->maskType == 3U) {
 #else
-    if constexpr (!isCausal) {
+    if constexpr (!isCausal || MaskType == GbsaSchedule::MASK_UNION) {
 #endif
         hash = HashConfigValue(hash, 0U);
     }
-    if constexpr (QuantType == 6U) {
+    if constexpr (GbsaSchedule::UsesUnifiedSections(QuantType, MaskType, CURRENT_ARCH)) {
         hash = HashConfigValue(hash, QuantType);
     }
     return hash;
 }
 
-template <bool isCausal = true, uint32_t QuantType = 0U>
+// Partial slots start at zero again in each unified section. The fixed table spans the whole FD launch.
+__aicore__ inline bool ValidateCombineRecord(__gm__ const GbsaMetadata::CombineSchedule& record, int64_t expectedStart,
+                                             int32_t baseTasks, int32_t cores, int32_t partialLimit)
+{
+    return record.baseTask >= 0 && record.baseTask < baseTasks && record.firstCore >= 0 && record.partialCount >= 2 &&
+           record.partialCount <= cores - record.firstCore && record.partialStart >= 0 &&
+           record.partialStart == expectedStart && record.partialStart <= partialLimit - record.partialCount;
+}
+
+template <bool isCausal = true, uint32_t QuantType = 0U, uint32_t MaskType = 0U>
 __aicore__ inline bool ValidateMetadata(__gm__ const GbsaMetadata::Metadata* meta,
                                         const GenericBlockSparseAttn::GenericBlockSparseAttentionTilingData* tilingData,
                                         uint32_t physicalAicNum, uint32_t* validatedFlags = nullptr)
 {
-    uint32_t signature = CalculateConfigSignature<isCausal, QuantType>(tilingData);
-    if constexpr (QuantType == GBSA_QUANT_TYPE_A4C4) {
-        signature = HashConfigValue(signature, QuantType);
+    uint32_t signature = CalculateConfigSignature<isCausal, QuantType, MaskType>(tilingData);
+    if (meta == nullptr) {
+        return false;
     }
-    if (meta == nullptr || meta->magic != GbsaMetadata::METADATA_MAGIC ||
-        meta->version != GbsaMetadata::METADATA_VERSION ||
-        meta->metadataUsedSize != static_cast<int32_t>(GbsaMetadata::METADATA_USED_SIZE) ||
+    const uint32_t flags = static_cast<uint32_t>(meta->fdScheduleFlags);
+    const bool fd = (flags & GbsaMetadata::FD_SCHEDULE_ENABLED) != 0U;
+    constexpr bool unified = GbsaSchedule::UsesUnifiedSections(QuantType, MaskType, CURRENT_ARCH);
+    constexpr uint32_t required =
+        GbsaMetadata::FD_ACTUAL_BLOCK_PREFIX | (unified ? GbsaMetadata::MXFP8_CONTIGUOUS_SCHEDULE : 0U);
+    constexpr uint32_t known =
+        required | GbsaMetadata::FD_SCHEDULE_ENABLED | (unified ? GbsaMetadata::MXFP8_HYBRID_SECTIONS : 0U);
+    if constexpr (unified) {
+        signature = HashConfigValue(signature, GbsaMetadata::UNIFIED_SECTION_REVISION);
+    }
+    constexpr int32_t fixedWords = static_cast<int32_t>(GbsaMetadata::METADATA_USED_SIZE);
+    const bool sections = unified && (flags & GbsaMetadata::MXFP8_HYBRID_SECTIONS) != 0U;
+    if (meta->magic != GbsaMetadata::METADATA_MAGIC || meta->version != GbsaMetadata::METADATA_VERSION ||
+        meta->metadataUsedSize < fixedWords ||
+        static_cast<uint64_t>(meta->metadataUsedSize) >
+            (sections ? tilingData->metadataCapacity : GbsaMetadata::METADATA_USED_SIZE) ||
         meta->configSignature != static_cast<int32_t>(signature) || meta->saTotalTaskNum < 0) {
         return false;
     }
-
-    const uint32_t flags = static_cast<uint32_t>(meta->fdScheduleFlags);
-    constexpr uint32_t KNOWN_FLAGS = GbsaMetadata::FD_SCHEDULE_ENABLED | GbsaMetadata::FD_ACTUAL_BLOCK_PREFIX;
-    if ((flags & ~KNOWN_FLAGS) != 0U || (flags & GbsaMetadata::FD_ACTUAL_BLOCK_PREFIX) == 0U) {
+    if ((flags & ~known) != 0U || (flags & required) != required) {
         return false;
     }
-    // The caller may reuse these flags after successful validation instead
-    // of issuing a second scalar GM read solely to select its execution path.
     if (validatedFlags != nullptr) {
         *validatedFlags = flags;
     }
-    if ((flags & GbsaMetadata::FD_SCHEDULE_ENABLED) == 0U) {
-        return meta->fdActiveCoreNum == 0 && meta->combineTaskNum == 0 && meta->fdPartialTaskNum == 0;
-    }
-    if constexpr (QuantType == GBSA_QUANT_TYPE_A4C4 || QuantType == 6U) {
-        if (tilingData->fdStaticEnabled == 0U) {
+    if constexpr (unified) {
+        if (meta->saTotalTaskNum == 0) {
+            return !sections && !fd && meta->metadataUsedSize == fixedWords && meta->fdActiveCoreNum == 0 &&
+                   meta->combineTaskNum == 0 && meta->fdPartialTaskNum == 0;
+        }
+        if (!sections || meta->metadataUsedSize == fixedWords || tilingData->kvHeads == 0U ||
+            fd != (meta->fdPartialTaskNum > 0) || (!fd && meta->combineTaskNum != 0)) {
             return false;
         }
+        if (fd && tilingData->fdStaticEnabled == 0U) {
+            return false;
+        }
+    } else if (!fd) {
+        return meta->fdActiveCoreNum == 0 && meta->combineTaskNum == 0 && meta->fdPartialTaskNum == 0;
     }
-    if (meta->fdActiveCoreNum <= 0 ||
-        meta->fdActiveCoreNum > static_cast<int32_t>(GbsaMetadata::MAX_FD_ACTIVE_CORE_NUM) ||
-        meta->fdActiveCoreNum > static_cast<int32_t>(physicalAicNum) || meta->decodePerCoreTaskNum <= 0 ||
-        meta->fdTotalFlatTaskNum <= 0 || meta->combineTaskNum < 0 ||
-        meta->combineTaskNum > static_cast<int32_t>(GbsaMetadata::MAX_COMBINE_TASK_NUM) || meta->fdPartialTaskNum < 0 ||
+    constexpr uint32_t coreLimit =
+        unified ? GbsaSchedule::GetScheduleProfile(QuantType, 1U, 128U, MaskType, CURRENT_ARCH).maxCores :
+                  GbsaMetadata::MAX_FD_ACTIVE_CORE_NUM;
+    const int32_t maxPartials = unified ? static_cast<int32_t>(tilingData->fdPartialCapacity) :
+                                          static_cast<int32_t>(GbsaMetadata::FD_PARTIAL_SLOTS);
+    if (meta->fdActiveCoreNum <= 0 || meta->fdActiveCoreNum > static_cast<int32_t>(coreLimit) ||
+        meta->fdActiveCoreNum > static_cast<int32_t>(physicalAicNum) || meta->decodePerCoreTaskNum < (fd ? 1 : 0) ||
+        meta->fdTotalFlatTaskNum < (fd ? 1 : 0) || meta->combineTaskNum < 0 ||
+        meta->combineTaskNum > static_cast<int32_t>(GbsaMetadata::FD_SCHEDULE_SLOTS) || meta->fdPartialTaskNum < 0 ||
+        meta->fdPartialTaskNum > maxPartials ||
         (tilingData->fdStaticEnabled != 0U &&
          meta->fdPartialTaskNum > static_cast<int32_t>(tilingData->fdPartialCapacity))) {
         return false;
     }
-
+    if constexpr (unified) {
+        return true;
+    }
     // FD block ranges include the implicit residual block, unlike the sparse index storage.
     const int64_t maxBlockNum = static_cast<int64_t>(tilingData->topK) + (tilingData->residualBlockMode == 1U ? 1 : 0);
     for (int32_t core = 0; core < meta->fdActiveCoreNum; ++core) {
@@ -116,31 +154,26 @@ __aicore__ inline bool ValidateMetadata(__gm__ const GbsaMetadata::Metadata* met
             return false;
         }
     }
-    uint32_t scheduledPartialTaskNum = 0U;
-    for (int32_t combineIdx = 0; combineIdx < meta->combineTaskNum; ++combineIdx) {
-        const __gm__ GbsaMetadata::CombineSchedule& combine = meta->combineSchedules[combineIdx];
-        if (combine.baseTask < 0 || combine.baseTask >= meta->saTotalTaskNum || combine.firstCore < 0 ||
-            combine.partialCount <= 1 ||
-            combine.partialCount > static_cast<int32_t>(GbsaMetadata::MAX_FD_PARTIAL_PER_BASE_TASK) ||
-            combine.partialCount > meta->fdActiveCoreNum ||
-            combine.firstCore + combine.partialCount > meta->fdActiveCoreNum || combine.partialStart < 0 ||
-            combine.partialCount > meta->fdPartialTaskNum ||
-            combine.partialStart > meta->fdPartialTaskNum - combine.partialCount ||
-            combine.partialStart != static_cast<int32_t>(scheduledPartialTaskNum)) {
+    int32_t partialEnd = 0;
+    for (int32_t i = 0; i < meta->combineTaskNum; ++i) {
+        const auto& record = meta->combineSchedules[i];
+        if (!ValidateCombineRecord(record, partialEnd, meta->saTotalTaskNum, meta->fdActiveCoreNum,
+                                   meta->fdPartialTaskNum)) {
             return false;
         }
-        scheduledPartialTaskNum += static_cast<uint32_t>(combine.partialCount);
+        partialEnd += record.partialCount;
     }
-    return scheduledPartialTaskNum == static_cast<uint32_t>(meta->fdPartialTaskNum);
+    return partialEnd == meta->fdPartialTaskNum;
 }
 
-__aicore__ inline bool FindPartialTask(__gm__ const GbsaMetadata::Metadata* meta, uint32_t baseTask, uint32_t coreIdx,
-                                       uint32_t& partialTaskId, uint32_t& partialCount)
+__aicore__ inline bool FindPartialTask(__gm__ const GbsaMetadata::CombineSchedule* records, int32_t tasks,
+                                       uint32_t baseTask, uint32_t coreIdx, uint32_t& partialTaskId,
+                                       uint32_t& partialCount)
 {
     partialTaskId = 0U;
     partialCount = 0U;
-    for (int32_t combineIdx = 0; combineIdx < meta->combineTaskNum; ++combineIdx) {
-        const __gm__ GbsaMetadata::CombineSchedule& combine = meta->combineSchedules[combineIdx];
+    for (int32_t combineIdx = 0; combineIdx < tasks; ++combineIdx) {
+        const __gm__ GbsaMetadata::CombineSchedule& combine = records[combineIdx];
         if (combine.baseTask != static_cast<int32_t>(baseTask)) {
             continue;
         }
@@ -153,6 +186,13 @@ __aicore__ inline bool FindPartialTask(__gm__ const GbsaMetadata::Metadata* meta
         return true;
     }
     return false;
+}
+
+__aicore__ inline bool FindPartialTask(__gm__ const GbsaMetadata::Metadata* meta, uint32_t baseTask, uint32_t coreIdx,
+                                       uint32_t& partialTaskId, uint32_t& partialCount)
+{
+    return FindPartialTask(meta->combineSchedules, meta->combineTaskNum, baseTask, coreIdx, partialTaskId,
+                           partialCount);
 }
 
 template <class CuSeqTensor, class SeqUsedTensor>
@@ -180,66 +220,6 @@ __aicore__ inline bool DecodeTaskStorage(uint32_t taskIdx, uint32_t kvHeads, uin
         actualPrefix += actualLen;
     }
     return false;
-}
-
-struct TaskStorageCursor {
-    uint32_t batchIdx = 0U;
-    uint32_t actualStart = 0U;
-    uint32_t actualEnd = 0U;
-    uint32_t storageStart = 0U;
-    bool loaded = false;
-
-    template <class CuSeqTensor, class SeqUsedTensor>
-    __aicore__ inline bool Decode(uint32_t taskIdx, uint32_t kvHeads, uint32_t batch, CuSeqTensor& cu,
-                                  SeqUsedTensor& used, bool hasSeqUsedQ, uint32_t& qStorageToken,
-                                  uint32_t& qTokenInBatch, uint32_t& outBatchIdx, uint32_t& kvHeadIdx)
-    {
-        if (kvHeads == 0U) {
-            return false;
-        }
-        const uint32_t qToken = taskIdx / kvHeads;
-        kvHeadIdx = taskIdx % kvHeads;
-        if (qToken < actualStart) {
-            batchIdx = 0U;
-            actualStart = 0U;
-            actualEnd = 0U;
-            loaded = false;
-        }
-        while (batchIdx < batch) {
-            if (!loaded) {
-                storageStart = static_cast<uint32_t>(cu.GetValue(batchIdx));
-                const uint32_t len = hasSeqUsedQ ? static_cast<uint32_t>(used.GetValue(batchIdx)) :
-                                                   static_cast<uint32_t>(cu.GetValue(batchIdx + 1U)) - storageStart;
-                actualEnd = actualStart + len;
-                loaded = true;
-            }
-            if (qToken < actualEnd) {
-                outBatchIdx = batchIdx;
-                qTokenInBatch = qToken - actualStart;
-                qStorageToken = storageStart + qTokenInBatch;
-                return true;
-            }
-            actualStart = actualEnd;
-            ++batchIdx;
-            loaded = false;
-        }
-        return false;
-    }
-};
-
-template <class CuSeqTensor>
-__aicore__ inline uint32_t StorageQBlock(CuSeqTensor& cu, uint32_t batchIdx, uint32_t qTokenInBatch,
-                                         uint32_t qStorageToken, uint32_t blockX)
-{
-    if (blockX == 1U) {
-        return qStorageToken - static_cast<uint32_t>(cu.GetValue(0U));
-    }
-    uint32_t prefix = 0U;
-    for (uint32_t b = 0U; b < batchIdx; ++b) {
-        const uint32_t len = static_cast<uint32_t>(cu.GetValue(b + 1U) - cu.GetValue(b));
-        prefix += (len + blockX - 1U) / blockX;
-    }
-    return prefix + qTokenInBatch / blockX;
 }
 
 } // namespace GbsaFd

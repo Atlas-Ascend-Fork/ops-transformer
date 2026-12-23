@@ -58,6 +58,18 @@ public:
     static constexpr uint32_t MAX_UB_O_ELEM_NUM = 8192;
     static constexpr uint32_t MAX_ROW_NUM_SUB_CORE = 256;
     static constexpr uint32_t SIZE_OF_16BIT = 2;
+    static constexpr float L1_EMPTY_LSE = -3.402823466e+38F;
+    // Scratch layout inside tvUbTensor (9 KiB = 2304 floats) during L1 2-way merge:
+    // [0..256) accLse, [256..512) curLse, [512..768) wAcc, [768..1024) wCur,
+    // [1024..1088) maxLse, [1088..1152) sum, [1152..1216) zero, [1216..1280) empty.
+    static constexpr uint32_t L1_ACC_LSE_OFF = 0U;
+    static constexpr uint32_t L1_CUR_LSE_OFF = MAX_ROW_NUM_SUB_CORE;
+    static constexpr uint32_t L1_W_ACC_OFF = 2U * MAX_ROW_NUM_SUB_CORE;
+    static constexpr uint32_t L1_W_CUR_OFF = 3U * MAX_ROW_NUM_SUB_CORE;
+    static constexpr uint32_t L1_MAX_LSE_OFF = 4U * MAX_ROW_NUM_SUB_CORE;
+    static constexpr uint32_t L1_SUM_OFF = L1_MAX_LSE_OFF + FLOAT_VECTOR_SIZE;
+    static constexpr uint32_t L1_ZERO_OFF = L1_SUM_OFF + FLOAT_VECTOR_SIZE;
+    static constexpr uint32_t L1_EMPTY_OFF = L1_ZERO_OFF + FLOAT_VECTOR_SIZE;
 
     __aicore__ inline BlockEpilogue(Arch::Resource<ArchTag>& resource)
     {
@@ -156,7 +168,71 @@ public:
         return row / unionHeads_ * tokenStride + row % unionHeads_ * headStride;
     }
 
-    template <bool IS_FD>
+    // Pure Arch22 Vector-API 2-way online-softmax merge weights and updated LSE in FP32.
+    // ProcessL1 only runs for non-empty chunks (curLse is always valid, so s = ta + tc >= 1).
+    __aicore__ inline void PrepareL1MergeWeightsArch22(uint32_t rowOffsetLoop, uint32_t curRowNum,
+                                                       uint32_t curRowNumRound)
+    {
+        auto accLseUb = tvUbTensor[L1_ACC_LSE_OFF];
+        auto curLseUb = tvUbTensor[L1_CUR_LSE_OFF];
+        auto wAccUb = tvUbTensor[L1_W_ACC_OFF];
+        auto wCurUb = tvUbTensor[L1_W_CUR_OFF];
+        auto maxLseUb = tvUbTensor[L1_MAX_LSE_OFF];
+        auto sumUb = tvUbTensor[L1_SUM_OFF];
+        auto zeroUb = tvUbTensor[L1_ZERO_OFF];
+        auto emptyUb = tvUbTensor[L1_EMPTY_OFF];
+
+        AscendC::SetVectorMask<int8_t>(static_cast<uint64_t>(-1), static_cast<uint64_t>(-1));
+        const AscendC::BinaryRepeatParams unitBinParams(1U, 1U, 1U, 8U, 8U, 8U);
+
+        for (uint32_t off = 0U; off < curRowNum; off += FLOAT_VECTOR_SIZE) {
+            const uint32_t chunkRows = AscendC::Std::min(FLOAT_VECTOR_SIZE, curRowNum - off);
+            const uint32_t chunkRound = RoundUp(chunkRows, FLOAT_BLOCK_SIZE);
+            auto a = accLseUb[off];
+            auto c = curLseUb[off];
+            auto wa = wAccUb[off];
+            auto wc = wCurUb[off];
+
+            if (chunkRound < FLOAT_VECTOR_SIZE) {
+                AscendC::Duplicate(a[chunkRound], L1_EMPTY_LSE, FLOAT_VECTOR_SIZE - chunkRound);
+                AscendC::Duplicate(c[chunkRound], 0.0f, FLOAT_VECTOR_SIZE - chunkRound);
+                AscendC::PipeBarrier<PIPE_V>();
+            }
+
+            // m = max(a, c); ta = (a > L1_EMPTY_LSE) ? exp(a - m) : 0.0f; tc = exp(c - m).
+            AscendC::Max(maxLseUb, a, c, FLOAT_VECTOR_SIZE);
+            AscendC::PipeBarrier<PIPE_V>();
+            AscendC::Sub(wa, a, maxLseUb, FLOAT_VECTOR_SIZE);
+            AscendC::Sub(wc, c, maxLseUb, FLOAT_VECTOR_SIZE);
+            AscendC::PipeBarrier<PIPE_V>();
+            AscendC::Exp(wa, wa, FLOAT_VECTOR_SIZE);
+            AscendC::Exp(wc, wc, FLOAT_VECTOR_SIZE);
+            AscendC::PipeBarrier<PIPE_V>();
+            AscendC::Compare<float, false>(a, emptyUb, AscendC::CMPMODE::GT, uint64_t{FLOAT_VECTOR_SIZE},
+                                           unitBinParams);
+            AscendC::PipeBarrier<PIPE_V>();
+            AscendC::Select<float, AscendC::SELMODE::VSEL_CMPMASK_SPR>(wa, wa, zeroUb, 1U, unitBinParams);
+            AscendC::PipeBarrier<PIPE_V>();
+
+            // s = ta + tc >= 1.0f; newLse = ln(s) + m; wAcc = ta / s; wCur = tc / s.
+            AscendC::Add(sumUb, wa, wc, FLOAT_VECTOR_SIZE);
+            AscendC::PipeBarrier<PIPE_V>();
+            AscendC::Ln(c, sumUb, FLOAT_VECTOR_SIZE);
+            AscendC::Div(wa, wa, sumUb, FLOAT_VECTOR_SIZE);
+            AscendC::Div(wc, wc, sumUb, FLOAT_VECTOR_SIZE);
+            AscendC::PipeBarrier<PIPE_V>();
+            AscendC::Add(c, c, maxLseUb, FLOAT_VECTOR_SIZE);
+            AscendC::PipeBarrier<PIPE_V>();
+        }
+
+        // Write merged newLse into lse32_ubuf_tensor[rowOffsetLoop..rowOffsetLoop+curRowNumRound) only,
+        // preserving glUbTensor[nextRowLoop] when rowLoop > 1.
+        AscendC::Adds(lse32_ubuf_tensor[rowOffsetLoop], curLseUb, 0.0f, curRowNumRound);
+        AscendC::PipeBarrier<PIPE_V>();
+        AscendC::SetVectorMask<int8_t>(static_cast<uint64_t>(-1), static_cast<uint64_t>(-1));
+    }
+
+    template <bool IS_FD, bool IS_L1 = false>
     __aicore__ inline void SubCoreCompute(
         AscendC::GlobalTensor<ElementOutput> gOutput, AscendC::GlobalTensor<ElementInput> gInput,
         AscendC::GlobalTensor<ElementUpdate> gUpdate, AscendC::GlobalTensor<ElementLse> gLse,
@@ -166,7 +242,7 @@ public:
         uint32_t isLastRowLoop, uint32_t rowOffsetLoop, uint32_t proTokenIdx, uint32_t proTokenNum,
         uint32_t epiTokenNum, uint32_t integralHeadNum, AscendC::GlobalTensor<float>& gPartialO,
         AscendC::GlobalTensor<float>& gPartialLse, uint32_t fdTaskId, uint32_t groupRowOffset, uint32_t groupSize,
-        uint32_t fdLseSubStride)
+        uint32_t fdLseSubStride, bool l1WriteFinal = false)
     {
         uint32_t curRowNum = layoutInput.shape(0);
         uint32_t embed = layoutInput.shape(1);
@@ -255,7 +331,142 @@ public:
             }
             AscendC::PipeBarrier<PIPE_V>();
 
-            if constexpr (IS_FD) {
+            if constexpr (IS_L1) {
+                const uint32_t subBlockIdx = AscendC::GetSubBlockIdx();
+                const uint64_t oOffset = static_cast<uint64_t>(fdTaskId) * groupSize * embedRound +
+                                         static_cast<uint64_t>(groupRowOffset) * embedRound;
+                const uint64_t lseOffset = static_cast<uint64_t>(fdTaskId) * 2ULL * fdLseSubStride +
+                                           static_cast<uint64_t>(subBlockIdx) * fdLseSubStride + rowOffsetLoop;
+                auto accLseUb = tvUbTensor[L1_ACC_LSE_OFF];
+                auto curLseUb = tvUbTensor[L1_CUR_LSE_OFF];
+                auto wAccUb = tvUbTensor[L1_W_ACC_OFF];
+                auto wCurUb = tvUbTensor[L1_W_CUR_OFF];
+
+                // Ensure Div finished reading tvUbTensor before MTE2 loads accLse into tvUbTensor[0..).
+                AscendC::SetFlag<AscendC::HardEvent::V_MTE2>(EVENT_ID5);
+                AscendC::WaitFlag<AscendC::HardEvent::V_MTE2>(EVENT_ID5);
+
+                const bool needLsePad = curRowNum < curRowNumRound;
+                AscendC::DataCopyPad(
+                    accLseUb, gPartialLse[lseOffset], AscendC::DataCopyExtParams(1, curRowNum * sizeof(float), 0, 0, 0),
+                    AscendC::DataCopyPadExtParams<float>(
+                        needLsePad, 0, static_cast<uint8_t>(curRowNumRound - curRowNum), L1_EMPTY_LSE));
+                AscendC::SetFlag<AscendC::HardEvent::MTE2_V>(EVENT_ID5);
+
+                // Overlap accO GM fetch into free loUbTensor while Vector computes curLse and merge weights.
+                AscendC::WaitFlag<AscendC::HardEvent::V_MTE2>(EVENT_ID3);
+                AscendC::DataCopy(loUbTensor, gPartialO[oOffset], curRowNum * embedRound);
+                AscendC::SetFlag<AscendC::HardEvent::MTE2_V>(EVENT_ID6);
+
+                AscendC::Ln(curLseUb, glUbTensor[rowOffsetLoop], curRowNumRound);
+                AscendC::Duplicate(tvUbTensor[L1_ZERO_OFF], 0.0f, FLOAT_VECTOR_SIZE);
+                AscendC::Duplicate(tvUbTensor[L1_EMPTY_OFF], L1_EMPTY_LSE, FLOAT_VECTOR_SIZE);
+                AscendC::PipeBarrier<PIPE_V>();
+                AscendC::Add(curLseUb, curLseUb, gmUbTensor[rowOffsetLoop], curRowNumRound);
+                AscendC::PipeBarrier<PIPE_V>();
+
+                AscendC::WaitFlag<AscendC::HardEvent::MTE2_V>(EVENT_ID5);
+                PrepareL1MergeWeightsArch22(rowOffsetLoop, curRowNum, curRowNumRound);
+                AscendC::SetFlag<AscendC::HardEvent::V_S>(EVENT_ID0);
+                AscendC::WaitFlag<AscendC::HardEvent::V_S>(EVENT_ID0);
+
+                AscendC::WaitFlag<AscendC::HardEvent::MTE2_V>(EVENT_ID6);
+
+                // Merge normalized goUbTensor32 with accO (loUbTensor) safely:
+                // skip loUbTensor whenever wa == 0 to avoid NaN * 0 on unwritten partialO slots.
+                bool hasBothValid = false;
+                AscendC::SetMaskCount();
+                AscendC::SetVectorMask<float, AscendC::MaskMode::COUNTER>(0U, embed);
+                const AscendC::UnaryRepeatParams mergeUnitParams(1U, 1U, 8U, 8U);
+                for (uint32_t r = 0U; r < curRowNum; ++r) {
+                    const float wa = wAccUb.GetValue(r);
+                    const float wc = wCurUb.GetValue(r);
+                    const uint32_t rowOff = r * embedRound;
+                    if (wa > 0.0f && wc > 0.0f) {
+                        hasBothValid = true;
+                        AscendC::Muls<float, false>(goUbTensor32[rowOff], goUbTensor32[rowOff], wc, uint64_t{0}, 1U,
+                                                    mergeUnitParams);
+                    } else if (wa > 0.0f) {
+                        AscendC::Muls<float, false>(goUbTensor32[rowOff], loUbTensor[rowOff], wa, uint64_t{0}, 1U,
+                                                    mergeUnitParams);
+                    }
+                }
+                if (hasBothValid) {
+                    AscendC::PipeBarrier<PIPE_V>();
+                    for (uint32_t r = 0U; r < curRowNum; ++r) {
+                        const float wa = wAccUb.GetValue(r);
+                        const float wc = wCurUb.GetValue(r);
+                        if (wa > 0.0f && wc > 0.0f) {
+                            const uint32_t rowOff = r * embedRound;
+                            AscendC::Axpy<float, float, false>(goUbTensor32[rowOff], loUbTensor[rowOff], wa,
+                                                               uint64_t{0}, 1U, mergeUnitParams);
+                        }
+                    }
+                }
+                AscendC::ResetMask();
+                AscendC::SetMaskNorm();
+                AscendC::SetVectorMask<int8_t>(static_cast<uint64_t>(-1), static_cast<uint64_t>(-1));
+                AscendC::PipeBarrier<PIPE_V>();
+                AscendC::SetFlag<AscendC::HardEvent::V_MTE2>(EVENT_ID3);
+
+                if (!l1WriteFinal) {
+                    AscendC::SetFlag<AscendC::HardEvent::V_MTE3>(EVENT_ID0);
+                    AscendC::WaitFlag<AscendC::HardEvent::V_MTE3>(EVENT_ID0);
+                    AscendC::DataCopy(gPartialO[oOffset], goUbTensor32, curRowNum * embedRound);
+                    AscendC::SetFlag<AscendC::HardEvent::V_MTE3>(EVENT_ID4);
+                    AscendC::WaitFlag<AscendC::HardEvent::V_MTE3>(EVENT_ID4);
+                    AscendC::DataCopyPad(gPartialLse[lseOffset], lse32_ubuf_tensor[rowOffsetLoop],
+                                         AscendC::DataCopyExtParams(1, curRowNum * sizeof(float), 0, 0, 0));
+                    AscendC::SetFlag<AscendC::HardEvent::MTE3_V>(EVENT_ID3);
+                    AscendC::WaitFlag<AscendC::HardEvent::MTE3_V>(EVENT_ID3);
+                    if constexpr (LSE_MODE == LseMode::OUT_ONLY) {
+                        if (isLastRowLoop) {
+                            AscendC::SetFlag<AscendC::HardEvent::MTE3_V>(EVENT_ID4);
+                        }
+                    }
+                } else {
+                    if (std::is_same<ElementOutput, bfloat16_t>::value) {
+                        AscendC::Cast<ElementOutput, float, false>(
+                            goUbTensor16, goUbTensor32, AscendC::RoundMode::CAST_RINT, (uint64_t)0,
+                            (curRowNum * embedRound + FLOAT_VECTOR_SIZE - 1) / FLOAT_VECTOR_SIZE,
+                            AscendC::UnaryRepeatParams(1, 1, 4, 8));
+                    } else {
+                        AscendC::Cast<ElementOutput, float, false>(
+                            goUbTensor16, goUbTensor32, AscendC::RoundMode::CAST_NONE, (uint64_t)0,
+                            (curRowNum * embedRound + FLOAT_VECTOR_SIZE - 1) / FLOAT_VECTOR_SIZE,
+                            AscendC::UnaryRepeatParams(1, 1, 4, 8));
+                    }
+                    AscendC::SetFlag<AscendC::HardEvent::V_MTE3>(EVENT_ID0);
+                    AscendC::WaitFlag<AscendC::HardEvent::V_MTE3>(EVENT_ID0);
+
+                    CopyOToGm(gOutput, proTokenIdx, proTokenNum, epiTokenNum, integralHeadNum, qSThisSubBlock, embed,
+                              embedRound, oHiddenSize);
+                    if constexpr (LSE_MODE == LseMode::OUT_ONLY) {
+                        if (isLastRowLoop) {
+                            AscendC::PipeBarrier<PIPE_V>();
+                            AscendC::Brcb(tvUbTensor.ReinterpretCast<uint32_t>(),
+                                          lse32_ubuf_tensor.ReinterpretCast<uint32_t>(),
+                                          CeilDiv(totalRowNum, FLOAT_BLOCK_SIZE), AscendC::BrcbRepeatParams(1, 8));
+                            AscendC::PipeBarrier<PIPE_V>();
+                            AscendC::SetFlag<AscendC::HardEvent::V_MTE3>(EVENT_ID4);
+                            AscendC::WaitFlag<AscendC::HardEvent::V_MTE3>(EVENT_ID4);
+                            if (qNThisSubBlock == 0U) {
+                                AscendC::DataCopyPad(gLse, tvUbTensor,
+                                                     AscendC::DataCopyExtParams(totalRowNum, sizeof(float), 0,
+                                                                                (stride - 1) * sizeof(float), 0));
+                            } else {
+                                for (uint32_t qNIdx = 0; qNIdx < qNThisSubBlock; qNIdx++) {
+                                    AscendC::DataCopyPad(gLse[static_cast<uint64_t>(qNIdx) * lseHeadStride_],
+                                                         tvUbTensor[qNIdx * qSBlockSize * FLOAT_BLOCK_SIZE],
+                                                         AscendC::DataCopyExtParams(qSBlockSize, sizeof(float), 0,
+                                                                                    (stride - 1) * sizeof(float), 0));
+                                }
+                            }
+                            AscendC::SetFlag<AscendC::HardEvent::MTE3_V>(EVENT_ID4);
+                        }
+                    }
+                }
+            } else if constexpr (IS_FD) {
                 AscendC::Ln(lse32_ubuf_tensor[rowOffsetLoop], glUbTensor[rowOffsetLoop], curRowNumRound);
                 AscendC::PipeBarrier<PIPE_V>();
                 AscendC::Add(lse32_ubuf_tensor[rowOffsetLoop], lse32_ubuf_tensor[rowOffsetLoop],
@@ -359,7 +570,7 @@ public:
         AscendC::SetFlag<AscendC::HardEvent::MTE3_MTE2>(EVENT_ID6);
     }
 
-    template <bool IS_FD>
+    template <bool IS_FD, bool IS_L1 = false>
     __aicore__ inline void Process(AscendC::GlobalTensor<ElementOutput> gOutput,
                                    AscendC::GlobalTensor<ElementInput> gInput,
                                    AscendC::GlobalTensor<ElementUpdate> gUpdate, AscendC::GlobalTensor<ElementLse> gLse,
@@ -368,10 +579,12 @@ public:
                                    GemmCoord actualBlockShape, uint32_t qSBlockSize, uint32_t qNBlockSize,
                                    uint32_t isFirstStackTile, uint32_t isLastStackTile, uint32_t curStackTileMod,
                                    AscendC::GlobalTensor<float>& gPartialO, AscendC::GlobalTensor<float>& gPartialLse,
-                                   uint32_t fdTaskId, uint32_t fdLseSubStride)
+                                   uint32_t fdTaskId, uint32_t fdLseSubStride, uint32_t partialRowStride = 0U,
+                                   bool l1WriteFinal = false)
     {
         uint32_t rowNum = actualBlockShape.m();
         uint32_t embed = actualBlockShape.n();
+        const uint32_t fdSlotRows = partialRowStride == 0U ? rowNum : partialRowStride;
         uint32_t embedRound = (layoutInput.stride(0) == 0U) ? BLOCK_SIZE : layoutInput.stride(0);
         uint32_t maxRowNumPerLoop = MAX_UB_O_ELEM_NUM / embedRound;
         uint32_t rowNumTile = RoundDown(maxRowNumPerLoop, FLOAT_BLOCK_SIZE);
@@ -436,12 +649,12 @@ public:
                 integralHeadNum = (rowActualCurLoop - proTokenNum) / qSThisSubBlock;
                 epiTokenNum = rowActualCurLoop - proTokenNum - integralHeadNum * qSThisSubBlock;
 
-                SubCoreCompute<IS_FD>(gOutputCurLoop, gInputCurLoop, gUpdateCurLoop, gLseThisSubBlock,
-                                      layoutOutputCurLoop, layoutInputCurLoop, layoutUpdateCurLoop, layoutLse,
-                                      qNThisSubBlock, qSThisSubBlock, inRowActualThisSubBlock, isFirstStackTile,
-                                      isLastStackTile, curStackTileMod, needRowLoop, (rowLoopIdx == rowLoop - 1U),
-                                      rowOffsetLoop, proTokenIdx, proTokenNum, epiTokenNum, integralHeadNum, gPartialO,
-                                      gPartialLse, fdTaskId, rowOffsetCurLoop, rowNum, fdLseSubStride);
+                SubCoreCompute<IS_FD, IS_L1>(
+                    gOutputCurLoop, gInputCurLoop, gUpdateCurLoop, gLseThisSubBlock, layoutOutputCurLoop,
+                    layoutInputCurLoop, layoutUpdateCurLoop, layoutLse, qNThisSubBlock, qSThisSubBlock,
+                    inRowActualThisSubBlock, isFirstStackTile, isLastStackTile, curStackTileMod, needRowLoop,
+                    (rowLoopIdx == rowLoop - 1U), rowOffsetLoop, proTokenIdx, proTokenNum, epiTokenNum, integralHeadNum,
+                    gPartialO, gPartialLse, fdTaskId, rowOffsetCurLoop, fdSlotRows, fdLseSubStride, l1WriteFinal);
             }
         }
     }
@@ -471,16 +684,166 @@ public:
                                           uint32_t qNBlockSize, uint32_t isFirstStackTile, uint32_t isLastStackTile,
                                           uint32_t curStackTileMod, AscendC::GlobalTensor<float>& gPartialO,
                                           AscendC::GlobalTensor<float>& gPartialLse, uint32_t fdTaskId,
-                                          uint32_t fdLseSubStride)
+                                          uint32_t fdLseSubStride, uint32_t partialRowStride = 0U)
     {
-        Process<true>(gOutput, gInput, gUpdate, gLse, layoutOutput, layoutInput, layoutUpdate, layoutLse,
-                      actualBlockShape, qSBlockSize, qNBlockSize, isFirstStackTile, isLastStackTile, curStackTileMod,
-                      gPartialO, gPartialLse, fdTaskId, fdLseSubStride);
+        Process<true, false>(gOutput, gInput, gUpdate, gLse, layoutOutput, layoutInput, layoutUpdate, layoutLse,
+                             actualBlockShape, qSBlockSize, qNBlockSize, isFirstStackTile, isLastStackTile,
+                             curStackTileMod, gPartialO, gPartialLse, fdTaskId, fdLseSubStride, partialRowStride);
+    }
+
+    __aicore__ inline void ProcessL1(AscendC::GlobalTensor<ElementOutput> gOutput,
+                                     AscendC::GlobalTensor<ElementInput> gInput,
+                                     AscendC::GlobalTensor<ElementUpdate> gUpdate,
+                                     AscendC::GlobalTensor<ElementLse> gLse, const LayoutOutput& layoutOutput,
+                                     const LayoutInput& layoutInput, const LayoutUpdate& layoutUpdate,
+                                     const LayoutLse& layoutLse, GemmCoord actualBlockShape, uint32_t qSBlockSize,
+                                     uint32_t qNBlockSize, uint32_t isFirstStackTile, uint32_t isLastStackTile,
+                                     uint32_t curStackTileMod, AscendC::GlobalTensor<float>& gPartialO,
+                                     AscendC::GlobalTensor<float>& gPartialLse, uint32_t fdTaskId,
+                                     uint32_t fdLseSubStride, bool writeFinal)
+    {
+        Process<false, true>(gOutput, gInput, gUpdate, gLse, layoutOutput, layoutInput, layoutUpdate, layoutLse,
+                             actualBlockShape, qSBlockSize, qNBlockSize, isFirstStackTile, isLastStackTile,
+                             curStackTileMod, gPartialO, gPartialLse, fdTaskId, fdLseSubStride, 0U, writeFinal);
+    }
+
+    __aicore__ inline void WriteNeutralL1Stats(AscendC::GlobalTensor<float>& gPartialLse, uint32_t fdTaskId,
+                                               uint32_t groupSize, uint32_t fdLseSubStride)
+    {
+        const uint32_t subBlockIdx = AscendC::GetSubBlockIdx();
+        const uint32_t rowSplit = groupSize == 1U ? 0U : groupSize / AscendC::GetSubBlockNum();
+        const uint32_t rowNum = subBlockIdx == 0U ? rowSplit : groupSize - rowSplit;
+        if (rowNum == 0U) {
+            return;
+        }
+        AscendC::SetFlag<AscendC::HardEvent::MTE3_V>(EVENT_ID3);
+        AscendC::WaitFlag<AscendC::HardEvent::MTE3_V>(EVENT_ID3);
+        AscendC::Duplicate(lse32_ubuf_tensor, L1_EMPTY_LSE, RoundUp(rowNum, FLOAT_BLOCK_SIZE));
+        AscendC::PipeBarrier<PIPE_V>();
+        AscendC::SetFlag<AscendC::HardEvent::V_MTE3>(EVENT_ID4);
+        AscendC::WaitFlag<AscendC::HardEvent::V_MTE3>(EVENT_ID4);
+        const uint64_t lseOffset = static_cast<uint64_t>(fdTaskId) * 2ULL * fdLseSubStride +
+                                   static_cast<uint64_t>(subBlockIdx) * fdLseSubStride;
+        AscendC::DataCopyPad(gPartialLse[lseOffset], lse32_ubuf_tensor,
+                             AscendC::DataCopyExtParams(1, rowNum * sizeof(float), 0, 0, 0));
+        AscendC::SetFlag<AscendC::HardEvent::MTE3_V>(EVENT_ID3);
+        AscendC::WaitFlag<AscendC::HardEvent::MTE3_V>(EVENT_ID3);
+    }
+
+    __aicore__ inline void StoreFromL1Partial(AscendC::GlobalTensor<ElementOutput> gOutput,
+                                              AscendC::GlobalTensor<ElementLse> gLse, uint32_t groupSize,
+                                              uint32_t embed, AscendC::GlobalTensor<float>& gPartialO,
+                                              AscendC::GlobalTensor<float>& gPartialLse, uint32_t fdTaskId,
+                                              uint32_t fdLseSubStride)
+    {
+        const uint32_t subBlockIdx = AscendC::GetSubBlockIdx();
+        const uint32_t rowSplit = groupSize == 1U ? 0U : groupSize / AscendC::GetSubBlockNum();
+        const uint32_t rowNum = subBlockIdx == 0U ? rowSplit : groupSize - rowSplit;
+        const uint32_t rowOffset = subBlockIdx == 0U ? 0U : rowSplit;
+        if (rowNum == 0U) {
+            return;
+        }
+        const uint32_t embedRound = RoundUp(embed, BLOCK_SIZE);
+        const uint32_t maxRowNumPerLoop = MAX_UB_O_ELEM_NUM / embedRound;
+        const uint32_t rowNumTile = RoundDown(maxRowNumPerLoop, FLOAT_BLOCK_SIZE);
+        const uint32_t rowLoop = CeilDiv(rowNum, rowNumTile);
+        const uint32_t rowNumRound = RoundUp(rowNum, FLOAT_BLOCK_SIZE);
+
+        // Drain prior MTE3/V operations before reading partial stats/outputs into shared UB.
+        AscendC::SetFlag<AscendC::HardEvent::MTE3_V>(EVENT_ID3);
+        AscendC::WaitFlag<AscendC::HardEvent::MTE3_V>(EVENT_ID3);
+        AscendC::SetFlag<AscendC::HardEvent::V_MTE2>(EVENT_ID5);
+        AscendC::WaitFlag<AscendC::HardEvent::V_MTE2>(EVENT_ID5);
+
+        const uint64_t lseBase = static_cast<uint64_t>(fdTaskId) * 2ULL * fdLseSubStride +
+                                 static_cast<uint64_t>(subBlockIdx) * fdLseSubStride;
+        const bool needLsePad = rowNum < rowNumRound;
+        AscendC::DataCopyPad(lse32_ubuf_tensor, gPartialLse[lseBase],
+                             AscendC::DataCopyExtParams(1, rowNum * sizeof(float), 0, 0, 0),
+                             AscendC::DataCopyPadExtParams<float>(
+                                 needLsePad, 0, static_cast<uint8_t>(rowNumRound - rowNum), L1_EMPTY_LSE));
+        AscendC::SetFlag<AscendC::HardEvent::MTE2_V>(EVENT_ID5);
+        AscendC::WaitFlag<AscendC::HardEvent::MTE2_V>(EVENT_ID5);
+        AscendC::SetFlag<AscendC::HardEvent::V_S>(EVENT_ID0);
+        AscendC::WaitFlag<AscendC::HardEvent::V_S>(EVENT_ID0);
+
+        AscendC::SetVectorMask<int8_t>(static_cast<uint64_t>(-1), static_cast<uint64_t>(-1));
+        for (uint32_t rowLoopIdx = 0U; rowLoopIdx < rowLoop; ++rowLoopIdx) {
+            const uint32_t rowOffsetLoop = rowLoopIdx * rowNumTile;
+            const uint32_t curRowNum = (rowLoopIdx + 1U == rowLoop) ? (rowNum - rowOffsetLoop) : rowNumTile;
+            bool anyValid = false;
+            for (uint32_t r = 0U; r < curRowNum; ++r) {
+                if (lse32_ubuf_tensor.GetValue(rowOffsetLoop + r) > L1_EMPTY_LSE) {
+                    anyValid = true;
+                    break;
+                }
+            }
+            if (anyValid) {
+                const uint64_t oOffset = static_cast<uint64_t>(fdTaskId) * groupSize * embedRound +
+                                         static_cast<uint64_t>(rowOffset + rowOffsetLoop) * embedRound;
+                AscendC::DataCopy(goUbTensor32, gPartialO[oOffset], curRowNum * embedRound);
+                AscendC::SetFlag<AscendC::HardEvent::MTE2_V>(EVENT_ID5);
+                AscendC::WaitFlag<AscendC::HardEvent::MTE2_V>(EVENT_ID5);
+                for (uint32_t r = 0U; r < curRowNum; ++r) {
+                    if (lse32_ubuf_tensor.GetValue(rowOffsetLoop + r) <= L1_EMPTY_LSE) {
+                        AscendC::Duplicate(goUbTensor32[r * embedRound], 0.0f, embedRound);
+                    }
+                }
+                AscendC::PipeBarrier<PIPE_V>();
+                if (std::is_same<ElementOutput, bfloat16_t>::value) {
+                    AscendC::Cast<ElementOutput, float, false>(
+                        goUbTensor16, goUbTensor32, AscendC::RoundMode::CAST_RINT, (uint64_t)0,
+                        (curRowNum * embedRound + FLOAT_VECTOR_SIZE - 1) / FLOAT_VECTOR_SIZE,
+                        AscendC::UnaryRepeatParams(1, 1, 4, 8));
+                } else {
+                    AscendC::Cast<ElementOutput, float, false>(
+                        goUbTensor16, goUbTensor32, AscendC::RoundMode::CAST_NONE, (uint64_t)0,
+                        (curRowNum * embedRound + FLOAT_VECTOR_SIZE - 1) / FLOAT_VECTOR_SIZE,
+                        AscendC::UnaryRepeatParams(1, 1, 4, 8));
+                }
+            } else {
+                AscendC::Duplicate(goUbTensor16, static_cast<ElementOutput>(0), curRowNum * embedRound);
+            }
+            AscendC::PipeBarrier<PIPE_V>();
+            AscendC::SetFlag<AscendC::HardEvent::V_MTE3>(EVENT_ID0);
+            AscendC::WaitFlag<AscendC::HardEvent::V_MTE3>(EVENT_ID0);
+            for (uint32_t r = 0U; r < curRowNum; ++r) {
+                const uint64_t offset = static_cast<uint64_t>(rowOffset + rowOffsetLoop + r) * outputHeadStride_;
+                AscendC::DataCopyPad(gOutput[offset], goUbTensor16[r * embedRound],
+                                     AscendC::DataCopyExtParams(1, embed * sizeof(ElementOutput), 0, 0, 0));
+            }
+            AscendC::SetFlag<AscendC::HardEvent::MTE3_V>(EVENT_ID3);
+            AscendC::WaitFlag<AscendC::HardEvent::MTE3_V>(EVENT_ID3);
+            if (rowLoopIdx + 1U < rowLoop) {
+                AscendC::SetFlag<AscendC::HardEvent::V_MTE2>(EVENT_ID5);
+                AscendC::WaitFlag<AscendC::HardEvent::V_MTE2>(EVENT_ID5);
+            }
+        }
+        if constexpr (LSE_MODE == LseMode::OUT_ONLY) {
+            AscendC::Brcb(tvUbTensor.ReinterpretCast<uint32_t>(), lse32_ubuf_tensor.ReinterpretCast<uint32_t>(),
+                          CeilDiv(rowNum, FLOAT_BLOCK_SIZE), AscendC::BrcbRepeatParams(1, 8));
+            AscendC::PipeBarrier<PIPE_V>();
+            AscendC::SetFlag<AscendC::HardEvent::V_MTE3>(EVENT_ID4);
+            AscendC::WaitFlag<AscendC::HardEvent::V_MTE3>(EVENT_ID4);
+            if (lseHeadStride_ == 1U) {
+                AscendC::DataCopyPad(gLse[rowOffset], lse32_ubuf_tensor,
+                                     AscendC::DataCopyExtParams(1, rowNum * sizeof(float), 0, 0, 0));
+            } else {
+                for (uint32_t r = 0U; r < rowNum; ++r) {
+                    AscendC::DataCopyPad(gLse[static_cast<uint64_t>(rowOffset + r) * lseHeadStride_],
+                                         tvUbTensor[r * FLOAT_BLOCK_SIZE],
+                                         AscendC::DataCopyExtParams(1, sizeof(float), 0, 0, 0));
+                }
+            }
+            AscendC::SetFlag<AscendC::HardEvent::MTE3_V>(EVENT_ID3);
+            AscendC::WaitFlag<AscendC::HardEvent::MTE3_V>(EVENT_ID3);
+        }
     }
 
     __aicore__ inline void WriteNeutralPartial(AscendC::GlobalTensor<float>& gPartialO,
                                                AscendC::GlobalTensor<float>& gPartialLse, uint32_t fdTaskId,
-                                               uint32_t groupSize, uint32_t colNum, uint32_t fdLseSubStride)
+                                               uint32_t groupSize, uint32_t colNum, uint32_t fdLseSubStride,
+                                               uint32_t partialRowStride = 0U)
     {
         const uint32_t subBlockIdx = AscendC::GetSubBlockIdx();
         const uint32_t rowSplit = groupSize == 1 ? 0 : groupSize / AscendC::GetSubBlockNum();
@@ -489,6 +852,7 @@ public:
         if (rowNum == 0) {
             return;
         }
+        const uint32_t slotRows = partialRowStride == 0U ? groupSize : partialRowStride;
         const uint32_t colStride = RoundUp(colNum, 16U);
         // A previous task may still be copying from the shared output UB.
         AscendC::SetFlag<AscendC::HardEvent::MTE3_V>(EVENT_ID3);
@@ -500,7 +864,7 @@ public:
         AscendC::SetFlag<AscendC::HardEvent::V_MTE3>(EVENT_ID0);
         AscendC::WaitFlag<AscendC::HardEvent::V_MTE3>(EVENT_ID0);
         const uint64_t oOffset =
-            static_cast<uint64_t>(fdTaskId) * groupSize * colStride + static_cast<uint64_t>(rowOffset) * colStride;
+            static_cast<uint64_t>(fdTaskId) * slotRows * colStride + static_cast<uint64_t>(rowOffset) * colStride;
         for (uint32_t offset = 0; offset < rowNum * colStride; offset += tileElems) {
             const uint32_t copyElems = AscendC::Std::min(tileElems, rowNum * colStride - offset);
             AscendC::DataCopy(gPartialO[oOffset + offset], goUbTensor32, copyElems);

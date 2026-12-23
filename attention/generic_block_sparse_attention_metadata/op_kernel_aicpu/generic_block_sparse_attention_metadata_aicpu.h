@@ -13,14 +13,12 @@
 
 #include <cstdint>
 #include <string>
-#include <vector>
 
 #include "cpu_context.h"
 #include "cpu_kernel.h"
 #include "cpu_tensor.h"
 #include "../../common/op_kernel/aicpu_common.h"
 #include "generic_block_sparse_attention_metadata_q_seq_utils.h"
-#include "generic_block_sparse_attention_metadata_scheduler.h"
 
 namespace aicpu {
 
@@ -33,14 +31,7 @@ public:
 private:
     bool Prepare(CpuKernelContext& ctx);
     bool CheckInputs();
-    bool CheckKvSeqLens() const;
-    bool ParseQSeqLens(std::vector<int64_t>& qSeqLens, std::vector<int64_t>& kvSeqLens,
-                       std::vector<int64_t>& qStorageBlockStarts) const;
-    bool ParseValidBlockNums(const std::vector<int64_t>& qSeqLens, const std::vector<int64_t>& kvSeqLens,
-                             const std::vector<int64_t>& qStorageBlockStarts, std::vector<int64_t>& validBlockNums,
-                             uint64_t& residualPaddingTokens) const;
-    bool GenerateMetadata(const std::vector<int64_t>& qSeqLens, const std::vector<int64_t>& validBlockNums,
-                          uint64_t residualPaddingTokens) const;
+    bool GenerateMetadata(const CpuKernelContext& ctx) const;
     bool CheckOptionalTensor(const Tensor* tensor, DataType dataType, int64_t elementNum, const char* tensorName) const;
 
     Tensor* sparseBlockIdx_ = nullptr;
@@ -63,8 +54,9 @@ private:
     int64_t isConsistentTopk_ = 0;
     int64_t maskType_ = 1;
     int64_t quantType_ = 0;
+    int64_t softmaxPrecision_ = 0;
+    GbsaSchedule::ScheduleArch scheduleArch_ = GbsaSchedule::ScheduleArch::LEGACY;
     int64_t aicCoreNum_ = 0;
-    int64_t sparseHeadNum_ = 0;
     int64_t qBlockStorageNum_ = 0; // QShape nums of SparseBlockCount last dim.
     int64_t blockIndexStride_ = 0; // maxSparseBlockCount : the max value of valid blocks.
     std::string qInputLayout_;

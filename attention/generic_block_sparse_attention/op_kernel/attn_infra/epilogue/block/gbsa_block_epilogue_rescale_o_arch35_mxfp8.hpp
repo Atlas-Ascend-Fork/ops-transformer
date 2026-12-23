@@ -11,8 +11,11 @@
 #ifndef GBSA_BLOCK_EPILOGUE_RESCALE_O_ARCH35_MXFP8_HPP
 #define GBSA_BLOCK_EPILOGUE_RESCALE_O_ARCH35_MXFP8_HPP
 
+#include <type_traits>
+
 #include "gbsa_block_epilogue.hpp"
 #include "gbsa_block_epilogue_arch35_utils.hpp"
+#include "gbsa_l1_merge_vf_arch35.hpp"
 #include "../gbsa_epilogue_dispatch_policy.hpp"
 
 namespace NpuArch::Epilogue::Block::GbsaMxfp8BaseVF {
@@ -308,13 +311,70 @@ __simd_vf__ inline void Lse(__ubuf__ float* output, __ubuf__ float* maximum, __u
     StoreAlign(output, l, mask);
 }
 
+// Fuse current-chunk normalization with 2-way merge against GM accumulator in UB.
+// Masking acc before Mul prevents NaN * 0 when splitIdx==0 left partialN unwritten.
+template <class OutputT>
+__simd_vf__ inline void MergeNormalize(__ubuf__ OutputT* output, __ubuf__ float* accBuf, __ubuf__ float* numerator,
+                                       __ubuf__ float* sum, __ubuf__ uint16_t* channelScale, __ubuf__ float* wAcc,
+                                       __ubuf__ float* wCur, uint16_t firstRow, uint16_t rows, uint16_t dim,
+                                       float inversePScale)
+{
+    LocalMemBar<MemType::VEC_STORE, MemType::VEC_LOAD>();
+    MaskReg all = CreateMask<float, MaskPattern::ALL>();
+    RegTensor<uint16_t> packed;
+    RegTensor<uint32_t> bits, minimum;
+    RegTensor<float> denominator, value, acc, wa, wc, zero, unit;
+    RegTensor<OutputT> converted;
+    Duplicate(zero, 0.0f);
+    Duplicate(unit, 1.0f);
+    Duplicate(minimum, uint32_t(0x00400000U), all);
+    for (uint16_t row = 0; row < rows; ++row) {
+        LoadAlign<float, LoadDist::DIST_BRC_B32>(wa, wAcc + firstRow + row);
+        LoadAlign<float, LoadDist::DIST_BRC_B32>(wc, wCur + firstRow + row);
+        LoadAlign<float, LoadDist::DIST_BRC_B32>(denominator, sum + firstRow + row);
+        MaskReg useAcc, useCur;
+        Compares<float, CMPMODE::GT>(useAcc, wa, 0.0f, all);
+        Compares<float, CMPMODE::GT>(useCur, denominator, 0.0f, all);
+        Select(denominator, denominator, unit, useCur);
+        for (uint16_t column = 0; column < dim; column += 64U) {
+            LoadAlign<uint16_t, LoadDist::DIST_UNPACK_B16>(packed, channelScale + column);
+            ShiftRights(bits, (RegTensor<uint32_t>&)packed, int16_t(8), all);
+            ShiftLefts(bits, bits, int16_t(23), all);
+            MaskReg subnormal;
+            Compares<uint32_t, CMPMODE::EQ>(subnormal, bits, uint32_t(0), all);
+            Select(bits, minimum, bits, subnormal);
+            LoadAlign(value, numerator + (firstRow + row) * dim + column);
+            Muls(value, value, inversePScale, all);
+            Div(value, value, denominator, all);
+            Mul(value, value, (RegTensor<float>&)bits, all);
+            Select(value, value, zero, useCur);
+            Mul(value, value, wc, all);
+            LoadAlign(acc, accBuf + row * dim + column);
+            Select(acc, acc, zero, useAcc);
+            Mul(acc, acc, wa, all);
+            Add(value, value, acc, all);
+            if constexpr (AscendC::IsSameType<OutputT, float>::value) {
+                StoreAlign(output + row * dim + column, value, all);
+            } else {
+                Cast<OutputT, float, FP8_RINT>(converted, value, all);
+                StoreAlign<OutputT, StoreDist::DIST_PACK_B32>(output + row * dim + column, converted, all);
+            }
+        }
+    }
+}
+
 } // namespace NpuArch::Epilogue::Block::GbsaMxfp8FullVF
 
 namespace NpuArch::Epilogue::Block {
 
+template <typename OutputT, uint32_t QueryCapacity>
+class RescaleOMxfp8L1;
+
 template <typename OutputT, uint32_t QueryCapacity = 32U>
 class RescaleOMxfp8Full {
 public:
+    template <bool UseL1>
+    using ForSections = std::conditional_t<UseL1, RescaleOMxfp8L1<OutputT, QueryCapacity>, RescaleOMxfp8Full>;
     using ArchTag = Arch::AtlasA5;
     uint32_t D, R;
     using ElementO = OutputT;
@@ -372,7 +432,7 @@ public:
         if (address == scaleAddress_) {
             return;
         }
-        // Raw uses V_MTE2/MTE2_V 0..5; event 6 is private to channel VScale.
+        // Raw KScale uses V_MTE2/MTE2_V 0..5; event 6 is private to RescaleO.
         AscendC::SetFlag<AscendC::HardEvent::V_MTE2>(6);
         AscendC::WaitFlag<AscendC::HardEvent::V_MTE2>(6);
         AscendC::DataCopy(channelScaleUB.ReinterpretCast<uint8_t>(), scale, D * 2U);
@@ -406,46 +466,8 @@ public:
                                         const AscendC::GlobalTensor<float>& stats, uint32_t validRows,
                                         uint32_t subStride)
     {
-        if (validRows == 0U) {
-            return;
-        }
-        AscendC::WaitFlag<AscendC::HardEvent::MTE3_V>(0);
-        AscendC::WaitFlag<AscendC::HardEvent::MTE3_V>(1);
-        AscendC::WaitFlag<AscendC::HardEvent::MTE3_V>(3);
-        auto result = resultUBTensor.template ReinterpretCast<float>();
-        AscendC::DataCopyExtParams copy = {1, validRows * static_cast<uint32_t>(sizeof(float)), 0, 0, 0};
-        if constexpr (QueryCapacity <= 32U) {
-            Normalize<float>(result, outputUBTensor, sumUBTensor, 0U, validRows);
-            ComputeLse(lseUBTensor, maxUBTensor, sumUBTensor, validRows);
-            AscendC::SetFlag<AscendC::HardEvent::V_MTE3>(3);
-            AscendC::WaitFlag<AscendC::HardEvent::V_MTE3>(3);
-            copy.blockLen = validRows * D * sizeof(float);
-            AscendC::DataCopyPad(numerator, result, copy);
-        } else {
-            // FP32 partials may exceed the P scratch region. Normalize rows
-            // into the same bounded scratch only after its MTE3 reader retires.
-            ComputeLse(lseUBTensor, maxUBTensor, sumUBTensor, validRows);
-            const uint32_t chunkRows = layout.OUTPUT_SCRATCH_BYTES / (D * sizeof(float));
-            for (uint32_t first = 0U; first < validRows; first += chunkRows) {
-                const uint32_t rows = min(validRows - first, chunkRows);
-                if (first != 0U) {
-                    AscendC::WaitFlag<AscendC::HardEvent::MTE3_V>(3);
-                }
-                Normalize<float>(result, outputUBTensor, sumUBTensor, first, rows);
-                AscendC::SetFlag<AscendC::HardEvent::V_MTE3>(3);
-                AscendC::WaitFlag<AscendC::HardEvent::V_MTE3>(3);
-                copy.blockLen = rows * D * sizeof(float);
-                AscendC::DataCopyPad(numerator[first * D], result, copy);
-                if (first + rows < validRows) {
-                    AscendC::SetFlag<AscendC::HardEvent::MTE3_V>(3);
-                }
-            }
-        }
-        copy.blockLen = validRows * sizeof(float);
-        AscendC::DataCopyPad(stats, lseUBTensor, copy);
-        AscendC::SetFlag<AscendC::HardEvent::MTE3_V>(3);
-        AscendC::SetFlag<AscendC::HardEvent::MTE3_V>(0);
-        AscendC::SetFlag<AscendC::HardEvent::MTE3_V>(1);
+        (void)subStride;
+        StorePartialImpl(numerator, stats, validRows, outputUBTensor, sumUBTensor, maxUBTensor);
     }
 
     __aicore__ inline void Store(const AscendC::GlobalTensor<OutputT>& output, const AscendC::GlobalTensor<float>& lse,
@@ -499,6 +521,54 @@ public:
     }
 
 private:
+    __aicore__ inline void StorePartialImpl(const AscendC::GlobalTensor<float>& numerator,
+                                            const AscendC::GlobalTensor<float>& stats, uint32_t validRows,
+                                            const AscendC::LocalTensor<float>& srcNum,
+                                            const AscendC::LocalTensor<float>& srcSum,
+                                            const AscendC::LocalTensor<float>& srcMax)
+    {
+        if (validRows == 0U) {
+            return;
+        }
+        AscendC::WaitFlag<AscendC::HardEvent::MTE3_V>(0);
+        AscendC::WaitFlag<AscendC::HardEvent::MTE3_V>(1);
+        AscendC::WaitFlag<AscendC::HardEvent::MTE3_V>(3);
+        auto result = resultUBTensor.template ReinterpretCast<float>();
+        AscendC::DataCopyExtParams copy = {1U, validRows * static_cast<uint32_t>(sizeof(float)), 0, 0, 0};
+        if constexpr (QueryCapacity <= 32U) {
+            Normalize<float>(result, srcNum, srcSum, 0U, validRows);
+            ComputeLse(lseUBTensor, srcMax, srcSum, validRows);
+            AscendC::SetFlag<AscendC::HardEvent::V_MTE3>(3);
+            AscendC::WaitFlag<AscendC::HardEvent::V_MTE3>(3);
+            copy.blockLen = validRows * D * sizeof(float);
+            AscendC::DataCopyPad(numerator, result, copy);
+        } else {
+            // FP32 partials may exceed the P scratch region. Normalize rows
+            // into the same bounded scratch only after its MTE3 reader retires.
+            ComputeLse(lseUBTensor, srcMax, srcSum, validRows);
+            const uint32_t chunkRows = layout.OUTPUT_SCRATCH_BYTES / (D * static_cast<uint32_t>(sizeof(float)));
+            for (uint32_t first = 0U; first < validRows; first += chunkRows) {
+                const uint32_t rows = min(validRows - first, chunkRows);
+                if (first != 0U) {
+                    AscendC::WaitFlag<AscendC::HardEvent::MTE3_V>(3);
+                }
+                Normalize<float>(result, srcNum, srcSum, first, rows);
+                AscendC::SetFlag<AscendC::HardEvent::V_MTE3>(3);
+                AscendC::WaitFlag<AscendC::HardEvent::V_MTE3>(3);
+                copy.blockLen = rows * D * sizeof(float);
+                AscendC::DataCopyPad(numerator[first * D], result, copy);
+                if (first + rows < validRows) {
+                    AscendC::SetFlag<AscendC::HardEvent::MTE3_V>(3);
+                }
+            }
+        }
+        copy.blockLen = validRows * sizeof(float);
+        AscendC::DataCopyPad(stats, lseUBTensor, copy);
+        AscendC::SetFlag<AscendC::HardEvent::MTE3_V>(3);
+        AscendC::SetFlag<AscendC::HardEvent::MTE3_V>(0);
+        AscendC::SetFlag<AscendC::HardEvent::MTE3_V>(1);
+    }
+
     __aicore__ inline void StoreOutput(const AscendC::GlobalTensor<OutputT>& output,
                                        const AscendC::GlobalTensor<float>& lse, uint32_t validRows, bool outputLse,
                                        uint32_t headStride, uint32_t lseHeadStride,
@@ -553,7 +623,7 @@ private:
         AscendC::SetFlag<AscendC::HardEvent::MTE3_V>(1);
     }
 
-private:
+protected:
     template <class T>
     __aicore__ void Normalize(const AscendC::LocalTensor<T>& dst, const AscendC::LocalTensor<float>& n,
                               const AscendC::LocalTensor<float>& l, uint32_t first, uint32_t rows)
@@ -570,6 +640,33 @@ private:
                              reinterpret_cast<__ubuf__ float*>(m.GetPhyAddr()),
                              reinterpret_cast<__ubuf__ float*>(l.GetPhyAddr()), rows);
     }
+    __aicore__ void PrepareMergeWeightsCallVF(const AscendC::LocalTensor<float>& wAcc,
+                                              const AscendC::LocalTensor<float>& wCur,
+                                              const AscendC::LocalTensor<float>& newLse,
+                                              const AscendC::LocalTensor<float>& accLse,
+                                              const AscendC::LocalTensor<float>& curLse, uint32_t rows)
+    {
+        GbsaL1MergeVF::PrepareMergeWeightsCallVF(wAcc, wCur, newLse, accLse, curLse, rows);
+    }
+    template <class T>
+    __aicore__ void MergeNormalizeCallVF(const AscendC::LocalTensor<T>& dst, const AscendC::LocalTensor<float>& accBuf,
+                                         const AscendC::LocalTensor<float>& n, const AscendC::LocalTensor<float>& l,
+                                         const AscendC::LocalTensor<float>& wAcc,
+                                         const AscendC::LocalTensor<float>& wCur, uint32_t first, uint32_t rows)
+    {
+        GbsaMxfp8FullVF::MergeNormalize<T>(
+            reinterpret_cast<__ubuf__ T*>(dst.GetPhyAddr()), reinterpret_cast<__ubuf__ float*>(accBuf.GetPhyAddr()),
+            reinterpret_cast<__ubuf__ float*>(n.GetPhyAddr()), reinterpret_cast<__ubuf__ float*>(l.GetPhyAddr()),
+            reinterpret_cast<__ubuf__ uint16_t*>(channelScaleUB.GetPhyAddr()),
+            reinterpret_cast<__ubuf__ float*>(wAcc.GetPhyAddr()), reinterpret_cast<__ubuf__ float*>(wCur.GetPhyAddr()),
+            first, rows, D, inversePScale_);
+    }
+    __aicore__ void CastFromPartialCallVF(const AscendC::LocalTensor<OutputT>& dst,
+                                          const AscendC::LocalTensor<float>& accBuf,
+                                          const AscendC::LocalTensor<float>& accLse, uint32_t first, uint32_t rows)
+    {
+        GbsaL1MergeVF::CastFromPartialCallVF<OutputT>(dst, accBuf, accLse, first, rows, D);
+    }
     float inversePScale_;
     uint64_t scaleAddress_ = 0;
     AscendC::LocalTensor<uint16_t> channelScaleUB;
@@ -577,6 +674,303 @@ private:
     AscendC::LocalTensor<float> lsePackedUBTensor, sumUBTensor, maxUBTensor, lseUBTensor;
     AscendC::LocalTensor<float> tileMaxUBTensor[4], dmUBTensor[4];
     AscendC::LocalTensor<OutputT> resultUBTensor;
+};
+
+// L1 streaming owns its prefetch credits and UB views for the duration of one chunk.
+template <typename OutputT, uint32_t QueryCapacity>
+class RescaleOMxfp8L1 : public RescaleOMxfp8Full<OutputT, QueryCapacity> {
+    using Base = RescaleOMxfp8Full<OutputT, QueryCapacity>;
+    using Base::D;
+    using Base::ComputeLse;
+    using Base::PrepareMergeWeightsCallVF;
+    using Base::CastFromPartialCallVF;
+    using Base::lseUBTensor;
+    using Base::lsePackedUBTensor;
+    using Base::outputUBTensor;
+    using Base::sumUBTensor;
+    using Base::maxUBTensor;
+    using Base::pvUBTensor;
+    using Base::rowsumUBTensor;
+    using Base::tileMaxUBTensor;
+
+public:
+    static constexpr uint32_t PARTIAL_STAGES = QueryCapacity == 32U ? 2U : 1U;
+    struct Buffers {
+        typename Base::Buffers shared;
+        uint32_t oOffset, oSlotBytes, statsOffset, statsSlotBytes, extraLseOffset, extraPackedLseOffset;
+    };
+
+    __aicore__ inline RescaleOMxfp8L1(typename Base::Resource& resource, uint32_t dim, uint32_t vecRows,
+                                      const Buffers& buffers, float pScale)
+        : Base(resource, dim, vecRows, buffers.shared, pScale)
+    {
+        for (uint32_t s = 0U; s < PARTIAL_STAGES; ++s) {
+            auto& p = partial_[s];
+            p.o = resource.ubBuf.template GetBufferByByte<float>(buffers.oOffset + s * buffers.oSlotBytes);
+            p.stats = resource.ubBuf.template GetBufferByByte<float>(buffers.statsOffset + s * buffers.statsSlotBytes);
+            p.lse = s == 0U ? lseUBTensor : resource.ubBuf.template GetBufferByByte<float>(buffers.extraLseOffset);
+            p.packedLse = s == 0U ? lsePackedUBTensor :
+                                    resource.ubBuf.template GetBufferByByte<float>(buffers.extraPackedLseOffset);
+            // The base epilogue owns the slot-0 MTE3->V credit.
+            if (s != 0U) {
+                AscendC::SetFlag<AscendC::HardEvent::MTE3_V>(PartialStoreEvent(s));
+            }
+            AscendC::SetFlag<AscendC::HardEvent::MTE3_MTE2>(PartialLoadCredit(s));
+        }
+    }
+    __aicore__ inline ~RescaleOMxfp8L1()
+    {
+        for (uint32_t s = 0U; s < PARTIAL_STAGES; ++s) {
+            if (s != 0U) {
+                AscendC::WaitFlag<AscendC::HardEvent::MTE3_V>(PartialStoreEvent(s));
+            }
+            AscendC::WaitFlag<AscendC::HardEvent::MTE3_MTE2>(PartialLoadCredit(s));
+        }
+    }
+
+    __aicore__ inline void StorePartial(const AscendC::GlobalTensor<float>& numerator,
+                                        const AscendC::GlobalTensor<float>& stats, uint32_t rows)
+    {
+        StoreFirstPartial(numerator, stats, rows, AccumulatedChunk());
+    }
+
+    __aicore__ inline void StorePartialTile(const AscendC::GlobalTensor<float>& numerator,
+                                            const AscendC::GlobalTensor<float>& stats, uint32_t rows,
+                                            uint32_t statsSlot, uint32_t pvSlot, uint32_t pvFlag)
+    {
+        StoreFirstPartial(numerator, stats, rows, TileChunk(statsSlot, pvSlot, pvFlag));
+    }
+
+    // Exactly one partial is prefetched at a time. Its consumer rotates the slot
+    // after the last tile, so one MTE2->V ready event covers both Q32 slots.
+    __aicore__ inline void PrefetchPartial(const AscendC::GlobalTensor<float>& numerator,
+                                           const AscendC::GlobalTensor<float>& stats, uint32_t rows)
+    {
+        if (rows == 0U) {
+            return;
+        }
+        const uint32_t s = partialSlot_;
+        const auto& p = partial_[s];
+        AscendC::WaitFlag<AscendC::HardEvent::MTE3_MTE2>(PartialLoadCredit(s));
+        AscendC::DataCopyPadExtParams<float> pad(false, 0, 0, 0);
+        AscendC::DataCopyPad(p.stats, stats, FloatCopy(rows), pad);
+        AscendC::DataCopyPad(p.o, numerator, FloatCopy(rows * D), pad);
+        AscendC::SetFlag<AscendC::HardEvent::MTE2_V>(PARTIAL_READY);
+    }
+
+    __aicore__ inline void StoreNeutralStats(const AscendC::GlobalTensor<float>& stats, uint32_t rows)
+    {
+        if (rows == 0U) {
+            return;
+        }
+        const uint32_t s = TakePartialSlot();
+        const auto& p = partial_[s];
+        AscendC::WaitFlag<AscendC::HardEvent::MTE3_V>(PartialStoreEvent(s));
+        GbsaL1MergeVF::FillNeutralStatsCallVF(p.lse, rows);
+        PublishToMte3(s);
+        AscendC::DataCopyPad(stats, p.lse, FloatCopy(rows));
+        AscendC::SetFlag<AscendC::HardEvent::MTE3_V>(PartialStoreEvent(s));
+    }
+
+    __aicore__ inline void MergePrefetchedPartial(const AscendC::GlobalTensor<float>& numerator,
+                                                  const AscendC::GlobalTensor<float>& stats, uint32_t rows)
+    {
+        MergeAndWritePartial(numerator, stats, rows, AccumulatedChunk());
+    }
+
+    __aicore__ inline void MergePrefetchedPartialTile(const AscendC::GlobalTensor<float>& numerator,
+                                                      const AscendC::GlobalTensor<float>& stats, uint32_t rows,
+                                                      uint32_t statsSlot, uint32_t pvSlot, uint32_t pvFlag)
+    {
+        MergeAndWritePartial(numerator, stats, rows, TileChunk(statsSlot, pvSlot, pvFlag));
+    }
+
+    template <bool WriteLse>
+    __aicore__ inline void MergePrefetchedAndStore(const AscendC::GlobalTensor<OutputT>& output,
+                                                   const AscendC::GlobalTensor<float>& lse, uint32_t rows,
+                                                   uint32_t headStride, uint32_t lseHeadStride)
+    {
+        MergeAndWriteOutput<WriteLse>(output, lse, rows, headStride, lseHeadStride, AccumulatedChunk());
+    }
+
+    template <bool WriteLse>
+    __aicore__ inline void MergePrefetchedAndStoreTile(const AscendC::GlobalTensor<OutputT>& output,
+                                                       const AscendC::GlobalTensor<float>& lse, uint32_t rows,
+                                                       uint32_t headStride, uint32_t lseHeadStride, uint32_t statsSlot,
+                                                       uint32_t pvSlot, uint32_t pvFlag)
+    {
+        MergeAndWriteOutput<WriteLse>(output, lse, rows, headStride, lseHeadStride,
+                                      TileChunk(statsSlot, pvSlot, pvFlag));
+    }
+
+    template <bool WriteLse>
+    __aicore__ inline void StoreFromPartial(const AscendC::GlobalTensor<OutputT>& output,
+                                            const AscendC::GlobalTensor<float>& lse, uint32_t rows, uint32_t headStride,
+                                            uint32_t lseHeadStride)
+    {
+        if (rows == 0U) {
+            return;
+        }
+        const uint32_t s = TakePartialSlot();
+        const auto& p = partial_[s];
+        AscendC::WaitFlag<AscendC::HardEvent::MTE3_V>(PartialStoreEvent(s));
+        AscendC::WaitFlag<AscendC::HardEvent::MTE2_V>(PARTIAL_READY);
+        CastFromPartialCallVF(p.o.template ReinterpretCast<OutputT>(), p.o, p.stats, 0U, rows);
+        WriteFinalRows<WriteLse>(s, output, lse, p.stats, rows, headStride, lseHeadStride);
+    }
+
+private:
+    // The Q32 plan rotates two independent buffers, Q64 uses one full-height buffer.
+    // Each stats vector holds up to 32 LSEs, then the two 32-lane merge weights.
+    struct PartialBuffers {
+        AscendC::LocalTensor<float> o, stats, lse, packedLse;
+    };
+    PartialBuffers partial_[PARTIAL_STAGES];
+    uint32_t partialSlot_ = 0U;
+    static constexpr uint32_t WEIGHT_OFFSET = 32U;
+    static_assert(QueryCapacity / 2U <= WEIGHT_OFFSET && WEIGHT_OFFSET * sizeof(float) % 32U == 0U);
+    static_assert(sizeof(OutputT) <= sizeof(float), "In-place conversion must fit the FP32 partial buffer");
+    static constexpr event_t PARTIAL_READY = EVENT_ID7;
+    static constexpr uint32_t NO_PV_FLAG = UINT32_MAX;
+
+    struct Chunk {
+        AscendC::LocalTensor<float> numerator, sum, maximum;
+        uint32_t pvFlag;
+    };
+    __aicore__ inline Chunk AccumulatedChunk() const
+    {
+        return {outputUBTensor, sumUBTensor, maxUBTensor, NO_PV_FLAG};
+    }
+    __aicore__ inline Chunk TileChunk(uint32_t statsSlot, uint32_t pvSlot, uint32_t pvFlag)
+    {
+        return {pvUBTensor[pvSlot], rowsumUBTensor[statsSlot * 64U], tileMaxUBTensor[statsSlot], pvFlag};
+    }
+    __aicore__ inline void ReleasePv(uint32_t flag)
+    {
+        if (flag != NO_PV_FLAG) {
+            AscendC::CrossCoreSetFlag<4, PIPE_V>(flag);
+        }
+    }
+    __aicore__ inline event_t PartialStoreEvent(uint32_t s) const
+    {
+        return static_cast<event_t>(3U + s);
+    }
+    __aicore__ inline event_t PartialLoadCredit(uint32_t s) const
+    {
+        return static_cast<event_t>(4U + s);
+    }
+    __aicore__ inline uint32_t TakePartialSlot()
+    {
+        const uint32_t slot = partialSlot_;
+        partialSlot_ = (slot + 1U) % PARTIAL_STAGES;
+        return slot;
+    }
+    __aicore__ inline AscendC::DataCopyExtParams FloatCopy(uint32_t elements) const
+    {
+        return {1U, elements * static_cast<uint32_t>(sizeof(float)), 0, 0, 0};
+    }
+    __aicore__ inline void PublishToMte3(uint32_t s)
+    {
+        AscendC::SetFlag<AscendC::HardEvent::V_MTE3>(PartialStoreEvent(s));
+        AscendC::WaitFlag<AscendC::HardEvent::V_MTE3>(PartialStoreEvent(s));
+    }
+
+    __aicore__ inline void StoreFirstPartial(const AscendC::GlobalTensor<float>& numerator,
+                                             const AscendC::GlobalTensor<float>& stats, uint32_t rows, const Chunk& cur)
+    {
+        if (rows == 0U) {
+            ReleasePv(cur.pvFlag); // Cube also waits for the empty bank when G == 1.
+            return;
+        }
+        const uint32_t s = TakePartialSlot();
+        const auto& p = partial_[s];
+        AscendC::WaitFlag<AscendC::HardEvent::MTE3_V>(PartialStoreEvent(s));
+        this->template Normalize<float>(p.o, cur.numerator, cur.sum, 0U, rows);
+        ReleasePv(cur.pvFlag);
+        ComputeLse(p.lse, cur.maximum, cur.sum, rows);
+        WritePartialRows(s, numerator, stats, rows);
+    }
+
+    __aicore__ inline void WritePartialRows(uint32_t s, const AscendC::GlobalTensor<float>& numerator,
+                                            const AscendC::GlobalTensor<float>& stats, uint32_t rows)
+    {
+        const auto& p = partial_[s];
+        PublishToMte3(s);
+        AscendC::DataCopyPad(numerator, p.o, FloatCopy(rows * D));
+        AscendC::DataCopyPad(stats, p.lse, FloatCopy(rows));
+        AscendC::SetFlag<AscendC::HardEvent::MTE3_V>(PartialStoreEvent(s));
+    }
+
+    template <class T>
+    __aicore__ inline void MergeIntoSlot(uint32_t s, const Chunk& cur, uint32_t rows)
+    {
+        const auto& p = partial_[s];
+        AscendC::WaitFlag<AscendC::HardEvent::MTE3_V>(PartialStoreEvent(s));
+        ComputeLse(p.lse, cur.maximum, cur.sum, rows);
+        AscendC::WaitFlag<AscendC::HardEvent::MTE2_V>(PARTIAL_READY);
+        PrepareMergeWeightsCallVF(p.stats, p.stats[WEIGHT_OFFSET], p.lse, p.stats, p.lse, rows);
+        this->template MergeNormalizeCallVF<T>(p.o.template ReinterpretCast<T>(), p.o, cur.numerator, cur.sum, p.stats,
+                                               p.stats[WEIGHT_OFFSET], 0U, rows);
+        ReleasePv(cur.pvFlag);
+    }
+
+    __aicore__ inline void MergeAndWritePartial(const AscendC::GlobalTensor<float>& numerator,
+                                                const AscendC::GlobalTensor<float>& stats, uint32_t rows,
+                                                const Chunk& cur)
+    {
+        if (rows == 0U) {
+            ReleasePv(cur.pvFlag);
+            return;
+        }
+        const uint32_t s = TakePartialSlot();
+        MergeIntoSlot<float>(s, cur, rows);
+        WritePartialRows(s, numerator, stats, rows);
+        AscendC::SetFlag<AscendC::HardEvent::MTE3_MTE2>(PartialLoadCredit(s));
+    }
+
+    template <bool WriteLse>
+    __aicore__ inline void MergeAndWriteOutput(const AscendC::GlobalTensor<OutputT>& output,
+                                               const AscendC::GlobalTensor<float>& lse, uint32_t rows,
+                                               uint32_t headStride, uint32_t lseHeadStride, const Chunk& cur)
+    {
+        if (rows == 0U) {
+            ReleasePv(cur.pvFlag);
+            return;
+        }
+        const uint32_t s = TakePartialSlot();
+        MergeIntoSlot<OutputT>(s, cur, rows);
+        WriteFinalRows<WriteLse>(s, output, lse, partial_[s].lse, rows, headStride, lseHeadStride);
+    }
+
+    template <bool WriteLse>
+    __aicore__ inline void WriteFinalRows(uint32_t s, const AscendC::GlobalTensor<OutputT>& output,
+                                          const AscendC::GlobalTensor<float>& lse,
+                                          const AscendC::LocalTensor<float>& localLse, uint32_t rows,
+                                          uint32_t headStride, uint32_t lseHeadStride)
+    {
+        const auto& p = partial_[s];
+        if constexpr (WriteLse) {
+            if (lseHeadStride != 1U) {
+                GbsaMxfp8BaseVF::PackLseCallVF(p.packedLse, localLse, rows);
+            }
+        }
+        PublishToMte3(s);
+        AscendC::DataCopyExtParams oCopy = {
+            static_cast<uint16_t>(rows), D * static_cast<uint32_t>(sizeof(OutputT)), 0,
+            static_cast<int64_t>((headStride - 1U) * D * static_cast<uint32_t>(sizeof(OutputT))), 0};
+        AscendC::DataCopyPad(output, p.o.template ReinterpretCast<OutputT>(), oCopy);
+        if constexpr (WriteLse) {
+            if (lseHeadStride == 1U) {
+                AscendC::DataCopyPad(lse, localLse, FloatCopy(rows));
+            } else {
+                AscendC::DataCopyExtParams lseCopy = {static_cast<uint16_t>(rows), sizeof(float), 0,
+                                                      static_cast<int64_t>((lseHeadStride - 1U) * sizeof(float)), 0};
+                AscendC::DataCopyPad(lse, p.packedLse, lseCopy);
+            }
+        }
+        AscendC::SetFlag<AscendC::HardEvent::MTE3_V>(PartialStoreEvent(s));
+        AscendC::SetFlag<AscendC::HardEvent::MTE3_MTE2>(PartialLoadCredit(s));
+    }
 };
 
 } // namespace NpuArch::Epilogue::Block

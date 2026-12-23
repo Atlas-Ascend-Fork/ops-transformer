@@ -105,6 +105,10 @@ GBSA_LAYOUT_INLINE int32_t GetSparseBlockId(Indices& indices, uint32_t localBloc
     return indices.GetValue(localBlockIdx);
 }
 
+// In the span pipeline, the next QK and two pending PV tiles share three slots.
+constexpr uint32_t SPAN_PRE_LAUNCH = 2U;
+constexpr uint32_t SPAN_STAGES = SPAN_PRE_LAUNCH + 1U;
+
 // Four slots cover QK/PV prelaunch and one tile of address lookahead.
 // Each group: [copy count, 7 reserved words], followed by plain uint64 entries.
 // Meta packs (sourceStride << 32) | (length << 1) | (ndNum - 1).
@@ -179,7 +183,7 @@ GBSA_LAYOUT_INLINE void ReadBatchSeqInfo(CuTensor& cu, UsedTensor& used, bool ha
 }
 
 template <class UsedTensor>
-GBSA_LAYOUT_INLINE void DecodeBatchedQToken(uint32_t qToken, uint32_t batchCount, uint32_t seqCapacity,
+GBSA_LAYOUT_INLINE bool DecodeBatchedQToken(uint32_t qToken, uint32_t batchCount, uint32_t seqCapacity,
                                             UsedTensor& used, uint32_t& batchIdx, uint32_t& tokenInBatch,
                                             BatchSeqInfo& seq)
 {
@@ -191,10 +195,11 @@ GBSA_LAYOUT_INLINE void DecodeBatchedQToken(uint32_t qToken, uint32_t batchCount
         if (qToken < actualPrefix + seq.actualLen) {
             batchIdx = b;
             tokenInBatch = qToken - actualPrefix;
-            return;
+            return true;
         }
         actualPrefix += seq.actualLen;
     }
+    return false;
 }
 
 // Q/O addressing uses the same batch-local token/head coordinates for every layout.

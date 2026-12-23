@@ -24,7 +24,8 @@
 ## 参数说明
 
 > **说明：**<br>
-> B表示Batch Size，`totalQBlocks`表示按各Batch的Query存储长度划分后的Q块总数，`maxSparseBlockCount`表示`sparseBlockIdx`的最后一维。
+> `B` 为 batch 数，`maxSparseBlockCount` 为 `sparseBlockIdx` 的最后一维。Regular 的 `totalQBlocks` 等于 Q 存储总长度（含 padding）。
+> Union（`maskType=3`）逐 batch 计算 `ceilDiv(有效 Q 长度, blockShapeX)`，按 batch 顺序紧密排列，总组数 `G` 满足 `0 < G ≤ totalQBlocks`。有效长度取 `sequsedQOptional`，TND 下未传时取存储长度。
 
 <table style="undefined;table-layout: fixed; width: 1200px"><colgroup>
   <col style="width: 220px">
@@ -88,7 +89,7 @@
     <tr>
       <td>maxQSeqLen</td>
       <td>属性</td>
-      <td>Query最大序列长度；TND允许-1（未指定）或非负值；BSND/BNSD必须等于shape容量Sq且大于0。</td>
+      <td>每个 batch 的有效 Q 长度上限，单位为 token，Union 同样适用。TND 下 -1 或 0 表示未指定上限。BSND/BNSD 下必须等于 Q 的存储容量 Sq 且大于 0。</td>
       <td>INT64</td>
       <td>-</td>
     </tr>
@@ -123,7 +124,7 @@
     <tr>
       <td>blockShape</td>
       <td>属性</td>
-      <td>稀疏块形状[blockShapeX, blockShapeY]。非union为[1,Y]；union（maskType=3）为[X,Y]（X 为 2 至 16 的偶数，且 X × groupSize ≤ 128）。须与主算子一致。<term>Ascend 950PR&950DT系列产品</term>非量化与常规 FP8（quantType=5，非union）支持1≤blockShapeY≤128的任意整数；A8C8与主算子配套时blockShapeY仅支持4、8、16、32、64或128；<term>Atlas A2系列产品</term>和<term>Atlas A3系列产品</term>非量化支持1、2、4、8、16、32、64、128。A4C4（quantType=4）使用[1,Y]，Y∈{4,8,16,32,64,128}。</td>
+      <td>稀疏块形状[blockShapeX, blockShapeY]。非union为[1,Y]；union（maskType=3）为[X,Y]（X 为 2 至 16 的偶数，且 X × groupSize ≤ 128）。须与主算子一致。<term>Ascend 950PR&950DT系列产品</term>非量化与常规 FP8（quantType=5，非union）支持1≤blockShapeY≤128的任意整数；A8C8与主算子配套时blockShapeY仅支持4、8、16、32、64或128；<term>Atlas A2系列产品</term>和<term>Atlas A3系列产品</term>非量化支持1、2、4、8、16、32、64、128。这两类产品的 INT8 全量化要求 X=1，Y 为 4、8、16、32、64、128。A4C4（quantType=4）使用[1,Y]，Y∈{4,8,16,32,64,128}。</td>
       <td>INT64</td>
       <td>-</td>
     </tr>
@@ -200,14 +201,14 @@
     <tr>
       <td>metadataOptional</td>
       <td>输出</td>
-      <td>主算子使用的分核结果，shape固定为(1024,)。</td>
+      <td>主算子使用的分核结果，shape 为 (N,)（N ≥ 1024，INT32）。推荐安全申请容量为 `N = max(1024, 1024 * numKvHeads * (B + ceilDiv(Tq, 4096)))`，其中 `Tq = sparseBlockIdx.shape[1] * blockShapeX`（非 Union 时 `blockShapeX = 1`，Union 时为 `blockShape[0]`）；详见 [aclnnGenericBlockSparseAttentionMetadata](./docs/aclnnGenericBlockSparseAttentionMetadata.md)。非统一路径最小取 `N = 1024` 即可，按该公式申请同样有效；空间不足直接报错 `BSA_METADATA_TOO_SMALL`。</td>
       <td>INT32</td>
       <td>ND</td>
     </tr>
   </tbody>
 </table>
 
-- 稀疏块形状[blockShapeX, blockShapeY]：非union时X=1；union（maskType=3）时X为2至16的偶数。<term>Atlas A2系列产品</term>和<term>Atlas A3系列产品</term>的Y支持1、2、4、8、16、32、64、128。
+- 稀疏块形状为 `blockShape=[X,Y]`。非 Union 模式下 X=1，Union 模式下 X 为 2 到 16 的偶数。<term>Atlas A2系列产品</term>和<term>Atlas A3系列产品</term>的非量化路径支持 Y 为 1、2、4、8、16、32、64、128，INT8 全量化仅支持 X=1，Y 为 4、8、16、32、64、128。
 - <term>Ascend 950PR&950DT系列产品</term>非量化与常规 FP8：`X=1`，`1≤Y≤128`；Union：`[X,Y]`（X 为 2 至 16 的偶数，`1≤Y≤128`）。`A8C8`（`quantType=6`）仅支持`[1,Y]`（Y=4/8/16/32/64/128）。Union 不支持 `quantType=6`。
 
 ## 约束说明
@@ -218,7 +219,7 @@
 - `sparseBlockIdx`最后一维须不小于`sparseBlockCount`中所有元素的最大值，且须大于0。容量上限：<term>Atlas A2系列产品</term>和<term>Atlas A3系列产品</term>非量化和INT8全量化为INT32_MAX，<term>Ascend 950PR&950DT系列产品</term>非量化FLOAT16/BFLOAT16、A8C8及常规 FP8（含 FP8 Union）为INT32_MAX。
 - 每组有效稀疏索引须非负、严格升序且不重复，位于前`sparseBlockCount`个位置；随机升序即可，不要求等步长或物理页连续。
 - <term>Atlas A2系列产品</term>和<term>Atlas A3系列产品</term>在`residualBlockMode=1`时显式列表仅包含当前可见范围内的完整KV块，不包含隐式尾块。
-- 输出`metadataOptional`是固定为INT32、shape为(1024,)的不透明数据，不得解析、修改或跨不同输入和属性复用。
+- 输出`metadataOptional`是类型为 INT32、shape 为 (N,)的不透明数据，不得解析、修改或跨不同输入和属性复用。
 - 完整约束见[aclnnGenericBlockSparseAttentionMetadata](./docs/aclnnGenericBlockSparseAttentionMetadata.md)。
 
 ### 产品差异约束
@@ -238,7 +239,7 @@
 - `softmaxPrecision`：<term>Ascend 950PR&950DT系列产品</term>非Union场景（maskType=0/1）下，非量化FLOAT16/BFLOAT16支持0或1，quantType=5的FP8量化支持0或1，`A8C8`仅支持0（FP32 S及Softmax），显式传入1会报错；Union场景（maskType=3）下非量化与FP8均仅支持0；<term>Atlas A2系列产品</term>和<term>Atlas A3系列产品</term>上FLOAT16支持0或1，BFLOAT16仅支持0，Union仅支持0。
 - <term>Ascend 950PR&950DT系列产品</term> 常规 FP8（`quantType=5`、`maskType=1`）高精模式（`softmaxPrecision=0`）仅支持 `headDim=128` 和 `1≤groupSize≤16`。Q/KV 支持 `TND/TND`、`BSND/BSND`、`BNSD/BNSD`，以及上述三种 Q 布局分别搭配 `PA_BBND` 或 `PA_BNBD`。 低精模式（`softmaxPrecision=1`）仅支持 `TND/PA_BBND`，且关闭 LSE。
 
-- <term>Atlas A2系列产品</term>和<term>Atlas A3系列产品</term>的INT8全量化场景：`quantType=7`，Q/K/V的数据类型为INT8；`headDim`为1～256，Q head数必须是KV head数的整数倍，分组大小为1～16；Q支持TND、BSND、BNSD，KV为与Q相同的非PA布局或PA_BBND/PA_BNBD；PA的`blockSize=128`；`blockShape=[1,Y]`，Y为1、2、4、8、16、32、64、128；`maskType=0/1`、`residualBlockMode=0/1`、`softmaxPrecision=0`。TND Q可选传入`sequsedQOptional`，用于指定各batch存储段内的有效token数。mode=1隐式追加可见范围末尾的不完整块，不占用topK及`sparseBlockCount`。
+- <term>Atlas A2系列产品</term>和<term>Atlas A3系列产品</term>的 INT8 全量化使用 `quantType=7`，Q/K/V 的数据类型均为 INT8。`headDim` 仅支持 128 或 256。Q 的 head 数必须是 KV 的 head 数的整数倍，分组大小为 1～16。Q 支持 TND、BSND、BNSD，KV 支持与 Q 相同的非 PA 布局或 PA_BBND/PA_BNBD，PA 的 `blockSize=128`。稀疏块形状为 `blockShape=[1,Y]`，Y 支持 4、8、16、32、64、128。`maskType` 和 `residualBlockMode` 均支持 0 或 1，`softmaxPrecision=0`。TND Q可选传入`sequsedQOptional`，用于指定各batch存储段内的有效token数。mode=1隐式追加可见范围末尾的不完整块，不占用topK及`sparseBlockCount`。
 
 ## 调用说明
 

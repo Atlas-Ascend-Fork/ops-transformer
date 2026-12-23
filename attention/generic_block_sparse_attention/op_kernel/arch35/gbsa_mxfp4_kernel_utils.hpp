@@ -58,14 +58,6 @@ __aicore__ inline void CubePublishBoth(uint32_t flag)
     AscendC::CrossCoreSetFlag<4, Pipe>(flag + 16U);
 }
 
-template <bool IsCausal>
-__aicore__ __attribute__((noinline)) inline bool ValidateMetadata(
-    __gm__ const GbsaMetadata::Metadata* meta,
-    const GenericBlockSparseAttn::GenericBlockSparseAttentionTilingData& tiling)
-{
-    return GbsaFd::ValidateMetadata<IsCausal, GBSA_QUANT_TYPE_A4C4>(meta, &tiling, AscendC::GetBlockNum());
-}
-
 struct KernelParams {
     GM_ADDR q;
     GM_ADDR k;
@@ -92,6 +84,7 @@ struct TaskInfo {
     uint32_t batch;
     uint32_t kvHead;
     uint32_t qStorageToken;
+    uint32_t baseTask;
     uint32_t qTokenInBatch;
     uint32_t explicitBlocks;
     uint32_t residualBlock;

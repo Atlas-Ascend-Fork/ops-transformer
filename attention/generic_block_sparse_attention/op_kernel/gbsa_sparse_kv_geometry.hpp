@@ -6,7 +6,7 @@
  * THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
  * INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY OR FITNESS FOR A PARTICULAR PURPOSE.
  * See LICENSE in the root of the software repository for the full text of the License.
- * Description: Sparse token-band geometry for the arch22 regular kernel.
+ * Description: Sparse KV block geometry shared by host and device.
  */
 #ifndef GBSA_SPARSE_KV_GEOMETRY_HPP
 #define GBSA_SPARSE_KV_GEOMETRY_HPP
@@ -20,6 +20,30 @@
 #endif
 
 namespace GbsaSparseGeometry {
+
+// A causal row may select a prefix of its sorted sparse list.
+template <class IndexPtr>
+GBSA_GEOMETRY_INLINE uint32_t VisibleBlockCount(IndexPtr indices, uint32_t count, uint32_t blockY, uint64_t visible)
+{
+    if (count == 0U || visible == 0U) {
+        return 0U;
+    }
+    const uint64_t lastVisible = (visible - 1U) / blockY;
+    if (static_cast<uint32_t>(indices[count - 1U]) <= lastVisible) {
+        return count;
+    }
+    uint32_t begin = 0U;
+    uint32_t end = count;
+    while (begin < end) {
+        const uint32_t mid = begin + (end - begin) / 2U;
+        if (static_cast<uint32_t>(indices[mid]) <= lastVisible) {
+            begin = mid + 1U;
+        } else {
+            end = mid;
+        }
+    }
+    return begin;
+}
 
 // Indices contain an ascending valid prefix.
 template <class Indices>

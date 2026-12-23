@@ -197,7 +197,7 @@ cann_ops_transformer.generic_block_sparse_attention(
 | cu_seqlens_kv | Tensor | 条件必选 | TND KV必须传入KV存储长度前缀和；BSND/BNSD不使用，建议传入None；PA_BBND/PA_BNBD必须为None | int64 | ND | (B+1,) |
 | seqused_q | Tensor | 条件必选 | BSND/BNSD 必传。TND 下可选。表示每个 batch 的实际 Q 长度。 | INT32 | ND | (B,) |
 | seqused_kv | Tensor | 条件必选 | PA_BBND/PA_BNBD及BSND/BNSD KV必须传入；TND KV可选，指定每batch实际KV长度 | INT32 | ND | (B,) |
-| max_seqlen_q | int | 条件必选 | BSND/BNSD必须传入Q的shape容量Sq；TND为可选长度上限 | INT32 | - | - |
+| max_seqlen_q | int | 条件必选 | 每个 batch 的 Q 长度上限，单位为 token。BSND/BNSD 下须传入 Q 的存储容量 Sq，TND 下可选 | INT32 | - | - |
 | max_seqlen_kv | int | 可选 | 允许-1或非负值，不用于推导BSND/BNSD的实际KV长度 | INT32 | - | - |
 | layout_q | string | 可选 | 定义输入query张量的布局格式 | string | - | - |
 | layout_kv | string | 可选 | 定义输入key/value张量的布局格式 | string | - | - |
@@ -222,7 +222,7 @@ cann_ops_transformer.generic_block_sparse_attention(
 | sparse_block_idx | Tensor | 必选 | 每个Q块选择的KV块索引 | INT32 | ND | (KV_N, totalQBlocks, maxKvBlockCount) |
 | sparse_block_count | Tensor | 必选 | 每个Q块实际保留的KV块数量 | INT32 | ND | (KV_N, totalQBlocks) |
 | block_shape | list[int] | 必选 | 稀疏块形状 `[block_x, block_y]`；A4C4使用[1,Y]，Y∈{4,8,16,32,64,128}。 | int64 | - | 长度为2 |
-| metadata | Tensor | 必选 | 必须传入`generic_block_sparse_attention_metadata`生成的配套任务切分结果 | INT32 | ND | (1024,) |
+| metadata | Tensor | 必选 | 必须传入`generic_block_sparse_attention_metadata`生成的配套任务切分结果 | INT32 | ND | (N,), N ≥ 1024 |
 | attn_mask | Tensor | 可选 | mask_mode=0/1时须为None；mask_mode=3（Union）时须为INT32 exactMask | bool/INT32 | ND | Union: (KV_N, G, U×block_y) |
 | q_dequant_scale | Tensor | INT8、A4C4必传 | quant_mode=0/5/8为None；INT8全量化（quant_mode=7）须传连续、有限且大于0的FLOAT32 Tensor；A4C4（模式4）必传E8M0或uint8编码。 | FLOAT32/float8_e8m0fnu/uint8 | ND | TND: [Q_T,Q_N]；BSND: [B,Q_S,Q_N]；BNSD: [B,Q_N,Q_S] <br>A4C4：[scale形状](#a4c4quantmode4)。 |
 | k_dequant_scale | Tensor | INT8和`quant_mode=8`必传；A4C4必传 | quant_mode=0/5为None；INT8全量化（quant_mode=7）须传有限且大于0的FLOAT32：PA_BBND/PA_BNBD仅物理页轴（首轴）可非连续且页内各轴连续，其他布局须连续存储；A4C4（模式4）必传E8M0或uint8编码。Tensor | FLOAT32/BFLOAT16/uint8 | ND | PA_BBND/PA_BNBD: [num_blocks,KV_N,128]；TND: [KV_N,KV_T]；BSND/BNSD: [B,KV_N,KV_S]<br>`quant_mode=8` 时，按 K/V 的逻辑形状将末轴 D 替换为 8。 <br>A4C4：[scale形状](#a4c4quantmode4)。 |
@@ -254,7 +254,7 @@ cann_ops_transformer.generic_block_sparse_attention(
 
 | 参数名 | 参数类型 | 可选/必选 | 描述 | 数据类型 | 数据格式 | 维度 |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| metadata | Tensor | 必选 | generic_block_sparse_attention的任务切分数据 | INT32 | ND | (1024,) |
+| metadata | Tensor | 必选 | generic_block_sparse_attention的任务切分数据 | INT32 | ND | (N,), N ≥ 1024 |
 
 ### generic_block_sparse_attention
 
@@ -562,7 +562,7 @@ cann_ops_transformer.generic_block_sparse_attention(
     </table>
 
 <!-- npu="A3,910b" id15 -->
-- block_shape=[1,Y]：<term>Atlas A2系列产品</term>和<term>Atlas A3系列产品</term>的Y支持1、2、4、8、16、32、64、128。
+- <term>Atlas A2系列产品</term>和<term>Atlas A3系列产品</term>使用 `block_shape=[1,Y]` 时，非量化路径支持 Y 为 1、2、4、8、16、32、64、128，INT8 全量化支持 Y 为 4、8、16、32、64、128。
 <!-- end id15 -->
 <!-- npu="950" id16 -->
 - <term>Ascend 950PR&950DT系列产品</term>非量化与常规 FP8：`X=1`，`1≤Y≤128`；Union：`[X,Y]`（`1≤Y≤128`）；union（mask_mode=3）时X为unionSize，支持2至16的偶数。
@@ -593,7 +593,8 @@ cann_ops_transformer.generic_block_sparse_attention(
                 <td>
                     <ul>
                         <li>tensor_type仅支持INT32</li>
-                        <li>shape固定为(1024,)</li>
+                        <li>shape 为 (N,)。统一连续分核路径（Arch35 非量化/FP8/MXFP8/A4C4/A8C4 与 Arch22 非量化/INT8）按 `N = max(1024, 336 + totalStripes × num_heads_kv × P)` 预留 INT32 元素（结合 `l2SyncMinRows`、L1 partial 槽位上限与 `block_shape`/`mask_mode` 给出严格上界，`P` 按路径是否支持 L1 选取 Arch35 376/227 或 Arch22 360/215）；非统一路径取 1024。空间不足时直接报错 `BSA_METADATA_TOO_SMALL`，不做静默降级。真机执行与 Meta 推导使用同一规则。</li>
+                        <li>自动调度按每个 batch 的 Q 单元数判断，Regular 统计有效 token 数，Union 统计有效组数。若最大值不超过 `max(1, aicCoreNum / 2)`，所有有效 KV head 共用一个 L2 段（L3 级）。更长的 Q 按 L2 工作集预算分段（Arch35 GQA 32 MiB / MQA 64 MiB，Arch22 GQA 64 MiB / MQA 128 MiB）。满足 L1 条件的 head 可自动拆为多个 KV chunk。</li>
                         <li>当前不支持不传入，未传入将发出拦截报警</li>
                     </ul>
                 </td>
@@ -782,6 +783,7 @@ mask_mode参数解释见「mask_mode 枚举」。
             <td rowspan="2">max_seqlen_q条件必选；max_seqlen_kv可选</td>
             <td rowspan="2">
                 <ul>
+                    <li>TND 下，max_seqlen_q 为 -1 或 0 时不指定上限。正数上限按有效 Q token 数检查，Union 在校验后才按 block_shape[0] 分组。</li>
                     <li>max_seqlen_q在BSND/BNSD下必须为Q的shape容量Sq；max_seqlen_kv允许-1或非负值，不参与实际KV长度计算</li>
                 </ul>
             </td>
@@ -838,7 +840,7 @@ mask_mode参数解释见「mask_mode 枚举」。
 #### Quant参数组
 
 <!-- npu="A3,910b" id22 -->
-<term>Atlas A2系列产品</term>和<term>Atlas A3系列产品</term> INT8全量化设置`quant_mode=7`、`softmax_precision=0`，Q/K/V均为INT8，GQA分组为1～128，D为1～256，Y为1/2/4/8/16/32/64/128。四个scale均必传，形状见上方参数表，要求FLOAT32、有限且大于0；PA 布局下 K/V scale 分别按物理页和KV head独立取首轴步长，其余scale须连续；`attention_out_dtype`必须指定为torch.float16或torch.bfloat16。TND Q可传入`seqused_q`指定每个batch的有效长度。量化公式和PA scale示例见[aclnn接口的量化相关说明](aclnnGenericBlockSparseAttention.md#量化相关说明)。
+<term>Atlas A2系列产品</term>和<term>Atlas A3系列产品</term> INT8全量化设置`quant_mode=7`、`softmax_precision=0`，Q/K/V均为INT8，GQA 分组为 1～16，D 为 128 或 256，`block_shape=[1,Y]`，Y 支持 4、8、16、32、64、128。四个scale均必传，形状见上方参数表，要求FLOAT32、有限且大于0；PA 布局下 K/V scale 分别按物理页和KV head独立取首轴步长，其余scale须连续；`attention_out_dtype`必须指定为torch.float16或torch.bfloat16。TND Q可传入`seqused_q`指定每个batch的有效长度。量化公式和PA scale示例见[aclnn接口的量化相关说明](aclnnGenericBlockSparseAttention.md#量化相关说明)。
 <!-- end id22 -->
 
 quant_mode参数解释见「quant_mode 枚举」。

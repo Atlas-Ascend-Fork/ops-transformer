@@ -31,6 +31,28 @@
 
 每个算子分为[两段式接口](../../../docs/zh/context/two_phase_api.md)，必须先调用`aclnnGenericBlockSparseAttentionMetadataGetWorkspaceSize`接口获取workspace大小以及包含算子计算流程的执行器，再调用`aclnnGenericBlockSparseAttentionMetadata`接口执行计算。
 
+申请设备输出 `metadataOptional`（1D `INT32` Tensor，shape 为 `(N,)`，每个元素占 4 字节，最小合法长度为 `1024`）时，推荐使用以下全架构通用的安全申请容量公式（无需读取设备侧数据或查询核数）：
+
+$$
+N = \max\left(1024,\; 1024 \times N_{kv} \times \left(B + \left\lceil\frac{T_q}{4096}\right\rceil\right)\right)
+$$
+
+其中：
+
+- `B` 为 Batch Size（`TND` 下为 `cuSeqLengthsQOptional.shape[0] - 1`；`BSND/BNSD` 非 Union 下为 `sparseBlockIdx.shape[1] / maxQSeqLen`，Union 下为 `sequsedQOptional.shape[0]`）；
+- `N_kv` 为 `numKvHeads`；
+- `T_q = sparseBlockIdx.shape[1] × blockShapeX`（非 Union 时 `blockShapeX = 1`，Union 时取 `blockShape[0]`）。
+
+```c++
+const int64_t totalQ = sparseBlockIdxDim1 * blockShapeX;
+const int64_t metadataCapacity =
+    std::max<int64_t>(1024, 1024 * numKvHeads * (batchSize + (totalQ + 4095) / 4096));
+```
+
+调用方按该公式申请的输出空间可覆盖当前支持的全部合法规格（含 Arch35/Arch22 统一连续分核路径及非统一路径；非统一路径最小取 `N = 1024` 即可，按上述公式申请同样合法且不增加额外清零开销）。若传入的 `metadataOptional` 槽位数不足以容纳实际生成的调度段表，调度器直接返回 `BSA_METADATA_TOO_SMALL`，不做静默降级。
+
+自动调度时，L2/L3 按预计的峰值核负载决定是否切分 KV。Arch35 要求峰值至少减少 1 个 KV tile。Arch22 在整行分配的峰值不超过理想切分峰值加 10%（向下取整）再加 4 个 tile 时保留整行。
+
 ```c++
 aclnnStatus aclnnGenericBlockSparseAttentionMetadataGetWorkspaceSize(
   const aclTensor   *sparseBlockIdx,
@@ -187,12 +209,12 @@ aclnnStatus aclnnGenericBlockSparseAttentionMetadata(
     <tr>
       <td>maxQSeqLen</td>
       <td>输入</td>
-      <td>主算子Query的最大Sequence Length。</td>
+      <td>每个 batch 的有效 Q 长度上限，单位为 token。</td>
       <td>
         <ul>
-          <li>TND下，-1或0表示不检查上限；传正数时，各batch的有效Q长度均不能超过该值。</li>
-          <li>有效Q长度优先取sequsedQOptional；未传时，等于cuSeqLengthsQOptional相邻元素的差值，即Q的存储长度。因此，未传sequsedQOptional时，正数maxQSeqLen不得小于各batch的存储长度。</li>
-          <li>maskType=3时，检查的是有效Q长度除以blockShapeX并向上取整后的组数。</li>
+          <li>TND 下，-1 或 0 表示未指定上限。传正数时，每个 batch 的有效 Q 长度均不能超过该值。</li>
+          <li>有效 Q 长度优先取 sequsedQOptional。未传时取 cuSeqLengthsQOptional 相邻元素的差值，即 Q 存储长度。</li>
+          <li>Union（maskType=3）先按 token 校验上限，再按每个 batch 的 ceilDiv(有效 Q 长度, blockShapeX) 计算组数。</li>
           <li>BSND/BNSD下，本参数必须大于0，且等于Q的shape容量Sq，详见<a href="#其他约束">其他约束</a>。</li>
         </ul>
       </td>
@@ -365,10 +387,10 @@ aclnnStatus aclnnGenericBlockSparseAttentionMetadata(
       <td>metadataOptional</td>
       <td>输出</td>
       <td>AI CPU算子生成的分核结果。</td>
-      <td>必须传入。调用者须预先申请INT32、shape为(1024,)的Device侧Tensor；其内容为不透明格式，不应解析、修改或跨不同输入和属性复用。</td>
+      <td>必须传入。调用者须预先申请 shape 为 (N,)（N ≥ 1024）的设备侧 INT32 Tensor，推荐按函数原型章节给出的安全容量公式计算 N。其内容为不透明格式，不应解析、修改或跨不同输入和属性复用。</td>
       <td>INT32</td>
       <td>ND</td>
-      <td>(1024,)</td>
+      <td>(N,), N ≥ 1024</td>
       <td>×</td>
     </tr>
     <tr>
@@ -395,7 +417,7 @@ aclnnStatus aclnnGenericBlockSparseAttentionMetadata(
   </table>
 
 <!-- npu="A3,910b" id7 -->
-- 稀疏块形状blockShape含两个元素[blockShapeX, blockShapeY]。非union时blockShapeX=1，union（maskType=3）时blockShapeX为2至16的偶数。<term>Atlas A2系列产品</term>和<term>Atlas A3系列产品</term>支持blockShapeY为1、2、4、8、16、32、64、128。
+- 稀疏块形状为 `blockShape=[X,Y]`。非 Union 模式下 X=1，Union 模式下 X 为 2 到 16 的偶数。<term>Atlas A2系列产品</term>和<term>Atlas A3系列产品</term>的非量化路径支持 Y 为 1、2、4、8、16、32、64、128，INT8 全量化仅支持 X=1，Y 为 4、8、16、32、64、128。
 <!-- end id7 -->
 <!-- npu="950" id17 -->
 - <term>Ascend 950PR&950DT系列产品</term>非量化与常规FP8：`X=1`，`1≤Y≤128`；union（maskType=3）时`blockShape=[X,Y]`（X 为 2 至 16 的偶数，`1≤Y≤128`）。FP8 Union（quantType=5）在分页KV（PA_BBND/PA_BNBD）下另要求 `Y` 整除页大小128（即 `Y∈{1,2,4,8,16,32,64,128}`）。
@@ -521,7 +543,7 @@ A8C8的 `residualBlockMode=1` 要求显式count只统计可见完整块；Metada
 - <term>Ascend 950PR&950DT系列产品</term> 常规FP8（quantType=5，maskType≠3）：`headDim`仅支持128，`maskType=1`、`residualBlockMode=0`、`blockShape=[1,Y]`（`1≤Y≤128`）。FP8 Union见上条Union约束；Union不支持 `quantType=6`。
 - 稀疏索引最后一维容量：<term>Atlas A2系列产品</term>和<term>Atlas A3系列产品</term>非量化和INT8全量化支持1～INT32_MAX，<term>Ascend 950PR&950DT系列产品</term>非量化FLOAT16/BFLOAT16、A8C8及常规FP8（含FP8 Union）支持1～INT32_MAX；容量均须不小于稀疏块有效计数的最大值。
 - <term>Ascend 950PR&950DT系列产品</term> 常规FP8（`quantType=5`、`maskType=1`）高精模式（`softmaxPrecision=0`）仅支持 `headDim=128` 和 `1≤groupSize≤16`。Q/KV支持 `TND/TND`、`BSND/BSND`、`BNSD/BNSD`，以及上述三种Q布局分别搭配 `PA_BBND` 或 `PA_BNBD`。低精模式（`softmaxPrecision=1`）仅支持 `TND/PA_BBND`，且关闭LSE。
-- <term>Atlas A2系列产品</term>和<term>Atlas A3系列产品</term>的INT8全量化场景：`quantType=7`，Q/K/V的数据类型为INT8；`headDim`为1～256，Q head数必须是KV head数的整数倍，分组大小为1～16；Q支持TND、BSND、BNSD，KV为与Q相同的非PA布局或PA_BBND/PA_BNBD；PA的`blockSize=128`；`blockShape=[1,Y]`，Y为1、2、4、8、16、32、64、128；`maskType=0/1`、`residualBlockMode=0/1`、`softmaxPrecision=0`。mode=1隐式追加可见范围末尾的不完整块，不占用topK及`sparseBlockCount`。
+- <term>Atlas A2系列产品</term>和<term>Atlas A3系列产品</term>的 INT8 全量化使用 `quantType=7`，Q/K/V 的数据类型均为 INT8。`headDim` 仅支持 128 或 256。Q 的 head 数必须是 KV 的 head 数的整数倍，分组大小为 1～16。Q 支持 TND、BSND、BNSD，KV 支持与 Q 相同的非 PA 布局或 PA_BBND/PA_BNBD，PA 的 `blockSize=128`。稀疏块形状为 `blockShape=[1,Y]`，Y 支持 4、8、16、32、64、128。`maskType` 和 `residualBlockMode` 均支持 0 或 1，`softmaxPrecision=0`。mode=1隐式追加可见范围末尾的不完整块，不占用topK及`sparseBlockCount`。
 <!-- end id10 -->
 
 <!-- npu="950,A3,910b" id12 -->
@@ -592,7 +614,7 @@ A8C8的 `residualBlockMode=1` 要求显式count只统计可见完整块；Metada
 - Union（`maskType=3`）按batch顺序拼接各batch的组。TND优先用 `sequsedQOptional` 作为有效Q长度，未传时取 `cuSeqLengthsQOptional` 的相邻差值。`cuSeqLengthsQOptional` 仍用于确定各batch的Q存储起点。有效Q长度为0的batch不产生组。有有效Q但未选中任何KV块的组仍保留，`sparseBlockCount=0`。要求总组数 `G > 0`，即至少一个batch有有效Q。稀疏张量第二维可为容量：`dim1 >= G`，仅前 `G` 组参与调度。`exactMask` 第二维须与稀疏张量第二维（容量）一致。
 - layoutKv为PA_BBND/PA_BNBD时须传`sequsedKvOptional`，不传`cuSeqLengthsKvOptional`。layoutKv为TND时，`sequsedKvOptional`可与`cuSeqLengthsKvOptional`并存，双长度语义同Q侧。
 - `numQHeads >= numKvHeads`且`numQHeads % numKvHeads == 0`，`groupSize = numQHeads / numKvHeads`不超过128。
-- 输出`metadataOptional`固定为INT32、shape为`(1024,)`，不得解析、修改或跨不同输入和属性复用。
+- 输出`metadataOptional`的类型为 INT32、shape 为 `(N,)`，不得解析、修改或跨不同输入和属性复用。
 
 ## 调用示例
 
@@ -602,6 +624,7 @@ A8C8的 `residualBlockMode=1` 要求显式count只统计可见完整块；Metada
 #include "acl/acl.h"
 #include "aclnnop/aclnn_generic_block_sparse_attention_metadata.h"
 
+// metadataOptional 为纯输出 Device 侧 INT32 Tensor，shape 为 {metadataCapacity}（按函数原型章节公式计算），无需预先清零或 H2D 拷贝。
 aclnnStatus RunMetadata(const aclTensor *sparseBlockIdx, const aclTensor *sparseBlockCount,
                         const aclTensor *cuSeqLengthsQOptional, const aclTensor *sequsedKvOptional,
                         aclTensor *metadataOptional, aclrtStream stream)

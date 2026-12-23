@@ -11,6 +11,8 @@
 #include "../arch35/kernel_utils.hpp"
 #include "../kernel_common.hpp"
 #include "../generic_block_sparse_attention_fd_utils.h"
+#include "../gbsa_unified_section_utils.hpp"
+#include "gbsa_fd_combine_arch35.h"
 
 using namespace NpuArch;
 using namespace tla;
@@ -52,6 +54,8 @@ public:
     static constexpr uint32_t MAX_UNION_SIZE = 16U;
     static constexpr uint32_t MAX_CROSS_CORE_BUF_STAGES = PRE_LAUNCH + 1;
     static constexpr uint32_t UB_S_OTMP_BUF_STAGES = 2;
+    static constexpr uint32_t QUANT_TYPE =
+        isFp8 ? static_cast<uint32_t>(GbsaSchedule::QUANT_FP8) : static_cast<uint32_t>(GbsaSchedule::QUANT_NONE);
 
     __aicore__ inline GbsaUnionKernelArch35() {}
 
@@ -61,16 +65,173 @@ public:
                                     params.tiling);
         const GenericBlockSparseAttn::GenericBlockSparseAttentionTilingData* tilingData = &tilingDataLocal;
         __gm__ const auto* meta = reinterpret_cast<__gm__ const GbsaMetadata::Metadata*>(params.metaData);
-        if (!ValidateMetadata(meta, tilingData)) {
+        const uint32_t coreNum = AscendC::GetBlockNum();
+        if (!GbsaFd::ValidateMetadata<false, QUANT_TYPE, GbsaSchedule::MASK_UNION>(meta, tilingData, coreNum)) {
             return;
         }
-        totalTaskNum_ = static_cast<uint32_t>(meta->saTotalTaskNum);
         FetchBaseShapeInfo(tilingData);
         CalcOnChipBufTileInfo(tilingData);
         CalcUBufTileInfo();
-        uint32_t coreIdx = AscendC::GetBlockIdx();
-        const uint32_t coreNum = AscendC::GetBlockNum();
+#ifdef __DAV_CUBE__
+        const uint32_t coreIdx = AscendC::GetBlockIdx();
+#endif
+#ifdef __DAV_VEC__
+        const uint32_t coreIdx = AscendC::GetBlockIdx() / AscendC::GetSubBlockNum();
+#endif
+        const bool hasSequsedQ = (params.sequsedQ != nullptr);
+#ifdef __DAV_VEC__
+        if (hasSequsedQ) {
+            ClearStoragePadding(params, coreIdx, coreNum);
+        }
+#endif
+        if (meta->saTotalTaskNum == 0) {
+            return;
+        }
+        RunUnifiedSections(params, tilingData, meta, coreIdx);
+    }
 
+private:
+#ifdef __DAV_VEC__
+    __aicore__ inline void ClearStoragePadding(GbsaKernelParamsArch35 const& params, uint32_t coreIdx, uint32_t coreNum)
+    {
+        AscendC::GlobalTensor<int64_t> gCuSeqLengths;
+        if constexpr (qFormat == Format::TND) {
+            gCuSeqLengths.SetGlobalBuffer((__gm__ int64_t*)params.cuSeqLengths);
+        }
+        AscendC::GlobalTensor<int32_t> gSequsedQ;
+        gSequsedQ.SetGlobalBuffer((__gm__ int32_t*)params.sequsedQ);
+        AscendC::GlobalTensor<ElementO> gO;
+        gO.SetGlobalBuffer((__gm__ ElementO*)params.o);
+        gO.SetL2CacheHint(AscendC::CacheMode::CACHE_MODE_DISABLE);
+        AscendC::GlobalTensor<ElementLse> gLse;
+        gLse.SetGlobalBuffer((__gm__ ElementLse*)params.softmaxLse);
+        gLse.SetL2CacheHint(AscendC::CacheMode::CACHE_MODE_DISABLE);
+
+        const uint32_t groupSize = groupSize_;
+        AscendC::SetFlag<AscendC::HardEvent::MTE3_V>(EVENT_ID4);
+        uint32_t paddingTask = 0U;
+        for (uint32_t batchIdx = 0U; batchIdx < batch_; ++batchIdx) {
+            BatchSeqInfo qSeq{};
+            ReadUnionBatch(gCuSeqLengths, gSequsedQ, true, batchIdx, qSeqCapacity_, qSeq);
+            for (uint32_t token = qSeq.actualLen; token < qSeq.storageLen; ++token) {
+                for (uint32_t kvHeadIdx = 0U; kvHeadIdx < kvHeads_; ++kvHeadIdx, ++paddingTask) {
+                    if (paddingTask % coreNum != coreIdx) {
+                        continue;
+                    }
+                    const uint32_t qHeadStart = kvHeadIdx * groupSize;
+                    WriteEmptyScattered(gO, gLse, qSeq, token, qHeadStart, 1U, groupSize);
+                }
+            }
+        }
+        AscendC::WaitFlag<AscendC::HardEvent::MTE3_V>(EVENT_ID4);
+        AscendC::PipeBarrier<PIPE_ALL>();
+    }
+#endif
+
+    __aicore__ inline void FinishCombine(
+        GbsaKernelParamsArch35 const& params,
+        const GenericBlockSparseAttn::GenericBlockSparseAttentionTilingData* tilingData,
+        __gm__ const GbsaMetadata::CombineSchedule* records, uint32_t count, bool reuse)
+    {
+        AscendC::PipeBarrier<PIPE_ALL>();
+        AscendC::SyncAll<false>();
+#ifdef __DAV_VEC__
+        using RescaleDispatchPolicy = typename EpilogueRescaleO::DispatchPolicy;
+        constexpr bool OUTPUT_LSE = RescaleDispatchPolicy::LSE_MODE == Epilogue::LseMode::OUT_ONLY;
+        AscendC::GlobalTensor<float> gPartialLse, gPartialO;
+        AscendC::GlobalTensor<ElementO> gO;
+        AscendC::GlobalTensor<ElementLse> gLse;
+        AscendC::GlobalTensor<int64_t> gCuSeqLengths;
+        AscendC::GlobalTensor<int32_t> gSequsedQ;
+        gPartialLse.SetGlobalBuffer((__gm__ float*)(params.workSpace + tilingData->fdPartialLseOffset));
+        gPartialO.SetGlobalBuffer((__gm__ float*)(params.workSpace + tilingData->fdPartialOOffset));
+        gO.SetGlobalBuffer((__gm__ ElementO*)params.o);
+        gO.SetL2CacheHint(AscendC::CacheMode::CACHE_MODE_DISABLE);
+        gLse.SetGlobalBuffer((__gm__ ElementLse*)params.softmaxLse);
+        gLse.SetL2CacheHint(AscendC::CacheMode::CACHE_MODE_DISABLE);
+        if constexpr (qFormat == Format::TND) {
+            gCuSeqLengths.SetGlobalBuffer((__gm__ int64_t*)params.cuSeqLengths);
+        }
+        const bool hasSequsedQ = qFormat != Format::TND || params.sequsedQ != nullptr;
+        if (hasSequsedQ) {
+            gSequsedQ.SetGlobalBuffer((__gm__ int32_t*)params.sequsedQ);
+        }
+        GbsaFdCombineArch35<ElementO, Arch::Resource<ArchTag>, OUTPUT_LSE, qFormat, true> combine(resource, embed_);
+        combine.Run(records, count, tilingData, gPartialLse, gPartialO, gO, gLse, gCuSeqLengths, gSequsedQ,
+                    hasSequsedQ);
+#endif
+        if (reuse) {
+            AscendC::PipeBarrier<PIPE_ALL>();
+            AscendC::SyncAll<false>();
+        }
+    }
+
+    __aicore__ inline void RunUnifiedSections(
+        GbsaKernelParamsArch35 const& params,
+        const GenericBlockSparseAttn::GenericBlockSparseAttentionTilingData* tilingData,
+        __gm__ const GbsaMetadata::Metadata* meta, uint32_t coreIdx)
+    {
+        const auto* raw = reinterpret_cast<__gm__ const int32_t*>(meta);
+        const auto* cursor = raw + GbsaMetadata::METADATA_USED_SIZE;
+        const auto* end = raw + meta->metadataUsedSize;
+        while (cursor < end) {
+            GbsaUnified::UnifiedSpan span{};
+            span.data = cursor;
+            if (*cursor == GbsaMetadata::LEVEL_L1) {
+                if (!tilingData->fdStaticEnabled || end - cursor < GbsaMetadata::L1_HEADER_SIZE) {
+                    return;
+                }
+                const GbsaUnified::L1Section sec{cursor};
+                const uint32_t cores = sec.Cores();
+                if (cores == 0U || cores > static_cast<uint32_t>(meta->fdActiveCoreNum) ||
+                    GbsaMetadata::L1_HEADER_SIZE + cores - 1U > end - cursor) {
+                    return;
+                }
+                cursor = sec.Next();
+                span.end = cursor;
+                span.l1RowStart = sec.RowStart();
+                span.l1GBegin = sec.GBegin();
+                span.l1GEnd = sec.GEnd();
+                span.l1SplitIdx = sec.SplitIdx();
+                span.l1SplitNum = sec.SplitNum();
+                RunSpan(params, tilingData, span, coreIdx, true);
+            } else {
+                if (*cursor != GbsaMetadata::LEVEL_L2 || end - cursor < GbsaMetadata::HS2_HEADER_SIZE) {
+                    return;
+                }
+                GbsaUnified::L2Section last{cursor};
+                const uint32_t cores = last.Cores();
+                const uint32_t combines = last.Combines();
+                if (cores == 0U || cores > static_cast<uint32_t>(meta->fdActiveCoreNum) || combines >= cores ||
+                    (combines != 0U && !tilingData->fdStaticEnabled) ||
+                    GbsaMetadata::HybridS2SectionSize(cores, combines) > end - cursor) {
+                    return;
+                }
+#ifdef __DAV_VEC__
+                const uint32_t index = AscendC::GetBlockIdx();
+                if (index < combines && !last.ValidateRecord(index, meta->saTotalTaskNum, meta->fdPartialTaskNum)) {
+                    AscendC::Trap();
+                    return;
+                }
+#endif
+                cursor = last.Next();
+                span.end = cursor;
+                RunSpan(params, tilingData, span, coreIdx, false);
+                if (combines != 0U) {
+                    FinishCombine(params, tilingData, last.Records(), combines, cursor < end);
+                    continue;
+                }
+            }
+            if (cursor < end) {
+                AscendC::SyncAll<false>();
+            }
+        }
+    }
+
+    __aicore__ inline void RunSpan(GbsaKernelParamsArch35 const& params,
+                                   const GenericBlockSparseAttn::GenericBlockSparseAttentionTilingData* tilingData,
+                                   const GbsaUnified::UnifiedSpan& span, uint32_t coreIdx, bool isL1)
+    {
         AscendC::GlobalTensor<ElementQ> gQ;
         gQ.SetGlobalBuffer((__gm__ ElementQ*)params.q);
         AscendC::GlobalTensor<ElementK> gK;
@@ -84,45 +245,47 @@ public:
             gBlockTable.SetGlobalBuffer((__gm__ int32_t*)params.blockTable);
         }
         AscendC::GlobalTensor<int64_t> gCuSeqLengthsKv;
-        if constexpr (!isPaged) {
-            if constexpr (qFormat == Format::TND) {
-                gCuSeqLengthsKv.SetGlobalBuffer((__gm__ int64_t*)params.cuSeqLengthsKv);
-            }
+        if constexpr (!isPaged && qFormat == Format::TND) {
+            gCuSeqLengthsKv.SetGlobalBuffer((__gm__ int64_t*)params.cuSeqLengthsKv);
         }
         AscendC::GlobalTensor<int32_t> gSparseBlockCount;
         gSparseBlockCount.SetGlobalBuffer((__gm__ int32_t*)params.sparseBlockCount);
         AscendC::GlobalTensor<int32_t> gExactMask;
-
         gExactMask.SetGlobalBuffer((__gm__ int32_t*)params.attenMask);
         AscendC::GlobalTensor<int64_t> gCuSeqLengths;
         if constexpr (qFormat == Format::TND) {
             gCuSeqLengths.SetGlobalBuffer((__gm__ int64_t*)params.cuSeqLengths);
         }
         AscendC::GlobalTensor<int32_t> gSequsedQ;
-        const bool hasSequsedQ = (params.sequsedQ != nullptr);
+        const bool hasSequsedQ = qFormat != Format::TND || params.sequsedQ != nullptr;
         if (hasSequsedQ) {
             gSequsedQ.SetGlobalBuffer((__gm__ int32_t*)params.sequsedQ);
         }
         AscendC::GlobalTensor<int32_t> gSequsedKv;
-        if (params.sequsedKv != nullptr) {
+        const bool hasSequsedKv = kvFormat != Format::TND || params.sequsedKv != nullptr;
+        if (hasSequsedKv) {
             gSequsedKv.SetGlobalBuffer((__gm__ int32_t*)params.sequsedKv);
         }
-        const bool hasSequsedKv = params.sequsedKv != nullptr;
         AscendC::GlobalTensor<ElementO> gO;
         gO.SetGlobalBuffer((__gm__ ElementO*)params.o);
+        gO.SetL2CacheHint(AscendC::CacheMode::CACHE_MODE_DISABLE);
         AscendC::GlobalTensor<ElementLse> gLse;
         gLse.SetGlobalBuffer((__gm__ ElementLse*)params.softmaxLse);
-        // Both AIVs share their physical AIC's two full LO tiles.
-        uint32_t loCoreIdx = AscendC::GetBlockIdx();
-#ifdef __DAV_VEC__
-        loCoreIdx /= AscendC::GetSubBlockNum();
-#endif
+        gLse.SetL2CacheHint(AscendC::CacheMode::CACHE_MODE_DISABLE);
+        AscendC::GlobalTensor<float> gPartialLse;
+        gPartialLse.SetGlobalBuffer((__gm__ float*)(params.workSpace + tilingData->fdPartialLseOffset));
+        AscendC::GlobalTensor<float> gPartialO;
+        gPartialO.SetGlobalBuffer((__gm__ float*)(params.workSpace + tilingData->fdPartialOOffset));
+        if (isL1) {
+            gPartialLse.SetL2CacheHint(AscendC::CacheMode::CACHE_MODE_DISABLE);
+            gPartialO.SetL2CacheHint(AscendC::CacheMode::CACHE_MODE_DISABLE);
+        }
 
         AscendC::GlobalTensor<uint64_t> gKvOffsetInfo;
         const uint32_t kvOffsetTileWords = tilingData->kvOffsetTileWords;
         gKvOffsetInfo.SetGlobalBuffer(
             reinterpret_cast<__gm__ uint64_t*>(params.workSpace + tilingData->kvOffsetInfoOffset) +
-            static_cast<uint64_t>(loCoreIdx) * KV_OFFSET_STAGES * kvOffsetTileWords);
+            static_cast<uint64_t>(coreIdx) * KV_OFFSET_STAGES * kvOffsetTileWords);
 
         AscendC::LocalTensor<ElementP> l1PTensor[MAX_CROSS_CORE_BUF_STAGES];
         AscendC::LocalTensor<ElementS> ubSTensor[UB_S_OTMP_BUF_STAGES];
@@ -137,235 +300,211 @@ public:
         InitSyncFlags<4, 4, 4>();
 
 #ifdef __DAV_CUBE__
-        coreIdx = AscendC::GetBlockIdx();
-#endif
-        AscendC::SyncAll<false>();
-#ifdef __DAV_CUBE__
         BlockMmadQK blockMmadQK(resource, mm1L1TileHelper_);
         BlockMmadPV blockMmadPV(resource, mm2L1AddrStart_, mm2L1TileHelper_);
 #endif
 #ifdef __DAV_VEC__
-        coreIdx = AscendC::GetBlockIdx() / AscendC::GetSubBlockNum();
         EpiloguePrepareKvOffsets epiloguePrepareKvOffsets(resource, uBufTileHelper_, kvBaseTile_, mm1L1TileN_,
                                                           blockShapeY_, blockSize_, strideKVRow, kStride0_, vStride0_);
         EpilogueOnlineSoftmax epilogueOnlineSoftmax(resource, scaleValue_, uBufTileHelper_);
-
         epilogueOnlineSoftmax.SetExactMask(gExactMask, groupSize_);
-        // Gathered columns must stay in logical union order for the
-        // exactMask; forbid the reversed-pair gather reordering.
         epiloguePrepareKvOffsets.SetForbidReversePair();
         EpilogueRescaleO epilogueRescaleO(resource, uBufTileHelper_);
 #endif
 
-        uint32_t groupSize = groupSize_;
+        const uint32_t groupSize = groupSize_;
+        const uint32_t partialRowStride = groupSize * blockShapeX_;
         const uint64_t strideQHead =
             qFormat == Format::BNSD ? GbsaLayoutHelper<Format::BNSD>::HeadStride(qSeqCapacity_, embed_) : embed_;
-        uint32_t embedRound = RoundUp(embed_, 16);
+        const uint32_t embedRound = RoundUp(embed_, 16);
+        const uint32_t oPackRowStride = tilingData->unionIoPackORowStride;
+        constexpr uint64_t PACK_CORE_ALIGN = 512ULL;
+        const uint64_t packRawBytes = static_cast<uint64_t>(qBaseTile_) * oPackRowStride * sizeof(ElementO) +
+                                      static_cast<uint64_t>(RoundUp(qBaseTile_, 8U)) * sizeof(ElementLse);
+        const uint64_t packCoreBytes = (packRawBytes + PACK_CORE_ALIGN - 1ULL) & ~(PACK_CORE_ALIGN - 1ULL);
+        const uint64_t packBase = reinterpret_cast<uint64_t>(params.workSpace) + tilingData->unionIoPackOffset +
+                                  static_cast<uint64_t>(coreIdx) * packCoreBytes;
+        AscendC::GlobalTensor<ElementO> gPackO;
+        AscendC::GlobalTensor<ElementLse> gPackLse;
+        gPackO.SetGlobalBuffer(reinterpret_cast<__gm__ ElementO*>(packBase));
+        gPackLse.SetGlobalBuffer(reinterpret_cast<__gm__ ElementLse*>(
+            packBase + static_cast<uint64_t>(qBaseTile_) * oPackRowStride * sizeof(ElementO)));
 
-#ifdef __DAV_VEC__
-        if (hasSequsedQ) {
-            uint32_t paddingTask = 0U;
-            for (uint32_t batchIdx = 0U; batchIdx < batch_; ++batchIdx) {
-                BatchSeqInfo qSeq{};
-                ReadUnionBatch(gCuSeqLengths, gSequsedQ, hasSequsedQ, batchIdx, qSeqCapacity_, qSeq);
-                for (uint32_t token = qSeq.actualLen; token < qSeq.storageLen; ++token) {
-                    for (uint32_t kvHeadIdx = 0U; kvHeadIdx < kvHeads_; ++kvHeadIdx, ++paddingTask) {
-                        if (paddingTask % coreNum != coreIdx) {
-                            continue;
-                        }
-                        const uint32_t qHeadStart = kvHeadIdx * groupSize;
-                        WriteEmptyScattered(gO, gLse, qSeq, token, qHeadStart, 1U, groupSize);
-                    }
-                }
+        const uint32_t l1Phase =
+            !isL1 ? 0U : (span.l1SplitIdx == 0U ? 1U : (span.l1SplitIdx + 1U == span.l1SplitNum ? 3U : 2U));
+
+        GbsaUnified::HeadCursor cursor{};
+        for (const __gm__ int32_t* secPtr = span.data; secPtr < span.end;) {
+            GbsaUnified::CoreRange range{};
+            uint32_t combines = 0U;
+            const __gm__ GbsaMetadata::CombineSchedule* records = nullptr;
+            if (isL1) {
+                const GbsaUnified::L1Section sec{secPtr};
+                secPtr = sec.Next();
+                range = sec.ReadCoreRange(coreIdx);
+            } else {
+                const GbsaUnified::L2Section sec{secPtr};
+                secPtr = sec.Next();
+                range = sec.ReadCoreRange(coreIdx);
+                combines = sec.Combines();
+                records = combines != 0U ? sec.Records() : nullptr;
             }
-        }
-#endif
-
-        for (uint32_t taskIdx = coreIdx; taskIdx < totalTaskNum_; taskIdx += coreNum) {
-            // In union mode one task covers a group of blockShapeX_ Q tokens and
-            // qBlockNum_/topK_ carry G (total groups) / U (union capacity).
-            uint32_t qUnit = taskIdx / kvHeads_;
-            uint32_t kvHeadIdx = taskIdx % kvHeads_;
-            uint32_t qHeadStart = kvHeadIdx * groupSize;
-            uint32_t batchIdx = 0;
-            uint32_t unitInBatch = qUnit;
-            // The sparse group axis concatenates actual groups in batch order.
-            BatchSeqInfo qSeq{};
-            uint32_t accum = 0;
-            for (uint32_t b = 0; b < batch_; ++b) {
-                ReadUnionBatch(gCuSeqLengths, gSequsedQ, hasSequsedQ, b, qSeqCapacity_, qSeq);
-                const uint32_t unitLen = CeilDiv(qSeq.actualLen, blockShapeX_);
-                if (qUnit < accum + unitLen) {
-                    batchIdx = b;
-                    unitInBatch = qUnit - accum;
+            for (uint32_t row = range.firstRow; row < range.rowEnd; ++row) {
+                if (!GbsaUnified::AdvanceHeadCursor<qFormat, kvFormat, isPaged, false, true>(
+                        row, batch_, kvHeads_, qSeqCapacity_, kvSeqCapacity_, maxBlocksPerBatch_, hasSequsedQ,
+                        hasSequsedKv, gCuSeqLengths, gCuSeqLengthsKv, gSequsedQ, gSequsedKv, gBlockTable, cursor,
+                        blockShapeX_)) {
                     break;
                 }
-                accum += unitLen;
-            }
+                const uint32_t batchIdx = cursor.nextBatch - 1U;
+                const uint32_t kvHeadIdx = cursor.head;
+                const uint32_t unitInBatch = row - cursor.headStart;
+                const uint32_t globalQBlock = cursor.groupBase + unitInBatch;
+                const uint32_t baseTask = globalQBlock * kvHeads_ + kvHeadIdx;
+                const BatchSeqInfo& qSeq = cursor.qSeq;
+                const BatchSeqInfo& kvSeq = cursor.kvSeq;
+                const uint32_t qSeqlen = qSeq.actualLen;
+                const uint32_t kvSeqlen = kvSeq.actualLen;
+                const uint32_t qHeadStart = kvHeadIdx * groupSize;
+                const uint32_t qTokenInBatch = unitInBatch * blockShapeX_;
+                const uint32_t rowsInUnit = min(blockShapeX_, qSeqlen - qTokenInBatch);
+                const uint32_t taskRows = rowsInUnit * groupSize;
+                const bool contiguousIo = qFormat == Format::TND && (kvHeads_ == 1U || rowsInUnit <= 1U);
 
-            BatchSeqInfo kvSeq{};
-            if constexpr (isPaged) {
-                kvSeq.actualLen = static_cast<uint32_t>(gSequsedKv.GetValue(batchIdx));
-            } else {
-                ReadUnionBatch(gCuSeqLengthsKv, gSequsedKv, hasSequsedKv, batchIdx, kvSeqCapacity_, kvSeq);
-            }
-            const uint32_t kvSeqlen = kvSeq.actualLen;
-            const uint32_t qSeqlen = qSeq.actualLen;
-            // First Q token of this task and how many tokens it covers.
-            // Batched layouts scatter LSE in [B,N,S,1] order. TND can write
-            // O/LSE directly when the packed Q rows are contiguous.
-            const uint32_t qTokenInBatch = unitInBatch * blockShapeX_;
-            const uint32_t rowsInUnit = min(blockShapeX_, qSeqlen - qTokenInBatch);
-            const uint32_t taskRows = rowsInUnit * groupSize;
-            const bool contiguousIo = qFormat == Format::TND && (kvHeads_ == 1U || rowsInUnit <= 1U);
-            uint64_t gmOffsetQ = UnionTensorOffset(qSeq, qTokenInBatch, qHeadStart, qHeads_, embed_);
-            uint64_t gmOffsetO = gmOffsetQ;
-            uint64_t gmOffsetLse = UnionLseOffset(qSeq, qTokenInBatch, qHeadStart, qHeads_);
-            const uint32_t oPackRowStride = tilingData->unionIoPackORowStride;
-            // Must match host AlignUp(oBytes + lseBytes, 512) in CalculateWorkSpace.
-            constexpr uint64_t PACK_CORE_ALIGN = 512ULL;
-            const uint64_t packRawBytes = static_cast<uint64_t>(qBaseTile_) * oPackRowStride * sizeof(ElementO) +
-                                          static_cast<uint64_t>(RoundUp(qBaseTile_, 8U)) * sizeof(ElementLse);
-            const uint64_t packCoreBytes = (packRawBytes + PACK_CORE_ALIGN - 1ULL) & ~(PACK_CORE_ALIGN - 1ULL);
-            const uint64_t packBase = reinterpret_cast<uint64_t>(params.workSpace) + tilingData->unionIoPackOffset +
-                                      static_cast<uint64_t>(loCoreIdx) * packCoreBytes;
-            AscendC::GlobalTensor<ElementO> gPackO;
-            AscendC::GlobalTensor<ElementLse> gPackLse;
-            gPackO.SetGlobalBuffer(reinterpret_cast<__gm__ ElementO*>(packBase));
-            gPackLse.SetGlobalBuffer(reinterpret_cast<__gm__ ElementLse*>(
-                packBase + static_cast<uint64_t>(qBaseTile_) * oPackRowStride * sizeof(ElementO)));
+                uint32_t fdPartialTaskId = 0U;
+                uint32_t fdPartialCount = 0U;
+                bool isFdPartial = false;
+                if (isL1) {
+                    fdPartialTaskId = row - span.l1RowStart;
+                    isFdPartial = (l1Phase == 1U);
+                } else if (combines != 0U) {
+                    isFdPartial = GbsaFd::FindPartialTask(records, static_cast<int32_t>(combines), baseTask, coreIdx,
+                                                          fdPartialTaskId, fdPartialCount);
+                }
+
+                const uint64_t gmOffsetQ = UnionTensorOffset(qSeq, qTokenInBatch, qHeadStart, qHeads_, embed_);
+                const uint64_t gmOffsetO = gmOffsetQ;
+                const uint64_t gmOffsetLse = UnionLseOffset(qSeq, qTokenInBatch, qHeadStart, qHeads_);
 
 #ifdef __DAV_VEC__
-            // Contiguous path writes Q/O/LSE GM directly; otherwise Rescale
-            // stages into the per-AIC pack buffer and VEC scatters afterward.
-            const uint64_t gmOffsetOWrite = contiguousIo ? gmOffsetO : 0ULL;
-            const uint64_t gmOffsetLseWrite = contiguousIo ? gmOffsetLse : 0ULL;
-            auto gmOLayoutTla =
-                tla::MakeLayout<ElementO, LayoutO>(qBaseTile_, contiguousIo ? strideQHead : oPackRowStride);
-            auto gmOTensorTla = tla::MakeTensor(contiguousIo ? gO[gmOffsetOWrite] : gPackO[gmOffsetOWrite],
-                                                gmOLayoutTla, Arch::PositionGM{});
-            auto gmLseLayoutTla = tla::MakeLayout<ElementLse, LayoutLse>(qBaseTile_, 1);
-            auto gmLseTensorTla = tla::MakeTensor(contiguousIo ? gLse[gmOffsetLseWrite] : gPackLse[gmOffsetLseWrite],
-                                                  gmLseLayoutTla, Arch::PositionGM{});
+                const uint64_t gmOffsetOWrite = contiguousIo ? gmOffsetO : 0ULL;
+                const uint64_t gmOffsetLseWrite = contiguousIo ? gmOffsetLse : 0ULL;
+                auto gmOLayoutTla =
+                    tla::MakeLayout<ElementO, LayoutO>(qBaseTile_, contiguousIo ? strideQHead : oPackRowStride);
+                auto gmOTensorTla = tla::MakeTensor(contiguousIo ? gO[gmOffsetOWrite] : gPackO[gmOffsetOWrite],
+                                                    gmOLayoutTla, Arch::PositionGM{});
+                auto gmLseLayoutTla = tla::MakeLayout<ElementLse, LayoutLse>(qBaseTile_, 1);
+                auto gmLseTensorTla =
+                    tla::MakeTensor(contiguousIo ? gLse[gmOffsetLseWrite] : gPackLse[gmOffsetLseWrite], gmLseLayoutTla,
+                                    Arch::PositionGM{});
+                auto handleEmptyTask = [&]() __aicore__ {
+                    if (l1Phase == 1U) {
+                        epilogueRescaleO.WriteNeutralL1Stats(gPartialLse, fdPartialTaskId, taskRows,
+                                                             tilingData->fdLseSubStride);
+                    } else if (l1Phase == 2U) {
+                        // Keep the partial accumulator from preceding L1 chunks untouched.
+                    } else if (l1Phase == 3U) {
+                        epilogueRescaleO.StoreFromL1Partial(
+                            gmOTensorTla, gmLseTensorTla, GemmCoord{taskRows, embed_, 0}, gPartialO, gPartialLse,
+                            fdPartialTaskId, tilingData->fdLseSubStride, partialRowStride);
+                        if (!contiguousIo) {
+                            ScatterPackedOLSE(gO, gLse, gPackO, gPackLse, qSeq, qTokenInBatch, qHeadStart, rowsInUnit,
+                                              groupSize, oPackRowStride);
+                        }
+                    } else if (isFdPartial) {
+                        epilogueRescaleO.WriteNeutralPartial(gPartialO, gPartialLse, fdPartialTaskId, taskRows, embed_,
+                                                             tilingData->fdLseSubStride, partialRowStride);
+                    } else if (contiguousIo) {
+                        epilogueRescaleO.WriteEmptyOutput(gmOTensorTla, gmLseTensorTla, GemmCoord{taskRows, embed_, 0});
+                    } else {
+                        WriteEmptyScattered(gO, gLse, qSeq, qTokenInBatch, qHeadStart, rowsInUnit, groupSize);
+                    }
+                };
 #endif
-            if (qSeqlen == 0U || kvSeqlen == 0U) {
+                if (qSeqlen == 0U || kvSeqlen == 0U) {
 #ifdef __DAV_VEC__
-                if (contiguousIo) {
-                    epilogueRescaleO.WriteEmptyOutput(gmOTensorTla, gmLseTensorTla, GemmCoord{taskRows, embed_, 0});
+                    handleEmptyTask();
+#endif
+                    continue;
+                }
+
+                uint64_t sparseIdxBase =
+                    static_cast<uint64_t>(kvHeadIdx) * qBlockNum_ * topK_ + static_cast<uint64_t>(globalQBlock) * topK_;
+                const uint64_t countOffset = static_cast<uint64_t>(kvHeadIdx) * qBlockNum_ + globalQBlock;
+                const uint32_t explicitBlockCount = static_cast<uint32_t>(gSparseBlockCount.GetValue(countOffset));
+                auto gSparseBlockIdxBase = gSparseBlockIdx[sparseIdxBase];
+                uint32_t localExplicitBlockCount = 0U;
+                uint32_t validKvTokens = 0U;
+                uint32_t explicitBegin = 0U;
+                if (isL1) {
+                    GbsaUnified::SliceL1ChunkRange<false, !(isFp8 && isPaged)>(
+                        gSparseBlockIdxBase, gSparseBlockIdxBase.GetPhyAddr(), explicitBlockCount, 0U, kvSeqlen,
+                        blockShapeY_, span, sparseIdxBase, localExplicitBlockCount, validKvTokens, &explicitBegin);
                 } else {
-                    WriteEmptyScattered(gO, gLse, qSeq, qTokenInBatch, qHeadStart, rowsInUnit, groupSize);
+                    const bool hasBlockStart = (row == range.firstRow) && (range.firstBlock != 0U);
+                    const bool hasBlockEnd = (row + 1U == range.rowEnd) && (range.lastBlock != 0U);
+                    GbsaUnified::SliceL2RowRange<false, !(isFp8 && isPaged)>(
+                        gSparseBlockIdxBase, explicitBlockCount, kvSeqlen, blockShapeY_, hasBlockStart, hasBlockEnd,
+                        range.firstBlock, range.lastBlock, sparseIdxBase, localExplicitBlockCount, validKvTokens,
+                        &explicitBegin);
                 }
-#endif
-                continue;
-            }
 
-            // layout_sparse_pattern=KVN_TotalQB_KB: sparseBlockIdx 3D [N_kv, totalQBlocks, topK]
-            // totalQBlocks spans storage (cu) blocks; align with metadata qStorageBlockStarts.
-            // Union mode: the index is [kvHeads, G, U] and the packed task unit
-            // index already is the global group index.
-            uint32_t globalQBlock = qUnit;
-            int64_t sparseIdxBase =
-                static_cast<int64_t>(kvHeadIdx) * qBlockNum_ * topK_ + static_cast<int64_t>(globalQBlock) * topK_;
-            // sparseBlockCount 2D: [N_kv, totalQBlocks]
-            const int64_t countOffset =
-                static_cast<int64_t>(kvHeadIdx) * qBlockNum_ + static_cast<int64_t>(globalQBlock);
-            // The caller supplies a valid count and sorted, valid sparse indices.
-            const uint32_t explicitBlockCount = static_cast<uint32_t>(gSparseBlockCount.GetValue(countOffset));
-            // Union consumes the complete sorted list. ExactMask alone
-            // controls visibility; clip dense GM reads to the real KV length.
-            auto gTaskSparseBlockIdx = gSparseBlockIdx[sparseIdxBase];
-            const uint32_t localExplicitBlockCount = explicitBlockCount;
-            // ExactMask alone controls visibility. Clip dense GM reads to the
-            // real KV length. FP8 paged keeps the full explicit*blockY allocation
-            // so m stays a multiple of 128 — that alignment is load-bearing for
-            // the SoftmaxUnion FP8 epilogue (avoids the FP16/BF16 mRound tail path).
-            uint32_t validKvTokens = explicitBlockCount * blockShapeY_;
-            if constexpr (!(isFp8 && isPaged)) {
-                CalcSparseKvSize<false>(gTaskSparseBlockIdx, explicitBlockCount, 0U, explicitBlockCount, blockShapeY_,
-                                        kvSeqlen, validKvTokens);
-            }
-            AscendC::GlobalTensor<int32_t> gBatchBlockTable;
-            if constexpr (isPaged) {
-                gBatchBlockTable = gBlockTable[static_cast<uint64_t>(batchIdx) * maxBlocksPerBatch_];
-            }
-            const uint32_t kvSLoopNum = CeilDiv(validKvTokens, kvBaseTile_);
+                auto gTaskSparseBlockIdx = gSparseBlockIdx[sparseIdxBase];
+                AscendC::GlobalTensor<int32_t> gBatchBlockTable;
+                if constexpr (isPaged) {
+                    gBatchBlockTable = gBlockTable[static_cast<uint64_t>(batchIdx) * maxBlocksPerBatch_];
+                }
+                const uint32_t kvSLoopNum = CeilDiv(validKvTokens, kvBaseTile_);
 #ifdef __DAV_CUBE__
-            uint32_t vTailPadding = 0U;
-            if constexpr (isFp8 && isPaged) {
-                const uint32_t tailRows = kvSeqlen % blockShapeY_;
-                // The valid sparse list is sorted, so only its last entry can
-                // reference the incomplete logical block.
-                if (tailRows != 0U && explicitBlockCount != 0U &&
-                    gTaskSparseBlockIdx.GetValue(explicitBlockCount - 1U) ==
-                        static_cast<int32_t>(kvSeqlen / blockShapeY_)) {
-                    vTailPadding = blockShapeY_ - tailRows;
+                uint32_t vTailPadding = 0U;
+                if constexpr (isFp8 && isPaged) {
+                    const uint32_t tailRows = kvSeqlen % blockShapeY_;
+                    if (tailRows != 0U && localExplicitBlockCount != 0U &&
+                        gTaskSparseBlockIdx.GetValue(localExplicitBlockCount - 1U) ==
+                            static_cast<int32_t>(kvSeqlen / blockShapeY_)) {
+                        vTailPadding = blockShapeY_ - tailRows;
+                    }
                 }
-            }
 #endif
-            uint32_t rowNum = taskRows;
-            uint32_t rowNumRound = RoundUp(rowNum, 16);
-            // FP8 nZ C0 groups are 32 rows; keep AIV half-ranges physically disjoint.
-            const uint32_t pvRowsPerSubCore =
-                isFp8 ? RoundUp(RoundUp(rowNum, 32U) / 2U, 32U) : RoundUp(rowNum, 16U) / 2U;
-            const uint32_t pvPhysicalRows = isFp8 ? (2U * pvRowsPerSubCore) : rowNum;
+                const uint32_t rowNum = taskRows;
+                const uint32_t rowNumRound = RoundUp(rowNum, 16);
+                const uint32_t pvRowsPerSubCore =
+                    isFp8 ? RoundUp(RoundUp(rowNum, 32U) / 2U, 32U) : RoundUp(rowNum, 16U) / 2U;
+                const uint32_t pvPhysicalRows = isFp8 ? (2U * pvRowsPerSubCore) : rowNum;
 
-            if (kvSLoopNum == 0U) {
+                if (kvSLoopNum == 0U) {
 #ifdef __DAV_VEC__
+                    handleEmptyTask();
+#endif
+                    continue;
+                }
+
+                const uint32_t lastKvTileSize = validKvTokens - (kvSLoopNum - 1U) * kvBaseTile_;
+                const uint32_t lastMm1L0AStages =
+                    CeilDiv(lastKvTileSize, static_cast<uint32_t>(BlockMmadQK::L0_TILE_M)) *
+                    CeilDiv(embed_, static_cast<uint32_t>(BlockMmadQK::L0_TILE_K));
+                const uint32_t lastMm1L0BStages = mm1L0BTotalStages_;
+
+#ifdef __DAV_CUBE__
+                const uint64_t gmOffsetKv = isPaged ? static_cast<uint64_t>(kvHeadIdx) *
+                                                          GbsaLayoutHelper<kvFormat>::HeadStride(blockSize_, embed_) :
+                                                      UnionTensorOffset(kvSeq, 0, kvHeadIdx, kvHeads_, embed_);
+                GemmCoord actualBlockShapeQ{rowNum, embed_, 0};
+
                 if (contiguousIo) {
-                    epilogueRescaleO.WriteEmptyOutput(gmOTensorTla, gmLseTensorTla, GemmCoord{taskRows, embed_, 0});
+                    auto gmQTensorTla = tla::MakeTensor(
+                        gQ[gmOffsetQ], tla::MakeLayout<ElementQ, LayoutQ>(strideQHead, qBaseTile_), Arch::PositionGM{});
+                    blockMmadQK.loadQGM(gmQTensorTla, actualBlockShapeQ);
                 } else {
-                    WriteEmptyScattered(gO, gLse, qSeq, qTokenInBatch, qHeadStart, rowsInUnit, groupSize);
+                    uint64_t tokenOffsets[MAX_UNION_SIZE];
+                    for (uint32_t t = 0; t < rowsInUnit; ++t) {
+                        tokenOffsets[t] = UnionTensorOffset(qSeq, qTokenInBatch + t, qHeadStart, qHeads_, embed_);
+                    }
+                    blockMmadQK.loadQGMTokenGroups(gQ, tokenOffsets, rowsInUnit, groupSize, embed_, strideQHead);
                 }
 #endif
-                continue;
-            }
-
-            const uint32_t lastKvTileSize = validKvTokens - (kvSLoopNum - 1U) * kvBaseTile_;
-            // In DN mode the KV-sized operand is A (not B), so the tail shrink
-            // moves to the A stage count and B keeps the full count.
-            const uint32_t lastMm1L0AStages = CeilDiv(lastKvTileSize, static_cast<uint32_t>(BlockMmadQK::L0_TILE_M)) *
-                                              CeilDiv(embed_, static_cast<uint32_t>(BlockMmadQK::L0_TILE_K));
-            const uint32_t lastMm1L0BStages = mm1L0BTotalStages_;
-
-#ifdef __DAV_CUBE__
-            // GM stays at batch/head (Dense) or cache/head (PA); the common loader
-            // resolves each local tile through the selected sparse list range.
-            // Under PA the head stride is page-local: D for BBND, pageSize*D for BNBD
-            // (must match the non-union kernel / GbsaLayoutHelper).
-            const uint64_t gmOffsetKv = isPaged ? static_cast<uint64_t>(kvHeadIdx) *
-                                                      GbsaLayoutHelper<kvFormat>::HeadStride(blockSize_, embed_) :
-                                                  UnionTensorOffset(kvSeq, 0, kvHeadIdx, kvHeads_, embed_);
-            GemmCoord actualBlockShapeQ{rowNum, embed_, 0};
-
-            if (contiguousIo) {
-                // DN: Q is the mmad B operand, laid out [embed, rowNum].
-                auto gmQTensorTla = tla::MakeTensor(
-                    gQ[gmOffsetQ], tla::MakeLayout<ElementQ, LayoutQ>(strideQHead, qBaseTile_), Arch::PositionGM{});
-                blockMmadQK.loadQGM(gmQTensorTla, actualBlockShapeQ);
-            } else {
-                uint64_t tokenOffsets[MAX_UNION_SIZE];
-                for (uint32_t t = 0; t < rowsInUnit; ++t) {
-                    tokenOffsets[t] = UnionTensorOffset(qSeq, qTokenInBatch + t, qHeadStart, qHeads_, embed_);
-                }
-                blockMmadQK.loadQGMTokenGroups(gQ, tokenOffsets, rowsInUnit, groupSize, embed_, strideQHead);
-            }
-#endif
 #ifdef __DAV_VEC__
-            // Prepare ahead of QK without waiting for softmax of the previous tile.
-            for (uint32_t prepareIdx = 0; prepareIdx < min(kvSLoopNum, KV_OFFSET_PRE_LAUNCH); ++prepareIdx) {
-                const uint32_t flag = KV_OFFSET_FLAG_BASE + prepareIdx % KV_OFFSET_STAGES;
-                AscendC::CrossCoreWaitFlag<4, PIPE_S>(flag);
-                epiloguePrepareKvOffsets(
-                    gKvOffsetInfo[static_cast<uint64_t>(prepareIdx % KV_OFFSET_STAGES) * kvOffsetTileWords],
-                    gTaskSparseBlockIdx.GetPhyAddr(), isPaged ? gBatchBlockTable.GetPhyAddr() : nullptr, prepareIdx,
-                    min(kvBaseTile_, validKvTokens - prepareIdx * kvBaseTile_), localExplicitBlockCount, 0U);
-                AscendC::CrossCoreSetFlag<4, PIPE_MTE3>(flag);
-            }
-#endif
-            for (uint32_t kvBlockIdx = 0; kvBlockIdx < kvSLoopNum + PRE_LAUNCH; kvBlockIdx++) {
-#ifdef __DAV_VEC__
-                if (kvBlockIdx + KV_OFFSET_PRE_LAUNCH < kvSLoopNum) {
-                    const uint32_t prepareIdx = kvBlockIdx + KV_OFFSET_PRE_LAUNCH;
+                for (uint32_t prepareIdx = 0; prepareIdx < min(kvSLoopNum, KV_OFFSET_PRE_LAUNCH); ++prepareIdx) {
                     const uint32_t flag = KV_OFFSET_FLAG_BASE + prepareIdx % KV_OFFSET_STAGES;
                     AscendC::CrossCoreWaitFlag<4, PIPE_S>(flag);
                     epiloguePrepareKvOffsets(
@@ -375,140 +514,165 @@ public:
                     AscendC::CrossCoreSetFlag<4, PIPE_MTE3>(flag);
                 }
 #endif
-                if (kvBlockIdx < kvSLoopNum) {
-                    uint32_t kvSTileSizeAct = min(kvBaseTile_, validKvTokens - kvBlockIdx * kvBaseTile_);
+                for (uint32_t kvBlockIdx = 0; kvBlockIdx < kvSLoopNum + PRE_LAUNCH; kvBlockIdx++) {
+#ifdef __DAV_VEC__
+                    if (kvBlockIdx + KV_OFFSET_PRE_LAUNCH < kvSLoopNum) {
+                        const uint32_t prepareIdx = kvBlockIdx + KV_OFFSET_PRE_LAUNCH;
+                        const uint32_t flag = KV_OFFSET_FLAG_BASE + prepareIdx % KV_OFFSET_STAGES;
+                        AscendC::CrossCoreWaitFlag<4, PIPE_S>(flag);
+                        epiloguePrepareKvOffsets(
+                            gKvOffsetInfo[static_cast<uint64_t>(prepareIdx % KV_OFFSET_STAGES) * kvOffsetTileWords],
+                            gTaskSparseBlockIdx.GetPhyAddr(), isPaged ? gBatchBlockTable.GetPhyAddr() : nullptr,
+                            prepareIdx, min(kvBaseTile_, validKvTokens - prepareIdx * kvBaseTile_),
+                            localExplicitBlockCount, 0U);
+                        AscendC::CrossCoreSetFlag<4, PIPE_MTE3>(flag);
+                    }
+#endif
+                    if (kvBlockIdx < kvSLoopNum) {
+                        uint32_t kvSTileSizeAct = min(kvBaseTile_, validKvTokens - kvBlockIdx * kvBaseTile_);
 
-                    GemmCoord actualBlockShapeQK{rowNum, kvSTileSizeAct, embed_};
-                    uint32_t ubSBufId = kvBlockIdx % UB_S_OTMP_BUF_STAGES;
-                    // DN: S^T is [kvTile, qPerSubCore] row-major per sub-block.
-                    auto ubSLayoutTla =
-                        tla::MakeLayout<ElementS, LayoutS>(RoundUp(kvSTileSizeAct, 16U), RoundUp(qBaseTile_ / 2U, 16U));
-                    auto ubSTensorTla = tla::MakeTensor(ubSTensor[ubSBufId], ubSLayoutTla, Arch::PositionUB{});
-                    uint32_t Mm1ToSmFlagId = ubSBufId;
-                    Arch::CrossCoreFlag mm1ToSmFlag(Mm1ToSmFlagId);
+                        GemmCoord actualBlockShapeQK{rowNum, kvSTileSizeAct, embed_};
+                        uint32_t ubSBufId = kvBlockIdx % UB_S_OTMP_BUF_STAGES;
+                        auto ubSLayoutTla = tla::MakeLayout<ElementS, LayoutS>(RoundUp(kvSTileSizeAct, 16U),
+                                                                               RoundUp(qBaseTile_ / 2U, 16U));
+                        auto ubSTensorTla = tla::MakeTensor(ubSTensor[ubSBufId], ubSLayoutTla, Arch::PositionUB{});
+                        uint32_t Mm1ToSmFlagId = ubSBufId;
+                        Arch::CrossCoreFlag mm1ToSmFlag(Mm1ToSmFlagId);
 
 #ifdef __DAV_CUBE__
-                    const uint32_t sparseFlag = KV_OFFSET_FLAG_BASE + kvBlockIdx % KV_OFFSET_STAGES;
-                    auto gmKLayoutTla = tla::MakeLayout<ElementK, LayoutK>(strideKVRow, kvBaseTile_);
+                        const uint32_t sparseFlag = KV_OFFSET_FLAG_BASE + kvBlockIdx % KV_OFFSET_STAGES;
+                        auto gmKLayoutTla = tla::MakeLayout<ElementK, LayoutK>(static_cast<uint64_t>(kvBaseTile_),
+                                                                               static_cast<uint32_t>(strideKVRow));
+                        auto gmKTensorTla = tla::MakeTensor(gK[gmOffsetKv], gmKLayoutTla, Arch::PositionGM{});
 
-                    // DN: K is the mmad A operand, laid out [kvTile, embed];
-                    // keep the ND layout's shape types so the tensor type
-                    // (and the shared call site below) stays unchanged.
-                    gmKLayoutTla = tla::MakeLayout<ElementK, LayoutK>(static_cast<uint64_t>(kvBaseTile_),
-                                                                      static_cast<uint32_t>(strideKVRow));
-                    auto gmKTensorTla = tla::MakeTensor(gK[gmOffsetKv], gmKLayoutTla, Arch::PositionGM{});
-
-                    uint64_t prefixSumL0AStages = CalcCrossMm1Mm2PrefixSumL0ABStages(
-                        kvBlockIdx, mm1L0ATotalStages_, lastMm1L0AStages, mm2L0ATotalStages_, kvSLoopNum, true);
-                    uint64_t prefixSumL0BStages = CalcCrossMm1Mm2PrefixSumL0ABStages(
-                        kvBlockIdx, mm1L0BTotalStages_, lastMm1L0BStages, mm2L0BTotalStages_, kvSLoopNum, true);
-                    blockMmadQK(gmKTensorTla, ubSTensorTla, gTaskSparseBlockIdx, actualBlockShapeQK, kvBlockIdx,
-                                kvBaseTile_, blockShapeY_, prefixSumL0AStages, prefixSumL0BStages, mm1ToSmFlag,
-                                strideKVRow, gBatchBlockTable, blockSize_, kStride0_, localExplicitBlockCount, 0U,
-                                gKvOffsetInfo[static_cast<uint64_t>(kvBlockIdx % KV_OFFSET_STAGES) * kvOffsetTileWords],
-                                kvOffsetGroupWords, sparseFlag);
-                    if (kvBlockIdx == kvSLoopNum - 1)
-                        AscendC::SetFlag<AscendC::HardEvent::MTE1_MTE2>(EVENT_ID0);
+                        uint64_t prefixSumL0AStages = CalcCrossMm1Mm2PrefixSumL0ABStages(
+                            kvBlockIdx, mm1L0ATotalStages_, lastMm1L0AStages, mm2L0ATotalStages_, kvSLoopNum, true);
+                        uint64_t prefixSumL0BStages = CalcCrossMm1Mm2PrefixSumL0ABStages(
+                            kvBlockIdx, mm1L0BTotalStages_, lastMm1L0BStages, mm2L0BTotalStages_, kvSLoopNum, true);
+                        blockMmadQK(
+                            gmKTensorTla, ubSTensorTla, gTaskSparseBlockIdx, actualBlockShapeQK, kvBlockIdx,
+                            kvBaseTile_, blockShapeY_, prefixSumL0AStages, prefixSumL0BStages, mm1ToSmFlag, strideKVRow,
+                            gBatchBlockTable, blockSize_, kStride0_, localExplicitBlockCount, 0U,
+                            gKvOffsetInfo[static_cast<uint64_t>(kvBlockIdx % KV_OFFSET_STAGES) * kvOffsetTileWords],
+                            kvOffsetGroupWords, sparseFlag);
+                        if (kvBlockIdx == kvSLoopNum - 1)
+                            AscendC::SetFlag<AscendC::HardEvent::MTE1_MTE2>(EVENT_ID0);
 #endif
-                    uint32_t l1PBufId = kvBlockIdx % pL1BufNum_;
-                    uint32_t smToMm2FlagId = l1PBufId + UB_S_OTMP_BUF_STAGES;
-                    Arch::CrossCoreFlag smToMm2Flag(smToMm2FlagId);
-                    // SoftmaxUnion CopyP writes nZ (same as interface LayoutPDummy / PV L1A).
-                    auto l1PLayoutTla = tla::MakeLayout<ElementP, NpuArch::layout::nZ>(pvPhysicalRows, kvSTileSizeAct);
-                    auto l1PTensorTla = tla::MakeTensor(l1PTensor[l1PBufId], l1PLayoutTla, Arch::PositionL1{});
+                        uint32_t l1PBufId = kvBlockIdx % pL1BufNum_;
+                        uint32_t smToMm2FlagId = l1PBufId + UB_S_OTMP_BUF_STAGES;
+                        Arch::CrossCoreFlag smToMm2Flag(smToMm2FlagId);
+                        auto l1PLayoutTla =
+                            tla::MakeLayout<ElementP, NpuArch::layout::nZ>(pvPhysicalRows, kvSTileSizeAct);
+                        auto l1PTensorTla = tla::MakeTensor(l1PTensor[l1PBufId], l1PLayoutTla, Arch::PositionL1{});
 
 #ifdef __DAV_VEC__
-                    uint64_t exactMaskTileOffset = 0;
-
-                    // exactMask layout [kvHeads, G, U * blockShapeY_]; this
-                    // tile covers columns [kvBlockIdx * kvBaseTile, ...).
-                    exactMaskTileOffset = (static_cast<uint64_t>(kvHeadIdx) * qBlockNum_ + globalQBlock) *
-                                              (static_cast<uint64_t>(topK_) * blockShapeY_) +
-                                          static_cast<uint64_t>(kvBlockIdx) * kvBaseTile_;
-                    uint64_t exactMaskNextTileOffset = 0;
-                    uint32_t exactMaskNextCols = 0;
-                    if (kvBlockIdx + 1U < kvSLoopNum) {
-                        exactMaskNextTileOffset = exactMaskTileOffset + kvBaseTile_;
-                        exactMaskNextCols = min(kvBaseTile_, validKvTokens - (kvBlockIdx + 1U) * kvBaseTile_);
-                    }
-                    epilogueOnlineSoftmax(l1PTensorTla, actualBlockShapeQK, (kvBlockIdx == 0), ubSBufId, l1PBufId,
-                                          mm1ToSmFlag, smToMm2Flag, exactMaskTileOffset, exactMaskNextTileOffset,
-                                          exactMaskNextCols);
-
-                    if (kvBlockIdx == kvSLoopNum - 1) {
-                        epilogueOnlineSoftmax.FixEmptyRows(static_cast<uint16_t>(rowNum));
-                    }
-#endif
-                }
-                if (kvBlockIdx >= PRE_LAUNCH) {
-                    uint32_t kvBlockIdxDe = kvBlockIdx - PRE_LAUNCH;
-                    uint32_t kvSTileSizeAct = min(kvBaseTile_, validKvTokens - kvBlockIdxDe * kvBaseTile_);
-
-                    GemmCoord actualBlockShapePV{rowNum, embed_, kvSTileSizeAct};
-                    uint32_t ubOTmpBufId = kvBlockIdxDe % uBufTileHelper_.loUbBufNum;
-                    uint32_t Mm2ToReFlagId = ubOTmpBufId + UB_S_OTMP_BUF_STAGES + pL1BufNum_;
-
-#ifdef __DAV_CUBE__
-                    uint32_t l1PBufId = kvBlockIdxDe % pL1BufNum_;
-                    GemmCoord pvShape = actualBlockShapePV;
-                    uint32_t oTmpRows = rowNumRound;
-                    if constexpr (isFp8) {
-                        pvShape = GemmCoord{pvPhysicalRows, embed_, kvSTileSizeAct};
-                        oTmpRows = pvPhysicalRows;
-                    }
-                    auto ubOTmpLayoutTla = tla::MakeLayout<ElementOTmp, LayoutOTmp>(oTmpRows, embedRound);
-                    auto ubOTmpTensorTla =
-                        tla::MakeTensor(ubOTmpTensor[ubOTmpBufId], ubOTmpLayoutTla, Arch::PositionUB{});
-                    uint32_t smToMm2FlagId = l1PBufId + UB_S_OTMP_BUF_STAGES;
-                    Arch::CrossCoreFlag smToMm2Flag(smToMm2FlagId);
-                    Arch::CrossCoreFlag mm2ToReFlag(Mm2ToReFlagId);
-
-                    auto gmVLayoutTla = tla::MakeLayout<ElementV, LayoutV>(kvBaseTile_, strideKVRow);
-                    auto gmVTensorTla = tla::MakeTensor(gV[gmOffsetKv], gmVLayoutTla, Arch::PositionGM{});
-
-                    uint64_t prefixSumL0AStages = CalcCrossMm1Mm2PrefixSumL0ABStages(
-                        kvBlockIdxDe, mm1L0ATotalStages_, lastMm1L0AStages, mm2L0ATotalStages_, kvSLoopNum, false);
-                    uint64_t prefixSumL0BStages = CalcCrossMm1Mm2PrefixSumL0ABStages(
-                        kvBlockIdxDe, mm1L0BTotalStages_, lastMm1L0BStages, mm2L0BTotalStages_, kvSLoopNum, false);
-                    // The same local tile index controls sparse addressing and P/L0 rotation.
-
-                    const auto kvOffsets =
-                        gKvOffsetInfo[static_cast<uint64_t>(kvBlockIdxDe % KV_OFFSET_STAGES) * kvOffsetTileWords];
-                    const bool useVTailZero = isFp8 && isPaged && vTailPadding != 0U && kvBlockIdxDe + 1U == kvSLoopNum;
-                    if (useVTailZero) {
-                        if constexpr (isFp8 && isPaged) {
-                            blockMmadPV.RunWithVTailZero(gmVTensorTla, ubOTmpTensorTla, pvShape, kvBlockIdxDe,
-                                                         prefixSumL0AStages, prefixSumL0BStages, smToMm2Flag,
-                                                         mm2ToReFlag, kvOffsets, kvOffsetGroupWords, mm1L1TileN_,
-                                                         vTailPadding);
+                        const uint64_t exactMaskTileOffset =
+                            (static_cast<uint64_t>(kvHeadIdx) * qBlockNum_ + globalQBlock) *
+                                (static_cast<uint64_t>(topK_) * blockShapeY_) +
+                            static_cast<uint64_t>(explicitBegin) * blockShapeY_ +
+                            static_cast<uint64_t>(kvBlockIdx) * kvBaseTile_;
+                        uint64_t exactMaskNextTileOffset = 0;
+                        uint32_t exactMaskNextCols = 0;
+                        if (kvBlockIdx + 1U < kvSLoopNum) {
+                            exactMaskNextTileOffset = exactMaskTileOffset + kvBaseTile_;
+                            exactMaskNextCols = min(kvBaseTile_, validKvTokens - (kvBlockIdx + 1U) * kvBaseTile_);
                         }
-                    } else {
-                        blockMmadPV(gmVTensorTla, ubOTmpTensorTla, gTaskSparseBlockIdx, pvShape, kvBlockIdxDe,
-                                    kvBaseTile_, blockShapeY_, prefixSumL0AStages, prefixSumL0BStages, smToMm2Flag,
-                                    mm2ToReFlag, strideKVRow, gBatchBlockTable, blockSize_, vStride0_,
-                                    localExplicitBlockCount, 0U, kvOffsets, kvOffsetGroupWords, mm1L1TileN_);
-                    }
+                        epilogueOnlineSoftmax(l1PTensorTla, actualBlockShapeQK, (kvBlockIdx == 0), ubSBufId, l1PBufId,
+                                              mm1ToSmFlag, smToMm2Flag, exactMaskTileOffset, exactMaskNextTileOffset,
+                                              exactMaskNextCols);
 
+                        if (kvBlockIdx == kvSLoopNum - 1) {
+                            epilogueOnlineSoftmax.FixEmptyRows(static_cast<uint16_t>(rowNum));
+                        }
+#endif
+                    }
+                    if (kvBlockIdx >= PRE_LAUNCH) {
+                        uint32_t kvBlockIdxDe = kvBlockIdx - PRE_LAUNCH;
+                        uint32_t kvSTileSizeAct = min(kvBaseTile_, validKvTokens - kvBlockIdxDe * kvBaseTile_);
+
+                        GemmCoord actualBlockShapePV{rowNum, embed_, kvSTileSizeAct};
+                        uint32_t ubOTmpBufId = kvBlockIdxDe % uBufTileHelper_.loUbBufNum;
+                        uint32_t Mm2ToReFlagId = ubOTmpBufId + UB_S_OTMP_BUF_STAGES + pL1BufNum_;
+
+#ifdef __DAV_CUBE__
+                        uint32_t l1PBufId = kvBlockIdxDe % pL1BufNum_;
+                        GemmCoord pvShape = actualBlockShapePV;
+                        uint32_t oTmpRows = rowNumRound;
+                        if constexpr (isFp8) {
+                            pvShape = GemmCoord{pvPhysicalRows, embed_, kvSTileSizeAct};
+                            oTmpRows = pvPhysicalRows;
+                        }
+                        auto ubOTmpLayoutTla = tla::MakeLayout<ElementOTmp, LayoutOTmp>(oTmpRows, embedRound);
+                        auto ubOTmpTensorTla =
+                            tla::MakeTensor(ubOTmpTensor[ubOTmpBufId], ubOTmpLayoutTla, Arch::PositionUB{});
+                        uint32_t smToMm2FlagId = l1PBufId + UB_S_OTMP_BUF_STAGES;
+                        Arch::CrossCoreFlag smToMm2Flag(smToMm2FlagId);
+                        Arch::CrossCoreFlag mm2ToReFlag(Mm2ToReFlagId);
+
+                        auto gmVLayoutTla = tla::MakeLayout<ElementV, LayoutV>(kvBaseTile_, strideKVRow);
+                        auto gmVTensorTla = tla::MakeTensor(gV[gmOffsetKv], gmVLayoutTla, Arch::PositionGM{});
+
+                        uint64_t prefixSumL0AStages = CalcCrossMm1Mm2PrefixSumL0ABStages(
+                            kvBlockIdxDe, mm1L0ATotalStages_, lastMm1L0AStages, mm2L0ATotalStages_, kvSLoopNum, false);
+                        uint64_t prefixSumL0BStages = CalcCrossMm1Mm2PrefixSumL0ABStages(
+                            kvBlockIdxDe, mm1L0BTotalStages_, lastMm1L0BStages, mm2L0BTotalStages_, kvSLoopNum, false);
+
+                        const auto kvOffsets =
+                            gKvOffsetInfo[static_cast<uint64_t>(kvBlockIdxDe % KV_OFFSET_STAGES) * kvOffsetTileWords];
+                        const bool useVTailZero =
+                            isFp8 && isPaged && vTailPadding != 0U && kvBlockIdxDe + 1U == kvSLoopNum;
+                        if (useVTailZero) {
+                            if constexpr (isFp8 && isPaged) {
+                                blockMmadPV.RunWithVTailZero(gmVTensorTla, ubOTmpTensorTla, pvShape, kvBlockIdxDe,
+                                                             prefixSumL0AStages, prefixSumL0BStages, smToMm2Flag,
+                                                             mm2ToReFlag, kvOffsets, kvOffsetGroupWords, mm1L1TileN_,
+                                                             vTailPadding);
+                            }
+                        } else {
+                            blockMmadPV(gmVTensorTla, ubOTmpTensorTla, gTaskSparseBlockIdx, pvShape, kvBlockIdxDe,
+                                        kvBaseTile_, blockShapeY_, prefixSumL0AStages, prefixSumL0BStages, smToMm2Flag,
+                                        mm2ToReFlag, strideKVRow, gBatchBlockTable, blockSize_, vStride0_,
+                                        localExplicitBlockCount, 0U, kvOffsets, kvOffsetGroupWords, mm1L1TileN_);
+                        }
 #endif
 #ifdef __DAV_VEC__
-                    Arch::CrossCoreFlag mm2ToReFlag(Mm2ToReFlagId);
-                    uint32_t curTileMod = kvBlockIdxDe % (PRE_LAUNCH + 1);
-
-                    epilogueRescaleO(gmOTensorTla, gmLseTensorTla, actualBlockShapePV, curTileMod, kvBlockIdxDe,
-                                     (kvBlockIdxDe == 0), (kvBlockIdxDe == kvSLoopNum - 1), mm2ToReFlag);
-                    if (!contiguousIo && kvBlockIdxDe == kvSLoopNum - 1) {
-                        ScatterPackedOLSE(gO, gLse, gPackO, gPackLse, qSeq, qTokenInBatch, qHeadStart, rowsInUnit,
-                                          groupSize, oPackRowStride);
-                    }
-
+                        Arch::CrossCoreFlag mm2ToReFlag(Mm2ToReFlagId);
+                        uint32_t curTileMod = kvBlockIdxDe % (PRE_LAUNCH + 1);
+                        const bool isLastTile = (kvBlockIdxDe == kvSLoopNum - 1U);
+                        if (l1Phase >= 2U) {
+                            epilogueRescaleO.ProcessL1(gmOTensorTla, gmLseTensorTla, actualBlockShapePV, curTileMod,
+                                                       kvBlockIdxDe, (kvBlockIdxDe == 0U), isLastTile, mm2ToReFlag,
+                                                       gPartialO, gPartialLse, fdPartialTaskId,
+                                                       tilingData->fdLseSubStride, l1Phase == 3U, partialRowStride);
+                            if (l1Phase == 3U && !contiguousIo && isLastTile) {
+                                ScatterPackedOLSE(gO, gLse, gPackO, gPackLse, qSeq, qTokenInBatch, qHeadStart,
+                                                  rowsInUnit, groupSize, oPackRowStride);
+                            }
+                        } else if (isFdPartial) {
+                            epilogueRescaleO.ProcessPartial(gmOTensorTla, gmLseTensorTla, actualBlockShapePV,
+                                                            curTileMod, kvBlockIdxDe, (kvBlockIdxDe == 0U), isLastTile,
+                                                            mm2ToReFlag, gPartialO, gPartialLse, fdPartialTaskId,
+                                                            tilingData->fdLseSubStride, partialRowStride);
+                        } else {
+                            epilogueRescaleO(gmOTensorTla, gmLseTensorTla, actualBlockShapePV, curTileMod, kvBlockIdxDe,
+                                             (kvBlockIdxDe == 0U), isLastTile, mm2ToReFlag);
+                            if (!contiguousIo && isLastTile) {
+                                ScatterPackedOLSE(gO, gLse, gPackO, gPackLse, qSeq, qTokenInBatch, qHeadStart,
+                                                  rowsInUnit, groupSize, oPackRowStride);
+                            }
+                        }
 #endif
+                    }
                 }
             }
         }
+#ifdef __DAV_VEC__
+        // Drain the two read-done tokens primed by SetExactMask before combine or the next span.
+        AscendC::WaitFlag<AscendC::HardEvent::V_MTE2>(EVENT_ID2);
+        AscendC::WaitFlag<AscendC::HardEvent::V_MTE2>(EVENT_ID3);
+#endif
         ReleaseSyncFlags<4, 4, 4>();
     }
-
-private:
 #ifdef __DAV_VEC__
     // Zero O (and LSE when present) for a non-contiguous multi-token GQA pack by
     // writing each token's groupSize heads through GetTensorOffset / GetLseOffset.
@@ -643,35 +807,6 @@ private:
     {
         return qFormat == Format::TND ? GetLseOffset<Format::TND>(seq, token, head, heads) :
                                         GetLseOffset<Format::BNSD>(seq, token, head, heads);
-    }
-
-    // Union uses an unsplit Metadata schedule.
-    __aicore__ inline bool ValidateMetadata(
-        __gm__ const GbsaMetadata::Metadata* meta,
-        const GenericBlockSparseAttn::GenericBlockSparseAttentionTilingData* tiling) const
-    {
-        const uint32_t config[] = {tiling->batch,
-                                   tiling->numHeads,
-                                   tiling->kvHeads,
-                                   tiling->embeddingSize,
-                                   tiling->blockShapeX,
-                                   tiling->blockShapeY,
-                                   tiling->topK,
-                                   tiling->qBlockNum,
-                                   1U,
-                                   0U,
-                                   0U,
-                                   0U};
-        uint32_t signature = 2166136261U;
-        for (uint32_t value : config) {
-            signature = GbsaFd::HashConfigValue(signature, value);
-        }
-        return meta != nullptr && meta->magic == GbsaMetadata::METADATA_MAGIC &&
-               meta->version == GbsaMetadata::METADATA_VERSION &&
-               meta->metadataUsedSize == static_cast<int32_t>(GbsaMetadata::METADATA_USED_SIZE) &&
-               meta->configSignature == static_cast<int32_t>(signature) && meta->saTotalTaskNum >= 0 &&
-               meta->fdScheduleFlags == GbsaMetadata::FD_ACTUAL_BLOCK_PREFIX && meta->fdActiveCoreNum == 0 &&
-               meta->combineTaskNum == 0 && meta->fdPartialTaskNum == 0;
     }
 
     __aicore__ inline void FetchBaseShapeInfo(
@@ -910,7 +1045,6 @@ private:
     uint32_t qBlockNum_;
     uint32_t topK_;
     uint32_t maxBlocksPerBatch_;
-    uint32_t totalTaskNum_;
     float scaleValue_;
     uint32_t groupSize_;
     // PA_BBND page base strides (elements); may exceed blockSize*Nkv*D when dim0 is strided.

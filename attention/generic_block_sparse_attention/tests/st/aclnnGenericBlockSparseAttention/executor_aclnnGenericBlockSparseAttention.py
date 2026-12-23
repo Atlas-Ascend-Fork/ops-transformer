@@ -23,6 +23,8 @@ Golden sections merged from the same repo:
 
 from __future__ import annotations
 import ctypes as C
+from bisect import bisect_left, bisect_right
+from itertools import accumulate
 from functools import lru_cache
 from decimal import Decimal
 import numpy as np
@@ -82,60 +84,266 @@ def metadata_for(fixture, device=None):
         native.close()
 
 
-def metadata_ranges(metadata):
-    """Decode the public v8 schedule, without attention or FD numerical merging."""
-    m = metadata.tolist() if isinstance(metadata, torch.Tensor) else list(metadata)
-    if m[:2] != [0x5341534D, 8]:
-        raise ValueError("Expected GBSA metadata v8")
-    result = {}
-    if m[8] & 1:
-        for i in range(m[7]):
-            task, first, _, number = m[144 + 4 * i : 148 + 4 * i]
-            result[task] = []
-            for core in range(first, first + number):
-                begin, end, lo, hi = m[16 + 4 * core : 20 + 4 * core]
-                result[task].append(
-                    (lo if task == begin else 0, hi if task + 1 == end else None)
-                )
-    return result
+# The executor is deployed as a single file. Keep the wire layout in sync with
+# generic_block_sparse_attention_metadata_kernel.h (offsets are INT32 elements).
+_META_HEADER = 16
+_META_SLOTS = 40
+_META_COMBINE = _META_HEADER + 4 * _META_SLOTS
+_META_PREFIX = _META_COMBINE + 4 * _META_SLOTS
+_FD_ENABLED = 1
+_UNIFIED = 1 << 2
+_SECTIONS = 1 << 6
 
 
-def metadata_plan(metadata, counts, group):
-    """Adapt native v8 records to the original A5 reference's plan structure."""
-    m = metadata.tolist() if isinstance(metadata, torch.Tensor) else list(metadata)
-    metadata_ranges(m)  # validate protocol
-    plan = SimpleNamespace(
-        enabled=bool(m[8] & 1),
-        core_ranges=[],
-        partial_task_num=m[10],
-        combine_task_num=m[7],
-        fd_lse_sub_stride=((group + 1) // 2 + 7) // 8 * 8,
-        combine_base_tasks=[],
-        partial_start_by_base={},
-        partial_count_by_base={},
-    )
-    partials = {}
+@dataclass(frozen=True)
+class _RowSplit:
+    cuts: tuple = ()
+    l1: bool = False
+
+    def intervals(self, blocks):
+        """L1 cuts are logical KV block IDs, L2 cuts are sparse list offsets."""
+        if self.l1 and isinstance(blocks, torch.Tensor):
+            blocks = blocks.cpu().numpy()
+        start = 0
+        for cut in self.cuts:
+            end = bisect_left(blocks, cut, start) if self.l1 else cut
+            if not self.l1 and not start < end < len(blocks):
+                raise ValueError("Invalid sparse block cut in GBSA metadata")
+            if end > start:
+                yield start, end
+            start = end
+        if start < len(blocks):
+            yield start, len(blocks)
+
+
+_WHOLE_ROW = _RowSplit()
+
+
+def _legacy_splits(m):
+    """Only rows spanning multiple cores need a partition in the reference."""
+    splits = {}
+    partial = 0
     for i in range(m[7]):
-        task, first, start, number = m[144 + 4 * i : 148 + 4 * i]
-        plan.combine_base_tasks.append(task)
-        plan.partial_start_by_base[task] = start
-        plan.partial_count_by_base[task] = number
-        for j in range(number):
-            partials[first + j, task] = start + j
-    if plan.enabled:
-        for core in range(m[5]):
-            first, end, lo, hi = m[16 + 4 * core : 20 + 4 * core]
-            slices = [
-                SimpleNamespace(
-                    base_task=t,
-                    raw_begin=lo if t == first else 0,
-                    raw_end=hi if t + 1 == end else counts[t],
-                    partial_task_id=partials.get((core, t)),
-                )
-                for t in range(first, end)
-            ]
-            plan.core_ranges.append(SimpleNamespace(task_slices=slices))
-    return plan
+        offset = _META_COMBINE + 4 * i
+        task, first, slot, count = m[offset : offset + 4]
+        if not (
+            0 <= task < m[4]
+            and 0 <= first
+            and count >= 2
+            and first + count <= m[5]
+            and slot == partial
+        ):
+            raise ValueError("Invalid legacy GBSA combine record")
+        cuts = []
+        for core in range(first, first + count):
+            offset = _META_HEADER + 4 * core
+            begin, end, lo, hi = m[offset : offset + 4]
+            if not begin <= task < end or (cuts and (begin != task or lo != cuts[-1])):
+                raise ValueError("Discontinuous legacy GBSA decode range")
+            if core + 1 < first + count:
+                if end != task + 1 or hi <= (lo if begin == task else 0):
+                    raise ValueError("Invalid legacy GBSA split boundary")
+                cuts.append(hi)
+        splits[task] = _RowSplit(tuple(cuts))
+        partial += count
+    if partial != m[10]:
+        raise ValueError("Invalid legacy GBSA partial count")
+    return splits
+
+
+def _l1_chunks(m, pos, starts, units, kv_heads):
+    begin, end = m[pos + 1 : pos + 3]
+    # Each L1 chunk repeats the same head/stripe and has its own row cuts.
+    if pos + 10 > len(m):
+        raise ValueError("Truncated GBSA L1 header")
+    chunks, batch, head = m[pos + 7 : pos + 10]
+    if not (
+        2 <= chunks <= 8
+        and 0 <= batch < len(units)
+        and 0 <= head < kv_heads
+        and starts[batch] + head * units[batch] <= begin
+        and end <= starts[batch] + (head + 1) * units[batch]
+    ):
+        raise ValueError("Invalid GBSA L1 head")
+    cuts = []
+    group_end = 0
+    for i in range(chunks):
+        if pos + 10 > len(m):
+            raise ValueError("Truncated GBSA L1 chunk")
+        chunk_cores, lo, hi, index, total, b, h = m[pos + 3 : pos + 10]
+        stop = pos + 10 + chunk_cores - 1
+        if (
+            m[pos : pos + 3] != [1, begin, end]
+            or (index, total, b, h) != (i, chunks, batch, head)
+            or lo != group_end
+            or hi <= lo
+            or not 1 <= chunk_cores <= m[5]
+            or stop > len(m)
+        ):
+            raise ValueError("Inconsistent GBSA L1 chunk sequence")
+        group_end = hi
+        cuts.append(hi)
+        pos = stop
+    return pos, _RowSplit(tuple(cuts[:-1]), l1=True)
+
+
+def _l2_splits(m, pos, task_id, splits):
+    """Decode the cuts of one L2 section. Partial IDs are local to this section."""
+    begin, end, cores, count = m[pos + 1 : pos + 5]
+    # Whole rows need just a row index. Split rows carry an additional block offset.
+    stride = 2 if count else 1
+    cut_base = pos + 5
+    records = cut_base + (cores - 1) * stride
+    stop = records + 4 * count
+    if not 0 <= count < cores or stop > len(m):
+        raise ValueError("Invalid GBSA L2 section size")
+    if not count:
+        return stop
+
+    # Consecutive cuts within the same row belong to one combine record.
+    row_cuts = {}
+    for core in range(cores - 1):
+        offset = cut_base + 2 * core
+        row, block = m[offset : offset + 2]
+        if not block:
+            continue
+        if not begin <= row < end:
+            raise ValueError("GBSA L2 split row outside section")
+        first, cuts = row_cuts.setdefault(row, (core, []))
+        if core != first + len(cuts) or block <= (cuts[-1] if cuts else 0):
+            raise ValueError("Inconsistent GBSA L2 split row")
+        cuts.append(block)
+    if len(row_cuts) != count:
+        raise ValueError("GBSA L2 cuts and combine count disagree")
+
+    partial = 0
+    for i, (row, (first, cuts)) in enumerate(row_cuts.items()):
+        offset = records + 4 * i
+        task = task_id(row)
+        size = len(cuts) + 1
+        if (
+            m[offset : offset + 4] != [task, first, partial, size]
+            or partial + size > m[10]
+        ):
+            raise ValueError("GBSA L2 combine record does not match its cuts")
+        splits[task] = _RowSplit(tuple(cuts))
+        partial += size
+    return stop
+
+
+def _metadata_splits(metadata, q_lengths, kv_heads, q_unit=1):
+    """Decode v11 into logical (batch, query unit, KV head) split tasks.
+
+    Workspace slots restart in each section. BM replays each output row using
+    its own cuts, so two sections can safely use the same partialStart.
+    """
+    units = [(int(n) + q_unit - 1) // q_unit for n in q_lengths]
+    starts = list(accumulate((n * kv_heads for n in units), initial=0))
+    if len(metadata) < 1024:
+        raise ValueError("Truncated GBSA metadata")
+    used = int(metadata[2])
+    if not _META_PREFIX <= used <= len(metadata):
+        raise ValueError("Invalid GBSA metadata used size")
+    m = (
+        metadata[:used].tolist()
+        if isinstance(metadata, torch.Tensor)
+        else list(metadata[:used])
+    )
+    if m[:2] != [0x5341534D, 11] or m[4] != starts[-1]:
+        raise ValueError("Expected GBSA metadata v11 with matching task count")
+    flags = m[8]
+    if not flags & _SECTIONS:
+        if (
+            used != _META_PREFIX
+            or (flags & _UNIFIED and m[4])
+            or not 0 <= m[5] <= _META_SLOTS
+            or not 0 <= m[7] <= _META_SLOTS
+        ):
+            raise ValueError("Missing GBSA sections or invalid fixed table")
+        return _legacy_splits(m) if flags & _FD_ENABLED else {}
+
+    if bool(flags & _FD_ENABLED) != bool(m[10]):
+        raise ValueError("Inconsistent GBSA partial count")
+    if not flags & _UNIFIED or not m[4]:
+        raise ValueError("Unexpected GBSA sections")
+
+    def task_id(row):
+        # Section rows are head-major within a batch. Skip zero-length batches.
+        batch = bisect_right(starts, row) - 1
+        head, query = divmod(row - starts[batch], units[batch])
+        return starts[batch] + query * kv_heads + head
+
+    splits = {}
+    pos = _META_PREFIX
+    next_row = 0
+    while pos < used:
+        if pos + 5 > used:
+            raise ValueError("Truncated GBSA section header")
+        level, begin, end, cores = m[pos : pos + 4]
+        if begin != next_row or not begin < end <= m[4] or not 1 <= cores <= m[5]:
+            raise ValueError("Invalid GBSA section coverage")
+
+        if level == 1:
+            pos, split = _l1_chunks(m, pos, starts, units, kv_heads)
+            first = task_id(begin)
+            for task in range(first, first + (end - begin) * kv_heads, kv_heads):
+                splits[task] = split
+        elif level == 2:
+            pos = _l2_splits(m, pos, task_id, splits)
+        else:
+            raise ValueError(f"Unknown GBSA section level {level}")
+        next_row = end
+    if next_row != m[4]:
+        raise ValueError("Incomplete GBSA section coverage")
+    return splits
+
+
+def _logical_rows(lengths, storage, kv_heads):
+    """Enumerating these rows yields baseTask IDs independent of Q padding."""
+    offset = 0
+    for batch, (actual, capacity) in enumerate(zip(lengths, storage)):
+        for q in range(int(actual)):
+            for h in range(kv_heads):
+                yield batch, q, offset + q, h
+        offset += int(capacity)
+
+
+def _merge_partials(parts, logs, split):
+    """Combine normalized rows. An empty masked row contributes zero weight."""
+    if len(parts) == 1:
+        return parts[0], logs[0]
+
+    numpy_input = isinstance(parts[0], np.ndarray)
+    if not split.l1 and numpy_input:
+        # Preserve the FP32, eight-lane padded reduction of the Regular FD BM.
+        rows = np.stack(logs)
+        aligned = np.pad(rows, ((0, -len(rows) % 8), (0, 0)), constant_values=EMPTY_LSE)
+        maximum = aligned.max(axis=0)
+        lse = maximum + np.log(np.exp(aligned - maximum).sum(axis=0))
+        weights = np.exp(rows - lse)
+        out = np.zeros_like(parts[0])
+        for value, weight in zip(parts, weights):
+            out += value * weight[:, None]
+        return out, lse
+
+    def merge(values, lses):
+        rows = torch.stack(lses)
+        valid = rows > EMPTY_LSE
+        maximum = rows.amax(0)
+        weights = torch.where(valid, (rows - maximum).exp(), 0.0)
+        total = weights.sum(0)
+        safe = torch.where(total > 0, total, 1.0)
+        output = (torch.stack(values) * (weights / safe)[..., None]).sum(0)
+        return output, torch.where(total > 0, maximum + safe.log(), EMPTY_LSE)
+
+    if not split.l1:
+        return merge(parts, logs)
+
+    # L1 carries the FP32 O/LSE pair from the preceding chunk, in KV order.
+    out, lse = torch.as_tensor(parts[0]), torch.as_tensor(logs[0])
+    for part, log in zip(parts[1:], logs[1:]):
+        out, lse = merge((out, torch.as_tensor(part)), (lse, torch.as_tensor(log)))
+    return (out.numpy(), lse.numpy()) if numpy_input else (out, lse)
 
 
 @register("aclnn_gbsa_coverage")
@@ -233,21 +441,23 @@ class Native:
             int(os.environ.get("GBSA_DEVICE", "0")) if device is None else int(device)
         )
         torch.npu.set_device(self.device)
-        self.lib = C.CDLL(library_path(), mode=C.RTLD_GLOBAL)
-        self.meta = torch.empty(1024, dtype=torch.int32, device="npu")
+        # Keep custom op symbols local when the Union BM also loads libopapi.so.
+        self.lib = C.CDLL(library_path())
         s = self.s
         src = fixture["native"]
         self.tensors = {}
         for name in ("idx", "count", "cuq", "cuk", "uq", "uk", "table", "mask"):
             self.tensors[name] = src[name].to("npu") if src[name] is not None else None
         self.block = w.nnopbase.create_x_list(
-            [w.Int64(8 if s["mask"] == 3 else 1), w.Int64(s["block_y"])]
+            [w.Int64(s["block_x"] if s["mask"] == 3 else 1), w.Int64(s["block_y"])]
         )
         self.arrays.append(self.block)
         margs = [
             self.tensor(self.tensors[n])
             for n in ("idx", "count", "cuq", "cuk", "uq", "uk")
         ]
+        meta_capacity = self.calc_metadata_capacity()
+        self.meta = torch.empty(meta_capacity, dtype=torch.int32, device="npu")
         margs += [
             C.c_int64(x)
             for x in (
@@ -353,6 +563,15 @@ class Native:
         self.outputs = [self.tensor(self.output), self.tensor(self.lse)]
         args += self.outputs
         self.args = args
+
+    def calc_metadata_capacity(self):
+        s = self.s
+        block_x = s["block_x"] if s["mask"] == 3 else 1
+        total_q = int(self.tensors["idx"].shape[1]) * int(block_x)
+        return max(
+            1024,
+            1024 * int(s["kv_heads"]) * (int(s["batch"]) + (total_q + 4095) // 4096),
+        )
 
     def tensor(self, x, logical_dtype=None):
         w = self.w
@@ -595,6 +814,13 @@ def prepare_union_inputs(input_data, task_result):
     sq = q.shape[0] // b if lq == "TND" else q.shape[2 if lq == "BNSD" else 1]
     nq = q.shape[1] if lq in ("TND", "BNSD") else q.shape[2]
     n = int(kw["sparseBlockIdx"].shape[0])
+    block_x = int(kw["blockShape"][0])
+    if int(kw["maskType"]) != 3 or block_x not in range(2, 17, 2):
+        raise ValueError("Union requires maskType=3 and an even blockShapeX in [2, 16]")
+    if n <= 0 or nq <= 0 or nq % n or (nq // n) * block_x > 128:
+        raise ValueError(
+            "Union requires an integral group size and blockShapeX * groupSize <= 128"
+        )
     if lk.startswith("PA_"):
         opt_kv_len = options.get("kv_seq_len")
         if opt_kv_len is not None:
@@ -620,6 +846,7 @@ def prepare_union_inputs(input_data, task_result):
         layout_kv=lk,
         out_dtype=dtype,
         quant_type=int(kw["quantType"]),
+        block_x=block_x,
         block_y=int(kw["blockShape"][1]),
         mask=int(kw["maskType"]),
         precision=int(kw["softmaxPrecision"]),
@@ -629,8 +856,6 @@ def prepare_union_inputs(input_data, task_result):
         cx=float(kw["dstTypeMax"]),
         page_stride=int(options.get("page_stride", 1)),
     )
-    if s["mask"] != 3 or int(kw["blockShape"][0]) != 8:
-        raise ValueError("Union requires maskType=3 and blockShapeX=8")
     if s["quant_type"] not in (0, 5) or s["precision"] != 0 or s["residual"]:
         raise ValueError(
             "Listed Union keys require quantType=0/5, high precision and no residual"
@@ -671,27 +896,28 @@ def prepare_union_inputs(input_data, task_result):
     else:
         kw["blockTableOptional"] = None
     raw_idx = kw["sparseBlockIdx"].cpu().to(torch.int64).numpy()
+    # ATK stores each batch at its full capacity. Metadata packs only the
+    # effective groups, restarting the token slots at every batch boundary.
+    storage_groups = (sq + block_x - 1) // block_x
     groups = [
         (batch, start)
         for batch, aq in enumerate(s["q_lengths"])
-        for start in range(0, aq, 8)
+        for start in range(0, aq, block_x)
     ]
     selections, unions = {}, {}
     fraction = Decimal(str(options.get("sparsity_ratio", 0.0)))
     if not Decimal(0) <= fraction <= Decimal(1):
         raise ValueError("sparsity_ratio must be within [0, 1]")
-    storage_groups = (sq + 7) // 8
     for head in range(n):
         for group_id, (batch, start) in enumerate(groups):
             ak = s["kv_lengths"][batch]
-            available = (ak + s["block_y"] - 1) // s["block_y"]
+            row = raw_idx[head, batch * storage_groups + start // block_x]
             union = set()
-            for token in range(start, min(start + 8, s["q_lengths"][batch])):
+            for token in range(start, min(start + block_x, s["q_lengths"][batch])):
                 visible = max(0, min(ak, ak - s["q_lengths"][batch] + token + 1))
                 blocks = (visible + s["block_y"] - 1) // s["block_y"]
                 wanted = blocks - int(fraction * blocks) if blocks else 0
                 if wanted:
-                    row = raw_idx[head, batch * storage_groups + start // 8]
                     values = np.unique((row + token - start) % blocks)
                     if len(values) < wanted:
                         missing = np.arange(blocks, dtype=np.int64)
@@ -721,7 +947,7 @@ def prepare_union_inputs(input_data, task_result):
         pos = blocks[:, None] * s["block_y"] + np.arange(s["block_y"])
         words = mask_np[head, group_id, : pos.size].reshape(pos.shape)
         for slot, token in enumerate(
-            range(start, min(start + 8, s["q_lengths"][batch]))
+            range(start, min(start + block_x, s["q_lengths"][batch]))
         ):
             selected = selections[batch, head, token]
             if selected:
@@ -1485,17 +1711,18 @@ class _nq__GenericBlockSparseAttentionApi(BaseApi):
 
     def __call__(self, input_data: InputDataset, with_output: bool = False):
         s = self.fixture["s"]
-        if s["mask"] == 3:
-            if not self.task_result.is_benchmark_task:
-                metadata_for(self.fixture, device=int(self.task_result.device_id or 0))
-            return _nq__union_reference(
-                input_data, self.fixture, bool(self.task_result.is_benchmark_task)
-            )
         self.metadata = (
             None
             if self.task_result.is_benchmark_task
             else metadata_for(self.fixture, device=int(self.task_result.device_id or 0))
         )
+        if s["mask"] == 3:
+            return _nq__union_reference(
+                input_data,
+                self.fixture,
+                bool(self.task_result.is_benchmark_task),
+                self.metadata,
+            )
         query = input_data.kwargs["query"]
         key = input_data.kwargs["key"]
         value = input_data.kwargs["value"]
@@ -1755,34 +1982,24 @@ def _nq___fd_pipeline_bm(
     lowest = np.float32(np.finfo(np.float32).min)
     output = np.zeros((total_q, num_heads, head_dim), dtype=np.float32)
     lse_output = np.full((total_q, num_heads, 1), lowest, dtype=np.float32)
-    partial_o = np.zeros(
-        (plan.partial_task_num, group_size, head_dim), dtype=np.float32
-    )
-    partial_lse = np.full(
-        (plan.partial_task_num, 2, plan.fd_lse_sub_stride), lowest, dtype=np.float32
-    )
     is_paged = layout_kv == "PA_BBND"
-    kv_storage_starts = []
-    kv_storage_start = 0
-    for storage_len in kv_storage_seqlens:
-        kv_storage_starts.append(kv_storage_start)
-        kv_storage_start += int(storage_len)
-
-    base_locations = []
-    q_storage_start = 0
-    for batch_idx, q_seqlen in enumerate(q_seqlens):
-        for local_q in range(int(q_seqlen)):
-            global_q = q_storage_start + local_q
-            for kv_head in range(kv_heads):
-                base_locations.append((batch_idx, global_q, local_q, kv_head))
-        q_storage_start += int(q_storage_seqlens[batch_idx])
-
-    row_split = min(group_size, ((group_size + 7) // 8 * 8) // 2)
-    for core in plan.core_ranges:
-        for task_slice in core.task_slices:
-            batch_idx, global_q, local_q, kv_head = base_locations[task_slice.base_task]
-            is_partial = task_slice.partial_task_id is not None
-            partial_out, partial_lse_rows = cls._compute_range_fd(
+    kv_starts = list(accumulate(kv_storage_seqlens, initial=0))
+    rows = _logical_rows(q_seqlens, q_storage_seqlens, kv_heads)
+    for task, (batch, local_q, global_q, head) in enumerate(rows):
+        split = plan.get(task, _WHOLE_ROW)
+        aq, ak = int(q_seqlens[batch]), int(kv_seqlens[batch])
+        visible = ak if mask_mode == 0 else ak - aq + local_q + 1
+        if ak <= 0 or (mask_mode == 1 and ak < aq):
+            continue
+        count = int(sparse_cnt[head, global_q])
+        blocks = sparse_idx[head, global_q, :count]
+        if residual_block_mode == 1 and visible % block_shape_y:
+            blocks = np.append(blocks, visible // block_shape_y)
+        if not len(blocks):
+            continue
+        parts, logs = [], []
+        for begin, end in split.intervals(blocks):
+            part, log = cls._compute_range_fd(
                 query_np=query_np,
                 key_np=key_np,
                 value_np=value_np,
@@ -1790,67 +2007,31 @@ def _nq___fd_pipeline_bm(
                 sparse_cnt=sparse_cnt,
                 block_table_np=block_table_np,
                 is_paged=is_paged,
-                kv_storage_offset=kv_storage_starts[batch_idx],
-                batch_idx=batch_idx,
+                kv_storage_offset=kv_starts[batch],
+                batch_idx=batch,
                 global_q=global_q,
                 local_q=local_q,
-                q_seqlen=int(q_seqlens[batch_idx]),
-                kv_seqlen=int(kv_seqlens[batch_idx]),
-                kv_head=kv_head,
+                q_seqlen=aq,
+                kv_seqlen=ak,
+                kv_head=head,
                 group_size=group_size,
                 block_shape_y=block_shape_y,
-                raw_begin=task_slice.raw_begin,
-                raw_end=task_slice.raw_end,
+                raw_begin=begin,
+                raw_end=end,
                 scale=scale,
                 np_dtype=np_dtype,
                 use_low_sm=use_low_sm,
-                round_output=not is_partial,
+                round_output=False,
                 residual_block_mode=residual_block_mode,
                 mask_mode=mask_mode,
                 paged_strides=paged_strides,
             )
-            q_start = kv_head * group_size
-            if not is_partial:
-                output[global_q, q_start : q_start + group_size, :] = partial_out
-                lse_output[global_q, q_start : q_start + group_size, 0] = (
-                    partial_lse_rows
-                )
-                continue
-            pid = int(task_slice.partial_task_id)
-            partial_o[pid] = partial_out
-            partial_lse[pid, 0, :row_split] = partial_lse_rows[:row_split]
-            partial_lse[pid, 1, : group_size - row_split] = partial_lse_rows[row_split:]
-
-    for base_task in plan.combine_base_tasks:
-        partial_start = plan.partial_start_by_base[base_task]
-        split_count = plan.partial_count_by_base[base_task]
-        lse_rows = np.empty((split_count, group_size), dtype=np.float32)
-        lse_rows[:, :row_split] = partial_lse[
-            partial_start : partial_start + split_count, 0, :row_split
-        ]
-        lse_rows[:, row_split:] = partial_lse[
-            partial_start : partial_start + split_count, 1, : group_size - row_split
-        ]
-        split_count_align = (split_count + 7) // 8 * 8
-        lse_aligned = np.full((split_count_align, group_size), lowest, dtype=np.float32)
-        lse_aligned[:split_count] = lse_rows
-        lse_max = np.max(lse_aligned, axis=0)
-        lse_sum = np.sum(
-            np.exp(lse_aligned - lse_max[None, :]).astype(np.float32), axis=0
-        )
-        global_lse = (np.log(lse_sum) + lse_max).astype(np.float32)
-        weights = np.exp(lse_rows - global_lse[None, :]).astype(np.float32)
-        combined = np.zeros((group_size, head_dim), dtype=np.float32)
-        for split in range(split_count):
-            combined = (
-                combined + partial_o[partial_start + split] * weights[split, :, None]
-            )
-        _, global_q, _, kv_head = base_locations[base_task]
-        q_start = kv_head * group_size
-        output[global_q, q_start : q_start + group_size, :] = combined.astype(
-            np_dtype
-        ).astype(np.float32)
-        lse_output[global_q, q_start : q_start + group_size, 0] = global_lse
+            parts.append(part)
+            logs.append(log)
+        out, lse = _merge_partials(parts, logs, split)
+        heads = slice(head * group_size, (head + 1) * group_size)
+        output[global_q, heads] = out.astype(np_dtype).astype(np.float32)
+        lse_output[global_q, heads, 0] = lse
     return output, lse_output
 
 
@@ -1890,10 +2071,12 @@ def _nq___calc_data_with_fd_bm(
             value_t.stride(0),
             value_t.stride(1),
         )
-    native_non_fd = metadata is not None and not (int(metadata[8]) & 1)
-    if native_non_fd:
-        metadata_ranges(metadata)
-    if is_benchmark or native_non_fd or layout_kv not in ("PA_BBND", "TND"):
+    plan = (
+        _metadata_splits(metadata, q_seqlens, int(sparse_block_idx.shape[0]))
+        if not is_benchmark and metadata is not None
+        else {}
+    )
+    if not plan or layout_kv not in ("PA_BBND", "TND"):
         return _nq___ORIG_CALC_DATA(
             self,
             query,
@@ -1933,53 +2116,8 @@ def _nq___calc_data_with_fd_bm(
         else None
     )
     block_shape_y = int(block_shape[1])
-    total_q, num_heads, head_dim = query_np.shape
-    kv_heads = int(sparse_idx.shape[0])
     use_low_sm = int(softmax_precision) == 1
     scale = float(softmax_scale)
-
-    counts = []
-    for b, length in enumerate(q_seqlens):
-        offset = sum(q_storage_seqlens[:b])
-        for row in range(int(length)):
-            visible = (
-                int(kv_seqlens[b])
-                if mask_mode == 0
-                else int(kv_seqlens[b]) - int(length) + row + 1
-            )
-            for head in range(kv_heads):
-                counts.append(
-                    int(sparse_cnt[head, offset + row])
-                    + int(
-                        residual_block_mode == 1
-                        and visible > 0
-                        and visible % block_shape_y != 0
-                    )
-                )
-    plan = metadata_plan(metadata, counts, num_heads // kv_heads)
-    if plan is None or not plan.enabled:
-        return _nq___ORIG_CALC_DATA(
-            self,
-            query,
-            key,
-            value,
-            sparse_block_idx,
-            sparse_block_count,
-            block_table,
-            block_shape,
-            q_seqlens,
-            kv_seqlens,
-            softmax_scale,
-            softmax_precision,
-            is_benchmark=False,
-            q_storage_seqlens=q_storage_seqlens,
-            kv_storage_seqlens=kv_storage_seqlens,
-            layout_kv=layout_kv,
-            residual_block_mode=residual_block_mode,
-            mask_mode=mask_mode,
-            paged_strides=paged_strides,
-        )
-
     out_bm, lse_bm = self._fd_pipeline_bm(
         plan=plan,
         query_np=query_np,
@@ -2191,7 +2329,14 @@ def _nq__initialize_inputs(input_data, task_result):
 
 
 # Union reference adapted from current_gbsa_atk_sets/union/A5/union_a5.py.
-_nq__SUPPORTED_UNION_SIZE = 8
+def _union_kv_tile(group_size, block_x, head_dim, quant_type):
+    """Arch35 selects the tile from the configured rows, even for a short final group."""
+    rows = group_size * block_x
+    if quant_type == 5:
+        return 128 if rows <= 64 else 256
+    if rows <= 32 and head_dim <= 128:
+        return 512
+    return 256 if rows <= 64 else 128
 
 
 def _nq___union_as_tensor(value):
@@ -2329,14 +2474,30 @@ def _nq___union__reference_group(scores, values, visible, tile, dtype, scale):
     )
 
 
-def _nq__union_reference(data, fixture, benchmark):
+def _replay_union_group(
+    compute, split, block_ids, block_y, scores, values, visible, tile, dtype, scale
+):
+    # Each query token has its own exact mask but shares the group's sparse list.
+    parts, logs = [], []
+    for begin, end in split.intervals(block_ids):
+        span = slice(begin * block_y, end * block_y)
+        out, lse = compute(
+            scores[:, span], values[span], visible[:, span], tile, dtype, scale
+        )
+        parts.append(out)
+        logs.append(lse.squeeze(-1))
+    return _merge_partials(parts, logs, split)
+
+
+def _nq__union_reference(data, fixture, benchmark, metadata=None):
     """BM models tiled online attention; GT uses per-token CPU FP64 attention."""
     kw = data.kwargs
     groups, selections, unions, q_lens, kv_lens, kv_cap = fixture["union"]
-    output_dtype = fixture["s"]["out_dtype"]
+    s = fixture["s"]
+    output_dtype = s["out_dtype"]
     layout_q = kw.get("layoutQ", "TND")
     layout_kv = kw.get("layoutKv", "PA_BBND")
-    quant = int(kw["quantType"]) == 5
+    quant = s["quant_type"] == 5
     dtype = (
         torch.float8_e4m3fn
         if quant
@@ -2355,7 +2516,7 @@ def _nq__union_reference(data, fixture, benchmark):
     kv_heads = _nq___union__kv_heads_from_shape(layout_kv, key.shape)
     group_size = heads // kv_heads
     q = _nq___union_logical_q(q_phys, layout_q, batch, qs)
-    block_y = int(kw["blockShape"][1])
+    block_x, block_y = s["block_x"], s["block_y"]
     table_all = kw["blockTableOptional"]
 
     output = torch.zeros(batch, qs, heads, dim)
@@ -2378,22 +2539,13 @@ def _nq__union_reference(data, fixture, benchmark):
             for tensor in (key, value)
         )
 
-    # Host tiling uses the packed Q rows (union size times GQA group).
-    packed_rows = _nq__SUPPORTED_UNION_SIZE * group_size
-    if quant:
-        tile = 128 if packed_rows <= 64 else 256
-    elif packed_rows <= 32 and dim <= 128:
-        tile = 512
-    elif packed_rows <= 64:
-        tile = 256
-    else:
-        tile = 128
-
+    tile = _union_kv_tile(group_size, block_x, dim, s["quant_type"])
+    splits = {} if benchmark else _metadata_splits(metadata, q_lens, kv_heads, block_x)
     for (kv_h, g), union in unions.items():
         if not union:
             continue
         b, start = groups[g]
-        stop = min(start + _nq__SUPPORTED_UNION_SIZE, q_lens[b])
+        stop = min(start + block_x, q_lens[b])
         head0, head1 = kv_h * group_size, (kv_h + 1) * group_size
         key_h, value_h = gather(b, kv_h)
         positions = (
@@ -2410,8 +2562,17 @@ def _nq__union_reference(data, fixture, benchmark):
             slots = torch.arange(stop - start)[:, None]
             visible = ((masks[None, :] >> slots) & 1) != 0
             visible = visible.repeat_interleave(group_size, dim=0)
-            result, result_lse = _nq___union__reference_group(
-                scores, value_h[kv_pos], visible, tile, dtype, float(kw["scaleValue"])
+            result, result_lse = _replay_union_group(
+                _nq___union__reference_group,
+                splits.get(g * kv_heads + kv_h, _WHOLE_ROW),
+                union,
+                block_y,
+                scores,
+                value_h[kv_pos],
+                visible,
+                tile,
+                dtype,
+                float(kw["scaleValue"]),
             )
             output[b, start:stop, head0:head1] = result.reshape(
                 stop - start, group_size, dim
@@ -2821,7 +2982,11 @@ def _mxfp4__reference_attention(
     out = np.zeros_like(q, dtype=np.float32)
     lse = np.full((*q.shape[:2], 1), _mxfp4__EMPTY_LSE, dtype=np.float32)
     y = int(kwargs["blockShape"][1])
-    partitions = {} if golden or metadata is None else metadata_ranges(metadata)
+    partitions = (
+        {}
+        if golden or metadata is None
+        else _metadata_splits(metadata, actual_q, kv_heads)
+    )
     q_offset = kv_offset = task_offset = 0
     for b, (aq, ak, sq, sk) in enumerate(
         zip(actual_q, actual_kv, q_storage, kv_storage)
@@ -2834,19 +2999,13 @@ def _mxfp4__reference_attention(
                 ].tolist()
                 if int(kwargs["residualBlockMode"]) == 1 and visible % y:
                     blocks.append(visible // y)
-                selected = (
-                    partitions.get(task_offset + row * kv_heads + head, ((0, None),))
-                    if partitions
-                    else ((0, None),)
-                )
+                split = partitions.get(task_offset + row * kv_heads + head, _WHOLE_ROW)
                 heads = slice(head * group_size, (head + 1) * group_size)
-                all_blocks = blocks
                 parts, logs = [], []
-                for begin, end in selected:
-                    blocks = all_blocks[begin:end]
+                for begin, end in split.intervals(blocks):
                     ranges = [
                         (int(i) * y, min((int(i) + 1) * y, visible))
-                        for i in blocks
+                        for i in blocks[begin:end]
                         if int(i) >= 0 and int(i) * y < visible
                     ]
                     if not ranges:
@@ -2875,7 +3034,6 @@ def _mxfp4__reference_attention(
                             k[kv_offset + tokens, head],
                             v[kv_offset + tokens, head],
                         )
-                    heads = slice(head * group_size, (head + 1) * group_size)
                     qq = q[q_offset + row, heads]
                     if golden:
                         logits = (
@@ -2894,7 +3052,11 @@ def _mxfp4__reference_attention(
                         )
                     parts.append(result.astype(np.float32))
                     logs.append(logsum.astype(np.float32))
-                if len(parts) == 1 and np.isfinite(logs[0]).all():
+                if split.l1 and parts:
+                    out[q_offset + row, heads], lse[q_offset + row, heads, 0] = (
+                        _merge_partials(parts, logs, split)
+                    )
+                elif len(parts) == 1 and np.isfinite(logs[0]).all():
                     out[q_offset + row, heads] = parts[0] + np.float32(0)
                     lse[q_offset + row, heads, 0] = logs[0] + np.float32(0)
                 elif parts:
@@ -3137,7 +3299,7 @@ def _mxfp4__initialize_inputs(input_data, task_result):
 
 _fp8___PAGED_KV = {"PA_BBND", "PA_BNBD"}
 _fp8___DENSE_KV = {"TND", "BSND", "BNSD"}
-_fp8__FdBlockRanges = Dict[int, Tuple[Tuple[int, Optional[int]], ...]]
+_fp8__FdBlockRanges = Dict[int, _RowSplit]
 _fp8__SIMULATE_SM_EXP = False
 _fp8___FP8_POSITIVE_VALUES = (
     torch.arange(127, dtype=torch.uint8).view(torch.float8_e4m3fn).float()
@@ -3386,20 +3548,16 @@ def _fp8__fp8_fd_attention(
     q,
     key_blocks,
     value_blocks,
-    ranges,
+    block_ids,
+    split,
     scale,
     kv_base_tile,
     *,
     cast_boundary_direction=0,
     return_lse=True,
 ):
-    # Original high-precision FD replay, now also returns its final LSE.
     partials, logs = [], []
-    next_block = 0
-    for begin, end in ranges:
-        end = len(key_blocks) if end is None else end
-        if begin != next_block:
-            raise ValueError("FD sparse coverage gap")
+    for begin, end in split.intervals(block_ids):
         k = torch.cat(key_blocks[begin:end])
         v = torch.cat(value_blocks[begin:end])
         out, lse = _fp8__online_fp8_attention(
@@ -3413,13 +3571,7 @@ def _fp8__fp8_fd_attention(
         )
         partials.append(out)
         logs.append(lse)
-        next_block = end
-    if next_block != len(key_blocks):
-        raise ValueError("FD sparse coverage incomplete")
-    weights = torch.stack(logs).softmax(0)
-    return (torch.stack(partials) * weights[..., None]).sum(0), torch.stack(
-        logs
-    ).logsumexp(0)
+    return _merge_partials(partials, logs, split)
 
 
 def _fp8__cpu_gbsa_forward(
@@ -3501,7 +3653,7 @@ def _fp8__cpu_gbsa_forward(
                 valid = int(sparse_cnt[kv_h, global_q_block].item())
                 k_rows = []
                 v_rows = []
-                seen = set()
+                block_ids = []
                 for i in range(valid):
                     logical = int(sparse_idx[kv_h, global_q_block, i].item())
                     if logical < 0 or logical > last_logical:
@@ -3523,12 +3675,8 @@ def _fp8__cpu_gbsa_forward(
                     )
                     k_rows.append(k_blk)
                     v_rows.append(v_blk)
-                    seen.add(logical)
-                if (
-                    case.residual_block_mode == 1
-                    and residual_size != 0
-                    and last_logical not in seen
-                ):
+                    block_ids.append(logical)
+                if case.residual_block_mode == 1 and residual_size != 0:
                     k_blk, v_blk = _fp8___gather_block_rows(
                         case,
                         k,
@@ -3542,6 +3690,7 @@ def _fp8__cpu_gbsa_forward(
                     )
                     k_rows.append(k_blk)
                     v_rows.append(v_blk)
+                    block_ids.append(last_logical)
                 if not k_rows:
                     continue
                 k_sel = torch.cat(k_rows, dim=0)  # [S, Dqk]
@@ -3551,14 +3700,11 @@ def _fp8__cpu_gbsa_forward(
                 task_id = (sum(int(q) for q in used_q[:b]) + t_local) * case.n2 + kv_h
                 fd_ranges = fd_block_ranges.get(task_id) if fd_block_ranges else None
                 if fp8_reference == "online" and fd_ranges:
-                    if len(k_rows) != valid:
-                        raise ValueError(
-                            "FD replay requires valid causal sparse indices"
-                        )
                     result, model_lse = _fp8__fp8_fd_attention(
                         q_tok,
                         k_rows,
                         v_rows,
+                        block_ids,
                         fd_ranges,
                         scale,
                         kv_base_tile,
@@ -3999,154 +4145,67 @@ def _fp8___fp8_flash_with_lse(
     return np.asarray(go, dtype=np.float32), lse
 
 
-def _fp8___compute_fd_bm(self, attention_inputs):
-    if not (int(attention_inputs.metadata[8]) & 1):
-        metadata_ranges(attention_inputs.metadata)
-        return None
-    query = _fp8___to_fp32_np(attention_inputs.query)
-    sparse_block_idx = _fp8___to_fp32_np(attention_inputs.sparse_block_idx).astype(
-        np.int32
-    )
-    sparse_block_count = _fp8___to_fp32_np(attention_inputs.sparse_block_count).astype(
-        np.int32
-    )
-    block_table = _fp8___to_fp32_np(attention_inputs.block_table).astype(np.int32)
+def _fp8___compute_fd_bm(self, attention_inputs, residual=0):
     q_seqlens = attention_inputs.q_seqlens
     kv_seqlens = attention_inputs.kv_seqlens
     q_storage_seqlens = attention_inputs.q_storage_seqlens or q_seqlens
     aux = attention_inputs.aux_attrs
     kv_heads = aux.kv_heads
-    group_size = aux.num_heads // kv_heads
-    scale = aux.scale
-    block_shape_y = aux.block_shape_y
-    sm_dtype = getattr(aux, "sm_dtype", bfloat16)
-    total_q, num_heads, head_dim = query.shape
-    top_k = int(sparse_block_idx.shape[2])
-
-    cu_q = [0]
-    for s in q_storage_seqlens:
-        cu_q.append(cu_q[-1] + int(s))
-    cu_kv = [0]
-    for s in kv_seqlens:
-        cu_kv.append(cu_kv[-1] + int(s))
-    # Must match AICPU: maxQSeqLen = max per-batch storage length from cu,
-    # NOT total Q tokens. Omitting it defaults to sparse.shape[1] and wrongly
-    # enables FD-BM on multi-batch cases where NPU keeps FD off (maxQ < totalQ).
-    max_q_seq_len = max(int(cu_q[i + 1] - cu_q[i]) for i in range(len(cu_q) - 1))
-    max_kv_seq_len = max(int(cu_kv[i + 1] - cu_kv[i]) for i in range(len(cu_kv) - 1))
-
-    counts = [
-        int(sparse_block_count[h, b * max_q_seq_len + row])
-        for b, length in enumerate(q_seqlens)
-        for row in range(int(length))
-        for h in range(kv_heads)
-    ]
-    plan = metadata_plan(attention_inputs.metadata, counts, group_size)
-    if not plan.enabled:
+    plan = _metadata_splits(attention_inputs.metadata, q_seqlens, kv_heads)
+    if not plan:
         return None
+    group_size = aux.num_heads // kv_heads
+    step = 256 if group_size <= 64 else 128
+    query = _fp8___to_fp32_np(attention_inputs.query)
     key = _fp8___to_fp32_np(attention_inputs.key)
     value = _fp8___to_fp32_np(attention_inputs.value)
-
-    lowest = np.float32(np.finfo(np.float32).min)
-    output = np.zeros((total_q, num_heads, head_dim), dtype=np.float32)
-    partial_o = np.zeros(
-        (plan.partial_task_num, group_size, head_dim), dtype=np.float32
-    )
-    partial_lse = np.full(
-        (plan.partial_task_num, 2, plan.fd_lse_sub_stride), lowest, dtype=np.float32
-    )
-
-    base_locations = []
-    q_storage_start = 0
-    for batch_idx, q_seqlen in enumerate(q_seqlens):
-        for local_q in range(int(q_seqlen)):
-            global_q = q_storage_start + local_q
-            for kv_head in range(kv_heads):
-                base_locations.append((batch_idx, global_q, local_q, kv_head))
-        q_storage_start += int(q_storage_seqlens[batch_idx])
-
-    row_split = min(group_size, ((group_size + 7) // 8 * 8) // 2)
-    for core in plan.core_ranges:
-        for task_slice in core.task_slices:
-            batch_idx, global_q, local_q, kv_head = base_locations[task_slice.base_task]
-            is_partial = task_slice.partial_task_id is not None
-            q_seqlen = int(q_seqlens[batch_idx])
-            kv_seqlen = int(kv_seqlens[batch_idx])
-            valid_topk = min(max(int(sparse_block_count[kv_head, global_q]), 0), top_k)
-            raw_begin = min(max(int(task_slice.raw_begin), 0), valid_topk)
-            raw_end = min(max(int(task_slice.raw_end), 0), valid_topk)
-            idx_row = sparse_block_idx[kv_head, global_q, raw_begin:raw_end]
-            causal_bound = (kv_seqlen - q_seqlen) + local_q
-            key_g, val_g, block_lens = self.gather_kv_blocks(
+    sparse_idx = attention_inputs.sparse_block_idx.cpu().numpy()
+    sparse_count = attention_inputs.sparse_block_count.cpu().numpy()
+    table = attention_inputs.block_table.cpu().numpy()
+    output = np.zeros_like(query, dtype=np.float32)
+    rows = _logical_rows(q_seqlens, q_storage_seqlens, kv_heads)
+    for task, (batch, local_q, global_q, head) in enumerate(rows):
+        aq, ak = int(q_seqlens[batch]), int(kv_seqlens[batch])
+        if ak < aq:
+            continue
+        visible = ak - aq + local_q + 1
+        count = int(sparse_count[head, global_q])
+        blocks = sparse_idx[head, global_q, :count]
+        if residual and visible % aux.block_shape_y:
+            blocks = np.append(blocks, visible // aux.block_shape_y)
+        split = plan.get(task, _WHOLE_ROW)
+        heads = slice(head * group_size, (head + 1) * group_size)
+        parts, logs = [], []
+        for lo, hi in split.intervals(blocks):
+            k, v, _ = self.gather_kv_blocks(
                 key,
                 value,
-                batch_idx,
-                kv_head,
-                idx_row,
-                block_table,
-                kv_seqlen,
-                causal_bound,
-                block_shape_y,
+                batch,
+                head,
+                blocks[lo:hi],
+                table,
+                ak,
+                visible - 1,
+                aux.block_shape_y,
             )
-            if key_g is not None:
-                step = 256 if group_size <= 64 else 128
-                block_lens = [
-                    min(step, key_g.shape[1] - i)
-                    for i in range(0, key_g.shape[1], step)
-                ]
-            q_start = kv_head * group_size
-            q_group = query[global_q, q_start : q_start + group_size, :]
-            if key_g is None:
-                partial_out = np.zeros((group_size, head_dim), dtype=np.float32)
-                partial_lse_rows = np.full((group_size,), lowest, dtype=np.float32)
-            else:
-                partial_out, partial_lse_rows = _fp8___fp8_flash_with_lse(
-                    self,
-                    q_group,
-                    key_g,
-                    val_g,
-                    scale,
-                    block_lens,
-                    sm_dtype,
-                    round_output=not is_partial,
-                )
-            if not is_partial:
-                output[global_q, q_start : q_start + group_size, :] = partial_out
+            if k is None:
                 continue
-            pid = int(task_slice.partial_task_id)
-            partial_o[pid] = partial_out
-            partial_lse[pid, 0, :row_split] = partial_lse_rows[:row_split]
-            partial_lse[pid, 1, : group_size - row_split] = partial_lse_rows[row_split:]
-
-    for base_task in plan.combine_base_tasks:
-        partial_start = plan.partial_start_by_base[base_task]
-        split_count = plan.partial_count_by_base[base_task]
-        lse_rows = np.empty((split_count, group_size), dtype=np.float32)
-        lse_rows[:, :row_split] = partial_lse[
-            partial_start : partial_start + split_count, 0, :row_split
-        ]
-        lse_rows[:, row_split:] = partial_lse[
-            partial_start : partial_start + split_count, 1, : group_size - row_split
-        ]
-        split_count_align = (split_count + 7) // 8 * 8
-        lse_aligned = np.full((split_count_align, group_size), lowest, dtype=np.float32)
-        lse_aligned[:split_count] = lse_rows
-        lse_max = np.max(lse_aligned, axis=0)
-        lse_sum = np.sum(
-            np.exp(lse_aligned - lse_max[None, :]).astype(np.float32), axis=0
-        )
-        global_lse = (np.log(lse_sum) + lse_max).astype(np.float32)
-        weights = np.exp(lse_rows - global_lse[None, :]).astype(np.float32)
-        combined = np.zeros((group_size, head_dim), dtype=np.float32)
-        for split in range(split_count):
-            combined = (
-                combined + partial_o[partial_start + split] * weights[split, :, None]
+            block_lens = [min(step, k.shape[1] - i) for i in range(0, k.shape[1], step)]
+            part, log = _fp8___fp8_flash_with_lse(
+                self,
+                query[global_q, heads],
+                k,
+                v,
+                aux.scale,
+                block_lens,
+                aux.sm_dtype,
+                round_output=False,
             )
-        _, global_q, _, kv_head = base_locations[base_task]
-        q_start = kv_head * group_size
-        output[global_q, q_start : q_start + group_size, :] = self._fp32_to_sm(
-            combined, sm_dtype
-        )
+            parts.append(part)
+            logs.append(log)
+        if parts:
+            out, _ = _merge_partials(parts, logs, split)
+            output[global_q, heads] = self._fp32_to_sm(out, aux.sm_dtype)
     return output
 
 
@@ -4173,7 +4232,7 @@ def _fp8__prepare_inputs(input_data, task_result):
 
 def _fp8__reference(input_data, fixture, truth, metadata):
     if fixture["s"]["mask"] == 3:
-        return _fp8__union_reference(input_data, fixture, truth)
+        return _fp8__union_reference(input_data, fixture, truth, metadata)
     kw = input_data.kwargs
     s = fixture["s"]
     if s["precision"] == 1:
@@ -4203,7 +4262,7 @@ def _fp8__reference(input_data, fixture, truth, metadata):
             _, gt = model.compute_output(inputs, True)
             return _fp8___numpy_to_torch(gt)
         inputs.metadata = metadata
-        fd_out = _fp8___compute_fd_bm(model, inputs)
+        fd_out = _fp8___compute_fd_bm(model, inputs, s["residual"])
         if fd_out is not None:
             return _fp8___numpy_to_torch(fd_out)
         bm, _ = model.compute_output(inputs, False)
@@ -4243,7 +4302,9 @@ def _fp8__reference(input_data, fixture, truth, metadata):
         fp8_reference="fp32" if truth else "online",
         kv_base_tile=512,
         model_softmax_dtype=torch.float32,
-        fd_block_ranges=None if truth else metadata_ranges(metadata),
+        fd_block_ranges=None
+        if truth
+        else _metadata_splits(metadata, s["q_lengths"], s["kv_heads"]),
     )
     out = out.float() if truth else out.to(DTYPES[s["out_dtype"]]).float()
     return (out, lse) if s["lse"] else out
@@ -4465,10 +4526,6 @@ def _fp8__initialize_inputs(input_data, task_result):
     return s
 
 
-# Union reference adapted from current_gbsa_atk_sets/union/A5/union_a5.py.
-_fp8__SUPPORTED_UNION_SIZE = 8
-
-
 def _fp8___union_as_tensor(value):
     if isinstance(value, torch.Tensor):
         return value.cpu()
@@ -4604,14 +4661,15 @@ def _fp8___union__reference_group(scores, values, visible, tile, dtype, scale):
     )
 
 
-def _fp8__union_reference(data, fixture, benchmark):
+def _fp8__union_reference(data, fixture, benchmark, metadata=None):
     """BM models tiled online attention; GT uses per-token CPU FP64 attention."""
     kw = data.kwargs
     groups, selections, unions, q_lens, kv_lens, kv_cap = fixture["union"]
-    output_dtype = fixture["s"]["out_dtype"]
+    s = fixture["s"]
+    output_dtype = s["out_dtype"]
     layout_q = kw.get("layoutQ", "TND")
     layout_kv = kw.get("layoutKv", "PA_BBND")
-    quant = int(kw["quantType"]) == 5
+    quant = s["quant_type"] == 5
     dtype = (
         torch.float8_e4m3fn
         if quant
@@ -4630,7 +4688,7 @@ def _fp8__union_reference(data, fixture, benchmark):
     kv_heads = _fp8___union__kv_heads_from_shape(layout_kv, key.shape)
     group_size = heads // kv_heads
     q = _fp8___union_logical_q(q_phys, layout_q, batch, qs)
-    block_y = int(kw["blockShape"][1])
+    block_x, block_y = s["block_x"], s["block_y"]
     table_all = kw["blockTableOptional"]
 
     output = torch.zeros(batch, qs, heads, dim)
@@ -4653,22 +4711,13 @@ def _fp8__union_reference(data, fixture, benchmark):
             for tensor in (key, value)
         )
 
-    # Host tiling uses the packed Q rows (union size times GQA group).
-    packed_rows = _fp8__SUPPORTED_UNION_SIZE * group_size
-    if quant:
-        tile = 128 if packed_rows <= 64 else 256
-    elif packed_rows <= 32 and dim <= 128:
-        tile = 512
-    elif packed_rows <= 64:
-        tile = 256
-    else:
-        tile = 128
-
+    tile = _union_kv_tile(group_size, block_x, dim, s["quant_type"])
+    splits = {} if benchmark else _metadata_splits(metadata, q_lens, kv_heads, block_x)
     for (kv_h, g), union in unions.items():
         if not union:
             continue
         b, start = groups[g]
-        stop = min(start + _fp8__SUPPORTED_UNION_SIZE, q_lens[b])
+        stop = min(start + block_x, q_lens[b])
         head0, head1 = kv_h * group_size, (kv_h + 1) * group_size
         key_h, value_h = gather(b, kv_h)
         positions = (
@@ -4685,8 +4734,17 @@ def _fp8__union_reference(data, fixture, benchmark):
             slots = torch.arange(stop - start)[:, None]
             visible = ((masks[None, :] >> slots) & 1) != 0
             visible = visible.repeat_interleave(group_size, dim=0)
-            result, result_lse = _fp8___union__reference_group(
-                scores, value_h[kv_pos], visible, tile, dtype, float(kw["scaleValue"])
+            result, result_lse = _replay_union_group(
+                _fp8___union__reference_group,
+                splits.get(g * kv_heads + kv_h, _WHOLE_ROW),
+                union,
+                block_y,
+                scores,
+                value_h[kv_pos],
+                visible,
+                tile,
+                dtype,
+                float(kw["scaleValue"]),
             )
             output[b, start:stop, head0:head1] = result.reshape(
                 stop - start, group_size, dim
@@ -4892,40 +4950,6 @@ def _mxfp8___legacy_kernel_probabilities(c, score, maximum, p_scale):
     return local_sum, probability
 
 
-def _mxfp8__partitions(metadata, counts):
-    # Same public v8 split protocol as the retained authorized FD reference.
-    m = [int(v) for v in metadata]
-    if len(m) != 1024 or m[1] != 8 or m[4] != len(counts):
-        raise ValueError("Unexpected metadata protocol/task count")
-    if not m[8] & 1:
-        return [[(0, n)] for n in counts]
-    if not 0 < m[5] <= 32:
-        raise ValueError("Invalid FD active core count")
-    ranges = [[] for _ in counts]
-    for core in range(m[5]):
-        start, end, first, last = m[16 + 4 * core : 20 + 4 * core]
-        if not 0 <= start < end <= len(counts):
-            raise ValueError("FD task range")
-        for task in range(start, end):
-            lo = first if task == start else 0
-            hi = last if task + 1 == end else max(1, counts[task])
-            if not 0 <= lo < hi <= max(1, counts[task]):
-                raise ValueError("FD block range")
-            ranges[task].append((lo, hi))
-    for n, parts in zip(counts, ranges):
-        end = 0
-        for lo, hi in sorted(parts):
-            if lo != end:
-                raise ValueError("FD coverage has gap/overlap")
-            end = hi
-        if end != max(1, n):
-            raise ValueError("FD coverage is incomplete")
-    return [
-        [(min(lo, n), min(hi, n)) for lo, hi in sorted(parts)]
-        for n, parts in zip(counts, ranges)
-    ]
-
-
 def _mxfp8__kv_tile(c):
     """Select the pinned capacity tier from input head grouping alone."""
     return 512 if c.group <= 32 else 256
@@ -4946,20 +4970,10 @@ def _mxfp8__evaluate(c, f, kind, metadata=None, schedule=None, return_lse=True):
     )
     if kind == "truth":
         q, k, v = q.double(), k.double(), v.double()
-    compact = [
-        int(f["counts"][h, b * c.sq + qi]) + int(c.implicit_tail_tokens(b, qi) > 0)
-        for b in range(c.batch)
-        for qi in range(uq[b])
-        for h in range(c.nkv)
-    ]
-    parts = (
-        schedule
-        if schedule is not None
-        else (
-            _mxfp8__partitions(metadata, compact)
-            if kind == "fd"
-            else [[(0, n)] for n in compact]
-        )
+    splits = (
+        _metadata_splits(metadata, uq, c.nkv)
+        if kind == "fd" and schedule is None
+        else {}
     )
     result = []
     result_lse = []
@@ -4985,7 +4999,14 @@ def _mxfp8__evaluate(c, f, kind, metadata=None, schedule=None, return_lse=True):
                             torch.tensor([visible // c.block_y], dtype=torch.long),
                         ]
                     )
-                for begin, end in parts[base + qi * c.nkv + h]:
+                task = base + qi * c.nkv + h
+                split = splits.get(task, _WHOLE_ROW)
+                intervals = (
+                    schedule[task]
+                    if schedule is not None
+                    else split.intervals(all_blocks)
+                )
+                for begin, end in intervals:
                     blocks = all_blocks[begin:end]
                     tokens = (
                         blocks[:, None] * c.block_y + torch.arange(c.block_y)
@@ -5036,7 +5057,12 @@ def _mxfp8__evaluate(c, f, kind, metadata=None, schedule=None, return_lse=True):
                         maximum = newmax
                     po.append(numerator / denominator[:, None])
                     lses.append(maximum + denominator.log())
-                if po:
+                if po and split.l1:
+                    merged, log = _merge_partials(po, lses, split)
+                    output[row, heads] = merged
+                    if return_lse:
+                        lse_output[row, heads, 0] = log
+                elif po:
                     weight = torch.stack(lses).softmax(0)
                     output[row, heads] = (torch.stack(po) * weight[..., None]).sum(0)
                     if return_lse:
@@ -5589,13 +5615,11 @@ def _a8c4___reference_non_fd(c, data, p_exp, lse_log):
     return (out, lse) if c["lse"] else (out,)
 
 
-def _a8c4___reference_fd(c, data, metadata, p_exp):
+def _a8c4___reference_fd(c, data, splits, p_exp):
     """FP32 local online chains and LSE-weighted merge from input split ranges."""
     bsz, sq, sk, heads, group = (
         c[k] for k in ("batch", "q_len", "kv_len", "kv_heads", "group")
     )
-    assert metadata[0] == 0x5341534D and metadata[1] == 8
-    assert metadata[4] == sum(c["q_lengths"]) * heads
     tile_blocks = _a8c4__a8c4_tile_blocks(group)
     result = torch.zeros(bsz, sq, heads * group, 128, dtype=torch.float32)
     lse = torch.full((bsz, heads * group, sq), EMPTY_LSE, dtype=torch.float32)
@@ -5642,24 +5666,8 @@ def _a8c4___reference_fd(c, data, metadata, p_exp):
                 count = int(data["counts"][h, b * sq + q])
                 if count == 0:
                     continue
-                intervals = []
-                for core in range(metadata[5]):
-                    first, last, begin, end = metadata[16 + 4 * core : 20 + 4 * core]
-                    if first <= task < last:
-                        intervals.append(
-                            (
-                                begin if task == first else 0,
-                                end if task + 1 == last else count,
-                            )
-                        )
-                intervals = sorted(
-                    (begin, end) for begin, end in intervals if begin < end
-                )
-                assert intervals and intervals[0][0] == 0 and intervals[-1][1] == count
-                assert all(
-                    end == begin
-                    for (_, end), (begin, _) in zip(intervals, intervals[1:])
-                )
+                blocks = data["indices"][h, b * sq + q, :count]
+                intervals = splits.get(task, _WHOLE_ROW).intervals(blocks)
                 parts, logs = zip(
                     *(partial(b, h, q, begin, end) for begin, end in intervals)
                 )
@@ -5689,8 +5697,9 @@ def _a8c4__aiv_p_exp(exponent):
 
 def _a8c4__atk_benchmark(c, data, metadata, *, p_exp=None, lse_log=torch.log):
     """Return the ATK benchmark, optionally using AIV Exp for the FP8 P numerator."""
-    if metadata[8] & 1:
-        return _a8c4___reference_fd(c, data, metadata, p_exp)
+    splits = _metadata_splits(metadata, c["q_lengths"], c["kv_heads"])
+    if splits:
+        return _a8c4___reference_fd(c, data, splits, p_exp)
     return _a8c4___reference_non_fd(c, data, p_exp, lse_log)
 
 
@@ -5829,7 +5838,7 @@ def _a8c4__reference(input_data, fixture, truth, metadata):
         outputs = _a8c4__atk_benchmark(
             c,
             data,
-            metadata.tolist(),
+            metadata,
             p_exp=_a8c4__aiv_p_exp if npu else None,
             lse_log=(lambda x: torch.log(x.to("npu")).cpu()) if npu else torch.log,
         )

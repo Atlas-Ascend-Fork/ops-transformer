@@ -168,11 +168,11 @@ aclnnStatus aclnnGenericBlockSparseAttention(
       <td>输入</td>
       <td>AI CPU算子aclnnGenericBlockSparseAttentionMetadata的分核结果。</td>
       <td>
-        必须传入。由aclnnGenericBlockSparseAttentionMetadata生成，每次调用须重新生成。
+        必须传入。由aclnnGenericBlockSparseAttentionMetadata生成，每次调用须重新生成；输出容量计算方式见<a href="../../generic_block_sparse_attention_metadata/docs/aclnnGenericBlockSparseAttentionMetadata.md">aclnnGenericBlockSparseAttentionMetadata</a>。
       </td>
       <td>INT32</td>
       <td>ND</td>
-      <td>(1024,)</td>
+      <td>(N,), N ≥ 1024</td>
       <td>×</td>
     </tr>
     <tr>
@@ -621,7 +621,7 @@ aclnnStatus aclnnGenericBlockSparseAttention(
 - <term>Ascend 950PR&950DT系列产品</term> `A8C8`（`quantType=6`）使用Q32/KV512或Q64/KV256完整tile路径：Q为TND/`BSND`/BNSD，KV为同布局dense或`PA_BBND`/`PA_BNBD`（页大小128），D=192/256且blockShape=[1,4/8/16/32/64/128]，groupSize=1～64，softmaxPrecision=0（FLOAT32 S），可选输出FLOAT32 LSE；D128不支持。完整条件见`A8C8`量化契约，`residualBlockMode=0/1`，不满足完整tile条件直接报不支持。
 - <term>Ascend 950PR&950DT系列产品</term> 常规FP8（quantType=5，maskType≠3）：`headDim`仅支持128，`maskType=1`、`residualBlockMode=0`、`blockShape=[1,Y]`（`1≤Y≤128`）。FP8 Union见上条Union约束；Union不支持 `quantType=6`。
 - <term>Ascend 950PR&950DT系列产品</term> 常规FP8（`quantType=5`、`maskType=1`）高精模式（`softmaxPrecision=0`）仅支持 `headDim=128` 和 `1≤groupSize≤16`。Q/KV支持 `TND/TND`、`BSND/BSND`、`BNSD/BNSD`，以及上述三种Q布局分别搭配 `PA_BBND` 或 `PA_BNBD`。`returnSoftmaxlse` 支持0或1。低精模式（`softmaxPrecision=1`）仅支持 `TND/PA_BBND`，且关闭LSE。
-- <term>Atlas A2系列产品</term>和<term>Atlas A3系列产品</term>的INT8全量化场景：`quantType=7`，Q/K/V的数据类型为INT8；`headDim`为1～256，Q head数必须是KV head数的整数倍，分组大小为1～128；Q支持TND、BSND、BNSD，KV为与Q相同的非PA布局或PA_BBND/PA_BNBD；PA的`blockSize=128`；`blockShape=[1,Y]`，Y为1、2、4、8、16、32、64、128；`maskType=0/1`、`residualBlockMode=0/1`、`softmaxPrecision=0`。mode=1隐式追加可见范围末尾的不完整块，不占用topK及`sparseBlockCount`。
+- <term>Atlas A2系列产品</term>和<term>Atlas A3系列产品</term>的 INT8 全量化使用 `quantType=7`，Q/K/V 的数据类型均为 INT8。`headDim` 仅支持 128 或 256。Q 的 head 数必须是 KV 的 head 数的整数倍，分组大小为 1～16。Q 支持 TND、BSND、BNSD，KV 支持与 Q 相同的非 PA 布局或 PA_BBND/PA_BNBD，PA 的 `blockSize=128`。稀疏块形状为 `blockShape=[1,Y]`，Y 支持 4、8、16、32、64、128。`maskType` 和 `residualBlockMode` 均支持 0 或 1，`softmaxPrecision=0`。mode=1隐式追加可见范围末尾的不完整块，不占用topK及`sparseBlockCount`。
 <!-- end id12 -->
 <!-- npu="950,A3,910b" id13 -->
 - 稀疏索引最后一维容量：<term>Atlas A2系列产品</term>和<term>Atlas A3系列产品</term>非量化和INT8全量化支持1～INT32_MAX，<term>Ascend 950PR&950DT系列产品</term>非量化FLOAT16/BFLOAT16、A8C8及常规FP8（含FP8 Union）支持1～INT32_MAX；容量均须不小于稀疏块有效计数的最大值。
@@ -1244,7 +1244,6 @@ int main()
   std::vector<int64_t> blockTableShape = {B, maxBlocks};
   std::vector<int64_t> cuSeqQShape = {B + 1};
   std::vector<int64_t> sequsedKvShape = {B};
-  std::vector<int64_t> metadataShape = {1024};
   std::vector<int64_t> attnOutShape = {T, qHeadNum, D};
 
   void* qDeviceAddr = nullptr;
@@ -1285,7 +1284,6 @@ int main()
   std::iota(blockTableHostData.begin(), blockTableHostData.end(), 0);
   std::vector<int64_t> cuSeqQHostData = {0, S1};
   std::vector<int32_t> sequsedKvHostData = {static_cast<int32_t>(S2)};
-  std::vector<int32_t> metadataHostData(1024, 0);
   std::vector<uint16_t> attnOutHostData = MakeFp16Data(attnOutSize, 0.0f);
 
   // Causal-like sparse window: keep up to topK trailing KV blocks per Q token.
@@ -1312,8 +1310,6 @@ int main()
   ret = CreateAclTensor(sparseCountHostData, sparseCountShape, &sparseCountDeviceAddr, aclDataType::ACL_INT32,
                         &sparseCount);
   CHECK_RET(ret == ACL_SUCCESS, return ret);
-  ret = CreateAclTensor(metadataHostData, metadataShape, &metadataDeviceAddr, aclDataType::ACL_INT32, &metadata);
-  CHECK_RET(ret == ACL_SUCCESS, return ret);
   ret = CreateAclTensor(cuSeqQHostData, cuSeqQShape, &cuSeqQDeviceAddr, aclDataType::ACL_INT64, &cuSeqQ);
   CHECK_RET(ret == ACL_SUCCESS, return ret);
   ret = CreateAclTensor(sequsedKvHostData, sequsedKvShape, &sequsedKvDeviceAddr, aclDataType::ACL_INT32, &sequsedKv);
@@ -1330,6 +1326,19 @@ int main()
 
   char layoutQ[] = "TND";
   char layoutKv[] = "PA_BBND";
+
+  // 按推荐安全容量公式直接申请设备侧输出 metadata Tensor（无需清零或 H2D 拷贝）。
+  const int64_t totalQ = totalQBlocks * blockShapeX;
+  const int64_t metadataCapacity =
+      std::max<int64_t>(1024, 1024 * kvHeadNum * (B + (totalQ + 4095) / 4096));
+  const int64_t metadataShape[] = {metadataCapacity};
+  const int64_t metadataStride[] = {1};
+  ret = aclrtMalloc(&metadataDeviceAddr, static_cast<size_t>(metadataCapacity) * sizeof(int32_t),
+                    ACL_MEM_MALLOC_HUGE_FIRST);
+  CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclrtMalloc metadata failed. ERROR: %d\n", ret); return ret);
+  metadata = aclCreateTensor(metadataShape, 1, aclDataType::ACL_INT32, metadataStride, 0, aclFormat::ACL_FORMAT_ND,
+                             metadataShape, 1, metadataDeviceAddr);
+  CHECK_RET(metadata != nullptr, LOG_PRINT("aclCreateTensor metadata failed\n"); return -1);
 
   // 3. 先调用 Metadata，再调用主算子
   uint64_t metadataWorkspaceSize = 0;

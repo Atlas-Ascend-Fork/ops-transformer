@@ -12,6 +12,7 @@
 #include "../op_kernel/arch22/gbsa_full_quant_utils.hpp"
 #include "../op_kernel/arch92/generic_block_sparse_attention_tilingkey_arch92.h"
 #include "../op_kernel/arch92/gbsa_layout_utils_arch92.hpp"
+#include "../op_kernel/generic_block_sparse_attention_metadata_kernel.h"
 #include <initializer_list>
 #include <cmath>
 #include <cstring>
@@ -86,9 +87,6 @@ constexpr int SEQUSED_Q_INDEX = 13;
 constexpr int SEQUSED_KV_INDEX = 14;
 constexpr int BLOCK_TABLE_INDEX = 15;
 
-// Must match METADATA_TOTAL_SIZE in the AICPU / kernel metadata protocol.
-constexpr uint32_t GBSA_METADATA_TOTAL_SIZE = 1024U;
-
 constexpr int ATTENTION_OUT_INDEX = 0;
 
 constexpr int TND_DIM_T = 0;
@@ -142,7 +140,6 @@ constexpr uint32_t GBSA_TILE_SIZE_32 = 32U;
 constexpr uint32_t GBSA_TILE_SIZE_64 = 64U;
 constexpr uint32_t GBSA_TILE_SIZE_128 = 128U;
 constexpr uint32_t GBSA_TILE_SIZE_256 = 256U;
-constexpr uint32_t GBSA_TILE_SIZE_384 = 384U;
 constexpr uint32_t GBSA_TILE_SIZE_512 = 512U;
 constexpr int64_t GBSA_QUANT_TYPE_NONE = 0;
 constexpr int64_t GBSA_QUANT_TYPE_FULL = 5;
@@ -172,8 +169,6 @@ constexpr uint64_t GBSA_A8C4_TILING_OFFSET = 1000000000000ULL;
 constexpr uint64_t GBSA_MXFP4_TILING_OFFSET = 6000000000ULL;
 constexpr int64_t GBSA_WIN_DISABLED = -1;
 constexpr float GBSA_DST_TYPE_MAX_DISABLED = 0.0f;
-constexpr uint32_t GSA_FD_MAX_ACTIVE_CORE_NUM = 32U;        // Maximum AIC cores used by FD.
-constexpr uint32_t GSA_FD_MAX_COMBINE_TASK_NUM = 32U;       // Maximum FD combine tasks.
 constexpr uint32_t GSA_FD_BASE_TASK_GATE_NUMERATOR = 3U;    // Numerator of the FD base-task gate ratio.
 constexpr uint32_t GSA_FD_BASE_TASK_GATE_DENOMINATOR = 10U; // Denominator of the FD base-task gate ratio.
 constexpr uint64_t GSA_FD_WORKSPACE_ALIGNMENT = 512U;       // FD workspace alignment in bytes.
@@ -203,6 +198,15 @@ ge::graphStatus GBSATiling::GetNpuInfo(gert::TilingContext* context)
     socVer_ = static_cast<uint32_t>(ascendcPlatform.GetSocVersion());
     const auto arch = ascendcPlatform.GetCurNpuArch();
     isArch92_ = arch == NpuArch::DAV_9201 || arch == NpuArch::DAV_9202;
+    if (socVer_ == SOC_VER_950_CODE || arch == NpuArch::DAV_3510) {
+        scheduleArch_ = GbsaSchedule::ScheduleArch::ARCH35;
+    } else if (!isArch92_ && (arch == NpuArch::DAV_2201 ||
+                              socVer_ == static_cast<uint32_t>(platform_ascendc::SocVersion::ASCEND910B) ||
+                              socVer_ == static_cast<uint32_t>(platform_ascendc::SocVersion::ASCEND910_93))) {
+        scheduleArch_ = GbsaSchedule::ScheduleArch::ARCH22;
+    } else {
+        scheduleArch_ = GbsaSchedule::ScheduleArch::LEGACY;
+    }
     if (isArch92_) {
         ascendcPlatform.GetCoreMemSize(platform_ascendc::CoreMemType::UB, arch92UbCapacity_);
         ascendcPlatform.GetCoreMemSize(platform_ascendc::CoreMemType::L1, arch92L1Capacity_);
@@ -1106,29 +1110,39 @@ ge::graphStatus GBSATiling::CalculateWorkSpace(gert::TilingContext* context)
         tilingData_->set_unionIoPackORowStride(0U);
     }
     uint64_t userWorkspaceSize = pipelineWorkspaceSize;
+    const bool unifiedSchedule = GbsaSchedule::UsesUnifiedSections(quantType_, maskType_, scheduleArch_);
     if (fdStaticEnabled_) {
-        // saTotalTaskNum * 10 < physicalAicNum * 3.
-        const uint32_t maxNonEmptyBaseTaskNum =
-            aicNum_ == 0U ? 0U :
-                            std::min(GSA_FD_MAX_COMBINE_TASK_NUM, (aicNum_ * GSA_FD_BASE_TASK_GATE_NUMERATOR - 1U) /
-                                                                      GSA_FD_BASE_TASK_GATE_DENOMINATOR);
-        const uint32_t maxActiveCoreNum = std::min(aicNum_, GSA_FD_MAX_ACTIVE_CORE_NUM);
-        // The base-task intervals and active-core intervals are two continuous
-        // partitions of the same flat task range, count is bounded by Bmax + Cmax - 1.
-        fdPartialCapacity_ = maxNonEmptyBaseTaskNum == 0U || maxActiveCoreNum == 0U ?
-                                 0U :
-                                 maxNonEmptyBaseTaskNum + maxActiveCoreNum - 1U;
-        // The 1:1 A6 kernel stores all rows in one LSE slice. The other paths use two sub-block slices.
+        if (unifiedSchedule) {
+            const auto profile =
+                GbsaSchedule::GetScheduleProfile(quantType_, groupSize_, embeddingSize_, maskType_, scheduleArch_,
+                                                 kvHeads_, blockShapeX_, softmaxPrecision_);
+            const uint64_t maxSingleBatchQ = layoutQ_ == "TND" ? totalQTokens_ : qSeqCapacity_;
+            const uint64_t maxSingleBatchKv =
+                isPaged_ ? static_cast<uint64_t>(maxBlocksPerBatch_) * blockSize_ :
+                           (layoutKv_ == "TND" ? totalKvTokens_ : static_cast<uint64_t>(kvSeqCapacity_));
+            fdPartialCapacity_ = GbsaMetadata::CalcPartialCapacity(profile, maxSingleBatchQ, maxSingleBatchKv,
+                                                                   groupSize_, embeddingSize_, aicNum_, blockShapeY_);
+        } else {
+            const uint32_t maxActiveCores = std::min(aicNum_, GbsaMetadata::MAX_FD_ACTIVE_CORE_NUM);
+            // GetNpuInfo has validated aicNum_ > 0. FD requires saTotalTaskNum * 10 < aicNum_ * 3.
+            const uint64_t taskLimit = (static_cast<uint64_t>(aicNum_) * GSA_FD_BASE_TASK_GATE_NUMERATOR - 1U) /
+                                       GSA_FD_BASE_TASK_GATE_DENOMINATOR;
+            const uint32_t maxSplitTasks = static_cast<uint32_t>(std::min<uint64_t>(maxActiveCores, taskLimit));
+            fdPartialCapacity_ = maxSplitTasks == 0U ? 0U : maxSplitTasks + maxActiveCores - 1U;
+        }
+        // The 1:1 A6 kernel stores all rows in one LSE slice.
         const uint32_t subBlocks = isArch92_ ? 1U : 2U;
-        const uint32_t lseRows = (groupSize_ + subBlocks - 1U) / subBlocks;
-        fdLseSubStride_ = AlignUp(lseRows, 8U);
+        const uint32_t partialRows = maskType_ == GBSA_MASK_TYPE_UNION ? groupSize_ * blockShapeX_ : groupSize_;
+        fdLseSubStride_ = static_cast<uint32_t>(
+            isArch92_ ? AlignUp(partialRows, 8U) :
+                        GbsaSchedule::CalcPartialLseSubStride(partialRows, maskType_ == GBSA_MASK_TYPE_UNION));
         fdPartialLseOffset_ = AlignUp(pipelineWorkspaceSize, GSA_FD_WORKSPACE_ALIGNMENT);
         const uint64_t partialLseSize =
             static_cast<uint64_t>(fdPartialCapacity_) * subBlocks * fdLseSubStride_ * sizeof(float);
         fdPartialOOffset_ = AlignUp(fdPartialLseOffset_ + partialLseSize, GSA_FD_WORKSPACE_ALIGNMENT);
         const uint64_t fdPartialOStride = AlignUp(embeddingSize_, 16U);
         const uint64_t partialOSize =
-            static_cast<uint64_t>(fdPartialCapacity_) * groupSize_ * fdPartialOStride * sizeof(float);
+            static_cast<uint64_t>(fdPartialCapacity_) * partialRows * fdPartialOStride * sizeof(float);
         if (fdPartialOOffset_ > std::numeric_limits<uint64_t>::max() - partialOSize) {
             OPS_REPORT_VECTOR_INNER_ERR("GenericBlockSparseAttention", "Flash Decoding workspace size overflow.");
             return ge::GRAPH_FAILED;
@@ -1141,6 +1155,13 @@ ge::graphStatus GBSATiling::CalculateWorkSpace(gert::TilingContext* context)
     }
     workSpaceSize_ = libapiSize_ + userWorkspaceSize;
 
+    // Mixed SyncAll requires the full AIC/AIV launch to be resident across section barriers.
+    if (unifiedSchedule) {
+        constexpr uint32_t batchScheduleMode = 1U;
+        if (context->SetScheduleMode(batchScheduleMode) != ge::GRAPH_SUCCESS) {
+            return ge::GRAPH_FAILED;
+        }
+    }
     context->SetBlockDim(blockDim_);
     size_t* workspaceArray = context->GetWorkspaceSizes(1);
     if (workspaceArray != nullptr) {
@@ -1152,26 +1173,28 @@ ge::graphStatus GBSATiling::CalculateWorkSpace(gert::TilingContext* context)
 
 ge::graphStatus GBSATiling::CheckMetadata(gert::TilingContext* context)
 {
-    // Metadata is required: INT32, 1D, fixed size. Content is filled by AICPU and not re-checked here.
+    // Use the supplied tensor length as the device-side bound, independently of its contents.
     const gert::StorageShape* metadataShape = context->GetOptionalInputShape(METADATA_INDEX);
     if (metadataShape == nullptr) {
         OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context->GetNodeName(), "metadata", "nullptr",
                                               "metadata must be provided");
         return ge::GRAPH_FAILED;
     }
-    if (metadataShape->GetStorageShape().GetDimNum() != 1) {
-        OP_LOGE_FOR_INVALID_SHAPEDIMS_WITH_REASON(
-            context->GetNodeName(), "metadata",
-            ("dimNum=" + std::to_string(metadataShape->GetStorageShape().GetDimNum())).c_str(), "metadata must be 1D");
+    const auto& shape = metadataShape->GetOriginShape();
+    if (shape.GetDimNum() != 1) {
+        OP_LOGE_FOR_INVALID_SHAPEDIMS_WITH_REASON(context->GetNodeName(), "metadata",
+                                                  ("dimNum=" + std::to_string(shape.GetDimNum())).c_str(),
+                                                  "metadata must be 1D");
         return ge::GRAPH_FAILED;
     }
-    const int64_t metadataSize = metadataShape->GetStorageShape().GetDim(0);
-    if (metadataSize != static_cast<int64_t>(GBSA_METADATA_TOTAL_SIZE)) {
-        OP_LOGE_FOR_INVALID_SHAPEDIMS_WITH_REASON(
-            context->GetNodeName(), "metadata", ("dim0=" + std::to_string(metadataSize)).c_str(),
-            ("the dim 0 of metadata must be " + std::to_string(GBSA_METADATA_TOTAL_SIZE)).c_str());
+    const int64_t metadataSize = shape.GetDim(0);
+    if (!GbsaMetadata::IsValidMetadataCapacity(metadataSize)) {
+        OP_LOGE_FOR_INVALID_SHAPEDIMS_WITH_REASON(context->GetNodeName(), "metadata",
+                                                  ("dim0=" + std::to_string(metadataSize)).c_str(),
+                                                  "metadata capacity must be at least 1024 INT32 elements");
         return ge::GRAPH_FAILED;
     }
+    tilingData_->set_metadataCapacity(static_cast<uint64_t>(metadataSize));
     auto metadataDesc = context->GetOptionalInputDesc(METADATA_INDEX);
     if (metadataDesc == nullptr) {
         OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context->GetNodeName(), "metadata", "nullptr",
@@ -1586,12 +1609,12 @@ ge::graphStatus GBSATiling::CheckInt8Config(gert::TilingContext* context)
                                               "INT8 quantization requires quantType=7");
         return ge::GRAPH_FAILED;
     }
-    if (embeddingSize_ != 128U && embeddingSize_ != 256U) {
+    if (!GbsaSchedule::IsArch22Int8HeadDimSupported(embeddingSize_)) {
         OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context->GetNodeName(), "headDim", std::to_string(embeddingSize_).c_str(),
                                               "INT8 quantization requires headDim=128 or 256");
         return ge::GRAPH_FAILED;
     }
-    if (groupSize_ > 16U) {
+    if (groupSize_ > GbsaSchedule::ARCH22_INT8_MAX_GROUP_SIZE) {
         OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context->GetNodeName(), "groupSize", std::to_string(groupSize_).c_str(),
                                               "INT8 quantization requires GQA group size <= 16");
         return ge::GRAPH_FAILED;
@@ -1617,7 +1640,7 @@ ge::graphStatus GBSATiling::CheckInt8Config(gert::TilingContext* context)
                                               "INT8 quantization requires blockShapeX=1");
         return ge::GRAPH_FAILED;
     }
-    if (blockShapeY_ < 4U || blockShapeY_ > 128U || (blockShapeY_ & (blockShapeY_ - 1U)) != 0U) {
+    if (!GbsaSchedule::IsArch22Int8BlockYSupported(blockShapeY_)) {
         OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context->GetNodeName(), "blockShapeY",
                                               std::to_string(blockShapeY_).c_str(),
                                               "INT8 quantization requires a power-of-two blockShapeY in [4,128]");
@@ -1640,8 +1663,8 @@ ge::graphStatus GBSATiling::CheckInt8Config(gert::TilingContext* context)
                                               "INT8 quantization requires softmaxPrecision=0 (FP32 Softmax)");
         return ge::GRAPH_FAILED;
     }
-    // Reuse the FP16 metadata split-K schedule and FP32 partial-output merge.
-    fdStaticEnabled_ = topK_ >= 12U;
+    // Unified Arch22 INT8 always enables split-KV scheduling.
+    fdStaticEnabled_ = true;
     return ge::GRAPH_SUCCESS;
 }
 
@@ -1752,37 +1775,8 @@ ge::graphStatus GBSATiling::CheckMxfp4Config(gert::TilingContext* context)
     if (isPaged_ && ParseMxPagedScaleStrides(context) != ge::GRAPH_SUCCESS) {
         return ge::GRAPH_FAILED;
     }
-    fdStaticEnabled_ = topK_ >= 12U;
-    if (groupSize_ <= 16U && (embeddingSize_ == 128U || embeddingSize_ == 256U) &&
-        totalQTokens_ * kvHeads_ < blockDim_ && topK_ <= 64U) {
-        fdStaticEnabled_ = false;
-        blockDim_ = static_cast<uint32_t>(std::max<uint64_t>(1U, totalQTokens_ * kvHeads_));
-    }
-    if (!fdStaticEnabled_ && (embeddingSize_ == 128U || embeddingSize_ == 256U) && groupSize_ <= 16U &&
-        totalQTokens_ * kvHeads_ <= 2U * aicNum_) {
-        blockDim_ = static_cast<uint32_t>(
-            std::max<uint64_t>(1U, std::min<uint64_t>(blockDim_, (totalQTokens_ * kvHeads_ + 1U) / 2U)));
-    }
-    // Select the launch grid before per-core workspaces are sized.
-    const uint64_t storedTasks = totalQTokens_ * kvHeads_;
-    const uint64_t kvCapacity = isPaged_ ? static_cast<uint64_t>(maxBlocksPerBatch_) * blockSize_ :
-                                           (layoutKv_ == "TND" ? totalKvTokens_ : kvSeqCapacity_);
-    const bool shortQuery = layoutQ_ == "TND" ? qBlockNum_ <= 8ULL * batch_ : qSeqCapacity_ <= 8U;
-    // The sparse-list width and dense storage separately bound selected tokens.
-    // If either fits one KV tile, the metadata scheduler cannot create FD work.
-    const uint64_t listTokens = static_cast<uint64_t>(topK_) * blockShapeY_;
-    const bool oneTileStorage =
-        !isPaged_ && kvCapacity <= 512U && ((kvCapacity + blockShapeY_ - 1U) / blockShapeY_) * blockShapeY_ <= 512U;
-    if ((!fdStaticEnabled_ || oneTileStorage || listTokens <= 512U) && shortQuery && groupSize_ <= 16U &&
-        residualBlockMode_ == GBSA_RESIDUAL_BLOCK_MODE_NONE && blockShapeX_ == 1U &&
-        (embeddingSize_ == 192U || embeddingSize_ == 256U) && storedTasks > 0U && storedTasks < blockDim_) {
-        blockDim_ = static_cast<uint32_t>(storedTasks);
-    }
-    if (!fdStaticEnabled_ && residualBlockMode_ == GBSA_RESIDUAL_BLOCK_MODE_NONE && groupSize_ <= 16U &&
-        (embeddingSize_ == 192U || embeddingSize_ == 256U) && blockShapeX_ == 1U && shortQuery && kvCapacity <= 512U &&
-        static_cast<uint64_t>(topK_) * blockShapeY_ <= 512U && storedTasks > 0U && storedTasks <= aicNum_) {
-        blockDim_ = static_cast<uint32_t>(storedTasks);
-    }
+    // Unified L1/L2/L3 sections own core assignment and require all physical AICs to be launched.
+    fdStaticEnabled_ = true;
     return ge::GRAPH_SUCCESS;
 }
 
@@ -1914,7 +1908,7 @@ ge::graphStatus GBSATiling::CheckQuantConfig(gert::TilingContext* context)
                 (isKeyScale ? kScaleStride0_ : vScaleStride0_) = pageStride;
             }
         }
-        fdStaticEnabled_ = topK_ >= 12U;
+        fdStaticEnabled_ = true;
         return ge::GRAPH_SUCCESS;
     }
 
@@ -2049,17 +2043,16 @@ ge::graphStatus GBSATiling::CheckQuantConfig(gert::TilingContext* context)
                                               "MXFP8 only supports headDim 192 or 256; D128 is not supported");
         return ge::GRAPH_FAILED;
     }
-    if (socVer_ == SOC_VER_950_CODE && !isQuant && embeddingSize_ > GBSA_TILE_SIZE_256) {
+    if (socVer_ == SOC_VER_950_CODE && !isQuant && embeddingSize_ > GbsaSchedule::ARCH35_NONQUANT_MAX_HEAD_DIM) {
         OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context->GetNodeName(), "embedding_size",
                                               std::to_string(embeddingSize_).c_str(),
                                               "on chip 950 FP16/BF16 non-quant currently supports headDim up to 256");
         return ge::GRAPH_FAILED;
     }
-    const bool fdHeadDimSupported =
-        socVer_ == SOC_VER_950_CODE ?
-            (embeddingSize_ == GBSA_TILE_SIZE_128 || ((!isQuant || isMxfp8) && embeddingSize_ <= GBSA_TILE_SIZE_256)) :
-            (embeddingSize_ >= 1U && embeddingSize_ <= GBSA_TILE_SIZE_256);
-    fdStaticEnabled_ = maskType_ != GBSA_MASK_TYPE_UNION && topK_ >= 12U && fdHeadDimSupported;
+    const bool unified = GbsaSchedule::UsesUnifiedSections(quantType_, maskType_, scheduleArch_);
+    // Unified paths always enable split-KV scheduling; keep legacy Decode FD gate for non-unified paths only.
+    const bool legacyFdHeadDimSupported = embeddingSize_ >= 1U && embeddingSize_ <= GBSA_TILE_SIZE_256;
+    fdStaticEnabled_ = unified ? true : (maskType_ != GBSA_MASK_TYPE_UNION && topK_ >= 12U && legacyFdHeadDimSupported);
     return ge::GRAPH_SUCCESS;
 }
 
@@ -2316,6 +2309,9 @@ void GBSATiling::CalcBaseTileTilingParams950()
 
     if (quantType_ == GBSA_QUANT_TYPE_A8C4) {
         qBaseTile_ = groupSize_;
+    } else if (!isArch92_ && maskType_ == GBSA_MASK_TYPE_UNION && quantType_ == GBSA_QUANT_TYPE_FULL) {
+        // Arch35 FP8 Union keeps Q128 even when fewer rows are active.
+        qBaseTile_ = GBSA_TILE_SIZE_128;
     } else if (tileGroupSize <= GBSA_TILE_SIZE_16) {
         qBaseTile_ = GBSA_TILE_SIZE_16;
     } else if (tileGroupSize <= GBSA_TILE_SIZE_32) {
@@ -2326,28 +2322,11 @@ void GBSATiling::CalcBaseTileTilingParams950()
         qBaseTile_ = GBSA_TILE_SIZE_128;
     }
 
-    if (embeddingSize_ <= GBSA_TILE_SIZE_256) {
-        kvBaseTile_ = qBaseTile_ <= GBSA_TILE_SIZE_32 ? GBSA_TILE_SIZE_512 :
-                      qBaseTile_ <= GBSA_TILE_SIZE_64 ? GBSA_TILE_SIZE_256 :
-                                                        GBSA_TILE_SIZE_128;
+    if (isArch92_ || quantType_ == GBSA_QUANT_TYPE_A8C4) {
+        kvBaseTile_ = GbsaSchedule::CalcArch35BaseKvTileTokens(qBaseTile_, embeddingSize_);
     } else {
-        kvBaseTile_ = qBaseTile_ <= GBSA_TILE_SIZE_16 ? GBSA_TILE_SIZE_384 :
-                      qBaseTile_ <= GBSA_TILE_SIZE_32 ? GBSA_TILE_SIZE_256 :
-                                                        GBSA_TILE_SIZE_128;
-    }
-
-    // High-precision softmax supports up to 512 columns. Low precision still
-    // supports at most 256, including the 384-column tile used by D > 256.
-    if (softmaxPrecision_ == 1U && kvBaseTile_ > GBSA_TILE_SIZE_256) {
-        kvBaseTile_ = GBSA_TILE_SIZE_256;
-    }
-
-    // Union FP8 SoftmaxUnion stripe: with qBaseTile=128 the default policy picks
-    // kvBaseTile=128. Raise to 256 (softmaxPrecision=0 / FP32 SoftmaxUnion);
-    // the kernel keeps S double-buffered while dropping to one LO.
-    if (!isArch92_ && maskType_ == GBSA_MASK_TYPE_UNION && quantType_ == GBSA_QUANT_TYPE_FULL &&
-        qBaseTile_ == GBSA_TILE_SIZE_128 && embeddingSize_ <= GBSA_TILE_SIZE_128) {
-        kvBaseTile_ = GBSA_TILE_SIZE_256;
+        kvBaseTile_ = GbsaSchedule::CalcArch35KvTileTokens(tileGroupSize, embeddingSize_, maskType_, quantType_,
+                                                           softmaxPrecision_);
     }
 }
 
@@ -2554,13 +2533,6 @@ ge::graphStatus GBSATiling::GetTiling(gert::TilingContext* context, GenericBlock
         if (CheckArch92TileCapacity(context) != ge::GRAPH_SUCCESS) {
             return ge::GRAPH_FAILED;
         }
-    } else if (socVer_ == SOC_VER_950_CODE && quantType_ == GBSA_QUANT_TYPE_FULL && maskType_ == GBSA_MASK_TYPE_UNION) {
-        // FP8 union: only specialize tiles when GQA would select qBaseTile=128.
-        const uint32_t tileGroupSize = groupSize_ * blockShapeX_;
-        if (tileGroupSize > GBSA_TILE_SIZE_64 && embeddingSize_ <= GBSA_TILE_SIZE_128) {
-            CalcBaseTileTilingParams950();
-        }
-        CalcMatmulPhaseL1TileInfo950();
     } else if (socVer_ == SOC_VER_950_CODE && quantType_ != GBSA_QUANT_TYPE_MXFP8) {
         CalcBaseTileTilingParams950();
         CalcMatmulPhaseL1TileInfo950();
@@ -2591,14 +2563,9 @@ ge::graphStatus GBSATiling::GetTiling(gert::TilingContext* context, GenericBlock
             vL1BufNum_ = kL1BufNum_;
         }
     } else if (socVer_ != SOC_VER_950_CODE) {
-        if (maskType_ == GBSA_MASK_TYPE_UNION) {
-            // At D=256 the Arch22 union kernel shares the second K buffer with P.
-            const bool supportsWideKv = embeddingSize_ <= GBSA_TILE_SIZE_128 || embeddingSize_ == GBSA_TILE_SIZE_256;
-            kvBaseTile_ = supportsWideKv ? GBSA_TILE_SIZE_512 : GBSA_TILE_SIZE_256;
-        } else {
-            const bool smallM = groupSize_ <= GBSA_TILE_SIZE_16 && blockShapeX_ == 1U;
-            kvBaseTile_ = smallM && embeddingSize_ <= GBSA_TILE_SIZE_256 ? GBSA_TILE_SIZE_512 : GBSA_TILE_SIZE_256;
-        }
+        kvBaseTile_ = maskType_ == GBSA_MASK_TYPE_UNION ?
+                          GbsaSchedule::CalcArch22UnionKvTileTokens(embeddingSize_) :
+                          GbsaSchedule::CalcArch22RegularKvTileTokens(groupSize_, embeddingSize_);
     } else if (quantType_ == GBSA_QUANT_TYPE_MXFP8) {
         qBaseTile_ = Mxfp8Tiling::QueryTile(groupSize_);
         kvBaseTile_ = Mxfp8Tiling::KvTile(groupSize_);
@@ -2611,15 +2578,6 @@ ge::graphStatus GBSATiling::GetTiling(gert::TilingContext* context, GenericBlock
         qL1BufNum_ = kL1BufNum_ = 1U;
         pL1BufNum_ = Mxfp8Tiling::P_STAGES;
         vL1BufNum_ = 2U;
-    }
-    // SoftmaxUnion adds exact-mask UB cost beyond regular 950 packing. Keep the
-    // shared 950 tile table, then dynamically shrink kvBaseTile when D is wide
-    // enough that kv>256 would overflow device UB. No op_kernel header on host.
-    if (socVer_ == SOC_VER_950_CODE && maskType_ == GBSA_MASK_TYPE_UNION) {
-        if (kvBaseTile_ > GBSA_TILE_SIZE_256 && embeddingSize_ > GBSA_TILE_SIZE_128) {
-            kvBaseTile_ /= 2U;
-            CalcMatmulPhaseL1TileInfo950();
-        }
     }
     if (dataType_ == ge::DT_INT8) {
         qBaseTile_ = AlignUp(groupSize_, GBSA_TILE_SIZE_16);

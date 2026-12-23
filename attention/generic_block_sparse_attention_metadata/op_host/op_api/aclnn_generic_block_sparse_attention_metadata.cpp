@@ -9,6 +9,7 @@
  */
 
 #include <cstring>
+#include <algorithm>
 #include <limits>
 
 #include "aclnn_generic_block_sparse_attention_metadata.h"
@@ -24,6 +25,7 @@
 #include "opdev/op_executor.h"
 #include "opdev/op_log.h"
 #include "opdev/platform.h"
+#include "opdev/tensor_view_utils.h"
 #include "../../generic_block_sparse_attention_metadata_tiling.h"
 #include "../../../generic_block_sparse_attention/op_kernel/arch35/gbsa_layout_utils.hpp"
 
@@ -44,7 +46,6 @@ constexpr int64_t GBSA_TND_SPARSE_BLOCK_COUNT_DIM_NUM = 2;
 constexpr int64_t GBSA_TND_BLOCK_CAPACITY_DIM_INDEX = 2;
 
 constexpr int64_t GBSA_CURRENT_HEAD_DIM = 128;
-constexpr int64_t GBSA_ARCH35_NONQUANT_MAX_HEAD_DIM = 512;
 constexpr int64_t GBSA_HEAD_DIM_192 = 192;
 constexpr int64_t GBSA_HEAD_DIM_256 = 256;
 constexpr int64_t GBSA_CURRENT_MAX_GROUP_SIZE = 128;
@@ -131,10 +132,14 @@ aclnnStatus CheckGbsaMetadataShape(const aclTensor* metadata)
     if (status != ACLNN_SUCCESS) {
         return status;
     }
-    if (metadata->GetViewShape().GetDim(0) !=
-        static_cast<int64_t>(optiling::generic_block_sparse_attention_metadata::METADATA_TOTAL_SIZE)) {
-        OP_LOGE(ACLNN_ERR_PARAM_INVALID, "metadata shape must be [%u].",
-                optiling::generic_block_sparse_attention_metadata::METADATA_TOTAL_SIZE);
+    if (!op::IsContiguous(metadata)) {
+        OP_LOGE(ACLNN_ERR_PARAM_INVALID, "metadata output must be contiguous.");
+        return ACLNN_ERR_PARAM_INVALID;
+    }
+    const int64_t slots = metadata->GetViewShape().GetDim(0);
+    if (!GbsaMetadata::IsValidMetadataCapacity(slots)) {
+        OP_LOGE(ACLNN_ERR_PARAM_INVALID, "Invalid metadata capacity %lld; must be at least %u INT32 elements.", slots,
+                GbsaMetadata::METADATA_TOTAL_SIZE);
         return ACLNN_ERR_PARAM_INVALID;
     }
     return ACLNN_SUCCESS;
@@ -149,7 +154,7 @@ aclnnStatus CheckGbsaPositiveScalarAttr(int64_t attrValue, const char* attrName)
     return ACLNN_SUCCESS;
 }
 
-aclnnStatus CheckGbsaHeadAttrs(int64_t numQHeads, int64_t numKvHeads)
+aclnnStatus CheckGbsaHeadAttrs(int64_t numQHeads, int64_t numKvHeads, int64_t maxGroupSize)
 {
     if (numQHeads < numKvHeads || numQHeads % numKvHeads != 0) {
         OP_LOGE(ACLNN_ERR_PARAM_INVALID,
@@ -159,17 +164,16 @@ aclnnStatus CheckGbsaHeadAttrs(int64_t numQHeads, int64_t numKvHeads)
         return ACLNN_ERR_PARAM_INVALID;
     }
     const int64_t groupSize = numQHeads / numKvHeads;
-    if (groupSize > GBSA_CURRENT_MAX_GROUP_SIZE) {
-        OP_LOGE(ACLNN_ERR_PARAM_INVALID, "groupSize must be less than or equal to %lld, but got %lld.",
-                GBSA_CURRENT_MAX_GROUP_SIZE, groupSize);
+    if (groupSize > maxGroupSize) {
+        OP_LOGE(ACLNN_ERR_PARAM_INVALID, "groupSize must be less than or equal to %lld, but got %lld.", maxGroupSize,
+                groupSize);
         return ACLNN_ERR_PARAM_INVALID;
     }
     return ACLNN_SUCCESS;
 }
 
 aclnnStatus CheckGbsaBlockAttrs(int64_t blockShapeX, int64_t blockShapeY, int64_t layoutSparsePattern, int64_t maskType,
-                                bool arch35NonQuant = false, bool arch22GeneralizedY = false,
-                                bool arch22PagedGeneralizedY = false, bool mxfp8 = false)
+                                bool isArch35, int64_t quantType)
 {
     const bool validBlockShapeX =
         maskType == GBSA_MASK_TYPE_UNION ?
@@ -182,24 +186,22 @@ aclnnStatus CheckGbsaBlockAttrs(int64_t blockShapeX, int64_t blockShapeY, int64_
                 blockShapeX, maskType);
         return ACLNN_ERR_PARAM_INVALID;
     }
-    if (mxfp8 && blockShapeY != 4 && blockShapeY != 8 && blockShapeY != 16 && blockShapeY != 32 && blockShapeY != 64 &&
-        blockShapeY != 128) {
-        OP_LOGE(ACLNN_ERR_PARAM_INVALID, "MXFP8 blockShapeY only supports 4, 8, 16, 32, 64 or 128, but got %lld.",
-                blockShapeY);
-        return ACLNN_ERR_PARAM_INVALID;
-    }
-    const bool isPowerOfTwoY = blockShapeY > 0 && (blockShapeY & (blockShapeY - 1)) == 0;
-    const bool supportedBlockY = mxfp8              ? true :
-                                 arch35NonQuant     ? (blockShapeY >= 1 && blockShapeY <= GBSA_CURRENT_BLOCK_SHAPE_Y) :
-                                 arch22GeneralizedY ? (blockShapeY <= GBSA_MAX_BLOCK_SHAPE_Y && isPowerOfTwoY) :
-                                 arch22PagedGeneralizedY ? (blockShapeY <= GBSA_MAX_BLOCK_SHAPE_Y && isPowerOfTwoY) :
-                                                           (blockShapeY == GBSA_CURRENT_BLOCK_SHAPE_Y);
-    if (!supportedBlockY) {
-        OP_LOGE(ACLNN_ERR_PARAM_INVALID,
-                "blockShapeY=%lld is unsupported (arch35NonQuant=%d, arch22TndGeneralizedY=%d, "
-                "arch22PaGeneralizedY=%d); supported: 128, any in [1, 128] for arch35 non-quant, "
-                "powers of two in [1, %lld] for arch22 dense or PA.",
-                blockShapeY, arch35NonQuant, arch22GeneralizedY, arch22PagedGeneralizedY, GBSA_MAX_BLOCK_SHAPE_Y);
+    if (!isArch35 && quantType == GBSA_QUANT_TYPE_INT8) {
+        if (!GbsaSchedule::IsArch22Int8BlockYSupported(blockShapeY)) {
+            OP_LOGE(ACLNN_ERR_PARAM_INVALID, "A2/A3 INT8 blockShapeY must be a power of two in [4, 128], got %lld.",
+                    blockShapeY);
+            return ACLNN_ERR_PARAM_INVALID;
+        }
+    } else if (isArch35 && quantType == GBSA_QUANT_TYPE_MXFP8) {
+        if (blockShapeY != 4 && blockShapeY != 8 && blockShapeY != 16 && blockShapeY != 32 && blockShapeY != 64 &&
+            blockShapeY != 128) {
+            OP_LOGE(ACLNN_ERR_PARAM_INVALID, "MXFP8 blockShapeY only supports 4, 8, 16, 32, 64 or 128, but got %lld.",
+                    blockShapeY);
+            return ACLNN_ERR_PARAM_INVALID;
+        }
+    } else if (blockShapeY > GBSA_MAX_BLOCK_SHAPE_Y || (!isArch35 && (blockShapeY & (blockShapeY - 1)) != 0)) {
+        OP_LOGE(ACLNN_ERR_PARAM_INVALID, "blockShapeY=%lld is unsupported, expected %s in [1, 128].", blockShapeY,
+                isArch35 ? "an integer" : "a power of two");
         return ACLNN_ERR_PARAM_INVALID;
     }
     if (layoutSparsePattern != GBSA_LAYOUT_SPARSE_KVN_TOTALQB_KB) {
@@ -213,8 +215,7 @@ aclnnStatus CheckGbsaBlockAttrs(int64_t blockShapeX, int64_t blockShapeY, int64_
 
 aclnnStatus CheckGbsaScalarAttrs(int64_t numQHeads, int64_t numKvHeads, int64_t headDim, int64_t blockShapeX,
                                  int64_t blockShapeY, int64_t layoutSparsePattern, int64_t maskType, bool isArch35,
-                                 bool arch35NonQuant, bool arch22GeneralizedY = false,
-                                 bool arch22PagedGeneralizedY = false, bool mxfp8 = false, bool a4c4 = false)
+                                 int64_t quantType)
 {
     const struct {
         int64_t value;
@@ -227,11 +228,13 @@ aclnnStatus CheckGbsaScalarAttrs(int64_t numQHeads, int64_t numKvHeads, int64_t 
             return status;
         }
     }
-    aclnnStatus status = CheckGbsaHeadAttrs(numQHeads, numKvHeads);
+    const bool int8 = !isArch35 && quantType == GBSA_QUANT_TYPE_INT8;
+    const int64_t maxGroupSize = int8 ? GbsaSchedule::ARCH22_INT8_MAX_GROUP_SIZE : GBSA_CURRENT_MAX_GROUP_SIZE;
+    aclnnStatus status = CheckGbsaHeadAttrs(numQHeads, numKvHeads, maxGroupSize);
     if (status != ACLNN_SUCCESS) {
         return status;
     }
-    if (a4c4) {
+    if (isArch35 && quantType == GBSA_QUANT_TYPE_A4C4) {
         const int64_t groupSize = numQHeads / numKvHeads;
         if ((headDim != 192 && headDim != 256) || blockShapeY < 4 || blockShapeY > 128 ||
             (blockShapeY & (blockShapeY - 1)) != 0 || groupSize < 1 || groupSize > 16) {
@@ -241,25 +244,29 @@ aclnnStatus CheckGbsaScalarAttrs(int64_t numQHeads, int64_t numKvHeads, int64_t 
                     headDim, blockShapeY, groupSize);
             return ACLNN_ERR_PARAM_INVALID;
         }
-    } else if (mxfp8) {
+    } else if (isArch35 && quantType == GBSA_QUANT_TYPE_MXFP8) {
         if (headDim != GBSA_HEAD_DIM_192 && headDim != GBSA_HEAD_DIM_256) {
             OP_LOGE(ACLNN_ERR_PARAM_INVALID, "MXFP8 headDim only supports 192 or 256, but got %lld.", headDim);
             return ACLNN_ERR_PARAM_INVALID;
         }
     } else if (isArch35) {
-        if (arch35NonQuant ? (headDim > GBSA_ARCH35_NONQUANT_MAX_HEAD_DIM) : headDim != GBSA_CURRENT_HEAD_DIM) {
-            OP_LOGE(ACLNN_ERR_PARAM_INVALID, "headDim=%lld is unsupported (arch35NonQuant=%d).", headDim,
-                    arch35NonQuant);
+        const bool arch35NonQuant = quantType == GBSA_QUANT_TYPE_NONE;
+        const int64_t limit = arch35NonQuant ? GbsaSchedule::ARCH35_NONQUANT_MAX_HEAD_DIM : GBSA_CURRENT_HEAD_DIM;
+        if (arch35NonQuant ? headDim > limit : headDim != limit) {
+            OP_LOGE(ACLNN_ERR_PARAM_INVALID, "headDim=%lld must be %s %lld.", headDim,
+                    arch35NonQuant ? "at most" : "equal to", limit);
+            return ACLNN_ERR_PARAM_INVALID;
+        }
+    } else if (int8) {
+        if (!GbsaSchedule::IsArch22Int8HeadDimSupported(headDim)) {
+            OP_LOGE(ACLNN_ERR_PARAM_INVALID, "A2/A3 INT8 headDim must be 128 or 256, got %lld.", headDim);
             return ACLNN_ERR_PARAM_INVALID;
         }
     } else if (headDim > GBSA_HEAD_DIM_256) {
         OP_LOGE(ACLNN_ERR_PARAM_INVALID, "A2/A3 headDim must be in [1, 256], got %lld.", headDim);
         return ACLNN_ERR_PARAM_INVALID;
     }
-    // Union needs maskType to validate its group size; MXFP8 needs the mxfp8 Y=4/8/16/32/64/128 gate. Arch35
-    // non-quant/FP8/Union may use Y in [1, 128] when mxfp8 is false.
-    return CheckGbsaBlockAttrs(blockShapeX, blockShapeY, layoutSparsePattern, maskType, isArch35 || mxfp8,
-                               arch22GeneralizedY, arch22PagedGeneralizedY, mxfp8);
+    return CheckGbsaBlockAttrs(blockShapeX, blockShapeY, layoutSparsePattern, maskType, isArch35, quantType);
 }
 
 aclnnStatus CheckGbsaMaxSeqLenAttr(int64_t maxSeqLen, const char* attrName)
@@ -589,15 +596,8 @@ aclnnStatus CheckGbsaMetadataParams(const aclTensor* sparseBlockIdx, const aclTe
         OP_LOGE(ACLNN_ERR_PARAM_INVALID, "BSND/BNSD require maxQSeqLen=Sq > 0 within INT32.");
         return ACLNN_ERR_PARAM_INVALID;
     }
-    // arch35NonQuant still gates headDim (FP8 stays D=128). blockShapeY uses isArch35 so FP8
-    // can also take Y in [1, 128] like non-quant.
-    status = CheckGbsaScalarAttrs(
-        numQHeads, numKvHeads, headDim, blockShapeX, blockShapeY, layoutSparsePattern, maskType, isArch35,
-        isArch35 && quantType == GBSA_QUANT_TYPE_NONE,
-        !isArch35 && (quantType == GBSA_QUANT_TYPE_NONE || int8Layout) && GbsaIsLayout(kvInputLayout, qInputLayout),
-        !isArch35 && (quantType == GBSA_QUANT_TYPE_NONE || int8Layout) &&
-            (GbsaIsLayout(kvInputLayout, "PA_BBND") || GbsaIsLayout(kvInputLayout, "PA_BNBD")),
-        isArch35 && quantType == GBSA_QUANT_TYPE_MXFP8, a4c4);
+    status = CheckGbsaScalarAttrs(numQHeads, numKvHeads, headDim, blockShapeX, blockShapeY, layoutSparsePattern,
+                                  maskType, isArch35, quantType);
     if (status != ACLNN_SUCCESS) {
         return status;
     }
@@ -623,14 +623,6 @@ aclnnStatus CheckGbsaMetadataParams(const aclTensor* sparseBlockIdx, const aclTe
                     GBSA_A8C4_MAX_KV_HEADS_PA_BBND_BSND_TND, kvInputLayout);
             return ACLNN_ERR_PARAM_INVALID;
         }
-    }
-    if (!isArch35 && quantType == GBSA_QUANT_TYPE_INT8 &&
-        (headDim < 1 || headDim > 256 || numQHeads / numKvHeads > 16 || blockShapeX != 1 || blockShapeY < 1 ||
-         blockShapeY > 128 || (blockShapeY & (blockShapeY - 1)) != 0 || (maskType != 0 && maskType != 1))) {
-        OP_LOGE(ACLNN_ERR_PARAM_INVALID,
-                "INT8 metadata requires D in [1,256], GQA group<=16, X=1, power-of-two Y in [1,128], "
-                "and causal/no mask.");
-        return ACLNN_ERR_PARAM_INVALID;
     }
     status = CheckGbsaMetadataShape(metadata);
     if (status != ACLNN_SUCCESS) {
@@ -688,6 +680,17 @@ const aclTensor* MakeContiguousOptional(const aclTensor* tensor, aclOpExecutor* 
     return tensor == nullptr ? nullptr : l0op::Contiguous(tensor, executor);
 }
 
+GbsaSchedule::ScheduleArch ResolveScheduleArch(NpuArch arch)
+{
+    if (arch == NpuArch::DAV_3510) {
+        return GbsaSchedule::ScheduleArch::ARCH35;
+    }
+    if (arch == NpuArch::DAV_2201) {
+        return GbsaSchedule::ScheduleArch::ARCH22;
+    }
+    return GbsaSchedule::ScheduleArch::LEGACY;
+}
+
 } // namespace
 
 aclnnStatus aclnnGenericBlockSparseAttentionMetadataGetWorkspaceSize(
@@ -711,6 +714,7 @@ aclnnStatus aclnnGenericBlockSparseAttentionMetadataGetWorkspaceSize(
     const auto arch = platformInfo.GetCurNpuArch();
     const bool isArch35 = arch == NpuArch::DAV_3510;
     const bool isArch92 = arch == NpuArch::DAV_9201 || arch == NpuArch::DAV_9202;
+    const auto scheduleArch = ResolveScheduleArch(arch);
     uint32_t aicCoreNum = platformInfo.GetCubeCoreNum();
     if (isArch92) {
         uint32_t threadCoreNum = 0U;
@@ -719,9 +723,10 @@ aclnnStatus aclnnGenericBlockSparseAttentionMetadataGetWorkspaceSize(
             aicCoreNum = threadCoreNum;
         }
     }
-    const uint32_t maxAicCoreNum = isArch92 || quantType == GBSA_QUANT_TYPE_A4C4 ?
-                                       static_cast<uint32_t>(std::numeric_limits<int32_t>::max()) :
-                                       optiling::generic_block_sparse_attention_metadata::MAX_AIC_CORE_NUM;
+    const bool unified = GbsaSchedule::UsesUnifiedSections(quantType, maskType, scheduleArch);
+    const uint32_t maxAicCoreNum = isArch92 ? static_cast<uint32_t>(std::numeric_limits<int32_t>::max()) :
+                                              (unified ? GbsaSchedule::UnifiedMaxCores(quantType, scheduleArch) :
+                                                         GbsaSchedule::LEGACY_MAX_AIC_CORES);
     if (aicCoreNum == 0U || aicCoreNum > maxAicCoreNum) {
         OP_LOGE(ACLNN_ERR_PARAM_INVALID, "Invalid platform Cube core count %u.", aicCoreNum);
         return ACLNN_ERR_PARAM_INVALID;
@@ -778,7 +783,8 @@ aclnnStatus aclnnGenericBlockSparseAttentionMetadataGetWorkspaceSize(
     const aclTensor* output = l0op::GenericBlockSparseAttentionMetadata(
         idxContiguous, countContiguous, cuQContiguous, cuKvContiguous, seqUsedQContiguous, seqUsedKvContiguous,
         maxQSeqLen, numQHeads, numKvHeads, headDim, blockShapeX, blockShapeY, isPackedGqaFlag, layoutQ, aicCoreNum,
-        residualBlockMode, isConsistentTopkFlag, maskType, quantType, metadataOptional, uniqueExecutor.get());
+        residualBlockMode, isConsistentTopkFlag, maskType, quantType, static_cast<int64_t>(scheduleArch),
+        softmaxPrecision, metadataOptional, uniqueExecutor.get());
     CHECK_RET(output != nullptr, ACLNN_ERR_INNER_NULLPTR);
     *workspaceSize = 0;
     uniqueExecutor.ReleaseTo(executor);

@@ -176,7 +176,6 @@ int main()
     std::vector<int64_t> blockTableShape = {B, maxBlocks};
     std::vector<int64_t> cuSeqQShape = {B + 1};
     std::vector<int64_t> sequsedKvShape = {B};
-    std::vector<int64_t> metadataShape = {1024};
     std::vector<int64_t> attnOutShape = {T, N1, D};
 
     void* qDeviceAddr = nullptr;
@@ -217,7 +216,6 @@ int main()
     std::iota(blockTableHostData.begin(), blockTableHostData.end(), 0);
     std::vector<int64_t> cuSeqQHostData = {0, S1};
     std::vector<int32_t> sequsedKvHostData = {static_cast<int32_t>(S2)};
-    std::vector<int32_t> metadataHostData(1024, 0);
     std::vector<uint16_t> attnOutHostData = MakeFp16Data(attnOutSize, 0.0f);
 
     // Causal-like sparse window: keep up to topK trailing KV blocks per Q token.
@@ -244,8 +242,6 @@ int main()
     ret = CreateAclTensor(sparseCountHostData, sparseCountShape, &sparseCountDeviceAddr, aclDataType::ACL_INT32,
                           &sparseCount);
     CHECK_RET(ret == ACL_SUCCESS, return ret);
-    ret = CreateAclTensor(metadataHostData, metadataShape, &metadataDeviceAddr, aclDataType::ACL_INT32, &metadata);
-    CHECK_RET(ret == ACL_SUCCESS, return ret);
     ret = CreateAclTensor(cuSeqQHostData, cuSeqQShape, &cuSeqQDeviceAddr, aclDataType::ACL_INT64, &cuSeqQ);
     CHECK_RET(ret == ACL_SUCCESS, return ret);
     ret = CreateAclTensor(sequsedKvHostData, sequsedKvShape, &sequsedKvDeviceAddr, aclDataType::ACL_INT32, &sequsedKv);
@@ -263,6 +259,18 @@ int main()
     char layoutQ[] = "TND";
     char layoutKv[] = "PA_BBND";
     int64_t layoutSparse = 4; // KVN_TotalQB_KB
+
+    // Allocate device-only output metadata tensor with recommended safe capacity (no zero-init or H2D copy needed).
+    const int64_t totalQ = totalQBlocks * blockShapeX;
+    const int64_t metadataCapacity = std::max<int64_t>(1024, 1024 * N2 * (B + (totalQ + 4095) / 4096));
+    const int64_t metadataShape[] = {metadataCapacity};
+    const int64_t metadataStride[] = {1};
+    ret = aclrtMalloc(&metadataDeviceAddr, static_cast<size_t>(metadataCapacity) * sizeof(int32_t),
+                      ACL_MEM_MALLOC_HUGE_FIRST);
+    CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclrtMalloc metadata failed. ERROR: %d\n", ret); return ret);
+    metadata = aclCreateTensor(metadataShape, 1, aclDataType::ACL_INT32, metadataStride, 0, aclFormat::ACL_FORMAT_ND,
+                               metadataShape, 1, metadataDeviceAddr);
+    CHECK_RET(metadata != nullptr, LOG_PRINT("aclCreateTensor metadata failed\n"); return -1);
 
     // 3. 先调用 Metadata，再调用主算子
     uint64_t metadataWorkspaceSize = 0;

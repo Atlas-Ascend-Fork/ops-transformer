@@ -153,7 +153,6 @@ __simd_vf__ inline void NormalizeOutput(__ubuf__ OutputT* output, __ubuf__ float
     MaskReg all = CreateMask<float, MaskPattern::ALL>();
     MaskReg valid;
     RegTensor<float> denominator, value, zero, unit;
-    RegTensor<OutputT> converted;
     Duplicate(zero, 0.0f);
     Duplicate(unit, 1.0f);
     for (uint32_t localRow = 0; localRow < rowCount; ++localRow) {
@@ -165,8 +164,13 @@ __simd_vf__ inline void NormalizeOutput(__ubuf__ OutputT* output, __ubuf__ float
             LoadAlign(value, accumulator + row * dim + col);
             Div(value, value, denominator, all);
             Select(value, value, zero, valid);
-            Cast<OutputT, float, OUTPUT_RINT>(converted, value, all);
-            StoreAlign<OutputT, StoreDist::DIST_PACK_B32>(output + localRow * dim + col, converted, all);
+            if constexpr (AscendC::IsSameType<OutputT, float>::value) {
+                StoreAlign(output + localRow * dim + col, value, all);
+            } else {
+                RegTensor<OutputT> converted;
+                Cast<OutputT, float, OUTPUT_RINT>(converted, value, all);
+                StoreAlign<OutputT, StoreDist::DIST_PACK_B32>(output + localRow * dim + col, converted, all);
+            }
         }
     }
 }

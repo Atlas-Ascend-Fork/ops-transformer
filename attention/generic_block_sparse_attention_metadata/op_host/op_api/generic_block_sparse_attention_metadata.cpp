@@ -27,19 +27,32 @@ const aclTensor* GenericBlockSparseAttentionMetadata(
     const aclTensor* cuSeqLengthsKvOptional, const aclTensor* seqUsedQOptional, const aclTensor* seqUsedKvOptional,
     int64_t maxQSeqLen, int64_t numQHeads, int64_t numKvHeads, int64_t headDim, int64_t blockShapeX,
     int64_t blockShapeY, int64_t isPackedGQA, const char* qInputLayout, int64_t aicCoreNum, int64_t residualBlockMode,
-    int64_t isConsistentTopk, int64_t maskType, int64_t quantType, const aclTensor* metadata, aclOpExecutor* executor)
+    int64_t isConsistentTopk, int64_t maskType, int64_t quantType, int64_t scheduleArch, int64_t softmaxPrecision,
+    const aclTensor* metadata, aclOpExecutor* executor)
 {
     static internal::AicpuTaskSpace space("GenericBlockSparseAttentionMetadata");
+    // AICPU receives the storage shape. Limit a contiguous output slice to its own extent.
+    const auto& shape = metadata->GetViewShape();
+    const auto& storage = metadata->GetStorageShape();
+    if (storage.GetDimNum() != 1 || storage.GetDim(0) != shape.GetDim(0) || metadata->GetViewOffset() != 0) {
+        auto* view =
+            executor->CreateView(metadata, shape, storage, metadata->GetViewStrides(), metadata->GetViewOffset());
+        if (view == nullptr) {
+            return nullptr;
+        }
+        view->SetStorageShape(shape);
+        metadata = view;
+    }
     auto ret = ADD_TO_LAUNCHER_LIST_AICPU(
         GenericBlockSparseAttentionMetadata,
         OP_ATTR_NAMES({"max_q_seq_len", "num_q_heads", "num_kv_heads", "head_dim", "block_shape_x", "block_shape_y",
                        "is_packed_gqa", "q_input_layout", "aic_core_num", "residual_block_mode", "is_consistent_topk",
-                       "mask_type", "quant_type"}),
+                       "mask_type", "quant_type", "schedule_arch", "softmax_precision"}),
         OP_INPUT(sparseBlockIdx, sparseBlockCount, cuSeqLengthsOptional, cuSeqLengthsKvOptional, seqUsedQOptional,
                  seqUsedKvOptional),
         OP_OUTPUT(metadata),
         OP_ATTR(maxQSeqLen, numQHeads, numKvHeads, headDim, blockShapeX, blockShapeY, isPackedGQA, qInputLayout,
-                aicCoreNum, residualBlockMode, isConsistentTopk, maskType, quantType));
+                aicCoreNum, residualBlockMode, isConsistentTopk, maskType, quantType, scheduleArch, softmaxPrecision));
     OP_CHECK(ret == ACL_SUCCESS,
              OP_LOGE(ACLNN_ERR_INNER_NULLPTR, "GenericBlockSparseAttentionMetadata AICPU launch registration failed."),
              return nullptr);

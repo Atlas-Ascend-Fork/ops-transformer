@@ -273,7 +273,7 @@ __aicore__ __attribute__((noinline)) static void GbsaInferMxfp4Head(const GbsaKe
                                        EpilogueRescaleO, EpiloguePrepareOffsets, EpiloguePrepareKvScale, QFormat,
                                        KvFormat, IsCausal, HasResidual, D, StridedPages>;
     Kernel kernel(Q, KV);
-    kernel(params, true);
+    kernel(params);
 }
 
 template <uint32_t D, class OutputT, Format QFormat, Format KvFormat, bool IsPaged, bool IsCausal, bool HasResidual>
@@ -299,7 +299,7 @@ __aicore__ inline void GbsaInferInterfaceMxfp4(const Mxfp4::KernelParams& params
     GET_TILING_DATA_WITH_STRUCT(GenericBlockSparseAttn::GenericBlockSparseAttentionTilingData, data, params.tiling);
     if (data.embeddingSize == 192U) {
         GbsaDispatchMxfp4Head<192U, OutputT, QFormat, KvFormat, IsPaged, IsCausal, HasResidual>(params, data);
-    } else {
+    } else if (data.embeddingSize == 256U) {
         GbsaDispatchMxfp4Head<256U, OutputT, QFormat, KvFormat, IsPaged, IsCausal, HasResidual>(params, data);
     }
 }
