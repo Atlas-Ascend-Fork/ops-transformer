@@ -60,16 +60,16 @@ CATLASS_DEVICE void HcReduceGateFast(Arch::Resource<Arch::Ascend950>& resource, 
 }
 
 template <uint32_t TM>
-CATLASS_DEVICE uint32_t HcDownWorkFast(uint32_t core, uint32_t M, uint32_t sk, uint32_t sliceK)
+CATLASS_DEVICE uint32_t HcDownWorkFast(uint32_t core, uint32_t M, uint32_t d, uint32_t sk, uint32_t sliceK)
 {
     uint32_t tile = core / sk, mo = (tile / 2u) * TM, ko = (core % sk) * sliceK;
-    if (mo >= M || ko >= 10240u)
+    if (mo >= M || ko >= d)
         return 0u;
-    uint32_t am = M - mo < TM ? M - mo : TM, ak = 10240u - ko < sliceK ? 10240u - ko : sliceK;
+    uint32_t am = M - mo < TM ? M - mo : TM, ak = d - ko < sliceK ? d - ko : sliceK;
     return am * ak;
 }
 
-template <uint32_t TM, class Element, class Tiling>
+template <uint32_t TM, class Element, uint32_t DownN, class Tiling>
 CATLASS_DEVICE void HcDownGateStageFast(GM_ADDR x, GM_ADDR wd, GM_ADDR wg, GM_ADDR downPreAct, GM_ADDR gateOut,
                                         GM_ADDR c0, GM_ADDR partial, Tiling const& td)
 {
@@ -108,28 +108,28 @@ CATLASS_DEVICE void HcDownGateStageFast(GM_ADDR x, GM_ADDR wd, GM_ADDR wg, GM_AD
         auto tg = tla::MakeTensor(gg, tla::MakeLayout<Element, LB>(d, 4u), Arch::PositionGM{});
         if (id < downTasks) {
             using P = Gemm::MmadPingpongPreLoad<ArchTag, false, false, 1, false, 2, 2, 2, 2>;
-            using L1 = tla::Shape<tla::Int<TM>, tla::Int<160>, tla::Int<256>>;
-            using L0 = tla::Shape<tla::Int<TM>, tla::Int<160>, tla::Int<64>>;
+            using L1 = tla::Shape<tla::Int<TM>, tla::Int<DownN>, tla::Int<256>>;
+            using L0 = tla::Shape<tla::Int<TM>, tla::Int<DownN>, tla::Int<64>>;
             using Copy = Gemm::Tile::PackedTileCopyTla<ArchTag, Element, LA, Element, LB, float, LC, void>;
             using MM = Gemm::Block::BlockMmadTla<P, L1, L0, Element, Element, float, void, Copy>;
             MM mm(resource);
-            uint32_t k = id % sk, tile = id / sk, mo = tile / 2u * TM, no = tile % 2u * 160u, ko = k * ks;
+            uint32_t k = id % sk, tile = id / sk, mo = tile / 2u * TM, no = tile % 2u * DownN, ko = k * ks;
             uint32_t am = M - mo < TM ? M - mo : TM, ak = d - ko < ks ? d - ko : ks;
             GlobalTensor<float> gp;
             gp.SetGlobalBuffer(reinterpret_cast<__gm__ float*>(partial) + static_cast<int64_t>(k) * M * r);
             auto tp = tla::MakeTensor(gp, tla::MakeLayout<float, LC>(M, r), Arch::PositionGM{});
             auto a = GetTile(ta, tla::MakeCoord(mo, ko), tla::MakeShape(am, ak));
-            auto b = GetTile(tb, tla::MakeCoord(ko, no), tla::MakeShape(ak, 160u));
-            auto c = GetTile(tp, tla::MakeCoord(mo, no), tla::MakeShape(am, 160u));
-            mm(a, b, c, GemmCoord{am, 160u, ak});
+            auto b = GetTile(tb, tla::MakeCoord(ko, no), tla::MakeShape(ak, DownN));
+            auto c = GetTile(tp, tla::MakeCoord(mo, no), tla::MakeShape(am, DownN));
+            mm(a, b, c, GemmCoord{am, DownN, ak});
         }
         uint32_t rank = 0;
         if (reserve) {
             rank = id >= downTasks ? id - downTasks : gateCores;
         } else {
-            uint32_t own = HcDownWorkFast<TM>(id, M, sk, ks);
+            uint32_t own = HcDownWorkFast<TM>(id, M, d, sk, ks);
             for (uint32_t core = 0; core < cores; ++core) {
-                uint32_t work = HcDownWorkFast<TM>(core, M, sk, ks);
+                uint32_t work = HcDownWorkFast<TM>(core, M, d, sk, ks);
                 if (work < own || (work == own && core < id))
                     ++rank;
             }
@@ -446,7 +446,7 @@ CATLASS_DEVICE void HcSmallFusedGeneric(GM_ADDR x, GM_ADDR wd, GM_ADDR wu, GM_AD
     }
 }
 
-template <class Element, class Tiling>
+template <class Element, uint32_t DownN = 160u, class Tiling>
 CATLASS_DEVICE void HcSmallFusedFast(GM_ADDR x, GM_ADDR wd, GM_ADDR wu, GM_ADDR wg, GM_ADDR gamma, GM_ADDR mixed,
                                      GM_ADDR inject, GM_ADDR invRms, GM_ADDR downCache, GM_ADDR upCache, GM_ADDR ws,
                                      Tiling const& td)
@@ -494,9 +494,11 @@ CATLASS_DEVICE void HcSmallFusedFast(GM_ADDR x, GM_ADDR wd, GM_ADDR wu, GM_ADDR 
         uint32_t budget = reserve ? 8u : (tail > 0u && tail <= tm / 2u ? 14u : 28u);
         local.pad0 = (budget << 8u) | (reserve ? 1u : 0u);
         if (M <= 256u)
-            HcDownGateStageFast<128u, Element>(xn, wd, wg, rawDownRead, rawGate, workspaceRawBase, partial, local);
+            HcDownGateStageFast<128u, Element, DownN>(xn, wd, wg, rawDownRead, rawGate, workspaceRawBase, partial,
+                                                      local);
         else
-            HcDownGateStageFast<256u, Element>(xn, wd, wg, rawDownRead, rawGate, workspaceRawBase, partial, local);
+            HcDownGateStageFast<256u, Element, DownN>(xn, wd, wg, rawDownRead, rawGate, workspaceRawBase, partial,
+                                                      local);
         if ASCEND_IS_AIV {
             HcAivSyncAll();
             uint32_t begin = 0, end = 0;
@@ -536,6 +538,10 @@ CATLASS_DEVICE void HcSmallFused(GM_ADDR x, GM_ADDR wd, GM_ADDR wu, GM_ADDR wg, 
                                  Tiling const& td)
 {
     if constexpr (std::is_same_v<Element, bfloat16_t>) {
+        if (td.M < 480u && td.C == 4u && td.D == 8192u && td.R == 256u && td.H == 2048u && td.usedAic == 28u) {
+            HcSmallFusedFast<Element, 128u>(x, wd, wu, wg, gamma, mixed, inject, invRms, downCache, upCache, ws, td);
+            return;
+        }
         if (td.M < 480u && td.C == 4u && td.R == 320u && td.H == 2560u && td.usedAic == 28u) {
             HcSmallFusedFast<Element>(x, wd, wu, wg, gamma, mixed, inject, invRms, downCache, upCache, ws, td);
             return;

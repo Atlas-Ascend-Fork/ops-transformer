@@ -82,6 +82,20 @@ __aicore__ inline void RunHcForward(GM_ADDR x, GM_ADDR wDown, GM_ADDR wUp, GM_AD
 }
 
 #if defined(__CCE_AICORE__) && __CCE_AICORE__ == 220
+template <class Element>
+__aicore__ inline bool HcA2FullBModelSupported(const TextGatedResidualTilingData& td)
+{
+    if (td.C != 4u || td.usedAic < 16u) {
+        return false;
+    }
+    if (td.D == 10240u && td.H == 2560u && td.R == 320u) {
+        return td.splitkFactor == 10u;
+    }
+    return std::is_same_v<Element, bfloat16_t> && td.D == 8192u && td.H == 2048u && td.R == 256u &&
+           td.splitkFactor == td.D / 1024u &&
+           td.M <= (td.useCombine != 0u ? 384u : (td.needBackward == 0u ? 512u : 256u));
+}
+
 template <class Element, bool TwoWaves, bool Direct128, class Tiling>
 __aicore__ inline void RunHcA2FullB(GM_ADDR x, GM_ADDR wDown, GM_ADDR wUp, GM_ADDR wGate, GM_ADDR gamma, GM_ADDR mixed,
                                     GM_ADDR inject, GM_ADDR invRms, GM_ADDR downPreAct, GM_ADDR upPreAct,
@@ -124,6 +138,13 @@ extern "C" __global__ __aicore__ void text_gated_residual(GM_ADDR x, GM_ADDR w_d
     KERNEL_TASK_TYPE(2, KERNEL_TYPE_MIX_AIC_1_2);
     KERNEL_TASK_TYPE(3, KERNEL_TYPE_MIX_AIC_1_2);
 #if defined(__CCE_AICORE__) && __CCE_AICORE__ == 310
+    KERNEL_TASK_TYPE(104, KERNEL_TYPE_MIX_AIC_1_2);
+    KERNEL_TASK_TYPE(106, KERNEL_TYPE_MIX_AIC_1_2);
+    KERNEL_TASK_TYPE(107, KERNEL_TYPE_MIX_AIC_1_2);
+    KERNEL_TASK_TYPE(114, KERNEL_TYPE_MIX_AIC_1_1);
+    KERNEL_TASK_TYPE(117, KERNEL_TYPE_MIX_AIC_1_2);
+    KERNEL_TASK_TYPE(120, KERNEL_TYPE_MIX_AIC_1_2);
+    KERNEL_TASK_TYPE(121, KERNEL_TYPE_MIX_AIC_1_1);
     KERNEL_TASK_TYPE(4, KERNEL_TYPE_MIX_AIC_1_2);
     KERNEL_TASK_TYPE(6, KERNEL_TYPE_MIX_AIC_1_2);
     KERNEL_TASK_TYPE(7, KERNEL_TYPE_MIX_AIC_1_2);
@@ -199,6 +220,12 @@ extern "C" __global__ __aicore__ void text_gated_residual(GM_ADDR x, GM_ADDR w_d
     } else if (TILING_KEY_IS(9)) {
         RunHcForward<Element, 1, false, true>(x, w_down, w_up, w_gate, gamma, mixed, inject, inv_rms, down_pre_act,
                                               up_pre_act, userWs, tiling, tilingData);
+    } else if (TILING_KEY_IS(104) || TILING_KEY_IS(106) || TILING_KEY_IS(107) || TILING_KEY_IS(114)) {
+        Catlass::Gemm::Kernel::SmallModelA1B4::HcSmallFusedFast<Element, false, true>(
+            x, w_down, w_up, w_gate, gamma, mixed, inject, nullptr, nullptr, nullptr, userWs, tilingData);
+    } else if (TILING_KEY_IS(117) || TILING_KEY_IS(120) || TILING_KEY_IS(121)) {
+        Catlass::Gemm::Kernel::SmallModelA1B4::HcSmallFusedFast<Element, true, true>(
+            x, w_down, w_up, w_gate, gamma, mixed, inject, inv_rms, down_pre_act, up_pre_act, userWs, tilingData);
     } else if (TILING_KEY_IS(4) || TILING_KEY_IS(14)) {
         Catlass::Gemm::Kernel::SmallModelA1B4::HcSmallFusedFast<Element>(x, w_down, w_up, w_gate, gamma, mixed, inject,
                                                                          nullptr, nullptr, nullptr, userWs, tilingData);
@@ -227,9 +254,8 @@ extern "C" __global__ __aicore__ void text_gated_residual(GM_ADDR x, GM_ADDR w_d
         RunHcForward<Element, 1, false, true>(x, w_down, w_up, w_gate, gamma, mixed, inject, inv_rms, down_pre_act,
                                               up_pre_act, userWs, tiling, tilingData);
     } else if (TILING_KEY_IS(4) || TILING_KEY_IS(14) || TILING_KEY_IS(20) || TILING_KEY_IS(21)) {
-        const bool eligible = (tilingData.M >= 1u && tilingData.M <= 64u) && tilingData.D == 10240u &&
-                              tilingData.R == 320u && tilingData.C == 4u && tilingData.H == 2560u &&
-                              tilingData.usedAic >= 16u && tilingData.splitkFactor == 10u &&
+        const bool eligible = tilingData.M >= 1u && tilingData.M <= 64u &&
+                              HcA2FullBModelSupported<Element>(tilingData) &&
                               tilingData.needBackward == ((TILING_KEY_IS(20) || TILING_KEY_IS(21)) ? 1u : 0u);
         if (!eligible) {
             return;
@@ -237,9 +263,8 @@ extern "C" __global__ __aicore__ void text_gated_residual(GM_ADDR x, GM_ADDR w_d
         RunHcA2FullB<Element, false, false>(x, w_down, w_up, w_gate, gamma, mixed, inject, inv_rms, down_pre_act,
                                             up_pre_act, userWs, tiling, tilingData);
     } else if (TILING_KEY_IS(6) || TILING_KEY_IS(17)) {
-        const bool eligible = tilingData.M > 64u && tilingData.M <= 128u && tilingData.D == 10240u &&
-                              tilingData.R == 320u && tilingData.C == 4u && tilingData.H == 2560u &&
-                              tilingData.usedAic >= 16u && tilingData.splitkFactor == 10u &&
+        const bool eligible = tilingData.M > 64u && tilingData.M <= 128u &&
+                              HcA2FullBModelSupported<Element>(tilingData) &&
                               tilingData.needBackward == (TILING_KEY_IS(17) ? 1u : 0u);
         if (!eligible) {
             return;
@@ -247,9 +272,8 @@ extern "C" __global__ __aicore__ void text_gated_residual(GM_ADDR x, GM_ADDR w_d
         RunHcA2FullB<Element, true, false>(x, w_down, w_up, w_gate, gamma, mixed, inject, inv_rms, down_pre_act,
                                            up_pre_act, userWs, tiling, tilingData);
     } else if (TILING_KEY_IS(7) || TILING_KEY_IS(18)) {
-        const bool eligible = tilingData.M > 128u && tilingData.M <= 512u && tilingData.D == 10240u &&
-                              tilingData.R == 320u && tilingData.C == 4u && tilingData.H == 2560u &&
-                              tilingData.usedAic >= 16u && tilingData.splitkFactor == 10u &&
+        const bool eligible = tilingData.M > 128u && tilingData.M <= 512u &&
+                              HcA2FullBModelSupported<Element>(tilingData) &&
                               tilingData.needBackward == (TILING_KEY_IS(18) ? 1u : 0u);
         if (!eligible) {
             return;

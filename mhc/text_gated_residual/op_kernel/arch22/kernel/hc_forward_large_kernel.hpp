@@ -27,18 +27,41 @@ struct HcForwardLargeKernel : HcForwardCommon<Element, C1SwizzleDir, false, Arch
     using Base::L1N0;
     using Base::L1M1;
     using Base::L1N1;
+    // 112×272 和 96×336 的 FP32 累加分别占 119 和 126 KiB，均可一次计算 down 和 gate。
+    template <int TileM, int TileN, class TensorA, class TensorBDown, class TensorBGate, class TensorC,
+              class TensorGate>
+    CATLASS_DEVICE void RunFullC0(Arch::Resource<ArchTag>& resource, TensorA const& tensorA,
+                                  TensorBDown const& tensorBDown, TensorBGate const& tensorBGate,
+                                  TensorC const& tensorC0, TensorGate const& tensorGate, uint32_t row, uint32_t actualM,
+                                  uint32_t rDim, uint32_t channels, uint32_t kDim, uint32_t rowC0)
+    {
+        static_assert(TileM * TileN * sizeof(float) <= 128u * 1024u);
+        using Policy = Gemm::MmadHcC0Merged<ArchTag, false, false, 1, false, 2, 2, 2, 2>;
+        using L1 = tla::Shape<tla::Int<TileM>, tla::Int<TileN>, tla::Int<256>>;
+        using L0 = tla::Shape<tla::Int<TileM>, tla::Int<TileN>, tla::Int<32>>;
+        using Mmad =
+            Gemm::Block::BlockMmadTla<Policy, L1, L0, Element, Element, Element, void, typename Base::TileCopyC0>;
+        Mmad block(resource);
+        auto a = GetTile(tensorA, tla::MakeCoord(row, 0), tla::MakeShape(actualM, kDim));
+        auto b = GetTile(tensorBDown, tla::MakeCoord(0, 0), tla::MakeShape(kDim, rDim));
+        auto g = GetTile(tensorBGate, tla::MakeCoord(0, 0), tla::MakeShape(kDim, channels));
+        auto d = GetTile(tensorC0, tla::MakeCoord(rowC0, 0), tla::MakeShape(actualM, rDim));
+        auto o = GetTile(tensorGate, tla::MakeCoord(0u, 0), tla::MakeShape(actualM, channels));
+        block(a, b, d, GemmCoord{actualM, rDim + channels, kDim}, EmptyClass{}, g, o, rDim);
+    }
+
     template <class TensorA, class TensorBDown, class TensorBGate, class TensorC, class TensorGate>
     CATLASS_DEVICE void RunLargeC0NConcat(Arch::Resource<ArchTag>& resource, TensorA const& tensorA,
                                           TensorBDown const& tensorBDown, TensorBGate const& tensorBGate,
                                           TensorC const& tensorC0, TensorGate const& tensorGate, uint32_t row,
                                           uint32_t actualM, uint32_t rDim, uint32_t channels, uint32_t kDim,
-                                          bool useCombine, uint32_t rowC0, bool partialMerge)
+                                          bool useCombine, uint32_t rowC0, bool partialMerge, bool fullColumns)
     {
         if constexpr (MergeC0) {
-            // Keep the 128-row task and fuse gate only into the last down tile.
+            // 128 行任务只合并最后 64 列与 gate，避免整块累加器超出 L0C。
             if (partialMerge && actualM == 128u) {
-                constexpr uint32_t firstN = 256u;
                 constexpr uint32_t tailN = 64u;
+                const uint32_t firstN = rDim - tailN;
                 auto a = GetTile(tensorA, tla::MakeCoord(row, 0), tla::MakeShape(actualM, kDim));
                 {
                     auto b = GetTile(tensorBDown, tla::MakeCoord(0, 0), tla::MakeShape(kDim, firstN));
@@ -46,7 +69,15 @@ struct HcForwardLargeKernel : HcForwardCommon<Element, C1SwizzleDir, false, Arch
                     BlockMmadC0 block(resource);
                     block(a, b, d, GemmCoord{actualM, firstN, kDim});
                 }
-                AscendC::PipeBarrier<PIPE_ALL>();
+                // 主块析构在 MTE2、MTE1、M 上等待各槽归还。尾块复用同一组事件号，
+                // 反向通知各生产流水，保证上一轮 Wait 已消费后才允许再次 Set。
+                constexpr uint32_t handoff = 4u;
+                AscendC::SetFlag<AscendC::HardEvent::MTE2_MTE1>(handoff);
+                AscendC::WaitFlag<AscendC::HardEvent::MTE2_MTE1>(handoff);
+                AscendC::SetFlag<AscendC::HardEvent::MTE1_M>(handoff);
+                AscendC::WaitFlag<AscendC::HardEvent::MTE1_M>(handoff);
+                AscendC::SetFlag<AscendC::HardEvent::M_FIX>(handoff);
+                AscendC::WaitFlag<AscendC::HardEvent::M_FIX>(handoff);
                 using TailPolicy = Gemm::MmadHcC0Merged<ArchTag, false, false, 1, false, 2, 2, 2, 2>;
                 using TailL1 = tla::Shape<tla::Int<128>, tla::Int<80>, tla::Int<256>>;
                 using TailL0 = tla::Shape<tla::Int<128>, tla::Int<80>, tla::Int<64>>;
@@ -59,6 +90,18 @@ struct HcForwardLargeKernel : HcForwardCommon<Element, C1SwizzleDir, false, Arch
                 TailMmad block(resource);
                 block(a, b, d, GemmCoord{actualM, tailN + channels, kDim}, EmptyClass{}, g, o, tailN);
                 return;
+            }
+            if (fullColumns && channels == 4u && std::is_same_v<Element, bfloat16_t>) {
+                if (kDim == 8192u && rDim == 256u && actualM <= 112u) {
+                    RunFullC0<112, 272>(resource, tensorA, tensorBDown, tensorBGate, tensorC0, tensorGate, row, actualM,
+                                        rDim, channels, kDim, rowC0);
+                    return;
+                }
+                if (kDim == 10240u && rDim == 320u && actualM <= 96u) {
+                    RunFullC0<96, 336>(resource, tensorA, tensorBDown, tensorBGate, tensorC0, tensorGate, row, actualM,
+                                       rDim, channels, kDim, rowC0);
+                    return;
+                }
             }
             using Policy = Gemm::MmadHcC0Merged<ArchTag, false, false, 1, false, 2, 2, 2, 2>;
             using L1 = tla::Shape<tla::Int<64>, tla::Int<512>, tla::Int<128>>;
@@ -135,12 +178,13 @@ struct HcForwardLargeKernel : HcForwardCommon<Element, C1SwizzleDir, false, Arch
         // c0 每核 2 槽。c0 槽内 down 段在前、gate 段紧随，两段交错不能并成单张量，按槽各建。
         // wave 循环内 C0/C1 只用坐标偏移寻址，不再逐 wave 重复 SetGlobalBuffer+MakeTensor。
         const bool c0DpLarge = params.ptrDownPreAct != nullptr;
-        const bool partialMerge = mTask == 128u && d == 10240u && r == 320u && channels == 4u && hidden == 2560u &&
-                                  std::is_same_v<Element, bfloat16_t>;
+        const bool modelShape =
+            (d == 10240u && hidden == 2560u && r == 320u) || (d == 8192u && hidden == 2048u && r == 256u);
+        const bool partialMerge = mTask == 128u && channels == 4u && modelShape && std::is_same_v<Element, bfloat16_t>;
         GlobalTensor<Element> gmXnRing;
         gmXnRing.SetGlobalBuffer(
             reinterpret_cast<__gm__ Element*>(ptrXn + static_cast<int64_t>(blockIdx) * 3u * xnSlotBytes));
-        // c0 对环形槽里的 xn 只读一次，与 v2 一样不占 L2。这段只在大 shape 路径执行。
+        const bool fullColumns = mTask == 80u || mTask == 96u || mTask == 112u;
         gmXnRing.SetL2CacheHint(CacheMode::CACHE_MODE_DISABLE);
         auto tensorXnRing =
             tla::MakeTensor(gmXnRing, tla::MakeLayout<Element, LayoutTagA>(3u * mTask, d), Arch::PositionGM{});
@@ -198,7 +242,7 @@ struct HcForwardLargeKernel : HcForwardCommon<Element, C1SwizzleDir, false, Arch
                     auto const& tensorGate = slot == 0 ? tensorGateS0 : tensorGateS1;
                     RunLargeC0NConcat(resource, tensorXnRing, tensorWDown, tensorWGate, tensorC0, tensorGate,
                                       (wave % 3u) * mTask, actualM, r, channels, d, useCombine, c0DpLarge ? row : 0u,
-                                      partialMerge);
+                                      partialMerge, fullColumns);
                     AscendC::PipeBarrier<PIPE_ALL>();
                     HcAicSet(slot == 0 ? FLAG_C0_0 : FLAG_C0_1);
                 }

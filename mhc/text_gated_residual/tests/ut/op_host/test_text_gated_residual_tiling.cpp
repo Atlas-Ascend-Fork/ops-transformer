@@ -114,6 +114,8 @@ TEST(TextGatedResidualTiling, A1B4RoutingAndFallback)
         fallback(16, 320, c, 2560, false, 28, "Ascend950");
     for (int64_t h : {2048, 4096})
         fallback(16, 320, 4, h, false, 28, "Ascend950");
+    fallback(1, 192, 4, 1536, false, 28, "Ascend950");
+    fallback(1, 192, 4, 1536, true, 28, "Ascend950");
     fallback(16, 320, 4, 2560, true, 28, "Ascend950", 21);
     for (uint64_t cores : {20u, 24u, 32u})
         fallback(16, 320, 4, 2560, false, cores, "Ascend950", 14);
@@ -177,9 +179,11 @@ TEST(TextGatedResidualTiling, A2FullBRoutingAndFallback)
     fallback(127, 320, 4, 2560, false, 20, 6);
     for (int64_t m : {129, 255, 257, 384})
         fallback(m, 320, 4, 2560, false, 20, 7);
-    for (int64_t m : {385, 512, 8192})
+    for (int64_t m : {385, 512, 8191})
         fallback(m, 320, 4, 2560, false, 20, 3);
     fallback(8193, 320, 4, 2560, false, 20, 9);
+    fallback(1, 192, 4, 1536, false, 20);
+    fallback(1, 192, 4, 1536, true, 20);
     fallback(16, 256, 4, 2560, false, 20);
     fallback(16, 320, 2, 2560, false, 20);
     fallback(16, 320, 4, 2048, false, 20);
@@ -189,4 +193,103 @@ TEST(TextGatedResidualTiling, A2FullBRoutingAndFallback)
     TilingInfo a5OtherCore;
     ASSERT_TRUE(RunSmallModelRouting(16, 320, 4, 2560, false, 20, "Ascend950", ge::DT_BF16, true, true, a5OtherCore));
     EXPECT_EQ(a5OtherCore.tilingKey, 14);
+}
+
+TEST(TextGatedResidualTiling, CompactModelForwardRoutes)
+{
+    struct Route {
+        int64_t m;
+        uint32_t inference;
+        uint32_t training;
+    };
+    const Route a2[] = {{1, 14, 21},  {64, 4, 20}, {65, 6, 17},  {128, 6, 17}, {129, 7, 18},
+                        {384, 7, 18}, {385, 3, 3}, {8192, 8, 8}, {8193, 8, 8}, {32768, 8, 8}};
+    const Route a5[] = {{1, 114, 121},   {27, 114, 121}, {28, 104, 120}, {64, 104, 120}, {65, 106, 117},
+                        {128, 106, 117}, {129, 107, 3},  {512, 107, 3},  {513, 3, 3},    {895, 3, 3},
+                        {896, 9, 9},     {1024, 9, 9},   {1217, 9, 9}};
+    for (bool cache : {false, true}) {
+        for (uint64_t cores : {20u, 40u, 48u}) {
+            for (const auto& route : a2) {
+                TilingInfo info;
+                ASSERT_TRUE(RunSmallModelRouting(route.m, 256, 4, 2048, cache, cores, "Ascend910B", ge::DT_BF16, true,
+                                                 true, info));
+                EXPECT_EQ(info.tilingKey, cache ? route.training : route.inference);
+                if (route.m >= 8192) {
+                    ASSERT_EQ(info.tilingDataSize, sizeof(HcForwardMulSumTilingData));
+                    HcForwardMulSumTilingData t{};
+                    std::memcpy(&t, info.tilingData.get(), sizeof(t));
+                    const bool use80 = route.m == 8192 || (route.m == 32768 && cores != 20u);
+                    EXPECT_EQ(t.mTask, use80 ? 80u : 112u);
+                    EXPECT_EQ(t.usedAic, cores);
+                }
+                if (route.m <= 384) {
+                    ASSERT_EQ(info.tilingDataSize, sizeof(HcForwardMulSumTilingData));
+                    HcForwardMulSumTilingData t{};
+                    std::memcpy(&t, info.tilingData.get(), sizeof(t));
+                    EXPECT_EQ(t.splitkFactor, 8u);
+                    EXPECT_EQ(t.usedAic, cores);
+                }
+            }
+        }
+        for (const auto& route : a5) {
+            TilingInfo info;
+            ASSERT_TRUE(
+                RunSmallModelRouting(route.m, 256, 4, 2048, cache, 28, "Ascend950", ge::DT_BF16, true, true, info));
+            EXPECT_EQ(info.tilingKey, cache ? route.training : route.inference);
+        }
+    }
+}
+
+TEST(TextGatedResidualTiling, ModelLargeTaskRows)
+{
+    struct Case {
+        int64_t rows;
+        uint32_t cores;
+        uint32_t compactRows;
+    };
+    const Case cases[] = {{8192, 20, 80},  {8193, 20, 112},  {8193, 24, 80},  {24576, 20, 112},
+                          {24576, 24, 80}, {32768, 20, 112}, {32768, 24, 80}, {53248, 20, 112}};
+    for (const auto& test : cases) {
+        for (bool cache : {false, true}) {
+            for (bool compact : {false, true}) {
+                TilingInfo info;
+                const int64_t rank = compact ? 256 : 320;
+                const int64_t hidden = compact ? 2048 : 2560;
+                ASSERT_TRUE(RunSmallModelRouting(test.rows, rank, 4, hidden, cache, test.cores, "Ascend910B",
+                                                 ge::DT_BF16, true, true, info));
+                EXPECT_EQ(info.tilingKey, test.rows < 4 * hidden ? 9 : 8);
+                HcForwardMulSumTilingData t{};
+                ASSERT_EQ(info.tilingDataSize, sizeof(t));
+                std::memcpy(&t, info.tilingData.get(), sizeof(t));
+                EXPECT_EQ(t.mTask, compact ? test.compactRows : 96u);
+                EXPECT_EQ(t.usedAic, test.cores);
+            }
+        }
+    }
+}
+
+TEST(TextGatedResidualTiling, CompactModelPipelineRows)
+{
+    struct Case {
+        int64_t m;
+        uint32_t cores;
+        uint32_t tile;
+    };
+    const Case cases[] = {{2047, 20, 1024}, {2048, 20, 1024}, {2049, 20, 832}, {3071, 20, 832},
+                          {4096, 16, 832},  {4096, 20, 832},  {4096, 24, 832}, {4161, 20, 832},
+                          {5121, 20, 832},  {6144, 24, 832},  {8191, 20, 832}};
+    for (const auto& test : cases) {
+        for (bool cache : {false, true}) {
+            TilingInfo info;
+            ASSERT_TRUE(RunSmallModelRouting(test.m, 256, 4, 2048, cache, test.cores, "Ascend910B", ge::DT_BF16, true,
+                                             true, info));
+            EXPECT_EQ(info.tilingKey, 3);
+            HcForwardMulSumTilingData t{};
+            ASSERT_EQ(info.tilingDataSize, sizeof(t));
+            std::memcpy(&t, info.tilingData.get(), sizeof(t));
+            EXPECT_EQ(t.mTask, test.tile);
+            EXPECT_EQ(t.taskNum, (test.m + test.tile - 1) / test.tile);
+            EXPECT_EQ(t.usedAic, test.cores);
+        }
+    }
 }

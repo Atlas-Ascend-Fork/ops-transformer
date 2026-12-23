@@ -389,7 +389,8 @@ CATLASS_DEVICE void HcC0PreloadB(Resource& resource, Tensor& src, uint32_t offse
 
 constexpr uint32_t HC_V0_ROWS_PER_BLOCK = 256u;
 
-template <class E, uint32_t TM, uint32_t AK, uint32_t AS, uint32_t DBK, uint32_t GBK, bool Direct, class Tiling>
+template <class E, uint32_t TM, uint32_t AK, uint32_t AS, uint32_t DBK, uint32_t GBK, bool Direct, bool Dynamic = false,
+          class Tiling>
 CATLASS_DEVICE void HcC0FullBStage(GM_ADDR x, GM_ADDR wd, GM_ADDR wg, GM_ADDR downPreAct, GM_ADDR gateOut, GM_ADDR c0,
                                    GM_ADDR partial, Tiling const& td, GM_ADDR fusedAct = nullptr,
                                    GM_ADDR fusedInject = nullptr, GM_ADDR c1Weights = nullptr,
@@ -401,7 +402,8 @@ CATLASS_DEVICE void HcC0FullBStage(GM_ADDR x, GM_ADDR wd, GM_ADDR wg, GM_ADDR do
     using LB = layout::ColumnMajor;
     using LC = layout::RowMajor;
     constexpr uint32_t GTM = Direct ? 256u : 128u;
-    constexpr uint32_t ABytes = TM * AK * 2u * AS, DBytes = DBK * 160u * 2u;
+    constexpr uint32_t DownN = 160u;
+    constexpr uint32_t ABytes = TM * AK * 2u * AS, DBytes = DBK * DownN * 2u;
     static_assert(ABytes + DBytes + GBK * 16u * 2u <= ArchTag::L1_SIZE || Direct, "combined L1 overflow");
     uint32_t M = td.M, r = td.R, d = td.D, cores = td.usedAic, id = GetBlockIdx();
     if ASCEND_IS_AIV {
@@ -410,7 +412,8 @@ CATLASS_DEVICE void HcC0FullBStage(GM_ADDR x, GM_ADDR wd, GM_ADDR wg, GM_ADDR do
     bool gate = td.useCombine != 0u;
     constexpr bool fast = std::is_same_v<E, bfloat16_t>;
     bool reserve = fast && gate && M <= 128u;
-    uint32_t mn = (r + 159u) / 160u;
+    const uint32_t cols = Dynamic ? r / 2u : DownN;
+    const uint32_t mn = Dynamic ? 2u : (r + DownN - 1u) / DownN;
     uint32_t minSplit = (d + DBK - 1u) / DBK;
     uint32_t availableSplit = (cores - (reserve ? cores / 4u : 0u)) / mn;
     uint32_t sk = availableSplit > minSplit ? availableSplit : minSplit;
@@ -433,7 +436,7 @@ CATLASS_DEVICE void HcC0FullBStage(GM_ADDR x, GM_ADDR wd, GM_ADDR wg, GM_ADDR do
         const uint32_t taskId = physicalId + pass * cores;
         uint32_t gateRank = pass == 0u ? (physicalId + cores - downTasks % cores) % cores : gateTasks;
         const uint32_t id = taskId;
-        uint32_t dk = id % sk, tile = id / sk, mo = tile / 2u * TM, no = tile % 2u * 160u;
+        uint32_t dk = id % sk, tile = id / sk, mo = tile / 2u * TM, no = tile % 2u * cols;
         uint32_t blocks = d / 32u, dbase = blocks / sk, dextra = blocks % sk;
         uint32_t dko = (dk * dbase + (dk < dextra ? dk : dextra)) * 32u, dlen = (dbase + (dk < dextra ? 1u : 0u)) * 32u;
         if constexpr (fast && !Direct) {
@@ -453,10 +456,10 @@ CATLASS_DEVICE void HcC0FullBStage(GM_ADDR x, GM_ADDR wd, GM_ADDR wg, GM_ADDR do
             auto ta = tla::MakeTensor(ga, tla::MakeLayout<E, LA>(M, d), Arch::PositionGM{});
             auto tb = tla::MakeTensor(gb, tla::MakeLayout<E, LB>(d, r), Arch::PositionGM{});
             auto tg = tla::MakeTensor(gg, tla::MakeLayout<E, LB>(d, 4u), Arch::PositionGM{});
-            auto b = GetTile(tb, tla::MakeCoord(dko, no), tla::MakeShape(dlen, 160u));
+            auto b = GetTile(tb, tla::MakeCoord(dko, no), tla::MakeShape(dlen, cols));
             auto g = GetTile(tg, tla::MakeCoord(gko, 0), tla::MakeShape(glen, 4u));
             if (id < downTasks)
-                HcC0PreloadB<E, DBK, 160u>(resource, b, ABytes);
+                HcC0PreloadB<E, DBK, DownN>(resource, b, ABytes);
             if (gate && gateRank < gateTasks)
                 HcC0PreloadB<E, GBK, 16u>(resource, g, gateOffset);
             SetFlag<HardEvent::MTE2_MTE1>(6);
@@ -465,8 +468,8 @@ CATLASS_DEVICE void HcC0FullBStage(GM_ADDR x, GM_ADDR wd, GM_ADDR wg, GM_ADDR do
             WaitFlag<HardEvent::MTE1_MTE2>(7);
             if (id < downTasks) {
                 using P = Gemm::MmadPingpongPreLoad<ArchTag, false, false, 1, false, AS, 1, 2, 2>;
-                using L1 = tla::Shape<tla::Int<TM>, tla::Int<160>, tla::Int<AK>>;
-                using L0 = tla::Shape<tla::Int<TM>, tla::Int<160>, tla::Int<(AK < 64 ? AK : 64)>>;
+                using L1 = tla::Shape<tla::Int<TM>, tla::Int<DownN>, tla::Int<AK>>;
+                using L0 = tla::Shape<tla::Int<TM>, tla::Int<DownN>, tla::Int<(AK < 64 ? AK : 64)>>;
                 using Copy = Gemm::Tile::PackedTileCopyTla<ArchTag, E, LA, E, LB, float, LC, void>;
                 using Tile = Gemm::Tile::TileMmadTla<ArchTag, E, typename Copy::LayoutTagL1A>;
                 using MM = Gemm::Block::BlockMmadC0FullBA1B4Tla<P, L1, L0, E, E, float, void, Copy, Tile, DBK>;
@@ -485,11 +488,11 @@ CATLASS_DEVICE void HcC0FullBStage(GM_ADDR x, GM_ADDR wd, GM_ADDR wg, GM_ADDR do
                     gp.SetGlobalBuffer(reinterpret_cast<__gm__ float*>(partial) + static_cast<int64_t>(dk) * M * r);
                     auto tp = tla::MakeTensor(gp, tla::MakeLayout<float, LC>(M, r), Arch::PositionGM{});
                     auto a = GetTile(ta, tla::MakeCoord(mo, dko), tla::MakeShape(am, dlen));
-                    auto o = GetTile(tp, tla::MakeCoord(mo, no), tla::MakeShape(am, 160u));
+                    auto o = GetTile(tp, tla::MakeCoord(mo, no), tla::MakeShape(am, cols));
                     HcC1B4BatchHook<E> hook{
                         resource, c1Weights, M,
                         c1Weights != nullptr && pass + 1u == passes && (!gate || gateRank >= gateTasks)};
-                    mm(a, b, o, GemmCoord{am, 160u, dlen}, EmptyClass{}, Callback{}, Callback{}, MakeCallback(&hook));
+                    mm(a, b, o, GemmCoord{am, cols, dlen}, EmptyClass{}, Callback{}, Callback{}, MakeCallback(&hook));
                 }
             }
             if (gate && gateRank < gateTasks) {
@@ -562,7 +565,7 @@ struct C0N4Ready {
         HcAicWait(FLAG_V0);
     }
 };
-template <class E, class Tiling>
+template <class E, bool Dynamic = false, class Tiling>
 CATLASS_DEVICE void HcC0N4KStage(GM_ADDR x, GM_ADDR wd, GM_ADDR wg, GM_ADDR partial, GM_ADDR act, GM_ADDR inject,
                                  Tiling const& td)
 {
@@ -574,11 +577,13 @@ CATLASS_DEVICE void HcC0N4KStage(GM_ADDR x, GM_ADDR wd, GM_ADDR wg, GM_ADDR part
     if ASCEND_IS_AIC {
         C0N4Ready ready;
         if (td.splitkFactor >= 5u)
-            C0N4K::Cube<E, Arch::Ascend950, 64u, 512u, 2048u>(resource, x, wd, wg, partial, gp, td.M, td.splitkFactor,
-                                                              gate, dedicated, 32u, td.M, MakeCallback(&ready));
+            C0N4K::Cube<E, Arch::Ascend950, 64u, 512u, 2048u, Dynamic>(resource, x, wd, wg, partial, gp, td.M,
+                                                                       td.splitkFactor, gate, dedicated, 32u, td.M,
+                                                                       MakeCallback(&ready), td.D, td.R);
         else
-            C0N4K::Cube<E, Arch::Ascend950, 64u, 128u, 2560u>(resource, x, wd, wg, partial, gp, td.M, td.splitkFactor,
-                                                              gate, dedicated, 32u, td.M, MakeCallback(&ready));
+            C0N4K::Cube<E, Arch::Ascend950, 64u, 128u, 2560u, Dynamic>(resource, x, wd, wg, partial, gp, td.M,
+                                                                       td.splitkFactor, gate, dedicated, 32u, td.M,
+                                                                       MakeCallback(&ready), td.D, td.R);
         HcAicSet(FLAG_C0_0);
     }
     if ASCEND_IS_AIV {
@@ -589,17 +594,22 @@ CATLASS_DEVICE void HcC0N4KStage(GM_ADDR x, GM_ADDR wd, GM_ADDR wg, GM_ADDR part
     }
 }
 
-template <class Element, uint32_t TM, bool WideK = false>
-CATLASS_DEVICE void HcC1A1B4(GM_ADDR act, GM_ADDR wu, GM_ADDR up, GM_ADDR xn, GM_ADDR mixed, uint32_t M)
+template <class Element, uint32_t TM, bool WideK = false, bool Dynamic = false>
+CATLASS_DEVICE void HcC1A1B4(GM_ADDR act, GM_ADDR wu, GM_ADDR up, GM_ADDR xn, GM_ADDR mixed, uint32_t M,
+                             uint32_t width = 10240u, uint32_t hidden = 2560u, uint32_t rank = 320u)
 {
     using namespace AscendC;
     using ArchTag = Arch::Ascend950;
     using LA = layout::RowMajor;
     using LB = layout::ColumnMajor;
     using LC = layout::RowMajor;
-    constexpr uint32_t K = 320u, N = 96u, D = 10240u, H = 2560u;
-    static_assert(TM * K * 2u + 4u * K * N * 2u <= ArchTag::L1_SIZE, "A1B4 logical L1 overflow");
-    static_assert(TM * K * 2u <= 272u * 1024u, "A overlaps external B4");
+    constexpr uint32_t N = 96u, MaxK = 320u;
+    const uint32_t K = Dynamic ? rank : MaxK;
+    const uint32_t D = Dynamic ? width : 10240u;
+    const uint32_t H = Dynamic ? hidden : 2560u;
+    const uint32_t Tiles = (H + N - 1u) / N;
+    static_assert(TM * MaxK * 2u + 4u * MaxK * N * 2u <= ArchTag::L1_SIZE, "A1B4 logical L1 overflow");
+    static_assert(TM * MaxK * 2u <= 272u * 1024u, "A overlaps external B4");
     static_assert(HC_C1_B4_BASE + HC_C1_B4_BYTES == ArchTag::L1_SIZE, "B4 physical end");
     uint32_t id = GetBlockIdx();
     if ASCEND_IS_AIV {
@@ -607,7 +617,7 @@ CATLASS_DEVICE void HcC1A1B4(GM_ADDR act, GM_ADDR wu, GM_ADDR up, GM_ADDR xn, GM
     }
     Arch::Resource<ArchTag> resource;
     using P = Gemm::MmadPingpongPreLoad<ArchTag, false, false, 2, true, 1, 4, 2, 2>;
-    using L1 = tla::Shape<tla::Int<TM>, tla::Int<N>, tla::Int<K>>;
+    using L1 = tla::Shape<tla::Int<TM>, tla::Int<N>, tla::Int<MaxK>>;
     using L0 = tla::Shape<tla::Int<TM>, tla::Int<N>, tla::Int<(WideK ? 128u : 64u)>>;
     using Copy = Gemm::Tile::PackedTileCopyTla<ArchTag, Element, LA, Element, LB, Element, LC, void>;
     using MM = Gemm::Block::BlockMmadA1B4Tla<P, L1, L0, Element, Element, Element, void, Copy>;
@@ -624,12 +634,12 @@ CATLASS_DEVICE void HcC1A1B4(GM_ADDR act, GM_ADDR wu, GM_ADDR up, GM_ADDR xn, GM
     auto tb = tla::MakeTensor(gb, tla::MakeLayout<Element, LB>(K, D), Arch::PositionGM{});
     auto tc = tla::MakeTensor(gc, tla::MakeLayout<Element, LC>(M, D), Arch::PositionGM{});
     if ASCEND_IS_AIC {
-        if (id < 27u) {
-            uint32_t hn = id == 26u ? 64u : 96u, early = M <= 128u ? 1u : 3u;
+        if (id < Tiles) {
+            const uint32_t hn = H - id * N < N ? H - id * N : N;
             for (uint32_t c = 0; c < 4u; ++c) {
                 mm.BindBSlot(resource, c, HC_C1_B4_BASE - c * HC_C1_B4_BYTES);
                 auto b = GetTile(tb, tla::MakeCoord(0u, c * H + id * N), tla::MakeShape(K, hn));
-                mm.PreloadBSlot(c, b, hn);
+                mm.PreloadBSlot(c, b, hn, K);
             }
         }
         HcAicWait(FLAG_V1);
@@ -640,14 +650,13 @@ CATLASS_DEVICE void HcC1A1B4(GM_ADDR act, GM_ADDR wu, GM_ADDR up, GM_ADDR xn, GM
         HcAivSet(7u);
         HcAivSet(8u);
     }
-    const uint32_t tiles = (H + N - 1u) / N;
-    for (uint32_t tile = id; tile < tiles; tile += GetBlockNum()) {
+    for (uint32_t tile = id; tile < Tiles; tile += GetBlockNum()) {
         uint32_t h0 = tile * N, hn = H - h0 < N ? H - h0 : N;
         if ASCEND_IS_AIC {
             if (tile != id) {
                 for (uint32_t c = 0; c < 4u; ++c) {
                     auto b = GetTile(tb, tla::MakeCoord(0u, c * H + h0), tla::MakeShape(K, hn));
-                    mm.PreloadBSlot(c, b, hn);
+                    mm.PreloadBSlot(c, b, hn, K);
                 }
             }
         }
@@ -922,7 +931,7 @@ CATLASS_DEVICE void HcSmallFusedGeneric(GM_ADDR x, GM_ADDR wd, GM_ADDR wu, GM_AD
     }
 }
 
-template <class Element, bool CacheOptimized = false, class Tiling>
+template <class Element, bool CacheOptimized = false, bool Dynamic = false, class Tiling>
 CATLASS_DEVICE void HcSmallFusedFast(GM_ADDR x, GM_ADDR wd, GM_ADDR wu, GM_ADDR wg, GM_ADDR gamma, GM_ADDR mixed,
                                      GM_ADDR inject, GM_ADDR invRms, GM_ADDR downCache, GM_ADDR upCache, GM_ADDR ws,
                                      Tiling const& td)
@@ -932,11 +941,12 @@ CATLASS_DEVICE void HcSmallFusedFast(GM_ADDR x, GM_ADDR wd, GM_ADDR wu, GM_ADDR 
         using ArchTag = Arch::Ascend950;
         const uint32_t M = td.M, d = td.D, r = td.R, c = td.C, cores = td.usedAic;
         const bool gate = td.useCombine != 0;
-        const bool b4 = CacheOptimized || HcUseC1A1B4(td, downCache, upCache);
-        const bool fuse = (M >= 1u && M < HC_SMALL_M_THRESH) && d == 10240u && r == 320u && c == 4u && cores >= 16u &&
-                          downCache == nullptr && upCache == nullptr && td.needBackward == 0u;
+        const bool b4 = Dynamic || CacheOptimized || HcUseC1A1B4(td, downCache, upCache);
+        const bool fuse = (M >= 1u && M < HC_SMALL_M_THRESH) && (Dynamic || (d == 10240u && r == 320u)) && c == 4u &&
+                          cores >= 16u && downCache == nullptr && upCache == nullptr && td.needBackward == 0u;
         // Two down column tiles and at least 20 cores give one C0 task pass.
-        const bool pipelineRows = TILING_KEY_IS(7) && fuse && !gate && M > HC_V0_ROWS_PER_BLOCK && cores >= 20u;
+        const bool pipelineRows =
+            (TILING_KEY_IS(7) || TILING_KEY_IS(107)) && fuse && !gate && M > HC_V0_ROWS_PER_BLOCK && cores >= 20u;
         GM_ADDR xn = ws;
         GM_ADDR act = xn + static_cast<int64_t>(M) * d * static_cast<int64_t>(sizeof(Element));
         // Physical workspace addresses never derive from external cache outputs.
@@ -955,24 +965,24 @@ CATLASS_DEVICE void HcSmallFusedFast(GM_ADDR x, GM_ADDR wd, GM_ADDR wu, GM_ADDR 
                 invRms != nullptr ? c * static_cast<int64_t>(sizeof(float)) : d * static_cast<int64_t>(sizeof(Element)),
                 cores, begin, end);
             if (pipelineRows) {
-                Epilogue::SmallModelA1B4::BlockEpilogueHcV0Vf<Element> v0;
+                Epilogue::SmallModelA1B4::BlockEpilogueHcV0Vf<Element, Dynamic> v0;
                 for (uint32_t row = 0; row < M; row += HC_V0_ROWS_PER_BLOCK) {
                     const uint32_t rows = M - row < HC_V0_ROWS_PER_BLOCK ? M - row : HC_V0_ROWS_PER_BLOCK;
                     uint32_t first = 0u, last = 0u;
                     HcAivRowRange(rows, d * sizeof(Element), cores, first, last);
                     if (first < last) {
                         const uint64_t offset = static_cast<uint64_t>(row + first) * d * sizeof(Element);
-                        v0(resource, x + offset, xn + offset, gamma, last - first, td.eps, td.hasGamma != 0u);
+                        v0(resource, x + offset, xn + offset, gamma, last - first, td.eps, td.hasGamma != 0u, d, td.H);
                     }
                     HcAivSyncAll();
                     HcAivSet(FLAG_V0);
                 }
             } else if (begin < end) {
                 if (fuse) {
-                    Epilogue::SmallModelA1B4::BlockEpilogueHcV0Vf<Element> v0vf;
+                    Epilogue::SmallModelA1B4::BlockEpilogueHcV0Vf<Element, Dynamic> v0vf;
                     v0vf(resource, x + static_cast<int64_t>(begin) * d * sizeof(Element),
                          xn + static_cast<int64_t>(begin) * d * sizeof(Element), gamma, end - begin, td.eps,
-                         td.hasGamma != 0u);
+                         td.hasGamma != 0u, d, td.H);
                 } else {
                     Epilogue::BlockEpilogueHcV0<Element> v0;
                     v0(resource, x + static_cast<int64_t>(begin) * d * static_cast<int64_t>(sizeof(Element)),
@@ -989,12 +999,12 @@ CATLASS_DEVICE void HcSmallFusedFast(GM_ADDR x, GM_ADDR wd, GM_ADDR wu, GM_ADDR 
                 HcAivSet(FLAG_V0);
             }
         }
-        if constexpr (TILING_KEY_IS(4) || TILING_KEY_IS(14)) {
-            HcC0N4KStage<Element>(xn, wd, wg, partial, act, inject, td);
-        } else if (CacheOptimized ||
+        if constexpr (TILING_KEY_IS(4) || TILING_KEY_IS(14) || TILING_KEY_IS(104) || TILING_KEY_IS(114)) {
+            HcC0N4KStage<Element, Dynamic>(xn, wd, wg, partial, act, inject, td);
+        } else if (Dynamic || CacheOptimized ||
                    ((M >= 1u && M < HC_SMALL_M_THRESH) && d == 10240u && r == 320u && c == 4u && cores >= 16u &&
                     downCache == nullptr && upCache == nullptr && td.needBackward == 0u)) {
-            HcC0FullBStage<Element, 128u, 128u, 2u, 1024u, 1280u, false>(
+            HcC0FullBStage<Element, 128u, 128u, 2u, 1024u, 1280u, false, Dynamic>(
                 xn, wd, wg, rawDownRead, rawGate, workspaceRawBase, partial, td, fuse ? act : nullptr,
                 fuse ? inject : nullptr, nullptr, pipelineRows);
         } else {
@@ -1035,10 +1045,10 @@ CATLASS_DEVICE void HcSmallFusedFast(GM_ADDR x, GM_ADDR wd, GM_ADDR wu, GM_ADDR 
         }
         if (b4) {
             if (M <= 128u)
-                HcC1A1B4<Element, 128u, CacheOptimized || std::is_same_v<Element, bfloat16_t>>(act, wu, up, xn, mixed,
-                                                                                               M);
+                HcC1A1B4<Element, 128u, CacheOptimized || std::is_same_v<Element, bfloat16_t>, Dynamic>(
+                    act, wu, up, xn, mixed, M, d, td.H, r);
             else
-                HcC1A1B4<Element, 256u>(act, wu, up, xn, mixed, M);
+                HcC1A1B4<Element, 256u, false, Dynamic>(act, wu, up, xn, mixed, M, d, td.H, r);
         } else if (M <= 128u) {
             HcC1TileEpilogue<Element, 96u, 128u, 128u, 32u, false>(act, wu, up, xn, mixed, M, r, d, td.H, cores, c,
                                                                    td.needBackward == 0u);

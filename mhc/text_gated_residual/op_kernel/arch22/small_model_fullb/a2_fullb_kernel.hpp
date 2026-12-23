@@ -177,23 +177,75 @@ struct HcForwardSmallFullBKernel : HcA2FullBCommon<Element, C1SwizzleDir, true, 
         }
     }
 
-    template <class Context>
+    template <uint32_t TileN, uint32_t TileK, class Context>
     CATLASS_DEVICE void RunPreloadedC0(Context& c, uint32_t row, uint32_t rows, uint32_t slot)
     {
         using Policy = std::conditional_t<Direct128, Gemm::MmadTgrA2FullB<ArchTag, false, false, 1, false, 1, 1, 2, 2>,
                                           Gemm::MmadTgrA2SmallB<ArchTag, false, false, 1, false, 2, 1, 2, 2>>;
         static constexpr uint32_t TileM = Direct128 ? 128u : 64u;
-        using L1 = tla::Shape<tla::Int<TileM>, tla::Int<160>, tla::Int<512>>;
-        using L0 = tla::Shape<tla::Int<TileM>, tla::Int<160>, tla::Int<64>>;
+        using L1 = tla::Shape<tla::Int<TileM>, tla::Int<TileN>, tla::Int<512>>;
+        using L0 = tla::Shape<tla::Int<TileM>, tla::Int<TileN>, tla::Int<TileK>>;
         using Copy = Gemm::Tile::PackedTileCopyTla<ArchTag, Element, typename Base::LayoutTagA, Element,
                                                    typename Base::LayoutTagB, float, LayoutTagC, void>;
         using Mmad = Gemm::Block::BlockMmadA2FullBTla<Policy, L1, L0, Element, Element, float, void, Copy>;
-        const uint32_t tasks = c.f_splitk * ((c.f_r + 159u) / 160u);
+        // 两个等宽 down 列片与原 FullB K1024 预装路径。
+        const uint32_t downCols = c.f_r / 2u;
+        if constexpr (!TwoWaves && !Direct128 && std::is_same_v<Element, bfloat16_t>) {
+            if (c.f_useCombine && downCols <= 128u && c.f_channels == 4u && c.f_usedAic >= c.f_splitk * 2u + 4u) {
+                const uint32_t downTasks = c.f_splitk * 2u;
+                const bool separate = true;
+                const bool gateCore = separate && c.f_blockIdx >= downTasks;
+                const uint32_t tasks = downTasks + (separate ? c.f_splitk : 0u);
+                const uint32_t step = gateCore ? c.f_usedAic - downTasks : c.f_usedAic;
+                for (uint32_t task = c.f_blockIdx; task < (gateCore ? tasks : downTasks); task += step) {
+                    Mmad block(c.f_resource);
+                    const uint32_t k = gateCore ? task - downTasks : task / 2u, n = task % 2u;
+                    const bool doGate = gateCore;
+                    const uint32_t ko = k * 1024u, no = n * downCols;
+                    auto b = GetTile(c.f_tensorWDown, tla::MakeCoord(ko, no), tla::MakeShape(1024u, downCols));
+                    auto bg = GetTile(c.f_tensorWGate, tla::MakeCoord(ko, 0), tla::MakeShape(1024u, c.f_channels));
+                    if (!gateCore)
+                        block.PreloadB(b);
+                    if (doGate)
+                        block.PreloadGate(bg);
+
+                    if (task == c.f_blockIdx) {
+                        HcAicWait(TwoWaves && ((row / c.f_mTask) & 1u) != 0u ? FLAG_V0_SECOND : FLAG_V0);
+                        // B is independent of V0. Gate the subsequent Xn DMA on V0 readiness.
+                        AscendC::SetFlag<AscendC::HardEvent::MTE1_MTE2>(7);
+                        AscendC::WaitFlag<AscendC::HardEvent::MTE1_MTE2>(7);
+                    }
+
+                    auto a = GetTile(c.f_tensorXn, tla::MakeCoord(row, ko), tla::MakeShape(rows, 1024u));
+                    const int64_t region = static_cast<int64_t>(c.f_mTask) * c.f_nWs * c.f_splitk;
+                    auto ptr = reinterpret_cast<__gm__ float*>(c.f_ptrPartial) + slot * region;
+                    AscendC::GlobalTensor<float> gd, gg;
+                    gd.SetGlobalBuffer(ptr + static_cast<int64_t>(k) * rows * c.f_r);
+                    gg.SetGlobalBuffer(ptr + static_cast<int64_t>(c.f_splitk) * rows * c.f_r +
+                                       static_cast<int64_t>(k) * c.f_mTask * c.f_channels);
+                    auto td = tla::MakeTensor(gd, tla::MakeLayout<float, LayoutTagC>(rows, c.f_r), Arch::PositionGM{});
+                    auto tg =
+                        tla::MakeTensor(gg, tla::MakeLayout<float, LayoutTagC>(rows, c.f_channels), Arch::PositionGM{});
+                    auto out = GetTile(td, tla::MakeCoord(0, no), tla::MakeShape(rows, downCols));
+                    if (!gateCore)
+                        block(a, b, out, GemmCoord{rows, downCols, 1024u});
+                    if (doGate) {
+                        block.SelectGate(true);
+                        // Gate is computed and stored independently, never as concatenated down columns.
+                        block(a, bg, tg, GemmCoord{rows, c.f_channels, 1024u});
+                    }
+                }
+                if (c.f_blockIdx >= tasks)
+                    HcAicWait(TwoWaves && ((row / c.f_mTask) & 1u) != 0u ? FLAG_V0_SECOND : FLAG_V0);
+                return;
+            }
+        }
+        const uint32_t tasks = c.f_splitk * 2u;
         for (uint32_t task = c.f_blockIdx; task < tasks; task += c.f_usedAic) {
             Mmad block(c.f_resource);
             const uint32_t k = task / 2, n = task % 2;
-            const uint32_t ko = k * 1024, no = n * 160;
-            auto b = GetTile(c.f_tensorWDown, tla::MakeCoord(ko, no), tla::MakeShape(1024u, 160u));
+            const uint32_t ko = k * 1024u, no = n * downCols;
+            auto b = GetTile(c.f_tensorWDown, tla::MakeCoord(ko, no), tla::MakeShape(1024u, downCols));
             auto bg = GetTile(c.f_tensorWGate, tla::MakeCoord(ko, 0), tla::MakeShape(1024u, c.f_channels));
             block.PreloadB(b);
             if (c.f_useCombine && n == 0)
@@ -207,16 +259,16 @@ struct HcForwardSmallFullBKernel : HcA2FullBCommon<Element, C1SwizzleDir, true, 
             }
 
             auto a = GetTile(c.f_tensorXn, tla::MakeCoord(row, ko), tla::MakeShape(rows, 1024u));
-            const int64_t region = static_cast<int64_t>(c.f_mTask) * c.f_nWs * 10;
+            const int64_t region = static_cast<int64_t>(c.f_mTask) * c.f_nWs * c.f_splitk;
             auto ptr = reinterpret_cast<__gm__ float*>(c.f_ptrPartial) + slot * region;
             AscendC::GlobalTensor<float> gd, gg;
             gd.SetGlobalBuffer(ptr + static_cast<int64_t>(k) * rows * c.f_r);
-            gg.SetGlobalBuffer(ptr + static_cast<int64_t>(10) * rows * c.f_r +
+            gg.SetGlobalBuffer(ptr + static_cast<int64_t>(c.f_splitk) * rows * c.f_r +
                                static_cast<int64_t>(k) * c.f_mTask * c.f_channels);
             auto td = tla::MakeTensor(gd, tla::MakeLayout<float, LayoutTagC>(rows, c.f_r), Arch::PositionGM{});
             auto tg = tla::MakeTensor(gg, tla::MakeLayout<float, LayoutTagC>(rows, c.f_channels), Arch::PositionGM{});
-            auto out = GetTile(td, tla::MakeCoord(0, no), tla::MakeShape(rows, 160u));
-            block(a, b, out, GemmCoord{rows, 160u, 1024u});
+            auto out = GetTile(td, tla::MakeCoord(0, no), tla::MakeShape(rows, downCols));
+            block(a, b, out, GemmCoord{rows, downCols, 1024u});
             if (c.f_useCombine && n == 0) {
                 block.SelectGate(true);
                 // Gate is computed and stored independently, never as concatenated down columns.
@@ -351,7 +403,15 @@ struct HcForwardSmallFullBKernel : HcA2FullBCommon<Element, C1SwizzleDir, true, 
                 }
                 if ASCEND_IS_AIC {
                     if constexpr (PreloadSmall) {
-                        RunPreloadedC0(c, row, actualM, slot);
+                        if constexpr (!TwoWaves && !Direct128 && std::is_same_v<Element, bfloat16_t>) {
+                            if (M <= 64u && c.f_r <= 256u && channels == 4u && c.f_useCombine) {
+                                RunPreloadedC0<128, 128>(c, row, actualM, slot);
+                            } else {
+                                RunPreloadedC0<160, 64>(c, row, actualM, slot);
+                            }
+                        } else {
+                            RunPreloadedC0<160, 64>(c, row, actualM, slot);
+                        }
                     } else {
                         HcAicWait(FLAG_V0);
                         {
@@ -391,12 +451,12 @@ struct HcForwardSmallFullBKernel : HcA2FullBCommon<Element, C1SwizzleDir, true, 
                     HcAivWait(prevSlot == 0 ? FLAG_C0_0 : FLAG_C0_1);
                     HcAivSyncAll();
                     if constexpr (PreloadSmall) {
-                        const int64_t region = static_cast<int64_t>(mTask) * nWs * 10 * sizeof(float);
+                        const int64_t region = static_cast<int64_t>(mTask) * nWs * c.f_splitk * sizeof(float);
                         Epilogue::SmallModelA2::BlockHcReduceV1<Element>{}(
                             resource, c.f_ptrPartial + prevSlot * region,
                             c.f_ptrDown + static_cast<int64_t>(row) * r * sizeof(Element),
                             params.ptrInject + static_cast<int64_t>(row) * channels * sizeof(Element), actualM, r,
-                            channels, useCombine, mTask * channels,
+                            channels, useCombine, mTask * channels, c.f_splitk,
                             params.ptrDownPreAct == nullptr ?
                                 nullptr :
                                 params.ptrDownPreAct + static_cast<int64_t>(row) * r * sizeof(Element));
@@ -438,6 +498,20 @@ struct HcForwardSmallFullBKernel : HcA2FullBCommon<Element, C1SwizzleDir, true, 
                 if ASCEND_IS_AIV {
                     HcAivWait(c1Slot == 0 ? FLAG_C1_0 : FLAG_C1_1);
                     HcAivSyncAll();
+                    if constexpr (!TwoWaves && !Direct128 && std::is_same_v<Element, bfloat16_t>) {
+                        if (M <= 16u && channels == 4u && r <= 256u && useCombine) {
+                            const uint32_t available = usedAic * HcSubBlockNum();
+                            const uint32_t parts =
+                                (available >= 8u * M ? 8u :
+                                                       (available >= 4u * M ? 4u : (available >= 2u * M ? 2u : 1u)));
+                            const uint32_t id = GetBlockIdx();
+                            if (id < M * parts) {
+                                const uint32_t width = hidden / parts;
+                                blockV2.Slice(resource, id / parts, (id % parts) * width, width, hidden);
+                            }
+                            continue;
+                        }
+                    }
                     uint32_t aivIdx = 0;
                     uint32_t totalAiv = 1;
                     HcAivRowRange(actualM, hidden * szT, usedAic, aivIdx, totalAiv);

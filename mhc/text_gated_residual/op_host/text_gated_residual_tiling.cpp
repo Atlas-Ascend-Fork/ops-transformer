@@ -45,7 +45,20 @@ constexpr uint32_t SMALL_M_THRESH = HC_SMALL_M_THRESH;
 // M=896 小路径更快（407 vs 443），M=1024 大路径更快（433 vs 461）。
 constexpr uint32_t SMALL_M_THRESH_A2 = 1024;
 constexpr uint32_t A2_MODEL_FULL_B_M_MAX = 384;
-constexpr uint32_t A2_MODEL_SMALL_M_MAX = 8192;
+constexpr uint32_t A2_MODEL_LARGE_M_MIN = 8192;
+
+// 以最忙核的整轮行数估算尾轮开销。总行数相同时优先保留原分块，减少交接。
+uint32_t SelectModelRows(uint32_t rows, uint32_t cores, bool compact)
+{
+    if (!compact) {
+        return 96u;
+    }
+    const auto waveRows = [rows, cores](uint32_t tile) -> uint64_t {
+        const uint64_t span = static_cast<uint64_t>(cores) * tile;
+        return ((rows + span - 1u) / span) * tile;
+    };
+    return (rows == A2_MODEL_LARGE_M_MIN || waveRows(80u) < waveRows(112u)) ? 80u : 112u;
+}
 constexpr uint32_t L1_N0_LARGE = HC_L1N0_LARGE;
 constexpr uint32_t L1_N0_LARGE_A2 = 256;
 constexpr uint32_t L1_N1 = HC_L1N1;
@@ -232,15 +245,19 @@ ge::graphStatus Tiling4TextGatedResidual(gert::TilingContext* context)
     auto platformInfo = context->GetPlatformInfo();
     auto ascendcPlatform = platform_ascendc::PlatformAscendC(platformInfo);
     uint32_t aicNum = ascendcPlatform.GetCoreNumAic();
-    const bool a2FullBModel = isDav2201 && aicNum >= 16u && D == 10240u && R == 320u && C == 4u && H == 2560u;
+    const bool compactModel = dtypeId == HC_DTYPE_BF16 && D == 8192u && R == 256u && C == 4u && H == 2048u;
+    const bool a2FullBModel =
+        isDav2201 && aicNum >= 16u && C == 4u && ((D == 10240u && R == 320u && H == 2560u) || compactModel);
     const bool a2TunedModel = a2FullBModel && dtypeId == HC_DTYPE_BF16 && hasWGate;
     const bool a5TunedModel = ascendcPlatform.GetCurNpuArch() == NpuArch::DAV_3510 && aicNum >= 16u &&
-                              dtypeId == HC_DTYPE_BF16 && D == 10240u && R == 320u && C == 4u && H == 2560u;
+                              dtypeId == HC_DTYPE_BF16 && C == 4u &&
+                              ((D == 10240u && R == 320u && H == 2560u) || compactModel);
     uint32_t smallThresh = isDav2201 ? SMALL_M_THRESH_A2 : SMALL_M_THRESH;
     if (a2TunedModel) {
-        smallThresh = A2_MODEL_SMALL_M_MAX + 1u;
+        smallThresh = A2_MODEL_LARGE_M_MIN;
     }
-    if (a5TunedModel) {
+    // D8192/R256 带 gate 时沿用原大核切换点，避免额外的小核分段开销。
+    if (a5TunedModel && !(compactModel && hasWGate)) {
         const uint32_t maxModelSmallM = hasWGate ? (needBackward == 0u ? 1216u : 1152u) : 1280u;
         smallThresh = maxModelSmallM + 1u;
     }
@@ -258,6 +275,10 @@ ge::graphStatus Tiling4TextGatedResidual(gert::TilingContext* context)
             }
         }
     }
+    // 固定每段 13 个 64 行块，避免 M 增大后仍只有两段流水。
+    if (a2TunedModel && compactModel && smallN != 0u && M > 2048u) {
+        mTask = 832u;
+    }
     const uint32_t fullBMaxM = a2TunedModel ? A2_MODEL_FULL_B_M_MAX : (needBackward == 0u ? 512u : 256u);
     const bool a2FullB = a2FullBModel && M >= 1u && M <= fullBMaxM;
     if (a2FullB)
@@ -266,6 +287,11 @@ ge::graphStatus Tiling4TextGatedResidual(gert::TilingContext* context)
     // 大路径 128 行任务不足以覆盖 AIC 时，降到 64 行提高并行度。
     if (smallN == 0u && (M / mTask + (M % mTask != 0u)) < aicNum) {
         mTask = 64u;
+    }
+    if (a2TunedModel && smallN == 0u && mTask == M_TASK_LARGE) {
+        mTask = SelectModelRows(M, aicNum, compactModel);
+    } else if (isDav2201 && compactModel && hasWGate && M > 8192u && mTask == M_TASK_LARGE) {
+        mTask = 112u;
     }
     // A5 large kernels keep compile-time L1M=128 for C0 slot addressing even
     // when the task has only 64 valid rows. Host workspace must use that stride.
@@ -307,7 +333,7 @@ ge::graphStatus Tiling4TextGatedResidual(gert::TilingContext* context)
     }
     if (a2FullB) {
         usedAic = aicNum;
-        splitkFactor = 10u;
+        splitkFactor = D / 1024u;
     }
     if (usedAic == 0) {
         usedAic = 1;
@@ -340,7 +366,7 @@ ge::graphStatus Tiling4TextGatedResidual(gert::TilingContext* context)
     const bool a1b4SmallModel =
         fusedSmall && aicNum >= 16u && usedAic >= 16u &&
         (M >= 1u && (M <= 512u || (!useCombine && xDesc->GetDataType() == ge::DT_BF16 && M < SMALL_M_THRESH))) &&
-        D == 10240u && R == 320u && C == 4u && H == 2560u && needBackward == 0u;
+        ((D == 10240u && R == 320u && C == 4u && H == 2560u) || compactModel) && needBackward == 0u;
     if (a1b4SmallModel) {
         tilingKey = M > 128u ? 7u : (M > 64u ? 6u : 4u);
     }
@@ -366,8 +392,9 @@ ge::graphStatus Tiling4TextGatedResidual(gert::TilingContext* context)
     if (a2FullB && needBackward != 0u) {
         tilingKey = tilingKey == 14u ? 21u : (tilingKey == 4u ? 20u : tilingKey + 11u);
     }
-    if (fusedSmall && needBackward != 0u && xDesc->GetDataType() == ge::DT_BF16 && M >= 1u && M <= 128u && C == 4u &&
-        H == 2560u && R == 320u && usedAic >= 16u) {
+    const bool a1b4Training = fusedSmall && needBackward != 0u && xDesc->GetDataType() == ge::DT_BF16 && M >= 1u &&
+                              M <= 128u && C == 4u && ((H == 2560u && R == 320u) || compactModel) && usedAic >= 16u;
+    if (a1b4Training) {
         tilingKey = M > 64u ? 17u : (M < usedAic ? 21u : 20u);
     }
     if (a1b4SmallModel && M <= 64u) {
@@ -377,6 +404,12 @@ ge::graphStatus Tiling4TextGatedResidual(gert::TilingContext* context)
             tilingKey = M < usedAic ? 14u : 4u;
             splitkFactor = split;
         }
+    }
+
+    // Keep each A5 small-model specialization in a separate instruction stream.
+    if (compactModel && (a1b4SmallModel || a1b4Training)) {
+        constexpr uint32_t dynamicKeyOffset = 100u;
+        tilingKey += dynamicKeyOffset;
     }
 
     TextGatedResidualTilingData tiling;

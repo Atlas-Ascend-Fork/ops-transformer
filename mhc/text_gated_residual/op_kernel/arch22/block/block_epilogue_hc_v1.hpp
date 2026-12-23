@@ -106,7 +106,11 @@ public:
         }
         const uint32_t subNum = GetSubBlockNum() == 0 ? 1 : GetSubBlockNum();
         const uint32_t subIdx = GetSubBlockIdx();
-        const uint32_t row0 = (actualM + subNum - 1) / subNum;
+        uint32_t row0 = (actualM + subNum - 1) / subNum;
+        // C4 半精度 gate 每行占 8 B，按 4 行划分，避免两个 AIV 写入同一个 32 B 块。
+        if (!disableSubSplit && useCombine && channels == 4u && sizeof(Element) == 2u && rDim % 16u == 0u) {
+            row0 = (row0 + 3u) & ~3u;
+        }
         uint32_t rowStart = subIdx * row0;
         uint32_t rowEnd = rowStart + row0 < actualM ? rowStart + row0 : actualM;
         if (disableSubSplit) {

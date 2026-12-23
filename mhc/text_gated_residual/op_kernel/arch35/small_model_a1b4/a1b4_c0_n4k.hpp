@@ -23,15 +23,19 @@ CATLASS_DEVICE void Preload(Arch::Resource<Tag>& resource, Tensor& src, uint32_t
     typename Copy::template CopyGmToL1B<Tensor> copy;
     copy(dst, src);
 }
-template <class E, class Tag, uint32_t TM, uint32_t AK, uint32_t FullK>
+template <class E, class Tag, uint32_t TM, uint32_t AK, uint32_t FullK, bool Dynamic>
 CATLASS_DEVICE void Cube(Arch::Resource<Tag>& resource, GM_ADDR x, GM_ADDR wd, GM_ADDR wg, GM_ADDR partial,
                          GM_ADDR gatePartial, uint32_t M, uint32_t split, bool gate, bool dedicatedGate,
-                         uint32_t gateCols, uint32_t gateRows, Callback const& ready)
+                         uint32_t gateCols, uint32_t gateRows, Callback const& ready, uint32_t width, uint32_t rank)
 {
     using namespace AscendC;
-    constexpr uint32_t ABytes = TM * AK * 2u * 2u, BBytes = FullK * 80u * 2u;
+    constexpr uint32_t TileN = 80u;
+    const uint32_t D = Dynamic ? width : 10240u;
+    const uint32_t Rank = Dynamic ? rank : 320u;
+    const uint32_t cols = Rank / 4u;
+    constexpr uint32_t ABytes = TM * AK * 2u * 2u, BBytes = FullK * TileN * 2u;
     static_assert(ABytes + BBytes + FullK * 16u * 2u <= Tag::L1_SIZE, "N4K L1 capacity");
-    const uint32_t id = GetBlockIdx(), tasks = 4u * split, blocks = 10240u / 32u;
+    const uint32_t id = GetBlockIdx(), tasks = 4u * split, blocks = D / 32u;
     const bool down = id < tasks;
     const bool gateTask = gate && (dedicatedGate ? (id >= tasks && id < tasks + split) : (down && id % 4u == 0u));
     const uint32_t dk = down ? id / 4u : 0u, dn = id % 4u;
@@ -43,15 +47,15 @@ CATLASS_DEVICE void Cube(Arch::Resource<Tag>& resource, GM_ADDR x, GM_ADDR wd, G
     gx.SetGlobalBuffer(reinterpret_cast<__gm__ E*>(x));
     gd.SetGlobalBuffer(reinterpret_cast<__gm__ E*>(wd));
     gg.SetGlobalBuffer(reinterpret_cast<__gm__ E*>(wg));
-    auto ta = tla::MakeTensor(gx, tla::MakeLayout<E, layout::RowMajor>(M, 10240u), Arch::PositionGM{});
-    auto tb = tla::MakeTensor(gd, tla::MakeLayout<E, layout::ColumnMajor>(10240u, 320u), Arch::PositionGM{});
-    auto tg = tla::MakeTensor(gg, tla::MakeLayout<E, layout::ColumnMajor>(10240u, 4u), Arch::PositionGM{});
+    auto ta = tla::MakeTensor(gx, tla::MakeLayout<E, layout::RowMajor>(M, D), Arch::PositionGM{});
+    auto tb = tla::MakeTensor(gd, tla::MakeLayout<E, layout::ColumnMajor>(D, Rank), Arch::PositionGM{});
+    auto tg = tla::MakeTensor(gg, tla::MakeLayout<E, layout::ColumnMajor>(D, 4u), Arch::PositionGM{});
     auto a = GetTile(ta, tla::MakeCoord(0u, ko), tla::MakeShape(M, kn));
-    auto b = GetTile(tb, tla::MakeCoord(ko, dn * 80u), tla::MakeShape(kn, 80u));
+    auto b = GetTile(tb, tla::MakeCoord(ko, dn * cols), tla::MakeShape(kn, cols));
     auto ga = GetTile(ta, tla::MakeCoord(0u, gko), tla::MakeShape(M, gkn));
     auto g = GetTile(tg, tla::MakeCoord(gko, 0u), tla::MakeShape(gkn, 4u));
     if (down)
-        Preload<E, Tag, FullK, 80u>(resource, b, ABytes);
+        Preload<E, Tag, FullK, TileN>(resource, b, ABytes);
     if (gateTask)
         Preload<E, Tag, FullK, 16u>(resource, g, ABytes + BBytes);
     SetFlag<HardEvent::MTE2_MTE1>(6);
@@ -65,13 +69,13 @@ CATLASS_DEVICE void Cube(Arch::Resource<Tag>& resource, GM_ADDR x, GM_ADDR wd, G
     using Tile = Gemm::Tile::TileMmadTla<Tag, E, typename Copy::LayoutTagL1A>;
     if (down) {
         GlobalTensor<float> out;
-        out.SetGlobalBuffer(reinterpret_cast<__gm__ float*>(partial) + static_cast<int64_t>(dk) * M * 320u + dn * 80u);
-        auto dst = tla::MakeTensor(out, tla::MakeLayout<float, layout::RowMajor>(M, 320u), Arch::PositionGM{});
-        auto tile = GetTile(dst, tla::MakeCoord(0u, 0u), tla::MakeShape(M, 80u));
-        using L1 = tla::Shape<tla::Int<TM>, tla::Int<80>, tla::Int<AK>>;
-        using L0 = tla::Shape<tla::Int<TM>, tla::Int<80>, tla::Int<L0K>>;
+        out.SetGlobalBuffer(reinterpret_cast<__gm__ float*>(partial) + static_cast<int64_t>(dk) * M * Rank + dn * cols);
+        auto dst = tla::MakeTensor(out, tla::MakeLayout<float, layout::RowMajor>(M, Rank), Arch::PositionGM{});
+        auto tile = GetTile(dst, tla::MakeCoord(0u, 0u), tla::MakeShape(M, cols));
+        using L1 = tla::Shape<tla::Int<TM>, tla::Int<TileN>, tla::Int<AK>>;
+        using L0 = tla::Shape<tla::Int<TM>, tla::Int<TileN>, tla::Int<L0K>>;
         Gemm::Block::BlockMmadC0FullBA1B4Tla<P, L1, L0, E, E, float, void, Copy, Tile, FullK> mm(resource, ABytes);
-        mm(a, b, tile, GemmCoord{M, 80u, kn});
+        mm(a, b, tile, GemmCoord{M, cols, kn});
     }
     if (gateTask) {
         GlobalTensor<float> out;

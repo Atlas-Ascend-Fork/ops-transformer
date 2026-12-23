@@ -218,6 +218,46 @@ public:
         PipeBarrier<PIPE_ALL>();
     }
 
+    // 单波的最后一拍。各 AIV 独立完成一个隐层区间内的四通道混合。
+    template <class Resource>
+    CATLASS_DEVICE void Slice(Resource& resource, uint32_t m, uint32_t col, uint32_t width, uint32_t h)
+    {
+        using namespace AscendC;
+        uint32_t len = width * 4u;
+        auto raw = resource.ubBuf.template GetBufferByByte<uint8_t>(0);
+        auto u = raw.template ReinterpretCast<Element>();
+        auto x = raw[len * 2u].template ReinterpretCast<Element>();
+        auto tmp = raw[len * 4u].template ReinterpretCast<float>();
+        auto xn = raw[len * 8u].template ReinterpretCast<float>();
+        auto mix = raw[len * 12u].template ReinterpretCast<float>();
+        auto ones = raw[len * 13u].template ReinterpretCast<float>();
+        DataCopyExtParams copy{};
+        copy.blockCount = 4;
+        copy.blockLen = width * 2u;
+        copy.srcStride = (h - width) * 2u;
+        DataCopyPadExtParams<Element> pad{false, 0, 0, static_cast<Element>(0)};
+        const uint32_t off = m * h * 4u + col;
+        DataCopyPad(u, gUp_[off], copy, pad);
+        SetFlag<HardEvent::MTE2_V>(EVENT_ID0);
+        DataCopyPad(x, gXn_[off], copy, pad);
+        SetFlag<HardEvent::MTE2_V>(EVENT_ID1);
+        Duplicate(ones, 1.0f, 8);
+        WaitFlag<HardEvent::MTE2_V>(EVENT_ID0);
+        Cast(tmp, u, RoundMode::CAST_NONE, len);
+        PipeBarrier<PIPE_V>();
+        Muls(tmp, tmp, -1.0f, len);
+        WaitFlag<HardEvent::MTE2_V>(EVENT_ID1);
+        Cast(xn, x, RoundMode::CAST_NONE, len);
+        PipeBarrier<PIPE_V>();
+        SigmoidMulAcc(mix, ones, xn, tmp, 4u, width, 0.25f);
+        Cast(u, mix, RoundMode::CAST_RINT, width);
+        SetFlag<HardEvent::V_MTE3>(EVENT_ID0);
+        WaitFlag<HardEvent::V_MTE3>(EVENT_ID0);
+        DataCopy(gMixed_[m * h + col], u, width);
+        SetFlag<HardEvent::MTE3_V>(EVENT_ID0);
+        WaitFlag<HardEvent::MTE3_V>(EVENT_ID0);
+    }
+
 private:
     // ubTmp 进入时已经是 -up。ones 是 1 个 block 的 1，Counter 模式下 src0 步长为 0。
     CATLASS_DEVICE

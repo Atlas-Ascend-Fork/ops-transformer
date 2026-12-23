@@ -22,20 +22,22 @@ constexpr AscendC::Reg::CastTrait V0CastUp = {AscendC::Reg::RegLayout::ZERO, Asc
 constexpr AscendC::Reg::CastTrait V0CastDown = {AscendC::Reg::RegLayout::ZERO, AscendC::Reg::SatMode::NO_SAT,
                                                 AscendC::Reg::MaskMergeMode::ZEROING, AscendC::RoundMode::CAST_RINT};
 
-template <class E, bool HasGamma>
-__simd_vf__ inline void HcV0NormVf(__ubuf__ E* dst, __ubuf__ E* src, __ubuf__ float* gamma, float eps)
+template <class E, bool HasGamma, bool Dynamic>
+__simd_vf__ inline void HcV0NormVf(__ubuf__ E* dst, __ubuf__ E* src, __ubuf__ float* gamma, float eps,
+                                   uint32_t groupSize, float scale)
 {
+    const uint32_t Hidden = Dynamic ? groupSize : 2560u;
     namespace R = AscendC::Reg;
     R::RegTensor<float> sum0, sum1, x0, x1, sq0, sq1, inv0, inv1, g0, g1, one, y0, y1;
     R::RegTensor<E> native0, native1;
     R::MaskReg mask = R::CreateMask<float>();
 #pragma unroll 1
     for (uint16_t pair = 0; pair < 2u; ++pair) {
-        uint32_t base0 = static_cast<uint32_t>(pair) * 5120u, base1 = base0 + 2560u;
+        uint32_t base0 = static_cast<uint32_t>(pair) * (2u * Hidden), base1 = base0 + Hidden;
         R::Duplicate(sum0, 0.0f, mask);
         R::Duplicate(sum1, 0.0f, mask);
 #pragma unroll 1
-        for (uint16_t j = 0; j < 40u; ++j) {
+        for (uint16_t j = 0; j < Hidden / 64u; ++j) {
             uint32_t off = static_cast<uint32_t>(j) * 64u;
             R::LoadAlign<E, R::LoadDist::DIST_UNPACK_B16>(native0, src + base0 + off);
             R::LoadAlign<E, R::LoadDist::DIST_UNPACK_B16>(native1, src + base1 + off);
@@ -50,8 +52,8 @@ __simd_vf__ inline void HcV0NormVf(__ubuf__ E* dst, __ubuf__ E* src, __ubuf__ fl
         R::Reduce<R::ReduceType::SUM>(sum1, sum1, mask);
         R::Duplicate(inv0, sum0, mask);
         R::Duplicate(inv1, sum1, mask);
-        R::Muls(inv0, inv0, 1.0f / 2560.0f, mask);
-        R::Muls(inv1, inv1, 1.0f / 2560.0f, mask);
+        R::Muls(inv0, inv0, scale, mask);
+        R::Muls(inv1, inv1, scale, mask);
         R::Adds(inv0, inv0, eps, mask);
         R::Adds(inv1, inv1, eps, mask);
         R::Sqrt(inv0, inv0, mask);
@@ -60,7 +62,7 @@ __simd_vf__ inline void HcV0NormVf(__ubuf__ E* dst, __ubuf__ E* src, __ubuf__ fl
         R::Div(inv0, one, inv0, mask);
         R::Div(inv1, one, inv1, mask);
 #pragma unroll 1
-        for (uint16_t j = 0; j < 40u; ++j) {
+        for (uint16_t j = 0; j < Hidden / 64u; ++j) {
             uint32_t off = static_cast<uint32_t>(j) * 64u;
             R::LoadAlign<E, R::LoadDist::DIST_UNPACK_B16>(native0, src + base0 + off);
             R::LoadAlign<E, R::LoadDist::DIST_UNPACK_B16>(native1, src + base1 + off);
@@ -82,16 +84,21 @@ __simd_vf__ inline void HcV0NormVf(__ubuf__ E* dst, __ubuf__ E* src, __ubuf__ fl
     }
 }
 
-template <class E>
+template <class E, bool Dynamic = false>
 struct BlockEpilogueHcV0Vf {
     template <class Resource>
     CATLASS_DEVICE void operator()(Resource& resource, GM_ADDR x, GM_ADDR xn, GM_ADDR gamma, uint32_t rows, float eps,
-                                   bool hasGamma)
+                                   bool hasGamma, uint32_t width = 10240u, uint32_t groupSize = 2560u)
     {
         using namespace AscendC;
         if (rows == 0u)
             return;
-        constexpr uint32_t D = 10240u, InOffset = 0u, OutOffset = 20480u, GammaOffset = 40960u, UbBytes = 81920u;
+        constexpr uint32_t maxWidth = 4u * 2560u;
+        constexpr uint32_t InOffset = 0u, OutOffset = maxWidth * sizeof(E);
+        constexpr uint32_t GammaOffset = 2u * OutOffset, UbBytes = GammaOffset + maxWidth * sizeof(float);
+        const uint32_t D = Dynamic ? width : maxWidth;
+        const uint32_t hidden = Dynamic ? groupSize : 2560u;
+        const float scale = 1.0f / static_cast<float>(hidden);
         static_assert(UbBytes <= Catlass::Arch::Ascend950::UB_SIZE, "V0 VF UB overflow");
         auto input = resource.ubBuf.template GetBufferByByte<E>(InOffset);
         auto output = resource.ubBuf.template GetBufferByByte<E>(OutOffset);
@@ -116,13 +123,15 @@ struct BlockEpilogueHcV0Vf {
             SetFlag<HardEvent::MTE2_V>(0);
             WaitFlag<HardEvent::MTE2_V>(0);
             if (hasGamma)
-                asc_vf_call<HcV0NormVf<E, true>>(reinterpret_cast<__ubuf__ E*>(output.GetPhyAddr()),
-                                                 reinterpret_cast<__ubuf__ E*>(input.GetPhyAddr()),
-                                                 reinterpret_cast<__ubuf__ float*>(gammaUb.GetPhyAddr()), eps);
+                asc_vf_call<HcV0NormVf<E, true, Dynamic>>(reinterpret_cast<__ubuf__ E*>(output.GetPhyAddr()),
+                                                          reinterpret_cast<__ubuf__ E*>(input.GetPhyAddr()),
+                                                          reinterpret_cast<__ubuf__ float*>(gammaUb.GetPhyAddr()), eps,
+                                                          hidden, scale);
             else
-                asc_vf_call<HcV0NormVf<E, false>>(reinterpret_cast<__ubuf__ E*>(output.GetPhyAddr()),
-                                                  reinterpret_cast<__ubuf__ E*>(input.GetPhyAddr()),
-                                                  reinterpret_cast<__ubuf__ float*>(gammaUb.GetPhyAddr()), eps);
+                asc_vf_call<HcV0NormVf<E, false, Dynamic>>(reinterpret_cast<__ubuf__ E*>(output.GetPhyAddr()),
+                                                           reinterpret_cast<__ubuf__ E*>(input.GetPhyAddr()),
+                                                           reinterpret_cast<__ubuf__ float*>(gammaUb.GetPhyAddr()), eps,
+                                                           hidden, scale);
             SetFlag<HardEvent::V_MTE3>(0);
             WaitFlag<HardEvent::V_MTE3>(0);
             HcCopyUbToGm(go[static_cast<uint64_t>(row) * D], output, D);

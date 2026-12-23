@@ -52,7 +52,8 @@ constexpr uint32_t HC_A5_C1_L0_K = 32;
 constexpr uint32_t HC_A5_PIPELINE_DRAIN_WAVES = 2;
 
 // Single-AIV key uses FFTS notifications; paired keys retain intra-block notifications.
-constexpr uint64_t HC_SYNC_MODE = (TILING_KEY_IS(21) || TILING_KEY_IS(14)) ? 2u : 4u;
+constexpr bool HC_SINGLE_AIV = TILING_KEY_IS(21) || TILING_KEY_IS(14) || TILING_KEY_IS(121) || TILING_KEY_IS(114);
+constexpr uint64_t HC_SYNC_MODE = HC_SINGLE_AIV ? 2u : 4u;
 constexpr uint64_t FLAG_V0 = 0;
 constexpr uint64_t FLAG_C0_0 = 1;
 constexpr uint64_t FLAG_C0_1 = 2;
@@ -83,7 +84,7 @@ void HcAivSet(uint64_t base)
 {
     AscendC::PipeBarrier<PIPE_ALL>();
     AscendC::CrossCoreSetFlag<HC_SYNC_MODE, PIPE_MTE3>(base);
-    if (!(TILING_KEY_IS(21) || TILING_KEY_IS(14)) && HcNeedDummyPair()) {
+    if (!HC_SINGLE_AIV && HcNeedDummyPair()) {
         AscendC::CrossCoreSetFlag<HC_SYNC_MODE, PIPE_MTE3>(base + HC_FLAG_PAIR);
     }
 }
@@ -92,7 +93,7 @@ CATLASS_DEVICE
 void HcAivWait(uint64_t base)
 {
     AscendC::CrossCoreWaitFlag<HC_SYNC_MODE, PIPE_V>(base);
-    if (!(TILING_KEY_IS(21) || TILING_KEY_IS(14)) && HcNeedDummyPair()) {
+    if (!HC_SINGLE_AIV && HcNeedDummyPair()) {
         AscendC::CrossCoreWaitFlag<HC_SYNC_MODE, PIPE_V>(base + HC_FLAG_PAIR);
     }
 }
@@ -101,7 +102,7 @@ CATLASS_DEVICE
 void HcAicSet(uint64_t base)
 {
     AscendC::CrossCoreSetFlag<HC_SYNC_MODE, PIPE_FIX>(base);
-    if constexpr (!(TILING_KEY_IS(21) || TILING_KEY_IS(14))) {
+    if constexpr (!HC_SINGLE_AIV) {
         AscendC::CrossCoreSetFlag<HC_SYNC_MODE, PIPE_FIX>(base + HC_FLAG_PAIR);
     }
 }
@@ -110,7 +111,7 @@ CATLASS_DEVICE
 void HcAicWait(uint64_t base)
 {
     AscendC::CrossCoreWaitFlag<HC_SYNC_MODE, PIPE_MTE1>(base);
-    if constexpr (!(TILING_KEY_IS(21) || TILING_KEY_IS(14))) {
+    if constexpr (!HC_SINGLE_AIV) {
         AscendC::CrossCoreWaitFlag<HC_SYNC_MODE, PIPE_MTE1>(base + HC_FLAG_PAIR);
     }
 }
@@ -359,8 +360,9 @@ struct HcForwardMulSumKernel {
                     GM_ADDR injTask =
                         params.ptrInject + static_cast<int64_t>(row) * channels * static_cast<int64_t>(sizeof(Element));
                     if constexpr (std::is_same_v<Element, half> || std::is_same_v<Element, bfloat16_t>) {
-                        if (channels == 4u && r == 320u && (hidden == 2048u || hidden == 2560u || hidden == 8192u) &&
-                            d == channels * hidden) {
+                        const bool compactModel = std::is_same_v<Element, bfloat16_t> && hidden == 2048u && r == 256u;
+                        const bool originalModel = r == 320u && (hidden == 2048u || hidden == 2560u || hidden == 8192u);
+                        if (channels == 4u && (originalModel || compactModel) && d == channels * hidden) {
                             Epilogue::LargeV0OneVf::BlockV0<Element> regV0;
                             regV0(resource, xTask, xnTask, params.ptrGamma, actualM, d, channels, hidden, eps, hasGamma,
                                   false,

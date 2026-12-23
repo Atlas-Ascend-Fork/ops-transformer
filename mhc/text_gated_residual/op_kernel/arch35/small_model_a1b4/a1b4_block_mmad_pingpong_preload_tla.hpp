@@ -273,10 +273,10 @@ public:
         l1BTensorList[slot] = resource.l1Buf.template GetBufferByByte<ElementB>(offset);
     }
     template <class TensorB>
-    CATLASS_DEVICE void AdoptBSlot(uint32_t slot, TensorB& tensorB, uint32_t n)
+    CATLASS_DEVICE void AdoptBSlot(uint32_t slot, TensorB& tensorB, uint32_t n, uint32_t k)
     {
         static_assert(ENABLE_L1_RESIDENT, "adopt requires resident tags");
-        auto src = GetTile(tensorB, tla::MakeCoord(0, 0), tla::MakeShape(L1_TILE_K, n));
+        auto src = GetTile(tensorB, tla::MakeCoord(0, 0), tla::MakeShape(k, n));
         lastCoordB[slot] = MatrixCoord{static_cast<uint32_t>(tla::get<0>(src.coord())),
                                        static_cast<uint32_t>(tla::get<1>(src.coord()))};
         lastAddrB[slot] =
@@ -284,16 +284,16 @@ public:
         // Completed external DMA: preserve ctor's one free token, no extra event Set.
     }
     template <class TensorB>
-    CATLASS_DEVICE void PreloadBSlot(uint32_t slot, TensorB& tensorB, uint32_t n)
+    CATLASS_DEVICE void PreloadBSlot(uint32_t slot, TensorB& tensorB, uint32_t n, uint32_t k)
     {
         static_assert(ENABLE_L1_RESIDENT, "preload requires resident tags");
         using CopyB = typename TileCopy_::template CopyGmToL1B<TensorB>;
         auto dst = tla::MakeTensor(l1BTensorList[slot], L1B_LAYOUT, Arch::PositionL1{});
-        auto src = GetTile(tensorB, tla::MakeCoord(0, 0), tla::MakeShape(L1_TILE_K, n));
+        auto src = GetTile(tensorB, tla::MakeCoord(0, 0), tla::MakeShape(k, n));
         AscendC::WaitFlag<AscendC::HardEvent::MTE1_MTE2>(l1BEventList[slot]);
         CopyB cp;
         cp(dst, src);
-        AdoptBSlot(slot, tensorB, n);
+        AdoptBSlot(slot, tensorB, n, k);
         AscendC::SetFlag<AscendC::HardEvent::MTE2_MTE1>(l1BEventList[slot]);
         AscendC::WaitFlag<AscendC::HardEvent::MTE2_MTE1>(l1BEventList[slot]);
         AscendC::SetFlag<AscendC::HardEvent::MTE1_MTE2>(l1BEventList[slot]);
