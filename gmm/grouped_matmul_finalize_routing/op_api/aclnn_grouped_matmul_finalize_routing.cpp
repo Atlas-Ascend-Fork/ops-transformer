@@ -720,7 +720,8 @@ static op::Shape SwapLastTwoDimValue(const op::Shape tensorShape)
         // dimNum - 2, 这里2指的是取倒数第二维的dim值
         swapedShape.SetDim(dimNum - 2, lastDim);
     } else {
-        OP_LOGE(ACLNN_ERR_PARAM_INVALID, "The dimNum is not supported , which is %lld.", dimNum);
+        OP_LOGE(ACLNN_ERR_PARAM_INVALID, "dimNum must be at least %zu to swap the last two dimensions, but is %lld.",
+                MM_DIM, static_cast<long long>(dimNum));
     }
     return swapedShape;
 }
@@ -1108,13 +1109,18 @@ static inline aclnnStatus CheckSupportScene(const CheckSupportSceneParams& param
                                             const char* opName = "GroupedMatmulFinalizeRoutingWeightNz",
                                             bool supportBfloat16 = false)
 {
-    // 支持sharedInput输入为空, 不支持logit为空
-    auto scene = params.x != nullptr && params.w != nullptr && params.scaleOptional != nullptr &&
-                 params.logitOptional != nullptr && params.groupListOptional != nullptr &&
-                 params.rowIndexOptional != nullptr;
-
-    if (!scene) {
-        OP_LOGE(ACLNN_ERR_PARAM_NULLPTR, "%s do not support input nullptr.", opName);
+    const bool hasRequiredInputs = params.x != nullptr && params.w != nullptr && params.scaleOptional != nullptr &&
+                                   params.groupListOptional != nullptr && params.logitOptional != nullptr &&
+                                   params.rowIndexOptional != nullptr;
+    if (!hasRequiredInputs) {
+        OP_LOGE(ACLNN_ERR_PARAM_NULLPTR,
+                "%s expects each required input to be non-null, but got x1=%s, x2=%s, scale=%s, "
+                "groupList=%s, logit=%s, rowIndex=%s.",
+                opName, params.x == nullptr ? "nullptr" : "non-null", params.w == nullptr ? "nullptr" : "non-null",
+                params.scaleOptional == nullptr ? "nullptr" : "non-null",
+                params.groupListOptional == nullptr ? "nullptr" : "non-null",
+                params.logitOptional == nullptr ? "nullptr" : "non-null",
+                params.rowIndexOptional == nullptr ? "nullptr" : "non-null");
         return ACLNN_ERR_PARAM_NULLPTR;
     }
 
@@ -1700,7 +1706,7 @@ static inline aclnnStatus CheckDtypeForV3(const aclTensor* scaleOptional, const 
     if (out->GetDataType() != DataType::DT_FLOAT) {
         OP_LOGE_FOR_INVALID_DTYPE_WITH_REASON("aclnnGroupedMatmulFinalizeRoutingV3GetWorkspaceSize", "out",
                                               op::ToString(out->GetDataType()).GetString(),
-                                              "when dtype is 0, out must be DT_FLOAT");
+                                              "when dtype is 0 (FLOAT32), out must be DT_FLOAT");
         return ACLNN_ERR_PARAM_INVALID;
     }
     return ACLNN_SUCCESS;

@@ -13,6 +13,7 @@
  * \brief
  */
 #include "grouped_matmul_finalize_routing_base_tiling.h"
+#include "graph/utils/type_utils.h"
 #include "tiling/platform/platform_ascendc.h"
 #include "util/math_util.h"
 #include "err/ops_err.h"
@@ -75,19 +76,21 @@ constexpr uint32_t A8W4_L1OPT_BIGM_BASE_M = 128;
 constexpr uint32_t A8W4_L1OPT_BIGM_BASE_N = 128;
 constexpr uint32_t A8W4_L1OPT_BASE_K = 512;
 
-static ge::graphStatus GetInputDims(const gert::Shape& storageShape, ge::Format format, int64_t (&dims)[TWO_BATCH_DIM])
+static ge::graphStatus GetInputDims(const char* nodeName, const char* inputName, const gert::Shape& storageShape,
+                                    ge::Format format, int64_t (&dims)[TWO_BATCH_DIM])
 {
     const size_t dimNum = storageShape.GetDimNum();
-    if (format == ge::FORMAT_ND) {
-        if (dimNum < TWO_BATCH_DIM) {
-            return ge::GRAPH_FAILED;
-        }
+    const bool isND = format == ge::FORMAT_ND;
+    const size_t minDimNum = isND ? TWO_BATCH_DIM : FOUR_BATCH_DIM;
+    if (dimNum < minDimNum) {
+        OP_LOGE(nodeName, "Input %s in %s format must have at least %zu storage dimensions, but has %zu.", inputName,
+                ge::TypeUtils::FormatToSerialString(format).c_str(), minDimNum, dimNum);
+        return ge::GRAPH_FAILED;
+    }
+    if (isND) {
         dims[0] = storageShape[dimNum - TWO_BATCH_DIM];
         dims[1] = storageShape[dimNum - ONE_BATCH_DIM];
     } else {
-        if (dimNum < FOUR_BATCH_DIM) {
-            return ge::GRAPH_FAILED;
-        }
         dims[0] = storageShape[dimNum - THREE_BATCH_DIM] * storageShape[dimNum - TWO_BATCH_DIM];
         dims[1] = storageShape[dimNum - FOUR_BATCH_DIM] * storageShape[dimNum - ONE_BATCH_DIM];
     }
@@ -100,22 +103,22 @@ ge::graphStatus GroupedMatmulFinalizeRoutingBaseTiling::GetInputShape()
         OP_LOGE("GroupedMatmulFinalizeRouting", "context is nullptr.");
         return ge::GRAPH_FAILED;
     }
+    auto inputXShape = context_->GetInputShape(0);
+    OP_CHECK_NULL_WITH_CONTEXT(context_, inputXShape);
+    auto inputWShape = context_->GetInputShape(1);
+    OP_CHECK_NULL_WITH_CONTEXT(context_, inputWShape);
     auto inputXDesc = context_->GetInputDesc(0);
+    OP_CHECK_NULL_WITH_CONTEXT(context_, inputXDesc);
     auto inputWDesc = context_->GetInputDesc(1);
+    OP_CHECK_NULL_WITH_CONTEXT(context_, inputWDesc);
     int64_t mkDims[2];
     int64_t knDims[2];
 
-    if (context_->GetInputShape(0) == nullptr || context_->GetInputShape(1) == nullptr || inputXDesc == nullptr ||
-        inputWDesc == nullptr) {
-        OP_LOGE(context_->GetNodeName(), "invalid input pointer");
-        return ge::GRAPH_FAILED;
-    }
-
-    if ((GetInputDims(context_->GetInputShape(0)->GetStorageShape(), inputXDesc->GetStorageFormat(), mkDims) !=
-         ge::GRAPH_SUCCESS) ||
-        (GetInputDims(context_->GetInputShape(1)->GetStorageShape(), inputWDesc->GetStorageFormat(), knDims) !=
-         ge::GRAPH_SUCCESS)) {
-        OP_LOGE(context_->GetNodeName(), "invalid input dim num");
+    const auto* nodeName = context_->GetNodeName();
+    if (GetInputDims(nodeName, "x", inputXShape->GetStorageShape(), inputXDesc->GetStorageFormat(), mkDims) !=
+            ge::GRAPH_SUCCESS ||
+        GetInputDims(nodeName, "w", inputWShape->GetStorageShape(), inputWDesc->GetStorageFormat(), knDims) !=
+            ge::GRAPH_SUCCESS) {
         return ge::GRAPH_FAILED;
     }
 
@@ -531,11 +534,9 @@ ge::graphStatus GroupedMatmulFinalizeRoutingBaseTiling::DoOpTiling()
 {
     failFlag_ = false;
     auto inputXDesc = context_->GetInputDesc(0);
+    OP_CHECK_NULL_WITH_CONTEXT(context_, inputXDesc);
     auto inputWDesc = context_->GetInputDesc(1);
-    if (inputXDesc == nullptr || inputWDesc == nullptr) {
-        OP_LOGE(context_->GetNodeName(), "invalid input pointer");
-        return ge::GRAPH_FAILED;
-    }
+    OP_CHECK_NULL_WITH_CONTEXT(context_, inputWDesc);
 
     if (ParseInputAndAttr() != ge::GRAPH_SUCCESS) {
         return ge::GRAPH_FAILED;

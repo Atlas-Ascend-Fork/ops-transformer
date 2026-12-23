@@ -388,12 +388,13 @@ public:
                 OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
                     GMMFR_ACLNN_OP_NAME, "shareInput", std::to_string(bsdp),
                     "shared_input_len must be less than or equal to batch(" + std::to_string(batch) + ")"));
+            const int64_t maxSharedInputOffset = batch - bsdp;
             GMMFR_CHECK_REPORT(
-                gmmParams_.shareInputOffset <= batch - bsdp, return false,
+                gmmParams_.shareInputOffset <= maxSharedInputOffset, return false,
                 OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
                     GMMFR_ACLNN_OP_NAME, "sharedInputOffset", std::to_string(gmmParams_.shareInputOffset),
-                    "sharedInputOffset plus sharedInputLen must be less than or equal to batch(" +
-                        std::to_string(batch) + ")"));
+                    "sharedInputOffset must not exceed batch - sharedInputLen (" + std::to_string(batch) + " - " +
+                        std::to_string(bsdp) + " = " + std::to_string(maxSharedInputOffset) + ")"));
             op::Shape shareInputExpectShape = {bsdp, n};
             GMMFR_CHECK_SHAPE(gmmParams_.shareInput, "shareInput", shareInputExpectShape, return false);
         }
@@ -533,7 +534,7 @@ public:
             GMMFR_CHECK_REPORT(gmmParams_.out->GetDataType() == DataType::DT_FLOAT, return false,
                                OP_LOGE_FOR_INVALID_DTYPE_WITH_REASON(
                                    GMMFR_ACLNN_OP_NAME, "y", op::ToString(gmmParams_.out->GetDataType()).GetString(),
-                                   "when dtype is 0, y must be DT_FLOAT"));
+                                   "when dtype is 0 (FLOAT32), y must be DT_FLOAT"));
         }
         const bool isMxA4W4 = gmmParams_.x1->GetDataType() == DataType::DT_FLOAT4_E2M1 &&
                               gmmParams_.x2->GetDataType() == DataType::DT_FLOAT4_E2M1;

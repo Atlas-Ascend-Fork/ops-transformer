@@ -760,13 +760,18 @@ ge::graphStatus GroupedMatmulFinalizeRoutingQuantTiling::CalScaleFactors()
     const uint64_t scaleASpace = basicTiling_.depthA1 * baseScaleASize;
     const uint64_t scaleBSpace = basicTiling_.depthB1 * baseScaleBSize;
     OP_CHECK_IF(scaleASpace == 0 || scaleBSpace == 0,
-                OP_LOGE(context_->GetNodeName(), "Invalid MX scale L1 size, A: %lu, B: %lu", scaleASpace, scaleBSpace),
+                OP_LOGE(context_->GetNodeName(),
+                        "MX scale L1 sizes for A and B must both be greater than 0 bytes, but A = %lu bytes and "
+                        "B = %lu bytes.",
+                        scaleASpace, scaleBSpace),
                 return ge::GRAPH_FAILED);
 
     const uint32_t scaleInit = static_cast<uint32_t>(
         leftL1Size / (std::max(basicTiling_.depthA1, basicTiling_.depthB1) * (baseScaleASize + baseScaleBSize)));
-    OP_CHECK_IF(scaleInit == 0, OP_LOGE(context_->GetNodeName(), "MX scale L1 capacity is zero"),
-                return ge::GRAPH_FAILED);
+    OP_CHECK_IF(
+        scaleInit == 0,
+        OP_LOGE(context_->GetNodeName(), "MX scale L1 capacity (scaleInit) must be at least 1, but is %u.", scaleInit),
+        return ge::GRAPH_FAILED);
     const uint32_t scaleFactorAMax =
         std::min(static_cast<uint32_t>(MTE2_MIN_LOAD_SIZE_V120 / baseScaleASize), SCALER_FACTOR_MAX);
     const uint32_t scaleFactorBMax =
@@ -774,7 +779,9 @@ ge::graphStatus GroupedMatmulFinalizeRoutingQuantTiling::CalScaleFactors()
     const uint64_t stepAK = basicTiling_.stepKa * basicTiling_.baseK;
     const uint64_t stepBK = basicTiling_.stepKb * basicTiling_.baseK;
     OP_CHECK_IF(stepAK == 0 || stepBK == 0,
-                OP_LOGE(context_->GetNodeName(), "Invalid MX K step, A: %lu, B: %lu", stepAK, stepBK),
+                OP_LOGE(context_->GetNodeName(),
+                        "MX K steps for A and B must both be greater than 0, but stepAK = %lu and stepBK = %lu.",
+                        stepAK, stepBK),
                 return ge::GRAPH_FAILED);
     basicTiling_.scaleFactorA = std::min(
         scaleFactorAMax,
@@ -909,12 +916,12 @@ ge::graphStatus GroupedMatmulFinalizeRoutingQuantTiling::DeterministicTilingProc
                                                                  static_cast<uint64_t>(tilingData_.matmulTiling.baseM),
                 OPS_REPORT_CUBE_INNER_ERR(
                     context_->GetNodeName(),
-                    "deterministic workspace size(%u) cannot hold baseM=%d rows(N=%ld * sizeof(float)), "
-                    "cannot enable deterministic mode",
+                    "Cannot enable deterministic mode. The workspace (%u bytes) cannot hold baseM=%d rows of "
+                    "N=%ld FLOAT32 elements each.",
                     deterWorkspaceSize_, tilingData_.matmulTiling.baseM, static_cast<int64_t>(inputParams_.nSize)),
                 return ge::GRAPH_FAILED);
     tilingData_.gmmFinalizeRoutingDataParams.deterWorkspaceSize = deterWorkspaceSize_;
-    OP_LOGD(context_->GetNodeName(), "DeterministicTilingProcess: flag=%u, wsSize=%u",
+    OP_LOGD(context_->GetNodeName(), "DeterministicTilingProcess: flag=%u, wsSize=%u bytes",
             tilingData_.gmmFinalizeRoutingDataParams.deterministicFlag,
             tilingData_.gmmFinalizeRoutingDataParams.deterWorkspaceSize);
     return ge::GRAPH_SUCCESS;

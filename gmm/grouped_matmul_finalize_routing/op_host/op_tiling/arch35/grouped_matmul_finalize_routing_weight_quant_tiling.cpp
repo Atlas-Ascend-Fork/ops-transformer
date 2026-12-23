@@ -732,7 +732,9 @@ static bool SetMxA8W4NzAttrs(gert::TilingContext* context, GMMFRWeightQuantInput
     } else {
         // Use M / E as default value when outputBs is not provided
         OP_CHECK_IF(inputParams.groupNum == 0,
-                    OP_LOGE(context->GetNodeName(), "groupNum(E) is 0, cannot compute default outputBs as M/E."),
+                    OP_LOGE(context->GetNodeName(),
+                            "groupNum(E) must be in [1, %lu] to compute the default outputBs as M/E, but is %ld.",
+                            GmmConstant::GMM_MAX_GROUP_LIST_SIZE, inputParams.groupNum),
                     return false);
         inputParams.outputBS = inputParams.mSize / inputParams.groupNum;
         OP_LOGI(context->GetNodeName(), "outputBs not provided, using default M/E = %ld/%ld = %ld", inputParams.mSize,
