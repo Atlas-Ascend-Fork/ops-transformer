@@ -64,6 +64,7 @@ _EXPORTS = {
     "Buffer": ("moonep_buffer", "Buffer"),
     "MoonepPlan": ("moonep_buffer", "MoonepPlan"),
     "create_moonep_context": ("moonep_context", "create_moonep_context"),
+    "clear_moonep_context_cache": ("moonep_context", "clear_moonep_context_cache"),
     "moonep_plan": ("moonep_plan", "moonep_plan"),
     "prefetch_weight": ("moonep_prefetch_weight", "prefetch_weight"),
     "reduce_grad": ("moonep_reduce_grad", "reduce_grad"),

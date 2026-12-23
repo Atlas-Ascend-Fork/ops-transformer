@@ -116,6 +116,7 @@ class Buffer:
         *,
         release_group: bool = False,
         release_eb: bool = False,
+        release_comm: bool = False,
     ) -> None
 ```
 
@@ -132,6 +133,7 @@ Buffer(
     S, H, Hp, K, E, num_ep_ranks, group,
     num_sms=None, token_padding=128,
     *, weight_dtype="bf16", grad_dtype="bf16", comm_alg="auto",
+    workspace_bytes=None,
 )
 ```
 
@@ -151,8 +153,13 @@ Buffer(
 | `weight_dtype` | 可选 | 权重数据类型，决定权重dtype及是否需要FP8 scales；支持`bf16`、`fp16`、`e4m3fn`（对应`FLOAT8_E4M3FN`）、`e5m2`，默认`bf16`。权重scale固定为`torch.float8_e8m0fnu`。 | `str`或`torch.dtype` | - |
 | `grad_dtype` | 可选 | 梯度数据类型，决定`reduce_grad`输入及归并结果的数据类型；支持`bf16`、`fp16`、`fp32`，默认`bf16`。输入梯度dtype须与此处一致。 | `str`或`torch.dtype` | - |
 | `comm_alg` | 可选 | 通信端口策略，仅支持`auto`/`clos_only`，默认`auto`。`auto` 同时使用 FullMesh 和 Clos 端口；`clos_only` 仅使用 Clos 端口。全 EP rank 须取相同值。 | `str` | - |
+| `workspace_bytes` | 可选 | 显式指定申请的 workspace 字节数；缺省按当前 shape 的 `Buffer.workspace_requirement(...)` 计算。须不小于当前shape需求；批量场景可传入全用例需求最大值，使不同shape复用同一大容量上下文，避免后续更大shape触发重建。 | `int` | - |
+
+**静态方法 `Buffer.workspace_requirement(S, H, Hp, K, E, num_ep_ranks, *, weight_dtype="bf16", grad_dtype="bf16") -> int`**：返回该shape构造Buffer所需的最小workspace字节数；批量场景可先对全部用例取最大值，作为`workspace_bytes`传入。
 
 **输出说明**：无返回值，构造`Buffer`实例。构造内含workspace注册，并按`comm_alg`建立URMA连接。ElasticBuffer在首次`dispatch`/`combine`时懒构造。
+
+构造前会尝试从进程级上下文池复用同`group`/`comm_alg`下已`destroy()`归还的空闲通信上下文（要求 workspace 容量不小于当前shape请求值）；命中时跳过URMA建链与workspace分配，仅重置与shape绑定的plan/权重视图等状态；无可用空闲上下文时新建。多个Buffer同时存活时不会共享同一上下文。同 EP 组各 rank 须以相同顺序构造/销毁 Buffer；workspace 请求按组内最大值协商，若任一 rank 无法复用空闲上下文则全组一起重建，避免各 rank 复用/重建路径不一致导致建链失配。
 
 后续接口中，`Wg`表示对应权重或梯度组的展平行宽，`Sg`表示对应mxfp8 scale组的展平行宽；等宽3组形态下`Wg=W`，W13的gate_up组宽为`2W`。
 
@@ -378,7 +385,7 @@ Buffer.barrier() -> None
 **函数原型**：
 
 ```python
-Buffer.destroy(*, release_group=False, release_eb=False) -> None
+Buffer.destroy(*, release_group=False, release_eb=False, release_comm=False) -> None
 ```
 
 **参数说明**：
@@ -387,6 +394,7 @@ Buffer.destroy(*, release_group=False, release_eb=False) -> None
 |:--------|:------|:----------|:----------|:----------|
 | `release_group` | 可选 | 仅为兼容保留，默认为`False`；通信组仍由调用方销毁。 | `bool` | - |
 | `release_eb` | 可选 | 是否显式回收ElasticBuffer，默认为`False`。 | `bool` | - |
+| `release_comm` | 可选 | 是否关闭并移除可复用的共享通信上下文缓存，默认为`False`（仅归还到进程级上下文池，保留连接/workspace供后续同`group`/`comm_alg`的Buffer复用；进程退出或`clear_moonep_context_cache()`时回收）。 | `bool` | - |
 
 **输出说明**：无返回值。
 

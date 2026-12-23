@@ -118,6 +118,7 @@ class Buffer:
         *,
         release_group: bool = False,
         release_eb: bool = False,
+        release_comm: bool = False,
     ) -> None
 ```
 
@@ -134,6 +135,7 @@ Buffer(
     S, H, Hp, K, E, num_ep_ranks, group,
     num_sms=None, token_padding=128,
     *, weight_dtype="bf16", grad_dtype="bf16", comm_alg="auto",
+    workspace_bytes=None,
 )
 ```
 
@@ -153,8 +155,13 @@ Buffer(
 | `weight_dtype` | Optional | Weight data type. Determines the weight dtype and whether FP8 scales are required; supports `bf16`, `fp16`, `e4m3fn` (corresponding to `FLOAT8_E4M3FN`), and `e5m2`. Default `bf16`. Weight scales are always `torch.float8_e8m0fnu`. | `str` or `torch.dtype` | - |
 | `grad_dtype` | Optional | Gradient data type for the inputs and merged result of `reduce_grad`; supports `bf16`, `fp16`, and `fp32`. Default `bf16`. Input gradients must use this dtype. | `str` or `torch.dtype` | - |
 | `comm_alg` | Optional | Communication port strategy. Only `auto`/`clos_only` are supported; default `auto`. `auto` uses both FullMesh and Clos ports; `clos_only` uses only the Clos port. All EP ranks must use the same value. | `str` | - |
+| `workspace_bytes` | Optional | Explicit workspace size in bytes; defaults to `Buffer.workspace_requirement(...)` for the current shape. Must be no smaller than the current shape requirement; batch callers may pass the maximum over all cases so different shapes share one large context without rebuilds. | `int` | - |
+
+**Static method `Buffer.workspace_requirement(S, H, Hp, K, E, num_ep_ranks, *, weight_dtype="bf16", grad_dtype="bf16") -> int`**: returns the minimum workspace bytes required to construct a Buffer for this shape; batch callers can take the maximum across cases and pass it as `workspace_bytes`.
 
 **Return Values**: None. The `Buffer` instance is constructed. Construction registers the workspace and creates the URMA connection according to `comm_alg`. The ElasticBuffer is created lazily on the first `dispatch` or `combine`.
+
+Construction first tries to reuse an idle communication context (URMA connections + workspace) returned to the process-level context pool by a destroyed Buffer under the same `group`/`comm_alg`, provided its workspace is large enough for the requested `workspace_bytes`. On a hit, URMA connection setup and workspace allocation are skipped and only per-shape state (plan/weight views) is reset; otherwise a new context is created. Concurrently live Buffers never share one context. Ranks in the same EP group must construct/destroy Buffers in the same order; workspace requests are coordinated using the group maximum, and if any rank cannot reuse an idle context the whole group rebuilds together so that reuse/rebuild paths stay aligned.
 
 In the following interfaces, `Wg` is the flattened row width of the corresponding weight or gradient group, and `Sg` is the flattened row width of the corresponding mxfp8 scale group. For equal-width three-group layouts, `Wg=W`; the W13 gate_up group has width `2W`.
 
@@ -380,7 +387,7 @@ Buffer.barrier() -> None
 **Function Prototype**:
 
 ```python
-Buffer.destroy(*, release_group=False, release_eb=False) -> None
+Buffer.destroy(*, release_group=False, release_eb=False, release_comm=False) -> None
 ```
 
 **Parameters**:
@@ -389,6 +396,7 @@ Buffer.destroy(*, release_group=False, release_eb=False) -> None
 |:-----------|:-------------|:-----------|:-----------|:-------------|
 | `release_group` | Optional | Retained only for compatibility; default `False`. The communication group is still destroyed by the caller. | `bool` | - |
 | `release_eb` | Optional | Whether to release the ElasticBuffer explicitly; default `False`. | `bool` | - |
+| `release_comm` | Optional | Whether to close and remove the reusable shared communication context cache; default `False` (only returns it to the process-level context pool, keeping connections/workspace for later Buffers under the same `group`/`comm_alg`; reclaimed on process exit or via `clear_moonep_context_cache()`). | `bool` | - |
 
 **Return Values**: None.
 

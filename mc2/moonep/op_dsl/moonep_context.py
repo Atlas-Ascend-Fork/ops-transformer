@@ -379,6 +379,31 @@ class MoonepContext:
         self.weight_views = {}
         self.barrier_epoch = 0
         self.plan_shape_cache = None
+        self._shared_key = None
+
+    def reset_buffer_state(self):
+        """清空与 shape 绑定的每 Buffer 状态，保留 workspace/连接/epoch。"""
+        self.plan_workspace = None
+        self.last_plan_shape = None
+        self.layout_groups = None
+        self.layout_widths = None
+        self.layout_scale_widths = None
+        self.weight_dtype = None
+        self.grad_dtype = None
+        self.weight_views = {}
+        self.plan_shape_cache = None
+        for attr in (
+            "plan_ws_slots",
+            "_pfw_weighted_active",
+            "_pull_layout_cache",
+            "_pull_ws_views",
+            "_pull_block_bounds_cache",
+            "_pull_dualplane_cache",
+            "_pull_rt_params",
+            "_pull_prog_memo",
+        ):
+            if hasattr(self, attr):
+                delattr(self, attr)
 
     def close(self):
         """幂等断开全部 URMA 连接；workspace 及其视图由张量引用管理生命周期。"""
@@ -401,6 +426,191 @@ class MoonepContext:
                 return "CLOS_FULLMESH_DUALPLANE"
             return "FULLMESH_ONLY"
         return "CLOS_ONLY"
+
+
+# 同进程内可复用的通信上下文池：键为 (group_name, rank, rank_size, comm_alg)。
+# 复用粒度是 URMA 连接 + workspace + epoch 状态；shape 相关状态由
+# reset_buffer_state() 在每次借出前清空。
+# 与 ElasticBuffer 的进程级资源池一致：destroy() 默认把上下文归还池中，
+# 保留连接/workspace 供后续同 group/comm_alg 的 Buffer 复用；可用
+# release_comm=True 关闭单个条目，或调用 clear_moonep_context_cache() 清空。
+_SHARED_CONTEXT_LOCK = threading.RLock()
+_SHARED_CONTEXTS = {}  # key -> [{"ctx": MoonepContext, "in_use": bool}]
+
+
+def _shared_context_key(group_name, rank, rank_size, comm_alg):
+    """返回共享上下文的缓存键。"""
+    return (
+        str(group_name),
+        int(rank),
+        int(rank_size),
+        None if comm_alg is None else str(comm_alg),
+    )
+
+
+def _close_pool_entry(key, entry):
+    """关闭并移除一个池条目（调用方需持有共享锁）。"""
+    entries = _SHARED_CONTEXTS.get(key)
+    if entries is not None:
+        try:
+            entries.remove(entry)
+        except ValueError:
+            pass
+        if not entries:
+            _SHARED_CONTEXTS.pop(key, None)
+    ctx = entry["ctx"]
+    ctx._shared_key = None
+    ctx.close()
+
+
+def _collective_max_int(group, value):
+    """组内协商整数请求的最大值（Buffer 构造按全组一致顺序执行）。"""
+    if not (dist.is_available() and dist.is_initialized()):
+        return int(value)
+    tensor = torch.tensor([int(value)], dtype=torch.int64, device="npu")
+    dist.all_reduce(tensor, op=dist.ReduceOp.MAX, group=group)
+    return int(tensor.item())
+
+
+def _collective_all_true(group, ok):
+    """组内协商布尔条件是否全为真；任一 rank 为假时全组一起走重建路径。"""
+    if not (dist.is_available() and dist.is_initialized()):
+        return bool(ok)
+    tensor = torch.tensor([1 if ok else 0], dtype=torch.int64, device="npu")
+    dist.all_reduce(tensor, op=dist.ReduceOp.MIN, group=group)
+    return bool(int(tensor.item()))
+
+
+def _acquire_shared_context(
+    group_name, *, group, rank, rank_size, workspace_bytes, comm_alg
+):
+    """借出可复用的 MoonepContext；容量不足或任一同组 rank 需重建时全组重建。"""
+    key = _shared_context_key(group_name, rank, rank_size, comm_alg)
+    with _SHARED_CONTEXT_LOCK:
+        entries = _SHARED_CONTEXTS.setdefault(key, [])
+        candidates = [
+            entry
+            for entry in entries
+            if not entry["in_use"] and entry["ctx"].workspace_bytes >= workspace_bytes
+        ]
+        allow_reuse = _collective_all_true(group, bool(candidates))
+        if allow_reuse and candidates:
+            # best-fit：选满足容量要求的最小 workspace，避免大 context 被小 shape 占住。
+            entry = min(candidates, key=lambda e: e["ctx"].workspace_bytes)
+            entry["in_use"] = True
+            ctx = entry["ctx"]
+            ctx._shared_key = key
+            ctx.reset_buffer_state()
+            return ctx
+        # 全组一致重建：清理全部空闲条目，避免各 rank 的池容量/条目顺序分叉。
+        for entry in list(entries):
+            if not entry["in_use"]:
+                _close_pool_entry(key, entry)
+        entries = _SHARED_CONTEXTS.setdefault(key, [])
+        ctx = MoonepContext(
+            group_name,
+            rank=rank,
+            rank_size=rank_size,
+            workspace_bytes=workspace_bytes,
+            comm_alg=comm_alg,
+            group=group,
+        )
+        ctx._shared_key = key
+        entries.append({"ctx": ctx, "in_use": True})
+        return ctx
+
+
+def acquire_moonep_context(*, group, workspace_bytes=None, comm_alg=None):
+    """从进程级缓存借出同 group/comm_alg 的上下文（进程内 Buffer 默认路径）。
+
+    workspace 请求大小在组内取最大值后统一按同一目标容量复用/重建，
+    避免各 rank 因容量需求不同而分别命中复用与重建导致的集体操作失配。
+    """
+    if comm_alg is not None and str(comm_alg) not in _VALID_COMM_ALGS:
+        raise ValueError(
+            _moonep_error(
+                f"comm_alg supports only {_VALID_COMM_ALGS}, got {comm_alg!r}",
+                "Pass comm_alg='auto' or comm_alg='clos_only'",
+            ),
+        )
+    rank = dist.get_rank(group)
+    rank_size = dist.get_world_size(group)
+    ref_group = dist.group.WORLD if group is None else group
+    group_name = _hccl_comm_name(ref_group, rank)
+    need_bytes = (
+        HEAP_BASE + PLAN_REGION_END if workspace_bytes is None else int(workspace_bytes)
+    )
+    need_bytes = _collective_max_int(group, need_bytes)
+    ctx = _acquire_shared_context(
+        group_name,
+        group=group,
+        rank=rank,
+        rank_size=rank_size,
+        workspace_bytes=need_bytes,
+        comm_alg=comm_alg,
+    )
+    check_heap_capacity(ctx, HEAP_BASE + PLAN_REGION_END, "plan exchange region")
+    return ctx
+
+
+def _trim_idle_entries(key):
+    """同一 key 只保留一个空闲条目（优先保留 workspace 最大者）。"""
+    entries = _SHARED_CONTEXTS.get(key)
+    if not entries:
+        return
+    idle = [entry for entry in entries if not entry["in_use"]]
+    if len(idle) <= 1:
+        return
+    keep = max(idle, key=lambda e: e["ctx"].workspace_bytes)
+    for entry in idle:
+        if entry is not keep:
+            _close_pool_entry(key, entry)
+
+
+def release_moonep_context(context, *, release_comm=False):
+    """归还共享上下文；默认保留连接缓存，release_comm=True 时关闭并移除。"""
+    if context is None:
+        return
+    key = getattr(context, "_shared_key", None)
+    if key is None:
+        if release_comm:
+            context.close()
+        return
+    with _SHARED_CONTEXT_LOCK:
+        entries = _SHARED_CONTEXTS.get(key)
+        if not entries:
+            if release_comm:
+                context.close()
+            return
+        entry = next((e for e in entries if e["ctx"] is context), None)
+        if entry is None:
+            if release_comm:
+                context.close()
+            return
+        if release_comm:
+            _close_pool_entry(key, entry)
+        else:
+            entry["in_use"] = False
+            context.reset_buffer_state()
+            _trim_idle_entries(key)
+
+
+def clear_moonep_context_cache():
+    """关闭并清空共享上下文缓存；应在没有活跃共享 Buffer 时调用。"""
+    with _SHARED_CONTEXT_LOCK:
+        entries = [entry for bucket in _SHARED_CONTEXTS.values() for entry in bucket]
+        if any(entry["in_use"] for entry in entries):
+            raise RuntimeError(
+                _moonep_error(
+                    "cannot clear the shared MoonEP context cache while a Buffer is still alive",
+                    "Destroy all Buffers before clearing the cache",
+                ),
+            )
+        _SHARED_CONTEXTS.clear()
+    for entry in entries:
+        ctx = entry["ctx"]
+        ctx._shared_key = None
+        ctx.close()
 
 
 def workspace_base(context):
@@ -683,7 +893,7 @@ def create_moonep_context(
     workspace_bytes: int | None = None,
     comm_alg: str | None = None,
 ) -> MoonepContext:
-    """创建包含 workspace 与 URMA 连接的 MoonEP 通信上下文。"""
+    """创建包含 workspace 与 URMA 连接的 MoonEP 通信上下文（独立新连接）。"""
     if comm_alg is not None and str(comm_alg) not in _VALID_COMM_ALGS:
         raise ValueError(
             _moonep_error(

@@ -39,9 +39,10 @@ from moonep_context import (
     MAX_E,
     MAX_R,
     SCALE_ALIGN_BYTES,
+    acquire_moonep_context,
     check_heap_capacity,
-    create_moonep_context,
     pick_weight_chunk,
+    release_moonep_context,
     reduce_urma_region_end,
     sym_barrier,
     sync_transport_stream,
@@ -319,8 +320,18 @@ class Buffer:
         weight_dtype: str | torch.dtype = "bf16",
         grad_dtype: str | torch.dtype = "bf16",
         comm_alg: str = "auto",
+        workspace_bytes: int | None = None,
     ) -> None:
-        """校验构造参数并初始化通信上下文、工作区和调度状态。"""
+        """校验构造参数并初始化通信上下文、工作区和调度状态。
+
+        自动从进程级上下文池复用同 group/comm_alg 且 workspace 足够大的空闲
+        通信上下文（URMA 连接 + workspace，行为对齐 ElasticBuffer 的资源池）；
+        没有可用条目时新建。前一个 Buffer 需已 destroy() 才会归还池中。
+
+        workspace_bytes 可显式指定申请的 workspace 容量（须 >= 当前 shape 的
+        workspace_requirement）；批量场景可传入全用例最大值，使不同 shape 共用
+        同一大容量上下文，避免容量增长导致的重建。
+        """
         for var, name in zip(
             (S, H, Hp, K, E, num_ep_ranks), ("S", "H", "Hp", "K", "E", "num_ep_ranks")
         ):
@@ -379,11 +390,31 @@ class Buffer:
         except ValueError:
             pass
         heap_need = _workspace_need(epn, w, gdtype, wdtype, rank_size)
+        if workspace_bytes is not None:
+            if not isinstance(workspace_bytes, int) or isinstance(
+                workspace_bytes, bool
+            ):
+                raise TypeError(
+                    _moonep_error(
+                        f"workspace_bytes should be an integer, but got a {type(workspace_bytes)} with value {workspace_bytes}.",
+                        "Pass workspace_bytes >= the value returned by Buffer.workspace_requirement(...), or omit it",
+                    ),
+                )
+            if workspace_bytes < heap_need:
+                raise ValueError(
+                    _moonep_error(
+                        f"workspace_bytes={workspace_bytes} is smaller than the {heap_need} B required by this shape",
+                        "Pass workspace_bytes >= Buffer.workspace_requirement(...) for the current shape",
+                    ),
+                )
+            request_bytes = workspace_bytes
+        else:
+            request_bytes = heap_need
 
         self._group = group
-        self._ctx = create_moonep_context(
+        self._ctx = acquire_moonep_context(
             group=self._group,
-            workspace_bytes=heap_need,
+            workspace_bytes=request_bytes,
             comm_alg=comm_alg,
         )
         self._ctx.weight_dtype = wdtype
@@ -391,25 +422,28 @@ class Buffer:
         check_heap_capacity(self._ctx, heap_need, "Buffer construction")
         # 构造期写入 SQE 不变字 pack table，
         # push/pull kernel 整表装载，避免逐 peer 重复解析。
-        self._ctx.pack_tables_valid = False
-        if (
-            str(self._ctx.effective_comm_model)
-            in ("CLOS_ONLY", "FULLMESH_ONLY", "CLOS_FULLMESH_DUALPLANE")
-            and 2 <= int(self._ctx.rank_size) <= PACK_TABLE_MAX_RANKS
-            and (
-                str(self._ctx.effective_comm_model) != "CLOS_ONLY"
-                or (
-                    self._ctx.connection_table is None
-                    and len(self._ctx.urma_connections or ()) == 1
+        # 复用共享上下文时 pack table 只依赖 rank_size/连接，可跳过重复写入。
+        if not getattr(self._ctx, "pack_tables_valid", False):
+            self._ctx.pack_tables_valid = False
+            if (
+                str(self._ctx.effective_comm_model)
+                in ("CLOS_ONLY", "FULLMESH_ONLY", "CLOS_FULLMESH_DUALPLANE")
+                and 2 <= int(self._ctx.rank_size) <= PACK_TABLE_MAX_RANKS
+                and (
+                    str(self._ctx.effective_comm_model) != "CLOS_ONLY"
+                    or (
+                        self._ctx.connection_table is None
+                        and len(self._ctx.urma_connections or ()) == 1
+                    )
                 )
-            )
-        ):
-            try:
-                launch_urma_pack_tables(self._ctx.ctx_tensor, self._ctx.rank_size)
-            except Exception:
-                self._ctx.close()
-                raise
-            self._ctx.pack_tables_valid = True
+            ):
+                try:
+                    launch_urma_pack_tables(self._ctx.ctx_tensor, self._ctx.rank_size)
+                except Exception:
+                    release_moonep_context(self._ctx, release_comm=True)
+                    self._ctx = None
+                    raise
+                self._ctx.pack_tables_valid = True
         if not self._ctx.pack_tables_valid:
             if not 2 <= int(self._ctx.rank_size) <= PACK_TABLE_MAX_RANKS:
                 why = (
@@ -446,6 +480,30 @@ class Buffer:
         self._handle_fwd_plan = None
         self._handle_bwd_plan = None
         self._destroyed = False
+
+    @staticmethod
+    def workspace_requirement(
+        S: int,
+        H: int,
+        Hp: int,
+        K: int,
+        E: int,
+        num_ep_ranks: int,
+        *,
+        weight_dtype: str | torch.dtype = "bf16",
+        grad_dtype: str | torch.dtype = "bf16",
+    ) -> int:
+        """返回构造该 shape 的 Buffer 所需的最小 workspace 字节数。
+
+        批量场景可对全部用例取最大值，作为 workspace_bytes 传入每个 Buffer，
+        使同一通信域内不同 shape 共用大 workspace 上下文，避免容量增长重建。
+        """
+        rank_size = int(num_ep_ranks)
+        w = _validate_shape(S, H, Hp, K, E, rank_size)
+        gdtype = _normalize_grad_dtype(grad_dtype)
+        wdtype = _normalize_weight_dtype(weight_dtype)
+        epn = int(E) // rank_size
+        return _workspace_need(epn, w, gdtype, wdtype, rank_size)
 
     def _require_alive(self):
         """确认 Buffer 未销毁并返回内部通信上下文。"""
@@ -1272,13 +1330,24 @@ class Buffer:
         """是否已显式销毁。"""
         return self._destroyed
 
-    def destroy(self, *, release_group: bool = False, release_eb: bool = False) -> None:
-        """幂等释放通信资源；调用后返回视图和 plan 均不可再使用。"""
+    def destroy(
+        self,
+        *,
+        release_group: bool = False,
+        release_eb: bool = False,
+        release_comm: bool = False,
+    ) -> None:
+        """幂等释放通信资源；调用后返回视图和 plan 均不可再使用。
+
+        release_comm=True 时关闭并移除可复用的共享通信上下文缓存；
+        默认只归还进程级上下文池，保留连接/workspace 供后续同 group/comm_alg
+        的 Buffer 复用（与 ElasticBuffer 回收策略一致）。
+        """
         if self._destroyed:
             return
         self._destroyed = True
         if self._ctx is not None:
-            self._ctx.close()
+            release_moonep_context(self._ctx, release_comm=release_comm)
         self._ctx = None
         if release_eb and self._eb is not None:
             self._eb.destroy()
