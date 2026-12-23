@@ -71,7 +71,23 @@ ge::graphStatus QuantChecker::CheckSinglePara(const FaTilingInfo& faInfo)
                                           "FLOAT4_E2M1 or HIFLOAT4"),
                 return ge::GRAPH_FAILED);
 
-    // Shape dimension checks: descale rank depends on layout_kv and quant_mode.
+    return ge::GRAPH_SUCCESS;
+}
+
+ge::graphStatus QuantChecker::CheckParaExistence(const FaTilingInfo& faInfo)
+{
+    OP_CHECK_IF(faInfo.opParamInfo.quantComputeMode == nullptr,
+                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(faInfo.opName, "quant_mode", "quant_mode cannot be empty"),
+                return ge::GRAPH_FAILED);
+    OP_CHECK_IF(faInfo.opParamInfo.kDescale.desc == nullptr || faInfo.opParamInfo.kDescale.shape == nullptr,
+                OP_LOGE_WITH_INVALID_INPUT(faInfo.opName, "k_descale"), return ge::GRAPH_FAILED);
+    OP_CHECK_IF(faInfo.opParamInfo.vDescale.desc == nullptr || faInfo.opParamInfo.vDescale.shape == nullptr,
+                OP_LOGE_WITH_INVALID_INPUT(faInfo.opName, "v_descale"), return ge::GRAPH_FAILED);
+    return ge::GRAPH_SUCCESS;
+}
+
+ge::graphStatus QuantChecker::CheckMultiPara(const FaTilingInfo& faInfo)
+{
     const auto& kDescaleShape = faInfo.opParamInfo.kDescale.shape->GetStorageShape();
     const auto& vDescaleShape = faInfo.opParamInfo.vDescale.shape->GetStorageShape();
     const uint32_t expectedDescaleDimNum = GetDescaleExpectedDimNum(faInfo);
@@ -92,23 +108,6 @@ ge::graphStatus QuantChecker::CheckSinglePara(const FaTilingInfo& faInfo)
                         .c_str()),
                 return ge::GRAPH_FAILED);
 
-    return ge::GRAPH_SUCCESS;
-}
-
-ge::graphStatus QuantChecker::CheckParaExistence(const FaTilingInfo& faInfo)
-{
-    OP_CHECK_IF(faInfo.opParamInfo.quantComputeMode == nullptr,
-                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(faInfo.opName, "quant_mode", "quant_mode cannot be empty"),
-                return ge::GRAPH_FAILED);
-    OP_CHECK_IF(faInfo.opParamInfo.kDescale.desc == nullptr || faInfo.opParamInfo.kDescale.shape == nullptr,
-                OP_LOGE_WITH_INVALID_INPUT(faInfo.opName, "k_descale"), return ge::GRAPH_FAILED);
-    OP_CHECK_IF(faInfo.opParamInfo.vDescale.desc == nullptr || faInfo.opParamInfo.vDescale.shape == nullptr,
-                OP_LOGE_WITH_INVALID_INPUT(faInfo.opName, "v_descale"), return ge::GRAPH_FAILED);
-    return ge::GRAPH_SUCCESS;
-}
-
-ge::graphStatus QuantChecker::CheckMultiPara(const FaTilingInfo& faInfo)
-{
     OP_CHECK_IF(faInfo.kDescaleType != faInfo.vDescaleType,
                 OP_LOGE_FOR_INVALID_DTYPE_WITH_REASON(faInfo.opName, "v_descale",
                                                       DataTypeToSerialString(faInfo.vDescaleType).c_str(),
@@ -116,9 +115,6 @@ ge::graphStatus QuantChecker::CheckMultiPara(const FaTilingInfo& faInfo)
                                                        DataTypeToSerialString(faInfo.kDescaleType) + ") of k_descale")
                                                           .c_str()),
                 return ge::GRAPH_FAILED);
-
-    const auto& kDescaleShape = faInfo.opParamInfo.kDescale.shape->GetStorageShape();
-    const auto& vDescaleShape = faInfo.opParamInfo.vDescale.shape->GetStorageShape();
 
     if (faInfo.kvLayout == FaLayout::PA_NZ) {
         if (faInfo.faQuantMode == FaQuantMode::A16C4_KV_MXFP4_SOFTMAX_FP32) {

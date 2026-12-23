@@ -469,7 +469,11 @@ ge::graphStatus FaInfoParser::GetMaxBlockNumPerBatch()
             opName_, "block_table", "When PagedAttention is used in mixed quant mode, block_table cannot be empty"),
         return ge::GRAPH_FAILED);
     const gert::Shape& blockTableShape = opParamInfo_.blockTable.tensor->GetStorageShape();
-    OP_CHECK_IF(blockTableShape.GetDimNum() < DIM_NUM_2 || blockTableShape.GetDim(DIM_1) <= 0,
+    OP_CHECK_IF(blockTableShape.GetDimNum() != DIM_NUM_2,
+                OP_LOGE_FOR_INVALID_SHAPEDIM(opName_, "block_table",
+                                             (std::to_string(blockTableShape.GetDimNum()) + "D").c_str(), "2D"),
+                return ge::GRAPH_FAILED);
+    OP_CHECK_IF(blockTableShape.GetDim(DIM_1) <= 0,
                 OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(opName_, "block_table", ToString(blockTableShape).c_str(),
                                                       "The size of the 1st axis must be greater than 0"),
                 return ge::GRAPH_FAILED);

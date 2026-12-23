@@ -525,6 +525,23 @@ ge::graphStatus CommonChecker::CheckShapeConsistency(const FaTilingInfo& faInfo)
 // MultiPara — combined
 // ============================================================================
 
+ge::graphStatus CommonChecker::CheckParamStridesDimMatch(const FaTilingInfo& faInfo, const char* paraName,
+                                                         const gert::Shape& shape, const gert::Stride* strides) const
+{
+    if (strides == nullptr) {
+        return ge::GRAPH_SUCCESS;
+    }
+    const size_t strideDimNum = strides->GetDimNum();
+    if (strideDimNum != DIM_NUM_0 && strideDimNum != shape.GetDimNum()) {
+        OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(faInfo.opName, paraName,
+                                                 "The stride dim num (" + std::to_string(strideDimNum) + ") of " +
+                                                     std::string(paraName) + " must be equal to the shape dim num (" +
+                                                     std::to_string(shape.GetDimNum()) + ")");
+        return ge::GRAPH_FAILED;
+    }
+    return ge::GRAPH_SUCCESS;
+}
+
 ge::graphStatus CommonChecker::CheckParamStridesPositive(const FaTilingInfo& faInfo, const char* paraName,
                                                          const gert::Stride* strides) const
 {
@@ -639,6 +656,18 @@ ge::graphStatus CommonChecker::CheckStride(const FaTilingInfo& faInfo) const
         IsEmptyTensorShape(faInfo.opParamInfo.kDescale.shape->GetStorageShape()) ||
         IsEmptyTensorShape(faInfo.opParamInfo.vDescale.shape->GetStorageShape())) {
         return ge::GRAPH_SUCCESS;
+    }
+    if (ge::GRAPH_SUCCESS != CheckParamStridesDimMatch(faInfo, "k", faInfo.opParamInfo.key.shape->GetStorageShape(),
+                                                       faInfo.opParamInfo.key.strides) ||
+        ge::GRAPH_SUCCESS != CheckParamStridesDimMatch(faInfo, "v", faInfo.opParamInfo.value.shape->GetStorageShape(),
+                                                       faInfo.opParamInfo.value.strides) ||
+        ge::GRAPH_SUCCESS != CheckParamStridesDimMatch(faInfo, "k_descale",
+                                                       faInfo.opParamInfo.kDescale.shape->GetStorageShape(),
+                                                       faInfo.opParamInfo.kDescale.strides) ||
+        ge::GRAPH_SUCCESS != CheckParamStridesDimMatch(faInfo, "v_descale",
+                                                       faInfo.opParamInfo.vDescale.shape->GetStorageShape(),
+                                                       faInfo.opParamInfo.vDescale.strides)) {
+        return ge::GRAPH_FAILED;
     }
     if (ge::GRAPH_SUCCESS != CheckParamStridesPositive(faInfo, "k", faInfo.opParamInfo.key.strides) ||
         ge::GRAPH_SUCCESS != CheckParamStridesPositive(faInfo, "v", faInfo.opParamInfo.value.strides) ||

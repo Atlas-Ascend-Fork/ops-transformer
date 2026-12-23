@@ -117,7 +117,7 @@ ge::graphStatus ActualSeqLenChecker::CheckSingleParaSequsedKv(const FaTilingInfo
 ge::graphStatus ActualSeqLenChecker::CheckSingleParaCuSeqlensQ(const FaTilingInfo& faInfo)
 {
     auto& cuSeqlensQTensor = faInfo.opParamInfo.cuSeqlensQ.tensor;
-    if (cuSeqlensQTensor == nullptr) {
+    if (cuSeqlensQTensor == nullptr || faInfo.qLayout != FaLayout::TND) {
         return ge::GRAPH_SUCCESS;
     }
 

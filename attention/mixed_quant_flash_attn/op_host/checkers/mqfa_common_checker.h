@@ -53,6 +53,8 @@ private:
     ge::graphStatus CheckStride(const FaTilingInfo& faInfo) const;
     ge::graphStatus CheckParamStridesPositive(const FaTilingInfo& faInfo, const char* paraName,
                                               const gert::Stride* strides) const;
+    ge::graphStatus CheckParamStridesDimMatch(const FaTilingInfo& faInfo, const char* paraName,
+                                              const gert::Shape& shape, const gert::Stride* strides) const;
     ge::graphStatus CheckParamStridedViewOverlap(const FaTilingInfo& faInfo, const char* paraName,
                                                  const gert::Shape& shape, const gert::Stride* strides) const;
     // kv cache / kv descale的0/1轴非连续支持范围校验

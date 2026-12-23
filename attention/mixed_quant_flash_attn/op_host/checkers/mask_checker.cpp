@@ -47,7 +47,7 @@ ge::graphStatus MaskChecker::CheckSingleParaMaskMode(const FaTilingInfo& faInfo)
 ge::graphStatus MaskChecker::CheckSingleParaAttnMask(const FaTilingInfo& faInfo)
 {
     auto& attnMaskTensor = faInfo.opParamInfo.attnMask.tensor;
-    if (attnMaskTensor == nullptr) {
+    if (attnMaskTensor == nullptr || faInfo.maskMode == static_cast<int64_t>(MaskMode::NO_MASK)) {
         return ge::GRAPH_SUCCESS;
     }
 

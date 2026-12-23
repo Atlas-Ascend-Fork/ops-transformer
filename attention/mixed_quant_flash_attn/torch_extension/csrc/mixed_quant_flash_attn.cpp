@@ -26,12 +26,12 @@ const int64_t MAX_DIM_SIZE = 8;
 
 std::tuple<at::Tensor, at::Tensor> mixed_quant_flash_attn(
     const at::Tensor& q, const at::Tensor& k, const at::Tensor& v, const at::Tensor& k_descale,
-    const at::Tensor& v_descale, const c10::optional<at::Tensor>& block_table,
+    const at::Tensor& v_descale, int64_t quant_mode, const c10::optional<at::Tensor>& block_table,
     const c10::optional<at::Tensor>& cu_seqlens_q, const c10::optional<at::Tensor>& seqused_q,
     const c10::optional<at::Tensor>& seqused_kv, const c10::optional<at::Tensor>& sinks,
-    const c10::optional<at::Tensor>& attn_mask, const c10::optional<at::Tensor>& metadata, int64_t quant_mode,
-    double softmax_scale, int64_t mask_mode, int64_t win_left, int64_t win_right, int64_t max_seqlen_q,
-    int64_t max_seqlen_kv, string layout_q, string layout_kv, string layout_attn_out, bool return_softmax_lse)
+    const c10::optional<at::Tensor>& attn_mask, const c10::optional<at::Tensor>& metadata, double softmax_scale,
+    int64_t mask_mode, int64_t win_left, int64_t win_right, int64_t max_seqlen_q, int64_t max_seqlen_kv,
+    string layout_q, string layout_kv, string layout_attn_out, bool return_softmax_lse)
 {
     int64_t tSize = 0;
     int64_t nSize = 0;
