@@ -100,5 +100,5 @@ If you have any questions during the contribution process:
 
 The key documents involved in operator deliverables mainly include the following. For specific writing formats and content requirements, refer to the templates.
 
-- [Operator README Document Template](https://atomgit.com/cann/ops-transformer/wiki/operator-readme-document-template)
-- [aclnn API Document Template](https://atomgit.com/cann/ops-transformer/wiki/aclnn-api-document-template)
+- [Operator README Document Template](https://gitcode.com/cann/ops-transformer/wiki/%E7%AE%97%E5%AD%90README%E6%96%87%E6%A1%A3%E6%A8%A1%E6%9D%BF.md)
+- [aclnn API Document Template](https://gitcode.com/cann/ops-transformer/wiki/aclnn%20API%E6%96%87%E6%A1%A3%E6%A8%A1%E6%9D%BF.md)
