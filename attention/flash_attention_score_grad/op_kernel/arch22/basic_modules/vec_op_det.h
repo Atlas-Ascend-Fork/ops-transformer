@@ -980,7 +980,7 @@ __aicore__ inline void VecOpDet<FAGT>::OrderAccum(GlobalTensor<float> dstTensor,
     intriParams.srcStride = 0;
     intriParams.dstStride = _dstStride;
 
-    AscendC::SetAtomicType<float>();
+    AscendC::SetAtomicAdd<float>();
     DataCopyPad(dstTensor[copyOutGmOffset + dOffset], addTensor, intriParams);
     AscendC::SetAtomicNone();
 
