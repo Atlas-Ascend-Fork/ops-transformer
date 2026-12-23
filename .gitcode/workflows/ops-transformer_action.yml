@@ -28,6 +28,7 @@ env:
   obs_smoke_path: "${{ env.obs_path }}/presmoke/2"
   online: ${{ vars.APPLY_LABEL }}
   kirin_task: "${{ vars.KIRIN_TASK }}"
+  a5_smoke_task: "${{ vars.A5_SMOKE_TASK }}"
 
 stages:
   stage1:
@@ -707,7 +708,7 @@ stages:
           id-token: write
         name: PreSmoke_A5
         uses: .gitcode/workflows/st_test_action.yml
-        if: env.TARGET_BRANCH == 'master' && jobs.JOB_st_gate.outputs.mainline == 'yes'
+        if: env.a5_smoke_task == 'true' && env.TARGET_BRANCH == 'master' && jobs.JOB_st_gate.outputs.mainline == 'yes'
         with:
           run_package_name: 'cann-ops-transformer-ascend950-custom_linux-x86_64.run'
           package_flavor: 'distest'
@@ -719,7 +720,7 @@ stages:
           id-token: write
         name: PreSmoke_A5_experimental
         uses: .gitcode/workflows/st_test_action.yml
-        if: env.TARGET_BRANCH == 'master' && jobs.JOB_st_gate.outputs.experimental == 'yes'
+        if: env.a5_smoke_task == 'true' && env.TARGET_BRANCH == 'master' && jobs.JOB_st_gate.outputs.experimental == 'yes'
         with:
           run_package_name: 'cann-ops-transformer_experimental_950_linux-x86_64.run'
           package_flavor: 'experimental'
