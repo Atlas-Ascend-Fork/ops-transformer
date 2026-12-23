@@ -355,7 +355,7 @@ aclnnStatus aclnnFlashAttentionVarLenScoreV2(
         <td>attentionOutOut</td>
         <td>输出</td>
         <td>计算公式的最终输出。</td>
-        <td>数据类型和shape类型与query保持一致。</td>
+        <td>数据类型与query一致。输出shape为[Tq, Nq, vD]，其中Tq和Nq分别为query的序列总长度和头数，vD为value的每头维度。</td>
         <td>FLOAT16、BFLOAT16、FLOAT32</td>
         <td>ND</td>
         <td>[TND]</td>

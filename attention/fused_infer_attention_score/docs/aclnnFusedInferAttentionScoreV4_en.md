@@ -649,7 +649,7 @@ aclnnStatus aclnnFusedInferAttentionScoreV4(
         <td>Number of heads of <code>key</code>/<code>value</code>.</td>
         <td>
         <ul>
-            <li>numHeads must be exactly divisible by numKeyValueHeads. In the GQA non-quantization and Prefill MLA scenarios, the ratio of numHeads to numKeyValueHeads is not limited. In the Decode MLA scenario, the ratio of numHeads to numKeyValueHeads is not limited in non-quantization scenarios, and in the fully quantized scenario, the ratio of numHeads to numKeyValueHeads can only be 1, 2, 4, 8, 16, 32, 64, or 128.</li>
+            <li>When numKeyValueHeads is 0, it is treated as equal to numHeads. When numKeyValueHeads is non-zero, numHeads must be an integer multiple of numKeyValueHeads. In the GQA non-quantization and Prefill MLA scenarios, the ratio of numHeads to numKeyValueHeads is not limited. In the Decode MLA scenario, the ratio of numHeads to numKeyValueHeads is not limited in non-quantization scenarios, and in the fully quantized scenario, the ratio of numHeads to numKeyValueHeads can only be 1, 2, 4, 8, 16, 32, 64, or 128.</li>
             <li>When the layout is <code>BSND</code>, <code>TND</code>, <code>BNSD</code>, <code>NTD</code>, <code>BSND_BNSD</code>, <code>BNSD_BSND</code>, or <code>NTD_TND</code>, the value must be the same as the N-axis value of <code>key</code>/<code>value</code> in the shape. Otherwise, an exception occurs.</li>
         </ul>
         </td>
@@ -1413,7 +1413,7 @@ If the operator can determine that invalid rows exist, the invalid row calculati
                     </ul>
                 </td>
                 <td rowspan="2">
-                    If neither KeyAntiquantScale nor valueAntiquantScaleOptional is empty:
+                    If neither keyAntiquantScaleOptional nor valueAntiquantScaleOptional is empty:
                         <ul>
                         <li>Their shapes must be the same.</li>
                         <li>The value of <code>S</code> in <code>query</code> must be less than or equal to <code>16</code>.</li>

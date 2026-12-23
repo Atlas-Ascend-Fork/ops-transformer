@@ -297,7 +297,7 @@ aclnnStatus aclnnFlashAttentionScore(
         <td>attentionOutOut</td>
         <td>Output</td>
         <td>Final output of the formula.</td>
-        <td>The data type and shape are the same as those of query.</td>
+        <td>The data type and all dimensions except the last match query. For BNSD and BSND, the last dimension is vD, the head dimension of value. For BSH and SBH, the last dimension is H = headNum × vD, where headNum is the number of query heads.</td>
         <td>FLOAT16, BFLOAT16, FLOAT32</td>
         <td>ND</td>
         <td>[BNSD], [BSND], [BSH], [SBH]</td>

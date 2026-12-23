@@ -368,7 +368,7 @@ aclnnStatus aclnnFlashAttentionScoreV3(
         <td>attentionOutOut</td>
         <td>输出</td>
         <td>计算公式的最终输出。</td>
-        <td>数据类型与query保持一致；对于BNSD、BSND布局，除最后一维外shape与query保持一致，最后一维取value的Head-Dim；对于BSH、SBH布局，输出H由value的Head-Dim和头数共同确定。</td>
+        <td>数据类型与query一致，除最后一维外，其余维度均与query相同。BNSD、BSND布局下，最后一维为value的每头维度vD。BSH、SBH布局下，最后一维H为headNum × vD，其中headNum为query的头数。</td>
         <td>FLOAT16、BFLOAT16、FLOAT32</td>
         <td>ND</td>
         <td>[BNSD]、[BSND]、[BSH]、[SBH]</td>

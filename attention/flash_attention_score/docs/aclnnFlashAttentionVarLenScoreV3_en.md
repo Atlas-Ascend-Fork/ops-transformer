@@ -208,7 +208,7 @@ aclnnStatus aclnnFlashAttentionVarLenScoreV3(
       <tr>
         <td>actualSeqQLenOptional</td>
         <td>Optional input</td>
-        <td>Indicates the sequence length of query in each batch.</td>
+        <td>Cumulative query sequence lengths. The b-th element is the sum of the query sequence lengths of the first b batches.</td>
         <td>-</td>
         <td>INT64</td>
         <td>ND</td>
@@ -218,7 +218,7 @@ aclnnStatus aclnnFlashAttentionVarLenScoreV3(
       <tr>
         <td>actualSeqKvLenOptional</td>
         <td>Optional input</td>
-        <td>Indicates the sequence length of key/value in each batch.</td>
+        <td>Cumulative key/value sequence lengths. The b-th element is the sum of the key/value sequence lengths of the first b batches.</td>
         <td>-</td>
         <td>INT64</td>
         <td>ND</td>
@@ -369,7 +369,7 @@ aclnnStatus aclnnFlashAttentionVarLenScoreV3(
         <td>attentionOutOut</td>
         <td>Output</td>
         <td>Final output of the formula.</td>
-        <td>The data type and shape type are the same as those of query.</td>
+        <td>The output has the same data type as query and shape [Tq, Nq, vD]. Tq and Nq are the total sequence length and number of heads of query, respectively. vD is the head dimension of value.</td>
         <td>BFLOAT16</td>
         <td>ND</td>
         <td>[TND]</td>

@@ -284,7 +284,7 @@ aclnnStatus aclnnFlashAttentionScoreV4(
       <tr>
         <td>actualSeqQLenOptional</td>
         <td>Input</td>
-        <td>Describes the sequence length of query for each batch.</td>
+        <td>Cumulative query sequence lengths. The b-th element is the sum of the query sequence lengths of the first b batches.</td>
         <td>-</td>
         <td>INT64</td>
         <td>ND</td>
@@ -294,7 +294,7 @@ aclnnStatus aclnnFlashAttentionScoreV4(
       <tr>
         <td>actualSeqKvLenOptional</td>
         <td>Input</td>
-        <td>Describes the sequence length of the key/value for each Batch.</td>
+        <td>Cumulative key/value sequence lengths. The b-th element is the sum of the key/value sequence lengths of the first b batches.</td>
         <td>-</td>
         <td>INT64</td>
         <td>ND</td>
@@ -485,7 +485,7 @@ aclnnStatus aclnnFlashAttentionScoreV4(
         <td>attentionOutOut</td>
         <td>Output</td>
         <td>Final output of the formula.</td>
-        <td>The data type and shape are the same as those of query.</td>
+        <td>The output data type matches query for non-quantized inputs and is determined by outDtype for quantized inputs. All dimensions except the last match query. For BNSD, BSND, and TND, the last dimension is vD, the head dimension of value. For BSH and SBH, the last dimension is H = headNum × vD, where headNum is the number of query heads.</td>
         <td>FLOAT16, BFLOAT16, FLOAT32</td>
         <td>ND</td>
         <td>0, 3, 4</td>
@@ -607,10 +607,10 @@ For new applications, use [`flash_attn`](https://gitcode.com/cann/ops-transforme
 - The input keyRopeOptional and key have the same input shape except in the D dimension. Other shape parameters should be identical.
 - MLA concat use case: only dSize=128 and dSizeRope=64 are supported
 - Constraints on data shapes, taking TND, BSND, and BNSD of inputLayout as examples (H = N * D for BSH and SBH), where:
-    - T (B * S): The value range is 1 to 1M. In TND format, the maximum supported length of actualSeqQLenOptional is 20000.
+    - T: The total sequence length in TND layout ranges from 1 to 1M for non-empty tensors. The maximum length of actualSeqQLenOptional is 20000.
     - B: The value range is 1 to 2M. When prefixOptional is present, B supports a maximum of 2k.
     - N: ranges from 1 to 256.
-    - S: ranges from 1 to 1M.
+    - S: Non-empty sequences have lengths from 1 to 1M per batch. In TND layout, the query sequence length (Sq) can be 0 for some batches. In this case, omit realShiftOptional.
     - D: ranges from 1 to 768.
 - Empty tensor use case:
     - If any of B, N1 (headNum), or S1 (sequence length of query) is 0, the operator performs no computation and returns success directly, with workspaceSize being 0.
@@ -639,10 +639,8 @@ For new applications, use [`flash_attn`](https://gitcode.com/cann/ops-transforme
 - In the band scenario, preTokens and nextTokens must have an intersection.
 - For the prefixOptional sparse computation scenario, the scenarios include sparseMode=5 and sparseMode=6 when sequences have equal lengths, and sparseMode=6 when sequences have unequal lengths. In these two scenarios, when Sq > Skv, the N value range of prefix is [0, Skv]; when Sq <= Skv, the N value range of prefix is [Skv-Sq, Skv]. When sparseMode=5 and prefix N > Skv, or when prefixOptional is not passed, full computation is performed. sparseMode=6 requires that prefixOptional must be passed.
 - realShiftOptional: When Sq is greater than 1024 and BNHS or 1NHS format is configured, Sq and Skv must be of equal length.
-- The actualSeqQLenOptional input supports an S length of 0 on a certain batch. In this case, the optional input realShiftOptional is not supported.
 - In TND use cases, the attenMaskOptional input does not support padding. That is, no row in attenMaskOptional can be all 1s.
-- An S length of 0 on a certain batch in actualSeqQLenOptional is supported. If S is 0, the pse input is not supported.
-  Assume that the actual S length is [2, 2, 0, 2, 2], then the passed actualSeqQLenOptional is [2, 4, 4, 6, 8].
+- In TND layout, pass the cumulative query sequence lengths in actualSeqQLenOptional. For example, query lengths [2, 2, 0, 2, 2] correspond to [2, 4, 4, 6, 8].
 
 <!-- npu="950" id7 -->
 - <term>Ascend 950PR&950DT products</term>:

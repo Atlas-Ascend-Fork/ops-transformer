@@ -1136,7 +1136,7 @@ aclnnStatus aclnnFusedInferAttentionScoreV2(
     - <term>Atlas A2 products</term>:
       - keyAntiquantMode and valueAntiquantMode must be kept consistent
       - keyAntiquantScale and valueAntiquantScale are either both null or both non-null; keyAntiquantOffset and valueAntiquantOffset are either both null or both non-null
-      - If both KeyAntiquantScale and valueAntiquantScale are non-null, their shapes must be kept consistent; if both keyAntiquantOffset and valueAntiquantOffset are non-null, their shapes must be kept consistent
+      - If both keyAntiquantScale and valueAntiquantScale are non-null, their shapes must be kept consistent; if both keyAntiquantOffset and valueAntiquantOffset are non-null, their shapes must be kept consistent
       - Only per-token and per-channel modes are supported. In per-token mode, the shapes of both parameters must be \(B, S\) and the data type is fixed to FLOAT32. In per-channel mode, the shapes of both parameters must be \(N, D\), \(N, 1, D\) or \(H\) and the data type is fixed to BF16.
       - If both pseudo-quantization parameters and KV-decoupled quantization parameters are passed in, the KV-decoupled quantization parameters take precedence.
       - In scenarios where keyAntiquantScale and valueAntiquantScale are non-null, the s of query must be less than or equal to 16.
@@ -1187,7 +1187,7 @@ aclnnStatus aclnnFusedInferAttentionScoreV2(
   - KV pseudo-quantization parameter separation:
     - Except for the use case where keyAntiquantMode is 0 and valueAntiquantMode is 1, keyAntiquantMode and valueAntiquantMode must be kept consistent
     - keyAntiquantScale and valueAntiquantScale are either both empty or both non-empty; keyAntiquantOffset and valueAntiquantOffset are either both empty or both non-empty
-    - When both KeyAntiquantScale and valueAntiquantScale are non-empty, except for the use case where keyAntiquantMode is 0 and valueAntiquantMode is 1, their shapes must be kept consistent; when both keyAntiquantOffset and valueAntiquantOffset are non-empty, except for the use case where keyAntiquantMode is 0 and valueAntiquantMode is 1, their shapes must be kept consistent
+    - When both keyAntiquantScale and valueAntiquantScale are non-empty, except for the use case where keyAntiquantMode is 0 and valueAntiquantMode is 1, their shapes must be kept consistent; when both keyAntiquantOffset and valueAntiquantOffset are non-empty, except for the use case where keyAntiquantMode is 0 and valueAntiquantMode is 1, their shapes must be kept consistent
 
     <!-- npu="910b" id40 -->
     - <term>Atlas A2 products</term>: Supports eight modes: per-channel, per-tensor, per-token, per-tensor plus per-head, per-token plus per-head, per-token with page attention mode for scale/offset management, per-token plus per-head with page attention mode for scale/offset management, and key per-channel plus value per-token. In the following, N denotes numKeyValueHeads.

@@ -778,7 +778,7 @@ aclnnStatus aclnnFusedInferAttentionScoreV2(
 
   - 说明：query、key、value数据排布格式支持从多种维度解读，其中B（Batch）表示输入样本批量大小、S（Seq-Length）表示输入样本序列长度、H（Hidden-Size）表示隐藏层的大小、N（Head-Num）表示多头数、D（Head-Dim）表示隐藏层最小的单元尺寸，且满足D=H/N。
 
-- numKeyValueHeads使用限制：numKeyValueHeads非0时需要满足numHeads整除numKeyValueHeads；numKeyValueHeads为0时表示与numHeads相等。在BSND、BNSD、BNSD_BSND、TND场景下，还需要与shape中的key/value的N轴shape值相同，否则执行异常。
+- numKeyValueHeads使用限制：numKeyValueHeads非0时，numHeads必须是numKeyValueHeads的整数倍；numKeyValueHeads为0时表示与numHeads相等。在BSND、BNSD、BNSD_BSND、TND场景下，还需要与shape中的key/value的N轴shape值相同，否则执行异常。
 
 - sparseMode使用限制如下：
 

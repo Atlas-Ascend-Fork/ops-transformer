@@ -725,7 +725,7 @@ aclnnStatus aclnnFusedInferAttentionScoreV5(
         <td>
         <ul>
             <li>用户不特意指定时建议传入0，表示key/value和query的head个数相等。</li>
-            <li>需要满足numHeads整除numKeyValueHeads，GQA非量化场景和Prefill MLA场景下，numHeads与numKeyValueHeads的比值无限制；Decode MLA场景下，非量化场景numHeads与numKeyValueHeads的比值无限制，全量化场景当query/key/value的类型为FLOAT8_E4M3FN且inputLayout为TND时仅支持numHeads与numKeyValueHeads的比值为1、2、4、6、8、12、16、24、32、48、64、96、128，其他全量化场景numHeads与numKeyValueHeads的比值仅支持1、2、4、8、16、32、64、128。</li>
+            <li>numKeyValueHeads非0时，numHeads必须是numKeyValueHeads的整数倍。GQA非量化场景和Prefill MLA场景下，numHeads与numKeyValueHeads的比值无限制；Decode MLA场景下，非量化场景numHeads与numKeyValueHeads的比值无限制，全量化场景当query/key/value的类型为FLOAT8_E4M3FN且inputLayout为TND时仅支持numHeads与numKeyValueHeads的比值为1、2、4、6、8、12、16、24、32、48、64、96、128，其他全量化场景numHeads与numKeyValueHeads的比值仅支持1、2、4、8、16、32、64、128。</li>
             <li>在BNSD、BSND、BNSD_BSND、BSND_BNSD、BNSD_NBSD、BSND_NBSD、TND、NTD、NTD_TND、TND_NTD场景下，还需要与shape中的key/value的N轴shape值相同，否则执行异常</li>
         </ul>
         </td>
@@ -1473,7 +1473,7 @@ FusedInferAttentionScore算子约束分为4个档位，按约束复杂程度递�
                     </ul>
                 </td>
                 <td rowspan="2">
-                    numHeads需可整除numKeyValueHeads，numHeads与numKeyValueHeads的比值无限制
+                    numKeyValueHeads非0时，numHeads必须是numKeyValueHeads的整数倍，倍数不限
                 </td>
             </tr>
             <tr>
@@ -1483,7 +1483,7 @@ FusedInferAttentionScore算子约束分为4个档位，按约束复杂程度递�
             <tr>
                 <td>Decode MLA</td>
                 <td>query/key/value/attentionOut的HeadDim需保持一致</td>
-                <td>非量化场景，numHeads需可整除numKeyValueHeads，numHeads与numKeyValueHeads的比值无限制；全量化场景，当query/key/value的类型为FLOAT8_E4M3FN且inputLayout为TND时，numHeads仅支持1、2、4、6、8、12、16、24、32、48、64、96、128，其他全量化场景numHeads仅支持1、2、4、8、16、32、64、128；numKeyValueHeads为1。</td>
+                <td>非量化场景，numKeyValueHeads非0时，numHeads必须是numKeyValueHeads的整数倍，倍数不限；全量化场景，当query/key/value的类型为FLOAT8_E4M3FN且inputLayout为TND时，numHeads仅支持1、2、4、6、8、12、16、24、32、48、64、96、128，其他全量化场景numHeads仅支持1、2、4、8、16、32、64、128；numKeyValueHeads为1。</td>
             </tr>
         </tbody>
     </table>

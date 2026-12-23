@@ -337,7 +337,7 @@ aclnnStatus aclnnFlashAttentionVarLenScoreV4(
         <td>attentionOutOut</td>
         <td>输出</td>
         <td>计算公式的最终输出。</td>
-        <td>数据类型和shape类型与query保持一致。</td>
+        <td>数据类型与query一致。输出shape为[Tq, Nq, vD]，其中Tq和Nq分别为query的序列总长度和头数，vD为value的每头维度。</td>
         <td>FLOAT16、BFLOAT16、FLOAT32</td>
         <td>ND</td>
         <td>[TND]</td>
@@ -459,10 +459,10 @@ aclnnStatus aclnnFlashAttentionVarLenScoreV4(
 - 输入query、key、value、realShiftOptional的数据类型必须一致。
 - 支持输入query的N和key/value的N不相等，但必须成比例关系，即Nq/Nkv必须是非0整数，Nq取值范围1~256。当Nq/Nkv > 1时，即为GQA（grouped-query attention）；当Nkv=1时，即为MQA（multi-query attention）。本文如无特殊说明，N表示的是Nq。
 - 关于数据shape的约束，其中：
-  - T(B*S)：取值范围为1\~1M。
+  - T：TND布局下的序列总长度，非空时取值范围为1\~1M。
   - B：取值范围为1\~20000。带prefixOptional的时候B最大支持1K。
   - N：取值范围为1\~256。
-  - S：取值范围为1\~1M。
+  - S：单个Batch的实际序列长度，非空时取值范围为1\~1M。TND布局下，部分Batch的query序列长度Sq可以为0，此时不支持传入realShiftOptional。
   - D：取值范围为1\~768。
 - query、key、value数据排布格式仅支持TND，T是B和S合轴紧密排列的数据（每个batch的SeqLenQ和SeqLenKV），其中B（Batch）表示输入样本批量大小、S（Seq-Length）表示输入样本序列长度、H（Head-Size）表示隐藏层的大小、N（Head-Num）表示多头数、D（Head-Dim）表示隐藏层最小的单元尺寸，且满足D=H/N。
 - TND场景下，当sparseMode为0时，2D的attenMaskOptional仅支持[max\_i(Sq\_i), max\_i(Skv\_i)]和[Tq, Tkv]两种shape，其中Sq\_i、Skv\_i分别为第i个batch的实际query、key/value序列长度，Tq、Tkv分别为所有batch实际序列长度之和（即actualSeqQLenOptional、actualSeqKvLenOptional的最后一个元素）。[max\_i(Sq\_i), max\_i(Skv\_i)]为所有batch共用的最大序列长度掩码，[Tq, Tkv]为按各batch累计长度拼接的掩码。
@@ -486,7 +486,7 @@ aclnnStatus aclnnFlashAttentionVarLenScoreV4(
 - prefixOptional稀疏计算场景即sparseMode=6，当Sq > Skv时，prefix的N值取值范围\[0, Skv\]，当Sq <= Skv时，prefix的N值取值范围\[Skv-Sq, Skv\]。
 - band场景，preTokens和nextTokens之间必须要有交集。
 - attenMaskOptional输入不支持补pad，即attenMaskOptional中不能存在某一行全1的场景。
-- actualSeqQLenOptional输入支持某个Batch上的S长度为0，此时不支持可选输入realShiftOptional，假设真实的S长度为\[2,2,0,2,2\]，则传入的actualSeqQLenOptional为\[2,4,4,6,8\]。
+- TND布局下，actualSeqQLenOptional传入各Batch的query序列长度的累积和。例如，各Batch的Sq为[2, 2, 0, 2, 2]时，actualSeqQLenOptional应为[2, 4, 4, 6, 8]。
 - softmaxOutLayout支持传入：空字符串、"same_as_input"。其他取值按空字符串处理（NTD排布），并输出告警日志。
 
 ## 调用示例

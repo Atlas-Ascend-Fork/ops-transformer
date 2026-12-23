@@ -650,7 +650,7 @@ aclnnStatus aclnnFusedInferAttentionScoreV4(
         <td>表示key/value的head个数</td>
         <td>
         <ul>
-            <li>需要满足numKeyValueHeads整除numHeads，即numHeads % numKeyValueHeads == 0。GQA非量化场景和Prefill MLA场景下，numHeads与numKeyValueHeads的比值无限制；Decode MLA场景下，非量化场景numHeads与numKeyValueHeads的比值无限制，全量化场景仅支持numHeads与numKeyValueHeads的比值为1、2、4、8、16、32、64、128。</li>
+            <li>numKeyValueHeads为0时，按numHeads处理。numKeyValueHeads非0时，numHeads必须是numKeyValueHeads的整数倍，即numHeads % numKeyValueHeads == 0。GQA非量化场景和Prefill MLA场景下，numHeads与numKeyValueHeads的比值无限制；Decode MLA场景下，非量化场景numHeads与numKeyValueHeads的比值无限制，全量化场景仅支持numHeads与numKeyValueHeads的比值为1、2、4、8、16、32、64、128。</li>
             <li>在BSND、TND、BNSD、NTD、BSND_BNSD、BNSD_BSND、NTD_TND场景下，还需要与shape中的key/value的N轴shape值相同，否则执行异常。</li>
         </ul>
         </td>
@@ -1416,7 +1416,7 @@ BFLOAT16和INT8不区分高精度和高性能，行无效修正对FLOAT16、BFLO
                     </ul>
                 </td>
                 <td rowspan="2">
-                    KeyAntiquantScale和valueAntiquantScaleOptional都不为空时：
+                    keyAntiquantScaleOptional和valueAntiquantScaleOptional都不为空时：
                         <ul>
                         <li>shape需要保持一致；</li>
                         <li>要求query的s小于等于16</li>

@@ -408,10 +408,10 @@ aclnnStatus aclnnFlashAttentionVarLenScoreV5(
         <td>attentionOutOut</td>
         <td>输出</td>
         <td>计算公式的最终输出。</td>
-        <td>数据类型和shape类型与query保持一致。</td>
+        <td>数据类型与query一致。输出shape为[Tq, Nq, vD]，其中Tq和Nq分别为query的序列总长度和头数，vD为value的每头维度。</td>
         <td>BFLOAT16、FLOAT16、FLOAT32</td>
         <td>ND</td>
-        <td>[T,N,D]</td>
+        <td>[Tq, Nq, vD]</td>
         <td>√</td>
       </tr>
       <tr>
@@ -534,14 +534,14 @@ aclnnStatus aclnnFlashAttentionVarLenScoreV5(
 - 输入query、key、value、realShiftOptional的数据类型必须一致。
 - 支持输入query的N和key/value的N不相等，但必须成比例关系，即Nq/Nkv必须是非0整数，Nq取值范围1~256。当Nq/Nkv > 1时，即为GQA（grouped-query attention）；当Nkv=1时，即为MQA（multi-query attention）。本文如无特殊说明，N表示的是Nq。
 - 关于数据shape的约束，其中：
-  - T(B*S)：取值范围为1\~1M。
+  - T：TND布局下的序列总长度，非空时取值范围为1\~1M。
   - B：取值范围为1\~20000。带prefixOptional的时候B最大支持1K。
   - N：取值范围为1\~256。
-  - S：取值范围为1\~1M。
+  - S：单个Batch的实际序列长度，非空时取值范围为1\~1M。TND布局下，部分Batch的query序列长度Sq可以为0，此时不支持传入realShiftOptional。
   - D：取值范围为1\~768。
 - query、key、value数据排布格式仅支持TND，T是B和S合轴紧密排列的数据（每个Batch的SeqLenQ和SeqLenKV），其中B（Batch）表示输入样本批量大小、S（Seq-Length）表示输入样本序列长度、H（Head-Size）表示隐藏层的大小、N（Head-Num）表示多头数、D（Head-Dim）表示隐藏层最小的单元尺寸，且满足D=H/N。
 - 空Tensor场景说明：
-    - 当T(B*S)、N1(headNum)中任一维度为0时，算子不执行任何计算，直接返回成功，workspaceSize为0。
+    - 当query的序列总长度Tq或头数N1(headNum)为0时，算子不执行任何计算，直接返回成功，workspaceSize为0。
     - 当N2(key/value的head数)、D(Head-Dim)中任一维度为0时，query/key/value为空Tensor（shapeSize为0），但softmaxMaxOut和softmaxSumOut的输出shape可能非空（其shape不依赖D维度），算子将执行空输入处理流程，对非空输出进行初始化。
     - 上述空Tensor场景下，算子正常返回，不报错。
 - realShiftOptional：如果Sq大于1024且每个Batch的Sq与Skv等长且是sparseMode为0、2、3的下三角掩码场景，可开启alibi位置编码压缩，此时只需要输入原始PSE最后1024行，实现内存优化，即alibi_compress = ori_pse[:, :, -1024:, :]，具体如下：
@@ -566,7 +566,7 @@ aclnnStatus aclnnFlashAttentionVarLenScoreV5(
 - band场景，preTokens和nextTokens之间必须要有交集。
 - attenMaskOptional输入不支持补pad，即attenMaskOptional中不能存在某一行全1的场景。
 - 传入queryRope、keyRope时，attenMaskOptional不能为空，否则接口返回参数错误（ACLNN_ERR_PARAM_INVALID）。
-- actualSeqQLenOptional输入支持某个Batch上的S长度为0，此时不支持可选输入realShiftOptional，假设真实的S长度为\[2,2,0,2,2\]，则传入的actualSeqQLenOptional为\[2,4,4,6,8\]。
+- TND布局下，actualSeqQLenOptional传入各Batch的query序列长度的累积和。例如，各Batch的Sq为[2, 2, 0, 2, 2]时，actualSeqQLenOptional应为[2, 4, 4, 6, 8]。
 - softmaxOutLayout支持传入：空字符串、"same_as_input"。其他取值按空字符串处理，并输出告警日志。
 
 ## 调用示例

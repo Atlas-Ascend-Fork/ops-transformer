@@ -198,7 +198,7 @@ aclnnStatus aclnnFlashAttentionVarLenScoreV4(
       <tr>
         <td>actualSeqQLenOptional</td>
         <td>Optional input</td>
-        <td>Describes the sequence length of the query in each batch.</td>
+        <td>Cumulative query sequence lengths. The b-th element is the sum of the query sequence lengths of the first b batches.</td>
         <td>-</td>
         <td>INT64</td>
         <td>ND</td>
@@ -208,7 +208,7 @@ aclnnStatus aclnnFlashAttentionVarLenScoreV4(
       <tr>
         <td>actualSeqKvLenOptional</td>
         <td>Optional input</td>
-        <td>Describes the sequence length of key/value for each Batch.</td>
+        <td>Cumulative key/value sequence lengths. The b-th element is the sum of the key/value sequence lengths of the first b batches.</td>
         <td>-</td>
         <td>INT64</td>
         <td>ND</td>
@@ -339,7 +339,7 @@ aclnnStatus aclnnFlashAttentionVarLenScoreV4(
         <td>attentionOutOut</td>
         <td>Output</td>
         <td>Final output of the computation formula.</td>
-        <td>Data type and shape are the same as those of query.</td>
+        <td>The output has the same data type as query and shape [Tq, Nq, vD]. Tq and Nq are the total sequence length and number of heads of query, respectively. vD is the head dimension of value.</td>
         <td>FLOAT16, BFLOAT16, FLOAT32</td>
         <td>ND</td>
         <td>[TND]</td>
@@ -461,10 +461,10 @@ aclnnStatus aclnnFlashAttentionVarLenScoreV4(
 - The data types of the input query, key, value, and realShiftOptional must be consistent.
 - The N of the input query and the N of key/value may differ, but they must be in a proportional relationship, i.e., Nq/Nkv must be a non-zero integer, with Nq ranging from 1 to 256. When Nq/Nkv > 1, it is GQA (grouped-query attention); when Nkv = 1, it is MQA (multi-query attention). Unless otherwise specified in this document, N refers to Nq.
 - Constraints on data shape:
-  - T(B*S): ranges from 1 to 1M.
+  - T: The total sequence length in TND layout ranges from 1 to 1M for non-empty tensors.
   - B: ranges from 1 to 20000. When prefixOptional is used, B supports a maximum of 1K.
   - N: ranges from 1 to 256.
-  - S: ranges from 1 to 1M.
+  - S: Non-empty sequences have lengths from 1 to 1M per batch. In TND layout, the query sequence length (Sq) can be 0 for some batches. In this case, omit realShiftOptional.
   - D: ranges from 1 to 768.
 - The data layout format of query, key, and value only supports TND, where T is the tightly packed data of the B and S axes (SeqLenQ and SeqLenKV of each batch). B (Batch) indicates the input sample batch size, S (Seq-Length) indicates the input sample sequence length, H (Head-Size) indicates the hidden size, N (Head-Num) indicates the number of heads, and D (Head-Dim) indicates the smallest unit dimension of the hidden layer, satisfying D = H/N.
 - In the TND layout, when sparseMode is 0, a 2D attenMaskOptional supports only two shapes: [max\_i(Sq\_i), max\_i(Skv\_i)] and [Tq, Tkv], where Sq\_i and Skv\_i are the actual query and key/value sequence lengths of the i-th batch, and Tq and Tkv are the sums of the actual sequence lengths of all batches (that is, the last elements of actualSeqQLenOptional and actualSeqKvLenOptional). [max\_i(Sq\_i), max\_i(Skv\_i)] is a maximum-length mask shared by all batches, and [Tq, Tkv] is a mask concatenated by the cumulative length of each batch.
@@ -488,7 +488,7 @@ aclnnStatus aclnnFlashAttentionVarLenScoreV4(
 - In the prefixOptional sparse computation scenario (sparseMode=6), when Sq > Skv, the N value of prefix ranges from [0, Skv]; when Sq <= Skv, the N value of prefix ranges from [Skv-Sq, Skv].
 - In the band scenario, preTokens and nextTokens must have an intersection.
 - The attenMaskOptional input does not support padding, meaning that attenMaskOptional cannot contain any row where all values are 1.
-- The actualSeqQLenOptional input supports an S length of 0 for a certain batch. In this case, the optional input realShiftOptional is not supported. For example, if the actual S lengths are [2, 2, 0, 2, 2], the actualSeqQLenOptional passed in should be [2, 4, 4, 6, 8].
+- In TND layout, pass the cumulative query sequence lengths in actualSeqQLenOptional. For example, query lengths [2, 2, 0, 2, 2] correspond to [2, 4, 4, 6, 8].
 - softmaxOutLayout supports the following input values: an empty string or "same_as_input".
 
 ## Example

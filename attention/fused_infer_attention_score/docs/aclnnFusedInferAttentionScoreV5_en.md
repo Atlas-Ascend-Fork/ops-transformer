@@ -692,7 +692,7 @@ aclnnStatus aclnnFusedInferAttentionScoreV5(
         <td>Number of heads in key and value.</td>
         <td>        <ul>
             <li>If not specifically specified by the user, it is recommended to pass in 0, indicating that the number of heads of key/value is equal to that of query.</li>
-            <li>numHeads must be divisible by numKeyValueHeads. In GQA non-quantization scenarios and the Prefill MLA use case, the ratio of numHeads to numKeyValueHeads has no limit; in the Decode MLA use case, the ratio of numHeads to numKeyValueHeads has no limit in non-quantization scenarios. In full quantization scenarios, when the data type of query/key/value is FLOAT8_E4M3FN and inputLayout is TND, only the ratios of numHeads to numKeyValueHeads of 1, 2, 4, 6, 8, 12, 16, 24, 32, 48, 64, 96, and 128 are supported; in other full quantization scenarios, only the ratios of numHeads to numKeyValueHeads of 1, 2, 4, 8, 16, 32, 64, and 128 are supported.</li>
+            <li>When numKeyValueHeads is non-zero, numHeads must be an integer multiple of numKeyValueHeads. In GQA non-quantization scenarios and the Prefill MLA use case, the ratio of numHeads to numKeyValueHeads has no limit; in the Decode MLA use case, the ratio of numHeads to numKeyValueHeads has no limit in non-quantization scenarios. In full quantization scenarios, when the data type of query/key/value is FLOAT8_E4M3FN and inputLayout is TND, only the ratios of numHeads to numKeyValueHeads of 1, 2, 4, 6, 8, 12, 16, 24, 32, 48, 64, 96, and 128 are supported; in other full quantization scenarios, only the ratios of numHeads to numKeyValueHeads of 1, 2, 4, 8, 16, 32, 64, and 128 are supported.</li>
             <li>In the BNSD, BSND, BNSD_BSND, BSND_BNSD, BNSD_NBSD, BSND_NBSD, TND, NTD, NTD_TND, and TND_NTD use cases, this parameter must also be the same as the N-dimension shape value of key/value in shape. Otherwise, an execution error occurs.</li>
         </ul>
         </td>
@@ -1428,7 +1428,7 @@ In the documented constraints, common fields are described as follows:
                         <li>When the layout is BNSD_BSND and the data type of AttentionOut is INT8, the HeadDim must be aligned to 32.</li>
                     </ul>
                 </td>
-                <td rowspan="2">                    numHeads must be divisible by numKeyValueHeads, and the ratio of numHeads to numKeyValueHeads has no limit.
+                <td rowspan="2">                    When numKeyValueHeads is non-zero, numHeads can be any integer multiple of numKeyValueHeads.
                 </td>
             </tr>
             <tr>
@@ -1438,7 +1438,7 @@ In the documented constraints, common fields are described as follows:
             <tr>
                 <td>Decode MLA</td>
                 <td>The HeadDim of query/key/value/attentionOut must keep consistent.</td>
-                <td>In non-quantization fields, numHeads must be divisible by numKeyValueHeads, and the ratio of numHeads to numKeyValueHeads has no limit; in full quantization fields, when the type of query/key/value is FLOAT8_E4M3FN and inputLayout is TND, numHeads supports only 1, 2, 4, 6, 8, 12, 16, 24, 32, 48, 64, 96, 128; in other full quantization fields, numHeads supports only 1, 2, 4, 8, 16, 32, 64, 128; numKeyValueHeads is 1.</td>
+                <td>In non-quantization scenarios with non-zero numKeyValueHeads, numHeads can be any integer multiple of numKeyValueHeads; in full quantization fields, when the type of query/key/value is FLOAT8_E4M3FN and inputLayout is TND, numHeads supports only 1, 2, 4, 6, 8, 12, 16, 24, 32, 48, 64, 96, 128; in other full quantization fields, numHeads supports only 1, 2, 4, 8, 16, 32, 64, 128; numKeyValueHeads is 1.</td>
             </tr>
         </tbody>
     </table>

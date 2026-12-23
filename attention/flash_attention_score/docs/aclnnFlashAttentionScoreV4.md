@@ -483,7 +483,7 @@ aclnnStatus aclnnFlashAttentionScoreV4(
         <td>attentionOutOut</td>
         <td>输出</td>
         <td>计算公式的最终输出。</td>
-        <td>数据类型和shape类型与query保持一致。</td>
+        <td>非量化场景下，数据类型与query一致。量化场景下，数据类型由outDtype指定。除最后一维外，其余维度均与query相同。BNSD、BSND、TND布局下，最后一维为value的每头维度vD。BSH、SBH布局下，最后一维H为headNum × vD，其中headNum为query的头数。</td>
         <td>FLOAT16、BFLOAT16、FLOAT32</td>
         <td>ND</td>
         <td>0、3、4</td>
@@ -615,10 +615,10 @@ aclnnStatus aclnnFlashAttentionScoreV4(
 - 输入keyRopeOptional与key的输入shape仅在D维度不同，其他shape参数应该相同。
 - MLA concat场景：仅支持dSize=128，dSizeRope=64。
 - 关于数据shape的约束，以inputLayout的TND、BSND、BNSD为例（BSH、SBH下H=N\*D），其中：
-    - T(B*S)：取值范围为1\~1M；TND格式下actualSeqQLenOptional支持的最大长度为20000。
+    - T：TND布局下的序列总长度，非空时取值范围为1\~1M。actualSeqQLenOptional的长度最大为20000。
     - B：取值范围为1\~2M。带prefixOptional的时候B最大支持2K。
     - N：取值范围为1\~256。
-    - S：取值范围为1\~1M。
+    - S：单个Batch的实际序列长度，非空时取值范围为1\~1M。TND布局下，部分Batch的query序列长度Sq可以为0，此时不支持传入realShiftOptional。
     - D：取值范围为1\~768。
 - 空Tensor场景说明：
     - 当B、N1(headNum)、S1(query的sequence length)中任一维度为0时，算子不执行任何计算，直接返回成功，workspaceSize为0。
@@ -647,10 +647,8 @@ aclnnStatus aclnnFlashAttentionScoreV4(
 - band场景，preTokens和nextTokens之间必须要有交集。
 - prefixOptional稀疏计算场景包括sequence长度相等的场景下sparseMode=5、sparseMode=6；sequence长度不相等的场景下sparseMode=6。这两种场景下，当Sq > Skv时，prefix的N值取值范围\[0, Skv\]；当Sq <= Skv时，prefix的N值取值范围\[Skv-Sq, Skv\]。当sparseMode=5、prefix的N > Skv或prefixOptional不传时执行全计算，sparseMode=6要求prefixOptional必传。
 - realShiftOptional：Sq大于1024时如果配置BNHS、1NHS，需要Sq和Skv等长。
-- actualSeqQLenOptional输入支持某个Batch上的S长度为0，此时不支持可选输入realShiftOptional。
 - TND场景下attenMaskOptional输入不支持补pad，即attenMaskOptional中不能存在某一行全1的场景。
-- 支持actualSeqQLenOptional中某个Batch上的S长度为0；如果存在S为0的情况，不支持pse输入。
-  假设真实的S长度为\[2,2,0,2,2\]，则传入的actualSeqQLenOptional为\[2,4,4,6,8\]。
+- TND布局下，actualSeqQLenOptional传入各Batch的query序列长度的累积和。例如，各Batch的Sq为[2, 2, 0, 2, 2]时，actualSeqQLenOptional应为[2, 4, 4, 6, 8]。
 
 <!-- npu="950" id7 -->
 - <term>Ascend 950PR&950DT系列产品</term>：

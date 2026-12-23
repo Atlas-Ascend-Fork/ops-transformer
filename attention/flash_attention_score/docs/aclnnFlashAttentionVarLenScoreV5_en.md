@@ -239,7 +239,7 @@ aclnnStatus aclnnFlashAttentionVarLenScoreV5(
       <tr>
         <td>actualSeqQLenOptional</td>
         <td>Optional input</td>
-        <td>Describes the sequence length of the query in each batch.</td>
+        <td>Cumulative query sequence lengths. The b-th element is the sum of the query sequence lengths of the first b batches.</td>
         <td>-</td>
         <td>INT64</td>
         <td>ND</td>
@@ -249,7 +249,7 @@ aclnnStatus aclnnFlashAttentionVarLenScoreV5(
       <tr>
         <td>actualSeqKvLenOptional</td>
         <td>Optional input</td>
-        <td>Describes the sequence length of key/value corresponding to each Batch.</td>
+        <td>Cumulative key/value sequence lengths. The b-th element is the sum of the key/value sequence lengths of the first b batches.</td>
         <td>-</td>
         <td>INT64</td>
         <td>ND</td>
@@ -410,10 +410,10 @@ aclnnStatus aclnnFlashAttentionVarLenScoreV5(
         <td>attentionOutOut</td>
         <td>Output</td>
         <td>The final output in the formula.</td>
-        <td>Data type and shape type are consistent with query.</td>
+        <td>The output has the same data type as query and shape [Tq, Nq, vD]. Tq and Nq are the total sequence length and number of heads of query, respectively. vD is the head dimension of value.</td>
         <td>BFLOAT16, FLOAT16, FLOAT32</td>
         <td>ND</td>
-        <td>[T,N,D]</td>
+        <td>[Tq, Nq, vD]</td>
         <td>√</td>
       </tr>
       <tr>
@@ -532,14 +532,14 @@ aclnnStatus aclnnFlashAttentionVarLenScoreV5(
 - The data types of the input query, key, value, and realShiftOptional must be consistent.
 - The N of the input query and the N of key/value may differ, but they must be in a proportional relationship, i.e., Nq/Nkv must be a non-zero integer, with Nq ranging from 1 to 256. When Nq/Nkv > 1, it is GQA (grouped-query attention); when Nkv = 1, it is MQA (multi-query attention). Unless otherwise specified in this document, N refers to Nq.
 - Constraints on data shape:
-  - T(B*S): ranges from 1 to 1M.
+  - T: The total sequence length in TND layout ranges from 1 to 1M for non-empty tensors.
   - B: ranges from 1 to 20000. When prefixOptional is used, B supports a maximum of 1K.
   - N: ranges from 1 to 256.
-  - S: ranges from 1 to 1M.
+  - S: Non-empty sequences have lengths from 1 to 1M per batch. In TND layout, the query sequence length (Sq) can be 0 for some batches. In this case, omit realShiftOptional.
   - D: ranges from 1 to 768.
 - The data layout format of query, key, and value only supports TND, where T is the tightly packed data of the B and S axes (SeqLenQ and SeqLenKV of each batch). B (Batch) indicates the input sample batch size, S (Seq-Length) indicates the input sample sequence length, H (Head-Size) indicates the hidden size, N (Head-Num) indicates the number of heads, and D (Head-Dim) indicates the smallest unit dimension of the hidden layer, satisfying D = H/N.
 - Description of the empty tensor scenario:
-    - When either T(B*S) or N1(headNum) is 0, the operator performs no computation and directly returns success, with workspaceSize of 0.
+    - When either the total query length Tq or the number of query heads N1 (headNum) is 0, the operator performs no computation and directly returns success, with workspaceSize of 0.
     - When either dimension of N2 (number of key/value heads) or D (Head-Dim) is 0, query/key/value are empty tensors (shapeSize is 0), but the output shapes of softmaxMaxOut and softmaxSumOut may be non-empty (their shapes do not depend on the D dimension). In this case, the operator executes the empty input processing flow to initialize the non-empty outputs.
     - In the preceding empty tensor use cases, the operator returns normally and no error is reported.
 - realShiftOptional: If Sq is greater than 1024, the Sq of each batch is equal in length to Skv, and the use case is a lower-triangular mask with sparseMode set to 0, 2, or 3, alibi position encoding compression can be enabled. In this case, only the last 1024 rows of the original PSE need to be input to optimize memory usage, that is, alibi_compress = ori_pse[:, :, -1024:, :]. The details are as follows:
@@ -564,7 +564,7 @@ aclnnStatus aclnnFlashAttentionVarLenScoreV5(
 - In the band scenario, preTokens and nextTokens must have an intersection.
 - The attenMaskOptional input does not support padding, meaning that attenMaskOptional cannot contain any row where all values are 1.
 - When queryRope and keyRope are passed, attenMaskOptional must not be empty; otherwise the API returns a parameter error (ACLNN_ERR_PARAM_INVALID).
-- The actualSeqQLenOptional input supports an S length of 0 for a certain batch. In this case, the optional input realShiftOptional is not supported. For example, if the actual S lengths are [2, 2, 0, 2, 2], the actualSeqQLenOptional passed in should be [2, 4, 4, 6, 8].
+- In TND layout, pass the cumulative query sequence lengths in actualSeqQLenOptional. For example, query lengths [2, 2, 0, 2, 2] correspond to [2, 4, 4, 6, 8].
 - softmaxOutLayout accepts an empty string or "same_as_input". Other values use the default storage order and generate a warning.
 
 ## Example
