@@ -366,6 +366,7 @@ __aicore__ inline void DrainCombineRowBuffersDedup(uint32_t& issuedRowCount, uin
     PipeWait<PIPE_V, PIPE_MTE2>(static_cast<TEventID>(WAVE_COMBINE_DEDUP_MEMBER_EVENT_BASE + 1));
     PipeWait<PIPE_MTE3, PIPE_V>(static_cast<TEventID>(WAVE_COMBINE_DEDUP_MERGE_EVENT_BASE));
     PipeWait<PIPE_MTE3, PIPE_V>(static_cast<TEventID>(WAVE_COMBINE_DEDUP_MERGE_EVENT_BASE + 1));
+    PipeFence<PIPE_MTE3, PIPE_MTE2, SYNC_EVENT_ID5>();
 }
 
 #ifdef MEGA_MOE_ARCH35_DEVICE
