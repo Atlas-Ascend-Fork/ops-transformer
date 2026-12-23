@@ -533,14 +533,40 @@ private:
             Muls(gateInUb, gateInUb, lowerBound_, total);
             PipeBarrier<PIPE_V>();
         } else {
-            Exp(gateInUb, gateInUb, total);
-            PipeBarrier<PIPE_V>();
-            Adds(gateInUb, gateInUb, 1.0f, total);
-            PipeBarrier<PIPE_V>();
-            Ln(gateInUb, gateInUb, total);
-            PipeBarrier<PIPE_V>();
-            Muls(gateInUb, gateInUb, -expA, total);
-            PipeBarrier<PIPE_V>();
+            const int32_t maxRows = static_cast<int32_t>(vStep_ / 2);
+            for (int32_t row = 0; row < seqLen; row += maxRows) {
+                const int32_t rows = (seqLen - row < maxRows) ? (seqLen - row) : maxRows;
+                const uint32_t n = static_cast<uint32_t>(rows) * alignK_;
+                auto x = gateInUb[row * alignK_];
+                auto u = broadTmpInUb;
+                auto sum = broadTmpInUb[maxRows * alignK_];
+                Abs(u, x, n);
+                PipeBarrier<PIPE_V>();
+                Muls(u, u, -1.0f, n);
+                PipeBarrier<PIPE_V>();
+                Exp(u, u, n);
+                PipeBarrier<PIPE_V>();
+                Adds(sum, u, 1.0f, n);
+                PipeBarrier<PIPE_V>();
+                Adds(sum, sum, -1.0f, n);
+                PipeBarrier<PIPE_V>();
+                Sub(u, u, sum, n);
+                PipeBarrier<PIPE_V>();
+                Adds(sum, sum, 1.0f, n);
+                PipeBarrier<PIPE_V>();
+                Div(u, u, sum, n);
+                PipeBarrier<PIPE_V>();
+                Ln(sum, sum, n);
+                PipeBarrier<PIPE_V>();
+                Add(sum, sum, u, n);
+                PipeBarrier<PIPE_V>();
+                Maxs(x, x, 0.0f, n);
+                PipeBarrier<PIPE_V>();
+                Add(x, x, sum, n);
+                PipeBarrier<PIPE_V>();
+                Muls(x, x, -expA, n);
+                PipeBarrier<PIPE_V>();
+            }
         }
     }
 

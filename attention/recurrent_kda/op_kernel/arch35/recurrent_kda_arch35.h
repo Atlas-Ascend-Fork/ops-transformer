@@ -77,7 +77,7 @@ __simd_callee__ inline void Decay(RegTensor<float>& gate, RegTensor<float>& expA
                                   float lowerBound, MaskReg& mask)
 {
     if (rawGate) {
-        RegTensor<float> work, positive, one;
+        RegTensor<float> work, positive, one, sum, residual;
         if (safeGate) {
             Mul(gate, gate, expA, mask);
             Muls(gate, gate, -1.0f, mask);
@@ -91,8 +91,13 @@ __simd_callee__ inline void Decay(RegTensor<float>& gate, RegTensor<float>& expA
             Abs(work, gate, mask);
             Muls(work, work, -1.0f, mask);
             Exp(work, work, mask);
-            Adds(work, work, 1.0f, mask);
+            Adds(sum, work, 1.0f, mask);
+            Adds(residual, sum, -1.0f, mask);
+            Sub(residual, work, residual, mask);
+            Adds(work, sum, 0.0f, mask);
             Ln(work, work, mask);
+            Div(residual, residual, sum, mask);
+            Add(work, work, residual, mask);
             Add(gate, positive, work, mask);
             Mul(gate, gate, expA, mask);
             Muls(gate, gate, -1.0f, mask);

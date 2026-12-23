@@ -524,6 +524,51 @@ def test_recurrent_kda_accuracy():
     assert all(results)
 
 
+@pytest.mark.ci
+def test_recurrent_kda_raw_gate_extreme_values():
+    dev = _device()
+    torch_npu.npu.set_device(dev)
+    batch, seq_len, h, hv, kdim, vdim = 1, 1, 1, 1, 128, 128
+    q = torch.zeros((batch, seq_len, h, kdim), dtype=torch.bfloat16)
+    q[..., 0] = 1
+    k = torch.zeros_like(q)
+    v = torch.zeros((batch, seq_len, hv, vdim), dtype=torch.bfloat16)
+    beta = torch.zeros((batch, seq_len, hv), dtype=torch.float32)
+    state = torch.ones((1, hv, kdim, vdim), dtype=torch.float32)
+    op_kwargs = {
+        "layout": "BSND",
+        "scale": 1.0,
+        "output_final_state": True,
+        "inplace_final_state": False,
+        "use_gate_in_kernel": True,
+        "safe_gate": False,
+        "state_v_first": False,
+    }
+    for raw_gate, a_log in ((100.0, -10.0), (-20.0, 20.0), (-12.0, 12.0)):
+        g = torch.full((batch, seq_len, hv, kdim), raw_gate, dtype=torch.float32)
+        a_log_t = torch.tensor([a_log], dtype=torch.float32)
+        golden = recurrent_kda_golden(
+            q, k, v, g, beta, state, A_log=a_log_t, **op_kwargs
+        )
+        out, final_state = recurrent_kda(
+            q.to(dev),
+            k.to(dev),
+            v.to(dev),
+            g.to(dev),
+            beta.to(dev),
+            state.to(dev),
+            A_log=a_log_t.to(dev),
+            **op_kwargs,
+        )
+        torch_npu.npu.synchronize()
+        assert compare_tensors_by_ratio(
+            golden[0], out.cpu(), "out", rtol=2**-6, atol=2**-6
+        )
+        assert compare_tensors_by_ratio(
+            golden[1], final_state.cpu(), "final_state", rtol=2**-10, atol=2**-16
+        )
+
+
 if __name__ == "__main__":
     test_recurrent_kda_accuracy()
 
