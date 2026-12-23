@@ -1,8 +1,6 @@
 # InplaceFusedCausalConv1d
 
-English | [简体中文](./README.md)
-
-## Product Support
+## Applicable Products
 
 | Product                                                         | Supported |
 | :----------------------------------------------------------- | :------: |
@@ -267,7 +265,7 @@ English | [简体中文](./README.md)
       x[i, dim] = y[i, dim]
       $$
 
-## Parameter Description
+## Parameters
 
 <table style="undefined;table-layout: fixed; width: 1200px">
   <colgroup>

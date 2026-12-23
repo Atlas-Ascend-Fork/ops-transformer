@@ -1,8 +1,6 @@
 # MaskedCausalConv1dBackward
 
-English | [简体中文](./README.md)
-
-## Product Support
+## Applicable Products
 
 | Product                                                        | Supported |
 | :---------------------------------------------------------- | :------: |
@@ -14,7 +12,7 @@ English | [简体中文](./README.md)
 | <term>Atlas inference products</term>                              |    ×     |
 | <term>Atlas training products</term>                              |    ×     |
 
-## Function Description
+## Description
 
 - Operator function: Performs the backward gradient computation for the 1D grouped convolution over the tokens of the hidden layer.
 
@@ -36,7 +34,7 @@ English | [简体中文](./README.md)
 
   Invalid positions are padded with 0. Currently only 3 is supported for W. The H axis involves an elementwise operation, which is not shown in the preceding formulas.
 
-## Parameter Description
+## Parameters
 
   <table style="undefined;table-layout: fixed; width: 1576px"><colgroup>
     <col style="width: 170px">

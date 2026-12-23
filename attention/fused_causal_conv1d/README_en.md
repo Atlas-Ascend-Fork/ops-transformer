@@ -1,8 +1,6 @@
 # FusedCausalConv1d
 
-English | [简体中文](./README.md)
-
-## Product Support
+## Applicable Products
 
 | Product | Supported |
 | :----------------------------------------------------------- | :------: |
@@ -14,7 +12,7 @@ English | [简体中文](./README.md)
 | <term>Atlas inference products</term>                             |    ×     |
 | <term>Atlas training products</term>                              |    ×     |
 
-## Function Description
+## Description
 
 - Operator function: Performs causal 1D convolution on sequences. Along the sequence dimension, cached data (with a length of the convolution kernel width minus 1) is used to pad the head of each sequence, ensuring that the output depends on the current and historical inputs. After the convolution completes, part of the current sequence data is updated to the cache. Based on the output of the causal 1D convolution, the original input is added to the output to implement a residual connection. This operator supports APC (Automatic Prefix Caching), MTP (speculative decoding), residual connection, and other features.
 
@@ -509,6 +507,6 @@ English | [简体中文](./README.md)
 
   | Invocation Method | Sample Code | Description |
   | --------- | ------------------------------------------------------------ | ------------------------------------------------------------ |
-  | aclnn interface | [test_aclnn_fused_causal_conv1d](./examples/test_aclnn_fused_causal_conv1d.cpp) / [test_aclnn_fused_causal_conv1d_v2](./examples/test_aclnn_fused_causal_conv1d_v2.cpp)| Call the FusedCausalConv1d operator through [aclnnFusedCausalConv1d](docs/aclnnFusedCausalConv1d_en.md) or [aclnnFusedCausalConv1dV2](docs/aclnnFusedCausalConv1dV2_en.md) |
+  | aclnn API | [test_aclnn_fused_causal_conv1d](./examples/test_aclnn_fused_causal_conv1d.cpp) / [test_aclnn_fused_causal_conv1d_v2](./examples/test_aclnn_fused_causal_conv1d_v2.cpp)| Call the FusedCausalConv1d operator through [aclnnFusedCausalConv1d](docs/aclnnFusedCausalConv1d_en.md) or [aclnnFusedCausalConv1dV2](docs/aclnnFusedCausalConv1dV2_en.md) |
   | Graph mode | - | Call the FusedCausalConv1d operator by constructing a graph through the [operator IR](./op_graph/fused_causal_conv1d_proto.h) |
-  | PyTorch API | - | Call the fused_causal_conv1d operator through the [fused_causal_conv1d](docs/torchapi_fused_causal_conv1d_en.md) interface. |
+  | PyTorch API | - | Call the fused_causal_conv1d operator through the [fused_causal_conv1d](docs/torchapi_fused_causal_conv1d_en.md) API. |

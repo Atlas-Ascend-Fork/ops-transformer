@@ -1,8 +1,6 @@
 # MaskedCausalConv1d
 
-English | [简体中文](./README.md)
-
-## Product Support
+## Applicable Products
 
 | Product                                                     | Supported |
 | :----------------------------------------------------------- | :------: |
@@ -14,13 +12,13 @@ English | [简体中文](./README.md)
 | <term>Atlas inference products</term>                             |    ×     |
 | <term>Atlas training products</term>                              |    ×     |
 
-## Function Description
+## Description
 
 - Operator function: Performs masked causal 1D grouped convolution over the tokens of the hidden layer.
 
 - Computation formula:
 
-  Assume that the shapes of input x and output y are [S, B, H], and the shape of the convolution weight `weight` is [W, H], where i and j denote the indexes of the S and B axes respectively. Then the output is expressed as:
+  Assume that input x and output y both have shape [S, B, H] and the convolution kernel weight has shape [W, H]. Let i and j index the S and B axes, respectively. The output is:
 
   $$
   y[i,j] = mask[j,i] * \sum_{k=0}^{W-1} x[i-k,j] * weight[W-1-k]
@@ -28,7 +26,7 @@ English | [简体中文](./README.md)
 
   Invalid positions are padded with 0. Currently only 3 is supported for W. The H axis involves an elementwise operation, which is not shown in the preceding formula.
 
-## Parameter Description
+## Parameters
 
   <table style="undefined;table-layout: fixed; width: 1576px"><colgroup>
     <col style="width: 170px">

@@ -1,8 +1,6 @@
 # CausalConv1d
 
-English | [简体中文](./README.md)
-
-## Product Support Status
+## Applicable Products
 
 |Product      | Supported |
 |:----------------------------|:-----------:|
@@ -14,7 +12,7 @@ English | [简体中文](./README.md)
 |<term>Atlas inference products</term>|      ×     |
 |<term>Atlas training products</term>|      ×     |
 
-## Functional Description
+## Description
 
 - Operator function: Performs causal 1D convolution (Causal Conv1d) computation, and supports two running modes: forward computation (prefill / chunk-prefill) and state update (decode / update). The mode is automatically inferred from the input shapes.
 
@@ -30,7 +28,7 @@ English | [简体中文](./README.md)
 
    The operator also maintains the convolution state `conv_states`, which caches historical inputs during incremental inference to enable efficient state updates.
 
-## Parameter Description
+## Parameters
 
 <table style="undefined;table-layout: fixed; width: 900px"><colgroup>
 <col style="width: 180px">
@@ -145,13 +143,13 @@ English | [简体中文](./README.md)
 
 ## Constraints
 
-- The shape sizes of the input tensors must satisfy certain constraints. For details, see [aclnnCausalConv1dFn](./docs/aclnnCausalConv1dFn.md) and [aclnnCausalConv1dUpdate](./docs/aclnnCausalConv1dUpdate.md).
+- The shape sizes of the input tensors must satisfy certain constraints. For details, see [aclnnCausalConv1dFn](./docs/aclnnCausalConv1dFn_en.md) and [aclnnCausalConv1dUpdate](./docs/aclnnCausalConv1dUpdate_en.md).
 
 ## Invocation Description
 
 | Invocation Method | Sample Code                                                  | Description                                                  |
 | --------- | ------------------------------------------------------------ | ------------------------------------------------------------ |
-| aclnn API (prefill) | [test_aclnn_causal_conv1d_fn.cpp](./examples/test_aclnn_causal_conv1d_fn.cpp) | Calls the prefill mode through [aclnnCausalConv1dFn](./docs/aclnnCausalConv1dFn.md) |
-| aclnn API (update) | [test_aclnn_causal_conv1d_update.cpp](./examples/test_aclnn_causal_conv1d_update.cpp) | Calls the update mode through [aclnnCausalConv1dUpdate](./docs/aclnnCausalConv1dUpdate.md) |
+| aclnn API (prefill) | [test_aclnn_causal_conv1d_fn.cpp](./examples/test_aclnn_causal_conv1d_fn.cpp) | Calls the prefill mode through [aclnnCausalConv1dFn](./docs/aclnnCausalConv1dFn_en.md) |
+| aclnn API (update) | [test_aclnn_causal_conv1d_update.cpp](./examples/test_aclnn_causal_conv1d_update.cpp) | Calls the update mode through [aclnnCausalConv1dUpdate](./docs/aclnnCausalConv1dUpdate_en.md) |
 | PyTorch API | - | Calls the causal_conv1d_fn operator through the [causal_conv1d_fn](docs/torchapi_causal_conv1d_fn_en.md) API. |
 | PyTorch API | - | Calls the causal_conv1d_update operator through the [causal_conv1d_update](docs/torchapi_causal_conv1d_update_en.md) API. |
