@@ -106,7 +106,7 @@ def test_real_copy_helper_drains_and_overlaps_alternating_buffers(tmp_path):
     start = comm.index(
         "template <typename T>\n__aicore__ inline void CopyPeerGmToLocalGm"
     )
-    end = comm.index("__aicore__ inline __gm__ int32_t *GetFlagAddress", start)
+    end = comm.rindex("\n", start, comm.index("GetFlagAddress(", start))
     helper = comm[start:end]
     # A deliberately deferred MTE3 model detects UB overwrite before reuse,
     # incomplete final drain, and the absence of two-buffer overlap.

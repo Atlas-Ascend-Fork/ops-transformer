@@ -186,7 +186,7 @@ aclnnStatus aclnnAlltoAllvGroupedMatMul(
         <td>sendCounts(aclIntArray*)</td>
         <td>Input</td>
         <td>Indicates the number of tokens sent to other devices.</td>
-        <td>The supported data type is INT64. The length is e * epWorldSize, with a maximum of 384.</td>
+        <td>The supported data type is INT64. The length is e * epWorldSize.</td>
         <td>aclIntArray* (element type INT64)</td>
         <td>-</td>
         <td>-</td>
@@ -196,7 +196,7 @@ aclnnStatus aclnnAlltoAllvGroupedMatMul(
         <td>recvCounts(aclIntArray*)</td>
         <td>Input</td>
         <td>Indicates the number of tokens received from other devices.</td>
-        <td>The data type is INT64. The length is e * epWorldSize, and the maximum is 384.</td>
+        <td>The data type is INT64. The length is e * epWorldSize.</td>
         <td>aclIntArray* (element type INT64)</td>
         <td>-</td>
         <td>-</td>
@@ -385,7 +385,7 @@ aclnnStatus aclnnAlltoAllvGroupedMatMul(
   - BSK: the number of tokens sent by the current card, which is the cumulative sum of the sendCounts parameter. Value range: (0, 52428800).
   - H1: Indicates the hidden size of the routed expert. Value range: (0, 65536).
   - H2: Indicates the hidden size of the shared expert. Value range: (0, 12288].
-  - e: number of experts per card, e ≤ 48, and e * epWorldSize supports up to 384.
+  - e: number of experts per card. Atlas A3 products require e ≤ 64 and e \* epWorldSize ≤ 512. Other supported products require e ≤ 48 and e \* epWorldSize ≤ 256.
   - N1: Indicates the head_num of the routed expert. Value range: (0, 65536).
   - N2: Indicates the head_num of the shared expert. Value range: (0, 65536).
   - BS: batch sequence size.

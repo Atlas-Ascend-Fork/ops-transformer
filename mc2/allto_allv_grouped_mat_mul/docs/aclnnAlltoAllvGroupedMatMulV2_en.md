@@ -212,7 +212,7 @@ aclnnStatus aclnnAlltoAllvGroupedMatMulV2(
         <td>sendCounts(aclIntArray*)</td>
         <td>Input</td>
         <td>Indicates the number of tokens sent to other devices.</td>
-        <td>Supports the INT64 data type. The length is e * epWorldSize. The maximum is 1024 when commMode is "aiv" and 256 in other modes. The input type must be a list.</td>
+        <td>Supports the INT64 data type. The length is e * epWorldSize. The input type must be a list.</td>
         <td>aclIntArray* (element type INT64)</td>
         <td>-</td>
         <td>-</td>
@@ -222,7 +222,7 @@ aclnnStatus aclnnAlltoAllvGroupedMatMulV2(
         <td>recvCounts(aclIntArray*)</td>
         <td>Input</td>
         <td>Indicates the number of tokens received from other devices.</td>
-        <td>The supported data type is INT64, with a length of e * epWorldSize. The maximum value is 1024 when commMode is "aiv", and 256 for other modes. The input type must be list.</td>
+        <td>The supported data type is INT64, with a length of e * epWorldSize. The input type must be list.</td>
         <td>aclIntArray* (element type INT64)</td>
         <td>-</td>
         <td>-</td>
@@ -442,7 +442,7 @@ aclnnStatus aclnnAlltoAllvGroupedMatMulV2(
   - BSK: the number of tokens sent by the current card, which is the cumulative sum of the sendCounts parameter. Value range: (0, 52428800).
   - H1: Indicates the hidden size of the routed expert. Value range: (0, 65536).
   - H2: Indicates the hidden size of the shared expert. Value range: (0, 12288].
-  - e: number of experts per card, e ≤ 48, and e * epWorldSize supports up to 384.
+  - e: AIV communication requires e > 0 and supports a maximum e \* epWorldSize of 1024. <term>Atlas A3 products</term> require e <= 64 and e \* epWorldSize <= 512 for non-AIV communication. <term>Ascend 950PR&950DT products</term> require e <= 48 and e \* epWorldSize <= 256.
   - N1: Indicates the head_num of the routed expert. Value range: (0, 65536).
   - N2: Indicates the head_num of the shared expert. Value range: (0, 65536).
   - BS: batch sequence size.

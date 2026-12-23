@@ -187,7 +187,17 @@ __aicore__ inline void QuantGroupedMatmul<TilingDataType, GmmTilingDataType, xTy
         return;
     }
 
-    __gm__ int64_t* groupListPtr = reinterpret_cast<__gm__ int64_t*>(groupListGm_);
+    GM_ADDR roundGroupListGm = groupListGm_;
+    auto* aGroupOffsetTable = reinterpret_cast<__gm__ uint64_t*>(aGroupOffsetTableGm_);
+#if defined(MC2_A3_NONQUANT_EXPERT_COUNTS)
+    if constexpr (!isLocal && isA2avGmm) {
+        // Keep group sizes and input offsets in the same round's slice of the e * EP tables.
+        const uint64_t firstGroup = static_cast<uint64_t>(startExpertIdx) * epWorldSize_;
+        roundGroupListGm += firstGroup * sizeof(int64_t);
+        aGroupOffsetTable += firstGroup;
+    }
+#endif
+    __gm__ int64_t* groupListPtr = reinterpret_cast<__gm__ int64_t*>(roundGroupListGm);
     if constexpr (!isLocal && !isA2avGmm) {
         const auto* opCnt = &tilingData_->taskTilingInfo.sendCnt[0];
         __gm__ uint64_t* cGroupOffsetTable = reinterpret_cast<__gm__ uint64_t*>(cGroupOffsetTableGm_);
@@ -219,7 +229,6 @@ __aicore__ inline void QuantGroupedMatmul<TilingDataType, GmmTilingDataType, xTy
         }
     } else if constexpr (!isLocal && isA2avGmm) {
         const auto* opCnt = &tilingData_->taskTilingInfo.recvCnt[0];
-        __gm__ uint64_t* aGroupOffsetTable = reinterpret_cast<__gm__ uint64_t*>(aGroupOffsetTableGm_);
         for (uint32_t e = 0; e < expertNum; e++) {
             for (uint32_t r = 0; r < epWorldSize_; r++) {
                 uint32_t absExpertIdx = startExpertIdx + e;
@@ -228,6 +237,19 @@ __aicore__ inline void QuantGroupedMatmul<TilingDataType, GmmTilingDataType, xTy
             }
         }
         uint64_t batchBaseOffset = expertTokenOffset_ * h1_ / PACK_FACTOR;
+#if defined(MC2_A3_NONQUANT_EXPERT_COUNTS)
+        // Every AIC computes the same offsets. Keep the running prefix local
+        // so the cores cannot reset or accumulate another core's partial sum.
+        uint64_t runningOffset = batchBaseOffset;
+        for (uint32_t r = 0; r < epWorldSize_; ++r) {
+            for (uint32_t e = 0; e < expertNum; ++e) {
+                const uint32_t absExpertIdx = startExpertIdx + e;
+                aGroupOffsetTable[e * epWorldSize_ + r] = runningOffset;
+                runningOffset +=
+                    static_cast<uint64_t>(opCnt[absExpertIdx + r * expertNumInOneRank_]) * h1_ / PACK_FACTOR;
+            }
+        }
+#else
         __gm__ uint64_t* currentBatchRankSize = rankScratchGm_;
         __gm__ uint64_t* rankStartBase = rankScratchGm_ + epWorldSize_;
         for (uint32_t r = 0; r < epWorldSize_; r++) {
@@ -252,6 +274,7 @@ __aicore__ inline void QuantGroupedMatmul<TilingDataType, GmmTilingDataType, xTy
                     static_cast<uint64_t>(opCnt[absExpertIdx + r * expertNumInOneRank_]) * h1_ / PACK_FACTOR;
             }
         }
+#endif
         if constexpr (MX_QUANT_MODE) {
             __gm__ uint64_t* xScaleOffsetTable = reinterpret_cast<__gm__ uint64_t*>(xScaleGroupOffsetTableGm_);
             uint64_t scaleK = Mc2QuantUtils::MXFP_MULTI_BASE_SIZE *
@@ -336,14 +359,13 @@ __aicore__ inline void QuantGroupedMatmul<TilingDataType, GmmTilingDataType, xTy
                           &localQuantParams, &gmmTilingData_->mmTilingData, gmmArrayAddrIn_, tPipe_,
                           static_cast<uint32_t>(epWorldSize_), cGroupOffsetTablePtr);
     } else if constexpr (!isLocal && isA2avGmm) {
-        const __gm__ uint64_t* aGroupOffsetTablePtr = reinterpret_cast<const __gm__ uint64_t*>(aGroupOffsetTableGm_);
         const __gm__ uint64_t* xScaleOffsetTablePtr = nullptr;
         if constexpr (MX_QUANT_MODE) {
             xScaleOffsetTablePtr = reinterpret_cast<const __gm__ uint64_t*>(xScaleGroupOffsetTableGm_);
         }
-        gmmASWKernel.Init(xPtr, wPtr, nullptr, scaleBPtr, groupListGm_, xScalePtr, yPtr, workspaceGM_,
+        gmmASWKernel.Init(xPtr, wPtr, nullptr, scaleBPtr, roundGroupListGm, xScalePtr, yPtr, workspaceGM_,
                           &localQuantParams, &gmmTilingData_->mmTilingData, gmmArrayAddrIn_, tPipe_,
-                          static_cast<uint32_t>(epWorldSize_), nullptr, aGroupOffsetTablePtr, xScaleOffsetTablePtr);
+                          static_cast<uint32_t>(epWorldSize_), nullptr, aGroupOffsetTable, xScaleOffsetTablePtr);
     } else {
         gmmASWKernel.Init(xPtr, wPtr, nullptr, scaleBPtr, groupListGm_, xScalePtr, yPtr, workspaceGM_,
                           &localQuantParams, &gmmTilingData_->mmTilingData, gmmArrayAddrIn_, tPipe_);

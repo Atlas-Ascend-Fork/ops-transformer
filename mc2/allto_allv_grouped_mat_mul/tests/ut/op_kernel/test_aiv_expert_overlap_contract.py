@@ -28,7 +28,7 @@ HOST_TILING_HEADER = (
     SOURCE.parent.parent
     / "op_host"
     / "op_tiling"
-    / "allto_allv_grouped_mat_mul_tiling.h"
+    / "allto_allv_grouped_mat_mul_tiling_host.h"
 )
 
 

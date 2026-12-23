@@ -59,12 +59,12 @@ public:
     using CommBufType = typename CommBufferType<hcclDataType>::type;
 
     __aicore__ inline HcclA2avOp() {}
-    __aicore__ inline void Init(const void* hcclInitTiling, uint64_t hcclCcTilingOffset,
-                                const TaskTilingInfo* taskTilingInfo, GM_ADDR sendBuffer, GM_ADDR recvBuffer,
-                                uint32_t aivCoreNum = 1U);
-    __aicore__ inline void Init(const void* hcclInitTiling, uint64_t hcclCcTilingOffset,
-                                const TaskTilingInfo* taskTilingInfo, GM_ADDR sendBuffer, GM_ADDR recvBuffer,
-                                GM_ADDR permuteBuffer, uint32_t aivCoreNum);
+    template <typename TaskInfo>
+    __aicore__ inline void Init(const void* hcclInitTiling, uint64_t hcclCcTilingOffset, const TaskInfo* taskTilingInfo,
+                                GM_ADDR sendBuffer, GM_ADDR recvBuffer, uint32_t aivCoreNum = 1U);
+    template <typename TaskInfo>
+    __aicore__ inline void Init(const void* hcclInitTiling, uint64_t hcclCcTilingOffset, const TaskInfo* taskTilingInfo,
+                                GM_ADDR sendBuffer, GM_ADDR recvBuffer, GM_ADDR permuteBuffer, uint32_t aivCoreNum);
     __aicore__ inline void InitScaleBuffer(GM_ADDR sendBuffer, GM_ADDR commOutBuffer, GM_ADDR permuteOutBuffer);
     __aicore__ inline void LaunchCommScale(uint32_t startExpertIdx, uint32_t expertNum);
     __aicore__ inline void LaunchCommData(uint32_t startExpertIdx, uint32_t expertNum);
@@ -78,7 +78,6 @@ public:
 
 private:
     typename HcclTypeSelector<commMode>::type hccl_;
-    const TaskTilingInfo* taskTilingInfo_;
 
     uint32_t rankDim_ = 0U;
     uint32_t e_ = 0U;
@@ -117,34 +116,35 @@ private:
 };
 
 template <typename hcclDataType, bool commBeforeComputeFlag, int commMode>
+template <typename TaskInfo>
 __aicore__ inline void HcclA2avOp<hcclDataType, commBeforeComputeFlag, commMode>::Init(
-    const void* hcclInitTiling, uint64_t hcclCcTilingOffset, const TaskTilingInfo* taskTilingInfo, GM_ADDR sendBuffer,
+    const void* hcclInitTiling, uint64_t hcclCcTilingOffset, const TaskInfo* taskTilingInfo, GM_ADDR sendBuffer,
     GM_ADDR recvBuffer, uint32_t aivCoreNum)
 {
     Init(hcclInitTiling, hcclCcTilingOffset, taskTilingInfo, sendBuffer, recvBuffer, nullptr, aivCoreNum);
 }
 
 template <typename hcclDataType, bool commBeforeComputeFlag, int commMode>
+template <typename TaskInfo>
 __aicore__ inline void HcclA2avOp<hcclDataType, commBeforeComputeFlag, commMode>::Init(
-    const void* hcclInitTiling, uint64_t hcclCcTilingOffset, const TaskTilingInfo* taskTilingInfo, GM_ADDR sendBuffer,
+    const void* hcclInitTiling, uint64_t hcclCcTilingOffset, const TaskInfo* taskTilingInfo, GM_ADDR sendBuffer,
     GM_ADDR recvBuffer, GM_ADDR permuteBuffer, uint32_t aivCoreNum)
 {
-    taskTilingInfo_ = taskTilingInfo;
     aivCoreNum_ = aivCoreNum;
     GM_ADDR hcclContextGm = GetHcclContext<HCCL_GROUP_ID_0>();
     hccl_.InitV2(hcclContextGm, hcclInitTiling);
     hccl_.SetCcTilingV2(hcclCcTilingOffset);
     rankDim_ = hccl_.GetRankDim();
-    e_ = taskTilingInfo_->e;
-    H1_ = taskTilingInfo_->H1;
-    N1_ = taskTilingInfo_->N1;
+    e_ = taskTilingInfo->e;
+    H1_ = taskTilingInfo->H1;
+    N1_ = taskTilingInfo->N1;
     bufferLen_ = PERMUTE_BUF_SIZE;
     sendGlobalBuffer_.SetGlobalBuffer((__gm__ CommBufType*)sendBuffer);
     recvGlobalBuffer_.SetGlobalBuffer((__gm__ CommBufType*)recvBuffer);
     permuteOutBuffer_.SetGlobalBuffer((__gm__ CommBufType*)permuteBuffer);
     for (int i = 0; i < e_ * rankDim_; i++) {
-        recvCounts_[i] = taskTilingInfo_->recvCnt[i];
-        sendCounts_[i] = taskTilingInfo_->sendCnt[i];
+        recvCounts_[i] = taskTilingInfo->recvCnt[i];
+        sendCounts_[i] = taskTilingInfo->sendCnt[i];
     }
     if constexpr (AscendC::IsSameType<hcclDataType, bfloat16_t>::value) {
         hcclDataType_ = HCCL_DATA_TYPE_BFP16;

@@ -191,9 +191,10 @@ struct AlltoAllvGmmAivTilingData {
 #pragma pack(pop)
 
 #pragma pack(push, 8)
-struct AlltoAllvGmmTilingData {
+template <typename TaskInfo>
+struct AlltoAllvGmmTilingDataImpl {
     MC2KernelTemplate::HcclA2avTilingInfo hcclA2avTilingInfo;
-    MC2KernelTemplate::TaskTilingInfo taskTilingInfo;
+    TaskInfo taskTilingInfo;
     bool isPermuteOut = false;
     bool isNeedMM = false;
     Mc2GroupedMatmulTilingData::GMMQuantTilingData gmmQuantTilingData;
@@ -202,6 +203,13 @@ struct AlltoAllvGmmTilingData {
     GroupedTilingData gmmApaceTilingData;
     GroupedTilingData mmApaceTilingData;
 };
+using AlltoAllvGmmTilingData = AlltoAllvGmmTilingDataImpl<MC2KernelTemplate::TaskTilingInfo>;
+using AlltoAllvGmmTilingDataA3 = AlltoAllvGmmTilingDataImpl<MC2KernelTemplate::A3TaskTilingInfo>;
+constexpr uint32_t A2AVGMM_SHORT_COUNTS_CAPACITY = 256U;
+using AlltoAllvGmmShortTilingData =
+    AlltoAllvGmmTilingDataImpl<MC2KernelTemplate::TaskTilingInfoImpl<A2AVGMM_SHORT_COUNTS_CAPACITY>>;
+static_assert(sizeof(AlltoAllvGmmTilingDataA3) - sizeof(AlltoAllvGmmShortTilingData) ==
+              2 * (MC2KernelTemplate::A3_MAX_EXPERT_SIZE - A2AVGMM_SHORT_COUNTS_CAPACITY) * sizeof(int32_t));
 
 // 生成的二进制对所有 tiling key 使用统一的默认 opParaSize。保留偏移零处的旧布局，同时为 AIV 前缀 ABI
 // 预留足够空间，防止运行时 tiling 被旧的默认大小截断。

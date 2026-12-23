@@ -52,7 +52,8 @@ struct GmmA2avWorkspaceInfo {
     uint64_t wsSharedGmmComputeWorkspaceSize; // 共享专家 SharedGmmComputeOp 内部空间大小
 };
 
-struct QuantGmmA2avTilingData {
+template <typename TaskInfo>
+struct QuantGmmA2avTilingDataImpl {
     // ============ HCCL AlltoAllV Tiling ============
     MC2KernelTemplate::HcclA2avTilingInfo hcclA2avTiling;
 
@@ -60,7 +61,7 @@ struct QuantGmmA2avTilingData {
     GmmA2avWorkspaceInfo workspaceInfo;
 
     // ============ 核心配置信息 (Task/Loop/Comm) ============
-    MC2KernelTemplate::TaskTilingInfo taskTilingInfo;
+    TaskInfo taskTilingInfo;
 
     // ============ 共享专家 GMM Tiling（放在前面）============
     MC2KernelTemplate::GMMQuantTilingData sharedGmmTiling; // 共享专家 GMM Tiling 数据
@@ -71,4 +72,6 @@ struct QuantGmmA2avTilingData {
     // ============ isPermuteOut ============
     bool isPermuteOut = false;
 };
+using QuantGmmA2avTilingData = QuantGmmA2avTilingDataImpl<MC2KernelTemplate::TaskTilingInfo>;
+using QuantGmmA2avTilingDataA3 = QuantGmmA2avTilingDataImpl<MC2KernelTemplate::A3TaskTilingInfo>;
 #endif

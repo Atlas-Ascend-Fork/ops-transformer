@@ -21,6 +21,7 @@
 #include "op_host/op_tiling/mc2_tiling_utils.h"
 #include <tiling/tiling_api.h>
 #include "../../../common/matmul/utils/mc2_comm_utils.h"
+#include <limits>
 #include <numeric>
 #include <vector>
 
@@ -363,22 +364,24 @@ ge::graphStatus QuantGroupedMatmulAllToAllvTilingCommon::CheckPertensorScalePara
 // 逐元素校验sendCounts/recvCounts取值范围并写入tiling数据
 ge::graphStatus QuantGroupedMatmulAllToAllvTilingCommon::CheckAndFillA2avCounts(const int64_t* sendCounts,
                                                                                 const int64_t* recvCounts,
-                                                                                uint64_t countsSize)
+                                                                                uint64_t countsSize, int32_t* send,
+                                                                                int32_t* recv)
 {
-    auto gmmQTilingCommonInfoPtr = &localTilingData_.taskTilingInfo;
+    // Device count tables store signed 32-bit values even when the tensor row count is 64-bit.
+    const int64_t maxSend = std::min<uint64_t>(localParams_.A, std::numeric_limits<int32_t>::max());
     for (uint64_t i = 0; i < countsSize; i++) {
         OP_TILING_CHECK(
-            sendCounts[i] < 0 || sendCounts[i] > static_cast<int64_t>(localParams_.A),
+            sendCounts[i] < 0 || sendCounts[i] > maxSend,
             OP_LOGE_FOR_INVALID_VALUE(opName_, (std::string("sendCounts[") + std::to_string(i) + "]").c_str(),
-                                      std::to_string(sendCounts[i]), "[0, " + std::to_string(localParams_.A) + "]"),
+                                      std::to_string(sendCounts[i]), "[0, " + std::to_string(maxSend) + "]"),
             return ge::GRAPH_FAILED);
         OP_TILING_CHECK(
             recvCounts[i] < 0 || recvCounts[i] > static_cast<int64_t>(localParams_.BsK),
             OP_LOGE_FOR_INVALID_VALUE(opName_, (std::string("recvCounts[") + std::to_string(i) + "]").c_str(),
                                       std::to_string(recvCounts[i]), "[0, " + std::to_string(localParams_.BsK) + "]"),
             return ge::GRAPH_FAILED);
-        gmmQTilingCommonInfoPtr->sendCnt[i] = static_cast<int32_t>(sendCounts[i]);
-        gmmQTilingCommonInfoPtr->recvCnt[i] = static_cast<int32_t>(recvCounts[i]);
+        send[i] = static_cast<int32_t>(sendCounts[i]);
+        recv[i] = static_cast<int32_t>(recvCounts[i]);
     }
     return ge::GRAPH_SUCCESS;
 }
@@ -612,6 +615,13 @@ ge::graphStatus QuantGroupedMatmulAllToAllvTilingCommon::CheckParamsAttrEpAndSet
 
 ge::graphStatus QuantGroupedMatmulAllToAllvTilingCommon::CheckAndSetSendRecvCountsAttr()
 {
+    auto& task = localTilingData_.taskTilingInfo;
+    return CopySendRecvCountsAttr(task.sendCnt, task.recvCnt, MAX_EXPERT_NUM);
+}
+
+ge::graphStatus QuantGroupedMatmulAllToAllvTilingCommon::CopySendRecvCountsAttr(int32_t* send, int32_t* recv,
+                                                                                uint64_t capacity)
+{
     const gert::RuntimeAttrs* attrs = context_->GetAttrs();
     uint64_t expertNum = localParams_.ep * localParams_.epWorldSize;
     auto sendCountsPtr = attrs->GetAttrPointer<gert::ContinuousVector>(ATTR_SEND_COUNTS_INDEX);
@@ -645,10 +655,11 @@ ge::graphStatus QuantGroupedMatmulAllToAllvTilingCommon::CheckAndSetSendRecvCoun
                                               std::to_string(localParams_.BsK)),
                     return ge::GRAPH_FAILED);
 
-    uint64_t maxCountsSize = std::min<uint64_t>(expertNum, MAX_EXPERT_NUM);
-    OP_TILING_CHECK(CheckAndFillA2avCounts(sendCounts, recvCounts, maxCountsSize) != ge::GRAPH_SUCCESS, "",
-                    return ge::GRAPH_FAILED);
-    return ge::GRAPH_SUCCESS;
+    OP_TILING_CHECK(
+        expertNum > capacity,
+        OP_LOGE_FOR_INVALID_VALUE(opName_, "expertNum", std::to_string(expertNum), "<= " + std::to_string(capacity)),
+        return ge::GRAPH_FAILED);
+    return CheckAndFillA2avCounts(sendCounts, recvCounts, expertNum, send, recv);
 }
 
 ge::graphStatus QuantGroupedMatmulAllToAllvTilingCommon::CheckTopK(uint64_t topK)
@@ -921,28 +932,38 @@ ge::graphStatus QuantGroupedMatmulAllToAllvTilingCommon::CheckCcuCommSizeLimit()
 
 ge::graphStatus QuantGroupedMatmulAllToAllvTilingCommon::SetGmmA2avWorkspaceInfo()
 {
-    constexpr uint64_t alignAddrLen = 512;
+    return CalculateGmmWorkspace(false);
+}
+
+ge::graphStatus QuantGroupedMatmulAllToAllvTilingCommon::CalculateGmmWorkspace(bool includeMxOffsets)
+{
+    constexpr uint64_t alignment = 512;
     constexpr uint64_t tensorListSize = 512;
-    auto gmmYDtypeSize = mc2tiling::GetDataTypeSize(opName_, localParams_.gmmYDtype);
-    inferredInfo_.gmmResultLen = mc2tiling::AlignUp(localParams_.A * localParams_.N1 * gmmYDtypeSize, alignAddrLen);
-    localTilingData_.workspaceInfo.wsGmmOutputSize = inferredInfo_.gmmResultLen;
-    // GmmComputeOp workspace 内部布局:
-    //   [groupList (ep * epWorldSize * 8B)] [cGroupOffsetTable (ep * epWorldSize * 8B)]
-    //   [ptrTable (tensorListSize=512)] [TT scale repeat (sizeof(float) * ep * 2)]
-    uint64_t groupListSize = localParams_.ep * localParams_.epWorldSize * sizeof(int64_t);
-    uint64_t cGroupOffsetTableSize = localParams_.ep * localParams_.epWorldSize * sizeof(uint64_t);
-    uint64_t ttScaleRepeatSize = sizeof(float) * localParams_.ep * 2;
-    uint64_t gmmComputeWsSize = groupListSize + cGroupOffsetTableSize + tensorListSize + ttScaleRepeatSize;
-    localTilingData_.workspaceInfo.wsGmmComputeWorkspaceSize = mc2tiling::AlignUp(gmmComputeWsSize, alignAddrLen);
-    uint64_t sharedTtScaleRepeatSize = sizeof(float) * localParams_.ep * 2;
-    uint64_t sharedGmmComputeWsSize = localParams_.ep * sizeof(int64_t) + tensorListSize + sharedTtScaleRepeatSize;
-    localTilingData_.workspaceInfo.wsSharedGmmComputeWorkspaceSize =
-        mc2tiling::AlignUp(sharedGmmComputeWsSize, alignAddrLen);
+    constexpr uint64_t maxWorkspace = std::numeric_limits<size_t>::max();
+    // The expert count and the number of groups have already been validated.
+    const uint64_t groups = localParams_.ep * localParams_.epWorldSize;
+    const uint64_t groupListSize = groups * sizeof(int64_t);
+    const uint64_t cOffsetSize = groups * sizeof(uint64_t);
+    // MX additionally needs one weight and one weight-scale offset per group.
+    const uint64_t mxOffsetSize = includeMxOffsets ? groups * sizeof(uint64_t) * 2 : 0;
+    const uint64_t tableSize = tensorListSize + sizeof(float) * localParams_.ep * 2;
+    auto& ws = localTilingData_.workspaceInfo;
+    ws.wsGmmComputeWorkspaceSize =
+        mc2tiling::AlignUp(groupListSize + cOffsetSize + mxOffsetSize + tableSize, alignment);
+    ws.wsSharedGmmComputeWorkspaceSize = mc2tiling::AlignUp(localParams_.ep * sizeof(int64_t) + tableSize, alignment);
 
-    workSpaceSize_ = libApiWorkSpaceSize_ + inferredInfo_.gmmResultLen +
-                     localTilingData_.workspaceInfo.wsGmmComputeWorkspaceSize +
-                     localTilingData_.workspaceInfo.wsSharedGmmComputeWorkspaceSize;
-
+    const uint64_t overhead = libApiWorkSpaceSize_ + ws.wsGmmComputeWorkspaceSize + ws.wsSharedGmmComputeWorkspaceSize;
+    const uint64_t elementSize = mc2tiling::GetDataTypeSize(opName_, localParams_.gmmYDtype);
+    OP_TILING_CHECK(overhead > maxWorkspace || elementSize == 0 || localParams_.N1 == 0,
+                    OP_LOGE_WITHOUT_REPORT(opName_, "Invalid GMM workspace parameters."), return ge::GRAPH_FAILED);
+    // Reserve the fixed regions first. Round the remaining budget down before multiplying the output dimensions.
+    const uint64_t outputLimit = (maxWorkspace - overhead) / alignment * alignment;
+    OP_TILING_CHECK(localParams_.A > outputLimit / localParams_.N1 / elementSize,
+                    OP_LOGE_WITHOUT_REPORT(opName_, "Aligned GMM output exceeds the workspace size limit."),
+                    return ge::GRAPH_FAILED);
+    inferredInfo_.gmmResultLen = mc2tiling::AlignUp(localParams_.A * localParams_.N1 * elementSize, alignment);
+    ws.wsGmmOutputSize = inferredInfo_.gmmResultLen;
+    workSpaceSize_ = overhead + ws.wsGmmOutputSize;
     return ge::GRAPH_SUCCESS;
 }
 
@@ -954,10 +975,11 @@ ge::graphStatus QuantGroupedMatmulAllToAllvTilingCommon::DoQuantGMMTiling()
     // tokens最多的专家作为MM计算的M
     uint64_t mMaxSize = 0;
     uint64_t mSize = 0;
+    const int32_t* sendCounts = GetGmmSendCounts();
     for (uint64_t expertIdx = 0; expertIdx < localParams_.ep; expertIdx++) {
         mSize = 0;
         for (uint64_t i = 0; i < localParams_.epWorldSize; i++) {
-            mSize += localTilingData_.taskTilingInfo.sendCnt[i * localParams_.ep + expertIdx];
+            mSize += sendCounts[i * localParams_.ep + expertIdx];
         }
         mMaxSize = std::max(mSize, mMaxSize);
     }
@@ -1223,7 +1245,7 @@ ge::graphStatus QuantGroupedMatmulAllToAllvTilingCommon::GetWorkspaceSize()
                                               (std::vector<const char*>{opName_, "Failed to get workspace."})),
                     return ge::GRAPH_FAILED);
     workspaces[0] = workSpaceSize_;
-    OP_LOGD(opName_, "Workspaces[0] size=%ld", workspaces[0]);
+    OP_LOGD(opName_, "Workspaces[0] size=%zu", workspaces[0]);
 
     return ge::GRAPH_SUCCESS;
 }

@@ -26,8 +26,18 @@ static constexpr uint32_t MAX_EP_RANK_SIZE = 256U;
 static constexpr uint32_t MAX_EP_RANK_SIZE = 128U;
 #endif
 static constexpr uint32_t MAX_EXPERT_PER_EP = 1U;
+static constexpr uint32_t A3_MAX_EXPERT_SIZE = 512U;
+static constexpr uint32_t A3_MAX_EXPERT_PER_RANK = 64U;
+static constexpr uint32_t GMM_GROUP_CAPACITY = 128U;
+#if defined(MC2_A3_NONQUANT_EXPERT_COUNTS)
+static constexpr uint32_t MAX_EXPERT_SIZE = A3_MAX_EXPERT_SIZE;
+static constexpr uint32_t MAX_EXPERT_PER_RANK = A3_MAX_EXPERT_PER_RANK;
+static constexpr uint32_t PERMUTE_ROUND_CAPACITY = GMM_GROUP_CAPACITY;
+#else
 static constexpr uint32_t MAX_EXPERT_SIZE = 256U;
 static constexpr uint32_t MAX_EXPERT_PER_RANK = 32U;
+static constexpr uint32_t PERMUTE_ROUND_CAPACITY = MAX_EXPERT_SIZE;
+#endif
 static constexpr uint32_t TENSOR_LIST_SIZE = 512U;
 static constexpr uint32_t SCALE_COMM_BATCH_THRESHOLD = 32U;
 static constexpr uint64_t MAX_HANDLE_ID_NUM = 64U;
@@ -58,7 +68,8 @@ struct HcclA2avTilingInfo {
     Mc2CcTiling a2avCcTiling;
 };
 
-struct TaskTilingInfo {
+template <uint32_t ExpertCapacity>
+struct TaskTilingInfoImpl {
     // Tensor维度参数（对应aclnn接口的输入输出shape）
     uint64_t BSK; // 参考各个算子aclnn接口
     uint64_t BS;  // mmXOptional的第一维: (BS, H)，batch*seq
@@ -84,9 +95,12 @@ struct TaskTilingInfo {
     uint32_t totalLoopCount;    // 总循环次数（=CeilDiv(e,expertNum))
 
     // 通信参数（对应sendCounts和recvCounts）
-    int32_t sendCnt[MAX_EXPERT_SIZE]; // 每个expert的发送计数
-    int32_t recvCnt[MAX_EXPERT_SIZE]; // 每个expert的接收计数
+    int32_t sendCnt[ExpertCapacity]; // 每个expert的发送计数
+    int32_t recvCnt[ExpertCapacity]; // 每个expert的接收计数
 };
+
+using TaskTilingInfo = TaskTilingInfoImpl<MAX_EXPERT_SIZE>;
+using A3TaskTilingInfo = TaskTilingInfoImpl<A3_MAX_EXPERT_SIZE>;
 
 } // namespace MC2KernelTemplate
 #endif // A2AV_COMMON_H

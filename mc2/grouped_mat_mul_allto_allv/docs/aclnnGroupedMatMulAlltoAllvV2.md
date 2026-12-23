@@ -213,7 +213,7 @@ aclnnStatus aclnnGroupedMatMulAlltoAllvV2(
     <td>sendCounts(aclIntArray*)</td>
     <td>输入</td>
     <td>表示发送给其他卡的token数。</td>
-    <td><ul><li>输入类型需为aclIntArray*，元素类型为INT64。</li><li>list大小为e * epWorldSize，AIV通信最大为1024，其他通信引擎最大为256。</li></ul></td>
+    <td><ul><li>输入类型需为aclIntArray*，元素类型为INT64。</li><li>list大小为e * epWorldSize。</li></ul></td>
     <td>aclIntArray*（元素类型INT64）</td>
     <td>-</td>
     <td>-</td>
@@ -223,7 +223,7 @@ aclnnStatus aclnnGroupedMatMulAlltoAllvV2(
     <td>recvCounts(aclIntArray*)</td>
     <td>输入</td>
     <td>表示接收其他卡的token数。</td>
-    <td><ul><li>输入类型需为aclIntArray*，元素类型为INT64。</li><li>list大小为e * epWorldSize，AIV通信最大为1024，其他通信引擎最大为256。</li></ul></td>
+    <td><ul><li>输入类型需为aclIntArray*，元素类型为INT64。</li><li>list大小为e * epWorldSize。</li></ul></td>
     <td>aclIntArray*（元素类型INT64）</td>
     <td>-</td>
     <td>-</td>
@@ -388,7 +388,7 @@ aclnnStatus aclnnGroupedMatMulAlltoAllvV2(
   - Atlas A2系列产品：仅支持AIV通信。
   <!-- end id11 -->
   <!-- npu="950" id12 -->
-  - Ascend 950DT系列产品：支持CCU通信和AI CPU通信，CCU仅支持单机UB域内互联，AI CPU可支持跨机UB域内互联。
+  - Ascend 950PR&950DT系列产品：支持CCU通信和AI CPU通信，CCU仅支持单机UB域内互联，AI CPU可支持跨机UB域内互联。
 
   <!-- end id12 -->
 
@@ -416,12 +416,12 @@ aclnnStatus aclnnGroupedMatMulAlltoAllvV2(
   - BSK：本卡接收的token数，是recvCounts参数累加之和，取值范围(0, 52428800)。
   - H1：表示路由专家hidden size隐藏层大小，取值范围(0, 65536)。
   - H2：表示共享专家hidden size隐藏层大小，取值范围(0, 12288]。
-  - e：表示单卡上专家个数，AIV通信要求e > 0且e \* epWorldSize最大支持1024；其他通信引擎要求e <= 32且e \* epWorldSize最大支持256。
+  - e：AIV通信要求 e > 0 且 e \* epWorldSize 最大支持1024。<term>Atlas A3系列产品</term>的非AIV通信要求 e <= 64 且 e \* epWorldSize <= 512。<term>Ascend 950PR&950DT系列产品</term>要求 e <= 32 且 e \* epWorldSize <= 256。
   - N1：表示路由专家的head_num，取值范围(0, 65536)。
   - N2：表示共享专家的head_num，取值范围(0, 65536)。
   - BS：batch sequence size。
   <!-- npu="A3" id23 -->
-  - K：表示选取TopK个专家，Atlas A3系列产品的AIV通信支持[2, 16]，其他场景支持[2, 8]。
+  - K：表示选取TopK个专家，Atlas A3系列产品的AIV通信支持[2, 16]，<term>Ascend 950PR&950DT系列产品</term>的非AIV通信支持[2, 8]。
   <!-- end id23 -->
   - 启用共享专家时，BS为mmXOptional和mmYOptional的第0维，BSK为y的第0维，必须满足`BSK=BS*K`，K须符合上述取值范围。
   - A：本卡发送的token数，是sendCounts参数累加之和。

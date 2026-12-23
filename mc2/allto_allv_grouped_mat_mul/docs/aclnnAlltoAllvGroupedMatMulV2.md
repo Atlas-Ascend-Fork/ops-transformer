@@ -210,7 +210,7 @@ aclnnStatus aclnnAlltoAllvGroupedMatMulV2(
         <td>sendCounts(aclIntArray*)</td>
         <td>输入</td>
         <td>表示发送给其他卡的token数。</td>
-        <td>数据类型支持INT64，长度为e * epWorldSize。commMode为"aiv"时最大为1024，其他模式最大为256。输入类型需为list。</td>
+        <td>数据类型支持INT64，长度为e * epWorldSize。输入类型需为list。</td>
         <td>aclIntArray*（元素类型INT64）</td>
         <td>-</td>
         <td>-</td>
@@ -220,7 +220,7 @@ aclnnStatus aclnnAlltoAllvGroupedMatMulV2(
         <td>recvCounts(aclIntArray*)</td>
         <td>输入</td>
         <td>表示接收其他卡的token数。</td>
-        <td>数据类型支持INT64，长度为e * epWorldSize。commMode为"aiv"时最大为1024，其他模式最大为256。输入类型需为list。</td>
+        <td>数据类型支持INT64，长度为e * epWorldSize。输入类型需为list。</td>
         <td>aclIntArray*（元素类型INT64）</td>
         <td>-</td>
         <td>-</td>
@@ -409,7 +409,7 @@ aclnnStatus aclnnAlltoAllvGroupedMatMulV2(
   - <term>Atlas A3系列产品</term>：支持AIV和AI CPU通信。
   <!-- end id8 -->
   <!-- npu="950" id9 -->
-  - <term>Ascend 950DT系列产品</term>：支持CCU通信和AI CPU通信，CCU仅支持单机UB域内互联，AI CPU可支持跨机UB域内互联。
+  - <term>Ascend 950PR&950DT系列产品</term>：支持CCU通信和AI CPU通信，CCU仅支持单机UB域内互联，AI CPU可支持跨机UB域内互联。
 
   <!-- end id9 -->
 
@@ -440,7 +440,7 @@ aclnnStatus aclnnAlltoAllvGroupedMatMulV2(
   - BSK：本卡发送的token数，是sendCounts参数累加之和，取值范围(0, 52428800)。
   - H1：表示路由专家的hidden size，取值范围(0, 65536)。
   - H2：表示共享专家的hidden size，取值范围(0, 12288]。
-  - e：表示单卡上专家个数，e <= 48，e * epWorldSize最大支持384。
+  - e：AIV通信要求 e > 0 且 e \* epWorldSize 最大支持1024。<term>Atlas A3系列产品</term>的非AIV通信要求 e <= 64 且 e \* epWorldSize <= 512。<term>Ascend 950PR&950DT系列产品</term>要求 e <= 48 且 e \* epWorldSize <= 256。
   - N1：表示路由专家的head_num，取值范围(0, 65536)。
   - N2：表示共享专家的head_num，取值范围(0, 65536)。
   - BS：batch sequence size。

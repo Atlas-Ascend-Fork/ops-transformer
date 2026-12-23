@@ -108,7 +108,8 @@ protected:
                                              const gert::StorageShape* scaleShape, int64_t quantMode,
                                              const char* scaleName, const char* quantModeName);
     // 逐元素校验sendCounts/recvCounts取值范围并写入tiling数据
-    ge::graphStatus CheckAndFillA2avCounts(const int64_t* sendCounts, const int64_t* recvCounts, uint64_t countsSize);
+    ge::graphStatus CheckAndFillA2avCounts(const int64_t* sendCounts, const int64_t* recvCounts, uint64_t countsSize,
+                                           int32_t* send, int32_t* recv);
     ge::graphStatus DoOpTiling() override;
     ge::graphStatus PostTiling() override;
     ge::graphStatus GetWorkspaceSize() override;
@@ -116,6 +117,7 @@ protected:
     ge::graphStatus InitTilingContextParameters(); // set默认值，当前不支持功能参数
     ge::graphStatus SetTilingCommonInfo();
     virtual ge::graphStatus SetGmmA2avWorkspaceInfo();
+    ge::graphStatus CalculateGmmWorkspace(bool includeMxOffsets);
     ge::graphStatus DoQuantGMMTiling(); // 按专家为粒度执行
     ge::graphStatus SetHcclTiling();
     // 共用的通信引擎解析：仅A5／A6架构解析comm_mode，其余架构（含AIV MTE通路）回落AI CPU；
@@ -131,7 +133,7 @@ protected:
     ge::graphStatus QuantGetAndConvertCommMode(gert::TilingContext* context, uint8_t& commMode) const;
     void PrintQuantGmmA2avTilingData(QuantGmmA2avTilingData& outTilingData);
     uint32_t libApiWorkSpaceSize_{0};
-    uint32_t workSpaceSize_{0};
+    uint64_t workSpaceSize_{0};
     uint64_t expertNum_{1};
     uint8_t resolvedCommMode_ = 0;  // DoOpTiling入口解析并校验过的通信模式
     bool commModeResolved_ = false; // 是否已入口缓存通信模式
@@ -154,6 +156,11 @@ protected:
     virtual ge::graphStatus CheckParamsRelationMm();
     virtual ge::graphStatus CheckParamsAttrEpAndSetLocalParams();
     virtual ge::graphStatus CheckAndSetSendRecvCountsAttr();
+    ge::graphStatus CopySendRecvCountsAttr(int32_t* send, int32_t* recv, uint64_t capacity);
+    virtual const int32_t* GetGmmSendCounts() const
+    {
+        return localTilingData_.taskTilingInfo.sendCnt;
+    }
     virtual ge::graphStatus CheckLocalParams();
     virtual ge::graphStatus CheckTopK(uint64_t topK);
     virtual ge::graphStatus CheckParamsRelationAndSetLocalParams();

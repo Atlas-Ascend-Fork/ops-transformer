@@ -16,10 +16,22 @@
 #include <gtest/gtest.h>
 #include "mc2/common/tests/ut/internal_fallback_assertions.h"
 #include "../../../../op_host/op_tiling/grouped_mat_mul_allto_allv_tiling.h"
+#include "../../../../op_kernel/arch22/grouped_mat_mul_allto_allv_a3_tiling.h"
 #include "mc2_tiling_case_executor.h"
 #include "mc2/common/tests/ut/formal_error_assertions.h"
 
 namespace GroupedMatMulAlltoAllvArch22UT {
+
+constexpr uint64_t TILING_DATA_CAPACITY = sizeof(QuantGmmA2avTilingDataA3);
+constexpr uint64_t LEGACY_TILING_DATA_CAPACITY = 8192U;
+static_assert(sizeof(MC2KernelTemplate::TaskTilingInfo) == 2160U);
+static_assert(offsetof(MC2KernelTemplate::TaskTilingInfo, sendCnt) == 112U);
+static_assert(offsetof(MC2KernelTemplate::TaskTilingInfo, recvCnt) == 1136U);
+static_assert(sizeof(MC2KernelTemplate::A3TaskTilingInfo) == 4208U);
+static_assert(sizeof(QuantGmmA2avTilingData) <= LEGACY_TILING_DATA_CAPACITY);
+static_assert(sizeof(QuantGmmA2avShortTilingData) == sizeof(QuantGmmA2avTilingData));
+static_assert(sizeof(QuantGmmA2avTilingDataA3) - sizeof(QuantGmmA2avShortTilingData) == 2048U);
+static_assert(MC2KernelTemplate::GMMA2AV_A3_SHORT_COUNTS_KEY_FLAG == 32UL);
 
 struct TestParam {
     string testName{};
@@ -71,7 +83,7 @@ const std::unordered_map<string, std::function<void(TilingParams& tilingParams, 
         {"K", [](TilingParams& tilingParams, const string& valueStr) { tilingParams.K = std::stoi(valueStr); }},
         {"H1", [](TilingParams& tilingParams, const string& valueStr) { tilingParams.H1 = std::stoi(valueStr); }},
         {"H2", [](TilingParams& tilingParams, const string& valueStr) { tilingParams.H2 = std::stoi(valueStr); }},
-        {"A", [](TilingParams& tilingParams, const string& valueStr) { tilingParams.A = std::stoi(valueStr); }},
+        {"A", [](TilingParams& tilingParams, const string& valueStr) { tilingParams.A = std::stoull(valueStr); }},
         {"N1", [](TilingParams& tilingParams, const string& valueStr) { tilingParams.N1 = std::stoi(valueStr); }},
         {"N2", [](TilingParams& tilingParams, const string& valueStr) { tilingParams.N2 = std::stoi(valueStr); }},
         {"epWorldSize",
@@ -117,6 +129,31 @@ protected:
     }
 };
 
+template <typename TilingData>
+static void ExpectA3CountsLayout(const TilingInfo& info, const TilingParams& params)
+{
+    ASSERT_EQ(info.tilingDataSize, sizeof(TilingData));
+    ASSERT_NE(info.tilingData, nullptr);
+    const auto& data = *reinterpret_cast<const TilingData*>(info.tilingData.get());
+    const auto& task = data.taskTilingInfo;
+    EXPECT_EQ(task.e, params.e);
+    EXPECT_EQ(task.epWorldSize, params.epWorldSize);
+    const auto& ws = data.workspaceInfo;
+    constexpr uint64_t a3SystemWorkspace = 16ULL * 1024 * 1024;
+    // Both FP16 and BF16 use two bytes per element. Check the output independently of the reported total.
+    const uint64_t outputBytes = params.A * params.N1 * 2;
+    EXPECT_EQ(ws.wsGmmOutputSize, (outputBytes + 511) / 512 * 512);
+    ASSERT_EQ(info.workspaceSizes.size(), 1U);
+    EXPECT_EQ(info.workspaceSizes[0], a3SystemWorkspace + ws.wsGmmOutputSize + ws.wsGmmComputeWorkspaceSize +
+                                          ws.wsSharedGmmComputeWorkspaceSize);
+    EXPECT_GT(ws.wsGmmComputeWorkspaceSize, 0U);
+    EXPECT_GT(data.gmmBaseTiling.mmTilingData.usedCoreNum, 0U);
+    for (size_t i = 0; i < params.sendCounts.size(); ++i) {
+        EXPECT_EQ(task.sendCnt[i], params.sendCounts[i]) << i;
+        EXPECT_EQ(task.recvCnt[i], params.recvCounts[i]) << i;
+    }
+}
+
 TEST_P(GroupedMatMulAlltoAllvArch22TilingTest, ShapeSize)
 {
     auto testParam = GetParam();
@@ -126,7 +163,7 @@ TEST_P(GroupedMatMulAlltoAllvArch22TilingTest, ShapeSize)
     std::string socVersion = testParam.socVersion;
     uint64_t coreNum = 20;
     uint64_t ubSize = 196608;
-    uint64_t tilingData = 8192;
+    uint64_t tilingData = socVersion == "Ascend910_93" ? TILING_DATA_CAPACITY : LEGACY_TILING_DATA_CAPACITY;
     auto tilingParams = TilingParams{};
     for (auto& kv : testParam.tilingParamsStrPair) {
         if (g_tilingParamsStrHandlers.count(kv.first) != 0) {
@@ -176,16 +213,38 @@ TEST_P(GroupedMatMulAlltoAllvArch22TilingTest, ShapeSize)
     // attrs_ is already RuntimeAttrs storage: removing its last entry simulates
     // a missing materialized default slot, not legal omission at the public IR.
     (void)ErrorManager::GetInstance().GetRawErrorMessages();
-    Mc2Hcom::MockValues hcomTopologyMockValues{
-        {"rankNum", testParam.status == ge::GRAPH_FAILED ? 8U : tilingParams.epWorldSize}};
+    const bool checkCountCapacity = testParam.testName == "Test_a3_aicpu_over_512_total_experts_rejected";
+    const uint64_t mockRankNum =
+        testParam.status == ge::GRAPH_FAILED && !checkCountCapacity ? 8U : tilingParams.epWorldSize;
+    Mc2Hcom::MockValues hcomTopologyMockValues{{"rankNum", mockRankNum}};
     if (testParam.status == ge::GRAPH_FAILED) {
         Mc2ExecuteTestCase(tilingContextPara, hcomTopologyMockValues);
+    } else if (socVersion == "Ascend910_93" && testParam.commMode == "ai_cpu") {
+        Mc2Hcom::MC2HcomTopologyMocker::GetInstance().SetValues(hcomTopologyMockValues);
+        TilingInfo info;
+        const bool success = ExecuteTiling(tilingContextPara, info);
+        Mc2Hcom::MC2HcomTopologyMocker::GetInstance().Reset();
+        ASSERT_TRUE(success);
+        if (tilingParams.e * tilingParams.epWorldSize <= 256U) {
+            EXPECT_EQ(info.tilingKey, testParam.expectTilingKey | MC2KernelTemplate::GMMA2AV_A3_SHORT_COUNTS_KEY_FLAG);
+            ExpectA3CountsLayout<QuantGmmA2avShortTilingData>(info, tilingParams);
+        } else {
+            EXPECT_EQ(info.tilingKey, testParam.expectTilingKey);
+            ExpectA3CountsLayout<QuantGmmA2avTilingDataA3>(info, tilingParams);
+        }
     } else {
         Mc2ExecuteTestCase(tilingContextPara, hcomTopologyMockValues, ge::GRAPH_SUCCESS, testParam.expectTilingKey);
     }
     if (testParam.testName == "Test_missing_comm_mode_retains_internal_fallback_a3") {
         Mc2ErrorCodeUT::ExpectInternalFallbackReport(
             "GetAttrPointer(comm_mode) returned null; expected default storage");
+    } else if (testParam.testName == "Test_unknown_arch22_soc_aicpu_rejected") {
+        Mc2ErrorCodeUT::ExpectInternalFallbackReport(
+            "AI CPU on arch22 requires Short_SoC_version=Ascend910_93, got ''");
+    } else if (testParam.testName == "Test_a3_aicpu_65_local_experts_rejected") {
+        Mc2ErrorCodeUT::ExpectExcelFormalError("EZ0024", "ep", "65", nullptr, nullptr, {{"correct_value", "64"}});
+    } else if (testParam.testName == "Test_a3_aicpu_over_512_total_experts_rejected") {
+        Mc2ErrorCodeUT::ExpectExcelFormalError("EZ0026", "expertNum", "528", "exceeds max expert num");
     } else if (testParam.testName == "Test_default_comm_mode_materialized_a3" ||
                testParam.testName == "Test_a3_aicpu_topk8") {
         EXPECT_TRUE(ErrorManager::GetInstance().GetRawErrorMessages().empty());
@@ -196,9 +255,95 @@ TEST_P(GroupedMatMulAlltoAllvArch22TilingTest, ShapeSize)
     (void)ErrorManager::GetInstance().GetRawErrorMessages();
 }
 
+static std::vector<int64_t> Make512ExpertCounts(int64_t direction)
+{
+    // Every peer has the same total, but the send and receive tables contain distinct expert counts.
+    std::vector<int64_t> counts(512);
+    for (size_t i = 0; i < counts.size(); ++i) {
+        int64_t delta = static_cast<int64_t>(i / 64);
+        counts[i] = 8 + (i % 2 == 0 ? direction : -direction) * delta;
+    }
+    return counts;
+}
+
+static std::vector<int64_t> MakeBoundaryExpertCounts(size_t experts, int64_t direction)
+{
+    constexpr size_t ranks = 8;
+    std::vector<int64_t> counts(ranks * experts, 16);
+    for (size_t rank = 0; rank < ranks; ++rank) {
+        const int64_t delta = direction * static_cast<int64_t>(rank + 1);
+        counts[rank * experts] += delta;
+        counts[(rank + 1) * experts - 1] -= delta;
+    }
+    return counts;
+}
+
+static TestParam MakeA3WorkspaceCase(uint64_t rows, uint64_t experts, uint64_t width, uint64_t ranks = 8)
+{
+    const uint64_t groups = ranks * experts;
+    std::vector<int64_t> send(groups, rows / groups);
+    send.back() += rows % groups;
+    // The receive side uses a multiple of two for the shared expert's top-k.
+    const uint64_t received = rows + rows % 2;
+    auto recv = send;
+    recv.back() += received - rows;
+    return {"Test_a3_workspace_rows_" + std::to_string(rows) + "_experts_" + std::to_string(experts),
+            {{"A", std::to_string(rows)},
+             {"BSK", std::to_string(received)},
+             {"epWorldSize", std::to_string(ranks)},
+             {"BS", std::to_string(received / 2)},
+             {"e", std::to_string(experts)},
+             {"N1", std::to_string(width)},
+             {"yDim1", std::to_string(width)},
+             {"H1", "2048"},
+             {"gmmWeightDim1", "2048"}},
+            {{"sendCounts", send}, {"recvCounts", recv}},
+            {},
+            ge::GRAPH_SUCCESS};
+}
+
 static TestParam g_testParams[] = {
+    // The total workspace crosses 4 GiB between these two consecutive row counts.
+    MakeA3WorkspaceCase(298422, 32, 7168),
+    MakeA3WorkspaceCase(298423, 32, 7168),
+    MakeA3WorkspaceCase(320000, 16, 7168, 16),
+    MakeA3WorkspaceCase(320000, 24, 7168, 16),
+    MakeA3WorkspaceCase(320000, 32, 7168),
+    MakeA3WorkspaceCase(524304, 48, 7168),
+    MakeA3WorkspaceCase(655360, 64, 4096),
     {"Test_sample", {}, {}, {}, ge::GRAPH_SUCCESS},
+    {"Test_a3_aicpu_256_total_experts_uses_short_layout",
+     {{"e", "32"}},
+     {{"sendCounts", MakeBoundaryExpertCounts(32, 1)}, {"recvCounts", MakeBoundaryExpertCounts(32, -1)}},
+     {},
+     ge::GRAPH_SUCCESS},
+    {"Test_a3_aicpu_264_total_experts_uses_full_layout",
+     {{"e", "33"}, {"A", "4224"}, {"BSK", "4224"}, {"BS", "2112"}},
+     {{"sendCounts", MakeBoundaryExpertCounts(33, 1)}, {"recvCounts", MakeBoundaryExpertCounts(33, -1)}},
+     {},
+     ge::GRAPH_SUCCESS},
+    {"Test_a3_aicpu_64_local_512_total_experts",
+     {{"e", "64"}},
+     {{"sendCounts", Make512ExpertCounts(1)}, {"recvCounts", Make512ExpertCounts(-1)}},
+     {},
+     ge::GRAPH_SUCCESS},
+    {"Test_a3_send_count_exceeds_int32_rejected",
+     {{"A", "2147483648"}, {"e", "1"}},
+     {{"sendCounts", {2147483648LL, 0, 0, 0, 0, 0, 0, 0}}, {"recvCounts", std::vector<int64_t>(8, 512)}},
+     {},
+     ge::GRAPH_FAILED},
+    {"Test_a3_aicpu_65_local_experts_rejected",
+     {{"e", "65"}, {"A", "4160"}, {"BSK", "4160"}, {"BS", "2080"}},
+     {{"sendCounts", std::vector<int64_t>(520, 8)}, {"recvCounts", std::vector<int64_t>(520, 8)}},
+     {},
+     ge::GRAPH_FAILED},
+    {"Test_a3_aicpu_over_512_total_experts_rejected",
+     {{"e", "33"}, {"epWorldSize", "16"}, {"A", "4224"}, {"BSK", "4224"}, {"BS", "2112"}},
+     {{"sendCounts", std::vector<int64_t>(528, 8)}, {"recvCounts", std::vector<int64_t>(528, 8)}},
+     {},
+     ge::GRAPH_FAILED},
     {"Test_a2_aicpu_rejected", {}, {}, {}, ge::GRAPH_FAILED, false, "Ascend910B"},
+    {"Test_unknown_arch22_soc_aicpu_rejected", {}, {}, {}, ge::GRAPH_FAILED, false, "2201"},
     {"Test_a2_missing_comm_mode_rejected", {}, {}, {}, ge::GRAPH_FAILED, true, "Ascend910B"},
     {"Test_a2_default_rejected", {}, {}, {}, ge::GRAPH_FAILED, false, "Ascend910B", "default"},
     {"Test_a2_ccu_rejected", {}, {}, {}, ge::GRAPH_FAILED, false, "Ascend910B", "ccu"},
@@ -259,7 +404,7 @@ TEST_F(GroupedMatMulAlltoAllvArch22TilingTest, Dim1)
     std::string socVersion = "Ascend910_93";
     uint64_t coreNum = 20;
     uint64_t ubSize = 196608;
-    uint64_t tilingData = 8192;
+    uint64_t tilingData = TILING_DATA_CAPACITY;
     gert::TilingContextPara tilingContextPara(
         "GroupedMatMulAlltoAllv",
         {
@@ -294,7 +439,7 @@ TEST_F(GroupedMatMulAlltoAllvArch22TilingTest, Dim2)
     std::string socVersion = "Ascend910_93";
     uint64_t coreNum = 20;
     uint64_t ubSize = 196608;
-    uint64_t tilingData = 8192;
+    uint64_t tilingData = TILING_DATA_CAPACITY;
     gert::TilingContextPara tilingContextPara(
         "GroupedMatMulAlltoAllv",
         {
@@ -329,7 +474,7 @@ TEST_F(GroupedMatMulAlltoAllvArch22TilingTest, Dim3)
     std::string socVersion = "Ascend910_93";
     uint64_t coreNum = 20;
     uint64_t ubSize = 196608;
-    uint64_t tilingData = 8192;
+    uint64_t tilingData = TILING_DATA_CAPACITY;
     gert::TilingContextPara tilingContextPara(
         "GroupedMatMulAlltoAllv",
         {
@@ -364,7 +509,7 @@ TEST_F(GroupedMatMulAlltoAllvArch22TilingTest, Dim4)
     std::string socVersion = "Ascend910_93";
     uint64_t coreNum = 20;
     uint64_t ubSize = 196608;
-    uint64_t tilingData = 8192;
+    uint64_t tilingData = TILING_DATA_CAPACITY;
     gert::TilingContextPara tilingContextPara(
         "GroupedMatMulAlltoAllv",
         {
@@ -400,7 +545,7 @@ TEST_F(GroupedMatMulAlltoAllvArch22TilingTest, Dim5)
     std::string socVersion = "Ascend910_93";
     uint64_t coreNum = 20;
     uint64_t ubSize = 196608;
-    uint64_t tilingData = 8192;
+    uint64_t tilingData = TILING_DATA_CAPACITY;
     gert::TilingContextPara tilingContextPara(
         "GroupedMatMulAlltoAllv",
         {
@@ -436,7 +581,7 @@ TEST_F(GroupedMatMulAlltoAllvArch22TilingTest, Dim6)
     std::string socVersion = "Ascend910_93";
     uint64_t coreNum = 20;
     uint64_t ubSize = 196608;
-    uint64_t tilingData = 8192;
+    uint64_t tilingData = TILING_DATA_CAPACITY;
     gert::TilingContextPara tilingContextPara(
         "GroupedMatMulAlltoAllv",
         {
@@ -472,7 +617,7 @@ TEST_F(GroupedMatMulAlltoAllvArch22TilingTest, TransMmWeightInvalid)
     std::string socVersion = "Ascend910_93";
     uint64_t coreNum = 20;
     uint64_t ubSize = 196608;
-    uint64_t tilingData = 8192;
+    uint64_t tilingData = TILING_DATA_CAPACITY;
     gert::TilingContextPara tilingContextPara(
         "GroupedMatMulAlltoAllv",
         {

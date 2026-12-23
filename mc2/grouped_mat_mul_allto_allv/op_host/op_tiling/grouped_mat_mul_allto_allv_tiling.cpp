@@ -12,7 +12,10 @@
  * \file grouped_mat_mul_allto_allv_tiling.cpp
  */
 
+#include <type_traits>
+
 #include "grouped_mat_mul_allto_allv_tiling.h"
+#include "../../op_kernel/arch22/grouped_mat_mul_allto_allv_a3_tiling.h"
 #include "op_mc2.h"
 #include "mc2_log.h"
 #include "mc2_tiling_failure_report.h"
@@ -305,17 +308,71 @@ ge::graphStatus GroupedMatmulAllToAllvTiling::CheckParamsAttrEpAndSetLocalParams
                     return ge::GRAPH_FAILED);
     localParams_.epWorldSize = epWorldSize;
 
-    bool isEpNumMatch = (localParams_.ep > 0) && (localParams_.ep < 33);
+    const uint64_t maxLocalExperts =
+        usesA3TaskLayout_ ? MC2KernelTemplate::A3_MAX_EXPERT_PER_RANK : MAX_EXPERT_NUM_PER_RANK;
+    const uint64_t maxExpertCount = usesA3TaskLayout_ ? MC2KernelTemplate::A3_MAX_EXPERT_SIZE : MAX_EXPERT_NUM;
+    bool isEpNumMatch = (localParams_.ep > 0) && (localParams_.ep <= maxLocalExperts);
     if (!isEpNumMatch) {
         OP_LOGE_FOR_INVALID_VALUE(opName_, "ep", std::to_string(localParams_.ep).c_str(),
-                                  std::to_string(MAX_EXPERT_NUM_PER_RANK).c_str());
+                                  std::to_string(maxLocalExperts).c_str());
         return ge::GRAPH_FAILED;
     }
     uint64_t expertNum = localParams_.ep * epWorldSize;
-    OP_TILING_CHECK(expertNum > MAX_EXPERT_NUM,
+    OP_TILING_CHECK(expertNum > maxExpertCount,
                     OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(opName_, "expertNum", std::to_string(expertNum).c_str(),
                                                           "exceeds max expert num"),
                     return ge::GRAPH_FAILED);
+    return ge::GRAPH_SUCCESS;
+}
+
+bool GroupedMatmulAllToAllvTiling::UseShortA3Counts() const
+{
+    return usesA3TaskLayout_ &&
+           localParams_.ep * localParams_.epWorldSize <= MC2KernelTemplate::GMMA2AV_A3_SHORT_COUNTS_CAPACITY;
+}
+
+ge::graphStatus GroupedMatmulAllToAllvTiling::CheckAndSetSendRecvCountsAttr()
+{
+    if (usesA3TaskLayout_ && !UseShortA3Counts()) {
+        return CopySendRecvCountsAttr(a3TaskTilingInfo_.sendCnt, a3TaskTilingInfo_.recvCnt,
+                                      MC2KernelTemplate::A3_MAX_EXPERT_SIZE);
+    }
+    return QuantGroupedMatmulAllToAllvTilingCommon::CheckAndSetSendRecvCountsAttr();
+}
+
+const int32_t* GroupedMatmulAllToAllvTiling::GetGmmSendCounts() const
+{
+    if (usesA3TaskLayout_ && !UseShortA3Counts()) {
+        return a3TaskTilingInfo_.sendCnt;
+    }
+    return QuantGroupedMatmulAllToAllvTilingCommon::GetGmmSendCounts();
+}
+
+ge::graphStatus GroupedMatmulAllToAllvTiling::PostTiling()
+{
+    // The short device structure uses exactly the common host layout.
+    static_assert(std::is_same_v<QuantGmmA2avShortTilingData, QuantGmmA2avTilingData>);
+    if (!usesA3TaskLayout_ || UseShortA3Counts()) {
+        return QuantGroupedMatmulAllToAllvTilingCommon::PostTiling();
+    }
+    auto* out = context_->GetTilingData<QuantGmmA2avTilingDataA3>();
+    OP_TILING_CHECK(out == nullptr || context_->GetRawTilingData()->GetCapacity() < sizeof(*out),
+                    OP_LOGE_WITHOUT_REPORT(opName_, "Insufficient A3 tiling buffer capacity"), return ge::GRAPH_FAILED);
+
+    // Copy the common task fields, retaining the A3 send and receive tables already filled above.
+    constexpr size_t taskPrefixBytes = offsetof(MC2KernelTemplate::TaskTilingInfo, sendCnt);
+    static_assert(taskPrefixBytes == offsetof(MC2KernelTemplate::A3TaskTilingInfo, sendCnt));
+    OP_TILING_CHECK(
+        memcpy_s(&a3TaskTilingInfo_, taskPrefixBytes, &localTilingData_.taskTilingInfo, taskPrefixBytes) != EOK,
+        OP_LOGE_WITHOUT_REPORT(opName_, "Failed to copy A3 task tiling fields"), return ge::GRAPH_FAILED);
+    out->hcclA2avTiling = localTilingData_.hcclA2avTiling;
+    out->workspaceInfo = localTilingData_.workspaceInfo;
+    out->taskTilingInfo = a3TaskTilingInfo_;
+    out->sharedGmmTiling = localTilingData_.sharedGmmTiling;
+    out->gmmBaseTiling = localTilingData_.gmmBaseTiling;
+    out->isPermuteOut = localTilingData_.isPermuteOut;
+    context_->SetBlockDim(localParams_.aicCoreNum);
+    context_->GetRawTilingData()->SetDataSize(sizeof(*out));
     return ge::GRAPH_SUCCESS;
 }
 
@@ -330,10 +387,12 @@ ge::graphStatus GroupedMatmulAllToAllvTiling::GetPlatformInfo()
 
     platform_ascendc::PlatformAscendC ascendcPlatform(platformInfo);
     npuArch_ = ascendcPlatform.GetCurNpuArch();
-    std::string socVersion;
-    (void)platformInfo->GetPlatformResWithLock("version", "Short_SoC_version", socVersion);
-    // AIV has its own MTE tiling and GetPlatformInfo override. Reject 910B in
-    // this legacy candidate before GetTilingKey, whose failure is only a key.
+    uint8_t commMode = 0;
+    if (npuArch_ == Ops::Base::DAV_3510 || npuArch_ == Ops::Base::DAV_9201 || npuArch_ == Ops::Base::DAV_9202) {
+        usesA3TaskLayout_ = false;
+        return GetAndConvertCommMode(context_, commMode);
+    }
+    const std::string socVersion = mc2tiling::GetSocVersion(context_);
     const auto* attrs = context_->GetAttrs();
     const char* actualCommMode = attrs == nullptr ? nullptr : attrs->GetAttrPointer<char>(ATTR_COMM_MODE);
     OP_TILING_CHECK(socVersion == "Ascend910B" && actualCommMode != nullptr,
@@ -341,8 +400,17 @@ ge::graphStatus GroupedMatmulAllToAllvTiling::GetPlatformInfo()
                         opName_, "comm_mode", actualCommMode,
                         "Ascend910B supports only the aiv MTE implementation; this legacy candidate cannot execute it"),
                     return ge::GRAPH_FAILED);
-    uint8_t commMode = 0;
-    return GetAndConvertCommMode(context_, commMode);
+    status = GetAndConvertCommMode(context_, commMode);
+    if (status != ge::GRAPH_SUCCESS) {
+        return status;
+    }
+    // Only the A3 AI CPU kernel accepts both count-table layouts.
+    OP_TILING_CHECK(npuArch_ != Ops::Base::DAV_2201 || socVersion != "Ascend910_93",
+                    Mc2Error::ReportTilingFailure(
+                        opName_, "AI CPU on arch22 requires Short_SoC_version=Ascend910_93, got '" + socVersion + "'"),
+                    return ge::GRAPH_FAILED);
+    usesA3TaskLayout_ = true;
+    return ge::GRAPH_SUCCESS;
 }
 
 uint32_t GroupedMatmulAllToAllvTiling::GetCommModeIndex() const
@@ -395,8 +463,11 @@ uint64_t GroupedMatmulAllToAllvTiling::GetTilingKey() const
     if (GetAndConvertCommMode(context_, commMode) != ge::GRAPH_SUCCESS) {
         return ge::GRAPH_FAILED;
     }
-    const uint64_t tilingKey = GET_TPL_TILING_KEY(localParams_.hasSharedMm, localParams_.isGmmWeightTrans,
-                                                  localParams_.isMmWeightTrans, commMode);
+    uint64_t tilingKey = GET_TPL_TILING_KEY(localParams_.hasSharedMm, localParams_.isGmmWeightTrans,
+                                            localParams_.isMmWeightTrans, commMode);
+    if (commMode == Mc2Comm::COMM_MODE_AICPU && UseShortA3Counts()) {
+        tilingKey |= MC2KernelTemplate::GMMA2AV_A3_SHORT_COUNTS_KEY_FLAG;
+    }
     OP_LOGD(opName_, "GET_TPL_TILING_KEY: [%d,%d,%d,%d], TilingKey is [%lu].", localParams_.hasSharedMm,
             localParams_.isGmmWeightTrans, localParams_.isMmWeightTrans, commMode, tilingKey);
     return tilingKey;

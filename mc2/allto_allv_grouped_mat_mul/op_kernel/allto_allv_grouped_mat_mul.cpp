@@ -12,6 +12,9 @@
  * \file allto_allv_grouped_mat_mul.cpp
  * \brief
  */
+#if defined(__CCE_AICORE__) && __CCE_AICORE__ == 220
+#define MC2_A3_NONQUANT_EXPERT_COUNTS
+#endif
 #if ASC_DEVKIT_MAJOR >= 9
 #include "basic_api/kernel_basic_intf.h"
 #else
@@ -36,7 +39,7 @@ using namespace MC2KernelTemplate;
 using namespace Mc2GroupedMatmulTilingData;
 
 template <bool TILINGKEY_GMM_WEIGHT_TRANSPOSE, bool TILINGKEY_MM_WEIGHT_TRANSPOSE, int TILINGKEY_COMM_MODE,
-          bool TILINGKEY_USING_APACE_IMPL>
+          bool TILINGKEY_USING_APACE_IMPL, bool TILINGKEY_SHORT_COUNTS>
 __global__ __aicore__ void allto_allv_grouped_mat_mul(GM_ADDR gmmxGM, GM_ADDR gmmweightGM,
                                                       GM_ADDR sendCountsTensorOptionalGM,
                                                       GM_ADDR recvCountsTensorOptionalGM, GM_ADDR mmxOptionalGM,
@@ -97,19 +100,21 @@ __global__ __aicore__ void allto_allv_grouped_mat_mul(GM_ADDR gmmxGM, GM_ADDR gm
         } else {
             TPipe pipe;
 
+            using HcclTilingData =
+                std::conditional_t<TILINGKEY_SHORT_COUNTS, AlltoAllvGmmShortTilingData, AlltoAllvGmmTilingData>;
             using ComputeOpType =
-                QuantGroupedMatmul<AlltoAllvGmmTilingData, GMMQuantTilingData, DTYPE_GMM_X, DTYPE_GMM_WEIGHT, float,
+                QuantGroupedMatmul<HcclTilingData, GMMQuantTilingData, DTYPE_GMM_X, DTYPE_GMM_WEIGHT, float,
                                    DTYPE_GMM_Y, CubeFormat::ND, false, TILINGKEY_GMM_WEIGHT_TRANSPOSE, false, true>;
             using LocalComputeOpType =
-                QuantGroupedMatmul<AlltoAllvGmmTilingData, GMMQuantTilingData, DTYPE_MM_X, DTYPE_MM_WEIGHT, float,
-                                   DTYPE_MM_Y, CubeFormat::ND, false, TILINGKEY_MM_WEIGHT_TRANSPOSE, true, true>;
+                QuantGroupedMatmul<HcclTilingData, GMMQuantTilingData, DTYPE_MM_X, DTYPE_MM_WEIGHT, float, DTYPE_MM_Y,
+                                   CubeFormat::ND, false, TILINGKEY_MM_WEIGHT_TRANSPOSE, true, true>;
             A2avGmmScheduler<HcclA2avOp<DTYPE_GMM_X, true, TILINGKEY_COMM_MODE>, ComputeOpType, LocalComputeOpType,
-                             AlltoAllvGmmTilingData, GMMQuantTilingData, Mc2TilingType>
+                             HcclTilingData, GMMQuantTilingData, Mc2TilingType>
                 a2avGmmScheduler;
 
-            GET_NESTED_TILING_DATA_MEMBER_ADDR(AlltoAllvGmmTilingData, GMMQuantTilingData, gmmQuantTilingData, gmmArray,
+            GET_NESTED_TILING_DATA_MEMBER_ADDR(HcclTilingData, GMMQuantTilingData, gmmQuantTilingData, gmmArray,
                                                gmmArrayAddr_, tilingGM);
-            GET_NESTED_TILING_DATA_MEMBER_ADDR(AlltoAllvGmmTilingData, GMMQuantTilingData, mmQuantTilingData, gmmArray,
+            GET_NESTED_TILING_DATA_MEMBER_ADDR(HcclTilingData, GMMQuantTilingData, mmQuantTilingData, gmmArray,
                                                mmArrayAddr_, tilingGM);
 
             a2avGmmScheduler.Init(gmmxGM, gmmweightGM, mmxOptionalGM, mmweightOptionalGM, nullptr, nullptr, nullptr,

@@ -33,6 +33,16 @@
 #include "op_host/util/op_const_def.h"
 
 namespace mc2tiling {
+inline bool SupportsA3AlltoAllvExpertCounts(fe::PlatFormInfos* platformInfo)
+{
+    if (platformInfo == nullptr) {
+        return false;
+    }
+    std::string socVersion;
+    (void)platformInfo->GetPlatformResWithLock("version", "Short_SoC_version", socVersion);
+    return socVersion == "Ascend910_93";
+}
+
 constexpr uint32_t STANDARD_CARD_4P = 4;
 constexpr uint32_t EIGHT_P_8P = 8; // 8P场景（POD8P/Server8P）
 constexpr uint32_t COMM_MESH = 0b1U;

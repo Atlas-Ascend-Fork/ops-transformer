@@ -35,6 +35,9 @@ protected:
     ge::graphStatus CheckParamsRelationGmm() override;
     ge::graphStatus CheckParamsRelationMm() override;
     ge::graphStatus CheckParamsAttrEpAndSetLocalParams() override;
+    ge::graphStatus CheckAndSetSendRecvCountsAttr() override;
+    const int32_t* GetGmmSendCounts() const override;
+    ge::graphStatus PostTiling() override;
     ge::graphStatus GetPlatformInfo() override;
     uint64_t GetTilingKey() const override;
     uint32_t GetCommModeIndex() const override;
@@ -62,6 +65,11 @@ protected:
     static const std::vector<uint32_t> GMM_Y_DTYPE_LIST;
     static const std::set<int64_t> A5_SUPPORT_RANK_SIZE;
     static const std::set<int64_t> A3_SUPPORT_RANK_SIZE;
+
+private:
+    bool UseShortA3Counts() const;
+    bool usesA3TaskLayout_ = false;
+    MC2KernelTemplate::A3TaskTilingInfo a3TaskTilingInfo_{};
 };
 } // namespace optiling
 #endif

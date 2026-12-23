@@ -677,39 +677,14 @@ ge::graphStatus MxQuantGroupedMatmulAllToAllvTiling::GetWorkspaceSize()
                                               (std::vector<const char*>{opName_, "get workspace failed"})),
                     return ge::GRAPH_FAILED);
     workspaces[0] = workSpaceSize_;
-    OP_LOGD(opName_, "Workspaces[0] size=%ld", workspaces[0]);
+    OP_LOGD(opName_, "Workspaces[0] size=%zu", workspaces[0]);
 
     return ge::GRAPH_SUCCESS;
 }
 
 ge::graphStatus MxQuantGroupedMatmulAllToAllvTiling::SetGmmA2avWorkspaceInfo()
 {
-    constexpr uint64_t alignAddrLen = 512;
-    constexpr uint64_t tensorListSize = 512;
-    auto gmmYDtypeSize = mc2tiling::GetDataTypeSize(opName_, localParams_.gmmYDtype);
-    inferredInfo_.gmmResultLen = mc2tiling::AlignUp(localParams_.A * localParams_.N1 * gmmYDtypeSize, alignAddrLen);
-    localTilingData_.workspaceInfo.wsGmmOutputSize = inferredInfo_.gmmResultLen;
-    // MX 量化路径 workspace：GroupedMatmulKernel 的 group 序
-    // (expertIdx * ep + rankIdx) 与 expert 序不一致，B/ScaleB 无法走 kernel 默认公式，
-    // 需在公共布局（groupList + cGroupOffsetTable + ptrTable + scale repeat）基础上
-    // 追加 B/scaleB 偏移表
-    uint64_t groupListSize = localParams_.ep * localParams_.epWorldSize * sizeof(int64_t);
-    uint64_t cGroupOffsetTableSize = localParams_.ep * localParams_.epWorldSize * sizeof(uint64_t);
-    uint64_t mxOffsetTableSize = localParams_.ep * localParams_.epWorldSize * sizeof(uint64_t) * 2;
-    uint64_t ttScaleRepeatSize = sizeof(float) * localParams_.ep * 2;
-    uint64_t gmmComputeWsSize =
-        groupListSize + cGroupOffsetTableSize + mxOffsetTableSize + tensorListSize + ttScaleRepeatSize;
-    localTilingData_.workspaceInfo.wsGmmComputeWorkspaceSize = mc2tiling::AlignUp(gmmComputeWsSize, alignAddrLen);
-    uint64_t sharedTtScaleRepeatSize = sizeof(float) * localParams_.ep * 2;
-    uint64_t sharedGmmComputeWsSize = localParams_.ep * sizeof(int64_t) + tensorListSize + sharedTtScaleRepeatSize;
-    localTilingData_.workspaceInfo.wsSharedGmmComputeWorkspaceSize =
-        mc2tiling::AlignUp(sharedGmmComputeWsSize, alignAddrLen);
-
-    workSpaceSize_ = libApiWorkSpaceSize_ + inferredInfo_.gmmResultLen +
-                     localTilingData_.workspaceInfo.wsGmmComputeWorkspaceSize +
-                     localTilingData_.workspaceInfo.wsSharedGmmComputeWorkspaceSize;
-
-    return ge::GRAPH_SUCCESS;
+    return CalculateGmmWorkspace(true);
 }
 
 uint64_t MxQuantGroupedMatmulAllToAllvTiling::GetTilingKey() const

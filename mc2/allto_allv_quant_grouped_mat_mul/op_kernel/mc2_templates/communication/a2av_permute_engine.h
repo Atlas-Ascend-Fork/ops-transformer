@@ -107,8 +107,8 @@ __aicore__ inline void PermuteImplParallel(GlobalTensor<ElemType>& srcBuffer, Gl
     TPipe* pipe = GetTPipePtr();
 
     uint32_t totalPos = rankDim * expertNum;
-    uint64_t sumCntSrc[MAX_EXPERT_SIZE] = {0UL};
-    uint64_t sumCntDst[MAX_EXPERT_SIZE] = {0UL};
+    uint64_t sumCntSrc[PERMUTE_ROUND_CAPACITY] = {0UL};
+    uint64_t sumCntDst[PERMUTE_ROUND_CAPACITY] = {0UL};
 
     ComputePrefixSum<SrcIsExpertFirst>(sumCntSrc, totalPos, offsetCounts, e, startExpertIdx, expertNum, rankDim);
     ComputePrefixSum<DstIsExpertFirst>(sumCntDst, totalPos, offsetCounts, e, startExpertIdx, expertNum, rankDim);

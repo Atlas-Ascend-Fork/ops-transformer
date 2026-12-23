@@ -260,6 +260,15 @@ TEST_P(GroupedMatMulAlltoAllvMteArch22TilingTest, ShapeSize)
 }
 
 static TestParam g_testParams[] = {
+    {"Test_a2_aiv_64_local_experts",
+     {{"BS", "512"}, {"epWorldSize", "8"}, {"e", "64"}},
+     {{"sendCounts", MakeCounts(512, 4096)}, {"recvCounts", MakeCounts(512, 4096)}},
+     {},
+     ge::GRAPH_SUCCESS,
+     DEFAULT_CCL_BUFFER_SIZE,
+     8UL,
+     "Ascend910B",
+     0U},
     {"Test_a3_topk_16_experts_1024",
      {{"BS", "256"}, {"epWorldSize", "128"}, {"e", "8"}},
      {{"sendCounts", MakeCounts(1024, 4096)}, {"recvCounts", MakeCounts(1024, 4096)}},

@@ -67,6 +67,8 @@ struct TestParam {
     std::vector<std::pair<string, std::vector<int64_t>>> tilingParamsVecPair{};
     std::vector<std::pair<size_t, ge::DataType>> tilingDTypesPair{};
     ge::graphStatus status;
+    std::string socVersion{"Ascend910_93"};
+    uint32_t expectedExpertsPerRound{0};
 };
 
 struct TilingParams {
@@ -250,7 +252,7 @@ TEST_P(AlltoAllvGroupedMatMulArch22TilingTest, ShapeSize)
     struct AlltoAllvGroupedMatMulCompileInfo {};
     AlltoAllvGroupedMatMulCompileInfo compileInfo;
 
-    std::string socVersion = "Ascend910_93";
+    std::string socVersion = testParam.socVersion;
     uint64_t coreNum = 20;
     uint64_t ubSize = 196608;
     uint64_t tilingDataSize = sizeof(AlltoAllvGmmAivTilingData);
@@ -286,16 +288,97 @@ TEST_P(AlltoAllvGroupedMatMulArch22TilingTest, ShapeSize)
          {"commMode", Ops::Transformer::AnyValue::CreateFrom<std::string>("ai_cpu")}},
         &compileInfo, socVersion, coreNum, ubSize, tilingDataSize);
 
-    Mc2Hcom::MockValues hcomTopologyMockValues{{"rankNum", 8}};
+    Mc2Hcom::MockValues hcomTopologyMockValues{{"rankNum", tilingParams.epWorldSize}};
     if (testParam.status == ge::GRAPH_FAILED) {
         Mc2ExecuteTestCase(tilingContextPara, hcomTopologyMockValues);
+    } else if (testParam.expectedExpertsPerRound != 0) {
+        Mc2Hcom::MC2HcomTopologyMocker::GetInstance().SetValues(hcomTopologyMockValues);
+        TilingInfo info;
+        ASSERT_TRUE(ExecuteTiling(tilingContextPara, info));
+        const auto checkTask = [&](const auto& task) {
+            const uint32_t expertsPerRound = testParam.expectedExpertsPerRound;
+            EXPECT_EQ(task.expertNum, expertsPerRound);
+            EXPECT_EQ(task.mainLoopExpertNum, expertsPerRound);
+            EXPECT_EQ(task.totalLoopCount, (tilingParams.e + expertsPerRound - 1U) / expertsPerRound);
+            EXPECT_EQ(task.tailLoopExpertNum, tilingParams.e % expertsPerRound);
+            EXPECT_LE(task.mainLoopExpertNum * task.epWorldSize, 128U);
+            for (size_t i = 0; i < tilingParams.sendCounts.size(); ++i) {
+                EXPECT_EQ(task.sendCnt[i], tilingParams.sendCounts[i]) << i;
+                EXPECT_EQ(task.recvCnt[i], tilingParams.recvCounts[i]) << i;
+            }
+        };
+        if (tilingParams.sendCounts.size() <= 256U) {
+            ASSERT_EQ(info.tilingKey, 36U);
+            ASSERT_EQ(info.tilingDataSize, sizeof(AlltoAllvGmmTilingData));
+            checkTask(reinterpret_cast<const AlltoAllvGmmTilingData*>(info.tilingData.get())->taskTilingInfo);
+        } else {
+            ASSERT_EQ(info.tilingKey, 4U);
+            ASSERT_EQ(info.tilingDataSize, sizeof(AlltoAllvGmmTilingDataA3));
+            checkTask(reinterpret_cast<const AlltoAllvGmmTilingDataA3*>(info.tilingData.get())->taskTilingInfo);
+        }
     } else {
-        uint64_t expectTilingKey = 4UL;
+        uint64_t expectTilingKey = 36UL;
         Mc2ExecuteTestCase(tilingContextPara, hcomTopologyMockValues, ge::GRAPH_SUCCESS, expectTilingKey);
     }
 }
 
+static TestParam MakeA3ExpertScheduleCase(const std::string& name, int64_t rank, int64_t ranks, int64_t experts,
+                                          uint32_t expectedExpertsPerRound)
+{
+    // Use one traffic matrix. For 32 experts on 8 ranks, rank 1 reaches the old workload threshold and rank 0 stays
+    // below it.
+    const auto count = [](int64_t source, int64_t destination, int64_t expert) {
+        const int64_t base = source == 1 ? 160 : 8;
+        const int64_t delta = 1 + (source + destination) % 8;
+        return expert % 2 == 0 ? base + delta : base - delta;
+    };
+    std::vector<int64_t> send, recv;
+    int64_t sendTotal = 0, recvTotal = 0;
+    for (int64_t peer = 0; peer < ranks; ++peer) {
+        for (int64_t i = 0; i < experts; ++i) {
+            send.push_back(count(rank, peer, i));
+            recv.push_back(count(peer, rank, i));
+            sendTotal += send.back();
+            recvTotal += recv.back();
+        }
+    }
+    return {name,
+            {{"e", std::to_string(experts)},
+             {"epWorldSize", std::to_string(ranks)},
+             {"A", std::to_string(recvTotal)},
+             {"BSK", std::to_string(sendTotal)},
+             {"BS", std::to_string(sendTotal / 2)},
+             {"permuteOutFlag", "true"}},
+            {{"sendCounts", send}, {"recvCounts", recv}},
+            {},
+            ge::GRAPH_SUCCESS,
+            "Ascend910_93",
+            expectedExpertsPerRound};
+}
+
 static TestParam testParams[] = {
+    MakeA3ExpertScheduleCase("Test_a3_aicpu_4_local_experts", 0, 8, 4, 1),
+    MakeA3ExpertScheduleCase("Test_a3_aicpu_16_local_experts", 0, 8, 16, 4),
+    MakeA3ExpertScheduleCase("Test_a3_aicpu_17_local_experts_with_tail", 0, 8, 17, 8),
+    MakeA3ExpertScheduleCase("Test_a3_aicpu_32_local_below_old_threshold", 0, 8, 32, 16),
+    MakeA3ExpertScheduleCase("Test_a3_aicpu_32_local_at_old_threshold", 1, 8, 32, 16),
+    MakeA3ExpertScheduleCase("Test_a3_aicpu_32_local_16_ranks_group_limit", 0, 16, 32, 8),
+    MakeA3ExpertScheduleCase("Test_a3_aicpu_33_local_long_layout_with_tail", 0, 8, 33, 16),
+    MakeA3ExpertScheduleCase("Test_a3_aicpu_64_local_rank0", 0, 8, 64, 16),
+    MakeA3ExpertScheduleCase("Test_a3_aicpu_64_local_rank1", 1, 8, 64, 16),
+    MakeA3ExpertScheduleCase("Test_a3_aicpu_64_ranks_group_limit", 0, 64, 8, 2),
+    {"Test_a2_aicpu_rejected",
+     {{"permuteOutFlag", "true"}, {"isNeedMM", "false"}},
+     {},
+     {},
+     ge::GRAPH_FAILED,
+     "Ascend910B"},
+    {"Test_unknown_arch22_soc_aicpu_rejected",
+     {{"permuteOutFlag", "true"}, {"isNeedMM", "false"}},
+     {},
+     {},
+     ge::GRAPH_FAILED,
+     "2201"},
     {"Test_gmmWeight_size", {{"e", "64"}, {"permuteOutFlag", "true"}}, {}, {}, ge::GRAPH_FAILED},
     {"Test_ep_world_size", {{"epWorldSize", "4"}, {"permuteOutFlag", "true"}}, {}, {}, ge::GRAPH_FAILED},
     {"Test_e", {{"e", "64"}, {"permuteOutFlag", "true"}}, {}, {}, ge::GRAPH_FAILED},
@@ -1436,7 +1519,7 @@ TEST_F(AlltoAllvGroupedMatMulArch22TilingTest, ZeroPlatformCoresReportInternalFa
     if (testParam.status == ge::GRAPH_FAILED) {
         Mc2ExecuteTestCase(tilingContextPara, hcomTopologyMockValues);
     } else {
-        uint64_t expectTilingKey = 4UL;
+        uint64_t expectTilingKey = 36UL;
         Mc2ExecuteTestCase(tilingContextPara, hcomTopologyMockValues, ge::GRAPH_SUCCESS, expectTilingKey);
     }
     Mc2ErrorCodeUT::ExpectInternalFallbackReport(
@@ -1491,7 +1574,7 @@ TEST_F(AlltoAllvGroupedMatMulArch22TilingTest, ValidPlatformCoresControl)
     if (testParam.status == ge::GRAPH_FAILED) {
         Mc2ExecuteTestCase(tilingContextPara, hcomTopologyMockValues);
     } else {
-        uint64_t expectTilingKey = 4UL;
+        uint64_t expectTilingKey = 36UL;
         Mc2ExecuteTestCase(tilingContextPara, hcomTopologyMockValues, ge::GRAPH_SUCCESS, expectTilingKey);
     }
     EXPECT_TRUE(ErrorManager::GetInstance().GetRawErrorMessages().empty());
@@ -1725,6 +1808,18 @@ TEST_F(AlltoAllvGroupedMatMulArch22TilingTest, AivSupportsFp16)
     const std::vector<int64_t> counts(8, 2);
     TilingInfo tilingInfo;
     EXPECT_TRUE(ExecuteAivHostCase(ge::DT_FLOAT16, 4, counts, counts, false, false, false, tilingInfo));
+}
+
+TEST_F(AlltoAllvGroupedMatMulArch22TilingTest, A2AivSupports64LocalExpertsAcross8Ranks)
+{
+    const std::vector<int64_t> counts(512U, 1);
+    TilingInfo tilingInfo;
+    ASSERT_TRUE(ExecuteAivHostCase(ge::DT_BF16, 8, counts, counts, false, false, false, tilingInfo, "Ascend910B", 24,
+                                   512, 256, 128, 64));
+    const auto* tiling = reinterpret_cast<const AlltoAllvGmmAivTilingData*>(tilingInfo.tilingData.get());
+    ASSERT_GE(tilingInfo.tilingDataSize, sizeof(*tiling));
+    EXPECT_EQ(tiling->countNum, 512U);
+    EXPECT_EQ(tiling->gmmInfo.expertPerRank, 64U);
 }
 
 TEST_F(AlltoAllvGroupedMatMulArch22TilingTest, AivRejectsFloatDtypeWithFormalError)

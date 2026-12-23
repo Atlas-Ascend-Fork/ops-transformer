@@ -185,7 +185,7 @@ aclnnStatus aclnnGroupedMatMulAlltoAllv(
     <td>sendCounts(aclIntArray*)</td>
     <td>Input</td>
     <td>Number of tokens sent to other devices.</td>
-    <td><ul><li>Input type must be aclIntArray*, with elements of type INT64.</li><li>List size is e * epWorldSize, up to a maximum of 256.</li></ul></td>
+    <td><ul><li>Input type must be aclIntArray*, with elements of type INT64.</li><li>List size is e * epWorldSize.</li></ul></td>
     <td>aclIntArray* (element type INT64)</td>
     <td>-</td>
     <td>-</td>
@@ -195,7 +195,7 @@ aclnnStatus aclnnGroupedMatMulAlltoAllv(
     <td>recvCounts(aclIntArray*)</td>
     <td>Input</td>
     <td>Indicates the number of tokens received from other devices.</td>
-    <td><ul><li>The input type must be aclIntArray*, with the element type INT64.</li><li>The list size is e * epWorldSize, with a maximum of 256.</li></ul></td>
+    <td><ul><li>The input type must be aclIntArray*, and the element type must be INT64.</li><li>The list size is e * epWorldSize.</li></ul></td>
     <td>aclIntArray* (element type INT64)</td>
     <td>-</td>
     <td>-</td>
@@ -363,7 +363,7 @@ aclnnStatus aclnnGroupedMatMulAlltoAllv(
   - BSK: The number of tokens received by the current card, which is the cumulative sum of the recvCounts parameter. Value range: (0, 52428800].
   - H1: Indicates the hidden size of the routed expert. Value range: (0, 65536).
   - H2: Indicates the hidden size of the shared expert. Value range: (0, 12288].
-  - e: Indicates the number of experts on a single card. e ≤ 32, and e * epWorldSize supports a maximum of 256.
+  - e: Indicates the number of experts on a single card. Atlas A3 products require e ≤ 64 and e \* epWorldSize ≤ 512. Other supported products require e ≤ 32 and e \* epWorldSize ≤ 256.
   - N1: Indicates the head_num of the routed expert. Value range: (0, 65536).
   - N2: Indicates the head_num of the shared expert. Value range: (0, 65536).
   - BS: batch sequence size.

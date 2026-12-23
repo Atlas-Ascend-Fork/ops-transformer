@@ -215,7 +215,7 @@ aclnnStatus aclnnGroupedMatMulAlltoAllvV2(
     <td>sendCounts (aclIntArray*)</td>
     <td>Input</td>
     <td>Indicates the number of tokens sent to other devices.</td>
-    <td><ul><li>The input type must be aclIntArray*, with element type INT64.</li><li>The list size is e * epWorldSize. The maximum for AIV communication is 1024, and the maximum for other communication engines is 256.</li></ul></td>
+    <td><ul><li>The input type must be aclIntArray*, and the element type must be INT64.</li><li>The list size is e * epWorldSize.</li></ul></td>
     <td>aclIntArray* (element type INT64)</td>
     <td>-</td>
     <td>-</td>
@@ -225,7 +225,7 @@ aclnnStatus aclnnGroupedMatMulAlltoAllvV2(
     <td>recvCounts (aclIntArray*)</td>
     <td>Input</td>
     <td>Indicates the number of tokens received from other devices.</td>
-    <td><ul><li>The input type must be aclIntArray*, with element type INT64.</li><li>The list size is e * epWorldSize. The maximum for AIV communication is 1024, and the maximum for other communication engines is 256.</li></ul></td>
+    <td><ul><li>The input type must be aclIntArray*, and the element type must be INT64.</li><li>The list size is e * epWorldSize.</li></ul></td>
     <td>aclIntArray* (element type INT64)</td>
     <td>-</td>
     <td>-</td>
@@ -399,11 +399,11 @@ aclnnStatus aclnnGroupedMatMulAlltoAllvV2(
   - BSK: The number of tokens received by the current card, which is the cumulative sum of the recvCounts parameter. Value range: (0, 52428800].
   - H1: Indicates the hidden size of the routed expert. Value range: (0, 65536).
   - H2: Indicates the hidden size of the shared expert. Value range: (0, 12288].
-  - e: Number of experts on a single device. AIV communication requires e > 0 and supports a maximum e \* epWorldSize of 1024. Other communication engines require e<=32 and support a maximum e * epWorldSize of 256.
+  - e: AIV communication requires e > 0 and supports a maximum e \* epWorldSize of 1024. <term>Atlas A3 products</term> require e <= 64 and e \* epWorldSize <= 512 for non-AIV communication. <term>Ascend 950PR&950DT products</term> require e <= 32 and e \* epWorldSize <= 256.
   - N1: Indicates the head_num of the routed expert. Value range: (0, 65536).
   - N2: Indicates the head_num of the shared expert. Value range: (0, 65536).
   - BS: batch sequence size.
-  - K: Number of selected TopK experts. AIV communication of Atlas A3 products supports [2, 16], and other use cases support [2, 8].
+  - K: Number of selected TopK experts. AIV communication of Atlas A3 products supports [2, 16], and non-AIV communication on <term>Ascend 950PR&950DT products</term> supports [2, 8].
   - When shared experts are enabled, BS is dimension 0 of mmXOptional and mmYOptional, BSK is dimension 0 of y, and `BSK=BS*K` must hold with K in the range above.
   - A: the number of tokens sent by the current card, which is the cumulative sum of the sendCounts parameter.
   - The sum of the A parameter of all devices in the ep communicator equals the sum of the BSK parameter of all devices.

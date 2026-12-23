@@ -11,6 +11,7 @@
 /*!
  * \file grouped_mat_mul_allto_allv_a3.cpp
  */
+#define MC2_A3_NONQUANT_EXPERT_COUNTS
 #include "grouped_mat_mul_allto_allv_mte_tiling_key.h"
 #include "grouped_mat_mul_allto_allv_mte_tiling.h"
 
@@ -67,7 +68,58 @@ __aicore__ inline void RunGmmA2avMtePath(GM_ADDR gmmxGM, GM_ADDR gmmweightGM, GM
 }
 
 template <bool TILINGKEY_COMPUTE_MATMUL, bool TILINGKEY_GMM_WEIGHT_TRANS, bool TILINGKEY_SHARED_MM_WEIGHT_TRANS,
-          int TILINGKEY_COMM_MODE>
+          int TILINGKEY_COMM_MODE, typename TilingData>
+__aicore__ inline void RunGmmA2avHcclPath(GM_ADDR gmmxGM, GM_ADDR gmmweightGM, GM_ADDR mmxOptionalGM,
+                                          GM_ADDR mmweightOptionalGM, GM_ADDR yGM, GM_ADDR mmyOptionalGM,
+                                          GM_ADDR userWorkspace, GM_ADDR tilingGM, const TilingData* tilingData)
+{
+    using HcclOpType = HcclA2avOp<DTYPE_Y, false, TILINGKEY_COMM_MODE>;
+    using ComputeOpType = QuantGroupedMatmul<TilingData, GMMQuantTilingData, DTYPE_GMM_X, DTYPE_GMM_WEIGHT, DTYPE_GMM_X,
+                                             DTYPE_Y, CubeFormat::ND, false, TILINGKEY_GMM_WEIGHT_TRANS, false, false>;
+    using SharedGmmExpertOpType =
+        QuantGroupedMatmul<TilingData, GMMQuantTilingData, DTYPE_GMM_X, DTYPE_GMM_WEIGHT, DTYPE_GMM_X, DTYPE_Y,
+                           CubeFormat::ND, false, TILINGKEY_SHARED_MM_WEIGHT_TRANS, true, false>;
+    using GmmA2avSchedulerType =
+        GmmA2avScheduler<HcclOpType, ComputeOpType, SharedGmmExpertOpType, TILINGKEY_COMPUTE_MATMUL>;
+
+    GM_ADDR gmmOutputGM = userWorkspace;
+
+    if ASCEND_IS_AIC {
+        uint64_t wsOffset = tilingData->workspaceInfo.wsGmmOutputSize;
+        GM_ADDR gmmComputeWSGM = userWorkspace + wsOffset;
+        wsOffset += tilingData->workspaceInfo.wsGmmComputeWorkspaceSize;
+        GM_ADDR sharedGmmComputeWSGM = userWorkspace + wsOffset;
+
+        TPipe pipe;
+        GET_NESTED_TILING_DATA_MEMBER_ADDR(TilingData, GMMQuantTilingData, gmmBaseTiling, gmmArray, gmmArrayAddr,
+                                           tilingGM);
+        ComputeOpType computeOp;
+        computeOp.Init(gmmxGM, gmmweightGM, nullptr, nullptr, gmmOutputGM, gmmComputeWSGM, tilingData,
+                       &tilingData->gmmBaseTiling, gmmArrayAddr, &pipe);
+
+        GET_NESTED_TILING_DATA_MEMBER_ADDR(TilingData, GMMQuantTilingData, sharedGmmTiling, gmmArray, mmArrayAddr,
+                                           tilingGM);
+        SharedGmmExpertOpType shareComputeOp;
+        shareComputeOp.Init(mmxOptionalGM, mmweightOptionalGM, nullptr, nullptr, mmyOptionalGM, sharedGmmComputeWSGM,
+                            tilingData, &tilingData->sharedGmmTiling, mmArrayAddr, &pipe);
+
+        GmmA2avSchedulerType::ProcessAic(computeOp, shareComputeOp, &tilingData->taskTilingInfo);
+    }
+
+    if ASCEND_IS_AIV {
+        const void* hcclInitTiling = &tilingData->hcclA2avTiling.hcclInitTiling;
+        constexpr uint64_t hcclCcTilingOffset =
+            offsetof(TilingData, hcclA2avTiling) + offsetof(MC2KernelTemplate::HcclA2avTilingInfo, a2avCcTiling);
+        HcclOpType hcclOp;
+        hcclOp.Init(hcclInitTiling, hcclCcTilingOffset, &tilingData->taskTilingInfo, gmmOutputGM, yGM,
+                    static_cast<uint32_t>(tilingData->taskTilingInfo.aivCoreNum));
+
+        GmmA2avSchedulerType::ProcessAiv(hcclOp, &tilingData->taskTilingInfo);
+    }
+}
+
+template <bool TILINGKEY_COMPUTE_MATMUL, bool TILINGKEY_GMM_WEIGHT_TRANS, bool TILINGKEY_SHARED_MM_WEIGHT_TRANS,
+          int TILINGKEY_COMM_MODE, bool TILINGKEY_SHORT_COUNTS>
 __global__ __aicore__ void grouped_mat_mul_allto_allv(GM_ADDR gmmxGM, GM_ADDR gmmweightGM,
                                                       GM_ADDR sendCountsTensorOptionalGM,
                                                       GM_ADDR recvCountsTensorOptionalGM, GM_ADDR mmxOptionalGM,
@@ -84,9 +136,8 @@ __global__ __aicore__ void grouped_mat_mul_allto_allv(GM_ADDR gmmxGM, GM_ADDR gm
         return;
     }
 
-    // The legacy layout remains the default for backward-compatible keys;
-    // grouped_mat_mul_allto_allv_mte_tiling_key.h selects the independent MTE
-    // path structure for AIV communication-mode keys.
+    // Keep the full AI CPU layout as the default. The key registry selects the
+    // short layout for small counts and the independent MTE layout for AIV.
     REGISTER_TILING_DEFAULT(QuantGmmA2avTilingData);
     if constexpr (TILINGKEY_COMM_MODE == TILINGKEY_TPL_AIV) {
         GET_TILING_DATA_WITH_STRUCT(GroupedMatMulAlltoAllvMteTilingData, tilingData, tilingGM);
@@ -101,53 +152,15 @@ __global__ __aicore__ void grouped_mat_mul_allto_allv(GM_ADDR gmmxGM, GM_ADDR gm
                 gmmxGM, gmmweightGM, mmxOptionalGM, mmweightOptionalGM, yGM, mmyOptionalGM, userWorkspace, &tilingData,
                 nullptr);
         }
+    } else if constexpr (TILINGKEY_SHORT_COUNTS) {
+        GET_TILING_DATA_WITH_STRUCT(QuantGmmA2avShortTilingData, tilingData, tilingGM);
+        RunGmmA2avHcclPath<TILINGKEY_COMPUTE_MATMUL, TILINGKEY_GMM_WEIGHT_TRANS, TILINGKEY_SHARED_MM_WEIGHT_TRANS,
+                           TILINGKEY_COMM_MODE>(gmmxGM, gmmweightGM, mmxOptionalGM, mmweightOptionalGM, yGM,
+                                                mmyOptionalGM, userWorkspace, tilingGM, &tilingData);
     } else {
         GET_TILING_DATA_WITH_STRUCT(QuantGmmA2avTilingData, tilingData, tilingGM);
-        QuantGmmA2avTilingData* tilingData_ = &tilingData;
-
-        using HcclOpType = HcclA2avOp<DTYPE_Y, false, TILINGKEY_COMM_MODE>;
-        using ComputeOpType =
-            QuantGroupedMatmul<QuantGmmA2avTilingData, GMMQuantTilingData, DTYPE_GMM_X, DTYPE_GMM_WEIGHT, DTYPE_GMM_X,
-                               DTYPE_Y, CubeFormat::ND, false, TILINGKEY_GMM_WEIGHT_TRANS, false, false>;
-        using SharedGmmExpertOpType =
-            QuantGroupedMatmul<QuantGmmA2avTilingData, GMMQuantTilingData, DTYPE_GMM_X, DTYPE_GMM_WEIGHT, DTYPE_GMM_X,
-                               DTYPE_Y, CubeFormat::ND, false, TILINGKEY_SHARED_MM_WEIGHT_TRANS, true, false>;
-        using GmmA2avSchedulerType =
-            GmmA2avScheduler<HcclOpType, ComputeOpType, SharedGmmExpertOpType, TILINGKEY_COMPUTE_MATMUL>;
-
-        GM_ADDR gmmOutputGM = userWorkspace;
-
-        if ASCEND_IS_AIC {
-            uint64_t wsOffset = tilingData_->workspaceInfo.wsGmmOutputSize;
-            GM_ADDR gmmComputeWSGM = userWorkspace + wsOffset;
-            wsOffset += tilingData_->workspaceInfo.wsGmmComputeWorkspaceSize;
-            GM_ADDR sharedGmmComputeWSGM = userWorkspace + wsOffset;
-
-            TPipe pipe;
-            GET_NESTED_TILING_DATA_MEMBER_ADDR(QuantGmmA2avTilingData, GMMQuantTilingData, gmmBaseTiling, gmmArray,
-                                               gmmArrayAddr_, tilingGM);
-            ComputeOpType computeOp;
-            computeOp.Init(gmmxGM, gmmweightGM, nullptr, nullptr, gmmOutputGM, gmmComputeWSGM, tilingData_,
-                           &tilingData_->gmmBaseTiling, gmmArrayAddr_, &pipe);
-
-            GET_NESTED_TILING_DATA_MEMBER_ADDR(QuantGmmA2avTilingData, GMMQuantTilingData, sharedGmmTiling, gmmArray,
-                                               mmArrayAddr_, tilingGM);
-            SharedGmmExpertOpType shareComputeOp;
-            shareComputeOp.Init(mmxOptionalGM, mmweightOptionalGM, nullptr, nullptr, mmyOptionalGM,
-                                sharedGmmComputeWSGM, tilingData_, &tilingData_->sharedGmmTiling, mmArrayAddr_, &pipe);
-
-            GmmA2avSchedulerType::ProcessAic(computeOp, shareComputeOp, &tilingData_->taskTilingInfo);
-        }
-
-        if ASCEND_IS_AIV {
-            const void* hcclInitTiling = &(tilingData_->hcclA2avTiling.hcclInitTiling);
-            uint64_t hcclCcTilingOffset = offsetof(QuantGmmA2avTilingData, hcclA2avTiling) +
-                                          offsetof(MC2KernelTemplate::HcclA2avTilingInfo, a2avCcTiling);
-            HcclOpType hcclOp;
-            hcclOp.Init(hcclInitTiling, hcclCcTilingOffset, &tilingData_->taskTilingInfo, gmmOutputGM, yGM,
-                        static_cast<uint32_t>(tilingData_->taskTilingInfo.aivCoreNum));
-
-            GmmA2avSchedulerType::ProcessAiv(hcclOp, &tilingData_->taskTilingInfo);
-        }
+        RunGmmA2avHcclPath<TILINGKEY_COMPUTE_MATMUL, TILINGKEY_GMM_WEIGHT_TRANS, TILINGKEY_SHARED_MM_WEIGHT_TRANS,
+                           TILINGKEY_COMM_MODE>(gmmxGM, gmmweightGM, mmxOptionalGM, mmweightOptionalGM, yGM,
+                                                mmyOptionalGM, userWorkspace, tilingGM, &tilingData);
     }
 }

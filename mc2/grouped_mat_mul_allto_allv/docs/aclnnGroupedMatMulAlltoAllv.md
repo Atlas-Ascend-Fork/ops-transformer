@@ -183,7 +183,7 @@ aclnnStatus aclnnGroupedMatMulAlltoAllv(
     <td>sendCounts(aclIntArray*)</td>
     <td>输入</td>
     <td>表示发送给其他卡的token数。</td>
-    <td><ul><li>输入类型需为aclIntArray*，元素类型为INT64。</li><li>list大小为e * epWorldSize，最大为256。</li></ul></td>
+    <td><ul><li>输入类型需为aclIntArray*，元素类型为INT64。</li><li>list大小为e * epWorldSize。</li></ul></td>
     <td>aclIntArray*（元素类型INT64）</td>
     <td>-</td>
     <td>-</td>
@@ -193,7 +193,7 @@ aclnnStatus aclnnGroupedMatMulAlltoAllv(
     <td>recvCounts(aclIntArray*)</td>
     <td>输入</td>
     <td>表示接收其他卡的token数。</td>
-    <td><ul><li>输入类型需为aclIntArray*，元素类型为INT64。</li><li>list大小为e * epWorldSize，最大为256。</li></ul></td>
+    <td><ul><li>输入类型需为aclIntArray*，元素类型为INT64。</li><li>list大小为e * epWorldSize。</li></ul></td>
     <td>aclIntArray*（元素类型INT64）</td>
     <td>-</td>
     <td>-</td>
@@ -364,7 +364,7 @@ aclnnStatus aclnnGroupedMatMulAlltoAllv(
   - BSK：本卡接收的token数，是recvCounts参数累加之和，取值范围(0, 52428800)。
   - H1：表示路由专家hidden size隐藏层大小，取值范围(0, 65536)。
   - H2：表示共享专家hidden size隐藏层大小，取值范围(0, 12288]。
-  - e：表示单卡上专家个数，e <= 32，e * epWorldSize最大支持256。
+  - e：表示单卡上专家个数。Atlas A3系列产品要求e <= 64且e \* epWorldSize <= 512。<term>Ascend 950PR&950DT系列产品</term>要求e <= 32且e \* epWorldSize <= 256。
   - N1：表示路由专家的head_num，取值范围(0, 65536)。
   - N2：表示共享专家的head_num，取值范围(0, 65536)。
   - BS：batch sequence size。

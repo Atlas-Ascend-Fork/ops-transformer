@@ -467,7 +467,7 @@ ge::graphStatus FillAivTiling(gert::TilingContext* context)
             window.requiredBytes, window.payloadBytes, window.payloadBytes * 100U / actualWindowBytes);
 
     const uint64_t tilingKey =
-        GET_TPL_TILING_KEY(*transGmmWeight, hasMmX ? *transMmWeight : false, Mc2Comm::COMM_MODE_AIV, false);
+        GET_TPL_TILING_KEY(*transGmmWeight, hasMmX ? *transMmWeight : false, Mc2Comm::COMM_MODE_AIV, false, false);
     context->SetTilingKey(tilingKey);
 
     const uint32_t opType = is910C ? AIV_ALLTOALL_OP_TYPE : AIV_MULTIPUT_OP_TYPE;
@@ -527,6 +527,12 @@ ge::graphStatus AlltoAllvGmmTilingStructA3::GetShapeAttrsInfo()
     if (IsAivMode(context_)) {
         return ge::GRAPH_SUCCESS;
     }
+    // Only A3 supports the non-AIV path on arch22.
+    OP_TILING_CHECK(!useA3ExpertCounts_,
+                    OP_LOGE_WITHOUT_REPORT(context_->GetNodeName(),
+                                           "The non-AIV communication path on arch22 requires Ascend910_93. "
+                                           "Use aiv on Ascend910B."),
+                    return ge::GRAPH_FAILED);
     return AlltoAllvGmmTilingBase::GetShapeAttrsInfo();
 }
 

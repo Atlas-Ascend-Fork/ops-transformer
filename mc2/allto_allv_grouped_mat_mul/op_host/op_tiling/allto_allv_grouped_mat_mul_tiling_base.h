@@ -53,9 +53,14 @@ struct MMTilingParams {
 class AlltoAllvGmmTilingBase : public AlltoAllvQuantGmmTilingBase {
 public:
     explicit AlltoAllvGmmTilingBase(gert::TilingContext* context)
-        : AlltoAllvQuantGmmTilingBase(context) {};
+        : AlltoAllvQuantGmmTilingBase(context),
+          useA3ExpertCounts_(context != nullptr &&
+                             mc2tiling::SupportsA3AlltoAllvExpertCounts(context->GetPlatformInfo()))
+    {}
 
 protected:
+    const bool useA3ExpertCounts_;
+    bool UseShortA3Counts() const;
     ge::graphStatus GetShapeAttrsInfo() override;
     ge::graphStatus GetShapeInfo();
     ge::graphStatus DoLibApiTiling() override;
@@ -77,6 +82,8 @@ protected:
     ge::graphStatus CheckDescFormat(const gert::CompileTimeTensorDesc* desc, const char* name, bool required) const;
     ge::graphStatus CheckInputDescsFormat() const;
     ge::graphStatus CheckOutputDescsFormat() const;
+    template <typename LegacyTilingData>
+    ge::graphStatus FillLegacyTaskTiling(LegacyTilingData& tilingData);
 };
 
 class AlltoAllvGmmTilingCommon {

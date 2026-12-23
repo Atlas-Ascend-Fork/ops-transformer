@@ -51,7 +51,7 @@ ge::graphStatus TTQuantGroupedMatmulAllToAllvTiling::GetWorkspaceSize()
                                               (std::vector<const char*>{opName_, "get workspace failed"})),
                     return ge::GRAPH_FAILED);
     workspaces[0] = workSpaceSize_;
-    OP_LOGD(opName_, "Workspaces[0] size=%ld", workspaces[0]);
+    OP_LOGD(opName_, "Workspaces[0] size=%zu", workspaces[0]);
 
     return ge::GRAPH_SUCCESS;
 }

@@ -50,7 +50,8 @@ ASCENDC_TPL_ARGS_DECL(AlltoAllvGroupedMatMul,
                           TILINGKEY_MM_WEIGHT_TRANSPOSE, 0, 1),
                       ASCENDC_TPL_UINT_DECL(TILINGKEY_COMM_MODE, ASCENDC_TPL_2_BW, ASCENDC_TPL_UI_LIST,
                                             TILINGKEY_TPL_CCU, TILINGKEY_TPL_AICPU, TILINGKEY_TPL_AIV),
-                      ASCENDC_TPL_BOOL_DECL(TILINGKEY_USING_APACE_IMPL, 0, 1), );
+                      ASCENDC_TPL_BOOL_DECL(TILINGKEY_USING_APACE_IMPL, 0, 1),
+                      ASCENDC_TPL_BOOL_DECL(TILINGKEY_SHORT_COUNTS, 0, 1), );
 
 #if A2AVGMM_HAS_APACE_IMPL
 // Bind the tiling layout to each communication mode in the template key table.
@@ -62,13 +63,24 @@ ASCENDC_TPL_SEL(
                          ASCENDC_TPL_UINT_SEL(TILINGKEY_COMM_MODE, ASCENDC_TPL_UI_LIST, TILINGKEY_TPL_CCU,
                                               TILINGKEY_TPL_AICPU),
                          ASCENDC_TPL_BOOL_SEL(TILINGKEY_USING_APACE_IMPL, 0),
+                         ASCENDC_TPL_BOOL_SEL(TILINGKEY_SHORT_COUNTS, 0),
                          ASCENDC_TPL_TILING_STRUCT_SEL(AlltoAllvGmmTilingData)),
+#if !defined(__NPU_ARCH__)
+    ASCENDC_TPL_ARGS_SEL(ASCENDC_TPL_KERNEL_TYPE_SEL(A2AVGMM_LEGACY_KERNEL_TYPE),
+                         ASCENDC_TPL_BOOL_SEL(TILINGKEY_GMM_WEIGHT_TRANSPOSE, 0, 1),
+                         ASCENDC_TPL_BOOL_SEL(TILINGKEY_MM_WEIGHT_TRANSPOSE, 0, 1),
+                         ASCENDC_TPL_UINT_SEL(TILINGKEY_COMM_MODE, ASCENDC_TPL_UI_LIST, TILINGKEY_TPL_AICPU),
+                         ASCENDC_TPL_BOOL_SEL(TILINGKEY_USING_APACE_IMPL, 0),
+                         ASCENDC_TPL_BOOL_SEL(TILINGKEY_SHORT_COUNTS, 1),
+                         ASCENDC_TPL_TILING_STRUCT_SEL(AlltoAllvGmmShortTilingData)),
+#endif
     // 原通路：AIV 使用完整 AIV tiling 结构
     ASCENDC_TPL_ARGS_SEL(ASCENDC_TPL_KERNEL_TYPE_SEL(A2AVGMM_LEGACY_KERNEL_TYPE),
                          ASCENDC_TPL_BOOL_SEL(TILINGKEY_GMM_WEIGHT_TRANSPOSE, 0, 1),
                          ASCENDC_TPL_BOOL_SEL(TILINGKEY_MM_WEIGHT_TRANSPOSE, 0, 1),
                          ASCENDC_TPL_UINT_SEL(TILINGKEY_COMM_MODE, ASCENDC_TPL_UI_LIST, TILINGKEY_TPL_AIV),
                          ASCENDC_TPL_BOOL_SEL(TILINGKEY_USING_APACE_IMPL, 0),
+                         ASCENDC_TPL_BOOL_SEL(TILINGKEY_SHORT_COUNTS, 0),
                          ASCENDC_TPL_TILING_STRUCT_SEL(AlltoAllvGmmAivTilingData)),
     // APACE 通路：AIC only，使用基础 tiling 结构
     ASCENDC_TPL_ARGS_SEL(ASCENDC_TPL_KERNEL_TYPE_SEL(ASCENDC_TPL_AIC_ONLY),
@@ -77,6 +89,7 @@ ASCENDC_TPL_SEL(
                          ASCENDC_TPL_UINT_SEL(TILINGKEY_COMM_MODE, ASCENDC_TPL_UI_LIST, TILINGKEY_TPL_CCU,
                                               TILINGKEY_TPL_AICPU),
                          ASCENDC_TPL_BOOL_SEL(TILINGKEY_USING_APACE_IMPL, 1),
+                         ASCENDC_TPL_BOOL_SEL(TILINGKEY_SHORT_COUNTS, 0),
                          ASCENDC_TPL_TILING_STRUCT_SEL(AlltoAllvGmmTilingData)),
 ); // AlltoAllvGroupedMatMul
 #else
@@ -88,13 +101,22 @@ ASCENDC_TPL_SEL(
                          ASCENDC_TPL_UINT_SEL(TILINGKEY_COMM_MODE, ASCENDC_TPL_UI_LIST, TILINGKEY_TPL_CCU,
                                               TILINGKEY_TPL_AICPU),
                          ASCENDC_TPL_BOOL_SEL(TILINGKEY_USING_APACE_IMPL, 0),
+                         ASCENDC_TPL_BOOL_SEL(TILINGKEY_SHORT_COUNTS, 0),
                          ASCENDC_TPL_TILING_STRUCT_SEL(AlltoAllvGmmTilingData)),
+    ASCENDC_TPL_ARGS_SEL(ASCENDC_TPL_KERNEL_TYPE_SEL(A2AVGMM_LEGACY_KERNEL_TYPE),
+                         ASCENDC_TPL_BOOL_SEL(TILINGKEY_GMM_WEIGHT_TRANSPOSE, 0, 1),
+                         ASCENDC_TPL_BOOL_SEL(TILINGKEY_MM_WEIGHT_TRANSPOSE, 0, 1),
+                         ASCENDC_TPL_UINT_SEL(TILINGKEY_COMM_MODE, ASCENDC_TPL_UI_LIST, TILINGKEY_TPL_AICPU),
+                         ASCENDC_TPL_BOOL_SEL(TILINGKEY_USING_APACE_IMPL, 0),
+                         ASCENDC_TPL_BOOL_SEL(TILINGKEY_SHORT_COUNTS, 1),
+                         ASCENDC_TPL_TILING_STRUCT_SEL(AlltoAllvGmmShortTilingData)),
     // AIV 使用完整 AIV tiling 结构
     ASCENDC_TPL_ARGS_SEL(ASCENDC_TPL_KERNEL_TYPE_SEL(A2AVGMM_LEGACY_KERNEL_TYPE),
                          ASCENDC_TPL_BOOL_SEL(TILINGKEY_GMM_WEIGHT_TRANSPOSE, 0, 1),
                          ASCENDC_TPL_BOOL_SEL(TILINGKEY_MM_WEIGHT_TRANSPOSE, 0, 1),
                          ASCENDC_TPL_UINT_SEL(TILINGKEY_COMM_MODE, ASCENDC_TPL_UI_LIST, TILINGKEY_TPL_AIV),
                          ASCENDC_TPL_BOOL_SEL(TILINGKEY_USING_APACE_IMPL, 0),
+                         ASCENDC_TPL_BOOL_SEL(TILINGKEY_SHORT_COUNTS, 0),
                          ASCENDC_TPL_TILING_STRUCT_SEL(AlltoAllvGmmAivTilingData)),
 ); // AlltoAllvGroupedMatMul
 #endif

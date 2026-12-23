@@ -40,8 +40,9 @@ public:
         ProcessAiv(hcclOp_, taskTilingInfo_);
     }
 
+    template <typename TaskInfo>
     static __aicore__ inline void ProcessAic(ComputationOpType& computeOp, SharedComputationOpType& shareComputeOp,
-                                             const TaskTilingInfo* taskTilingInfo)
+                                             const TaskInfo* taskTilingInfo)
     {
         if ASCEND_IS_AIC {
             uint32_t e = taskTilingInfo->e;
@@ -62,7 +63,8 @@ public:
         }
     }
 
-    static __aicore__ inline void ProcessAiv(CommOpType& hcclOp, const TaskTilingInfo* taskTilingInfo)
+    template <typename TaskInfo>
+    static __aicore__ inline void ProcessAiv(CommOpType& hcclOp, const TaskInfo* taskTilingInfo)
     {
         if ASCEND_IS_AIV {
             uint32_t e = taskTilingInfo->e;
