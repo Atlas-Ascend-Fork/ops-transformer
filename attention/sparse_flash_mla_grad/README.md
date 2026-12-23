@@ -248,14 +248,14 @@
     <tr>
         <td>oriWinLeft</td>
         <td>属性</td>
-        <td>表示query和oriKvOptional计算中query对过去token计算的数量。</td>
+        <td>表示query在oriKvOptional中关注的过去token数量。仅在oriMaskMode=4时生效，取值为-1或非负整数。默认值-1表示左侧窗口无界。</td>
         <td>INT64</td>
         <td>-</td>
     </tr>
     <tr>
         <td>oriWinRight</td>
         <td>属性</td>
-        <td>表示query和oriKvOptional计算中query对未来token计算的数量。</td>
+        <td>表示query在oriKvOptional中关注的未来token数量。仅在oriMaskMode=4时生效，取值为-1或非负整数。默认值-1表示右侧窗口无界。</td>
         <td>INT64</td>
         <td>-</td>
     </tr>
@@ -318,7 +318,7 @@
     </tbody>
 </table>
 
-- <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：暂不支持oriTopkLengthOptional、cmpTopkLengthOptional、metadataOptional字段。
+- <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：暂不支持cmpTopkLengthOptional、metadataOptional字段。在SWA、CFA、SCFA场景下，oriWinLeft仅支持127，oriWinRight仅支持0。ori sparse场景（oriMaskMode=0）必须传入oriTopkLengthOptional，不校验滑窗参数。
 
 ## 约束说明
 

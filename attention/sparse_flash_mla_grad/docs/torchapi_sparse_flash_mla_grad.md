@@ -208,16 +208,16 @@ cann_ops_transformer.sparse_flash_mla_grad(
 
 - **cmp_mask_mode**（`int`）：可选参数，q和cmp_kv计算的mask模式。模式0 为不做mask操作；模式3 为rightDownCausal。数据类型支持`int`。
 
-- **ori_win_left**（`int`）：可选参数，q和ori_kv计算中q对过去token计算的数量。SWA、CFA、SCFA 仅支持取值127。ori sparse（`ori_mask_mode=0`）不使用滑窗，不校验该值。数据类型支持`int`。
+- **ori_win_left**（`int`）：可选参数，表示q在ori_kv中关注的过去token数量。仅在`ori_mask_mode=4`时生效，取值为-1或非负整数。默认值-1表示左侧窗口无界。
 
-- **ori_win_right**（`int`）：可选参数，q和ori_kv计算中q对未来token计算的数量。SWA、CFA、SCFA 仅支持取值0。ori sparse（`ori_mask_mode=0`）不使用滑窗，不校验该值。数据类型支持`int`。
+- **ori_win_right**（`int`）：可选参数，表示q在ori_kv中关注的未来token数量。仅在`ori_mask_mode=4`时生效，取值为-1或非负整数。默认值-1表示右侧窗口无界。
 
 - **layout_q**（`str`）：可选参数，q的数据排布格式。支持 "BSND"、"TND"。数据类型支持`string`。
 
 - **layout_kv**（`str`）：可选参数，ori_kv、cmp_kv的数据排布格式。支持 "BSND"、"TND"，当前必须与layout_q保持一致。数据类型支持`string`。
 
 <!-- npu="A3,910b" id6 -->
-- <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：暂不支持seqused_q、seqused_ori_kv、seqused_cmp_kv、cmp_topk_length、metadata参数。
+- <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：暂不支持seqused_q、seqused_ori_kv、seqused_cmp_kv、cmp_topk_length、metadata参数。在SWA、CFA、SCFA场景下，必须显式设置`ori_win_left=127`、`ori_win_right=0`。ori sparse场景（`ori_mask_mode=0`）不校验滑窗参数。
 <!-- end id6 -->
 
 ### sparse_flash_mla_grad_metadata

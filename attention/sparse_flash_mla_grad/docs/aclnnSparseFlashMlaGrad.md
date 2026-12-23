@@ -489,7 +489,7 @@ aclnnStatus aclnnSparseFlashMlaGrad(
         <td>oriWinLeft（int64_t）</td>
             <td>输入</td>
             <td>表示query和oriKvOptional计算中query对过去token计算的数量。</td>
-            <td>滑窗模式取值为127或-1，具体支持情况见表下说明。ori sparse（oriMaskMode=0）不使用滑窗，不校验该值。</td>
+            <td>仅在oriMaskMode=4时生效，取值为-1或非负整数。默认值-1表示左侧窗口无界。</td>
             <td>INT64</td>
             <td>-</td>
             <td>-</td>
@@ -499,7 +499,7 @@ aclnnStatus aclnnSparseFlashMlaGrad(
         <td>oriWinRight（int64_t）</td>
             <td>输入</td>
             <td>表示query和oriKvOptional计算中query对未来token计算的数量。</td>
-            <td>滑窗模式取值为0或-1，具体支持情况见表下说明。ori sparse（oriMaskMode=0）不使用滑窗，不校验该值。</td>
+            <td>仅在oriMaskMode=4时生效，取值为-1或非负整数。默认值-1表示右侧窗口无界。</td>
             <td>INT64</td>
             <td>-</td>
             <td>-</td>
@@ -609,17 +609,18 @@ aclnnStatus aclnnSparseFlashMlaGrad(
     </table>
 
     <!-- npu="950" id18 -->
-    - <term>Ascend 950PR&950DT系列产品</term>：必须传入metadataOptional。oriMaskMode=4时，oriWinLeft支持127或-1，oriWinRight支持0或-1。默认值-1表示对应一侧的窗口无界。
+    - <term>Ascend 950PR&950DT系列产品</term>：必须传入metadataOptional。
     <!-- end id18 -->
 
     <!-- npu="960" id19 -->
-    - <term>Ascend 960DT系列产品</term>：必须传入metadataOptional。oriMaskMode=4时，oriWinLeft支持127或-1，oriWinRight支持0或-1。默认值-1表示对应一侧的窗口无界。
+    - <term>Ascend 960DT系列产品</term>：必须传入metadataOptional。
     <!-- end id19 -->
 
     <!-- npu="A3,910b" id8 -->
-    - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：暂不支持cmpTopkLengthOptional、metadataOptional字段。
-    - <term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>：在SWA、CFA、SCFA场景下，oriWinLeft仅支持127，oriWinRight仅支持0。
-    - <term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>：oriMaskMode=0时支持对oriKvOptional做Topk稀疏计算。此时必须传入oriTopkLengthOptional，cmpKvOptional、cmpSparseIndicesOptional、cmpTopkLengthOptional和cmpResidualKvOptional须为空，dOriKvOutOptional与oriKvOptional的shape相同。该场景不产出oriSoftmaxL1NormOptional，需传空。
+    - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：
+      - 暂不支持cmpTopkLengthOptional、metadataOptional字段。
+      - 在SWA、CFA、SCFA场景下，oriMaskMode仅支持4，oriWinLeft仅支持127，oriWinRight仅支持0。
+      - ori sparse场景（oriMaskMode=0）支持对oriKvOptional做Topk稀疏计算，不校验滑窗参数。此时必须传入oriTopkLengthOptional，cmpKvOptional、cmpSparseIndicesOptional、cmpTopkLengthOptional和cmpResidualKvOptional须为空，dOriKvOutOptional与oriKvOptional的shape相同。该场景不产出oriSoftmaxL1NormOptional，需传空。
     <!-- end id8 -->
 
 - **返回值：**

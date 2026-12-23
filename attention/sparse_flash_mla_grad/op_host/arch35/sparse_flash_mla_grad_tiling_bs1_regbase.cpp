@@ -667,13 +667,9 @@ ge::graphStatus SparseFlashMlaGradTilingBs1Regbase::GetOriWinToken(int64_t oriMa
 
     auto oriWinLeft = *context_->GetAttrs()->GetAttrPointer<int64_t>(static_cast<size_t>(AttrIndex::ORI_WIN_LEFT));
     auto oriWinRight = *context_->GetAttrs()->GetAttrPointer<int64_t>(static_cast<size_t>(AttrIndex::ORI_WIN_RIGHT));
-    OP_CHECK_IF((oriWinLeft != -1 && oriWinLeft != 127) || (oriWinRight != -1 && oriWinRight != 0),
-                OP_LOGE_FOR_INVALID_VALUES_WITH_REASON(opName, "ori_win_left, ori_win_right",
-                                                       std::to_string(oriWinLeft) + ", " + std::to_string(oriWinRight),
-                                                       "Left must be 127 or -1 and right must be 0 or -1."),
-                return ge::GRAPH_FAILED);
-    oriWinLeft = oriWinLeft == -1 ? INT32_MAX : oriWinLeft;
-    oriWinRight = oriWinRight == -1 ? INT32_MAX : oriWinRight;
+    if (CheckAndNormalizeOriWindows(opName, oriWinLeft, oriWinRight) != ge::GRAPH_SUCCESS) {
+        return ge::GRAPH_FAILED;
+    }
     baseParams_->set_oriWinLeft(oriWinLeft);
     baseParams_->set_oriWinRight(oriWinRight);
     return ge::GRAPH_SUCCESS;

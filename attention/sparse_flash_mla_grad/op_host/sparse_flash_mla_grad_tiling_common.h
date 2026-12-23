@@ -72,6 +72,20 @@ inline ge::graphStatus CheckLayouts(const char* opName, const char* layoutQ, con
     return ge::GRAPH_SUCCESS;
 }
 
+inline ge::graphStatus CheckAndNormalizeOriWindows(const char* opName, int64_t& oriWinLeft, int64_t& oriWinRight)
+{
+    if (oriWinLeft < -1 || oriWinRight < -1) {
+        OP_LOGE_FOR_INVALID_VALUES_WITH_REASON(opName, "ori_win_left, ori_win_right",
+                                               std::to_string(oriWinLeft) + ", " + std::to_string(oriWinRight),
+                                               "Each window size must be -1 or a nonnegative integer.");
+        return ge::GRAPH_FAILED;
+    }
+    // Sequence lengths are int32. Bound the offsets before adding them to token indices.
+    oriWinLeft = (oriWinLeft == -1 || oriWinLeft > INT32_MAX) ? INT32_MAX : oriWinLeft;
+    oriWinRight = (oriWinRight == -1 || oriWinRight > INT32_MAX) ? INT32_MAX : oriWinRight;
+    return ge::GRAPH_SUCCESS;
+}
+
 enum class InputLayout : uint32_t {
     BSH = 0,
     SBH = 1,

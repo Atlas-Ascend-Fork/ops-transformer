@@ -469,7 +469,7 @@ aclnnStatus aclnnSparseFlashMlaGrad(
         <td>oriWinLeft (int64_t)</td>
             <td>Input</td>
             <td>Indicates the number of past tokens that query attends to in the computation of query and oriKvOptional.</td>
-            <td>The sliding window accepts 127 or -1, depending on the product. In ori sparse mode (oriMaskMode=0), this parameter is ignored.</td>
+            <td>This parameter takes effect only when oriMaskMode=4. Specify -1 or a nonnegative integer. The default value of -1 leaves the left side of the window unbounded.</td>
             <td>INT64</td>
             <td>-</td>
             <td>-</td>
@@ -479,7 +479,7 @@ aclnnStatus aclnnSparseFlashMlaGrad(
         <td>oriWinRight (int64_t)</td>
             <td>Input</td>
             <td>Indicate the number of future tokens that query attends to in the computation of query and oriKvOptional.</td>
-            <td>The sliding window accepts 0 or -1, depending on the product. In ori sparse mode (oriMaskMode=0), this parameter is ignored.</td>
+            <td>This parameter takes effect only when oriMaskMode=4. Specify -1 or a nonnegative integer. The default value of -1 leaves the right side of the window unbounded.</td>
             <td>INT64</td>
             <td>-</td>
             <td>-</td>
@@ -583,17 +583,18 @@ aclnnStatus aclnnSparseFlashMlaGrad(
     </table>
 
     <!-- npu="950" id18 -->
-    - <term>Ascend 950PR&950DT products</term>: metadataOptional is required. When oriMaskMode=4, oriWinLeft accepts 127 or -1 and oriWinRight accepts 0 or -1. The default value of -1 means the window is unbounded on that side.
+    - <term>Ascend 950PR&950DT products</term>: metadataOptional is required.
     <!-- end id18 -->
 
     <!-- npu="960" id19 -->
-    - <term>Ascend 960DT products</term>: metadataOptional is required. When oriMaskMode=4, oriWinLeft accepts 127 or -1 and oriWinRight accepts 0 or -1. The default value of -1 means the window is unbounded on that side.
+    - <term>Ascend 960DT products</term>: metadataOptional is required.
     <!-- end id19 -->
 
     <!-- npu="A3,910b" id8 -->
-    - <term>Atlas A2 products</term>, <term>Atlas A3 products</term>: The cmpTopkLengthOptional and metadataOptional fields are not supported currently.
-    - <term>Atlas A3 products</term>, <term>Atlas A2 products</term>: For SWA, CFA, and SCFA, oriWinLeft must be 127 and oriWinRight must be 0.
-    - <term>Atlas A3 products</term>, <term>Atlas A2 products</term>: When oriMaskMode=0, Topk sparse computation is supported for oriKvOptional. In this case, oriTopkLengthOptional must be passed in, and cmpKvOptional, cmpSparseIndicesOptional, cmpTopkLengthOptional, and cmpResidualKvOptional must be empty. The shape of dOriKvOutOptional must be the same as that of oriKvOptional. This use case does not produce oriSoftmaxL1NormOptional, which must be empty.
+    - <term>Atlas A2 products</term>, <term>Atlas A3 products</term>:
+      - The cmpTopkLengthOptional and metadataOptional fields are not supported currently.
+      - For SWA, CFA, and SCFA, oriMaskMode must be 4, oriWinLeft must be 127, and oriWinRight must be 0.
+      - In ori sparse mode (oriMaskMode=0), the operator performs TopK sparse computation on oriKvOptional without checking either window size. oriTopkLengthOptional is required, and cmpKvOptional, cmpSparseIndicesOptional, cmpTopkLengthOptional, and cmpResidualKvOptional must be empty. The shape of dOriKvOutOptional must be the same as that of oriKvOptional. This use case does not produce oriSoftmaxL1NormOptional, which must be empty.
     <!-- end id8 -->
 
 - **Return value**

@@ -210,16 +210,16 @@ cann_ops_transformer.sparse_flash_mla_grad(
 
 - **cmp_mask_mode** (`int`): Optional parameter. Mask mode for the computation between q and cmp_kv. Mode 0: no mask operation; mode 3: rightDownCausal. Data type `int` is supported.
 
-- **ori_win_left** (`int`): Optional parameter. Number of past tokens computed by q in the computation between q and ori_kv. For SWA, CFA, and SCFA, only the value 127 is supported. In the ori sparse case (`ori_mask_mode=0`), the sliding window is not used and this value is not checked. Data type `int` is supported.
+- **ori_win_left** (`int`): Optional parameter. Number of past tokens that q attends to in ori_kv. This parameter takes effect only when `ori_mask_mode=4`. Specify -1 or a nonnegative integer. The default value of -1 leaves the left side of the window unbounded.
 
-- **ori_win_right** (`int`): Optional parameter. Number of future tokens computed by q in the computation between q and ori_kv. For SWA, CFA, and SCFA, only the value 0 is supported. In the ori sparse case (`ori_mask_mode=0`), the sliding window is not used and this value is not checked. Data type `int` is supported.
+- **ori_win_right** (`int`): Optional parameter. Number of future tokens that q attends to in ori_kv. This parameter takes effect only when `ori_mask_mode=4`. Specify -1 or a nonnegative integer. The default value of -1 leaves the right side of the window unbounded.
 
 - **layout_q** (`str`): Optional parameter. Data layout format of q. Supports "BSND" and "TND". Data type `str` is supported.
 
 - **layout_kv** (`str`): Optional parameter. Data layout format of ori_kv and cmp_kv. Supports "BSND" and "TND". Currently must keep consistent with layout_q. Data type `str` is supported.
 
 <!-- npu="A3,910b" id6 -->
-- <term>Atlas A2 products</term>, <term>Atlas A3 products</term>: The seqused_q, seqused_ori_kv, seqused_cmp_kv, cmp_topk_length, and metadata parameters are not supported yet.
+- <term>Atlas A2 products</term>, <term>Atlas A3 products</term>: The seqused_q, seqused_ori_kv, seqused_cmp_kv, cmp_topk_length, and metadata parameters are not supported yet. For SWA, CFA, and SCFA, explicitly set `ori_win_left` to 127 and `ori_win_right` to 0. In ori sparse mode (`ori_mask_mode=0`), neither window size is checked.
 <!-- end id6 -->
 
 ### sparse_flash_mla_grad_metadata

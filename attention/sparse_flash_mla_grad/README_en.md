@@ -250,14 +250,14 @@ English | [简体中文](./README.md)
     <tr>
         <td>oriWinLeft</td>
         <td>Attribute</td>
-        <td>Number of past tokens computed by query in the computation between query and oriKvOptional.</td>
+        <td>Number of past tokens that query attends to in oriKvOptional. This parameter takes effect only when oriMaskMode=4. Specify -1 or a nonnegative integer. The default value of -1 leaves the left side of the window unbounded.</td>
         <td>INT64</td>
         <td>-</td>
     </tr>
     <tr>
         <td>oriWinRight</td>
         <td>Attribute</td>
-        <td>Number of future tokens computed by query in the computation between query and oriKvOptional.</td>
+        <td>Number of future tokens that query attends to in oriKvOptional. This parameter takes effect only when oriMaskMode=4. Specify -1 or a nonnegative integer. The default value of -1 leaves the right side of the window unbounded.</td>
         <td>INT64</td>
         <td>-</td>
     </tr>
@@ -320,7 +320,7 @@ English | [简体中文](./README.md)
     </tbody>
 </table>
 
-- <term>Atlas A2 products</term>, <term>Atlas A3 products</term>: The oriTopkLengthOptional, cmpTopkLengthOptional, and metadataOptional fields are not supported yet.
+- <term>Atlas A2 products</term>, <term>Atlas A3 products</term>: The cmpTopkLengthOptional and metadataOptional fields are not supported. For SWA, CFA, and SCFA, oriWinLeft must be 127 and oriWinRight must be 0. In ori sparse mode (oriMaskMode=0), oriTopkLengthOptional is required and neither window size is checked.
 
 ## Constraints
 
