@@ -206,7 +206,7 @@ def test_scale_requires_no_grad():
 
 
 def test_arch35_native_export_coverage(monkeypatch):
-    """核对完整导出的四类规格和去重结果，避免分批准备遗漏模板。"""
+    """核对完整导出的各类规格和去重结果，避免分批准备遗漏模板。"""
     requests = []
     factory = main._compile_native
 
@@ -216,27 +216,77 @@ def test_arch35_native_export_coverage(monkeypatch):
 
     monkeypatch.setattr(main, "_compile_native", capture)
     main.export_mega_recurrent_kda()
-    assert len(requests) == len(set(requests)) == 376
+    assert len(requests) == len(set(requests)) == 382
     assert Counter(args[0] for args, _ in requests) == {
         "fixed": 18,
         "window": 237,
+        "window_aux24": 6,
         "h7168": 25,
         "mxfp8": 96,
     }
 
 
 def test_h4096_tp4_export_specs():
-    """N16 只增加低秩 TH 的六个动态规格，不按 batch 特化。"""
+    """两条低秩 TH 路径都应覆盖三种卷积布局和两种前缀类型。"""
     specs = [s for s in main._native_specs() if s["heads"] == 16]
-    assert len(specs) == 6
+    assert len(specs) == 12
     for spec in specs:
-        assert spec["path"] == "window" and spec["hidden_size"] == 4096
+        assert spec["hidden_size"] == 4096
         assert spec["low_rank_gate"] and not spec.get("uniform", False)
-    assert {(s["conv_rank"], s["cu_dtype"]) for s in specs} == {
-        (rank, dtype)
+    assert {(s["path"], s["conv_rank"], s["cu_dtype"]) for s in specs} == {
+        (path, rank, dtype)
+        for path in ("window", "window_aux24")
         for rank in (2, 3, 4)
         for dtype in (main.dtypes.int32, main.dtypes.int64)
     }
+
+
+@pytest.mark.parametrize(
+    "batch, length, cores, path",
+    [
+        (4, 6, 28, "window_aux24"),
+        (4, 6, 32, "window"),
+        (4, 5, 28, "window"),
+        (6, 4, 28, "window"),
+    ],
+)
+@pytest.mark.parametrize("layout", ["flat", "shared", "per_head"])
+@pytest.mark.parametrize("cu_dtype", ["int32", "int64"])
+def test_h4096_tp4_runtime_key_is_exported(
+    monkeypatch, batch, length, cores, path, layout, cu_dtype
+):
+    """通过实际分发入口核对缓存键，包括 28 核特化和普通窗口边界。"""
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1]))
+    from assets.impl import inputs
+
+    config = dict(
+        layout="TH",
+        H=4096,
+        N=16,
+        B=batch,
+        S=length,
+        lengths=[length] * batch,
+        blocks=batch + 1,
+        L=8,
+        capacity=6,
+        low_rank_gate=True,
+        conv_weight_layout=layout,
+        cu_dtype=cu_dtype,
+    )
+    args = inputs.make(config, device="meta")[0]
+    bind = main._compile_native.bind_call
+    exported = [bind(**s) for s in main._native_specs() if s["heads"] == 16]
+    requests = []
+
+    def capture(*args, **kwargs):
+        requests.append(bind(*args, **kwargs))
+        return lambda *tensors: None
+
+    monkeypatch.setattr(main, "_compile_native", capture)
+    main._execute_unified_variable(args, 16, cores)
+    (request,) = requests
+    assert request[0][0] == path
+    assert request in exported
 
 
 def test_h4096_tp4_input_and_dispatch(monkeypatch):
@@ -266,7 +316,7 @@ def test_h4096_tp4_input_and_dispatch(monkeypatch):
         InputValidation.validate_inputs(args)
 
 
-# H7168 Native exports
+# Native export contracts
 @pytest.fixture
 def sequence(monkeypatch):
     name = "_integrated_s16_contract"
@@ -307,7 +357,8 @@ def _request_runtime_handles(sequence):
                 sequence._compile_native("h7168", heads, 7168, False, dtype, len(shape))
 
 
-def test_h7168_native_exports_match_runtime_schedules(sequence, monkeypatch):
+@pytest.fixture
+def native_contracts(sequence, monkeypatch):
     from cannbotdsl.aot.collection import observe
     from cannbotdsl.core.compiler import builder
     from cannbotdsl.core.contracts.codec import contract_digest
@@ -318,7 +369,7 @@ def test_h7168_native_exports_match_runtime_schedules(sequence, monkeypatch):
     def compile_only(function, *_args, bound_call, **_kwargs):
         if function.__module__ == sequence.__package__ + ".mega_recurrent_kda_kernel":
             receiver = bound_call.trace_arguments[bound_call.receiver_parameter]
-            key = (function.__name__, contract_digest(bound_call.contract))
+            key = (function.__name__, contract_digest(bound_call.contract)[:32])
             assert key not in contracts, f"Duplicate Native symbol and contract {key}"
             contracts[key] = dict(vars(receiver))
         return types.SimpleNamespace(
@@ -330,6 +381,22 @@ def test_h7168_native_exports_match_runtime_schedules(sequence, monkeypatch):
         )
 
     monkeypatch.setattr(builder, "compile_to_artifact", compile_only)
+    return contracts
+
+
+def test_h4096_tp4_native_symbols_are_unique(sequence, native_contracts):
+    """普通窗口和 24 行特化共用 run，必须生成不同的 Native 符号。"""
+    for spec in sequence._native_specs():
+        if spec["heads"] == 16:
+            sequence._compile_native(**spec)
+    assert Counter(item["aux24"] for item in native_contracts.values()) == {
+        False: 6,
+        True: 6,
+    }
+
+
+def test_h7168_native_exports_match_runtime_schedules(sequence, native_contracts):
+    contracts = native_contracts
     for spec in sequence._h7168_specs():
         sequence._compile_native(**spec)
     sequence._compile_native.cache_clear()
@@ -404,6 +471,7 @@ def installed_runtime():
     with pytest.MonkeyPatch.context() as patch:
         patch.syspath_prepend(str(Path(__file__).resolve().parents[1]))
         patch.setenv("CANNBOTDSL_NATIVE_BINARY_MODE", "require")
+        patch.setenv("CANNBOTDSL_BINARY_MODE", "require")
         import cannbotdsl
         from assets.mega_recurrent_kda_spec import adapter as runtime
 
@@ -441,6 +509,26 @@ def test_installed_custom_precision(installed_runtime, batch, gate_mode):
 def test_h4096_tp4_precision(installed_runtime, batch):
     """核对低秩 Gate 的 TP4 分片及实际写入的回放记录。"""
     _check_installed_precision(installed_runtime, 16, "low_rank", batch)
+
+
+@pytest.mark.npu
+@torch.inference_mode()
+def test_h4096_tp4_aux24_native_precision(installed_runtime):
+    """模型 B=1 对应四条 S6 序列，在独立流上验证 28 核 Native 特化。"""
+    inputs, peer, torch_npu, module, _ = installed_runtime
+    ref = torch.empty(0, device="npu")
+    impl = module._implementation_for_device(ref)
+    if impl.resolve_core_count(ref) < 28:
+        pytest.skip("The TP4 auxiliary window requires 28 Cube cores")
+    stream = torch.npu.Stream()
+    torch.npu.set_stream_limit(stream, cube_num=28, vector_num=56)
+    try:
+        with torch.npu.stream(stream):
+            assert impl.resolve_core_count(ref) == 28
+            runtime = inputs, peer, torch_npu, module, stream
+            _check_installed_precision(runtime, 16, "low_rank", 4)
+    finally:
+        torch.npu.reset_stream_limit(stream)
 
 
 def test_h4096_capture_shape_checks(monkeypatch):

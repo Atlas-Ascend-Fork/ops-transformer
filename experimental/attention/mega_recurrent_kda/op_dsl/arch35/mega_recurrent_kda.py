@@ -547,7 +547,14 @@ def _s6_can_use_direct_input(plan):
 
 
 def _compile_window(
-    heads, hidden_size, uniform, cu_dtype, conv_rank, low_rank_gate=False, s6_batch=0
+    heads,
+    hidden_size,
+    uniform,
+    cu_dtype,
+    conv_rank,
+    low_rank_gate=False,
+    s6_batch=0,
+    aux24=False,
 ):
     # 按序列布局和S6计划生成动态输入规格并编译。
     conv_shape = conv_weight_shape(heads, conv_rank)
@@ -557,6 +564,11 @@ def _compile_window(
         "workspace_rows", min=PROJ_TILE_M, max=TH_WINDOW_ROWS, multiple_of=PROJ_TILE_M
     )
     batch_size = cannbotdsl.Dim("batch", min=1)
+    if aux24:
+        # 两个窗口共用 run 入口，需在调用契约中区分特化形状，避免 Native 符号重名。
+        # 保留动态轴和设备侧 cu 检查，图回放时仍可改变各序列的实际长度。
+        token_count = cannbotdsl.Dim("tokens", min=24, max=24)
+        batch_size = cannbotdsl.Dim("batch", min=4, max=4)
     direct_input = _s6_can_use_direct_input(s6_plan)
     live_rows = 0
     if (
@@ -658,7 +670,9 @@ def _compile_window(
     )
     # 通用序列路径无需 S6 计划，专用路径则按计划选择内核及其行块参数。
     if s6_plan is None:
-        program = VariableLengthMegaKernel(heads, hidden_size, uniform, low_rank_gate)
+        program = VariableLengthMegaKernel(
+            heads, hidden_size, uniform, low_rank_gate, aux24
+        )
         return cannbotdsl.compile(program.run, *specs)
     kernel_args = (heads, hidden_size, uniform, low_rank_gate)
     if s6_plan.tile_rows:
@@ -818,8 +832,18 @@ def _execute_unified_variable(arguments, heads, cores):
         gate_a = arguments["decay_projection_a_weight"]
         gate_b = arguments["decay_projection_b_weight"]
         gate = arguments["output_gate_projection_weight"]
+    # 特化形状必须与 _compile_window 的 Native 契约一致。
+    aux24 = (
+        hidden_size == H4096
+        and heads == H4096_TP4_HEADS
+        and low_rank_gate
+        and cores == 28
+        and x.shape[0] == 24
+        and indices.numel() == 4
+        and not uniform_length
+    )
     handle = _compile_native(
-        "window",
+        "window_aux24" if aux24 else "window",
         heads,
         hidden_size,
         bool(uniform_length),
@@ -1368,9 +1392,16 @@ def _compile_native(
     """下发与导出共用同一个缓存入口。每次调用只编译一个 Native 规格。"""
     if path == "fixed":
         return _compile_fixed(heads, sequence, hidden_size, layout)
-    if path == "window":
+    if path in ("window", "window_aux24"):
         return _compile_window(
-            heads, hidden_size, uniform, cu_dtype, conv_rank, low_rank_gate, s6_batch
+            heads,
+            hidden_size,
+            uniform,
+            cu_dtype,
+            conv_rank,
+            low_rank_gate,
+            s6_batch,
+            path == "window_aux24",
         )
     if path == "h7168":
         return _compile_h7168(
@@ -1495,17 +1526,18 @@ def _native_specs():
                     window, hidden_size=H7168, cu_dtype=dtype, low_rank_gate=True
                 )
     yield from _mxfp8_specs()
-    # H4096 TP4 使用变长 TH 窗口，所有批量共享同一组低秩门控规格。
-    for rank in (2, 3, 4):
-        for dtype in (dtypes.int32, dtypes.int64):
-            yield dict(
-                path="window",
-                heads=H4096_TP4_HEADS,
-                hidden_size=H4096,
-                cu_dtype=dtype,
-                conv_rank=rank,
-                low_rank_gate=True,
-            )
+    # 28 核的 24 行低秩窗口使用独立缓存键，两条路径均需覆盖全部卷积秩和索引类型。
+    for path in ("window", "window_aux24"):
+        for rank in (2, 3, 4):
+            for dtype in (dtypes.int32, dtypes.int64):
+                yield dict(
+                    path=path,
+                    heads=H4096_TP4_HEADS,
+                    hidden_size=H4096,
+                    cu_dtype=dtype,
+                    conv_rank=rank,
+                    low_rank_gate=True,
+                )
 
 
 @export("mega_recurrent_kda")

@@ -985,7 +985,7 @@ class ConvBlockS6(_ConvWeightLoader):
             state_indices.shape[0], batch_start, batch_stride
         )
         start_row = (first_batch + batch_start) * 6 - window_start
-        if const_expr(self.single_aiv and state_indices.shape[0] <= self.block_size):
+        if const_expr(self.single_aiv) and batch_count == self.block_size:
             source = from_tensor(
                 projection.flatten()[
                     start_row * state_width + channel_idx * HEAD_DIM :
@@ -2791,6 +2791,7 @@ class SequenceRecurrentStage:
         uniform_length=0,
         head_begin=0,
         head_end=0,
+        interleave_b4=False,
     ):
         # 按序列边界和状态槽逐头执行递推。
         if const_expr(self.use_s6_bulk_replay):
@@ -2848,8 +2849,13 @@ class SequenceRecurrentStage:
                         )
                     )
             for item in range(first, limit, step):
-                batch = item // self.heads
-                head = item % self.heads
+                # B4 S6 专用路径按头交错四条序列，首轮 56 个任务完整发布头 0..13。
+                if const_expr(interleave_b4):
+                    batch = item % 4
+                    head = item // 4
+                else:
+                    batch = item // self.heads
+                    head = item % self.heads
                 slot = dtypes.int64(indices[batch])
                 # 定长请求可直接由序号推导起止行，变长请求需要查相邻两个偏移。
                 if const_expr(self.use_fixed_seq_len):

@@ -4,7 +4,7 @@ All suites use `torch.ops.cann_ops_transformer.mega_recurrent_kda` and the same 
 
 [简体中文](README.md)
 
-TTK uses the CSV catalogues for each architecture. The default [arch35](cases/arch35/) catalogue contains 832 distinct Mega cases.
+The five [arch35](cases/arch35/) CSV files contain 832 distinct Mega cases.
 
 | Suite | Cases |
 |---|---:|
@@ -14,7 +14,7 @@ TTK uses the CSV catalogues for each architecture. The default [arch35](cases/ar
 | STC | 43 |
 | Performance shapes | 202 |
 
-The cases cover BSH and TH, S4/S8 and variable-length routing, paged storage and strides, invalid-input atomicity and graph capture. H7168 performance shapes use BSH for TP4, TP8 and TP16 and model batches 1 through 16 and 32. All five CSVs on each architecture use `cores=0`, which selects the largest AIC/AIV quota available on the current stream. The C64 prefix in historical IDs does not set the quota. arch35 selects the fixed-length schedule when the shape and quota support it.
+The cases cover BSH and TH, S4/S8 and variable-length routing, paged storage and strides, invalid-input atomicity and graph capture. H7168 performance shapes use BSH for TP4, TP8 and TP16 and model batches 1 through 16 and 32. All five CSVs use `cores=0`, which selects the largest AIC/AIV quota available on the current stream. The C64 prefix in historical IDs does not set the quota. arch35 selects the fixed-length schedule when the shape and quota support it.
 
 H4096 uses TH, S6 and low-rank Gate with model batches 1 through 50 for both N64 (TP1) and N16 (TP4). The actual batch equals model batch × TP, and the token count equals actual batch × 6. These rows append two Gate weights to the original 19 tensor slots.
 
@@ -27,11 +27,7 @@ TTK allocates the declared inputs for every suite. The input hook fills the view
 The `tensor_formats` column declares ND or FRACTAL_NZ. TTK casts the declared weights on-device.
 `input_data_ranges` declares allowed numeric bounds. The input hook reads distribution parameters from `attributes.case_config.input_specs` and checks the generated values against those bounds.
 
-### arch92 catalogue
-
-Enter `tests/assets/cases/arch92` to select the [arch92](cases/arch92/) Mega-only cases. The catalogue includes 7 redline, 182 interception, 45 STC, 398 generalization and 102 performance shapes. arch92 uses one AIV per AIC, selects the launch size using the current stream quota, and schedules uniform S4/S8 inputs according to shape, convolution weight layout and core quota.
-
-With CANN loaded and TTK installed, build from the repository root. The commands use the default vendor `custom` and default installation path. For arch92 replace `ascend950` with `ascend960dt` or `ascend960pr` to match the hardware. For an isolated installation, source `vendors/custom_transformer/bin/set_env.bash` under its installation path.
+With CANN loaded and TTK installed, build from the repository root. The commands use the default vendor `custom` and default installation path. For an isolated installation, source `vendors/custom_transformer/bin/set_env.bash` under its installation path.
 
 ```bash
 python3 -m pip install build
@@ -45,10 +41,6 @@ python3 -m pip install --no-deps --force-reinstall build_out/cann_ops_transforme
 # Run in tests/assets/cases/arch35
 python3 -m ttk e2e -i ttk_cases_redline.csv --plugin ../.. -t Decode_MegaKDA_4_24_24_8_8_128_L0_01 -a /tmp/m_test.csv
 python3 -m ttk e2e -i ttk_cases_redline.csv --plugin ../.. -t Decode_MegaKDA_4_24_24_8_8_128_L0_01
-
-# Run in tests/assets/cases/arch92
-python3 -m ttk e2e -i ttk_cases_redline.csv --plugin ../.. -t arch92-Decode_MegaKDA_4_24_24_8_8_128_L0_01 -a /tmp/m_test.csv
-python3 -m ttk e2e -i ttk_cases_redline.csv --plugin ../.. -t arch92-Decode_MegaKDA_4_24_24_8_8_128_L0_01
 ```
 
 Omit `-t` for the full suite. The `-a` option appends results. By default, TTK writes a result file in the current directory. Keep generated files out of commits. Existing XPU endpoints are reused. Otherwise a local service starts automatically and stops on normal exit. Validation with `--validate` does not start a service.
@@ -82,11 +74,9 @@ Zero-input cases declare their constant bounds. Replay pools use records_fill, i
 
 PERF-S4-TP4-MB01 has logical replay shapes [6,24,4,128] and backing shapes [12,24,4,128], [18,24,4,128] and [24,24,4,128]. Their axis-0 strides span 2, 3 and 4 contiguous slots. Both CPU and NPU allocate the complete declared backing and construct the strided views. Guards cover unselected blocks, inter-block gaps and the backing tail after the final logical block.
 
-The CPU FP32 and torch_npu references use the architecture in the `case_config` of each TTK case. The original arch35 cases omit the `architecture` field. The arch92 cases set it to `arch92`. The XPU service does not require `KDA_ARCH`. Both references compute their results independently of operator outputs and intermediate values. Fa uses the complete K reduction without four-segment merging or precision compensation.
+The arch35 cases omit the `architecture` field in `case_config`. The XPU service does not require `KDA_ARCH`. Both references compute their results independently of operator outputs and intermediate values. Fa uses the complete K reduction without four-segment merging or precision compensation.
 
-- arch35 retains its existing aligned path: QKV/Fa/Fb/Beta output tiles, padding, BF16 boundaries and explicit Conv/activation steps follow its schedule. These NPU projection tiles use full-K mm on 1 AIC/2 AIV; other small operators use the available stream quota.
-- arch92 follows the variable-length stages used by its public entry. All projections use 128-by-128 output tiles, globally pad M to a multiple of 128 and pad Beta output columns to 128. Each tile accumulates the complete K dimension before its declared storage cast. Each NPU reference tile uses 1 AIC/1 AIV.
-- arch92 Vector steps align the paired Conv multiply-adds, explicit SiLU/gates, two 64-element reduction segments, query scaling before reduction, state dot products after `decay*K`, state update multiply-adds and output RMSNorm order. Gate and output projections also use global M tiles rather than restarting GEMM per sequence.
+On arch35, the reference follows the operator schedule for QKV/Fa/Fb/Beta output tiles, padding, BF16 conversions and explicit Conv/activation steps. These NPU projection tiles use full-K mm on 1 AIC/2 AIV; other small operators use the available stream quota.
 
 This serial accuracy reference is not a parallel performance baseline. CPU and NPU retain their own reduction and transcendental implementations. Stage alignment does not guarantee bitwise equality or replace precision validation on the target architecture.
 

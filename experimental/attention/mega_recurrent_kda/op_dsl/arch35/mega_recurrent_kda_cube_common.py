@@ -1671,7 +1671,7 @@ class S4LowRankStage(LowRankDecayStage):
 class SequenceProjectionStage:
     """共用 Cube 投影，支持 BF16 输出和 FP32 原始 QKV。"""
 
-    def __init__(self):
+    def __init__(self, out_width=128):
         # 配置投影分块和矩阵乘所需的片上资源。
         self.a_l1 = RingBuffer(
             MemLoc.L1,
@@ -1681,7 +1681,7 @@ class SequenceProjectionStage:
             data_format="nd",
         )
         self.b_l1 = RingBuffer(
-            MemLoc.L1, dtypes.bfloat16, make_layout((128, 128)), depth=2
+            MemLoc.L1, dtypes.bfloat16, make_layout((out_width, 128)), depth=2
         )
         # 两级缓冲分别按搬运宽度和矩阵乘宽度准备，避免将整段 L1 数据同时展开到 L0。
         self.l0a = RingBuffer(
@@ -1701,6 +1701,64 @@ class SequenceProjectionStage:
             depth=1,
             data_format="nd",
         )
+
+    @jit
+    def project_half(self, c, x, weight, column, begin_k, end_k, resident=False):
+        for k_tile_idx in range(begin_k, end_k):
+            input_l1 = from_tensor(
+                self.a_l1.next_write(),
+                layout=make_layout((32, 128)),
+                data_format="nz",
+            )
+            mem_copy(input_l1, tile_slice(x, (32, 128), (0, k_tile_idx)))
+            if const_expr(resident):
+                weight_l1 = tile_slice(weight, (128, 128), (0, k_tile_idx - begin_k))
+            else:
+                weight_l1 = from_tensor(
+                    self.b_l1.next_write(),
+                    layout=make_layout((128, 128)),
+                    data_format="nz",
+                )
+                mem_copy(
+                    weight_l1, tile_slice(weight, (128, 128), (column, k_tile_idx))
+                )
+            input_l0a = from_tensor(
+                self.l0a.next_write(),
+                layout=make_layout((32, 128)),
+                data_format="nz",
+            )
+            weight_l0b = self.l0b.next_write()
+            mem_copy(input_l0a, input_l1)
+            mem_copy(weight_l0b, weight_l1)
+            matmul(c, input_l0a, weight_l0b, init=k_tile_idx == 0)
+
+    @jit
+    def project_half160(self, c, x, weight, column, begin_k, end_k, resident=False):
+        for kt in range(begin_k, end_k):
+            left = from_tensor(
+                self.a_l1.next_write(), layout=make_layout((32, 128)), data_format="nz"
+            )
+            mem_copy(left, tile_slice(x, (32, 128), (0, kt)))
+            if const_expr(resident):
+                right = tile_slice(weight, (160, 128), (0, kt - begin_k))
+            else:
+                right = self.b_l1.next_write()
+                mem_copy(right, tile_slice(weight, (160, 128), (column, kt)))
+            # K64 双缓冲，单槽不超过 32 KiB。
+            for ks in range(2):
+                a = from_tensor(
+                    self.l0a.next_write(),
+                    layout=make_layout((32, 64)),
+                    data_format="nz",
+                )
+                b = from_tensor(
+                    self.l0b.next_write(),
+                    layout=make_layout((160, 64)),
+                    data_format="nz",
+                )
+                mem_copy(a, tile_slice(left, (32, 64), (0, ks)))
+                mem_copy(b, tile_slice(right, (160, 64), (0, ks)))
+                matmul(c, a, b, init=kt == 0 and ks == 0)
 
     @jit
     def project_tile(self, out, x, weight, row, column, tile_rows=128):
@@ -1740,6 +1798,50 @@ class SequenceProjectionStage:
             self.project_tile(out, x, weight, row * 2, column, 64)
         else:
             self.project_tile(out, x, weight, row, column)
+
+    @jit
+    def project_direct_tile(self, out, x, weight, row, column, count, tile_rows=128):
+        # 计算指定行列位置的投影块。
+        c = from_tensor(
+            self.l0c.next_write(),
+            layout=make_layout((tile_rows, 128)),
+            data_format="nz",
+        )
+        for k_tile_idx in range(x.shape[1] // 128):
+            input_l1 = from_tensor(
+                self.a_l1.next_write(),
+                layout=make_layout((tile_rows, 128)),
+                data_format="nz",
+            )
+            weight_l1 = self.b_l1.next_write()
+            mem_copy(input_l1, tile_slice(x, (tile_rows, 128), (row, k_tile_idx)))
+            mem_copy(weight_l1, tile_slice(weight, (128, 128), (column, k_tile_idx)))
+            input_l0a = from_tensor(
+                self.l0a.next_write(),
+                layout=make_layout((tile_rows, 128)),
+                data_format="nz",
+            )
+            weight_l0b = self.l0b.next_write()
+            mem_copy(input_l0a, input_l1)
+            mem_copy(weight_l0b, weight_l1)
+            matmul(c, input_l0a, weight_l0b, init=k_tile_idx == 0)
+        first_out = row * tile_rows
+        valid = min(tile_rows, count - first_out)
+        mem_copy(
+            out[first_out : first_out + valid, column * 128 : column * 128 + 128],
+            c[0:valid, None],
+        )
+
+    @jit
+    def project_direct_valid(self, out, x, weight, row, column, count):
+        """在 128 行的物理槽内缩小尾块的矩阵乘，权重和 K 轴遍历顺序保持不变。"""
+        remaining = count - row * PROJ_TILE_M
+        if remaining <= 32:
+            self.project_direct_tile(out, x, weight, row * 4, column, count, 32)
+        elif remaining <= 64:
+            self.project_direct_tile(out, x, weight, row * 2, column, count, 64)
+        else:
+            self.project_direct_tile(out, x, weight, row, column, count)
 
     @jit
     def project(self, out, x, weight):

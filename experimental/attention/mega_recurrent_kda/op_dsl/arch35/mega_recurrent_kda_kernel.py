@@ -91,6 +91,8 @@ if __package__:
         S4BetaProjectionStage,
         S4ProjectionStage,
         SequenceProjectionStage,
+        ExperimentalCubeTile,
+        S6PairedLowRankStage,
     )
     from .mega_recurrent_kda_kernel_s4 import (
         S4DelayedGateSchedule,
@@ -108,6 +110,7 @@ if __package__:
         ConvOnChipS6Head48,
         ConvSequence,
         ConvWindowS6,
+        ConvBlockS6,
         H7168SequenceRecurrentStage,
         TP4SixRowStage,
         SequenceRecurrentStage,
@@ -141,6 +144,8 @@ else:
         S4BetaProjectionStage,
         S4ProjectionStage,
         SequenceProjectionStage,
+        ExperimentalCubeTile,
+        S6PairedLowRankStage,
     )
     from mega_recurrent_kda_kernel_s4 import (
         S4DelayedGateSchedule,
@@ -158,6 +163,7 @@ else:
         ConvOnChipS6Head48,
         ConvSequence,
         ConvWindowS6,
+        ConvBlockS6,
         H7168SequenceRecurrentStage,
         TP4SixRowStage,
         SequenceRecurrentStage,
@@ -1226,7 +1232,10 @@ class S6ReplayDecayStage(LowRankDecayStage):
 
 
 class VariableLengthMegaKernel:
-    def __init__(self, heads, hidden_size, use_fixed_seq_len, low_rank_gate=False):
+    def __init__(
+        self, heads, hidden_size, use_fixed_seq_len, low_rank_gate=False, aux24=False
+    ):
+        self.aux24 = aux24
         # 按头数和序列布局选择窗口行数及门控路径。
         self.heads = heads
         self.hidden_size = hidden_size
@@ -1239,6 +1248,16 @@ class VariableLengthMegaKernel:
         self.beta_width = (
             (heads + BETA_TILE_WIDTH - 1) // BETA_TILE_WIDTH
         ) * BETA_TILE_WIDTH
+
+    @jit
+    def _qkv_prefix(self, m, c):
+        # Charge Gate/Beta/Decay 2/1/2 projection slots. Decay wraps at m=10.
+        slots = 53 * m
+        quota = slots // 28 * c + max(0, c + slots % 28 - 28)
+        debit = (
+            2 * min(c, 3 * m) - min(max(0, c - m), m) + 2 * min(c, max(0, 3 * m - 28))
+        )
+        return quota - debit
 
     @jit
     def _next_projection_tile(self, rows, projection_index):
@@ -1316,7 +1335,13 @@ class VariableLengthMegaKernel:
             if (
                 x.shape[0] <= self.window_rows
                 and x.shape[0] == indices.shape[0] * 6
-                and get_block_num() == 32
+                and (
+                    get_block_num() == 32
+                    or (
+                        get_block_num() == 28
+                        and (x.shape[0] >= 48 and x.shape[0] <= 1200)
+                    )
+                )
             ):
                 six_rows = dtypes.int64(1)
                 for seq in range(indices.shape[0] + 1):
@@ -1363,9 +1388,25 @@ class VariableLengthMegaKernel:
 
             # M256 每窗覆盖 42 个完整 S6 请求，每核同时投影相邻两头，两个 AIV 各消费一个头。
             chip_windows = dtypes.int64(0)
-            if const_expr(self.tp4_low_rank) and six_rows == 1 and count >= 144:
+            if (
+                const_expr(self.tp4_low_rank)
+                and six_rows == 1
+                and count >= 144
+                and get_block_num() == 32
+            ):
                 chip_windows = (count + 251) // 252
             x_window = padded_x[0:rows, None]
+            copy_count = count
+            direct_qkv = dtypes.int64(0)
+            if const_expr(self.aux24):
+                if (
+                    dtypes.int64(cu[0]) == 0
+                    and dtypes.int64(cu[1]) == 6
+                    and dtypes.int64(cu[2]) == 12
+                    and dtypes.int64(cu[3]) == 18
+                    and dtypes.int64(cu[4]) == 24
+                ):
+                    direct_qkv = dtypes.int64(1)
             # Reserve the auxiliary cores only if at least one QKV producer remains.
             if (
                 const_expr(self.heads == 64 and self.low_rank_gate)
@@ -1399,67 +1440,192 @@ class VariableLengthMegaKernel:
                 global_sync_all()
                 onchip_rewind(reset_sync_id=True)
             else:
-                projection = SequenceProjectionStage()
-                # TP4 低秩投影互不依赖。把 QKV 的余数任务分给辅助投影之外的核。
                 if const_expr(self.low_rank_gate):
-                    if const_expr(
-                        self.hidden_size == H4096 and self.heads == H4096_TP4_HEADS
-                    ) and (get_block_num() == 32):
-                        blocks = rows // PROJ_TILE_M
-                        block = get_block_idx()
-                        columns = 3 * self.heads
-                        if chip_windows == 0:
-                            if blocks == 1:
-                                if block >= 3:
-                                    for column in range(
-                                        block - 3, columns, get_block_num() - 3
+                    # 单窗 24 行，辅助投影仍占用前 3 核，QKV 使用余下 25 核。
+                    if const_expr(self.aux24):
+                        front_ub = ExperimentalCubeTile(
+                            32, 256, 128, 64, 2, 2, 2, 2, 1, True, 0
+                        )
+                        ub_pair = RingBuffer(
+                            MemLoc.UB, dtypes.float32, make_layout((32, 128)), depth=1
+                        )
+                        ub_conv = ConvOnChipS6Head48()
+                        if direct_qkv == 1:
+                            if get_block_idx() >= 3 and get_block_idx() < 27:
+                                pair = get_block_idx() - 3
+                                acc_pair = from_tensor(
+                                    front_ub.accumulator_l0c.next_write(),
+                                    layout=make_layout((32, 256)),
+                                    data_format="nz",
+                                )
+                                front_ub.accumulate_tile(
+                                    acc_pair, x_window, wqkv, 0, pair, 0, 32
+                                )
+                                mem_copy(
+                                    ub_pair.next_write(), acc_pair.partition(dim=1)
+                                )
+                                ub_conv.convolve_fragment(
+                                    convolved,
+                                    ub_pair.next_read(),
+                                    conv,
+                                    window_indices,
+                                    window_accepted,
+                                    wc,
+                                    conv_stride,
+                                    self.heads,
+                                    (pair * 2 + get_subblock_id()) * HEAD_DIM,
+                                    HEAD_DIM,
+                                    0,
+                                )
+                        else:
+                            if get_block_idx() >= 3:
+                                for plain_col in range(get_block_idx() - 3, 24, 25):
+                                    front_ub.project_tile(
+                                        raw, x_window, wqkv, 0, plain_col
+                                    )
+                        cube_sync_all()
+                        vec_sync_all()
+                    else:
+                        projection = SequenceProjectionStage()
+                        if const_expr(
+                            self.hidden_size == H4096 and self.heads == H4096_TP4_HEADS
+                        ) and (
+                            get_block_num() == 32
+                            or (get_block_num() == 28 and rows == PROJ_TILE_M)
+                        ):
+                            blocks = rows // PROJ_TILE_M
+                            block = get_block_idx()
+                            columns = 3 * self.heads
+                            if chip_windows == 0:
+                                if blocks == 1:
+                                    if block >= 3:
+                                        for column in range(
+                                            block - 3, columns, get_block_num() - 3
+                                        ):
+                                            projection.project_valid_tile(
+                                                raw, x_window, wqkv, 0, column, count
+                                            )
+                                else:
+                                    # Gate、Beta、Decay 各领取 blocks 个任务，大窗口按核数取模。
+                                    first_qkv = (
+                                        block
+                                        + get_block_num()
+                                        - (3 * blocks) % get_block_num()
+                                    ) % get_block_num()
+                                    for task in range(
+                                        first_qkv, blocks * columns, get_block_num()
                                     ):
                                         projection.project_valid_tile(
-                                            raw, x_window, wqkv, 0, column, count
+                                            raw,
+                                            x_window,
+                                            wqkv,
+                                            task // columns,
+                                            task % columns,
+                                            count,
                                         )
-                            else:
-                                # Gate、Beta、Decay 各领取 blocks 个任务，大窗口按核数取模。
-                                first_qkv = (
-                                    block
-                                    + get_block_num()
-                                    - (3 * blocks) % get_block_num()
-                                ) % get_block_num()
-                                for task in range(
-                                    first_qkv, blocks * columns, get_block_num()
+                            cube_sync_all()
+                            vec_sync_all()
+                        elif (
+                            const_expr(
+                                self.hidden_size == H4096
+                                and self.heads == H4096_TP4_HEADS
+                            )
+                            and get_block_num() == 28
+                            and (count >= 144 and count <= 1200 and count != 264)
+                        ):
+                            nb = rows // PROJ_TILE_M
+                            lane_q = get_block_idx()
+                            if lane_q >= 3 * nb:
+                                for slot_q in range(
+                                    self._qkv_prefix(nb, lane_q),
+                                    self._qkv_prefix(nb, lane_q + 1),
                                 ):
                                     projection.project_valid_tile(
                                         raw,
                                         x_window,
                                         wqkv,
-                                        task // columns,
-                                        task % columns,
+                                        slot_q % nb,
+                                        slot_q // nb,
                                         count,
                                     )
-                        cube_sync_all()
-                        vec_sync_all()
-                    else:
-                        projection.project(raw[0:rows, None], x_window, wqkv)
-                        global_sync_all()
+                            cube_sync_all()
+                            vec_sync_all()
+                        elif (
+                            const_expr(
+                                self.hidden_size == H4096
+                                and self.heads == H4096_TP4_HEADS
+                            )
+                            and get_block_num() == 28
+                            and rows > PROJ_TILE_M
+                            and rows <= 3 * PROJ_TILE_M
+                        ):
+                            blocks = rows // PROJ_TILE_M
+                            block = get_block_idx()
+                            columns = 3 * self.heads
+                            # Gate、Beta、Decay 各占 blocks 个核，余下核承担 QKV。
+                            reserved = 3 * blocks
+                            if block >= reserved:
+                                if count == 264 and x.shape[0] == 264:
+                                    # B11, 19 QKV cores, six tiles each.
+                                    for local_idx in range(block - reserved, 114, 19):
+                                        task_id = local_idx
+                                        if local_idx >= 76:
+                                            task_id = local_idx + 20
+                                        projection.project_valid_tile(
+                                            raw,
+                                            x_window,
+                                            wqkv,
+                                            task_id // columns,
+                                            task_id % columns,
+                                            count,
+                                        )
+                                else:
+                                    for task in range(
+                                        block - reserved,
+                                        blocks * columns,
+                                        get_block_num() - reserved,
+                                    ):
+                                        projection.project_valid_tile(
+                                            raw,
+                                            x_window,
+                                            wqkv,
+                                            task // columns,
+                                            task % columns,
+                                            count,
+                                        )
+                            cube_sync_all()
+                            vec_sync_all()
+                        else:
+                            projection.project(raw[0:rows, None], x_window, wqkv)
+                            global_sync_all()
                     onchip_rewind(reset_sync_id=True)
-                    gate_projection = LowRankDecayStage(
-                        S4ProjectionStage(PROJ_TILE_M), self.heads
-                    )
-                    for tile in range(
-                        get_block_idx(), rows // PROJ_TILE_M, get_block_num()
-                    ):
-                        gate_projection.project(
-                            tile_slice(
-                                gate, (PROJ_TILE_M, self.heads * HEAD_DIM), (tile, 0)
-                            ),
-                            tile_slice(
-                                x_window, (PROJ_TILE_M, self.hidden_size), (tile, 0)
-                            ),
-                            wga,
-                            wgb,
-                            self.hidden_size // PROJ_TILE_K,
-                            get_subblock_id(),
+                    if const_expr(self.aux24):
+                        if get_block_idx() == 0:
+                            gate_projection_pair = S6PairedLowRankStage(32, self.heads)
+                            gate_projection_pair.project_pairs(gate, x_window, wga, wgb)
+                    else:
+                        gate_projection = LowRankDecayStage(
+                            S4ProjectionStage(PROJ_TILE_M), self.heads
                         )
+                        for tile in range(
+                            get_block_idx(), rows // PROJ_TILE_M, get_block_num()
+                        ):
+                            gate_projection.project(
+                                tile_slice(
+                                    gate,
+                                    (PROJ_TILE_M, self.heads * HEAD_DIM),
+                                    (tile, 0),
+                                ),
+                                tile_slice(
+                                    x_window, (PROJ_TILE_M, self.hidden_size), (tile, 0)
+                                ),
+                                wga,
+                                wgb,
+                                self.hidden_size // PROJ_TILE_K,
+                                get_subblock_id(),
+                            )
                 else:
+                    projection = SequenceProjectionStage()
                     projection.project(raw[0:rows, None], x_window, wqkv)
                     projection.project(gate[0:rows, None], x_window, wz)
                 beta_first_tile = self._next_projection_tile(rows, 1)
@@ -1486,7 +1652,10 @@ class VariableLengthMegaKernel:
                 decay_first_tile = self._next_projection_tile(rows, 2)
                 onchip_rewind(reset_sync_id=True)
 
-                if const_expr(self.tp4_low_rank) and chip_windows > 0:
+                if (
+                    const_expr(self.tp4_low_rank and not self.aux24)
+                    and chip_windows > 0
+                ):
                     # 同一行块跨越多个请求，按实际序列边界发布 FP32 衰减，供六行递推直接读取。
                     decay_pool = ReplayPool(
                         replay_decay, window_indices, decay_stride, self.heads, record_s
@@ -1512,43 +1681,112 @@ class VariableLengthMegaKernel:
                         )
                 else:
                     onchip_rewind(reset_sync_id=True)
-                    low_rank = LowRankDecayStage(
-                        S4ProjectionStage(PROJ_TILE_M), self.heads
-                    )
-                    for tile in range(
-                        decay_first_tile, rows // PROJ_TILE_M, get_block_num()
-                    ):
-                        low_rank.project(
-                            tile_slice(
-                                decay, (PROJ_TILE_M, self.heads * HEAD_DIM), (tile, 0)
-                            ),
-                            tile_slice(
-                                x_window, (PROJ_TILE_M, self.hidden_size), (tile, 0)
-                            ),
-                            wa,
-                            wb,
-                            self.hidden_size // PROJ_TILE_K,
-                            get_subblock_id(),
+                    if const_expr(self.aux24):
+                        if decay_first_tile == 0:
+                            low_rank_pair = S6PairedLowRankStage(32, self.heads)
+                            low_rank_pair.project_pairs(decay, x_window, wa, wb)
+                    else:
+                        low_rank = LowRankDecayStage(
+                            S4ProjectionStage(PROJ_TILE_M), self.heads
                         )
+                        for tile in range(
+                            decay_first_tile, rows // PROJ_TILE_M, get_block_num()
+                        ):
+                            low_rank.project(
+                                tile_slice(
+                                    decay,
+                                    (PROJ_TILE_M, self.heads * HEAD_DIM),
+                                    (tile, 0),
+                                ),
+                                tile_slice(
+                                    x_window, (PROJ_TILE_M, self.hidden_size), (tile, 0)
+                                ),
+                                wa,
+                                wb,
+                                self.hidden_size // PROJ_TILE_K,
+                                get_subblock_id(),
+                            )
+                if const_expr(self.tp4_low_rank and not self.aux24):
+                    if get_block_num() == 28 and count == 264 and x.shape[0] == 264:
+                        # The nine auxiliary cores have completed their own projections.
+                        cube_sync_all()
+                        vec_sync_all()
+                        onchip_rewind(reset_sync_id=True)
+                        reclaim = SequenceProjectionStage()
+                        if get_block_idx() < 9:
+                            # Beta cores 3,4,5 take four tiles, the others take three.
+                            for j in range((get_block_idx() + 6) % 9, 30, 9):
+                                reclaim_id = 76 + j
+                                if j >= 20:
+                                    reclaim_id = 114 + j
+                                reclaim.project_valid_tile(
+                                    raw,
+                                    x_window,
+                                    wqkv,
+                                    reclaim_id // 48,
+                                    reclaim_id % 48,
+                                    count,
+                                )
+                    if get_block_num() == 28 and (
+                        count >= 144 and count <= 1200 and count != 264
+                    ):
+                        cube_sync_all()
+                        vec_sync_all()
+                        onchip_rewind(reset_sync_id=True)
+                        helper = SequenceProjectionStage()
+                        nb2 = rows // PROJ_TILE_M
+                        assist = get_block_idx()
+                        if assist < 3 * nb2:
+                            for seq_q in range(
+                                self._qkv_prefix(nb2, assist),
+                                self._qkv_prefix(nb2, assist + 1),
+                            ):
+                                helper.project_valid_tile(
+                                    raw,
+                                    x_window,
+                                    wqkv,
+                                    seq_q % nb2,
+                                    seq_q // nb2,
+                                    count,
+                                )
                 global_sync_all()
                 onchip_rewind(reset_sync_id=True)
 
-                if chip_windows == 0:
+                if chip_windows == 0 and direct_qkv == 0:
                     if const_expr(self.tp4_low_rank) and six_rows == 1:
-                        ConvWindowS6().convolve(
-                            convolved,
-                            raw,
-                            conv,
-                            window_indices,
-                            window_accepted,
-                            window_cu,
-                            wc,
-                            conv_stride,
-                            start,
-                            end,
-                            first,
-                            6,
-                        )
+                        if get_block_num() == 28:
+                            conv_lane = get_block_idx() * 2 + get_subblock_id()
+                            if conv_lane < 48:
+                                ConvBlockS6(single_aiv=True).convolve(
+                                    convolved,
+                                    raw,
+                                    conv,
+                                    window_indices,
+                                    window_accepted,
+                                    window_cu,
+                                    wc,
+                                    conv_stride,
+                                    start,
+                                    end,
+                                    first,
+                                    6,
+                                    conv_lane,
+                                )
+                        else:
+                            ConvWindowS6().convolve(
+                                convolved,
+                                raw,
+                                conv,
+                                window_indices,
+                                window_accepted,
+                                window_cu,
+                                wc,
+                                conv_stride,
+                                start,
+                                end,
+                                first,
+                                6,
+                            )
                     else:
                         onchip_rewind(reset_sync_id=True)
                         convolution = ConvSequence(
@@ -1583,7 +1821,7 @@ class VariableLengthMegaKernel:
             replay_decay_pool = ReplayPool(
                 replay_decay, window_indices, decay_stride, self.heads, record_s
             )
-            if const_expr(self.tp4_low_rank) and chip_windows > 0:
+            if const_expr(self.tp4_low_rank and not self.aux24) and chip_windows > 0:
                 # 前一窗递推使用 UB，本窗 QKV 在 Cube 上独立累加到 L0C。
                 # 同步后两个 AIV 分别接手一头做卷积，Cube 同时投影前一窗输出。
                 onchip_rewind(reset_sync_id=True)
@@ -1688,7 +1926,139 @@ class VariableLengthMegaKernel:
                     use_strict_math=self.heads == 64,
                     pack_six_records=self.tp4_low_rank,
                 )
-                if const_expr(self.tp4_low_rank) and six_rows == 1 and count > 144:
+                # 仅对单窗 B4 S6 28 核使用，保持原始 K 累加顺序。
+                if (
+                    const_expr(self.tp4_low_rank and not self.use_fixed_seq_len)
+                    and get_block_num() == 28
+                    and x.shape[0] == 24
+                    and count == 24
+                    and indices.shape[0] == 4
+                    and dtypes.int64(cu[0]) == 0
+                    and dtypes.int64(cu[1]) == 6
+                    and dtypes.int64(cu[2]) == 12
+                    and dtypes.int64(cu[3]) == 18
+                    and dtypes.int64(cu[4]) == 24
+                ):
+                    # 本分支仅覆盖四条 S6，最终输出只写有效的 24 行。
+                    copy_count = dtypes.int64(0)
+                    proj_k = SequenceProjectionStage(160)
+                    col_k = get_block_idx()
+                    c0 = Buffer(
+                        MemLoc.L0C,
+                        dtypes.float32,
+                        make_layout((32, 128)),
+                        data_format="nz",
+                    )
+                    c1 = Buffer(
+                        MemLoc.L0C,
+                        dtypes.float32,
+                        make_layout((32, 160)),
+                        data_format="nz",
+                    )
+                    # 第二段的 Wo 不依赖 gated，在第一轮递推时搬入独立 L1。
+                    wo_tail = Buffer(
+                        MemLoc.L1,
+                        dtypes.bfloat16,
+                        make_layout((160 * 128,)),
+                        data_format="nd",
+                    )
+                    wo160 = from_tensor(
+                        wo_tail, layout=make_layout((160, 128)), data_format="nz"
+                    )
+                    wo128 = from_tensor(
+                        wo_tail, layout=make_layout((128, 128)), data_format="nz"
+                    )
+                    if col_k < 16:
+                        mem_copy(wo160, tile_slice(wo, (160, 128), (col_k, 12)))
+                    else:
+                        mem_copy(wo128, tile_slice(wo, (128, 128), (col_k + 4, 12)))
+                    recurrent.replay(
+                        gated,
+                        convolved,
+                        decay,
+                        beta,
+                        gate,
+                        gamma,
+                        alog,
+                        bias,
+                        checkpoint,
+                        window_indices,
+                        window_cu,
+                        replay_u_pool,
+                        replay_k_pool,
+                        replay_decay_pool,
+                        checkpoint_stride,
+                        scale,
+                        lower,
+                        eps,
+                        start,
+                        end,
+                        carry0,
+                        carry1,
+                        first,
+                        uniform_length,
+                        0,
+                        56,
+                        True,
+                    )
+                    global_sync_all()
+                    recurrent.replay(
+                        gated,
+                        convolved,
+                        decay,
+                        beta,
+                        gate,
+                        gamma,
+                        alog,
+                        bias,
+                        checkpoint,
+                        window_indices,
+                        window_cu,
+                        replay_u_pool,
+                        replay_k_pool,
+                        replay_decay_pool,
+                        checkpoint_stride,
+                        scale,
+                        lower,
+                        eps,
+                        start,
+                        end,
+                        carry0,
+                        carry1,
+                        first,
+                        uniform_length,
+                        56,
+                        64,
+                        True,
+                    )
+                    # 16 × 160 + 12 × 128，全部核只遍历一次 gated。
+                    if col_k < 16:
+                        proj_k.project_half160(c1, gated, wo, col_k, 0, 12)
+                    else:
+                        proj_k.project_half(c0, gated, wo, col_k + 4, 0, 12)
+                    global_sync_all()
+                    if col_k < 16:
+                        proj_k.project_half160(c1, gated, wo160, col_k, 12, 13, True)
+                        proj_k.project_half160(c1, gated, wo, col_k, 13, 16)
+                        mem_copy(
+                            out[0:24, (col_k) * 160 : (col_k + 1) * 160],
+                            c1[0:24, None],
+                        )
+                    else:
+                        proj_k.project_half(c0, gated, wo128, col_k + 4, 12, 13, True)
+                        proj_k.project_half(c0, gated, wo, col_k + 4, 13, 16)
+                        mem_copy(
+                            out[0:24, (col_k + 4) * 128 : (col_k + 4 + 1) * 128],
+                            c0[0:24, None],
+                        )
+                    global_sync_all()
+                    onchip_rewind(reset_sync_id=True)
+                elif (
+                    const_expr(self.tp4_low_rank)
+                    and six_rows == 1
+                    and count > 144
+                    and get_block_num() == 32
+                ):
                     # 每轮完整处理足以覆盖下一个 M128 块的请求，按 4 个请求对齐 64 个 AIV。
                     # Cube 同时读取上一轮已发布的行。相邻轮写入 gated 的区间互不覆盖。
                     blocks = rows // PROJ_TILE_M
@@ -1801,7 +2171,26 @@ class VariableLengthMegaKernel:
                     onchip_rewind(reset_sync_id=True)
 
                     output_projection = SequenceProjectionStage()
-                    if const_expr(self.tp4_low_rank):
+                    if (
+                        const_expr(self.tp4_low_rank)
+                        and get_block_num() == 28
+                        and x.shape[0] == count
+                        and count >= 48
+                        and count <= 1200
+                    ):
+                        copy_count = dtypes.int64(0)
+                        for direct_task in range(
+                            get_block_idx(), rows // PROJ_TILE_M * 32, 28
+                        ):
+                            output_projection.project_direct_valid(
+                                out,
+                                gated,
+                                wo,
+                                direct_task // 32,
+                                direct_task % 32,
+                                count,
+                            )
+                    elif const_expr(self.tp4_low_rank):
                         output_columns = self.hidden_size // PROJ_TILE_M
                         for item in range(
                             get_block_idx(),
@@ -1828,7 +2217,7 @@ class VariableLengthMegaKernel:
             )
             # 只复制输入实际覆盖的行，避免将补齐数据写入相邻请求。
             for row in range(
-                get_block_idx() * 2 + get_subblock_id(), count, get_block_num() * 2
+                get_block_idx() * 2 + get_subblock_id(), copy_count, get_block_num() * 2
             ):
                 mem_copy(out_tile, padded_out[row : row + 1, None])
                 mem_copy(out[start + row : start + row + 1, None], out_tile)
