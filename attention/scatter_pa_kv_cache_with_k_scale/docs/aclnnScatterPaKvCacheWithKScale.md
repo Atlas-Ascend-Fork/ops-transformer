@@ -245,8 +245,8 @@ aclnnStatus aclnnScatterPaKvCacheWithKScale(
       <td>传入的key、value、keyCacheRef、valueCacheRef、slotMapping、keyScale、keyScaleCacheRef是空指针。</td>
     </tr>
     <tr>
-      <td rowspan="5">ACLNN_ERR_PARAM_INVALID</td>
-      <td rowspan="5">161002</td>
+      <td rowspan="6">ACLNN_ERR_PARAM_INVALID</td>
+      <td rowspan="6">161002</td>
       <td>参数key、value的数据类型不在支持的范围之内（FLOAT8_E5M2、FLOAT8_E4M3FN）。</td>
     </tr>
     <tr>
@@ -260,6 +260,9 @@ aclnnStatus aclnnScatterPaKvCacheWithKScale(
     </tr>
     <tr>
       <td>key或value的维数不等于3维，slotMapping的维数不等于1维。</td>
+    </tr>
+    <tr>
+      <td>空Tensor组合不在约束说明列出的提前成功分支范围内。</td>
     </tr>
   </tbody>
   </table>

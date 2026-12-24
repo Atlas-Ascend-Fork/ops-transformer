@@ -230,6 +230,18 @@ static gert::Shape GetTensorShape(gert::TilingContext* context, size_t idx)
 static ge::graphStatus ValidateShape(gert::TilingContext* context, int64_t numTokens, int64_t numHead,
                                      int64_t kHeadSize, int64_t vHeadSize, int64_t numBlocks, int64_t blockSize)
 {
+    if (numHead <= 0) {
+        OP_LOGE_FOR_INVALID_SHAPESIZE_WITH_REASON("ScatterPaKvCacheWithKScale", "key", std::to_string(numHead).c_str(),
+                                                  "shape[1] (numHead) must be greater than 0");
+        return ge::GRAPH_FAILED;
+    }
+    if (blockSize <= 0) {
+        OP_LOGE_FOR_INVALID_SHAPESIZE_WITH_REASON("ScatterPaKvCacheWithKScale", "key_cache",
+                                                  std::to_string(blockSize).c_str(),
+                                                  "shape[2] (blockSize) must be greater than 0");
+        return ge::GRAPH_FAILED;
+    }
+
     auto valueShape = GetTensorShape(context, INPUT_VALUE_IDX);
     if (valueShape.GetDimNum() == 0) {
         OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON("ScatterPaKvCacheWithKScale", "value", "null", "shape is invalid");
@@ -285,6 +297,18 @@ static ge::graphStatus ValidateShape(gert::TilingContext* context, int64_t numTo
     if (vcShape.GetDimNum() != VALUE_CACHE_DIM_NUM) {
         OP_LOGE_FOR_INVALID_SHAPEDIM("ScatterPaKvCacheWithKScale", "value_cache",
                                      std::to_string(vcShape.GetDimNum()).c_str(), "4");
+        return ge::GRAPH_FAILED;
+    }
+    if (vcShape.GetDim(DIM_BLOCK) != numBlocks) {
+        OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON("ScatterPaKvCacheWithKScale", "value_cache",
+                                              std::to_string(vcShape.GetDim(DIM_BLOCK)).c_str(),
+                                              "shape[0] must be numBlocks");
+        return ge::GRAPH_FAILED;
+    }
+    if (vcShape.GetDim(DIM_BLOCK_SIZE) != blockSize) {
+        OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON("ScatterPaKvCacheWithKScale", "value_cache",
+                                              std::to_string(vcShape.GetDim(DIM_BLOCK_SIZE)).c_str(),
+                                              "shape[2] must be blockSize");
         return ge::GRAPH_FAILED;
     }
     const auto cacheHeadSize = vcShape.GetDim(DIM_CACHE_HEAD_SIZE);

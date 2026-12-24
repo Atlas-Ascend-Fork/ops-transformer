@@ -247,8 +247,8 @@ aclnnStatus aclnnScatterPaKvCacheWithKScale(
       <td>key, value, keyCacheRef, valueCacheRef, slotMapping, keyScale, or keyScaleCacheRef is a null pointer.</td>
     </tr>
     <tr>
-      <td rowspan="5">ACLNN_ERR_PARAM_INVALID</td>
-      <td rowspan="5">161002</td>
+      <td rowspan="6">ACLNN_ERR_PARAM_INVALID</td>
+      <td rowspan="6">161002</td>
       <td>The data type of key and value is not within the supported range (FLOAT8_E5M2, FLOAT8_E4M3FN).</td>
     </tr>
     <tr>
@@ -262,6 +262,9 @@ aclnnStatus aclnnScatterPaKvCacheWithKScale(
     </tr>
     <tr>
       <td>The dims of key or value are not 3, or the dims of slotMapping is not 1.</td>
+    </tr>
+    <tr>
+      <td>The empty-tensor combination is outside the early-success branches listed in Constraints.</td>
     </tr>
   </tbody>
   </table>

@@ -385,12 +385,17 @@ aclnnStatus aclnnScatterPaKvCacheWithKScaleGetWorkspaceSize(const aclTensor* key
 
     CHECK_RET(CheckCacheLayout(cacheLayoutOptional) == ACLNN_SUCCESS, ACLNN_ERR_PARAM_INVALID);
 
-    bool keyEmpty = key->GetViewShape().GetShapeSize() == 0 || keyCacheRef->GetViewShape().GetShapeSize() == 0;
-    bool valueEmpty = value->GetViewShape().GetShapeSize() == 0 || valueCacheRef->GetViewShape().GetShapeSize() == 0;
-    bool scaleEmpty =
-        keyScale->GetViewShape().GetShapeSize() == 0 || keyScaleCacheRef->GetViewShape().GetShapeSize() == 0;
-    bool slotMappingEmpty = slotMapping->GetViewShape().GetShapeSize() == 0;
-    if (slotMappingEmpty || (keyEmpty && valueEmpty && scaleEmpty)) {
+    const bool keyTensorEmpty = key->GetViewShape().GetShapeSize() == 0;
+    const bool valueTensorEmpty = value->GetViewShape().GetShapeSize() == 0;
+    const bool keyCacheEmpty = keyCacheRef->GetViewShape().GetShapeSize() == 0;
+    const bool valueCacheEmpty = valueCacheRef->GetViewShape().GetShapeSize() == 0;
+    const bool keyScaleTensorEmpty = keyScale->GetViewShape().GetShapeSize() == 0;
+    const bool keyScaleCacheEmpty = keyScaleCacheRef->GetViewShape().GetShapeSize() == 0;
+    const bool slotMappingEmpty = slotMapping->GetViewShape().GetShapeSize() == 0;
+    const bool keyPairEmpty = keyTensorEmpty || keyCacheEmpty;
+    const bool valuePairEmpty = valueTensorEmpty || valueCacheEmpty;
+    const bool keyScalePairEmpty = keyScaleTensorEmpty || keyScaleCacheEmpty;
+    if (slotMappingEmpty || (keyPairEmpty && valuePairEmpty && keyScalePairEmpty)) {
         *workspaceSize = 0;
         auto uniqueExecutor = CREATE_EXECUTOR();
         uniqueExecutor.ReleaseTo(executor);
@@ -404,6 +409,18 @@ aclnnStatus aclnnScatterPaKvCacheWithKScaleGetWorkspaceSize(const aclTensor* key
     CHECK_RET(CheckDtypeValid(key, value, keyCacheRef, valueCacheRef, slotMapping, keyScale, keyScaleCacheRef) ==
                   ACLNN_SUCCESS,
               ACLNN_ERR_PARAM_INVALID);
+
+    // slotMappingEmpty has already returned above. Keep shape/dtype diagnostics first, then reject any remaining
+    // empty tensor that did not hit the documented early-success branch.
+    const bool anyTensorEmpty = keyTensorEmpty || valueTensorEmpty || keyCacheEmpty || valueCacheEmpty ||
+                                keyScaleTensorEmpty || keyScaleCacheEmpty;
+    if (anyTensorEmpty) {
+        OP_LOGE(ACLNN_ERR_PARAM_INVALID,
+                "The empty-tensor combination is not supported: only an empty slotMapping or empty tensors in each "
+                "of the key/keyCacheRef, value/valueCacheRef, and keyScale/keyScaleCacheRef pairs hit the early-"
+                "success branch.");
+        return ACLNN_ERR_PARAM_INVALID;
+    }
 
     auto uniqueExecutor = CREATE_EXECUTOR();
 

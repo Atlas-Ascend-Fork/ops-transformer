@@ -480,3 +480,125 @@ TEST_F(scatter_pa_kv_cache_with_k_scale_opapi_ut, scatter_pa_kv_cache_with_k_sca
     aclnnStatus aclRet = ut.TestGetWorkspaceSize(&workspaceSize);
     EXPECT_EQ(aclRet, ACL_SUCCESS);
 }
+
+TEST_F(scatter_pa_kv_cache_with_k_scale_opapi_ut, scatter_pa_kv_cache_with_k_scale_aclnn_empty_value_cache_only)
+{
+    auto key = TensorDesc({2, 2, 64}, ACL_FLOAT8_E5M2, ACL_FORMAT_ND);
+    auto value = TensorDesc({2, 2, 64}, ACL_FLOAT8_E5M2, ACL_FORMAT_ND);
+    auto keyCacheRef = TensorDesc({4, 2, 16, 64}, ACL_FLOAT8_E5M2, ACL_FORMAT_ND);
+    auto valueCacheRef = TensorDesc({0, 2, 16, 64}, ACL_FLOAT8_E5M2, ACL_FORMAT_ND);
+    auto slotMapping = TensorDesc({2}, ACL_INT32, ACL_FORMAT_ND);
+    auto keyScale = TensorDesc({2, 2}, ACL_FLOAT, ACL_FORMAT_ND);
+    auto keyScaleCacheRef = TensorDesc({4, 2, 16, 1}, ACL_FLOAT, ACL_FORMAT_ND);
+    char cacheLayout[] = "BNBD";
+
+    auto ut = OP_API_UT(
+        aclnnScatterPaKvCacheWithKScale,
+        INPUT(key, value, keyCacheRef, valueCacheRef, slotMapping, keyScale, keyScaleCacheRef, cacheLayout), OUTPUT());
+
+    uint64_t workspaceSize = 0;
+    aclnnStatus aclRet = ut.TestGetWorkspaceSize(&workspaceSize);
+    EXPECT_EQ(aclRet, ACLNN_ERR_PARAM_INVALID);
+}
+
+TEST_F(scatter_pa_kv_cache_with_k_scale_opapi_ut, scatter_pa_kv_cache_with_k_scale_aclnn_empty_key_cache_only)
+{
+    auto key = TensorDesc({2, 2, 64}, ACL_FLOAT8_E5M2, ACL_FORMAT_ND);
+    auto value = TensorDesc({2, 2, 64}, ACL_FLOAT8_E5M2, ACL_FORMAT_ND);
+    auto keyCacheRef = TensorDesc({0, 2, 16, 64}, ACL_FLOAT8_E5M2, ACL_FORMAT_ND);
+    auto valueCacheRef = TensorDesc({4, 2, 16, 64}, ACL_FLOAT8_E5M2, ACL_FORMAT_ND);
+    auto slotMapping = TensorDesc({2}, ACL_INT32, ACL_FORMAT_ND);
+    auto keyScale = TensorDesc({2, 2}, ACL_FLOAT, ACL_FORMAT_ND);
+    auto keyScaleCacheRef = TensorDesc({4, 2, 16, 1}, ACL_FLOAT, ACL_FORMAT_ND);
+    char cacheLayout[] = "BNBD";
+
+    auto ut = OP_API_UT(
+        aclnnScatterPaKvCacheWithKScale,
+        INPUT(key, value, keyCacheRef, valueCacheRef, slotMapping, keyScale, keyScaleCacheRef, cacheLayout), OUTPUT());
+
+    uint64_t workspaceSize = 0;
+    aclnnStatus aclRet = ut.TestGetWorkspaceSize(&workspaceSize);
+    EXPECT_EQ(aclRet, ACLNN_ERR_PARAM_INVALID);
+}
+
+TEST_F(scatter_pa_kv_cache_with_k_scale_opapi_ut, scatter_pa_kv_cache_with_k_scale_aclnn_empty_caches_only)
+{
+    auto key = TensorDesc({2, 2, 64}, ACL_FLOAT8_E5M2, ACL_FORMAT_ND);
+    auto value = TensorDesc({2, 2, 64}, ACL_FLOAT8_E5M2, ACL_FORMAT_ND);
+    auto keyCacheRef = TensorDesc({0, 2, 16, 64}, ACL_FLOAT8_E5M2, ACL_FORMAT_ND);
+    auto valueCacheRef = TensorDesc({0, 2, 16, 64}, ACL_FLOAT8_E5M2, ACL_FORMAT_ND);
+    auto slotMapping = TensorDesc({2}, ACL_INT32, ACL_FORMAT_ND);
+    auto keyScale = TensorDesc({2, 2}, ACL_FLOAT, ACL_FORMAT_ND);
+    auto keyScaleCacheRef = TensorDesc({0, 2, 16, 1}, ACL_FLOAT, ACL_FORMAT_ND);
+    char cacheLayout[] = "BNBD";
+
+    auto ut = OP_API_UT(
+        aclnnScatterPaKvCacheWithKScale,
+        INPUT(key, value, keyCacheRef, valueCacheRef, slotMapping, keyScale, keyScaleCacheRef, cacheLayout), OUTPUT());
+
+    uint64_t workspaceSize = 0;
+    aclnnStatus aclRet = ut.TestGetWorkspaceSize(&workspaceSize);
+    EXPECT_EQ(aclRet, ACL_SUCCESS);
+    EXPECT_EQ(workspaceSize, 0U);
+}
+
+TEST_F(scatter_pa_kv_cache_with_k_scale_opapi_ut, scatter_pa_kv_cache_with_k_scale_aclnn_empty_value_cache_block_size)
+{
+    auto key = TensorDesc({2, 2, 64}, ACL_FLOAT8_E5M2, ACL_FORMAT_ND);
+    auto value = TensorDesc({2, 2, 64}, ACL_FLOAT8_E5M2, ACL_FORMAT_ND);
+    auto keyCacheRef = TensorDesc({4, 2, 16, 64}, ACL_FLOAT8_E5M2, ACL_FORMAT_ND);
+    auto valueCacheRef = TensorDesc({4, 2, 0, 64}, ACL_FLOAT8_E5M2, ACL_FORMAT_ND);
+    auto slotMapping = TensorDesc({2}, ACL_INT32, ACL_FORMAT_ND);
+    auto keyScale = TensorDesc({2, 2}, ACL_FLOAT, ACL_FORMAT_ND);
+    auto keyScaleCacheRef = TensorDesc({4, 2, 16, 1}, ACL_FLOAT, ACL_FORMAT_ND);
+    char cacheLayout[] = "BNBD";
+
+    auto ut = OP_API_UT(
+        aclnnScatterPaKvCacheWithKScale,
+        INPUT(key, value, keyCacheRef, valueCacheRef, slotMapping, keyScale, keyScaleCacheRef, cacheLayout), OUTPUT());
+
+    uint64_t workspaceSize = 0;
+    aclnnStatus aclRet = ut.TestGetWorkspaceSize(&workspaceSize);
+    EXPECT_EQ(aclRet, ACLNN_ERR_PARAM_INVALID);
+}
+
+TEST_F(scatter_pa_kv_cache_with_k_scale_opapi_ut, scatter_pa_kv_cache_with_k_scale_aclnn_empty_key_scale_cache_only)
+{
+    auto key = TensorDesc({2, 2, 64}, ACL_FLOAT8_E5M2, ACL_FORMAT_ND);
+    auto value = TensorDesc({2, 2, 64}, ACL_FLOAT8_E5M2, ACL_FORMAT_ND);
+    auto keyCacheRef = TensorDesc({4, 2, 16, 64}, ACL_FLOAT8_E5M2, ACL_FORMAT_ND);
+    auto valueCacheRef = TensorDesc({4, 2, 16, 64}, ACL_FLOAT8_E5M2, ACL_FORMAT_ND);
+    auto slotMapping = TensorDesc({2}, ACL_INT32, ACL_FORMAT_ND);
+    auto keyScale = TensorDesc({2, 2}, ACL_FLOAT, ACL_FORMAT_ND);
+    auto keyScaleCacheRef = TensorDesc({0, 2, 16, 1}, ACL_FLOAT, ACL_FORMAT_ND);
+    char cacheLayout[] = "BNBD";
+
+    auto ut = OP_API_UT(
+        aclnnScatterPaKvCacheWithKScale,
+        INPUT(key, value, keyCacheRef, valueCacheRef, slotMapping, keyScale, keyScaleCacheRef, cacheLayout), OUTPUT());
+
+    uint64_t workspaceSize = 0;
+    aclnnStatus aclRet = ut.TestGetWorkspaceSize(&workspaceSize);
+    EXPECT_EQ(aclRet, ACLNN_ERR_PARAM_INVALID);
+}
+
+TEST_F(scatter_pa_kv_cache_with_k_scale_opapi_ut, scatter_pa_kv_cache_with_k_scale_aclnn_empty_mixed_pairs)
+{
+    auto key = TensorDesc({0, 2, 64}, ACL_FLOAT8_E5M2, ACL_FORMAT_ND);
+    auto value = TensorDesc({2, 2, 64}, ACL_FLOAT8_E5M2, ACL_FORMAT_ND);
+    auto keyCacheRef = TensorDesc({4, 2, 16, 64}, ACL_FLOAT8_E5M2, ACL_FORMAT_ND);
+    auto valueCacheRef = TensorDesc({0, 2, 16, 64}, ACL_FLOAT8_E5M2, ACL_FORMAT_ND);
+    auto slotMapping = TensorDesc({2}, ACL_INT32, ACL_FORMAT_ND);
+    auto keyScale = TensorDesc({2, 2}, ACL_FLOAT, ACL_FORMAT_ND);
+    auto keyScaleCacheRef = TensorDesc({0, 2, 16, 1}, ACL_FLOAT, ACL_FORMAT_ND);
+    char cacheLayout[] = "BNBD";
+
+    auto ut = OP_API_UT(
+        aclnnScatterPaKvCacheWithKScale,
+        INPUT(key, value, keyCacheRef, valueCacheRef, slotMapping, keyScale, keyScaleCacheRef, cacheLayout), OUTPUT());
+
+    uint64_t workspaceSize = 0;
+    aclnnStatus aclRet = ut.TestGetWorkspaceSize(&workspaceSize);
+    EXPECT_EQ(aclRet, ACL_SUCCESS);
+    EXPECT_EQ(workspaceSize, 0U);
+}
