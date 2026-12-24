@@ -77,6 +77,8 @@ bool GenericBlockSparseAttentionMetadataAicpu::Prepare(CpuKernelContext& ctx)
         scheduleArch_ = GbsaSchedule::ScheduleArch::ARCH35;
     } else if (scheduleArchRaw == static_cast<int64_t>(GbsaSchedule::ScheduleArch::ARCH22)) {
         scheduleArch_ = GbsaSchedule::ScheduleArch::ARCH22;
+    } else if (scheduleArchRaw == static_cast<int64_t>(GbsaSchedule::ScheduleArch::ARCH92)) {
+        scheduleArch_ = GbsaSchedule::ScheduleArch::ARCH92;
     } else if (scheduleArchRaw == static_cast<int64_t>(GbsaSchedule::ScheduleArch::LEGACY)) {
         scheduleArch_ = GbsaSchedule::ScheduleArch::LEGACY;
     } else {
@@ -228,6 +230,7 @@ bool GenericBlockSparseAttentionMetadataAicpu::GenerateMetadata(const CpuKernelC
     input.quantType = quantType_;
     input.softmaxPrecision = softmaxPrecision_;
     input.arch = scheduleArch_;
+    input.isTnd = qInputLayout_ == "TND";
     input.aicCoreNum = aicCoreNum_;
     input.sparseBlockIdx = static_cast<const int32_t*>(sparseBlockIdx_->GetData());
     input.parallelFor = [&ctx](int64_t total, int64_t grain, const RangeWork& work) {

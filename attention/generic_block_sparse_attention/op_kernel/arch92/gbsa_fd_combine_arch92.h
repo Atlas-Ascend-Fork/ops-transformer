@@ -12,10 +12,10 @@
 #define GBSA_FD_COMBINE_ARCH92_H
 
 #include <type_traits>
-#include "../generic_block_sparse_attention_fd_utils.h"
+#include "gbsa_fd_utils_arch92.h"
 #include "../attn_infra/arch/gbsa_resource.hpp"
 #include "../attn_infra/epilogue/gbsa_epilogue_dispatch_policy.hpp"
-#include "../arch35/gbsa_layout_utils.hpp"
+#include "gbsa_tensor_layout_arch92.hpp"
 #include "gbsa_layout_utils_arch92.hpp"
 
 namespace GbsaKernelArch92 {
@@ -28,17 +28,22 @@ struct FdTaskRange {
     uint32_t lastBlock;
 };
 
+template <bool EnableFD>
 __aicore__ inline FdTaskRange GetFdTaskRange(__gm__ const GbsaMetadata::Metadata* meta, uint32_t core,
-                                             uint32_t coreCount, bool enabled)
+                                             uint32_t coreCount, int64_t maxBlocks)
 {
     const uint32_t saTasks = static_cast<uint32_t>(meta->saTotalTaskNum);
-    if (!enabled) {
+    if constexpr (!EnableFD) {
         return {core, saTasks, coreCount, 0U, 0U};
     }
     if (core >= static_cast<uint32_t>(meta->fdActiveCoreNum)) {
         return {saTasks, saTasks, 1U, 0U, 0U};
     }
-    const __gm__ GbsaMetadata::DecodeSchedule& schedule = meta->decodeSchedules[core];
+    const __gm__ GbsaMetadata::DecodeSchedule& schedule = GbsaFd::DecodeEntry(meta, core);
+    // A malformed local range must not make one core leave before the combine barrier.
+    if (!GbsaFd::ValidDecodeEntry(schedule, meta->saTotalTaskNum, maxBlocks)) {
+        return {saTasks, saTasks, 1U, 0U, 0U};
+    }
     return {static_cast<uint32_t>(schedule.baseTaskStart), static_cast<uint32_t>(schedule.baseTaskEnd), 1U,
             static_cast<uint32_t>(schedule.firstBlockStart), static_cast<uint32_t>(schedule.lastBlockEnd)};
 }
@@ -67,16 +72,17 @@ struct FdWorkspace {
 
 // Merge adjacent Q heads from one FD task together. Each producer writes FP32 normalized O and
 // LSE, so the final O is weighted by exp(partial LSE - global LSE).
-template <class ElementO, bool OUTPUT_LSE, GbsaKernelArch35::Format qFormat>
+template <class ElementO, bool OUTPUT_LSE, Format qFormat, bool IsShort = false>
 class GbsaFdCombineArch92 {
     static constexpr uint32_t BLOCK_FLOATS = 8U;
     static constexpr uint32_t VECTOR_FLOATS = 64U;
     static constexpr uint32_t MAX_DIM = 256U;
     static constexpr uint32_t MAX_ROW_TILE = BLOCK_FLOATS;
-    static constexpr uint32_t WEIGHT_ELEMS = GbsaMetadata::MAX_FD_PARTIAL_PER_BASE_TASK * MAX_ROW_TILE;
+    static constexpr uint32_t WEIGHT_ELEMS = GbsaMetadata::ARCH92_MAX_DECODE_CORES * MAX_ROW_TILE;
     static constexpr uint32_t OUTPUT_ELEMS = MAX_ROW_TILE * MAX_DIM;
-    static_assert(2U * (WEIGHT_ELEMS + OUTPUT_ELEMS) * sizeof(float) + MAX_ROW_TILE * sizeof(float) <=
-                  GbsaRegularA6::UB_CAPACITY_BYTES);
+    static constexpr uint32_t PARTIAL_SLOTS = IsShort ? 2U : 1U;
+    static constexpr uint32_t UB_FLOATS = 2U * WEIGHT_ELEMS + (PARTIAL_SLOTS + 1U) * OUTPUT_ELEMS + MAX_ROW_TILE;
+    static_assert(UB_FLOATS * sizeof(float) <= GbsaRegularA6::UB_CAPACITY_BYTES);
     static constexpr float EMPTY_LSE = -3.402823466e+38F;
 
 public:
@@ -84,7 +90,7 @@ public:
     {
         constexpr uint32_t weightOffset = WEIGHT_ELEMS * sizeof(float);
         constexpr uint32_t outputTmpOffset = weightOffset + WEIGHT_ELEMS * sizeof(float);
-        constexpr uint32_t outputAccOffset = outputTmpOffset + OUTPUT_ELEMS * sizeof(float);
+        constexpr uint32_t outputAccOffset = outputTmpOffset + PARTIAL_SLOTS * OUTPUT_ELEMS * sizeof(float);
         constexpr uint32_t lseOffset = outputAccOffset + OUTPUT_ELEMS * sizeof(float);
         partialLse_ = resource.ubBuf.template GetBufferByByte<float>(0U);
         weights_ = resource.ubBuf.template GetBufferByByte<float>(weightOffset);
@@ -101,24 +107,45 @@ public:
                                       CuSeqTensor& cuQ, SeqUsedTensor& usedQ, bool hasUsedQ, uint32_t core,
                                       uint32_t coreCount)
     {
-        using namespace GbsaKernelArch35;
         const uint32_t groupSize = workspace.groupSize;
         const uint32_t dim = tilingData->embeddingSize;
         const uint32_t taskCount = static_cast<uint32_t>(meta->combineTaskNum);
         if (taskCount == 0U) {
             return;
         }
-        const uint32_t rowTile = min(MAX_ROW_TILE, (taskCount * groupSize + coreCount - 1U) / coreCount);
-        const uint32_t tilesPerTask = (groupSize + rowTile - 1U) / rowTile;
+        uint32_t rowTile = min(MAX_ROW_TILE, (taskCount * groupSize + coreCount - 1U) / coreCount);
+        uint32_t tilesPerTask = (groupSize + rowTile - 1U) / rowTile;
+        if constexpr (IsShort) {
+            // Rounding each task separately can spill a few tiles into a second wave.
+            // Widen only if all tasks can fit in one wave within the existing UB slots.
+            if (taskCount * tilesPerTask > coreCount && taskCount <= coreCount && rowTile < MAX_ROW_TILE) {
+                const uint32_t coresPerTask = coreCount / taskCount;
+                const uint32_t rowsPerCore = (groupSize + coresPerTask - 1U) / coresPerTask;
+                if (rowsPerCore <= MAX_ROW_TILE) {
+                    rowTile = rowsPerCore;
+                    tilesPerTask = (groupSize + rowTile - 1U) / rowTile;
+                }
+            }
+        }
         const uint32_t workCount = taskCount * tilesPerTask;
         for (uint32_t work = core; work < workCount; work += coreCount) {
             const __gm__ GbsaMetadata::CombineSchedule& schedule = meta->combineSchedules[work / tilesPerTask];
+            // Only read partials whose producers own this task and passed range validation.
+            if (!ValidProducers(meta, schedule,
+                                static_cast<int64_t>(tilingData->topK) + (tilingData->residualBlockMode == 1U))) {
+                continue;
+            }
             const uint32_t head = (work % tilesPerTask) * rowTile;
             const uint32_t rows = min(rowTile, groupSize - head);
             const uint32_t baseTask = static_cast<uint32_t>(schedule.baseTask);
             const uint32_t firstPartial = static_cast<uint32_t>(schedule.partialStart);
             const uint32_t splitCount = static_cast<uint32_t>(schedule.partialCount);
 
+            if constexpr (IsShort) {
+                static_assert(qFormat != Format::TND);
+                // The validated partial range is independent of the final output address.
+                StartPartialLse(workspace, firstPartial, head, splitCount, rows);
+            }
             uint32_t batch = 0U;
             uint32_t token = 0U;
             uint32_t kvHead = 0U;
@@ -130,39 +157,75 @@ public:
                     continue;
                 }
                 ReadBatchSeqInfo<qFormat>(cuQ, usedQ, hasUsedQ, batch, qSeq);
-            } else {
+            } else if constexpr (IsShort) {
                 kvHead = baseTask % tilingData->kvHeads;
-                DecodeBatchedQToken(baseTask / tilingData->kvHeads, tilingData->batch, tilingData->qSeqCapacity, usedQ,
-                                    batch, token, qSeq);
+                const uint32_t qToken = baseTask / tilingData->kvHeads;
+                if (GbsaRegularA6::FullShortBatch(meta->saTotalTaskNum, tilingData->batch, tilingData->qSeqCapacity,
+                                                  tilingData->kvHeads)) {
+                    GbsaRegularA6::DecodeFullBatch(qToken, tilingData->qSeqCapacity, batch, token, qSeq);
+                } else {
+                    DecodeBatchedQToken(qToken, tilingData->batch, tilingData->qSeqCapacity, usedQ, batch, token, qSeq);
+                }
             }
-            const uint32_t outputHead = kvHead * groupSize + head;
-            const uint64_t outputOffset = GetTensorOffset<qFormat>(qSeq, token, outputHead, tilingData->numHeads, dim);
-            const auto first = workspace.GetPartial(firstPartial, head);
-            AscendC::DataCopyPad(partialLse_, first.lse,
-                                 AscendC::DataCopyExtParams(splitCount, rows * sizeof(float),
-                                                            (workspace.lseTaskStride - rows) * sizeof(float), 0U, 0U),
-                                 AscendC::DataCopyPadExtParams<float>(false, 0U, 0U, 0.0F));
-            AscendC::SetFlag<AscendC::HardEvent::MTE2_V>(EVENT_ID0);
-            AscendC::WaitFlag<AscendC::HardEvent::MTE2_V>(EVENT_ID0);
-            PrepareWeights((__ubuf__ float*)partialLse_.GetPhyAddr(), (__ubuf__ float*)weights_.GetPhyAddr(),
-                           (__ubuf__ float*)lse_.GetPhyAddr(), splitCount, rows);
-
+            // TND can reject a task before DMA. Short queries already overlap lookup with the LSE copy.
+            constexpr bool deferBatchLookup = !IsShort && qFormat != Format::TND;
+            uint32_t outputHead;
+            uint64_t outputOffset;
+            if constexpr (!deferBatchLookup) {
+                outputHead = kvHead * groupSize + head;
+                outputOffset = GetTensorOffset<qFormat>(qSeq, token, outputHead, tilingData->numHeads, dim);
+            }
+            if constexpr (!IsShort) {
+                StartPartialLse(workspace, firstPartial, head, splitCount, rows);
+            }
             const uint32_t rowStride = workspace.oRowStride;
             const uint32_t tileElems = rows * rowStride;
-            const uint32_t copyStride = (rowStride - AlignUp(dim, BLOCK_FLOATS)) / BLOCK_FLOATS;
+            const uint32_t splitsPerCopy = GbsaRegularA6::PartialBatch(dim, rowStride, rows, OUTPUT_ELEMS);
+            AscendC::WaitFlag<AscendC::HardEvent::MTE2_V>(EVENT_ID0);
+            if constexpr (IsShort) {
+                // The first slot is free after SyncAll or the previous work's drain.
+                StartPartialO(workspace, firstPartial, head, min(splitsPerCopy, splitCount), rows, dim, 0U);
+            }
+            auto* weightData = reinterpret_cast<__ubuf__ float*>(weights_.GetPhyAddr());
+            PrepareWeights(reinterpret_cast<__ubuf__ float*>(partialLse_.GetPhyAddr()), weightData,
+                           reinterpret_cast<__ubuf__ float*>(lse_.GetPhyAddr()), splitCount, rows);
+
             AscendC::Duplicate(acc_, 0.0F, tileElems);
-            for (uint32_t split = 0U; split < splitCount; ++split) {
-                const auto partial = workspace.GetPartial(firstPartial + split, head);
-                AscendC::SetFlag<AscendC::HardEvent::V_MTE2>(EVENT_ID0);
-                AscendC::WaitFlag<AscendC::HardEvent::V_MTE2>(EVENT_ID0);
-                AscendC::DataCopyPad(partialO_, partial.o,
-                                     AscendC::DataCopyExtParams(rows, dim * sizeof(float),
-                                                                (rowStride - dim) * sizeof(float), copyStride, 0U),
-                                     AscendC::DataCopyPadExtParams<float>(false, 0U, 0U, 0.0F));
-                AscendC::SetFlag<AscendC::HardEvent::MTE2_V>(EVENT_ID0);
-                AscendC::WaitFlag<AscendC::HardEvent::MTE2_V>(EVENT_ID0);
-                Accumulate((__ubuf__ float*)acc_.GetPhyAddr(), (__ubuf__ float*)partialO_.GetPhyAddr(),
-                           (__ubuf__ float*)weights_.GetPhyAddr() + split * BLOCK_FLOATS, rows, dim, rowStride);
+            if constexpr (IsShort) {
+                AscendC::PipeBarrier<PIPE_V>();
+            }
+            auto* partialData = reinterpret_cast<__ubuf__ float*>(partialO_.GetPhyAddr());
+            auto* accumulator = reinterpret_cast<__ubuf__ float*>(acc_.GetPhyAddr());
+            uint32_t slot = 0U;
+            for (uint32_t split = 0U; split < splitCount; split += splitsPerCopy) {
+                const uint32_t count = min(splitsPerCopy, splitCount - split);
+                if constexpr (IsShort) {
+                    const uint32_t next = split + count;
+                    if (next < splitCount) {
+                        // Slot one is initially free. Later refills must follow the last VF read of that slot.
+                        if (split != 0U) {
+                            AscendC::SetFlag<AscendC::HardEvent::V_MTE2>(EVENT_ID0);
+                            AscendC::WaitFlag<AscendC::HardEvent::V_MTE2>(EVENT_ID0);
+                        }
+                        StartPartialO(workspace, firstPartial + next, head, min(splitsPerCopy, splitCount - next), rows,
+                                      dim, slot ^ 1U);
+                    }
+                } else {
+                    AscendC::SetFlag<AscendC::HardEvent::V_MTE2>(EVENT_ID0);
+                    AscendC::WaitFlag<AscendC::HardEvent::V_MTE2>(EVENT_ID0);
+                    StartPartialO(workspace, firstPartial + split, head, count, rows, dim, 0U);
+                }
+                AscendC::WaitFlag<AscendC::HardEvent::MTE2_V>(static_cast<event_t>(EVENT_ID0 + slot));
+                // Keep the original split order and FP32 reduction even when one DMA covers several splits.
+                auto* batchData = partialData + slot * OUTPUT_ELEMS;
+                for (uint32_t index = 0U; index < count; ++index) {
+                    Accumulate(accumulator, batchData + index * tileElems, weightData + (split + index) * BLOCK_FLOATS,
+                               rows, dim, rowStride);
+                    AscendC::PipeBarrier<PIPE_V>();
+                }
+                if constexpr (IsShort) {
+                    slot ^= 1U;
+                }
             }
 
             constexpr auto round =
@@ -174,6 +237,13 @@ public:
                 PackLseRows((__ubuf__ float*)partialLse_.GetPhyAddr(), (__ubuf__ float*)lse_.GetPhyAddr(), rows);
             }
             AscendC::SetFlag<AscendC::HardEvent::V_MTE3>(EVENT_ID0);
+            if constexpr (deferBatchLookup) {
+                // Scan Q lengths while the vector pipe finishes the combine and output cast.
+                const uint32_t qToken = baseTask / tilingData->kvHeads;
+                DecodeBatchedQToken(qToken, tilingData->batch, tilingData->qSeqCapacity, usedQ, batch, token, qSeq);
+                outputHead = (baseTask % tilingData->kvHeads) * groupSize + head;
+                outputOffset = GetTensorOffset<qFormat>(qSeq, token, outputHead, tilingData->numHeads, dim);
+            }
             AscendC::WaitFlag<AscendC::HardEvent::V_MTE3>(EVENT_ID0);
             const uint64_t outputHeadStride = GbsaLayoutHelper<qFormat>::HeadStride(qSeq.storageLen, dim);
             CopyRowsToGm(output[outputOffset], out_, rows, dim, outputHeadStride, rowStride);
@@ -195,6 +265,54 @@ public:
     }
 
 private:
+    __aicore__ __attribute__((always_inline)) void StartPartialLse(const FdWorkspace& workspace, uint32_t firstPartial,
+                                                                   uint32_t head, uint32_t splitCount, uint32_t rows)
+    {
+        const auto first = workspace.GetPartial(firstPartial, head);
+        AscendC::DataCopyPad(partialLse_, first.lse,
+                             AscendC::DataCopyExtParams(splitCount, rows * sizeof(float),
+                                                        (workspace.lseTaskStride - rows) * sizeof(float), 0U, 0U),
+                             AscendC::DataCopyPadExtParams<float>(false, 0U, 0U, 0.0F));
+        AscendC::SetFlag<AscendC::HardEvent::MTE2_V>(EVENT_ID0);
+    }
+
+    __aicore__ __attribute__((always_inline)) void StartPartialO(const FdWorkspace& workspace, uint32_t firstPartial,
+                                                                 uint32_t head, uint32_t count, uint32_t rows,
+                                                                 uint32_t dim, uint32_t slot)
+    {
+        const auto partial = workspace.GetPartial(firstPartial, head);
+        const uint32_t stride = workspace.oRowStride;
+        const auto dst = partialO_[slot * OUTPUT_ELEMS];
+        if (count > 1U) {
+            // PartialBatch allows a strided multi-split copy only when each row is contiguous.
+            const uint32_t gap = (workspace.groupSize - rows) * stride;
+            AscendC::DataCopyPad(
+                dst, partial.o,
+                AscendC::DataCopyExtParams(count, rows * stride * sizeof(float), gap * sizeof(float), 0U, 0U),
+                AscendC::DataCopyPadExtParams<float>(false, 0U, 0U, 0.0F));
+        } else {
+            const uint32_t copyStride = (stride - GbsaKernelArch92::AlignUp(dim, BLOCK_FLOATS)) / BLOCK_FLOATS;
+            AscendC::DataCopyPad(
+                dst, partial.o,
+                AscendC::DataCopyExtParams(rows, dim * sizeof(float), (stride - dim) * sizeof(float), copyStride, 0U),
+                AscendC::DataCopyPadExtParams<float>(false, 0U, 0U, 0.0F));
+        }
+        AscendC::SetFlag<AscendC::HardEvent::MTE2_V>(static_cast<event_t>(EVENT_ID0 + slot));
+    }
+
+    static __aicore__ inline bool ValidProducers(const __gm__ GbsaMetadata::Metadata* meta,
+                                                 const __gm__ GbsaMetadata::CombineSchedule& merge, int64_t maxBlocks)
+    {
+        for (int32_t i = 0; i < merge.partialCount; ++i) {
+            const __gm__ GbsaMetadata::DecodeSchedule& entry = GbsaFd::DecodeEntry(meta, merge.firstCore + i);
+            if (!GbsaFd::ValidDecodeEntry(entry, meta->saTotalTaskNum, maxBlocks) ||
+                merge.baseTask < entry.baseTaskStart || merge.baseTask >= entry.baseTaskEnd) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     template <class Element>
     static __aicore__ inline void CopyRowsToGm(const AscendC::GlobalTensor<Element>& dst,
                                                const AscendC::LocalTensor<Element>& src, uint32_t rows,
@@ -236,7 +354,6 @@ private:
         RegTensor<float> partial;
         RegTensor<float> terms;
         RegTensor<float> sum;
-        RegTensor<float> total;
         Duplicate(maximum, EMPTY_LSE);
         Duplicate(sum, 0.0F);
         for (uint32_t split = 0U; split < splitCount; ++split) {
@@ -248,9 +365,12 @@ private:
             FusedExpSub(terms, partial, maximum, mask);
             Add(sum, sum, terms, mask);
         }
-        Ln<float, &lnMode>(total, sum, mask);
-        Add(total, total, maximum, mask);
-        StoreAlign<float, StoreDist::DIST_NORM_B32>(mergedLse, total, mask);
+        if constexpr (!IsShort || OUTPUT_LSE) {
+            RegTensor<float> total;
+            Ln<float, &lnMode>(total, sum, mask);
+            Add(total, total, maximum, mask);
+            StoreAlign<float, StoreDist::DIST_NORM_B32>(mergedLse, total, mask);
+        }
         for (uint32_t split = 0U; split < splitCount; ++split) {
             LoadAlign<float, DataCopyMode::DATA_BLOCK_COPY>(partial, lse + split * BLOCK_FLOATS, 1U, loadMask);
             FusedExpSub(terms, partial, maximum, mask);

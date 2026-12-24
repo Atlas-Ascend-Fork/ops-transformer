@@ -205,7 +205,7 @@ ge::graphStatus GBSATiling::GetNpuInfo(gert::TilingContext* context)
                               socVer_ == static_cast<uint32_t>(platform_ascendc::SocVersion::ASCEND910_93))) {
         scheduleArch_ = GbsaSchedule::ScheduleArch::ARCH22;
     } else {
-        scheduleArch_ = GbsaSchedule::ScheduleArch::LEGACY;
+        scheduleArch_ = isArch92_ ? GbsaSchedule::ScheduleArch::ARCH92 : GbsaSchedule::ScheduleArch::LEGACY;
     }
     if (isArch92_) {
         ascendcPlatform.GetCoreMemSize(platform_ascendc::CoreMemType::UB, arch92UbCapacity_);
@@ -1122,6 +1122,12 @@ ge::graphStatus GBSATiling::CalculateWorkSpace(gert::TilingContext* context)
                            (layoutKv_ == "TND" ? totalKvTokens_ : static_cast<uint64_t>(kvSeqCapacity_));
             fdPartialCapacity_ = GbsaMetadata::CalcPartialCapacity(profile, maxSingleBatchQ, maxSingleBatchKv,
                                                                    groupSize_, embeddingSize_, aicNum_, blockShapeY_);
+        } else if (isArch92_) {
+            const uint32_t producers = std::min(aicNum_, GbsaMetadata::ARCH92_MAX_DECODE_CORES);
+            const uint32_t tasks =
+                std::min(GbsaMetadata::ARCH92_MAX_COMBINE_TASKS,
+                         (aicNum_ * GSA_FD_BASE_TASK_GATE_NUMERATOR - 1U) / GSA_FD_BASE_TASK_GATE_DENOMINATOR);
+            fdPartialCapacity_ = tasks == 0U ? 0U : tasks + producers - 1U;
         } else {
             const uint32_t maxActiveCores = std::min(aicNum_, GbsaMetadata::MAX_FD_ACTIVE_CORE_NUM);
             // GetNpuInfo has validated aicNum_ > 0. FD requires saTotalTaskNum * 10 < aicNum_ * 3.
@@ -2303,6 +2309,12 @@ void GBSATiling::CalcBaseTileTilingParams950()
         kvBaseTile_ = Mxfp4Tiling::GetKvTile(embeddingSize_, qBaseTile_);
         return;
     }
+    if (isArch92_ && maskType_ != GBSA_MASK_TYPE_UNION) {
+        const auto tile = GbsaRegularA6::GetRegularTile(groupSize_);
+        qBaseTile_ = tile.qRows;
+        kvBaseTile_ = tile.kvTokens;
+        return;
+    }
     // Union mode processes blockShapeX (=unionSize) Q tokens per task, so tile
     // selection must use the effective row count instead of the bare GQA group size.
     const uint32_t tileGroupSize = maskType_ == GBSA_MASK_TYPE_UNION ? groupSize_ * blockShapeX_ : groupSize_;
@@ -2316,7 +2328,7 @@ void GBSATiling::CalcBaseTileTilingParams950()
         qBaseTile_ = GBSA_TILE_SIZE_16;
     } else if (tileGroupSize <= GBSA_TILE_SIZE_32) {
         qBaseTile_ = GBSA_TILE_SIZE_32;
-    } else if ((isArch92_ && maskType_ != GBSA_MASK_TYPE_UNION) || tileGroupSize <= GBSA_TILE_SIZE_64) {
+    } else if (tileGroupSize <= GBSA_TILE_SIZE_64) {
         qBaseTile_ = GBSA_TILE_SIZE_64;
     } else {
         qBaseTile_ = GBSA_TILE_SIZE_128;
@@ -2394,9 +2406,13 @@ ge::graphStatus GBSATiling::CheckArch92TileCapacity(gert::TilingContext* context
                                                  static_cast<uint64_t>(mm1L1TileN_) * mm1L1TileKRight_ * kL1BufNum_ +
                                                  static_cast<uint64_t>(mm2L1TileM_) * mm2L1TileKLeft_ * pL1BufNum_ +
                                                  static_cast<uint64_t>(mm2L1TileN_) * mm2L1TileKRight_ * vL1BufNum_);
-    const auto ubLayout =
-        GbsaRegularA6::MakeUbLayout(qBaseTile_, kvBaseTile_, embeddingSize_, mm1L1TileN_, blockShapeY_, isPaged_);
-    const uint32_t ubBytes = maskType_ == GBSA_MASK_TYPE_UNION ? GbsaRegularA6::UnionMaskEnd(ubLayout) : ubLayout.end;
+    const bool union16 = maskType_ == GBSA_MASK_TYPE_UNION && quantType_ == GBSA_QUANT_TYPE_NONE;
+    const bool unionFp8 = maskType_ == GBSA_MASK_TYPE_UNION && quantType_ == GBSA_QUANT_TYPE_FULL;
+    const bool splitUnion = maskType_ == GBSA_MASK_TYPE_UNION && GbsaRegularA6::IsSplitUnion(qBaseTile_, mm1L1TileM_);
+    const auto ubLayout = GbsaRegularA6::MakeUbLayout(qBaseTile_, kvBaseTile_, embeddingSize_, mm1L1TileN_,
+                                                      blockShapeY_, isPaged_, union16, splitUnion, unionFp8);
+    const uint32_t ubBytes =
+        maskType_ == GBSA_MASK_TYPE_UNION ? GbsaRegularA6::UnionMaskEnd(ubLayout, splitUnion) : ubLayout.end;
     if (l1Bytes > arch92L1Capacity_ || ubBytes > arch92UbCapacity_) {
         OP_LOGE_FOR_INVALID_VALUES_WITH_REASON(
             context->GetNodeName(), "L1 and UB tile configuration",
@@ -2524,12 +2540,27 @@ ge::graphStatus GBSATiling::GetTiling(gert::TilingContext* context, GenericBlock
             // Keep all eight tokens in M. Split KV more finely only when a whole M128 x KV128 tile
             // with one LO, the row statistics, and exactMask exceeds one AIV's UB.
             const auto ub = GbsaRegularA6::MakeUbLayout(qBaseTile_, kvBaseTile_, embeddingSize_, GBSA_TILE_SIZE_128,
-                                                        blockShapeY_, isPaged_);
+                                                        blockShapeY_, isPaged_, quantType_ == GBSA_QUANT_TYPE_NONE,
+                                                        false, quantType_ == GBSA_QUANT_TYPE_FULL);
             if (GbsaRegularA6::UnionMaskEnd(ub) > arch92UbCapacity_) {
                 kvBaseTile_ = GBSA_TILE_SIZE_64;
             }
         }
         CalcMatmulPhaseL1TileInfo950();
+        const bool bf16 = quantType_ == GBSA_QUANT_TYPE_NONE && dataType_ == ge::DT_BF16;
+        const bool fp8 = quantType_ == GBSA_QUANT_TYPE_FULL && dataType_ == ge::DT_FLOAT8_E4M3FN;
+        if (maskType_ == GBSA_MASK_TYPE_UNION && (bf16 || fp8) && !isPaged_ && layoutQ_ == "BNSD" &&
+            layoutKv_ == "BNSD" && groupSize_ == 16U && kvHeads_ == 1U &&
+            blockShapeX_ == GbsaRegularA6::SPLIT_UNION_SIZE) {
+            const uint32_t n = GbsaRegularA6::SplitUnionKvTile(embeddingSize_, blockShapeY_, fp8, arch92UbCapacity_,
+                                                               arch92L1Capacity_);
+            if (n != 0U) {
+                qBaseTile_ = GbsaRegularA6::UNION_P_ROWS;
+                kvBaseTile_ = n;
+                CalcMatmulPhaseL1TileInfo950();
+                mm1L1TileM_ = 2U * qBaseTile_; // Both Q halves share the same K/V in L1.
+            }
+        }
         if (CheckArch92TileCapacity(context) != ge::GRAPH_SUCCESS) {
             return ge::GRAPH_FAILED;
         }

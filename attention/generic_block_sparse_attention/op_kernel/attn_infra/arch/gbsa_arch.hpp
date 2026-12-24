@@ -12,7 +12,9 @@
 #define ARCH_HPP
 
 #include "../../attn_infra/gbsa_base_defs.hpp"
+#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 9201 || __NPU_ARCH__ == 9202)
 #include "../../arch92/gbsa_layout_utils_arch92.hpp"
+#endif
 
 namespace NpuArch::Arch {
 
@@ -36,6 +38,7 @@ struct AtlasA5 {
     static constexpr uint32_t L0C_SIZE = 256U * 1024U;
 };
 
+#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 9201 || __NPU_ARCH__ == 9202)
 struct Ascend960DT {
     static constexpr uint32_t UB_SIZE = GbsaRegularA6::UB_CAPACITY_BYTES;
     static constexpr uint32_t L1_SIZE = 512U * 1024U;
@@ -43,6 +46,7 @@ struct Ascend960DT {
     static constexpr uint32_t L0B_SIZE = 64U * 1024U;
     static constexpr uint32_t L0C_SIZE = 256U * 1024U;
 };
+#endif
 
 template <AscendC::TPosition POS>
 using PositionType = std::integral_constant<AscendC::TPosition, POS>;

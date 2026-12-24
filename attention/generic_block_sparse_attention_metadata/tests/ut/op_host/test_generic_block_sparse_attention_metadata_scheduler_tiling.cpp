@@ -312,6 +312,299 @@ TEST_F(GenericBlockSparseAttentionMetadataSchedulerTest, ActualBlockPrefixDecode
     ASSERT_EQ(result.combineSchedules[0].partialCount, DECODE_COMBINE_PARTIAL_COUNT);
 }
 
+TEST_F(GenericBlockSparseAttentionMetadataSchedulerTest, Arch92ExtendsFdWithoutMovingCombine)
+{
+    auto input = MakeDecodeInput();
+    input.maxQSeqLen = 1;
+    input.qBlockStorageNum = 1;
+    input.qSeqLens = {1};
+    input.blockShapeY = 128; // Even 64 cores reduce the peak tile count.
+    input.blockIndexStride = 2112;
+    input.validBlockNums = {2112};
+    for (const bool arch92 : {false, true}) {
+        input.arch = arch92 ? GbsaSchedule::ScheduleArch::ARCH92 : GbsaSchedule::ScheduleArch::LEGACY;
+        for (int64_t cores : {32, 33, 40, 41, 48, 64}) {
+            input.aicCoreNum = cores;
+            ScheduleResult result;
+            ASSERT_EQ(BuildSchedule(input, result), BSAScheduleStatus::BSA_SUCCESS);
+            const int64_t active = arch92 ? cores : 32;
+            ASSERT_EQ(result.fdActiveCoreNum, active);
+            std::array<MetadataType, METADATA_TOTAL_SIZE> words{};
+            ASSERT_EQ(EncodeMetadata(result, words.data(), words.size()), BSAScheduleStatus::BSA_SUCCESS);
+            ASSERT_EQ(words[METADATA_USED_SIZE_INDEX],
+                      active > FD_SCHEDULE_SLOTS ? ARCH92_USED_SIZE : METADATA_USED_SIZE);
+            ASSERT_EQ(words[COMBINE_SCHEDULE_OFFSET + 3], active);
+            int64_t next = 0;
+            for (int64_t core = 0; core < active; ++core) {
+                // Verify the wire offset independently of the encoder, including the 40/41-core boundary.
+                const int64_t start = core < FD_SCHEDULE_SLOTS ?
+                                          DECODE_SCHEDULE_OFFSET + core * DECODE_SCHEDULE_FIELD_NUM :
+                                          METADATA_USED_SIZE + (core - FD_SCHEDULE_SLOTS) * DECODE_SCHEDULE_FIELD_NUM;
+                ASSERT_EQ(words[start], 0);
+                ASSERT_EQ(words[start + 1], 1);
+                ASSERT_EQ(words[start + 2], next);
+                next = words[start + 3];
+            }
+            ASSERT_EQ(next, 2112);
+        }
+    }
+}
+
+TEST_F(GenericBlockSparseAttentionMetadataSchedulerTest, Arch92FdCountsLogicalKvTilesAtGroupBoundary)
+{
+    auto input = MakeDecodeInput();
+    input.arch = GbsaSchedule::ScheduleArch::ARCH92;
+    input.aicCoreNum = 64;
+    input.maxQSeqLen = 1;
+    input.qBlockStorageNum = 1;
+    input.qSeqLens = {1};
+    input.validBlockNums = {16};
+    // Evaluate a candidate width of four 128-token blocks per core (one KV512 tile or two KV256 tiles).
+    for (int64_t group : {16, 17, 32, 33, 64, 65}) {
+        SCOPED_TRACE(group);
+        input.numQHeads = group;
+        ScheduleResult result;
+        ASSERT_EQ(BuildSchedule(input, result), BSAScheduleStatus::BSA_SUCCESS);
+        ASSERT_EQ(result.groupSize, group);
+        ASSERT_NE(result.fdScheduleFlags & FD_SCHEDULE_ENABLED, 0);
+        EXPECT_EQ(EstimateArch92Fd(input, result, 4).peakTiles, group <= 32 ? 1 : 2);
+    }
+}
+
+TEST_F(GenericBlockSparseAttentionMetadataSchedulerTest, Arch92AlignsTndFdToWholeKvTiles)
+{
+    auto input = MakeDecodeInput();
+    input.isTnd = true;
+    input.batchSize = 4;
+    input.numQHeads = 16;
+    input.maxQSeqLen = 1;
+    input.qBlockStorageNum = 4;
+    input.qSeqLens.assign(4, 1);
+    input.blockIndexStride = 144;
+    input.validBlockNums.assign(4, 144);
+    input.aicCoreNum = 64;
+
+    ScheduleResult result;
+    ASSERT_EQ(BuildSchedule(input, result), BSAScheduleStatus::BSA_SUCCESS);
+    EXPECT_EQ(result.fdActiveCoreNum, 32);
+    EXPECT_EQ(result.decodePerCoreTaskNum, 18);
+
+    input.arch = GbsaSchedule::ScheduleArch::ARCH92;
+    ASSERT_EQ(BuildSchedule(input, result), BSAScheduleStatus::BSA_SUCCESS);
+    EXPECT_EQ(result.fdActiveCoreNum, 36);
+    ASSERT_EQ(result.decodePerCoreTaskNum, 16);
+    const auto aligned = EstimateArch92Fd(input, result, result.decodePerCoreTaskNum);
+    EXPECT_EQ(aligned.peakTiles, 4);
+    EXPECT_LT(aligned.bytes, EstimateArch92Fd(input, result, 18).bytes);
+    EXPECT_LT(aligned.bytes, EstimateArch92Fd(input, result, 15).bytes);
+    ASSERT_EQ(result.combineTaskNum, 4);
+    for (int64_t task = 0; task < result.combineTaskNum; ++task) {
+        EXPECT_EQ(result.combineSchedules[task].firstCore, task * 9);
+        EXPECT_EQ(result.combineSchedules[task].partialCount, 9);
+    }
+
+    // Width 16 would need 36 cores. Width 20 leaves the peak at five tiles.
+    input.aicCoreNum = 35;
+    ASSERT_EQ(BuildSchedule(input, result), BSAScheduleStatus::BSA_SUCCESS);
+    EXPECT_EQ(result.fdActiveCoreNum, 32);
+    EXPECT_EQ(result.decodePerCoreTaskNum, 18);
+}
+
+TEST_F(GenericBlockSparseAttentionMetadataSchedulerTest, Arch92ReducesShortFdMergeAtEqualPeakTiles)
+{
+    auto input = MakeDecodeInput();
+    input.numQHeads = 16;
+    input.headDim = 192;
+    input.maxQSeqLen = 1;
+    input.qBlockStorageNum = 4;
+    input.batchSize = 4;
+    input.qSeqLens.assign(4, 1);
+    input.blockShapeY = 8;
+    input.blockIndexStride = 513;
+    input.validBlockNums.assign(4, 513);
+    for (const bool arch92 : {false, true}) {
+        input.arch = arch92 ? GbsaSchedule::ScheduleArch::ARCH92 : GbsaSchedule::ScheduleArch::LEGACY;
+        input.aicCoreNum = arch92 ? 64 : 32;
+        ScheduleResult result;
+        ASSERT_EQ(BuildSchedule(input, result), BSAScheduleStatus::BSA_SUCCESS);
+        ASSERT_EQ(result.decodePerCoreTaskNum, arch92 ? 64 : 65);
+        ASSERT_EQ(result.fdActiveCoreNum, arch92 ? 33 : 32);
+
+        // Each short query fits a single KV tile. Only A6 bypasses the merge.
+        input.validBlockNums.assign(4, 16);
+        ASSERT_EQ(BuildSchedule(input, result), BSAScheduleStatus::BSA_SUCCESS);
+        ASSERT_EQ(result.fdActiveCoreNum, arch92 ? 0 : 13);
+        if (arch92) {
+            EXPECT_EQ(result.saUsedCoreNum, 4);
+            EXPECT_EQ(result.combineTaskNum, 0);
+            EXPECT_EQ(result.fdScheduleFlags & FD_SCHEDULE_ENABLED, 0);
+        }
+        input.validBlockNums.assign(4, 513);
+    }
+}
+
+TEST_F(GenericBlockSparseAttentionMetadataSchedulerTest, Arch92ShortFdChargesResidual)
+{
+    auto input = MakeDecodeInput();
+    input.arch = GbsaSchedule::ScheduleArch::ARCH92;
+    input.aicCoreNum = 64;
+    input.numQHeads = 12;
+    input.headDim = 256;
+    input.qBlockStorageNum = input.maxQSeqLen = 4;
+    input.qSeqLens = {4};
+    input.blockShapeY = 4;
+    input.residualBlockMode = 1;
+    input.blockIndexStride = 512;
+    input.validBlockNums = {513, 513, 513, 512};
+    ScheduleResult result;
+    ASSERT_EQ(BuildSchedule(input, result), BSAScheduleStatus::BSA_SUCCESS);
+    const auto original = EstimateArch92Fd(input, result, 33);
+    const auto selected = EstimateArch92Fd(input, result, result.decodePerCoreTaskNum);
+    EXPECT_EQ(result.fdActiveCoreNum, 32);
+    EXPECT_EQ(result.fdPartialTaskNum, 35);
+    EXPECT_EQ(selected.peakTiles, original.peakTiles);
+    EXPECT_LT(selected.maxFanIn, original.maxFanIn);
+    EXPECT_LT(selected.bytes, original.bytes);
+}
+
+TEST_F(GenericBlockSparseAttentionMetadataSchedulerTest, Arch92ShortMtpAvoidsTwoWayTwoTileMerge)
+{
+    auto input = MakeDecodeInput();
+    input.arch = GbsaSchedule::ScheduleArch::ARCH92;
+    input.aicCoreNum = 64;
+    input.numQHeads = 16;
+    input.batchSize = 4;
+    input.maxQSeqLen = 3;
+    input.qBlockStorageNum = input.batchSize * input.maxQSeqLen;
+    input.qSeqLens.assign(input.batchSize, input.maxQSeqLen);
+    input.blockIndexStride = 32; // The effective sparse count drives the decision.
+    input.validBlockNums.assign(input.qBlockStorageNum, 16);
+    ScheduleResult result;
+    for (int64_t quant : {0, 5}) {
+        input.quantType = quant;
+        ASSERT_EQ(BuildSchedule(input, result), BSAScheduleStatus::BSA_SUCCESS);
+        EXPECT_EQ(result.saUsedCoreNum, 12);
+        EXPECT_EQ(result.fdActiveCoreNum, 0);
+        EXPECT_EQ(result.fdPartialTaskNum, 0);
+        EXPECT_EQ(result.combineTaskNum, 0);
+        EXPECT_EQ(result.fdScheduleFlags & FD_SCHEDULE_ENABLED, 0);
+        std::array<MetadataType, METADATA_TOTAL_SIZE> words{};
+        ASSERT_EQ(EncodeMetadata(result, words.data(), words.size()), BSAScheduleStatus::BSA_SUCCESS);
+        EXPECT_EQ(words[FD_SCHEDULE_FLAGS_INDEX] & FD_SCHEDULE_ENABLED, 0);
+    }
+
+    // The same sparse work in single-token decode still uses FD.
+    input.maxQSeqLen = 1;
+    input.batchSize = input.qBlockStorageNum;
+    input.qSeqLens.assign(input.batchSize, 1);
+    ASSERT_EQ(BuildSchedule(input, result), BSAScheduleStatus::BSA_SUCCESS);
+    EXPECT_EQ(result.fdActiveCoreNum, 24);
+    EXPECT_EQ(result.decodePerCoreTaskNum, 8);
+    EXPECT_EQ(result.combineTaskNum, 12);
+
+    // Changing the MTP shape leaves the decision dependent on the actual split.
+    input.batchSize = 6;
+    input.maxQSeqLen = 2;
+    input.qSeqLens.assign(input.batchSize, 2);
+    ASSERT_EQ(BuildSchedule(input, result), BSAScheduleStatus::BSA_SUCCESS);
+    EXPECT_EQ(result.fdActiveCoreNum, 0);
+    input.validBlockNums.back()--;
+    ASSERT_EQ(BuildSchedule(input, result), BSAScheduleStatus::BSA_SUCCESS);
+    EXPECT_GT(result.fdActiveCoreNum, 0);
+    input.validBlockNums.assign(input.qBlockStorageNum, 32);
+    ASSERT_EQ(BuildSchedule(input, result), BSAScheduleStatus::BSA_SUCCESS);
+    EXPECT_GT(result.fdActiveCoreNum, 0);
+}
+
+TEST_F(GenericBlockSparseAttentionMetadataSchedulerTest, Arch92AlignsShortFdWithoutExtraPartials)
+{
+    auto input = MakeDecodeInput();
+    input.numQHeads = 16;
+    input.qBlockStorageNum = 4;
+    input.validBlockNums.assign(4, 16);
+    for (int64_t length : {1, 4}) {
+        input.maxQSeqLen = length;
+        input.batchSize = 4 / length;
+        input.qSeqLens.assign(input.batchSize, length);
+        for (int64_t quant : {0, 5}) {
+            input.quantType = quant;
+            input.arch = GbsaSchedule::ScheduleArch::ARCH92;
+            input.aicCoreNum = 64;
+            ScheduleResult result;
+            ASSERT_EQ(BuildSchedule(input, result), BSAScheduleStatus::BSA_SUCCESS);
+            ASSERT_EQ(result.fdActiveCoreNum, 16);
+            ASSERT_EQ(result.decodePerCoreTaskNum, 4);
+            ASSERT_EQ(result.fdPartialTaskNum, 16);
+            ASSERT_EQ(result.combineTaskNum, 4);
+            for (int64_t core = 0; core < result.fdActiveCoreNum; ++core) {
+                const auto& entry = result.decodeSchedules[core];
+                EXPECT_EQ(entry.baseTaskStart, core / 4);
+                EXPECT_EQ(entry.baseTaskEnd, core / 4 + 1);
+                EXPECT_EQ(entry.firstBlockStart, core % 4 * 4);
+                EXPECT_EQ(entry.lastBlockEnd, core % 4 * 4 + 4);
+            }
+            for (int64_t task = 0; task < result.combineTaskNum; ++task) {
+                EXPECT_EQ(result.combineSchedules[task].partialCount, 4);
+                EXPECT_EQ(result.combineSchedules[task].firstCore, task * 4);
+            }
+            input.aicCoreNum = 15;
+            ASSERT_EQ(BuildSchedule(input, result), BSAScheduleStatus::BSA_SUCCESS);
+            EXPECT_EQ(result.fdActiveCoreNum, 13);
+            input.arch = GbsaSchedule::ScheduleArch::LEGACY;
+            input.aicCoreNum = 32;
+            ASSERT_EQ(BuildSchedule(input, result), BSAScheduleStatus::BSA_SUCCESS);
+            EXPECT_EQ(result.decodePerCoreTaskNum, 5);
+        }
+    }
+}
+
+TEST_F(GenericBlockSparseAttentionMetadataSchedulerTest, Arch92KeepsShortFdWidthWhenAlignmentAddsPartials)
+{
+    auto input = MakeDecodeInput();
+    input.arch = GbsaSchedule::ScheduleArch::ARCH92;
+    input.aicCoreNum = 64;
+    input.maxQSeqLen = 1;
+    input.qBlockStorageNum = 1;
+    input.qSeqLens = {1};
+    input.blockIndexStride = 52;
+    input.validBlockNums = {52};
+    // Rounding five blocks down to four would increase the merge from 11 to 13 splits.
+    ScheduleResult result;
+    ASSERT_EQ(BuildSchedule(input, result), BSAScheduleStatus::BSA_SUCCESS);
+    EXPECT_EQ(result.decodePerCoreTaskNum, 5);
+    EXPECT_EQ(result.fdPartialTaskNum, 11);
+}
+
+TEST_F(GenericBlockSparseAttentionMetadataSchedulerTest, Arch92PreservesTndAndPaddedFdPolicy)
+{
+    auto input = MakeDecodeInput();
+    input.arch = GbsaSchedule::ScheduleArch::ARCH92;
+    input.isTnd = true;
+    input.aicCoreNum = 64;
+    input.numQHeads = 12;
+    input.headDim = 256;
+    input.maxQSeqLen = 1;
+    input.qBlockStorageNum = 4;
+    input.batchSize = 4;
+    input.qSeqLens.assign(4, 1);
+    input.blockShapeY = 4;
+    input.blockIndexStride = 512;
+    input.validBlockNums.assign(4, 512);
+    ScheduleResult result;
+    ASSERT_EQ(BuildSchedule(input, result), BSAScheduleStatus::BSA_SUCCESS);
+    ASSERT_EQ(result.fdActiveCoreNum, 32);
+    ASSERT_EQ(result.fdPartialTaskNum, 32);
+    input.isTnd = false;
+    input.maxQSeqLen = 8;
+    input.qBlockStorageNum = 32;
+    ASSERT_EQ(BuildSchedule(input, result), BSAScheduleStatus::BSA_SUCCESS);
+    ASSERT_EQ(result.fdActiveCoreNum, 32);
+    const auto narrow = EstimateArch92Fd(input, result, 64);
+    const auto wide = EstimateArch92Fd(input, result, 32);
+    ASSERT_EQ(narrow.peakTiles, wide.peakTiles);
+    ASSERT_GT(wide.bytes, narrow.bytes);
+}
+
 TEST_F(GenericBlockSparseAttentionMetadataSchedulerTest, DecodeShapeConstraints)
 {
     for (int64_t headDim : {1, 64, 127, 128, 129, 256, 257, 384, 511, 512}) {

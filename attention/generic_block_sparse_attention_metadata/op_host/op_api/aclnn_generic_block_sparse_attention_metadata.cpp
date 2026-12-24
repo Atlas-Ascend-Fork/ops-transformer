@@ -688,6 +688,9 @@ GbsaSchedule::ScheduleArch ResolveScheduleArch(NpuArch arch)
     if (arch == NpuArch::DAV_2201) {
         return GbsaSchedule::ScheduleArch::ARCH22;
     }
+    if (arch == NpuArch::DAV_9201 || arch == NpuArch::DAV_9202) {
+        return GbsaSchedule::ScheduleArch::ARCH92;
+    }
     return GbsaSchedule::ScheduleArch::LEGACY;
 }
 

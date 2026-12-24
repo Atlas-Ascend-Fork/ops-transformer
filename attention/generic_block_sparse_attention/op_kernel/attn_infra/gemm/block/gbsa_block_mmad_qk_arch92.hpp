@@ -12,7 +12,8 @@
 #define GBSA_BLOCK_MMAD_QK_ARCH92_HPP
 
 #include <type_traits>
-#include "../../../arch35/gbsa_layout_utils.hpp"
+#include "../../../arch92/gbsa_tensor_layout_arch92.hpp"
+#include "../../../arch92/gbsa_decode_pipeline_arch92.hpp"
 #include "../../arch/gbsa_cross_core_sync.hpp"
 #include "../../arch/gbsa_resource.hpp"
 #include "../../gbsa_gemm_coord.hpp"
@@ -125,29 +126,71 @@ public:
         AscendC::WaitFlag<AscendC::HardEvent::MTE2_MTE1>(EVENT_ID0);
     }
 
-    template <class TensorK, class TensorS>
+    template <bool IsShort, class TensorK, class TensorS>
     __aicore__ inline void operator()(TensorK& gmK, TensorS& ubS, NpuArch::GemmCoord shape, uint32_t tileIndex,
                                       uint32_t kvBaseTile, uint64_t l0QPrefix, uint64_t l0KPrefix,
                                       NpuArch::Arch::CrossCoreFlag scoreFlag,
                                       AscendC::GlobalTensor<uint64_t> descriptors, uint32_t groupWords,
-                                      uint32_t descriptorReadyFlag)
+                                      uint32_t descriptorReadyFlag, uint32_t issue, uint32_t qRows, uint32_t qOffset,
+                                      bool lastHalf, const GbsaRegularA6::DirectKv& direct)
     {
         const uint32_t rows = shape.m();
         const uint32_t columns = shape.n();
         const uint32_t dim = shape.k();
         const uint32_t groupCount = 1U + (columns - 1U) / kGroupRows_;
+        // A two-group Direct tile has distinct L1 slots. Submit K0, Q, K1 before MTE1 needs K0.
+        // A shorter final tile uses its actual group count for slot rotation.
+        const bool prefetchQuery = IsShort && !TransposeScore && direct.indices != nullptr && qOffset == 0U;
+        uint32_t prefetchedGroups = 0U;
+        if (prefetchQuery) {
+            const uint32_t firstSlot = (tileIndex * groupCount) % kL1Slots_;
+            PrefetchDirectKey(gmK, descriptors, direct, tileIndex, 0U, firstSlot, dim, min(columns, kGroupRows_));
+        }
         const uint32_t slicesPerGroup = kGroupRows_ / L0_TILE_KV;
         const uint32_t slicesPerTile = 1U + (kvBaseTile - 1U) / L0_TILE_KV;
         const uint32_t depthSlices = 1U + (dim - 1U) / L0_TILE_K;
         const auto l1Q = tla::MakeTensor(
-            l1Q_, tla::MakeLayout<ElementQ, LayoutL1Q>(TransposeScore ? dim : rows, TransposeScore ? rows : dim),
+            l1Q_, tla::MakeLayout<ElementQ, LayoutL1Q>(TransposeScore ? dim : rows, TransposeScore ? qRows : dim),
             NpuArch::Arch::PositionL1{});
+        if (prefetchQuery) {
+            // loadQGM has already ordered the Q copy. Only depth zero is moved here.
+            const uint32_t querySlot = l0QPrefix % L0_STAGES;
+            const uint32_t queryEvent = EVENT_ID0 + querySlot;
+            const uint32_t depth = min(dim, L0_TILE_K);
+            auto firstQuery =
+                tla::MakeTensor(l0Q_[querySlot], tla::MakeLayout<ElementQ, LayoutL0Q>(rows, depth), PositionL0Q{});
+            auto queryTile = GetTile(l1Q, tla::MakeCoord(0U, 0U), tla::MakeShape(rows, depth));
+            AscendC::WaitFlag<AscendC::HardEvent::M_MTE1>(queryEvent);
+            copyL1Q_(firstQuery, queryTile);
+            prefetchedGroups = 1U;
+            if (groupCount == 2U && kL1Slots_ == 2U) {
+                // With exactly two groups and two slots, group 1 always occupies slot 1.
+                PrefetchDirectKey(gmK, descriptors, direct, tileIndex, 1U, 1U, dim, columns - kGroupRows_);
+                prefetchedGroups = 2U;
+            }
+        }
         typename TileCopy::template CopyL0CToDst<TensorS> copyScore;
 
-        // One AIV publishes the complete descriptor tile before Cube reads any group.
-        AscendC::CrossCoreWaitFlag<4, PIPE_S>(descriptorReadyFlag);
+        const bool needDescriptor = !IsShort || direct.indices == nullptr;
+        const bool earlyReady =
+            IsShort && needDescriptor && GbsaRegularA6::Decode::PublishFirstGroup(tileIndex, groupCount);
+        if (qOffset == 0U && needDescriptor) {
+            if (earlyReady) {
+                AscendC::CrossCoreWaitFlag<4, PIPE_S>(GbsaRegularA6::Decode::FIRST_GROUP_READY);
+            } else {
+                AscendC::CrossCoreWaitFlag<4, PIPE_S>(descriptorReadyFlag);
+            }
+            if constexpr (IsShort) {
+                PrefetchReadyGroups(descriptors, groupWords, 0U, earlyReady ? 1U : groupCount);
+            }
+        }
 
         for (uint32_t group = 0; group < groupCount; ++group) {
+            // The normal tile notification covers every remaining group.
+            if (earlyReady && group == 1U) {
+                AscendC::CrossCoreWaitFlag<4, PIPE_S>(descriptorReadyFlag);
+                PrefetchReadyGroups(descriptors, groupWords, 1U, groupCount);
+            }
             const uint32_t groupRows = min(kGroupRows_, columns - group * kGroupRows_);
             const uint32_t groupSlices = 1U + (groupRows - 1U) / L0_TILE_KV;
             const uint32_t l1KSlot = (tileIndex * groupCount + group) % kL1Slots_;
@@ -156,17 +199,24 @@ public:
                                        tla::MakeLayout<ElementK, LayoutL1K>(TransposeScore ? groupRows : dim,
                                                                             TransposeScore ? dim : groupRows),
                                        NpuArch::Arch::PositionL1{});
-            AscendC::WaitFlag<AscendC::HardEvent::MTE1_MTE2>(l1KEvent);
-            auto groupInfo = descriptors[group * groupWords];
-            RefreshGroup(groupInfo);
-            LoadKeyGroup(gmK, l1K, groupInfo, dim);
-            AscendC::SetFlag<AscendC::HardEvent::MTE2_MTE1>(l1KEvent);
-            AscendC::WaitFlag<AscendC::HardEvent::MTE2_MTE1>(l1KEvent);
+            // Both halves read the same single L1 K group. Only the first submits DMA.
+            if (qOffset == 0U && group >= prefetchedGroups) {
+                AscendC::WaitFlag<AscendC::HardEvent::MTE1_MTE2>(l1KEvent);
+                auto groupInfo = descriptors[group * groupWords];
+                if constexpr (!IsShort) {
+                    RefreshGroup(groupInfo);
+                }
+                LoadKeyGroup<IsShort>(gmK, l1K, groupInfo, dim, direct, tileIndex, group, groupRows);
+                AscendC::SetFlag<AscendC::HardEvent::MTE2_MTE1>(l1KEvent);
+            }
+            if (qOffset == 0U) {
+                AscendC::WaitFlag<AscendC::HardEvent::MTE2_MTE1>(l1KEvent);
+            }
 
             for (uint32_t slice = 0; slice < groupSlices; ++slice) {
                 const uint32_t n = min(L0_TILE_KV, groupRows - slice * L0_TILE_KV);
                 const uint32_t scoreSlice = group * slicesPerGroup + slice;
-                const uint32_t scoreSlot = (tileIndex * slicesPerTile + scoreSlice) % L0_STAGES;
+                const uint32_t scoreSlot = (issue * slicesPerTile + scoreSlice) % L0_STAGES;
                 const uint32_t scoreEvent = EVENT_ID0 + scoreSlot;
                 const bool firstSlice = scoreSlice == 0U;
                 const bool lastSlice = group + 1U == groupCount && slice + 1U == groupSlices;
@@ -191,8 +241,10 @@ public:
                                          tla::MakeShape(TransposeScore ? n : k, TransposeScore ? k : n));
                     AscendC::WaitFlag<AscendC::HardEvent::M_MTE1>(kEvent);
                     copyL1K_(l0K, kTile);
-                    AscendC::SetFlag<AscendC::HardEvent::MTE1_M>(kEvent);
-                    if (slice + 1U == groupSlices && depth + 1U == depthSlices) {
+                    if constexpr (!IsShort) {
+                        AscendC::SetFlag<AscendC::HardEvent::MTE1_M>(kEvent);
+                    }
+                    if (lastHalf && slice + 1U == groupSlices && depth + 1U == depthSlices) {
                         AscendC::SetFlag<AscendC::HardEvent::MTE1_MTE2>(l1KEvent);
                     }
 
@@ -200,12 +252,18 @@ public:
                         l0Q_[qSlot],
                         tla::MakeLayout<ElementQ, LayoutL0Q>(TransposeScore ? k : rows, TransposeScore ? rows : k),
                         PositionL0Q{});
-                    if (firstSlice) {
+                    if (firstSlice && !(prefetchQuery && depth == 0U)) {
                         auto qTile = GetTile(
-                            l1Q, tla::MakeCoord(TransposeScore ? depthOffset : 0U, TransposeScore ? 0U : depthOffset),
+                            l1Q,
+                            tla::MakeCoord(TransposeScore ? depthOffset : 0U, TransposeScore ? qOffset : depthOffset),
                             tla::MakeShape(TransposeScore ? k : rows, TransposeScore ? rows : k));
                         AscendC::WaitFlag<AscendC::HardEvent::M_MTE1>(qEvent);
                         copyL1Q_(l0Q, qTile);
+                    }
+                    if constexpr (IsShort) {
+                        // Q and K share MTE1. Signal only after both copies, including a prefetched Q.
+                        AscendC::SetFlag<AscendC::HardEvent::MTE1_M>(kEvent);
+                    } else if (firstSlice) {
                         AscendC::SetFlag<AscendC::HardEvent::MTE1_M>(qEvent);
                         AscendC::WaitFlag<AscendC::HardEvent::MTE1_M>(qEvent);
                     }
@@ -215,7 +273,7 @@ public:
                     }
                     if constexpr (TransposeScore) {
                         auto score = GetTile(l0S, tla::MakeCoord(0U, 0U), tla::MakeShape(n, rows));
-                        mm_(score, l0K, l0Q, GbsaKernelArch35::AlignUp(n, 16U), rows, k, depth == 0U);
+                        mm_(score, l0K, l0Q, GbsaKernelArch92::AlignUp(n, 16U), rows, k, depth == 0U);
                     } else {
                         auto score = GetTile(l0S, tla::MakeCoord(0U, 0U), tla::MakeShape(rows, n));
                         mm_(score, l0Q, l0K, rows, n, k, depth == 0U);
@@ -234,8 +292,8 @@ public:
                 const uint32_t kvOffset = scoreSlice * L0_TILE_KV;
                 auto ubTile =
                     GetTile(ubS, tla::MakeCoord(TransposeScore ? kvOffset : 0U, TransposeScore ? 0U : kvOffset),
-                            tla::MakeShape(GbsaKernelArch35::AlignUp(TransposeScore ? n : rows, 8U),
-                                           GbsaKernelArch35::AlignUp(TransposeScore ? rows : n, 16U)));
+                            tla::MakeShape(GbsaKernelArch92::AlignUp(TransposeScore ? n : rows, 8U),
+                                           GbsaKernelArch92::AlignUp(TransposeScore ? rows : n, 16U)));
                 copyScore(ubTile, l0S);
                 AscendC::SetFlag<AscendC::HardEvent::FIX_M>(scoreEvent);
             }
@@ -249,23 +307,62 @@ private:
     static constexpr uint32_t CACHE_LINE_WORDS = 8U;
     static constexpr uint32_t RECORD_WORDS = isPaged ? 4U : 2U;
 
+    template <class TensorK>
+    __aicore__ inline void PrefetchDirectKey(TensorK& gmK, AscendC::GlobalTensor<uint64_t> descriptors,
+                                             const GbsaRegularA6::DirectKv& direct, uint32_t tile, uint32_t group,
+                                             uint32_t slot, uint32_t dim, uint32_t rows)
+    {
+        const uint32_t event = EVENT_ID1 + slot;
+        auto key =
+            tla::MakeTensor(l1K_[slot], tla::MakeLayout<ElementK, LayoutL1K>(dim, rows), NpuArch::Arch::PositionL1{});
+        AscendC::WaitFlag<AscendC::HardEvent::MTE1_MTE2>(event);
+        LoadKeyGroup<true>(gmK, key, descriptors, dim, direct, tile, group, rows);
+        AscendC::SetFlag<AscendC::HardEvent::MTE2_MTE1>(event);
+    }
+
+    // Like A5, invalidate the entire ready batch before issuing any preloads.
+    // Each descriptor reserves a header line and at least one record line.
+    static __aicore__ inline void PrefetchReadyGroups(AscendC::GlobalTensor<uint64_t> descriptors, uint32_t groupWords,
+                                                      uint32_t begin, uint32_t end)
+    {
+        for (uint32_t group = begin; group < end; ++group) {
+            auto info = descriptors[group * groupWords];
+            AscendC::DataCacheCleanAndInvalid<uint64_t, AscendC::CacheLine::SINGLE_CACHE_LINE,
+                                              AscendC::DcciDst::CACHELINE_OUT>(info);
+            AscendC::DataCacheCleanAndInvalid<uint64_t, AscendC::CacheLine::SINGLE_CACHE_LINE,
+                                              AscendC::DcciDst::CACHELINE_OUT>(info[CACHE_LINE_WORDS]);
+        }
+        for (uint32_t group = begin; group < end; ++group) {
+            auto info = descriptors[group * groupWords];
+            AscendC::DataCachePreload(info, static_cast<int64_t>(0));
+            AscendC::DataCachePreload(info[CACHE_LINE_WORDS], static_cast<int64_t>(0));
+        }
+    }
+
     static __aicore__ inline void RefreshGroup(AscendC::GlobalTensor<uint64_t> groupInfo)
     {
         AscendC::DataCacheCleanAndInvalid<uint64_t, AscendC::CacheLine::SINGLE_CACHE_LINE,
                                           AscendC::DcciDst::CACHELINE_OUT>(groupInfo);
-        const uint32_t recordEnd = CACHE_LINE_WORDS + groupInfo.GetValue(0) * RECORD_WORDS;
-        for (uint32_t word = CACHE_LINE_WORDS; word < recordEnd; word += CACHE_LINE_WORDS) {
+        RefreshRecordLines(groupInfo, CACHE_LINE_WORDS, groupInfo.GetValue(0));
+    }
+
+    static __aicore__ inline void RefreshRecordLines(AscendC::GlobalTensor<uint64_t> groupInfo, uint32_t firstWord,
+                                                     uint32_t count)
+    {
+        const uint32_t recordEnd = CACHE_LINE_WORDS + count * RECORD_WORDS;
+        for (uint32_t word = firstWord; word < recordEnd; word += CACHE_LINE_WORDS) {
             AscendC::DataCacheCleanAndInvalid<uint64_t, AscendC::CacheLine::SINGLE_CACHE_LINE,
                                               AscendC::DcciDst::CACHELINE_OUT>(groupInfo[word]);
         }
-        for (uint32_t word = CACHE_LINE_WORDS; word < recordEnd; word += CACHE_LINE_WORDS) {
+        for (uint32_t word = firstWord; word < recordEnd; word += CACHE_LINE_WORDS) {
             AscendC::DataCachePreload(groupInfo[word], static_cast<int64_t>(0));
         }
     }
 
-    template <class TensorK, class TensorL1K>
+    template <bool IsShort, class TensorK, class TensorL1K>
     static __aicore__ inline void LoadKeyGroup(TensorK& gmK, TensorL1K& l1K, AscendC::GlobalTensor<uint64_t> groupInfo,
-                                               uint32_t dim)
+                                               uint32_t dim, const GbsaRegularA6::DirectKv& direct, uint32_t tile,
+                                               uint32_t group, uint32_t rows)
     {
         constexpr uint32_t elementsPerC0 = NpuArch::BYTE_PER_C0 / sizeof(ElementK);
         const auto& src = gmK.data();
@@ -282,8 +379,18 @@ private:
         params.dstNzC0Stride =
             (TransposeScore ? tla::get<1, 1>(l1K.stride()) : tla::get<0, 1>(l1K.stride())) / elementsPerC0;
         params.dstNzNStride = dstRowStride / elementsPerC0;
+        if constexpr (IsShort) {
+            if (direct.indices != nullptr) {
+                direct.CopyGroup<true>(src, dst, params, tile, group, rows, dstBase, dstRowStride);
+                return;
+            }
+        }
         const __gm__ uint64_t* records = groupInfo.GetPhyAddr();
         const uint32_t blockCount = records[0];
+        if constexpr (IsShort) {
+            // The first record line is already hot. Reuse the count needed by the copy loop.
+            RefreshRecordLines(groupInfo, 2U * CACHE_LINE_WORDS, blockCount);
+        }
         uint32_t rowOffset = 0;
         for (uint32_t record = 0; record < blockCount; ++record) {
             const uint32_t word = CACHE_LINE_WORDS + record * RECORD_WORDS;

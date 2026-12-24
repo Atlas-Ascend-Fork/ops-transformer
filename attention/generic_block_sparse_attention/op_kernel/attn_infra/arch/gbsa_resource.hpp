@@ -59,6 +59,7 @@ public:
     }
 };
 
+#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 9201 || __NPU_ARCH__ == 9202)
 template <AscendC::TPosition Position, uint32_t Bytes>
 struct Ascend960DTBuffer : LocalTensorBufferBase {
     __aicore__ inline Ascend960DTBuffer()
@@ -85,6 +86,7 @@ struct Resource<Ascend960DT> {
         AscendC::InitSocState();
     }
 };
+#endif
 
 template <AscendC::TPosition Position, uint32_t Bytes>
 struct Int8StaticBuffer {

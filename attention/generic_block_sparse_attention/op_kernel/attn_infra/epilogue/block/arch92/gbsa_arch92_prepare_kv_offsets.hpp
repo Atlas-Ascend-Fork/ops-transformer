@@ -12,8 +12,8 @@
 #define GBSA_ARCH92_PREPARE_KV_OFFSETS_HPP
 
 #include "../../../arch/gbsa_resource.hpp"
-#include "../../../../arch92/gbsa_layout_utils_arch92.hpp"
-#include "../../../../arch35/gbsa_layout_utils.hpp"
+#include "../../../../arch92/gbsa_decode_pipeline_arch92.hpp"
+#include "../../../../arch92/gbsa_tensor_layout_arch92.hpp"
 
 namespace NpuArch::Epilogue::Block {
 
@@ -36,8 +36,7 @@ public:
           kPageStride_(kPageStride),
           vPageStride_(vPageStride)
     {
-        // The mask reservation is unused by the current sparse softmax path.
-        groupWords_ = GbsaKernelArch35::CalcKvOffsetGroupWords<PAGED_CACHE_FLAG>(l1TileN_, blockY_);
+        groupWords_ = GbsaKernelArch92::CalcKvOffsetGroupWords<PAGED_CACHE_FLAG>(l1TileN_, blockY_);
         recordsBufMask_ = ub.descriptorBuffers - 1U;
         for (uint32_t i = 0; i < ub.descriptorBuffers; ++i) {
             recordsBuf_[i] =
@@ -45,10 +44,34 @@ public:
         }
     }
 
-    __aicore__ inline void operator()(AscendC::GlobalTensor<uint64_t> info,
-                                      const __gm__ int32_t* __restrict__ sparseIdx,
-                                      const __gm__ int32_t* __restrict__ blockTable, uint32_t tileIdx,
-                                      uint32_t tileTokens, uint32_t explicitCount, uint32_t residualId)
+    // The ring spans M tiles and tasks. PV returns a slot once it has issued the V loads.
+    template <bool IsShort>
+    __aicore__ __attribute__((always_inline)) void Publish(AscendC::GlobalTensor<uint64_t>& workspace,
+                                                           uint32_t tileWords, const __gm__ int32_t* sparseIdx,
+                                                           const __gm__ int32_t* blockTable, uint32_t tileIdx,
+                                                           uint32_t validTokens, uint32_t explicitCount,
+                                                           uint32_t residualId, uint32_t& usedSlots)
+    {
+        const uint32_t slot = tileIdx % GbsaRegularA6::KV_DESCRIPTOR_SLOTS;
+        const uint32_t slotBit = 1U << slot;
+        const uint32_t flagOffset = GbsaRegularA6::KV_DESCRIPTOR_FLAG_OFFSET[slot];
+        if ((usedSlots & slotBit) != 0U) {
+            AscendC::CrossCoreWaitFlag<4, PIPE_S>(GbsaRegularA6::KV_DESCRIPTOR_FREE_FLAG_BASE + flagOffset);
+        }
+        const uint32_t tokens = min(tileSize_, validTokens - tileIdx * tileSize_);
+        PrepareGroups<IsShort>(workspace[static_cast<uint64_t>(slot) * tileWords], sparseIdx, blockTable, tileIdx,
+                               tokens, explicitCount, residualId);
+        // Flag 15 only covers the first group. Always publish the complete tile as well.
+        AscendC::CrossCoreSetFlag<4, PIPE_MTE3>(GbsaRegularA6::KV_DESCRIPTOR_READY_FLAG_BASE + flagOffset);
+        usedSlots |= slotBit;
+    }
+
+private:
+    template <bool IsShort>
+    __aicore__ inline void PrepareGroups(AscendC::GlobalTensor<uint64_t> info,
+                                         const __gm__ int32_t* __restrict__ sparseIdx,
+                                         const __gm__ int32_t* __restrict__ blockTable, uint32_t tileIdx,
+                                         uint32_t tileTokens, uint32_t explicitCount, uint32_t residualId)
     {
         // Meta packs (sourceStride << 32) | (length << 1) | (ndNum - 1).
         // Dense records: [offset, meta]. PA records: [K offset, V offset, K meta, V meta].
@@ -167,12 +190,16 @@ public:
             AscendC::SetFlag<AscendC::HardEvent::S_MTE3>(eventId);
             AscendC::WaitFlag<AscendC::HardEvent::S_MTE3>(eventId);
             AscendC::DataCopy(groupInfo, records_, copyWords);
+            if constexpr (IsShort) {
+                if (groupIdx == 0U && GbsaRegularA6::Decode::PublishFirstGroup(tileIdx, groupNum)) {
+                    AscendC::CrossCoreSetFlag<4, PIPE_MTE3>(GbsaRegularA6::Decode::FIRST_GROUP_READY);
+                }
+            }
             AscendC::SetFlag<AscendC::HardEvent::MTE3_S>(eventId);
             recordsBufIdx_ ^= recordsBufMask_;
         }
     }
 
-private:
     static_assert(32U % ELEMENT_BYTES_ == 0U, "ELEMENT_BYTES_ must divide 32 for copy alignment");
     static constexpr uint32_t COPY_ALIGNMENT = 32U / ELEMENT_BYTES_;
 

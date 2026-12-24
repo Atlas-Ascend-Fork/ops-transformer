@@ -23,6 +23,7 @@
 
 #include "../generic_block_sparse_attention_metadata_tiling.h"
 #include "gbsa_schedule_policy.h"
+#include "../../generic_block_sparse_attention/op_kernel/arch92/gbsa_layout_utils_arch92.hpp"
 
 namespace aicpu {
 namespace generic_block_sparse_attention_metadata {
@@ -79,6 +80,7 @@ struct ScheduleInput {
     std::vector<int64_t> qSeqLens;  // Effective tokens for Regular, packed groups for Union.
     std::vector<int64_t> kvSeqLens; // Full effective KV lengths for unified whole-head grouping.
     // qUnit-major, sparseHead-minor logical order.
+    bool isTnd = false;
     std::vector<int64_t> validBlockNums;
     const int32_t* sparseBlockIdx = nullptr;
     // Regular may have padded sparse storage. Union indexes the packed logical prefix directly.
@@ -108,6 +110,7 @@ struct ScheduleResult {
     int64_t totalQTokenNum = 0;
     int64_t sparseHeadNum = 0;
     int64_t groupSize = 0;
+    bool isArch92 = false;
     int64_t fdActiveCoreNum = 0;
     int64_t decodePerCoreTaskNum = 0;
     int64_t combineTaskNum = 0;
@@ -123,7 +126,7 @@ struct ScheduleResult {
     std::vector<int64_t> qLogicalStarts;
     std::vector<int64_t> blockPrefix;
     std::vector<int32_t> sectionData;
-    std::array<DecodeSchedule, GbsaMetadata::FD_SCHEDULE_SLOTS> decodeSchedules{};
+    std::array<DecodeSchedule, GbsaMetadata::ARCH92_MAX_DECODE_CORES> decodeSchedules{};
     std::array<CombineSchedule, GbsaMetadata::FD_SCHEDULE_SLOTS> combineSchedules{};
 };
 
@@ -424,11 +427,12 @@ inline BSAScheduleStatus BuildCombineSchedules(ScheduleResult& result)
             continue;
         }
         if (partialCount > result.fdActiveCoreNum ||
-            partialCount > static_cast<int64_t>(MAX_FD_PARTIAL_PER_BASE_TASK) || firstCore < 0 ||
-            firstCore + partialCount > result.fdActiveCoreNum) {
+            partialCount >
+                static_cast<int64_t>(result.isArch92 ? ARCH92_MAX_DECODE_CORES : MAX_FD_PARTIAL_PER_BASE_TASK) ||
+            firstCore < 0 || firstCore + partialCount > result.fdActiveCoreNum) {
             return BSAScheduleStatus::BSA_SCHEDULE_TOO_LARGE;
         }
-        if (result.combineTaskNum >= FD_SCHEDULE_SLOTS) {
+        if (result.combineTaskNum >= (result.isArch92 ? ARCH92_MAX_COMBINE_TASKS : FD_SCHEDULE_SLOTS)) {
             return BSAScheduleStatus::BSA_SCHEDULE_TOO_LARGE;
         }
         auto& combine = result.combineSchedules[static_cast<size_t>(result.combineTaskNum++)];
@@ -1200,6 +1204,161 @@ inline BSAScheduleStatus BuildUnifiedSchedule(const GbsaSchedule::PathSchedulePr
                                 equalTilesFrom);
 }
 
+// Compare KV tile work on the busiest producer and FP32 partial O/LSE traffic.
+// Each intersection of a core slice and a query starts its own QK/PV loop.
+struct Arch92FdCost {
+    int64_t peakTiles = 0;
+    int64_t bytes = 0;
+    int64_t maxFanIn = 0;
+    int64_t partials = 0;
+};
+
+inline Arch92FdCost EstimateArch92Fd(const ScheduleInput& input, const ScheduleResult& result, int64_t width)
+{
+    const int64_t tile = GbsaRegularA6::GetRegularTile(result.groupSize).kvTokens;
+    int64_t peak = 0;
+    int64_t tiles = 0;
+    int64_t partials = 0;
+    int64_t maxFanIn = 0;
+    for (int64_t task = 0; task < result.saTotalTaskNum; ++task) {
+        const int64_t begin = result.blockPrefix[task];
+        const int64_t end = result.blockPrefix[task + 1];
+        const int64_t pieces = (end - 1) / width - begin / width + 1;
+        if (pieces > 1) {
+            partials += pieces;
+            maxFanIn = std::max(maxFanIn, pieces);
+        }
+        for (int64_t pos = begin; pos < end;) {
+            if (pos % width == 0) {
+                tiles = 0;
+            }
+            const int64_t count = std::min(end - pos, width - pos % width);
+            if (input.validBlockNums[task] > 0) {
+                tiles += CeilDiv(count * input.blockShapeY, tile);
+            }
+            peak = std::max(peak, tiles);
+            pos += count;
+        }
+    }
+    // Traffic proxy: full KV tiles plus longest merge chain and mean partial rows per AIV.
+    const int64_t kvBytes = 2 * tile * input.headDim * (input.quantType == 5 ? 1 : 2);
+    const int64_t rows = maxFanIn + CeilDiv(partials * result.groupSize, input.aicCoreNum);
+    return {peak, peak * kvBytes + rows * 8 * (input.headDim + 1), maxFanIn, partials};
+}
+
+// Round down only when every producer can own whole KV tiles within one query.
+// The original first slice spans more tokens than the aligned width, so the
+// busiest producer loses at least one tile without adding a merge input.
+inline int64_t AlignArch92ShortFdWidth(const ScheduleInput& input, const ScheduleResult& result, int64_t width,
+                                       int64_t coreLimit)
+{
+    // An implicit residual has no exact token count in the regular schedule.
+    if (input.isPackedGQA != 1 || input.headDim > 256 || input.residualBlockMode != 0 ||
+        (input.quantType != 0 && input.quantType != 5)) {
+        return width;
+    }
+    const int64_t tile = GbsaRegularA6::GetRegularTile(result.groupSize).kvTokens;
+    if (tile % input.blockShapeY != 0) {
+        return width;
+    }
+    const int64_t blocksPerTile = tile / input.blockShapeY;
+    const int64_t aligned = width - width % blocksPerTile;
+    if (aligned == 0 || aligned == width || CeilDiv(result.blockPrefix.back(), aligned) > coreLimit) {
+        return width;
+    }
+    for (int64_t task = 0; task < result.saTotalTaskNum; ++task) {
+        const int64_t blocks = input.validBlockNums[task];
+        const int64_t begin = result.blockPrefix[task];
+        const int64_t end = result.blockPrefix[task + 1];
+        const int64_t originalSplits = (end - 1) / width - begin / width + 1;
+        if (blocks == 0 || blocks % aligned != 0 || blocks / aligned > originalSplits) {
+            return width;
+        }
+    }
+    return aligned;
+}
+
+// A short producer cannot overlap the final merge with QK/PV. Compare the
+// aligned schedule with one that pairs producers, limiting growth to one
+// KV tile when the current slice fits in one. Keep the original on ties.
+inline int64_t SelectArch92ShortFdWidth(const ScheduleInput& input, const ScheduleResult& result, int64_t width)
+{
+    if (input.isPackedGQA != 1 || input.headDim > 256 || input.blockShapeY > 512 ||
+        (input.quantType != 0 && input.quantType != 5)) {
+        return width;
+    }
+    const int64_t total = result.blockPrefix.back();
+    const int64_t active = CeilDiv(total, width);
+    const int64_t tile = GbsaRegularA6::GetRegularTile(result.groupSize).kvTokens;
+    const int64_t blocksPerTile = tile / input.blockShapeY;
+    int64_t candidate = CeilDiv(total, CeilDiv(active, 2));
+    if (width <= blocksPerTile) {
+        candidate = std::min(candidate, blocksPerTile);
+    }
+    // A residual is conservatively charged as a whole sparse block. Never
+    // trade more producer iterations or a longer merge chain for fewer bytes.
+    const auto current = EstimateArch92Fd(input, result, width);
+    // FD eligibility guarantees fewer queries than cores. If a whole query
+    // already fits the producer depth, SA avoids all partials and the barrier.
+    const int64_t longest = *std::max_element(input.validBlockNums.begin(), input.validBlockNums.end());
+    if (CeilDiv(longest * input.blockShapeY, tile) <= current.peakTiles) {
+        return 0;
+    }
+    // Two equally sized producers per MTP query, each with only two KV tiles,
+    // drain before QK and PV can overlap. Keep the full query on one core to
+    // overlap those stages and avoid partial O/LSE, the barrier and Combine.
+    constexpr int64_t shortPipelineTiles = 2;
+    if (input.maxQSeqLen > 1 && input.residualBlockMode == 0 && current.peakTiles == shortPipelineTiles &&
+        std::all_of(input.qSeqLens.begin(), input.qSeqLens.end(),
+                    [&input](int64_t length) { return length == input.maxQSeqLen; }) &&
+        std::all_of(input.validBlockNums.begin(), input.validBlockNums.end(),
+                    [width](int64_t count) { return count == 2 * width; })) {
+        return 0;
+    }
+    if (candidate <= width) {
+        return width;
+    }
+    const auto paired = EstimateArch92Fd(input, result, candidate);
+    if (paired.peakTiles > current.peakTiles || paired.maxFanIn > current.maxFanIn ||
+        paired.partials >= current.partials || paired.bytes >= current.bytes) {
+        return width;
+    }
+    return candidate;
+}
+
+inline int64_t SelectArch92FdWidth(const ScheduleInput& input, const ScheduleResult& result, int64_t bestCores)
+{
+    using namespace optiling::generic_block_sparse_attention_metadata;
+    const int64_t total = result.blockPrefix.back();
+    const int64_t baselineWidth = CeilDiv(total, MAX_FD_ACTIVE_CORE_NUM);
+    const auto baseline = EstimateArch92Fd(input, result, baselineWidth);
+    int64_t width = baselineWidth;
+    auto best = baseline;
+
+    // Try equal cores per query first. Rounding the model width up to whole
+    // KV tiles keeps the aligned schedule within the same core limit.
+    const int64_t tasks = result.saTotalTaskNum;
+    const int64_t queryCores = bestCores / tasks * tasks;
+    const int64_t queryWidth = queryCores > MAX_FD_ACTIVE_CORE_NUM ? CeilDiv(total, queryCores) : baselineWidth;
+    const int64_t modelWidth = CeilDiv(total, bestCores);
+    const int64_t tile = GbsaRegularA6::GetRegularTile(result.groupSize).kvTokens;
+    const int64_t blocksPerTile = tile % input.blockShapeY == 0 ? tile / input.blockShapeY : 1;
+    const int64_t alignedWidth = CeilDiv(modelWidth, blocksPerTile) * blocksPerTile;
+    const std::array<int64_t, 3> candidates{queryWidth, modelWidth, alignedWidth};
+    for (auto it = candidates.begin(); it != candidates.end(); ++it) {
+        const int64_t candidate = *it;
+        if (candidate == baselineWidth || std::find(candidates.begin(), it, candidate) != it) {
+            continue;
+        }
+        const auto cost = EstimateArch92Fd(input, result, candidate);
+        if (cost.peakTiles < baseline.peakTiles && cost.bytes < best.bytes) {
+            width = candidate;
+            best = cost;
+        }
+    }
+    return width;
+}
+
 // The AICPU count scan and the scheduler share the logical prefix built by BuildSaTaskInfo.
 inline BSAScheduleStatus ScheduleTasks(const ScheduleInput& input, ScheduleResult& result)
 {
@@ -1212,6 +1371,7 @@ inline BSAScheduleStatus ScheduleTasks(const ScheduleInput& input, ScheduleResul
         static_cast<uint32_t>(input.headDim), input.maskType, input.arch, static_cast<uint32_t>(input.numKvHeads),
         static_cast<uint32_t>(input.blockShapeX), input.softmaxPrecision);
     result.unified = profile.usesUnifiedSections;
+    result.isArch92 = input.arch == GbsaSchedule::ScheduleArch::ARCH92 && !result.unified;
     result.configSignature = static_cast<int64_t>(CalculateConfigSignature(input));
     result.fdScheduleFlags = static_cast<int64_t>(FD_ACTUAL_BLOCK_PREFIX);
     if (result.unified) {
@@ -1228,13 +1388,28 @@ inline BSAScheduleStatus ScheduleTasks(const ScheduleInput& input, ScheduleResul
     if (!ShouldBuildDecodeSchedule(input, result, totalCost, totalValidBlockNum)) {
         return BSAScheduleStatus::BSA_SUCCESS;
     }
-    const uint64_t maxCoreLimit = std::min<uint64_t>(
-        std::min<uint64_t>(static_cast<uint64_t>(input.aicCoreNum), MAX_FD_ACTIVE_CORE_NUM), totalValidBlockNum);
+    const uint32_t tableLimit = result.isArch92 ? ARCH92_MAX_DECODE_CORES : MAX_FD_ACTIVE_CORE_NUM;
+    const uint64_t maxCoreLimit =
+        std::min<uint64_t>(std::min<uint64_t>(static_cast<uint64_t>(input.aicCoreNum), tableLimit), totalValidBlockNum);
     const int64_t bestCoreNum = CalcFdBestCore(totalCost, FD_LAUNCH_COST, static_cast<uint32_t>(maxCoreLimit));
     if (bestCoreNum == 0) {
         return BSAScheduleStatus::BSA_SUCCESS;
     }
     result.decodePerCoreTaskNum = CeilDiv(totalSplitTaskNum, bestCoreNum);
+    if (result.isArch92) {
+        const bool shortBatched = !input.isTnd && input.maxQSeqLen >= 1 && input.maxQSeqLen <= 4;
+        if (shortBatched) {
+            const int64_t width = AlignArch92ShortFdWidth(input, result, result.decodePerCoreTaskNum, maxCoreLimit);
+            result.decodePerCoreTaskNum = SelectArch92ShortFdWidth(input, result, width);
+            if (result.decodePerCoreTaskNum == 0) {
+                return BSAScheduleStatus::BSA_SUCCESS;
+            }
+        } else if (bestCoreNum > MAX_FD_ACTIVE_CORE_NUM && input.isPackedGQA == 1 && input.headDim <= 256 &&
+                   input.blockShapeY <= 512 && (input.quantType == 0 || input.quantType == 5) &&
+                   std::all_of(input.qSeqLens.begin(), input.qSeqLens.end(), [](int64_t len) { return len <= 4; })) {
+            result.decodePerCoreTaskNum = SelectArch92FdWidth(input, result, bestCoreNum);
+        }
+    }
     result.fdActiveCoreNum = CeilDiv(totalSplitTaskNum, result.decodePerCoreTaskNum);
     status = BuildDecodeCoreSchedules(result, totalSplitTaskNum);
     if (status != BSAScheduleStatus::BSA_SUCCESS) {
@@ -1294,12 +1469,18 @@ inline BSAScheduleStatus EncodeMetadata(const ScheduleResult& result, MetadataTy
     using namespace optiling::generic_block_sparse_attention_metadata;
     const size_t limit = std::min<size_t>(metadataElementNum, INT32_MAX);
     const bool hybrid = (result.fdScheduleFlags & MXFP8_HYBRID_SECTIONS) != 0;
-    const int64_t partialLimit = hybrid ? result.maxPartialCapacity : static_cast<int64_t>(FD_PARTIAL_SLOTS);
+    const uint32_t coreLimit = result.isArch92 ? ARCH92_MAX_DECODE_CORES :
+                                                 (result.unified ? UNIFIED_MAX_DECODE_CORES : MAX_FD_ACTIVE_CORE_NUM);
+    const uint32_t combineLimit = result.isArch92 ? ARCH92_MAX_COMBINE_TASKS : FD_SCHEDULE_SLOTS;
+    const bool extended = result.isArch92 && result.fdActiveCoreNum > FD_SCHEDULE_SLOTS;
+    const int64_t partialLimit = result.isArch92 ? ARCH92_MAX_DECODE_CORES + ARCH92_MAX_COMBINE_TASKS - 1 :
+                                 hybrid          ? result.maxPartialCapacity :
+                                                   static_cast<int64_t>(FD_PARTIAL_SLOTS);
     if (metadata == nullptr || limit < METADATA_TOTAL_SIZE || result.sectionData.size() > limit - METADATA_USED_SIZE ||
-        result.fdActiveCoreNum < 0 ||
-        result.fdActiveCoreNum > (result.unified ? UNIFIED_MAX_DECODE_CORES : MAX_FD_ACTIVE_CORE_NUM) ||
-        result.combineTaskNum < 0 || result.combineTaskNum > FD_SCHEDULE_SLOTS || result.fdPartialTaskNum < 0 ||
-        result.fdPartialTaskNum > partialLimit || result.fdTotalFlatTaskNum < 0) {
+        result.fdActiveCoreNum < 0 || result.fdActiveCoreNum > coreLimit ||
+        (result.isArch92 && (result.unified || !result.sectionData.empty())) || result.combineTaskNum < 0 ||
+        result.combineTaskNum > combineLimit || result.fdPartialTaskNum < 0 || result.fdPartialTaskNum > partialLimit ||
+        result.fdTotalFlatTaskNum < 0) {
         return BSAScheduleStatus::BSA_METADATA_TOO_SMALL;
     }
     // Zero only the fixed prefix (unified: 336, legacy: 1024) so oversized buffers stay O(usedSize) and preserve tail.
@@ -1307,7 +1488,8 @@ inline BSAScheduleStatus EncodeMetadata(const ScheduleResult& result, MetadataTy
                 result.unified ? static_cast<size_t>(METADATA_USED_SIZE) : static_cast<size_t>(METADATA_TOTAL_SIZE), 0);
     metadata[MAGIC_INDEX] = METADATA_MAGIC;
     metadata[VERSION_INDEX] = METADATA_VERSION;
-    metadata[METADATA_USED_SIZE_INDEX] = static_cast<MetadataType>(METADATA_USED_SIZE + result.sectionData.size());
+    metadata[METADATA_USED_SIZE_INDEX] =
+        static_cast<MetadataType>(extended ? ARCH92_USED_SIZE : METADATA_USED_SIZE + result.sectionData.size());
     metadata[SA_USED_CORE_NUM_INDEX] = static_cast<MetadataType>(result.saUsedCoreNum);
     metadata[SA_TOTAL_TASK_NUM_INDEX] = static_cast<MetadataType>(result.saTotalTaskNum);
     metadata[FD_ACTIVE_CORE_NUM_INDEX] = static_cast<MetadataType>(result.fdActiveCoreNum);

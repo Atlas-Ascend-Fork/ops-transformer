@@ -23,6 +23,7 @@
 #include "attention/generic_block_sparse_attention/op_kernel/arch35/gbsa_layout_utils.hpp"
 #include "attention/generic_block_sparse_attention/op_kernel/arch35/gbsa_span_pipeline.hpp"
 #include "attention/generic_block_sparse_attention/op_kernel/generic_block_sparse_attention_metadata_kernel.h"
+#include "attention/generic_block_sparse_attention/op_kernel/arch92/gbsa_layout_utils_arch92.hpp"
 
 using namespace std;
 using namespace ge;
@@ -3737,4 +3738,203 @@ TEST_F(generic_block_sparse_attention_tiling_ut, unified_l1_partial_capacity_bud
             EXPECT_EQ(ReadTilingU32(u16, 128U), kMinSlots);
         }
     }
+}
+
+TEST_F(generic_block_sparse_attention_tiling_ut, fd_partial_capacity_respects_arch_and_available_cores)
+{
+    struct FdCase {
+        const char* soc;
+        uint32_t cores;
+        uint32_t expectedCapacity;
+    };
+    // The FD gate allows 4 or 19 base tasks on 16 or 64 A6 cores.
+    constexpr FdCase cases[] = {{"Ascend960DT", 16, 19}, {"Ascend960DT", 64, 82}};
+    constexpr size_t fdPartialCapacityOffset = 128U;
+    for (const auto& test : cases) {
+        SCOPED_TRACE(testing::Message() << test.soc << " cores=" << test.cores);
+        GenericBlockSparseAttentionCompileInfo compileInfo;
+        gert::TilingContextPara ctx("GenericBlockSparseAttention", MakeDenseInputs(ge::DT_BF16, kD, 16),
+                                    MakeOutputs(ge::DT_BF16, false),
+                                    MakeAttrs(0, 0, 0, 0, 0.0f, -1, -1, 4, "TND", "TND"), &compileInfo, test.soc,
+                                    test.cores, GbsaRegularA6::UB_CAPACITY_BYTES);
+        TilingInfo info;
+        ASSERT_TRUE(ExecuteTiling(ctx, info));
+        ASSERT_GE(info.tilingDataSize, fdPartialCapacityOffset + sizeof(uint32_t));
+        EXPECT_EQ(ReadTilingU32(info, fdPartialCapacityOffset), test.expectedCapacity);
+    }
+}
+
+TEST_F(generic_block_sparse_attention_tiling_ut, arch92_bnsd_union_tiles)
+{
+    struct UnionCase {
+        ge::DataType dtype;
+        int64_t headDim;
+        int64_t blockY;
+        uint32_t qTile;
+        uint32_t kvTile;
+        int64_t batch = kBatch;
+        int64_t kvLen = kS2;
+        bool returnLse = false;
+    };
+    constexpr UnionCase cases[] = {
+        {ge::DT_BF16, 128, 128, 64, 256},
+        {ge::DT_FLOAT8_E4M3FN, 128, 128, 64, 256},
+        {ge::DT_BF16, 192, 8, 64, 128},
+        {ge::DT_BF16, 256, 4, 128, 64},
+        // B5 with LSE enabled: one full KV tile, a partial second tile, or two full tiles.
+        {ge::DT_BF16, 128, 128, 64, 256, 5, 256, true},
+        {ge::DT_BF16, 128, 128, 64, 256, 5, 384, true},
+        {ge::DT_BF16, 128, 128, 64, 256, 5, 512, true},
+        {ge::DT_FLOAT8_E4M3FN, 128, 128, 64, 256, 5, 256, true},
+        {ge::DT_FLOAT8_E4M3FN, 128, 128, 64, 256, 5, 384, true},
+        {ge::DT_FLOAT8_E4M3FN, 128, 128, 64, 256, 5, 512, true},
+    };
+    constexpr int64_t heads = 16;
+    for (const auto& test : cases) {
+        SCOPED_TRACE(testing::Message() << "dtype=" << test.dtype << ", headDim=" << test.headDim
+                                        << ", kvLen=" << test.kvLen << ", lse=" << test.returnLse);
+        const bool fp8 = test.dtype == ge::DT_FLOAT8_E4M3FN;
+        const gert::Shape qShape({test.batch, heads, kUnionBlockShapeX, test.headDim});
+        auto inputs = MakeUnionCase(test.dtype, test.headDim, heads, test.blockY, test.batch, test.kvLen / test.blockY);
+        inputs[0] = MakeTensorDescription(qShape, test.dtype);
+        inputs[1] = MakeTensorDescription(gert::Shape({test.batch, kN2, test.kvLen, test.headDim}), test.dtype);
+        inputs[2] = inputs[1];
+        // BNSD uses actual Q/KV lengths instead of cumulative lengths or a page table.
+        inputs[11] = {{}, ge::DT_UNDEFINED, ge::FORMAT_ND};
+        inputs[13] = MakeTensorDescription(gert::Shape({test.batch}), ge::DT_INT32);
+        inputs[14] = inputs[13];
+        inputs[15] = {{}, ge::DT_UNDEFINED, ge::FORMAT_ND};
+        auto outputs = MakeOutputs(ge::DT_BF16, test.returnLse, test.headDim, heads);
+        outputs[0] = MakeTensorDescription(qShape, ge::DT_BF16);
+        if (test.returnLse) {
+            outputs[1] = MakeTensorDescription(gert::Shape({test.batch, heads, kUnionBlockShapeX, 1}), ge::DT_FLOAT);
+        }
+
+        GenericBlockSparseAttentionCompileInfo compileInfo;
+        gert::TilingContextPara ctx("GenericBlockSparseAttention", inputs, outputs,
+                                    MakeAttrs(3, fp8 ? 5 : 0, 0, test.returnLse, 0.0f, -1, -1, 4, "BNSD", "BNSD", 0,
+                                              false, {kUnionBlockShapeX, test.blockY}),
+                                    &compileInfo, "Ascend960DT", 64, GbsaRegularA6::UB_CAPACITY_BYTES);
+        TilingInfo info;
+        ASSERT_TRUE(ExecuteTiling(ctx, info));
+        EXPECT_EQ(info.blockNum, 64U);
+        const uint64_t baseKey = fp8 ? 9260002010000023ULL : 9260002010022223ULL;
+        EXPECT_EQ(info.tilingKey, baseKey + (test.returnLse ? kUnionLseKeyOffset : 0ULL));
+        ASSERT_GE(info.tilingDataSize, 204U);
+        EXPECT_EQ(ReadTilingU32(info, 176U), test.qTile);
+        EXPECT_EQ(ReadTilingU32(info, 180U), test.kvTile);
+        // QK keeps all eight tokens in L1 even when PV processes two halves.
+        EXPECT_EQ(ReadTilingU32(info, 184U), heads * kUnionBlockShapeX);
+        EXPECT_EQ(ReadTilingU32(info, 200U), test.qTile);
+    }
+}
+
+TEST_F(generic_block_sparse_attention_tiling_ut, arch92_regular_gqa_tile_boundaries)
+{
+    struct TileCase {
+        ge::DataType dtype;
+        int64_t group;
+        int64_t dim;
+        uint32_t qTile;
+        uint32_t kvTile;
+        uint32_t l1TileN;
+    };
+    constexpr TileCase cases[] = {
+        {ge::DT_BF16, 16, 128, 16, 512, 256},    {ge::DT_FLOAT8_E4M3FN, 16, 128, 16, 512, 256},
+        {ge::DT_FLOAT16, 17, 192, 32, 512, 128}, {ge::DT_BF16, 32, 256, 32, 512, 128},
+        {ge::DT_BF16, 33, 128, 64, 256, 256},    {ge::DT_FLOAT16, 65, 256, 64, 256, 128},
+    };
+    constexpr int64_t kvHeads = 2;
+    for (const auto& test : cases) {
+        SCOPED_TRACE(test.group);
+        const int64_t heads = test.group * kvHeads;
+        const bool fp8 = test.dtype == ge::DT_FLOAT8_E4M3FN;
+        GenericBlockSparseAttentionCompileInfo compileInfo;
+        gert::TilingContextPara ctx("GenericBlockSparseAttention", MakeInputs(test.dtype, test.dim, heads, kvHeads),
+                                    MakeOutputs(fp8 ? ge::DT_BF16 : test.dtype, false, test.dim, heads),
+                                    MakeAttrs(1, fp8 ? 5 : 0, 0, 0), &compileInfo, "Ascend960DT", 64,
+                                    GbsaRegularA6::UB_CAPACITY_BYTES);
+        TilingInfo info;
+        ASSERT_TRUE(ExecuteTiling(ctx, info));
+        ASSERT_GE(info.tilingDataSize, 192U);
+        EXPECT_EQ(ReadTilingU32(info, 176U), test.qTile);
+        EXPECT_EQ(ReadTilingU32(info, 180U), test.kvTile);
+        EXPECT_EQ(ReadTilingU32(info, 188U), test.l1TileN);
+    }
+}
+
+TEST_F(generic_block_sparse_attention_tiling_ut, arch92_regular_bf16_ub_capacity)
+{
+    GenericBlockSparseAttentionCompileInfo compileInfo;
+    const auto inputs = MakeInputs(ge::DT_BF16);
+    const auto outputs = MakeOutputs(ge::DT_BF16, false);
+    const auto attrs = MakeAttrs(0, 0, 0, 0);
+    const auto ub = GbsaRegularA6::MakeUbLayout(16, 512, kD, 256, kBlockSize, true);
+    gert::TilingContextPara ctx("GenericBlockSparseAttention", inputs, outputs, attrs, &compileInfo, "Ascend960PR", 64,
+                                ub.end);
+    TilingInfo info;
+    ASSERT_TRUE(ExecuteTiling(ctx, info));
+    ASSERT_GE(info.tilingDataSize, 184U);
+    EXPECT_EQ(ReadTilingU32(info, 176U), 16U);
+    EXPECT_EQ(ReadTilingU32(info, 180U), 512U);
+
+    gert::TilingContextPara smallUb("GenericBlockSparseAttention", inputs, outputs, attrs, &compileInfo, "Ascend960PR",
+                                    64, ub.end - 1U);
+    EXPECT_FALSE(ExecuteTiling(smallUb, info));
+}
+
+TEST_F(generic_block_sparse_attention_tiling_ut, arch92_step5_union_v2_layout)
+{
+    using namespace GbsaRegularA6;
+    const auto baseline = MakeUbLayout(128, 64, 192, 128, 8, false, true);
+    EXPECT_EQ(UnionMaskEnd(baseline), 305152U);
+    EXPECT_EQ(baseline.loBuffers, 1U);
+    const auto split = MakeUbLayout(64, 128, 192, 128, 8, false, true, true);
+    EXPECT_EQ(split.loBuffers, 2U);
+    EXPECT_EQ(split.descriptorBuffers, 2U);
+    EXPECT_EQ(split.statsRows, 128U);
+    EXPECT_EQ(split.lm - split.go, 128U * 192U * sizeof(float));
+    EXPECT_EQ(UnionMaskEnd(split, true), 305408U);
+    EXPECT_LE(UnionMaskEnd(split, true), 376U * 1024U);
+}
+
+TEST_F(generic_block_sparse_attention_tiling_ut, arch92_union_fp8_p_slots)
+{
+    using namespace GbsaRegularA6;
+    for (uint32_t rows : {16U, 32U, 64U, 128U}) {
+        const uint32_t kv = rows <= 32U ? 512U : (rows == 64U ? 256U : 128U);
+        const uint32_t l1Kv = rows == 128U ? 128U : 256U;
+        for (bool paged : {false, true}) {
+            const auto ub = MakeUbLayout(rows, kv, 128U, l1Kv, 4U, paged, false, false, true);
+            const uint32_t slot = (ub.lo - ub.p) / 2U;
+            const uint32_t original = rows * kv * sizeof(uint16_t);
+            const uint32_t padded = (rows < 64U ? 64U : rows) * (kv + 4U);
+            const uint32_t expected = UNION_PADDED_P8 && padded > original ? padded : original;
+            EXPECT_EQ(slot, expected);
+            EXPECT_EQ(slot % 32U, 0U);
+            EXPECT_LE(UnionMaskEnd(ub), UB_CAPACITY_BYTES);
+        }
+    }
+}
+
+TEST_F(generic_block_sparse_attention_tiling_ut, arch92_d128_union_v2_capacity)
+{
+    using namespace GbsaRegularA6;
+    constexpr uint32_t l1Bytes = 384U * 1024U;
+    for (bool fp8 : {false, true}) {
+        const bool enabled = fp8 ? ENABLE_D128_FP8_UNION_V2 : ENABLE_D128_BF16_UNION_V2;
+        const auto ub = MakeUbLayout(64U, 256U, 128U, 256U, 128U, false, !fp8, true, fp8);
+        const uint32_t bytes = UnionMaskEnd(ub, true);
+        EXPECT_EQ(bytes, fp8 ? 337792U : 338304U);
+        EXPECT_LE(bytes, 376U * 1024U);
+        EXPECT_EQ(ub.loBuffers, 2U);
+        EXPECT_EQ(ub.descriptorBuffers, 2U);
+        EXPECT_EQ(SplitUnionKvTile(128, 128, fp8, bytes, l1Bytes), enabled ? 256U : 0U);
+        EXPECT_EQ(SplitUnionKvTile(128, 128, fp8, bytes - 1U, l1Bytes), 0U);
+        EXPECT_EQ(SplitUnionKvTile(128, 128, fp8, bytes, l1Bytes - 1U), 0U);
+        EXPECT_EQ(SplitUnionKvTile(128, 64, fp8, UB_CAPACITY_BYTES, l1Bytes), 0U);
+    }
+    EXPECT_EQ(SplitUnionKvTile(192, 8, false, UB_CAPACITY_BYTES, l1Bytes), ENABLE_STEP5_UNION_V2 ? 128U : 0U);
+    EXPECT_EQ(SplitUnionKvTile(192, 8, true, UB_CAPACITY_BYTES, l1Bytes), 0U);
+    EXPECT_EQ(SplitUnionKvTile(256, 4, false, UB_CAPACITY_BYTES, l1Bytes), 0U);
 }

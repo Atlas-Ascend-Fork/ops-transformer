@@ -51,22 +51,22 @@ public:
         lse = resource.ubBuf.template GetBufferByByte<float>(ub.lse);
     }
 
-    template <class TensorO, class TensorLse>
+    template <bool IsShort = false, class TensorO, class TensorLse>
     __aicore__ inline void operator()(TensorO& gmO, TensorLse& gmLse, GemmCoord tile, uint32_t pSlot, uint32_t kvTile,
                                       bool first, bool last, Arch::CrossCoreFlag loFlag, uint32_t tokens,
-                                      uint32_t heads, uint64_t tokenStride, uint32_t lseTokenStride)
+                                      uint32_t heads, uint64_t tokenStride, uint32_t lseTokenStride, uint32_t stateRow)
     {
         const uint32_t rows = tile.m();
         const uint32_t cols = tile.n();
         const uint32_t stride = RoundUp(cols, 16U);
-        AccumulateOutput(tile, pSlot, kvTile, first, last, loFlag);
+        AccumulateOutput<IsShort>(tile, pSlot, kvTile, first, last, loFlag, stateRow);
 
         if (last) {
             if constexpr (LseMode_ == LseMode::OUT_ONLY) {
                 auto* maxAddr = reinterpret_cast<__ubuf__ float*>(runningMax.GetPhyAddr());
                 auto* sumAddr = reinterpret_cast<__ubuf__ float*>(runningSum.GetPhyAddr());
                 auto* lseAddr = reinterpret_cast<__ubuf__ float*>(lse.GetPhyAddr());
-                ComputeLse(maxAddr, sumAddr, lseAddr, rows);
+                ComputeLse(maxAddr + stateRow, sumAddr + stateRow, lseAddr, rows);
                 if (tokens == 1U || lseTokenStride == static_cast<uint64_t>(heads) * tla::get<0>(gmLse.stride())) {
                     StoreLse(gmLse, rows);
                 } else {
@@ -80,31 +80,40 @@ public:
             AscendC::PipeBarrier<PIPE_V>();
             constexpr AscendC::RoundMode round =
                 std::is_same_v<ElementO, bfloat16_t> ? AscendC::RoundMode::CAST_RINT : AscendC::RoundMode::CAST_NONE;
-            AscendC::Cast(out, go, round, rows * stride);
+            const uint32_t outRow = stateRow * (sizeof(float) / sizeof(ElementO));
+            AscendC::Cast(out[outRow * stride], go[stateRow * stride], round, rows * stride);
             if (tokens == 1U || tokenStride == static_cast<uint64_t>(heads) * tla::get<0>(gmO.stride())) {
-                StoreOutput(gmO, rows, cols, stride);
+                StoreOutput(gmO, rows, cols, stride, outRow);
             } else {
                 for (uint32_t t = 0; t < tokens; ++t) {
                     auto dst = tla::MakeTensor(gmO.data()[t * tokenStride], gmO.layout(), Arch::PositionGM{});
-                    StoreOutput(dst, heads, cols, stride, t * heads);
+                    StoreOutput(dst, heads, cols, stride, outRow + t * heads);
                 }
             }
         }
-        AscendC::SetFlag<AscendC::HardEvent::MTE3_V>(EVENT_ID4);
+        if (!IsShort || last) {
+            AscendC::SetFlag<AscendC::HardEvent::MTE3_V>(EVENT_ID4);
+        }
     }
 
+    template <bool IsShort = false>
     __aicore__ inline void ProcessPartial(const AscendC::GlobalTensor<float>& partialO,
                                           const AscendC::GlobalTensor<float>& partialLse, GemmCoord tile,
                                           uint32_t pSlot, uint32_t kvTile, bool first, bool last,
                                           Arch::CrossCoreFlag loFlag)
     {
-        AccumulateOutput(tile, pSlot, kvTile, first, last, loFlag);
+        AccumulateOutput<IsShort>(tile, pSlot, kvTile, first, last, loFlag, 0U);
         if (last) {
-            ComputeLse((__ubuf__ float*)runningMax.GetPhyAddr(), (__ubuf__ float*)runningSum.GetPhyAddr(),
-                       (__ubuf__ float*)lse.GetPhyAddr(), tile.m());
-            StorePartial(partialO, partialLse, tile);
+            // Short FD tiles hold at most one vector of heads. Partial LSE is contiguous even for BNSD.
+            auto* maxAddr = reinterpret_cast<__ubuf__ float*>(runningMax.GetPhyAddr());
+            auto* sumAddr = reinterpret_cast<__ubuf__ float*>(runningSum.GetPhyAddr());
+            auto* lseAddr = reinterpret_cast<__ubuf__ float*>(lse.GetPhyAddr());
+            ComputeLse<IsShort>(maxAddr, sumAddr, lseAddr, tile.m());
+            StorePartial<IsShort>(partialO, partialLse, tile);
         }
-        AscendC::SetFlag<AscendC::HardEvent::MTE3_V>(EVENT_ID4);
+        if (!IsShort || last) {
+            AscendC::SetFlag<AscendC::HardEvent::MTE3_V>(EVENT_ID4);
+        }
     }
 
     __aicore__ inline void WriteNeutralPartial(const AscendC::GlobalTensor<float>& partialO,
@@ -137,8 +146,9 @@ private:
     static constexpr uint32_t VECTOR_FLOATS = 64U;
     static constexpr uint32_t LSE_ROW_STRIDE = LseFormat_ == LseFormat::BNS1 ? 1U : 8U;
 
+    template <bool IsShort>
     __aicore__ inline void AccumulateOutput(GemmCoord tile, uint32_t pSlot, uint32_t kvTile, bool first, bool last,
-                                            Arch::CrossCoreFlag loFlag)
+                                            Arch::CrossCoreFlag loFlag, uint32_t stateRow)
     {
         const uint32_t rows = tile.m();
         const uint32_t cols = tile.n();
@@ -146,13 +156,17 @@ private:
         auto lo = loBuffers[kvTile % loStages];
 
         Arch::CrossCoreWaitFlag<4, PIPE_V>(loFlag);
-        AscendC::WaitFlag<AscendC::HardEvent::MTE3_V>(EVENT_ID4);
-        auto* goAddr = reinterpret_cast<__ubuf__ float*>(go.GetPhyAddr());
+        // A short query accumulates into the same GO buffer until its final KV tile.
+        // Only the first tile needs to wait for the preceding output or partial store.
+        if (!IsShort || first) {
+            AscendC::WaitFlag<AscendC::HardEvent::MTE3_V>(EVENT_ID4);
+        }
+        auto* goAddr = reinterpret_cast<__ubuf__ float*>(go.GetPhyAddr()) + stateRow * stride;
         auto* loAddr = reinterpret_cast<__ubuf__ float*>(lo.GetPhyAddr());
-        auto* sumAddr = reinterpret_cast<__ubuf__ float*>(runningSum.GetPhyAddr());
-        auto* dmAddr = reinterpret_cast<__ubuf__ float*>(dm.GetPhyAddr()) + pSlot * statsRows;
+        auto* sumAddr = reinterpret_cast<__ubuf__ float*>(runningSum.GetPhyAddr()) + stateRow;
+        auto* dmAddr = reinterpret_cast<__ubuf__ float*>(dm.GetPhyAddr()) + pSlot * statsRows + stateRow;
         if (first && !last) {
-            AscendC::DataCopy(go, lo, rows * stride);
+            AscendC::DataCopy(go[stateRow * stride], lo, rows * stride);
             AscendC::PipeBarrier<PIPE_V>();
         } else if (first) {
             RescaleRows<false, true>(goAddr, loAddr, dmAddr, sumAddr, rows, cols, stride);
@@ -164,6 +178,7 @@ private:
         Arch::CrossCoreSetFlag<4, PIPE_V>(loFlag);
     }
 
+    template <bool CompactLse = false>
     __aicore__ inline void StorePartial(const AscendC::GlobalTensor<float>& partialO,
                                         const AscendC::GlobalTensor<float>& partialLse, GemmCoord tile)
     {
@@ -177,7 +192,7 @@ private:
         const uint32_t dstGapBytes = (stride - cols) * sizeof(float);
         AscendC::DataCopyPad(partialO, go,
                              AscendC::DataCopyExtParams(tile.m(), cols * sizeof(float), srcGapBlocks, dstGapBytes, 0U));
-        if constexpr (LseFormat_ == LseFormat::BNS1) {
+        if constexpr (CompactLse || LseFormat_ == LseFormat::BNS1) {
             AscendC::DataCopyPad(partialLse, lse, AscendC::DataCopyExtParams(1U, tile.m() * sizeof(float), 0U, 0U, 0U));
         } else {
             AscendC::DataCopyPad(partialLse, lse, AscendC::DataCopyExtParams(tile.m(), sizeof(float), 0U, 0U, 0U));
@@ -221,6 +236,7 @@ private:
         }
     }
 
+    template <bool CompactLse = false>
     static __simd_vf__ inline void ComputeLse(__ubuf__ float* maxAddr, __ubuf__ float* sumAddr, __ubuf__ float* lseAddr,
                                               uint32_t rows)
     {
@@ -229,7 +245,7 @@ private:
         RegTensor<float> maximum;
         RegTensor<float> sum;
         RegTensor<float> lseReg;
-        if constexpr (LseFormat_ == LseFormat::BNS1) {
+        if constexpr (CompactLse || LseFormat_ == LseFormat::BNS1) {
             MaskReg mask = UpdateMask<float>(rows);
             LoadAlign(maximum, maxAddr);
             LoadAlign(sum, sumAddr);

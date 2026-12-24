@@ -16,6 +16,7 @@
 namespace NpuArch::Epilogue::Block {
 
 constexpr float FP8_P_QUANT_SCALE = 448.0f;
+constexpr uint32_t FP8_P_STORE_COL_COUNT = 128U;
 
 // Convert even and odd FP32 lanes back to a single contiguous 128-byte P vector.
 static __simd_callee__ inline void PackInterleavedFp8P(AscendC::Reg::RegTensor<fp8_e4m3fn_t>& packed,
@@ -39,15 +40,15 @@ static __simd_callee__ inline void PackInterleavedFp8P(AscendC::Reg::RegTensor<f
 
 // Keep the normalization statistics in FP32. Only the P operand sent to
 // PV is scaled and quantized, with zeroes in the padded FP8 P columns.
-template <bool IsFirstKvSTile, class ElementOutput>
-static __simd_vf__ inline void ComputePAndUpdateSumFP8(__ubuf__ ElementOutput* pUb, __ubuf__ float* sUb,
-                                                       __ubuf__ float* gmUb, __ubuf__ float* glUb, __ubuf__ float* dmUb,
-                                                       uint16_t m, uint32_t n, uint32_t blockStride,
-                                                       uint16_t s2BaseSize, uint32_t paddedColumns)
+template <bool IsFirstKvSTile, bool Aligned, class ElementOutput>
+static __simd_vf__ inline void ComputePAndUpdateSumFP8Impl(__ubuf__ ElementOutput* pUb, __ubuf__ float* sUb,
+                                                           __ubuf__ float* gmUb, __ubuf__ float* glUb,
+                                                           __ubuf__ float* dmUb, uint16_t m, uint32_t n,
+                                                           uint32_t blockStride, uint16_t s2BaseSize,
+                                                           uint32_t paddedColumns)
 {
     using namespace AscendC::Reg;
-    constexpr uint32_t FLOAT_VECTOR_SIZE = 64U;
-    constexpr uint32_t P_STORE_COL_COUNT = 2U * FLOAT_VECTOR_SIZE;
+    constexpr uint32_t FLOAT_VECTOR_SIZE = FP8_P_STORE_COL_COUNT / 2U;
     constexpr uint32_t ELE_NUM_PER_C0 = 32U;
     constexpr static CastTrait castTraitZeroRint = {RegLayout::ZERO, SatMode::SAT, MaskMergeMode::ZEROING,
                                                     AscendC::RoundMode::CAST_RINT};
@@ -66,31 +67,45 @@ static __simd_vf__ inline void ComputePAndUpdateSumFP8(__ubuf__ ElementOutput* p
     RegTensor<ElementOutput> packedTmpVreg;
     UnalignReg glUreg;
     MaskReg full = CreateMask<float, MaskPattern::ALL>();
-    Duplicate(zeroVreg, 0.0f);
-    const uint16_t columnLoops = (n + P_STORE_COL_COUNT - 1U) / P_STORE_COL_COUNT;
+    MaskReg storeMask;
+    if constexpr (Aligned) {
+        // Two FP32 vectors pack into only half of a byte vector.
+        uint32_t storedColumns = FP8_P_STORE_COL_COUNT;
+        storeMask = UpdateMask<uint8_t>(storedColumns);
+    } else {
+        Duplicate(zeroVreg, 0.0f);
+    }
+    const uint16_t columnLoops = (n + FP8_P_STORE_COL_COUNT - 1U) / FP8_P_STORE_COL_COUNT;
     for (uint16_t i = 0; i < m; ++i) {
         LoadAlign<float, LoadDist::DIST_BRC_B32>(hmVreg, gmUb + i);
         Duplicate(sumVreg, 0.0f);
         for (uint16_t j = 0; j < columnLoops; ++j) {
-            const uint32_t columnOffset = j * P_STORE_COL_COUNT;
-            const uint32_t remaining = n - columnOffset;
-            uint32_t firstColumns = remaining < FLOAT_VECTOR_SIZE ? remaining : FLOAT_VECTOR_SIZE;
-            uint32_t secondColumns = remaining > FLOAT_VECTOR_SIZE ? remaining - FLOAT_VECTOR_SIZE : 0U;
-            secondColumns = secondColumns < FLOAT_VECTOR_SIZE ? secondColumns : FLOAT_VECTOR_SIZE;
-            uint32_t storedColumns = paddedColumns - columnOffset;
-            storedColumns = storedColumns < P_STORE_COL_COUNT ? storedColumns : P_STORE_COL_COUNT;
-            MaskReg firstMask = UpdateMask<float>(firstColumns);
-            MaskReg secondMask = UpdateMask<float>(secondColumns);
-            MaskReg storeMask = UpdateMask<uint8_t>(storedColumns);
-
-            LoadAlign(sVreg, sUb + i * s2BaseSize + columnOffset);
-            FusedExpSub(pVreg0, sVreg, hmVreg, firstMask);
-            Select(pVreg0, pVreg0, zeroVreg, firstMask);
-            Duplicate(pVreg1, 0.0f);
-            if (remaining > FLOAT_VECTOR_SIZE) {
+            const uint32_t columnOffset = j * FP8_P_STORE_COL_COUNT;
+            if constexpr (Aligned) {
+                LoadAlign(sVreg, sUb + i * s2BaseSize + columnOffset);
+                FusedExpSub(pVreg0, sVreg, hmVreg, full);
                 LoadAlign(sVreg, sUb + i * s2BaseSize + columnOffset + FLOAT_VECTOR_SIZE);
-                FusedExpSub(pVreg1, sVreg, hmVreg, secondMask);
-                Select(pVreg1, pVreg1, zeroVreg, secondMask);
+                FusedExpSub(pVreg1, sVreg, hmVreg, full);
+            } else {
+                const uint32_t remaining = n - columnOffset;
+                uint32_t firstColumns = remaining < FLOAT_VECTOR_SIZE ? remaining : FLOAT_VECTOR_SIZE;
+                uint32_t secondColumns = remaining > FLOAT_VECTOR_SIZE ? remaining - FLOAT_VECTOR_SIZE : 0U;
+                secondColumns = secondColumns < FLOAT_VECTOR_SIZE ? secondColumns : FLOAT_VECTOR_SIZE;
+                uint32_t storedColumns = paddedColumns - columnOffset;
+                storedColumns = storedColumns < FP8_P_STORE_COL_COUNT ? storedColumns : FP8_P_STORE_COL_COUNT;
+                MaskReg firstMask = UpdateMask<float>(firstColumns);
+                MaskReg secondMask = UpdateMask<float>(secondColumns);
+                storeMask = UpdateMask<uint8_t>(storedColumns);
+
+                LoadAlign(sVreg, sUb + i * s2BaseSize + columnOffset);
+                FusedExpSub(pVreg0, sVreg, hmVreg, firstMask);
+                Select(pVreg0, pVreg0, zeroVreg, firstMask);
+                Duplicate(pVreg1, 0.0f);
+                if (remaining > FLOAT_VECTOR_SIZE) {
+                    LoadAlign(sVreg, sUb + i * s2BaseSize + columnOffset + FLOAT_VECTOR_SIZE);
+                    FusedExpSub(pVreg1, sVreg, hmVreg, secondMask);
+                    Select(pVreg1, pVreg1, zeroVreg, secondMask);
+                }
             }
             Add(sumVreg, sumVreg, pVreg0, full);
             Add(sumVreg, sumVreg, pVreg1, full);
@@ -118,6 +133,21 @@ static __simd_vf__ inline void ComputePAndUpdateSumFP8(__ubuf__ ElementOutput* p
         }
     }
     vstas(glUreg, glUb, 0, POST_UPDATE);
+}
+
+template <bool IsFirstKvSTile, class ElementOutput>
+static __aicore__ inline void ComputePAndUpdateSumFP8(__ubuf__ ElementOutput* pUb, __ubuf__ float* sUb,
+                                                      __ubuf__ float* gmUb, __ubuf__ float* glUb, __ubuf__ float* dmUb,
+                                                      uint16_t m, uint32_t n, uint32_t blockStride, uint16_t s2BaseSize,
+                                                      uint32_t paddedColumns)
+{
+    if (n % FP8_P_STORE_COL_COUNT == 0U) {
+        ComputePAndUpdateSumFP8Impl<IsFirstKvSTile, true>(pUb, sUb, gmUb, glUb, dmUb, m, n, blockStride, s2BaseSize,
+                                                          paddedColumns);
+    } else {
+        ComputePAndUpdateSumFP8Impl<IsFirstKvSTile, false>(pUb, sUb, gmUb, glUb, dmUb, m, n, blockStride, s2BaseSize,
+                                                           paddedColumns);
+    }
 }
 
 } // namespace NpuArch::Epilogue::Block

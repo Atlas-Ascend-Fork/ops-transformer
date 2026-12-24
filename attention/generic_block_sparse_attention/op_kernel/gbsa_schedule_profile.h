@@ -32,9 +32,10 @@ constexpr int64_t QUANT_A8C4 = 8;
 constexpr int64_t MASK_UNION = 3;
 
 enum class ScheduleArch : int64_t {
-    LEGACY = 0, // Includes Arch92 (DAV_9201/9202) and any non-unified target.
+    LEGACY = 0, // Unspecified non-unified target.
     ARCH22 = 1, // Atlas A2/A3 (DAV_2201: Ascend 910B / 910_93).
     ARCH35 = 2, // Ascend 950 (DAV_3510).
+    ARCH92 = 3, // Ascend 960, legacy FD with up to 64 producers.
 };
 
 // Note: Updating core counts, L1 split limits, Q-stripe thresholds, partial workspace budget, or expanding

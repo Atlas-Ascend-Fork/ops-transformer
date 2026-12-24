@@ -38,6 +38,8 @@ constexpr uint32_t FD_SCHEDULE_SLOTS = 40U;
 constexpr uint32_t FD_PARTIAL_SLOTS = 2U * FD_SCHEDULE_SLOTS;
 constexpr uint32_t MAX_FD_ACTIVE_CORE_NUM = 32U; // Non-unified FD kernels.
 constexpr uint32_t MAX_FD_PARTIAL_PER_BASE_TASK = MAX_FD_ACTIVE_CORE_NUM;
+constexpr uint32_t ARCH92_MAX_DECODE_CORES = 64U;
+constexpr uint32_t ARCH92_MAX_COMBINE_TASKS = 32U;
 constexpr uint32_t UNIFIED_MAX_DECODE_CORES = GbsaSchedule::UNIFIED_MAX_CORES;
 constexpr MetadataType METADATA_MAGIC = 0x5341534D;
 constexpr MetadataType METADATA_VERSION = 11;
@@ -170,8 +172,16 @@ __aicore__
     return boundary * (rows / cores) + (boundary > firstLong ? boundary - firstLong : 0U);
 }
 
+// Arch92 does not use unified sections. Its remaining producers follow the v11 fixed prefix.
+constexpr uint32_t ARCH92_USED_SIZE =
+    METADATA_USED_SIZE + (ARCH92_MAX_DECODE_CORES - FD_SCHEDULE_SLOTS) * DECODE_SCHEDULE_FIELD_NUM;
+static_assert(ARCH92_USED_SIZE <= METADATA_TOTAL_SIZE);
+
 inline constexpr uint32_t GetDecodeScheduleIndex(uint32_t coreIdx, uint32_t fieldIdx)
 {
+    if (coreIdx >= FD_SCHEDULE_SLOTS) {
+        return METADATA_USED_SIZE + (coreIdx - FD_SCHEDULE_SLOTS) * DECODE_SCHEDULE_FIELD_NUM + fieldIdx;
+    }
     return DECODE_SCHEDULE_OFFSET + coreIdx * DECODE_SCHEDULE_FIELD_NUM + fieldIdx;
 }
 

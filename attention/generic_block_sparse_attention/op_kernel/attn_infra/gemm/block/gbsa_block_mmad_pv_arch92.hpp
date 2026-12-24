@@ -12,7 +12,8 @@
 #define GBSA_BLOCK_MMAD_PV_ARCH92_HPP
 
 #include <type_traits>
-#include "../../../arch92/gbsa_layout_utils_arch92.hpp"
+#include "../../../arch92/gbsa_decode_pipeline_arch92.hpp"
+#include "../../../arch92/gbsa_tensor_layout_arch92.hpp"
 #include "../../arch/gbsa_cross_core_sync.hpp"
 #include "../../arch/gbsa_resource.hpp"
 #include "../../gbsa_gemm_coord.hpp"
@@ -85,14 +86,15 @@ public:
         }
     }
 
-    template <class TensorV, class TensorO>
+    template <bool IsShort, class TensorV, class TensorO>
     __aicore__ inline void operator()(TensorV& gmV, TensorO& ubO, NpuArch::GemmCoord shape, uint32_t tileIndex,
                                       uint64_t l0PPrefix, uint64_t l0VPrefix, NpuArch::Arch::CrossCoreFlag probFlag,
                                       NpuArch::Arch::CrossCoreFlag outFlag, AscendC::GlobalTensor<uint64_t> descriptors,
-                                      uint32_t groupWords, uint32_t groupRows)
+                                      uint32_t groupWords, uint32_t groupRows, uint32_t issue, bool firstHalf,
+                                      bool lastHalf, const GbsaRegularA6::DirectKv& direct)
     {
         const uint32_t vSlot = tileIndex % vL1Slots_;
-        const uint32_t pSlot = tileIndex % pL1Slots_;
+        const uint32_t pSlot = issue % pL1Slots_;
         const uint32_t vFreeEvent = EVENT_ID3 + vSlot;
         const uint32_t groupsPerSlot = 1U + (vL1Rows_ - 1U) / groupRows;
         const uint32_t vReadyBase = EVENT_ID3 + vSlot * groupsPerSlot;
@@ -102,23 +104,30 @@ public:
         auto l1P = tla::MakeTensor(l1P_[pSlot], tla::MakeLayout<ElementP, LayoutL1P>(shape.m(), shape.k()),
                                    NpuArch::Arch::PositionL1{});
 
-        AscendC::WaitFlag<AscendC::HardEvent::MTE1_MTE2>(vFreeEvent);
-        for (uint32_t group = 0; group < groupCount; ++group) {
-            LoadValueGroup(gmV, l1V, descriptors[group * groupWords], group * groupRows, shape.n());
-            AscendC::SetFlag<AscendC::HardEvent::MTE2_MTE1>(vReadyBase + group);
+        // A second half reuses L1 V without touching the released descriptor slot.
+        if (firstHalf) {
+            AscendC::WaitFlag<AscendC::HardEvent::MTE1_MTE2>(vFreeEvent);
+            for (uint32_t group = 0; group < groupCount; ++group) {
+                const uint32_t offset = group * groupRows;
+                LoadValueGroup<IsShort>(gmV, l1V, descriptors[group * groupWords], offset, shape.n(), direct, tileIndex,
+                                        group, min(groupRows, shape.k() - offset));
+                AscendC::SetFlag<AscendC::HardEvent::MTE2_MTE1>(vReadyBase + group);
+            }
+            if (!IsShort || direct.indices == nullptr) {
+                // MTE2 already has its source offsets. The descriptor ring can now be reused.
+                const uint32_t descriptorFree =
+                    GbsaRegularA6::KV_DESCRIPTOR_FREE_FLAG_BASE +
+                    GbsaRegularA6::KV_DESCRIPTOR_FLAG_OFFSET[tileIndex % GbsaRegularA6::KV_DESCRIPTOR_SLOTS];
+                AscendC::CrossCoreSetFlag<4, PIPE_S>(descriptorFree);
+            }
         }
-        // MTE2 already has its source offsets. The descriptor ring can now be reused.
-        const uint32_t descriptorFree =
-            GbsaRegularA6::KV_DESCRIPTOR_FREE_FLAG_BASE +
-            GbsaRegularA6::KV_DESCRIPTOR_FLAG_OFFSET[tileIndex % GbsaRegularA6::KV_DESCRIPTOR_SLOTS];
-        AscendC::CrossCoreSetFlag<4, PIPE_S>(descriptorFree);
         NpuArch::Arch::CrossCoreWaitFlag<4, PIPE_MTE1>(probFlag);
         if (shape.n() <= L0_TILE_N) {
-            Compute<1U>(l1P, l1V, ubO, shape, tileIndex, l0PPrefix, l0VPrefix, probFlag, outFlag, vFreeEvent,
-                        vReadyBase, groupRows);
+            Compute<1U, IsShort>(l1P, l1V, ubO, shape, issue, l0PPrefix, l0VPrefix, probFlag, outFlag, vFreeEvent,
+                                 vReadyBase, groupRows, firstHalf, lastHalf);
         } else {
-            Compute<2U>(l1P, l1V, ubO, shape, tileIndex, l0PPrefix, l0VPrefix, probFlag, outFlag, vFreeEvent,
-                        vReadyBase, groupRows);
+            Compute<2U, IsShort>(l1P, l1V, ubO, shape, issue, l0PPrefix, l0VPrefix, probFlag, outFlag, vFreeEvent,
+                                 vReadyBase, groupRows, firstHalf, lastHalf);
         }
     }
 
@@ -128,10 +137,11 @@ private:
     static constexpr uint32_t HEADER_WORDS = 8U;
     static constexpr uint32_t RECORD_WORDS = isPaged ? 4U : 2U;
 
-    template <class TensorV, class TensorL1V>
+    template <bool IsShort, class TensorV, class TensorL1V>
     static __aicore__ inline void LoadValueGroup(TensorV& gmV, TensorL1V& l1V,
                                                  AscendC::GlobalTensor<uint64_t> groupInfo, uint32_t rowOffset,
-                                                 uint32_t dim)
+                                                 uint32_t dim, const GbsaRegularA6::DirectKv& direct, uint32_t tile,
+                                                 uint32_t group, uint32_t rows)
     {
         constexpr uint32_t elementsPerC0 = NpuArch::BYTE_PER_C0 / sizeof(ElementV);
         const auto& src = gmV.data();
@@ -147,6 +157,11 @@ private:
         params.srcDValue = tla::get<0>(gmV.stride());
         params.dstNzC0Stride = tla::get<1, 1>(l1V.stride()) / elementsPerC0;
         params.dstNzNStride = dstRowStride / elementsPerC0;
+        if (IsShort && direct.indices != nullptr) {
+            direct.CopyGroup<false>(src, dst, params, tile, group, rows, dstBase + rowOffset * dstRowStride,
+                                    dstRowStride);
+            return;
+        }
         const __gm__ uint64_t* records = groupInfo.GetPhyAddr();
         const uint32_t blockCount = records[0];
         for (uint32_t record = 0; record < blockCount; ++record) {
@@ -163,11 +178,12 @@ private:
         }
     }
 
-    template <uint32_t D_SLICES, class TensorL1P, class TensorL1V, class TensorO>
+    template <uint32_t D_SLICES, bool IsShort, class TensorL1P, class TensorL1V, class TensorO>
     __aicore__ inline void Compute(TensorL1P& l1P, TensorL1V& l1V, TensorO& ubO, NpuArch::GemmCoord shape,
                                    uint32_t tileIndex, uint64_t l0PPrefix, uint64_t l0VPrefix,
                                    NpuArch::Arch::CrossCoreFlag probFlag, NpuArch::Arch::CrossCoreFlag outFlag,
-                                   uint32_t vFreeEvent, uint32_t vReadyBase, uint32_t groupRows)
+                                   uint32_t vFreeEvent, uint32_t vReadyBase, uint32_t groupRows, bool firstHalf,
+                                   bool lastHalf)
     {
         const uint32_t rows = shape.m();
         const uint32_t dim = shape.n();
@@ -179,7 +195,7 @@ private:
         const auto l0OLayout = tla::MakeLayoutL0C(rows, L0_TILE_N);
         for (uint32_t depth = 0; depth < depthSlices; ++depth) {
             const uint32_t k = min(L0_TILE_K, kvRows - depth * L0_TILE_K);
-            if (depth % depthSlicesPerGroup == 0U) {
+            if (firstHalf && depth % depthSlicesPerGroup == 0U) {
                 AscendC::WaitFlag<AscendC::HardEvent::MTE2_MTE1>(vReadyBase + depth / depthSlicesPerGroup);
             }
             const uint32_t pSlot = (l0PPrefix + depth) % L0_STAGES;
@@ -199,8 +215,11 @@ private:
                 auto vTile = GetTile(l1V, tla::MakeCoord(depth * L0_TILE_K, slice * L0_TILE_N), tla::MakeShape(k, n));
                 AscendC::WaitFlag<AscendC::HardEvent::M_MTE1>(vEvent);
                 copyL1V_(l0V, vTile);
-                AscendC::SetFlag<AscendC::HardEvent::MTE1_M>(vEvent);
-                if (depth + 1U == depthSlices && slice + 1U == D_SLICES) {
+                // On the first D slice the subsequent P load orders both operands on MTE1.
+                if (!IsShort || slice != 0U) {
+                    AscendC::SetFlag<AscendC::HardEvent::MTE1_M>(vEvent);
+                }
+                if (lastHalf && depth + 1U == depthSlices && slice + 1U == D_SLICES) {
                     AscendC::SetFlag<AscendC::HardEvent::MTE1_MTE2>(vFreeEvent);
                 }
 
@@ -215,7 +234,9 @@ private:
                     }
                     AscendC::WaitFlag<AscendC::HardEvent::MTE1_M>(pEvent);
                 }
-                AscendC::WaitFlag<AscendC::HardEvent::MTE1_M>(vEvent);
+                if (!IsShort || slice != 0U) {
+                    AscendC::WaitFlag<AscendC::HardEvent::MTE1_M>(vEvent);
+                }
                 if (depth == 0U) {
                     AscendC::WaitFlag<AscendC::HardEvent::FIX_M>(outEvent);
                 }
@@ -239,7 +260,7 @@ private:
             auto l0O = tla::MakeTensor(l0O_[outSlot], l0OLayout, NpuArch::Arch::PositionL0C{});
             auto ubTile =
                 GetTile(ubO, tla::MakeCoord(0U, slice * L0_TILE_N),
-                        tla::MakeShape(GbsaKernelArch35::AlignUp(rows, 8U), GbsaKernelArch35::AlignUp(n, 8U)));
+                        tla::MakeShape(GbsaKernelArch92::AlignUp(rows, 8U), GbsaKernelArch92::AlignUp(n, 8U)));
             AscendC::SetFlag<AscendC::HardEvent::M_FIX>(outEvent);
             AscendC::WaitFlag<AscendC::HardEvent::M_FIX>(outEvent);
             copyOutput(ubTile, l0O);

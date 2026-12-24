@@ -18,6 +18,7 @@
 #if defined(TILING_KEY_VAR) && TILING_KEY_VAR >= GBSA_OP_ARCH92_BASE && TILING_KEY_VAR < GBSA_OP_ARCH92_UNION_END
 #include <type_traits>
 #include "generic_block_sparse_attention_kernel_arch92.h"
+#include "generic_block_sparse_attention_kernel_arch92_union.h"
 #include "../attn_infra/epilogue/block/arch92/gbsa_arch92_online_softmax.hpp"
 #include "../attn_infra/epilogue/block/arch92/gbsa_arch92_union_softmax.hpp"
 #include "../attn_infra/epilogue/block/arch92/gbsa_arch92_prepare_kv_offsets.hpp"
@@ -31,7 +32,7 @@ constexpr uint64_t MASK_FIELD = 1000ULL;
 constexpr uint64_t RESIDUAL_FIELD = 1000000000ULL;
 
 template <class Element, class Output, uint64_t features, bool isCausal, bool hasResidual, bool IsUnion = false>
-__aicore__ inline void RunRegularImpl(const RegularKernelParams& params)
+__aicore__ inline void RunKernelImpl(const RegularKernelParams& params)
 {
     constexpr uint64_t PAGED_FIELD = 1000000ULL;
     constexpr uint64_t KV_LAYOUT_FIELD = 10000000ULL;
@@ -67,10 +68,14 @@ __aicore__ inline void RunRegularImpl(const RegularKernelParams& params)
                                        Epilogue::Block::GbsaArch92OnlineSoftmax<Element, LayoutP>>;
     using RescaleO = Epilogue::Block::GbsaArch92RescaleO<lseMode, Epilogue::LseFormat::TN1, Output, TileCopyO,
                                                          std::is_same_v<Element, fp8_e4m3fn_t>>;
-    GbsaRegularKernelArch92<PrepareKv, QK, Softmax, PV, RescaleO, qFormat, kvFormat, isPaged, hasResidual, isCausal,
-                            IsUnion>
-        kernel;
-    kernel(params);
+    if constexpr (IsUnion) {
+        GbsaUnionKernelArch92<PrepareKv, QK, Softmax, PV, RescaleO, qFormat, kvFormat, isPaged> kernel;
+        kernel(params);
+    } else {
+        GbsaRegularKernelArch92<PrepareKv, QK, Softmax, PV, RescaleO, qFormat, kvFormat, isPaged, hasResidual, isCausal>
+            kernel;
+        kernel(params);
+    }
 }
 
 } // namespace detail
@@ -88,7 +93,7 @@ public:
         constexpr bool isCausal = (features / detail::MASK_FIELD) % 10ULL == 1ULL;
         constexpr bool hasResidual = (features / detail::RESIDUAL_FIELD) % 10ULL == 1ULL;
         using Element = std::conditional_t<isBf16, bfloat16_t, half>;
-        detail::RunRegularImpl<Element, Element, features, isCausal, hasResidual, IsUnion>(params);
+        detail::RunKernelImpl<Element, Element, features, isCausal, hasResidual, IsUnion>(params);
     }
 };
 
@@ -101,7 +106,7 @@ public:
         static_assert(dtype == 1ULL || dtype == 2ULL, "Expected an E4M3FN key with FP16/BF16 output");
         constexpr uint64_t features = Key - GBSA_OP_ARCH92_BASE - dtype * 10ULL;
         using Output = std::conditional_t<dtype == 1ULL, half, bfloat16_t>;
-        detail::RunRegularImpl<fp8_e4m3fn_t, Output, features, !IsUnion, false, IsUnion>(params);
+        detail::RunKernelImpl<fp8_e4m3fn_t, Output, features, !IsUnion, false, IsUnion>(params);
     }
 };
 
