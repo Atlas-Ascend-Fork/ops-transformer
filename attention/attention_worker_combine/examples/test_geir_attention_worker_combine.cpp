@@ -164,7 +164,7 @@ int CreateOppInGraph(DataType inDtype, std::vector<ge::Tensor>& input, std::vect
 
     ADD_INPUT_ATTR(hidden_size, 20480)
     ADD_INPUT_ATTR(token_dtype, 1)
-    ADD_INPUT_ATTR(need_schedule, 15)
+    ADD_INPUT_ATTR(need_schedule, 1)
 
     outputs.push_back(attention_worker_combine_op);
     // 添加完毕

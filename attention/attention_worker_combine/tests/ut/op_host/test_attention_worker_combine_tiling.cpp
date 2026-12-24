@@ -66,10 +66,10 @@ TEST_F(AttentionWorkerCombineTilingTest, attention_worker_combine_tiling_test01)
          {next_layer_id_shape_out, ge::DT_INT32, ge::FORMAT_ND}},
         {{"hidden_size", Ops::Transformer::AnyValue::CreateFrom<int64_t>(7168)},
          {"token_dtype", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
-         {"need_schedule", Ops::Transformer::AnyValue::CreateFrom<int64_t>(15)}},
+         {"need_schedule", Ops::Transformer::AnyValue::CreateFrom<int64_t>(1)}},
         &compileInfo);
     int64_t expectTilingKey = 10020;
-    std::string expectTilingData = "32 32 8 7168 15 1 32 1 1 7168 0 1 0 1 2 0 4 ";
+    std::string expectTilingData = "32 32 8 7168 1 1 32 1 1 7168 0 1 0 1 2 0 4 ";
     std::vector<size_t> expectWorkspaces = {32};
 
     ExecuteTestCase(tilingContextPara, ge::GRAPH_SUCCESS, expectTilingKey, expectTilingData, expectWorkspaces);
@@ -97,10 +97,10 @@ TEST_F(AttentionWorkerCombineTilingTest, attention_worker_combine_tiling_test02)
          {next_layer_id_shape_out, ge::DT_INT32, ge::FORMAT_ND}},
         {{"hidden_size", Ops::Transformer::AnyValue::CreateFrom<int64_t>(20480)},
          {"token_dtype", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
-         {"need_schedule", Ops::Transformer::AnyValue::CreateFrom<int64_t>(15)}},
+         {"need_schedule", Ops::Transformer::AnyValue::CreateFrom<int64_t>(1)}},
         &compileInfo);
     int64_t expectTilingKey = 10010;
-    std::string expectTilingData = "32 32 8 20480 15 1 32 1 1 15872 4608 1 0 2 1 0 8 ";
+    std::string expectTilingData = "32 32 8 20480 1 1 32 1 1 15872 4608 1 0 2 1 0 8 ";
     std::vector<size_t> expectWorkspaces = {32};
     ExecuteTestCase(tilingContextPara, ge::GRAPH_SUCCESS, expectTilingKey, expectTilingData, expectWorkspaces);
 }
@@ -127,10 +127,10 @@ TEST_F(AttentionWorkerCombineTilingTest, attention_worker_combine_tiling_test03)
          {next_layer_id_shape_out, ge::DT_INT32, ge::FORMAT_ND}},
         {{"hidden_size", Ops::Transformer::AnyValue::CreateFrom<int64_t>(1024)},
          {"token_dtype", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
-         {"need_schedule", Ops::Transformer::AnyValue::CreateFrom<int64_t>(15)}},
+         {"need_schedule", Ops::Transformer::AnyValue::CreateFrom<int64_t>(1)}},
         &compileInfo);
     int64_t expectTilingKey = 10000;
-    std::string expectTilingData = "32 32 8 1024 15 1 32 1 1 1024 0 1 1 1 8 8 1 ";
+    std::string expectTilingData = "32 32 8 1024 1 1 32 1 1 1024 0 1 1 1 8 8 1 ";
     std::vector<size_t> expectWorkspaces = {32};
     ExecuteTestCase(tilingContextPara, ge::GRAPH_SUCCESS, expectTilingKey, expectTilingData, expectWorkspaces);
 }
@@ -157,10 +157,10 @@ TEST_F(AttentionWorkerCombineTilingTest, attention_worker_combine_tiling_test04)
          {next_layer_id_shape_out, ge::DT_INT32, ge::FORMAT_ND}},
         {{"hidden_size", Ops::Transformer::AnyValue::CreateFrom<int64_t>(7168)},
          {"token_dtype", Ops::Transformer::AnyValue::CreateFrom<int64_t>(1)},
-         {"need_schedule", Ops::Transformer::AnyValue::CreateFrom<int64_t>(15)}},
+         {"need_schedule", Ops::Transformer::AnyValue::CreateFrom<int64_t>(1)}},
         &compileInfo);
     int64_t expectTilingKey = 10021;
-    std::string expectTilingData = "48 48 8 7168 15 1 48 1 1 7168 0 1 0 1 2 0 4 ";
+    std::string expectTilingData = "48 48 8 7168 1 1 48 1 1 7168 0 1 0 1 2 0 4 ";
     std::vector<size_t> expectWorkspaces = {32};
     ExecuteTestCase(tilingContextPara, ge::GRAPH_SUCCESS, expectTilingKey, expectTilingData, expectWorkspaces);
 }
@@ -187,16 +187,16 @@ TEST_F(AttentionWorkerCombineTilingTest, attention_worker_combine_tiling_test05)
          {next_layer_id_shape_out, ge::DT_INT32, ge::FORMAT_ND}},
         {{"hidden_size", Ops::Transformer::AnyValue::CreateFrom<int64_t>(20480)},
          {"token_dtype", Ops::Transformer::AnyValue::CreateFrom<int64_t>(1)},
-         {"need_schedule", Ops::Transformer::AnyValue::CreateFrom<int64_t>(15)}},
+         {"need_schedule", Ops::Transformer::AnyValue::CreateFrom<int64_t>(1)}},
         &compileInfo);
     int64_t expectTilingKey = 10011;
-    std::string expectTilingData = "48 48 8 20480 15 1 48 1 1 15872 4608 1 0 2 1 0 8 ";
+    std::string expectTilingData = "48 48 8 20480 1 1 48 1 1 15872 4608 1 0 2 1 0 8 ";
     std::vector<size_t> expectWorkspaces = {32};
     ExecuteTestCase(tilingContextPara, ge::GRAPH_SUCCESS, expectTilingKey, expectTilingData, expectWorkspaces);
 }
 
 namespace {
-void CheckNonquantOutputType(int64_t tokenDtype, ge::DataType outputType, ge::graphStatus status)
+void CheckNonquantTiling(int64_t tokenDtype, ge::DataType outputType, ge::graphStatus status, int64_t needSchedule = 0)
 {
     constexpr int64_t r = 3;
     constexpr int64_t k = 2;
@@ -210,9 +210,9 @@ void CheckNonquantOutputType(int64_t tokenDtype, ge::DataType outputType, ge::gr
         {{{{r, h}, {r, h}}, outputType, ge::FORMAT_ND}, {{{1}, {1}}, ge::DT_INT32, ge::FORMAT_ND}},
         {{"hidden_size", Ops::Transformer::AnyValue::CreateFrom<int64_t>(h)},
          {"token_dtype", Ops::Transformer::AnyValue::CreateFrom<int64_t>(tokenDtype)},
-         {"need_schedule", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)}},
+         {"need_schedule", Ops::Transformer::AnyValue::CreateFrom<int64_t>(needSchedule)}},
         {1, 1, 1}, {1, 1}, &compileInfo, "Ascend950", 8, 256 * 1024, 8192);
-    ExecuteTestCase(para, status, 0);
+    ExecuteTestCase(para, status, status == ge::GRAPH_SUCCESS ? 10000 + tokenDtype : 0);
 }
 
 void CheckMxfpTiling(int64_t h, int64_t scaleCols, int64_t dtype, ge::DataType scaleType, ge::graphStatus status,
@@ -253,8 +253,19 @@ void CheckNonquantInvalidInputs(const gert::StorageShape& scaleShape, ge::DataTy
 
 TEST_F(AttentionWorkerCombineTilingTest, nonquant_reject_output_dtype_mismatch)
 {
-    CheckNonquantOutputType(0, ge::DT_BF16, ge::GRAPH_FAILED);
-    CheckNonquantOutputType(1, ge::DT_FLOAT16, ge::GRAPH_FAILED);
+    CheckNonquantTiling(0, ge::DT_BF16, ge::GRAPH_FAILED);
+    CheckNonquantTiling(1, ge::DT_FLOAT16, ge::GRAPH_FAILED);
+}
+
+TEST_F(AttentionWorkerCombineTilingTest, need_schedule_accepts_only_zero_or_one)
+{
+    for (int64_t needSchedule : {-1, 0, 1, 2}) {
+        SCOPED_TRACE(needSchedule);
+        const auto status = (needSchedule == 0 || needSchedule == 1) ? ge::GRAPH_SUCCESS : ge::GRAPH_FAILED;
+        CheckNonquantTiling(0, ge::DT_FLOAT16, status, needSchedule);
+        CheckNonquantTiling(1, ge::DT_BF16, status, needSchedule);
+        CheckMxfpTiling(64, 2, 2, ge::DT_FLOAT8_E8M0, status, 3, 2, "Ascend950", ge::DT_BF16, 11000, needSchedule);
+    }
 }
 
 TEST_F(AttentionWorkerCombineTilingTest, mxfp_tail_and_large_h)

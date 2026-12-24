@@ -172,6 +172,11 @@ ge::graphStatus AttentionWorkerCombineTiling::DoGetShapeAttrsInfo()
                 return ge::GRAPH_FAILED);
     auto needSchedule = attrs->GetInt(NEED_SCHEDULE_INDEX);
     OP_CHECK_NULL_WITH_CONTEXT(context_, needSchedule);
+    OP_CHECK_IF(
+        *needSchedule != 0 && *needSchedule != 1,
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context_->GetNodeName(), "need_schedule",
+                                              std::to_string(*needSchedule).c_str(), "need_schedule must be 0 or 1."),
+        return ge::GRAPH_FAILED);
     tilingData_.set_needSchedule(*needSchedule);
 
     const gert::StorageShape* layerIdShapePtr = context_->GetInputShape(LAYER_ID_INDEX);

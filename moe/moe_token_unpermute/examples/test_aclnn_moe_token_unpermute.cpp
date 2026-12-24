@@ -10,6 +10,8 @@
 
 #include "acl/acl.h"
 #include "aclnnop/aclnn_moe_token_unpermute.h"
+#include <cstdint>
+#include <cstring>
 #include <iostream>
 #include <vector>
 
@@ -34,15 +36,31 @@ int64_t GetShapeSize(const std::vector<int64_t>& shape)
     return shapeSize;
 }
 
-void PrintOutResult(std::vector<int64_t>& shape, void** deviceAddr)
+uint16_t FloatToBf16(float value)
+{
+    uint32_t bits = 0;
+    std::memcpy(&bits, &value, sizeof(bits));
+    bits += 0x7FFFU + ((bits >> 16U) & 1U);
+    return static_cast<uint16_t>(bits >> 16U);
+}
+
+float Bf16ToFloat(uint16_t value)
+{
+    uint32_t bits = static_cast<uint32_t>(value) << 16U;
+    float result = 0.0F;
+    std::memcpy(&result, &bits, sizeof(result));
+    return result;
+}
+
+void PrintOutResult(const std::vector<int64_t>& shape, void** deviceAddr)
 {
     auto size = GetShapeSize(shape);
-    std::vector<float> resultData(size, 0);
+    std::vector<uint16_t> resultData(size, 0);
     auto ret = aclrtMemcpy(resultData.data(), resultData.size() * sizeof(resultData[0]), *deviceAddr,
                            size * sizeof(resultData[0]), ACL_MEMCPY_DEVICE_TO_HOST);
     CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("copy result from device to host failed. ERROR: %d\n", ret); return);
     for (int64_t i = 0; i < size; i++) {
-        LOG_PRINT("mean result[%ld] is: %f\n", i, resultData[i]);
+        LOG_PRINT("mean result[%ld] is: %f\n", i, Bf16ToFloat(resultData[i]));
     }
 }
 
@@ -93,7 +111,8 @@ int main()
 
     // 2. 构造输入与输出，需要根据API的接口自定义构造
 
-    std::vector<float> permutedTokensData = {1, 2, 3, 4};
+    std::vector<uint16_t> permutedTokensData = {FloatToBf16(1.0F), FloatToBf16(2.0F), FloatToBf16(3.0F),
+                                                FloatToBf16(4.0F)};
     std::vector<int64_t> permutedTokensShape = {2, 2};
     void* permutedTokensAddr = nullptr;
     aclTensor* permutedTokens = nullptr;
@@ -102,7 +121,7 @@ int main()
                           &permutedTokens);
     CHECK_RET(ret == ACL_SUCCESS, return ret);
 
-    std::vector<float> sortedIndicesData = {0, 1};
+    std::vector<int32_t> sortedIndicesData = {0, 1};
     std::vector<int64_t> sortedIndicesShape = {2};
     void* sortedIndicesAddr = nullptr;
     aclTensor* sortedIndices = nullptr;
@@ -111,7 +130,7 @@ int main()
                           &sortedIndices);
     CHECK_RET(ret == ACL_SUCCESS, return ret);
 
-    std::vector<float> probsOptionalData = {1, 1};
+    std::vector<uint16_t> probsOptionalData = {FloatToBf16(1.0F), FloatToBf16(1.0F)};
     std::vector<int64_t> probsOptionalShape = {1, 2};
     void* probsOptionalAddr = nullptr;
     aclTensor* probsOptional = nullptr;
@@ -120,7 +139,7 @@ int main()
                           &probsOptional);
     CHECK_RET(ret == ACL_SUCCESS, return ret);
 
-    std::vector<float> outData = {0, 0};
+    std::vector<uint16_t> outData = {FloatToBf16(0.0F), FloatToBf16(0.0F)};
     std::vector<int64_t> outShape = {1, 2};
     void* outAddr = nullptr;
     aclTensor* out = nullptr;

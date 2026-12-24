@@ -120,6 +120,11 @@ ge::graphStatus AttentionWorkerCombineTilingArch35::ParseAttrs()
     tokenDtype_ = *tokenDtype;
     auto needSchedule = attrs->GetInt(NEED_SCHEDULE_INDEX);
     OP_CHECK_NULL_WITH_CONTEXT(context_, needSchedule);
+    OP_CHECK_IF(
+        *needSchedule != 0 && *needSchedule != 1,
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context_->GetNodeName(), "need_schedule",
+                                              std::to_string(*needSchedule).c_str(), "need_schedule must be 0 or 1."),
+        return ge::GRAPH_FAILED);
     OP_CHECK_IF(tokenDtype_ < TOKEN_DTYPE_FP16 || tokenDtype_ > TOKEN_DTYPE_MXFP4_E2M1,
                 OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context_->GetNodeName(), "token_dtype",
                                                       std::to_string(tokenDtype_).c_str(), "Must be 0, 1, 2, 3 or 4."),
@@ -163,11 +168,6 @@ ge::graphStatus AttentionWorkerCombineTilingArch35::ValidateInputs()
                     OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context_->GetNodeName(), "expert_scales dim 2",
                                                           std::to_string(shape.GetDim(2)).c_str(),
                                                           "Must equal align_up(ceil(H/32),2)."),
-                    return ge::GRAPH_FAILED);
-        OP_CHECK_IF(needSchedule_ != 0 && needSchedule_ != 1,
-                    OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context_->GetNodeName(), "need_schedule",
-                                                          std::to_string(needSchedule_).c_str(),
-                                                          "MXFP need_schedule must be 0 or 1."),
                     return ge::GRAPH_FAILED);
     }
     batchSize_ = batchSize;
