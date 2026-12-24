@@ -613,11 +613,6 @@ def clear_moonep_context_cache():
         ctx.close()
 
 
-def workspace_base(context):
-    """返回本 rank workspace 基址，作为视图与寻址基点。"""
-    return int(context.workspace.data_ptr())
-
-
 def check_heap_capacity(context, need_bytes, what):
     """预先校验 workspace 容量。"""
     heap_bytes = context.workspace_bytes

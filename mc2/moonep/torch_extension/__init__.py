@@ -72,7 +72,6 @@ _EXPORTS = {
     "moonep_layout": ("moonep_layout", None),
     "moonep_plan_module": ("moonep_plan", None),
     "moonep_comm": ("moonep_comm", None),
-    "npu_blob": ("npu_blob", None),
     "prefetch_weight_module": ("moonep_prefetch_weight", None),
     "reduce_grad_module": ("moonep_reduce_grad", None),
 }

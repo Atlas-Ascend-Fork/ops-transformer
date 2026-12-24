@@ -37,7 +37,6 @@ from moonep_context import (
     resident_blocks,
     sync_transport_stream,
     window_stride_bytes,
-    workspace_base,
 )
 from moonep_epoch import next_barrier_epoch
 from _moonep_errors import _moonep_error
@@ -46,7 +45,6 @@ from moonep_comm import (
     URMA_MAX_WRITE_BYTES,
     check_urma_block_limit,
 )
-from npu_blob import npu_from_blob
 
 _WeightViews = tuple[torch.Tensor, ...]
 _ScaleViews = tuple[torch.Tensor, ...]
@@ -229,30 +227,6 @@ def _dsl_dtype(elem_bytes):
 from prefetch_weight_urma import get_urma_program  # noqa: E402
 
 
-def _torch_dtype_str(dtype):
-    """torch dtype → npu_from_blob 的 dtype 字符串。"""
-    if dtype == torch.bfloat16:
-        return "bf16"
-    if dtype == torch.float16:
-        return "fp16"
-    if dtype == torch.uint8:
-        return "uint8"
-    if dtype == torch.float8_e4m3fn:
-        return "e4m3fn"
-    if dtype == torch.float8_e5m2:
-        return "e5m2"
-    if dtype == torch.float8_e8m0fnu:
-        return "e8m0fnu"
-    if dtype == torch.float32:
-        return "fp32"
-    raise TypeError(
-        _moonep_error(
-            f"unsupported view dtype {dtype}",
-            "Use bf16, fp16, e4m3fn, e5m2, e8m0fnu, uint8 or fp32 weights and scales",
-        ),
-    )
-
-
 def _as_sizes(sizes):
     """归一化每组件宽（元素数），要求为正。"""
     sizes = tuple(int(s) for s in sizes)
@@ -335,13 +309,16 @@ def _create_weight_views(context, epn, sizes, scale_sizes, *, dtype):
         ),
         "workspace 布局（多组权重发布区）",
     )
-    addr = workspace_base(context) + HEAP_BASE + prefetch_weight_off()
+    off = HEAP_BASE + prefetch_weight_off()
     views = []
     for w in sizes:
+        nbytes = ROWS_PER_EXPERT * epn * w * weight_bytes
         views.append(
-            npu_from_blob(addr, (ROWS_PER_EXPERT * epn, w), _torch_dtype_str(dtype))
+            context.workspace[off : off + nbytes]
+            .view(dtype)
+            .view(ROWS_PER_EXPERT * epn, w)
         )
-        addr += ROWS_PER_EXPERT * epn * w * weight_bytes
+        off += nbytes
     views = tuple(views)
     # 不初始化 prefetch 槽：整段填充会与对端 push 竞态，覆盖已到达数据。
     context.weight_views[key] = views
@@ -366,16 +343,16 @@ def _create_scale_views(context, epn, weight_sizes, scale_sizes, *, weight_bytes
     )
     _freeze_layout(context, weight_sizes, scale_sizes, what="prefetch scale 视图")
     weight_bytes_total = sum(int(w) for w in weight_sizes) * weight_bytes
-    addr = (
-        workspace_base(context)
-        + HEAP_BASE
-        + prefetch_weight_off()
-        + weight_bytes_total * ROWS_PER_EXPERT * epn
-    )
+    off = HEAP_BASE + prefetch_weight_off() + weight_bytes_total * ROWS_PER_EXPERT * epn
     views = []
     for s in scale_sizes:
-        views.append(npu_from_blob(addr, (ROWS_PER_EXPERT * epn, s), "e8m0fnu"))
-        addr += ROWS_PER_EXPERT * epn * s
+        nbytes = ROWS_PER_EXPERT * epn * s
+        views.append(
+            context.workspace[off : off + nbytes]
+            .view(torch.float8_e8m0fnu)
+            .view(ROWS_PER_EXPERT * epn, s)
+        )
+        off += nbytes
     views = tuple(views)
     context.weight_views[key] = views
     return views
