@@ -71,6 +71,7 @@ constexpr uint32_t ALIGNED_LEN = 256U;
 constexpr uint32_t DTYPE_SIZE_HALF = 2;
 constexpr uint32_t SPLIT_BLOCK_DATA_SIZE = 480U;
 constexpr uint32_t SPLIT_BLOCK_FLAG_COUNT = 8U;
+constexpr uint32_t MAX_RECV_AIV_NUM = 32U;
 constexpr uint8_t BUFFER_SINGLE = 1;
 constexpr uint8_t BUFFER_NUM = 2;
 
@@ -2628,7 +2629,8 @@ static uint64_t GetReceiveBufferSize(const MoeDistributeCombineV2TilingData* til
     uint32_t flagRcvCount = axisK + tilingData->moeDistributeCombineV2Info.sharedExpertNum;
     uint32_t maxBs =
         tilingData->moeDistributeCombineV2Info.globalBs / tilingData->moeDistributeCombineV2Info.epWorldSize;
-    uint32_t recvAivNum = std::min(maxBs, std::min(32U, tilingData->moeDistributeCombineV2Info.aivNum / 2U));
+    uint32_t recvAivNum =
+        std::min(maxBs, std::min(MAX_RECV_AIV_NUM, tilingData->moeDistributeCombineV2Info.aivNum / 2U));
     recvAivNum = recvAivNum == 0U ? 1U : recvAivNum;
     uint32_t tokenPerAivNum = (axisBS + recvAivNum - 1U) / recvAivNum;
     uint64_t totalBufferSize = 0U;

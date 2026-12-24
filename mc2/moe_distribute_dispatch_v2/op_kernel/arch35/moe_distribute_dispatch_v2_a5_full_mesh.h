@@ -1818,6 +1818,7 @@ __aicore__ inline void MoeDistributeDispatchV2A5FullMesh<TemplateMC2A5FullMeshTy
     LocalTensor<uint8_t> binTensor = subExpBuf_.Get<uint8_t>();
     const uint32_t chunkScanElems = chunkRecomputeElems_ > 0 ? chunkRecomputeElems_ : 1;
     LocalTensor<uint16_t> scratchTensor = shiftTensor.ReinterpretCast<uint16_t>();
+    // 单卡最多 512 × 32 条路由，单桶累计值不会超出 int16_t 范围
     LocalTensor<int16_t> scratchInt16 = scratchTensor.ReinterpretCast<int16_t>();
 
     for (uint32_t group = 0; group < groupNum; ++group) {
@@ -1827,7 +1828,6 @@ __aicore__ inline void MoeDistributeDispatchV2A5FullMesh<TemplateMC2A5FullMeshTy
 
         LocalTensor<uint16_t> freqTensor = expertFreqTensor_[group * EXPERT_HISTO_BIN_NUM];
         LocalTensor<int16_t> historyInt16 = freqTensor.ReinterpretCast<int16_t>();
-        Duplicate<uint16_t>(freqTensor, 0, EXPERT_HISTO_BIN_NUM);
 
         for (uint32_t chunkBase = 0; chunkBase < calCnt; chunkBase += chunkScanElems) {
             uint32_t chunkLen = calCnt - chunkBase;
@@ -1840,23 +1840,12 @@ __aicore__ inline void MoeDistributeDispatchV2A5FullMesh<TemplateMC2A5FullMeshTy
             Maxs(shiftTensor, shiftTensor, 0, chunkLen);
 
             Cast(binTensor, shiftTensor, RoundMode::CAST_NONE, chunkLen);
-            SyncFunc<AscendC::HardEvent::V_S>();
-            if (!useSerialMode_) {
-                for (uint32_t bin = 0; bin <= groupSize; ++bin) {
-                    shiftTensor.SetValue(bin, freqTensor.GetValue(bin));
-                }
-                SyncFunc<AscendC::HardEvent::S_V>();
+            if (chunkBase == 0U) {
                 GetExpertFreq(freqTensor, binTensor, chunkLen);
-                SyncFunc<AscendC::HardEvent::V_S>();
-                for (uint32_t bin = 0; bin <= groupSize; ++bin) {
-                    freqTensor.SetValue(bin, freqTensor.GetValue(bin) + shiftTensor.GetValue(bin));
-                }
-                SyncFunc<AscendC::HardEvent::S_V>();
-                continue;
+            } else {
+                GetExpertFreq(scratchTensor, binTensor, chunkLen);
+                Add(historyInt16, historyInt16, scratchInt16, EXPERT_HISTO_BIN_NUM);
             }
-            GetExpertFreq(scratchTensor, binTensor, chunkLen);
-            Add(historyInt16, historyInt16, scratchInt16, EXPERT_HISTO_BIN_NUM);
-            SyncFunc<AscendC::HardEvent::V_S>();
         }
     }
 }

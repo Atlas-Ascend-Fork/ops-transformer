@@ -46,6 +46,8 @@ constexpr uint32_t SPLIT_BLOCK_FLAG_SIZE = 32U;
 constexpr uint32_t SPLIT_BLOCK_FLAG_COUNT = SPLIT_BLOCK_FLAG_SIZE / sizeof(float);
 constexpr uint32_t MX_BLOCK_SCALE_COUNT = SPLIT_BLOCK_DATA_SIZE / 32U;
 constexpr uint32_t MX_PACKED_FLAG_SIZE = 16U;
+constexpr uint32_t MX_PACKED_MAX_BS = 32U;
+constexpr uint32_t MAX_RECV_AIV_NUM = 32U;
 constexpr uint32_t SEND_GROUP_RANK_NUM = 4U;
 constexpr uint32_t MAX_INDEX_COPY_BLOCK_COUNT = 16U;
 using namespace AscendC;
@@ -543,8 +545,8 @@ __aicore__ inline void MoeDistributeCombineV2A5Mte<A5MteCombineTypeFunc>::InitAt
             commDataBytes_ = Align256<uint32_t>(axisH_) + scaleNum * sizeof(fp8_e8m0_t);
         }
     }
-    // 整行任务不足总核数时启用MX分片布局
-    mxScalesInFlag_ = MX_SCALES_IN_FLAG && globalBS_ / epWorldSizeOriginal_ < aivNum_;
+    // 各卡按统一的单卡最大 BS 选择 MXFP8 通信布局
+    mxScalesInFlag_ = MX_SCALES_IN_FLAG && globalBS_ / epWorldSizeOriginal_ <= MX_PACKED_MAX_BS;
     blockCntPerToken_ = Ceil(mxScalesInFlag_ ? axisH_ : commDataBytes_, SPLIT_BLOCK_DATA_SIZE);
     hAlignWinSize_ = blockCntPerToken_ * SPLIT_BLOCK_SIZE;
     bsKNum_ = axisBS_ * axisK_;
@@ -847,7 +849,7 @@ template <A5MteCombineTypeClass>
 __aicore__ inline void MoeDistributeCombineV2A5Mte<A5MteCombineTypeFunc>::SplitCoreCal()
 {
     uint32_t maxBs = globalBS_ / epWorldSizeOriginal_;
-    const uint32_t recvLimit = MIN(32U, aivNum_ / 2U);
+    const uint32_t recvLimit = MIN(MAX_RECV_AIV_NUM, aivNum_ / 2U);
     recvAivNum_ = MIN(maxBs, recvLimit);
     if (recvAivNum_ == 0U) {
         recvAivNum_ = 1U;
