@@ -2,6 +2,9 @@
 
 ## 产品支持情况
 
+<!-- npu="960" id16 -->
+- <term>Ascend 960DT系列产品</term>：支持
+<!-- end id16 -->
 <!-- npu="950" id1 -->
 - <term>Ascend 950PR&950DT系列产品</term>：支持
 <!-- end id1 -->
@@ -351,8 +354,8 @@ aclnnStatus aclnnQuantMatmulAllReduceV5(
 
 - 非连续Tensor：
 
-  <!-- npu="950" id15 -->
-  - <term>Ascend 950PR&950DT系列产品</term>：仅支持x2和x2Scale为由转置带来的非连续Tensor。
+  <!-- npu="950,960" id15 -->
+  - <term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：仅支持x2和x2Scale为由转置带来的非连续Tensor。
   <!-- end id15 -->
 
 - 通信引擎commMode支持度：
@@ -360,8 +363,8 @@ aclnnStatus aclnnQuantMatmulAllReduceV5(
   <!-- npu="910b" id7 -->
   - <term>Atlas A2系列产品</term>：目前不支持指定通信引擎，commMode仅允许输入为"ai_cpu"，使用AI CPU通信引擎。
   <!-- end id7 -->
-  <!-- npu="950" id8 -->
-  - <term>Ascend 950PR&950DT系列产品</term>：目前通信引擎支持AI CPU和CCU，commMode允许输入为"ai_cpu"或者"ccu"。CCU仅支持单机UB域内互联，AI CPU可支持跨机UB域内互联。
+  <!-- npu="950,960" id8 -->
+  - <term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：目前通信引擎支持AI CPU和CCU，commMode允许输入为"ai_cpu"或者"ccu"。CCU仅支持单机UB域内互联，AI CPU可支持跨机UB域内互联。Ascend 960DT系列产品的CCU仅支持16卡及以下。
   <!-- end id8 -->
   - 同一条通信链路内，只能选择同一种通信引擎。
   - AI CPU和CCU通信引擎简单介绍：
@@ -373,8 +376,8 @@ aclnnStatus aclnnQuantMatmulAllReduceV5(
   <!-- npu="910b" id9 -->
   - <term>Atlas A2系列产品</term>：`aclnnQuantMatmulAllReduceV5`默认非确定性实现，支持通过配置`HCCL_DETERMINISTIC`环境变量为true开启确定性计算。
   <!-- end id9 -->
-  <!-- npu="950" id10 -->
-  - <term>Ascend 950PR&950DT系列产品</term>：`aclnnQuantMatmulAllReduceV5`默认确定性实现。
+  <!-- npu="950,960" id10 -->
+  - <term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：`aclnnQuantMatmulAllReduceV5`默认确定性实现。
   <!-- end id10 -->
 
 - 增量场景不使能MC2，全量场景使能MC2。
@@ -389,8 +392,8 @@ aclnnStatus aclnnQuantMatmulAllReduceV5(
     <!-- npu="910b" id11 -->
     - <term>Atlas A2系列产品</term>：支持1、2、4、8卡。
     <!-- end id11 -->
-    <!-- npu="950" id12 -->
-    - <term>Ascend 950PR&950DT系列产品</term>：支持1、2、4、8、16、32、64卡。
+    <!-- npu="950,960" id12 -->
+    - <term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：支持1、2、4、8、16、32、64卡。
     <!-- end id12 -->
 
 - 一个模型中的通算融合MC2算子，仅支持相同通信域。
@@ -464,8 +467,8 @@ aclnnStatus aclnnQuantMatmulAllReduceV5(
     </table>
 
 <!-- end id13 -->
-<!-- npu="950" id14 -->
-- <term>Ascend 950PR&950DT系列产品</term>：
+<!-- npu="950,960" id14 -->
+- <term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：
 
     INT8输入时，支持pertoken-perchannel量化 && pertensor-perchannel量化：
     <table>
@@ -675,8 +678,8 @@ aclnnStatus aclnnQuantMatmulAllReduceV5(
 
 说明：本示例代码调用了部分HCCL集合通信库接口：HcclGetCommName、HcclCommInitAll、HcclCommDestroy，请参考《[HCCL API (C)](https://hiascend.com/document/redirect/CannCommunityHcclCppApi)》。
 
-<!-- npu="950,910b" id15 -->
-- <term>Atlas A2系列产品</term>、<term>Ascend 950PR&950DT系列产品</term>：
+<!-- npu="950,960,910b" id17 -->
+- <term>Atlas A2系列产品</term>、<term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：
 
   ```cpp
   #include <iostream>
@@ -1007,4 +1010,4 @@ aclnnStatus aclnnQuantMatmulAllReduceV5(
   }
   ```
 
-<!-- end id15 -->
+<!-- end id17 -->

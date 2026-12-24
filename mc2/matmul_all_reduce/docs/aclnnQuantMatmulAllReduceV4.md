@@ -2,6 +2,9 @@
 
 ## 产品支持情况
 
+<!-- npu="960" id16 -->
+- <term>Ascend 960DT系列产品</term>：支持
+<!-- end id16 -->
 <!-- npu="950" id1 -->
 - <term>Ascend 950PR&950DT系列产品</term>：支持
 <!-- end id1 -->
@@ -28,8 +31,8 @@
   <!-- npu="910b" id7 -->
   - <term>Atlas A2系列产品</term>：无新增特性。
   <!-- end id7 -->
-  <!-- npu="950" id8 -->
-  - <term>Ascend 950PR&950DT系列产品</term>：新增perblock、pertile、MXFP量化方式。新增x1，x2输入支持dtype为`FLOAT8_E4M3FN`、`FLOAT8_E5M2`、`HIFLOAT8`、`FLOAT4_E2M1`。
+  <!-- npu="950,960" id8 -->
+  - <term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：新增perblock、pertile、MXFP量化方式。新增x1，x2输入支持dtype为`FLOAT8_E4M3FN`、`FLOAT8_E5M2`、`HIFLOAT8`、`FLOAT4_E2M1`。
   <!-- end id8 -->
 
 - **计算公式**：
@@ -460,8 +463,8 @@ aclnnStatus aclnnQuantMatmulAllReduceV4(
 
 - 非连续Tensor：
 
-  <!-- npu="950" id15 -->
-  - <term>Ascend 950PR&950DT系列产品</term>：仅支持x2和x2Scale为由转置带来的非连续Tensor。
+  <!-- npu="950,960" id15 -->
+  - <term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：仅支持x2和x2Scale为由转置带来的非连续Tensor。
   <!-- end id15 -->
 
 - 确定性计算：
@@ -469,8 +472,8 @@ aclnnStatus aclnnQuantMatmulAllReduceV4(
   <!-- npu="910b" id9 -->
   - <term>Atlas A2系列产品</term>：`aclnnQuantMatmulAllReduceV4`默认非确定性实现，支持通过配置`HCCL_DETERMINISTIC`环境变量为true开启确定性计算。
   <!-- end id9 -->
-  <!-- npu="950" id10 -->
-  - <term>Ascend 950PR&950DT系列产品</term>：`aclnnQuantMatmulAllReduceV4`默认确定性实现。
+  <!-- npu="950,960" id10 -->
+  - <term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：`aclnnQuantMatmulAllReduceV4`默认确定性实现。
   <!-- end id10 -->
 
 - 增量场景不开启MC2，全量场景开启MC2。
@@ -485,8 +488,8 @@ aclnnStatus aclnnQuantMatmulAllReduceV4(
     <!-- npu="910b" id11 -->
     - <term>Atlas A2系列产品</term>：支持1、2、4、8卡。
     <!-- end id11 -->
-    <!-- npu="950" id12 -->
-    - <term>Ascend 950PR&950DT系列产品</term>：支持1、2、4、8、16、32、64卡。
+    <!-- npu="950,960" id12 -->
+    - <term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：支持1、2、4、8、16、32、64卡。
     <!-- end id12 -->
 
 - 一个模型中的通算融合MC2算子，仅支持相同通信域。
@@ -560,8 +563,8 @@ aclnnStatus aclnnQuantMatmulAllReduceV4(
     </table>
 
 <!-- end id13 -->
-<!-- npu="950" id14 -->
-- <term>Ascend 950PR&950DT系列产品</term>：
+<!-- npu="950,960" id14 -->
+- <term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：
 
     int8输入时，支持pertoken-perchannel量化 && pertensor-perchannel量化：
     <table>
@@ -771,8 +774,8 @@ aclnnStatus aclnnQuantMatmulAllReduceV4(
 
 说明：本示例代码调用了部分HCCL集合通信库接口：HcclGetCommName、HcclCommInitAll、HcclCommDestroy，请参考《[HCCL API (C)](https://hiascend.com/document/redirect/CannCommunityHcclCppApi)》。
 
-<!-- npu="950,910b" id15 -->
-- <term>Atlas A2系列产品</term>、<term>Ascend 950PR&950DT系列产品</term>：
+<!-- npu="950,960,910b" id17 -->
+- <term>Atlas A2系列产品</term>、<term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：
 
   ```cpp
   #include <iostream>
@@ -1103,4 +1106,4 @@ aclnnStatus aclnnQuantMatmulAllReduceV4(
   }
   ```
 
-<!-- end id15 -->
+<!-- end id17 -->

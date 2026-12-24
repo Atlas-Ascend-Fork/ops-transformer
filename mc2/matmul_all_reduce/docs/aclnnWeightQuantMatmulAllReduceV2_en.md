@@ -4,6 +4,9 @@
 
 ## Applicable Products
 
+<!-- npu="960" id17 -->
+- <term>Ascend 960DT products</term>: Supported
+<!-- end id17 -->
 <!-- npu="950" id1 -->
 - <term>Ascend 950PR&950DT products</term>: Supported
 <!-- end id1 -->
@@ -330,8 +333,8 @@ aclnnStatus aclnnWeightQuantMatmulAllReduceV2(
   <!-- npu="910b" id7 -->
   - <term>Atlas A2 products</term>: commMode accepts `nullptr` or `"ai_cpu"`. Both use the AI CPU communication engine.
   <!-- end id7 -->
-  <!-- npu="950" id8 -->
-  - <term>Ascend 950PR&950DT products</term>: Currently, the communication engine supports AICPU and CCU, and commMode accepts "ai_cpu" or "ccu". CCU only supports interconnection within the UB domain of a single device, while AICPU supports interconnection within the UB domain across devices.
+  <!-- npu="950,960" id8 -->
+  - <term>Ascend 950PR&950DT products</term>, <term>Ascend 960DT products</term>: Currently, the communication engine supports AICPU and CCU, and commMode accepts "ai_cpu" or "ccu". CCU only supports interconnection within the UB domain of a single device, while AICPU supports interconnection within the UB domain across devices. For Ascend 960DT products, CCU supports 16 cards or fewer only.
   <!-- end id8 -->
   - Within the same communication link, only one type of communication engine can be selected.
   - A brief introduction to the AICPU and CCU communication engines:
@@ -340,8 +343,8 @@ aclnnStatus aclnnWeightQuantMatmulAllReduceV2(
     - For more details about communication engines, see [Communication Engine](https://www.hiascend.com/document/detail/en/CANNCommunityEdition/910beta1/programug/commopdev/hcclopdev_000005.html).
 - Non-contiguous Tensor:
 
-  <!-- npu="950" id16 -->
-  - <term>Ascend 950PR&950DT products</term>: Only non-contiguous tensors of x2, antiquantScale, and antiquantOffset caused by transposition are supported.
+  <!-- npu="950,960" id16 -->
+  - <term>Ascend 950PR&950DT products</term>, <term>Ascend 960DT products</term>: Only non-contiguous tensors of x2, antiquantScale, and antiquantOffset caused by transposition are supported.
   <!-- end id16 -->
 
 - Deterministic computation:
@@ -349,8 +352,8 @@ aclnnStatus aclnnWeightQuantMatmulAllReduceV2(
   <!-- npu="910b" id9 -->
   - <term>Atlas A2 products</term>: `aclnnWeightQuantMatmulAllReduceV2` defaults to a non-deterministic implementation. Set the `HCCL_DETERMINISTIC` environment variable to true to enable deterministic computation
   <!-- end id9 -->
-  <!-- npu="950" id10 -->
-  - <term>Ascend 950PR&950DT products</term>: `aclnnWeightQuantMatmulAllReduceV2` defaults to a deterministic implementation.
+  <!-- npu="950,960" id10 -->
+  - <term>Ascend 950PR&950DT products</term>, <term>Ascend 960DT products</term>: `aclnnWeightQuantMatmulAllReduceV2` defaults to a deterministic implementation.
   <!-- end id10 -->
 
 - MC2 is disabled in incremental scenarios and enabled in full scenarios.
@@ -368,8 +371,8 @@ aclnnStatus aclnnWeightQuantMatmulAllReduceV2(
     <!-- npu="910b" id11 -->
     - <term>Atlas A2 products</term>: Supports 1, 2, 4, or 8 cards.
     <!-- end id11 -->
-    <!-- npu="950" id12 -->
-    - <term>Ascend 950PR&950DT products</term>: Supports 1, 2, 4, 8, 16, 32, or 64 cards.
+    <!-- npu="950,960" id12 -->
+    - <term>Ascend 950PR&950DT products</term>, <term>Ascend 960DT products</term>: Supports 1, 2, 4, 8, 16, 32, or 64 cards.
     <!-- end id12 -->
 
 <!-- npu="910b" id13 -->
@@ -377,8 +380,8 @@ aclnnStatus aclnnWeightQuantMatmulAllReduceV2(
   - The general-purpose computation fused MC2 operators in a model support only the same communication domain.
   - Input x2 supports ND (2D storage shape) and `FRACTAL_NZ` (4D storage shape). When x2 uses `FRACTAL_NZ`, use aclnnCalculateMatmulWeightSizeV2 and aclnnTransMatmulWeight to convert the weight from ND to NZ. Non-contiguous tensors are supported only when transposed.
 <!-- end id13 -->
-<!-- npu="950" id14 -->
-- <term>Ascend 950PR&950DT products</term>:
+<!-- npu="950,960" id14 -->
+- <term>Ascend 950PR&950DT products</term>, <term>Ascend 960DT products</term>:
   - The data format of input x2 supports ND (2D input only). In the current version, when the data type is INT8, N and K must be 32-aligned; when the data type is INT4, N and K must be 64-aligned.
 <!-- end id14 -->
 - Null tensor support:
@@ -435,7 +438,7 @@ The input and output support the following data type combinations:
   </table>
 
 <!-- end id15 -->
-- Ascend 950PR&950DT products
+- Ascend 950PR&950DT products, Ascend 960DT products
   <table style="undefined;table-layout: fixed; width: 600px">
     <col style="width: 90px">
     <col style="width: 125px">
@@ -507,8 +510,8 @@ The following is sample code for reference only. For details about compilation a
 
 NOTE: This sample code calls some HCCL collective communication library APIs: HcclGetCommName, HcclCommInitAll, and HcclCommDestroy. For details, see [<<HCCL API (C)>>](https://hiascend.com/en/document/redirect/CannCommunityHcclCppApi).
 
-<!-- npu="950,910b" id16 -->
-- <term>Atlas A2 products</term>, <term>Ascend 950PR&950DT products</term>:
+<!-- npu="950,960,910b" id18 -->
+- <term>Atlas A2 products</term>, <term>Ascend 950PR&950DT products</term>, <term>Ascend 960DT products</term>:
 
   ```cpp
   #include <iostream>
@@ -755,4 +758,4 @@ NOTE: This sample code calls some HCCL collective communication library APIs: Hc
   }
   ```
 
-<!-- end id16 -->
+<!-- end id18 -->

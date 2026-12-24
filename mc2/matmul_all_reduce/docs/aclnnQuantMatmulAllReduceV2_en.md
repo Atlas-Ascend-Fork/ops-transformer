@@ -4,6 +4,9 @@
 
 ## Applicable Products
 
+<!-- npu="960" id15 -->
+- <term>Ascend 960DT products</term>: Supported
+<!-- end id15 -->
 <!-- npu="950" id1 -->
 - <term>Ascend 950PR&950DT products</term>: Supported
 <!-- end id1 -->
@@ -239,8 +242,8 @@ aclnnStatus aclnnQuantMatmulAllReduceV2(
         - Input x2 supports ND (2D storage shape) and `FRACTAL_NZ` (4D storage shape). When x2 uses `FRACTAL_NZ`, use `aclnnCalculateMatmulWeightSizeV2` and `aclnnTransMatmulWeight` to convert the weight from ND to NZ. Non-contiguous tensors are supported only when transposed.
 
     <!-- end id7 -->
-    <!-- npu="950" id8 -->
-    - <term>Ascend 950PR&950DT products</term>:
+    <!-- npu="950,960" id8 -->
+    - <term>Ascend 950PR&950DT products</term>, <term>Ascend 960DT products</term>:
 
         - The data format of input x2 only supports the ND format (the current version only supports two-dimensional input).
 
@@ -329,8 +332,8 @@ aclnnStatus aclnnQuantMatmulAllReduceV2(
 
 - Non-contiguous Tensor:
 
-  <!-- npu="950" id14 -->
-  - <term>Ascend 950PR&950DT products</term>: Only non-contiguous tensors of x2 caused by transposition are supported.
+  <!-- npu="950,960" id14 -->
+  - <term>Ascend 950PR&950DT products</term>, <term>Ascend 960DT products</term>: Only non-contiguous tensors of x2 caused by transposition are supported.
   <!-- end id14 -->
 
 - Deterministic computation:
@@ -338,8 +341,8 @@ aclnnStatus aclnnQuantMatmulAllReduceV2(
   <!-- npu="910b" id9 -->
   - <term>Atlas A2 products</term>: `aclnnQuantMatmulAllReduceV2` defaults to a non-deterministic implementation. Deterministic computation can be enabled by setting the `HCCL_DETERMINISTIC` environment variable to true.
   <!-- end id9 -->
-  <!-- npu="950" id10 -->
-  - <term>Ascend 950PR&950DT products</term>: `aclnnQuantMatmulAllReduceV2` defaults to a deterministic implementation.
+  <!-- npu="950,960" id10 -->
+  - <term>Ascend 950PR&950DT products</term>, <term>Ascend 960DT products</term>: `aclnnQuantMatmulAllReduceV2` defaults to a deterministic implementation.
   <!-- end id10 -->
 
 - MC2 is disabled in incremental use cases and enabled in full use cases.
@@ -357,8 +360,8 @@ aclnnStatus aclnnQuantMatmulAllReduceV2(
     <!-- npu="910b" id11 -->
     - <term>Atlas A2 products</term>: Supports 1, 2, 4, or 8 cards.
     <!-- end id11 -->
-    <!-- npu="950" id12 -->
-    - <term>Ascend 950PR&950DT products</term>: Supports 1, 2, 4, 8, 16, 32, or 64 cards.
+    <!-- npu="950,960" id12 -->
+    - <term>Ascend 950PR&950DT products</term>, <term>Ascend 960DT products</term>: Supports 1, 2, 4, 8, 16, 32, or 64 cards.
     <!-- end id12 -->
 
 <!-- npu="910b" id13 -->
@@ -373,8 +376,8 @@ The following sample code is for reference only. For details about compilation a
 
 Note: The sample code calls some HCCL collective communication library APIs: HcclGetCommName, HcclCommInitAll, and HcclCommDestroy. For details, see [<<HCCL API (C)>>](https://hiascend.com/en/document/redirect/CannCommunityHcclCppApi).
 
-<!-- npu="950,910b" id14 -->
-- <term>Atlas A2 products</term>, <term>Ascend 950PR&950DT products</term>:
+<!-- npu="950,960,910b" id16 -->
+- <term>Atlas A2 products</term>, <term>Ascend 950PR&950DT products</term>, <term>Ascend 960DT products</term>:
 
     ```cpp
     #include <iostream>
@@ -681,4 +684,4 @@ Note: The sample code calls some HCCL collective communication library APIs: Hcc
     }
     ```
 
-<!-- end id14 -->
+<!-- end id16 -->

@@ -4,6 +4,9 @@
 
 ## Applicable Products
 
+<!-- npu="960" id13 -->
+- <term>Ascend 960DT products</term>: Supported
+<!-- end id13 -->
 <!-- npu="950" id1 -->
 - <term>Ascend 950PR&950DT products</term>: Supported
 <!-- end id1 -->
@@ -272,8 +275,8 @@ aclnnStatus aclnnMatmulAllReduce(
 
 - Non-contiguous tensors:
 
-  <!-- npu="950" id12 -->
-  - <term>Ascend 950PR&950DT products</term>: Only non-contiguous tensors of x2 caused by transposition are supported.
+  <!-- npu="950,960" id12 -->
+  - <term>Ascend 950PR&950DT products</term>, <term>Ascend 960DT products</term>: Only non-contiguous tensors of x2 caused by transposition are supported.
   <!-- end id12 -->
 
 - Deterministic computation:
@@ -281,8 +284,8 @@ aclnnStatus aclnnMatmulAllReduce(
   <!-- npu="910b" id7 -->
   - Atlas A2 products: `aclnnMatmulAllReduce` defaults to a non-deterministic implementation. Deterministic computation can be enabled by setting the `HCCL_DETERMINISTIC` environment variable to true.
   <!-- end id7 -->
-  <!-- npu="950" id8 -->
-  - Ascend 950PR&950DT products: `aclnnMatmulAllReduce` defaults to a deterministic implementation.
+  <!-- npu="950,960" id8 -->
+  - Ascend 950PR&950DT products, Ascend 960DT products: `aclnnMatmulAllReduce` defaults to a deterministic implementation.
   <!-- end id8 -->
 
 - MC2 is disabled for incremental use cases and enabled for full use cases.
@@ -295,8 +298,8 @@ aclnnStatus aclnnMatmulAllReduce(
     <!-- npu="910b" id9 -->
     - <term>Atlas A2 products</term>: Supports 1, 2, 4, or 8 cards.
     <!-- end id9 -->
-    <!-- npu="950" id10 -->
-    - <term>Ascend 950PR&950DT products</term>: Supports 1, 2, 4, 8, 16, 32, or 64 cards.
+    <!-- npu="950,960" id10 -->
+    - <term>Ascend 950PR&950DT products</term>, <term>Ascend 960DT products</term>: Supports 1, 2, 4, 8, 16, 32, or 64 cards.
     <!-- end id10 -->
 
 <!-- npu="910b" id11 -->
@@ -312,8 +315,8 @@ The following sample code is for reference only. For details about compilation a
 
 NOTE: The sample code calls some HCCL APIs: HcclGetCommName, HcclCommInitAll, and HcclCommDestroy. For details, see [*HCCL API (C)*](https://hiascend.com/en/document/redirect/CannCommunityHcclCppApi).
 
-<!-- npu="950,910b" id12 -->
-- <term>Atlas A2 products</term>, <term>Ascend 950PR&950DT products</term>:
+<!-- npu="950,960,910b" id14 -->
+- <term>Atlas A2 products</term>, <term>Ascend 950PR&950DT products</term>, <term>Ascend 960DT products</term>:
 
     ```Cpp
     #include <iostream>
@@ -521,4 +524,4 @@ NOTE: The sample code calls some HCCL APIs: HcclGetCommName, HcclCommInitAll, an
     }
     ```
 
-<!-- end id12 -->
+<!-- end id14 -->

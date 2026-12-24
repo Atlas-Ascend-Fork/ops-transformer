@@ -4,6 +4,9 @@
 
 ## Applicable Products
 
+<!-- npu="960" id15 -->
+- <term>Ascend 960DT products</term>: Supported
+<!-- end id15 -->
 <!-- npu="950" id1 -->
 - <term>Ascend 950PR&950DT products</term>: Supported
 <!-- end id1 -->
@@ -293,8 +296,8 @@ aclnnStatus aclnnMatmulAllReduceV3(
 
 - Non-contiguous tensors:
 
-  <!-- npu="950" id14 -->
-  - <term>Ascend 950PR&950DT products</term>: Only non-contiguous tensors of x2 caused by transposition are supported.
+  <!-- npu="950,960" id14 -->
+  - <term>Ascend 950PR&950DT products</term>, <term>Ascend 960DT products</term>: Only non-contiguous tensors of x2 caused by transposition are supported.
   <!-- end id14 -->
 
 - Communication Engine commMode support:
@@ -302,8 +305,8 @@ aclnnStatus aclnnMatmulAllReduceV3(
   <!-- npu="910b" id7 -->
   - <term>Atlas A2 products</term>: `commMode` accepts `nullptr` or `"ai_cpu"`. Both use the AICPU communication engine.
   <!-- end id7 -->
-  <!-- npu="950" id8 -->
-  - <term>Ascend 950PR&950DT products</term>: Currently, the supported Communication Engines are AICPU and CCU. commMode allows "ai_cpu" or "ccu" as the input. CCU supports only UB domain interconnection within a single node, and AICPU supports UB domain interconnection across nodes.
+  <!-- npu="950,960" id8 -->
+  - <term>Ascend 950PR&950DT products</term>, <term>Ascend 960DT products</term>: Currently, the supported Communication Engines are AICPU and CCU. commMode allows "ai_cpu" or "ccu" as the input. CCU supports only UB domain interconnection within a single node, and AICPU supports UB domain interconnection across nodes. For Ascend 960DT products, CCU supports 16 cards or fewer only.
   <!-- end id8 -->
   - Within the same communication link, only one type of communication engine can be selected.
   - Brief introduction to the AICPU and CCU communication engines:
@@ -315,8 +318,8 @@ aclnnStatus aclnnMatmulAllReduceV3(
   <!-- npu="910b" id9 -->
   - <term>Atlas A2 products</term>: `aclnnMatmulAllReduceV3` defaults to a non-deterministic implementation. Set the `HCCL_DETERMINISTIC` environment variable to true to enable deterministic computation.
   <!-- end id9 -->
-  <!-- npu="950" id10 -->
-  - <term>Ascend 950PR&950DT products</term>: `aclnnMatmulAllReduceV3` defaults to a deterministic implementation.
+  <!-- npu="950,960" id10 -->
+  - <term>Ascend 950PR&950DT products</term>, <term>Ascend 960DT products</term>: `aclnnMatmulAllReduceV3` defaults to a deterministic implementation.
   <!-- end id10 -->
 
 - MC2 is disabled in incremental scenarios and enabled in full scenarios.
@@ -329,8 +332,8 @@ aclnnStatus aclnnMatmulAllReduceV3(
     <!-- npu="910b" id11 -->
     - <term>Atlas A2 products</term>: Supports 1, 2, 4, or 8 cards.
     <!-- end id11 -->
-    <!-- npu="950" id12 -->
-    - <term>Ascend 950PR&950DT products</term>: Supports 1, 2, 4, 8, 16, 32, or 64 cards.
+    <!-- npu="950,960" id12 -->
+    - <term>Ascend 950PR&950DT products</term>, <term>Ascend 960DT products</term>: Supports 1, 2, 4, 8, 16, 32, or 64 cards.
     <!-- end id12 -->
 
 <!-- npu="910b" id13 -->
@@ -346,8 +349,8 @@ The following sample code is for reference only. For details about compilation a
 
 NOTE: This sample code calls some HCCL collective communication library APIs, including HcclGetCommName, HcclCommInitAll, and HcclCommDestroy. For details, see [*HCCL API (C)*](https://hiascend.com/en/document/redirect/CannCommunityHcclCppApi).
 
-<!-- npu="950,910b" id14 -->
-- <term>Atlas A2 products</term>, <term>Ascend 950PR&950DT products</term>:
+<!-- npu="950,960,910b" id16 -->
+- <term>Atlas A2 products</term>, <term>Ascend 950PR&950DT products</term>, <term>Ascend 960DT products</term>:
 
     ```Cpp
     #include <iostream>
@@ -562,4 +565,4 @@ NOTE: This sample code calls some HCCL collective communication library APIs, in
     }
     ```
 
-<!-- end id14 -->
+<!-- end id16 -->

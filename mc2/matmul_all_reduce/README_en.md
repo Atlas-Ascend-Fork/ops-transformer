@@ -6,6 +6,7 @@ English | [简体中文](./README.md)
 
 | Product | Supported |
 | ---- | :----: |
+| <term>Ascend 960DT products</term> | √ |
 | <term>Ascend 950PR&950DT products</term> | √ |
 | <term>Atlas A3 products</term>   | x |
 | <term>Atlas A2 products</term> | √ |
@@ -276,7 +277,7 @@ English | [简体中文](./README.md)
 * The input x2 must be 2D, with shape (k, n). The k axis must meet the input requirements of the mm operator, and the k axes must be equal. m is in the range [1, 2147483647], k is in the range [0, 65535], and n is in the range [1, 65535]. When k is 0, only the empty K scenario is supported.
 * Data formats of the input x2:
     * <term>Atlas A2 products</term>: Support the ND format (the current version supports only 2D input) and the FRACTAL_NZ format (the current version supports only 4D input).
-    * <term>Ascend 950PR&950DT products</term>: Support the ND format.
+    * <term>Ascend 950PR&950DT products</term>, <term>Ascend 960DT products</term>: Support the ND format.
     * When the data format of x2 is FRACTAL_NZ, use it together with the conversion to the NZ data format performed by aclnnCalculateMatmulWeightSizeV2 and aclnnTransMatmulWeight. Non-contiguous tensors support only the transpose scenario. When the data format of x2 is ND, the current version supports only 2D input.
 * The passed-in x1, x2, antiquantScale, or output is not a null pointer.
 * When the shape of the input x1 is (b, s, k), the shape of x3 (non-empty scenario) and the output `output` is (b, s, n), and the shape of pertoken_scale is (b*s). When the shape of the input x1 is (m, k), the shape of x3 (non-empty scenario) and the output `output` is (m, n), and the shape of pertoken_scale is (m).
@@ -292,7 +293,7 @@ English | [简体中文](./README.md)
 * In long-sequence scenarios, OOM errors or computation timeouts may occur as b/s or m increases.
 * Only all mesh networking over hccs links is supported.
     * <term>Atlas A2 products</term>: Support 1, 2, 4, and 8 devices.
-    * <term>Ascend 950PR&950DT products</term>: Support 1, 2, 4, 8, 16, 32, and 64 devices.
+    * <term>Ascend 950PR&950DT products</term>, <term>Ascend 960DT products</term>: Support 1, 2, 4, 8, 16, 32, and 64 devices.
 * <term>Atlas A2 products</term>: For the communication-computation fusion MC2 operators in one model, only the same communicator is supported.
 
 ## Calling Description

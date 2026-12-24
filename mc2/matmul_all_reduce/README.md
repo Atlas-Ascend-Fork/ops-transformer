@@ -4,6 +4,7 @@
 
 | 产品 | 是否支持 |
 | ---- | :----: |
+| <term>Ascend 960DT系列产品</term> | √ |
 | <term>Ascend 950PR&950DT系列产品</term> | √ |
 | <term>Atlas A3系列产品</term>   | x |
 | <term>Atlas A2系列产品</term> | √ |
@@ -274,7 +275,7 @@
 * 输入x2必须是二维。其shape为(k, n)，k轴满足mm算子入参要求，k轴相等，m的范围为[1, 2147483647]，k的范围为[0, 65535]，n的范围为[1, 65535]；k为0时仅支持空K场景。
 * 输入x2的数据格式：
     * <term>Atlas A2系列产品</term>：支持ND（当前版本仅支持二维输入）和FRACTAL_NZ格式（当前版本仅支持四维输入）。
-    * <term>Ascend 950PR&950DT系列产品</term>：支持ND格式。
+    * <term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：支持ND格式。
     * 当x2的数据格式为FRACTAL_NZ时，配合aclnnCalculateMatmulWeightSizeV2和aclnnTransMatmulWeight到数据格式NZ的转换，非连续Tensor仅支持transpose场景。当x2的数据格式为ND时，当前版本仅支持二维输入。
 * 传入的x1、x2、antiquantScale或者output不为空指针。
 * 当输入x1的shape为(b, s, k)时，x3（非空场景）与输出output的shape为(b, s, n)，pertoken_scale的shape为(b*s)；当输入x1的shape为(m, k)时，x3（非空场景）与输出output的shape为(m, n)，pertoken_scale的shape为(m)。
@@ -290,7 +291,7 @@
 * 在长序列场景，随着b/s或者m的增大，可能出现OOM或者计算超时。
 * 仅支持hccs链路all mesh组网。
     * <term>Atlas A2系列产品</term>：支持1、2、4、8卡。
-    * <term>Ascend 950PR&950DT系列产品</term>：支持1、2、4、8、16、32、64卡。
+    * <term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：支持1、2、4、8、16、32、64卡。
 * <term>Atlas A2系列产品</term>：一个模型中的通算融合MC2算子，仅支持相同通信域。
 
 ## 调用说明

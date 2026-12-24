@@ -4,6 +4,9 @@
 
 ## Applicable Products
 
+<!-- npu="960" id15 -->
+- <term>Ascend 960DT products</term>: Supported
+<!-- end id15 -->
 <!-- npu="950" id1 -->
 - <term>Ascend 950PR&950DT products</term>: Supported
 <!-- end id1 -->
@@ -280,8 +283,8 @@ aclnnStatus aclnnQuantMatmulAllReduceV3(
         - When the data format of x2 is ND, the current version only supports two-dimensional input.
 
     <!-- end id7 -->
-    <!-- npu="950" id8 -->
-    - <term>Ascend 950PR&950DT products</term>:
+    <!-- npu="950,960" id8 -->
+    - <term>Ascend 950PR&950DT products</term>, <term>Ascend 960DT products</term>:
 
       - The data format of input x2 only supports the ND format (the current version only supports two-dimensional input).
 
@@ -370,8 +373,8 @@ aclnnStatus aclnnQuantMatmulAllReduceV3(
 
 - Non-contiguous tensors:
 
-  <!-- npu="950" id14 -->
-  - <term>Ascend 950PR&950DT products</term>: Only non-contiguous tensors of x2 caused by transposition are supported.
+  <!-- npu="950,960" id14 -->
+  - <term>Ascend 950PR&950DT products</term>, <term>Ascend 960DT products</term>: Only non-contiguous tensors of x2 caused by transposition are supported.
   <!-- end id14 -->
 
 - Deterministic computation:
@@ -379,8 +382,8 @@ aclnnStatus aclnnQuantMatmulAllReduceV3(
   <!-- npu="910b" id9 -->
   - <term>Atlas A2 products</term>: `aclnnQuantMatmulAllReduceV3` defaults to a non-deterministic implementation. Deterministic computation can be enabled by setting the `HCCL_DETERMINISTIC` environment variable to true.
   <!-- end id9 -->
-  <!-- npu="950" id10 -->
-  - Ascend 950PR&950DT products: `aclnnQuantMatmulAllReduceV3` defaults to a deterministic implementation.
+  <!-- npu="950,960" id10 -->
+  - Ascend 950PR&950DT products, Ascend 960DT products: `aclnnQuantMatmulAllReduceV3` defaults to a deterministic implementation.
   <!-- end id10 -->
 
 - MC2 is disabled in incremental use cases and enabled in full use cases.
@@ -396,8 +399,8 @@ aclnnStatus aclnnQuantMatmulAllReduceV3(
     <!-- npu="910b" id11 -->
     - <term>Atlas A2 products</term>: Supports 1, 2, 4, or 8 cards.
     <!-- end id11 -->
-    <!-- npu="950" id12 -->
-    - <term>Ascend 950PR&950DT products</term>: Supports 1, 2, 4, 8, 16, 32, or 64 cards.
+    <!-- npu="950,960" id12 -->
+    - <term>Ascend 950PR&950DT products</term>, <term>Ascend 960DT products</term>: Supports 1, 2, 4, 8, 16, 32, or 64 cards.
     <!-- end id12 -->
 
 <!-- npu="910b" id13 -->
@@ -413,10 +416,10 @@ The following sample code is for reference only. For details about the compilati
 
 NOTE: This sample code calls some HCCL collective communication APIs: HcclGetCommName, HcclCommInitAll, and HcclCommDestroy. For details, see [*HCCL API (C)*](https://hiascend.com/en/document/redirect/CannCommunityHcclCppApi).
 
-<!-- npu="950,910b" id14 -->
-- <term>Atlas A2 products</term>, <term>Ascend 950PR&950DT products</term>:
+<!-- npu="950,960,910b" id16 -->
+- <term>Atlas A2 products</term>, <term>Ascend 950PR&950DT products</term>, <term>Ascend 960DT products</term>:
 
-    The sample uses ND by default. Pass `ND` to select it explicitly. On <term>Atlas A2 products</term>, pass `NZ` to use FRACTAL_NZ weights. Ascend 950PR&950DT products support only `ND`.
+    The sample uses ND by default. Pass `ND` to select it explicitly. On <term>Atlas A2 products</term>, pass `NZ` to use FRACTAL_NZ weights. Ascend 950PR&950DT products, Ascend 960DT products support only `ND`.
 
     ```Cpp
     #include <cstdlib>
@@ -788,4 +791,4 @@ NOTE: This sample code calls some HCCL collective communication APIs: HcclGetCom
     }
     ```
 
-<!-- end id14 -->
+<!-- end id16 -->

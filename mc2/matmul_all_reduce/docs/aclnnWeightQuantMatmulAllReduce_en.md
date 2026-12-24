@@ -4,6 +4,9 @@
 
 ## Applicable Products
 
+<!-- npu="960" id15 -->
+- <term>Ascend 960DT products</term>: Supported
+<!-- end id15 -->
 <!-- npu="950" id1 -->
 - <term>Ascend 950PR&950DT products</term>: Supported
 <!-- end id1 -->
@@ -316,8 +319,8 @@ aclnnStatus aclnnWeightQuantMatmulAllReduce(
 
 - Non-contiguous tensors:
 
-  <!-- npu="950" id14 -->
-  - <term>Ascend 950PR&950DT products</term>: Only non-contiguous tensors of x2, antiquantScale, and antiquantOffset caused by transposition are supported.
+  <!-- npu="950,960" id14 -->
+  - <term>Ascend 950PR&950DT products</term>, <term>Ascend 960DT products</term>: Only non-contiguous tensors of x2, antiquantScale, and antiquantOffset caused by transposition are supported.
   <!-- end id14 -->
 
 - Deterministic computation:
@@ -325,8 +328,8 @@ aclnnStatus aclnnWeightQuantMatmulAllReduce(
   <!-- npu="910b" id7 -->
   - <term>Atlas A2 products</term>: `aclnnWeightQuantMatmulAllReduce` defaults to a non-deterministic implementation. Deterministic computation can be enabled by setting the `HCCL_DETERMINISTIC` environment variable to true.
   <!-- end id7 -->
-  <!-- npu="950" id8 -->
-  - Ascend 950PR&950DT products: `aclnnWeightQuantMatmulAllReduce` defaults to a deterministic implementation.
+  <!-- npu="950,960" id8 -->
+  - Ascend 950PR&950DT products, Ascend 960DT products: `aclnnWeightQuantMatmulAllReduce` defaults to a deterministic implementation.
   <!-- end id8 -->
 
 - MC2 is disabled in incremental scenarios and enabled in full scenarios.
@@ -344,8 +347,8 @@ aclnnStatus aclnnWeightQuantMatmulAllReduce(
     <!-- npu="910b" id9 -->
     - <term>Atlas A2 products</term>: Supports 1, 2, 4, or 8 cards.
     <!-- end id9 -->
-    <!-- npu="950" id10 -->
-    - <term>Ascend 950PR&950DT products</term>: Supports 1, 2, 4, 8, 16, 32, or 64 cards.
+    <!-- npu="950,960" id10 -->
+    - <term>Ascend 950PR&950DT products</term>, <term>Ascend 960DT products</term>: Supports 1, 2, 4, 8, 16, 32, or 64 cards.
     <!-- end id10 -->
 
 <!-- npu="910b" id11 -->
@@ -353,8 +356,8 @@ aclnnStatus aclnnWeightQuantMatmulAllReduce(
   - The general-purpose computation fused MC2 operators in a model support only the same communication domain.
   - The data format of input x2 supports ND (only two-dimensional input is supported in the current version) and `FRACTAL_NZ` format (only four-dimensional input is supported in the current version). When the data format of x2 is `FRACTAL_NZ`, use aclnnCalculateMatmulWeightSizeV2 and aclnnTransMatmulWeight to convert the input from ND to NZ. Non-contiguous tensors support only the transpose scenario.
 <!-- end id11 -->
-<!-- npu="950" id12 -->
-- <term>Ascend 950PR&950DT products</term>:
+<!-- npu="950,960" id12 -->
+- <term>Ascend 950PR&950DT products</term>, <term>Ascend 960DT products</term>:
   - The data format of input x2 supports ND (2D input only). In the current version, when the data type is INT8, N and K must be 32-aligned; when the data type is INT4, N and K must be 64-aligned.
 <!-- end id12 -->
 - Null tensor support:
@@ -411,7 +414,7 @@ The input and output support the following data type combinations:
   </table>
 
 <!-- end id13 -->
-- Ascend 950PR&950DT products
+- Ascend 950PR&950DT products, Ascend 960DT products
   <table style="undefined;table-layout: fixed; width: 600px">
     <col style="width: 90px">
     <col style="width: 125px">
@@ -483,8 +486,8 @@ The following is sample code for reference only. For details about compilation a
 
 NOTE: The sample code calls some HCCL collective communication library APIs: HcclGetCommName, HcclCommInitAll, and HcclCommDestroy. For details, see [*HCCL API (C)*](https://hiascend.com/en/document/redirect/CannCommunityHcclCppApi).
 
-<!-- npu="950,910b" id14 -->
-- <term>Atlas A2 products</term>, <term>Ascend 950PR&950DT products</term>:
+<!-- npu="950,960,910b" id16 -->
+- <term>Atlas A2 products</term>, <term>Ascend 950PR&950DT products</term>, <term>Ascend 960DT products</term>:
 
   ```Cpp
   // Use the two-phase API to run per-channel weight-quantized MatMul (FLOAT16 × INT8) and AllReduce on two cards.
@@ -743,4 +746,4 @@ NOTE: The sample code calls some HCCL collective communication library APIs: Hcc
   }
   ```
 
-<!-- end id14 -->
+<!-- end id16 -->

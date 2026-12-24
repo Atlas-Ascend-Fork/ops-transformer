@@ -2,6 +2,9 @@
 
 ## 产品支持情况
 
+<!-- npu="960" id20 -->
+- <term>Ascend 960DT系列产品</term>：支持
+<!-- end id20 -->
 <!-- npu="950" id1 -->
 - <term>Ascend 950PR&950DT系列产品</term>：支持
 <!-- end id1 -->
@@ -332,8 +335,8 @@ aclnnStatus aclnnWeightQuantMatmulAllReduceV2(
   <!-- npu="910b" id7 -->
   - <term>Atlas A2系列产品</term>：commMode允许传入`nullptr`或`"ai_cpu"`，两者均使用AI CPU通信引擎。
   <!-- end id7 -->
-  <!-- npu="950" id8 -->
-  - <term>Ascend 950PR&950DT系列产品</term>：目前通信引擎支持AI CPU和CCU，commMode允许输入为"ai_cpu"或者"ccu"。CCU仅支持单机UB域内互联，AI CPU可支持跨机UB域内互联。
+  <!-- npu="950,960" id8 -->
+  - <term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：目前通信引擎支持AI CPU和CCU，commMode允许输入为"ai_cpu"或者"ccu"。CCU仅支持单机UB域内互联，AI CPU可支持跨机UB域内互联。Ascend 960DT系列产品的CCU仅支持16卡及以下。
   <!-- end id8 -->
   - 同一条通信链路内，只能选择同一种通信引擎。
   - AI CPU和CCU通信引擎简单介绍：
@@ -342,8 +345,8 @@ aclnnStatus aclnnWeightQuantMatmulAllReduceV2(
     - 更详细的通信引擎介绍，请参考[通信引擎](https://www.hiascend.com/document/detail/zh/CANNCommunityEdition/910beta1/programug/commopdev/hcclopdev_000005.html)。
 - 非连续Tensor：
 
-  <!-- npu="950" id19 -->
-  - <term>Ascend 950PR&950DT系列产品</term>：仅支持x2、antiquantScale和antiquantOffset为由转置带来的非连续Tensor。
+  <!-- npu="950,960" id19 -->
+  - <term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：仅支持x2、antiquantScale和antiquantOffset为由转置带来的非连续Tensor。
   <!-- end id19 -->
 
 - 确定性计算：
@@ -351,8 +354,8 @@ aclnnStatus aclnnWeightQuantMatmulAllReduceV2(
   <!-- npu="910b" id9 -->
   - <term>Atlas A2系列产品</term>：`aclnnWeightQuantMatmulAllReduceV2`默认非确定性实现，支持通过配置`HCCL_DETERMINISTIC`环境变量为true开启确定性计算。
   <!-- end id9 -->
-  <!-- npu="950" id10 -->
-  - <term>Ascend 950PR&950DT系列产品</term>：`aclnnWeightQuantMatmulAllReduceV2`默认确定性实现。
+  <!-- npu="950,960" id10 -->
+  - <term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：`aclnnWeightQuantMatmulAllReduceV2`默认确定性实现。
   <!-- end id10 -->
 
 - 增量场景不使能MC2，全量场景使能MC2。
@@ -370,8 +373,8 @@ aclnnStatus aclnnWeightQuantMatmulAllReduceV2(
     <!-- npu="910b" id11 -->
     - <term>Atlas A2系列产品</term>：支持1、2、4、8卡。
     <!-- end id11 -->
-    <!-- npu="950" id12 -->
-    - <term>Ascend 950PR&950DT系列产品</term>：支持1、2、4、8、16、32、64卡。
+    <!-- npu="950,960" id12 -->
+    - <term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：支持1、2、4、8、16、32、64卡。
     <!-- end id12 -->
 
 <!-- npu="910b" id13 -->
@@ -379,8 +382,8 @@ aclnnStatus aclnnWeightQuantMatmulAllReduceV2(
   - 一个模型中的通算融合MC2算子，仅支持相同通信域。
   - 输入x2的数据格式支持ND（存储shape为二维）和`FRACTAL_NZ`（存储shape为四维）。当x2的数据格式为`FRACTAL_NZ`时，配合aclnnCalculateMatmulWeightSizeV2和aclnnTransMatmulWeight完成输入ND到NZ的转换，非连续的tensor仅支持transpose场景。
 <!-- end id13 -->
-<!-- npu="950" id14 -->
-- <term>Ascend 950PR&950DT系列产品</term>：
+<!-- npu="950,960" id14 -->
+- <term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：
   - 输入x2的数据格式支持ND（仅支持2D输入）。当前版本，当数据类型为INT8时，要求N、K为32对齐；当数据类型为INT4时，要求N、K为64对齐。
 <!-- end id14 -->
 - 空tensor支持度：
@@ -437,8 +440,8 @@ aclnnStatus aclnnWeightQuantMatmulAllReduceV2(
   </table>
 
 <!-- end id15 -->
-<!-- npu="950" id18 -->
-- <term>Ascend 950PR&950DT系列产品</term>：
+<!-- npu="950,960" id18 -->
+- <term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：
   <table style="undefined;table-layout: fixed; width: 600px">
     <col style="width: 90px">
     <col style="width: 125px">
@@ -512,8 +515,8 @@ aclnnStatus aclnnWeightQuantMatmulAllReduceV2(
 
 说明：本示例代码调用了部分HCCL集合通信库接口：HcclGetCommName、HcclCommInitAll、HcclCommDestroy，请参考《[HCCL API (C)](https://hiascend.com/document/redirect/CannCommunityHcclCppApi)》。
 
-<!-- npu="950,910b" id16 -->
-- <term>Atlas A2系列产品</term>、<term>Ascend 950PR&950DT系列产品</term>：
+<!-- npu="950,960,910b" id16 -->
+- <term>Atlas A2系列产品</term>、<term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：
 
   ```cpp
   #include <iostream>

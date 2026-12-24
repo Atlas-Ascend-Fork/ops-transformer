@@ -4,6 +4,9 @@
 
 ## Applicable Products
 
+<!-- npu="960" id16 -->
+- <term>Ascend 960DT products</term>: Supported
+<!-- end id16 -->
 <!-- npu="950" id1 -->
 - <term>Ascend 950PR&950DT products</term>: Supported
 <!-- end id1 -->
@@ -30,8 +33,8 @@
   <!-- npu="910b" id7 -->
   - <term>Atlas A2 products</term>: No new features.
   <!-- end id7 -->
-  <!-- npu="950" id8 -->
-  - <term>Ascend 950PR&950DT products</term>: Added perblock, pertile, and mxfp quantization modes. Added support for dtype <code>FLOAT8_E4M3FN</code>, <code>FLOAT8_E5M2</code>, HIFLOAT8, and <code>FLOAT4_E2M1</code> for x1 and x2 inputs.
+  <!-- npu="950,960" id8 -->
+  - <term>Ascend 950PR&950DT products</term>, <term>Ascend 960DT products</term>: Added perblock, pertile, and mxfp quantization modes. Added support for dtype <code>FLOAT8_E4M3FN</code>, <code>FLOAT8_E5M2</code>, HIFLOAT8, and <code>FLOAT4_E2M1</code> for x1 and x2 inputs.
   <!-- end id8 -->
 
 - **Formula**:
@@ -462,8 +465,8 @@ aclnnStatus aclnnQuantMatmulAllReduceV4(
 
 - Non-contiguous tensors:
 
-  <!-- npu="950" id15 -->
-  - <term>Ascend 950PR&950DT products</term>: Only non-contiguous tensors of x2 and x2Scale caused by transposition are supported.
+  <!-- npu="950,960" id15 -->
+  - <term>Ascend 950PR&950DT products</term>, <term>Ascend 960DT products</term>: Only non-contiguous tensors of x2 and x2Scale caused by transposition are supported.
   <!-- end id15 -->
 
 - Deterministic computation:
@@ -471,8 +474,8 @@ aclnnStatus aclnnQuantMatmulAllReduceV4(
   <!-- npu="910b" id9 -->
   - Atlas A2 products: `aclnnQuantMatmulAllReduceV4` defaults to a non-deterministic implementation. Deterministic computation can be enabled by setting the `HCCL_DETERMINISTIC` environment variable to `true`.
   <!-- end id9 -->
-  <!-- npu="950" id10 -->
-  - Ascend 950PR&950DT products: `aclnnQuantMatmulAllReduceV4` defaults to a deterministic implementation.
+  <!-- npu="950,960" id10 -->
+  - Ascend 950PR&950DT products, Ascend 960DT products: `aclnnQuantMatmulAllReduceV4` defaults to a deterministic implementation.
   <!-- end id10 -->
 
 - MC2 is disabled in the incremental use case and enabled in the full use case.
@@ -487,8 +490,8 @@ aclnnStatus aclnnQuantMatmulAllReduceV4(
     <!-- npu="910b" id11 -->
     - <term>Atlas A2 products</term>: Supports 1, 2, 4, or 8 cards.
     <!-- end id11 -->
-    <!-- npu="950" id12 -->
-    - <term>Ascend 950PR&950DT products</term>: Supports 1, 2, 4, 8, 16, 32, or 64 cards.
+    <!-- npu="950,960" id12 -->
+    - <term>Ascend 950PR&950DT products</term>, <term>Ascend 960DT products</term>: Supports 1, 2, 4, 8, 16, 32, or 64 cards.
     <!-- end id12 -->
 
 - The general-purpose computation fused MC2 operators in a model support only the same communication domain.
@@ -562,8 +565,8 @@ The input and output support the following data type combinations:
     </table>
 
 <!-- end id13 -->
-<!-- npu="950" id14 -->
-- <term>Ascend 950PR&950DT products</term>:
+<!-- npu="950,960" id14 -->
+- <term>Ascend 950PR&950DT products</term>, <term>Ascend 960DT products</term>:
 
     For int8 input, supports pertoken-perchannel quantization && pertensor-perchannel quantization.
     <table>
@@ -773,8 +776,8 @@ The sample code is for reference only. For details about the compilation and exe
 
 NOTE: This sample code calls some APIs of the HCCL collective communication library: HcclGetCommName, HcclCommInitAll, and HcclCommDestroy. For details, see [*HCCL API (C)*](https://hiascend.com/en/document/redirect/CannCommunityHcclCppApi).
 
-<!-- npu="950,910b" id15 -->
-- <term>Atlas A2 products</term>, <term>Ascend 950PR&950DT products</term>:
+<!-- npu="950,960,910b" id17 -->
+- <term>Atlas A2 products</term>, <term>Ascend 950PR&950DT products</term>, <term>Ascend 960DT products</term>:
 
   ```Cpp
   #include <iostream>
@@ -1105,4 +1108,4 @@ NOTE: This sample code calls some APIs of the HCCL collective communication libr
   }
   ```
 
-<!-- end id15 -->
+<!-- end id17 -->
