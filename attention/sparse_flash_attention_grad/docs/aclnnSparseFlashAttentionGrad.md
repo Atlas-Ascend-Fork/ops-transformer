@@ -481,22 +481,22 @@ aclnnStatus aclnnSparseFlashAttentionGrad(
         </tbody>
     </table>
 
-<!-- npu="A3,910b" id8 -->
-- <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：
-  - query的N1：支持1~128。
-  - sparseBlockSize：支持1、8、16、32、64。
-<!-- end id8 -->
-<!-- npu="950" id9 -->
-- <term>Ascend 950PR&950DT系列产品</term>：
-  - query的N1：支持1、2、3、4、6、8、12、16、24、32、48、64、128。
-  - sparseBlockSize：支持1。
-<!-- end id9 -->
+    <!-- npu="A3,910b" id8 -->
+    - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：
+      - query的N1：支持1~128。
+      - sparseBlockSize：支持1、8、16、32、64。
+    <!-- end id8 -->
+    <!-- npu="950" id9 -->
+    - <term>Ascend 950PR&950DT系列产品</term>：
+      - query的N1：支持1、2、3、4、6、8、12、16、24、32、48、64、128。
+      - sparseBlockSize：支持1。
+    <!-- end id9 -->
 
-<!-- npu="960" id13 -->
-- <term>Ascend 960DT系列产品</term>：
-  - query的N1：支持1、2、3、4、6、8、12、16、24、32、48、64、128。
-  - sparseBlockSize：支持1。
-<!-- end id13 -->
+    <!-- npu="960" id13 -->
+    - <term>Ascend 960DT系列产品</term>：
+      - query的N1：支持1、2、3、4、6、8、12、16、24、32、48、64、128。
+      - sparseBlockSize：支持1。
+    <!-- end id13 -->
 
 - **返回值**
 
@@ -715,19 +715,19 @@ aclnnStatus aclnnSparseFlashAttentionGrad(
         </tbody>
     </table>
 
-<!-- npu="A3,910b" id10 -->
-- <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：
-  - N1：支持1~128。
-<!-- end id10 -->
-<!-- npu="950" id11 -->
-- <term>Ascend 950PR&950DT系列产品</term>：
-  - N1：支持1、2、3、4、6、8、12、16、24、32、48、64、128。
-<!-- end id11 -->
+    <!-- npu="A3,910b" id10 -->
+    - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：
+      - N1：支持1~128。
+    <!-- end id10 -->
+    <!-- npu="950" id11 -->
+    - <term>Ascend 950PR&950DT系列产品</term>：
+      - N1：支持1、2、3、4、6、8、12、16、24、32、48、64、128。
+    <!-- end id11 -->
 
-<!-- npu="960" id14 -->
-- <term>Ascend 960DT系列产品</term>：
-  - N1：支持1、2、3、4、6、8、12、16、24、32、48、64、128。
-<!-- end id14 -->
+    <!-- npu="960" id14 -->
+    - <term>Ascend 960DT系列产品</term>：
+      - N1：支持1、2、3、4、6、8、12、16、24、32、48、64、128。
+    <!-- end id14 -->
 
 ## 调用示例
 

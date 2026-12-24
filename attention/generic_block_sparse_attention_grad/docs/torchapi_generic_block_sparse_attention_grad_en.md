@@ -565,13 +565,13 @@ In data constraints, common fields are defined as follows:
         </tbody>
     </table>
 
-<!-- npu="A3,910b" id9 -->
-  - <term>Atlas A3 products</term> and <term>Atlas A2 products</term>: `metadata` must contain at least 198 INT32 elements.
-<!-- end id9 -->
+  <!-- npu="A3,910b" id9 -->
+    - <term>Atlas A3 products</term> and <term>Atlas A2 products</term>: `metadata` must contain at least 198 INT32 elements.
+  <!-- end id9 -->
 
-<!-- npu="950" id10 -->
-  - <term>Ascend 950PR&950DT products</term>: `metadata` must contain at least `80 + B * N1 * J * 4` INT32 elements.
-<!-- end id10 -->
+  <!-- npu="950" id10 -->
+    - <term>Ascend 950PR&950DT products</term>: `metadata` must contain at least `80 + B * N1 * J * 4` INT32 elements.
+  <!-- end id10 -->
 
 #### Mask Parameter Group
 

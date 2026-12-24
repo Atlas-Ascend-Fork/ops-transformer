@@ -178,12 +178,12 @@ aclnnStatus aclnnGroupedMatmulAdd(
       </tr>
     </tbody></table>
 
-  <!-- npu="950" id7 -->
-  - <term>Ascend 950PR&950DT products</term>:
+    <!-- npu="950" id7 -->
+    - <term>Ascend 950PR&950DT products</term>:
 
-    - A 2-dimensional shape is not supported for yRef.
+      - A 2-dimensional shape is not supported for yRef.
 
-  <!-- end id7 -->
+    <!-- end id7 -->
 
 - **Return value**
 

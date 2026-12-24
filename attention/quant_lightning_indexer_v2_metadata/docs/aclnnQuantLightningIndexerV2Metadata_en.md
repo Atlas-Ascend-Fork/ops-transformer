@@ -300,15 +300,15 @@ aclnnStatus aclnnQuantLightningIndexerV2Metadata(
   </tbody>
   </table>
 
-<!-- npu="A3,910b" id20 -->
-- <term>Atlas A3 products</term>, <term>Atlas A2 products</term>: In base mode, `quantMode` supports 2 (INT8) and 7 (INT4). K supports TND and PA_BBND. topk ranges from 1 to 2048. The supported compression ratios are 1, 2, 4, 8, 16, 32, 64, and 128.
-<!-- end id20 -->
-<!-- npu="950" id21 -->
-- <term>Ascend 950PR&950DT products</term>: `quantMode` supports modes 1 through 5.
-<!-- end id21 -->
-<!-- npu="960" id22 -->
-- <term>Ascend 960DT products</term>: `quantMode` supports modes 1 through 6.
-<!-- end id22 -->
+  <!-- npu="A3,910b" id20 -->
+  - <term>Atlas A3 products</term>, <term>Atlas A2 products</term>: In base mode, `quantMode` supports 2 (INT8) and 7 (INT4). K supports TND and PA_BBND. topk ranges from 1 to 2048. The supported compression ratios are 1, 2, 4, 8, 16, 32, 64, and 128.
+  <!-- end id20 -->
+  <!-- npu="950" id21 -->
+  - <term>Ascend 950PR&950DT products</term>: `quantMode` supports modes 1 through 5.
+  <!-- end id21 -->
+  <!-- npu="960" id22 -->
+  - <term>Ascend 960DT products</term>: `quantMode` supports modes 1 through 6.
+  <!-- end id22 -->
 
 - **Return value**
 

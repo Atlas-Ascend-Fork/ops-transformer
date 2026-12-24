@@ -372,12 +372,12 @@ aclnnStatus aclnnLightningIndexerV3(
     </tbody>
     </table>
 
-<!-- npu="A3,910b" id20 -->
-- <term>Atlas A3 products</term>, <term>Atlas A2 products</term>: In base mode, supported topk values are integers from 1 to 2048 and the values 3072, 4096, 5120, 6144, 7168, and 8192. Pass nullptr for sequsedQOptional, outputIdxOffsetOptional, and metadataOptional. Set maxSeqlenQ to -1. With candidate selection enabled, topk ranges from 1 to 2048.
-<!-- end id20 -->
-<!-- npu="950,960" id21 -->
-- <term>Ascend 950PR&950DT products</term>, <term>Ascend 960DT products</term>: topk ranges from 1 to 8192. Use sequsedQOptional, outputIdxOffsetOptional, and maxSeqlenQ to specify valid Q lengths, output index offsets, and the maximum Q length, respectively. Pass cuSeqlensQOptional only for TND queries, where it is required. Pass a nonempty tensor for metadataOptional. Set candidateTopkBlocks to -1.
-<!-- end id21 -->
+  <!-- npu="A3,910b" id20 -->
+  - <term>Atlas A3 products</term>, <term>Atlas A2 products</term>: In base mode, supported topk values are integers from 1 to 2048 and the values 3072, 4096, 5120, 6144, 7168, and 8192. Pass nullptr for sequsedQOptional, outputIdxOffsetOptional, and metadataOptional. Set maxSeqlenQ to -1. With candidate selection enabled, topk ranges from 1 to 2048.
+  <!-- end id20 -->
+  <!-- npu="950,960" id21 -->
+  - <term>Ascend 950PR&950DT products</term>, <term>Ascend 960DT products</term>: topk ranges from 1 to 8192. Use sequsedQOptional, outputIdxOffsetOptional, and maxSeqlenQ to specify valid Q lengths, output index offsets, and the maximum Q length, respectively. Pass cuSeqlensQOptional only for TND queries, where it is required. Pass a nonempty tensor for metadataOptional. Set candidateTopkBlocks to -1.
+  <!-- end id21 -->
 
   - Dimension meanings of parameters q, k, and w: B (Batch Size) indicates the batch size of input samples, S (Sequence Length) indicates the sequence length of input samples, H (Head Size) indicates the size of the hidden layer, N (Head Num) indicates the number of heads, D (Head Dim) indicates the size of the smallest unit of the hidden layer, and D = H/N. T indicates the sum of the sequence lengths of input samples in all batches.
   - S1 and S2 respectively represent the sequence lengths of the input samples of q and k, N1 and N2 respectively represent the numbers of heads corresponding to q and k, and topk indicates the number of indices selected. The values of D in parameters q and k are both 128. T1 and T2 respectively represent the sums of the sequence lengths of the input samples of q and k.

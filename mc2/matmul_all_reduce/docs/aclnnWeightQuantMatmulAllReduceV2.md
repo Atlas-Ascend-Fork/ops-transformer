@@ -244,6 +244,7 @@ aclnnStatus aclnnWeightQuantMatmulAllReduceV2(
         </tr>
       </tbody>
     </table>
+
     <!-- npu="910b" id17 -->
     - <term>Atlas A2系列产品</term>：
       - 维度(shape)：FRACTAL_NZ存储shape为4维。

@@ -432,11 +432,11 @@ aclnnStatus aclnnSparseLightningIndexerGradKLLoss(
         </tbody>
     </table>
 
-<!-- npu="A3,910b" id8 -->
-- <term>Atlas A2 products</term>, <term>Atlas A3 products</term>:
-  - T1 must be greater than or equal to the accumulated sum of actualSeqLengthsQueryOptional, and T2 must be greater than or equal to the accumulated sum of actualSeqLengthsKeyOptional.
+    <!-- npu="A3,910b" id8 -->
+    - <term>Atlas A2 products</term>, <term>Atlas A3 products</term>:
+      - T1 must be greater than or equal to the accumulated sum of actualSeqLengthsQueryOptional, and T2 must be greater than or equal to the accumulated sum of actualSeqLengthsKeyOptional.
 
-<!-- end id8 -->
+    <!-- end id8 -->
 - **Return value**
 
     aclnnStatus: return status code. For details, see [aclnn Return Codes](../../../docs/en/context/aclnn_return_code.md).
@@ -660,12 +660,13 @@ aclnnStatus aclnnSparseLightningIndexerGradKLLoss(
         </tr>
         </tbody>
     </table>
+
     <!-- npu="960" id9 -->
-    <term>Ascend 960DT products</term>: N1 supports only 32, 48, 64, and 128, and Nidx1 additionally supports 24. Only the (48,24) combination is allowed between the two; other pairings are prohibited. B, S1, and S2 support generalization.
+    - <term>Ascend 960DT products</term>: N1 supports only 32, 48, 64, and 128, and Nidx1 additionally supports 24. Only the (48,24) combination is allowed between the two; other pairings are prohibited. B, S1, and S2 support generalization.
     <!-- end id9 -->
 
     <!-- npu="950" id10 -->
-    <term>Ascend 950PR&950DT products</term>: N1 supports only 32, 48, 64, and 128, and Nidx1 additionally supports 24. Only the (48,24) combination is allowed between the two; other pairings are prohibited. B, S1, and S2 support generalization.
+    - <term>Ascend 950PR&950DT products</term>: N1 supports only 32, 48, 64, and 128, and Nidx1 additionally supports 24. Only the (48,24) combination is allowed between the two; other pairings are prohibited. B, S1, and S2 support generalization.
     <!-- end id10 -->
 
 ## Example

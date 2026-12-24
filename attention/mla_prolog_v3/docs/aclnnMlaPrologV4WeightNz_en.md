@@ -781,11 +781,11 @@ aclnnStatus aclnnMlaPrologV4WeightNz(
       </tr>
   </table>
 
-<!-- npu="A3,910b" id12 -->
-- <term>Atlas A3 products</term>,<term>Atlas A2 products</term>:
-  - The FLOAT8_E4M3FN and HIFLOAT8 data types are not supported for tokenX, weightDq, weightUqQr, weightDkvKr, kvCacheRef, queryOut, or queryNormOutOptional.
-  - The FLOAT8_E8M0 data type is not supported for dequantScaleXOptional, dequantScaleWDqOptional, dequantScaleWUqQrOptional, dequantScaleWDkvKrOptional, or dequantScaleQNormOutOptional.
-<!-- end id12 -->
+    <!-- npu="A3,910b" id12 -->
+    - <term>Atlas A3 products</term>,<term>Atlas A2 products</term>:
+      - The FLOAT8_E4M3FN and HIFLOAT8 data types are not supported for tokenX, weightDq, weightUqQr, weightDkvKr, kvCacheRef, queryOut, or queryNormOutOptional.
+      - The FLOAT8_E8M0 data type is not supported for dequantScaleXOptional, dequantScaleWDqOptional, dequantScaleWUqQrOptional, dequantScaleWDkvKrOptional, or dequantScaleQNormOutOptional.
+    <!-- end id12 -->
 
 - **Return Value**
 

@@ -519,23 +519,23 @@ aclnnStatus aclnnQuantLightningIndexerV2(
   </tbody>
   </table>
 
-<!-- npu="A3,910b" id11 -->
-- <term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>：
-  - `layout_key` 仅支持PA_BSND。
-  - `quant_mode` 仅支持2（Per-Token-Head量化）。
-  - `cmp_ratio` 仅支持2的幂次方且范围为 [1, 128]，即1/2/4/8/16/32/64/128。
-  - 不支持 `outputIdxOffsetOptional`。
-  - 不支持 `return_value`。
-  - query和key：支持INT8，不支持FLOAT8_e4m3fn、HIFLOAT8和FLOAT4_e2m1。
-  - query_dequant_scale和key_dequant_scale：支持FLOAT16，不支持FLOAT32和FLOAT8_e8m0。
-  - weights：支持FLOAT16，不支持FLOAT32。
-  - key的N仅支持1；query Q_N与key的N之比仅支持64或32（即query Q_N支持64或32）。
-  - topk仅支持 [1, 2048]。
-  - 两级TopK第一级由 `candidateTopkBlocks` 开关控制（本接口无独立的模式属性），当前仅在910B/910_93（arch22）上实现：
-    - `candidateTopkBlocks` 仅支持 -1（关闭，默认值）与2048（开启第一级/source，输出 `candidateTopkIndexOutOutOptional`）；`candidateBlockSize` 在关闭时必须为 -1、开启时必须 > 0（当前仅支持8）。
-    - 开启时 `layoutQOptional` 支持BSND与TND（TND需传入 `cuSeqlensQOptional`，且 `layoutKOptional` 必须为PA_BBND）。
-    - 第二级（consumer，候选块内选token级topk）已拆分为独立算子 `aclnnQuantSparseLightningIndexer`：本接口不再有表达它的属性取值，其输入即本接口输出的 `candidateTopkIndexOutOutOptional`。
-<!-- end id11 -->
+  <!-- npu="A3,910b" id11 -->
+  - <term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>：
+    - `layout_key` 仅支持PA_BSND。
+    - `quant_mode` 仅支持2（Per-Token-Head量化）。
+    - `cmp_ratio` 仅支持2的幂次方且范围为 [1, 128]，即1/2/4/8/16/32/64/128。
+    - 不支持 `outputIdxOffsetOptional`。
+    - 不支持 `return_value`。
+    - query和key：支持INT8，不支持FLOAT8_e4m3fn、HIFLOAT8和FLOAT4_e2m1。
+    - query_dequant_scale和key_dequant_scale：支持FLOAT16，不支持FLOAT32和FLOAT8_e8m0。
+    - weights：支持FLOAT16，不支持FLOAT32。
+    - key的N仅支持1；query Q_N与key的N之比仅支持64或32（即query Q_N支持64或32）。
+    - topk仅支持 [1, 2048]。
+    - 两级TopK第一级由 `candidateTopkBlocks` 开关控制（本接口无独立的模式属性），当前仅在910B/910_93（arch22）上实现：
+      - `candidateTopkBlocks` 仅支持 -1（关闭，默认值）与2048（开启第一级/source，输出 `candidateTopkIndexOutOutOptional`）；`candidateBlockSize` 在关闭时必须为 -1、开启时必须 > 0（当前仅支持8）。
+      - 开启时 `layoutQOptional` 支持BSND与TND（TND需传入 `cuSeqlensQOptional`，且 `layoutKOptional` 必须为PA_BBND）。
+      - 第二级（consumer，候选块内选token级topk）已拆分为独立算子 `aclnnQuantSparseLightningIndexer`：本接口不再有表达它的属性取值，其输入即本接口输出的 `candidateTopkIndexOutOutOptional`。
+  <!-- end id11 -->
 
 - **返回值：**
 

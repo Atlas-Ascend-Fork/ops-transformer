@@ -39,23 +39,23 @@
       token\_actual\_len = Align32(hidden * max\_out\_dtype\_size) + scale\_expand\_index\_buffer
       $$
 
-        其中max_out_dtype_size为token类型转换为字节数，scale_expand_index_buffer为scale（32Byte）+ expand_idx（3 × 4Byte）。
+    其中max_out_dtype_size为token类型转换为字节数，scale_expand_index_buffer为scale（32Byte）+ expand_idx（3 × 4Byte）。
 
-        <!-- npu="950" id8 -->
-        对于<term>Ascend 950PR&950DT系列产品</term>，按scales最大占位（`hidden * 4B`）计算，`token_actual_len`取上式与`Align32(Align32(hidden * max_out_dtype_size) + hidden * 4) + 12B(expand_idx) + 4B(expert scale)`中的较大值。
-        <!-- end id8 -->
+    <!-- npu="950" id8 -->
+    对于<term>Ascend 950PR&950DT系列产品</term>，按scales最大占位（`hidden * 4B`）计算，`token_actual_len`取上式与`Align32(Align32(hidden * max_out_dtype_size) + hidden * 4) + 12B(expand_idx) + 4B(expert scale)`中的较大值。
+    <!-- end id8 -->
 
   - 根据`comm_alg`计算dispatch阶段每个token所需大小：
 
-        <!-- npu="950" id9 -->
-        若`comm_alg`为“fullmesh_v2”，或在<term>Ascend 950PR&950DT系列产品</term>上为“”：
-        <!-- end id9 -->
+     <!-- npu="950" id9 -->
+     若`comm_alg`为“fullmesh_v2”，或在<term>Ascend 950PR&950DT系列产品</term>上为“”：
+     <!-- end id9 -->
 
       $$
       token\_need\_size\_dispatch = Align480(token\_actual\_len) / full\_mesh\_data\_align * win\_addr\_align
       $$
 
-        若`comm_alg`为“fullmesh_v1”，或在其他平台上为“”：
+     若`comm_alg`为“fullmesh_v1”，或在其他平台上为“”：
 
       $$
       token\_need\_size\_dispatch = Align512(token\_actual\_len)
@@ -67,15 +67,15 @@
       token\_need\_size\_combine = Align512(hidden * max\_out\_dtype\_size)
       $$
 
-        <!-- npu="950" id10 -->
-        对于<term>Ascend 950PR&950DT系列产品</term>，combine阶段按480B对齐：
-        <!-- end id10 -->
+      <!-- npu="950" id10 -->
+      对于<term>Ascend 950PR&950DT系列产品</term>，combine阶段按480B对齐：
+      <!-- end id10 -->
 
       $$
       token\_need\_size\_combine = Align480(hidden * max\_out\_dtype\_size) / full\_mesh\_data\_align * win\_addr\_align
       $$
 
-        其中，full_mesh_data_align为480Byte对齐，win_addr_align为512Byte对齐。
+      其中，full_mesh_data_align为480Byte对齐，win_addr_align为512Byte对齐。
 
   - 计算ccl_buffer_size大小：
 
@@ -91,9 +91,9 @@
       ccl\_buffer\_size = Align2(Align1MB(dispatch\_buffer\_size + combine\_buffer\_size + 1MB) / 1MB) / 2
       $$
 
-        <!-- npu="950" id11 -->
-        对于<term>Ascend 950PR&950DT系列产品</term>，上式中还需加入 `world_size * 1024B` 的 rank offset 预留。
-        <!-- end id11 -->
+      <!-- npu="950" id11 -->
+      对于<term>Ascend 950PR&950DT系列产品</term>，上式中还需加入 `world_size * 1024B` 的 rank offset 预留。
+      <!-- end id11 -->
 
 ## 函数原型
 

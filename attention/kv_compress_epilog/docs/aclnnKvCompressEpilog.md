@@ -323,28 +323,28 @@ aclnnStatus aclnnKvCompressEpilog(
     </tr>
   </tbody></table>
 
-<!-- npu="960" id9 -->
-- <term>Ascend 960DT系列产品</term>：
-  - cache数据类型：quantMode=0/1/2/4/5/6/7时为UINT8，quantMode=3/8时为FLOAT8_E4M3FN或FLOAT8_E5M2。
-  - quantMode支持0/1/2/3/4/5/6/7/8。
-<!-- end id9 -->
-<!-- npu="950" id10 -->
-- <term>Ascend 950PR&950DT系列产品</term>：
-  - cache数据类型：quantMode=0/1/2/4/6/7时为UINT8，quantMode=3/8时为FLOAT8_E4M3FN或FLOAT8_E5M2。
-  - quantMode支持0/1/2/3/4/6/7/8，其中quantMode=1表示group量化（scale存储为float8_e8m0）。
-<!-- end id10 -->
-<!-- npu="A3,910b" id11 -->
-- <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：
-  - cache数据类型仅支持UINT8。
-  - quantMode仅支持1，表示nope段INT8对称动态量化 + RoPE段保留bfloat16（scale存储为bfloat16，要求d=512）；其余取值报错。
-<!-- end id11 -->
-<!-- npu="A3,910b" id18 -->
-- <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：
-  - x：quantMode=1时d必须等于512。
-  - quantGroupSize：quantMode=1时必须为64。
-  - roundScale：quantMode=1下不生效。
-  - xScale：quantMode=1亦不生效。
-<!-- end id18 -->
+  <!-- npu="960" id9 -->
+  - <term>Ascend 960DT系列产品</term>：
+    - cache数据类型：quantMode=0/1/2/4/5/6/7时为UINT8，quantMode=3/8时为FLOAT8_E4M3FN或FLOAT8_E5M2。
+    - quantMode支持0/1/2/3/4/5/6/7/8。
+  <!-- end id9 -->
+  <!-- npu="950" id10 -->
+  - <term>Ascend 950PR&950DT系列产品</term>：
+    - cache数据类型：quantMode=0/1/2/4/6/7时为UINT8，quantMode=3/8时为FLOAT8_E4M3FN或FLOAT8_E5M2。
+    - quantMode支持0/1/2/3/4/6/7/8，其中quantMode=1表示group量化（scale存储为float8_e8m0）。
+  <!-- end id10 -->
+  <!-- npu="A3,910b" id11 -->
+  - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：
+    - cache数据类型仅支持UINT8。
+    - quantMode仅支持1，表示nope段INT8对称动态量化 + RoPE段保留bfloat16（scale存储为bfloat16，要求d=512）；其余取值报错。
+  <!-- end id11 -->
+  <!-- npu="A3,910b" id18 -->
+  - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：
+    - x：quantMode=1时d必须等于512。
+    - quantGroupSize：quantMode=1时必须为64。
+    - roundScale：quantMode=1下不生效。
+    - xScale：quantMode=1亦不生效。
+  <!-- end id18 -->
 
 - **返回值**
 
@@ -375,14 +375,14 @@ aclnnStatus aclnnKvCompressEpilog(
     </tr>
   </tbody></table>
 
-<!-- npu="A3,910b" id12 -->
-- <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>上以下额外场景返回161002：
-  - quantMode≠1、quantGroupSize≠64。
-  - x非2D或d≠512或数据类型非BFLOAT16。
-  - cacheRef非4D或dim2≠1或数据类型非UINT8。
-  - blockNum≤0或headDim&lt;608或blockStride小于blockSize×headDim。
-  - slotMapping数据类型非INT32/INT64或维度不等于x维度减1。
-<!-- end id12 -->
+  <!-- npu="A3,910b" id12 -->
+  - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>上以下额外场景返回161002：
+    - quantMode≠1、quantGroupSize≠64。
+    - x非2D或d≠512或数据类型非BFLOAT16。
+    - cacheRef非4D或dim2≠1或数据类型非UINT8。
+    - blockNum≤0或headDim&lt;608或blockStride小于blockSize×headDim。
+    - slotMapping数据类型非INT32/INT64或维度不等于x维度减1。
+  <!-- end id12 -->
 
 ## aclnnKvCompressEpilog
 

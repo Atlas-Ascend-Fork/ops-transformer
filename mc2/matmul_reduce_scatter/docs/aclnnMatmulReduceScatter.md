@@ -216,6 +216,7 @@ aclnnStatus aclnnMatmulReduceScatter(
         <td>-</td>
     </tr>
     </tbody></table>
+
     <!-- npu="A3,910b" id14 -->
     - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：
       - bias：暂不支持输入为非0的场景。

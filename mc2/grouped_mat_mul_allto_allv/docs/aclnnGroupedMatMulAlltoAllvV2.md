@@ -290,6 +290,7 @@ aclnnStatus aclnnGroupedMatMulAlltoAllvV2(
     <td>-</td>
     </tr>
     </tbody></table>
+
     <!-- npu="910b" id20 -->
     - <term>Atlas A2系列产品</term>：
       - commMode：仅支持"aiv"。

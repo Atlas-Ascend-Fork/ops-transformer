@@ -324,6 +324,7 @@ aclnnStatus aclnnAllGatherMatmulV2(
         <td>-</td>
     </tr>
     </tbody></table>
+
     <!-- npu="950" id15 -->
     - <term>Ascend 950PR&950DT系列产品</term>：
         - bias：支持传入一维输入或者空指针。

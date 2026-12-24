@@ -299,15 +299,15 @@ aclnnStatus aclnnQuantLightningIndexerV2Metadata(
   </tbody>
   </table>
 
-<!-- npu="A3,910b" id20 -->
-- <term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>：基础模式下，`quantMode`支持2（INT8）和7（INT4）。K支持TND和PA_BBND布局。topk支持[1, 2048]，压缩率支持1、2、4、8、16、32、64、128。
-<!-- end id20 -->
-<!-- npu="950" id21 -->
-- <term>Ascend 950PR&950DT系列产品</term>：`quantMode`支持1至5。
-<!-- end id21 -->
-<!-- npu="960" id22 -->
-- <term>Ascend 960DT系列产品</term>：`quantMode`支持1至6。
-<!-- end id22 -->
+  <!-- npu="A3,910b" id20 -->
+  - <term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>：基础模式下，`quantMode`支持2（INT8）和7（INT4）。K支持TND和PA_BBND布局。topk支持[1, 2048]，压缩率支持1、2、4、8、16、32、64、128。
+  <!-- end id20 -->
+  <!-- npu="950" id21 -->
+  - <term>Ascend 950PR&950DT系列产品</term>：`quantMode`支持1至5。
+  <!-- end id21 -->
+  <!-- npu="960" id22 -->
+  - <term>Ascend 960DT系列产品</term>：`quantMode`支持1至6。
+  <!-- end id22 -->
 
 - **返回值：**
 

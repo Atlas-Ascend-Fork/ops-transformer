@@ -290,6 +290,7 @@ aclnnStatus aclnnGroupedMatMulAlltoAllv(
     <td>gmmX、gmmWeight、sendCountsTensorOptional、recvCountsTensorOptional、mmXOptional、mmWeightOptional、group、epWorldSize、sendCounts、recvCounts的数据类型、数据格式或者维度不在支持的范围内。</td>
     </tr>
     </tbody></table>
+
     <!-- npu="910b" id13 -->
     - <term>Atlas A2训练系列产品</term>：不支持本接口。请调用aclnnGroupedMatMulAlltoAllvV2并设置commMode为aiv。
     <!-- end id13 -->
@@ -342,13 +343,9 @@ aclnnStatus aclnnGroupedMatMulAlltoAllv(
   - aclnnGroupedMatMulAlltoAllv默认确定性实现。
 - 通信引擎约束：
 
-  <!-- npu="A3" id7 -->
-  - Atlas A3系列产品：支持AI CPU通信。
+  <!-- npu="950,A3" id7 -->
+  - <term>Atlas A3系列产品</term>、<term>Ascend 950DT系列产品</term>：支持AI CPU通信。
   <!-- end id7 -->
-  <!-- npu="950" id8 -->
-  - Ascend 950DT系列产品：支持AI CPU通信。
-
-  <!-- end id8 -->
 
 - epWorldSize约束：
 

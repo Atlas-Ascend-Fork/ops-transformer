@@ -341,14 +341,14 @@ aclnnStatus aclnnMoeTokenUnpermuteWithEpGrad(
    </tbody>
   </table>
 
-<!-- npu="950,960" id10 -->
-- <term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：
-  - rangeOptional：为nullptr或取值为{-1, -1}时按全范围处理。
-<!-- end id10 -->
-<!-- npu="A3,910b" id11 -->
-- <term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>：
-  - rangeOptional：为nullptr或取值为{-1, -1}时按空区间处理。
-<!-- end id11 -->
+  <!-- npu="950,960" id10 -->
+  - <term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：
+    - rangeOptional：为nullptr或取值为{-1, -1}时按全范围处理。
+  <!-- end id10 -->
+  <!-- npu="A3,910b" id11 -->
+  - <term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>：
+    - rangeOptional：为nullptr或取值为{-1, -1}时按空区间处理。
+  <!-- end id11 -->
 
 - **返回值**
 

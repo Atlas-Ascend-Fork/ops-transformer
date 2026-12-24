@@ -446,11 +446,11 @@ aclnnStatus aclnnSparseLightningIndexerGradKLLoss(
         </tbody>
     </table>
 
-<!-- npu="A3,910b" id8 -->
-- <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：
-  - T1支持大于等于actualSeqLengthsQueryOptional的累加和，T2支持大于等于actualSeqLengthsKeyOptional的累加和。
+    <!-- npu="A3,910b" id8 -->
+    - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：
+      - T1支持大于等于actualSeqLengthsQueryOptional的累加和，T2支持大于等于actualSeqLengthsKeyOptional的累加和。
 
-<!-- end id8 -->
+    <!-- end id8 -->
 - **返回值：**
 
     返回aclnnStatus状态码，具体参见[aclnn返回码](../../../docs/zh/context/aclnn_return_code.md)。
@@ -676,12 +676,13 @@ aclnnStatus aclnnSparseLightningIndexerGradKLLoss(
         </tr>
         </tbody>
     </table>
+
     <!-- npu="960" id9 -->
-    <term>Ascend 960DT系列产品</term>：N1仅支持32、48、64、128，Nidx1额外支持24，二者仅允许(48,24)组合，禁止其余数值配对；B、S1、S2均支持泛化。
+    - <term>Ascend 960DT系列产品</term>：N1仅支持32、48、64、128，Nidx1额外支持24，二者仅允许(48,24)组合，禁止其余数值配对；B、S1、S2均支持泛化。
     <!-- end id9 -->
 
     <!-- npu="950" id10 -->
-    <term>Ascend 950PR&950DT系列产品</term>：N1仅支持32、48、64、128，Nidx1额外支持24，二者仅允许(48,24)组合，禁止其余数值配对；B、S1、S2均支持泛化。
+    - <term>Ascend 950PR&950DT系列产品</term>：N1仅支持32、48、64、128，Nidx1额外支持24，二者仅允许(48,24)组合，禁止其余数值配对；B、S1、S2均支持泛化。
     <!-- end id10 -->
 
 ## 调用示例

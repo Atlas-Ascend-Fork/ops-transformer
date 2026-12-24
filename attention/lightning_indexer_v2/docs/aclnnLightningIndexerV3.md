@@ -370,12 +370,12 @@ aclnnStatus aclnnLightningIndexerV3(
     </tbody>
     </table>
 
-<!-- npu="A3,910b" id20 -->
-- <term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>：基础模式下，topk支持[1, 2048]以及3072、4096、5120、6144、7168、8192。sequsedQOptional、outputIdxOffsetOptional和metadataOptional传入nullptr，maxSeqlenQ取-1。开启候选选择时，topk支持[1, 2048]。
-<!-- end id20 -->
-<!-- npu="950,960" id21 -->
-- <term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：topk支持[1, 8192]。支持通过sequsedQOptional、outputIdxOffsetOptional和maxSeqlenQ指定Q的有效长度、输出索引偏移量和Q的最大序列长度。仅在layoutQOptional为TND时传入cuSeqlensQOptional，且该参数必传。metadataOptional必须传入非空Tensor。candidateTopkBlocks取-1。
-<!-- end id21 -->
+  <!-- npu="A3,910b" id20 -->
+  - <term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>：基础模式下，topk支持[1, 2048]以及3072、4096、5120、6144、7168、8192。sequsedQOptional、outputIdxOffsetOptional和metadataOptional传入nullptr，maxSeqlenQ取-1。开启候选选择时，topk支持[1, 2048]。
+  <!-- end id20 -->
+  <!-- npu="950,960" id21 -->
+  - <term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：topk支持[1, 8192]。支持通过sequsedQOptional、outputIdxOffsetOptional和maxSeqlenQ指定Q的有效长度、输出索引偏移量和Q的最大序列长度。仅在layoutQOptional为TND时传入cuSeqlensQOptional，且该参数必传。metadataOptional必须传入非空Tensor。candidateTopkBlocks取-1。
+  <!-- end id21 -->
 
   - q、k、w参数维度含义：B（Batch Size）表示输入样本批量大小、S（Sequence Length）表示输入样本序列长度、H（Head Size）表示hidden层的大小、N（Head Num）表示多头数、D（Head Dim）表示hidden层最小的单元尺寸，且满足D=H/N、T表示所有Batch输入样本序列长度的累加和。
   - 使用S1和S2分别表示q和k的输入样本序列长度，N1和N2分别表示q和k对应的多头数，topk表示最后选取的索引个数。参数q中的D和参数k中的D值相等为128。T1和T2分别表示q和k的输入样本序列长度的累加和。

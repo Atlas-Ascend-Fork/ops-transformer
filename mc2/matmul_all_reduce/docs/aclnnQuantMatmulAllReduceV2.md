@@ -233,6 +233,7 @@ aclnnStatus aclnnQuantMatmulAllReduceV2(
         </tr>
       </tbody>
     </table>
+
     <!-- npu="910b" id15 -->
     - <term>Atlas A2系列产品</term>：
         - 数据格式：还支持FRACTAL_NZ。

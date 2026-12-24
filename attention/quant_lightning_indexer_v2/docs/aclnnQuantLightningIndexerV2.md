@@ -421,32 +421,32 @@ aclnnStatus aclnnQuantLightningIndexerV2(
   </tbody>
   </table>
 
-<!-- npu="A3,910b" id11 -->
-- <term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>：基础模式下，`quantMode`支持2（INT8）和7（INT4）。K支持TND和PA_BBND布局。topk支持[1, 2048]，压缩率支持1、2、4、8、16、32、64、128。q的N1为64时，K采用PA_BBND布局。outputIdxOffsetOptional传入nullptr，returnValue取0。
-  - 模式2的q、k为INT8，模式7为INT4。两种模式的w、qDescale和kDescale均为FLOAT16。
-  - `quantMode`为7时：q N1支持[1, 64]，k N2仅支持1；q/k为INT4打包存储（每字节承载2个signed INT4元素，低半字节为偶数下标元素，补码表示-8..7，zero_point=0），shape的D轴仍按逻辑值128填写；qDescale/kDescale的shape与`quantMode`为2时一致（per-token scale）。
-  - 当`quantMode`为7且`layoutKOptional`为PA_BBND时，k的第0轴步长按INT4元素计，必须为正偶数。
-  - `layoutQOptional`为TND时，按`cuSeqlensQOptional`指定的全长计算，`sequsedQOptional`传入nullptr。
-<!-- end id11 -->
-<!-- npu="950" id20 -->
-- <term>Ascend 950PR&950DT系列产品</term>：`quantMode`支持1至5。
-<!-- end id20 -->
-<!-- npu="960" id13 -->
-- <term>Ascend 960DT系列产品</term>：`quantMode`支持1至6。
-  - `quantMode`为6时，q和k支持HIFLOAT4，w、qDescale和kDescale支持FLOAT32。
-  - q和k的逻辑头维度D为128，每字节存储两个HIFLOAT4元素。当`layoutKOptional`为PA_BBND时，k的第0轴步长按HIFLOAT4元素计，必须为正偶数。
-  - qDescale和kDescale分别保留q和k的前缀维度，末维为D/64，即2。每个FLOAT32元素存储一组已编码的32位反量化系数，传入时须保留原始位模式。
-<!-- end id13 -->
-<!-- npu="950,960" id10 -->
-- <term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：支持通过outputIdxOffsetOptional指定输出索引偏移量，returnValue支持0和1。模式1至5的参数要求如下。
-  - q和k：`quantMode`为1/3时支持FLOAT8_e4m3fn，`quantMode`为2时支持INT8，`quantMode`为4时支持HIFLOAT8，`quantMode`为5时支持FLOAT4_e2m1。
-  - qDescale和kDescale：`quantMode`为1/4时支持FLOAT32，`quantMode`为2时支持FLOAT16，`quantMode`为3/5时支持FLOAT8_e8m0。
-  - w：`quantMode`为2时支持FLOAT16，`quantMode`为1/3/4/5时支持FLOAT32。
-  - 当`quantMode`为3/5时，`qDescale`和`kDescale`的维数分别比`q`和`k`多1，前缀维度保持一致，末两维为(D/64, 2)；D必须为64的倍数，每个scale对应D轴上连续32个逻辑元素。
-  - cuSeqlensQOptional和cuSeqlensKOptional分别仅适用于Q和K采用TND布局的场景。
-  - blockTableOptional仅用于PA_BBND布局，此时必须传入。
-  - 当传入的参数layoutQOptional为TND时，必须传入cuSeqlensQOptional，如果也传入sequsedQOptional，应保证由sequsedQOptional传入的各个batch的q长度不超过根据cuSeqlensQOptional计算出的各个batch的q序列长度。当某个batch由sequsedQOptional传入的q序列长度seqlen1小于由cuSeqlensQOptional计算出的q长度seqlen2时，会启用TND Padding功能，将该batch的seqlen2与seqlen1差值部分的q输出的sparseIndicesOut和sparseValuesOut全部置为无效值。部分长序列场景下，如果需要填充的无效数据过多，由于硬件限制可能会导致AI Core执行超时，可以通过(seqlen2 - seqlen1) * topk来计算需要填充的数据量，建议将这个数据量控制在4亿以内。
-<!-- end id10 -->
+  <!-- npu="A3,910b" id11 -->
+  - <term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>：基础模式下，`quantMode`支持2（INT8）和7（INT4）。K支持TND和PA_BBND布局。topk支持[1, 2048]，压缩率支持1、2、4、8、16、32、64、128。q的N1为64时，K采用PA_BBND布局。outputIdxOffsetOptional传入nullptr，returnValue取0。
+    - 模式2的q、k为INT8，模式7为INT4。两种模式的w、qDescale和kDescale均为FLOAT16。
+    - `quantMode`为7时：q N1支持[1, 64]，k N2仅支持1；q/k为INT4打包存储（每字节承载2个signed INT4元素，低半字节为偶数下标元素，补码表示-8..7，zero_point=0），shape的D轴仍按逻辑值128填写；qDescale/kDescale的shape与`quantMode`为2时一致（per-token scale）。
+    - 当`quantMode`为7且`layoutKOptional`为PA_BBND时，k的第0轴步长按INT4元素计，必须为正偶数。
+    - `layoutQOptional`为TND时，按`cuSeqlensQOptional`指定的全长计算，`sequsedQOptional`传入nullptr。
+  <!-- end id11 -->
+  <!-- npu="950" id20 -->
+  - <term>Ascend 950PR&950DT系列产品</term>：`quantMode`支持1至5。
+  <!-- end id20 -->
+  <!-- npu="960" id13 -->
+  - <term>Ascend 960DT系列产品</term>：`quantMode`支持1至6。
+    - `quantMode`为6时，q和k支持HIFLOAT4，w、qDescale和kDescale支持FLOAT32。
+    - q和k的逻辑头维度D为128，每字节存储两个HIFLOAT4元素。当`layoutKOptional`为PA_BBND时，k的第0轴步长按HIFLOAT4元素计，必须为正偶数。
+    - qDescale和kDescale分别保留q和k的前缀维度，末维为D/64，即2。每个FLOAT32元素存储一组已编码的32位反量化系数，传入时须保留原始位模式。
+  <!-- end id13 -->
+  <!-- npu="950,960" id10 -->
+  - <term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：支持通过outputIdxOffsetOptional指定输出索引偏移量，returnValue支持0和1。模式1至5的参数要求如下。
+    - q和k：`quantMode`为1/3时支持FLOAT8_e4m3fn，`quantMode`为2时支持INT8，`quantMode`为4时支持HIFLOAT8，`quantMode`为5时支持FLOAT4_e2m1。
+    - qDescale和kDescale：`quantMode`为1/4时支持FLOAT32，`quantMode`为2时支持FLOAT16，`quantMode`为3/5时支持FLOAT8_e8m0。
+    - w：`quantMode`为2时支持FLOAT16，`quantMode`为1/3/4/5时支持FLOAT32。
+    - 当`quantMode`为3/5时，`qDescale`和`kDescale`的维数分别比`q`和`k`多1，前缀维度保持一致，末两维为(D/64, 2)；D必须为64的倍数，每个scale对应D轴上连续32个逻辑元素。
+    - cuSeqlensQOptional和cuSeqlensKOptional分别仅适用于Q和K采用TND布局的场景。
+    - blockTableOptional仅用于PA_BBND布局，此时必须传入。
+    - 当传入的参数layoutQOptional为TND时，必须传入cuSeqlensQOptional，如果也传入sequsedQOptional，应保证由sequsedQOptional传入的各个batch的q长度不超过根据cuSeqlensQOptional计算出的各个batch的q序列长度。当某个batch由sequsedQOptional传入的q序列长度seqlen1小于由cuSeqlensQOptional计算出的q长度seqlen2时，会启用TND Padding功能，将该batch的seqlen2与seqlen1差值部分的q输出的sparseIndicesOut和sparseValuesOut全部置为无效值。部分长序列场景下，如果需要填充的无效数据过多，由于硬件限制可能会导致AI Core执行超时，可以通过(seqlen2 - seqlen1) * topk来计算需要填充的数据量，建议将这个数据量控制在4亿以内。
+  <!-- end id10 -->
 
 - **返回值：**
 

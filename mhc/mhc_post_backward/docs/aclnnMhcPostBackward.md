@@ -281,9 +281,9 @@ aclnnStatus aclnnMhcPostBackward(
         </tr>
   </tbody></table>
 
-<!-- npu="A3,910b" id13 -->
-- <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：hRes存在空指针。
-<!-- end id13 -->
+  <!-- npu="A3,910b" id13 -->
+  - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：hRes存在空指针。
+  <!-- end id13 -->
 
 ## aclnnMhcPostBackward
 

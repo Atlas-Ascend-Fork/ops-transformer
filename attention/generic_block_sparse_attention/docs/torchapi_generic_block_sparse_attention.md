@@ -561,12 +561,12 @@ cann_ops_transformer.generic_block_sparse_attention(
     </tbody>
     </table>
 
-<!-- npu="A3,910b" id15 -->
-- <term>Atlas A2系列产品</term>和<term>Atlas A3系列产品</term>使用 `block_shape=[1,Y]` 时，非量化路径支持 Y 为 1、2、4、8、16、32、64、128，INT8 全量化支持 Y 为 4、8、16、32、64、128。
-<!-- end id15 -->
-<!-- npu="950" id16 -->
-- <term>Ascend 950PR&950DT系列产品</term>非量化与常规 FP8：`X=1`，`1≤Y≤128`；Union：`[X,Y]`（`1≤Y≤128`）；union（mask_mode=3）时X为unionSize，支持2至16的偶数。
-<!-- end id16 -->
+    <!-- npu="A3,910b" id15 -->
+    - <term>Atlas A2系列产品</term>和<term>Atlas A3系列产品</term>使用 `block_shape=[1,Y]` 时，非量化路径支持 Y 为 1、2、4、8、16、32、64、128，INT8 全量化支持 Y 为 4、8、16、32、64、128。
+    <!-- end id15 -->
+    <!-- npu="950" id16 -->
+    - <term>Ascend 950PR&950DT系列产品</term>非量化与常规 FP8：`X=1`，`1≤Y≤128`；Union：`[X,Y]`（`1≤Y≤128`）；union（mask_mode=3）时X为unionSize，支持2至16的偶数。
+    <!-- end id16 -->
 
 - metadata校验：
 

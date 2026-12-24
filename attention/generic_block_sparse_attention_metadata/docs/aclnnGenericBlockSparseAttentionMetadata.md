@@ -416,25 +416,25 @@ aclnnStatus aclnnGenericBlockSparseAttentionMetadata(
   </tbody>
   </table>
 
-<!-- npu="A3,910b" id7 -->
-- 稀疏块形状为 `blockShape=[X,Y]`。非 Union 模式下 X=1，Union 模式下 X 为 2 到 16 的偶数。<term>Atlas A2系列产品</term>和<term>Atlas A3系列产品</term>的非量化路径支持 Y 为 1、2、4、8、16、32、64、128，INT8 全量化仅支持 X=1，Y 为 4、8、16、32、64、128。
-<!-- end id7 -->
-<!-- npu="950" id17 -->
-- <term>Ascend 950PR&950DT系列产品</term>非量化与常规FP8：`X=1`，`1≤Y≤128`；union（maskType=3）时`blockShape=[X,Y]`（X 为 2 至 16 的偶数，`1≤Y≤128`）。FP8 Union（quantType=5）在分页KV（PA_BBND/PA_BNBD）下另要求 `Y` 整除页大小128（即 `Y∈{1,2,4,8,16,32,64,128}`）。
-<!-- end id17 -->
-<!-- npu="950" id18 -->
-- <term>Ascend 950PR&950DT系列产品</term>：
-  - blockShape：非量化与常规FP8（quantType=5，非union）支持1≤blockShapeY≤128的任意整数；A8C8与主算子配套时blockShapeY仅支持4、8、16、32、64或128；A4C4（quantType=4）使用[1,Y]，Y∈{4,8,16,32,64,128}。
-  - maskType：另支持3（union）。
-  - quantType：4为A4C4（MXFP4 CX）；5为常规FP8；6为A8C8；8为A8C4。
-<!-- end id18 -->
-<!-- npu="A3,910b" id19 -->
-- <term>Atlas A2系列产品</term>和<term>Atlas A3系列产品</term>：
-  - blockShape：非量化支持1、2、4、8、16、32、64、128。
-  - maskType：非量化另支持3（union）。
-  - quantType：7为INT8。
-  - softmaxPrecision：INT8（quantType=7）要求softmaxPrecision=0。
-<!-- end id19 -->
+  <!-- npu="A3,910b" id7 -->
+  - 稀疏块形状为 `blockShape=[X,Y]`。非 Union 模式下 X=1，Union 模式下 X 为 2 到 16 的偶数。<term>Atlas A2系列产品</term>和<term>Atlas A3系列产品</term>的非量化路径支持 Y 为 1、2、4、8、16、32、64、128，INT8 全量化仅支持 X=1，Y 为 4、8、16、32、64、128。
+  <!-- end id7 -->
+  <!-- npu="950" id17 -->
+  - <term>Ascend 950PR&950DT系列产品</term>非量化与常规FP8：`X=1`，`1≤Y≤128`；union（maskType=3）时`blockShape=[X,Y]`（X 为 2 至 16 的偶数，`1≤Y≤128`）。FP8 Union（quantType=5）在分页KV（PA_BBND/PA_BNBD）下另要求 `Y` 整除页大小128（即 `Y∈{1,2,4,8,16,32,64,128}`）。
+  <!-- end id17 -->
+  <!-- npu="950" id18 -->
+  - <term>Ascend 950PR&950DT系列产品</term>：
+    - blockShape：非量化与常规FP8（quantType=5，非union）支持1≤blockShapeY≤128的任意整数；A8C8与主算子配套时blockShapeY仅支持4、8、16、32、64或128；A4C4（quantType=4）使用[1,Y]，Y∈{4,8,16,32,64,128}。
+    - maskType：另支持3（union）。
+    - quantType：4为A4C4（MXFP4 CX）；5为常规FP8；6为A8C8；8为A8C4。
+  <!-- end id18 -->
+  <!-- npu="A3,910b" id19 -->
+  - <term>Atlas A2系列产品</term>和<term>Atlas A3系列产品</term>：
+    - blockShape：非量化支持1、2、4、8、16、32、64、128。
+    - maskType：非量化另支持3（union）。
+    - quantType：7为INT8。
+    - softmaxPrecision：INT8（quantType=7）要求softmaxPrecision=0。
+  <!-- end id19 -->
 
 - **返回值**
 

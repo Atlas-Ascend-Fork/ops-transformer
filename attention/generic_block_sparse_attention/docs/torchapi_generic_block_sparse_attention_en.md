@@ -542,12 +542,12 @@ In the constraints, the definitions of common fields are as follows:
     </tbody>
     </table>
 
-<!-- npu="A3,910b" id15 -->
-- On <term>Atlas A2 products</term> and <term>Atlas A3 products</term>, non-quantized inputs with `block_shape=[1,Y]` support Y in {1, 2, 4, 8, 16, 32, 64, 128}. INT8 requires `block_shape=[1,Y]` with Y in {4, 8, 16, 32, 64, 128}.
-<!-- end id15 -->
-<!-- npu="950" id16 -->
-- On <term>Ascend 950PR&950DT products</term>, non-quantized and regular FP8: `X=1`, `1≤Y≤128`; Union: `[8,Y]` (`1≤Y≤128`); for union (mask_mode=3), X is unionSize, which currently supports only 8.
-<!-- end id16 -->
+    <!-- npu="A3,910b" id15 -->
+    - On <term>Atlas A2 products</term> and <term>Atlas A3 products</term>, non-quantized inputs with `block_shape=[1,Y]` support Y in {1, 2, 4, 8, 16, 32, 64, 128}. INT8 requires `block_shape=[1,Y]` with Y in {4, 8, 16, 32, 64, 128}.
+    <!-- end id15 -->
+    <!-- npu="950" id16 -->
+    - On <term>Ascend 950PR&950DT products</term>, non-quantized and regular FP8: `X=1`, `1≤Y≤128`; Union: `[8,Y]` (`1≤Y≤128`); for union (mask_mode=3), X is unionSize, which currently supports only 8.
+    <!-- end id16 -->
 
 - metadata check:
 
