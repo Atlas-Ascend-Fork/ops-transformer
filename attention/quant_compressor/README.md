@@ -227,7 +227,7 @@
 
 - x参数维度含义：B（Batch Size）表示输入样本批量大小、S（Sequence Length）表示输入样本序列长度、H（Head Size）表示hidden层的大小、D（Head Dim）表示hidden层的最小单元大小、T表示所有Batch输入样本序列长度的累加和。
 - 输入shape限制：
-    - state\_cache支持输入shape[block_num,block_size,2\*coff\*D]，要求block_num>0，cache_mode=2时，需要满足block_size >= coff * cmp_ratio + S - 1。
+    - state\_cache支持输入shape[block_num,block_size,2\*coff\*D]，要求block_num>0。
     - 若x的维度采用BS合轴，即x的输入shape为[T,H]
         - cu\_seqlens输入shape必须为[B+1,]。该参数中每个元素的值表示当前batch与之前所有batch的token数总和，即前缀和，因此后一个元素的值必须大于等于前一个元素的值，且第一位必须为0，最后一位必须为T。
         - seqused，支持输入shape[B,]，要求每个Batch的有效token数小于等于对应Sequence Length，即seqused[n] <= cu\_seqlens[n+1] - cu\_seqlens[n]，且不小于0。
@@ -238,6 +238,10 @@
         - seqused，支持输入shape[B,]，要求每个Batch的有效token数小于等于对应Sequence Length，即要求seqused[n] <= S，且不小于0。
         - cache_mode=1时，state\_block\_table支持输入shape[B,ceil(Smax/block_size)]。Smax为每个Batch中最大的Sequence Length，即Smax=max(start\_pos)+S。cache_mode=2时，state\_block\_table支持输入shape[B]。
         - cmp\_kv，输出shape为[B,ceil(S/cmp_ratio),D]：(compressed_tokens+pad0) + (compressed_tokens+pad1) + ...  + (compressed_tokens+padN)。
+- state_cache写入策略：
+  - cache_mode=1：本次调用的全部有效token按state_block_table的逻辑块写入。
+  - cache_mode=2：仅刷新本次有效输入对应的缓存。未传入seqused时，按各batch的序列长度计算。
+    - 将历史序列和本次有效输入按cmp_ratio个token一组划分，刷新末尾不足一组的token。coff=2时，还刷新最后一个完整分组中属于本次输入的token。
 - 输出有效范围：compressed_tokens[n]=(start_pos[n]+Seqlen[n])/cmp_ratio-start_pos[n]/cmp_ratio，其中，Seqlen表示不同Batch中的有效token数。BSH 布局时，每 batch 的有效结果位于输出的前 compressed_tokens[n] 行；TH 布局时，按 batch 顺序连续拼接，总有效范围为前 sum(compressed_tokens[n]) 行。输出分配容量中其余尾行算子不写入。
 - 输入值域限制：
   - 该接口支持B、S泛化，且存在如下场景限制：
@@ -283,11 +287,7 @@
   - quant_mode取值为1（A8W8_A_HIFP8_PER_TENSOR_W_HIFP8_PER_CHANNEL），此时x_descale、wkv_descale、wgate_descale为必选输入。
   - 支持D为128/512。
   - 支持H为1K~10K，512对齐。
-  - 支持block_size为1~1024。
-  - 支持如下三种典型组合场景：
-      - C4A: D=512, coff=2, cmp_ratio=4；
-      - C4Li: D=128, coff=2, cmp_ratio=4；
-      - C128A: D=512, coff=1, cmp_ratio=128。
+  - 支持block_size为1~1024。cache_mode=2时，需满足`block_size >= S + coff * cmp_ratio - 1`。TH下S取各batch的最大序列长度。
 - 确定性计算与batch一致性：
   - 默认确定性实现，相同输入多次调用结果一致。
   - 通过aclrtSetSysParamOpt()配置ACL_OPT_DETERMINISTIC为3开启batch一致性，开启后可以满足计算结果和所在批次大小、位置无关。
@@ -296,5 +296,5 @@
 
 | 调用方式 | 样例代码 | 说明 |
 | ------- | ------- | ---- |
-| aclnn API | [test_aclnn_quant_compressor](./examples/arch35/test_aclnn_quant_compressor.cpp) | 通过[aclnnQuantCompressor](./docs/aclnnQuantCompressor.md)接口调用QuantCompressor算子。 |
+| aclnn API | [test_aclnn_quant_compressor](./examples/test_aclnn_quant_compressor.cpp) | 通过[aclnnQuantCompressor](./docs/aclnnQuantCompressor.md)接口调用QuantCompressor算子。 |
 | PyTorch API | - | 通过[quant_compressor](../../attention/quant_compressor/docs/torchapi_quant_compressor.md)接口调用QuantCompressor算子。 |

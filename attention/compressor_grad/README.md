@@ -116,5 +116,5 @@
 
 | 调用方式  | 样例代码                                                                          | 说明                                                                          |
 | --------- | --------------------------------------------------------------------------------- | ----------------------------------------------------------------------------- |
-| aclnn接口 | -| 通过[aclnnCompressorGrad](./docs/aclnnCompressorGrad.md)调用CompressorGrad算子。 |
+| aclnn接口 | [test_aclnn_compressor_grad](./examples/test_aclnn_compressor_grad.cpp) | 通过[aclnnCompressorGrad](./docs/aclnnCompressorGrad.md)调用CompressorGrad算子。 |
 | PyTorch API | - | 通过[cann_ops_transformer.compressor](../../attention/compressor/docs/torchapi_compressor.md)或[compressor_v2](../../attention/compressor/docs/torchapi_compressor_v2.md)调用Compressor算子，反向经其autograd自动调用CompressorGrad；v2在ape需要梯度时额外返回d_ape。 |

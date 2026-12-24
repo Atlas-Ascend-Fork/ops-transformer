@@ -343,8 +343,14 @@ aclnnStatus aclnnCompressor(
   <!-- npu="A3,910b" id9 -->
   - <term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>：
     - cmpRatio仅支持2/4/8/16/32/64/128。
-    - cacheMode=2时仅支持coff=1。
+    - cacheMode=2时仅支持coff=1，需满足`block_size >= cmpRatio - 1`。
   <!-- end id9 -->
+
+  <!-- npu="950,960" id8 -->
+  - <term>Ascend 960DT系列产品</term>、<term>Ascend 950PR&950DT系列产品</term>：
+    - cacheMode=2且传入ape时，需满足`block_size >= S + coff * cmpRatio - 1`。TH下S取各batch的最大序列长度。
+    - cacheMode=2且未传入ape时，需满足`block_size >= coff * cmpRatio - 1`。
+  <!-- end id8 -->
 
 - **返回值**
 
@@ -461,11 +467,16 @@ aclnnStatus aclnnCompressor(
     - cmpKvOut输出shape为[B, ceil(S/cmp_ratio), D]：(compressed_tokens+pad0) + (compressed_tokens+pad1) + ... + (compressed_tokens+padN)。
 - stateCacheRef写入策略：
   - cacheMode=1：本次调用的全部有效token按stateBlockTableOptional的逻辑块写入。
-  - cacheMode=2：刷新本次有效输入末尾min(seqused, block_size)个token（seqused未指定时取每个batch的序列长度）。
+  - cacheMode=2：仅刷新本次有效输入对应的缓存。未传入sequsedOptional时，按各batch的序列长度计算。
+    <!-- npu="950,960" id10 -->
+    - <term>Ascend 960DT系列产品</term>、<term>Ascend 950PR&950DT系列产品</term>：
+      - 传入ape时，将历史序列和本次有效输入按cmpRatio个token一组划分，刷新末尾不足一组的token。coff=2时，还刷新最后一个完整分组中属于本次输入的token。
+      - 未传入ape时，刷新末尾`min(sequsedOptional, block_size)`个有效token。
+    <!-- end id10 -->
+    <!-- npu="A3,910b" id11 -->
+    - <term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>：无论是否传入ape，均刷新末尾`min(sequsedOptional, block_size)`个有效token。
+    <!-- end id11 -->
 
-<!-- npu="950" id8 -->
-- <term>Ascend 950PR&950DT系列产品</term>：保持压缩尾部刷新[alignDown(start_pos + seqused, cmp_ratio) - (coff - 1) * cmp_ratio, start_pos + seqused)，需满足block_size >= S + coff * cmp_ratio - 1。
-<!-- end id8 -->
 - 输出有效范围：compressed_tokens[n]=(start_pos[n]+Seqlen[n])/cmp_ratio-start_pos[n]/cmp_ratio，其中，Seqlen表示不同Batch中的有效token数。BS非合轴时，每batch的有效结果位于输出的前compressed_tokens[n]行；BS合轴时，按batch顺序连续拼接，总有效范围为前sum(compressed_tokens[n])行。输出分配容量中其余尾行算子不写入。
 - 输入值域限制：
   - 该接口支持B、S泛化，且存在如下场景限制：
@@ -495,11 +506,7 @@ aclnnStatus aclnnCompressor(
 - 输入属性限制：
   - 支持D为128/512。
   - 支持H为1K~10K，512对齐。
-  - 支持blockSize为1~1024；cacheMode=2时需满足block_size >= coff * cmp_ratio - 1。
-  - 支持如下三种典型组合场景：
-    - C4A：D=512，coff=2，cmp_ratio=4。
-    - C4Li：D=128，coff=2，cmp_ratio=4。
-    - C128A：D=512，coff=1，cmp_ratio=128。
+  - 支持blockSize为1~1024。
 
 ## 调用示例
 
@@ -512,7 +519,7 @@ aclnnStatus aclnnCompressor(
  * CANN Open Software License Agreement Version 2.0 (the "License").
  * Please refer to the License for details. You may not use this file except in compliance with the License.
  * THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
- * INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY OR FITNESS FOR A PARTICULAR PURPOSE.
+ * INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
  * See LICENSE in the root of the software repository for the full text of the License.
  */
 
@@ -520,7 +527,6 @@ aclnnStatus aclnnCompressor(
  * \file test_aclnn_compressor.cpp
  * \brief Compressor 算子 aclnn 调用示例
  *        场景：C4A（D=512, coff=2, cmp_ratio=4, cache_mode=1, BSH layout, BF16）
- *        A5 版本，B=1,S=4 时 tokenSize=4 <= 256，会触发 FULL_LOAD 高性能模板。
  */
 
 #include <algorithm>
@@ -533,10 +539,13 @@ aclnnStatus aclnnCompressor(
 #include "aclnnop/aclnn_compressor.h"
 #include "aclnn/opdev/bfloat16.h"
 
-#define CHECK_RET(cond, return_expr) \
+#define CHECK_RET(cond, msg, ret) \
     do { \
         if (!(cond)) { \
-            return_expr; \
+            if ((msg) != nullptr) { \
+                LOG_PRINT("%s failed. ERROR: %d\n", static_cast<const char*>(msg), (ret)); \
+            } \
+            return (ret); \
         } \
     } while (0)
 
@@ -561,15 +570,15 @@ int64_t GetShapeSize(const std::vector<int64_t>& shape)
 int Init(int32_t deviceId, aclrtContext* context, aclrtStream* stream)
 {
     auto ret = aclInit(nullptr);
-    CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclInit failed. ERROR: %d\n", ret); return ret);
+    CHECK_RET(ret == ACL_SUCCESS, "aclInit", ret);
     ret = aclrtSetDevice(deviceId);
-    CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclrtSetDevice failed. ERROR: %d\n", ret); return ret);
+    CHECK_RET(ret == ACL_SUCCESS, "aclrtSetDevice", ret);
     ret = aclrtCreateContext(context, deviceId);
-    CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclrtCreateContext failed. ERROR: %d\n", ret); return ret);
+    CHECK_RET(ret == ACL_SUCCESS, "aclrtCreateContext", ret);
     ret = aclrtSetCurrentContext(*context);
-    CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclrtSetCurrentContext failed. ERROR: %d\n", ret); return ret);
+    CHECK_RET(ret == ACL_SUCCESS, "aclrtSetCurrentContext", ret);
     ret = aclrtCreateStream(stream);
-    CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclrtCreateStream failed. ERROR: %d\n", ret); return ret);
+    CHECK_RET(ret == ACL_SUCCESS, "aclrtCreateStream", ret);
     return 0;
 }
 
@@ -580,9 +589,9 @@ int CreateAclTensor(const std::vector<T>& hostData, const std::vector<int64_t>& 
     auto size = GetShapeSize(shape) * sizeof(T);
     if (size > 0) {
         auto ret = aclrtMalloc(deviceAddr, size, ACL_MEM_MALLOC_HUGE_FIRST);
-        CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclrtMalloc failed. ERROR: %d\n", ret); return ret);
+        CHECK_RET(ret == ACL_SUCCESS, "aclrtMalloc", ret);
         ret = aclrtMemcpy(*deviceAddr, size, hostData.data(), size, ACL_MEMCPY_HOST_TO_DEVICE);
-        CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclrtMemcpy failed. ERROR: %d\n", ret); return ret);
+        CHECK_RET(ret == ACL_SUCCESS, "aclrtMemcpy", ret);
     } else {
         *deviceAddr = nullptr;
     }
@@ -603,7 +612,10 @@ void PrintBf16Result(const std::vector<int64_t>& shape, void** deviceAddr)
     std::vector<bfloat16> resultData(size, bfloat16(0.0f));
     auto ret = aclrtMemcpy(resultData.data(), resultData.size() * sizeof(resultData[0]), *deviceAddr,
                            size * sizeof(resultData[0]), ACL_MEMCPY_DEVICE_TO_HOST);
-    CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("copy result from device to host failed. ERROR: %d\n", ret); return);
+    if (!(ret == ACL_SUCCESS)) {
+        LOG_PRINT("copy result from device to host failed. ERROR: %d\n", ret);
+        return;
+    }
     for (int64_t i = 0; i < size && i < 10; i++) { // 10: max print
         LOG_PRINT("cmp_kv[%ld] is: %f\n", i, static_cast<float>(resultData[i]));
     }
@@ -618,7 +630,7 @@ int main()
     aclrtContext context = nullptr;
     aclrtStream stream = nullptr;
     auto ret = Init(deviceId, &context, &stream);
-    CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("Init acl failed. ERROR: %d\n", ret); return ret);
+    CHECK_RET(ret == ACL_SUCCESS, "Init acl", ret);
 
     // 场景参数: C4A (D=512, coff=2, cmp_ratio=4, cache_mode=1, BSH layout, BF16)
     int64_t B = 1;
@@ -632,7 +644,7 @@ int main()
 
     int64_t Smax = S;
     int64_t maxBlockNumPerBatch = (Smax + blockSize - 1) / blockSize;
-    int64_t blockNum = B * maxBlockNumPerBatch + 1; // Reserve physical block 0 for linear cache mode.
+    int64_t blockNum = B * maxBlockNumPerBatch + 1;
     int64_t coffD = coff * headDim;
     int64_t stateCacheStrideDim0 = blockSize * 2 * coffD; // state_cache 0轴 stride = dim1 * dim2
 
@@ -697,28 +709,28 @@ int main()
     aclTensor* kvOut = nullptr;
 
     ret = CreateAclTensor(xHostData, xShape, &xDeviceAddr, aclDataType::ACL_BF16, &x);
-    CHECK_RET(ret == ACL_SUCCESS, return ret);
+    CHECK_RET(ret == ACL_SUCCESS, nullptr, ret);
     ret = CreateAclTensor(wkvHostData, wkvShape, &wkvDeviceAddr, aclDataType::ACL_BF16, &wkv);
-    CHECK_RET(ret == ACL_SUCCESS, return ret);
+    CHECK_RET(ret == ACL_SUCCESS, nullptr, ret);
     ret = CreateAclTensor(wgateHostData, wgateShape, &wgateDeviceAddr, aclDataType::ACL_BF16, &wgate);
-    CHECK_RET(ret == ACL_SUCCESS, return ret);
+    CHECK_RET(ret == ACL_SUCCESS, nullptr, ret);
     ret = CreateAclTensor(stateCacheHostData, stateCacheShape, &stateCacheDeviceAddr, aclDataType::ACL_FLOAT,
                           &stateCacheRef);
-    CHECK_RET(ret == ACL_SUCCESS, return ret);
+    CHECK_RET(ret == ACL_SUCCESS, nullptr, ret);
     ret = CreateAclTensor(apeHostData, apeShape, &apeDeviceAddr, aclDataType::ACL_FLOAT, &ape);
-    CHECK_RET(ret == ACL_SUCCESS, return ret);
+    CHECK_RET(ret == ACL_SUCCESS, nullptr, ret);
     ret = CreateAclTensor(stateBlockTableHostData, stateBlockTableShape, &stateBlockTableDeviceAddr,
                           aclDataType::ACL_INT32, &stateBlockTable);
-    CHECK_RET(ret == ACL_SUCCESS, return ret);
+    CHECK_RET(ret == ACL_SUCCESS, nullptr, ret);
     ret = CreateAclTensor(startPosHostData, startPosShape, &startPosDeviceAddr, aclDataType::ACL_INT32, &startPos);
-    CHECK_RET(ret == ACL_SUCCESS, return ret);
+    CHECK_RET(ret == ACL_SUCCESS, nullptr, ret);
     ret = CreateAclTensor(cmpKvHostData, cmpKvShape, &cmpKvDeviceAddr, aclDataType::ACL_BF16, &cmpKvOut);
-    CHECK_RET(ret == ACL_SUCCESS, return ret);
+    CHECK_RET(ret == ACL_SUCCESS, nullptr, ret);
     ret = CreateAclTensor(softmaxScoreHostData, softmaxScoreShape, &softmaxScoreDeviceAddr, aclDataType::ACL_FLOAT,
                           &softmaxScoreOut);
-    CHECK_RET(ret == ACL_SUCCESS, return ret);
+    CHECK_RET(ret == ACL_SUCCESS, nullptr, ret);
     ret = CreateAclTensor(kvHostData, kvShape, &kvDeviceAddr, aclDataType::ACL_FLOAT, &kvOut);
-    CHECK_RET(ret == ACL_SUCCESS, return ret);
+    CHECK_RET(ret == ACL_SUCCESS, nullptr, ret);
 
     // 5. 调用 aclnnCompressorGetWorkspaceSize
     uint64_t workspaceSize = 0;
@@ -729,24 +741,22 @@ int main()
     ret = aclnnCompressorGetWorkspaceSize(x, wkv, wgate, stateCacheRef, ape, stateBlockTable, nullptr, nullptr,
                                           startPos, cmpRatio, coff, cacheMode, stateCacheStrideDim0, gradEnabled,
                                           cmpKvOut, softmaxScoreOut, kvOut, &workspaceSize, &executor);
-    CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclnnCompressorGetWorkspaceSize failed. ERROR: %d\n", ret); return ret);
+    CHECK_RET(ret == ACL_SUCCESS, "aclnnCompressorGetWorkspaceSize", ret);
 
     // 6. 申请 workspace
     void* workspaceAddr = nullptr;
     if (workspaceSize > 0) {
         ret = aclrtMalloc(&workspaceAddr, workspaceSize, ACL_MEM_MALLOC_HUGE_FIRST);
-        CHECK_RET(ret == ACL_SUCCESS && workspaceAddr != nullptr,
-                  LOG_PRINT("allocate workspace failed. ERROR: %d, workspaceAddr: %p\n", ret, workspaceAddr);
-                  return ret == ACL_SUCCESS ? -1 : ret);
+        CHECK_RET(ret == ACL_SUCCESS && workspaceAddr != nullptr, "allocate workspace", ret == ACL_SUCCESS ? -1 : ret);
     }
 
     // 7. 调用 aclnnCompressor
     ret = aclnnCompressor(workspaceAddr, workspaceSize, executor, stream);
-    CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclnnCompressor failed. ERROR: %d\n", ret); return ret);
+    CHECK_RET(ret == ACL_SUCCESS, "aclnnCompressor", ret);
 
     // 8. 同步等待
     ret = aclrtSynchronizeStream(stream);
-    CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclrtSynchronizeStream failed. ERROR: %d\n", ret); return ret);
+    CHECK_RET(ret == ACL_SUCCESS, "aclrtSynchronizeStream", ret);
 
     // 9. 获取输出
     LOG_PRINT("Compressor execution succeeded.\n");

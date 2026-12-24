@@ -445,7 +445,7 @@ aclnnStatus aclnnQuantCompressor(
   - batch consistency: Enable batch consistency by setting ACL_OPT_DETERMINISTIC to 3 through aclrtSetSysParamOpt(). Then computation results are independent of the batch size and position.
 - Meanings of x dimensions: B (Batch Size) indicates the batch size of input samples, S (Sequence Length) indicates the sequence length of input samples, H (Head Size) indicates the size of the hidden layer, D (Head Dim) indicates the size of the minimum unit of the hidden layer, and T indicates the cumulative sum of sequence lengths of input samples across all batches.
 - Input shape constraints:
-    - stateCacheRef supports input shape[block_num,block_size,2\*coff\*D]. Requirement: blockNum>0. When cacheMode=2, blockSize >= coff * cmp_ratio + S - 1 must be met.
+    - stateCacheRef supports input shape[block_num,block_size,2\*coff\*D]. Requirement: blockNum>0. When cacheMode=2, `block_size >= S + coff * cmpRatio - 1` is required. For TH, S is the maximum sequence length across batches.
     - If the dimensions of x use BS axis combination, that is, the input shape of x is [T,H]
         - cuSeqlensOptional: the input shape must be [B+1,]. Each element indicates the total number of tokens in the current batch and all preceding batches, that is, the prefix sum. Therefore, the value of each element must be greater than or equal to that of the preceding element, the first element must be 0, and the last element must be T.
         - sequsedOptional: supports input shape[B,]. Requirement: the number of valid tokens in each batch must be less than or equal to the corresponding Sequence Length, that is, sequsedOptional[n] <= cuSeqlensOptional[n+1] - cuSeqlensOptional[n], and not less than 0.
@@ -497,15 +497,15 @@ aclnnStatus aclnnQuantCompressor(
       </div>
 - This API supports B, S, and T values of 0. That is, input parameters whose shapes depend on the B, S, and T values can be empty tensors, while other input parameters do not support empty tensors. In this case, stateCacheRef is not updated, and the output cmpKvOut is an empty tensor.
 - The value range of stateBlockTableOptional elements is [0, block_num), where block_num is the size of dimension 0 of stateCacheRef. Element values are directly used as block indexes of state_cache, and out-of-bounds values cause invalid memory access. When the element value is 0: for cacheMode=1 (continuous buffer), the state_cache write operation skips the position; for cacheMode=2 (circular buffer), neither read nor write operations skip it. The operator does not perform duplicate checks, so the caller must ensure element value uniqueness: for cacheMode=1, the element value 0 is a sentinel value indicating "unallocated" and can appear repeatedly, while non-zero values must be globally unique; for cacheMode=2, 0 is a valid physical block ID and all element values must be globally unique. Duplicates cause multiple logical blocks/batches to write to the same physical block area, overwriting data in state_cache.
+- stateCacheRef write policy:
+  - cacheMode=1: all valid tokens of the current call are written according to the logical blocks of stateBlockTableOptional.
+  - cacheMode=2: Only valid tokens from the current call are written. If sequsedOptional is omitted, the sequence length of each batch is used.
+    - The sequence, including history, is divided into groups of cmpRatio tokens. The final partial group is written. When coff=2, new tokens in the last complete group are also written.
 - Input attribute constraints:
   - quantMode is 1 (A8W8_A_HIFP8_PER_TENSOR_W_HIFP8_PER_CHANNEL). In this case, xDescale, wkvDescale, and wgateDescale are mandatory inputs.
   - D of 128/512 is supported.
   - H of 1K-10K is supported and must be 512-aligned.
   - blockSize of 1-1024 is supported.
-  - The following three typical combination use cases are supported:
-      - C4A: D=512, coff=2, cmp_ratio=4;
-      - C4Li: D=128, coff=2, cmp_ratio=4;
-      - C128A: D=512, coff=1, cmp_ratio=128.
 
 ## Example
 
@@ -524,9 +524,8 @@ The following sample code is for reference only. For details about the compilati
 
 /*!
  * \file test_aclnn_quant_compressor.cpp
- * \brief QuantCompressor operator aclnn call example (A5 / ascend950)
+ * \brief QuantCompressor operator aclnn call example
  *        Use case: C4A (D=512, coff=2, cmp_ratio=4, cache_mode=1, BSH layout, HIFLOAT8)
- *        QuantCompressor supports ascend950 only.
  */
 
 #include <algorithm>

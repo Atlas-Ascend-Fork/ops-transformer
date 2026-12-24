@@ -118,5 +118,5 @@ English | [简体中文](./README.md)
 
 | Invocation Method | Sample Code                                                                       | Description                                                                    |
 | --------- | --------------------------------------------------------------------------------- | ----------------------------------------------------------------------------- |
-| aclnn API | -| Calls the CompressorGrad operator through [aclnnCompressorGrad](docs/aclnnCompressorGrad_en.md). |
+| aclnn API | [test_aclnn_compressor_grad](./examples/test_aclnn_compressor_grad.cpp) | Calls the CompressorGrad operator through [aclnnCompressorGrad](docs/aclnnCompressorGrad_en.md). |
 | PyTorch API | - | Calls the Compressor operator through [cann_ops_transformer.compressor](../compressor/docs/torchapi_compressor_en.md) or [compressor_v2](../compressor/docs/torchapi_compressor_v2_en.md). CompressorGrad is automatically called in the backward pass through its autograd. V2 additionally returns d_ape when ape requires gradients. |

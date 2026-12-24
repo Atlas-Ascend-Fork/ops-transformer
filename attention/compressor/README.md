@@ -229,7 +229,11 @@
         - cmp_kv，输出shape为[B, ceil(S/cmp_ratio), D]：(compressed_tokens+pad0) + (compressed_tokens+pad1) + ... + (compressed_tokens+padN)。
 - state_cache写入策略：
   - cache_mode=1：本次调用的全部有效token按state_block_table的逻辑块写入。
-  - cache_mode=2：刷新本次有效输入末尾min(seqused, block_size)个token（seqused未指定时取每个batch的序列长度）。
+  - cache_mode=2：仅刷新本次有效输入对应的缓存。未传入seqused时，按各batch的序列长度计算。
+    - <term>Ascend 960DT系列产品</term>、<term>Ascend 950PR&950DT系列产品</term>：
+      - 传入ape时，将历史序列和本次有效输入按cmp_ratio个token一组划分，刷新末尾不足一组的token。coff=2时，还刷新最后一个完整分组中属于本次输入的token。
+      - 未传入ape时，刷新末尾`min(seqused, block_size)`个有效token。
+    - <term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>：无论是否传入ape，均刷新末尾`min(seqused, block_size)`个有效token。
 - 输出有效范围：compressed_tokens[n]=(start_pos[n]+Seqlen[n])/cmp_ratio-start_pos[n]/cmp_ratio，其中，Seqlen表示不同Batch中的有效token数。BS非合轴时，每 batch 的有效结果位于输出的前 compressed_tokens[n] 行；BS合轴时，按 batch 顺序连续拼接，总有效范围为前 sum(compressed_tokens[n]) 行。输出分配容量中其余尾行算子不写入。
 - 输入值域限制：
   - 该接口支持B、S泛化，且存在如下场景限制：
@@ -259,19 +263,19 @@
 - 输入属性限制：
   - 支持D为128/512。
   - 支持H为1K~10K，512对齐。
-  - 支持block_size为1~1024；cache_mode=2时需满足block_size >= coff * cmp_ratio - 1。
-  - 支持如下三种典型组合场景：
-      - C4A：D=512，coff=2，cmp_ratio=4。
-      - C4Li：D=128，coff=2，cmp_ratio=4。
-      - C128A：D=512，coff=1，cmp_ratio=128。
-  - <term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>：cmp_ratio仅支持2/4/8/16/32/64/128；cache_mode=2时仅支持coff=1。
-  - <term>Ascend 950PR&950DT系列产品</term>：传入ape时保持压缩尾部刷新[alignDown(start_pos + seqused, cmp_ratio) - (coff - 1) * cmp_ratio, start_pos + seqused)，此时需满足block_size >= S + coff * cmp_ratio - 1。
+  - 支持block_size为1~1024。
+  - <term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>：
+    - cmp_ratio仅支持2/4/8/16/32/64/128。
+    - cache_mode=2时仅支持coff=1，需满足`block_size >= cmp_ratio - 1`。
+  - <term>Ascend 960DT系列产品</term>、<term>Ascend 950PR&950DT系列产品</term>：
+    - cache_mode=2且传入ape时，需满足`block_size >= S + coff * cmp_ratio - 1`。TH下S取各batch的最大序列长度。
+    - cache_mode=2且未传入ape时，需满足`block_size >= coff * cmp_ratio - 1`。
 
 ## 调用说明
 
-- <term>Ascend 950PR&950DT系列产品</term>、<term>Atlas A3系列产品</term> 、 <term>Atlas A2系列产品</term>：
+- <term>Ascend 960DT系列产品</term>、<term>Ascend 950PR&950DT系列产品</term>、<term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>：
 
   | 调用方式   | 样例代码 | 说明                                          |
   | ---------- | -------- | --------------------------------------------- |
-  | aclnn API  | [test_aclnn_compressor](./examples/arch35/test_aclnn_compressor.cpp) | 通过[aclnnCompressor](./docs/aclnnCompressor.md)接口调用Compressor算子。 |
+  | aclnn API  | [test_aclnn_compressor](./examples/test_aclnn_compressor.cpp) | 通过[aclnnCompressor](./docs/aclnnCompressor.md)接口调用Compressor算子。 |
   | PyTorch API | -        | 通过[compressor](../../attention/compressor/docs/torchapi_compressor.md)接口调用Compressor算子；V2接口见[compressor_v2](../../attention/compressor/docs/torchapi_compressor_v2.md)。 |

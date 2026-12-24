@@ -231,7 +231,11 @@ English | [简体中文](./README.md)
         - cmp_kv has the output shape [B, ceil(S/cmp_ratio), D]: (compressed_tokens+pad0) + (compressed_tokens+pad1) + ... + (compressed_tokens+padN).
 - state_cache write policy:
   - cache_mode=1: all valid tokens of the current call are written according to the logical blocks of state_block_table.
-  - cache_mode=2: the last min(seqused, block_size) tokens of the current input are refreshed (seqused defaults to each batch's sequence length).
+  - cache_mode=2: Only valid tokens from the current call are written. If seqused is omitted, the sequence length of each batch is used.
+    - <term>Ascend 960DT products</term> and <term>Ascend 950PR&950DT products</term>:
+      - With ape, the sequence, including history, is divided into groups of cmp_ratio tokens. The final partial group is written. When coff=2, new tokens in the last complete group are also written.
+      - Without ape, the last `min(seqused, block_size)` valid tokens are written.
+    - <term>Atlas A3 products</term> and <term>Atlas A2 products</term>: With or without ape, the last `min(seqused, block_size)` valid tokens are written.
 - Valid output range: compressed_tokens[n]=(start_pos[n]+Seqlen[n])/cmp_ratio-start_pos[n]/cmp_ratio, where Seqlen indicates the number of valid tokens in each batch. For the non-BS-merged layout, the valid results of each batch occupy the first compressed_tokens[n] rows; for the BS-merged layout, valid results are concatenated in batch order and the total valid range is the first sum(compressed_tokens[n]) rows. The remaining tail rows in the allocated capacity are not written by the operator.
 - Input value range restrictions:
   - This API supports generalization over B and S, with the following scenario restrictions:
@@ -261,19 +265,19 @@ English | [简体中文](./README.md)
 - Input attribute restrictions:
   - D of 128/512 is supported.
   - H of 1K to 10K, aligned to 512, is supported.
-  - block_size of 1 to 1024 is supported; when cache_mode=2, block_size >= coff * cmp_ratio - 1 is required.
-  - The following three typical combination scenarios are supported:
-      - C4A: D=512, coff=2, and cmp_ratio=4.
-      - C4Li: D=128, coff=2, and cmp_ratio=4.
-      - C128A: D=512, coff=1, and cmp_ratio=128.
-  - <term>Atlas A3 products</term> and <term>Atlas A2 products</term>: cmp_ratio supports only 2/4/8/16/32/64/128; cache_mode=2 supports only coff=1.
-  - <term>Ascend 950PR&950DT products</term>: when ape is passed, the compression-tail window [alignDown(start_pos + seqused, cmp_ratio) - (coff - 1) * cmp_ratio, start_pos + seqused) is kept, and block_size >= S + coff * cmp_ratio - 1 is required.
+  - block_size in the range 1-1024 is supported.
+  - <term>Atlas A3 products</term>, <term>Atlas A2 products</term>:
+    - cmp_ratio supports only 2/4/8/16/32/64/128.
+    - cache_mode=2 supports only coff=1 and requires `block_size >= cmp_ratio - 1`.
+  - <term>Ascend 960DT products</term> and <term>Ascend 950PR&950DT products</term>:
+    - When cache_mode=2 and ape is provided, `block_size >= S + coff * cmp_ratio - 1` is required. For TH, S is the maximum sequence length across batches.
+    - When cache_mode=2 and ape is omitted, `block_size >= coff * cmp_ratio - 1` is required.
 
 ## Invocation Description
 
-- <term>Ascend 950PR&950DT products</term>, <term>Atlas A3 products</term>, and <term>Atlas A2 products</term>:
+- <term>Ascend 960DT products</term>, <term>Ascend 950PR&950DT products</term>, <term>Atlas A3 products</term>, and <term>Atlas A2 products</term>:
 
   | Invocation Mode | Sample Code | Description |
   | ---------- | -------- | --------------------------------------------- |
-  | aclnn API | [test_aclnn_compressor](./examples/arch35/test_aclnn_compressor.cpp) | Calls the Compressor operator through the [aclnnCompressor](docs/aclnnCompressor_en.md) API. |
+  | aclnn API | [test_aclnn_compressor](./examples/test_aclnn_compressor.cpp) | Calls the Compressor operator through the [aclnnCompressor](docs/aclnnCompressor_en.md) API. |
   | PyTorch API | - | Calls the Compressor operator through the [compressor](docs/torchapi_compressor_en.md) API. For the V2 API, see [compressor_v2](docs/torchapi_compressor_v2_en.md). |

@@ -189,9 +189,9 @@ aclnnStatus aclnnCompressor(
     </tr>
     <tr>
       <td>ape (const aclTensor*)</td>
-      <td>Input</td>
+      <td>Optional input</td>
       <td><span class="math-inline">Ape</span> in the formula, which indicates positional biases.</td>
-      <td>Empty tensor is not supported.</td>
+      <td>Pass nullptr to skip positional bias addition. A supplied tensor must be non-empty.</td>
       <td>FLOAT</td>
       <td>ND</td>
       <td>[cmp_ratio,coff* D]</td>
@@ -345,8 +345,14 @@ aclnnStatus aclnnCompressor(
   <!-- npu="A3,910b" id9 -->
   - <term>Atlas A3 products</term>, <term>Atlas A2 products</term>:
     - cmpRatio supports only 2/4/8/16/32/64/128.
-    - cacheMode=2 supports only coff=1.
+    - cacheMode=2 supports only coff=1 and requires `block_size >= cmpRatio - 1`.
   <!-- end id9 -->
+
+  <!-- npu="950,960" id8 -->
+  - <term>Ascend 960DT products</term> and <term>Ascend 950PR&950DT products</term>:
+    - When cacheMode=2 and ape is provided, `block_size >= S + coff * cmpRatio - 1` is required. For TH, S is the maximum sequence length across batches.
+    - When cacheMode=2 and ape is omitted, `block_size >= coff * cmpRatio - 1` is required.
+  <!-- end id8 -->
 
 - **Return Value**
 
@@ -370,7 +376,7 @@ aclnnStatus aclnnCompressor(
     <tr>
       <td>ACLNN_ERR_PARAM_NULLPTR</td>
       <td>161001</td>
-      <td>A null pointer exists in required parameters such as x, wkv, wgate, stateCacheRef, ape, and cmpKvOut.</td>
+      <td>A null pointer exists in required parameters such as x, wkv, wgate, stateCacheRef, and cmpKvOut.</td>
     </tr>
     <tr>
       <td rowspan="4">ACLNN_ERR_PARAM_INVALID</td>
@@ -463,11 +469,16 @@ aclnnStatus aclnnCompressor(
     - The output shape of cmpKvOut is [B, ceil(S/cmp_ratio), D]: (compressed_tokens+pad0) + (compressed_tokens+pad1) + ... + (compressed_tokens+padN).
 - stateCacheRef write policy:
   - cacheMode=1: all valid tokens of the current call are written according to the logical blocks of stateBlockTableOptional.
-  - cacheMode=2: the last min(seqused, block_size) tokens of the current input are refreshed (seqused defaults to each batch's sequence length).
+  - cacheMode=2: Only valid tokens from the current call are written. If sequsedOptional is omitted, the sequence length of each batch is used.
+    <!-- npu="950,960" id10 -->
+    - <term>Ascend 960DT products</term> and <term>Ascend 950PR&950DT products</term>:
+      - With ape, the sequence, including history, is divided into groups of cmpRatio tokens. The final partial group is written. When coff=2, new tokens in the last complete group are also written.
+      - Without ape, the last `min(sequsedOptional, block_size)` valid tokens are written.
+    <!-- end id10 -->
+    <!-- npu="A3,910b" id11 -->
+    - <term>Atlas A3 products</term> and <term>Atlas A2 products</term>: With or without ape, the last `min(sequsedOptional, block_size)` valid tokens are written.
+    <!-- end id11 -->
 
-<!-- npu="950" id8 -->
-- <term>Ascend 950PR&950DT products</term>: the compression-tail window [alignDown(start_pos + seqused, cmp_ratio) - (coff - 1) * cmp_ratio, start_pos + seqused) is kept, and block_size >= S + coff * cmp_ratio - 1 is required.
-<!-- end id8 -->
 - Valid output range: compressed_tokens[n]=(start_pos[n]+Seqlen[n])/cmp_ratio-start_pos[n]/cmp_ratio, where Seqlen indicates the number of valid tokens in each batch. For the non-BS-merged layout, the valid results of each batch occupy the first compressed_tokens[n] rows; for the BS-merged layout, valid results are concatenated in batch order and the total valid range is the first sum(compressed_tokens[n]) rows. The remaining tail rows in the allocated capacity are not written by the operator.
 - Input value range restrictions:
   - This API supports generalization of B and S, with the following use case restrictions:
@@ -497,11 +508,7 @@ aclnnStatus aclnnCompressor(
 - Input attribute restrictions:
   - Supports D of 128/512.
   - Supports H of 1K-10K, aligned to 512.
-  - Supports blockSize of 1-1024; when cacheMode=2, block_size >= coff * cmp_ratio - 1 is required.
-  - Supports the following three typical combination use cases:
-    - C4A: D=512, coff=2, cmp_ratio=4.
-    - C4Li: D=128, coff=2, cmp_ratio=4.
-    - C128A: D=512, coff=1, cmp_ratio=128.
+  - Supports blockSize of 1-1024.
 
 ## Example
 
@@ -514,7 +521,7 @@ The following sample code is for reference only. For details about the compilati
  * CANN Open Software License Agreement Version 2.0 (the "License").
  * Please refer to the License for details. You may not use this file except in compliance with the License.
  * THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
- * INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY OR FITNESS FOR A PARTICULAR PURPOSE.
+ * INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
  * See LICENSE in the root of the software repository for the full text of the License.
  */
 
@@ -522,7 +529,6 @@ The following sample code is for reference only. For details about the compilati
  * \file test_aclnn_compressor.cpp
  * \brief Compressor operator aclnn call example
  *        Use case: C4A (D=512, coff=2, cmp_ratio=4, cache_mode=1, BSH layout, BF16)
- *        For A5, when B=1, S=4, tokenSize=4 <= 256, the FULL_LOAD high-performance template is triggered.
  */
 
 #include <algorithm>
@@ -535,10 +541,13 @@ The following sample code is for reference only. For details about the compilati
 #include "aclnnop/aclnn_compressor.h"
 #include "aclnn/opdev/bfloat16.h"
 
-#define CHECK_RET(cond, return_expr) \
+#define CHECK_RET(cond, msg, ret) \
     do { \
         if (!(cond)) { \
-            return_expr; \
+            if ((msg) != nullptr) { \
+                LOG_PRINT("%s failed. ERROR: %d\n", static_cast<const char*>(msg), (ret)); \
+            } \
+            return (ret); \
         } \
     } while (0)
 
@@ -563,15 +572,15 @@ int64_t GetShapeSize(const std::vector<int64_t>& shape)
 int Init(int32_t deviceId, aclrtContext* context, aclrtStream* stream)
 {
     auto ret = aclInit(nullptr);
-    CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclInit failed. ERROR: %d\n", ret); return ret);
+    CHECK_RET(ret == ACL_SUCCESS, "aclInit", ret);
     ret = aclrtSetDevice(deviceId);
-    CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclrtSetDevice failed. ERROR: %d\n", ret); return ret);
+    CHECK_RET(ret == ACL_SUCCESS, "aclrtSetDevice", ret);
     ret = aclrtCreateContext(context, deviceId);
-    CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclrtCreateContext failed. ERROR: %d\n", ret); return ret);
+    CHECK_RET(ret == ACL_SUCCESS, "aclrtCreateContext", ret);
     ret = aclrtSetCurrentContext(*context);
-    CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclrtSetCurrentContext failed. ERROR: %d\n", ret); return ret);
+    CHECK_RET(ret == ACL_SUCCESS, "aclrtSetCurrentContext", ret);
     ret = aclrtCreateStream(stream);
-    CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclrtCreateStream failed. ERROR: %d\n", ret); return ret);
+    CHECK_RET(ret == ACL_SUCCESS, "aclrtCreateStream", ret);
     return 0;
 }
 
@@ -582,9 +591,9 @@ int CreateAclTensor(const std::vector<T>& hostData, const std::vector<int64_t>& 
     auto size = GetShapeSize(shape) * sizeof(T);
     if (size > 0) {
         auto ret = aclrtMalloc(deviceAddr, size, ACL_MEM_MALLOC_HUGE_FIRST);
-        CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclrtMalloc failed. ERROR: %d\n", ret); return ret);
+        CHECK_RET(ret == ACL_SUCCESS, "aclrtMalloc", ret);
         ret = aclrtMemcpy(*deviceAddr, size, hostData.data(), size, ACL_MEMCPY_HOST_TO_DEVICE);
-        CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclrtMemcpy failed. ERROR: %d\n", ret); return ret);
+        CHECK_RET(ret == ACL_SUCCESS, "aclrtMemcpy", ret);
     } else {
         *deviceAddr = nullptr;
     }
@@ -605,7 +614,10 @@ void PrintBf16Result(const std::vector<int64_t>& shape, void** deviceAddr)
     std::vector<bfloat16> resultData(size, bfloat16(0.0f));
     auto ret = aclrtMemcpy(resultData.data(), resultData.size() * sizeof(resultData[0]), *deviceAddr,
                            size * sizeof(resultData[0]), ACL_MEMCPY_DEVICE_TO_HOST);
-    CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("copy result from device to host failed. ERROR: %d\n", ret); return);
+    if (!(ret == ACL_SUCCESS)) {
+        LOG_PRINT("copy result from device to host failed. ERROR: %d\n", ret);
+        return;
+    }
     for (int64_t i = 0; i < size && i < 10; i++) { // 10: max print
         LOG_PRINT("cmp_kv[%ld] is: %f\n", i, static_cast<float>(resultData[i]));
     }
@@ -620,7 +632,7 @@ int main()
     aclrtContext context = nullptr;
     aclrtStream stream = nullptr;
     auto ret = Init(deviceId, &context, &stream);
-    CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("Init acl failed. ERROR: %d\n", ret); return ret);
+    CHECK_RET(ret == ACL_SUCCESS, "Init acl", ret);
 
     // Use case parameters: C4A (D=512, coff=2, cmp_ratio=4, cache_mode=1, BSH layout, BF16)
     int64_t B = 1;
@@ -699,28 +711,28 @@ int main()
     aclTensor* kvOut = nullptr;
 
     ret = CreateAclTensor(xHostData, xShape, &xDeviceAddr, aclDataType::ACL_BF16, &x);
-    CHECK_RET(ret == ACL_SUCCESS, return ret);
+    CHECK_RET(ret == ACL_SUCCESS, nullptr, ret);
     ret = CreateAclTensor(wkvHostData, wkvShape, &wkvDeviceAddr, aclDataType::ACL_BF16, &wkv);
-    CHECK_RET(ret == ACL_SUCCESS, return ret);
+    CHECK_RET(ret == ACL_SUCCESS, nullptr, ret);
     ret = CreateAclTensor(wgateHostData, wgateShape, &wgateDeviceAddr, aclDataType::ACL_BF16, &wgate);
-    CHECK_RET(ret == ACL_SUCCESS, return ret);
+    CHECK_RET(ret == ACL_SUCCESS, nullptr, ret);
     ret = CreateAclTensor(stateCacheHostData, stateCacheShape, &stateCacheDeviceAddr, aclDataType::ACL_FLOAT,
                           &stateCacheRef);
-    CHECK_RET(ret == ACL_SUCCESS, return ret);
+    CHECK_RET(ret == ACL_SUCCESS, nullptr, ret);
     ret = CreateAclTensor(apeHostData, apeShape, &apeDeviceAddr, aclDataType::ACL_FLOAT, &ape);
-    CHECK_RET(ret == ACL_SUCCESS, return ret);
+    CHECK_RET(ret == ACL_SUCCESS, nullptr, ret);
     ret = CreateAclTensor(stateBlockTableHostData, stateBlockTableShape, &stateBlockTableDeviceAddr,
                           aclDataType::ACL_INT32, &stateBlockTable);
-    CHECK_RET(ret == ACL_SUCCESS, return ret);
+    CHECK_RET(ret == ACL_SUCCESS, nullptr, ret);
     ret = CreateAclTensor(startPosHostData, startPosShape, &startPosDeviceAddr, aclDataType::ACL_INT32, &startPos);
-    CHECK_RET(ret == ACL_SUCCESS, return ret);
+    CHECK_RET(ret == ACL_SUCCESS, nullptr, ret);
     ret = CreateAclTensor(cmpKvHostData, cmpKvShape, &cmpKvDeviceAddr, aclDataType::ACL_BF16, &cmpKvOut);
-    CHECK_RET(ret == ACL_SUCCESS, return ret);
+    CHECK_RET(ret == ACL_SUCCESS, nullptr, ret);
     ret = CreateAclTensor(softmaxScoreHostData, softmaxScoreShape, &softmaxScoreDeviceAddr, aclDataType::ACL_FLOAT,
                           &softmaxScoreOut);
-    CHECK_RET(ret == ACL_SUCCESS, return ret);
+    CHECK_RET(ret == ACL_SUCCESS, nullptr, ret);
     ret = CreateAclTensor(kvHostData, kvShape, &kvDeviceAddr, aclDataType::ACL_FLOAT, &kvOut);
-    CHECK_RET(ret == ACL_SUCCESS, return ret);
+    CHECK_RET(ret == ACL_SUCCESS, nullptr, ret);
 
     // 5. Call aclnnCompressorGetWorkspaceSize
     uint64_t workspaceSize = 0;
@@ -731,24 +743,22 @@ int main()
     ret = aclnnCompressorGetWorkspaceSize(x, wkv, wgate, stateCacheRef, ape, stateBlockTable, nullptr, nullptr,
                                           startPos, cmpRatio, coff, cacheMode, stateCacheStrideDim0, gradEnabled,
                                           cmpKvOut, softmaxScoreOut, kvOut, &workspaceSize, &executor);
-    CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclnnCompressorGetWorkspaceSize failed. ERROR: %d\n", ret); return ret);
+    CHECK_RET(ret == ACL_SUCCESS, "aclnnCompressorGetWorkspaceSize", ret);
 
     // 6. Allocate workspace
     void* workspaceAddr = nullptr;
     if (workspaceSize > 0) {
         ret = aclrtMalloc(&workspaceAddr, workspaceSize, ACL_MEM_MALLOC_HUGE_FIRST);
-        CHECK_RET(ret == ACL_SUCCESS && workspaceAddr != nullptr,
-                  LOG_PRINT("allocate workspace failed. ERROR: %d, workspaceAddr: %p\n", ret, workspaceAddr);
-                  return ret == ACL_SUCCESS ? -1 : ret);
+        CHECK_RET(ret == ACL_SUCCESS && workspaceAddr != nullptr, "allocate workspace", ret == ACL_SUCCESS ? -1 : ret);
     }
 
     // 7. Call aclnnCompressor
     ret = aclnnCompressor(workspaceAddr, workspaceSize, executor, stream);
-    CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclnnCompressor failed. ERROR: %d\n", ret); return ret);
+    CHECK_RET(ret == ACL_SUCCESS, "aclnnCompressor", ret);
 
     // 8. Wait for synchronization
     ret = aclrtSynchronizeStream(stream);
-    CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclrtSynchronizeStream failed. ERROR: %d\n", ret); return ret);
+    CHECK_RET(ret == ACL_SUCCESS, "aclrtSynchronizeStream", ret);
 
     // 9. Obtain the output
     LOG_PRINT("Compressor execution succeeded.\n");

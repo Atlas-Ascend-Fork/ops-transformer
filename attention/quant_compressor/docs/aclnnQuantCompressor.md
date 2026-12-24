@@ -444,7 +444,7 @@ aclnnStatus aclnnQuantCompressor(
   - batch一致性：通过aclrtSetSysParamOpt()配置ACL_OPT_DETERMINISTIC为3来开启batch一致性，开启后可以满足计算结果和所在批次大小、位置无关。
 - x参数维度含义：B（Batch Size）表示输入样本批量大小、S（Sequence Length）表示输入样本序列长度、H（Head Size）表示hidden层的大小、D（Head Dim）表示hidden层的最小单元大小、T表示所有Batch输入样本序列长度的累加和。
 - 输入shape限制：
-    - stateCacheRef支持输入shape[block_num,block_size,2\*coff\*D]，要求blockNum>0，cacheMode=2时，需要满足blockSize >= coff * cmp_ratio + S - 1。
+    - stateCacheRef支持输入shape[block_num,block_size,2\*coff\*D]，要求blockNum>0，cacheMode=2时，需要满足`block_size >= S + coff * cmpRatio - 1`。TH下S取各batch的最大序列长度。
     - 若x的维度采用BS合轴，即x的输入shape为[T,H]
         - cuSeqlensOptional输入shape必须为[B+1,]。该参数中每个元素的值表示当前batch与之前所有batch的token数总和，即前缀和，因此后一个元素的值必须大于等于前一个元素的值，且第一位必须为0，最后一位必须为T。
         - sequsedOptional，支持输入shape[B,]，要求每个Batch的有效token数小于等于对应Sequence Length长度，即sequsedOptional[n] <= cuSeqlensOptional[n+1] - cuSeqlensOptional[n]，且不小于0。
@@ -496,15 +496,15 @@ aclnnStatus aclnnQuantCompressor(
       </div>
 - 该接口支持B、S、T取0，即shape与B、S、T值相关的入参允许传入空Tensor，其余入参不支持传入空Tensor。该场景下stateCacheRef不做更新，输出cmpKvOut为空Tensor。
 - stateBlockTableOptional元素取值范围为[0, block_num)，block_num为stateCacheRef第0维大小。元素值直接用作state_cache的block索引，越界会导致内存非法访问。元素值为0时：cacheMode=1（连续buffer）下写state_cache操作跳过该位置；cacheMode=2（循环buffer）下读写操作均不跳过。算子不做重复校验，需由调用方保证元素值唯一性：cacheMode=1下元素值0为“未分配”哨兵值可重复出现，非0值须全局唯一；cacheMode=2下0为有效物理块号，所有元素值须全局唯一。重复会导致多个逻辑块/batch写同一物理块区域，造成state_cache数据踩踏覆盖。
+- stateCacheRef写入策略：
+  - cacheMode=1：本次调用的全部有效token按stateBlockTableOptional的逻辑块写入。
+  - cacheMode=2：仅刷新本次有效输入对应的缓存。未传入sequsedOptional时，按各batch的序列长度计算。
+    - 将历史序列和本次有效输入按cmpRatio个token一组划分，刷新末尾不足一组的token。coff=2时，还刷新最后一个完整分组中属于本次输入的token。
 - 输入属性限制：
   - quantMode取值为1（A8W8_A_HIFP8_PER_TENSOR_W_HIFP8_PER_CHANNEL），此时xDescale、wkvDescale、wgateDescale为必选输入。
   - 支持D为128/512。
   - 支持H为1K~10K，512对齐。
   - 支持blockSize为1~1024。
-  - 支持如下三种典型组合场景：
-      - C4A: D=512, coff=2, cmp_ratio=4。
-      - C4Li: D=128, coff=2, cmp_ratio=4。
-      - C128A: D=512, coff=1, cmp_ratio=128。
 
 ## 调用示例
 
@@ -523,9 +523,8 @@ aclnnStatus aclnnQuantCompressor(
 
 /*!
  * \file test_aclnn_quant_compressor.cpp
- * \brief QuantCompressor 算子 aclnn 调用示例（A5 / ascend950）
+ * \brief QuantCompressor 算子 aclnn 调用示例
  *        场景：C4A（D=512, coff=2, cmp_ratio=4, cache_mode=1, BSH layout, HIFLOAT8）
- *        QuantCompressor 仅支持 ascend950。
  */
 
 #include <algorithm>

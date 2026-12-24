@@ -168,23 +168,29 @@ cann_ops_transformer.compressor_v2(
 - state_block_table元素取值范围为[0, block_num)，block_num为state_cache第0维大小。元素值直接用作state_cache的block索引，越界会导致内存非法访问。元素值为0时：cache_mode=1（连续buffer）下写state_cache操作跳过该位置；cache_mode=2（循环buffer）下读写操作均不跳过。算子不做重复校验，需由调用方保证元素值唯一性：cache_mode=1下元素值0为“未分配”哨兵值可重复出现，非0值须全局唯一；cache_mode=2下0为有效物理块号，所有元素值须全局唯一。重复会导致多个逻辑块/batch写同一物理块区域，造成state_cache数据踩踏覆盖。
 - state_cache写入策略：
   - cache_mode=1：本次调用的全部有效token按state_block_table的逻辑块写入。
-  - cache_mode=2：刷新本次有效输入末尾min(seqused, block_size)个token（seqused为None时取每个batch的序列长度）。
+  - cache_mode=2：仅刷新本次有效输入对应的缓存。未传入seqused时，按各batch的序列长度计算。
+    <!-- npu="950,960" id10 -->
+    - <term>Ascend 960DT系列产品</term>、<term>Ascend 950PR&950DT系列产品</term>：
+      - 传入ape时，将历史序列和本次有效输入按cmp_ratio个token一组划分，刷新末尾不足一组的token。coff=2时，还刷新最后一个完整分组中属于本次输入的token。
+      - 未传入ape时，刷新末尾`min(seqused, block_size)`个有效token。
+    <!-- end id10 -->
+    <!-- npu="A3,910b" id11 -->
+    - <term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>：无论是否传入ape，均刷新末尾`min(seqused, block_size)`个有效token。
+    <!-- end id11 -->
 - 支持D为128/512。
 - 支持H为1K~10K，512对齐。
-- 支持block_size为1~1024；cache_mode=2时需满足block_size >= coff * cmp_ratio - 1。
-- 支持如下三种典型组合场景：
-  - C4A: D=512, coff=2, cmp_ratio=4。
-  - C4Li: D=128, coff=2, cmp_ratio=4。
-  - C128A: D=512, coff=1, cmp_ratio=128。
+- 支持block_size为1~1024。
 
 <!-- npu="A3,910b" id9 -->
 - <term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>：
   - cmp_ratio仅支持2/4/8/16/32/64/128。
-  - cache_mode=2时仅支持coff=1。
+  - cache_mode=2时仅支持coff=1，需满足`block_size >= cmp_ratio - 1`。
 <!-- end id9 -->
 
-<!-- npu="950" id8 -->
-- <term>Ascend 950PR&950DT系列产品</term>：传入ape时保持压缩尾部刷新[alignDown(start_pos + seqused, cmp_ratio) - (coff - 1) \* cmp_ratio, start_pos + seqused)，此时需满足block_size >= S + coff * cmp_ratio - 1。
+<!-- npu="950,960" id8 -->
+- <term>Ascend 960DT系列产品</term>、<term>Ascend 950PR&950DT系列产品</term>：
+  - cache_mode=2且传入ape时，需满足`block_size >= S + coff * cmp_ratio - 1`。TH下S取各batch的最大序列长度。
+  - cache_mode=2且未传入ape时，需满足`block_size >= coff * cmp_ratio - 1`。
 <!-- end id8 -->
 
 ## 确定性/Batch一致性

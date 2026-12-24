@@ -410,7 +410,7 @@ transformer-3@ops-transformer:
                 - ops/ops-transformer/attention/mla_prolog_v4/tests
                 - ops/ops-transformer/attention/fused_infer_attention_score/docs/
                 - ops/ops-transformer/attention/compressor/docs
-                - ops/ops-transformer/attention/compressor/examples/arch35
+                - ops/ops-transformer/attention/compressor/examples
                 - ops/ops-transformer/attention/compressor/README_en.md
                 - ops/ops-transformer/attention/compressor/README.md
                 - ops/ops-transformer/attention/compressor/tests

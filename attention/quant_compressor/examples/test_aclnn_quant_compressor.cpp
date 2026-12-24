@@ -9,10 +9,9 @@
  */
 
 /*!
- * \file test_aclnn_compressor.cpp
- * \brief Compressor 算子 aclnn 调用示例（A5 / ascend950）
- *        场景：C4A（D=512, coff=2, cmp_ratio=4, cache_mode=1, BSH layout, BF16）
- *        A5 版本，B=1,S=4 时 tokenSize=4 <= 256，会触发 FULL_LOAD 高性能模板。
+ * \file test_aclnn_quant_compressor.cpp
+ * \brief QuantCompressor 算子 aclnn 调用示例
+ *        场景：C4A（D=512, coff=2, cmp_ratio=4, cache_mode=1, BSH layout, HIFLOAT8）
  */
 
 #include <algorithm>
@@ -22,8 +21,9 @@
 #include <numeric>
 #include <vector>
 #include "acl/acl.h"
-#include "aclnnop/aclnn_compressor.h"
-#include "aclnn/opdev/bfloat16.h"
+#include "aclnnop/aclnn_quant_compressor.h"
+#include "opdev/bfloat16.h"
+#include "opdev/hifloat8.h"
 
 #define CHECK_RET(cond, msg, ret) \
     do { \
@@ -43,6 +43,7 @@
 namespace {
 
 using op::bfloat16;
+using op::HiFloat8;
 
 int64_t GetShapeSize(const std::vector<int64_t>& shape)
 {
@@ -118,7 +119,7 @@ int main()
     auto ret = Init(deviceId, &context, &stream);
     CHECK_RET(ret == ACL_SUCCESS, "Init acl", ret);
 
-    // 场景参数: C4A (D=512, coff=2, cmp_ratio=4, cache_mode=1, BSH layout, BF16)
+    // 场景参数: C4A (D=512, coff=2, cmp_ratio=4, cache_mode=1, BSH layout)
     int64_t B = 1;
     int64_t S = 4;
     int64_t hiddenSize = 4096;
@@ -126,6 +127,7 @@ int main()
     int64_t coff = 2;
     int64_t cmpRatio = 4;
     int64_t cacheMode = 1; // 1: 连续buffer (LINEAR_BUFFER)
+    int64_t quantMode = 1; // 1: A8W8_A_HIFP8_PER_TENSOR_W_HIFP8_PER_CHANNEL
     int64_t blockSize = 128;
 
     int64_t Smax = S;
@@ -140,12 +142,13 @@ int main()
     std::vector<int64_t> wgateShape = {coffD, hiddenSize};
     std::vector<int64_t> stateCacheShape = {blockNum, blockSize, 2 * coffD};
     std::vector<int64_t> apeShape = {cmpRatio, coffD};
+    std::vector<int64_t> xDescaleShape = {1};
+    std::vector<int64_t> wkvDescaleShape = {coffD};
+    std::vector<int64_t> wgateDescaleShape = {coffD};
     std::vector<int64_t> stateBlockTableShape = {B, maxBlockNumPerBatch};
     std::vector<int64_t> startPosShape = {B};
     int64_t Sr = (S + cmpRatio - 1) / cmpRatio;
     std::vector<int64_t> cmpKvShape = {B, Sr, headDim};
-    std::vector<int64_t> softmaxScoreShape = {B, Sr, coff * cmpRatio, headDim};
-    std::vector<int64_t> kvShape = {B, Sr, coff * cmpRatio, headDim};
 
     // 3. 构造 host 数据
     int64_t xSize = GetShapeSize(xShape);
@@ -155,21 +158,20 @@ int main()
     int64_t apeSize = GetShapeSize(apeShape);
     int64_t cmpKvSize = GetShapeSize(cmpKvShape);
 
-    std::vector<bfloat16> xHostData(xSize, bfloat16(0.1f));
-    std::vector<bfloat16> wkvHostData(wkvSize, bfloat16(0.1f));
-    std::vector<bfloat16> wgateHostData(wgateSize, bfloat16(0.1f));
+    std::vector<HiFloat8> xHostData(xSize, HiFloat8(0.1f));
+    std::vector<HiFloat8> wkvHostData(wkvSize, HiFloat8(0.1f));
+    std::vector<HiFloat8> wgateHostData(wgateSize, HiFloat8(0.1f));
     std::vector<float_t> stateCacheHostData(stateCacheSize, 0.1f);
     std::vector<float_t> apeHostData(apeSize, 0.1f);
+    std::vector<float_t> xDescaleHostData = {0.5f};
+    std::vector<float_t> wkvDescaleHostData(coffD, 0.1f);
+    std::vector<float_t> wgateDescaleHostData(coffD, 0.1f);
     std::vector<int32_t> stateBlockTableHostData;
     for (int64_t i = 0; i < B * maxBlockNumPerBatch; i++) {
         stateBlockTableHostData.push_back(static_cast<int32_t>(i + 1));
     }
     std::vector<int32_t> startPosHostData(B, 0);
     std::vector<bfloat16> cmpKvHostData(cmpKvSize, bfloat16(0.0f));
-    int64_t softmaxScoreSize = GetShapeSize(softmaxScoreShape);
-    int64_t kvSize = GetShapeSize(kvShape);
-    std::vector<float_t> softmaxScoreHostData(softmaxScoreSize, 0.0f);
-    std::vector<float_t> kvHostData(kvSize, 0.0f);
 
     // 4. 创建 aclTensor
     void* xDeviceAddr = nullptr;
@@ -177,33 +179,43 @@ int main()
     void* wgateDeviceAddr = nullptr;
     void* stateCacheDeviceAddr = nullptr;
     void* apeDeviceAddr = nullptr;
+    void* xDescaleDeviceAddr = nullptr;
+    void* wkvDescaleDeviceAddr = nullptr;
+    void* wgateDescaleDeviceAddr = nullptr;
     void* stateBlockTableDeviceAddr = nullptr;
     void* startPosDeviceAddr = nullptr;
     void* cmpKvDeviceAddr = nullptr;
-    void* softmaxScoreDeviceAddr = nullptr;
-    void* kvDeviceAddr = nullptr;
 
     aclTensor* x = nullptr;
     aclTensor* wkv = nullptr;
     aclTensor* wgate = nullptr;
     aclTensor* stateCacheRef = nullptr;
     aclTensor* ape = nullptr;
+    aclTensor* xDescale = nullptr;
+    aclTensor* wkvDescale = nullptr;
+    aclTensor* wgateDescale = nullptr;
     aclTensor* stateBlockTable = nullptr;
     aclTensor* startPos = nullptr;
     aclTensor* cmpKvOut = nullptr;
-    aclTensor* softmaxScoreOut = nullptr;
-    aclTensor* kvOut = nullptr;
 
-    ret = CreateAclTensor(xHostData, xShape, &xDeviceAddr, aclDataType::ACL_BF16, &x);
+    ret = CreateAclTensor(xHostData, xShape, &xDeviceAddr, aclDataType::ACL_HIFLOAT8, &x);
     CHECK_RET(ret == ACL_SUCCESS, nullptr, ret);
-    ret = CreateAclTensor(wkvHostData, wkvShape, &wkvDeviceAddr, aclDataType::ACL_BF16, &wkv);
+    ret = CreateAclTensor(wkvHostData, wkvShape, &wkvDeviceAddr, aclDataType::ACL_HIFLOAT8, &wkv);
     CHECK_RET(ret == ACL_SUCCESS, nullptr, ret);
-    ret = CreateAclTensor(wgateHostData, wgateShape, &wgateDeviceAddr, aclDataType::ACL_BF16, &wgate);
+    ret = CreateAclTensor(wgateHostData, wgateShape, &wgateDeviceAddr, aclDataType::ACL_HIFLOAT8, &wgate);
     CHECK_RET(ret == ACL_SUCCESS, nullptr, ret);
     ret = CreateAclTensor(stateCacheHostData, stateCacheShape, &stateCacheDeviceAddr, aclDataType::ACL_FLOAT,
                           &stateCacheRef);
     CHECK_RET(ret == ACL_SUCCESS, nullptr, ret);
     ret = CreateAclTensor(apeHostData, apeShape, &apeDeviceAddr, aclDataType::ACL_FLOAT, &ape);
+    CHECK_RET(ret == ACL_SUCCESS, nullptr, ret);
+    ret = CreateAclTensor(xDescaleHostData, xDescaleShape, &xDescaleDeviceAddr, aclDataType::ACL_FLOAT, &xDescale);
+    CHECK_RET(ret == ACL_SUCCESS, nullptr, ret);
+    ret = CreateAclTensor(wkvDescaleHostData, wkvDescaleShape, &wkvDescaleDeviceAddr, aclDataType::ACL_FLOAT,
+                          &wkvDescale);
+    CHECK_RET(ret == ACL_SUCCESS, nullptr, ret);
+    ret = CreateAclTensor(wgateDescaleHostData, wgateDescaleShape, &wgateDescaleDeviceAddr, aclDataType::ACL_FLOAT,
+                          &wgateDescale);
     CHECK_RET(ret == ACL_SUCCESS, nullptr, ret);
     ret = CreateAclTensor(stateBlockTableHostData, stateBlockTableShape, &stateBlockTableDeviceAddr,
                           aclDataType::ACL_INT32, &stateBlockTable);
@@ -212,22 +224,15 @@ int main()
     CHECK_RET(ret == ACL_SUCCESS, nullptr, ret);
     ret = CreateAclTensor(cmpKvHostData, cmpKvShape, &cmpKvDeviceAddr, aclDataType::ACL_BF16, &cmpKvOut);
     CHECK_RET(ret == ACL_SUCCESS, nullptr, ret);
-    ret = CreateAclTensor(softmaxScoreHostData, softmaxScoreShape, &softmaxScoreDeviceAddr, aclDataType::ACL_FLOAT,
-                          &softmaxScoreOut);
-    CHECK_RET(ret == ACL_SUCCESS, nullptr, ret);
-    ret = CreateAclTensor(kvHostData, kvShape, &kvDeviceAddr, aclDataType::ACL_FLOAT, &kvOut);
-    CHECK_RET(ret == ACL_SUCCESS, nullptr, ret);
 
-    // 5. 调用 aclnnCompressorGetWorkspaceSize
+    // 5. 调用 aclnnQuantCompressorGetWorkspaceSize
     uint64_t workspaceSize = 0;
     aclOpExecutor* executor = nullptr;
 
-    bool gradEnabled = false;
-
-    ret = aclnnCompressorGetWorkspaceSize(x, wkv, wgate, stateCacheRef, ape, stateBlockTable, nullptr, nullptr,
-                                          startPos, cmpRatio, coff, cacheMode, stateCacheStrideDim0, gradEnabled,
-                                          cmpKvOut, softmaxScoreOut, kvOut, &workspaceSize, &executor);
-    CHECK_RET(ret == ACL_SUCCESS, "aclnnCompressorGetWorkspaceSize", ret);
+    ret = aclnnQuantCompressorGetWorkspaceSize(x, wkv, wgate, stateCacheRef, ape, xDescale, wkvDescale, wgateDescale,
+                                               stateBlockTable, nullptr, nullptr, startPos, quantMode, cmpRatio, coff,
+                                               cacheMode, stateCacheStrideDim0, cmpKvOut, &workspaceSize, &executor);
+    CHECK_RET(ret == ACL_SUCCESS, "aclnnQuantCompressorGetWorkspaceSize", ret);
 
     // 6. 申请 workspace
     void* workspaceAddr = nullptr;
@@ -236,16 +241,16 @@ int main()
         CHECK_RET(ret == ACL_SUCCESS && workspaceAddr != nullptr, "allocate workspace", ret == ACL_SUCCESS ? -1 : ret);
     }
 
-    // 7. 调用 aclnnCompressor
-    ret = aclnnCompressor(workspaceAddr, workspaceSize, executor, stream);
-    CHECK_RET(ret == ACL_SUCCESS, "aclnnCompressor", ret);
+    // 7. 调用 aclnnQuantCompressor
+    ret = aclnnQuantCompressor(workspaceAddr, workspaceSize, executor, stream);
+    CHECK_RET(ret == ACL_SUCCESS, "aclnnQuantCompressor", ret);
 
     // 8. 同步等待
     ret = aclrtSynchronizeStream(stream);
     CHECK_RET(ret == ACL_SUCCESS, "aclrtSynchronizeStream", ret);
 
     // 9. 获取输出
-    LOG_PRINT("Compressor execution succeeded.\n");
+    LOG_PRINT("QuantCompressor execution succeeded.\n");
     PrintBf16Result(cmpKvShape, &cmpKvDeviceAddr);
 
     // 10. 释放资源
@@ -254,22 +259,24 @@ int main()
     aclDestroyTensor(wgate);
     aclDestroyTensor(stateCacheRef);
     aclDestroyTensor(ape);
+    aclDestroyTensor(xDescale);
+    aclDestroyTensor(wkvDescale);
+    aclDestroyTensor(wgateDescale);
     aclDestroyTensor(stateBlockTable);
     aclDestroyTensor(startPos);
     aclDestroyTensor(cmpKvOut);
-    aclDestroyTensor(softmaxScoreOut);
-    aclDestroyTensor(kvOut);
 
     aclrtFree(xDeviceAddr);
     aclrtFree(wkvDeviceAddr);
     aclrtFree(wgateDeviceAddr);
     aclrtFree(stateCacheDeviceAddr);
     aclrtFree(apeDeviceAddr);
+    aclrtFree(xDescaleDeviceAddr);
+    aclrtFree(wkvDescaleDeviceAddr);
+    aclrtFree(wgateDescaleDeviceAddr);
     aclrtFree(stateBlockTableDeviceAddr);
     aclrtFree(startPosDeviceAddr);
     aclrtFree(cmpKvDeviceAddr);
-    aclrtFree(softmaxScoreDeviceAddr);
-    aclrtFree(kvDeviceAddr);
     if (workspaceSize > 0) {
         aclrtFree(workspaceAddr);
     }

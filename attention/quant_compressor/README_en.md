@@ -229,7 +229,7 @@ English | [简体中文](./README.md)
 
 - Dimension meanings of the x parameter: B (Batch Size) indicates the batch size of the input sample, S (Sequence Length) indicates the sequence length of the input sample, H (Head Size) indicates the size of the hidden layer, D (Head Dim) indicates the smallest unit size of the hidden layer, and T indicates the cumulative sum of the sequence lengths of input samples across all batches.
 - Input shape restrictions:
-    - state\_cache supports the input shape [block_num,block_size,2\*coff\*D], with block_num>0 required. When cache_mode=2, block_size >= coff * cmp_ratio + S - 1 must be satisfied.
+    - state\_cache supports the input shape [block_num,block_size,2\*coff\*D], with block_num>0 required.
     - If the dimensions of x adopt BS axis merging, that is, the input shape of x is [T,H]:
         - The input shape of cu\_seqlens must be [B+1,]. Each element in this parameter indicates the total number of tokens in the current batch and all previous batches, that is, the prefix sum. Therefore, the value of each element must be greater than or equal to that of the previous element, the first element must be 0, and the last element must be T.
         - seqused supports the input shape [B,]. The number of valid tokens in each batch must be less than or equal to the corresponding Sequence Length, that is, seqused[n] <= cu\_seqlens[n+1] - cu\_seqlens[n], and not less than 0.
@@ -240,6 +240,10 @@ English | [简体中文](./README.md)
         - seqused supports the input shape [B,]. The number of valid tokens in each batch must be less than or equal to the corresponding Sequence Length, that is, seqused[n] <= S, and not less than 0.
         - When cache_mode=1, state\_block\_table supports the input shape [B,ceil(Smax/block_size)]. Smax is the largest Sequence Length in each batch, that is, Smax=max(start\_pos)+S. When cache_mode=2, state\_block\_table supports the input shape [B].
         - cmp\_kv has the output shape [B,ceil(S/cmp_ratio),D]: (compressed_tokens+pad0) + (compressed_tokens+pad1) + ...  + (compressed_tokens+padN).
+- state_cache write policy:
+  - cache_mode=1: all valid tokens of the current call are written according to the logical blocks of state_block_table.
+  - cache_mode=2: Only valid tokens from the current call are written. If seqused is omitted, the sequence length of each batch is used.
+    - The sequence, including history, is divided into groups of cmp_ratio tokens. The final partial group is written. When coff=2, new tokens in the last complete group are also written.
 - Valid output range: compressed_tokens[n]=(start_pos[n]+Seqlen[n])/cmp_ratio-start_pos[n]/cmp_ratio, where Seqlen indicates the number of valid tokens in each batch. For the BSH layout, the valid results of each batch occupy the first compressed_tokens[n] rows; for the TH layout, valid results are concatenated in batch order and the total valid range is the first sum(compressed_tokens[n]) rows. The remaining tail rows in the allocated capacity are not written by the operator.
 - Input value range restrictions:
   - This interface supports generalization of B and S, with the following scenario restrictions:
@@ -285,11 +289,7 @@ English | [简体中文](./README.md)
   - quant_mode is 1 (A8W8_A_HIFP8_PER_TENSOR_W_HIFP8_PER_CHANNEL). In this case, x_descale, wkv_descale, and wgate_descale are required inputs.
   - D of 128/512 is supported.
   - H from 1K to 10K, aligned to 512, is supported.
-  - block_size from 1 to 1024 is supported.
-  - The following three typical combination scenarios are supported:
-      - C4A: D=512, coff=2, cmp_ratio=4;
-      - C4Li: D=128, coff=2, cmp_ratio=4;
-      - C128A: D=512, coff=1, cmp_ratio=128.
+  - block_size supports values from 1 to 1024. When cache_mode=2, `block_size >= S + coff * cmp_ratio - 1` is required. For TH, S is the maximum sequence length across batches.
 - Deterministic computation and batch consistency:
   - Deterministic implementation by default. Multiple calls with the same input produce the same result.
   - Set ACL_OPT_DETERMINISTIC to 3 through aclrtSetSysParamOpt() to enable batch consistency. After it is enabled, the computation result is independent of the batch size and position.
@@ -298,5 +298,5 @@ English | [简体中文](./README.md)
 
 | Calling Method | Sample Code | Description |
 | ------- | ------- | ---- |
-| aclnn API | [test_aclnn_quant_compressor](./examples/arch35/test_aclnn_quant_compressor.cpp) | Calls the QuantCompressor operator through the [aclnnQuantCompressor](docs/aclnnQuantCompressor_en.md) interface. |
+| aclnn API | [test_aclnn_quant_compressor](./examples/test_aclnn_quant_compressor.cpp) | Calls the QuantCompressor operator through the [aclnnQuantCompressor](docs/aclnnQuantCompressor_en.md) interface. |
 | PyTorch API | - | Calls the QuantCompressor operator through the [quant_compressor](docs/torchapi_quant_compressor_en.md) interface. |

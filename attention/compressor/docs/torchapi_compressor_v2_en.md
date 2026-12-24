@@ -168,23 +168,29 @@ cann_ops_transformer.compressor_v2(
 - The value range of the state_block_table elements is [0, block_num), where block_num is the size of dimension 0 of state_cache. Element values are directly used as block indexes of state_cache. Out-of-range values cause invalid memory access. When the element value is 0: for cache_mode=1 (contiguous buffer), the write operation to state_cache skips this position; for cache_mode=2 (circular buffer), neither read nor write operations skip this position. The operator does not check for duplicates. The caller must ensure the uniqueness of element values: for cache_mode=1, the element value 0 is an "unallocated" sentinel value and can appear multiple times, while non-zero values must be globally unique; for cache_mode=2, 0 is a valid physical block number, and all element values must be globally unique. Duplicates cause multiple logical blocks/batches to write to the same physical block area, resulting in data overwrite in state_cache.
 - state_cache write policy:
   - cache_mode=1: all valid tokens of the current call are written according to the logical blocks of state_block_table.
-  - cache_mode=2: the last min(seqused, block_size) tokens of the current input are refreshed (seqused defaults to each batch's sequence length).
+  - cache_mode=2: Only valid tokens from the current call are written. If seqused is omitted, the sequence length of each batch is used.
+    <!-- npu="950,960" id10 -->
+    - <term>Ascend 960DT products</term> and <term>Ascend 950PR&950DT products</term>:
+      - With ape, the sequence, including history, is divided into groups of cmp_ratio tokens. The final partial group is written. When coff=2, new tokens in the last complete group are also written.
+      - Without ape, the last `min(seqused, block_size)` valid tokens are written.
+    <!-- end id10 -->
+    <!-- npu="A3,910b" id11 -->
+    - <term>Atlas A3 products</term> and <term>Atlas A2 products</term>: With or without ape, the last `min(seqused, block_size)` valid tokens are written.
+    <!-- end id11 -->
 - D of 128/512 is supported.
 - H in the range 1K-10K is supported and must be aligned to 512.
-- block_size in the range 1-1024 is supported; when cache_mode=2, block_size >= coff * cmp_ratio - 1 is required.
-- The following three typical combination use cases are supported:
-  - C4A: D=512, coff=2, cmp_ratio=4;
-  - C4Li: D=128, coff=2, cmp_ratio=4;
-  - C128A: D=512, coff=1, cmp_ratio=128.
+- block_size in the range 1-1024 is supported.
 
 <!-- npu="A3,910b" id9 -->
 - <term>Atlas A3 products</term>, <term>Atlas A2 products</term>:
   - cmp_ratio supports only 2/4/8/16/32/64/128.
-  - cache_mode=2 supports only coff=1.
+  - cache_mode=2 supports only coff=1 and requires `block_size >= cmp_ratio - 1`.
 <!-- end id9 -->
 
-<!-- npu="950" id8 -->
-- <term>Ascend 950PR&950DT products</term>: when ape is passed, the compression-tail window [alignDown(start_pos + seqused, cmp_ratio) - (coff - 1) \* cmp_ratio, start_pos + seqused) is kept, and block_size >= S + coff * cmp_ratio - 1 is required.
+<!-- npu="950,960" id8 -->
+- <term>Ascend 960DT products</term> and <term>Ascend 950PR&950DT products</term>:
+  - When cache_mode=2 and ape is provided, `block_size >= S + coff * cmp_ratio - 1` is required. For TH, S is the maximum sequence length across batches.
+  - When cache_mode=2 and ape is omitted, `block_size >= coff * cmp_ratio - 1` is required.
 <!-- end id8 -->
 
 ## Determinism/Batch Consistency

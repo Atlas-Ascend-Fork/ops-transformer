@@ -186,14 +186,14 @@ cann_ops_transformer.quant_compressor(
     </div>
 - This interface supports setting B, S, and T to 0. That is, input parameters whose shapes are related to the B, S, and T values allow empty tensors, while other input parameters do not support empty tensors. In this use case, state_cache is not updated, and the output cmp_kv is an empty tensor.
 - The value range of state_block_table elements is [0, block_num), where block_num is the size of the 0th dimension of state_cache. Element values are directly used as the block indices of state_cache, and out-of-range values cause illegal memory access. When an element value is 0: in cache_mode=1 (continuous buffer), the state_cache write operation skips this position; in cache_mode=2 (cyclic buffer), neither read nor write operations skip it. The operator does not check for duplicates. The caller must ensure the uniqueness of element values: in cache_mode=1, the element value 0 is the "unallocated" sentinel value and can appear repeatedly, while non-zero values must be globally unique; in cache_mode=2, 0 is a valid physical block ID, and all element values must be globally unique. Duplicates cause multiple logical blocks/batches to write to the same physical block area, corrupting state_cache data.
+- state_cache write policy:
+  - cache_mode=1: all valid tokens of the current call are written according to the logical blocks of state_block_table.
+  - cache_mode=2: Only valid tokens from the current call are written. If seqused is omitted, the sequence length of each batch is used.
+    - The sequence, including history, is divided into groups of cmp_ratio tokens. The final partial group is written. When coff=2, new tokens in the last complete group are also written.
 - D supports 128/512.
 - H supports 1K-10K and must be 512-aligned.
-- block_size supports 1-1024.
+- block_size supports values from 1 to 1024. When cache_mode=2, `block_size >= S + coff * cmp_ratio - 1` is required. For TH, S is the maximum sequence length across batches.
 - quant_mode is set to 1 (A8W8_A_HIFP8_PER_TENSOR_W_HIFP8_PER_CHANNEL). In this case, x_descale, wkv_descale, and wgate_descale are required inputs, where x_descale has a shape of [1,] (per-tensor scaling) and wkv_descale and wgate_descale have a shape of [coff\*D,] (per-channel scaling).
-- The following three typical combination use cases are supported:
-  - C4A: D=512, coff=2, cmp_ratio=4;
-  - C4Li: D=128, coff=2, cmp_ratio=4;
-  - C128A: D=512, coff=1, cmp_ratio=128.
 
 ## Deterministic Computation
 
