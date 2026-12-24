@@ -328,9 +328,8 @@ class Buffer:
         通信上下文（URMA 连接 + workspace，行为对齐 ElasticBuffer 的资源池）；
         没有可用条目时新建。前一个 Buffer 需已 destroy() 才会归还池中。
 
-        workspace_bytes 可显式指定申请的 workspace 容量（须 >= 当前 shape 的
-        workspace_requirement）；批量场景可传入全用例最大值，使不同 shape 共用
-        同一大容量上下文，避免容量增长导致的重建。
+        workspace_bytes 可显式设置所需的 workspace 空间大小（字节），须不小于
+        当前 shape 的 Buffer.workspace_requirement(...)。
         """
         for var, name in zip(
             (S, H, Hp, K, E, num_ep_ranks), ("S", "H", "Hp", "K", "E", "num_ep_ranks")
@@ -493,11 +492,7 @@ class Buffer:
         weight_dtype: str | torch.dtype = "bf16",
         grad_dtype: str | torch.dtype = "bf16",
     ) -> int:
-        """返回构造该 shape 的 Buffer 所需的最小 workspace 字节数。
-
-        批量场景可对全部用例取最大值，作为 workspace_bytes 传入每个 Buffer，
-        使同一通信域内不同 shape 共用大 workspace 上下文，避免容量增长重建。
-        """
+        """返回构造该 shape 的 Buffer 所需的最小 workspace 字节数，可作为 workspace_bytes 传入。"""
         rank_size = int(num_ep_ranks)
         w = _validate_shape(S, H, Hp, K, E, rank_size)
         gdtype = _normalize_grad_dtype(grad_dtype)

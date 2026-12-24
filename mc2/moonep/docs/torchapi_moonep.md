@@ -153,9 +153,9 @@ Buffer(
 | `weight_dtype` | 可选 | 权重数据类型，决定权重dtype及是否需要FP8 scales；支持`bf16`、`fp16`、`e4m3fn`（对应`FLOAT8_E4M3FN`）、`e5m2`，默认`bf16`。权重scale固定为`torch.float8_e8m0fnu`。 | `str`或`torch.dtype` | - |
 | `grad_dtype` | 可选 | 梯度数据类型，决定`reduce_grad`输入及归并结果的数据类型；支持`bf16`、`fp16`、`fp32`，默认`bf16`。输入梯度dtype须与此处一致。 | `str`或`torch.dtype` | - |
 | `comm_alg` | 可选 | 通信端口策略，仅支持`auto`/`clos_only`，默认`auto`。`auto` 同时使用 FullMesh 和 Clos 端口；`clos_only` 仅使用 Clos 端口。全 EP rank 须取相同值。 | `str` | - |
-| `workspace_bytes` | 可选 | 显式指定申请的 workspace 字节数；缺省按当前 shape 的 `Buffer.workspace_requirement(...)` 计算。须不小于当前shape需求；批量场景可传入全用例需求最大值，使不同shape复用同一大容量上下文，避免后续更大shape触发重建。 | `int` | - |
+| `workspace_bytes` | 可选 | 显式设置所需的 workspace 空间大小（字节）；缺省按当前 shape 的 `Buffer.workspace_requirement(...)` 计算，须不小于当前 shape 需求。 | `int` | - |
 
-**静态方法 `Buffer.workspace_requirement(S, H, Hp, K, E, num_ep_ranks, *, weight_dtype="bf16", grad_dtype="bf16") -> int`**：返回该shape构造Buffer所需的最小workspace字节数；批量场景可先对全部用例取最大值，作为`workspace_bytes`传入。
+**静态方法 `Buffer.workspace_requirement(S, H, Hp, K, E, num_ep_ranks, *, weight_dtype="bf16", grad_dtype="bf16") -> int`**：返回该 shape 构造 Buffer 所需的最小 workspace 字节数，可作为 `workspace_bytes` 传入。
 
 **输出说明**：无返回值，构造`Buffer`实例。构造内含workspace注册，并按`comm_alg`建立URMA连接。ElasticBuffer在首次`dispatch`/`combine`时懒构造。
 

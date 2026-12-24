@@ -155,9 +155,9 @@ Buffer(
 | `weight_dtype` | Optional | Weight data type. Determines the weight dtype and whether FP8 scales are required; supports `bf16`, `fp16`, `e4m3fn` (corresponding to `FLOAT8_E4M3FN`), and `e5m2`. Default `bf16`. Weight scales are always `torch.float8_e8m0fnu`. | `str` or `torch.dtype` | - |
 | `grad_dtype` | Optional | Gradient data type for the inputs and merged result of `reduce_grad`; supports `bf16`, `fp16`, and `fp32`. Default `bf16`. Input gradients must use this dtype. | `str` or `torch.dtype` | - |
 | `comm_alg` | Optional | Communication port strategy. Only `auto`/`clos_only` are supported; default `auto`. `auto` uses both FullMesh and Clos ports; `clos_only` uses only the Clos port. All EP ranks must use the same value. | `str` | - |
-| `workspace_bytes` | Optional | Explicit workspace size in bytes; defaults to `Buffer.workspace_requirement(...)` for the current shape. Must be no smaller than the current shape requirement; batch callers may pass the maximum over all cases so different shapes share one large context without rebuilds. | `int` | - |
+| `workspace_bytes` | Optional | Explicit desired workspace size in bytes; defaults to `Buffer.workspace_requirement(...)` for the current shape. Must be no smaller than the current shape requirement. | `int` | - |
 
-**Static method `Buffer.workspace_requirement(S, H, Hp, K, E, num_ep_ranks, *, weight_dtype="bf16", grad_dtype="bf16") -> int`**: returns the minimum workspace bytes required to construct a Buffer for this shape; batch callers can take the maximum across cases and pass it as `workspace_bytes`.
+**Static method `Buffer.workspace_requirement(S, H, Hp, K, E, num_ep_ranks, *, weight_dtype="bf16", grad_dtype="bf16") -> int`**: returns the minimum workspace bytes required to construct a Buffer for this shape, which can be passed as `workspace_bytes`.
 
 **Return Values**: None. The `Buffer` instance is constructed. Construction registers the workspace and creates the URMA connection according to `comm_alg`. The ElasticBuffer is created lazily on the first `dispatch` or `combine`.
 
