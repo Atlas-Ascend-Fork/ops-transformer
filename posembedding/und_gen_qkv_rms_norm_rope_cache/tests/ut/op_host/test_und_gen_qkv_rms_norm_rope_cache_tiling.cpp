@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <iostream>
+#include <limits>
 #include <vector>
 #include <gtest/gtest.h>
 #include "../../../op_host/und_gen_qkv_rms_norm_rope_cache_tiling.h"
@@ -381,6 +382,15 @@ TEST_F(UndGenQkvRmsNormRopeCacheTiling, tiling_fail_when_num_heads_mismatch_n_di
     ExecuteTestCase(badPara, ge::GRAPH_FAILED);
 }
 
+TEST_F(UndGenQkvRmsNormRopeCacheTiling, tiling_checks_mrope_section_budget)
+{
+    auto valid = BuildTilingContext(7, 1, 8, 1, 1, HEAD_DIM, BLOCK_SIZE, 4096, {32, 16, 16});
+    ExecuteTestCase(valid, ge::GRAPH_SUCCESS);
+    constexpr int64_t maxValue = std::numeric_limits<int64_t>::max();
+    auto invalid = BuildTilingContext(7, 1, 8, 1, 1, HEAD_DIM, BLOCK_SIZE, 4096, {maxValue, maxValue, 0});
+    ExecuteTestCase(invalid, ge::GRAPH_FAILED);
+}
+
 TEST_F(UndGenQkvRmsNormRopeCacheTiling, tiling_fail_when_mrope_section_size_invalid)
 {
     auto para = BuildTilingContext(7, 1, 8, 1, 1, HEAD_DIM, BLOCK_SIZE, 4096, {16, 16});
@@ -391,6 +401,19 @@ TEST_F(UndGenQkvRmsNormRopeCacheTiling, tiling_fail_when_mrope_section_sum_excee
 {
     auto para = BuildTilingContext(7, 1, 8, 1, 1, HEAD_DIM, BLOCK_SIZE, 4096, {32, 32, 32});
     ExecuteTestCase(para, ge::GRAPH_FAILED);
+}
+
+TEST_F(UndGenQkvRmsNormRopeCacheTiling, tiling_requires_finite_positive_norm_eps)
+{
+    auto para = BuildTilingContext(7, 1, 8, 1, 1);
+    ExecuteTestCase(para, ge::GRAPH_SUCCESS);
+    constexpr size_t epsIndex = 3;
+    for (float eps : {std::numeric_limits<float>::quiet_NaN(), std::numeric_limits<float>::infinity(),
+                      -std::numeric_limits<float>::infinity(), 0.0F, -1.0F}) {
+        auto invalid = para;
+        invalid.attrs_[epsIndex] = {"norm_eps", Ops::Transformer::AnyValue::CreateFrom<float>(eps)};
+        ExecuteTestCase(invalid, ge::GRAPH_FAILED);
+    }
 }
 
 TEST_F(UndGenQkvRmsNormRopeCacheTiling, tiling_fail_when_kv_cache_capacity_insufficient)

@@ -13,6 +13,7 @@
  * \brief 公共 tiling：平台信息获取、shape/attr 解析与校验、tiling 入口注册
  */
 
+#include <cmath>
 #include "und_gen_qkv_rms_norm_rope_cache_tiling.h"
 #include "log/log.h"
 #include "tiling/platform/platform_ascendc.h"
@@ -368,10 +369,11 @@ ge::graphStatus UndGenQkvRmsNormRopeCacheTilingBase::CheckAttrsValid()
 
     const float* normEps = attrs->GetFloat(NORM_EPS_ATTR_IDX);
     epsilon_ = (normEps == nullptr) ? 1e-6f : *normEps;
-    OP_CHECK_IF(epsilon_ <= 0.0f,
-                OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context_->GetNodeName(), "norm_eps",
-                                                      std::to_string(epsilon_).c_str(), "norm_eps must be positive"),
-                return ge::GRAPH_FAILED);
+    OP_CHECK_IF(
+        !std::isfinite(epsilon_) || epsilon_ <= 0.0f,
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context_->GetNodeName(), "norm_eps", std::to_string(epsilon_).c_str(),
+                                              "norm_eps must be finite and positive in FLOAT32"),
+        return ge::GRAPH_FAILED);
 
     // mrope_section 为空时退化为 [D/2, 0, 0]，即标准 RoPE（三轴同源）。
     //
@@ -392,20 +394,20 @@ ge::graphStatus UndGenQkvRmsNormRopeCacheTilingBase::CheckAttrsValid()
                     return ge::GRAPH_FAILED);
         const int64_t* sectionData = reinterpret_cast<const int64_t*>(mropeSection->GetData());
         OP_CHECK_NULL_WITH_CONTEXT(context_, sectionData);
-        int64_t sectionSum = 0;
+        int64_t remaining = half;
         for (int64_t i = 0; i < MROPE_AXIS_NUM; ++i) {
-            OP_CHECK_IF(sectionData[i] < 0,
-                        OP_LOGE(context_->GetNodeName(), "mrope_section[%ld] must be non-negative, got %ld.", i,
-                                sectionData[i]),
-                        return ge::GRAPH_FAILED);
+            if (sectionData[i] < 0 || sectionData[i] > remaining) {
+                const std::string reason = "Element " + std::to_string(i) +
+                                           " must be non-negative and the sum must "
+                                           "not exceed headDim/2 (" +
+                                           std::to_string(half) + ").";
+                OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context_->GetNodeName(), "mrope_section",
+                                                      std::to_string(sectionData[i]).c_str(), reason.c_str());
+                return ge::GRAPH_FAILED;
+            }
+            remaining -= sectionData[i];
             mropeSection_[i] = sectionData[i];
-            sectionSum += sectionData[i];
         }
-        OP_CHECK_IF(sectionSum > half,
-                    OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
-                        context_->GetNodeName(), "mrope_section", std::to_string(sectionSum).c_str(),
-                        ("the sum of mrope_section must not exceed headDim/2 (" + std::to_string(half) + ")").c_str()),
-                    return ge::GRAPH_FAILED);
     }
     return ge::GRAPH_SUCCESS;
 }
