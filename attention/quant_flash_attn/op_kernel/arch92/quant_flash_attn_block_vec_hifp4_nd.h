@@ -849,6 +849,9 @@ public:
         WaitFlag<HardEvent::MTE3_V>(EVENT_ID_PSCALE_MTE3_V_PING);
         WaitFlag<HardEvent::MTE3_V>(EVENT_ID_PSCALE_MTE3_V_PONG);
         WaitFlag<HardEvent::MTE3_V>(EVENT_ID_V2_MTE3_V);
+        if constexpr (HAS_MASK) {
+            WaitFlag<HardEvent::V_MTE2>(EVENT_ID_MASK_V_MTE2);
+        }
         if constexpr (FLASH_DECODE) {
             WaitFlag<HardEvent::MTE3_V>(EVENT_ID_FD_SUM_MTE3_V);
             WaitFlag<HardEvent::MTE3_V>(EVENT_ID_FD_MAX_MTE3_V);
@@ -862,6 +865,9 @@ public:
         SetFlag<HardEvent::MTE3_V>(EVENT_ID_PSCALE_MTE3_V_PING);
         SetFlag<HardEvent::MTE3_V>(EVENT_ID_PSCALE_MTE3_V_PONG);
         SetFlag<HardEvent::MTE3_V>(EVENT_ID_V2_MTE3_V);
+        if constexpr (HAS_MASK) {
+            SetFlag<HardEvent::V_MTE2>(EVENT_ID_MASK_V_MTE2);
+        }
         if constexpr (FLASH_DECODE) {
             SetFlag<HardEvent::MTE3_V>(EVENT_ID_FD_SUM_MTE3_V);
             SetFlag<HardEvent::MTE3_V>(EVENT_ID_FD_MAX_MTE3_V);
