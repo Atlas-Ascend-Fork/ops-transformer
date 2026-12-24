@@ -72,7 +72,6 @@ inline constexpr uint32_t kUint32AllBits = 0xffffffffU;
 // Each AIC has two companion AIVs, each owning two query pairs in a Q8 tile.
 inline constexpr uint32_t kAivPerAic = 2U;
 inline constexpr uint32_t kSpecializedHeads = 24U;
-inline constexpr uint32_t kHeadParityCount = 2U;
 inline constexpr uint32_t kKeyIndexSections = 2U;
 // One K256 Fixpipe result consists of four K64 fragments. Keep all dependent
 // widths and strides derived from this transfer geometry, in element units.

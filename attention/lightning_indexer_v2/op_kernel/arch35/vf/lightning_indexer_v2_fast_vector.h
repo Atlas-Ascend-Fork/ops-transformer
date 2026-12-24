@@ -88,15 +88,6 @@ __simd_callee__ inline void AccumulateWrsRow(Reg::RegTensor<float> (&scores)[kWr
     Reg::MulAddDst(scores[kWrsFragment3], qkRow[kWrsFragment3], weight, full);
 }
 
-__simd_callee__ inline void MergeWrsOddHeads(Reg::RegTensor<float> (&scores)[kWrsFragmentCount],
-                                             Reg::RegTensor<float> (&oddScores)[kWrsFragmentCount], Reg::MaskReg& full)
-{
-    Reg::Add(scores[0], scores[0], oddScores[0], full);
-    Reg::Add(scores[1], scores[1], oddScores[1], full);
-    Reg::Add(scores[kWrsFragment2], scores[kWrsFragment2], oddScores[kWrsFragment2], full);
-    Reg::Add(scores[kWrsFragment3], scores[kWrsFragment3], oddScores[kWrsFragment3], full);
-}
-
 __simd_callee__ inline void StoreWrsRow(__ubuf__ float* destination, Reg::RegTensor<float> (&scores)[kWrsFragmentCount],
                                         Reg::MaskReg& full)
 {
@@ -108,26 +99,18 @@ __simd_callee__ inline void StoreWrsRow(__ubuf__ float* destination, Reg::RegTen
 
 // Keep both consumers on the same FP32 accumulation and tail-row rounding order.
 // Each AIV processes two queries; their four fragments remain live in this VF.
-template <bool SPLIT_FIRST_ROW, bool SPLIT_SECOND_ROW, uint32_t HEADS>
+template <uint32_t HEADS>
 __simd_callee__ inline void AccumulateWrsPair(__ubuf__ float* qk, __ubuf__ float* weights,
                                               Reg::RegTensor<float> (&firstScores)[kWrsFragmentCount],
                                               Reg::RegTensor<float> (&secondScores)[kWrsFragmentCount],
                                               Reg::MaskReg& full, uint32_t runtimeHeads, uint32_t queryHeadStride)
 {
     const uint32_t headCount = HEADS == 0U ? runtimeHeads : HEADS;
-    Reg::RegTensor<float> firstQk[kWrsFragmentCount], secondQk[kWrsFragmentCount], firstOdd[kWrsFragmentCount],
-        secondOdd[kWrsFragmentCount];
+    Reg::RegTensor<float> firstQk[kWrsFragmentCount], secondQk[kWrsFragmentCount];
     Reg::RegTensor<float> firstWeight, secondWeight;
-    if constexpr (SPLIT_SECOND_ROW) {
-        liV2Vector1::DuplicateZero(secondOdd, full);
-    }
-    if constexpr (SPLIT_FIRST_ROW) {
-        liV2Vector1::DuplicateZero(firstOdd, full);
-    }
     liV2Vector1::DuplicateZero(firstScores, full);
     liV2Vector1::DuplicateZero(secondScores, full);
     for (uint16_t head = 0; head < static_cast<uint16_t>(headCount); ++head) {
-        const uint16_t headParity = head % kHeadParityCount;
         const uint64_t base = static_cast<uint64_t>(head) * kWrsHeadStride;
         Reg::LoadAlign<float, Reg::LoadDist::DIST_BRC_B32>(firstWeight, weights + head);
         Reg::LoadAlign<float, Reg::LoadDist::DIST_BRC_B32>(secondWeight, weights + kHeads + head);
@@ -135,36 +118,20 @@ __simd_callee__ inline void AccumulateWrsPair(__ubuf__ float* qk, __ubuf__ float
         LoadWrsRow(secondQk, qk + base + queryHeadStride * kWrsHeadStride);
         ReluWrsRow(firstQk, full);
         ReluWrsRow(secondQk, full);
-        // Tail queries retain separate even/odd-head sums to match mainline rounding.
-        if (SPLIT_FIRST_ROW && headParity) {
-            AccumulateWrsRow(firstOdd, firstQk, firstWeight, full);
-        } else {
-            AccumulateWrsRow(firstScores, firstQk, firstWeight, full);
-        }
-        if (SPLIT_SECOND_ROW && headParity) {
-            AccumulateWrsRow(secondOdd, secondQk, secondWeight, full);
-        } else {
-            AccumulateWrsRow(secondScores, secondQk, secondWeight, full);
-        }
-    }
-    if constexpr (SPLIT_FIRST_ROW) {
-        MergeWrsOddHeads(firstScores, firstOdd, full);
-    }
-    if constexpr (SPLIT_SECOND_ROW) {
-        MergeWrsOddHeads(secondScores, secondOdd, full);
+        AccumulateWrsRow(firstScores, firstQk, firstWeight, full);
+        AccumulateWrsRow(secondScores, secondQk, secondWeight, full);
     }
 }
 
 // Preserve the bank-plane addressing and the original sequential FP32
 // fused accumulation over valid heads. All eight fragments stay live.
-template <bool SPLIT_FIRST_ROW = false, bool SPLIT_SECOND_ROW = false, uint32_t HEADS = 0U>
+template <uint32_t HEADS = 0U>
 __simd_vf__ inline void RunBankPlaneWrs(__ubuf__ float* qk, __ubuf__ float* weights, __ubuf__ float* score,
                                         uint32_t runtimeHeads = kHeads, uint32_t queryHeadStride = kHeads)
 {
     auto full = Reg::CreateMask<float, Reg::MaskPattern::ALL>();
     Reg::RegTensor<float> firstScores[kWrsFragmentCount], secondScores[kWrsFragmentCount];
-    AccumulateWrsPair<SPLIT_FIRST_ROW, SPLIT_SECOND_ROW, HEADS>(qk, weights, firstScores, secondScores, full,
-                                                                runtimeHeads, queryHeadStride);
+    AccumulateWrsPair<HEADS>(qk, weights, firstScores, secondScores, full, runtimeHeads, queryHeadStride);
     StoreWrsRow(score, firstScores, full);
     StoreWrsRow(score + kFixTile, secondScores, full);
 }

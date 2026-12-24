@@ -67,12 +67,9 @@ __aicore__ inline void UIntToFloatReturnValue(const LocalTensor<float>& out_, co
 
 // uint32 out
 __simd_callee__ inline void ReduceSumFinalize(AscendC::Reg::RegTensor<float> (&regSum0)[2],
-                                              AscendC::Reg::RegTensor<float> (&regSum1)[2],
                                               AscendC::Reg::MaskReg& maskAllB32, FloatSortConstCtx<float>& fp32Ctx,
                                               __ubuf__ uint32_t* out_)
 {
-    AscendC::Reg::Add(regSum0[0], regSum0[0], regSum1[0], maskAllB32);
-    AscendC::Reg::Add(regSum0[1], regSum0[1], regSum1[1], maskAllB32);
     AscendC::Reg::RegTensor<uint32_t> regOut[2];
     FloatX2ToSortableKey<float>(regOut[0], regOut[1], regSum0[0], regSum0[1], fp32Ctx, maskAllB32);
 
@@ -97,70 +94,9 @@ __simd_callee__ inline void ReduceSum2Finalize(AscendC::Reg::RegTensor<float> (&
 }
 
 template <typename QK_T>
-__simd_callee__ inline void ReduceSumLoopBodyEven(AscendC::Reg::RegTensor<float> (&regQK)[2],
-                                                  AscendC::Reg::RegTensor<float>& regwBrc,
-                                                  AscendC::Reg::RegTensor<float>& regW,
-                                                  AscendC::Reg::RegTensor<float> (&regSum0)[2],
-                                                  AscendC::Reg::RegTensor<float> (&regSum1)[2],
-                                                  AscendC::Reg::MaskReg& maskAllB32, __ubuf__ QK_T* qk_,
-                                                  const uint32_t qkVLStride, const int gSize)
-{
-    constexpr static Reg::CastTrait castTraitInt32ToFP32 = {Reg::RegLayout::UNKNOWN, Reg::SatMode::NO_SAT,
-                                                            Reg::MaskMergeMode::ZEROING, RoundMode::CAST_ROUND};
-
-    for (uint16_t i = (uint16_t)(0); i < (uint16_t)(gSize); i += 2) {
-        Reg::LoadAlign<float>(regQK[0], qk_ + 128 * i);
-        Reg::LoadAlign<float>(regQK[1], qk_ + 128 * i + qkVLStride);
-
-        BroadcastLane(regwBrc, regW, i);
-        WeightedAccum(regSum0, regQK, regwBrc, maskAllB32);
-
-        Reg::LoadAlign<float>(regQK[0], qk_ + 128 * i + 128);
-        Reg::LoadAlign<float>(regQK[1], qk_ + 128 * i + 128 + qkVLStride);
-
-        BroadcastLane(regwBrc, regW, i + 1);
-        WeightedAccum(regSum1, regQK, regwBrc, maskAllB32);
-    }
-}
-
-template <typename QK_T>
-__simd_callee__ inline void ReduceSumLoopBodyOdd(AscendC::Reg::RegTensor<float> (&regQK)[2],
-                                                 AscendC::Reg::RegTensor<float>& regwBrc,
-                                                 AscendC::Reg::RegTensor<float>& regW,
-                                                 AscendC::Reg::RegTensor<float> (&regSum0)[2],
-                                                 AscendC::Reg::RegTensor<float> (&regSum1)[2],
-                                                 AscendC::Reg::MaskReg& maskAllB32, __ubuf__ QK_T* qk_,
-                                                 const uint32_t qkVLStride, const int gSize)
-{
-    constexpr static Reg::CastTrait castTraitInt32ToFP32 = {Reg::RegLayout::UNKNOWN, Reg::SatMode::NO_SAT,
-                                                            Reg::MaskMergeMode::ZEROING, RoundMode::CAST_ROUND};
-
-    uint16_t i = 0;
-    for (; i + 1 < (uint16_t)(gSize); i += 2) {
-        Reg::LoadAlign<float>(regQK[0], qk_ + 128 * i);
-        Reg::LoadAlign<float>(regQK[1], qk_ + 128 * i + qkVLStride);
-
-        BroadcastLane(regwBrc, regW, i);
-        WeightedAccum(regSum0, regQK, regwBrc, maskAllB32);
-
-        Reg::LoadAlign<float>(regQK[0], qk_ + 128 * i + 128);
-        Reg::LoadAlign<float>(regQK[1], qk_ + 128 * i + 128 + qkVLStride);
-
-        BroadcastLane(regwBrc, regW, i + 1);
-        WeightedAccum(regSum1, regQK, regwBrc, maskAllB32);
-    }
-
-    const uint16_t tailIdx = (uint16_t)(gSize - 1);
-    Reg::LoadAlign<float>(regQK[0], qk_ + 128 * tailIdx);
-    Reg::LoadAlign<float>(regQK[1], qk_ + 128 * tailIdx + qkVLStride);
-    BroadcastLane(regwBrc, regW, tailIdx);
-    WeightedAccum(regSum0, regQK, regwBrc, maskAllB32);
-}
-
-template <typename QK_T>
 __simd_callee__ inline void ReduceSum2LoopBody(
     AscendC::Reg::RegTensor<float> (&regQK0)[2], AscendC::Reg::RegTensor<float> (&regQK1)[2],
-    AscendC::Reg::RegTensor<float> (&regwBrc)[2], AscendC::Reg::RegTensor<float> (&regW)[2],
+    AscendC::Reg::RegTensor<float> (&regwBrc)[2], AscendC::Reg::RegTensor<float> (&regW)[1],
     AscendC::Reg::RegTensor<float> (&regSum0)[2], AscendC::Reg::RegTensor<float> (&regSum1)[2],
     AscendC::Reg::MaskReg& maskAllB32, __ubuf__ QK_T* qk0_, __ubuf__ QK_T* qk1_, const uint32_t qkVLStride,
     __ubuf__ float* brcWeight_, const int gSize)
@@ -192,56 +128,6 @@ __simd_callee__ inline void ReduceSum2LoopBody(
     }
 }
 
-template <typename QK_T>
-__simd_callee__ inline void MulWeightAndReduceSumEvenVF(__ubuf__ uint32_t* out_, __ubuf__ QK_T* qk_,
-                                                        const uint32_t qkVLStride, __ubuf__ float* weight_,
-                                                        const int gSize)
-{
-    AscendC::Reg::RegTensor<float> regwBrc;
-    AscendC::Reg::RegTensor<float> regQK[2];
-    AscendC::Reg::RegTensor<float> regW;
-    AscendC::Reg::RegTensor<float> regSum0[2];
-    AscendC::Reg::RegTensor<float> regSum1[2];
-    AscendC::Reg::MaskReg maskAllB32 = AscendC::Reg::CreateMask<float, AscendC::Reg::MaskPattern::ALL>();
-
-    FloatSortConstCtx<float> fp32Ctx;
-    InitFloatSortConstCtx(fp32Ctx, maskAllB32);
-
-    AscendC::Reg::LoadAlign<float, AscendC::Reg::LoadDist::DIST_NORM>(regW, weight_);
-
-    DuplicateZero(regSum0, maskAllB32);
-    DuplicateZero(regSum1, maskAllB32);
-
-    ReduceSumLoopBodyEven<QK_T>(regQK, regwBrc, regW, regSum0, regSum1, maskAllB32, qk_, qkVLStride, gSize);
-
-    ReduceSumFinalize(regSum0, regSum1, maskAllB32, fp32Ctx, out_);
-}
-
-template <typename QK_T>
-__simd_callee__ inline void MulWeightAndReduceSumOddVF(__ubuf__ uint32_t* out_, __ubuf__ QK_T* qk_,
-                                                       const uint32_t qkVLStride, __ubuf__ float* weight_,
-                                                       const int gSize)
-{
-    AscendC::Reg::RegTensor<float> regwBrc;
-    AscendC::Reg::RegTensor<float> regQK[2];
-    AscendC::Reg::RegTensor<float> regW;
-    AscendC::Reg::RegTensor<float> regSum0[2];
-    AscendC::Reg::RegTensor<float> regSum1[2];
-    AscendC::Reg::MaskReg maskAllB32 = AscendC::Reg::CreateMask<float, AscendC::Reg::MaskPattern::ALL>();
-
-    FloatSortConstCtx<float> fp32Ctx;
-    InitFloatSortConstCtx(fp32Ctx, maskAllB32);
-
-    AscendC::Reg::LoadAlign<float, AscendC::Reg::LoadDist::DIST_NORM>(regW, weight_);
-
-    DuplicateZero(regSum0, maskAllB32);
-    DuplicateZero(regSum1, maskAllB32);
-
-    ReduceSumLoopBodyOdd<QK_T>(regQK, regwBrc, regW, regSum0, regSum1, maskAllB32, qk_, qkVLStride, gSize);
-
-    ReduceSumFinalize(regSum0, regSum1, maskAllB32, fp32Ctx, out_);
-}
-
 // float in uint32 out
 template <typename QK_T>
 __simd_vf__ inline void MulWeightAndReduceSum2(__ubuf__ uint32_t* out0_, __ubuf__ uint32_t* out1_, uint32_t outStride,
@@ -251,7 +137,7 @@ __simd_vf__ inline void MulWeightAndReduceSum2(__ubuf__ uint32_t* out0_, __ubuf_
 {
     AscendC::Reg::RegTensor<float> regwBrc[2];
     AscendC::Reg::RegTensor<float> regQK0[2], regQK1[2];
-    AscendC::Reg::RegTensor<float> regW[2];
+    AscendC::Reg::RegTensor<float> regW[1];
 
     AscendC::Reg::RegTensor<float> regSum0[2], regSum1[2];
     AscendC::Reg::MaskReg maskAllB32 = AscendC::Reg::CreateMask<float, AscendC::Reg::MaskPattern::ALL>();
@@ -260,11 +146,6 @@ __simd_vf__ inline void MulWeightAndReduceSum2(__ubuf__ uint32_t* out0_, __ubuf_
     InitFloatSortConstCtx(fp32Ctx, maskAllB32);
 
     AscendC::Reg::LoadAlign<float, AscendC::Reg::LoadDist::DIST_NORM>(regW[0], weight0_);
-    AscendC::Reg::LoadAlign<float, AscendC::Reg::LoadDist::DIST_NORM>(regW[1], weight1_);
-
-    // regW[0]与weight1混合使用
-    AscendC::Reg::StoreAlign<float, AscendC::Reg::StoreDist::DIST_NORM>(weight1_, regW[1], maskAllB32);
-    AscendC::Reg::LocalMemBar<AscendC::Reg::MemType::VEC_STORE, AscendC::Reg::MemType::VEC_LOAD>();
     DuplicateZero(regSum0, maskAllB32);
     DuplicateZero(regSum1, maskAllB32);
 
@@ -278,11 +159,23 @@ template <typename QK_T>
 __simd_vf__ inline void MulWeightAndReduceSum(__ubuf__ uint32_t* out_, __ubuf__ QK_T* qk_, const uint32_t qkVLStride,
                                               __ubuf__ float* weight_, const int gSize)
 {
-    if (gSize % 2 == 0) {
-        MulWeightAndReduceSumEvenVF<QK_T>(out_, qk_, qkVLStride, weight_, gSize);
-    } else {
-        MulWeightAndReduceSumOddVF<QK_T>(out_, qk_, qkVLStride, weight_, gSize);
+    AscendC::Reg::RegTensor<float> regwBrc;
+    AscendC::Reg::RegTensor<float> regQK[2];
+    AscendC::Reg::RegTensor<float> regSum0[2];
+    AscendC::Reg::MaskReg maskAllB32 = AscendC::Reg::CreateMask<float, AscendC::Reg::MaskPattern::ALL>();
+
+    FloatSortConstCtx<float> fp32Ctx;
+    InitFloatSortConstCtx(fp32Ctx, maskAllB32);
+
+    DuplicateZero(regSum0, maskAllB32);
+    for (uint16_t i = 0; i < static_cast<uint16_t>(gSize); ++i) {
+        Reg::LoadAlign<float>(regQK[0], qk_ + 128 * i);
+        Reg::LoadAlign<float>(regQK[1], qk_ + 128 * i + qkVLStride);
+        BroadcastLane(regwBrc, weight_, i);
+        WeightedAccum(regSum0, regQK, regwBrc, maskAllB32);
     }
+
+    ReduceSumFinalize(regSum0, maskAllB32, fp32Ctx, out_);
 }
 
 template <typename QK_T, typename W_T, typename SCORE_T>

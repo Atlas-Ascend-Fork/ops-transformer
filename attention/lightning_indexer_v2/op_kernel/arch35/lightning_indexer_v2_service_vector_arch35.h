@@ -249,8 +249,7 @@ __aicore__ inline void LightningIndexerV2ServiceVector<Liv2ServiceTraits>::InitV
 template <typename Liv2ServiceTraits>
 __aicore__ inline void LightningIndexerV2ServiceVector<Liv2ServiceTraits>::AllocEventID()
 {
-    SetFlag<HardEvent::V_MTE2>(LIV2_VEC1_V_MTE2_EVENT + 0);
-    SetFlag<HardEvent::V_MTE2>(LIV2_VEC1_V_MTE2_EVENT + 1);
+    SetFlag<HardEvent::V_MTE2>(LIV2_VEC1_V_MTE2_EVENT);
     SetFlag<HardEvent::MTE3_V>(LIV2_VEC1_MTE3_V_EVENT + 0);
     SetFlag<HardEvent::MTE3_V>(LIV2_VEC1_MTE3_V_EVENT + 1);
 
@@ -262,8 +261,7 @@ __aicore__ inline void LightningIndexerV2ServiceVector<Liv2ServiceTraits>::Alloc
 template <typename Liv2ServiceTraits>
 __aicore__ inline void LightningIndexerV2ServiceVector<Liv2ServiceTraits>::FreeEventID()
 {
-    WaitFlag<HardEvent::V_MTE2>(LIV2_VEC1_V_MTE2_EVENT + 0);
-    WaitFlag<HardEvent::V_MTE2>(LIV2_VEC1_V_MTE2_EVENT + 1);
+    WaitFlag<HardEvent::V_MTE2>(LIV2_VEC1_V_MTE2_EVENT);
     WaitFlag<HardEvent::MTE3_V>(LIV2_VEC1_MTE3_V_EVENT + 0);
     WaitFlag<HardEvent::MTE3_V>(LIV2_VEC1_MTE3_V_EVENT + 1);
 
@@ -328,31 +326,34 @@ __aicore__ inline void LightningIndexerV2ServiceVector<Liv2ServiceTraits>::Proce
                                                                        pingpong);
         return;
     }
-    // weightsGm --> weightUB_
-    WaitFlag<HardEvent::V_MTE2>(LIV2_VEC1_V_MTE2_EVENT + pingpong);
-    int64_t weightGmOffset = info.tensorWeightsOffset + curAivS1Idx * liv2KHeadNum_ * liv2GSize_;
-    DataCopyPadExtParams<W_T> padWeightsParams{true, 0, 0, 0};
-    DataCopyExtParams qwDataCopyExtParams;
-    qwDataCopyExtParams.blockCount = curAivS1ProcNum;
-    qwDataCopyExtParams.blockLen = liv2GSize_ * sizeof(W_T);
-    qwDataCopyExtParams.srcStride = 0;
-    qwDataCopyExtParams.dstStride = (UB_BANK_DEPTH_STRIDE - qwDataCopyExtParams.blockLen) / 32;
-    DataCopyPad(liv2WeightUb_[pingpong * (UB_BANK_STRIDE / sizeof(W_T))], liv2WeightsGm[weightGmOffset],
-                qwDataCopyExtParams, padWeightsParams);
+    if (info.isFirstS2InnerLoop) {
+        // weightsGm --> weightUB_
+        WaitFlag<HardEvent::V_MTE2>(LIV2_VEC1_V_MTE2_EVENT);
+        int64_t weightGmOffset = info.tensorWeightsOffset + curAivS1Idx * liv2KHeadNum_ * liv2GSize_;
+        DataCopyPadExtParams<W_T> padWeightsParams{true, 0, 0, 0};
+        DataCopyExtParams qwDataCopyExtParams;
+        qwDataCopyExtParams.blockCount = curAivS1ProcNum;
+        qwDataCopyExtParams.blockLen = liv2GSize_ * sizeof(W_T);
+        qwDataCopyExtParams.srcStride = 0;
+        qwDataCopyExtParams.dstStride = (UB_BANK_DEPTH_STRIDE - qwDataCopyExtParams.blockLen) / 32;
+        DataCopyPad(liv2WeightUb_, liv2WeightsGm[weightGmOffset], qwDataCopyExtParams, padWeightsParams);
 
-    SetFlag<HardEvent::MTE2_V>(LIV2_VEC1_MTE2_V_EVENT + pingpong);
-    WaitFlag<HardEvent::MTE2_V>(LIV2_VEC1_MTE2_V_EVENT + pingpong);
+        SetFlag<HardEvent::MTE2_V>(LIV2_VEC1_MTE2_V_EVENT);
+        WaitFlag<HardEvent::MTE2_V>(LIV2_VEC1_MTE2_V_EVENT);
+    }
     WaitFlag<HardEvent::MTE3_V>(LIV2_VEC1_MTE3_V_EVENT + pingpong);
     auto qkVLStride = (UB_BANK_DEPTH_STRIDE / sizeof(QK_T)) / CVRATIO * M_BASIC_BLOCK;
     auto outBase = liv2Vec1OutUb_[(pingpong)*CeilDiv(liv2S1BaseSize_, CVRATIO) * liv2S2BaseSize_];
     auto qkBase = liv2ResMm1Ub_[(pingpong) * (UB_BANK_STRIDE / sizeof(QK_T))];
-    auto weightBase = liv2WeightUb_[(pingpong) * (UB_BANK_STRIDE / sizeof(float))];
+    auto weightBase = liv2WeightUb_;
     liV2Vector1::BatchMulWeightAndReduceSum(outBase, UB_BANK_DEPTH_STRIDE / sizeof(SCORE_T), qkBase, qkVLStride,
                                             (uint32_t)(liv2GSize_ * UB_BANK_DEPTH_STRIDE / sizeof(float)), weightBase,
                                             UB_BANK_DEPTH_STRIDE / sizeof(W_T), liv2GSize_, curAivS1ProcNum);
 
     // outUB_ --->  scoreGm
-    SetFlag<HardEvent::V_MTE2>(LIV2_VEC1_V_MTE2_EVENT + pingpong);
+    if (info.isLastS2InnerLoop) {
+        SetFlag<HardEvent::V_MTE2>(LIV2_VEC1_V_MTE2_EVENT);
+    }
     SetFlag<HardEvent::V_MTE3>(LIV2_VEC1_V_MTE3_EVENT + pingpong);
     WaitFlag<HardEvent::V_MTE3>(LIV2_VEC1_V_MTE3_EVENT + pingpong);
     int64_t vec1OutGmOffset = liv2BlockId_ % CVRATIO == 0 ? curS2Idx :
@@ -422,6 +423,10 @@ __aicore__ inline void LightningIndexerV2ServiceVector<Liv2ServiceTraits>::Proce
 
     int32_t validAllS2Len = cuRealAcSeq;
     for (uint32_t i = 0; i < curAivS1ProcNum; i++) {
+        if (i > 0) {
+            SetFlag<HardEvent::MTE3_MTE2>(MTE3_MTE2_EVENT);
+            WaitFlag<HardEvent::MTE3_MTE2>(MTE3_MTE2_EVENT);
+        }
         uint32_t rowIdx = liv2BlockId_ % CVRATIO * CeilDiv(curS1ProcNum, CVRATIO) + i;
         uint32_t vecOffset = liv2BlockId_ % CVRATIO * CeilDiv(liv2S1BaseSize_, CVRATIO) + i;
         int64_t outputIdxOffset = 0;
@@ -615,10 +620,6 @@ __aicore__ inline void LightningIndexerV2ServiceVector<Liv2ServiceTraits>::Proce
 
             // 如果需要LD 则将需要保存Value值
             if (info.isNeedLD || liv2ReturnValueFlag) {
-                SetFlag<HardEvent::V_MTE2>(V_MTE2_EVENT1);
-                WaitFlag<HardEvent::V_MTE2>(V_MTE2_EVENT1);
-                SetFlag<HardEvent::MTE3_MTE2>(MTE3_MTE2_EVENT);
-                WaitFlag<HardEvent::MTE3_MTE2>(MTE3_MTE2_EVENT);
                 copyInParams.blockLen = LIV2Common::Align(validS2Len, (int32_t)32) * sizeof(SCORE_T);
                 AscendC::DataCopyPad(liv2ScoreOutLocal_,
                                      liv2ScoreGm[vecOffset * LIV2Common::Align((uint64_t)liv2ConstInfo_.kSeqSize,

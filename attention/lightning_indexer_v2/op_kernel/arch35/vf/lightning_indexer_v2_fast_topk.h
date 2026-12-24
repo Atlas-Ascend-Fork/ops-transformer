@@ -378,8 +378,7 @@ __simd_callee__ inline void ConvertWrsRowToKeys(Reg::RegTensor<uint32_t> (&keys)
 // Production VF: QK bank-plane read, ReLU-weighted FP32 accumulation,
 // sortable-key conversion, and matching key/index compact writes share one
 // scope. The QK handoff is retired only after this scope launches.
-template <bool APPLY_CAUSAL_MASK = false, bool SPLIT_FIRST_ROW = false, bool SPLIT_SECOND_ROW = false,
-          uint32_t HEADS = 0U>
+template <bool APPLY_CAUSAL_MASK = false, uint32_t HEADS = 0U>
 __simd_vf__ inline void WrsSortCompactPair(__ubuf__ float* qk, __ubuf__ float* weights, __ubuf__ uint32_t* key0,
                                            __ubuf__ uint32_t* key1, __ubuf__ uint32_t* index0,
                                            __ubuf__ uint32_t* index1, __ubuf__ uint32_t* counts, uint32_t threshold0,
@@ -389,8 +388,7 @@ __simd_vf__ inline void WrsSortCompactPair(__ubuf__ float* qk, __ubuf__ float* w
 {
     auto full = Reg::CreateMask<float, Reg::MaskPattern::ALL>();
     Reg::RegTensor<float> firstScores[kWrsFragmentCount], secondScores[kWrsFragmentCount];
-    AccumulateWrsPair<SPLIT_FIRST_ROW, SPLIT_SECOND_ROW, HEADS>(qk, weights, firstScores, secondScores, full,
-                                                                runtimeHeads, queryHeadStride);
+    AccumulateWrsPair<HEADS>(qk, weights, firstScores, secondScores, full, runtimeHeads, queryHeadStride);
     Reg::RegTensor<uint32_t> firstKeys[kWrsFragmentCount], secondKeys[kWrsFragmentCount];
     liV2Vector1::FloatSortConstCtx<float> context;
     liV2Vector1::InitFloatSortConstCtx(context, full);

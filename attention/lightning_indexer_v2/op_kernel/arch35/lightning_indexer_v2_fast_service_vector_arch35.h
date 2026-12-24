@@ -682,11 +682,7 @@ private:
             if (causal) {
                 InitTileBounds(tile);
             }
-            if (validQueryRows == kTileS1) {
-                ProcessQueryTile<HEADS, true>(topk);
-            } else {
-                ProcessQueryTile<HEADS, false>(topk);
-            }
+            ProcessQueryTile<HEADS>(topk);
             topk.Finish();
         }
     }
@@ -716,7 +712,7 @@ private:
         }
     }
 
-    template <uint32_t HEADS, bool FULL_QUERY_TILE>
+    template <uint32_t HEADS>
     __aicore__ inline void ProcessQueryTile(LightningIndexerV2StreamingTopK<LIT>& topk)
     {
         // All supported sequences have at least 2048 valid keys per row.
@@ -726,16 +722,16 @@ private:
         uint64_t offset = 0;
         for (; offset < fullScanSize; offset += kKTile) {
             // Process K tiles that are fully visible to every query row.
-            ProcessKeyTile<HEADS, FULL_QUERY_TILE, false>(topk, offset);
+            ProcessKeyTile<HEADS, false>(topk, offset);
         }
         // Only the last one or two pairs can intersect a causal/physical edge.
         for (; offset < scanSize; offset += kKTile) {
             // Process the remaining K tiles with per-row visibility masks.
-            ProcessKeyTile<HEADS, FULL_QUERY_TILE, true>(topk, offset);
+            ProcessKeyTile<HEADS, true>(topk, offset);
         }
     }
 
-    template <uint32_t HEADS, bool FULL_QUERY_TILE, bool MASKED>
+    template <uint32_t HEADS, bool MASKED>
     __aicore__ inline void ProcessKeyTile(LightningIndexerV2StreamingTopK<LIT>& topk, uint64_t offset)
     {
         const bool initial = offset < kTopK;
@@ -744,8 +740,8 @@ private:
         // ranges 512-767 and 768-1023 hold their next fragments.
         for (uint32_t half = 0U; half < 2U; ++half) {
             const uint64_t halfOffset = offset + static_cast<uint64_t>(half) * kFixTile;
-            ProcessVec1<0, 0, HEADS, FULL_QUERY_TILE, MASKED>(topk, halfOffset, initial);
-            ProcessVec1<1, 1, HEADS, FULL_QUERY_TILE, MASKED>(topk, halfOffset, initial);
+            ProcessVec1<0, 0, HEADS, MASKED>(topk, halfOffset, initial);
+            ProcessVec1<1, 1, HEADS, MASKED>(topk, halfOffset, initial);
             if (!initial) {
                 topk.CommitFilteredRows();
             }
@@ -753,32 +749,8 @@ private:
     }
 
     // qBlock selects rows 0..3 or 4..7; each AIV handles two rows in that group.
-    template <int32_t SLOT, int32_t Q_BLOCK, uint32_t HEADS, bool FULL_QUERY_TILE, bool MASKED>
+    template <int32_t SLOT, int32_t Q_BLOCK, uint32_t HEADS, bool MASKED>
     __aicore__ inline void ProcessVec1(LightningIndexerV2StreamingTopK<LIT>& topk, uint64_t offset, bool initial)
-    {
-        if constexpr (FULL_QUERY_TILE) {
-            ProcessVec1Impl<SLOT, Q_BLOCK, HEADS, MASKED, false, false>(topk, offset, initial);
-        } else {
-            // Preserve the mainline's tail-row accumulation order. This
-            // dispatch is absent from every complete Q tile's K loop.
-            const uint32_t physicalRow =
-                tileRowBase_ + Q_BLOCK * kQuerySlotRows + kQueryPairRows * constInfo_.subBlockIdx;
-            const uint32_t tailRows = constInfo_.s1Size % kQuerySlotRows;
-            // splitFirstRow/splitSecondRow select separate even/odd-head accumulation
-            // for each query row. A false flag uses sequential head accumulation.
-            if (tailRows == kQueryPairRows && physicalRow + kQueryPairRows == constInfo_.s1Size) {
-                ProcessVec1Impl<SLOT, Q_BLOCK, HEADS, MASKED, true, true>(topk, offset, initial);
-            } else if ((tailRows == 1U || tailRows == (kQuerySlotRows - 1U)) && physicalRow + 1U == constInfo_.s1Size) {
-                ProcessVec1Impl<SLOT, Q_BLOCK, HEADS, MASKED, true, false>(topk, offset, initial);
-            } else {
-                ProcessVec1Impl<SLOT, Q_BLOCK, HEADS, MASKED, false, false>(topk, offset, initial);
-            }
-        }
-    }
-
-    // SplitRow preserves the mainline even/odd-head accumulation order for tail rows.
-    template <int32_t SLOT, int32_t Q_BLOCK, uint32_t HEADS, bool MASKED, bool SPLIT_FIRST_ROW, bool SPLIT_SECOND_ROW>
-    __aicore__ inline void ProcessVec1Impl(LightningIndexerV2StreamingTopK<LIT>& topk, uint64_t offset, bool initial)
     {
         AscendC::CrossCoreWaitFlag<LIV2Common::ConstInfo::LI_SYNC_MODE4, PIPE_V>(static_cast<uint16_t>(SLOT));
         auto scoreLocal = buffers_.GetWrsScores(SLOT);
@@ -788,7 +760,7 @@ private:
             constexpr int32_t row = Q_BLOCK * kQueryPairRows;
             // Compute scores for this AIV's query pair and compact candidates into the UB log.
             // Compare FP32 sortable keys against the corresponding row thresholds.
-            LIV2Fast::vf::WrsSortCompactPair<MASKED, SPLIT_FIRST_ROW, SPLIT_SECOND_ROW, HEADS>(
+            LIV2Fast::vf::WrsSortCompactPair<MASKED, HEADS>(
                 reinterpret_cast<__ubuf__ float*>(qkLocal.GetPhyAddr()),
                 reinterpret_cast<__ubuf__ float*>(weightLocal.GetPhyAddr()), topk.LogKeyRow(row),
                 topk.LogKeyRow(row + 1), topk.LogIndexRow(row), topk.LogIndexRow(row + 1),
@@ -799,11 +771,10 @@ private:
             topk.ProgressFrozenMerge();
             return;
         }
-        LIV2Fast::vf::RunBankPlaneWrs<SPLIT_FIRST_ROW, SPLIT_SECOND_ROW, HEADS>(
-            reinterpret_cast<__ubuf__ float*>(qkLocal.GetPhyAddr()),
-            reinterpret_cast<__ubuf__ float*>(weightLocal.GetPhyAddr()),
-            reinterpret_cast<__ubuf__ float*>(scoreLocal.GetPhyAddr()), HEADS == 0U ? constInfo_.headCount : HEADS,
-            queryHeadStride_);
+        LIV2Fast::vf::RunBankPlaneWrs<HEADS>(reinterpret_cast<__ubuf__ float*>(qkLocal.GetPhyAddr()),
+                                             reinterpret_cast<__ubuf__ float*>(weightLocal.GetPhyAddr()),
+                                             reinterpret_cast<__ubuf__ float*>(scoreLocal.GetPhyAddr()),
+                                             HEADS == 0U ? constInfo_.headCount : HEADS, queryHeadStride_);
         AscendC::CrossCoreSetFlag<LIV2Common::ConstInfo::LI_SYNC_MODE4, PIPE_V>(static_cast<uint16_t>(SLOT));
         LIV2Fast::vf::ConvertWrsScoresToKeys(reinterpret_cast<__ubuf__ float*>(scoreLocal.GetPhyAddr()),
                                              reinterpret_cast<__ubuf__ uint32_t*>(scoreLocal.GetPhyAddr()));

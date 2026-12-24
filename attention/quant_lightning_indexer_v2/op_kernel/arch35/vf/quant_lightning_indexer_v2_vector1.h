@@ -132,355 +132,146 @@ __simd_callee__ inline void CastFP32ToFP16ToFP32(AscendC::Reg::RegTensor<float> 
     Reg::Cast<float, half, qliCastTraitFP16ToFP32>(qliCastRegQK[1], qliCastRegQKHalf[1], qliCastMaskAllB16);
 }
 
-// int32 in uint16 out
-__simd_vf__ void MulWeightAndReduceSumInt32GSizeOddVF(__ubuf__ uint16_t* qliI32OddOut, __ubuf__ int32_t* qliI32OddQk,
-                                                      uint32_t qliI32OddQkVLStride, __ubuf__ half* qliI32OddWeight,
-                                                      __ubuf__ half* qliI32OddKScale, __ubuf__ half* qliI32OddQScale,
-                                                      uint16_t qliI32OddGSize)
-{
-    Reg::RegTensor<float> qliI32OddRegwBrc;
-    Reg::RegTensor<float> qliI32OddRegQK[2];
-    Reg::RegTensor<half> qliI32OddRegQKHalf[2];
-    Reg::RegTensor<int32_t> qliI32OddRegQKInt32[2];
-    Reg::RegTensor<float> qliI32OddRegW;
-    Reg::RegTensor<half> qliI32OddRegWFP16;
-    Reg::RegTensor<half> qliI32OddRegWFP16Temp;
-    Reg::RegTensor<float> qliI32OddRegQScale;
-    Reg::RegTensor<half> qliI32OddRegQScaleFP16;
-    Reg::RegTensor<float> qliI32OddRegKScale[2];
-    Reg::RegTensor<half> qliI32OddRegKScaleFP16[2];
-    Reg::RegTensor<float> qliI32OddRegSum0[2];
-    Reg::RegTensor<float> qliI32OddRegSum1[2];
-    Reg::MaskReg qliI32OddMaskAllB32 = Reg::CreateMask<float, Reg::MaskPattern::ALL>();
-    Reg::MaskReg qliI32OddMaskAllB16 = Reg::CreateMask<bfloat16_t, Reg::MaskPattern::ALL>();
-
-    liV2Vector1::FloatSortConstCtx<bfloat16_t> qliI32OddBf16Ctx;
-    liV2Vector1::InitFloatSortConstCtx(qliI32OddBf16Ctx, qliI32OddMaskAllB16);
-
-    constexpr static Reg::CastTrait qliI32OddCastTraitF32ToF16_EVEN = {
-        Reg::RegLayout::ZERO, Reg::SatMode::NO_SAT, Reg::MaskMergeMode::MERGING, RoundMode::CAST_ROUND};
-    constexpr static Reg::CastTrait qliI32OddCastTraitF32ToF16_ODD = {
-        Reg::RegLayout::ONE, Reg::SatMode::NO_SAT, Reg::MaskMergeMode::ZEROING, RoundMode::CAST_ROUND};
-    constexpr static Reg::CastTrait qliI32OddCastTraitF16ToF32 = {Reg::RegLayout::ZERO, Reg::SatMode::UNKNOWN,
-                                                                  Reg::MaskMergeMode::ZEROING, RoundMode::UNKNOWN};
-    constexpr static Reg::CastTrait qliI32OddCastTraitInt32ToFP32 = {
-        Reg::RegLayout::UNKNOWN, Reg::SatMode::NO_SAT, Reg::MaskMergeMode::ZEROING, RoundMode::CAST_ROUND};
-    constexpr static Reg::CastTrait qliI32OddCastTraitF32ToF16 = {Reg::RegLayout::ZERO, Reg::SatMode::NO_SAT,
-                                                                  Reg::MaskMergeMode::ZEROING, RoundMode::CAST_RINT};
-    Reg::LoadAlign<half, Reg::LoadDist::DIST_UNPACK_B16>(qliI32OddRegWFP16, qliI32OddWeight);
-    Reg::LoadAlign<half, Reg::LoadDist::DIST_UNPACK_B16>(qliI32OddRegQScaleFP16, qliI32OddQScale);
-    Reg::Cast<float, half, qliI32OddCastTraitF16ToF32>(qliI32OddRegW, qliI32OddRegWFP16, qliI32OddMaskAllB16);
-    Reg::Cast<float, half, qliI32OddCastTraitF16ToF32>(qliI32OddRegQScale, qliI32OddRegQScaleFP16, qliI32OddMaskAllB16);
-    Reg::Mul(qliI32OddRegW, qliI32OddRegW, qliI32OddRegQScale, qliI32OddMaskAllB32);
-    Reg::Cast<half, float, qliI32OddCastTraitF32ToF16>(qliI32OddRegWFP16Temp, qliI32OddRegW, qliI32OddMaskAllB32);
-    Reg::Cast<float, half, qliI32OddCastTraitF16ToF32>(qliI32OddRegW, qliI32OddRegWFP16Temp, qliI32OddMaskAllB16);
-    liV2Vector1::DuplicateZero(qliI32OddRegSum0, qliI32OddMaskAllB32);
-    liV2Vector1::DuplicateZero(qliI32OddRegSum1, qliI32OddMaskAllB32);
-
-    LoadKScaleFP16(qliI32OddRegKScaleFP16, qliI32OddRegKScale, qliI32OddMaskAllB16, qliI32OddKScale);
-    // unroll2
-    for (uint16_t qliI32OddI = (uint16_t)(0); (uint16_t)(qliI32OddI + 1) < qliI32OddGSize; qliI32OddI += 2) {
-        Reg::LoadAlign<int32_t>(qliI32OddRegQKInt32[0], qliI32OddQk + 128 * qliI32OddI);
-        Reg::LoadAlign<int32_t>(qliI32OddRegQKInt32[1], qliI32OddQk + 128 * qliI32OddI + qliI32OddQkVLStride);
-        Reg::Cast<float, int32_t, qliI32OddCastTraitInt32ToFP32>(qliI32OddRegQK[0], qliI32OddRegQKInt32[0],
-                                                                 qliI32OddMaskAllB32);
-        Reg::Cast<float, int32_t, qliI32OddCastTraitInt32ToFP32>(qliI32OddRegQK[1], qliI32OddRegQKInt32[1],
-                                                                 qliI32OddMaskAllB32);
-
-        CastFP32ToFP16ToFP32(qliI32OddRegQK, qliI32OddRegQKHalf, qliI32OddMaskAllB32);
-
-        liV2Vector1::BroadcastLane(qliI32OddRegwBrc, qliI32OddRegW, qliI32OddI);
-        liV2Vector1::WeightedAccum(qliI32OddRegSum0, qliI32OddRegQK, qliI32OddRegwBrc, qliI32OddMaskAllB32);
-
-        Reg::LoadAlign<int32_t>(qliI32OddRegQKInt32[0], qliI32OddQk + 128 * qliI32OddI + 128);
-        Reg::LoadAlign<int32_t>(qliI32OddRegQKInt32[1], qliI32OddQk + 128 * qliI32OddI + 128 + qliI32OddQkVLStride);
-        Reg::Cast<float, int32_t, qliI32OddCastTraitInt32ToFP32>(qliI32OddRegQK[0], qliI32OddRegQKInt32[0],
-                                                                 qliI32OddMaskAllB32);
-        Reg::Cast<float, int32_t, qliI32OddCastTraitInt32ToFP32>(qliI32OddRegQK[1], qliI32OddRegQKInt32[1],
-                                                                 qliI32OddMaskAllB32);
-
-        CastFP32ToFP16ToFP32(qliI32OddRegQK, qliI32OddRegQKHalf, qliI32OddMaskAllB32);
-
-        liV2Vector1::BroadcastLane(qliI32OddRegwBrc, qliI32OddRegW, qliI32OddI + 1);
-        liV2Vector1::WeightedAccum(qliI32OddRegSum1, qliI32OddRegQK, qliI32OddRegwBrc, qliI32OddMaskAllB32);
-    }
-
-    Reg::LoadAlign<int32_t>(qliI32OddRegQKInt32[0], qliI32OddQk + 128 * (qliI32OddGSize - 1));
-    Reg::LoadAlign<int32_t>(qliI32OddRegQKInt32[1], qliI32OddQk + 128 * (qliI32OddGSize - 1) + qliI32OddQkVLStride);
-    Reg::Cast<float, int32_t, qliI32OddCastTraitInt32ToFP32>(qliI32OddRegQK[0], qliI32OddRegQKInt32[0],
-                                                             qliI32OddMaskAllB32);
-    Reg::Cast<float, int32_t, qliI32OddCastTraitInt32ToFP32>(qliI32OddRegQK[1], qliI32OddRegQKInt32[1],
-                                                             qliI32OddMaskAllB32);
-
-    CastFP32ToFP16ToFP32(qliI32OddRegQK, qliI32OddRegQKHalf, qliI32OddMaskAllB32);
-
-    liV2Vector1::BroadcastLane(qliI32OddRegwBrc, qliI32OddRegW, qliI32OddGSize - 1);
-    liV2Vector1::WeightedAccum(qliI32OddRegSum0, qliI32OddRegQK, qliI32OddRegwBrc, qliI32OddMaskAllB32);
-
-    Reg::Add(qliI32OddRegSum0[0], qliI32OddRegSum0[0], qliI32OddRegSum1[0], qliI32OddMaskAllB32);
-    Reg::Add(qliI32OddRegSum0[1], qliI32OddRegSum0[1], qliI32OddRegSum1[1], qliI32OddMaskAllB32);
-
-    Reg::Mul(qliI32OddRegSum0[0], qliI32OddRegSum0[0], qliI32OddRegKScale[0], qliI32OddMaskAllB32);
-    Reg::Mul(qliI32OddRegSum0[1], qliI32OddRegSum0[1], qliI32OddRegKScale[1], qliI32OddMaskAllB32);
-
-    Reg::RegTensor<bfloat16_t> qliI32OddRegSumBF16;
-    // interleave cast ==> regSum[1] high regSum[0] low
-    Reg::DeInterleave(qliI32OddRegSum0[0], qliI32OddRegSum0[1], qliI32OddRegSum0[0], qliI32OddRegSum0[1]);
-    Reg::Cast<bfloat16_t, float, qliI32OddCastTraitF32ToF16_ODD>(qliI32OddRegSumBF16, qliI32OddRegSum0[1],
-                                                                 qliI32OddMaskAllB32);
-    Reg::Cast<bfloat16_t, float, qliI32OddCastTraitF32ToF16_EVEN>(qliI32OddRegSumBF16, qliI32OddRegSum0[0],
-                                                                  qliI32OddMaskAllB32);
-
-    Reg::RegTensor<uint16_t> qliI32OddRegOut;
-    liV2Vector1::FloatToSortableKey<bfloat16_t>(qliI32OddRegOut, qliI32OddRegSumBF16, qliI32OddBf16Ctx,
-                                                qliI32OddMaskAllB16);
-    // normal store
-    Reg::StoreAlign<uint16_t, Reg::StoreDist::DIST_NORM>(qliI32OddOut, qliI32OddRegOut, qliI32OddMaskAllB16);
-}
-
 // float in uint16 out
-__simd_vf__ void MulWeightAndReduceSumF32GSizeOddVF(__ubuf__ uint16_t* qliF32OddOut, __ubuf__ float* qliF32OddQk,
-                                                    uint32_t qliF32OddQkVLStride, __ubuf__ float* qliF32OddWeight,
-                                                    __ubuf__ float* qliF32OddKScale, __ubuf__ float* qliF32OddQScale,
-                                                    uint16_t qliF32OddGSize)
+__simd_vf__ void MulWeightAndReduceSumF32GSizeVF(__ubuf__ uint16_t* qliF32Out, __ubuf__ float* qliF32Qk,
+                                                 uint32_t qliF32QkVLStride, __ubuf__ float* qliF32Weight,
+                                                 __ubuf__ float* qliF32KScale, __ubuf__ float* qliF32QScale,
+                                                 uint16_t qliF32GSize)
 {
-    Reg::RegTensor<float> qliF32OddRegwBrc;
-    Reg::RegTensor<float> qliF32OddRegQK[2];
-    Reg::RegTensor<float> qliF32OddRegW;
+    Reg::RegTensor<float> qliF32RegwBrc;
+    Reg::RegTensor<float> qliF32RegQK[2];
+    Reg::RegTensor<float> qliF32RegW;
 
-    Reg::RegTensor<float> qliF32OddRegQScale;
-    Reg::RegTensor<float> qliF32OddRegKScale[2];
-    Reg::RegTensor<float> qliF32OddRegSum0[2];
-    Reg::RegTensor<float> qliF32OddRegSum1[2];
-    Reg::MaskReg qliF32OddMaskAllB32 = Reg::CreateMask<float, Reg::MaskPattern::ALL>();
-    Reg::MaskReg qliF32OddMaskAllB16 = Reg::CreateMask<bfloat16_t, Reg::MaskPattern::ALL>();
+    Reg::RegTensor<float> qliF32RegQScale;
+    Reg::RegTensor<float> qliF32RegKScale[2];
+    Reg::RegTensor<float> qliF32RegSum0[2];
+    Reg::MaskReg qliF32MaskAllB32 = Reg::CreateMask<float, Reg::MaskPattern::ALL>();
+    Reg::MaskReg qliF32MaskAllB16 = Reg::CreateMask<bfloat16_t, Reg::MaskPattern::ALL>();
 
-    liV2Vector1::FloatSortConstCtx<bfloat16_t> qliF32OddBf16Ctx;
-    liV2Vector1::InitFloatSortConstCtx(qliF32OddBf16Ctx, qliF32OddMaskAllB16);
+    liV2Vector1::FloatSortConstCtx<bfloat16_t> qliF32Bf16Ctx;
+    liV2Vector1::InitFloatSortConstCtx(qliF32Bf16Ctx, qliF32MaskAllB16);
 
-    constexpr static Reg::CastTrait qliF32OddCastTraitF32ToF16_EVEN = {
-        Reg::RegLayout::ZERO, Reg::SatMode::NO_SAT, Reg::MaskMergeMode::MERGING, RoundMode::CAST_ROUND};
-    constexpr static Reg::CastTrait qliF32OddCastTraitF32ToF16_ODD = {
-        Reg::RegLayout::ONE, Reg::SatMode::NO_SAT, Reg::MaskMergeMode::ZEROING, RoundMode::CAST_ROUND};
+    constexpr static Reg::CastTrait qliF32CastTraitF32ToF16_EVEN = {Reg::RegLayout::ZERO, Reg::SatMode::NO_SAT,
+                                                                    Reg::MaskMergeMode::MERGING, RoundMode::CAST_ROUND};
+    constexpr static Reg::CastTrait qliF32CastTraitF32ToF16_ODD = {Reg::RegLayout::ONE, Reg::SatMode::NO_SAT,
+                                                                   Reg::MaskMergeMode::ZEROING, RoundMode::CAST_ROUND};
 
-    Reg::LoadAlign<float>(qliF32OddRegW, qliF32OddWeight);
-    Reg::LoadAlign<float>(qliF32OddRegQScale, qliF32OddQScale);
-    Reg::Mul(qliF32OddRegW, qliF32OddRegW, qliF32OddRegQScale, qliF32OddMaskAllB32);
+    Reg::LoadAlign<float>(qliF32RegW, qliF32Weight);
+    Reg::LoadAlign<float>(qliF32RegQScale, qliF32QScale);
+    Reg::Mul(qliF32RegW, qliF32RegW, qliF32RegQScale, qliF32MaskAllB32);
 
-    liV2Vector1::DuplicateZero(qliF32OddRegSum0, qliF32OddMaskAllB32);
-    liV2Vector1::DuplicateZero(qliF32OddRegSum1, qliF32OddMaskAllB32);
+    liV2Vector1::DuplicateZero(qliF32RegSum0, qliF32MaskAllB32);
 
-    Reg::LoadAlign<float>(qliF32OddRegKScale[0], qliF32OddKScale);
-    Reg::LoadAlign<float>(qliF32OddRegKScale[1], qliF32OddKScale + 64);
+    Reg::LoadAlign<float>(qliF32RegKScale[0], qliF32KScale);
+    Reg::LoadAlign<float>(qliF32RegKScale[1], qliF32KScale + 64);
 
     // unroll2
-    for (uint16_t qliF32OddI = (uint16_t)(0); (uint16_t)(qliF32OddI + 1) < qliF32OddGSize; qliF32OddI += 2) {
-        Reg::LoadAlign<float>(qliF32OddRegQK[0],
-                              qliF32OddQk + FP32_QK_ROW_STRIDE * qliF32OddI); // RowStride是128, 行都落在一个bank上
-        Reg::LoadAlign<float>(qliF32OddRegQK[1], qliF32OddQk + FP32_QK_ROW_STRIDE * qliF32OddI + qliF32OddQkVLStride);
-        liV2Vector1::BroadcastLane(qliF32OddRegwBrc, qliF32OddRegW, qliF32OddI);
-        liV2Vector1::WeightedAccum(qliF32OddRegSum0, qliF32OddRegQK, qliF32OddRegwBrc, qliF32OddMaskAllB32);
+    for (uint16_t qliF32I = (uint16_t)(0); (uint16_t)(qliF32I + 1) < qliF32GSize; qliF32I += 2) {
+        Reg::LoadAlign<float>(qliF32RegQK[0],
+                              qliF32Qk + FP32_QK_ROW_STRIDE * qliF32I); // RowStride是128, 行都落在一个bank上
+        Reg::LoadAlign<float>(qliF32RegQK[1], qliF32Qk + FP32_QK_ROW_STRIDE * qliF32I + qliF32QkVLStride);
+        liV2Vector1::BroadcastLane(qliF32RegwBrc, qliF32RegW, qliF32I);
+        liV2Vector1::WeightedAccum(qliF32RegSum0, qliF32RegQK, qliF32RegwBrc, qliF32MaskAllB32);
 
-        Reg::LoadAlign<float>(qliF32OddRegQK[0], qliF32OddQk + FP32_QK_ROW_STRIDE * qliF32OddI + FP32_QK_ROW_STRIDE);
-        Reg::LoadAlign<float>(qliF32OddRegQK[1],
-                              qliF32OddQk + FP32_QK_ROW_STRIDE * qliF32OddI + FP32_QK_ROW_STRIDE + qliF32OddQkVLStride);
-        liV2Vector1::BroadcastLane(qliF32OddRegwBrc, qliF32OddRegW, qliF32OddI + 1);
-        liV2Vector1::WeightedAccum(qliF32OddRegSum1, qliF32OddRegQK, qliF32OddRegwBrc, qliF32OddMaskAllB32);
+        Reg::LoadAlign<float>(qliF32RegQK[0], qliF32Qk + FP32_QK_ROW_STRIDE * qliF32I + FP32_QK_ROW_STRIDE);
+        Reg::LoadAlign<float>(qliF32RegQK[1],
+                              qliF32Qk + FP32_QK_ROW_STRIDE * qliF32I + FP32_QK_ROW_STRIDE + qliF32QkVLStride);
+        liV2Vector1::BroadcastLane(qliF32RegwBrc, qliF32RegW, qliF32I + 1);
+        liV2Vector1::WeightedAccum(qliF32RegSum0, qliF32RegQK, qliF32RegwBrc, qliF32MaskAllB32);
     }
 
-    Reg::LoadAlign<float>(
-        qliF32OddRegQK[0],
-        qliF32OddQk + FP32_QK_ROW_STRIDE * (qliF32OddGSize - 1)); // RowStride是128, 行都落在一个bank上
-    Reg::LoadAlign<float>(qliF32OddRegQK[1],
-                          qliF32OddQk + FP32_QK_ROW_STRIDE * (qliF32OddGSize - 1) + qliF32OddQkVLStride);
-    liV2Vector1::BroadcastLane(qliF32OddRegwBrc, qliF32OddRegW, (qliF32OddGSize - 1));
-    liV2Vector1::WeightedAccum(qliF32OddRegSum0, qliF32OddRegQK, qliF32OddRegwBrc, qliF32OddMaskAllB32);
+    if (qliF32GSize % 2 != 0) {
+        Reg::LoadAlign<float>(qliF32RegQK[0],
+                              qliF32Qk + FP32_QK_ROW_STRIDE * (qliF32GSize - 1)); // RowStride是128, 行都落在一个bank上
+        Reg::LoadAlign<float>(qliF32RegQK[1], qliF32Qk + FP32_QK_ROW_STRIDE * (qliF32GSize - 1) + qliF32QkVLStride);
+        liV2Vector1::BroadcastLane(qliF32RegwBrc, qliF32RegW, (qliF32GSize - 1));
+        liV2Vector1::WeightedAccum(qliF32RegSum0, qliF32RegQK, qliF32RegwBrc, qliF32MaskAllB32);
+    }
 
-    Reg::Add(qliF32OddRegSum0[0], qliF32OddRegSum0[0], qliF32OddRegSum1[0], qliF32OddMaskAllB32);
-    Reg::Add(qliF32OddRegSum0[1], qliF32OddRegSum0[1], qliF32OddRegSum1[1], qliF32OddMaskAllB32);
+    Reg::Mul(qliF32RegSum0[0], qliF32RegSum0[0], qliF32RegKScale[0], qliF32MaskAllB32);
+    Reg::Mul(qliF32RegSum0[1], qliF32RegSum0[1], qliF32RegKScale[1], qliF32MaskAllB32);
 
-    Reg::Mul(qliF32OddRegSum0[0], qliF32OddRegSum0[0], qliF32OddRegKScale[0], qliF32OddMaskAllB32);
-    Reg::Mul(qliF32OddRegSum0[1], qliF32OddRegSum0[1], qliF32OddRegKScale[1], qliF32OddMaskAllB32);
-
-    Reg::RegTensor<bfloat16_t> qliF32OddRegSumBF16;
+    Reg::RegTensor<bfloat16_t> qliF32RegSumBF16;
     // interleave cast ==> regSum[1] high regSum[0] low
-    Reg::DeInterleave(qliF32OddRegSum0[0], qliF32OddRegSum0[1], qliF32OddRegSum0[0], qliF32OddRegSum0[1]);
-    Reg::Cast<bfloat16_t, float, qliF32OddCastTraitF32ToF16_ODD>(qliF32OddRegSumBF16, qliF32OddRegSum0[1],
-                                                                 qliF32OddMaskAllB32);
-    Reg::Cast<bfloat16_t, float, qliF32OddCastTraitF32ToF16_EVEN>(qliF32OddRegSumBF16, qliF32OddRegSum0[0],
-                                                                  qliF32OddMaskAllB32);
+    Reg::DeInterleave(qliF32RegSum0[0], qliF32RegSum0[1], qliF32RegSum0[0], qliF32RegSum0[1]);
+    Reg::Cast<bfloat16_t, float, qliF32CastTraitF32ToF16_ODD>(qliF32RegSumBF16, qliF32RegSum0[1], qliF32MaskAllB32);
+    Reg::Cast<bfloat16_t, float, qliF32CastTraitF32ToF16_EVEN>(qliF32RegSumBF16, qliF32RegSum0[0], qliF32MaskAllB32);
 
-    Reg::RegTensor<uint16_t> qliF32OddRegOut;
-    liV2Vector1::FloatToSortableKey<bfloat16_t>(qliF32OddRegOut, qliF32OddRegSumBF16, qliF32OddBf16Ctx,
-                                                qliF32OddMaskAllB16);
+    Reg::RegTensor<uint16_t> qliF32RegOut;
+    liV2Vector1::FloatToSortableKey<bfloat16_t>(qliF32RegOut, qliF32RegSumBF16, qliF32Bf16Ctx, qliF32MaskAllB16);
     // normal store
-    Reg::StoreAlign<uint16_t, Reg::StoreDist::DIST_NORM>(qliF32OddOut, qliF32OddRegOut, qliF32OddMaskAllB16);
+    Reg::StoreAlign<uint16_t, Reg::StoreDist::DIST_NORM>(qliF32Out, qliF32RegOut, qliF32MaskAllB16);
 }
 
 // int32 in uint16 out
-__simd_vf__ void MulWeightAndReduceSumInt32GSizeEvenVF(__ubuf__ uint16_t* qliI32EvenOut, __ubuf__ int32_t* qliI32EvenQk,
-                                                       uint32_t qliI32EvenQkVLStride, __ubuf__ half* qliI32EvenWeight,
-                                                       __ubuf__ half* qliI32EvenKScale, __ubuf__ half* qliI32EvenQScale,
-                                                       uint16_t qliI32EvenGSize)
+__simd_vf__ void MulWeightAndReduceSumInt32GSizeVF(__ubuf__ uint16_t* qliI32Out, __ubuf__ int32_t* qliI32Qk,
+                                                   uint32_t qliI32QkVLStride, __ubuf__ half* qliI32Weight,
+                                                   __ubuf__ half* qliI32KScale, __ubuf__ half* qliI32QScale,
+                                                   uint16_t qliI32GSize)
 {
-    Reg::RegTensor<float> qliI32EvenRegwBrc;
-    Reg::RegTensor<float> qliI32EvenRegQK[2];
-    Reg::RegTensor<half> qliI32EvenRegQKHalf[2];
-    Reg::RegTensor<int32_t> qliI32EvenRegQKInt32[2];
-    Reg::RegTensor<float> qliI32EvenRegW;
-    Reg::RegTensor<half> qliI32EvenRegWFP16;
-    Reg::RegTensor<half> qliI32EvenRegWFP16Temp;
-    Reg::RegTensor<float> qliI32EvenRegQScale;
-    Reg::RegTensor<half> qliI32EvenRegQScaleFP16;
-    Reg::RegTensor<float> qliI32EvenRegKScale[2];
-    Reg::RegTensor<half> qliI32EvenRegKScaleFP16[2];
-    Reg::RegTensor<float> qliI32EvenRegSum0[2];
-    Reg::RegTensor<float> qliI32EvenRegSum1[2];
-    Reg::MaskReg qliI32EvenMaskAllB32 = Reg::CreateMask<float, Reg::MaskPattern::ALL>();
-    Reg::MaskReg qliI32EvenMaskAllB16 = Reg::CreateMask<bfloat16_t, Reg::MaskPattern::ALL>();
+    Reg::RegTensor<float> qliI32RegwBrc;
+    Reg::RegTensor<float> qliI32RegQK[2];
+    Reg::RegTensor<half> qliI32RegQKHalf[2];
+    Reg::RegTensor<int32_t> qliI32RegQKInt32[2];
+    Reg::RegTensor<float> qliI32RegW;
+    Reg::RegTensor<half> qliI32RegWFP16;
+    Reg::RegTensor<half> qliI32RegWFP16Temp;
+    Reg::RegTensor<float> qliI32RegQScale;
+    Reg::RegTensor<half> qliI32RegQScaleFP16;
+    Reg::RegTensor<float> qliI32RegKScale[2];
+    Reg::RegTensor<half> qliI32RegKScaleFP16[2];
+    Reg::RegTensor<float> qliI32RegSum0[2];
+    Reg::MaskReg qliI32MaskAllB32 = Reg::CreateMask<float, Reg::MaskPattern::ALL>();
+    Reg::MaskReg qliI32MaskAllB16 = Reg::CreateMask<bfloat16_t, Reg::MaskPattern::ALL>();
 
-    liV2Vector1::FloatSortConstCtx<bfloat16_t> qliI32EvenBf16Ctx;
-    liV2Vector1::InitFloatSortConstCtx(qliI32EvenBf16Ctx, qliI32EvenMaskAllB16);
+    liV2Vector1::FloatSortConstCtx<bfloat16_t> qliI32Bf16Ctx;
+    liV2Vector1::InitFloatSortConstCtx(qliI32Bf16Ctx, qliI32MaskAllB16);
 
-    constexpr static Reg::CastTrait qliI32EvenCastTraitF32ToF16_EVEN = {
-        Reg::RegLayout::ZERO, Reg::SatMode::NO_SAT, Reg::MaskMergeMode::MERGING, RoundMode::CAST_ROUND};
-    constexpr static Reg::CastTrait qliI32EvenCastTraitF32ToF16_ODD = {
-        Reg::RegLayout::ONE, Reg::SatMode::NO_SAT, Reg::MaskMergeMode::ZEROING, RoundMode::CAST_ROUND};
-    constexpr static Reg::CastTrait qliI32EvenCastTraitF16ToF32 = {Reg::RegLayout::ZERO, Reg::SatMode::UNKNOWN,
-                                                                   Reg::MaskMergeMode::ZEROING, RoundMode::UNKNOWN};
-    constexpr static Reg::CastTrait qliI32EvenCastTraitInt32ToFP32 = {
-        Reg::RegLayout::UNKNOWN, Reg::SatMode::NO_SAT, Reg::MaskMergeMode::ZEROING, RoundMode::CAST_ROUND};
-    constexpr static Reg::CastTrait qliI32EvenCastTraitF32ToF16 = {Reg::RegLayout::ZERO, Reg::SatMode::NO_SAT,
-                                                                   Reg::MaskMergeMode::ZEROING, RoundMode::CAST_RINT};
-    Reg::LoadAlign<half, Reg::LoadDist::DIST_UNPACK_B16>(qliI32EvenRegWFP16, qliI32EvenWeight);
-    Reg::LoadAlign<half, Reg::LoadDist::DIST_UNPACK_B16>(qliI32EvenRegQScaleFP16, qliI32EvenQScale);
-    Reg::Cast<float, half, qliI32EvenCastTraitF16ToF32>(qliI32EvenRegW, qliI32EvenRegWFP16, qliI32EvenMaskAllB16);
-    Reg::Cast<float, half, qliI32EvenCastTraitF16ToF32>(qliI32EvenRegQScale, qliI32EvenRegQScaleFP16,
-                                                        qliI32EvenMaskAllB16);
-    Reg::Mul(qliI32EvenRegW, qliI32EvenRegW, qliI32EvenRegQScale, qliI32EvenMaskAllB32);
-    Reg::Cast<half, float, qliI32EvenCastTraitF32ToF16>(qliI32EvenRegWFP16Temp, qliI32EvenRegW, qliI32EvenMaskAllB32);
-    Reg::Cast<float, half, qliI32EvenCastTraitF16ToF32>(qliI32EvenRegW, qliI32EvenRegWFP16Temp, qliI32EvenMaskAllB16);
-    liV2Vector1::DuplicateZero(qliI32EvenRegSum0, qliI32EvenMaskAllB32);
-    liV2Vector1::DuplicateZero(qliI32EvenRegSum1, qliI32EvenMaskAllB32);
+    constexpr static Reg::CastTrait qliI32CastTraitF32ToF16_EVEN = {Reg::RegLayout::ZERO, Reg::SatMode::NO_SAT,
+                                                                    Reg::MaskMergeMode::MERGING, RoundMode::CAST_ROUND};
+    constexpr static Reg::CastTrait qliI32CastTraitF32ToF16_ODD = {Reg::RegLayout::ONE, Reg::SatMode::NO_SAT,
+                                                                   Reg::MaskMergeMode::ZEROING, RoundMode::CAST_ROUND};
+    constexpr static Reg::CastTrait qliI32CastTraitF16ToF32 = {Reg::RegLayout::ZERO, Reg::SatMode::UNKNOWN,
+                                                               Reg::MaskMergeMode::ZEROING, RoundMode::UNKNOWN};
+    constexpr static Reg::CastTrait qliI32CastTraitInt32ToFP32 = {Reg::RegLayout::UNKNOWN, Reg::SatMode::NO_SAT,
+                                                                  Reg::MaskMergeMode::ZEROING, RoundMode::CAST_ROUND};
+    constexpr static Reg::CastTrait qliI32CastTraitF32ToF16 = {Reg::RegLayout::ZERO, Reg::SatMode::NO_SAT,
+                                                               Reg::MaskMergeMode::ZEROING, RoundMode::CAST_RINT};
+    Reg::LoadAlign<half, Reg::LoadDist::DIST_UNPACK_B16>(qliI32RegWFP16, qliI32Weight);
+    Reg::LoadAlign<half, Reg::LoadDist::DIST_UNPACK_B16>(qliI32RegQScaleFP16, qliI32QScale);
+    Reg::Cast<float, half, qliI32CastTraitF16ToF32>(qliI32RegW, qliI32RegWFP16, qliI32MaskAllB16);
+    Reg::Cast<float, half, qliI32CastTraitF16ToF32>(qliI32RegQScale, qliI32RegQScaleFP16, qliI32MaskAllB16);
+    Reg::Mul(qliI32RegW, qliI32RegW, qliI32RegQScale, qliI32MaskAllB32);
+    Reg::Cast<half, float, qliI32CastTraitF32ToF16>(qliI32RegWFP16Temp, qliI32RegW, qliI32MaskAllB32);
+    Reg::Cast<float, half, qliI32CastTraitF16ToF32>(qliI32RegW, qliI32RegWFP16Temp, qliI32MaskAllB16);
+    liV2Vector1::DuplicateZero(qliI32RegSum0, qliI32MaskAllB32);
 
-    LoadKScaleFP16(qliI32EvenRegKScaleFP16, qliI32EvenRegKScale, qliI32EvenMaskAllB16, qliI32EvenKScale);
-    // unroll2
-    for (uint16_t qliI32EvenI = (uint16_t)(0); qliI32EvenI < qliI32EvenGSize; qliI32EvenI += 2) {
-        Reg::LoadAlign<int32_t>(qliI32EvenRegQKInt32[0], qliI32EvenQk + 128 * qliI32EvenI);
-        Reg::LoadAlign<int32_t>(qliI32EvenRegQKInt32[1], qliI32EvenQk + 128 * qliI32EvenI + qliI32EvenQkVLStride);
-        Reg::Cast<float, int32_t, qliI32EvenCastTraitInt32ToFP32>(qliI32EvenRegQK[0], qliI32EvenRegQKInt32[0],
-                                                                  qliI32EvenMaskAllB32);
-        Reg::Cast<float, int32_t, qliI32EvenCastTraitInt32ToFP32>(qliI32EvenRegQK[1], qliI32EvenRegQKInt32[1],
-                                                                  qliI32EvenMaskAllB32);
+    LoadKScaleFP16(qliI32RegKScaleFP16, qliI32RegKScale, qliI32MaskAllB16, qliI32KScale);
+    for (uint16_t qliI32I = (uint16_t)(0); qliI32I < qliI32GSize; ++qliI32I) {
+        Reg::LoadAlign<int32_t>(qliI32RegQKInt32[0], qliI32Qk + 128 * qliI32I);
+        Reg::LoadAlign<int32_t>(qliI32RegQKInt32[1], qliI32Qk + 128 * qliI32I + qliI32QkVLStride);
+        Reg::Cast<float, int32_t, qliI32CastTraitInt32ToFP32>(qliI32RegQK[0], qliI32RegQKInt32[0], qliI32MaskAllB32);
+        Reg::Cast<float, int32_t, qliI32CastTraitInt32ToFP32>(qliI32RegQK[1], qliI32RegQKInt32[1], qliI32MaskAllB32);
 
-        CastFP32ToFP16ToFP32(qliI32EvenRegQK, qliI32EvenRegQKHalf, qliI32EvenMaskAllB32);
+        CastFP32ToFP16ToFP32(qliI32RegQK, qliI32RegQKHalf, qliI32MaskAllB32);
 
-        liV2Vector1::BroadcastLane(qliI32EvenRegwBrc, qliI32EvenRegW, qliI32EvenI);
-        liV2Vector1::WeightedAccum(qliI32EvenRegSum0, qliI32EvenRegQK, qliI32EvenRegwBrc, qliI32EvenMaskAllB32);
-
-        Reg::LoadAlign<int32_t>(qliI32EvenRegQKInt32[0], qliI32EvenQk + 128 * qliI32EvenI + 128);
-        Reg::LoadAlign<int32_t>(qliI32EvenRegQKInt32[1], qliI32EvenQk + 128 * qliI32EvenI + 128 + qliI32EvenQkVLStride);
-        Reg::Cast<float, int32_t, qliI32EvenCastTraitInt32ToFP32>(qliI32EvenRegQK[0], qliI32EvenRegQKInt32[0],
-                                                                  qliI32EvenMaskAllB32);
-        Reg::Cast<float, int32_t, qliI32EvenCastTraitInt32ToFP32>(qliI32EvenRegQK[1], qliI32EvenRegQKInt32[1],
-                                                                  qliI32EvenMaskAllB32);
-
-        CastFP32ToFP16ToFP32(qliI32EvenRegQK, qliI32EvenRegQKHalf, qliI32EvenMaskAllB32);
-
-        liV2Vector1::BroadcastLane(qliI32EvenRegwBrc, qliI32EvenRegW, qliI32EvenI + 1);
-        liV2Vector1::WeightedAccum(qliI32EvenRegSum1, qliI32EvenRegQK, qliI32EvenRegwBrc, qliI32EvenMaskAllB32);
+        liV2Vector1::BroadcastLane(qliI32RegwBrc, qliI32RegW, qliI32I);
+        liV2Vector1::WeightedAccum(qliI32RegSum0, qliI32RegQK, qliI32RegwBrc, qliI32MaskAllB32);
     }
 
-    Reg::Add(qliI32EvenRegSum0[0], qliI32EvenRegSum0[0], qliI32EvenRegSum1[0], qliI32EvenMaskAllB32);
-    Reg::Add(qliI32EvenRegSum0[1], qliI32EvenRegSum0[1], qliI32EvenRegSum1[1], qliI32EvenMaskAllB32);
+    Reg::Mul(qliI32RegSum0[0], qliI32RegSum0[0], qliI32RegKScale[0], qliI32MaskAllB32);
+    Reg::Mul(qliI32RegSum0[1], qliI32RegSum0[1], qliI32RegKScale[1], qliI32MaskAllB32);
 
-    Reg::Mul(qliI32EvenRegSum0[0], qliI32EvenRegSum0[0], qliI32EvenRegKScale[0], qliI32EvenMaskAllB32);
-    Reg::Mul(qliI32EvenRegSum0[1], qliI32EvenRegSum0[1], qliI32EvenRegKScale[1], qliI32EvenMaskAllB32);
-
-    Reg::RegTensor<bfloat16_t> qliI32EvenRegSumBF16;
+    Reg::RegTensor<bfloat16_t> qliI32RegSumBF16;
     // interleave cast ==> regSum[1] high regSum[0] low
-    Reg::DeInterleave(qliI32EvenRegSum0[0], qliI32EvenRegSum0[1], qliI32EvenRegSum0[0], qliI32EvenRegSum0[1]);
-    Reg::Cast<bfloat16_t, float, qliI32EvenCastTraitF32ToF16_ODD>(qliI32EvenRegSumBF16, qliI32EvenRegSum0[1],
-                                                                  qliI32EvenMaskAllB32);
-    Reg::Cast<bfloat16_t, float, qliI32EvenCastTraitF32ToF16_EVEN>(qliI32EvenRegSumBF16, qliI32EvenRegSum0[0],
-                                                                   qliI32EvenMaskAllB32);
+    Reg::DeInterleave(qliI32RegSum0[0], qliI32RegSum0[1], qliI32RegSum0[0], qliI32RegSum0[1]);
+    Reg::Cast<bfloat16_t, float, qliI32CastTraitF32ToF16_ODD>(qliI32RegSumBF16, qliI32RegSum0[1], qliI32MaskAllB32);
+    Reg::Cast<bfloat16_t, float, qliI32CastTraitF32ToF16_EVEN>(qliI32RegSumBF16, qliI32RegSum0[0], qliI32MaskAllB32);
 
-    Reg::RegTensor<uint16_t> qliI32EvenRegOut;
-    liV2Vector1::FloatToSortableKey<bfloat16_t>(qliI32EvenRegOut, qliI32EvenRegSumBF16, qliI32EvenBf16Ctx,
-                                                qliI32EvenMaskAllB16);
+    Reg::RegTensor<uint16_t> qliI32RegOut;
+    liV2Vector1::FloatToSortableKey<bfloat16_t>(qliI32RegOut, qliI32RegSumBF16, qliI32Bf16Ctx, qliI32MaskAllB16);
     // normal store
-    Reg::StoreAlign<uint16_t, Reg::StoreDist::DIST_NORM>(qliI32EvenOut, qliI32EvenRegOut, qliI32EvenMaskAllB16);
-}
-
-__simd_vf__ void MulWeightAndReduceSumF32GSizeEvenVF(__ubuf__ uint16_t* qliF32EvenOut, __ubuf__ float* qliF32EvenQk,
-                                                     uint32_t qliF32EvenQkVLStride, __ubuf__ float* qliF32EvenWeight,
-                                                     __ubuf__ float* qliF32EvenKScale, __ubuf__ float* qliF32EvenQScale,
-                                                     uint16_t qliF32EvenGSize)
-{
-    Reg::RegTensor<float> qliF32EvenRegwBrc;
-    Reg::RegTensor<float> qliF32EvenRegQK[2];
-    Reg::RegTensor<float> qliF32EvenRegW;
-
-    Reg::RegTensor<float> qliF32EvenRegQScale;
-    Reg::RegTensor<float> qliF32EvenRegKScale[2];
-    Reg::RegTensor<float> qliF32EvenRegSum0[2];
-    Reg::RegTensor<float> qliF32EvenRegSum1[2];
-    Reg::MaskReg qliF32EvenMaskAllB32 = Reg::CreateMask<float, Reg::MaskPattern::ALL>();
-    Reg::MaskReg qliF32EvenMaskAllB16 = Reg::CreateMask<bfloat16_t, Reg::MaskPattern::ALL>();
-
-    liV2Vector1::FloatSortConstCtx<bfloat16_t> qliF32EvenBf16Ctx;
-    liV2Vector1::InitFloatSortConstCtx(qliF32EvenBf16Ctx, qliF32EvenMaskAllB16);
-
-    constexpr static Reg::CastTrait qliF32EvenCastTraitF32ToF16_EVEN = {
-        Reg::RegLayout::ZERO, Reg::SatMode::NO_SAT, Reg::MaskMergeMode::MERGING, RoundMode::CAST_ROUND};
-    constexpr static Reg::CastTrait qliF32EvenCastTraitF32ToF16_ODD = {
-        Reg::RegLayout::ONE, Reg::SatMode::NO_SAT, Reg::MaskMergeMode::ZEROING, RoundMode::CAST_ROUND};
-
-    Reg::LoadAlign<float>(qliF32EvenRegW, qliF32EvenWeight);
-    Reg::LoadAlign<float>(qliF32EvenRegQScale, qliF32EvenQScale);
-    Reg::Mul(qliF32EvenRegW, qliF32EvenRegW, qliF32EvenRegQScale, qliF32EvenMaskAllB32);
-
-    liV2Vector1::DuplicateZero(qliF32EvenRegSum0, qliF32EvenMaskAllB32);
-    liV2Vector1::DuplicateZero(qliF32EvenRegSum1, qliF32EvenMaskAllB32);
-
-    Reg::LoadAlign<float>(qliF32EvenRegKScale[0], qliF32EvenKScale);
-    Reg::LoadAlign<float>(qliF32EvenRegKScale[1], qliF32EvenKScale + 64);
-
-    // unroll2
-    for (uint16_t qliF32EvenI = (uint16_t)(0); qliF32EvenI < qliF32EvenGSize; qliF32EvenI += 2) {
-        Reg::LoadAlign<float>(qliF32EvenRegQK[0],
-                              qliF32EvenQk + FP32_QK_ROW_STRIDE * qliF32EvenI); // RowStride是128, 行都落在一个bank上
-        Reg::LoadAlign<float>(qliF32EvenRegQK[1],
-                              qliF32EvenQk + FP32_QK_ROW_STRIDE * qliF32EvenI + qliF32EvenQkVLStride);
-        liV2Vector1::BroadcastLane(qliF32EvenRegwBrc, qliF32EvenRegW, qliF32EvenI);
-        liV2Vector1::WeightedAccum(qliF32EvenRegSum0, qliF32EvenRegQK, qliF32EvenRegwBrc, qliF32EvenMaskAllB32);
-
-        Reg::LoadAlign<float>(qliF32EvenRegQK[0], qliF32EvenQk + FP32_QK_ROW_STRIDE * qliF32EvenI + FP32_QK_ROW_STRIDE);
-        Reg::LoadAlign<float>(qliF32EvenRegQK[1], qliF32EvenQk + FP32_QK_ROW_STRIDE * qliF32EvenI + FP32_QK_ROW_STRIDE +
-                                                      qliF32EvenQkVLStride);
-        liV2Vector1::BroadcastLane(qliF32EvenRegwBrc, qliF32EvenRegW, qliF32EvenI + 1);
-        liV2Vector1::WeightedAccum(qliF32EvenRegSum1, qliF32EvenRegQK, qliF32EvenRegwBrc, qliF32EvenMaskAllB32);
-    }
-
-    Reg::Add(qliF32EvenRegSum0[0], qliF32EvenRegSum0[0], qliF32EvenRegSum1[0], qliF32EvenMaskAllB32);
-    Reg::Add(qliF32EvenRegSum0[1], qliF32EvenRegSum0[1], qliF32EvenRegSum1[1], qliF32EvenMaskAllB32);
-
-    Reg::Mul(qliF32EvenRegSum0[0], qliF32EvenRegSum0[0], qliF32EvenRegKScale[0], qliF32EvenMaskAllB32);
-    Reg::Mul(qliF32EvenRegSum0[1], qliF32EvenRegSum0[1], qliF32EvenRegKScale[1], qliF32EvenMaskAllB32);
-
-    Reg::RegTensor<bfloat16_t> qliF32EvenRegSumBF16;
-    // interleave cast ==> regSum[1] high regSum[0] low
-    Reg::DeInterleave(qliF32EvenRegSum0[0], qliF32EvenRegSum0[1], qliF32EvenRegSum0[0], qliF32EvenRegSum0[1]);
-    Reg::Cast<bfloat16_t, float, qliF32EvenCastTraitF32ToF16_ODD>(qliF32EvenRegSumBF16, qliF32EvenRegSum0[1],
-                                                                  qliF32EvenMaskAllB32);
-    Reg::Cast<bfloat16_t, float, qliF32EvenCastTraitF32ToF16_EVEN>(qliF32EvenRegSumBF16, qliF32EvenRegSum0[0],
-                                                                   qliF32EvenMaskAllB32);
-
-    Reg::RegTensor<uint16_t> qliF32EvenRegOut;
-    liV2Vector1::FloatToSortableKey<bfloat16_t>(qliF32EvenRegOut, qliF32EvenRegSumBF16, qliF32EvenBf16Ctx,
-                                                qliF32EvenMaskAllB16);
-    // normal store
-    Reg::StoreAlign<uint16_t, Reg::StoreDist::DIST_NORM>(qliF32EvenOut, qliF32EvenRegOut, qliF32EvenMaskAllB16);
+    Reg::StoreAlign<uint16_t, Reg::StoreDist::DIST_NORM>(qliI32Out, qliI32RegOut, qliI32MaskAllB16);
 }
 
 __aicore__ inline void MulWeightAndReduceSum(const LocalTensor<uint16_t>& out_, // out    [S2Base]     [128   ]
@@ -496,11 +287,7 @@ __aicore__ inline void MulWeightAndReduceSum(const LocalTensor<uint16_t>& out_, 
     __ubuf__ float* qScale = (__ubuf__ float*)qScale_.GetPhyAddr();
     __ubuf__ float* kScale = (__ubuf__ float*)kScale_.GetPhyAddr();
     __ubuf__ float* qk = (__ubuf__ float*)qk_.GetPhyAddr();
-    if (gSize % 2 == 0) { // 2：判断奇偶性
-        MulWeightAndReduceSumF32GSizeEvenVF(out, qk, qkVLStride, weight, kScale, qScale, (uint16_t)gSize);
-    } else {
-        MulWeightAndReduceSumF32GSizeOddVF(out, qk, qkVLStride, weight, kScale, qScale, (uint16_t)gSize);
-    }
+    MulWeightAndReduceSumF32GSizeVF(out, qk, qkVLStride, weight, kScale, qScale, (uint16_t)gSize);
 }
 
 __aicore__ inline void MulWeightAndReduceSum(const LocalTensor<uint16_t>& out_, // out    [S2Base]     [128   ]
@@ -516,11 +303,7 @@ __aicore__ inline void MulWeightAndReduceSum(const LocalTensor<uint16_t>& out_, 
     __ubuf__ half* qScale = (__ubuf__ half*)qScale_.GetPhyAddr();
     __ubuf__ half* kScale = (__ubuf__ half*)kScale_.GetPhyAddr();
     __ubuf__ int32_t* qk = (__ubuf__ int32_t*)qk_.GetPhyAddr();
-    if (gSize % 2 != 0) { // 2：判断奇偶性
-        MulWeightAndReduceSumInt32GSizeOddVF(out, qk, qkVLStride, weight, kScale, qScale, (uint16_t)gSize);
-    } else {
-        MulWeightAndReduceSumInt32GSizeEvenVF(out, qk, qkVLStride, weight, kScale, qScale, (uint16_t)gSize);
-    }
+    MulWeightAndReduceSumInt32GSizeVF(out, qk, qkVLStride, weight, kScale, qScale, (uint16_t)gSize);
 }
 
 // bfloat16_t in uint16 out
@@ -1454,7 +1237,6 @@ __simd_vf__ void MulWeightAndReduceSumOptionalScaleGSizeEvenVF(__ubuf__ uint16_t
     Reg::RegTensor<float> qliOptEvenRegQK[2];
     Reg::RegTensor<float> qliOptEvenRegW;
     Reg::RegTensor<float> qliOptEvenRegSum0[2];
-    Reg::RegTensor<float> qliOptEvenRegSum1[2];
     Reg::MaskReg qliOptEvenMaskAllB32 = Reg::CreateMask<float, Reg::MaskPattern::ALL>();
     Reg::MaskReg qliOptEvenMaskAllB16 = Reg::CreateMask<bfloat16_t, Reg::MaskPattern::ALL>();
 
@@ -1472,7 +1254,6 @@ __simd_vf__ void MulWeightAndReduceSumOptionalScaleGSizeEvenVF(__ubuf__ uint16_t
     }
 
     liV2Vector1::DuplicateZero(qliOptEvenRegSum0, qliOptEvenMaskAllB32);
-    liV2Vector1::DuplicateZero(qliOptEvenRegSum1, qliOptEvenMaskAllB32);
 
     // unroll2
     for (uint16_t qliOptEvenI = (uint16_t)(0); qliOptEvenI < qliOptEvenGSize; qliOptEvenI += 2) {
@@ -1487,11 +1268,8 @@ __simd_vf__ void MulWeightAndReduceSumOptionalScaleGSizeEvenVF(__ubuf__ uint16_t
         Reg::LoadAlign<float>(qliOptEvenRegQK[1], qliOptEvenQk + FP32_QK_ROW_STRIDE * qliOptEvenI + FP32_QK_ROW_STRIDE +
                                                       qliOptEvenQkVLStride);
         liV2Vector1::BroadcastLane(qliOptEvenRegwBrc, qliOptEvenRegW, qliOptEvenI + 1);
-        liV2Vector1::WeightedAccum(qliOptEvenRegSum1, qliOptEvenRegQK, qliOptEvenRegwBrc, qliOptEvenMaskAllB32);
+        liV2Vector1::WeightedAccum(qliOptEvenRegSum0, qliOptEvenRegQK, qliOptEvenRegwBrc, qliOptEvenMaskAllB32);
     }
-
-    Reg::Add(qliOptEvenRegSum0[0], qliOptEvenRegSum0[0], qliOptEvenRegSum1[0], qliOptEvenMaskAllB32);
-    Reg::Add(qliOptEvenRegSum0[1], qliOptEvenRegSum0[1], qliOptEvenRegSum1[1], qliOptEvenMaskAllB32);
 
     if constexpr (WITH_SCALE) {
         Reg::Muls(qliOptEvenRegSum0[0], qliOptEvenRegSum0[0], qliOptEvenKScaleValue, qliOptEvenMaskAllB32);
@@ -1529,7 +1307,6 @@ __simd_vf__ void MulWeightAndReduceSumOptionalScaleGSizeOddVF(__ubuf__ uint16_t*
     Reg::RegTensor<float> qliOptOddRegQK[2];
     Reg::RegTensor<float> qliOptOddRegW;
     Reg::RegTensor<float> qliOptOddRegSum0[2];
-    Reg::RegTensor<float> qliOptOddRegSum1[2];
     Reg::MaskReg qliOptOddMaskAllB32 = Reg::CreateMask<float, Reg::MaskPattern::ALL>();
     Reg::MaskReg qliOptOddMaskAllB16 = Reg::CreateMask<bfloat16_t, Reg::MaskPattern::ALL>();
 
@@ -1547,7 +1324,6 @@ __simd_vf__ void MulWeightAndReduceSumOptionalScaleGSizeOddVF(__ubuf__ uint16_t*
     }
 
     liV2Vector1::DuplicateZero(qliOptOddRegSum0, qliOptOddMaskAllB32);
-    liV2Vector1::DuplicateZero(qliOptOddRegSum1, qliOptOddMaskAllB32);
 
     // unroll2
     for (uint16_t qliOptOddI = (uint16_t)(0); (uint16_t)(qliOptOddI + 1) < qliOptOddGSize; qliOptOddI += 2) {
@@ -1561,7 +1337,7 @@ __simd_vf__ void MulWeightAndReduceSumOptionalScaleGSizeOddVF(__ubuf__ uint16_t*
         Reg::LoadAlign<float>(qliOptOddRegQK[1],
                               qliOptOddQk + FP32_QK_ROW_STRIDE * qliOptOddI + FP32_QK_ROW_STRIDE + qliOptOddQkVLStride);
         liV2Vector1::BroadcastLane(qliOptOddRegwBrc, qliOptOddRegW, qliOptOddI + 1);
-        liV2Vector1::WeightedAccum(qliOptOddRegSum1, qliOptOddRegQK, qliOptOddRegwBrc, qliOptOddMaskAllB32);
+        liV2Vector1::WeightedAccum(qliOptOddRegSum0, qliOptOddRegQK, qliOptOddRegwBrc, qliOptOddMaskAllB32);
     }
 
     Reg::LoadAlign<float>(
@@ -1571,9 +1347,6 @@ __simd_vf__ void MulWeightAndReduceSumOptionalScaleGSizeOddVF(__ubuf__ uint16_t*
                           qliOptOddQk + FP32_QK_ROW_STRIDE * (qliOptOddGSize - 1) + qliOptOddQkVLStride);
     liV2Vector1::BroadcastLane(qliOptOddRegwBrc, qliOptOddRegW, qliOptOddGSize - 1);
     liV2Vector1::WeightedAccum(qliOptOddRegSum0, qliOptOddRegQK, qliOptOddRegwBrc, qliOptOddMaskAllB32);
-
-    Reg::Add(qliOptOddRegSum0[0], qliOptOddRegSum0[0], qliOptOddRegSum1[0], qliOptOddMaskAllB32);
-    Reg::Add(qliOptOddRegSum0[1], qliOptOddRegSum0[1], qliOptOddRegSum1[1], qliOptOddMaskAllB32);
 
     if constexpr (WITH_SCALE) {
         Reg::Muls(qliOptOddRegSum0[0], qliOptOddRegSum0[0], qliOptOddKScaleValue, qliOptOddMaskAllB32);
