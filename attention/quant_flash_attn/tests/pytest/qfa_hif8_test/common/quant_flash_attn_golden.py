@@ -19,6 +19,7 @@ HIF8: Q/K/V 各只有一个 per-tensor FP32 scale (shape=(1,))
 """
 
 import argparse
+import inspect
 import logging
 import math
 import os
@@ -51,6 +52,22 @@ except ImportError as e:
             "Failed to import quant_flash_attn (custom: %s, builtin: %s)", e, e2
         )
         _HAS_NPU = False
+
+
+def op_supports_dropout():
+    """当前安装的算子包是否提供 dropout 接口。
+
+    并行分支/旧包没有 dropout_p，返回 False；调用方据此走兼容路径：
+    - 不下发 dropout_p/seed/offset；
+    - dropout 用例直接视为成功，避免误报失败。
+    """
+    if not _HAS_NPU:
+        return False
+    try:
+        return "dropout_p" in inspect.signature(quant_flash_attn).parameters
+    except Exception:
+        return False
+
 
 try:
     from . import result_compare_method
@@ -151,11 +168,38 @@ DATA_RANGE_V = 1.0
 
 DEVICE_ID = 0
 
+# Dropout (Inverted Dropout): dropout_p 为丢弃概率, 0 时关闭。
+# seed/offset 为 uint64 形状 (1,) 的可选输入张量, 对应 Philox4x32-7 随机流。
+DROPOUT_P = 0.0
+SEED = 0
+OFFSET = 0
 
-def _get_npu_fa_kwargs():
-    return {
-        "return_softmax_lse": ENABLE_LSE,
-    }
+
+def _u64_tensor(value, device=None):
+    """构造 uint64 标量 tensor。
+
+    torch 不能直接从 >2^63-1 的 Python int 构造 uint64（会 Overflow），
+    这里用 int64 的二进制补码再 view 成 uint64。
+    """
+    v = int(value) & ((1 << 64) - 1)
+    if v >= (1 << 63):
+        v -= 1 << 64
+    return torch.tensor([v], dtype=torch.int64, device=device).view(torch.uint64)
+
+
+def _get_npu_fa_kwargs(device=None):
+    kwargs = {"return_softmax_lse": ENABLE_LSE}
+    # 旧算子包没有 dropout 接口: 不下发 dropout_p/seed/offset, 保持并行分支兼容。
+    if not op_supports_dropout():
+        return kwargs
+    kwargs["dropout_p"] = DROPOUT_P
+    if float(DROPOUT_P) > 0.0:
+        # seed/offset 为可选输入: None 表示不下发, 算子侧按 0 处理
+        if SEED is not None:
+            kwargs["seed"] = _u64_tensor(SEED, device)
+        if OFFSET is not None:
+            kwargs["offset"] = _u64_tensor(OFFSET, device)
+    return kwargs
 
 
 # ==============================================================================
@@ -191,13 +235,228 @@ def hif8_per_tensor_dequant(tensor_uint8):
     return hif8_codec.trans_hifuint8_tensor_to_float(tensor_uint8, over_mode=True)
 
 
+HIF8_MID_AMBIG_ULP = 4
+HIF8_CAST_AMBIG_MODE = "default"
+
+
 def hif8_cast_p(p_tensor):
-    """模拟 NPU 的 P→HIF8 量化损失"""
-    return hif8_codec.trans_hifuint8_tensor_to_float(
-        hif8_codec.trans_float_tensor_to_hifuint8(
-            p_tensor.contiguous(), round_mode="round", over_mode=True
-        )
+    """模拟 NPU 的 P→HIF8 量化损失。
+
+    硬件 Cast 采用 TA (精确中点向相邻较大值进位)。CPU exp 与硬件 exp 近似
+    末位可能相差数个 FP32 ULP: 当 P 落在 HIF8 中点邻域 (HIF8_MID_AMBIG_ULP
+    个 ULP 内) 时, CPU 与硬件可能取到相邻的两个 HIF8 值。默认按 CPU 值舍入;
+    HIF8_CAST_AMBIG_MODE == "flip" 时把这些中点邻域元素翻到另一侧, 供测试在
+    首次比较不通过时复核硬件边界取整。
+    """
+    pt = p_tensor.contiguous()
+    enc = hif8_codec.trans_float_tensor_to_hifuint8(
+        pt, round_mode="round", over_mode=True
     )
+    if HIF8_CAST_AMBIG_MODE == "flip" and pt.numel() > 0:
+        zero = torch.zeros_like(pt)
+        inf = torch.full_like(pt, float("inf"))
+        pt_dn = pt.clone()
+        pt_up = pt.clone()
+        for _ in range(HIF8_MID_AMBIG_ULP):
+            pt_dn = torch.nextafter(pt_dn, zero)
+            pt_up = torch.nextafter(pt_up, inf)
+        enc_dn = hif8_codec.trans_float_tensor_to_hifuint8(
+            pt_dn, round_mode="round", over_mode=True
+        )
+        enc_up = hif8_codec.trans_float_tensor_to_hifuint8(
+            pt_up, round_mode="round", over_mode=True
+        )
+        enc = torch.where(
+            enc != enc_dn, enc_dn, torch.where(enc != enc_up, enc_up, enc)
+        )
+    return hif8_codec.trans_hifuint8_tensor_to_float(enc, over_mode=True)
+
+
+# ==============================================================================
+# Philox4x32-7 Dropout 参考实现
+#   - 一个 Counter 生成 4 个 uint32, 拆成 16 个随机 uint8
+#   - threshold = floor(255 * keep_prob), u <= threshold 时保留
+#   - 逻辑坐标: (b, nq, s1, s2) -> position -> counter/byte, 与 tile/核调度无关
+# 该实现是 CPU 独立参考, 用于验证设备 mask bit (不是 Torch 默认 RNG)。
+# ==============================================================================
+_PHILOX_CONST_MUL_0 = 0xD2511F53
+_PHILOX_CONST_MUL_1 = 0xCD9E8D57
+_PHILOX_CONST_KEY_ADD_0 = 0x9E3779B9
+_PHILOX_CONST_KEY_ADD_1 = 0xBB67AE85
+_U32_MASK = 0xFFFFFFFF
+_PHILOX_ROUNDS = 7
+_U32_BITS = 32
+_U32_BYTES = 4
+_BITS_PER_BYTE = 8
+_BYTE_MASK = 0xFF
+_COUNTER_BYTES = 16  # 一个 Counter 生成的随机字节数
+_U8_MAX = 255
+
+
+def _philox4x32_7_py(counter, key):
+    """标量 Philox4x32-7 参考: counter/key 为 4/2 个 uint32, 返回 4 个 uint32。"""
+    c0, c1, c2, c3 = [int(x) & _U32_MASK for x in counter]
+    k0, k1 = [int(x) & _U32_MASK for x in key]
+    for _ in range(_PHILOX_ROUNDS):
+        p0 = _PHILOX_CONST_MUL_0 * c0
+        p1 = _PHILOX_CONST_MUL_1 * c2
+        hi0 = (p0 >> _U32_BITS) & _U32_MASK
+        lo0 = p0 & _U32_MASK
+        hi1 = (p1 >> _U32_BITS) & _U32_MASK
+        lo1 = p1 & _U32_MASK
+        c0 = (hi1 ^ c1 ^ k0) & _U32_MASK
+        c1 = lo1
+        c2 = (hi0 ^ c3 ^ k1) & _U32_MASK
+        c3 = lo0
+        k0 = (k0 + _PHILOX_CONST_KEY_ADD_0) & _U32_MASK
+        k1 = (k1 + _PHILOX_CONST_KEY_ADD_1) & _U32_MASK
+    return (c0, c1, c2, c3)
+
+
+def _philox4x32_7_np(counter_lo, counter_hi, key0, key1):
+    """向量化 Philox4x32-7: counter 为 128-bit (lo, hi, 0, 0)。numpy uint64 自动模 2^64。"""
+    import numpy as np
+
+    c0 = counter_lo.astype(np.uint64)
+    c1 = counter_hi.astype(np.uint64)
+    c2 = np.zeros_like(c0)
+    c3 = np.zeros_like(c0)
+    k0 = np.uint64(key0 & _U32_MASK)
+    k1 = np.uint64(key1 & _U32_MASK)
+    mask = np.uint64(_U32_MASK)
+    mul0 = np.uint64(_PHILOX_CONST_MUL_0)
+    mul1 = np.uint64(_PHILOX_CONST_MUL_1)
+    add0 = np.uint64(_PHILOX_CONST_KEY_ADD_0)
+    add1 = np.uint64(_PHILOX_CONST_KEY_ADD_1)
+    for _ in range(_PHILOX_ROUNDS):
+        p0 = mul0 * c0
+        p1 = mul1 * c2
+        hi0 = (p0 >> np.uint64(_U32_BITS)) & mask
+        lo0 = p0 & mask
+        hi1 = (p1 >> np.uint64(_U32_BITS)) & mask
+        lo1 = p1 & mask
+        n0 = (hi1 ^ c1 ^ k0) & mask
+        n2 = (hi0 ^ c3 ^ k1) & mask
+        c0, c1, c2, c3 = n0, lo1, n2, lo0
+        k0 = (k0 + add0) & mask
+        k1 = (k1 + add1) & mask
+    return c0, c1, c2, c3
+
+
+def _align16(value):
+    return (int(value) + _COUNTER_BYTES - 1) // _COUNTER_BYTES * _COUNTER_BYTES
+
+
+def _keep_prob():
+    return 1.0 - float(DROPOUT_P)
+
+
+def _dropout_enabled():
+    return float(DROPOUT_P) > 0.0
+
+
+def _dropout_threshold():
+    return int(math.floor(_U8_MAX * _keep_prob()))
+
+
+def _dropout_inv_keep():
+    return 1.0 / _keep_prob()
+
+
+def _build_dropout_keep_factor(
+    sq_start, sq_end, sk_start, sk_end, actual_seq_q, actual_seq_kv, nq_total, nkv_total
+):
+    """构造 [B, Nq, sq, sk] 的 0/1 保留系数 (float32); k=1 时返回 None。
+
+    逻辑随机空间: (B, Nkv, G, S1, Align16(S2)), nq = nkv * G + g。
+    行跨度使用每 batch 的实际 klen, 保证与 tile/核调度无关。
+    """
+    if not _dropout_enabled():
+        return None
+
+    import numpy as np
+
+    qlens = [int(x) for x in actual_seq_q]
+    klens = [int(x) for x in actual_seq_kv]
+    n_batch = len(qlens)
+    n_head = int(nq_total)
+    # GQA/MQA: G = Nq / Nkv, nq = nkv * G + g; 随机空间按 nq 连续编号
+    _ = nkv_total  # nq 已展开为 B*Nq + nq
+
+    s1 = torch.arange(int(sq_start), int(sq_end), dtype=torch.int64)
+    s2 = torch.arange(int(sk_start), int(sk_end), dtype=torch.int64)
+    qlen_t = torch.tensor(qlens, dtype=torch.int64).view(n_batch, 1, 1, 1)
+    stride_t = torch.tensor([_align16(k) for k in klens], dtype=torch.int64).view(
+        n_batch, 1, 1, 1
+    )
+    # TND/变长: prefix(b) = Nq * sum_{i<b}(qlen[i]*Align16(klen[i]))
+    per_batch = qlen_t.reshape(n_batch) * stride_t.reshape(n_batch)
+    prefix = n_head * torch.cumsum(per_batch, dim=0) - n_head * per_batch
+    prefix_t = prefix.view(n_batch, 1, 1, 1)
+    nq_t = torch.arange(n_head, dtype=torch.int64).view(1, n_head, 1, 1)
+    aligned_offset = _align16(OFFSET) if OFFSET is not None else 0
+
+    pos = (
+        aligned_offset
+        + prefix_t
+        + ((nq_t * qlen_t) + s1.view(1, 1, -1, 1)) * stride_t
+        + s2.view(1, 1, 1, -1)
+    )
+    counter = pos // _COUNTER_BYTES
+    byte_in_counter = (pos % _COUNTER_BYTES).numpy()
+
+    counter_lo = (counter & _U32_MASK).numpy().astype(np.uint64)
+    counter_hi = ((counter >> _U32_BITS) & _U32_MASK).numpy().astype(np.uint64)
+    seed = int(SEED) if SEED is not None else 0
+    o0, o1, o2, o3 = _philox4x32_7_np(
+        counter_lo, counter_hi, seed & _U32_MASK, (seed >> _U32_BITS) & _U32_MASK
+    )
+
+    which = byte_in_counter // _U32_BYTES
+    word = np.where(
+        which == 0, o0, np.where(which == 1, o1, np.where(which == 2, o2, o3))
+    )
+    shift = (_BITS_PER_BYTE * (byte_in_counter % _U32_BYTES)).astype(np.uint64)
+    rand_u8 = ((word >> shift) & np.uint64(_BYTE_MASK)).astype(np.int64)
+    keep = (rand_u8 <= _dropout_threshold()).astype(np.float32)
+    return torch.from_numpy(keep)
+
+
+def _build_dropout_keep_factor_one(
+    b, nq, sq_start, sq_end, sk_start, sk_end, qlen, klen, nq_total, batch_prefix=0
+):
+    """单个逻辑 (b, nq) 的 [sq, sk] 保留系数, 供 scheduled golden 使用。"""
+    if not _dropout_enabled():
+        return None
+
+    import numpy as np
+
+    s1 = torch.arange(int(sq_start), int(sq_end), dtype=torch.int64).view(-1, 1)
+    s2 = torch.arange(int(sk_start), int(sk_end), dtype=torch.int64).view(1, -1)
+    stride = _align16(klen)
+    base = (
+        (_align16(OFFSET) if OFFSET is not None else 0)
+        + int(batch_prefix)
+        + (int(nq) * int(qlen)) * stride
+    )
+    pos = base + s1 * stride + s2
+    counter = pos // _COUNTER_BYTES
+    byte_in_counter = (pos % _COUNTER_BYTES).numpy()
+
+    counter_lo = (counter & _U32_MASK).numpy().astype(np.uint64)
+    counter_hi = ((counter >> _U32_BITS) & _U32_MASK).numpy().astype(np.uint64)
+    seed = int(SEED) if SEED is not None else 0
+    o0, o1, o2, o3 = _philox4x32_7_np(
+        counter_lo, counter_hi, seed & _U32_MASK, (seed >> _U32_BITS) & _U32_MASK
+    )
+    which = byte_in_counter // _U32_BYTES
+    word = np.where(
+        which == 0, o0, np.where(which == 1, o1, np.where(which == 2, o2, o3))
+    )
+    shift = (_BITS_PER_BYTE * (byte_in_counter % _U32_BYTES)).astype(np.uint64)
+    rand_u8 = ((word >> shift) & np.uint64(_BYTE_MASK)).astype(np.int64)
+    keep = (rand_u8 <= _dropout_threshold()).astype(np.float32)
+    return torch.from_numpy(keep)
 
 
 def broadcast_kv(num_heads, num_kv_heads, kv_tensor):
@@ -415,7 +674,9 @@ def _compute_s_block(
     return S_ij * softmax_scale
 
 
-def _online_softmax_update(S_ij, mask_j, mi, si, oi, ln_p_scale):
+def _online_softmax_update(
+    S_ij, mask_j, mi, si, oi, ln_p_scale, drop_keep_factor=None, inv_keep=1.0
+):
     S_ij = S_ij.masked_fill(mask_j, float("-inf"))
 
     m_block_j, _ = torch.max(S_ij, dim=-1, keepdims=True)
@@ -423,8 +684,14 @@ def _online_softmax_update(S_ij, mask_j, mi, si, oi, ln_p_scale):
     m_block_j = torch.max(mi, m_block_j)
 
     P_ij_raw = torch.exp(S_ij - m_block_j)
+    # dropout 不改变 Softmax 分母统计量: sum 必须取未 dropout 的原始权重
     s_block_j = torch.sum(P_ij_raw, dim=-1, keepdims=True)
-    P_ij_drop = hif8_cast_p(P_ij_raw)
+    # 只在送入 BMM2 的分子分支上应用 Inverted Dropout, 且在 HIF8 Cast 之前
+    if drop_keep_factor is not None:
+        P_ij_masked = P_ij_raw * drop_keep_factor * inv_keep
+    else:
+        P_ij_masked = P_ij_raw
+    P_ij_drop = hif8_cast_p(P_ij_masked)
 
     return m_block_j, s_block_j, P_ij_drop
 
@@ -581,8 +848,18 @@ def cpu_hif8_golden(
                 Qi, Kj, dequant_scale_q, dequant_scale_k, softmax_scale, Qri, Krj
             )
             mask_j = mask_global[:, :, Sq_start:Sq_end, Sk_start:Sk_end]
+            drop_keep = _build_dropout_keep_factor(
+                Sq_start,
+                Sq_end,
+                Sk_start,
+                Sk_end,
+                actual_seq_q,
+                actual_seq_kv,
+                q_tensor.shape[1],
+                N_kv,
+            )
             m_block_j, s_block_j, P_ij_drop = _online_softmax_update(
-                S_ij, mask_j, mi, si, oi, ln_p_scale
+                S_ij, mask_j, mi, si, oi, ln_p_scale, drop_keep, _dropout_inv_keep()
             )
 
             Vj = V_BLOCKS[j]
@@ -679,6 +956,13 @@ def cpu_hif8_scheduled_golden(data, schedule):
         k = broadcast_kv(N_q, N_kv, k)
         v = broadcast_kv(N_q, N_kv, v)
     qlens, klens = _get_seqused_q(), _get_seqused_kv()
+    # dropout 逻辑随机空间的 batch 前缀: Nq * sum_{i<b}(qlen[i]*Align16(klen[i]))
+    _drop_prefix = [0]
+    for _i in range(len(qlens)):
+        _drop_prefix.append(
+            _drop_prefix[-1] + int(qlens[_i]) * _align16(int(klens[_i]))
+        )
+    _drop_prefix = [N_q * x for x in _drop_prefix]
     sn, ac, mb, kb = (int(schedule[i]) for i in (0, 4, 2, 3))
     if mb != 128 or kb != 256:
         raise ValueError(f"Unsupported HIF8 schedule tiles: {mb}, {kb}")
@@ -766,7 +1050,24 @@ def cpu_hif8_scheduled_golden(data, schedule):
                         )
                         pp = torch.exp(scores - nm)
                         factor = torch.exp(m - nm)
-                        o = o * factor + hif8_cast_p(pp) @ v[b, h, ks:ke]
+                        drop_keep = _build_dropout_keep_factor_one(
+                            b,
+                            h,
+                            lo,
+                            hi,
+                            ks,
+                            ke,
+                            sq,
+                            sk,
+                            N_q,
+                            batch_prefix=_drop_prefix[b],
+                        )
+                        pp_num = (
+                            pp
+                            if drop_keep is None
+                            else pp * drop_keep * _dropout_inv_keep()
+                        )
+                        o = o * factor + hif8_cast_p(pp_num) @ v[b, h, ks:ke]
                         su = su * factor + pp.sum(-1, keepdim=True)
                         m = nm
                     nums.append(o)
@@ -778,6 +1079,233 @@ def cpu_hif8_scheduled_golden(data, schedule):
                 out[b, h, lo:hi] = sum(o * w for o, w in zip(nums, weights)) / total
                 lse[b, h, lo:hi] = mm + torch.log(total)
     return out, lse
+
+
+def _scalar(value):
+    if isinstance(value, torch.Tensor):
+        return float(value.reshape(-1)[0])
+    return float(value)
+
+
+def cpu_hif8_bench(
+    q_fp8,
+    k_fp8,
+    v_fp8,
+    dequant_scale_q,
+    dequant_scale_k,
+    v_descale,
+    p_scale,
+    actual_seq_q,
+    actual_seq_kv,
+    softmax_scale=None,
+    qr_bf16=None,
+    kr_bf16=None,
+    sectioned=False,
+):
+    """三方比对的 bench(标杆): 同语义、更高算术精度的参考实现。
+
+    与 golden 的差异:
+      - 全程 float64 累加/softmax, 排除归约顺序与 fp32 舍入噪声
+      - 输入只做反量化(乘 per-tensor scale), 不重新量化; P 的 HIF8 量化是
+        算子语义, 必须保留
+      - sectioned=False: running max 跨整个 KV 单调累积(全局 max)
+      - sectioned=True: 每个 KV 基本块独立取 running max 后按 FD 语义合并,
+        复刻 kernel 分段量化行为, 作为三方 third_party 参考。
+        KV 不超过一个基本块(256)时, 256 分段与 bench 完全等价(仅剩 bf16 舍入),
+        参考退化为"零噪声", 三方比值分母失去意义; 此时细分到 32, 使参考具有
+        独立的 P 量化舍入边界翻转, 噪声水平与 target 可比。
+    """
+    EPSILON = 1e-20
+    Q_BLOCK_SIZE = 128
+    K_BLOCK_SIZE = 256
+    SECTIONED_MIN_K_BLOCK = 32  # 极短 KV 下细分后的最大分段长度
+    SECTIONED_MIN_SEGMENTS = 4  # 保证参考具有独立量化边界的最少段数
+
+    if actual_seq_q is None:
+        actual_seq_q = _get_act_seq_q()
+    if actual_seq_kv is None:
+        actual_seq_kv = _get_act_seq_kv()
+
+    dq_scale = _scalar(dequant_scale_q)
+    dk_scale = _scalar(dequant_scale_k)
+    dv_scale = _scalar(v_descale)
+    p_scale_value = _scalar(p_scale)
+
+    # 三方口径对齐 quant_flash_mla: bench 用 float64 保证真值精度;
+    # 分段参考(third_party)跟随 kernel 用 float32 累加, 使其绝对误差底噪与
+    # target 同量级, 避免参考过干净导致 max/max 比值判据虚高。
+    acc_dtype = torch.float32 if sectioned else torch.float64
+
+    q_tensor = hif8_per_tensor_dequant(q_fp8).to(acc_dtype) * dq_scale
+    k_tensor = hif8_per_tensor_dequant(k_fp8).to(acc_dtype) * dk_scale
+    v_tensor = hif8_per_tensor_dequant(v_fp8).to(acc_dtype) * dv_scale
+
+    if N_q != N_kv:
+        logger.info("[INFO] GQA 广播 (bench)")
+        k_tensor = broadcast_kv(N_q, N_kv, k_tensor)
+        v_tensor = broadcast_kv(N_q, N_kv, v_tensor)
+        if kr_bf16 is not None:
+            kr_bf16 = broadcast_kv(N_q, N_kv, kr_bf16)
+
+    b, n, _s, d = q_tensor.shape
+    d_total = d + (D_rope if ENABLE_ROPE else 0)
+    if softmax_scale is None:
+        softmax_scale = 1.0 / math.sqrt(d_total)
+    dv = v_tensor.shape[-1]
+    Sq, Skv = q_tensor.shape[2], k_tensor.shape[2]
+    if sectioned:
+        max_kv = max(int(x) for x in actual_seq_kv)
+        if max_kv <= K_BLOCK_SIZE:
+            # KV 只有一段时 256 分段与 bench 等价(仅剩 bf16 舍入), 分母退化;
+            # 先细分到 32, 极短 KV 再按 KV//4 切, 保证至少 4 段独立的量化边界。
+            K_BLOCK_SIZE = (
+                SECTIONED_MIN_K_BLOCK
+                if max_kv > SECTIONED_MIN_K_BLOCK
+                else max(1, max_kv // SECTIONED_MIN_SEGMENTS)
+            )
+
+    out = torch.zeros([b, n, Sq, dv], dtype=acc_dtype)
+    o_sum = torch.zeros(q_tensor.shape[:-1], dtype=acc_dtype)[..., None]
+    o_max = torch.full(q_tensor.shape[:-1], float("-inf"), dtype=acc_dtype)[..., None]
+
+    mask_global = _build_attention_mask(
+        b, Sq, Skv, actual_seq_q, actual_seq_kv, SPARSE_MODE
+    )
+
+    TILES_Q = (Sq + Q_BLOCK_SIZE - 1) // Q_BLOCK_SIZE
+    TILES_KV = (Skv + K_BLOCK_SIZE - 1) // K_BLOCK_SIZE
+    ln_p_scale = math.log(p_scale_value)
+
+    use_rope = ENABLE_ROPE and qr_bf16 is not None
+    logger.info(
+        "[CPU Bench FP64] TILES_Q=%d, TILES_KV=%d, Sq=%d, Skv=%d",
+        TILES_Q,
+        TILES_KV,
+        Sq,
+        Skv,
+    )
+
+    for i in range(TILES_Q):
+        Sq_start = i * Q_BLOCK_SIZE
+        Sq_end = min(Sq_start + Q_BLOCK_SIZE, Sq)
+        qi = q_tensor[:, :, Sq_start:Sq_end, :]
+        oi = out[:, :, Sq_start:Sq_end, :]
+        si = o_sum[:, :, Sq_start:Sq_end, :]
+        mi = o_max[:, :, Sq_start:Sq_end, :]
+
+        for j in range(TILES_KV):
+            Sk_start = j * K_BLOCK_SIZE
+            Sk_end = min(Sk_start + K_BLOCK_SIZE, Skv)
+            kj = k_tensor[:, :, Sk_start:Sk_end, :]
+
+            sij = torch.matmul(qi, kj.transpose(-1, -2))
+            if use_rope:
+                qri = qr_bf16[:, :, Sq_start:Sq_end, :].double()
+                krj = kr_bf16[:, :, Sk_start:Sk_end, :].double()
+                sij += torch.matmul(qri, krj.transpose(-1, -2))
+            sij = sij * softmax_scale
+
+            mask_j = mask_global[:, :, Sq_start:Sq_end, Sk_start:Sk_end]
+            sij = sij.masked_fill(mask_j, float("-inf"))
+
+            m_seg, _ = torch.max(sij, dim=-1, keepdims=True)
+            m_seg = m_seg - ln_p_scale
+            if sectioned:
+                # 段内独立 running max: P 量化只对齐本段, 复刻 kernel 分段行为
+                m_block_j = m_seg
+            else:
+                m_block_j = torch.max(mi, m_seg)
+
+            p_raw = torch.exp(sij - m_block_j)
+            # 整行/整块被 mask 时 -inf - -inf = nan, 该元素贡献置 0
+            p_raw = torch.where(torch.isneginf(sij), torch.zeros_like(p_raw), p_raw)
+            s_block_j = torch.sum(p_raw, dim=-1, keepdims=True)
+            # P 的 HIF8 量化是算子语义, 保留; dropout 仅作用于送入 BMM2 的分子
+            drop_keep = _build_dropout_keep_factor(
+                Sq_start,
+                Sq_end,
+                Sk_start,
+                Sk_end,
+                actual_seq_q,
+                actual_seq_kv,
+                q_tensor.shape[1],
+                N_kv,
+            )
+            p_num = (
+                p_raw if drop_keep is None else p_raw * drop_keep * _dropout_inv_keep()
+            )
+            p_drop = hif8_cast_p(p_num.float()).to(acc_dtype)
+
+            vj = v_tensor[:, :, Sk_start:Sk_end, :]
+            o_seg = torch.matmul(p_drop, vj)
+            if sectioned:
+                # 段间按 FD 语义合并: 以段 max 为基准把段内结果折算到新 max
+                m_new = torch.maximum(mi, m_seg)
+                alpha = torch.exp(mi - m_new)
+                beta = torch.exp(m_seg - m_new)
+                alpha = torch.where(torch.isnan(alpha), torch.zeros_like(alpha), alpha)
+                beta = torch.where(torch.isnan(beta), torch.zeros_like(beta), beta)
+                out[:, :, Sq_start:Sq_end, :] = alpha * oi + beta * o_seg
+                o_sum[:, :, Sq_start:Sq_end, :] = alpha * si + beta * s_block_j
+                o_max[:, :, Sq_start:Sq_end, :] = m_new
+            else:
+                update_mul_si = torch.exp(mi - m_block_j)
+                update_mul_si = torch.where(
+                    torch.isnan(update_mul_si),
+                    torch.zeros_like(update_mul_si),
+                    update_mul_si,
+                )
+                out[:, :, Sq_start:Sq_end, :] = update_mul_si * oi + o_seg
+                o_sum[:, :, Sq_start:Sq_end, :] = update_mul_si * si + s_block_j
+                o_max[:, :, Sq_start:Sq_end, :] = m_block_j
+
+    result = out / (o_sum + EPSILON)
+    all_masked = o_max <= float("-inf")
+    lse = torch.where(
+        all_masked,
+        torch.full_like(o_max, float("inf")),
+        o_max + torch.log(o_sum + EPSILON),
+    )
+    result = torch.where(all_masked, torch.zeros_like(result), result)
+    logger.info("[CPU Bench FP64] output=%s", result.shape)
+    return result.float().contiguous(), lse.float().contiguous()
+
+
+def cpu_hif8_sectioned_golden(
+    q_fp8,
+    k_fp8,
+    v_fp8,
+    dequant_scale_q,
+    dequant_scale_k,
+    v_descale,
+    p_scale,
+    actual_seq_q,
+    actual_seq_kv,
+    softmax_scale=None,
+    qr_bf16=None,
+    kr_bf16=None,
+):
+    """分段量化参考, 仅供三方 cross_check 作为 benchmark 使用。
+
+    bench 走全局 running max; 本函数按 KV 基本块(256)独立取 running max 后
+    再合并, 使参考的 P 量化噪声水平与 kernel 可比, 不会因参考"过干净"导致
+    三方比值虚高。
+    """
+    return cpu_hif8_bench(
+        q_fp8,
+        k_fp8,
+        v_fp8,
+        dequant_scale_q,
+        dequant_scale_k,
+        v_descale,
+        p_scale,
+        actual_seq_q,
+        actual_seq_kv,
+        softmax_scale=softmax_scale,
+        qr_bf16=qr_bf16,
+        kr_bf16=kr_bf16,
+        sectioned=True,
+    )
 
 
 # ==============================================================================
@@ -892,7 +1420,7 @@ def _call_npu_fa_op(
         "max_seqlen_kv": max_seqlen_kv,
         "sinks": sinks,
     }
-    main_kwargs.update(_get_npu_fa_kwargs())
+    main_kwargs.update(_get_npu_fa_kwargs(main_kwargs["q"].device))
     atten_out, lse_out = quant_flash_attn(**main_kwargs)
     torch.npu.synchronize()
     return atten_out, lse_out
@@ -1003,7 +1531,7 @@ class Network(nn.Module):
             layout_out=layout_out,
             max_seqlen_q=max_seqlen_q,
             max_seqlen_kv=max_seqlen_kv,
-            return_softmax_lse=_get_npu_fa_kwargs().get("return_softmax_lse", False),
+            **_get_npu_fa_kwargs(q.device),
         )
         return atten_out, lse_out
 

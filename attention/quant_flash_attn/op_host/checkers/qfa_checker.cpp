@@ -42,6 +42,7 @@ void QfaChecker::RegisterCheckers()
     checkers_.push_back(std::make_unique<SinksChecker>());
     checkers_.push_back(std::make_unique<MetadataChecker>());
     checkers_.push_back(std::make_unique<SoftmaxLSEChecker>());
+    checkers_.push_back(std::make_unique<DropoutChecker>());
 }
 
 ge::graphStatus QfaChecker::Init(const QfaTilingInfo& qfaInfo)

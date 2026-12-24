@@ -480,7 +480,7 @@ class QuantFlashAttnOpBuilder(OpBuilder):
             "float softmax_scale=1.0, int mask_mode=0, int win_left=-1, int win_right=-1, "
             "int max_seqlen_q=-1, int max_seqlen_kv=-1, "
             'str layout_q="BSND", str layout_q_descale="BSND", str layout_kv="BSND", str layout_out="BSND", '
-            "bool return_softmax_lse=False) -> (Tensor, Tensor)",
+            "bool return_softmax_lse=False, float dropout_p=0.0, Tensor? seed=None, Tensor? offset=None) -> (Tensor, Tensor)",
         ]
 
     def register_meta(self):
@@ -577,6 +577,9 @@ class QuantFlashAttnOpBuilder(OpBuilder):
             layout_kv: Optional[str] = "BSND",
             layout_out: Optional[str] = "BSND",
             return_softmax_lse: Optional[bool] = False,
+            dropout_p: Optional[float] = 0.0,
+            seed: Optional[torch.Tensor] = None,
+            offset: Optional[torch.Tensor] = None,
         ):
             torch._check(
                 int(quant_mode) in (0, 1, 3, 5, 6, 7, 10, 12),
@@ -907,6 +910,9 @@ def quant_flash_attn(
     layout_kv: Optional[str] = "BSND",
     layout_out: Optional[str] = "BSND",
     return_softmax_lse: Optional[bool] = False,
+    dropout_p: Optional[float] = 0.0,
+    seed: Optional[torch.Tensor] = None,
+    offset: Optional[torch.Tensor] = None,
 ):
     """
     dispatcher implementation for NPU.
@@ -1070,6 +1076,9 @@ def quant_flash_attn(
         layout_kv,
         layout_out,
         return_softmax_lse,
+        dropout_p,
+        seed,
+        offset,
     )
 
 

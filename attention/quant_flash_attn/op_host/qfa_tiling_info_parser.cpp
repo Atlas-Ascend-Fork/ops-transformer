@@ -198,6 +198,17 @@ void QfaInfoParser::GetOptionalInputParaVTailInfo()
     opParamInfo_.sequsedVTail.desc = context_->GetOptionalInputDesc(SEQUSED_V_TAIL_INDEX);
 }
 
+// dropout可选输入取到解析器
+void QfaInfoParser::GetOptionalInputParaRngInfo()
+{
+    opParamInfo_.seed.tensor = context_->GetOptionalInputTensor(SEED_INDEX);
+    opParamInfo_.seed.desc = context_->GetOptionalInputDesc(SEED_INDEX);
+    opParamInfo_.seed.shape = context_->GetOptionalInputShape(SEED_INDEX);
+    opParamInfo_.offset.tensor = context_->GetOptionalInputTensor(OFFSET_INDEX);
+    opParamInfo_.offset.desc = context_->GetOptionalInputDesc(OFFSET_INDEX);
+    opParamInfo_.offset.shape = context_->GetOptionalInputShape(OFFSET_INDEX);
+}
+
 void QfaInfoParser::GetOptionalInputParaInfo()
 {
     GetOptionalInputParaQuantInfo();
@@ -205,6 +216,7 @@ void QfaInfoParser::GetOptionalInputParaInfo()
     GetOptionalInputParaMaskInfo();
     GetOptionalInputParaSinksInfo();
     GetOptionalInputParaVTailInfo();
+    GetOptionalInputParaRngInfo();
 }
 
 void QfaInfoParser::GetInputParaInfo()
@@ -289,6 +301,7 @@ ge::graphStatus QfaInfoParser::GetAttrParaInfo()
     opParamInfo_.layoutKV = attrs->GetStr(ATTR_LAYOUT_KV_INDEX);
     opParamInfo_.layoutOut = attrs->GetStr(ATTR_LAYOUT_OUT_INDEX);
     opParamInfo_.returnSoftMaxLse = attrs->GetAttrPointer<bool>(ATTR_RETURN_LSE_INDEX);
+    opParamInfo_.dropoutP = attrs->GetAttrPointer<float>(ATTR_DROPOUT_P_INDEX);
 
     return ge::GRAPH_SUCCESS;
 }
@@ -298,6 +311,14 @@ void QfaInfoParser::GetMaskParams()
     winLeft_ = (opParamInfo_.winLeft == nullptr) ? -1 : *opParamInfo_.winLeft;
     winRight_ = (opParamInfo_.winRight == nullptr) ? -1 : *opParamInfo_.winRight;
     maskMode_ = (opParamInfo_.maskMode == nullptr) ? 0 : *opParamInfo_.maskMode;
+}
+
+// 获取Dropout输入
+ge::graphStatus QfaInfoParser::GetDropoutParams()
+{
+    dropoutP_ = (opParamInfo_.dropoutP == nullptr) ? 0.0f : *opParamInfo_.dropoutP;
+    hasDrop_ = dropoutP_ > 0.0f;
+    return ge::GRAPH_SUCCESS;
 }
 
 ge::graphStatus QfaInfoParser::GetQuantMode()
@@ -616,6 +637,8 @@ void QfaInfoParser::GenerateFeatureInfo(QfaTilingInfo& qfaInfo)
 
     qfaInfo.maxSeqQ = maxSeqQ_;
     qfaInfo.maxSeqKv = maxSeqKv_;
+    qfaInfo.dropoutP = dropoutP_;
+    qfaInfo.hasDrop = hasDrop_;
 }
 
 void QfaInfoParser::GenerateVTailInfo(QfaTilingInfo& qfaInfo)
@@ -747,6 +770,11 @@ ge::graphStatus QfaInfoParser::ParseFeatureInfo()
     softmaxScale_ = (opParamInfo_.softmaxScale == nullptr) ? 1.0f : *opParamInfo_.softmaxScale;
     maxSeqQ_ = (opParamInfo_.maxSeqlenQ == nullptr) ? -1 : *opParamInfo_.maxSeqlenQ;
     maxSeqKv_ = (opParamInfo_.maxSeqlenKV == nullptr) ? -1 : *opParamInfo_.maxSeqlenKV;
+
+    // 获取Dropout参数
+    if (ge::GRAPH_SUCCESS != GetDropoutParams()) {
+        return ge::GRAPH_FAILED;
+    }
 
     return ge::GRAPH_SUCCESS;
 }

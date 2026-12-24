@@ -267,6 +267,9 @@ def run(
     layout_kv="BSND",
     layout_out="BSND",
     return_softmax_lse=False,
+    dropout_p=0.0,
+    seed=None,
+    offset=None,
     **kwargs,
 ):
     """Materialize metadata after H2D, before timing and graph capture.

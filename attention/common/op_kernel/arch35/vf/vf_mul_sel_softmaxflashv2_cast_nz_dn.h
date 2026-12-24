@@ -20,6 +20,15 @@ using AscendC::LocalTensor;
 using namespace AscendC;
 using namespace Reg;
 
+constexpr uint32_t DROP_MASK_COLUMNS_PER_GROUP = 16U; // 一个 bit 位图组覆盖的 Key 列数（HIF8 DN dropout 位图）
+constexpr uint32_t DROP_MASK_LANES = 64U; // 向量 lane 数（一个 AIV 半块行数，AIC基本块128，到AIV拆成两半64）
+constexpr uint32_t DROP_MASK_COLUMNS_PER_SUBVEC = 64U; // 每个 exp 子向量块覆盖的 S2 列数
+constexpr uint32_t DROP_MASK_PAIR_STRIDE = 2U;         // 每轮处理相邻两列
+constexpr uint32_t DROP_MASK_PAIR_SECOND = 1U;         // 相邻两列的第二个列偏移
+constexpr uint32_t DROP_MASK_SUBVEC_BASE_1 = DROP_MASK_COLUMNS_PER_SUBVEC;
+constexpr uint32_t DROP_MASK_SUBVEC_BASE_2 = DROP_MASK_SUBVEC_BASE_1 * DROP_MASK_PAIR_STRIDE;
+constexpr uint32_t DROP_MASK_SUBVEC_BASE_3 = DROP_MASK_SUBVEC_BASE_2 + DROP_MASK_SUBVEC_BASE_1;
+
 #define VMULSCVT false
 #define DROPOUT false
 
@@ -3649,14 +3658,40 @@ __aicore__ inline void BroadcastMaxSum(const LocalTensor<T>& outTensor, const Lo
     BroadCastMaxSumVF<T>(out_ub, ori_ub, loopM);
 }
 
-template <typename T, typename T2, bool hasAtten = false, uint16_t ubN = 128, bool hasSink = false>
+// 消费Dropout掩码
+__simd_callee__ inline void ApplyHif8Dropout(RegTensor<float>& exp, const __ubuf__ uint32_t* bitmap,
+                                             const uint32_t s2Local, const float invKeep)
+{
+    // 64 lane 掩码全开
+    MaskReg pg = CreateMask<uint32_t, MaskPattern::ALL>();
+    RegTensor<uint32_t> word;
+    RegTensor<uint32_t> bitMask;
+    RegTensor<uint32_t> selectedBit;
+    RegTensor<uint32_t> zeroU;
+    MaskReg keep;
+    // 取出group的位图
+    LoadAlign<uint32_t>(
+        word, const_cast<__ubuf__ uint32_t*>(bitmap) + (s2Local / DROP_MASK_COLUMNS_PER_GROUP) * DROP_MASK_LANES);
+    // 列对应的位
+    Duplicate(bitMask, static_cast<uint32_t>(1U << (s2Local % DROP_MASK_COLUMNS_PER_GROUP)));
+    Duplicate(zeroU, 0x0u);
+    // 取出这一位
+    And(selectedBit, word, bitMask, pg);
+    Compare<uint32_t, CMPMODE::NE>(keep, selectedBit, zeroU, pg);
+    // 0丢弃，1乘以1/k缩放
+    Muls<float, float, MaskMergeMode::ZEROING>(exp, exp, invKeep, keep);
+}
+
+template <typename T, typename T2, bool hasAtten = false, uint16_t ubN = 128, bool hasSink = false,
+          bool hasDrop = false>
 __simd_vf__ inline void ProcessVec1DnNoUpdateHif8VF(__ubuf__ T2* x_exp, __ubuf__ float* input_x_local_UB,
                                                     __ubuf__ float* exp_max_fp32, __ubuf__ float* new_global_sum,
                                                     __ubuf__ float* new_global_max, __ubuf__ uint8_t* indexesUb,
                                                     const uint32_t m, const uint32_t n, const uint32_t originN,
                                                     const T scale, float deScaleQK, float pScale, const T minValue,
                                                     float keepProb, const float dScale, const uint32_t blockStride,
-                                                    const uint32_t repeatStride, int64_t maskLine)
+                                                    const uint32_t repeatStride, int64_t maskLine,
+                                                    const __ubuf__ uint32_t* dropMask, const float invKeep)
 {
     RegTensor<float> vreg_x_sum_0;
     RegTensor<float> vreg_x_sum_1;
@@ -3813,23 +3848,40 @@ __simd_vf__ inline void ProcessVec1DnNoUpdateHif8VF(__ubuf__ T2* x_exp, __ubuf__
         FusedExpSub(vreg_x_exp_2, vreg_x_f32_2, max0, preg_134);
         FusedExpSub(vreg_x_exp_3, vreg_x_f32_3, max0, preg_134);
 
-        Cast<T2, T, castTraitZero>(vreg_x_exp_fp8_0, vreg_x_exp_0, preg_135);
+        // HIF8 softmax VF采用DN布局，每轮会有8个exp的子向量，每个子向量相当于一个列位置 *
+        // 64个lane行数，对8个不同的列应用dropout
         Add(vreg_x_sum_0, vreg_x_exp_0, vreg_x_sum_0, preg_134);
+        if constexpr (hasDrop) {
+            ApplyHif8Dropout(vreg_x_exp_0, dropMask, static_cast<uint32_t>(DROP_MASK_PAIR_STRIDE * i0), invKeep);
+        }
+        Cast<T2, T, castTraitZero>(vreg_x_exp_fp8_0, vreg_x_exp_0, preg_135);
 
+        Add(vreg_x_sum_1, vreg_x_exp_1, vreg_x_sum_1, preg_134);
+        if constexpr (hasDrop) {
+            ApplyHif8Dropout(vreg_x_exp_1, dropMask,
+                             static_cast<uint32_t>(DROP_MASK_SUBVEC_BASE_1 + DROP_MASK_PAIR_STRIDE * i0), invKeep);
+        }
         Cast<T2, T, castTraitOne>((RegTensor<T2>&)vreg_x_exp_0, vreg_x_exp_1, preg_135);
         Or((RegTensor<uint8_t>&)vreg_x_exp_fp8_0, (RegTensor<uint8_t>&)vreg_x_exp_fp8_0,
            (RegTensor<uint8_t>&)vreg_x_exp_0, preg_134);
-        Add(vreg_x_sum_1, vreg_x_exp_1, vreg_x_sum_1, preg_134);
 
+        Add(vreg_x_sum_2, vreg_x_exp_2, vreg_x_sum_2, preg_134);
+        if constexpr (hasDrop) {
+            ApplyHif8Dropout(vreg_x_exp_2, dropMask,
+                             static_cast<uint32_t>(DROP_MASK_SUBVEC_BASE_2 + DROP_MASK_PAIR_STRIDE * i0), invKeep);
+        }
         Cast<T2, T, castTraitTwo>((RegTensor<T2>&)vreg_x_exp_1, vreg_x_exp_2, preg_135);
         Or((RegTensor<uint8_t>&)vreg_x_exp_fp8_0, (RegTensor<uint8_t>&)vreg_x_exp_fp8_0,
            (RegTensor<uint8_t>&)vreg_x_exp_1, preg_134);
-        Add(vreg_x_sum_2, vreg_x_exp_2, vreg_x_sum_2, preg_134);
 
+        Add(vreg_x_sum_3, vreg_x_exp_3, vreg_x_sum_3, preg_134);
+        if constexpr (hasDrop) {
+            ApplyHif8Dropout(vreg_x_exp_3, dropMask,
+                             static_cast<uint32_t>(DROP_MASK_SUBVEC_BASE_3 + DROP_MASK_PAIR_STRIDE * i0), invKeep);
+        }
         Cast<T2, T, castTraitThree>((RegTensor<T2>&)vreg_x_exp_2, vreg_x_exp_3, preg_135);
         Or((RegTensor<uint8_t>&)vreg_x_exp_fp8_0, (RegTensor<uint8_t>&)vreg_x_exp_fp8_0,
            (RegTensor<uint8_t>&)vreg_x_exp_2, preg_134);
-        Add(vreg_x_sum_3, vreg_x_exp_3, vreg_x_sum_3, preg_134);
 
         Gather(vreg_x_exp_f8_pack_0, vreg_x_exp_fp8_0, idx_nd2nz);
         StoreAlign<T2, Reg::DataCopyMode::DATA_BLOCK_COPY, Reg::PostLiteral::POST_MODE_UPDATE>(
@@ -3845,23 +3897,45 @@ __simd_vf__ inline void ProcessVec1DnNoUpdateHif8VF(__ubuf__ T2* x_exp, __ubuf__
         FusedExpSub(vreg_x_exp_6, vreg_x_f32_6, max0, preg_134);
         FusedExpSub(vreg_x_exp_7, vreg_x_f32_7, max0, preg_134); // vreg_x_exp_i softmax分子
 
-        Cast<T2, T, castTraitZero>(vreg_x_exp_fp8_1, vreg_x_exp_4, preg_135);
         Add(vreg_x_sum_4, vreg_x_exp_4, vreg_x_sum_4, preg_134);
+        if constexpr (hasDrop) {
+            ApplyHif8Dropout(vreg_x_exp_4, dropMask,
+                             static_cast<uint32_t>(DROP_MASK_PAIR_STRIDE * i0 + DROP_MASK_PAIR_SECOND), invKeep);
+        }
+        Cast<T2, T, castTraitZero>(vreg_x_exp_fp8_1, vreg_x_exp_4, preg_135);
 
+        Add(vreg_x_sum_5, vreg_x_exp_5, vreg_x_sum_5, preg_134);
+        if constexpr (hasDrop) {
+            ApplyHif8Dropout(
+                vreg_x_exp_5, dropMask,
+                static_cast<uint32_t>(DROP_MASK_SUBVEC_BASE_1 + DROP_MASK_PAIR_STRIDE * i0 + DROP_MASK_PAIR_SECOND),
+                invKeep);
+        }
         Cast<T2, T, castTraitOne>((RegTensor<T2>&)vreg_x_exp_4, vreg_x_exp_5, preg_135);
         Or((RegTensor<uint8_t>&)vreg_x_exp_fp8_1, (RegTensor<uint8_t>&)vreg_x_exp_fp8_1,
            (RegTensor<uint8_t>&)vreg_x_exp_4, preg_134);
-        Add(vreg_x_sum_5, vreg_x_exp_5, vreg_x_sum_5, preg_134);
 
+        Add(vreg_x_sum_6, vreg_x_exp_6, vreg_x_sum_6, preg_134);
+        if constexpr (hasDrop) {
+            ApplyHif8Dropout(
+                vreg_x_exp_6, dropMask,
+                static_cast<uint32_t>(DROP_MASK_SUBVEC_BASE_2 + DROP_MASK_PAIR_STRIDE * i0 + DROP_MASK_PAIR_SECOND),
+                invKeep);
+        }
         Cast<T2, T, castTraitTwo>((RegTensor<T2>&)vreg_x_exp_5, vreg_x_exp_6, preg_135);
         Or((RegTensor<uint8_t>&)vreg_x_exp_fp8_1, (RegTensor<uint8_t>&)vreg_x_exp_fp8_1,
            (RegTensor<uint8_t>&)vreg_x_exp_5, preg_134);
-        Add(vreg_x_sum_6, vreg_x_exp_6, vreg_x_sum_6, preg_134);
 
+        Add(vreg_x_sum_7, vreg_x_exp_7, vreg_x_sum_7, preg_134);
+        if constexpr (hasDrop) {
+            ApplyHif8Dropout(
+                vreg_x_exp_7, dropMask,
+                static_cast<uint32_t>(DROP_MASK_SUBVEC_BASE_3 + DROP_MASK_PAIR_STRIDE * i0 + DROP_MASK_PAIR_SECOND),
+                invKeep);
+        }
         Cast<T2, T, castTraitThree>((RegTensor<T2>&)vreg_x_exp_6, vreg_x_exp_7, preg_135);
         Or((RegTensor<uint8_t>&)vreg_x_exp_fp8_1, (RegTensor<uint8_t>&)vreg_x_exp_fp8_1,
            (RegTensor<uint8_t>&)vreg_x_exp_6, preg_134);
-        Add(vreg_x_sum_7, vreg_x_exp_7, vreg_x_sum_7, preg_134);
 
         Gather(vreg_x_exp_f8_pack_1, vreg_x_exp_fp8_1, idx_nd2nz);
         StoreAlign<T2, Reg::DataCopyMode::DATA_BLOCK_COPY, Reg::PostLiteral::POST_MODE_UPDATE>(
@@ -3878,14 +3952,16 @@ __simd_vf__ inline void ProcessVec1DnNoUpdateHif8VF(__ubuf__ T2* x_exp, __ubuf__
     StoreAlign<T, Reg::StoreDist::DIST_NORM_B32>((__ubuf__ T*&)new_global_sum, vreg_x_sum_0, preg_134);
 }
 
-template <typename T, typename T2, bool hasAtten = false, uint16_t ubN = 128, bool hasSink = false>
+template <typename T, typename T2, bool hasAtten = false, uint16_t ubN = 128, bool hasSink = false,
+          bool hasDrop = false>
 __simd_vf__ inline void ProcessVec1DnUpdateHif8VF(__ubuf__ T2* x_exp, __ubuf__ float* input_x_local_UB,
                                                   __ubuf__ float* exp_max_fp32, __ubuf__ float* new_global_sum,
                                                   __ubuf__ float* new_global_max, __ubuf__ uint8_t* indexesUb,
                                                   const uint32_t m, const uint32_t n, const uint32_t originN,
                                                   const T scale, float deScaleQK, float pScale, const T minValue,
                                                   float keepProb, const float dScale, const uint32_t blockStride,
-                                                  const uint32_t repeatStride, int64_t maskLine)
+                                                  const uint32_t repeatStride, int64_t maskLine,
+                                                  const __ubuf__ uint32_t* dropMask, const float invKeep)
 {
     RegTensor<float> vreg_x_sum_0;
     RegTensor<float> vreg_x_sum_1;
@@ -4047,23 +4123,40 @@ __simd_vf__ inline void ProcessVec1DnUpdateHif8VF(__ubuf__ T2* x_exp, __ubuf__ f
         FusedExpSub(vreg_x_exp_2, vreg_x_f32_2, max0, preg_134);
         FusedExpSub(vreg_x_exp_3, vreg_x_f32_3, max0, preg_134);
 
-        Cast<T2, T, castTraitZero>(vreg_x_exp_fp8_0, vreg_x_exp_0, preg_135);
+        // HIF8 softmax VF采用DN布局，每轮会有8个exp的子向量，每个子向量相当于一个列位置 *
+        // 64个lane行数，对8个不同的列应用dropout
         Add(vreg_x_sum_0, vreg_x_exp_0, vreg_x_sum_0, preg_134);
+        if constexpr (hasDrop) {
+            ApplyHif8Dropout(vreg_x_exp_0, dropMask, static_cast<uint32_t>(DROP_MASK_PAIR_STRIDE * i0), invKeep);
+        }
+        Cast<T2, T, castTraitZero>(vreg_x_exp_fp8_0, vreg_x_exp_0, preg_135);
 
+        Add(vreg_x_sum_1, vreg_x_exp_1, vreg_x_sum_1, preg_134);
+        if constexpr (hasDrop) {
+            ApplyHif8Dropout(vreg_x_exp_1, dropMask,
+                             static_cast<uint32_t>(DROP_MASK_SUBVEC_BASE_1 + DROP_MASK_PAIR_STRIDE * i0), invKeep);
+        }
         Cast<T2, T, castTraitOne>((RegTensor<T2>&)vreg_x_exp_0, vreg_x_exp_1, preg_135);
         Or((RegTensor<uint8_t>&)vreg_x_exp_fp8_0, (RegTensor<uint8_t>&)vreg_x_exp_fp8_0,
            (RegTensor<uint8_t>&)vreg_x_exp_0, preg_134);
-        Add(vreg_x_sum_1, vreg_x_exp_1, vreg_x_sum_1, preg_134);
 
+        Add(vreg_x_sum_2, vreg_x_exp_2, vreg_x_sum_2, preg_134);
+        if constexpr (hasDrop) {
+            ApplyHif8Dropout(vreg_x_exp_2, dropMask,
+                             static_cast<uint32_t>(DROP_MASK_SUBVEC_BASE_2 + DROP_MASK_PAIR_STRIDE * i0), invKeep);
+        }
         Cast<T2, T, castTraitTwo>((RegTensor<T2>&)vreg_x_exp_1, vreg_x_exp_2, preg_135);
         Or((RegTensor<uint8_t>&)vreg_x_exp_fp8_0, (RegTensor<uint8_t>&)vreg_x_exp_fp8_0,
            (RegTensor<uint8_t>&)vreg_x_exp_1, preg_134);
-        Add(vreg_x_sum_2, vreg_x_exp_2, vreg_x_sum_2, preg_134);
 
+        Add(vreg_x_sum_3, vreg_x_exp_3, vreg_x_sum_3, preg_134);
+        if constexpr (hasDrop) {
+            ApplyHif8Dropout(vreg_x_exp_3, dropMask,
+                             static_cast<uint32_t>(DROP_MASK_SUBVEC_BASE_3 + DROP_MASK_PAIR_STRIDE * i0), invKeep);
+        }
         Cast<T2, T, castTraitThree>((RegTensor<T2>&)vreg_x_exp_2, vreg_x_exp_3, preg_135);
         Or((RegTensor<uint8_t>&)vreg_x_exp_fp8_0, (RegTensor<uint8_t>&)vreg_x_exp_fp8_0,
            (RegTensor<uint8_t>&)vreg_x_exp_2, preg_134);
-        Add(vreg_x_sum_3, vreg_x_exp_3, vreg_x_sum_3, preg_134);
 
         Gather(vreg_x_exp_f8_pack_0, vreg_x_exp_fp8_0, idx_nd2nz);
         StoreAlign<T2, Reg::DataCopyMode::DATA_BLOCK_COPY, Reg::PostLiteral::POST_MODE_UPDATE>(
@@ -4079,23 +4172,45 @@ __simd_vf__ inline void ProcessVec1DnUpdateHif8VF(__ubuf__ T2* x_exp, __ubuf__ f
         FusedExpSub(vreg_x_exp_6, vreg_x_f32_6, max0, preg_134);
         FusedExpSub(vreg_x_exp_7, vreg_x_f32_7, max0, preg_134); // vreg_x_exp_i softmax分子
 
-        Cast<T2, T, castTraitZero>(vreg_x_exp_fp8_1, vreg_x_exp_4, preg_135);
         Add(vreg_x_sum_4, vreg_x_exp_4, vreg_x_sum_4, preg_134);
+        if constexpr (hasDrop) {
+            ApplyHif8Dropout(vreg_x_exp_4, dropMask,
+                             static_cast<uint32_t>(DROP_MASK_PAIR_STRIDE * i0 + DROP_MASK_PAIR_SECOND), invKeep);
+        }
+        Cast<T2, T, castTraitZero>(vreg_x_exp_fp8_1, vreg_x_exp_4, preg_135);
 
+        Add(vreg_x_sum_5, vreg_x_exp_5, vreg_x_sum_5, preg_134);
+        if constexpr (hasDrop) {
+            ApplyHif8Dropout(
+                vreg_x_exp_5, dropMask,
+                static_cast<uint32_t>(DROP_MASK_SUBVEC_BASE_1 + DROP_MASK_PAIR_STRIDE * i0 + DROP_MASK_PAIR_SECOND),
+                invKeep);
+        }
         Cast<T2, T, castTraitOne>((RegTensor<T2>&)vreg_x_exp_4, vreg_x_exp_5, preg_135);
         Or((RegTensor<uint8_t>&)vreg_x_exp_fp8_1, (RegTensor<uint8_t>&)vreg_x_exp_fp8_1,
            (RegTensor<uint8_t>&)vreg_x_exp_4, preg_134);
-        Add(vreg_x_sum_5, vreg_x_exp_5, vreg_x_sum_5, preg_134);
 
+        Add(vreg_x_sum_6, vreg_x_exp_6, vreg_x_sum_6, preg_134);
+        if constexpr (hasDrop) {
+            ApplyHif8Dropout(
+                vreg_x_exp_6, dropMask,
+                static_cast<uint32_t>(DROP_MASK_SUBVEC_BASE_2 + DROP_MASK_PAIR_STRIDE * i0 + DROP_MASK_PAIR_SECOND),
+                invKeep);
+        }
         Cast<T2, T, castTraitTwo>((RegTensor<T2>&)vreg_x_exp_5, vreg_x_exp_6, preg_135);
         Or((RegTensor<uint8_t>&)vreg_x_exp_fp8_1, (RegTensor<uint8_t>&)vreg_x_exp_fp8_1,
            (RegTensor<uint8_t>&)vreg_x_exp_5, preg_134);
-        Add(vreg_x_sum_6, vreg_x_exp_6, vreg_x_sum_6, preg_134);
 
+        Add(vreg_x_sum_7, vreg_x_exp_7, vreg_x_sum_7, preg_134);
+        if constexpr (hasDrop) {
+            ApplyHif8Dropout(
+                vreg_x_exp_7, dropMask,
+                static_cast<uint32_t>(DROP_MASK_SUBVEC_BASE_3 + DROP_MASK_PAIR_STRIDE * i0 + DROP_MASK_PAIR_SECOND),
+                invKeep);
+        }
         Cast<T2, T, castTraitThree>((RegTensor<T2>&)vreg_x_exp_6, vreg_x_exp_7, preg_135);
         Or((RegTensor<uint8_t>&)vreg_x_exp_fp8_1, (RegTensor<uint8_t>&)vreg_x_exp_fp8_1,
            (RegTensor<uint8_t>&)vreg_x_exp_6, preg_134);
-        Add(vreg_x_sum_7, vreg_x_exp_7, vreg_x_sum_7, preg_134);
 
         Gather(vreg_x_exp_f8_pack_1, vreg_x_exp_fp8_1, idx_nd2nz);
         StoreAlign<T2, Reg::DataCopyMode::DATA_BLOCK_COPY, Reg::PostLiteral::POST_MODE_UPDATE>(
@@ -4116,14 +4231,13 @@ __simd_vf__ inline void ProcessVec1DnUpdateHif8VF(__ubuf__ T2* x_exp, __ubuf__ f
     StoreAlign<T, Reg::StoreDist::DIST_NORM_B32>((__ubuf__ T*&)new_global_sum, vreg_l0, preg_134);
 }
 
-template <typename T, typename T2, bool hasAtten = false, uint16_t ubN = 128, bool hasSink = false>
-__aicore__ inline void ProcessVec1DnNoUpdateHif8(const LocalTensor<T2>& dstTensor, const LocalTensor<T>& expSumTensor,
-                                                 const LocalTensor<T>& maxTensor, const LocalTensor<T>& srcTensor,
-                                                 const LocalTensor<T>& expMaxTensor,
-                                                 const LocalTensor<uint8_t>& vselrIndexesBuf, const uint32_t m,
-                                                 const uint32_t n, const uint32_t originN, const T scale,
-                                                 float deScaleQK, float pScale, const T minValue, float keepProb,
-                                                 int64_t maskLine)
+template <typename T, typename T2, bool hasAtten = false, uint16_t ubN = 128, bool hasSink = false,
+          bool hasDrop = false>
+__aicore__ inline void ProcessVec1DnNoUpdateHif8(
+    const LocalTensor<T2>& dstTensor, const LocalTensor<T>& expSumTensor, const LocalTensor<T>& maxTensor,
+    const LocalTensor<T>& srcTensor, const LocalTensor<T>& expMaxTensor, const LocalTensor<uint8_t>& vselrIndexesBuf,
+    const uint32_t m, const uint32_t n, const uint32_t originN, const T scale, float deScaleQK, float pScale,
+    const T minValue, float keepProb, int64_t maskLine, const __ubuf__ uint32_t* dropMask, const float invKeep)
 {
     __ubuf__ T2* x_exp = (__ubuf__ T2*)dstTensor.GetPhyAddr();
     __ubuf__ float* input_x_local_UB = (__ubuf__ T*)srcTensor.GetPhyAddr();
@@ -4135,18 +4249,27 @@ __aicore__ inline void ProcessVec1DnNoUpdateHif8(const LocalTensor<T2>& dstTenso
     uint32_t blockStride = ubN >> 2 | 0x1;
     uint32_t repeatStride = 2;
 
-    ProcessVec1DnNoUpdateHif8VF<T, T2, hasAtten, ubN, hasSink>(
-        x_exp, input_x_local_UB, exp_max_fp32, new_global_sum, new_global_max, indexesUb, m, n, originN, scale,
-        deScaleQK, pScale, minValue, keepProb, dScale, blockStride, repeatStride, maskLine);
+    // 适配是否开启Dropout代码
+    if constexpr (hasDrop) {
+        ProcessVec1DnNoUpdateHif8VF<T, T2, hasAtten, ubN, hasSink, true>(
+            x_exp, input_x_local_UB, exp_max_fp32, new_global_sum, new_global_max, indexesUb, m, n, originN, scale,
+            deScaleQK, pScale, minValue, keepProb, dScale, blockStride, repeatStride, maskLine, dropMask, invKeep);
+    } else {
+        ProcessVec1DnNoUpdateHif8VF<T, T2, hasAtten, ubN, hasSink, false>(
+            x_exp, input_x_local_UB, exp_max_fp32, new_global_sum, new_global_max, indexesUb, m, n, originN, scale,
+            deScaleQK, pScale, minValue, keepProb, dScale, blockStride, repeatStride, maskLine, dropMask, invKeep);
+    }
 }
 
-template <typename T, typename T2, bool hasAtten = false, uint16_t ubN = 128, bool hasSink = false>
+template <typename T, typename T2, bool hasAtten = false, uint16_t ubN = 128, bool hasSink = false,
+          bool hasDrop = false>
 __aicore__ inline void ProcessVec1DnUpdateHif8(const LocalTensor<T2>& dstTensor, const LocalTensor<T>& expSumTensor,
                                                const LocalTensor<T>& maxTensor, const LocalTensor<T>& srcTensor,
                                                const LocalTensor<T>& expMaxTensor,
                                                const LocalTensor<uint8_t>& vselrIndexesBuf, const uint32_t m,
                                                const uint32_t n, const uint32_t originN, const T scale, float deScaleQK,
-                                               float pScale, const T minValue, float keepProb, int64_t maskLine)
+                                               float pScale, const T minValue, float keepProb, int64_t maskLine,
+                                               const __ubuf__ uint32_t* dropMask, const float invKeep)
 {
     __ubuf__ T2* x_exp = (__ubuf__ T2*)dstTensor.GetPhyAddr();
     __ubuf__ float* input_x_local_UB = (__ubuf__ T*)srcTensor.GetPhyAddr();
@@ -4158,28 +4281,36 @@ __aicore__ inline void ProcessVec1DnUpdateHif8(const LocalTensor<T2>& dstTensor,
     uint32_t blockStride = ubN >> 2 | 0x1;
     uint32_t repeatStride = 2;
 
-    ProcessVec1DnUpdateHif8VF<T, T2, hasAtten, ubN, hasSink>(
-        x_exp, input_x_local_UB, exp_max_fp32, new_global_sum, new_global_max, indexesUb, m, n, originN, scale,
-        deScaleQK, pScale, minValue, keepProb, dScale, blockStride, repeatStride, maskLine);
+    // 适配是否开启Dropout代码
+    if constexpr (hasDrop) {
+        ProcessVec1DnUpdateHif8VF<T, T2, hasAtten, ubN, hasSink, true>(
+            x_exp, input_x_local_UB, exp_max_fp32, new_global_sum, new_global_max, indexesUb, m, n, originN, scale,
+            deScaleQK, pScale, minValue, keepProb, dScale, blockStride, repeatStride, maskLine, dropMask, invKeep);
+    } else {
+        ProcessVec1DnUpdateHif8VF<T, T2, hasAtten, ubN, hasSink, false>(
+            x_exp, input_x_local_UB, exp_max_fp32, new_global_sum, new_global_max, indexesUb, m, n, originN, scale,
+            deScaleQK, pScale, minValue, keepProb, dScale, blockStride, repeatStride, maskLine, dropMask, invKeep);
+    }
 }
 
 template <typename T, typename T2, bool isUpdate = false, bool hasAtten = false, uint16_t ubN = 256,
-          bool hasSink = false>
+          bool hasSink = false, bool hasDrop = false>
 __aicore__ inline void ProcessVec1VfDnHif8(const LocalTensor<T2>& dstTensor, const LocalTensor<T>& expSumTensor,
                                            const LocalTensor<T>& maxTensor, const LocalTensor<T>& srcTensor,
                                            const LocalTensor<T>& expMaxTensor,
                                            const LocalTensor<uint8_t>& vselrIndexesTensor, const uint32_t m,
                                            const uint32_t n, const uint32_t originN, const T scale, float deScaleQK,
-                                           float pScale, const T minValue, float keepProb, int64_t maskLine)
+                                           float pScale, const T minValue, float keepProb, int64_t maskLine,
+                                           const __ubuf__ uint32_t* dropMask, const float invKeep)
 {
     if constexpr (!isUpdate) {
-        ProcessVec1DnNoUpdateHif8<T, T2, hasAtten, ubN, hasSink>(dstTensor, expSumTensor, maxTensor, srcTensor,
-                                                                 expMaxTensor, vselrIndexesTensor, m, n, originN, scale,
-                                                                 deScaleQK, pScale, minValue, keepProb, maskLine);
+        ProcessVec1DnNoUpdateHif8<T, T2, hasAtten, ubN, hasSink, hasDrop>(
+            dstTensor, expSumTensor, maxTensor, srcTensor, expMaxTensor, vselrIndexesTensor, m, n, originN, scale,
+            deScaleQK, pScale, minValue, keepProb, maskLine, dropMask, invKeep);
     } else {
-        ProcessVec1DnUpdateHif8<T, T2, hasAtten, ubN, hasSink>(dstTensor, expSumTensor, maxTensor, srcTensor,
-                                                               expMaxTensor, vselrIndexesTensor, m, n, originN, scale,
-                                                               deScaleQK, pScale, minValue, keepProb, maskLine);
+        ProcessVec1DnUpdateHif8<T, T2, hasAtten, ubN, hasSink, hasDrop>(
+            dstTensor, expSumTensor, maxTensor, srcTensor, expMaxTensor, vselrIndexesTensor, m, n, originN, scale,
+            deScaleQK, pScale, minValue, keepProb, maskLine, dropMask, invKeep);
     }
 }
 

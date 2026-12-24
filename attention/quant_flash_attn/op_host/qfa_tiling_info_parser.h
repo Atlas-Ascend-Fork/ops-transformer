@@ -40,6 +40,7 @@ public:
     void GetOptionalInputParaSeqLengthInfo();
     void GetOptionalInputParaSinksInfo();
     void GetOptionalInputParaVTailInfo();
+    void GetOptionalInputParaRngInfo();
 
     void GetOptionalInputParaInfo();
     void GetInputParaInfo();
@@ -67,6 +68,7 @@ public:
     ge::graphStatus GetGSize();
     void GetMaskParams();
     ge::graphStatus GetQuantMode();
+    ge::graphStatus GetDropoutParams();
     ge::graphStatus GetBlockSize();
 
     ge::graphStatus GetActualSeqInfo() const;
@@ -148,6 +150,10 @@ private:
 
     // Other attrs
     float softmaxScale_ = 1.0;
+
+    // Dropout
+    float dropoutP_ = 0.0f;
+    bool hasDrop_ = false;
 
     // SeqLen
     int64_t seqLenQDims_ = 0;

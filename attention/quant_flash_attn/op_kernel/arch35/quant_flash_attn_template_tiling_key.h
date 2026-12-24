@@ -58,7 +58,10 @@ ASCENDC_TPL_ARGS_DECL(QuantFlashAttn,
                       ASCENDC_TPL_BOOL_DECL(HasVTail, 0, 1),
                       //    HasSink (attention sink 可选输入)
                       //    0 / 1, MXFP8 / GQA FP8 / HIF8 均支持 1
-                      ASCENDC_TPL_BOOL_DECL(HasSink, 0, 1));
+                      ASCENDC_TPL_BOOL_DECL(HasSink, 0, 1),
+                      //    HasDrop (dropout 开关，仅 HIF8 前向支持；追加在最高位，HasDrop=0 时已有 key 数值不变)
+                      //    0 / 1
+                      ASCENDC_TPL_BOOL_DECL(HasDrop, 0, 1));
 
 ASCENDC_TPL_SEL(
     // 注意: BNSD 仅支持 prefill 模板(useDn=1), 不会路由到 DECODE;
@@ -77,7 +80,7 @@ ASCENDC_TPL_SEL(
                          ASCENDC_TPL_UINT_SEL(KvLayoutType, ASCENDC_TPL_UI_LIST, KvLayoutType_NO_PA,
                                               KvLayoutType_PA_BBND, KvLayoutType_PA_BNBD, KvLayoutType_PA_NZ),
                          ASCENDC_TPL_BOOL_SEL(IsFd, 1), ASCENDC_TPL_BOOL_SEL(HasVTail, 0),
-                         ASCENDC_TPL_BOOL_SEL(HasSink, 0, 1),
+                         ASCENDC_TPL_BOOL_SEL(HasSink, 0, 1), ASCENDC_TPL_BOOL_SEL(HasDrop, 0),
                          ASCENDC_TPL_TILING_STRUCT_SEL(optiling::QuantFlashAttnTilingData)),
     // MXFP8 DECODE(ND): 仅 TND/BSND(BNSD 不支持 decode)
     ASCENDC_TPL_ARGS_SEL(
@@ -91,7 +94,7 @@ ASCENDC_TPL_SEL(
         ASCENDC_TPL_UINT_SEL(KvLayoutType, ASCENDC_TPL_UI_LIST, KvLayoutType_NO_PA, KvLayoutType_PA_BBND,
                              KvLayoutType_PA_BNBD, KvLayoutType_PA_NZ),
         ASCENDC_TPL_BOOL_SEL(IsFd, 1), ASCENDC_TPL_BOOL_SEL(HasVTail, 0), ASCENDC_TPL_BOOL_SEL(HasSink, 0, 1),
-        ASCENDC_TPL_TILING_STRUCT_SEL(optiling::QuantFlashAttnTilingData)),
+        ASCENDC_TPL_BOOL_SEL(HasDrop, 0), ASCENDC_TPL_TILING_STRUCT_SEL(optiling::QuantFlashAttnTilingData)),
     // MXFP8 PREFILL + v_tail(非 D=72 config): v_tail 仅 PA 场景(checker 限定), 故不含 KvLayoutType_NO_PA
     ASCENDC_TPL_ARGS_SEL(ASCENDC_TPL_UINT_SEL(InOutLayoutType, ASCENDC_TPL_UI_LIST, InOutLayoutType_BSND_BSND,
                                               InOutLayoutType_BNSD_BNSD, InOutLayoutType_TND_TND),
@@ -105,7 +108,7 @@ ASCENDC_TPL_SEL(
                          ASCENDC_TPL_UINT_SEL(KvLayoutType, ASCENDC_TPL_UI_LIST, KvLayoutType_PA_BBND,
                                               KvLayoutType_PA_BNBD, KvLayoutType_PA_NZ),
                          ASCENDC_TPL_BOOL_SEL(IsFd, 1), ASCENDC_TPL_BOOL_SEL(HasVTail, 1),
-                         ASCENDC_TPL_BOOL_SEL(HasSink, 0, 1),
+                         ASCENDC_TPL_BOOL_SEL(HasSink, 0, 1), ASCENDC_TPL_BOOL_SEL(HasDrop, 0),
                          ASCENDC_TPL_TILING_STRUCT_SEL(optiling::QuantFlashAttnTilingData)),
     // MXFP8 DECODE + v_tail(非 D=72 config): 仅 TND/BSND
     ASCENDC_TPL_ARGS_SEL(
@@ -119,7 +122,7 @@ ASCENDC_TPL_SEL(
         ASCENDC_TPL_UINT_SEL(KvLayoutType, ASCENDC_TPL_UI_LIST, KvLayoutType_PA_BBND, KvLayoutType_PA_BNBD,
                              KvLayoutType_PA_NZ),
         ASCENDC_TPL_BOOL_SEL(IsFd, 1), ASCENDC_TPL_BOOL_SEL(HasVTail, 1), ASCENDC_TPL_BOOL_SEL(HasSink, 0, 1),
-        ASCENDC_TPL_TILING_STRUCT_SEL(optiling::QuantFlashAttnTilingData)),
+        ASCENDC_TPL_BOOL_SEL(HasDrop, 0), ASCENDC_TPL_TILING_STRUCT_SEL(optiling::QuantFlashAttnTilingData)),
     // MXFP8 PREFILL D=72 config: v_tail 不支持 PA_NZ(要求 D%16==0, 72%16!=0), 故 PA 布局只保留 BBND/BNBD
     ASCENDC_TPL_ARGS_SEL(ASCENDC_TPL_UINT_SEL(InOutLayoutType, ASCENDC_TPL_UI_LIST, InOutLayoutType_BSND_BSND,
                                               InOutLayoutType_BNSD_BNSD, InOutLayoutType_TND_TND),
@@ -130,7 +133,7 @@ ASCENDC_TPL_SEL(
                          ASCENDC_TPL_UINT_SEL(KvLayoutType, ASCENDC_TPL_UI_LIST, KvLayoutType_NO_PA,
                                               KvLayoutType_PA_BBND, KvLayoutType_PA_BNBD),
                          ASCENDC_TPL_BOOL_SEL(IsFd, 1), ASCENDC_TPL_BOOL_SEL(HasVTail, 0),
-                         ASCENDC_TPL_BOOL_SEL(HasSink, 0, 1),
+                         ASCENDC_TPL_BOOL_SEL(HasSink, 0, 1), ASCENDC_TPL_BOOL_SEL(HasDrop, 0),
                          ASCENDC_TPL_TILING_STRUCT_SEL(optiling::QuantFlashAttnTilingData)),
     // MXFP8 DECODE D=72 config: 仅 TND/BSND
     ASCENDC_TPL_ARGS_SEL(
@@ -141,7 +144,7 @@ ASCENDC_TPL_SEL(
         ASCENDC_TPL_UINT_SEL(KvLayoutType, ASCENDC_TPL_UI_LIST, KvLayoutType_NO_PA, KvLayoutType_PA_BBND,
                              KvLayoutType_PA_BNBD),
         ASCENDC_TPL_BOOL_SEL(IsFd, 1), ASCENDC_TPL_BOOL_SEL(HasVTail, 0), ASCENDC_TPL_BOOL_SEL(HasSink, 0, 1),
-        ASCENDC_TPL_TILING_STRUCT_SEL(optiling::QuantFlashAttnTilingData)),
+        ASCENDC_TPL_BOOL_SEL(HasDrop, 0), ASCENDC_TPL_TILING_STRUCT_SEL(optiling::QuantFlashAttnTilingData)),
     // MXFP8 PREFILL D=72 config + v_tail: 仅 PA_BBND / PA_BNBD(NZ 被 D%16 限制拦截)
     ASCENDC_TPL_ARGS_SEL(
         ASCENDC_TPL_UINT_SEL(InOutLayoutType, ASCENDC_TPL_UI_LIST, InOutLayoutType_BSND_BSND, InOutLayoutType_BNSD_BNSD,
@@ -151,7 +154,7 @@ ASCENDC_TPL_SEL(
         ASCENDC_TPL_BOOL_SEL(HasAttenMask, 0, 1),
         ASCENDC_TPL_UINT_SEL(KvLayoutType, ASCENDC_TPL_UI_LIST, KvLayoutType_PA_BBND, KvLayoutType_PA_BNBD),
         ASCENDC_TPL_BOOL_SEL(IsFd, 1), ASCENDC_TPL_BOOL_SEL(HasVTail, 1), ASCENDC_TPL_BOOL_SEL(HasSink, 0, 1),
-        ASCENDC_TPL_TILING_STRUCT_SEL(optiling::QuantFlashAttnTilingData)),
+        ASCENDC_TPL_BOOL_SEL(HasDrop, 0), ASCENDC_TPL_TILING_STRUCT_SEL(optiling::QuantFlashAttnTilingData)),
     // MXFP8 DECODE D=72 config + v_tail: 仅 TND/BSND, 仅 PA_BBND / PA_BNBD
     ASCENDC_TPL_ARGS_SEL(
         ASCENDC_TPL_UINT_SEL(InOutLayoutType, ASCENDC_TPL_UI_LIST, InOutLayoutType_BSND_BSND, InOutLayoutType_TND_TND),
@@ -160,7 +163,7 @@ ASCENDC_TPL_SEL(
         ASCENDC_TPL_BOOL_SEL(HasAttenMask, 0, 1),
         ASCENDC_TPL_UINT_SEL(KvLayoutType, ASCENDC_TPL_UI_LIST, KvLayoutType_PA_BBND, KvLayoutType_PA_BNBD),
         ASCENDC_TPL_BOOL_SEL(IsFd, 1), ASCENDC_TPL_BOOL_SEL(HasVTail, 1), ASCENDC_TPL_BOOL_SEL(HasSink, 0, 1),
-        ASCENDC_TPL_TILING_STRUCT_SEL(optiling::QuantFlashAttnTilingData)),
+        ASCENDC_TPL_BOOL_SEL(HasDrop, 0), ASCENDC_TPL_TILING_STRUCT_SEL(optiling::QuantFlashAttnTilingData)),
     // FP8
     ASCENDC_TPL_ARGS_SEL(ASCENDC_TPL_UINT_SEL(InOutLayoutType, ASCENDC_TPL_UI_LIST, InOutLayoutType_NTD_TND),
                          ASCENDC_TPL_UINT_SEL(Config, ASCENDC_TPL_UI_LIST,
@@ -169,7 +172,7 @@ ASCENDC_TPL_SEL(
                          ASCENDC_TPL_BOOL_SEL(HasAttenMask, 0, 1),
                          ASCENDC_TPL_UINT_SEL(KvLayoutType, ASCENDC_TPL_UI_LIST, KvLayoutType_PA_BNBD),
                          ASCENDC_TPL_BOOL_SEL(IsFd, 0), ASCENDC_TPL_BOOL_SEL(HasVTail, 0),
-                         ASCENDC_TPL_BOOL_SEL(HasSink, 0, 1),
+                         ASCENDC_TPL_BOOL_SEL(HasSink, 0, 1), ASCENDC_TPL_BOOL_SEL(HasDrop, 0),
                          ASCENDC_TPL_TILING_STRUCT_SEL(optiling::QuantFlashAttnTilingData)),
     // HIF8 恒含 FD 能力: host 侧 flashDecodeFlag_ 恒为 1, 仅注册 IsFd=1;
     // 是否实际执行 FD 由运行期 metadata 的 enableFlashDecode 决定。
@@ -179,7 +182,7 @@ ASCENDC_TPL_SEL(
         ASCENDC_TPL_UINT_SEL(Config, ASCENDC_TPL_UI_LIST, Config_S1Aligned128_S2Aligned256_DAligned128_DVAligned128),
         ASCENDC_TPL_UINT_SEL(QuantMode, ASCENDC_TPL_UI_LIST, QFA_HIF8_FP32), ASCENDC_TPL_BOOL_SEL(HasAttenMask, 0, 1),
         ASCENDC_TPL_UINT_SEL(KvLayoutType, ASCENDC_TPL_UI_LIST, KvLayoutType_NO_PA), ASCENDC_TPL_BOOL_SEL(IsFd, 1),
-        ASCENDC_TPL_BOOL_SEL(HasVTail, 0), ASCENDC_TPL_BOOL_SEL(HasSink, 0, 1),
+        ASCENDC_TPL_BOOL_SEL(HasVTail, 0), ASCENDC_TPL_BOOL_SEL(HasSink, 0, 1), ASCENDC_TPL_BOOL_SEL(HasDrop, 0, 1),
         ASCENDC_TPL_TILING_STRUCT_SEL(optiling::QuantFlashAttnTilingData)));
 
 #endif // TEMPLATE_TILING_KEY_QUANT_FLASH_ATTN_H_

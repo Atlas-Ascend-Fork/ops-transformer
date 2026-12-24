@@ -89,6 +89,13 @@ struct QuantFlashAttnBaseParams {
     uint32_t coreNum;
     uint32_t outputLayout;
     bool needInitOutput;
+    // Dropout (Inverted Dropout): hasDrop=0 时保持原 Attention 路径
+    // seed/offset 已改为可选输入张量，字段保留用于 tiling 布局兼容，恒为 0
+    float keepProb;
+    int64_t seed;
+    int64_t offset;
+    uint8_t keepProbUint8;
+    uint8_t hasDrop;
     // strides参数
     StridesParams keyStrides;
     StridesParams valueStrides;

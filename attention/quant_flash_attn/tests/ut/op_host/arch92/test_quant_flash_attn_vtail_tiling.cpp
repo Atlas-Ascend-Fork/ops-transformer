@@ -98,6 +98,7 @@ struct VTailCase {
             {"layout_kv", Ops::Transformer::AnyValue::CreateFrom<std::string>("PA_BNBD")},
             {"layout_out", Ops::Transformer::AnyValue::CreateFrom<std::string>("TND")},
             {"return_softmax_lse", Ops::Transformer::AnyValue::CreateFrom<bool>(false)},
+            {"dropout_p", Ops::Transformer::AnyValue::CreateFrom<float>(0.0f)},
         };
     }
 

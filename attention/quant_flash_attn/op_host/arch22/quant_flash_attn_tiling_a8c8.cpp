@@ -138,6 +138,13 @@ ge::graphStatus ValidateA8C8(const gert::TilingContext* context, const QfaTiling
     OP_CHECK_IF(qfaInfo.sinksFlag || qfaInfo.hasVTail,
                 OP_LOGE(context, "A2/A3 INT8 QFA does not support sinks or high-precision V tails"),
                 return ge::GRAPH_FAILED);
+    const auto hasRngTensor = [](const QfaOptionalParaInfo& para) {
+        return para.tensor != nullptr && para.desc != nullptr && para.shape != nullptr &&
+               para.shape->GetStorageShape().GetShapeSize() != 0;
+    };
+    OP_CHECK_IF(
+        qfaInfo.dropoutP != 0.0f || hasRngTensor(qfaInfo.opParamInfo.seed) || hasRngTensor(qfaInfo.opParamInfo.offset),
+        OP_LOGE(context, "A2/A3 INT8 QFA does not support dropout"), return ge::GRAPH_FAILED);
     OP_CHECK_IF(qfaInfo.opParamInfo.attnMask.tensor != nullptr || qfaInfo.maskMode == 1 || qfaInfo.maskMode == 2,
                 OP_LOGE(context, "A2/A3 INT8 QFA does not support explicit attention masks or sliding windows"),
                 return ge::GRAPH_FAILED);

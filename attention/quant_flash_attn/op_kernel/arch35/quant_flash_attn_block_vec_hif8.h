@@ -29,6 +29,7 @@
 #include "../../../common/op_kernel/arch35/vf/vf_flashupdate_new.h"
 #include "../../../common/op_kernel/arch35/vf/vf_div_cast_arch35.h"
 #include "../../../common/op_kernel/arch35/vf/vf_flash_decode_arch35.h"
+#include "quant_flash_attn_dropmask_hif8.h"
 #include "../../../common/op_kernel/init_output.h"
 #include "../../../common/op_kernel/attn_sink_gs1.h"
 
@@ -45,7 +46,7 @@ template <typename INPUT_T, typename T, typename OUTPUT_T, LayOutTypeEnum layout
           S2TemplateType s2TemplateType = S2TemplateType::Aligned128,
           DTemplateType dTemplateType = DTemplateType::Aligned128,
           DTemplateType dVTemplateType = DTemplateType::Aligned128, bool hasAtten = false, uint8_t KvLayoutType = 0,
-          bool isFd = false, bool useDn = false, bool hasSinkFlag = false>
+          bool isFd = false, bool useDn = false, bool hasSinkFlag = false, bool hasDropFlag = false>
 class QuantFlashAttnBlockVecHif8 {
 public:
     /* =================编译期常量的基本块信息================= */
@@ -69,6 +70,7 @@ public:
     static constexpr bool HAS_MASK = hasAtten;
     static constexpr bool FLASH_DECODE = isFd;
     static constexpr bool HAS_SINK = hasSinkFlag;
+    static constexpr bool HAS_DROP = hasDropFlag;
     // sink 与 FD 兼容: 只有 owner 分片(sum0=pScale)计入 sink 分母项, 其余分片 sum0=0,
     // FD 合并按 max 归一后 sink 项恰好出现一次。
 
@@ -128,6 +130,7 @@ public:
 
     using quantGmType = typename std::conditional<(isFp8), GlobalTensor<float>, int8_t>::type;
     using flashdecodeGmType = typename std::conditional<FLASH_DECODE, GlobalTensor<float>, int8_t>::type;
+    using DropoutFeature = NsQuantFlashAttnDropout::DropoutFeatureHif8<layout, s2BaseSize, isFp8, HAS_DROP>;
 
     using ConstInfoX = ConstInfo_t;
 
@@ -161,6 +164,12 @@ public:
         }
     }
 
+    __aicore__ inline void InitKvSeqParser(__gm__ uint8_t* cuSeqLensAddr, uint32_t cuSeqLensSize,
+                                           __gm__ uint8_t* seqUsedAddr, uint32_t seqUsedSize, uint64_t defaultVal)
+    {
+        dropoutFeature_.InitKvSeqParser(cuSeqLensAddr, cuSeqLensSize, seqUsedAddr, seqUsedSize, defaultVal);
+    }
+
     quantGmType pScaleGm_;
     flashdecodeGmType accumOutGm_;
     flashdecodeGmType softmaxFDSumGm_;
@@ -183,6 +192,7 @@ public:
     LocalTensor<float> softmaxSumBuf_[PRELOAD_N + 1];
     LocalTensor<float> softmaxExpBuf_[PRELOAD_N + 1];
     LocalTensor<uint8_t> vselrIndexesTensor_;
+    DropoutFeature dropoutFeature_;
     /* 用来做Broadcast[S1,1]->[S2,8]的临时UB区域(仅FLASH_DECODE) */
     LocalTensor<float> maxBrdcst_;
     LocalTensor<float> sumBrdcst_;
@@ -465,34 +475,40 @@ public:
         auto stage1CastTensorHi = this->stage1OutBuf_[stage1OffsetHi];
         uint32_t s2CalcSize = runInfo.actSingleLoopS2Size;
 
+        const __ubuf__ uint32_t* dropMask = nullptr;
+        float invKeep = 1.0f;
+        if constexpr (HAS_DROP) {
+            dropMask = dropoutFeature_.PrepareDropMask(runInfo, constInfo_, *qActSeqLensParser_, invKeep);
+        }
+
         if (unlikely(runInfo.isFirstS2Loop)) {
             // sink 场景首块恒走 Update 变体, 消费 ResetSoftmaxBuffer 前置的 (max0, sum0)
             if (unlikely(!isSkipMask_)) {
-                FaVectorApi::ProcessVec1VfDnHif8<T, INPUT_T, HAS_SINK, hasAtten, s2BaseSize>(
+                FaVectorApi::ProcessVec1VfDnHif8<T, INPUT_T, HAS_SINK, hasAtten, s2BaseSize, false, HAS_DROP>(
                     stage1CastTensorHi, sumUb, maxUb, mmRes, expUb, vselrIndexesTensor_,
                     ((runInfo.actMSizeAlign32 >> 1) + 63) >> 6 << 6, runInfo.actSingleLoopS2SizeAlign, s2CalcSize,
                     static_cast<T>(constInfo_.scaleValue), descaleQKValue_, pScaleValue_, negativeFloatScalar_, 0.0F,
-                    maskLineHi);
+                    maskLineHi, dropMask, invKeep);
             } else {
-                FaVectorApi::ProcessVec1VfDnHif8<T, INPUT_T, HAS_SINK, false, s2BaseSize>(
+                FaVectorApi::ProcessVec1VfDnHif8<T, INPUT_T, HAS_SINK, false, s2BaseSize, false, HAS_DROP>(
                     stage1CastTensorHi, sumUb, maxUb, mmRes, expUb, vselrIndexesTensor_,
                     ((runInfo.actMSizeAlign32 >> 1) + 63) >> 6 << 6, runInfo.actSingleLoopS2SizeAlign, s2CalcSize,
                     static_cast<T>(constInfo_.scaleValue), descaleQKValue_, pScaleValue_, negativeFloatScalar_, 0.0F,
-                    maskLineHi);
+                    maskLineHi, dropMask, invKeep);
             }
         } else {
             if (unlikely(!isSkipMask_)) {
-                FaVectorApi::ProcessVec1VfDnHif8<T, INPUT_T, true, hasAtten, s2BaseSize>(
+                FaVectorApi::ProcessVec1VfDnHif8<T, INPUT_T, true, hasAtten, s2BaseSize, false, HAS_DROP>(
                     stage1CastTensorHi, sumUb, maxUb, mmRes, expUb, vselrIndexesTensor_,
                     ((runInfo.actMSizeAlign32 >> 1) + 63) >> 6 << 6, runInfo.actSingleLoopS2SizeAlign, s2CalcSize,
                     static_cast<T>(constInfo_.scaleValue), descaleQKValue_, pScaleValue_, negativeFloatScalar_, 0.0F,
-                    maskLineHi);
+                    maskLineHi, dropMask, invKeep);
             } else {
-                FaVectorApi::ProcessVec1VfDnHif8<T, INPUT_T, true, false, s2BaseSize>(
+                FaVectorApi::ProcessVec1VfDnHif8<T, INPUT_T, true, false, s2BaseSize, false, HAS_DROP>(
                     stage1CastTensorHi, sumUb, maxUb, mmRes, expUb, vselrIndexesTensor_,
                     ((runInfo.actMSizeAlign32 >> 1) + 63) >> 6 << 6, runInfo.actSingleLoopS2SizeAlign, s2CalcSize,
                     static_cast<T>(constInfo_.scaleValue), descaleQKValue_, pScaleValue_, negativeFloatScalar_, 0.0F,
-                    maskLineHi);
+                    maskLineHi, dropMask, invKeep);
             }
         }
         SetFlag<HardEvent::V_MTE3>(V_MTE3_EVENT2 + static_cast<uint32_t>(stage1OffsetHi));
@@ -866,7 +882,7 @@ public:
 
     // FA保留区字节数(紧跟kernel侧ubBufferManager_的跨核bmm区之后):
     // softmax状态(9*256) + brdcst(FLASH_DECODE时2*2048) + softmaxLseBuf(2048, 常开) + vselr索引表(256)
-    // + sink标量暂存(HAS_SINK时 4*32B)
+    // + sink标量暂存(HAS_SINK时 4*32B) + dropout位图(仅HIF8且HAS_DROP时)
     static __aicore__ inline constexpr uint32_t GetPersistUbSize()
     {
         constexpr uint32_t softmaxSize = 9U * 256U;
@@ -874,7 +890,8 @@ public:
         constexpr uint32_t lseSize = (mBaseSize >> 1U) * sizeof(float) * 8U;
         constexpr uint32_t vselrSize = isFp8 ? 256U : 0U;
         constexpr uint32_t sinkStageSize = HAS_SINK ? UB_SINK_STAGE_BYTES : 0U;
-        return softmaxSize + brdcstSize + lseSize + vselrSize + sinkStageSize;
+        constexpr uint32_t dropMaskSize = DropoutFeature::GetPersistUbSize();
+        return softmaxSize + brdcstSize + lseSize + vselrSize + sinkStageSize + dropMaskSize;
     }
 
     // FA瞬态区字节数: stage2Out + stage1Out*2, FD静态Tensor业务区(见FD block GetFdTotalUbSize)
@@ -888,6 +905,9 @@ public:
 
     __aicore__ inline void InitBuffers()
     {
+        // 与 flash_attn 等模板一致: 编译期校验 HIF8 全部静态 UB 不超过业务可用 248KB
+        static_assert(GetMmUbTotalSize() + GetPersistUbSize() + GetTransientUbSize() <= 248U * 1024U,
+                      "HIF8 UB buffer too large");
         // 静态Tensor布局: 跨核区(bmm2 + bmm1) 之后依序为持久区、瞬态区
         // (与 GetPersistUbSize / GetTransientUbSize 口径严格一致)
         // 注: 原动态实现里的 commonTBuf_(512B) 在 hif8 路径从未被读写, 静态化后不再分配;
@@ -938,6 +958,9 @@ public:
             }
             // 与 GetPersistUbSize 的 vselrSize(isFp8 ? 256U : 0U) 口径一致
             addr += 256U;
+            // dropout 特性层位图: 仅 dropout 开启时占用 UB;
+            // 关闭时瞬态区前移复用该区间, 与 dropout 之前的布局保持一致。
+            addr = dropoutFeature_.InitBuffer(addr);
         }
 
         if constexpr (HAS_SINK) {
@@ -1007,6 +1030,7 @@ class QuantFlashAttnBlockVecHif8Dummy {
 public:
     static constexpr bool HAS_MASK = hasAtten;
     static constexpr bool FLASH_DECODE = isFd;
+    static constexpr bool HAS_DROP = false;
     using OUT_T = OUTPUT_T;
     using ConstInfoX = ConstInfo_t;
     __aicore__ inline QuantFlashAttnBlockVecHif8Dummy(ConstInfoX& constInfo){};

@@ -14,6 +14,7 @@
  */
 
 #include "aclnn/aclnn_base.h"
+#include "aclnnInner_quant_flash_attn.h" // 该文件为自动生成，在build/autogen/inner路径下
 
 #include "opdev/common_types.h"
 #include "opdev/make_op_executor.h"
@@ -26,21 +27,6 @@ using namespace op;
 #ifdef __cplusplus
 extern "C" {
 #endif
-
-// inner 接口（由框架根据 L0 op 注册自动生成）
-extern aclnnStatus aclnnInnerQuantFlashAttnGetWorkspaceSize(
-    const aclTensor* q, const aclTensor* k, const aclTensor* v, const aclTensor* qDescale, const aclTensor* kDescale,
-    const aclTensor* vDescale, const aclTensor* blockTableOptional, const aclTensor* pScaleOptional,
-    const aclTensor* cuSeqlensQOptional, const aclTensor* cuSeqlensKvOptional, const aclTensor* sequsedQOptional,
-    const aclTensor* sequsedKvOptional, const aclTensor* sinksOptional, const aclTensor* attnMaskOptional,
-    const aclTensor* metadataOptional, const aclTensor* vTailOptional, const aclTensor* blockTableTailOptional,
-    const aclTensor* sequsedVTailOptional, int64_t quantMode, double softmaxScale, int64_t maskMode, int64_t winLeft,
-    int64_t winRight, int64_t maxSeqlenQ, int64_t maxSeqlenKV, const char* layoutQ, const char* layoutQDescale,
-    const char* layoutKv, const char* layoutOut, bool returnSoftmaxLse, const aclTensor* attnOut,
-    const aclTensor* softmaxLse, uint64_t* workspaceSize, aclOpExecutor** executor);
-
-extern aclnnStatus aclnnInnerQuantFlashAttn(void* workspace, uint64_t workspaceSize, aclOpExecutor* executor,
-                                            const aclrtStream stream);
 
 // 新版本opbase存在TensorV2的新接口，用弱符号判断当前opbase是新版本还是旧版本，旧版本不支持传入非连续tensor
 bool NnopbaseSupportTensorV2() __attribute__((weak));
@@ -106,10 +92,11 @@ aclnnStatus aclnnQuantFlashAttnGetWorkspaceSize(
     const aclTensor* cuSeqlensQOptional, const aclTensor* cuSeqlensKvOptional, const aclTensor* sequsedQOptional,
     const aclTensor* sequsedKvOptional, const aclTensor* sinksOptional, const aclTensor* attnMaskOptional,
     const aclTensor* metadataOptional, const aclTensor* vTailOptional, const aclTensor* blockTableTailOptional,
-    const aclTensor* sequsedVTailOptional, int64_t quantMode, double softmaxScale, int64_t maskMode, int64_t winLeft,
-    int64_t winRight, int64_t maxSeqlenQ, int64_t maxSeqlenKV, const char* layoutQ, const char* layoutQDescale,
-    const char* layoutKv, const char* layoutOut, bool returnSoftmaxLse, const aclTensor* attnOut,
-    const aclTensor* softmaxLseOptional, uint64_t* workspaceSize, aclOpExecutor** executor)
+    const aclTensor* sequsedVTailOptional, const aclTensor* seedOptional, const aclTensor* offsetOptional,
+    int64_t quantMode, double softmaxScale, int64_t maskMode, int64_t winLeft, int64_t winRight, int64_t maxSeqlenQ,
+    int64_t maxSeqlenKV, const char* layoutQ, const char* layoutQDescale, const char* layoutKv, const char* layoutOut,
+    bool returnSoftmaxLse, double dropoutP, const aclTensor* attnOut, const aclTensor* softmaxLseOptional,
+    uint64_t* workspaceSize, aclOpExecutor** executor)
 {
     OP_LOGD("start aclnnQuantFlashAttnGetWorkspaceSize");
 
@@ -135,9 +122,10 @@ aclnnStatus aclnnQuantFlashAttnGetWorkspaceSize(
     ret = aclnnInnerQuantFlashAttnGetWorkspaceSize(
         q, k, v, qDescale, kDescale, vDescale, blockTableOptional, pScaleOptional, cuSeqlensQOptional,
         cuSeqlensKvOptional, sequsedQOptional, sequsedKvOptional, sinksOptional, attnMaskOptional, metadataOptional,
-        vTailOptional, blockTableTailOptional, sequsedVTailOptional, quantMode, softmaxScale, maskMode, winLeft,
-        winRight, maxSeqlenQ, maxSeqlenKV, layoutQ, layoutQDescale, layoutKv, layoutOut, returnSoftmaxLse, attnOut,
-        placeHolder, workspaceSize, executor);
+        vTailOptional, blockTableTailOptional, sequsedVTailOptional, seedOptional, offsetOptional, quantMode,
+        softmaxScale, maskMode, winLeft, winRight, maxSeqlenQ, maxSeqlenKV, const_cast<char*>(layoutQ),
+        const_cast<char*>(layoutQDescale), const_cast<char*>(layoutKv), const_cast<char*>(layoutOut), returnSoftmaxLse,
+        dropoutP, attnOut, placeHolder, workspaceSize, executor);
 
     // 销毁占位符
     if (!returnSoftmaxLse) {

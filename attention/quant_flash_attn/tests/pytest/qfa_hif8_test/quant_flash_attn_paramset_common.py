@@ -37,6 +37,9 @@ PARAM_NAMES = [
     "device_id",
     "is_contiguous",
     "sinks",
+    "dropout_p",
+    "seed",
+    "offset",
 ]
 
 TEST_PARAMS_DEFAULTS = {
@@ -54,6 +57,9 @@ TEST_PARAMS_DEFAULTS = {
     "block_size": [0],
     "input_layout": ["TND"],
     "sinks": [None],
+    "dropout_p": [0.0],
+    "seed": [0],
+    "offset": [0],
 }
 
 

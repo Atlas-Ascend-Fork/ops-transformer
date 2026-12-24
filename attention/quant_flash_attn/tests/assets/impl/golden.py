@@ -1272,6 +1272,9 @@ def cpu_qfa_hif8(
     layout_kv: str = "BSND",
     layout_out: str = "BSND",
     return_softmax_lse: bool = False,
+    dropout_p: float = 0.0,
+    seed: torch.Tensor = None,
+    offset: torch.Tensor = None,
     **kwargs,
 ):
     # —— op-schema 直调: 额外适配参数经 kwargs 传入 ——
@@ -1349,6 +1352,23 @@ def cpu_qfa_hif8(
     # golden 参考尺度: 从 p_scale tensor 槽取 (None/空 → 1.0)
     p_scale_value = _resolve_p_scale_value(p_scale)
 
+    def _rng_value(tensor, name):
+        if tensor is not None:
+            try:
+                return int(tensor.reshape(-1)[0].item())
+            except (IndexError, RuntimeError, AttributeError):
+                pass
+        values = kwargs.get(f"{name}_values")
+        if values:
+            return int(values[0])
+        return None
+
+    dropout_value = float(dropout_p or 0.0)
+    seed_value = _rng_value(seed, "seed")
+    offset_value = _rng_value(offset, "offset")
+    if dropout_value <= 0.0:
+        seed_value, offset_value = None, None
+
     _apply_hif8_golden_globals(
         {
             "B": B,
@@ -1368,6 +1388,9 @@ def cpu_qfa_hif8(
             "ENABLE_LSE": enable_lse,
             "GRAPH_PATH": graph_path,
             "SOFTMAX_SCALE": softmax_scale,
+            "DROPOUT_P": dropout_value,
+            "SEED": seed_value,
+            "OFFSET": offset_value,
         }
     )
     # attention sink: 前置注入底层 golden 的模块全局 (每次调用显式赋值, 含 None)

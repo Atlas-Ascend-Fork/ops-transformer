@@ -61,6 +61,9 @@ const std::string LAYOUT_KV_NAME = "layout_kv";
 const std::string LAYOUT_OUT_NAME = "layout_out";
 const std::string QUANT_MODE_NAME = "quant_compute_mode";
 const std::string RETURN_SOFTMAX_LSE_NAME = "return_softmax_lse";
+const std::string DROPOUT_P_NAME = "dropout_p";
+const std::string SEED_NAME = "seed";
+const std::string OFFSET_NAME = "offset";
 const std::string ATTN_OUT_NAME = "attn_out";
 const std::string SOFTMAX_LSE_NAME = "softmax_lse";
 
@@ -87,6 +90,8 @@ constexpr uint32_t METADATA_INDEX = 14;
 constexpr uint32_t V_TAIL_INDEX = 15;
 constexpr uint32_t BLOCK_TABLE_TAIL_INDEX = 16;
 constexpr uint32_t SEQUSED_V_TAIL_INDEX = 17;
+constexpr uint32_t SEED_INDEX = 18;
+constexpr uint32_t OFFSET_INDEX = 19;
 
 // Attributes Index
 constexpr uint32_t ATTR_QUANT_MODE_INDEX = 0;
@@ -101,6 +106,7 @@ constexpr uint32_t ATTR_LAYOUT_Q_DESCALE_INDEX = 8;
 constexpr uint32_t ATTR_LAYOUT_KV_INDEX = 9;
 constexpr uint32_t ATTR_LAYOUT_OUT_INDEX = 10;
 constexpr uint32_t ATTR_RETURN_LSE_INDEX = 11;
+constexpr uint32_t ATTR_DROPOUT_P_INDEX = 12;
 
 // Output Index
 constexpr uint32_t ATTN_OUT_INDEX = 0;
@@ -189,6 +195,8 @@ struct QfaRequiredParaInfo {
 struct QfaOptionalParaInfo {
     const gert::CompileTimeTensorDesc* desc;
     const gert::Tensor* tensor;
+    // 形状统一从 context 获取, 不通过 tensor 反查
+    const gert::StorageShape* shape;
 };
 
 struct QfaParaInfo {
@@ -211,6 +219,8 @@ struct QfaParaInfo {
     QfaOptionalParaInfo vTail = {nullptr, nullptr};
     QfaOptionalParaInfo blockTableTail = {nullptr, nullptr};
     QfaOptionalParaInfo sequsedVTail = {nullptr, nullptr};
+    QfaOptionalParaInfo seed = {nullptr, nullptr};
+    QfaOptionalParaInfo offset = {nullptr, nullptr};
 
     const int64_t* quantMode = nullptr;
     const float* softmaxScale = nullptr;
@@ -224,6 +234,7 @@ struct QfaParaInfo {
     const char* layoutKV = nullptr;
     const char* layoutOut = nullptr;
     const bool* returnSoftMaxLse = nullptr;
+    const float* dropoutP = nullptr;
 
     QfaRequiredParaInfo attnOut = {nullptr, nullptr};
     QfaRequiredParaInfo lseOut = {nullptr, nullptr};
@@ -274,6 +285,10 @@ public:
     int64_t maskMode = 0;
     int64_t winLeft = 0;
     int64_t winRight = 0;
+
+    // dropoutP=0 关闭; seed/offset 为可选输入张量
+    float dropoutP = 0.0f;
+    bool hasDrop = false;
 
     // Others Flag
     bool batchContinuousFlag = true;

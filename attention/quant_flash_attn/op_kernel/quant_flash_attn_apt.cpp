@@ -309,8 +309,9 @@ __global__ __aicore__ void quant_flash_attn(
     __gm__ uint8_t* dequantScaleKey, __gm__ uint8_t* dequantScaleValue, __gm__ uint8_t* blockTable,
     __gm__ uint8_t* pScale, __gm__ uint8_t* cuSeqLensQ, __gm__ uint8_t* cuSeqLensKv, __gm__ uint8_t* sequsedQ,
     __gm__ uint8_t* sequsedKv, __gm__ uint8_t* sinks, __gm__ uint8_t* attnMask, __gm__ uint8_t* metadata,
-    __gm__ uint8_t* vTail, __gm__ uint8_t* blockTableTail, __gm__ uint8_t* sequsedVTail, __gm__ uint8_t* attnOut,
-    __gm__ uint8_t* softmaxLse, __gm__ uint8_t* workspace, __gm__ uint8_t* tiling)
+    __gm__ uint8_t* vTail, __gm__ uint8_t* blockTableTail, __gm__ uint8_t* sequsedVTail, __gm__ uint8_t* seed,
+    __gm__ uint8_t* offset, __gm__ uint8_t* attnOut, __gm__ uint8_t* softmaxLse, __gm__ uint8_t* workspace,
+    __gm__ uint8_t* tiling)
 {
     REGISTER_TILING_DEFAULT(QuantFlashAttnTilingData);
     // SK/静态图兼容：tiling 在外层入口统一经宏取一次（动=GM零拷贝/静=栈拷贝），向下传参
@@ -575,8 +576,9 @@ __global__ __aicore__ void quant_flash_attn(
     __gm__ uint8_t* dequantScaleKey, __gm__ uint8_t* dequantScaleValue, __gm__ uint8_t* blockTable,
     __gm__ uint8_t* pScale, __gm__ uint8_t* cuSeqLensQ, __gm__ uint8_t* cuSeqLensKv, __gm__ uint8_t* sequsedQ,
     __gm__ uint8_t* sequsedKv, __gm__ uint8_t* sinks, __gm__ uint8_t* attnMask, __gm__ uint8_t* metadata,
-    __gm__ uint8_t* vTail, __gm__ uint8_t* blockTableTail, __gm__ uint8_t* sequsedVTail, __gm__ uint8_t* attnOut,
-    __gm__ uint8_t* softmaxLse, __gm__ uint8_t* workspace, __gm__ uint8_t* tiling)
+    __gm__ uint8_t* vTail, __gm__ uint8_t* blockTableTail, __gm__ uint8_t* sequsedVTail, __gm__ uint8_t* seed,
+    __gm__ uint8_t* offset, __gm__ uint8_t* attnOut, __gm__ uint8_t* softmaxLse, __gm__ uint8_t* workspace,
+    __gm__ uint8_t* tiling)
 {
     REGISTER_TILING_DEFAULT(QuantFlashAttnTilingData);
     // SK/静态图兼容：tiling 在外层入口统一经宏取一次（动=GM零拷贝/静=栈拷贝），向下传参
@@ -767,16 +769,16 @@ inline __aicore__ void quant_flash_attn_gqa_fp8(
 }
 
 template <uint8_t inOutLayoutType, uint16_t config, uint8_t quantMode, bool hasAttenMask, uint8_t KvLayoutType,
-          bool isFd, bool hasSink>
+          bool isFd, bool hasSink, bool hasDrop>
 __aicore__ inline void quant_flash_attn_hif8(__gm__ uint8_t* query, __gm__ uint8_t* key, __gm__ uint8_t* value,
                                              __gm__ uint8_t* dequantScaleQuery, __gm__ uint8_t* dequantScaleKey,
                                              __gm__ uint8_t* dequantScaleValue, __gm__ uint8_t* blockTable,
                                              __gm__ uint8_t* pScale, __gm__ uint8_t* cuSeqLensQ,
                                              __gm__ uint8_t* cuSeqLensKv, __gm__ uint8_t* sequsedQ,
                                              __gm__ uint8_t* sequsedKv, __gm__ uint8_t* sinks, __gm__ uint8_t* attnMask,
-                                             __gm__ uint8_t* metadata, __gm__ uint8_t* attnOut,
-                                             __gm__ uint8_t* softmaxLse, __gm__ uint8_t* workspace,
-                                             const QuantFlashAttnTilingData& tilingData)
+                                             __gm__ uint8_t* metadata, __gm__ uint8_t* seed, __gm__ uint8_t* offset,
+                                             __gm__ uint8_t* attnOut, __gm__ uint8_t* softmaxLse,
+                                             __gm__ uint8_t* workspace, const QuantFlashAttnTilingData& tilingData)
 {
     using INPUT_T = hifloat8_t;
     using OUT_T = bfloat16_t;
@@ -802,7 +804,7 @@ __aicore__ inline void quant_flash_attn_hif8(__gm__ uint8_t* query, __gm__ uint8
     using VecFaBlock =
         BaseApi::QuantFlashAttnBlockVecHif8<INPUT_T, float, OUT_T, inputLayoutType, outputLayoutType, s1TemplateType,
                                             s2TemplateType, dTemplateType, dVTemplateType, hasAttenMask, KvLayoutType,
-                                            isFd, useDn, hasSink>;
+                                            isFd, useDn, hasSink, hasDrop>;
     using VecFdBlock =
         BaseApi::QuantFlashAttnBlockVecFlashDecode<INPUT_T, float, OUT_T, inputLayoutType, outputLayoutType,
                                                    s1TemplateType, s2TemplateType, dTemplateType, dVTemplateType,
@@ -829,20 +831,22 @@ __aicore__ inline void quant_flash_attn_hif8(__gm__ uint8_t* query, __gm__ uint8
     // 静态Tensor: kernel/block 内部显式分配 UB/L1 地址, 不再使用 TPipe
     Kernel op;
     op.Init(query, key, value, sinks, attnMask, cuSeqLensQ, cuSeqLensKv, blockTable, dequantScaleQuery, dequantScaleKey,
-            dequantScaleValue, pScale, softmaxLse, attnOut, workspace, metadata, sequsedQ, sequsedKv, tilingData);
+            dequantScaleValue, pScale, softmaxLse, attnOut, workspace, metadata, sequsedQ, sequsedKv, seed, offset,
+            tilingData);
     op.Process();
     AscendC::PipeBarrier<PIPE_ALL>();
 }
 
 template <uint8_t inOutLayoutType, uint16_t config, uint8_t quantMode, bool hasAttenMask, uint8_t KvLayoutType,
-          bool isFd, bool hasVTail, bool hasSink>
+          bool isFd, bool hasVTail, bool hasSink, bool hasDrop>
 __global__ __aicore__ void quant_flash_attn(
     __gm__ uint8_t* query, __gm__ uint8_t* key, __gm__ uint8_t* value, __gm__ uint8_t* dequantScaleQuery,
     __gm__ uint8_t* dequantScaleKey, __gm__ uint8_t* dequantScaleValue, __gm__ uint8_t* blockTable,
     __gm__ uint8_t* pScale, __gm__ uint8_t* cuSeqLensQ, __gm__ uint8_t* cuSeqLensKv, __gm__ uint8_t* sequsedQ,
     __gm__ uint8_t* sequsedKv, __gm__ uint8_t* sinks, __gm__ uint8_t* attnMask, __gm__ uint8_t* metadata,
-    __gm__ uint8_t* vTail, __gm__ uint8_t* blockTableTail, __gm__ uint8_t* sequsedVTail, __gm__ uint8_t* attnOut,
-    __gm__ uint8_t* softmaxLse, __gm__ uint8_t* workspace, __gm__ uint8_t* tiling)
+    __gm__ uint8_t* vTail, __gm__ uint8_t* blockTableTail, __gm__ uint8_t* sequsedVTail, __gm__ uint8_t* seed,
+    __gm__ uint8_t* offset, __gm__ uint8_t* attnOut, __gm__ uint8_t* softmaxLse, __gm__ uint8_t* workspace,
+    __gm__ uint8_t* tiling)
 {
     REGISTER_TILING_DEFAULT(QuantFlashAttnTilingData);
     // SK/静态图兼容：tiling 在外层入口统一经宏取一次（动=GM零拷贝/静=栈拷贝），向下传参
@@ -867,9 +871,10 @@ __global__ __aicore__ void quant_flash_attn(
     }
 #elif (ORIG_DTYPE_Q == DT_HIFLOAT8)
     if constexpr (quantMode == QFA_HIF8_FP32) {
-        quant_flash_attn_hif8<inOutLayoutType, config, quantMode, hasAttenMask, KvLayoutType, isFd, hasSink>(
+        quant_flash_attn_hif8<inOutLayoutType, config, quantMode, hasAttenMask, KvLayoutType, isFd, hasSink, hasDrop>(
             query, key, value, dequantScaleQuery, dequantScaleKey, dequantScaleValue, blockTable, pScale, cuSeqLensQ,
-            cuSeqLensKv, sequsedQ, sequsedKv, sinks, attnMask, metadata, attnOut, softmaxLse, workspace, tilingData);
+            cuSeqLensKv, sequsedQ, sequsedKv, sinks, attnMask, metadata, seed, offset, attnOut, softmaxLse, workspace,
+            tilingData);
     }
 #endif
     AscendC::SetCtrlSpr<GLOBAL_OVERFLOW_MODE_CTRL, GLOBAL_OVERFLOW_MODE_CTRL>(globalOriOverflowMode);

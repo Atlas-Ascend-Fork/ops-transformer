@@ -355,6 +355,7 @@ attention:
       - attention/quant_flash_attn/torch_extension
       - attention/quant_flash_attn/docs
       - attention/quant_flash_attn/op_host/arch92
+      - attention/quant_flash_attn/op_api # op_api 接口层不在 host UT 覆盖范围内，由 op_api UT 单独验证
     test:
       examples: False
       ut: True

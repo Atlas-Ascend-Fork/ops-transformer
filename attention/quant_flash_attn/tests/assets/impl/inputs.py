@@ -31,6 +31,7 @@ import quant_flash_attn_hifp4_decode_golden as hifp4_decode_golden_mod
 logger = logging.getLogger(__name__)
 
 _SEED_MAP = {"q": 54, "k": 3, "v": 4}
+_U64_MASK = 0xFFFFFFFFFFFFFFFF
 
 
 def _cu_diff(cu_seqlens):
@@ -129,6 +130,44 @@ def _write_optional_p_scale(p_scale, value):
     if isinstance(value, torch.Tensor):
         value = float(value.item())
     p_scale[...] = float(value)
+
+
+def _first_int(value):
+    """把 attributes 的标量/列表形态取值归一成 int; None → None。"""
+    if value is None:
+        return None
+    if torch.is_tensor(value):
+        if value.numel() == 0:
+            return None
+        return int(value.reshape(-1)[0].item())
+    if isinstance(value, (list, tuple, numpy.ndarray)):
+        if len(value) == 0:
+            return None
+        return int(numpy.asarray(value).reshape(-1)[0])
+    return int(value)
+
+
+def _write_uint64_scalar(slot, value, slot_name):
+    """把 seed/offset 写入 uint64 标量 slot (shape (1,))。
+
+    空 slot 或 value 为 None 时跳过; 写入前按 uint64 掩码截断,
+    与算子侧 Philox key/offset 的位语义一致。
+    """
+    if slot is None or value is None:
+        return
+    masked = int(value) & _U64_MASK
+    if isinstance(slot, torch.Tensor):
+        if slot.numel() == 0:
+            return
+        src = torch.from_numpy(numpy.array([masked], dtype=numpy.uint64))
+        if slot.dtype != torch.uint64:
+            src = src.to(slot.dtype)
+        slot.copy_(src.reshape([1] * slot.dim()).expand_as(slot))
+    else:
+        arr = numpy.asarray(slot)
+        if arr.size == 0:
+            return
+        arr[...] = numpy.array(masked, dtype=arr.dtype)
 
 
 def _inplace_write_bf16(slot, src_bf16, slot_name):
@@ -1178,8 +1217,23 @@ def generate_qfa_hif8_inputs(
     layout_kv: str = "BSND",
     layout_out: str = "BSND",
     return_softmax_lse: bool = False,
+    dropout_p: float = 0.0,
+    seed: torch.Tensor = None,
+    offset: torch.Tensor = None,
     **kwargs,
 ):
+    """HIF8 输入生成 (quant_mode=0, per-tensor, 仅 TND, 无 PA)。
+
+    输出 slot 约定 (in-place 写入 ttk 分配的 numpy slot):
+      q slot:    TND [T_q, N_q, D] uint8 (hifloat8 编码)
+      k slot:    TND [T_kv, N_kv, D] uint8
+      v slot:    TND [T_kv, N_kv, D] uint8
+      dq slot:   (1,) float32 per-tensor descale
+      dk slot:   (1,) float32 per-tensor descale
+      dv slot:   (1,) float32 per-tensor descale
+      p_scale:   (1,) float32
+      block_table: (0,) int32 (无 PA)
+    """
     # —— op-schema 直调: 额外适配参数与真实值 sidecar 经 kwargs 传入 ——
     batch_size = kwargs.get("batch_size")
     N_q = kwargs.get("N_q")
@@ -1197,18 +1251,16 @@ def generate_qfa_hif8_inputs(
     data_range_q = kwargs.get("data_range_q", 1.0)
     data_range_k = kwargs.get("data_range_k", 1.0)
     data_range_v = kwargs.get("data_range_v", 1.0)
-    """HIF8 输入生成 (quant_mode=0, per-tensor, 仅 TND, 无 PA)。
 
-    输出 slot 约定 (in-place 写入 ttk 分配的 numpy slot):
-      q slot:    TND [T_q, N_q, D] uint8 (hifloat8 编码)
-      k slot:    TND [T_kv, N_kv, D] uint8
-      v slot:    TND [T_kv, N_kv, D] uint8
-      dq slot:   (1,) float32 per-tensor descale
-      dk slot:   (1,) float32 per-tensor descale
-      dv slot:   (1,) float32 per-tensor descale
-      p_scale:   (1,) float32
-      block_table: (0,) int32 (无 PA)
-    """
+    # Dropout: dropout_p 为丢弃概率 (位置参数); seed/offset 为 uint64 标量 slot,
+    # 真实值优先从 attributes 的 seed_values/offset_values 取, 缺省按 0。
+    dropout_value = float(dropout_p) if dropout_p is not None else 0.0
+    seed_value = _first_int(kwargs.get("seed_values"))
+    offset_value = _first_int(kwargs.get("offset_values"))
+    if seed_value is None:
+        seed_value = _first_int(seed)
+    if offset_value is None:
+        offset_value = _first_int(offset)
     import quant_flash_attn_hif8_golden as hif8_golden_mod
 
     input_layout = layout_q or input_layout
@@ -1274,6 +1326,9 @@ def generate_qfa_hif8_inputs(
         ("DEVICE_ID", device_id),
         ("GRAPH_PATH", graph_path),
         ("SOFTMAX_SCALE", softmax_scale),
+        ("DROPOUT_P", dropout_value),
+        ("SEED", seed_value if seed_value is not None else 0),
+        ("OFFSET", offset_value if offset_value is not None else 0),
     ]:
         setattr(hif8_golden_mod, gkey, gval)
 
@@ -1401,14 +1456,20 @@ def generate_qfa_hif8_inputs(
     _write_int32_list(seqused_q_t, seqused_q, "seqused_q (slot 10)")
     _write_int32_list(seqused_kv_t, seqused_kv, "seqused_kv (slot 11)")
     _write_causal_mask(attn_mask_t, mask_mode, kwargs.get("attn_mask_shape"))
+    # slot 18/19: seed/offset (uint64 标量), 覆盖 ttk 随机值保证 golden 与 NPU 同流
+    _write_uint64_scalar(seed, seed_value, "seed (slot 18)")
+    _write_uint64_scalar(offset, offset_value, "offset (slot 19)")
 
     logger.info(
         "[INPUTS] HIF8 in-place wrote q/k/v (q=%s), fp32 descale (dq=%s, dk=%s, dv=%s), "
-        "fp32 p_scale, int32 block_table (pa=False)",
+        "fp32 p_scale, int32 block_table (pa=False), dropout_p=%s seed=%s offset=%s",
         tuple(q.shape),
         tuple(dequant_scale_q.shape),
         tuple(dequant_scale_k.shape),
         tuple(dequant_scale_v.shape),
+        dropout_value,
+        seed_value,
+        offset_value,
     )
 
 

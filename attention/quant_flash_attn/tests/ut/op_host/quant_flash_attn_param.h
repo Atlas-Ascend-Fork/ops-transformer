@@ -47,6 +47,21 @@ struct QuantFlashAttnHostUtParamBase : public HostUtParamBase {
     std::string layout_kv;
     std::string layout_out;
     bool return_softmax_lse;
+    float dropout_p;
+    // dropout_p 在 CSV 中留空时不注册该 attr，用于覆盖 parser 的 GetAttrPointer 返回 nullptr 分支
+    bool dropout_attr_present;
+
+    static float ReadFloatOrDefault(const csv_map& csvMap, const std::string& key, float defaultVal)
+    {
+        const std::string value = ReadMap(csvMap, key);
+        return value.empty() ? defaultVal : std::stof(value);
+    }
+
+    static int64_t ReadInt64OrDefault(const csv_map& csvMap, const std::string& key, int64_t defaultVal)
+    {
+        const std::string value = ReadMap(csvMap, key);
+        return value.empty() ? defaultVal : std::stoll(value);
+    }
 
     QuantFlashAttnHostUtParamBase(const csv_map& csvMap)
         : HostUtParamBase(csvMap)
@@ -63,6 +78,8 @@ struct QuantFlashAttnHostUtParamBase : public HostUtParamBase {
         this->layout_kv = ReadMap(csvMap, "layout_kv");
         this->layout_out = ReadMap(csvMap, "layout_out");
         this->return_softmax_lse = std::stoi(ReadMap(csvMap, "return_softmax_lse"));
+        this->dropout_attr_present = !ReadMap(csvMap, "dropout_p").empty();
+        this->dropout_p = ReadFloatOrDefault(csvMap, "dropout_p", 0.0f);
     }
 };
 
@@ -82,6 +99,11 @@ struct QuantFlashAttnTilingUtParam : public QuantFlashAttnHostUtParamBase {
     gert::TilingContextPara::TensorDescription sinks = TD_DEFAULT;
     gert::TilingContextPara::TensorDescription attn_mask = TD_DEFAULT;
     gert::TilingContextPara::TensorDescription metadata = TD_DEFAULT;
+    gert::TilingContextPara::TensorDescription v_tail = TD_DEFAULT;
+    gert::TilingContextPara::TensorDescription block_table_tail = TD_DEFAULT;
+    gert::TilingContextPara::TensorDescription seqused_v_tail = TD_DEFAULT;
+    gert::TilingContextPara::TensorDescription seed = TD_DEFAULT;
+    gert::TilingContextPara::TensorDescription offset = TD_DEFAULT;
 
     gert::TilingContextPara::TensorDescription attn_out = TD_DEFAULT;
     gert::TilingContextPara::TensorDescription softmax_lse = TD_DEFAULT;
@@ -174,6 +196,17 @@ struct QuantFlashAttnTilingUtParam : public QuantFlashAttnHostUtParamBase {
             GetTensorGE(csvMap, "attn_mask_shape", "attn_mask_dtype", "attn_mask_format", this->attn_mask));
         this->inputInstance.emplace_back(
             GetTensorGE(csvMap, "metadata_shape", "metadata_dtype", "metadata_format", this->metadata));
+        // dropout RNG 输入（可选）：顺序与 op def 的 v_tail/block_table_tail/seqused_v_tail/seed/offset 一致。
+        // CSV 中对应 shape/dtype/format 留空时该输入缺席。
+        this->inputInstance.emplace_back(
+            GetTensorGE(csvMap, "v_tail_shape", "v_tail_dtype", "v_tail_format", this->v_tail));
+        this->inputInstance.emplace_back(GetTensorGE(csvMap, "block_table_tail_shape", "block_table_tail_dtype",
+                                                     "block_table_tail_format", this->block_table_tail));
+        this->inputInstance.emplace_back(GetTensorGE(csvMap, "seqused_v_tail_shape", "seqused_v_tail_dtype",
+                                                     "seqused_v_tail_format", this->seqused_v_tail));
+        this->inputInstance.emplace_back(GetTensorGE(csvMap, "seed_shape", "seed_dtype", "seed_format", this->seed));
+        this->inputInstance.emplace_back(
+            GetTensorGE(csvMap, "offset_shape", "offset_dtype", "offset_format", this->offset));
 
         // 输出
         this->outputInstance.emplace_back(

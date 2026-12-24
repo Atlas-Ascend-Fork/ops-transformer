@@ -323,5 +323,59 @@ TEST_PARAMS["TND_B7_QS8192_KVS118820_Nq11_Nkv11_D128_SP0_LSE1"] = {
     "enable_lse": [True],
     "input_layout": ["TND"],
 }
+# Dropout 性能用例: 与无 dropout 用例同 shape 对比, 观察 mask 生成与应用开销。
+# dropout_p=0.0 为关闭基线 (不生成 mask), dropout_p>0 打开 Philox mask 路径。
+for _layout in ("TND", "BSND", "BNSD"):
+    for _dropout_p in (0.0, 0.5):
+        TEST_PARAMS[
+            f"{_layout}_B1_QS256_KVS2048_Nq8_Nkv2_D128_SP3_DROP{int(_dropout_p * 100)}"
+        ] = {
+            "B": [1],
+            "N_q": [8],
+            "N_kv": [2],
+            "D": [128],
+            "cu_seqlens_q": [[0, 256]],
+            "cu_seqlens_kv": [[0, 2048]],
+            "seqused_q": [[256]],
+            "seqused_kv": [[2048]],
+            "max_seqlen_q": [256],
+            "max_seqlen_kv": [2048],
+            "mask_mode": [3],
+            "q_scale_layout": ["BSND"],
+            "p_scale": [1.0],
+            "enable_lse": [False],
+            "input_layout": [_layout],
+            "dropout_p": [_dropout_p],
+            "seed": [0],
+            "offset": [0],
+        }
+
+# 大 shape dropout 开销 (GQA, 长序列)
+for _dropout_p in (0.0, 0.8):
+    TEST_PARAMS[
+        f"TND_B1_QS4096_KVS16384_Nq20_Nkv2_D128_SP3_DROP{int(_dropout_p * 100)}"
+    ] = {
+        "B": [1],
+        "N_q": [20],
+        "N_kv": [2],
+        "D": [128],
+        "cu_seqlens_q": [[0, 4096]],
+        "cu_seqlens_kv": [[0, 16384]],
+        "seqused_q": [[4096]],
+        "seqused_kv": [[16384]],
+        "max_seqlen_q": [4096],
+        "max_seqlen_kv": [16384],
+        "mask_mode": [3],
+        "q_scale_layout": ["BSND"],
+        "p_scale": [1.0],
+        "enable_lse": [False],
+        "input_layout": ["TND"],
+        "dropout_p": [_dropout_p],
+        "seed": [0],
+        "offset": [0],
+    }
 
 CASES = expand_paramset_to_cases(TEST_PARAMS)
+
+# k<1 走设备侧 dropout; 不再跳过, 用于对比 mask 生成/应用开销。
+SKIP_CASES = set()

@@ -20,6 +20,9 @@
 
 namespace optiling {
 namespace quant_flash_attn {
+
+constexpr float QFA_HIF8_KEEP_PROB_SCALE = 255.0f; // keep_prob 量化到 uint8 的满量程
+
 struct QuantFlashAttnCompileInfo {
     uint32_t aivNum;
     uint32_t aicNum;
@@ -40,6 +43,7 @@ struct QfaTilingKeyInfo {
     bool isFd = false;
     bool hasVTail = false;
     bool hasSink = false;
+    bool hasDrop = false;
 };
 
 struct QfaPlatFormInfo {

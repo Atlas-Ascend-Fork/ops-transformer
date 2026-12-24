@@ -61,7 +61,7 @@
   <!-- npu="950" id7 -->
   <term>Ascend 950PR&950DT系列产品</term>当前支持三类量化场景：
 
-  - HIF8场景：Q/K/V 均采用 HIFLOAT8 per-tensor 量化。
+  - HIF8场景：Q/K/V 均采用 HIFLOAT8 per-tensor 量化，支持 dropout（计算公式与 dropmask 生成语义见下文“计算公式”）。
   - MxFP8场景：Q/K/V 均采用 MXFP8 量化。支持在Paged Attention的decode/prefill场景下，将最后不足64个token的V保留为BFLOAT16高精尾块，通过三个新增尾块参数传入。
   - FP8场景：Q/K 采用 FP8_E4M3 per-token-head 量化，V 采用 FP8_E4M3 per-head 量化。
 
@@ -108,6 +108,33 @@
   $$
   softmax\_lse = log{\sum e^{S-softmax\_max}} + softmax\_max
   $$
+
+  当 **dropout_p > 0** 时，在 Softmax 概率矩阵 $P$ 上按逻辑坐标 $(b, h, s_1, s_2)$ 应用 Inverted Dropout（仅 Ascend 950PR&950DT 系列产品且 `quant_mode` 为 HIF8、非分页 KV 的前向场景支持）：
+
+  $$
+  P'_{ij} = \frac{M_{ij}}{1-dropout\_p} \cdot P_{ij},\quad M_{ij}\in\{0,1\}
+  $$
+
+  $$
+  Attention(Q,K,V)_i = \sum_j P'_{ij}V_j
+  $$
+
+  其中 $M_{ij}$ 为保留掩码，$keep\_prob = 1 - dropout\_p$。dropout 不改变 Softmax 分母与 `softmax_lse`，二者仍按未 dropout 的 $P$ 计算；仅送入 $PV$ 的分子乘以 $M_{ij}/keep\_prob$。
+
+  **dropmask 生成语义**：
+
+  - 随机数由 Philox4x32-7 生成，key 取 `seed` 的低 32 位与高 32 位；`seed`、`offset` 未传入时均按 0 处理。
+  - `offset` 按 16 字节（一个 counter）向上对齐，即 $aligned\_counter = \lceil offset / 16 \rceil$。
+  - 记 $N_q$ 为 query 总头数（GQA 展开后），$Q_b$、$K_b$ 为 batch $b$ 的实际 Q/KV 序列长度，$S_b = \lceil K_b / 16 \rceil$。逻辑坐标 $(b, h, s_1, s_2)$ 的随机数 counter 坐标为：
+
+    $$
+    counter(b,h,s_1,s_2) = aligned\_counter + N_q\sum_{i<b}(Q_i \cdot \lceil K_i/16 \rceil) + h \cdot Q_b \cdot S_b + s_1 \cdot S_b + \lfloor s_2/16 \rfloor
+    $$
+
+    即与 tile 切分和核调度无关，同一逻辑坐标始终映射到同一 counter。
+
+  - 每个 counter 经 Philox4x32-7 生成 4 个 uint32，按小端字节序拆为 16 个随机字节 $r_j \in [0,255]$，第 $j$ 个字节对应 $s_2 \bmod 16 = j$ 的位置。
+  - 保留判定：$M_{ij}=1$ 当且仅当 $r_j \le \lfloor 255 \cdot (1-dropout\_p) \rfloor$，否则 $M_{ij}=0$（丢弃）。
 
 > [!NOTE]
 >
@@ -179,7 +206,10 @@ cann_ops_transformer.ops.quant_flash_attn(
     layout_q_descale="BSND",
     layout_kv="BSND",
     layout_out="BSND",
-    return_softmax_lse=False
+    return_softmax_lse=False,
+    dropout_p=0.0,
+    seed=None,
+    offset=None
 ) -> (Tensor, Tensor)
 ```
 
@@ -293,6 +323,9 @@ cann_ops_transformer.ops.quant_flash_attn(
 | layout_kv           | string        | 可选    | 定义输入k和v张量的布局格式                                       | string                  | -    | -                                                                                                                  | -         |
 | layout_out          | string        | 可选    | 定义输出张量的布局格式                                          | string                  | -    | -                                                                                                                  | -         |
 | return_softmax_lse | bool          | 可选    | 是否需要获取softmax的LSE结果                                  | BOOL                    | -    | -                                                                                                                  | -         |
+| dropout_p          | float         | 可选    | dropout概率，取值范围[0, 1)，默认0表示不启用dropout。仅Ascend 950PR&950DT系列产品且quant_mode为HIF8时支持 | float32                 | -    | -                                                                                                                  | -         |
+| seed                | Tensor        | 可选    | dropout随机种子。仅dropout_p>0时传入，dtype须为uint64，shape为(1,) | uint64                  | ND   | (1,)                                                                                                               | ×         |
+| offset              | Tensor        | 可选    | dropout随机偏移。仅dropout_p>0时传入，dtype须为uint64，shape为(1,) | uint64                  | ND   | (1,)                                                                                                               | ×         |
 
 ## 返回值说明
 
@@ -354,20 +387,20 @@ cann_ops_transformer.ops.quant_flash_attn(
 
 ### 版本配套要求
 
-底层沿用`aclnnQuantFlashAttnGetWorkspaceSize`和`aclnnQuantFlashAttn`接口名称，其中工作空间查询接口在`metadata`后新增三个尾块参数。该签名与引入高精尾块前的接口不具备二进制兼容性，变更前后对比如下：
+底层沿用`aclnnQuantFlashAttnGetWorkspaceSize`和`aclnnQuantFlashAttn`接口名称。其中工作空间查询接口在`metadata`后新增`v_tail`、`block_table_tail`、`seqused_v_tail`三个尾块参数，在`seqused_v_tail`后、`quant_mode`前新增`seed`、`offset`两个dropout随机数参数，并在`return_softmax_lse`后、`attn_out`前新增`dropout_p`参数。该签名与引入高精尾块及dropout前的接口均不具备二进制兼容性，变更前后对比如下：
 
 ```cpp
 // 变更前
-aclnnQuantFlashAttnGetWorkspaceSize(..., attn_mask, metadata, quant_mode, ...);
-// 变更后（metadata后依次新增v_tail、block_table_tail、seqused_v_tail）
-aclnnQuantFlashAttnGetWorkspaceSize(..., attn_mask, metadata, v_tail, block_table_tail, seqused_v_tail, quant_mode, ...);
+aclnnQuantFlashAttnGetWorkspaceSize(..., attn_mask, metadata, quant_mode, ..., return_softmax_lse, attn_out, softmax_lse, workspaceSize, executor);
+// 变更后（metadata后依次新增v_tail、block_table_tail、seqused_v_tail；seqused_v_tail后新增seed、offset；return_softmax_lse后新增dropout_p）
+aclnnQuantFlashAttnGetWorkspaceSize(..., attn_mask, metadata, v_tail, block_table_tail, seqused_v_tail, seed, offset, quant_mode, ..., return_softmax_lse, dropout_p, attn_out, softmax_lse, workspaceSize, executor);
 ```
 
 升级时须配套编译、安装custom包和`cann_ops_transformer` Torch扩展，并在新Python进程中加载。确认`ASCEND_CUSTOM_OPP_PATH`、`LD_LIBRARY_PATH`和扩展构建缓存对应的实际加载产物均为目标版本。
 
 > [!NOTE]
 >
-> 仅更新custom包或Torch扩展会造成底层调用参数错位，可能导致段错误。三个尾块参数均传`None`仍会占用参数位置，不能替代版本配套更新。
+> 仅更新custom包或Torch扩展会造成底层调用参数错位，可能导致段错误。三个尾块参数以及`seed`、`offset`、`dropout_p`均传`None`或`0`仍会占用参数位置，不能替代版本配套更新。
 
 <!-- npu="960,950,A3,910b" id21 -->
 ### 特性参数组
@@ -404,6 +437,9 @@ aclnnQuantFlashAttnGetWorkspaceSize(..., attn_mask, metadata, v_tail, block_tabl
 |       <br />       |   block_table_tail   |  INPUT(OPTIONAL) | Tensor |
 |       <br />       |   seqused_v_tail    |  INPUT(OPTIONAL) | Tensor |
 |      Sinks参数组      |         sinks        |  INPUT(OPTIONAL) | Tensor |
+|      Dropout参数组      |      dropout_p      |  ATTR(OPTIONAL)  | double |
+|       <br />       |         seed         |  INPUT(OPTIONAL) | Tensor |
+|       <br />       |        offset        |  INPUT(OPTIONAL) | Tensor |
 |    SoftmaxLSE参数组   | return_softmax_lse |  ATTR(OPTIONAL)  |  bool  |
 |       <br />       |     softmax_lse     | OUTPUT(OPTIONAL) | Tensor |
 
@@ -1592,6 +1628,82 @@ mask_mode参数解释：
             <td>
                 <ul>
                     <li>传入<code>sinks</code>时，<code>quant_mode</code>须为0、1或6</li>
+                </ul>
+            </td>
+        </tr>
+    </tbody>
+</table>
+
+#### Dropout参数组
+
+<table style="undefined;table-layout: fixed; width:1625px">
+    <colgroup>
+        <col style="width: 147px">
+        <col style="width: 232px">
+        <col style="width: 232px">
+        <col style="width: 293px">
+        <col style="width: 185px">
+    </colgroup>
+    <thead>
+        <tr>
+            <th>参数</th>
+            <th>单参数校验</th>
+            <th>存在性校验</th>
+            <th>一致性校验</th>
+            <th>特性交叉校验</th>
+        </tr>
+    </thead>
+    <tbody>
+        <tr>
+            <td>dropout_p</td>
+            <td>
+                <ul>
+                    <li>须为有限值，且0 ≤ dropout_p &lt; 1</li>
+                    <li>默认值为0，表示不启用dropout</li>
+                </ul>
+            </td>
+            <td>可选参数</td>
+            <td>无</td>
+            <td>
+                <ul>
+                    <li>仅Ascend 950PR&950DT系列产品且quant_mode为HIF8时支持；其他产品或其他量化模式传入会拦截</li>
+                    <li>分页KV（PA_BBND/PA_BNBD/PA_NZ）场景不支持</li>
+                </ul>
+            </td>
+        </tr>
+        <tr>
+            <td>seed</td>
+            <td>
+                <ul>
+                    <li>dtype仅支持UINT64</li>
+                    <li>格式仅支持ND</li>
+                    <li>shape仅支持1D，且长度为1</li>
+                </ul>
+            </td>
+            <td>可选参数；dropout_p为0时不允许传入</td>
+            <td>无</td>
+            <td>
+                <ul>
+                    <li>仅Ascend 950PR&950DT系列产品且quant_mode为HIF8时支持；其他产品或其他量化模式传入会拦截</li>
+                    <li>分页KV（PA_BBND/PA_BNBD/PA_NZ）场景不支持</li>
+                </ul>
+            </td>
+        </tr>
+        <tr>
+            <td>offset</td>
+            <td>
+                <ul>
+                    <li>dtype仅支持UINT64</li>
+                    <li>格式仅支持ND</li>
+                    <li>shape仅支持1D，且长度为1</li>
+                </ul>
+            </td>
+            <td>可选参数；dropout_p为0时不允许传入</td>
+            <td>无</td>
+            <td>
+                <ul>
+                    <li>仅Ascend 950PR&950DT系列产品且quant_mode为HIF8时支持；其他产品或其他量化模式传入会拦截</li>
+                    <li>分页KV（PA_BBND/PA_BNBD/PA_NZ）场景不支持</li>
                 </ul>
             </td>
         </tr>

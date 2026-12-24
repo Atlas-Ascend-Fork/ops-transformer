@@ -14,6 +14,7 @@ if(UT_TEST_ALL OR OP_HOST_UT)
     # 此处把 checker 及其依赖编入用例对象库，用于直接校验 checker 的错误码上报。
     target_sources(${OP_TILING_MODULE_NAME}_cases_obj PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/../../../../op_host/checkers/quant_checker.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/../../../../op_host/checkers/qfa_dropout_checker.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/../../../../op_host/checkers/base_checker.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/../../../../op_host/checkers/common_checker.cpp
         ${CMAKE_CURRENT_SOURCE_DIR}/../../../../op_host/checkers/mask_checker.cpp

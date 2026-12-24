@@ -1913,5 +1913,435 @@ TEST_PARAMS["TND_B1_QS200_KVS20000_Nq21_Nkv21_D128_SP0_LSE1"] = {
     "enable_lse": [True],
 }
 
+
+def _add_dropout_case(
+    name,
+    layout,
+    batch_size,
+    q_lens,
+    kv_lens,
+    n_q,
+    n_kv,
+    mask_mode,
+    keep_prob,
+    seed=0,
+    offset=0,
+    enable_lse=False,
+    p_scale=1.0,
+):
+    """HIF8 前向 Dropout (Inverted Dropout) 功能用例。
+
+    keep_prob 为保留概率 k (与 Philox threshold=floor(255k) 对应),
+    算子属性 dropout_p 为丢弃概率, 故按 1-k 下发; k=1 时走原 Attention 路径。
+    覆盖布局、MHA/GQA、attention mask 开/隔、offset 跨 Counter、小 k、FD。
+    """
+    if layout == "TND":
+        cu_q = _prefix_lengths(q_lens)
+        cu_kv = _prefix_lengths(kv_lens)
+    else:
+        # BSND/BNSD 采用各 batch 等长, 避免非 TND 的 padding 差异
+        q_lens = [q_lens[0]] * batch_size
+        kv_lens = [kv_lens[0]] * batch_size
+        cu_q = _prefix_lengths(q_lens)
+        cu_kv = _prefix_lengths(kv_lens)
+    TEST_PARAMS[name] = {
+        "B": [batch_size],
+        "N_q": [n_q],
+        "N_kv": [n_kv],
+        "D": [128],
+        "cu_seqlens_q": [cu_q],
+        "cu_seqlens_kv": [cu_kv],
+        "seqused_q": [q_lens],
+        "seqused_kv": [kv_lens],
+        "max_seqlen_q": [max(q_lens)],
+        "max_seqlen_kv": [max(kv_lens)],
+        "mask_mode": [mask_mode],
+        "q_scale_layout": ["BSND"],
+        "p_scale": [p_scale],
+        "enable_lse": [enable_lse],
+        "input_layout": [layout],
+        "dropout_p": [1.0 - keep_prob],
+        "seed": [seed],
+        "offset": [offset],
+    }
+
+
+# Dropout 功能用例: 布局 / GQA / mask / offset / 小 k / LSE / FD 组合
+# 用例名 Kxx 表示保留概率 k (如 K05 -> k=0.5, K098 -> k=0.98)
+_add_dropout_case(
+    "DROP_TND_B1_QS128_KVS1024_Nq1_Nkv1_D128_SP0_K05",
+    "TND",
+    1,
+    [128],
+    [1024],
+    1,
+    1,
+    0,
+    0.5,
+)
+_add_dropout_case(
+    "DROP_TND_B1_QS128_KVS1024_Nq4_Nkv1_D128_SP3_K08",
+    "TND",
+    1,
+    [128],
+    [1024],
+    4,
+    1,
+    3,
+    0.8,
+    seed=1,
+)
+_add_dropout_case(
+    "DROP_BSND_B1_QS64_KVS512_Nq4_Nkv2_D128_SP0_K05_OFF16",
+    "BSND",
+    1,
+    [64],
+    [512],
+    4,
+    2,
+    0,
+    0.5,
+    offset=16,
+)
+_add_dropout_case(
+    "DROP_BNSD_B1_QS128_KVS1024_Nq1_Nkv1_D128_SP3_K01_LSE",
+    "BNSD",
+    1,
+    [128],
+    [1024],
+    1,
+    1,
+    3,
+    0.1,
+    seed=7,
+    offset=1,
+    enable_lse=True,
+)
+_add_dropout_case(
+    "DROP_TND_B1_QS128_KVS1024_Nq1_Nkv1_D128_SP0_K05_OFF17",
+    "TND",
+    1,
+    [128],
+    [1024],
+    1,
+    1,
+    0,
+    0.5,
+    offset=17,
+)
+_add_dropout_case(
+    "DROP_TND_B1_QS128_KVS1024_Nq1_Nkv1_D128_SP3_K1_REGRESSION",
+    "TND",
+    1,
+    [128],
+    [1024],
+    1,
+    1,
+    3,
+    1.0,
+)
+_add_dropout_case(
+    "DROP_TND_B1_QS256_KVS2048_Nq8_Nkv2_D128_SP3_K08",
+    "TND",
+    1,
+    [256],
+    [2048],
+    8,
+    2,
+    3,
+    0.8,
+    seed=0x9ABCDEF0,
+    offset=32,
+)
+# 多 batch 变长 TND: 校验逐 batch 随机前缀 prefix(b)=Nq*Σ(qlen_i*Align16(klen_i))
+_add_dropout_case(
+    "DROP_TND_B2_VARLEN_QS64_32_KVS512_384_Nq2_Nkv1_D128_SP3_K05",
+    "TND",
+    2,
+    [64, 32],
+    [512, 384],
+    2,
+    1,
+    3,
+    0.5,
+    seed=3,
+)
+# seed/offset 可选: 缺省时算子按 0 处理, 与显式下发 0 等价
+_add_dropout_case(
+    "DROP_TND_B1_QS128_KVS1024_Nq4_Nkv1_D128_SP3_K05_RNGDEFAULT",
+    "TND",
+    1,
+    [128],
+    [1024],
+    4,
+    1,
+    3,
+    0.5,
+    seed=None,
+    offset=None,
+)
+_add_dropout_case(
+    "DROP_TND_B1_QS128_KVS1024_Nq4_Nkv1_D128_SP3_K05_SEEDONLY",
+    "TND",
+    1,
+    [128],
+    [1024],
+    4,
+    1,
+    3,
+    0.5,
+    seed=0x5A,
+    offset=None,
+)
+_add_dropout_case(
+    "DROP_TND_B1_QS128_KVS1024_Nq4_Nkv1_D128_SP3_K05_OFFONLY",
+    "TND",
+    1,
+    [128],
+    [1024],
+    4,
+    1,
+    3,
+    0.5,
+    seed=None,
+    offset=16,
+)
+# seed 高 32 位/全 1 位模式; offset 跨 Counter 低 32 位进位
+_add_dropout_case(
+    "DROP_TND_B1_QS128_KVS1024_Nq1_Nkv1_D128_SP0_K05_SEEDHI",
+    "TND",
+    1,
+    [128],
+    [1024],
+    1,
+    1,
+    0,
+    0.5,
+    seed=0x123456789ABCDEF0,
+)
+_add_dropout_case(
+    "DROP_TND_B1_QS128_KVS1024_Nq1_Nkv1_D128_SP0_K05_SEEDNEG",
+    "TND",
+    1,
+    [128],
+    [1024],
+    1,
+    1,
+    0,
+    0.5,
+    seed=0xFFFFFFFFFFFFFFFF,
+)
+_add_dropout_case(
+    "DROP_TND_B1_QS128_KVS1024_Nq1_Nkv1_D128_SP0_K05_OFFCARRY",
+    "TND",
+    1,
+    [128],
+    [1024],
+    1,
+    1,
+    0,
+    0.5,
+    offset=(1 << 36) + 17,
+)
+# dropout_p=0.001 (k=0.999): threshold=254 的高保留率边界
+_add_dropout_case(
+    "DROP_TND_B1_QS128_KVS1024_Nq1_Nkv1_D128_SP0_K0999",
+    "TND",
+    1,
+    [128],
+    [1024],
+    1,
+    1,
+    0,
+    0.999,
+)
+# FD 拆分 (metadata 成本模型触发): 长 S2 + GQA/变长多 batch
+# 随机 mask 必须沿全局列坐标生成, FD 各段起点不同不能复用局部循环号
+_add_dropout_case(
+    "DROP_FD_TND_B1_QS64_KVS16385_Nq8_Nkv2_D128_SP0_K05_LSE",
+    "TND",
+    1,
+    [64],
+    [16385],
+    8,
+    2,
+    0,
+    0.5,
+    enable_lse=True,
+)
+# FD + causal + 小 k (k=0.02): causal 下 mask 可整体跳过, 校验 isSkipMask_ 不关闭 dropout
+_add_dropout_case(
+    "DROP_FD_TND_B1_QS256_KVS16384_Nq1_Nkv1_D128_SP3_K02",
+    "TND",
+    1,
+    [256],
+    [16384],
+    1,
+    1,
+    3,
+    0.02,
+    seed=5,
+    offset=3,
+)
+_add_dropout_case(
+    "DROP_FD_TND_B2_VARLEN_QS256_128_KVS16384_8192_Nq2_Nkv1_D128_SP0_K05",
+    "TND",
+    2,
+    [256, 128],
+    [16384, 8192],
+    2,
+    1,
+    0,
+    0.5,
+    seed=2,
+    offset=19,
+)
+_add_dropout_case(
+    "DROP_FD_TND_B3_VARLEN_QS64_64_64_KVS16384_8192_4096_Nq4_Nkv1_D128_SP3_K08",
+    "TND",
+    3,
+    [64, 64, 64],
+    [16384, 8192, 4096],
+    4,
+    1,
+    3,
+    0.8,
+    seed=11,
+    offset=64,
+)
+# 多 KV tile / GQA / p_scale / k 阈值边界
+_add_dropout_case(
+    "DROP_TND_B1_QS64_KVS2048_Nq8_Nkv2_D128_SP3_K05_PS128",
+    "TND",
+    1,
+    [64],
+    [2048],
+    8,
+    2,
+    3,
+    0.5,
+    p_scale=128.0,
+)
+_add_dropout_case(
+    "DROP_TND_B1_QS32_KVS1024_Nq8_Nkv4_D128_SP3_K05",
+    "TND",
+    1,
+    [32],
+    [1024],
+    8,
+    4,
+    3,
+    0.5,
+    seed=4,
+)
+_add_dropout_case(
+    "DROP_TND_B1_QS128_KVS1024_Nq1_Nkv1_D128_SP0_K098",
+    "TND",
+    1,
+    [128],
+    [1024],
+    1,
+    1,
+    0,
+    0.98,
+    offset=15,
+)
+_add_dropout_case(
+    "DROP_TND_B1_QS128_KVS1024_Nq1_Nkv1_D128_SP3_K02",
+    "TND",
+    1,
+    [128],
+    [1024],
+    1,
+    1,
+    3,
+    0.02,
+    seed=9,
+    offset=1,
+)
+# 多 batch 非 TND: 各 batch 等长, 校验布局物理顺序与随机逻辑顺序
+_add_dropout_case(
+    "DROP_BSND_B2_QS64_KVS512_Nq4_Nkv2_D128_SP3_K05",
+    "BSND",
+    2,
+    [64],
+    [512],
+    4,
+    2,
+    3,
+    0.5,
+    seed=6,
+    offset=16,
+)
+_add_dropout_case(
+    "DROP_BNSD_B2_QS64_KVS512_Nq2_Nkv1_D128_SP0_K05",
+    "BNSD",
+    2,
+    [64],
+    [512],
+    2,
+    1,
+    0,
+    0.5,
+    seed=8,
+    offset=31,
+)
+# causal decode: attention mask 整体可跳过 (isSkipMask_), dropout 仍须生效
+_add_dropout_case(
+    "DROP_TND_B1_QS1_KVS2048_Nq8_Nkv2_D128_SP3_K05_SKIPMASK",
+    "TND",
+    1,
+    [1],
+    [2048],
+    8,
+    2,
+    3,
+    0.5,
+    seed=10,
+    offset=17,
+)
+
+# Dropout 边界用例: S1/S2 边界、布局、极端 keep、大 offset 等
+# S1 / S2 边界（TND，单 batch）
+_add_dropout_case("BND_S1_1_S2_15", "TND", 1, [1], [15], 1, 1, 0, 0.5)
+_add_dropout_case("BND_S1_1_S2_16", "TND", 1, [1], [16], 1, 1, 0, 0.5)
+_add_dropout_case("BND_S1_1_S2_17", "TND", 1, [1], [17], 4, 1, 0, 0.8)
+_add_dropout_case("BND_S1_1_S2_2048_DECODE", "TND", 1, [1], [2048], 8, 2, 0, 0.5)
+_add_dropout_case("BND_S1_63_S2_256", "TND", 1, [63], [256], 2, 1, 3, 0.5)
+_add_dropout_case("BND_S1_64_S2_255", "TND", 1, [64], [255], 2, 2, 0, 0.5)
+_add_dropout_case("BND_S1_65_S2_257", "TND", 1, [65], [257], 4, 2, 3, 0.5)
+_add_dropout_case("BND_S1_127_S2_512", "TND", 1, [127], [512], 1, 1, 3, 0.8)
+_add_dropout_case("BND_S1_128_S2_513", "TND", 1, [128], [513], 4, 1, 0, 0.5)
+# 小 k × 大 p_scale
+_add_dropout_case(
+    "BND_S1_129_S2_256_K01_PS15", "TND", 1, [129], [256], 8, 2, 3, 0.1, p_scale=15.0
+)
+# 多 batch（BSND/BNSD 等长）
+_add_dropout_case(
+    "BND_BSND_B2_S1_64_S2_256", "BSND", 2, [64, 64], [256, 256], 4, 2, 0, 0.5
+)
+_add_dropout_case(
+    "BND_BNSD_B2_S1_64_S2_257", "BNSD", 2, [64, 64], [257, 257], 2, 1, 3, 0.8
+)
+# MQA (Nq=8, Nkv=1)
+_add_dropout_case(
+    "BND_TND_MQA_S1_128_S2_512", "TND", 1, [128], [512], 8, 1, 3, 0.5, seed=5
+)
+# offset 大值（跨 Counter）
+_add_dropout_case(
+    "BND_TND_OFF_LARGE", "TND", 1, [128], [1024], 4, 2, 3, 0.5, offset=4096 + 17
+)
+# causal S1>S2: 前段行 attention mask 全屏蔽, 输出须为 0 且 LSE=inf (原空行语义)
+_add_dropout_case(
+    "BND_TND_QS64_KVS32_SP3_K05", "TND", 1, [64], [32], 2, 1, 3, 0.5, seed=13
+)
+# dropout 全零 mask: k=0.0001 -> threshold=0, 每行 16 列多数行整行丢弃;
+# 输出为 0, 但 LSE 仍按未 dropout 的 sum 计算 (有限值), 不能被置 inf
+_add_dropout_case(
+    "BND_TND_QS128_KVS16_SP0_K0001_DROPALL", "TND", 1, [128], [16], 1, 1, 0, 0.0001
+)
+
 CASES = expand_paramset_to_cases(TEST_PARAMS)
+# k<1 走 Ascend 950 系列产品 HIF8 设备侧 dropout 路径 (含 TND 变长逐 batch 前缀);
+# DN mask bit 序与 vselr 字节抽取仍需上板校验。
 SKIP_CASES = set()

@@ -96,10 +96,13 @@ ge::graphStatus TilingQuantFlashAttnInt8(gert::TilingContext* context,
                      !(lq == QFA_LAYOUT_TND && lk == QFA_LAYOUT_TND && lo == QFA_LAYOUT_TND)),
                 OP_LOGE(context, "INT8 GQA requires BNSD/BSND or packed TND, mask 0/3, BF16 output."),
                 return ge::GRAPH_FAILED);
+    const auto* dropoutP = attrs->GetAttrPointer<float>(ATTR_DROPOUT_P_INDEX);
+    OP_CHECK_IF(dropoutP != nullptr && (!std::isfinite(*dropoutP) || *dropoutP != 0.0f),
+                OP_LOGE(context, "INT8 GQA does not support dropout, dropout_p must be 0."), return ge::GRAPH_FAILED);
     for (uint32_t i : {BLOCK_TABLE_INDEX, SINKS_INDEX, ATTN_MASK_INDEX, V_TAIL_INDEX, BLOCK_TABLE_TAIL_INDEX,
-                       SEQUSED_V_TAIL_INDEX}) {
+                       SEQUSED_V_TAIL_INDEX, SEED_INDEX, OFFSET_INDEX}) {
         OP_CHECK_IF(hasOptionalInput(i),
-                    OP_LOGE(context, "INT8 GQA does not accept cache, sinks or explicit mask tensors."),
+                    OP_LOGE(context, "INT8 GQA does not accept cache, sinks, explicit mask or dropout tensors."),
                     return ge::GRAPH_FAILED);
     }
     const auto* wl = attrs->GetAttrPointer<int64_t>(ATTR_WIN_LEFT_INDEX);

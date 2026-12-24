@@ -175,6 +175,7 @@ void QuantFlashAttnTilingHif8Impl::UpdateTilingKeyInfo()
     UpdateTilingKeyKvLayout();
     tilingKeyInfo_.isFd = flashDecodeFlag_;
     tilingKeyInfo_.hasSink = qfaInfo_->sinksFlag;
+    tilingKeyInfo_.hasDrop = qfaInfo_->hasDrop;
 }
 
 void QuantFlashAttnTilingHif8Impl::UpdateTilingKeyQuantMode()
@@ -187,7 +188,7 @@ void QuantFlashAttnTilingHif8Impl::GenTilingKey()
     UpdateTilingKeyInfo();
     tilingKey_ = GET_TPL_TILING_KEY(tilingKeyInfo_.inputLayout, tilingKeyInfo_.config, tilingKeyInfo_.quantMode,
                                     tilingKeyInfo_.hasAttenMask, tilingKeyInfo_.kvLayoutType, tilingKeyInfo_.isFd,
-                                    false, tilingKeyInfo_.hasSink);
+                                    false, tilingKeyInfo_.hasSink, tilingKeyInfo_.hasDrop);
 
     OP_LOGI(qfaInfo_->opName, "HIF8 The tilingkey is %llu.", tilingKey_);
     OP_LOGI(qfaInfo_->opName,
@@ -274,6 +275,16 @@ void QuantFlashAttnTilingHif8Impl::SetQFATilingData()
         !(cuSeqLenKVFlag_ && qfaInfo_->kvLayout == QfaLayout::TND);
     tilingData_.baseTiling.quantFlashAttnBaseParams.coreNum = numBlocks_;
     tilingData_.baseTiling.quantFlashAttnBaseParams.outputLayout = static_cast<uint32_t>(qfaInfo_->outLayout);
+
+    // dropoutP=0 时 hasDrop=false, 保持原 Attention 数值路径与性能
+    const float keepProb = 1.0f - qfaInfo_->dropoutP;
+    tilingData_.baseTiling.quantFlashAttnBaseParams.keepProb = keepProb;
+    // seed/offset 已改为可选输入张量，tiling 字段恒为 0
+    tilingData_.baseTiling.quantFlashAttnBaseParams.seed = 0;
+    tilingData_.baseTiling.quantFlashAttnBaseParams.offset = 0;
+    tilingData_.baseTiling.quantFlashAttnBaseParams.hasDrop = qfaInfo_->hasDrop ? 1U : 0U;
+    tilingData_.baseTiling.quantFlashAttnBaseParams.keepProbUint8 =
+        static_cast<uint8_t>(static_cast<uint32_t>(keepProb * QFA_HIF8_KEEP_PROB_SCALE));
 
     tilingData_.baseTiling.quantFlashAttnAttenMaskParams.winLefts = qfaInfo_->winLeft;
     tilingData_.baseTiling.quantFlashAttnAttenMaskParams.winRights = qfaInfo_->winRight;

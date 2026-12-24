@@ -233,7 +233,11 @@ class QuantFlashAttnMetadataSpec:
 
 __spec__ = {
     "torch.ops.cann_ops_transformer.quant_flash_attn": "QuantFlashAttnSpec",
+    "torch.ops.cann_ops_transformer.quant_flash_attn.default": "QuantFlashAttnSpec",
     "torch.ops.cann_ops_transformer.quant_flash_attn_metadata": (
+        "QuantFlashAttnMetadataSpec"
+    ),
+    "torch.ops.cann_ops_transformer.quant_flash_attn_metadata.default": (
         "QuantFlashAttnMetadataSpec"
     ),
 }

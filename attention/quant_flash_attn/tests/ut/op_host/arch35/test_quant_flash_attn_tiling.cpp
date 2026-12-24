@@ -24,6 +24,10 @@
 
 namespace QuantFlashAttnUT {
 
+constexpr uint64_t A5_UB_SIZE_BYTES = 253952ULL;  // Ascend950 平台 UB 容量
+constexpr uint32_t UT_TILING_DATA_BYTES = 16384U; // 测试 TilingData 缓冲区容量
+constexpr float KEEP_PROB_UINT8_SCALE = 255.0f;   // keep_prob 量化到 uint8 的满量程
+
 class QuantFlashAttnArch35TilingTest : public testing::TestWithParam<QuantFlashAttnTilingUtParam> {
 protected:
     static void SetUpTestCase()
@@ -52,7 +56,9 @@ TEST_P(QuantFlashAttnArch35TilingTest, param)
                                   "    \"Intrinsic_data_move_l12ub\": true,\n"
                                   "    \"Intrinsic_data_move_l0c2ub\": true,\n"
                                   "    \"Intrinsic_data_move_out2l1_nd2nz\": false,\n"
-                                  "    \"UB_SIZE\": 196608,\n"
+                                  "    \"UB_SIZE\": " +
+                                  std::to_string(A5_UB_SIZE_BYTES) +
+                                  ",\n"
                                   "    \"L2_SIZE\": 117440512,\n"
                                   "    \"L1_SIZE\": 524288,\n"
                                   "    \"L0A_SIZE\": 65536,\n"
@@ -64,27 +70,48 @@ TEST_P(QuantFlashAttnArch35TilingTest, param)
                                   "  }\n"
                                   "}";
 
-    gert::TilingContextPara tilingContextPara(
-        "QuantFlashAttn",
-        {param.q, param.k, param.v, param.q_descale, param.k_descale, param.v_descale, param.block_table, param.p_scale,
-         param.cu_seqlens_q, param.cu_seqlens_kv, param.seqused_q, param.seqused_kv, param.sinks, param.attn_mask,
-         param.metadata},
-        {param.attn_out, param.softmax_lse},
-        {
-            {"quant_compute_mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(param.quant_compute_mode)},
-            {"softmax_scale", Ops::Transformer::AnyValue::CreateFrom<float>(param.softmax_scale)},
-            {"mask_mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(param.mask_mode)},
-            {"win_left", Ops::Transformer::AnyValue::CreateFrom<int64_t>(param.win_left)},
-            {"win_right", Ops::Transformer::AnyValue::CreateFrom<int64_t>(param.win_right)},
-            {"max_seqlen_q", Ops::Transformer::AnyValue::CreateFrom<int64_t>(param.max_seqlen_q)},
-            {"max_seqlen_kv", Ops::Transformer::AnyValue::CreateFrom<int64_t>(param.max_seqlen_kv)},
-            {"layout_q", Ops::Transformer::AnyValue::CreateFrom<std::string>(param.layout_q)},
-            {"layout_q_descale", Ops::Transformer::AnyValue::CreateFrom<std::string>(param.layout_q_descale)},
-            {"layout_kv", Ops::Transformer::AnyValue::CreateFrom<std::string>(param.layout_kv)},
-            {"layout_out", Ops::Transformer::AnyValue::CreateFrom<std::string>(param.layout_out)},
-            {"return_softmax_lse", Ops::Transformer::AnyValue::CreateFrom<bool>(param.return_softmax_lse)},
-        },
-        &compileInfo, "Ascend950", 64, 196608, 16384, A5SocInfo);
+    std::vector<gert::TilingContextPara::OpAttr> attrs = {
+        {"quant_compute_mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(param.quant_compute_mode)},
+        {"softmax_scale", Ops::Transformer::AnyValue::CreateFrom<float>(param.softmax_scale)},
+        {"mask_mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(param.mask_mode)},
+        {"win_left", Ops::Transformer::AnyValue::CreateFrom<int64_t>(param.win_left)},
+        {"win_right", Ops::Transformer::AnyValue::CreateFrom<int64_t>(param.win_right)},
+        {"max_seqlen_q", Ops::Transformer::AnyValue::CreateFrom<int64_t>(param.max_seqlen_q)},
+        {"max_seqlen_kv", Ops::Transformer::AnyValue::CreateFrom<int64_t>(param.max_seqlen_kv)},
+        {"layout_q", Ops::Transformer::AnyValue::CreateFrom<std::string>(param.layout_q)},
+        {"layout_q_descale", Ops::Transformer::AnyValue::CreateFrom<std::string>(param.layout_q_descale)},
+        {"layout_kv", Ops::Transformer::AnyValue::CreateFrom<std::string>(param.layout_kv)},
+        {"layout_out", Ops::Transformer::AnyValue::CreateFrom<std::string>(param.layout_out)},
+        {"return_softmax_lse", Ops::Transformer::AnyValue::CreateFrom<bool>(param.return_softmax_lse)},
+    };
+    // CSV dropout_p 留空时不下发 attr，覆盖 parser 默认值（GetAttrPointer 为 nullptr）分支。
+    if (param.dropout_attr_present) {
+        attrs.emplace_back("dropout_p", Ops::Transformer::AnyValue::CreateFrom<float>(param.dropout_p));
+    }
+
+    gert::TilingContextPara tilingContextPara("QuantFlashAttn",
+                                              {param.q,
+                                               param.k,
+                                               param.v,
+                                               param.q_descale,
+                                               param.k_descale,
+                                               param.v_descale,
+                                               param.block_table,
+                                               param.p_scale,
+                                               param.cu_seqlens_q,
+                                               param.cu_seqlens_kv,
+                                               param.seqused_q,
+                                               param.seqused_kv,
+                                               param.sinks,
+                                               param.attn_mask,
+                                               param.metadata,
+                                               param.v_tail,
+                                               param.block_table_tail,
+                                               param.seqused_v_tail,
+                                               param.seed,
+                                               param.offset},
+                                              {param.attn_out, param.softmax_lse}, attrs, &compileInfo, "Ascend950", 64,
+                                              A5_UB_SIZE_BYTES, UT_TILING_DATA_BYTES, A5SocInfo);
     ExecuteTestCase(tilingContextPara, param.expectResult, param.expectTilingKey, param.expectTilingDataHash, {}, 0,
                     true);
 
@@ -101,7 +128,7 @@ TEST_P(QuantFlashAttnArch35TilingTest, param)
         }
         const uint64_t expectedFdKey =
             GET_TPL_TILING_KEY(inputLayout, Config_S1Aligned128_S2Aligned256_DAligned128_DVAligned128, QFA_HIF8_FP32,
-                               param.mask_mode != 0, KvLayoutType_NO_PA, true, false);
+                               param.mask_mode != 0, KvLayoutType_NO_PA, true, false, false, param.dropout_p > 0.0f);
         EXPECT_EQ(static_cast<uint64_t>(tilingInfo.tilingKey), expectedFdKey);
 
         ASSERT_EQ(tilingInfo.tilingDataSize, sizeof(optiling::QuantFlashAttnTilingData));
@@ -109,6 +136,14 @@ TEST_P(QuantFlashAttnArch35TilingTest, param)
         std::memcpy(&tilingData, tilingInfo.tilingData.get(), sizeof(tilingData));
         const auto& baseParams = tilingData.baseTiling.quantFlashAttnBaseParams;
         const auto& workspaceParams = tilingData.baseTiling.quantFlashAttnWorkspaceParams;
+
+        // Dropout 属性必须贯通到 tiling data：dropout_p=0 时 hasDrop=0 走原 Attention 路径。
+        const float keepProb = 1.0f - param.dropout_p;
+        EXPECT_FLOAT_EQ(baseParams.keepProb, keepProb);
+        EXPECT_EQ(static_cast<uint32_t>(baseParams.hasDrop), param.dropout_p > 0.0f ? 1U : 0U);
+        EXPECT_EQ(static_cast<uint32_t>(baseParams.keepProbUint8),
+                  static_cast<uint32_t>(static_cast<uint8_t>(static_cast<uint32_t>(keepProb * KEEP_PROB_UINT8_SCALE))));
+
         constexpr uint32_t HIF8_M_BASE_SIZE = 64U;
         constexpr uint32_t HIF8_CV_RATIO = 2U;
         constexpr uint32_t FD_DOUBLE_BUFFER = 2U;

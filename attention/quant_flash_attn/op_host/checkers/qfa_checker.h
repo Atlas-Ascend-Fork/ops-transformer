@@ -29,6 +29,7 @@
 #include "./seq_len_checker_quant_flash_attn.h"
 #include "./sinks_checker_quant_flash_attn.h"
 #include "./softmax_lse_checker_quant_flash_attn.h"
+#include "./qfa_dropout_checker.h"
 
 namespace optiling {
 namespace quant_flash_attn {

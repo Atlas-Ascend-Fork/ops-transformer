@@ -60,6 +60,7 @@ public:
 
     static constexpr bool PAGE_ATTENTION = CubeBlockType::PAGE_ATTENTION;
     static constexpr bool FLASH_DECODE = VecFaBlockType::FLASH_DECODE;
+    static constexpr bool HAS_DROP = VecFaBlockType::HAS_DROP;
     static constexpr LayOutTypeEnum LAYOUT_Q = CubeBlockType::LAYOUT;
     static constexpr LayOutTypeEnum LAYOUT_KV = CubeBlockType::LAYOUT;
     static constexpr ActualSeqLensMode Q_MODE = GetQActSeqMode<LAYOUT_Q>();
@@ -135,13 +136,14 @@ public:
                                 __gm__ uint8_t* dequantScaleQuery, __gm__ uint8_t* dequantScaleKey,
                                 __gm__ uint8_t* dequantScaleValue, __gm__ uint8_t* pScale, __gm__ uint8_t* softmaxLse,
                                 __gm__ uint8_t* attnOut, __gm__ uint8_t* workspace, __gm__ uint8_t* metadata,
-                                __gm__ uint8_t* sequsedQ, __gm__ uint8_t* sequsedKv,
-                                const QuantFlashAttnTilingData& tiling)
+                                __gm__ uint8_t* sequsedQ, __gm__ uint8_t* sequsedKv, __gm__ uint8_t* seed,
+                                __gm__ uint8_t* offset, const QuantFlashAttnTilingData& tiling)
     {
         // metadata header 统一经 GlobalTensor 读取, 不直接解引用 gm 地址
         GlobalTensor<uint32_t> metaHeaderGm;
         metaHeaderGm.SetGlobalBuffer((__gm__ uint32_t*)metadata, METADATA_STRIDE);
         InitConstInfo(tiling);
+        InitDropoutInfo(tiling, seed, offset);
         constInfoHif8_.needInitOutput =
             (metadata != nullptr) && (metaHeaderGm.GetValue(QFA_HEAD_NEED_INIT_OUTPUT_INDEX) != 0);
 
@@ -180,6 +182,11 @@ public:
                 vecFaBlock_.InitVecBlock(sequsedQ, sequsedKv, dequantScaleQuery, dequantScaleKey, dequantScaleValue,
                                          pScale, sinks, attnMask, softmaxLse, attnOut, workspace);
                 vecFaBlock_.SetCuSeqLensParser(qSeqUsedParser_);
+            }
+            // dropout 变长前缀需要 KV 实际长度: 统一解析器内部按 seqUsed/cu_seqlens/静态默认值兼容各布局
+            if constexpr (HAS_DROP) {
+                vecFaBlock_.InitKvSeqParser(cuSeqLensKv, constInfoHif8_.cuSeqLensKVSize, sequsedKv,
+                                            constInfoHif8_.seqUsedKvSize, constInfoHif8_.s2Size);
             }
             vecFaBlock_.ClearOutput();
         }
@@ -273,6 +280,34 @@ public:
         constInfoHif8_.isSoftmaxLseEnable = qfaBaseParams.isSoftMaxLseEnable;
 
         constInfoHif8_.dBasicBlock = Align64Func((uint16_t)constInfoHif8_.dSizeV);
+    }
+
+    __aicore__ inline uint64_t ReadDropoutScalar(__gm__ uint8_t* scalarPtr)
+    {
+        // seed/offset 为 uint64 张量: 用 GlobalTensor 读取标量, 不直接解引用 GM 地址
+        if (scalarPtr == nullptr) {
+            return 0U;
+        }
+        GlobalTensor<uint64_t> scalarGm;
+        scalarGm.SetGlobalBuffer((__gm__ uint64_t*)scalarPtr, 1U);
+        return scalarGm.GetValue(0);
+    }
+
+    __aicore__ inline void InitDropoutInfo(const QuantFlashAttnTilingData& tiling, __gm__ uint8_t* seed,
+                                           __gm__ uint8_t* offset)
+    {
+        if constexpr (HAS_DROP) {
+            const auto& qfaBaseParams = tiling.baseTiling.quantFlashAttnBaseParams;
+            constInfoHif8_.keepProb = qfaBaseParams.keepProb;
+            constInfoHif8_.keepProbUint8 = qfaBaseParams.keepProbUint8;
+            constInfoHif8_.seed = ReadDropoutScalar(seed);
+            constInfoHif8_.offset = ReadDropoutScalar(offset);
+            constInfoHif8_.hasDrop = 1U;
+        } else {
+            constInfoHif8_.seed = 0U;
+            constInfoHif8_.offset = 0U;
+            constInfoHif8_.hasDrop = 0U;
+        }
     }
 
     __aicore__ inline void InitQCuSeqLensParser(__gm__ uint8_t* cuSeqLensQPtr, __gm__ uint8_t* sequsedQPtr)

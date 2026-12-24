@@ -245,7 +245,7 @@ void QuantFlashAttnTilingImpl::GenTilingKey()
     UpdateTilingKeyInfo();
     tilingKey_ = GET_TPL_TILING_KEY(tilingKeyInfo_.inputLayout, tilingKeyInfo_.config, tilingKeyInfo_.quantMode,
                                     tilingKeyInfo_.hasAttenMask, tilingKeyInfo_.kvLayoutType, tilingKeyInfo_.isFd,
-                                    tilingKeyInfo_.hasVTail, tilingKeyInfo_.hasSink);
+                                    tilingKeyInfo_.hasVTail, tilingKeyInfo_.hasSink, false);
 
     OP_LOGI(qfaInfo_->opName, "The tilingkey is %llu.", tilingKey_);
     OP_LOGI(qfaInfo_->opName,

@@ -55,27 +55,48 @@ TEST_P(QuantFlashAttnArch22TilingTest, param)
                                   "  }\n"
                                   "}";
 
-    gert::TilingContextPara tilingContextPara(
-        "QuantFlashAttn",
-        {param.q, param.k, param.v, param.q_descale, param.k_descale, param.v_descale, param.block_table, param.p_scale,
-         param.cu_seqlens_q, param.cu_seqlens_kv, param.seqused_q, param.seqused_kv, param.sinks, param.attn_mask,
-         param.metadata},
-        {param.attn_out, param.softmax_lse},
-        {
-            {"quant_compute_mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(param.quant_compute_mode)},
-            {"softmax_scale", Ops::Transformer::AnyValue::CreateFrom<float>(param.softmax_scale)},
-            {"mask_mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(param.mask_mode)},
-            {"win_left", Ops::Transformer::AnyValue::CreateFrom<int64_t>(param.win_left)},
-            {"win_right", Ops::Transformer::AnyValue::CreateFrom<int64_t>(param.win_right)},
-            {"max_seqlen_q", Ops::Transformer::AnyValue::CreateFrom<int64_t>(param.max_seqlen_q)},
-            {"max_seqlen_kv", Ops::Transformer::AnyValue::CreateFrom<int64_t>(param.max_seqlen_kv)},
-            {"layout_q", Ops::Transformer::AnyValue::CreateFrom<std::string>(param.layout_q)},
-            {"layout_q_descale", Ops::Transformer::AnyValue::CreateFrom<std::string>(param.layout_q_descale)},
-            {"layout_kv", Ops::Transformer::AnyValue::CreateFrom<std::string>(param.layout_kv)},
-            {"layout_out", Ops::Transformer::AnyValue::CreateFrom<std::string>(param.layout_out)},
-            {"return_softmax_lse", Ops::Transformer::AnyValue::CreateFrom<bool>(param.return_softmax_lse)},
-        },
-        &compileInfo, "Ascend910_93", 40, 196608, 16384, A3SocInfo);
+    std::vector<gert::TilingContextPara::OpAttr> attrs = {
+        {"quant_compute_mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(param.quant_compute_mode)},
+        {"softmax_scale", Ops::Transformer::AnyValue::CreateFrom<float>(param.softmax_scale)},
+        {"mask_mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(param.mask_mode)},
+        {"win_left", Ops::Transformer::AnyValue::CreateFrom<int64_t>(param.win_left)},
+        {"win_right", Ops::Transformer::AnyValue::CreateFrom<int64_t>(param.win_right)},
+        {"max_seqlen_q", Ops::Transformer::AnyValue::CreateFrom<int64_t>(param.max_seqlen_q)},
+        {"max_seqlen_kv", Ops::Transformer::AnyValue::CreateFrom<int64_t>(param.max_seqlen_kv)},
+        {"layout_q", Ops::Transformer::AnyValue::CreateFrom<std::string>(param.layout_q)},
+        {"layout_q_descale", Ops::Transformer::AnyValue::CreateFrom<std::string>(param.layout_q_descale)},
+        {"layout_kv", Ops::Transformer::AnyValue::CreateFrom<std::string>(param.layout_kv)},
+        {"layout_out", Ops::Transformer::AnyValue::CreateFrom<std::string>(param.layout_out)},
+        {"return_softmax_lse", Ops::Transformer::AnyValue::CreateFrom<bool>(param.return_softmax_lse)},
+    };
+    // CSV dropout_p 留空时不下发 attr，覆盖 parser 默认值（GetAttrPointer 为 nullptr）分支。
+    if (param.dropout_attr_present) {
+        attrs.emplace_back("dropout_p", Ops::Transformer::AnyValue::CreateFrom<float>(param.dropout_p));
+    }
+
+    gert::TilingContextPara tilingContextPara("QuantFlashAttn",
+                                              {param.q,
+                                               param.k,
+                                               param.v,
+                                               param.q_descale,
+                                               param.k_descale,
+                                               param.v_descale,
+                                               param.block_table,
+                                               param.p_scale,
+                                               param.cu_seqlens_q,
+                                               param.cu_seqlens_kv,
+                                               param.seqused_q,
+                                               param.seqused_kv,
+                                               param.sinks,
+                                               param.attn_mask,
+                                               param.metadata,
+                                               param.v_tail,
+                                               param.block_table_tail,
+                                               param.seqused_v_tail,
+                                               param.seed,
+                                               param.offset},
+                                              {param.attn_out, param.softmax_lse}, attrs, &compileInfo, "Ascend910_93",
+                                              40, 196608, 16384, A3SocInfo);
     ExecuteTestCase(tilingContextPara, param.expectResult, param.expectTilingKey, param.expectTilingDataHash, {}, 0,
                     true);
 }

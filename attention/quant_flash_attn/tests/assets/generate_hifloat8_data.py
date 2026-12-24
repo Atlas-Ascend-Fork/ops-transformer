@@ -91,6 +91,30 @@ def fp32_ta_round_to_hif8(fraction32_int, hif8_bits_num, exponent):
         return False, hif8_value_tmp >> 1
 
 
+def fp32_rne_round_to_hif8(fraction32_int, hif8_bits_num, exponent):
+    """ties-to-even: 与 TA 唯一差别是精确中点且保留尾数为偶数时向下截断。
+
+    Ascend HIF8 Cast 硬件采用 ties-to-even, P 量化需与该语义对齐;
+    有效位中点(如 1.25)在 TA 下向上进位会引入 1 ulp(约 20%) 偏差。
+    """
+    if exponent == HIF8_EXP_ZERO_THRESHOLD:
+        return True, 0
+    shift_bits = FP32_FRACTION_BITS - (hif8_bits_num + 1)
+    hif8_value_tmp = fraction32_int >> shift_bits
+    remainder = fraction32_int & ((1 << shift_bits) - 1)
+    if hif8_value_tmp == pow(2, hif8_bits_num + 1) - 1:
+        # 全 1 尾数: 进位; RNE 下保留尾数必为奇数, 中点同样进位
+        return True, 0
+    if hif8_value_tmp == 0:
+        return False, 0
+    if hif8_value_tmp % 2 == 1:
+        kept = hif8_value_tmp >> 1
+        if remainder == 0 and kept % 2 == 0:
+            return False, kept
+        return False, kept + 1
+    return False, hif8_value_tmp >> 1
+
+
 def fp32_ssr_round_to_hif8(fraction32_int, hif8_bits_num, exponent):
     t14_mask = SSR_T14_MASK
     if exponent == HIF8_EXP_ZERO_THRESHOLD:
@@ -166,6 +190,8 @@ def cvt_float32_to_hifuint8(x, round_mode="round", over_mode=True):
             cut_bit_type = "SSR"
     elif round_mode == "round":
         cut_bit_type = "TA"
+    elif round_mode == "round_even":
+        cut_bit_type = "RNE"
     elif round_mode == "storound":
         cut_bit_type = "SSR"
     else:
@@ -179,6 +205,10 @@ def cvt_float32_to_hifuint8(x, round_mode="round", over_mode=True):
     )
     if cut_bit_type == "TA":
         carry_exp_status, hif8_frac_value = fp32_ta_round_to_hif8(
+            fraction_int, fraction_hif8_bits, exponent
+        )
+    elif cut_bit_type == "RNE":
+        carry_exp_status, hif8_frac_value = fp32_rne_round_to_hif8(
             fraction_int, fraction_hif8_bits, exponent
         )
     elif cut_bit_type == "SSR":
@@ -496,7 +526,7 @@ def trans_float_tensor_to_hifuint8(in_tensor, round_mode="round", over_mode=True
     # 确定截断模式 (TA / SSR)
     if round_mode == "hybrid":
         cut_bit_is_ta = torch.abs(exponent) < HYBRID_ROUND_EXP_THRESHOLD
-    elif round_mode == "round":
+    elif round_mode in ("round", "round_even"):
         cut_bit_is_ta = torch.ones_like(exponent, dtype=torch.bool)
     elif round_mode == "storound":
         cut_bit_is_ta = torch.zeros_like(exponent, dtype=torch.bool)
@@ -577,6 +607,17 @@ def trans_float_tensor_to_hifuint8(in_tensor, round_mode="round", over_mode=True
 
     m_even = m_ta_norm & (~m_carry) & (hif8_val_tmp != 0) & (hif8_val_tmp % 2 == 0)
     frac_val_ta = torch.where(m_even, hif8_val_tmp >> 1, frac_val_ta)
+
+    # ------------------ RNE 中点修正 (ties-to-even) ------------------
+    # 硬件 HIF8 Cast 采用 ties-to-even; TA 把精确中点向上舍入,
+    # 当中点且保留尾数为偶数时改为截断, 与设备语义对齐。
+    if round_mode == "round_even":
+        rem_mask = (torch.ones_like(fraction_int) << shift_bits) - 1
+        remainder = torch.bitwise_and(fraction_int, rem_mask)
+        kept_val = hif8_val_tmp >> 1
+        m_tie = m_ta_norm & (~m_carry) & (hif8_val_tmp % 2 == 1) & (remainder == 0)
+        m_tie_down = m_tie & (kept_val % 2 == 0)
+        frac_val_ta = torch.where(m_tie_down, kept_val, frac_val_ta)
 
     # ------------------ SSR 舍入分支 ------------------
     carry_ssr = torch.zeros_like(exponent, dtype=torch.bool)

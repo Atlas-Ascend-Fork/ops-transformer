@@ -268,6 +268,13 @@ struct CommonConstInfo {
     StridesConstInfo valueStrides;
     StridesConstInfo kDescaleStrides;
     StridesConstInfo vDescaleStrides;
+
+    // Dropout (Inverted Dropout): hasDrop=0 时走原 Attention 路径
+    float keepProb;
+    uint64_t seed;
+    uint64_t offset;
+    uint8_t keepProbUint8;
+    uint8_t hasDrop;
 };
 
 struct PAConstInfo {
