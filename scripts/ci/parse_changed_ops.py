@@ -188,7 +188,10 @@ def check_soc_registered(def_cpp_file, soc):
     try:
         with open(def_cpp_file, "r", encoding="utf-8") as f:
             content = f.read()
-            pattern = rf'this->AICore\(\)\.AddConfig\(["\']?{soc}["\']?'
+            pattern = (
+                rf'(?:this->)?AICore\(\)\s*\.\s*AddConfig\(\s*["\']'
+                rf'{re.escape(soc)}["\']'
+            )
             if re.search(pattern, content):
                 return True
     except Exception as e:
