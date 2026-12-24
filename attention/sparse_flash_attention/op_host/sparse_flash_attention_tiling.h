@@ -350,7 +350,7 @@ private:
     uint32_t kvSplitPart_ = 1;
     size_t mmResUbSize_ = 0;
     size_t bmm2ResUbSize_ = 0;
-    size_t qPreSizeMla_ = 0;
+    uint64_t qPreSizeMla_ = 0;
     uint32_t sInnerLoopTimes_ = 0;
     uint32_t sInnerSize_ = 0;
     uint32_t sInnerSizeTail_ = 0;

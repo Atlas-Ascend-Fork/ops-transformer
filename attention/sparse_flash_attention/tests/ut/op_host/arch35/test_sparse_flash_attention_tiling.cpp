@@ -394,6 +394,61 @@ TEST_F(SparseFlashAttentionTilingArch35, SparseFlashAttention_950_tiling_invalid
     expectFail("zero token elements per page", zeroRowElements);
 }
 
+// Ascend950 and Ascend960 require an even number of AIC cores when N1 > 64.
+TEST_F(SparseFlashAttentionTilingArch35, SparseFlashAttention_950_960_tiling_aic_pairing)
+{
+    struct SparseFlashAttentionCompileInfo {
+    } compileInfo;
+    int32_t actual_seq_qlist[] = {113};
+    int32_t actual_seq_kvlist[] = {113};
+    struct AicPairingCase {
+        const char* socVersion;
+        int64_t n1;
+        uint32_t aicNum;
+        uint32_t aivNum;
+        ge::graphStatus expected;
+    };
+    const AicPairingCase cases[] = {
+        {"Ascend950", 65, 27, 54, ge::GRAPH_FAILED},    {"Ascend950", 64, 27, 54, ge::GRAPH_SUCCESS},
+        {"Ascend950", 65, 28, 56, ge::GRAPH_SUCCESS},   {"Ascend960DT", 65, 27, 27, ge::GRAPH_FAILED},
+        {"Ascend960DT", 64, 27, 27, ge::GRAPH_SUCCESS}, {"Ascend960DT", 65, 28, 28, ge::GRAPH_SUCCESS},
+    };
+    for (const auto& [socVersion, n1, aicNum, aivNum, expected] : cases) {
+        SCOPED_TRACE(testing::Message() << socVersion << " N1=" << n1 << " AIC=" << aicNum);
+        std::string socInfo = R"({"hardware_info":{"L2_SIZE":33554432,"cube_core_cnt":)" + std::to_string(aicNum) +
+                              R"(,"vector_core_cnt":)" + std::to_string(aivNum) + "}}";
+        gert::TilingContextPara tilingContextPara(
+            "SparseFlashAttention",
+            {
+                {{{1, 128, n1, 512}, {1, 128, n1, 512}}, ge::DT_BF16, ge::FORMAT_ND},  // query            input0
+                {{{1, 128, 1, 512}, {1, 128, 1, 512}}, ge::DT_BF16, ge::FORMAT_ND},    // key              input1
+                {{{1, 128, 1, 512}, {1, 128, 1, 512}}, ge::DT_BF16, ge::FORMAT_ND},    // value            input2
+                {{{1, 128, 1, 2048}, {1, 128, 1, 2048}}, ge::DT_INT32, ge::FORMAT_ND}, // sparse_indices   input3
+                {{{1, 1}, {1, 1}}, ge::DT_INT32, ge::FORMAT_ND},                       // block_table      input4
+                {{{1}, {1}}, ge::DT_INT32, ge::FORMAT_ND, true, actual_seq_qlist},     // actual_seq_lengths_query
+                {{{1}, {1}}, ge::DT_INT32, ge::FORMAT_ND, true, actual_seq_kvlist},    // actual_seq_lengths_kv
+                {{{1, 128, n1, 64}, {1, 128, n1, 64}}, ge::DT_BF16, ge::FORMAT_ND},    // query_rope       input5
+                {{{1, 128, 1, 64}, {1, 128, 1, 64}}, ge::DT_BF16, ge::FORMAT_ND}       // key_rope         input6
+            },
+            {
+                {{{1, 128, n1, 512}, {1, 128, n1, 512}}, ge::DT_BF16, ge::FORMAT_ND}, // attention_out
+                {{{0}, {0}}, ge::DT_FLOAT, ge::FORMAT_ND},                            // softmax_max
+                {{{0}, {0}}, ge::DT_FLOAT, ge::FORMAT_ND}                             // softmax_sum
+            },
+            {{"scale_value", Ops::Transformer::AnyValue::CreateFrom<float>(0.0416666666666667)},
+             {"sparse_block_size", Ops::Transformer::AnyValue::CreateFrom<int64_t>(1)},
+             {"layout_query", Ops::Transformer::AnyValue::CreateFrom<std::string>("BSND")},
+             {"layout_kv", Ops::Transformer::AnyValue::CreateFrom<std::string>("PA_BSND")},
+             {"sparse_mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(3)},
+             {"pre_tokens", Ops::Transformer::AnyValue::CreateFrom<int64_t>(INT64_MAX)},
+             {"next_tokens", Ops::Transformer::AnyValue::CreateFrom<int64_t>(INT64_MAX)},
+             {"attention_mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(2)},
+             {"return_softmax_lse", Ops::Transformer::AnyValue::CreateFrom<bool>(false)}},
+            &compileInfo, socVersion, aivNum, 262144, 16384, socInfo);
+        ExecuteTestCase(tilingContextPara, expected, UINT64_MAX);
+    }
+}
+
 // Tiling data classes are registered for the op
 TEST_F(SparseFlashAttentionTilingArch35, SparseFlashAttention_tiling_data_class_registered)
 {

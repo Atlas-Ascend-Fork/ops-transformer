@@ -315,6 +315,16 @@ ge::graphStatus SFAMlaTiling::GetPlatformInfo()
         return GRAPH_FAILED;
     }
 
+    // A5、A6 上 N1 > 64 时相邻两个 AIC 配对处理同一个 S1，奇数aicNum不支持处理
+    if ((sfaInfo_->isA5 || sfaInfo_->isA6) && sfaInfo_->gSize > 64 && aicNum_ % 2 != 0) {
+        std::string reason = "On 950 and 960, the number of AIC cores must be even when N1 > 64, but got " +
+                             std::to_string(aicNum_) + ".";
+        OP_LOGE_LIBOPAPI_REPORT(Ops::Base::GetOpInfo(sfaInfo_->opName), "%s", reason.c_str());
+        REPORT_PREDEFINED_ERR_MSG("EZ1008", std::vector<const char*>({"opName", "reason"}),
+                                  std::vector<const char*>({Ops::Base::GetOpInfo(sfaInfo_->opName), reason.c_str()}));
+        return ge::GRAPH_FAILED;
+    }
+
     return ge::GRAPH_SUCCESS;
 }
 
@@ -375,10 +385,7 @@ void SFAMlaTiling::CalcUbBmm()
     mmResUbSize_ = sInnerSizeAlign_ * Align(sfaCubeMSize, 16U); // kernel按照16对齐写出，tiling按照这个原则分配内存
     bmm2ResUbSize_ = headDimAlign_ * Align(sfaCubeMSize, 16U); // kernel按照16对齐写出，tiling按照这个原则分配内存
 
-    qPreSizeMla_ = sfaInfo_->gSize * (headDimAlign_ + 64U) * sfaInfo_->s1Size;
-    if (sfaInfo_->ropeHeadDim == 0) {
-        qPreSizeMla_ = sfaInfo_->gSize * headDimAlign_ * sfaInfo_->s1Size;
-    }
+    qPreSizeMla_ = (static_cast<uint64_t>(headDimAlign_) + sfaInfo_->ropeHeadDim) * sfaInfo_->gSize * sfaInfo_->s1Size;
 }
 
 void SFAMlaTiling::CheckUbSpace()
@@ -521,8 +528,7 @@ void SFAMlaTiling::GetWorkspaceSize()
         constexpr uint32_t TRIPLE_BUFFER_NUM = 3;
         constexpr uint32_t S2_BASE_SIZE = 128; // S2轴基本块大小
         constexpr uint32_t D_SIZE = 576;
-        auto sfaPlatform = platform_ascendc::PlatformAscendC(sfaInfo_->platformInfo);
-        uint32_t sfaAicNum = sfaPlatform.GetCoreNumAic();
+        uint32_t sfaAicNum = aicNum_;
         if (sfaInfo_->gSize > 64) { // N1大于64时切G，相邻两个cube核处理同一个s2Base
             sfaAicNum = sfaAicNum >> 1;
         }

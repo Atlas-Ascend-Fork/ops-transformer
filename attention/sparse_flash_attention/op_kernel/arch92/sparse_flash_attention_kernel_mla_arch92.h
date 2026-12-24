@@ -188,9 +188,7 @@ __aicore__ inline void SparseFlashAttentionKernelMla<CubeBlockType, VecBlockType
 {
     // 计算总的基本块
     maxS2LoopCnt = 0; // 所有核中最大累计s2Loop
-    uint32_t sfaTotalBaseNum = 0;
-    uint32_t s1GBaseSize = sfaConstInfo.gSize;
-    uint32_t actBatchS2 = 1;
+    int64_t sfaTotalBaseNum = 0;
     uint32_t coreNum = GetBlockNum(); // G128时相邻两个cube核处理一个s1，coreNum减半
     uint32_t sfaCurrCoreIdx = aicIdx;
     if constexpr (IS_SPLIT_G) {
@@ -203,9 +201,13 @@ __aicore__ inline void SparseFlashAttentionKernelMla<CubeBlockType, VecBlockType
         if (actBatchS1 < sfaConstInfo.s1Size) {
             sfaConstInfo.needInit = true;
         }
-        sfaTotalBaseNum += actBatchS1 * actBatchS2;
+        sfaTotalBaseNum += actBatchS1;
     }
-    uint32_t sfaAvgBaseNum = 1;
+    if (sfaTotalBaseNum == 0) {
+        usedCoreNum = 0;
+        return;
+    }
+    int64_t sfaAvgBaseNum = 1;
     if (sfaTotalBaseNum > coreNum) {
         sfaAvgBaseNum = (sfaTotalBaseNum + coreNum - 1) / coreNum;
         if constexpr (IS_SPLIT_G) {
@@ -220,22 +222,20 @@ __aicore__ inline void SparseFlashAttentionKernelMla<CubeBlockType, VecBlockType
     }
 
     if constexpr (IS_SPLIT_G) {
-        maxS2LoopCnt = sfaAvgBaseNum *
-                       (Min(sfaConstInfo.sparseBlockCount, sfaConstInfo.s2Size) + sfaConstInfo.s2BaseSize - 1) /
-                       sfaConstInfo.s2BaseSize;
+        int64_t maxS2 = Min(sfaConstInfo.sparseBlockCount, sfaConstInfo.s2Size);
+        maxS2LoopCnt = sfaAvgBaseNum * (maxS2 + sfaConstInfo.s2BaseSize - 1) / sfaConstInfo.s2BaseSize;
     }
 
     if (aicIdx >= usedCoreNum) {
         return;
     }
     // 计算当前核的基本块
-    uint32_t sfaAccumBaseNum = 0; // sfa 当前累积的基本块数
-    uint32_t targetBaseNum = 0;
+    int64_t sfaAccumBaseNum = 0; // sfa 当前累积的基本块数
     uint32_t sfaLastValidBIdx = 0;
     uint32_t lastValidactBatchS1 = 0;
     bool setStart = false;
-    targetBaseNum = (sfaCurrCoreIdx + 1) * sfaAvgBaseNum; // 计算当前的目标权重
-    uint32_t targetStartBaseNum = targetBaseNum - sfaAvgBaseNum;
+    int64_t targetBaseNum = (static_cast<int64_t>(sfaCurrCoreIdx) + 1) * sfaAvgBaseNum;
+    int64_t targetStartBaseNum = targetBaseNum - sfaAvgBaseNum;
     for (uint32_t bN2Idx = 0; bN2Idx < sfaConstInfo.bSize * sfaConstInfo.n2Size; bN2Idx++) {
         uint32_t bIdx = bN2Idx / sfaConstInfo.n2Size;
         actBatchS1 = GetBalanceActualSeqLengths(actualSeqLengthsQGm, bIdx);
@@ -257,7 +257,7 @@ __aicore__ inline void SparseFlashAttentionKernelMla<CubeBlockType, VecBlockType
                 return;
             }
         }
-        if ((actBatchS1 > 0) && (actBatchS2 > 0)) {
+        if (actBatchS1 > 0) {
             sfaLastValidBIdx = bIdx;
             lastValidactBatchS1 = actBatchS1;
         }
