@@ -689,6 +689,7 @@ int run_example_on_A3A5()
 
     Args args[DEV_NUM];
     // 各线程调用各卡执行算子
+    int32_t rankRets[DEV_NUM] = {0};
     std::vector<std::unique_ptr<std::thread>> threads(DEV_NUM);
     for (uint32_t rankId = 0; rankId < DEV_NUM; rankId++) {
         uint32_t epRankId = rankId;
@@ -699,15 +700,20 @@ int run_example_on_A3A5()
         args[rankId].dispatchV2Stream = dispatchV2Stream[rankId];
         args[rankId].combineV2Stream = combineV2Stream[rankId];
         args[rankId].context = context[rankId];
-        threads[rankId].reset(new (std::nothrow)
-                                  std::thread(&launchOneThreadDispatchV2AndCombineV2_A3A5, std::ref(args[rankId])));
+        threads[rankId].reset(new (std::nothrow) std::thread([&args, &rankRets, rankId]() {
+            rankRets[rankId] = launchOneThreadDispatchV2AndCombineV2_A3A5(args[rankId]);
+        }));
     }
+    int32_t finalRet = 0;
     for (uint32_t rankId = 0; rankId < DEV_NUM; rankId++) {
         threads[rankId]->join();
+        if (rankRets[rankId] != 0) {
+            finalRet = rankRets[rankId];
+        }
     }
     aclFinalize();
     LOG_PRINT("[INFO] aclFinalize success\n");
-    return 0;
+    return finalRet;
 }
 
 int main(int argc, char* argv[])
@@ -723,10 +729,10 @@ int main(int argc, char* argv[])
     }
     if (IS_TEST_A2) {
         LOG_PRINT("Example on <Atlas A2> will be executed!\n");
-        int ret = run_example_on_A2();
+        return run_example_on_A2();
     } else if (IS_TEST_A3A5) {
         LOG_PRINT("Example on <Atlas A3> or <Atlas A5> will be executed!\n");
-        int ret = run_example_on_A3A5();
+        return run_example_on_A3A5();
     }
 
     return 0;

@@ -190,10 +190,10 @@ aclnnStatus aclnnDistributeBarrierV2(
     <tr>
     <td rowspan="5" align="left">ACLNN_ERR_PARAM_INVALID</td>
     <td rowspan="5" align="left">161002</td>
-    <td align="left">传入的xRef、timeOut、elasticInfo、group、worldSize的数据类型不在支持的范围内。</td>
+    <td align="left">xRef的数据类型不受支持，或传入的timeOut、elasticInfo不是INT32类型。</td>
     </tr>
-    <tr><td align="left">传入的xRef、timeOut、elasticInfo、group、worldSize的数据格式不在支持的范围内。</td></tr>
-    <tr><td align="left">传入的xRef、timeOut、elasticInfo、group、worldSize的shape不匹配。</td></tr>
+    <tr><td align="left">xRef、timeOut或elasticInfo的数据格式不受支持。</td></tr>
+    <tr><td align="left">传入的timeOut的shape不是(1,)，或传入的elasticInfo的shape不是(4 + 2 * worldSize,)。</td></tr>
     <tr><td align="left">group为空字符串或长度大于等于HCCL_GROUP_NAME_MAX（128）。</td></tr>
     <tr><td align="left">xRef为非连续Tensor。</td></tr>
     </tbody></table>
