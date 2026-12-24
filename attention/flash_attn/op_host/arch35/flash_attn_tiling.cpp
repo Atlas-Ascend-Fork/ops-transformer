@@ -13,14 +13,15 @@
  * \brief
  */
 
+#include <algorithm>
+#include <map>
+#include <numeric>
+#include <vector>
+#include <graph/utils/type_utils.h>
+
 #include "flash_attn_tiling_arch35.h"
 #include "../flash_attn_tiling.h"
 #include "flash_attn_kernel_config_arch35.h"
-#include <map>
-#include <vector>
-#include <numeric>
-#include <algorithm>
-#include <graph/utils/type_utils.h>
 #include "log/log.h"
 #include "../flash_attn_tiling_utils.h"
 #include "../../op_kernel/arch35/flash_attn_template_tiling_key.h"
@@ -67,7 +68,6 @@ void FlashAttnTilingImplArch35::SplitPolicy()
     sOuterFactor_ = kernelConfig_.sOuter;
     sInnerFactor_ = kernelConfig_.sInner;
     CalcNumBlocks(kernelConfig_.usedCoreNum);
-    flashDecodeFlag_ = true;
 }
 
 void FlashAttnTilingImplArch35::UpdateTilingKeyConfig()

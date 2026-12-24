@@ -27,7 +27,7 @@ const int64_t MAX_DIM_SIZE = 8;
 namespace {
 void CheckLayoutDims(const at::Tensor& tensor, const char* name, const std::string& layout)
 {
-    // Layout validity is checked by tiling; only check rank here to prevent out-of-range shape access.
+    // Check the rank of known layouts before accessing tensor dimensions.
     int64_t expected = 0;
     if (layout == "TND") {
         expected = DIM_THREE;
@@ -110,11 +110,13 @@ std::tuple<at::Tensor, at::Tensor> FlashAttn(
         sSize = q.size(1);
         nSize = q.size(2);
         dSize = q.size(3);
-    } else {
+    } else if (layoutQ == "BNSD") {
         bSize = q.size(0);
         nSize = q.size(1);
         sSize = q.size(2);
         dSize = q.size(3);
+    } else {
+        TORCH_CHECK(false, "flash_attn: layout_q must be BSND, BNSD or TND, but got ", layoutQ);
     }
     // attention_out 的 D 维取 v 的 head_dim（支持 qk != v）。
     int64_t dSizeV = dSize;
@@ -130,7 +132,7 @@ std::tuple<at::Tensor, at::Tensor> FlashAttn(
         dSizeV = v.size(DIM_TWO) * v.size(DIM_FOUR);
     }
     if (returnSoftmaxLse) {
-        if (q.dim() == DIM_THREE) {
+        if (layoutQ == "TND") {
             softmaxOutSize = {nSize, tSize};
         } else {
             softmaxOutSize = {bSize, nSize, sSize};

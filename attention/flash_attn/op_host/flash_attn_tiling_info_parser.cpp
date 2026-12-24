@@ -29,7 +29,7 @@ using namespace Ops::Base;
 namespace optiling {
 namespace flash_attn {
 
-ge::graphStatus FaInfoParser::GetEmptyTensorFlag()
+ge::graphStatus FaInfoParser::CheckNonEmptyTensors()
 {
     auto checkEmptyTensor = [this](const gert::StorageShape* shape, const std::string& name) -> bool {
         if (shape == nullptr) {
@@ -49,7 +49,6 @@ ge::graphStatus FaInfoParser::GetEmptyTensorFlag()
     if (checkEmptyTensor(opParamInfo_.query.shape, QUERY_NAME) || checkEmptyTensor(opParamInfo_.key.shape, KEY_NAME) ||
         checkEmptyTensor(opParamInfo_.value.shape, VALUE_NAME) ||
         checkEmptyTensor(opParamInfo_.attnOut.shape, ATTN_OUT_NAME)) {
-        emptyTensorFlag_ = true;
         return ge::GRAPH_FAILED;
     }
     return ge::GRAPH_SUCCESS;
@@ -110,7 +109,7 @@ ge::graphStatus FaInfoParser::GetCuSeqLenQSize(int64_t& size)
         OP_LOGE_FOR_INVALID_SHAPESIZE(opName_, "cu_seqlens_q", std::to_string(shapeSize).c_str(), "greater than 1");
         return ge::GRAPH_FAILED;
     }
-    size = shapeSize - 1;
+    size = shapeSize;
     return ge::GRAPH_SUCCESS;
 }
 
@@ -265,7 +264,7 @@ ge::graphStatus FaInfoParser::GetAttrParaInfo()
 
 void FaInfoParser::GetMaskParams()
 {
-    // 文档约束：不传或传入-1代表正无穷，默认值为-1
+    // win_left 和 win_right 未传时默认为 -1，表示窗口不限。
     winLeft_ = (opParamInfo_.winLeft == nullptr) ? -1 : *opParamInfo_.winLeft;
     winRight_ = (opParamInfo_.winRight == nullptr) ? -1 : *opParamInfo_.winRight;
     maskMode_ = (opParamInfo_.maskMode == nullptr) ? 0 : *opParamInfo_.maskMode;
@@ -290,25 +289,24 @@ void FaInfoParser::GetInOutDataType()
 
 ge::graphStatus FaInfoParser::GetBatchSize()
 {
-    // 获取B基准值
-    // 1、非TND时, 以query的batch_size维度为基准;
-    // 2、TND时, actual_seq_lens_q必须传入, 以actual_seq_lens_q数组的长度为B轴大小
     if (layoutQ_ == FaLayout::TND) {
-        return GetCuSeqLenQSize(bSize_);
-    } else { // BSH/BSND/BNSD
+        int64_t cuSeqLenQSize = 0;
+        if (GetCuSeqLenQSize(cuSeqLenQSize) != ge::GRAPH_SUCCESS) {
+            return ge::GRAPH_FAILED;
+        }
+        // cu_seqlens_q 包含起始偏移 0 和每个 batch 的结束偏移，共 B + 1 个元素。
+        bSize_ = cuSeqLenQSize - 1;
+    } else {
         if (queryShape_->CheckHasShapeB(__func__) != ge::GRAPH_SUCCESS) {
             return ge::GRAPH_FAILED;
         }
         bSize_ = queryShape_->GetShapeB();
-        return ge::GRAPH_SUCCESS;
     }
+    return ge::GRAPH_SUCCESS;
 }
 
 void FaInfoParser::GetQueryTSize()
 {
-    // 获取query的T基准值
-    // 1、非TND/NTD时, 以query的batch_size维度为基准;
-    // 2、TND/NTD时, actual_seq_lens_q必须传入, 以actual_seq_lens_q数组的长度为B轴大小
     queryTSize_ = (queryShape_->HasShapeT()) ? static_cast<uint32_t>(queryShape_->GetShapeT()) : 0;
 }
 
@@ -454,8 +452,7 @@ ge::graphStatus FaInfoParser::GetS2Size()
 {
     // 获取S2基准值
     // 1、BATCH_CONTINUOUS时, 从key的S轴获取
-    // 2、TENSOR_LIST时, 从kCache_的所有Tensor的S轴的最大值
-    // 3、PAGE_ATTENTION时, S2 = block_table.dim1 * block_size
+    // 2、PAGE_ATTENTION时, S2 = block_table.dim1 * block_size
     if (kvStorageMode_ == KvStorageMode::BATCH_CONTINUOUS) {
         return GetS2SizeForBatchContinuous();
     }
@@ -557,11 +554,6 @@ ge::graphStatus FaInfoParser::GetGSize()
     return ge::GRAPH_SUCCESS;
 }
 
-ge::graphStatus FaInfoParser::GetActualSeqInfo()
-{
-    return ge::GRAPH_SUCCESS;
-}
-
 void FaInfoParser::GenerateFeatureInfo(FaTilingInfo& faInfo)
 {
     // PagedAttention 参数组
@@ -573,6 +565,10 @@ void FaInfoParser::GenerateFeatureInfo(FaTilingInfo& faInfo)
     faInfo.maskMode = maskMode_;
     faInfo.winLeft = winLeft_;
     faInfo.winRight = winRight_;
+    const auto* attnMask = opParamInfo_.attnMask.tensor;
+    if (attnMask != nullptr && attnMask->GetStorageShape().GetDimNum() == arch35FA::MASK_DIM_SS) {
+        faInfo.attenMaskS2Size = attnMask->GetStorageShape().GetDim(1);
+    }
 
     // Sinks 参数组
     faInfo.sinksFlag = sinksFlag_;
@@ -586,7 +582,7 @@ void FaInfoParser::GenerateFeatureInfo(FaTilingInfo& faInfo)
     faInfo.dropoutP = dropoutP_;
     faInfo.hasDrop = (dropoutP_ > 0.0f);
 
-    // 公共参数组 - 其他属性
+    // SeqLengths 参数组
     faInfo.maxSeqQ = maxSeqQ_;
     faInfo.maxSeqKv = maxSeqKv_;
 }
@@ -607,7 +603,6 @@ void FaInfoParser::GenerateInfo(FaTilingInfo& faInfo)
     GenerateDtypeInfo(faInfo);
     faInfo.batchContinuousFlag = (kvStorageMode_ == KvStorageMode::BATCH_CONTINUOUS);
     faInfo.kvStorageMode = kvStorageMode_;
-    faInfo.emptyTensorFlag = emptyTensorFlag_;
 
     faInfo.totalOutputSize = opParamInfo_.attnOut.shape->GetStorageShape().GetShapeSize();
     faInfo.totalBlockNum = blockNum_;
@@ -657,7 +652,7 @@ ge::graphStatus FaInfoParser::Parse(FaTilingInfo& faInfo)
     }
 
     if (ge::GRAPH_SUCCESS != GetOpName() || ge::GRAPH_SUCCESS != GetNpuInfo() || ge::GRAPH_SUCCESS != GetOpParaInfo() ||
-        ge::GRAPH_SUCCESS != CheckRequiredParaExistence() || ge::GRAPH_SUCCESS != GetEmptyTensorFlag()) {
+        ge::GRAPH_SUCCESS != CheckRequiredParaExistence() || ge::GRAPH_SUCCESS != CheckNonEmptyTensors()) {
         return ge::GRAPH_FAILED;
     }
     GetInOutDataType();
@@ -669,15 +664,10 @@ ge::graphStatus FaInfoParser::Parse(FaTilingInfo& faInfo)
         return ge::GRAPH_FAILED;
     }
     GetKvStorageMode();
-    if (emptyTensorFlag_) {
-        return ge::GRAPH_FAILED;
-    }
     if (ge::GRAPH_SUCCESS != ParseAxisInfo()) {
         return ge::GRAPH_FAILED;
     }
-    if (ge::GRAPH_SUCCESS != ParseFeatureInfo()) {
-        return ge::GRAPH_FAILED;
-    }
+    ParseFeatureInfo();
     GenerateInfo(faInfo);
     OP_LOGI(faInfo.opName, "end FaInfoParser::Parse!");
     return ge::GRAPH_SUCCESS;
@@ -709,33 +699,25 @@ ge::graphStatus FaInfoParser::ParseAxisInfo()
     return ge::GRAPH_SUCCESS;
 }
 
-ge::graphStatus FaInfoParser::ParseFeatureInfo()
+void FaInfoParser::ParseFeatureInfo()
 {
     // Mask 参数组解析
     GetMaskParams();
 
     // SeqLengths 参数组解析
-    if (ge::GRAPH_SUCCESS != GetActualSeqInfo()) {
-        return ge::GRAPH_FAILED;
-    }
+    maxSeqQ_ = (opParamInfo_.maxSeqlenQ == nullptr) ? -1 : *opParamInfo_.maxSeqlenQ;
+    maxSeqKv_ = (opParamInfo_.maxSeqlenKV == nullptr) ? -1 : *opParamInfo_.maxSeqlenKV;
 
     // Sinks 参数组解析
     sinksFlag_ = (opParamInfo_.sinks.tensor != nullptr);
 
-    // SoftmaxLSE 参数组解析
-    // 文档约束：return_softmax_lse 默认值为 0
-    returnSoftmaxLse_ = (opParamInfo_.returnSoftMaxLse == nullptr) ? 0 : *opParamInfo_.returnSoftMaxLse;
-    softmaxLseFlag_ = (returnSoftmaxLse_ != 0);
+    // SoftmaxLSE 参数组解析，return_softmax_lse 未传时默认为 0
+    softmaxLseFlag_ = opParamInfo_.returnSoftMaxLse != nullptr && *opParamInfo_.returnSoftMaxLse != 0;
 
     softmaxScale_ = (opParamInfo_.softmaxScale == nullptr) ? 1.0f : *opParamInfo_.softmaxScale;
-    maxSeqQ_ = (opParamInfo_.maxSeqlenQ == nullptr) ? -1 : *opParamInfo_.maxSeqlenQ;
-    maxSeqKv_ = (opParamInfo_.maxSeqlenKV == nullptr) ? -1 : *opParamInfo_.maxSeqlenKV;
 
-    // Dropout 参数组解析
-    // 文档约束：dropout_p 默认值为 0.0(不启用dropout)
+    // Dropout 参数组解析，dropout_p 未传时默认为 0.0，不启用 dropout
     dropoutP_ = (opParamInfo_.dropoutP == nullptr) ? 0.0f : *opParamInfo_.dropoutP;
-
-    return ge::GRAPH_SUCCESS;
 }
 } // namespace flash_attn
 } // namespace optiling

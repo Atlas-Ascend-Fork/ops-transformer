@@ -158,10 +158,10 @@ public:
         addrL1 += L1_Q_BUFCNT * L1_Q_BUF_BYTES;
         l1KvBuffers_ = LocalTensor<uint8_t>(TPosition::A1, addrL1, L1_KV_BUFCNT * L1_KV_BUF_BYTES);
 
-        // /*--------------------------------------------L0A--------------------------------------------*/
+        /*--------------------------------------------L0A--------------------------------------------*/
         l0aBufferManager_.Init(BUFFER_SIZE_BYTE_64K);
 
-        // /*--------------------------------------------L0B--------------------------------------------*/
+        /*--------------------------------------------L0B--------------------------------------------*/
         l0bBufferManager_.Init(BUFFER_SIZE_BYTE_64K);
 
         /*--------------------------------------------L0C--------------------------------------------*/
@@ -375,7 +375,7 @@ public:
 
     template <typename DST_TENSOR_T>
     __aicore__ inline void FixpipeMm2PartialN(const DST_TENSOR_T& dstTensor, const LocalTensor<MM_T>& l0C,
-                                              uint32_t realN, RunInfo& runInfo)
+                                              uint32_t realN)
     {
         FixpipeParamsC310<CO2Layout::ROW_MAJOR> fixpipeParams;
         fixpipeParams.nSize = (realN + 7) >> 3 << 3;
@@ -439,7 +439,7 @@ public:
                 }
 
                 uint32_t dstOffset = n * 128U;
-                FixpipeMm2PartialN(mm2ResUbTensor[dstOffset], l0CSubTensor, tileN, runInfo);
+                FixpipeMm2PartialN(mm2ResUbTensor[dstOffset], l0CSubTensor, tileN);
 
                 l0cBufId_ = (l0cBufId_ + 1) % L0C_BUFCNT;
             }

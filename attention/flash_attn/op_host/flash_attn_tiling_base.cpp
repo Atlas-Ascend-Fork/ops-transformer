@@ -89,10 +89,8 @@ void FlashAttnTilingBase::InitImplParam()
 {
     const gert::Tensor* cuSeqLenQ = faInfo_->opParamInfo.cuSeqlensQ.tensor;
     const gert::Tensor* cuSeqLenKV = faInfo_->opParamInfo.cuSeqlensKv.tensor;
-    uint32_t cuSeqLenQDims = 0;
-    uint32_t cuSeqLenKVDims = 0;
-    cuSeqLenQDims = (cuSeqLenQ != nullptr) ? cuSeqLenQ->GetShapeSize() : 0;
-    cuSeqLenKVDims = (cuSeqLenKV != nullptr) ? cuSeqLenKV->GetShapeSize() : 0;
+    uint32_t cuSeqLenQDims = (cuSeqLenQ != nullptr) ? cuSeqLenQ->GetShapeSize() : 0;
+    uint32_t cuSeqLenKVDims = (cuSeqLenKV != nullptr) ? cuSeqLenKV->GetShapeSize() : 0;
     cuSeqLenQFlag_ = !((cuSeqLenQDims == 0) || (cuSeqLenQ == nullptr));
     cuSeqLenKVFlag_ = !((cuSeqLenKVDims == 0) || (cuSeqLenKV == nullptr));
 
@@ -142,15 +140,18 @@ void FlashAttnTilingBase::CalcWorkspaceSize()
     uint32_t dSize = faInfo_->vHeadDim;
     workspaceSize_ = sysWorkspaceSize;
 
-    if (flashDecodeFlag_) {
-        uint32_t faTmpAttenGmSize = platformInfo_.coreNum * 2 * mSize * dSize; // 每个核最多有2次写到workspace
-        uint32_t fatmpResLseGmSize = platformInfo_.coreNum * 2 * mSize * 8;
-        workspaceSize_ += (faTmpAttenGmSize + 2 * fatmpResLseGmSize) * sizeof(float); // ResLse有2份，sum和max
-        tilingData_.baseTiling.flashAttnWorkspaceParams.accumOutSize = faTmpAttenGmSize;
-        tilingData_.baseTiling.flashAttnWorkspaceParams.logSumExpSize = fatmpResLseGmSize;
-        OP_LOGD(faInfo_->opName, "Decode workspace: accumOut=%u elements, logSumExp=%u elements.", faTmpAttenGmSize,
-                fatmpResLseGmSize);
-    }
+    // Flash Decode 由 metadata 决定，tiling 阶段需预留对应的 workspace。
+    constexpr uint32_t partialsPerCore = 2; // 每个核最多产生首尾两个跨核任务
+    constexpr uint32_t fdBroadcastElements = BUFFER_SIZE_BYTE_32B / sizeof(float);
+    constexpr uint32_t resLseNum = 2; // 分别存储 sum 和 max
+
+    uint32_t faTmpAttenGmSize = platformInfo_.coreNum * partialsPerCore * mSize * dSize;
+    uint32_t faTmpResLseGmSize = platformInfo_.coreNum * partialsPerCore * mSize * fdBroadcastElements;
+    workspaceSize_ += (faTmpAttenGmSize + resLseNum * faTmpResLseGmSize) * sizeof(float);
+    tilingData_.baseTiling.flashAttnWorkspaceParams.accumOutSize = faTmpAttenGmSize;
+    tilingData_.baseTiling.flashAttnWorkspaceParams.logSumExpSize = faTmpResLseGmSize;
+    OP_LOGD(faInfo_->opName, "Decode workspace: accumOut=%u elements, logSumExp=%u elements.", faTmpAttenGmSize,
+            faTmpResLseGmSize);
 
     OP_LOGI(faInfo_->opName, "Workspace size: %llu bytes.", static_cast<unsigned long long>(workspaceSize_));
 }
@@ -166,9 +167,7 @@ void FlashAttnTilingBase::ComputeTilingData()
     tilingKeyInfo_.hasAttenMask = (faInfo_->maskMode == static_cast<int64_t>(MaskMode::NO_MASK)) ? 0 : 1;
 
     if (tilingKeyInfo_.hasAttenMask) {
-        uint64_t maskDimNum = faInfo_->opParamInfo.attnMask.tensor->GetStorageShape().GetDimNum();
-        uint64_t maskS2Size = faInfo_->opParamInfo.attnMask.tensor->GetStorageShape().GetDim(maskDimNum - 1);
-        tilingData_.baseTiling.flashAttnAttenMaskParams.attenMaskS2Size = maskS2Size;
+        tilingData_.baseTiling.flashAttnAttenMaskParams.attenMaskS2Size = faInfo_->attenMaskS2Size;
     }
 
     if (faInfo_->pageAttentionFlag) {

@@ -21,7 +21,6 @@
 #include "../../../common/op_kernel/arch35/flash_attention_score_common_regbase_arch35.h"
 #include "../utils/flash_attn_dropout.h"
 #include "../../../common/op_kernel/arch35/vf/vf_mul_sel_softmaxflashv2_cast_nz.h"
-#include "../../../common/op_kernel/arch35/vf/vf_mul_sel_softmaxflashv2_cast_nz_dn.h"
 #include "../../../common/op_kernel/arch35/vf/vf_flashupdate_new.h"
 #include "../../../common/op_kernel/arch35/vf/vf_div_cast_arch35.h"
 #include "../../../common/op_kernel/arch35/vf/vf_flash_decode_arch35.h"
@@ -239,7 +238,7 @@ public:
                          .template ReinterpretCast<T>();
         ubVec1ResBuffers_ = LocalTensor<uint8_t>(TPosition::VECIN, OFFSET_OF_MEMBER(UbLayout, vec1ResBuffers),
                                                  SIZE_OF_MEMBER(UbLayout, vec1ResBuffers));
-        // softmaxSum×3 + softmaxMax×3 + softmaxExp×3，各 256 bytes
+        // softmaxSum、softmaxMax、softmaxExp 各使用 3 个 buffer，每个 buffer 为 256 字节。
         softmaxSumBuf_ = LocalTensor<uint8_t>(TPosition::VECIN, OFFSET_OF_MEMBER(UbLayout, softmaxSumBuf_),
                                               SIZE_OF_MEMBER(UbLayout, softmaxSumBuf_))
                              .template ReinterpretCast<T>();

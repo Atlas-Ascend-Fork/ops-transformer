@@ -29,7 +29,7 @@ public:
     ge::graphStatus CheckRequiredInOutExistence() const;
     ge::graphStatus CheckRequiredAttrExistence() const;
     ge::graphStatus CheckRequiredParaExistence() const;
-    ge::graphStatus GetEmptyTensorFlag();
+    ge::graphStatus CheckNonEmptyTensors();
     ge::graphStatus GetCuSeqLenQSize(int64_t& size);
     ge::graphStatus GetOpName();
     ge::graphStatus GetNpuInfo();
@@ -72,15 +72,13 @@ public:
     ge::graphStatus GetGSize();
     void GetMaskParams();
 
-    ge::graphStatus GetActualSeqInfo();
-
     void GenerateAxisInfo(FaTilingInfo& faInfo);
     void GenerateDtypeInfo(FaTilingInfo& faInfo);
     void GenerateFeatureInfo(FaTilingInfo& faInfo);
     void GenerateLayoutInfo(FaTilingInfo& faInfo);
     void GenerateInfo(FaTilingInfo& faInfo);
     ge::graphStatus ParseAxisInfo();
-    ge::graphStatus ParseFeatureInfo();
+    void ParseFeatureInfo();
     ge::graphStatus Parse(FaTilingInfo& faInfo);
 
 public:
@@ -143,7 +141,6 @@ public:
 
     // SoftmaxLSE 信息
     bool softmaxLseFlag_ = false;
-    int64_t returnSoftmaxLse_ = 0;
 
     // Dropout 信息
     float dropoutP_ = 0.0f;
@@ -158,9 +155,6 @@ public:
     int64_t cuseqLenKvDims_ = 0;
     int64_t maxSeqQ_ = -1;
     int64_t maxSeqKv_ = -1;
-
-    // Empty Tensor
-    bool emptyTensorFlag_ = false;
 
     // shape信息
     std::shared_ptr<FaTilingShape> queryShape_ = nullptr;

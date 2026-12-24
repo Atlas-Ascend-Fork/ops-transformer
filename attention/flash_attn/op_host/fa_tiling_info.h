@@ -211,12 +211,15 @@ public:
     int64_t maxBlockNumPerBatch = 0;
     int64_t totalBlockNum = 0;
 
-    // Q seq_lens
+    // SeqLengths
     int64_t seqUsedQDims = 0;
     int64_t cuSeqLenQDims = 0;
     int64_t maxSeqQ = 0;
     int64_t maxSeqKv = 0;
+
+    // Mask
     int64_t maskMode = 0;
+    uint32_t attenMaskS2Size = 0;
     int64_t winLeft = 0;
     int64_t winRight = 0;
 
@@ -229,7 +232,6 @@ public:
     KvStorageMode kvStorageMode = KvStorageMode::BATCH_CONTINUOUS;
     bool softmaxLseFlag = false;
     bool sinksFlag = false;
-    bool emptyTensorFlag = false;
 
     // kvcache strides (tensor v2 view inputs). hasViewStride == false means old opbase
     // without view info, key/value are guaranteed contiguous.

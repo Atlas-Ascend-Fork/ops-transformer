@@ -130,7 +130,7 @@ TEST(FlashAttnErrorCodeTest, ValidatesBandWindowInt32UpperBound)
     RunAndExpect(p, "EZ0024", "win_right");
 }
 
-// 用户可构造: 某维长度为 0 -> EZ0015 (flash_attn_tiling_info_parser.cpp GetEmptyTensorFlag)
+// 用户可构造: 某维长度为 0 -> EZ0015 (flash_attn_tiling_info_parser.cpp CheckNonEmptyTensors)
 TEST(FlashAttnErrorCodeTest, ReportsEz0015WhenQueryHasEmptyDim)
 {
     Para p;

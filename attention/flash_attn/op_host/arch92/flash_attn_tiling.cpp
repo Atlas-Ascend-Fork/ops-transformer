@@ -50,7 +50,6 @@ void FlashAttnTilingImplArch92::SplitPolicy()
             static_cast<long long>(faInfo_->maxSeqQ), templateId_, sOuterFactor_, sInnerFactor_);
 
     CalcNumBlocks(platformInfo_.aicNum);
-    flashDecodeFlag_ = true;
 }
 
 void FlashAttnTilingImplArch92::UpdateTilingKeyConfig()

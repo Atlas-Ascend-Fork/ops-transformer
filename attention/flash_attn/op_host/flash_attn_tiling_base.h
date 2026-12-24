@@ -80,7 +80,6 @@ protected:
     FaPlatFormInfo platformInfo_;
     uint32_t sOuterFactor_;
     uint32_t sInnerFactor_;
-    bool flashDecodeFlag_ = false;
     bool dnFlag_ = false;
     bool cuSeqLenQFlag_ = false;
     bool cuSeqLenKVFlag_ = false;
