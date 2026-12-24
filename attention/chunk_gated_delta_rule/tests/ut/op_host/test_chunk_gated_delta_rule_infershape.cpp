@@ -17,6 +17,7 @@
 #include <gtest/gtest.h>
 
 #include "infer_shape_context_faker.h"
+#include "infer_datatype_context_faker.h"
 #include "infer_shape_case_executor.h"
 #include "base/registry/op_impl_space_registry_v2.h"
 
@@ -78,4 +79,53 @@ TEST_F(ChunkGatedDeltaRuleTest, Test0)
     // 预期输出 shape：out 与 final_state
     std::vector<std::vector<int64_t>> expectOutputShape = {{t, nv, dv}, {bs, nv, dv, dk}};
     ExecuteTestCase(infershapeContextPara, ge::GRAPH_SUCCESS, expectOutputShape);
+}
+
+TEST_F(ChunkGatedDeltaRuleTest, Ascend950And960PropagateFp32StateType)
+{
+    auto registry = gert::DefaultOpImplSpaceRegistryV2::GetInstance().GetSpaceRegistry();
+    ASSERT_NE(registry, nullptr);
+    const auto* impl = registry->GetOpImpl("ChunkGatedDeltaRule");
+    ASSERT_NE(impl, nullptr);
+    ASSERT_NE(impl->infer_datatype, nullptr);
+
+    ge::DataType bf16 = ge::DT_BF16;
+    ge::DataType fp32 = ge::DT_FLOAT;
+    ge::DataType i32 = ge::DT_INT32;
+    ge::DataType output = ge::DT_UNDEFINED;
+    ge::DataType state = ge::DT_UNDEFINED;
+    auto holder = gert::InferDataTypeContextFaker()
+                      .SetOpType("ChunkGatedDeltaRule")
+                      .IrInputNum(7)
+                      .NodeIoNum(7, 2)
+                      .InputDataTypes({&bf16, &bf16, &bf16, &bf16, &fp32, &i32, &fp32})
+                      .OutputDataTypes({&output, &state})
+                      .Build();
+    auto* context = holder.GetContext<gert::InferDataTypeContext>();
+    ASSERT_NE(context, nullptr);
+    ASSERT_EQ(impl->infer_datatype(context), ge::GRAPH_SUCCESS);
+    EXPECT_EQ(context->GetOutputDataType(0), ge::DT_BF16);
+    EXPECT_EQ(context->GetOutputDataType(1), ge::DT_FLOAT);
+}
+
+TEST_F(ChunkGatedDeltaRuleTest, Ascend950And960RejectMalformedValueAndStateRanks)
+{
+    gert::StorageShape qk = {{65, 1, 64}, {65, 1, 64}};
+    gert::StorageShape value = {{65, 2, 32}, {65, 2, 32}};
+    gert::StorageShape state = {{2, 2, 32, 64}, {2, 2, 32, 64}};
+    gert::InfershapeContextPara context("ChunkGatedDeltaRule",
+                                        {{qk, ge::DT_BF16, ge::FORMAT_ND},
+                                         {qk, ge::DT_BF16, ge::FORMAT_ND},
+                                         {value, ge::DT_BF16, ge::FORMAT_ND},
+                                         {{{65, 2}, {65, 2}}, ge::DT_BF16, ge::FORMAT_ND},
+                                         {state, ge::DT_FLOAT, ge::FORMAT_ND},
+                                         {{{2}, {2}}, ge::DT_INT32, ge::FORMAT_ND}},
+                                        {{{}, ge::DT_BF16, ge::FORMAT_ND}, {{}, ge::DT_FLOAT, ge::FORMAT_ND}},
+                                        {{"scale_value", Ops::Transformer::AnyValue::CreateFrom<float>(0.125F)}});
+    ExecuteTestCase(context, ge::GRAPH_SUCCESS, {{65, 2, 32}, {2, 2, 32, 64}});
+    context.inputTensorDesc_[2].shape_ = {{65, 2}, {65, 2}};
+    ExecuteTestCase(context, ge::GRAPH_FAILED);
+    context.inputTensorDesc_[2].shape_ = value;
+    context.inputTensorDesc_[4].shape_ = {{2, 32, 64}, {2, 32, 64}};
+    ExecuteTestCase(context, ge::GRAPH_FAILED);
 }

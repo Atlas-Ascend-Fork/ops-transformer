@@ -24,6 +24,9 @@
 #include "op_common/op_host/util/math_util.h"
 #include "op_host_csv_case_loader.h"
 #include "tiling_case_executor.h"
+#include "base/context_builder/op_tiling_parse_context_builder.h"
+#include "base/registry/op_impl_space_registry_v2.h"
+#include "platform/platform_infos_def.h"
 
 #include "../../../op_host/op_tiling/arch35/qkv_rms_norm_rope_cache_with_k_scale_base_tiling.h"
 #include "../../../op_host/op_tiling/arch35/qkv_rms_norm_rope_cache_with_k_scale_tiling.h"
@@ -634,3 +637,284 @@ TEST(QkvRmsNormRopeCacheWithKScaleBaseTiling, RealTilingIsStableAcrossThreads)
             << " coreGroupNum=" << results[threadIdx].coreGroupNum;
     }
 }
+
+namespace {
+constexpr const char* ROPE_TND_CASE = "q16_k2_v2_tnd";
+constexpr const char* MROPE_MX_CASE = "mrope_mx_h16_t129_current_route";
+
+void SetCacheStride(TensorDesc& tensor, const std::vector<int64_t>& strides)
+{
+    tensor.hasStride_ = true;
+    tensor.stride_.SetDimNum(strides.size());
+    for (size_t axis = 0; axis < strides.size(); ++axis) {
+        tensor.stride_.SetStride(axis, strides[axis]);
+    }
+}
+
+void ExpectRejected(const QkvTilingCase& testCase)
+{
+    TilingInfo info;
+    EXPECT_FALSE(RunTiling(testCase, info)) << testCase.case_name;
+}
+
+TEST(QkvRmsNormRopeCacheWithKScaleAscend950, SerializesPaddedCacheViews)
+{
+    for (auto name : {ROPE_TND_CASE, MROPE_MX_CASE}) {
+        SCOPED_TRACE(name);
+        const auto* base = FindTilingCase(name);
+        ASSERT_NE(base, nullptr);
+        auto testCase = *base;
+        SetCacheStride(testCase.kCache, {73728, 36864, 256, 1});
+        SetCacheStride(testCase.vCache, {73728, 36864, 256, 1});
+        SetCacheStride(testCase.kScaleCache, {2304, 1152, 8, 1});
+        testCase.expected.kvStrideBlock = 73728;
+        testCase.expected.kvStrideHead = 36864;
+        testCase.expected.kvStrideToken = 256;
+        testCase.expected.kScaleStrideBlock = 2304;
+        testCase.expected.kScaleStrideHead = 1152;
+        testCase.expected.kScaleStrideToken = 8;
+        TilingInfo info;
+        ASSERT_TRUE(RunTiling(testCase, info));
+        ExpectTilingResult(testCase, info);
+    }
+}
+
+TEST(QkvRmsNormRopeCacheWithKScaleAscend950, RejectsInvalidIndividualCacheStrides)
+{
+    const auto* base = FindTilingCase(ROPE_TND_CASE);
+    ASSERT_NE(base, nullptr);
+    const std::vector<std::vector<int64_t>> invalid = {{},
+                                                       {32768, 16384, 128},
+                                                       {0, 16384, 128, 1},
+                                                       {32768, 127, 128, 1},
+                                                       {32768, 16384, 127, 1},
+                                                       {32768, 16384, 128, 2}};
+    for (const auto& strides : invalid) {
+        SCOPED_TRACE(testing::PrintToString(strides));
+        auto testCase = *base;
+        SetCacheStride(testCase.kCache, strides);
+        ExpectRejected(testCase);
+        testCase = *base;
+        SetCacheStride(testCase.vCache, strides);
+        ExpectRejected(testCase);
+    }
+}
+
+TEST(QkvRmsNormRopeCacheWithKScaleAscend950, RejectsDifferentKvStridesOnEachOuterAxis)
+{
+    const auto* base = FindTilingCase(ROPE_TND_CASE);
+    ASSERT_NE(base, nullptr);
+    for (size_t axis = 0; axis < 3; ++axis) {
+        SCOPED_TRACE(axis);
+        auto testCase = *base;
+        std::vector<int64_t> stride = {73728, 36864, 256, 1};
+        SetCacheStride(testCase.kCache, stride);
+        --stride[axis];
+        SetCacheStride(testCase.vCache, stride);
+        ExpectRejected(testCase);
+    }
+}
+
+TEST(QkvRmsNormRopeCacheWithKScaleAscend950, RejectsOverlappingOrOverflowingCacheSpans)
+{
+    const auto* base = FindTilingCase(ROPE_TND_CASE);
+    ASSERT_NE(base, nullptr);
+    // The inner span is 128 tokens * 128 bytes. Both K and V use the same view.
+    const std::vector<std::vector<int64_t>> invalid = {
+        {32767, 16384, 128, 1}, {32768, 16383, 128, 1}, {INT64_MAX, 16384, 128, 1}};
+    for (const auto& strides : invalid) {
+        SCOPED_TRACE(testing::PrintToString(strides));
+        auto testCase = *base;
+        SetCacheStride(testCase.kCache, strides);
+        SetCacheStride(testCase.vCache, strides);
+        ExpectRejected(testCase);
+    }
+}
+
+TEST(QkvRmsNormRopeCacheWithKScaleAscend950, EnforcesFourMxScaleBytesPerToken)
+{
+    const auto* base = FindTilingCase(MROPE_MX_CASE);
+    ASSERT_NE(base, nullptr);
+    const std::vector<std::vector<int64_t>> invalid = {{},
+                                                       {128, 64, 4},
+                                                       {0, 64, 4, 1},
+                                                       {128, 0, 4, 1},
+                                                       {128, 64, 3, 1},
+                                                       {128, 64, 4, 2},
+                                                       {127, 64, 4, 1},
+                                                       {128, 63, 4, 1},
+                                                       {INT64_MAX, 64, 4, 1}};
+    for (const auto& strides : invalid) {
+        SCOPED_TRACE(testing::PrintToString(strides));
+        auto testCase = *base;
+        SetCacheStride(testCase.kScaleCache, strides);
+        ExpectRejected(testCase);
+    }
+}
+
+TEST(QkvRmsNormRopeCacheWithKScaleAscend950, ChecksMxDmaHeadGapLimits)
+{
+    const auto* base = FindTilingCase(MROPE_MX_CASE);
+    ASSERT_NE(base, nullptr);
+    // MX scale scatter copies four bytes and encodes the remaining gap in uint32_t.
+    for (const auto gap : {int64_t{UINT32_MAX}, int64_t{UINT32_MAX} + 1}) {
+        auto testCase = *base;
+        const int64_t headStride = gap + 4;
+        SetCacheStride(testCase.kScaleCache, {2 * headStride, headStride, 4, 1});
+        TilingInfo info;
+        EXPECT_EQ(RunTiling(testCase, info), gap == UINT32_MAX);
+    }
+}
+
+TEST(QkvRmsNormRopeCacheWithKScaleAscend950, ValidatesResourcesByScene)
+{
+    const auto* rope = FindTilingCase(ROPE_TND_CASE);
+    const auto* mx = FindTilingCase(MROPE_MX_CASE);
+    ASSERT_NE(rope, nullptr);
+    ASSERT_NE(mx, nullptr);
+    for (auto field : {&QkvTilingCase::ubSize, &QkvTilingCase::l1Size, &QkvTilingCase::l0cSize}) {
+        auto testCase = *rope;
+        testCase.*field = 0;
+        ExpectRejected(testCase);
+    }
+    auto testCase = *rope;
+    --testCase.aivNum;
+    ExpectRejected(testCase);
+    testCase = *mx;
+    testCase.l1Size = 0;
+    testCase.l0cSize = 0;
+    TilingInfo info;
+    ASSERT_TRUE(RunTiling(testCase, info));
+    ExpectTilingResult(testCase, info);
+    testCase.aivNum = 0;
+    ExpectRejected(testCase);
+    testCase = *mx;
+    testCase.ubSize = 1;
+    ExpectRejected(testCase);
+}
+
+TEST(QkvRmsNormRopeCacheWithKScaleAscend950, RejectsUnsupportedLayoutsAndCacheRanks)
+{
+    const auto* base = FindTilingCase(ROPE_TND_CASE);
+    ASSERT_NE(base, nullptr);
+    auto testCase = *base;
+    testCase.layoutQkv = "NT";
+    ExpectRejected(testCase);
+    testCase = *base;
+    testCase.layoutQOut = "NT";
+    ExpectRejected(testCase);
+    for (auto member : {&QkvTilingCase::kCache, &QkvTilingCase::vCache, &QkvTilingCase::kScaleCache}) {
+        testCase = *base;
+        (testCase.*member).shape_ = {{8, 2, 128}, {8, 2, 128}};
+        ExpectRejected(testCase);
+    }
+}
+
+TEST(QkvRmsNormRopeCacheWithKScaleAscend950, RejectsIncompatibleCacheExtents)
+{
+    const auto* base = FindTilingCase(MROPE_MX_CASE);
+    ASSERT_NE(base, nullptr);
+    for (auto member : {&QkvTilingCase::vCache, &QkvTilingCase::kScaleCache}) {
+        for (size_t axis = 0; axis < 4; ++axis) {
+            SCOPED_TRACE(axis);
+            auto testCase = *base;
+            auto& shape = (testCase.*member).shape_.MutableStorageShape();
+            shape.SetDim(axis, shape.GetDim(axis) + 1);
+            ExpectRejected(testCase);
+        }
+    }
+}
+
+TEST(QkvRmsNormRopeCacheWithKScaleAscend950, RequiresEnoughSpaceForSerializedData)
+{
+    const auto* base = FindTilingCase(ROPE_TND_CASE);
+    ASSERT_NE(base, nullptr);
+    auto compileInfo = BuildCompileInfo(*base);
+    auto context = BuildTilingContext(*base, compileInfo);
+    context.tilingDataSize_ = sizeof(TilingData);
+    TilingInfo info;
+    ASSERT_TRUE(ExecuteTiling(context, info));
+    EXPECT_EQ(info.tilingDataSize, sizeof(TilingData));
+    --context.tilingDataSize_;
+    EXPECT_FALSE(ExecuteTiling(context, info));
+}
+
+TEST(QkvRmsNormRopeCacheWithKScaleAscend950, ChecksExplicitKQuantMode)
+{
+    const auto* base = FindTilingCase("mrope_real_tiling_key");
+    ASSERT_NE(base, nullptr);
+    auto testCase = *base;
+    for (auto mode : {"<empty>", "PerTokenPerHead"}) {
+        testCase.kQuantMode = mode;
+        TilingInfo info;
+        ASSERT_TRUE(RunTiling(testCase, info));
+        ExpectTilingResult(testCase, info);
+    }
+    testCase.kQuantMode = "NoQuant";
+    ExpectRejected(testCase);
+}
+
+TEST(QkvRmsNormRopeCacheWithKScaleAscend950, ChecksRegisteredTilingParseContext)
+{
+    auto registry = gert::DefaultOpImplSpaceRegistryV2::GetInstance().GetSpaceRegistry();
+    ASSERT_NE(registry, nullptr);
+    const auto* impl = registry->GetOpImpl("QkvRmsNormRopeCacheWithKScale");
+    ASSERT_NE(impl, nullptr);
+    ASSERT_NE(impl->tiling_parse, nullptr);
+    fe::PlatFormInfos platform;
+    platform.Init();
+    CompileInfo compileInfo{};
+    std::map<std::string, std::string> version = {{"Short_SoC_version", "Ascend950"}, {"NpuArch", "3510"}};
+    std::map<std::string, std::string> cores = {
+        {"cube_core_cnt", "32"}, {"vector_core_cnt", "64"}, {"core_type_list", "CubeCore,VectorCore"}};
+    std::map<std::string, std::string> spec = {{"ub_size", "262144"}, {"l1_size", "524288"}, {"l0_c_size", "131072"}};
+    platform.SetPlatformRes("SoCInfo", cores);
+    platform.SetPlatformRes("AICoreSpec", spec);
+    platform.SetPlatformRes("version", version);
+    auto holder = gert::OpTilingParseContextBuilder()
+                      .OpName("QkvRmsNormRopeCacheWithKScale")
+                      .OpType("QkvRmsNormRopeCacheWithKScale")
+                      .IONum(13, 5)
+                      .CompiledJson("{}")
+                      .CompiledInfo(&compileInfo)
+                      .PlatformInfo(&platform)
+                      .Build();
+    auto* context = reinterpret_cast<gert::KernelContext*>(holder.GetContext());
+    ASSERT_NE(context, nullptr);
+    ASSERT_EQ(impl->tiling_parse(context), ge::GRAPH_SUCCESS);
+    EXPECT_EQ(compileInfo.aicNum, 32U);
+    EXPECT_EQ(compileInfo.aivNum, 64U);
+    EXPECT_EQ(compileInfo.ubSize, 262144U);
+    EXPECT_EQ(compileInfo.l1Size, 524288U);
+    EXPECT_EQ(compileInfo.l0cSize, 131072U);
+    EXPECT_EQ(compileInfo.opWorkspaceSize, 16U * 1024U * 1024U);
+    // The builder requires a platform. Clear each slot on an otherwise valid context.
+    ASSERT_NE(context->MutableInput(1), nullptr);
+    context->MutableInput(1)->Set(nullptr, nullptr);
+    EXPECT_EQ(impl->tiling_parse(context), ge::GRAPH_FAILED);
+    context->MutableInput(1)->Set(&platform, nullptr);
+    ASSERT_NE(context->GetOutput(0), nullptr);
+    context->GetOutput(0)->Set(nullptr, nullptr);
+    EXPECT_EQ(impl->tiling_parse(context), ge::GRAPH_FAILED);
+    EXPECT_EQ(impl->tiling_parse(nullptr), ge::GRAPH_FAILED);
+}
+
+class QkvRmsNormRopeCacheWithKScaleRegistry : public testing::TestWithParam<const char*> {};
+
+TEST_P(QkvRmsNormRopeCacheWithKScaleRegistry, HasNoArch92TilingTemplate)
+{
+    for (auto name : {ROPE_TND_CASE, "mrope_real_tiling_key", MROPE_MX_CASE}) {
+        SCOPED_TRACE(name);
+        const auto* base = FindTilingCase(name);
+        ASSERT_NE(base, nullptr);
+        TilingInfo info;
+        ASSERT_TRUE(RunTiling(*base, info));
+        auto testCase = *base;
+        testCase.socVersion = GetParam();
+        ExpectRejected(testCase);
+    }
+}
+
+INSTANTIATE_TEST_SUITE_P(Ascend960DT, QkvRmsNormRopeCacheWithKScaleRegistry, testing::Values("Ascend960DT"));
+INSTANTIATE_TEST_SUITE_P(Ascend960PR, QkvRmsNormRopeCacheWithKScaleRegistry, testing::Values("Ascend960PR"));
+} // namespace

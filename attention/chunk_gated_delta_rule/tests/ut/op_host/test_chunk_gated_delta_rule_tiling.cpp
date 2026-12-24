@@ -38,6 +38,9 @@
 #include "../../../op_host/chunk_gated_delta_rule_tiling.h"
 #include "tiling_context_faker.h"
 #include "tiling_case_executor.h"
+#include "base/context_builder/op_tiling_parse_context_builder.h"
+#include "base/registry/op_impl_space_registry_v2.h"
+#include "platform/platform_infos_def.h"
 
 using namespace std;
 using namespace ge;
@@ -869,3 +872,243 @@ TEST_F(ChunkGatedDeltaRuleTilingTest, Invalid_StateFormat_NZ)
     TilingInfo tilingInfo;
     EXPECT_FALSE(ExecuteTiling(tilingContextPara, tilingInfo));
 }
+
+namespace {
+using ChunkData = ChunkGatedDeltaRule::ChunkGatedDeltaRuleTilingData;
+using ChunkContext = gert::TilingContextPara;
+
+class ChunkGatedDeltaRuleHost : public testing::TestWithParam<const char*> {
+protected:
+    ChunkGatedDeltaRuleCompileInfo compileInfo{64, 64, 262144};
+
+    ChunkContext MakeContext(int64_t nv = 4, int64_t dk = 128, int64_t dv = 128, int64_t t = 65, int64_t b = 1)
+    {
+        gert::StorageShape qk = {{t, 1, dk}, {t, 1, dk}};
+        gert::StorageShape v = {{t, nv, dv}, {t, nv, dv}};
+        gert::StorageShape gate = {{t, nv}, {t, nv}};
+        gert::StorageShape state = {{b, nv, dv, dk}, {b, nv, dv, dk}};
+        return ChunkContext("ChunkGatedDeltaRule",
+                            {{qk, DT_BF16, FORMAT_ND},
+                             {qk, DT_BF16, FORMAT_ND},
+                             {v, DT_BF16, FORMAT_ND},
+                             {gate, DT_BF16, FORMAT_ND},
+                             {state, DT_BF16, FORMAT_ND},
+                             {{{b}, {b}}, DT_INT32, FORMAT_ND},
+                             {gate, DT_FLOAT, FORMAT_ND}},
+                            {{v, DT_BF16, FORMAT_ND}, {state, DT_BF16, FORMAT_ND}},
+                            {{"scale_value", Ops::Transformer::AnyValue::CreateFrom<float>(0.125F)}}, &compileInfo,
+                            GetParam());
+    }
+
+    void ExpectInvalid(const ChunkContext& context)
+    {
+        TilingInfo info;
+        EXPECT_FALSE(ExecuteTiling(context, info));
+    }
+};
+
+TEST_P(ChunkGatedDeltaRuleHost, SerializesStateStridesAndGateKey)
+{
+    auto context = MakeContext(4, 128, 128, 129, 2);
+    auto& state = context.inputTensorDesc_[4];
+    state.hasStride_ = true;
+    state.stride_.SetDimNum(4);
+    state.stride_.SetStride(0, 131072);
+    state.stride_.SetStride(1, 32768);
+    state.stride_.SetStride(2, 128);
+    state.stride_.SetStride(3, 1);
+    TilingInfo info;
+    ASSERT_TRUE(ExecuteTiling(context, info));
+    EXPECT_EQ(info.tilingKey, 10);
+    ASSERT_EQ(info.tilingDataSize, sizeof(ChunkData));
+    const auto* data = reinterpret_cast<const ChunkData*>(info.tilingData.get());
+    EXPECT_EQ(data->stateStride0, 131072);
+    EXPECT_EQ(data->stateStride1, 32768);
+    EXPECT_EQ(data->hasGamma, 1);
+    EXPECT_FLOAT_EQ(data->scale, 0.125F);
+    EXPECT_EQ(data->t, 129);
+    EXPECT_EQ(data->chunkSize, 64);
+}
+
+TEST_P(ChunkGatedDeltaRuleHost, Fp32StateWithoutGateUsesDenseStrides)
+{
+    auto context = MakeContext(2, 64, 32);
+    context.inputTensorDesc_.pop_back();
+    context.inputTensorDesc_[4].dtype_ = DT_FLOAT;
+    context.outputTensorDesc_[1].dtype_ = DT_FLOAT;
+    TilingInfo info;
+    ASSERT_TRUE(ExecuteTiling(context, info));
+    EXPECT_EQ(info.tilingKey, 1);
+    ASSERT_EQ(info.tilingDataSize, sizeof(ChunkData));
+    const auto* data = reinterpret_cast<const ChunkData*>(info.tilingData.get());
+    EXPECT_EQ(data->stateStride0, 4096);
+    EXPECT_EQ(data->stateStride1, 2048);
+    EXPECT_EQ(data->stateIsFp32, 1);
+    EXPECT_EQ(data->hasGamma, 0);
+}
+
+TEST_P(ChunkGatedDeltaRuleHost, RejectsInvalidTensorContracts)
+{
+    auto context = MakeContext();
+    TilingInfo info;
+    ASSERT_TRUE(ExecuteTiling(context, info));
+    for (auto* tensors : {&context.inputTensorDesc_, &context.outputTensorDesc_}) {
+        SCOPED_TRACE(tensors == &context.inputTensorDesc_ ? "input" : "output");
+        for (size_t i = 0; i < tensors->size(); ++i) {
+            SCOPED_TRACE(i);
+            auto& tensor = tensors->at(i);
+            const auto valid = tensor;
+            tensor.dtype_ = DT_INT8;
+            ExpectInvalid(context);
+            tensor = valid;
+            tensor.format_ = FORMAT_FRACTAL_NZ;
+            ExpectInvalid(context);
+            tensor = valid;
+            tensor.shape_.MutableOriginShape().AppendDim(1);
+            ExpectInvalid(context);
+            tensor = valid;
+            tensor.shape_.MutableOriginShape().SetDim(0, 3);
+            ExpectInvalid(context);
+            tensor = valid;
+        }
+    }
+    context.outputTensorDesc_[1].dtype_ = DT_FLOAT;
+    ExpectInvalid(context);
+}
+
+TEST_P(ChunkGatedDeltaRuleHost, RejectsInvalidDimensions)
+{
+    ExpectInvalid(MakeContext(65));
+    ExpectInvalid(MakeContext(4, 129, 128));
+    ExpectInvalid(MakeContext(4, 128, 129));
+    auto context = MakeContext();
+    auto& query = context.inputTensorDesc_[0].shape_.MutableOriginShape();
+    query.SetDim(1, 65);
+    ExpectInvalid(context);
+    query.SetDim(1, 3);
+    ExpectInvalid(context);
+    query.SetDim(1, 1);
+    for (auto index : {0, 2, 4}) {
+        auto& shape = context.inputTensorDesc_[index].shape_.MutableOriginShape();
+        const size_t firstAxis = index == 2 ? 1U : 0U; // Value supplies Nv and Dv.
+        const size_t endAxis = index == 4 ? 1U : 3U;   // State supplies B.
+        for (size_t axis = firstAxis; axis < endAxis; ++axis) {
+            SCOPED_TRACE(index);
+            SCOPED_TRACE(axis);
+            const auto original = shape.GetDim(axis);
+            shape.SetDim(axis, 0);
+            ExpectInvalid(context);
+            shape.SetDim(axis, original);
+        }
+    }
+}
+
+TEST_P(ChunkGatedDeltaRuleHost, RejectsMissingScaleAndShortTilingBuffer)
+{
+    auto context = MakeContext();
+    context.tilingDataSize_ = sizeof(ChunkData) - 1;
+    ExpectInvalid(context);
+    context = MakeContext();
+    context.attrs_.clear();
+    ExpectInvalid(context);
+}
+
+TEST_P(ChunkGatedDeltaRuleHost, ChecksRegisteredTilingParseContext)
+{
+    auto registry = gert::DefaultOpImplSpaceRegistryV2::GetInstance().GetSpaceRegistry();
+    ASSERT_NE(registry, nullptr);
+    const auto* impl = registry->GetOpImpl("ChunkGatedDeltaRule");
+    ASSERT_NE(impl, nullptr);
+    ASSERT_NE(impl->tiling_parse, nullptr);
+    fe::PlatFormInfos platform;
+    platform.Init();
+    const std::string soc = GetParam();
+    const std::string arch = soc == "Ascend950" ? "3510" : (soc == "Ascend960DT" ? "9201" : "9202");
+    std::map<std::string, std::string> version = {{"Short_SoC_version", soc}, {"NpuArch", arch}};
+    platform.SetPlatformRes("version", version);
+    auto holder = gert::OpTilingParseContextBuilder()
+                      .OpName("ChunkGatedDeltaRule")
+                      .OpType("ChunkGatedDeltaRule")
+                      .IONum(7, 2)
+                      .CompiledJson("{}")
+                      .CompiledInfo(&compileInfo)
+                      .PlatformInfo(&platform)
+                      .Build();
+    auto* context = reinterpret_cast<gert::KernelContext*>(holder.GetContext());
+    ASSERT_NE(context, nullptr);
+    ASSERT_EQ(impl->tiling_parse(context), ge::GRAPH_SUCCESS);
+    // The builder requires a platform. Clear each slot on an otherwise valid context.
+    ASSERT_NE(context->MutableInput(1), nullptr);
+    context->MutableInput(1)->Set(nullptr, nullptr);
+    EXPECT_EQ(impl->tiling_parse(context), ge::GRAPH_FAILED);
+    context->MutableInput(1)->Set(&platform, nullptr);
+    ASSERT_NE(context->GetOutput(0), nullptr);
+    context->GetOutput(0)->Set(nullptr, nullptr);
+    EXPECT_EQ(impl->tiling_parse(context), ge::GRAPH_FAILED);
+    EXPECT_EQ(impl->tiling_parse(nullptr), ge::GRAPH_FAILED);
+}
+
+INSTANTIATE_TEST_SUITE_P(Ascend950, ChunkGatedDeltaRuleHost, testing::Values("Ascend950"));
+INSTANTIATE_TEST_SUITE_P(Ascend960DT, ChunkGatedDeltaRuleHost, testing::Values("Ascend960DT"));
+INSTANTIATE_TEST_SUITE_P(Ascend960PR, ChunkGatedDeltaRuleHost, testing::Values("Ascend960PR"));
+
+class ChunkGatedDeltaRulePaired : public ChunkGatedDeltaRuleHost {};
+
+TEST_P(ChunkGatedDeltaRulePaired, ChecksOneWaveSplitBoundary)
+{
+    // 64 available groups. Two slices per head fit up to and including 32 heads.
+    struct Scenario {
+        int64_t heads;
+        int64_t dk;
+        int64_t dv;
+        size_t blocks;
+        int64_t extraBytes;
+    };
+    const Scenario scenarios[] = {
+        {32, 128, 128, 64, 4751360}, {33, 128, 128, 33, 0}, {32, 64, 128, 32, 0}, {32, 128, 64, 32, 0}};
+    for (const auto& scenario : scenarios) {
+        SCOPED_TRACE(testing::PrintToString(scenario.heads));
+        auto context = MakeContext(scenario.heads, scenario.dk, scenario.dv);
+        TilingInfo info;
+        ASSERT_TRUE(ExecuteTiling(context, info));
+        ASSERT_EQ(info.tilingDataSize, sizeof(ChunkData));
+        const auto* data = reinterpret_cast<const ChunkData*>(info.tilingData.get());
+        EXPECT_EQ(info.blockNum, scenario.blocks);
+        EXPECT_EQ(data->interWorkspaceSz, scenario.extraBytes);
+        EXPECT_EQ(data->stageWorkspaceSz, 0);
+        ASSERT_EQ(info.workspaceSizes.size(), 1U);
+        EXPECT_EQ(info.workspaceSizes[0], 16 * 1024 * 1024 + scenario.extraBytes);
+    }
+}
+
+TEST_P(ChunkGatedDeltaRulePaired, LimitsGroupsByTheSmallerCorePool)
+{
+    auto context = MakeContext(32, 128, 128, 129, 2);
+    // More head tasks than either core pool. Launch one group per available pair.
+    for (const auto* hardware :
+         {R"({"hardware_info":{"CORE_NUM":32,"cube_core_cnt":32,"vector_core_cnt":16,"UB_SIZE":262144}})",
+          R"({"hardware_info":{"CORE_NUM":16,"cube_core_cnt":16,"vector_core_cnt":32,"UB_SIZE":262144}})"}) {
+        SCOPED_TRACE(hardware);
+        context.socInfoString_ = hardware;
+        TilingInfo info;
+        ASSERT_TRUE(ExecuteTiling(context, info));
+        EXPECT_EQ(info.blockNum, 16U);
+        ASSERT_EQ(info.tilingDataSize, sizeof(ChunkData));
+        const auto* data = reinterpret_cast<const ChunkData*>(info.tilingData.get());
+        EXPECT_EQ(data->aiCoreNum, 16);
+        EXPECT_EQ(data->interWorkspaceSz, 0);
+    }
+}
+
+TEST_P(ChunkGatedDeltaRulePaired, RejectsByteAddressOverflow)
+{
+    // Element counts still fit signed int64. Multiplying by the element size does not.
+    ExpectInvalid(MakeContext(1, 128, 128, int64_t{1} << 55));
+    ExpectInvalid(MakeContext(2, 64, 128, int64_t{1} << 54));
+    ExpectInvalid(MakeContext(1, 128, 128, 65, int64_t{1} << 48));
+    ExpectInvalid(MakeContext(1, 1, 1, int64_t{1} << 61));
+}
+
+INSTANTIATE_TEST_SUITE_P(Ascend960DT, ChunkGatedDeltaRulePaired, testing::Values("Ascend960DT"));
+INSTANTIATE_TEST_SUITE_P(Ascend960PR, ChunkGatedDeltaRulePaired, testing::Values("Ascend960PR"));
+} // namespace

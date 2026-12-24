@@ -20,6 +20,7 @@
 #include "op_api_ut_common/scalar_desc.h"
 #include "op_api_ut_common/op_api_ut.h"
 #include "opdev/platform.h"
+#include "opdev/common_types.h"
 
 using namespace std;
 using namespace op;
@@ -261,3 +262,117 @@ TEST_F(aclnnChunkGatedDeltaRule_test, ascend910B2_test_opapi_case19)
 {
     cgdr_test.ChunkGatedDeltaRuleTestCase(0, 10);
 }
+
+namespace {
+class ChunkGatedDeltaRuleApi : public testing::TestWithParam<op::SocVersion> {
+protected:
+    void SetUp() override
+    {
+        previousSoc = op::GetCurrentPlatformInfo().GetSocVersion();
+        op::SetPlatformSocVersion(GetParam());
+    }
+
+    void TearDown() override
+    {
+        op::SetPlatformSocVersion(previousSoc);
+    }
+
+    using Tensor = decltype(TensorDesc().ToAclType());
+    Tensor query = TensorDesc({4, 1, 64}, ACL_BF16, ACL_FORMAT_ND).ToAclType();
+    Tensor key = TensorDesc({4, 1, 64}, ACL_BF16, ACL_FORMAT_ND).ToAclType();
+    Tensor value = TensorDesc({4, 2, 32}, ACL_BF16, ACL_FORMAT_ND).ToAclType();
+    Tensor beta = TensorDesc({4, 2}, ACL_BF16, ACL_FORMAT_ND).ToAclType();
+    Tensor state = TensorDesc({2, 2, 32, 64}, ACL_FLOAT, ACL_FORMAT_ND).ToAclType();
+    Tensor lengths = TensorDesc({2}, ACL_INT32, ACL_FORMAT_ND).Value(vector<int32_t>{2, 4}).ToAclType();
+    Tensor g = TensorDesc({4, 2}, ACL_FLOAT, ACL_FORMAT_ND).ToAclType();
+    Tensor out = TensorDesc({4, 2, 32}, ACL_BF16, ACL_FORMAT_ND).ToAclType();
+    Tensor finalState = TensorDesc({2, 2, 32, 64}, ACL_FLOAT, ACL_FORMAT_ND).ToAclType();
+    uint64_t workspace = 1;
+    op::SocVersion previousSoc;
+
+    aclnnStatus Prepare()
+    {
+        aclOpExecutor* executor = nullptr;
+        auto status = aclnnChunkGatedDeltaRuleGetWorkspaceSize(query.get(), key.get(), value.get(), beta.get(),
+                                                               state.get(), lengths.get(), g.get(), 0.125F, out.get(),
+                                                               finalState.get(), &workspace, &executor);
+        if (status == ACLNN_SUCCESS) {
+            EXPECT_NE(executor, nullptr);
+        }
+        if (executor != nullptr) {
+            aclDestroyAclOpExecutor(executor);
+        }
+        return status;
+    }
+};
+
+TEST_P(ChunkGatedDeltaRuleApi, KeepsPaddedStateViewWithOffset)
+{
+    state = TensorDesc({2, 2, 32, 64}, ACL_FLOAT, ACL_FORMAT_ND, {8192, 4096, 64, 1}, 64, {2, 2, 64, 64}).ToAclType();
+    const auto strides = state->GetViewStrides();
+    const auto storage = state->GetStorageShape();
+    ASSERT_EQ(Prepare(), ACLNN_SUCCESS);
+    EXPECT_EQ(state->GetViewStrides(), strides);
+    EXPECT_EQ(state->GetStorageShape(), storage);
+    EXPECT_EQ(state->GetViewOffset(), 64);
+}
+
+TEST_P(ChunkGatedDeltaRuleApi, MaterializesInnerStateViewsWithoutGate)
+{
+    g.reset();
+    finalState = TensorDesc({2, 2, 32, 64}, ACL_BF16, ACL_FORMAT_ND).ToAclType();
+    for (const auto& stride : vector<vector<int64_t>>{{4096, 2048, 1, 32}, {4160, 2080, 65, 1}}) {
+        SCOPED_TRACE(testing::PrintToString(stride));
+        state = TensorDesc({2, 2, 32, 64}, ACL_BF16, ACL_FORMAT_ND, stride, 0, {2, 2, 32, 65}).ToAclType();
+        const auto original = state->GetViewStrides();
+        ASSERT_EQ(Prepare(), ACLNN_SUCCESS);
+        EXPECT_EQ(state->GetViewStrides(), original);
+    }
+}
+
+TEST_P(ChunkGatedDeltaRuleApi, EmptyOutputsRequireNoWorkspace)
+{
+    out = TensorDesc({0, 2, 32}, ACL_BF16, ACL_FORMAT_ND).ToAclType();
+    finalState = TensorDesc({0, 2, 32, 64}, ACL_FLOAT, ACL_FORMAT_ND).ToAclType();
+    ASSERT_EQ(Prepare(), ACLNN_SUCCESS);
+    EXPECT_EQ(workspace, 0U);
+}
+
+TEST_P(ChunkGatedDeltaRuleApi, RejectsInvalidStateRankBeforeViewCreation)
+{
+    state = TensorDesc({2, 32, 64}, ACL_FLOAT, ACL_FORMAT_ND).ToAclType();
+    EXPECT_EQ(Prepare(), ACLNN_ERR_INNER_CREATE_EXECUTOR);
+}
+
+TEST_P(ChunkGatedDeltaRuleApi, RejectsMissingRequiredTensors)
+{
+    size_t position = 0;
+    for (auto* arg : {&query, &key, &value, &beta, &state, &lengths, &out, &finalState}) {
+        SCOPED_TRACE(position++);
+        auto saved = std::move(*arg);
+        EXPECT_EQ(Prepare(), ACLNN_ERR_PARAM_NULLPTR);
+        *arg = std::move(saved);
+    }
+}
+
+TEST_P(ChunkGatedDeltaRuleApi, RejectsInvalidDtypesIncludingOptionalGate)
+{
+    size_t position = 0;
+    for (auto* arg : {&query, &key, &value, &beta, &state, &lengths, &g, &out, &finalState}) {
+        SCOPED_TRACE(position++);
+        auto saved = std::move(*arg);
+        const auto& view = saved->GetViewShape();
+        vector<int64_t> shape;
+        for (size_t axis = 0; axis < view.GetDimNum(); ++axis) {
+            shape.push_back(view.GetDim(axis));
+        }
+        *arg = TensorDesc(shape, ACL_INT8, ACL_FORMAT_ND).ToAclType();
+        EXPECT_EQ(Prepare(), ACLNN_ERR_PARAM_INVALID);
+        *arg = std::move(saved);
+    }
+}
+
+INSTANTIATE_TEST_SUITE_P(Ascend950, ChunkGatedDeltaRuleApi, testing::Values(op::SocVersion::ASCEND950));
+INSTANTIATE_TEST_SUITE_P(Ascend960DT, ChunkGatedDeltaRuleApi, testing::Values(op::SocVersion::ASCEND960DT));
+INSTANTIATE_TEST_SUITE_P(Ascend960PR, ChunkGatedDeltaRuleApi, testing::Values(op::SocVersion::ASCEND960PR));
+} // namespace

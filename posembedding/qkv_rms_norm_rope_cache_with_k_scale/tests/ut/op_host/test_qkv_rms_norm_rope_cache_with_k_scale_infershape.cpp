@@ -59,7 +59,8 @@ std::vector<OpAttr> BuildAttrs(const std::vector<int64_t>& headNums, const std::
 
 void VerifyInferDtype(const std::vector<std::pair<std::string, Ops::Transformer::AnyValue>>& attrs,
                       ge::DataType kCacheDtype, ge::DataType expectedQOutDtype,
-                      ge::DataType expectedQScaleDtype = ge::DT_FLOAT, ge::DataType kScaleCacheDtype = ge::DT_FLOAT)
+                      ge::DataType expectedQScaleDtype = ge::DT_FLOAT, ge::DataType kScaleCacheDtype = ge::DT_FLOAT,
+                      ge::graphStatus expectedStatus = ge::GRAPH_SUCCESS)
 {
     ge::DataType bf16 = ge::DT_BF16;
     ge::DataType fp32 = ge::DT_FLOAT;
@@ -87,7 +88,10 @@ void VerifyInferDtype(const std::vector<std::pair<std::string, Ops::Transformer:
     ASSERT_NE(inferDtype, nullptr);
     auto* context = contextHolder.GetContext<gert::InferDataTypeContext>();
     ASSERT_NE(context, nullptr);
-    EXPECT_EQ(inferDtype(context), ge::GRAPH_SUCCESS);
+    ASSERT_EQ(inferDtype(context), expectedStatus);
+    if (expectedStatus != ge::GRAPH_SUCCESS) {
+        return;
+    }
     EXPECT_EQ(context->GetOutputDataType(0), expectedQOutDtype);
     EXPECT_EQ(context->GetOutputDataType(1), expectedQScaleDtype);
     EXPECT_EQ(context->GetOutputDataType(2), kCacheDtype);
@@ -336,4 +340,79 @@ TEST(QkvRmsNormRopeCacheWithKScaleInferShape, RejectsNonPositiveInputDims)
     gert::InfershapeContextPara qkvHeadDimPara("QkvRmsNormRopeCacheWithKScale", inputs, BuildOutputs(),
                                                BuildAttrs(headNums));
     ExecuteTestCase(qkvHeadDimPara, ge::GRAPH_FAILED, expected);
+}
+
+TEST(QkvRmsNormRopeCacheWithKScaleInferDtype, Ascend950RejectsInvalidModeAndOutputTypePairs)
+{
+    using Value = Ops::Transformer::AnyValue;
+    struct Case {
+        const char* qMode;
+        const char* kMode;
+        ge::DataType qType;
+    };
+    const Case cases[] = {{"Mx", "PerTokenPerHead", ge::DT_FLOAT8_E4M3FN},
+                          {"PerTokenPerHead", "Mx", ge::DT_FLOAT8_E4M3FN},
+                          {"NoQuant", "Mx", ge::DT_BF16},
+                          {"NoQuant", "PerTokenPerHead", ge::DT_FLOAT8_E4M3FN},
+                          {"Mx", "Mx", ge::DT_BF16},
+                          {"PerTokenPerHead", "PerTokenPerHead", ge::DT_INT8}};
+    for (const auto& item : cases) {
+        SCOPED_TRACE(std::string(item.qMode) + "/" + item.kMode);
+        VerifyInferDtype({{"head_nums", Value::CreateFrom<std::vector<int64_t>>({16, 2, 2})},
+                          {"layout_qkv", Value::CreateFrom<std::string>("TND")},
+                          {"layout_q_out", Value::CreateFrom<std::string>("TND")},
+                          {"epsilon", Value::CreateFrom<float>(1e-6F)},
+                          {"mrope_section", Value::CreateFrom<std::vector<int64_t>>({22, 12, 10})},
+                          {"q_quant_mode", Value::CreateFrom<std::string>(item.qMode)},
+                          {"q_out_dtype", Value::CreateFrom<int64_t>(static_cast<int64_t>(item.qType))},
+                          {"k_quant_mode", Value::CreateFrom<std::string>(item.kMode)}},
+                         ge::DT_FLOAT8_E4M3FN, ge::DT_UNDEFINED, ge::DT_UNDEFINED, ge::DT_FLOAT, ge::GRAPH_FAILED);
+    }
+}
+
+TEST(QkvRmsNormRopeCacheWithKScaleInferShape, Ascend950MropeNoQuantKeepsInternalScaleShape)
+{
+    using Value = Ops::Transformer::AnyValue;
+    auto inputs = BuildInputs();
+    inputs[0] = {{{17, 20, 128}, {17, 20, 128}}, ge::DT_BF16, ge::FORMAT_ND};
+    inputs[5].dtype_ = ge::DT_INT8;
+    inputs.erase(inputs.begin() + 8, inputs.begin() + 10); // Omit queryStartLoc and seqLens.
+    inputs.back() = {{{2, 128}, {2, 128}}, ge::DT_FLOAT, ge::FORMAT_ND};
+    inputs.push_back({{{17, 3}, {17, 3}}, ge::DT_INT32, ge::FORMAT_ND});
+    auto attrs = BuildAttrs({16, 2, 2}, "TND", "TND");
+    attrs.emplace_back("mrope_section", Value::CreateFrom<std::vector<int64_t>>({22, 12, 10}));
+    attrs.emplace_back("q_quant_mode", Value::CreateFrom<std::string>("NoQuant"));
+    attrs.emplace_back("q_out_dtype", Value::CreateFrom<int64_t>(static_cast<int64_t>(ge::DT_BF16)));
+    attrs.emplace_back("k_quant_mode", Value::CreateFrom<std::string>("PerTokenPerHead"));
+    auto outputs = BuildOutputs();
+    outputs[0].dtype_ = ge::DT_BF16;
+    outputs[2].dtype_ = ge::DT_INT8;
+    gert::InfershapeContextPara para("QkvRmsNormRopeCacheWithKScale", inputs, outputs, attrs,
+                                     {1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 1, 1, 1}, {1, 1, 1, 1, 1});
+    ExecuteTestCase(para, ge::GRAPH_SUCCESS,
+                    {{17, 16, 128}, {17, 16}, {8, 2, 128, 128}, {8, 2, 128, 128}, {8, 2, 128, 1}});
+    para.attrs_[5] = {"q_quant_mode", Value::CreateFrom<std::string>("Mx")};
+    ExecuteTestCase(para, ge::GRAPH_FAILED);
+    para.attrs_ = BuildAttrs({16, 2, 2}, "TND", "TND");
+    ExecuteTestCase(para, ge::GRAPH_FAILED);
+}
+
+TEST(QkvRmsNormRopeCacheWithKScaleInferShape, Ascend950RejectsInvalidHeadGroupsAndMissingCacheOutputs)
+{
+    const std::vector<std::vector<int64_t>> invalidHeads = {{0, 2, 2},  {72, 9, 9}, {16, 0, 2}, {16, 2, 0},
+                                                            {15, 2, 2}, {16, 1, 1}, {16, 2, 1}};
+    for (const auto& heads : invalidHeads) {
+        SCOPED_TRACE(testing::PrintToString(heads));
+        gert::InfershapeContextPara para("QkvRmsNormRopeCacheWithKScale", BuildInputs(), BuildOutputs(),
+                                         BuildAttrs(heads));
+        ExecuteTestCase(para, ge::GRAPH_FAILED);
+    }
+    auto outputs = BuildOutputs();
+    while (outputs.size() > 1U) {
+        outputs.pop_back();
+        SCOPED_TRACE(outputs.size());
+        gert::InfershapeContextPara para("QkvRmsNormRopeCacheWithKScale", BuildInputs(), outputs,
+                                         BuildAttrs({16, 2, 2}));
+        ExecuteTestCase(para, ge::GRAPH_FAILED);
+    }
 }

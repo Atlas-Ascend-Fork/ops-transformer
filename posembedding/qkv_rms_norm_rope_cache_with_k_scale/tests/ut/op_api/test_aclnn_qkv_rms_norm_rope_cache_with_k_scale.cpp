@@ -24,6 +24,8 @@
 #include "op_api_ut_common/array_desc.h"
 #include "op_api_ut_common/op_api_ut.h"
 #include "op_api_ut_common/tensor_desc.h"
+#include "opdev/common_types.h"
+#include "opdev/platform.h"
 
 using namespace std;
 
@@ -575,4 +577,97 @@ TEST(QkvRmsNormRopeCacheWithKScaleAclnn, AcceptsRopePaddedNonOverlappingViews)
 INSTANTIATE_TEST_SUITE_P(QKV_RMS_NORM_ROPE_CACHE_WITH_K_SCALE_CSV, qkv_rms_norm_rope_cache_with_k_scale_csv_test,
                          testing::ValuesIn(GetCases()), MakeParamName);
 
+} // namespace
+
+namespace {
+class QkvRmsNormRopeCacheWithKScaleApiAscend950 : public testing::Test {
+protected:
+    void SetUp() override
+    {
+        previousSoc = op::GetCurrentPlatformInfo().GetSocVersion();
+        op::SetPlatformSocVersion(op::SocVersion::ASCEND950);
+        testCase = MakeMropeMxTwoKvHeadsCase();
+        testCase.kCacheStride = testCase.vCacheStride = {4096, 2048, 256, 1};
+        testCase.kCacheStorageShape = testCase.vCacheStorageShape = {1, 2, 8, 256};
+        testCase.kScaleCacheStride = {128, 64, 8, 1};
+        testCase.kScaleCacheStorageShape = {1, 2, 8, 8};
+        args = BuildAclArgs(testCase);
+    }
+
+    void TearDown() override
+    {
+        if (executor != nullptr) {
+            aclDestroyAclOpExecutor(executor);
+        }
+        for (auto* tensor : {args.qkv, args.qGamma, args.kGamma, args.cosSin, args.slotMapping, args.kCache,
+                             args.vCache, args.kScaleCache, args.queryStartLoc, args.seqLens, args.rotationOptional,
+                             args.vScaleOptional, args.mropePosition, args.qOut, args.qScale}) {
+            if (tensor != nullptr) {
+                aclDestroyTensor(tensor);
+            }
+        }
+        aclDestroyIntArray(args.headNums);
+        aclDestroyIntArray(args.mropeSection);
+        op::SetPlatformSocVersion(previousSoc);
+    }
+
+    aclnnStatus Prepare(uint64_t* size, aclOpExecutor** result)
+    {
+        return aclnnQkvRmsNormRopeCacheWithKScaleGetWorkspaceSize(
+            args.qkv, args.qGamma, args.kGamma, args.cosSin, args.slotMapping, args.kCache, args.vCache,
+            args.kScaleCache, args.queryStartLoc, args.seqLens, args.rotationOptional, args.vScaleOptional,
+            args.mropePosition, args.headNums, args.layoutQkv, args.layoutQOut, testCase.epsilon, args.mropeSection,
+            args.qQuantMode, args.kQuantMode, args.qOut, args.qScale, size, result);
+    }
+
+    op::SocVersion previousSoc;
+    QkvRmsNormRopeCacheWithKScaleCase testCase;
+    QkvRmsNormRopeCacheWithKScaleAclArgs args;
+    aclOpExecutor* executor = nullptr;
+    uint64_t workspace = 0;
+};
+
+TEST_F(QkvRmsNormRopeCacheWithKScaleApiAscend950, PreservesCacheViewsWithNonContiguousQkv)
+{
+    aclDestroyTensor(args.qkv);
+    args.qkv = TensorDesc({5, 20, 128}, ACL_BF16, ACL_FORMAT_ND, {5120, 256, 1}, 8, {5, 20, 256}).ToAclTypeRawPtr();
+    const auto inputStrides = args.qkv->GetViewStrides();
+    const auto kvStrides = args.kCache->GetViewStrides();
+    const auto scaleStrides = args.kScaleCache->GetViewStrides();
+    const auto kvStorage = args.kCache->GetStorageShape();
+    const auto scaleStorage = args.kScaleCache->GetStorageShape();
+    ASSERT_EQ(Prepare(&workspace, &executor), ACLNN_SUCCESS);
+    ASSERT_NE(executor, nullptr);
+    EXPECT_EQ(args.qkv->GetViewStrides(), inputStrides);
+    EXPECT_EQ(args.qkv->GetViewOffset(), 8);
+    for (const auto* cache : {args.kCache, args.vCache}) {
+        EXPECT_EQ(cache->GetViewStrides(), kvStrides);
+        EXPECT_EQ(cache->GetStorageShape(), kvStorage);
+    }
+    EXPECT_EQ(args.kScaleCache->GetViewStrides(), scaleStrides);
+    EXPECT_EQ(args.kScaleCache->GetStorageShape(), scaleStorage);
+}
+
+TEST_F(QkvRmsNormRopeCacheWithKScaleApiAscend950, RequiresBothWorkspaceAndExecutorPointers)
+{
+    EXPECT_EQ(Prepare(nullptr, &executor), ACLNN_ERR_PARAM_NULLPTR);
+    EXPECT_EQ(executor, nullptr);
+    EXPECT_EQ(Prepare(&workspace, nullptr), ACLNN_ERR_PARAM_NULLPTR);
+}
+
+TEST_F(QkvRmsNormRopeCacheWithKScaleApiAscend950, MxRequiresQScale)
+{
+    aclDestroyTensor(args.qScale);
+    args.qScale = nullptr;
+    EXPECT_EQ(Prepare(&workspace, &executor), ACLNN_ERR_PARAM_NULLPTR);
+    EXPECT_EQ(executor, nullptr);
+}
+
+TEST_F(QkvRmsNormRopeCacheWithKScaleApiAscend950, RejectsEmptyMropePosition)
+{
+    aclDestroyTensor(args.mropePosition);
+    args.mropePosition = TensorDesc({0, 3}, ACL_INT32, ACL_FORMAT_ND).ToAclTypeRawPtr();
+    EXPECT_EQ(Prepare(&workspace, &executor), ACLNN_ERR_PARAM_INVALID);
+    EXPECT_EQ(executor, nullptr);
+}
 } // namespace
