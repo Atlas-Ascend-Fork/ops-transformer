@@ -97,8 +97,7 @@ def check(outputs, inputs, c, *, meta=False, forward=False, arch=None):
         [
             True,
             f["output_final_state"],
-            (not train and f["return_intermediate_states"])
-            or (train and f["disable_recompute"]),
+            inputs_mod.chunk_states_enabled(c),
             train,
             train,
         ]

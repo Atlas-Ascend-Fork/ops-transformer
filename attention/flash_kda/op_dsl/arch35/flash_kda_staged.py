@@ -2702,9 +2702,7 @@ def _run_stage2_body(
                 first_state_rows = tile_slice(in_state_ref, (dv_base, half_dk), (dv_idx, subblock_idx))
                 s2_vector.load_initial_state_and_write_l1(first_state_rows, state_l1, subblock_idx)
             else:
-                first_h_state = gm_h[
-                    state_batch_idx, seq_idx, state_chunk_base + group_start, None, None
-                ]
+                first_h_state = gm_h[state_batch, seq_idx, 0, None, None]
                 first_state_rows = tile_slice(first_h_state, (dv_base, half_dk), (dv_idx, subblock_idx))
                 s2_vector.load_initial_state_and_write_l1(first_state_rows, state_l1, subblock_idx)
             s2_vector.load_gamma_col(gamma_ub, first_gamma_col)
@@ -2773,9 +2771,7 @@ def _run_stage2_body(
                 if chunk_id + 1 < group_count:
                     s2_vector.write_state_l1_snapshot(state_l1, subblock_idx)
                 elif k + 1 < chunks_total:
-                    next_h_state = gm_h[
-                        state_batch_idx, seq_idx, state_chunk_base + k + 1, None, None
-                    ]
+                    next_h_state = gm_h[state_batch, seq_idx, 0, None, None]
                     next_h_rows = tile_slice(next_h_state, (dv_base, half_dk), (dv_idx, subblock_idx))
                     s2_vector.store_group_state_to_h(next_h_rows)
                 elif save_final_state != 0:

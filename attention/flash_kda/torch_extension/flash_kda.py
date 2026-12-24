@@ -45,6 +45,7 @@ _library.define(
 
 
 _DSL_PREFIX = ".op_dsl" if (Path(__file__).parent / "op_dsl").is_dir() else "..op_dsl"
+_needs_backward = import_module(f"{_DSL_PREFIX}._mode", __package__)._needs_backward
 
 
 def _architecture(tensor=None):
@@ -102,29 +103,6 @@ def _backward_adapter():
 
 def _backward_metadata_capacity(architecture):
     return _backward_adapter()._metadata_capacity(architecture)
-
-
-def _needs_backward(*tensors):
-    """Check whether the caller's grad mode allows a backward graph.
-
-    The two gates are intersected, not tried in turn:
-
-    ``inference_mode`` first. Tensors created there are inference tensors whose
-    dispatch keyset carries no Autograd entry, so neither a graph nor the products
-    saved for it can ever be consumed.
-
-    ``requires_grad`` second. The mode alone is not enough: a call whose inputs all
-    have ``requires_grad=False`` records nothing, and preparing a backward plan for
-    it would plan work autograd never builds.
-
-    Grad mode is folded into both: ``no_grad`` forbids recording even while a tensor
-    keeps ``requires_grad=True``.
-    """
-    if torch.is_inference_mode_enabled():
-        return False
-    if not torch.is_grad_enabled():
-        return False
-    return any(tensor is not None and tensor.requires_grad for tensor in tensors)
 
 
 def _split_metadata(architecture, metadata, spec, needs_backward):
@@ -205,7 +183,7 @@ def _flash_kda_fwd(
 ):
     flash_kda_fwd = _dsl_module(
         "flash_kda", q, architecture=_selected_arch
-    ).flash_kda_fwd
+    )._flash_kda_fwd_impl
 
     return flash_kda_fwd(
         q,
@@ -295,6 +273,7 @@ def _flash_kda_fwd_autograd(
         cu_seqlens_cpu=cu_seqlens_cpu,
         seqused=seqused,
         _selected_arch=architecture,
+        needs_backward=needs_backward,
         **options,
     )
 
@@ -440,7 +419,7 @@ class _FlashKDAEntry(torch.autograd.Function):
             raise RuntimeError(
                 "FlashKDA autograd requires forward Aqk/Akk in BNSC or NTC layout"
             )
-        if options.get("disable_recompute", False):
+        if needs_backward and options.get("disable_recompute", False):
             states = outputs[2]
             if states is None or states.dtype != torch.bfloat16:
                 raise RuntimeError(

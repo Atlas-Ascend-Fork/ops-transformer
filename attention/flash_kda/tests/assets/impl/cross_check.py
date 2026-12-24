@@ -35,10 +35,11 @@ _THIRD_PARTY_CACHE = {}
 def _to_cpu_tensor(value):
     if value is None or torch.is_tensor(value):
         return value.detach().cpu() if torch.is_tensor(value) else None
-    arr = np.asarray(value)
+    # The local peer only reads its inputs. Reuse TTK buffers for long sequences.
+    arr = np.require(value, requirements=["C", "W"])
     if str(arr.dtype) == "bfloat16":
-        return torch.from_numpy(arr.view(np.uint16).copy()).view(torch.bfloat16)
-    return torch.from_numpy(arr.copy())
+        return torch.from_numpy(arr.view(np.uint16)).view(torch.bfloat16)
+    return torch.from_numpy(arr)
 
 
 def _dtype_name(value):
@@ -51,12 +52,14 @@ def _to_compare_array(value):
     if torch.is_tensor(value):
         cpu = value.detach().cpu()
         if cpu.dtype == torch.bfloat16:
-            return cpu.float().numpy()
+            # CrossCheckComparison promotes to FP32 per block.
+            try:
+                dtype = np.dtype("bfloat16")
+            except TypeError:
+                return cpu.float().numpy()
+            return cpu.view(torch.uint16).numpy().view(dtype)
         return cpu.numpy()
-    arr = np.asarray(value)
-    if str(arr.dtype) == "bfloat16":
-        return arr.astype(np.float32)
-    return arr
+    return np.asarray(value)
 
 
 def _compute_third_party(compare_context, *, adapter=False):
@@ -77,6 +80,7 @@ def _compute_third_party(compare_context, *, adapter=False):
         raise RuntimeError(
             "FlashKDA local cross_check requires input_tensors in compare_context"
         )
+    _THIRD_PARTY_CACHE.clear()
     tensors = [_to_cpu_tensor(t) for t in raw_inputs]
     attrs = dict(getattr(compare_context, "attributes", None) or {})
     if not fla_mod.enabled():
@@ -115,7 +119,6 @@ def _compute_third_party(compare_context, *, adapter=False):
 
     if not isinstance(third_party_outputs, (tuple, list)):
         third_party_outputs = (third_party_outputs,)
-    _THIRD_PARTY_CACHE.clear()
     _THIRD_PARTY_CACHE[cache_key] = tuple(third_party_outputs)
     return _THIRD_PARTY_CACHE[cache_key]
 

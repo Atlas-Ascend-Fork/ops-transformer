@@ -196,18 +196,21 @@ def _npu_neumann_inverse_from_negative_t(negative_t: torch.Tensor) -> torch.Tens
 
 
 def _invert_unit_lower_triangular_fp32(strict_lower: torch.Tensor) -> torch.Tensor:
-    """Exact FP32 inverse of ``I + T`` for 64x64 strictly lower-triangular ``T``.
+    """Invert I + T by merging adjacent triangular blocks on device.
 
-    Uses ``(I - T)(I + T^2)(I + T^4)(I + T^8)(I + T^16)(I + T^32)`` (exact since
-    ``T^64 = 0``), relying purely on batched FP32 matmul so NPU execution never
-    depends on ``torch.linalg.solve_triangular``.
+    For [[A, 0], [B, D]], the inverse's lower block is -D^-1 B A^-1.
+    This avoids forming large powers of T that cancel in finite precision.
     """
-    identity = torch.eye(CHUNK_SIZE, dtype=torch.float32, device=strict_lower.device)
-    inv = identity - strict_lower
-    power = strict_lower @ strict_lower
-    for _ in range(5):
-        inv = inv @ (identity + power)
-        power = power @ power
+    index = torch.arange(CHUNK_SIZE, dtype=torch.int32, device=strict_lower.device)
+    inv = torch.eye(CHUNK_SIZE, dtype=torch.float32, device=strict_lower.device)
+    width = 1
+    while width < CHUNK_SIZE:
+        group = index // width
+        # Pick B for every adjacent pair of blocks at this level.
+        lower = (group[:, None] == group[None, :] + 1) & (group[:, None] % 2 == 1)
+        block = torch.where(lower, strict_lower, 0.0)
+        inv = inv - (block if width == 1 else inv @ (block @ inv))
+        width *= 2
     return inv
 
 
@@ -545,6 +548,8 @@ def _routed_persistent(c, inputs) -> bool:
 
 
 PUBLIC_BATCH_CHUNK = 1024
+# Bound the reference workspace across batch, heads and sequence length.
+PUBLIC_HEAD_CHUNKS = 4096
 
 
 def _run_reference_chain(args, c, f, kind, *, persistent, direct_u):
@@ -578,29 +583,87 @@ def _run_reference_chain(args, c, f, kind, *, persistent, direct_u):
     )
 
 
-def _reference_equal_length_public(
-    q, k, v, g, beta, state, a, bias, c, f, kind, *, persistent, direct_u, selected_arch
-):
-    """Equal-length non-TND fast path for public outputs: chunked across batch."""
-    n = c["valid_lengths"][0]
-    total_b = len(c["valid_lengths"])
-    pad = (-n) % 64
-    result = [[] for _ in range(16)]
-    expect_chunks = (c["inference"] and f["return_intermediate_states"]) or (
-        not c["inference"] and f["disable_recompute"]
+def _public_tiles(c, device):
+    """Group equal-length rows and bound the number of 64-token blocks in flight."""
+    lengths = c["valid_lengths"]
+    budget = (
+        min(PUBLIC_HEAD_CHUNKS, 1024) if device.type == "cpu" else PUBLIC_HEAD_CHUNKS
     )
-    for b0 in range(0, total_b, PUBLIC_BATCH_CHUNK):
-        b1 = min(b0 + PUBLIC_BATCH_CHUNK, total_b)
-        if c["layout"] == "BSND":
-            qi = q[b0:b1].transpose(1, 2).float()
-            ki = k[b0:b1].transpose(1, 2).float()
-            vi = v[b0:b1].transpose(1, 2).float()
-        else:
-            qi = q[b0:b1].float()
-            ki = k[b0:b1].float()
-            vi = v[b0:b1].float()
-        gi = g[b0:b1].transpose(1, 2).float()
-        bi = beta[b0:b1].transpose(1, 2).float()
+    limit = max(1, budget // c["nheads_v"])
+    packed = c["layout"] == "TND"
+    b = 0
+    while b < len(lengths):
+        n = lengths[b]
+        chunks = (n + CHUNK_SIZE - 1) // CHUNK_SIZE
+        end = b + 1
+        max_batch = min(PUBLIC_BATCH_CHUNK, max(1, limit // max(chunks, 1)))
+        while (
+            not packed and end < min(len(lengths), b + max_batch) and lengths[end] == n
+        ):
+            end += 1
+        step = limit * CHUNK_SIZE
+        for start in range(0, max(n, 1), step):
+            yield slice(b, end), n, start, min(start + step, n)
+        b = end
+
+
+def _public_slice(x, layout, batch, tokens):
+    if layout == "TND":
+        return x[tokens].unsqueeze(0).transpose(1, 2)
+    if layout == "BNSD":
+        return x[batch, :, tokens]
+    return x[batch, tokens].transpose(1, 2)
+
+
+def _reference_public(
+    inputs, c, f, kind, *, persistent, direct_u, selected_arch, device
+):
+    """Stream public slots to the host without retaining training-only workspaces."""
+    state, a, bias = inputs[6:9]
+    heads, dim = c["nheads_v"], inputs[2].size(-1)
+    a = a.to(device)
+    bias = bias.reshape(heads, dim).to(device)
+    lengths = c["valid_lengths"]
+    dtype = torch.bfloat16 if kind == "npu_chunk" else torch.float32
+    # Write in public layout. A second full-size transpose can exhaust host
+    # memory while TTK holds the inputs, graph outputs and both golden buffers.
+    packed = c["layout"] == "TND"
+    b, seq = len(lengths), c["seqlens"]
+    out_shape = (seq, heads, dim) if packed else (b, seq, heads, dim)
+    out = torch.empty(out_shape, dtype=dtype)
+    if not packed and any(n < seq for n in lengths):
+        out.zero_()
+    final = None
+    if f["output_final_state"]:
+        final = torch.empty(b, heads, dim, dim, dtype=torch.float32)
+    states = None
+    if inputs_mod.chunk_states_enabled(c):
+        slots = (seq + CHUNK_SIZE - 1) // CHUNK_SIZE
+        prefix = (slots + b,) if packed else (b, slots)
+        states = torch.zeros(*prefix, heads, dim, dim, dtype=dtype)
+
+    layouts = [c["layout"]] * 3 + ["TND" if packed else "BSND"] * 2
+    offset = 0
+    for batch, n, start, end in _public_tiles(c, device):
+        size = batch.stop - batch.start
+        if start == 0:
+            h0 = state[batch].to(device).transpose(-1, -2)
+            if c["initial_state_mode"] != "random":
+                h0 = torch.zeros_like(h0)
+        if n == 0:
+            if final is not None:
+                final[batch].copy_(h0.transpose(-1, -2).cpu())
+            continue
+        base = offset if packed else 0
+        tokens = slice(base + start, base + end)
+        qi, ki, vi, gi, bi = (
+            _public_slice(x, layout, batch, tokens).to(
+                device=device, dtype=torch.float32
+            )
+            for x, layout in zip(inputs[:5], layouts)
+        )
+        width = end - start
+        pad = (-width) % CHUNK_SIZE
         if f["use_qk_l2norm_in_kernel"]:
             qr = (qi.square().sum(-1) + 1e-6).rsqrt()
             kr = (ki.square().sum(-1) + 1e-6).rsqrt()
@@ -621,11 +684,6 @@ def _reference_equal_length_public(
             )
         if f["use_beta_sigmoid_in_kernel"]:
             bi = bi.sigmoid() * (2 if f["allow_neg_eigval"] else 1)
-        h0 = (
-            state[b0:b1].transpose(-1, -2)
-            if c["initial_state_mode"] == "random"
-            else torch.zeros_like(state[b0:b1])
-        )
         args = KdaInputs(
             K=F.pad(ki, (0, 0, 0, pad)),
             V=F.pad(vi, (0, 0, 0, pad)),
@@ -640,28 +698,31 @@ def _reference_equal_length_public(
         chain = _run_reference_chain(
             args, c, f, kind, persistent=persistent, direct_u=direct_u
         )
-        result[0].append(chain.stage3.output[:, :, :n].contiguous().flatten())
-        if f["output_final_state"]:
-            result[1].append(chain.stage2.S.transpose(-1, -2).contiguous().flatten())
-        if expect_chunks:
-            chunk_h = chain.stage2.H.permute(0, 2, 1, 4, 3)
-            if kind == "npu_chunk":
-                # 公开 chunk 状态在 FP32 递推完成后转存为 BF16；cpu_chunk 保留 FP32 真值。
-                chunk_h = chunk_h.bfloat16().float()
-            result[2].append(chunk_h.contiguous().flatten())
-    outputs = [
-        torch.cat(parts).detach().cpu() if parts else empty() for parts in result
-    ]
-    if kind == "npu_chunk":
-        for slot, dtype in enumerate(output_contract.PUBLIC_OUTPUT_DTYPES):
-            outputs[slot] = outputs[slot].to(dtype=dtype)
-    return outputs
+        target = out[tokens].unsqueeze(0) if packed else out[batch, tokens]
+        target.copy_(chain.stage3.output[:, :, :width].transpose(1, 2).cpu())
+        if states is not None:
+            first = start // CHUNK_SIZE
+            if packed:
+                first += offset // CHUNK_SIZE + batch.start
+            count = chain.stage2.H.size(2)
+            slots = slice(first, first + count)
+            target = states[slots].unsqueeze(0) if packed else states[batch, slots]
+            target.copy_(chain.stage2.H.permute(0, 2, 1, 4, 3).cpu())
+        # Propagate the FP32 accumulator, never the rounded public chunk state.
+        h0 = chain.stage2.S
+        del chain, args
+        if end == n:
+            if final is not None:
+                final[batch].copy_(h0.transpose(-1, -2).cpu())
+            offset += size * n
+    return out, final, states
 
 
 @torch.no_grad()
 def reference(
     inputs, c, kind, *, arch=None, device_mode=None, backend=None, public_only=False
 ):
+    """Return the three public tensors when requested, otherwise the flat forward slots."""
     raw_metadata = inputs[5] if len(inputs) > 5 else None
     selected_arch = arch or architecture(metadata=raw_metadata)
     if raw_metadata is not None:
@@ -683,35 +744,23 @@ def reference(
     device = resolve_golden_device(
         device_mode=device_mode, backend=backend, tensor=full_inputs[0]
     )
-    q, k, v, g, beta = [x.detach().to(device=device) for x in full_inputs[:5]]
-    state, a, bias = [x.detach().to(device=device) for x in full_inputs[6:9]]
-    # 一维与二维偏置具有相同的头、通道顺序。
-    bias = bias.reshape(c["nheads_v"], q.shape[-1])
-    # Raw input values/dtypes are preserved. Only npu_chunk models device casts.
-    valid_lengths = c["valid_lengths"]
-    if (
-        public_only
-        and len(valid_lengths) > 1
-        and len(set(valid_lengths)) == 1
-        and c["layout"] != "TND"
-        and valid_lengths[0] == c["seqlens"]
-    ):
-        return _reference_equal_length_public(
-            q,
-            k,
-            v,
-            g,
-            beta,
-            state,
-            a,
-            bias,
+    if public_only:
+        return _reference_public(
+            full_inputs,
             c,
             f,
             kind,
             persistent=persistent,
             direct_u=direct_u,
             selected_arch=selected_arch,
+            device=device,
         )
+    q, k, v, g, beta = [x.detach().to(device=device) for x in full_inputs[:5]]
+    state, a, bias = [x.detach().to(device=device) for x in full_inputs[6:9]]
+    # 一维与二维偏置具有相同的头、通道顺序。
+    bias = bias.reshape(c["nheads_v"], q.shape[-1])
+    # Raw input values/dtypes are preserved. Only npu_chunk models device casts.
+    valid_lengths = c["valid_lengths"]
     gate_c = dict(c, layout="TND" if c["layout"] == "TND" else "BSND")
     lists = [list(sequences(x, c)) for x in (q, k, v)] + [
         list(sequences(x, gate_c)) for x in (g, beta)
@@ -770,9 +819,7 @@ def reference(
         result[0].append(chain.stage3.output[:, :, :n].flatten())
         if f["output_final_state"]:
             result[1].append(chain.stage2.S.transpose(-1, -2).flatten())
-        if (c["inference"] and f["return_intermediate_states"]) or (
-            not c["inference"] and f["disable_recompute"]
-        ):
+        if inputs_mod.chunk_states_enabled(c):
             chunk_h = chain.stage2.H[0].permute(1, 0, 3, 2)
             if kind == "npu_chunk":
                 # 公开 chunk 状态在 FP32 递推完成后转存为 BF16；cpu_chunk 保留 FP32 真值。
@@ -893,9 +940,7 @@ def materialize_public_outputs(flat_outputs, config, *, promote_low_precision=Fa
         else None
     )
 
-    expect_chunks = (config["inference"] and f["return_intermediate_states"]) or (
-        not config["inference"] and f["disable_recompute"]
-    )
+    expect_chunks = inputs_mod.chunk_states_enabled(config)
     chunk_states = None
     if expect_chunks:
         j = (s + 63) // 64 + (b if packed else 0)
@@ -1113,7 +1158,7 @@ def op_golden(
     set_active_case(arch, config)
     if config["pending"]:
         raise RuntimeError(config["pending"])
-    flat_ref = reference(
+    return reference(
         inputs,
         config,
         "cpu_chunk",
@@ -1122,7 +1167,6 @@ def op_golden(
         backend=kwargs.get("backend"),
         public_only=True,
     )
-    return materialize_public_outputs(flat_ref, config, promote_low_precision=True)
 
 
 def op_third_party(
@@ -1204,7 +1248,7 @@ def op_third_party(
             **kwargs,
         )
         return materialize_public_outputs(fla_outputs, config)
-    flat_ref = reference(
+    return reference(
         inputs,
         config,
         "npu_chunk",
@@ -1213,7 +1257,6 @@ def op_third_party(
         backend=kwargs.get("backend"),
         public_only=True,
     )
-    return materialize_public_outputs(flat_ref, config)
 
 
 def adapter_third_party(

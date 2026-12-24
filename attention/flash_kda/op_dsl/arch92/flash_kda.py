@@ -550,13 +550,14 @@ def _flash_kda_fwd_arch92_impl(
     disable_recompute: bool = False,
     lower_bound: Optional[float] = None,
     layout: str = "TND",
+    needs_backward: Optional[bool] = None,
     internal_template: int = TEMPLATE_AUTO,
     full_return: bool = True,
     meta_only: bool = False,
 ) -> Tuple[Optional[torch.Tensor], ...]:
     """共享前向实现；full_return 仅控制公开返回整理，不控制内核缓存。
 
-    模式由 torch.is_inference_mode_enabled() 决定，不依赖 requires_grad/no_grad。
+    chunk_states 按反向需求选择，其他缓存仍由 inference_mode 决定。
     禁用 gate/beta 激活时使用预处理输入。转换或分配前检查静态输入，
     回读后检查 metadata，启动前检查内部缓冲区。"""
     is_meta = meta_only or (isinstance(q, torch.Tensor) and q.is_meta)
@@ -579,6 +580,14 @@ def _flash_kda_fwd_arch92_impl(
         disable_recompute=disable_recompute,
         use_qk_l2norm_in_kernel=use_qk_l2norm_in_kernel,
         use_beta_sigmoid_in_kernel=use_beta_sigmoid_in_kernel,
+    )
+    if needs_backward is None:
+        # AOT collects each architecture as a standalone package.
+        from .._mode import _needs_backward
+
+        needs_backward = _needs_backward(q, k, v, g, beta, initial_state, A_log, dt_bias)
+    outputs = outputs._replace(
+        chunk_states=disable_recompute if needs_backward else return_intermediate_states,
     )
     if is_meta:
         return _meta_outputs(spec, outputs, full_return=full_return)
@@ -854,6 +863,10 @@ def _flash_kda_fwd_arch92_impl(
         staged._public_bnsd_scalar(k_rstd, layout) if outputs.norm else None,
         token_public(beta_activated) if outputs.beta else None,
     )
+
+
+# Common entry for the Torch adapter, also used by arch35.
+_flash_kda_fwd_impl = _flash_kda_fwd_arch92_impl
 
 
 def flash_kda_fwd(

@@ -35,14 +35,6 @@ def check_case(c):
         raise ValueError("FLA cross_check supports accuracy and performance cases only")
 
 
-def chunk_states_enabled(c):
-    """按照当前公开接口的训推条件决定是否比较 chunk 状态。"""
-    f = inputs_mod.effective(c)
-    return (c["inference"] and f["return_intermediate_states"]) or (
-        not c["inference"] and f["disable_recompute"]
-    )
-
-
 @lru_cache(None)
 def chunk_entry():
     root = os.environ.get("FLA_ROOT")
@@ -104,7 +96,7 @@ class FLAThirdParty:
 
         chunk_kda = chunk_entry()
         f = inputs_mod.effective(c)
-        output_chunks = chunk_states_enabled(c)
+        output_chunks = inputs_mod.chunk_states_enabled(c)
         # FLA 仅允许在关闭重算缓存的无梯度路径显式返回第三项；不修改 NPU 用例参数。
         fla_disable_recompute = False if output_chunks else f["disable_recompute"]
         # Q/K/V 遵循输入布局；定长 g/beta 固定为 BSND/BSN，紧凑输入为 TND/TN。

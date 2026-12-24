@@ -142,7 +142,7 @@ These scheduling parameters must match the subsequent `flash_kda` call. Explicit
 | seqused | Tensor | Optional | Valid sequence lengths. Default: `None`. Optional for BNSD/BSND: `None` means every sequence uses the full storage length `S` (`seqlens`). Supplied entries must satisfy `0 < seqused[i] <= S`. Must be `None` for TND; cannot be supplied together with `cu_seqlens`. | int32 | ND | `(B,)` |
 | scale | float | Optional | Output scale. Default: `0.08838834764831845`, equal to `128**(-0.5)`. Accepts a finite value or `None`; `None` uses the default scale. | - | - | - |
 | output_final_state | bool | Optional | Returns the final state. Default: `False`. | - | - | - |
-| return_intermediate_states | bool | Optional | Returns chunk entry states during inference. Default: `False`; training uses `disable_recompute` instead. | - | - | - |
+| return_intermediate_states | bool | Optional | Requests chunk entry states when no backward pass is needed. Defaults to `False`. When backward is needed, `disable_recompute` controls this output. | - | - | - |
 | use_qk_l2norm_in_kernel | bool | Optional | Fuses Q/K L2 normalization. Default: `True`. | - | - | - |
 | use_gate_in_kernel | bool | Optional | Fuses gate activation. Default: `True`. | - | - | - |
 | use_beta_sigmoid_in_kernel | bool | Optional | Fuses beta sigmoid. Default: `True`. | - | - | - |
@@ -175,7 +175,7 @@ Returns `(out, final_state, chunk_states)`. Unrequested optional outputs are `No
 | --- | --- | --- | --- | --- | --- | --- |
 | out | Tensor | Required | Forward result $o_t$. BNSD input also produces BSND output. | bfloat16 | ND | Dense: `(B,S,Nv,128)`; TND: `(T,Nv,128)`. |
 | final_state | Tensor | Optional | Final state when `output_final_state=True`. | float32 | ND | `(B,Nv,128,128)` |
-| chunk_states | Tensor | Optional | Chunk entry states when inference uses `return_intermediate_states=True`, or training uses `disable_recompute=True`. Non-differentiable. | bfloat16 | ND | Dense: `(B,C,Nv,128,128)`; TND: `(Ctotal,Nv,128,128)`. |
+| chunk_states | Tensor | Optional | Non-differentiable chunk entry states. Returned when `return_intermediate_states=True` without backward, or `disable_recompute=True` with backward. | bfloat16 | ND | Dense: `(B,C,Nv,128,128)`; TND: `(Ctotal,Nv,128,128)`. |
 
 `C=ceil(S/64)`. `Ctotal=ceil(T/64)+B` is the TND state capacity, including chunk alignment space. For sequence `b`, valid states start at `floor(cu_seqlens[b]/64)+b` and occupy `ceil(length_b/64)` slots, where `length_b` is its valid length. Only consume these valid slots.
 
@@ -188,7 +188,8 @@ Returns `(out, final_state, chunk_states)`. Unrequested optional outputs are `No
 - Prepare inputs and metadata on the same NPU and set the current device before calling. Meta tensors are for shape inference only.
 - Length parameters are mutually exclusive. TND requires `cu_seqlens`, starting at zero, strictly increasing, and ending at `T`; `seqused` must be `None`. For BNSD/BSND, `cu_seqlens` must be `None`; `seqused=None` means each sequence uses the full storage length `S`, while supplied entries must satisfy `0 < seqused[i] <= S`.
 - Metadata must match layout, storage dimensions, head counts, valid lengths, mode, and device. Regenerate it when these change; do not reuse it across devices or implementation versions. Always pass storage length `S` for dense layouts or total length `T` for TND.
-- `torch.is_inference_mode_enabled()` controls the forward output/cache protocol. Use `torch.inference_mode()` with `enable_grad=False` for inference; `torch.no_grad()` retains the training protocol. Training uses `enable_grad=True`; `disable_recompute=False` retains necessary caches and recomputes during backward, while `True` retains additional caches.
+- `disable_recompute` controls `chunk_states` only when inference mode is off, gradient recording is enabled, and at least one of `q/k/v/g/beta/initial_state/A_log/dt_bias` requires gradients. Otherwise, including under `torch.no_grad()`, `return_intermediate_states` controls this output.
+- Other caches still follow `torch.is_inference_mode_enabled()`. Use `torch.inference_mode()` with `enable_grad=False` for inference. Training uses `enable_grad=True`. `disable_recompute=False` retains necessary caches and recomputes during backward, while `True` retains additional caches.
 - Use `flash_kda` for autograd. When gradient recording is enabled and at least one input requires gradients, it saves backward caches internally and invokes FlashKDAGrad. Second-order gradients are unsupported. For backward constraints in training scenarios, see [FlashKDAGrad constraints](../../flash_kda_grad/docs/torchapi_flash_kda_grad_en.md#constraints).
 - When `use_gate_in_kernel=False`, `g` must be `float32` and serves as the per-step log gate, while `A_log`, `dt_bias`, and `lower_bound` are unsupported (passing non-`None` values is rejected by validation). When `use_beta_sigmoid_in_kernel=False`, `beta` must be `float32` and serves as the update coefficient, and `allow_neg_eigval` must be `False`.
 - Output storage can include chunk alignment space, and returned tensors are not guaranteed contiguous. Call `.contiguous()` when required by a subsequent interface. Only consume valid token/chunk regions; unused storage has no valid-value guarantee.

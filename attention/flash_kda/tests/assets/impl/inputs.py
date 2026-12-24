@@ -308,6 +308,9 @@ def configuration(inputs, attributes):
         inference=inference,
         enable_grad=enable_grad,
         no_grad=attributes.get("no_grad", False),
+        requires_grad=any(
+            getattr(t, "requires_grad", False) for t in (*inputs[:5], *inputs[6:9])
+        ),
         initial_state_mode=attributes.get("initial_state_mode", "none"),
         dt_bias_mode=attributes.get("dt_bias_mode", "none"),
         dt_bias_flat=(
@@ -347,6 +350,14 @@ def configuration(inputs, attributes):
 
 def effective(c):
     return dict(OPERATOR_DEFAULTS, **c["kwargs"])
+
+
+def chunk_states_enabled(c):
+    # Golden runs under no_grad, so use the caller's input and mode flags.
+    f = effective(c)
+    if not c["inference"] and not c.get("no_grad") and c.get("requires_grad"):
+        return f["disable_recompute"]
+    return f["return_intermediate_states"]
 
 
 def to_layout(x, layout, lengths):

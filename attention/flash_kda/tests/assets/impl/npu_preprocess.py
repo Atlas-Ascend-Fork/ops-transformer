@@ -326,6 +326,12 @@ def run(
 
     # Enter testcase mode before generating metadata; enable_grad is controlled by c["enable_grad"].
     enter_mode(c)
+    if getattr(inputs_mod.get_ttk_switches(), "aclgraph_enabled", False):
+        # TTK replays the same read-only inputs. Guard their addresses so capture
+        # does not allocate a second copy of the entire sequence.
+        for tensor in inputs[:5]:
+            if isinstance(tensor, torch.Tensor):
+                torch._dynamo.mark_static_address(tensor, guard=True)
     if metadata is None:
         if not _metadata_slot_declared(kwargs.get("tensor_dtypes")):
             return None

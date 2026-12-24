@@ -623,11 +623,12 @@ def _flash_kda_fwd_impl(
     disable_recompute: bool = False,
     lower_bound: Optional[float] = None,
     layout: str = "TND",
+    needs_backward: Optional[bool] = None,
     internal_template: int = TEMPLATE_AUTO,
 ) -> Tuple[Optional[torch.Tensor], ...]:
     """前向返回固定的 16 个槽位，未启用的槽位为 None。
 
-    模式由 torch.is_inference_mode_enabled() 决定，不依赖 requires_grad/no_grad。
+    chunk_states 按反向需求选择，其他缓存仍由 inference_mode 决定。
     g/beta 的对应融合开关为 True 时接受 BF16/FP32，为 False 时必须为 FP32。
     gate 保留原先的 BF16 舍入后以 FP32 计算；beta 在核内提升或保持 FP32。
     禁用 gate/beta 激活时使用预处理输入。转换或分配前检查静态输入，
@@ -652,6 +653,14 @@ def _flash_kda_fwd_impl(
         disable_recompute=disable_recompute,
         use_qk_l2norm_in_kernel=use_qk_l2norm_in_kernel,
         use_beta_sigmoid_in_kernel=use_beta_sigmoid_in_kernel,
+    )
+    if needs_backward is None:
+        # AOT collects each architecture as a standalone package.
+        from .._mode import _needs_backward
+
+        needs_backward = _needs_backward(q, k, v, g, beta, initial_state, A_log, dt_bias)
+    outputs = outputs._replace(
+        chunk_states=disable_recompute if needs_backward else return_intermediate_states,
     )
     if is_meta:
         return _meta_outputs(spec, outputs)
@@ -765,21 +774,10 @@ def _flash_kda_fwd_impl(
     if persistent:
         # persistent 的递推状态驻留在片上，直接写出 BF16 缓存，无需完整 FP32 中转。
         h = initial_state[:1].unsqueeze(2)
-    elif state_is_compact:
-        state_chunks = staged._tnd_state_chunk_capacity(storage_length, batch)
-        storage = torch.empty(
-            (state_chunks, n_v, SUPPORTED_HEAD_DIM, SUPPORTED_HEAD_DIM),
-            dtype=HIGH_DTYPE,
-            device=q.device,
-        )
-        h = storage.permute(1, 0, 2, 3).unsqueeze(0)
     else:
-        h = torch.empty(
-            (batch, n_v, (storage_length + CHUNK_SIZE - 1) // CHUNK_SIZE,
-             SUPPORTED_HEAD_DIM, SUPPORTED_HEAD_DIM),
-            dtype=HIGH_DTYPE,
-            device=q.device,
-        )
+        # Each staged round only consumes the preceding round's FP32 state.
+        # Public BF16 snapshots have separate storage, including for packed inputs.
+        h = torch.empty((batch, n_v, 1, dim, dim), dtype=HIGH_DTYPE, device=q.device)
 
     # 公开状态按 chunk 在前、head 在后的布局分配，通过带步长的 head 在前视图写入 BF16。
     # 两种模板均在递推中写出 BF16 缓存；staged 的分组间传递仍保留 FP32 状态。
@@ -804,9 +802,7 @@ def _flash_kda_fwd_impl(
     q_shape = (physical_batches, n_qk, storage_length, dim)
     v_shape = (physical_batches, n_v, storage_length, dim)
     state_shape = (batch, n_v, dim, dim)
-    chunk_state_shape = (physical_batches, n_v, chunk_count, dim, dim)
-    if persistent:
-        chunk_state_shape = (1, n_v, 1, dim, dim)
+    chunk_state_shape = (1 if persistent else batch, n_v, 1, dim, dim)
     buffers = (
         ("k", k_logical, q_shape, LOW_DTYPE, False),
         ("v", v_logical, v_shape, LOW_DTYPE, False),

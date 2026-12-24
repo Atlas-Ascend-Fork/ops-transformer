@@ -142,7 +142,7 @@ cann_ops_transformer.flash_kda(
 | seqused | Tensor | 可选 | 每条序列的有效长度，默认`None`。BNSD/BSND布局可省略或传`None`，表示各序列使用完整存储长度`S`（`seqlens`）；提供时须满足`0 < seqused[i] <= S`。TND布局必须为`None`，不能与`cu_seqlens`同时传入。 | int32 | ND | `(B,)` |
 | scale | float | 可选 | 输出缩放系数，默认`0.08838834764831845`，即`128**(-0.5)`；支持有限数值或`None`，`None`使用默认缩放。 | - | - | - |
 | output_final_state | bool | 可选 | 是否返回最终状态，默认`False`。 | - | - | - |
-| return_intermediate_states | bool | 可选 | 推理时是否返回分块入口状态，默认`False`；训练时由`disable_recompute`决定。 | - | - | - |
+| return_intermediate_states | bool | 可选 | 无需反向时是否返回分块入口状态，默认`False`。需要反向时由`disable_recompute`决定。 | - | - | - |
 | use_qk_l2norm_in_kernel | bool | 可选 | 是否融合Q/K的L2归一化，默认`True`。 | - | - | - |
 | use_gate_in_kernel | bool | 可选 | 是否融合gate激活，默认`True`。 | - | - | - |
 | use_beta_sigmoid_in_kernel | bool | 可选 | 是否融合beta sigmoid，默认`True`。 | - | - | - |
@@ -175,7 +175,7 @@ cann_ops_transformer.flash_kda(
 | --- | --- | --- | --- | --- | --- | --- |
 | out | Tensor | 必选 | 前向结果$o_t$；BNSD输入也返回BSND布局。 | bfloat16 | ND | 定长：`(B,S,Nv,128)`；TND：`(T,Nv,128)`。 |
 | final_state | Tensor | 可选 | `output_final_state=True`时返回最终状态。 | float32 | ND | `(B,Nv,128,128)` |
-| chunk_states | Tensor | 可选 | 推理且`return_intermediate_states=True`，或训练且`disable_recompute=True`时返回分块入口状态；不参与自动求导。 | bfloat16 | ND | 定长：`(B,C,Nv,128,128)`；TND：`(Ctotal,Nv,128,128)`。 |
+| chunk_states | Tensor | 可选 | 无需反向且`return_intermediate_states=True`，或需要反向且`disable_recompute=True`时返回分块入口状态，不参与自动求导。 | bfloat16 | ND | 定长：`(B,C,Nv,128,128)`；TND：`(Ctotal,Nv,128,128)`。 |
 
 `C=ceil(S/64)`；`Ctotal=ceil(T/64)+B`，包含TND分块对齐空间。序列`b`的有效状态从`floor(cu_seqlens[b]/64)+b`开始，占用`ceil(length_b/64)`个位置，其中`length_b`为该序列有效长度；仅消费这些有效位置。
 
@@ -188,7 +188,8 @@ cann_ops_transformer.flash_kda(
 - 在同一NPU上准备输入和metadata，调用前设置当前设备；Meta张量仅用于输出规格推导。
 - 长度参数按布局互斥。TND必须提供`cu_seqlens`，首项为0、严格递增且末项等于`T`，`seqused`必须为`None`。BNSD/BSND的`cu_seqlens`必须为`None`；`seqused=None`表示各序列使用完整存储长度`S`，提供时须满足`0 < seqused[i] <= S`。
 - metadata必须与本次调用的布局、存储长度、head数、有效长度、运行模式和设备一致。上述条件变化后重新生成；不得跨设备或跨实现版本复用。定长布局的`seqlens`始终传`S`，TND始终传`T`。
-- 前向输出及缓存的训练/推理协议由`torch.is_inference_mode_enabled()`决定。推理应使用`torch.inference_mode()`并设置`enable_grad=False`；`torch.no_grad()`不会切换为推理协议。训练使用`enable_grad=True`，`disable_recompute=False`保存必要缓存并在反向时重计算，取`True`时保存额外缓存。
+- 仅当未开启`inference_mode`、梯度记录已开启且`q/k/v/g/beta/initial_state/A_log/dt_bias`中至少一项需要梯度时，`chunk_states`由`disable_recompute`控制。其他情况（包括`torch.no_grad()`）由`return_intermediate_states`控制。
+- 其他缓存仍由`torch.is_inference_mode_enabled()`区分训推。推理使用`torch.inference_mode()`并设置`enable_grad=False`。训练使用`enable_grad=True`，`disable_recompute=False`保存必要缓存并在反向时重计算，取`True`时保存额外缓存。
 - 自动求导使用`flash_kda`：开启梯度记录且至少一个输入需要梯度时，其内部保存反向缓存并调用FlashKDAGrad；不支持二阶梯度。训练场景的反向相关约束请参考[FlashKDAGrad约束说明](../../flash_kda_grad/docs/torchapi_flash_kda_grad.md#约束说明)。
 - 未启用`use_gate_in_kernel`（即`use_gate_in_kernel=False`）时，`g`必须为`float32`且直接表示单步log gate，不支持传入`A_log`、`dt_bias`或`lower_bound`（传入非`None`值会被校验拦截报错）。未启用`use_beta_sigmoid_in_kernel`（即`use_beta_sigmoid_in_kernel=False`）时，`beta`必须为`float32`且直接表示更新系数，此时`allow_neg_eigval`必须为`False`。
 - 输出存储可能包含分块对齐空间；不保证返回张量连续，后续接口如要求连续输入，应显式调用`.contiguous()`。仅消费有效token及有效分块对应的结果，未使用的存储区域无有效值保证。
