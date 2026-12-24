@@ -23,7 +23,7 @@ English | [简体中文](./README.md)
     2. Multiple cores extract the hidden states and dynamic scale of tokens from `token_data` in parallel based on the gather index, and look up the corresponding `session_id`, `micro_batch_id`, and `token_id`.
     3. Count the number of tokens of each expert based on the sorted expert ID sequence and generate `group_list` (each row contains the expert ID and the number of tokens of that expert).
 
-    Here $Y = A \times BS \times (K+1)$, where $A$ is the number of Attention workers, $BS$ is the micro batch size, and $K+1$ is topK plus the number of shared experts.
+    Here $Y = A \times BS \times (topK+1)$, where $A$ is the number of Attention workers, $BS$ is the micro batch size, and $topK+1$ is topK plus the number of shared experts.
 
 ## Parameter Description
 
@@ -109,7 +109,7 @@ English | [简体中文](./README.md)
     <tr>
       <td>session_ids</td>
       <td>Output</td>
-      <td>Attention session ID corresponding to each output token, with shape [Y].</td>
+      <td>Attention session ID corresponding to each output token, with shape [Y]. When need_schedule=0, session_ids is the lookup value from schedule_context.ffn.session_ids_buf; when need_schedule=1, session_ids is the session index of the token that is already ready.</td>
       <td>INT32</td>
       <td>ND</td>
     </tr>
@@ -156,7 +156,7 @@ English | [简体中文](./README.md)
 > For the value range, shape, and format constraints of each parameter (attribute/input/output), see the preceding "Parameter Description" table. This section lists only global constraints across parameters.
 
 - This API supports graph mode (GEIR) and single-operator mode (aclnn).
-- The value of parameter M (number of micro batches, taken from schedule_context.common.micro_batch_num) must be ≤ 64.
+- The value of parameter M (number of micro batches, taken from schedule_context.common.micro_batch_num) must be ≤ 64 on <term>Atlas A2 products</term> and <term>Atlas A3 products</term>.
 - In NORM mode (`need_schedule=0`), the number of valid sessions is specified by schedule_context.ffn.out_num, whose value range is [0, session_num]: the operator processes only the data of the first out_num sessions, and when out_num is 0 the output is empty and `actual_token_num` is 0; receiving mode (`need_schedule=1`) does not use this field.
 - The upper limit of the number of output tokens is Y = A × BS × (topK+1), where A, BS, and topK+1 are the first, second, and third dimensions of max_out_shape respectively. BS has no independent hard upper limit (limited by memory).
 - On <term>Ascend 950PR&950DT products</term>, indices and counts use int32, enforced at the tiling stage: Y = A × BS × (topK+1) ≤ 2147483647; receiving mode (`need_schedule=1`) additionally enforces A × ⌈BS × (topK+1) / 8⌉ × 8 ≤ 2147483647.
@@ -166,7 +166,7 @@ English | [简体中文](./README.md)
 - On <term>Atlas A2 products</term> and <term>Atlas A3 products</term>, `group_list` writes `[0, 0]` only in the first unused row as the terminator. The contents of rows after the terminator are undefined and callers must not rely on them. If all experts are non-empty (the number of non-empty experts equals expert_num), all rows are valid and no terminator is written; callers must not read more than expert_num rows. On <term>Ascend 950PR&950DT products</term>, all unused rows are filled with `[0, 0]`.
 - On <term>Ascend 950PR&950DT products</term>, `token_dtype=3, 4, 5` all support `need_schedule=0, 1`. Every 32 logical hidden state elements correspond to one E8M0 scale, and a tail with fewer than 32 elements still occupies one scale. All scales immediately follow the entire row of token data.
 - On <term>Ascend 950PR&950DT products</term>, let S=ceil(H/32). The valid data of an FP8 row is the `H`-byte token plus the `S`-byte scale, and that of an FP4 row is the `H/2`-byte token plus the `S`-byte scale. FP4 requires H to be an even number. The low nibble of each byte stores the preceding element, and the high nibble stores the following element. `attn_to_ffn_token_size` records the byte stride of the source row, which may include row-end padding.
-- Asynchronous receiving on <term>Ascend 950PR&950DT products</term> (`need_schedule=1, sync_flag=true`) requires `layer_num>0` and `layer_num` to divide `expert_num`. Cross-layer expert IDs are generated as `layer_id * (expert_num / layer_num) + expert_id` for sorting, token reordering, and `group_list` statistics. Synchronous receiving and NORM still use the original expert IDs.
+- Asynchronous receiving on <term>Ascend 950PR&950DT products</term> (`need_schedule=1, sync_flag=true`) requires `layer_num>0` and `layer_num` to divide `expert_num`. Cross-layer expert IDs are generated as `layer_id * (expert_num / layer_num) + expert_id` for sorting, token reordering, and `group_list` statistics; expert_id must be less than expert_num / layer_num, and tokens out of range are treated as invalid and are not counted in actual_token_num. Synchronous receiving and NORM still use the original expert IDs.
 
 ## Invocation Instructions
 
@@ -197,7 +197,7 @@ struct ScheduleContext {
   struct AttentionArea {
     uint64_t token_info_buf;        // [M, DataDesc], where DataDesc contains flags[batch_size][topK+1]
     uint64_t token_info_buf_size;
-    uint64_t token_data_buf;        // [M, BS, K+1, HS]
+    uint64_t token_data_buf;        // [M, BS, topK+1, HS]
     uint64_t token_data_buf_size;
     uint32_t micro_batch_id;        // Used for polling, initial value micro_batch_num-1
     int8_t   reserve5[92];
@@ -206,7 +206,7 @@ struct ScheduleContext {
     // FFN input area
     uint64_t token_info_buf;        // [A, M, F], where DataDesc contains flag/layer_id/expert_ids
     uint64_t token_info_buf_size;
-    uint64_t token_data_buf;        // [A, M, BS, K+1, HS]
+    uint64_t token_data_buf;        // [A, M, BS, topK+1, HS]
     uint64_t token_data_buf_size;
     uint64_t polling_index;
     int8_t   reserve3[88];
@@ -217,7 +217,7 @@ struct ScheduleContext {
     uint64_t session_ids_buf_size;
     uint64_t micro_batch_ids_buf;   // [session_num]
     uint64_t micro_batch_ids_buf_size;
-    uint64_t expert_ids_buf;        // [session_num, BS, K+1]
+    uint64_t expert_ids_buf;        // [session_num, BS, topK+1]
     uint64_t expert_ids_buf_size;
     uint32_t out_num;               // Number of sessions actually fully received
     int8_t   reserve4[60];

@@ -35,7 +35,7 @@
 
     4. 单核扫描排序后的专家ID序列，查找跳变点，生成`groupList`（每个专家处理的token数）。
 
-    其中 $Y = A \times BS \times (K+1)$，$A$ 为Attention worker数量，$BS$ 为micro batch size，$K+1$ 为topK加共享专家数。
+    其中 $Y = A \times BS \times (topK+1)$，$A$ 为Attention worker数量，$BS$ 为micro batch size，$topK+1$ 为topK加共享专家数。
 
 - 计算公式：
 
@@ -196,7 +196,7 @@ aclnnStatus aclnnFfnWorkerBatching(
     <tr>
       <td>sessionIds</td>
       <td>输出</td>
-      <td>每个输出token对应的Attention session ID。</td>
+      <td>每个输出token对应的Attention session ID。needSchedule=0时，sessionIds取自scheduleContext.ffn.session_ids_buf的查表值；needSchedule=1时，sessionIds取自已就绪token所属的session下标。</td>
       <td>-</td>
       <td>INT32</td>
       <td>ND</td>
@@ -376,9 +376,9 @@ aclnnStatus aclnnFfnWorkerBatching(
 
 - 调度上下文中的缓冲区地址必须是有效Device地址，相关内存在算子执行完成前不得释放或被生产者覆盖；源行字节步长`attn_to_ffn_token_size`必须容纳完整token及scale数据。
 - 参数A（Attention worker数量）支持 ≤ 1024。
-- 调度上下文中的micro_batch_num（micro batch数量）支持 ≤ 64。
+- 调度上下文中的micro_batch_num（micro batch数量），在<term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>上支持 ≤ 64。
 - NORM模式（`needSchedule=0`）下，有效session数由调度上下文中的out_num指定，取值范围为[0, session_num]：算子仅处理前out_num个session的数据，out_num为0时输出为空且`actualTokenNum`为0；接收模式（`needSchedule=1`）不使用该字段。
-- 参数K+1（topK加共享专家数）支持 ≤ 64。
+- 参数topK+1（topK加共享专家数）支持 ≤ 64。
 - 参数BS（micro batch size）支持泛化，无独立硬上限（受内存限制）。
 - `y`、索引输出及有效的`dynamicScale`仅保证前`actualTokenNum`行有效；算子只做原始位模式搬运，不进行量化或反量化。
 <!-- npu="950" id7 -->
@@ -632,10 +632,6 @@ int main()
     std::vector<int64_t> scheduleContextShape = {1024};
     void *scheduleContextDeviceAddr = nullptr;
     aclTensor *scheduleContextRef = nullptr;
-    // ==== FfnArea中的扁平id缓冲 ====
-    // 这四个字段是二级指针:context里存的是device地址,由kernel自行解引用。框架看不到内层缓冲,
-    // 不填也能通过tiling校验,只在kernel访存时暴露为errcode:(95)MTE访问DDR越界。
-    // NORM路径(needSchedule=0)两代实现都会读它们,必须提供。
     std::vector<int32_t> hostExpertIds(Y);
     for (int64_t i = 0; i < Y; ++i) {
         hostExpertIds[i] = static_cast<int32_t>(i % expertNum);

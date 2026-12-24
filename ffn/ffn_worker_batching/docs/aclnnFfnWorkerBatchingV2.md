@@ -33,7 +33,7 @@
 
   4. 单核扫描排序后的专家ID序列，查找跳变点，生成`groupList`（每个专家处理的token数）。
 
-  其中 $Y = A \times BS \times (K+1)$，$A$ 为Attention worker数量，$BS$ 为micro batch size，$K+1$ 为topK加共享专家数。本接口针对接口[aclnnFfnWorkerBatching](../../ffn_worker_batching/docs/aclnnFfnWorkerBatching.md)做出如下功能变更，请根据实际情况选择合适的接口：
+  其中 $Y = A \times BS \times (topK+1)$，$A$ 为Attention worker数量，$BS$ 为micro batch size，$topK+1$ 为topK加共享专家数。本接口针对接口[aclnnFfnWorkerBatching](../../ffn_worker_batching/docs/aclnnFfnWorkerBatching.md)做出如下功能变更，请根据实际情况选择合适的接口：
   - 新增布尔类型的参数`syncFlag`，用于开启异步接收模式，循环扫描micro batch，首次发现ready session快照后，仅处理该快照选中的session，不等待其余session；若没有数据就绪，则继续等待。
   - 异步接收模式允许同一micro batch的已就绪session来自不同层，要求`layerNum > 0`且`expertNum`能被`layerNum`整除，并按`layer_id * (expertNum / layerNum) + expert_id`生成跨层专家号进行排序、重排和`groupList`统计。同步接收与NORM使用原专家号。
 
@@ -173,7 +173,7 @@ aclnnStatus aclnnFfnWorkerBatchingV2(
       <td>数据类型由tokenDtype决定；FP4的逻辑shape仍为(Y, H)，两个元素打包为一个字节。</td>
       <td>FP16、BF16、INT8、FLOAT8_E5M2、FLOAT8_E4M3FN、FLOAT4_E2M1</td>
       <td>ND</td>
-      <td>2维，(Y, H)，其中Y = A × BS × K</td>
+      <td>2维，(Y, H)，其中Y = A × BS × (topK+1)</td>
       <td>×</td>
     </tr>
     <tr>
@@ -189,7 +189,7 @@ aclnnStatus aclnnFfnWorkerBatchingV2(
     <tr>
       <td>sessionIds</td>
       <td>输出</td>
-      <td>每个输出token对应的Attention session ID。</td>
+      <td>每个输出token对应的Attention session ID。needSchedule=0时，sessionIds取自scheduleContext.ffn.session_ids_buf的查表值；needSchedule=1时，sessionIds取自已就绪token所属的session下标。</td>
       <td>-</td>
       <td>INT32</td>
       <td>ND</td>
@@ -357,8 +357,7 @@ aclnnStatus aclnnFfnWorkerBatchingV2(
 - 调度上下文中的缓冲区地址必须是有效Device地址，相关内存在算子执行完成前不得释放或被生产者覆盖；源行字节步长`attn_to_ffn_token_size`必须容纳完整token及scale数据。
 - 接收模式会更新就绪标志、专家ID及轮询位置；重复调用前须按调度协议准备新数据。
 - 参数A（Attention worker数量）支持 ≤ 1024。
-- 参数M（micro batch数量）支持 ≤ 64。
-- 参数K+1（topK加共享专家数）支持 ≤ 64。
+- 参数topK+1（topK加共享专家数）支持 ≤ 64。
 - 参数BS（micro batch size）支持泛化，无独立硬上限（受内存限制）。
 - `y`、索引输出及有效的`dynamicScale`仅保证前`actualTokenNum`行有效；算子只做原始位模式搬运，不进行量化或反量化。
 <!-- npu="950" id7 -->
@@ -367,7 +366,7 @@ aclnnStatus aclnnFfnWorkerBatchingV2(
   - 额外支持`tokenDtype=3、4、5`。
   - 额外支持`syncFlag=true`。
   - 令`S=ceil(H/32)`，tokenDtype=3、4、5时的`dynamicScale`为FLOAT8_E8M0，shape为`(Y,S)`。所有scale紧跟整行token数据，以字节计，可包含行尾padding。
-  - 异步接收（`need_schedule=1、sync_flag=true`）场景，要求`layer_num>0`且整除`expert_num`，按`layer_id * (expert_num / layer_num) + expert_id`生成跨层专家号进行排序、token重排和`group_list`统计。同步接收与NORM仍使用原专家号。
+  - 异步接收（`need_schedule=1、sync_flag=true`）场景，要求`layer_num>0`且整除`expert_num`，按`layer_id * (expert_num / layer_num) + expert_id`生成跨层专家号进行排序、token重排和`group_list`统计；其中expert_id必须小于expert_num/layer_num，超出范围的token被视为无效并不计入actualTokenNum。同步接收与NORM仍使用原专家号。
   - 在tiling阶段强制：Y = A × BS × (topK+1) ≤ 2147483647；接收模式（needSchedule=1）另强制A × ⌈BS × (topK+1) / 8⌉ × 8 ≤ 2147483647。
 <!-- end id7 -->
 
@@ -612,10 +611,6 @@ int main()
     std::vector<int64_t> scheduleContextShape = {1024};
     void *scheduleContextDeviceAddr = nullptr;
     aclTensor *scheduleContextRef = nullptr;
-    // ==== FfnArea 中的扁平 id 缓冲 ====
-    // 这四个字段是二级指针:context 里存的是 device 地址,由 kernel 自行解引用。框架看不到内层缓冲,
-    // 不填也能通过 tiling 校验,只在 kernel 访存时暴露为 errcode:(95) MTE 访问 DDR 越界。
-    // NORM 路径(needSchedule=0)两代实现都会读它们,必须提供。
     std::vector<int32_t> hostExpertIds(Y);
     for (int64_t i = 0; i < Y; ++i) {
         hostExpertIds[i] = static_cast<int32_t>(i % expertNum);

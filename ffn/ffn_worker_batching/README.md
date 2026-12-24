@@ -21,7 +21,7 @@
     2. 多核并行按gather索引从`token_data`中提取token的hidden states和dynamic scale，同时查表得到对应的`session_id`、`micro_batch_id`、`token_id`。
     3. 根据排序后的专家ID序列统计各专家的token数，生成`group_list`（每行包含专家ID和该专家的token数）。
 
-    其中 $Y = A \times BS \times (K+1)$，$A$ 为Attention worker数量，$BS$ 为micro batch size，$K+1$ 为topK加共享专家数。
+    其中 $Y = A \times BS \times (topK+1)$，$A$ 为Attention worker数量，$BS$ 为micro batch size，$topK+1$ 为topK加共享专家数。
 
 ## 参数说明
 
@@ -107,7 +107,7 @@
     <tr>
       <td>session_ids</td>
       <td>输出</td>
-      <td>每个输出token对应的Attention session ID，shape为 [Y]。</td>
+      <td>每个输出token对应的Attention session ID，shape为 [Y]。need_schedule=0时，session_ids取自schedule_context.ffn.session_ids_buf的查表值；need_schedule=1时，session_ids取自已就绪token所属的session下标。</td>
       <td>INT32</td>
       <td>ND</td>
     </tr>
@@ -154,7 +154,7 @@
 > 各参数（属性/输入/输出）自身的取值范围、shape 与格式约束见上文「参数说明」表；本节仅列出跨参数的全局约束。
 
 - 该接口支持图模式（GEIR）和单算子模式（aclnn）。
-- 参数M（micro batch数量，取自schedule_context.common.micro_batch_num）支持 ≤ 64。
+- 参数M（micro batch数量，取自schedule_context.common.micro_batch_num），在<term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>上支持 ≤ 64。
 - NORM模式（`need_schedule=0`）下，有效session数由schedule_context.ffn.out_num指定，取值范围为[0, session_num]：算子仅处理前out_num个session的数据，out_num为0时输出为空且`actual_token_num`为0；接收模式（`need_schedule=1`）不使用该字段。
 - 输出token数上限Y = A × BS × (topK+1)，其中A、BS、topK+1分别为max_out_shape的第1、2、3维；BS无独立硬上限（受内存限制）。
 - <term>Ascend 950PR&950DT系列产品</term>的索引与计数使用int32，在tiling阶段强制：Y = A × BS × (topK+1) ≤ 2147483647；接收模式（`need_schedule=1`）另强制A × ⌈BS × (topK+1) / 8⌉ × 8 ≤ 2147483647。
@@ -164,7 +164,7 @@
 - 在<term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>上，`group_list`仅在第一个未使用行写`[0, 0]`作为结束标记；结束标记之后各行的内容未定义，调用方不得依赖其取值。若所有专家均非空（非空专家数等于expert_num），则所有行均有效，不写结束标记，调用方读取的行数不得超过expert_num。在<term>Ascend 950PR&950DT系列产品</term>上，未使用行全部填`[0, 0]`。
 - <term>Ascend 950PR&950DT系列产品</term>上的`token_dtype=3、4、5`均支持`need_schedule=0、1`。每32个逻辑hidden state元素对应一个E8M0 scale，尾部不足32个元素时仍占一个scale；全部scale紧跟整行token数据。
 - <term>Ascend 950PR&950DT系列产品</term>上令`S=ceil(H/32)`，FP8行的有效数据为`H`字节token加`S`字节scale，FP4行为`H/2`字节token加`S`字节scale。FP4要求H为偶数，每字节低半字节存放前一个元素，高半字节存放后一个元素。`attn_to_ffn_token_size`记录源行的字节步长，可包含行尾padding。
-- <term>Ascend 950PR&950DT系列产品</term>异步接收（`need_schedule=1、sync_flag=true`）要求`layer_num>0`且整除`expert_num`，按`layer_id * (expert_num / layer_num) + expert_id`生成跨层专家号进行排序、token重排和`group_list`统计。同步接收与NORM仍使用原专家号。
+- <term>Ascend 950PR&950DT系列产品</term>异步接收（`need_schedule=1、sync_flag=true`）要求`layer_num>0`且整除`expert_num`，按`layer_id * (expert_num / layer_num) + expert_id`生成跨层专家号进行排序、token重排和`group_list`统计；其中expert_id必须小于expert_num/layer_num，超出范围的token被视为无效并不计入actual_token_num。同步接收与NORM仍使用原专家号。
 
 ## 调用说明
 
@@ -195,7 +195,7 @@ struct ScheduleContext {
   struct AttentionArea {
     uint64_t token_info_buf;        // [M, DataDesc]，DataDesc含flags[batch_size][topK+1]
     uint64_t token_info_buf_size;
-    uint64_t token_data_buf;        // [M, BS, K+1, HS]
+    uint64_t token_data_buf;        // [M, BS, topK+1, HS]
     uint64_t token_data_buf_size;
     uint32_t micro_batch_id;        // 轮询用，初始值micro_batch_num-1
     int8_t   reserve5[92];
@@ -204,7 +204,7 @@ struct ScheduleContext {
     // FFN输入区
     uint64_t token_info_buf;        // [A, M, F]，DataDesc含flag/layer_id/expert_ids
     uint64_t token_info_buf_size;
-    uint64_t token_data_buf;        // [A, M, BS, K+1, HS]
+    uint64_t token_data_buf;        // [A, M, BS, topK+1, HS]
     uint64_t token_data_buf_size;
     uint64_t polling_index;
     int8_t   reserve3[88];
@@ -215,7 +215,7 @@ struct ScheduleContext {
     uint64_t session_ids_buf_size;
     uint64_t micro_batch_ids_buf;   // [session_num]
     uint64_t micro_batch_ids_buf_size;
-    uint64_t expert_ids_buf;        // [session_num, BS, K+1]
+    uint64_t expert_ids_buf;        // [session_num, BS, topK+1]
     uint64_t expert_ids_buf_size;
     uint32_t out_num;               // 实际收齐的session个数
     int8_t   reserve4[60];
