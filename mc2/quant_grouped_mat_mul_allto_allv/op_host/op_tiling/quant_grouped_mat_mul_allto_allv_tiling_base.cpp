@@ -130,10 +130,10 @@ QuantModePair QuantGroupedMatmulAllToAllvTilingBase::GetQuantMode(const gert::Ti
     return QUANT_PAIR_ERROR;
 }
 
-// 960dt/960pr(ascend960) CCU组网白名单校验并强制算法名(gmma2av算子族gmm/quant共用):
-// 仅960dt/960pr+CCU生效, 其余机型与引擎直接放行; 查询组网flags(与算法表同一事实源)按位与匹配,
-// 仅"单层纯fullmesh 1D且rank数<=16"的组网放行并强制算法名为sole[mesh];
-// 组网查询失败或组网不满足条件时报错拦截(不静默降级), 需改用ai_cpu或调整组网。
+// 960dt/960pr(ascend960) CCU通信域校验并强制算法名(gmma2av算子族gmm/quant共用):
+// 仅960dt/960pr+CCU生效, 其余机型与引擎直接放行; 查询组网信息(与算法表同一事实源),
+// 组网形态不限(纯fullmesh 1D/纯CLOS/Mesh+CLOS混联/多层均放行), 仅"rank数<=16"的通信域放行并强制算法名为sole[mesh];
+// 组网查询失败或rank数超限时报错拦截(不静默降级), 需改用ai_cpu或调整通信域。
 bool CheckCcuFullmesh1DTopoAndForceAlgo(const char* opName, NpuArch arch, const std::string& group, uint8_t commMode,
                                         std::string& algoName)
 {
@@ -144,6 +144,7 @@ bool CheckCcuFullmesh1DTopoAndForceAlgo(const char* opName, NpuArch arch, const 
         return true;
     }
     Mc2Hcom::Mc2TopoInfo topoInfo;
+    // topoFlags仅为GetTopoFlags出参, 此处不消费(组网形态不限, 仅使用topoInfo的通信域rank数)
     uint64_t topoFlags = Mc2Hcom::TOPO_FLAG_NONE;
     if (!Mc2Hcom::Mc2CommAlgoSelector::GetTopoFlags(group.c_str(), topoInfo, topoFlags)) {
         OP_LOGE_WITHOUT_REPORT(
@@ -162,14 +163,11 @@ bool CheckCcuFullmesh1DTopoAndForceAlgo(const char* opName, NpuArch arch, const 
                     .data()}));
         return false;
     }
-    constexpr uint64_t CCU_WHITELIST_FLAGS =
-        Mc2Hcom::TOPO_FLAG_SINGLE_LEVEL | Mc2Hcom::TOPO_FLAG_L0_1DMESH | Mc2Hcom::TOPO_FLAG_L0_1DMESH_COVER;
     constexpr uint32_t CCU_MESH1D_MAX_RANK_SIZE = 16U;
-    if ((topoFlags & CCU_WHITELIST_FLAGS) != CCU_WHITELIST_FLAGS || topoInfo.userRankSize > CCU_MESH1D_MAX_RANK_SIZE) {
-        std::string reason = "CCU engine on ascend960dt/960pr requires single-level fullmesh 1D topology with rankSize "
-                             "<= 16, current userRankSize=" +
+    if (topoInfo.userRankSize > CCU_MESH1D_MAX_RANK_SIZE) {
+        std::string reason = "CCU engine on ascend960dt/960pr requires rankSize <= 16, current userRankSize=" +
                              std::to_string(topoInfo.userRankSize) +
-                             ". Please check the group topology or use ai_cpu engine.";
+                             ". Please check the group rank size or use ai_cpu engine.";
         OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(opName, "comm_mode", "ccu", reason.c_str());
         return false;
     }

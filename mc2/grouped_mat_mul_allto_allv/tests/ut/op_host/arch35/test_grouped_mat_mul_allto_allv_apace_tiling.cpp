@@ -30,8 +30,8 @@ struct TestParam {
     bool omitCommMode{false};
     std::string socVersion{"Ascend950"};
     std::string commMode{"ai_cpu"};
-    // 960dt+ccu 组网 mock 形态: default(单层Mesh+CLOS混联,白名单拦截面)/fullmesh(纯fullmesh 1D主路径)/
-    // clos(纯CLOS)/multilevel(跨机多层)/queryfail(组网查询失败)/ranksize(超rank上限>16)
+    // 960dt+ccu 组网 mock 形态: default(单层Mesh+CLOS混联)/fullmesh(纯fullmesh 1D主路径)/
+    // clos(纯CLOS)/multilevel(跨机多层)/queryfail(组网查询失败,拦截)/ranksize(超rank上限>16,拦截)
     std::string topoMock{"default"};
     uint64_t expectTilingKey{9UL};
     ge::DataType dtype{ge::DT_FLOAT16};
@@ -102,9 +102,9 @@ protected:
     }
 };
 
-// 960dt(a6)+CCU 组网白名单 mock 路由: 正向用例显式 mock 单层纯 fullmesh 1D 主路径
-// (六键显式设置, 不隐式依赖 mocker 默认值; mocker 默认为单层 Mesh+CLOS 混联, 是 960dt CCU
-// 拦截面, 正向用例不 mock 会被默认拦截); 四类拦截面负向按 topoMock 逐类构造
+// 960dt(a6)+CCU 组网 mock 路由: 正向用例显式 mock 单层纯 fullmesh 1D 主路径
+// (六键显式设置, 不隐式依赖 mocker 默认值; mocker 默认为单层 Mesh+CLOS 混联);
+// 组网形态已放开(clos/multilevel/default 均放行), 拦截面(queryfail/ranksize)按 topoMock 逐类构造
 static void ApplyCcuTopoMock(Mc2Hcom::MockValues& mockValues, const std::string& socVersion,
                              const std::string& commMode, const std::string& topoMock)
 {
@@ -122,18 +122,18 @@ static void ApplyCcuTopoMock(Mc2Hcom::MockValues& mockValues, const std::string&
     };
     if (topoMock == "fullmesh") {
         addFullmesh1DMainPath(8U);
-    } else if (topoMock == "clos") { // 拦截面①: 纯CLOS
+    } else if (topoMock == "clos") { // 放行面: 纯CLOS
         mockValues.emplace_back("l0InstTypeSet", 1ULL << COMM_TOPO_CLOS);
         mockValues.emplace_back("l0CoverTypeSet", 1ULL << COMM_TOPO_CLOS);
         mockValues.emplace_back("level0Topo", static_cast<uint64_t>(Mc2Hcom::Mc2Level0Topo::CLOS));
-    } else if (topoMock == "multilevel") { // 拦截面②: 跨机多层
+    } else if (topoMock == "multilevel") { // 放行面: 跨机多层
         addFullmesh1DMainPath(8U, 2U);
-    } else if (topoMock == "queryfail") { // 拦截面③: 组网查询失败
+    } else if (topoMock == "queryfail") { // 拦截面①: 组网查询失败
         addFullmesh1DMainPath(8U, 1U, static_cast<uint64_t>(HCCL_E_PARA));
-    } else if (topoMock == "ranksize") { // 防御面: 超rank上限(>16)
+    } else if (topoMock == "ranksize") { // 拦截面②(防御面): 超rank上限(>16)
         addFullmesh1DMainPath(32U);
     }
-    // "default": 保持默认混联形态, 即 960dt CCU 拦截面
+    // "default": 保持默认混联形态(放行面)
 }
 
 TEST_P(GroupedMatMulAlltoAllvArch35TilingTest, ShapeSize)
@@ -236,10 +236,10 @@ TEST_P(GroupedMatMulAlltoAllvArch35TilingTest, ShapeSize)
         EXPECT_EQ(tilingData->workspaceInfo.wsGmmComputeWorkspaceSize, 2048U);
     }
     (void)ErrorManager::GetInstance().GetRawErrorMessages();
-    // 960dt+ccu 白名单正向: 断言生效算法名被强制为 sole[mesh](经 Mc2CcTilingConfig 写入
-    // tilingData 的 algConfig, 覆盖 legacy 默认名 AlltoAll=level0:fullmesh;level1:pairwise)
+    // 960dt+ccu 正向(含纯CLOS/多层/混联组网放开后的放行用例): 断言生效算法名被强制为 sole[mesh](经
+    // Mc2CcTilingConfig 写入 tilingData 的 algConfig, 覆盖 legacy 默认名 AlltoAll=level0:fullmesh;level1:pairwise)
     if (testParam.status == ge::GRAPH_SUCCESS) {
-        // Mc2ExecuteTestCase 内部已 Reset mocker, 断言用的二次执行前需重新注入白名单组网 mock
+        // Mc2ExecuteTestCase 内部已 Reset mocker, 断言用的二次执行前需重新注入组网 mock
         Mc2Hcom::MC2HcomTopologyMocker::GetInstance().SetValues(hcomTopologyMockValues);
         TilingInfo tilingInfo;
         const bool tilingOk = ExecuteTiling(tilingContextPara, tilingInfo);
@@ -288,7 +288,7 @@ TEST_P(GroupedMatMulAlltoAllvArch35TilingTest, ShapeSize)
                   ((tableBytes + alignmentBytes - 1) / alignmentBytes) * alignmentBytes);
         EXPECT_EQ(workspace.wsSharedGmmComputeWorkspaceSize, 0UL);
         EXPECT_EQ(workspace.wsGmmOutputSize, (tilingParams.A * tilingParams.N1 * 2 + 511) / 512 * 512);
-        if (socVersion == "Ascend960DT" && testParam.commMode == "ccu") {
+        if ((socVersion == "Ascend960DT" || socVersion == "Ascend960PR") && testParam.commMode == "ccu") {
             const std::string rawTiling(reinterpret_cast<const char*>(tilingInfo.tilingData.get()),
                                         tilingInfo.tilingDataSize);
             EXPECT_NE(rawTiling.find("sole[mesh]"), std::string::npos)
@@ -378,7 +378,7 @@ static TestParam g_testParams[] = {
      ge::GRAPH_FAILED,
      false,
      "Ascend950"},
-    // A5 CCU: 白名单对非960dt零干预, 默认算法配置, key=1(有共享专家/无转置/CCU)
+    // A5 CCU: 通信域校验对非960dt零干预, 默认算法配置, key=1(有共享专家/无转置/CCU)
     {"Test_a5_ccu", {}, {}, {}, ge::GRAPH_SUCCESS, false, "Ascend950", "ccu", "default", 1UL},
     {"Test_a5_aicpu_4round_split",
      {{"A", "163840"}, {"BSK", "163840"}, {"BS", "81920"}, {"e", "32"}, {"epWorldSize", "2"}},
@@ -428,22 +428,22 @@ static TestParam g_testParams[] = {
      "default"},
     // A6(960dt) ai_cpu: 与A5行为一致, key=9
     {"Test_a6_aicpu_apace", {}, {}, {}, ge::GRAPH_SUCCESS, false, "Ascend960DT", "ai_cpu", "default", 9UL},
-    // A6 ccu 白名单正向: 单层纯fullmesh 1D mock放行并强制sole[mesh], key=1
+    // A6 ccu 组网形态已放开(均放行并强制sole[mesh], key=1): 单层纯fullmesh 1D/默认混联/纯CLOS/跨机多层
     {"Test_a6_ccu_fullmesh", {}, {}, {}, ge::GRAPH_SUCCESS, false, "Ascend960DT", "ccu", "fullmesh", 1UL},
-    // A6 ccu 拦截面: 默认混联/纯CLOS/跨机多层/组网查询失败/超rank上限(>16)
-    {"Test_a6_ccu_meshclos_blocked", {}, {}, {}, ge::GRAPH_FAILED, false, "Ascend960DT", "ccu", "default"},
-    {"Test_a6_ccu_clos_blocked", {}, {}, {}, ge::GRAPH_FAILED, false, "Ascend960DT", "ccu", "clos"},
-    {"Test_a6_ccu_multilevel_blocked", {}, {}, {}, ge::GRAPH_FAILED, false, "Ascend960DT", "ccu", "multilevel"},
+    {"Test_a6_ccu_meshclos_pass", {}, {}, {}, ge::GRAPH_SUCCESS, false, "Ascend960DT", "ccu", "default", 1UL},
+    {"Test_a6_ccu_clos_pass", {}, {}, {}, ge::GRAPH_SUCCESS, false, "Ascend960DT", "ccu", "clos", 1UL},
+    {"Test_a6_ccu_multilevel_pass", {}, {}, {}, ge::GRAPH_SUCCESS, false, "Ascend960DT", "ccu", "multilevel", 1UL},
+    // A6 ccu 拦截面: 组网查询失败/超rank上限(>16)
     {"Test_a6_ccu_queryfail_blocked", {}, {}, {}, ge::GRAPH_FAILED, false, "Ascend960DT", "ccu", "queryfail"},
     {"Test_a6_ccu_ranksize_blocked", {}, {}, {}, ge::GRAPH_FAILED, false, "Ascend960DT", "ccu", "ranksize"},
     // A6(960pr) 镜像 960dt: ai_cpu 与 A5 行为一致, key=9
     {"Test_a6pr_aicpu_unchanged", {}, {}, {}, ge::GRAPH_SUCCESS, false, "Ascend960PR", "ai_cpu", "default", 9UL},
-    // A6(960pr) ccu 镜像 960dt 白名单: 单层纯fullmesh 1D mock放行并强制sole[mesh], key=1
+    // A6(960pr) ccu 镜像 960dt: 组网形态已放开(均放行并强制sole[mesh], key=1)
     {"Test_a6pr_ccu_fullmesh", {}, {}, {}, ge::GRAPH_SUCCESS, false, "Ascend960PR", "ccu", "fullmesh", 1UL},
-    // A6(960pr) ccu 拦截面镜像: 默认混联/纯CLOS/跨机多层/组网查询失败/超rank上限(>16)
-    {"Test_a6pr_ccu_meshclos_blocked", {}, {}, {}, ge::GRAPH_FAILED, false, "Ascend960PR", "ccu", "default"},
-    {"Test_a6pr_ccu_clos_blocked", {}, {}, {}, ge::GRAPH_FAILED, false, "Ascend960PR", "ccu", "clos"},
-    {"Test_a6pr_ccu_multilevel_blocked", {}, {}, {}, ge::GRAPH_FAILED, false, "Ascend960PR", "ccu", "multilevel"},
+    {"Test_a6pr_ccu_meshclos_pass", {}, {}, {}, ge::GRAPH_SUCCESS, false, "Ascend960PR", "ccu", "default", 1UL},
+    {"Test_a6pr_ccu_clos_pass", {}, {}, {}, ge::GRAPH_SUCCESS, false, "Ascend960PR", "ccu", "clos", 1UL},
+    {"Test_a6pr_ccu_multilevel_pass", {}, {}, {}, ge::GRAPH_SUCCESS, false, "Ascend960PR", "ccu", "multilevel", 1UL},
+    // A6(960pr) ccu 拦截面镜像: 组网查询失败/超rank上限(>16)
     {"Test_a6pr_ccu_queryfail_blocked", {}, {}, {}, ge::GRAPH_FAILED, false, "Ascend960PR", "ccu", "queryfail"},
     {"Test_a6pr_ccu_ranksize_blocked", {}, {}, {}, ge::GRAPH_FAILED, false, "Ascend960PR", "ccu", "ranksize"},
 };

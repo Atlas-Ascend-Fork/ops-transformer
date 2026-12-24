@@ -31,8 +31,8 @@ static const std::string OP_NAME = "AlltoAllMatmul";
 struct AlltoAllMatmulCompileInfo {
 } compileInfo;
 
-// 960dt(a6)+CCU 白名单正向 mock 模板: 单层纯 fullmesh 1D 主路径(六键显式设置, 不隐式依赖 mocker 默认值;
-// mocker 默认为单层 Mesh+CLOS 混联, 是 960dt CCU 拦截面, 正向用例不 mock 会被默认拦截)
+// 960dt(a6)+CCU 组网 mock 模板: 单层纯 fullmesh 1D 主路径(六键显式设置, 不隐式依赖 mocker 默认值;
+// mocker 默认为单层 Mesh+CLOS 混联)
 static void SetFullmesh1DMainPathMock(uint64_t userRankSize)
 {
     auto& mocker = Mc2Hcom::MC2HcomTopologyMocker::GetInstance();
@@ -103,19 +103,18 @@ TEST_P(AlltoAllMatmulArch35TilingTest, param)
                                            static_cast<uint64_t>(param.worldSize);
         Mc2Hcom::MC2HcomTopologyMocker::GetInstance().SetValue("rankNum", groupRankSize);
     }
-    // 960dt+CCU 组网白名单 mock 路由: 正向用例显式 mock 单层纯 fullmesh 1D 主路径; 四类拦截面负向
-    // 按用例名逐类构造(meshclos 为 mocker 默认形态零设置)
+    // 960dt+CCU 组网 mock 路由: 纯CLOS/跨机多层放行用例按用例名逐类构造(组网形态已放开, 均放行并强制
+    // sole[mesh]); 其余正向用例显式 mock 单层纯 fullmesh 1D 主路径; 组网查询失败/超rank上限负向
+    // 按用例名逐类构造(meshclos 用 mocker 默认形态零设置)
     if ((param.soc == "9201" || param.soc == "9202") && param.commMode == "ccu" &&
-        param.expectResult == ge::GRAPH_SUCCESS) {
-        SetFullmesh1DMainPathMock(8U);
-    } else if ((param.soc == "9201" || param.soc == "9202") && param.commMode == "ccu" &&
-               param.case_name.find("_clos_blocked") != std::string::npos) { // 拦截面：纯CLOS
+        param.case_name.find("_clos_pass") != std::string::npos) { // 放行面：纯CLOS
         auto& mocker = Mc2Hcom::MC2HcomTopologyMocker::GetInstance();
         mocker.SetValue("l0InstTypeSet", 1ULL << COMM_TOPO_CLOS);
         mocker.SetValue("l0CoverTypeSet", 1ULL << COMM_TOPO_CLOS);
         mocker.SetValue("level0Topo", static_cast<uint64_t>(Mc2Hcom::Mc2Level0Topo::CLOS));
+        mocker.SetValue("userRankSize", 8U);
     } else if ((param.soc == "9201" || param.soc == "9202") && param.commMode == "ccu" &&
-               param.case_name.find("_multilevel_blocked") != std::string::npos) { // 拦截面：跨机多层
+               param.case_name.find("_multilevel_pass") != std::string::npos) { // 放行面：跨机多层
         SetFullmesh1DMainPathMock(8U);
         Mc2Hcom::MC2HcomTopologyMocker::GetInstance().SetValue("topoLevelNums", 2U);
     } else if ((param.soc == "9201" || param.soc == "9202") && param.commMode == "ccu" &&
@@ -125,15 +124,18 @@ TEST_P(AlltoAllMatmulArch35TilingTest, param)
     } else if ((param.soc == "9201" || param.soc == "9202") && param.commMode == "ccu" &&
                param.case_name.find("_ranksize_blocked") != std::string::npos) { // 防御面：超rank上限（>16）
         SetFullmesh1DMainPathMock(32U);
+    } else if ((param.soc == "9201" || param.soc == "9202") && param.commMode == "ccu" &&
+               param.expectResult == ge::GRAPH_SUCCESS) {
+        SetFullmesh1DMainPathMock(8U);
     } else if ((param.soc == "9201" || param.soc == "9202") && param.commMode == "ai_cpu" &&
                param.case_name.find("fullmesh_mock") != std::string::npos) {
-        // 默认回归: AICPU 在白名单组网下行为一致（白名单函数引擎前置过滤零干预）
+        // 默认回归: AICPU 在 fullmesh 1D 组网下行为一致（校验函数引擎前置过滤零干预）
         SetFullmesh1DMainPathMock(8U);
     }
     ExecuteTestCase(tilingContextPara, param.expectResult, param.expectTilingKey, param.expectTilingData,
                     param.expectWorkspaces, param.mc2TilingDataReservedLen);
-    // 960dt+ccu 白名单正向: 断言生效算法名被强制为 sole[mesh](经 Mc2CcTilingConfigBuilder 写入
-    // tilingData 的 mc2CcTiling.algConfig, 覆盖算法表兜底 legacy 默认名)
+    // 960dt+ccu 正向(含纯CLOS/多层组网放开后的放行用例): 断言生效算法名被强制为 sole[mesh](经
+    // Mc2CcTilingConfigBuilder 写入 tilingData 的 mc2CcTiling.algConfig, 覆盖算法表兜底 legacy 默认名)
     if ((param.soc == "9201" || param.soc == "9202") && param.commMode == "ccu" &&
         param.expectResult == ge::GRAPH_SUCCESS) {
         TilingInfo tilingInfo;

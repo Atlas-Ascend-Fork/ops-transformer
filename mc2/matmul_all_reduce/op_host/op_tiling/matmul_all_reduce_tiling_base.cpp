@@ -1696,11 +1696,14 @@ bool MatmulAllReduceTilingBase::SetA6CcuAlgo(const char* group, AscendC::Mc2CcTi
     }
     constexpr uint64_t ccuRequiredTopoFlags =
         Mc2Hcom::TOPO_FLAG_SINGLE_LEVEL | Mc2Hcom::TOPO_FLAG_L0_1DMESH | Mc2Hcom::TOPO_FLAG_L0_1DMESH_COVER;
-    if ((topoFlags & ccuRequiredTopoFlags) != ccuRequiredTopoFlags) {
+    // 【A6】CLOS组网放行：CLOS实例覆盖L0全部rank即可（涵盖纯CLOS与Mesh+CLOS混联），
+    // 算法名sole[mesh]由HCCL按组网形态自动解析，ai_cpu/ccu两引擎通用
+    constexpr uint64_t ccuClosCoverFlag = Mc2Hcom::TOPO_FLAG_L0_CLOS_COVER;
+    if ((topoFlags & ccuRequiredTopoFlags) != ccuRequiredTopoFlags && (topoFlags & ccuClosCoverFlag) == 0) {
         std::ostringstream reason;
-        reason << "CCU on ascend960dt/ascend960pr requires a single-level topology with a covering L0 1D mesh. "
+        reason << "CCU on ascend960dt/ascend960pr requires a covering L0 1D mesh or CLOS topology. "
                << "Group=" << group << ", topoLevelNums=" << topoInfo.topoLevelNums << ", l0InstTypeSet=0x" << std::hex
-               << topoInfo.l0InstTypeSet << ", l0CoverTypeSet=0x" << topoInfo.l0CoverTypeSet
+               << topoInfo.l0InstTypeSet << ", l0CoverTypeSet=0x" << std::hex << topoInfo.l0CoverTypeSet
                << ". Please use ai_cpu or check the group topology.";
         OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(opName_, "comm_mode", "ccu", reason.str().c_str());
         return false;

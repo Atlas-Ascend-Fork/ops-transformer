@@ -1064,7 +1064,7 @@ ge::graphStatus QuantGroupedMatmulAllToAllvTilingCommon::SetHcclTiling()
         hcclCcTilingConfig.SetCommEngine(Mc2Comm::ENGINE_CCU_SCHED);
         if (ascendcPlatform.GetCurNpuArch() == Ops::Base::DAV_9201 ||
             ascendcPlatform.GetCurNpuArch() == Ops::Base::DAV_9202) {
-            // 960dt/960pr CCU: 组网白名单校验(仅单层纯fullmesh 1D放行)并强制算法名sole[mesh](见函数注释)
+            // 960dt/960pr CCU: 通信域校验(组网形态不限, rankSize不超过16放行)并强制算法名sole[mesh](见函数注释)
             std::string algoName = alltoAllvConfig;
             OP_TILING_CHECK(
                 !CheckCcuFullmesh1DTopoAndForceAlgo(opName_, ascendcPlatform.GetCurNpuArch(), groupEpPtr,

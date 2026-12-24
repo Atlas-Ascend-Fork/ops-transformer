@@ -53,9 +53,9 @@ protected:
     }
 };
 
-// 960dt(a6)+CCU 组网白名单 mock 路由: 正向用例显式 mock 单层纯 fullmesh 1D 主路径
-// (六键显式设置, 不隐式依赖 mocker 默认值; mocker 默认为单层 Mesh+CLOS 混联, 是 960dt CCU
-// 拦截面, 正向用例不 mock 会被默认拦截); 拦截面及边界用例按用例名逐类构造
+// 960dt(a6)+CCU 组网 mock 路由: 正向用例显式 mock 单层纯 fullmesh 1D 主路径
+// (六键显式设置, 不隐式依赖 mocker 默认值; mocker 默认为单层 Mesh+CLOS 混联);
+// 纯CLOS/跨机多层放行用例与组网查询失败/rank上限边界负向按用例名逐类构造
 static Mc2Hcom::MockValues BuildHcomTopologyMockValues(const QuantGmmAlltoAllvTilingUtParam& param)
 {
     Mc2Hcom::MockValues mockValues{{"rankNum", 8}};
@@ -73,25 +73,25 @@ static Mc2Hcom::MockValues BuildHcomTopologyMockValues(const QuantGmmAlltoAllvTi
     };
     const auto& caseName = param.case_name;
     if (param.commMode == "ccu") {
-        if (caseName.find("_clos_blocked") != std::string::npos) { // 拦截面①: 纯CLOS
+        if (caseName.find("_clos_pass") != std::string::npos) { // 放行面: 纯CLOS
             mockValues.emplace_back("l0InstTypeSet", 1ULL << COMM_TOPO_CLOS);
             mockValues.emplace_back("l0CoverTypeSet", 1ULL << COMM_TOPO_CLOS);
             mockValues.emplace_back("level0Topo", static_cast<uint64_t>(Mc2Hcom::Mc2Level0Topo::CLOS));
-        } else if (caseName.find("_multilevel_blocked") != std::string::npos) { // 拦截面②: 跨机多层
+        } else if (caseName.find("_multilevel_pass") != std::string::npos) { // 放行面: 跨机多层
             addFullmesh1DMainPath(8U, 2U);
-        } else if (caseName.find("_queryfail_blocked") != std::string::npos) { // 拦截面③: 组网查询失败
+        } else if (caseName.find("_queryfail_blocked") != std::string::npos) { // 拦截面①: 组网查询失败
             addFullmesh1DMainPath(8U, 1U, static_cast<uint64_t>(HCCL_E_PARA));
         } else if (caseName.find("_rank16_pass") != std::string::npos) { // 放行边界: rankSize恰为16
             addFullmesh1DMainPath(16U);
         } else if (caseName.find("_rank17_blocked") != std::string::npos) { // 拦截边界: rankSize超1(17>16)
             addFullmesh1DMainPath(17U);
-        } else if (caseName.find("_ranksize_blocked") != std::string::npos) { // 拦截面④: 超rank上限(>16)
+        } else if (caseName.find("_ranksize_blocked") != std::string::npos) { // 拦截面②: 超rank上限(>16)
             addFullmesh1DMainPath(32U);
         } else if (caseName.find("fullmesh_mock") != std::string::npos || param.expectResult == ge::GRAPH_SUCCESS) {
-            addFullmesh1DMainPath(8U); // 白名单正向主路径; meshclos 拦截面用默认混联零设置
+            addFullmesh1DMainPath(8U); // 正向主路径; meshclos 放行面用默认混联零设置
         }
     } else if (param.commMode == "ai_cpu" && caseName.find("fullmesh_mock") != std::string::npos) {
-        // 默认回归: AICPU 在白名单组网下行为一致(白名单函数引擎前置过滤零干预)
+        // 默认回归: AICPU 在 fullmesh 1D 组网下行为一致(校验函数引擎前置过滤零干预)
         addFullmesh1DMainPath(8U);
     }
     return mockValues;
@@ -318,11 +318,11 @@ TEST_P(QuantGmmAlltoAllvTilingTest, test_grouped_quant_mat_mul_allto_allv_tiling
             EXPECT_EQ(tilingData->taskTilingInfo.totalLoopCount, 4U);
         }
     }
-    // 960dt/960pr+ccu 白名单正向: 断言生效算法名被强制为 sole[mesh](经 Mc2CcTilingConfig 写入
-    // tilingData 的 algConfig, 覆盖 legacy 默认名 AlltoAll=level0:fullmesh;level1:pairwise)
+    // 960dt/960pr+ccu 正向(含纯CLOS/多层组网放开后的放行用例): 断言生效算法名被强制为 sole[mesh](经
+    // Mc2CcTilingConfig 写入 tilingData 的 algConfig, 覆盖 legacy 默认名 AlltoAll=level0:fullmesh;level1:pairwise)
     if ((param.soc == "9201" || param.soc == "9202") && param.commMode == "ccu" &&
         param.expectResult == ge::GRAPH_SUCCESS) {
-        // Mc2ExecuteTestCase 内部已 Reset mocker, 断言用的二次执行前需重新注入白名单组网 mock
+        // Mc2ExecuteTestCase 内部已 Reset mocker, 断言用的二次执行前需重新注入组网 mock
         Mc2Hcom::MC2HcomTopologyMocker::GetInstance().SetValues(hcomTopologyMockValues);
         TilingInfo tilingInfo;
         const bool tilingOk = ExecuteTiling(tilingContextPara, tilingInfo);

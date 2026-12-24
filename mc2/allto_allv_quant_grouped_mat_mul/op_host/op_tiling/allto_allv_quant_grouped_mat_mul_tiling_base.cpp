@@ -760,7 +760,7 @@ ge::graphStatus AlltoAllvQuantGmmTilingBase::CheckFormat()
     return ge::GRAPH_SUCCESS;
 }
 
-// 960dt/960pr CCU组网白名单校验并强制算法名(alltoallvgmm算子族共用)
+// 960dt/960pr CCU通信域校验并强制算法名(alltoallvgmm算子族共用, 组网形态不限)
 bool CheckCcuFullmesh1DTopoAndForceAlgo(const gert::TilingContext* context, const std::string& group,
                                         uint8_t commEngine, const std::string& defaultAlgoName,
                                         AscendC::Mc2CcTilingConfig& hcclCcTilingConfig)
@@ -768,7 +768,7 @@ bool CheckCcuFullmesh1DTopoAndForceAlgo(const gert::TilingContext* context, cons
     const char* opName = context->GetNodeName();
     auto platformInfo = context->GetPlatformInfo();
     platform_ascendc::PlatformAscendC ascendcPlatform(platformInfo);
-    // 步骤① 机型直接判断: 仅960dt(DAV_9201)/960pr(DAV_9202)走组网白名单, 其余机型(950等)不干预
+    // 步骤① 机型直接判断: 仅960dt(DAV_9201)/960pr(DAV_9202)走CCU通信域校验, 其余机型(950等)不干预
     if (ascendcPlatform.GetCurNpuArch() != Ops::Base::DAV_9201 &&
         ascendcPlatform.GetCurNpuArch() != Ops::Base::DAV_9202) {
         return true;
@@ -777,9 +777,9 @@ bool CheckCcuFullmesh1DTopoAndForceAlgo(const gert::TilingContext* context, cons
     if (commEngine != Mc2Comm::ENGINE_CCU_SCHED) {
         return true;
     }
-    // 步骤③ 白名单判定: 直接调用Mc2CommAlgoSelector的GetTopoFlags(与算法表匹配同一事实源,
-    // 单次查询装配+拼flag), flag按位与匹配——纯fullmesh 1D = SINGLE_LEVEL + 1DMESH存在 + 1DMESH覆盖
-    // (混联/纯CLOS天然缺位不命中); 降级推导结果由flag拼接统一处理, 无需区分主/降级路径
+    // 步骤③ 通信域校验: 直接调用Mc2CommAlgoSelector的GetTopoFlags(与算法表匹配同一事实源,
+    // 单次查询装配+拼flag), 组网形态不限(纯fullmesh 1D/纯CLOS/Mesh+CLOS混联/多层均放行), 仅校验rank上限;
+    // topoFlags仅为GetTopoFlags出参, 此处不消费
     Mc2Hcom::Mc2TopoInfo topoInfo;
     uint64_t topoFlags = Mc2Hcom::TOPO_FLAG_NONE;
     if (!Mc2Hcom::Mc2CommAlgoSelector::GetTopoFlags(group.c_str(), topoInfo, topoFlags)) {
@@ -798,18 +798,15 @@ bool CheckCcuFullmesh1DTopoAndForceAlgo(const gert::TilingContext* context, cons
                             .data()}));
         return false;
     }
-    constexpr uint64_t CCU_WHITELIST_FLAGS =
-        Mc2Hcom::TOPO_FLAG_SINGLE_LEVEL | Mc2Hcom::TOPO_FLAG_L0_1DMESH | Mc2Hcom::TOPO_FLAG_L0_1DMESH_COVER;
     constexpr uint32_t CCU_MESH1D_MAX_RANK_SIZE = 16U;
-    if ((topoFlags & CCU_WHITELIST_FLAGS) != CCU_WHITELIST_FLAGS || topoInfo.userRankSize > CCU_MESH1D_MAX_RANK_SIZE) {
+    if (topoInfo.userRankSize > CCU_MESH1D_MAX_RANK_SIZE) {
         std::string reason =
-            "CCU engine on ascend960dt/ascend960pr is not allowed (requires single-level pure fullmesh 1D "
-            "topology within rankSize <= 16), userRankSize=" +
-            std::to_string(topoInfo.userRankSize) + ". Please use ai_cpu engine or check the group topology.";
+            "CCU engine on ascend960dt/ascend960pr is not allowed (requires rankSize <= 16), userRankSize=" +
+            std::to_string(topoInfo.userRankSize) + ". Please use ai_cpu engine or check the group rank size.";
         OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(opName, "comm_mode", "ccu", reason.c_str());
         return false;
     }
-    // 白名单通过: 强制算法名为sole[mesh], 不信任调用方传入的legacy算法名/后续表结果一律覆盖
+    // 校验通过: 强制算法名为sole[mesh], 不信任调用方传入的legacy算法名/后续表结果一律覆盖
     constexpr char CCU_MESH1D_ALGO_NAME[] = "sole[mesh]";
     if (defaultAlgoName != CCU_MESH1D_ALGO_NAME) {
         OP_LOGI(opName, "Force AlltoAll algoName from [%s] to [%s] for CCU engine on ascend960dt/ascend960pr.",
