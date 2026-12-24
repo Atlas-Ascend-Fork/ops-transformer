@@ -126,7 +126,6 @@ def write_neg_inf_vf(tile):
 def process_reduce_max_vf(
     dst_tile, qk_tile, weight_tile, max_tile, n1_dim, s2_size, row_heads, max_off
 ):
-    # lo/hi split retained (A6 64-lane VF); unroll-4 + tree for ILP
     preg_all = vf.create_mask(pattern=pl.MaskPattern.ALL, dtype=pl.DT_FP32)
     lo_size = pl.min(s2_size, 64)
     hi_size = pl.max(s2_size - 64, 0)
@@ -135,10 +134,10 @@ def process_reduce_max_vf(
 
     vreg_sum_lo = vf.full(0, dtype=pl.DT_FP32)
     vreg_sum_hi = vf.full(0, dtype=pl.DT_FP32)
-    vreg_sum_lo1 = vf.full(0, dtype=pl.DT_FP32)
-    vreg_sum_hi1 = vf.full(0, dtype=pl.DT_FP32)
 
-    unroll = 4
+    # Match arch35's eight-head reduction order for both 64-lane halves.
+    # Consume each pair before loading the next to limit live registers.
+    unroll = 8
     n1_main = n1_dim // unroll * unroll
 
     for m in pl.range(0, n1_main, unroll):
@@ -147,49 +146,104 @@ def process_reduce_max_vf(
         )
         vreg_x0 = vf.load_align(qk_tile, (row_heads + m + 0) * TKV)
         vreg_relu0 = vf.relu(vreg_x0, preg_lo)
-        vreg_sum_lo = vf.mul_add_dst_acc(vreg_sum_lo, vreg_relu0, vreg_w0, preg_lo)
+        vreg_mul0 = vf.mul(vreg_relu0, vreg_w0, preg_lo)
         vreg_x0h = vf.load_align(qk_tile, (row_heads + m + 0) * TKV + 64)
         vreg_relu0h = vf.relu(vreg_x0h, preg_hi)
-        vreg_sum_hi = vf.mul_add_dst_acc(vreg_sum_hi, vreg_relu0h, vreg_w0, preg_hi)
+        vreg_mul0h = vf.mul(vreg_relu0h, vreg_w0, preg_hi)
+        vreg_w7 = vf.load_align(
+            weight_tile, row_heads + m + 7, dist=pl.LoadDist.BRC_B32
+        )
+        vreg_x7 = vf.load_align(qk_tile, (row_heads + m + 7) * TKV)
+        vreg_relu7 = vf.relu(vreg_x7, preg_lo)
+        vreg_mul7 = vf.mul(vreg_relu7, vreg_w7, preg_lo)
+        vreg_x7h = vf.load_align(qk_tile, (row_heads + m + 7) * TKV + 64)
+        vreg_relu7h = vf.relu(vreg_x7h, preg_hi)
+        vreg_mul7h = vf.mul(vreg_relu7h, vreg_w7, preg_hi)
+        vreg_sum07 = vf.add(vreg_mul0, vreg_mul7, preg_lo)
+        vreg_sum07h = vf.add(vreg_mul0h, vreg_mul7h, preg_hi)
+
         vreg_w1 = vf.load_align(
             weight_tile, row_heads + m + 1, dist=pl.LoadDist.BRC_B32
         )
         vreg_x1 = vf.load_align(qk_tile, (row_heads + m + 1) * TKV)
         vreg_relu1 = vf.relu(vreg_x1, preg_lo)
-        vreg_sum_lo1 = vf.mul_add_dst_acc(vreg_sum_lo1, vreg_relu1, vreg_w1, preg_lo)
+        vreg_mul1 = vf.mul(vreg_relu1, vreg_w1, preg_lo)
         vreg_x1h = vf.load_align(qk_tile, (row_heads + m + 1) * TKV + 64)
         vreg_relu1h = vf.relu(vreg_x1h, preg_hi)
-        vreg_sum_hi1 = vf.mul_add_dst_acc(vreg_sum_hi1, vreg_relu1h, vreg_w1, preg_hi)
+        vreg_mul1h = vf.mul(vreg_relu1h, vreg_w1, preg_hi)
+        vreg_w6 = vf.load_align(
+            weight_tile, row_heads + m + 6, dist=pl.LoadDist.BRC_B32
+        )
+        vreg_x6 = vf.load_align(qk_tile, (row_heads + m + 6) * TKV)
+        vreg_relu6 = vf.relu(vreg_x6, preg_lo)
+        vreg_mul6 = vf.mul(vreg_relu6, vreg_w6, preg_lo)
+        vreg_x6h = vf.load_align(qk_tile, (row_heads + m + 6) * TKV + 64)
+        vreg_relu6h = vf.relu(vreg_x6h, preg_hi)
+        vreg_mul6h = vf.mul(vreg_relu6h, vreg_w6, preg_hi)
+        vreg_sum16 = vf.add(vreg_mul1, vreg_mul6, preg_lo)
+        vreg_sum16h = vf.add(vreg_mul1h, vreg_mul6h, preg_hi)
+        vreg_sum0716 = vf.add(vreg_sum07, vreg_sum16, preg_lo)
+        vreg_sum0716h = vf.add(vreg_sum07h, vreg_sum16h, preg_hi)
+
         vreg_w2 = vf.load_align(
             weight_tile, row_heads + m + 2, dist=pl.LoadDist.BRC_B32
         )
         vreg_x2 = vf.load_align(qk_tile, (row_heads + m + 2) * TKV)
         vreg_relu2 = vf.relu(vreg_x2, preg_lo)
-        vreg_sum_lo = vf.mul_add_dst_acc(vreg_sum_lo, vreg_relu2, vreg_w2, preg_lo)
+        vreg_mul2 = vf.mul(vreg_relu2, vreg_w2, preg_lo)
         vreg_x2h = vf.load_align(qk_tile, (row_heads + m + 2) * TKV + 64)
         vreg_relu2h = vf.relu(vreg_x2h, preg_hi)
-        vreg_sum_hi = vf.mul_add_dst_acc(vreg_sum_hi, vreg_relu2h, vreg_w2, preg_hi)
+        vreg_mul2h = vf.mul(vreg_relu2h, vreg_w2, preg_hi)
+        vreg_w5 = vf.load_align(
+            weight_tile, row_heads + m + 5, dist=pl.LoadDist.BRC_B32
+        )
+        vreg_x5 = vf.load_align(qk_tile, (row_heads + m + 5) * TKV)
+        vreg_relu5 = vf.relu(vreg_x5, preg_lo)
+        vreg_mul5 = vf.mul(vreg_relu5, vreg_w5, preg_lo)
+        vreg_x5h = vf.load_align(qk_tile, (row_heads + m + 5) * TKV + 64)
+        vreg_relu5h = vf.relu(vreg_x5h, preg_hi)
+        vreg_mul5h = vf.mul(vreg_relu5h, vreg_w5, preg_hi)
+        vreg_sum25 = vf.add(vreg_mul2, vreg_mul5, preg_lo)
+        vreg_sum25h = vf.add(vreg_mul2h, vreg_mul5h, preg_hi)
+
         vreg_w3 = vf.load_align(
             weight_tile, row_heads + m + 3, dist=pl.LoadDist.BRC_B32
         )
         vreg_x3 = vf.load_align(qk_tile, (row_heads + m + 3) * TKV)
         vreg_relu3 = vf.relu(vreg_x3, preg_lo)
-        vreg_sum_lo1 = vf.mul_add_dst_acc(vreg_sum_lo1, vreg_relu3, vreg_w3, preg_lo)
+        vreg_mul3 = vf.mul(vreg_relu3, vreg_w3, preg_lo)
         vreg_x3h = vf.load_align(qk_tile, (row_heads + m + 3) * TKV + 64)
         vreg_relu3h = vf.relu(vreg_x3h, preg_hi)
-        vreg_sum_hi1 = vf.mul_add_dst_acc(vreg_sum_hi1, vreg_relu3h, vreg_w3, preg_hi)
+        vreg_mul3h = vf.mul(vreg_relu3h, vreg_w3, preg_hi)
+        vreg_w4 = vf.load_align(
+            weight_tile, row_heads + m + 4, dist=pl.LoadDist.BRC_B32
+        )
+        vreg_x4 = vf.load_align(qk_tile, (row_heads + m + 4) * TKV)
+        vreg_relu4 = vf.relu(vreg_x4, preg_lo)
+        vreg_mul4 = vf.mul(vreg_relu4, vreg_w4, preg_lo)
+        vreg_x4h = vf.load_align(qk_tile, (row_heads + m + 4) * TKV + 64)
+        vreg_relu4h = vf.relu(vreg_x4h, preg_hi)
+        vreg_mul4h = vf.mul(vreg_relu4h, vreg_w4, preg_hi)
+        vreg_sum34 = vf.add(vreg_mul3, vreg_mul4, preg_lo)
+        vreg_sum34h = vf.add(vreg_mul3h, vreg_mul4h, preg_hi)
+        vreg_sum2534 = vf.add(vreg_sum25, vreg_sum34, preg_lo)
+        vreg_sum2534h = vf.add(vreg_sum25h, vreg_sum34h, preg_hi)
+
+        vreg_sum_tmp_lo = vf.add(vreg_sum0716, vreg_sum2534, preg_lo)
+        vreg_sum_tmp_hi = vf.add(vreg_sum0716h, vreg_sum2534h, preg_hi)
+        vreg_sum_lo = vf.add(vreg_sum_lo, vreg_sum_tmp_lo, preg_lo)
+        vreg_sum_hi = vf.add(vreg_sum_hi, vreg_sum_tmp_hi, preg_hi)
 
     for m in pl.range(n1_main, n1_dim):
         vreg_w = vf.load_align(weight_tile, row_heads + m, dist=pl.LoadDist.BRC_B32)
         vreg_x = vf.load_align(qk_tile, (row_heads + m) * TKV)
         vreg_relu = vf.relu(vreg_x, preg_lo)
-        vreg_sum_lo = vf.mul_add_dst_acc(vreg_sum_lo, vreg_relu, vreg_w, preg_lo)
+        vreg_mul = vf.mul(vreg_relu, vreg_w, preg_lo)
         vreg_xh = vf.load_align(qk_tile, (row_heads + m) * TKV + 64)
         vreg_reluh = vf.relu(vreg_xh, preg_hi)
-        vreg_sum_hi = vf.mul_add_dst_acc(vreg_sum_hi, vreg_reluh, vreg_w, preg_hi)
-
-    vreg_sum_lo = vf.add(vreg_sum_lo, vreg_sum_lo1, preg_lo)
-    vreg_sum_hi = vf.add(vreg_sum_hi, vreg_sum_hi1, preg_hi)
+        vreg_mulh = vf.mul(vreg_reluh, vreg_w, preg_hi)
+        vreg_sum_lo = vf.add(vreg_sum_lo, vreg_mul, preg_lo)
+        vreg_sum_hi = vf.add(vreg_sum_hi, vreg_mulh, preg_hi)
 
     preg_max = vf.update_mask(1, dtype=pl.DT_FP32)
     vreg_reduce_max = vf.reduce_max(
@@ -930,7 +984,7 @@ def dense_lightning_indexer_softmax_lse_v2_inner(
                         pl.system.bar_all()
                     else:
                         lse_slice = lse_vec_tile[0:1, 0:]
-                        write_scalar_vf(lse_slice, 0)
+                        write_neg_inf_vf(lse_slice)
                         pl.set_validshape(lse_slice, [1, 1])
                         pl.store(lse_out, lse_slice, [prev_q_offset + r, 0])
                         pl.system.bar_all()
@@ -938,7 +992,7 @@ def dense_lightning_indexer_softmax_lse_v2_inner(
             elif j > 0 and use_sched_table != 1:
                 lse_vec_tile = lse_vec.next()
                 lse_slice = lse_vec_tile[0:1, 0:]
-                write_scalar_vf(lse_slice, 0)
+                write_neg_inf_vf(lse_slice)
                 pl.set_validshape(lse_slice, [1, 1])
                 pl.store(lse_out, lse_slice, [prev_q_offset, 0])
                 pl.system.bar_all()

@@ -220,21 +220,14 @@ inline bool DenseLightningIndexerSoftmaxLseV2MetadataCpuKernel::BuildMetadataArc
                                   cost});
             }
         }
-        const int64_t rowEnd = (layoutType_ == DliLayout::TND) ? qUsed : s1Size_;
+        // Only used queries with no visible keys need an empty LSE write. Leave padding untouched.
         const int64_t zeroCap = rHeadCap > 0 ? rHeadCap : 1;
-        auto pushZeroBlocks = [&](int64_t startRow, int64_t endRow) {
-            for (int64_t start = startRow; start < endRow; start += zeroCap) {
-                int64_t rows = endRow - start;
-                if (rows > zeroCap) {
-                    rows = zeroCap;
-                }
-                blocks.push_back({static_cast<int32_t>(qBase + start), static_cast<int32_t>(kBase),
-                                  static_cast<int32_t>(rows), 0, 0, static_cast<int32_t>((qBase + start) * numHeadsQ_),
-                                  1, 0});
-            }
-        };
-        pushZeroBlocks(0, validStart);
-        pushZeroBlocks(qUsed, rowEnd);
+        for (int64_t start = 0; start < validStart; start += zeroCap) {
+            const int64_t rows = std::min(zeroCap, validStart - start);
+            blocks.push_back({static_cast<int32_t>(qBase + start), static_cast<int32_t>(kBase),
+                              static_cast<int32_t>(rows), 0, 0, static_cast<int32_t>((qBase + start) * numHeadsQ_), 1,
+                              0});
+        }
     }
 
     if (blocks.empty()) {
