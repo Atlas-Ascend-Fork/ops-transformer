@@ -515,7 +515,12 @@ The following sample code is for reference only. For details about the compilati
     CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclrtMalloc failed. ERROR: %d\n", ret); return ret);
     // Call aclrtMemcpy to copy host data to device memory.
     ret = aclrtMemcpy(*deviceAddr, size, hostData.data(), size, ACL_MEMCPY_HOST_TO_DEVICE);
-    CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclrtMemcpy failed. ERROR: %d\n", ret); return ret);
+    if (ret != ACL_SUCCESS) {
+      LOG_PRINT("aclrtMemcpy failed. ERROR: %d\n", ret);
+      aclrtFree(*deviceAddr);
+      *deviceAddr = nullptr;
+      return ret;
+    }
 
     // Calculate the strides of the contiguous tensor.
     std::vector<int64_t> strides(shape.size(), 1);
@@ -526,6 +531,12 @@ The following sample code is for reference only. For details about the compilati
     // Call the aclCreateTensor API to create an aclTensor.
     *tensor = aclCreateTensor(shape.data(), shape.size(), dataType, strides.data(), 0, format,
                               shape.data(), shape.size(), *deviceAddr);
+    if (*tensor == nullptr) {
+      LOG_PRINT("aclCreateTensor failed.\n");
+      aclrtFree(*deviceAddr);
+      *deviceAddr = nullptr;
+      return -1;
+    }
     return 0;
   }
 
