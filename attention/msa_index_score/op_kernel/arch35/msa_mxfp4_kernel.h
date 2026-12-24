@@ -111,13 +111,13 @@ public:
     __aicore__ inline void ProcessFp4()
     {
         if constexpr (ENABLE_TOPK && MSA_A5_USE_C2UB) {
-            // Reuse the prefill row-max staging path for large, unboosted paged workloads.
+            // Reuse the prefill row-max staging path for large paged workloads with at most one local page.
             if (tiling_->queryLayout == MSA_QUERY_LAYOUT_TND && tiling_->keyLayout == MSA_KEY_LAYOUT_BBND &&
                 tiling_->returnChoice == MSA_RETURN_INDICES && tiling_->topk == MSA_TOPK_DEFAULT &&
                 tiling_->sparseMode == MSA_SPARSE_MODE_RIGHT_DOWN && tiling_->headDim == MSA_K_TILE &&
                 tiling_->pageSize == MSA_BLOCK_SIZE && tiling_->compressFactor == 1U && tiling_->numQHeads == 1U &&
                 tiling_->numKvHeads == 1U && tiling_->kvChunks == 1U && tiling_->initBlocks == 0U &&
-                tiling_->localBlocks == 0U &&
+                (tiling_->localBlocks == 0U || (MSA_PACKED_PREFILL && tiling_->localBlocks == 1U)) &&
                 tiling_->totalQ >= static_cast<uint64_t>(tiling_->batch) * MSA_BLOCK_SIZE &&
                 tiling_->mxFp4WideN == 0U) {
                 if (CanUseWidePrefill()) {
@@ -131,7 +131,8 @@ public:
         if (tiling_->mxFp4WideN != 0U) {
             if constexpr (ENABLE_TOPK && MSA_A5_USE_C2UB) {
                 // Retain the original wide score path beyond the encoded column range.
-                if (tiling_->strideOutToken > MSA_MXFP4_RANK_PAGES && CanUseMultiHeadWindow()) {
+                if ((tiling_->strideOutToken > MSA_MXFP4_RANK_PAGES && CanUseMultiHeadWindow()) ||
+                    CanRankCausalDecode()) {
                     Run<false, true, false, false, false, 2U * MSA_M_ALIGN>();
                     return;
                 }
@@ -204,6 +205,24 @@ private:
         return true;
     }
 
+    __aicore__ inline bool HasCausalStarts(const AscendC::GlobalTensor<int32_t>& prefix,
+                                           const AscendC::GlobalTensor<int32_t>& lengths)
+    {
+        if (startLoc_ == nullptr) {
+            return false;
+        }
+        AscendC::GlobalTensor<int32_t> starts;
+        starts.SetGlobalBuffer(reinterpret_cast<__gm__ int32_t*>(startLoc_));
+        for (uint32_t b = 0U; b < tiling_->batch; ++b) {
+            const int64_t queryLength = static_cast<int64_t>(prefix.GetValue(b + 1U)) - prefix.GetValue(b);
+            const int64_t history = lengths.GetValue(b) - queryLength;
+            if (history < 0 || starts.GetValue(b) != history / MSA_BLOCK_SIZE) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     __aicore__ inline bool CheckPackedPages(const AscendC::LocalTensor<int32_t>& table,
                                             const AscendC::LocalTensor<uint32_t>& output,
                                             const AscendC::GlobalTensor<int32_t>& lengths)
@@ -214,6 +233,10 @@ private:
         prefix.SetGlobalBuffer(reinterpret_cast<__gm__ int32_t*>(actualSeqQlen_));
         const bool gather =
             tiling_->numPages <= static_cast<uint32_t>(INT32_MAX) && MsaCanRankPrefill(tiling_, prefix, lengths);
+        // Only the streaming ranker can defer the current-page boost until after row max.
+        if (tiling_->localBlocks != 0U && (!gather || !HasCausalStarts(prefix, lengths))) {
+            return false;
+        }
         bool supported = true;
         for (uint32_t b = 0U; b < tiling_->batch; ++b) {
             auto result = reinterpret_cast<__ubuf__ uint32_t*>(output.GetPhyAddr()) + b * lanes;
@@ -235,6 +258,50 @@ private:
             supported = output.GetValue(b * lanes) < limit;
         }
         return supported;
+    }
+
+    // Only the gather ranker may validate the page table in multiple slices.
+    __aicore__ inline bool CheckGatherSlices(const AscendC::LocalTensor<int32_t>& table,
+                                             const AscendC::LocalTensor<uint32_t>& output,
+                                             const AscendC::GlobalTensor<int32_t>& lengths,
+                                             const AscendC::GlobalTensor<int32_t>& pages, uint32_t capacity)
+    {
+        AscendC::GlobalTensor<int32_t> prefix;
+        prefix.SetGlobalBuffer(reinterpret_cast<__gm__ int32_t*>(actualSeqQlen_));
+        if (tiling_->numPages > static_cast<uint32_t>(INT32_MAX) || !MsaCanRankPrefill(tiling_, prefix, lengths) ||
+            (tiling_->localBlocks != 0U && !HasCausalStarts(prefix, lengths))) {
+            return false;
+        }
+        constexpr uint32_t lanes = MSA_FP32_PER_REPEAT;
+        constexpr AscendC::MutexID sliceMutex = 0;
+        const uint32_t width = tiling_->tableWidth;
+        for (uint32_t base = 0U; base < tiling_->batch;) {
+            const uint32_t count = MsaMinU32(capacity, tiling_->batch - base);
+            const uint32_t bytes = count * width * static_cast<uint32_t>(sizeof(int32_t));
+            const AscendC::DataCopyExtParams copy{1U, bytes, 0U, 0U, 0U};
+            AscendC::Mutex::Lock<PIPE_MTE2>(sliceMutex);
+            AscendC::DataCopyPad(table, pages[static_cast<uint64_t>(base) * width], copy,
+                                 AscendC::DataCopyPadExtParams<int32_t>{});
+            AscendC::Mutex::Unlock<PIPE_MTE2>(sliceMutex);
+            AscendC::Mutex::Lock<PIPE_V>(sliceMutex);
+            for (uint32_t r = 0U; r < count; ++r) {
+                const uint32_t used = MsaCeilDiv(static_cast<uint32_t>(lengths.GetValue(base + r)), MSA_BLOCK_SIZE);
+                MaxPrefillPageId(reinterpret_cast<__ubuf__ uint32_t*>(table.GetPhyAddr()) + r * width,
+                                 reinterpret_cast<__ubuf__ uint32_t*>(output.GetPhyAddr()) + r * lanes, used);
+            }
+            AscendC::Mutex::Unlock<PIPE_V>(sliceMutex);
+            AscendC::Mutex::Lock<PIPE_S>(sliceMutex);
+            bool valid = true;
+            for (uint32_t r = 0U; valid && r < count; ++r) {
+                valid = output.GetValue(r * lanes) < tiling_->numPages;
+            }
+            AscendC::Mutex::Unlock<PIPE_S>(sliceMutex);
+            if (!valid) {
+                return false;
+            }
+            base += count;
+        }
+        return true;
     }
 
     // Preserve the contiguous-page gate for recipes without the packed prefill path.
@@ -276,9 +343,15 @@ private:
         constexpr uint32_t scratchWords = MSA_TOPK_LEN_FLOAT_OFF;
         const uint32_t width = tiling_->tableWidth;
         const uint32_t batch = tiling_->batch;
-        const uint64_t words = static_cast<uint64_t>(width) * batch;
-        const uint64_t scratch = words + (static_cast<uint64_t>(batch) + 2U) * scratchAlign;
-        if (width == 0U || width % MSA_FP32_PER_BLOCK != 0U || scratch > scratchWords) {
+        // Reserve one vector for alignment and one for the shared vote.
+        constexpr uint32_t reservedWords = 2U * scratchAlign;
+        constexpr uint32_t usableWords = scratchWords - reservedWords;
+        if (width == 0U || width % MSA_FP32_PER_BLOCK != 0U || width > usableWords - scratchAlign) {
+            return false;
+        }
+        const uint32_t rowWords = width + scratchAlign;
+        const bool sliced = static_cast<uint64_t>(rowWords) * batch > usableWords;
+        if (sliced && !MSA_PACKED_PREFILL) {
             return false;
         }
         AscendC::GlobalTensor<int32_t> vote;
@@ -287,20 +360,25 @@ private:
         if (AscendC::GetBlockIdx() == 0U) {
             Catlass::Arch::Resource<Catlass::Arch::AtlasA5> resource;
             auto table = resource.ubBuf.template GetBufferByByte<int32_t>(0);
-            const uint32_t tableWords = static_cast<uint32_t>(words);
+            const uint32_t capacity = sliced ? usableWords / rowWords : batch;
+            const uint32_t tableWords = capacity * width;
             const uint32_t outputBase = MsaAlignUpPow2(tableWords, scratchAlign);
             auto output = table[outputBase].template ReinterpretCast<uint32_t>();
-            auto localVote = table[outputBase + batch * scratchAlign];
+            auto localVote = table[outputBase + capacity * scratchAlign];
             AscendC::GlobalTensor<int32_t> pages;
             pages.SetGlobalBuffer(reinterpret_cast<__gm__ int32_t*>(blockTable_));
             AscendC::GlobalTensor<int32_t> lengths;
             lengths.SetGlobalBuffer(reinterpret_cast<__gm__ int32_t*>(actualSeqKlen_));
-            const AscendC::DataCopyExtParams tableCopy{1U, static_cast<uint32_t>(tableWords * sizeof(int32_t)), 0U, 0U,
-                                                       0U};
-            AscendC::DataCopyPad(table, pages, tableCopy, AscendC::DataCopyPadExtParams<int32_t>{});
-            AscendC::SetFlag<AscendC::HardEvent::MTE2_S>(EVENT_ID0);
-            AscendC::WaitFlag<AscendC::HardEvent::MTE2_S>(EVENT_ID0);
-            localVote.SetValue(0U, PrefillPagesSupported(table, output, lengths, batch, width) ? 1 : 0);
+            if (sliced) {
+                localVote.SetValue(0U, CheckGatherSlices(table, output, lengths, pages, capacity) ? 1 : 0);
+            } else {
+                const AscendC::DataCopyExtParams tableCopy{1U, static_cast<uint32_t>(tableWords * sizeof(int32_t)), 0U,
+                                                           0U, 0U};
+                AscendC::DataCopyPad(table, pages, tableCopy, AscendC::DataCopyPadExtParams<int32_t>{});
+                AscendC::SetFlag<AscendC::HardEvent::MTE2_S>(EVENT_ID0);
+                AscendC::WaitFlag<AscendC::HardEvent::MTE2_S>(EVENT_ID0);
+                localVote.SetValue(0U, PrefillPagesSupported(table, output, lengths, batch, width) ? 1 : 0);
+            }
             AscendC::SetFlag<AscendC::HardEvent::S_MTE3>(EVENT_ID0);
             AscendC::WaitFlag<AscendC::HardEvent::S_MTE3>(EVENT_ID0);
             AscendC::DataCopyPad(vote, localVote, {1, sizeof(int32_t), 0, 0});
@@ -314,6 +392,62 @@ private:
         const bool supported = vote.GetValue(0U) == 1;
         AscendC::SyncAll<false>();
         return supported;
+    }
+
+    // Each request has eight consecutive queries, possibly spanning two pages.
+    __aicore__ inline bool HasCausalDecodeShape() const
+    {
+        constexpr uint32_t rows = 2U * MSA_M_ALIGN;
+        constexpr uint32_t tokens = MSA_MXFP4_GROUPED_Q_LEN;
+        return tiling_->numQHeads == rows / tokens && tiling_->numKvHeads == 1U && tiling_->headDim == MSA_K_TILE &&
+               tiling_->returnChoice == MSA_RETURN_INDICES && tiling_->topk == MSA_TOPK_DEFAULT &&
+               tiling_->queryLayout == MSA_QUERY_LAYOUT_TND && tiling_->keyLayout == MSA_KEY_LAYOUT_BBND;
+    }
+
+    __aicore__ inline bool CanRankCausalDecode() const
+    {
+        constexpr uint32_t tokens = MSA_MXFP4_GROUPED_Q_LEN;
+        constexpr uint32_t minTablePages = 128U;
+        if (tiling_->localBlocks > 1U || !HasCausalDecodeShape() || tiling_->sparseMode != MSA_SPARSE_MODE_RIGHT_DOWN ||
+            tiling_->pageSize != MSA_BLOCK_SIZE || tiling_->poolBlockSize != MSA_BLOCK_SIZE ||
+            tiling_->totalQ != static_cast<uint64_t>(tiling_->batch) * tokens || tiling_->compressFactor != 1U ||
+            tiling_->initBlocks != 0U || tiling_->kvChunks == 0U || tiling_->qMaxSeq != 0U ||
+            tiling_->chunkBudget != 0U || tiling_->tableWidth < minTablePages || actualSeqQlen_ == nullptr ||
+            actualSeqKlen_ == nullptr || startLoc_ == nullptr) {
+            return false;
+        }
+        return HasValidDecodeWindows();
+    }
+
+    __aicore__ inline bool HasValidDecodeWindows() const
+    {
+        constexpr uint32_t tokens = MSA_MXFP4_GROUPED_Q_LEN;
+        AscendC::GlobalTensor<int32_t> prefix;
+        AscendC::GlobalTensor<int32_t> lengths;
+        AscendC::GlobalTensor<int32_t> starts;
+        prefix.SetGlobalBuffer(reinterpret_cast<__gm__ int32_t*>(actualSeqQlen_));
+        lengths.SetGlobalBuffer(reinterpret_cast<__gm__ int32_t*>(actualSeqKlen_));
+        starts.SetGlobalBuffer(reinterpret_cast<__gm__ int32_t*>(startLoc_));
+        if (prefix.GetValue(0U) != 0) {
+            return false;
+        }
+        // The first query must see at least TopK pages. The last query must fit both buffers.
+        constexpr uint32_t minKv = (MSA_TOPK_DEFAULT - 1U) * MSA_BLOCK_SIZE + tokens;
+        // The ranking buffer only stores the active columns of a page-table row.
+        const uint32_t cols = MsaMinU32(tiling_->tableWidth, tiling_->strideOutToken);
+        const uint32_t maxKv = MsaMinU32(cols, MSA_PREFILL_RANK_COLS) * MSA_BLOCK_SIZE;
+        const bool reserveCurrent = tiling_->localBlocks != 0U;
+        for (uint32_t b = 0U; b < tiling_->batch; ++b) {
+            const uint32_t kv = static_cast<uint32_t>(lengths.GetValue(b));
+            const uint32_t end = static_cast<uint32_t>(prefix.GetValue(b + 1U));
+            if (end != (b + 1U) * tokens || kv < minKv || kv > maxKv) {
+                return false;
+            }
+            if (reserveCurrent && static_cast<uint32_t>(starts.GetValue(b)) != (kv - tokens) / MSA_BLOCK_SIZE) {
+                return false;
+            }
+        }
+        return true;
     }
 
     // Host handles static dimensions. Device lengths still decide whether each

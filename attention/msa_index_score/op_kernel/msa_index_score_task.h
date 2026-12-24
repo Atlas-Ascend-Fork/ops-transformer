@@ -175,7 +175,7 @@ struct MsaLinearDecodeState<true> {
 /// 128 路径（TND / BBND / BNBD）实例化 <MSA_BLOCK_SIZE>，除法仍折叠成移位，
 /// 与模板化之前的代码等价；BSND 实例化 <MSA_BLOCK16_SIZE>。
 template <uint32_t BLOCK_SIZE = MSA_BLOCK_SIZE, bool SHORT_SCORE = false, bool LINEAR_DECODE = false,
-          uint32_t TILE_ROWS = MSA_ROW_TILE_M, bool WINDOW_DECODE = false>
+          uint32_t TILE_ROWS = MSA_ROW_TILE_M, bool WINDOW_DECODE = false, bool WIDE_SCORE = false>
 class MsaTaskScheduler : private MsaLinearDecodeState<LINEAR_DECODE>,
                          private MsaPrefillSplitState<MSA_PACKED_PREFILL && TILE_ROWS * 2U == MSA_ROW_TILE_M> {
 public:
@@ -225,9 +225,18 @@ public:
         gActualSeqKlen_ = actualSeqKlen;
         gStartLoc_ = startLoc;
 
-        if constexpr (WINDOW_DECODE) {
+        if constexpr (WINDOW_DECODE || WIDE_SCORE) {
             // Each request has at most one M tile. Empty slots are discarded when decoded.
             totalTasks_ = batch * kvChunks_;
+            if constexpr (WIDE_SCORE) {
+                // Compact only when holes could move a long shard onto an already busy core.
+                if (kvChunks_ > 1U && totalTasks_ > AscendC::GetBlockNum()) {
+                    totalTasks_ = 0U;
+                    for (uint32_t b = 0U; b < batch_; ++b) {
+                        totalTasks_ += DecodeShards(b);
+                    }
+                }
+            }
             return;
         }
         if constexpr (SHORT_SCORE) {
@@ -485,18 +494,42 @@ public:
 
     __aicore__ inline bool DecodeScoreSlot(uint32_t slot, MsaTask& task)
     {
-        if constexpr (WINDOW_DECODE) {
-            // The dispatch guard has checked noncausal, uncompressed BBND and all Q offsets.
+        if constexpr (WINDOW_DECODE || WIDE_SCORE) {
+            // Map each slot independently, including slots in later waves.
             curBatch_ = kvChunks_ == 1U ? slot : slot / kvChunks_;
-            const uint32_t chunk = slot - curBatch_ * kvChunks_;
+            uint32_t chunk = slot - curBatch_ * kvChunks_;
+            if constexpr (WIDE_SCORE) {
+                if (totalTasks_ != batch_ * kvChunks_) {
+                    // Only mixed lengths need a prefix walk. No query or mask data is read here.
+                    for (curBatch_ = 0U; curBatch_ < batch_; ++curBatch_) {
+                        const uint32_t shards = DecodeShards(curBatch_);
+                        if (slot < shards) {
+                            break;
+                        }
+                        slot -= shards;
+                    }
+                    if (curBatch_ == batch_) {
+                        return false;
+                    }
+                    chunk = slot;
+                }
+            }
             kvLen_ = gActualSeqKlen_.GetValue(curBatch_);
-            cuQStart_ = static_cast<uint32_t>(gActualSeqQlen_.GetValue(curBatch_));
-            const uint32_t end = static_cast<uint32_t>(gActualSeqQlen_.GetValue(curBatch_ + 1U));
-            const uint32_t rows = end - cuQStart_;
-            qLen_ = static_cast<int32_t>(qMaxSeq_ == 0U ? rows : MsaMinU32(rows, qMaxSeq_));
-            curRows_ = static_cast<uint32_t>(qLen_) * numQHeads_;
-            if (curRows_ == 0U) {
-                return false;
+            if (WIDE_SCORE && sparseMode_ == MSA_SPARSE_MODE_RIGHT_DOWN) {
+                // Causal dispatch has already checked that each request has eight queries.
+                cuQStart_ = curBatch_ * MSA_MXFP4_GROUPED_Q_LEN;
+                qLen_ = MSA_MXFP4_GROUPED_Q_LEN;
+                curRows_ = MSA_MXFP4_GROUPED_Q_LEN * numQHeads_;
+                startLoc_ = localBlocks_ == 0U ? 0 : gStartLoc_.GetValue(curBatch_);
+            } else {
+                cuQStart_ = static_cast<uint32_t>(gActualSeqQlen_.GetValue(curBatch_));
+                const uint32_t end = static_cast<uint32_t>(gActualSeqQlen_.GetValue(curBatch_ + 1U));
+                const uint32_t rows = end - cuQStart_;
+                qLen_ = static_cast<int32_t>(qMaxSeq_ == 0U ? rows : MsaMinU32(rows, qMaxSeq_));
+                curRows_ = static_cast<uint32_t>(qLen_) * numQHeads_;
+                if (curRows_ == 0U) {
+                    return false;
+                }
             }
             const uint32_t chunks = kvChunks_ == 1U ? 1U : KvChunksOf(VisibleEndBlkOf(0U, curRows_));
             if (chunk >= chunks) {
@@ -883,6 +916,13 @@ private:
             return blocksPerStile_ < 16U ? 16U : blocksPerStile_;
         }
         return blocksPerStile_;
+    }
+
+    __aicore__ inline uint32_t DecodeShards(uint32_t batch) const
+    {
+        // Each validated causal tile ends at the last key of its request.
+        const uint32_t keys = static_cast<uint32_t>(gActualSeqKlen_.GetValue(batch));
+        return KvChunksOf(MsaMinU32(MsaCeilDiv(keys, BLOCK_SIZE), BlockCap()));
     }
 
     __aicore__ inline uint32_t KvChunksOf(uint32_t visibleEndBlk) const

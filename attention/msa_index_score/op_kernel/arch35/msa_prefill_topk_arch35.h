@@ -433,6 +433,18 @@ __simd_vf__ inline void SelectLocalRows(__ubuf__ uint32_t* src, __ubuf__ uint32_
     }
 }
 
+// The first query sees at least K pages. If the last query also sees K, every row keeps all pages.
+__simd_vf__ inline void KeepAllPages(__ubuf__ int32_t* ids, uint16_t rows)
+{
+    uint32_t lanes = MSA_TOPK_DEFAULT;
+    auto keep = Reg::UpdateMask<int32_t>(lanes);
+    Reg::RegTensor<int32_t> order;
+    Reg::Arange(order, 0);
+    for (uint16_t r = 0; r < rows; ++r) {
+        Reg::StoreAlign(ids + r * MSA_TOPK_DEFAULT, order, keep);
+    }
+}
+
 __simd_vf__ inline void SelectPrefillRows(__ubuf__ uint32_t* src, __ubuf__ uint32_t* ids, uint32_t visible,
                                           uint16_t rows)
 {
@@ -463,8 +475,10 @@ public:
     static constexpr uint32_t BUFFER_BYTES = (GROUP * (COLS + K) + LANES) * sizeof(float);
 
     __aicore__ inline void Init(const AscendC::LocalTensor<float>& buffer, const AscendC::GlobalTensor<float>& scores,
-                                const AscendC::GlobalTensor<int32_t>& indices, GM_ADDR count, uint32_t stride)
+                                const AscendC::GlobalTensor<int32_t>& indices, GM_ADDR count, uint32_t stride,
+                                bool keepCurrent)
     {
+        keepCurrent_ = keepCurrent;
         rankUb_ = buffer;
         gScores_ = scores;
         gIndices_ = indices;
@@ -587,11 +601,29 @@ private:
         AscendC::SetFlag<AscendC::HardEvent::MTE2_V>(RANK_EVENT);
     }
 
+    __aicore__ inline void PrepareGroup()
+    {
+        if (row_ != 0U) {
+            return;
+        }
+        AscendC::WaitFlag<AscendC::HardEvent::MTE2_V>(RANK_EVENT);
+        if (!keepCurrent_) {
+            return;
+        }
+        // HasCausalStarts checks kvLen >= qLen, so visible_ = kvLen - qLen + start + 1 is positive.
+        // Boost only the last visible page of each row before radix encoding.
+        for (uint32_t r = 0U; r < group_; ++r) {
+            const uint32_t page = (visible_ + r - 1U) / MSA_BLOCK_SIZE;
+            const uint32_t lane = page % MSA_FP32_PER_BLOCK;
+            uint64_t mask[MSA_VEC_MASK_WORDS] = {1ULL << lane, 0U};
+            AscendC::Duplicate<float>(rankUb_[r * COLS + page - lane], MSA_LOCAL_SCORE_LOCAL, mask, 1, 1, 0);
+        }
+        AscendC::PipeBarrier<PIPE_V>();
+    }
+
     __aicore__ inline void StartMapped()
     {
-        if (row_ == 0U) {
-            AscendC::WaitFlag<AscendC::HardEvent::MTE2_V>(RANK_EVENT);
-        }
+        PrepareGroup();
         auto words = rankUb_.template ReinterpretCast<uint32_t>();
         const uint32_t valid = MsaCeilDiv(visible_ + row_, MSA_BLOCK_SIZE);
         mappedCols_ = valid <= MSA_TOPK_TRUNK ? MSA_TOPK_TRUNK : COLS;
@@ -614,9 +646,7 @@ private:
 
     __aicore__ inline void SelectRows(uint32_t rows)
     {
-        if (row_ == 0U) {
-            AscendC::WaitFlag<AscendC::HardEvent::MTE2_V>(RANK_EVENT);
-        }
+        PrepareGroup();
         auto words = rankUb_.template ReinterpretCast<uint32_t>();
         auto ids = words[GROUP * COLS];
         UniformRadixTop16::SelectPrefillRows(reinterpret_cast<__ubuf__ uint32_t*>(words[row_ * COLS].GetPhyAddr()),
@@ -665,6 +695,7 @@ private:
     AscendC::GlobalTensor<int32_t> gIndices_;
     AscendC::GlobalTensor<int32_t> gCount_;
     uint64_t base_ = 0U;
+    bool keepCurrent_ = false;
     uint32_t stride_ = 0U;
     uint32_t visible_ = 0U;
     uint32_t readCols_ = 0U;

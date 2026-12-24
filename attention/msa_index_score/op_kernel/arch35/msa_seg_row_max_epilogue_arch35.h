@@ -37,7 +37,7 @@ constexpr AscendC::Reg::CastTrait kMxScoreHalfToFloat = {AscendC::Reg::RegLayout
                                                          AscendC::RoundMode::UNKNOWN};
 
 // Right-down causal rows reveal one extra key per row. Non-causal rows share one length.
-template <bool CAUSAL>
+template <bool CAUSAL, uint32_t HEADS = 1U>
 __simd_vf__ inline void MxMaskPageVf(__ubuf__ half* src, uint32_t stride, uint16_t hidden, uint16_t rows,
                                      uint32_t first, half fill)
 {
@@ -51,7 +51,7 @@ __simd_vf__ inline void MxMaskPageVf(__ubuf__ half* src, uint32_t stride, uint16
     }
     src += hidden * stride;
     for (uint16_t row = 0; row < rows; ++row) {
-        uint32_t valid = first + (CAUSAL ? row : 0U);
+        uint32_t valid = first + (CAUSAL ? row / HEADS : 0U);
         auto live = Reg::UpdateMask<half>(valid);
         auto* page = src + row * stride;
         Reg::LoadAlign(values, page);
@@ -658,6 +658,9 @@ public:
         stageOn_ = (stageRows_ > 0U) && (stageRows_ <= MSA_STAGE_ROWS);
         stageBlkBase_ = 0;
         stageBlkEnd_ = 0;
+        if constexpr (WINDOW_STAGE) {
+            causalDecode_ = task.sparseMode == MSA_SPARSE_MODE_RIGHT_DOWN;
+        }
         rowInReqBase_ = task.mStart + mOff_;
         if constexpr (MATCH_PREFILL_ZERO) {
             SetPrefillZeroRanges(task);
@@ -803,6 +806,41 @@ public:
     }
 #endif
 
+#if !defined(__DAV_C310_CUBE__) && !defined(__DAV_310R6_CUBE__)
+    __aicore__ inline void MaskDecodePages(__ubuf__ half* src, uint32_t blk, uint32_t pages, const MsaTask& task)
+    {
+        static_assert(MSA_MXFP4_GROUPED_Q_LEN > 0U && MSA_MXFP4_GROUPED_Q_LEN <= MSA_BLOCK_SIZE,
+                      "A decode group may span at most two pages");
+        static_assert((2U * MSA_M_ALIGN) % MSA_MXFP4_GROUPED_Q_LEN == 0U,
+                      "Each decode query must own a whole number of head rows");
+        constexpr uint32_t heads = 2U * MSA_M_ALIGN / MSA_MXFP4_GROUPED_Q_LEN;
+        static_assert(heads > 0U);
+        const uint32_t stride = pages * MSA_BLOCK_SIZE;
+        const uint32_t start = static_cast<uint32_t>(task.kvLen) - MSA_MXFP4_GROUPED_Q_LEN + rowInReqBase_ / heads;
+        const uint32_t stop = start + mSub_ / heads;
+        for (uint32_t page = MsaMaxU32(blk, start / MSA_BLOCK_SIZE); page < blk + pages; ++page) {
+            const uint32_t lo = page * MSA_BLOCK_SIZE;
+            if (lo >= stop) {
+                break;
+            }
+            const uint32_t begin = MsaMaxU32(lo, start);
+            const uint32_t end = MsaMinU32(lo + MSA_BLOCK_SIZE, stop);
+            const uint32_t offset = (begin - start) * heads;
+            const uint32_t rows = (end - begin) * heads;
+            if (task.localBlocks == 0U) {
+                auto* data = src + (page - blk) * MSA_BLOCK_SIZE + offset * stride;
+                MxMaskPageVf<true, heads>(data, stride, 0U, static_cast<uint16_t>(rows), begin - lo + 1U, FILL_VALUE_H);
+            } else {
+                uint64_t mask[MSA_VEC_MASK_WORDS] = {1ULL << (page - blk), 0U};
+                AscendC::Duplicate<float>(ubStage_[offset * MSA_STAGE_BLOCKS + blk - stageBlkBase_],
+                                          MSA_LOCAL_SCORE_LOCAL, mask, static_cast<uint8_t>(rows), 1,
+                                          MSA_STAGE_BLOCKS / MSA_FP32_PER_BLOCK);
+            }
+        }
+        AscendC::PipeBarrier<PIPE_V>();
+    }
+#endif
+
     __aicore__ inline uint32_t TryMxDirectStage(uint32_t ping, const MsaTask& task, uint32_t blk, uint32_t nPages)
     {
 #if !defined(__DAV_C310_CUBE__) && !defined(__DAV_310R6_CUBE__)
@@ -814,11 +852,15 @@ public:
             auto* src = reinterpret_cast<__ubuf__ half*>(page.GetPhyAddr());
             auto* dst = reinterpret_cast<__ubuf__ float*>(ubStage_.GetPhyAddr()) + blk - stageBlkBase_;
             const uint32_t stride = nPages * MSA_BLOCK_SIZE;
-            if (blk + nPages > task.fullEndBlk) {
-                const uint32_t valid = static_cast<uint32_t>(task.kvLen) % MSA_BLOCK_SIZE;
-                MxMaskPageVf<false>(src + stride - MSA_BLOCK_SIZE, stride, 0U, static_cast<uint16_t>(mSub_), valid,
-                                    FILL_VALUE_H);
-                AscendC::PipeBarrier<PIPE_V>();
+            if (task.localBlocks == 0U && blk + nPages > task.fullEndBlk) {
+                if (causalDecode_) {
+                    MaskDecodePages(src, blk, nPages, task);
+                } else {
+                    const uint32_t valid = static_cast<uint32_t>(task.kvLen) % MSA_BLOCK_SIZE;
+                    MxMaskPageVf<false>(src + stride - MSA_BLOCK_SIZE, stride, 0U, static_cast<uint16_t>(mSub_), valid,
+                                        FILL_VALUE_H);
+                    AscendC::PipeBarrier<PIPE_V>();
+                }
             }
             if (nPages == pages && (mSub_ & ROW_PARITY_MASK) == 0U) {
                 constexpr uint32_t cols = pages * MSA_BLOCK_SIZE;
@@ -830,6 +872,9 @@ public:
                 MxReducePagesToStageVf<true>(src, dst, mSub_, nPages, MSA_STAGE_BLOCKS, stride);
             }
             AscendC::PipeBarrier<PIPE_V>();
+            if (task.localBlocks == 1U && blk + nPages > static_cast<uint32_t>(task.startLoc)) {
+                MaskDecodePages(src, blk, nPages, task);
+            }
             return nPages;
         }
         if constexpr (SHORT_DECODE_STAGE) {
@@ -2281,7 +2326,7 @@ private:
         if constexpr (WINDOW_STAGE) {
             // Window TopK reads the private score buffer in token-major order.
             // A single strided transfer writes all heads, even on partial rows.
-            if (strideOutToken_ <= MSA_MXFP4_RANK_PAGES) {
+            if (!causalDecode_ && strideOutToken_ <= MSA_MXFP4_RANK_PAGES) {
                 static_assert(MSA_BLOCKS_PER_STILE % MSA_FP32_PER_BLOCK == 0U);
                 static_assert(MSA_SCORE_STRIDE_ALIGN % MSA_FP32_PER_BLOCK == 0U);
                 const uint64_t row = static_cast<uint64_t>(tokenBase0_) * numQHeads_ + rowInReqBase_ + firstRow;
@@ -3211,6 +3256,7 @@ private:
     uint32_t writeLo_ = 0;
     uint32_t writeHi_ = 0;
     bool stageOn_ = false;
+    bool causalDecode_ = false;
     bool needTokenLocalMask_ = false;
     bool blockScoreReady_ = false;
     bool fusedHalfStage_ = false;

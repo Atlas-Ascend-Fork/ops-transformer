@@ -63,10 +63,10 @@ __aicore__ inline bool MsaCanRankPrefill(const MsaIndexScoreTilingData* tiling,
                                          const AscendC::GlobalTensor<int32_t>& lengths)
 {
     constexpr int32_t cols = MSA_TOPK_TRUNK;
-    if (tiling->batch <= 1U || tiling->queryLayout != MSA_QUERY_LAYOUT_TND ||
-        tiling->keyLayout != MSA_KEY_LAYOUT_BBND || tiling->qMaxSeq != 0U || tiling->numQHeads != 1U ||
-        tiling->numKvHeads != 1U || tiling->headDim != MSA_K_TILE || tiling->kvChunks != 1U ||
-        tiling->chunkBudget != 0U || tiling->initBlocks != 0U || tiling->localBlocks != 0U ||
+    if (tiling->batch == 0U || (tiling->batch == 1U && tiling->totalQ <= MSA_LONG_PREFILL_QUERY_ROWS) ||
+        tiling->queryLayout != MSA_QUERY_LAYOUT_TND || tiling->keyLayout != MSA_KEY_LAYOUT_BBND ||
+        tiling->qMaxSeq != 0U || tiling->numQHeads != 1U || tiling->numKvHeads != 1U || tiling->headDim != MSA_K_TILE ||
+        tiling->kvChunks != 1U || tiling->chunkBudget != 0U || tiling->initBlocks != 0U || tiling->localBlocks > 1U ||
         tiling->returnChoice != MSA_RETURN_INDICES || tiling->topk != MSA_TOPK_DEFAULT ||
         tiling->sparseMode != MSA_SPARSE_MODE_RIGHT_DOWN || tiling->pageSize != MSA_BLOCK_SIZE ||
         tiling->poolBlockSize != MSA_BLOCK_SIZE || tiling->compressFactor != 1U || tiling->tableWidth < cols ||
@@ -74,11 +74,8 @@ __aicore__ inline bool MsaCanRankPrefill(const MsaIndexScoreTilingData* tiling,
         tiling->strideOutToken % MSA_FP32_PER_BLOCK != 0U || prefix.GetValue(0U) != 0) {
         return false;
     }
-    // Ranking runs per row tile. Only the score width, not a request's row count,
-    // must fit the histogram. Keep the original policy for short-query batches.
     const bool longQueries = tiling->totalQ > static_cast<uint64_t>(tiling->batch) * MSA_LONG_PREFILL_QUERY_ROWS;
-    // Keep the first causal row in at least the fourth 256-page window.
-    constexpr int64_t minHistory = (MSA_TOPK_TRUNK * 3U / 4U) * MSA_BLOCK_SIZE;
+    constexpr int64_t minHistory = (MSA_TOPK_TRUNK / 2U) * MSA_BLOCK_SIZE;
     int32_t begin = 0;
     for (uint32_t b = 0U; b < tiling->batch; ++b) {
         const int32_t end = prefix.GetValue(b + 1U);
@@ -86,7 +83,8 @@ __aicore__ inline bool MsaCanRankPrefill(const MsaIndexScoreTilingData* tiling,
         const int32_t kv = lengths.GetValue(b);
         const uint32_t pages = kv > 0 ? MsaCeilDiv(static_cast<uint32_t>(kv), MSA_BLOCK_SIZE) : 0U;
         const bool supported = longQueries ? size > 0 && kv - size >= minHistory :
-                                             size >= MSA_ROW_TILE_M / 2U && size <= cols && pages >= MSA_TOPK_TRUNK;
+                                             size >= MSA_ROW_TILE_M / 2U && size <= cols &&
+                                                 (pages >= MSA_TOPK_TRUNK || kv - size >= minHistory);
         if (!supported || pages > MSA_PREFILL_RANK_COLS || pages > tiling->tableWidth ||
             pages > tiling->maxBlocksPerBatch || pages > tiling->strideOutToken) {
             return false;
@@ -312,15 +310,15 @@ public:
             gScore_.SetGlobalBuffer(reinterpret_cast<__gm__ float*>(score));
         }
         gWorkspace_.SetGlobalBuffer(reinterpret_cast<__gm__ ElementS*>(workspace));
-        scheduler_.Init(tiling_->batch, tiling_->numQHeads, tiling_->maxBlocksPerBatch, tiling_->scoreBlockStride,
-                        WINDOW_RANK ? MSA_SPARSE_MODE_DEFAULT : tiling_->sparseMode,
-                        WINDOW_RANK ? 0U : tiling_->initBlocks, WINDOW_RANK ? 0U : tiling_->localBlocks,
-                        IS_TND_TND ? MSA_KEY_LAYOUT_TND : tiling_->keyLayout, tiling_->kvChunks, gActualSeqQlen_,
-                        gActualSeqKlen_, gStartLoc_, false, IS_TND_TND || WINDOW_RANK ? 0U : tiling_->qMaxSeq,
-                        tiling_->kMaxSeq, tiling_->tableWidth, tiling_->chunkBudget,
-                        WINDOW_RANK ? MSA_BLOCK_SIZE : tiling_->pageSize, tiling_->totalQ, 1U, 0U, 0U, 0U, false,
-                        USE_C2UB && !MX_FUSED_STAGE && tiling_->headDim == MSA_K_TILE && tiling_->numKvHeads == 1U,
-                        MX_GROUPED_PAGES ? AscendC::GetBlockNum() : 0U);
+        scheduler_.Init(
+            tiling_->batch, tiling_->numQHeads, tiling_->maxBlocksPerBatch, tiling_->scoreBlockStride,
+            WINDOW_RANK ? MSA_SPARSE_MODE_DEFAULT : tiling_->sparseMode, WINDOW_RANK ? 0U : tiling_->initBlocks,
+            (WINDOW_RANK || CAN_STREAM_TOPK) ? 0U : tiling_->localBlocks,
+            IS_TND_TND ? MSA_KEY_LAYOUT_TND : tiling_->keyLayout, tiling_->kvChunks, gActualSeqQlen_, gActualSeqKlen_,
+            gStartLoc_, false, IS_TND_TND || WINDOW_RANK ? 0U : tiling_->qMaxSeq, tiling_->kMaxSeq, tiling_->tableWidth,
+            tiling_->chunkBudget, WINDOW_RANK ? MSA_BLOCK_SIZE : tiling_->pageSize, tiling_->totalQ, 1U, 0U, 0U, 0U,
+            false, USE_C2UB && !MX_FUSED_STAGE && tiling_->headDim == MSA_K_TILE && tiling_->numKvHeads == 1U,
+            MX_GROUPED_PAGES ? AscendC::GetBlockNum() : 0U);
         gQueryScaleMx_.SetGlobalBuffer(reinterpret_cast<__gm__ fp8_e8m0_t*>(queryScale));
         gKeyScaleMx_.SetGlobalBuffer(reinterpret_cast<__gm__ fp8_e8m0_t*>(keyScale));
     }
@@ -421,6 +419,15 @@ public:
                 }
             }
             auto ubTrunk = resource.ubBuf.template GetBufferByByte<float>(0);
+#if defined(ORIG_DTYPE_QUERY) && defined(ORIG_DTYPE_KEY) && defined(DT_FLOAT4_E2M1) && \
+    ORIG_DTYPE_QUERY == DT_FLOAT4_E2M1 && ORIG_DTYPE_KEY == DT_FLOAT4_E2M1
+            if constexpr (WIDE_DECODE && !WINDOW_RANK) {
+                if (tiling_->sparseMode == MSA_SPARSE_MODE_RIGHT_DOWN) {
+                    RankDecodeGroups(ubTrunk);
+                    return;
+                }
+            }
+#endif
             MsaIndexScoreTopk topk;
             if constexpr (MX_GROUPED_PAGES) {
                 if (this->topkPrefixRows_ != 0U) {
@@ -471,6 +478,59 @@ public:
 
 private:
 #if !defined(__DAV_C310_CUBE__) && !defined(__DAV_310R6_CUBE__)
+#if defined(ORIG_DTYPE_QUERY) && defined(ORIG_DTYPE_KEY) && defined(DT_FLOAT4_E2M1) && \
+    ORIG_DTYPE_QUERY == DT_FLOAT4_E2M1 && ORIG_DTYPE_KEY == DT_FLOAT4_E2M1
+    __aicore__ inline void RankDecodeGroups(const AscendC::LocalTensor<float>& ub)
+    {
+        static_assert(MSA_AIV_PER_AIC > 0U && MSA_MXFP4_GROUPED_Q_LEN % MSA_AIV_PER_AIC == 0U,
+                      "Decode queries must split evenly across AIVs");
+        constexpr uint32_t group = MSA_MXFP4_GROUPED_Q_LEN / MSA_AIV_PER_AIC;
+        constexpr uint32_t width = MSA_PREFILL_RANK_COLS;
+        constexpr uint32_t k = MSA_TOPK_DEFAULT;
+        constexpr AscendC::MutexID rankMutex = 0;
+        const uint32_t stride = tiling_->strideOutToken;
+        static_assert((group * (width + k) + MSA_FP32_PER_BLOCK) * sizeof(uint32_t) <= ArchTag::UB_SIZE);
+        auto words = ub.template ReinterpretCast<uint32_t>();
+        auto ids = words[group * width].template ReinterpretCast<int32_t>();
+        auto counts = ids[group * k];
+        AscendC::GlobalTensor<int32_t> outCount;
+        if (sparseCount_ != nullptr) {
+            outCount.SetGlobalBuffer(reinterpret_cast<__gm__ int32_t*>(sparseCount_));
+            AscendC::Duplicate(counts, static_cast<int32_t>(k), MSA_FP32_PER_BLOCK);
+        }
+        const uint64_t rows = static_cast<uint64_t>(tiling_->totalQ) * tiling_->numQHeads;
+        const uint32_t workers = AscendC::GetBlockNum() * MSA_AIV_PER_AIC;
+        for (uint64_t row = AscendC::GetBlockIdx() * group; row < rows; row += workers * group) {
+            const uint32_t request = (row % tiling_->totalQ) / MSA_MXFP4_GROUPED_Q_LEN;
+            const uint32_t kv = static_cast<uint32_t>(gActualSeqKlen_.GetValue(request));
+            const uint32_t pages = MsaCeilDiv(kv, MSA_BLOCK_SIZE);
+            const uint32_t visible = kv - MSA_MXFP4_GROUPED_Q_LEN + 1U + row % MSA_MXFP4_GROUPED_Q_LEN;
+            AscendC::DataCopyExtParams copy{group, pages * static_cast<uint32_t>(sizeof(float)),
+                                            (stride - pages) * static_cast<uint32_t>(sizeof(float)),
+                                            (width - pages) / MSA_FP32_PER_BLOCK, 0U};
+            AscendC::Mutex::Lock<PIPE_MTE2>(rankMutex);
+            AscendC::DataCopyPad(ub, gScore_[row * stride], copy, AscendC::DataCopyPadExtParams<float>{});
+            AscendC::Mutex::Unlock<PIPE_MTE2>(rankMutex);
+            AscendC::Mutex::Lock<PIPE_V>(rankMutex);
+            if (pages == k) {
+                UniformRadixTop16::KeepAllPages(reinterpret_cast<__ubuf__ int32_t*>(ids.GetPhyAddr()), group);
+            } else {
+                UniformRadixTop16::SelectPrefillRows(reinterpret_cast<__ubuf__ uint32_t*>(words.GetPhyAddr()),
+                                                     reinterpret_cast<__ubuf__ uint32_t*>(ids.GetPhyAddr()), visible,
+                                                     group);
+            }
+            AscendC::Mutex::Unlock<PIPE_V>(rankMutex);
+            AscendC::Mutex::Lock<PIPE_MTE3>(rankMutex);
+            AscendC::DataCopyExtParams indexCopy{1U, group * k * sizeof(int32_t), 0U, 0U, 0U};
+            AscendC::DataCopyPad(gTopkIdx_[row * k], ids, indexCopy);
+            if (sparseCount_ != nullptr) {
+                AscendC::DataCopyExtParams countCopy{1U, group * sizeof(int32_t), 0U, 0U, 0U};
+                AscendC::DataCopyPad(outCount[row], counts, countCopy);
+            }
+            AscendC::Mutex::Unlock<PIPE_MTE3>(rankMutex);
+        }
+    }
+#endif
     __aicore__ inline void InitPrefillRank(bool ownsRows, Catlass::Arch::Resource<ArchTag>& resource)
     {
         if constexpr (CAN_STREAM_TOPK) {
@@ -483,7 +543,8 @@ private:
                           ArchTag::UB_SIZE - reservedBytes);
             if (ownsRows) {
                 auto buffer = resource.ubBuf.template GetBufferByByte<float>(UB_OFF_CAST_I8 + PAIR_BYTES);
-                this->rank_.Init(buffer, gScore_, gTopkIdx_, sparseCount_, tiling_->strideOutToken);
+                this->rank_.Init(buffer, gScore_, gTopkIdx_, sparseCount_, tiling_->strideOutToken,
+                                 tiling_->localBlocks == 1U);
             }
         }
     }
@@ -569,7 +630,7 @@ private:
     __aicore__ inline uint32_t ScoreSlot(uint32_t slot, uint32_t wave, uint32_t core, uint32_t cores, bool balance,
                                          uint32_t parts, uint32_t tasks) const
     {
-        if constexpr (WIDE_DECODE) {
+        if constexpr (WINDOW_RANK) {
             if (parts > 1U && core + cores < tasks && tiling_->strideOutToken <= MSA_TOPK_TRUNK / 2U) {
                 return wave == 0U ? core + cores : core;
             }
@@ -3369,7 +3430,7 @@ private:
 
     const MsaIndexScoreTilingData* __restrict tiling_ = nullptr;
     MsaTaskScheduler<LOGICAL_BLOCK_SIZE, IS_MXFP4 && !IS_BLOCK16 && !ENABLE_TOPK && !MX_LATENCY_TND, MX_GROUPED_PAGES,
-                     TILE_ROWS, WINDOW_RANK>
+                     TILE_ROWS, WINDOW_RANK, WIDE_DECODE && !WINDOW_RANK>
         scheduler_;
 
     AscendC::GlobalTensor<ElementQ> gQuery_;
