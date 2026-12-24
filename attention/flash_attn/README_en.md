@@ -644,16 +644,23 @@ $$
 - `ComputeScaleValue`: first a Max reduction obtains the global max; then for each part it performs `Sub(m_i, m_global) → Exp → Mul(l_i, ·) → Add accumulation` to obtain the global sum. The LSE output is `log(sum) + max`; when max==-inf (invalid row), it is set to +inf (`vf_flash_decode_arch35.h:299-317`).
 - `ReduceFinalRes`: uses the scale $e^{m_i - m_{global}}$ to recompute the accumOut weight of each part, performs weighted accumulation, and then divides by $\ell_{global}$ (`ReduceFinalRes_VF`).
 
-**Computation flow**:
+**Row batches by KV split count**
+
+Let `K = fdS2SplitNum`. Each split stores 32B per LSE row. The vector operation loads a full 256B from the start of the last split, even for a partial batch. Each sum or max buffer holds 6KB (6144 bytes), so the batch size `r` must satisfy `(K - 1) × r × 32 + 256 ≤ 6144`.
+
+`GetFdSafeRows(K)` returns 8 for `1 ≤ K ≤ 24` and `⌊184 / (K - 1)⌋` for larger split counts. For example, a batch can contain up to 7 rows for 25 splits or 5 rows for 32 splits. Each batch reduces all K splits. The last batch processes only the remaining rows. The FD task returns early if K is zero or the buffer cannot hold a single row.
+
+**Computation flow**
 
 ```text
-FlashDecode(fdParams):
-  ├─ fdCoreEnable check; fdBalanceMBaseSize=8 splits mLen into small tasks grouped by 8 rows
-  ├─ Per small task: combineTaskPrefixSum = fdWorkspaceIdx (prefix sum → workspace slot number)
-  │     Load: accumOut, lseSum, lseMax are located in the workspace by slot number (splitKVIndex×mBaseSize×DV offset)
-  ├─ ComputeScaleValue (softmax reduction across split-K, see above)
-  ├─ ReduceFinalRes (output reduction across split-K, see above)
-  └─ DealInvalidRows (zero out invalid rows) → Cast → Bmm2DataCopyOutTrans writes GM
+FlashDecode(fdParams)
+  ├─ Check fdCoreEnable and compute rowsPerBatch = GetFdSafeRows(fdS2SplitNum)
+  ├─ Locate the first workspace slot using fdWorkspaceIdx
+  └─ Start at mStart and process min(rowsPerBatch, mLen - rowOffset) rows per batch
+        ├─ Load lseSum and lseMax for all splits and prefetch up to two accumOut blocks
+        ├─ ComputeScaleValue computes softmax weights across splits → write LSE if enabled
+        ├─ ReduceFinalRes accumulates the weighted outputs from all splits
+        └─ DealInvalidRows zeros invalid rows → Cast → Bmm2DataCopyOutTrans writes to GM
 ```
 
 **UB allocation** (`InitBuffers`, `flash_attn_block_vec_flashdecode.h:172-230`; **shares the same UB layout** with the FA block, managed manually by absolute byte offsets):

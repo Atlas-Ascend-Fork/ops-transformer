@@ -32,7 +32,7 @@
   Attention(Q,K,V) = Softmax(S)V
   $$
 
-  If `return_softmax_lse` is enabled:
+  When `return_softmax_lse` is enabled, the operator also returns the log-sum-exp (LSE) of each row of attention scores.
 
   $$
   softmax\_lse = \log\sum_j e^{S_j}
@@ -43,6 +43,14 @@
 > [!NOTE]
 >
 > B indicates the batch size, Q_T indicates the sum of physical Query sequence lengths across all batches, Q_N indicates the number of Query heads, KV_N indicates the number of KV heads, D indicates the Query/Key logical head dimension, and DV indicates the Value head dimension.
+
+### Row batches for cross-core reduction
+
+When multiple cores process different KV splits, the FlashDecode (FD) stage combines their results row by row. The kernel reads the number of KV splits for the current task (`fdS2SplitNum`, denoted by `N`) from the scheduling tensor `metadata` and sets the batch size automatically.
+
+The kernel stores the local maxima and sums of exponentials used to compute LSE in separate temporary buffers. Each buffer holds 6KB (6144 bytes) and uses 32B per row per split. The vector operation loads a full 256B from the start of the last split, even for a partial batch. The number of rows `r` in a batch must therefore satisfy `(N - 1) × r × 32 + 256 ≤ 6144`.
+
+Each batch processes up to 8 rows for `1 ≤ N ≤ 24` and up to `⌊184 / (N - 1)⌋` rows for `25 ≤ N ≤ 185`. For example, 25 splits allow 7 rows per batch and 32 splits allow 5. Each batch combines all splits. The final batch processes only the remaining rows. The FD task returns early if N is zero or the buffer cannot hold a single row.
 
 ## Parameters
 
