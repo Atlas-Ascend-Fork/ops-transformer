@@ -6,23 +6,17 @@
 # INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 # See LICENSE in the root of the software repository for the full text of the License.
 
-"""User-facing exception messages for the MoonEP DSL operators.
+"""Internal helpers for user-facing MoonEP DSL error messages.
 
-Every exception raised by the MoonEP DSL layer goes through the internal
-:func:`_moonep_error` helper (not part of the public MoonEP API)
-so the message consistently states what went wrong (with the offending values
-when known) and how to fix it:
-
-    Unsupported grad_dtype 'fp64'; ... How to fix: Pass grad_dtype='bf16' ...
-
-The original exception types (ValueError / TypeError / RuntimeError /
-CommError) are preserved, so existing ``except`` clauses keep working.
+Call sites preserve ValueError / TypeError / RuntimeError / CommError
+so existing ``except`` clauses remain compatible.
 """
 
 from __future__ import annotations
 
 
 def _moonep_error(problem: str, fix: str = "") -> str:
+    """Return a trimmed, period-terminated MoonEP error problem statement."""
     problem = str(problem).strip()
     if not problem.endswith("."):
         problem += "."

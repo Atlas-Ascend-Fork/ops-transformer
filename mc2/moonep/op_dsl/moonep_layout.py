@@ -6,15 +6,15 @@
 # INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 # See LICENSE in the root of the software repository for the full text of the License.
 
-"""MoonEP workspace 布局：区域常量、偏移与步长公式（纯计算）。
+"""MoonEP workspace 的区域常量、偏移与步长公式。
 
-本模块是布局契约的唯一真源：kernel 编译期、host 视图与容量计算调用
-同一组公式，保证全 rank 以及 host/kernel 的偏移逐字节一致。
+本模块是布局契约的唯一来源：kernel 编译、host 视图与容量计算
+共用同一组公式，保证所有 rank 及 host/kernel 的偏移逐字节一致。
 
-workspace 依次为：到达槽区、元数据/同步 flag 区、权重发布窗口、
-梯度副本区或 reduce 直读控制区。槽步长按各行宽的 LCM 对齐，满足
-kernel 的「组起始行 + 槽内行号」寻址整除要求。调整常量时必须保证
-尾部固定区仍落在既有余量内（import 期静态校验）。
+workspace 依次包含到达槽区、元数据/同步 flag 区、权重发布窗口，
+以及梯度副本区或 reduce 直读控制区。槽步长按行宽 LCM 对齐，
+满足 kernel 的组起始行与槽内行号寻址整除要求。
+固定尾部区域不得超出既有余量，并在 import 时校验。
 """
 
 from __future__ import annotations
@@ -27,48 +27,46 @@ from cannbotdsl import dtypes
 
 from _moonep_errors import _moonep_error
 
-# workspace 内布局（相对 heap 基址、32B 对齐）：
+# workspace 布局（相对 workspace 基址，32B 对齐）：
 #   [0, HEAP_BASE)               到达槽区（per-sender epoch 哨兵）
 #   [HEAP_BASE, PLAN_REGION_END) 元数据、同步标志与固定 flag 区
 #   [prefetch_weight_off(), ...) 权重/scale 发布区
 NOTIFY_STRIDE = 64  # per-sender 到达槽步长：64B = 1 条 cache line
 MAX_E = 1024
 MAX_R = 128
-# 每 peer 的 SQE 不变字个数：word1、eid_l、eid_h、token_value、rmt_base。
+# pack table 行宽（u64 字数）；前 5 个为有效 SQE 不变字，其余 3 个为对齐填充。
 _URMA_PACK_WORDS = 8
-HEAP_BASE = max(
-    4096, MAX_R * NOTIFY_STRIDE
-)  # 到达槽区上界：MAX_R 个 sender 槽不得侵入堆区
+HEAP_BASE = max(4096, MAX_R * NOTIFY_STRIDE)  # MAX_R 个 sender 到达槽不得侵入后续区域
 DEM_ALL_OFF = 0
 READY_OFF = MAX_R * MAX_E * 4
 BAR_FLAGS_OFF = READY_OFF + MAX_R * 4
-LAYOUT_TAIL_BYTES = 17408  # 尾部余量：承载全部固定 flag 区与打包表（128 rank 双表）
+LAYOUT_TAIL_BYTES = 17408  # 固定 flag 区与打包表（128 rank 双表）的尾部余量
 PREFETCH_BLOCK_FLAGS_OFF = BAR_FLAGS_OFF + MAX_R * 4
 # epoch 双槽：本 rank 私有，消费侧读当前槽，block 0 预推进配偶槽。
 EPOCH_OFF = PREFETCH_BLOCK_FLAGS_OFF + 256
-# reduce 块完成会合槽：块尾写 epoch+1，会合块轮询收齐（陈旧轮值不满足判据）。
+# reduce 块完成会合槽：块尾写 epoch+1，会合块等待收齐；旧 epoch 不满足判据。
 REDUCE_BLK_DONE_SLOTS = 64
 REDUCE_BLK_DONE_OFF = EPOCH_OFF + 16
-# 固定 flag 区总界：新增固定区必须仍落在 LAYOUT_TAIL_BYTES 内，越界在 import 期报错。
+# 固定 flag 区总界；新增区域不得超出 LAYOUT_TAIL_BYTES。
 PLAN_REGION_END = PREFETCH_BLOCK_FLAGS_OFF + LAYOUT_TAIL_BYTES
 PACK_TABLE_MAIN_OFF = REDUCE_BLK_DONE_OFF + REDUCE_BLK_DONE_SLOTS * 4
-# 打包表行数上限：取尾部余量可容纳值与 MAX_R 的较小者，保证表不越界。
+# 打包表行数取尾部容量与 MAX_R 的较小值，防止越界。
 PACK_TABLE_MAX_RANKS = min(
     (PLAN_REGION_END - PACK_TABLE_MAIN_OFF) // (_URMA_PACK_WORDS * 8 * 2), MAX_R
 )
 
 
 def pack_table_mesh_off(rank_size) -> int:
-    """mesh 平面打包表基址（主平面表之后；偏移随 rank_size——全 rank"""
+    """返回紧随主平面表的 mesh 平面打包表基址。"""
     return PACK_TABLE_MAIN_OFF + int(rank_size) * _URMA_PACK_WORDS * 8
 
 
 def pack_table_region_end(rank_size) -> int:
-    """两表合计上界（须 ≤ LAYOUT_TAIL_BYTES——超限由调用方守卫回退）。"""
+    """返回主平面与 mesh 平面打包表的区域上界。"""
     return pack_table_mesh_off(rank_size) + int(rank_size) * _URMA_PACK_WORDS * 8
 
 
-# 末区（打包表）不得越过 PLAN_REGION_END，否则会与后续区域写叠。
+# 打包表不得越过 PLAN_REGION_END，否则与后续区域重叠。
 if pack_table_region_end(PACK_TABLE_MAX_RANKS) > PLAN_REGION_END:
     raise RuntimeError(
         _moonep_error(
@@ -82,17 +80,18 @@ if pack_table_region_end(PACK_TABLE_MAX_RANKS) > PLAN_REGION_END:
 WEIGHT_DTYPE = dtypes.bfloat16
 WEIGHT_BYTES = WEIGHT_DTYPE.bytes_for(1)
 ROWS_PER_EXPERT = 2
-# mxfp8 的 ue8m0 scale 行宽须为 32B 倍数，不足时由调用方 pad，消费端按补齐宽度解析。
+# mxfp8 的 ue8m0 scale 行宽须按 32B 对齐；调用方补齐，消费端按补齐宽度解析。
 SCALE_ALIGN_BYTES = 32
-_TABLE_STRIDE = 32  # reduce 直读基址表步长：4×u64 = 单 cache line
-# 基址表按 r%4 落槽，对端至少 3 轮后才覆写；拉取侧用 word0==epoch 判整行到达。
+_TABLE_STRIDE = 32  # reduce 直读基址表步长：4 × u64
+# 基址表按 r%4 落槽，对端至少 3 轮后才覆写；
+# 拉取侧以 word0==epoch 判定整行到达。
 _TABLE_RING = 4
 RING_HEAD_BYTES = (
     _TABLE_STRIDE * (MAX_R + _TABLE_RING)  # 直读控制面：基址表环 + peer landing 槽
 )
 URMA_MAX_BLOCKS = 64  # 共享 URMA 连接 jetty 上限（环预算按满块预留）
 URMA_WQE_MERGE_K = 4  # WQE 合并段数 K（环槽数公式 (W+2K)×(R−1)）
-# 加权分区字节权重：R=16 为多档板上扫描的最优值，改动需重新标定。
+# 加权分区字节权重的经验值，调整后须重新标定。
 REDUCE_WEIGHT_BYTES = 16
 URMA_FOLD_STAGING_SLOTS = 3
 _MAX_GROUPS_PAD = 3
@@ -102,7 +101,7 @@ _URMA_CHUNK_UB_FP32 = 8192
 
 
 def _adaptive_cqe_window(rank_size: int) -> int:
-    """发射领先窗 W（R 派生：R≤16→32 / R≤32→16 / R>32→8）。"""
+    """根据 rank 规模返回发射领先窗 W。"""
     r = int(rank_size)
     if r <= 16:
         return 32
@@ -114,7 +113,7 @@ def _adaptive_cqe_window(rank_size: int) -> int:
 def fold_chunk_limit(
     rank_size: int, grad_16bit: bool, staging_slots: int = URMA_FOLD_STAGING_SLOTS
 ) -> int:
-    """消费段折叠形态的 chunk 上限（暂存槽 UB 预算的 2 的幂上限）。"""
+    """根据折叠暂存槽的 UB 预算返回 2 的幂 chunk 上限。"""
     if int(staging_slots) >= 1:
         slots = min(int(staging_slots), max(int(rank_size) - 1, 1))
     else:
@@ -131,7 +130,7 @@ def fold_chunk_limit(
 def urma_ring_budget(
     rank_size: int, grad_bytes_per_elem: int = 2, *, w_elems: int | None = None
 ) -> int:
-    """落点环预算（URMA 形态堆上界预留，满块口径）。"""
+    """返回 URMA reduce 落点环的堆空间预留，按最大 block 数计算。"""
     grad_16bit = int(grad_bytes_per_elem) == 2
     pitch_upper = fold_chunk_limit(rank_size, grad_16bit) * int(grad_bytes_per_elem)
     ring_slots = (_adaptive_cqe_window(rank_size) + 2 * URMA_WQE_MERGE_K) * (
@@ -152,7 +151,7 @@ def urma_ring_budget(
 
 
 def pick_weight_chunk(w_elems: int, ub_limit_elems: int) -> int:
-    """UB 分块粒度：整行单块（W<=ub_limit）或最大 2 的幂因子（保证整除、无尾块）。"""
+    """返回整行或不超过 UB 上限的 2 的幂分块，确保整除行宽。"""
     if w_elems <= ub_limit_elems:
         return w_elems
     chunk = ub_limit_elems
@@ -185,8 +184,9 @@ def _urma_ring_derive(
     rank_size: int,
     grad_16bit: bool,
     fold_staging_slots: int = URMA_FOLD_STAGING_SLOTS,
+    chunk_limit_cap: int | None = None,
 ) -> UrmaRingPlan:
-    """URMA 批路径 reduce 的 chunk 派生与落点环布局派生（无预算对账）。"""
+    """派生 URMA 批路径 reduce 的 chunk 与落点环布局，不校验预算。"""
     widths = tuple(int(w) for w in widths)
     if not 2 <= len(widths) <= 3:
         raise ValueError(
@@ -201,9 +201,12 @@ def _urma_ring_derive(
     chunk_limit = fold_chunk_limit(
         rank_size, bool(grad_16bit), staging_slots=int(fold_staging_slots)
     )
+    if chunk_limit_cap is not None:
+        # 高 rank mesh 形态的静态 UB 减容入口：压缩 chunk 尺寸即同步收窄
+        # acc/seed/out/折叠暂存四张 UB 表（分片粒度变化不改变逐元素累加序）。
+        chunk_limit = min(chunk_limit, int(chunk_limit_cap))
     chunks = [pick_weight_chunk(w, chunk_limit) for w in widths]
-    # 组 chunk 数须为 K 的倍数才能合并发射；对齐下限内仍不整除时降为 K=1，
-    # 此时合并收益不可达，对仍具备合并素材的形状发告警而不是静默降级。
+    # 各组 chunk 数须被 K 整除才能合并发射；对齐下限内仍不满足时降为 K=1。
     wqe_merge_k = URMA_WQE_MERGE_K
     adjusted = []
     mergeable = True
@@ -235,8 +238,7 @@ def _urma_ring_derive(
         window_slots = window
     ring_slots = window_slots * max(rank_size - 1, 0)
     var_width = len(set(slot_pitches)) > 1
-    # 环槽数必须覆盖领先窗内的在飞 tile，否则旧槽会被新 tile 覆盖；
-    # K=1 形态是边界等式，公式漂移会在这里报错。
+    # 环槽必须覆盖领先窗内的在飞 tile，防止新 tile 覆写旧槽；K=1 时取边界等式。
     margin_k = wqe_merge_k if wqe_merge_k >= 2 else 0
     min_slots = (window + margin_k) * max(rank_size - 1, 0)
     if ring_slots < min_slots:
@@ -278,9 +280,16 @@ def urma_reduce_ring_plan(
     fold_staging_slots: int = URMA_FOLD_STAGING_SLOTS,
     *,
     budget_bytes: int | None = None,
+    chunk_limit_cap: int | None = None,
 ) -> UrmaRingPlan:
-    """URMA 批路径 reduce 的落点环 host 侧单一真源（派生 + 预算对账）。"""
-    plan = _urma_ring_derive(widths, rank_size, grad_16bit, fold_staging_slots)
+    """派生 URMA reduce 落点环并校验预留预算，作为 host 侧唯一布局入口。"""
+    plan = _urma_ring_derive(
+        widths,
+        rank_size,
+        grad_16bit,
+        fold_staging_slots,
+        chunk_limit_cap=chunk_limit_cap,
+    )
     if budget_bytes is None:
         budget_bytes = urma_ring_budget(rank_size, 2 if grad_16bit else 4)
     if plan.ring_need > int(budget_bytes):
@@ -296,15 +305,14 @@ def urma_reduce_ring_plan(
 
 
 def prefetch_weight_off() -> int:
-    """prefetch 权重发布区基址（紧随 plan 交换区）。"""
+    """返回紧随 plan 交换区的权重发布区基址。"""
     return PLAN_REGION_END
 
 
 def lcm_window_stride(epn: int, row_bytes) -> int:
-    """行宽列表（字节）→ LCM 对齐的窗口步长（lcm_window_stride 唯一真源）。"""
+    """返回按所有行宽 LCM 对齐的窗口步长（字节）。"""
     row_bytes = [int(row_bytes_i) for row_bytes_i in row_bytes]
     if not row_bytes or any(row_bytes_i <= 0 for row_bytes_i in row_bytes):
-        # 行宽为 0 会让 LCM 归零并触发除零；这里提前报错，把异常指向调用方参数。
         raise ValueError(
             _moonep_error(
                 f"row-width list must be non-empty and positive, got {row_bytes}",
@@ -319,14 +327,14 @@ def lcm_window_stride(epn: int, row_bytes) -> int:
 
 
 def window_stride_bytes(epn: int, widths, scale_widths, weight_bytes: int) -> int:
-    """预取窗口步长（字节）——LCM 对齐（kernel/host 共用唯一公式）。"""
+    """返回 kernel/host 共用的 LCM 对齐预取窗口步长（字节）。"""
     row_bytes = [int(w) * int(weight_bytes) for w in widths]
     row_bytes += [int(s) for s in (scale_widths or ())]
     return lcm_window_stride(epn, row_bytes)
 
 
 def group_row_offsets(epn: int, row_bytes):
-    """校验组前缀和可整除，返回每组起始行号。"""
+    """校验窗口和组偏移的整除性，返回各组起始行号。"""
     row_bytes = tuple(int(row_bytes_i) for row_bytes_i in row_bytes)
     window_bytes = lcm_window_stride(epn, row_bytes)
     group_rows = []
@@ -358,7 +366,7 @@ def reduce_stg_off(
     scale_widths=None,
     weight_bytes: int = WEIGHT_BYTES,
 ) -> int:
-    """权重发布区后的工作缓冲区基址（发布区按单窗口预留）。"""
+    """返回按单窗口预留的权重发布区之后的工作缓冲区基址。"""
     if widths is None:
         widths = (int(w_elems),) * int(num_groups)
     return prefetch_weight_off() + window_stride_bytes(
@@ -375,7 +383,7 @@ def grad_slot_off(
     scale_widths=None,
     weight_bytes: int = WEIGHT_BYTES,
 ) -> int:
-    """pull 协议梯度副本区基址（紧随权重发布区，变宽组/scale 组同 reduce_stg_off）。"""
+    """返回 pull 协议的梯度副本区基址。"""
     return reduce_stg_off(
         epn,
         w_elems,
@@ -397,7 +405,7 @@ def reduce_urma_region_end(
     scale_widths=None,
     weight_bytes: int = WEIGHT_BYTES,
 ) -> int:
-    """URMA 形态（comm_model="CLOS_ONLY"）堆上界：副本发布区不预留。"""
+    """返回 URMA 形态的堆空间上界；不预留梯度副本区。"""
     window_off = grad_slot_off(
         epn,
         w_elems,
@@ -406,8 +414,7 @@ def reduce_urma_region_end(
         scale_widths=scale_widths,
         weight_bytes=weight_bytes,
     )
-    # 环预算按组宽派生：等宽形态直接用组宽，变宽形态取最窄组
-    # （W13 的 w），两种标准形态都由这个基宽推出。
+    # 等宽形态使用组宽，变宽形态以最窄组宽作为预算派生基宽。
     if widths is not None:
         w_base = min(int(w) for w in widths)
     else:

@@ -6,14 +6,12 @@
 # INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 # See LICENSE in the root of the software repository for the full text of the License.
 
-"""从设备地址构造非拥有型 NPU 张量视图（workspace 权重视图专用）。
+"""从对称 workspace 的设备地址构造非拥有型 NPU 张量视图。
 
-必须使用 torch_npu 的 ``at_npu::native::from_blob``：普通 ``at::from_blob``
-得到的存储不是 NPUStorageImpl，参与 NPU 算子会报错。调用方负责保证
-地址来自对称 workspace，且生命周期覆盖视图使用期。
+使用 torch_npu 的 ``at_npu::native::from_blob`` 创建 NPUStorageImpl。
+调用方必须保证地址有效，且 workspace 生命周期覆盖视图的全部使用期。
 
-C++ 源码内嵌在 ``_CPP_SOURCE`` 中，运行时写入 ``~/.cache/moonep_npu_blob``
-再现场编译；源码树与 wheel 均不依赖外部 .cpp 文件。
+内嵌 C++ 源码在运行时写入 ``~/.cache/moonep_npu_blob`` 并编译，无需外部 .cpp 文件。
 """
 
 import os
@@ -34,10 +32,8 @@ _CPP_SOURCE = r"""
 #include <string>
 #include <vector>
 
-// 必须用 torch_npu 的 from_blob：通用的 at::from_blob 只把 device 标成
-// PrivateUse1，底层仍是普通 StorageImpl，进 NPU 算子会报
-// "the tensor's storage is not an NPUStorageImpl"。at_npu::native::from_blob
-// 会构造真正的 NPUStorageImpl（含 NPUStorageDesc），可直接参与 NPU 算子。
+// at_npu::native::from_blob 构造 NPUStorageImpl（含 NPUStorageDesc）；
+// 通用 at::from_blob 的 StorageImpl 不能用于 NPU 算子。
 #include <torch_npu/csrc/aten/common/from_blob.h>
 
 torch::Tensor npu_from_blob(int64_t addr, std::vector<int64_t> sizes, std::string dtype)
@@ -63,7 +59,7 @@ torch::Tensor npu_from_blob(int64_t addr, std::vector<int64_t> sizes, std::strin
         TORCH_CHECK(false, "npu_from_blob: unsupported dtype ", dtype);
     }
     options = options.device(c10::DeviceType::PrivateUse1);
-    // 非拥有视图：不传 deleter，地址生命周期由对称缓冲区（HCCL）保证。
+    // 非拥有视图：不传 deleter；调用方须保证对称 workspace 的生命周期。
     return at_npu::native::from_blob(
         reinterpret_cast<void*>(addr), at::IntArrayRef(sizes), options);
 }
@@ -78,9 +74,10 @@ _EXT = None
 
 
 def _get_ext():
+    """按需编译并缓存内嵌 C++ 扩展，返回其模块对象。"""
     global _EXT
     if _EXT is None:
-        import torch_npu  # noqa: F401  # 注册 PrivateUse1 后端并保证 torch_npu 库已加载
+        import torch_npu  # noqa: F401  # 注册 PrivateUse1 后端并加载 torch_npu
         from torch.utils.cpp_extension import load
 
         npu_root = os.path.dirname(torch_npu.__file__)
@@ -95,7 +92,7 @@ def _get_ext():
             name="moonep_npu_blob",
             sources=[src_path],
             extra_include_paths=[os.path.join(npu_root, "include")],
-            # NPU 视图构造依赖 libtorch_npu.so：必须显式链接并写 rpath，否则运行期 dlopen 失败。
+            # 显式链接 libtorch_npu.so 并写入 rpath，供运行时加载。
             extra_ldflags=[f"-L{npu_lib}", "-ltorch_npu", f"-Wl,-rpath,{npu_lib}"],
             extra_cflags=["-O3", "-w"],
             verbose=False,
@@ -104,5 +101,5 @@ def _get_ext():
 
 
 def npu_from_blob(addr, sizes, dtype):
-    """addr(int) + sizes(list[int]) + dtype("bf16"/"fp16"/"fp32"/"uint8"/"""
+    """返回 addr 对应的非拥有型 NPU 张量视图；sizes 为形状，dtype 为数据类型名称。"""
     return _get_ext().npu_from_blob(int(addr), list(sizes), str(dtype))

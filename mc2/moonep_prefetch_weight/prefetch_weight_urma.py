@@ -7,20 +7,18 @@
 # See LICENSE in the root of the software repository for the full text of the License.
 # ============================================================================
 
-"""prefetch_weight 的 URMA 推送 kernel。
-
-单一 kernel 以 ``pair_form`` 编译期形态位分流（@kernel 不支持子类化，
-故 kernel 单独成文件）：
+"""prefetch_weight 的 URMA push kernel。
 
 - ``CLOS_ONLY``：共享单连接多 jetty，block 独占 jetty，head/游标跨
   peer 累积并在 kernel 尾写回；
-- ``FULLMESH_ONLY``：per-pair 连接，每 peer 一条连接，块内逐 peer
-  推送并写回头；
-- ``CLOS_FULLMESH_DUALPLANE``：共享 Clos 主平面 + per-pair mesh 第二
-  平面，按等完成时间预算对行内字节段分流。
+- ``FULLMESH_ONLY``：使用 per-pair 连接，逐 peer push 并写回 head；
+- ``CLOS_FULLMESH_DUALPLANE``：共享 Clos 主平面与 per-pair mesh 第二
+  平面按等完成时间预算分流。
 
-行 WQE 走 INNER 批 + ``DOORBELL_EVERY`` doorbell + ``urma_ensure_space``
-流控；每 peer 末笔 FINAL（Strong+fence+CQE）同时证明本批数据已落地。
+数据 WQE 使用 INNER 批、周期 doorbell 和 ``urma_ensure_space`` 流控。
+每 peer 的收尾 FINAL（Strong+fence+CQE）覆盖本批 push；flush/drain 与
+对端 per-sender flag 共同保证通信完成和数据可见性。双平面须分别完成
+两个平面的收尾与到达确认。
 """
 
 import threading
@@ -105,15 +103,15 @@ from moonep_prefetch_weight import (
 _URMA_PROGRAMS = {}
 _URMA_LOCK = threading.Lock()
 
-# 双平面链路速率比（mesh 53 GB/s : Clos 296 GB/s，E1 实测），供等完成时间预算模型使用。
+# 双平面等完成时间预算的链路速率比（mesh 53 GB/s : Clos 296 GB/s，E1 实测）。
 _DUALPLANE_SHARE = (53, 296)
 
 
 _PUSH_EVENT_ID = 4
 _SCAN_EVENT_ID = 5
-_SNAP_EVENT_ID = 6  # epoch 快照的 MTE2→S 会合事件，保证自旋阈值与 flag 写值同代。
+_SNAP_EVENT_ID = 6  # MTE2→S 同步 epoch 快照，确保自旋阈值与 flag 写值同代。
 _BITS_PER_BYTE = 8
-# 双平面行内分流点按 32B 向下对齐；残余不足 32B 时整行走共享面，避免零碎 WQE。
+# 行内分流点按 32B 向下对齐；不足 32B 的部分由 Clos 主平面传输。
 _SPLIT_ALIGN = 32
 
 
@@ -134,13 +132,14 @@ class _MoonepPrefetchPushKernel:
         mesh_link_rate,
         clos_link_rate,
     ):
+        """初始化 prefetch push kernel 的权重布局与传输配置。"""
         self._r = int(rank_size)
         self._epn = int(epn)
         self._sizes = tuple(int(s) for s in sizes)
         self._elem_bytes = tuple(int(b) for b in elem_bytes)
         self._ngroups = int(ngroups)
         self._row_bytes = tuple(s * b for s, b in zip(self._sizes, self._elem_bytes))
-        # grp_num 为各组前缀字节；运行期 epn 重绑后再折算组起始行号（与 host group_row_offsets 同式）。
+        # 各组的前缀字节在绑定实际 epn 后折算为组起始行，与 host 布局一致。
         grp_num = []
         base = 0
         for g in range(_MAX_GROUPS):
@@ -151,9 +150,9 @@ class _MoonepPrefetchPushKernel:
         self._nblk = int(nblk)
         self._per_block = int(per_block)
         self._weighted = bool(weighted)
-        # pair_form=True 走 per-pair 连接批路径；False 为共享单连接多 jetty 批路径（进编译键）。
+        # 连接形态进入编译键。
         self._pair_form = bool(pair_form)
-        # dualplane=True 时共享 Clos 主平面与 per-pair mesh 第二平面并存，预算由 etc 纯函数给出（进编译键）。
+        # 双平面分流预算由 experts_to_copy 派生，形态进入编译键。
         self._dualplane = bool(dualplane)
         self._mesh_link_rate = int(mesh_link_rate)
         self._clos_link_rate = int(clos_link_rate)
@@ -170,17 +169,17 @@ class _MoonepPrefetchPushKernel:
         gm_epoch,
         ctx,
     ):
-        """推送 kernel 入口（ctx 为 u8 上下文视图张量）。"""
+        """prefetch push kernel 入口（ctx 为 u8 上下文视图张量）。"""
         world_size = self._r
         reals = (k0, k1, k2, k3, k4, k5)
-        # epn 取 gm_etc.shape[1]（运行期值）；重绑后所有 @jit 辅助方法按实际 epn trace。
+        # 绑定 gm_etc.shape[1] 中的实际 epn，供 @jit 辅助方法 trace。
         self._epn = gm_etc.shape[1]
         epn64 = dtypes.int64(self._epn)
         self._group_rows = tuple(
             (dtypes.int64(self._grp_num[g]) * epn64) // dtypes.int64(self._row_bytes[g])
             for g in range(_MAX_GROUPS)
         )
-        # rank 从 ctx 运行期读取，不进编译键；int64 用于索引算术，int32 用于窄型 UB 存储，uint64 用于地址与位域运算。
+        # 本 rank ID 在运行期从 ctx 读取。
         my_rank_u64, ws_addr, urma_conn, mesh_table = ctx_load_view(ctx)
         my_rank = dtypes.int64(my_rank_u64)
         my_rank_i32 = dtypes.int32(my_rank_u64)
@@ -197,7 +196,7 @@ class _MoonepPrefetchPushKernel:
             jq, head, cq_tail, sq_tail = urma_ctx_open_addr(urma_conn)
             pack_table = make_urma_pack_table()
             mesh_pack_table = make_urma_pack_table()
-            # 打包表整表 MTE2 装载，完成管同步后再发 WQE；与逐 peer 指针追逐形态逐位同源。
+            # pack 表须完整装载并完成 MTE2→S 同步后才能组装 WQE。
             _load_pack_table_ub(pack_table, ws_addr, world_size, 0)
             _load_pack_table_ub(mesh_pack_table, ws_addr, world_size, 1)
             vec_sync_notify(PIPE.MTE2, PIPE.S, _SNAP_EVENT_ID)
@@ -261,7 +260,7 @@ class _MoonepPrefetchPushKernel:
                         )
             cannbotdsl.scalar.vec_store_bypass(jq[_JQ_HEAD_T].ptr(0), head)
         elif const_expr(self._weighted):
-            # 加权模式下 block 归属由 kernel 内 _derive_assign 直接算出，避免 host 侧 assignment 的 D2H 同步。
+            # 加权分区在 kernel 内派生，避免 host 侧 D2H 同步。
             peer_id, seg_begin, seg_end, first_blk, peer_blks = self._derive_assign(
                 gm_etc, blk, my_rank, my_rank_i32, n_rem
             )
@@ -296,9 +295,9 @@ class _MoonepPrefetchPushKernel:
                 sq_tail,
             )
             cannbotdsl.scalar.vec_store_bypass(jq[_JQ_HEAD_T].ptr(0), head)
-        elif const_expr(world_size > 1):
+        else:
             if const_expr(not self._pair_form):
-                # 共享连接形态：head/游标跨 peer 累积、kernel 尾写回；jq/pack_table 的解包与消费必须在同一 const_expr 分支（FE201）。
+                # head/游标跨 peer 累积并在 kernel 尾写回；jq/pack_table 的解包与使用须位于同一 const_expr 分支（FE201）。
                 jq, head, cq_tail, sq_tail = urma_ctx_open_addr(urma_conn)
                 pack_table = make_urma_pack_table()
                 _load_pack_table_ub(pack_table, ws_addr, world_size, 0)
@@ -377,7 +376,7 @@ class _MoonepPrefetchPushKernel:
         cq_tail,
         sq_tail,
     ):
-        """向单个 peer 批量推送本 block 分管的行（共享单连接批形态）。"""
+        """共享单连接形态：向一个 peer 批量 push 本 block 的行。"""
         epn, ngroups = self._epn, self._ngroups
         row_bytes = self._row_bytes
         epn64 = dtypes.int64(epn)
@@ -417,7 +416,7 @@ class _MoonepPrefetchPushKernel:
                             sq_tail,
                             URMA_MAX_WRITE_BYTES,
                         )
-        # 末尾 epoch flag 用 FINAL（含 CQE），一次 flush + 批口径 drain 覆盖本批。
+        # 末笔 FINAL（Strong+fence+CQE）覆盖本批 push；flush/drain 后数据完成并对端可见。
         wqe = wqe_rb.next_write()
         slot_head = head
         head = urma_fill_write(
@@ -467,7 +466,7 @@ class _MoonepPrefetchPushKernel:
         v_total,
         h_active,
     ):
-        """向单个 peer 双平面推送本 block 分管的行（共享 Clos 主平面 +"""
+        """双平面形态：按预算向一个 peer push 本 block 的行。"""
         epn, ngroups = self._epn, self._ngroups
         row_bytes = self._row_bytes
         epn64 = dtypes.int64(epn)
@@ -479,11 +478,11 @@ class _MoonepPrefetchPushKernel:
         epoch = dtypes.uint32(ub_epoch[dtypes.int64(0)])
         self._scan_peer(gm_etc, peer, ub_etc, ub_row, my_rank_i32)
 
-        # 第二平面为 per-peer 连接，本 block 独占其 jetty；head 在函数尾写回。
+        # mesh 第二平面使用 per-pair 连接，本 block 独占其 jetty；head 在函数尾写回。
         jq_mesh, head_mesh, cq_mesh, sq_mesh = urma_mesh_open_addr(mesh_table, peer)
         head_mesh_open = head_mesh
 
-        # mesh 预算 = min(本 peer 有效字节, 等完成时间模型上限)；无 mesh 连接时为 0。
+        # mesh 预算取本 peer 有效字节与等完成时间模型上限的较小值；无连接时为零。
         n_p = dtypes.int64(0)
         for i in cannbotdsl.range(dtypes.int64(0), epn64, dtypes.int64(1)):
             if dtypes.int64(ub_row[dtypes.int64(0), i]) >= dtypes.int64(0):
@@ -524,7 +523,7 @@ class _MoonepPrefetchPushKernel:
                             row
                         ) * dtypes.uint64(row_bytes[g])
                         row_b = dtypes.uint64(row_bytes[g])
-                        # 行内 mesh 前缀取预算剩余与行宽的较小值并向下 32B 对齐；剩余字节走共享面。
+                        # mesh 行内前缀受剩余预算约束并按 32B 对齐，其余字节由 Clos 主平面 push。
                         mesh_part = dtypes.uint64(0)
                         if mesh_bytes < mesh_budget:
                             mesh_part = mesh_budget - mesh_bytes
@@ -569,10 +568,10 @@ class _MoonepPrefetchPushKernel:
                                 cq_tail,
                                 sq_tail,
                             )
-        # mesh 面数据 WQE 必须提前 doorbell，否则引擎要等到收尾段 FINAL 才看到，双平面退化为串行。
+        # mesh 数据 WQE 须提前 doorbell，避免等到收尾 FINAL 才发射而与 Clos 主平面串行。
         if head_mesh != head_mesh_open:
             urma_flush(jq_mesh[_JQ_JETTY], head_mesh)
-        # 主平面收尾 flag 写 +0 槽（FINAL 盖帽含 CQE），一次 flush + drain。
+        # Clos 主平面 +0 flag 以 FINAL 收尾；flush/drain 覆盖本平面 push。
         wqe = wqe_rb.next_write()
         slot_head = head
         head = urma_fill_write(
@@ -589,7 +588,7 @@ class _MoonepPrefetchPushKernel:
         urma_submit(jq, wqe, slot_head)
         urma_flush(jq[_JQ_JETTY], head)
         cq_tail, sq_tail = urma_drain_cover(jq, head, cq_tail, sq_tail)
-        # 第二平面收尾 flag 写 +4 槽，用本平面 SQ 的 FINAL 盖帽并批口径 drain。
+        # mesh 第二平面 +4 flag 同样以 FINAL 收尾并 drain。
         wqe = wqe_rb.next_write()
         slot_head = head_mesh
         head_mesh = urma_fill_write(
@@ -608,7 +607,7 @@ class _MoonepPrefetchPushKernel:
         urma_flush(jq_mesh[_JQ_JETTY], head_mesh)
         cq_mesh, sq_mesh = urma_drain_cover(jq_mesh, head_mesh, cq_mesh, sq_mesh)
         cannbotdsl.scalar.vec_store_bypass(jq_mesh[_JQ_HEAD_T].ptr(0), head_mesh)
-        # 接收侧必须等 +0 与 +4 两槽都达标，才证明两平面 payload 均已落地。
+        # +0 与 +4 flag 均到达后，双平面数据才完整可见。
         spin_u32_ge_ws(
             ws_addr,
             dtypes.uint64(peer) * dtypes.uint64(NOTIFY_STRIDE),
@@ -624,12 +623,12 @@ class _MoonepPrefetchPushKernel:
 
     @jit
     def _dualplane_stats(self, gm_etc, my_rank, my_rank_i32, mesh_pack_table):
-        """双平面配比全局统计：``(v_total, h_active)``（每 block 冗余同算）。"""
+        """返回双平面分流所需的全局统计 ``(v_total, h_active)``。"""
         epn = self._epn
         lo_e = my_rank_i32 * dtypes.int32(epn)
         hi_e = lo_e + dtypes.int32(epn)
         row_total = dtypes.int64(self._row_total_bytes)
-        # etc 行表按 ceil(MAX_E/R) 容量静态分配、行距 32B 对齐，运行期用动态 tile 收窄。
+        # etc 行表按 ceil(MAX_E/R) 静态分配并对齐行距，tile 仅覆盖实际 epn。
         ub_etc_rows = make_ub_scan_rows(self._r, _etc_row_capacity(self._r))
         stats_tiler = make_tiler((1, epn), alignment=(1, 1))
         for p in range_constexpr(self._r):
@@ -673,7 +672,7 @@ class _MoonepPrefetchPushKernel:
         cq_tail,
         sq_tail,
     ):
-        """发射行内一段字节区间（``nbytes`` 运行期值——动态切片）。"""
+        """将一个字节区间拆分为 URMA INNER WQE。"""
         pos = dtypes.uint64(0)
         remaining = dtypes.uint64(nbytes)
         limit = dtypes.uint64(URMA_MAX_WRITE_BYTES)
@@ -732,7 +731,7 @@ class _MoonepPrefetchPushKernel:
         cq_tail,
         sq_tail,
     ):
-        """向单个 peer 推送本块领得的连续有效行段（加权分区批形态）。"""
+        """加权分区形态：向一个 peer push 本 block 的连续有效行段。"""
         epn, ngroups = self._epn, self._ngroups
         row_bytes = self._row_bytes
         epn64 = dtypes.int64(epn)
@@ -772,11 +771,11 @@ class _MoonepPrefetchPushKernel:
                             sq_tail,
                             URMA_MAX_WRITE_BYTES,
                         )
-        # 本块批收尾：NOP 盖帽覆盖本块前序 WQE，再 flush、批口径 drain。
+        # 本块以 NOP cover 收尾；flush/drain 的 CQE 覆盖本块全部 push WQE。
         head = urma_cover_nop(jq, wqe_rb.next_write(), head)
         urma_flush(jq[_JQ_JETTY], head)
         cq_tail, sq_tail = urma_drain_cover(jq, head, cq_tail, sq_tail)
-        # 本地块完成标志在 drain 证明数据落地后写入，值为本轮 epoch 快照。
+        # CQE 确认本块数据可见后，发布本轮 epoch 的块完成标志。
         flag_addr = dtypes.uint64(ws_addr) + (
             dtypes.uint64(PREFETCH_BLOCK_FLAGS_OFF)
             + dtypes.uint64(blk) * dtypes.uint64(4)
@@ -791,7 +790,7 @@ class _MoonepPrefetchPushKernel:
                     PREFETCH_BLOCK_FLAGS_OFF + dtypes.uint64(b) * dtypes.uint64(4),
                     epoch,
                 )
-            # 首块聚合完本地分片后，写对端 per-sender flag 并等回执。
+            # 首块等待本 peer 的全部分片完成，再发送 per-sender flag。
             wqe = wqe_rb.next_write()
             slot_head = head
             head = urma_fill_write(
@@ -808,7 +807,7 @@ class _MoonepPrefetchPushKernel:
             urma_submit(jq, wqe, slot_head)
             urma_flush(jq[_JQ_JETTY], head)
             cq_tail, sq_tail = urma_drain_cover(jq, head, cq_tail, sq_tail)
-            # 等对端回写本轮 epoch；flag 到达即此前推送数据已全部落地。
+            # 等待对端回写本轮 epoch；flag 到达即此前 push 数据已完成且可见。
             spin_u32_ge_ws(
                 ws_addr,
                 dtypes.uint64(peer) * dtypes.uint64(NOTIFY_STRIDE),
@@ -834,7 +833,7 @@ class _MoonepPrefetchPushKernel:
         mesh_pack_table,
         wqe_rb,
     ):
-        """向单个 peer 批量推送本 block 分管的行（per-pair 连接形态）。"""
+        """per-pair 形态：向一个 peer 批量 push 本 block 的行。"""
         epn, ngroups = self._epn, self._ngroups
         row_bytes = self._row_bytes
         epn64 = dtypes.int64(epn)
@@ -900,7 +899,7 @@ class _MoonepPrefetchPushKernel:
 
     @jit
     def _derive_assign(self, gm_etc, blk, my_rank, my_rank_i32, n_rem):
-        """本块加权分派五元组（紧凑 peer / 段界 / 块区间首块 / 块数）。"""
+        """返回本 block 的加权分配：peer、有效行段及 block 区间。"""
         epn = self._epn
         lo_e = my_rank_i32 * dtypes.int32(epn)
         hi_e = lo_e + dtypes.int32(epn)
@@ -988,17 +987,17 @@ class _MoonepPrefetchPushKernel:
 
     @jit
     def _scan_peer(self, gm_etc, peer, ub_etc, ub_row, my_rank_i32):
+        """扫描 peer 的 etc 行，生成本地专家行号映射，未命中项置为 -1。"""
         epn = self._epn
         vl = (
             get_vf_len()
             * dtypes.int64(_BITS_PER_BYTE)
             // dtypes.int64(dtypes.int32.bits)
         )
-        # 按 int32 lane 数换算 VL 并分块扫描，保持硬件循环。
         n_chunks = (dtypes.int64(epn) + vl - 1) // vl
         lo_e = my_rank_i32 * dtypes.int32(epn)
         hi_e = lo_e + dtypes.int32(epn)
-        # 只拷贝实际 [R, epn] 行；alignment=1 允许任意 epn（含非 32B 倍数行宽）。
+        # tile 仅覆盖实际 [R, epn] 行；alignment=1 支持非 32B 倍数的行宽。
         scan_tiler = make_tiler((1, epn), alignment=(1, 1))
         mem_copy(
             tile_slice(ub_etc, scan_tiler, (0, 0)),
@@ -1030,6 +1029,7 @@ class _MoonepPrefetchPushKernel:
 
 
 def _make_urma_push_host(cfg):
+    """按传输配置构造并返回 prefetch push host 入口。"""
     transport = str(cfg.transport).strip().upper()
     pair_form = transport == "FULLMESH_ONLY"
     dualplane = transport == "CLOS_FULLMESH_DUALPLANE"
@@ -1056,7 +1056,8 @@ def _make_urma_push_host(cfg):
         gm_epoch,
         ctx,
     ):
-        # 编译期 epn 占位 1；运行期由 gm_etc.shape[1] 重绑，同 rank/sizes 不同 epn 共享 program。
+        """按配置实例化并启动 prefetch push kernel。"""
+        # epn 的编译期占位为 1，kernel 入口按 gm_etc.shape[1] 重绑。
         _MoonepPrefetchPushKernel(
             cfg.rank_size,
             1,
@@ -1086,7 +1087,7 @@ def _make_urma_push_host(cfg):
 
 
 def get_urma_program(cfg):
-    """URMA / FULLMESH_ONLY / CLOS_FULLMESH_DUALPLANE 推送 program 缓存（``_PushConfig``"""
+    """按 ``_PushConfig`` 缓存并返回 prefetch push program。"""
     with _URMA_LOCK:
         prog = _URMA_PROGRAMS.get(cfg)
         if prog is not None:

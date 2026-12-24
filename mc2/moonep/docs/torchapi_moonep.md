@@ -225,7 +225,7 @@ Buffer.dispatch(
 
 **规划结果字段说明**：
 
-`dispatch`返回的`plan`为内部规划结果`MoonepPlan`，其中`N = S × K`，字段如下。
+`dispatch`返回的`plan`为内部规划结果`MoonepPlan`，其中`N = S × K`，字段如下：
 
 | 字段 | 类型 | shape | 说明 |
 |:------|:------|:-------|:------|

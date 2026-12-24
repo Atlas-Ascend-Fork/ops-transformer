@@ -6,20 +6,15 @@
 # INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 # See LICENSE in the root of the software repository for the full text of the License.
 
-"""Buffer：MoonEP 的对外统一入口（dispatch / prefetch_weight / combine / reduce_grad）。
+"""Buffer：MoonEP 的对外统一入口（dispatch / prefetch_weight / combine / reduce_grad）
 
-一次构造完成三件事：按形状精算三块 workspace、按 ``comm_alg`` 建立 URMA
-传输连接、冻结权重/梯度 dtype 与窗口布局。前向 dispatch 内部生成 plan，
-后续 prefetch_weight / combine / reduce_grad 复用同一 plan；反向 dispatch
-传 ``plan=`` 即可复用规划、免重复计算。
+构造时按形状分配 workspace、建立 URMA 连接，并固定权重/梯度 dtype 与窗口布局。
+前向 dispatch 生成 plan，后续 prefetch_weight、combine、reduce_grad
+及反向 dispatch 复用该 plan。规划、权重推送、梯度归并和跨 rank 搬运
+分别由对应模块实现，dispatch/combine 委托 ElasticBuffer。
 
-Buffer 只做参数校验、状态守卫和派发，数据面分别在 moonep_plan（规划）、
-moonep_prefetch_weight（权重推送）、moonep_reduce_grad（梯度归并）与
-moonep_comm（跨 rank 搬运）中实现；dispatch/combine 由 ElasticBuffer
-承载。
-
-关键约束：全 EP 组须以相同参数、相同顺序构造；plan 与 Buffer 的
-(S, K, E, R) 必须一致；``destroy()`` 之后不得再使用返回的视图或 plan。
+全 EP 组须以相同参数和顺序调用；plan 的 (S, K, E, R) 须与 Buffer 匹配。
+``destroy()`` 后，返回视图和 plan 均不可再使用。
 """
 
 from __future__ import annotations
@@ -59,16 +54,16 @@ from _moonep_errors import _moonep_error
 # MAX_H / MAX_K 与 moe_ep_dispatch / moe_ep_combine 同源，修改需两侧同步。
 MAX_H = 8192
 MAX_K = 32
-# W 必须是 512 的倍数：归并合并 chunk 下限为 512，否则合并组整除不成立。
+# W 须为 512 的倍数，满足归并 chunk 下限及合并组整除约束。
 _W_ALIGN = 512
-_UE8M0_BLOCK = 32  # mxfp8 block scale 粒度：每 32 个权重元素对应 1 个 ue8m0 字节
-# UB 分块试算上限：fp32 口径更严格，取严者以便在构造期提前暴露越界。
+_UE8M0_BLOCK = 32  # MXFP8 每 32 个权重元素对应 1 个 UE8M0 scale 字节
+# 按 bf16 口径的元素上限试算分块，仅校验行宽可被 2 的幂整除。
 _CHUNK_TRIAL_UB = 16384
 _VALID_COMM_ALGS = ("auto", "clos_only")
 
 
 def _normalize_comm_alg(comm_alg):
-    """归一化通信端口策略为 ``"auto"`` / ``"clos_only"``。"""
+    """校验并返回 ``auto`` 或 ``clos_only``。"""
     value = str(comm_alg).strip()
     if value not in _VALID_COMM_ALGS:
         raise ValueError(
@@ -81,8 +76,8 @@ def _normalize_comm_alg(comm_alg):
 
 
 def _workspace_need(epn, w, gdtype, wdtype, rank_size):
-    # 按“等宽 3 组”和“W13 交织”两种形态中较大的需求预留，避免运行时形态与构造期不一致导致越界。
-    """moonep workspace（通信 buffer）实际容量的唯一真源（URMA 形态）。"""
+    """返回 URMA 各布局所需的最大 workspace 字节数。"""
+    # 同时覆盖等宽三组和 W13 交织布局，按最坏情况预留。
     grad_elem = 2 if gdtype in (torch.bfloat16, torch.float16) else 4
     weight_elem = int(wdtype.itemsize)
     scale_upper = _scale_upper_bytes(w)
@@ -111,7 +106,7 @@ def _workspace_need(epn, w, gdtype, wdtype, rank_size):
 
 
 def _normalize_grad_dtype(grad_dtype):
-    """grad_dtype 归一化："bf16"/"fp16"/"fp32"（或 torch.dtype）-> torch dtype。"""
+    """将字符串或 torch.dtype 规范为支持的梯度 dtype。"""
     if isinstance(grad_dtype, str):
         if grad_dtype == "bf16":
             return torch.bfloat16
@@ -136,7 +131,7 @@ def _normalize_grad_dtype(grad_dtype):
 
 
 def _normalize_weight_dtype(weight_dtype):
-    """weight_dtype 归一化："bf16"/"fp16"/"e4m3fn"/"e5m2"（或 torch.dtype）-> torch dtype。"""
+    """将字符串或 torch.dtype 规范为支持的权重 dtype。"""
     if isinstance(weight_dtype, str):
         if weight_dtype == "bf16":
             return torch.bfloat16
@@ -168,14 +163,14 @@ def _normalize_weight_dtype(weight_dtype):
 
 
 def _fp8_scale_width(hidden: int, dtype: torch.dtype) -> int:
-    """dispatch FP8 直通形态的 scale 行宽（H1）。"""
+    """返回 dispatch FP8 直通布局的 scale 行宽 H1。"""
     if dtype == torch.float32:
         return (int(hidden) + 127) // 128
     return ((int(hidden) + 31) // 32 + 1) // 2 * 2
 
 
 def _scale_upper_bytes(w_elems):
-    """单组 scale 行宽（字节）上界：ceil(W/32) 个 ue8m0 block scale，32B 对齐。"""
+    """返回单组 UE8M0 block scale 的 32B 对齐字节数上界。"""
     raw = (int(w_elems) + _UE8M0_BLOCK - 1) // _UE8M0_BLOCK
     return (raw + SCALE_ALIGN_BYTES - 1) // SCALE_ALIGN_BYTES * SCALE_ALIGN_BYTES
 
@@ -282,50 +277,31 @@ def _validate_shape(S, H, Hp, K, E, rank_size):
 
 
 class Buffer:
-    """MoonEP 对外统一接口：dispatch / prefetch_weight / combine / reduce_grad。
+    """MoonEP 通信与算子调度接口。
 
-    Buffer 是 MoonEP 的唯一公开入口，内部持有通信上下文（workspace + URMA
-    连接）与 ElasticBuffer。构造是集体调用：全 EP 组必须以相同参数、相同
-    顺序执行。
+    构造及通信接口均为集体调用，全 EP 组须使用相同参数和调用顺序。
 
     参数：
-        S: 本 rank 的 token 数（同时是 dispatch 输入的 hidden 行数）。
-        H: hidden size，也是专家 FFN 的输入维，取值 [1, 8192]。
-        Hp: 专家 FFN 中间维；权重行宽 W = H * Hp，须为 512 的倍数。
+        S: 本 rank 的 token 数，即 dispatch 输入的 hidden 行数。
+        H: hidden size，取值 [1, 8192]。
+        Hp: 专家 FFN 中间维；W = H * Hp 须为 512 的倍数。
         K: 每 token 的 top-k，取值 [1, 32]，且 K <= E。
-        E: EP 组专家总数，取值 [1, 1024]，且须能被 num_ep_ranks 整除。
-        num_ep_ranks: EP 组 rank 数，取值 [2, 128]，须等于 group 的 world size。
-        group: 用于 MoonEP 通信与 ElasticBuffer 的进程组（ProcessGroup）。
-        num_sms: 预留参数，当前仅支持 None（使用全部 AIV 核）。
+        E: EP 组专家总数，取值 [1, 1024]，须能被 num_ep_ranks 整除。
+        num_ep_ranks: EP rank 数，取值 [2, 128]，须等于 group 的 world size。
+        group: MoonEP 与 ElasticBuffer 使用的 ProcessGroup。
+        num_sms: 预留参数，仅支持 None（使用全部 AIV 核）。
         token_padding: 预留参数，当前不生效。
-        weight_dtype: 权重 dtype，'bf16'/'fp16'/'e4m3fn'/'e5m2'。
-        grad_dtype: 梯度 dtype，'bf16'/'fp16'/'fp32'。
-        comm_alg: 通信端口策略。'auto'（默认）使用共享主平面，成功后加建
-            per-pair mesh 第二平面，共享建连失败时自动回退 per-pair；
-            'clos_only' 只使用 Clos 端口，失败不回退。
-
-    使用方式：
-        buf = Buffer(S, H, Hp, K, E, num_ep_ranks, group=group)
-        out, w, cu, plan = buf.dispatch(hidden, route_w, topk, tpe)   # 前向
-        gate, up, down = buf.prefetch_weight(
-            plan=plan, local_gate_weight=w1, local_up_weight=w3,
-            local_down_weight=w2)
-        out, w, _ = buf.combine(plan=plan, hidden_nvsh=expert_out,
-                                route_weights_nvs=w)
-        g_out, _, _, _ = buf.dispatch(grad_out, plan=plan)            # 反向复用
-        g_hidden, _, _ = buf.combine(plan=plan, hidden_nvsh=g_hidden_nvsh)
-        gw1, gw3, gw2 = buf.reduce_grad(
-            plan=plan, local_gate_grad=dw1, local_up_grad=dw3,
-            local_down_grad=dw2)
-        buf.destroy()
+        weight_dtype: 权重 dtype：bf16、fp16、e4m3fn 或 e5m2。
+        grad_dtype: 梯度 dtype：bf16、fp16 或 fp32。
+        comm_alg: auto 使用共享主平面，可按需建立或回退 per-pair mesh；
+            clos_only 仅使用 Clos 端口，失败时不回退。
 
     约束：
-        - 构造与所有接口都是集体调用，全组参数与调用顺序须一致；
-        - merge 的 plan 必须来自同一个 Buffer，前向 plan 可跨前反向复用；
-        - 权重/梯度每组形状为 [epn, ...] / [2*epn, ...]（epn = E // R），
-          dtype 与构造定型值一致，运行期不可漂移；
-        - W13 交织形态使用 local_gate_up_weight + local_down_weight；
-        - destroy() 之后返回的视图与 plan 不可再使用。
+        - plan 必须来自同一 Buffer；前向 plan 可供反向 dispatch 复用。
+        - 权重/梯度形状为 [epn, ...] 或 [2*epn, ...]（epn = E // R），
+          dtype 必须与构造时一致。
+        - W13 交织布局使用 local_gate_up_weight 和 local_down_weight。
+        - destroy() 后，返回视图和 plan 均不可再使用。
     """
 
     def __init__(
@@ -344,7 +320,7 @@ class Buffer:
         grad_dtype: str | torch.dtype = "bf16",
         comm_alg: str = "auto",
     ) -> None:
-        """构造（集体调用）。"""
+        """校验构造参数并初始化通信上下文、工作区和调度状态。"""
         for var, name in zip(
             (S, H, Hp, K, E, num_ep_ranks), ("S", "H", "Hp", "K", "E", "num_ep_ranks")
         ):
@@ -376,8 +352,9 @@ class Buffer:
         pick_weight_chunk(w, _CHUNK_TRIAL_UB)
         epn = E // rank_size
         comm_alg = _normalize_comm_alg(comm_alg)
-        # URMA 单笔写有长度上限，超宽行按行内切片发射；切片数超过编译期展开上限时构造期拒绝，因为超限 WQE 属引擎未定义行为。
-        # W13 的 2W 行不在这里提前拒绝：用户可能不用 W13，留给 prefetch 按实际形态校验。
+        # URMA 单笔写有长度上限；超宽行拆为行内 WQE 切片，
+        # 切片数受编译期展开上限约束。
+        # W13 的 2W 行由 prefetch 按实际布局校验，构造期不提前拒绝。
         row_bytes = w * wdtype.itemsize
         slices = (row_bytes + URMA_MAX_WRITE_BYTES - 1) // URMA_MAX_WRITE_BYTES
         if slices > URMA_MAX_ROW_SLICES:
@@ -387,8 +364,8 @@ class Buffer:
                     "Reduce H/Hp so that one weight row fits the URMA single-write slice limit",
                 ),
             )
-        # 构造期按“等宽 3 组 / W13 交织”两种标准形态复核落点环预算；预算按最坏形态预留，此处只做防御，公式漂移即报错。
-        # W13 行无法分块（窄奇数行）时跳过该形态，首次 reduce 会按实际形状报错。
+        # 按等宽三组和 W13 交织的最坏布局复核归约环预算。
+        # W13 窄奇数行无法分块时留待首次 reduce 按实际形状报错。
         grad_16bit = gdtype in (torch.bfloat16, torch.float16)
         grad_elem = 2 if grad_16bit else 4
         ring_budget = urma_ring_budget(rank_size, grad_elem, w_elems=w)
@@ -412,7 +389,8 @@ class Buffer:
         self._ctx.weight_dtype = wdtype
         self._ctx.grad_dtype = gdtype
         check_heap_capacity(self._ctx, heap_need, "Buffer construction")
-        # URMA 形态在构造期一次性写入 SQE 不变字打包表；之后 push/pull kernel 只做整表装载，避免逐 peer 重复计算。
+        # 构造期写入 SQE 不变字 pack table，
+        # push/pull kernel 整表装载，避免逐 peer 重复解析。
         self._ctx.pack_tables_valid = False
         if (
             str(self._ctx.effective_comm_model)
@@ -448,9 +426,7 @@ class Buffer:
                 stacklevel=2,
             )
         self._eb = None
-        self._eb_lock = (
-            threading.Lock()
-        )  # 只保护 EB 懒构造（不可重入），不改变集合通信的流序
+        self._eb_lock = threading.Lock()  # 仅保护非重入的 EB 懒构造，不改变集合通信流序
         self._nmtr = int(S)
         self._S, self._K, self._E = int(S), int(K), int(E)
         self._H = int(H)
@@ -472,6 +448,7 @@ class Buffer:
         self._destroyed = False
 
     def _require_alive(self):
+        """确认 Buffer 未销毁并返回内部通信上下文。"""
         if self._destroyed or self._ctx is None:
             raise RuntimeError(
                 _moonep_error(
@@ -482,6 +459,7 @@ class Buffer:
         return self._ctx
 
     def _ensure_eb(self):
+        """线程安全地按需创建 ElasticBuffer 实例。"""
         if self._eb is not None:
             return
         with self._eb_lock:
@@ -510,7 +488,7 @@ class Buffer:
     def _plan(
         self, tokens_per_expert: torch.Tensor, topk_experts_sk: torch.Tensor
     ) -> MoonepPlan:
-        """内部规划入口（由正向 dispatch 调用）；不公开。"""
+        """校验前向 dispatch 输入并生成内部 plan。"""
         ctx = self._require_alive()
         if tokens_per_expert.shape[0] != self._E:
             raise ValueError(
@@ -543,7 +521,7 @@ class Buffer:
         torch.Tensor,
         MoonepPlan,
     ]:
-        """正向（建 plan）或反向（复用 plan）pass 的 token dispatch。"""
+        """前向生成 plan，或复用 plan 执行反向 token dispatch。"""
         self._require_alive()
         if isinstance(hidden_sh, tuple):
             if len(hidden_sh) != 2 or not all(
@@ -695,6 +673,7 @@ class Buffer:
         )
 
     def _dispatch_and_return(self, x, plan, do_cpu_sync, topk_weights, forward):
+        """校验 plan 与路由权重，执行 dispatch 并保存对应方向的 handle。"""
         if topk_weights is not None:
             if not isinstance(topk_weights, torch.Tensor):
                 raise TypeError(
@@ -764,7 +743,7 @@ class Buffer:
         route_weights_sk: torch.Tensor | None = None,
         do_cpu_sync: bool = True,
     ) -> tuple[torch.Tensor, torch.Tensor | None, torch.Tensor, MoonepPlan]:
-        """Replay a caller-managed ElasticBuffer dispatch handle."""
+        """使用调用方管理的 ElasticBuffer handle 重放 dispatch。"""
         self._require_alive()
         self._ensure_eb()
         if hidden_sh.dtype not in (torch.bfloat16, torch.float16):
@@ -829,7 +808,7 @@ class Buffer:
         local_gate_up_scales: torch.Tensor | None = None,
         async_finish: bool = False,
     ):
-        """将本家权重推送到各 rank 的 prefetch 槽位。"""
+        """将本地权重推送至各 rank 的 prefetch 槽位；异步模式同时返回完成事件。"""
         if not isinstance(async_finish, bool):
             raise TypeError(
                 f"async_finish should be a bool, but got a {type(async_finish)} with value {async_finish}."
@@ -941,7 +920,7 @@ class Buffer:
         hidden_nvsh: torch.Tensor,
         route_weights_nvs: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor | None, object]:
-        """聚合专家输出。"""
+        """聚合专家输出；plan 必须匹配同方向最近一次 dispatch。"""
         self._require_alive()
         self._ensure_eb()
         if not isinstance(plan, MoonepPlan):
@@ -1064,7 +1043,7 @@ class Buffer:
         route_weights_nvs: torch.Tensor | None,
         handle,
     ) -> tuple[torch.Tensor, torch.Tensor | None, object]:
-        """Combine with a caller-managed cached dispatch handle."""
+        """使用调用方提供的 dispatch handle 聚合专家输出。"""
         self._require_alive()
         self._ensure_eb()
         if not isinstance(plan, MoonepPlan):
@@ -1145,7 +1124,7 @@ class Buffer:
         local_gate_up_grad: torch.Tensor | None = None,
         async_finish: bool = False,
     ):
-        """将副本梯度归并回本家。"""
+        """将副本梯度归并到属主 rank；异步模式同时返回完成事件。"""
         if not isinstance(async_finish, bool):
             raise TypeError(
                 f"async_finish should be a bool, but got a {type(async_finish)} with value {async_finish}."
@@ -1216,85 +1195,85 @@ class Buffer:
         return (out, event) if async_finish else out
 
     def barrier(self) -> None:
-        """workspace flag 自旋屏障：返回即意味着全组 stream 上此前所有工作已完成。"""
+        """同步跨流工作并执行全组屏障，返回前此前工作均已完成。"""
         ctx = self._require_alive()
-        # 多流场景先把前一条流并入，否则屏障可能先于其异步工作落地，对端会读到陈旧数据。
+        # 先汇入传输流，避免屏障越过未完成的异步工作或让对端读取陈旧数据。
         sync_transport_stream(ctx)
         sym_barrier(ctx)
 
     @property
     def rank(self) -> int:
-        """本 rank 在通信组内的 id。"""
+        """通信组内的 rank ID。"""
         return self._rank
 
     @property
     def rank_size(self) -> int:
-        """通信组内 rank 数。"""
+        """通信组的 rank 总数。"""
         return self._rank_size
 
     @property
     def epn(self) -> int:
-        """每 rank 本地专家数（E // R）。"""
+        """本地专家数，即 E // R。"""
         return self._epn
 
     @property
     def Hp(self) -> int:
-        """专家 FFN 中间维（W = H × Hp）。"""
+        """专家 FFN 中间维，满足 W = H * Hp。"""
         return self._Hp
 
     @property
     def weight_dtype(self) -> torch.dtype:
-        """固定权重 dtype 值。"""
+        """构造时固定的权重 dtype。"""
         return self._weight_dtype
 
     @property
     def layout_groups(self) -> int | None:
-        """运行时组数（首次 prefetch/reduce 后固定）。"""
+        """首次 prefetch/reduce 后固定的运行时布局组数。"""
         ctx = self._require_alive()
         return ctx.layout_groups
 
     @property
     def grad_dtype(self) -> torch.dtype:
-        """固定梯度 dtype 值。"""
+        """构造时固定的梯度 dtype。"""
         return self._grad_dtype
 
     @property
     def comm_alg(self) -> str | None:
-        """通信端口策略定型值（auto/clos_only；None=未指定——仅共享"""
+        """构造时固定的通信端口策略：auto 或 clos_only。"""
         return self._comm_alg
 
     @property
     def H(self) -> int:
-        """hidden size。"""
+        """隐藏维大小。"""
         return self._H
 
     @property
     def num_sms(self) -> int | None:
-        """预留参数：计划暴露为 MoonEP kernel 使用的 AIV 核数；当前恒为 None。"""
+        """预留的 AIV 核数参数，当前恒为 None。"""
         return self._num_sms
 
     @property
     def token_padding(self) -> int:
-        """token padding 参数（当前仅保留、不生效）。"""
+        """预留的 token padding 参数，当前不生效。"""
         return self._token_padding
 
     @property
     def heap_required_bytes(self) -> int:
-        """构造期布局需求（按通信模型，与 ``_workspace_need`` 两个分支同公式）。"""
+        """构造期按最大布局需求计算的 workspace 字节数。"""
         return self._heap_need
 
     @property
     def heap_bytes(self) -> int:
-        """实际 workspace 字节数（按构造期 sizing 分配）。"""
+        """实际分配的 workspace 字节数。"""
         return self._heap_bytes
 
     @property
     def destroyed(self) -> bool:
-        """是否已被显式销毁。"""
+        """是否已显式销毁。"""
         return self._destroyed
 
     def destroy(self, *, release_group: bool = False, release_eb: bool = False) -> None:
-        """显式释放逻辑资源（幂等）。"""
+        """幂等释放通信资源；调用后返回视图和 plan 均不可再使用。"""
         if self._destroyed:
             return
         self._destroyed = True
@@ -1305,6 +1284,7 @@ class Buffer:
             self._eb.destroy()
 
     def __del__(self):
+        """在对象未调用 destroy() 即被回收时发出 ResourceWarning。"""
         if getattr(self, "_destroyed", True):
             return
         warnings.warn(
