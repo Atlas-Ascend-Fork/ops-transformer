@@ -41,13 +41,20 @@ For the API, formulas, and complete parameter constraints, see [aclnnChunkKdaFwd
 
 ## Compilation and Running
 
-Run the commands in the repository root directory of ops-transformer. For Ascend 950, use `--soc=ascend950`; for Atlas A2/A3, replace it with the SoC corresponding to the build environment.
+Run the following Bash commands from the ops-transformer repository root. Set `soc` to `ascend950` for Ascend 950, `ascend910b` for Atlas A2, or `ascend910_93` for Atlas A3.
 
 ```bash
-bash build.sh --pkg --soc=ascend950 --ops=chunk_kda_fwd
-bash build_out/cann-ops-transformer-*.run --quiet --install-path=<install_path>
-source <install_path>/vendors/custom_transformer/bin/set_env.bash
-bash build.sh --run_example chunk_kda_fwd eager cust --soc=ascend950 --vendor_name=custom
+(
+    set -e
+    soc=ascend950
+    bash build.sh --pkg --soc="$soc" --ops=chunk_kda_fwd
+
+    package="build_out/cann-ops-transformer-custom_linux-$(uname -m).run"
+    install_path="$PWD/build_out/chunk_kda_fwd_opp"
+    bash "$package" --quiet --install-path="$install_path"
+    source "$install_path/vendors/custom_transformer/bin/set_env.bash"
+    bash build.sh --run_example chunk_kda_fwd eager cust --soc="$soc" --vendor_name=custom
+)
 ```
 
 After successful execution, `build.sh` outputs `execute samples success`, and the sample itself outputs the following content:

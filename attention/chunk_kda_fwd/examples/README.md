@@ -39,13 +39,20 @@
 
 ## 编译与运行
 
-在 ops-transformer 仓库根目录执行。Ascend 950 使用 `--soc=ascend950`；Atlas A2/A3 请替换为构建环境对应的 SoC。
+在 ops-transformer 仓库根目录运行以下 Bash 命令。将 `soc` 设为目标芯片型号，Ascend 950 使用 `ascend950`，Atlas A2 使用 `ascend910b`，Atlas A3 使用 `ascend910_93`。
 
 ```bash
-bash build.sh --pkg --soc=ascend950 --ops=chunk_kda_fwd
-bash build_out/cann-ops-transformer-*.run --quiet --install-path=<install_path>
-source <install_path>/vendors/custom_transformer/bin/set_env.bash
-bash build.sh --run_example chunk_kda_fwd eager cust --soc=ascend950 --vendor_name=custom
+(
+    set -e
+    soc=ascend950
+    bash build.sh --pkg --soc="$soc" --ops=chunk_kda_fwd
+
+    package="build_out/cann-ops-transformer-custom_linux-$(uname -m).run"
+    install_path="$PWD/build_out/chunk_kda_fwd_opp"
+    bash "$package" --quiet --install-path="$install_path"
+    source "$install_path/vendors/custom_transformer/bin/set_env.bash"
+    bash build.sh --run_example chunk_kda_fwd eager cust --soc="$soc" --vendor_name=custom
+)
 ```
 
 成功执行后，`build.sh` 会输出 `execute samples success`，示例本身会输出以下内容：
