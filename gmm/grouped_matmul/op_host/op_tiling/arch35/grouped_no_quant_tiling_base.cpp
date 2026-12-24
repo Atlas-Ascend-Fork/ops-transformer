@@ -31,6 +31,9 @@ bool GroupedNoQuantTilingBase::SplitKSingleXSingleWeightSingleY(const gert::Tili
     m_ = static_cast<uint64_t>(xShape.GetDim(1));
     k_ = static_cast<uint64_t>(xShape.GetDim(xKDim_));
     n_ = static_cast<uint64_t>(wShape.GetDim(weightNDim_) * nzFactor_);
+    // Host condition aligned with split-M s-s-s: enable the weight double page table, then let
+    // SetDisableL2Cache apply the shared L2/alignment gates.
+    weightNoL2Cache_ = true;
     return true;
 }
 
@@ -267,6 +270,32 @@ bool GroupedNoQuantTilingBase::CalSplitKBasicBlockTiling(const gert::TilingConte
     OP_CHECK_IF(stepKa_ == 0UL || stepKb_ == 0UL, OP_LOGE(context->GetNodeName(), "stepKa_ or stepKb_ cannot be 0."),
                 return false);
     return true;
+}
+
+/** @brief weight 双页表准入，host 条件与 m分组保持一致。
+ *  适用 split M s-s-s/s-m-s 与 split K s-s-s（GMM/GMM_ADD 共用）：
+ *  输入输出总量小于 L2 时关闭；weight 内圈(innerB)与 L1 块 128B 对齐（或 NZ 格式）时保留。
+ */
+void GroupedNoQuantTilingBase::SetDisableL2Cache(const gert::TilingContext* context,
+                                                 const GMMCompileInfo* compileInfoPtr)
+{
+    uint64_t innerB = transposeWeight_ ? k_ : n_;
+    uint64_t dataTypeSize = GetSizeByDataType(xDType_);
+    uint64_t yDataTypeSize = GetSizeByDataType(yDType_);
+    bool flag = transposeWeight_ ? (baseK_ * stepKb_ * dataTypeSize % ALIGN_128 == 0) :
+                                   (baseN_ * dataTypeSize % ALIGN_128 == 0);
+    uint64_t totalSize;
+    if (groupType_ == SPLIT_K) {
+        totalSize = m_ * k_ * dataTypeSize + k_ * n_ * dataTypeSize + groupNum_ * m_ * n_ * yDataTypeSize;
+    } else {
+        totalSize = m_ * k_ * dataTypeSize + groupNum_ * k_ * n_ * dataTypeSize + m_ * n_ * yDataTypeSize;
+    }
+    OP_LOGD(context->GetNodeName(), "Input and Output TotalSize: %lu, l2Size: %lu", totalSize, compileInfoPtr->l2Size);
+    if (totalSize < compileInfoPtr->l2Size) {
+        weightNoL2Cache_ = false;
+        return;
+    }
+    weightNoL2Cache_ = ((innerB * dataTypeSize % ALIGN_128 == 0) && flag || weightNzFlag_) && weightNoL2Cache_;
 }
 
 void GroupedNoQuantTilingBase::SetL0cDbTiling(const GMMCompileInfo* compileInfoPtr)

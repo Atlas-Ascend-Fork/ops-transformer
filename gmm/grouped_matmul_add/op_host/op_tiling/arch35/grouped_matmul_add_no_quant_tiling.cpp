@@ -14,6 +14,7 @@
  */
 #include "grouped_matmul_add_no_quant_tiling.h"
 #include "gmm/common/op_host/log_format_util.h"
+#include "../../../op_kernel/arch35/grouped_matmul_add_tiling_key.h"
 
 namespace optiling {
 
@@ -25,6 +26,11 @@ bool GroupedMatmulAddNoQuantTiling::SetTiling(gert::TilingContext* context)
     OP_CHECK_IF(!Init(context), OP_LOGE(context->GetNodeName(), "Init failed"), return false);
     OP_CHECK_IF(!CalMatMulTiling(context, compileInfoPtr),
                 OP_LOGE(context->GetNodeName(), "calculate matmul-tiling failed"), return false);
+    enableUbAdd_ = CanUseUbAdd(compileInfoPtr, context);
+    // UB Add need split tail block; g==1 already split tail when calc tiling
+    if (enableUbAdd_ && groupNum_ > 1U) {
+        CalcTailBasicBlock(compileInfoPtr);
+    }
     SetGMMTiling();
     SetMatMulTiling();
     SetTilingKey(context);
@@ -112,6 +118,9 @@ bool GroupedMatmulAddNoQuantTiling::GetAttrs(const gert::TilingContext* context)
     auto w0Desc = context->GetDynamicInputDesc(INDEX_WEIGHT, 0);
     OP_CHECK_IF(w0Desc == nullptr, OP_LOGE(context->GetNodeName(), "w0Desc is nullptr."), return false);
     weightDtype_ = w0Desc->GetDataType();
+    auto yDesc = context->GetOutputDesc(0);
+    OP_CHECK_IF(yDesc == nullptr, OP_LOGE(context->GetNodeName(), "yDesc is nullptr."), return false);
+    yDType_ = yDesc->GetDataType();
     auto wFormat = static_cast<ge::Format>(ge::GetPrimaryFormat(w0Desc->GetStorageFormat()));
     OP_CHECK_IF(xFormat != ge::FORMAT_ND || wFormat != ge::Format::FORMAT_ND,
                 OP_LOGE_FOR_INVALID_FORMATS_WITH_REASON(
@@ -136,10 +145,44 @@ bool GroupedMatmulAddNoQuantTiling::CalMatMulTiling(const gert::TilingContext* c
                 return false);
     OP_CHECK_IF(!CalSplitKBasicBlockTiling(context, compileInfoPtr),
                 OP_LOGE(context->GetNodeName(), "Unable to calculate SplitKBasicBlockTiling."), return false);
+    // k分组 s-s-s：与 m分组共用 GroupedNoQuantTilingBase::SetDisableL2Cache（L2 总量/128B 对齐准入），
+    // 使能 weight 双页表后经 tiling data 下发 kernel
+    SetDisableL2Cache(context, compileInfoPtr);
     mL1_ = baseM_;
     nL1_ = baseN_;
     dbL0C_ = 1UL;
     return true;
+}
+
+bool GroupedMatmulAddNoQuantTiling::CanUseUbAdd(const GMMCompileInfo* compileInfoPtr, gert::TilingContext* context)
+{
+    const uint32_t expectedAivRatio =
+        (compileInfoPtr->npuArch == NpuArch::DAV_9201 || compileInfoPtr->npuArch == NpuArch::DAV_9202) ? 1U : 2U;
+    if (compileInfoPtr->aicNum == 0U || compileInfoPtr->aivNum != expectedAivRatio * compileInfoPtr->aicNum) {
+        return false;
+    }
+    // k_avg ∈ [2048,16384]
+    constexpr uint64_t ubAddMinAvgGroupK = 2048UL;
+    constexpr uint64_t ubAddMaxAvgGroupK = 16384UL;
+    if (groupNum_ > 0UL && (k_ < ubAddMinAvgGroupK * groupNum_ || k_ > ubAddMaxAvgGroupK * groupNum_)) {
+        return false;
+    }
+    if (m_ == 0UL || n_ == 0UL || baseM_ == 0UL || baseN_ == 0UL) {
+        return false;
+    }
+    if (m_ % baseM_ != 0UL || n_ % baseN_ != 0UL || baseM_ != BASE_M_DEFAULT || baseN_ != BASE_N_DEFAULT) {
+        return false;
+    }
+    // when m×n < 3.5M return atomic
+    constexpr uint64_t ubAddMinMn = 7UL * 512UL * 1024UL;
+    if (m_ * n_ < ubAddMinMn) {
+        return false;
+    }
+    uint64_t ubBytes = (CeilDiv(baseM_, DB_SIZE) + addChunkRows) * baseN_ * sizeof(float);
+    if (compileInfoPtr->npuArch == NpuArch::DAV_9201 || compileInfoPtr->npuArch == NpuArch::DAV_9202) {
+        ubBytes = (baseM_ + addChunkRows) * baseN_ * sizeof(float);
+    }
+    return ubBytes <= compileInfoPtr->ubSize;
 }
 
 void GroupedMatmulAddNoQuantTiling::SetGMMTiling()
@@ -148,6 +191,8 @@ void GroupedMatmulAddNoQuantTiling::SetGMMTiling()
     tilingData_.gmmAddParams.groupListType = groupListType_;
     tilingData_.gmmAddParams.mTailCnt = static_cast<uint32_t>(mTailCnt_);
     tilingData_.gmmAddParams.nTailCnt = static_cast<uint32_t>(nTailCnt_);
+    tilingData_.gmmAddParams.weightNoL2Cache = weightNoL2Cache_ ? 1U : 0U;
+    tilingData_.gmmAddParams.addChunkRows = enableUbAdd_ ? static_cast<uint32_t>(addChunkRows) : 0U;
 }
 
 void GroupedMatmulAddNoQuantTiling::SetMatMulTiling()
@@ -157,11 +202,10 @@ void GroupedMatmulAddNoQuantTiling::SetMatMulTiling()
 
 void GroupedMatmulAddNoQuantTiling::SetTilingKey(gert::TilingContext* context) const
 {
-    uint8_t gmmTrans = static_cast<uint8_t>(transposeX_) | (static_cast<uint8_t>(transposeWeight_) << 1);
-    constexpr uint64_t TILINGKEYOFFSETGMM = 10000900009000090000UL; // means base tiling template
-    uint64_t tilingKey = TILINGKEYOFFSETGMM + gmmTrans;
-    OP_LOGI(context->GetNodeName(), "GMM Tiling key: gmmTrans %u, tilingkey: %lu", gmmTrans, tilingKey);
-    context->SetTilingKey(tilingKey);
+    const uint64_t kernelType = enableUbAdd_ ? GMM_ADD_UB_ADD : GMM_ADD_SPLIT_K_ATOMIC;
+    ASCENDC_TPL_SEL_PARAM(context, kernelType);
+    OP_LOGI(context->GetNodeName(), "GMM Tiling key: useUbAdd %u, tilingkey: %lu", enableUbAdd_ ? 1U : 0U,
+            context->GetTilingKey());
 }
 
 void GroupedMatmulAddNoQuantTiling::PrintTilingResult(const gert::TilingContext* context)
@@ -169,6 +213,8 @@ void GroupedMatmulAddNoQuantTiling::PrintTilingResult(const gert::TilingContext*
     OP_LOGI(context->GetNodeName(), "GMM Tiling result: groupNum: %u, groupListType: %u, mTailCnt: %u, nTailCnt: %u",
             tilingData_.gmmAddParams.groupNum, tilingData_.gmmAddParams.groupListType,
             tilingData_.gmmAddParams.mTailCnt, tilingData_.gmmAddParams.nTailCnt);
+
+    OP_LOGI(context->GetNodeName(), "GMM Tiling result: weightNoL2Cache: %u", tilingData_.gmmAddParams.weightNoL2Cache);
 
     OP_LOGI(context->GetNodeName(),
             "GMM MatMul Tiling result: M: %d, N: %d, Ka: %d, mL1: %d, nL1: %d, kL1: %d, baseM: %d, baseN: %d,"

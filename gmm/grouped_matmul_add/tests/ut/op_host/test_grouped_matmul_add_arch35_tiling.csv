@@ -1,0 +1,9 @@
+caseName,prefix,coreNum,m,k,n,groupNum,result,expectUbAdd,aivRatio,expectWeightNoL2Cache
+ub_network_m5120,ub_network_m5120,32,5120,24576,8192,6,true,true,2,true
+avgk_above_2048_admit,avgk_above_2048_admit,32,5120,12288,24576,6,true,true,2,true
+avgk_boundary_2048_reject,avgk_boundary_2048_reject,32,5120,12282,24576,6,true,false,2,true
+avgk_below_threshold_fallback,avgk_below_threshold_fallback,32,5120,3584,24576,6,true,false,2,true
+unaligned_fallback,unaligned_fallback,32,33,8192,65,4,true,false,2,false
+output_tail_fallback,output_tail_fallback,32,272,8192,528,4,true,false,2,false
+aiv_ratio_1_1_fallback,aiv_ratio_1_1_fallback,32,5120,24576,8192,6,true,false,1,true
+aiv_ratio_1_3_fallback,aiv_ratio_1_3_fallback,32,5120,24576,8192,6,true,false,3,true

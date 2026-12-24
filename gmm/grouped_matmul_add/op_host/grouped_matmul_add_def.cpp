@@ -94,7 +94,8 @@ public:
             .NeedCheckSupportFlag(false)
             .PrecisionReduceFlag(true)
             .ExtendCfgInfo("prebuildPattern.value", "Opaque")
-            .ExtendCfgInfo("coreType.value", "AiCore");
+            .ExtendCfgInfo("coreType.value", "AiCore")
+            .ExtendCfgInfo("opFile.value", "grouped_matmul_add_apt");
         this->AICore().AddConfig("ascend950", config91095);
         this->AICore().AddConfig("ascend960dt", config91095);
         this->AICore().AddConfig("ascend960pr", config91095);

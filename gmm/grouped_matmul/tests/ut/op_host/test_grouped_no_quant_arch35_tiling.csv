@@ -34,6 +34,7 @@ Ascend950,sparse_1d_grouplist_invalid,true,sparse_1d_grouplist_invalid,,256,1024
 Ascend950,count_2d_grouplist_invalid,true,count_2d_grouplist_invalid,,256,1024,512,2,false,false,0,3,ND,FLOAT16,FLOAT16,FLOAT,FLOAT16,false,false,32,0,,1,2
 Ascend950,invalid_grouplist_type,true,invalid_grouplist_type,,256,1024,512,2,false,false,0,3,ND,FLOAT16,FLOAT16,FLOAT,FLOAT16,false,false,32,0,,3,
 Ascend950,split_k_sss_l0cdb,true,split_k_sss_l0cdb,,256,2048,2048,2,false,false,2,3,ND,FLOAT16,FLOAT16,FLOAT,FLOAT16,false,true,32,0,2 32 1 1 1 2 0 0 1 1 0 0 1 0 2048 2048 2048 256 256 256 256 128 64 4 4 1
+Ascend950,split_k_sss_weight_no_l2cache,true,split_k_sss_weight_no_l2cache,,8192,8192,8192,2,false,false,2,3,ND,FLOAT16,FLOAT16,FLOAT,FLOAT16,false,true,32,0,2 32 1 1 1 2 0 0 1 1 1 0 1 0 8192 8192 8192 256 256 256 256 128 64 4 4 1
 Ascend960DT,split_m_sss_960dt,true,split_m_sss_960dt,64,256,1024,512,2,false,false,0,3,ND,FLOAT16,FLOAT16,FLOAT,FLOAT16,false,true,,,,,
 Ascend960DT,split_k_sss_960dt,true,split_k_sss_960dt,64,256,1024,512,2,false,false,2,3,ND,FLOAT16,FLOAT16,FLOAT,FLOAT16,false,true,,,,,
 Ascend960DT,nosplit_mmm_960dt,true,nosplit_mmm_960dt,64,256,1024,512,2,false,false,-1,0,ND,FLOAT16,FLOAT16,FLOAT,FLOAT16,false,true,,,,,

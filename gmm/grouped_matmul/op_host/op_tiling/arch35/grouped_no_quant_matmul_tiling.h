@@ -43,7 +43,6 @@ constexpr int64_t ACT_TYPE_RELU = 1L;
 constexpr int64_t ACT_TYPE_GELU_TANH = 2L;
 constexpr uint64_t BLOCK_SIZE = 32UL;
 constexpr uint64_t ALIGN_DOWN_16 = 15UL;
-constexpr uint64_t ALIGN_128 = 128UL;
 constexpr uint64_t PARTA_L1_SIZE = 256UL * 1024UL;
 
 enum class GMMTrans : std::uint8_t {
@@ -94,7 +93,6 @@ protected:
     bool CheckGroupListLen(const gert::TilingContext* context) const;
     bool CalBaseMMTiling(const gert::TilingContext* context, const GMMCompileInfo* compileInfoPtr);
     bool CalL1Tiling(const gert::TilingContext* context, const GMMCompileInfo* compileInfoPtr);
-    void SetDisableL2Cache(const gert::TilingContext* context, const GMMCompileInfo* compileInfoPtr);
     bool GetAttrs(const gert::TilingContext* context);
     bool CalMatMulTiling(const gert::TilingContext* context, const GMMCompileInfo* compileInfoPtr);
     void SetGMMTiling();
@@ -114,7 +112,6 @@ private:
     bool isSingleWeight_ = true;
     bool isSingleY_ = true;
     bool hasBias_ = false;
-    bool weightNzFlag_ = false;
 
     int64_t splitItem_ = 0;
     int64_t activeType_ = ACT_TYPE_NONE;

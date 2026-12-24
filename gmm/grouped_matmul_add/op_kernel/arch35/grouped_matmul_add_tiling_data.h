@@ -28,6 +28,8 @@ struct GmmAddParams {
     uint32_t groupListType = 0;
     uint32_t mTailCnt = 0;
     uint32_t nTailCnt = 0;
+    uint32_t weightNoL2Cache = 0; // weight 双页表：k分组 s-s-s 且总量超 L2/对齐时由 host 置 1
+    uint32_t addChunkRows = 0; // old-y 累加 chunk 行数（>0 时 epilogue 使用指定值，0 = epilogue 自动）
 };
 #pragma pack(pop)
 

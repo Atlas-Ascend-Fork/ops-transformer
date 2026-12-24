@@ -18,11 +18,7 @@
 #include "stub_fun.h"
 #endif
 
-#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 3510 || __NPU_ARCH__ == 9201 || __NPU_ARCH__ == 9202)
-#include "arch35/grouped_matmul_add_kernel_arch35.h"
-#else
 #include "grouped_matmul_add_kernel.h"
-#endif
 #if ASC_DEVKIT_MAJOR >= 9
 #include "kernel_basic_intf.h"
 #else
@@ -34,8 +30,6 @@ using namespace AscendC;
 /* pour changement co */
 
 namespace AscendC {
-#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 3510 || __NPU_ARCH__ == 9201 || __NPU_ARCH__ == 9202)
-#else
 using namespace matmul;
 constexpr uint32_t thresholdBlockNum = 8;
 constexpr uint32_t thresholdDimM = 5;
@@ -455,7 +449,6 @@ __aicore__ inline void GmmAddCompute<mmType, sync, Output>::MmComputePrepare(uin
     mm.SetTensorA(xGm[xOffset], transposeX);
     mm.SetTensorB(weightGmLocal, transposeW);
 }
-#endif
 
 extern "C" __global__ __aicore__ void grouped_matmul_add(GM_ADDR x, GM_ADDR weight, GM_ADDR groupList, GM_ADDR y,
                                                          GM_ADDR yRef, GM_ADDR workspace, GM_ADDR tiling)
@@ -463,14 +456,6 @@ extern "C" __global__ __aicore__ void grouped_matmul_add(GM_ADDR x, GM_ADDR weig
     TPipe tPipe;
     AscendCUtils::SetOverflow(1);
     KERNEL_TASK_TYPE_DEFAULT(KERNEL_TYPE_MIX_AIC_1_2);
-#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 3510 || __NPU_ARCH__ == 9201 || __NPU_ARCH__ == 9202)
-    REGISTER_TILING_DEFAULT(GroupedMatmulAdd::GmmAddTilingDataParams);
-    KERNEL_TASK_TYPE_DEFAULT(KERNEL_TYPE_AIC_ONLY);
-    if (TILING_KEY_IS(10000900009000090001UL)) { // split_k
-        GroupedMatmulAdd::GroupedMatMulAddKernel<asc::te::dn_ext_layout_ptn, asc::te::nd_ext_layout_ptn>(
-            x, weight, groupList, y, tiling);
-    }
-#else
 #ifndef __CCE_UT_TEST__
     GET_TILING_DATA_MEMBER(GroupedMatmulAddTilingData, gmmBaseParams, gmmBaseParamsObj, tiling);
     GET_TILING_DATA_MEMBER(GroupedMatmulAddTilingData, mmTilingData, mmTilingDataObj, tiling);
@@ -525,7 +510,6 @@ extern "C" __global__ __aicore__ void grouped_matmul_add(GM_ADDR x, GM_ADDR weig
         }
 #undef EXEC_GMM_ADD
     }
-#endif
 }
 
 } // namespace AscendC

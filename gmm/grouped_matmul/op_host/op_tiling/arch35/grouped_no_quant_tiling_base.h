@@ -34,6 +34,7 @@ constexpr uint64_t BASE_M_DEFAULT = 256UL;
 constexpr uint64_t BASE_N_DEFAULT = 256UL;
 constexpr uint64_t BASE_K_DEFAULT = 64UL;
 constexpr uint64_t NUM_TWO = 2UL;
+constexpr uint64_t ALIGN_128 = 128UL;
 constexpr uint32_t MAX_TENSOR = 1024U;
 constexpr uint32_t DIM_ONE = 1U;
 constexpr uint32_t DIM_TWO = 2U;
@@ -74,6 +75,9 @@ protected:
     void CalAswtL1Tiling(const GMMCompileInfo* compileInfoPtr);
     // split-K 公共主流程：按组均分核数切 basic block；单组时追加 tail 块与 L1 depth 调整
     bool CalSplitKBasicBlockTiling(const gert::TilingContext* context, const GMMCompileInfo* compileInfoPtr);
+    // weight 双页表准入（host 条件与 m分组一致）：输入输出总量超 L2 且 weight 内圈 128B 对齐才保留
+    // weightNoL2Cache_；适用 split M s-s-s/s-m-s 与 split K s-s-s（GMM/GMM_ADD 共用）
+    void SetDisableL2Cache(const gert::TilingContext* context, const GMMCompileInfo* compileInfoPtr);
     // k分组/单组场景m/n固定，host直接判断l0cdb：整块超L0C半区且m超baseM时使能
     void SetL0cDbTiling(const GMMCompileInfo* compileInfoPtr);
     // m分组/不分组固定使能l0cdb：mL1/nL1记录原始baseM/baseN并减半baseN（L0块），kernel按组真实m生效
@@ -132,6 +136,8 @@ protected:
     bool transposeWeight_ = false;
     bool kZero_ = false;
     bool weightNoL2Cache_ = false;
+    // weight NZ 格式标记（GMM 支持 NZ，GMM_ADD 仅 ND 恒 false），SetDisableL2Cache 准入用
+    bool weightNzFlag_ = false;
     uint64_t m_ = 0;
     uint64_t k_ = 0;
     uint64_t n_ = 0;
@@ -159,6 +165,7 @@ protected:
     uint64_t nTailCnt_ = 1UL;
     ge::DataType xDType_ = ge::DT_UNDEFINED;
     ge::DataType weightDtype_ = ge::DT_UNDEFINED;
+    ge::DataType yDType_ = ge::DT_FLOAT;
 
     // groupList 输入下标随算子 IR 不同（GMM: 7, GMM_ADD: 2），由派生类构造时指定
     uint32_t groupListIndex_;

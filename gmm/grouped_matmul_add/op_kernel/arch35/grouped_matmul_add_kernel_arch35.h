@@ -15,6 +15,8 @@
 
 #pragma once
 
+#include "blaze/epilogue/block/block_epilogue_empty.h"
+#include "blaze/epilogue/block/block_epilogue_inplace_add.h"
 #include "blaze/gemm/block/block_mmad_matmul_basic.h"
 #include "blaze/gemm/block/block_scheduler_grouped_matmul.h"
 #include "blaze/gemm/kernel/kernel_grouped_matmul.h"
@@ -22,8 +24,9 @@
 
 namespace GroupedMatmulAdd {
 
-template <typename LayoutA, typename LayoutB>
-__aicore__ inline void GroupedMatMulAddKernel(GM_ADDR x, GM_ADDR weight, GM_ADDR groupList, GM_ADDR y, GM_ADDR tiling)
+template <typename LayoutA, typename LayoutB, bool useUbAdd = false>
+__aicore__ inline void GroupedMatMulAddKernelImpl(GM_ADDR x, GM_ADDR weight, GM_ADDR groupList, GM_ADDR y,
+                                                  GM_ADDR tiling)
 {
     GET_TILING_DATA_MEMBER(GmmAddTilingDataParams, gmmAddParams, gmmAddParams, tiling);
     GET_TILING_DATA_MEMBER(GmmAddTilingDataParams, mmTilingData, mmTilingData, tiling);
@@ -36,10 +39,12 @@ __aicore__ inline void GroupedMatMulAddKernel(GM_ADDR x, GM_ADDR weight, GM_ADDR
     using LayoutBias = asc::te::nd_ext_layout_ptn;
     using ProblemShape = asc::te::shape<int64_t, int64_t, int64_t, int64_t>;
     using DispatchPolicy = Blaze::Gemm::MatmulMultiBlockBasic<0, 0, Blaze::Gemm::KernelGroupedMmadNoQuant, 0,
-                                                              Blaze::Gemm::MatmulOutputMode::INPLACE_ADD>;
+                                                              useUbAdd ? Blaze::Gemm::MatmulOutputMode::INPLACE_ADD_UB :
+                                                                         Blaze::Gemm::MatmulOutputMode::INPLACE_ADD>;
     using BlockMmad = Blaze::Gemm::Block::BlockMmad<DispatchPolicy, AType, LayoutA, BType, LayoutB, CType, LayoutC,
                                                     BiasType, LayoutBias>;
-    using BlockEpilogue = Blaze::Epilogue::Block::BlockEpilogueEmpty;
+    using BlockEpilogue = AscendC::Std::conditional_t<useUbAdd, Blaze::Epilogue::Block::BlockEpilogueInplaceAdd,
+                                                      Blaze::Epilogue::Block::BlockEpilogueEmpty>;
     using BlockScheduler = Blaze::Gemm::Block::BlockSchedulerGmmNoQuant;
     using GroupedMatmulAddKernel =
         Blaze::Gemm::Kernel::GemmUniversal<ProblemShape, BlockMmad, BlockEpilogue, BlockScheduler>;
@@ -55,19 +60,20 @@ __aicore__ inline void GroupedMatMulAddKernel(GM_ADDR x, GM_ADDR weight, GM_ADDR
     GMMTiling gmmParams{static_cast<uint32_t>(gmmAddParams.groupNum),
                         groupTypeSplitK, // grouptype
                         static_cast<uint32_t>(gmmAddParams.groupListType),
-                        1UL, // singleX
-                        1UL, // singleWeight
-                        1UL, // singleY
-                        0U,  // hasBias
-                        0U}; // weightNoL2Cache
+                        1UL,                           // singleX
+                        1UL,                           // singleWeight
+                        1UL,                           // singleY
+                        0U,                            // hasBias
+                        gmmAddParams.weightNoL2Cache}; // weightNoL2Cache（双页表，host 准入）
     constexpr uint32_t nTailAlign =
         BlockMmad::WEIGHT_NZ_FORMAT ? static_cast<uint32_t>(asc::te::c0_element<BType>) : 1U;
+    constexpr uint32_t ubTailAlign = useUbAdd ? 16U : 1U; // cube 粒度对齐，防子块错位
     BlockSchedulerParams schedulerParams{static_cast<int32_t>(mmTilingData.mL1),
                                          static_cast<int32_t>(mmTilingData.nL1),
                                          static_cast<uint64_t>(gmmAddParams.mTailCnt),
                                          static_cast<uint64_t>(gmmAddParams.nTailCnt),
-                                         1U, // mTailAlign
-                                         nTailAlign,
+                                         ubTailAlign,
+                                         useUbAdd ? ubTailAlign : nTailAlign,
                                          groupTypeSplitK,
                                          static_cast<uint32_t>(gmmAddParams.groupNum),
                                          static_cast<int64_t>(mmTilingData.M),
@@ -76,7 +82,13 @@ __aicore__ inline void GroupedMatMulAddKernel(GM_ADDR x, GM_ADDR weight, GM_ADDR
                                          true, // singleY
                                          BlockMmad::TRANS_B,
                                          BlockMmad::WEIGHT_NZ_FORMAT,
-                                         static_cast<uint32_t>(sizeof(BType))};
+                                         static_cast<uint32_t>(sizeof(BType)),
+                                         static_cast<uint32_t>(gmmAddParams.groupListType),
+                                         BlockScheduler::MatrixView::Matrix, // matrixView: GMM 输出为普通矩阵视图
+                                         false}; // splitM: 遗留兼容字段，UB-add 路径不使用
+                                                 // （scheduler 不再有 resetGroupStart 字段：
+                                                 // y 为 [g,M,N] 逐组切片，组内归属不相交，
+                                                 // 调度器恒走跨组核轮换摊薄尾波负载）
 
     typename BlockMmad::Params mmParams{x,
                                         weight,
@@ -94,9 +106,17 @@ __aicore__ inline void GroupedMatMulAddKernel(GM_ADDR x, GM_ADDR weight, GM_ADDR
                                         static_cast<uint16_t>(mmTilingData.dbL0C),
                                         nullptr}; // scaleGmAddr
 
+    typename BlockEpilogue::Params epilogueParams{};
+    if constexpr (useUbAdd) {
+        epilogueParams.baseM = mmTilingData.baseM;
+        epilogueParams.baseN = mmTilingData.baseN;
+        epilogueParams.buffer = mmTilingData.mL1 / mmTilingData.baseM;
+        epilogueParams.addChunkRows = gmmAddParams.addChunkRows;
+    }
+
     ProblemShape problemShape{static_cast<int64_t>(mmTilingData.M), static_cast<int64_t>(mmTilingData.N),
                               static_cast<int64_t>(mmTilingData.Ka), static_cast<int64_t>(1)};
-    Params params{problemShape, mmParams, {}, schedulerParams, gmmParams};
+    Params params{problemShape, mmParams, epilogueParams, schedulerParams, gmmParams};
     GroupedMatmulAddKernel kernel;
     kernel(params);
 }

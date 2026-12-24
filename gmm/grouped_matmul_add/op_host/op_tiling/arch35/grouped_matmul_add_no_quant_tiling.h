@@ -35,12 +35,19 @@ protected:
     bool Init(const gert::TilingContext* context);
     bool GetAttrs(const gert::TilingContext* context);
     bool CalMatMulTiling(const gert::TilingContext* context, const GMMCompileInfo* compileInfoPtr);
+    bool CanUseUbAdd(const GMMCompileInfo* compileInfoPtr, gert::TilingContext* context);
     void SetGMMTiling();
     void SetMatMulTiling();
     void PrintTilingResult(const gert::TilingContext* context);
     void SetTilingKey(gert::TilingContext* context) const;
 
 private:
+    // 分支新增：UB 显式累加开关（其余成员已随 master 重构迁入 GroupedNoQuantTilingBase）
+    bool enableUbAdd_ = false;
+
+    // UB 累加每 chunk 搬入 old-y 的行数（与 AIC fixpipe stage 对齐）
+    static constexpr uint64_t addChunkRows = 16UL;
+
     GroupedMatmulAdd::GmmAddTilingDataParams tilingData_;
 };
 } // namespace optiling

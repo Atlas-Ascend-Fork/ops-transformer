@@ -116,23 +116,9 @@ bool GroupedNoQuantMatmulTiling::CalL1Tiling(const gert::TilingContext* context,
     return true;
 }
 
-/** @brief only support split M :s-s-s and s-m-s
+/** @brief weight 双页表准入条件已下沉至 GroupedNoQuantTilingBase::SetDisableL2Cache（与 GMM_ADD 共用，
+ *  保证 host 条件与 m分组一致）：适用 split M s-s-s/s-m-s 与 split K s-s-s。
  */
-void GroupedNoQuantMatmulTiling::SetDisableL2Cache(const gert::TilingContext* context,
-                                                   const GMMCompileInfo* compileInfoPtr)
-{
-    uint64_t innerB = transposeWeight_ ? k_ : n_;
-    uint64_t dataTypeSize = GetSizeByDataType(xDType_);
-    bool flag = transposeWeight_ ? (baseK_ * stepKb_ * dataTypeSize % ALIGN_128 == 0) :
-                                   (baseN_ * dataTypeSize % ALIGN_128 == 0);
-    uint64_t totalSize = m_ * k_ * dataTypeSize + groupNum_ * k_ * n_ * dataTypeSize + m_ * n_ * dataTypeSize;
-    OP_LOGD(context->GetNodeName(), "Input and Output TotalSize: %lu, l2Size: %lu", totalSize, compileInfoPtr->l2Size);
-    if (totalSize < compileInfoPtr->l2Size) {
-        weightNoL2Cache_ = false;
-        return;
-    }
-    weightNoL2Cache_ = ((innerB * dataTypeSize % ALIGN_128 == 0) && flag || weightNzFlag_) && weightNoL2Cache_;
-}
 
 bool GroupedNoQuantMatmulTiling::Init(const gert::TilingContext* context)
 {
@@ -397,6 +383,8 @@ bool GroupedNoQuantMatmulTiling::CalMatMulTiling(const gert::TilingContext* cont
     } else if (groupType_ == SPLIT_K) {
         OP_CHECK_IF(!CalSplitKBasicBlockTiling(context, compileInfoPtr),
                     OP_LOGE(context->GetNodeName(), "Unable to calculate SplitKBasicBlockTiling."), return false);
+        // k分组 s-s-s：host 条件与 m分组一致，经 SetDisableL2Cache 统一准入后使能 weight 双页表
+        SetDisableL2Cache(context, compileInfoPtr);
         SetL0cDbTiling(
             compileInfoPtr); // m/n fixed per group in the K-split case; the host decides L0C double buffering directly.
         return true;
