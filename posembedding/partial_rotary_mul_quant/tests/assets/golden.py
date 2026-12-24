@@ -355,6 +355,8 @@ class PartialRotaryMulQuantTestSpec:
         scale_alg=0,
         **kwargs,
     ):
+        if y_dtype == 1 and partial_slice is None:
+            partial_slice = [0, x.shape[-1]]
         return PartialRotaryMulQuantV2AclnnTestSpec.golden(
             x,
             cos,
