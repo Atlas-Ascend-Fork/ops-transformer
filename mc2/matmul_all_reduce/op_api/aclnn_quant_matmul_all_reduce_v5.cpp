@@ -220,10 +220,10 @@ static aclnnStatus CheckParams(const aclTensor* x1, const aclTensor* x2, const a
     // 5. 检查commMode是否合法
     CHECK_RET(IsCommModeValid(commMode), ACLNN_ERR_PARAM_INVALID);
 
-    // 6.【960PR】检查x2矩阵非连续合法性(空tensor放行)
-    const bool isDav9202 = op::GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_9202;
-    if (isDav9202 && !MatmulAllReduceCheckValidEmptyTensor(x1, x2)) {
+    // 6.【A5/A6】检查x2/x2Scale矩阵非连续合法性（仅支持转置带来的非连续），空tensor跳过
+    if (MatmulAllReduceIsA5A6Arch() && !MatmulAllReduceCheckValidEmptyTensor(x1, x2)) {
         CHECK_RET(MatmulAllReduceCheckValidContiguous(x2, "x2"), ACLNN_ERR_PARAM_INVALID);
+        CHECK_RET(MatmulAllReduceCheckValidScaleContiguous(x2Scale, "x2Scale"), ACLNN_ERR_PARAM_INVALID);
     }
 
     return ACLNN_SUCCESS;

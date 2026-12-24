@@ -222,7 +222,7 @@ aclnnStatus aclnnQuantMatmulAllReduceV4(
           <td>INT8、FLOAT8_E4M3FN、FLOAT8_E5M2、HIFLOAT8、FLOAT4_E2M1。</td>
           <td>ND</td>
           <td>2</td>
-          <td>×</td>
+          <td>√(仅支持转置带来的非连续Tensor)</td>
         </tr>
         <tr>
           <td>biasOptional</td>
@@ -262,7 +262,7 @@ aclnnStatus aclnnQuantMatmulAllReduceV4(
           <td>INT64、UINT64、FLOAT32、BFLOAT16、FLOAT8_E8M0</td>
           <td>ND</td>
           <td>1-3</td>
-          <td>√</td>
+          <td>√(仅支持转置带来的非连续Tensor)</td>
         </tr>
         <tr>
           <td>commQuantScale1Optional</td>
@@ -457,6 +457,12 @@ aclnnStatus aclnnQuantMatmulAllReduceV4(
   返回aclnnStatus状态码，具体参见[aclnn返回码](../../../docs/zh/context/aclnn_return_code.md)。
 
 ## 约束说明
+
+- 非连续Tensor：
+
+  <!-- npu="950" id15 -->
+  - <term>Ascend 950PR&950DT系列产品</term>：仅支持x2和x2Scale为由转置带来的非连续Tensor。
+  <!-- end id15 -->
 
 - 确定性计算：
 

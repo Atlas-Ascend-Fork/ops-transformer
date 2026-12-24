@@ -110,7 +110,12 @@ bool MatmulAllReduceIsWeightNZFormat(const aclTensor* x2);
 bool QuantMatmulAllReduceIsWeightNZFormat(const aclTensor* x2);
 
 bool MatmulAllReduceCheckValidContiguous(const aclTensor* tensor, const char* tensorName);
+// x2Scale专用：MX量化scale为3维，转置的是前两维，最后一维不参与转置
+bool MatmulAllReduceCheckValidScaleContiguous(const aclTensor* tensor, const char* tensorName);
+// 【A5/A6】连续性判断跳过size为1的维度（该维度stride不影响寻址）
+bool MatmulAllReduceIsContiguousSkipSizeOneDim(const aclTensor* tensor);
 bool MatmulAllReduceCheckValidEmptyTensor(const aclTensor* x1, const aclTensor* x2);
+bool MatmulAllReduceIsA5A6Arch();
 
 // 全量化
 bool QuantMatmulAllReduceIsAclnnPreTransposed(const aclTensor* x2);

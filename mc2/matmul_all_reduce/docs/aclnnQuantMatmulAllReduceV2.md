@@ -116,7 +116,7 @@ aclnnStatus aclnnQuantMatmulAllReduceV2(
           <td>INT8</td>
           <td>ND。</td>
           <td>逻辑shape为2维。ND存储shape为2维。</td>
-          <td>×</td>
+          <td>√(仅支持转置带来的非连续Tensor)</td>
         </tr>
         <tr>
           <td>biasOptional</td>
@@ -329,6 +329,12 @@ aclnnStatus aclnnQuantMatmulAllReduceV2(
     返回aclnnStatus状态码，具体参见[aclnn返回码](../../../docs/zh/context/aclnn_return_code.md)。
 
 ## 约束说明
+
+- 非连续Tensor：
+
+  <!-- npu="950" id16 -->
+  - <term>Ascend 950PR&950DT系列产品</term>：仅支持x2为由转置带来的非连续Tensor。
+  <!-- end id16 -->
 
 - 确定性计算：
 

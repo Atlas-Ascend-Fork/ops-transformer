@@ -107,7 +107,7 @@ aclnnStatus aclnnWeightQuantMatmulAllReduceV2(
           <td>参见<a href="#约束说明">约束说明</a>。</td>
           <td>ND、FRACTAL_NZ。各产品支持的格式参见<a href="#约束说明">约束说明</a>。</td>
           <td>逻辑shape为2维。ND存储shape为2维。</td>
-          <td>×</td>
+          <td>√(仅支持转置带来的非连续Tensor)</td>
         </tr>
         <tr>
           <td>bias</td>
@@ -127,7 +127,7 @@ aclnnStatus aclnnWeightQuantMatmulAllReduceV2(
           <td>BFLOAT16、FLOAT16</td>
           <td>ND</td>
           <td>1-2</td>
-          <td>√</td>
+          <td>√(仅支持转置带来的非连续Tensor)</td>
         </tr>
         <tr>
           <td>antiquantOffset</td>
@@ -137,7 +137,7 @@ aclnnStatus aclnnWeightQuantMatmulAllReduceV2(
           <td>BFLOAT16、FLOAT16</td>
           <td>ND</td>
           <td>1-2</td>
-          <td>√</td>
+          <td>√(仅支持转置带来的非连续Tensor)</td>
         </tr>
         <tr>
           <td>x3</td>
@@ -340,6 +340,12 @@ aclnnStatus aclnnWeightQuantMatmulAllReduceV2(
     - AI CPU：不占用计算核，通信效率高，但通信静态开销较大，对小数据量通信场景不友好。适用于大数据高带宽场景。
     - CCU：能够减少访存带宽与计算核占用，但受限于片上资源，支持的通信域数量有限。适用于高带宽、低时延的通信场景。
     - 更详细的通信引擎介绍，请参考[通信引擎](https://www.hiascend.com/document/detail/zh/CANNCommunityEdition/910beta1/programug/commopdev/hcclopdev_000005.html)。
+- 非连续Tensor：
+
+  <!-- npu="950" id19 -->
+  - <term>Ascend 950PR&950DT系列产品</term>：仅支持x2、antiquantScale和antiquantOffset为由转置带来的非连续Tensor。
+  <!-- end id19 -->
+
 - 确定性计算：
 
   <!-- npu="910b" id9 -->

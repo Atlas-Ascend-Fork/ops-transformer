@@ -109,7 +109,7 @@ aclnnStatus aclnnWeightQuantMatmulAllReduceV2(
           <td>See <a href="#constraints">Constraints</a>.</td>
           <td>ND and FRACTAL_NZ. See <a href="#constraints">Constraints</a> for the formats each product supports.</td>
           <td>The logical shape is 2D. ND has a 2D storage shape. On <term>Atlas A2 products</term>, FRACTAL_NZ has a 4D storage shape.</td>
-          <td>×</td>
+                    <td>√(Only non-contiguous tensors caused by transposition are supported)</td>
         </tr>
         <tr>
           <td>bias</td>
@@ -129,7 +129,7 @@ aclnnStatus aclnnWeightQuantMatmulAllReduceV2(
           <td>BFLOAT16, FLOAT16</td>
           <td>ND</td>
           <td>1-2</td>
-          <td>√</td>
+          <td>√(Only non-contiguous tensors caused by transposition are supported)</td>
         </tr>
         <tr>
           <td>antiquantOffset</td>
@@ -139,7 +139,7 @@ aclnnStatus aclnnWeightQuantMatmulAllReduceV2(
           <td>BFLOAT16, FLOAT16</td>
           <td>ND</td>
           <td>1-2</td>
-          <td>√</td>
+          <td>√(Only non-contiguous tensors caused by transposition are supported)</td>
         </tr>
         <tr>
           <td>x3</td>
@@ -338,6 +338,12 @@ aclnnStatus aclnnWeightQuantMatmulAllReduceV2(
     - AICPU: Does not occupy compute cores and provides high communication efficiency. However, it has high static communication overhead and is not suitable for small-data communication use cases. Suitable for large-data, high-bandwidth use cases.
     - CCU: Reduces memory access bandwidth and compute core usage, but is limited by on-chip resources and supports only a limited number of communicators. Suitable for high-bandwidth, low-latency communication use cases.
     - For more details about communication engines, see [Communication Engine](https://www.hiascend.com/document/detail/en/CANNCommunityEdition/910beta1/programug/commopdev/hcclopdev_000005.html).
+- Non-contiguous Tensor:
+
+  <!-- npu="950" id16 -->
+  - <term>Ascend 950PR&950DT products</term>: Only non-contiguous tensors of x2, antiquantScale, and antiquantOffset caused by transposition are supported.
+  <!-- end id16 -->
+
 - Deterministic computation:
 
   <!-- npu="910b" id9 -->

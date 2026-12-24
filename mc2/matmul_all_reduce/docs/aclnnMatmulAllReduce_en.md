@@ -104,7 +104,7 @@ aclnnStatus aclnnMatmulAllReduce(
           <td>BFLOAT16, FLOAT16</td>
           <td>ND</td>
           <td>2</td>
-          <td>√</td>
+          <td>√(Only non-contiguous tensors caused by transposition are supported)</td>
         </tr>
         <tr>
           <td>bias</td>
@@ -269,6 +269,12 @@ aclnnStatus aclnnMatmulAllReduce(
     Returns an aclnnStatus status code. For details, see [aclnn Return Codes](../../../docs/en/context/aclnn_return_code.md).
 
 ## Constraints
+
+- Non-contiguous tensors:
+
+  <!-- npu="950" id12 -->
+  - <term>Ascend 950PR&950DT products</term>: Only non-contiguous tensors of x2 caused by transposition are supported.
+  <!-- end id12 -->
 
 - Deterministic computation:
 

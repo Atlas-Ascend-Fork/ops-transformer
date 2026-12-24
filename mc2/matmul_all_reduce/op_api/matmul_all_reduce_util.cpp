@@ -79,16 +79,73 @@ bool MatmulAllReduceCheckValidEmptyTensor(const aclTensor* x1, const aclTensor* 
     return false;
 }
 
+// 【A5/A6】size为1的维度只有一个元素，其stride不影响寻址，连续性判断跳过该维度
+bool MatmulAllReduceIsContiguousSkipSizeOneDim(const aclTensor* tensor)
+{
+    size_t dimNum = tensor->GetViewShape().GetDimNum();
+    if (dimNum == 0) {
+        return false;
+    }
+    auto strides = tensor->GetViewStrides();
+    auto shape = tensor->GetViewShape();
+    int64_t expectedStride = 1;
+    for (int64_t i = dimNum - 1; i >= 0; i--) {
+        if (shape.GetDim(i) != 1 && strides[i] != expectedStride) {
+            return false;
+        }
+        expectedStride *= shape.GetDim(i);
+    }
+    return true;
+}
+
 bool MatmulAllReduceCheckValidContiguous(const aclTensor* tensor, const char* tensorName)
 {
     bool isTransposeX2 = IsTransposeLastTwoDims(tensor);
+    // 【A5/A6】先判size为1的维度是否导致误判为非连续，其余情况沿用IsTensorContiguous；A2保持原判断
+    bool isContiguous = (MatmulAllReduceIsA5A6Arch() && MatmulAllReduceIsContiguousSkipSizeOneDim(tensor)) ||
+                        MC2Aclnn::IsTensorContiguous(tensor);
     // x2非连续时仅支持转置场景
-    if (!isTransposeX2 && !MC2Aclnn::IsTensorContiguous(tensor)) {
+    if (!isTransposeX2 && !isContiguous) {
         OP_LOGE_FOR_INVALID_VALUE_WITH_REASON("MatmulAllReduce", tensorName, "non-contiguous",
                                               "The value of tensor without transpose must be contiguous");
         return false;
     }
     return true;
+}
+
+bool MatmulAllReduceCheckValidScaleContiguous(const aclTensor* tensor, const char* tensorName)
+{
+    // MX量化scale为3维，转置的是前两维，最后一维不参与转置，需用scale专用转置判断
+    bool isScaleTransposed = MC2Aclnn::IsNeedScaleTrans(tensor);
+    // 【A5/A6】3维及以上的scale转置放行需校验末轴紧密（stride=1）或单元素（size=1）：IsNeedScaleTrans只比较
+    // 倒数第二、三个stride，广播视图（末轴stride=0）会被误判为合法转置，且重贴视图保留末轴stride，
+    // 内核按紧密E8M0读取会错读相邻存储字节；二维scale转置时末轴参与交换（IsTransposeLastTwoDims语义），
+    // 末轴stride天然非1，不做本校验
+    if (isScaleTransposed && tensor->GetViewShape().GetDimNum() >= 3) {
+        uint64_t lastDimIdx = tensor->GetViewShape().GetDimNum() - 1;
+        if (tensor->GetViewShape().GetDim(lastDimIdx) != 1 && tensor->GetViewStrides()[lastDimIdx] != 1) {
+            OP_LOGE_FOR_INVALID_VALUE_WITH_REASON("MatmulAllReduce", tensorName, "non-contiguous",
+                                                  "The last dim of the transposed scale must be contiguous");
+            return false;
+        }
+    }
+    // 【A5/A6】先判size为1的维度是否导致误判为非连续，其余情况沿用IsTensorContiguous；A2保持原判断
+    bool isContiguous = (MatmulAllReduceIsA5A6Arch() && MatmulAllReduceIsContiguousSkipSizeOneDim(tensor)) ||
+                        MC2Aclnn::IsTensorContiguous(tensor);
+    // x2Scale非连续时仅支持转置场景
+    if (!isScaleTransposed && !isContiguous) {
+        OP_LOGE_FOR_INVALID_VALUE_WITH_REASON("MatmulAllReduce", tensorName, "non-contiguous",
+                                              "The value of tensor without transpose must be contiguous");
+        return false;
+    }
+    return true;
+}
+
+bool MatmulAllReduceIsA5A6Arch()
+{
+    const auto& platformInfo = op::GetCurrentPlatformInfo();
+    return platformInfo.GetCurNpuArch() == Ops::Base::DAV_3510 || platformInfo.GetCurNpuArch() == Ops::Base::DAV_9201 ||
+           platformInfo.GetCurNpuArch() == Ops::Base::DAV_9202;
 }
 
 aclnnStatus MatmulAllReduceCheckParams(const aclTensor* x1, const aclTensor* x2, const aclTensor* x3,
@@ -114,9 +171,8 @@ aclnnStatus MatmulAllReduceCheckParams(const aclTensor* x1, const aclTensor* x2,
     // 5. 检查输出shape
     CHECK_RET(MatmulAllReduceCheckShape(x1, x2, x3, bias, output), ACLNN_ERR_PARAM_INVALID);
 
-    // 6.【A2/960PR】检查x2矩阵非连续合法性
-    if ((op::GetCurrentPlatformInfo().GetSocVersion() == SocVersion::ASCEND910B ||
-         op::GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_9202) &&
+    // 6.【A2/A5/A6】检查x2矩阵非连续合法性
+    if ((op::GetCurrentPlatformInfo().GetSocVersion() == SocVersion::ASCEND910B || MatmulAllReduceIsA5A6Arch()) &&
         !MatmulAllReduceCheckValidEmptyTensor(x1, x2)) {
         CHECK_RET(MatmulAllReduceCheckValidContiguous(x2, "x2"), ACLNN_ERR_PARAM_INVALID);
     }
@@ -259,9 +315,8 @@ aclnnStatus QuantMatmulAllReduceCheckParams(const aclTensor* x1, const aclTensor
     CHECK_RET(QuantMatmulAllReduceCheckShape(x1, x2, bias, dequantScale, pertokenScale, x3, output),
               ACLNN_ERR_PARAM_INVALID);
 
-    // 5.【A2/960PR】检查x2矩阵非连续合法性
-    if ((op::GetCurrentPlatformInfo().GetSocVersion() == SocVersion::ASCEND910B ||
-         op::GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_9202) &&
+    // 5.【A2/A5/A6】检查x2矩阵非连续合法性
+    if ((op::GetCurrentPlatformInfo().GetSocVersion() == SocVersion::ASCEND910B || MatmulAllReduceIsA5A6Arch()) &&
         !MatmulAllReduceCheckValidEmptyTensor(x1, x2)) {
         CHECK_RET(MatmulAllReduceCheckValidContiguous(x2, "x2"), ACLNN_ERR_PARAM_INVALID);
     }

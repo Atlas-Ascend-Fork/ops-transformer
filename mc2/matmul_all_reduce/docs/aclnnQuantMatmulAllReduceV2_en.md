@@ -118,7 +118,7 @@ aclnnStatus aclnnQuantMatmulAllReduceV2(
           <td>INT8</td>
           <td>ND. <term>Atlas A2 products</term> also support FRACTAL_NZ.</td>
           <td>The logical shape is 2D. ND has a 2D storage shape. On <term>Atlas A2 products</term>, FRACTAL_NZ has a 4D storage shape.</td>
-          <td>×</td>
+                    <td>√(Only non-contiguous tensors caused by transposition are supported)</td>
         </tr>
         <tr>
           <td>biasOptional</td>
@@ -326,6 +326,12 @@ aclnnStatus aclnnQuantMatmulAllReduceV2(
     aclnnStatus: return status code. For details, see [aclnn Return Codes](../../../docs/en/context/aclnn_return_code.md).
 
 ## Constraints
+
+- Non-contiguous Tensor:
+
+  <!-- npu="950" id14 -->
+  - <term>Ascend 950PR&950DT products</term>: Only non-contiguous tensors of x2 caused by transposition are supported.
+  <!-- end id14 -->
 
 - Deterministic computation:
 

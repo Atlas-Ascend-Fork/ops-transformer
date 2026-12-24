@@ -224,7 +224,7 @@ aclnnStatus aclnnQuantMatmulAllReduceV4(
           <td>INT8, FLOAT8_E4M3FN, FLOAT8_E5M2, HIFLOAT8, FLOAT4_E2M1</td>
           <td>ND</td>
           <td>2</td>
-          <td>×</td>
+          <td>√(Only non-contiguous tensors caused by transposition are supported)</td>
         </tr>
         <tr>
           <td>biasOptional</td>
@@ -264,7 +264,7 @@ aclnnStatus aclnnQuantMatmulAllReduceV4(
           <td>INT64, UINT64, FLOAT32, BFLOAT16, FLOAT8_E8M0</td>
           <td>ND</td>
           <td>1-3</td>
-          <td>√</td>
+          <td>√(Only non-contiguous tensors caused by transposition are supported)</td>
         </tr>
         <tr>
           <td>commQuantScale1Optional</td>
@@ -459,6 +459,12 @@ aclnnStatus aclnnQuantMatmulAllReduceV4(
   aclnnStatus: return status code. For details, see [aclnn Return Codes](../../../docs/en/context/aclnn_return_code.md).
 
 ## Constraints
+
+- Non-contiguous tensors:
+
+  <!-- npu="950" id15 -->
+  - <term>Ascend 950PR&950DT products</term>: Only non-contiguous tensors of x2 and x2Scale caused by transposition are supported.
+  <!-- end id15 -->
 
 - Deterministic computation:
 

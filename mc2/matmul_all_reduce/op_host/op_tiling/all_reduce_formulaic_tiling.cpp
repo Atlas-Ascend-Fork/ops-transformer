@@ -225,7 +225,7 @@ void MMPlusQuantAllReduce::SelectTilingScene(bool& longTileAlignUpFlag)
         SmallShortCheck(clusterInfo_.mValue, tilingM_.cutRes.longTileLen, tilingM_.cutRes.shortTileLen);
     } else if (uniformCutBranch) { // a2a = ag < mm < (a2a + ag)
         UniformCutSetShort(clusterInfo_.mValue, tilingM_.GetMinLen(), tilingM_.cutRes.shortTileLen);
-        OP_LOGD("MatmulQuantAllReduce", "Scene a2a = ag < mm < (a2a + ag)，short len %lu.",
+        OP_LOGD("MatmulQuantAllReduce", "Scene a2a = ag < mm < (a2a + ag), short len %lu.",
                 tilingM_.cutRes.shortTileLen);
         tilingM_.cutRes.longTileLen = tilingM_.cutRes.shortTileLen;
     } else { // (a2a + ag) < mm

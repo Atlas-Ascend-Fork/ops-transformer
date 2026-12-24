@@ -106,7 +106,7 @@ aclnnStatus aclnnQuantMatmulAllReduce(
           <td>INT8</td>
           <td>ND, FRACTAL_NZ</td>
           <td>2</td>
-          <td>×</td>
+          <td>√(Only non-contiguous tensors caused by transposition are supported)</td>
         </tr>
         <tr>
           <td>bias</td>
@@ -304,6 +304,12 @@ aclnnStatus aclnnQuantMatmulAllReduce(
     Returns an aclnnStatus status code. For details, see [aclnn Return Codes](../../../docs/en/context/aclnn_return_code.md).
 
 ## Constraints
+
+- Non-contiguous tensors:
+
+  <!-- npu="950" id14 -->
+  - <term>Ascend 950PR&950DT products</term>: Only non-contiguous tensors of x2 caused by transposition are supported.
+  <!-- end id14 -->
 
 - Deterministic computation:
 

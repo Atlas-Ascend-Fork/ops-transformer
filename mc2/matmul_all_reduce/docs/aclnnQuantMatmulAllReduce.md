@@ -104,7 +104,7 @@ aclnnStatus aclnnQuantMatmulAllReduce(
           <td>INT8</td>
           <td>ND、FRACTAL_NZ</td>
           <td>2</td>
-          <td>×</td>
+          <td>√(仅支持转置带来的非连续Tensor)</td>
         </tr>
         <tr>
           <td>bias</td>
@@ -302,6 +302,12 @@ aclnnStatus aclnnQuantMatmulAllReduce(
     返回aclnnStatus状态码，具体参见[aclnn返回码](../../../docs/zh/context/aclnn_return_code.md)。
 
 ## 约束说明
+
+- 非连续Tensor：
+
+  <!-- npu="950" id14 -->
+  - <term>Ascend 950PR&950DT系列产品</term>：仅支持x2为由转置带来的非连续Tensor。
+  <!-- end id14 -->
 
 - 确定性计算：
 

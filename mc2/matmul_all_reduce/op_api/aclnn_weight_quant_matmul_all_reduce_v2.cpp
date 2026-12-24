@@ -331,9 +331,8 @@ static aclnnStatus CheckParams(const aclTensor* x1, const aclTensor* x2, const a
     CHECK_RET(CheckShape(x1, x2, bias, antiquantScale, antiquantOffset, x3, output, antiquantGroupSize),
               ACLNN_ERR_PARAM_INVALID);
 
-    // 5.【A2/960PR】检查x2、antiquantScale、antiquantOffset矩阵在非转置的情况下是否连续
-    if ((op::GetCurrentPlatformInfo().GetSocVersion() == SocVersion::ASCEND910B ||
-         op::GetCurrentPlatformInfo().GetCurNpuArch() == Ops::Base::DAV_9202) &&
+    // 5.【A2/A5/A6】检查x2、antiquantScale、antiquantOffset矩阵在非转置的情况下是否连续
+    if ((op::GetCurrentPlatformInfo().GetSocVersion() == SocVersion::ASCEND910B || MatmulAllReduceIsA5A6Arch()) &&
         !MatmulAllReduceCheckValidEmptyTensor(x1, x2)) {
         CHECK_RET(MatmulAllReduceCheckValidContiguous(x2, "x2"), ACLNN_ERR_PARAM_INVALID);
         CHECK_RET(MatmulAllReduceCheckValidContiguous(antiquantScale, "antiquantScale"), ACLNN_ERR_PARAM_INVALID);

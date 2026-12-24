@@ -160,6 +160,62 @@ TEST_F(AclnnQuantMatmulAllReduceV4ExtraTest, TransposedFloat4WithMxScale)
                                 x2Scale, nullptr, nullptr, output, 0, ACLNN_SUCCESS);
 }
 
+TEST_F(AclnnQuantMatmulAllReduceV4ExtraTest, Dav3510TransposedFloat4WithMxScale)
+{
+    TensorDesc x1 = {{32, 64}, ACL_FLOAT4_E2M1, ACL_FORMAT_ND};
+    TensorDesc x2 = {{64, 128}, ACL_FLOAT4_E2M1, ACL_FORMAT_ND, {1, 64}};
+    TensorDesc x1Scale = {{2, 1, 2}, ACL_FLOAT8_E8M0, ACL_FORMAT_ND};
+    // MX scale为3维，转置的是前两维，最后一维不参与转置
+    TensorDesc x2Scale = {{128, 2, 2}, ACL_FLOAT8_E8M0, ACL_FORMAT_ND, {2, 256, 1}};
+    TensorDesc output = {{32, 128}, ACL_FLOAT16, ACL_FORMAT_ND};
+    RunQuantMatmulAllReduceV4Ut(op::SocVersion::ASCEND950, x1, x2, nullptr, nullptr, x1Scale.ToAclTypeRawPtr(), x2Scale,
+                                nullptr, nullptr, output, 0, ACLNN_SUCCESS);
+}
+
+TEST_F(AclnnQuantMatmulAllReduceV4ExtraTest, Dav3510PerBlockTransposed2DScale)
+{
+    TensorDesc x1 = {{32, 64}, ACL_INT8, ACL_FORMAT_ND};
+    TensorDesc x2 = {{64, 128}, ACL_INT8, ACL_FORMAT_ND};
+    // PerBlock二维scale合法转置视图(shape[8,8], stride[1,8])：末轴参与转置交换，不做末轴紧密校验
+    TensorDesc x2Scale = {{8, 8}, ACL_FLOAT, ACL_FORMAT_ND, {1, 8}};
+    TensorDesc output = {{32, 128}, ACL_FLOAT16, ACL_FORMAT_ND};
+    RunQuantMatmulAllReduceV4Ut(op::SocVersion::ASCEND950, x1, x2, nullptr, nullptr, nullptr, x2Scale, nullptr, nullptr,
+                                output, 0, ACLNN_SUCCESS);
+}
+
+TEST_F(AclnnQuantMatmulAllReduceV4ExtraTest, Dav3510BroadcastLastAxisScaleRejected)
+{
+    TensorDesc x1 = {{32, 64}, ACL_FLOAT4_E2M1, ACL_FORMAT_ND};
+    TensorDesc x2 = {{64, 128}, ACL_FLOAT4_E2M1, ACL_FORMAT_ND, {1, 64}};
+    TensorDesc x1Scale = {{2, 1, 2}, ACL_FLOAT8_E8M0, ACL_FORMAT_ND};
+    // 末轴stride=0的广播视图：前两维满足转置形态但末轴非紧密，拒绝（防内核按紧密E8M0错读相邻存储）
+    TensorDesc x2Scale = {{128, 2, 2}, ACL_FLOAT8_E8M0, ACL_FORMAT_ND, {2, 256, 0}};
+    TensorDesc output = {{32, 128}, ACL_FLOAT16, ACL_FORMAT_ND};
+    RunQuantMatmulAllReduceV4Ut(op::SocVersion::ASCEND950, x1, x2, nullptr, nullptr, x1Scale.ToAclTypeRawPtr(), x2Scale,
+                                nullptr, nullptr, output, 0, ACLNN_ERR_PARAM_INVALID);
+}
+
+TEST_F(AclnnQuantMatmulAllReduceV4ExtraTest, Dav3510ScaleWithSizeOneDim)
+{
+    TensorDesc x1 = {{32, 64}, ACL_INT8, ACL_FORMAT_ND};
+    TensorDesc x2 = {{64, 128}, ACL_INT8, ACL_FORMAT_ND};
+    // 首维size为1，其stride不影响寻址，视为连续
+    TensorDesc x2Scale = {{1, 128}, ACL_INT64, ACL_FORMAT_ND, {256, 1}};
+    TensorDesc output = {{32, 128}, ACL_FLOAT16, ACL_FORMAT_ND};
+    RunQuantMatmulAllReduceV4Ut(op::SocVersion::ASCEND950, x1, x2, nullptr, nullptr, nullptr, x2Scale, nullptr, nullptr,
+                                output, 0, ACLNN_SUCCESS);
+}
+
+TEST_F(AclnnQuantMatmulAllReduceV4ExtraTest, Dav3510InvalidNonContiguousX2Scale)
+{
+    TensorDesc x1 = {{32, 64}, ACL_INT8, ACL_FORMAT_ND};
+    TensorDesc x2 = {{64, 128}, ACL_INT8, ACL_FORMAT_ND};
+    TensorDesc x2Scale = {{1, 128}, ACL_FLOAT, ACL_FORMAT_ND, {256, 2}};
+    TensorDesc output = {{32, 128}, ACL_FLOAT16, ACL_FORMAT_ND};
+    RunQuantMatmulAllReduceV4Ut(op::SocVersion::ASCEND950, x1, x2, nullptr, nullptr, nullptr, x2Scale, nullptr, nullptr,
+                                output, 0, ACLNN_ERR_PARAM_INVALID);
+}
+
 TEST_F(AclnnQuantMatmulAllReduceV4ExtraTest, Ascend310PPreTransposedWeight)
 {
     TensorDesc x1 = {{32, 64}, ACL_INT8, ACL_FORMAT_ND};
