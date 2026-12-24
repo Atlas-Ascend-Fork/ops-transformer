@@ -233,7 +233,7 @@ struct FagWorkspacePlan {
     // enablePreSfmg=1 时 pre 阶段一次算全 rowsum(dO*O)，主循环 V1 只读不算；
     // =0 时主循环内联重算，该段不读不写，仅按最坏情况预留（大小是 dq 段的 1/D）。
     FagWorkspaceSegment sfmg;
-    // arch92要求S2上的matmul/load需要8字节对齐，kpad和vpad是8字节对齐带padding的workspace
+    // kpad/vpad 保留字段但恒为空，KV已按真实s2行数直读用户GM，不在预拷贝
     FagWorkspaceSegment kpad;
     FagWorkspaceSegment vpad;
     size_t totalSize = 0;

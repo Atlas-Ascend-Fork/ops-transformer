@@ -41,7 +41,7 @@ ge::graphStatus BuildSchedulePlan(gert::TilingContext* context, const FagParsedI
     // TND 一律满片启动，空 batch 的行由 kernel pre 按 cu_seqlens 补零。
     const bool bn2VarlenTnd = bn2SelfScheduled && info.isTnd && !info.tndAllSame;
     if (info.isArch92) {
-        schedule.useActualCores = !info.hasSeqused && !bn2VarlenTnd && bn2SelfScheduled;
+        schedule.useActualCores = false;
     } else {
         schedule.useActualCores = !info.hasSeqused && !bn2VarlenTnd &&
                                   (bn2SelfScheduled || (!info.isTnd && info.maskMode == MASK_MODE_NO_MASK));

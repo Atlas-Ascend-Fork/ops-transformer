@@ -153,8 +153,12 @@ bool FlashAttnMetadataCpuKernel::GenFagMetadataArch92(uint32_t sectionNum)
                                metadata_->NumElements() >= offset + fag_arch92::ELEMENTS2,
                            false, "arch92 FAG output needs an additional 576 int32 elements after FA/FD");
         auto* base = static_cast<FA_METADATA_T*>(metadata_->GetData());
-        const fag_arch92::Params params{batchSize_,  numHeadsQ_, numHeadsKv_, maxS1,    maxS2,
-                                        aicCoreNum_, maskMode_,  winLeft_,    winRight_};
+        fag_arch92::Params params{batchSize_,  numHeadsQ_, numHeadsKv_, maxS1,    maxS2,
+                                  aicCoreNum_, maskMode_,  winLeft_,    winRight_};
+        params.d = headDim_;
+        params.dv = headDimV_;
+        params.tnd = true;
+        params.hasSeqused = hasData(sequsedQ_) || hasData(sequsedKv_);
         fag_arch92::Split split{};
         // Balance valid blocks across cores for variable TND; the deterministic
         // kernel ignores these intervals (closed-form on-device schedule).
@@ -209,8 +213,11 @@ bool FlashAttnMetadataCpuKernel::GenFagMetadataArch92(uint32_t sectionNum)
     KERNEL_CHECK_FALSE(metadata_ != nullptr && metadata_->GetData() != nullptr && offset <= fag_arch92::MAX_I32 &&
                            metadata_->NumElements() >= offset + fag_arch92::ELEMENTS2,
                        false, "arch92 FAG output needs an additional 576 int32 elements after FA/FD");
-    const fag_arch92::Params params{batchSize_,  numHeadsQ_, numHeadsKv_, s1,       s2,
-                                    aicCoreNum_, maskMode_,  winLeft_,    winRight_};
+    fag_arch92::Params params{batchSize_, numHeadsQ_, numHeadsKv_, s1, s2, aicCoreNum_, maskMode_, winLeft_, winRight_};
+    params.d = headDim_;
+    params.dv = headDimV_;
+    params.tnd = false;
+    params.hasSeqused = hasData(sequsedQ_) || hasData(sequsedKv_);
     fag_arch92::Split split{};
     KERNEL_CHECK_FALSE(fag_arch92::Build(params, split), false, "Invalid arch92 FAG split parameters");
     auto* base = static_cast<FA_METADATA_T*>(metadata_->GetData());
@@ -305,7 +312,7 @@ bool FlashAttnMetadataCpuKernel::GenFagDeterMetadataArch92()
         if (maxQ <= 0 || maxKv <= 0) {
             return true;
         }
-        // pypto arch92 has no BN2 template (Bn2FamilyFeasible returns false), so
+        // Deterministic arch92 currently routes to GS1S2(BN2 is excluded from det)
         // det=1 always routes to GS1S2 and needs the plan even for S<=128.
         // Uniform TND without seqused has tndVariable==0: the kernel uses the
         // non-TND closed-form mapper, so publish the non-TND bound there.

@@ -22,11 +22,15 @@ namespace {
 // ---------------------------------------------------------------------------
 constexpr int64_t BN2_MAX_S = 128;          // 单块 BN2 的 S 上限
 constexpr int64_t BN2_MAX_D = MAX_HEAD_DIM; // BN2 一系列模板的 D 上限（=768）
-constexpr int64_t BN2_MULTIBLK_SEQ = 640;   // MultiBlk 的 S 上限
-constexpr int64_t BN2S2_MAX_D = 512;        // Ordinary BN2S2 limit; deterministic admission uses useDeterPlan.
-constexpr int64_t BN2S2_MAX_S = 1024;       // BN2S2 的 S2 上限（S1 靠 s1<s2 约束）
-constexpr int64_t BN2S2_WRITE_UB_D = 128;   // BN2S2 的写入 UB D 上限
+// arch92的BN2_MULTIBLK_SEQ为1024
+constexpr int64_t BN2_MULTIBLK_SEQ_ARCH92 = 1024;
+constexpr int64_t BN2_MULTIBLK_SEQ = 640; // MultiBlk 的 S 上限
+constexpr int64_t BN2S2_MAX_D = 512;      // Ordinary BN2S2 limit; deterministic admission uses useDeterPlan.
+constexpr int64_t BN2S2_MAX_S = 1024;     // BN2S2 的 S2 上限（S1 靠 s1<s2 约束）
+constexpr int64_t BN2S2_WRITE_UB_D = 128; // BN2S2 的写入 UB D 上限
 
+// arch92的Multiblk最小BN数64
+constexpr int64_t BN2_MULTIBLK_BN_MIN = 64;
 // ---------------------------------------------------------------------------
 // 偏好门限常量：全部来自上板实测，改这里不影响功能正确性，只影响快慢
 // ---------------------------------------------------------------------------
@@ -55,10 +59,6 @@ bool TndVarlenBn2SingleFeasible(const FagParsedInfo& p)
 // keeps the existing single-block route; D/Dv is checked per path.
 bool Bn2FamilyFeasible(const FagParsedInfo& p)
 {
-    // arch92 kernel暂时只编译BN2GS1S2
-    if (p.isArch92) {
-        return false;
-    }
     // 等长 TND（tndAllSame，parser 用 shape 算术判定）的 GM 排布与 BSND
     // 四维视图逐元素重合，可走 BN2（layout=1 二进制，lse 走 TND 2D 视图）；
     // 变长 TND 仅在 max_seqlen 可给出单块上界时放开。0930 bisect-sink 定案移植。
@@ -75,6 +75,9 @@ bool Bn2FamilyFeasible(const FagParsedInfo& p)
 
 bool Feasible_Bn2Single(const FagParsedInfo& p)
 {
+    if (p.isArch92) {
+        return Bn2FamilyFeasible(p) && p.d == p.dv && !(p.isTnd && p.d > 128) && p.s1 <= BN2_MAX_S && p.s2 <= BN2_MAX_S;
+    }
     // ASC single-block BN2 supports unequal D/Dv; wide TND remains excluded.
     const bool supportedDims = p.d == p.dv || (!p.isTnd && p.d == 192 && p.dv == 128);
     return Bn2FamilyFeasible(p) && supportedDims && p.s1 <= BN2_MAX_S && p.s2 <= BN2_MAX_S;
@@ -82,6 +85,10 @@ bool Feasible_Bn2Single(const FagParsedInfo& p)
 
 bool Feasible_Bn2MultiBlk(const FagParsedInfo& p)
 {
+    if (p.isArch92) {
+        return !p.isTnd && Bn2FamilyFeasible(p) && p.d == p.dv && (p.s1 > BN2_MAX_S || p.s2 > BN2_MAX_S) &&
+               p.s1 <= BN2_MULTIBLK_SEQ_ARCH92 && p.s2 <= BN2_MULTIBLK_SEQ_ARCH92;
+    }
     // S 落在 (128, 640]：这些都是 MultiBlk kernel 的实现前提。
     // mask 3/4 也可以走 MultiBlk；无效行/列由 bn2NeedZero 另开一份二进制。
     // Variable-length TND stays single-block; multi-block requires D==Dv.
@@ -167,6 +174,9 @@ bool Prefer_Always(const FagParsedInfo&)
 bool Prefer_Bn2BnGate(const FagParsedInfo& p)
 {
     const int64_t bn = p.b * p.n1;
+    if (p.isArch92) {
+        return bn >= BN2_MULTIBLK_BN_MIN;
+    }
     return (bn >= BN2_MULTIBLK_BN_256) ||
            (bn >= BN2_MULTIBLK_BN_128 && (p.s1 % BN2_ALIGN128 == 0) && (p.s2 % BN2_ALIGN128 == 0));
 }
@@ -254,7 +264,7 @@ ge::graphStatus SelectKernelPlan(gert::TilingContext* context, const FagParsedIn
             continue;
         }
         // MultiBlk 多核写同一 dq 行。确定性改走 GS1S2 核上闭式，不另编 MultiBlk deter。
-        if (info.isDeterministic && route.isBn2MultiBlk == 1) {
+        if (info.isDeterministic && route.isBn2MultiBlk == 1 && !info.isArch92) {
             trace.Reject(route.name, "deterministic-gs1s2");
             continue;
         }

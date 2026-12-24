@@ -72,40 +72,193 @@ def muls_sel_softmax_sub_mul_vf(
     srcM: pl.DT_INT64,
     srcN: pl.DT_INT64,
 ):
-    """Write FP32 P and dS in place, sharing P before it leaves registers.
-
-    Use the new interface's LSE normalization, not the old max/sum inputs.
-    Gradient scaling and both 16-bit conversions remain outside this VF.
-    """
     pregFullExe = vf.create_mask(pattern=pl.MaskPattern.ALL, dtype=pl.DT_FP32)
     vregZero = vf.full(0.0, pregFullExe, dtype=pl.DT_FP32)
     if mask_mode != 0:
-        pregMasked = vf.create_mask(pattern=pl.MaskPattern.ALL, dtype=pl.DT_UINT32)
         vregMin = vf.full(ATTEN_MASK_MIN, pregFullExe, dtype=pl.DT_FP32)
-    for m in pl.range(0, srcM):
-        vregLse = vf.load_align(lse_ub, m, dist=pl.LoadDist.BRC_B32)
-        vregSfmg = vf.load_align(sfmg_ub, m, dist=pl.LoadDist.BRC_B32)
-        for n in pl.range(0, VECTOR_BASEN // VF_LANES):
-            off = m * VECTOR_BASEN + n * VF_LANES
-            validN = pl.min(pl.max(srcN - n * VF_LANES, 0), VF_LANES)
-            pregValid = vf.update_mask(validN, dtype=pl.DT_FP32)
-            vregSrc = vf.load_align(mm2_ub, off)
-            vregDp = vf.load_align(mm1_ub, off)
-            vregMuls = vf.muls(vregSrc, scale, pregFullExe)
-            if mask_mode != 0:
-                pregMasked = vf.load_align(mask_ub, off, dist=pl.LoadDist.DS)
-                vregSel = vf.select(vregMin, vregMuls, pregMasked)
-                vregExp = vf.exp_sub(vregSel, vregLse, pregFullExe)
-                vregExp = vf.select(vregZero, vregExp, pregMasked)
-            else:
-                vregExp = vf.exp_sub(vregMuls, vregLse, pregFullExe)
-            vregExp = vf.select(vregExp, vregZero, pregValid)
-            vregSub = vf.sub(vregDp, vregSfmg, pregFullExe)
-            vregDs = vf.mul(vregSub, vregExp, pregFullExe)
-            # Tail dP can be uninitialized; prevent NaN*0 from entering padding.
-            vregDs = vf.select(vregDs, vregZero, pregValid)
-            vf.store_align(mm2_ub + off, vregExp, pregFullExe)
-            vf.store_align(mm1_ub + off, vregDs, pregFullExe)
+    validN0 = pl.min(pl.max(srcN, 0), VF_LANES)
+    pregV0 = vf.update_mask(validN0, dtype=pl.DT_FP32)
+    validN1 = pl.min(pl.max(srcN - VF_LANES, 0), VF_LANES)
+    pregV1 = vf.update_mask(validN1, dtype=pl.DT_FP32)
+    nPairs = (srcM + 1) // 2
+    for p in pl.range(0, nPairs):
+        r0 = p * 2
+        lse0 = vf.load_align(lse_ub, r0, dist=pl.LoadDist.BRC_B32)
+        sfmg0 = vf.load_align(sfmg_ub, r0, dist=pl.LoadDist.BRC_B32)
+        off00 = r0 * VECTOR_BASEN
+        src00 = vf.load_align(mm2_ub, off00)
+        dp00 = vf.load_align(mm1_ub, off00)
+        muls00 = vf.muls(src00, scale, pregFullExe)
+        if mask_mode != 0:
+            mk00 = vf.load_align(mask_ub, off00, dist=pl.LoadDist.DS)
+            sel00 = vf.select(vregMin, muls00, mk00)
+            exp00 = vf.exp_sub(sel00, lse0, pregFullExe)
+            exp00 = vf.select(vregZero, exp00, mk00)
+        else:
+            exp00 = vf.exp_sub(muls00, lse0, pregFullExe)
+        exp00 = vf.select(exp00, vregZero, pregV0)
+        sub00 = vf.sub(dp00, sfmg0, pregFullExe)
+        ds00 = vf.mul(sub00, exp00, pregFullExe)
+        ds00 = vf.select(ds00, vregZero, pregV0)
+        vf.store_align(mm2_ub + off00, exp00, pregFullExe)
+        vf.store_align(mm1_ub + off00, ds00, pregFullExe)
+        off01 = off00 + VF_LANES
+        src01 = vf.load_align(mm2_ub, off01)
+        dp01 = vf.load_align(mm1_ub, off01)
+        muls01 = vf.muls(src01, scale, pregFullExe)
+        if mask_mode != 0:
+            mk01 = vf.load_align(mask_ub, off01, dist=pl.LoadDist.DS)
+            sel01 = vf.select(vregMin, muls01, mk01)
+            exp01 = vf.exp_sub(sel01, lse0, pregFullExe)
+            exp01 = vf.select(vregZero, exp01, mk01)
+        else:
+            exp01 = vf.exp_sub(muls01, lse0, pregFullExe)
+        exp01 = vf.select(exp01, vregZero, pregV1)
+        sub01 = vf.sub(dp01, sfmg0, pregFullExe)
+        ds01 = vf.mul(sub01, exp01, pregFullExe)
+        ds01 = vf.select(ds01, vregZero, pregV1)
+        vf.store_align(mm2_ub + off01, exp01, pregFullExe)
+        vf.store_align(mm1_ub + off01, ds01, pregFullExe)
+
+        r1 = p * 2 + 1
+        lse1 = vf.load_align(lse_ub, r1, dist=pl.LoadDist.BRC_B32)
+        sfmg1 = vf.load_align(sfmg_ub, r1, dist=pl.LoadDist.BRC_B32)
+        off10 = r1 * VECTOR_BASEN
+        src10 = vf.load_align(mm2_ub, off10)
+        dp10 = vf.load_align(mm1_ub, off10)
+        muls10 = vf.muls(src10, scale, pregFullExe)
+        if mask_mode != 0:
+            mk10 = vf.load_align(mask_ub, off10, dist=pl.LoadDist.DS)
+            sel10 = vf.select(vregMin, muls10, mk10)
+            exp10 = vf.exp_sub(sel10, lse1, pregFullExe)
+            exp10 = vf.select(vregZero, exp10, mk10)
+        else:
+            exp10 = vf.exp_sub(muls10, lse1, pregFullExe)
+        exp10 = vf.select(exp10, vregZero, pregV0)
+        sub10 = vf.sub(dp10, sfmg1, pregFullExe)
+        ds10 = vf.mul(sub10, exp10, pregFullExe)
+        ds10 = vf.select(ds10, vregZero, pregV0)
+        vf.store_align(mm2_ub + off10, exp10, pregFullExe)
+        vf.store_align(mm1_ub + off10, ds10, pregFullExe)
+        off11 = off10 + VF_LANES
+        src11 = vf.load_align(mm2_ub, off11)
+        dp11 = vf.load_align(mm1_ub, off11)
+        muls11 = vf.muls(src11, scale, pregFullExe)
+        if mask_mode != 0:
+            mk11 = vf.load_align(mask_ub, off11, dist=pl.LoadDist.DS)
+            sel11 = vf.select(vregMin, muls11, mk11)
+            exp11 = vf.exp_sub(sel11, lse1, pregFullExe)
+            exp11 = vf.select(vregZero, exp11, mk11)
+        else:
+            exp11 = vf.exp_sub(muls11, lse1, pregFullExe)
+        exp11 = vf.select(exp11, vregZero, pregV1)
+        sub11 = vf.sub(dp11, sfmg1, pregFullExe)
+        ds11 = vf.mul(sub11, exp11, pregFullExe)
+        ds11 = vf.select(ds11, vregZero, pregV1)
+        vf.store_align(mm2_ub + off11, exp11, pregFullExe)
+        vf.store_align(mm1_ub + off11, ds11, pregFullExe)
+
+
+@pl.vector_function
+def muls_sel_softmax_sub_mul_scaled_vf(
+    mm2_ub,
+    mm1_ub,
+    lse_ub,
+    sfmg_ub,
+    mask_ub,
+    scale: pl.DT_FP32,
+    srcM: pl.DT_INT64,
+    srcN: pl.DT_INT64,
+):
+    pregFullExe = vf.create_mask(pattern=pl.MaskPattern.ALL, dtype=pl.DT_FP32)
+    vregZero = vf.full(0.0, pregFullExe, dtype=pl.DT_FP32)
+    if mask_mode != 0:
+        vregMin = vf.full(ATTEN_MASK_MIN, pregFullExe, dtype=pl.DT_FP32)
+    validN0 = pl.min(pl.max(srcN, 0), VF_LANES)
+    pregV0 = vf.update_mask(validN0, dtype=pl.DT_FP32)
+    validN1 = pl.min(pl.max(srcN - VF_LANES, 0), VF_LANES)
+    pregV1 = vf.update_mask(validN1, dtype=pl.DT_FP32)
+    nPairs = (srcM + 1) // 2
+    for p in pl.range(0, nPairs):
+        r0 = p * 2
+        lse0 = vf.load_align(lse_ub, r0, dist=pl.LoadDist.BRC_B32)
+        sfmg0 = vf.load_align(sfmg_ub, r0, dist=pl.LoadDist.BRC_B32)
+        off00 = r0 * VECTOR_BASEN
+        src00 = vf.load_align(mm2_ub, off00)
+        dp00 = vf.load_align(mm1_ub, off00)
+        muls00 = vf.muls(src00, scale, pregFullExe)
+        if mask_mode != 0:
+            mk00 = vf.load_align(mask_ub, off00, dist=pl.LoadDist.DS)
+            sel00 = vf.select(vregMin, muls00, mk00)
+            exp00 = vf.exp_sub(sel00, lse0, pregFullExe)
+            exp00 = vf.select(vregZero, exp00, mk00)
+        else:
+            exp00 = vf.exp_sub(muls00, lse0, pregFullExe)
+        exp00 = vf.select(exp00, vregZero, pregV0)
+        sub00 = vf.sub(dp00, sfmg0, pregFullExe)
+        ds00 = vf.mul(sub00, exp00, pregFullExe)
+        ds00 = vf.muls(ds00, scale, pregFullExe)
+        ds00 = vf.select(ds00, vregZero, pregV0)
+        vf.store_align(mm2_ub + off00, exp00, pregFullExe)
+        vf.store_align(mm1_ub + off00, ds00, pregFullExe)
+        off01 = off00 + VF_LANES
+        src01 = vf.load_align(mm2_ub, off01)
+        dp01 = vf.load_align(mm1_ub, off01)
+        muls01 = vf.muls(src01, scale, pregFullExe)
+        if mask_mode != 0:
+            mk01 = vf.load_align(mask_ub, off01, dist=pl.LoadDist.DS)
+            sel01 = vf.select(vregMin, muls01, mk01)
+            exp01 = vf.exp_sub(sel01, lse0, pregFullExe)
+            exp01 = vf.select(vregZero, exp01, mk01)
+        else:
+            exp01 = vf.exp_sub(muls01, lse0, pregFullExe)
+        exp01 = vf.select(exp01, vregZero, pregV1)
+        sub01 = vf.sub(dp01, sfmg0, pregFullExe)
+        ds01 = vf.mul(sub01, exp01, pregFullExe)
+        ds01 = vf.muls(ds01, scale, pregFullExe)
+        ds01 = vf.select(ds01, vregZero, pregV1)
+        vf.store_align(mm2_ub + off01, exp01, pregFullExe)
+        vf.store_align(mm1_ub + off01, ds01, pregFullExe)
+
+        r1 = p * 2 + 1
+        lse1 = vf.load_align(lse_ub, r1, dist=pl.LoadDist.BRC_B32)
+        sfmg1 = vf.load_align(sfmg_ub, r1, dist=pl.LoadDist.BRC_B32)
+        off10 = r1 * VECTOR_BASEN
+        src10 = vf.load_align(mm2_ub, off10)
+        dp10 = vf.load_align(mm1_ub, off10)
+        muls10 = vf.muls(src10, scale, pregFullExe)
+        if mask_mode != 0:
+            mk10 = vf.load_align(mask_ub, off10, dist=pl.LoadDist.DS)
+            sel10 = vf.select(vregMin, muls10, mk10)
+            exp10 = vf.exp_sub(sel10, lse1, pregFullExe)
+            exp10 = vf.select(vregZero, exp10, mk10)
+        else:
+            exp10 = vf.exp_sub(muls10, lse1, pregFullExe)
+        exp10 = vf.select(exp10, vregZero, pregV0)
+        sub10 = vf.sub(dp10, sfmg1, pregFullExe)
+        ds10 = vf.mul(sub10, exp10, pregFullExe)
+        ds10 = vf.muls(ds10, scale, pregFullExe)
+        ds10 = vf.select(ds10, vregZero, pregV0)
+        vf.store_align(mm2_ub + off10, exp10, pregFullExe)
+        vf.store_align(mm1_ub + off10, ds10, pregFullExe)
+        off11 = off10 + VF_LANES
+        src11 = vf.load_align(mm2_ub, off11)
+        dp11 = vf.load_align(mm1_ub, off11)
+        muls11 = vf.muls(src11, scale, pregFullExe)
+        if mask_mode != 0:
+            mk11 = vf.load_align(mask_ub, off11, dist=pl.LoadDist.DS)
+            sel11 = vf.select(vregMin, muls11, mk11)
+            exp11 = vf.exp_sub(sel11, lse1, pregFullExe)
+            exp11 = vf.select(vregZero, exp11, mk11)
+        else:
+            exp11 = vf.exp_sub(muls11, lse1, pregFullExe)
+        exp11 = vf.select(exp11, vregZero, pregV1)
+        sub11 = vf.sub(dp11, sfmg1, pregFullExe)
+        ds11 = vf.mul(sub11, exp11, pregFullExe)
+        ds11 = vf.muls(ds11, scale, pregFullExe)
+        ds11 = vf.select(ds11, vregZero, pregV1)
+        vf.store_align(mm2_ub + off11, exp11, pregFullExe)
+        vf.store_align(mm1_ub + off11, ds11, pregFullExe)
 
 
 @pl.vector_function

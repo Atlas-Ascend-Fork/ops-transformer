@@ -51,40 +51,21 @@ def iterate_mm12(constInfo, info, gm, buf, stripe, mm1, mm2, taskSlot, runAhead)
     )
 
 
-def load_kv_win_zn(dst, info, constInfo, winOff, full, pad):
+def load_kv_win_zn(dst, info, winOff, full):
     """768 档 MM12 的 B 侧:K/V 的一个 D 窗,ZN 视图 [D, S2]。
-    S2 尾块非 8 对齐时改读 host 的 pad 副本;pad 副本的 b/n2 是独立轴，
-    所以用解码后的 boIdx/n2oIdx 而不是 BNSD 下会折叠的 idx0KV/idx2KV。
+    装载用真实s2行数。
     """
-    if constInfo.needKvPad == 1:
-        pl.load(
-            dst,
-            pad,
-            [info.boIdx, info.keyOffsetLocal, info.n2oIdx, winOff],
-            order=[3, 1],
-        )
-    else:
-        pl.load(
-            dst, full, [info.idx0KV, info.keyOffset, info.idx2KV, winOff], order=[3, 1]
-        )
+    pl.load(dst, full, [info.idx0KV, info.keyOffset, info.idx2KV, winOff], order=[3, 1])
 
 
-def load_k_win_nz(dst, gm, info, constInfo, winOff):
+def load_k_win_nz(dst, gm, info, winOff):
     """768 档 MM3 的 B 侧:K 的一个 D 窗,NZ 视图 [S2, D]。"""
-    if constInfo.needKvPad == 1:
-        pl.load(
-            dst,
-            gm.tensor_kpad,
-            [info.boIdx, info.keyOffsetLocal, info.n2oIdx, winOff],
-            order=[1, 3],
-        )
-    else:
-        pl.load(
-            dst,
-            gm.tensor_k_nt,
-            [info.idx0KV, info.keyOffset, info.idx2KV, winOff],
-            order=[1, 3],
-        )
+    pl.load(
+        dst,
+        gm.tensor_k_nt,
+        [info.idx0KV, info.keyOffset, info.idx2KV, winOff],
+        order=[1, 3],
+    )
 
 
 def iterate_mm_qk(
@@ -104,7 +85,6 @@ def iterate_mm_qk(
             buf.k_l1.current(),
             gm.tensor_q,
             gm.tensor_k,
-            gm.tensor_kpad,
             constInfo.dSize,
         )
         return
@@ -113,23 +93,15 @@ def iterate_mm_qk(
         q = buf.q_l1[taskSlot]
         k = buf.k_l1.current()
         if stripe == 0:
-            pl.set_validshape(k, [constInfo.dSize, info.s2RealSizeP8])
+            pl.set_validshape(k, [constInfo.dSize, info.s2RealSize])
             # K 常驻:K 已在 L1 时跳过 GM->L1 重装。
             if info.loadKV == 1:
-                if constInfo.needKvPad == 1:
-                    pl.load(
-                        k,
-                        gm.tensor_kpad,
-                        [info.boIdx, info.keyOffsetLocal, info.n2oIdx, 0],
-                        order=[3, 1],
-                    )
-                else:
-                    pl.load(
-                        k,
-                        gm.tensor_k,
-                        [info.idx0KV, info.keyOffset, info.idx2KV, 0],
-                        order=[3, 1],
-                    )
+                pl.load(
+                    k,
+                    gm.tensor_k,
+                    [info.idx0KV, info.keyOffset, info.idx2KV, 0],
+                    order=[3, 1],
+                )
         if d_align <= 64:
             la = buf.left_narrow
             ra = buf.right_tall
@@ -155,25 +127,15 @@ def iterate_mm_qk(
     q_hi = buf.q_hi.current()
     k = buf.k_l1.current()
     if stripe == 0:
-        pl.set_validshape(k, [constInfo.dSize, info.s2RealSizeP8])
+        pl.set_validshape(k, [constInfo.dSize, info.s2RealSize])
         # K 常驻:K 已在 L1 时跳过 GM->L1 重装(256/768 档保持原行为)。
         if d_align > 192 or info.loadKV == 1:
-            if constInfo.needKvPad == 1:
-                # Padded copy: b/n2 are separate axes here, so use the decoded indices
-                # rather than idx0KV/idx2KV (which collapse b/n2 for BNSD).
-                pl.load(
-                    k,
-                    gm.tensor_kpad,
-                    [info.boIdx, info.keyOffsetLocal, info.n2oIdx, 0],
-                    order=[3, 1],
-                )
-            else:
-                pl.load(
-                    k,
-                    gm.tensor_k,
-                    [info.idx0KV, info.keyOffset, info.idx2KV, 0],
-                    order=[3, 1],
-                )
+            pl.load(
+                k,
+                gm.tensor_k,
+                [info.idx0KV, info.keyOffset, info.idx2KV, 0],
+                order=[3, 1],
+            )
         # Q 分两段 128 行装入 lo/hi alias（NZ 高半 +4096B），matmul 仍读完整 256 行。
         rowsLo = pl.min(2 * VECTOR_BASEM, info.s1RealSize)
         pl.set_validshape(q_lo, [rowsLo, constInfo.dSize])
@@ -231,7 +193,6 @@ def iterate_mm_dyv(
             buf.v_l1.current(),
             gm.tensor_dy,
             gm.tensor_v,
-            gm.tensor_vpad,
             constInfo.dvSize,
         )
         return
@@ -244,21 +205,13 @@ def iterate_mm_dyv(
             # except when the previous task owns the same KV block (dkvAcc==1):
             # the V slot still holds identical data (cachedVOffset-style skip).
             if info.dkvAcc != 1:
-                pl.set_validshape(v, [constInfo.dvSize, info.s2RealSizeP8])
-                if constInfo.needKvPad == 1:
-                    pl.load(
-                        v,
-                        gm.tensor_vpad,
-                        [info.boIdx, info.keyOffsetLocal, info.n2oIdx, 0],
-                        order=[3, 1],
-                    )
-                else:
-                    pl.load(
-                        v,
-                        gm.tensor_v,
-                        [info.idx0KV, info.keyOffset, info.idx2KV, 0],
-                        order=[3, 1],
-                    )
+                pl.set_validshape(v, [constInfo.dvSize, info.s2RealSize])
+                pl.load(
+                    v,
+                    gm.tensor_v,
+                    [info.idx0KV, info.keyOffset, info.idx2KV, 0],
+                    order=[3, 1],
+                )
         if d_align <= 64:
             la = buf.left_narrow
             ra = buf.right_tall
@@ -288,21 +241,13 @@ def iterate_mm_dyv(
         # when the previous task owns the same KV block (dkvAcc==1): the V
         # slot still holds identical data (cachedVOffset-style skip).
         if info.dkvAcc != 1:
-            pl.set_validshape(v, [constInfo.dvSize, info.s2RealSizeP8])
-            if constInfo.needKvPad == 1:
-                pl.load(
-                    v,
-                    gm.tensor_vpad,
-                    [info.boIdx, info.keyOffsetLocal, info.n2oIdx, 0],
-                    order=[3, 1],
-                )
-            else:
-                pl.load(
-                    v,
-                    gm.tensor_v,
-                    [info.idx0KV, info.keyOffset, info.idx2KV, 0],
-                    order=[3, 1],
-                )
+            pl.set_validshape(v, [constInfo.dvSize, info.s2RealSize])
+            pl.load(
+                v,
+                gm.tensor_v,
+                [info.idx0KV, info.keyOffset, info.idx2KV, 0],
+                order=[3, 1],
+            )
         # dY 同样分 band0/band2 两段 128 行装入。
         rowsLo = pl.min(2 * VECTOR_BASEM, info.s1RealSize)
         pl.set_validshape(dy_lo, [rowsLo, constInfo.dvSize])
@@ -434,11 +379,13 @@ def prefetch_qdo(constInfo, info, gm, buf, slot):
 
 
 def mm12_win(
-    constInfo, info, buf, stripe, rows, at, result, srcA, srcB, aGm, bFull, bPad, dim
+    constInfo, info, buf, stripe, rows, at, result, srcA, srcB, aGm, bFull, dim
 ):
     """768 档 MM12:D 按 D_WIN 窗重装 L1,窗内 D_STEP 块累加到同一个 L0C。
     ``srcA`` stripe别名(声明128行、仅本stripe行有效,见 fag_buffers.make_q_stripe_l1),
     所以 A 侧的 move 从窗内列偏移 ``localOff`` 取，行偏移恒为 0。
+    装载extent用真实s2行数;MM/L0B的N侧维持s2RealSizeP8,
+    尾列陈旧值只进被丢弃的S尾列(muls_sel清零)
     """
     s2Real = info.s2RealSizeP8
     rowOff = info.queryOffset + stripe * VECTOR_BASEM
@@ -453,8 +400,8 @@ def mm12_win(
             winW = pl.min(dim - winOff, D_WIN)
             pl.set_validshape(srcA, [rows, winW])
             pl.load(srcA, aGm, [info.idx0Q, rowOff, info.idx2Q, winOff], order=[1, 3])
-            pl.set_validshape(srcB, [winW, s2Real])
-            load_kv_win_zn(srcB, info, constInfo, winOff, bFull, bPad)
+            pl.set_validshape(srcB, [winW, info.s2RealSize])
+            load_kv_win_zn(srcB, info, winOff, bFull)
         lt = buf.left.next()
         rt = buf.right.next()
         pl.set_validshape(lt, [rows, width])
@@ -484,7 +431,7 @@ def mm12_mmad(at, lt, rt, chunk, kLoops):
             pl.matmul_acc(at, at, lt, rt, phase=pl.AccPhase.Partial)
 
 
-def iterate_mm_dsk(constInfo, info, gm, buf, previous=0):
+def iterate_mm_dsk(constInfo, info, gm, buf, previous, dq_output):
     """MM3: two 128-row microtiles, then atomic FP32 workspace writes."""
     kt = buf.k_l1_n.current()
     if previous != 0:
@@ -494,33 +441,25 @@ def iterate_mm_dsk(constInfo, info, gm, buf, previous=0):
         for win in pl.range(0, (constInfo.dSize + D_WIN - 1) // D_WIN):
             winOff = win * D_WIN
             winW = pl.min(constInfo.dSize - winOff, D_WIN)
-            pl.set_validshape(kt, [info.s2RealSizeP8, winW])
-            load_k_win_nz(kt, gm, info, constInfo, winOff)
-            mm_dsk_body(constInfo, info, gm, buf, kt, ds, winW, winOff)
+            pl.set_validshape(kt, [info.s2RealSize, winW])
+            load_k_win_nz(kt, gm, info, winOff)
+            mm_dsk_body(constInfo, info, gm, buf, kt, ds, winW, winOff, dq_output)
         return
-    pl.set_validshape(kt, [info.s2RealSizeP8, constInfo.dSize])
+    pl.set_validshape(kt, [info.s2RealSize, constInfo.dSize])
     # Old K reuse ends at D=192. At D=256 the single K slot was just (re)loaded
     # by the current task's MM12(stripe 0); when that block equals this task's
     # KV block (kReuse==1) the slot already holds the right K, skip the reload.
     if d_align > 192 and info.kReuse != 1:
-        if constInfo.needKvPad == 1:
-            pl.load(
-                kt,
-                gm.tensor_kpad,
-                [info.boIdx, info.keyOffsetLocal, info.n2oIdx, 0],
-                order=[1, 3],
-            )
-        else:
-            pl.load(
-                kt,
-                gm.tensor_k_nt,
-                [info.idx0KV, info.keyOffset, info.idx2KV, 0],
-                order=[1, 3],
-            )
-    mm_dsk_body(constInfo, info, gm, buf, kt, ds, constInfo.dSize, 0)
+        pl.load(
+            kt,
+            gm.tensor_k_nt,
+            [info.idx0KV, info.keyOffset, info.idx2KV, 0],
+            order=[1, 3],
+        )
+    mm_dsk_body(constInfo, info, gm, buf, kt, ds, constInfo.dSize, 0, dq_output)
 
 
-def mm_dsk_body(constInfo, info, gm, buf, kt, ds, dim, colBase):
+def mm_dsk_body(constInfo, info, gm, buf, kt, ds, dim, colBase, dq_output):
     """MM3 的一段 D 列：读 kt 的第 0..dim 列,atomicAdd 到 GM 的 colBase 起。
     IterateMmDsK balances N within its L1 block, rather than taking a fixed
     128-column prefix (D=192 is 96+96).
@@ -535,23 +474,23 @@ def mm_dsk_body(constInfo, info, gm, buf, kt, ds, dim, colBase):
         for row in pl.range(0, (info.s1RealSize + 127) // 128):
             rows = pl.min(info.s1RealSize - row * 128, 128)
             lt = buf.left.next()
-            pl.set_validshape(lt, [rows, info.s2RealSizeP8])
+            pl.set_validshape(lt, [rows, info.s2RealSize])
             pl.move(lt, ds, [row * 128, 0])
             # chunk 0: N=128
             rt = buf.right.next()
-            pl.set_validshape(rt, [info.s2RealSizeP8, 128])
+            pl.set_validshape(rt, [info.s2RealSize, 128])
             pl.set_validshape(at0, [rows, 128])
             pl.move(rt, kt, [0, 0])
             pl.matmul(at0, lt, rt, phase=pl.AccPhase.Final)
-            _store_dq_chunk(constInfo, info, gm, at0, row, colBase)
+            _store_dq_chunk(constInfo, info, gm, dq_output, at0, row, colBase)
             # chunk 1: N<=64（nTail==0 整块跳过）
             if nTail > 0:
                 rt = buf.right.next()
-                pl.set_validshape(rt, [info.s2RealSizeP8, nTail])
+                pl.set_validshape(rt, [info.s2RealSize, nTail])
                 pl.set_validshape(at1, [rows, nTail])
                 pl.move(rt, kt, [0, 128])
                 pl.matmul(at1, lt, rt, phase=pl.AccPhase.Final)
-                _store_dq_chunk(constInfo, info, gm, at1, row, colBase + 128)
+                _store_dq_chunk(constInfo, info, gm, dq_output, at1, row, colBase + 128)
         return
     nLoops = (dim + 127) // 128
     nStep = ((dim + nLoops - 1) // nLoops + 15) // 16 * 16
@@ -577,22 +516,22 @@ def mm_dsk_body(constInfo, info, gm, buf, kt, ds, dim, colBase):
                     rt = buf.right.current()
             shared = next_shared_acc(buf)
             at = shared.acc
-            pl.set_validshape(lt, [rows, info.s2RealSizeP8])
-            pl.set_validshape(rt, [info.s2RealSizeP8, width])
+            pl.set_validshape(lt, [rows, info.s2RealSize])
+            pl.set_validshape(rt, [info.s2RealSize, width])
             pl.set_validshape(at, [rows, width])
             pl.move(lt, ds, [row * 128, 0])
             if fresh:
                 pl.move(rt, kt, [0, off])
             pl.matmul(at, lt, rt, phase=pl.AccPhase.Final)
-            _store_dq_chunk(constInfo, info, gm, at, row, colBase + off)
+            _store_dq_chunk(constInfo, info, gm, dq_output, at, row, colBase + off)
 
 
-def _store_dq_chunk(constInfo, info, gm, at, row, dCol):
+def _store_dq_chunk(constInfo, info, gm, dq_output, at, row, dCol):
     """MM3 一段 N 列的出口：单写者直写，否则 atomicAdd 进 dq 工作区。"""
     if constInfo.dqSingleWriter == 1:
         # s2Outer==1: this task owns the dQ slice exclusively.
         pl.store(
-            gm.tensor_dq_ws,
+            dq_output,
             at,
             [
                 info.idx0Q,
@@ -603,9 +542,38 @@ def _store_dq_chunk(constInfo, info, gm, at, row, dCol):
             order=[1, 3],
             phase=pl.STPhase.Final,
         )
+    elif constInfo.bn2DqFirstWrite == 1:
+        # BN2 multi dense: first S2Outer overwrites, later ones add.
+        if info.dqFirst == 1:
+            pl.store(
+                dq_output,
+                at,
+                [
+                    info.idx0Q,
+                    info.queryOffset + row * 128,
+                    info.idx2Q,
+                    dCol,
+                ],
+                order=[1, 3],
+                phase=pl.STPhase.Final,
+            )
+        else:
+            pl.store(
+                dq_output,
+                at,
+                [
+                    info.idx0Q,
+                    info.queryOffset + row * 128,
+                    info.idx2Q,
+                    dCol,
+                ],
+                order=[1, 3],
+                atomic=pl.AtomicType.AtomicAdd,
+                phase=pl.STPhase.Final,
+            )
     else:
         pl.store(
-            gm.tensor_dq_ws,
+            dq_output,
             at,
             [
                 info.idx0Q,
@@ -725,9 +693,9 @@ def mm4_resident_d192dv128(constInfo, info, gm, buf, srcL, srcR):
                 )
 
 
-def mm4_dv_resident(constInfo, info, gm, buf, srcL, srcR):
+def mm4_dv_resident(constInfo, info, gm, buf, srcL, srcR, dv_output, direct=0):
     """(192,192)/(256,256) 仅 dV 常驻档：dV 专属段跨任务续积，flushDkv 时 FIX。
-
+    dv_output/direct由iterate_mm_pdy透传
     对齐 david isDvL0CResidentForD192ToD256（l0cSharedBufNum=2）与 arch35 的
     iterate_mm_pdy_gs_dv256 / _resident_n_pair：
     - dV 累加器固定在专属段的 N128/Ntail 两个紧凑视图（+0/+64K），不再每任务
@@ -784,9 +752,9 @@ def mm4_dv_resident(constInfo, info, gm, buf, srcL, srcR):
         # 两段紧凑视图分别 FIX（与 mm4_resident_d192dv128 出口同构；flush 每
         # KV 块仅一次，不引入全宽 FIX 先例）。
         pl.set_validshape(at0, [mReal, 128])
-        if info.directDkv == 1:
+        if info.directDkv == 1 or direct == 1:
             pl.store(
-                gm.tensor_dv_ws,
+                dv_output,
                 at0,
                 [info.idx0KV, info.keyOffset, info.idx2KV, 0],
                 order=[1, 3],
@@ -794,7 +762,7 @@ def mm4_dv_resident(constInfo, info, gm, buf, srcL, srcR):
             )
         else:
             pl.store(
-                gm.tensor_dv_ws,
+                dv_output,
                 at0,
                 [info.idx0KV, info.keyOffset, info.idx2KV, 0],
                 order=[1, 3],
@@ -803,9 +771,9 @@ def mm4_dv_resident(constInfo, info, gm, buf, srcL, srcR):
             )
         if nTail > 0:
             pl.set_validshape(at1, [mReal, nTail])
-            if info.directDkv == 1:
+            if info.directDkv == 1 or direct == 1:
                 pl.store(
-                    gm.tensor_dv_ws,
+                    dv_output,
                     at1,
                     [info.idx0KV, info.keyOffset, info.idx2KV, 128],
                     order=[1, 3],
@@ -813,7 +781,7 @@ def mm4_dv_resident(constInfo, info, gm, buf, srcL, srcR):
                 )
             else:
                 pl.store(
-                    gm.tensor_dv_ws,
+                    dv_output,
                     at1,
                     [info.idx0KV, info.keyOffset, info.idx2KV, 128],
                     order=[1, 3],
@@ -822,7 +790,7 @@ def mm4_dv_resident(constInfo, info, gm, buf, srcL, srcR):
                 )
 
 
-def iterate_mm_dsq(constInfo, info, gm, buf, previous=0, slot=0, runAhead=0):
+def iterate_mm_dsq(constInfo, info, gm, buf, previous, dk_output, slot=0, runAhead=0):
     if runAhead and d_align <= 128:
         # run-ahead:本 task 的 Q 已在 L1 的显式 slot(预取时装好),只读不装。
         q = buf.q_l1[slot]
@@ -837,7 +805,7 @@ def iterate_mm_dsq(constInfo, info, gm, buf, previous=0, slot=0, runAhead=0):
             q,
             buf,
             buf.dk_acc,
-            gm.tensor_dk_ws,
+            dk_output,
             gm.tensor_q,
             info.idx0Q,
             info.queryOffset,
@@ -860,12 +828,14 @@ def iterate_mm_dsq(constInfo, info, gm, buf, previous=0, slot=0, runAhead=0):
         q,
         buf,
         buf.dk_acc,
-        gm.tensor_dk_ws,
+        dk_output,
         constInfo.dSize,
     )
 
 
-def iterate_mm_pdy(constInfo, info, gm, buf, previous=0, slot=0, runAhead=0):
+def iterate_mm_pdy(
+    constInfo, info, gm, buf, previous, dv_output, slot=0, runAhead=0, direct=0
+):
     if runAhead and d_align <= 128:
         # run-ahead:本 task 的 dO 已在 L1 的显式 slot(预取时装好),只读不装。
         dy = buf.do_l1[slot]
@@ -880,7 +850,7 @@ def iterate_mm_pdy(constInfo, info, gm, buf, previous=0, slot=0, runAhead=0):
             dy,
             buf,
             buf.dv_acc,
-            gm.tensor_dv_ws,
+            dv_output,
             gm.tensor_dy,
             info.idx0Q,
             info.queryOffset,
@@ -900,7 +870,9 @@ def iterate_mm_pdy(constInfo, info, gm, buf, previous=0, slot=0, runAhead=0):
         # 仅 dV 驻留档（对齐 david isDvL0CResidentForD192ToD256）：dV 走专属段
         # 跨任务续积；dK/dQ/MM12 继续走共享环（mm345_transpose 的门控已把本档
         # 路由到 2 槽环 + 任务粒度强制 init/flush）。总开关见 fag_common。
-        mm4_dv_resident(constInfo, info, gm, buf, buf.p_t_l1.current(), dy)
+        mm4_dv_resident(
+            constInfo, info, gm, buf, buf.p_t_l1.current(), dy, dv_output, direct
+        )
         return
     mm345_transpose(
         info,
@@ -908,7 +880,7 @@ def iterate_mm_pdy(constInfo, info, gm, buf, previous=0, slot=0, runAhead=0):
         dy,
         buf,
         buf.dv_acc,
-        gm.tensor_dv_ws,
+        dv_output,
         constInfo.dvSize,
     )
 

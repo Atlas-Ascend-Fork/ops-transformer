@@ -214,6 +214,8 @@ class FlashAttnGradTilingKey:
         with per-batch real lengths pruning invalid blocks. d_align 768 is the
         windowed tier covering every 256 < D <= 768; the Host encodes it as
         index 4 (see op_host/plan/flash_attn_grad_tiling_key.cpp).
+
+        BN2(single and multiblk) is non-deterministic only
         """
         (
             template,
@@ -228,15 +230,26 @@ class FlashAttnGradTilingKey:
             sink,
         ) = key
         dvOk = dv_align == d_align or (d_align == 192 and dv_align == 128)
-        return (
-            template == Tmpl.BN2GS1S2
-            and layout in (0, 1)
+        commonOK = (
+            layout in (0, 1)
             and mask_mode in (0, 3, 4)
             and swizzle == 0
             and d_align in (64, 128, 192, 256, 768)
             and dvOk
-            and is_bn2_multiblk == 0
-            and bn2_need_zero == 0
-            and (deter == 0 or (template == Tmpl.BN2GS1S2 and swizzle == 0))
             and sink in (0, 1)
         )
+        if template == Tmpl.BN2GS1S2:
+            return (
+                commonOK
+                and is_bn2_multiblk == 0
+                and bn2_need_zero == 0
+                and (deter == 0 or swizzle == 0)
+            )
+        if template == Tmpl.BN2:
+            return (
+                commonOK
+                and is_bn2_multiblk in (0, 1)
+                and bn2_need_zero in (0, 1)
+                and deter == 0
+            )
+        return False

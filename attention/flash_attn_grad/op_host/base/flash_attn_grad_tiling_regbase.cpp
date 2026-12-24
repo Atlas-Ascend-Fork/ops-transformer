@@ -160,8 +160,12 @@ ge::graphStatus FlashAttnGradTilingRegbase::DoOpTiling()
     // 未满核启动时必须开，否则可能卡死。BN2S2 的 dq 跨核累加依赖 pre 清零 +
     // post/直出收尾的全核同步，必须开。
     // The ordinary BN2S2 fallback clears disjoint output spans without a cross-core barrier.
-    if ((!emptyGs || emptyNative) && (plan.kernel.tmpl == TMPL_BN2GS1S2 || plan.kernel.tmpl == TMPL_BN2S2 ||
-                                      plan.kernel.bn2NeedZero == 1 || info.hasSinks)) {
+    // arch92的kernel无条件使用sync_all（pre / 主循环 / post 三处）
+    // 因此BN2单块也必须开batch_mode
+    const bool arch92Bn2Sync = info.isArch92 && plan.kernel.tmpl == TMPL_BN2;
+    if (((!emptyGs || emptyNative) && (plan.kernel.tmpl == TMPL_BN2GS1S2 || plan.kernel.tmpl == TMPL_BN2S2 ||
+                                       plan.kernel.bn2NeedZero == 1 || info.hasSinks)) ||
+        arch92Bn2Sync) {
         ret = SetScheduleMode(FagScheduleMode::BATCH_MODE);
         if (ret != ge::GRAPH_SUCCESS) {
             return ret;

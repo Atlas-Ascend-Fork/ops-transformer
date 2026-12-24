@@ -19,14 +19,11 @@
 namespace optiling {
 namespace {
 constexpr size_t FP32_SIZE = 4;
-constexpr size_t F16_SIZE = 2;
 constexpr size_t FAG_WS_ALIGN_ROWS = 128;
 // Kernel pointers and scalar offsets use signed int64 arithmetic.
 constexpr size_t MAX_WORKSPACE_SIZE = static_cast<size_t>(std::numeric_limits<int64_t>::max());
 
 // arch92 workspace与ascendc保持一致
-constexpr size_t FAG_WS_ALIGN_BYTES = 256;
-constexpr size_t FAG_KV_PAD_ALIGN = 8;
 constexpr size_t ALIGN128 = 128;
 constexpr size_t ALIGN256 = 256;
 constexpr size_t GM_ALIGN = 512;
@@ -106,7 +103,7 @@ bool EnvelopeRows(size_t bn, size_t seq, size_t align, size_t& rows)
 }
 
 // arch92 workspace 分区，必须与fag_kernel.py的make_ptr切分对齐
-// [libapi] dq(B*S1*N1*D) dk(B*S2*N2*D) dv(B*S2*N2*Dv) sfmg kpad vpad
+// [libapi] dq(B*S1*N1*D) dk(B*S2*N2*D) dv(B*S2*N2*Dv) sfmg
 bool BuildArch92WorkspacePlan(const FagParsedInfo& info, FagWorkspacePlan& plan)
 {
     plan.libapiSize = info.libapiWorkspaceSize;
@@ -191,32 +188,11 @@ bool BuildArch92WorkspacePlan(const FagParsedInfo& info, FagWorkspacePlan& plan)
     }
     cursor = AlignUp(cursor, GM_ALIGN);
 
-    // K/V padded
-    const size_t s2pad = AlignUp(s2, FAG_KV_PAD_ALIGN);
-    const bool needKvPad = info.isTnd || (s2 % FAG_KV_PAD_ALIGN) != 0;
-    if (needKvPad) {
-        cursor = AlignUp(cursor, FAG_WS_ALIGN_BYTES);
-        plan.kpad.offset = cursor;
-        size_t kpadElems = 0;
-        if (!CheckedMul(b, s2pad, kpadElems) || !CheckedMul(kpadElems, n2, kpadElems) ||
-            !CheckedMul(kpadElems, d, kpadElems) || !CheckedMul(kpadElems, F16_SIZE, plan.kpad.size) ||
-            !CheckedAdd(cursor, plan.kpad.size, cursor)) {
-            return false;
-        }
-
-        plan.vpad.offset = cursor;
-        size_t vpadElems = 0;
-        if (!CheckedMul(b, s2pad, vpadElems) || !CheckedMul(vpadElems, n2, vpadElems) ||
-            !CheckedMul(vpadElems, dv, vpadElems) || !CheckedMul(vpadElems, F16_SIZE, plan.vpad.size) ||
-            !CheckedAdd(cursor, plan.vpad.size, cursor)) {
-            return false;
-        }
-    } else {
-        plan.kpad.offset = cursor;
-        plan.kpad.size = 0;
-        plan.vpad.offset = cursor;
-        plan.vpad.size = 0;
-    }
+    // K/V 预拷贝删除，支持任意行数 S尾列由muls_sel清零，不再为非8对齐S2预留pad副本
+    plan.kpad.offset = cursor;
+    plan.kpad.size = 0;
+    plan.vpad.offset = cursor;
+    plan.vpad.size = 0;
 
     // 尾部128行保护垫
     size_t alignRowElems = 0;

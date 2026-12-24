@@ -81,7 +81,6 @@ def flash_attn_grad_arch92(
     fagOff = pl.getval(meta, META_HEAD_FAG_START_INDEX) * one64
     s1maxMeta = pl.getval(meta, fagOff + META_S1MAX_REAL)
     s2maxMeta = pl.getval(meta, fagOff + META_S2MAX_REAL)
-    s2alignedMeta = pl.getval(meta, fagOff + META_S2_ALIGNED)
     allNonEmptyMeta = pl.getval(meta, fagOff + META_S1S2_NONEMPTY)
     constInfo = set_const_info(
         tiling,
@@ -93,8 +92,21 @@ def flash_attn_grad_arch92(
         deter,
         s1maxMeta,
         s2maxMeta,
-        s2alignedMeta,
         allNonEmptyMeta,
+        template,
+        is_bn2_multiblk,
+        bn2_need_zero,
+        mask_mode,
+        d_align,
+    )
+    dv_direct = (
+        template == 1
+        and layout == 0
+        and d_align <= 256
+        and (mask_mode == 0 or (is_bn2_multiblk == 1 and bn2_need_zero == 0))
+    )
+    bn2_all_direct = (
+        dv_direct and is_bn2_multiblk == 0 and sink == 0 and d_align == dv_align
     )
     dQ = constInfo.dSize
     viewD2Q = constInfo.viewD2Q
@@ -185,61 +197,6 @@ def flash_attn_grad_arch92(
         [constInfo.t1Size, 1, 1],
         dtype=pl.DT_FP32,
     )
-    # K/V padded copy for S2 tails that are not 8-aligned. Host reserves this
-    # after SFMG at a 256B boundary; kernel must mirror the same offsets.
-    sfmgElems = tiling.b * n1Size * tiling.s1
-    sfmgEndBytes = (
-        wsRowsQ * tiling.d
-        + wsRowsKV * tiling.d
-        + wsRowsKV * tiling.dv
-        + dsinkElems
-        + sfmgElems
-    ) * 4
-    padStartBytes = (sfmgEndBytes + 255) // 256 * 256
-    kpadElems = tiling.b * constInfo.s2pad * tiling.n2 * tiling.d
-    vpadElems = tiling.b * constInfo.s2pad * tiling.n2 * tiling.dv
-    kpad_ptr = pl.addptr(pl.make_ptr(workspace, dtype=input_dtype), padStartBytes // 2)
-    vpad_ptr = pl.addptr(kpad_ptr, kpadElems)
-    tensor_kpad = pl.make_tensor(
-        kpad_ptr,
-        [constInfo.bSize, constInfo.s2pad, constInfo.n2Size, dQ],
-        [constInfo.s2pad * constInfo.n2Size * dQ, constInfo.n2Size * dQ, dQ, 1],
-        dtype=input_dtype,
-    )
-    tensor_vpad = pl.make_tensor(
-        vpad_ptr,
-        [constInfo.bSize, constInfo.s2pad, constInfo.n2Size, dV],
-        [constInfo.s2pad * constInfo.n2Size * dV, constInfo.n2Size * dV, dV, 1],
-        dtype=input_dtype,
-    )
-    tensor_kpad_flat = pl.make_tensor(
-        kpad_ptr, [1, kpadElems], [kpadElems, 1], dtype=input_dtype
-    )
-    tensor_vpad_flat = pl.make_tensor(
-        vpad_ptr, [1, vpadElems], [vpadElems, 1], dtype=input_dtype
-    )
-    kFlatElems = constInfo.t2Size * constInfo.n2Size * dQ
-    vFlatElems = constInfo.t2Size * constInfo.n2Size * dV
-    tensor_k_flat = pl.make_tensor(
-        k, [1, kFlatElems], [kFlatElems, 1], dtype=input_dtype
-    )
-    tensor_v_flat = pl.make_tensor(
-        v, [1, vFlatElems], [vFlatElems, 1], dtype=input_dtype
-    )
-    # BNSD source views for bulk K/V padding: [B, N2, S2, D] contiguous.
-    # Non-TND only; BSND/TND never take the BNSD kvpad branch.
-    tensor_k_bnsd = pl.make_tensor(
-        k,
-        [constInfo.bSize, constInfo.n2Size, constInfo.s2Size, dQ],
-        [constInfo.n2Size * constInfo.s2Size * dQ, constInfo.s2Size * dQ, dQ, 1],
-        dtype=input_dtype,
-    )
-    tensor_v_bnsd = pl.make_tensor(
-        v,
-        [constInfo.bSize, constInfo.n2Size, constInfo.s2Size, dV],
-        [constInfo.n2Size * constInfo.s2Size * dV, constInfo.s2Size * dV, dV, 1],
-        dtype=input_dtype,
-    )
     tensor_dq_ws = pl.make_tensor(
         dq_workspace,
         [constInfo.viewD0Q, constInfo.s1ViewSize, viewD2Q, dQ],
@@ -257,6 +214,24 @@ def flash_attn_grad_arch92(
         [viewD0KV, constInfo.s2ViewSize, viewD2KV, dV],
         [s2ndKVv, d2dKVv, dV, 1],
         dtype=pl.DT_FP32,
+    )
+    tensor_dv_out4d = pl.make_tensor(
+        dv,
+        [viewD0KV, constInfo.s2ViewSize, viewD2KV, dV],
+        [s2ndKVv, d2dKVv, dV, 1],
+        dtype=input_dtype,
+    )
+    tensor_dq_out4d = pl.make_tensor(
+        dq,
+        [constInfo.viewD0Q, constInfo.s1ViewSize, viewD2Q, dQ],
+        [s1ndQ, d2dQ, dQ, 1],
+        dtype=input_dtype,
+    )
+    tensor_dk_out4d = pl.make_tensor(
+        dk,
+        [viewD0KV, constInfo.s2ViewSize, viewD2KV, dQ],
+        [s2ndKV, d2dKV, dQ, 1],
+        dtype=input_dtype,
     )
     dqElems = constInfo.bSize * constInfo.s1Size * n1Size * dQ
     dkElems = constInfo.bSize * constInfo.s2Size * constInfo.n2Size * dQ
@@ -305,16 +280,6 @@ def flash_attn_grad_arch92(
     p_l1 = make_p_l1()
     ds_t_l1 = make_ds_t_l1()
     p_t_l1 = make_p_t_l1()
-    kvpad_gm = pl.make_tuple(
-        tensor_k_flat=tensor_k_flat,
-        tensor_kpad_flat=tensor_kpad_flat,
-        tensor_v_flat=tensor_v_flat,
-        tensor_vpad_flat=tensor_vpad_flat,
-        tensor_k_bnsd=tensor_k_bnsd,
-        tensor_v_bnsd=tensor_v_bnsd,
-        tensor_kpad=tensor_kpad,
-        tensor_vpad=tensor_vpad,
-    )
     with pl.section_vector():
         zero_ub = make_pre_zero_buffer_f32()
         process_pre_arch92(
@@ -333,18 +298,6 @@ def flash_attn_grad_arch92(
         if sink == 1:
             process_sink_zero(tensor_dsink_ws, constInfo, zero_ub.current(), cBlockIdx)
             process_sink_acc_zero(constInfo, make_sink_acc_ub(v1w).current())
-        copy_ub = make_pre_copy_buffer_f16()
-        copy_ub2d = make_pre_copy_buffer_2d()
-        process_kvpad_pre_arch92(
-            constInfo,
-            kvpad_gm,
-            copy_ub.current(),
-            copy_ub2d.current(),
-            dkvRowStart,
-            dkvRowEnd,
-            cBlockIdx,
-            cu_kv_tensor,
-        )
     with pl.section_vector():
         front_gm = pl.make_tuple(
             tensor_y=tensor_y,
@@ -416,13 +369,14 @@ def flash_attn_grad_arch92(
             tensor_q=tensor_q,
             tensor_k=tensor_k,
             tensor_k_nt=tensor_k_nt,
-            tensor_kpad=tensor_kpad,
             tensor_dy=tensor_dy,
             tensor_v=tensor_v,
-            tensor_vpad=tensor_vpad,
             tensor_dq_ws=tensor_dq_ws,
             tensor_dk_ws=tensor_dk_ws,
             tensor_dv_ws=tensor_dv_ws,
+            tensor_dq_out=tensor_dq_out4d,
+            tensor_dk_out=tensor_dk_out4d,
+            tensor_dv_out=tensor_dv_out4d,
         )
         buf = pl.make_tuple(
             mm1_res=mm1_res,
@@ -456,7 +410,7 @@ def flash_attn_grad_arch92(
             p_t_l1=p_t_l1,
         )
         if deter == 0:
-            run_cube_arch92(constInfo, sched, gm, buf, runInfos)
+            run_cube_arch92(constInfo, sched, gm, buf, runInfos, bn2_all_direct)
         else:
             run_cube_deter(constInfo, sched, gm, buf, runInfos)
     with pl.section_vector():
@@ -512,10 +466,11 @@ def flash_attn_grad_arch92(
             sink_acc_ub=make_sink_acc_ub(v1w),
         )
         if deter == 0:
-            run_vector_arch92(constInfo, sched, gm, buf, runInfos, sink)
+            run_vector_arch92(constInfo, sched, gm, buf, runInfos, sink, bn2_all_direct)
         else:
             run_vector_deter(constInfo, sched, gm, buf, runInfos, sink)
-    pl.system.sync_all()
+    if not bn2_all_direct:
+        pl.system.sync_all()
     with pl.section_vector():
         dqRowStartP = dqRowStart
         dqRowEndP = dqRowEnd
@@ -530,33 +485,35 @@ def flash_attn_grad_arch92(
             dkvRowEndP = dkvRowsT * (cBlockIdx + 1) // coreNum
         post_f32 = make_post_f32_buffer()
         post_f16 = make_post_f16_buffer()
-        process_post(
-            tensor_dq_ws_flat,
-            tensor_dq_out,
-            post_f32,
-            post_f16,
-            constInfo.scaleValue,
-            dqRowStartP * dQ,
-            (dqRowEndP - dqRowStartP) * dQ,
-        )
-        process_post(
-            tensor_dk_ws_flat,
-            tensor_dk_out,
-            post_f32,
-            post_f16,
-            constInfo.scaleValue,
-            dkvRowStartP * dQ,
-            (dkvRowEndP - dkvRowStartP) * dQ,
-        )
-        process_post(
-            tensor_dv_ws_flat,
-            tensor_dv_out,
-            post_f32,
-            post_f16,
-            1.0,
-            dkvRowStartP * dV,
-            (dkvRowEndP - dkvRowStartP) * dV,
-        )
+        if not bn2_all_direct:
+            process_post(
+                tensor_dq_ws_flat,
+                tensor_dq_out,
+                post_f32,
+                post_f16,
+                constInfo.scaleValue,
+                dqRowStartP * dQ,
+                (dqRowEndP - dqRowStartP) * dQ,
+            )
+            process_post(
+                tensor_dk_ws_flat,
+                tensor_dk_out,
+                post_f32,
+                post_f16,
+                constInfo.scaleValue,
+                dkvRowStartP * dQ,
+                (dkvRowEndP - dkvRowStartP) * dQ,
+            )
+        if not dv_direct:
+            process_post(
+                tensor_dv_ws_flat,
+                tensor_dv_out,
+                post_f32,
+                post_f16,
+                1.0,
+                dkvRowStartP * dV,
+                (dkvRowEndP - dkvRowStartP) * dV,
+            )
         if sink == 1:
             if cBlockIdx == 0:
                 sink_red_ub = make_sink_red_post_ub(v1w)

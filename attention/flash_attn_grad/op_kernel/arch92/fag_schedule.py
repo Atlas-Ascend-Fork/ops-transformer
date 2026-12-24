@@ -21,6 +21,13 @@ def padded_sequence_length(used_tensor, batch, has_used, physical_length):
     return length
 
 
+def set_bn2_dq_first(constInfo, runInfo):
+    if constInfo.bn2DqFirstWrite == 1:
+        runInfo.dqFirst = pl.min(pl.max(1 - runInfo.s2oIdx, 0), 1)
+    else:
+        runInfo.dqFirst = 1
+
+
 def _is_block_valid_seqused_dense(constInfo, index, used_q_tensor, used_kv_tensor):
     """Physical padded grid pruned by per-batch effective prefixes."""
     safeIndex = pl.max(index, 0)
@@ -481,6 +488,7 @@ def _set_run_info_tnd_varlen(
     gTail = bTail % mn
     runInfo.s2oIdx = gTail // m
     runInfo.s1oIdx = gTail % m
+    set_bn2_dq_first(constInfo, runInfo)
     s1Real = pl.max(
         pl.min(CUBE_BASEM, batch_cursor.sq - runInfo.s1oIdx * CUBE_BASEM), 0
     )
@@ -518,7 +526,7 @@ def _set_run_info_tnd_varlen(
     runInfo.flushDkv = 1
     runInfo.directDkv = constInfo.directDkv
     runInfo.gIdx = index
-    runInfo.dqFirst = 1
+    set_bn2_dq_first(constInfo, runInfo)
     runInfo.dqLast = 1
 
 
@@ -656,6 +664,9 @@ def set_run_info(
         runInfo.gIdx = index
         runInfo.dqFirst = 0
         runInfo.dqLast = 0
+        if constInfo.bn2DqFirstWrite == 1:
+            # BN2 multi dense: only S2Outer==0 overwrites dQ, later ones AtomicAdd.
+            runInfo.dqFirst = pl.min(pl.max(1 - runInfo.s2oIdx, 0), 1)
         return
     bDimTail = index % constInfo.n2GS1oS2o
     n2DimTail = bDimTail % constInfo.gS1oS2o
@@ -731,6 +742,148 @@ def set_run_info(
     runInfo.dqLast = 0
     if runInfo.s1oIdx == 0 and runInfo.batchS1Len <= CUBE_BASEM:
         runInfo.dqLast = 1
+    if constInfo.bn2DqFirstWrite == 1:
+        # BN2 multi dense: only S2Outer==0 overwrites dQ, later ones AtomicAdd.
+        runInfo.dqFirst = pl.min(pl.max(1 - runInfo.s2oIdx, 0), 1)
+
+
+def set_run_info_vec(
+    constInfo,
+    runInfo,
+    taskId,
+    index,
+    subIdx,
+    localIdx,
+    cu_q_tensor,
+    cu_kv_tensor,
+    used_q_tensor,
+    used_kv_tensor,
+    batch_cursor,
+):
+    """Vector-only task descriptor: skips cube-side flags/offsets and stripe-address fields."""
+    if layout == 1 and constInfo.tndVariable == 1:
+        bDimTail = index % constInfo.n2GS1oS2o
+        n2DimTail = bDimTail % constInfo.gS1oS2o
+        runInfo.boIdx = index // constInfo.n2GS1oS2o
+        runInfo.n2oIdx = bDimTail // constInfo.gS1oS2o
+        if deter == 0 and mask_mode in (0, 3, 4):
+            # 新序(b n2 s2o g s1o)与Cube侧set_run_info及AICPU DoTndBalancedSplit的切分序一致
+            if constInfo.gSize == 1:
+                runInfo.s2oIdx = n2DimTail // constInfo.s1Outer
+                runInfo.goIdx = 0
+                runInfo.s1oIdx = n2DimTail % constInfo.s1Outer
+            elif constInfo.s1Outer == 1 and constInfo.s2Outer == 1:
+                runInfo.s2oIdx = 0
+                runInfo.goIdx = n2DimTail
+                runInfo.s1oIdx = 0
+            else:
+                gS1o = constInfo.gSize * constInfo.s1Outer
+                s2DimTail = n2DimTail % gS1o
+                runInfo.s2oIdx = n2DimTail // gS1o
+                runInfo.goIdx = s2DimTail // constInfo.s1Outer
+                runInfo.s1oIdx = s2DimTail % constInfo.s1Outer
+        else:
+            gDimTail = index % constInfo.s1oS2o
+            runInfo.goIdx = n2DimTail // constInfo.s1oS2o
+            runInfo.s2oIdx = gDimTail // constInfo.s1Outer
+            runInfo.s1oIdx = gDimTail % constInfo.s1Outer
+        sq = tnd_sequence_length(
+            cu_q_tensor, used_q_tensor, runInfo.boIdx, constInfo.sequsedQOptional
+        )
+        sk = tnd_sequence_length(
+            cu_kv_tensor, used_kv_tensor, runInfo.boIdx, constInfo.sequsedKvOptional
+        )
+        runInfo.batchS1Len = sq
+        runInfo.batchS2Len = sk
+        s1Real = pl.max(
+            pl.min(CUBE_BASEM, runInfo.batchS1Len - runInfo.s1oIdx * CUBE_BASEM), 0
+        )
+        s2Real = pl.max(
+            pl.min(CUBE_BASEN, runInfo.batchS2Len - runInfo.s2oIdx * CUBE_BASEN), 0
+        )
+        runInfo.s1RealSize = s1Real
+        runInfo.s2RealSize = s2Real
+        runInfo.s2RealSizeP8 = (s2Real + 7) // 8 * 8
+        runInfo.halfS1RealSize = pl.max(
+            pl.min(s1Real - subIdx * VECTOR_BASEM, VECTOR_BASEM), 0
+        )
+        runInfo.tokenBaseQ = pl.astype(
+            pl.getval(cu_q_tensor, runInfo.boIdx), pl.DT_INT64
+        )
+        runInfo.tokenBaseKV = pl.astype(
+            pl.getval(cu_kv_tensor, runInfo.boIdx), pl.DT_INT64
+        )
+        runInfo.queryOffset = runInfo.tokenBaseQ + runInfo.s1oIdx * CUBE_BASEM
+        runInfo.keyOffset = runInfo.tokenBaseKV + runInfo.s2oIdx * CUBE_BASEN
+        runInfo.queryOffsetLocal = runInfo.s1oIdx * CUBE_BASEM
+        runInfo.keyOffsetLocal = runInfo.s2oIdx * CUBE_BASEN
+        headQ = runInfo.n2oIdx * constInfo.gSize + runInfo.goIdx
+        runInfo.idx0Q = 0
+        runInfo.idx2Q = headQ
+        runInfo.idx0KV = 0
+        runInfo.idx2KV = runInfo.n2oIdx
+        return
+    bDimTail = index % constInfo.n2GS1oS2o
+    n2DimTail = bDimTail % constInfo.gS1oS2o
+    runInfo.boIdx = index // constInfo.n2GS1oS2o
+    runInfo.n2oIdx = bDimTail // constInfo.gS1oS2o
+    if layout == 1 and deter == 0 and mask_mode in (0, 3, 4):
+        # TND 等长档(含 BSND 视图)与变长档同一新序 walk，门控同变长分支
+        # (镜像 BuildTnd: mask 0/3/4 新序，BSND/旁路 mask1/2 保持旧序)。
+        if constInfo.gSize == 1:
+            runInfo.s2oIdx = n2DimTail // constInfo.s1Outer
+            runInfo.goIdx = 0
+            runInfo.s1oIdx = n2DimTail % constInfo.s1Outer
+        elif constInfo.s1Outer == 1 and constInfo.s2Outer == 1:
+            runInfo.s2oIdx = 0
+            runInfo.goIdx = n2DimTail
+            runInfo.s1oIdx = 0
+        else:
+            gS1o = constInfo.gSize * constInfo.s1Outer
+            s2DimTail = n2DimTail % gS1o
+            runInfo.s2oIdx = n2DimTail // gS1o
+            runInfo.goIdx = s2DimTail // constInfo.s1Outer
+            runInfo.s1oIdx = s2DimTail % constInfo.s1Outer
+    else:
+        gDimTail = index % constInfo.s1oS2o
+        runInfo.goIdx = n2DimTail // constInfo.s1oS2o
+        runInfo.s2oIdx = gDimTail // constInfo.s1Outer
+        runInfo.s1oIdx = gDimTail % constInfo.s1Outer
+    sq = padded_sequence_length(
+        used_q_tensor, runInfo.boIdx, constInfo.sequsedQOptional, constInfo.s1Size
+    )
+    sk = padded_sequence_length(
+        used_kv_tensor, runInfo.boIdx, constInfo.sequsedKvOptional, constInfo.s2Size
+    )
+    runInfo.batchS1Len = sq
+    runInfo.batchS2Len = sk
+    s1Real = pl.min(CUBE_BASEM, sq - runInfo.s1oIdx * CUBE_BASEM)
+    s2Real = pl.min(CUBE_BASEN, sk - runInfo.s2oIdx * CUBE_BASEN)
+    runInfo.s1RealSize = s1Real
+    runInfo.s2RealSize = s2Real
+    runInfo.s2RealSizeP8 = (s2Real + 7) // 8 * 8
+    runInfo.halfS1RealSize = pl.max(
+        pl.min(s1Real - subIdx * VECTOR_BASEM, VECTOR_BASEM), 0
+    )
+    runInfo.queryOffset = runInfo.s1oIdx * CUBE_BASEM
+    runInfo.keyOffset = runInfo.s2oIdx * CUBE_BASEN
+    runInfo.queryOffsetLocal = runInfo.queryOffset
+    runInfo.keyOffsetLocal = runInfo.keyOffset
+    headQ = runInfo.n2oIdx * constInfo.gSize + runInfo.goIdx
+    runInfo.idx0Q = runInfo.boIdx * constInfo.coefB0Q + headQ * constInfo.coefN0
+    runInfo.idx2Q = headQ * constInfo.coefN2
+    runInfo.idx0KV = (
+        runInfo.boIdx * constInfo.coefB0KV + runInfo.n2oIdx * constInfo.coefN0
+    )
+    runInfo.idx2KV = runInfo.n2oIdx * constInfo.coefN2
+    runInfo.tokenBaseQ = 0
+    runInfo.tokenBaseKV = 0
+
+
+def set_stripe_half(constInfo, runInfo, stripe):
+    runInfo.halfS1RealSize = pl.min(
+        runInfo.s1RealSize - stripe * VECTOR_BASEM, VECTOR_BASEM
+    )
 
 
 def set_stripe_info(constInfo, runInfo, stripe):

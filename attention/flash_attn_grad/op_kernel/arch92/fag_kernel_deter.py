@@ -299,9 +299,16 @@ def run_cube_deter(constInfo, sched, gm, buf, runInfos):
                     event_id=SYNC_DQ_DETER_FIX_FLAG,
                     sync_mode=pl.CrossCoreSyncMode.INTER_BLOCK,
                 )
-                iterate_mm_dsk(constInfo, prev, gm, buf, hasCurrent)
+                iterate_mm_dsk(constInfo, prev, gm, buf, hasCurrent, gm.tensor_dq_ws)
                 iterate_mm_dsq(
-                    constInfo, prev, gm, buf, hasCurrent, (taskId + 1) % 2, 0
+                    constInfo,
+                    prev,
+                    gm,
+                    buf,
+                    hasCurrent,
+                    gm.tensor_dk_ws,
+                    (taskId + 1) % 2,
+                    0,
                 )
                 pl.system.set_cross_core(
                     pipe=pl.PipeType.FIX,
@@ -316,7 +323,14 @@ def run_cube_deter(constInfo, sched, gm, buf, runInfos):
                     sync_mode=pl.CrossCoreSyncMode.INTER_BLOCK,
                 )
                 iterate_mm_pdy(
-                    constInfo, prev, gm, buf, hasCurrent, (taskId + 1) % 2, 0
+                    constInfo,
+                    prev,
+                    gm,
+                    buf,
+                    hasCurrent,
+                    gm.tensor_dv_ws,
+                    (taskId + 1) % 2,
+                    0,
                 )
                 pl.system.set_cross_core(
                     pipe=pl.PipeType.FIX,
@@ -542,6 +556,8 @@ def run_vector_deter(constInfo, sched, gm, buf, runInfos, sink=0):
                         buf.sink_part_ub.next(),
                         sink_val,
                         buf.sink_acc_ub.current(),
+                        cur.halfS1RealSize,
+                        cur.s2RealSize,
                     )
                 # MM1 now contains FP32 dS; use the same cast/NZ conversion as P.
                 cast_p_vf(ds, mm1, cur.halfS1RealSize)

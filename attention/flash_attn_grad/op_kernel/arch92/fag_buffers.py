@@ -367,45 +367,6 @@ def make_pre_zero_buffer_f32():
     )
 
 
-def make_pre_copy_buffer_f16():
-    """16-bit alias of the pre-zero UB region, used to stage K/V pad copies.
-
-    Same bytes as make_pre_zero_buffer_f32 (PRE_CHUNK_ELEMS * 4), so it shares the
-    mutex: the compiler serializes the zero stores and the copy loads.
-    """
-    return pl.make_tile_group(
-        type=pl.TileType(
-            shape=[1, mem.PRE_CHUNK_ELEMS[d_align] * 2],
-            dtype=input_dtype,
-            target_memory=pl.MemorySpace.Vec,
-            valid_shape=[-1, -1],
-        ),
-        addrs=[mem.UB_PRE_ZERO],
-        mutex_ids=mem.MTX_UB_ZERO,
-    )
-
-
-def make_pre_copy_buffer_2d():
-    """2-D view of the same pre-copy UB region for BNSD bulk K/V padding.
-
-    ``shape=[rows, d_align]`` with ``rows*d_align <= PRE_CHUNK_ELEMS*2`` so it covers
-    exactly the same bytes as make_pre_copy_buffer_f16; it shares the zero
-    mutex. Used to copy a whole (b,n) stripe in one strided load/store instead
-    of one tiny copy per (token, head) row.
-    """
-    rows = mem.PRE_CHUNK_ELEMS[d_align] * 2 // d_align
-    return pl.make_tile_group(
-        type=pl.TileType(
-            shape=[rows, d_align],
-            dtype=input_dtype,
-            target_memory=pl.MemorySpace.Vec,
-            valid_shape=[-1, -1],
-        ),
-        addrs=[mem.UB_PRE_ZERO],
-        mutex_ids=mem.MTX_UB_ZERO,
-    )
-
-
 def make_post_f32_buffer():
     return pl.make_tile_group(
         type=pl.TileType(

@@ -118,8 +118,12 @@ def set_const_info(
     deter,
     s1maxMeta,
     s2maxMeta,
-    s2alignedMeta,
     allNonEmptyMeta,
+    tmpl,
+    isBn2Multi,
+    bn2NeedZero,
+    maskMode,
+    dAlign,
 ):
     s1Size = tiling.s1
     s2Size = tiling.s2
@@ -132,7 +136,6 @@ def set_const_info(
     s1ViewSize = tiling.s1
     s2ViewSize = tiling.s2
     tndVariable = 0
-    s2Aligned = 1
     # 1 iff every batch has both a non-empty Q and KV prefix (variable TND reads
     # the real flag from metadata below). TND single-writer dK/dV/dQ fast paths
     # skip the fp32 workspace zero fill, so they must know no batch is pruned.
@@ -154,24 +157,15 @@ def set_const_info(
             s1ViewSize = t1Size
             s2ViewSize = t2Size
             # The AICPU split builder already walked the cu offsets; the true
-            # per-batch maxes, the s2 8-alignment flag and the "no empty batch"
-            # flag ride in the metadata instead of a dependent on-device B-scan
-            # (~14us per batch step).
+            # per-batch maxesand the "no empty batch" flag ride in the metadata
+            # instead of a dependent on-device B-scan (~14us per batch step).
             s1Max = s1maxMeta
             s2Max = s2maxMeta
-            s2Aligned = s2alignedMeta
             allNonEmpty = allNonEmptyMeta
         s1Size = s1Max
         s2Size = s2Max
     s1Outer = (s1Size + CUBE_BASEM - 1) // CUBE_BASEM
     s2Outer = (s2Size + CUBE_BASEN - 1) // CUBE_BASEN
-    s2pad = (tiling.s2 + 7) // 8 * 8
-    needKvPad = 0
-    if layout == 1 and tndVariable == 1:
-        # Only pad when some batch's S2 tail is not 8-aligned.
-        needKvPad = 1 - s2Aligned
-    else:
-        needKvPad = pl.min(pl.max(s2pad - tiling.s2, 0), 1)
     # Single-writer dK/dV fast path (aligned with AscendC's dense MHA overwrite
     # / "isDkResident" idea): dense (mask0), MHA (g==1), one S1 block, no
     # seqused. Every (b,n2,s2o) task then owns its dK/dV rows exactly once, so
@@ -205,6 +199,17 @@ def set_const_info(
     no_used_kv_dq = 1 - pl.min(pl.max(tiling.sequsedKvOptional, 0), 1)
     dqSingleWriter = singleWriterDq
     directDq = dqSingleWriter * denseDq * no_used_q_dq * no_used_kv_dq * tndOk
+    # BN2/BN2MultiBlk fast path
+    bn2Multi = 1 if (tmpl == 1 and isBn2Multi == 1) else 0
+    bn2NoZero = 1 if (tmpl == 1 and bn2NeedZero == 0) else 0
+    bn2NoZeroDkv = 1 if (bn2NoZero == 1 and (maskMode == 0 or bn2Multi == 1)) else 0
+    bn2NoZeroDq = 1 if (bn2NoZero == 1 and maskMode == 0) else 0
+    smallD = 1 if dAlign <= 128 else 0
+    dkvOneWrite = smallD + one_s1 - smallD * one_s1
+    bn2DkvOneWrite = bn2NoZeroDkv * dkvOneWrite
+    directDkv = directDkv + bn2DkvOneWrite - directDkv * bn2DkvOneWrite
+    directDq = directDq + bn2NoZeroDq - directDq * bn2NoZeroDq
+    bn2DqFirstWrite = bn2NoZeroDq * (1 - dqSingleWriter)
     return pl.struct(
         "FagConstInfo",
         bSize=tiling.b,
@@ -216,9 +221,6 @@ def set_const_info(
         s1ViewSize=s1ViewSize,
         s2ViewSize=s2ViewSize,
         tndVariable=tndVariable,
-        needKvPad=needKvPad,
-        # NZ C0 (16-bit) is 8 elements wide; K/V padding uses ceil8(S2).
-        s2pad=s2pad,
         dSize=tiling.d,
         # V/dO/attn_out/dv 的 head 维。Host 要求 Dv == D，唯一例外 D=192/Dv=128。
         # Dv 是纯运行期数值：cube 侧 tile 一律按 d_align 分配，Dv 只决定填多少列；
@@ -269,6 +271,7 @@ def set_const_info(
         # dQ: single writer (overwrite) and dense (skip workspace zero).
         dqSingleWriter=dqSingleWriter,
         directDq=directDq,
+        bn2DqFirstWrite=bn2DqFirstWrite,
         totalPerBatchNum=tiling.totalPerBatchNum,
         bandP=(pl.max(tiling.s1Token, 0) + CUBE_BASEM - 1) // CUBE_BASEM,
         bandQ=(pl.max(tiling.s2Token, 0) + CUBE_BASEN - 1) // CUBE_BASEN,

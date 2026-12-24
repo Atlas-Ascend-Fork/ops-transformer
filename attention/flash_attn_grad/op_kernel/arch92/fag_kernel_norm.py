@@ -31,7 +31,7 @@ def _bind_helpers():
 _bind_helpers()
 
 
-def run_cube_arch92(constInfo, sched, gm, buf, runInfos):
+def run_cube_arch92(constInfo, sched, gm, buf, runInfos, bn2_all_direct):
     pl.system.set_cross_core(pipe=pl.PipeType.MTE1, event_id=DS_RELEASE)
     pl.system.set_cross_core(pipe=pl.PipeType.MTE1, event_id=POUT_RELEASE)
     # 3 槽 runInfos:task T 的信息固定在槽 (T+1) % 3。迭代 t 时 cur=task t、
@@ -179,11 +179,74 @@ def run_cube_arch92(constInfo, sched, gm, buf, runInfos):
             else:
                 prev.kReuse = 0
             pl.system.wait_cross_core(pipe=pl.PipeType.MTE1, event_id=DS_READY)
-            iterate_mm_dsk(constInfo, prev, gm, buf, kPrev)
-            iterate_mm_dsq(constInfo, prev, gm, buf, hasCurrent, (taskId + 1) % 2, 1)
+            if bn2_all_direct:
+                iterate_mm_dsk(constInfo, prev, gm, buf, kPrev, gm.tensor_dq_out)
+                iterate_mm_dsq(
+                    constInfo,
+                    prev,
+                    gm,
+                    buf,
+                    hasCurrent,
+                    gm.tensor_dk_out,
+                    (taskId + 1) % 2,
+                    1,
+                )
+            else:
+                iterate_mm_dsk(constInfo, prev, gm, buf, kPrev, gm.tensor_dq_ws)
+                iterate_mm_dsq(
+                    constInfo,
+                    prev,
+                    gm,
+                    buf,
+                    hasCurrent,
+                    gm.tensor_dk_ws,
+                    (taskId + 1) % 2,
+                    1,
+                )
             pl.system.set_cross_core(pipe=pl.PipeType.MTE1, event_id=DS_RELEASE)
             pl.system.wait_cross_core(pipe=pl.PipeType.MTE1, event_id=POUT_READY)
-            iterate_mm_pdy(constInfo, prev, gm, buf, hasCurrent, (taskId + 1) % 2, 1)
+            dv_direct = (
+                template == 1
+                and layout == 0
+                and d_align <= 256
+                and (mask_mode == 0 or (is_bn2_multiblk == 1 and bn2_need_zero == 0))
+            )
+            if bn2_all_direct:
+                iterate_mm_pdy(
+                    constInfo,
+                    prev,
+                    gm,
+                    buf,
+                    hasCurrent,
+                    gm.tensor_dv_out,
+                    (taskId + 1) % 2,
+                    1,
+                    1,
+                )
+            else:
+                if dv_direct:
+                    iterate_mm_pdy(
+                        constInfo,
+                        prev,
+                        gm,
+                        buf,
+                        hasCurrent,
+                        gm.tensor_dv_out,
+                        (taskId + 1) % 2,
+                        1,
+                        1,
+                    )
+                else:
+                    iterate_mm_pdy(
+                        constInfo,
+                        prev,
+                        gm,
+                        buf,
+                        hasCurrent,
+                        gm.tensor_dv_ws,
+                        (taskId + 1) % 2,
+                        1,
+                    )
             pl.system.set_cross_core(pipe=pl.PipeType.MTE1, event_id=POUT_RELEASE)
         # run-ahead:把下一 task 的 Q/dO 预取进 slot(taskId+1)%2,与其 MM12 重叠,
         # 免 cube 在每个 task 边界空等 MTE1 GM->L1 装填。放在 MM345(prev) 之后:
@@ -211,7 +274,7 @@ def run_cube_arch92(constInfo, sched, gm, buf, runInfos):
 
 
 def prefetch_next_stripe(constInfo, info, stripe, gm, buf):
-    set_stripe_info(constInfo, info, stripe)
+    set_stripe_half(constInfo, info, stripe)
     prefetch_vec2(
         constInfo,
         info,
@@ -224,9 +287,12 @@ def prefetch_next_stripe(constInfo, info, stripe, gm, buf):
     )
 
 
-def run_vector_arch92(constInfo, sched, gm, buf, runInfos, sink):
+def run_vector_arch92(constInfo, sched, gm, buf, runInfos, sink, bn2_all_direct):
     taskId = 0
     issued = 0
+    preRunId = 2
+    runId = 0
+    nextRunId = 1
     batchCursor = init_tnd_batch_cursor()
     index = skip_invalid(
         constInfo,
@@ -239,9 +305,9 @@ def run_vector_arch92(constInfo, sched, gm, buf, runInfos, sink):
         batchCursor,
     )
     if index >= 0:
-        set_run_info(
+        set_run_info_vec(
             constInfo,
-            runInfos[0],
+            runInfos[runId],
             0,
             index,
             0,
@@ -252,9 +318,9 @@ def run_vector_arch92(constInfo, sched, gm, buf, runInfos, sink):
             sched.usedKv,
             batchCursor,
         )
-        prefetch_next_stripe(constInfo, runInfos[0], 0, gm, buf)
+        prefetch_next_stripe(constInfo, runInfos[runId], 0, gm, buf)
     while index >= 0:
-        cur = runInfos[taskId % 2]
+        cur = runInfos[runId]
         # set_run_info(constInfo, cur, taskId, index, 0, taskId)
         following = skip_invalid(
             constInfo,
@@ -269,6 +335,8 @@ def run_vector_arch92(constInfo, sched, gm, buf, runInfos, sink):
         stripes = (cur.s1RealSize + VECTOR_BASEM - 1) // VECTOR_BASEM
         for stripe in pl.range(0, stripes):
             # set_stripe_info(constInfo, cur, stripe)
+            curHalfS1 = cur.halfS1RealSize
+            curHalfS2 = cur.s2RealSize
             mm1 = buf.mm1_res.next()
             mm2 = buf.mm2_res.next()
             ds = buf.ds_out.next()
@@ -279,13 +347,13 @@ def run_vector_arch92(constInfo, sched, gm, buf, runInfos, sink):
             sfmg = buf.sfmg_ub.next()
             mask = buf.compute_mask.next()
             # Prefetch the next stripe/task; all four views use the next slot.
-            # preview = runInfos[(taskId + 1) % 2]
+            # preview = runInfos[nextRunId]
             if stripe + 1 < stripes:
                 # set_run_info(constInfo, preview, taskId, index, 0, taskId)
                 prefetch_next_stripe(constInfo, cur, stripe + 1, gm, buf)
             elif following >= 0:
-                preview = runInfos[(taskId + 1) % 2]
-                set_run_info(
+                preview = runInfos[nextRunId]
+                set_run_info_vec(
                     constInfo,
                     preview,
                     taskId + 1,
@@ -299,50 +367,59 @@ def run_vector_arch92(constInfo, sched, gm, buf, runInfos, sink):
                     batchCursor,
                 )
                 prefetch_next_stripe(constInfo, preview, 0, gm, buf)
-            set_stripe_info(constInfo, cur, stripe)
             slot = issued % UB_BUF_NUM
             pl.system.wait_cross_core(
                 pipe=pl.PipeType.V, event_id=QKDXV_RES_READY[slot]
             )
-            # process_vec2(constInfo, cur, stripe, gm.tensor_lse, mm2, lse,
-            #              gm.tensor_mask, mask, p)
-            process_vec2(
-                constInfo,
-                cur,
-                stripe,
-                gm.tensor_lse,
-                mm2,
-                lse,
-                gm.tensor_mask,
-                mask,
-                p,
-                mm1,
-                sfmg,
-            )
+            if bn2_all_direct:
+                process_vec2_scaled(
+                    constInfo,
+                    curHalfS1,
+                    curHalfS2,
+                    mm2,
+                    lse,
+                    mask,
+                    mm1,
+                    sfmg,
+                )
+            else:
+                process_vec2_fast(
+                    constInfo,
+                    curHalfS1,
+                    curHalfS2,
+                    mm2,
+                    lse,
+                    mask,
+                    mm1,
+                    sfmg,
+                )
 
             # MM1 now contains FP32 dS; use the same cast/NZ conversion as P.
-            cast_p_vf(ds, mm1, cur.halfS1RealSize)
-            # broadcast_sub_mul_cast_vf(ds, mm1, mm2, sfmg, constInfo.scaleValue, cur.halfS1RealSize, cur.s2RealSize)
+            cast_p_vf(ds, mm1, curHalfS1)
             if stripe == 0:
                 pl.system.wait_cross_core(pipe=pl.PipeType.MTE3, event_id=DS_RELEASE)
             copy_ub2l1(
                 buf.ds_l1.current(),
                 ds_copy,
                 stripe * VECTOR_BASEM,
-                cur.halfS1RealSize,
-                cur.s2RealSize,
+                curHalfS1,
+                curHalfS2,
             )
             if stripe + 1 == stripes:
                 pl.system.set_cross_core(pipe=pl.PipeType.MTE3, event_id=DS_READY)
-            cast_p_vf(p, mm2, cur.halfS1RealSize)
+            cast_p_vf(p, mm2, curHalfS1)
+            if sink == 0:
+                pl.system.set_cross_core(
+                    pipe=pl.PipeType.V, event_id=QKDXV_RES_RELEASE[slot]
+                )
             if stripe == 0:
                 pl.system.wait_cross_core(pipe=pl.PipeType.MTE3, event_id=POUT_RELEASE)
             copy_ub2l1(
                 buf.p_l1.current(),
                 p_copy,
                 stripe * VECTOR_BASEM,
-                cur.halfS1RealSize,
-                cur.s2RealSize,
+                curHalfS1,
+                curHalfS2,
             )
             # P has been inserted into L1, so its UB slot can be reused as the
             # fp32 dsink partial tile. P/dP are still live in mm2/mm1; the slot
@@ -360,15 +437,20 @@ def run_vector_arch92(constInfo, sched, gm, buf, runInfos, sink):
                     buf.sink_part_ub.next(),
                     sink_val,
                     buf.sink_acc_ub.current(),
+                    curHalfS1,
+                    curHalfS2,
                 )
             if stripe + 1 == stripes:
                 pl.system.set_cross_core(pipe=pl.PipeType.MTE3, event_id=POUT_READY)
-            # Both V reads (and dsink) are finished; MTE3 owns dS/P output slots.
-            pl.system.set_cross_core(
-                pipe=pl.PipeType.V, event_id=QKDXV_RES_RELEASE[slot]
-            )
+            if sink == 1:
+                pl.system.set_cross_core(
+                    pipe=pl.PipeType.V, event_id=QKDXV_RES_RELEASE[slot]
+                )
             issued = issued + 1
         taskId = taskId + 1
+        preRunId = runId
+        runId = nextRunId
+        nextRunId = nextRunId + 1 if nextRunId + 1 < 3 else 0
         index = following
     if sink == 1:
         process_sink_flush(

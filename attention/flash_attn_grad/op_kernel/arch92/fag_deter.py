@@ -1428,8 +1428,9 @@ def _ctnd_geom(constInfo, b, kind, flag, cuq, cuk, usedq, usedk):
         n = _ceil_tz(sk, CUBE_BASEN)
         return sq, sk, m, n, 0, 0, 0, 0
     if kind == 4:
-        calcS1 = constInfo.s1Token + sq - sk
-        calcS2 = constInfo.s2Token - sq + sk
+        maxD = constInfo.s1Size - constInfo.s2Size
+        calcS1 = constInfo.s1Token - maxD + sq - sk
+        calcS2 = constInfo.s2Token + maxD - sq + sk
         am, an, p, q, mo, no, fm, fn = _ctnd_upd_mnpq(sq, sk, calcS1, calcS2, 1)
         return sq, sk, fm, fn, p, q, mo, no
     n = pl.min(m, _ceil_tz(sk, CUBE_BASEM))
@@ -1447,8 +1448,9 @@ def _ctnd_geom(constInfo, b, kind, flag, cuq, cuk, usedq, usedk):
 
 def _ctnd_band_whole_geom(constInfo, b, cuq, cuk, usedq, usedk):
     sq, sk = _tnd_len(constInfo, b, cuq, cuk, usedq, usedk)
-    calcS1 = constInfo.s1Token + sq - sk
-    calcS2 = constInfo.s2Token - sq + sk
+    maxD = constInfo.s1Size - constInfo.s2Size
+    calcS1 = constInfo.s1Token - maxD + sq - sk
+    calcS2 = constInfo.s2Token + maxD - sq + sk
     am, an, p, q, mo, no, fm, fn = _ctnd_upd_mnpq(sq, sk, calcS1, calcS2, 0)
     return sq, sk, am, an, p, q, mo, no, _ctnd_whole(am, an, p, q)
 

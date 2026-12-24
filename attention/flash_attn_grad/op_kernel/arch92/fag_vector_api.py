@@ -360,23 +360,34 @@ def broadcast_sub_mul_cast_vf(
 def cast_p_vf(nzp_ub, mm2_ub, srcM: pl.DT_INT64):
     """P: fp32 -> 16-bit，并按 DataBlock 模式写成 NZ。"""
     pregFullExeB16 = vf.create_mask(pattern=pl.MaskPattern.ALL, dtype=input_dtype)
-    for m in pl.range(0, srcM):
-        vregPEven, vregPOdd = vf.load_align(
-            mm2_ub, m * VECTOR_BASEN, dist=pl.LoadDist.DINTLV_B32
+    nPairs = (srcM + 1) // 2
+    for p in pl.range(0, nPairs):
+        m0 = p * 2
+        e0, o0 = vf.load_align(mm2_ub, m0 * VECTOR_BASEN, dist=pl.LoadDist.DINTLV_B32)
+        c0e = vf.astype(
+            e0, pregFullExeB16, dtype=input_dtype, layout=pl.CastLayout.ZERO
         )
-        vregCastEven = vf.astype(
-            vregPEven, pregFullExeB16, dtype=input_dtype, layout=pl.CastLayout.ZERO
-        )
-        vregCastOdd = vf.astype(
-            vregPOdd, pregFullExeB16, dtype=input_dtype, layout=pl.CastLayout.ONE
-        )
-        vregCastRes = vf.or_(vregCastEven, vregCastOdd, pregFullExeB16)
-        # DataBlock 拷贝模式(vsstb)：一条 store 同时完成 ND->NZ 重排，
-        # 省掉独立的 pl.move —— 后者跑在 vector 计算流水上。
-        # block_stride=65 带 +1 把相邻分形列错开到不同 bank。
+        c0o = vf.astype(o0, pregFullExeB16, dtype=input_dtype, layout=pl.CastLayout.ONE)
+        r0 = vf.or_(c0e, c0o, pregFullExeB16)
         vf.store_align(
             nzp_ub,
-            vregCastRes,
+            r0,
+            pregFullExeB16,
+            data_copy_mode=pl.DataCopyMode.DATA_BLOCK_COPY,
+            block_stride=NZP_BLOCK_STRIDE,
+            repeat_stride=NZP_REPEAT_STRIDE,
+            post_update=True,
+        )
+        m1 = m0 + 1
+        e1, o1 = vf.load_align(mm2_ub, m1 * VECTOR_BASEN, dist=pl.LoadDist.DINTLV_B32)
+        c1e = vf.astype(
+            e1, pregFullExeB16, dtype=input_dtype, layout=pl.CastLayout.ZERO
+        )
+        c1o = vf.astype(o1, pregFullExeB16, dtype=input_dtype, layout=pl.CastLayout.ONE)
+        r1 = vf.or_(c1e, c1o, pregFullExeB16)
+        vf.store_align(
+            nzp_ub,
+            r1,
             pregFullExeB16,
             data_copy_mode=pl.DataCopyMode.DATA_BLOCK_COPY,
             block_stride=NZP_BLOCK_STRIDE,
@@ -398,15 +409,6 @@ def fill_zero_vf(dst_ub, nvecs: pl.DT_INT64):
     vregZero = vf.full(0.0, pregFullExe, dtype=pl.DT_FP32)
     for i in pl.range(0, nvecs):
         vf.store_align(dst_ub + i * VF_LANES, vregZero, pregFullExe)
-
-
-@pl.vector_function
-def fill_zero16_vf(dst_ub, nvecs: pl.DT_INT64):
-    """16-bit 版本：填前 nvecs 个 vreg(每个 VF_LANES_F16 个元素)，用于 kpad/vpad 尾行。"""
-    pregFullExe = vf.create_mask(pattern=pl.MaskPattern.ALL, dtype=input_dtype)
-    vregZero = vf.full(0.0, pregFullExe, dtype=input_dtype)
-    for i in pl.range(0, nvecs):
-        vf.store_align(dst_ub + i * VF_LANES_F16, vregZero, pregFullExe)
 
 
 # ---- post / V5 / V6: fp32 -> muls(scale) -> 16-bit ----

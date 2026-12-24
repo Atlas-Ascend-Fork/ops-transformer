@@ -68,13 +68,22 @@ struct Params {
     Index mask;
     Index left;
     Index right;
+    Index d = 1;             // Q head dim; only used by the BN2
+    Index dv = 1;            // V head dim; BN2MultiBlk requires D == Dv
+    bool tnd = false;        // BN2MultiBlk is non-TND only
+    bool hasSeqused = false; // BN2 family excludes effective-length inputs
 };
+
+// dst[0] value: 0 = BN2GS1S2, 1 = BN2
+constexpr Index SPLIT_BN2GS1S2 = 0;
+constexpr Index SPLIT_BN2 = 1;
 
 struct Split {
     Index used = 0;
     Index factor = 0;
     Index s1Outer = 0;
     Index s2Outer = 0;
+    Index kind = SPLIT_BN2GS1S2;
     Index starts[MAX_CORES] = {};
     Index ends[MAX_CORES] = {};
 };
@@ -210,6 +219,85 @@ inline bool DoSparseBlockInfo(const Params& p, Split& out)
     return true;
 }
 
+constexpr Index BN2_MAX_S = 128;
+constexpr Index BN2_MAX_D = 768;
+constexpr Index BN2_MULTIBLK_SEQ = 1024;
+constexpr Index BN2_MULTIBLK_BN_MIN = 64;
+
+inline bool Bn2SingleCapable(const Params& p)
+{
+    if (p.hasSeqused || p.n1 != p.n2 || p.d <= 0 || p.d > BN2_MAX_D) {
+        return false;
+    }
+    const bool dimsOk = p.d == p.dv && !(p.tnd && p.d > 128);
+    return dimsOk && p.s1 > 0 && p.s2 > 0 && p.s1 <= BN2_MAX_S && p.s2 <= BN2_MAX_S;
+}
+
+inline bool Bn2MultiBlkCapable(const Params& p)
+{
+    return !p.tnd && !p.hasSeqused && p.n1 == p.n2 && p.d > 0 && p.d <= BN2_MAX_D && p.d == p.dv &&
+           p.b * p.n1 >= BN2_MULTIBLK_BN_MIN && (p.s1 > BN2_MAX_S || p.s2 > BN2_MAX_S) && p.s1 <= BN2_MULTIBLK_SEQ &&
+           p.s2 <= BN2_MULTIBLK_SEQ;
+}
+
+inline void DoBn2MultiBlkDense(const Params& p, Split& out)
+{
+    const Index g = p.n1 / p.n2;
+    const Index bn = p.b * p.n2 * g;
+    const Index spatial = out.s1Outer * out.s2Outer;
+    if (bn <= 0 || spatial <= 0) {
+        return;
+    }
+    out.factor = Ceil(bn, p.cores);
+    out.used = Ceil(bn, out.factor);
+    for (Index core = 0; core < out.used; ++core) {
+        out.starts[core] = core * out.factor * spatial;
+        out.ends[core] = Min((core + 1) * out.factor, bn) * spatial;
+    }
+}
+
+inline bool DoBn2MultiBlkSparse(const Params& p, Split& out)
+{
+    std::vector<ParseInfo> parseInfo(static_cast<std::size_t>(out.s2Outer));
+    GetParseS1S2OuterInfo(p, parseInfo);
+    const Index s1s2oCount = parseInfo.back().length;
+    const Index g = p.n1 / p.n2;
+    const Index bn = p.b * p.n2 * g;
+    if (bn <= 0) {
+        return true;
+    }
+    out.factor = Ceil(bn, p.cores);
+    out.used = Ceil(bn, out.factor);
+    if (s1s2oCount <= 0) {
+        out.used = 0;
+        return true;
+    }
+
+    const Index flatTotal = p.b * p.n2 * g * out.s1Outer * out.s2Outer;
+    const Index n2gs1s2o = p.n2 * g * s1s2oCount;
+    const Index gs1s2o = g * s1s2oCount;
+    out.starts[0] = 0;
+    out.ends[out.used - 1] = flatTotal;
+    for (Index core = 1; core < out.used; ++core) {
+        const Index currentIdx = Min(core * out.factor, bn) * s1s2oCount;
+        const Index bIdx = currentIdx / n2gs1s2o;
+        const Index bTail = currentIdx % n2gs1s2o;
+        const Index n2Idx = bTail / gs1s2o;
+        const Index n2Tail = bTail % gs1s2o;
+        const Index gIdx = n2Tail / s1s2oCount;
+        const Index gTail = n2Tail % s1s2oCount;
+        Index s1oIdx = 0;
+        Index s2oIdx = 0;
+        if (!GetCommonS1S2OuterIndex(parseInfo, gTail, s1oIdx, s2oIdx)) {
+            return false;
+        }
+        out.starts[core] = (((bIdx * p.n2 + n2Idx) * g + gIdx) * out.s2Outer + s2oIdx) * out.s1Outer + s1oIdx + 1;
+        out.ends[core - 1] = out.starts[core];
+    }
+
+    return true;
+}
+
 inline bool Build(const Params& p, Split& out)
 {
     if (!InitParams(p, out)) {
@@ -219,7 +307,17 @@ inline bool Build(const Params& p, Split& out)
         return true;
     }
     // Unbounded window is normalized to dense by the arch92 FAG host too.
-    if (p.mask == 0 || (p.mask == 4 && p.left == -1 && p.right == -1)) {
+    const bool dense = (p.mask == 0 || (p.mask == 4 && p.left == -1 && p.right == -1));
+    if (Bn2MultiBlkCapable(p)) {
+        out.kind = SPLIT_BN2;
+        if (dense) {
+            DoBn2MultiBlkDense(p, out);
+            return true;
+        }
+        return DoBn2MultiBlkSparse(p, out);
+    }
+    out.kind = Bn2SingleCapable(p) ? SPLIT_BN2 : SPLIT_BN2GS1S2;
+    if (dense) {
         DoDenseSplit(p, out);
         return true;
     }
@@ -411,6 +509,8 @@ inline bool BuildTnd(const Params& p, const std::vector<int64_t>& cuQ, const std
     }
     if ((p.mask == 0 || p.mask == 3 || p.mask == 4) && static_cast<Index>(cuQ.size()) >= p.b + 1 &&
         static_cast<Index>(cuK.size()) >= p.b + 1) {
+        // Short TND selects the single-block BN2 on the host
+        out.kind = (p.s1 <= BN2_MAX_S && p.s2 <= BN2_MAX_S) ? SPLIT_BN2 : SPLIT_BN2GS1S2;
         return DoTndBalancedSplit(p, cuQ, cuK, sequsedQ, sequsedKv, out);
     }
     return Build(p, out);
@@ -423,7 +523,7 @@ constexpr void Write(const Params& p, const Split& split, Index layout, T* dst, 
     for (Index i = 0; i < ELEMENTS; ++i) {
         dst[i] = 0;
     }
-    dst[0] = 0; // BN2GS1S2 only.
+    dst[0] = static_cast<T>(split.kind);
     dst[1] = static_cast<T>(split.used);
     dst[2] = static_cast<T>(split.factor);
     dst[3] = static_cast<T>(split.s1Outer);
@@ -451,13 +551,34 @@ constexpr void Write(const Params& p, const Split& split, Index layout, T* dst, 
     }
     dst[DQ_ROWS] = static_cast<T>(dqRows);
     dst[DKV_ROWS] = static_cast<T>(dkvRows);
+    constexpr Index FAG_LAYOUT_BNSD = 3;
+    const bool bn2Contiguous = (layout == FAG_LAYOUT_BNSD) || (p.n1 == 1);
+    const bool bn2Local = (split.kind == SPLIT_BN2 && !p.tnd && p.n1 == p.n2 && bn2Contiguous);
+    const Index bn = p.b * p.n1;
     for (Index core = 0; core < p.cores; ++core) {
         dst[STARTS + core] = static_cast<T>(split.starts[core]);
         dst[ENDS + core] = static_cast<T>(split.ends[core]);
-        dst[DQ_STARTS + core] = static_cast<T>(dqRows * core / p.cores);
-        dst[DQ_ENDS + core] = static_cast<T>(dqRows * (core + 1) / p.cores);
-        dst[DKV_STARTS + core] = static_cast<T>(dkvRows * core / p.cores);
-        dst[DKV_ENDS + core] = static_cast<T>(dkvRows * (core + 1) / p.cores);
+        if (bn2Local) {
+            Index bnStart = 0;
+            Index bnEnd = 0;
+            if (split.used == 0) {
+                if (core == 0) {
+                    bnEnd = bn;
+                }
+            } else if (core < split.used) {
+                bnStart = core * split.factor;
+                bnEnd = Min((core + 1) * split.factor, bn);
+            }
+            dst[DQ_STARTS + core] = static_cast<T>(bnStart * p.s1);
+            dst[DQ_ENDS + core] = static_cast<T>(bnEnd * p.s1);
+            dst[DKV_STARTS + core] = static_cast<T>(bnStart * p.s2);
+            dst[DKV_ENDS + core] = static_cast<T>(bnEnd * p.s2);
+        } else {
+            dst[DQ_STARTS + core] = static_cast<T>(dqRows * core / p.cores);
+            dst[DQ_ENDS + core] = static_cast<T>(dqRows * (core + 1) / p.cores);
+            dst[DKV_STARTS + core] = static_cast<T>(dkvRows * core / p.cores);
+            dst[DKV_ENDS + core] = static_cast<T>(dkvRows * (core + 1) / p.cores);
+        }
     }
 }
 
