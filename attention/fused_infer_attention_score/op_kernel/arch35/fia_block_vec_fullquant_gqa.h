@@ -130,9 +130,10 @@ public:
     TBuf<> commonTBuf; // common的复用空间
     TQue<QuePosition::VECOUT, 1> stage1OutQue[2];
     TBuf<> stage2OutBuf;
-    TEventID mte3ToVId[2]; // 存放MTE3_V的eventId, 2份表示可能存在pingpong
-    TEventID vToMte3Id[2]; // 存放V_MTE3的eventId, 2份表示可能存在pingpong
-    TEventID vToMte2Id[2]; // 存放V_MTE2的eventId, 匹配keyAntiqScaleInputBuf的double buffer
+    TEventID mte3ToVId[2];       // 存放MTE3_V的eventId, 2份表示可能存在pingpong
+    TEventID vToMte3Id[2];       // 存放V_MTE3的eventId, 2份表示可能存在pingpong
+    TEventID vToMte2Id[2];       // 存放V_MTE2的eventId, 匹配keyAntiqScaleInputBuf的double buffer
+    TEventID qScaleVToMte2Id[2]; // 存放V_MTE2的eventId, 匹配queryAntiqScaleInputBuf的double buffer
 
     TBuf<> softmaxMaxBuf[PRELOAD_N];
     TBuf<> softmaxSumBuf[PRELOAD_N];
@@ -436,6 +437,7 @@ public:
         LocalTensor<float> kScaleUbTensor;
         if (unlikely(runInfo.isFirstS2Loop)) {
             WaitFlag<HardEvent::V_MTE2>(vToMte2Id[stage1Offset]);
+            WaitFlag<HardEvent::V_MTE2>(qScaleVToMte2Id[qscaleOffset]);
             qScaleUbTensor = queryAntiqScaleInputBuf[qscaleOffset].template Get<float>();
             CopyQueryScaleTile(qScaleUbTensor, runInfo);
             kScaleUbTensor = keyAntiqScaleInputBuf[stage1Offset].template Get<float>();
@@ -500,6 +502,9 @@ public:
             }
         }
         SetFlag<HardEvent::V_MTE2>(vToMte2Id[stage1Offset]);
+        if (unlikely(runInfo.isLastS2Loop)) {
+            SetFlag<HardEvent::V_MTE2>(qScaleVToMte2Id[qscaleOffset]);
+        }
 
         if (likely(!runInfo.isLastS2Loop)) {
             WaitFlag<HardEvent::V_MTE2>(vToMte2Id[1 - stage1Offset]);
@@ -960,11 +965,15 @@ public:
         vToMte3Id[1] = GetTPipePtr()->AllocEventID<HardEvent::V_MTE3>();
         vToMte2Id[0] = GetTPipePtr()->AllocEventID<HardEvent::V_MTE2>();
         vToMte2Id[1] = GetTPipePtr()->AllocEventID<HardEvent::V_MTE2>();
+        qScaleVToMte2Id[0] = GetTPipePtr()->AllocEventID<HardEvent::V_MTE2>();
+        qScaleVToMte2Id[1] = GetTPipePtr()->AllocEventID<HardEvent::V_MTE2>();
 
         SetFlag<HardEvent::MTE3_V>(mte3ToVId[0]);
         SetFlag<HardEvent::MTE3_V>(mte3ToVId[1]);
         SetFlag<HardEvent::V_MTE2>(vToMte2Id[0]);
         SetFlag<HardEvent::V_MTE2>(vToMte2Id[1]);
+        SetFlag<HardEvent::V_MTE2>(qScaleVToMte2Id[0]);
+        SetFlag<HardEvent::V_MTE2>(qScaleVToMte2Id[1]);
     }
 
     __aicore__ inline void FreeEventID()
@@ -973,6 +982,8 @@ public:
         WaitFlag<AscendC::HardEvent::MTE3_V>(mte3ToVId[1]);
         WaitFlag<HardEvent::V_MTE2>(vToMte2Id[0]);
         WaitFlag<HardEvent::V_MTE2>(vToMte2Id[1]);
+        WaitFlag<HardEvent::V_MTE2>(qScaleVToMte2Id[0]);
+        WaitFlag<HardEvent::V_MTE2>(qScaleVToMte2Id[1]);
 
         GetTPipePtr()->ReleaseEventID<HardEvent::MTE3_V>(mte3ToVId[0]);
         GetTPipePtr()->ReleaseEventID<HardEvent::MTE3_V>(mte3ToVId[1]);
@@ -980,6 +991,8 @@ public:
         GetTPipePtr()->ReleaseEventID<HardEvent::V_MTE3>(vToMte3Id[1]);
         GetTPipePtr()->ReleaseEventID<HardEvent::V_MTE2>(vToMte2Id[0]);
         GetTPipePtr()->ReleaseEventID<HardEvent::V_MTE2>(vToMte2Id[1]);
+        GetTPipePtr()->ReleaseEventID<HardEvent::V_MTE2>(qScaleVToMte2Id[0]);
+        GetTPipePtr()->ReleaseEventID<HardEvent::V_MTE2>(qScaleVToMte2Id[1]);
     }
 
     __aicore__ inline int64_t ComputeMaskLineDN(RunInfoX& runInfo, uint32_t vecMIdx)

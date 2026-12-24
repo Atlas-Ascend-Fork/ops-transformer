@@ -618,7 +618,8 @@ public:
         CrossCoreSetFlag<CROSS_CORE_SYNC_MODE, PIPE_V>(mmFreeSyncIdxFp8);
 
         Mutex::Unlock<PIPE_V>(KBUF_SCALE_ID + static_cast<uint32_t>(stage1Offset));
-        if (unlikely(runInfo.isFirstS2Loop)) {
+        // qScale 在同一 mloop 的多个 S2 loop 中复用，需等最后一个 S2 loop 的 Vec1 读完再释放
+        if (unlikely(runInfo.isLastS2Loop)) {
             Mutex::Unlock<PIPE_V>(QBUF_SCALE_ID + static_cast<uint32_t>(qscaleOffset));
         }
 
