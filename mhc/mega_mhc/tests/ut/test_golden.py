@@ -23,14 +23,42 @@ golden = importlib.util.module_from_spec(_SPEC)
 _SPEC.loader.exec_module(golden)
 
 
-def test_addcmul_keeps_the_fused_rounding_residual():
+def test_fp32_fma_keeps_the_fused_rounding_residual():
     left = torch.full((128,), 1.0 + 2.0**-23, dtype=torch.float32)
     right = torch.full_like(left, 1.0 - 2.0**-23)
     initial = -torch.ones_like(left)
     assert torch.equal(
-        torch.addcmul(initial, left, right), torch.full_like(left, -(2.0**-46))
+        golden._fp32_fma(initial, left, right), torch.full_like(left, -(2.0**-46))
     )
     assert torch.count_nonzero(initial + left * right) == 0
+
+
+def test_fp32_fma_rounds_midpoints_using_the_lost_addend():
+    ulp = 2.0**-23
+    acc = torch.tensor([[-(2.0**-60)], [0.0], [2.0**-60]])
+    left = torch.tensor([1.5, -1.5])
+    right = torch.tensor(1.0 + ulp)
+    lower, upper = 1.5 + ulp, 1.5 + 2 * ulp
+    expected = torch.tensor([[lower, -upper], [upper, -upper], [upper, -lower]])
+    assert torch.equal(golden._fp32_fma(acc, left, right), expected)
+
+
+def test_vector_post_preserves_midpoint_rounding_after_cancellation():
+    x = torch.zeros((1, 16), dtype=torch.bfloat16)
+    residual = torch.tensor([-1.0, 1.5, -1.5, 0.0], dtype=x.dtype).view(1, 4, 1)
+    comb = torch.tensor([2.0**-60, 1.0 + 2.0**-23, 1.0, 0.0]).view(1, 4, 1)
+    actual = golden._vector_post(
+        x, residual.expand(1, 4, 16), torch.zeros(1, 4, 1), comb.expand(1, 4, 4)
+    )
+    assert torch.equal(actual, torch.full((1, 4, 16), 2.0**-23, dtype=x.dtype))
+
+
+def test_inverse_rms_refines_the_last_fp32_bit():
+    squares = torch.tensor([2432.0], dtype=torch.float32)
+    actual = golden._inverse_rms(squares, 128, 1e-6, refine=True)
+    # Scalar fmaf reference after residual correction, one ULP above the Newton step.
+    expected = torch.tensor([0.22941572964191437], dtype=torch.float32)
+    assert torch.equal(actual.view(torch.int32), expected.view(torch.int32))
 
 
 @pytest.mark.parametrize("length", [16, 48, 80, 96, 128, 144, 256])

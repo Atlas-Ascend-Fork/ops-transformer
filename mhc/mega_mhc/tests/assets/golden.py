@@ -6,9 +6,10 @@
 # INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 # See LICENSE in the root of the software repository for the full text of the License.
 
-"""Torch CPU reference preserving MegaMhc's arithmetic and activation rounding.
+"""Torch reference preserving MegaMhc's arithmetic and activation rounding.
 
-NumPy is used only at the TTK array boundary; all reference computation uses Torch.
+The reference runs on CPU except for finite BF16 streaming Post on an available
+NPU. NumPy is used only at the TTK array boundary.
 """
 
 import numpy as np
@@ -30,6 +31,9 @@ _FP8_MAX_EXP = 8
 _FP8_MAX = 448.0
 _HF32_MANTISSA_BITS = 10
 _NEWTON_HALF = 0.5
+_NEWTON_THREE_HALVES = 1.5
+_POST_TOKENS = 4
+_POST_TERMS = 3
 
 
 def _tensor(value, dtype=None):
@@ -55,6 +59,99 @@ def _numpy(value):
     if value.dtype == torch.float8_e8m0fnu:
         return value.view(torch.uint8).numpy().view(float8_e8m0)
     return value.numpy()
+
+
+def _fp32_fma(acc, left, right):
+    """Model arch35 MulAddDst without rounding the product to FP32 first."""
+    # The product is exact in FP64. Only a sum at an FP32 midpoint can
+    # double-round. Such midpoints have at least 52 - 23 - 1 low bits clear
+    # in FP64, including at subnormal and overflow boundaries.
+    total = torch.addcmul(acc.double(), left.double(), right.double())
+    result = total.float()
+    low_mask = (1 << (52 - _FP32_EXP_SHIFT - 1)) - 1
+    candidates = ((total.view(torch.int64) & low_mask) == 0) & (total != result)
+    if not candidates.any():
+        return result
+
+    # TwoSum recovers the exact residual of the FP64 addition. Move one
+    # FP64 step toward the exact sum to break false ties, keeping true ties.
+    high = total[candidates]
+    addend = acc.expand_as(total)[candidates].double()
+    product = (
+        left.expand_as(total)[candidates].double()
+        * right.expand_as(total)[candidates].double()
+    )
+    part = high - product
+    error = (product - (high - part)) + (addend - part)
+    direction = torch.where(error > 0, torch.inf, -torch.inf)
+    adjusted = torch.nextafter(high, direction.double())
+    result[candidates] = torch.where(error != 0, adjusted, high).float()
+    return result
+
+
+def _vector_post(x, residual, post_mix, comb):
+    mapped = residual[..., 0, :].float().unsqueeze(-2) * comb[..., 0, :].unsqueeze(-1)
+    for head in range(1, _HEADS):
+        mapped = _fp32_fma(
+            mapped,
+            residual[..., head, :].float().unsqueeze(-2),
+            comb[..., head, :].unsqueeze(-1),
+        )
+    return (mapped + post_mix * x.float().unsqueeze(-2)).to(x.dtype)
+
+
+def _cube_post_block(x, residual, post_mix, comb):
+    """Pack four independent tokens per 16-row Cube tile."""
+    tokens, length = x.shape
+    tiles = (tokens + _POST_TOKENS - 1) // _POST_TOKENS
+    rows = _POST_TOKENS * _HEADS
+    # Each 32-wide K block holds 16 residual rows, four x rows and padding.
+    weights = torch.zeros((tiles, rows, 2 * rows), dtype=torch.float32)
+    values = torch.zeros((tiles, 2 * rows, length), dtype=torch.bfloat16)
+    for slot in range(min(tokens, _POST_TOKENS)):
+        src = slice(slot, None, _POST_TOKENS)
+        count = x[src].shape[0]
+        dst = slice(slot * _HEADS, (slot + 1) * _HEADS)
+        weights[:count, dst, dst] = comb[src].transpose(1, 2)
+        weights[:count, dst, rows + slot] = post_mix[src, :, 0]
+        values[:count, dst] = residual[src]
+        values[:count, rows + slot] = x[src]
+
+    # Split each FP32 coefficient into successive BF16 residuals. Contract
+    # all three terms in one BMM so partial outputs are not rounded to BF16.
+    terms = []
+    for _ in range(_POST_TERMS):
+        term = weights.bfloat16()
+        terms.append(term)
+        weights = weights - term.float()
+    left = torch.cat(terms, dim=2).to("npu")
+    right = values.to("npu").repeat(1, _POST_TERMS, 1)
+    return torch.bmm(left, right).cpu().reshape(-1, _HEADS, length)[:tokens]
+
+
+def _streaming_post(x, residual, post_mix, comb):
+    # Zero padding can propagate 0 * Inf or 0 * NaN between unrelated tokens.
+    npu = getattr(torch, "npu", None)
+    if (
+        npu is None
+        or not npu.is_available()
+        or not all(torch.isfinite(t).all() for t in (x, residual, post_mix, comb))
+    ):
+        return _vector_post(x, residual, post_mix, comb)
+
+    length = x.shape[-1]
+    flat = x.reshape(-1, length)
+    res = residual.reshape(-1, _HEADS, length)
+    post = post_mix.reshape(-1, _HEADS, 1)
+    mix = comb.reshape(-1, _HEADS, _HEADS)
+    # Bound the expanded operands while keeping tile boundaries aligned.
+    tiles = max(1, (1 << 20) // (length * _POST_TOKENS))
+    step = min(32768, tiles * _POST_TOKENS)
+    result = torch.empty_like(res)
+    for start in range(0, len(flat), step):
+        part = slice(start, start + step)
+        result[part] = _cube_post_block(flat[part], res[part], post[part], mix[part])
+    return result.reshape_as(residual)
 
 
 def _tree_sum(values):
@@ -109,14 +206,22 @@ def _inverse_rms(squares, length, epsilon, refine=True):
     )
     if not refine:
         return 1.0 / torch.sqrt(mean)
-    # Evaluate scalar sqrt/div accurately, with a separate FP32 rounding after each.
-    # The subsequent Newton step keeps the Kernel's FP32 Mul/FMA operation order.
-    root = torch.sqrt(mean.double()).float()
-    inverse = (torch.ones_like(root, dtype=torch.float64) / root.double()).float()
-    product = inverse * mean
-    error = torch.addcmul(torch.ones_like(mean), product, -inverse)
-    result = torch.addcmul(inverse, error, inverse * _NEWTON_HALF)
-    return torch.where(mean <= torch.finfo(torch.float32).max, result, inverse)
+    # Match InverseRmsRegister<false> in rms_norm_common.h. Round the
+    # reciprocal and square root separately before the Newton correction.
+    reciprocal = (1.0 / mean.double()).float()
+    initial = torch.sqrt(reciprocal.double()).float()
+    correction = _fp32_fma(
+        torch.full_like(mean, _NEWTON_THREE_HALVES),
+        (mean * -_NEWTON_HALF) * initial,
+        initial,
+    )
+    inverse = initial * correction
+    # Recover the residual of both the reciprocal and the squared inverse.
+    error = _fp32_fma(torch.ones_like(mean), -mean, reciprocal)
+    residual = _fp32_fma(reciprocal, -inverse, inverse)
+    error = _fp32_fma(error, mean, residual)
+    result = _fp32_fma(inverse, error * inverse, torch.full_like(mean, _NEWTON_HALF))
+    return torch.where(mean <= torch.finfo(torch.float32).max, result, initial)
 
 
 def _rms_norm(value, weight, epsilon, squares=None, mode="rms"):
@@ -275,16 +380,11 @@ class MegaMhcTestSpec:
         external = _tensor(shifted_prev_mix, torch.float32)
         leading, length = x.shape[:-1], x.shape[-1]
         x1 = x if gamma0 is None else _rms_norm(x, gamma0, rms_norm_eps)
-        mapped = residual[..., 0, :].float().unsqueeze(-2) * comb[..., 0, :].unsqueeze(
-            -1
+        streaming = gamma0 is None and gamma_mid is None and external is not None
+        post_fn = (
+            _streaming_post if streaming and dtype == torch.bfloat16 else _vector_post
         )
-        for head in range(1, _HEADS):
-            mapped = torch.addcmul(
-                mapped,
-                residual[..., head, :].float().unsqueeze(-2),
-                comb[..., head, :].unsqueeze(-1),
-            )
-        x2 = (mapped + post_mix * x1.float().unsqueeze(-2)).to(dtype)
+        x2 = post_fn(x1, residual, post_mix, comb)
         if gamma_mid is not None:
             squares = _post_squares(x2)
             x2 = _rms_norm(
@@ -295,7 +395,9 @@ class MegaMhcTestSpec:
             _projection_squares(flat), flat.shape[-1], hc_norm_eps, refine=False
         )
         left, right = (_hf32(flat), _hf32(fn)) if op_impl_mode == 1 else (flat, fn)
-        projected = torch.matmul(left, right.T) * inverse
+        # One dot product per token, with a shared view of the transposed weights.
+        weights_t = right.T.expand(left.shape[0], -1, -1)
+        projected = torch.bmm(left.unsqueeze(1), weights_t).squeeze(1) * inverse
         scales = torch.repeat_interleave(
             mix_scales, torch.tensor((_HEADS, _HEADS, _HEADS * _HEADS))
         )
@@ -319,7 +421,7 @@ class MegaMhcTestSpec:
         weights = pre if external is None else external
         h_in = weights[..., 0, :] * x2[..., 0, :].float()
         for head in range(1, _HEADS):
-            h_in = torch.addcmul(h_in, weights[..., head, :], x2[..., head, :].float())
+            h_in = _fp32_fma(h_in, weights[..., head, :], x2[..., head, :].float())
         h_in = h_in.to(dtype)
         y = _rms_norm(h_in, gamma1, rms_norm_eps, mode="h_in")
         empty = torch.empty(0, dtype=torch.float32)
