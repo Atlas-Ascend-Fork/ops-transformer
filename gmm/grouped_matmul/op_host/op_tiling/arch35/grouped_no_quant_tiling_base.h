@@ -73,7 +73,7 @@ protected:
     void CalcTailBasicBlock(const GMMCompileInfo* compileInfoPtr);
     void CalAswtL1Tiling(const GMMCompileInfo* compileInfoPtr);
     // split-K 公共主流程：按组均分核数切 basic block；单组时追加 tail 块与 L1 depth 调整
-    void CalSplitKBasicBlockTiling(const GMMCompileInfo* compileInfoPtr);
+    bool CalSplitKBasicBlockTiling(const gert::TilingContext* context, const GMMCompileInfo* compileInfoPtr);
     // k分组/单组场景m/n固定，host直接判断l0cdb：整块超L0C半区且m超baseM时使能
     void SetL0cDbTiling(const GMMCompileInfo* compileInfoPtr);
     // m分组/不分组固定使能l0cdb：mL1/nL1记录原始baseM/baseN并减半baseN（L0块），kernel按组真实m生效

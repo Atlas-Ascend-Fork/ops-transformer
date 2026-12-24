@@ -383,7 +383,8 @@ bool GroupedNoQuantMatmulTiling::CalMatMulTiling(const gert::TilingContext* cont
     OP_CHECK_IF(!CalBaseMMTiling(context, compileInfoPtr),
                 OP_LOGE(context->GetNodeName(), "Unable to calculate BaseMMTiling."), return false);
     if (groupNum_ == 1U) {
-        CalSplitKBasicBlockTiling(compileInfoPtr);
+        OP_CHECK_IF(!CalSplitKBasicBlockTiling(context, compileInfoPtr),
+                    OP_LOGE(context->GetNodeName(), "Unable to calculate SplitKBasicBlockTiling."), return false);
         SetDisableL2Cache(context, compileInfoPtr);
         SetL0cDbTiling(compileInfoPtr); // m/n fixed per group in the no-split case; the host decides L0C double
                                         // buffering directly.
@@ -394,7 +395,8 @@ bool GroupedNoQuantMatmulTiling::CalMatMulTiling(const gert::TilingContext* cont
         SetL0cDbTiling(compileInfoPtr);
         return true;
     } else if (groupType_ == SPLIT_K) {
-        CalSplitKBasicBlockTiling(compileInfoPtr);
+        OP_CHECK_IF(!CalSplitKBasicBlockTiling(context, compileInfoPtr),
+                    OP_LOGE(context->GetNodeName(), "Unable to calculate SplitKBasicBlockTiling."), return false);
         SetL0cDbTiling(
             compileInfoPtr); // m/n fixed per group in the K-split case; the host decides L0C double buffering directly.
         return true;

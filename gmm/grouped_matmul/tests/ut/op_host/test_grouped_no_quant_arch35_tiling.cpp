@@ -473,4 +473,132 @@ TEST(GroupedNoQuant920xTiling, GeluSingleAivFullTile)
 INSTANTIATE_TEST_SUITE_P(GROUPED_NO_QUANT_960PR, TestGroupedNoQuantArch35Tiling,
                          testing::ValuesIn(GetParams("Ascend960PR")), MakeParamName);
 
+TEST(GroupedNoQuantArch35Tiling, SplitKZeroK)
+{
+    struct SplitKCase {
+        const char* name;
+        ge::DataType dtype;
+        int64_t splitItem;
+        int64_t groupNum;
+        int64_t m;
+        int64_t k;
+        int64_t n;
+    };
+    const vector<SplitKCase> cases = {
+        {"bf16_split3_g1_k0", ge::DT_BF16, 3, 1, 128, 0, 256},
+        {"bf16_split2_g1_k0", ge::DT_BF16, 2, 1, 128, 0, 256},
+        {"fp16_split3_g1_k0", ge::DT_FLOAT16, 3, 1, 128, 0, 256},
+        {"fp16_split2_g1_k0", ge::DT_FLOAT16, 2, 1, 128, 0, 256},
+        {"bf16_split3_g1_k128", ge::DT_BF16, 3, 1, 128, 128, 256},
+        {"fp16_split3_g1_k128", ge::DT_FLOAT16, 3, 1, 128, 128, 256},
+        {"bf16_split3_g2_k0", ge::DT_BF16, 3, 2, 128, 0, 256},
+        {"fp16_split3_g2_k0", ge::DT_FLOAT16, 3, 2, 128, 0, 256},
+    };
+
+    optiling::GMMCompileInfo compileInfo{};
+    auto baseParam = MakeFullTileParam("Ascend950", 32U);
+    baseParam.Prepare(compileInfo);
+
+    for (const auto& tc : cases) {
+        SCOPED_TRACE(tc.name);
+        // Split-K single x/weight/y: x is [K, M] with transpose_x=true, weight is [K, N] with transpose_weight=false.
+        gert::StorageShape xShape = ops::ut::MakeGertStorageShape({tc.k, tc.m}, {tc.k, tc.m});
+        gert::StorageShape weightShape = ops::ut::MakeGertStorageShape({tc.k, tc.n}, {tc.k, tc.n});
+        gert::StorageShape groupListShape = ops::ut::MakeGertStorageShape({tc.groupNum}, {tc.groupNum});
+        gert::StorageShape yShape = ops::ut::MakeGertStorageShape({tc.groupNum, tc.m, tc.n}, {tc.groupNum, tc.m, tc.n});
+
+        vector<gert::TilingContextPara::OpAttr> attrs = {
+            {"split_item", Ops::Transformer::AnyValue::CreateFrom<int64_t>(tc.splitItem)},
+            {"dtype", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+            {"transpose_weight", Ops::Transformer::AnyValue::CreateFrom<bool>(false)},
+            {"transpose_x", Ops::Transformer::AnyValue::CreateFrom<bool>(true)},
+            {"group_type", Ops::Transformer::AnyValue::CreateFrom<int64_t>(optiling::SPLIT_K)},
+            {"group_list_type", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+            {"act_type", Ops::Transformer::AnyValue::CreateFrom<int64_t>(optiling::ACT_TYPE_NONE)},
+            {"tuning_config", Ops::Transformer::AnyValue::CreateFrom<std::vector<int64_t>>({0})},
+        };
+
+        gert::TilingContextPara tilingContextPara("GroupedMatmul",
+                                                  {
+                                                      {xShape, tc.dtype, ge::FORMAT_ND},
+                                                      {weightShape, tc.dtype, ge::FORMAT_ND},
+                                                      {MakeEmptyShape(), ge::DT_FLOAT, ge::FORMAT_ND},
+                                                      {MakeEmptyShape(), ge::DT_FLOAT, ge::FORMAT_ND},
+                                                      {MakeEmptyShape(), ge::DT_FLOAT, ge::FORMAT_ND},
+                                                      {MakeEmptyShape(), ge::DT_FLOAT, ge::FORMAT_ND},
+                                                      {MakeEmptyShape(), ge::DT_FLOAT, ge::FORMAT_ND},
+                                                      {groupListShape, ge::DT_INT64, ge::FORMAT_ND},
+                                                      {MakeEmptyShape(), ge::DT_FLOAT, ge::FORMAT_ND},
+                                                  },
+                                                  {{yShape, tc.dtype, ge::FORMAT_ND}}, attrs, &compileInfo, "3510",
+                                                  compileInfo.aicNum, compileInfo.ubSize);
+
+        TilingInfo tilingInfo;
+        ASSERT_TRUE(ExecuteTiling(tilingContextPara, tilingInfo));
+        ASSERT_GT(tilingInfo.blockNum, 0U);
+        ASSERT_EQ(tilingInfo.tilingDataSize, sizeof(GroupedMatmulTilingData::GMMNoQuantTilingData));
+
+        const auto* data =
+            reinterpret_cast<const GroupedMatmulTilingData::GMMNoQuantTilingData*>(tilingInfo.tilingData.get());
+        EXPECT_EQ(data->gmmNoQuantParam.groupNum, static_cast<uint32_t>(tc.groupNum));
+        EXPECT_EQ(data->gmmNoQuantParam.groupType, optiling::SPLIT_K);
+        EXPECT_EQ(data->mmTilingData.M, tc.m);
+        EXPECT_EQ(data->mmTilingData.N, tc.n);
+        EXPECT_EQ(data->mmTilingData.Ka, tc.k);
+        EXPECT_GT(data->mmTilingData.baseM, 0);
+        EXPECT_GT(data->mmTilingData.baseN, 0);
+        EXPECT_GT(data->mmTilingData.baseK, 0);
+        if (tc.k == 0) {
+            EXPECT_EQ(data->mmTilingData.baseK, static_cast<int32_t>(optiling::BASIC_BLOCK_SIZE_16));
+        }
+        EXPECT_GT(data->mmTilingData.stepKa, 0);
+        EXPECT_GT(data->mmTilingData.stepKb, 0);
+        EXPECT_GT(data->mmTilingData.kL1, 0);
+    }
+
+    // M=0 or N=0 in single-group Split-K must fail cleanly instead of dividing by zero in FormulateBasicBlock.
+    const vector<SplitKCase> invalidZeroMNCases = {
+        {"bf16_split3_g1_m0", ge::DT_BF16, 3, 1, 0, 128, 256},
+        {"bf16_split3_g1_n0", ge::DT_BF16, 3, 1, 128, 128, 0},
+        {"fp16_split3_g1_m0", ge::DT_FLOAT16, 3, 1, 0, 128, 256},
+        {"fp16_split3_g1_n0", ge::DT_FLOAT16, 3, 1, 128, 128, 0},
+    };
+    for (const auto& tc : invalidZeroMNCases) {
+        SCOPED_TRACE(tc.name);
+        gert::StorageShape xShape = ops::ut::MakeGertStorageShape({tc.k, tc.m}, {tc.k, tc.m});
+        gert::StorageShape weightShape = ops::ut::MakeGertStorageShape({tc.k, tc.n}, {tc.k, tc.n});
+        gert::StorageShape groupListShape = ops::ut::MakeGertStorageShape({tc.groupNum}, {tc.groupNum});
+        gert::StorageShape yShape = ops::ut::MakeGertStorageShape({tc.groupNum, tc.m, tc.n}, {tc.groupNum, tc.m, tc.n});
+
+        vector<gert::TilingContextPara::OpAttr> attrs = {
+            {"split_item", Ops::Transformer::AnyValue::CreateFrom<int64_t>(tc.splitItem)},
+            {"dtype", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+            {"transpose_weight", Ops::Transformer::AnyValue::CreateFrom<bool>(false)},
+            {"transpose_x", Ops::Transformer::AnyValue::CreateFrom<bool>(true)},
+            {"group_type", Ops::Transformer::AnyValue::CreateFrom<int64_t>(optiling::SPLIT_K)},
+            {"group_list_type", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+            {"act_type", Ops::Transformer::AnyValue::CreateFrom<int64_t>(optiling::ACT_TYPE_NONE)},
+            {"tuning_config", Ops::Transformer::AnyValue::CreateFrom<std::vector<int64_t>>({0})},
+        };
+
+        gert::TilingContextPara tilingContextPara("GroupedMatmul",
+                                                  {
+                                                      {xShape, tc.dtype, ge::FORMAT_ND},
+                                                      {weightShape, tc.dtype, ge::FORMAT_ND},
+                                                      {MakeEmptyShape(), ge::DT_FLOAT, ge::FORMAT_ND},
+                                                      {MakeEmptyShape(), ge::DT_FLOAT, ge::FORMAT_ND},
+                                                      {MakeEmptyShape(), ge::DT_FLOAT, ge::FORMAT_ND},
+                                                      {MakeEmptyShape(), ge::DT_FLOAT, ge::FORMAT_ND},
+                                                      {MakeEmptyShape(), ge::DT_FLOAT, ge::FORMAT_ND},
+                                                      {groupListShape, ge::DT_INT64, ge::FORMAT_ND},
+                                                      {MakeEmptyShape(), ge::DT_FLOAT, ge::FORMAT_ND},
+                                                  },
+                                                  {{yShape, tc.dtype, ge::FORMAT_ND}}, attrs, &compileInfo, "3510",
+                                                  compileInfo.aicNum, compileInfo.ubSize);
+
+        TilingInfo tilingInfo;
+        EXPECT_FALSE(ExecuteTiling(tilingContextPara, tilingInfo));
+    }
+}
+
 } // namespace GroupedNoQuantArch35TilingUT
