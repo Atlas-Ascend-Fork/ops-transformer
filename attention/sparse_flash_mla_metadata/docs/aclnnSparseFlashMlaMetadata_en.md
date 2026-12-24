@@ -4,24 +4,27 @@
 
 ## Applicable Products
 
-<!-- npu="950" id1 -->
-- <term>Ascend 950PR&950DT products</term>: Supported
+<!-- npu="960" id1 -->
+- <term>Ascend 960DT products</term>: Supported
 <!-- end id1 -->
-<!-- npu="A3" id2 -->
-- <term>Atlas A3 products</term>: Supported
+<!-- npu="950" id2 -->
+- <term>Ascend 950PR&950DT products</term>: Supported
 <!-- end id2 -->
-<!-- npu="910b" id3 -->
-- <term>Atlas A2 products</term>: Supported
+<!-- npu="A3" id3 -->
+- <term>Atlas A3 products</term>: Supported
 <!-- end id3 -->
-<!-- npu="310b" id4 -->
-- <term>Atlas 200I/500 A2 inference products</term>: Not supported
+<!-- npu="910b" id4 -->
+- <term>Atlas A2 products</term>: Supported
 <!-- end id4 -->
-<!-- npu="310p" id5 -->
-- <term>Atlas inference products</term>: Not supported
+<!-- npu="310b" id5 -->
+- <term>Atlas 200I/500 A2 inference products</term>: Not supported
 <!-- end id5 -->
-<!-- npu="910" id6 -->
-- <term>Atlas training products</term>: Not supported
+<!-- npu="310p" id6 -->
+- <term>Atlas inference products</term>: Not supported
 <!-- end id6 -->
+<!-- npu="910" id7 -->
+- <term>Atlas training products</term>: Not supported
+<!-- end id7 -->
 
 ## Function
 
@@ -321,7 +324,7 @@ aclnnStatus aclnnSparseFlashMlaMetadata(
       <td>cmpTopk (int64_t)</td>
       <td>Input</td>
       <td>Number of sparse tokens filtered from cmpKv.</td>
-      <td>In the CSA use case of Atlas A2 products and Atlas A3 products, any integer within [1, 8192] is supported; the value is 0 in the SWA and HCA use cases, and the recommended value is 0.</td>
+      <td>Use a positive integer for CSA and 0 for SWA and HCA. See Constraints for product-specific limits.</td>
       <td>-</td>
       <td>-</td>
       <td>-</td>
@@ -451,12 +454,12 @@ aclnnStatus aclnnSparseFlashMlaMetadata(
   </table>
 
   <ul>
-    <!-- npu="A3" id7 -->
+    <!-- npu="A3" id8 -->
     <li><term>Atlas A3 products</term>: sequsedQOptional and cmpTopkLengthOptional are not supported; numHeadsQ supports any integer in [1, 128], and numHeadsKv supports only 1; the SWA sparse ori_kv use case supports oriTopkLengthOptional, oriTopk greater than 0, and oriMaskMode of 0, and oriWinLeft and oriWinRight each support -1 or a non-negative value; in other SWA use cases, oriTopk is 0, oriMaskMode is 4, oriWinLeft is 127, and oriWinRight is 0; cmpTopk supports [0, 8192], where 0 indicates non-sparse compressed KV, cmpMaskMode supports only 3, cmpKv is not passed in for SWA, cmpRatio does not participate in the computation, CSA supports 1, 2, or 4, and HCA supports 128.</li>
-    <!-- end id7 -->
-    <!-- npu="910b" id8 -->
-    <li><term>Atlas A2 products</term>: sequsedQOptional and cmpTopkLengthOptional are not supported; numHeadsQ supports any integer in [1, 128], and numHeadsKv supports only 1; the SWA sparse ori_kv use case supports oriTopkLengthOptional, oriTopk greater than 0, and oriMaskMode of 0, and oriWinLeft and oriWinRight each support -1 or a non-negative value; in other SWA use cases, oriTopk is 0, oriMaskMode is 4, oriWinLeft is 127, and oriWinRight is 0; cmpTopk supports [0, 8192], where 0 indicates non-sparse compressed KV, cmpMaskMode supports only 3, cmpKv is not passed in for SWA, cmpRatio does not participate in the computation, CSA supports 1, 2, or 4, and HCA supports 128.</li>
     <!-- end id8 -->
+    <!-- npu="910b" id9 -->
+    <li><term>Atlas A2 products</term>: sequsedQOptional and cmpTopkLengthOptional are not supported; numHeadsQ supports any integer in [1, 128], and numHeadsKv supports only 1; the SWA sparse ori_kv use case supports oriTopkLengthOptional, oriTopk greater than 0, and oriMaskMode of 0, and oriWinLeft and oriWinRight each support -1 or a non-negative value; in other SWA use cases, oriTopk is 0, oriMaskMode is 4, oriWinLeft is 127, and oriWinRight is 0; cmpTopk supports [0, 8192], where 0 indicates non-sparse compressed KV, cmpMaskMode supports only 3, cmpKv is not passed in for SWA, cmpRatio does not participate in the computation, CSA supports 1, 2, or 4, and HCA supports 128.</li>
+    <!-- end id9 -->
   </ul>
 
 - **Return Value**
@@ -465,8 +468,8 @@ aclnnStatus aclnnSparseFlashMlaMetadata(
 
   The first-phase API performs input parameter validation and returns an error in the following scenarios:
 
-    <!-- npu="950" id9 -->
-  - <term>Ascend 950PR&950DT products</term>:
+  <!-- npu="950,960" id10 -->
+  - <term>Ascend 950PR&950DT products</term> and <term>Ascend 960DT products</term>:
 
     <table style="undefined;table-layout: fixed;width: 1200px"><colgroup>
     <col style="width: 262px">
@@ -519,8 +522,8 @@ aclnnStatus aclnnSparseFlashMlaMetadata(
       </tr>
     </tbody>
     </table>
-  <!-- end id9 -->
-  <!-- npu="A3" id10 -->
+  <!-- end id10 -->
+  <!-- npu="A3" id11 -->
   - <term>Atlas A3 products</term>:
 
     <table style="undefined;table-layout: fixed;width: 1200px"><colgroup>
@@ -577,8 +580,8 @@ aclnnStatus aclnnSparseFlashMlaMetadata(
       </tr>
     </tbody>
     </table>
-  <!-- end id10 -->
-  <!-- npu="910b" id11 -->
+  <!-- end id11 -->
+  <!-- npu="910b" id12 -->
   - <term>Atlas A2 products</term>:
 
     <table style="undefined;table-layout: fixed;width: 1200px"><colgroup>
@@ -635,7 +638,7 @@ aclnnStatus aclnnSparseFlashMlaMetadata(
       </tr>
     </tbody>
     </table>
-  <!-- end id11 -->
+  <!-- end id12 -->
 
 ## aclnnSparseFlashMlaMetadata
 
@@ -692,8 +695,8 @@ aclnnStatus aclnnSparseFlashMlaMetadata(
   - The values of sequsedQOptional, sequsedOriKvOptional, and sequsedCmpKvOptional must indicate the number of valid tokens in each batch.
   - Only the following layoutQOptional and layoutKvOptional combinations are supported: "BSND"/"BSND", "TND"/"TND", "BSND"/"PA_BBND", and "TND"/"PA_BBND". In non-PA_BBND use cases, layoutQOptional and layoutKvOptional must be consistent.
   - cmpResidualKvOptional must satisfy cmpResidualKvOptional[i] < cmpRatio.
-<!-- npu="950" id12 -->
-- Ascend 950PR&950DT products constraints:
+<!-- npu="950,960" id13 -->
+- Constraints on <term>Ascend 950PR&950DT products</term> and <term>Ascend 960DT products</term>:
   - When hasOriKv is true, the oriKvOptional part is considered sparse if oriTopk is greater than 0, and non-sparse if oriTopk is 0.
   - When hasCmpKv is true, the cmpKvOptional part is considered sparse if cmpTopk is greater than 0, and non-sparse if cmpTopk is 0.
   - When hasOriKv is true, oriTopk is not 0, and oriMaskMode is 0, oriTopkLengthOptional must be passed in. In this case, the valid seqlen of oriKvOptional corresponding to the current q token is the minimum of the oriMaskMode rule and the elements in oriTopkLengthOptional. In other oriKvOptional sparse scenarios, the valid seqlen of oriKvOptional corresponding to the current q token is the minimum of the oriMaskMode rule and oriTopk.
@@ -725,27 +728,36 @@ aclnnStatus aclnnSparseFlashMlaMetadata(
     - When layoutKvOptional is BSND, seqlen is obtained preferentially from elements in sequsedCmpKvOptional. If sequsedCmpKvOptional is not passed in, seqlen is obtained from maxSeqlenCmpKv.
     - When layoutKvOptional is TND, seqlen is obtained preferentially from elements in sequsedCmpKvOptional. If sequsedCmpKvOptional is not passed in, seqlen is obtained from elements in cuSeqlensCmpKvOptional.
     - When layoutKvOptional is PA_BBND, seqlen is obtained preferentially from elements in sequsedCmpKvOptional. If sequsedCmpKvOptional is not passed in, seqlen is obtained from cmpTopkLengthOptional.
-<!-- end id12 -->
-<!-- npu="A3" id13 -->
-- Atlas A3 products constraints:
+<!-- end id13 -->
+<!-- npu="A3" id14 -->
+- Constraints on <term>Atlas A3 products</term>:
+  - For CSA, set `cmpTopk` to an integer from 1 to 8192. For SWA and HCA, set it to 0.
   - In the SWA sparse ori_kv use case, only the SWA template is supported, with layout combinations BSND/BSND, TND/TND, and TND/PA_BBND. `hasOriKv` must be true, `hasCmpKv` must be false, `oriTopk` must be greater than 0, `oriMaskMode` must be 0, `oriWinLeft` and `oriWinRight` must each be -1 or a non-negative value, and `oriTopkLengthOptional` must be passed in. `oriTopk` must be consistent with the last dimension K of oriSparseIndicesOptional of the paired main operator. `oriTopkLengthOptional` specifies the number of left-aligned valid index entries for each q token and KV head. The value must be within the range [0, K]. Metadata uses only `oriTopkLengthOptional` to generate task partitioning. In the PA_BBND use case, the paired main operator still requires `sequsedOriKvOptional` to be passed in.
   - When layoutQOptional is TND, `cuSeqlensQOptional` must be passed in.
   - When layoutKvOptional is PA_BBND, `sequsedOriKvOptional` must be passed in. In the BSND use case, `sequsedOriKvOptional` is optional and overrides the valid oriKv length of each batch; in the TND use case, `cuSeqlensOriKvOptional` is used to express the oriKv sequence boundary.
   - When layoutKvOptional is TND, `cuSeqlensOriKvOptional` must be passed in; if hasCmpKv is true, `cuSeqlensCmpKvOptional` must also be passed in.
   - `sequsedCmpKvOptional` is an optional input for all layoutKvOptional values. When explicitly passed in, it is used to override the logical valid length on the cmp side.
   - `cmpResidualKvOptional` is an optional input of `aclnnSparseFlashMlaMetadata` and `aclnnSparseFlashMla`. It is mandatory in this scenario where CSA or HCA is used, cmpRatio is not equal to 1, and cmpMaskMode is 3. It is used to recover the pre-compression length used by the cmp-side mask.
-<!-- end id13 -->
-<!-- npu="910b" id14 -->
-- Atlas A2 products constraints:
+<!-- end id14 -->
+<!-- npu="910b" id15 -->
+- Constraints on <term>Atlas A2 products</term>:
+  - For CSA, set `cmpTopk` to an integer from 1 to 8192. For SWA and HCA, set it to 0.
   - In the SWA sparse ori_kv use case, only the SWA template is supported, with layout combinations BSND/BSND, TND/TND, and TND/PA_BBND. `hasOriKv` must be true, `hasCmpKv` must be false, `oriTopk` must be greater than 0, `oriMaskMode` must be 0, `oriWinLeft` and `oriWinRight` must each be -1 or a non-negative value, and `oriTopkLengthOptional` must be passed in. `oriTopk` must be consistent with K, the last dimension of oriSparseIndicesOptional of the accompanying main operator. `oriTopkLengthOptional` indicates the number of left-aligned valid index entries for each q token and KV head, and its value must be within the range of [0, K]. Metadata uses only `oriTopkLengthOptional` to generate task partitioning. In the PA_BBND use case, the accompanying main operator still requires `sequsedOriKvOptional` to be passed in.
   - When layoutQOptional is TND, `cuSeqlensQOptional` must be passed in.
   - When layoutKvOptional is PA_BBND, `sequsedOriKvOptional` must be passed in. In the BSND use case, `sequsedOriKvOptional` is optional and overrides the valid oriKv length of each batch; in the TND use case, `cuSeqlensOriKvOptional` is used to express the oriKv sequence boundary.
   - When layoutKvOptional is TND, `cuSeqlensOriKvOptional` must be passed in; if hasCmpKv is true, `cuSeqlensCmpKvOptional` must also be passed in.
   - `sequsedCmpKvOptional` is an optional input for all layoutKvOptional values. When explicitly passed in, it is used to override the logical valid length on the cmp side.
   - `cmpResidualKvOptional` is an optional input of `aclnnSparseFlashMlaMetadata` and `aclnnSparseFlashMla`. It is mandatory in the CSA, HCA, cmpRatio not equal to 1, or cmpMaskMode equal to 3 use cases, and is used for recovery of the pre-compression length used by the cmp-side mask.
-<!-- end id14 -->
+<!-- end id15 -->
 
 ## Example
+
+<!-- npu="960" id16 -->
+- On <term>Ascend 960DT products</term>, the example sets `vectorsPerBlock` to 1 to read metadata for 1 AIV core per task block.
+<!-- end id16 -->
+<!-- npu="950" id17 -->
+- On <term>Ascend 950PR&950DT products</term>, the example sets `vectorsPerBlock` to 2 to read metadata for 2 AIV cores per task block.
+<!-- end id17 -->
 
 The sample code is as follows, for reference only. For details about compilation and execution, see [Compile and Run Samples](../../../docs/en/context/compile_and_run_sample.md).
 

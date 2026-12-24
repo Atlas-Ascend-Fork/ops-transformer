@@ -2,24 +2,27 @@
 
 ## 产品支持情况
 
-<!-- npu="950" id1 -->
-- <term>Ascend 950PR&950DT系列产品</term>：支持
+<!-- npu="960" id1 -->
+- <term>Ascend 960DT系列产品</term>：支持
 <!-- end id1 -->
-<!-- npu="A3" id2 -->
-- <term>Atlas A3系列产品</term>：支持
+<!-- npu="950" id2 -->
+- <term>Ascend 950PR&950DT系列产品</term>：支持
 <!-- end id2 -->
-<!-- npu="910b" id3 -->
-- <term>Atlas A2系列产品</term>：支持
+<!-- npu="A3" id3 -->
+- <term>Atlas A3系列产品</term>：支持
 <!-- end id3 -->
-<!-- npu="310b" id4 -->
-- <term>Atlas 200I/500 A2推理产品</term>：不支持
+<!-- npu="910b" id4 -->
+- <term>Atlas A2系列产品</term>：支持
 <!-- end id4 -->
-<!-- npu="310p" id5 -->
-- <term>Atlas推理系列产品</term>：不支持
+<!-- npu="310b" id5 -->
+- <term>Atlas 200I/500 A2推理产品</term>：不支持
 <!-- end id5 -->
-<!-- npu="910" id6 -->
-- <term>Atlas训练系列产品</term>：不支持
+<!-- npu="310p" id6 -->
+- <term>Atlas推理系列产品</term>：不支持
 <!-- end id6 -->
+<!-- npu="910" id7 -->
+- <term>Atlas训练系列产品</term>：不支持
+<!-- end id7 -->
 
 ## 功能说明
 
@@ -319,7 +322,7 @@ aclnnStatus aclnnSparseFlashMlaMetadata(
       <td>cmpTopk（int64_t）</td>
       <td>输入</td>
       <td>从cmpKvOptional中筛选的稀疏token个数。</td>
-      <td>Atlas A2/A3产品的CSA场景下支持[1, 8192]内的任意整数，SWA、HCA场景下为0，建议值为0。</td>
+      <td>CSA场景传入正整数，SWA和HCA场景传入0。各产品的取值范围见约束说明。</td>
       <td>-</td>
       <td>-</td>
       <td>-</td>
@@ -449,12 +452,12 @@ aclnnStatus aclnnSparseFlashMlaMetadata(
   </table>
 
   <ul>
-    <!-- npu="A3" id7 -->
+    <!-- npu="A3" id8 -->
     <li><term>Atlas A3系列产品</term>：不支持sequsedQOptional、cmpTopkLengthOptional，numHeadsQ支持[1, 128]内的任意整数，numHeadsKv仅支持1；SWA稀疏oriKvOptional场景支持oriTopkLengthOptional、oriTopk大于0及oriMaskMode为0，oriWinLeft和oriWinRight各自支持-1或非负数；其他SWA场景oriTopk为0、oriMaskMode为4、oriWinLeft为127、oriWinRight为0；cmpTopk支持[0, 8192]，其中0表示非稀疏压缩KV，cmpMaskMode仅支持3，SWA不传入cmpKvOptional，cmpRatio不参与计算、CSA支持1、2或4、HCA支持128。</li>
-    <!-- end id7 -->
-    <!-- npu="910b" id8 -->
-    <li><term>Atlas A2系列产品</term>：不支持sequsedQOptional、cmpTopkLengthOptional，numHeadsQ支持[1, 128]内的任意整数，numHeadsKv仅支持1；SWA稀疏oriKvOptional场景支持oriTopkLengthOptional、oriTopk大于0及oriMaskMode为0，oriWinLeft和oriWinRight各自支持-1或非负数；其他SWA场景oriTopk为0、oriMaskMode为4、oriWinLeft为127、oriWinRight为0；cmpTopk支持[0, 8192]，其中0表示非稀疏压缩KV，cmpMaskMode仅支持3，SWA不传入cmpKvOptional，cmpRatio不参与计算、CSA支持1、2或4、HCA支持128。</li>
     <!-- end id8 -->
+    <!-- npu="910b" id9 -->
+    <li><term>Atlas A2系列产品</term>：不支持sequsedQOptional、cmpTopkLengthOptional，numHeadsQ支持[1, 128]内的任意整数，numHeadsKv仅支持1；SWA稀疏oriKvOptional场景支持oriTopkLengthOptional、oriTopk大于0及oriMaskMode为0，oriWinLeft和oriWinRight各自支持-1或非负数；其他SWA场景oriTopk为0、oriMaskMode为4、oriWinLeft为127、oriWinRight为0；cmpTopk支持[0, 8192]，其中0表示非稀疏压缩KV，cmpMaskMode仅支持3，SWA不传入cmpKvOptional，cmpRatio不参与计算、CSA支持1、2或4、HCA支持128。</li>
+    <!-- end id9 -->
   </ul>
 
 - **返回值**
@@ -463,8 +466,8 @@ aclnnStatus aclnnSparseFlashMlaMetadata(
 
   第一段接口完成入参校验，出现以下场景时报错：
 
-    <!-- npu="950" id9 -->
-  - <term>Ascend 950PR&950DT系列产品</term>：
+  <!-- npu="950,960" id10 -->
+  - <term>Ascend 950PR&950DT系列产品</term>和<term>Ascend 960DT系列产品</term>：
 
     <table style="undefined;table-layout: fixed;width: 1200px"><colgroup>
     <col style="width: 262px">
@@ -517,8 +520,8 @@ aclnnStatus aclnnSparseFlashMlaMetadata(
       </tr>
     </tbody>
     </table>
-  <!-- end id9 -->
-  <!-- npu="A3" id10 -->
+  <!-- end id10 -->
+  <!-- npu="A3" id11 -->
   - <term>Atlas A3系列产品</term>：
 
     <table style="undefined;table-layout: fixed;width: 1200px"><colgroup>
@@ -575,8 +578,8 @@ aclnnStatus aclnnSparseFlashMlaMetadata(
       </tr>
     </tbody>
     </table>
-  <!-- end id10 -->
-  <!-- npu="910b" id11 -->
+  <!-- end id11 -->
+  <!-- npu="910b" id12 -->
   - <term>Atlas A2系列产品</term>：
 
     <table style="undefined;table-layout: fixed;width: 1200px"><colgroup>
@@ -633,7 +636,7 @@ aclnnStatus aclnnSparseFlashMlaMetadata(
       </tr>
     </tbody>
     </table>
-  <!-- end id11 -->
+  <!-- end id12 -->
 
 ## aclnnSparseFlashMlaMetadata
 
@@ -690,8 +693,8 @@ aclnnStatus aclnnSparseFlashMlaMetadata(
   - 参数sequsedQOptional、sequsedOriKvOptional、sequsedCmpKvOptional要求其值表示每个Batch中的有效token数。
   - layoutQOptional和layoutKvOptional组合仅支持"BSND"/"BSND"、"TND"/"TND"、"BSND"/"PA_BBND"、"TND"/"PA_BBND"；非PA_BBND场景下layoutQOptional和layoutKvOptional必须一致。
   - 参数cmpResidualKvOptional需满足cmpResidualKvOptional[i] < cmpRatio。
-<!-- npu="950" id12 -->
-- Ascend 950PR&950DT系列产品约束：
+<!-- npu="950,960" id13 -->
+- <term>Ascend 950PR&950DT系列产品</term>和<term>Ascend 960DT系列产品</term>约束：
   - hasOriKv为true时，oriTopk大于0认为oriKvOptional部分是稀疏的，oriTopk为0则认为oriKvOptional部分是非稀疏的。
   - hasCmpKv为true时，cmpTopk大于0认为cmpKvOptional部分是稀疏的，cmpTopk为0则认为cmpKvOptional部分是非稀疏的。
   - hasOriKv为true，oriTopk不为0且oriMaskMode为0时，oriTopkLengthOptional必须传入，此时取oriMaskMode规则与oriTopkLengthOptional元素的最小值作为当前q token对应的oriKvOptional的有效seqlen，其他oriKvOptional稀疏场景取oriMaskMode规则与oriTopk的最小值作为当前q token对应的oriKvOptional的有效seqlen。
@@ -723,18 +726,10 @@ aclnnStatus aclnnSparseFlashMlaMetadata(
     - layoutKvOptional为BSND时，优先通过sequsedCmpKvOptional中的元素获取seqlen，sequsedCmpKvOptional未传入则通过maxSeqlenCmpKv获取seqlen。
     - layoutKvOptional为TND时，优先通过sequsedCmpKvOptional中的元素获取seqlen，sequsedCmpKvOptional未传入则通过cuSeqlensCmpKvOptional中的元素获取seqlen。
     - layoutKvOptional为PA_BBND时，优先通过sequsedCmpKvOptional中的元素获取seqlen，sequsedCmpKvOptional未传入则通过cmpTopkLengthOptional获取seqlen。
-<!-- end id12 -->
-<!-- npu="A3" id13 -->
-- Atlas A3系列产品约束：
-  - SWA稀疏oriKvOptional场景下，仅支持SWA模板，layout支持BSND/BSND、TND/TND、TND/PA_BBND。`hasOriKv`为true、`hasCmpKv`为false、`oriTopk`大于0、`oriMaskMode`为0，`oriWinLeft`和`oriWinRight`各自为-1或非负数，且必须传入`oriTopkLengthOptional`。`oriTopk`应与配套主算子oriSparseIndicesOptional最后一维K保持一致；`oriTopkLengthOptional`表示每个q token和KV head的左对齐有效索引条目数，取值应在[0, K]范围内；Metadata仅使用`oriTopkLengthOptional`生成任务切分。配套主算子在PA_BBND场景仍要求传入`sequsedOriKvOptional`。
-  - layoutQOptional为TND时，`cuSeqlensQOptional`必须传入。
-  - layoutKvOptional为PA_BBND时，`sequsedOriKvOptional`必须传入。BSND场景可选传入`sequsedOriKvOptional`覆盖每个batch的oriKvOptional有效长度；TND场景使用`cuSeqlensOriKvOptional`表达oriKvOptional序列边界。
-  - layoutKvOptional为TND时，`cuSeqlensOriKvOptional`必须传入；若hasCmpKv为true，`cuSeqlensCmpKvOptional`也必须传入。
-  - `sequsedCmpKvOptional`为所有layoutKvOptional下的可选输入，显式传入时用于覆盖cmp侧逻辑有效长度。
-  - `cmpResidualKvOptional`为`aclnnSparseFlashMlaMetadata`和`aclnnSparseFlashMla`的可选输入，在CSA、HCA、cmpRatio不等于1且cmpMaskMode为3场景必传，用于恢复cmp侧mask使用的压缩前长度。
 <!-- end id13 -->
-<!-- npu="910b" id14 -->
-- Atlas A2系列产品约束：
+<!-- npu="A3" id14 -->
+- <term>Atlas A3系列产品</term>约束：
+  - `cmpTopk`在CSA场景支持1到8192之间的任意整数，SWA和HCA场景传0。
   - SWA稀疏oriKvOptional场景下，仅支持SWA模板，layout支持BSND/BSND、TND/TND、TND/PA_BBND。`hasOriKv`为true、`hasCmpKv`为false、`oriTopk`大于0、`oriMaskMode`为0，`oriWinLeft`和`oriWinRight`各自为-1或非负数，且必须传入`oriTopkLengthOptional`。`oriTopk`应与配套主算子oriSparseIndicesOptional最后一维K保持一致；`oriTopkLengthOptional`表示每个q token和KV head的左对齐有效索引条目数，取值应在[0, K]范围内；Metadata仅使用`oriTopkLengthOptional`生成任务切分。配套主算子在PA_BBND场景仍要求传入`sequsedOriKvOptional`。
   - layoutQOptional为TND时，`cuSeqlensQOptional`必须传入。
   - layoutKvOptional为PA_BBND时，`sequsedOriKvOptional`必须传入。BSND场景可选传入`sequsedOriKvOptional`覆盖每个batch的oriKvOptional有效长度；TND场景使用`cuSeqlensOriKvOptional`表达oriKvOptional序列边界。
@@ -742,8 +737,25 @@ aclnnStatus aclnnSparseFlashMlaMetadata(
   - `sequsedCmpKvOptional`为所有layoutKvOptional下的可选输入，显式传入时用于覆盖cmp侧逻辑有效长度。
   - `cmpResidualKvOptional`为`aclnnSparseFlashMlaMetadata`和`aclnnSparseFlashMla`的可选输入，在CSA、HCA、cmpRatio不等于1且cmpMaskMode为3场景必传，用于恢复cmp侧mask使用的压缩前长度。
 <!-- end id14 -->
+<!-- npu="910b" id15 -->
+- <term>Atlas A2系列产品</term>约束：
+  - `cmpTopk`在CSA场景支持1到8192之间的任意整数，SWA和HCA场景传0。
+  - SWA稀疏oriKvOptional场景下，仅支持SWA模板，layout支持BSND/BSND、TND/TND、TND/PA_BBND。`hasOriKv`为true、`hasCmpKv`为false、`oriTopk`大于0、`oriMaskMode`为0，`oriWinLeft`和`oriWinRight`各自为-1或非负数，且必须传入`oriTopkLengthOptional`。`oriTopk`应与配套主算子oriSparseIndicesOptional最后一维K保持一致；`oriTopkLengthOptional`表示每个q token和KV head的左对齐有效索引条目数，取值应在[0, K]范围内；Metadata仅使用`oriTopkLengthOptional`生成任务切分。配套主算子在PA_BBND场景仍要求传入`sequsedOriKvOptional`。
+  - layoutQOptional为TND时，`cuSeqlensQOptional`必须传入。
+  - layoutKvOptional为PA_BBND时，`sequsedOriKvOptional`必须传入。BSND场景可选传入`sequsedOriKvOptional`覆盖每个batch的oriKvOptional有效长度；TND场景使用`cuSeqlensOriKvOptional`表达oriKvOptional序列边界。
+  - layoutKvOptional为TND时，`cuSeqlensOriKvOptional`必须传入；若hasCmpKv为true，`cuSeqlensCmpKvOptional`也必须传入。
+  - `sequsedCmpKvOptional`为所有layoutKvOptional下的可选输入，显式传入时用于覆盖cmp侧逻辑有效长度。
+  - `cmpResidualKvOptional`为`aclnnSparseFlashMlaMetadata`和`aclnnSparseFlashMla`的可选输入，在CSA、HCA、cmpRatio不等于1且cmpMaskMode为3场景必传，用于恢复cmp侧mask使用的压缩前长度。
+<!-- end id15 -->
 
 ## 调用示例
+
+<!-- npu="960" id16 -->
+- <term>Ascend 960DT系列产品</term>：示例读取metadata时，`vectorsPerBlock`取1，表示每个任务块对应1个AIV核。
+<!-- end id16 -->
+<!-- npu="950" id17 -->
+- <term>Ascend 950PR&950DT系列产品</term>：示例读取metadata时，`vectorsPerBlock`取2，表示每个任务块对应2个AIV核。
+<!-- end id17 -->
 
 调用示例代码如下，仅供参考，具体编译和执行过程请参考[编译与运行样例](../../../docs/zh/context/compile_and_run_sample.md)。
 

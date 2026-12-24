@@ -2,36 +2,39 @@
 
 ## 产品支持情况
 
-<!-- npu="950" id1 -->
-- <term>Ascend 950PR&950DT系列产品</term>：支持
+<!-- npu="960" id1 -->
+- <term>Ascend 960DT系列产品</term>：支持
 <!-- end id1 -->
-<!-- npu="A3" id2 -->
-- <term>Atlas A3系列产品</term>：支持
+<!-- npu="950" id2 -->
+- <term>Ascend 950PR&950DT系列产品</term>：支持
 <!-- end id2 -->
-<!-- npu="910b" id3 -->
-- <term>Atlas A2系列产品</term>：支持
+<!-- npu="A3" id3 -->
+- <term>Atlas A3系列产品</term>：支持
 <!-- end id3 -->
-<!-- npu="310b" id4 -->
-- <term>Atlas 200I/500 A2推理产品</term>：不支持
+<!-- npu="910b" id4 -->
+- <term>Atlas A2系列产品</term>：支持
 <!-- end id4 -->
-<!-- npu="310p" id5 -->
-- <term>Atlas推理系列产品</term>：不支持
+<!-- npu="310b" id5 -->
+- <term>Atlas 200I/500 A2推理产品</term>：不支持
 <!-- end id5 -->
-<!-- npu="910" id6 -->
-- <term>Atlas训练系列产品</term>：不支持
+<!-- npu="310p" id6 -->
+- <term>Atlas推理系列产品</term>：不支持
 <!-- end id6 -->
+<!-- npu="910" id7 -->
+- <term>Atlas训练系列产品</term>：不支持
+<!-- end id7 -->
 
 ## 功能说明
 
 - 算子功能：`aclnnMixedQuantSparseFlashMlaMetadata`是`aclnnMixedQuantSparseFlashMla`算子的前置算子，用于后续Attention计算生成负载均衡的任务划分方案。本算子不执行实际的Attention计算，而是根据输入参数在AI CPU计算出每个AI Core应处理的Attention计算起止范围，从而最大化计算资源的利用率，避免各Core间负载不均衡的问题。
 
-  <!-- npu="A3,910b" id10 -->
+  <!-- npu="A3,910b" id8 -->
   <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：支持TurboQuant TQ4。本接口通过原有量化模式参数`quantMode=3`生成配套分核信息，不执行KV量化或Attention计算，输出仍为INT32、shape为`(ceil((9 × AIC + 8 × AIV) / 1024) × 1024,)`。
-  <!-- end id10 -->
+  <!-- end id8 -->
 
-  <!-- npu="950" id11 -->
-  <term>Ascend 950PR&950DT系列产品</term>：使用`quantMode=1`和`quantMode=2`量化模式。
-  <!-- end id11 -->
+  <!-- npu="950,960" id9 -->
+  <term>Ascend 950PR&950DT系列产品</term>和<term>Ascend 960DT系列产品</term>：使用`quantMode=1`和`quantMode=2`量化模式。
+  <!-- end id9 -->
 
   **该算子不建议单独使用，建议与aclnnMixedQuantSparseFlashMla算子配合使用，形成完整的工作流。**
     1. 接受aclnnMixedQuantSparseFlashMla算子接口的输入信息，包含batchSize、maxSeqlenQ、maxSeqlenOriKv、maxSeqlenCmpKv、oriMaskMode、cmpMaskMode及各输入Tensor的shape等。通过对输入分块并模拟计算耗时，均匀分配分块到可用核上，以降低aclnnMixedQuantSparseFlashMla算子的整体计算耗时，并提高硬件利用率。
@@ -519,13 +522,13 @@ aclnnStatus aclnnMixedQuantSparseFlashMlaMetadata(
 
   - `quantMode`支持1、2、3，具体产品支持的量化模式如下：
 
-<!-- npu="950" id7 -->
-- <term>Ascend 950PR&950DT系列产品</term>：与`aclnnMixedQuantSparseFlashMla`算子配套使用时，仅支持`quantMode=1/2`。
-<!-- end id7 -->
+<!-- npu="950,960" id10 -->
+- <term>Ascend 950PR&950DT系列产品</term>和<term>Ascend 960DT系列产品</term>：与`aclnnMixedQuantSparseFlashMla`算子配套使用时，仅支持`quantMode=1/2`。
+<!-- end id10 -->
 
-<!-- npu="A3,910b" id8 -->
+<!-- npu="A3,910b" id11 -->
 - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：与`aclnnMixedQuantSparseFlashMla`算子配套使用时，仅支持`quantMode=3`。
-<!-- end id8 -->
+<!-- end id11 -->
   <!-- npu="A3,910b" id12 -->
   - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：在TurboQuant TQ4场景，必须显式设置`quantMode=3`。该模式新增的数据类型和布局不适用于其他量化模式。
   <!-- end id12 -->
@@ -569,6 +572,13 @@ aclnnStatus aclnnMixedQuantSparseFlashMlaMetadata(
     - layoutKvOptional为PA_BBND时，优先通过sequsedCmpKvOptional中的元素获取seqlen，sequsedCmpKvOptional未传入则通过cmpTopkLengthOptional获取seqlen。
 
 ## 调用示例
+
+<!-- npu="960" id13 -->
+- <term>Ascend 960DT系列产品</term>：示例读取metadata时，`vectorsPerBlock`取1，表示每个任务块对应1个AIV核。
+<!-- end id13 -->
+<!-- npu="950" id14 -->
+- <term>Ascend 950PR&950DT系列产品</term>：示例读取metadata时，`vectorsPerBlock`取2，表示每个任务块对应2个AIV核。
+<!-- end id14 -->
 
 示例代码如下，仅供参考，具体编译和执行过程请参考[编译与运行样例](../../../docs/zh/context/compile_and_run_sample.md)。
 

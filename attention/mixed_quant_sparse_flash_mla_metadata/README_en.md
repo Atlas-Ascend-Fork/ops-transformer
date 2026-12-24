@@ -6,6 +6,7 @@ English | [简体中文](./README.md)
 
 | Product                                                         |  Supported |
 | :----------------------------------------------------------- | :------: |
+|<term>Ascend 960DT products</term>|      √     |
 |<term>Ascend 950PR&950DT products</term>|      √     |
 |<term>Atlas A3 products</term>|      √     |
 |<term>Atlas A2 products</term>|      √     |
@@ -253,17 +254,11 @@ English | [简体中文](./README.md)
 
 - `quant_mode` supports 1, 2, 3, and 4. The quantization modes supported by specific products are as follows.
 
-<!-- npu="950" id1 -->
-- <term>Ascend 950PR&950DT products</term>: When used together with the `MixedQuantSparseFlashMla` operator, only `quant_mode=1/2/4` is supported.
-<!-- end id1 -->
+- <term>Ascend 950PR&950DT products</term> and <term>Ascend 960DT products</term>: When used together with the `MixedQuantSparseFlashMla` operator, only `quant_mode=1/2/4` is supported.
 
-<!-- npu="A3" id2 -->
 - <term>Atlas A3 products</term>: When used together with the `MixedQuantSparseFlashMla` operator, only `quant_mode=3` is supported.
-<!-- end id2 -->
 
-<!-- npu="910b" id3 -->
 - <term>Atlas A2 products</term>: When used together with the `MixedQuantSparseFlashMla` operator, only `quant_mode=3` is supported.
-<!-- end id3 -->
 - The MixedQuantSparseFlashMlaMetadata operator must be used together with the MixedQuantSparseFlashMla operator.
 - B (Batch) indicates the batch size of input samples. q, ori_kv, and cmp_kv are input parameters of the accompanying MixedQuantSparseFlashMla operator. S1 indicates the size of the S axis in the q shape when layout_q=BSND, T1 indicates the size of the T axis in the q shape when layout_q=TND, S2 indicates the size of the S axis in the ori_kv shape when layout_kv=BSND, S3 indicates the size of the S axis in the cmp_kv shape when layout_kv=BSND, and N2 indicates the size of the N axis in the ori_kv and cmp_kv shapes.
 - The values of cu_seqlens_q, cu_seqlens_ori_kv, and cu_seqlens_cmp_kv must be the cumulative number of valid tokens in the current batch and previous batches. The first element is fixed to 0, and the value of each subsequent element must be greater than or equal to the value of the previous element.

@@ -6,6 +6,7 @@ English | [简体中文](./README.md)
 
 | Product                                                      | Supported |
 | ------------------------------------------------------------ | :------: |
+|<term>Ascend 960DT products</term>                        | √  |
 |<term>Ascend 950PR&950DT products</term>                        | √  |
 |<term>Atlas A3 products</term>        | √  |
 |<term>Atlas A2 products</term>        | √  |
@@ -240,7 +241,7 @@ English | [简体中文](./README.md)
 <ul>
   <li><term>Atlas A3 products</term>: For num_heads_q/num_heads_kv, any integer in [1, 128] is supported, and seqused_q and cmp_topk_length are not supported. In the SWA sparse ori_kv scenario, ori_topk_length, ori_topk greater than 0, and ori_mask_mode set to 0 are supported, and ori_win_left and ori_win_right support -1 or non-negative numbers. In other SWA scenarios, ori_topk is 0, ori_mask_mode is 4, ori_win_left is 127, and ori_win_right is 0. cmp_topk supports [0, 8192], and only 3 is supported for cmp_mask_mode. In the SWA scenario, cmp_kv is not passed in and cmp_ratio is not involved in the computation; 1, 2, or 4 is supported in the CSA scenario, and 128 is supported in the HCA scenario.</li>
   <li><term>Atlas A2 products</term>: For num_heads_q/num_heads_kv, any integer in [1, 128] is supported, and seqused_q and cmp_topk_length are not supported. In the SWA sparse ori_kv scenario, ori_topk_length, ori_topk greater than 0, and ori_mask_mode set to 0 are supported, and ori_win_left and ori_win_right support -1 or non-negative numbers. In other SWA scenarios, ori_topk is 0, ori_mask_mode is 4, ori_win_left is 127, and ori_win_right is 0. cmp_topk supports [0, 8192], and only 3 is supported for cmp_mask_mode. In the SWA scenario, cmp_kv is not passed in and cmp_ratio is not involved in the computation; 1, 2, or 4 is supported in the CSA scenario, and 128 is supported in the HCA scenario.</li>
-  <li><term>Ascend 950PR&950DT products</term>: Set cmp_ratio to 1 in the SWA scenario. In CSA/HCA scenarios, values from 1 to 128 are supported.</li>
+  <li><term>Ascend 950PR&950DT products</term> and <term>Ascend 960DT products</term>: Set cmp_ratio to 1 in the SWA scenario. In CSA/HCA scenarios, values from 1 to 128 are supported.</li>
 </ul>
 
 ## Constraints
@@ -253,7 +254,7 @@ English | [简体中文](./README.md)
   - The value of `seqused_q`, `seqused_ori_kv`, or `seqused_cmp_kv` must indicate the number of valid tokens in each batch.
   - Only the combinations "BSND"/"BSND", "TND"/"TND", "BSND"/"PA_BBND", and "TND"/"PA_BBND" are supported for `layout_q` and `layout_kv`. In scenarios other than PA_BBND, `layout_q` and `layout_kv` must be the same.
   - `cmp_residual_kv` must satisfy the condition that `cmp_residual_kv`[i] < `cmp_ratio`.
-- Constraints on Ascend 950PR&950DT products:
+- Constraints on <term>Ascend 950PR&950DT products</term> and <term>Ascend 960DT products</term>:
   - When has_ori_kv is true, the ori_kv part is considered sparse if ori_topk is greater than 0, and non-sparse if ori_topk is 0.
   - When has_cmp_kv is true, the cmp_kv part is considered sparse if cmp_topk is greater than 0, and non-sparse if cmp_topk is 0.
   - When has_ori_kv is true, ori_topk is not 0, and ori_mask_mode is 0, ori_topk_length must be passed in. In this case, the valid seqlen of ori_kv corresponding to the current q token is the minimum of the value determined by the ori_mask_mode rule and the elements of ori_topk_length. In other ori_kv sparse scenarios, the valid seqlen of ori_kv corresponding to the current q token is the minimum of the value determined by the ori_mask_mode rule and ori_topk.
@@ -285,11 +286,11 @@ English | [简体中文](./README.md)
     - When layout_kv is BSND, the seqlen is first obtained from the elements of seqused_cmp_kv. If seqused_cmp_kv is not passed in, the seqlen is obtained from max_seqlen_cmp_kv.
     - When layout_kv is TND, the seqlen is first obtained from the elements of seqused_cmp_kv. If seqused_cmp_kv is not passed in, the seqlen is obtained from the elements of cu_seqlens_cmp_kv.
     - When layout_kv is PA_BBND, the seqlen is first obtained from the elements of seqused_cmp_kv. If seqused_cmp_kv is not passed in, the seqlen is obtained from cmp_topk_length.
-- Constraints on Atlas A3 products:
+- Constraints on <term>Atlas A3 products</term>:
   - In the SWA sparse ori_kv scenario, only the SWA template is supported. Set `has_ori_kv` to true, `has_cmp_kv` to false, and `ori_mask_mode` to 0, set `ori_topk` to a value greater than 0, and set `ori_win_left` and `ori_win_right` to -1 or non-negative numbers. `ori_topk_length` must be passed in. `ori_topk` must be consistent with K, the last dimension of `ori_sparse_indices` of the paired main operator. `ori_topk_length` indicates the number of left-aligned valid index entries for each q token and KV head, and its value must be in the range [0, K]. Metadata uses only `ori_topk_length` to generate the task partitioning. The paired main operator still requires `seqused_ori_kv` to be passed in for the PA_BBND scenario.
   - `cmp_ratio` indicates the compression ratio of `cmp_kv` relative to the KV length before compression. This parameter is not involved in the compressed KV computation when only `ori_kv` is passed in. Set the value to 1, 2, or 4 in the CSA scenario, and 128 in the HCA scenario.
   - `cmp_topk` supports any integer in [1, 8192] in the CSA scenario. Set the value to 0 in the SWA and HCA scenarios.
-- Constraints on Atlas A2 products:
+- Constraints on <term>Atlas A2 products</term>:
   - In the SWA sparse ori_kv scenario, only the SWA template is supported. Set `has_ori_kv` to true, `has_cmp_kv` to false, and `ori_mask_mode` to 0, set `ori_topk` to a value greater than 0, and set `ori_win_left` and `ori_win_right` to -1 or non-negative numbers. `ori_topk_length` must be passed in. `ori_topk` must be consistent with K, the last dimension of `ori_sparse_indices` of the paired main operator. `ori_topk_length` indicates the number of left-aligned valid index entries for each q token and KV head, and its value must be in the range [0, K]. Metadata uses only `ori_topk_length` to generate the task partitioning. The paired main operator still requires `seqused_ori_kv` to be passed in for the PA_BBND scenario.
   - `cmp_ratio` indicates the compression ratio of `cmp_kv` relative to the KV length before compression. This parameter is not involved in the compressed KV computation when only `ori_kv` is passed in. Set the value to 1, 2, or 4 in the CSA scenario, and 128 in the HCA scenario.
   - `cmp_topk` supports any integer in [1, 8192] in the CSA scenario. Set the value to 0 in the SWA and HCA scenarios.
