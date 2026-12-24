@@ -12,6 +12,8 @@
 #define MOE_TOKEN_UNPERMUTE_WITH_EP_SINGLE_ROW_ROUTE_H
 
 #include <cstdint>
+#include <set>
+#include "op_common/op_host/util/op_const_def.h"
 #include "../moe_token_unpermute_with_ep_tiling.h"
 
 namespace optiling {
@@ -20,7 +22,6 @@ namespace optiling {
 inline void RouteSingleRowUnpermuteWithEp(const gert::TilingContext* context, const bool isUnpermute,
                                           MoeTokenUnpermuteWithEpParam& param)
 {
-    constexpr uint32_t singleRowNpuArch = 3510;
     constexpr int64_t singleRowTilingKey = 4;
     constexpr int64_t minTopK = 64;
     constexpr int64_t maxIndex = 2147483647;
@@ -57,7 +58,8 @@ inline void RouteSingleRowUnpermuteWithEp(const gert::TilingContext* context, co
         return;
     }
     auto platform = platform_ascendc::PlatformAscendC(platformInfo);
-    if (static_cast<uint32_t>(platform.GetCurNpuArch()) == singleRowNpuArch) {
+    static const std::set<NpuArch> singleRowArchs = {Ops::Base::DAV_3510, Ops::Base::DAV_9201, Ops::Base::DAV_9202};
+    if (singleRowArchs.find(platform.GetCurNpuArch()) != singleRowArchs.end()) {
         param.core.tilingKey = singleRowTilingKey;
     }
 }

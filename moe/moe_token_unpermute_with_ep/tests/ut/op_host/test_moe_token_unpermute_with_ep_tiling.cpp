@@ -644,3 +644,43 @@ TEST_F(MoeTokenUnpermuteWithEpTiling, test_tiling_prob_none_huge_topk_chunked)
     std::vector<size_t> expectWorkspaces = {0};
     ExecuteTestCase(tilingContextPara, ge::GRAPH_SUCCESS, expectTilingKey, expectTilingData, expectWorkspaces);
 }
+
+TEST_F(MoeTokenUnpermuteWithEpTiling, test_tiling_single_row_960dt)
+{
+    MoeTokenUnpermuteWithEpCompileInfo compileInfo;
+    gert::TilingContextPara tilingContextPara(
+        "MoeTokenUnpermuteWithEp",
+        {
+            {{{4096, 64}, {4096, 64}}, ge::DT_FLOAT, ge::FORMAT_ND},
+            {{{91346}, {91346}}, ge::DT_INT32, ge::FORMAT_ND},
+        },
+        {
+            {{{1, 64}, {1, 64}}, ge::DT_FLOAT, ge::FORMAT_ND},
+        },
+        {{"num_topk", Ops::Transformer::AnyValue::CreateFrom<int64_t>(91346)},
+         {"range", Ops::Transformer::AnyValue::CreateFrom<std::vector<int64_t>>({0, 1})},
+         {"padded_mode", Ops::Transformer::AnyValue::CreateFrom<bool>(false)},
+         {"restore_shape", Ops::Transformer::AnyValue::CreateFrom<std::vector<int64_t>>({})}},
+        &compileInfo, "Ascend960DT");
+    ExecuteTestCase(tilingContextPara, ge::GRAPH_SUCCESS, 4);
+}
+
+TEST_F(MoeTokenUnpermuteWithEpTiling, test_tiling_single_row_960pr)
+{
+    MoeTokenUnpermuteWithEpCompileInfo compileInfo;
+    gert::TilingContextPara tilingContextPara(
+        "MoeTokenUnpermuteWithEp",
+        {
+            {{{4096, 64}, {4096, 64}}, ge::DT_FLOAT, ge::FORMAT_ND},
+            {{{91346}, {91346}}, ge::DT_INT32, ge::FORMAT_ND},
+        },
+        {
+            {{{1, 64}, {1, 64}}, ge::DT_FLOAT, ge::FORMAT_ND},
+        },
+        {{"num_topk", Ops::Transformer::AnyValue::CreateFrom<int64_t>(91346)},
+         {"range", Ops::Transformer::AnyValue::CreateFrom<std::vector<int64_t>>({0, 1})},
+         {"padded_mode", Ops::Transformer::AnyValue::CreateFrom<bool>(false)},
+         {"restore_shape", Ops::Transformer::AnyValue::CreateFrom<std::vector<int64_t>>({})}},
+        &compileInfo, "Ascend960PR");
+    ExecuteTestCase(tilingContextPara, ge::GRAPH_SUCCESS, 4);
+}
