@@ -73,6 +73,9 @@ protected:
     // 9、Dump Tiling数据
     virtual void DumpTilingInfo()
     {
+        if (!CheckLogLevel(OP_MODULE_ID, DLOG_INFO)) {
+            return;
+        }
         auto buf = (uint32_t*)context_->GetRawTilingData()->GetData();
         auto bufLen = context_->GetRawTilingData()->GetDataSize();
         std::ostringstream oss;

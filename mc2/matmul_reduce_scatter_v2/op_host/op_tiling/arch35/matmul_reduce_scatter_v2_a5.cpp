@@ -22,6 +22,8 @@
 namespace optiling {
 ge::graphStatus MatmulReduceScatterTilingV2Func(gert::TilingContext* context)
 {
+    OP_TILING_CHECK(context == nullptr, OP_LOGE_WITH_INVALID_INPUT("MatmulReduceScatterV2", "context"),
+                    return ge::GRAPH_FAILED);
     OP_LOGI("MatmulReduceScatterTilingV2", "Start to do tiling in MatmulReduceScatterTilingV2Func A5");
     return Ops::Transformer::OpTiling::TilingRegistryArch::GetInstance().DoTilingImpl(context);
 }

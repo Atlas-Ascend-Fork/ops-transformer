@@ -84,6 +84,7 @@ protected:
     ge::graphStatus BuildQuantWorkspaceLayout();
 #endif
     ge::graphStatus DoApaceMxTiling();
+    void FillMxSwatTiling(uint64_t logicalM, QuantMatmulTilingData& tilingData);
     bool HiF4SceneParamCheck(const gert::StorageShape* x1ScaleShape, const gert::StorageShape* x2ScaleShape) const;
     ge::graphStatus DoAdaptSlidWindowTiling();
     ge::graphStatus SetMc2Hcomm();
@@ -145,8 +146,6 @@ protected:
     ge::graphStatus CheckApaceSplit(const Mc2Tiling::RCSTiling& cfg, uint64_t perRankM, uint64_t tileM,
                                     uint64_t tailM) const;
     void FillCommTiling(uint64_t tileM, uint64_t tailM);
-    template <mm::DataType DT>
-    void FillSwatTiling(uint64_t tileLogicalM, uint64_t tailLogicalM, bool setHiF4Enable);
 
 private:
     Mc2Tiling::QuantBatchMatmulV3ReduceScatterTilingData quantBmmMatmulReducescatterTilingDataSelf_{};

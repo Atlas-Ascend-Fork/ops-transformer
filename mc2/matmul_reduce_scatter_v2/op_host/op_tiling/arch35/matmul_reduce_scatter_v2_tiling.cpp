@@ -35,6 +35,7 @@
 #include "reduce_scatter_fit_balance_tiling.h"
 #include "../reduce_scatter_formulaic_tiling.h"
 #include "../../../op_kernel/matmul_reduce_scatter_v2_apt_tiling_key.h"
+#include "mat_mul_v3/op_host/op_tiling/arch35/matmul_v3_compile_info_advanced.h"
 
 using namespace AscendC;
 using namespace ge;
@@ -263,7 +264,7 @@ ge::graphStatus MatmulReduceScatterV2Tiling::CheckApaceBufferCapacity(const Mc2M
 
 ge::graphStatus MatmulReduceScatterV2Tiling::DoMatmulV3Tiling(Mc2MatmulHelper::Mc2MatmulTilingCfg& tilingCfg,
                                                               Mc2MMRegisterCfg& registerCfg,
-                                                              Mc2MatMulV3TilingData& tilingData)
+                                                              Mc2MatMulV3TilingData& tilingData, bool checkApace)
 {
     tilingCfg.SetRankDim(args_.rankDim);
     OP_LOGD(opName_, "execute DoMatmulV3Tiling!");
@@ -273,7 +274,8 @@ ge::graphStatus MatmulReduceScatterV2Tiling::DoMatmulV3Tiling(Mc2MatmulHelper::M
         REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
                                   (std::vector<const char*>{opName_, "do tiling failed"})),
         return ge::GRAPH_FAILED);
-    if (!usingApaceImpl_) {
+    // APACE 调度和缓冲区容量按实际下发的主片、尾片分别检查。
+    if (!usingApaceImpl_ || !checkApace) {
         return ge::GRAPH_SUCCESS;
     }
     OP_TILING_CHECK(CheckApaceBasicTiling(tilingData) == ge::GRAPH_FAILED,
@@ -286,26 +288,13 @@ ge::graphStatus MatmulReduceScatterV2Tiling::DoMatmulV3Tiling(Mc2MatmulHelper::M
 ge::graphStatus MatmulReduceScatterV2Tiling::DoAllMatmulTiling()
 {
     OP_LOGD(opName_, "execute DoAllMatmulTiling!");
-    // 获取芯片平台信息
-    auto platformInfo = context_->GetPlatformInfo();
-    OP_TILING_CHECK(platformInfo == nullptr,
-                    REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
-                                              (std::vector<const char*>{opName_, "get platform info failed"})),
-                    return ge::GRAPH_FAILED);
-    // 获取compileInfo
-    OP_TILING_CHECK(mc2_matmul_v3_advanced::InitCompileInfo(platformInfo, &compileInfo_) != ge::GRAPH_SUCCESS,
-                    REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
-                                              (std::vector<const char*>{opName_, "init compile info failed"})),
-                    return ge::GRAPH_FAILED);
-
-    // 根据芯片型号获取策略模板
-    std::vector<int32_t> priorities;
-    OP_TILING_CHECK(mc2tiling::NewGetMatmulV3PriorityPolicy(npuArch_, priorities, opName_) != ge::GRAPH_SUCCESS,
+    // 主片和尾片共用同一套 Matmul 策略。
+    Mc2MMRegisterCfg registerCfg{"Mc2MatMulV3", npuArch_, {}};
+    const auto status = mc2tiling::NewGetMatmulV3PriorityPolicy(npuArch_, registerCfg.priorities, opName_);
+    OP_TILING_CHECK(status != ge::GRAPH_SUCCESS,
                     REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
                                               (std::vector<const char*>{opName_, "get mmv3 priority policy failed"})),
                     return ge::GRAPH_FAILED);
-    Mc2MMRegisterCfg registerCfg{"Mc2MatMulV3", npuArch_, priorities};
-    mc2tiling::NewUpdateMatmulV3Args(mmV3Args_, args_, opName_);
 
     // 获取tileTiling
     mmV3Args_.mValue = tileMValue_ * args_.rankDim;
@@ -326,6 +315,36 @@ ge::graphStatus MatmulReduceScatterV2Tiling::DoAllMatmulTiling()
     return ge::GRAPH_SUCCESS;
 }
 
+ge::graphStatus MatmulReduceScatterV2Tiling::CheckApaceSplit() const
+{
+    const auto& cfg = matmulReduceScatterV2TilingData_->param;
+    const uint64_t tailM = cfg.tailCnt > 0 ? tailMValue_ : 0;
+    OP_TILING_CHECK(cfg.rankDim == 0 || cfg.tileCnt == 0 || cfg.rankM % cfg.rankDim != 0,
+                    REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                              (std::vector<const char*>{opName_, "invalid APACE nonquant split"})),
+                    return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(static_cast<uint64_t>(cfg.tileCnt) + cfg.tailCnt > REDUCE_SCATTER_V2_HCCL_NUM_LIMIT,
+                    REPORT_PREDEFINED_ERR_MSG(
+                        "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                        (std::vector<const char*>{
+                            opName_, CreateErrorMsg("APACE communication count %u + %u exceeds %lu", cfg.tileCnt,
+                                                    cfg.tailCnt, REDUCE_SCATTER_V2_HCCL_NUM_LIMIT)
+                                         .data()})),
+                    return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(tileMValue_ == 0 || tileMValue_ * cfg.tileCnt + tailM * cfg.tailCnt != cfg.rankM / cfg.rankDim ||
+                        (cfg.tailCnt > 0 && (tailM == 0 || cfg.tailM != tailM)),
+                    REPORT_PREDEFINED_ERR_MSG(
+                        "EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                        (std::vector<const char*>{opName_, "APACE nonquant slices do not cover all output rows"})),
+                    return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(
+        std::max(tileMValue_, tailM) * args_.orgNValue * args_.outputDtypeSize > mc2tiling::ALL_GATHER_HCCL_MEM_LIMIT,
+        REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                  (std::vector<const char*>{opName_, "APACE communication slice exceeds 256 MiB"})),
+        return ge::GRAPH_FAILED);
+    return ge::GRAPH_SUCCESS;
+}
+
 ge::graphStatus MatmulReduceScatterV2Tiling::DoOpTiling()
 {
     usingApaceImpl_ = IsApaceSupported();
@@ -334,9 +353,24 @@ ge::graphStatus MatmulReduceScatterV2Tiling::DoOpTiling()
     }
     MC2_CHECK_LOG_RET(opName_, CheckHCCLSize());
     MC2_CHECK_LOG_RET(opName_, CheckInput());
+    OP_TILING_CHECK(matmulReduceScatterV2TilingData_ == nullptr, OP_LOGE_WITH_INVALID_INPUT(opName_, "tilingData"),
+                    return ge::GRAPH_FAILED);
     OP_TILING_CHECK(SetMc2Hcomm() != ge::GRAPH_SUCCESS, OP_LOGE_WITHOUT_REPORT(opName_, "Tiling SetHcommCfg failed."),
                     return ge::GRAPH_FAILED);
     SetRcsTilingData(matmulReduceScatterV2TilingData_->param);
+
+    // 预计算、主片和尾片共用平台信息和输入参数，分片时只更新 M。
+    auto platformInfo = context_->GetPlatformInfo();
+    OP_TILING_CHECK(platformInfo == nullptr,
+                    REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                              (std::vector<const char*>{opName_, "get platform info failed"})),
+                    return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(mc2_matmul_v3_advanced::InitCompileInfo(platformInfo, &compileInfo_) != ge::GRAPH_SUCCESS,
+                    REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
+                                              (std::vector<const char*>{opName_, "init compile info failed"})),
+                    return ge::GRAPH_FAILED);
+    mc2tiling::NewUpdateMatmulV3Args(mmV3Args_, args_, opName_);
+
     MC2_CHECK_LOG_RET(opName_, DoSplitMTiling(matmulReduceScatterV2TilingData_->param));
     MC2_CHECK_LOG_RET(opName_,
                       AdjustHCCLLimit(matmulReduceScatterV2TilingData_->param, mc2tiling::Mc2QuantMode::DEFAULT));
@@ -344,34 +378,8 @@ ge::graphStatus MatmulReduceScatterV2Tiling::DoOpTiling()
     SetTilingResult(matmulReduceScatterV2TilingData_->param, MutableMC2MmV3TileTilingData().tCubeTiling,
                     MutableMC2MmV3TailTilingData().tCubeTiling, matmulReduceScatterV2TilingData_->debugMode,
                     matmulReduceScatterV2TilingData_->dataType);
-    if (usingApaceImpl_) {
-        const auto& cfg = matmulReduceScatterV2TilingData_->param;
-        const uint64_t tailM = cfg.tailCnt > 0 ? tailMValue_ : 0;
-        OP_TILING_CHECK(cfg.rankDim == 0 || cfg.tileCnt == 0 || cfg.rankM % cfg.rankDim != 0,
-                        REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
-                                                  (std::vector<const char*>{opName_, "invalid APACE nonquant split"})),
-                        return ge::GRAPH_FAILED);
-        OP_TILING_CHECK(static_cast<uint64_t>(cfg.tileCnt) + cfg.tailCnt > REDUCE_SCATTER_V2_HCCL_NUM_LIMIT,
-                        REPORT_PREDEFINED_ERR_MSG(
-                            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
-                            (std::vector<const char*>{
-                                opName_, CreateErrorMsg("APACE communication count %u + %u exceeds %lu", cfg.tileCnt,
-                                                        cfg.tailCnt, REDUCE_SCATTER_V2_HCCL_NUM_LIMIT)
-                                             .data()})),
-                        return ge::GRAPH_FAILED);
-        OP_TILING_CHECK(tileMValue_ == 0 ||
-                            tileMValue_ * cfg.tileCnt + tailM * cfg.tailCnt != cfg.rankM / cfg.rankDim ||
-                            (cfg.tailCnt > 0 && (tailM == 0 || cfg.tailM != tailM)),
-                        REPORT_PREDEFINED_ERR_MSG(
-                            "EZ1008", (std::vector<const char*>{"opName", "reason"}),
-                            (std::vector<const char*>{opName_, "APACE nonquant slices do not cover all output rows"})),
-                        return ge::GRAPH_FAILED);
-        OP_TILING_CHECK(
-            std::max(tileMValue_, tailM) * args_.orgNValue * args_.outputDtypeSize >
-                mc2tiling::ALL_GATHER_HCCL_MEM_LIMIT,
-            REPORT_PREDEFINED_ERR_MSG("EZ1008", (std::vector<const char*>{"opName", "reason"}),
-                                      (std::vector<const char*>{opName_, "APACE communication slice exceeds 256 MiB"})),
-            return ge::GRAPH_FAILED);
+    if (usingApaceImpl_ && CheckApaceSplit() != ge::GRAPH_SUCCESS) {
+        return ge::GRAPH_FAILED;
     }
     OP_LOGI(opName_, "FP16/BF16 APACE selected: %d, commMode=%u, tileCnt=%u, tailCnt=%u", usingApaceImpl_, commMode_,
             matmulReduceScatterV2TilingData_->param.tileCnt, matmulReduceScatterV2TilingData_->param.tailCnt);
@@ -417,7 +425,7 @@ CutResult MatmulReduceScatterV2Tiling::GetTilingResult()
     } else {
         MMPlusReduceScatter scatterTiling(args_, args_.rankDim, KernelType::REDUCE_SCATTER, npuArch_, false,
                                           (commMode_ == TPL_AICPU_COMM_MODE));
-        // APACE对齐仅A6(960dt/960pr)的AICPU通路开启
+        // A6 的原 APACE 切分策略中，AICPU 在配平时保持主片按 256 行对齐，CCU 在配平后对齐主片。
         const bool isAicpuComm = commMode_ == TPL_AICPU_COMM_MODE;
         const bool isA6KeepAlignedArch = npuArch_ == Ops::Base::DAV_9201 || npuArch_ == Ops::Base::DAV_9202;
         const bool keepTileAligned = usingApaceImpl_ && isA6KeepAlignedArch && isAicpuComm;
@@ -439,7 +447,6 @@ CutResult MatmulReduceScatterV2Tiling::GetTilingResult()
 
 // 注册Tiling类
 static const std::vector<int32_t> kMrsV2TilingArchList = {static_cast<int32_t>(Ops::Base::DAV_3510),
-                                                          static_cast<int32_t>(Ops::Base::DAV_9201),
                                                           static_cast<int32_t>(Ops::Base::DAV_9202)};
 REGISTER_TILING_TEMPLATE_WITH_ARCH(MatmulReduceScatterV2, MatmulReduceScatterV2Tiling, kMrsV2TilingArchList, 0);
 

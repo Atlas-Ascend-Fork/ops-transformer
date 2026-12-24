@@ -23,6 +23,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
+#include <cstring>
 #include "mc2_hcom_topo_info.h"
 #include "op_host/op_tiling/matmul_formulaic_tiling.h"
 #include "../../../common/matmul/op_host/op_tiling/hccl_performance_arch35.h"
@@ -176,9 +177,8 @@ void MatmulReduceScatterTilingBase::AlignCutResForApace(CutResult& cutRes, uint6
             cutRes.numShortTile, cutRes.shortTileAtBack);
 }
 
-void MatmulReduceScatterTilingBase::DoFormulaticTiling(Mc2Tiling::RCSTiling& rcsCfg)
+void MatmulReduceScatterTilingBase::DoFormulaticTiling(Mc2Tiling::RCSTiling& rcsCfg, const CutResult& mCutScatter)
 {
-    CutResult mCutScatter = GetTilingResult();
     rcsCfg.tailCnt = 0;
     if (mCutScatter.shortTileAtBack || (mCutScatter.numShortTile == 0)) {
         rcsCfg.tileCnt = mCutScatter.numLongTile;
@@ -252,7 +252,7 @@ ge::graphStatus MatmulReduceScatterTilingBase::AdjustHCCLLimit(Mc2Tiling::RCSTil
     }
     OPS_LOG_I(opName_,
               "The result of formulaic tiling result does not meet the hccl restriction,"
-              " current splitting: tileM [%ld], tileCnt [%ld], tailM [%ld], tailCnt [%ld].",
+              " current splitting: tileM [%lu], tileCnt [%u], tailM [%lu], tailCnt [%u].",
               tileMValue_, rcsCfg.tileCnt, tailMValue_, rcsCfg.tailCnt);
 
     OP_TILING_CHECK(
@@ -285,7 +285,7 @@ ge::graphStatus MatmulReduceScatterTilingBase::AdjustHCCLLimit(Mc2Tiling::RCSTil
     longTileLen_ = tileMValue_;
     OPS_LOG_I(opName_,
               "Because the result of formulaic tiling result does not meet the hccl restriction,"
-              " the re-splitM result: tileM [%ld], tileCnt [%ld], tailM [%ld], tailCnt [%ld]. end re-splitM.",
+              " the re-splitM result: tileM [%lu], tileCnt [%u], tailM [%lu], tailCnt [%u]. end re-splitM.",
               tileMValue_, rcsCfg.tileCnt, tailMValue_, rcsCfg.tailCnt);
     return ge::GRAPH_SUCCESS;
 }
@@ -314,7 +314,8 @@ ge::graphStatus MatmulReduceScatterTilingBase::DoSplitMTiling(Mc2Tiling::RCSTili
         }
         longTileLen_ = splite;
     } else {
-        DoFormulaticTiling(rcsCfg);
+        const CutResult mCutScatter = GetTilingResult();
+        DoFormulaticTiling(rcsCfg, mCutScatter);
     }
     return ge::GRAPH_SUCCESS;
 }
@@ -652,7 +653,7 @@ void MatmulReduceScatterTilingBase::SetReduceScatterTilingArgsDataType()
         biasType = context_->GetInputDesc(BIAS_INDEX)->GetDataType();
     }
 
-    // 性能模型只接受整数字节大小，HiFP4 用 B8 保守估算；实际 B4 数据和 scale 由 APACE 单独计算。
+    // 公共模型以整字节估算 HiFP4 缓存，流水模型通过原始 ge 类型计算实际数据和 scale 搬运量。
     const auto tilingAType = aType == Ops::Transformer::DT_HIFLOAT4 ? ge::DT_FLOAT8_E4M3FN : aType;
     const auto tilingBType = bType == Ops::Transformer::DT_HIFLOAT4 ? ge::DT_FLOAT8_E4M3FN : bType;
     uint64_t inputDtypeSize = mc2tiling::GetDataTypeSize(opName_, tilingAType);

@@ -12,6 +12,12 @@ if (BUILD_OPEN_PROJECT)  # custom
     target_sources(op_host_aclnnInner PRIVATE
         matmul_reduce_scatter_v2_def.cpp
     )
+    # arch35 Host UT 包含模拟 960DT 的用例，需要同时编入 arch92 注册实现。
+    if((UT_TEST_ALL OR OP_HOST_UT)
+       AND "arch35" IN_LIST ARCH_DIRECTORY
+       AND NOT "arch92" IN_LIST ARCH_DIRECTORY)
+        list(APPEND ARCH_DIRECTORY arch92)
+    endif()
     add_modules_sources_with_soc(
         OP_API_INDEPENDENT ON
         OP_API_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../op_api

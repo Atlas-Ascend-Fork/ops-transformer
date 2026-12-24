@@ -72,7 +72,7 @@ protected:
                           bool isHiF4 = false) const;
 
     // tiling
-    void DoFormulaticTiling(Mc2Tiling::RCSTiling& rcsCfg);
+    void DoFormulaticTiling(Mc2Tiling::RCSTiling& rcsCfg, const CutResult& mCutScatter);
     void SetStorageAWorkSpaceSize(Mc2Tiling::RCSTiling& rcsCfg);
     void SetRcsTilingData(Mc2Tiling::RCSTiling& rcsCfg);
     uint32_t ReduceScatterSpliteM(mc2tiling::TilingArgs& args, uint32_t maxTileCnt = 64) const;

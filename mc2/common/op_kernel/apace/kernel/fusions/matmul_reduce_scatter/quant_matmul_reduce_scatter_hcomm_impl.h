@@ -206,7 +206,7 @@ private:
         for (uint32_t i = 0; i < sliceCount; ++i) {
             const uint64_t sliceStart = groupStart + static_cast<uint64_t>(i) * sp.sliceM;
             params.sliceParams.sliceStart = sliceStart;
-            // 各通信片写入 workspace 的不同区域；两个槽位只保存通信句柄。
+            // 各通信片写入 workspace 的不同区域，末尾统一等待通信完成。
             params.mmParams.cGmAddr = workspaceGM_ + sliceStart * sp.rankDim * n * sizeof(CType);
             kernel_.ProcessSlice(params);
             SyncAicCores();
@@ -222,38 +222,30 @@ private:
 
     __aicore__ inline void IssueReduceScatter(uint64_t sliceStart, uint64_t sliceM)
     {
-        const uint32_t slot = issuedHandleCount_ % HCOMM_PIPELINE_DEPTH;
-        if (issuedHandleCount_ >= HCOMM_PIPELINE_DEPTH) {
-            hccl_.Wait(pipelineHandles_[slot]);
-            SyncAicCores();
-        }
         GM_ADDR sendBuffer = workspaceGM_ + sliceStart * rankDim_ * rankN_ * sizeof(CType);
         GM_ADDR recvBuffer = yGM_ + sliceStart * rankN_ * sizeof(CType);
-        pipelineHandles_[slot] = hccl_.template ReduceScatter<true>(sendBuffer, recvBuffer, sliceM * rankN_,
-                                                                    static_cast<AscendC::HcclDataType>(dataType_),
-                                                                    AscendC::HcclReduceOp::HCCL_REDUCE_SUM, 0, 1);
+        handles_[issuedHandleCount_] = hccl_.template ReduceScatter<true>(sendBuffer, recvBuffer, sliceM * rankN_,
+                                                                          static_cast<AscendC::HcclDataType>(dataType_),
+                                                                          AscendC::HcclReduceOp::HCCL_REDUCE_SUM, 0, 1);
         ++issuedHandleCount_;
     }
 
     __aicore__ inline void WaitPendingReduceScatter()
     {
-        const uint32_t pendingCount =
-            issuedHandleCount_ < HCOMM_PIPELINE_DEPTH ? issuedHandleCount_ : HCOMM_PIPELINE_DEPTH;
-        const uint32_t firstPending = issuedHandleCount_ - pendingCount;
-        for (uint32_t i = 0; i < pendingCount; ++i) {
-            hccl_.Wait(pipelineHandles_[(firstPending + i) % HCOMM_PIPELINE_DEPTH]);
+        for (uint32_t i = 0; i < issuedHandleCount_; ++i) {
+            hccl_.Wait(handles_[i]);
         }
         SyncAicCores();
     }
 
     static constexpr uint32_t DOUBLE_BUFFER_COUNT = 2U;
-    static constexpr uint32_t HCOMM_PIPELINE_DEPTH = 2U;
+    static constexpr uint32_t MAX_HCOMM_HANDLE_COUNT = 63U; // 与 Host 校验的总通信次数上限一致。
     static constexpr uint32_t APACE_MAX_RANK_DIM = 64U;
     static constexpr uint16_t AIC_SYNC_EVENT_ID = 3U;
     const TilingDataType* tilingData_;
     Kernel kernel_;
     AscendC::Hccl<ServerType> hccl_;
-    AscendC::HcclHandle pipelineHandles_[HCOMM_PIPELINE_DEPTH]{};
+    AscendC::HcclHandle handles_[MAX_HCOMM_HANDLE_COUNT]{};
     uint32_t issuedHandleCount_{0};
     uint32_t rankDim_{0};
     uint64_t rankN_{0};

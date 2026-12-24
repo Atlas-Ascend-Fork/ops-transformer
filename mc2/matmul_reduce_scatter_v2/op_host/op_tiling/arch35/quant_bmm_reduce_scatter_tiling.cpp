@@ -76,7 +76,6 @@ constexpr uint32_t YDTYPE_INDEX = 9;
 constexpr uint32_t OUTPUT_TYPE_FLOAT = 2;
 constexpr uint32_t BLOCKSIZE_INDEX = 6;
 constexpr uint32_t GROUPSIZE_INDEX = 7;
-constexpr uint32_t TRANSPOSEB_INDEX = 3;
 // DataType
 constexpr std::initializer_list<ge::DataType> HIF8FP8FP4DTYPE_SUPPORT_LIST = {
     ge::DataType::DT_FLOAT8_E4M3FN, ge::DataType::DT_FLOAT8_E5M2,  ge::DataType::DT_HIFLOAT8,
@@ -203,7 +202,7 @@ ge::graphStatus QuantBmmReduceScatterTiling::CheckGroupSize() const
                                                    context_->GetOptionalInputShape(X1SCALE_INDEX),
                                                    context_->GetOptionalInputShape(X2SCALE_INDEX),
                                                    false,
-                                                   *context_->GetAttrs()->GetAttrPointer<bool>(TRANSPOSEB_INDEX),
+                                                   args_.isBTrans,
                                                    opName_};
         return CheckMxFpGroupSize(shapeInfo, groupSizeM, groupSizeN, groupSizeK);
     } else if (quantMode_ == mc2tiling::Mc2QuantMode::PERTENSOR_MODE) {
@@ -214,7 +213,7 @@ ge::graphStatus QuantBmmReduceScatterTiling::CheckGroupSize() const
                                                    context_->GetOptionalInputShape(X1SCALE_INDEX),
                                                    context_->GetOptionalInputShape(X2SCALE_INDEX),
                                                    false,
-                                                   *context_->GetAttrs()->GetAttrPointer<bool>(TRANSPOSEB_INDEX),
+                                                   args_.isBTrans,
                                                    opName_};
         return CheckPerBlockGroupSize(shapeInfo, groupSizeM, groupSizeN, groupSizeK);
     } else {
@@ -322,13 +321,12 @@ ge::graphStatus QuantBmmReduceScatterTiling::CheckMxScaleDim(const gert::Storage
         CheckX1ScaleDim(x1Dim0, x1Dim1DivMxFp8Size, x1ScaleDim0, x1ScaleDim1, x1ScaleDim2) == ge::GRAPH_FAILED,
         OP_LOGE_WITHOUT_REPORT(opName_, "CheckX1ScaleDim failed!"), return ge::GRAPH_FAILED);
 
-    bool isTransposeB = *context_->GetAttrs()->GetAttrPointer<bool>(TRANSPOSEB_INDEX);
     bool nIsOne = (x1Dim1 == x2Dim0) ? (x2Dim1 == 1) : (x2Dim0 == 1);
     if (nIsOne) {
         return CheckX2ScaleDimWhenNIsOne(x1Dim1DivMxFp8Size, x2ScaleDim0, x2ScaleDim1, x2ScaleDim2);
     }
     // Transposed Scenario
-    if (isTransposeB) {
+    if (args_.isBTrans) {
         return CheckX2ScaleDimTransposed(x2Dim0, x2Dim1DivMxFp8Size, x2ScaleDim0, x2ScaleDim1, x2ScaleDim2);
     }
     return CheckX2ScaleDimNonTransposed(x2Dim0DivMxFp8Size, x2Dim1, x2ScaleDim0, x2ScaleDim1, x2ScaleDim2);
@@ -708,6 +706,8 @@ ge::graphStatus QuantBmmReduceScatterTiling::CheckInput()
 
     OP_TILING_CHECK(CheckGroupSize() == ge::GRAPH_FAILED,
                     OP_LOGE_WITHOUT_REPORT(opName_, "Check block size and axis failed!"), return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(context_->GetAttrs()->GetAttrPointer<uint64_t>(YDTYPE_INDEX) == nullptr,
+                    OP_LOGE_WITH_INVALID_INPUT(opName_, "y_dtype"), return ge::GRAPH_FAILED);
     if (quantMode_ == mc2tiling::Mc2QuantMode::PERTENSOR_MODE) {
         OP_TILING_CHECK((!PertensorSceneParamCheck(x1ScaleShape, x2ScaleShape)),
                         OP_LOGE_WITHOUT_REPORT(opName_, "Pertensor scene params check failed."),
@@ -871,10 +871,36 @@ bool QuantBmmReduceScatterTiling::CheckPerblockM()
 ge::graphStatus QuantBmmReduceScatterTiling::AlignPerblockMTileToGroup()
 {
     auto& rcsCfg = MutableRCSTilingDataA5();
-    // 对切分后的tileM/tailM进行额外128对齐检查
-    // 避免kernel读取scale指针时，tileM/tailM不满足128对齐导致的多tile累计指针偏移精度问题
-    // 不满足条件时直接回退到不切分的通算串行场景
-    if ((tileMValue_ % PERBLOCK_SIZE == 0U) && (tailMValue_ % PERBLOCK_SIZE == 0U)) {
+    const bool aligned = tileMValue_ % PERBLOCK_SIZE == 0 && tailMValue_ % PERBLOCK_SIZE == 0;
+    if (npuArch_ == Ops::Base::DAV_9201 && commMode_ == TPL_AICPU_COMM_MODE) {
+        // 未对齐时会回退串行，按每个 rank 的整块输出检查容量。
+        const uint64_t rowBytes = args_.nValue * args_.outputDtypeSize;
+        const uint64_t maxTileM = rcsCfg.tailCnt > 0 ? std::max(tileMValue_, tailMValue_) : tileMValue_;
+        const uint64_t maxSliceM = aligned && tileMValue_ != 0 ? maxTileM : args_.mValue;
+        if (maxSliceM * rowBytes > mc2tiling::ALL_GATHER_HCCL_MEM_LIMIT) {
+            // 按完整的 x1Scale 分组均分，保证主尾片的 scale 地址均按组推进。
+            const uint64_t maxGroups = mc2tiling::ALL_GATHER_HCCL_MEM_LIMIT / (rowBytes * PERBLOCK_SIZE);
+            OP_TILING_CHECK(
+                maxGroups == 0,
+                OP_LOGE(opName_, "One PerBlock group exceeds 256 MiB: rowBytes=%lu, rows=%lu", rowBytes, PERBLOCK_SIZE),
+                return ge::GRAPH_FAILED);
+            const uint64_t groups = args_.mValue / PERBLOCK_SIZE;
+            const uint64_t splitCount = Ops::Base::CeilDiv(groups, maxGroups);
+            OP_TILING_CHECK(splitCount > REDUCE_SCATTER_V2_HCCL_NUM_LIMIT,
+                            OP_LOGE(opName_, "PerBlock requires %lu communication slices, exceeding the limit of %lu",
+                                    splitCount, REDUCE_SCATTER_V2_HCCL_NUM_LIMIT),
+                            return ge::GRAPH_FAILED);
+            const uint64_t tileM = Ops::Base::CeilDiv(groups, splitCount) * PERBLOCK_SIZE;
+            const uint64_t tileCnt = args_.mValue / tileM;
+            const uint64_t tailM = args_.mValue % tileM;
+            const uint64_t tailCnt = tailM > 0 ? 1U : 0U;
+            DoFormulaticTiling(rcsCfg, {true, tileCnt + tailCnt, tileCnt, tailCnt, tileM, tailM});
+            OP_LOGI(opName_, "PerBlock re-split: maxSliceM=%lu, tileM=%lu, tileCnt=%u, tailM=%lu, tailCnt=%u.",
+                    maxSliceM, tileMValue_, rcsCfg.tileCnt, tailMValue_, rcsCfg.tailCnt);
+            return ge::GRAPH_SUCCESS;
+        }
+    }
+    if (aligned) {
         return ge::GRAPH_SUCCESS;
     }
     OP_LOGI(opName_,
@@ -1235,13 +1261,6 @@ ge::graphStatus QuantBmmReduceScatterTiling::DoAdaptSlidWindowTiling()
 #if MC2_DFX_ENABLE
     myWorkSpaceSize_ = 0U;
 #endif
-    // MXFP 非转置：自适应滑窗的 N 向尾切（nTailTile>1）会导致 mm 库读取非转置 B 的 scale 出错
-    // （精度 bug，实测 nTailTile=1（不切 N）时 MXFP4 全量用例通过；M 向尾切观察无问题，故保留）
-    // MXFP8 与 MXFP4 使用同一套非转置 B scale 偏移公式，根因未修复前同样按全场景规避，
-    // 对"MXFP（MXFP4/MXFP8）且非转置"强制 nTailTile=1（Tile/Tail 两套），其余量化/转置场景不受影响
-    const bool isMxfp = (quantMode_ == mc2tiling::Mc2QuantMode::MXFP_MODE) && !isHiF4_;
-    const bool forceMxNNoSplit = isMxfp && !args_.isBTrans;
-
     // 主块切分
     uint32_t tempMValue = tileMValue_ == 0 ? MutableRCSTilingDataA5().rankM : tileMValue_;
     args_.mValue = ((quantMode_ == mc2tiling::Mc2QuantMode::PERTENSOR_MODE) ||
@@ -1251,8 +1270,9 @@ ge::graphStatus QuantBmmReduceScatterTiling::DoAdaptSlidWindowTiling()
 
     QuantBmmReduceScatterHelper mmTile(*this, quantBmmMatmulReducescatterTilingData_->quantBmmV3TileTiling);
     MC2_CHECK_LOG_RET(opName_, mmTile.DoTiling());
-    if (forceMxNNoSplit) {
-        quantBmmMatmulReducescatterTilingData_->quantBmmV3TileTiling.adaptiveSlidingWin.nTailTile = 1;
+    if (isMxfp4_ && !args_.isBTrans) {
+        // MXFP4 非转置 B 沿 N 打包，尾轮分核需保持整字节起点。
+        MutableTCubeTilingSlidingWindow().alignNTailSplit = 1;
     }
     if (MutableRCSTilingDataA5().tailCnt == 0) {
         return ge::GRAPH_SUCCESS;
@@ -1266,8 +1286,8 @@ ge::graphStatus QuantBmmReduceScatterTiling::DoAdaptSlidWindowTiling()
                        tailMValue_;
     QuantBmmReduceScatterHelper mmTail(*this, quantBmmMatmulReducescatterTilingData_->quantBmmV3TailTiling);
     MC2_CHECK_LOG_RET(opName_, mmTail.DoTiling());
-    if (forceMxNNoSplit) {
-        quantBmmMatmulReducescatterTilingData_->quantBmmV3TailTiling.adaptiveSlidingWin.nTailTile = 1;
+    if (isMxfp4_ && !args_.isBTrans) {
+        MutableTailTCubeTilingSlidingWindow().alignNTailSplit = 1;
     }
     return ge::GRAPH_SUCCESS;
 }
@@ -1321,20 +1341,23 @@ void QuantBmmReduceScatterTiling::FillCommTiling(uint64_t tileM, uint64_t tailM)
     commTiling.nonSplitAxisSize = args_.nValue;
 }
 
-template <mm::DataType DT>
-void QuantBmmReduceScatterTiling::FillSwatTiling(uint64_t tileLogicalM, uint64_t tailLogicalM, bool setHiF4Enable)
+void QuantBmmReduceScatterTiling::FillMxSwatTiling(uint64_t logicalM, QuantMatmulTilingData& tilingData)
 {
-    QuantMatmulTilingSwat<DT, DT, mm::BiasDataType::DT_FLOAT> tilingSwat;
-    if (setHiF4Enable) {
+    if (isMxfp4_ || isHiF4_) {
+        // 复用 MXFP4 分块，HiFP4 的 scale 容量由公共 Tiling 统一计算。
+        constexpr auto DT = mm::DataType::DT_FLOAT4_E2M1;
+        QuantMatmulTilingSwat<DT, DT, mm::BiasDataType::DT_FLOAT> tilingSwat;
         tilingSwat.SetHiF4Enable(isHiF4_);
-    }
-    tilingSwat.SetPlatformInfoPtr(context_->GetPlatformInfo());
-    tilingSwat.SetBiasInfo(args_.isBias);
-    auto& tileTiling = apaceTilingData_.tileQbmmTilingData;
-    auto& tailTiling = apaceTilingData_.tailQbmmTilingData;
-    tilingSwat.GetTilingData(tileLogicalM, args_.nValue, args_.kValue, false, args_.isBTrans, tileTiling);
-    if (MutableRCSTilingDataA5().tailCnt > 0) {
-        tilingSwat.GetTilingData(tailLogicalM, args_.nValue, args_.kValue, false, args_.isBTrans, tailTiling);
+        tilingSwat.SetPlatformInfoPtr(context_->GetPlatformInfo());
+        tilingSwat.SetBiasInfo(args_.isBias);
+        tilingSwat.GetTilingData(logicalM, args_.nValue, args_.kValue, false, args_.isBTrans, tilingData);
+    } else {
+        // E4M3 和 E5M2 共用 MXFP8 分块策略。
+        constexpr auto DT = mm::DataType::DT_FLOAT8_E4M3FN;
+        QuantMatmulTilingSwat<DT, DT, mm::BiasDataType::DT_FLOAT> tilingSwat;
+        tilingSwat.SetPlatformInfoPtr(context_->GetPlatformInfo());
+        tilingSwat.SetBiasInfo(args_.isBias);
+        tilingSwat.GetTilingData(logicalM, args_.nValue, args_.kValue, false, args_.isBTrans, tilingData);
     }
 }
 
@@ -1358,12 +1381,9 @@ ge::graphStatus QuantBmmReduceScatterTiling::DoApaceMxTiling()
     const uint64_t tileLogicalM = tileM * cfg.rankDim;
     const uint64_t tailLogicalM = tailM * cfg.rankDim;
 
-    if (isMxfp4_ || isHiF4_) {
-        // 复用 MXFP4 分块，HiFP4 的 scale 容量由公共 Tiling 统一计算。
-        FillSwatTiling<mm::DataType::DT_FLOAT4_E2M1>(tileLogicalM, tailLogicalM, true);
-    } else {
-        // E4M3 and E5M2 have the same B8 storage and share the APACE tiling strategy.
-        FillSwatTiling<mm::DataType::DT_FLOAT8_E4M3FN>(tileLogicalM, tailLogicalM, false);
+    FillMxSwatTiling(tileLogicalM, tileTiling);
+    if (cfg.tailCnt > 0) {
+        FillMxSwatTiling(tailLogicalM, tailTiling);
     }
     OP_LOGD(opName_,
             "APACE MX pipelined tiling: rankM=%u, perRankM=%lu, tileM=%lu x %u, logicalTileM=%lu, "
@@ -1578,6 +1598,7 @@ CutResult QuantBmmReduceScatterTiling::GetTilingResult()
 
     MMPlusReduceScatter scatterTiling(args_, args_.rankDim, KernelType::REDUCE_SCATTER, npuArch_, false,
                                       (commMode_ == TPL_AICPU_COMM_MODE));
+    // A6 的原 APACE 切分策略中，AICPU 在配平时保持主片按 256 行对齐，CCU 在配平后对齐主片。
     const bool useAicpuFormulaTiling =
         (npuArch_ == Ops::Base::DAV_9201 || npuArch_ == Ops::Base::DAV_9202) && commMode_ == TPL_AICPU_COMM_MODE;
     const bool keepTileAligned = usingApaceImpl_ && useAicpuFormulaTiling;
@@ -1604,7 +1625,6 @@ CutResult QuantBmmReduceScatterTiling::GetTilingResult()
 // 注册Tiling类
 REGISTER_TILING_TEMPLATE_WITH_ARCH(MatmulReduceScatterV2, QuantBmmReduceScatterTiling,
                                    std::vector<int32_t>({static_cast<int32_t>(Ops::Base::DAV_3510),
-                                                         static_cast<int32_t>(Ops::Base::DAV_9201),
                                                          static_cast<int32_t>(Ops::Base::DAV_9202)}),
                                    1);
 } // namespace optiling

@@ -49,7 +49,7 @@ protected:
     ge::graphStatus SelectAndSetCommAlgo(const char* group, uint8_t commEngine,
                                          AscendC::Mc2CcTilingConfig& mc2CcTilingConfig);
     ge::graphStatus DoMatmulV3Tiling(Mc2MatmulHelper::Mc2MatmulTilingCfg& tilingCfg, Mc2MMRegisterCfg& registerCfg,
-                                     Mc2MatMulV3TilingData& tilingData);
+                                     Mc2MatMulV3TilingData& tilingData, bool checkApace = true);
     ge::graphStatus CheckApaceBasicTiling(const Mc2MatMulV3TilingData& tilingData) const;
     ge::graphStatus CheckApaceBufferCapacity(const Mc2MatMulV3TilingData& tilingData) const;
     inline Mc2MatMulV3TilingData& MutableMC2MmV3TileTilingData() const
@@ -61,12 +61,15 @@ protected:
         return matmulReduceScatterV2TilingData_->mC2Mmv3TailTilingData;
     }
 
+    Mc2MatMulV3Args mmV3Args_;
+    Mc2MatmulV3CompileInfo compileInfo_;
+
 private:
+    ge::graphStatus CheckApaceSplit() const;
+
     Mc2Tiling::MatmulReduceScatterV2TilingData matmulReduceScatterV2TilingDataSelf_;
     Mc2Tiling::MatmulReduceScatterV2TilingData*
         matmulReduceScatterV2TilingData_; // 用于存储matmulReduceScatter算子的tiling结果
-    Mc2MatMulV3Args mmV3Args_;
-    Mc2MatmulV3CompileInfo compileInfo_;
 };
 } // namespace optiling
 
