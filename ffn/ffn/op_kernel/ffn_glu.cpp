@@ -305,7 +305,7 @@ __aicore__ inline void FFNGlu<T>::MM2Split()
         if (hasBias2) {
             mm2.SetBias(bias2Gm[n2Idx * singleN2]);
         }
-        uint32_t outOffset = static_cast<uint64_t>(m2Idx) * singleM2 * n2 + n2Idx * singleN2;
+        uint64_t outOffset = static_cast<uint64_t>(m2Idx) * singleM2 * n2 + n2Idx * singleN2;
         mm2.template IterateAll<true>(yGm[outOffset], false);
         mm2.End();
     }
