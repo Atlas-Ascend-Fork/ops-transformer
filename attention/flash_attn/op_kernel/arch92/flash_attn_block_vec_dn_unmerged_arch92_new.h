@@ -40,7 +40,7 @@
 #include "../utils/flash_attn_type.h"
 #include "../utils/attn_softmax_dn_bn1s1s2_vf.h"
 #include "../utils/attenmask_m_s1.h"
-#include "../arch35/vf_flashupdate_dn.h"
+#include "../utils/vf_flashupdate_dn.h"
 #include "../../../common/op_kernel/memcopy/copy_ub_to_gm.h"
 #include "../../../common/op_kernel/arch35/flash_attention_score_common_regbase_arch35.h"
 #include "../../../common/op_kernel/arch35/vf/vf_basic_block_utils.h"

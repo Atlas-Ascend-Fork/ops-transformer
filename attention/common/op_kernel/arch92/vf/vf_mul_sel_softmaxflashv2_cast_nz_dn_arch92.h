@@ -156,7 +156,8 @@ __simd_vf__ inline void ProcessVec1Dn128V2VF(__ubuf__ T2* x_exp, __ubuf__ float*
         Max(vreg_max_1, vreg_max_1, vreg_max_last_1, preg_input);
     }
 
-    DeInterleave(vreg_max_pack_0, vreg_max_pack_1, vreg_max_0, vreg_max_1);
+    DeInterleave<T, Reg::HighLowPart::LOWEST>(vreg_max_pack_0, vreg_max_0, vreg_max_1);
+    DeInterleave<T, Reg::HighLowPart::HIGHEST>(vreg_max_pack_1, vreg_max_0, vreg_max_1);
     StoreAlign<T, Reg::StoreDist::DIST_NORM_B32>(new_global_max, vreg_max_0, preg_input);
     StoreAlign<T, Reg::StoreDist::DIST_NORM_B32>(new_global_max + 64, vreg_max_1, preg_input);
 
@@ -191,7 +192,8 @@ __simd_vf__ inline void ProcessVec1Dn128V2VF(__ubuf__ T2* x_exp, __ubuf__ float*
         StoreAlign<T2, Reg::DataCopyMode::DATA_BLOCK_COPY, Reg::PostLiteral::POST_MODE_UPDATE>(
             x_exp, vreg_exp_cast_0, blockStride, repeatStride, preg_out);
     }
-    Interleave(vreg_sum_pack_0, vreg_sum_pack_1, vreg_sum_0, vreg_sum_1);
+    Interleave<T, Reg::HighLowPart::LOWEST>(vreg_sum_pack_0, vreg_sum_0, vreg_sum_1);
+    Interleave<T, Reg::HighLowPart::HIGHEST>(vreg_sum_pack_1, vreg_sum_0, vreg_sum_1);
     if constexpr (isUpdate) {
         LoadAlign(vreg_sum_last_0, new_global_sum);
         LoadAlign(vreg_sum_last_1, new_global_sum + 64);

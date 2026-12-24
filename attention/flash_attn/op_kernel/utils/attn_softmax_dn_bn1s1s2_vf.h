@@ -33,6 +33,17 @@ using namespace AscendC;
 using namespace Reg;
 using namespace FaVectorApi;
 
+template <typename T>
+__simd_callee__ inline void DeInterleaveLow(RegTensor<T>& dst, RegTensor<T>& src0, RegTensor<T>& src1)
+{
+#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 9201 || __NPU_ARCH__ == 9202)
+    Reg::DeInterleave<T, Reg::HighLowPart::LOWEST>(dst, src0, src1);
+#else
+    RegTensor<T> unusedHigh;
+    Reg::DeInterleave(dst, unusedHigh, src0, src1);
+#endif
+}
+
 /*!
  * \brief 不合轴 DN 的 softmax 向量化计算(接着已有 sum/max 继续累加), 可选 causal 遮挡。
  *
@@ -87,7 +98,7 @@ __simd_vf__ inline void ProcessVec1DnLineVF(__ubuf__ T2* pOutBuf, __ubuf__ float
     RegTensor<float> expSum0, expSum1, expSum2, expSum3;
     RegTensor<float> sumTmp0, sumTmp1;
     RegTensor<float> rowLimitValue, colBaseValue, colValue1, colValue2, colValue3;
-    RegTensor<T2> expEven, expOdd, packed, packedAlt;
+    RegTensor<T2> expEven, expOdd, packed;
     MaskReg allLanesF32, allLanesB16, packLanesB16, validRowMask;
     MaskReg visible0, visible1, visible2, visible3;
 
@@ -199,11 +210,11 @@ __simd_vf__ inline void ProcessVec1DnLineVF(__ubuf__ T2* pOutBuf, __ubuf__ float
 
         Cast<T2, T, castTraitZero>(expEven, expValue0, allLanesF32);
         Cast<T2, T, castTraitZero>(expOdd, expValue2, allLanesF32);
-        DeInterleave(packed, packedAlt, expEven, expOdd);
+        DeInterleaveLow(packed, expEven, expOdd);
         StoreAlign<T2, Reg::DataCopyMode::DATA_BLOCK_COPY>(pOutBuf + p0 * P_COL_ELEMS, packed, P_STRIDE, packLanesB16);
         Cast<T2, T, castTraitZero>(expEven, expValue1, allLanesF32);
         Cast<T2, T, castTraitZero>(expOdd, expValue3, allLanesF32);
-        DeInterleave(packed, packedAlt, expEven, expOdd);
+        DeInterleaveLow(packed, expEven, expOdd);
         StoreAlign<T2, Reg::DataCopyMode::DATA_BLOCK_COPY>(pOutBuf + p1 * P_COL_ELEMS, packed, P_STRIDE, packLanesB16);
 
         Add(expSum0, expValue0, expSum0, allLanesF32);

@@ -27,7 +27,7 @@
 #include "../../../common/op_kernel/memcopy/copy_ub_to_gm.h"
 #include "../../../common/op_kernel/attn_sink_gs1.h"
 #include "../utils/attn_softmax_dn_bn1s1s2_vf.h"
-#include "vf_flashupdate_dn.h"
+#include "../utils/vf_flashupdate_dn.h"
 #include "../../../common/op_kernel/arch_info.h"
 
 using namespace AscendC;
