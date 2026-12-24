@@ -46,7 +46,7 @@ public:
     {}
 
     ge::graphStatus BaseSplitCores(int64_t tSize, int64_t nSize, int64_t xDtypeSize,
-                                   MhcSinkhornSplitCoreInfo& splitInfo, int64_t outFlag = 0);
+                                   MhcSinkhornSplitCoreInfo& splitInfo, int64_t outFlag = 1);
 
 protected:
     void BackwardSplitCore(uint64_t ubSize, int64_t totalCoreNum, int64_t tSize, int64_t nSize, int64_t xDtypeSize,
