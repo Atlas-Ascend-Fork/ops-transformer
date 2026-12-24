@@ -2,6 +2,9 @@
 
 ## 产品支持情况
 
+<!-- npu="960" id9 -->
+- <term>Ascend 960DT系列产品</term>：支持
+<!-- end id9 -->
 <!-- npu="950" id1 -->
 - <term>Ascend 950PR&950DT系列产品</term>：支持
 <!-- end id1 -->
@@ -138,8 +141,8 @@ torch.ops.cann_ops_transformer.key_pool(
 | norm_eps | float | 可选 | LayerNorm 的 epsilon，默认值为 `1e-6`，必须大于 0。 | - | - |
 | rotary_mode | int | 可选 | RoPE 模式入口，默认值为 `1`。仅支持 `0/1`，当前版本不执行 RoPE。 | - | - |
 
-<!-- npu="950" id7 -->
-- <term>Ascend 950PR&950DT系列产品</term>：`cmp_ratio`支持`[2,128]`内的整数。
+<!-- npu="950,960" id7 -->
+- <term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：`cmp_ratio`支持`[2,128]`内的整数。
 <!-- end id7 -->
 <!-- npu="A3,910b" id8 -->
 - <term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>：`cmp_ratio`仅支持`2/4/8/16/32/64/128`。

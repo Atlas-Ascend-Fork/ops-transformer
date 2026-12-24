@@ -2,6 +2,9 @@
 
 ## 产品支持情况
 
+<!-- npu="960" id9 -->
+- <term>Ascend 960DT系列产品</term>：支持
+<!-- end id9 -->
 <!-- npu="950" id1 -->
 - <term>Ascend 950PR&950DT系列产品</term>：支持
 <!-- end id1 -->
@@ -329,8 +332,8 @@ aclnnStatus aclnnKeyPool(
 </tbody>
 </table>
 
-<!-- npu="950" id7 -->
-- <term>Ascend 950PR&950DT系列产品</term>：`cmpRatio`支持`[2,128]`内的整数。
+<!-- npu="950,960" id7 -->
+- <term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：`cmpRatio`支持`[2,128]`内的整数。
 <!-- end id7 -->
 <!-- npu="A3,910b" id8 -->
 - <term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>：`cmpRatio`仅支持`2/4/8/16/32/64/128`。
