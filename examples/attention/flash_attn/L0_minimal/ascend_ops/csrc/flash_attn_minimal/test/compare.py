@@ -235,6 +235,21 @@ def display_error_output(real_data, expect_data, err_idx, relative_diff):
 
 
 def compare(expect_data, real_data):
+    nonfinite = ~np.isfinite(expect_data) | ~np.isfinite(real_data)
+    equal_values = (expect_data == real_data) | (
+        np.isnan(expect_data) & np.isnan(real_data)
+    )
+    mismatches = np.flatnonzero(nonfinite & ~equal_values)
+    if mismatches.size:
+        index = int(mismatches[0])
+        expected = expect_data.flat[index]
+        actual = real_data.flat[index]
+        print_log(
+            f"Non-finite mismatch at index {index}: expected={expected}, actual={actual}",
+            level="ERROR",
+        )
+        return False
+
     diff_thd = 0.0001
     pct_thd = 0.05
     start = 0
