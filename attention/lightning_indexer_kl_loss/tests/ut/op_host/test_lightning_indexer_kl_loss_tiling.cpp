@@ -15,10 +15,15 @@
 
 #include <gtest/gtest.h>
 
-#include "../../../../op_kernel/lightning_indexer_kl_loss_tiling_data.h"
-#include "../../../../op_kernel/lightning_indexer_kl_loss_tiling_key.h"
+#include "../../../op_kernel/lightning_indexer_kl_loss_tiling_data.h"
+#include "../../../op_kernel/lightning_indexer_kl_loss_tiling_key.h"
 #include "tiling_case_executor.h"
 #include "tiling_context_faker.h"
+
+namespace optiling {
+// Mirrors the private CompileInfo type defined in lightning_indexer_kl_loss_tiling.cpp.
+struct LightningIndexerKLLossCompileInfo {};
+} // namespace optiling
 
 namespace {
 using OpAttr = gert::TilingContextPara::OpAttr;
@@ -28,22 +33,22 @@ constexpr uint32_t kCoreNum = 48U;
 constexpr uint64_t kUbSize = 196608ULL;
 constexpr size_t kTilingDataSize = 8192;
 
-static const uint64_t kTilingKeyFp16 = GET_TPL_TILING_KEY(LightningIndexerKLLoss, 0, 0);
-static const uint64_t kTilingKeyFp32 = GET_TPL_TILING_KEY(LightningIndexerKLLoss, 0, 1);
-static const uint64_t kTilingKeyBf16 = GET_TPL_TILING_KEY(LightningIndexerKLLoss, 0, 2);
-static const uint64_t kTilingKeyDetFp16 = GET_TPL_TILING_KEY(LightningIndexerKLLoss, 1, 0);
-static const uint64_t kTilingKeyDetFp32 = GET_TPL_TILING_KEY(LightningIndexerKLLoss, 1, 1);
-static const uint64_t kTilingKeyDetBf16 = GET_TPL_TILING_KEY(LightningIndexerKLLoss, 1, 2);
+static const uint64_t kTilingKeyFp16 = GET_TPL_TILING_KEY(0, 0, 0);
+static const uint64_t kTilingKeyFp32 = GET_TPL_TILING_KEY(0, 1, 0);
+static const uint64_t kTilingKeyBf16 = GET_TPL_TILING_KEY(0, 2, 0);
+static const uint64_t kTilingKeyDetFp16 = GET_TPL_TILING_KEY(1, 0, 0);
+static const uint64_t kTilingKeyDetFp32 = GET_TPL_TILING_KEY(1, 1, 0);
+static const uint64_t kTilingKeyDetBf16 = GET_TPL_TILING_KEY(1, 2, 0);
 
 optiling::LightningIndexerKLLossCompileInfo MakeCompileInfo()
 {
     return {};
 }
 
-std::vector<OpAttr> MakeAttrs(float eps = 1e-9f, bool deterministic = false)
+std::vector<OpAttr> MakeAttrs(float eps = 1e-9f)
 {
     return {{"eps", Ops::Transformer::AnyValue::CreateFrom<float>(eps)},
-            {"deterministic", Ops::Transformer::AnyValue::CreateFrom<bool>(deterministic)}};
+            {"weight_type", Ops::Transformer::AnyValue::CreateFrom<std::string>("logits")}};
 }
 
 gert::TilingContextPara MakePara(optiling::LightningIndexerKLLossCompileInfo& compileInfo,
@@ -52,8 +57,20 @@ gert::TilingContextPara MakePara(optiling::LightningIndexerKLLossCompileInfo& co
 {
     return gert::TilingContextPara(
         kOpName, {{{shape, shape}, dataType, ge::FORMAT_ND}, {{shape, shape}, dataType, ge::FORMAT_ND}},
-        {{{{1}, {1}}, dataType, ge::FORMAT_ND}}, MakeAttrs(eps, deterministic), std::vector<uint32_t>{1, 1},
-        std::vector<uint32_t>{1}, &compileInfo, "Ascend910B", kCoreNum, kUbSize, kTilingDataSize);
+        {{{{1}, {1}}, dataType, ge::FORMAT_ND}}, MakeAttrs(eps), &compileInfo, "Ascend910B", "", kTilingDataSize,
+        deterministic ? 1 : 0);
+}
+
+gert::TilingContextPara MakeParaWithShapes(optiling::LightningIndexerKLLossCompileInfo& compileInfo,
+                                           std::initializer_list<int64_t> targetShape,
+                                           std::initializer_list<int64_t> indexShape)
+{
+    return gert::TilingContextPara(kOpName,
+                                   {{{targetShape, targetShape}, ge::DT_FLOAT, ge::FORMAT_ND},
+                                    {{indexShape, indexShape}, ge::DT_FLOAT, ge::FORMAT_ND}},
+                                   {{{{1}, {1}}, ge::DT_FLOAT, ge::FORMAT_ND}}, MakeAttrs(),
+                                   std::vector<uint32_t>{1, 1}, std::vector<uint32_t>{1}, &compileInfo, "Ascend910B",
+                                   kCoreNum, kUbSize, kTilingDataSize);
 }
 } // namespace
 
@@ -140,14 +157,14 @@ TEST_F(LightningIndexerKLLossTiling, tiling_custom_eps_success)
 
 TEST_F(LightningIndexerKLLossTiling, tiling_shape_mismatch_failed)
 {
-    std::vector<int64_t> shapeA = {4, 10, 333};
-    std::vector<int64_t> shapeB = {4, 10, 111};
     auto compileInfo = MakeCompileInfo();
 
-    auto para = gert::TilingContextPara(
-        kOpName, {{{shapeA, shapeA}, ge::DT_FLOAT, ge::FORMAT_ND}, {{shapeB, shapeB}, ge::DT_FLOAT, ge::FORMAT_ND}},
-        {{{{1}, {1}}, ge::DT_FLOAT, ge::FORMAT_ND}}, MakeAttrs(), std::vector<uint32_t>{1, 1}, std::vector<uint32_t>{1},
-        &compileInfo, "Ascend910B", kCoreNum, kUbSize, kTilingDataSize);
+    auto para = gert::TilingContextPara(kOpName,
+                                        {{{{4, 10, 333}, {4, 10, 333}}, ge::DT_FLOAT, ge::FORMAT_ND},
+                                         {{{4, 10, 111}, {4, 10, 111}}, ge::DT_FLOAT, ge::FORMAT_ND}},
+                                        {{{{1}, {1}}, ge::DT_FLOAT, ge::FORMAT_ND}}, MakeAttrs(),
+                                        std::vector<uint32_t>{1, 1}, std::vector<uint32_t>{1}, &compileInfo,
+                                        "Ascend910B", kCoreNum, kUbSize, kTilingDataSize);
 
     ExecuteTestCase(para, ge::GRAPH_FAILED);
 }
@@ -166,10 +183,66 @@ TEST_F(LightningIndexerKLLossTiling, tiling_4d_shape_failed)
     ExecuteTestCase(para, ge::GRAPH_FAILED);
 }
 
-TEST_F(LightningIndexerKLLossTiling, tiling_last_dim_ge_8192_failed)
+TEST_F(LightningIndexerKLLossTiling, tiling_last_dim_gt_8192_failed)
 {
     auto compileInfo = MakeCompileInfo();
-    auto para = MakePara(compileInfo, ge::DT_FLOAT, {4, 10, 8192});
+    auto para = MakePara(compileInfo, ge::DT_FLOAT, {4, 10, 8193});
+    ExecuteTestCase(para, ge::GRAPH_FAILED);
+}
+
+TEST_F(LightningIndexerKLLossTiling, tiling_zero_last_dim_failed)
+{
+    auto compileInfo = MakeCompileInfo();
+    auto para = MakePara(compileInfo, ge::DT_FLOAT, {8, 0});
+    ExecuteTestCase(para, ge::GRAPH_FAILED);
+}
+
+TEST_F(LightningIndexerKLLossTiling, tiling_index_probs_rank_mismatch_failed)
+{
+    auto compileInfo = MakeCompileInfo();
+    auto para = MakeParaWithShapes(compileInfo, {8, 22}, {8, 22, 3});
+    ExecuteTestCase(para, ge::GRAPH_FAILED);
+}
+
+TEST_F(LightningIndexerKLLossTiling, tiling_empty_rows_success)
+{
+    auto compileInfo = MakeCompileInfo();
+    auto para = MakePara(compileInfo, ge::DT_FLOAT, {0, 22});
+    ExecuteTestCase(para, ge::GRAPH_SUCCESS, kTilingKeyFp32);
+}
+
+TEST_F(LightningIndexerKLLossTiling, tiling_3d_empty_rows_success)
+{
+    auto compileInfo = MakeCompileInfo();
+    auto para = MakePara(compileInfo, ge::DT_FLOAT, {4, 0, 333});
+    ExecuteTestCase(para, ge::GRAPH_SUCCESS, kTilingKeyFp32);
+}
+
+TEST_F(LightningIndexerKLLossTiling, tiling_index_probs_zero_rows_failed)
+{
+    auto compileInfo = MakeCompileInfo();
+    auto para = MakeParaWithShapes(compileInfo, {8, 22}, {0, 22});
+    ExecuteTestCase(para, ge::GRAPH_FAILED);
+}
+
+TEST_F(LightningIndexerKLLossTiling, tiling_index_probs_zero_last_dim_failed)
+{
+    auto compileInfo = MakeCompileInfo();
+    auto para = MakeParaWithShapes(compileInfo, {8, 22}, {8, 0});
+    ExecuteTestCase(para, ge::GRAPH_FAILED);
+}
+
+TEST_F(LightningIndexerKLLossTiling, tiling_index_probs_3d_zero_rows_failed)
+{
+    auto compileInfo = MakeCompileInfo();
+    auto para = MakeParaWithShapes(compileInfo, {4, 10, 333}, {4, 0, 333});
+    ExecuteTestCase(para, ge::GRAPH_FAILED);
+}
+
+TEST_F(LightningIndexerKLLossTiling, tiling_batch_dim_out_of_range_failed)
+{
+    auto compileInfo = MakeCompileInfo();
+    auto para = MakePara(compileInfo, ge::DT_FLOAT, {513, 10, 333});
     ExecuteTestCase(para, ge::GRAPH_FAILED);
 }
 

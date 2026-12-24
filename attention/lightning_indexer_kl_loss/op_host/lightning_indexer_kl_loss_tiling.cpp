@@ -92,24 +92,36 @@ static ge::graphStatus CheckInputDim(gert::TilingContext* context)
 {
     const auto targetScoreShape = context->GetInputShape(0);
     const auto indexProbsShape = context->GetInputShape(1);
-    uint64_t dimNum = targetScoreShape->GetOriginShape().GetDimNum();
-    if (dimNum != 2 && dimNum != 3) {
-        std::string dimNumStr = std::to_string(dimNum);
-        OP_LOGE_FOR_INVALID_SHAPEDIM(context->GetNodeName(), "target_score", dimNumStr.c_str(), "2D or 3D");
-        return ge::GRAPH_FAILED;
-    }
+    OP_CHECK_IF(targetScoreShape == nullptr,
+                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(Ops::Base::GetOpInfo(context).c_str(), "target_score",
+                                                         "required shape, descriptor or attribute is missing"),
+                return ge::GRAPH_FAILED);
     OP_CHECK_IF(indexProbsShape == nullptr,
                 OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(Ops::Base::GetOpInfo(context).c_str(), "index_probs",
                                                          "required shape, descriptor or attribute is missing"),
                 return ge::GRAPH_FAILED);
     auto targetScoreOrigin = targetScoreShape->GetOriginShape();
     auto indexProbsOrigin = indexProbsShape->GetOriginShape();
+    uint64_t dimNum = targetScoreOrigin.GetDimNum();
+    if (dimNum != 2 && dimNum != 3) {
+        std::string dimNumStr = std::to_string(dimNum);
+        OP_LOGE_FOR_INVALID_SHAPEDIM(context->GetNodeName(), "target_score", dimNumStr.c_str(), "2D or 3D");
+        return ge::GRAPH_FAILED;
+    }
+    // target_score/index_probs 必须同秩：gert::Shape::GetDim 只拦截 idx >= kMaxDimNum，
+    // 不会校验 idx < dim_num；先拦截秩不一致，避免下面的逐维比较读到未初始化维度。
+    OP_CHECK_IF(
+        indexProbsOrigin.GetDimNum() != dimNum,
+        OP_LOGE_FOR_INVALID_SHAPEDIM(context->GetNodeName(), "index_probs",
+                                     std::to_string(indexProbsOrigin.GetDimNum()).c_str(), "same rank as target_score"),
+        return ge::GRAPH_FAILED);
     std::string targetShapeStr = std::to_string(targetScoreOrigin.GetDim(0));
     std::string indexShapeStr = std::to_string(indexProbsOrigin.GetDim(0));
-
     for (uint64_t i = 1; i < dimNum; i++) {
-        targetShapeStr += ", " + std::to_string(targetScoreOrigin.GetDim(i));
-        indexShapeStr += ", " + std::to_string(indexProbsOrigin.GetDim(i));
+        const int64_t targetDim = targetScoreOrigin.GetDim(i);
+        const int64_t indexDim = indexProbsOrigin.GetDim(i);
+        targetShapeStr += ", " + std::to_string(targetDim);
+        indexShapeStr += ", " + std::to_string(indexDim);
     }
     if (targetShapeStr != indexShapeStr) {
         std::string reasonMsg =
@@ -121,10 +133,24 @@ static ge::graphStatus CheckInputDim(gert::TilingContext* context)
     }
 
     int64_t K = targetScoreOrigin.GetDim(dimNum - 1);
+    if (K <= 0) {
+        OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(context->GetNodeName(), "target_score", targetShapeStr.c_str(),
+                                              "The last dim of input target_score should be positive");
+        return ge::GRAPH_FAILED;
+    }
     if (K > 8192) {
         OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(context->GetNodeName(), "target_score", targetShapeStr.c_str(),
-                                              "The last dim of input target_score should be less than 8192");
+                                              "The last dim of input target_score should be in the range [1, 8192]");
         return ge::GRAPH_FAILED;
+    }
+    if (dimNum == 3) {
+        const int64_t batchDim = targetScoreOrigin.GetDim(0);
+        if (batchDim < 1 || batchDim > 512) {
+            OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
+                context->GetNodeName(), "target_score", targetShapeStr.c_str(),
+                "The batch dim of input target_score should be in the range [1, 512]");
+            return ge::GRAPH_FAILED;
+        }
     }
     return ge::GRAPH_SUCCESS;
 }
@@ -170,7 +196,9 @@ static ge::graphStatus LightningIndexerKLLossTilingFunc(gert::TilingContext* con
     // UB 统一按 fp32 划分
     int64_t KAligned = (K + 7) / 8 * 8;
     int64_t tileLength = ComputeTileLength(KAligned, ubSize);
-    tileLength = std::min(tileLength, M);
+    // 与 aclnn 空 tensor 语义对齐：M == 0 时 tiling 仍需成功并避免 host 除零，
+    // 保持 tileLength > 0、totalTileNum 等分核字段为 0；aclnn 路径由 ZerosLike 写 0。
+    tileLength = (M > 0) ? std::min(tileLength, M) : 1;
 
     // 计算 tile 块总数
     int64_t totalTileNum = (M + tileLength - 1) / tileLength;
