@@ -47,6 +47,8 @@ TORCH_LIBRARY(npu_ops_transformer_ext, m)
           "Tensor");
     m.def("grouped_matmul_quant(Tensor x, Tensor quantized_weight, Tensor weight_scale, Tensor weight_offset, "
           "Tensor? group_list, int scale_group_size) -> Tensor");
+    m.def("lightning_attention_fwd(Tensor q, Tensor k, Tensor v, Tensor slope, bool precomputeKV) -> (Tensor, Tensor)");
+    m.def("lightning_attention_bwd(Tensor grad, Tensor q, Tensor k, Tensor v, Tensor slope, Tensor kv) -> (Tensor, Tensor, Tensor)");
 }
 
 } // namespace npu_ops_transformer_ext
