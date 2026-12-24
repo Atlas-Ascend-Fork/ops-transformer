@@ -56,14 +56,14 @@ public:
     static constexpr uint32_t mBaseSize = (uint32_t)s1TemplateType;
     static constexpr uint32_t s2BaseSize = (uint32_t)s2TemplateType;
     static constexpr uint32_t vec1S2CopyLenDn = s2BaseSize >> 1;
-    static constexpr uint32_t vec1HalfS1BaseSize = mBaseSize >> 1;
+    static constexpr uint32_t vec1HalfS1BaseSize = mBaseSize / CV_RATIO;
     static constexpr uint32_t vec1S2CopyCountDn = mBaseSize >> 5;
     static constexpr uint32_t vec1S2strideDn = s2BaseSize * 8;
     static constexpr uint32_t vec1ScmBlock = mBaseSize * 8;
     static constexpr uint32_t vec1ScmBlockFp32 = mBaseSize * 4;
     static constexpr uint32_t vec1ScmBlockFp8 = mBaseSize * 16;
     static constexpr uint32_t vec1ResOffsetDn = s2BaseSize * 32 + 64;
-    static constexpr uint32_t vec1Srcstride = (mBaseSize >> 1) + 1;
+    static constexpr uint32_t vec1Srcstride = (mBaseSize / CV_RATIO) + 1;
     static constexpr uint32_t dTemplateAlign64 = Align64Func((uint16_t)dVTemplateType);
     static constexpr bool isFp8 = IsSameType<INPUT_T, fp8_e5m2_t>::value || IsSameType<INPUT_T, fp8_e4m3fn_t>::value ||
                                   IsSameType<INPUT_T, hifloat8_t>::value;
@@ -286,7 +286,7 @@ public:
             totalOutputSize /= 2;
         }
         int64_t singleCoreSize =
-            (totalOutputSize + (2 * constInfo.coreNum) - 1) / (2 * constInfo.coreNum); // 2 means c:v = 1:2
+            (totalOutputSize + (CV_RATIO * constInfo.coreNum) - 1) / (CV_RATIO * constInfo.coreNum);
         int64_t tailSize = totalOutputSize - constInfo.aivIdx * singleCoreSize;
         int64_t singleInitOutputSize = tailSize < singleCoreSize ? tailSize : singleCoreSize;
 
@@ -312,7 +312,7 @@ public:
         }
         int64_t totalOutputSize = tSize * constInfo.realN2Size * constInfo.realGSize;
         int64_t singleCoreSize =
-            (totalOutputSize + (2 * constInfo.coreNum) - 1) / (2 * constInfo.coreNum); // 2 means c:v = 1:2
+            (totalOutputSize + (CV_RATIO * constInfo.coreNum) - 1) / (CV_RATIO * constInfo.coreNum);
         int64_t tailSize = totalOutputSize - constInfo.aivIdx * singleCoreSize;
         int64_t singleInitOutputSize = tailSize < singleCoreSize ? tailSize : singleCoreSize;
 
@@ -460,13 +460,13 @@ public:
             if (!isSkipMask) {
                 FaVectorApi::ProcessVec1VfDnPerTokenHead<T, INPUT_T, true, hasAtten, s2BaseSize, true>(
                     stage1CastTensor, sumUb, maxUb, mmRes, expUb, vselrIndexesTensor, qScaleUbTensor, kScaleUbTensor,
-                    ((runInfo.actMSizeAlign >> 1) + 63) >> 6 << 6, runInfo.actSingleLoopS2SizeAlign,
+                    ((runInfo.actMSizeAlign / CV_RATIO) + 63) >> 6 << 6, runInfo.actSingleLoopS2SizeAlign,
                     runInfo.actSingleLoopS2Size, static_cast<T>(constInfo.scaleValue), descaleQK, pScaleValue,
                     negativeFloatScalar, 0.0F, maskLine);
             } else {
                 FaVectorApi::ProcessVec1VfDnPerTokenHead<T, INPUT_T, true, false, s2BaseSize, true>(
                     stage1CastTensor, sumUb, maxUb, mmRes, expUb, vselrIndexesTensor, qScaleUbTensor, kScaleUbTensor,
-                    ((runInfo.actMSizeAlign >> 1) + 63) >> 6 << 6, runInfo.actSingleLoopS2SizeAlign,
+                    ((runInfo.actMSizeAlign / CV_RATIO) + 63) >> 6 << 6, runInfo.actSingleLoopS2SizeAlign,
                     runInfo.actSingleLoopS2Size, static_cast<T>(constInfo.scaleValue), descaleQK, pScaleValue,
                     negativeFloatScalar, 0.0F, maskLine);
             }
@@ -474,13 +474,13 @@ public:
             if (!isSkipMask) {
                 FaVectorApi::ProcessVec1VfDnPerTokenHead<T, INPUT_T, false, hasAtten, s2BaseSize, true>(
                     stage1CastTensor, sumUb, maxUb, mmRes, expUb, vselrIndexesTensor, qScaleUbTensor, kScaleUbTensor,
-                    ((runInfo.actMSizeAlign >> 1) + 63) >> 6 << 6, runInfo.actSingleLoopS2SizeAlign,
+                    ((runInfo.actMSizeAlign / CV_RATIO) + 63) >> 6 << 6, runInfo.actSingleLoopS2SizeAlign,
                     runInfo.actSingleLoopS2Size, static_cast<T>(constInfo.scaleValue), descaleQK, pScaleValue,
                     negativeFloatScalar, 0.0F, maskLine);
             } else {
                 FaVectorApi::ProcessVec1VfDnPerTokenHead<T, INPUT_T, false, false, s2BaseSize, true>(
                     stage1CastTensor, sumUb, maxUb, mmRes, expUb, vselrIndexesTensor, qScaleUbTensor, kScaleUbTensor,
-                    ((runInfo.actMSizeAlign >> 1) + 63) >> 6 << 6, runInfo.actSingleLoopS2SizeAlign,
+                    ((runInfo.actMSizeAlign / CV_RATIO) + 63) >> 6 << 6, runInfo.actSingleLoopS2SizeAlign,
                     runInfo.actSingleLoopS2Size, static_cast<T>(constInfo.scaleValue), descaleQK, pScaleValue,
                     negativeFloatScalar, 0.0F, maskLine);
             }
@@ -488,13 +488,13 @@ public:
             if (!isSkipMask) {
                 FaVectorApi::ProcessVec1VfDnPerTokenHead<T, INPUT_T, true, hasAtten, s2BaseSize>(
                     stage1CastTensor, sumUb, maxUb, mmRes, expUb, vselrIndexesTensor, qScaleUbTensor, kScaleUbTensor,
-                    ((runInfo.actMSizeAlign >> 1) + 63) >> 6 << 6, runInfo.actSingleLoopS2SizeAlign,
+                    ((runInfo.actMSizeAlign / CV_RATIO) + 63) >> 6 << 6, runInfo.actSingleLoopS2SizeAlign,
                     runInfo.actSingleLoopS2Size, static_cast<T>(constInfo.scaleValue), descaleQK, pScaleValue,
                     negativeFloatScalar, 0.0F, maskLine);
             } else {
                 FaVectorApi::ProcessVec1VfDnPerTokenHead<T, INPUT_T, true, false, s2BaseSize>(
                     stage1CastTensor, sumUb, maxUb, mmRes, expUb, vselrIndexesTensor, qScaleUbTensor, kScaleUbTensor,
-                    ((runInfo.actMSizeAlign >> 1) + 63) >> 6 << 6, runInfo.actSingleLoopS2SizeAlign,
+                    ((runInfo.actMSizeAlign / CV_RATIO) + 63) >> 6 << 6, runInfo.actSingleLoopS2SizeAlign,
                     runInfo.actSingleLoopS2Size, static_cast<T>(constInfo.scaleValue), descaleQK, pScaleValue,
                     negativeFloatScalar, 0.0F, maskLine);
             }
@@ -515,7 +515,7 @@ public:
         LocalTensor<INPUT_T> mm2AL1Tensor = outputBuf.GetTensor<INPUT_T>();
 
         // 按照64对齐搬运
-        uint32_t singleProcessSOuterSize = mBaseSize >> 1;
+        uint32_t singleProcessSOuterSize = mBaseSize / CV_RATIO;
         uint32_t s2RealSizeAlign = (((runInfo.actSingleLoopS2Size + 63) >> 6) << 6);
         DataCopy(mm2AL1Tensor[constInfo.subBlockIdx * singleProcessSOuterSize * s2RealSizeAlign], stage1CastTensor,
                  {static_cast<uint16_t>((runInfo.actSingleLoopS2Size + 63) >> 6), 64, 66, 0});
@@ -905,20 +905,20 @@ public:
             tPipe->InitBuffer(mm2InBuf, 32768); // bmm2结果在Gm，vector2开启多层循环，每次处理32KB
         }
         SoftmaxInitBuffer();
-        tPipe->InitBuffer(queryAntiqScaleInputBuf[0], (mBaseSize >> 1U) * sizeof(float));
-        tPipe->InitBuffer(queryAntiqScaleInputBuf[1], (mBaseSize >> 1U) * sizeof(float));
+        tPipe->InitBuffer(queryAntiqScaleInputBuf[0], (mBaseSize / CV_RATIO) * sizeof(float));
+        tPipe->InitBuffer(queryAntiqScaleInputBuf[1], (mBaseSize / CV_RATIO) * sizeof(float));
 
         // 4: 4份解bank冲突
         tPipe->InitBuffer(keyAntiqScaleInputBuf[0], (s2BaseSize + (FA_BYTE_BLOCK / sizeof(T))) * sizeof(float) * 4);
         tPipe->InitBuffer(keyAntiqScaleInputBuf[1], (s2BaseSize + (FA_BYTE_BLOCK / sizeof(T))) * sizeof(float) * 4);
-        tPipe->InitBuffer(stage2OutBuf, 64 * dTemplateAlign64 * sizeof(T));
-        tPipe->InitBuffer(stage1OutQue[0], 1, 16640); // (32 + 1) * (256 / 32) * 64
-        tPipe->InitBuffer(stage1OutQue[1], 1, 16640);
+        tPipe->InitBuffer(stage2OutBuf, (mBaseSize / CV_RATIO) * dTemplateAlign64 * sizeof(T));
+        tPipe->InitBuffer(stage1OutQue[0], 1, (mBaseSize / CV_RATIO + 1) * s2BaseSize * sizeof(INPUT_T));
+        tPipe->InitBuffer(stage1OutQue[1], 1, (mBaseSize / CV_RATIO + 1) * s2BaseSize * sizeof(INPUT_T));
         tPipe->InitBuffer(commonTBuf, 512);
 
         if (constInfo.isSoftmaxLseEnable) {
             // 8: 适配TND，每行的结果存为8个重复lse元素（32B对齐）
-            this->tPipe->InitBuffer(softmaxLseQueue, 1, (mBaseSize >> 1U) * sizeof(float) * 8);
+            this->tPipe->InitBuffer(softmaxLseQueue, 1, (mBaseSize / CV_RATIO) * sizeof(float) * 8);
         }
         if constexpr (isFp8) {
             if constexpr (USE_DN) {

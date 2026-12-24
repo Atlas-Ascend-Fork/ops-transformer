@@ -65,7 +65,9 @@ bool FiaTilingFullQuantGqaArch35::IsCapable()
 
 void FiaTilingFullQuantGqaArch35::CalcMaxWorkspaceSize()
 {
-    constexpr int32_t mSize = 128;
+    // mSize 为每个 AIC 的 M 行数（与 kernel mBaseSize 一致）：CV 1:2(3510) = 64 * 2 = 128，CV 1:1(920x) = 64 * 1 = 64
+    // 乘数 coreNum 为 AIV 数，3510 上保持原有 2 倍余量，与修改前数值一致
+    const int32_t mSize = SOUTER_64 * platformInfo_.cvRatio;
     constexpr int32_t dVSize = 128;
 
     size_t sysWorkspaceSize = platformInfo_.defaultSysWorkspaceSize;
@@ -258,7 +260,8 @@ void FiaTilingFullQuantGqaArch35::CreateSplitInput(split_core_v2::BaseInfo& base
             baseInfo.actualSeqS2Size.emplace_back(s2Ptr[i]);
         }
     }
-    splitParam.mBaseSize = sOuterFactor_ * CV_RATIO;
+    // 与 kernel 的 s1TemplateType 保持一致：3510(cv 2) -> 128，920x(cv 1) -> 64
+    splitParam.mBaseSize = sOuterFactor_ * platformInfo_.cvRatio;
     splitParam.s2BaseSize = sInnerFactor_;
     splitParam.gS1BaseSizeOfFd = 8;
     splitParam.streamK = false;
@@ -396,9 +399,11 @@ void FiaTilingFullQuantGqaArch35::GetSafeActToken(split_core_v2::SparseMode mode
     }
 }
 
-void FiaTilingFullQuantGqaArch35::UpdateTilingKeyConfig()
+__attribute__((noinline)) void FiaTilingFullQuantGqaArch35::UpdateTilingKeyConfig()
 {
-    tilingKeyInfo_.config = Config_S1Aligned128_S2Aligned256_DAligned128_DVAligned128;
+    // CV 1:2(3510): sOuter = 64 * 2 = 128 -> S1Aligned128；CV 1:1(920x): sOuter = 64 * 1 = 64 -> S1Aligned64
+    tilingKeyInfo_.config = (platformInfo_.cvRatio == 1) ? Config_S1Aligned64_S2Aligned256_DAligned128_DVAligned128 :
+                                                           Config_S1Aligned128_S2Aligned256_DAligned128_DVAligned128;
 }
 
 void FiaTilingFullQuantGqaArch35::UpdateTilingKeyLayout()
@@ -695,5 +700,8 @@ void FiaTilingFullQuantGqaArch35::PrintAllTilingData()
 // 2. 十位表示gqa、mla、泛化，即: x0x-mla, x1x-gpa, x2x-泛化
 // 3. 个位代表特化模板到泛化模板的优先级排序
 REGISTER_TILING_TEMPLATE_FIA(FusedInferAttentionScore, FiaTilingFullQuantGqaArch35,
-                             std::vector<int32_t>({static_cast<int32_t>(Ops::Base::DAV_3510)}), 211);
+                             std::vector<int32_t>({static_cast<int32_t>(Ops::Base::DAV_3510),
+                                                   static_cast<int32_t>(Ops::Base::DAV_9201),
+                                                   static_cast<int32_t>(Ops::Base::DAV_9202)}),
+                             211);
 } // namespace optiling

@@ -198,7 +198,7 @@ public:
             constInfo.aicIdx = GetBlockIdx();
         } else {
             constInfo.aivIdx = GetBlockIdx();
-            constInfo.aicIdx = GetBlockIdx() / GetSubBlockNum();
+            constInfo.aicIdx = constInfo.aivIdx / CV_RATIO; // 1:2 时为 aivIdx/2，1:1 时与 AIC 一一对应
             constInfo.subBlockIdx = GetSubBlockIdx();
         }
 
@@ -625,8 +625,13 @@ public:
         info.isLastS2Loop = (s2Cur + 1 == curS2End);
 
         if constexpr (USE_DN) {
-            info.actMSizeAlign = (info.actMSize + 31) >> 5 << 5;
-            info.actVecMSize = info.actMSize <= 16 ? info.actMSize : (info.actMSizeAlign >> 1);
+            if constexpr (CV_RATIO == 1) {
+                info.actMSizeAlign = (info.actMSize + 15) >> 4 << 4; // CV 1:1 对齐16
+                info.actVecMSize = info.actMSize;                    // 1:1 不拆分，单 AIV 处理完整 M
+            } else {
+                info.actMSizeAlign = (info.actMSize + 31) >> 5 << 5; // CV 1:2 对齐32
+                info.actVecMSize = info.actMSize <= 16 ? info.actMSize : (info.actMSizeAlign >> 1);
+            }
         } else {
             info.actVecMSize = (info.actMSize + 1) >> 1;
         }

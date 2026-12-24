@@ -478,7 +478,11 @@ public:
         // 源NZ矩阵中相邻Z排布的起始地址偏移
         fixpipeParams.srcStride = ((fixpipeParams.mSize + 15) / 16) * 16;
         fixpipeParams.dstStride = 64; // mmResUb上两行之间的间隔，单位：element
-        fixpipeParams.dualDstCtl = 2; // 双目标模式，按M维度拆分， M * N / 2写入每个UB，M必须为2的倍数
+        if constexpr (ArchInfo::CV_RATIO == 1) {
+            fixpipeParams.dualDstCtl = 0; // CV 1:1：整块结果写入唯一 AIV
+        } else {
+            fixpipeParams.dualDstCtl = 2; // 双目标模式，按M维度拆分， M * N / 2写入每个UB，M必须为2的倍数
+        }
         fixpipeParams.params.ndNum = 1;
         fixpipeParams.params.srcNdStride = 0;
         fixpipeParams.params.dstNdStride = 0;
@@ -515,7 +519,7 @@ public:
         mm1ResL0C.Wait<HardEvent::FIX_M>();
         MMParam param =
             MakeMMParam((uint32_t)s2CalcSize, (uint32_t)runInfo.actMSize, (uint32_t)constInfo.dSize, false, true);
-        MatmulFull<Q_T, KV_T, T, 256, 128, dBaseSize, ABLayout::MK, ABLayout::KN, L0AType, L0BType>(
+        MatmulFull<Q_T, KV_T, T, 256, mBaseSize, dBaseSize, ABLayout::MK, ABLayout::KN, L0AType, L0BType>(
             mm1A.GetTensor<INPUT_T>(), mm1B.GetTensor<INPUT_T>(), mmL0ABuffers, mmL0BBuffers, mm1ResL0C.GetTensor<T>(),
             param);
 
@@ -579,7 +583,11 @@ public:
         } else {
             fixpipeParams.dstStride = (uint32_t)constInfo.dSizeV;
         }
-        fixpipeParams.dualDstCtl = 1;
+        if constexpr (ArchInfo::CV_RATIO == 1) {
+            fixpipeParams.dualDstCtl = 0; // CV 1:1：整块结果写入唯一 AIV
+        } else {
+            fixpipeParams.dualDstCtl = 1;
+        }
         fixpipeParams.params.ndNum = 1;
         fixpipeParams.params.srcNdStride = 0;
         fixpipeParams.params.dstNdStride = 0;
@@ -603,7 +611,7 @@ public:
         mm2B.Set<HardEvent::MTE2_MTE1>();
         mm2B.Wait<HardEvent::MTE2_MTE1>();
         MMParam param = MakeMMParam((uint32_t)mBaseSize, (uint32_t)constInfo.dSizeV, realK, USE_DN, false, true, true);
-        MatmulFull<INPUT_T, KV_T, T, 128, 128, 256, ABLayout::MK, ABLayout::KN, L0AType, L0BType>(
+        MatmulFull<INPUT_T, KV_T, T, mBaseSize, 128, 256, ABLayout::MK, ABLayout::KN, L0AType, L0BType>(
             mm2A.GetTensor<INPUT_T>(), mm2BTensor, mmL0ABuffers, mmL0BBuffers, mm2ResL0C.GetTensor<T>(), param);
         mm2B.Set<HardEvent::MTE1_MTE2>();
         mm2ResL0C.Set<HardEvent::M_FIX>();
