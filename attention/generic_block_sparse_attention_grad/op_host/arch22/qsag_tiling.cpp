@@ -15,7 +15,7 @@
 
 #include "../generic_block_sparse_attention_grad_tiling.h"
 #include "../../op_kernel/arc22/gbsag_template_tiling_key.h"
-#include "../qsag_validation.h"
+#include "qsag_workspace.h"
 #include "op_host/tiling_base.h"
 #include "op_host/tiling_templates_registry.h"
 #include "log/log.h"
@@ -43,6 +43,19 @@ protected:
         return ge::GRAPH_SUCCESS;
     }
 
+    bool HasMlaStride(size_t index, const std::vector<int64_t>& keyShape) const
+    {
+        const auto* stride = context_->GetRequiredInputStride(index);
+        if (stride == nullptr || stride->GetDimNum() == 0)
+            return index == 1; // A packed key can arrive without an explicit stride.
+        if (stride->GetDimNum() != keyShape.size())
+            return false;
+        std::vector<int64_t> axes;
+        for (size_t axis = 0; axis < stride->GetDimNum(); ++axis)
+            axes.push_back(stride->GetStride(axis));
+        return qsag::HasMlaKvStrides(keyShape, axes);
+    }
+
     ge::graphStatus GetShapeAttrsInfo() override
     {
         const auto* attrs = context_->GetAttrs();
@@ -54,6 +67,12 @@ protected:
                         "layout_sparse_pattern");
         if (*layout != 0)
             return ge::GRAPH_PARAM_INVALID;
+        const auto* queryShape = context_->GetInputShape(0);
+        const size_t rank = queryShape == nullptr ? 0 : queryShape->GetOriginShape().GetDimNum();
+        const auto* outShape = context_->GetInputShape(4);
+        isMla_ =
+            rank > 0 && outShape && outShape->GetOriginShape().GetDimNum() == rank &&
+            qsag::IsMla(queryShape->GetOriginShape().GetDim(rank - 1), outShape->GetOriginShape().GetDim(rank - 1));
         std::array<qsag::TensorInfo, 17> tensors;
         for (size_t i = 0; i < tensors.size(); ++i) {
             const auto* shape = i < 8 ?
@@ -68,9 +87,10 @@ protected:
             if (!t.present)
                 continue;
             t.dtype = desc->GetDataType();
-            const auto& storage = shape->GetStorageShape();
-            for (size_t j = 0; j < storage.GetDimNum(); ++j)
-                t.shape.push_back(storage.GetDim(j));
+            // K/V can share a single storage descriptor while V exposes a smaller view.
+            const auto& dims = isMla_ && (i == 1 || i == 2) ? shape->GetOriginShape() : shape->GetStorageShape();
+            for (size_t j = 0; j < dims.GetDimNum(); ++j)
+                t.shape.push_back(dims.GetDim(j));
         }
         qsag::Config cfg;
         const auto *q = attrs->GetAttrPointer<char>(1), *kv = attrs->GetAttrPointer<char>(2);
@@ -97,6 +117,7 @@ protected:
         cfg.right = *right;
         cfg.residual = *res;
         cfg.consistent = *topk;
+        cfg.allowMla = isMla_;
         auto error =
             qsag::Validate(tensors, cfg, ge::DT_FLOAT16, ge::DT_BF16, ge::DT_FLOAT, ge::DT_INT32, ge::DT_INT64, s_);
         if (!error.empty())
@@ -126,27 +147,40 @@ protected:
         // gcap 只需容纳 2*ceil(G/2) 个有效行并按 16 行 NZ 分形对齐；无需每 AIV 各自 16 行。
         s_.gcap = ((s_.group + 15) / 16) * 16;
         s_.slots = s_.group <= 64 ? 2 : 1;
+        if (isMla_) {
+            if (!HasMlaStride(1, tensors[1].shape) || !HasMlaStride(2, tensors[1].shape))
+                return Fail("QSAG MLA requires K and V to use the packed K row pitch", "key,value");
+            s_.ktile = 64;
+            s_.dtile = 64;
+            s_.slots = 1;
+            mlaData_.set_valueDim(s_.dv);
+            mlaData_.set_valueDimAlign((s_.dv + 15) / 16 * 16);
+            mlaData_.set_valueInputRowPitch(tensors[1].shape.back());
+            mlaData_.set_transferElements(4096);
+        }
         dtype_ = tensors[0].dtype;
-        data_.set_batchNum(s_.batch);
-        data_.set_qSeqLen(s_.sq);
-        data_.set_kvSeqLen(s_.sk);
-        data_.set_qHeadNum(s_.nq);
-        data_.set_kvHeadNum(s_.nk);
-        data_.set_headDim(s_.d);
-        data_.set_headDimAlign(s_.dp);
-        data_.set_qGroup(s_.group);
-        data_.set_qCapacity(s_.qcap);
-        data_.set_topK(s_.topk);
-        data_.set_blockSize(s_.bs);
-        data_.set_kTile(s_.ktile);
-        data_.set_dTile(s_.dtile);
-        data_.set_gCapacity(s_.gcap);
-        data_.set_qDoSlots(s_.slots);
-        data_.set_inputLayout(s_.layout);
-        data_.set_maskType(cfg.mask);
-        data_.set_softmaxScale(cfg.scale);
-        data_.set_hasUsedQ(tensors[12].present);
-        data_.set_hasUsedKv(tensors[13].present);
+        WithTilingData([&](auto& data) {
+            data.set_batchNum(s_.batch);
+            data.set_qSeqLen(s_.sq);
+            data.set_kvSeqLen(s_.sk);
+            data.set_qHeadNum(s_.nq);
+            data.set_kvHeadNum(s_.nk);
+            data.set_headDim(s_.d);
+            data.set_headDimAlign(s_.dp);
+            data.set_qGroup(s_.group);
+            data.set_qCapacity(s_.qcap);
+            data.set_topK(s_.topk);
+            data.set_blockSize(s_.bs);
+            data.set_kTile(s_.ktile);
+            data.set_dTile(s_.dtile);
+            data.set_gCapacity(s_.gcap);
+            data.set_qDoSlots(s_.slots);
+            data.set_inputLayout(s_.layout);
+            data.set_maskType(cfg.mask);
+            data.set_softmaxScale(cfg.scale);
+            data.set_hasUsedQ(tensors[12].present);
+            data.set_hasUsedKv(tensors[13].present);
+        });
         return ge::GRAPH_SUCCESS;
     }
 
@@ -157,7 +191,41 @@ protected:
         if (!cores)
             return Fail("QSAG requires AIC cores");
         deterministic_ = context_->GetDeterministic() != 0;
-        data_.set_cubeCoreNum(cores);
+        if (isMla_ && deterministic_)
+            return Fail("QSAG MLA does not support deterministic execution", "deterministic");
+        if (isMla_) {
+            uint64_t l1Bytes = 0, ubBytes = 0, l0aBytes = 0, l0bBytes = 0, l0cBytes = 0;
+            platform.GetCoreMemSize(platform_ascendc::CoreMemType::L1, l1Bytes);
+            platform.GetCoreMemSize(platform_ascendc::CoreMemType::UB, ubBytes);
+            platform.GetCoreMemSize(platform_ascendc::CoreMemType::L0_A, l0aBytes);
+            platform.GetCoreMemSize(platform_ascendc::CoreMemType::L0_B, l0bBytes);
+            platform.GetCoreMemSize(platform_ascendc::CoreMemType::L0_C, l0cBytes);
+            const uint64_t valueAligned = mlaData_.get_valueDimAlign();
+            const uint64_t probabilityElements = s_.gcap * s_.ktile;
+            constexpr uint64_t SLOTS = 2;
+            constexpr uint64_t HALF_BYTES = 2;
+            constexpr uint64_t BLOCK_BYTES = 32;
+            constexpr uint64_t ROW_CHUNK = 4;
+            const uint64_t requiredL1 = HALF_BYTES * (s_.slots * s_.gcap * (s_.dp + valueAligned) +
+                                                      SLOTS * s_.ktile * (s_.dp + s_.dtile) + 4 * probabilityElements);
+            const uint64_t vectorRows = s_.gcap / 2;
+            const uint64_t indexBytes =
+                (s_.ktile / s_.bs * sizeof(int32_t) + BLOCK_BYTES - 1) / BLOCK_BYTES * BLOCK_BYTES;
+            const uint64_t indexSlots = s_.group <= 32 ? 3 : 1;
+            const uint64_t rowBytes = ROW_CHUNK * s_.dp * (2 * HALF_BYTES + 2 * sizeof(float));
+            const uint64_t requiredUb = 2 * vectorRows * s_.ktile * (sizeof(float) + HALF_BYTES) +
+                                        SLOTS * vectorRows * BLOCK_BYTES + indexSlots * indexBytes + rowBytes +
+                                        ROW_CHUNK * BLOCK_BYTES + 2 * mlaData_.get_transferElements() * sizeof(float) +
+                                        2 * 64 * sizeof(float);
+            const uint64_t operandBytes =
+                std::max(probabilityElements, std::max(s_.gcap, s_.ktile) * s_.dtile) * HALF_BYTES;
+            const uint64_t resultBytes = std::max(probabilityElements, s_.ktile * s_.dtile) * sizeof(float);
+            if (requiredL1 > l1Bytes || requiredUb > ubBytes || operandBytes > l0aBytes || operandBytes > l0bBytes ||
+                resultBytes > l0cBytes)
+                return Fail("QSAG MLA tiles exceed on-chip capacity", "query,key");
+        }
+        cubeCores_ = cores;
+        WithTilingData([&](auto& data) { data.set_cubeCoreNum(cores); });
         context_->SetBlockDim(cores);
         context_->SetScheduleMode(1);
         return ge::GRAPH_SUCCESS;
@@ -174,7 +242,7 @@ protected:
         if (s_.layout != 0 && (!qsag::Product(totalQueryTokens, s_.batch, totalQueryTokens) ||
                                !qsag::Product(totalKeyValueTokens, s_.batch, totalKeyValueTokens)))
             return Fail("token count overflow");
-        const uint64_t cubeCoreCount = data_.get_cubeCoreNum();
+        const uint64_t cubeCoreCount = cubeCores_;
         // Match InitParams: keep the same maximum query count per writer in the largest
         // group, but allocate only the writers needed to cover all queries.
         uint64_t kvWriters = 1;
@@ -183,108 +251,73 @@ protected:
             const uint64_t queriesPerWriter = (totalQueryTokens - 1) / limit + 1;
             kvWriters = (totalQueryTokens - 1) / queriesPerWriter + 1;
         }
-        uint64_t workspaceOffset = 0, partitionOffset = 0;
-        auto reserveWorkspace = [&](std::initializer_list<uint64_t> dimensions) {
-            uint64_t partitionBytes = 1;
-            for (auto dimension : dimensions)
-                if (!qsag::Product(partitionBytes, dimension, partitionBytes))
-                    return false;
-            const auto maxWorkspaceBytes = static_cast<uint64_t>(std::numeric_limits<int64_t>::max());
-            if (partitionBytes > maxWorkspaceBytes - 255 ||
-                workspaceOffset > maxWorkspaceBytes - ((partitionBytes + 255) / 256 * 256))
-                return false;
-            partitionOffset = workspaceOffset;
-            workspaceOffset += (partitionBytes + 255) / 256 * 256;
-            return true;
-        };
-        if (!reserveWorkspace({cubeCoreCount, 2, s_.ktile, s_.dp, 2}))
-            return Fail("workspace overflow");
-        data_.set_selectedKOffset(partitionOffset);
-        if (!reserveWorkspace({cubeCoreCount, 2, s_.ktile, s_.dp, 2}))
-            return Fail("workspace overflow");
-        data_.set_selectedVOffset(partitionOffset);
-        // Align element count to 256, as required by the Di layout (eight floats per row).
-        uint64_t diElementCount = 0;
-        if (!qsag::Product(totalQueryTokens, s_.nq, diElementCount) ||
-            !qsag::Product(diElementCount, 8, diElementCount) || diElementCount > INT64_MAX - 255)
-            return Fail("Di overflow");
-        if (!reserveWorkspace({(diElementCount + 255) / 256 * 256, 4}))
-            return Fail("workspace overflow");
-        data_.set_diOffset(partitionOffset);
-        if (!reserveWorkspace({totalQueryTokens, s_.nq, s_.dp, 4}))
-            return Fail("workspace overflow");
-        data_.set_dqOffset(partitionOffset);
-        if (!reserveWorkspace({kvWriters, totalKeyValueTokens, s_.nk, s_.dp, 4}))
-            return Fail("workspace overflow");
-        data_.set_dkOffset(partitionOffset);
-        if (!reserveWorkspace({kvWriters, totalKeyValueTokens, s_.nk, s_.dp, 4}))
-            return Fail("workspace overflow");
-        data_.set_dvOffset(partitionOffset);
-        if (!reserveWorkspace({cubeCoreCount, 2, s_.ktile, s_.dp, 4}))
-            return Fail("workspace overflow");
-        data_.set_mm4Offset(partitionOffset);
-        if (!reserveWorkspace({cubeCoreCount, 2, s_.ktile, s_.dp, 4}))
-            return Fail("workspace overflow");
-        data_.set_mm5Offset(partitionOffset);
-        // AIV 先按 causal 可见范围过滤稀疏索引，主循环只消费过滤后的前缀。
-        if (!reserveWorkspace({s_.batch, s_.nk, s_.qcap, s_.topk, sizeof(int32_t)}))
-            return Fail("filtered indices workspace overflow");
-        data_.set_filteredIndicesOffset(partitionOffset);
-        if (!reserveWorkspace({s_.batch, s_.nk, s_.qcap, sizeof(int32_t)}))
-            return Fail("filtered counts workspace overflow");
-        data_.set_filteredCountsOffset(partitionOffset);
-        if (!reserveWorkspace({s_.d != s_.dp ? totalQueryTokens : 0, s_.nq, s_.dp, 2}))
-            return Fail("workspace overflow");
-        data_.set_qPadOffset(partitionOffset);
-        if (!reserveWorkspace({s_.d != s_.dp ? totalQueryTokens : 0, s_.nq, s_.dp, 2}))
-            return Fail("workspace overflow");
-        data_.set_dOPadOffset(partitionOffset);
-        // A5 用 UB 直传 AIV；arch22 的 AIC/AIV 物理分离改为 GM 中转：
-        // score/grad 为 float ND，probability/dsProbability 为 T（fp16/bf16）ND。
-        // 布局为双缓冲 [cubeCoreCount][2][gcap][ktile]（slot 0/1），AIC 写 2*halfRows 行，AIV 按半核写 halfRows 行；
-        // padding 行 [2*halfRows_, gcap) 由双 AIV 在 Pre() 幂等清零（防 NaN 毒化 MM4/MM5）。
-        if (!reserveWorkspace({cubeCoreCount, 2, s_.gcap, s_.ktile, 4}))
-            return Fail("workspace overflow");
-        data_.set_scoreGmOffset(partitionOffset);
-        if (!reserveWorkspace({cubeCoreCount, 2, s_.gcap, s_.ktile, 4}))
-            return Fail("workspace overflow");
-        data_.set_gradGmOffset(partitionOffset);
-        if (!reserveWorkspace({cubeCoreCount, 2, s_.gcap, s_.ktile, 2}))
-            return Fail("workspace overflow");
-        data_.set_probabilityGmOffset(partitionOffset);
-        if (!reserveWorkspace({cubeCoreCount, 2, s_.gcap, s_.ktile, 2}))
-            return Fail("workspace overflow");
-        data_.set_dsProbabilityGmOffset(partitionOffset);
+        qsag::Arch22Workspace workspace;
+        if (!qsag::PlanArch22Workspace(s_, totalQueryTokens, totalKeyValueTokens, cubeCores_, s_.ktile, s_.gcap,
+                                       workspace, kvWriters))
+            return Fail("QSAG workspace overflow");
+        WithTilingData([&](auto& data) {
+            data.set_selectedKOffset(workspace.selectedKOffset);
+            data.set_selectedVOffset(workspace.selectedVOffset);
+            data.set_diOffset(workspace.diOffset);
+            data.set_dqOffset(workspace.dqOffset);
+            data.set_dkOffset(workspace.dkOffset);
+            data.set_dvOffset(workspace.dvOffset);
+            data.set_mm4Offset(workspace.mm4Offset);
+            data.set_mm5Offset(workspace.mm5Offset);
+            data.set_filteredIndicesOffset(workspace.filteredIndicesOffset);
+            data.set_filteredCountsOffset(workspace.filteredCountsOffset);
+            data.set_qPadOffset(workspace.qPadOffset);
+            data.set_dOPadOffset(workspace.dOPadOffset);
+            data.set_scoreGmOffset(workspace.scoreGmOffset);
+            data.set_gradGmOffset(workspace.gradGmOffset);
+            data.set_probabilityGmOffset(workspace.probabilityGmOffset);
+            data.set_dsProbabilityGmOffset(workspace.dsProbabilityGmOffset);
+        });
         platform_ascendc::PlatformAscendC platform(context_->GetPlatformInfo());
         uint64_t systemWorkspaceBytes = platform.GetLibApiWorkSpaceSize();
-        if (systemWorkspaceBytes > static_cast<uint64_t>(INT64_MAX) - workspaceOffset)
+        if (systemWorkspaceBytes > static_cast<uint64_t>(INT64_MAX) - workspace.bytes)
             return Fail("total workspace overflow");
         auto* workspaceSizes = context_->GetWorkspaceSizes(1);
         if (!workspaceSizes)
             return Fail("GetWorkspaceSizes(1) returned null; check the Tiling workspace output slot.");
-        workspaceSizes[0] = systemWorkspaceBytes + workspaceOffset;
+        workspaceSizes[0] = systemWorkspaceBytes + workspace.bytes;
         return ge::GRAPH_SUCCESS;
     }
 
     ge::graphStatus PostTiling() override
     {
-        auto* raw = context_->GetRawTilingData();
-        if (!raw || raw->GetCapacity() < data_.GetDataSize())
-            return Fail((std::string("Tiling buffer is unavailable or too small; capacity=") +
-                         std::to_string(raw == nullptr ? 0U : raw->GetCapacity()) +
-                         ", required=" + std::to_string(data_.GetDataSize()) + "; check Tiling output buffers.")
-                            .c_str());
-        data_.SaveToBuffer(raw->GetData(), raw->GetCapacity());
-        raw->SetDataSize(data_.GetDataSize());
-        return ge::GRAPH_SUCCESS;
+        return isMla_ ? SaveTilingData(mlaData_) : SaveTilingData(legacyData_);
     }
 
     uint64_t GetTilingKey() const override
     {
-        return GET_TPL_TILING_KEY(deterministic_, false, dtype_ == ge::DT_BF16, 0);
+        return GET_TPL_TILING_KEY(deterministic_, false, dtype_ == ge::DT_BF16, isMla_ ? 1 : 0);
     }
 
 private:
+    template <typename Write>
+    void WithTilingData(Write write)
+    {
+        if (isMla_)
+            write(mlaData_);
+        else
+            write(legacyData_);
+    }
+
+    template <typename Tiling>
+    ge::graphStatus SaveTilingData(Tiling& data)
+    {
+        auto* raw = context_->GetRawTilingData();
+        if (!raw || raw->GetCapacity() < data.GetDataSize())
+            return Fail((std::string("Tiling buffer is unavailable or too small; capacity=") +
+                         std::to_string(raw == nullptr ? 0U : raw->GetCapacity()) +
+                         ", required=" + std::to_string(data.GetDataSize()) + "; check Tiling output buffers.")
+                            .c_str());
+        data.SaveToBuffer(raw->GetData(), raw->GetCapacity());
+        raw->SetDataSize(data.GetDataSize());
+        return ge::GRAPH_SUCCESS;
+    }
+
     ge::graphStatus Fail(const char* message, const char* paramName = nullptr)
     {
         const char* opName =
@@ -301,7 +334,10 @@ private:
         uint64_t dp = 0, ktile = 0, dtile = 0, gcap = 0, slots = 0;
     };
     Arch22ShapeInfo s_{};
-    QsagTilingDataArch22 data_;
+    QsagTilingDataArch22 legacyData_;
+    QsagMlaTilingDataArch22 mlaData_;
+    uint64_t cubeCores_ = 0;
+    bool isMla_ = false;
     bool deterministic_ = false;
     int dtype_ = ge::DT_UNDEFINED;
 };

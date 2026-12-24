@@ -13,7 +13,9 @@
  * \brief QSAG on DAV_2201: verify template selection for both input types.
  */
 
+#include <array>
 #include <cstdint>
+#include <cstring>
 #include <string>
 #include <vector>
 
@@ -210,6 +212,50 @@ TEST_F(QsagArch22TilingTest, rejects_architecture_limits)
                                         MakeInputs("TND", ge::DT_FLOAT16, spec[0], spec[1], spec[2]),
                                         MakeOutputs("TND", ge::DT_FLOAT16, spec[0], spec[1], spec[2]),
                                         MakeAttrs("TND", {1, spec[3]}), &compileInfo, "Ascend910B", 40, 196608);
+        ExecuteTestCase(context, ge::GRAPH_FAILED);
+    }
+}
+
+TEST_F(QsagArch22TilingTest, mla_serializes_split_dimensions_with_new_keys)
+{
+    constexpr auto socInfo = R"({"hardware_info":{"L1_SIZE":524288,"UB_SIZE":196608,
+        "L0A_SIZE":65536,"L0B_SIZE":65536,"L0C_SIZE":131072,"CORE_NUM":20,
+        "cube_core_cnt":20,"vector_core_cnt":40,"socVersion":"Ascend910B"}})";
+    optiling::GenericBlockSparseAttentionGradCompileInfo compileInfo;
+    for (const auto dtype : {ge::DT_BF16, ge::DT_FLOAT16}) {
+        auto inputs = MakeInputs("TND", dtype, kNq, kNk, 576);
+        auto outputs = MakeOutputs("TND", dtype, kNq, kNk, 576);
+        auto valueShape = MakeShape({kSk, kNk, 512});
+        valueShape.MutableStorageShape().SetDim(2, 576);
+        inputs[2] = TensorDescription(valueShape, dtype, ge::FORMAT_ND);
+        inputs[3] = inputs[4] = TensorDescription(MakeShape({kSq, kNq, 512}), dtype, ge::FORMAT_ND);
+        outputs[2] = TensorDescription(MakeShape({kSk, kNk, 512}), dtype, ge::FORMAT_ND);
+        for (auto index : {1, 2}) {
+            inputs[index].stride_ = gert::Stride({kNk * 576, 576, 1});
+            inputs[index].hasStride_ = true;
+        }
+        gert::TilingContextPara context("GenericBlockSparseAttentionGrad", inputs, outputs, MakeAttrs("TND", {1, 4}),
+                                        &compileInfo, "Ascend910B", socInfo, 4096);
+        TilingInfo info;
+        ASSERT_TRUE(ExecuteTiling(context, info));
+        EXPECT_EQ(info.tilingKey, GET_TPL_TILING_KEY(false, false, dtype == ge::DT_BF16, 1));
+
+        optiling::QsagMlaTilingDataArch22 schema;
+        ASSERT_EQ(info.tilingDataSize, schema.GetDataSize());
+        ASSERT_GT(info.tilingDataSize, optiling::QsagTilingDataArch22().GetDataSize());
+        const std::array<uint64_t, 4> expectedMlaFields{512, 512, 576, 4096};
+        std::array<uint64_t, 4> mlaFields{};
+        std::memcpy(mlaFields.data(), info.tilingData.get() + info.tilingDataSize - sizeof(mlaFields),
+                    sizeof(mlaFields));
+        EXPECT_EQ(mlaFields, expectedMlaFields);
+
+        auto wrongPitch = context;
+        wrongPitch.inputTensorDesc_[2].stride_ = gert::Stride({kNk * 512, 512, 1});
+        ExecuteTestCase(wrongPitch, ge::GRAPH_FAILED);
+
+        // A 64 KiB L1 cannot hold both selected-K slots alongside Q/dOut and P/dS.
+        const std::string l1Size = "524288";
+        context.socInfoString_.replace(context.socInfoString_.find(l1Size), l1Size.size(), "65536");
         ExecuteTestCase(context, ge::GRAPH_FAILED);
     }
 }

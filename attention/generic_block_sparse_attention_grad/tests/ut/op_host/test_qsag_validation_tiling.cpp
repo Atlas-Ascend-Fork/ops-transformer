@@ -26,7 +26,7 @@
 
 #include <gtest/gtest.h>
 
-#include "../../../op_host/qsag_validation.h"
+#include "../../../op_host/arch22/qsag_workspace.h"
 
 namespace {
 // The validator receives the platform dtype codes from its caller; the exact values are irrelevant.
@@ -328,6 +328,89 @@ TEST_F(QsagValidationTilingTest, validates_head_dim_and_block_size_at_shared_ent
         EXPECT_NE(RunValidate(MakeTensors(layout, 129, 1, 256), MakeConfig(layout, {1, 65})).find("Bs<=64"),
                   std::string::npos);
     }
+}
+
+TEST_F(QsagValidationTilingTest, validates_mla_split_head_dimensions)
+{
+    for (const char* layout : {"TND", "BNSD", "BSND"}) {
+        SCOPED_TRACE(layout);
+        auto tensors = MakeTensors(layout, kNq, kNk, qsag::MLA_QK_DIM);
+        for (size_t index : {2, 3, 4, 16}) {
+            tensors[index].shape.back() = qsag::MLA_VALUE_DIM;
+        }
+        auto config = MakeConfig(layout, {1, 4});
+        EXPECT_FALSE(RunValidate(tensors, config).empty());
+        config.allowMla = true;
+        EXPECT_EQ(RunValidate(tensors, config), "");
+        for (size_t index : {0, 1, 2, 3, 4, 14, 15, 16}) {
+            auto wrongShape = tensors;
+            --wrongShape[index].shape.back();
+            EXPECT_FALSE(RunValidate(wrongShape, config).empty()) << index;
+        }
+        config.block[1] = 8;
+        EXPECT_NE(RunValidate(tensors, config).find("MLA block_shape"), std::string::npos);
+    }
+}
+
+TEST_F(QsagValidationTilingTest, validates_mla_kv_strides)
+{
+    const std::vector<int64_t> keyShape = {2, 3, 5, qsag::MLA_QK_DIM};
+    const std::vector<int64_t> sharedStrides = {8640, 2880, 576, 1};
+    EXPECT_TRUE(qsag::HasMlaKvStrides(keyShape, sharedStrides));
+    for (size_t axis = 0; axis < sharedStrides.size(); ++axis) {
+        auto wrongStrides = sharedStrides;
+        --wrongStrides[axis];
+        EXPECT_FALSE(qsag::HasMlaKvStrides(keyShape, wrongStrides)) << axis;
+    }
+    EXPECT_FALSE(qsag::HasMlaKvStrides(keyShape, std::vector<int64_t>{7680, 2560, 512, 1}));
+}
+
+TEST_F(QsagValidationTilingTest, plans_arch22_mla_workspace_by_head_dimension)
+{
+    auto tensors = MakeTensors("TND", kNq, kNk, qsag::MLA_QK_DIM);
+    for (size_t index : {2, 3, 4, 16}) {
+        tensors[index].shape.back() = qsag::MLA_VALUE_DIM;
+    }
+    auto config = MakeConfig("TND", {1, 4});
+    config.allowMla = true;
+    qsag::ShapeInfo shape{};
+    ASSERT_EQ(qsag::Validate(tensors, config, kDtypeFp16, kDtypeBf16, kDtypeFp32, kDtypeInt32, kDtypeInt64, shape), "");
+    qsag::Arch22Workspace workspace;
+    ASSERT_TRUE(qsag::PlanArch22Workspace(shape, kSq, kSk, 2, 64, 16, workspace));
+    EXPECT_EQ(workspace.selectedKOffset, 0U);
+    EXPECT_EQ(workspace.selectedVOffset - workspace.selectedKOffset, 2 * 2 * 64 * 576 * 2U);
+    EXPECT_EQ(workspace.diOffset - workspace.selectedVOffset, 2 * 2 * 64 * 512 * 2U);
+    EXPECT_EQ(workspace.dkOffset - workspace.dqOffset, kSq * kNq * 576 * sizeof(float));
+    EXPECT_EQ(workspace.dvOffset - workspace.dkOffset, kSk * kNk * 576 * sizeof(float));
+    EXPECT_EQ(workspace.mm4Offset - workspace.dvOffset, kSk * kNk * 512 * sizeof(float));
+    EXPECT_EQ(workspace.mm5Offset - workspace.mm4Offset, 2 * 2 * 64 * 576 * sizeof(float));
+    EXPECT_EQ(workspace.filteredIndicesOffset - workspace.mm5Offset, 2 * 2 * 64 * 512 * sizeof(float));
+    EXPECT_EQ(workspace.qPadOffset, workspace.scoreGmOffset);
+    EXPECT_EQ(workspace.bytes % 256, 0U);
+    EXPECT_FALSE(qsag::PlanArch22Workspace(shape, INT64_MAX, kSk, 2, 64, 16, workspace));
+}
+
+TEST_F(QsagValidationTilingTest, keeps_legacy_arch22_workspace_offsets)
+{
+    const auto tensors = MakeTensors("TND", kNq, kNk, 63);
+    qsag::ShapeInfo shape{};
+    ASSERT_EQ(
+        qsag::Validate(tensors, MakeConfig("TND"), kDtypeFp16, kDtypeBf16, kDtypeFp32, kDtypeInt32, kDtypeInt64, shape),
+        "");
+    qsag::Arch22Workspace workspace;
+    ASSERT_TRUE(qsag::PlanArch22Workspace(shape, kSq, kSk, 2, 64, 16, workspace));
+    EXPECT_EQ(workspace.selectedVOffset, 32768U);
+    EXPECT_EQ(workspace.diOffset, 65536U);
+    EXPECT_EQ(workspace.dqOffset, 69632U);
+    EXPECT_EQ(workspace.dkOffset, 102400U);
+    EXPECT_EQ(workspace.dvOffset, 118784U);
+    EXPECT_EQ(workspace.mm4Offset, 135168U);
+    EXPECT_EQ(workspace.mm5Offset, 200704U);
+    EXPECT_EQ(workspace.filteredIndicesOffset, 266240U);
+    EXPECT_EQ(workspace.qPadOffset, 267008U);
+    EXPECT_EQ(workspace.dOPadOffset, 283392U);
+    EXPECT_EQ(workspace.scoreGmOffset, 299776U);
+    EXPECT_EQ(workspace.bytes, 348928U);
 }
 
 TEST_F(QsagValidationTilingTest, leaves_group_limit_to_tiling)

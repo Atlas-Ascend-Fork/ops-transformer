@@ -47,7 +47,8 @@ SocVersion PlatformInfo::GetSocVersion() const
 
 const std::string& PlatformInfo::GetSocLongVersion() const
 {
-    return "";
+    static const std::string version;
+    return version;
 }
 
 int32_t PlatformInfo::GetDeviceId() const

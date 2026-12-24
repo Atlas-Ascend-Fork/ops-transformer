@@ -17,6 +17,7 @@
 #include <cmath>
 #include <cstdint>
 #include <limits>
+#include <memory>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -46,6 +47,59 @@ const vector<int64_t> kBlockShape = {1, 64};
 } // namespace
 
 class aclnn_generic_block_sparse_attention_grad_qsag_ut : public testing::Test {};
+
+TEST_F(aclnn_generic_block_sparse_attention_grad_qsag_ut, mla_requires_value_to_share_key_prefix)
+{
+    constexpr int64_t qkDim = 576;
+    constexpr int64_t valueDim = 512;
+    const vector<int64_t> queryShape = {kBatch, kNq, kSq, qkDim};
+    const vector<int64_t> keyShape = {kBatch, kNk, kSk, qkDim};
+    const vector<int64_t> valueShape = {kBatch, kNk, kSk, valueDim};
+    const vector<int64_t> outShape = {kBatch, kNq, kSq, valueDim};
+    const vector<int64_t> strides = {kNk * kSk * qkDim, kSk * qkDim, qkDim, 1};
+    vector<uint16_t> keyStorage(kBatch * kNk * kSk * qkDim);
+    vector<uint16_t> otherStorage(keyStorage.size());
+    auto makeView = [&](const vector<int64_t>& shape, void* storage, int64_t offset) {
+        auto* tensor = aclCreateTensor(shape.data(), shape.size(), ACL_FLOAT16, strides.data(), offset, ACL_FORMAT_ND,
+                                       keyShape.data(), keyShape.size(), storage);
+        return unique_ptr<aclTensor, decltype(&aclDestroyTensor)>(tensor, aclDestroyTensor);
+    };
+    auto key = makeView(keyShape, keyStorage.data(), 0);
+    ASSERT_NE(key.get(), nullptr);
+    auto query = TensorDesc(queryShape, ACL_FLOAT16, ACL_FORMAT_ND).ToAclType();
+    auto dout = TensorDesc(outShape, ACL_FLOAT16, ACL_FORMAT_ND).ToAclType();
+    auto out = TensorDesc(outShape, ACL_FLOAT16, ACL_FORMAT_ND).ToAclType();
+    auto lse = TensorDesc({kBatch, kNq, kSq}, ACL_FLOAT, ACL_FORMAT_ND).ToAclType();
+    auto indices = TensorDesc({kBatch, kNk, kQcap, kTopK}, ACL_INT32, ACL_FORMAT_ND).ToAclType();
+    auto counts = TensorDesc({kBatch, kNk, kQcap}, ACL_INT32, ACL_FORMAT_ND).ToAclType();
+    auto blockShape = IntArrayDesc(vector<int64_t>{1, 4}).ToAclType();
+    auto dQuery = TensorDesc(queryShape, ACL_FLOAT16, ACL_FORMAT_ND).ToAclType();
+    auto dKey = TensorDesc(keyShape, ACL_FLOAT16, ACL_FORMAT_ND).ToAclType();
+    auto dValue = TensorDesc(valueShape, ACL_FLOAT16, ACL_FORMAT_ND).ToAclType();
+    char layout[] = "BNSD";
+
+    auto checkValue = [&](void* storage, int64_t offset, aclnnStatus expected) {
+        auto value = makeView(valueShape, storage, offset);
+        ASSERT_NE(value.get(), nullptr);
+        uint64_t workspaceSize = 0;
+        aclOpExecutor* executor = nullptr;
+        const auto status = aclnnGenericBlockSparseAttentionGradGetWorkspaceSize(
+            query.get(), key.get(), value.get(), dout.get(), out.get(), lse.get(), indices.get(), counts.get(), nullptr,
+            nullptr, nullptr, nullptr, nullptr, nullptr, blockShape.get(), layout, layout, 0, kScale, 1, 0, -1, -1, 1,
+            false, dQuery.get(), dKey.get(), dValue.get(), &workspaceSize, &executor);
+        EXPECT_EQ(status, expected) << "shared storage=" << (storage == keyStorage.data()) << ", offset=" << offset;
+        if (executor != nullptr) {
+            aclDestroyAclOpExecutor(executor);
+        }
+    };
+
+    const auto previousSoc = op::GetCurrentPlatformInfo().GetSocVersion();
+    op::SetPlatformSocVersion(op::SocVersion::ASCEND910B);
+    checkValue(keyStorage.data(), 0, ACLNN_SUCCESS);
+    checkValue(otherStorage.data(), 0, ACLNN_ERR_PARAM_INVALID);
+    checkValue(keyStorage.data(), 1, ACLNN_ERR_PARAM_INVALID);
+    op::SetPlatformSocVersion(previousSoc);
+}
 
 TEST_F(aclnn_generic_block_sparse_attention_grad_qsag_ut, qsag_tnd_fp16_accepts_null_metadata)
 {

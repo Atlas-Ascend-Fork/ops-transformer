@@ -24,23 +24,29 @@ class CubeEngine {
 public:
     __aicore__ inline void Init(TPipe* pipe, const QsagParams& params)
     {
-        // L1：Q/dO 每槽 [Gcap,Dp]，K 每槽 [Ktile,Dp]，V 每槽 [Ktile,Dcache]，
-        // P/dS 各双槽 [Gcap,Ktile]。910B L1 512KiB：峰值约 448KiB（G<=128, D=256）。
+        // Q/K keep their complete padded QK width. dOut keeps the complete padded V width,
+        // while selected V streams through L1 a D slice at a time.
         const uint32_t queryElements = params.groupCapacity * params.headDimAligned;
+        const uint32_t dOutElements = params.groupCapacity * params.valueDimAligned;
         const uint32_t keyElements = params.kvTileSize * params.headDimAligned;
         const uint32_t valueElements = params.kvTileSize * params.dCache;
-        const uint32_t probabilityElements = params.groupCapacity * params.kvTileSize;
-        const uint32_t l1Elements = 2 * params.queryBufferSlots * queryElements +
-                                    SLOT_COUNT * (keyElements + valueElements + 2 * probabilityElements);
+        const uint32_t probabilityElements =
+            params.groupCapacity * params.kvTileSize * (params.splitProbability ? 2 : 1);
+        const uint32_t probabilitySlots = params.splitProbability ? 1 : SLOT_COUNT;
+        const uint32_t l1Elements = params.queryBufferSlots * (queryElements + dOutElements) +
+                                    SLOT_COUNT * (keyElements + valueElements) +
+                                    probabilitySlots * 2 * probabilityElements;
         pipe->InitBuffer(l1Buffer_, l1Elements * sizeof(T));
         uint32_t offset = 0;
         for (uint32_t slot = 0; slot < params.queryBufferSlots; ++slot) {
             queryL1_[slot] = TakeL1(queryElements, offset);
-            dOutL1_[slot] = TakeL1(queryElements, offset);
+            dOutL1_[slot] = TakeL1(dOutElements, offset);
         }
         for (uint32_t slot = 0; slot < SLOT_COUNT; ++slot) {
             keyL1_[slot] = TakeL1(keyElements, offset);
             valueL1_[slot] = TakeL1(valueElements, offset);
+        }
+        for (uint32_t slot = 0; slot < probabilitySlots; ++slot) {
             probabilityL1_[slot] = TakeL1(probabilityElements, offset);
             dsProbabilityL1_[slot] = TakeL1(probabilityElements, offset);
         }
@@ -49,7 +55,9 @@ public:
                                            static_cast<T>(0)};
         for (uint32_t slot = 0; slot < params.queryBufferSlots; ++slot) {
             InitConstValue(queryL1_[slot], zeroParams);
-            InitConstValue(dOutL1_[slot], zeroParams);
+            InitConstValueParams<T> zeroDOutParams{1, static_cast<uint16_t>(dOutElements * sizeof(T) / BLOCK_BYTES), 0,
+                                                   static_cast<T>(0)};
+            InitConstValue(dOutL1_[slot], zeroDOutParams);
         }
         pipe->InitBuffer(l0aBuffer_, L0_OPERAND_BYTES);
         pipe->InitBuffer(l0bBuffer_, L0_OPERAND_BYTES);
@@ -85,12 +93,12 @@ public:
         // 上一轮在最后一次 L1 读取后设置释放事件；复用前不等待该事件之后的其他 MTE1 操作。
         WaitFlag<HardEvent::MTE1_MTE2>(slotMTE1ToMTE2_[slot]);
         // K 完整驻留至 MM3；V 仅缓存一个 D 分片。
-        CopySelectedToL1(keyL1_[slot], ctx.selectedKey[slot], kvWidth, params.headDimAligned, params);
-        for (uint32_t dStart = 0; dStart < params.headDimAligned; dStart += params.dTile) {
-            const uint32_t width = Min(params.dTile, params.headDimAligned - dStart);
+        CopySelectedToL1(keyL1_[slot], ctx.selectedKey[slot], kvWidth, params.headDimAligned, params.headDimAligned);
+        for (uint32_t dStart = 0; dStart < params.valueDimAligned; dStart += params.dTile) {
+            const uint32_t width = Min(params.dTile, params.valueDimAligned - dStart);
             // 上一个 V 分片已搬入 L0B，才允许覆盖当前 L1 槽。
             WaitFlag<HardEvent::MTE1_MTE2>(vMTE1ToMTE2_);
-            CopySelectedToL1(valueL1_[slot], ctx.selectedValue[slot][dStart], kvWidth, width, params);
+            CopySelectedToL1(valueL1_[slot], ctx.selectedValue[slot][dStart], kvWidth, width, params.valueDimAligned);
             Matmul(currentDOutL1_[dStart * params.groupCapacity], valueL1_[slot], params.groupCapacity, width, kvWidth,
                    width, false, false, params.groupCapacity, kvWidth, width, dStart == 0);
             SetFlag<HardEvent::MTE1_MTE2>(vMTE1ToMTE2_);
@@ -119,6 +127,12 @@ public:
         currentQueryL1_ = queryL1_[task.querySlot];
         currentDOutL1_ = dOutL1_[task.querySlot];
         AscendC::WaitEvent(PROBABILITY_READY);
+        const uint32_t probabilitySlot = params.splitProbability ? 0 : slot;
+        if (params.splitProbability) {
+            // MM3/4/5 share one L1 slot for both planes. Finish the previous task's L1 reads before reusing it.
+            SetFlag<HardEvent::MTE1_MTE2>(qDOutMTE1ToMTE2_);
+            WaitFlag<HardEvent::MTE1_MTE2>(qDOutMTE1ToMTE2_);
+        }
         // AIV 已把 P/dS 写回 GM ND [gcap][ktile]；AIC Nd2Nz 读回 L1 NZ 供 MM4/MM5。
         Nd2NzParams copyParams;
         copyParams.ndNum = 1;
@@ -129,8 +143,15 @@ public:
         copyParams.dstNzC0Stride = params.groupCapacity;
         copyParams.dstNzNStride = 1;
         copyParams.dstNzMatrixStride = 0;
-        DataCopy(probabilityL1_[slot], ctx.probabilityGm[slot], copyParams);
-        DataCopy(dsProbabilityL1_[slot], ctx.dsProbabilityGm[slot], copyParams);
+        DataCopy(probabilityL1_[probabilitySlot], ctx.probabilityGm[slot], copyParams);
+        DataCopy(dsProbabilityL1_[probabilitySlot], ctx.dsProbabilityGm[slot], copyParams);
+        const uint32_t planeElements = params.groupCapacity * params.kvTileSize;
+        if (params.splitProbability) {
+            DataCopy(probabilityL1_[probabilitySlot][planeElements], ctx.probabilityGm[slot][planeElements],
+                     copyParams);
+            DataCopy(dsProbabilityL1_[probabilitySlot][planeElements], ctx.dsProbabilityGm[slot][planeElements],
+                     copyParams);
+        }
         SetFlag<HardEvent::MTE2_MTE1>(EVENT_ID0);
         WaitFlag<HardEvent::MTE2_MTE1>(EVENT_ID0);
         // dQ 的行是 query head，直接累加到 [T1,N1,Dp]；不借用 [Ktile,Dp] 的 MM4 区。
@@ -139,8 +160,13 @@ public:
             ctx.tiling->inputLayout == 1 ? ctx.tiling->qSeqLen * params.headDimAligned : params.headDimAligned;
         for (uint32_t dStart = 0; dStart < params.headDimAligned; dStart += params.dTile) {
             const uint32_t width = Min(params.dTile, params.headDimAligned - dStart);
-            Matmul(dsProbabilityL1_[slot], keyL1_[slot][dStart * kvWidth], params.groupCapacity, kvWidth, kvWidth,
-                   width, false, true, params.groupCapacity, width, kvWidth);
+            Matmul(dsProbabilityL1_[probabilitySlot], keyL1_[slot][dStart * kvWidth], params.groupCapacity, kvWidth,
+                   kvWidth, width, false, true, params.groupCapacity, width, kvWidth);
+            if (params.splitProbability) {
+                Matmul(dsProbabilityL1_[probabilitySlot][planeElements], keyL1_[slot][dStart * kvWidth],
+                       params.groupCapacity, kvWidth, kvWidth, width, false, true, params.groupCapacity, width, kvWidth,
+                       false);
+            }
             StoreL0cToGm(ctx.dQueryWorkspace[dQueryOffset + dStart], params.groupRows, width, params.groupCapacity,
                          dQueryStride, true);
         }
@@ -150,12 +176,28 @@ public:
         AscendC::WaitEvent(RESULT_FREE);
         for (uint32_t dStart = 0; dStart < params.headDimAligned; dStart += params.dTile) {
             const uint32_t width = Min(params.dTile, params.headDimAligned - dStart);
-            Matmul(dsProbabilityL1_[slot], currentQueryL1_[dStart * params.groupCapacity], params.groupCapacity,
-                   resultRows, params.groupCapacity, width, true, true, resultRows, width, params.groupCapacity);
+            Matmul(dsProbabilityL1_[probabilitySlot], currentQueryL1_[dStart * params.groupCapacity],
+                   params.groupCapacity, resultRows, params.groupCapacity, width, true, true, resultRows, width,
+                   params.groupCapacity);
+            if (params.splitProbability) {
+                Matmul(dsProbabilityL1_[probabilitySlot][planeElements], currentQueryL1_[dStart * params.groupCapacity],
+                       params.groupCapacity, resultRows, params.groupCapacity, width, true, true, resultRows, width,
+                       params.groupCapacity, false);
+            }
             StoreL0cToGm(ctx.mm4[slot][dStart], storeRows, width, resultRows, params.headDimAligned, false);
-            Matmul(probabilityL1_[slot], currentDOutL1_[dStart * params.groupCapacity], params.groupCapacity,
-                   resultRows, params.groupCapacity, width, true, true, resultRows, width, params.groupCapacity);
-            StoreL0cToGm(ctx.mm5[slot][dStart], storeRows, width, resultRows, params.headDimAligned, false);
+            if (dStart < params.valueDimAligned) {
+                const uint32_t valueWidth = Min(params.dTile, params.valueDimAligned - dStart);
+                Matmul(probabilityL1_[probabilitySlot], currentDOutL1_[dStart * params.groupCapacity],
+                       params.groupCapacity, resultRows, params.groupCapacity, valueWidth, true, true, resultRows,
+                       valueWidth, params.groupCapacity);
+                if (params.splitProbability) {
+                    Matmul(probabilityL1_[probabilitySlot][planeElements],
+                           currentDOutL1_[dStart * params.groupCapacity], params.groupCapacity, resultRows,
+                           params.groupCapacity, valueWidth, true, true, resultRows, valueWidth, params.groupCapacity,
+                           false);
+                }
+                StoreL0cToGm(ctx.mm5[slot][dStart], storeRows, valueWidth, resultRows, params.valueDimAligned, false);
+            }
         }
         // 本槽 K/V/P/dS 的最后一次 MTE1 读取已发射，待下次 MTE2 覆盖前消费。
         SetFlag<HardEvent::MTE1_MTE2>(slotMTE1ToMTE2_[slot]);
@@ -186,13 +228,13 @@ private:
 
     // ND [rows, dp] -> NZ [dp/16][gcap/16][16][16]
     __aicore__ inline void CopySelectedToL1(LocalTensor<T> dst, GlobalTensor<T> src, uint32_t kvWidth, uint32_t columns,
-                                            const QsagParams& params)
+                                            uint32_t sourceRowPitch)
     {
         Nd2NzParams copyParams;
         copyParams.ndNum = 1;
         copyParams.nValue = kvWidth;
         copyParams.dValue = columns;
-        copyParams.srcDValue = params.headDimAligned;
+        copyParams.srcDValue = sourceRowPitch;
         copyParams.srcNdMatrixStride = 0;
         copyParams.dstNzC0Stride = kvWidth;
         copyParams.dstNzNStride = 1;
@@ -209,34 +251,38 @@ private:
         // 上一 owner 的 L1->L0 读取完成后，才允许 MTE2 覆盖 Q/dO 槽。
         SetFlag<HardEvent::MTE1_MTE2>(qDOutMTE1ToMTE2_);
         WaitFlag<HardEvent::MTE1_MTE2>(qDOutMTE1ToMTE2_);
-        const uint64_t offset = Offset(ctx.tiling, token, head, true, params.headDimAligned);
-        const uint64_t stride =
-            ctx.tiling->inputLayout == 1 ? ctx.tiling->qSeqLen * params.headDimAligned : params.headDimAligned;
-        GlobalTensor<T> query = params.headDim == params.headDimAligned ? ctx.query : ctx.queryPadded;
-        GlobalTensor<T> dOut = params.headDim == params.headDimAligned ? ctx.dOut : ctx.dOutPadded;
+        const auto query = params.headDim == params.headDimAligned ? ctx.query : ctx.queryPadded;
+        const auto dOut = params.valueDim == params.valueDimAligned ? ctx.dOut : ctx.dOutPadded;
+        LoadQueryRows(ctx, currentQueryL1_, query, token, head, rows, params.headDimAligned);
+        LoadQueryRows(ctx, currentDOutL1_, dOut, token, head, rows, params.valueDimAligned);
+        SetFlag<HardEvent::MTE2_MTE1>(EVENT_ID0);
+        WaitFlag<HardEvent::MTE2_MTE1>(EVENT_ID0);
+    }
+
+    __aicore__ inline void LoadQueryRows(const QsagContext<T, Tiling>& ctx, LocalTensor<T> dst, GlobalTensor<T> src,
+                                         uint64_t token, uint64_t head, uint32_t rows, uint32_t width)
+    {
+        const uint64_t offset = Offset(ctx.tiling, token, head, true, width);
+        const uint64_t stride = ctx.tiling->inputLayout == 1 ? ctx.tiling->qSeqLen * width : width;
         Nd2NzParams copyParams;
         copyParams.ndNum = 1;
         copyParams.nValue = rows;
-        copyParams.dValue = params.headDimAligned;
+        copyParams.dValue = width;
         copyParams.srcDValue = stride;
         copyParams.srcNdMatrixStride = 0;
-        copyParams.dstNzC0Stride = params.groupCapacity;
+        copyParams.dstNzC0Stride = ctx.params.groupCapacity;
         copyParams.dstNzNStride = 1;
         copyParams.dstNzMatrixStride = 0;
         if (stride <= MAX_ND2NZ_SRC_STRIDE) {
-            DataCopy(currentQueryL1_, query[offset], copyParams);
-            DataCopy(currentDOutL1_, dOut[offset], copyParams);
+            DataCopy(dst, src[offset], copyParams);
         } else {
-            // 长 BNSD 的 head 间距可能超限；逐行搬运仍由 AIC 直接完成 ND2NZ。
+            // Long BNSD can exceed the ND2NZ source pitch limit. Copy one row at a time.
             copyParams.nValue = 1;
-            copyParams.srcDValue = params.headDimAligned;
+            copyParams.srcDValue = width;
             for (uint32_t row = 0; row < rows; ++row) {
-                DataCopy(currentQueryL1_[row * NZ_WIDTH], query[offset + row * stride], copyParams);
-                DataCopy(currentDOutL1_[row * NZ_WIDTH], dOut[offset + row * stride], copyParams);
+                DataCopy(dst[row * NZ_WIDTH], src[offset + row * stride], copyParams);
             }
         }
-        SetFlag<HardEvent::MTE2_MTE1>(EVENT_ID0);
-        WaitFlag<HardEvent::MTE2_MTE1>(EVENT_ID0);
     }
 
     // L1(zN)→L0A，目标恒为 zZ[m][k]（dav_c220 的 V2 L1→L0 不可用，必须用 V1）。
@@ -302,6 +348,7 @@ private:
         LoadNzB(l0b_, right, rightRows, rightCols, transposeRight);
         SetFlag<HardEvent::MTE1_M>(EVENT_ID0);
         WaitFlag<HardEvent::MTE1_M>(EVENT_ID0);
+        PipeBarrier<PIPE_M>();
         SetFlag<HardEvent::FIX_M>(EVENT_ID0);
         WaitFlag<HardEvent::FIX_M>(EVENT_ID0);
         MmadParams params;

@@ -22,6 +22,9 @@ GSAG_TASK_ENTRY_SIZE = 4
 GSAG_METADATA_OP_NAME = "generic_block_sparse_attention_grad_metadata"
 ARC22_GBSAG_TASK_LIST_SIZE = 198  # 6 + 64 * 3（arch22 ABI 上界，具名常量）
 GSAG_ARCH35_SOC_MARK = "Ascend950"  # 与 csrc / AICPU 分发器保持同一判定串
+MLA_QK_DIM = 576
+MLA_VALUE_DIM = 512
+MLA_BLOCK_SIZE = 4
 FLOAT32_MAX = torch.finfo(torch.float32).max
 _OP_PREFIX = "GenericBlockSparseAttentionGrad"
 
@@ -166,7 +169,35 @@ def _check_qsag(
     rank = 3 if packed else 4
     if q.dim() != rank or k.dim() != rank:
         raise ValueError("Q/K ranks must match layout")
-    if v.shape != k.shape or dout.shape != q.shape or attn_out.shape != q.shape:
+    is_mla = (
+        q.shape[-1] == MLA_QK_DIM
+        and attn_out.dim() == rank
+        and q.shape[-1] != attn_out.shape[-1]
+    )
+    if is_mla:
+        if (
+            k.shape[-1] != MLA_QK_DIM
+            or v.shape != k.shape[:-1] + (MLA_VALUE_DIM,)
+            or dout.shape != q.shape[:-1] + (MLA_VALUE_DIM,)
+            or attn_out.shape != dout.shape
+        ):
+            raise ValueError("QSAG MLA requires Q/K D=576 and V/dout/attn_out D=512")
+        if (
+            not k.is_contiguous()
+            or v.stride(-1) != 1
+            or any(
+                size > 1 and value_stride != key_stride
+                for size, value_stride, key_stride in zip(
+                    v.shape[:-1], v.stride()[:-1], k.stride()[:-1]
+                )
+            )
+            or k.stride(-1) != 1
+        ):
+            raise ValueError(
+                "QSAG MLA V must use K's row strides and unit feature stride"
+            )
+        # ACLNN checks that the two real tensors share a base address and offset.
+    elif v.shape != k.shape or dout.shape != q.shape or attn_out.shape != q.shape:
         raise ValueError("Q/dout/attn_out and K/V shapes must match")
     if q.dtype not in (torch.float16, torch.bfloat16) or any(
         t.dtype != q.dtype for t in (k, v, dout, attn_out)
@@ -199,6 +230,8 @@ def _check_qsag(
     # Architecture-specific Bs/G/D limits are checked by the selected tiling.
     if len(block_shape) != 2 or block_shape[0] != 1 or block_shape[1] <= 0:
         raise ValueError("QSAG requires block_shape=[1,Bs], Bs>0")
+    if is_mla and block_shape[1] != MLA_BLOCK_SIZE:
+        raise ValueError("QSAG MLA requires block_shape=[1,4]")
     if indices.dim() != 4 or counts.dim() != 3:
         raise ValueError("QSAG indices/count ranks must be 4/3")
     b, n, qcap, topk = indices.shape

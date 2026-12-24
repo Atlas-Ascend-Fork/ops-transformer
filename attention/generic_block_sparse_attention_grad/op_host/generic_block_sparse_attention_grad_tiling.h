@@ -65,45 +65,59 @@ REGISTER_TILING_DATA_CLASS(GenericBlockSparseAttentionGrad_2001, QsagTilingDataA
 REGISTER_TILING_DATA_CLASS(GenericBlockSparseAttentionGrad_2010, QsagTilingDataArch35)
 REGISTER_TILING_DATA_CLASS(GenericBlockSparseAttentionGrad_2011, QsagTilingDataArch35)
 
+#define QSAG_ARCH22_COMMON_TILING_FIELDS \
+    TILING_DATA_FIELD_DEF(uint64_t, cubeCoreNum); \
+    TILING_DATA_FIELD_DEF(uint64_t, batchNum); \
+    TILING_DATA_FIELD_DEF(uint64_t, qSeqLen); \
+    TILING_DATA_FIELD_DEF(uint64_t, kvSeqLen); \
+    TILING_DATA_FIELD_DEF(uint64_t, qHeadNum); \
+    TILING_DATA_FIELD_DEF(uint64_t, kvHeadNum); \
+    TILING_DATA_FIELD_DEF(uint64_t, headDim); \
+    TILING_DATA_FIELD_DEF(uint64_t, headDimAlign); \
+    TILING_DATA_FIELD_DEF(uint64_t, qGroup); \
+    TILING_DATA_FIELD_DEF(uint64_t, qCapacity); \
+    TILING_DATA_FIELD_DEF(uint64_t, topK); \
+    TILING_DATA_FIELD_DEF(uint64_t, blockSize); \
+    TILING_DATA_FIELD_DEF(uint64_t, kTile); \
+    TILING_DATA_FIELD_DEF(uint64_t, dTile); \
+    TILING_DATA_FIELD_DEF(uint64_t, gCapacity); \
+    TILING_DATA_FIELD_DEF(uint64_t, qDoSlots); \
+    TILING_DATA_FIELD_DEF(uint64_t, inputLayout); \
+    TILING_DATA_FIELD_DEF(uint64_t, maskType); \
+    TILING_DATA_FIELD_DEF(uint64_t, selectedKOffset); \
+    TILING_DATA_FIELD_DEF(uint64_t, selectedVOffset); \
+    TILING_DATA_FIELD_DEF(uint64_t, diOffset); \
+    TILING_DATA_FIELD_DEF(uint64_t, dqOffset); \
+    TILING_DATA_FIELD_DEF(uint64_t, dkOffset); \
+    TILING_DATA_FIELD_DEF(uint64_t, dvOffset); \
+    TILING_DATA_FIELD_DEF(uint64_t, mm4Offset); \
+    TILING_DATA_FIELD_DEF(uint64_t, mm5Offset); \
+    TILING_DATA_FIELD_DEF(uint64_t, qPadOffset); \
+    TILING_DATA_FIELD_DEF(uint64_t, dOPadOffset); \
+    TILING_DATA_FIELD_DEF(uint64_t, scoreGmOffset); \
+    TILING_DATA_FIELD_DEF(uint64_t, gradGmOffset); \
+    TILING_DATA_FIELD_DEF(uint64_t, probabilityGmOffset); \
+    TILING_DATA_FIELD_DEF(uint64_t, dsProbabilityGmOffset); \
+    TILING_DATA_FIELD_DEF(uint64_t, filteredIndicesOffset); \
+    TILING_DATA_FIELD_DEF(uint64_t, filteredCountsOffset); \
+    TILING_DATA_FIELD_DEF(float, softmaxScale); \
+    TILING_DATA_FIELD_DEF(uint32_t, hasUsedQ); \
+    TILING_DATA_FIELD_DEF(uint32_t, hasUsedKv);
+
 BEGIN_TILING_DATA_DEF(QsagTilingDataArch22)
-TILING_DATA_FIELD_DEF(uint64_t, cubeCoreNum);
-TILING_DATA_FIELD_DEF(uint64_t, batchNum);
-TILING_DATA_FIELD_DEF(uint64_t, qSeqLen);
-TILING_DATA_FIELD_DEF(uint64_t, kvSeqLen);
-TILING_DATA_FIELD_DEF(uint64_t, qHeadNum);
-TILING_DATA_FIELD_DEF(uint64_t, kvHeadNum);
-TILING_DATA_FIELD_DEF(uint64_t, headDim);
-TILING_DATA_FIELD_DEF(uint64_t, headDimAlign);
-TILING_DATA_FIELD_DEF(uint64_t, qGroup);
-TILING_DATA_FIELD_DEF(uint64_t, qCapacity);
-TILING_DATA_FIELD_DEF(uint64_t, topK);
-TILING_DATA_FIELD_DEF(uint64_t, blockSize);
-TILING_DATA_FIELD_DEF(uint64_t, kTile);
-TILING_DATA_FIELD_DEF(uint64_t, dTile);
-TILING_DATA_FIELD_DEF(uint64_t, gCapacity);
-TILING_DATA_FIELD_DEF(uint64_t, qDoSlots);
-TILING_DATA_FIELD_DEF(uint64_t, inputLayout);
-TILING_DATA_FIELD_DEF(uint64_t, maskType);
-TILING_DATA_FIELD_DEF(uint64_t, selectedKOffset);
-TILING_DATA_FIELD_DEF(uint64_t, selectedVOffset);
-TILING_DATA_FIELD_DEF(uint64_t, diOffset);
-TILING_DATA_FIELD_DEF(uint64_t, dqOffset);
-TILING_DATA_FIELD_DEF(uint64_t, dkOffset);
-TILING_DATA_FIELD_DEF(uint64_t, dvOffset);
-TILING_DATA_FIELD_DEF(uint64_t, mm4Offset);
-TILING_DATA_FIELD_DEF(uint64_t, mm5Offset);
-TILING_DATA_FIELD_DEF(uint64_t, qPadOffset);
-TILING_DATA_FIELD_DEF(uint64_t, dOPadOffset);
-TILING_DATA_FIELD_DEF(uint64_t, scoreGmOffset);
-TILING_DATA_FIELD_DEF(uint64_t, gradGmOffset);
-TILING_DATA_FIELD_DEF(uint64_t, probabilityGmOffset);
-TILING_DATA_FIELD_DEF(uint64_t, dsProbabilityGmOffset);
-TILING_DATA_FIELD_DEF(uint64_t, filteredIndicesOffset);
-TILING_DATA_FIELD_DEF(uint64_t, filteredCountsOffset);
-TILING_DATA_FIELD_DEF(float, softmaxScale);
-TILING_DATA_FIELD_DEF(uint32_t, hasUsedQ);
-TILING_DATA_FIELD_DEF(uint32_t, hasUsedKv);
+QSAG_ARCH22_COMMON_TILING_FIELDS
 END_TILING_DATA_DEF;
+
+BEGIN_TILING_DATA_DEF(QsagMlaTilingDataArch22)
+QSAG_ARCH22_COMMON_TILING_FIELDS
+TILING_DATA_FIELD_DEF(uint64_t, valueDim);
+TILING_DATA_FIELD_DEF(uint64_t, valueDimAlign);
+TILING_DATA_FIELD_DEF(uint64_t, valueInputRowPitch);
+TILING_DATA_FIELD_DEF(uint64_t, transferElements);
+END_TILING_DATA_DEF;
+REGISTER_TILING_DATA_CLASS(GenericBlockSparseAttentionGrad_12, QsagMlaTilingDataArch22)
+REGISTER_TILING_DATA_CLASS(GenericBlockSparseAttentionGrad_8, QsagMlaTilingDataArch22)
+#undef QSAG_ARCH22_COMMON_TILING_FIELDS
 
 BEGIN_TILING_DATA_DEF(GenericBlockSparseAttentionGradTilingDataArch35)
 TILING_DATA_FIELD_DEF(uint64_t, cubeCoreNum);

@@ -180,6 +180,13 @@ template <bool Deterministic, bool KvToQ, bool IsBf16, uint32_t QLayout>
         GBSAG::GenericBlockSparseAttentionGradInfer<InputType, QLayout, Deterministic>(
             query, key, value, dout, out, softmaxLse, sparseBlockIdx, sparseBlockCount, metadata, attenMask,
             cuSeqLengthsQ, cuSeqLengthsKv, sequsedQ, sequsedKv, dq, dk, dv, user, tiling);
+    } else if constexpr (QLayout == 1) {
+        GET_TILING_DATA_WITH_STRUCT(QsagMlaTilingDataArch22, mlaData, tiling);
+        TPipe pipe;
+        QSAG::Kernel<InputType, QsagMlaTilingDataArch22, false> op;
+        op.Run(query, key, value, dout, out, softmaxLse, sparseBlockIdx, sparseBlockCount, cuSeqLengthsQ,
+               cuSeqLengthsKv, sequsedQ, sequsedKv, dq, dk, dv, user, &mlaData, &pipe, mlaData.valueDim,
+               mlaData.valueDimAlign, mlaData.valueInputRowPitch, mlaData.transferElements);
     } else {
         GET_TILING_DATA_WITH_STRUCT(QsagTilingDataArch22, qsagData, tiling);
         TPipe pipe;

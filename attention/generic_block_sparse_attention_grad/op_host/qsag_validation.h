@@ -18,6 +18,15 @@
 #include <vector>
 
 namespace qsag {
+inline constexpr int64_t MLA_QK_DIM = 576;
+inline constexpr int64_t MLA_VALUE_DIM = 512;
+inline constexpr int64_t MLA_BLOCK_SIZE = 4;
+
+inline bool IsMla(int64_t qkDim, int64_t outDim)
+{
+    return qkDim == MLA_QK_DIM && qkDim != outDim;
+}
+
 // Architecture-independent descriptor validation shared by ACLNN and graph tiling.
 // Common shape limits apply to both entry points; architecture-specific tiling stays separate.
 // Device values (prefix sums, counts and indices) remain the documented input contract.
@@ -31,10 +40,11 @@ struct Config {
     std::vector<int64_t> block;
     int64_t residual = 0, mask = 1, precision = 0, left = -1, right = -1;
     bool consistent = false;
+    bool allowMla = false;
     float scale = 1;
 };
 struct ShapeInfo {
-    uint64_t batch, sq, sk, nq, nk, d, group, qcap, topk, bs, layout;
+    uint64_t batch, sq, sk, nq, nk, d, dv, group, qcap, topk, bs, layout;
 };
 inline constexpr uint64_t BaseKTile(uint64_t group)
 {
@@ -60,6 +70,32 @@ inline bool ValidShape(const TensorInfo& t)
     // Bound byte offsets, including padded float workspaces.
     return size <= static_cast<uint64_t>(std::numeric_limits<int64_t>::max()) / 64;
 }
+inline bool MatchesMlaValueShape(const std::vector<int64_t>& shape, const std::vector<int64_t>& reference)
+{
+    if (shape.size() != reference.size() || shape.back() != MLA_VALUE_DIM)
+        return false;
+    for (size_t i = 0; i + 1 < shape.size(); ++i) {
+        if (shape[i] != reference[i])
+            return false;
+    }
+    return true;
+}
+
+template <typename Strides>
+inline bool HasMlaKvStrides(const std::vector<int64_t>& keyShape, const Strides& strides)
+{
+    if (keyShape.empty() || strides.size() != keyShape.size() || strides[keyShape.size() - 1] != 1)
+        return false;
+    uint64_t expected = keyShape.back();
+    for (size_t i = keyShape.size() - 1; i > 0; --i) {
+        if (keyShape[i - 1] > 1 && strides[i - 1] != static_cast<int64_t>(expected))
+            return false;
+        if (!Product(expected, static_cast<uint64_t>(keyShape[i - 1]), expected))
+            return false;
+    }
+    return true;
+}
+
 inline std::string Validate(const std::array<TensorInfo, 17>& t, const Config& a, int fp16, int bf16, int fp32,
                             int int32, int int64, ShapeInfo& s)
 {
@@ -81,9 +117,15 @@ inline std::string Validate(const std::array<TensorInfo, 17>& t, const Config& a
     size_t rank = packed ? 3 : 4;
     if (q.size() != rank || k.size() != rank)
         return "Q/K rank does not match layout";
-    if (t[2].shape != k || t[3].shape != q || t[4].shape != q || t[14].shape != q || t[15].shape != k ||
-        t[16].shape != k)
+    const bool isMla = a.allowMla && t[4].shape.size() == rank && IsMla(q.back(), t[4].shape.back());
+    if (isMla) {
+        if (k.back() != MLA_QK_DIM || t[14].shape != q || t[15].shape != k || !MatchesMlaValueShape(t[2].shape, k) ||
+            !MatchesMlaValueShape(t[3].shape, q) || !MatchesMlaValueShape(t[4].shape, q) || t[16].shape != t[2].shape)
+            return "MLA requires Q/K/dQ/dK D=576 and V/dout/out/dV D=512 with matching leading dimensions";
+    } else if (t[2].shape != k || t[3].shape != q || t[4].shape != q || t[14].shape != q || t[15].shape != k ||
+               t[16].shape != k) {
         return "Q/dout/out/dQ and K/V/dK/dV shapes must match";
+    }
     if (t[0].dtype != fp16 && t[0].dtype != bf16)
         return "QSAG supports FP16/BF16 only";
     for (size_t i : {1, 2, 3, 4, 14, 15, 16})
@@ -107,6 +149,7 @@ inline std::string Validate(const std::array<TensorInfo, 17>& t, const Config& a
     s.nq = q[h];
     s.nk = k[h];
     s.d = q.back();
+    s.dv = t[4].shape.back();
     s.sq = q[seq];
     s.sk = k[seq];
     s.batch = t[6].shape[0];
@@ -114,7 +157,7 @@ inline std::string Validate(const std::array<TensorInfo, 17>& t, const Config& a
     s.topk = t[6].shape[3];
     if (!s.batch || !s.nq || !s.nk || s.nq % s.nk || !s.d || k.back() != static_cast<int64_t>(s.d))
         return "positive batch/heads, divisible head counts and common positive D required";
-    if (s.d > 256)
+    if (!isMla && s.d > 256)
         return "QSAG requires headDim D<=256; actual D=" + std::to_string(s.d);
     s.group = s.nq / s.nk;
     if (t[6].shape[1] != static_cast<int64_t>(s.nk) || !s.topk || s.topk > INT32_MAX ||
@@ -140,6 +183,8 @@ inline std::string Validate(const std::array<TensorInfo, 17>& t, const Config& a
     if (a.block.size() != 2 || a.block[0] != 1 || a.block[1] <= 0)
         return "QSAG block_shape must be [1,Bs] with Bs>0";
     s.bs = a.block[1];
+    if (isMla && s.bs != MLA_BLOCK_SIZE)
+        return "MLA block_shape must be [1,4]";
     // A larger K tile chosen by tiling may still use the base tile in sparse scheduling.
     const auto maxBlockSize = BaseKTile(s.group);
     if (s.bs > maxBlockSize)

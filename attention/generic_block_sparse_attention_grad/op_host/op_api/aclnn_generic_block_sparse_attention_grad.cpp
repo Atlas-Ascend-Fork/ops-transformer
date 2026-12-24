@@ -594,11 +594,28 @@ aclnnStatus ValidateQsag(const std::array<const aclTensor*, 17>& inputs, const a
     cfg.right = right;
     cfg.residual = residual;
     cfg.consistent = consistent;
+    cfg.allowMla = true;
     qsag::ShapeInfo shape{};
     const auto error = qsag::Validate(tensors, cfg, ACL_FLOAT16, ACL_BF16, ACL_FLOAT, ACL_INT32, ACL_INT64, shape);
     if (!error.empty()) {
         OP_LOGE(ACLNN_ERR_PARAM_INVALID, "GenericBlockSparseAttentionGrad: %s", error.c_str());
         return ACLNN_ERR_PARAM_INVALID;
+    }
+    if (qsag::IsMla(shape.d, shape.dv)) {
+        const auto* key = inputs[1];
+        const auto* value = inputs[2];
+        if (key->GetStorageAddr() == nullptr || key->GetStorageAddr() != value->GetStorageAddr() ||
+            key->GetStorageOffset() != value->GetStorageOffset() || key->GetViewOffset() != value->GetViewOffset() ||
+            !qsag::HasMlaKvStrides(tensors[1].shape, key->GetViewStrides()) ||
+            !qsag::HasMlaKvStrides(tensors[1].shape, value->GetViewStrides())) {
+            OP_LOGE(ACLNN_ERR_PARAM_INVALID,
+                    "GenericBlockSparseAttentionGrad: MLA V must be the shared 512-element prefix of each K row.");
+            return ACLNN_ERR_PARAM_INVALID;
+        }
+        if (op::GetCurrentPlatformInfo().GetCurNpuArch() != NpuArch::DAV_2201) {
+            OP_LOGE(ACLNN_ERR_PARAM_INVALID, "GenericBlockSparseAttentionGrad: MLA requires arch22.");
+            return ACLNN_ERR_PARAM_INVALID;
+        }
     }
     return ACLNN_SUCCESS;
 }
@@ -650,8 +667,20 @@ aclnnStatus aclnnGenericBlockSparseAttentionGradGetWorkspaceSize(
     CHECK_RET(ret == ACLNN_SUCCESS, ret);
 
     auto queryC = l0op::Contiguous(query, uniqueExecutor.get());
+    const auto& queryShape = query->GetViewShape();
+    const auto& outShape = out->GetViewShape();
+    const bool isMla = layoutSparsePattern == 0 && qsag::IsMla(queryShape.GetDim(queryShape.GetDimNum() - 1),
+                                                               outShape.GetDim(outShape.GetDimNum() - 1));
     auto keyC = l0op::Contiguous(key, uniqueExecutor.get());
-    auto valueC = l0op::Contiguous(value, uniqueExecutor.get());
+    const aclTensor* valueC = nullptr;
+    if (isMla) {
+        valueC = uniqueExecutor->CreateView(value, value->GetViewShape(), value->GetStorageShape(),
+                                            value->GetViewStrides(), value->GetViewOffset());
+        CHECK_RET(valueC != nullptr, ACLNN_ERR_INNER_NULLPTR);
+        valueC->SetOriginalShape(value->GetViewShape());
+    } else {
+        valueC = l0op::Contiguous(value, uniqueExecutor.get());
+    }
     auto doutC = l0op::Contiguous(dout, uniqueExecutor.get());
     auto outC = l0op::Contiguous(out, uniqueExecutor.get());
     auto lseC = l0op::Contiguous(lse, uniqueExecutor.get());

@@ -31,8 +31,10 @@ public:
         const uint32_t rowStatsBytes = params.vectorRows * BLOCK_BYTES;
         const uint32_t probabilityBytes = params.vectorRows * params.kvTileSize * sizeof(T);
         const uint32_t indexBytes = AlignBytes(params.kvTileSize / params.blockSize * sizeof(int32_t));
-        const uint32_t inputRowBytes = TRANSFER_ROWS * MAX_HEAD_DIM * sizeof(T);
-        const uint32_t floatRowBytes = TRANSFER_ROWS * MAX_HEAD_DIM * sizeof(float);
+        const uint32_t rowWidth =
+            params.headDimAligned >= params.valueDimAligned ? params.headDimAligned : params.valueDimAligned;
+        const uint32_t inputRowBytes = TRANSFER_ROWS * rowWidth * sizeof(T);
+        const uint32_t floatRowBytes = TRANSFER_ROWS * rowWidth * sizeof(float);
         const uint32_t rowScratchBytes = 2 * inputRowBytes + 2 * floatRowBytes + TRANSFER_ROWS * BLOCK_BYTES;
         const uint32_t stagingBytes = params.transferElements * sizeof(float);
         constexpr uint32_t broadcastBytes = deterministic ? 0 : VEC_ROW_SEGMENT * sizeof(float);
@@ -79,7 +81,7 @@ public:
                           params);
             ZeroWorkspace(ctx.dKeyWorkspace, params.totalKvTokens * ctx.tiling->kvHeadNum * params.headDimAligned,
                           params);
-            ZeroWorkspace(ctx.dValueWorkspace, params.totalKvTokens * ctx.tiling->kvHeadNum * params.headDimAligned,
+            ZeroWorkspace(ctx.dValueWorkspace, params.totalKvTokens * ctx.tiling->kvHeadNum * params.valueDimAligned,
                           params);
         }
         const uint64_t totalRows = params.totalQueryTokens * ctx.tiling->qHeadNum;
@@ -87,26 +89,30 @@ public:
              row += ctx.tiling->cubeCoreNum * AIV_PER_CUBE * TRANSFER_ROWS) {
             const uint32_t rows = Min(TRANSFER_ROWS, totalRows - row);
             // The flattened row and Di follow the actual Q layout; LSE uses its own layout.
-            ReadRow(inputRowLocal_, ctx.attentionOut, row * params.headDim, rows, params);
-            ReadRow(dOutRowLocal_, ctx.dOut, row * params.headDim, rows, params);
-            Cast(floatRowLocal0_, inputRowLocal_, RoundMode::CAST_NONE, rows * params.headDimAligned);
-            Cast(floatRowLocal1_, dOutRowLocal_, RoundMode::CAST_NONE, rows * params.headDimAligned);
-            Mul(floatRowLocal0_, floatRowLocal0_, floatRowLocal1_, rows * params.headDimAligned);
+            ReadRow(inputRowLocal_, ctx.attentionOut, row * params.valueDim, rows, params.valueDim,
+                    params.valueDimAligned);
+            ReadRow(dOutRowLocal_, ctx.dOut, row * params.valueDim, rows, params.valueDim, params.valueDimAligned);
+            const uint32_t elements = rows * params.valueDimAligned;
+            Cast(floatRowLocal0_, inputRowLocal_, RoundMode::CAST_NONE, elements);
+            Cast(floatRowLocal1_, dOutRowLocal_, RoundMode::CAST_NONE, elements);
+            Mul(floatRowLocal0_, floatRowLocal0_, floatRowLocal1_, elements);
             if constexpr (deterministic) {
                 ReduceDiRowsDeterministic(rows, params);
             } else {
-                ReduceDiRows(rows, params);
+                ReduceDiRows(rows, params.valueDimAligned);
             }
             SetFlag<HardEvent::V_MTE3>(EVENT_ID0);
             WaitFlag<HardEvent::V_MTE3>(EVENT_ID0);
             DataCopy(ctx.di[row * FLOATS_PER_BLOCK], diPerRowLocal_, rows * FLOATS_PER_BLOCK);
+            if (params.valueDim != params.valueDimAligned) {
+                DataCopy(ctx.dOutPadded[row * params.valueDimAligned], dOutRowLocal_, elements);
+            }
             if (params.headDim != params.headDimAligned) {
-                DataCopy(ctx.dOutPadded[row * params.headDimAligned], dOutRowLocal_, rows * params.headDimAligned);
                 SetFlag<HardEvent::MTE3_V>(EVENT_ID0);
                 WaitFlag<HardEvent::MTE3_V>(EVENT_ID0);
                 SetFlag<HardEvent::MTE3_MTE2>(EVENT_ID0);
                 WaitFlag<HardEvent::MTE3_MTE2>(EVENT_ID0);
-                ReadRow(inputRowLocal_, ctx.query, row * params.headDim, rows, params);
+                ReadRow(inputRowLocal_, ctx.query, row * params.headDim, rows, params.headDim, params.headDimAligned);
                 SetFlag<HardEvent::V_MTE3>(EVENT_ID0);
                 WaitFlag<HardEvent::V_MTE3>(EVENT_ID0);
                 DataCopy(ctx.queryPadded[row * params.headDimAligned], inputRowLocal_, rows * params.headDimAligned);
@@ -125,11 +131,11 @@ public:
     {
         const QsagParams& params = ctx.params;
         PostTensor(ctx, ctx.dQuery, ctx.dQueryWorkspace, params.totalQueryTokens * ctx.tiling->qHeadNum,
-                   ctx.tiling->softmaxScale);
+                   ctx.tiling->softmaxScale, params.headDim, params.headDimAligned);
         PostTensor<deterministic>(ctx, ctx.dKey, ctx.dKeyWorkspace, params.totalKvTokens * ctx.tiling->kvHeadNum,
-                                  ctx.tiling->softmaxScale);
+                                  ctx.tiling->softmaxScale, params.headDim, params.headDimAligned);
         PostTensor<deterministic>(ctx, ctx.dValue, ctx.dValueWorkspace, params.totalKvTokens * ctx.tiling->kvHeadNum,
-                                  1.0f);
+                                  1.0f, params.valueDim, params.valueDimAligned);
     }
 
     __aicore__ inline void Gather(QsagContext<T, Tiling>& ctx, const TileTask& task)
@@ -222,6 +228,21 @@ public:
             DataCopy(ctx.probabilityGm[slot][offset], probabilityNd_, params.rowsPerAiv * params.kvTileSize);
             DataCopy(ctx.dsProbabilityGm[slot][offset], dsProbabilityNd_, params.rowsPerAiv * params.kvTileSize);
         }
+        if (params.splitProbability) {
+            // Preserve the part lost by the first cast. The Cube adds both products in FP32.
+            SetFlag<HardEvent::MTE3_V>(EVENT_ID0);
+            WaitFlag<HardEvent::MTE3_V>(EVENT_ID0);
+            const uint32_t rowElements = params.rowsPerAiv * params.kvTileSize;
+            for (uint32_t start = 0; start < rowElements; start += VEC_ROW_SEGMENT) {
+                WriteCastResidual(probabilityNd_[start], score_[start]);
+                WriteCastResidual(dsProbabilityNd_[start], grad_[start]);
+            }
+            SetFlag<HardEvent::V_MTE3>(EVENT_ID0);
+            WaitFlag<HardEvent::V_MTE3>(EVENT_ID0);
+            const uint32_t residualOffset = params.groupCapacity * params.kvTileSize + params.aivIndex * rowElements;
+            DataCopy(ctx.probabilityGm[slot][residualOffset], probabilityNd_, rowElements);
+            DataCopy(ctx.dsProbabilityGm[slot][residualOffset], dsProbabilityNd_, rowElements);
+        }
         CrossCoreSetFlag<2, PIPE_MTE3>(PROBABILITY_READY);
     }
 
@@ -256,7 +277,7 @@ public:
                 Min((deterministic ? 2 : 1) * params.transferElements / params.headDimAligned, end - row);
             DataCopy(gatherStaging0_, src[row * params.headDimAligned], rows * params.headDimAligned);
             if constexpr (!deterministic) {
-                DataCopy(gatherStaging1_, ctx.mm5[slot][row * params.headDimAligned], rows * params.headDimAligned);
+                DataCopy(gatherStaging1_, ctx.mm5[slot][row * params.valueDimAligned], rows * params.valueDimAligned);
             }
             SetFlag<HardEvent::MTE2_MTE3>(EVENT_ID0);
             WaitFlag<HardEvent::MTE2_MTE3>(EVENT_ID0);
@@ -269,19 +290,24 @@ public:
                 if constexpr (deterministic) {
                     offset += params.writerIndex * params.totalKvTokens * ctx.tiling->kvHeadNum * params.headDimAligned;
                 }
-                uint64_t stride = ctx.tiling->inputLayout == 1 ?
-                                      0 :
-                                      (ctx.tiling->kvHeadNum - 1) * params.headDimAligned * sizeof(float);
-                if (stride > MAX_FIXPIPE_STRIDE) {
+                const uint64_t kvHeadGap = ctx.tiling->inputLayout == 1 ? 0 : ctx.tiling->kvHeadNum - 1;
+                uint64_t keyGap = kvHeadGap * params.headDimAligned * sizeof(float);
+                uint64_t valueGap = kvHeadGap * params.valueDimAligned * sizeof(float);
+                if (keyGap > MAX_FIXPIPE_STRIDE || valueGap > MAX_FIXPIPE_STRIDE) {
                     run = 1;
-                    stride = 0;
+                    keyGap = 0;
+                    valueGap = 0;
                 }
                 DataCopyExtParams copyParams{static_cast<uint16_t>(run),
                                              static_cast<uint32_t>(params.headDimAligned * sizeof(float)), 0,
-                                             static_cast<uint32_t>(stride), 0};
+                                             static_cast<uint32_t>(keyGap), 0};
                 DataCopyPad(dst[offset], gatherStaging0_[copied * params.headDimAligned], copyParams);
                 if constexpr (!deterministic) {
-                    DataCopyPad(ctx.dValueWorkspace[offset], gatherStaging1_[copied * params.headDimAligned],
+                    const uint64_t valueOffset =
+                        Offset(ctx.tiling, task.kbase + token, task.kvHead, false, params.valueDimAligned);
+                    copyParams.blockLen = params.valueDimAligned * sizeof(float);
+                    copyParams.dstStride = static_cast<uint32_t>(valueGap);
+                    DataCopyPad(ctx.dValueWorkspace[valueOffset], gatherStaging1_[copied * params.valueDimAligned],
                                 copyParams);
                 }
                 copied += run;
@@ -347,6 +373,15 @@ public:
     }
 
 private:
+    __aicore__ inline void WriteCastResidual(LocalTensor<T> rounded, LocalTensor<float> original)
+    {
+        Cast(lseBroadcast_, rounded, RoundMode::CAST_NONE, VEC_ROW_SEGMENT);
+        PipeBarrier<PIPE_V>();
+        Sub(lseBroadcast_, original, lseBroadcast_, VEC_ROW_SEGMENT);
+        PipeBarrier<PIPE_V>();
+        Cast(rounded, lseBroadcast_, RoundMode::CAST_ROUND, VEC_ROW_SEGMENT);
+    }
+
     __aicore__ __attribute__((noinline)) void CenterSingleKeyGradient(QsagContext<T, Tiling>& ctx, const TileTask& task,
                                                                       uint32_t firstRow, uint32_t validRows,
                                                                       uint32_t kvWidth)
@@ -357,7 +392,7 @@ private:
                 task.tailStart :
                 static_cast<uint64_t>(ctx.filteredIndices.GetValue(task.sparseBase)) * params.blockSize;
         const uint64_t valueOffset = Offset(ctx.tiling, task.kbase + key, task.kvHead, false, params.headDim);
-        ReadRow(inputRowLocal_, ctx.value, valueOffset, 1, params);
+        ReadRow(inputRowLocal_, ctx.value, valueOffset, 1, params.headDim, params.headDimAligned);
         Cast(gatherStaging0_, inputRowLocal_, RoundMode::CAST_NONE, params.headDimAligned);
 
         const uint64_t skipped =
@@ -369,8 +404,8 @@ private:
             const uint32_t rows = Min(rowsPerBatch, validRows - row);
             const uint32_t stride = rows == 1 ? 0 : static_cast<uint32_t>(skipped);
             const uint64_t qOffset = Offset(ctx.tiling, task.token, task.head + firstRow + row, true, params.headDim);
-            ReadRow(inputRowLocal_, ctx.attentionOut, qOffset, rows, params, stride);
-            ReadRow(dOutRowLocal_, ctx.dOut, qOffset, rows, params, stride);
+            ReadRow(inputRowLocal_, ctx.attentionOut, qOffset, rows, params.headDim, params.headDimAligned, stride);
+            ReadRow(dOutRowLocal_, ctx.dOut, qOffset, rows, params.headDim, params.headDimAligned, stride);
             Cast(floatRowLocal0_, inputRowLocal_, RoundMode::CAST_NONE, rows * params.headDimAligned);
             Cast(floatRowLocal1_, dOutRowLocal_, RoundMode::CAST_NONE, rows * params.headDimAligned);
             PipeBarrier<PIPE_V>();
@@ -486,32 +521,40 @@ private:
                     const uint32_t position = row + copied;
                     uint32_t run = rows - copied;
                     const uint64_t token = ResolveRun(params, task, indexSlot, position, run);
-                    const uint64_t offset = Offset(ctx.tiling, task.kbase + token, task.kvHead, false, params.headDim);
-                    uint64_t stride =
-                        ctx.tiling->inputLayout == 1 ? 0 : (ctx.tiling->kvHeadNum - 1) * params.headDim * sizeof(T);
-                    if (stride > MAX_FIXPIPE_STRIDE) {
+                    const uint64_t tokenRows = ctx.tiling->inputLayout == 1 ? 1 : ctx.tiling->kvHeadNum;
+                    uint64_t keyGap = (tokenRows * params.headDim - params.headDim) * sizeof(T);
+                    uint64_t valueGap = (tokenRows * params.valueInputRowPitch - params.valueDim) * sizeof(T);
+                    if (keyGap > MAX_FIXPIPE_STRIDE || valueGap > MAX_FIXPIPE_STRIDE) {
                         run = 1;
-                        stride = 0;
+                        keyGap = 0;
+                        valueGap = 0;
                     }
+                    const uint64_t keyOffset =
+                        Offset(ctx.tiling, task.kbase + token, task.kvHead, false, params.headDim);
+                    const uint64_t valueOffset =
+                        Offset(ctx.tiling, task.kbase + token, task.kvHead, false, params.valueInputRowPitch);
                     DataCopyExtParams copyParams{static_cast<uint16_t>(run),
                                                  static_cast<uint32_t>(params.headDim * sizeof(T)),
-                                                 static_cast<uint32_t>(stride), 0, 0};
+                                                 static_cast<uint32_t>(keyGap), 0, 0};
                     DataCopyPadExtParams<T> pad{true, 0, static_cast<uint8_t>(params.headDimAligned - params.headDim),
                                                 static_cast<T>(0)};
-                    DataCopyPad(gatherKey[copied * params.headDimAligned], ctx.key[offset], copyParams, pad);
-                    DataCopyPad(gatherValue[copied * params.headDimAligned], ctx.value[offset], copyParams, pad);
+                    DataCopyPad(gatherKey[copied * params.headDimAligned], ctx.key[keyOffset], copyParams, pad);
+                    copyParams.blockLen = params.valueDim * sizeof(T);
+                    copyParams.srcStride = static_cast<uint32_t>(valueGap);
+                    pad.rightPadding = static_cast<uint8_t>(params.valueDimAligned - params.valueDim);
+                    DataCopyPad(gatherValue[copied * params.valueDimAligned], ctx.value[valueOffset], copyParams, pad);
                     copied += run;
                 }
                 SetFlag<HardEvent::MTE2_MTE3>(EVENT_ID0);
                 WaitFlag<HardEvent::MTE2_MTE3>(EVENT_ID0);
             } else {
                 Duplicate(gatherKey, static_cast<T>(0), rows * params.headDimAligned);
-                Duplicate(gatherValue, static_cast<T>(0), rows * params.headDimAligned);
+                Duplicate(gatherValue, static_cast<T>(0), rows * params.valueDimAligned);
                 SetFlag<HardEvent::V_MTE3>(EVENT_ID0);
                 WaitFlag<HardEvent::V_MTE3>(EVENT_ID0);
             }
             DataCopy(ctx.selectedKey[slot][row * params.headDimAligned], gatherKey, rows * params.headDimAligned);
-            DataCopy(ctx.selectedValue[slot][row * params.headDimAligned], gatherValue, rows * params.headDimAligned);
+            DataCopy(ctx.selectedValue[slot][row * params.valueDimAligned], gatherValue, rows * params.valueDimAligned);
             SetFlag<HardEvent::MTE3_V>(EVENT_ID0);
             WaitFlag<HardEvent::MTE3_V>(EVENT_ID0);
             SetFlag<HardEvent::MTE3_MTE2>(EVENT_ID0);
@@ -521,15 +564,14 @@ private:
     }
 
     __aicore__ inline void ReadRow(LocalTensor<T> dst, GlobalTensor<T> src, uint64_t offset, uint32_t rows,
-                                   const QsagParams& params, uint32_t stride = 0)
+                                   uint32_t width, uint32_t alignedWidth, uint32_t stride = 0)
     {
         SetFlag<HardEvent::V_MTE2>(EVENT_ID0);
         WaitFlag<HardEvent::V_MTE2>(EVENT_ID0);
-        DataCopyExtParams copyParams{static_cast<uint16_t>(rows), static_cast<uint32_t>(params.headDim * sizeof(T)),
-                                     stride, 0, 0};
+        DataCopyExtParams copyParams{static_cast<uint16_t>(rows), static_cast<uint32_t>(width * sizeof(T)), stride, 0,
+                                     0};
         DataCopyPad(dst, src[offset], copyParams,
-                    DataCopyPadExtParams<T>{true, 0, static_cast<uint8_t>(params.headDimAligned - params.headDim),
-                                            static_cast<T>(0)});
+                    DataCopyPadExtParams<T>{true, 0, static_cast<uint8_t>(alignedWidth - width), static_cast<T>(0)});
         SetFlag<HardEvent::MTE2_V>(EVENT_ID0);
         WaitFlag<HardEvent::MTE2_V>(EVENT_ID0);
     }
@@ -551,17 +593,17 @@ private:
     }
 
     // di = sum(out .* dout)：PFA MsdRowSum 树归约范式（910B 2D repeat 的 repStride 为 32B block）。
-    __aicore__ inline void ReduceDiRows(uint32_t rows, const QsagParams& params)
+    __aicore__ inline void ReduceDiRows(uint32_t rows, uint32_t alignedWidth)
     {
-        uint32_t blockCount = params.headDimAligned / FLOATS_PER_BLOCK;
-        const uint32_t remain = params.headDimAligned % FLOATS_PER_BLOCK;
+        uint32_t blockCount = alignedWidth / FLOATS_PER_BLOCK;
+        const uint32_t remain = alignedWidth % FLOATS_PER_BLOCK;
         BinaryRepeatParams repeatParams;
         repeatParams.src0BlkStride = 1;
         repeatParams.src1BlkStride = 1;
         repeatParams.dstBlkStride = 1;
-        repeatParams.src0RepStride = params.headDimAligned / FLOATS_PER_BLOCK;
-        repeatParams.src1RepStride = params.headDimAligned / FLOATS_PER_BLOCK;
-        repeatParams.dstRepStride = params.headDimAligned / FLOATS_PER_BLOCK;
+        repeatParams.src0RepStride = alignedWidth / FLOATS_PER_BLOCK;
+        repeatParams.src1RepStride = alignedWidth / FLOATS_PER_BLOCK;
+        repeatParams.dstRepStride = alignedWidth / FLOATS_PER_BLOCK;
         // 尾块折入：非 8 的整数倍时把最后一段加到第 0 块。
         if (blockCount > 0 && remain > 0) {
             Add(floatRowLocal0_, floatRowLocal0_, floatRowLocal0_[blockCount * FLOATS_PER_BLOCK], remain, rows,
@@ -578,8 +620,8 @@ private:
         // dav_c220 的 dstRepStride 单位为元素、srcRepStride 单位为 32B 块：
         // 每行结果落到 diPerRowLocal_ 的第 r 个 32B 块。
         WholeReduceSum(diPerRowLocal_, floatRowLocal0_,
-                       (params.headDimAligned < FLOATS_PER_BLOCK) ? params.headDimAligned : FLOATS_PER_BLOCK, rows,
-                       FLOATS_PER_BLOCK, 1, params.headDimAligned / FLOATS_PER_BLOCK);
+                       (alignedWidth < FLOATS_PER_BLOCK) ? alignedWidth : FLOATS_PER_BLOCK, rows, FLOATS_PER_BLOCK, 1,
+                       alignedWidth / FLOATS_PER_BLOCK);
     }
 
     // Keep a full FP32 vector for the final sum. Folding to eight lanes first can amplify
@@ -628,6 +670,11 @@ private:
         for (uint32_t slot = 0; slot < SLOT_COUNT; ++slot) {
             DataCopy(ctx.probabilityGm[slot][rowOffset * params.kvTileSize], zeroT, paddingLength);
             DataCopy(ctx.dsProbabilityGm[slot][rowOffset * params.kvTileSize], zeroT, paddingLength);
+            if (params.splitProbability) {
+                const uint32_t residualOffset = (params.groupCapacity + rowOffset) * params.kvTileSize;
+                DataCopy(ctx.probabilityGm[slot][residualOffset], zeroT, paddingLength);
+                DataCopy(ctx.dsProbabilityGm[slot][residualOffset], zeroT, paddingLength);
+            }
         }
         SetFlag<HardEvent::MTE3_V>(EVENT_ID0);
         WaitFlag<HardEvent::MTE3_V>(EVENT_ID0);
@@ -663,28 +710,28 @@ private:
 
     template <bool reduceKv = false>
     __aicore__ inline void PostTensor(QsagContext<T, Tiling>& ctx, GlobalTensor<T> output, GlobalTensor<float> source,
-                                      uint64_t rows, float scale)
+                                      uint64_t rows, float scale, uint32_t width, uint32_t alignedWidth)
     {
         const QsagParams& params = ctx.params;
         // Use the full conversion buffer for private KV reduction.
-        const uint32_t rowsPerBatch = reduceKv ? TRANSFER_ROWS * MAX_HEAD_DIM / params.headDimAligned : TRANSFER_ROWS;
+        const uint32_t rowsPerBatch = reduceKv ? TRANSFER_ROWS * MAX_HEAD_DIM / alignedWidth : TRANSFER_ROWS;
         for (uint64_t row = params.globalAivIndex * rowsPerBatch; row < rows;
              row += ctx.tiling->cubeCoreNum * AIV_PER_CUBE * rowsPerBatch) {
             const uint32_t batchRows = Min(rowsPerBatch, rows - row);
             auto& acc = reduceKv ? gatherStaging0_ : floatRowLocal0_;
             if constexpr (reduceKv) {
-                ReduceKv(ctx, source, rows, row, batchRows * params.headDimAligned);
+                ReduceKv(ctx, source, rows, row, batchRows * alignedWidth);
             } else {
-                DataCopy(acc, source[row * params.headDimAligned], batchRows * params.headDimAligned);
+                DataCopy(acc, source[row * alignedWidth], batchRows * alignedWidth);
                 SetFlag<HardEvent::MTE2_V>(EVENT_ID0);
                 WaitFlag<HardEvent::MTE2_V>(EVENT_ID0);
             }
-            Muls(acc, acc, scale, batchRows * params.headDimAligned);
+            Muls(acc, acc, scale, batchRows * alignedWidth);
             if constexpr (deterministic) {
                 SetFlag<HardEvent::MTE3_V>(EVENT_ID0);
                 WaitFlag<HardEvent::MTE3_V>(EVENT_ID0);
             }
-            Cast(inputRowLocal_, acc, RoundMode::CAST_ROUND, batchRows * params.headDimAligned);
+            Cast(inputRowLocal_, acc, RoundMode::CAST_ROUND, batchRows * alignedWidth);
             if constexpr (deterministic) {
                 // The next load can reuse the FP32 buffer while MTE3 stores the converted rows.
                 SetFlag<HardEvent::V_MTE2>(EVENT_ID0);
@@ -692,9 +739,9 @@ private:
             }
             SetFlag<HardEvent::V_MTE3>(EVENT_ID0);
             WaitFlag<HardEvent::V_MTE3>(EVENT_ID0);
-            DataCopyExtParams copyParams{static_cast<uint16_t>(batchRows),
-                                         static_cast<uint32_t>(params.headDim * sizeof(T)), 0, 0, 0};
-            DataCopyPad(output[row * params.headDim], inputRowLocal_, copyParams);
+            DataCopyExtParams copyParams{static_cast<uint16_t>(batchRows), static_cast<uint32_t>(width * sizeof(T)), 0,
+                                         0, 0};
+            DataCopyPad(output[row * width], inputRowLocal_, copyParams);
             if constexpr (!deterministic) {
                 SetFlag<HardEvent::MTE3_V>(EVENT_ID0);
                 WaitFlag<HardEvent::MTE3_V>(EVENT_ID0);

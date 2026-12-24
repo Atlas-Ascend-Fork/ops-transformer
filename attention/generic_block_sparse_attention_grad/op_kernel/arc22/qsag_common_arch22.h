@@ -86,6 +86,9 @@ struct QsagParams {
     uint32_t cubeCoreNum = 0;
     uint32_t headDim = 0;
     uint32_t headDimAligned = 0;
+    uint32_t valueDim = 0;
+    uint32_t valueDimAligned = 0;
+    uint32_t valueInputRowPitch = 0;
     uint32_t kvTileSize = 0;
     uint32_t groupRows = 0;
     uint32_t rowsPerAiv = 0;
@@ -100,6 +103,7 @@ struct QsagParams {
     uint32_t blockSize = 0;
     uint32_t blockShift = 0;
     bool powerOfTwoBlock = false;
+    bool splitProbability = false;
 };
 
 // GM 上的全部输入/输出/workspace 视图，cube 与 vector 引擎共享。

@@ -33,9 +33,11 @@ class Kernel {
 public:
     __aicore__ inline void Run(GM_ADDR query, GM_ADDR key, GM_ADDR value, GM_ADDR dout, GM_ADDR out, GM_ADDR lse,
                                GM_ADDR indices, GM_ADDR counts, GM_ADDR cuQ, GM_ADDR cuK, GM_ADDR usedQ, GM_ADDR usedK,
-                               GM_ADDR dq, GM_ADDR dk, GM_ADDR dv, GM_ADDR workspace, const Tiling* tiling, TPipe* pipe)
+                               GM_ADDR dq, GM_ADDR dk, GM_ADDR dv, GM_ADDR workspace, const Tiling* tiling, TPipe* pipe,
+                               uint32_t valueDim = 0, uint32_t valueDimAligned = 0, uint32_t valueInputRowPitch = 0,
+                               uint32_t transferElements = 0)
     {
-        InitParams(tiling);
+        InitParams(tiling, valueDim, valueDimAligned, valueInputRowPitch, transferElements);
         InitGlobalTensors(query, key, value, dout, out, lse, indices, counts, cuQ, cuK, usedQ, usedK, dq, dk, dv,
                           workspace);
 
@@ -185,7 +187,8 @@ private:
         bool valid = false;
     };
 
-    __aicore__ inline void InitParams(const Tiling* tiling)
+    __aicore__ inline void InitParams(const Tiling* tiling, uint32_t valueDim, uint32_t valueDimAligned,
+                                      uint32_t valueInputRowPitch, uint32_t transferElements)
     {
         context_.tiling = tiling;
         QsagParams& params = context_.params;
@@ -198,6 +201,10 @@ private:
         params.powerOfTwoBlock = (1U << params.blockShift) == params.blockSize;
         params.headDim = static_cast<uint32_t>(tiling->headDim);
         params.headDimAligned = static_cast<uint32_t>(tiling->headDimAlign);
+        params.splitProbability = valueDim != 0;
+        params.valueDim = valueDim == 0 ? params.headDim : valueDim;
+        params.valueDimAligned = valueDimAligned == 0 ? params.headDimAligned : valueDimAligned;
+        params.valueInputRowPitch = valueInputRowPitch == 0 ? params.headDim : valueInputRowPitch;
         params.kvTileSize = static_cast<uint32_t>(tiling->kTile);
         params.groupRows = static_cast<uint32_t>(tiling->qGroup);
         params.rowsPerAiv = (params.groupRows + AIV_PER_CUBE - 1) / AIV_PER_CUBE;
@@ -207,9 +214,14 @@ private:
         // 只保留本 AIV 实际持有的 padded Q 行；释放的 UB 在 G<=64 时容纳
         // 半 tile 的 FP32 dK/dV staging。上限与原有分档保持一致兜底。
         params.vectorRows = Min(params.rowCapacityPerAiv, MAX_GROUP_ROWS / AIV_PER_CUBE);
-        params.dCache = static_cast<uint32_t>(Min(params.dTile, params.headDimAligned));
+        params.dCache = static_cast<uint32_t>(Min(params.dTile, params.valueDimAligned));
         params.queryBufferSlots = static_cast<uint32_t>(tiling->qDoSlots);
-        params.transferElements = params.groupRows <= 64 ? 16384 : params.groupRows <= LARGE_GROUP_LIMIT ? 8192 : 2048;
+        params.transferElements = transferElements;
+        if (params.transferElements == 0) {
+            params.transferElements = params.groupRows <= 64                ? 16384 :
+                                      params.groupRows <= LARGE_GROUP_LIMIT ? 8192 :
+                                                                              2048;
+        }
         // Two result slots overlap MM4/MM5 with Scatter for short D or larger sparse blocks.
         // Long D with small blocks keeps one in-flight result to avoid Scatter pressure.
         params.resultSlots =
@@ -275,11 +287,14 @@ private:
         context_.dKeyWorkspace.SetGlobalBuffer((__gm__ float*)(workspace + tiling->dkOffset));
         context_.dValueWorkspace.SetGlobalBuffer((__gm__ float*)(workspace + tiling->dvOffset));
         for (uint32_t slot = 0; slot < SLOT_COUNT; ++slot) {
-            const uint64_t offset = (params.coreIndex * SLOT_COUNT + slot) * params.kvTileSize * params.headDimAligned;
-            context_.selectedKey[slot].SetGlobalBuffer((__gm__ T*)(workspace + tiling->selectedKOffset) + offset);
-            context_.selectedValue[slot].SetGlobalBuffer((__gm__ T*)(workspace + tiling->selectedVOffset) + offset);
-            context_.mm4[slot].SetGlobalBuffer((__gm__ float*)(workspace + tiling->mm4Offset) + offset);
-            context_.mm5[slot].SetGlobalBuffer((__gm__ float*)(workspace + tiling->mm5Offset) + offset);
+            const uint64_t rows = (params.coreIndex * SLOT_COUNT + slot) * params.kvTileSize;
+            const uint64_t keyOffset = rows * params.headDimAligned;
+            const uint64_t valueOffset = rows * params.valueDimAligned;
+            context_.selectedKey[slot].SetGlobalBuffer((__gm__ T*)(workspace + tiling->selectedKOffset) + keyOffset);
+            context_.selectedValue[slot].SetGlobalBuffer((__gm__ T*)(workspace + tiling->selectedVOffset) +
+                                                         valueOffset);
+            context_.mm4[slot].SetGlobalBuffer((__gm__ float*)(workspace + tiling->mm4Offset) + keyOffset);
+            context_.mm5[slot].SetGlobalBuffer((__gm__ float*)(workspace + tiling->mm5Offset) + valueOffset);
         }
         context_.queryPadded.SetGlobalBuffer((__gm__ T*)(workspace + tiling->qPadOffset));
         context_.dOutPadded.SetGlobalBuffer((__gm__ T*)(workspace + tiling->dOPadOffset));
@@ -288,9 +303,11 @@ private:
             const uint64_t offset = (params.coreIndex * SLOT_COUNT + slot) * params.groupCapacity * params.kvTileSize;
             context_.scoreGm[slot].SetGlobalBuffer((__gm__ float*)(workspace + tiling->scoreGmOffset) + offset);
             context_.gradGm[slot].SetGlobalBuffer((__gm__ float*)(workspace + tiling->gradGmOffset) + offset);
-            context_.probabilityGm[slot].SetGlobalBuffer((__gm__ T*)(workspace + tiling->probabilityGmOffset) + offset);
+            const uint64_t probabilityOffset = offset * (params.splitProbability ? 2 : 1);
+            context_.probabilityGm[slot].SetGlobalBuffer((__gm__ T*)(workspace + tiling->probabilityGmOffset) +
+                                                         probabilityOffset);
             context_.dsProbabilityGm[slot].SetGlobalBuffer((__gm__ T*)(workspace + tiling->dsProbabilityGmOffset) +
-                                                           offset);
+                                                           probabilityOffset);
         }
     }
 

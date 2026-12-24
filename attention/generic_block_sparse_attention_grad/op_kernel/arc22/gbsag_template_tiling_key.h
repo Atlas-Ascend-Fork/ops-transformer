@@ -13,20 +13,22 @@
 
 #include "ascendc/host_api/tiling/template_argument.h"
 
-// Keep ordinary kernels ahead of deterministic ones. QSA reads its layout from tiling data.
+// Keep ordinary kernels ahead of deterministic ones. QSA uses Q_LAYOUT=1 for MLA and reads the tensor layout from
+// tiling data.
 ASCENDC_TPL_ARGS_DECL(GenericBlockSparseAttentionGrad, ASCENDC_TPL_BOOL_DECL(DETERMINISTIC, 0, 1),
                       ASCENDC_TPL_BOOL_DECL(KV_TO_Q, 0, 1), ASCENDC_TPL_BOOL_DECL(IS_BF16, 0, 1),
                       ASCENDC_TPL_UINT_DECL(Q_LAYOUT, ASCENDC_TPL_2_BW, ASCENDC_TPL_UI_LIST, 0, 1, 2));
 
-#define GBSAG_QSA_SEL(det) \
+#define GBSAG_QSA_SEL(det, mla) \
     ASCENDC_TPL_ARGS_SEL(ASCENDC_TPL_BOOL_SEL(DETERMINISTIC, det), ASCENDC_TPL_BOOL_SEL(KV_TO_Q, 0), \
-                         ASCENDC_TPL_BOOL_SEL(IS_BF16, 1, 0), ASCENDC_TPL_UINT_SEL(Q_LAYOUT, ASCENDC_TPL_UI_LIST, 0))
+                         ASCENDC_TPL_BOOL_SEL(IS_BF16, 1, 0), \
+                         ASCENDC_TPL_UINT_SEL(Q_LAYOUT, ASCENDC_TPL_UI_LIST, mla))
 #define GBSAG_MSA_SEL(det) \
     ASCENDC_TPL_ARGS_SEL(ASCENDC_TPL_BOOL_SEL(DETERMINISTIC, det), ASCENDC_TPL_BOOL_SEL(KV_TO_Q, 1), \
                          ASCENDC_TPL_BOOL_SEL(IS_BF16, 0, 1), \
                          ASCENDC_TPL_UINT_SEL(Q_LAYOUT, ASCENDC_TPL_UI_LIST, 0, 1, 2))
 
-ASCENDC_TPL_SEL(GBSAG_QSA_SEL(0), GBSAG_MSA_SEL(0), GBSAG_QSA_SEL(1), GBSAG_MSA_SEL(1));
+ASCENDC_TPL_SEL(GBSAG_QSA_SEL(0, 0), GBSAG_QSA_SEL(0, 1), GBSAG_MSA_SEL(0), GBSAG_QSA_SEL(1, 0), GBSAG_MSA_SEL(1));
 
 #undef GBSAG_MSA_SEL
 #undef GBSAG_QSA_SEL

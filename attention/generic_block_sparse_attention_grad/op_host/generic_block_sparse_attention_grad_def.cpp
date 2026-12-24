@@ -28,11 +28,13 @@ public:
         this->Input("key")
             .ParamType(REQUIRED)
             .DataType({ge::DT_FLOAT16, ge::DT_BF16})
-            .FormatList({ge::FORMAT_ND});
+            .FormatList({ge::FORMAT_ND})
+            .IgnoreContiguous();
         this->Input("value")
             .ParamType(REQUIRED)
             .DataType({ge::DT_FLOAT16, ge::DT_BF16})
-            .FormatList({ge::FORMAT_ND});
+            .FormatList({ge::FORMAT_ND})
+            .IgnoreContiguous();
         this->Input("dout")
             .ParamType(REQUIRED)
             .DataType({ge::DT_FLOAT16, ge::DT_BF16})
