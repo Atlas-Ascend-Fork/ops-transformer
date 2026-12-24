@@ -62,12 +62,13 @@ private:
     static constexpr uint32_t BUFFER_SIZE_BYTE_2K = 2048;
     static constexpr uint32_t BUFFER_SIZE_BYTE_4K = 4096;
     static constexpr uint32_t BUFFER_SIZE_BYTE_16K = 16384;
+    static constexpr uint32_t FD_SUM_MAX_BUF_BYTES = BUFFER_SIZE_BYTE_4K + BUFFER_SIZE_BYTE_2K;
 
     static constexpr uint32_t BLOCK_ELEMENT_NUM = BYTE_BLOCK / sizeof(T); // 32/4=8
     static constexpr uint32_t FP32_REPEAT_ELEMENT_NUM = REPEAT_BLOCK_BYTE / sizeof(float);
 
     static constexpr float FLOAT_INF = 3e+99;
-    uint32_t preLoadNum = 2U;
+    static constexpr uint32_t MAX_PRELOAD_NUM = 2U;
     uint32_t dSizeV_Align;
     static constexpr bool attenMaskFlag = hasAtten;
     using ConstInfoX = ConstInfo_t;
@@ -111,15 +112,15 @@ protected:
 
 private:
     // ================================FD Local Buffer区====================================
-    TBuf<> fdSumBuf1;    // 1.5k: 16*24*4
-    TBuf<> fdSumBuf2;    // 1.5k: 16*24*4
-    TBuf<> fdMaxBuf1;    // 1.5k: 16*24*4
-    TBuf<> fdMaxBuf2;    // 1.5k: 16*24*4
-    TBuf<> fdLseExpBuf;  // 1.5k: 16*24*4
-    TBuf<> fdMm2ResBuf1; // 32k: 16*512*4
-    TBuf<> fdMm2ResBuf2; // 32k: 16*512*4
-    TBuf<> fdReduceBuf;  // 32k: 16*512*4
-    TBuf<> fdOutputBuf;  // 32k: 16*512*4
+    TBuf<> fdSumBuf1;
+    TBuf<> fdSumBuf2;
+    TBuf<> fdMaxBuf1;
+    TBuf<> fdMaxBuf2;
+    TBuf<> fdLseExpBuf;
+    TBuf<> fdMm2ResBuf1;
+    TBuf<> fdMm2ResBuf2;
+    TBuf<> fdReduceBuf;
+    TBuf<> fdOutputBuf;
     TBuf<> fdSinkCopyInBuf;
     TBuf<> fdSinkValueBuf;
     TBuf<> fdSinkExpBuf;
@@ -128,6 +129,19 @@ private:
     TBuf<> fdLseMaxUbBuf1;
     TBuf<> fdLseMaxUbBuf2;
     TBuf<> fdLseUbBuf;
+
+    static __aicore__ inline constexpr uint32_t GetFdSafeRows(uint32_t splitCount)
+    {
+        if (splitCount == 0U) {
+            return 0U;
+        }
+        if (splitCount <= FD_SUM_MAX_BUF_BYTES / REPEAT_BLOCK_BYTE) {
+            return REPEAT_BLOCK_BYTE / BYTE_BLOCK;
+        }
+        // 尾批也会从最后一个分片的起点加载完整的 256 B，剩余空间由前面的分片平分。
+        constexpr uint32_t availableBlocks = (FD_SUM_MAX_BUF_BYTES - REPEAT_BLOCK_BYTE) / BYTE_BLOCK;
+        return availableBlocks / (splitCount - 1U);
+    }
 
 public:
     __aicore__ inline FiaBlockVecFlashDecode(ConstInfoX& constInfo)
@@ -163,13 +177,12 @@ public:
         if ASCEND_IS_AIV {
             pipe->Reset();
             // InQue, DB, SYNC_LSE_MAX_SUM_BUF1_FLAG SYNC_LSE_MAX_SUM_BUF2_FLAG
-            pipe->InitBuffer(fdSumBuf1, BUFFER_SIZE_BYTE_4K + BUFFER_SIZE_BYTE_2K);
-
-            pipe->InitBuffer(fdSumBuf2, BUFFER_SIZE_BYTE_4K + BUFFER_SIZE_BYTE_2K);
-            pipe->InitBuffer(fdMaxBuf1, BUFFER_SIZE_BYTE_4K + BUFFER_SIZE_BYTE_2K);
-            pipe->InitBuffer(fdMaxBuf2, BUFFER_SIZE_BYTE_4K + BUFFER_SIZE_BYTE_2K);
+            pipe->InitBuffer(fdSumBuf1, FD_SUM_MAX_BUF_BYTES);
+            pipe->InitBuffer(fdSumBuf2, FD_SUM_MAX_BUF_BYTES);
+            pipe->InitBuffer(fdMaxBuf1, FD_SUM_MAX_BUF_BYTES);
+            pipe->InitBuffer(fdMaxBuf2, FD_SUM_MAX_BUF_BYTES);
             // TmpBuf
-            pipe->InitBuffer(fdLseExpBuf, BUFFER_SIZE_BYTE_4K + BUFFER_SIZE_BYTE_2K);
+            pipe->InitBuffer(fdLseExpBuf, FD_SUM_MAX_BUF_BYTES);
             // InQue, DB, SYNC_MM2RES_BUF1_FLAG SYNC_MM2RES_BUF2_FLAG
             pipe->InitBuffer(fdMm2ResBuf1, BUFFER_SIZE_BYTE_16K);
             pipe->InitBuffer(fdMm2ResBuf2, BUFFER_SIZE_BYTE_16K);
@@ -413,13 +426,13 @@ protected:
 
 public:
     __aicore__ inline void LoadLseAndPreloadData(uint32_t startRow, uint32_t actualGSplitSize, uint64_t taskOffset,
-                                                 uint32_t reduceMLoop, uint32_t reduceGlobaLoop)
+                                                 uint32_t reduceMLoop, uint32_t reduceGlobaLoop, uint32_t preLoadCount)
     {
         WaitFlag<AscendC::HardEvent::V_MTE2>(SYNC_LSE_MAX_SUM_BUF1_FLAG + (reduceMLoop & 1));
         CopyLseIn(startRow, actualGSplitSize, taskOffset, reduceMLoop);
         SetFlag<AscendC::HardEvent::MTE2_V>(SYNC_LSE_MAX_SUM_BUF1_FLAG + (reduceMLoop & 1));
         WaitFlag<AscendC::HardEvent::MTE2_V>(SYNC_LSE_MAX_SUM_BUF1_FLAG + (reduceMLoop & 1));
-        for (uint32_t preLoadIdx = 0; preLoadIdx < preLoadNum; ++preLoadIdx) {
+        for (uint32_t preLoadIdx = 0; preLoadIdx < preLoadCount; ++preLoadIdx) {
             LocalTensor<T> mm2Res =
                 ((reduceGlobaLoop + preLoadIdx) & 1) == 0 ? fdMm2ResBuf1.Get<T>() : fdMm2ResBuf2.Get<T>();
             WaitFlag<AscendC::HardEvent::V_MTE2>(SYNC_MM2RES_BUF1_FLAG + ((reduceGlobaLoop + preLoadIdx) & 1));
@@ -460,6 +473,7 @@ public:
                 DataCopySoftmaxLseBNSDArch35<T, ConstInfoX>(softmaxLseGm, maxLseUb, bN2Offset, mOffset,
                                                             actualGSplitSize, constInfo, qActSeqLens);
             }
+            SetFlag<HardEvent::MTE3_V>(SYNC_LSEOUTPUT_BUF_FLAG);
         }
     }
 
@@ -468,16 +482,15 @@ public:
         if (!fd.fdCoreEnable) {
             return;
         }
-        uint32_t fdBalanceMBaseSize = 8U;
-        uint32_t fdBalanceMSplitNum = (fd.mLen + fdBalanceMBaseSize - 1) / fdBalanceMBaseSize;
-        uint32_t fdBalanceMTailSize =
-            (fd.mLen % fdBalanceMBaseSize == 0) ? fdBalanceMBaseSize : fd.mLen % fdBalanceMBaseSize;
+        const uint32_t rowsPerBatch = GetFdSafeRows(fd.fdS2SplitNum);
+        if (rowsPerBatch == 0U) {
+            return;
+        }
+        const uint32_t preLoadCount = AttentionCommon::Min(MAX_PRELOAD_NUM, fd.fdS2SplitNum);
 
         uint32_t reduceGlobaLoop = 0;
         uint32_t reduceMLoop = 0;
 
-        uint32_t tmpFdS1gOuterMStart = 0;
-        uint32_t tmpFdS1gOuterMEnd = fdBalanceMSplitNum - 1;
         taskInfo.bIdx = fd.fdBN2Idx / constInfo.n2Size;
         taskInfo.n2Idx = fd.fdBN2Idx % constInfo.n2Size;
         taskInfo.gS1Idx = fd.fdMIdx * s1BaseSize;
@@ -485,17 +498,16 @@ public:
         uint64_t combineTaskPrefixSum = fd.fdWorkspaceIdx;
         uint64_t taskOffset = combineTaskPrefixSum * s1BaseSize;
 
-        for (uint32_t fdS1gOuterMIdx = tmpFdS1gOuterMStart; fdS1gOuterMIdx <= tmpFdS1gOuterMEnd;
-             ++fdS1gOuterMIdx) { // 左闭右闭
-            uint32_t actualGSplitSize = fdBalanceMBaseSize;
-            if (fdS1gOuterMIdx == fdBalanceMSplitNum - 1) {
-                actualGSplitSize = fdBalanceMTailSize;
-            }
-            uint32_t startRow = fd.mStart + fdS1gOuterMIdx * fdBalanceMBaseSize;
+        for (uint32_t rowOffset = 0; rowOffset < fd.mLen; rowOffset += rowsPerBatch) {
+            const uint32_t actualGSplitSize = AttentionCommon::Min(rowsPerBatch, fd.mLen - rowOffset);
+            const uint32_t startRow = fd.mStart + rowOffset;
 
             LocalTensor<T> lseExp = fdLseExpBuf.Get<T>();
             LocalTensor<T> reduceOut = fdReduceBuf.Get<T>();
-            LoadLseAndPreloadData(startRow, actualGSplitSize, taskOffset, reduceMLoop, reduceGlobaLoop);
+            LoadLseAndPreloadData(startRow, actualGSplitSize, taskOffset, reduceMLoop, reduceGlobaLoop, preLoadCount);
+            if (constInfo.isSoftmaxLseEnable) {
+                WaitFlag<HardEvent::MTE3_V>(SYNC_LSEOUTPUT_BUF_FLAG);
+            }
             ComputeScaleValue(lseExp, actualGSplitSize, taskInfo.actualCombineLoopSize, reduceMLoop, startRow);
             CalcPreNextTokens();
             CopySoftmaxLseOutput(actualGSplitSize, startRow);
@@ -503,7 +515,7 @@ public:
 
             for (uint32_t i = 0; i < taskInfo.actualCombineLoopSize; ++i) {
                 LocalTensor<T> mm2Res = (reduceGlobaLoop & 1) == 0 ? fdMm2ResBuf1.Get<T>() : fdMm2ResBuf2.Get<T>();
-                if (i >= preLoadNum) {
+                if (i >= preLoadCount) {
                     WaitFlag<AscendC::HardEvent::V_MTE2>(SYNC_MM2RES_BUF1_FLAG + (reduceGlobaLoop & 1));
                     CopyAccumOutIn(mm2Res, i, taskOffset + startRow, actualGSplitSize);
                     SetFlag<AscendC::HardEvent::MTE2_V>(SYNC_MM2RES_BUF1_FLAG + (reduceGlobaLoop & 1));

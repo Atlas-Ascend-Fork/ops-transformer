@@ -79,13 +79,12 @@ private:
     static constexpr uint32_t BLOCK_ELEMENT_NUM = BYTE_BLOCK / sizeof(T); // 32/4=8
     static constexpr uint32_t FP32_BLOCK_ELEMENT_NUM = BYTE_BLOCK / sizeof(float);
 
-    // FD 每轮规约的行数（与 ReduceFd 里的 fdBalanceMBaseSize 同源）
+    // FD 每轮最多规约的行数
     static constexpr uint32_t FD_BALANCE_M_BASE = 8U;
     static constexpr uint32_t FP32_REPEAT_ELEMENT_NUM = REPEAT_BLOCK_BYTE / sizeof(float);
 
     // ================================UB Buffer 常量区====================================
-    // lse 槽沿用原 6,144B：每个 split = FD_BALANCE_M_BASE 行 × FP32_BLOCK_ELEMENT_NUM 个 float，
-    // 故 FD_SPLIT_MAX = 6,144 / 256 = 24
+    // 每轮处理满 8 行时，6KB 的 LSE 槽可容纳 24 份，更多分片时减小每轮行数。
     static constexpr uint32_t FD_SPLIT_MAX = 24U;
     // LSE max/sum 缓冲区：每个 256B，存储 FD_BALANCE_M_BASE 行的 LSE 值
     static constexpr uint32_t FD_LSE_MAX_UB_BUF_BYTES = FD_BALANCE_M_BASE * BYTE_BLOCK;
@@ -136,7 +135,7 @@ protected:
 
 private:
     // ================================FD Local Buffer区====================================
-    LocalTensor<T> fdSumBuf1_;          // FD_LSE_BUF_BYTES（24 splits × 8 行 × 8 float）
+    LocalTensor<T> fdSumBuf1_;          // FD_SUM_MAX_BUF_BYTES，每轮 8 行时可容纳 24 份
     LocalTensor<T> fdSumBuf2_;          // 同上（cntM 奇偶双缓冲）
     LocalTensor<T> fdMaxBuf1_;          // 同上
     LocalTensor<T> fdMaxBuf2_;          // 同上
@@ -149,6 +148,19 @@ private:
     LocalTensor<T> fdLseMaxUbBuf1_;
     LocalTensor<T> fdLseMaxUbBuf2_;
     LocalTensor<T> fdLseUbBuf_;
+
+    static __aicore__ inline constexpr uint32_t GetFdSafeRows(uint32_t splitCount)
+    {
+        if (splitCount == 0U) {
+            return 0U;
+        }
+        if (splitCount <= FD_SPLIT_MAX) {
+            return FD_BALANCE_M_BASE;
+        }
+        // 尾块也会从最后一份的起点加载完整的 256 B，剩余空间由前面的分片平分。
+        constexpr uint32_t availableBlocks = (FD_SUM_MAX_BUF_BYTES - REPEAT_BLOCK_BYTE) / BYTE_BLOCK;
+        return availableBlocks / (splitCount - 1U);
+    }
 
 public:
     __aicore__ inline FiaBlockVecFlashDecode(ConstInfo_t& constInfo, SeqLensTool<LAYOUT_T, SEQLEN_T>& qSeqLensTool,
@@ -431,16 +443,15 @@ public:
         if (!fd.fdCoreEnable) {
             return;
         }
-        constexpr uint32_t fdBalanceMBaseSize = FD_BALANCE_M_BASE;
-        uint32_t fdBalanceMSplitNum = (fd.mLen + fdBalanceMBaseSize - 1) / fdBalanceMBaseSize;
-        uint32_t fdBalanceMTailSize =
-            (fd.mLen % fdBalanceMBaseSize == 0) ? fdBalanceMBaseSize : fd.mLen % fdBalanceMBaseSize;
+        const uint32_t rowsPerBatch = GetFdSafeRows(fd.fdS2SplitNum);
+        if (rowsPerBatch == 0U) {
+            return;
+        }
+        const uint32_t preLoadCount = AttentionCommon::Min(preLoadNum_, fd.fdS2SplitNum);
 
         uint32_t reduceGlobaLoop = 0;
         uint32_t reduceMLoop = 0;
 
-        uint32_t tmpFdS1gOuterMStart = 0;
-        uint32_t tmpFdS1gOuterMEnd = fdBalanceMSplitNum - 1;
         if constexpr (DN_LAYOUT) {
             // 不合轴(BN1_S1): fdBN1Idx 语义为 bn1 = b*n1, K/V 按 n2 = n1/gSize 共享
             taskInfo_.bIdx = fd.fdBN1Idx / constInfo_.n1Size;
@@ -457,20 +468,16 @@ public:
         uint64_t combineTaskPrefixSum = fd.fdWorkspaceIdx;
         uint64_t taskOffset = combineTaskPrefixSum * mBaseSize;
 
-        for (uint32_t fdS1gOuterMIdx = tmpFdS1gOuterMStart; fdS1gOuterMIdx <= tmpFdS1gOuterMEnd;
-             fdS1gOuterMIdx++) { // 左闭右闭
-            uint32_t actualGSplitSize = fdBalanceMBaseSize;
-            if (fdS1gOuterMIdx == fdBalanceMSplitNum - 1) {
-                actualGSplitSize = fdBalanceMTailSize;
-            }
-            uint32_t startRow = fd.mStart + fdS1gOuterMIdx * fdBalanceMBaseSize;
+        for (uint32_t rowOffset = 0; rowOffset < fd.mLen; rowOffset += rowsPerBatch) {
+            const uint32_t actualGSplitSize = AttentionCommon::Min(rowsPerBatch, fd.mLen - rowOffset);
+            const uint32_t startRow = fd.mStart + rowOffset;
 
             LocalTensor<T> lseExp = fdLseExpBuf_;
             LocalTensor<T> reduceOut = fdReduceBuf_;
             Mutex::Lock<PIPE_MTE2>(SYNC_LSE_MAX_SUM_BUF1_FLAG + (reduceMLoop & 1));
             CopyLseIn(startRow, actualGSplitSize, taskOffset, reduceMLoop);
             Mutex::Unlock<PIPE_MTE2>(SYNC_LSE_MAX_SUM_BUF1_FLAG + (reduceMLoop & 1));
-            for (uint32_t preLoadIdx = 0; preLoadIdx < preLoadNum_; preLoadIdx++) {
+            for (uint32_t preLoadIdx = 0; preLoadIdx < preLoadCount; ++preLoadIdx) {
                 LocalTensor<T> mm2Res = (((reduceGlobaLoop + preLoadIdx) & 1) == 0) ? fdMm2ResBuf1_ : fdMm2ResBuf2_;
                 Mutex::Lock<PIPE_MTE2>(SYNC_MM2RES_BUF1_FLAG + ((reduceGlobaLoop + preLoadIdx) & 1));
                 CopyAccumOutIn(mm2Res, preLoadIdx, taskOffset + startRow, actualGSplitSize);
@@ -505,7 +512,7 @@ public:
 
             for (uint32_t i = 0; i < taskInfo_.actualCombineLoopSize; i++) {
                 LocalTensor<T> mm2Res = (reduceGlobaLoop & 1) == 0 ? fdMm2ResBuf1_ : fdMm2ResBuf2_;
-                if (i >= preLoadNum_) {
+                if (i >= preLoadCount) {
                     Mutex::Lock<PIPE_MTE2>(SYNC_MM2RES_BUF1_FLAG + (reduceGlobaLoop & 1));
                     CopyAccumOutIn(mm2Res, i, taskOffset + startRow, actualGSplitSize);
                     Mutex::Unlock<PIPE_MTE2>(SYNC_MM2RES_BUF1_FLAG + (reduceGlobaLoop & 1));

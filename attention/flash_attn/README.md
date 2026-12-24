@@ -643,16 +643,23 @@ $$
 - `ComputeScaleValue`：先Max归约得全局max；再对每份做`Sub(m_i, m_global) → Exp → Mul(l_i, ·) → Add 累加`得全局sum；LSE输出`log(sum) + max`，max==-inf（无效行）时置 +inf（`vf_flash_decode_arch35.h:299-317`）。
 - `ReduceFinalRes`：用scale $e^{m_i - m_{global}}$ 重算每份accumOut权重，加权累加后再除 $\ell_{global}$（`ReduceFinalRes_VF`）。
 
-**计算流程**：
+**按KV分片数确定每批行数**
+
+令`K = fdS2SplitNum`。每个分片的每行LSE数据占32字节。即使尾批不足8行，向量指令仍会从最后一个分片的起点加载256字节。sum和max缓冲区的容量各为6KB（6144字节），因此每批行数`r`需满足`(K - 1) × r × 32 + 256 ≤ 6144`。
+
+`GetFdSafeRows(K)`在`1 ≤ K ≤ 24`时返回8，超过24份时返回`⌊184 / (K - 1)⌋`。例如，25份时每批最多处理7行，32份时最多处理5行。每批都对全部K个分片进行归约，尾批只处理剩余行。若K为0或缓冲区容不下一行，当前FD任务直接返回。
+
+**计算流程**
 
 ```text
-FlashDecode(fdParams)：
-  ├─ fdCoreEnable 判断；fdBalanceMBaseSize=8 把 mLen 拆成 8 行一组的小任务
-  ├─ 每小任务：combineTaskPrefixSum = fdWorkspaceIdx（前缀和 → workspace 槽号）
-  │     Load：accumOut、lseSum、lseMax 从 workspace 按槽号定位（splitKVIndex×mBaseSize×DV 偏移）
-  ├─ ComputeScaleValue（跨 split-K 归约 softmax，见上）
-  ├─ ReduceFinalRes（跨 split-K 归约 output，见上）
-  └─ DealInvalidRows（清零无效行）→ Cast → Bmm2DataCopyOutTrans 写 GM
+FlashDecode(fdParams)
+  ├─ 检查fdCoreEnable，计算rowsPerBatch = GetFdSafeRows(fdS2SplitNum)
+  ├─ 用fdWorkspaceIdx定位第一个分片的workspace槽
+  └─ 从mStart开始，每批处理min(rowsPerBatch, mLen - rowOffset)行
+        ├─ 读取各分片的lseSum和lseMax，最多预取两份accumOut
+        ├─ ComputeScaleValue计算跨分片的softmax权重 → 按需写回LSE
+        ├─ ReduceFinalRes逐份累加加权输出
+        └─ DealInvalidRows清零无效行 → Cast → Bmm2DataCopyOutTrans写回GM
 ```
 
 **UB分配**（`InitBuffers`，`flash_attn_block_vec_flashdecode.h:172-230`；与FA block **共享同一块UB布局**，按绝对字节偏移手动管理）：
