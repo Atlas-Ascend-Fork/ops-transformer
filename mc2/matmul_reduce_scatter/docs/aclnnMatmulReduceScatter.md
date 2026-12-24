@@ -217,12 +217,12 @@ aclnnStatus aclnnMatmulReduceScatter(
     </tr>
     </tbody></table>
 
-<!-- npu="A3,910b" id14 -->
-- <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：bias暂不支持输入为非0的场景。
-<!-- end id14 -->
-<!-- npu="950" id15 -->
-- <term>Ascend 950PR&950DT系列产品</term>：bias支持输入为非0的场景。
-<!-- end id15 -->
+    <!-- npu="A3,910b" id14 -->
+    - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：bias暂不支持输入为非0的场景。
+    <!-- end id14 -->
+    <!-- npu="950" id15 -->
+    - <term>Ascend 950PR&950DT系列产品</term>：bias支持输入为非0的场景。
+    <!-- end id15 -->
 
 - **返回值**
 

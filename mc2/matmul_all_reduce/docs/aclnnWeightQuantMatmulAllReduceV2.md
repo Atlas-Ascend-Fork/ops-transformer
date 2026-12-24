@@ -242,9 +242,9 @@ aclnnStatus aclnnWeightQuantMatmulAllReduceV2(
       </tbody>
     </table>
 
-<!-- npu="910b" id18 -->
-- <term>Atlas A2系列产品</term>：x2数据格式还支持FRACTAL_NZ，FRACTAL_NZ存储shape为4维。
-<!-- end id18 -->
+    <!-- npu="910b" id18 -->
+    - <term>Atlas A2系列产品</term>：x2数据格式还支持FRACTAL_NZ，FRACTAL_NZ存储shape为4维。
+    <!-- end id18 -->
 
 - **返回值**
 

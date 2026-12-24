@@ -558,14 +558,14 @@ cann_ops_transformer.generic_block_sparse_attention_grad(
         </tbody>
     </table>
 
-<!-- npu="A3,910b" id9 -->
-  - <term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>：
-    metadata长度≥198。
-<!-- end id9 -->
+  <!-- npu="A3,910b" id9 -->
+    - <term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>：
+      metadata长度≥198。
+  <!-- end id9 -->
 
-<!-- npu="950" id10 -->
-  - <term>Ascend 950PR&950DT系列产品</term>：metadata长度≥80+B×N1×J×4。
-<!-- end id10 -->
+  <!-- npu="950" id10 -->
+    - <term>Ascend 950PR&950DT系列产品</term>：metadata长度≥80+B×N1×J×4。
+  <!-- end id10 -->
 
 #### Mask参数组
 

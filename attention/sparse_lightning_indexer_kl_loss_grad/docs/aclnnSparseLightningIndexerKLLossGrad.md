@@ -379,9 +379,10 @@ aclnnStatus aclnnSparseLightningIndexerKLLossGrad(
             </tr>
         </tbody>
     </table>
-  <!-- npu="A3,910b" id7 -->
-  - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：metadataOptional传入seqUsedQOptional或seqUsedKOptional时，必须同时传入本参数。
-  <!-- end id7 -->
+
+    <!-- npu="A3,910b" id7 -->
+    - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：metadataOptional传入seqUsedQOptional或seqUsedKOptional时，必须同时传入本参数。
+    <!-- end id7 -->
 
 - **返回值：**
 

@@ -520,12 +520,12 @@ aclnnStatus aclnnSparseFlashMlaSoftmaxL1Norm(
         </tbody>
     </table>
 
-<!-- npu="A3,910b" id7 -->
-- <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：D支持256、512。
-<!-- end id7 -->
-<!-- npu="950" id8 -->
-- <term>Ascend 950PR&950DT系列产品</term>：D支持512。
-<!-- end id8 -->
+    <!-- npu="A3,910b" id7 -->
+    - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：D支持256、512。
+    <!-- end id7 -->
+    <!-- npu="950" id8 -->
+    - <term>Ascend 950PR&950DT系列产品</term>：D支持512。
+    <!-- end id8 -->
 
 ## 调用示例
 

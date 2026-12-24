@@ -663,9 +663,11 @@ aclnnStatus aclnnSparseLightningIndexerGradKLLossV2(
         </tr>
         </tbody>
     </table>
-<!-- npu="950" id8 -->
-    <term>Ascend 950PR&950DT products</term>: N1 additionally supports 48, and Nidx1 additionally supports 24. Only the (48,24) combination is allowed, and other pairings are prohibited. B, S1, and S2 support generalization.
-<!-- end id8 -->
+
+    <!-- npu="950" id8 -->
+      - <term>Ascend 950PR&950DT products</term>: N1 additionally supports 48, and Nidx1 additionally supports 24. Only the (48,24) combination is allowed, and other pairings are prohibited. B, S1, and S2 support generalization.
+    <!-- end id8 -->
+
 ## Example
 
 The sample code for the call is as follows, for reference only. For details about compilation and execution, see [Compile and Run Samples](../../../docs/en/context/compile_and_run_sample.md).

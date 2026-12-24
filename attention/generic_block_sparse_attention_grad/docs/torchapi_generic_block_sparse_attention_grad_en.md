@@ -557,14 +557,14 @@ In data constraints, common fields are defined as follows:
         </tbody>
     </table>
 
-<!-- npu="A3,910b" id9 -->
-  - <term>Atlas A3 products</term>, <term>Atlas A2 products</term>:
-    metadata length ≥ 198.
-<!-- end id9 -->
+  <!-- npu="A3,910b" id9 -->
+    - <term>Atlas A3 products</term>, <term>Atlas A2 products</term>:
+      metadata length ≥ 198.
+  <!-- end id9 -->
 
-<!-- npu="950" id10 -->
-  - <term>Ascend 950PR&950DT products</term>: metadata length ≥ 80+B×N1×J×4.
-<!-- end id10 -->
+  <!-- npu="950" id10 -->
+    - <term>Ascend 950PR&950DT products</term>: metadata length ≥ 80+B×N1×J×4.
+  <!-- end id10 -->
 
 #### Mask Parameter Group
 

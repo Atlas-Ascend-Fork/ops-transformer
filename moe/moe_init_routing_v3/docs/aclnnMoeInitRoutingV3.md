@@ -652,9 +652,9 @@ aclnnStatus aclnnMoeInitRoutingV3(
       </tr>
     </table>
 
-<!-- npu="950" id21 -->
-- <term>Ascend 950PR&950DT系列产品</term>：全载性能模板非量化场景还支持dropPadMode=1，此时quantMode=-1、rowIdxType=0、activeExpertRange=[0, expertNum]。
-<!-- end id21 -->
+    <!-- npu="950" id21 -->
+    - <term>Ascend 950PR&950DT系列产品</term>：全载性能模板非量化场景还支持dropPadMode=1，此时quantMode=-1、rowIdxType=0、activeExpertRange=[0, expertNum]。
+    <!-- end id21 -->
 
 - 空Tensor处理：
   <!-- npu="A3,910b" id19 -->

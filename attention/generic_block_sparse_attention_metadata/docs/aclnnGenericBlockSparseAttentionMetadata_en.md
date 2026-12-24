@@ -392,12 +392,12 @@ aclnnStatus aclnnGenericBlockSparseAttentionMetadata(
   </tbody>
   </table>
 
-<!-- npu="A3,910b" id7 -->
-- The sparse block shape blockShape contains two elements, [blockShapeX, blockShapeY]. For non-union, blockShapeX=1; for union (maskType=3), blockShapeX=8. <term>Atlas A2 products</term> and <term>Atlas A3 products</term> support blockShapeY of 1, 2, 4, 8, 16, 32, 64, or 128.
-<!-- end id7 -->
-<!-- npu="950" id17 -->
-- <term>Ascend 950PR&950DT products</term> non-quantized and regular FP8: `X=1`, `1≤Y≤128`; for union (maskType=3), `blockShapeX=8`, `blockShape=[8,Y]` (`1≤Y≤128`). For FP8 Union (quantType=5) with paged KV (PA_BBND/PA_BNBD), `Y` must also divide the page size 128 (that is, `Y∈{1,2,4,8,16,32,64,128}`).
-<!-- end id17 -->
+  <!-- npu="A3,910b" id7 -->
+  - The sparse block shape blockShape contains two elements, [blockShapeX, blockShapeY]. For non-union, blockShapeX=1; for union (maskType=3), blockShapeX=8. <term>Atlas A2 products</term> and <term>Atlas A3 products</term> support blockShapeY of 1, 2, 4, 8, 16, 32, 64, or 128.
+  <!-- end id7 -->
+  <!-- npu="950" id17 -->
+  - <term>Ascend 950PR&950DT products</term> non-quantized and regular FP8: `X=1`, `1≤Y≤128`; for union (maskType=3), `blockShapeX=8`, `blockShape=[8,Y]` (`1≤Y≤128`). For FP8 Union (quantType=5) with paged KV (PA_BBND/PA_BNBD), `Y` must also divide the page size 128 (that is, `Y∈{1,2,4,8,16,32,64,128}`).
+  <!-- end id17 -->
 
 - **Return Value**
 

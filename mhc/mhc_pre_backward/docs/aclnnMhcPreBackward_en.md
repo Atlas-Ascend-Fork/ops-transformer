@@ -449,14 +449,14 @@ aclnnStatus aclnnMhcPreBackward(
         </tbody>
     </table>
 
-  <!-- npu="950" id7 -->
-  - <term>Ascend 950PR&950DT products</term>:
-    - The shape of `phi` supports only (2N+N\*N, N\*D).
-    - The shape of `gradHRes` supports only (B, S, N, N) and (T, N, N).
-    - The shape of `hMix` supports only (B, S, 2N+N\*N) and (T, 2N+N\*N).
-    - The shape of `gradPhi` supports only (2N+N\*N, N\*D).
-    - The shape of `gradBias` supports only (2N+N\*N).
-  <!-- end id7 -->
+    <!-- npu="950" id7 -->
+    - <term>Ascend 950PR&950DT products</term>:
+      - The shape of `phi` supports only (2N+N\*N, N\*D).
+      - The shape of `gradHRes` supports only (B, S, N, N) and (T, N, N).
+      - The shape of `hMix` supports only (B, S, 2N+N\*N) and (T, 2N+N\*N).
+      - The shape of `gradPhi` supports only (2N+N\*N, N\*D).
+      - The shape of `gradBias` supports only (2N+N\*N).
+    <!-- end id7 -->
 
 - **Return Value**
 

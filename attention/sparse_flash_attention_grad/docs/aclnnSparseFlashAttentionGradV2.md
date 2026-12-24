@@ -572,22 +572,22 @@ aclnnStatus aclnnSparseFlashAttentionGradV2(
         </tbody>
     </table>
 
-<!-- npu="A3,910b" id12 -->
-- <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：
-  - query：N1支持1~128。
-  - sparseBlockSize支持1、8、16、32、64。
-<!-- end id12 -->
-<!-- npu="950" id13 -->
-- <term>Ascend 950PR&950DT系列产品</term>：
-  - query:N1支持1、2、3、4、6、8、12、16、24、32、48、64、128。
-  - sparseBlockSize支持1。
-  - sinksOptional:可选项，默认值为空指针，未提供时不参与计算。
-  - `dValueOut`需传空指针，KV merge场景下需传入空指针，dValue不单独输出，其梯度合入dKey（Ascend 950PR&950DT系列产品）
-<!-- end id13 -->
-<!-- npu="910b" id14 -->
-- <term>Atlas A2系列产品</term>
-  - KV merge场景下需传入空指针，dValue不单独输出，其梯度合入dKey，Atlas A2系列产品支持
-<!-- end id14 -->
+    <!-- npu="A3,910b" id12 -->
+    - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：
+      - query：N1支持1~128。
+      - sparseBlockSize支持1、8、16、32、64。
+    <!-- end id12 -->
+    <!-- npu="950" id13 -->
+    - <term>Ascend 950PR&950DT系列产品</term>：
+      - query:N1支持1、2、3、4、6、8、12、16、24、32、48、64、128。
+      - sparseBlockSize支持1。
+      - sinksOptional:可选项，默认值为空指针，未提供时不参与计算。
+      - `dValueOut`需传空指针，KV merge场景下需传入空指针，dValue不单独输出，其梯度合入dKey（Ascend 950PR&950DT系列产品）
+    <!-- end id13 -->
+    <!-- npu="910b" id14 -->
+    - <term>Atlas A2系列产品</term>
+      - KV merge场景下需传入空指针，dValue不单独输出，其梯度合入dKey，Atlas A2系列产品支持
+    <!-- end id14 -->
 
 - **返回值**
 
@@ -820,12 +820,12 @@ aclnnStatus aclnnSparseFlashAttentionGradV2(
         </tbody>
     </table>
 
-<!-- npu="A3,910b" id16 -->
-  - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：N1支持1~128。
-<!-- end id16 -->
-<!-- npu="950" id17 -->
-  - <term>Ascend 950PR&950DT系列产品</term>：N1支持1、2、3、4、6、8、12、16、24、32、48、64、128。
-<!-- end id17 -->
+    <!-- npu="A3,910b" id16 -->
+      - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：N1支持1~128。
+    <!-- end id16 -->
+    <!-- npu="950" id17 -->
+      - <term>Ascend 950PR&950DT系列产品</term>：N1支持1、2、3、4、6、8、12、16、24、32、48、64、128。
+    <!-- end id17 -->
 
 ## 调用示例
 

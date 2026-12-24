@@ -177,12 +177,10 @@ aclnnStatus aclnnGroupedMatmulAdd(
       </tr>
     </tbody></table>
 
-  <!-- npu="950" id7 -->
-  - <term>Ascend 950PR&950DT系列产品</term>：
-
-    - yRef的shape不支持2维。
-
-  <!-- end id7 -->
+    <!-- npu="950" id7 -->
+    - <term>Ascend 950PR&950DT系列产品</term>：
+      - yRef的shape不支持2维。
+    <!-- end id7 -->
 
 - **返回值：**
 

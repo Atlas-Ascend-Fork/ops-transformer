@@ -585,9 +585,9 @@ aclnnStatus aclnnBlockSparseAttentionV3(
   </tbody>
   </table>
 
-<!-- npu="950" id18 -->
-- <term>Ascend 950PR&950DT系列产品</term>：qInputLayout/kvInputLayout支持"BSND"布局。
-<!-- end id18 -->
+  <!-- npu="950" id18 -->
+  - <term>Ascend 950PR&950DT系列产品</term>：qInputLayout/kvInputLayout支持"BSND"布局。
+  <!-- end id18 -->
 
 - **返回值**
   aclnnStatus：

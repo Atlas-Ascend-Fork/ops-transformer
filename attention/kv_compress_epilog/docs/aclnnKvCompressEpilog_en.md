@@ -245,16 +245,16 @@ aclnnStatus aclnnKvCompressEpilog(
     </tr>
   </tbody></table>
 
-<!-- npu="950" id10 -->
-- <term>Ascend 950PR&950DT products</term>:
-  - cache data type: UINT8 for quantMode=0/1/2/4, and FLOAT8_E4M3FN or FLOAT8_E5M2 for quantMode=3.
-  - quantMode supports 0/1/2/3/4, where quantMode=1 indicates group quantization (scale stored as float8_e8m0).
-<!-- end id10 -->
-<!-- npu="A3,910b" id11 -->
-- <term>Atlas A2 products</term>, <term>Atlas A3 products</term>:
-  - cache data type supports only UINT8.
-  - quantMode supports only 1, indicating nope-segment INT8 symmetric dynamic quantization + rope segment remains bfloat16 (scale stored as bfloat16, requiring d=512); other values report an error.
-<!-- end id11 -->
+  <!-- npu="950" id10 -->
+  - <term>Ascend 950PR&950DT products</term>:
+    - cache data type: UINT8 for quantMode=0/1/2/4, and FLOAT8_E4M3FN or FLOAT8_E5M2 for quantMode=3.
+    - quantMode supports 0/1/2/3/4, where quantMode=1 indicates group quantization (scale stored as float8_e8m0).
+  <!-- end id10 -->
+  <!-- npu="A3,910b" id11 -->
+  - <term>Atlas A2 products</term>, <term>Atlas A3 products</term>:
+    - cache data type supports only UINT8.
+    - quantMode supports only 1, indicating nope-segment INT8 symmetric dynamic quantization + rope segment remains bfloat16 (scale stored as bfloat16, requiring d=512); other values report an error.
+  <!-- end id11 -->
 
 - **Return Value**
 
@@ -287,14 +287,14 @@ aclnnStatus aclnnKvCompressEpilog(
     </tr>
   </tbody></table>
 
-<!-- npu="A3,910b" id14 -->
-- On <term>Atlas A2 products</term> and <term>Atlas A3 products</term>, the following additional scenarios return 161002:
-  - quantMode≠1, or quantGroupSize≠64.
-  - x is not 2D, or d≠512, or the data type is not BFLOAT16.
-  - cacheRef is not 4D, or dim2≠1, or the data type is not UINT8.
-  - blockNum≤0, or headDim&lt;608, or blockStride is smaller than blockSize×headDim.
-  - the slotMapping data type is not INT32/INT64, or its dimension is not equal to the dimension of x minus 1.
-<!-- end id14 -->
+  <!-- npu="A3,910b" id14 -->
+  - On <term>Atlas A2 products</term> and <term>Atlas A3 products</term>, the following additional scenarios return 161002:
+    - quantMode≠1, or quantGroupSize≠64.
+    - x is not 2D, or d≠512, or the data type is not BFLOAT16.
+    - cacheRef is not 4D, or dim2≠1, or the data type is not UINT8.
+    - blockNum≤0, or headDim&lt;608, or blockStride is smaller than blockSize×headDim.
+    - the slotMapping data type is not INT32/INT64, or its dimension is not equal to the dimension of x minus 1.
+  <!-- end id14 -->
 
 ## aclnnKvCompressEpilog
 

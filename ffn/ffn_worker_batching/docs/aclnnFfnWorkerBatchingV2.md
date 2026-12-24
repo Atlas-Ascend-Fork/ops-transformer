@@ -304,9 +304,9 @@ aclnnStatus aclnnFfnWorkerBatchingV2(
         </tbody>
     </table>
 
-<!-- npu="950" id8 -->
-- <term>Ascend 950PR&950DT系列产品</term>：561002错误码还包括输出shape与推导值不一致（如y非(Y, H)、groupList非(expertNum, 2)、actualTokenNum非(1)）。
-<!-- end id8 -->
+    <!-- npu="950" id8 -->
+    - <term>Ascend 950PR&950DT系列产品</term>：561002错误码还包括输出shape与推导值不一致（如y非(Y, H)、groupList非(expertNum, 2)、actualTokenNum非(1)）。
+    <!-- end id8 -->
 
 ## aclnnFfnWorkerBatchingV2
 

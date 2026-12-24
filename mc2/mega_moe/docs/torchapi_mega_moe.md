@@ -1300,12 +1300,12 @@ sym_buffer.update_group(group) -> None
     </tbody>
     </table>
 
-  <!-- npu="950" id21 -->
-  - <term>Ascend 950PR&950DT系列产品</term>：A16W16与MXFP场景支持两种TensorList布局。对于`l1_weights`、`l2_weights`、`l1_weights_sf`和`l2_weights_sf`，逐专家布局下四个TensorList的长度均为`local_moe_expert_num`、每个元素是该专家的一份权重或缩放因子；堆叠布局下四个TensorList的长度均为1、唯一元素的首维为`local_moe_expert_num`。采用哪种布局由`l1_weights`中Tensor的维数决定，**启用共享专家时`shared_l1_weights`、`shared_l2_weights`、`shared_l1_weights_sf`和`shared_l2_weights_sf`必须与MoE专家侧采用同一种布局**，不可一侧逐专家、另一侧堆叠；两组的权重format仍可以不同。A16W16场景不需要缩放因子，只涉及权重两个TensorList。
-  <!-- end id21 -->
-  <!-- npu="A3,910b" id27 -->
-  - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：`l1_weights`、`l2_weights`、`l1_weights_sf`、`l2_weights_sf`仅支持逐专家布局，四个TensorList的长度均为`num_experts_per_rank`（= `num_experts` / `ep_world_size`，与`local_moe_expert_num`同值）。
-  <!-- end id27 -->
+    <!-- npu="950" id21 -->
+    - <term>Ascend 950PR&950DT系列产品</term>：A16W16与MXFP场景支持两种TensorList布局。对于`l1_weights`、`l2_weights`、`l1_weights_sf`和`l2_weights_sf`，逐专家布局下四个TensorList的长度均为`local_moe_expert_num`、每个元素是该专家的一份权重或缩放因子；堆叠布局下四个TensorList的长度均为1、唯一元素的首维为`local_moe_expert_num`。采用哪种布局由`l1_weights`中Tensor的维数决定，**启用共享专家时`shared_l1_weights`、`shared_l2_weights`、`shared_l1_weights_sf`和`shared_l2_weights_sf`必须与MoE专家侧采用同一种布局**，不可一侧逐专家、另一侧堆叠；两组的权重format仍可以不同。A16W16场景不需要缩放因子，只涉及权重两个TensorList。
+    <!-- end id21 -->
+    <!-- npu="A3,910b" id27 -->
+    - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：`l1_weights`、`l2_weights`、`l1_weights_sf`、`l2_weights_sf`仅支持逐专家布局，四个TensorList的长度均为`num_experts_per_rank`（= `num_experts` / `ep_world_size`，与`local_moe_expert_num`同值）。
+    <!-- end id27 -->
 
 - **参数一致性约束**：
   - mega_moe接口的所有输入参数及其对应的张量维度，必须与get_symm_buffer_for_mega_moe的同名参数（例如 `num_experts`、`hidden`、`intermediate_hidden` 等）保持一致。

@@ -291,15 +291,15 @@ aclnnStatus aclnnGroupedMatMulAlltoAllvV2(
     </tr>
     </tbody></table>
 
-<!-- npu="910b" id21 -->
-- <term>Atlas A2系列产品</term>：commMode仅支持"aiv"。
-<!-- end id21 -->
-<!-- npu="A3" id22 -->
-- <term>Atlas A3系列产品</term>：commMode支持"ai_cpu"和"aiv"。
-<!-- end id22 -->
-<!-- npu="950" id23 -->
-- <term>Ascend 950PR&950DT系列产品</term>：commMode支持"ai_cpu"和"ccu"。
-<!-- end id23 -->
+    <!-- npu="910b" id21 -->
+    - <term>Atlas A2系列产品</term>：commMode仅支持"aiv"。
+    <!-- end id21 -->
+    <!-- npu="A3" id22 -->
+    - <term>Atlas A3系列产品</term>：commMode支持"ai_cpu"和"aiv"。
+    <!-- end id22 -->
+    <!-- npu="950" id23 -->
+    - <term>Ascend 950PR&950DT系列产品</term>：commMode支持"ai_cpu"和"ccu"。
+    <!-- end id23 -->
 
 - **返回值**
 

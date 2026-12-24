@@ -455,34 +455,34 @@ aclnnStatus aclnnQuantLightningIndexerV2(
   </tbody>
   </table>
 
-<!-- npu="950" id10 -->
-- <term>Ascend 950PR&950DT系列产品</term>：
-  - `layoutKOptional`支持PA_BBND、BSND、TND。
-  - `quantMode`支持1（FLOAT8_e4m3fn量化）、2（INT8量化）、3（MXFP8量化）、4（HIFLOAT8量化）和5（MXFP4量化）。
-  - `cmpRatio`支持(0, 128]内任意正整数。
-  - 支持`returnValue`。
-  - q和k：`quantMode`为1/3时支持FLOAT8_e4m3fn，`quantMode`为2时支持INT8，`quantMode`为4时支持HIFLOAT8，`quantMode`为5时支持FLOAT4_e2m1。
-  - qDescale和kDescale：`quantMode`为1/4时支持FLOAT32，`quantMode`为2时支持FLOAT16，`quantMode`为3/5时支持FLOAT8_e8m0。
-  - w：`quantMode`为2时支持FLOAT16，`quantMode`为1/3/4/5时支持FLOAT32。
-  - q N1支持[1, 64]，k N2仅支持1。
-  - layoutQOptional为BSND时不允许传入cuSeqlensQOptional；layoutKOptional为BSND或PA_BBND时不允许传入cuSeqlensKOptional。
-  - layoutKOptional为PA_BBND时必须传入blockTableOptional，其他场景不允许传入。
-<!-- end id10 -->
-<!-- npu="A3,910b" id11 -->
-- <term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>：
-  - `layoutKOptional`支持PA_BBND、TND：q N1为64时仅支持PA_BBND（必须传入sequsedKOptional）；N1为24/32时支持PA_BBND（必须传入sequsedKOptional）或TND（必须传入cuSeqlensKOptional，不支持传入sequsedKOptional）。
-  - `quantMode`支持2（Per-Token-Head INT8量化）和7（Per-Token-Head INT4量化，W4A4全量化；torch侧以pack后的uint8上送，由quantMode=7确认是int4载体；aclnn C++侧支持真实int4 tensor直传）。
-  - `cmpRatio`仅支持2的幂次方且范围为[1, 128]，即1/2/4/8/16/32/64/128；N1为24/32时仅支持1。
-  - 不支持`outputIdxOffsetOptional`。
-  - 不支持`returnValue`。
-  - q和k：`quantMode`为2时支持INT8，`quantMode`为7时支持INT4；不支持FLOAT8_e4m3fn、HIFLOAT8和FLOAT4_e2m1。
-  - qDescale和kDescale：支持FLOAT16，不支持FLOAT32和FLOAT8_e8m0。
-  - w：支持FLOAT16，不支持FLOAT32。
-  - `quantMode`为7时：q N1仅支持64，k N2仅支持1；q/k为INT4打包存储（每字节承载2个signed int4元素，低半字节为偶数下标元素，补码表示-8..7，zero_point=0），shape的D轴仍按逻辑值128填写；qDescale/kDescale的shape与`quantMode`为2时一致（per-token scale）。
-  - q N1支持64、32、24：N1为24/32时，要求`layoutQOptional`为TND、`maskMode`为3、`cmpRatio`为1、不传`returnValue`，不满足时接口报错（N1为24/32仅`quantMode`为2时支持）。
-  - topk仅支持[1, 2048]。
-  - N1为24/32暂不支持TND Padding功能：`layoutQOptional`为TND时不支持传入sequsedQOptional，传入时接口报错。
-<!-- end id11 -->
+  <!-- npu="950" id10 -->
+  - <term>Ascend 950PR&950DT系列产品</term>：
+    - `layoutKOptional`支持PA_BBND、BSND、TND。
+    - `quantMode`支持1（FLOAT8_e4m3fn量化）、2（INT8量化）、3（MXFP8量化）、4（HIFLOAT8量化）和5（MXFP4量化）。
+    - `cmpRatio`支持(0, 128]内任意正整数。
+    - 支持`returnValue`。
+    - q和k：`quantMode`为1/3时支持FLOAT8_e4m3fn，`quantMode`为2时支持INT8，`quantMode`为4时支持HIFLOAT8，`quantMode`为5时支持FLOAT4_e2m1。
+    - qDescale和kDescale：`quantMode`为1/4时支持FLOAT32，`quantMode`为2时支持FLOAT16，`quantMode`为3/5时支持FLOAT8_e8m0。
+    - w：`quantMode`为2时支持FLOAT16，`quantMode`为1/3/4/5时支持FLOAT32。
+    - q N1支持[1, 64]，k N2仅支持1。
+    - layoutQOptional为BSND时不允许传入cuSeqlensQOptional；layoutKOptional为BSND或PA_BBND时不允许传入cuSeqlensKOptional。
+    - layoutKOptional为PA_BBND时必须传入blockTableOptional，其他场景不允许传入。
+  <!-- end id10 -->
+  <!-- npu="A3,910b" id11 -->
+  - <term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>：
+    - `layoutKOptional`支持PA_BBND、TND：q N1为64时仅支持PA_BBND（必须传入sequsedKOptional）；N1为24/32时支持PA_BBND（必须传入sequsedKOptional）或TND（必须传入cuSeqlensKOptional，不支持传入sequsedKOptional）。
+    - `quantMode`支持2（Per-Token-Head INT8量化）和7（Per-Token-Head INT4量化，W4A4全量化；torch侧以pack后的uint8上送，由quantMode=7确认是int4载体；aclnn C++侧支持真实int4 tensor直传）。
+    - `cmpRatio`仅支持2的幂次方且范围为[1, 128]，即1/2/4/8/16/32/64/128；N1为24/32时仅支持1。
+    - 不支持`outputIdxOffsetOptional`。
+    - 不支持`returnValue`。
+    - q和k：`quantMode`为2时支持INT8，`quantMode`为7时支持INT4；不支持FLOAT8_e4m3fn、HIFLOAT8和FLOAT4_e2m1。
+    - qDescale和kDescale：支持FLOAT16，不支持FLOAT32和FLOAT8_e8m0。
+    - w：支持FLOAT16，不支持FLOAT32。
+    - `quantMode`为7时：q N1仅支持64，k N2仅支持1；q/k为INT4打包存储（每字节承载2个signed int4元素，低半字节为偶数下标元素，补码表示-8..7，zero_point=0），shape的D轴仍按逻辑值128填写；qDescale/kDescale的shape与`quantMode`为2时一致（per-token scale）。
+    - q N1支持64、32、24：N1为24/32时，要求`layoutQOptional`为TND、`maskMode`为3、`cmpRatio`为1、不传`returnValue`，不满足时接口报错（N1为24/32仅`quantMode`为2时支持）。
+    - topk仅支持[1, 2048]。
+    - N1为24/32暂不支持TND Padding功能：`layoutQOptional`为TND时不支持传入sequsedQOptional，传入时接口报错。
+  <!-- end id11 -->
 
 - **返回值：**
 

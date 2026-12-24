@@ -421,17 +421,17 @@ aclnnStatus aclnnBlockSparseAttention(
   </tbody>
   </table>
 
-<!-- npu="950" id12 -->
-- <term>Ascend 950PR&950DT系列产品</term>：
-  - blockShapeY须为16的倍数。
-  - qInputLayout/kvInputLayout支持"BSND"布局。
-  - innerPrecise在FLOAT16/BFLOAT16非量化输入时支持配置为0或4。
-<!-- end id12 -->
-<!-- npu="A3,910b" id13 -->
-- <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：
-  - blockShapeY须为128的倍数。
-  - innerPrecise仅支持配置为0或1。
-<!-- end id13 -->
+  <!-- npu="950" id12 -->
+  - <term>Ascend 950PR&950DT系列产品</term>：
+    - blockShapeY须为16的倍数。
+    - qInputLayout/kvInputLayout支持"BSND"布局。
+    - innerPrecise在FLOAT16/BFLOAT16非量化输入时支持配置为0或4。
+  <!-- end id12 -->
+  <!-- npu="A3,910b" id13 -->
+  - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：
+    - blockShapeY须为128的倍数。
+    - innerPrecise仅支持配置为0或1。
+  <!-- end id13 -->
 
 - **返回值**
 

@@ -285,9 +285,9 @@ aclnnStatus aclnnRotaryPositionEmbeddingV2(
   </tbody>
   </table>
 
-<!-- npu="950" id16 -->
-- <term>Ascend 950PR&950DT products</term>: The rotate parameter is not supported. Passing a valid rotate returns 161002.
-<!-- end id16 -->
+  <!-- npu="950" id16 -->
+  - <term>Ascend 950PR&950DT products</term>: The rotate parameter is not supported. Passing a valid rotate returns 161002.
+  <!-- end id16 -->
 
 ## aclnnRotaryPositionEmbeddingV2
 

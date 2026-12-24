@@ -438,34 +438,34 @@ aclnnStatus aclnnQuantLightningIndexerV2(
   </tbody>
   </table>
 
-<!-- npu="950" id10 -->
-- <term>Ascend 950PR&950DT products</term>:
-  - `layoutKOptional` additionally supports BSND and TND; PA_BBND, BSND, and TND are supported.
-  - `quantMode` supports 1 (FLOAT8_e4m3fn quantization), 2 (INT8 quantization), 3 (MXFP8 quantization), 4 (HIFLOAT8 quantization), and 5 (MXFP4 quantization).
-  - `cmpRatio` supports any positive integer in (0, 128].
-  - `returnValue` is supported.
-  - query and key: FLOAT8_e4m3fn is supported when `quantMode` is 1/3, INT8 is supported when `quantMode` is 2, HIFLOAT8 is supported when `quantMode` is 4, and FLOAT4_e2m1 is supported when `quantMode` is 5.
-  - qDescale and kDescale: FLOAT32 is supported when `quantMode` is 1/4, FLOAT16 is supported when `quantMode` is 2, and FLOAT8_e8m0 is supported when `quantMode` is 3/5.
-  - weights: FLOAT16 is supported when `quantMode` is 2, and FLOAT32 is supported when `quantMode` is 1/3/4/5.
-  - query: N1 supports [1, 64]; key: N2 supports only 1.
-  - cuSeqlensQOptional cannot be passed in when layoutQOptional is BSND; cuSeqlensKOptional cannot be passed in when layoutKOptional is BSND or PA_BBND.
-  - When layoutKOptional is PA_BBND, blockTableOptional must be passed in; otherwise, it must not be passed in.
-<!-- end id10 -->
-<!-- npu="A3,910b" id11 -->
-- <term>Atlas A3 products</term>, <term>Atlas A2 products</term>:
-  - `layoutKOptional` supports PA_BBND and TND: when q N1 is 64, only PA_BBND is supported (sequsedKOptional must be passed in); when N1 is 24/32, PA_BBND (sequsedKOptional must be passed in) or TND (cuSeqlensKOptional must be passed in, and sequsedKOptional is not supported) is supported.
-  - `quantMode` supports 2 (Per-Token-Head INT8 quantization) and 7 (Per-Token-Head INT4 quantization, W4A4 full quantization; the torch side sends packed uint8 and quantMode=7 confirms the int4 carrier; the aclnn C++ side supports direct transfer of real int4 tensors).
-  - `cmpRatio` supports only powers of 2 in the range of [1, 128], namely 1/2/4/8/16/32/64/128; only 1 is supported when N1 is 24/32.
-  - `outputIdxOffsetOptional` is not supported.
-  - `returnValue` is not supported.
-  - query and key: INT8 is supported when `quantMode` is 2, and INT4 is supported when `quantMode` is 7; FLOAT8_e4m3fn, HIFLOAT8, and FLOAT4_e2m1 are not supported.
-  - qDescale and kDescale: FLOAT16 is supported, while FLOAT32 and FLOAT8_e8m0 are not supported.
-  - weights: FLOAT16 is supported, while FLOAT32 is not supported.
-  - When `quantMode` is 7: query N1 supports only 64, and key N2 supports only 1; q and k are stored in packed INT4 (each byte carries 2 signed int4 elements, with the low nibble being the even-indexed element, two's complement representation of -8..7, zero_point=0), and the D axis of the shape is still filled with the logical value 128; the shapes of qDescale and kDescale are consistent with those when `quantMode` is 2 (per-token scale).
-  - query N1 supports 64, 32, and 24: when N1 is 24/32, `layoutQOptional` must be TND, `maskMode` must be 3, `cmpRatio` must be 1, and `returnValue` must not be passed in; otherwise the API reports an error (N1 is 24/32 only supported when `quantMode` is 2).
-  - topk supports only [1, 2048].
-  - When N1 is 24/32, the TND Padding feature is not supported: do not pass in sequsedQOptional when `layoutQOptional` is TND; passing it causes the API to report an error.
-<!-- end id11 -->
+  <!-- npu="950" id10 -->
+  - <term>Ascend 950PR&950DT products</term>:
+    - `layoutKOptional` additionally supports BSND and TND; PA_BBND, BSND, and TND are supported.
+    - `quantMode` supports 1 (FLOAT8_e4m3fn quantization), 2 (INT8 quantization), 3 (MXFP8 quantization), 4 (HIFLOAT8 quantization), and 5 (MXFP4 quantization).
+    - `cmpRatio` supports any positive integer in (0, 128].
+    - `returnValue` is supported.
+    - query and key: FLOAT8_e4m3fn is supported when `quantMode` is 1/3, INT8 is supported when `quantMode` is 2, HIFLOAT8 is supported when `quantMode` is 4, and FLOAT4_e2m1 is supported when `quantMode` is 5.
+    - qDescale and kDescale: FLOAT32 is supported when `quantMode` is 1/4, FLOAT16 is supported when `quantMode` is 2, and FLOAT8_e8m0 is supported when `quantMode` is 3/5.
+    - weights: FLOAT16 is supported when `quantMode` is 2, and FLOAT32 is supported when `quantMode` is 1/3/4/5.
+    - query: N1 supports [1, 64]; key: N2 supports only 1.
+    - cuSeqlensQOptional cannot be passed in when layoutQOptional is BSND; cuSeqlensKOptional cannot be passed in when layoutKOptional is BSND or PA_BBND.
+    - When layoutKOptional is PA_BBND, blockTableOptional must be passed in; otherwise, it must not be passed in.
+  <!-- end id10 -->
+  <!-- npu="A3,910b" id11 -->
+  - <term>Atlas A3 products</term>, <term>Atlas A2 products</term>:
+    - `layoutKOptional` supports PA_BBND and TND: when q N1 is 64, only PA_BBND is supported (sequsedKOptional must be passed in); when N1 is 24/32, PA_BBND (sequsedKOptional must be passed in) or TND (cuSeqlensKOptional must be passed in, and sequsedKOptional is not supported) is supported.
+    - `quantMode` supports 2 (Per-Token-Head INT8 quantization) and 7 (Per-Token-Head INT4 quantization, W4A4 full quantization; the torch side sends packed uint8 and quantMode=7 confirms the int4 carrier; the aclnn C++ side supports direct transfer of real int4 tensors).
+    - `cmpRatio` supports only powers of 2 in the range of [1, 128], namely 1/2/4/8/16/32/64/128; only 1 is supported when N1 is 24/32.
+    - `outputIdxOffsetOptional` is not supported.
+    - `returnValue` is not supported.
+    - query and key: INT8 is supported when `quantMode` is 2, and INT4 is supported when `quantMode` is 7; FLOAT8_e4m3fn, HIFLOAT8, and FLOAT4_e2m1 are not supported.
+    - qDescale and kDescale: FLOAT16 is supported, while FLOAT32 and FLOAT8_e8m0 are not supported.
+    - weights: FLOAT16 is supported, while FLOAT32 is not supported.
+    - When `quantMode` is 7: query N1 supports only 64, and key N2 supports only 1; q and k are stored in packed INT4 (each byte carries 2 signed int4 elements, with the low nibble being the even-indexed element, two's complement representation of -8..7, zero_point=0), and the D axis of the shape is still filled with the logical value 128; the shapes of qDescale and kDescale are consistent with those when `quantMode` is 2 (per-token scale).
+    - query N1 supports 64, 32, and 24: when N1 is 24/32, `layoutQOptional` must be TND, `maskMode` must be 3, `cmpRatio` must be 1, and `returnValue` must not be passed in; otherwise the API reports an error (N1 is 24/32 only supported when `quantMode` is 2).
+    - topk supports only [1, 2048].
+    - When N1 is 24/32, the TND Padding feature is not supported: do not pass in sequsedQOptional when `layoutQOptional` is TND; passing it causes the API to report an error.
+  <!-- end id11 -->
 
 - **Return value**
 

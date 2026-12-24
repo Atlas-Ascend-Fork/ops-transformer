@@ -386,20 +386,20 @@ aclnnStatus aclnnGenericBlockSparseAttentionMetadata(
   </tbody>
   </table>
 
-<!-- npu="A3,910b" id7 -->
-- <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：
-  - blockShape：非union时blockShapeX=1，union（maskType=3）时blockShapeX=8；blockShapeY支持1、2、4、8、16、32、64、128。
-  - maskType支持0（非因果）、1（causal），非量化时另支持3（union）。
-  - quantType支持0（非量化）、7（INT8）。
-  - softmaxPrecision：非Union下FLOAT16支持0或1、BFLOAT16仅支持0、INT8（quantType=7）仅支持0，Union下仅支持0。
-<!-- end id7 -->
-<!-- npu="950" id11 -->
-- <term>Ascend 950PR&950DT系列产品</term>：
-  - blockShape：非量化与常规FP8：`X=1`、`1≤Y≤128`；union（maskType=3）时`blockShapeX=8`、`blockShape=[8,Y]`（`1≤Y≤128`）。FP8 Union（quantType=5）在分页 KV（PA_BBND/PA_BNBD）下另要求 `Y` 整除页大小 128（即 `Y∈{1,2,4,8,16,32,64,128}`）。
-  - maskType支持0（非因果）、1（causal）、3（union）。
-  - quantType支持0（非量化）、4（A4C4）、5（FP8量化）、6（A8C8）、8（A8C4）。
-  - softmaxPrecision：非Union（maskType=0/1）下支持0或1（A8C8仅支持0），Union（maskType=3）下仅支持0。
-<!-- end id11 -->
+  <!-- npu="A3,910b" id7 -->
+  - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：
+    - blockShape：非union时blockShapeX=1，union（maskType=3）时blockShapeX=8；blockShapeY支持1、2、4、8、16、32、64、128。
+    - maskType支持0（非因果）、1（causal），非量化时另支持3（union）。
+    - quantType支持0（非量化）、7（INT8）。
+    - softmaxPrecision：非Union下FLOAT16支持0或1、BFLOAT16仅支持0、INT8（quantType=7）仅支持0，Union下仅支持0。
+  <!-- end id7 -->
+  <!-- npu="950" id11 -->
+  - <term>Ascend 950PR&950DT系列产品</term>：
+    - blockShape：非量化与常规FP8：`X=1`、`1≤Y≤128`；union（maskType=3）时`blockShapeX=8`、`blockShape=[8,Y]`（`1≤Y≤128`）。FP8 Union（quantType=5）在分页 KV（PA_BBND/PA_BNBD）下另要求 `Y` 整除页大小 128（即 `Y∈{1,2,4,8,16,32,64,128}`）。
+    - maskType支持0（非因果）、1（causal）、3（union）。
+    - quantType支持0（非量化）、4（A4C4）、5（FP8量化）、6（A8C8）、8（A8C4）。
+    - softmaxPrecision：非Union（maskType=0/1）下支持0或1（A8C8仅支持0），Union（maskType=3）下仅支持0。
+  <!-- end id11 -->
 
 - **返回值**
 

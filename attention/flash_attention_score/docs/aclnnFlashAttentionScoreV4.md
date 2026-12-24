@@ -512,9 +512,9 @@ aclnnStatus aclnnFlashAttentionScoreV4(
     </tbody>
   </table>
 
-<!-- npu="950" id9 -->
-- <term>Ascend 950PR&950DT系列产品</term>：sparseMode非TND布局下取值为7、8及大于8的值、TND布局下大于8的值时返回161002。
-<!-- end id9 -->
+  <!-- npu="950" id9 -->
+  - <term>Ascend 950PR&950DT系列产品</term>：sparseMode非TND布局下取值为7、8及大于8的值、TND布局下大于8的值时返回161002。
+  <!-- end id9 -->
 
 - **返回值：**
 
@@ -548,9 +548,9 @@ aclnnStatus aclnnFlashAttentionScoreV4(
   </tbody>
   </table>
 
-<!-- npu="950" id10 -->
-- <term>Ascend 950PR&950DT系列产品</term>：161002错误码还包括sparseMode超出当前布局允许的范围、attenMaskOptional的数据类型不符合要求。
-<!-- end id10 -->
+  <!-- npu="950" id10 -->
+  - <term>Ascend 950PR&950DT系列产品</term>：161002错误码还包括sparseMode超出当前布局允许的范围、attenMaskOptional的数据类型不符合要求。
+  <!-- end id10 -->
 
 ## aclnnFlashAttentionScoreV4
 

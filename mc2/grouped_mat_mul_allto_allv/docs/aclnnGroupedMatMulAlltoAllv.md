@@ -291,9 +291,9 @@ aclnnStatus aclnnGroupedMatMulAlltoAllv(
     </tr>
     </tbody></table>
 
-<!-- npu="910b" id13 -->
-- <term>Atlas A2训练系列产品</term>：不支持本接口。请调用 aclnnGroupedMatMulAlltoAllvV2 并设置 commMode 为 aiv。
-<!-- end id13 -->
+    <!-- npu="910b" id13 -->
+    - <term>Atlas A2训练系列产品</term>：不支持本接口。请调用 aclnnGroupedMatMulAlltoAllvV2 并设置 commMode 为 aiv。
+    <!-- end id13 -->
 
 ## aclnnGroupedMatMulAlltoAllv
 

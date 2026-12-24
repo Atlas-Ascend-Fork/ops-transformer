@@ -500,21 +500,21 @@ aclnnStatus aclnnGenericBlockSparseAttention(
   </tbody>
   </table>
 
-<!-- npu="A3,910b" id7 -->
-- <term>Atlas A2 products</term> and <term>Atlas A3 products</term>:
-  - `quantType` supports 0 (non-quantized) and 7 (INT8 full quantization).
-  - With non-quantized inputs, blockShapeY supports 1, 2, 4, 8, 16, 32, 64, and 128. Mask type 3 (Union) is also supported.
-  - `softmaxPrecision` supports 0 or 1 for FLOAT16 and only 0 for BFLOAT16 or INT8.
-<!-- end id7 -->
-<!-- npu="950" id8 -->
-- <term>Ascend 950PR&950DT products</term>:
-  - `quantType` supports 0 (non-quantized), 4 (A4C4), 5 (FP8), 6 (A8C8), and 8 (A8C4).
-  - In non-Union scenarios with non-quantized or regular FP8 inputs, blockShapeY can be any integer from 1 to 128. Union (maskType=3) uses `blockShape=[8,Y]` with `1≤Y≤128`. A8C8 supports `blockShape=[1,Y]` with Y in {4, 8, 16, 32, 64, 128} under the full-tile constraints and does not support Union.
-  - In non-Union scenarios (maskType=0/1), non-quantized FLOAT16/BFLOAT16 and FP8 support `softmaxPrecision` 0 or 1. A8C8 requires 0 (FP32 scores and Softmax) and rejects 1. In Union scenarios, both non-quantized and FP8 inputs support only 0.
-<!-- end id8 -->
-<!-- npu="950,A3,910b" id9 -->
-- returnSoftmaxlse: non-quantized (quantType=0), A4C4 (quantType=4), INT8 (quantType=7) on <term>Atlas A2 products</term> and <term>Atlas A3 products</term>, and A8C4 (quantType=8) on <term>Ascend 950PR&950DT products</term> support 0 or 1; high-precision FP8 (regular and Union, quantType=5, softmaxPrecision=0, D=128) on <term>Ascend 950PR&950DT products</term> supports 0 or 1; regular low-precision FP8 (quantType=5, softmaxPrecision=1) on <term>Ascend 950PR&950DT products</term> supports only 0. A8C8 (quantType=6) supports optional FP32 LSE output.
-<!-- end id9 -->
+  <!-- npu="A3,910b" id7 -->
+  - <term>Atlas A2 products</term> and <term>Atlas A3 products</term>:
+    - `quantType` supports 0 (non-quantized) and 7 (INT8 full quantization).
+    - With non-quantized inputs, blockShapeY supports 1, 2, 4, 8, 16, 32, 64, and 128. Mask type 3 (Union) is also supported.
+    - `softmaxPrecision` supports 0 or 1 for FLOAT16 and only 0 for BFLOAT16 or INT8.
+  <!-- end id7 -->
+  <!-- npu="950" id8 -->
+  - <term>Ascend 950PR&950DT products</term>:
+    - `quantType` supports 0 (non-quantized), 4 (A4C4), 5 (FP8), 6 (A8C8), and 8 (A8C4).
+    - In non-Union scenarios with non-quantized or regular FP8 inputs, blockShapeY can be any integer from 1 to 128. Union (maskType=3) uses `blockShape=[8,Y]` with `1≤Y≤128`. A8C8 supports `blockShape=[1,Y]` with Y in {4, 8, 16, 32, 64, 128} under the full-tile constraints and does not support Union.
+    - In non-Union scenarios (maskType=0/1), non-quantized FLOAT16/BFLOAT16 and FP8 support `softmaxPrecision` 0 or 1. A8C8 requires 0 (FP32 scores and Softmax) and rejects 1. In Union scenarios, both non-quantized and FP8 inputs support only 0.
+  <!-- end id8 -->
+  <!-- npu="950,A3,910b" id9 -->
+  - returnSoftmaxlse: non-quantized (quantType=0), A4C4 (quantType=4), INT8 (quantType=7) on <term>Atlas A2 products</term> and <term>Atlas A3 products</term>, and A8C4 (quantType=8) on <term>Ascend 950PR&950DT products</term> support 0 or 1; high-precision FP8 (regular and Union, quantType=5, softmaxPrecision=0, D=128) on <term>Ascend 950PR&950DT products</term> supports 0 or 1; regular low-precision FP8 (quantType=5, softmaxPrecision=1) on <term>Ascend 950PR&950DT products</term> supports only 0. A8C8 (quantType=6) supports optional FP32 LSE output.
+  <!-- end id9 -->
 
 - **Return Value**
 

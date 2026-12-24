@@ -463,14 +463,14 @@ aclnnStatus aclnnMhcPreBackwardV2(
         </tbody>
     </table>
 
-  <!-- npu="950" id7 -->
-  - <term>Ascend 950PR&950DT系列产品</term>：
-    - 参数`phi`的shape仅支持(2N+N\*N, N\*D)。
-    - 参数`gradHRes`的shape仅支持(B, S, N, N)、(T, N, N)。
-    - 参数`hMix`的shape仅支持(B, S, 2N+N\*N)、(T, 2N+N\*N)。
-    - 参数`gradPhi`的shape仅支持(2N+N\*N, N\*D)。
-    - 参数`gradBias`的shape仅支持(2N+N\*N)。
-  <!-- end id7 -->
+    <!-- npu="950" id7 -->
+    - <term>Ascend 950PR&950DT系列产品</term>：
+      - 参数`phi`的shape仅支持(2N+N\*N, N\*D)。
+      - 参数`gradHRes`的shape仅支持(B, S, N, N)、(T, N, N)。
+      - 参数`hMix`的shape仅支持(B, S, 2N+N\*N)、(T, 2N+N\*N)。
+      - 参数`gradPhi`的shape仅支持(2N+N\*N, N\*D)。
+      - 参数`gradBias`的shape仅支持(2N+N\*N)。
+    <!-- end id7 -->
 
 - **返回值**
 
