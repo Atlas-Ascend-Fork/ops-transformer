@@ -44,8 +44,6 @@ constexpr uint32_t HC_GRAD_G56_BLOCKED_XN_N = 192U;
 constexpr uint32_t HC_GRAD_A2_XN_PANEL = 256U;
 constexpr uint64_t HC_GRAD_WS_ALIGN = 512U;
 constexpr uint32_t HC_GRAD_NO_TASK = 0xFFFFFFFFU;
-// All supported architectures read dup directly as ColumnMajor by default.
-constexpr bool HC_GRAD_USE_DUP_T = false;
 constexpr uint32_t HC_GRAD_PROJECTION_TILE_M = 128U;
 constexpr uint32_t HC_GRAD_PROJECTION_TILE_N = 256U;
 constexpr uint32_t HC_GRAD_PROJECTION_L1_TILE_K = 256U;

@@ -173,7 +173,8 @@ protected:
             CheckGate(b, s, xDtype) != ge::GRAPH_SUCCESS) {
             return ge::GRAPH_FAILED;
         }
-        return ConfigureSchedule();
+        ConfigureChunkTasks();
+        return ge::GRAPH_SUCCESS;
     }
 
     ge::graphStatus DoOpTiling() override
@@ -186,11 +187,10 @@ protected:
                                            splitkFactor_, n_, taskRows_),
                     return ge::GRAPH_FAILED);
         tilingData->taskRows = taskRows_;
-        tilingData->fullBatchRows = UseChunkedFullBatch() ? ChunkRows() : 0;
+        tilingData->fullBatchRows = ChunkRows();
         tilingData->recomputeDirect = RecomputeDirectInV6() ? 1 : 0;
         // V6 combines DX with the direct path before both RMS backprop and dgamma.
         tilingData->lowpDx = 0;
-        tilingData->directWeightOutput = npuArch_ == HC_GRAD_ARCH_A2 && taskCount_ == SINGLE_TASK_COUNT;
         tilingData->n = n_;
         tilingData->c = c_;
         tilingData->h = h_;
@@ -203,7 +203,6 @@ protected:
         tilingData->hasGate = hasGate_;
         tilingData->aicNum = aicNum_;
         tilingData->aivNum = aivNum_;
-        tilingData->scheduleBeatCount = scheduleBeatCount_;
         const uint64_t operandsEnd = WorkspaceLayout().totalBytes;
         tilingData->weightPackOffset = UseA2PackedOperands() ? operandsEnd : 0U;
         tilingData->workspaceSize = UserWorkspaceBytes(operandsEnd);
@@ -211,14 +210,13 @@ protected:
         tilingData->vectorUbBytes = ubBytes_;
         tilingData->pipeStages = pipeStages_;
         tilingData->vectorRowBlock = rowBlock_;
-        tilingData->panelG56 = npuArch_ == HC_GRAD_ARCH_A5 && UseChunkedFullBatch() &&
-                               n_ >= hcgrad::HC_GRAD_CHUNK_ROWS && aicNum_ == hcgrad::HC_GRAD_A5_TUNED_AIC_COUNT &&
-                               aivNum_ == hcgrad::HC_GRAD_A5_TUNED_AIV_COUNT;
-        tilingData->preparedG56 = tilingData->panelG56 && n_ % hcgrad::HC_GRAD_VECTOR_ALIGN == 0 &&
-                                  rowBlock_ == hcgrad::HC_GRAD_V6_ROW_BLOCK &&
-                                  pipeStages_ == hcgrad::HC_GRAD_PIPE_MAX_STAGES;
-        tilingData->c1aToUb = tilingData->preparedG56 && ubBytes_ >= hcgrad::HC_GRAD_C1A_UB_LIMIT;
-        tilingData->scheduleMode = UseChunkedFullBatch() ? hcgrad::HC_GRAD_FULL_BATCH_SCHEDULE : 1U;
+        const bool stream = npuArch_ == HC_GRAD_ARCH_A5 && n_ != 0;
+        tilingData->panelG56 = stream;
+        tilingData->preparedG56 = stream;
+        tilingData->c1aToUb = stream;
+        tilingData->duplicateV1Operands = DuplicateV1Operands();
+        tilingData->denseDx = UseDenseDx();
+        tilingData->scheduleMode = n_ == 0 ? 0U : hcgrad::HC_GRAD_FULL_BATCH_SCHEDULE;
         return ge::GRAPH_SUCCESS;
     }
 
@@ -278,7 +276,6 @@ protected:
         npuArch_ = 0;
         cubeTileM_ = hcgrad::HC_GRAD_CUBE_TILE_M_A5;
         cubeTileN_ = hcgrad::HC_GRAD_C1A_TILE_N;
-        scheduleBeatCount_ = 0;
         isBf16_ = true;
         workspaceSize_ = 0;
         userWorkspaceSize_ = 0;
@@ -452,10 +449,14 @@ private:
     ge::graphStatus ConfigureTokenTasks()
     {
         const bool tuned =
-            npuArch_ == HC_GRAD_ARCH_A5 && aicNum_ == hcgrad::HC_GRAD_A5_TUNED_AIC_COUNT && IsTunedModel();
+            npuArch_ == HC_GRAD_ARCH_A5 && aicNum_ == hcgrad::HC_GRAD_A5_TUNED_AIC_COUNT && IsA5ModelShape();
         const uint32_t tileM = tuned ? hcgrad::HC_GRAD_C1A_UB_TILE_M : static_cast<uint32_t>(cubeTileM_);
         const uint32_t tileN = tuned ? hcgrad::HC_GRAD_C1A_UB_TILE_N : static_cast<uint32_t>(cubeTileN_);
-        const uint32_t targetRows = hcgrad::ChooseHcGradTaskRows(n_, aicNum_, r_, tileM, tileN);
+        // Keep V6 task boundaries and the recompute threshold independent of R on A2/A3.
+        // Only the token grid uses the reference width. All operands use their actual width.
+        const bool sharedGrid = npuArch_ == HC_GRAD_ARCH_A2 && c_ == hcgrad::HC_GRAD_TUNED_CHANNELS;
+        const uint32_t gridWidth = sharedGrid ? hcgrad::HC_GRAD_TUNED_PROJECTION_SIZE : static_cast<uint32_t>(r_);
+        const uint32_t targetRows = hcgrad::ChooseHcGradTaskRows(n_, aicNum_, gridWidth, tileM, tileN);
         const uint32_t minimumRows = ((hcgrad::HC_GRAD_TASK_ROWS + tileM - 1U) / tileM) * tileM;
         taskRows_ = std::max(targetRows, minimumRows);
         if (n_ > 0 && n_ < taskRows_) {
@@ -539,32 +540,15 @@ private:
         return ge::GRAPH_SUCCESS;
     }
 
-    ge::graphStatus ConfigureSchedule()
+    void ConfigureChunkTasks()
     {
-        if (UseChunkedFullBatch()) {
-            if (npuArch_ == HC_GRAD_ARCH_A5 && taskCount_ == SINGLE_TASK_COUNT) {
-                // Two aligned tasks keep gamma resident during V1 and V6 even when one chunk holds all rows.
-                const auto tokensPerTask = (n_ + CHUNK_PIPELINE_MIN_TASKS - 1) / CHUNK_PIPELINE_MIN_TASKS;
-                taskRows_ = hcgrad::HcGradAlign16(static_cast<uint32_t>(tokensPerTask));
-                taskCount_ = (n_ + taskRows_ - 1) / taskRows_;
-                workspaceSlots_ = taskCount_;
-            }
-            return ge::GRAPH_SUCCESS;
+        if (npuArch_ == HC_GRAD_ARCH_A5 && taskCount_ == SINGLE_TASK_COUNT && UseLargeChunk()) {
+            // Two aligned tasks keep gamma resident during V1 and V6 in a single chunk.
+            const auto tokensPerTask = (n_ + CHUNK_PIPELINE_MIN_TASKS - 1) / CHUNK_PIPELINE_MIN_TASKS;
+            taskRows_ = hcgrad::HcGradAlign16(static_cast<uint32_t>(tokensPerTask));
+            taskCount_ = (n_ + taskRows_ - 1) / taskRows_;
+            workspaceSlots_ = taskCount_;
         }
-        if (MaterializeDupT()) {
-            scheduleBeatCount_ = TextGatedResidualGrad::CountHcGradBeats<true>(
-                static_cast<uint32_t>(taskCount_), static_cast<uint32_t>(workspaceSlots_), hasGamma_ != 0);
-        } else {
-            scheduleBeatCount_ = TextGatedResidualGrad::CountHcGradBeats<false, false>(
-                static_cast<uint32_t>(taskCount_), static_cast<uint32_t>(workspaceSlots_), hasGamma_ != 0);
-        }
-        OP_CHECK_IF(n_ > 0 && scheduleBeatCount_ == 0,
-                    OP_LOGE_WITHOUT_REPORT(context_,
-                                           "CV dependency scheduler failed to drain for tokens=%ld, "
-                                           "taskRows=%ld, tasks=%ld, slots=%ld, hasGate=%ld, hasGamma=%ld.",
-                                           n_, taskRows_, taskCount_, workspaceSlots_, hasGate_, hasGamma_),
-                    return ge::GRAPH_FAILED);
-        return ge::GRAPH_SUCCESS;
     }
 
     // Allocate the pool per row block: V1/V6 process rowBlock rows at a time.
@@ -607,49 +591,74 @@ private:
         }
         const int64_t v1 = hcgrad::HC_GRAD_V1_POOL_BYTES * buf;
         int64_t v6 = hcgrad::HC_GRAD_V6_POOL_BYTES * buf + hcgrad::HC_GRAD_V6_ROW_BYTES * h_;
-        if ((npuArch_ == HC_GRAD_ARCH_A2 || npuArch_ == HC_GRAD_ARCH_A5) && IsTunedModel()) {
+        if ((npuArch_ == HC_GRAD_ARCH_A2 && IsA2RecomputeShape()) ||
+            (npuArch_ == HC_GRAD_ARCH_A5 && IsA5ModelShape())) {
             v6 += hcgrad::HC_GRAD_V6_DIRECT_RECOMP_EXTRA_BYTES * buf;
         }
         return v1 > v6 ? v1 : v6;
     }
 
-    // The transpose fallback materializes dup^T in Vector and requires both workspace and scheduling dependencies.
-    bool MaterializeDupT() const
+    // Retain one Cube wave for general shapes and a larger chunk for the streaming stages.
+    uint32_t ChunkRows() const
     {
-        return npuArch_ == HC_GRAD_ARCH_A2 && TextGatedResidualGrad::HC_GRAD_USE_DUP_T;
+        int64_t limit = UseLargeChunk() ? hcgrad::HC_GRAD_CHUNK_ROWS : taskRows_;
+        if (npuArch_ == HC_GRAD_ARCH_A5) {
+            // Preserve the existing FP32 accumulation boundaries unless a
+            // smaller Cube count requires a shorter tile for the UB transfer.
+            const int64_t capacity = aicNum_ * hcgrad::HcGradA5C1aRows(static_cast<uint32_t>(r_));
+            limit = std::min(limit, capacity);
+        }
+        return hcgrad::HcGradAlign16(static_cast<uint32_t>(std::min(n_, limit)));
     }
 
-    int64_t ChunkRows() const
+    bool DuplicateV1Operands() const
     {
-        return n_ < hcgrad::HC_GRAD_CHUNK_ROWS ? n_ : hcgrad::HC_GRAD_CHUNK_ROWS;
+        return (npuArch_ == HC_GRAD_ARCH_A2 && UseLargeChunk()) || n_ > ChunkRows();
     }
 
-    bool IsTunedModel() const
+    bool UseDenseDx() const
     {
-        return c_ == hcgrad::HC_GRAD_TUNED_CHANNELS && h_ == hcgrad::HC_GRAD_TUNED_HIDDEN_SIZE &&
-               r_ == hcgrad::HC_GRAD_TUNED_PROJECTION_SIZE;
+        return npuArch_ == HC_GRAD_ARCH_A2 && UseLargeChunk();
+    }
+
+    bool IsA2ModelShape() const
+    {
+        return c_ == hcgrad::HC_GRAD_TUNED_CHANNELS && h_ == hcgrad::HC_GRAD_TUNED_HIDDEN_SIZE;
+    }
+
+    bool IsA5ModelShape() const
+    {
+        return hcgrad::HcGradIsA5ModelShape(c_, h_);
+    }
+
+    bool IsA2RecomputeShape() const
+    {
+        return IsA2ModelShape() ||
+               (ubBytes_ >= hcgrad::HC_GRAD_CHUNK_MIN_UB_BYTES && hcgrad::HcGradIsA2V6ModelShape(c_, h_));
     }
 
     bool RecomputeDirectInV6() const
     {
-        return UseChunkedFullBatch() && IsTunedModel() && taskCount_ >= CHUNK_PIPELINE_MIN_TASKS && pipeStages_ != 0;
+        const bool model = npuArch_ == HC_GRAD_ARCH_A5 ? IsA5ModelShape() : IsA2RecomputeShape();
+        return UseLargeChunk() && model && taskCount_ >= CHUNK_PIPELINE_MIN_TASKS && pipeStages_ != 0;
     }
 
     bool UseA2PackedOperands() const
     {
-        // Streaming V1 slabs requires at least one Vector core per channel.
-        return npuArch_ == HC_GRAD_ARCH_A2 && UseChunkedFullBatch() && IsTunedModel() && hasGamma_ && hasGate_ &&
-               aivNum_ >= c_ && n_ >= hcgrad::HC_GRAD_TASK_ROWS;
+        // The packed pipeline streams two V1 rows per core when their layout fits the detected UB.
+        return npuArch_ == HC_GRAD_ARCH_A2 && UseLargeChunk() && hasGamma_ && hasGate_ &&
+               c_ == hcgrad::HC_GRAD_TUNED_CHANNELS && aivNum_ >= c_ && n_ >= hcgrad::HC_GRAD_TASK_ROWS &&
+               hcgrad::HcGradA2V1UbBytes(h_, true) <= ubBytes_;
     }
 
     uint32_t XnPanelRows() const
     {
         // G56 is the sole reader. Keep its K panels contiguous without
         // changing token boundaries or the FP32 accumulation order.
-        if (npuArch_ != HC_GRAD_ARCH_A2 || !IsTunedModel() || !hasGate_ || !hasGamma_) {
+        if (npuArch_ != HC_GRAD_ARCH_A2 || !IsA2ModelShape() || !hasGate_ || !hasGamma_) {
             return 0U;
         }
-        return !UseChunkedFullBatch() && taskCount_ > 1 ? static_cast<uint32_t>(taskRows_) : 0U;
+        return !UseLargeChunk() && taskCount_ > 1 ? static_cast<uint32_t>(taskRows_) : 0U;
     }
 
     uint64_t UserWorkspaceBytes(uint64_t operandsEnd) const
@@ -658,37 +667,30 @@ private:
                                        operandsEnd;
     }
 
-    bool UseChunkedFullBatch() const
+    bool UseLargeChunk() const
     {
         if (npuArch_ == HC_GRAD_ARCH_A2) {
             return n_ >= taskRows_ && n_ % hcgrad::HC_GRAD_VECTOR_ALIGN == 0 &&
-                   r_ % hcgrad::HC_GRAD_VECTOR_ALIGN == 0 && !MaterializeDupT() &&
                    ubBytes_ >= hcgrad::HC_GRAD_CHUNK_MIN_UB_BYTES;
         }
-        // A5 uses the same bounded retained-chunk layout, but only for the tuned production shape.
-        return npuArch_ == HC_GRAD_ARCH_A5 && IsTunedModel() && hasGate_ != 0 && hasGamma_ != 0 &&
+        return npuArch_ == HC_GRAD_ARCH_A5 && IsA5ModelShape() && hasGate_ != 0 && hasGamma_ != 0 &&
                ((taskCount_ >= CHUNK_PIPELINE_MIN_TASKS && n_ >= taskRows_) ||
                 (taskCount_ == SINGLE_TASK_COUNT && n_ >= hcgrad::HC_GRAD_TASK_ROWS / CHUNK_PIPELINE_MIN_TASKS &&
                  n_ % hcgrad::HC_GRAD_VECTOR_ALIGN == 0)) &&
-               r_ % hcgrad::HC_GRAD_VECTOR_ALIGN == 0 && pipeStages_ != 0 &&
-               ubBytes_ >= hcgrad::HC_GRAD_CHUNK_MIN_UB_BYTES;
+               pipeStages_ != 0 && ubBytes_ >= hcgrad::HC_GRAD_CHUNK_MIN_UB_BYTES;
     }
 
     TextGatedResidualGrad::HcGradWorkspaceLayout WorkspaceLayout() const
     {
-        const bool fullBatch = UseChunkedFullBatch();
-        const uint32_t retainedRows = fullBatch ? static_cast<uint32_t>(ChunkRows()) : 0U;
-        // Both input dtypes use the first R+C entries of each aligned G56 row for DX.
-        const uint32_t dxColumns =
-            npuArch_ == HC_GRAD_ARCH_A5 && fullBatch ?
-                hcgrad::HcGradAlign16(static_cast<uint32_t>(r_) + hcgrad::HcGradAlign16(static_cast<uint32_t>(c_))) :
-                static_cast<uint32_t>(r_ + (hasGate_ != 0 ? c_ : 0));
+        const uint32_t retainedRows = ChunkRows();
+        const bool fullBatch = retainedRows != 0U;
+        const uint32_t dxColumns = hcgrad::HcGradDxColumns(c_, r_, hasGate_ != 0, UseDenseDx());
         return TextGatedResidualGrad::BuildHcGradWorkspaceLayout(
             static_cast<uint32_t>(workspaceSlots_), static_cast<uint32_t>(splitkFactor_),
             static_cast<uint32_t>(aivNum_), static_cast<uint32_t>(c_), static_cast<uint32_t>(h_),
-            static_cast<uint32_t>(r_), static_cast<uint32_t>(d_), sizeof(uint16_t), hasGamma_ != 0, MaterializeDupT(),
-            static_cast<uint32_t>(taskRows_), retainedRows, fullBatch, dxColumns, RecomputeDirectInV6(), fullBatch,
-            fullBatch, fullBatch);
+            static_cast<uint32_t>(r_), static_cast<uint32_t>(d_), sizeof(uint16_t), hasGamma_ != 0, false,
+            static_cast<uint32_t>(taskRows_), retainedRows, fullBatch, dxColumns, RecomputeDirectInV6(),
+            DuplicateV1Operands(), fullBatch, fullBatch);
     }
 
     int64_t n_{0};
@@ -707,7 +709,6 @@ private:
     int64_t npuArch_{0};
     int64_t cubeTileM_{hcgrad::HC_GRAD_CUBE_TILE_M_A5};
     int64_t cubeTileN_{hcgrad::HC_GRAD_C1A_TILE_N};
-    int64_t scheduleBeatCount_{0};
     int64_t ubBytes_{hcgrad::HC_GRAD_VECTOR_UB_FALLBACK};
     int64_t pipeStages_{0};
     int64_t rowBlock_{1};

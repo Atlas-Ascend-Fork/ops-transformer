@@ -32,9 +32,8 @@
 
 namespace TextGatedResidualGrad {
 
-// Ascend 950 and Atlas A2/A3 share Init/Process/RunCube. Each entry header supplies its Cube backend
-// and tiles. USE_DUP_T/G56_PACKED_T remain available for transpose fallback paths.
-template <typename D_T, int HAS_GAMMA, class GemmT, bool USE_DUP_T, bool G56_PACKED_T = true>
+// Ascend 950 and Atlas A2/A3 share the chunk scheduler. Each entry supplies its Cube backend.
+template <typename D_T, int HAS_GAMMA, class GemmT>
 class KernelTextGatedResidualGrad {
 public:
     __aicore__ inline void Init(GM_ADDR gradMixed, GM_ADDR x, GM_ADDR wDown, GM_ADDR wUp, GM_ADDR invRms,
@@ -57,7 +56,7 @@ public:
                          dwUp, dwGate, dgamma, workspace, layout_, tilingData, resource.ubBuf);
 #if HC_GRAD_NPU_ARCH == HC_GRAD_ARCH_A5
             if constexpr (HAS_GAMMA) {
-                vector_.SetBlockedG56Xn(panelG56_, preparedG56_);
+                vector_.EnableResidentDgamma();
             }
 #endif
         }
@@ -65,8 +64,7 @@ public:
 
     __aicore__ inline void Process()
     {
-        // Empty token input still requires zeroing nonempty dw/dgamma outputs, but must bypass credit/ring scheduling.
-        // With workspaceSlots=0, TaskPointer modulo operations or a DGAMMA step can hang the kernel.
+        // Empty token input still has nonempty weight and gamma gradients to zero.
         if (taskCount_ == 0U) {
             if ASCEND_IS_AIV {
                 vector_.ZeroEmptyOutputs();
@@ -77,56 +75,13 @@ public:
 #endif
             return;
         }
-        if ASCEND_IS_AIV {
-#if HC_GRAD_NPU_ARCH == HC_GRAD_ARCH_A5
-            if (!fullBatch_) {
-                vector_.PrepareWeights();
-            }
-#else
-            vector_.PrepareWeights();
-#endif
-            AscendC::DataSyncBarrier<AscendC::MemDsbT::DDR>();
-        }
 #if HC_GRAD_NPU_ARCH == HC_GRAD_ARCH_A2
-        if (fullBatch_) {
-            // The first V1 publication also orders the concatenated weights.
-            ProcessChunkedFullBatch();
-            return;
-        }
-        if constexpr (!producerConsumer_) {
-            AscendC::SyncAll<false>();
-        }
-#elif HC_GRAD_NPU_ARCH == HC_GRAD_ARCH_A5
-        if constexpr (HAS_GAMMA) {
-            if (fullBatch_) {
-                ProcessChunkedFullBatch();
-                return;
-            }
-        }
-        if constexpr (!producerConsumer_) {
-            AscendC::SyncAll<false>();
-        }
-#else
-        AscendC::SyncAll<false>();
-#endif
-        ProcessTokenPipeline();
-#if HC_GRAD_NPU_ARCH != HC_GRAD_ARCH_A2 && HC_GRAD_NPU_ARCH != HC_GRAD_ARCH_A5
-        if (producerConsumer_) {
-            AscendC::SyncAll<false>();
-        }
-#endif
-        // Bounded mode has already reduced every per-task dW partial into the FP32 accumulators.
         if ASCEND_IS_AIV {
-#if HC_GRAD_NPU_ARCH == HC_GRAD_ARCH_A5
-            // Reduction and cast assign different ranges to each Vector core.
-            credit_.JoinAivWritesForReads();
-#endif
-            vector_.StoreWeightGradients();
+            vector_.PrepareWeights();
             AscendC::DataSyncBarrier<AscendC::MemDsbT::DDR>();
         }
-#if HC_GRAD_NPU_ARCH != HC_GRAD_ARCH_A5
-        AscendC::SyncAll<false>();
 #endif
+        ProcessChunks();
     }
 
 private:
@@ -134,9 +89,6 @@ private:
     {
         taskRows_ = static_cast<uint32_t>(tilingData->taskRows);
         fullBatchRows_ = static_cast<uint32_t>(tilingData->fullBatchRows);
-#if HC_GRAD_NPU_ARCH != HC_GRAD_ARCH_A2 && HC_GRAD_NPU_ARCH != HC_GRAD_ARCH_A5
-        lowpDx_ = tilingData->lowpDx != 0;
-#endif
         n_ = static_cast<uint32_t>(tilingData->n);
         c_ = static_cast<uint32_t>(tilingData->c);
         r_ = static_cast<uint32_t>(tilingData->r);
@@ -145,67 +97,36 @@ private:
         workspaceSlots_ = static_cast<uint32_t>(tilingData->workspaceSlots);
         splitkFactor_ = static_cast<uint32_t>(tilingData->splitkFactor);
         hasGate_ = static_cast<uint32_t>(tilingData->hasGate);
-        scheduleBeatCount_ = static_cast<uint32_t>(tilingData->scheduleBeatCount);
         aicNum_ = static_cast<uint32_t>(tilingData->aicNum);
         xnPanelRows_ = tilingData->xnPanelRows;
+#if HC_GRAD_NPU_ARCH == HC_GRAD_ARCH_A5
+        uint32_t cube = AscendC::GetBlockIdx();
+        if ASCEND_IS_AIV {
+            cube /= HC_GRAD_AIV_PER_AIC;
+        }
+        ownerRows_ = ChunkC1aRange(::Min(n_, fullBatchRows_), cube, aicNum_);
+#endif
         workspace_ = workspace;
-        // A5 only chooses a full-batch chunk for inputs with gamma.
-        fullBatch_ = (HC_GRAD_NPU_ARCH != HC_GRAD_ARCH_A5 || HAS_GAMMA) &&
-                     tilingData->scheduleMode == HC_GRAD_FULL_BATCH_SCHEDULE;
-#if HC_GRAD_NPU_ARCH != HC_GRAD_ARCH_A2 && HC_GRAD_NPU_ARCH != HC_GRAD_ARCH_A5
-        producerConsumer_ = (tilingData->scheduleMode != 0) && !USE_DUP_T && !G56_PACKED_T;
-#endif
-#if HC_GRAD_NPU_ARCH != HC_GRAD_ARCH_A5
-        singleTask_ = tilingData->directWeightOutput != 0;
-#endif
     }
 
     CATLASS_DEVICE void InitWorkspaceLayout(const TextGatedResidualGradTilingDataArch35* tilingData)
     {
-        const uint32_t retainedRows = fullBatch_ ? fullBatchRows_ : 0U;
-        const uint32_t denseColumns = r_ + (hasGate_ != 0U ? c_ : 0U);
-        const uint32_t dxColumns =
-            HC_GRAD_NPU_ARCH == HC_GRAD_ARCH_A5 && fullBatch_ ? HcGradAlign16(r_ + HcGradAlign16(c_)) : denseColumns;
+        const bool hasChunks = fullBatchRows_ != 0U;
+        const uint32_t dxColumns = HcGradDxColumns(c_, r_, hasGate_ != 0U, tilingData->denseDx != 0U);
         layout_ = BuildHcGradWorkspaceLayout(workspaceSlots_, splitkFactor_, static_cast<uint32_t>(tilingData->aivNum),
                                              c_, static_cast<uint32_t>(tilingData->h), r_, d_, sizeof(D_T),
-                                             HAS_GAMMA != 0, USE_DUP_T, taskRows_, retainedRows, fullBatch_, dxColumns,
-                                             tilingData->recomputeDirect != 0, fullBatch_, fullBatch_ && !lowpDx_,
-                                             fullBatch_);
-        gmDwDown_ = Pointer(layout_.dwDownAccum);
-        gmDwUp_ = Pointer(layout_.dwUpAccum);
-        gmDwGate_ = Pointer(layout_.dwGateAccum);
+                                             HAS_GAMMA != 0, false, taskRows_, fullBatchRows_, hasChunks, dxColumns,
+                                             tilingData->recomputeDirect != 0, tilingData->duplicateV1Operands != 0U,
+                                             hasChunks, hasChunks);
         g56Rows_ = layout_.g56Rows;
         gateRows_ = layout_.gateRows;
 #if HC_GRAD_NPU_ARCH == HC_GRAD_ARCH_A2
         if (tilingData->weightPackOffset != 0U) {
             pack_ = BuildHcGradA2WeightNzLayout(tilingData->weightPackOffset, fullBatchRows_, c_, r_, d_);
         }
+#elif HC_GRAD_NPU_ARCH == HC_GRAD_ARCH_A5
+        projectionTail_ = ReserveA5ProjectionTail(layout_, n_);
 #endif
-#if HC_GRAD_NPU_ARCH == HC_GRAD_ARCH_A5
-        panelG56_ = tilingData->panelG56;
-        preparedG56_ = tilingData->preparedG56;
-        c1aToUb_ = tilingData->c1aToUb;
-#endif
-    }
-
-    __aicore__ inline void ProcessTokenPipeline()
-    {
-        HcGradScheduler<USE_DUP_T, G56_PACKED_T> scheduler(taskCount_, workspaceSlots_, HAS_GAMMA != 0);
-        for (uint32_t beatIndex = 0; beatIndex < scheduleBeatCount_ && !scheduler.Done(); ++beatIndex) {
-            const HcGradBeat beat = scheduler.Next();
-            if (!producerConsumer_) {
-                ProcessSynchronizedBeat(beat);
-                continue;
-            }
-            // Both sides share the beat sequence; credits provide cross-side readiness and slot reuse.
-            ProcessCubeCredits(beat);
-            ProcessVectorCredits(beat);
-#if HC_GRAD_NPU_ARCH != HC_GRAD_ARCH_A2
-            if constexpr (HAS_GAMMA) {
-                SynchronizeDgamma(beat);
-            }
-#endif
-        }
     }
 
 #if HC_GRAD_NPU_ARCH == HC_GRAD_ARCH_A2 || HC_GRAD_NPU_ARCH == HC_GRAD_ARCH_A5
@@ -216,17 +137,26 @@ private:
         chunk_.rows = remaining < fullBatchRows_ ? remaining : fullBatchRows_;
         chunk_.taskCount = (chunk_.rows + taskRows_ - 1U) / taskRows_;
         chunk_.parity = chunk & 1U;
+#if HC_GRAD_NPU_ARCH == HC_GRAD_ARCH_A2
+        if (rowBegin != 0U && chunk_.rows < fullBatchRows_) {
+            SelectA2TailBuffers(layout_, pack_, splitkFactor_, chunk_.parity);
+            if ASCEND_IS_AIV {
+                vector_.SetTailBuffers(layout_, pack_);
+            }
+        }
+#endif
         if ASCEND_IS_AIV {
             vector_.SetChunk(rowBegin, chunk_.rows, chunk_.taskCount, chunk_.parity);
         }
     }
 
+#if HC_GRAD_NPU_ARCH == HC_GRAD_ARCH_A2
     __aicore__ inline void ProduceV1()
     {
         if ASCEND_IS_AIV {
             if (!vector_.TryProcessFullV1()) {
                 for (uint32_t task = 0; task < chunk_.taskCount; ++task) {
-                    vector_.Process(HcGradVectorOp::V1, task);
+                    vector_.ProcessV1Task(task);
                 }
             }
         }
@@ -236,45 +166,118 @@ private:
     {
         if (!vector_.TryProcessV3FullBatch()) {
             for (uint32_t task = 0; task < chunk_.taskCount; ++task) {
-                vector_.Process(HcGradVectorOp::REDUCE_DACT, task);
-                vector_.Process(HcGradVectorOp::V3, task);
+                vector_.ProcessV3Task(task);
             }
             return false;
         }
         return true;
     }
 
-#if HC_GRAD_NPU_ARCH == HC_GRAD_ARCH_A5
-    __aicore__ inline void ProcessC1aV3Ub()
+#else
+    // V1 can run before V6 completes only with a second operand bank
+    // and no shared direct tensor. The single DX slot is released separately.
+    __aicore__ inline bool CanOverlapV1() const
     {
-        const bool needsPreviousG56 = chunk_.rowBegin != 0U;
-        if ASCEND_IS_AIC {
-            if (needsPreviousG56) {
-                credit_.PublishChunkOutput<HcGradCreditSync::CHUNK_G56_READ_DONE>();
-            }
-            credit_.WaitChunkStage(HcGradCreditSync::CHUNK_V1_READY);
-            RunChunkC1aToUb<D_T>(*gemm_.resource, TaskPointer(layout_.dup, 0U, d_), gmWUp_, chunk_.rows);
+        return layout_.duplicateV1Operands && layout_.recomputeDirect && n_ > fullBatchRows_;
+    }
+
+    __aicore__ inline bool NeedsUbCredit() const
+    {
+        return chunk_.rowBegin == 0U || CanOverlapV1();
+    }
+
+    __aicore__ inline bool UsePairedDxCredit() const
+    {
+        // The opening DX must also wait for WConcat from every Vector core.
+        return chunk_.rowBegin != 0U;
+    }
+
+    __aicore__ inline bool RunG56First() const
+    {
+        return AscendC::GetBlockIdx() >= aicNum_ / HC_GRAD_A5_WEIGHT_GRADIENTS;
+    }
+
+    __aicore__ inline void ProduceV1FeatureSlices()
+    {
+        if (ownerRows_.start >= chunk_.rows || ownerRows_.size == 0U) {
+            return;
         }
-        if ASCEND_IS_AIV {
-            const uint32_t cube = AscendC::GetBlockIdx() / 2U;
-            const auto range = ChunkC1aRange(chunk_.rows, cube);
-            if (range.size != 0U) {
-                // Drain V1 and opening WConcat before granting write access
-                // to the local UB. The next chunk issues a fresh credit.
+        // Both partners publish credits even if clipping leaves one with no rows.
+        const auto local = ownerRows_.VectorRows(AscendC::GetSubBlockIdx()).Clip(chunk_.rows);
+        vector_.ProcessV1FeatureSlices(local.start, local.size);
+    }
+
+    __aicore__ inline void ConsumeDxAndProduceV1()
+    {
+        vector_.RestoreDgamma(chunk_.rowBegin != 0U);
+        const uint32_t next = chunk_.rowBegin + chunk_.rows;
+        if (!CanOverlapV1() || !vector_.CanPauseV6() || next == n_) {
+            vector_.ProcessFullV6(V6Part::FULL);
+            return;
+        }
+
+        vector_.ProcessFullV6(V6Part::BEFORE_V1);
+        AscendC::PipeBarrier<PIPE_ALL>();
+        const auto current = chunk_;
+        SetChunkState(next, current.parity ^ 1U);
+        ProduceV1FeatureSlices();
+        SetChunkState(current.rowBegin, current.parity);
+        AscendC::PipeBarrier<PIPE_ALL>();
+        vector_.ProcessFullV6(V6Part::AFTER_V1);
+    }
+
+    __aicore__ inline void RunC1aUb()
+    {
+        const auto range = ownerRows_.Clip(chunk_.rows);
+        if (range.size == 0U) {
+            return;
+        }
+        GM_ADDR dup = TaskPointer(layout_.dup, 0U, d_);
+        const bool needsUbCredit = NeedsUbCredit();
+        if (r_ <= HC_GRAD_C1A_TILE_N) {
+            RunChunkC1aToUb<D_T, HC_GRAD_CUBE_TILE_M_A5, HC_GRAD_C1A_TILE_N>(*gemm_.resource, dup, gmWUp_, range, d_,
+                                                                             r_, needsUbCredit);
+        } else if (r_ <= HC_GRAD_C1A_UB_TILE_N) {
+            RunChunkC1aToUb<D_T, HC_GRAD_C1A_UB_TILE_M, HC_GRAD_C1A_UB_TILE_N>(*gemm_.resource, dup, gmWUp_, range, d_,
+                                                                               r_, needsUbCredit);
+        } else {
+            RunChunkC1aToUb<D_T, HC_GRAD_A5_WIDE_TILE_M, HC_GRAD_A5_WIDE_TILE_N>(*gemm_.resource, dup, gmWUp_, range,
+                                                                                 d_, r_, needsUbCredit);
+        }
+    }
+
+    __aicore__ inline void ConsumeC1aUb()
+    {
+        const auto range = ownerRows_.Clip(chunk_.rows);
+        // A single DX bank must be released before the next paired DX can write.
+        const bool release = chunk_.rowBegin != 0U && CanOverlapV1();
+        if (release) {
+            Catlass::Arch::CrossCoreFlag readers{HC_GRAD_A5_DX_SLOT_FREE};
+            Catlass::Arch::CrossCoreSetFlag<HC_GRAD_A5_SAME_KIND_MODE, PIPE_MTE2>(readers);
+        }
+        if (range.size != 0U) {
+            if (NeedsUbCredit()) {
+                // The V1 credits are already live. Release the Fixpipe destination
+                // only after WConcat or V6 has retired the previous UB footprint.
                 AscendC::PipeBarrier<PIPE_ALL>();
-                AscendC::CrossCoreSetFlag<4, PIPE_MTE3>(HC_GRAD_C1A_UB_FREE);
+                Catlass::Arch::CrossCoreFlag freeUb{HC_GRAD_C1A_UB_FREE};
+                Catlass::Arch::CrossCoreSetFlag<HC_GRAD_A5_EDGE_MODE, PIPE_MTE3>(freeUb);
             }
-            if (needsPreviousG56) {
-                // The previous G56 owns the shared prepared operand until its final read.
-                credit_.WaitChunkStage(HcGradCreditSync::CHUNK_G56_READ_DONE);
+            AscendC::CrossCoreWaitFlag<HC_GRAD_A5_EDGE_MODE, PIPE_V>(HC_GRAD_C1A_UB_READY);
+            const auto local = range.VectorRows(AscendC::GetSubBlockIdx());
+            if (local.size != 0U) {
+                vector_.ProcessV3FromC1aUb(local.start, local.size);
             }
-            if (range.size != 0U) {
-                const uint32_t rows = range.size / 2U;
-                const uint32_t begin = range.start + AscendC::GetSubBlockIdx() * rows;
-                AscendC::CrossCoreWaitFlag<4, PIPE_V>(HC_GRAD_C1A_UB_READY);
-                vector_.ProcessV3FromC1aUb(begin, rows);
-            }
+        }
+        if (release) {
+            AscendC::CrossCoreWaitFlag<HC_GRAD_A5_SAME_KIND_MODE, PIPE_MTE3>(HC_GRAD_A5_DX_SLOT_FREE);
+        }
+        if (!UsePairedDxCredit()) {
             credit_.PublishChunkInput(HcGradCreditSync::CHUNK_V3_READY);
+        } else if (range.size != 0U) {
+            AscendC::DataSyncBarrier<AscendC::MemDsbT::DDR>();
+            Catlass::Arch::CrossCoreFlag ready{HC_GRAD_A5_PAIRED_DX_READY};
+            Catlass::Arch::CrossCoreSetFlag<HC_GRAD_A5_EDGE_MODE, PIPE_MTE3>(ready);
         }
     }
 #endif
@@ -283,22 +286,20 @@ private:
     // alongside the two weight GEMMs once DX is visible on every Vector core.
     __aicore__ inline void ProcessAfterV1(uint32_t& prefetchedRows)
     {
-#if HC_GRAD_NPU_ARCH == HC_GRAD_ARCH_A5
-        const bool direct = c1aToUb_ && chunk_.rows % 32U == 0U;
-        if (direct) {
-            ProcessC1aV3Ub();
-        }
-#endif
         if ASCEND_IS_AIC {
 #if HC_GRAD_NPU_ARCH == HC_GRAD_ARCH_A5
-            if (!direct) {
-                credit_.WaitChunkStage(HcGradCreditSync::CHUNK_V1_READY);
-                RunC1a(0U, chunk_.rows);
-                credit_.PublishChunkOutput<HcGradCreditSync::CHUNK_C1A_READY>();
+            RunC1aUb();
+            const bool pairedDx = UsePairedDxCredit();
+            if (!pairedDx) {
+                credit_.WaitChunkStage(HcGradCreditSync::CHUNK_V3_READY);
             }
-            credit_.WaitChunkStage(HcGradCreditSync::CHUNK_V3_READY);
             RunDx(0U, chunk_.rows);
+            // Only V6 needs all DX stores. C1b and G56 can start MTE2
+            // as soon as every pair's V3 projection is readable.
             credit_.PublishChunkOutput<HcGradCreditSync::CHUNK_DX_READY>();
+            if (pairedDx) {
+                AscendC::CrossCoreWaitFlag<HC_GRAD_A5_SAME_KIND_MODE, PIPE_MTE2>(HC_GRAD_A5_PROJECTION_READABLE);
+            }
 #else
             credit_.WaitA2ChunkEdge(HcGradCreditSync::A2_C1A_INPUT_READY);
             if (StreamA2Rows()) {
@@ -324,16 +325,15 @@ private:
                 credit_.PublishA2ChunkEdge(HcGradCreditSync::A2_C1B_READ_DONE);
             }
 #else
-            RunC1b();
+            if (!RunG56First()) {
+                RunC1b();
+            }
 #endif
         } else {
 #if HC_GRAD_NPU_ARCH == HC_GRAD_ARCH_A5
-            if (!direct) {
-                credit_.WaitChunkStage(HcGradCreditSync::CHUNK_C1A_READY);
-                ProduceV3();
-                credit_.PublishChunkInput(HcGradCreditSync::CHUNK_V3_READY);
-            }
+            ConsumeC1aUb();
             credit_.WaitChunkStage(HcGradCreditSync::CHUNK_DX_READY);
+            ConsumeDxAndProduceV1();
 #else
             credit_.WaitA2ChunkEdge(HcGradCreditSync::A2_C1A_OUTPUT_READY);
             const bool fused = ProduceV3();
@@ -345,14 +345,16 @@ private:
             credit_.PublishA2ChunkEdge(HcGradCreditSync::A2_DX_INPUT_READY);
             prefetchedRows = PrefetchNextV1();
             credit_.WaitA2ChunkEdge(HcGradCreditSync::A2_DX_OUTPUT_READY);
-#endif
             vector_.RestoreDgamma(chunk_.rowBegin != 0U);
             vector_.ProcessFullV6();
+#endif
             if constexpr (HAS_GAMMA) {
-                vector_.Process(HcGradVectorOp::DGAMMA, HC_GRAD_NO_TASK);
+                vector_.SaveChunkDgamma(chunk_.rows == n_ - chunk_.rowBegin);
                 if (chunk_.rows == n_ - chunk_.rowBegin) {
 #if HC_GRAD_NPU_ARCH == HC_GRAD_ARCH_A5
-                    credit_.JoinAivWritesForReads();
+                    if (vector_.DgammaNeedsReduction()) {
+                        credit_.JoinAivWritesForReads();
+                    }
 #else
                     AscendC::DataSyncBarrier<AscendC::MemDsbT::DDR>();
                     credit_.SameKindBarrier();
@@ -363,6 +365,15 @@ private:
     }
 
 #if HC_GRAD_NPU_ARCH == HC_GRAD_ARCH_A2
+    // A single full N tile lets C1b share dUp across both halves. The same
+    // 128 x 256 tile fits two 320-deep L1 panels for both weight gradients.
+    static constexpr uint32_t LONG_WEIGHT_PANEL_K = 320U;
+
+    __aicore__ inline bool UseLongWeightPanel() const
+    {
+        return r_ == HC_GRAD_PROJECTION_TILE_N && chunk_.rows % LONG_WEIGHT_PANEL_K == 0U;
+    }
+
     __aicore__ inline bool StreamA2Rows() const
     {
         return pack_.end != 0U && chunk_.rows == HC_GRAD_CHUNK_ROWS && n_ >= 3U * HC_GRAD_CHUNK_ROWS;
@@ -371,6 +382,11 @@ private:
     __aicore__ inline void ProduceA2ChunkV1(uint32_t prefetchedRows)
     {
         const bool first = chunk_.rowBegin == 0U;
+        if (!first && !layout_.recomputeDirect) {
+            // A short chunk may give a row to a different AIV. Drain V6 reads before V1 reuses direct.
+            AscendC::PipeBarrier<PIPE_ALL>();
+            credit_.SameKindBarrier();
+        }
         if (first && pack_.end != 0U) {
             vector_.PackCubeOperand(Pointer(pack_.wUp), gmWUp_, d_, r_, r_);
         }
@@ -407,29 +423,52 @@ private:
             !vector_.CanUseFullV1Slabs()) {
             return 0U;
         }
-        const uint32_t rows = AscendC::Std::min(fullBatchRows_, n_ - next);
-        const uint32_t count = AscendC::Std::min(rows, HC_GRAD_TASK_ROWS);
-        vector_.SetChunk(next, rows, (rows + taskRows_ - 1U) / taskRows_, chunk_.parity ^ 1U);
+        const uint32_t rows = ::Min(fullBatchRows_, n_ - next);
+        const uint32_t count = ::Min(rows, HC_GRAD_TASK_ROWS);
+        vector_.SetChunk(next, rows, ::CeilDiv(rows, taskRows_), chunk_.parity ^ 1U);
         vector_.ProcessFullV1Slab(0U, count);
         vector_.SetChunk(chunk_.rowBegin, chunk_.rows, chunk_.taskCount, chunk_.parity);
         return count;
     }
 #endif
 
-    __aicore__ inline void ProcessChunkedFullBatch()
+    CATLASS_DEVICE void BeginChunk(uint32_t rowBegin, uint32_t index)
+    {
+#if HC_GRAD_NPU_ARCH == HC_GRAD_ARCH_A5
+        // A temporary V1 prefetch must not switch the current V6 reader's buffers.
+        if (projectionTail_ != 0U && n_ - rowBegin < fullBatchRows_) {
+            SelectA5TailBuffers(layout_, projectionTail_, index & 1U, d_, r_);
+            if ASCEND_IS_AIV {
+                vector_.SetTailBuffers(layout_);
+            }
+            index = 0U;
+        }
+#endif
+        SetChunkState(rowBegin, index);
+    }
+
+    __aicore__ inline void ProcessChunks()
     {
         uint32_t prefetchedRows = 0U;
-        for (uint32_t rowBegin = 0U, chunk = 0U; rowBegin < n_; rowBegin += fullBatchRows_, ++chunk) {
-            SetChunkState(rowBegin, chunk);
+        for (uint32_t rowBegin = 0U, chunk = 0U; rowBegin < n_; rowBegin += chunk_.rows, ++chunk) {
+            BeginChunk(rowBegin, chunk);
             // AIV can fill this chunk's operand bank while AIC finishes the previous G56.
 #if HC_GRAD_NPU_ARCH == HC_GRAD_ARCH_A2
             if ASCEND_IS_AIV {
                 ProduceA2ChunkV1(prefetchedRows);
             }
 #else
-            ProduceV1();
             if ASCEND_IS_AIV {
-                credit_.PublishChunkInput(HcGradCreditSync::CHUNK_V1_READY);
+                if (chunk != 0U && !CanOverlapV1()) {
+                    // Materialized direct has one slot. V1 must not overwrite
+                    // a row until its V6 reader, possibly a different AIV, retires.
+                    Catlass::Arch::CrossCoreFlag readers{HC_GRAD_A5_DX_SLOT_FREE};
+                    Catlass::Arch::CrossCoreSetFlag<HC_GRAD_A5_SAME_KIND_MODE, PIPE_MTE2>(readers);
+                    AscendC::CrossCoreWaitFlag<HC_GRAD_A5_SAME_KIND_MODE, PIPE_MTE3>(readers.id);
+                }
+                if (chunk == 0U || !CanOverlapV1() || !vector_.CanPauseV6()) {
+                    ProduceV1FeatureSlices();
+                }
                 if (chunk == 0U) {
                     // V3 publishes the DX weights after C1a has consumed WUp.
                     AscendC::PipeBarrier<PIPE_ALL>();
@@ -442,13 +481,16 @@ private:
             if ASCEND_IS_AIV {
                 if constexpr (HAS_GAMMA) {
                     if (lastChunk) {
-                        vector_.Process(HcGradVectorOp::REDUCE_DGAMMA, HC_GRAD_NO_TASK);
+                        vector_.FinishDgamma();
                     }
                 }
             }
             if ASCEND_IS_AIC {
                 RunG56(chunk != 0U);
 #if HC_GRAD_NPU_ARCH == HC_GRAD_ARCH_A5
+                if (RunG56First()) {
+                    RunC1b();
+                }
                 if (lastChunk) {
                     credit_.PublishChunkOutput<HcGradCreditSync::CHUNK_DW_READY>();
                 }
@@ -490,11 +532,11 @@ private:
     __aicore__ inline void RunC1b(uint32_t firstWave = 0U, uint32_t waveCount = UINT32_MAX)
     {
 #if HC_GRAD_NPU_ARCH == HC_GRAD_ARCH_A5
-        if (panelG56_) {
-            constexpr uint32_t tileM = 192U;
-            constexpr uint32_t tileN = 320U;
-            constexpr uint32_t l0K = 48U;
-            constexpr uint32_t l1K = 192U;
+        {
+            constexpr uint32_t tileM = HC_GRAD_A5_WEIGHT_TILE_M;
+            constexpr uint32_t tileN = HC_GRAD_A5_WEIGHT_TILE_N;
+            constexpr uint32_t l0K = HC_GRAD_A5_WEIGHT_TILE_K;
+            constexpr uint32_t l1K = HC_GRAD_A5_WEIGHT_L1_K;
             RunCatlassGemm<D_T, Catlass::layout::ColumnMajor, tileM, tileN, l0K, Catlass::layout::RowMajor, l1K>(
                 *gemm_.resource, TaskPointer(layout_.dup, 0U, d_), TaskPointer(layout_.act, 0U, r_),
                 Pointer(layout_.dwUpPartial), {d_, r_, chunk_.rows}, d_, r_, r_, chunk_.rowBegin != 0U);
@@ -509,7 +551,26 @@ private:
             auto out = Pointer(layout_.dwUpPartial);
             const Catlass::GemmCoord shape{d_, r_, chunk_.rows};
             using Panel = HcGradDwPanel<D_T, HC_GRAD_C1B_TILE_M_A2, HC_GRAD_WEIGHT_GRAD_TILE_N, A, B>;
-            if (chunk_.rows % Panel::PANEL_K == 0U) {
+            if (UseLongWeightPanel()) {
+                using WidePanel = HcGradDwPanel<D_T, HC_GRAD_WEIGHT_GRAD_TILE_M, HC_GRAD_PROJECTION_TILE_N, A, B,
+                                                LONG_WEIGHT_PANEL_K>;
+                RunCatlassGemm<D_T, A, HC_GRAD_WEIGHT_GRAD_TILE_M, HC_GRAD_PROJECTION_TILE_N, HC_GRAD_CUBE_TILE_K, B,
+                               WidePanel::PANEL_K, false, WidePanel>(*gemm_.resource, dup, Pointer(pack_.act), out,
+                                                                     shape, d_, r_, r_, chunk_.rowBegin != 0U,
+                                                                     firstWave, waveCount);
+            } else if (chunk_.rowBegin != 0U && r_ == HC_GRAD_PROJECTION_TILE_N) {
+                // The first chunk used a wide C tile. Keep its owner without reading an incomplete 320-row panel.
+                using TailPanel = HcGradDwPanel<D_T, HC_GRAD_WEIGHT_GRAD_TILE_M, HC_GRAD_PROJECTION_TILE_N, A, B>;
+                if (chunk_.rows % TailPanel::PANEL_K == 0U) {
+                    RunCatlassGemm<D_T, A, HC_GRAD_WEIGHT_GRAD_TILE_M, HC_GRAD_PROJECTION_TILE_N, HC_GRAD_CUBE_TILE_K,
+                                   B, TailPanel::PANEL_K, false, TailPanel>(
+                        *gemm_.resource, dup, Pointer(pack_.act), out, shape, d_, r_, r_, true, firstWave, waveCount);
+                } else {
+                    RunCatlassGemm<D_T, A, HC_GRAD_WEIGHT_GRAD_TILE_M, HC_GRAD_PROJECTION_TILE_N, HC_GRAD_CUBE_TILE_K,
+                                   B>(*gemm_.resource, dup, Pointer(pack_.act), out, shape, d_, r_, r_, true, firstWave,
+                                      waveCount);
+                }
+            } else if (chunk_.rows % Panel::PANEL_K == 0U) {
                 RunCatlassGemm<D_T, A, HC_GRAD_C1B_TILE_M_A2, HC_GRAD_WEIGHT_GRAD_TILE_N, HC_GRAD_CUBE_TILE_K, B,
                                Panel::PANEL_K, false, Panel>(*gemm_.resource, dup, Pointer(pack_.act), out, shape, d_,
                                                              r_, r_, chunk_.rowBegin != 0U, firstWave, waveCount);
@@ -521,19 +582,16 @@ private:
             return;
         }
 #endif
-        if (fullBatch_) {
-            gemm_.RunC1b(TaskPointer(layout_.dup, 0U, d_), TaskPointer(layout_.act, 0U, r_),
-                         Pointer(layout_.dwUpPartial), chunk_.rows, r_, d_, chunk_.rowBegin != 0U, firstWave,
-                         waveCount);
-        } else {
-            gemm_.RunC1b(TaskPointer(layout_.dup, 0U, d_), TaskPointer(layout_.act, 0U, r_), gmDwUp_, n_, r_, d_);
-        }
+        gemm_.RunC1b(TaskPointer(layout_.dup, 0U, d_), TaskPointer(layout_.act, 0U, r_), Pointer(layout_.dwUpPartial),
+                     chunk_.rows, r_, d_, fullBatchRows_, chunk_.rowBegin != 0U, firstWave, waveCount);
     }
 
     __aicore__ inline void RunG56(bool accumulate = false)
     {
-        const uint32_t stride = fullBatch_ && hasGate_ == 0 ? r_ : g56Rows_;
-        const uint32_t rows = fullBatch_ ? chunk_.rows : n_;
+#if HC_GRAD_NPU_ARCH == HC_GRAD_ARCH_A2
+        const uint32_t stride = layout_.denseDx != 0U && hasGate_ == 0 ? r_ : g56Rows_;
+#endif
+        const uint32_t rows = chunk_.rows;
 #if HC_GRAD_NPU_ARCH == HC_GRAD_ARCH_A2
         if (pack_.end != 0U) {
             using A = Catlass::layout::nZ;
@@ -543,7 +601,14 @@ private:
             const uint32_t xnStride = xnPanelRows_ == 0U ? d_ : HC_GRAD_A2_XN_PANEL;
             const Catlass::GemmCoord shape{g56Rows_, d_, rows};
             using Panel = HcGradDwPanel<D_T, HC_GRAD_WEIGHT_GRAD_TILE_M, HC_GRAD_PROJECTION_TILE_N, A, B>;
-            if (rows % Panel::PANEL_K == 0U) {
+            if (UseLongWeightPanel()) {
+                using LongPanel = HcGradDwPanel<D_T, HC_GRAD_WEIGHT_GRAD_TILE_M, HC_GRAD_PROJECTION_TILE_N, A, B,
+                                                LONG_WEIGHT_PANEL_K>;
+                RunCatlassGemm<D_T, A, HC_GRAD_WEIGHT_GRAD_TILE_M, HC_GRAD_PROJECTION_TILE_N, HC_GRAD_CUBE_TILE_K, B,
+                               LONG_WEIGHT_PANEL_K, false, LongPanel>(*gemm_.resource, Pointer(pack_.packed), xn, out,
+                                                                      shape, g56Rows_, xnStride, d_, accumulate, 0U,
+                                                                      UINT32_MAX, xnPanelRows_);
+            } else if (rows % Panel::PANEL_K == 0U) {
                 RunCatlassGemm<D_T, A, HC_GRAD_WEIGHT_GRAD_TILE_M, HC_GRAD_PROJECTION_TILE_N, HC_GRAD_CUBE_TILE_K, B,
                                Panel::PANEL_K, false, Panel>(*gemm_.resource, Pointer(pack_.packed), xn, out, shape,
                                                              g56Rows_, xnStride, d_, accumulate, 0U, UINT32_MAX,
@@ -557,96 +622,19 @@ private:
         }
 #endif
 #if HC_GRAD_NPU_ARCH == HC_GRAD_ARCH_A5
-        if (panelG56_) {
-            GM_ADDR xn = TaskPointer(layout_.xn, 0U, d_);
-            GM_ADDR dw = Pointer(layout_.dwPartial);
-            if (preparedG56_) {
-                RunChunkWeightPanels<D_T, true>(*gemm_.resource, Pointer(layout_.dact), xn, dw, rows, accumulate);
-            } else {
-                RunChunkWeightPanels<D_T, false>(*gemm_.resource, G56Matrix(), xn, dw, rows, accumulate);
-            }
-            return;
-        }
-#endif
+        const uint32_t weightRows = hasGate_ != 0U ? g56Rows_ : r_;
+        RunChunkWeightPanels<D_T>(*gemm_.resource, G56Matrix(), TaskPointer(layout_.xn, 0U, d_),
+                                  Pointer(layout_.dwPartial), rows, d_, weightRows, fullBatchRows_, accumulate);
+#else
         gemm_.RunG56MergedPacked(G56Matrix(), TaskPointer(layout_.xn, 0U, d_), Pointer(layout_.dwPartial), rows, r_, d_,
-                                 stride, gateRows_, hasGate_ != 0, accumulate);
+                                 stride, gateRows_, hasGate_ != 0, fullBatchRows_, accumulate, xnPanelRows_);
+#endif
     }
 
     __aicore__ inline GM_ADDR G56Matrix() const
     {
         // Without a gate, G56 and DX both consume the same dense ddown matrix.
-        return fullBatch_ && hasGate_ == 0 ? DxMatrix(0U) : TaskPointer(layout_.packed, 0U, g56Rows_);
-    }
-
-    __aicore__ inline void ProcessSynchronizedBeat(const HcGradBeat& beat)
-    {
-        if ASCEND_IS_AIC {
-            RunCube(beat.cubeOp, beat.cubeTask);
-            RunCube(beat.cubeOp2, beat.cubeTask2);
-        }
-        if ASCEND_IS_AIV {
-            for (uint32_t i = 0; i < HC_GRAD_VECTOR_OPS_PER_BEAT; ++i) {
-                if (beat.vectorOp[i] != HcGradVectorOp::NONE) {
-                    vector_.Process(beat.vectorOp[i], beat.vectorTask[i]);
-                }
-            }
-            AscendC::DataSyncBarrier<AscendC::MemDsbT::DDR>();
-        }
-        AscendC::SyncAll<false>();
-    }
-
-    __aicore__ inline void ProcessCubeCredits(const HcGradBeat& beat)
-    {
-        if ASCEND_IS_AIC {
-            const bool hasCube = (beat.cubeOp != HcGradCubeOp::NONE) || (beat.cubeOp2 != HcGradCubeOp::NONE);
-            credit_.WaitCubeDeps(beat.cubeOp, beat.cubeTask);
-            RunCube(beat.cubeOp, beat.cubeTask);
-            credit_.WaitCubeDeps(beat.cubeOp2, beat.cubeTask2);
-            RunCube(beat.cubeOp2, beat.cubeTask2);
-            if (hasCube) {
-                credit_.SameKindBarrier();
-                credit_.MarkCube(beat.cubeOp, beat.cubeTask);
-                credit_.MarkCube(beat.cubeOp2, beat.cubeTask2);
-            }
-        }
-    }
-
-    __aicore__ inline void ProcessVectorCredits(const HcGradBeat& beat)
-    {
-        if ASCEND_IS_AIV {
-            bool hasVector = false;
-            for (uint32_t i = 0; i < HC_GRAD_VECTOR_OPS_PER_BEAT; ++i) {
-                if (beat.vectorOp[i] != HcGradVectorOp::NONE) {
-                    credit_.WaitVectorDeps(beat.vectorOp[i], beat.vectorTask[i]);
-                    vector_.Process(beat.vectorOp[i], beat.vectorTask[i]);
-                    hasVector = true;
-                }
-            }
-            if (hasVector) {
-                AscendC::DataSyncBarrier<AscendC::MemDsbT::DDR>();
-                credit_.SameKindBarrier();
-                for (uint32_t i = 0; i < HC_GRAD_VECTOR_OPS_PER_BEAT; ++i) {
-                    credit_.MarkVector(beat.vectorOp[i], beat.vectorTask[i]);
-                }
-            }
-        }
-    }
-
-    __aicore__ inline void SynchronizeDgamma(const HcGradBeat& beat)
-    {
-        // DGAMMA publishes per-core partials before the next beat reads them.
-        for (uint32_t i = 0; i < HC_GRAD_VECTOR_OPS_PER_BEAT; ++i) {
-            if (beat.vectorOp[i] == HcGradVectorOp::DGAMMA) {
-#if HC_GRAD_NPU_ARCH == HC_GRAD_ARCH_A5
-                if ASCEND_IS_AIV {
-                    credit_.JoinAivWritesForReads();
-                }
-#else
-                AscendC::SyncAll<false>();
-#endif
-                break;
-            }
-        }
+        return layout_.denseDx != 0U && hasGate_ == 0 ? DxMatrix(0U) : TaskPointer(layout_.packed, 0U, g56Rows_);
     }
 
     __aicore__ inline GM_ADDR TaskPointer(uint64_t offset, uint32_t task, uint32_t rowStride) const
@@ -673,12 +661,6 @@ private:
         return workspace_ + offset;
     }
 
-    __aicore__ inline uint32_t Rows(uint32_t task) const
-    {
-        const uint32_t rowBegin = task * taskRows_;
-        return n_ - rowBegin < taskRows_ ? n_ - rowBegin : taskRows_;
-    }
-
     __aicore__ inline void RunC1a(uint32_t task, uint32_t rows, uint32_t firstRow = 0U)
     {
         GM_ADDR dactPartial =
@@ -696,19 +678,6 @@ private:
         gemm_.RunC1a(TaskPointer(layout_.dup, task, d_), gmWUp_, dactPartial, rows, r_, d_);
     }
 
-    __aicore__ inline void RunC1(uint32_t task, uint32_t rows)
-    {
-        RunC1a(task, rows);
-        // Bounded mode finishes dW for this task before its ring slot can be reused.
-        const uint64_t c1bA = USE_DUP_T ? layout_.dupT : layout_.dup;
-        if (singleTask_) {
-            gemm_.RunC1b(TaskPointer(c1bA, task, d_), TaskPointer(layout_.act, task, r_), gmDwUp_, rows, r_, d_);
-        } else {
-            gemm_.RunC1b(TaskPointer(c1bA, task, d_), TaskPointer(layout_.act, task, r_),
-                         SlotPointerF32(layout_.dwPartial, task, layout_.dwSlotElems), rows, r_, d_);
-        }
-    }
-
     __aicore__ inline GM_ADDR DxMatrix(uint32_t task) const
     {
         return layout_.denseDx != 0U ? Pointer(layout_.denseDx) : TaskPointer(layout_.packed, task, g56Rows_);
@@ -716,57 +685,35 @@ private:
 
     __aicore__ inline void RunDx(uint32_t task, uint32_t rows)
     {
+#if HC_GRAD_NPU_ARCH == HC_GRAD_ARCH_A5
+        GM_ADDR dxOut = TaskPointerF32(layout_.dx2, task, d_);
+        const uint32_t k = r_ + (hasGate_ != 0U ? c_ : 0U);
+        GM_ADDR weights = hasGate_ != 0U ? Pointer(layout_.wConcat) : gmWDown_;
+        GM_ADDR projection = G56Matrix();
+        if (n_ > fullBatchRows_) {
+            RunChunkDx<D_T, true>(*gemm_.resource, projection, weights, dxOut, fullBatchRows_, k, d_,
+                                  ownerRows_.Clip(rows), UsePairedDxCredit());
+        } else {
+            RunChunkDx<D_T, false>(*gemm_.resource, projection, weights, dxOut, fullBatchRows_, k, d_, {0U, rows},
+                                   false);
+        }
+#else
         const bool dense = layout_.denseDx != 0U;
         const uint32_t stride = dense ? r_ + (hasGate_ != 0U ? c_ : 0U) : g56Rows_;
         GM_ADDR dxOut = TaskPointerF32(layout_.dx2, task, d_);
-#if HC_GRAD_NPU_ARCH == HC_GRAD_ARCH_A5
-        if (panelG56_) {
-            RunChunkDx<D_T>(*gemm_.resource, DxMatrix(task), Pointer(layout_.wConcat), dxOut, rows, stride);
-            return;
-        }
-#endif
-#if HC_GRAD_NPU_ARCH == HC_GRAD_ARCH_A2
+        const uint32_t tailRows = n_ > fullBatchRows_ ? n_ % fullBatchRows_ : 0U;
         if (pack_.end != 0U) {
             using A = Catlass::layout::zN;
             using B = Catlass::layout::RowMajor;
             RunCatlassGemm<D_T, A, HC_GRAD_PROJECTION_TILE_M, HC_GRAD_PROJECTION_TILE_N, HC_GRAD_CUBE_TILE_K, B,
-                           HC_GRAD_PROJECTION_L1_TILE_K, false, HcGradDxPipeline<D_T, A>>(
+                           HC_GRAD_PROJECTION_L1_TILE_K, false, HcGradDxPipeline<D_T, A> >(
                 *gemm_.resource, Pointer(pack_.packed), Pointer(layout_.wConcat), dxOut, {rows, d_, r_ + c_}, g56Rows_,
-                d_, d_);
+                d_, d_, false, 0U, UINT32_MAX, 0U, tailRows);
             return;
         }
-#endif
         gemm_.RunDx(DxMatrix(task), gmWDown_, gmWGate_, Pointer(layout_.wConcat), dxOut, rows, d_, r_, c_, stride,
-                    hasGate_ != 0U);
-    }
-
-    __aicore__ inline void RunCube(HcGradCubeOp op, uint32_t task)
-    {
-        const uint32_t rows = Rows(task);
-        switch (op) {
-            case HcGradCubeOp::C1: {
-                RunC1(task, rows);
-                break;
-            }
-            case HcGradCubeOp::G56: {
-                GM_ADDR packed = TaskPointer(layout_.packed, task, g56Rows_);
-                GM_ADDR xn = TaskPointer(layout_.xn, task, d_);
-                GM_ADDR dwPartial = SlotPointerF32(layout_.dwPartial, task, layout_.dwSlotElems);
-                if (singleTask_) {
-                    gemm_.RunG56DirectPacked(packed, xn, gmDwDown_, dwPartial + layout_.dwGateRowElems * sizeof(float),
-                                             rows, r_, d_, g56Rows_, gateRows_, hasGate_ != 0);
-                } else {
-                    gemm_.RunG56MergedPacked(packed, xn, dwPartial, rows, r_, d_, g56Rows_, gateRows_, hasGate_ != 0,
-                                             false, xnPanelRows_);
-                }
-                break;
-            }
-            case HcGradCubeOp::DX:
-                RunDx(task, rows);
-                break;
-            default:
-                break;
-        }
+                    hasGate_ != 0U, tailRows);
+#endif
     }
 
     uint32_t n_{0};
@@ -780,38 +727,20 @@ private:
     uint32_t hasGate_{0};
     uint32_t g56Rows_{0};
     uint32_t gateRows_{0};
-    uint32_t scheduleBeatCount_{0};
     uint32_t aicNum_{0};
     uint32_t xnPanelRows_{0U};
     GM_ADDR workspace_{nullptr};
     GM_ADDR gmWUp_{nullptr};
     GM_ADDR gmWDown_{nullptr};
     GM_ADDR gmWGate_{nullptr};
-    GM_ADDR gmDwUp_{nullptr};
-    GM_ADDR gmDwDown_{nullptr};
-    GM_ADDR gmDwGate_{nullptr};
     uint32_t fullBatchRows_{0};
     ChunkState chunk_{};
 #if HC_GRAD_NPU_ARCH == HC_GRAD_ARCH_A2
     HcGradA2WeightNzLayout pack_{};
+#elif HC_GRAD_NPU_ARCH == HC_GRAD_ARCH_A5
+    C1aRowRange ownerRows_{};
+    uint64_t projectionTail_{0};
 #endif
-#if HC_GRAD_NPU_ARCH == HC_GRAD_ARCH_A2 || HC_GRAD_NPU_ARCH == HC_GRAD_ARCH_A5
-    static constexpr bool lowpDx_ = false;
-    // Both host tilings emit nonzero schedule modes for chunk and token execution.
-    static constexpr bool producerConsumer_ = !USE_DUP_T && !G56_PACKED_T;
-#else
-    bool lowpDx_{false};
-    bool producerConsumer_{false};
-#endif
-#if HC_GRAD_NPU_ARCH == HC_GRAD_ARCH_A5
-    bool panelG56_{false};
-    bool preparedG56_{false};
-    bool c1aToUb_{false};
-    static constexpr bool singleTask_ = false;
-#else
-    bool singleTask_{false};
-#endif
-    bool fullBatch_{false};
     HcGradWorkspaceLayout layout_;
     HcGradCreditSync credit_;
     GemmT gemm_;

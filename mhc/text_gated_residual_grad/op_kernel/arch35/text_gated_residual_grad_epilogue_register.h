@@ -20,7 +20,7 @@ namespace TextGatedResidualGrad {
 // DMA and inter-core credits. Each tile owns the FP32 evaluation and rounding order.
 template <typename D_T>
 struct GradientRegisterTiles {
-    static constexpr uint16_t RMS_FP32_LANES = 64U;
+    static constexpr uint16_t RMS_FP32_LANES = HC_GRAD_A5_RMS_LANES;
     static constexpr AscendC::Reg::CastTrait ToFloat = {AscendC::Reg::RegLayout::ZERO, AscendC::Reg::SatMode::UNKNOWN,
                                                         AscendC::Reg::MaskMergeMode::ZEROING,
                                                         AscendC::RoundMode::UNKNOWN};
@@ -107,22 +107,24 @@ struct GradientRegisterTiles {
         }
     }
 
+    template <uint32_t StaticHidden, uint32_t Channels = HC_GRAD_TUNED_CHANNELS>
     static __simd_vf__ inline void NormalizeFullRow(__ubuf__ D_T* xn, __ubuf__ D_T* up, __ubuf__ D_T* mixed,
-                                                    __ubuf__ float* gamma, __ubuf__ float* inv)
+                                                    __ubuf__ float* gamma, __ubuf__ float* inv, uint32_t hidden)
     {
         namespace Reg = AscendC::Reg;
         auto mask = Reg::CreateMask<float, Reg::MaskPattern::ALL>();
         Reg::RegTensor<float> one;
         Reg::Duplicate(one, 1.0f);
-        for (uint16_t i = 0; i < HC_GRAD_TUNED_HIDDEN_SIZE / 64U; ++i) {
-            const uint32_t col = i * 64U;
+        const uint32_t h = StaticHidden != 0U ? StaticHidden : hidden;
+        for (uint16_t i = 0; i < h / RMS_FP32_LANES; ++i) {
+            const uint32_t col = i * RMS_FP32_LANES;
             Reg::RegTensor<D_T> packed;
             Reg::RegTensor<float> mixedVal;
             Reg::LoadAlign<D_T, Reg::LoadDist::DIST_UNPACK_B16>(packed, mixed + col);
             Reg::Cast<float, D_T, ToFloat>(mixedVal, packed, mask);
 #pragma unroll
-            for (uint16_t ch = 0U; ch < HC_GRAD_TUNED_CHANNELS; ++ch) {
-                const uint32_t off = ch * HC_GRAD_TUNED_HIDDEN_SIZE + col;
+            for (uint16_t ch = 0U; ch < Channels; ++ch) {
+                const uint32_t off = ch * h + col;
                 Reg::RegTensor<float> normalized, scale, invVal, sig, grad;
                 Reg::LoadAlign<D_T, Reg::LoadDist::DIST_UNPACK_B16>(packed, xn + off);
                 Reg::Cast<float, D_T, ToFloat>(normalized, packed, mask);
@@ -197,18 +199,20 @@ struct GradientRegisterTiles {
         }
     }
 
-    // The fused Act path has C=4 and R=320. Every row, including the
-    // final tile, contains a whole number of FP32 vector repeats.
+    // The final row need not contain a whole number of FP32 repeats.
+    // Divide by C directly to preserve rounding for non-power-of-two C.
     static __simd_vf__ inline void DownAndActivation(__ubuf__ float* dact, __ubuf__ D_T* downAct, __ubuf__ D_T* ddown,
-                                                     uint16_t repeats)
+                                                     uint32_t count, float channels)
     {
         namespace Reg = AscendC::Reg;
         constexpr uint32_t FP32_LANES = 64U;
-        auto mask = Reg::CreateMask<float, Reg::MaskPattern::ALL>();
-        Reg::RegTensor<float> zero, ones;
+        const uint16_t repeats = static_cast<uint16_t>((count + FP32_LANES - 1U) / FP32_LANES);
+        Reg::RegTensor<float> zero, ones, divisor;
+        Reg::Duplicate(divisor, channels);
         Reg::Duplicate(zero, 0.0f);
         Reg::Duplicate(ones, 1.0f);
         for (uint16_t repeat = 0U; repeat < repeats; ++repeat) {
+            auto mask = Reg::UpdateMask<float>(count);
             const uint32_t offset = static_cast<uint32_t>(repeat) * FP32_LANES;
             Reg::RegTensor<float> grad, down, sigmoid, derivative;
             Reg::RegTensor<D_T> packed;
@@ -218,7 +222,7 @@ struct GradientRegisterTiles {
             // Keep the same FP32 operations as the full-K dact sum, SigmoidFp32
             // and ComputeV3Down, including the +0 operand and operation order.
             Reg::Add(grad, zero, grad, mask);
-            Reg::Muls(down, down, 0.25f, mask);
+            Reg::Div(down, down, divisor, mask);
             Reg::Muls(sigmoid, down, -1.0f, mask);
             Reg::Exp(sigmoid, sigmoid, mask);
             Reg::Adds(sigmoid, sigmoid, 1.0f, mask);
@@ -229,7 +233,7 @@ struct GradientRegisterTiles {
             Reg::Mul(derivative, derivative, down, mask);
             Reg::Adds(derivative, derivative, 1.0f, mask);
             Reg::Mul(grad, grad, derivative, mask);
-            Reg::Muls(grad, grad, 0.25f, mask);
+            Reg::Div(grad, grad, divisor, mask);
             Reg::Cast<D_T, float, SaturateToLow>(packed, grad, mask);
             Reg::StoreAlign<D_T, Reg::StoreDist::DIST_PACK_B32>(ddown + offset, packed, mask);
             Reg::Mul(derivative, down, sigmoid, mask);
@@ -291,25 +295,29 @@ struct GradientRegisterTiles {
 
     // Compute both RMS projection passes and the output in the vector pipeline.
     // Only dx2/xhat and gn cross the projection reduction; inv_rms stays in a register.
+    template <uint32_t StaticHidden>
     static __simd_vf__ inline void ProjectPackedRow(__ubuf__ D_T* mixed, __ubuf__ D_T* up, __ubuf__ D_T* xIn,
                                                     __ubuf__ float* dx2, __ubuf__ float* gamma, __ubuf__ float* pending,
-                                                    __ubuf__ float* gn, __ubuf__ float* invPtr, __ubuf__ D_T* dxOut)
+                                                    __ubuf__ float* gn, __ubuf__ float* invPtr, __ubuf__ D_T* dxOut,
+                                                    uint32_t hidden)
     {
         namespace Reg = AscendC::Reg;
         auto mask = Reg::CreateMask<float, Reg::MaskPattern::ALL>();
         Reg::RegTensor<float> zero, one, width, inv, sum, grad, xhat;
         Reg::Duplicate(zero, 0.0f);
         Reg::Duplicate(one, 1.0f);
-        Reg::Duplicate(width, static_cast<float>(HC_GRAD_TUNED_HIDDEN_SIZE));
+        const uint32_t h = StaticHidden != 0U ? StaticHidden : hidden;
+        const uint16_t repeats = static_cast<uint16_t>(h / RMS_FP32_LANES);
+        Reg::Duplicate(width, static_cast<float>(static_cast<int32_t>(h)));
         Reg::Duplicate(sum, 0.0f);
         Reg::LoadAlign<float, Reg::LoadDist::DIST_BRC_B32>(inv, invPtr);
-        AccumulatePackedRmsProducts(mixed, up, xIn, dx2, gamma, pending, gn, one, inv, sum, mask);
+        AccumulatePackedRmsProducts(mixed, up, xIn, dx2, gamma, pending, gn, one, inv, sum, mask, repeats);
         Reg::RegTensor<float> reduced, mean, residual, absMean;
         Reg::ReduceSum(reduced, sum, mask);
         Reg::Duplicate(mean, reduced, mask);
         Reg::Div(mean, mean, width, mask);
         Reg::LocalMemBar<Reg::MemType::VEC_STORE, Reg::MemType::VEC_LOAD>();
-        ReducePackedRmsResidual(dx2, gn, mean, width, sum, residual, mask);
+        ReducePackedRmsResidual(dx2, gn, mean, width, sum, residual, mask, repeats);
         Reg::MaskReg finiteMean, hasResidual;
         Reg::Abs(absMean, mean, mask);
         Reg::CompareScalar<float, AscendC::CMPMODE::LE>(finiteMean, absMean, HC_GRAD_MAX_FINITE_FLOAT, mask);
@@ -317,7 +325,7 @@ struct GradientRegisterTiles {
         Reg::CompareScalar<float, AscendC::CMPMODE::NE>(hasResidual, residual, 0.0f, mask);
         Reg::Muls(mean, mean, -1.0f, mask);
         Reg::Muls(residual, residual, -1.0f, mask);
-        for (uint16_t i = 0; i < RMS_REPEATS; ++i) {
+        for (uint16_t i = 0; i < repeats; ++i) {
             const uint16_t off = i * RMS_FP32_LANES;
             Reg::RegTensor<D_T> packed;
             Reg::RegTensor<float> corrected;
@@ -334,20 +342,19 @@ struct GradientRegisterTiles {
     }
 
 private:
-    static constexpr uint16_t RMS_REPEATS = HC_GRAD_TUNED_HIDDEN_SIZE / RMS_FP32_LANES;
-    static constexpr uint16_t RMS_HALF_REPEATS = RMS_REPEATS / 2U;
-
     static __simd_callee__ __attribute__((always_inline)) inline void AccumulatePackedRmsProducts(
         __ubuf__ D_T* mixed, __ubuf__ D_T* up, __ubuf__ D_T* xIn, __ubuf__ float* dx2, __ubuf__ float* gamma,
         __ubuf__ float* pending, __ubuf__ float* gn, AscendC::Reg::RegTensor<float>& one,
-        AscendC::Reg::RegTensor<float>& inv, AscendC::Reg::RegTensor<float>& sum, AscendC::Reg::MaskReg& mask)
+        AscendC::Reg::RegTensor<float>& inv, AscendC::Reg::RegTensor<float>& sum, AscendC::Reg::MaskReg& mask,
+        uint16_t repeats)
     {
         namespace Reg = AscendC::Reg;
         Reg::RegTensor<float> grad, xhat, product;
-        for (uint16_t base = 0U; base < RMS_REPEATS; base += RMS_HALF_REPEATS) {
+        const uint16_t halfRepeats = repeats / HC_GRAD_A5_RMS_GROUPS;
+        for (uint16_t base = 0U; base < repeats; base += halfRepeats) {
             Reg::RegTensor<float> halfSum;
             Reg::Duplicate(halfSum, 0.0f);
-            for (uint16_t i = 0U; i < RMS_HALF_REPEATS; ++i) {
+            for (uint16_t i = 0U; i < halfRepeats; ++i) {
                 const uint16_t off = (base + i) * RMS_FP32_LANES;
                 Reg::RegTensor<D_T> packed;
                 Reg::RegTensor<float> gate, dx, scale, partial;
@@ -384,15 +391,16 @@ private:
     static __simd_callee__ __attribute__((always_inline)) inline void ReducePackedRmsResidual(
         __ubuf__ float* dx2, __ubuf__ float* gn, AscendC::Reg::RegTensor<float>& mean,
         AscendC::Reg::RegTensor<float>& width, AscendC::Reg::RegTensor<float>& sum,
-        AscendC::Reg::RegTensor<float>& residual, AscendC::Reg::MaskReg& mask)
+        AscendC::Reg::RegTensor<float>& residual, AscendC::Reg::MaskReg& mask, uint16_t repeats)
     {
         namespace Reg = AscendC::Reg;
         Reg::RegTensor<float> reduced, grad, xhat, product;
         Reg::Duplicate(sum, 0.0f);
-        for (uint16_t base = 0U; base < RMS_REPEATS; base += RMS_HALF_REPEATS) {
+        const uint16_t halfRepeats = repeats / HC_GRAD_A5_RMS_GROUPS;
+        for (uint16_t base = 0U; base < repeats; base += halfRepeats) {
             Reg::RegTensor<float> halfSum;
             Reg::Duplicate(halfSum, 0.0f);
-            for (uint16_t i = 0U; i < RMS_HALF_REPEATS; ++i) {
+            for (uint16_t i = 0U; i < halfRepeats; ++i) {
                 const uint16_t off = (base + i) * RMS_FP32_LANES;
                 Reg::LoadAlign(xhat, dx2 + off);
                 Reg::LoadAlign(grad, gn + off);

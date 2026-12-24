@@ -26,11 +26,100 @@ constexpr uint32_t FULL_K_TEST_CHANNELS = 4;
 constexpr uint32_t FULL_K_TEST_HIDDEN_SIZE = 2560;
 constexpr uint32_t FULL_K_TEST_PROJECTION = 320;
 constexpr uint32_t FULL_K_TEST_FEATURES = FULL_K_TEST_CHANNELS * FULL_K_TEST_HIDDEN_SIZE;
+
+void CheckA2TailBuffers(const TextGatedResidualGrad::HcGradWorkspaceLayout& initial)
+{
+    using namespace TextGatedResidualGrad;
+    const uint64_t panelBytes = static_cast<uint64_t>(initial.weightRows) * initial.g56Rows * sizeof(uint16_t);
+    const uint64_t actBytes = static_cast<uint64_t>(initial.weightRows) * FULL_K_TEST_PROJECTION * sizeof(uint16_t);
+    const auto packed = BuildHcGradA2WeightNzLayout(initial.totalBytes, initial.weightRows, FULL_K_TEST_CHANNELS,
+                                                    FULL_K_TEST_PROJECTION, FULL_K_TEST_FEATURES);
+    for (uint32_t parity : {0U, 1U}) {
+        auto layout = initial;
+        auto tail = packed;
+        SelectA2TailBuffers(layout, tail, 1U, parity);
+        assert(layout.dactPartial == initial.dact && layout.dact == initial.dactPartial);
+        assert(layout.dactPartial + initial.weightRows * FULL_K_TEST_PROJECTION * sizeof(float) <= layout.packed);
+        assert(tail.act == initial.act && tail.act + actBytes <= initial.dact);
+        assert(tail.packed == initial.packed + (parity ^ 1U) * panelBytes);
+        assert(tail.packed + panelBytes <= initial.packedT);
+        assert(tail.wUp == packed.wUp && tail.end == packed.end && layout.totalBytes == initial.totalBytes);
+    }
+}
+
+#if HC_GRAD_NPU_ARCH != HC_GRAD_ARCH_A2
+void CheckA5ProjectionTail(uint32_t channels, uint32_t projection)
+{
+    using namespace TextGatedResidualGrad;
+    constexpr uint32_t rows = HC_GRAD_CHUNK_ROWS;
+    constexpr uint32_t hidden = FULL_K_TEST_HIDDEN_SIZE;
+    const uint32_t d = hidden * channels;
+    const auto initial = BuildHcGradWorkspaceLayout(
+        WORKSPACE_SLOTS, 1U, HC_GRAD_A5_TUNED_AIV_COUNT, channels, hidden, projection, d, sizeof(uint16_t), true, false,
+        HC_GRAD_TASK_ROWS, rows, true, HcGradProjectionRows(channels, projection), true, true, true, true);
+    const uint64_t columnBytes = static_cast<uint64_t>(rows) * sizeof(uint16_t);
+    const uint64_t actBytes = columnBytes * projection;
+    auto layout = initial;
+    const uint32_t firstReuse = HC_GRAD_V1_BANKS * rows;
+    assert(ReserveA5ProjectionTail(layout, firstReuse - 1U) == 0U);
+    assert(ReserveA5ProjectionTail(layout, firstReuse + rows) == 0U);
+    const uint64_t tail = ReserveA5ProjectionTail(layout, firstReuse + 1U);
+    assert(layout.act == initial.dactPartial);
+    assert(layout.act + HC_GRAD_V1_BANKS * actBytes <= initial.dgammaPartial);
+    for (uint32_t parity : {0U, 1U}) {
+        auto last = layout;
+        SelectA5TailBuffers(last, tail, parity, d, projection);
+        assert(last.xn == initial.xn + parity * columnBytes * d);
+        assert(last.dup == initial.dup + parity * columnBytes * d);
+        assert(last.act == initial.act && last.packed == initial.act + actBytes);
+        assert(last.packed + columnBytes * last.g56Rows <= initial.packed);
+        assert(last.dx2 == initial.dx2 && last.totalBytes == initial.totalBytes);
+    }
+}
+
+void CheckA5RowOwners()
+{
+    using namespace TextGatedResidualGrad;
+    constexpr uint32_t capacity = HC_GRAD_CHUNK_ROWS;
+    constexpr uint32_t cores = HC_GRAD_A5_TUNED_AIC_COUNT;
+    assert(ChunkC1aRange(0U, 0U, cores).size == 0U);
+    for (uint32_t tail = 1U; tail <= capacity; ++tail) {
+        uint32_t fullEnd = 0U;
+        uint32_t tailEnd = 0U;
+        for (uint32_t core = 0U; core < cores; ++core) {
+            const auto owner = ChunkC1aRange(capacity, core, cores);
+            const auto clipped = owner.Clip(tail);
+            assert(owner.start == fullEnd && owner.size <= HC_GRAD_C1A_UB_TILE_M);
+            assert(clipped.start == tailEnd);
+            fullEnd += owner.size;
+            tailEnd += clipped.size;
+            // V1 clips after splitting, while V3 follows the actual SPLIT_M.
+            uint32_t writerEnd = clipped.start;
+            uint32_t receiverEnd = clipped.start;
+            for (uint32_t sub = 0U; sub < HC_GRAD_AIV_PER_AIC; ++sub) {
+                const auto writer = owner.VectorRows(sub).Clip(tail);
+                const auto receiver = clipped.VectorRows(sub);
+                assert(writer.start == writerEnd && receiver.start == receiverEnd);
+                writerEnd += writer.size;
+                receiverEnd += receiver.size;
+            }
+            assert(writerEnd == tailEnd && receiverEnd == tailEnd);
+        }
+        assert(fullEnd == capacity && tailEnd == tail);
+    }
+}
+#endif
 } // namespace
 
 int main()
 {
     using namespace TextGatedResidualGrad;
+#if HC_GRAD_NPU_ARCH != HC_GRAD_ARCH_A2
+    CheckA5RowOwners();
+    CheckA5ProjectionTail(FULL_K_TEST_CHANNELS, FULL_K_TEST_PROJECTION);
+    CheckA5ProjectionTail(FULL_K_TEST_CHANNELS, HC_GRAD_MAX_PROJECTION);
+    CheckA5ProjectionTail(HC_GRAD_MAX_CHANNELS, HC_GRAD_VECTOR_ALIGN);
+#endif
     // Layout-only test: no allocation. Cross UINT32_MAX without relying on today's UB/core limits.
     for (uint32_t d : {FEATURES_BELOW_UINT32_SLOT, FEATURES_AT_UINT32_SLOT, FEATURES_ABOVE_UINT32_SLOT}) {
         const uint64_t expectedSlot = EXPECTED_G56_ROWS * d;
@@ -81,6 +170,7 @@ int main()
         const auto l = BuildHcGradWorkspaceLayout(slots, 1, 40U, 4, 2560, 320, 10240, sizeof(uint16_t), true, false,
                                                   taskRows, HC_GRAD_CHUNK_ROWS, true, 324, true, true, true, true);
         assert(l.weightRows == HC_GRAD_CHUNK_ROWS && l.fullBatch && l.recomputeDirect && l.duplicateV1Operands);
+        CheckA2TailBuffers(l);
         assert(l.dx2 == l.direct);
         assert(l.wConcat - l.dx2 == HcGradAlign(1ULL * HC_GRAD_CHUNK_ROWS * 10240U * sizeof(float)));
         assert(l.dx2 >= l.dup + HcGradAlign(2ULL * HC_GRAD_CHUNK_ROWS * 10240U * sizeof(uint16_t)));

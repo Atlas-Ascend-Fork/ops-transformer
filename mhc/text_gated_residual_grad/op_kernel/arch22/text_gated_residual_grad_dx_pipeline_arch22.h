@@ -32,7 +32,11 @@ class HcGradDxPipeline {
     static constexpr uint32_t N = 128;
     static constexpr uint32_t BASE_K = 64;
     static constexpr uint32_t K_PAD = 336;
+    // Non-final panels end on an MMAD boundary. The last panel also has room for the gate tail.
+    static constexpr uint32_t PANEL_K = K_PAD / BASE_K * BASE_K;
     static constexpr uint32_t SLOTS = 2;
+    static_assert(PANEL_K > 0U && K_PAD % HC_GRAD_GATE_ALIGN == 0U);
+    static_assert(HC_GRAD_PROJECTION_TILE_N == SLOTS * N);
     static constexpr uint32_t L1A_BYTES = M * K_PAD * sizeof(T);
     static constexpr uint32_t L1B_BYTES = SLOTS * N * K_PAD * sizeof(T);
     static constexpr uint32_t L0_BYTES = M * BASE_K * sizeof(T);
@@ -75,16 +79,42 @@ public:
                                const AscendC::GlobalTensor<float>& c, const RowMajor& layoutC,
                                const Catlass::GemmCoord& shape)
     {
+        for (uint32_t begin = 0U; begin < shape.k();) {
+            const uint32_t remaining = shape.k() - begin;
+            const uint32_t depth = remaining <= K_PAD ? remaining : PANEL_K;
+            LoadPanel(a[layoutA.GetOffset({0U, begin})], layoutA, b[layoutB.GetOffset({begin, 0U})], layoutB,
+                      {shape.m(), shape.n(), depth});
+            if (pending_) {
+                Compute(l1Slot_ ^ 1U);
+            }
+            pendingC_ = c;
+            pendingLayout_ = layoutC;
+            m_ = shape.m();
+            n_ = shape.n();
+            k_ = depth;
+            firstPanel_ = begin == 0U;
+            lastPanel_ = depth == remaining;
+            pending_ = true;
+            l1Slot_ ^= 1U;
+            begin += depth;
+        }
+    }
+
+private:
+    __aicore__ void LoadPanel(const AscendC::GlobalTensor<T>& a, const LayoutA& layoutA,
+                              const AscendC::GlobalTensor<T>& b, const RowMajor& layoutB,
+                              const Catlass::GemmCoord& shape)
+    {
         using namespace AscendC;
         const auto slot = l1Slot_;
         WaitFlag<HardEvent::MTE1_MTE2>(slot);
         const auto aAddress = a.GetPhyAddr();
         const auto l1LayoutB = L1::template MakeLayout<T>(shape.k(), shape.n());
-        if (aAddress != cachedAAddress_[slot] || cachedARows_[slot] != shape.m()) {
-            // All tiles in this GEMM have the same K. Later dense copies only
-            // replace valid rows, so the B slot needs its tail cleared once.
-            if (cachedAAddress_[slot] == nullptr) {
+        if (aAddress != cachedAAddress_[slot] || cachedARows_[slot] != shape.m() || cachedDepth_[slot] != shape.k()) {
+            // A different K extent changes the location of B's final fractal.
+            if (cachedDepth_[slot] != shape.k()) {
                 ClearL1FractalTail(l1B_[slot], shape.k(), SLOTS * N, l1LayoutB.stride(L1_ZN_COLUMN_PANEL_STRIDE_INDEX));
+                cachedDepth_[slot] = shape.k();
             }
             copyA_(l1A_[slot], a, L1::template MakeLayout<T>(shape.m(), shape.k()),
                    layoutA.GetTileLayout({shape.m(), shape.k()}));
@@ -93,19 +123,8 @@ public:
         }
         copyB_(l1B_[slot], b, l1LayoutB, layoutB.GetTileLayout({shape.k(), shape.n()}));
         SetFlag<HardEvent::MTE2_MTE1>(slot);
-        if (pending_) {
-            Compute(slot ^ 1U);
-        }
-        pendingC_ = c;
-        pendingLayout_ = layoutC;
-        m_ = shape.m();
-        n_ = shape.n();
-        k_ = shape.k();
-        pending_ = true;
-        l1Slot_ ^= 1U;
     }
 
-private:
     __aicore__ void Compute(uint32_t l1Slot)
     {
         using namespace AscendC;
@@ -114,7 +133,8 @@ private:
         WaitFlag<HardEvent::MTE2_MTE1>(l1Slot);
         for (uint32_t col = 0; col < n_; col += N) {
             const uint32_t cols = n_ - col < N ? n_ - col : N;
-            const uint32_t sumSlot = l0CSlot_;
+            // One L0C slot per column strip retains its FP32 partial across K panels.
+            const uint32_t sumSlot = (l0CSlot_ + col / N) % SLOTS;
             for (uint32_t k = 0; k < k_; k += BASE_K) {
                 const uint32_t depth = k_ - k < BASE_K ? k_ - k : BASE_K;
                 const uint32_t slot = l0Slot_;
@@ -124,20 +144,26 @@ private:
                 loadB_(l0B_[slot], l1B_[l1Slot][bPanel.GetOffset({k, col})], L0B::template MakeLayout<T>(depth, cols),
                        bPanel);
                 SetFlag<HardEvent::MTE1_M>(slot);
-                if (k == 0) {
+                const bool initialize = firstPanel_ && k == 0U;
+                if (initialize) {
                     WaitFlag<HardEvent::FIX_M>(sumSlot);
                 }
                 WaitFlag<HardEvent::MTE1_M>(slot);
                 Catlass::Gemm::Tile::TileMmad<Arch, Left, Right, void>{}(l0C_[sumSlot], l0A_[slot], l0B_[slot], m_,
-                                                                         cols, depth, k == 0);
+                                                                         cols, depth, initialize);
                 SetFlag<HardEvent::M_MTE1>(slot);
                 l0Slot_ ^= 1U;
+            }
+            if (!lastPanel_) {
+                continue;
             }
             SetFlag<HardEvent::M_FIX>(sumSlot);
             WaitFlag<HardEvent::M_FIX>(sumSlot);
             store_(pendingC_[pendingLayout_.GetOffset({0, col})], l0C_[sumSlot],
                    pendingLayout_.GetTileLayout({m_, cols}), L0C::MakeLayoutInL0C({m_, cols}));
             SetFlag<HardEvent::FIX_M>(sumSlot);
+        }
+        if (lastPanel_ && n_ <= N) {
             l0CSlot_ ^= 1U;
         }
         SetFlag<HardEvent::MTE1_MTE2>(l1Slot);
@@ -152,6 +178,7 @@ private:
     RowMajor pendingLayout_;
     const __gm__ T* cachedAAddress_[SLOTS]{nullptr, nullptr};
     uint32_t cachedARows_[SLOTS]{0, 0};
+    uint32_t cachedDepth_[SLOTS]{0, 0};
     uint32_t m_{0};
     uint32_t n_{0};
     uint32_t k_{0};
@@ -159,6 +186,8 @@ private:
     uint32_t l0Slot_{0};
     uint32_t l0CSlot_{0};
     bool pending_{false};
+    bool firstPanel_{false};
+    bool lastPanel_{false};
     typename Copy::CopyGmToL1A copyA_;
     typename Copy::CopyGmToL1B copyB_;
     typename Copy::CopyL1ToL0A loadA_;

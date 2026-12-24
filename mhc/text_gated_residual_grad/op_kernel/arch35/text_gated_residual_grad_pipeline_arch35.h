@@ -36,11 +36,20 @@ constexpr uint32_t HC_GRAD_C1A_UB_TILE_N = 320U;
 constexpr uint32_t HC_GRAD_C1A_UB_OFFSET = 96U * 1024U;
 constexpr uint32_t HC_GRAD_C1A_UB_LIMIT =
     HC_GRAD_C1A_UB_OFFSET + HC_GRAD_C1A_UB_TILE_M / 2U * HC_GRAD_C1A_UB_TILE_N * sizeof(float);
+// A5 uses the same Cube/Vector mode and paired AIV offset for chunk and ring credits.
+constexpr uint8_t HC_GRAD_A5_EDGE_MODE = 4U;
+constexpr uint16_t HC_GRAD_A5_PAIRED_AIV_FLAG_OFFSET = 16U;
 #if HC_GRAD_NPU_ARCH == HC_GRAD_ARCH_A5
-// These mode-4 flags connect Fixpipe to the paired Vector cores. The token-ring
-// users of these IDs are disjoint from the retained chunk schedule.
+// The chunk schedule and the token ring use these flag IDs at different times.
 constexpr uint16_t HC_GRAD_C1A_UB_FREE = 4U;
 constexpr uint16_t HC_GRAD_C1A_UB_READY = 6U;
+constexpr uint16_t HC_GRAD_A5_V1_PREFIX_READY = 3U;
+constexpr uint16_t HC_GRAD_A5_V1_MIDDLE_READY = 2U;
+constexpr uint16_t HC_GRAD_A5_V1_SUFFIX_READY = 5U;
+constexpr uint16_t HC_GRAD_A5_PAIRED_DX_READY = 7U;
+constexpr uint8_t HC_GRAD_A5_SAME_KIND_MODE = 0U;
+constexpr uint16_t HC_GRAD_A5_PROJECTION_READABLE = 3U;
+constexpr uint16_t HC_GRAD_A5_DX_SLOT_FREE = 5U;
 #endif
 
 constexpr uint32_t HC_GRAD_NN_STAGE_C1A = 0U;
@@ -55,18 +64,156 @@ constexpr uint32_t HC_GRAD_TUNED_HIDDEN_SIZE = 2560U;
 constexpr uint32_t HC_GRAD_TUNED_PROJECTION_SIZE = 320U;
 constexpr uint32_t HC_GRAD_TUNED_FEATURES = HC_GRAD_TUNED_CHANNELS * HC_GRAD_TUNED_HIDDEN_SIZE;
 constexpr uint32_t HC_GRAD_AIV_PER_AIC = 2U;
+constexpr uint32_t HC_GRAD_V1_BANKS = 2U;
 constexpr uint32_t HC_GRAD_A5_TUNED_AIC_COUNT = 28U;
 constexpr uint32_t HC_GRAD_A5_TUNED_AIV_COUNT = HC_GRAD_A5_TUNED_AIC_COUNT * HC_GRAD_AIV_PER_AIC;
+
+#if HC_GRAD_NPU_ARCH == HC_GRAD_ARCH_A5
+constexpr uint32_t HC_GRAD_A5_WEIGHT_GRADIENTS = 2U; // C1b and G56.
+
+enum class V6Part : uint8_t {
+    FULL,
+    BEFORE_V1,
+    AFTER_V1
+};
+
+struct V6RowRange {
+    uint32_t begin;
+    uint32_t end;
+};
+
+// Pause only at a Kahan flush boundary. Finish all remaining DX reads
+// before the next chunk reuses the fixed DX buffer.
+HC_GRAD_HOST_DEVICE V6RowRange V6RowsForPart(uint32_t start, uint32_t laneRows, uint32_t rows, V6Part part)
+{
+    const uint32_t stop = start + laneRows < rows ? start + laneRows : rows;
+    if (part == V6Part::FULL) {
+        return {start, stop};
+    }
+    const uint32_t groups = laneRows / HC_GRAD_DGAMMA_FLUSH_BLOCKS;
+    const uint32_t tailGroups = groups / (HC_GRAD_TUNED_CHANNELS * HC_GRAD_AIV_PER_AIC);
+    const uint32_t split = start + (groups - tailGroups) * HC_GRAD_DGAMMA_FLUSH_BLOCKS;
+    const uint32_t boundary = split < stop ? split : stop;
+    return part == V6Part::BEFORE_V1 ? V6RowRange{start, boundary} : V6RowRange{boundary, stop};
+}
+#endif
+
+#if HC_GRAD_NPU_ARCH != HC_GRAD_ARCH_A2
+// C1a writes one M x R result to the two paired Vector UBs. Wider projections
+// trade rows for columns so the tile stays within L0C and the same UB window.
+constexpr uint32_t HC_GRAD_A5_ROW_GROUP = HC_GRAD_AIV_PER_AIC * HC_GRAD_VECTOR_ALIGN;
+constexpr uint32_t HC_GRAD_A5_WIDE_TILE_FACTOR = 2U;
+constexpr uint32_t HC_GRAD_A5_WIDE_TILE_M = HC_GRAD_C1A_UB_TILE_M / HC_GRAD_A5_WIDE_TILE_FACTOR;
+constexpr uint32_t HC_GRAD_A5_WIDE_TILE_N = HC_GRAD_C1A_UB_TILE_N * HC_GRAD_A5_WIDE_TILE_FACTOR;
+constexpr uint32_t HC_GRAD_A5_C1A_L0_K = 32U;
+constexpr uint32_t HC_GRAD_A5_V1_PREFIX_DIVISOR = 2U;
+constexpr uint32_t HC_GRAD_A5_V1_PREFIX_CHANNELS = HC_GRAD_TUNED_CHANNELS / HC_GRAD_A5_V1_PREFIX_DIVISOR;
+constexpr uint32_t HC_GRAD_A5_V1_MIDDLE_CHANNELS = 1U;
+static_assert(HC_GRAD_A5_WIDE_TILE_N == HC_GRAD_MAX_PROJECTION);
+static_assert(HC_GRAD_CUBE_TILE_M_A5 * HC_GRAD_C1A_TILE_N <= HC_GRAD_C1A_UB_TILE_M * HC_GRAD_C1A_UB_TILE_N);
+
+HC_GRAD_HOST_DEVICE uint32_t HcGradA5C1aRows(uint32_t projection)
+{
+    if (projection <= HC_GRAD_C1A_TILE_N) {
+        return HC_GRAD_CUBE_TILE_M_A5;
+    }
+    return projection <= HC_GRAD_C1A_UB_TILE_N ? HC_GRAD_C1A_UB_TILE_M : HC_GRAD_A5_WIDE_TILE_M;
+}
+
+struct C1aRowRange {
+    uint32_t start;
+    uint32_t size;
+
+    HC_GRAD_HOST_DEVICE C1aRowRange Clip(uint32_t rows) const
+    {
+        if (start >= rows) {
+            return {rows, 0U};
+        }
+        return {start, size < rows - start ? size : rows - start};
+    }
+
+    HC_GRAD_HOST_DEVICE C1aRowRange VectorRows(uint32_t subBlock) const
+    {
+        // CATLASS SPLIT_M rounds M up to an even value. The second AIV
+        // must acknowledge the transfer even when its only row is padding.
+        const uint32_t first = (size + 1U) / HC_GRAD_AIV_PER_AIC;
+        return subBlock == 0U ? C1aRowRange{start, first} : C1aRowRange{start + first, size - first};
+    }
+};
+
+HC_GRAD_HOST_DEVICE C1aRowRange ChunkC1aRange(uint32_t rows, uint32_t core, uint32_t cores)
+{
+    if (rows == 0U) {
+        return {0U, 0U};
+    }
+    // Use full Vector groups for steady chunks and distribute short tails
+    // in pairs. The last pair can have just one live row.
+    const uint32_t group = rows >= cores * HC_GRAD_A5_ROW_GROUP ? HC_GRAD_A5_ROW_GROUP : HC_GRAD_AIV_PER_AIC;
+    const uint32_t groups = (rows + group - 1U) / group;
+    const uint32_t start = groups * core / cores * group;
+    const uint32_t end = groups * (core + 1U) / cores * group;
+    return {start, (end < rows ? end : rows) - start};
+}
+
+#endif
+
 constexpr uint64_t HC_GRAD_A5_BASIC_GEMM_KEY = 0x2U;
 constexpr uint64_t HC_GRAD_A5_TRANSPOSE_A_KEY_BIT = 0x10U;
 constexpr uint32_t HC_GRAD_A5_WEIGHT_TILE_M = 192U;
+#if HC_GRAD_NPU_ARCH == HC_GRAD_ARCH_A5
+static_assert(HC_GRAD_A5_WEIGHT_TILE_M == HC_GRAD_G56_BLOCKED_XN_N);
+#endif
 constexpr uint32_t HC_GRAD_A5_WEIGHT_TILE_N = 320U;
 constexpr uint32_t HC_GRAD_A5_WEIGHT_TILE_K = 48U;
 constexpr uint32_t HC_GRAD_A5_L1_K_TILES = 4U;
+constexpr uint32_t HC_GRAD_A5_WEIGHT_L1_K = HC_GRAD_A5_WEIGHT_TILE_K * HC_GRAD_A5_L1_K_TILES;
 constexpr uint8_t HC_GRAD_A5_SINGLE_BUFFER = 1U;
 constexpr uint8_t HC_GRAD_A5_DOUBLE_BUFFER = 2U;
 constexpr uint32_t HC_GRAD_A5_UNSPLIT_TAIL = 1U;
 constexpr uint32_t HC_GRAD_A5_G56_M_TAIL_SPLITS = 3U;
+
+HC_GRAD_HOST_DEVICE bool HcGradIsModelProjection(uint32_t channels, uint32_t projection)
+{
+    return channels == HC_GRAD_TUNED_CHANNELS && projection == HC_GRAD_TUNED_PROJECTION_SIZE;
+}
+
+HC_GRAD_HOST_DEVICE bool HcGradIsA2V6ModelShape(uint32_t channels, uint32_t hidden)
+{
+    // Each row reuses its consumed 16-bit x buffer for the sum and residual reduction repeats.
+    constexpr uint32_t minHidden = HC_GRAD_SCALAR_SLOTS * HC_GRAD_A2_REDUCTION_SLOT_BYTES / sizeof(uint16_t);
+    return channels == HC_GRAD_TUNED_CHANNELS && hidden >= minHidden && hidden <= HC_GRAD_TUNED_HIDDEN_SIZE;
+}
+
+constexpr uint32_t HC_GRAD_A5_RMS_LANES = 64U;
+// The RMS register reduction uses two equal groups of full FP32 repeats.
+constexpr uint32_t HC_GRAD_A5_RMS_GROUPS = 2U;
+constexpr uint32_t HC_GRAD_A5_MODEL_H_ALIGN = HC_GRAD_A5_RMS_GROUPS * HC_GRAD_A5_RMS_LANES;
+
+HC_GRAD_HOST_DEVICE bool HcGradIsA5ModelShape(uint32_t channels, uint32_t hidden)
+{
+    // Projection width only sizes C1a and V3 tiles. V1 and V6 operate on whole channels.
+    return channels == HC_GRAD_TUNED_CHANNELS && hidden != 0U && hidden <= HC_GRAD_TUNED_HIDDEN_SIZE &&
+           hidden % HC_GRAD_A5_MODEL_H_ALIGN == 0U;
+}
+
+constexpr uint32_t HC_GRAD_A2_V1_ROWS = 2U;
+constexpr uint32_t HC_GRAD_A2_V1_FP32_SLOTS = 4U;
+constexpr uint32_t HC_GRAD_A2_V1_INPUT_SLOTS = 3U;
+constexpr uint32_t HC_GRAD_A2_V1_OUTPUT_SLOTS = 2U;
+constexpr uint32_t HC_GRAD_A2_V1_FP32_REPEAT = 64U;
+
+HC_GRAD_HOST_DEVICE uint32_t HcGradA2V1GammaOffset(uint32_t hidden)
+{
+    return HC_GRAD_A2_V1_ROWS * hidden *
+           (HC_GRAD_A2_V1_FP32_SLOTS * sizeof(float) +
+            HC_GRAD_PIPE_MAX_STAGES * (HC_GRAD_A2_V1_INPUT_SLOTS + HC_GRAD_A2_V1_OUTPUT_SLOTS) * sizeof(uint16_t));
+}
+
+HC_GRAD_HOST_DEVICE uint32_t HcGradA2V1UbBytes(uint32_t hidden, bool hasGamma)
+{
+    return HcGradA2V1GammaOffset(hidden) + (hasGamma ? hidden * sizeof(float) : 0U) +
+           HC_GRAD_PIPE_MAX_STAGES * HC_GRAD_DATA_BLOCK_BYTES + HC_GRAD_A2_V1_FP32_REPEAT * sizeof(float);
+}
 
 // Choose enough M/N output tiles for one wave of the cores actually launched.
 // This is a fusion batch heuristic, not a universal optimum or an NN fixed task size.
@@ -116,6 +263,16 @@ HC_GRAD_HOST_DEVICE constexpr uint32_t HcGradAlign16(uint32_t v)
 HC_GRAD_HOST_DEVICE uint64_t HcGradAlign(uint64_t bytes)
 {
     return (bytes + HC_GRAD_WS_ALIGN - 1U) / HC_GRAD_WS_ALIGN * HC_GRAD_WS_ALIGN;
+}
+
+HC_GRAD_HOST_DEVICE uint32_t HcGradProjectionRows(uint32_t channels, uint32_t projection)
+{
+    return HcGradAlign16(projection + HcGradAlign16(channels));
+}
+
+HC_GRAD_HOST_DEVICE uint32_t HcGradDxColumns(uint32_t channels, uint32_t projection, bool hasGate, bool dense)
+{
+    return dense ? projection + (hasGate ? channels : 0U) : HcGradProjectionRows(channels, projection);
 }
 
 struct HcGradA2WeightNzLayout {
@@ -203,6 +360,55 @@ struct HcGradWorkspaceLayout {
     }
 };
 
+#if HC_GRAD_NPU_ARCH != HC_GRAD_ARCH_A2
+// SPLIT_M can change the V3 writer within a pair on a short last chunk.
+// C1a writes UB on A5, so the unused FP32 partial holds both normal ACT
+// banks. The old ACT banks and the adjacent dAct then fit the entire tail.
+HC_GRAD_HOST_DEVICE uint64_t ReserveA5ProjectionTail(HcGradWorkspaceLayout& layout, uint32_t tokens)
+{
+    if (!layout.duplicateV1Operands || layout.weightRows == 0U || tokens <= HC_GRAD_V1_BANKS * layout.weightRows ||
+        tokens % layout.weightRows == 0U) {
+        return 0U;
+    }
+    const uint64_t tail = layout.act;
+    layout.act = layout.dactPartial;
+    return tail;
+}
+
+HC_GRAD_HOST_DEVICE void SelectA5TailBuffers(HcGradWorkspaceLayout& layout, uint64_t tail, uint32_t parity,
+                                             uint32_t features, uint32_t projection)
+{
+    // Keep the addresses already used by V1 prefetch, then index all four
+    // operands from bank zero. The allocation and the NZ pitch stay fixed.
+    const uint64_t columnBytes = static_cast<uint64_t>(layout.weightRows) * sizeof(uint16_t);
+    const uint64_t bankOffset = parity * columnBytes * features;
+    layout.xn += bankOffset;
+    layout.dup += bankOffset;
+    layout.act = tail;
+    layout.packed = tail + columnBytes * projection;
+}
+#endif
+
+// The last, shorter chunk can change both the C1a tile height and the NZ pitch.
+// All previous V3 reads have retired. Reuse the two existing FP32 buffers in
+// reverse order so the new C1a grid writes fresh rows without losing parallelism.
+HC_GRAD_HOST_DEVICE void SelectA2TailBuffers(HcGradWorkspaceLayout& layout, HcGradA2WeightNzLayout& pack,
+                                             uint32_t splitK, uint32_t parity)
+{
+    if (splitK == 1U) {
+        const uint64_t partial = layout.dactPartial;
+        layout.dactPartial = layout.dact;
+        layout.dact = partial;
+    }
+    if (pack.end != 0U && layout.duplicateV1Operands) {
+        // Packed V1 does not materialize the row-major activation. V3 may
+        // still read the current row-major projection while packing its tail.
+        pack.act = layout.act;
+        const uint64_t panelBytes = static_cast<uint64_t>(layout.weightRows) * layout.g56Rows * sizeof(uint16_t);
+        pack.packed = layout.packed + (parity ^ 1U) * panelBytes;
+    }
+}
+
 HC_GRAD_HOST_DEVICE HcGradWorkspaceLayout BuildHcGradWorkspaceLayout(
     uint32_t workspaceSlots, uint32_t splitkFactor, uint32_t aivNum, uint32_t c, uint32_t h, uint32_t r, uint32_t d,
     uint32_t elementSize, bool hasGamma, bool materializeDupT = false, uint32_t taskRows = HC_GRAD_TASK_ROWS,
@@ -217,9 +423,9 @@ HC_GRAD_HOST_DEVICE HcGradWorkspaceLayout BuildHcGradWorkspaceLayout(
     layout.recomputeDirect = fullBatch && recomputeDirect;
     layout.duplicateV1Operands = fullBatch && duplicateV1Operands;
     const uint64_t weightTokens = weightRows != 0U ? weightRows : tokens;
-    const uint64_t operandTokens = layout.duplicateV1Operands ? 2U * weightTokens : weightTokens;
+    const uint64_t operandTokens = layout.duplicateV1Operands ? HC_GRAD_V1_BANKS * weightTokens : weightTokens;
     layout.gateRows = HcGradAlign16(c);
-    layout.g56Rows = HcGradAlign16(r + layout.gateRows);
+    layout.g56Rows = HcGradProjectionRows(c, r);
     const uint32_t g56Rows = layout.g56Rows;
     uint64_t offset = 0;
     layout.xn = offset;

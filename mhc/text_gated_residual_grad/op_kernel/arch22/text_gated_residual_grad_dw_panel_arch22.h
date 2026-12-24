@@ -16,10 +16,12 @@
 
 namespace TextGatedResidualGrad {
 
+constexpr uint32_t HC_GRAD_A2_WEIGHT_PANEL_K = 256U;
+
 // Keep the two adjacent output tiles in L1. Its two output subtiles share B along M or A along N.
 // Each subtile keeps its own FP32 accumulator and consumes every K slice in order.
 template <typename T, uint32_t GroupM, uint32_t GroupN, class LayoutA = Catlass::layout::ColumnMajor,
-          class LayoutB = Catlass::layout::RowMajor>
+          class LayoutB = Catlass::layout::RowMajor, uint32_t PanelK = HC_GRAD_A2_WEIGHT_PANEL_K>
 class HcGradDwPanel {
     using Arch = Catlass::Arch::AtlasA2;
     using RowMajor = Catlass::layout::RowMajor;
@@ -34,10 +36,11 @@ class HcGradDwPanel {
     using L0C = Catlass::layout::zN;
 
 public:
-    static constexpr uint32_t PANEL_K = 256;
+    static constexpr uint32_t PANEL_K = PanelK;
 
 private:
     static constexpr uint32_t BASE_K = 64;
+    static_assert(PANEL_K != 0U && PANEL_K % BASE_K == 0U);
     static constexpr uint32_t TILE_M = 128;
     static constexpr uint32_t TILE_N = 128;
     static constexpr uint32_t SLOTS = 2;

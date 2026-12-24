@@ -17,14 +17,16 @@
 #define TEXT_GATED_RESIDUAL_GRAD_TILING_DATA_ARCH35_H
 
 #include <cstdint>
+#include "../text_gated_residual_grad_constants.h"
 
 class TextGatedResidualGradTilingDataArch35 {
 public:
-    int64_t taskRows{1024};        // Runtime token batch shared by host, Cube, Vector and workspace.
-    int64_t fullBatchRows{0};      // A2 retained chunk size; zero in bounded token-ring modes.
-    int64_t recomputeDirect{0};    // A2 full-batch V6 rebuilds direct from grad_mixed/up.
-    int64_t lowpDx{0};             // Preserve the tiling-data ABI. The host requests FP32 intermediate DX.
-    int64_t directWeightOutput{0}; // A single token task can write its FP32 accumulators directly.
+    // Runtime token batch shared by host, Cube, Vector and workspace.
+    int64_t taskRows{TextGatedResidualGrad::HC_GRAD_TASK_ROWS};
+    int64_t fullBatchRows{0};   // Aligned capacity of a chunk; the tail uses its actual row count.
+    int64_t recomputeDirect{0}; // A2 full-batch V6 rebuilds direct from grad_mixed/up.
+    int64_t lowpDx{0};          // Preserve the tiling-data ABI. The host requests FP32 intermediate DX.
+    int64_t reservedWeightOutput{0};
     int64_t n{0};
     int64_t c{0};
     int64_t h{0};
@@ -37,17 +39,19 @@ public:
     int64_t hasGate{0};
     int64_t aicNum{0};
     int64_t aivNum{0};
-    int64_t scheduleBeatCount{0};
+    int64_t reservedScheduleBeatCount{0};
     int64_t workspaceSize{0};
-    int64_t vectorUbBytes{0};     // Detected platform UB capacity in bytes.
-    int64_t pipeStages{0};        // 0 = serial blocks; 2 = input/output ping-pong stages.
-    int64_t vectorRowBlock{1};    // V1/V6 rows per block, computed by the host UB budget.
-    uint64_t weightPackOffset{0}; // First packed Cube operand on A2. Zero selects dense copies.
-    uint32_t xnPanelRows{0};      // Row pitch of A2 Xn column panels. Zero selects row-major storage.
-    uint8_t panelG56{0};          // V1 writes contiguous Xn panels for the weight gradient.
-    uint8_t preparedG56{0};       // V3 also packs the left operand in nZ.
-    uint8_t c1aToUb{0};           // Fixpipe can hand paired row groups directly to V3.
-    int64_t scheduleMode{0};      // 0 = SyncAll each step; 1 = bounded producer-consumer ready/free credits.
+    int64_t vectorUbBytes{0};       // Detected platform UB capacity in bytes.
+    int64_t pipeStages{0};          // 0 = serial blocks; 2 = input/output ping-pong stages.
+    int64_t vectorRowBlock{1};      // V1/V6 rows per block, computed by the host UB budget.
+    uint64_t weightPackOffset{0};   // First packed Cube operand on A2. Zero selects dense copies.
+    uint32_t xnPanelRows{0};        // Row pitch of A2 Xn column panels. Zero selects row-major storage.
+    uint8_t panelG56{0};            // V1 writes contiguous Xn panels for the weight gradient.
+    uint8_t preparedG56{0};         // V3 writes one projection shared by DX and G56.
+    uint8_t c1aToUb{0};             // C1a hands paired rows directly to V3 via Fixpipe.
+    uint8_t duplicateV1Operands{0}; // Allocate two banks to overlap V1 with the previous chunk.
+    uint8_t denseDx{0};             // Stage the logical R+C columns in their own operand.
+    int64_t scheduleMode{0};        // Empty input or the shared chunk schedule.
 };
 
 #endif // TEXT_GATED_RESIDUAL_GRAD_TILING_DATA_ARCH35_H

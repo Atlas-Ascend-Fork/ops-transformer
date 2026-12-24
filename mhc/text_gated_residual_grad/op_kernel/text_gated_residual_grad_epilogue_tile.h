@@ -13,8 +13,11 @@
 #include "text_gated_residual_grad_constants.h"
 #include "catlass/arch/arch.hpp"
 #include "catlass/arch/local_tensor_buffer.hpp"
+#include "catlass/detail/alignment.hpp"
 #include "catlass/epilogue/tile/tile_cast.hpp"
+#include "catlass/epilogue/tile/tile_elemwise_muls.hpp"
 #include "catlass/gemm/gemm_type.hpp"
+#include "catlass/gemv/tile/tile_vmuls.hpp"
 #include "catlass/epilogue/tile/copy_gm_to_ub_tla.hpp"
 #include "catlass/epilogue/tile/copy_ub_to_gm_tla.hpp"
 #include "tla/tensor.hpp"
@@ -91,7 +94,7 @@ struct GradientStoreWeights {
     {
         using namespace AscendC;
         constexpr uint32_t bytesPerElement = 2U * (sizeof(float) + sizeof(Element));
-        const uint32_t capacity = Std::min(tile, (ubBytes / bytesPerElement) & ~15U);
+        const uint32_t capacity = ::Min(tile, (ubBytes / bytesPerElement) & ~HC_GRAD_VECTOR_ALIGN_MASK);
         const uint64_t stride = static_cast<uint64_t>(lanes) * capacity;
         uint64_t offset = static_cast<uint64_t>(lane) * capacity;
         if (offset >= elements || capacity == 0U) {
@@ -107,13 +110,13 @@ struct GradientStoreWeights {
             SetFlag<HardEvent::MTE3_V>(stage);
         }
         uint32_t stage = 0U;
-        uint32_t count = static_cast<uint32_t>(Std::min<uint64_t>(capacity, elements - offset));
+        uint32_t count = static_cast<uint32_t>(::Min<uint64_t>(capacity, elements - offset));
         LoadStage(input[stage], src, offset, count, stage);
         for (; offset < elements; offset += stride) {
             const uint64_t next = offset + stride;
             const uint32_t other = stage ^ 1U;
             const uint32_t nextCount =
-                next < elements ? static_cast<uint32_t>(Std::min<uint64_t>(capacity, elements - next)) : 0U;
+                next < elements ? static_cast<uint32_t>(::Min<uint64_t>(capacity, elements - next)) : 0U;
             if (nextCount != 0U) {
                 LoadStage(input[other], src, next, nextCount, other);
             }
@@ -157,6 +160,36 @@ private:
     }
 };
 
+using GradientFp32Row = Catlass::Gemm::GemmType<float, Catlass::layout::RowMajor>;
+using GradientVmuls = Catlass::Gemv::Tile::TileVmuls<GradientTileCopy<float>::Arch, GradientFp32Row>;
+
+#if CATLASS_ARCH == HC_GRAD_ARCH_A5
+// A5 can issue a full repeat for TileVmuls's external mask. Give it only
+// complete vectors and use length-based tiles for the remaining gate rows.
+struct GradientScaleTile {
+    CATLASS_DEVICE void operator()(const AscendC::LocalTensor<float>& dst, const AscendC::LocalTensor<float>& src,
+                                   float scale, uint32_t count) const
+    {
+        constexpr uint32_t repeat = Catlass::BYTE_PER_VECTOR_FRACTAL / sizeof(float);
+        using Tail = Catlass::Epilogue::Tile::TileElemWiseMuls<GradientTileCopy<float>::Arch, GradientFp32Row,
+                                                               HC_GRAD_VECTOR_ALIGN>;
+        uint32_t offset = count / repeat * repeat;
+        if (offset != 0U) {
+            GradientVmuls{}(dst, src, scale, offset);
+        }
+        for (; count - offset >= HC_GRAD_VECTOR_ALIGN; offset += HC_GRAD_VECTOR_ALIGN) {
+            Tail{}(dst[offset], src[offset], scale);
+        }
+        if (offset < count) {
+            // An unpadded channel fragment has no fixed length in CATLASS v1.5.0.
+            AscendC::Muls(dst[offset], src[offset], scale, count - offset);
+        }
+    }
+};
+#else
+using GradientScaleTile = GradientVmuls;
+#endif
+
 // Both supported devices use the same rounded FP32 exp/add/div sequence.
 // The caller supplies disjoint scratch tiles so in-place sigmoid is supported.
 struct GradientSigmoidTile {
@@ -167,8 +200,8 @@ struct GradientSigmoidTile {
         constexpr uint32_t capacity = HC_GRAD_SIGMOID_CHUNK;
         AscendC::Duplicate(ones, 1.0f, capacity);
         for (uint32_t offset = 0; offset < count; offset += capacity) {
-            const uint32_t length = AscendC::Std::min(count - offset, capacity);
-            AscendC::Muls(denom, src[offset], -1.0f, length);
+            const uint32_t length = ::Min(count - offset, capacity);
+            GradientScaleTile{}(denom, src[offset], -1.0f, length);
             AscendC::Exp(denom, denom, length);
             AscendC::Adds(denom, denom, 1.0f, length);
             AscendC::Div(dst[offset], ones, denom, static_cast<int32_t>(length));

@@ -95,7 +95,7 @@ CATLASS_DEVICE ProjectionWorkRange ProjectionWaves(uint32_t total, uint32_t core
                                                    uint32_t waveCount)
 {
     const uint32_t begin = firstWave * cores + core;
-    const uint32_t end = waveCount == UINT32_MAX ? total : AscendC::Std::min(total, (firstWave + waveCount) * cores);
+    const uint32_t end = waveCount == UINT32_MAX ? total : ::Min(total, (firstWave + waveCount) * cores);
     return {begin, end, cores};
 }
 
@@ -103,11 +103,10 @@ template <uint32_t TileM, uint32_t TileN, bool BalanceRows>
 CATLASS_DEVICE uint32_t ProjectionTileRows(Catlass::GemmCoord shape, uint32_t cores)
 {
     if constexpr (BalanceRows) {
-        const uint32_t columnTiles = (shape.n() + TileN - 1U) / TileN;
-        const uint32_t rowTiles = AscendC::Std::max(cores / columnTiles, 1U);
-        const uint32_t target = (shape.m() + rowTiles - 1U) / rowTiles;
-        constexpr uint32_t alignmentMask = HC_GRAD_CUBE_TAIL_TILE - 1U;
-        return AscendC::Std::min(TileM, (target + alignmentMask) & ~alignmentMask);
+        const uint32_t columnTiles = ::CeilDiv<TileN>(shape.n());
+        const uint32_t rowTiles = ::Max(cores / columnTiles, 1U);
+        const uint32_t target = ::CeilDiv(shape.m(), rowTiles);
+        return ::Min(TileM, ::RoundUp<HC_GRAD_CUBE_TAIL_TILE>(target));
     } else {
         return TileM;
     }
@@ -161,7 +160,8 @@ CATLASS_DEVICE void RunProjectionTilesA5(GradientResource& resource, AscendC::Gl
 }
 #else
 template <class LayoutA, class LayoutB>
-CATLASS_DEVICE GradientBlockOrderA2 MakeA2ProjectionBlockOrder(Catlass::GemmCoord shape, uint32_t gridM, uint32_t gridN)
+CATLASS_DEVICE GradientBlockOrderA2 MakeA2ProjectionBlockOrder(Catlass::GemmCoord shape, uint32_t gridM, uint32_t gridN,
+                                                               bool accumulate)
 {
     using namespace Catlass;
     constexpr uint32_t FULL_CHUNK_ZN_ROW_GROUPS = 10U;
@@ -171,14 +171,15 @@ CATLASS_DEVICE GradientBlockOrderA2 MakeA2ProjectionBlockOrder(Catlass::GemmCoor
     constexpr uint32_t DX_MIN_COLUMN_GROUP_ROWS = 3072U;
     uint32_t groupsM = 1U;
     uint32_t groupsN = 1U;
+    // Packed weight gradients accumulate into the first chunk's output tiles even on a short K tail.
     if constexpr (std::is_same_v<LayoutB, layout::zN>) {
-        if (shape.m() == HC_GRAD_CHUNK_ROWS || shape.k() == HC_GRAD_CHUNK_ROWS) {
+        if (accumulate || shape.m() == HC_GRAD_CHUNK_ROWS || shape.k() == HC_GRAD_CHUNK_ROWS) {
             groupsM = FULL_CHUNK_ZN_ROW_GROUPS;
         } else if (shape.m() * 2U == HC_GRAD_CHUNK_ROWS) {
             groupsM = HALF_CHUNK_ZN_ROW_GROUPS;
         }
     } else if constexpr (std::is_same_v<LayoutA, layout::nZ>) {
-        groupsN = shape.k() == HC_GRAD_CHUNK_ROWS ? FULL_CHUNK_NZ_COLUMN_GROUPS : 1U;
+        groupsN = accumulate || shape.k() == HC_GRAD_CHUNK_ROWS ? FULL_CHUNK_NZ_COLUMN_GROUPS : 1U;
     } else if constexpr (std::is_same_v<LayoutA, layout::zN>) {
         groupsM = shape.m() == HC_GRAD_CHUNK_ROWS ? DX_TILE_GROUPS : 1U;
         groupsN = shape.m() >= DX_MIN_COLUMN_GROUP_ROWS ? DX_TILE_GROUPS : 1U;
@@ -218,7 +219,7 @@ CATLASS_DEVICE void RunProjectionTilesA2(GradientResource& resource, AscendC::Gl
                                          const LayoutB& layoutB, AscendC::GlobalTensor<float>& gmC,
                                          const Catlass::layout::RowMajor& layoutC, Catlass::GemmCoord shape,
                                          uint32_t ldc, bool accumulate, uint32_t firstWave, uint32_t waveCount,
-                                         uint32_t xnPanelRows)
+                                         uint32_t xnPanelRows, uint32_t dxTailRows)
 {
     using namespace Catlass;
     using Block = typename A2ProjectionBlock<Element, LayoutA, LayoutB, TileM, TileN, TileK, L1K, CustomBlock>::Type;
@@ -228,23 +229,28 @@ CATLASS_DEVICE void RunProjectionTilesA2(GradientResource& resource, AscendC::Gl
     ProjectionSchedule schedule(shape, MakeCoord(tileRows, TileN));
     const uint32_t gridM = (shape.m() + tileRows - 1U) / tileRows;
     const uint32_t gridN = (shape.n() + TileN - 1U) / TileN;
-    const auto order = MakeA2ProjectionBlockOrder<LayoutA, LayoutB>(shape, gridM, gridN);
+    const auto order = MakeA2ProjectionBlockOrder<LayoutA, LayoutB>(shape, gridM, gridN, accumulate);
     if (accumulate) {
         AscendC::SetAtomicAdd<float>();
     }
     Block block(resource);
     const uint32_t total = schedule.GetCoreLoops();
-    auto range = ProjectionWaves(total, core, cores, firstWave, waveCount);
-    constexpr bool keepDxRow = std::is_same_v<CustomBlock, HcGradDxPipeline<Element, LayoutA>>;
-    if constexpr (keepDxRow) {
-        // Adjacent column tiles of DX reuse the same left panel in L1.
-        range.begin = static_cast<uint64_t>(total) * core / cores;
-        range.end = static_cast<uint64_t>(total) * (core + 1U) / cores;
-        range.step = 1U;
+    // C1b starts its last partial wave on the lowest core IDs. Give
+    // the extra G56 tiles to the other end of the core range.
+    constexpr bool isG56 = std::is_same_v<LayoutA, layout::nZ>;
+    const uint32_t lane = isG56 && total % cores != 0U ? cores - 1U - core : core;
+    auto range = ProjectionWaves(total, lane, cores, firstWave, waveCount);
+    const bool keepDxRow = std::is_same_v<CustomBlock, HcGradDxPipeline<Element, LayoutA>> || dxTailRows != 0U;
+    DxTileRangeA2 dxTiles{};
+    if (keepDxRow) {
+        const uint32_t prefix = ::CeilDiv(dxTailRows, tileRows) * gridN;
+        dxTiles = DxTileRangeA2::Make(total, prefix, core, cores);
+        range = {0U, dxTiles.count, 1U};
         gmC.SetL2CacheHint(AscendC::CacheMode::CACHE_MODE_DISABLE);
     }
     for (uint32_t index = range.begin; index < range.end; index += range.step) {
-        const auto coord = keepDxRow ? GemmCoord{index / gridN, index % gridN, 0} : order.GetBlockCoord(index);
+        const uint32_t tile = keepDxRow ? dxTiles.Tile(index) : index;
+        const auto coord = keepDxRow ? GemmCoord{tile / gridN, tile % gridN, 0} : order.GetBlockCoord(tile);
         const auto extent = schedule.GetActualBlockShape(coord);
         const uint32_t row = coord.m() * tileRows;
         const uint32_t col = coord.n() * TileN;
@@ -274,7 +280,7 @@ __aicore__
     void
     RunCatlassGemm(GradientResource& resource, GM_ADDR a, GM_ADDR b, GM_ADDR c, Catlass::GemmCoord shape, uint32_t lda,
                    uint32_t ldb, uint32_t ldc, bool accumulate = false, uint32_t firstWave = 0U,
-                   uint32_t waveCount = UINT32_MAX, uint32_t xnPanelRows = 0U)
+                   uint32_t waveCount = UINT32_MAX, uint32_t xnPanelRows = 0U, uint32_t dxTailRows = 0U)
 {
     const auto layoutA = ProjectionLayout<Element, LayoutA>(shape.m(), shape.k(), lda);
     const auto layoutB = ProjectionLayout<Element, LayoutB>(shape.k(), shape.n(), ldb);
@@ -290,7 +296,8 @@ __aicore__
         resource, gmA, layoutA, gmB, layoutB, gmC, layoutC, shape, accumulate, firstWave, waveCount);
 #else
     RunProjectionTilesA2<Element, LayoutA, LayoutB, TileM, TileN, TileK, L1K, BalanceRows, CustomBlock>(
-        resource, gmA, layoutA, gmB, layoutB, gmC, layoutC, shape, ldc, accumulate, firstWave, waveCount, xnPanelRows);
+        resource, gmA, layoutA, gmB, layoutB, gmC, layoutC, shape, ldc, accumulate, firstWave, waveCount, xnPanelRows,
+        dxTailRows);
 #endif
     AscendC::PipeBarrier<PIPE_ALL>();
     if (accumulate) {
@@ -311,17 +318,15 @@ struct CatlassGradProjections {
 #if CATLASS_ARCH == HC_GRAD_ARCH_A2
         // A one-row token tail still reads the whole weight matrix. Spread its
         // projection columns over Cube cores instead of assigning two large tiles.
-        constexpr uint32_t minTailProjection = 256U;
         constexpr uint32_t minTunedInputCols = 1024U;
-        constexpr uint32_t tunedProjection = 320U;
-        if (rows <= HC_GRAD_CUBE_TAIL_TILE && r >= minTailProjection && d >= minTunedInputCols) {
+        if (rows <= HC_GRAD_CUBE_TAIL_TILE && d >= minTunedInputCols) {
             constexpr uint32_t tailL1K = 512U;
             RunCatlassGemm<Element, Rows, HC_GRAD_CUBE_TAIL_TILE, HC_GRAD_CUBE_TAIL_TILE, HC_GRAD_CUBE_TILE_K, Rows,
                            tailL1K>(*resource, dup, wUp, dAct, {rows, r, d}, d, r, r);
             return;
         }
-        if (r == tunedProjection && rows >= HC_GRAD_PROJECTION_TILE_M && rows % HC_GRAD_CUBE_TAIL_TILE == 0U &&
-            d >= minTunedInputCols && d % HC_GRAD_PROJECTION_L1_TILE_K == 0U) {
+        if (rows >= HC_GRAD_PROJECTION_TILE_M && rows % HC_GRAD_CUBE_TAIL_TILE == 0U && d >= minTunedInputCols &&
+            d % HC_GRAD_PROJECTION_L1_TILE_K == 0U) {
             RunCatlassGemm<Element, Rows, HC_GRAD_PROJECTION_TILE_M, HC_GRAD_PROJECTION_TILE_N, HC_GRAD_CUBE_TILE_K,
                            Rows, HC_GRAD_PROJECTION_L1_TILE_K, false, HcGradC1aPipeline<Element>>(
                 *resource, dup, wUp, dAct, {rows, r, d}, d, r, r);
@@ -333,18 +338,31 @@ struct CatlassGradProjections {
     }
 
     CATLASS_DEVICE void RunC1b(GM_ADDR dup, GM_ADDR act, GM_ADDR dwUp, uint32_t rows, uint32_t r, uint32_t d,
-                               bool accumulate = false, uint32_t firstWave = 0U, uint32_t waveCount = UINT32_MAX)
+                               uint32_t firstChunkRows, bool accumulate = false, uint32_t firstWave = 0U,
+                               uint32_t waveCount = UINT32_MAX)
     {
 #if CATLASS_ARCH == HC_GRAD_ARCH_A2
+        using Panel = HcGradDwPanel<Element, HC_GRAD_C1B_TILE_M_A2, HC_GRAD_WEIGHT_GRAD_TILE_N>;
+        const bool panelGrid = (accumulate ? firstChunkRows : rows) % Panel::PANEL_K == 0U &&
+                               d % HC_GRAD_CUBE_TAIL_TILE == 0U && r % HC_GRAD_CUBE_TAIL_TILE == 0U;
         if (rows <= HC_GRAD_CUBE_TAIL_TILE) {
+            if (accumulate && !panelGrid) {
+                RunCatlassGemm<Element, Transpose, HC_GRAD_WEIGHT_GRAD_TILE_M, HC_GRAD_WEIGHT_GRAD_TILE_N,
+                               HC_GRAD_CUBE_TAIL_TILE, Rows, HC_GRAD_CUBE_TAIL_TILE>(
+                    *resource, dup, act, dwUp, {d, r, rows}, d, r, r, accumulate, firstWave, waveCount);
+                return;
+            }
             RunCatlassGemm<Element, Transpose, HC_GRAD_C1B_TILE_M_A2, HC_GRAD_WEIGHT_GRAD_TILE_N,
                            HC_GRAD_CUBE_TAIL_TILE, Rows, HC_GRAD_CUBE_TAIL_TILE>(
                 *resource, dup, act, dwUp, {d, r, rows}, d, r, r, accumulate, firstWave, waveCount);
             return;
         }
-        using Panel = HcGradDwPanel<Element, HC_GRAD_C1B_TILE_M_A2, HC_GRAD_WEIGHT_GRAD_TILE_N>;
-        if (rows % Panel::PANEL_K == 0U && d % HC_GRAD_CUBE_TAIL_TILE == 0U && r % HC_GRAD_CUBE_TAIL_TILE == 0U &&
-            !accumulate) {
+        if (panelGrid && accumulate) {
+            RunCatlassGemm<Element, Transpose, HC_GRAD_C1B_TILE_M_A2, HC_GRAD_WEIGHT_GRAD_TILE_N>(
+                *resource, dup, act, dwUp, {d, r, rows}, d, r, r, accumulate, firstWave, waveCount);
+            return;
+        }
+        if (panelGrid) {
             RunCatlassGemm<Element, Transpose, HC_GRAD_C1B_TILE_M_A2, HC_GRAD_WEIGHT_GRAD_TILE_N, HC_GRAD_CUBE_TILE_K,
                            Rows, Panel::PANEL_K, false, Panel>(*resource, dup, act, dwUp, {d, r, rows}, d, r, r,
                                                                accumulate, firstWave, waveCount);
@@ -357,21 +375,36 @@ struct CatlassGradProjections {
 
     CATLASS_DEVICE void RunG56MergedPacked(GM_ADDR packed, GM_ADDR xn, GM_ADDR weights, uint32_t rows, uint32_t r,
                                            uint32_t d, uint32_t stride, uint32_t gateRows, bool gate,
-                                           bool accumulate = false, uint32_t xnPanelRows = 0U)
+                                           uint32_t firstChunkRows, bool accumulate = false, uint32_t xnPanelRows = 0U)
     {
         const uint32_t xnStride = xnPanelRows == 0U ? d : HC_GRAD_A2_XN_PANEL;
         const uint32_t weightRows = r + (gate ? gateRows : 0U);
 #if CATLASS_ARCH == HC_GRAD_ARCH_A2
+        using Panel = HcGradDwPanel<Element, HC_GRAD_WEIGHT_GRAD_TILE_M, HC_GRAD_PROJECTION_TILE_N>;
+        const bool panelGrid = (accumulate ? firstChunkRows : rows) % Panel::PANEL_K == 0U &&
+                               d % HC_GRAD_CUBE_TAIL_TILE == 0U && weightRows % HC_GRAD_CUBE_TAIL_TILE == 0U &&
+                               stride % HC_GRAD_CUBE_TAIL_TILE == 0U;
         if (rows <= HC_GRAD_CUBE_TAIL_TILE) {
+            if (accumulate && !panelGrid) {
+                RunCatlassGemm<Element, Transpose, HC_GRAD_WEIGHT_GRAD_TILE_M, HC_GRAD_WEIGHT_GRAD_TILE_N,
+                               HC_GRAD_CUBE_TAIL_TILE, Rows, HC_GRAD_CUBE_TAIL_TILE>(
+                    *resource, packed, xn, weights, {weightRows, d, rows}, stride, xnStride, d, accumulate, 0U,
+                    UINT32_MAX, xnPanelRows);
+                return;
+            }
             RunCatlassGemm<Element, Transpose, HC_GRAD_WEIGHT_GRAD_TILE_M, HC_GRAD_PROJECTION_TILE_N,
                            HC_GRAD_CUBE_TAIL_TILE, Rows, HC_GRAD_CUBE_TAIL_TILE>(
                 *resource, packed, xn, weights, {weightRows, d, rows}, stride, xnStride, d, accumulate, 0U, UINT32_MAX,
                 xnPanelRows);
             return;
         }
-        using Panel = HcGradDwPanel<Element, HC_GRAD_WEIGHT_GRAD_TILE_M, HC_GRAD_PROJECTION_TILE_N>;
-        if (rows % Panel::PANEL_K == 0U && d % HC_GRAD_CUBE_TAIL_TILE == 0U &&
-            weightRows % HC_GRAD_CUBE_TAIL_TILE == 0U && stride % HC_GRAD_CUBE_TAIL_TILE == 0U && !accumulate) {
+        if (panelGrid && accumulate) {
+            RunCatlassGemm<Element, Transpose, HC_GRAD_WEIGHT_GRAD_TILE_M, HC_GRAD_PROJECTION_TILE_N>(
+                *resource, packed, xn, weights, {weightRows, d, rows}, stride, xnStride, d, accumulate, 0U, UINT32_MAX,
+                xnPanelRows);
+            return;
+        }
+        if (panelGrid) {
             RunCatlassGemm<Element, Transpose, HC_GRAD_WEIGHT_GRAD_TILE_M, HC_GRAD_PROJECTION_TILE_N,
                            HC_GRAD_CUBE_TILE_K, Rows, Panel::PANEL_K, false, Panel>(
                 *resource, packed, xn, weights, {weightRows, d, rows}, stride, xnStride, d, accumulate, 0U, UINT32_MAX,
@@ -397,28 +430,29 @@ struct CatlassGradProjections {
     }
 
     CATLASS_DEVICE void RunDx(GM_ADDR packed, GM_ADDR wDown, GM_ADDR, GM_ADDR concat, GM_ADDR dx, uint32_t rows,
-                              uint32_t d, uint32_t r, uint32_t c, uint32_t stride, bool gate)
+                              uint32_t d, uint32_t r, uint32_t c, uint32_t stride, bool gate, uint32_t tailRows)
     {
         const uint32_t k = r + (gate ? c : 0U);
 #if CATLASS_ARCH == HC_GRAD_ARCH_A2
         constexpr uint32_t tailL1K = 384U;
-        constexpr uint32_t tunedK = 320U;
-        constexpr uint32_t tunedGatedK = 324U;
-        if (rows <= HC_GRAD_CUBE_TAIL_TILE && k <= tailL1K) {
+        if (rows <= HC_GRAD_CUBE_TAIL_TILE) {
             RunCatlassGemm<Element, Rows, HC_GRAD_CUBE_TAIL_TILE, HC_GRAD_PROJECTION_TILE_N, HC_GRAD_CUBE_TILE_K, Rows,
-                           tailL1K>(*resource, packed, gate ? concat : wDown, dx, {rows, d, k}, stride, d, d);
+                           tailL1K>(*resource, packed, gate ? concat : wDown, dx, {rows, d, k}, stride, d, d, false, 0U,
+                                    UINT32_MAX, 0U, tailRows);
             return;
         }
-        if ((k == tunedK || k == tunedGatedK) && rows % HC_GRAD_CUBE_TAIL_TILE == 0U &&
-            d % HC_GRAD_CUBE_TAIL_TILE == 0U && stride % HC_GRAD_CUBE_TAIL_TILE == 0U) {
+        if (rows % HC_GRAD_CUBE_TAIL_TILE == 0U && d % HC_GRAD_CUBE_TAIL_TILE == 0U &&
+            stride % HC_GRAD_CUBE_TAIL_TILE == 0U) {
             RunCatlassGemm<Element, Rows, HC_GRAD_PROJECTION_TILE_M, HC_GRAD_PROJECTION_TILE_N, HC_GRAD_CUBE_TILE_K,
                            Rows, HC_GRAD_PROJECTION_L1_TILE_K, false, HcGradDxPipeline<Element>>(
-                *resource, packed, gate ? concat : wDown, dx, {rows, d, k}, stride, d, d);
+                *resource, packed, gate ? concat : wDown, dx, {rows, d, k}, stride, d, d, false, 0U, UINT32_MAX, 0U,
+                tailRows);
             return;
         }
 #endif
         RunCatlassGemm<Element, Rows, HC_GRAD_PROJECTION_TILE_M, HC_GRAD_PROJECTION_TILE_N>(
-            *resource, packed, gate ? concat : wDown, dx, {rows, d, k}, stride, d, d);
+            *resource, packed, gate ? concat : wDown, dx, {rows, d, k}, stride, d, d, false, 0U, UINT32_MAX, 0U,
+            tailRows);
     }
 };
 } // namespace TextGatedResidualGrad

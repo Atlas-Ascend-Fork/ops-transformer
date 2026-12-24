@@ -20,8 +20,7 @@
 namespace TextGatedResidualGrad {
 
 template <typename D_T, int HAS_GAMMA>
-using KernelTextGatedResidualGradArch22 =
-    KernelTextGatedResidualGrad<D_T, HAS_GAMMA, CatlassGradProjections<D_T>, HC_GRAD_USE_DUP_T, false>;
+using KernelTextGatedResidualGradArch22 = KernelTextGatedResidualGrad<D_T, HAS_GAMMA, CatlassGradProjections<D_T>>;
 
 } // namespace TextGatedResidualGrad
 

@@ -25,14 +25,14 @@ CATLASS_DEVICE void PackProjectionRows(GM_ADDR dst, GM_ADDR src, uint32_t rows, 
     using Tensor = Gemm::GemmType<Element, Row>;
     constexpr uint32_t stripRows = 32U;
     constexpr uint32_t block = 16U;
-    const uint32_t pitch = (cols + block - 1U) / block * block;
+    const uint32_t pitch = ::RoundUp<block>(cols);
     AscendC::GlobalTensor<Element> input, packed;
     input.SetGlobalBuffer(reinterpret_cast<__gm__ Element*>(src));
     packed.SetGlobalBuffer(reinterpret_cast<__gm__ Element*>(dst));
     Epilogue::Tile::CopyGm2Ub<Arch::AtlasA2, Tensor> load;
     Epilogue::Tile::CopyUb2Gm<Arch::AtlasA2, Tensor> store;
     for (uint32_t start = lane * stripRows; start < rows; start += lanes * stripRows) {
-        const uint32_t n = AscendC::Std::min(stripRows, rows - start);
+        const uint32_t n = ::Min(stripRows, rows - start);
         // Both hot inputs have a padded physical row in GM, including the unused gate columns.
         load(scratch, input[static_cast<uint64_t>(start) * stride], Row(n, pitch, pitch), Row(n, pitch, stride));
         AscendC::SetFlag<AscendC::HardEvent::MTE2_MTE3>(0);

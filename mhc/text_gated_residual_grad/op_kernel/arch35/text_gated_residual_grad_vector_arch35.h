@@ -19,9 +19,11 @@
 
 #include <type_traits>
 #include "../text_gated_residual_grad_epilogue_tile.h"
+#include "catlass/epilogue/tile/tile_elemwise_add.hpp"
 
 #include "kernel_operator.h"
 #if HC_GRAD_NPU_ARCH == HC_GRAD_ARCH_A5
+#include "catlass/arch/cross_core_sync.hpp"
 #include "text_gated_residual_grad_epilogue_register.h"
 #endif
 #include "text_gated_residual_grad_pipeline_arch35.h"
@@ -33,13 +35,6 @@
 namespace TextGatedResidualGrad {
 
 using namespace AscendC;
-
-// DataCopyExtParams uses an architecture-dependent stride type.
-#if HC_GRAD_NPU_ARCH == HC_GRAD_ARCH_A5
-using HcGradCopyStride = int64_t;
-#else
-using HcGradCopyStride = uint32_t;
-#endif
 
 // Keep the large 950 epilogue stages shared by the token and chunk schedulers.
 // All low-level tiles remain inline within their owning stage.
@@ -85,9 +80,6 @@ public:
         gmDwUp_ = Pointer(layout_.dwUpAccum);
         gmDwGate_ = Pointer(layout_.dwGateAccum);
         taskRows_ = static_cast<uint32_t>(tilingData->taskRows);
-#if HC_GRAD_NPU_ARCH != HC_GRAD_ARCH_A5
-        directWeights_ = tilingData->directWeightOutput != 0;
-#endif
         recomputeDirect_ = (HC_GRAD_NPU_ARCH != HC_GRAD_ARCH_A5 || HAS_GAMMA) && tilingData->recomputeDirect != 0;
 #if HC_GRAD_NPU_ARCH != HC_GRAD_ARCH_A2 && HC_GRAD_NPU_ARCH != HC_GRAD_ARCH_A5
         lowpDx_ = tilingData->lowpDx != 0;
@@ -105,6 +97,9 @@ public:
         gateRows_ = layout_.gateRows;
 #if HC_GRAD_NPU_ARCH == HC_GRAD_ARCH_A2
         xnPanelRows_ = tilingData->xnPanelRows;
+        // Xn and dUp can alternate banks, but a materialized direct has only one.
+        const uint32_t v1Banks = layout_.duplicateV1Operands && recomputeDirect_ ? HC_GRAD_V1_BANKS : 1U;
+        reuseV1Rows_ = layout_.weightRows != 0U && n_ > layout_.weightRows * v1Banks;
         if (tilingData->weightPackOffset != 0U) {
             const auto plan =
                 BuildHcGradA2WeightNzLayout(tilingData->weightPackOffset, tilingData->fullBatchRows, c_, r_, d_);
@@ -115,15 +110,109 @@ public:
         InitBufferLayout(tilingData);
         aivId_ = GetBlockIdx();
         aivNum_ = static_cast<uint32_t>(tilingData->aivNum);
+#if HC_GRAD_NPU_ARCH == HC_GRAD_ARCH_A5
+        featureDgamma_ = HAS_GAMMA && n_ != 0U && n_ <= aivNum_ / c_;
+#endif
         ub_.buffer = &scratch;
         InitGammaBuffers();
     }
 
 #if HC_GRAD_NPU_ARCH == HC_GRAD_ARCH_A5
-    __aicore__ inline void SetBlockedG56Xn(bool enabled, bool prepareA)
+    __aicore__ inline void ProcessV1FeatureSlices(uint32_t begin, uint32_t rows)
     {
-        blockedG56Xn_ = enabled;
-        preparedG56A_ = prepareA;
+        // Round up to whole channels on the producer. The consumer rounds
+        // down to L1 tile boundaries, so it never observes a partial channel.
+        const uint32_t prefix = c_ - c_ / HC_GRAD_A5_V1_PREFIX_DIVISOR;
+        const uint32_t middle = c_ - c_ / HC_GRAD_TUNED_CHANNELS;
+        PublishV1Slice<HC_GRAD_A5_V1_PREFIX_CHANNELS, HC_GRAD_A5_V1_PREFIX_READY>(begin, rows, 0U, prefix);
+        if (pairV1Suffix_) {
+            // Both suffix channels share the gradMixed and invRms loads.
+            // PublishV1Slice has already fenced both before the middle credit.
+            PublishV1Slice<HC_GRAD_A5_V1_PREFIX_CHANNELS, HC_GRAD_A5_V1_MIDDLE_READY>(begin, rows, prefix, c_);
+            Catlass::Arch::CrossCoreFlag suffix{HC_GRAD_A5_V1_SUFFIX_READY};
+            Catlass::Arch::CrossCoreSetFlag<HC_GRAD_A5_EDGE_MODE, PIPE_MTE3>(suffix);
+            return;
+        }
+        PublishV1Slice<HC_GRAD_A5_V1_MIDDLE_CHANNELS, HC_GRAD_A5_V1_MIDDLE_READY>(begin, rows, prefix, middle);
+        PublishV1Slice<HC_GRAD_A5_V1_MIDDLE_CHANNELS, HC_GRAD_A5_V1_SUFFIX_READY>(begin, rows, middle, c_);
+    }
+
+    // Each slice width shares one V1 implementation across its ready flags.
+    template <uint32_t Channels>
+    HC_GRAD_VECTOR_STAGE void ProcessV1SliceRows(uint32_t begin, uint32_t rows, uint32_t first, uint32_t end)
+    {
+        if constexpr (HAS_GAMMA) {
+            if (CanUseFullV1Rows()) {
+                if constexpr (Channels == HC_GRAD_A5_V1_PREFIX_CHANNELS) {
+                    // Both paired slices own the same columns per row. Keep the earlier
+                    // three-slice schedule on its original two-row DMA granularity.
+                    const auto batch = GetFullV1Layout(h_, Channels, V1_BATCH_ROWS);
+                    if (pairV1Suffix_ && batch.StorageBytes() <= dgammaUbOffset_) {
+                        ProcessFullV1Rows<0U, Channels, V1_BATCH_ROWS>(begin, rows, first);
+                        return;
+                    }
+                }
+                ProcessFullV1Rows<0U, Channels>(begin, rows, first);
+                return;
+            }
+        }
+        ProcessV1Channels(begin, rows, first, end);
+    }
+
+    template <uint32_t ModelChannels, uint16_t Ready>
+    __aicore__ inline void PublishV1Slice(uint32_t begin, uint32_t rows, uint32_t first, uint32_t end)
+    {
+        if (rows != 0U) {
+            ProcessV1SliceRows<ModelChannels>(begin, rows, first, end);
+        }
+        // The partner with no live row still owes the Cube a credit.
+        AscendC::DataSyncBarrier<AscendC::MemDsbT::DDR>();
+        Catlass::Arch::CrossCoreFlag ready{Ready};
+        Catlass::Arch::CrossCoreSetFlag<HC_GRAD_A5_EDGE_MODE, PIPE_MTE3>(ready);
+    }
+
+    HC_GRAD_VECTOR_STAGE void ProcessV1Channels(uint32_t begin, uint32_t rows, uint32_t first, uint32_t end)
+    {
+        for (uint32_t channel = first; channel < end; ++channel) {
+            if (CanUseV1ThreeSlots()) {
+                ProcessV1Pipe<true>(0U, begin, begin + rows, channel);
+            } else {
+                ProcessV1Pipe(0U, begin, begin + rows, channel);
+            }
+        }
+    }
+
+    __aicore__ inline bool CanPauseV6() const
+    {
+        // Both the sum and its compensation must survive V1's UB reuse.
+        return dgammaUbOffset_ != 0U;
+    }
+
+    // C1b and G56 visit D panels in opposite directions. When most Cube
+    // cores finish their last common wave early, use fewer V1 loads. With
+    // a busy last wave, keep the earlier middle credit for C1a prefetch.
+    CATLASS_DEVICE bool PairV1Suffix() const
+    {
+        const uint32_t cubes = aivNum_ / HC_GRAD_AIV_PER_AIC;
+        if (cubes == 0U) {
+            return false;
+        }
+        const uint32_t panels = ::CeilDiv<HC_GRAD_G56_BLOCKED_XN_N>(d_);
+        const uint32_t lastWave = (HC_GRAD_A5_WEIGHT_GRADIENTS * panels) % cubes;
+        return lastWave != 0U && lastWave < cubes - lastWave;
+    }
+
+    __aicore__ inline void EnableResidentDgamma()
+    {
+        // V1 and V6 use the front of UB. C1a's Fixpipe output has a fixed upper limit.
+        const auto v1 = GetFullV1Layout(h_, HC_GRAD_A5_V1_PREFIX_CHANNELS);
+        const uint32_t room = HC_GRAD_GAMMA_RESIDENT_BYTES * h_;
+        if (kahanDgamma_ && useGammaCache_ && !featureDgamma_ && CanUseFullV1Rows() && CanFuseV3Act() &&
+            ubBytes_ >= HC_GRAD_C1A_UB_LIMIT + room && ubBytes_ >= v1.StorageBytes() + room &&
+            ubBytes_ >= V6TwoRowStorageBytes() + room) {
+            dgammaUbOffset_ = ubBytes_ - room;
+            pairV1Suffix_ = PairV1Suffix();
+        }
     }
 #endif
 
@@ -208,7 +297,25 @@ public:
         taskCount_ = taskCount;
     }
 
-#if HC_GRAD_NPU_ARCH == HC_GRAD_ARCH_A2
+#if HC_GRAD_NPU_ARCH == HC_GRAD_ARCH_A5
+    CATLASS_DEVICE void SetTailBuffers(const HcGradWorkspaceLayout& layout)
+    {
+        layout_.xn = layout.xn;
+        layout_.dup = layout.dup;
+        layout_.act = layout.act;
+        layout_.packed = layout.packed;
+    }
+#elif HC_GRAD_NPU_ARCH == HC_GRAD_ARCH_A2
+    CATLASS_DEVICE void SetTailBuffers(const HcGradWorkspaceLayout& layout, const HcGradA2WeightNzLayout& pack)
+    {
+        layout_.dact = layout.dact;
+        layout_.dactPartial = layout.dactPartial;
+        if (pack.end != 0U) {
+            actPanel_ = Pointer(pack.act);
+            gradientPanel_ = Pointer(pack.packed);
+        }
+    }
+
     __aicore__ inline void StoreProjectionPanel(GM_ADDR target, uint32_t first, uint32_t rows,
                                                 const LocalTensor<D_T>& values)
     {
@@ -230,13 +337,30 @@ public:
     }
 #endif
 
+    // A short final chunk still writes the same GM rows. Partition the original
+    // extent, then clip each lane to the live rows. Packed panels have a fresh tail.
+    CATLASS_DEVICE uint32_t ChunkWriterRows() const
+    {
+#if HC_GRAD_NPU_ARCH == HC_GRAD_ARCH_A2
+        if (fullBatchRowBegin_ != 0U && actPanel_ == nullptr) {
+            return layout_.weightRows;
+        }
+#endif
+        return n_;
+    }
+
+    CATLASS_DEVICE uint32_t TaskWriterRows(uint32_t task) const
+    {
+        return ::Min(taskRows_, ChunkWriterRows() - task * taskRows_);
+    }
+
     __aicore__ inline bool TryProcessV3FullBatch()
     {
         const uint32_t blockRows = V3BlockRows();
         if (splitkFactor_ != 1U || !CanPipelineV3(blockRows * HC_GRAD_GATE_ALIGN)) {
             return false;
         }
-        const uint32_t rowsPerCore = (n_ + aivNum_ - 1U) / aivNum_;
+        const uint32_t rowsPerCore = ::CeilDiv(ChunkWriterRows(), aivNum_);
         const uint32_t begin = aivId_ * rowsPerCore;
         if (begin < n_) {
             const uint32_t end = n_ - begin < rowsPerCore ? n_ : begin + rowsPerCore;
@@ -272,7 +396,9 @@ public:
         if constexpr (HAS_GAMMA) {
             // V1 reuses this UB region. Each AIV restores its own sum and Kahan compensation.
             if (hasPreviousChunk) {
-                TransferDgammaPartial<true>();
+                if (dgammaUbOffset_ == 0U) {
+                    TransferDgammaPartial<true>();
+                }
             } else {
                 ZeroDgammaAccumulators();
             }
@@ -282,7 +408,8 @@ public:
 #if HC_GRAD_NPU_ARCH != HC_GRAD_ARCH_A5
     __aicore__ inline bool CanUseFullV1Slabs() const
     {
-        return h_ == 2560U && c_ == 4U && r_ == 320U && aivNum_ >= c_ && ubBytes_ >= FullV1RequiredBytes();
+        return c_ == HC_GRAD_TUNED_CHANNELS && aivNum_ >= c_ && ubBytes_ >= HcGradA2V1UbBytes(h_, HAS_GAMMA) &&
+               (h_ == HC_GRAD_TUNED_HIDDEN_SIZE || actPanel_ != nullptr);
     }
 #endif
 
@@ -292,9 +419,13 @@ public:
         if constexpr (HAS_GAMMA) {
             if (CanUseFullV1Rows()) {
                 if (!CanFuseV3Act()) {
-                    ProcessV1Act(0U, n_);
+                    ProcessV1Act(0U, n_, ChunkWriterRows());
                 }
-                ProcessFullV1Rows();
+                if (h_ == HC_GRAD_TUNED_HIDDEN_SIZE) {
+                    ProcessFullV1Rows<HC_GRAD_TUNED_HIDDEN_SIZE>();
+                } else {
+                    ProcessFullV1Rows<0U>();
+                }
                 return true;
             }
             if (CanUseV1ChannelPairs()) {
@@ -316,7 +447,7 @@ public:
 
     __aicore__ inline void ProcessFullV1Act()
     {
-        ProcessV1Act(0U, n_);
+        ProcessV1Act(0U, n_, ChunkWriterRows());
         PipeBarrier<PIPE_ALL>();
     }
 
@@ -325,11 +456,25 @@ public:
 #if HC_GRAD_NPU_ARCH == HC_GRAD_ARCH_A2
         const uint32_t channel = aivId_ % c_;
         const uint32_t laneCount = (aivNum_ - 1U - channel) / c_ + 1U;
-        const uint32_t rowsPerLane = (rows + laneCount - 1U) / laneCount;
-        const uint32_t begin = (aivId_ / c_) * rowsPerLane;
-        if (begin < rows) {
-            const uint32_t end = (rows - begin < rowsPerLane) ? rows : begin + rowsPerLane;
-            RunFullV1Rows(firstRow + begin, firstRow + end, channel);
+        const uint32_t lane = aivId_ / c_;
+        uint32_t begin = firstRow;
+        uint32_t end = firstRow + rows;
+        uint32_t rowStep = HC_GRAD_A2_V1_ROWS;
+        if (reuseV1Rows_) {
+            // Assign each row pair to the same lane across prefetch, full and tail slabs.
+            static_assert(HC_GRAD_TASK_ROWS % HC_GRAD_A2_V1_ROWS == 0U &&
+                          (HC_GRAD_CHUNK_ROWS / 2U) % HC_GRAD_A2_V1_ROWS == 0U);
+            const uint32_t firstLane = (firstRow / HC_GRAD_A2_V1_ROWS) % laneCount;
+            const uint32_t skip = lane >= firstLane ? lane - firstLane : lane + laneCount - firstLane;
+            begin += skip * HC_GRAD_A2_V1_ROWS;
+            rowStep *= laneCount;
+        } else {
+            const uint32_t rowsPerLane = (rows + laneCount - 1U) / laneCount;
+            begin += lane * rowsPerLane;
+            end = ::Min(end, begin + rowsPerLane);
+        }
+        if (begin < end) {
+            RunFullV1Rows(begin, end, channel, rowStep);
         }
         gammaCachedCh_ = -1;
 #else
@@ -338,25 +483,41 @@ public:
 #endif
     }
 
+#if HC_GRAD_NPU_ARCH == HC_GRAD_ARCH_A5
+    HC_GRAD_VECTOR_STAGE void ProcessFullV6(V6Part part)
+#else
     HC_GRAD_VECTOR_STAGE void ProcessFullV6()
+#endif
     {
 #if HC_GRAD_NPU_ARCH == HC_GRAD_ARCH_A2 || HC_GRAD_NPU_ARCH == HC_GRAD_ARCH_A5
         if constexpr (HAS_GAMMA) {
 #if HC_GRAD_NPU_ARCH == HC_GRAD_ARCH_A2
             const bool supportedRowLayout = rowBlock_ == 1U;
+            const bool model = (c_ == HC_GRAD_TUNED_CHANNELS && h_ == HC_GRAD_TUNED_HIDDEN_SIZE) ||
+                               (layout_.fullBatch && recomputeDirect_ && HcGradIsA2V6ModelShape(c_, h_));
 #else
             const bool supportedRowLayout = true;
+            const bool model = HcGradIsA5ModelShape(c_, h_);
 #endif
-            if (c_ == 4U && h_ == 2560U && supportedRowLayout && pipeStages_ == HC_GRAD_PIPE_MAX_STAGES &&
-                useGammaCache_ && kahanDgamma_ && ubBytes_ >= V6TwoRowStorageBytes() && aivId_ < aivNum_) {
+            if (model && supportedRowLayout && pipeStages_ == HC_GRAD_PIPE_MAX_STAGES && useGammaCache_ &&
+                kahanDgamma_ && ubBytes_ >= V6TwoRowStorageBytes() && aivId_ < aivNum_) {
 #if HC_GRAD_NPU_ARCH == HC_GRAD_ARCH_A5
                 if (layout_.fullBatch && recomputeDirect_ && !lowpDx_) {
-                    ProcessV6PackedRows();
+                    if (h_ == HC_GRAD_TUNED_HIDDEN_SIZE) {
+                        ProcessV6PackedRows<HC_GRAD_TUNED_HIDDEN_SIZE>(part);
+                    } else {
+                        ProcessV6PackedRows<0U>(part);
+                    }
                     return;
                 }
-#endif
+                if (h_ == HC_GRAD_TUNED_HIDDEN_SIZE) {
+                    ProcessV6TwoRows();
+                    return;
+                }
+#else
                 ProcessV6TwoRows();
                 return;
+#endif
             }
         }
 #endif
@@ -384,67 +545,65 @@ public:
     }
 #endif
 
-    __aicore__ inline void Process(HcGradVectorOp op, uint32_t task)
+    __aicore__ inline void ProcessV1Task(uint32_t task)
     {
-        if (op == HcGradVectorOp::DGAMMA) {
+        ProcessV1(task, RowsInTask(task));
+    }
+
+    __aicore__ inline void ProcessV3Task(uint32_t task)
+    {
+        const uint32_t rows = RowsInTask(task);
+        const bool singlePartial = splitkFactor_ == 1U;
+        if (!singlePartial) {
+            ReduceDact(task, rows);
+        }
+        ProcessV3(task, rows, singlePartial);
+    }
+
+    __aicore__ inline void SaveChunkDgamma(bool lastChunk = true)
+    {
+        if (dgammaUbOffset_ != 0U && !lastChunk) {
+            return;
+        }
 #if HC_GRAD_NPU_ARCH == HC_GRAD_ARCH_A5
-            // The token pipeline publishes its partial at the end of each V6 beat.
-            if (!layout_.fullBatch) {
+        if (featureDgamma_) {
+            AccumulateBoundedDgamma(0U, n_);
+            return;
+        }
+#endif
+        TransferDgammaPartial<false>();
+    }
+
+    __aicore__ inline void FinishDgamma()
+    {
+        if constexpr (HAS_GAMMA) {
+#if HC_GRAD_NPU_ARCH == HC_GRAD_ARCH_A5
+            if (!DgammaNeedsReduction()) {
                 return;
             }
-#endif
-            TransferDgammaPartial<false>();
-            return;
-        }
-        if (op == HcGradVectorOp::REDUCE_DGAMMA) {
-            if constexpr (HAS_GAMMA) {
-#if HC_GRAD_NPU_ARCH == HC_GRAD_ARCH_A5
-                if (!layout_.fullBatch) {
+            if constexpr (std::is_same_v<D_T, bfloat16_t>) {
+                if (TryReduceDgammaGather()) {
                     return;
                 }
-                if constexpr (AscendC::Std::is_same_v<D_T, bfloat16_t>) {
-                    if (TryReduceDgammaGather()) {
-                        return;
-                    }
-                }
-#endif
-                ReduceDgamma();
             }
-            return;
-        }
-        const uint32_t rowBegin = task * taskRows_;
-        const uint32_t rows = n_ - rowBegin < taskRows_ ? n_ - rowBegin : taskRows_;
-        switch (op) {
-            case HcGradVectorOp::V1:
-                ProcessV1(task, rows);
-                break;
-            case HcGradVectorOp::V3:
-                ProcessV3(task, rows);
-                break;
-            case HcGradVectorOp::TRANSPOSE:
-                TransposePacked(task, rows);
-                break;
-            case HcGradVectorOp::TRANSPOSE_DUP:
-                TransposeDup(task, rows);
-                break;
-            case HcGradVectorOp::V6:
-                ProcessV6(task, rows);
-#if HC_GRAD_NPU_ARCH == HC_GRAD_ARCH_A5
-                if constexpr (HAS_GAMMA) {
-                    AccumulateBoundedDgamma(task, rows);
-                }
 #endif
-                break;
-            case HcGradVectorOp::REDUCE_DACT:
-                ReduceDact(task, rows);
-                break;
-            default:
-                ProcessWeightReduction(op, task);
-                break;
+            ReduceDgamma();
         }
     }
 
+#if HC_GRAD_NPU_ARCH == HC_GRAD_ARCH_A5
+    __aicore__ inline bool DgammaNeedsReduction() const
+    {
+        return !featureDgamma_;
+    }
+#endif
+
 private:
+    __aicore__ inline uint32_t RowsInTask(uint32_t task) const
+    {
+        return ::Min(n_ - task * taskRows_, taskRows_);
+    }
+
     __aicore__ inline void CopyWeightMatrix(GM_ADDR dst, GM_ADDR src, uint64_t elements)
     {
         const uint32_t capacity = bufCount_;
@@ -452,7 +611,7 @@ private:
         const uint64_t step = static_cast<uint64_t>(aivNum_) * capacity;
         PipeBarrier<PIPE_ALL>();
         for (uint64_t offset = static_cast<uint64_t>(aivId_) * capacity; offset < elements; offset += step) {
-            const uint32_t count = static_cast<uint32_t>(AscendC::Std::min<uint64_t>(capacity, elements - offset));
+            const uint32_t count = static_cast<uint32_t>(::Min<uint64_t>(capacity, elements - offset));
             GradientTileCopy<D_T>::Load(scratch, src, offset, 1U, count, count);
             SetFlag<HardEvent::MTE2_MTE3>(HC_GRAD_VECTOR_EVENT);
             WaitFlag<HardEvent::MTE2_MTE3>(HC_GRAD_VECTOR_EVENT);
@@ -552,13 +711,13 @@ private:
         if constexpr (HAS_GAMMA) {
             for (uint32_t off = 0; off < h_; off += HC_GRAD_DGAMMA_COPY_CHUNK) {
                 const uint32_t n = h_ - off < HC_GRAD_DGAMMA_COPY_CHUNK ? h_ - off : HC_GRAD_DGAMMA_COPY_CHUNK;
-                auto zero = ub_.GetWithOffset<float>(n, off * sizeof(float));
+                auto zero = ub_.GetWithOffset<float>(n, dgammaUbOffset_ + off * sizeof(float));
                 Duplicate(zero, 0.0f, n);
             }
             if (kahanDgamma_) {
                 for (uint32_t off = 0; off < h_; off += HC_GRAD_DGAMMA_COPY_CHUNK) {
                     const uint32_t n = h_ - off < HC_GRAD_DGAMMA_COPY_CHUNK ? h_ - off : HC_GRAD_DGAMMA_COPY_CHUNK;
-                    auto zero = ub_.GetWithOffset<float>(n, dgammaBytes_ + off * sizeof(float));
+                    auto zero = ub_.GetWithOffset<float>(n, dgammaUbOffset_ + dgammaBytes_ + off * sizeof(float));
                     Duplicate(zero, 0.0f, n);
                 }
             }
@@ -572,54 +731,12 @@ private:
             GM_ADDR partial = Pointer(layout_.dgammaPartial) +
                               static_cast<uint64_t>(aivId_) * HC_GRAD_DGAMMA_SLOTS * h_ * sizeof(float);
             const uint32_t count = ubBufBase_ / sizeof(float);
-            auto resident = ub_.GetWithOffset<float>(count, 0U);
+            auto resident = ub_.GetWithOffset<float>(count, dgammaUbOffset_);
             if constexpr (LOAD) {
                 CopyIn<float>(partial, 0U, resident, count);
             } else {
                 CopyOut<float>(partial, 0U, resident, count);
             }
-        }
-    }
-
-    __aicore__ inline void ProcessWeightReduction(HcGradVectorOp op, uint32_t task)
-    {
-        switch (op) {
-            case HcGradVectorOp::REDUCE_WU2:
-                if (!directWeights_) {
-                    ReducePartialAtomic2(layout_.dwPartial, gmDwUp_, task, task + 1U, layout_.dwSlotElems, 0,
-                                         static_cast<uint64_t>(r_) * d_);
-                }
-                break;
-            case HcGradVectorOp::REDUCE_WD2:
-                if (!directWeights_) {
-                    ReducePartialAtomic2(layout_.dwPartial, gmDwDown_, task, task + 1U, layout_.dwSlotElems, 0,
-                                         static_cast<uint64_t>(r_) * d_);
-                }
-                if (hasGate_ != 0) {
-                    ReducePartialFloat2(layout_.dwPartial, gmDwGate_, task, task + 1U, layout_.dwSlotElems,
-                                        static_cast<uint64_t>(c_) * d_, layout_.dwGateRowElems);
-                }
-                break;
-            case HcGradVectorOp::REDUCE_WU:
-                if (!directWeights_) {
-                    ReducePartialAtomic(layout_.dwPartial, gmDwUp_, task, layout_.dwSlotElems, 0,
-                                        static_cast<uint64_t>(r_) * d_);
-                }
-                break;
-            case HcGradVectorOp::REDUCE_WD:
-                // A single task can write dwDown directly. Otherwise reduce each ring slot's
-                // [R+gateRows,D] partial into the fixed FP32 output accumulators.
-                if (!directWeights_) {
-                    ReducePartialAtomic(layout_.dwPartial, gmDwDown_, task, layout_.dwSlotElems, 0,
-                                        static_cast<uint64_t>(r_) * d_);
-                }
-                if (hasGate_ != 0) {
-                    ReducePartialFloat(layout_.dwPartial, gmDwGate_, task, layout_.dwSlotElems,
-                                       static_cast<uint64_t>(c_) * d_, layout_.dwGateRowElems);
-                }
-                break;
-            default:
-                break;
         }
     }
 
@@ -656,14 +773,14 @@ private:
 
     __aicore__ inline LocalTensor<float> DgammaComp(uint32_t count, uint32_t offsetBytes)
     {
-        return ub_.GetWithOffset<float>(count, dgammaBytes_ + offsetBytes);
+        return ub_.GetWithOffset<float>(count, dgammaUbOffset_ + dgammaBytes_ + offsetBytes);
     }
 
     // Accumulate per-core dgamma with resident Kahan compensation, or ordinary Add when disabled.
     __aicore__ inline void DgammaAccumAdd(const LocalTensor<float>& value, uint32_t count, uint32_t offsetBytes,
                                           const LocalTensor<float>& tmp, const LocalTensor<float>& tmp2)
     {
-        auto accum = ub_.GetWithOffset<float>(count, offsetBytes);
+        auto accum = ub_.GetWithOffset<float>(count, dgammaUbOffset_ + offsetBytes);
         if (!kahanDgamma_) {
             Add(accum, accum, value, count);
             return;
@@ -741,11 +858,13 @@ private:
     __aicore__ inline void ReduceRmsProjection(LocalTensor<float> result, LocalTensor<float> product,
                                                LocalTensor<float> scratch, uint32_t width)
     {
-        if (width == 2560U) {
+        if (width == HC_GRAD_TUNED_HIDDEN_SIZE) {
             // Fold both aligned halves into the existing scratch. Leave the products
             // available for the centered pass and use disjoint scratch for ReduceSum.
-            constexpr uint32_t HALF = 1280U;
-            Add(scratch, product, product[HALF], HALF);
+            constexpr uint32_t FOLD_PARTS = 2U;
+            constexpr uint32_t HALF = HC_GRAD_TUNED_HIDDEN_SIZE / FOLD_PARTS;
+            using Fold = Catlass::Epilogue::Tile::TileElemWiseAdd<GradientTileCopy<float>::Arch, GradientFp32Row, HALF>;
+            Fold{}(scratch, product, product[HALF]);
             AscendC::PipeBarrier<PIPE_V>();
             ReduceSum(result, scratch, scratch[HALF], HALF);
         } else {
@@ -801,7 +920,7 @@ private:
     __aicore__ inline bool CanUseV1ThreeSlots() const
     {
         return pipeStages_ == HC_GRAD_PIPE_MAX_STAGES && !independentPipeOutput_ && useGammaCache_ &&
-               rowBlock_ == HC_GRAD_V6_ROW_BLOCK && c_ == 4U && h_ == 2560U && r_ == 320U &&
+               rowBlock_ == HC_GRAD_V6_ROW_BLOCK && c_ == HC_GRAD_TUNED_CHANNELS && h_ == HC_GRAD_TUNED_HIDDEN_SIZE &&
                V1ExtraInvOffset() + invStride_ <= ubBytes_;
     }
 
@@ -875,8 +994,9 @@ private:
     __aicore__ inline bool CanUseV6ThreeSlots() const
     {
         return HAS_GAMMA && useGammaCache_ && !independentPipeOutput_ && !recomputeDirect_ && !lowpDx_ &&
-               pipeStages_ == HC_GRAD_PIPE_MAX_STAGES && rowBlock_ == HC_GRAD_V6_ROW_BLOCK && c_ == 4U && h_ == 2560U &&
-               r_ == 320U && static_cast<uint64_t>(V6ExtraInvOffset()) + invStride_ <= ubBytes_;
+               pipeStages_ == HC_GRAD_PIPE_MAX_STAGES && rowBlock_ == HC_GRAD_V6_ROW_BLOCK &&
+               c_ == HC_GRAD_TUNED_CHANNELS && h_ == HC_GRAD_TUNED_HIDDEN_SIZE &&
+               static_cast<uint64_t>(V6ExtraInvOffset()) + invStride_ <= ubBytes_;
     }
 
     __aicore__ inline uint32_t V6InvOffset(uint32_t stage) const
@@ -1057,11 +1177,24 @@ private:
     }
 
 #if HC_GRAD_NPU_ARCH == HC_GRAD_ARCH_A5
+    // Edge panels have a different row pitch in UB and GM. The packed V1
+    // layout aligns both the edge width and the UB gap to whole DMA blocks.
+    CATLASS_DEVICE static void StoreV1EdgeRows(GM_ADDR target, uint64_t offset, const LocalTensor<D_T>& src,
+                                               uint32_t rows, uint32_t width, uint32_t ubStride, uint32_t gmStride)
+    {
+        using Copy = GradientTileCopy<D_T, true>;
+        using Row = typename Copy::Row;
+        auto gm = Copy::Global(target, offset, rows, width, gmStride);
+        auto ub = tla::MakeTensor(src, tla::MakeLayoutFromTag(Row(rows, width, ubStride)), Catlass::Arch::PositionUB{});
+        Catlass::Epilogue::Tile::CopyUb2GmTla<typename Copy::Arch, decltype(ub), decltype(gm)>{}(gm, ub);
+    }
+
+    template <bool BatchEdges = false>
     __aicore__ inline void IssueBlockedG56XnRows(uint32_t task, uint32_t row, uint32_t col, const LocalTensor<D_T>& src,
                                                  uint32_t rows, uint32_t cols)
     {
         constexpr uint32_t TILE = HC_GRAD_G56_BLOCKED_XN_N;
-        constexpr uint32_t PITCH = HC_GRAD_CHUNK_ROWS;
+        const uint32_t pitch = layout_.weightRows;
         static_assert(TILE * sizeof(D_T) % HC_GRAD_DATA_BLOCK_BYTES == 0U);
         const uint64_t firstRow = static_cast<uint64_t>(task) * taskRows_ + row;
         const uint32_t endCol = col + cols;
@@ -1076,32 +1209,42 @@ private:
         const uint32_t suffixTileN = d_ - suffixCol < TILE ? d_ - suffixCol : TILE;
         GM_ADDR target = TaskPointer(layout_.xn, 0U, d_, sizeof(D_T));
         using PanelCopy = GradientTileCopy<D_T, true>;
-        // The final 64-column panel has a 64-element row stride, so there is
-        // no padding or extra workspace. Adjacent channel pairs can share a
-        // panel but own disjoint, 32B-aligned intervals within each row.
+        // The final panel uses its actual row width. Adjacent channel pairs can share a
+        // panel with disjoint, 32B-aligned intervals within each row.
+        if constexpr (BatchEdges) {
+            if (prefix != 0U) {
+                const uint64_t offset = static_cast<uint64_t>(prefixTileCol) * pitch + firstRow * prefixTileN;
+                StoreV1EdgeRows(target, offset + col - prefixTileCol, src, rows, prefix, cols, prefixTileN);
+            }
+            if (suffix != 0U) {
+                const uint64_t offset = static_cast<uint64_t>(suffixCol) * pitch + firstRow * suffixTileN;
+                StoreV1EdgeRows(target, offset, src[prefix + fullTiles * TILE], rows, suffix, cols, suffixTileN);
+            }
+        }
         for (uint32_t r = 0U; r < rows; ++r) {
             const uint64_t token = firstRow + r;
             const uint32_t in = r * cols;
-            if (prefix != 0U) {
-                const uint64_t offset = static_cast<uint64_t>(prefixTileCol) * PITCH + token * prefixTileN;
+            if (!BatchEdges && prefix != 0U) {
+                const uint64_t offset = static_cast<uint64_t>(prefixTileCol) * pitch + token * prefixTileN;
                 PanelCopy::Store(target, offset + col - prefixTileCol, src[in], 1U, prefix, prefix);
             }
             if (fullTiles != 0U) {
-                const uint64_t offset = static_cast<uint64_t>(firstFullCol) * PITCH + token * TILE;
-                PanelCopy::Store(target, offset, src[in + prefix], fullTiles, TILE, PITCH * TILE);
+                const uint64_t offset = static_cast<uint64_t>(firstFullCol) * pitch + token * TILE;
+                PanelCopy::Store(target, offset, src[in + prefix], fullTiles, TILE, pitch * TILE);
             }
-            if (suffix != 0U) {
-                const uint64_t offset = static_cast<uint64_t>(suffixCol) * PITCH + token * suffixTileN;
+            if (!BatchEdges && suffix != 0U) {
+                const uint64_t offset = static_cast<uint64_t>(suffixCol) * pitch + token * suffixTileN;
                 PanelCopy::Store(target, offset, src[in + prefix + fullTiles * TILE], 1U, suffix, suffix);
             }
         }
     }
 
+    template <bool BatchEdges = false>
     __aicore__ inline bool TryIssueBlockedG56XnRows(uint32_t task, uint32_t row, uint32_t col,
                                                     const LocalTensor<D_T>& src, uint32_t rows, uint32_t cols)
     {
         if (blockedG56Xn_) {
-            IssueBlockedG56XnRows(task, row, col, src, rows, cols);
+            IssueBlockedG56XnRows<BatchEdges>(task, row, col, src, rows, cols);
             return true;
         }
         return false;
@@ -1137,7 +1280,7 @@ private:
         // Convert uint32_t C through int32_t: A2 does not support a direct unsigned-to-float cast here.
         const float divisor = static_cast<float>(static_cast<int32_t>(c_));
         if ((c_ & (c_ - 1U)) == 0U) {
-            Muls(dst, src, 1.0f / divisor, count);
+            GradientScaleTile{}(dst, src, 1.0f / divisor, count);
             return;
         }
         auto denom =
@@ -1296,7 +1439,7 @@ private:
         for (uint32_t r = 0; r < n; ++r) {
             const uint32_t off = r * h_;
             const float inv = invBuf.GetValue(r * c_ + channel);
-            Muls(xnFloat[off], x[off], inv, h_);
+            GradientScaleTile{}(xnFloat[off], x[off], inv, h_);
             if constexpr (HAS_GAMMA) {
                 Mul(xnFloat[off], xnFloat[off], gammaCache, h_);
             }
@@ -1353,7 +1496,7 @@ private:
         Mul(temp, gradMixed, xnFloat, len);
         ScaleByInvC(temp, temp, len);
         Mul(temp, temp, gate, len);
-        Muls(up, gate, -1.0f, len);
+        GradientScaleTile{}(up, gate, -1.0f, len);
         Adds(up, up, 1.0f, len);
         Mul(temp, temp, up, len);
         Cast(dupHalf, temp, RoundMode::CAST_RINT, len);
@@ -1411,7 +1554,7 @@ private:
         for (uint32_t r = 0; r < n; ++r) {
             const uint32_t off = r * h_;
             const float inv = invBuf.GetValue(r * c_ + channel);
-            Muls(x[off], x[off], inv, h_);
+            GradientScaleTile{}(x[off], x[off], inv, h_);
             if constexpr (HAS_GAMMA) {
                 Mul(x[off], x[off], gammaRow, h_);
             }
@@ -1506,7 +1649,7 @@ private:
             WaitFlag<HardEvent::V_MTE3>(PipeOutEvent(stage));
             WriteXnRows(task, base, channel * h_, xnHalf, n, h_);
         }
-        if (c_ == 4U && h_ == 2560U && r_ == 320U && !independentPipeOutput_) {
+        if (c_ == HC_GRAD_TUNED_CHANNELS && h_ == HC_GRAD_TUNED_HIDDEN_SIZE && !independentPipeOutput_) {
             constexpr uint32_t FP32_LANES = 64U;
             asc_vf_call<RegisterTiles::GateAndWeightGrad>(reinterpret_cast<__ubuf__ float*>(directOut.GetPhyAddr()),
                                                           reinterpret_cast<__ubuf__ float*>(dup.GetPhyAddr()),
@@ -1534,7 +1677,7 @@ private:
         // dup = gm * xn / C * gate * (1 - gate) = direct * xn * (1 - gate):
         // Reuse direct to avoid multiplying grad_mixed and 1/C again.
         Mul(dup, directOut, x, len);
-        Muls(gate, gate, -1.0f, len);
+        GradientScaleTile{}(gate, gate, -1.0f, len);
         Adds(gate, gate, 1.0f, len);
         Mul(dup, dup, gate, len);
         Cast(dupHalf, dup, RoundMode::CAST_RINT, len);
@@ -1591,7 +1734,7 @@ private:
         // dup = gm * xn / C * gate * (1 - gate) = direct * xn * (1 - gate):
         // Reuse direct to avoid multiplying grad_mixed and 1/C again.
         Mul(temp, directOut, x, len);
-        Muls(gate, gate, -1.0f, len);
+        GradientScaleTile{}(gate, gate, -1.0f, len);
         Adds(gate, gate, 1.0f, len);
         Mul(temp, temp, gate, len);
         Cast(dupHalf, temp, RoundMode::CAST_RINT, len);
@@ -1643,9 +1786,10 @@ private:
                 IssueV1In(task, rowBegin, rowEnd, blk + 1U, channel, stage ^ HC_GRAD_PIPE_STAGE_MASK);
             }
             WaitFlag<HardEvent::MTE2_V>(PipeInEvent(stage));
-            if constexpr (HAS_GAMMA && AscendC::Std::is_same_v<D_T, half>) {
+            if constexpr (HAS_GAMMA && std::is_same_v<D_T, half>) {
                 if (layout_.fullBatch && recomputeDirect_ && useGammaCache_ && !independentPipeOutput_ &&
-                    rowBlock_ == HC_GRAD_V6_ROW_BLOCK && c_ == 4U && h_ == 2560U && r_ == 320U) {
+                    rowBlock_ == HC_GRAD_V6_ROW_BLOCK && c_ == HC_GRAD_TUNED_CHANNELS &&
+                    h_ == HC_GRAD_TUNED_HIDDEN_SIZE) {
                     ComputeV1PackedFp16<THREE_SLOTS>(task, rowBegin, rowEnd, blk, blocks, channel, stage);
                 } else {
                     ComputeV1<THREE_SLOTS>(task, rowBegin, rowEnd, blk, blocks, channel, stage);
@@ -1756,11 +1900,11 @@ private:
     }
 #endif
 
-    __aicore__ inline void ProcessV1Act(uint32_t task, uint32_t rows)
+    __aicore__ inline void ProcessV1Act(uint32_t task, uint32_t rows, uint32_t writerRows)
     {
         GM_ADDR act = TaskPointer(layout_.act, task, r_, sizeof(D_T));
         // down_pre_act and act [token,R] are contiguous across n rows.
-        const uint32_t actRowsPerCore = (rows + aivNum_ - 1U) / aivNum_;
+        const uint32_t actRowsPerCore = ::CeilDiv(writerRows, aivNum_);
         const uint32_t actBegin = aivId_ * actRowsPerCore;
         const uint32_t actEnd = (actBegin + actRowsPerCore < rows) ? (actBegin + actRowsPerCore) : rows;
         uint32_t blk = bufCount_ / r_;
@@ -1769,7 +1913,7 @@ private:
         }
 #if HC_GRAD_NPU_ARCH == HC_GRAD_ARCH_A2 || HC_GRAD_NPU_ARCH == HC_GRAD_ARCH_A5
         constexpr uint32_t ACT_SLOTS_BYTES = 3U * sizeof(float) + 2U * HC_GRAD_PIPE_MAX_STAGES * sizeof(D_T);
-        if (c_ == 4U && r_ == 320U && actBegin < actEnd && actEnd - actBegin > blk && r_ <= bufCount_ &&
+        if (c_ == HC_GRAD_TUNED_CHANNELS && actBegin < actEnd && actEnd - actBegin > blk && r_ <= bufCount_ &&
             ACT_SLOTS_BYTES * bufCount_ <= poolBytes_) {
             ProcessV1ActPipe(task, actBegin, actEnd, blk, act);
             return;
@@ -1809,96 +1953,136 @@ private:
     static constexpr uint32_t V1_PAIR_H = 2560U;
     static constexpr uint32_t V1_PAIR_CHANNELS = 2U;
     static constexpr uint32_t V1_PAIR_ROWS = 2U;
+    static constexpr uint32_t V1_BATCH_ROWS = V1_PAIR_ROWS * HC_GRAD_A5_V1_PREFIX_DIVISOR;
+    static_assert(V1_PAIR_ROWS * HC_GRAD_TUNED_CHANNELS * sizeof(float) == HC_GRAD_DATA_BLOCK_BYTES);
     static constexpr uint32_t V1_PAIR_ROW_ELEMS = V1_PAIR_CHANNELS * V1_PAIR_H;
     static constexpr uint32_t V1_PAIR_TILE_ELEMS = V1_PAIR_ROWS * V1_PAIR_ROW_ELEMS;
     static constexpr uint32_t V1_PAIR_UP_OFFSET = V1_PAIR_TILE_ELEMS * sizeof(D_T);
-    static constexpr uint32_t V1_PAIR_MIXED_OFFSET = 2U * V1_PAIR_UP_OFFSET;
+    static constexpr uint32_t V1_PAIR_MIXED_OFFSET = HC_GRAD_V1_GRAD_MIXED * V1_PAIR_UP_OFFSET;
     static constexpr uint32_t V1_PAIR_INV_OFFSET = V1_PAIR_MIXED_OFFSET + V1_PAIR_ROWS * V1_PAIR_H * sizeof(D_T);
     static constexpr uint32_t V1_PAIR_STAGE_BYTES = V1_PAIR_INV_OFFSET + HC_GRAD_DATA_BLOCK_BYTES;
     static constexpr uint32_t V1_PAIR_NORM_OFFSET = HC_GRAD_PIPE_MAX_STAGES * V1_PAIR_STAGE_BYTES;
     static constexpr uint32_t V1_PAIR_GAMMA1_OFFSET = V1_PAIR_NORM_OFFSET + V1_PAIR_TILE_ELEMS * sizeof(float);
     static constexpr uint32_t V1_PAIR_POOL_BYTES = V1_PAIR_GAMMA1_OFFSET + V1_PAIR_H * sizeof(float);
 
-    static constexpr uint32_t V1_FULL_C = 4U;
-    static constexpr uint32_t V1_FULL_D = V1_FULL_C * V1_PAIR_H;
-    static constexpr uint32_t V1_FULL_GAMMA_BYTES = V1_FULL_D * sizeof(float);
-    static constexpr uint32_t V1_FULL_UP_OFFSET = V1_PAIR_ROWS * V1_FULL_D * sizeof(D_T);
-    static constexpr uint32_t V1_FULL_MIXED_OFFSET = 2U * V1_FULL_UP_OFFSET;
-    static constexpr uint32_t V1_FULL_INV_OFFSET = V1_FULL_MIXED_OFFSET + V1_PAIR_ROWS * V1_PAIR_H * sizeof(D_T);
-    static constexpr uint32_t V1_FULL_STAGE_BYTES = V1_FULL_INV_OFFSET + HC_GRAD_DATA_BLOCK_BYTES;
+    struct FullV1Layout {
+        uint32_t gammaElements;
+        uint32_t upOffset;
+        uint32_t mixedOffset;
+        uint32_t invOffset;
+        uint32_t stageBytes;
+
+        CATLASS_DEVICE uint32_t StorageBytes() const
+        {
+            return gammaElements * sizeof(float) + HC_GRAD_PIPE_MAX_STAGES * stageBytes;
+        }
+    };
+
+    __aicore__ inline FullV1Layout GetFullV1Layout(uint32_t hidden, uint32_t channels = HC_GRAD_TUNED_CHANNELS,
+                                                   uint32_t stageRows = V1_PAIR_ROWS) const
+    {
+        const uint32_t features = channels * hidden;
+        const uint32_t up = stageRows * features * sizeof(D_T);
+        const uint32_t mixed = HC_GRAD_V1_GRAD_MIXED * up;
+        const uint32_t inv = mixed + stageRows * hidden * sizeof(D_T);
+        const uint32_t invBytes = stageRows * HC_GRAD_TUNED_CHANNELS * sizeof(float);
+        return {features, up, mixed, inv, inv + invBytes};
+    }
 
     __aicore__ inline bool CanUseFullV1Rows() const
     {
-        return layout_.fullBatch && recomputeDirect_ && c_ == V1_FULL_C && h_ == V1_PAIR_H && r_ == 320U &&
-               pipeStages_ == HC_GRAD_PIPE_MAX_STAGES && !independentPipeOutput_ &&
-               ubBytes_ >= V1_FULL_GAMMA_BYTES + HC_GRAD_PIPE_MAX_STAGES * V1_FULL_STAGE_BYTES;
+        const FullV1Layout buffers = GetFullV1Layout(h_);
+        return layout_.fullBatch && recomputeDirect_ && HcGradIsA5ModelShape(c_, h_) &&
+               pipeStages_ == HC_GRAD_PIPE_MAX_STAGES && !independentPipeOutput_ && ubBytes_ >= buffers.StorageBytes();
     }
 
     template <class T>
-    __aicore__ inline LocalTensor<T> FullV1Stage(uint32_t stage, uint32_t offset, uint32_t elements)
+    __aicore__ inline LocalTensor<T> FullV1Stage(const FullV1Layout& buffers, uint32_t stage, uint32_t offset,
+                                                 uint32_t elements)
     {
-        return ub_.GetWithOffset<T>(elements, V1_FULL_GAMMA_BYTES + stage * V1_FULL_STAGE_BYTES + offset);
+        return ub_.GetWithOffset<T>(elements,
+                                    buffers.gammaElements * sizeof(float) + stage * buffers.stageBytes + offset);
     }
 
-    __aicore__ inline void LoadFullV1Rows(uint32_t stage, uint32_t row, uint32_t rows)
+    template <bool FeatureHalf, uint32_t StageRows>
+    __aicore__ inline void LoadFullV1Rows(const FullV1Layout& buffers, uint32_t stage, uint32_t row, uint32_t rows,
+                                          uint32_t column)
     {
         const uint64_t token = row;
+        const uint32_t features = buffers.gammaElements;
         WaitFlag<HardEvent::V_MTE2>(PipeInEvent(stage));
         WaitFlag<HardEvent::MTE3_MTE2>(PipeOutEvent(stage));
-        IssueCopyIn<D_T, true>(gmX_, token * d_, FullV1Stage<D_T>(stage, 0U, rows * d_), rows * d_);
-        IssueCopyIn<D_T, true>(gmUp_, token * d_, FullV1Stage<D_T>(stage, V1_FULL_UP_OFFSET, rows * d_), rows * d_);
-        IssueCopyIn<D_T, true>(gmGradMixed_, token * h_, FullV1Stage<D_T>(stage, V1_FULL_MIXED_OFFSET, rows * h_),
-                               rows * h_);
-        IssueCopyIn<float>(gmInvRms_, token * c_, FullV1Stage<float>(stage, V1_FULL_INV_OFFSET, 8U), rows * c_);
+        auto xn = FullV1Stage<D_T>(buffers, stage, 0U, rows * features);
+        auto up = FullV1Stage<D_T>(buffers, stage, buffers.upOffset, rows * features);
+        if constexpr (FeatureHalf) {
+            IssueCopyInRows<D_T, true>(gmX_, token * d_ + column, d_, xn, rows, features);
+            IssueCopyInRows<D_T, true>(gmUp_, token * d_ + column, d_, up, rows, features);
+        } else {
+            IssueCopyIn<D_T, true>(gmX_, token * d_, xn, rows * d_);
+            IssueCopyIn<D_T, true>(gmUp_, token * d_, up, rows * d_);
+        }
+        IssueCopyIn<D_T, !FeatureHalf>(gmGradMixed_, token * h_,
+                                       FullV1Stage<D_T>(buffers, stage, buffers.mixedOffset, rows * h_), rows * h_);
+        IssueCopyIn<float>(gmInvRms_, token * c_,
+                           FullV1Stage<float>(buffers, stage, buffers.invOffset, StageRows * HC_GRAD_TUNED_CHANNELS),
+                           rows * c_);
         SetFlag<HardEvent::MTE2_V>(PipeInEvent(stage));
     }
 
-    __aicore__ __attribute__((always_inline)) inline void ProcessFullV1Rows()
+    template <uint32_t StaticHidden, uint32_t Channels = HC_GRAD_TUNED_CHANNELS, uint32_t StageRows = V1_PAIR_ROWS>
+    __aicore__ __attribute__((always_inline)) inline void ProcessFullV1Rows(uint32_t pairedBegin = 0U,
+                                                                            uint32_t pairedRows = 0U,
+                                                                            uint32_t channel = 0U)
     {
+        constexpr bool FeatureHalf = Channels != HC_GRAD_TUNED_CHANNELS;
         const uint32_t perCore = (n_ + aivNum_ - 1U) / aivNum_;
-        const uint32_t begin = aivId_ * perCore;
+        const uint32_t begin = FeatureHalf ? pairedBegin : aivId_ * perCore;
         if (begin >= n_) {
             return;
         }
-        const uint32_t end = n_ - begin < perCore ? n_ : begin + perCore;
-        const uint32_t first = end - begin < V1_PAIR_ROWS ? end - begin : V1_PAIR_ROWS;
-        auto gamma = ub_.GetWithOffset<float>(V1_FULL_D, 0U);
-        CopyIn<float>(gmGamma_, 0U, gamma, V1_FULL_D);
-        Adds(gamma, gamma, 1.0f, V1_FULL_D);
+        const uint32_t end = begin + ::Min(n_ - begin, FeatureHalf ? pairedRows : perCore);
+        const uint32_t first = end - begin < StageRows ? end - begin : StageRows;
+        const FullV1Layout buffers = GetFullV1Layout(StaticHidden != 0U ? StaticHidden : h_, Channels, StageRows);
+        const uint32_t features = buffers.gammaElements;
+        const uint32_t column = FeatureHalf ? channel * h_ : 0U;
+        auto gamma = ub_.GetWithOffset<float>(buffers.gammaElements, 0U);
+        CopyIn<float>(gmGamma_, column, gamma, buffers.gammaElements);
+        Adds(gamma, gamma, 1.0f, buffers.gammaElements);
         GM_ADDR gmXn = TaskPointer(layout_.xn, 0U, d_, sizeof(D_T));
         GM_ADDR gmDup = TaskPointer(layout_.dup, 0U, d_, sizeof(D_T));
         uint32_t stage = 0U;
         PipePrime<false>();
-        LoadFullV1Rows(stage, begin, first);
-        for (uint32_t row = begin; row < end; row += V1_PAIR_ROWS) {
-            const uint32_t rows = end - row < V1_PAIR_ROWS ? end - row : V1_PAIR_ROWS;
+        LoadFullV1Rows<FeatureHalf, StageRows>(buffers, stage, begin, first, column);
+        for (uint32_t row = begin; row < end; row += StageRows) {
+            const uint32_t rows = end - row < StageRows ? end - row : StageRows;
             const uint32_t next = row + rows;
             if (next < end) {
-                LoadFullV1Rows(stage ^ 1U, next, end - next < V1_PAIR_ROWS ? end - next : V1_PAIR_ROWS);
+                LoadFullV1Rows<FeatureHalf, StageRows>(buffers, stage ^ HC_GRAD_PIPE_STAGE_MASK, next,
+                                                       ::Min(end - next, StageRows), column);
             }
             WaitFlag<HardEvent::MTE2_V>(PipeInEvent(stage));
-            auto xn = FullV1Stage<D_T>(stage, 0U, rows * d_);
-            auto up = FullV1Stage<D_T>(stage, V1_FULL_UP_OFFSET, rows * d_);
-            auto mixed = FullV1Stage<D_T>(stage, V1_FULL_MIXED_OFFSET, rows * h_);
-            auto inv = FullV1Stage<float>(stage, V1_FULL_INV_OFFSET, 8U);
+            auto xn = FullV1Stage<D_T>(buffers, stage, 0U, rows * features);
+            auto up = FullV1Stage<D_T>(buffers, stage, buffers.upOffset, rows * features);
+            auto mixed = FullV1Stage<D_T>(buffers, stage, buffers.mixedOffset, rows * h_);
+            auto inv = FullV1Stage<float>(buffers, stage, buffers.invOffset, StageRows * HC_GRAD_TUNED_CHANNELS);
             for (uint32_t i = 0U; i < rows; ++i) {
-                asc_vf_call<RegisterTiles::NormalizeFullRow>(
-                    reinterpret_cast<__ubuf__ D_T*>(xn.GetPhyAddr()) + i * d_,
-                    reinterpret_cast<__ubuf__ D_T*>(up.GetPhyAddr()) + i * d_,
+                asc_vf_call<RegisterTiles::template NormalizeFullRow<StaticHidden, Channels>>(
+                    reinterpret_cast<__ubuf__ D_T*>(xn.GetPhyAddr()) + i * features,
+                    reinterpret_cast<__ubuf__ D_T*>(up.GetPhyAddr()) + i * features,
                     reinterpret_cast<__ubuf__ D_T*>(mixed.GetPhyAddr()) + i * h_,
                     reinterpret_cast<__ubuf__ float*>(gamma.GetPhyAddr()),
-                    reinterpret_cast<__ubuf__ float*>(inv.GetPhyAddr()) + i * c_);
+                    reinterpret_cast<__ubuf__ float*>(inv.GetPhyAddr()) + i * c_ + (FeatureHalf ? channel : 0U), h_);
             }
             SetFlag<HardEvent::V_MTE2>(PipeInEvent(stage));
             SetFlag<HardEvent::V_MTE3>(PipeOutEvent(stage));
             WaitFlag<HardEvent::V_MTE3>(PipeOutEvent(stage));
-            const uint64_t off = static_cast<uint64_t>(row) * d_;
-            if (!TryIssueBlockedG56XnRows(0U, row, 0U, xn, rows, d_)) {
-                IssueCopyOutRows<D_T>(gmXn, off, d_, xn, rows, d_);
+            const uint64_t off = static_cast<uint64_t>(row) * d_ + column;
+            if (!TryIssueBlockedG56XnRows<StageRows == V1_BATCH_ROWS>(0U, row, column, xn, rows, features)) {
+                IssueCopyOutRows<D_T>(gmXn, off, d_, xn, rows, features);
             }
-            IssueCopyOutRows<D_T>(gmDup, off, d_, up, rows, d_);
+            IssueCopyOutRows<D_T>(gmDup, off, d_, up, rows, features);
             SetPipeOutputReady(stage);
-            stage ^= 1U;
+            stage ^= HC_GRAD_PIPE_STAGE_MASK;
         }
         PipeDrain<false>();
         gammaCachedCh_ = -1;
@@ -1908,8 +2092,9 @@ private:
     {
         return layout_.fullBatch && layout_.duplicateV1Operands && recomputeDirect_ && useGammaCache_ && kahanDgamma_ &&
                !independentPipeOutput_ && pipeStages_ == HC_GRAD_PIPE_MAX_STAGES && !CanUseV1ThreeSlots() &&
-               aivNum_ == 56U && rowBlock_ == V1_PAIR_ROWS && c_ == 4U && h_ == V1_PAIR_H && r_ == 320U &&
-               d_ == c_ * h_ && V1_PAIR_POOL_BYTES <= poolBytes_ && GammaOffset() + h_ * sizeof(float) <= ubBytes_;
+               aivNum_ == HC_GRAD_A5_TUNED_AIV_COUNT && rowBlock_ == V1_PAIR_ROWS && c_ == HC_GRAD_TUNED_CHANNELS &&
+               h_ == V1_PAIR_H && d_ == c_ * h_ && V1_PAIR_POOL_BYTES <= poolBytes_ &&
+               GammaOffset() + h_ * sizeof(float) <= ubBytes_;
     }
 
     template <typename T>
@@ -2011,6 +2196,7 @@ private:
 
     HC_GRAD_VECTOR_STAGE void ProcessV1(uint32_t task, uint32_t rows)
     {
+        const uint32_t writerRows = TaskWriterRows(task);
         bool produceAct = true;
 #if HC_GRAD_NPU_ARCH == HC_GRAD_ARCH_A5
         if constexpr (HAS_GAMMA) {
@@ -2018,7 +2204,7 @@ private:
         }
 #endif
         if (produceAct) {
-            ProcessV1Act(task, rows);
+            ProcessV1Act(task, rows, writerRows);
         }
 #if HC_GRAD_NPU_ARCH == HC_GRAD_ARCH_A5
         if constexpr (HAS_GAMMA) {
@@ -2032,8 +2218,7 @@ private:
             const bool firstWave = channel < aivNum_;
             const uint32_t lane = firstWave ? aivId_ / c_ : 0U;
             const uint32_t laneCount = firstWave ? (aivNum_ - 1U - channel) / c_ + 1U : 1U;
-            // Partition rows contiguously across cores; row counts differ by at most one.
-            const uint32_t rowsPerCore = (rows + laneCount - 1U) / laneCount;
+            const uint32_t rowsPerCore = ::CeilDiv(writerRows, laneCount);
             const uint32_t rowBegin = lane * rowsPerCore;
             const uint32_t rowEnd = (rowBegin + rowsPerCore < rows) ? (rowBegin + rowsPerCore) : rows;
 #if HC_GRAD_NPU_ARCH == HC_GRAD_ARCH_A5
@@ -2054,21 +2239,14 @@ private:
     }
 
 #if HC_GRAD_NPU_ARCH == HC_GRAD_ARCH_A2
-    static constexpr uint32_t FULL_V1_ROWS = 2U;
-    static constexpr uint32_t FULL_V1_F32_SLOTS = 4U;
-    static constexpr uint32_t FULL_V1_INPUT_SLOTS = 3U;
-    static constexpr uint32_t FULL_V1_OUTPUT_SLOTS = 2U;
-
     __aicore__ inline uint32_t FullV1BlockElems() const
     {
-        return FULL_V1_ROWS * h_;
+        return HC_GRAD_A2_V1_ROWS * h_;
     }
 
     __aicore__ inline uint32_t FullV1GammaOffset() const
     {
-        return FullV1BlockElems() *
-               (FULL_V1_F32_SLOTS * sizeof(float) +
-                HC_GRAD_PIPE_MAX_STAGES * (FULL_V1_INPUT_SLOTS + FULL_V1_OUTPUT_SLOTS) * sizeof(D_T));
+        return HcGradA2V1GammaOffset(h_);
     }
 
     __aicore__ inline uint32_t FullV1InvOffset(uint32_t stage) const
@@ -2076,21 +2254,17 @@ private:
         return FullV1GammaOffset() + HAS_GAMMA * h_ * sizeof(float) + HC_GRAD_DATA_BLOCK_BYTES * stage;
     }
 
-    __aicore__ inline uint32_t FullV1RequiredBytes() const
-    {
-        return FullV1InvOffset(HC_GRAD_PIPE_MAX_STAGES) + 64U * sizeof(float);
-    }
-
     __aicore__ inline LocalTensor<D_T> FullV1Half(uint32_t buf, uint32_t n)
     {
-        return ub_.GetWithOffset<D_T>(n, (FULL_V1_F32_SLOTS * sizeof(float) + buf * sizeof(D_T)) * FullV1BlockElems());
+        return ub_.GetWithOffset<D_T>(
+            n, (HC_GRAD_A2_V1_FP32_SLOTS * sizeof(float) + buf * sizeof(D_T)) * FullV1BlockElems());
     }
 
     __aicore__ inline void FullV1Load(uint32_t row, uint32_t n, uint32_t channel, uint32_t stage)
     {
         const uint32_t len = n * h_;
         const uint64_t offset = static_cast<uint64_t>(row) * d_ + channel * h_;
-        const uint32_t inputSlot = stage * FULL_V1_INPUT_SLOTS;
+        const uint32_t inputSlot = stage * HC_GRAD_A2_V1_INPUT_SLOTS;
         WaitFlag<HardEvent::V_MTE2>(PipeInEvent(stage));
         WaitFlag<HardEvent::S_MTE2>(PipeInEvent(stage));
         IssueCopyInRows<D_T>(gmX_, offset, d_, FullV1Half(inputSlot, len), n, h_);
@@ -2105,13 +2279,14 @@ private:
     __aicore__ inline void FullV1Compute(uint32_t row, uint32_t n, uint32_t channel, uint32_t stage,
                                          LocalTensor<float> gamma)
     {
-        constexpr uint32_t elementsPerRepeat = 64U;
-        constexpr uint32_t blocksPerRepeat = 8U;
+        constexpr uint32_t elementsPerRepeat = HC_GRAD_A2_V1_FP32_REPEAT;
+        constexpr uint32_t blocksPerRepeat = elementsPerRepeat * sizeof(float) / HC_GRAD_DATA_BLOCK_BYTES;
         const BinaryRepeatParams strides{1U, 1U, 1U, blocksPerRepeat, 0U, blocksPerRepeat};
         const uint32_t len = n * h_;
         const uint32_t buffer = FullV1BlockElems() * sizeof(float);
-        const uint32_t inputSlot = stage * FULL_V1_INPUT_SLOTS;
-        const uint32_t outputSlot = HC_GRAD_PIPE_MAX_STAGES * FULL_V1_INPUT_SLOTS + stage * FULL_V1_OUTPUT_SLOTS;
+        const uint32_t inputSlot = stage * HC_GRAD_A2_V1_INPUT_SLOTS;
+        const uint32_t outputSlot =
+            HC_GRAD_PIPE_MAX_STAGES * HC_GRAD_A2_V1_INPUT_SLOTS + stage * HC_GRAD_A2_V1_OUTPUT_SLOTS;
         auto x = ub_.GetWithOffset<float>(len, 0U);
         auto gate = ub_.GetWithOffset<float>(len, buffer);
         auto direct = ub_.GetWithOffset<float>(len, (2U + stage) * buffer);
@@ -2127,7 +2302,7 @@ private:
         for (uint32_t i = 0; i < n; ++i) {
             const uint32_t off = i * h_;
             const float scale = inv.GetValue(i * c_ + channel);
-            Muls(x[off], x[off], scale, h_);
+            GradientScaleTile{}(x[off], x[off], scale, h_);
             if constexpr (HAS_GAMMA) {
                 Mul(x[off], x[off], gamma, h_);
             }
@@ -2142,12 +2317,19 @@ private:
         SetFlag<HardEvent::V_MTE2>(PipeInEvent(stage));
         SetFlag<HardEvent::S_MTE2>(PipeInEvent(stage));
 
-        Muls(gate, gate, -1.0f, len);
+        GradientScaleTile{}(gate, gate, -1.0f, len);
         Exp(gate, gate, len);
         Adds(gate, gate, 1.0f, len);
-        Div(gate, ones, gate, elementsPerRepeat, static_cast<uint8_t>(len / elementsPerRepeat), strides);
+        const uint32_t repeats = len / elementsPerRepeat;
+        if (repeats != 0U) {
+            Div(gate, ones, gate, elementsPerRepeat, static_cast<uint8_t>(repeats), strides);
+        }
+        const uint32_t tailOffset = repeats * elementsPerRepeat;
+        if (tailOffset < len) {
+            Div(gate[tailOffset], ones, gate[tailOffset], len - tailOffset);
+        }
         Mul(direct, direct, gate, len);
-        Muls(direct, direct, 0.25f, len);
+        GradientScaleTile{}(direct, direct, 0.25f, len);
         SetFlag<HardEvent::V_MTE3>(PipeOutEvent(stage));
         WaitFlag<HardEvent::V_MTE3>(PipeOutEvent(stage));
         if (!recomputeDirect_) {
@@ -2155,7 +2337,7 @@ private:
         }
 
         Mul(x, direct, x, len);
-        Muls(gate, gate, -1.0f, len);
+        GradientScaleTile{}(gate, gate, -1.0f, len);
         Adds(gate, gate, 1.0f, len);
         Mul(x, x, gate, len);
         Cast(dup, x, RoundMode::CAST_RINT, len);
@@ -2165,28 +2347,28 @@ private:
         SetFlag<HardEvent::MTE3_V>(PipeOutEvent(stage));
     }
 
-    __aicore__ inline void RunFullV1Rows(uint32_t begin, uint32_t end, uint32_t channel)
+    __aicore__ inline void RunFullV1Rows(uint32_t begin, uint32_t end, uint32_t channel, uint32_t rowStep)
     {
         auto gamma = ub_.GetWithOffset<float>(h_, FullV1GammaOffset());
         if constexpr (HAS_GAMMA) {
             CopyIn<float>(gmGamma_, static_cast<uint64_t>(channel) * h_, gamma, h_);
             Adds(gamma, gamma, 1.0f, h_);
         }
-        auto ones = ub_.GetWithOffset<float>(64U, FullV1InvOffset(HC_GRAD_PIPE_MAX_STAGES));
-        Duplicate(ones, 1.0f, 64U);
+        auto ones = ub_.GetWithOffset<float>(HC_GRAD_A2_V1_FP32_REPEAT, FullV1InvOffset(HC_GRAD_PIPE_MAX_STAGES));
+        Duplicate(ones, 1.0f, HC_GRAD_A2_V1_FP32_REPEAT);
         for (uint32_t stage = 0; stage < HC_GRAD_PIPE_MAX_STAGES; ++stage) {
             SetFlag<HardEvent::V_MTE2>(PipeInEvent(stage));
             SetFlag<HardEvent::S_MTE2>(PipeInEvent(stage));
             SetFlag<HardEvent::MTE3_V>(PipeOutEvent(stage));
         }
         uint32_t stage = 0;
-        FullV1Load(begin, end - begin < FULL_V1_ROWS ? end - begin : FULL_V1_ROWS, channel, stage);
-        for (uint32_t row = begin; row < end; row += FULL_V1_ROWS) {
-            const uint32_t n = end - row < FULL_V1_ROWS ? end - row : FULL_V1_ROWS;
+        FullV1Load(begin, ::Min(end - begin, HC_GRAD_A2_V1_ROWS), channel, stage);
+        for (uint32_t row = begin; row < end; row += rowStep) {
+            const uint32_t n = ::Min(end - row, HC_GRAD_A2_V1_ROWS);
             const uint32_t nextStage = stage ^ HC_GRAD_PIPE_STAGE_MASK;
-            const uint32_t nextRow = row + FULL_V1_ROWS;
+            const uint32_t nextRow = row + rowStep;
             if (nextRow < end) {
-                const uint32_t nextN = end - nextRow < FULL_V1_ROWS ? end - nextRow : FULL_V1_ROWS;
+                const uint32_t nextN = ::Min(end - nextRow, HC_GRAD_A2_V1_ROWS);
                 FullV1Load(nextRow, nextN, channel, nextStage);
             }
             FullV1Compute(row, n, channel, stage, gamma);
@@ -2207,13 +2389,30 @@ private:
     {
         Cast(gradInject, gradHalf, RoundMode::CAST_NONE, count);
         Cast(inject, injectHalf, RoundMode::CAST_NONE, count);
-        Muls(inject, inject, HC_GRAD_INJECT_TO_SIGMOID, count);
-        Muls(temp, inject, -1.0f, count);
+        GradientScaleTile{}(inject, inject, HC_GRAD_INJECT_TO_SIGMOID, count);
+        GradientScaleTile{}(temp, inject, -1.0f, count);
         Adds(temp, temp, 1.0f, count);
-        Muls(inject, inject, HC_GRAD_SIGMOID_TO_INJECT, count);
+        GradientScaleTile{}(inject, inject, HC_GRAD_SIGMOID_TO_INJECT, count);
         Mul(temp, inject, temp, count);
         Mul(gradInject, gradInject, temp, count);
+#if HC_GRAD_NPU_ARCH == HC_GRAD_ARCH_A5
+        // Use dead gate scratch. The general sigmoid scratch may overlap
+        // the direct C1a tile still being consumed from upper UB.
+        if ((c_ & (c_ - 1U)) != 0U) {
+            Duplicate(temp, static_cast<float>(static_cast<int32_t>(c_)), count);
+            Div(gradInject, gradInject, temp, static_cast<int32_t>(count));
+            return;
+        }
+#endif
         ScaleByInvC(gradInject, gradInject, count);
+    }
+
+    // Match ReduceDact's initial +0, including its treatment of signed zero.
+    CATLASS_DEVICE void ReduceSingleDact(const LocalTensor<float>& partial, const LocalTensor<float>& scratch,
+                                         uint32_t count)
+    {
+        Duplicate(scratch, 0.0f, count);
+        Add(partial, scratch, partial, count);
     }
 
 #if HC_GRAD_NPU_ARCH == HC_GRAD_ARCH_A5
@@ -2234,7 +2433,7 @@ private:
         SigmoidFp32(sigmoid, down, count);
 #endif
         Mul(dact, dact, sigmoid, count);
-        Muls(derivative, sigmoid, -1.0f, count);
+        GradientScaleTile{}(derivative, sigmoid, -1.0f, count);
         Adds(derivative, derivative, 1.0f, count);
         Mul(derivative, derivative, down, count);
         Adds(derivative, derivative, 1.0f, count);
@@ -2278,12 +2477,20 @@ private:
     }
 
 #if HC_GRAD_NPU_ARCH == HC_GRAD_ARCH_A2 || HC_GRAD_NPU_ARCH == HC_GRAD_ARCH_A5
-    // V3 has two dact/down input slots and two independent FP16/BF16 output slots.
-    // Three shared FP32 scratch buffers serve both the down and the gate math.
-    static constexpr uint32_t V3_PIPE_FLOAT_SLOTS = 5U;
-    static constexpr uint32_t V3_PIPE_HALF_SLOTS = 4U;
-    static constexpr uint32_t V3_GATE_HALF_SLOTS = 3U;
-    static constexpr uint32_t V3_PIPE_GATE_COLS = 4U;
+    // V3 reserves the first FP32 slots for ping-pong dAct. Gate gradients
+    // reuse the down, sigmoid and derivative slots in that order.
+    static constexpr uint32_t V3_PIPE_DOWN = HC_GRAD_PIPE_MAX_STAGES;
+    static constexpr uint32_t V3_PIPE_SIGMOID = V3_PIPE_DOWN + 1U;
+    static constexpr uint32_t V3_PIPE_DERIVATIVE = V3_PIPE_SIGMOID + 1U;
+    static constexpr uint32_t V3_PIPE_GATE_GRAD = V3_PIPE_DOWN;
+    static constexpr uint32_t V3_PIPE_GATE_INJECT = V3_PIPE_SIGMOID;
+    static constexpr uint32_t V3_PIPE_GATE_TEMP = V3_PIPE_DERIVATIVE;
+    static constexpr uint32_t V3_PIPE_FLOAT_SLOTS = V3_PIPE_DERIVATIVE + 1U;
+    // Each stage keeps an independent down input and dDown output.
+    static constexpr uint32_t V3_PIPE_HALF_SLOTS = 2U * HC_GRAD_PIPE_MAX_STAGES;
+    static constexpr uint32_t V3_GATE_OUTPUT_SLOT = HC_GRAD_GATE_INJECT + 1U;
+    static constexpr uint32_t V3_GATE_HALF_SLOTS = V3_GATE_OUTPUT_SLOT + 1U;
+    static constexpr uint32_t V3_PIPE_GATE_COLS = HC_GRAD_TUNED_CHANNELS;
 
 #if HC_GRAD_NPU_ARCH == HC_GRAD_ARCH_A5
     __aicore__ inline LocalTensor<float> V3PipeFloat(uint32_t slot, uint32_t count, uint32_t capacity)
@@ -2337,12 +2544,20 @@ private:
     {
         GlobalTensor<D_T> source;
         source.SetGlobalBuffer(reinterpret_cast<__gm__ D_T*>(src));
+#if HC_GRAD_NPU_ARCH == HC_GRAD_ARCH_A5
+        // Keep one or two complete 32-byte blocks per row. Padding is zero
+        // so the extra G56 rows cannot consume uninitialised gate values.
+        DataCopyExtParams params{static_cast<uint16_t>(rows), static_cast<uint32_t>(c_ * sizeof(D_T)), 0, 0, 0};
+        DataCopyPadExtParams<D_T> pad{true, 0, static_cast<uint8_t>(gateRows_ - c_), static_cast<D_T>(0)};
+        DataCopyPad(dst, source[token * c_], params, pad);
+#else
         // Separate GM rows become 32-byte UB rows, so the padded result can be
         // copied straight to the aligned gate columns without per-row vector work.
         DataCopyExtParams params{static_cast<uint16_t>(rows), V3_PIPE_GATE_COLS * sizeof(D_T), 0, 0, 0};
         DataCopyPadExtParams<D_T> pad{true, 0, static_cast<uint8_t>(HC_GRAD_GATE_ALIGN - V3_PIPE_GATE_COLS),
                                       static_cast<D_T>(0)};
         DataCopyPad(dst, source[token * V3_PIPE_GATE_COLS], params, pad);
+#endif
     }
 
 #if HC_GRAD_NPU_ARCH == HC_GRAD_ARCH_A5
@@ -2363,18 +2578,15 @@ private:
             const uint32_t gateCount = rows * HC_GRAD_GATE_ALIGN;
             IssueV3GateIn(gmGradInject_, token, rows,
                           V3PipeGate(stage * V3_GATE_HALF_SLOTS, gateCount, gateCapacity, capacity));
-            IssueV3GateIn(gmInject_, token, rows,
-                          V3PipeGate(stage * V3_GATE_HALF_SLOTS + 1U, gateCount, gateCapacity, capacity));
+            IssueV3GateIn(
+                gmInject_, token, rows,
+                V3PipeGate(stage * V3_GATE_HALF_SLOTS + HC_GRAD_GATE_INJECT, gateCount, gateCapacity, capacity));
         }
         SetFlag<HardEvent::MTE2_V>(PipeInEvent(stage));
     }
 
     __aicore__ inline bool CanPipelineV3(uint32_t gateCapacity) const
     {
-        // Enable the A5 path for the 320-column packed layout.
-        if (r_ != 320U) {
-            return false;
-        }
         const uint32_t gateBytes =
             hasGate_ != 0U ? HC_GRAD_PIPE_MAX_STAGES * V3_GATE_HALF_SLOTS * gateCapacity * sizeof(D_T) : 0U;
         return c_ == V3_PIPE_GATE_COLS && r_ != 0U && r_ % HC_GRAD_VECTOR_ALIGN == 0U &&
@@ -2384,9 +2596,9 @@ private:
 
     __aicore__ inline bool CanFuseV3Act() const
     {
-        // V1 may omit Act only when TryProcessV3FullBatch will produce it.
-        return layout_.fullBatch && layout_.duplicateV1Operands && hasGate_ != 0U && h_ == 2560U &&
-               splitkFactor_ == 1U && CanPipelineV3(V3BlockRows() * HC_GRAD_GATE_ALIGN);
+        // A5 consumes C1a directly in ProcessV3Ub. Its activation slots are independent
+        // of the GM-based V3 pipeline's row and gate capacities.
+        return layout_.fullBatch && hasGate_ != 0U && HcGradIsA5ModelShape(c_, h_) && splitkFactor_ == 1U;
     }
 
     __aicore__ inline uint32_t V3WideSigmoidOffset() const
@@ -2394,23 +2606,38 @@ private:
         return (ubBytes_ & ~HC_GRAD_DATA_BLOCK_MASK) - HC_GRAD_SIGMOID_SCRATCH;
     }
 
+    __aicore__ inline void StoreProjectionColumns(GM_ADDR dst, uint32_t base, uint32_t rows, uint32_t columns,
+                                                  const LocalTensor<D_T>& src)
+    {
+        constexpr uint32_t c0 = HC_GRAD_DATA_BLOCK_BYTES / sizeof(D_T);
+        const uint32_t pitch = layout_.weightRows;
+        const uint64_t row = static_cast<uint64_t>(base) * c0;
+        if (columns == c0) {
+            GradientTileCopy<D_T>::Store(dst, row, src, 1U, rows * c0, rows * c0);
+            return;
+        }
+        GlobalTensor<D_T> target;
+        target.SetGlobalBuffer(reinterpret_cast<__gm__ D_T*>(dst), static_cast<uint64_t>(pitch) * columns);
+        // One tile writes a C0 strip across all rows. Loop mode advances to the next strip.
+        using Row = Catlass::layout::RowMajor;
+        auto ub = tla::MakeTensor(src, tla::MakeLayoutFromTag(Row(rows, c0, columns)), Catlass::Arch::PositionUB{});
+        auto gm = tla::MakeTensor(target[row], tla::MakeLayoutFromTag(Row(rows, c0, c0)), Catlass::Arch::PositionGM{});
+        using Store = Catlass::Epilogue::Tile::CopyUb2GmTla<Catlass::Arch::Ascend950, decltype(ub), decltype(gm)>;
+        const LoopModeParams loop{columns / c0, 1U, HC_GRAD_DATA_BLOCK_BYTES, pitch * HC_GRAD_DATA_BLOCK_BYTES, 0U, 0U};
+        SetLoopModePara(loop, DataCopyMVType::UB_TO_OUT);
+        Store{}(gm, ub);
+        ResetLoopModePara(DataCopyMVType::UB_TO_OUT);
+    }
+
     __aicore__ inline void IssuePreparedG56A(uint32_t base, uint32_t rows, const LocalTensor<D_T>& down,
                                              const LocalTensor<D_T>& gate)
     {
-        constexpr uint32_t C0 = HC_GRAD_DATA_BLOCK_BYTES / sizeof(D_T);
-        static_assert(336U * sizeof(D_T) <= 320U * sizeof(float));
-        GlobalTensor<D_T> dst;
-        dst.SetGlobalBuffer(reinterpret_cast<__gm__ D_T*>(Pointer(layout_.dact)), static_cast<uint64_t>(n_) * g56Rows_);
-        const uint64_t row = static_cast<uint64_t>(base) * C0;
-        const DataCopyExtParams copy{static_cast<uint16_t>(rows), HC_GRAD_DATA_BLOCK_BYTES,
-                                     static_cast<HcGradCopyStride>(r_ / C0 - 1U), 0U, 0U};
-        // Down and gate form one ZN matrix whose logical axes are output rows and tokens.
-        const LoopModeParams loop{r_ / C0, 1U, HC_GRAD_DATA_BLOCK_BYTES, n_ * HC_GRAD_DATA_BLOCK_BYTES, 0U, 0U};
-        SetLoopModePara(loop, DataCopyMVType::UB_TO_OUT);
-        DataCopyPad(dst[row], down, copy);
-        ResetLoopModePara(DataCopyMVType::UB_TO_OUT);
-        GradientTileCopy<D_T>::Store(Pointer(layout_.dact), static_cast<uint64_t>(r_) * n_ + row, gate, 1U, rows * C0,
-                                     rows * C0);
+        GM_ADDR projection = TaskPointer(layout_.packed, 0U, g56Rows_, sizeof(D_T));
+        StoreProjectionColumns(projection, base, rows, r_, down);
+        if (hasGate_ != 0U) {
+            const uint64_t gateOffset = static_cast<uint64_t>(r_) * layout_.weightRows * sizeof(D_T);
+            StoreProjectionColumns(projection + gateOffset, base, rows, gateRows_, gate);
+        }
     }
 
     static constexpr uint32_t V3_UB_BLOCK_ROWS = 24U;
@@ -2419,25 +2646,25 @@ private:
     static constexpr uint32_t V3_UB_HALF_BYTES = V3_PIPE_HALF_SLOTS * V3_UB_HALF_ELEMS * sizeof(D_T);
     static constexpr uint32_t V3_UB_GATE_BYTES =
         HC_GRAD_PIPE_MAX_STAGES * V3_GATE_HALF_SLOTS * V3_UB_GATE_ELEMS * sizeof(D_T);
-    static_assert(HC_GRAD_DGAMMA_SLOTS * 2560U * sizeof(float) + V3_UB_HALF_BYTES + V3_UB_GATE_BYTES +
-                      3U * V3_UB_GATE_ELEMS * sizeof(float) <=
-                  HC_GRAD_C1A_UB_OFFSET);
+    // V6 saves non-resident dgamma before V1. Until RestoreDgamma the
+    // entire lower UB is available for the V3 ping-pong buffers.
+    static constexpr uint32_t V3_UB_GATE_FLOAT_BYTES = (HC_GRAD_GATE_TEMP + 1U) * V3_UB_GATE_ELEMS * sizeof(float);
+    static_assert(V3_UB_HALF_BYTES + V3_UB_GATE_BYTES + V3_UB_GATE_FLOAT_BYTES <= HC_GRAD_C1A_UB_OFFSET);
 
     __aicore__ inline LocalTensor<D_T> V3UbHalf(uint32_t slot, uint32_t count)
     {
-        return ub_.GetWithOffset<D_T>(count, ubBufBase_ + slot * V3_UB_HALF_ELEMS * sizeof(D_T));
+        return ub_.GetWithOffset<D_T>(count, slot * V3_UB_HALF_ELEMS * sizeof(D_T));
     }
 
     __aicore__ inline LocalTensor<D_T> V3UbGate(uint32_t slot, uint32_t count)
     {
-        const uint32_t offset = ubBufBase_ + V3_UB_HALF_BYTES + slot * V3_UB_GATE_ELEMS * sizeof(D_T);
+        const uint32_t offset = V3_UB_HALF_BYTES + slot * V3_UB_GATE_ELEMS * sizeof(D_T);
         return ub_.GetWithOffset<D_T>(count, offset);
     }
 
     __aicore__ inline LocalTensor<float> V3UbGateFloat(uint32_t slot, uint32_t count)
     {
-        const uint32_t offset =
-            ubBufBase_ + V3_UB_HALF_BYTES + V3_UB_GATE_BYTES + slot * V3_UB_GATE_ELEMS * sizeof(float);
+        const uint32_t offset = V3_UB_HALF_BYTES + V3_UB_GATE_BYTES + slot * V3_UB_GATE_ELEMS * sizeof(float);
         return ub_.GetWithOffset<float>(count, offset);
     }
 
@@ -2449,19 +2676,19 @@ private:
         WaitFlag<HardEvent::MTE3_MTE2>(PipeOutEvent(stage));
         IssueCopyIn<D_T>(gmDownPreAct_, token * r_, V3UbHalf(stage, count), count);
         if (hasGate_ != 0U) {
-            const uint32_t gateCount = rows * HC_GRAD_GATE_ALIGN;
+            const uint32_t gateCount = rows * gateRows_;
             const uint32_t slot = stage * V3_GATE_HALF_SLOTS;
             IssueV3GateIn(gmGradInject_, token, rows, V3UbGate(slot, gateCount));
-            IssueV3GateIn(gmInject_, token, rows, V3UbGate(slot + 1U, gateCount));
+            IssueV3GateIn(gmInject_, token, rows, V3UbGate(slot + HC_GRAD_GATE_INJECT, gateCount));
         }
         SetFlag<HardEvent::MTE2_V>(PipeInEvent(stage));
     }
 
     __aicore__ inline void ProcessV3Ub(uint32_t begin, uint32_t end)
     {
-        constexpr uint32_t block = V3_UB_BLOCK_ROWS;
+        const bool wide = r_ > HC_GRAD_C1A_UB_TILE_N || gateRows_ > HC_GRAD_GATE_ALIGN;
+        const uint32_t block = wide ? V3_UB_BLOCK_ROWS / HC_GRAD_A5_WIDE_TILE_FACTOR : V3_UB_BLOCK_ROWS;
         GM_ADDR act = TaskPointer(layout_.act, 0U, r_, sizeof(D_T));
-        GM_ADDR packed = TaskPointer(layout_.packed, 0U, g56Rows_, sizeof(D_T));
         for (uint32_t stage = 0; stage < HC_GRAD_PIPE_MAX_STAGES; ++stage) {
             SetFlag<HardEvent::V_MTE2>(PipeInEvent(stage));
             SetFlag<HardEvent::MTE3_V>(PipeOutEvent(stage));
@@ -2487,14 +2714,15 @@ private:
             asc_vf_call<RegisterTiles::DownAndActivation>(reinterpret_cast<__ubuf__ float*>(directDact.GetPhyAddr()),
                                                           reinterpret_cast<__ubuf__ D_T*>(downHalf.GetPhyAddr()),
                                                           reinterpret_cast<__ubuf__ D_T*>(ddownHalf.GetPhyAddr()),
-                                                          static_cast<uint16_t>(count / 64U));
-            const uint32_t gateCount = rows * HC_GRAD_GATE_ALIGN;
+                                                          count, static_cast<float>(static_cast<int32_t>(c_)));
+            const uint32_t gateCount = rows * gateRows_;
             const uint32_t gateSlot = stage * V3_GATE_HALF_SLOTS;
             if (hasGate_ != 0U) {
-                auto grad = V3UbGateFloat(0U, gateCount);
-                ComputeV3Gate(grad, V3UbGateFloat(1U, gateCount), V3UbGateFloat(2U, gateCount),
-                              V3UbGate(gateSlot, gateCount), V3UbGate(gateSlot + 1U, gateCount), gateCount);
-                Cast(V3UbGate(gateSlot + 2U, gateCount), grad, RoundMode::CAST_RINT, gateCount);
+                auto grad = V3UbGateFloat(HC_GRAD_GATE_GRAD_INJECT, gateCount);
+                ComputeV3Gate(grad, V3UbGateFloat(HC_GRAD_GATE_INJECT, gateCount),
+                              V3UbGateFloat(HC_GRAD_GATE_TEMP, gateCount), V3UbGate(gateSlot, gateCount),
+                              V3UbGate(gateSlot + HC_GRAD_GATE_INJECT, gateCount), gateCount);
+                Cast(V3UbGate(gateSlot + V3_GATE_OUTPUT_SLOT, gateCount), grad, RoundMode::CAST_RINT, gateCount);
             }
             SetFlag<HardEvent::V_MTE2>(PipeInEvent(stage));
             SetFlag<HardEvent::V_MTE3>(PipeOutEvent(stage));
@@ -2502,25 +2730,7 @@ private:
             auto actHalf = V3UbHalf(stage, count);
             IssueCopyOutRows<D_T>(act, static_cast<uint64_t>(base) * r_, count, actHalf, 1U, count);
             SetFlag<HardEvent::MTE3_MTE2>(PipeOutEvent(stage));
-            const uint64_t offset = static_cast<uint64_t>(base) * g56Rows_;
-            IssueCopyOutRows<D_T>(packed, offset, g56Rows_, ddownHalf, rows, r_);
-            if (hasGate_ != 0U) {
-                IssueCopyOutRows<D_T>(packed, offset + r_, g56Rows_, V3UbGate(gateSlot + 2U, gateCount), rows,
-                                      HC_GRAD_GATE_ALIGN);
-                if (preparedG56A_) {
-                    IssuePreparedG56A(base, rows, ddownHalf, V3UbGate(gateSlot + 2U, gateCount));
-                }
-            }
-            if (layout_.denseDx != 0U) {
-                const uint32_t columns = DenseDxColumns();
-                const uint64_t denseOffset = static_cast<uint64_t>(base) * columns;
-                GM_ADDR dense = DenseDxTaskPointer(0U);
-                IssueCopyOutRows<D_T>(dense, denseOffset, columns, ddownHalf, rows, r_);
-                if (hasGate_ != 0U) {
-                    IssueCopyOutRows<D_T>(dense, denseOffset + r_, columns, V3UbGate(gateSlot + 2U, gateCount), rows,
-                                          c_);
-                }
-            }
+            IssuePreparedG56A(base, rows, ddownHalf, V3UbGate(gateSlot + V3_GATE_OUTPUT_SLOT, gateCount));
             SetFlag<HardEvent::MTE3_V>(PipeOutEvent(stage));
             base = next;
             rows = nextRows;
@@ -2563,15 +2773,11 @@ private:
             auto ddownHalf = V3PipeHalf(stage + HC_GRAD_PIPE_MAX_STAGES, count, capacity);
             WaitFlag<HardEvent::MTE2_V>(PipeInEvent(stage));
             if constexpr (FUSE_DACT_SUM) {
-                // The full-K C1a partial is the only reduction input. Preserve
-                // its addition to +0, including signed-zero behavior.
-                auto zero = V3PipeFloat(4U, count, capacity);
-                Duplicate(zero, 0.0f, count);
-                Add(dactFloat, zero, dactFloat, count);
+                ReduceSingleDact(dactFloat, V3PipeFloat(V3_PIPE_DERIVATIVE, count, capacity), count);
             }
-            auto down = V3PipeFloat(2U, count, capacity);
-            auto sigmoid = V3PipeFloat(3U, count, capacity);
-            auto derivative = V3PipeFloat(4U, count, capacity);
+            auto down = V3PipeFloat(V3_PIPE_DOWN, count, capacity);
+            auto sigmoid = V3PipeFloat(V3_PIPE_SIGMOID, count, capacity);
+            auto derivative = V3PipeFloat(V3_PIPE_DERIVATIVE, count, capacity);
             auto downHalf = V3PipeHalf(stage, count, capacity);
             ComputeV3Down(dactFloat, down, sigmoid, derivative, downHalf, count, sigmoidScratch);
             WaitFlag<HardEvent::MTE3_V>(PipeOutEvent(stage));
@@ -2584,12 +2790,13 @@ private:
             const uint32_t gateCount = rows * HC_GRAD_GATE_ALIGN;
             const uint32_t gateSlot = stage * V3_GATE_HALF_SLOTS;
             if (hasGate_ != 0U) {
-                auto grad = V3PipeFloat(2U, gateCount, capacity);
-                ComputeV3Gate(grad, V3PipeFloat(3U, gateCount, capacity), V3PipeFloat(4U, gateCount, capacity),
+                auto grad = V3PipeFloat(V3_PIPE_GATE_GRAD, gateCount, capacity);
+                ComputeV3Gate(grad, V3PipeFloat(V3_PIPE_GATE_INJECT, gateCount, capacity),
+                              V3PipeFloat(V3_PIPE_GATE_TEMP, gateCount, capacity),
                               V3PipeGate(gateSlot, gateCount, gateCapacity, capacity),
-                              V3PipeGate(gateSlot + 1U, gateCount, gateCapacity, capacity), gateCount);
-                Cast(V3PipeGate(gateSlot + 2U, gateCount, gateCapacity, capacity), grad, RoundMode::CAST_RINT,
-                     gateCount);
+                              V3PipeGate(gateSlot + HC_GRAD_GATE_INJECT, gateCount, gateCapacity, capacity), gateCount);
+                Cast(V3PipeGate(gateSlot + V3_GATE_OUTPUT_SLOT, gateCount, gateCapacity, capacity), grad,
+                     RoundMode::CAST_RINT, gateCount);
             }
             SetFlag<HardEvent::V_MTE2>(PipeInEvent(stage));
             SetFlag<HardEvent::V_MTE3>(PipeOutEvent(stage));
@@ -2602,12 +2809,13 @@ private:
             IssueCopyOutRows<D_T>(packed, offset, g56Rows_, ddownHalf, rows, r_);
             if (hasGate_ != 0U) {
                 IssueCopyOutRows<D_T>(packed, offset + r_, g56Rows_,
-                                      V3PipeGate(gateSlot + 2U, gateCount, gateCapacity, capacity), rows,
-                                      HC_GRAD_GATE_ALIGN);
+                                      V3PipeGate(gateSlot + V3_GATE_OUTPUT_SLOT, gateCount, gateCapacity, capacity),
+                                      rows, HC_GRAD_GATE_ALIGN);
                 if constexpr (FUSE_DACT_SUM) {
                     if (preparedG56A_) {
-                        IssuePreparedG56A(base, rows, ddownHalf,
-                                          V3PipeGate(gateSlot + 2U, gateCount, gateCapacity, capacity));
+                        IssuePreparedG56A(
+                            base, rows, ddownHalf,
+                            V3PipeGate(gateSlot + V3_GATE_OUTPUT_SLOT, gateCount, gateCapacity, capacity));
                     }
                 }
             }
@@ -2618,7 +2826,8 @@ private:
                 IssueCopyOutRows<D_T>(dense, denseOffset, columns, ddownHalf, rows, r_);
                 if (hasGate_ != 0U) {
                     IssueCopyOutRows<D_T>(dense, denseOffset + r_, columns,
-                                          V3PipeGate(gateSlot + 2U, gateCount, gateCapacity, capacity), rows, c_);
+                                          V3PipeGate(gateSlot + V3_GATE_OUTPUT_SLOT, gateCount, gateCapacity, capacity),
+                                          rows, c_);
                 }
             }
             SetFlag<HardEvent::MTE3_V>(PipeOutEvent(stage));
@@ -2646,7 +2855,8 @@ private:
         if (hasGate_ != 0U) {
             const uint32_t gateCount = rows * HC_GRAD_GATE_ALIGN;
             IssueV3GateIn(gmGradInject_, token, rows, V3PipeGate(stage * V3_GATE_HALF_SLOTS, gateCount, gateCapacity));
-            IssueV3GateIn(gmInject_, token, rows, V3PipeGate(stage * V3_GATE_HALF_SLOTS + 1U, gateCount, gateCapacity));
+            IssueV3GateIn(gmInject_, token, rows,
+                          V3PipeGate(stage * V3_GATE_HALF_SLOTS + HC_GRAD_GATE_INJECT, gateCount, gateCapacity));
         }
         SetFlag<HardEvent::MTE2_V>(PipeInEvent(stage));
     }
@@ -2683,24 +2893,21 @@ private:
             auto ddownHalf = V3PipeHalf(stage + HC_GRAD_PIPE_MAX_STAGES, count);
             WaitFlag<HardEvent::MTE2_V>(PipeInEvent(stage));
             if constexpr (FUSE_DACT_SUM) {
-                // The full-K C1a partial is the only reduction input. Preserve
-                // its addition to +0, including signed-zero behavior.
-                auto zero = FloatBuf(4U, count);
-                Duplicate(zero, 0.0f, count);
-                Add(dactFloat, zero, dactFloat, count);
+                ReduceSingleDact(dactFloat, FloatBuf(V3_PIPE_DERIVATIVE, count), count);
             }
-            ComputeV3Down(dactFloat, FloatBuf(2U, count), FloatBuf(3U, count), FloatBuf(4U, count),
-                          V3PipeHalf(stage, count), count);
+            ComputeV3Down(dactFloat, FloatBuf(V3_PIPE_DOWN, count), FloatBuf(V3_PIPE_SIGMOID, count),
+                          FloatBuf(V3_PIPE_DERIVATIVE, count), V3PipeHalf(stage, count), count);
             WaitFlag<HardEvent::MTE3_V>(PipeOutEvent(stage));
             Cast(ddownHalf, dactFloat, RoundMode::CAST_RINT, count);
             const uint32_t gateCount = rows * HC_GRAD_GATE_ALIGN;
             const uint32_t gateSlot = stage * V3_GATE_HALF_SLOTS;
             if (hasGate_ != 0U) {
-                auto grad = FloatBuf(2U, gateCount);
-                ComputeV3Gate(grad, FloatBuf(3U, gateCount), FloatBuf(4U, gateCount),
+                auto grad = FloatBuf(V3_PIPE_GATE_GRAD, gateCount);
+                ComputeV3Gate(grad, FloatBuf(V3_PIPE_GATE_INJECT, gateCount), FloatBuf(V3_PIPE_GATE_TEMP, gateCount),
                               V3PipeGate(gateSlot, gateCount, gateCapacity),
-                              V3PipeGate(gateSlot + 1U, gateCount, gateCapacity), gateCount);
-                Cast(V3PipeGate(gateSlot + 2U, gateCount, gateCapacity), grad, RoundMode::CAST_RINT, gateCount);
+                              V3PipeGate(gateSlot + HC_GRAD_GATE_INJECT, gateCount, gateCapacity), gateCount);
+                Cast(V3PipeGate(gateSlot + V3_GATE_OUTPUT_SLOT, gateCount, gateCapacity), grad, RoundMode::CAST_RINT,
+                     gateCount);
             }
             SetFlag<HardEvent::V_MTE2>(PipeInEvent(stage));
             SetFlag<HardEvent::V_MTE3>(PipeOutEvent(stage));
@@ -2710,13 +2917,15 @@ private:
                 const uint64_t gate = static_cast<uint64_t>(r_) * n_ + base * HC_GRAD_GATE_ALIGN;
                 const uint32_t gateElements = rows * HC_GRAD_GATE_ALIGN;
                 IssueCopyOutRows<D_T>(gradientPanel_, gate, gateElements,
-                                      V3PipeGate(gateSlot + 2U, gateCount, gateCapacity), 1U, gateElements);
+                                      V3PipeGate(gateSlot + V3_GATE_OUTPUT_SLOT, gateCount, gateCapacity), 1U,
+                                      gateElements);
             } else {
                 const uint64_t offset = static_cast<uint64_t>(base) * g56Rows_;
                 IssueCopyOutRows<D_T>(packed, offset, g56Rows_, ddownHalf, rows, r_);
                 if (hasGate_ != 0U) {
                     IssueCopyOutRows<D_T>(packed, offset + r_, g56Rows_,
-                                          V3PipeGate(gateSlot + 2U, gateCount, gateCapacity), rows, HC_GRAD_GATE_ALIGN);
+                                          V3PipeGate(gateSlot + V3_GATE_OUTPUT_SLOT, gateCount, gateCapacity), rows,
+                                          HC_GRAD_GATE_ALIGN);
                 }
                 if (layout_.denseDx != 0U) {
                     const uint32_t columns = DenseDxColumns();
@@ -2725,7 +2934,8 @@ private:
                     IssueCopyOutRows<D_T>(dense, denseOffset, columns, ddownHalf, rows, r_);
                     if (hasGate_ != 0U) {
                         IssueCopyOutRows<D_T>(dense, denseOffset + r_, columns,
-                                              V3PipeGate(gateSlot + 2U, gateCount, gateCapacity), rows, c_);
+                                              V3PipeGate(gateSlot + V3_GATE_OUTPUT_SLOT, gateCount, gateCapacity), rows,
+                                              c_);
                     }
                 }
             }
@@ -2744,7 +2954,17 @@ private:
 
     __aicore__ inline uint32_t V3BlockRows() const
     {
-        const uint32_t blocks = bufCount_ / r_;
+        uint32_t blocks = bufCount_ / r_;
+#if HC_GRAD_NPU_ARCH == HC_GRAD_ARCH_A2
+        if (gradientPanel_ != nullptr) {
+            // Narrow projections fit more rows than the padded gate buffers can hold.
+            // Keep the fused V3 writer active: DX and G56 both consume its packed panel.
+            constexpr uint32_t gateRowBytes =
+                HC_GRAD_PIPE_MAX_STAGES * V3_GATE_HALF_SLOTS * HC_GRAD_GATE_ALIGN * sizeof(D_T);
+            const uint32_t gateRows = (GammaOffset() - V3PipeGateBase()) / gateRowBytes;
+            blocks = ::Min(blocks, gateRows);
+        }
+#endif
         return blocks != 0U ? blocks : 1U;
     }
 
@@ -2767,12 +2987,13 @@ private:
     }
 #endif
 
-    HC_GRAD_VECTOR_STAGE void ProcessV3(uint32_t task, uint32_t rows)
+    HC_GRAD_VECTOR_STAGE void ProcessV3(uint32_t task, uint32_t rows, bool singlePartial)
     {
-        GM_ADDR dact = TaskPointer(layout_.dact, task, r_, sizeof(float));
+        // A single C1a result is reduced in UB, leaving the other GM buffer free for a short tail.
+        const uint64_t offset = singlePartial ? layout_.dactPartial : layout_.dact;
+        GM_ADDR dact = TaskPointer(offset, task, r_, sizeof(float));
         GM_ADDR packed = TaskPointer(layout_.packed, task, g56Rows_, sizeof(D_T));
-        // As in ReduceDact, each core consumes the rows it produced.
-        const uint32_t rowsPerCoreV3 = (rows + aivNum_ - 1U) / aivNum_;
+        const uint32_t rowsPerCoreV3 = ::CeilDiv(singlePartial ? TaskWriterRows(task) : rows, aivNum_);
         const uint32_t rowBeginV3 = aivId_ * rowsPerCoreV3;
         const uint32_t rowEndV3 = (rowBeginV3 + rowsPerCoreV3 < rows) ? (rowBeginV3 + rowsPerCoreV3) : rows;
         // dact and down_pre_act are contiguous across n rows; packed uses a g56Rows row stride.
@@ -2782,14 +3003,14 @@ private:
             return;
         }
 #if HC_GRAD_NPU_ARCH == HC_GRAD_ARCH_A5
-        if (CanPipelineV3(blk * HC_GRAD_GATE_ALIGN)) {
+        if (!singlePartial && CanPipelineV3(blk * HC_GRAD_GATE_ALIGN)) {
             const uint32_t block = SelectA5V3BlockRows(blk, rowEndV3 - rowBeginV3);
             ProcessV3Pipe(task, rowBeginV3, rowEndV3, block, block * HC_GRAD_GATE_ALIGN, dact, packed);
             return;
         }
 #else
         const uint32_t gateCapacity = blk * HC_GRAD_GATE_ALIGN;
-        if (CanPipelineV3(gateCapacity)) {
+        if (!singlePartial && CanPipelineV3(gateCapacity)) {
             ProcessV3Pipe(task, rowBeginV3, rowEndV3, blk, gateCapacity, dact, packed);
             return;
         }
@@ -2809,6 +3030,9 @@ private:
             CopyIn<float>(dact, static_cast<uint64_t>(base) * r_, dactFloat, len, false);
             IssueCopyIn<D_T>(gmDownPreAct_, token * r_, downHalf, len);
             SyncCopy();
+            if (singlePartial) {
+                ReduceSingleDact(dactFloat, derivative, len);
+            }
             ComputeV3Down(dactFloat, down, sigmoid, derivative, downHalf, len);
             Cast(ddownHalf, dactFloat, RoundMode::CAST_RINT, len);
             CopyOutRows<D_T>(packed, static_cast<uint64_t>(base) * g56Rows_, g56Rows_, ddownHalf, nb, r_);
@@ -2820,150 +3044,6 @@ private:
             if (hasGate_ != 0) {
                 ProcessGateLogits(task, base, nb, packed);
             }
-        }
-    }
-
-    __aicore__ inline void TransposeDupRows(GM_ADDR source, LocalTensor<D_T> accum, LocalTensor<D_T> tile,
-                                            LocalTensor<D_T> transposed, uint32_t rowBegin, uint32_t rowEnd,
-                                            uint32_t rows, uint32_t columnBegin, uint32_t validCols)
-    {
-        for (uint32_t rowTile = rowBegin; rowTile < rowEnd; ++rowTile) {
-            const uint32_t rowBase = rowTile * HC_GRAD_TRANSPOSE_TILE;
-            const uint32_t validRows =
-                (rows - rowBase < HC_GRAD_TRANSPOSE_TILE) ? (rows - rowBase) : HC_GRAD_TRANSPOSE_TILE;
-            // Each partial 16-element row occupies one 32-byte block in UB.
-            GradientTileCopy<D_T>::Load(tile, source, static_cast<uint64_t>(rowBase) * d_ + columnBegin, validRows,
-                                        validCols, d_);
-            SetFlag<HardEvent::MTE2_V>(HC_GRAD_VECTOR_EVENT);
-            WaitFlag<HardEvent::MTE2_V>(HC_GRAD_VECTOR_EVENT);
-            Transpose16(transposed, tile);
-            SetFlag<HardEvent::V_MTE2>(HC_GRAD_VECTOR_EVENT);
-            WaitFlag<HardEvent::V_MTE2>(HC_GRAD_VECTOR_EVENT);
-            // Copy complete 16-element groups. Tail padding fits the 1024-row accumulator and is never stored to the
-            // output.
-            for (uint32_t i = 0; i < validCols; ++i) {
-                DataCopy(accum[i * taskRows_ + rowBase], transposed[i * HC_GRAD_TRANSPOSE_TILE],
-                         HC_GRAD_TRANSPOSE_TILE);
-            }
-        }
-    }
-
-    __aicore__ inline void StoreTransposeRows(GM_ADDR target, LocalTensor<D_T> accum, uint32_t rowBegin,
-                                              uint32_t rowEnd, uint32_t rows, uint32_t columnBegin, uint32_t validCols,
-                                              uint32_t targetStride)
-    {
-        SetFlag<HardEvent::V_MTE3>(HC_GRAD_VECTOR_EVENT);
-        WaitFlag<HardEvent::V_MTE3>(HC_GRAD_VECTOR_EVENT);
-        uint32_t validCount = (rowEnd - rowBegin) * HC_GRAD_TRANSPOSE_TILE;
-        if (validCount > rows - rowBegin * HC_GRAD_TRANSPOSE_TILE) {
-            validCount = rows - rowBegin * HC_GRAD_TRANSPOSE_TILE;
-        }
-        for (uint32_t i = 0; i < validCols; ++i) {
-            const uint32_t rowOffset = rowBegin * HC_GRAD_TRANSPOSE_TILE;
-            GradientTileCopy<D_T>::Store(target, static_cast<uint64_t>(columnBegin + i) * targetStride + rowOffset,
-                                         accum[i * taskRows_ + rowOffset], 1U, validCount, validCount);
-        }
-        SetFlag<HardEvent::MTE3_V>(HC_GRAD_VECTOR_EVENT);
-        WaitFlag<HardEvent::MTE3_V>(HC_GRAD_VECTOR_EVENT);
-    }
-
-    // Transpose fallback: convert dup [rows,D] to [D,rows] with a fixed TASK_ROWS row stride.
-    // C1b reads the result as RowMajor. Both architectures use direct ColumnMajor reads by default.
-    // Process 16x16 tiles: DataCopyPad gathers input rows, Transpose swaps axes,
-    // and the output transfer gathers the corresponding columns.
-    __aicore__ inline void TransposeDup(uint32_t task, uint32_t rows)
-    {
-        GM_ADDR src = TaskPointer(layout_.dup, task, d_, sizeof(D_T));
-        GM_ADDR dst = TaskPointer(layout_.dupT, task, d_, sizeof(D_T));
-        const uint32_t columnTiles = (d_ + HC_GRAD_TRANSPOSE_TILE - 1U) / HC_GRAD_TRANSPOSE_TILE;
-        const uint32_t rowTiles = (rows + HC_GRAD_TRANSPOSE_TILE - 1U) / HC_GRAD_TRANSPOSE_TILE;
-        uint32_t groups = aivNum_ / columnTiles;
-        if (groups == 0U) {
-            groups = 1U;
-        }
-        if (groups > rowTiles) {
-            groups = rowTiles;
-        }
-        const uint32_t tilesPerGroup = (rowTiles + groups - 1U) / groups;
-        const uint32_t itemCount = columnTiles * groups;
-        const uint32_t accumOffset = ubBytes_ - HC_GRAD_TRANSPOSE_SCRATCH;
-        auto accum = ub_.GetWithOffset<D_T>(HC_GRAD_TRANSPOSE_TILE * taskRows_, accumOffset);
-        auto tile = ub_.GetWithOffset<D_T>(HC_GRAD_TRANSPOSE_TILE * HC_GRAD_TRANSPOSE_TILE,
-                                           accumOffset + HC_GRAD_TRANSPOSE_TILE * taskRows_ * sizeof(D_T));
-        auto transposed = ub_.GetWithOffset<D_T>(HC_GRAD_TRANSPOSE_TILE * HC_GRAD_TRANSPOSE_TILE,
-                                                 accumOffset + HC_GRAD_TRANSPOSE_TILE * taskRows_ * sizeof(D_T) +
-                                                     HC_GRAD_TRANSPOSE_TILE * HC_GRAD_TRANSPOSE_TILE * sizeof(D_T));
-        for (uint32_t item = aivId_; item < itemCount; item += aivNum_) {
-            const uint32_t columnTile = item / groups;
-            const uint32_t group = item - columnTile * groups;
-            const uint32_t columnBegin = columnTile * HC_GRAD_TRANSPOSE_TILE;
-            const uint32_t validCols =
-                (d_ - columnBegin < HC_GRAD_TRANSPOSE_TILE) ? (d_ - columnBegin) : HC_GRAD_TRANSPOSE_TILE;
-            const uint32_t rowBegin = group * tilesPerGroup;
-            const uint32_t rowEnd = (rowBegin + tilesPerGroup) < rowTiles ? (rowBegin + tilesPerGroup) : rowTiles;
-            if (rowBegin >= rowEnd) {
-                continue;
-            }
-            TransposeDupRows(src, accum, tile, transposed, rowBegin, rowEnd, rows, columnBegin, validCols);
-            StoreTransposeRows(dst, accum, rowBegin, rowEnd, rows, columnBegin, validCols, taskRows_);
-        }
-    }
-
-    __aicore__ inline void TransposePackedRows(GM_ADDR source, LocalTensor<D_T> accum, LocalTensor<D_T> tile,
-                                               LocalTensor<D_T> transposed, uint32_t rowBegin, uint32_t rowEnd,
-                                               uint32_t columnTile)
-    {
-        for (uint32_t rowTile = rowBegin; rowTile < rowEnd; ++rowTile) {
-            const uint64_t first = (static_cast<uint64_t>(rowTile) * g56Rows_ + columnTile) * HC_GRAD_TRANSPOSE_TILE;
-            GradientTileCopy<D_T>::Load(tile, source, first, HC_GRAD_TRANSPOSE_TILE, HC_GRAD_TRANSPOSE_TILE, g56Rows_);
-            SetFlag<HardEvent::MTE2_V>(HC_GRAD_VECTOR_EVENT);
-            WaitFlag<HardEvent::MTE2_V>(HC_GRAD_VECTOR_EVENT);
-            Transpose16(transposed, tile);
-            SetFlag<HardEvent::V_MTE2>(HC_GRAD_VECTOR_EVENT);
-            WaitFlag<HardEvent::V_MTE2>(HC_GRAD_VECTOR_EVENT);
-            for (uint32_t i = 0; i < HC_GRAD_TRANSPOSE_TILE; ++i) {
-                const uint32_t rowOffset = rowTile * HC_GRAD_TRANSPOSE_TILE;
-                // The five-argument A2 Copy operates on groups of 16 elements (32 bytes). Tail padding fits
-                // the 1024-row accumulator and is never read when writing the output.
-                DataCopy(accum[i * taskRows_ + rowOffset], transposed[i * HC_GRAD_TRANSPOSE_TILE],
-                         HC_GRAD_TRANSPOSE_TILE);
-            }
-        }
-    }
-
-    __aicore__ inline void TransposePacked(uint32_t task, uint32_t rows)
-    {
-        GM_ADDR src = TaskPointer(layout_.packed, task, g56Rows_, sizeof(D_T));
-        GM_ADDR dst = TaskPointer(layout_.packedT, task, g56Rows_, sizeof(D_T));
-        const uint32_t columnTiles = g56Rows_ / HC_GRAD_TRANSPOSE_TILE;
-        const uint32_t rowTiles = (rows + HC_GRAD_TRANSPOSE_TILE - 1U) / HC_GRAD_TRANSPOSE_TILE;
-        uint32_t groups = aivNum_ / columnTiles;
-        if (groups == 0U) {
-            groups = 1U;
-        }
-        if (groups > rowTiles) {
-            groups = rowTiles;
-        }
-        const uint32_t tilesPerGroup = (rowTiles + groups - 1U) / groups;
-        const uint32_t itemCount = columnTiles * groups;
-        const uint32_t accumOffset = ubBytes_ - HC_GRAD_TRANSPOSE_SCRATCH;
-        auto accum = ub_.GetWithOffset<D_T>(HC_GRAD_TRANSPOSE_TILE * taskRows_, accumOffset);
-        auto tile = ub_.GetWithOffset<D_T>(HC_GRAD_TRANSPOSE_TILE * HC_GRAD_TRANSPOSE_TILE,
-                                           accumOffset + HC_GRAD_TRANSPOSE_TILE * taskRows_ * sizeof(D_T));
-        auto transposed = ub_.GetWithOffset<D_T>(HC_GRAD_TRANSPOSE_TILE * HC_GRAD_TRANSPOSE_TILE,
-                                                 accumOffset + HC_GRAD_TRANSPOSE_TILE * taskRows_ * sizeof(D_T) +
-                                                     HC_GRAD_TRANSPOSE_TILE * HC_GRAD_TRANSPOSE_TILE * sizeof(D_T));
-        for (uint32_t item = aivId_; item < itemCount; item += aivNum_) {
-            const uint32_t columnTile = item / groups;
-            const uint32_t group = item - columnTile * groups;
-            const uint32_t rowBegin = group * tilesPerGroup;
-            const uint32_t rowEnd = (rowBegin + tilesPerGroup) < rowTiles ? (rowBegin + tilesPerGroup) : rowTiles;
-            if (rowBegin >= rowEnd) {
-                continue;
-            }
-            TransposePackedRows(src, accum, tile, transposed, rowBegin, rowEnd, columnTile);
-            StoreTransposeRows(dst, accum, rowBegin, rowEnd, rows, columnTile * HC_GRAD_TRANSPOSE_TILE,
-                               HC_GRAD_TRANSPOSE_TILE, rows);
         }
     }
 
@@ -3037,7 +3117,7 @@ private:
             if (residual != 0.0f) {
                 Axpy(gn[off], x[off], -residual, h_);
             }
-            Muls(gn[off], gn[off], inv, h_);
+            GradientScaleTile{}(gn[off], gn[off], inv, h_);
         }
         SetFlag<HardEvent::S_V>(HC_GRAD_VECTOR_EVENT);
         WaitFlag<HardEvent::S_V>(HC_GRAD_VECTOR_EVENT);
@@ -3101,7 +3181,7 @@ private:
         for (uint32_t r = 0; r < n; ++r) {
             const uint32_t off = r * h_;
             const float inv = invBuf.GetValue(r * c_ + channel);
-            Muls(x[off], x[off], inv, h_);
+            GradientScaleTile{}(x[off], x[off], inv, h_);
         }
         ComputeV6Gamma(n, channel, total, x, gn, product, correction, reduceWork);
         ProjectV6Rows(n, channel, x, gn, product, reduceWork, invBuf);
@@ -3272,7 +3352,7 @@ private:
                                                            static_cast<uint16_t>(h_ / RegisterTiles::RMS_FP32_LANES));
 #else
                 auto work = ub_.GetWithOffset<float>(h_, base);
-                Muls(work, reduceWork, -1.0f, h_);
+                GradientScaleTile{}(work, reduceWork, -1.0f, h_);
                 Exp(work, work, h_);
                 Adds(work, work, 1.0f, h_);
                 Duplicate(reduceWork, 1.0f, h_);
@@ -3310,7 +3390,7 @@ private:
                 static_cast<uint16_t>(h_ / RegisterTiles::RMS_FP32_LANES));
 #else
             invValues[r] = inv.GetValue(r * c_ + channel);
-            Muls(x[off], x[off], invValues[r], h_);
+            GradientScaleTile{}(x[off], x[off], invValues[r], h_);
             // Use the row output as temporary dgamma product before generating gn.
             Mul(gn[off], x[off], total[off], h_);
             Add(pending, pending, gn[off], h_);
@@ -3358,7 +3438,7 @@ private:
             if (residual != 0.0f) {
                 Axpy(gn[off], x[off], -residual, h_);
             }
-            Muls(gn[off], gn[off], invValues[r], h_);
+            GradientScaleTile{}(gn[off], gn[off], invValues[r], h_);
         }
     }
 
@@ -3466,6 +3546,7 @@ private:
 
 #if HC_GRAD_NPU_ARCH == HC_GRAD_ARCH_A5
 
+    template <uint32_t StaticHidden>
     __aicore__ __attribute__((noinline)) void ComputeV6PackedRows(uint32_t n, uint32_t channel, uint32_t stage)
     {
         const uint32_t block = V6_ROWS * h_;
@@ -3479,10 +3560,10 @@ private:
         auto x = ub_.GetWithOffset<D_T>(block, base + 2U * block * sizeof(float));
         auto out = ub_.GetWithOffset<D_T>(block, base + block * (2U * sizeof(float) + sizeof(D_T)));
         auto inv = ub_.GetWithOffset<float>(V6_ROWS * c_, base + 2U * block * (sizeof(float) + sizeof(D_T)));
-        auto gamma = ub_.GetWithOffset<float>(h_, HC_GRAD_KAHAN_RESIDENT_BYTES * h_);
+        auto gamma = ub_.GetWithOffset<float>(h_, dgammaUbOffset_ + HC_GRAD_KAHAN_RESIDENT_BYTES * h_);
         for (uint32_t i = 0U; i < n; ++i) {
             const uint32_t off = i * h_;
-            asc_vf_call<RegisterTiles::ProjectPackedRow>(
+            asc_vf_call<RegisterTiles::template ProjectPackedRow<StaticHidden>>(
                 reinterpret_cast<__ubuf__ D_T*>(mixed.GetPhyAddr()) + off,
                 reinterpret_cast<__ubuf__ D_T*>(up.GetPhyAddr()) + off,
                 reinterpret_cast<__ubuf__ D_T*>(x.GetPhyAddr()) + off,
@@ -3491,7 +3572,7 @@ private:
                 reinterpret_cast<__ubuf__ float*>(pending.GetPhyAddr()),
                 reinterpret_cast<__ubuf__ float*>(gn.GetPhyAddr()) + off,
                 reinterpret_cast<__ubuf__ float*>(inv.GetPhyAddr()) + i * c_ + channel,
-                reinterpret_cast<__ubuf__ D_T*>(out.GetPhyAddr()) + off);
+                reinterpret_cast<__ubuf__ D_T*>(out.GetPhyAddr()) + off, h_);
         }
     }
 
@@ -3505,20 +3586,26 @@ private:
         Duplicate(pending, 0.0f, h_);
     }
 
-    __aicore__ __attribute__((always_inline)) inline void ProcessV6PackedRows()
+    template <uint32_t StaticHidden>
+    __aicore__ __attribute__((always_inline)) inline void ProcessV6PackedRows(V6Part part)
     {
         const uint32_t channel = aivId_ % c_;
         const uint32_t lane = aivId_ / c_;
         const uint32_t laneCount = (aivNum_ - 1U - channel) / c_ + 1U;
         const uint32_t perCore = (n_ + laneCount - 1U) / laneCount;
-        const uint32_t begin = lane * perCore;
-        if (begin >= n_) {
+        const uint32_t start = lane * perCore;
+        const auto range = V6RowsForPart(start, perCore, n_, part);
+        const uint32_t begin = range.begin;
+        const uint32_t end = range.end;
+        if (begin >= end) {
             return;
         }
-        const uint32_t end = n_ - begin < perCore ? n_ : begin + perCore;
-        auto gamma = ub_.GetWithOffset<float>(h_, HC_GRAD_KAHAN_RESIDENT_BYTES * h_);
-        CopyIn<float>(gmGamma_, static_cast<uint64_t>(channel) * h_, gamma, h_);
-        Adds(gamma, gamma, 1.0f, h_);
+        auto gamma = ub_.GetWithOffset<float>(h_, dgammaUbOffset_ + HC_GRAD_KAHAN_RESIDENT_BYTES * h_);
+        // The resident gamma survives both V1 and V3. Load it at the first nonempty slice.
+        if (dgammaUbOffset_ == 0U || (fullBatchRowBegin_ == 0U && begin == start)) {
+            CopyIn<float>(gmGamma_, static_cast<uint64_t>(channel) * h_, gamma, h_);
+            Adds(gamma, gamma, 1.0f, h_);
+        }
         const bool previousOutputMode = independentPipeOutput_;
         independentPipeOutput_ = true;
         // The register kernel consumes inv_rms on V. Its input slots have no Scalar reader.
@@ -3538,7 +3625,7 @@ private:
             const bool flush = next == end || (next - begin) % HC_GRAD_DGAMMA_FLUSH_BLOCKS == 0U;
             WaitFlag<HardEvent::MTE2_V>(PipeInEvent(stage));
             WaitFlag<HardEvent::MTE3_V>(PipeOutEvent(stage));
-            ComputeV6PackedRows(count, channel, stage);
+            ComputeV6PackedRows<StaticHidden>(count, channel, stage);
             SetFlag<HardEvent::V_MTE2>(PipeInEvent(stage));
             const uint32_t block = V6_ROWS * h_;
             const uint32_t base = V6TwoRowStageOffset(stage);
@@ -3620,7 +3707,7 @@ private:
         // vector in the existing row scratch buffers until projection finishes.
         if (reuseProjection) {
             const float inv = invBuf.GetValue(channel);
-            Muls(xBuf, xBuf, inv, h_);
+            GradientScaleTile{}(xBuf, xBuf, inv, h_);
             if constexpr (HAS_GAMMA) {
                 EnsureGammaCache(channel);
                 auto gammaRow = ub_.GetWithOffset<float>(h_, GammaOffset());
@@ -3642,7 +3729,7 @@ private:
                 const uint32_t off = r * h_;
                 const float inv = invBuf.GetValue(r * c_ + channel);
                 Mul(gnRow, total[off], gammaRow, h_);
-                Muls(xBuf[off], xBuf[off], inv, h_);
+                GradientScaleTile{}(xBuf[off], xBuf[off], inv, h_);
                 Mul(product, xBuf[off], total[off], h_);
                 // Accumulate pending dgamma in one pass per row and apply Kahan once every F row blocks,
                 // instead of running five vector passes for every row.
@@ -3654,7 +3741,7 @@ private:
             for (uint32_t r = 0; r < n; ++r) {
                 const uint32_t off = r * h_;
                 const float inv = invBuf.GetValue(r * c_ + channel);
-                Muls(xBuf[off], xBuf[off], inv, h_);
+                GradientScaleTile{}(xBuf[off], xBuf[off], inv, h_);
                 Adds(gnRow, total[off], 0.0f, h_);
                 Mul(product, gnRow, xBuf[off], h_);
                 ReduceRmsProjection(SumSlot(r), product, reduceWork, h_);
@@ -3678,7 +3765,7 @@ private:
             if (residual != 0.0f) {
                 Axpy(gnRow, xBuf, -residual, h_);
             }
-            Muls(gnRow, gnRow, inv, h_);
+            GradientScaleTile{}(gnRow, gnRow, inv, h_);
             Cast(dxHalf, gnRow, RoundMode::CAST_RINT, h_);
             return;
         }
@@ -3711,7 +3798,7 @@ private:
             if (residual != 0.0f) {
                 Axpy(gnRow, xBuf[off], -residual, h_);
             }
-            Muls(gnRow, gnRow, inv, h_);
+            GradientScaleTile{}(gnRow, gnRow, inv, h_);
             Cast(dxHalf[off], gnRow, RoundMode::CAST_RINT, h_);
         }
     }
@@ -3750,7 +3837,7 @@ private:
             const uint32_t off = r * h_;
             invValues[r] = inv.GetValue(r * c_ + channel);
             Mul(gn[off], total[off], gamma, h_);
-            Muls(x[off], x[off], invValues[r], h_);
+            GradientScaleTile{}(x[off], x[off], invValues[r], h_);
             Mul(product, x[off], total[off], h_);
             Add(pending, pending, product, h_);
             Mul(total[off], gn[off], x[off], h_);
@@ -3771,7 +3858,7 @@ private:
             if (residual != 0.0f) {
                 Axpy(gn[off], x[off], -residual, h_);
             }
-            Muls(gn[off], gn[off], invValues[r], h_);
+            GradientScaleTile{}(gn[off], gn[off], invValues[r], h_);
         }
         if (independentPipeOutput_) {
             WaitFlag<HardEvent::MTE3_V>(PipeOutEvent(stage));
@@ -3996,8 +4083,18 @@ private:
     }
 
 #if HC_GRAD_NPU_ARCH == HC_GRAD_ARCH_A5
-    // In the token pipeline the NN kernels also use UB. Give every public dgamma
-    // element one owner and persist its compensation before the ring slot is released.
+    enum DgammaSlot : uint32_t {
+        DGAMMA_SUM,
+        DGAMMA_COMP,
+        DGAMMA_GRAD,
+        DGAMMA_DX,
+        DGAMMA_XHAT,
+        DGAMMA_WORK
+    };
+    static_assert(DGAMMA_WORK + 1U <= HC_GRAD_SERIAL_FLOAT_SLOTS);
+
+    // In a short batch each channel can assign one token to each lane. Give every dgamma
+    // element one owner to produce the result without merging separate per-core vectors.
     __aicore__ __attribute__((noinline)) void AccumulateBoundedDgamma(uint32_t task, uint32_t rows)
     {
         PipeBarrier<PIPE_ALL>();
@@ -4014,13 +4111,19 @@ private:
             const uint32_t col = (i % tiles) * tile;
             const uint32_t count = h_ - col < tile ? h_ - col : tile;
             const uint32_t feature = ch * h_ + col;
-            const uint32_t elements = rowBlock_ * count;
-            auto sum = FloatBuf(0U, count);
-            auto comp = FloatBuf(1U, count);
-            auto grad = FloatBuf(2U, elements);
-            auto dx = FloatBuf(3U, elements);
-            auto xhat = FloatBuf(4U, elements);
-            auto work = FloatBuf(5U, elements);
+            // Keep each feature on the same core and sum its tokens in the same order.
+            // The rest of the compensation slot can hold a larger inv_rms transfer.
+            const uint32_t invCapacity = bufCount_ - count;
+            const uint32_t batchRows = ::Min(HC_GRAD_MAX_ROW_BLOCK, ::Min(bufCount_ / count, invCapacity / c_));
+            const bool batchLoads = HcGradIsModelProjection(c_, r_) && batchRows > rowBlock_;
+            const uint32_t rowsPerCopy = batchLoads ? batchRows : rowBlock_;
+            const uint32_t elements = rowsPerCopy * count;
+            auto sum = FloatBuf(DGAMMA_SUM, count);
+            auto comp = FloatBuf(DGAMMA_COMP, count);
+            auto grad = FloatBuf(DGAMMA_GRAD, elements);
+            auto dx = FloatBuf(DGAMMA_DX, elements);
+            auto xhat = FloatBuf(DGAMMA_XHAT, elements);
+            auto work = FloatBuf(DGAMMA_WORK, elements);
             auto raw = work.template ReinterpretCast<D_T>();
             if (task == 0U) {
                 Duplicate(sum, 0.0f, count);
@@ -4029,9 +4132,11 @@ private:
                 CopyIn<float>(gmDgamma_, feature, sum, count);
                 CopyIn<float>(compensation, feature, comp, count);
             }
-            auto inv = ub_.GetWithOffset<float>(invStride_ / sizeof(float), InvOffset(0U));
-            for (uint32_t first = 0U; first < rows; first += rowBlock_) {
-                const uint32_t n = rows - first < rowBlock_ ? rows - first : rowBlock_;
+            auto inv = batchLoads ?
+                           ub_.GetWithOffset<float>(invCapacity, ubBufBase_ + (bufCount_ + count) * sizeof(float)) :
+                           ub_.GetWithOffset<float>(invStride_ / sizeof(float), InvOffset(0U));
+            for (uint32_t first = 0U; first < rows; first += rowsPerCopy) {
+                const uint32_t n = ::Min(rows - first, rowsPerCopy);
                 const uint64_t local = static_cast<uint64_t>(first) * d_ + feature;
                 SetFlag<HardEvent::V_MTE2>(HC_GRAD_VECTOR_EVENT);
                 WaitFlag<HardEvent::V_MTE2>(HC_GRAD_VECTOR_EVENT);
@@ -4046,7 +4151,7 @@ private:
                 WaitFlag<HardEvent::MTE2_S>(HC_GRAD_VECTOR_EVENT);
                 for (uint32_t j = 0; j < n; ++j) {
                     const uint32_t offset = j * count;
-                    Muls(xhat[offset], xhat[offset], inv.GetValue(j * c_ + ch), count);
+                    GradientScaleTile{}(xhat[offset], xhat[offset], inv.GetValue(j * c_ + ch), count);
                     Mul(grad[offset], grad[offset], xhat[offset], count);
                     MergeDgammaGatherValue(sum, comp, dx, work, grad[offset], count);
                 }
@@ -4070,6 +4175,14 @@ private:
         Adds(accum, tmp2, 0.0f, count);
     }
 
+    // The same lanes that contribute a partial can merge disjoint H slices.
+    // Merge this channel in ascending core order, sum before correction.
+    __aicore__ inline bool CanSplitDgammaColumns() const
+    {
+        return layout_.fullBatch && HcGradIsA5ModelShape(c_, h_) && aivNum_ >= c_ && aivNum_ % c_ == 0U &&
+               aivId_ < aivNum_;
+    }
+
     __aicore__ __attribute__((noinline)) bool TryReduceDgammaGather()
     {
         constexpr uint32_t COL_ALIGN = 16U;
@@ -4077,8 +4190,7 @@ private:
         constexpr uint32_t GATHER_SLOT = HC_GRAD_REDUCE_TMP_SUM + 1U;
         static_assert(COL_ALIGN * sizeof(float) % HC_GRAD_DATA_BLOCK_BYTES == 0U);
         static_assert(HC_GRAD_DGAMMA_REDUCE_CHUNK % COL_ALIGN == 0U);
-        if (!layout_.fullBatch || !kahanDgamma_ || c_ != 4U || h_ != 2560U || aivNum_ < c_ || aivNum_ % c_ != 0U ||
-            aivId_ >= aivNum_) {
+        if (!kahanDgamma_ || !CanSplitDgammaColumns()) {
             return false;
         }
         const uint32_t lanes = aivNum_ / c_;
@@ -4127,7 +4239,7 @@ private:
             for (uint32_t i = 0; i < lanes; ++i) {
                 MergeDgammaGatherValue(accum, comp, tmp, tmp2, sums[i * n], n);
                 auto correction = corrections[i * n];
-                Muls(correction, correction, -1.0f, n);
+                GradientScaleTile{}(correction, correction, -1.0f, n);
                 MergeDgammaGatherValue(accum, comp, tmp, tmp2, correction, n);
             }
             const uint64_t target = static_cast<uint64_t>(channel) * h_ + off;
@@ -4153,7 +4265,7 @@ private:
         uint32_t colBegin = 0U;
         uint32_t colEnd = h_;
 #if HC_GRAD_NPU_ARCH == HC_GRAD_ARCH_A5
-        if (layout_.fullBatch && c_ == 4U && h_ == 2560U && aivNum_ >= c_ && aivNum_ % c_ == 0U) {
+        if (CanSplitDgammaColumns()) {
             // Keep each element's Kahan traversal unchanged. Split only the H axis.
             constexpr uint32_t COL_ALIGN = 16U;
             const uint32_t lanes = aivNum_ / c_;
@@ -4184,7 +4296,7 @@ private:
                         CopyIn<float>(partial, static_cast<uint64_t>(core) * coreStride + h_ + off, slice, n);
                         // Kahan stores compensation = (t-sum)-y, so the corrected sum is accumulator-compensation.
                         // Negate each core's compensation when merging partials across cores.
-                        Muls(slice, slice, -1.0f, n);
+                        GradientScaleTile{}(slice, slice, -1.0f, n);
                         Sub(tmp, slice, comp, n);
                         Add(tmp2, accum, tmp, n);
                         Sub(comp, tmp2, accum, n);
@@ -4236,99 +4348,14 @@ private:
         }
     }
 
-    __aicore__ inline void ReducePartialAtomic2(uint64_t partialOffset, GM_ADDR output, uint32_t task0, uint32_t task1,
-                                                uint64_t slotElements, uint64_t sourceOffset, uint64_t sourceCount)
-    {
-        GM_ADDR partial0 =
-            Pointer(layout_.TaskBufferOffset(partialOffset, task0, workspaceSlots_, slotElements * sizeof(float)));
-        GM_ADDR partial1 =
-            Pointer(layout_.TaskBufferOffset(partialOffset, task1, workspaceSlots_, slotElements * sizeof(float)));
-        const uint32_t chunkLimit = h_ < bufCount_ ? h_ : bufCount_;
-        const uint64_t coreStride = static_cast<uint64_t>(aivNum_) * chunkLimit;
-        for (uint64_t offset = static_cast<uint64_t>(aivId_) * chunkLimit; offset < sourceCount; offset += coreStride) {
-            const uint32_t current =
-                sourceCount - offset < chunkLimit ? static_cast<uint32_t>(sourceCount - offset) : chunkLimit;
-            auto accum = FloatBuf(HC_GRAD_REDUCE_ACCUM, current);
-            auto slice = FloatBuf(HC_GRAD_REDUCE_SLICE, current);
-            CopyIn<float>(partial0, sourceOffset + offset, accum, current);
-            CopyIn<float>(partial1, sourceOffset + offset, slice, current);
-            Add(accum, accum, slice, current);
-            if (task0 == 0U) {
-                CopyOut<float>(output, offset, accum, current);
-            } else {
-                CopyOut<float, true>(output, offset, accum, current);
-            }
-        }
-    }
-
-    __aicore__ inline void ReducePartialFloat2(uint64_t partialOffset, GM_ADDR output, uint32_t task0, uint32_t task1,
-                                               uint64_t slotElements, uint64_t count, uint64_t sourceOffset = 0U)
-    {
-        GM_ADDR partial0 =
-            Pointer(layout_.TaskBufferOffset(partialOffset, task0, workspaceSlots_, slotElements * sizeof(float)));
-        GM_ADDR partial1 =
-            Pointer(layout_.TaskBufferOffset(partialOffset, task1, workspaceSlots_, slotElements * sizeof(float)));
-        const uint32_t chunkLimit = h_ < bufCount_ ? h_ : bufCount_;
-        const uint64_t coreStride = static_cast<uint64_t>(aivNum_) * chunkLimit;
-        auto accum = FloatBuf(HC_GRAD_REDUCE_ACCUM, chunkLimit);
-        auto slice = FloatBuf(HC_GRAD_REDUCE_SLICE, chunkLimit);
-        for (uint64_t offset = static_cast<uint64_t>(aivId_) * chunkLimit; offset < count; offset += coreStride) {
-            const uint32_t current = count - offset < chunkLimit ? static_cast<uint32_t>(count - offset) : chunkLimit;
-            CopyIn<float>(partial0, sourceOffset + offset, accum, current);
-            CopyIn<float>(partial1, sourceOffset + offset, slice, current);
-            Add(accum, accum, slice, current);
-            if (task0 == 0U) {
-                CopyOut<float>(output, offset, accum, current);
-            } else {
-                CopyOut<float, true>(output, offset, accum, current);
-            }
-        }
-    }
-
-    __aicore__ inline void ReducePartialAtomic(uint64_t partialOffset, GM_ADDR output, uint32_t task,
-                                               uint64_t slotElements, uint64_t sourceOffset, uint64_t sourceCount)
-    {
-        GM_ADDR partial =
-            Pointer(layout_.TaskBufferOffset(partialOffset, task, workspaceSlots_, slotElements * sizeof(float)));
-        const uint32_t chunkLimit = h_ < bufCount_ ? h_ : bufCount_;
-        const uint64_t coreStride = static_cast<uint64_t>(aivNum_) * chunkLimit;
-        for (uint64_t offset = static_cast<uint64_t>(aivId_) * chunkLimit; offset < sourceCount; offset += coreStride) {
-            const uint32_t current =
-                sourceCount - offset < chunkLimit ? static_cast<uint32_t>(sourceCount - offset) : chunkLimit;
-            auto accum = FloatBuf(HC_GRAD_REDUCE_ACCUM, current);
-            CopyIn<float>(partial, sourceOffset + offset, accum, current);
-            if (task == 0U) {
-                CopyOut<float>(output, offset, accum, current);
-            } else {
-                CopyOut<float, true>(output, offset, accum, current);
-            }
-        }
-    }
-
-    __aicore__ inline void ReducePartialFloat(uint64_t partialOffset, GM_ADDR output, uint32_t task,
-                                              uint64_t slotElements, uint64_t count, uint64_t sourceOffset = 0U)
-    {
-        GM_ADDR partial =
-            Pointer(layout_.TaskBufferOffset(partialOffset, task, workspaceSlots_, slotElements * sizeof(float)));
-        const uint32_t chunkLimit = h_ < bufCount_ ? h_ : bufCount_;
-        const uint64_t coreStride = static_cast<uint64_t>(aivNum_) * chunkLimit;
-        auto value = FloatBuf(HC_GRAD_REDUCE_ACCUM, chunkLimit);
-        for (uint64_t offset = static_cast<uint64_t>(aivId_) * chunkLimit; offset < count; offset += coreStride) {
-            const uint32_t current = count - offset < chunkLimit ? static_cast<uint32_t>(count - offset) : chunkLimit;
-            CopyIn<float>(partial, sourceOffset + offset, value, current);
-            if (task == 0U) {
-                CopyOut<float>(output, offset, value, current);
-            } else {
-                CopyOut<float, true>(output, offset, value, current);
-            }
-        }
-    }
-
 #if HC_GRAD_NPU_ARCH == HC_GRAD_ARCH_A5
-    bool blockedG56Xn_{false};
-    bool preparedG56A_{false};
+    bool blockedG56Xn_{true};
+    bool preparedG56A_{true};
+    bool featureDgamma_{false};
+    bool pairV1Suffix_{false};
 #endif
 #if HC_GRAD_NPU_ARCH != HC_GRAD_ARCH_A5
+    bool reuseV1Rows_{false};
     uint32_t xnPanelRows_{0U};
     GM_ADDR actPanel_{nullptr};
     GM_ADDR gradientPanel_{nullptr};
@@ -4360,11 +4387,6 @@ private:
     uint32_t r_{0};
     uint32_t d_{0};
     uint32_t taskRows_{HC_GRAD_TASK_ROWS};
-#if HC_GRAD_NPU_ARCH == HC_GRAD_ARCH_A5
-    static constexpr bool directWeights_ = false;
-#else
-    bool directWeights_{false};
-#endif
     bool recomputeDirect_{false};
 #if HC_GRAD_NPU_ARCH == HC_GRAD_ARCH_A2 || HC_GRAD_NPU_ARCH == HC_GRAD_ARCH_A5
     // Host tiling always supplies FP32 DX on A2 and A5.
@@ -4392,6 +4414,7 @@ private:
     uint32_t aivId_{0};
     uint32_t aivNum_{0};
     uint32_t dgammaBytes_{0};
+    uint32_t dgammaUbOffset_{0};
     uint32_t ubBufBase_{0};
     int32_t gammaCachedCh_{-1};
     bool kahanDgamma_{false};

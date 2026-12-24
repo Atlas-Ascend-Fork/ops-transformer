@@ -38,14 +38,39 @@ class Case:
     gamma: bool
     output: str
     expected: float
+    gate: bool = True
 
+
+MODEL_CHANNELS = 4
+MODEL_HIDDEN = 2560
+MODEL_PROJECTION = 320
+MODEL_SHAPE = (MODEL_CHANNELS, MODEL_HIDDEN, MODEL_PROJECTION)
+PROJECTION_ALIGNMENT = 16
+FIRST_WIDE_PROJECTION = MODEL_PROJECTION + PROJECTION_ALIGNMENT
+DIRECT_REUSE_ACTIVE_ROWS = 1024
+# One contributing task, one zero task and a single-row tail.
+DIRECT_REUSE_TOKENS = 2 * DIRECT_REUSE_ACTIVE_ROWS + 1
+# With up=0, sigmoid(up) and the channel average scale grad_mixed by 1/(2*C).
+SIGMOID_ZERO_RECIPROCAL = 2
 
 CASES = (
     Case("xn-alias", "fp16", 16, 2, 16, 16, False, "dw_gate", 4.0),
-    Case("lowp-dx", "fp16", 16384, 4, 2560, 320, True, "dgamma", 4.0),
-    Case("chunk-dgamma", "bf16", 15360, 4, 2560, 320, True, "dgamma", 1.0),
+    Case("lowp-dx", "fp16", 16384, *MODEL_SHAPE, True, "dgamma", 4.0),
+    Case("chunk-dgamma", "bf16", 15360, *MODEL_SHAPE, True, "dgamma", 1.0),
+    Case(
+        "direct-reuse",
+        "bf16",
+        n=DIRECT_REUSE_TOKENS,
+        c=MODEL_CHANNELS,
+        h=MODEL_HIDDEN,
+        r=FIRST_WIDE_PROJECTION,
+        gamma=True,
+        output="dgamma",
+        expected=float(DIRECT_REUSE_ACTIVE_ROWS),
+        gate=False,
+    ),
     Case("short-dgamma", "fp16", 17, 2, 128, 16, True, "dgamma", 17.0),
-    Case("streamk-dgamma", "bf16", 31, 4, 2560, 320, True, "dgamma", 31.0),
+    Case("streamk-dgamma", "bf16", 31, *MODEL_SHAPE, True, "dgamma", 31.0),
 )
 
 
@@ -85,7 +110,8 @@ def prepare(case, directory):
     n, c, h, r = case.n, case.c, case.h, case.r
     d = c * h
     (directory / "meta.txt").write_text(
-        f"{case.dtype} {n} {c} {h} {r} {int(case.gamma)} 1\n", encoding="ascii"
+        f"{case.dtype} {n} {c} {h} {r} {int(case.gamma)} {int(case.gate)}\n",
+        encoding="ascii",
     )
     mixed, inject_grad = 0, 0
     if case.name == "xn-alias":
@@ -96,7 +122,7 @@ def prepare(case, directory):
         mixed, inject_grad = -8, 8
     elif case.name in ("short-dgamma", "streamk-dgamma"):
         # direct=1, xhat=1. Empty AIV lanes contribute exactly zero.
-        mixed = 2 * c
+        mixed = SIGMOID_ZERO_RECIPROCAL * c
 
     # With x=1 and forward eps=0, the saved inv_rms is exactly one.
     inputs = (
@@ -112,6 +138,8 @@ def prepare(case, directory):
         ("up", n * d, case.dtype, 0),
     )
     for name, count, dtype, value in inputs:
+        if not case.gate and name in ("grad_inject", "w_gate", "inject"):
+            continue
         write_constant(directory / (name + ".bin"), count, dtype, value)
     if case.gamma:
         # xNorm=0 and gate logits=0, including when w_gate has nonzero rows.
@@ -123,6 +151,12 @@ def prepare(case, directory):
         # direct=grad_mixed/8. Each 5120-row chunk has one nonzero row.
         for row, value in ((0, 2**27), (5120, 8), (10240, -(2**27))):
             write_row(directory / "grad_mixed.bin", row, h, case.dtype, value)
+    if case.name == "direct-reuse":
+        # Only the first half contributes to dgamma. If V1 clears a reused
+        # row before the previous V6 reads it, that row's contribution is lost.
+        with (directory / "grad_mixed.bin").open("r+b") as out:
+            unit_grad = encode(SIGMOID_ZERO_RECIPROCAL * c, case.dtype)
+            out.write(unit_grad * (DIRECT_REUSE_ACTIVE_ROWS * h))
 
 
 def check_output(case, directory):

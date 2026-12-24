@@ -49,10 +49,12 @@ def method(source, name):
 
 
 prefix = r"""
+#include <algorithm>
 #include <cassert>
 #include <cstdint>
 #include <cstring>
 #include <iostream>
+#include <iterator>
 #include <vector>
 #include "text_gated_residual_grad_constants.h"
 using namespace TextGatedResidualGrad;
@@ -62,11 +64,19 @@ struct Buffer {std::vector<float> data=std::vector<float>(1024);template<class T
 void Add(LocalTensor<float>d,LocalTensor<float>a,LocalTensor<float>b,unsigned n){for(unsigned i=0;i<n;i++)d[i]=a[i]+b[i];}
 void Sub(LocalTensor<float>d,LocalTensor<float>a,LocalTensor<float>b,unsigned n){for(unsigned i=0;i<n;i++)d[i]=a[i]-b[i];}
 void Adds(LocalTensor<float>d,LocalTensor<float>a,float b,unsigned n){for(unsigned i=0;i<n;i++)d[i]=a[i]+b;}
-void Muls(LocalTensor<float>d,LocalTensor<float>a,float b,unsigned n){for(unsigned i=0;i<n;i++)d[i]=a[i]*b;}
+struct GradientScaleTile {
+    void operator()(LocalTensor<float> dst, LocalTensor<float> src, float scale, unsigned count) const
+    {
+        for (unsigned i = 0; i < count; ++i) {
+            dst[i] = src[i] * scale;
+        }
+    }
+};
 void Duplicate(LocalTensor<float>d,float b,unsigned n){for(unsigned i=0;i<n;i++)d[i]=b;}
 struct Kernel {
  Buffer ub_;
  bool kahanDgamma_=true;
+ uint32_t dgammaUbOffset_{0};
  static constexpr bool HAS_GAMMA=true;
  unsigned h_=16,bufCount_=16,c_=1,aivNum_=2,aivId_=0,dgammaBytes_=64,ubBufBase_=128;
  struct {uint64_t dgammaPartial=0;} layout_;
@@ -77,31 +87,56 @@ struct Kernel {
 suffix = r"""
 };
 int main(){
+ constexpr float scratchSentinel = -19.f;
+ constexpr float fp32ExactIntegerLimit = 16777216.f;
+ enum Failure { REDUCTION_MISMATCH = 1, RESTORE_MISMATCH, RESIDENT_MISMATCH };
+ enum ScratchSlot : unsigned { VALUE, CORRECTED_VALUE, UPDATED_SUM };
+ const auto accumulate = [](Kernel& k, float contribution) {
+  auto value = k.FloatBuf(VALUE, k.h_);
+  auto corrected = k.FloatBuf(CORRECTED_VALUE, k.h_);
+  auto updated = k.FloatBuf(UPDATED_SUM, k.h_);
+  Duplicate(value, contribution, k.h_);
+  k.DgammaAccumAdd(value, k.h_, 0, corrected, updated);
+ };
  float partial[64]{},output[16]{};
  for(unsigned core=0;core<2;core++){
-  Kernel k;auto val=k.FloatBuf(0,16);auto tmp=k.FloatBuf(1,16);auto tmp2=k.FloatBuf(2,16);
-  Duplicate(val,core==0?16777216.0f:-16777216.0f,16);k.DgammaAccumAdd(val,16,0,tmp,tmp2);
-  if(core==0){Duplicate(val,1.0f,16);k.DgammaAccumAdd(val,16,0,tmp,tmp2);}
+  Kernel k;
+  accumulate(k, core == 0 ? fp32ExactIntegerLimit : -fp32ExactIntegerLimit);
+  if (core == 0) accumulate(k, 1.f);
   std::memcpy(partial+core*32,k.ub_.data.data(),128);
  }
  Kernel reducer;reducer.workspace_=reinterpret_cast<GM_ADDR>(partial);reducer.gmDgamma_=reinterpret_cast<GM_ADDR>(output);reducer.ReduceDgamma();
  std::cout<<output[0]<<'\n';
- for(float v:output)if(v!=1.0f)return 1;
+ for(float v:output)if(v!=1.0f)return REDUCTION_MISMATCH;
  // Model V1/NN taking the whole UB between three successive 5120-row chunks.
  std::memset(partial,0,sizeof(partial));
  Kernel producer;
  producer.workspace_=reinterpret_cast<GM_ADDR>(partial);
- const float contributions[] = {16777216.f, 1.f, -16777216.f};
- for(unsigned chunk=0;chunk<3;++chunk){
-  for(float& word:producer.ub_.data)word=-19.f;
+ const float contributions[] = {fp32ExactIntegerLimit, 1.f, -fp32ExactIntegerLimit};
+ for (unsigned chunk = 0; chunk < std::size(contributions); ++chunk) {
+  for(float& word:producer.ub_.data)word=scratchSentinel;
   producer.RestoreDgamma(chunk!=0);
-  auto value=producer.FloatBuf(0,16),tmp=producer.FloatBuf(1,16),tmp2=producer.FloatBuf(2,16);
-  Duplicate(value,contributions[chunk],16);
-  producer.DgammaAccumAdd(value,16,0,tmp,tmp2);
+  accumulate(producer, contributions[chunk]);
   producer.TransferDgammaPartial<false>();
  }
  reducer.ReduceDgamma();
- for(float v:output)if(v!=1.f)return 2;
+ for(float v:output)if(v!=1.f)return RESTORE_MISMATCH;
+ // A5 keeps the sum and compensation above V1's scratch while V6 pauses.
+ for (float& word : partial) word = 0.f;
+ for (float& word : output) word = 0.f;
+ Kernel resident;
+ resident.workspace_ = reinterpret_cast<GM_ADDR>(partial);
+ const auto scratchWords = resident.ub_.data.size() - resident.ubBufBase_ / sizeof(float);
+ resident.dgammaUbOffset_ = scratchWords * sizeof(float);
+ resident.RestoreDgamma(false);
+ for (float contribution : contributions) {
+  accumulate(resident, contribution);
+  std::fill_n(resident.ub_.data.begin(), scratchWords, scratchSentinel);
+  resident.RestoreDgamma(true);
+ }
+ resident.TransferDgammaPartial<false>();
+ reducer.ReduceDgamma();
+ for (float v : output) if (v != 1.f) return RESIDENT_MISMATCH;
 }
 """
 if __name__ == "__main__":

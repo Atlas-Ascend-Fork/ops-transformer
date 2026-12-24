@@ -28,8 +28,6 @@ namespace TextGatedResidualGrad {
 class HcGradCreditSync {
     static constexpr uint8_t SAME_KIND_MODE = 0U;
     static constexpr uint8_t A2_EDGE_MODE = 2U;
-    static constexpr uint8_t A5_EDGE_MODE = 4U;
-    static constexpr uint16_t AIV_SUBBLOCK_FLAG_OFFSET = 16U;
 
     enum Edge : uint16_t {
         // AIV -> AIC
@@ -68,7 +66,14 @@ class HcGradCreditSync {
     static constexpr uint8_t HC_GRAD_EDGE_MODE = A2_EDGE_MODE;
 #else
     static constexpr uint16_t HC_GRAD_KIND_SYNC_FLAG = 15U;
-    static constexpr uint8_t HC_GRAD_EDGE_MODE = A5_EDGE_MODE;
+    static constexpr uint8_t HC_GRAD_EDGE_MODE = HC_GRAD_A5_EDGE_MODE;
+
+    // Same-kind counters are independent of the Cube/Vector edge IDs.
+    static constexpr uint16_t INPUT_BARRIER = 6U;
+    static constexpr uint16_t C1A_BARRIER = 3U;
+    static constexpr uint16_t DX_BARRIER = 4U;
+    static constexpr uint16_t DW_BARRIER = 7U;
+    static constexpr uint16_t AIV_WRITE_BARRIER = 8U;
 #endif
 
 public:
@@ -85,7 +90,7 @@ public:
     HC_GRAD_HOST_DEVICE void PublishChunkInput(uint16_t flag)
     {
         // A Cube tile can consume entries from multiple Vector producers.
-        Catlass::Arch::CrossCoreFlag aggregate{6U};
+        Catlass::Arch::CrossCoreFlag aggregate{INPUT_BARRIER};
         AscendC::DataSyncBarrier<AscendC::MemDsbT::DDR>();
         Catlass::Arch::CrossCoreSetFlag<SAME_KIND_MODE, PIPE_MTE3>(aggregate);
         AscendC::CrossCoreWaitFlag<SAME_KIND_MODE, PIPE_MTE3>(aggregate.id);
@@ -98,7 +103,9 @@ public:
         static_assert(READY == CHUNK_C1A_READY || READY == CHUNK_DX_READY || READY == CHUNK_DW_READY);
         // Use distinct aggregate counters because C1b and G56 can follow DX
         // before every Vector core has begun consuming the DX publication.
-        Catlass::Arch::CrossCoreFlag aggregate{READY == CHUNK_C1A_READY ? 3U : (READY == CHUNK_DX_READY ? 4U : 7U)};
+        constexpr uint16_t barrier =
+            READY == CHUNK_C1A_READY ? C1A_BARRIER : (READY == CHUNK_DX_READY ? DX_BARRIER : DW_BARRIER);
+        Catlass::Arch::CrossCoreFlag aggregate{barrier};
         AscendC::DataSyncBarrier<AscendC::MemDsbT::DDR>();
         Catlass::Arch::CrossCoreSetFlag<SAME_KIND_MODE, PIPE_FIX>(aggregate);
         AscendC::CrossCoreWaitFlag<SAME_KIND_MODE, PIPE_FIX>(aggregate.id);
@@ -112,7 +119,7 @@ public:
 
     HC_GRAD_HOST_DEVICE void JoinAivWritesForReads()
     {
-        Catlass::Arch::CrossCoreFlag aggregate{8U};
+        Catlass::Arch::CrossCoreFlag aggregate{AIV_WRITE_BARRIER};
         AscendC::DataSyncBarrier<AscendC::MemDsbT::DDR>();
         Catlass::Arch::CrossCoreSetFlag<SAME_KIND_MODE, PIPE_MTE3>(aggregate);
         // Peer producers write on MTE3 and consumers read on MTE2.
@@ -330,8 +337,8 @@ private:
         Catlass::Arch::CrossCoreFlag flag{id};
         if ASCEND_IS_AIC {
             Catlass::Arch::CrossCoreSetFlag<HC_GRAD_EDGE_MODE, PIPE_FIX>(flag);
-            if constexpr (HC_GRAD_EDGE_MODE == A5_EDGE_MODE) {
-                flag.id += AIV_SUBBLOCK_FLAG_OFFSET;
+            if constexpr (HC_GRAD_EDGE_MODE == HC_GRAD_A5_EDGE_MODE) {
+                flag.id += HC_GRAD_A5_PAIRED_AIV_FLAG_OFFSET;
                 Catlass::Arch::CrossCoreSetFlag<HC_GRAD_EDGE_MODE, PIPE_FIX>(flag);
             }
         } else if ((HC_GRAD_EDGE_MODE == A2_EDGE_MODE) || ((GetBlockIdx() & 1U) == 0U)) {
