@@ -36,6 +36,7 @@
 - `attention_mode`: 支持`0`、`2`；当取`2`时，`rope_head_dim`必须为`64`
 - `block_size`: 仅在`PA_BSND`生效，且要求为16的倍数
 - `actual_seq_q` / `actual_seq_kv`: 如果传入，长度必须等于`B`
+- Torch 接口省略 `sinks` 或传入 `None` 时，ACLNN 按无 sink 处理。显式传入的全零张量仍参与 softmax 计算。
 
 更完整的算子定义和输入约束，请同步参考：
 

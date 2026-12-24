@@ -952,9 +952,7 @@ def _t_increattention_bnsd(fa_param):
     sparse_mode = fa_param["sparse_mode"]
     g = numheads // numKeyValueHeads
     sinks_tensor = fa_param.get("sinks_tensor")
-    if sinks_tensor is None:
-        sinks_tensor = torch.zeros(numheads, dtype=torch.float32)
-    else:
+    if sinks_tensor is not None:
         sinks_tensor = sinks_tensor.cpu().float()
 
     q_bnsd_tensor = fa_param["q_bnsd_tensor"]
