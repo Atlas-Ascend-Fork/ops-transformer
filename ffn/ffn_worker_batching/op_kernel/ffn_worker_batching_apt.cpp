@@ -10,7 +10,8 @@
 
 /*!
  * \file ffn_worker_batching_apt.cpp
- * \brief arch35 (Ascend950 / DAV_3510) kernel 入口 —— 纯 A5 实现,不复用任何 A2 kernel 头。
+ * \brief arch35 (Ascend950 / Ascend960 / DAV_3510 / DAV_9201 / DAV_9202) kernel 入口 —— regbase 实现，不复用任何 A2
+ * kernel 头。
  *
  *   phase0 prepare   NORM/RECV 的 expert_id 归一到同一个扁平缓冲
  *                    (RECV 另含握手等待、快照发布与选中描述符的即时清理)

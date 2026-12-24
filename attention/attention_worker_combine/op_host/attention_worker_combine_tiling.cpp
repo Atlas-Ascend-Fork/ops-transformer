@@ -168,7 +168,7 @@ ge::graphStatus AttentionWorkerCombineTiling::DoGetShapeAttrsInfo()
     OP_CHECK_IF(tokenDtype_ < 0 || tokenDtype_ > 1,
                 OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context_->GetNodeName(), "token_dtype",
                                                       std::to_string(tokenDtype_).c_str(),
-                                                      "MXFP tokens are only supported on Ascend950."),
+                                                      "MXFP tokens are only supported on Ascend950/Ascend960."),
                 return ge::GRAPH_FAILED);
     auto needSchedule = attrs->GetInt(NEED_SCHEDULE_INDEX);
     OP_CHECK_NULL_WITH_CONTEXT(context_, needSchedule);

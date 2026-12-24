@@ -2,6 +2,9 @@
 
 ## 产品支持情况
 
+<!-- npu="960" id9 -->
+- <term>Ascend 960DT系列产品</term>：支持
+<!-- end id9 -->
 <!-- npu="950" id1 -->
 - <term>Ascend 950PR&950DT系列产品</term>：支持
 <!-- end id1 -->
@@ -304,8 +307,8 @@ aclnnStatus aclnnFfnWorkerBatchingV2(
         </tbody>
     </table>
 
-    <!-- npu="950" id8 -->
-    - <term>Ascend 950PR&950DT系列产品</term>：
+    <!-- npu="950,960" id8 -->
+    - <term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：
       - 输出shape：与推导值不一致时报错（如y非(Y, H)、groupList非(expertNum, 2)、actualTokenNum非(1)）。
     <!-- end id8 -->
 
@@ -360,8 +363,8 @@ aclnnStatus aclnnFfnWorkerBatchingV2(
 - 参数topK+1（topK加共享专家数）支持 ≤ 64。
 - 参数BS（micro batch size）支持泛化，无独立硬上限（受内存限制）。
 - `y`、索引输出及有效的`dynamicScale`仅保证前`actualTokenNum`行有效；算子只做原始位模式搬运，不进行量化或反量化。
-<!-- npu="950" id7 -->
-- <term>Ascend 950PR&950DT系列产品</term>有如下约束：
+<!-- npu="950,960" id7 -->
+- <term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term>有如下约束：
   - 参数H（hidden size）大于0；`tokenDtype=5`时H须为偶数。
   - 额外支持`tokenDtype=3、4、5`。
   - 额外支持`syncFlag=true`。

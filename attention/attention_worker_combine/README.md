@@ -4,6 +4,7 @@
 
 | 产品 | 是否支持 |
 | :---- | :----: |
+|<term>Ascend 960DT系列产品</term>| √ |
 |<term>Ascend 950PR&950DT系列产品</term>| √ |
 |<term>Atlas A3系列产品</term>| √ |
 |<term>Atlas A2系列产品</term>| √ |
@@ -73,7 +74,7 @@
   <tr>
     <td class="tg-0pky">token_dtype</td>
     <td class="tg-0pky">属性</td>
-    <td class="tg-0pky">指定schedule_context中token数据的原始精度类型，0表示FLOAT16，1表示BFLOAT16;<term>Ascend 950PR&950DT系列产品</term> 支持MXFP类型反量化，2表示MXFP8_E5M2, 3表示MXFP8_E4M3FN, 4表示MXFP4_E2M1。</td>
+    <td class="tg-0pky">指定schedule_context中token数据的原始精度类型，0表示FLOAT16，1表示BFLOAT16，2表示MXFP8_E5M2，3表示MXFP8_E4M3FN，4表示MXFP4_E2M1。</td>
     <td class="tg-0pky">Int</td>
     <td class="tg-0pky">-</td>
   </tr>
@@ -92,7 +93,7 @@
 * `R` 和 `H` 必须为正整数，`K` 的取值范围为 `[1, 64]`。
 * 非量化场景下，`expert_scales` 为 FLOAT 类型的二维 Tensor，shape 为 `(R, K)`。
 * MXFP 反量化场景下，`expert_scales` 为 FLOAT8_E8M0 类型的三维 Tensor，shape 为 `(R, K + 1, S)`。专家维的最后一项对应共享专家。`S` 为 `ceil(H / 32)` 向上对齐到偶数后的值。
-* MXFP 反量化场景下，`token_dtype` 取值为 2、3 或 4，`need_schedule` 取值为 0 或 1。
+* MXFP 反量化场景（仅 <term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term> 支持）下，`token_dtype` 取值为 2、3 或 4，`need_schedule` 取值为 0 或 1。
 * `y` 为二维 Tensor，shape 为 `(R, H)`。`token_dtype` 为 0 时，`y` 为 FLOAT16，其余支持的取值对应 BFLOAT16。
 
 ## 调用说明

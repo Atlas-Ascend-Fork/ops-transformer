@@ -39,7 +39,7 @@
 |[apply_rotary_pos_emb](../../posembedding/apply_rotary_pos_emb/docs/torchapi_apply_rotary_pos_emb.md)|融合query和key两路旋转位置编码计算，返回旋转位置编码后的query和key输出张量。|默认支持确定性计算|默认支持确定性计算|-|
 |[apply_rotary_pos_emb_grad](../../posembedding/apply_rotary_pos_emb_grad/docs/torchapi_apply_rotary_pos_emb_grad.md)|执行双路旋转位置编码的反向计算，将query和key两路梯度计算融合为一次kernel调用。|-|默认支持确定性计算|-|
 |[attention_to_ffn](../../mc2/attention_to_ffn_v2/docs/torchapi_attention_to_ffn.md)|将Attention节点上数据发往FFN节点。|-|默认支持确定性计算|-|
-|[attention_worker_combine](../../attention/attention_worker_combine/docs/torchapi_attention_worker_combine.md)|融合FFN侧返回的专家token；Ascend 950支持MXFP反量化。|默认支持确定性计算|默认支持确定性计算|-|
+|[attention_worker_combine](../../attention/attention_worker_combine/docs/torchapi_attention_worker_combine.md)|融合FFN侧返回的专家token；Ascend 950/960支持MXFP反量化。|默认支持确定性计算|默认支持确定性计算|默认支持确定性计算|
 |[attn_epilogue](../../attention/attn_epilogue/docs/torchapi_attn_epilogue.md)|Attention输出投影后处理，融合inverse RoPE、两级MXFP8激活量化与WoA/WoB矩阵乘，支持NG=8/2/1及ND/NZ权重。|-|沿用DSL算子实现|-|
 |[fused_qkv_proj_norm_rope_cache](../../experimental/attention/fused_qkv_proj_norm_rope_cache/docs/torchapi_fused_qkv_proj_norm_rope_cache.md)|WeLMv4 QKV投影全融合，融合QKV投影、K RMSNorm、Q/K RoPE、BF16转换与KV cache散写，支持N=2048/2560。|-|沿用DSL算子实现|-|
 |[all_gather_quant_matmul](../../mc2/all_gather_matmul_v3/docs/torchapi_all_gather_quant_matmul.md)|完成AllGather通信与MX量化矩阵乘法的融合计算。|-|默认支持确定性计算|默认支持确定性计算|
@@ -54,7 +54,7 @@
 |[ElasticBuffer](../../mc2/common/docs/torchapi_ElasticBuffer.md)|统一的分布式Engram存储与MoE dispatch/combine通信buffer管理；配套get_engram_storage_size_hint、engram_fetch/engram_fetch_grad等接口。|-|-|-|
 |[dense_lightning_indexer_softmax_lse_metadata](../../attention/dense_lightning_indexer_softmax_lse_v2/docs/torchapi_dense_lightning_indexer_softmax_lse.md)| dense场景DenseLightningIndexerGradKlLoss算子计算Softmax输入的一个分支算子。支持压缩注意力（Compressed Attention），并支持通过metadata前置算子进行分核负载均衡。需与`dense_lightning_indexer_softmax_lse_metadata`配套使用。|-|默认支持确定性计算|-|
 |[dense_lightning_indexer_softmax_lse_metadata](../../attention/dense_lightning_indexer_softmax_lse_v2/docs/torchapi_dense_lightning_indexer_softmax_lse.md)| dense_lightning_indexer_softmax_lse接口的前置接口，用于计算dense_lightning_indexer_softmax_lse的负载均衡。|-|默认支持确定性计算|-|
-|[ffn_worker_batching](../../ffn/ffn_worker_batching/docs/torchapi_ffn_worker_batching.md)|按专家聚合并重排Attention发送的token，支持NORM和同步/异步RECV。|-|固定输入及就绪快照下确定性计算；异步快照由生产者时序决定。|-|
+|[ffn_worker_batching](../../ffn/ffn_worker_batching/docs/torchapi_ffn_worker_batching.md)|按专家聚合并重排Attention发送的token，支持NORM和同步/异步RECV。|-|固定输入及就绪快照下确定性计算；异步快照由生产者时序决定。|固定输入及就绪快照下确定性计算；异步快照由生产者时序决定。|
 |[flash_attn](../../attention/flash_attn/docs/torchapi_flash_attn.md)| 调用`FlashAttn`算子完成非量化注意力计算，训练推理归一化。需与`flash_attn_metadata`配套使用。 | - | 默认支持确定性计算  |-|
 |[flash_attn_grad](../../attention/flash_attn_grad/docs/torchapi_flash_attn_grad.md)| 调用`FlashAttnGrad`算子计算Flash Attention的反向梯度，根据前向`softmax_lse`、`attn_out`和上游梯度`dout`计算`dq`、`dk`、`dv`。需与`flash_attn_metadata`（is_grad_enabled=True）配套使用。 | - | 默认支持确定性计算  |-|
 |[ffn_to_attention](../../mc2/ffn_to_attention_v2/docs/torchapi_ffn_to_attention.md)| 一个通信域内的FFN节点对Attention节点发送数据并写状态位，以检测通信链路是否正常。 | - | 默认支持确定性计算  |-|

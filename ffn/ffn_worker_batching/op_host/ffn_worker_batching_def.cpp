@@ -78,7 +78,7 @@ public:
 
         this->AICore().AddConfig("ascend910_93").AddConfig("ascend910b");
 
-        // Ascend950 (arch35 / DAV_3510) 全新代次路径：opFile.value 指向 _apt.cpp 入口，
+        // Ascend950 (arch35 / DAV_3510) / Ascend960 全新代次路径：opFile.value 指向 _apt.cpp 入口，
         // A2/A3 两行 AddConfig 保留不动，零回归。
         // GE pairs each dtype with both a static and an unknown-shape format.
         // The common A2/A3 declaration above has three signatures. FormatList
@@ -87,7 +87,7 @@ public:
         // every port as well, otherwise GE rejects the OPP during initialization
         // (dtype size 6 versus unknownshape_format size 3), even for FP16 graphs.
         OpAICoreConfig regbaseCfg;
-        // 新增低精度类型仅注册到 Ascend950，保留其它平台的三种类型签名。
+        // 新增低精度类型仅注册到 Ascend950、Ascend960，保留其它平台的三种类型签名。
         regbaseCfg.Input("schedule_context")
             .ParamType(REQUIRED)
             .DataType({ge::DT_INT8, ge::DT_INT8, ge::DT_INT8, ge::DT_INT8, ge::DT_INT8, ge::DT_INT8})
@@ -148,6 +148,8 @@ public:
             .ExtendCfgInfo("opFile.value", "ffn_worker_batching_apt");
         this->AICore().AddConfig("ascend950", regbaseCfg);
         this->AICore().AddConfig("ascend350", regbaseCfg);
+        this->AICore().AddConfig("ascend960dt", regbaseCfg);
+        this->AICore().AddConfig("ascend960pr", regbaseCfg);
     }
 };
 OP_ADD(FfnWorkerBatching);

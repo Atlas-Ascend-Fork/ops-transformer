@@ -6,6 +6,7 @@ English | [简体中文](./README.md)
 
 | Product | Supported |
 | :---- | :----: |
+|<term>Ascend 960DT products</term>| √ |
 |<term>Ascend 950PR&950DT products</term>| √ |
 |<term>Atlas A3 products</term>| √ |
 |<term>Atlas A2 products</term>| √ |
@@ -75,7 +76,7 @@ English | [简体中文](./README.md)
   <tr>
     <td class="tg-0pky">token_dtype</td>
     <td class="tg-0pky">Attribute</td>
-    <td class="tg-0pky">Specifies the original precision type of the token data in schedule_context. 0 indicates FLOAT16, and 1 indicates BFLOAT16; <term>Ascend 950PR&950DT products</term> supports MXFP type dequantization. 2 indicates MXFP8_E5M2, 3 indicates MXFP8_E4M3FN, and 4 indicates MXFP4_E2M1.</td>
+    <td class="tg-0pky">Specifies the original precision type of the token data in schedule_context. 0 indicates FLOAT16, 1 indicates BFLOAT16, 2 indicates MXFP8_E5M2, 3 indicates MXFP8_E4M3FN, and 4 indicates MXFP4_E2M1.</td>
     <td class="tg-0pky">Int</td>
     <td class="tg-0pky">-</td>
   </tr>
@@ -94,7 +95,7 @@ English | [简体中文](./README.md)
 * `R` and `H` must be positive integers, and `K` must be in `[1, 64]`.
 * In the non-quantized case, `expert_scales` is a 2D FLOAT tensor of shape `(R, K)`.
 * In the MXFP dequantization case, `expert_scales` is a 3D FLOAT8_E8M0 tensor of shape `(R, K + 1, S)`. The last entry along the expert axis corresponds to the shared expert. `S` is `ceil(H / 32)` rounded up to an even number.
-* In the MXFP dequantization case, `token_dtype` is 2, 3, or 4, and `need_schedule` is 0 or 1.
+* In the MXFP dequantization case (supported only on <term>Ascend 950PR&950DT products</term> and <term>Ascend 960DT products</term>), `token_dtype` is 2, 3, or 4, and `need_schedule` is 0 or 1.
 * `y` is a 2D tensor of shape `(R, H)`. Its type is FLOAT16 when `token_dtype` is 0 and BFLOAT16 for all other supported values.
 
 ## Invocation Description

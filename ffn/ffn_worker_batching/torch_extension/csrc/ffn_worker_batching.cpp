@@ -34,6 +34,11 @@ enum TokenKind : int64_t {
 };
 using Outputs =
     std::tuple<at::Tensor, at::Tensor, at::Tensor, at::Tensor, at::Tensor, at::Tensor, at::Tensor, at::Tensor>;
+
+bool HasPrefix(const char* value, const char* prefix)
+{
+    return value != nullptr && std::strncmp(value, prefix, std::strlen(prefix)) == 0;
+}
 } // namespace
 
 Outputs ffn_worker_batching(const at::Tensor& schedule_context, int64_t expert_num,
@@ -73,8 +78,10 @@ Outputs ffn_worker_batching(const at::Tensor& schedule_context, int64_t expert_n
         // submits work to the current device's current stream.
         const c10::OptionalDeviceGuard device_guard(schedule_context.device());
         const char* soc = aclrtGetSocName();
-        TORCH_CHECK(soc != nullptr && std::strncmp(soc, "Ascend950", std::strlen("Ascend950")) == 0,
-                    "ffn_worker_batching supports arch35/Ascend950 only, got ", soc == nullptr ? "unknown" : soc);
+        const bool isSupportedSoc =
+            HasPrefix(soc, "Ascend950") || HasPrefix(soc, "Ascend960DT") || HasPrefix(soc, "Ascend960PR");
+        TORCH_CHECK(isSupportedSoc, "ffn_worker_batching supports Ascend950/Ascend960 only, got ",
+                    soc == nullptr ? "unknown" : soc);
         const at::ScalarType token_types[] = {at::kHalf,
                                               at::kBFloat16,
                                               at::kChar,
@@ -124,6 +131,6 @@ Outputs ffn_worker_batching(const at::Tensor& schedule_context, int64_t expert_n
 
 PYBIND11_MODULE(TORCH_EXTENSION_NAME, m)
 {
-    m.def("ffn_worker_batching", &ffn_worker_batching, "ffn_worker_batching (arch35)");
+    m.def("ffn_worker_batching", &ffn_worker_batching, "ffn_worker_batching (arch35/arch92)");
 }
 } // namespace op_api

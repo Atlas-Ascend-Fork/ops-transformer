@@ -2,6 +2,9 @@
 
 ## 产品支持情况
 
+<!-- npu="960" id2 -->
+- <term>Ascend 960DT系列产品</term>：支持
+<!-- end id2 -->
 <!-- npu="950" id1 -->
 - <term>Ascend 950PR&950DT系列产品</term>：支持
 <!-- end id1 -->
@@ -137,7 +140,7 @@ class AsyncLayerExample:
             (self.sessions, self.batches, 9 + self.bs * self.k), dtype=torch.int32
         )
         for session, layer in enumerate(self.layer_ids):
-            # FfnDataDescV2 (Ascend 950 RECV link only) = [flags[8], layer_id, expert_ids[BS*K]].
+            # FfnDataDescV2 (Ascend 950/960 RECV link only) = [flags[8], layer_id, expert_ids[BS*K]].
             self.descriptors_cpu[session, :, 8] = layer
             self.descriptors_cpu[session, :, 9:] = self.local_ids.flatten()
         # Batch 0 is empty. Only two of three sessions are ready in batch 1.
@@ -301,7 +304,7 @@ class AsyncLayerExample:
             (self.sessions, self.batches, 9 + self.bs * self.k), dtype=torch.int32
         )
         for session, layer in enumerate(self.layer_ids):
-            # FfnDataDescV2 (Ascend 950 RECV link only) = [flags[8], layer_id, expert_ids[BS*K]].
+            # FfnDataDescV2 (Ascend 950/960 RECV link only) = [flags[8], layer_id, expert_ids[BS*K]].
             self.descriptors_cpu[session, :, 8] = layer
             self.descriptors_cpu[session, :, 9:] = self.local_ids.flatten()
         # Batch 0 is empty. Only two of three sessions are ready in batch 1.

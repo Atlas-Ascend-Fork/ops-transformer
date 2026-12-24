@@ -197,7 +197,7 @@ def attention_worker_combine(
     token_dtype: int = 0,
     need_schedule: int = 0,
 ) -> Tuple[torch.Tensor, torch.Tensor]:
-    """融合专家token，支持FP16/BF16及Ascend950的MXFP反量化。
+    """融合专家token，支持FP16/BF16及Ascend950/Ascend960的MXFP反量化。
 
     Args:
         schedule_context: 连续NPU int8 Tensor，shape (1024,)，包含有效ScheduleContext。

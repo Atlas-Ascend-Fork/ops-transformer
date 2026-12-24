@@ -2,6 +2,9 @@
 
 ## 产品支持情况
 
+<!-- npu="960" id9 -->
+- <term>Ascend 960DT系列产品</term>：支持
+<!-- end id9 -->
 <!-- npu="950" id1 -->
 - <term>Ascend 950PR&950DT系列产品</term>：支持
 <!-- end id1 -->
@@ -63,8 +66,8 @@ cann_ops_transformer.attention_worker_combine(schedule_context, expert_scales, l
 <!-- npu="A3,910b" id7 -->
 - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：`token_dtype`仅支持0、1，不支持MXFP反量化。
 <!-- end id7 -->
-<!-- npu="950" id8 -->
-- <term>Ascend 950PR&950DT系列产品</term>：`token_dtype`支持0～4，取值为2、3或4时，表示MXFP反量化场景。
+<!-- npu="950,960" id8 -->
+- <term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：`token_dtype`支持0～4，取值为2、3或4时，表示MXFP反量化场景。
 <!-- end id8 -->
 
 ## 确定性计算

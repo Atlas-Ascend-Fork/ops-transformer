@@ -2,6 +2,9 @@
 
 ## 产品支持情况
 
+<!-- npu="960" id13 -->
+- <term>Ascend 960DT系列产品</term>：支持
+<!-- end id13 -->
 <!-- npu="950" id1 -->
 - <term>Ascend 950PR&950DT系列产品</term>：支持
 <!-- end id1 -->
@@ -279,11 +282,11 @@ aclnnStatus aclnnFfnWorkerBatching(
   <!-- npu="A3,910b" id10 -->
 - <term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>：`groupList`仅在第一个未使用行写`[0, 0]`作为结束标记，结束标记之后各行的内容未定义，调用方不得依赖其取值。若所有专家均非空（非空专家数等于expert_num），则所有行均有效，不写结束标记，调用方读取的行数不得超过expert_num。
   <!-- end id10 -->
-  <!-- npu="950" id11 -->
-- <term>Ascend 950PR&950DT系列产品</term>：`groupList`的未使用行全部填`[0, 0]`。
+  <!-- npu="950,960" id11 -->
+- <term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：`groupList`的未使用行全部填`[0, 0]`。
   <!-- end id11 -->
-  <!-- npu="950" id8 -->
-- <term>Ascend 950PR&950DT系列产品</term>：tokenDtype取值范围为0～5，支持FLOAT8_E5M2、FLOAT8_E4M3FN、FLOAT4_E2M1，每32个逻辑hidden state元素对应一个FLOAT8_E8M0 scale。
+  <!-- npu="950,960" id8 -->
+- <term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：tokenDtype取值范围为0～5，支持FLOAT8_E5M2、FLOAT8_E4M3FN、FLOAT4_E2M1，每32个逻辑hidden state元素对应一个FLOAT8_E8M0 scale。
 <!-- end id8 -->
 <!-- npu="A3,910b" id9 -->
 - <term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>：tokenDtype取值范围为0～2。
@@ -324,8 +327,8 @@ aclnnStatus aclnnFfnWorkerBatching(
         </tbody>
     </table>
 
-    <!-- npu="950" id12 -->
-    - <term>Ascend 950PR&950DT系列产品</term>：
+    <!-- npu="950,960" id12 -->
+    - <term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：
       - 输出shape：与推导值不一致时报错（如y非(Y, H)、groupList非(expertNum, 2)、actualTokenNum非(1)）。
     <!-- end id12 -->
 
@@ -381,8 +384,8 @@ aclnnStatus aclnnFfnWorkerBatching(
 - 参数topK+1（topK加共享专家数）支持 ≤ 64。
 - 参数BS（micro batch size）支持泛化，无独立硬上限（受内存限制）。
 - `y`、索引输出及有效的`dynamicScale`仅保证前`actualTokenNum`行有效；算子只做原始位模式搬运，不进行量化或反量化。
-<!-- npu="950" id7 -->
-- <term>Ascend 950PR&950DT系列产品</term>有如下约束：
+<!-- npu="950,960" id7 -->
+- <term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term>有如下约束：
   - 参数H（hidden size）大于0；`tokenDtype=5`时H须为偶数。
   - 额外支持`tokenDtype=3、4、5`。
   - 令`S=ceil(H/32)`，tokenDtype=3、4、5时的`dynamicScale`为FLOAT8_E8M0，shape为`(Y,S)`，所有scale紧跟整行token数据，以字节计，可包含行尾padding。

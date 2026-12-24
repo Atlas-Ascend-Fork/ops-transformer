@@ -10,7 +10,7 @@
 
 /*!
  * \file attention_worker_combine_apt.cpp
- * \brief Ascend950 kernel entry for AttentionWorkerCombine
+ * \brief arch35/arch92 (Ascend950 / Ascend960 / DAV_3510 / DAV_9201 / DAV_9202) kernel 入口 —— regbase 实现
  */
 
 #include "arch35/attention_worker_combine_mxfp_dequant.h"

@@ -41,7 +41,7 @@
 |[aclnnApplyRotaryPosEmbGrad](../../posembedding/apply_rotary_pos_emb_grad/docs/aclnnApplyRotaryPosEmbGrad.md)|执行双路旋转位置编码aclnnApplyRotaryPosEmb的反向计算，同时计算query和key的RoPE反向梯度，融合为一次kernel调用。|-|-|默认确定性实现|-|
 |[aclnnApplyRotaryPosEmbV2](../../posembedding/apply_rotary_pos_emb/docs/aclnnApplyRotaryPosEmbV2.md)|兼容[aclnnApplyRotaryPosEmb](../../posembedding/apply_rotary_pos_emb/docs/aclnnApplyRotaryPosEmb.md)支持的功能，在此基础上新增rotaryMode参数，供用户指定旋转编码方式（支持"half"、"interleave"、"quarter"三种模式）。|默认确定性实现|默认确定性实现|默认确定性实现| 默认确定性实现 |
 |[aclnnAttentionUpdate](../../attention/attention_update/docs/aclnnAttentionUpdate.md)|将各SP域PA算子输出的中间结果lse、localOut两个局部变量结果更新成全局结果。|默认确定性实现|默认确定性实现|默认确定性实现| 默认确定性实现 |
-|[aclnnAttentionWorkerCombine](../../attention/attention_worker_combine/docs/aclnnAttentionWorkerCombine.md)|Attention和FFN分离部署场景下，Attention侧数据融合算子，将多个计算单元处理的注意力token数据进行融合，结合专家权重对结果进行加权，输出最终的注意力融合结果，并更新层ID。|默认确定性实现|默认确定性实现|默认确定性实现|-|
+|[aclnnAttentionWorkerCombine](../../attention/attention_worker_combine/docs/aclnnAttentionWorkerCombine.md)|Attention和FFN分离部署场景下，Attention侧数据融合算子，将多个计算单元处理的注意力token数据进行融合，结合专家权重对结果进行加权，输出最终的注意力融合结果，并更新层ID。|默认确定性实现|默认确定性实现|默认确定性实现|默认确定性实现|
 |[aclnnBlockAttentionResiduals](../../mhc/block_attention_residuals/docs/aclnnBlockAttentionResiduals.md)|将 `partialBlock` 与 `blockRes` 拼接后完成RMS、投影打分与Softmax加权融合，输出 `hiddenStates`。|默认确定性实现|默认确定性实现|默认确定性实现| 默认确定性实现 |
 |[aclnnBlockAttentionResidualsGrad](../../mhc/block_attention_residuals_grad/docs/aclnnBlockAttentionResidualsGrad.md)|aclnnBlockAttentionResidualsGrad是BlockAttentionResiduals（注意力残差）的反向传播算子，根据前向保存的inv_norm、probs和上游梯度grad_hidden_states，计算partial_block、block_res、proj_weight、norm_weight的梯度。|默认确定性实现|默认确定性实现|默认确定性实现| 默认确定性实现 |
 |[aclnnBlockAttnResPrepare](../../attention/block_attn_res_prepare/docs/aclnnBlockAttnResPrepare.md)|计算历史残差块与伪Query的块间注意力，输出softmax加权分子、logit最大值和指数和，供后续阶段融合当前残差。|-|-|默认确定性实现|-|
@@ -64,8 +64,8 @@
 |[aclnnCompressor](../../attention/compressor/docs/aclnnCompressor.md)|Compressor将每4或128个token的KV cache压缩成一个，然后每个token与这些压缩的KV cache进行DSA计算。|默认确定性实现|默认确定性实现|默认确定性实现|默认确定性实现|
 |[aclnnCompressorGrad](../../attention/compressor_grad/docs/aclnnCompressorGrad.md)|Compressor的反向算子，用于计算输入X、权重W^KV/W^Gate与位置编码Ape的梯度，前向在gradEnabled为true时导出softmax_score与kv中间结果作为本算子输入。|默认确定性实现|默认确定性实现|默认确定性实现|默认确定性实现|
 |[aclnnFFNToAttention](../../mc2/ffn_to_attention/docs/aclnnFFNToAttention.md)|将FFN节点上的token数据发往Attention节点。|-|默认确定性实现|-|-|
-|[aclnnFfnWorkerBatching](../../ffn/ffn_worker_batching/docs/aclnnFfnWorkerBatching.md)|Attention和FFN分离场景下，FFN侧数据扫描及token重排。|默认确定性实现|默认确定性实现|默认确定性实现|-|
-|[aclnnFfnWorkerBatchingV2](../../ffn/ffn_worker_batching/docs/aclnnFfnWorkerBatchingV2.md)|Attention和FFN分离场景下，FFN侧数据扫描及token重排。相比aclnnFfnWorkerBatching新增syncFlag参数，用于开启异步接收模式。|-|-|默认确定性实现|-|
+|[aclnnFfnWorkerBatching](../../ffn/ffn_worker_batching/docs/aclnnFfnWorkerBatching.md)|Attention和FFN分离场景下，FFN侧数据扫描及token重排。|默认确定性实现|默认确定性实现|默认确定性实现|默认确定性实现|
+|[aclnnFfnWorkerBatchingV2](../../ffn/ffn_worker_batching/docs/aclnnFfnWorkerBatchingV2.md)|Attention和FFN分离场景下，FFN侧数据扫描及token重排。相比aclnnFfnWorkerBatching新增syncFlag参数，用于开启异步接收模式。|-|-|默认确定性实现|固定输入及就绪快照下确定性计算；异步快照由生产者时序决定。|
 |[aclnnDequantRopeQuantKvcache](../../posembedding/dequant_rope_quant_kvcache/docs/aclnnDequantRopeQuantKvcache.md)|对输入张量进行dequant后，对尾轴进行切分，划分为q、k、vOut，对q、k进行旋转位置编码，并进行量化。|默认确定性实现|默认确定性实现|默认确定性实现|默认确定性实现|
 |[aclnnDistributeBarrier](../../mc2/distribute_barrier/docs/aclnnDistributeBarrier.md)|完成通信域内的全卡同步，xRef仅用于构建Tensor依赖，接口内不对xRef做任何操作。|-|默认确定性实现|默认确定性实现|-|
 |[aclnnDistributeBarrierV2](../../mc2/distribute_barrier/docs/aclnnDistributeBarrierV2.md)|完成通信域内的全卡同步，xRef仅用于构建Tensor依赖，接口内不对xRef做任何操作。|-|默认确定性实现|默认确定性实现|-|

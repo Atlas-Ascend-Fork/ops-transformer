@@ -6,6 +6,7 @@ English | [简体中文](./README.md)
 
 | Product | Supported |
 | :---------------------------- | :-----------: |
+|<term>Ascend 960DT products</term>| √ |
 |<term>Ascend 950PR&950DT products</term>| √ |
 |<term>Atlas A3 products</term>| √ |
 |<term>Atlas A2 products</term>| √ |
@@ -60,14 +61,14 @@ English | [简体中文](./README.md)
     <tr>
       <td>max_out_shape</td>
       <td>Attribute</td>
-      <td>Upper limit of the output shape, in the format {A, BS, topK+1, H}. Used to derive the shape upper limit of output y, Y = A × BS × (topK+1), and the value of H. The length must be 4. A (number of Attention workers) ≤ 1024; the third dimension topK+1 (topK plus the number of shared experts) ≤ 64; BS (micro batch size) > 0 and has no independent hard upper limit (limited by memory; on <term>Ascend 950PR&950DT products</term> the total number of output tokens Y ≤ 2147483647, see "Constraints"); H (hidden size) > 0 and supports generalization.</td>
+      <td>Upper limit of the output shape, in the format {A, BS, topK+1, H}. Used to derive the shape upper limit of output y, Y = A × BS × (topK+1), and the value of H. The length must be 4. A (number of Attention workers) ≤ 1024; the third dimension topK+1 (topK plus the number of shared experts) ≤ 64; BS (micro batch size) > 0 and has no independent hard upper limit (limited by memory); H (hidden size) > 0 and supports generalization. For output token upper limit constraints, see "Constraints".</td>
       <td>LIST_INT</td>
       <td>-</td>
     </tr>
     <tr>
       <td>token_dtype</td>
       <td>Attribute</td>
-      <td>Data type of the input token. The default value is 0. The value range is [0, 5] for <term>Ascend 950PR&950DT products</term> and [0, 2] for other supported products. Determines the storage width of each hidden state element and the data type of output y:<br>0: FP16, 2 bytes per element;<br>1: BF16, 2 bytes per element;<br>2: INT8 dynamic quantization, 1 byte per element, one FP32 scale per row;<br>3: FLOAT8_E5M2, 1 byte per element;<br>4: FLOAT8_E4M3FN (float8_e4m3), 1 byte per element;<br>5: FLOAT4_E2M1, two elements packed into 1 byte.</td>
+      <td>Data type of the input token. The default value is 0. The value range is [0, 5] (product-specific value ranges are described in "Constraints"). Determines the storage width of each hidden state element and the data type of output y:<br>0: FP16, 2 bytes per element;<br>1: BF16, 2 bytes per element;<br>2: INT8 dynamic quantization, 1 byte per element, one FP32 scale per row;<br>3: FLOAT8_E5M2, 1 byte per element;<br>4: FLOAT8_E4M3FN (float8_e4m3), 1 byte per element;<br>5: FLOAT4_E2M1, two elements packed into 1 byte.</td>
       <td>INT64</td>
       <td>-</td>
     </tr>
@@ -88,21 +89,21 @@ English | [简体中文](./README.md)
     <tr>
       <td>sync_flag</td>
       <td>Attribute</td>
-      <td>The default is false, with values false/true. This attribute is interpreted only when need_schedule=1 on <term>Ascend 950PR&950DT products</term>: false waits for all sessions of the current micro batch to be ready; true scans micro batches cyclically and processes a micro batch as soon as a ready session is found for the first time.</td>
+      <td>The default is false, with values false/true. This attribute is interpreted only when need_schedule=1: false waits for all sessions of the current micro batch to be ready; true scans micro batches cyclically and processes a micro batch as soon as a ready session is found for the first time.</td>
       <td>BOOL</td>
       <td>-</td>
     </tr>
     <tr>
       <td>y</td>
       <td>Output</td>
-      <td>Reordered token hidden states, stored contiguously after being sorted by expert ID. The logical shape is [Y, H]. The data type is determined by token_dtype: 0 is FP16, 1 is BF16, and 2 is INT8; <term>Ascend 950PR&950DT products</term> additionally support 3 as FLOAT8_E5M2, 4 as FLOAT8_E4M3FN, and 5 as FLOAT4_E2M1.</td>
-      <td>FP16, BF16, INT8; <term>Ascend 950PR&950DT products</term> additionally support FLOAT8_E5M2, FLOAT8_E4M3FN, and FLOAT4_E2M1</td>
+      <td>Reordered token hidden states, stored contiguously after being sorted by expert ID. The logical shape is [Y, H]. The data type is determined by token_dtype: 0 is FP16, 1 is BF16, 2 is INT8, 3 is FLOAT8_E5M2, 4 is FLOAT8_E4M3FN, and 5 is FLOAT4_E2M1.</td>
+      <td>FP16, BF16, INT8, FLOAT8_E5M2, FLOAT8_E4M3FN, FLOAT4_E2M1</td>
       <td>ND</td>
     </tr>
     <tr>
       <td>group_list</td>
       <td>Output</td>
-      <td>Number of tokens of each non-empty expert, with shape [expert_num, 2]. Stored compactly in ascending order of expert ID, with each row being [expert_id, expert_token_num]. On <term>Atlas A2 products</term> and <term>Atlas A3 products</term>, [0, 0] is written only in the first unused row as the terminator; the contents of rows after the terminator are undefined and callers must not rely on them. If all experts are non-empty (the number of non-empty experts equals expert_num), all rows are valid and no terminator is written; callers must not read more than expert_num rows. On <term>Ascend 950PR&950DT products</term>, all unused rows are filled with [0, 0].</td>
+      <td>Number of tokens of each non-empty expert, with shape [expert_num, 2]. Stored compactly in ascending order of expert ID, with each row being [expert_id, expert_token_num]. For unused-row filling rules, see "Constraints".</td>
       <td>INT64</td>
       <td>ND</td>
     </tr>
@@ -137,8 +138,8 @@ English | [简体中文](./README.md)
     <tr>
       <td>dynamic_scale</td>
       <td>Output</td>
-      <td>Scale values reordered together with tokens. When token_dtype=2, the value is FP32 with shape [Y]; on <term>Ascend 950PR&950DT products</term>, when token_dtype is 3, 4, or 5, the value is FLOAT8_E8M0 with shape [Y, ceil(H/32)]. When token_dtype is 0 or 1, this output contains no valid data.</td>
-      <td>FP32; <term>Ascend 950PR&950DT products</term> additionally support FLOAT8_E8M0</td>
+      <td>Scale values reordered together with tokens. When token_dtype=2, the value is FP32 with shape [Y]; when token_dtype is 3, 4, or 5, the value is FLOAT8_E8M0 with shape [Y, ceil(H/32)]. When token_dtype is 0 or 1, this output contains no valid data.</td>
+      <td>FP32, FLOAT8_E8M0</td>
       <td>ND</td>
     </tr>
     <tr>
@@ -159,14 +160,16 @@ English | [简体中文](./README.md)
 - The value of parameter M (number of micro batches, taken from schedule_context.common.micro_batch_num) must be ≤ 64 on <term>Atlas A2 products</term> and <term>Atlas A3 products</term>.
 - In NORM mode (`need_schedule=0`), the number of valid sessions is specified by schedule_context.ffn.out_num, whose value range is [0, session_num]: the operator processes only the data of the first out_num sessions, and when out_num is 0 the output is empty and `actual_token_num` is 0; receiving mode (`need_schedule=1`) does not use this field.
 - The upper limit of the number of output tokens is Y = A × BS × (topK+1), where A, BS, and topK+1 are the first, second, and third dimensions of max_out_shape respectively. BS has no independent hard upper limit (limited by memory).
-- On <term>Ascend 950PR&950DT products</term>, indices and counts use int32, enforced at the tiling stage: Y = A × BS × (topK+1) ≤ 2147483647; receiving mode (`need_schedule=1`) additionally enforces A × ⌈BS × (topK+1) / 8⌉ × 8 ≤ 2147483647.
-- On <term>Ascend 950PR&950DT products</term>, output shapes must match the shapes declared in the "Parameter Description" table; mismatches are rejected at the tiling stage. For other products, refer to the corresponding implementations.
+- On <term>Ascend 950PR&950DT products</term> and <term>Ascend 960DT products</term>, indices and counts use int32, enforced at the tiling stage: Y = A × BS × (topK+1) ≤ 2147483647; receiving mode (`need_schedule=1`) additionally enforces A × ⌈BS × (topK+1) / 8⌉ × 8 ≤ 2147483647.
+- On <term>Ascend 950PR&950DT products</term> and <term>Ascend 960DT products</term>, output shapes must match the shapes declared in the "Parameter Description" table; mismatches are rejected at the tiling stage. For other products, refer to the corresponding implementations.
 - The precision standard is binary consistency (a non-computation operator: integer index sorting plus byte-for-byte data movement, with no floating-point operations).
 - Only the first `actual_token_num` rows of `y`, the index outputs, and the valid `dynamic_scale` are guaranteed to be valid. The remaining capacity does not participate in result comparison.
-- On <term>Atlas A2 products</term> and <term>Atlas A3 products</term>, `group_list` writes `[0, 0]` only in the first unused row as the terminator. The contents of rows after the terminator are undefined and callers must not rely on them. If all experts are non-empty (the number of non-empty experts equals expert_num), all rows are valid and no terminator is written; callers must not read more than expert_num rows. On <term>Ascend 950PR&950DT products</term>, all unused rows are filled with `[0, 0]`.
-- On <term>Ascend 950PR&950DT products</term>, `token_dtype=3, 4, 5` all support `need_schedule=0, 1`. Every 32 logical hidden state elements correspond to one E8M0 scale, and a tail with fewer than 32 elements still occupies one scale. All scales immediately follow the entire row of token data.
-- On <term>Ascend 950PR&950DT products</term>, let S=ceil(H/32). The valid data of an FP8 row is the `H`-byte token plus the `S`-byte scale, and that of an FP4 row is the `H/2`-byte token plus the `S`-byte scale. FP4 requires H to be an even number. The low nibble of each byte stores the preceding element, and the high nibble stores the following element. `attn_to_ffn_token_size` records the byte stride of the source row, which may include row-end padding.
-- Asynchronous receiving on <term>Ascend 950PR&950DT products</term> (`need_schedule=1, sync_flag=true`) requires `layer_num>0` and `layer_num` to divide `expert_num`. Cross-layer expert IDs are generated as `layer_id * (expert_num / layer_num) + expert_id` for sorting, token reordering, and `group_list` statistics; expert_id must be less than expert_num / layer_num, and tokens out of range are treated as invalid and are not counted in actual_token_num. Synchronous receiving and NORM still use the original expert IDs.
+- On <term>Atlas A2 products</term> and <term>Atlas A3 products</term>, `group_list` writes `[0, 0]` only in the first unused row as the terminator. The contents of rows after the terminator are undefined and callers must not rely on them. If all experts are non-empty (the number of non-empty experts equals expert_num), all rows are valid and no terminator is written; callers must not read more than expert_num rows. On <term>Ascend 950PR&950DT products</term> and <term>Ascend 960DT products</term>, all unused rows are filled with `[0, 0]`.
+- On <term>Ascend 950PR&950DT products</term> and <term>Ascend 960DT products</term>, the `token_dtype` value range is [0, 5]; for other supported products, the `token_dtype` value range is [0, 2].
+- On <term>Ascend 950PR&950DT products</term> and <term>Ascend 960DT products</term>, `token_dtype=3, 4, 5` all support `need_schedule=0, 1`. Every 32 logical hidden state elements correspond to one E8M0 scale, and a tail with fewer than 32 elements still occupies one scale. All scales immediately follow the entire row of token data.
+- `sync_flag` is supported only on <term>Ascend 950PR&950DT products</term> and <term>Ascend 960DT products</term>; other products do not interpret this attribute.
+- On <term>Ascend 950PR&950DT products</term> and <term>Ascend 960DT products</term>, let S=ceil(H/32). The valid data of an FP8 row is the `H`-byte token plus the `S`-byte scale, and that of an FP4 row is the `H/2`-byte token plus the `S`-byte scale. FP4 requires H to be an even number. The low nibble of each byte stores the preceding element, and the high nibble stores the following element. `attn_to_ffn_token_size` records the byte stride of the source row, which may include row-end padding.
+- Asynchronous receiving on <term>Ascend 950PR&950DT products</term> and <term>Ascend 960DT products</term> (`need_schedule=1, sync_flag=true`) requires `layer_num>0` and `layer_num` to divide `expert_num`. Cross-layer expert IDs are generated as `layer_id * (expert_num / layer_num) + expert_id` for sorting, token reordering, and `group_list` statistics; expert_id must be less than expert_num / layer_num, and tokens out of range are treated as invalid and are not counted in actual_token_num. Synchronous receiving and NORM still use the original expert IDs.
 
 ## Invocation Instructions
 
