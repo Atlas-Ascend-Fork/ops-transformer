@@ -266,7 +266,8 @@ def block_attn_res_prepare(
         ``[S, T, D]``, ``[S, T]``, and ``[S, T]`` respectively. All outputs are
         newly allocated, contiguous FP32 tensors on the input device.
     """
-    _check_inputs(block_res, valid_blocks, pseudo_query, eps)
+    # Meta and the NPU bridge validate tensor metadata. Tensor-capturing
+    # torch._check messages here would break Dynamo fullgraph capture.
     return torch.ops.cann_ops_transformer.block_attn_res_prepare(
         block_res,
         valid_blocks,

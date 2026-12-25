@@ -50,7 +50,7 @@
   O_{s,t,d}=\sum_{n=0}^{N_v-1}E_{s,t,n}V_{t,n,d}
   $$
 
-  - $T$, $N$, $S$, and $D$ are the token count, historical block capacity, target slot count, and hidden dimension. The corresponding indices are $t\in[0,T)$, $n\in[0,N_v)$, $s\in[0,S)$, and $d\in[0,D)$.
+  - $T$, $N$, $S$, and $D$ are the token count, historical block capacity, target slot count, and hidden dimension. The corresponding indices are $t\in[0,T)$, $n\in[0,N_v)$, $s\in[0,S)$, and $d\in[0,D)$. $V_{t,n}$ and $Q_s$ are vectors of length $D$.
   - RMSNorm uses an all-ones scale vector. The scoring scale can be multiplied elementwise into the original query in advance to form $Q$.
   - $O$, $M$, and $L$ correspond to `numerator`, `logit_max`, and `exp_sum`. The weighted numerator $O$ has not been divided by $L$.
 
@@ -81,7 +81,7 @@ cann_ops_transformer.block_attn_res_prepare(
 
 | Parameter | Type | Required/Optional | Description | Data Type | Dimensions (Shape) |
 | --- | --- | --- | --- | --- | --- |
-| block_res | Tensor | Required | Historical residual block, corresponding to $V$ in the formula. Data format: ND. $T$ is the number of tokens, $N$ is the number of historical residual blocks that can be stored, and $D$ is the hidden feature dimension. | torch.bfloat16, torch.float32 | [T, N, D] |
+| block_res | Tensor | Required | Historical residual block, corresponding to $V$ in the formula. Data format: ND. BF16 inputs are converted to FLOAT32 for computation. | torch.bfloat16, torch.float32 | [T, N, D] |
 | valid_blocks | Tensor | Required | Historical residual block count in ND format. Zero denotes an empty history. Clipping the count to $N$ gives $N_v$. | torch.uint64 | [1] |
 | pseudo_query | Tensor | Required | Pseudo Query, corresponding to $Q$ in the formula. Each target slot corresponds to one Query vector, and the last dimension must be the same as the last dimension of `block_res`. Data format: ND. | torch.float32 | [S, D] |
 | eps | float | Optional | Stability term $\epsilon$ for RMS normalization, converted to FLOAT32 after range validation. Must be finite and in `[FLT_MIN, FLT_MAX]` (approximately `[1.1754943508222875e-38, 3.4028234663852886e+38]`); subnormal values are not supported. The default value is `1.0e-6`. | float64 | - |
@@ -99,14 +99,15 @@ Returns `(numerator, logit_max, exp_sum)`. All three tensors are newly allocated
 ## Constraints
 
 - Supports forward computation in training and inference.
-- This API supports the single-operator call mode, but TorchAir graph mode calls are not yet supported.
+- This API supports single-operator and ACLGraph mode execution. TorchAir graph mode is currently unsupported.
 - Shape requirements: `T >= 0`, `S >= 0`, `1 <= N <= 64`, `1 <= D <= 8192`.
 - For non-empty computation (`T > 0` and `S > 0`), `T` and `S` must not exceed `4294967295` (`UINT32_MAX`), and `T * S` must not exceed `9223372036854775807` (`INT64_MAX`).
 - All input tensors must be on the same device.
 - `block_res.shape[2]` must be equal to `pseudo_query.shape[1]`.
 - All input and output tensors must be contiguous.
-- If `T == 0` or `S == 0`, the operator validates the arguments and infers the shapes, then returns empty outputs without launching the computation kernel. The `eps` range still applies.
+- If `T == 0` or `S == 0`, the operator validates the arguments and infers the shapes, then returns empty outputs without launching the computation kernel. The size limits for non-empty inputs do not apply in this case. The `eps` range and all other input checks still apply.
 - If `block_res` or `pseudo_query` contains `NaN` or `Inf`, or FP32 squaring, multiplication, or accumulation overflows, the result may contain `NaN` or `Inf`.
+- `eps` must be of type `float`. Passing a tensor may trigger implicit scalar extraction and interfere with full graph capture.
 
 ## Deterministic/Batch Consistency
 
@@ -156,6 +157,20 @@ Returns `(numerator, logit_max, exp_sum)`. All three tensors are newly allocated
   print("numerator:", numerator)
   print("logit_max:", logit_max)
   print("exp_sum:", exp_sum)
+  ```
+
+- ACLGraph with the inputs from the preceding example
+
+  ```python
+  compiled_prepare = torch.compile(
+      cann_ops_transformer.block_attn_res_prepare,
+      backend="npugraph_ex",
+      fullgraph=True,
+      dynamic=False,
+      options={"static_kernel_compile": True},
+  )
+  numerator, logit_max, exp_sum = compiled_prepare(block_res, valid_blocks, pseudo_query)
+  torch_npu.npu.synchronize()
   ```
 
 - TorchAir graph mode call: currently not supported.

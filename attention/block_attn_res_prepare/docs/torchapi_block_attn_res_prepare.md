@@ -99,7 +99,7 @@ cann_ops_transformer.block_attn_res_prepare(
 ## 约束说明
 
 - 该接口支持训练中的前向计算和推理。
-- 该接口支持单算子模式调用，暂不支持TorchAir图模式调用。
+- 该接口支持单算子模式和ACLGraph模式调用，暂不支持TorchAir图模式。
 - shape要求：`T >= 0`，`S >= 0`，`1 <= N <= 64`，`1 <= D <= 8192`。
 - 非空计算（`T > 0`且`S > 0`）时，`T`和`S`不能超过`4294967295`（`UINT32_MAX`），`T * S`不能超过`9223372036854775807`（`INT64_MAX`）。
 - `block_res.shape[2]`必须等于`pseudo_query.shape[1]`。
@@ -107,6 +107,7 @@ cann_ops_transformer.block_attn_res_prepare(
 - 所有输入Tensor必须位于同一设备。
 - `T == 0`或`S == 0`时，在参数校验和形状推导通过后返回对应shape的空输出，不发起AI Core计算；上述非空计算的上限不适用于该路径，`eps`有效范围及其他接口校验仍适用。
 - `block_res`或`pseudo_query`含`NaN`、`Inf`，或FP32平方、乘法及累加发生溢出时，结果可能包含`NaN`或`Inf`。
+- `eps`须为`float`类型，传入Tensor可能导致隐式标量提取，影响全图捕获。
 
 ## 确定性/Batch一致性
 
@@ -156,6 +157,20 @@ cann_ops_transformer.block_attn_res_prepare(
   print("numerator:", numerator)
   print("logit_max:", logit_max)
   print("exp_sum:", exp_sum)
+  ```
+
+- ACLGraph调用示例，复用上例中的输入
+
+  ```python
+  compiled_prepare = torch.compile(
+      cann_ops_transformer.block_attn_res_prepare,
+      backend="npugraph_ex",
+      fullgraph=True,
+      dynamic=False,
+      options={"static_kernel_compile": True},
+  )
+  numerator, logit_max, exp_sum = compiled_prepare(block_res, valid_blocks, pseudo_query)
+  torch_npu.npu.synchronize()
   ```
 
 - TorchAir图模式调用：暂不支持。
