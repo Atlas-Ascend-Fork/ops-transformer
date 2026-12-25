@@ -293,6 +293,22 @@ static ge::graphStatus CheckCoreRatio(gert::TilingContext* context)
     return ge::GRAPH_SUCCESS;
 }
 
+// TeamBarrier 跨卡软同步要求至少 rankSize 个 AIV 核参与
+static ge::graphStatus CheckAivNumForRankSize(gert::TilingContext* context, uint32_t rankSize)
+{
+    const char* nodeName = context->GetNodeName();
+    fe::PlatFormInfos* platformInfoPtr = context->GetPlatformInfo();
+    OP_TILING_CHECK(platformInfoPtr == nullptr, OP_LOGE(nodeName, "failed to get platform info for rank_size check."),
+                    return ge::GRAPH_FAILED);
+    const uint32_t aivNum = platform_ascendc::PlatformAscendC(platformInfoPtr).GetCoreNumAiv();
+    OP_TILING_CHECK(
+        aivNum < rankSize,
+        OP_LOGE(nodeName, "AIV core count must be >= rank_size for TeamBarrier, but got aivNum=%u, rankSize=%u.",
+                aivNum, rankSize),
+        return ge::GRAPH_FAILED);
+    return ge::GRAPH_SUCCESS;
+}
+
 // 固定语义 attr 的契约校验：reduce_op 仅支持 "sum"（ReduceScatter 求和归约）；
 // is_trans_a 仅支持 false（A 恒为 [M,K] 非转置）；y_dtype（可选）须与 y 输出
 // desc 的实际 dtype 一致——dtype 路由以 y 输出为准，attr 仅作显式声明。
@@ -621,6 +637,8 @@ static ge::graphStatus SetTilingData(gert::TilingContext* context, QuantMatmulTi
     OP_TILING_CHECK(rankSize != 2U && rankSize != 4U && rankSize != 8U,
                     OP_LOGE_FOR_INVALID_VALUE(nodeName, "rank_size", std::to_string(rankSize).c_str(), "2, 4 or 8"),
                     return ge::GRAPH_FAILED);
+    OP_TILING_CHECK(CheckAivNumForRankSize(context, rankSize) != ge::GRAPH_SUCCESS,
+                    OP_LOGE(nodeName, "check aiv count for rank_size failed."), return ge::GRAPH_FAILED);
 
     // transB 由 attr is_trans_b 决定（与 x2 format 正交，对应 kernel 侧 TRANSB 模板参数）：
     //   转置 DN/ZN → true（B [N,K]）；非转置 ND/NZ → false（B [K,N]）
