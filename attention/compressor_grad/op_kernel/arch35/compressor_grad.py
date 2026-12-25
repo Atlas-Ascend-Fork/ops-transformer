@@ -204,7 +204,7 @@ def _vf_scatter_backward(
                 vreg_c = vf.sub(vreg_t, vreg_w, mask)
                 vreg_c = vf.sub(vreg_c, vreg_y, mask)
                 vreg_w = vf.move(vreg_t, mask)
-                vreg_wcomp = vf.add(vreg_c, vreg_p_lo, mask)
+                vreg_wcomp = vf.sub(vreg_c, vreg_p_lo, mask)
 
             vf.mem_bar(mode=pl.MemBarMode.VST_VLD)
             # ── 第二轮：d_score = sm * (dC*s + dC*e)，(kv-w) → Knuth TwoSum 精确对 (s,e) ──
@@ -212,13 +212,14 @@ def _vf_scatter_backward(
                 offset = sc_offset + t_idx * d_deal_size + d_offset
                 vreg_softmax_score = vf.load_align(softmax_score_tile, offset)
                 vreg_kv = vf.load_align(kv_tile, offset)
-                # TwoSum 精确分解 kv − w = s + e
+                # TwoSum 精确分解 kv − (w - wcomp) = s + e + wcomp
                 vreg_s = vf.sub(vreg_kv, vreg_w, mask)  # s = fl(kv − w)
                 vreg_z = vf.sub(vreg_s, vreg_kv, mask)  # z = fl(s − kv)
                 vreg_a = vf.sub(vreg_s, vreg_z, mask)  # a = fl(s − z)
                 vreg_b = vf.sub(vreg_kv, vreg_a, mask)  # b = fl(kv − a)
                 vreg_c = vf.add(vreg_w, vreg_z, mask)  # c = fl(w + z)
                 vreg_e = vf.sub(vreg_b, vreg_c, mask)  # e = fl(b − c) 补偿项
+                vreg_e = vf.add(vreg_e, vreg_wcomp, mask)  # 并入 w 补偿残差
                 # d_score = sm * (dC*s + dC*e)（两项乘积分别舍入，保留低半）
                 vreg_p1 = vf.mul(vreg_d_cmp_kv, vreg_s, mask)
                 vreg_p2 = vf.mul(vreg_d_cmp_kv, vreg_e, mask)
