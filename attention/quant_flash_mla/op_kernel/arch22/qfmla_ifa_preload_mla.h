@@ -72,10 +72,11 @@ struct TransposeInfo {
 };
 } // namespace
 
-template <typename IFAT, const bool METADATA_MODE_FLAG = false>
+template <typename IFAT, const bool METADATA_MODE_FLAG = false, const bool HAS_ATTEN_MASK_FLAG = true>
 class IncreFlashAttentionAttenPreloadMla {
 public:
     static constexpr bool METADATA_MODE = METADATA_MODE_FLAG;
+    static constexpr bool ATTEN_MASK_ENABLE = HAS_ATTEN_MASK_FLAG;
     __aicore__ inline IncreFlashAttentionAttenPreloadMla(){};
     __aicore__ inline void Init(__gm__ uint8_t* query, __gm__ uint8_t* key, __gm__ uint8_t* value,
                                 __gm__ uint8_t* pseShift, __gm__ uint8_t* attenMask, __gm__ uint8_t* actualSeqLengthsQ,
@@ -345,7 +346,6 @@ protected:
     bool softmaxLseFlag = false;
 
     // attention mask
-    bool attenMaskFlag = false;
     uint32_t attenMaskSizeAlign = 0U;
     uint32_t sparseMode = 3U;
 
@@ -416,7 +416,6 @@ protected:
     GlobalTensor<int32_t> metadataGm_;
     bool metaBalanceMode_ = false;
     bool metaSplitKVFlag_ = false;
-    bool metaHeadRead_ = false;
     // blockDim 恒为 aicNum, metadata 的 usedCoreNum 可能更小; 空跑核提前退出, 只保留 SyncAll
     bool idleCore_ = false;
     uint32_t metaFdMode_ = 0U;
@@ -629,8 +628,9 @@ protected:
     __aicore__ inline uint64_t CalcAccumOffset(uint32_t bIdx, uint32_t s1Idx);
 };
 
-template <typename IFAT, const bool METADATA_MODE_FLAG>
-__aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG>::InitTilingData()
+template <typename IFAT, const bool METADATA_MODE_FLAG, const bool HAS_ATTEN_MASK_FLAG>
+__aicore__ inline void
+IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG, HAS_ATTEN_MASK_FLAG>::InitTilingData()
 {
     singleProcessSInnerSize = tilingData->increFlashAttentionSingleCoreParams.singleProcessSInnerSize;
     usedCoreNum = tilingData->increFlashAttentionSingleCoreParams.usedCoreNum;
@@ -658,7 +658,6 @@ __aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FL
     s1Outer = (qSeqSize + s1SizeSub - 1) / s1SizeSub;
     s1SizeTail = qSeqSize - (s1Outer - 1) * s1SizeSub;
 
-    attenMaskFlag = (tilingData->baseParams.attenMaskFlag != 0) ? true : false;
     attenMaskSize = tilingData->baseParams.attenMaskSize;
     sparseMode = tilingData->baseParams.sparseMode;
 
@@ -684,7 +683,6 @@ __aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FL
         tilingData->baseParams.nNumOfQInOneGroup * tilingData->increFlashAttentionSingleCoreParams.s1SplitSize;
 
     if constexpr (METADATA_MODE) {
-        ReadArch22MetaHead();
         singleProcessSInnerSize = metaHead_.sInnerSize;
         usedCoreNum = metaHead_.usedCoreNum;
         splitKVNum = metaHead_.kvSplitPart;
@@ -703,13 +701,10 @@ __aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FL
 
 #define QMAX_UB_SIZE (BUFFER_SIZE_BYTE_4K + BUFFER_SIZE_BYTE_256B)
 
-template <typename IFAT, const bool METADATA_MODE_FLAG>
-__aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG>::ReadArch22MetaHead()
+template <typename IFAT, const bool METADATA_MODE_FLAG, const bool HAS_ATTEN_MASK_FLAG>
+__aicore__ inline void
+IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG, HAS_ATTEN_MASK_FLAG>::ReadArch22MetaHead()
 {
-    if (metaHeadRead_) {
-        return;
-    }
-    metaHeadRead_ = true;
     using namespace qfmla_arch22;
     // 头部 16 字(64B)一次性搬到栈上再解析：原先逐字段 GetValue 是 13 次串行标量 GM 读，
     // 每个 block 都要执行一遍，实测在主算子耗时里占 10us 以上。
@@ -742,24 +737,29 @@ __aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FL
     const uint32_t fdRecordNum =
         (metaHead_.fdRecordNum < ARCH22_MAX_FD_RECORDS) ? metaHead_.fdRecordNum : ARCH22_MAX_FD_RECORDS;
     const uint32_t fdBase = ARCH22_HEAD_SIZE + metaHead_.faRecordNum * ARCH22_FA_RECORD_SIZE;
-    for (uint32_t i = 0U; i < fdRecordNum; i++) {
-        const uint32_t rec = fdBase + i * ARCH22_FD_RECORD_SIZE;
-        uint32_t recBuf[ARCH22_FD_RECORD_SIZE];
+    // 试验C3: FD 记录仅 AIV 计算核需要读取(AIC/idle 核不读), 且每条只需前 16B(前 3 个字段)
+    if ASCEND_IS_AIV {
+        if (aiCoreIdx < metaHead_.usedCoreNum) {
+            for (uint32_t i = 0U; i < fdRecordNum; i++) {
+                const uint32_t rec = fdBase + i * ARCH22_FD_RECORD_SIZE;
+                uint32_t recBuf[4];
 #ifdef ASCENDC_CPU_DEBUG
-        for (uint32_t j = 0U; j < ARCH22_FD_RECORD_SIZE; j++) {
-            recBuf[j] = metadataGm_.GetValue(rec + j);
-        }
+                for (uint32_t j = 0U; j < 4U; j++) {
+                    recBuf[j] = metadataGm_.GetValue(rec + j);
+                }
 #else
-        copy_data_align64((uint8_t*)recBuf, (__gm__ uint8_t*)(metadataGm_.GetPhyAddr() + rec), sizeof(recBuf));
+                copy_data_align64((uint8_t*)recBuf, (__gm__ uint8_t*)(metadataGm_.GetPhyAddr() + rec), sizeof(recBuf));
 #endif
-        metaFdBArr_[i] = recBuf[ARCH22_FD_B_IDX];
-        metaFdS1Arr_[i] = recBuf[ARCH22_FD_S1_IDX];
-        metaFdKvSplitArr_[i] = recBuf[ARCH22_FD_KV_SPLIT_NUM];
+                metaFdBArr_[i] = recBuf[ARCH22_FD_B_IDX];
+                metaFdS1Arr_[i] = recBuf[ARCH22_FD_S1_IDX];
+                metaFdKvSplitArr_[i] = recBuf[ARCH22_FD_KV_SPLIT_NUM];
+            }
+        }
     }
 }
 
-template <typename IFAT, const bool METADATA_MODE_FLAG>
-__aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG>::InitBuffers()
+template <typename IFAT, const bool METADATA_MODE_FLAG, const bool HAS_ATTEN_MASK_FLAG>
+__aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG, HAS_ATTEN_MASK_FLAG>::InitBuffers()
 {
     if ASCEND_IS_AIV {
         // queue
@@ -804,8 +804,9 @@ __aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FL
     }
 }
 
-template <typename IFAT, const bool METADATA_MODE_FLAG>
-__aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG>::InitActualSeqLen(
+template <typename IFAT, const bool METADATA_MODE_FLAG, const bool HAS_ATTEN_MASK_FLAG>
+__aicore__ inline void
+IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG, HAS_ATTEN_MASK_FLAG>::InitActualSeqLen(
     __gm__ uint8_t* actualSeqLengthsQ, __gm__ uint8_t* actualSeqLengths)
 {
     actualLenQDims = tilingData->baseParams.actualLenQDims;
@@ -821,9 +822,10 @@ __aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FL
     }
 }
 
-template <typename IFAT, const bool METADATA_MODE_FLAG>
-__aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG>::InitAllZeroOutput(uint32_t bIdx,
-                                                                                                       uint32_t n2Idx)
+template <typename IFAT, const bool METADATA_MODE_FLAG, const bool HAS_ATTEN_MASK_FLAG>
+__aicore__ inline void
+IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG, HAS_ATTEN_MASK_FLAG>::InitAllZeroOutput(uint32_t bIdx,
+                                                                                                     uint32_t n2Idx)
 {
     if (outputLayout == LAYOUT::TND) {
         uint32_t tSize = actualSeqLengthsGmQ.GetValue(batchSize - 1);
@@ -865,8 +867,9 @@ __aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FL
     }
 }
 
-template <typename IFAT, const bool METADATA_MODE_FLAG>
-__aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG>::InitSoftmaxLseAllInfOutput(
+template <typename IFAT, const bool METADATA_MODE_FLAG, const bool HAS_ATTEN_MASK_FLAG>
+__aicore__ inline void
+IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG, HAS_ATTEN_MASK_FLAG>::InitSoftmaxLseAllInfOutput(
     uint32_t bIdx, uint32_t n2Idx)
 {
     if constexpr (LAYOUT_T == LAYOUT::TND) {
@@ -879,8 +882,9 @@ __aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FL
     }
 }
 
-template <typename IFAT, const bool METADATA_MODE_FLAG>
-__aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG>::InitOutputSingleCore()
+template <typename IFAT, const bool METADATA_MODE_FLAG, const bool HAS_ATTEN_MASK_FLAG>
+__aicore__ inline void
+IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG, HAS_ATTEN_MASK_FLAG>::InitOutputSingleCore()
 {
     if (usedCoreNum != 0) {
         uint32_t initOutputEventId = 0U;
@@ -919,9 +923,10 @@ __aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FL
     }
 }
 
-template <typename IFAT, const bool METADATA_MODE_FLAG>
-__aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG>::GetActualSeqLen(uint32_t bIdx,
-                                                                                                     uint32_t s1Idx)
+template <typename IFAT, const bool METADATA_MODE_FLAG, const bool HAS_ATTEN_MASK_FLAG>
+__aicore__ inline void
+IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG, HAS_ATTEN_MASK_FLAG>::GetActualSeqLen(uint32_t bIdx,
+                                                                                                   uint32_t s1Idx)
 {
     if (actualLenDims == 0) {
         curActualSeqLen = kvSeqSize;
@@ -953,8 +958,9 @@ __aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FL
     }
 }
 
-template <typename IFAT, const bool METADATA_MODE_FLAG>
-__aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG>::GetBN2Gid(const uint32_t bn2gIdx)
+template <typename IFAT, const bool METADATA_MODE_FLAG, const bool HAS_ATTEN_MASK_FLAG>
+__aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG, HAS_ATTEN_MASK_FLAG>::GetBN2Gid(
+    const uint32_t bn2gIdx)
 {
     if constexpr (METADATA_MODE) {
         if (metaSplitKVFlag_) {
@@ -988,9 +994,10 @@ __aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FL
     }
 }
 
-template <typename IFAT, const bool METADATA_MODE_FLAG>
-__aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG>::DealActSeqLenIsZero(uint32_t bIdx,
-                                                                                                         uint32_t n2Idx)
+template <typename IFAT, const bool METADATA_MODE_FLAG, const bool HAS_ATTEN_MASK_FLAG>
+__aicore__ inline void
+IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG, HAS_ATTEN_MASK_FLAG>::DealActSeqLenIsZero(uint32_t bIdx,
+                                                                                                       uint32_t n2Idx)
 {
     if ASCEND_IS_AIV {
         InitAllZeroOutput(bIdx, n2Idx);
@@ -1000,8 +1007,9 @@ __aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FL
     }
 }
 
-template <typename IFAT, const bool METADATA_MODE_FLAG>
-__aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG>::UpdateInnerLoopCond()
+template <typename IFAT, const bool METADATA_MODE_FLAG, const bool HAS_ATTEN_MASK_FLAG>
+__aicore__ inline void
+IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG, HAS_ATTEN_MASK_FLAG>::UpdateInnerLoopCond()
 {
     if ((curActualSeqLen == 0) || (actS1Size == 0)) {
         curActSeqLenIsZero = true;
@@ -1066,9 +1074,9 @@ __aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FL
     }
 }
 
-template <typename IFAT, const bool METADATA_MODE_FLAG>
-__aicore__ inline uint64_t IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG>::SeqLenFromTensorList(
-    uint32_t bIndex)
+template <typename IFAT, const bool METADATA_MODE_FLAG, const bool HAS_ATTEN_MASK_FLAG>
+__aicore__ inline uint64_t
+IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG, HAS_ATTEN_MASK_FLAG>::SeqLenFromTensorList(uint32_t bIndex)
 {
     uint64_t dimInfo[4]; // this mem is used to set shapeinfo, BSH(3) or BNSD(4)
     AscendC::TensorDesc<__gm__ uint8_t> keyTensorDesc;
@@ -1082,8 +1090,8 @@ __aicore__ inline uint64_t IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MOD
     }
 }
 
-template <typename IFAT, const bool METADATA_MODE_FLAG>
-__aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG>::Init(
+template <typename IFAT, const bool METADATA_MODE_FLAG, const bool HAS_ATTEN_MASK_FLAG>
+__aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG, HAS_ATTEN_MASK_FLAG>::Init(
     __gm__ uint8_t* query, __gm__ uint8_t* key, __gm__ uint8_t* value, __gm__ uint8_t* pseShift,
     __gm__ uint8_t* attenMask, __gm__ uint8_t* actualSeqLengthsQ, __gm__ uint8_t* actualSeqLengths,
     __gm__ uint8_t* blockTable, __gm__ uint8_t* kvPaddingSize, __gm__ uint8_t* queryRope, __gm__ uint8_t* keyRope,
@@ -1143,7 +1151,7 @@ __aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FL
         InitBuffers();
     }
 
-    if (attenMaskFlag) {
+    if constexpr (ATTEN_MASK_ENABLE) {
         attenMaskBoolGm.SetGlobalBuffer((__gm__ bool*)attenMask);
     }
 
@@ -1268,8 +1276,9 @@ __aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FL
     }
 }
 
-template <typename IFAT, const bool METADATA_MODE_FLAG>
-__aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG>::InitKeyGm(uint32_t bIdx)
+template <typename IFAT, const bool METADATA_MODE_FLAG, const bool HAS_ATTEN_MASK_FLAG>
+__aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG, HAS_ATTEN_MASK_FLAG>::InitKeyGm(
+    uint32_t bIdx)
 {
     if constexpr (METADATA_MODE) {
         (void)bIdx;
@@ -1282,8 +1291,9 @@ __aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FL
     keyGm.SetGlobalBuffer((__gm__ KV_T*)key_);
 }
 
-template <typename IFAT, const bool METADATA_MODE_FLAG>
-__aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG>::InitValueGm(uint32_t bIdx)
+template <typename IFAT, const bool METADATA_MODE_FLAG, const bool HAS_ATTEN_MASK_FLAG>
+__aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG, HAS_ATTEN_MASK_FLAG>::InitValueGm(
+    uint32_t bIdx)
 {
     if constexpr (METADATA_MODE) {
         (void)bIdx;
@@ -1296,8 +1306,8 @@ __aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FL
     valueGm.SetGlobalBuffer((__gm__ KV_T*)value_);
 }
 
-template <typename IFAT, const bool METADATA_MODE_FLAG>
-__aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG>::InitQuant(
+template <typename IFAT, const bool METADATA_MODE_FLAG, const bool HAS_ATTEN_MASK_FLAG>
+__aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG, HAS_ATTEN_MASK_FLAG>::InitQuant(
     __gm__ uint8_t* deqScale1, __gm__ uint8_t* quantScale1, __gm__ uint8_t* deqScale2, __gm__ uint8_t* quantScale2,
     __gm__ uint8_t* quantOffset2, __gm__ uint8_t* antiquantScale, __gm__ uint8_t* antiquantOffset,
     __gm__ uint8_t* keyAntiquantScale, __gm__ uint8_t* keyAntiquantOffset, __gm__ uint8_t* valueAntiquantScale,
@@ -1315,8 +1325,8 @@ __aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FL
     }
 }
 
-template <typename IFAT, const bool METADATA_MODE_FLAG>
-__aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG>::InitAntiquant(
+template <typename IFAT, const bool METADATA_MODE_FLAG, const bool HAS_ATTEN_MASK_FLAG>
+__aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG, HAS_ATTEN_MASK_FLAG>::InitAntiquant(
     __gm__ uint8_t* antiquantScale, __gm__ uint8_t* antiquantOffset, __gm__ uint8_t* keyAntiquantScale,
     __gm__ uint8_t* keyAntiquantOffset, __gm__ uint8_t* valueAntiquantScale, __gm__ uint8_t* valueAntiquantOffset,
     __gm__ uint8_t* keyRopeAntiquantScale)
@@ -1334,8 +1344,9 @@ __aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FL
     }
 }
 
-template <typename IFAT, const bool METADATA_MODE_FLAG>
-__aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG>::InitCalcParamsEach()
+template <typename IFAT, const bool METADATA_MODE_FLAG, const bool HAS_ATTEN_MASK_FLAG>
+__aicore__ inline void
+IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG, HAS_ATTEN_MASK_FLAG>::InitCalcParamsEach()
 {
     if constexpr (METADATA_MODE) {
         const bool coreUsed = (aiCoreIdx < usedCoreNum);
@@ -1372,13 +1383,15 @@ __aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FL
                 coreStartKVSplitPos = faBuf[qfmla_arch22::ARCH22_FA_START_KV_SPLIT_POS];
             }
             tndFDCoreArrLen = metaHead_.tndFdCoreArrLen;
-            if (tmpBlockIdx < tndFDCoreArrLen) {
-                tndFDCoreInfo.bIdx = metaFdBArr_[tmpBlockIdx];
-                tndFDCoreInfo.n2Idx = 0;
-                tndFDCoreInfo.s1Idx = metaFdS1Arr_[tmpBlockIdx];
-                tndFDCoreInfo.kvSplitNum = metaFdKvSplitArr_[tmpBlockIdx];
-                for (int i = 0; i < tmpBlockIdx; i++) {
-                    tndFDCoreInfo.combineTaskPrefixSum += metaFdKvSplitArr_[i];
+            if ASCEND_IS_AIV {
+                if (tmpBlockIdx < tndFDCoreArrLen) {
+                    tndFDCoreInfo.bIdx = metaFdBArr_[tmpBlockIdx];
+                    tndFDCoreInfo.n2Idx = 0;
+                    tndFDCoreInfo.s1Idx = metaFdS1Arr_[tmpBlockIdx];
+                    tndFDCoreInfo.kvSplitNum = metaFdKvSplitArr_[tmpBlockIdx];
+                    for (int i = 0; i < tmpBlockIdx; i++) {
+                        tndFDCoreInfo.combineTaskPrefixSum += metaFdKvSplitArr_[i];
+                    }
                 }
             }
         } else {
@@ -1482,8 +1495,9 @@ __aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FL
     }
 }
 
-template <typename IFAT, const bool METADATA_MODE_FLAG>
-__aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG>::AttenMaskCopyIn(
+template <typename IFAT, const bool METADATA_MODE_FLAG, const bool HAS_ATTEN_MASK_FLAG>
+__aicore__ inline void
+IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG, HAS_ATTEN_MASK_FLAG>::AttenMaskCopyIn(
     uint64_t offset, uint32_t dealRowCount, uint32_t actualColumnCount)
 {
     LocalTensor<bool> maskUb = inputQue2.AllocTensor<bool>();
@@ -1512,8 +1526,9 @@ __aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FL
     inputQue2.template EnQue(maskUb);
 }
 
-template <typename IFAT, const bool METADATA_MODE_FLAG>
-__aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG>::AttenMaskCopyIn(
+template <typename IFAT, const bool METADATA_MODE_FLAG, const bool HAS_ATTEN_MASK_FLAG>
+__aicore__ inline void
+IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG, HAS_ATTEN_MASK_FLAG>::AttenMaskCopyIn(
     const ExtraInfoMla& info)
 {
 #define ATTENMASK_STRIDE 2048U
@@ -1552,8 +1567,9 @@ __aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FL
     inputQue2.template EnQue(maskUb);
 }
 
-template <typename IFAT, const bool METADATA_MODE_FLAG>
-__aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG>::CopyAntiquantScale(
+template <typename IFAT, const bool METADATA_MODE_FLAG, const bool HAS_ATTEN_MASK_FLAG>
+__aicore__ inline void
+IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG, HAS_ATTEN_MASK_FLAG>::CopyAntiquantScale(
     LocalTensor<T>& castUb, GlobalTensor<Q_T> srcGm, uint64_t offset)
 {
     uint32_t qTypeElementSize = BYTE_BLOCK / sizeof(Q_T);
@@ -1579,9 +1595,10 @@ __aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FL
     inputQue2.FreeTensor(inputUb);
 }
 
-template <typename IFAT, const bool METADATA_MODE_FLAG>
+template <typename IFAT, const bool METADATA_MODE_FLAG, const bool HAS_ATTEN_MASK_FLAG>
 template <typename RT>
-__aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG>::RowsCopyGmToUb(
+__aicore__ inline void
+IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG, HAS_ATTEN_MASK_FLAG>::RowsCopyGmToUb(
     const LocalTensor<RT>& dst, const GlobalTensor<RT>& src, uint32_t dealRowCount, uint32_t columnCount,
     uint32_t actualColumnCount)
 {
@@ -1593,8 +1610,8 @@ __aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FL
     DataCopy(dst, src, dataCopyParams);
 }
 
-template <typename IFAT, const bool METADATA_MODE_FLAG>
-__aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG>::AbsRowMax(
+template <typename IFAT, const bool METADATA_MODE_FLAG, const bool HAS_ATTEN_MASK_FLAG>
+__aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG, HAS_ATTEN_MASK_FLAG>::AbsRowMax(
     LocalTensor<T>& tmpAMaxRes, LocalTensor<T>& srcUb, LocalTensor<T> tmpAUb, uint32_t dealRowCount,
     uint32_t columnCount, uint32_t actualColumnCount)
 {
@@ -1606,8 +1623,9 @@ __aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FL
     Brcb(tmpAMaxRes, tmpRowMaxUb, (dealRowCount + 7) / 8, {1, 8});
 }
 
-template <typename IFAT, const bool METADATA_MODE_FLAG>
-__aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG>::AntiquantAIterExpand(
+template <typename IFAT, const bool METADATA_MODE_FLAG, const bool HAS_ATTEN_MASK_FLAG>
+__aicore__ inline void
+IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG, HAS_ATTEN_MASK_FLAG>::AntiquantAIterExpand(
     GlobalTensor<KV_T> dstGm, LocalTensor<half>& tmpA1, LocalTensor<half>& tmpA2, uint32_t calcSize, bool isFirst,
     uint64_t outOffset)
 {
@@ -1631,8 +1649,9 @@ __aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FL
     outputQue1.FreeTensor(aResOutUbI8);
 }
 
-template <typename IFAT, const bool METADATA_MODE_FLAG>
-__aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG>::AntiquantMatmulPreProcess(
+template <typename IFAT, const bool METADATA_MODE_FLAG, const bool HAS_ATTEN_MASK_FLAG>
+__aicore__ inline void
+IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG, HAS_ATTEN_MASK_FLAG>::AntiquantMatmulPreProcess(
     const ExtraInfoMla& info, GlobalTensor<KV_T> dstGm, LocalTensor<T> aMaxResUb, LocalTensor<T> srcUb,
     LocalTensor<T> tmpAFloorUb, uint32_t startRow, uint32_t dealRowCount, uint32_t columnCount,
     uint32_t actualColumnCount)
@@ -1677,8 +1696,9 @@ __aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FL
     }
 }
 
-template <typename IFAT, const bool METADATA_MODE_FLAG>
-__aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG>::AntiquantSoftmaxResPreProcess(
+template <typename IFAT, const bool METADATA_MODE_FLAG, const bool HAS_ATTEN_MASK_FLAG>
+__aicore__ inline void
+IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG, HAS_ATTEN_MASK_FLAG>::AntiquantSoftmaxResPreProcess(
     const ExtraInfoMla& info, GlobalTensor<KV_T> dstGm, LocalTensor<T> srcUb, LocalTensor<T> tmpAFloorUb,
     uint32_t startRow, uint32_t dealRowCount, uint32_t columnCount, uint32_t actualColumnCount)
 {
@@ -1706,8 +1726,9 @@ __aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FL
     }
 }
 
-template <typename IFAT, const bool METADATA_MODE_FLAG>
-__aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG>::DealQueryPreProcessBaseBlock(
+template <typename IFAT, const bool METADATA_MODE_FLAG, const bool HAS_ATTEN_MASK_FLAG>
+__aicore__ inline void
+IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG, HAS_ATTEN_MASK_FLAG>::DealQueryPreProcessBaseBlock(
     const ExtraInfoMla& info, uint32_t startRow, uint32_t dealRowCount, uint32_t columnCount,
     uint32_t actualColumnCount)
 {
@@ -1746,8 +1767,9 @@ __aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FL
                               dealRowCount, columnCount, actualColumnCount);
 }
 
-template <typename IFAT, const bool METADATA_MODE_FLAG>
-__aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG>::QueryPreProcessInner(
+template <typename IFAT, const bool METADATA_MODE_FLAG, const bool HAS_ATTEN_MASK_FLAG>
+__aicore__ inline void
+IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG, HAS_ATTEN_MASK_FLAG>::QueryPreProcessInner(
     const ExtraInfoMla& info)
 {
     if (!info.isFirstSInnerLoop) {
@@ -1784,10 +1806,9 @@ __aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FL
     }
 }
 
-template <typename IFAT, const bool METADATA_MODE_FLAG>
-__aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG>::CopyLseIn(uint32_t startRow,
-                                                                                               uint32_t dealRowCount,
-                                                                                               uint64_t baseOffset)
+template <typename IFAT, const bool METADATA_MODE_FLAG, const bool HAS_ATTEN_MASK_FLAG>
+__aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG, HAS_ATTEN_MASK_FLAG>::CopyLseIn(
+    uint32_t startRow, uint32_t dealRowCount, uint64_t baseOffset)
 {
     LocalTensor<T> lseMax = inputQue1.AllocTensor<T>();
     LocalTensor<T> lseSum = inputQue2.AllocTensor<T>();
@@ -1823,9 +1844,11 @@ __aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FL
     inputQue1.EnQue(lseMax);
 }
 
-template <typename IFAT, const bool METADATA_MODE_FLAG>
-__aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG>::CopyAccumOutIn(
-    uint32_t splitKVIndex, uint32_t startRow, uint32_t dealRowCount)
+template <typename IFAT, const bool METADATA_MODE_FLAG, const bool HAS_ATTEN_MASK_FLAG>
+__aicore__ inline void
+IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG, HAS_ATTEN_MASK_FLAG>::CopyAccumOutIn(uint32_t splitKVIndex,
+                                                                                                  uint32_t startRow,
+                                                                                                  uint32_t dealRowCount)
 {
     LocalTensor<T> accumOutLocal = inputQue1.AllocTensor<T>();
 
@@ -1862,8 +1885,9 @@ __aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FL
     inputQue1.EnQue(accumOutLocal);
 }
 
-template <typename IFAT, const bool METADATA_MODE_FLAG>
-__aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG>::ComputeScaleValue(
+template <typename IFAT, const bool METADATA_MODE_FLAG, const bool HAS_ATTEN_MASK_FLAG>
+__aicore__ inline void
+IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG, HAS_ATTEN_MASK_FLAG>::ComputeScaleValue(
     LocalTensor<T>& lseSum, LocalTensor<T>& lseMax, uint32_t startRow, uint32_t dealRowCount)
 {
     LocalTensor<T> lseMaxUb = softmaxMaxUb[0];
@@ -1917,8 +1941,9 @@ __aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FL
     }
 }
 
-template <typename IFAT, const bool METADATA_MODE_FLAG>
-__aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG>::ReduceFinalRes(
+template <typename IFAT, const bool METADATA_MODE_FLAG, const bool HAS_ATTEN_MASK_FLAG>
+__aicore__ inline void
+IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG, HAS_ATTEN_MASK_FLAG>::ReduceFinalRes(
     LocalTensor<T>& dst, LocalTensor<T>& lseLocal, uint32_t startRow, uint32_t dealRowCount, uint64_t baseOffset)
 {
     BinaryRepeatParams repeatParams;
@@ -1962,8 +1987,9 @@ __aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FL
     }
 }
 
-template <typename IFAT, const bool METADATA_MODE_FLAG>
-__aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG>::CopyFinalResOut(
+template <typename IFAT, const bool METADATA_MODE_FLAG, const bool HAS_ATTEN_MASK_FLAG>
+__aicore__ inline void
+IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG, HAS_ATTEN_MASK_FLAG>::CopyFinalResOut(
     LocalTensor<T>& accumOutLocal, uint32_t startRow, uint32_t dealRowCount)
 {
     LocalTensor<OUT_T> tmpBmm2ResCastTensor = outputQue1.AllocTensor<OUT_T>();
@@ -2002,9 +2028,9 @@ __aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FL
     outputQue1.FreeTensor(tmpBmm2ResCastTensor);
 }
 
-template <typename IFAT, const bool METADATA_MODE_FLAG>
-__aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG>::CombineSplitKVRes(
-    uint64_t baseOffset)
+template <typename IFAT, const bool METADATA_MODE_FLAG, const bool HAS_ATTEN_MASK_FLAG>
+__aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG,
+                                                          HAS_ATTEN_MASK_FLAG>::CombineSplitKVRes(uint64_t baseOffset)
 {
     if (curActualSeqLen != 0) {
         uint32_t gSplitSizeLse = BUFFER_SIZE_BYTE_16K / (BYTE_BLOCK * splitKVNum);
@@ -2037,8 +2063,9 @@ __aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FL
     }
 }
 
-template <typename IFAT, const bool METADATA_MODE_FLAG>
-__aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG>::FlashDecodeComputeND()
+template <typename IFAT, const bool METADATA_MODE_FLAG, const bool HAS_ATTEN_MASK_FLAG>
+__aicore__ inline void
+IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG, HAS_ATTEN_MASK_FLAG>::FlashDecodeComputeND()
 {
     mSizeVStart = 0;
     // 根据核id从数组把bns1Idx和份数拿出来
@@ -2081,8 +2108,9 @@ __aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FL
     }
 }
 
-template <typename IFAT, const bool METADATA_MODE_FLAG>
-__aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG>::FlashDecodeComputeUnbalance()
+template <typename IFAT, const bool METADATA_MODE_FLAG, const bool HAS_ATTEN_MASK_FLAG>
+__aicore__ inline void
+IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG, HAS_ATTEN_MASK_FLAG>::FlashDecodeComputeUnbalance()
 {
     bIdx = tmpBlockIdx / kvHeadNum;
     attenOutOffset = bIdx * kvHeadNum * gSize * headDim + n2Idx * gSize * headDim;
@@ -2107,8 +2135,9 @@ __aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FL
     CombineSplitKVRes();
 }
 
-template <typename IFAT, const bool METADATA_MODE_FLAG>
-__aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG>::FlashDecodeCompute()
+template <typename IFAT, const bool METADATA_MODE_FLAG, const bool HAS_ATTEN_MASK_FLAG>
+__aicore__ inline void
+IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG, HAS_ATTEN_MASK_FLAG>::FlashDecodeCompute()
 {
     if constexpr (METADATA_MODE) {
         if (metaBalanceMode_) {
@@ -2129,8 +2158,9 @@ __aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FL
     }
 }
 
-template <typename IFAT, const bool METADATA_MODE_FLAG>
-__aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG>::CopyLseToGmBalance(
+template <typename IFAT, const bool METADATA_MODE_FLAG, const bool HAS_ATTEN_MASK_FLAG>
+__aicore__ inline void
+IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG, HAS_ATTEN_MASK_FLAG>::CopyLseToGmBalance(
     const ExtraInfoMla& info, LocalTensor<T>& softmaxSumUb, LocalTensor<T>& softmaxMaxUb)
 {
     // workspace同步修改
@@ -2169,8 +2199,9 @@ __aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FL
     outputQue2.FreeTensor(tmp);
 }
 
-template <typename IFAT, const bool METADATA_MODE_FLAG>
-__aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG>::CopyLseToGmUnbalance(
+template <typename IFAT, const bool METADATA_MODE_FLAG, const bool HAS_ATTEN_MASK_FLAG>
+__aicore__ inline void
+IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG, HAS_ATTEN_MASK_FLAG>::CopyLseToGmUnbalance(
     const ExtraInfoMla& info, LocalTensor<T>& softmaxSumUb, LocalTensor<T>& softmaxMaxUb)
 {
     size_t size = mSizeVector * FP32_ONE_BLOCK_SIZE;
@@ -2183,8 +2214,9 @@ __aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FL
     CopyFixedUbToGm(lseMaxFdGm[offset], softmaxMaxUb, size);
 }
 
-template <typename IFAT, const bool METADATA_MODE_FLAG>
-__aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG>::ComputeLogSumExpAndCopyToGm(
+template <typename IFAT, const bool METADATA_MODE_FLAG, const bool HAS_ATTEN_MASK_FLAG>
+__aicore__ inline void
+IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG, HAS_ATTEN_MASK_FLAG>::ComputeLogSumExpAndCopyToGm(
     const ExtraInfoMla& info, LocalTensor<T>& softmaxSumUb, LocalTensor<T>& softmaxMaxUb)
 {
     if constexpr (METADATA_MODE) {
@@ -2200,8 +2232,9 @@ __aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FL
     }
 }
 
-template <typename IFAT, const bool METADATA_MODE_FLAG>
-__aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG>::AttenMaskCopyForSplitG(
+template <typename IFAT, const bool METADATA_MODE_FLAG, const bool HAS_ATTEN_MASK_FLAG>
+__aicore__ inline void
+IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG, HAS_ATTEN_MASK_FLAG>::AttenMaskCopyForSplitG(
     const ExtraInfoMla& info, LocalTensor<bool>& attenMaskUb, uint32_t startRow, uint32_t dealRowCount)
 {
     uint32_t s1StartIdx = (mSizeVStart + startRow) / info.gSize;
@@ -2277,8 +2310,9 @@ __aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FL
 }
 
 // 新增sparse9的处理
-template <typename IFAT, const bool METADATA_MODE_FLAG>
-__aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG>::AttenMaskCopyNoFull(
+template <typename IFAT, const bool METADATA_MODE_FLAG, const bool HAS_ATTEN_MASK_FLAG>
+__aicore__ inline void
+IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG, HAS_ATTEN_MASK_FLAG>::AttenMaskCopyNoFull(
     LocalTensor<bool>& attenMaskUb, const ExtraInfoMla& info, uint32_t s1StartIdx, uint32_t s1EndIdx)
 {
     uint32_t actualSeqQ = qSeqSize;
@@ -2343,8 +2377,9 @@ __aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FL
     }
 }
 
-template <typename IFAT, const bool METADATA_MODE_FLAG>
-__aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG>::AttenMaskCopyForTree(
+template <typename IFAT, const bool METADATA_MODE_FLAG, const bool HAS_ATTEN_MASK_FLAG>
+__aicore__ inline void
+IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG, HAS_ATTEN_MASK_FLAG>::AttenMaskCopyForTree(
     const ExtraInfoMla& info, LocalTensor<bool>& attenMaskUb, uint32_t startRow, uint32_t dealRowCount)
 {
     uint32_t s1StartIdx = (mSizeVStart + startRow) / info.gSize;
@@ -2414,8 +2449,9 @@ __aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FL
     attenMaskUb = attenMaskUbDst.template ReinterpretCast<bool>();
 }
 
-template <typename IFAT, const bool METADATA_MODE_FLAG>
-__aicore__ inline bool IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG>::IsSkipAttenMask(
+template <typename IFAT, const bool METADATA_MODE_FLAG, const bool HAS_ATTEN_MASK_FLAG>
+__aicore__ inline bool
+IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG, HAS_ATTEN_MASK_FLAG>::IsSkipAttenMask(
     const ExtraInfoMla& info, uint32_t startRow, uint32_t dealRowCount)
 {
     uint32_t actualSeqQ = qSeqSize;
@@ -2455,8 +2491,9 @@ __aicore__ inline bool IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FL
     return false;
 }
 
-template <typename IFAT, const bool METADATA_MODE_FLAG>
-__aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG>::ElewiseCompute(
+template <typename IFAT, const bool METADATA_MODE_FLAG, const bool HAS_ATTEN_MASK_FLAG>
+__aicore__ inline void
+IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG, HAS_ATTEN_MASK_FLAG>::ElewiseCompute(
     const ExtraInfoMla& info, LocalTensor<T>& mmResUb, TBuf<>& tmpBuf, uint32_t startRow, uint32_t dealRowCount,
     uint32_t columnCount, uint32_t actualColumnCount)
 {
@@ -2466,7 +2503,7 @@ __aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FL
         PipeBarrier<PIPE_V>();
     }
     // attenMask
-    if (attenMaskFlag == 1) {
+    if constexpr (ATTEN_MASK_ENABLE) {
         LocalTensor<bool> attenMaskUb;
         if ((qSeqSize == 1) && (LAYOUT_T != LAYOUT::TND)) {
             AttenMaskCopyIn(info.attenMaskOffset, dealRowCount, actualColumnCount);
@@ -2535,8 +2572,9 @@ __aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FL
     }
 }
 
-template <typename IFAT, const bool METADATA_MODE_FLAG>
-__aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG>::SoftmaxFlashV2Compute(
+template <typename IFAT, const bool METADATA_MODE_FLAG, const bool HAS_ATTEN_MASK_FLAG>
+__aicore__ inline void
+IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG, HAS_ATTEN_MASK_FLAG>::SoftmaxFlashV2Compute(
     const ExtraInfoMla& info, LocalTensor<T>& mmResUb, LocalTensor<uint8_t>& softmaxTmpUb, uint32_t startRow,
     uint32_t dealRowCount, uint32_t columnCount, uint32_t actualColumnCount)
 {
@@ -2721,8 +2759,9 @@ __aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FL
     }
 }
 
-template <typename IFAT, const bool METADATA_MODE_FLAG>
-__aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG>::CopyAccumOutToGmBalance(
+template <typename IFAT, const bool METADATA_MODE_FLAG, const bool HAS_ATTEN_MASK_FLAG>
+__aicore__ inline void
+IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG, HAS_ATTEN_MASK_FLAG>::CopyAccumOutToGmBalance(
     const ExtraInfoMla& info, LocalTensor<T>& bmm2ResUb, uint32_t startRow, uint32_t dealRowCount, uint32_t columnCount,
     uint32_t actualColumnCount)
 {
@@ -2746,8 +2785,9 @@ __aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FL
     outputQue1.FreeTensor(tmp);
 }
 
-template <typename IFAT, const bool METADATA_MODE_FLAG>
-__aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG>::CopyAccumOutToGmUnbalance(
+template <typename IFAT, const bool METADATA_MODE_FLAG, const bool HAS_ATTEN_MASK_FLAG>
+__aicore__ inline void
+IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG, HAS_ATTEN_MASK_FLAG>::CopyAccumOutToGmUnbalance(
     const ExtraInfoMla& info, LocalTensor<T>& bmm2ResUb, uint32_t startRow, uint32_t dealRowCount, uint32_t columnCount,
     uint32_t actualColumnCount)
 {
@@ -2770,8 +2810,9 @@ __aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FL
     outputQue1.FreeTensor(tmp);
 }
 
-template <typename IFAT, const bool METADATA_MODE_FLAG>
-__aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG>::Bmm2FDDataCopyOut(
+template <typename IFAT, const bool METADATA_MODE_FLAG, const bool HAS_ATTEN_MASK_FLAG>
+__aicore__ inline void
+IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG, HAS_ATTEN_MASK_FLAG>::Bmm2FDDataCopyOut(
     const ExtraInfoMla& info, LocalTensor<T>& bmm2ResUb, uint32_t startRow, uint32_t dealRowCount, uint32_t columnCount,
     uint32_t actualColumnCount)
 {
@@ -2789,8 +2830,9 @@ __aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FL
     }
 }
 
-template <typename IFAT, const bool METADATA_MODE_FLAG>
-__aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG>::Bmm2DataCopyOut(
+template <typename IFAT, const bool METADATA_MODE_FLAG, const bool HAS_ATTEN_MASK_FLAG>
+__aicore__ inline void
+IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG, HAS_ATTEN_MASK_FLAG>::Bmm2DataCopyOut(
     uint64_t attenOutOffset, LocalTensor<OUT_T>& attenOutUb, uint32_t startRow, uint32_t dealRowCount,
     uint32_t columnCount, uint32_t actualColumnCount)
 {
@@ -2803,8 +2845,9 @@ __aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FL
                 dataCopyParams);
 }
 
-template <typename IFAT, const bool METADATA_MODE_FLAG>
-__aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG>::Bmm2DataCopyOutNBSDGTiling(
+template <typename IFAT, const bool METADATA_MODE_FLAG, const bool HAS_ATTEN_MASK_FLAG>
+__aicore__ inline void
+IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG, HAS_ATTEN_MASK_FLAG>::Bmm2DataCopyOutNBSDGTiling(
     LocalTensor<OUT_T>& attenOutUb, const TransposeInfo& transInfo)
 {
     bool hasHeadBlock = transInfo.s1StartIdx != 0;
@@ -2863,8 +2906,9 @@ __aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FL
     }
 }
 
-template <typename IFAT, const bool METADATA_MODE_FLAG>
-__aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG>::Bmm2DataCopyOutNBSDMTiling(
+template <typename IFAT, const bool METADATA_MODE_FLAG, const bool HAS_ATTEN_MASK_FLAG>
+__aicore__ inline void
+IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG, HAS_ATTEN_MASK_FLAG>::Bmm2DataCopyOutNBSDMTiling(
     LocalTensor<OUT_T>& attenOutUb, const TransposeInfo& transInfo)
 {
     uint32_t tSize = batchSize * qSeqSize;
@@ -2914,8 +2958,9 @@ __aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FL
     }
 }
 
-template <typename IFAT, const bool METADATA_MODE_FLAG>
-__aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG>::Bmm2DataCopyOutTrans(
+template <typename IFAT, const bool METADATA_MODE_FLAG, const bool HAS_ATTEN_MASK_FLAG>
+__aicore__ inline void
+IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG, HAS_ATTEN_MASK_FLAG>::Bmm2DataCopyOutTrans(
     const ExtraInfoMla& info, LocalTensor<OUT_T>& attenOutUb, uint32_t startRow, uint32_t dealRowCount,
     uint32_t columnCount, uint32_t actualColumnCount)
 {
@@ -2953,18 +2998,22 @@ __aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FL
     return;
 }
 
-template <typename IFAT, const bool METADATA_MODE_FLAG>
+template <typename IFAT, const bool METADATA_MODE_FLAG, const bool HAS_ATTEN_MASK_FLAG>
 template <typename RT>
-__aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG>::DealInvalidRows(
+__aicore__ inline void
+IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG, HAS_ATTEN_MASK_FLAG>::DealInvalidRows(
     const ExtraInfoMla& info, LocalTensor<RT>& attenOutUb, uint32_t startRow, uint32_t dealRowCount,
     uint32_t columnCount, uint32_t actualColumnCount)
 {
+    if constexpr (!ATTEN_MASK_ENABLE) {
+        return;
+    }
     if constexpr (LAYOUT_T != LAYOUT::TND) {
-        if (!attenMaskFlag || (qSeqSize <= info.s2Size)) {
+        if (qSeqSize <= info.s2Size) {
             return;
         }
     } else {
-        if (!attenMaskFlag || (info.actS1Size <= info.s2Size)) {
+        if (info.actS1Size <= info.s2Size) {
             return;
         }
     }
@@ -3008,8 +3057,9 @@ __aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FL
     }
 }
 
-template <typename IFAT, const bool METADATA_MODE_FLAG>
-__aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG>::Bmm2ResCopyOut(
+template <typename IFAT, const bool METADATA_MODE_FLAG, const bool HAS_ATTEN_MASK_FLAG>
+__aicore__ inline void
+IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG, HAS_ATTEN_MASK_FLAG>::Bmm2ResCopyOut(
     const ExtraInfoMla& info, LocalTensor<T>& bmm2ResUb, uint32_t startRow, uint32_t dealRowCount, uint32_t columnCount,
     uint32_t actualColumnCount)
 {
@@ -3038,8 +3088,9 @@ __aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FL
     }
 }
 
-template <typename IFAT, const bool METADATA_MODE_FLAG>
-__aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG>::Bmm2CastAndCopyOut(
+template <typename IFAT, const bool METADATA_MODE_FLAG, const bool HAS_ATTEN_MASK_FLAG>
+__aicore__ inline void
+IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG, HAS_ATTEN_MASK_FLAG>::Bmm2CastAndCopyOut(
     const ExtraInfoMla& info, LocalTensor<T>& bmm2ResUb, uint32_t startRow, uint32_t dealRowCount, uint32_t columnCount,
     uint32_t actualColumnCount)
 {
@@ -3057,8 +3108,9 @@ __aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FL
     outputQue1.FreeTensor(tmpBmm2ResCastTensor);
 }
 
-template <typename IFAT, const bool METADATA_MODE_FLAG>
-__aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG>::DealBmm1ResBaseBlock(
+template <typename IFAT, const bool METADATA_MODE_FLAG, const bool HAS_ATTEN_MASK_FLAG>
+__aicore__ inline void
+IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG, HAS_ATTEN_MASK_FLAG>::DealBmm1ResBaseBlock(
     const ExtraInfoMla& info, uint32_t startRow, uint32_t dealRowCount, uint32_t columnCount,
     uint32_t actualColumnCount)
 {
@@ -3187,8 +3239,9 @@ __aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FL
     outputQue1.FreeTensor(tmpMMResCastTensor);
 }
 
-template <typename IFAT, const bool METADATA_MODE_FLAG>
-__aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG>::AntiquantMM2ResCombine(
+template <typename IFAT, const bool METADATA_MODE_FLAG, const bool HAS_ATTEN_MASK_FLAG>
+__aicore__ inline void
+IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG, HAS_ATTEN_MASK_FLAG>::AntiquantMM2ResCombine(
     const ExtraInfoMla& info, LocalTensor<MM2_OUT_T> bmmResUb, GlobalTensor<MM2_OUT_T> srcGm, uint32_t startRow,
     uint32_t dealRowCount, uint32_t columnCount, uint32_t actualColumnCount)
 {
@@ -3203,8 +3256,9 @@ __aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FL
 }
 
 // 由于S在GM上已经完成atomic，此处只需要把数据拷贝出来有fp16转成fp32
-template <typename IFAT, const bool METADATA_MODE_FLAG>
-__aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG>::AntiquantMatmulResCombine(
+template <typename IFAT, const bool METADATA_MODE_FLAG, const bool HAS_ATTEN_MASK_FLAG>
+__aicore__ inline void
+IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG, HAS_ATTEN_MASK_FLAG>::AntiquantMatmulResCombine(
     const ExtraInfoMla& info, LocalTensor<T> bmmResUb, GlobalTensor<MM1_OUT_T> srcGm, uint32_t startRow,
     uint32_t dealRowCount, uint32_t columnCount, uint32_t actualColumnCount, float scaleC)
 {
@@ -3221,8 +3275,9 @@ __aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FL
     PipeBarrier<PIPE_V>();
 }
 
-template <typename IFAT, const bool METADATA_MODE_FLAG>
-__aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG>::DealAntiqBmm1ResBaseBlock(
+template <typename IFAT, const bool METADATA_MODE_FLAG, const bool HAS_ATTEN_MASK_FLAG>
+__aicore__ inline void
+IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG, HAS_ATTEN_MASK_FLAG>::DealAntiqBmm1ResBaseBlock(
     const ExtraInfoMla& info, uint32_t startRow, uint32_t dealRowCount, uint32_t columnCount,
     uint32_t actualColumnCount)
 {
@@ -3247,8 +3302,9 @@ __aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FL
                                   actualColumnCount);
 }
 
-template <typename IFAT, const bool METADATA_MODE_FLAG>
-__aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG>::ProcessVec1Inner(
+template <typename IFAT, const bool METADATA_MODE_FLAG, const bool HAS_ATTEN_MASK_FLAG>
+__aicore__ inline void
+IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG, HAS_ATTEN_MASK_FLAG>::ProcessVec1Inner(
     const ExtraInfoMla& info)
 {
     uint32_t mSplitSize = BASE_BLOCK_MAX_ELEMENT_NUM / info.actualSingleProcessSInnerSizeAlign;
@@ -3331,8 +3387,9 @@ __aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FL
     }
 }
 
-template <typename IFAT, const bool METADATA_MODE_FLAG>
-__aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG>::SoftmaxLseCopyOut(
+template <typename IFAT, const bool METADATA_MODE_FLAG, const bool HAS_ATTEN_MASK_FLAG>
+__aicore__ inline void
+IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG, HAS_ATTEN_MASK_FLAG>::SoftmaxLseCopyOut(
     const ExtraInfoMla& info, LocalTensor<T>& lseSumUb, LocalTensor<T>& lseMaxUb, uint32_t dealRowCount)
 {
     uint64_t dealRowCountAlign = dealRowCount * FP32_ONE_BLOCK_SIZE;
@@ -3393,8 +3450,9 @@ __aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FL
     outputQue2.FreeTensor(softmaxlseUb);
 }
 
-template <typename IFAT, const bool METADATA_MODE_FLAG>
-__aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG>::ComputeSoftmaxLse(
+template <typename IFAT, const bool METADATA_MODE_FLAG, const bool HAS_ATTEN_MASK_FLAG>
+__aicore__ inline void
+IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG, HAS_ATTEN_MASK_FLAG>::ComputeSoftmaxLse(
     LocalTensor<T> softmaxlseUb, LocalTensor<T>& lseSumUb, LocalTensor<T>& lseMaxUb, uint32_t dealRowCountAlign)
 {
     Log(softmaxlseUb, lseSumUb, dealRowCountAlign);
@@ -3403,11 +3461,12 @@ __aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FL
     PipeBarrier<PIPE_V>();
 }
 
-template <typename IFAT, const bool METADATA_MODE_FLAG>
-__aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG>::DealSoftmaxLseInvalidRows(
+template <typename IFAT, const bool METADATA_MODE_FLAG, const bool HAS_ATTEN_MASK_FLAG>
+__aicore__ inline void
+IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG, HAS_ATTEN_MASK_FLAG>::DealSoftmaxLseInvalidRows(
     LocalTensor<T>& softmaxlseUb, LocalTensor<T>& lseMaxUb, uint32_t dealRowCount, uint64_t s1Size, uint32_t curS1Idx)
 {
-    if (!attenMaskFlag) {
+    if constexpr (!ATTEN_MASK_ENABLE) {
         return;
     }
 
@@ -3425,8 +3484,9 @@ __aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FL
     }
 }
 
-template <typename IFAT, const bool METADATA_MODE_FLAG>
-__aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG>::GetConfusionTransposeTiling(
+template <typename IFAT, const bool METADATA_MODE_FLAG, const bool HAS_ATTEN_MASK_FLAG>
+__aicore__ inline void
+IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG, HAS_ATTEN_MASK_FLAG>::GetConfusionTransposeTiling(
     int64_t numR, int64_t numC, const uint32_t stackBufferSize, const uint32_t typeSize,
     ConfusionTransposeTiling& tiling)
 {
@@ -3446,8 +3506,9 @@ __aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FL
     tiling.param5 = repeat;
 }
 
-template <typename IFAT, const bool METADATA_MODE_FLAG>
-__aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG>::DealAntiqBmm2ResBaseBlock(
+template <typename IFAT, const bool METADATA_MODE_FLAG, const bool HAS_ATTEN_MASK_FLAG>
+__aicore__ inline void
+IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG, HAS_ATTEN_MASK_FLAG>::DealAntiqBmm2ResBaseBlock(
     const ExtraInfoMla& info, uint32_t startRow, uint32_t dealRowCount, uint32_t columnCount,
     uint32_t actualColumnCount)
 {
@@ -3540,8 +3601,9 @@ __aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FL
     }
 }
 
-template <typename IFAT, const bool METADATA_MODE_FLAG>
-__aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG>::DealQuantBmm2ResBaseBlock(
+template <typename IFAT, const bool METADATA_MODE_FLAG, const bool HAS_ATTEN_MASK_FLAG>
+__aicore__ inline void
+IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG, HAS_ATTEN_MASK_FLAG>::DealQuantBmm2ResBaseBlock(
     const ExtraInfoMla& info, uint32_t startRow, uint32_t dealRowCount, uint32_t columnCount,
     uint32_t actualColumnCount)
 {
@@ -3648,8 +3710,9 @@ __aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FL
     }
 }
 
-template <typename IFAT, const bool METADATA_MODE_FLAG>
-__aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG>::DealBmm2ResBaseBlock(
+template <typename IFAT, const bool METADATA_MODE_FLAG, const bool HAS_ATTEN_MASK_FLAG>
+__aicore__ inline void
+IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG, HAS_ATTEN_MASK_FLAG>::DealBmm2ResBaseBlock(
     const ExtraInfoMla& info, uint32_t startRow, uint32_t dealRowCount, uint32_t columnCount,
     uint32_t actualColumnCount)
 {
@@ -3785,8 +3848,9 @@ __aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FL
     }
 }
 
-template <typename IFAT, const bool METADATA_MODE_FLAG>
-__aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG>::DealBmm2ResDualBaseBlock(
+template <typename IFAT, const bool METADATA_MODE_FLAG, const bool HAS_ATTEN_MASK_FLAG>
+__aicore__ inline void
+IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG, HAS_ATTEN_MASK_FLAG>::DealBmm2ResDualBaseBlock(
     uint32_t mIdx, uint32_t mStartRow, const ExtraInfoMla& info, uint32_t startRow, uint32_t dealRowCount,
     uint32_t columnCount, uint32_t actualColumnCount)
 {
@@ -3852,8 +3916,9 @@ __aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FL
     Bmm2ResCopyOut(info, bmm2ResUb, startRow, dealRowCount, columnCount, actualColumnCount);
 }
 
-template <typename IFAT, const bool METADATA_MODE_FLAG>
-__aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG>::ProcessVec2Inner(
+template <typename IFAT, const bool METADATA_MODE_FLAG, const bool HAS_ATTEN_MASK_FLAG>
+__aicore__ inline void
+IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG, HAS_ATTEN_MASK_FLAG>::ProcessVec2Inner(
     const ExtraInfoMla& info)
 {
     uint32_t mSplitSize = BASE_BLOCK_MAX_ELEMENT_NUM / headDimAlign;
@@ -3878,8 +3943,9 @@ __aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FL
     }
 }
 
-template <typename IFAT, const bool METADATA_MODE_FLAG>
-__aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG>::ProcessVec2DualInner(
+template <typename IFAT, const bool METADATA_MODE_FLAG, const bool HAS_ATTEN_MASK_FLAG>
+__aicore__ inline void
+IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG, HAS_ATTEN_MASK_FLAG>::ProcessVec2DualInner(
     uint32_t mIdx, const ExtraInfoMla& info, uint32_t mStartRow, uint32_t mdealSize)
 {
     uint32_t mSplitSize = BASE_BLOCK_MAX_ELEMENT_NUM / headDimAlign;
@@ -3897,8 +3963,9 @@ __aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FL
     }
 }
 
-template <typename IFAT, const bool METADATA_MODE_FLAG>
-__aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG>::QueryPreProcessL(
+template <typename IFAT, const bool METADATA_MODE_FLAG, const bool HAS_ATTEN_MASK_FLAG>
+__aicore__ inline void
+IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG, HAS_ATTEN_MASK_FLAG>::QueryPreProcessL(
     const ExtraInfoMla& info)
 {
     mSizeVector = info.mSizeV;
@@ -3910,8 +3977,9 @@ __aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FL
     QueryPreProcessInner(info);
 }
 
-template <typename IFAT, const bool METADATA_MODE_FLAG>
-__aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG>::CalcMlaQkvOffsetBalance(
+template <typename IFAT, const bool METADATA_MODE_FLAG, const bool HAS_ATTEN_MASK_FLAG>
+__aicore__ inline void
+IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG, HAS_ATTEN_MASK_FLAG>::CalcMlaQkvOffsetBalance(
     ExtraInfoMla& info)
 {
     uint64_t actualSeqQPrefixSum;
@@ -3928,8 +3996,9 @@ __aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FL
     tensorBRopeCoreOffset = info.bIdx * kvSeqSize * kvHeadNum * headDimRope + info.n2Idx * headDimRope;
 }
 
-template <typename IFAT, const bool METADATA_MODE_FLAG>
-__aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG>::CalcMlaQkvOffsetUnbalance(
+template <typename IFAT, const bool METADATA_MODE_FLAG, const bool HAS_ATTEN_MASK_FLAG>
+__aicore__ inline void
+IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG, HAS_ATTEN_MASK_FLAG>::CalcMlaQkvOffsetUnbalance(
     ExtraInfoMla& info)
 {
     tensorACoreOffset = info.bIdx * qSeqSize * qHeadNum * headDim + info.s1Idx * s1SizeSub * qHeadNum * headDim +
@@ -3951,10 +4020,9 @@ __aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FL
     }
 }
 
-template <typename IFAT, const bool METADATA_MODE_FLAG>
-__aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG>::CalcParams(uint32_t loop,
-                                                                                                ExtraInfoMla& info,
-                                                                                                TaskContext& task)
+template <typename IFAT, const bool METADATA_MODE_FLAG, const bool HAS_ATTEN_MASK_FLAG>
+__aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG, HAS_ATTEN_MASK_FLAG>::CalcParams(
+    uint32_t loop, ExtraInfoMla& info, TaskContext& task)
 {
     info.loop = loop;
     info.bIdx = task.bidx;
@@ -4093,8 +4161,8 @@ __aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FL
     info.s2BatchOffset = s2BatchBaseOffset + sInnerOffsetDataSize;
 }
 
-template <typename IFAT, const bool METADATA_MODE_FLAG>
-__aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG>::ProcessVec2L(
+template <typename IFAT, const bool METADATA_MODE_FLAG, const bool HAS_ATTEN_MASK_FLAG>
+__aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG, HAS_ATTEN_MASK_FLAG>::ProcessVec2L(
     const ExtraInfoMla& info)
 {
     mSizeVector = info.mSizeV;
@@ -4136,8 +4204,8 @@ __aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FL
     }
 }
 
-template <typename IFAT, const bool METADATA_MODE_FLAG>
-__aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG>::ProcessVec1L(
+template <typename IFAT, const bool METADATA_MODE_FLAG, const bool HAS_ATTEN_MASK_FLAG>
+__aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG, HAS_ATTEN_MASK_FLAG>::ProcessVec1L(
     const ExtraInfoMla& info)
 {
     mSizeVector = info.mSizeV;
@@ -4182,8 +4250,8 @@ __aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FL
     ProcessVec1Inner(info);
 }
 
-template <typename IFAT, const bool METADATA_MODE_FLAG>
-__aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG>::ComputeMm1(
+template <typename IFAT, const bool METADATA_MODE_FLAG, const bool HAS_ATTEN_MASK_FLAG>
+__aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG, HAS_ATTEN_MASK_FLAG>::ComputeMm1(
     const ExtraInfoMla& info)
 {
     if (info.isChangeBatch) {
@@ -4193,8 +4261,8 @@ __aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FL
     matmulService.ComputeMm1(info);
 }
 
-template <typename IFAT, const bool METADATA_MODE_FLAG>
-__aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG>::ComputeMm2(
+template <typename IFAT, const bool METADATA_MODE_FLAG, const bool HAS_ATTEN_MASK_FLAG>
+__aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG, HAS_ATTEN_MASK_FLAG>::ComputeMm2(
     const ExtraInfoMla& info)
 {
     if (info.isChangeBatch) {
@@ -4204,8 +4272,8 @@ __aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FL
     matmulService.ComputeMm2(info);
 }
 
-template <typename IFAT, const bool METADATA_MODE_FLAG>
-__aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG>::FlashDecode()
+template <typename IFAT, const bool METADATA_MODE_FLAG, const bool HAS_ATTEN_MASK_FLAG>
+__aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG, HAS_ATTEN_MASK_FLAG>::FlashDecode()
 {
     uint32_t usedVecNumFd = 0U;
     if constexpr (METADATA_MODE) {
@@ -4301,8 +4369,8 @@ __aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FL
     }
 }
 
-template <typename IFAT, const bool METADATA_MODE_FLAG>
-__aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG>::Process()
+template <typename IFAT, const bool METADATA_MODE_FLAG, const bool HAS_ATTEN_MASK_FLAG>
+__aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG, HAS_ATTEN_MASK_FLAG>::Process()
 {
     if constexpr (METADATA_MODE) {
         // 空跑核: 未做任何初始化, 仅保留与计算核配对的 SyncAll(与下方 superkernel 分支一致)
@@ -4369,8 +4437,9 @@ __aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FL
     }
 }
 
-template <typename IFAT, const bool METADATA_MODE_FLAG>
-__aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG>::ProcessBalance()
+template <typename IFAT, const bool METADATA_MODE_FLAG, const bool HAS_ATTEN_MASK_FLAG>
+__aicore__ inline void
+IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG, HAS_ATTEN_MASK_FLAG>::ProcessBalance()
 {
     ExtraInfoMla extraInfo[IFA_PRELOAD_TASK_CACHE_SIZE];
     TaskContext taskContext[PRE_LOAD_NUM_MLA];
@@ -4460,8 +4529,8 @@ __aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FL
     }
 }
 
-template <typename IFAT, const bool METADATA_MODE_FLAG>
-__aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG>::ProcessBXXD()
+template <typename IFAT, const bool METADATA_MODE_FLAG, const bool HAS_ATTEN_MASK_FLAG>
+__aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG, HAS_ATTEN_MASK_FLAG>::ProcessBXXD()
 {
     // 0,1 拥有不同的ExtraInfoMla 和TaskContext
     ExtraInfoMla extraInfo[IFA_PRELOAD_TASK_CACHE_SIZE];
@@ -4545,8 +4614,9 @@ __aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FL
     }
 }
 
-template <typename IFAT, const bool METADATA_MODE_FLAG>
-__aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG>::NBufferPipeline(
+template <typename IFAT, const bool METADATA_MODE_FLAG, const bool HAS_ATTEN_MASK_FLAG>
+__aicore__ inline void
+IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG, HAS_ATTEN_MASK_FLAG>::NBufferPipeline(
     uint32_t sInnerLoopIdx, uint32_t sInnerLoopTimes, uint32_t tasks, uint32_t gloop,
     ExtraInfoMla extraInfo[PRE_LOAD_NUM_MLA], TaskContext taskContext[PRE_LOAD_NUM_MLA])
 {
@@ -4608,8 +4678,9 @@ __aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FL
     }
 }
 
-template <typename IFAT, const bool METADATA_MODE_FLAG>
-__aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG>::PreloadPipeline(
+template <typename IFAT, const bool METADATA_MODE_FLAG, const bool HAS_ATTEN_MASK_FLAG>
+__aicore__ inline void
+IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG, HAS_ATTEN_MASK_FLAG>::PreloadPipeline(
     uint32_t loop, ExtraInfoMla extraInfo[IFA_PRELOAD_TASK_CACHE_SIZE], TaskContext& ctx)
 {
     ExtraInfoMla& extraInfo2 = extraInfo[loop % IFA_PRELOAD_TASK_CACHE_SIZE];       // 本轮任务
@@ -4655,8 +4726,9 @@ __aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FL
     }
 }
 
-template <typename IFAT, const bool METADATA_MODE_FLAG>
-__aicore__ inline uint64_t IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG>::GetBalanceActualSeqLengths(
+template <typename IFAT, const bool METADATA_MODE_FLAG, const bool HAS_ATTEN_MASK_FLAG>
+__aicore__ inline uint64_t
+IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG, HAS_ATTEN_MASK_FLAG>::GetBalanceActualSeqLengths(
     GlobalTensor<int32_t>& actualSeqLengths, int bIdx)
 {
     if constexpr (LAYOUT_T == LAYOUT::TND) {
@@ -4672,8 +4744,9 @@ __aicore__ inline uint64_t IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MOD
     }
 }
 
-template <typename IFAT, const bool METADATA_MODE_FLAG>
-__aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG>::GetTNDAxisStartId(
+template <typename IFAT, const bool METADATA_MODE_FLAG, const bool HAS_ATTEN_MASK_FLAG>
+__aicore__ inline void
+IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG, HAS_ATTEN_MASK_FLAG>::GetTNDAxisStartId(
     uint32_t& bStart, uint32_t& n2Start, uint32_t& s1OuterStart, uint32_t& s2Start, int bEnd, int n2End,
     int s1OuterIdxEnd, int s2End)
 {
@@ -4713,8 +4786,9 @@ __aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FL
     }
 }
 
-template <typename IFAT, const bool METADATA_MODE_FLAG>
-__aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG>::CopyFixedUbToGm(
+template <typename IFAT, const bool METADATA_MODE_FLAG, const bool HAS_ATTEN_MASK_FLAG>
+__aicore__ inline void
+IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG, HAS_ATTEN_MASK_FLAG>::CopyFixedUbToGm(
     const GlobalTensor<T>& dst, const LocalTensor<T>& src, size_t size)
 {
     LocalTensor<T> tmp = outputQue2.template AllocTensor<T>();
@@ -4729,9 +4803,10 @@ __aicore__ inline void IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FL
     outputQue2.FreeTensor(tmp);
 }
 
-template <typename IFAT, const bool METADATA_MODE_FLAG>
-__aicore__ inline uint64_t IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG>::CalcAccumOffset(uint32_t bIdx,
-                                                                                                         uint32_t s1Idx)
+template <typename IFAT, const bool METADATA_MODE_FLAG, const bool HAS_ATTEN_MASK_FLAG>
+__aicore__ inline uint64_t
+IncreFlashAttentionAttenPreloadMla<IFAT, METADATA_MODE_FLAG, HAS_ATTEN_MASK_FLAG>::CalcAccumOffset(uint32_t bIdx,
+                                                                                                   uint32_t s1Idx)
 {
     if constexpr (METADATA_MODE) {
         uint64_t accumTmpOutNum = 0;

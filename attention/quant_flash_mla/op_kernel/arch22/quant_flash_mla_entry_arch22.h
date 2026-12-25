@@ -37,7 +37,7 @@ template <LAYOUT IN_LAYOUT_T, LAYOUT KV_LAYOUT_T>
 using QfmlaMlaIfaType = IFAType<int8_t, int8_t, bfloat16_t, bfloat16_t, true, true, IN_LAYOUT_T, 0, false, KV_LAYOUT_T,
                                 AMLAMODE::NORMAL, true, false, IncreFlashAttentionTilingDataMla>;
 
-template <typename IFAT>
+template <typename IFAT, bool HAS_ATTEN_MASK>
 __aicore__ inline void QfmlaMlaInt8RunKernel(__gm__ uint8_t* query, __gm__ uint8_t* key, __gm__ uint8_t* qDescale,
                                              __gm__ uint8_t* kDescale, __gm__ uint8_t* blockTable,
                                              __gm__ uint8_t* cacheSeqLens, __gm__ uint8_t* actualSeqLensQ,
@@ -47,7 +47,7 @@ __aicore__ inline void QfmlaMlaInt8RunKernel(__gm__ uint8_t* query, __gm__ uint8
                                              const IncreFlashAttentionTilingDataMla* tilingData, __gm__ uint8_t* tiling)
 {
     TPipe tPipe;
-    IncreFlashAttentionAttenPreloadMla<IFAT, true> op;
+    IncreFlashAttentionAttenPreloadMla<IFAT, true, HAS_ATTEN_MASK> op;
     op.Init(query, key, key, nullptr, attnMask, actualSeqLensQ, cacheSeqLens, blockTable, nullptr, qRope, kRope,
             attnOut, nullptr, userWorkspace, tilingData, tiling, &tPipe, metadata);
     op.InitQuant(nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, kDescale /*keyAntiquantScale*/, nullptr,
@@ -68,7 +68,6 @@ __global__ __aicore__ void quant_flash_mla(__gm__ uint8_t* query, __gm__ uint8_t
     // 与 FIA/IFA MLA 路径对齐：CUBE_VIEW_MM_MLA 使用 CV 1:2（2 个 AIV 分摊 m 轴），
     // 否则 AIV 宽度减半，vector 侧成为瓶颈（实测主算子耗时约为 FIA 的 1.3~2.0 倍）。
     KERNEL_TASK_TYPE_DEFAULT(KERNEL_TYPE_MIX_AIC_1_2);
-    (void)hasAttenMask;
     (void)kvLayout;
     (void)softmaxLse;
     GET_TILING_DATA_WITH_STRUCT(IncreFlashAttentionTilingDataMla, tilingDataIn, tiling);
@@ -82,13 +81,25 @@ __global__ __aicore__ void quant_flash_mla(__gm__ uint8_t* query, __gm__ uint8_t
         }
         __gm__ uint8_t* user = GetUserWorkspace(workspace);
         if constexpr (inOutLayout == QFMLA_ARCH22_INOUT_LAYOUT_TND) {
-            QfmlaMlaInt8RunKernel<QfmlaMlaIfaType<LAYOUT::TND, LAYOUT::NZ>>(
-                query, key, qDescale, kDescale, blockTable, cacheSeqLens, actualSeqLensQ, attnMask, metadata, qRope,
-                kRope, attnOut, user, &tilingDataIn, tiling);
+            if constexpr (hasAttenMask) {
+                QfmlaMlaInt8RunKernel<QfmlaMlaIfaType<LAYOUT::TND, LAYOUT::NZ>, true>(
+                    query, key, qDescale, kDescale, blockTable, cacheSeqLens, actualSeqLensQ, attnMask, metadata, qRope,
+                    kRope, attnOut, user, &tilingDataIn, tiling);
+            } else {
+                QfmlaMlaInt8RunKernel<QfmlaMlaIfaType<LAYOUT::TND, LAYOUT::NZ>, false>(
+                    query, key, qDescale, kDescale, blockTable, cacheSeqLens, actualSeqLensQ, attnMask, metadata, qRope,
+                    kRope, attnOut, user, &tilingDataIn, tiling);
+            }
         } else {
-            QfmlaMlaInt8RunKernel<QfmlaMlaIfaType<LAYOUT::BSH, LAYOUT::NZ>>(
-                query, key, qDescale, kDescale, blockTable, cacheSeqLens, actualSeqLensQ, attnMask, metadata, qRope,
-                kRope, attnOut, user, &tilingDataIn, tiling);
+            if constexpr (hasAttenMask) {
+                QfmlaMlaInt8RunKernel<QfmlaMlaIfaType<LAYOUT::BSH, LAYOUT::NZ>, true>(
+                    query, key, qDescale, kDescale, blockTable, cacheSeqLens, actualSeqLensQ, attnMask, metadata, qRope,
+                    kRope, attnOut, user, &tilingDataIn, tiling);
+            } else {
+                QfmlaMlaInt8RunKernel<QfmlaMlaIfaType<LAYOUT::BSH, LAYOUT::NZ>, false>(
+                    query, key, qDescale, kDescale, blockTable, cacheSeqLens, actualSeqLensQ, attnMask, metadata, qRope,
+                    kRope, attnOut, user, &tilingDataIn, tiling);
+            }
         }
     }
 #else

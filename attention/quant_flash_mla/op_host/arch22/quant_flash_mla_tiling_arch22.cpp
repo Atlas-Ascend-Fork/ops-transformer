@@ -80,9 +80,11 @@ void QuantFlashMlaTilingInt8Impl::CalcNumBlocks(uint32_t aicNum)
     // metadata 模式下实际分核数(usedCoreNum)由 device 侧 cache_seqlens 决定, host 无法预知,
     // 但启动核数远大于实际分核数时, kernel 时长会被多余 block 的调度/跨核同步开销主导。
     // 这里用静态信息估算启动核数上限; metadata 算子使用同一函数的结果限制分核数,
-    // 保证 usedCoreNum <= blockDim (否则会漏算任务)。
-    // TND 下 max_seqlen_q 契约上被忽略(checker 不校验), 估算固定走兜底值, 保证传入任意值
-    // 都不影响核数与性能, 且与 metadata 算子使用同一个输入; BSH 下该属性是 s1 切分粒度。
+    // 保证 usedCoreNum <= blockDim (否则会漏算任务)。估算只用于裁掉没有任务的空闲核,
+    // 结果不会小于可并行任务数(核数少于任务数会让每个核串行, 时长成倍放大)。
+    // TND 下 max_seqlen_q 契约上被忽略(checker 不校验), 且 T 由 device 侧 cu_seqlens 决定,
+    // 无法给出任务数, 因此不限制启动核数, 保证传入任意值都不影响核数与性能;
+    // BSH 下该属性是 s1 切分粒度, 与 metadata 算子使用同一个输入。
     const int64_t s1ForCap =
         (qfmlaInfo_->layoutQ == QfmlaLayout::TND) ? -1 : std::max(qfmlaInfo_->maxSeqQ, qfmlaInfo_->s1Size);
     aicNum =
@@ -202,14 +204,17 @@ void QuantFlashMlaTilingInt8Impl::CalcWorkspaceSize()
 {
     workspaceSize_ = platformInfo_.defaultSysWorkspaceSize;
 
-    const uint64_t actCoreNum = platformInfo_.aicNum;
-    const uint64_t mmResUbSize = static_cast<uint64_t>(IFA_MLA_S_INNER) * IFA_G_MAX;
-    const uint64_t bmm2ResUbSize = static_cast<uint64_t>(qfmlaInfo_->headDimV) * IFA_G_MAX;
-    workspaceSize_ += static_cast<uint64_t>(IFA_PRE_LOAD_NUM_MLA) * actCoreNum *
-                      (mmResUbSize * (IFA_BLOCK_TYPE_SIZE + 2U /*vec1 fp16*/) +
-                       bmm2ResUbSize * (IFA_BLOCK_TYPE_SIZE + IFA_BLOCK_TYPE_SIZE));
-    workspaceSize_ += static_cast<uint64_t>(IFA_PRE_LOAD_NUM_MLA) * IFA_G_MAX * actCoreNum *
-                      (IFA_BLOCK_TYPE_SIZE + IFA_BLOCK_TYPE_SIZE);
+    // 与 IFA 一致: 直接用 FillSingleCoreParams 算好并写入 tilingData 的缓冲尺寸与分核数, 避免此处重复推导常量
+    const uint64_t actCoreNum = tilingData_.increFlashAttentionSingleCoreParams.get_usedCoreNum();
+    const uint64_t mmResUbSize = tilingData_.increFlashAttentionSingleCoreTensorSize.get_mmResUbSize();
+    const uint64_t bmm2ResUbSize = tilingData_.increFlashAttentionSingleCoreTensorSize.get_bmm2ResUbSize();
+    // 元素宽度按 kernel 实际类型计费(见 qfmla_ifa_preload_mla.h 的 workspace 排布):
+    // mm1Res 为 int32(4B); vec1Res 在 QUANT 分支按 sizeof(KV_T) 即 int8(1B);
+    // mm2Res/vec2Res 在 QUANT_MM2_FP16 下为 half(2B)
+    workspaceSize_ +=
+        static_cast<uint64_t>(IFA_PRE_LOAD_NUM_MLA) * actCoreNum *
+        (mmResUbSize * (IFA_BLOCK_TYPE_SIZE + 1U /*vec1 int8*/) + bmm2ResUbSize * (2U /*mm2 half*/ + 2U /*vec2 half*/));
+    // AMLA 恒为 NORMAL, kernel 不分配 nUpdate/softmaxSum 区, 此处不再预留
 
     workspaceSize_ += (fdAccumOutSize_ + fdLogSumExpSize_) * IFA_BLOCK_TYPE_SIZE;
 
