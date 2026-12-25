@@ -158,6 +158,7 @@ template <typename T>
 __aicore__ inline void MoeV2GatherDynamicQuantDropless<T>::CopyOutXQuant1H(int64_t progress)
 {
     LocalTensor<int32_t> indicesLocal = expandRowIdxInQueue_.DeQue<int32_t>();
+    MoeInitRoutingQuantV2::SetWaitFlag<HardEvent::MTE2_S>(HardEvent::MTE2_S);
 
     int64_t initialRow = gatherOutTilingData_.perCoreRows * blockIdx_ + perLoopRows_ * progress;
     int64_t curLoopRow = 0;
@@ -409,6 +410,7 @@ template <typename T>
 __aicore__ inline void MoeV2GatherDynamicQuantDropless<T>::CopyOutPartialXQuant1H(int64_t progress)
 {
     LocalTensor<int32_t> indicesLocal = expandRowIdxInQueue_.DeQue<int32_t>();
+    MoeInitRoutingQuantV2::SetWaitFlag<HardEvent::MTE2_S>(HardEvent::MTE2_S);
 
     int64_t initialRow = gatherOutTilingData_.perCoreRows * blockIdx_ + perLoopRows_ * progress;
     int64_t curLoopRow = 0;

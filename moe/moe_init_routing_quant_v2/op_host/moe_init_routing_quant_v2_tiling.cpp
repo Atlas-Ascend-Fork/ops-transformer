@@ -15,6 +15,7 @@
 #include "log/log.h"
 #include <string>
 #include "moe_init_routing_quant_v2_tiling.h"
+#include "op_host/tiling_util.h"
 
 namespace optiling {
 
@@ -504,9 +505,12 @@ int64_t MoeInitRoutingQuantV2TilingBase::CalcDqRowsPerLoop(int64_t loopCols)
     int64_t fixedBytes = NUM_TWO * inBufBytes + NUM_TWO * alignBytes(loopCols, SIZE_INT32) +
                          alignBytes(loopCols, SIZE_INT32) + alignBytes(loopCols, SIZE_INT8) +
                          DYNAMIC_QUANT_SCALE_SIZE_64 + DYNAMIC_QUANT_UB_RESERVED;
-    // expandRowIdxInQueue_每行开销(B)：dropless双buffer x 双int32索引数组(2*2*4)，droppad单buffer x
-    // 双int32索引数组(1*2*4)
-    int64_t rowBytes = dropPadMode == 0 ? NUM_TWO * NUM_TWO * SIZE_INT32 : NUM_TWO * SIZE_INT32;
+    // expandRowIdxInQueue_每行开销(B)：dropless双buffer x 双int32索引数组(2*2*4)；droppad单buffer x
+    // 双int32索引数组(1*2*4)仅arch35 kernel成立，910b/910_93 kernel按双buffer分配(2*2*4)
+    int64_t droppadRowBytes = Ops::Transformer::OpTiling::IsRegbaseSocVersion(context_) ?
+                                  NUM_TWO * SIZE_INT32 :
+                                  NUM_TWO * NUM_TWO * SIZE_INT32;
+    int64_t rowBytes = dropPadMode == 0 ? NUM_TWO * NUM_TWO * SIZE_INT32 : droppadRowBytes;
     int64_t ubSize = static_cast<int64_t>(aicoreParams_.ubSize);
     int64_t rows = fixedBytes < ubSize ? (ubSize - fixedBytes) / rowBytes : 0;
     int64_t alignRows = ONE_BLOCK_BYTE / SIZE_INT32;
@@ -579,9 +583,13 @@ void MoeInitRoutingQuantV2TilingBase::Tiling4GatherDynamicQuant()
         // 未计 dropless 行索引缓冲（16 B/行）与列方向缓冲；只要实际占用超过平台 UB 就封顶。
         // 这样既覆盖小列 26,624 以下的缝隙，也覆盖大列在更小 T 上进入 else 的情况；
         // 列多行少、实际占用仍在平台 UB 内的 shape（如 950DT 上 H=30000、perCoreRows=320）保持原 tiling。
+        // droppad 的行索引队列：arch35 kernel 单 buffer（8 B/行），910b/910_93 kernel 双 buffer（16 B/行）。
         int64_t loopCols = std::min(baseMaxCols, cols);
         int64_t actualRows = std::min(perCoreRows, basePerLoopMaxRows);
-        int64_t rowIdxBytes = (dropPadMode == 0 ? NUM_TWO * NUM_TWO * SIZE_INT32 : NUM_TWO * SIZE_INT32) * actualRows;
+        int64_t droppadRowBytes = Ops::Transformer::OpTiling::IsRegbaseSocVersion(context_) ?
+                                      NUM_TWO * SIZE_INT32 :
+                                      NUM_TWO * NUM_TWO * SIZE_INT32;
+        int64_t rowIdxBytes = (dropPadMode == 0 ? NUM_TWO * NUM_TWO * SIZE_INT32 : droppadRowBytes) * actualRows;
         int64_t colBufBytes = AlignOneBlockByte(loopCols * SIZE_INT8) * DYNAMIC_QUANT_COLS_BUFFER;
         int64_t hwUbSize = ubSizePlatForm_ > 0 ? ubSizePlatForm_ : static_cast<int64_t>(aicoreParams_.ubSize);
         if (isInt4) {
