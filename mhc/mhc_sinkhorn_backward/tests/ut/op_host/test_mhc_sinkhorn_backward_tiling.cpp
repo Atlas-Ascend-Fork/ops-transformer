@@ -369,3 +369,24 @@ TEST_F(MhcSinkhornBackwardTiling, test_mhc_sinkhorn_backward_4d_n6)
     std::vector<size_t> expectWorkspaces = {0};
     ExecuteTestCase(tilingContextPara, ge::GRAPH_SUCCESS, expectTilingKey, expectTilingDataStr, expectWorkspaces);
 }
+
+TEST_F(MhcSinkhornBackwardTiling, test_mhc_sinkhorn_backward_split_aligned_with_forward_out_flag1)
+{
+    MhcSinkhornBackwardCompileInfo compileInfo = {64, 262144};
+    gert::TilingContextPara tilingContextPara("MhcSinkhornBackward",
+                                              {
+                                                  // input info: grad_y, norm, sum
+                                                  {{{8833, 8, 8}, {8833, 8, 8}}, ge::DT_FLOAT, ge::FORMAT_ND},
+                                                  {{{2261248}, {2261248}}, ge::DT_FLOAT, ge::FORMAT_ND},
+                                                  {{{282656}, {282656}}, ge::DT_FLOAT, ge::FORMAT_ND},
+                                              },
+                                              {
+                                                  // output info: grad_input
+                                                  {{{8833, 8, 8}, {8833, 8, 8}}, ge::DT_FLOAT, ge::FORMAT_ND},
+                                              },
+                                              &compileInfo, "Ascend950");
+    uint64_t expectTilingKey = 0;
+    string expectTilingDataStr = "8833 8833 0 0 8 8 2 64 139 2 136 3 76 1 136 76 ";
+    std::vector<size_t> expectWorkspaces = {0};
+    ExecuteTestCase(tilingContextPara, ge::GRAPH_SUCCESS, expectTilingKey, expectTilingDataStr, expectWorkspaces);
+}
