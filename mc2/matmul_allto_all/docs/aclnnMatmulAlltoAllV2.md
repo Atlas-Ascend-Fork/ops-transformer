@@ -2,6 +2,9 @@
 
 ## 产品支持情况
 
+<!-- npu="960" id34 -->
+- <term>Ascend 960DT系列产品</term>：支持
+<!-- end id34 -->
 <!-- npu="950" id1 -->
 - <term>Ascend 950PR&950DT系列产品</term>：支持
 <!-- end id1 -->
@@ -37,8 +40,8 @@
 
 - 新增`commMode`参数，用户根据该参数指定芯片使用的通信引擎。
 
-  <!-- npu="950" id7 -->
-  - <term>Ascend 950PR&950DT系列产品</term>：`commMode`支持`ai_cpu`和`ccu`。
+  <!-- npu="950,960" id7 -->
+  - <term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：`commMode`支持`ai_cpu`和`ccu`。
   <!-- end id7 -->
   <!-- npu="A3" id8 -->
   - <term>Atlas A3系列产品</term>：无新增特性，`commMode`仅支持`ai_cpu`。
@@ -322,10 +325,9 @@ aclnnStatus aclnnMatmulAlltoAllV2(
   <!-- npu="A3" id11 -->
   - <term>Atlas A3系列产品</term>：支持2、4、8、16卡。
   <!-- end id11 -->
-  <!-- npu="950" id12 -->
-  - <term>Ascend 950PR&950DT系列产品</term>：支持2、4、8、16卡。
+  <!-- npu="950,960" id12 -->
+  - <term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：支持2、4、8、16卡。
   <!-- end id12 -->
-
 * 参数说明中shape使用的变量H2必须整除NPU卡数。
 * H1范围仅支持[1, 65535]。
 * H2的取值范围根据不同设备型号有不同的限制：
@@ -346,10 +348,9 @@ aclnnStatus aclnnMatmulAlltoAllV2(
   <!-- npu="A3" id16 -->
   - <term>Atlas A3系列产品</term>：不支持任何空Tensor。
   <!-- end id16 -->
-  <!-- npu="950" id17 -->
-  - <term>Ascend 950PR&950DT系列产品</term>：仅支持输入x1的第一维度（BS）为0的空Tensor，其它空Tensor均不支持。
+  <!-- npu="950,960" id17 -->
+  - <term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：仅支持输入x1的第一维度（BS）为0的空Tensor，其它空Tensor均不支持。
   <!-- end id17 -->
-
 * 非连续Tensor的支持度根据不同设备型号有不同的限制：
 
   <!-- npu="910b" id18 -->
@@ -358,10 +359,9 @@ aclnnStatus aclnnMatmulAlltoAllV2(
   <!-- npu="A3" id19 -->
   - <term>Atlas A3系列产品</term>：不支持任何非连续Tensor。
   <!-- end id19 -->
-  <!-- npu="950" id20 -->
-  - <term>Ascend 950PR&950DT系列产品</term>：仅支持x2以最后两维转置视图形式传入的非连续tensor（如x2.t()），其它非连续tensor（含x2的其它非连续形态）均不支持。
+  <!-- npu="950,960" id20 -->
+  - <term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：仅支持x2以最后两维转置视图形式传入的非连续tensor（如x2.t()），其它非连续tensor（含x2的其它非连续形态）均不支持。
   <!-- end id20 -->
-
 * x1、x2计算输入的数据类型要和output计算输出的数据类型一致，传入的x1、x2与output均不为空指针。
 * biasOptional的数据类型根据不同设备型号有不同的限制：
 
@@ -371,10 +371,9 @@ aclnnStatus aclnnMatmulAlltoAllV2(
   <!-- npu="A3" id22 -->
   - <term>Atlas A3系列产品</term>：x1/x2计算输入的数据类型为FLOAT16时，biasOptional计算输入的数据类型支持FLOAT16；x1/x2计算输入的数据类型为BFLOAT16时，biasOptional计算输入的数据类型支持FLOAT32。
   <!-- end id22 -->
-  <!-- npu="950" id23 -->
-  - <term>Ascend 950PR&950DT系列产品</term>：x1/x2计算输入的数据类型为FLOAT16时，biasOptional计算输入的数据类型支持FLOAT16和FLOAT32；x1/x2计算输入的数据类型为BFLOAT16时，biasOptional计算输入的数据类型支持BFLOAT16和FLOAT32。
+  <!-- npu="950,960" id23 -->
+  - <term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：x1/x2计算输入的数据类型为FLOAT16时，biasOptional计算输入的数据类型支持FLOAT16和FLOAT32；x1/x2计算输入的数据类型为BFLOAT16时，biasOptional计算输入的数据类型支持BFLOAT16和FLOAT32。
   <!-- end id23 -->
-
 * 通算融合算子不支持并发调用，不同的通算融合算子也不支持并发调用。
 * 不支持跨超节点通信，只支持超节点内。
 * 通信引擎参数commMode根据不同设备型号有不同的限制：
@@ -385,10 +384,9 @@ aclnnStatus aclnnMatmulAlltoAllV2(
    <!-- npu="A3" id25 -->
    - <term>Atlas A3系列产品</term>：仅支持输入`ai_cpu`。
    <!-- end id25 -->
-   <!-- npu="950" id26 -->
-   - <term>Ascend 950PR&950DT系列产品</term>：支持输入`ai_cpu`和`ccu`。
+   <!-- npu="950,960" id26 -->
+   - <term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：支持输入`ai_cpu`和`ccu`。
    <!-- end id26 -->
-
 * 通信引擎约束：
 
    <!-- npu="910b" id27 -->
@@ -397,8 +395,8 @@ aclnnStatus aclnnMatmulAlltoAllV2(
    <!-- npu="A3" id28 -->
    - <term>Atlas A3系列产品</term>：支持AI CPU通信。
    <!-- end id28 -->
-   <!-- npu="950" id29 -->
-   - <term>Ascend 950PR&950DT系列产品</term>：
+   <!-- npu="950,960" id29 -->
+   - <term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：
       - 支持CCU通信和AI CPU通信。
       - CCU仅支持单机UB域内互联，AI CPU可支持跨机UB域内互联。
       - 通信域约束：同一个通信域内只能使用同一种通信方式。
@@ -414,9 +412,16 @@ aclnnStatus aclnnMatmulAlltoAllV2(
 
 - 本示例代码调用了部分HCCL集合通信库接口：HcclGetCommName、HcclCommInitAll、HcclCommDestroy，请参考《[HCCL API (C)](https://hiascend.com/document/redirect/CannCommunityHcclCppApi)》。
 
-<!-- npu="910b,A3,950" id33 -->
-- 不同系列产品的`commMode`取值不同：Atlas A2系列产品仅支持`aiv`，Atlas A3系列产品仅支持`ai_cpu`，Ascend 950PR&950DT系列产品支持`ai_cpu`和`ccu`，请按目标产品选择对应示例，勿跨平台照抄。
-<!-- end id33 -->
+- 不同系列产品的`commMode`取值不同：
+   <!-- npu="910b" id35 -->
+   - <term>Atlas A2系列产品</term>：仅支持`aiv`。
+   <!-- end id35 -->
+   <!-- npu="A3" id36 -->
+   - <term>Atlas A3系列产品</term>：仅支持`ai_cpu`。
+   <!-- end id36 -->
+   <!-- npu="950,960" id37 -->
+   - <term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：支持`ai_cpu`和`ccu`。
+   <!-- end id37 -->
 - `HcclCommInitAll`在CANN发布件的`hccl_comm.h`中声明为弱符号（`HCOMM_WEAK_SYMBOL`），其实现仅在`libhccl_v2.so`中提供，`libhccl.so`中无实现；按`-lhccl`链接时该弱符号会解析为空导致运行期崩溃，请链接`libhccl_v2.so`，或改用`HcclGetRootInfo`+`HcclCommInitRootInfo`方式建域。
 
 <!-- npu="910b" id30 -->
@@ -879,8 +884,8 @@ aclnnStatus aclnnMatmulAlltoAllV2(
     ```
 
 <!-- end id32 -->
-<!-- npu="950" id31 -->
-- <term>Ascend 950PR&950DT系列产品</term>：
+<!-- npu="950,960" id31 -->
+- <term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：
 
     ```cpp
     #include <thread>
@@ -1042,7 +1047,7 @@ aclnnStatus aclnnMatmulAlltoAllV2(
 
     int main(int argc, char *argv[])
     {
-        // 本样例基于<term>Ascend 950PR&950DT系列产品</term>实现，必须在<term>Ascend 950PR&950DT系列产品</term>上运行
+        // 本样例基于<term>Ascend 950PR&950DT系列产品</term>实现
         int ret;
         int32_t devices[ndev];
         for (int i = 0; i < ndev; i++) {

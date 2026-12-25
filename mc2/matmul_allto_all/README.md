@@ -4,6 +4,7 @@
 
 | 产品                                                         | 是否支持 |
 | :----------------------------------------------------------- | :------: |
+| <term>Ascend 960DT系列产品</term>                             |    √     |
 | <term>Ascend 950PR&950DT系列产品</term>                             |    √     |
 | <term>Atlas A3系列产品</term>       |    √     |
 | <term>Atlas A2系列产品</term> |    √     |
@@ -13,7 +14,7 @@
 
 ## 功能说明
 
-- 算子功能：完成量化的MatMul计算、Permute（保证通信后地址连续）和AlltoAll通信的融合，**先计算后通信**，支持非量化、K-C量化和mx[量化模式](../../docs/zh/context/quant_mode_introduction.md)。
+- 算子功能：完成量化的MatMul计算、Permute（保证通信后地址连续）和AlltoAll通信的融合，**先计算后通信**，支持非量化、K-C量化和mx[量化模式](../../docs/zh/context/quant_mode_introduction.md)。<term>Ascend 960DT系列产品</term>还支持hif4量化模式。
 - 计算公式：假设x1的shape为(BS, H1)，x2的shape为(H1, H2)，rankSize为NPU卡数。
 
     - <term>Atlas A2系列产品</term>：
@@ -42,7 +43,7 @@
           output = AlltoAll(permutedOut).view(rankSize*BS, H2/rankSize)
           $$
 
-    - <term>Ascend 950PR&950DT系列产品</term>：
+    - <term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：
         - 非量化场景：
 
           $$
@@ -62,7 +63,16 @@
         - mx量化场景：
 
           $$
-          computeOut = \sum_{0}^{\left \lfloor \frac{k}{blockSize=32} \right \rfloor} (x1 @ x2 * (x1Scale * x2Scale)) + bias \\
+          computeOut = \sum_{0}^{\left \lceil \frac{H1}{blockSize=32} \right \rceil - 1} (x1 @ x2 * (x1Scale * x2Scale)) + bias \\
+          permutedOut = computeOut.view(BS, rankSize, H2 / rankSize).permute(1, 0, 2) \\
+          output = AlltoAll(permutedOut).view(rankSize * BS, H2 / rankSize)
+          $$
+
+    - <term>Ascend 960DT系列产品</term>：
+        - hif4量化场景：
+
+          $$
+          computeOut = \sum_{0}^{\left \lceil \frac{H1}{blockSize=64} \right \rceil - 1} (x1 @ x2 * (x1Scale * x2Scale)) \\
           permutedOut = computeOut.view(BS, rankSize, H2 / rankSize).permute(1, 0, 2) \\
           output = AlltoAll(permutedOut).view(rankSize * BS, H2 / rankSize)
           $$
@@ -89,14 +99,14 @@
     <td>x1</td>
     <td>输入</td>
     <td>MatMul左矩阵，即公式中的输入x1。</td>
-    <td>FLOAT16、BFLOAT16、FLOAT8_E4M3FN、FLOAT8_E5M2、FLOAT4_E2M1、INT8</td>
+    <td>FLOAT16、BFLOAT16、FLOAT8_E4M3FN、FLOAT8_E5M2、FLOAT4_E2M1、INT8、HIFLOAT4</td>
     <td>ND</td>
     </tr>
     <tr>
     <td>x2</td>
     <td>输入</td>
     <td>MatMul右矩阵，即公式中的输入x2。</td>
-    <td>FLOAT16、BFLOAT16、FLOAT8_E4M3FN、FLOAT8_E5M2、FLOAT4_E2M1、INT8</td>
+    <td>FLOAT16、BFLOAT16、FLOAT8_E4M3FN、FLOAT8_E5M2、FLOAT4_E2M1、INT8、HIFLOAT4</td>
     <td>ND</td>
     </tr>
     <tr>
@@ -110,14 +120,14 @@
     <td>x1_scale</td>
     <td>可选输入</td>
     <td>左矩阵的量化系数，对应公式中的x1Scale。</td>
-    <td>FLOAT32、FLOAT8_E8M0</td>
+    <td>FLOAT32、FLOAT8_E8M0、HIFLOAT4_SCALE</td>
     <td>ND</td>
     </tr>
     <tr>
     <td>x2_scale</td>
     <td>可选输入</td>
     <td>右矩阵的量化系数，对应公式中的x2Scale。</td>
-    <td>FLOAT32、FLOAT8_E8M0</td>
+    <td>FLOAT32、FLOAT8_E8M0、HIFLOAT4_SCALE</td>
     <td>ND</td>
     </tr>
     <tr>
@@ -207,7 +217,7 @@
     <tr>
     <td>transpose_x2</td>
     <td>可选属性</td>
-    <td>标识右矩阵是否转置过，配置为True时右矩阵Shape为(H2，H1)。</td>
+    <td>标识右矩阵是否转置过，配置为True时右矩阵Shape为(H2，H1)。mx量化模式下必须配置为True；hif4量化模式下支持配置为True或False。</td>
     <td>bool</td>
     <td>-</td>
     </tr>
@@ -230,6 +240,7 @@ x1QuantMode、x2QuantMode、commQuantMode的枚举值与[量化模式](../../doc
 * 5: perblock
 * 6: mx量化
 * 7: pertoken动态量化
+* 8: hif4量化
 
 ## 约束说明
 
@@ -237,20 +248,21 @@ x1QuantMode、x2QuantMode、commQuantMode的枚举值与[量化模式](../../doc
 * NPU卡数(world_size)，根据设备型号有不同限制：
     - <term>Atlas A2系列产品</term>：支持2、4、8卡。
     - <term>Atlas A3系列产品</term>：支持2、4、8、16卡。
-    - <term>Ascend 950PR&950DT系列产品</term>：支持2、4、8、16卡。
+    - <term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：支持2、4、8、16卡。
 * 空tensor和非连续tensor的支持度根据不同设备型号有不同的限制：
     - <term>Atlas A2系列产品</term>：不支持任何空tensor；不支持任何非连续tensor。
-    - <term>Atlas A3系列产品</term>、<term>Ascend 950PR&950DT系列产品</term>：仅支持非量化场景下输入x1的第一维度（BS）为0的空tensor，其它空tensor均不支持；仅支持输入x2的转置非连续tensor，其它非连续tensor均不支持。
+    - <term>Atlas A3系列产品</term>、<term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：仅支持非量化场景下输入x1的第一维度（BS）为0的空tensor，其它空tensor均不支持；仅支持输入x2的转置非连续tensor，其它非连续tensor均不支持。
 * 输入x1必须是2维，其shape为(BS, H1)，BS*rankSize和H2的值不得超过2147483647(INT32_MAX)。
 * 输入x2必须是2维，其shape为(H1, H2)，H2必须整除NPU卡数，H1范围仅支持[1，65535]，H2的值不超过2147483647(INT32_MAX)。
 * bias若非空，其维度必须为1维，shape为(H2)。
-* x1_scale若非空，在mx量化场景时，其维度为3维，shape为(BS, ceil(H1/64), 2)；其它场景中其维度为1维，shape为(BS)。
-* x2_scale若非空，在mx量化场景时，其维度为3维，shape为(H2, ceil(H1/64), 2)；其它场景中其维度为1维，shape为(H2)。
+* x1_scale若非空，在mx量化场景时，其维度为3维，shape为(BS, ceil(H1/64), 2)；在hif4量化场景时，其维度为3维，shape为(BS, ceil(H1/64), 1)；其它场景中其维度为1维，shape为(BS)。
+* x2_scale若非空，在mx量化场景时，其维度为3维，shape为(H2, ceil(H1/64), 2)；在hif4量化场景时，其维度为3维，shape为(H2, ceil(H1/64), 1)（transpose_x2为True）或(ceil(H1/64), H2, 1)（transpose_x2为False）；其它场景中其维度为1维，shape为(H2)。
 * all2all_axes为1维数组，shape必须为(2)。
 * 目前支持的量化模式，根据设备型号有不同限制：
     - <term>Atlas A2系列产品</term>：支持K-C量化模式，x1QuantMode=3，x2QuantMode=2。
     - <term>Atlas A3系列产品</term>：目前不支持量化场景。
-    - <term>Ascend 950PR&950DT系列产品</term>：支持K-C量化模式，x1QuantMode=3，x2QuantMode=2；mx量化模式，x1QuantMode=6，x2QuantMode=6。
+    - <term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：支持K-C量化模式，x1QuantMode=3，x2QuantMode=2；mx量化模式，x1QuantMode=6，x2QuantMode=6。
+    - <term>Ascend 960DT系列产品</term>：还支持hif4量化模式，x1QuantMode=8，x2QuantMode=8。hif4量化场景下H1必须是偶数，且不支持bias。
 * 非量化场景x1、x2计算输入的数据类型要和output计算输出的数据类型一致，传入的x1、x2与output均不为空指针。
 * 量化场景传入的x1、x2、x1Scale、x2Scale与output均不为空指针，且
     - <term>Atlas A2系列产品</term>：bias不支持传入空指针。
@@ -261,16 +273,18 @@ x1QuantMode、x2QuantMode、commQuantMode的枚举值与[量化模式](../../doc
     - <term>Atlas A3系列产品</term>：
         - 非量化场景下，output计算输出的数据类型为FLOAT16时，bias计算输入的数据类型支持FLOAT16；output计算输出的数据类型为BFLOAT16时，bias计算输入的数据类型支持FLOAT32。
         - A3目前不支持量化场景。
-    - <term>Ascend 950PR&950DT系列产品</term>：
+    - <term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：
         - 非量化场景下，x1/x2计算输入的数据类型为FLOAT16时，bias计算输入的数据类型支持FLOAT16和FLOAT32；x1/x2计算输入的数据类型为BFLOAT16时，bias计算输入的数据类型支持BFLOAT16和FLOAT32。
         - 量化场景下，支持K-C量化模式和mx量化模式，x1、x2计算输入的数据类型为FLOAT8_E4M3FN、FLOAT8_E5M2、FLOAT4_E2M1，bias的数据类型为FLOAT32或者bias为空，具体类型组合详见[量化aclnn约束说明](./docs/aclnnQuantMatmulAlltoAll.md#约束说明)。
         - mx量化模式下，当x1和x2的数据类型为FLOAT4_E2M1时，两者的数据类型必须一致。
+    - <term>Ascend 960DT系列产品</term>：
+        - hif4量化场景下，x1、x2计算输入的数据类型为HIFLOAT4，bias不支持（必须为空）。具体类型组合详见[量化aclnn约束说明](./docs/aclnnQuantMatmulAlltoAll.md#约束说明)。
 * 通算融合算子不支持并发调用，不同的通算融合算子也不支持并发调用。
 * 不支持跨超节点通信，只支持超节点内。
 * 通信引擎约束：
    - <term>Atlas A2系列产品</term>：支持MTE通信。
    - <term>Atlas A3系列产品</term>：支持AI CPU通信。
-   - <term>Ascend 950PR&950DT系列产品</term>：支持CCU通信和AI CPU通信，CCU仅支持单机UB域内互联，AI CPU可支持跨机UB域内互联。
+   - <term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：支持CCU通信和AI CPU通信，CCU仅支持单机UB域内互联，AI CPU可支持跨机UB域内互联。
      - 使用CCU通信引擎时，alltoall(y)集合通信数据总量不能超过63*256MB，集合通信数据总量计算方式为：BS * (H2 / 卡数) * sizeof(y_dtype)。由于shape不同，算子内部实现可能存在差异，实际支持的总通信量可能略小于该值。
 
 ## 调用说明

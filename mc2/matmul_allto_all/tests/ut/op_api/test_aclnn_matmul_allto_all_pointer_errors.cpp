@@ -16,6 +16,7 @@
 #include "../../../../common/matmul/tests/ut/api_pointer_error_assertions.h"
 #include "op_api_ut_common/tensor_desc.h"
 #include "op_api_ut_common/op_api_ut.h"
+#include "opdev/platform.h"
 
 TEST(MatmulAlltoAllPointerErrors, MissingExecutorReportsOnceThroughPublicApi)
 {
@@ -45,9 +46,11 @@ TEST(MatmulAlltoAllPointerErrors, QuantV2MissingExecutorReportsOnceThroughPublic
     Mc2ErrorCodeUT::ExpectRequiredApiPointerError("aclnnQuantMatmulAlltoAllBase", "executor");
 }
 
-TEST(MatmulAlltoAllPointerErrors, QuantV1RejectsHiF4QuantMode)
+TEST(MatmulAlltoAllPointerErrors, QuantV1HiF4RejectedOnNon960Platform)
 {
-    // V1 显式拦截 HIFLOAT4_QUANT(8)；仅 V2 支持
+    // V1 不再拦截 HiF4，与非960平台(如950)的校验口径一致：hif4量化仅Ascend960dt/960pr支持，
+    // 由 Base 层 CheckDtypesValid 按平台拒绝（量化模式组合不支持），返回 161002
+    op::SetPlatformNpuArch(Ops::Base::DAV_3510);
     TensorDesc x1 = TensorDesc({256, 128}, ACL_FLOAT16, ACL_FORMAT_ND);
     TensorDesc x2 = TensorDesc({128, 256}, ACL_FLOAT16, ACL_FORMAT_ND);
     TensorDesc x1Scale = TensorDesc({256}, ACL_FLOAT, ACL_FORMAT_ND);

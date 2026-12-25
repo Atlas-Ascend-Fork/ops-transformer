@@ -4,6 +4,9 @@
 
 ## Applicable Products
 
+<!-- npu="960" id27 -->
+- <term>Ascend 960DT products</term>: Supported
+<!-- end id27 -->
 <!-- npu="950" id1 -->
 - <term>Ascend 950PR&950DT products</term>: Supported
 <!-- end id1 -->
@@ -292,10 +295,9 @@ aclnnStatus aclnnMatmulAlltoAll(
   <!-- npu="A3" id8 -->
   - <term>Atlas A3 products</term>: Supports 2, 4, 8, or 16 cards.
   <!-- end id8 -->
-  <!-- npu="950" id9 -->
-  - <term>Ascend 950PR&950DT products</term>: Supports 2, 4, 8, or 16 cards.
+  <!-- npu="950,960" id9 -->
+  - <term>Ascend 950PR&950DT products</term> and <term>Ascend 960DT products</term>: Supports 2, 4, 8, or 16 cards.
   <!-- end id9 -->
-
 - The variable H2 used in the shape in Parameters must be divisible by the number of NPU cards.
 - The H1 range supports only [1, 65535].
 - The value range of H2 varies with the device model:
@@ -306,10 +308,9 @@ aclnnStatus aclnnMatmulAlltoAll(
   <!-- npu="A3" id11 -->
   - <term>Atlas A3 products</term>: The value must not exceed 2147483647 (INT32_MAX) and must not be less than 2.
   <!-- end id11 -->
-  <!-- npu="950" id12 -->
-  - <term>Ascend 950PR&950DT products</term>: The value must not exceed 2147483647 (INT32_MAX) and must not be less than 2.
+  <!-- npu="950,960" id12 -->
+  - <term>Ascend 950PR&950DT products</term> and <term>Ascend 960DT products</term>: The value must not exceed 2147483647 (INT32_MAX) and must not be less than 2.
   <!-- end id12 -->
-
 - The value of BS*rankSize must not exceed 2147483647 (INT32_MAX) and must not be less than 0.
 - The support for empty tensors varies by device model:
 
@@ -319,10 +320,9 @@ aclnnStatus aclnnMatmulAlltoAll(
   <!-- npu="A3" id14 -->
   - <term>Atlas A3 products</term>: Empty tensors are not supported.
   <!-- end id14 -->
-  <!-- npu="950" id15 -->
-  - <term>Ascend 950PR&950DT products</term>: Only empty tensors where the first dimension (BS) of input x1 is 0 are supported. Other empty tensors are not supported.
+  <!-- npu="950,960" id15 -->
+  - <term>Ascend 950PR&950DT products</term> and <term>Ascend 960DT products</term>: Only empty tensors where the first dimension (BS) of input x1 is 0 are supported. Other empty tensors are not supported.
   <!-- end id15 -->
-
 - Support for non-contiguous tensors varies by device model:
 
   <!-- npu="910b" id16 -->
@@ -331,10 +331,9 @@ aclnnStatus aclnnMatmulAlltoAll(
   <!-- npu="A3" id17 -->
   - <term>Atlas A3 products</term>: No non-contiguous tensors are supported.
   <!-- end id17 -->
-  <!-- npu="950" id18 -->
-  - <term>Ascend 950PR&950DT products</term>: Only x2 passed as a non-contiguous tensor in the form of a last-two-dimension transposed view (e.g., x2.t()) is supported, and other non-contiguous tensors (including other non-contiguous forms of x2) are not supported.
+  <!-- npu="950,960" id18 -->
+  - <term>Ascend 950PR&950DT products</term> and <term>Ascend 960DT products</term>: Only x2 passed as a non-contiguous tensor in the form of a last-two-dimension transposed view (e.g., x2.t()) is supported, and other non-contiguous tensors (including other non-contiguous forms of x2) are not supported.
   <!-- end id18 -->
-
 - The data types of the x1 and x2 compute inputs must be consistent with the data type of the output compute output. The x1, x2, and output passed in must not be null pointers.
 - The data type of biasOptional has different restrictions depending on the device model:
 
@@ -344,10 +343,9 @@ aclnnStatus aclnnMatmulAlltoAll(
   <!-- npu="A3" id20 -->
   - <term>Atlas A3 products</term>: When the data type of the x1/x2 input is FLOAT16, the data type of the biasOptional input supports FLOAT16; when the data type of the x1/x2 input is BFLOAT16, the data type of the biasOptional input supports FLOAT32.
   <!-- end id20 -->
-  <!-- npu="950" id21 -->
-  - <term>Ascend 950PR&950DT products</term>: When the data type of x1/x2 Compute Input is FLOAT16, the data type of biasOptional Compute Input supports FLOAT16 and FLOAT32. When the data type of x1/x2 Compute Input is BFLOAT16, the data type of biasOptional Compute Input supports BFLOAT16 and FLOAT32.
+  <!-- npu="950,960" id21 -->
+  - <term>Ascend 950PR&950DT products</term> and <term>Ascend 960DT products</term>: When the data type of x1/x2 Compute Input is FLOAT16, the data type of biasOptional Compute Input supports FLOAT16 and FLOAT32. When the data type of x1/x2 Compute Input is BFLOAT16, the data type of biasOptional Compute Input supports BFLOAT16 and FLOAT32.
   <!-- end id21 -->
-
 - The communication-computation fusion operator does not support concurrent calls, and different communication-computation fusion operators also do not support concurrent calls.
 - Cross-supernode communication is not supported. Only intra-supernode communication is supported.
 - Communication constraints:
@@ -358,9 +356,8 @@ aclnnStatus aclnnMatmulAlltoAll(
    <!-- npu="A3" id23 -->
    - <term>Atlas A3 products</term>: AI\_CPU communication is supported.
    <!-- end id23 -->
-   <!-- npu="950" id24 -->
-   - <term>Ascend 950PR&950DT products</term>: AI_CPU communication is supported.
-
+   <!-- npu="950,960" id24 -->
+   - <term>Ascend 950PR&950DT products</term> and <term>Ascend 960DT products</term>: AI_CPU communication is supported.
    <!-- end id24 -->
 
 ## Example
@@ -578,8 +575,8 @@ Note: This sample code calls some HCCL collective communication library APIs: Hc
     ```
 
 <!-- end id25 -->
-<!-- npu="950" id26 -->
-- <term>Ascend 950PR&950DT products</term>:
+<!-- npu="950,960" id26 -->
+- <term>Ascend 950PR&950DT products</term> and <term>Ascend 960DT products</term>:
 
     ```Cpp
     #include <thread>
@@ -741,7 +738,7 @@ Note: This sample code calls some HCCL collective communication library APIs: Hc
 
     int main(int argc, char *argv[])
     {
-        // This sample is implemented based on <term>Ascend 950PR&950DT products</term> and must run on <term>Ascend 950PR&950DT products</term>.
+        // This sample is implemented based on <term>Ascend 950PR&950DT products</term>.
         int ret;
         int32_t devices[ndev];
         for (int i = 0; i < ndev; i++) {

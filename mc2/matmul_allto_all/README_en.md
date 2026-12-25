@@ -6,6 +6,7 @@ English | [简体中文](./README.md)
 
 | Product                                                         | Supported |
 | :----------------------------------------------------------- | :------: |
+| <term>Ascend 960DT products</term>                             |    √     |
 | <term>Ascend 950PR&950DT products</term>                             |    √     |
 | <term>Atlas A3 products</term>       |    √     |
 | <term>Atlas A2 products</term> |    √     |
@@ -15,7 +16,7 @@ English | [简体中文](./README.md)
 
 ## Functional Description
 
-- Operator function: Fuses the quantized MatMul computation, Permute (which ensures address continuity after communication), and AlltoAll communication. **Computation is performed before communication.** The non-quantized, K-C quantization, and mx [quantization modes](../../docs/en/context/quant_mode_introduction.md) are supported.
+- Operator function: Fuses the quantized MatMul computation, Permute (which ensures address continuity after communication), and AlltoAll communication. **Computation is performed before communication.** The non-quantized, K-C quantization, and mx [quantization modes](../../docs/en/context/quant_mode_introduction.md) are supported. The <term>Ascend 960DT products</term> also support the hif4 quantization mode.
 - Computation formula: Assume that the shape of x1 is (BS, H1), the shape of x2 is (H1, H2), and rankSize is the number of NPU cards.
 
     - <term>Atlas A2 products</term>:
@@ -44,7 +45,7 @@ English | [简体中文](./README.md)
           output = AlltoAll(permutedOut).view(rankSize*BS, H2/rankSize)
           $$
 
-    - <term>Ascend 950PR&950DT products</term>:
+    - <term>Ascend 950PR&950DT products</term> and <term>Ascend 960DT products</term>:
         - Non-quantized scenario:
 
           $$
@@ -64,7 +65,16 @@ English | [简体中文](./README.md)
         - mx quantization scenario:
 
           $$
-          computeOut = \sum_{0}^{\left \lfloor \frac{k}{blockSize=32} \right \rfloor} (x1 @ x2 * (x1Scale * x2Scale)) + bias \\
+          computeOut = \sum_{0}^{\left \lceil \frac{H1}{blockSize=32} \right \rceil - 1} (x1 @ x2 * (x1Scale * x2Scale)) + bias \\
+          permutedOut = computeOut.view(BS, rankSize, H2 / rankSize).permute(1, 0, 2) \\
+          output = AlltoAll(permutedOut).view(rankSize * BS, H2 / rankSize)
+          $$
+
+    - <term>Ascend 960DT products</term>:
+        - hif4 quantization scenario:
+
+          $$
+          computeOut = \sum_{0}^{\left \lceil \frac{H1}{blockSize=64} \right \rceil - 1} (x1 @ x2 * (x1Scale * x2Scale)) \\
           permutedOut = computeOut.view(BS, rankSize, H2 / rankSize).permute(1, 0, 2) \\
           output = AlltoAll(permutedOut).view(rankSize * BS, H2 / rankSize)
           $$
@@ -91,14 +101,14 @@ English | [简体中文](./README.md)
     <td>x1</td>
     <td>Input</td>
     <td>Left matrix of the MatMul, that is, input x1 in the formula.</td>
-    <td>FLOAT16, BFLOAT16, FLOAT8_E4M3FN, FLOAT8_E5M2, FLOAT4_E2M1, INT8</td>
+    <td>FLOAT16, BFLOAT16, FLOAT8_E4M3FN, FLOAT8_E5M2, FLOAT4_E2M1, INT8, HIFLOAT4</td>
     <td>ND</td>
     </tr>
     <tr>
     <td>x2</td>
     <td>Input</td>
     <td>Right matrix of the MatMul, that is, input x2 in the formula.</td>
-    <td>FLOAT16, BFLOAT16, FLOAT8_E4M3FN, FLOAT8_E5M2, FLOAT4_E2M1, INT8</td>
+    <td>FLOAT16, BFLOAT16, FLOAT8_E4M3FN, FLOAT8_E5M2, FLOAT4_E2M1, INT8, HIFLOAT4</td>
     <td>ND</td>
     </tr>
     <tr>
@@ -112,14 +122,14 @@ English | [简体中文](./README.md)
     <td>x1_scale</td>
     <td>Optional input</td>
     <td>Quantization scale of the left matrix, corresponding to x1Scale in the formula.</td>
-    <td>FLOAT32, FLOAT8_E8M0</td>
+    <td>FLOAT32, FLOAT8_E8M0, HIFLOAT4_SCALE</td>
     <td>ND</td>
     </tr>
     <tr>
     <td>x2_scale</td>
     <td>Optional input</td>
     <td>Quantization scale of the right matrix, corresponding to x2Scale in the formula.</td>
-    <td>FLOAT32, FLOAT8_E8M0</td>
+    <td>FLOAT32, FLOAT8_E8M0, HIFLOAT4_SCALE</td>
     <td>ND</td>
     </tr>
     <tr>
@@ -209,7 +219,7 @@ English | [简体中文](./README.md)
     <tr>
     <td>transpose_x2</td>
     <td>Optional attribute</td>
-    <td>Identifies whether the right matrix is transposed. If the value is set to True, the shape of the right matrix is (H2, H1).</td>
+    <td>Identifies whether the right matrix is transposed. If the value is set to True, the shape of the right matrix is (H2, H1). It must be set to True in mx quantization mode, and can be set to either True or False in hif4 quantization mode.</td>
     <td>bool</td>
     <td>-</td>
     </tr>
@@ -232,6 +242,7 @@ The relationship between the enumeration values of x1QuantMode, x2QuantMode, and
 * 5: perblock
 * 6: mx quantization
 * 7: pertoken dynamic quantization
+* 8: hif4 quantization
 
 ## Constraints
 
@@ -239,20 +250,21 @@ The relationship between the enumeration values of x1QuantMode, x2QuantMode, and
 * The number of NPU cards (world_size) varies depending on the product model:
     - <term>Atlas A2 products</term>: 2, 4, and 8 cards are supported.
     - <term>Atlas A3 products</term>: 2, 4, 8, and 16 cards are supported.
-    - <term>Ascend 950PR&950DT products</term>: 2, 4, 8, and 16 cards are supported.
+    - <term>Ascend 950PR&950DT products</term> and <term>Ascend 960DT products</term>: 2, 4, 8, and 16 cards are supported.
 * Support for empty tensors and non-contiguous tensors varies depending on the product model:
     - <term>Atlas A2 products</term>: No empty tensor is supported. No non-contiguous tensor is supported.
-    - <term>Atlas A3 products</term>, <term>Ascend 950PR&950DT products</term>: Only empty tensors where the first dimension (BS) of input x1 is 0 in the non-quantized scenario are supported, and no other empty tensor is supported. Only the transposed non-contiguous tensor of input x2 is supported, and no other non-contiguous tensor is supported.
+    - <term>Atlas A3 products</term>, <term>Ascend 950PR&950DT products</term>, <term>Ascend 960DT products</term>: Only empty tensors where the first dimension (BS) of input x1 is 0 in the non-quantized scenario are supported, and no other empty tensor is supported. Only the transposed non-contiguous tensor of input x2 is supported, and no other non-contiguous tensor is supported.
 * Input x1 must be 2D with shape (BS, H1). The values of BS*rankSize and H2 must not exceed 2147483647 (INT32_MAX).
 * Input x2 must be 2D with shape (H1, H2). H2 must be evenly divided by the number of NPU cards. The value range of H1 only supports [1, 65535], and the value of H2 must not exceed 2147483647 (INT32_MAX).
 * If bias is not empty, it must be 1D with shape (H2).
-* If x1_scale is not empty, it is 3D with shape (BS, ceil(H1/64), 2) in the mx quantization scenario, and 1D with shape (BS) in other scenarios.
-* If x2_scale is not empty, it is 3D with shape (H2, ceil(H1/64), 2) in the mx quantization scenario, and 1D with shape (H2) in other scenarios.
+* If x1_scale is not empty, it is 3D with shape (BS, ceil(H1/64), 2) in the mx quantization scenario, 3D with shape (BS, ceil(H1/64), 1) in the hif4 quantization scenario, and 1D with shape (BS) in other scenarios.
+* If x2_scale is not empty, it is 3D with shape (H2, ceil(H1/64), 2) in the mx quantization scenario, and 3D with shape (H2, ceil(H1/64), 1) (transpose_x2 is True) or (ceil(H1/64), H2, 1) (transpose_x2 is False) in the hif4 quantization scenario, and 1D with shape (H2) in other scenarios.
 * all2all_axes is a 1D array, and its shape must be (2).
 * The currently supported quantization modes vary depending on the product model:
     - <term>Atlas A2 products</term>: The K-C quantization mode is supported, with x1QuantMode=3 and x2QuantMode=2.
     - <term>Atlas A3 products</term>: Quantization scenarios are not supported currently.
-    - <term>Ascend 950PR&950DT products</term>: The K-C quantization mode is supported, with x1QuantMode=3 and x2QuantMode=2, and the mx quantization mode is supported, with x1QuantMode=6 and x2QuantMode=6.
+    - <term>Ascend 950PR&950DT products</term> and <term>Ascend 960DT products</term>: The K-C quantization mode is supported, with x1QuantMode=3 and x2QuantMode=2, and the mx quantization mode is supported, with x1QuantMode=6 and x2QuantMode=6.
+    - <term>Ascend 960DT products</term>: The hif4 quantization mode is also supported, with x1QuantMode=8 and x2QuantMode=8. In the hif4 quantization scenario, H1 must be an even number, and bias is not supported.
 * In the non-quantized scenario, the data types of the computation inputs x1 and x2 must be the same as the data type of the computation output `output`, and none of x1, x2, or output passed in is a null pointer.
 * In the quantization scenario, none of x1, x2, x1Scale, x2Scale, or output passed in is a null pointer, and
     - <term>Atlas A2 products</term>: A null pointer cannot be passed in for bias.
@@ -263,16 +275,18 @@ The relationship between the enumeration values of x1QuantMode, x2QuantMode, and
     - <term>Atlas A3 products</term>:
         - In the non-quantized scenario, when the data type of the computation output `output` is FLOAT16, the data type of the computation input bias supports FLOAT16. When the data type of the computation output `output` is BFLOAT16, the data type of the computation input bias supports FLOAT32.
         - Quantization scenarios are not supported on A3 currently.
-    - <term>Ascend 950PR&950DT products</term>:
+    - <term>Ascend 950PR&950DT products</term> and <term>Ascend 960DT products</term>:
         - In the non-quantized scenario, when the data type of the computation inputs x1/x2 is FLOAT16, the data type of the computation input bias supports FLOAT16 and FLOAT32. When the data type of the computation inputs x1/x2 is BFLOAT16, the data type of the computation input bias supports BFLOAT16 and FLOAT32.
         - In the quantization scenario, the K-C quantization mode and mx quantization mode are supported. The data types of the computation inputs x1 and x2 are FLOAT8_E4M3FN, FLOAT8_E5M2, and FLOAT4_E2M1. The data type of bias is FLOAT32, or bias is empty. For details about the specific type combinations, see [Quantization aclnn Constraints](docs/aclnnQuantMatmulAlltoAll_en.md#constraints).
         - In the mx quantization scenario, when the data types of x1 and x2 are FLOAT4_E2M1, the data types of the two must be the same.
+    - <term>Ascend 960DT products</term>:
+        - In the hif4 quantization scenario, the data types of the computation inputs x1 and x2 are HIFLOAT4, and bias is not supported (bias must be left empty). For details about the specific type combinations, see [Quantization aclnn Constraints](docs/aclnnQuantMatmulAlltoAll_en.md#constraints).
 * Communication-computation fusion operators do not support concurrent calls, and different communication-computation fusion operators do not support concurrent calls either.
 * Cross-supernode communication is not supported. Only communication within a supernode is supported.
 * Communication engine constraints:
    - <term>Atlas A2 products</term>: MTE communication is supported.
    - <term>Atlas A3 products</term>: AI CPU communication is supported.
-   - <term>Ascend 950PR&950DT products</term>: CCU communication and AI CPU communication are supported. CCU supports only interconnection within the UB domain on a single machine, and AI CPU supports interconnection across machines within the UB domain.
+   - <term>Ascend 950PR&950DT products</term> and <term>Ascend 960DT products</term>: CCU communication and AI CPU communication are supported. CCU supports only interconnection within the UB domain on a single machine, and AI CPU supports interconnection across machines within the UB domain.
      - When the CCU communication engine is used, the total alltoall(y) communication volume must not exceed 63*256MB. The total communication volume is calculated as BS * (H2 / rankSize) * sizeof(y_dtype). Due to shape differences, the actual supported total volume may be slightly smaller.
 
 ## Invocation Description

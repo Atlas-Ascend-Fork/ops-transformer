@@ -2,6 +2,9 @@
 
 ## 产品支持情况
 
+<!-- npu="960" id27 -->
+- <term>Ascend 960DT系列产品</term>：支持
+<!-- end id27 -->
 <!-- npu="950" id1 -->
 - <term>Ascend 950PR&950DT系列产品</term>：支持
 <!-- end id1 -->
@@ -295,10 +298,9 @@ aclnnStatus aclnnMatmulAlltoAll(
   <!-- npu="A3" id8 -->
   - <term>Atlas A3系列产品</term>：支持2、4、8、16卡。
   <!-- end id8 -->
-  <!-- npu="950" id9 -->
-  - <term>Ascend 950PR&950DT系列产品</term>：支持2、4、8、16卡。
+  <!-- npu="950,960" id9 -->
+  - <term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：支持2、4、8、16卡。
   <!-- end id9 -->
-
 * 参数说明中shape使用的变量H2必须能被NPU卡数整除。
 * H1范围仅支持[1, 65535]。
 * H2的取值范围根据不同设备型号有不同的限制：
@@ -309,10 +311,9 @@ aclnnStatus aclnnMatmulAlltoAll(
   <!-- npu="A3" id11 -->
   - <term>Atlas A3系列产品</term>：不得超过2147483647(INT32_MAX)，不得小于2。
   <!-- end id11 -->
-  <!-- npu="950" id12 -->
-  - <term>Ascend 950PR&950DT系列产品</term>：不得超过2147483647(INT32_MAX)，不得小于2。
+  <!-- npu="950,960" id12 -->
+  - <term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：不得超过2147483647(INT32_MAX)，不得小于2。
   <!-- end id12 -->
-
 * BS*rankSize的值不得超过2147483647(INT32_MAX)，不得小于0。
 * 空tensor的支持度根据不同设备型号有不同的限制：
 
@@ -322,10 +323,9 @@ aclnnStatus aclnnMatmulAlltoAll(
   <!-- npu="A3" id14 -->
   - <term>Atlas A3系列产品</term>：不支持任何空tensor。
   <!-- end id14 -->
-  <!-- npu="950" id15 -->
-  - <term>Ascend 950PR&950DT系列产品</term>：仅支持输入x1的第一维度（BS）为0的空tensor，其它空tensor均不支持。
+  <!-- npu="950,960" id15 -->
+  - <term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：仅支持输入x1的第一维度（BS）为0的空tensor，其它空tensor均不支持。
   <!-- end id15 -->
-
 * 非连续tensor的支持度根据不同设备型号有不同的限制：
 
   <!-- npu="910b" id16 -->
@@ -334,10 +334,9 @@ aclnnStatus aclnnMatmulAlltoAll(
   <!-- npu="A3" id17 -->
   - <term>Atlas A3系列产品</term>：不支持任何非连续tensor。
   <!-- end id17 -->
-  <!-- npu="950" id18 -->
-  - <term>Ascend 950PR&950DT系列产品</term>：仅支持x2以最后两维转置视图形式传入的非连续tensor（如x2.t()），其它非连续tensor（含x2的其它非连续形态）均不支持。
+  <!-- npu="950,960" id18 -->
+  - <term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：仅支持x2以最后两维转置视图形式传入的非连续tensor（如x2.t()），其它非连续tensor（含x2的其它非连续形态）均不支持。
   <!-- end id18 -->
-
 * x1、x2计算输入的数据类型要和output计算输出的数据类型一致，传入的x1、x2与output均不为空指针。
 * biasOptional的数据类型根据不同设备型号有不同的限制：
 
@@ -347,10 +346,9 @@ aclnnStatus aclnnMatmulAlltoAll(
   <!-- npu="A3" id20 -->
   - <term>Atlas A3系列产品</term>：x1/x2计算输入的数据类型为FLOAT16时，biasOptional计算输入的数据类型支持FLOAT16；x1/x2计算输入的数据类型为BFLOAT16时，biasOptional计算输入的数据类型支持FLOAT32。
   <!-- end id20 -->
-  <!-- npu="950" id21 -->
-  - <term>Ascend 950PR&950DT系列产品</term>：x1/x2计算输入的数据类型为FLOAT16时，biasOptional计算输入的数据类型支持FLOAT16和FLOAT32；x1/x2计算输入的数据类型为BFLOAT16时，biasOptional计算输入的数据类型支持BFLOAT16和FLOAT32。
+  <!-- npu="950,960" id21 -->
+  - <term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：x1/x2计算输入的数据类型为FLOAT16时，biasOptional计算输入的数据类型支持FLOAT16和FLOAT32；x1/x2计算输入的数据类型为BFLOAT16时，biasOptional计算输入的数据类型支持BFLOAT16和FLOAT32。
   <!-- end id21 -->
-
 * 通算融合算子不支持并发调用，不同的通算融合算子也不支持并发调用。
 * 不支持跨超节点通信，只支持超节点内。
 * 通信约束：
@@ -361,8 +359,8 @@ aclnnStatus aclnnMatmulAlltoAll(
    <!-- npu="A3" id23 -->
    - <term>Atlas A3系列产品</term>：支持AI CPU通信。
    <!-- end id23 -->
-   <!-- npu="950" id24 -->
-   - <term>Ascend 950PR&950DT系列产品</term>：支持AI CPU通信。
+   <!-- npu="950,960" id24 -->
+   - <term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：支持AI CPU通信。
 
    <!-- end id24 -->
 
@@ -581,8 +579,8 @@ aclnnStatus aclnnMatmulAlltoAll(
     ```
 
 <!-- end id25 -->
-<!-- npu="950" id26 -->
-- <term>Ascend 950PR&950DT系列产品</term>：
+<!-- npu="950,960" id26 -->
+- <term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：
 
     ```cpp
     #include <thread>
@@ -744,7 +742,7 @@ aclnnStatus aclnnMatmulAlltoAll(
 
     int main(int argc, char *argv[])
     {
-        // 本样例基于<term>Ascend 950PR&950DT系列产品</term>实现，必须在<term>Ascend 950PR&950DT系列产品</term>上运行
+        // 本样例基于<term>Ascend 950PR&950DT系列产品</term>。
         int ret;
         int32_t devices[ndev];
         for (int i = 0; i < ndev; i++) {

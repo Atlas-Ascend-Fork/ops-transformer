@@ -2,6 +2,9 @@
 
 ## 产品支持情况
 
+<!-- npu="960" id21 -->
+- <term>Ascend 960DT系列产品</term>：支持
+<!-- end id21 -->
 <!-- npu="950" id1 -->
 - <term>Ascend 950PR&950DT系列产品</term>：支持
 <!-- end id1 -->
@@ -24,6 +27,11 @@
 ## 功能说明
 
 - 接口功能：完成量化的MatMul计算、Permute（保证通信后地址连续）和AlltoAll通信的融合，**先计算后通信**，支持K-C量化、mx[量化模式](../../../docs/zh/context/quant_mode_introduction.md)。
+
+  <!-- npu="960" id22 -->
+  - <term>Ascend 960DT系列产品</term>：还支持hif4量化模式。
+  <!-- end id22 -->
+
 - 计算公式：假设x1的shape为(BS, H1)，x2的shape为(H1, H2)，rankSize为NPU卡数。
 
   <!-- npu="910b" id7 -->
@@ -38,8 +46,8 @@
       $$
 
   <!-- end id7 -->
-  <!-- npu="950" id8 -->
-  - <term>Ascend 950PR&950DT系列产品</term>：
+  <!-- npu="950,960" id8 -->
+  - <term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：
 
     - K-C量化场景：
 
@@ -52,12 +60,24 @@
     - mx量化场景：
 
       $$
-      computeOut = \sum_{0}^{\left \lfloor \frac{k}{blockSize=32} \right \rfloor} (x1 @ x2 * (x1Scale * x2Scale)) + bias \\
+      computeOut = \sum_{0}^{\left \lceil \frac{H1}{blockSize=32} \right \rceil - 1} (x1 @ x2 * (x1Scale * x2Scale)) + bias \\
       permutedOut = computeOut.view(BS, rankSize, H2 / rankSize).permute(1, 0, 2) \\
       output = AlltoAll(permutedOut).view(rankSize * BS, H2 / rankSize)
       $$
 
   <!-- end id8 -->
+  <!-- npu="960" id28 -->
+  - <term>Ascend 960DT系列产品</term>：
+
+    - hif4量化场景：
+
+      $$
+      computeOut = \sum_{0}^{\left \lceil \frac{H1}{blockSize=64} \right \rceil - 1} (x1 @ x2 * (x1Scale * x2Scale)) \\
+      permutedOut = computeOut.view(BS, rankSize, H2 / rankSize).permute(1, 0, 2) \\
+      output = AlltoAll(permutedOut).view(rankSize * BS, H2 / rankSize)
+      $$
+
+  <!-- end id28 -->
 
 ## 函数原型
 
@@ -126,7 +146,7 @@ aclnnStatus aclnnQuantMatmulAlltoAll(
     <td>输入</td>
     <td>融合算子的左矩阵输入，对应公式中的x1。</td>
     <td>该输入作为MatMul计算的左矩阵输入；根据设备型号对数据类型有不同限制，详细参见<a href="#约束说明">约束说明</a>。</td>
-    <td>FLOAT8_E4M3FN、FLOAT8_E5M2、FLOAT4_E2M1、INT8</td>
+    <td>FLOAT8_E4M3FN、FLOAT8_E5M2、FLOAT4_E2M1、INT8、HIFLOAT4</td>
     <td>ND</td>
     <td>2维，shape为(BS, H1)</td>
     <td>x</td>
@@ -136,7 +156,7 @@ aclnnStatus aclnnQuantMatmulAlltoAll(
     <td>输入</td>
     <td>融合算子的右矩阵输入，对应公式中的x2。</td>
     <td>直接作为MatMul计算的右矩阵输入；根据设备型号对数据类型和非连续有不同限制，详细参见<a href="#约束说明">约束说明</a>。</td>
-    <td>FLOAT8_E4M3FN、FLOAT8_E5M2、FLOAT4_E2M1、INT8</td>
+    <td>FLOAT8_E4M3FN、FLOAT8_E5M2、FLOAT4_E2M1、INT8、HIFLOAT4</td>
     <td>ND</td>
     <td>2维，shape为(H1, H2)</td>
     <td>不同设备型号支持情况不同，参见<a href="#约束说明">约束说明</a>。</td>
@@ -156,9 +176,9 @@ aclnnStatus aclnnQuantMatmulAlltoAll(
     <td>输入</td>
     <td>左矩阵的量化系数。</td>
     <td>对应公式中的x1Scale。</td>
-    <td>FLOAT32、FLOAT8_E8M0</td>
+    <td>FLOAT32、FLOAT8_E8M0、HIFLOAT4_SCALE</td>
     <td>ND</td>
-    <td>1维/3维。K-C量化场景时shape为(BS)。mx量化场景时shape为(BS, ceil(H1/64), 2)。</td>
+    <td>1维/3维。K-C量化场景时shape为(BS)。mx量化场景时shape为(BS, ceil(H1/64), 2)。hif4量化场景时shape为(BS, ceil(H1/64), 1)。</td>
     <td>x</td>
     </tr>
     <tr>
@@ -166,9 +186,9 @@ aclnnStatus aclnnQuantMatmulAlltoAll(
     <td>输入</td>
     <td>右矩阵的量化系数。</td>
     <td>对应公式中的x2Scale。</td>
-    <td>FLOAT32、FLOAT8_E8M0</td>
+    <td>FLOAT32、FLOAT8_E8M0、HIFLOAT4_SCALE</td>
     <td>ND</td>
-    <td>1维/3维。K-C量化场景时shape为(H2)。mx量化场景时shape为(H2, ceil(H1/64), 2)。</td>
+    <td>1维/3维。K-C量化场景时shape为(H2)。mx量化场景时shape为(H2, ceil(H1/64), 2)。hif4量化场景时shape为(H2, ceil(H1/64), 1)（transposeX2为True）或(ceil(H1/64), H2, 1)（transposeX2为False）。</td>
     <td>x</td>
     </tr>
     <tr>
@@ -265,7 +285,7 @@ aclnnStatus aclnnQuantMatmulAlltoAll(
     <td>groupSize</td>
     <td>输入</td>
     <td>用于MatMul计算三个方向上的量化分组大小，由3个方向的groupSizeM、groupSizeN、groupSizeK三个值拼接组成，每个值占16位，共占用int64_t类型groupSize的低48位（groupSize中的高16位的数值无效）。</td>
-    <td><ul><li>mx量化场景下仅支持[groupSizeM, groupSizeN, groupSizeK] = [1, 1, 32]，对应的groupSize具体取值详细参见<a href="#约束说明">约束说明</a>。其余量化场景默认配置为0，取值不生效。</li><li>支持参数自动推导，当根据计算公式分解的groupSizeM、groupSizeN、groupSizeK任一或多个参数为0时，算子自动推导这些参数值，具体规则详细参见<a href="#约束说明">约束说明</a>。</li></ul></td>
+    <td><ul><li>mx量化场景下仅支持[groupSizeM, groupSizeN, groupSizeK] = [1, 1, 32]；hif4量化场景下仅支持[groupSizeM, groupSizeN, groupSizeK] = [1, 1, 64]，对应的groupSize具体取值详细参见<a href="#约束说明">约束说明</a>。其余量化场景取值不生效，建议配置为0。</li><li>支持参数自动推导，当根据计算公式分解的groupSizeM、groupSizeN、groupSizeK任一或多个参数为0时，算子自动推导这些参数值，具体规则详细参见<a href="#约束说明">约束说明</a>。</li></ul></td>
     <td>-</td>
     <td>-</td>
     <td>-</td>
@@ -285,7 +305,7 @@ aclnnStatus aclnnQuantMatmulAlltoAll(
     <td>transposeX2</td>
     <td>输入</td>
     <td>标识右矩阵是否转置过。</td>
-    <td>配置为True时右矩阵Shape为(H2, H1)。mx量化模式下必须配置为True。</td>
+    <td>配置为True时右矩阵Shape为(H2, H1)。mx量化模式下必须配置为True；hif4量化模式下支持配置为True或False。</td>
     <td>-</td>
     <td>-</td>
     <td>-</td>
@@ -332,6 +352,7 @@ aclnnStatus aclnnQuantMatmulAlltoAll(
   * 5: perblock
   * 6: mx量化
   * 7: pertoken动态量化
+  * 8: hif4量化
 
 - **返回值**
 
@@ -444,8 +465,8 @@ aclnnStatus aclnnQuantMatmulAlltoAll(
   <!-- npu="910b" id9 -->
   - <term>Atlas A2系列产品</term>：支持2、4、8卡。
   <!-- end id9 -->
-  <!-- npu="950" id10 -->
-  - <term>Ascend 950PR&950DT系列产品</term>：支持2、4、8、16卡。
+  <!-- npu="950,960" id10 -->
+  - <term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：支持2、4、8、16卡。
   <!-- end id10 -->
 
 * 参数说明中的H2必须能被NPU卡数`rankSize`整除，即`H2 % rankSize == 0`。
@@ -462,10 +483,9 @@ aclnnStatus aclnnQuantMatmulAlltoAll(
   <!-- npu="910b" id12 -->
   - <term>Atlas A2系列产品</term>：不支持任何非连续tensor。
   <!-- end id12 -->
-  <!-- npu="950" id13 -->
-  - <term>Ascend 950PR&950DT系列产品</term>：仅支持x2以最后两维转置视图形式传入的非连续tensor（如x2.t()），其它非连续tensor（含x2的其它非连续形态）均不支持。
+  <!-- npu="950,960" id13 -->
+  - <term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：仅支持x2以最后两维转置视图形式传入的非连续tensor（如x2.t()），其它非连续tensor（含x2的其它非连续形态）均不支持。
   <!-- end id13 -->
-
 * 传入的x1、x2、x1Scale、x2Scale与output均不为空指针。
 
   <!-- npu="910b" id14 -->
@@ -478,7 +498,7 @@ aclnnStatus aclnnQuantMatmulAlltoAll(
     $$
     groupSize = groupSizeK | groupSizeN << 16 | groupSizeM << 32
     $$
-  - 假设输入x和scale各方向满足整除关系，且自动推导的groupSizeM、groupSizeN、groupSizeK满足[1,1,32]，则mx量化场景下groupSize支持以下取值：
+  - 假设输入x和scale各方向满足整除关系，且自动推导的groupSizeM、groupSizeN、groupSizeK满足[1,1,32]，则mx量化场景下groupSize支持以下取值（hif4量化场景同理自动推导满足[1,1,64]）：
 
     | groupSize | 根据计算公式[gsM,gsN,gsK] | 根据自动推导[gsM,gsN,gsK] |
     | :------: | :------: | :------: |
@@ -511,8 +531,8 @@ aclnnStatus aclnnQuantMatmulAlltoAll(
     * 维度约束：
       * H1范围仅支持[1, 65535]。
   <!-- end id15 -->
-  <!-- npu="950" id16 -->
-  - <term>Ascend 950PR&950DT系列产品</term>：
+  <!-- npu="950,960" id16 -->
+  - <term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：
     * 量化模式：
       * 目前支持：K-C量化，左矩阵perToken量化，x1QuantMode=3，右矩阵perChannel量化，x2QuantMode=2；mx量化，左矩阵mx量化，x1QuantMode=6，右矩阵mx量化，x2QuantMode=6。
     * 类型约束：
@@ -560,6 +580,24 @@ aclnnStatus aclnnQuantMatmulAlltoAll(
       * mx量化场景下，x2必须转置，shape为(H2, H1)，transposeX2为True。
       * mx量化场景下，x1和x2输入为FLOAT4_E2M1时，H1必须是偶数，且ceil(H1/32)必须是偶数。
   <!-- end id16 -->
+  <!-- npu="960" id25 -->
+  - <term>Ascend 960DT系列产品</term>：
+    * 量化模式：
+      * 在K-C量化、mx量化之外，额外支持hif4量化：左矩阵hif4量化，x1QuantMode=8，右矩阵hif4量化，x2QuantMode=8。
+      * hif4量化场景不支持bias，biasOptional必须传入空。
+    * 类型约束：
+      * 输入输出支持的数据类型组合有：
+        * hif4量化：
+
+          | x1 | x2 | biasOptional | output | x1QuantMode | x2QuantMode | x1Scale | x2Scale |
+          | :------: | :------: | :------: | :------: | :------: | :------: | :------: | :------: |
+          | HIFLOAT4 | HIFLOAT4 | - | FLOAT16 | 8 | 8 | HIFLOAT4_SCALE | HIFLOAT4_SCALE |
+          | HIFLOAT4 | HIFLOAT4 | - | BFLOAT16 | 8 | 8 | HIFLOAT4_SCALE | HIFLOAT4_SCALE |
+
+    * 维度约束：
+      * hif4量化场景下，H1范围仅支持[1, 65535]且必须是偶数（HiFloat4为4bit类型，2个元素打包成1个字节存储）。
+      * hif4量化场景下，transposeX2支持True或False；transposeX2为False时，H2必须是偶数，且H2必须能被2×NPU卡数整除。
+  <!-- end id25 -->
 
 * 通算融合算子不支持并发调用，不同的通算融合算子也不支持并发调用。
 * 不支持跨超节点通信，只支持超节点内。
@@ -568,8 +606,8 @@ aclnnStatus aclnnQuantMatmulAlltoAll(
    <!-- npu="910b" id17 -->
    - <term>Atlas A2系列产品</term>：支持MTE通信，且通信缓冲区大于等于200MB。
    <!-- end id17 -->
-   <!-- npu="950" id18 -->
-   - <term>Ascend 950PR&950DT系列产品</term>：支持AI CPU通信。
+   <!-- npu="950,960" id18 -->
+   - <term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：支持AI CPU通信。
 
    <!-- end id18 -->
 
@@ -821,8 +859,8 @@ aclnnStatus aclnnQuantMatmulAlltoAll(
     ```
 
 <!-- end id19 -->
-<!-- npu="950" id20 -->
-- <term>Ascend 950PR&950DT系列产品</term>：
+<!-- npu="950,960" id20 -->
+- <term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：
 
     ```cpp
     #include <thread>
@@ -1012,7 +1050,7 @@ aclnnStatus aclnnQuantMatmulAlltoAll(
     }
 
     int main(int argc, char *argv[]) {
-        // 本样例基于<term>Ascend 950PR&950DT系列产品</term>实现，必须在<term>Ascend 950PR&950DT系列产品</term>上运行
+        // 本样例基于<term>Ascend 950PR&950DT系列产品</term>和<term>Ascend 960DT系列产品</term>实现，必须在<term>Ascend 950PR&950DT系列产品</term>或<term>Ascend 960DT系列产品</term>上运行
         int ret;
         int32_t devices[ndev];
         for (int i = 0; i < ndev; i++) {

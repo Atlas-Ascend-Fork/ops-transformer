@@ -4,6 +4,9 @@
 
 ## Applicable Products
 
+<!-- npu="960" id30 -->
+- <term>Ascend 960DT products</term>: Supported
+<!-- end id30 -->
 <!-- npu="950" id1 -->
 - <term>Ascend 950PR&950DT products</term>: Supported
 <!-- end id1 -->
@@ -39,8 +42,8 @@ Compared with the `aclnnMatmulAlltoAll` API, this API has the following changes:
 
 - Adds the `commMode` parameter, which allows users to specify the communication engine used by the chip.
 
-  <!-- npu="950" id7 -->
-  - <term>Ascend 950PR&950DT products</term>: `commMode` supports `ai_cpu` and `ccu`.
+  <!-- npu="950,960" id7 -->
+  - <term>Ascend 950PR&950DT products</term> and <term>Ascend 960DT products</term>: `commMode` supports `ai_cpu` and `ccu`.
   <!-- end id7 -->
   <!-- npu="A3" id8 -->
   - <term>Atlas A3 products</term>: No new features are added. `commMode` supports only `ai_cpu`.
@@ -319,10 +322,9 @@ aclnnStatus aclnnMatmulAlltoAllV2(
   <!-- npu="A3" id11 -->
   - <term>Atlas A3 products</term>: supports 2, 4, 8, and 16 devices.
   <!-- end id11 -->
-  <!-- npu="950" id12 -->
-  - <term>Ascend 950PR&950DT products</term>: Supports 2, 4, 8, or 16 cards.
+  <!-- npu="950,960" id12 -->
+  - <term>Ascend 950PR&950DT products</term> and <term>Ascend 960DT products</term>: Supports 2, 4, 8, or 16 cards.
   <!-- end id12 -->
-
 - The variable H2 used in the shape in Parameters must be divisible by the number of NPU cards.
 - The H1 range supports only [1, 65535].
 - The value of BS*rankSize and H2 must not exceed 2147483647 (INT32_MAX). The value of BS must not be less than 0, and the value of H2 must not be less than 2.
@@ -334,10 +336,9 @@ aclnnStatus aclnnMatmulAlltoAllV2(
   <!-- npu="A3" id14 -->
   - <term>Atlas A3 products</term>: Do not support any empty tensor.
   <!-- end id14 -->
-  <!-- npu="950" id15 -->
-  - <term>Ascend 950PR&950DT products</term>: Only empty tensors where the first dimension (BS) of input x1 is 0 are supported. Other empty tensors are not supported.
+  <!-- npu="950,960" id15 -->
+  - <term>Ascend 950PR&950DT products</term> and <term>Ascend 960DT products</term>: Only empty tensors where the first dimension (BS) of input x1 is 0 are supported. Other empty tensors are not supported.
   <!-- end id15 -->
-
 - Support for non-contiguous tensors varies by device model:
 
   <!-- npu="910b" id16 -->
@@ -346,10 +347,9 @@ aclnnStatus aclnnMatmulAlltoAllV2(
   <!-- npu="A3" id17 -->
   - <term>Atlas A3 products</term>: Non-contiguous tensors are not supported.
   <!-- end id17 -->
-  <!-- npu="950" id18 -->
-  - <term>Ascend 950PR&950DT products</term>: Only x2 passed as a non-contiguous tensor in the form of a last-two-dimension transposed view (e.g., x2.t()) is supported, and other non-contiguous tensors (including other non-contiguous forms of x2) are not supported.
+  <!-- npu="950,960" id18 -->
+  - <term>Ascend 950PR&950DT products</term> and <term>Ascend 960DT products</term>: Only x2 passed as a non-contiguous tensor in the form of a last-two-dimension transposed view (e.g., x2.t()) is supported, and other non-contiguous tensors (including other non-contiguous forms of x2) are not supported.
   <!-- end id18 -->
-
 - The data types of the x1 and x2 compute inputs must be consistent with the data type of the output compute output. The x1, x2, and output passed in must not be null pointers.
 - The data type of biasOptional has different restrictions depending on the device model:
 
@@ -359,10 +359,9 @@ aclnnStatus aclnnMatmulAlltoAllV2(
   <!-- npu="A3" id20 -->
   - <term>Atlas A3 products</term>: If the data type of the x1/x2 input is FLOAT16, the data type of the biasOptional input can be FLOAT16; if the data type of the x1/x2 input is BFLOAT16, the data type of the biasOptional input can be FLOAT32.
   <!-- end id20 -->
-  <!-- npu="950" id21 -->
-  - <term>Ascend 950PR&950DT products</term>: When the data type of x1/x2 Compute Input is FLOAT16, the data type of biasOptional Compute Input supports FLOAT16 and FLOAT32. When the data type of x1/x2 Compute Input is BFLOAT16, the data type of biasOptional Compute Input supports BFLOAT16 and FLOAT32.
+  <!-- npu="950,960" id21 -->
+  - <term>Ascend 950PR&950DT products</term> and <term>Ascend 960DT products</term>: When the data type of x1/x2 Compute Input is FLOAT16, the data type of biasOptional Compute Input supports FLOAT16 and FLOAT32. When the data type of x1/x2 Compute Input is BFLOAT16, the data type of biasOptional Compute Input supports BFLOAT16 and FLOAT32.
   <!-- end id21 -->
-
 - The communication-computation fusion operator does not support concurrent calls, and different communication-computation fusion operators also do not support concurrent calls.
 - Cross-supernode communication is not supported. Only intra-supernode communication is supported.
 - The communication engine parameter commMode has different restrictions depending on the device model:
@@ -373,10 +372,9 @@ aclnnStatus aclnnMatmulAlltoAllV2(
    <!-- npu="A3" id23 -->
    - <term>Atlas A3 products</term>: Only `ai_cpu` is supported.
    <!-- end id23 -->
-   <!-- npu="950" id24 -->
-   - <term>Ascend 950PR&950DT products</term>: `ai_cpu` and `ccu` are supported.
+   <!-- npu="950,960" id24 -->
+   - <term>Ascend 950PR&950DT products</term> and <term>Ascend 960DT products</term>: `ai_cpu` and `ccu` are supported.
    <!-- end id24 -->
-
 - Communication engine constraints:
 
    <!-- npu="910b" id25 -->
@@ -385,8 +383,8 @@ aclnnStatus aclnnMatmulAlltoAllV2(
    <!-- npu="A3" id26 -->
    - <term>Atlas A3 products</term>: AI_CPU communication is supported.
    <!-- end id26 -->
-   <!-- npu="950" id27 -->
-   - <term>Ascend 950PR&950DT products</term>:
+   <!-- npu="950,960" id27 -->
+   - <term>Ascend 950PR&950DT products</term> and <term>Ascend 960DT products</term>:
       - Supports CCU communication and AI_CPU communication.
       - CCU supports interconnection only within the UB domain of a single machine, while AI_CPU supports interconnection across machines within the UB domain.
       - Communicator constraint: only one communication mode can be used within the same communicator.
@@ -398,7 +396,21 @@ aclnnStatus aclnnMatmulAlltoAllV2(
 
 The following is sample code for reference only. For details about compilation and execution, see Compile and Run Samples.
 
-Note: This sample code calls some HCCL collective communication library APIs: HcclGetCommName, HcclCommInitAll, and HcclCommDestroy. See [*HCCL API (C)*](https://www.hiascend.com/document/detail/en/CANNCommunityEdition/910/commlib/hcclug/docs/en/api_ref/comm_mgr_c/data_type_definition/HcclResult.md).
+Notes:
+
+- This sample code calls some HCCL collective communication library APIs: HcclGetCommName, HcclCommInitAll, and HcclCommDestroy. See [*HCCL API (C)*](https://www.hiascend.com/document/detail/en/CANNCommunityEdition/910/commlib/hcclug/docs/en/api_ref/comm_mgr_c/data_type_definition/HcclResult.md).
+
+- The `commMode` value varies depending on the product series:
+   <!-- npu="910b" id31 -->
+   - <term>Atlas A2 products</term>: Only `aiv` is supported.
+   <!-- end id31 -->
+   <!-- npu="A3" id32 -->
+   - <term>Atlas A3 products</term>: Only `ai_cpu` is supported.
+   <!-- end id32 -->
+   <!-- npu="950,960" id33 -->
+   - <term>Ascend 950PR&950DT products</term> and <term>Ascend 960DT products</term>: Both `ai_cpu` and `ccu` are supported.
+   <!-- end id33 -->
+- `HcclCommInitAll` is declared as a weak symbol (`HCOMM_WEAK_SYMBOL`) in `hccl_comm.h` of the CANN release package. Its implementation is provided only in `libhccl_v2.so`, not in `libhccl.so`. When linking with `-lhccl`, the weak symbol resolves to empty and causes a runtime crash. Link `libhccl_v2.so` instead, or use `HcclGetRootInfo` + `HcclCommInitRootInfo` to create the communication domain.
 
 <!-- npu="910b" id28 -->
 - <term>Atlas A2 products</term>:
@@ -609,8 +621,8 @@ Note: This sample code calls some HCCL collective communication library APIs: Hc
     ```
 
 <!-- end id28 -->
-<!-- npu="950" id29 -->
-- <term>Ascend 950PR&950DT products</term>:
+<!-- npu="950,960" id29 -->
+- <term>Ascend 950PR&950DT products</term> and <term>Ascend 960DT products</term>:
 
     ```Cpp
     #include <thread>
@@ -772,7 +784,7 @@ Note: This sample code calls some HCCL collective communication library APIs: Hc
 
     int main(int argc, char *argv[])
     {
-        // This sample is implemented based on <term>Ascend 950PR&950DT products</term> and must run on <term>Ascend 950PR&950DT products</term>.
+        // This sample is implemented based on <term>Ascend 950PR&950DT products</term>.
         int ret;
         int32_t devices[ndev];
         for (int i = 0; i < ndev; i++) {

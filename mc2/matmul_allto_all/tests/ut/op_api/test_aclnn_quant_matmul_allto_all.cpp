@@ -17,6 +17,12 @@
 #include "op_api_ut_common/tensor_desc.h"
 #include "op_api_ut_common/op_api_ut.h"
 #include "opdev/platform.h"
+#if __has_include("version/asc_devkit_version.h")
+#include "version/asc_devkit_version.h"
+#if ASC_DEVKIT_MAJOR > 9 || (ASC_DEVKIT_MAJOR == 9 && ASC_DEVKIT_MINOR >= 3)
+#define ENABLE_MATMUL_ALLTO_ALL_DT_HIFLOAT4
+#endif
+#endif
 
 using namespace op;
 using namespace std;
@@ -5369,3 +5375,125 @@ TEST_F(TestAclnnQuantMatmulAlltoAll, KCQuant_ReFormatNotND)
     // The test covers ReFormatNotND regardless of final result
     (void)ret;
 }
+
+#ifdef ENABLE_MATMUL_ALLTO_ALL_DT_HIFLOAT4
+// HiF4全量化(ascend960dt/960pr): V1与V2共用Base实现
+// x1/x2为HIFLOAT4, scale为HIFLOAT4_SCALE(shape [M, ceil(K/64), 1]), y仅支持FP16/BF16, 不支持bias
+// V1接口无commMode参数(内部固定ai_cpu), 其余约束与V2一致
+constexpr int64_t HIF4_GROUP_SIZE = 4295032896;
+
+// HiF4全量化UT用例表(V1): 与V2的HIF4Quant用例同参
+static QuantMatmulAlltoAllAclnnTestParam HIF4Quant_cases_params[] = {
+    {"AclnnQuantMatmulAlltoAll-hif4-hif4-hif4scale-hif4scale-f16-nd-trans-01",
+     2,
+     8,
+     8,
+     {28543, 3072},
+     {9216, 3072},
+     {},
+     {28543, 48, 1},
+     {9216, 48, 1},
+     {57086, 4608},
+     ACL_HIFLOAT4,
+     ACL_HIFLOAT4,
+     ACL_FLOAT,
+     ACL_HIFLOAT4_SCALE,
+     ACL_HIFLOAT4_SCALE,
+     ACL_FLOAT16,
+     ACL_FORMAT_ND,
+     ACL_FORMAT_ND,
+     ACL_FORMAT_ND,
+     ACL_FORMAT_ND,
+     ACL_FORMAT_ND,
+     ACL_FORMAT_ND,
+     HIF4_GROUP_SIZE,
+     {-1, -2},
+     "ut_test_quant_matmul_allto_all",
+     false,
+     true,
+     ACLNN_SUCCESS}, // x1/x2输入hifloat4 + scale为hif4_scale([M,K/64,1]) + y输出fp16 + x2转置
+    {"AclnnQuantMatmulAlltoAll-hif4-hif4-hif4scale-hif4scale-bf16-nd-trans-02",
+     2,
+     8,
+     8,
+     {28543, 3072},
+     {9216, 3072},
+     {},
+     {28543, 48, 1},
+     {9216, 48, 1},
+     {57086, 4608},
+     ACL_HIFLOAT4,
+     ACL_HIFLOAT4,
+     ACL_FLOAT,
+     ACL_HIFLOAT4_SCALE,
+     ACL_HIFLOAT4_SCALE,
+     ACL_BF16,
+     ACL_FORMAT_ND,
+     ACL_FORMAT_ND,
+     ACL_FORMAT_ND,
+     ACL_FORMAT_ND,
+     ACL_FORMAT_ND,
+     ACL_FORMAT_ND,
+     HIF4_GROUP_SIZE,
+     {-1, -2},
+     "ut_test_quant_matmul_allto_all",
+     false,
+     true,
+     ACLNN_SUCCESS}, // y输出bf16
+    {"AclnnQuantMatmulAllToAll-hif4-hif4-hif4scale-hif4scale-f16-nd-notrans-03",
+     2,
+     8,
+     8,
+     {778, 1082},
+     {1082, 1324},
+     {},
+     {778, 17, 1},
+     {17, 1324, 1},
+     {1556, 662},
+     ACL_HIFLOAT4,
+     ACL_HIFLOAT4,
+     ACL_FLOAT,
+     ACL_HIFLOAT4_SCALE,
+     ACL_HIFLOAT4_SCALE,
+     ACL_FLOAT16,
+     ACL_FORMAT_ND,
+     ACL_FORMAT_ND,
+     ACL_FORMAT_ND,
+     ACL_FORMAT_ND,
+     ACL_FORMAT_ND,
+     ACL_FORMAT_ND,
+     HIF4_GROUP_SIZE,
+     {-1, -2},
+     "ut_test_quant_matmul_allto_all",
+     false,
+     false,
+     ACLNN_SUCCESS}, // x2非转置: N须为偶数且能被2*rankDim整除, scale为(ceil(K/64), N, 1)
+};
+
+// HiF4仅960支持, 独立fixture mock DAV_9201平台
+class TestAclnnQuantMatmulAlltoAllHIF4 : public testing::Test {
+protected:
+    static void SetUpTestCase()
+    {
+        op::SetPlatformNpuArch(Ops::Base::DAV_9201);
+        cout << "TestAclnnQuantMatmulAlltoAllHIF4 SetUp" << endl;
+    }
+
+    static void TearDownTestCase()
+    {
+        op::SetPlatformNpuArch(Ops::Base::DAV_3510);
+        cout << "TestAclnnQuantMatmulAlltoAllHIF4 TearDown" << endl;
+    }
+};
+
+// 测试HiF4量化场景下的UT用例(V1)
+TEST_F(TestAclnnQuantMatmulAlltoAllHIF4, HIF4Quant_cases_params)
+{
+    if (std::size(HIF4Quant_cases_params) != 0) {
+        uint64_t numCases = sizeof(HIF4Quant_cases_params) / sizeof(HIF4Quant_cases_params[0]);
+        for (size_t idx = 0; idx < numCases; idx += 1) {
+            TestQuantOneParamCase(HIF4Quant_cases_params[idx]);
+        }
+    }
+}
+#endif // ENABLE_MATMUL_ALLTO_ALL_DT_HIFLOAT4
