@@ -469,7 +469,10 @@ aclnnStatus aclnnMoeDistributeDispatchV2(
         - `moeExpertNum`依commAlg取值，"fullmesh"支持(0, 1024]，"hierarchy"支持(0, 512]。
         - `groupTp`当前版本不支持，传空字符即可。
         - `tpWorldSize`、`tpRankId`、`expertShardType`、`sharedExpertNum`、`sharedExpertRankNum`当前版本不支持，传0即可。
-        - `epRecvCountsOut`的shape为(moeExpertNum + 2 \* globalBs \* K \* serverNum,)（前moeExpertNum个为接收token数，剩余为通信前reduce相关信息）。
+        - `epRecvCountsOut`为一维Tensor，所需容量取决于实际使用的通信算法。
+            - `fullmesh`：需要`moeExpertNum`个元素（`epWorldSize * localExpertNum`），用于存储各专家的接收token数。
+            - `hierarchy`：需要`moeExpertNum + 2 * globalBs * K * serverNum`个元素，额外空间用于存储归约所需的计数和偏移量。其中`serverNum = epWorldSize / 8`（整数除法），`globalBs`为0时按`BS * epWorldSize`计算。
+            - 自动推导shape时，若传入`expertScalesOptional`，即使使用`fullmesh`，也会按`hierarchy`的公式预留空间。
         - 当前不支持TP域通信。
         - `expandScalesOut`要求为1D Tensor，shape为(A,)。
         - `quantMode`支持0（非量化）、2（动态量化）。
@@ -655,9 +658,12 @@ aclnnStatus aclnnMoeDistributeDispatchV2(
   <!-- npu="910b" id29 -->
   - BS：<term>Atlas A2系列产品</term>：依commAlg取值，"fullmesh"取值范围为(0 < BS ≤ 256)；"hierarchy"并且驱动版本≥25.0.RC1.1时取值范围为(0 < BS ≤ 512)。
   <!-- end id29 -->
-  <!-- npu="950,A3" id30 -->
-  - BS：<term>Atlas A3系列产品</term>、<term>Ascend 950DT系列产品</term>：0 < BS ≤ 512。
+  <!-- npu="A3" id30 -->
+  - <term>Atlas A3系列产品</term>：取值范围为 0< BS ≤ 512；`comm_alg`取值“fullmesh\_v2”时，取值范围为 0< BS ≤ 256。
   <!-- end id30 -->
+  <!-- npu="950" id37 -->
+  - <term>Ascend 950DT系列产品</term>：取值范围为 0< BS ≤ 512。
+  <!-- end id37 -->
   <!-- npu="910b" id31 -->
   - serverNum：<term>Atlas A2系列产品</term>：仅该场景的shape使用了该变量。
   <!-- end id31 -->
@@ -678,7 +684,7 @@ aclnnStatus aclnnMoeDistributeDispatchV2(
       - `quantMode`取值为2时，表示pertoken动态量化场景，`expandXOut`的数据类型支持`INT8`。
           - 输入`scalesOptional`可传入空指针。
           - 若输入`scalesOptional`传入有效数据时，其shape为(`moeExpertNum`, `H`)。
-          - 输出`dynamicScalesOut`shape为`(A, )`。
+          - 输出 `dynamicScalesOut` 的 shape 为 `(A, )`。
   <!-- end id13 -->
   <!-- npu="A3" id14 -->
   - <term>Atlas A3系列产品</term>：
@@ -687,7 +693,7 @@ aclnnStatus aclnnMoeDistributeDispatchV2(
           - 输入`scalesOptional`可传入空指针。
           - 若输入`scalesOptional`传入有效数据且存在共享专家卡时，其shape为(`sharedExpertNum` + `moeExpertNum`, `H`)。
           - 若输入`scalesOptional`传入有效数据且不存在共享专家卡时，其shape为(`moeExpertNum`, `H`)。
-          - 输出`dynamicScalesOut`shape为`(A, )`。
+          - 输出 `dynamicScalesOut` 的 shape 为 `(A, )`。
   <!-- end id14 -->
   <!-- npu="950" id15 -->
   - <term>Ascend 950DT系列产品</term>：
@@ -708,13 +714,13 @@ aclnnStatus aclnnMoeDistributeDispatchV2(
           - 输入`scalesOptional`可传入空指针。
           - 若输入`scalesOptional`传入有效数据且存在共享专家卡时，其shape为(`sharedExpertNum` + `moeExpertNum`, `H`)。
           - 若输入`scalesOptional`传入有效数据且不存在共享专家卡时，其shape为(`moeExpertNum`, `H`)。
-          - 输出`dynamicScalesOut`shape为`(A, )`。
+          - 输出 `dynamicScalesOut` 的 shape 为 `(A, )`。
       - `quantMode`取值为3时，表示pergroup动态量化场景，expandXOut的数据类型支持`FLOAT8_E4M3FN`、`FLOAT8_E5M2`。
           - 输入`scalesOptional`可传入空指针。
           - 若输入`scalesOptional`传入有效数据且存在共享专家卡时，其shape为(`sharedExpertNum` + `moeExpertNum`, `H`)。
           - 若输入`scalesOptional`传入有效数据且不存在共享专家卡时，其shape为(`moeExpertNum`, `H`)。
-          - 输出`dynamicScalesOut`shape为`(A, Ceil(H, 128))`，其中`Ceil(H, 128) = (H + 128 - 1) / 128`。
-      - `quantMode`取值为4时，表示mx量化场景，`expandXOut`的数据类型支持`FLOAT8_E4M3FN`、`FLOAT8_E5M2`、`FLOAT4_E2M1`、`FLOAT4_E1M2`，输入`scalesOptional`必须传入空指针。输出`dynamicScalesOut`shape为`(A, CeilAlign(Ceil(H, 32), 2))`，其中`Ceil(H, 32) = (H + 32 - 1) / 32`，`CeilAlign(N, 2) = ((N + 1) / 2) * 2`，除法向下取整。当`expandXOut`的数据类型为`FLOAT4_E2M1`或`FLOAT4_E1M2`时，H必须为偶数。
+          - 输出 `dynamicScalesOut` 的 shape 为 `(A, Ceil(H, 128))`，其中`Ceil(H, 128) = (H + 128 - 1) / 128`。
+      - `quantMode`取值为4时，表示mx量化场景，`expandXOut`的数据类型支持`FLOAT8_E4M3FN`、`FLOAT8_E5M2`、`FLOAT4_E2M1`、`FLOAT4_E1M2`，输入`scalesOptional`必须传入空指针。输出 `dynamicScalesOut` 的 shape 为 `(A, CeilAlign(Ceil(H, 32), 2))`，其中`Ceil(H, 32) = (H + 32 - 1) / 32`，`CeilAlign(N, 2) = ((N + 1) / 2) * 2`，除法向下取整。当`expandXOut`的数据类型为`FLOAT4_E2M1`或`FLOAT4_E1M2`时，H必须为偶数。
 
       - `quantMode`取值为5（`MX_QUANT_CLIP`）时，输出数据类型支持`FLOAT8_E4M3FN`和`FLOAT8_E5M2`，`scalesOptional`必须传空指针。`dynamicScalesOut`的数据类型为`FLOAT8_E8M0`，shape为`(A, ((H + 31) // 32 + 1) // 2 * 2)`，其中`//`表示整数除法。
 
@@ -727,8 +733,8 @@ aclnnStatus aclnnMoeDistributeDispatchV2(
           <!-- npu="910b" id16 -->
           - <term>Atlas A2系列产品</term>：
               - commAlg为""或nullptr：依HCCL环境变量选择"fullmesh"或"hierarchy"公式。
-              - commAlg为"fullmesh"：当`x`的数据类型为`INT32`时，设置大小要求(≥ 2 \* (BS \* epWorldSize \* min(localExpertNum, K) \* (H \* sizeof(int32) + 32Byte) + 2MB))；其他数据类型设置大小要求(≥ 2 \* (BS \* epWorldSize \* min(localExpertNum, K) \* H \* sizeof(uint16) + 2MB))。
-              - commAlg为"hierarchy"：设置大小要求(≥ (`moeExpertNum` + `epWorldSize` / 4) \* Align512(`maxBS` \* (`H` \* 2 + 16 \* Align8  (`K`))) \* 1 Byte + 8MB，其中Align8(x) = ((x + 8 - 1) / 8) \* 8，Align512(x) = ((x + 512 - 1) / 512) \* 512)。
+              - commAlg为"fullmesh"：当`x`的数据类型为`INT32`时，设置大小要求(≥ 2 \* (BS \* epWorldSize \* min(localExpertNum, K) \* (H \* sizeof(int32) + 32 Byte) + 2MB))；其他数据类型设置大小要求(≥ 2 \* (BS \* epWorldSize \* min(localExpertNum, K) \* H \* sizeof(uint16) + 2MB))。
+              - commAlg为"hierarchy"：设置大小要求(≥ (`moeExpertNum` + `epWorldSize` / 4) \* Align512(`maxBS` \* (`H` \* 2 + 16 \* Align8(`K`))) \* 1 Byte + 8MB，其中Align8(x) = ((x + 8 - 1) / 8) \* 8，Align512(x) = ((x + 512 - 1) / 512) \* 512)。
           <!-- end id16 -->
           <!-- npu="A3" id17 -->
           - <term>Atlas A3系列产品</term>：
@@ -736,9 +742,9 @@ aclnnStatus aclnnMoeDistributeDispatchV2(
           <!-- end id17 -->
           <!-- npu="950" id18 -->
           - <term>Ascend 950DT系列产品</term>：
-              - EP通信域内，`HCCL_BUFFSIZE`取值不小于2，且满足 `2 * HCCL_BUFFSIZE * 1MB >= 2 * (localExpertNum * maxBS * epWorldSize * Align512(D) + (K + sharedExpertNum) * maxBS * 480Align512(2 * H)) * 1B + 1MB + epWorldSize * 1024B`。
+              - EP通信域内，`HCCL_BUFFSIZE`取值不小于2，且满足 `2 * HCCL_BUFFSIZE * 1MB >= 2 * (localExpertNum * maxBS * epWorldSize * Align512(D) + (K + sharedExpertNum) * maxBS * 480Align512(2 * H)) * 1 Byte + 1MB + epWorldSize * 1024 Byte`。
               - 式中`D = Align32(2 * H) + max(64, Align32(S) + 32)`。当`quantMode`为0且`scalesOptional`非空时，`S`为单个token的scale字节数，其余场景`S = 0`。
-              - 其中`480Align512(x) = ((x + 480 - 1) / 480) * 512`，`Align512(x) = ((x + 512 - 1) / 512) * 512`，`Align32(x) = ((x + 32 - 1) / 32) * 32`，`1MB = 1024 * 1024B`。`localExpertNum`需使用MoE专家卡的本卡专家数。不支持TP通信域。
+              - 其中`480Align512(x) = ((x + 480 - 1) / 480) * 512`，`Align512(x) = ((x + 512 - 1) / 512) * 512`，`Align32(x) = ((x + 32 - 1) / 32) * 32`，`1MB = 1024 * 1024 Byte`。`localExpertNum`需使用MoE专家卡的本卡专家数。不支持TP通信域。
 
           <!-- end id18 -->
 

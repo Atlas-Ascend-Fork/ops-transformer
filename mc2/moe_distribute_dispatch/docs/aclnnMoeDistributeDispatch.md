@@ -815,7 +815,7 @@ aclnnStatus aclnnMoeDistributeDispatch(
         std::vector<int64_t> expandIdxShape{BS * K};
         std::vector<int64_t> expertTokenNumsShape{localExpertNum};
         std::vector<int64_t> epRecvCountsShape{localExpertNum * EP_WORLD_SIZE};
-        // tpRecvCounts为预留输出（TP域通信当前版本不支持），传空指针即可
+        std::vector<int64_t> tpRecvCountsShape{1};
         std::vector<int64_t> expandScalesShape{A};
 
         long long xShapeSize = GetShapeSize(xShape);
@@ -827,6 +827,7 @@ aclnnStatus aclnnMoeDistributeDispatch(
         long long expandIdxShapeSize = GetShapeSize(expandIdxShape);
         long long expertTokenNumsShapeSize = GetShapeSize(expertTokenNumsShape);
         long long epRecvCountsShapeSize = GetShapeSize(epRecvCountsShape);
+        long long tpRecvCountsShapeSize = GetShapeSize(tpRecvCountsShape);
         long long expandScalesShapeSize = GetShapeSize(expandScalesShape);
 
         // 构造host侧变量
@@ -845,6 +846,7 @@ aclnnStatus aclnnMoeDistributeDispatch(
         std::vector<int32_t> expandIdxHostData(expandIdxShapeSize, 0);
         std::vector<int64_t> expertTokenNumsHostData(expertTokenNumsShapeSize, 0);
         std::vector<int32_t> epRecvCountsHostData(epRecvCountsShapeSize, 0);
+        std::vector<int32_t> tpRecvCountsHostData(tpRecvCountsShapeSize, 0);
         std::vector<float> expandScalesHostData(expandScalesShapeSize, 0);
 
         // 构造device侧变量
@@ -865,6 +867,8 @@ aclnnStatus aclnnMoeDistributeDispatch(
         ret = CreateAclTensor(expertTokenNumsHostData, expertTokenNumsShape, &expertTokenNumsDeviceAddr, aclDataType::ACL_INT64, &expertTokenNums);
         CHECK_RET(ret == ACL_SUCCESS, return ret);
         ret = CreateAclTensor(epRecvCountsHostData, epRecvCountsShape, &epRecvCountsDeviceAddr, aclDataType::ACL_INT32, &epRecvCounts);
+        CHECK_RET(ret == ACL_SUCCESS, return ret);
+        ret = CreateAclTensor(tpRecvCountsHostData, tpRecvCountsShape, &tpRecvCountsDeviceAddr, aclDataType::ACL_INT32, &tpRecvCounts);
         CHECK_RET(ret == ACL_SUCCESS, return ret);
         ret = CreateAclTensor(expandScalesHostData, expandScalesShape, &expandScalesDeviceAddr, aclDataType::ACL_FLOAT, &expandScales);
         CHECK_RET(ret == ACL_SUCCESS, return ret);

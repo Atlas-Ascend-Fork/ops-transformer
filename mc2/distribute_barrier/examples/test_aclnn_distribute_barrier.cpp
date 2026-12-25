@@ -90,7 +90,7 @@ int LaunchOneProcessDispatchAndCombine(Args& args)
     CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("[ERROR] HcclGetCommName failed, ret %d\n", ret); return -1);
     char hcomEpBarrierName[128] = {0};
     ret = HcclGetCommName(args.hcclEpBarrierComm, hcomEpBarrierName);
-    CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("[ERROR] HcclGetEpBarrierCommName failed, ret %d\n", ret); return -1);
+    CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("[ERROR] HcclGetCommName failed, ret %d\n", ret); return -1);
     char hcomTpName[128] = {0};
     LOG_PRINT("[INFO] rank = %d, hcomEpName = %s, hcomTpName = %s, hcomEpBarrierName = %s, dispatchStream = %p, \
         barrierStream = %p, combineStream = %p, context = %p\n",
@@ -392,7 +392,7 @@ int main(int argc, char* argv[])
 {
     // 本样例基于Atlas A3实现，必须在Atlas A3上运行
     int ret = aclInit(nullptr);
-    CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("[ERROR] aclrtInit failed, ret = %d\n", ret); return ret);
+    CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("[ERROR] aclInit failed, ret = %d\n", ret); return ret);
 
     aclrtStream dispatchStream[DEV_NUM];
     aclrtStream barrierStream[DEV_NUM];
