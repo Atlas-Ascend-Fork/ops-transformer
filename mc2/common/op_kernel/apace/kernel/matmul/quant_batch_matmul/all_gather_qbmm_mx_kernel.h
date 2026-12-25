@@ -349,7 +349,12 @@ __aicore__ inline void AllGatherQbmmMxKernel<ALL_GATHER_QBMM_MX_KERNEL_FUNC_TEM_
     int64_t nPos, int64_t baseM, int64_t baseN, int64_t K, int64_t scaleKLen)
 {
     auto gmBlockB = gmB.slice(asc::te::make_coord(0L, nPos), asc::te::make_shape(K, baseN));
-    auto gmBlockScaleB = gmScaleB.slice(asc::te::make_coord(0L, nPos), asc::te::make_shape(scaleKLen, baseN));
+    int64_t scaleBNPos = nPos;
+    if constexpr (IS_HIF4 && !transB) {
+        // HiF4+ND 仅起始列按半元素栅格折半（nPos 恒偶），slice 列宽仍为逻辑 baseN。
+        scaleBNPos = nPos >> 1;
+    }
+    auto gmBlockScaleB = gmScaleB.slice(asc::te::make_coord(0L, scaleBNPos), asc::te::make_shape(scaleKLen, baseN));
     auto gmBlockBias = gmBias.slice(asc::te::make_coord(0L, nPos), asc::te::make_shape(1L, baseN));
     auto blockA = gmA.slice(asc::te::make_coord(ctx.regionMPos, 0L), asc::te::make_shape(baseM, K));
     auto blockScaleA = gmScaleA.slice(asc::te::make_coord(ctx.regionMPos, 0L), asc::te::make_shape(baseM, scaleKLen));

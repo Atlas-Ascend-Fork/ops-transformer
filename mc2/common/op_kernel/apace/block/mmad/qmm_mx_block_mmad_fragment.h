@@ -86,7 +86,19 @@ public:
     static constexpr bool IS_HIF4 = false;
     using ScaleType = AscendC::fp8_e8m0_t;
 #endif
-    using ByteScaleType = AscendC::fp8_e8m0_t;
+
+    // GM/L1/L0 统一使用原生 ScaleType：hif4 每 64 元素 1 个 4B hif4_scale，MX 每 64 元素 2 个 1B E8M0。
+    constexpr static uint64_t GM_SCALE_C0 = IS_HIF4 ? 1 : 2;
+    constexpr static uint64_t SCALE_BYTES_PER_GROUP = GM_SCALE_C0 * sizeof(ScaleType);
+#if APACE_HIF4_TYPE_SUPPORTED
+    using ScaleC0Trait = AscendC::Std::conditional_t<IS_HIF4, asc::te::c0_element_half, AscendC::Std::Int<GM_SCALE_C0>>;
+#else
+    using ScaleC0Trait = AscendC::Std::Int<GM_SCALE_C0>;
+#endif
+    __aicore__ constexpr static uint64_t ScaleKLen(uint64_t k)
+    {
+        return ((k + MXFP_DIVISOR_SIZE - 1) / MXFP_DIVISOR_SIZE) * GM_SCALE_C0;
+    }
 
     struct Params {
         GM_ADDR aGmAddr{nullptr};
@@ -176,7 +188,7 @@ public:
             asc::te::make_tensor(asc::te::make_mem_ptr<asc::te::location::l0c, float>(l0cOffset), layoutL0C);
         const uint64_t scaleKIter = scaleKL1_ / kL1_;
         uint64_t scaleKIterIdx = 0;
-        const uint64_t scaleKOffsetStride = Blaze::Gemm::CeilDiv(kL1_, MXFP_DIVISOR_SIZE) * GM_SCALE_C0;
+        const uint64_t scaleKOffsetStride = ScaleKLen(kL1_);
         for (uint64_t iter0 = 0; iter0 < kL1Iter_; ++iter0) {
             ProcessL1Iteration(gmA, gmB, gmScaleA, gmScaleB, gmBias, tensorL0C, tileL1L0Param, iter0,
                                scaleKOffsetStride, scaleKIter, scaleKIterIdx, splitKIdx);
@@ -194,12 +206,6 @@ private:
     constexpr static uint64_t HALF_L0C_SIZE = AscendC::TOTAL_L0C_SIZE / DOUBLE_BUFFER_COUNT;
     constexpr static uint64_t C0_SIZE = (IS_HIF4 || IsFp4<AType>()) ? C0_SIZE_B4 : C0_SIZE_B8;
 
-    // 两个 scale 域不可混用（hif4 精度问题根因）：GM 域（ScaleType/GM_SCALE_C0）按真实 scale 元素数
-    // 计算 offset/length；L1/L0 域（ByteScaleType/SCALE_BYTES_PER_GROUP）恒为 1 字节载体，用于
-    // 分形与 L1 缓冲预算。SCALE_FRAME_C0 为 Te 分形 C0。
-    constexpr static uint64_t GM_SCALE_C0 = IS_HIF4 ? 1 : 2;
-    constexpr static uint64_t SCALE_BYTES_PER_GROUP = GM_SCALE_C0 * sizeof(ScaleType);
-    constexpr static uint64_t SCALE_FRAME_C0 = 2;
     // 等价于上游 AscendC::Te::GetScaleDivisor<T>()（该接口 devkit 未提供，本地按同一契约以常量表达）：
     // divisor = 数据分形字节数 / 配套 scale 字节数，fp8/fp4 (2B/64K) -> 16，hif4 (4B/64K) -> 8；
     // hif4 取值为本地推导，上板需与 GetScaleDivisor 实际返回值核对。
@@ -257,11 +263,11 @@ private:
                                           const TileL1L0Param& tileL1L0Param, uint64_t scaleL1BufId, uint64_t kL1Offset,
                                           uint64_t scaleGmOffset, bool needCopyScale)
     {
-        const uint64_t scaleKL1Len = Blaze::Gemm::CeilDiv(scaleKL1_, MXFP_DIVISOR_SIZE) * SCALE_BYTES_PER_GROUP;
-        auto layoutScaleBL1 = asc::te::make_frame_layout<asc::te::nn_layout_ptn, AscendC::Std::Int<SCALE_FRAME_C0>>(
-            scaleKL1Len, tileL1L0Param.curN);
+        const uint64_t scaleKL1Len = ScaleKLen(scaleKL1_);
+        auto layoutScaleBL1 =
+            asc::te::make_frame_layout<asc::te::nn_layout_ptn, ScaleC0Trait>(scaleKL1Len, tileL1L0Param.curN);
         auto tensorScaleBL1 = asc::te::make_tensor(
-            asc::te::make_mem_ptr<asc::te::location::l1, ByteScaleType>(l1BufferScaleBOffset_[scaleL1BufId]),
+            asc::te::make_mem_ptr<asc::te::location::l1, ScaleType>(l1BufferScaleBOffset_[scaleL1BufId]),
             layoutScaleBL1);
         if constexpr (DispatchPolicy::FULL_LOAD_MODE == NONE_FULL_LOAD_MODE) {
             return CopyPartialScalesInL1(gmScaleA, gmScaleB, tensorScaleBL1, tileL1L0Param, scaleL1BufId, kL1Offset,
@@ -278,19 +284,19 @@ private:
                                                  uint64_t scaleL1BufId, uint64_t kL1Offset, uint64_t scaleGmOffset,
                                                  uint64_t scaleKL1Len, bool needCopyScale)
     {
-        auto layoutScaleAL1 = asc::te::make_frame_layout<asc::te::zz_layout_ptn, AscendC::Std::Int<SCALE_FRAME_C0>>(
-            tileL1L0Param.curM, scaleKL1Len);
+        auto layoutScaleAL1 =
+            asc::te::make_frame_layout<asc::te::zz_layout_ptn, ScaleC0Trait>(tileL1L0Param.curM, scaleKL1Len);
         auto tensorScaleAL1 = asc::te::make_tensor(
-            asc::te::make_mem_ptr<asc::te::location::l1, ByteScaleType>(l1BufferScaleAOffset_[scaleL1BufId]),
+            asc::te::make_mem_ptr<asc::te::location::l1, ScaleType>(l1BufferScaleAOffset_[scaleL1BufId]),
             layoutScaleAL1);
         if (needCopyScale) {
             AscendC::WaitFlag<AscendC::HardEvent::MTE1_MTE2>(SCALE_BUFFER_FLAG_0 + scaleL1BufId);
             const uint64_t curScaleKL1 = Min(scaleKL1_, k_ - kL1Offset);
-            uint64_t curScaleKLen = Blaze::Gemm::CeilDiv(curScaleKL1, MXFP_DIVISOR_SIZE) * GM_SCALE_C0;
+            uint64_t curScaleKLen = ScaleKLen(curScaleKL1);
             auto blockScaleA = gmScaleA.slice(asc::te::make_coord(0, scaleGmOffset),
                                               asc::te::make_shape(tileL1L0Param.curM, curScaleKLen));
-            auto CopyScaleGM2L1 = asc::te::make_copy(asc::te::copy_gm_to_l1{});
-            CopyGmInL1(CopyScaleGM2L1, tensorScaleAL1, blockScaleA);
+            auto copyScaleGM2L1 = asc::te::make_copy(asc::te::copy_gm_to_l1{});
+            CopyGmInL1(copyScaleGM2L1, tensorScaleAL1, blockScaleA);
             CopyScaleBInL1(gmScaleB, tensorScaleBL1, tileL1L0Param, scaleGmOffset, curScaleKLen);
         }
         return ScalePair<decltype(tensorScaleAL1), decltype(tensorScaleBL1)>{tensorScaleAL1, tensorScaleBL1};
@@ -302,19 +308,19 @@ private:
                                                   uint64_t scaleL1BufId, uint64_t kL1Offset, uint64_t scaleGmOffset,
                                                   bool needCopyScale)
     {
-        auto layoutScaleAL1 = asc::te::make_frame_layout<asc::te::zz_layout_ptn, AscendC::Std::Int<SCALE_FRAME_C0>>(
-            tileL1L0Param.curM, Blaze::Gemm::CeilDiv(k_, MXFP_DIVISOR_SIZE) * SCALE_BYTES_PER_GROUP);
+        auto layoutScaleAL1 =
+            asc::te::make_frame_layout<asc::te::zz_layout_ptn, ScaleC0Trait>(tileL1L0Param.curM, ScaleKLen(k_));
         auto tensorScaleAL1 = asc::te::make_tensor(
-            asc::te::make_mem_ptr<asc::te::location::l1, ByteScaleType>(l1BufferScaleAOffset_[0]), layoutScaleAL1);
+            asc::te::make_mem_ptr<asc::te::location::l1, ScaleType>(l1BufferScaleAOffset_[0]), layoutScaleAL1);
         if (needCopyScale) {
             AscendC::WaitFlag<AscendC::HardEvent::MTE1_MTE2>(SCALE_BUFFER_FLAG_0 + scaleL1BufId);
             const uint64_t curScaleKL1 = Min(scaleKL1_, k_ - kL1Offset);
-            uint64_t curScaleKLen = Blaze::Gemm::CeilDiv(curScaleKL1, MXFP_DIVISOR_SIZE) * GM_SCALE_C0;
+            uint64_t curScaleKLen = ScaleKLen(curScaleKL1);
             CopyScaleBInL1(gmScaleB, tensorScaleBL1, tileL1L0Param, scaleGmOffset, curScaleKLen);
         }
         if (abL1LoopCnt_ == 0) {
-            auto CopyScaleGM2L1 = asc::te::make_copy(asc::te::copy_gm_to_l1{});
-            CopyGmInL1(CopyScaleGM2L1, tensorScaleAL1, gmScaleA);
+            auto copyScaleGM2L1 = asc::te::make_copy(asc::te::copy_gm_to_l1{});
+            CopyGmInL1(copyScaleGM2L1, tensorScaleAL1, gmScaleA);
         }
         return ScalePair<decltype(tensorScaleAL1), decltype(tensorScaleBL1)>{tensorScaleAL1, tensorScaleBL1};
     }
@@ -324,10 +330,10 @@ private:
                                           const TileL1L0Param& tileL1L0Param, uint64_t scaleGmOffset,
                                           uint64_t curScaleKLen)
     {
-        auto CopyScaleGM2L1 = asc::te::make_copy(asc::te::copy_gm_to_l1{});
+        auto copyScaleGM2L1 = asc::te::make_copy(asc::te::copy_gm_to_l1{});
         auto gmBlockScaleB = gmScaleB.slice(asc::te::make_coord(scaleGmOffset, 0),
                                             asc::te::make_shape(curScaleKLen, tileL1L0Param.curN));
-        asc::te::copy(CopyScaleGM2L1, tensorScaleBL1, gmBlockScaleB);
+        asc::te::copy(copyScaleGM2L1, tensorScaleBL1, gmBlockScaleB);
     }
 
     template <typename TensorA>
@@ -398,7 +404,7 @@ private:
                                    uint64_t splitKIdx)
     {
         // 从scaleKL1中切出kL1_对应的部分
-        auto scaleKL1Len = Blaze::Gemm::CeilDiv(kL1_, MXFP_DIVISOR_SIZE) * SCALE_BYTES_PER_GROUP;
+        auto scaleKL1Len = ScaleKLen(kL1_);
         auto coordScaleKL1 = (iter0 % (scaleKL1_ / kL1_)) * scaleKL1Len;
         auto tensorBlockScaleBL1 = tensorScaleBL1.slice(asc::te::make_coord(coordScaleKL1, 0),
                                                         asc::te::make_shape(scaleKL1Len, tileL1L0Param.curN));
@@ -440,8 +446,8 @@ private:
 
         // bias L1->BT
         if (NeedBias(iter0, iter1, splitKIdx)) {
-            auto CopyL12BT = asc::te::make_copy(asc::te::copy_l1_to_biastable{});
-            asc::te::copy(CopyL12BT, tensorBt, tensorBiasL1);
+            auto copyL12BT = asc::te::make_copy(asc::te::copy_l1_to_biastable{});
+            asc::te::copy(copyL12BT, tensorBt, tensorBiasL1);
         }
 
         // B, scaleB L1->L0
@@ -467,21 +473,18 @@ private:
             asc::te::make_tensor(asc::te::make_mem_ptr<asc::te::location::l0a, AType>(l0Offset), layoutAL0);
         auto tensorBlockAL1 =
             tensorAL1.slice(asc::te::make_coord(0, iter1 * baseK_), asc::te::make_shape(tileL1L0Param.curM, curKL0));
-        auto CopyL12L0A = asc::te::make_copy(asc::te::copy_l1_to_l0a{});
-        asc::te::copy(CopyL12L0A, tensorAL0, tensorBlockAL1);
+        auto copyL12L0A = asc::te::make_copy(asc::te::copy_l1_to_l0a{});
+        asc::te::copy(copyL12L0A, tensorAL0, tensorBlockAL1);
 
-        auto CopyL12L0ScaleA = asc::te::make_copy(asc::te::copy_l1_to_l0scalea{});
-        auto layoutScaleAL0 = asc::te::make_frame_layout<asc::te::zz_layout_ptn, AscendC::Std::Int<SCALE_FRAME_C0>>(
-            tileL1L0Param.curM, Blaze::Gemm::CeilDiv(curKL0, MXFP_DIVISOR_SIZE) * SCALE_BYTES_PER_GROUP);
+        auto copyL12L0ScaleA = asc::te::make_copy(asc::te::copy_l1_to_l0scalea{});
+        auto layoutScaleAL0 =
+            asc::te::make_frame_layout<asc::te::zz_layout_ptn, ScaleC0Trait>(tileL1L0Param.curM, ScaleKLen(curKL0));
         auto tensorScaleAL0 = asc::te::make_tensor(
-            asc::te::make_mem_ptr<asc::te::location::l0scalea, ByteScaleType>(l0Offset / ScaleL0OffsetDivisor<AType>()),
+            asc::te::make_mem_ptr<asc::te::location::l0scalea, ScaleType>(l0Offset / ScaleL0OffsetDivisor<AType>()),
             layoutScaleAL0);
-        asc::te::copy(
-            CopyL12L0ScaleA, tensorScaleAL0,
-            tensorBlockScaleAL1.slice(
-                asc::te::make_coord(0, iter1 * Blaze::Gemm::CeilDiv(baseK_, MXFP_DIVISOR_SIZE) * SCALE_BYTES_PER_GROUP),
-                asc::te::make_shape(tileL1L0Param.curM,
-                                    Blaze::Gemm::CeilDiv(curKL0, MXFP_DIVISOR_SIZE) * SCALE_BYTES_PER_GROUP)));
+        asc::te::copy(copyL12L0ScaleA, tensorScaleAL0,
+                      tensorBlockScaleAL1.slice(asc::te::make_coord(0, iter1 * ScaleKLen(baseK_)),
+                                                asc::te::make_shape(tileL1L0Param.curM, ScaleKLen(curKL0))));
         return tensorAL0;
     }
 
@@ -497,21 +500,18 @@ private:
             asc::te::make_tensor(asc::te::make_mem_ptr<asc::te::location::l0b, BType>(l0Offset), layoutBL0);
         auto tensorBlockBL1 =
             tensorBL1.slice(asc::te::make_coord(iter1 * baseK_, 0), asc::te::make_shape(curKL0, tileL1L0Param.curN));
-        auto CopyL12L0B = asc::te::make_copy(asc::te::copy_l1_to_l0b{});
-        asc::te::copy(CopyL12L0B, tensorBL0, tensorBlockBL1);
+        auto copyL12L0B = asc::te::make_copy(asc::te::copy_l1_to_l0b{});
+        asc::te::copy(copyL12L0B, tensorBL0, tensorBlockBL1);
 
-        auto CopyL12L0ScaleB = asc::te::make_copy(asc::te::copy_l1_to_l0scaleb{});
-        auto layoutScaleBL0 = asc::te::make_frame_layout<asc::te::nn_layout_ptn, AscendC::Std::Int<SCALE_FRAME_C0>>(
-            Blaze::Gemm::CeilDiv(curKL0, MXFP_DIVISOR_SIZE) * SCALE_BYTES_PER_GROUP, tileL1L0Param.curN);
+        auto copyL12L0ScaleB = asc::te::make_copy(asc::te::copy_l1_to_l0scaleb{});
+        auto layoutScaleBL0 =
+            asc::te::make_frame_layout<asc::te::nn_layout_ptn, ScaleC0Trait>(ScaleKLen(curKL0), tileL1L0Param.curN);
         auto tensorScaleBL0 = asc::te::make_tensor(
-            asc::te::make_mem_ptr<asc::te::location::l0scaleb, ByteScaleType>(l0Offset / ScaleL0OffsetDivisor<BType>()),
+            asc::te::make_mem_ptr<asc::te::location::l0scaleb, ScaleType>(l0Offset / ScaleL0OffsetDivisor<BType>()),
             layoutScaleBL0);
-        asc::te::copy(
-            CopyL12L0ScaleB, tensorScaleBL0,
-            tensorBlockScaleBL1.slice(
-                asc::te::make_coord(iter1 * Blaze::Gemm::CeilDiv(baseK_, MXFP_DIVISOR_SIZE) * SCALE_BYTES_PER_GROUP, 0),
-                asc::te::make_shape(Blaze::Gemm::CeilDiv(curKL0, MXFP_DIVISOR_SIZE) * SCALE_BYTES_PER_GROUP,
-                                    tileL1L0Param.curN)));
+        asc::te::copy(copyL12L0ScaleB, tensorScaleBL0,
+                      tensorBlockScaleBL1.slice(asc::te::make_coord(iter1 * ScaleKLen(baseK_), 0),
+                                                asc::te::make_shape(ScaleKLen(curKL0), tileL1L0Param.curN)));
         return tensorBL0;
     }
 
