@@ -8,12 +8,16 @@
  * See LICENSE in the root of the software repository for the full text of the License.
  */
 
-#include <memory>
+#include <vector>
 
-#include "acl/acl.h"
 #include "gtest/gtest.h"
 #include "../../../op_host/op_api/aclnn_generic_block_sparse_attention_metadata.h"
+#include "../../../generic_block_sparse_attention_metadata_tiling.h"
 #include "op_api_ut_common/tensor_desc.h"
+#include "opdev/platform.h"
+
+using namespace std;
+using namespace op;
 
 namespace {
 constexpr int64_t kNumQHeads = 64;
@@ -23,7 +27,11 @@ constexpr int64_t kLayoutSparsePatternKvnTotalQbKb = 4;
 constexpr int64_t kMaskType = 1;
 constexpr int64_t kSoftmaxPrecisionMixed = 1;
 
-using BlockShapePtr = std::unique_ptr<aclIntArray, decltype(&aclDestroyIntArray)>;
+aclIntArray* MakeBlockShape()
+{
+    const std::vector<int64_t> blockShape = {1, 128};
+    return aclCreateIntArray(blockShape.data(), static_cast<uint64_t>(blockShape.size()));
+}
 
 aclnnStatus CallGetWorkspaceSize(const aclTensor* sparseBlockIdx, const aclTensor* sparseBlockCount,
                                  const aclTensor* metadata, const aclIntArray* blockShape, uint64_t* workspaceSize,
@@ -34,9 +42,77 @@ aclnnStatus CallGetWorkspaceSize(const aclTensor* sparseBlockIdx, const aclTenso
         blockShape, "TND", "PA_BBND", kLayoutSparsePatternKvnTotalQbKb, kMaskType, 0, kSoftmaxPrecisionMixed, -1, -1, 0,
         true, metadata, workspaceSize, executor);
 }
+// Input shapes for metadata API contract checks.
+constexpr int64_t kBatch = 1;
+constexpr int64_t kS1 = 4;
+constexpr int64_t kS2 = 256;
+constexpr int64_t kN1 = 4;
+constexpr int64_t kN2 = 1;
+constexpr int64_t kD = 128;
+constexpr int64_t kTopK = 2;
+constexpr int64_t kBlockSize = 128;
+constexpr int64_t kT = kBatch * kS1;
+constexpr int64_t kLayoutSparse = 4;
+
+// Validate through the public API: metadata checks now live in its translation unit.
+aclnnStatus CheckMetadataContract(SocVersion soc, int64_t quantType, int64_t precision, int64_t headDim = kD,
+                                  int64_t blockY = kBlockSize, int64_t residualMode = 0, int64_t maskType = 1,
+                                  int64_t blockX = 1, int64_t numQHeads = kN1, int64_t numKvHeads = kN2)
+{
+    const auto previousSoc = op::GetCurrentPlatformInfo().GetSocVersion();
+    op::SetPlatformSocVersion(soc);
+    auto idx = TensorDesc({numKvHeads, kT, kTopK}, ACL_INT32, ACL_FORMAT_ND).Value(vector<int32_t>{0}).ToAclType();
+    auto count = TensorDesc({numKvHeads, kT}, ACL_INT32, ACL_FORMAT_ND).Value(vector<int32_t>{1}).ToAclType();
+    auto cuQ = TensorDesc({kBatch + 1}, ACL_INT64, ACL_FORMAT_ND).Value(vector<int64_t>{0, kS1}).ToAclType();
+    auto usedKv = TensorDesc({kBatch}, ACL_INT32, ACL_FORMAT_ND).Value(vector<int32_t>{kS2}).ToAclType();
+    const int64_t metadataSize = optiling::generic_block_sparse_attention_metadata::METADATA_TOTAL_SIZE;
+    auto metadata = TensorDesc({metadataSize}, ACL_INT32, ACL_FORMAT_ND).Value(vector<int32_t>{0}).ToAclType();
+    const vector<int64_t> blockShape = {blockX, blockY};
+    auto blocks = aclCreateIntArray(blockShape.data(), blockShape.size());
+    uint64_t workspaceSize = 0;
+    aclOpExecutor* executor = nullptr;
+    const auto status = aclnnGenericBlockSparseAttentionMetadataGetWorkspaceSize(
+        idx.get(), count.get(), cuQ.get(), nullptr, nullptr, usedKv.get(), kS1, kS2, numQHeads, numKvHeads, headDim,
+        blocks, "TND", "PA_BBND", kLayoutSparse, maskType, quantType, precision, -1, -1, residualMode, true,
+        metadata.get(), &workspaceSize, &executor);
+    if (executor != nullptr) {
+        aclDestroyAclOpExecutor(executor);
+    }
+    aclDestroyIntArray(blocks);
+    op::SetPlatformSocVersion(previousSoc);
+    return status;
+}
 } // namespace
 
-class aclnnGenericBlockSparseAttentionMetadata_test : public testing::Test {};
+class aclnnGenericBlockSparseAttentionMetadata_test : public testing::Test {
+protected:
+    static void SetUpTestCase()
+    {
+        op::SetPlatformSocVersion(op::SocVersion::ASCEND950);
+        cout << "aclnnGenericBlockSparseAttentionMetadata_test SetUp" << endl;
+    }
+    static void TearDownTestCase()
+    {
+        op::SetPlatformSocVersion(op::SocVersion::ASCEND910B);
+        cout << "aclnnGenericBlockSparseAttentionMetadata_test TearDown" << endl;
+    }
+};
+
+TEST_F(aclnnGenericBlockSparseAttentionMetadata_test, int8_rejects_group_above_16)
+{
+    EXPECT_EQ(CheckMetadataContract(SocVersion::ASCEND910B, 7, 0, kD, kBlockSize, 0, kMaskType, 1, 17, 1),
+              ACLNN_ERR_PARAM_INVALID);
+}
+
+TEST_F(aclnnGenericBlockSparseAttentionMetadata_test, mxfp8_precision_requires_zero)
+{
+    EXPECT_EQ(CheckMetadataContract(SocVersion::ASCEND950, 6, kSoftmaxPrecisionMixed, 256, 4), ACLNN_ERR_PARAM_INVALID);
+}
+
+TEST_F(aclnnGenericBlockSparseAttentionMetadata_test, mxfp8_sparse_block_size_contract)
+{
+    EXPECT_EQ(CheckMetadataContract(SocVersion::ASCEND950, 6, 0, 256, 17), ACLNN_ERR_PARAM_INVALID);
+}
 
 // 公共API边界出参为空是用户参数契约错误：返回 ACLNN_ERR_PARAM_NULLPTR 并经 errno 映射上报正式参数码 EZ1001。
 TEST_F(aclnnGenericBlockSparseAttentionMetadata_test, null_workspace_size)
@@ -52,15 +128,57 @@ TEST_F(aclnnGenericBlockSparseAttentionMetadata_test, null_executor)
               ACLNN_ERR_PARAM_NULLPTR);
 }
 
-TEST_F(aclnnGenericBlockSparseAttentionMetadata_test, invalid_block_shape)
+// 必选输入为空属于参数校验失败：根因层正式上报 EZ1001 并返回 ACLNN_ERR_PARAM_INVALID。
+TEST_F(aclnnGenericBlockSparseAttentionMetadata_test, null_sparse_block_idx)
 {
+    auto sparseBlockCount = TensorDesc({2, 2, 1}, ACL_INT32, ACL_FORMAT_ND).ValueRange(0, 4).ToAclType();
+    auto metadata = TensorDesc({36}, ACL_INT32, ACL_FORMAT_ND).ValueRange(0, 0).ToAclType();
+    aclIntArray* blockShape = MakeBlockShape();
+    ASSERT_NE(blockShape, nullptr);
     uint64_t workspaceSize = 0;
     aclOpExecutor* executor = nullptr;
-    EXPECT_EQ(CallGetWorkspaceSize(nullptr, nullptr, nullptr, nullptr, &workspaceSize, &executor),
+    EXPECT_EQ(
+        CallGetWorkspaceSize(nullptr, sparseBlockCount.get(), metadata.get(), blockShape, &workspaceSize, &executor),
+        ACLNN_ERR_PARAM_INVALID);
+    aclDestroyIntArray(blockShape);
+}
+
+// dtype 不满足 INT32 约束：根因层正式上报 EZ1001 并返回 ACLNN_ERR_PARAM_INVALID。
+TEST_F(aclnnGenericBlockSparseAttentionMetadata_test, dtype_sparse_block_idx_fp16)
+{
+    auto sparseBlockIdx = TensorDesc({2, 2, 1, 4}, ACL_FLOAT16, ACL_FORMAT_ND).ValueRange(0, 4).ToAclType();
+    auto sparseBlockCount = TensorDesc({2, 2, 1}, ACL_INT32, ACL_FORMAT_ND).ValueRange(0, 4).ToAclType();
+    auto metadata = TensorDesc({36}, ACL_INT32, ACL_FORMAT_ND).ValueRange(0, 0).ToAclType();
+    aclIntArray* blockShape = MakeBlockShape();
+    ASSERT_NE(blockShape, nullptr);
+    uint64_t workspaceSize = 0;
+    aclOpExecutor* executor = nullptr;
+    EXPECT_EQ(CallGetWorkspaceSize(sparseBlockIdx.get(), sparseBlockCount.get(), metadata.get(), blockShape,
+                                   &workspaceSize, &executor),
               ACLNN_ERR_PARAM_INVALID);
-    const int64_t oneElem[] = {1};
-    BlockShapePtr badShape(aclCreateIntArray(oneElem, 1), aclDestroyIntArray);
-    ASSERT_NE(badShape.get(), nullptr);
-    EXPECT_EQ(CallGetWorkspaceSize(nullptr, nullptr, nullptr, badShape.get(), &workspaceSize, &executor),
+    aclDestroyIntArray(blockShape);
+}
+
+TEST_F(aclnnGenericBlockSparseAttentionMetadata_test, metadata_rejects_union_mxfp8)
+{
+    // Union (maskType=3) only supports quantType=0 or 5; quantType=6 must fail here,
+    // not only later in the main operator tiling.
+    // Host-only UT cannot register AICPU (561103); keep reject-path only.
+    // Allowed (0/5) SUCCESS covered by scheduler tiling UT.
+    constexpr int64_t kUnionX = 8;
+    EXPECT_EQ(CheckMetadataContract(SocVersion::ASCEND950, 6, 0, kD, kBlockSize, 0, 3, kUnionX),
               ACLNN_ERR_PARAM_INVALID);
+}
+
+TEST_F(aclnnGenericBlockSparseAttentionMetadata_test, rejects_unsupported_quant_types_and_precision)
+{
+    for (int64_t quantType : {3, 5, 6}) {
+        EXPECT_EQ(CheckMetadataContract(SocVersion::ASCEND910B, quantType, 0), ACLNN_ERR_PARAM_INVALID)
+            << "910B quantType=" << quantType;
+    }
+    for (int64_t quantType : {3, 7}) {
+        EXPECT_EQ(CheckMetadataContract(SocVersion::ASCEND950, quantType, 0), ACLNN_ERR_PARAM_INVALID)
+            << "950 quantType=" << quantType;
+    }
+    EXPECT_EQ(CheckMetadataContract(SocVersion::ASCEND910B, 7, 1), ACLNN_ERR_PARAM_INVALID);
 }

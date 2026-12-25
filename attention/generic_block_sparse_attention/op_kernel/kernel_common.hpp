@@ -11,7 +11,7 @@
 #ifndef KERNEL_COMMON_HPP
 #define KERNEL_COMMON_HPP
 
-#include <cstdint>
+#include "kernel_operator.h"
 
 namespace GenericBlockSparseAttn {
 
@@ -88,7 +88,6 @@ struct GenericBlockSparseAttentionTilingData {
     float log2Cx;
     float log2CxCeil;
     uint32_t returnSoftmaxLse;
-    uint64_t metadataCapacity; // INT32 elements in the supplied GM tensor.
 };
 
 } // namespace GenericBlockSparseAttn

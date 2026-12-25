@@ -13,7 +13,6 @@
 #include <cstring>
 #include <iostream>
 #include <string>
-#include <utility>
 #include <vector>
 #include <gtest/gtest.h>
 #include "tiling_context_faker.h"
@@ -21,8 +20,6 @@
 #include "attention/generic_block_sparse_attention/op_host/generic_block_sparse_attention_tiling.h"
 // UT-only cross-check against device Union UB packing.
 #include "attention/generic_block_sparse_attention/op_kernel/arch35/gbsa_layout_utils.hpp"
-#include "attention/generic_block_sparse_attention/op_kernel/arch35/gbsa_span_pipeline.hpp"
-#include "attention/generic_block_sparse_attention/op_kernel/generic_block_sparse_attention_metadata_kernel.h"
 #include "attention/generic_block_sparse_attention/op_kernel/arch92/gbsa_layout_utils_arch92.hpp"
 
 using namespace std;
@@ -102,15 +99,6 @@ std::vector<gert::TilingContextPara::TensorDescription> MakeInputs(ge::DataType 
     };
 }
 
-auto MakeUnionInputs(ge::DataType dtype, int64_t dim, int64_t heads, int64_t blockY)
-{
-    auto inputs = MakeInputs(dtype, dim, heads);
-    inputs[3] = {{{1, 1, 2}, {1, 1, 2}}, ge::DT_INT32, ge::FORMAT_ND};
-    inputs[4] = {{{1, 1}, {1, 1}}, ge::DT_INT32, ge::FORMAT_ND};
-    inputs[6] = {{{1, 1, 2 * blockY}, {1, 1, 2 * blockY}}, ge::DT_INT32, ge::FORMAT_ND};
-    return inputs;
-}
-
 std::vector<gert::TilingContextPara::TensorDescription> MakeDenseInputs(ge::DataType qkvDtype, int64_t headDim = kD,
                                                                         int64_t topK = kTopK)
 {
@@ -123,27 +111,18 @@ std::vector<gert::TilingContextPara::TensorDescription> MakeDenseInputs(ge::Data
     return inputs;
 }
 
-template <typename T>
-T ReadTilingField(const TilingInfo& info, size_t byteOffset)
+uint32_t ReadTilingU32(const TilingInfo& tilingInfo, size_t byteOffset)
 {
-    if (!info.tilingData || byteOffset > info.tilingDataSize || sizeof(T) > info.tilingDataSize - byteOffset) {
-        ADD_FAILURE() << "Cannot read " << sizeof(T) << " bytes at offset " << byteOffset
-                      << " from tiling data of size " << info.tilingDataSize;
-        return {};
-    }
-    T value;
-    std::memcpy(&value, info.tilingData.get() + byteOffset, sizeof(value));
+    uint32_t value = 0;
+    std::memcpy(&value, tilingInfo.tilingData.get() + byteOffset, sizeof(uint32_t));
     return value;
 }
 
-uint32_t ReadTilingU32(const TilingInfo& info, size_t byteOffset)
+uint64_t ReadTilingU64(const TilingInfo& tilingInfo, size_t byteOffset)
 {
-    return ReadTilingField<uint32_t>(info, byteOffset);
-}
-
-uint64_t ReadTilingU64(const TilingInfo& info, size_t byteOffset)
-{
-    return ReadTilingField<uint64_t>(info, byteOffset);
+    uint64_t value = 0;
+    std::memcpy(&value, tilingInfo.tilingData.get() + byteOffset, sizeof(uint64_t));
+    return value;
 }
 
 std::vector<gert::TilingContextPara::TensorDescription> MakeOutputs(ge::DataType outDtype, bool returnLse,
@@ -428,7 +407,7 @@ TEST_F(generic_block_sparse_attention_tiling_ut, arch22_small_m_kv_tile_after_qu
     constexpr size_t kKvBaseTileOffset = 180U;
     for (auto dtype : {ge::DT_FLOAT16, ge::DT_BF16}) {
         for (int64_t dim : {128, 192, 256}) {
-            for (int64_t heads : {1, 16, 17, 32}) {
+            for (int64_t heads : {1, 16, 17}) {
                 GenericBlockSparseAttentionCompileInfo compileInfo;
                 gert::TilingContextPara context("GenericBlockSparseAttention", MakeInputs(dtype, dim, heads, 1),
                                                 MakeOutputs(dtype, false, dim, heads), MakeAttrs(1, 0, 0, 0),
@@ -778,7 +757,7 @@ TEST_F(generic_block_sparse_attention_tiling_ut, int8_no_mask_910b)
 
 TEST_F(generic_block_sparse_attention_tiling_ut, int8_generalized_group_size)
 {
-    for (int64_t group : {1, 12, 16, 17, 128, 129}) {
+    for (int64_t group : {1, 12, 16, 129}) {
         auto inputs = MakeInt8Inputs();
         inputs[0] = MakeInputs(ge::DT_INT8, 256, group)[0];
         inputs[7] = {{{kT, group}, {kT, group}}, ge::DT_FLOAT, ge::FORMAT_ND};
@@ -793,14 +772,19 @@ TEST_F(generic_block_sparse_attention_tiling_ut, int8_generalized_group_size)
 
 TEST_F(generic_block_sparse_attention_tiling_ut, int8_rejects_unsupported_shapes)
 {
-    for (int64_t dim : {1, 127, 129, 192, 255, 257, 512}) {
-        auto inputs = MakeInt8Inputs(ge::DT_FLOAT, dim);
+    for (int64_t dim : {257, 512}) {
+        auto inputs = MakeInt8Inputs();
+        auto qkv = MakeInputs(ge::DT_INT8, dim);
+        for (uint32_t i = 0; i < 3; ++i) {
+            inputs[i] = qkv[i];
+        }
+        inputs[9] = {{{kN2, dim}, {kN2, dim}}, ge::DT_FLOAT, ge::FORMAT_ND};
         GenericBlockSparseAttentionCompileInfo compileInfo;
         gert::TilingContextPara context("GenericBlockSparseAttention", inputs, MakeOutputs(ge::DT_FLOAT16, false, dim),
                                         MakeAttrs(1, 7, 0, 0), &compileInfo, "Ascend910B", 40, 196608);
         ExecuteTestCase(context, ge::GRAPH_FAILED);
     }
-    for (int64_t y : {0, 1, 2, 3, 7, 127, 256}) {
+    for (int64_t y : {0, 3, 7, 127, 256}) {
         GenericBlockSparseAttentionCompileInfo compileInfo;
         gert::TilingContextPara context("GenericBlockSparseAttention", MakeInt8Inputs(),
                                         MakeOutputs(ge::DT_FLOAT16, false, 256),
@@ -890,25 +874,16 @@ TEST_F(generic_block_sparse_attention_tiling_ut, tnd_paged_fp16_950)
     ExecuteTestCase(tilingContextPara, ge::GRAPH_SUCCESS, kFp16Tiling950);
 }
 
-TEST_F(generic_block_sparse_attention_tiling_ut, nonquant_950_head_dim_bounds)
+TEST_F(generic_block_sparse_attention_tiling_ut, nonquant_950_rejects_head_dim_over_256)
 {
-    for (auto dtype : {ge::DT_FLOAT16, ge::DT_BF16}) {
-        for (int64_t dim : {0, 1, 17, 127, 128, 129, 192, 255, 256, 257, 384, 511, 512, 513}) {
-            for (int64_t mask : {1, 3}) {
-                const bool isUnion = mask == 3;
-                const auto inputs = isUnion ? MakeUnionInputs(dtype, dim, kN1, kBlockSize) : MakeInputs(dtype, dim);
-                for (int64_t precision = 0; precision <= (isUnion ? 0 : 1); ++precision) {
-                    SCOPED_TRACE(testing::Message() << "D=" << dim << " dtype=" << dtype << " mask=" << mask
-                                                    << " precision=" << precision);
-                    GenericBlockSparseAttentionCompileInfo compileInfo;
-                    gert::TilingContextPara ctx("GenericBlockSparseAttention", inputs, MakeOutputs(dtype, false, dim),
-                                                MakeAttrs(mask, 0, precision, 0, 0.0f, -1, -1, 4, "TND", "PA_BBND", 0,
-                                                          false, isUnion ? kUnionBlockShape : kBlockShape),
-                                                &compileInfo, "Ascend950", 32, 262144);
-                    TilingInfo info;
-                    EXPECT_EQ(ExecuteTiling(ctx, info), dim >= 1 && dim <= 256);
-                }
-            }
+    for (int64_t headDim : {257, 384, 511, 512}) {
+        for (int64_t precision : {0, 1}) {
+            GenericBlockSparseAttentionCompileInfo compileInfo;
+            gert::TilingContextPara tilingContextPara(
+                "GenericBlockSparseAttention", MakeInputs(ge::DT_FLOAT16, headDim),
+                MakeOutputs(ge::DT_FLOAT16, false, headDim), MakeAttrs(1, 0, precision, 0), &compileInfo, "Ascend950",
+                56, 262144);
+            ExecuteTestCase(tilingContextPara, ge::GRAPH_FAILED);
         }
     }
 }
@@ -1272,19 +1247,6 @@ TEST_F(generic_block_sparse_attention_tiling_ut, invalid_metadata_size)
     gert::TilingContextPara tilingContextPara("GenericBlockSparseAttention", inputs, MakeOutputs(ge::DT_FLOAT16, false),
                                               MakeAttrs(1, 0, 0, 0), &compileInfo, "Ascend910B", 40, 196608);
     ExecuteTestCase(tilingContextPara, ge::GRAPH_FAILED);
-
-    // Oversized metadata (>= 1024) is accepted on both unified and legacy (Ascend960) paths.
-    inputs[5] = {{{2048}, {2048}}, ge::DT_INT32, ge::FORMAT_ND};
-    const std::pair<const char*, uint64_t> socCases[] = {
-        {"Ascend910B", 9200000071001002ULL},
-        {"Ascend950", 9250000071001002ULL},
-        {"Ascend960DT", 9260000071001002ULL},
-    };
-    for (const auto& sc : socCases) {
-        gert::TilingContextPara okPara("GenericBlockSparseAttention", inputs, MakeOutputs(ge::DT_FLOAT16, false),
-                                       MakeAttrs(1, 0, 0, 0), &compileInfo, sc.first, 40, 196608);
-        ExecuteTestCase(okPara, ge::GRAPH_SUCCESS, sc.second);
-    }
 }
 
 TEST_F(generic_block_sparse_attention_tiling_ut, unsupported_fp8_with_lse_950)
@@ -2114,8 +2076,7 @@ TEST_F(generic_block_sparse_attention_tiling_ut, supported_dense_head_dim_910b)
         ASSERT_NE(tilingInfo.tilingData, nullptr);
         ASSERT_GT(tilingInfo.tilingDataSize, kFdStaticEnabledOffset + sizeof(uint32_t));
         EXPECT_EQ(ReadTilingU32(tilingInfo, kEmbeddingSizeOffset), static_cast<uint32_t>(headDim));
-        // Arch22 Regular is unified: fdStaticEnabled is always true, not legacy topK >= 12.
-        EXPECT_EQ(ReadTilingU32(tilingInfo, kFdStaticEnabledOffset), 1U);
+        EXPECT_EQ(ReadTilingU32(tilingInfo, kFdStaticEnabledOffset), 0U);
     }
 }
 
@@ -2305,6 +2266,18 @@ TEST_F(generic_block_sparse_attention_tiling_ut, union_mode_pa_bnbd_fp8_950)
     ExecuteTestCase(tilingContextPara, ge::GRAPH_SUCCESS, 9250002081000012ULL);
 }
 
+namespace {
+// Byte offsets in the serialized GBSA tiling protocol (not TilingDef getter caches).
+auto MakeUnionInputs(ge::DataType dtype, int64_t dim, int64_t heads, int64_t blockY)
+{
+    auto inputs = MakeInputs(dtype, dim, heads);
+    inputs[3] = {{{1, 1, 2}, {1, 1, 2}}, ge::DT_INT32, ge::FORMAT_ND};
+    inputs[4] = {{{1, 1}, {1, 1}}, ge::DT_INT32, ge::FORMAT_ND};
+    inputs[6] = {{{1, 1, 2 * blockY}, {1, 1, 2 * blockY}}, ge::DT_INT32, ge::FORMAT_ND};
+    return inputs;
+}
+} // namespace
+
 TEST_F(generic_block_sparse_attention_tiling_ut, union_fp8_paged_rejects_y_not_dividing_page)
 {
     // FP8+PA skips actualKvLen clip; Y must divide pageSize 128.
@@ -2315,103 +2288,6 @@ TEST_F(generic_block_sparse_attention_tiling_ut, union_fp8_paged_rejects_y_not_d
         MakeAttrs(3, 5, 0, 0, 0.0f, -1, -1, 4, "TND", "PA_BBND", 0, false, {kUnionBlockShapeX, 100}), &compileInfo,
         "Ascend950", 56, 262144);
     ExecuteTestCase(ctx, ge::GRAPH_FAILED);
-}
-
-TEST_F(generic_block_sparse_attention_tiling_ut, arch35_span_prelaunch_preserves_task_order)
-{
-    struct Tile {
-        uint32_t taskId, tileCount, tileId, tileSize;
-    };
-    // Cover an empty span, the two short drains, slot wrap, a zero row and partial tiles.
-    const std::vector<std::vector<uint32_t>> lengths{{}, {0}, {1}, {1, 1}, {512, 513, 0, 1, 1537, 0, 7}};
-    for (const auto& tokens : lengths) {
-        Tile task{};
-        uint32_t valid = 0U;
-        uint32_t next = 0U;
-        uint32_t consumed = 0U;
-        std::vector<Tile> expected;
-        std::vector<uint32_t> expectedProduce;
-        std::vector<uint32_t> produced;
-        for (uint32_t id = 0; id < tokens.size(); ++id) {
-            const uint32_t count = (tokens[id] + 511U) / 512U;
-            for (uint32_t i = 0; i < std::max(1U, count); ++i) {
-                if (count != 0U) {
-                    expectedProduce.push_back(static_cast<uint32_t>(expected.size()));
-                }
-                expected.push_back({id, count, i, std::min(512U, tokens[id] - i * 512U)});
-            }
-        }
-        auto begin = [&]() {
-            if (next == tokens.size()) {
-                return false;
-            }
-            valid = tokens[next];
-            task.taskId = next++;
-            task.tileCount = (valid + 511U) / 512U;
-            return true;
-        };
-        auto produce = [&](uint32_t seq, uint32_t tileId) {
-            produced.push_back(seq);
-            ASSERT_LT(seq, expected.size());
-            EXPECT_NE(expected[seq].tileCount, 0U);
-            EXPECT_EQ(task.taskId, expected[seq].taskId);
-            EXPECT_EQ(tileId, expected[seq].tileId);
-            EXPECT_EQ(consumed, seq > 2U ? seq - 2U : 0U);
-        };
-        auto consume = [&](const Tile& item, uint32_t seq) {
-            ASSERT_LT(seq, expected.size());
-            EXPECT_EQ(seq, consumed++);
-            EXPECT_EQ(item.taskId, expected[seq].taskId);
-            EXPECT_EQ(item.tileCount, expected[seq].tileCount);
-            EXPECT_EQ(item.tileId, expected[seq].tileId);
-            EXPECT_EQ(item.tileSize, expected[seq].tileSize);
-            const auto lastIssued = std::min<size_t>(seq + 2U, expected.size() - 1U);
-            EXPECT_EQ(next, expected[lastIssued].taskId + 1U);
-        };
-        GbsaKernelArch35::RunSpanPipeline(task, valid, 512U, begin, produce, consume);
-        EXPECT_EQ(consumed, expected.size());
-        EXPECT_EQ(produced, expectedProduce);
-    }
-}
-
-TEST_F(generic_block_sparse_attention_tiling_ut, arch35_scheduler_matches_serialized_attention_tiles)
-{
-    struct TileCase {
-        ge::DataType dtype;
-        uint32_t group, dim, x, precision, qTile, kvTile;
-    };
-    const TileCase cases[] = {
-        {ge::DT_BF16, 12, 256, 1, 0, 16, 512},          {ge::DT_BF16, 12, 256, 1, 1, 16, 256},
-        {ge::DT_FLOAT16, 32, 192, 1, 0, 32, 512},       {ge::DT_FLOAT16, 32, 192, 1, 1, 32, 256},
-        {ge::DT_BF16, 33, 128, 1, 0, 64, 256},          {ge::DT_BF16, 64, 128, 1, 1, 64, 256},
-        {ge::DT_FLOAT16, 65, 128, 1, 1, 128, 128},      {ge::DT_FLOAT8_E4M3FN, 16, 128, 1, 0, 16, 512},
-        {ge::DT_FLOAT8_E4M3FN, 16, 128, 1, 1, 16, 256}, {ge::DT_BF16, 8, 128, 4, 0, 32, 512},
-        {ge::DT_BF16, 8, 192, 4, 0, 32, 256},           {ge::DT_FLOAT16, 4, 256, 8, 0, 32, 256},
-        {ge::DT_FLOAT16, 8, 256, 8, 0, 64, 256},        {ge::DT_BF16, 16, 128, 8, 0, 128, 128},
-        {ge::DT_FLOAT8_E4M3FN, 8, 128, 8, 0, 128, 128}, {ge::DT_FLOAT8_E4M3FN, 9, 128, 8, 0, 128, 256},
-    };
-    for (const auto& c : cases) {
-        const int64_t mask = c.x == 1U ? 1 : GbsaSchedule::MASK_UNION;
-        const int64_t quant = c.dtype == ge::DT_FLOAT8_E4M3FN ? GbsaSchedule::QUANT_FP8 : GbsaSchedule::QUANT_NONE;
-        SCOPED_TRACE(testing::Message() << "G=" << c.group << " D=" << c.dim << " X=" << c.x << " quant=" << quant
-                                        << " precision=" << c.precision);
-        auto inputs =
-            c.x == 1U ? MakeInputs(c.dtype, c.dim, c.group) : MakeUnionInputs(c.dtype, c.dim, c.group, kBlockSize);
-        const auto out = c.dtype == ge::DT_FLOAT16 ? ge::DT_FLOAT16 : ge::DT_BF16;
-        GenericBlockSparseAttentionCompileInfo compileInfo;
-        gert::TilingContextPara ctx(
-            "GenericBlockSparseAttention", inputs, MakeOutputs(out, false, c.dim, c.group),
-            MakeAttrs(mask, quant, c.precision, 0, 0.0f, -1, -1, 4, "TND", "PA_BBND", 0, false, {c.x, kBlockSize}),
-            &compileInfo, "Ascend950", 32, 262144);
-        TilingInfo info;
-        ASSERT_TRUE(ExecuteTiling(ctx, info));
-        const auto profile = GbsaSchedule::GetScheduleProfile(quant, c.group, c.dim, mask,
-                                                              GbsaSchedule::ScheduleArch::ARCH35, 1U, c.x, c.precision);
-        EXPECT_EQ(ReadTilingU32(info, 176U), c.qTile);
-        EXPECT_EQ(ReadTilingU32(info, 180U), c.kvTile);
-        EXPECT_EQ(ReadTilingU32(info, 208U), c.kvTile); // PV L1 K uses the final KV tile.
-        EXPECT_EQ(profile.kvTileTokens, c.kvTile);
-    }
 }
 
 TEST_F(generic_block_sparse_attention_tiling_ut, union_ub_budget_includes_exact_mask)
@@ -2428,7 +2304,7 @@ TEST_F(generic_block_sparse_attention_tiling_ut, union_ub_budget_includes_exact_
         ASSERT_TRUE(ExecuteTiling(ctx, info));
         EXPECT_EQ(ReadTilingU32(info, 176U), 32U);
         EXPECT_EQ(ReadTilingU32(info, 180U), 256U);
-        EXPECT_EQ(ReadTilingU32(info, 120U), 1U);
+        EXPECT_EQ(ReadTilingU32(info, 120U), 0U);
         const auto ub = GbsaKernelArch35::MakeUbLayout(32, 256, 256, ReadTilingU32(info, 188U), 1, true, false);
         EXPECT_LE(ub.end, GbsaKernelArch35::USABLE_UB_BYTES);
     }
@@ -2460,7 +2336,7 @@ TEST_F(generic_block_sparse_attention_tiling_ut, union_fp8_l1_and_lse_all_output
                         ReadTilingU32(info, 204U) * ReadTilingU32(info, 212U) * ReadTilingU32(info, 224U);
                     EXPECT_GE(qBytes, ReadTilingU32(info, 184U) * GbsaKernelArch35::AlignUp(dim, 32U));
                     EXPECT_LE(qBytes + kBytes + pBytes + vBytes, 512U * 1024U);
-                    EXPECT_EQ(ReadTilingU32(info, 120U), 1U);
+                    EXPECT_EQ(ReadTilingU32(info, 120U), 0U);
                     EXPECT_EQ(info.tilingKey,
                               static_cast<int64_t>((out == ge::DT_FLOAT16 ? 9250002071000012ULL : 9250002071000022ULL) +
                                                    (lse ? 100000000ULL : 0ULL)));
@@ -2807,7 +2683,7 @@ TEST_F(generic_block_sparse_attention_tiling_ut, mxfp8_kv512_runtime_batch_and_d
                 // Descriptor rings precede the independently aligned FP32 FD
                 // partials. Host reserves them even if metadata selects prefill.
                 uint64_t bytes = 512U + 28U * 12U * 8U * Mxfp8Tiling::DescriptorTileWords(256U, y, false);
-                constexpr uint64_t partialCapacity = 56U; // Two slots per core on 28 cores.
+                constexpr uint64_t partialCapacity = 8U + 28U - 1U;
                 bytes = (bytes + 511U) / 512U * 512U;
                 bytes += partialCapacity * 2U * 8U * sizeof(float);
                 bytes = (bytes + 511U) / 512U * 512U;
@@ -3523,219 +3399,6 @@ TEST_F(generic_block_sparse_attention_tiling_ut, a8c4_kv_scale_contract_errors)
                 desc.stride_ = gert::Stride({pageElems + 1, scalesPerHead, scalesPerHead, 1});
             }
             EXPECT_FALSE(RunA8C4(testCase));
-        }
-    }
-}
-
-TEST_F(generic_block_sparse_attention_tiling_ut, unified_fd_workspace_and_arch_modes)
-{
-    GenericBlockSparseAttentionCompileInfo compileInfo;
-    constexpr uint32_t kCores = 32U;
-    constexpr uint32_t kMinSlots = 64U;
-
-    // 1. MXFP8 reserves 2*cores partial slots with 512B-aligned workspace offsets.
-    for (const auto& [cores, cap] : {std::pair{8U, 16U}, std::pair{32U, 64U}, std::pair{38U, 76U}}) {
-        SCOPED_TRACE(testing::Message() << "Ascend950 MXFP8 cores=" << cores);
-        auto inputs = MakeMxfp8Inputs(256);
-        inputs[0] = {{{kT, 64, 256}, {kT, 64, 256}}, ge::DT_FLOAT8_E4M3FN, ge::FORMAT_ND};
-        inputs[3] = {{{kN2, kTotalQBlocks, 32}, {kN2, kTotalQBlocks, 32}}, ge::DT_INT32, ge::FORMAT_ND};
-        inputs[7] = {{{kT, 64, 4, 2}, {kT, 64, 4, 2}}, ge::DT_FLOAT8_E8M0, ge::FORMAT_ND};
-        gert::TilingContextPara ctx("GenericBlockSparseAttention", inputs, MakeOutputs(ge::DT_BF16, false, 256, 64),
-                                    MakeAttrs(0, 6, 0, 0, 0.0f, -1, -1, 4, "TND", "PA_BBND", 0, false, {1, 4}),
-                                    &compileInfo, "Ascend950", cores, 262144);
-        TilingInfo info;
-        ASSERT_TRUE(ExecuteTiling(ctx, info));
-        EXPECT_EQ(info.blockNum, cores);
-        ASSERT_FALSE(info.workspaceSizes.empty());
-        EXPECT_EQ(ReadTilingU32(info, 120U), 1U);
-        EXPECT_EQ(ReadTilingU32(info, 124U), 32U);
-        EXPECT_EQ(ReadTilingU32(info, 128U), cap);
-        const uint64_t lse = ReadTilingU64(info, 136U);
-        const uint64_t out = ReadTilingU64(info, 144U);
-        EXPECT_EQ(lse % 512U, 0U);
-        EXPECT_EQ(out, (lse + cap * 2U * 32U * sizeof(float) + 511U) / 512U * 512U);
-        EXPECT_EQ(info.workspaceSizes[0], 16U * 1024U * 1024U + out + cap * 64U * 256U * sizeof(float));
-    }
-
-    // 2. Arch35 A8C4, FP16, FP8 D=512, and Union SPLIT32 LSE sub-stride.
-    {
-        auto a8c4 = MakeA8C4PagedCase(1, 128, 16);
-        gert::TilingContextPara a8Ctx("GenericBlockSparseAttention", a8c4.inputs, a8c4.outputs,
-                                      MakeAttrs(0, 8, 0, 0, 0.0f, -1, -1, 4, "TND", "PA_BBND", 0, false, kBlockShape),
-                                      &compileInfo, "Ascend950", kCores, 262144);
-        TilingInfo a8Info, fp8Info;
-        ASSERT_TRUE(ExecuteTiling(a8Ctx, a8Info));
-        EXPECT_EQ(ReadTilingU32(a8Info, 120U), 1U);
-        EXPECT_EQ(ReadTilingU32(a8Info, 124U), 8U);
-        EXPECT_EQ(ReadTilingU32(a8Info, 128U), kMinSlots);
-
-        gert::TilingContextPara fp8Ctx(
-            "GenericBlockSparseAttention", MakeInputs(ge::DT_FLOAT8_E4M3FN, 512, 128, 1),
-            MakeOutputs(ge::DT_FLOAT16, false, 512, 128),
-            MakeAttrs(1, 5, 1, 0, 0.0f, -1, -1, 4, "TND", "PA_BBND", 0, false, kBlockShape, 1.0f / sqrt(512.0f)),
-            &compileInfo, "Ascend950", kCores, 262144);
-        ASSERT_TRUE(ExecuteTiling(fp8Ctx, fp8Info));
-        EXPECT_EQ(ReadTilingU32(fp8Info, 124U), 64U);
-        EXPECT_EQ(ReadTilingU32(fp8Info, 128U), kMinSlots);
-
-        struct StrideCase {
-            int64_t group, blockX;
-            uint32_t stride;
-        };
-        constexpr StrideCase strides[] = {
-            {1, 8, 8U}, {2, 8, 16U}, {3, 8, 16U}, {6, 8, 32U}, {16, 8, 64U}, {2, 4, 8U}, {3, 4, 16U},
-        };
-        for (const auto& [group, blockX, expectedStride] : strides) {
-            SCOPED_TRACE(testing::Message() << "Union group=" << group << " X=" << blockX);
-            const int64_t sq = 80 * blockX;
-            auto uIn = MakeInputs(ge::DT_FLOAT16, 128, group, 1);
-            uIn[0] = {{{sq, group, 128}, {sq, group, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND};
-            uIn[3] = {{{1, 80, 2}, {1, 80, 2}}, ge::DT_INT32, ge::FORMAT_ND};
-            uIn[4] = {{{1, 80}, {1, 80}}, ge::DT_INT32, ge::FORMAT_ND};
-            uIn[6] = {{{1, 80, 256}, {1, 80, 256}}, ge::DT_INT32, ge::FORMAT_ND};
-            uIn[15] = {{{kBatch, 1025}, {kBatch, 1025}}, ge::DT_INT32, ge::FORMAT_ND};
-            auto uOut = MakeOutputs(ge::DT_FLOAT16, false, 128, group);
-            uOut[0] = {{{sq, group, 128}, {sq, group, 128}}, ge::DT_FLOAT16, ge::FORMAT_ND};
-            gert::TilingContextPara uCtx(
-                "GenericBlockSparseAttention", uIn, uOut,
-                MakeAttrs(3, 0, 0, 0, 0.0f, -1, -1, 4, "TND", "PA_BBND", 0, false, {blockX, kBlockSize}), &compileInfo,
-                "Ascend950", kCores, 262144);
-            TilingInfo uInfo;
-            ASSERT_TRUE(ExecuteTiling(uCtx, uInfo));
-            EXPECT_EQ(ReadTilingU32(uInfo, 124U), expectedStride);
-            EXPECT_EQ(ReadTilingU32(uInfo, 128U), kMinSlots);
-        }
-    }
-}
-
-TEST_F(generic_block_sparse_attention_tiling_ut, unified_l1_partial_capacity_budgets_and_block_y_gate)
-{
-    GenericBlockSparseAttentionCompileInfo compileInfo;
-    constexpr uint32_t kCores = 32U;
-    constexpr uint32_t kMinSlots = 64U;
-
-    // 1. Long-Q partial capacity scales with totalQ and caps at UNIFIED_MAX_L1_PARTIAL_WORKSPACE_BYTES.
-    for (int64_t totalQ : {63, 70, 512, 65536}) {
-        auto in = MakeMxfp8Inputs(256);
-        in[0] = {{{totalQ, 16, 256}, {totalQ, 16, 256}}, ge::DT_FLOAT8_E4M3FN, ge::FORMAT_ND};
-        in[3] = {{{kN2, totalQ, 32}, {kN2, totalQ, 32}}, ge::DT_INT32, ge::FORMAT_ND};
-        in[4] = {{{kN2, totalQ}, {kN2, totalQ}}, ge::DT_INT32, ge::FORMAT_ND};
-        in[7] = {{{totalQ, 16, 4, 2}, {totalQ, 16, 4, 2}}, ge::DT_FLOAT8_E8M0, ge::FORMAT_ND};
-        in[15] = {{{kBatch, 1024}, {kBatch, 1024}}, ge::DT_INT32, ge::FORMAT_ND};
-        auto out = MakeOutputs(ge::DT_BF16, false, 256, 16);
-        out[0] = {{{totalQ, 16, 256}, {totalQ, 16, 256}}, ge::DT_BF16, ge::FORMAT_ND};
-        gert::TilingContextPara ctx("GenericBlockSparseAttention", in, out,
-                                    MakeAttrs(0, 6, 0, 0, 0.0f, -1, -1, 4, "TND", "PA_BBND", 0, false, {1, 8}),
-                                    &compileInfo, "Ascend950", kCores, 262144);
-        TilingInfo info;
-        ASSERT_TRUE(ExecuteTiling(ctx, info));
-        const uint32_t cap = ReadTilingU32(info, 128U);
-        if (totalQ < 64) {
-            EXPECT_EQ(cap, kMinSlots);
-        } else if (totalQ <= 512) {
-            EXPECT_EQ(cap, static_cast<uint32_t>(totalQ));
-        } else {
-            // 256 MiB / (16 * 256 FP32 outputs + two 8-element LSE banks) per slot.
-            EXPECT_EQ(cap, 16320U);
-        }
-    }
-
-    // 2. Host L1 partial capacity follows MQA vs GQA L2 budget on Arch35 (64/32 MiB) and Arch22 (128/64 MiB).
-    {
-        auto checkA35Cap = [&](int64_t kvHeads, int64_t pages, uint32_t expected) {
-            const int64_t qH = kvHeads * 16;
-            auto in = MakeMxfp8Inputs(192);
-            in[0] = {{{256, qH, 192}, {256, qH, 192}}, ge::DT_FLOAT8_E4M3FN, ge::FORMAT_ND};
-            in[1] = MakeTensorDescription({kMaxBlocks, kBlockSize, kvHeads, 192}, ge::DT_FLOAT8_E4M3FN);
-            in[2] = in[1];
-            in[3] = {{{kvHeads, 256, 32}, {kvHeads, 256, 32}}, ge::DT_INT32, ge::FORMAT_ND};
-            in[4] = {{{kvHeads, 256}, {kvHeads, 256}}, ge::DT_INT32, ge::FORMAT_ND};
-            in[7] = MakeTensorDescription({256, qH, 3, 2}, ge::DT_FLOAT8_E8M0);
-            in[8] = MakeTensorDescription({kMaxBlocks, kBlockSize, kvHeads, 3, 2}, ge::DT_FLOAT8_E8M0);
-            in[9] = MakeTensorDescription({kMaxBlocks, 2, kvHeads, 192, 2}, ge::DT_FLOAT8_E8M0);
-            in[15] = {{{kBatch, pages}, {kBatch, pages}}, ge::DT_INT32, ge::FORMAT_ND};
-            auto out = MakeOutputs(ge::DT_BF16, false, 192, qH);
-            out[0] = {{{256, qH, 192}, {256, qH, 192}}, ge::DT_BF16, ge::FORMAT_ND};
-            gert::TilingContextPara ctx("GenericBlockSparseAttention", in, out,
-                                        MakeAttrs(0, 6, 0, 0, 0.0f, -1, -1, 4, "TND", "PA_BBND", 0, false, {1, 8}),
-                                        &compileInfo, "Ascend950", kCores, 262144);
-            TilingInfo info;
-            SCOPED_TRACE(testing::Message() << "A35 kvHeads=" << kvHeads << " pages=" << pages);
-            ASSERT_TRUE(ExecuteTiling(ctx, info));
-            EXPECT_EQ(ReadTilingU32(info, 128U), expected);
-        };
-        checkA35Cap(1, 1024, kMinSlots);
-        checkA35Cap(2, 1024, 256U);
-        checkA35Cap(1, 1536, 256U);
-
-        auto checkA22Cap = [&](int64_t kvHeads, int64_t pages, uint32_t expected) {
-            const int64_t qH = kvHeads * 16;
-            auto in = MakeInputs(ge::DT_BF16, 256, qH, kvHeads);
-            in[0] = {{{256, qH, 256}, {256, qH, 256}}, ge::DT_BF16, ge::FORMAT_ND};
-            in[3] = {{{kvHeads, 256, 32}, {kvHeads, 256, 32}}, ge::DT_INT32, ge::FORMAT_ND};
-            in[4] = {{{kvHeads, 256}, {kvHeads, 256}}, ge::DT_INT32, ge::FORMAT_ND};
-            in[15] = {{{kBatch, pages}, {kBatch, pages}}, ge::DT_INT32, ge::FORMAT_ND};
-            auto out = MakeOutputs(ge::DT_BF16, false, 256, qH);
-            out[0] = {{{256, qH, 256}, {256, qH, 256}}, ge::DT_BF16, ge::FORMAT_ND};
-            gert::TilingContextPara ctx("GenericBlockSparseAttention", in, out,
-                                        MakeAttrs(1, 0, 0, 0, 0.0f, -1, -1, 4, "TND", "PA_BBND", 0, false, {1, 64}),
-                                        &compileInfo, "Ascend910B", 20U, 196608);
-            TilingInfo info;
-            SCOPED_TRACE(testing::Message() << "A22 kvHeads=" << kvHeads << " pages=" << pages);
-            ASSERT_TRUE(ExecuteTiling(ctx, info));
-            EXPECT_EQ(ReadTilingU32(info, 128U), expected);
-        };
-        checkA22Cap(1, 1024, 40U);
-        checkA22Cap(2, 1024, 256U);
-        checkA22Cap(1, 1536, 256U);
-    }
-
-    // 3. Large blockShapeY (> l1MaxBlockShapeY) keeps partial capacity at kMinSlots across BF16, MXFP8, and Union.
-    {
-        auto bfIn = MakeInputs(ge::DT_BF16, 128, 16, 1);
-        bfIn[0] = {{{512, 16, 128}, {512, 16, 128}}, ge::DT_BF16, ge::FORMAT_ND};
-        bfIn[3] = {{{1, 512, 16}, {1, 512, 16}}, ge::DT_INT32, ge::FORMAT_ND};
-        bfIn[4] = {{{1, 512}, {1, 512}}, ge::DT_INT32, ge::FORMAT_ND};
-        bfIn[15] = {{{kBatch, 2048}, {kBatch, 2048}}, ge::DT_INT32, ge::FORMAT_ND};
-        auto bfOut = MakeOutputs(ge::DT_BF16, false, 128, 16);
-        bfOut[0] = {{{512, 16, 128}, {512, 16, 128}}, ge::DT_BF16, ge::FORMAT_ND};
-        TilingInfo y128, y32;
-        gert::TilingContextPara c128("GenericBlockSparseAttention", bfIn, bfOut,
-                                     MakeAttrs(1, 0, 0, 0, 0.0f, -1, -1, 4, "TND", "PA_BBND", 0, false, {1, 128}),
-                                     &compileInfo, "Ascend950", kCores, 262144);
-        gert::TilingContextPara c32("GenericBlockSparseAttention", bfIn, bfOut,
-                                    MakeAttrs(1, 0, 0, 0, 0.0f, -1, -1, 4, "TND", "PA_BBND", 0, false, {1, 32}),
-                                    &compileInfo, "Ascend950", kCores, 262144);
-        ASSERT_TRUE(ExecuteTiling(c128, y128));
-        ASSERT_TRUE(ExecuteTiling(c32, y32));
-        EXPECT_EQ(ReadTilingU32(y128, 128U), kMinSlots);
-        EXPECT_EQ(ReadTilingU32(y32, 128U), 512U);
-
-        for (int64_t qType : {0, 5}) {
-            const auto dt = qType == 5 ? ge::DT_FLOAT8_E4M3FN : ge::DT_BF16;
-            const int64_t pages = qType == 5 ? 3072 : 1536;
-            auto makeU = [&](int64_t bY) {
-                auto uIn = MakeInputs(dt, 128, 8, 1);
-                uIn[0] = {{{1024, 8, 128}, {1024, 8, 128}}, dt, ge::FORMAT_ND};
-                uIn[3] = {{{1, 128, 2}, {1, 128, 2}}, ge::DT_INT32, ge::FORMAT_ND};
-                uIn[4] = {{{1, 128}, {1, 128}}, ge::DT_INT32, ge::FORMAT_ND};
-                uIn[6] = {{{1, 128, 2 * bY}, {1, 128, 2 * bY}}, ge::DT_INT32, ge::FORMAT_ND};
-                uIn[15] = {{{kBatch, pages}, {kBatch, pages}}, ge::DT_INT32, ge::FORMAT_ND};
-                return uIn;
-            };
-            auto uOut = MakeOutputs(ge::DT_BF16, false, 128, 8);
-            uOut[0] = {{{1024, 8, 128}, {1024, 8, 128}}, ge::DT_BF16, ge::FORMAT_ND};
-            TilingInfo u8, u16;
-            gert::TilingContextPara c8("GenericBlockSparseAttention", makeU(8), uOut,
-                                       MakeAttrs(3, qType, 0, 0, 0.0f, -1, -1, 4, "TND", "PA_BBND", 0, false, {8, 8}),
-                                       &compileInfo, "Ascend950", kCores, 262144);
-            gert::TilingContextPara c16("GenericBlockSparseAttention", makeU(16), uOut,
-                                        MakeAttrs(3, qType, 0, 0, 0.0f, -1, -1, 4, "TND", "PA_BBND", 0, false, {8, 16}),
-                                        &compileInfo, "Ascend950", kCores, 262144);
-            ASSERT_TRUE(ExecuteTiling(c8, u8));
-            ASSERT_TRUE(ExecuteTiling(c16, u16));
-            EXPECT_EQ(ReadTilingU32(u8, 128U), 128U);
-            EXPECT_EQ(ReadTilingU32(u16, 128U), kMinSlots);
         }
     }
 }

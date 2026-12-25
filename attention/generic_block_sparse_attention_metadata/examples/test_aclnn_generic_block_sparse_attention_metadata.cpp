@@ -109,19 +109,22 @@ aclnnStatus CreateTensor(aclDataType dataType, const std::vector<int64_t>& shape
     tensor.byteSize = static_cast<size_t>(GetElementNum(shape)) * aclDataTypeSize(dataType);
     aclError ret = aclrtMallocHost(&tensor.hostAddr, tensor.byteSize);
     CHECK_LOG_RET(ret == ACL_SUCCESS, ret, "aclrtMallocHost failed, error: %d", ret);
+    if (hostData == nullptr) {
+        const errno_t memsetRet = memset_s(tensor.hostAddr, tensor.byteSize, 0, tensor.byteSize);
+        CHECK_LOG_RET(memsetRet == EOK, ACL_ERROR_FAILURE, "memset_s tensor host memory failed, error: %d", memsetRet);
+    } else {
+        const errno_t memcpyRet = memcpy_s(tensor.hostAddr, tensor.byteSize, hostData, tensor.byteSize);
+        CHECK_LOG_RET(memcpyRet == EOK, ACL_ERROR_FAILURE, "memcpy_s tensor host data failed, error: %d", memcpyRet);
+    }
+
     ret = aclrtMalloc(&tensor.deviceAddr, tensor.byteSize, ACL_MEM_MALLOC_HUGE_FIRST);
     CHECK_LOG_RET(ret == ACL_SUCCESS, ret, "aclrtMalloc failed, error: %d", ret);
     tensor.tensor = aclCreateTensor(shape.data(), shape.size(), dataType, nullptr, 0, ACL_FORMAT_ND, shape.data(),
                                     shape.size(), tensor.deviceAddr);
     CHECK_LOG_RET(tensor.tensor != nullptr, ACL_ERROR_BAD_ALLOC, "aclCreateTensor failed");
 
-    if (hostData != nullptr) {
-        const errno_t memcpyRet = memcpy_s(tensor.hostAddr, tensor.byteSize, hostData, tensor.byteSize);
-        CHECK_LOG_RET(memcpyRet == EOK, ACL_ERROR_FAILURE, "memcpy_s tensor host data failed, error: %d", memcpyRet);
-        ret = aclrtMemcpy(tensor.deviceAddr, tensor.byteSize, tensor.hostAddr, tensor.byteSize,
-                          ACL_MEMCPY_HOST_TO_DEVICE);
-        CHECK_LOG_RET(ret == ACL_SUCCESS, ret, "copy tensor to device failed, error: %d", ret);
-    }
+    ret = aclrtMemcpy(tensor.deviceAddr, tensor.byteSize, tensor.hostAddr, tensor.byteSize, ACL_MEMCPY_HOST_TO_DEVICE);
+    CHECK_LOG_RET(ret == ACL_SUCCESS, ret, "copy tensor to device failed, error: %d", ret);
     return ACL_SUCCESS;
 }
 
@@ -177,15 +180,12 @@ std::vector<int32_t> MakeSparseBlockIndices(const std::vector<int32_t>& blockCou
     return indices;
 }
 
-aclnnStatus CreateCommonArgs(CaseContext& context, int64_t batchSize, int64_t totalQBlocks)
+aclnnStatus CreateCommonArgs(CaseContext& context)
 {
     const std::vector<int64_t> blockShapeData = {GBSA_BLOCK_SHAPE_X, GBSA_BLOCK_SHAPE_Y};
     context.blockShape = aclCreateIntArray(blockShapeData.data(), blockShapeData.size());
     CHECK_LOG_RET(context.blockShape != nullptr, ACL_ERROR_BAD_ALLOC, "aclCreateIntArray failed");
-    const int64_t totalQ = totalQBlocks * GBSA_BLOCK_SHAPE_X;
-    const int64_t metadataCapacity =
-        std::max<int64_t>(1024, 1024 * context.numKvHeads * (batchSize + (totalQ + 4095) / 4096));
-    return CreateTensor(ACL_INT32, {metadataCapacity}, nullptr, context.metadata);
+    return CreateTensor(ACL_INT32, {metadata_protocol::METADATA_TOTAL_SIZE}, nullptr, context.metadata);
 }
 
 aclnnStatus CreateTndDecodeCase(CaseContext& context)
@@ -226,7 +226,7 @@ aclnnStatus CreateTndDecodeCase(CaseContext& context)
     const std::vector<int32_t> seqUsedQ = {static_cast<int32_t>(qStorageLength)};
     ret = CreateTensor(ACL_INT32, {batchSize}, seqUsedQ, context.seqUsedQ);
     CHECK_LOG_RET(ret == ACL_SUCCESS, ret, "create TND seqUsedQ failed, error: %d", ret);
-    return CreateCommonArgs(context, batchSize, qStorageLength);
+    return CreateCommonArgs(context);
 }
 
 aclnnStatus CreateTndSeqUsedCase(CaseContext& context)
@@ -273,28 +273,21 @@ aclnnStatus CreateTndSeqUsedCase(CaseContext& context)
     CHECK_LOG_RET(ret == ACL_SUCCESS, ret, "create PA seqUsedKv failed, error: %d", ret);
     ret = CreateTensor(ACL_INT32, {batchSize}, seqUsedQ, context.seqUsedQ);
     CHECK_LOG_RET(ret == ACL_SUCCESS, ret, "create TND seqUsedQ failed, error: %d", ret);
-    return CreateCommonArgs(context, batchSize, totalQStorageLength);
+    return CreateCommonArgs(context);
 }
 
 void PrintMetadata(const std::string& caseName, const int32_t* metadata)
 {
     using namespace metadata_protocol;
-    const uint32_t flags = static_cast<uint32_t>(metadata[FD_SCHEDULE_FLAGS_INDEX]);
-    const bool unified = (flags & MXFP8_HYBRID_SECTIONS) != 0U;
     std::printf("\n[%s]\n", caseName.c_str());
     std::printf("header: magic=0x%08X, version=%d, usedSize=%d, saUsedCoreNum=%d, saTotalTaskNum=%d, "
-                "fdActiveCoreNum=%d, decodePerCoreTaskNum=%d, combineTaskNum=%d, flags=0x%X\n",
+                "fdActiveCoreNum=%d, decodePerCoreTaskNum=%d, combineTaskNum=%d\n",
                 static_cast<uint32_t>(metadata[MAGIC_INDEX]), metadata[VERSION_INDEX],
                 metadata[METADATA_USED_SIZE_INDEX], metadata[SA_USED_CORE_NUM_INDEX], metadata[SA_TOTAL_TASK_NUM_INDEX],
                 metadata[FD_ACTIVE_CORE_NUM_INDEX], metadata[DECODE_PER_CORE_TASK_NUM_INDEX],
-                metadata[COMBINE_TASK_NUM_INDEX], flags);
-    if (unified) {
-        std::printf("unified sections: streamWords=%d\n",
-                    metadata[METADATA_USED_SIZE_INDEX] - static_cast<int32_t>(METADATA_USED_SIZE));
-        return;
-    }
+                metadata[COMBINE_TASK_NUM_INDEX]);
 
-    const int32_t decodeCoreNum = std::min<int32_t>(metadata[FD_ACTIVE_CORE_NUM_INDEX], FD_SCHEDULE_SLOTS);
+    const int32_t decodeCoreNum = std::min<int32_t>(metadata[FD_ACTIVE_CORE_NUM_INDEX], MAX_DECODE_CORE_NUM);
     for (int32_t core = 0; core < decodeCoreNum; ++core) {
         std::printf("decode[%d]: baseTask=[%d, %d), firstBlockStart=%d, lastBlockEnd=%d\n", core,
                     metadata[GetDecodeScheduleIndex(core, DECODE_BASE_TASK_START_INDEX)],
@@ -302,7 +295,7 @@ void PrintMetadata(const std::string& caseName, const int32_t* metadata)
                     metadata[GetDecodeScheduleIndex(core, DECODE_FIRST_BLOCK_START_INDEX)],
                     metadata[GetDecodeScheduleIndex(core, DECODE_LAST_BLOCK_END_INDEX)]);
     }
-    const int32_t combineTaskNum = std::min<int32_t>(metadata[COMBINE_TASK_NUM_INDEX], FD_SCHEDULE_SLOTS);
+    const int32_t combineTaskNum = std::min<int32_t>(metadata[COMBINE_TASK_NUM_INDEX], MAX_COMBINE_TASK_NUM);
     for (int32_t combine = 0; combine < combineTaskNum; ++combine) {
         std::printf("combine[%d]: baseTask=%d, firstCore=%d, partialStart=%d, partialCount=%d\n", combine,
                     metadata[GetCombineScheduleIndex(combine, COMBINE_BASE_TASK_INDEX)],
@@ -315,21 +308,12 @@ void PrintMetadata(const std::string& caseName, const int32_t* metadata)
 aclnnStatus ValidateMetadata(const CaseContext& context, const int32_t* metadata)
 {
     using namespace metadata_protocol;
-    const bool unified = (static_cast<uint32_t>(metadata[FD_SCHEDULE_FLAGS_INDEX]) & MXFP8_HYBRID_SECTIONS) != 0U;
-    const int64_t capacitySlots = static_cast<int64_t>(context.metadata.byteSize / sizeof(int32_t));
     CHECK_LOG_RET(metadata[MAGIC_INDEX] == METADATA_MAGIC, ACL_ERROR_FAILURE, "%s: unexpected metadata magic",
                   context.name.c_str());
     CHECK_LOG_RET(metadata[VERSION_INDEX] == METADATA_VERSION, ACL_ERROR_FAILURE, "%s: unexpected metadata version",
                   context.name.c_str());
-    if (unified) {
-        CHECK_LOG_RET(metadata[METADATA_USED_SIZE_INDEX] > static_cast<int32_t>(METADATA_USED_SIZE) &&
-                          metadata[METADATA_USED_SIZE_INDEX] <= capacitySlots,
-                      ACL_ERROR_FAILURE, "%s: unexpected unified metadata used size %d (capacity=%lld)",
-                      context.name.c_str(), metadata[METADATA_USED_SIZE_INDEX], static_cast<long long>(capacitySlots));
-    } else {
-        CHECK_LOG_RET(metadata[METADATA_USED_SIZE_INDEX] == static_cast<int32_t>(METADATA_USED_SIZE), ACL_ERROR_FAILURE,
-                      "%s: unexpected metadata used size", context.name.c_str());
-    }
+    CHECK_LOG_RET(metadata[METADATA_USED_SIZE_INDEX] == static_cast<int32_t>(METADATA_USED_SIZE), ACL_ERROR_FAILURE,
+                  "%s: unexpected metadata used size", context.name.c_str());
     CHECK_LOG_RET(metadata[SA_TOTAL_TASK_NUM_INDEX] == context.expectedSaTotalTaskNum, ACL_ERROR_FAILURE,
                   "%s: expected saTotalTaskNum=%d, but got %d", context.name.c_str(), context.expectedSaTotalTaskNum,
                   metadata[SA_TOTAL_TASK_NUM_INDEX]);
@@ -339,10 +323,8 @@ aclnnStatus ValidateMetadata(const CaseContext& context, const int32_t* metadata
     if (context.expectDecodeSchedule) {
         CHECK_LOG_RET(metadata[FD_ACTIVE_CORE_NUM_INDEX] > 0, ACL_ERROR_FAILURE, "%s: DecodeSchedule was not generated",
                       context.name.c_str());
-        if (!unified) {
-            CHECK_LOG_RET(metadata[COMBINE_TASK_NUM_INDEX] > 0, ACL_ERROR_FAILURE,
-                          "%s: CombineSchedule was not generated", context.name.c_str());
-        }
+        CHECK_LOG_RET(metadata[COMBINE_TASK_NUM_INDEX] > 0, ACL_ERROR_FAILURE, "%s: CombineSchedule was not generated",
+                      context.name.c_str());
     }
     return ACL_SUCCESS;
 }

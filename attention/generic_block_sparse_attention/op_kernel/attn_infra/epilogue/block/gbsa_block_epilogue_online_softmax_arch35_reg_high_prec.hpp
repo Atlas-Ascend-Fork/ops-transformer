@@ -101,7 +101,7 @@ public:
     template <class TensorP>
     __aicore__ inline void operator()(TensorP& l1PTensorTla, GemmCoord actualBlockShape, uint32_t isFirstKvSTile,
                                       uint32_t ubSBufId, uint32_t l1PBufId, Arch::CrossCoreFlag mm1ToSmFlag,
-                                      Arch::CrossCoreFlag smToMm2Flag, uint32_t taskStatsSlot = 0U)
+                                      Arch::CrossCoreFlag smToMm2Flag)
     {
         uint32_t mCopyOffset = RoundUp(actualBlockShape.m(), 2) / 2;
         uint32_t m = actualBlockShape.m() < mCopyOffset ? actualBlockShape.m() : mCopyOffset;
@@ -128,9 +128,8 @@ public:
 
         __ubuf__ float* sUbAddr = (__ubuf__ float*)lsUbTensor[ubSBufId].GetPhyAddr();
         __ubuf__ ElementOutput* pUbAddr = (__ubuf__ ElementOutput*)lpUbTensor[ubSBufId].GetPhyAddr();
-        const uint32_t statsOffset = taskStatsSlot * UBufTileHelper::STATS_ROW_NUM;
-        __ubuf__ float* gmUbAddr = (__ubuf__ float*)gmUbTensor[statsOffset].GetPhyAddr();
-        __ubuf__ float* glUbAddr = (__ubuf__ float*)glUbTensor[statsOffset].GetPhyAddr();
+        __ubuf__ float* gmUbAddr = (__ubuf__ float*)gmUbTensor.GetPhyAddr();
+        __ubuf__ float* glUbAddr = (__ubuf__ float*)glUbTensor.GetPhyAddr();
         __ubuf__ float* dmUbAddr = (__ubuf__ float*)dmUbTensor[l1PBufId].GetPhyAddr();
 
         WaitCrossCoreSync<4, PIPE_V>(mm1ToSmFlag);

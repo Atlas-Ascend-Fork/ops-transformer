@@ -11,7 +11,7 @@
 #include "log.h"
 #include "generic_block_sparse_attention_metadata_aicpu.h"
 
-#include "cpu_kernel_utils.h"
+#include <limits>
 
 namespace aicpu {
 namespace {
@@ -39,7 +39,20 @@ bool HasTensorData(const Tensor* tensor)
 
 uint32_t GenericBlockSparseAttentionMetadataAicpu::Compute(CpuKernelContext& ctx)
 {
-    return Prepare(ctx) && GenerateMetadata(ctx) ? KERNEL_STATUS_OK : KERNEL_STATUS_PARAM_INVALID;
+    if (!Prepare(ctx)) {
+        return KERNEL_STATUS_PARAM_INVALID;
+    }
+    std::vector<int64_t> qSeqLens;
+    std::vector<int64_t> kvSeqLens;
+    std::vector<int64_t> qStorageBlockStarts;
+    std::vector<int64_t> validBlockNums;
+    uint64_t residualPaddingTokens = 0U;
+    if (!ParseQSeqLens(qSeqLens, kvSeqLens, qStorageBlockStarts) ||
+        !ParseValidBlockNums(qSeqLens, kvSeqLens, qStorageBlockStarts, validBlockNums, residualPaddingTokens) ||
+        !GenerateMetadata(qSeqLens, validBlockNums, residualPaddingTokens)) {
+        return KERNEL_STATUS_PARAM_INVALID;
+    }
+    return KERNEL_STATUS_OK;
 }
 
 bool GenericBlockSparseAttentionMetadataAicpu::Prepare(CpuKernelContext& ctx)
@@ -67,24 +80,14 @@ bool GenericBlockSparseAttentionMetadataAicpu::Prepare(CpuKernelContext& ctx)
     }
 
     // Optional for compatibility with callers predating quantization-aware scheduling.
+    // MXFP8 additionally gates FD using the effective KV512 work per base task.
     quantType_ = 0;
     GetAttrValueOpt(ctx, "quant_type", quantType_);
-    softmaxPrecision_ = 0;
-    GetAttrValueOpt(ctx, "softmax_precision", softmaxPrecision_);
-    int64_t scheduleArchRaw = -1;
+    int64_t scheduleArchRaw = static_cast<int64_t>(GbsaSchedule::ScheduleArch::LEGACY);
     GetAttrValueOpt(ctx, "schedule_arch", scheduleArchRaw);
-    if (scheduleArchRaw == static_cast<int64_t>(GbsaSchedule::ScheduleArch::ARCH35)) {
-        scheduleArch_ = GbsaSchedule::ScheduleArch::ARCH35;
-    } else if (scheduleArchRaw == static_cast<int64_t>(GbsaSchedule::ScheduleArch::ARCH22)) {
-        scheduleArch_ = GbsaSchedule::ScheduleArch::ARCH22;
-    } else if (scheduleArchRaw == static_cast<int64_t>(GbsaSchedule::ScheduleArch::ARCH92)) {
-        scheduleArch_ = GbsaSchedule::ScheduleArch::ARCH92;
-    } else if (scheduleArchRaw == static_cast<int64_t>(GbsaSchedule::ScheduleArch::LEGACY)) {
-        scheduleArch_ = GbsaSchedule::ScheduleArch::LEGACY;
-    } else {
-        scheduleArch_ = GbsaSchedule::IsArch35OnlyQuant(quantType_) ? GbsaSchedule::ScheduleArch::ARCH35 :
-                                                                      GbsaSchedule::ScheduleArch::LEGACY;
-    }
+    scheduleArch_ = scheduleArchRaw == static_cast<int64_t>(GbsaSchedule::ScheduleArch::ARCH92) ?
+                        GbsaSchedule::ScheduleArch::ARCH92 :
+                        GbsaSchedule::ScheduleArch::LEGACY;
     const bool attrsValid =
         GetAttrValue(ctx, "max_q_seq_len", maxQSeqLen_) && GetAttrValue(ctx, "num_q_heads", numQHeads_) &&
         GetAttrValue(ctx, "num_kv_heads", numKvHeads_) && GetAttrValue(ctx, "head_dim", headDim_) &&
@@ -93,7 +96,7 @@ bool GenericBlockSparseAttentionMetadataAicpu::Prepare(CpuKernelContext& ctx)
         GetAttrValue(ctx, "aic_core_num", aicCoreNum_) &&
         GetAttrValue(ctx, "residual_block_mode", residualBlockMode_) &&
         GetAttrValue(ctx, "is_consistent_topk", isConsistentTopk_) && GetAttrValue(ctx, "mask_type", maskType_);
-    return attrsValid && (maskType_ == 0 || maskType_ == 1 || maskType_ == 3) && CheckInputs();
+    return attrsValid && (maskType_ == 0 || maskType_ == 1 || maskType_ == 3) && CheckInputs() && CheckKvSeqLens();
 }
 
 bool GenericBlockSparseAttentionMetadataAicpu::CheckOptionalTensor(const Tensor* tensor, DataType dataType,
@@ -119,11 +122,10 @@ bool GenericBlockSparseAttentionMetadataAicpu::CheckInputs()
         KERNEL_LOG_ERROR("sparse block tensors and metadata must be valid.");
         return false;
     }
-    const bool unified = GbsaSchedule::UsesUnifiedSections(quantType_, maskType_, scheduleArch_);
     if (sparseBlockIdx_->GetDataType() != DT_INT32 || sparseBlockCount_->GetDataType() != DT_INT32 ||
         metadata_->GetDataType() != DT_INT32 || metadata_->GetTensorShape() == nullptr ||
         metadata_->GetTensorShape()->GetDims() != 1 ||
-        !IsValidMetadataCapacity(metadata_->GetTensorShape()->GetDimSize(0))) {
+        metadata_->GetTensorShape()->GetDimSize(0) < METADATA_TOTAL_SIZE) {
         KERNEL_LOG_ERROR("sparse block tensors and metadata must be INT32 with valid shapes.");
         return false;
     }
@@ -149,8 +151,7 @@ bool GenericBlockSparseAttentionMetadataAicpu::CheckInputs()
     }
     if ((qInputLayout_ != "TND" && maxQSeqLen_ <= 0) || numQHeads_ <= 0 || numKvHeads_ <= 0 || headDim_ <= 0 ||
         blockShapeY_ <= 0 || blockShapeY_ > 256 || (isPackedGQA_ != 0 && isPackedGQA_ != 1) ||
-        !generic_block_sparse_attention_metadata::IsPhysicalCoreCountValid(aicCoreNum_, unified, quantType_,
-                                                                           scheduleArch_) ||
+        !generic_block_sparse_attention_metadata::IsAicCoreNumSupported(aicCoreNum_) ||
         (residualBlockMode_ != 0 && residualBlockMode_ != 1) || (isConsistentTopk_ != 0 && isConsistentTopk_ != 1)) {
         KERNEL_LOG_ERROR("Invalid scheduling attrs for GenericBlockSparseAttentionMetadata.");
         return false;
@@ -170,12 +171,12 @@ bool GenericBlockSparseAttentionMetadataAicpu::CheckInputs()
         KERNEL_LOG_ERROR("A8C4 requires max_q_seq_len <= %u.", GBSA_A8C4_MAX_Q_SEQ_LEN);
         return false;
     }
-    const int64_t sparseHeadNum = isPackedGQA_ == 1 ? numKvHeads_ : numQHeads_;
+    sparseHeadNum_ = isPackedGQA_ == 1 ? numKvHeads_ : numQHeads_;
     const auto idxShape = sparseBlockIdx_->GetTensorShape();
     const auto countShape = sparseBlockCount_->GetTensorShape();
     if (idxShape->GetDims() != TND_SPARSE_BLOCK_IDX_DIM_NUM ||
-        countShape->GetDims() != TND_SPARSE_BLOCK_COUNT_DIM_NUM || idxShape->GetDimSize(0) != sparseHeadNum ||
-        countShape->GetDimSize(0) != sparseHeadNum || countShape->GetDimSize(1) != idxShape->GetDimSize(1)) {
+        countShape->GetDims() != TND_SPARSE_BLOCK_COUNT_DIM_NUM || idxShape->GetDimSize(0) != sparseHeadNum_ ||
+        countShape->GetDimSize(0) != sparseHeadNum_ || countShape->GetDimSize(1) != idxShape->GetDimSize(1)) {
         KERNEL_LOG_ERROR("Sparse block tensor shapes do not match attrs.");
         return false;
     }
@@ -204,21 +205,220 @@ bool GenericBlockSparseAttentionMetadataAicpu::CheckInputs()
         KERNEL_LOG_ERROR("Invalid batch, Q block or sparse block capacity.");
         return false;
     }
-    return CheckOptionalTensor(cuSeqLengths_, DT_INT64, batchSize_ + 1, "cu_seq_lengths") &&
-           CheckOptionalTensor(seqUsedQ_, DT_INT32, batchSize_, "seq_used_q") &&
-           CheckOptionalTensor(cuSeqLengthsKv_, DT_INT64, batchSize_ + 1, "cu_seq_lengths_kv") &&
-           CheckOptionalTensor(seqUsedKv_, DT_INT32, batchSize_, "seq_used_kv");
+    if (!CheckOptionalTensor(cuSeqLengths_, DT_INT64, batchSize_ + 1, "cu_seq_lengths") ||
+        !CheckOptionalTensor(seqUsedQ_, DT_INT32, batchSize_, "seq_used_q")) {
+        return false;
+    }
+    return true;
 }
 
-bool GenericBlockSparseAttentionMetadataAicpu::GenerateMetadata(const CpuKernelContext& ctx) const
+bool GenericBlockSparseAttentionMetadataAicpu::CheckKvSeqLens() const
 {
-    using namespace generic_block_sparse_attention_metadata;
-    ScheduleInput input;
-    input.metadataCapacity = static_cast<size_t>(metadata_->GetTensorShape()->GetDimSize(0));
+    if (!CheckOptionalTensor(cuSeqLengthsKv_, DT_INT64, batchSize_ + 1, "cu_seq_lengths_kv") ||
+        !CheckOptionalTensor(seqUsedKv_, DT_INT32, batchSize_, "seq_used_kv")) {
+        return false;
+    }
+    if (qInputLayout_ != "TND") {
+        return true;
+    }
+    // The public API enforces the layout-specific presence rules. Validate the
+    // prefix origin here; per-batch values are checked during the combined parse.
+    const auto* cu = cuSeqLengthsKv_ == nullptr ? nullptr : static_cast<const int64_t*>(cuSeqLengthsKv_->GetData());
+    if (cu != nullptr && cu[0] != 0) {
+        KERNEL_LOG_ERROR("cu_seq_lengths_kv must start at zero.");
+        return false;
+    }
+    // Per-batch values are validated while Q and KV lengths are parsed together.
+    return true;
+}
+
+bool GenericBlockSparseAttentionMetadataAicpu::ParseQSeqLens(std::vector<int64_t>& qSeqLens,
+                                                             std::vector<int64_t>& kvSeqLens,
+                                                             std::vector<int64_t>& qStorageBlockStarts) const
+{
+    if (qInputLayout_ != "TND") {
+        const auto* qUsed = static_cast<const int32_t*>(seqUsedQ_->GetData());
+        const auto* kvUsed = static_cast<const int32_t*>(seqUsedKv_->GetData());
+        qSeqLens.resize(static_cast<size_t>(batchSize_));
+        kvSeqLens.resize(static_cast<size_t>(batchSize_));
+        qStorageBlockStarts.resize(static_cast<size_t>(batchSize_));
+        int64_t groupCount = 0;
+        for (int64_t batchIdx = 0; batchIdx < batchSize_; ++batchIdx) {
+            if (qUsed[batchIdx] < 0 || qUsed[batchIdx] > maxQSeqLen_ || kvUsed[batchIdx] < 0) {
+                KERNEL_LOG_ERROR("Invalid batched sequence length at batch %lld.", batchIdx);
+                return false;
+            }
+            qSeqLens[static_cast<size_t>(batchIdx)] = qUsed[batchIdx];
+            kvSeqLens[static_cast<size_t>(batchIdx)] = kvUsed[batchIdx];
+            qStorageBlockStarts[static_cast<size_t>(batchIdx)] = batchIdx * maxQSeqLen_;
+            groupCount += (static_cast<int64_t>(qUsed[batchIdx]) + blockShapeX_ - 1) / blockShapeX_;
+        }
+        // Union: dim1 is capacity; actual G from seqused may be smaller.
+        // Require 0 < G <= capacity; only the first G groups are used.
+        if (maskType_ == 3) {
+            if (groupCount <= 0 || groupCount > qBlockStorageNum_) {
+                KERNEL_LOG_ERROR("Union sparse dim1=%lld must be >= actual group count %lld and G must be > 0.",
+                                 qBlockStorageNum_, groupCount);
+                return false;
+            }
+            return true;
+        }
+        return true;
+    }
+    const auto* kvPrefix =
+        cuSeqLengthsKv_ == nullptr ? nullptr : static_cast<const int64_t*>(cuSeqLengthsKv_->GetData());
+    const auto* kvUsed = seqUsedKv_ == nullptr ? nullptr : static_cast<const int32_t*>(seqUsedKv_->GetData());
+    if (kvPrefix == nullptr && kvUsed == nullptr) {
+        KERNEL_LOG_ERROR("Either cu_seq_lengths_kv or seq_used_kv is required.");
+        return false;
+    }
+    kvSeqLens.resize(static_cast<size_t>(batchSize_));
+    const auto readKvSeqLen = [&](int64_t batchIdx, int64_t& kvSeqLen) -> bool {
+        if (kvPrefix != nullptr && (kvPrefix[batchIdx] < 0 || kvPrefix[batchIdx + 1] < kvPrefix[batchIdx])) {
+            KERNEL_LOG_ERROR("cu_seq_lengths_kv must be nonnegative and nondecreasing.");
+            return false;
+        }
+        const int64_t storageKvSeqLen = kvPrefix == nullptr ? 0 : kvPrefix[batchIdx + 1] - kvPrefix[batchIdx];
+        if (kvUsed != nullptr &&
+            (kvUsed[batchIdx] < 0 || (kvPrefix != nullptr && kvUsed[batchIdx] > storageKvSeqLen))) {
+            KERNEL_LOG_ERROR("seq_used_kv must fit the corresponding storage segment.");
+            return false;
+        }
+        kvSeqLen = kvUsed != nullptr ? kvUsed[batchIdx] : storageKvSeqLen;
+        return true;
+    };
+
+    if (qInputLayout_ == "TND") {
+        const auto* qPrefix = static_cast<const int64_t*>(cuSeqLengths_->GetData());
+        if (qPrefix[0] != 0) {
+            KERNEL_LOG_ERROR("cu_seq_lengths[0] must be 0 for TND Q.");
+            return false;
+        }
+        const auto* qUsed = seqUsedQ_ == nullptr ? nullptr : static_cast<const int32_t*>(seqUsedQ_->GetData());
+        qSeqLens.resize(static_cast<size_t>(batchSize_));
+        qStorageBlockStarts.resize(static_cast<size_t>(batchSize_));
+        int64_t storageBlockBase = 0;
+        int64_t groupBase = 0;
+        for (int64_t batchIdx = 0; batchIdx < batchSize_; ++batchIdx) {
+            const int64_t storageQSeqLen = qPrefix[batchIdx + 1] - qPrefix[batchIdx];
+            const int64_t actualQSeqLen = qUsed == nullptr ? storageQSeqLen : qUsed[batchIdx];
+            if (qPrefix[batchIdx] < 0 || storageQSeqLen < 0 || actualQSeqLen < 0 || actualQSeqLen > storageQSeqLen) {
+                KERNEL_LOG_ERROR("Invalid TND Q sequence length at batch %lld.", batchIdx);
+                return false;
+            }
+            if (quantType_ == GBSA_QUANT_TYPE_A8C4 && actualQSeqLen > GBSA_A8C4_MAX_Q_SEQ_LEN) {
+                KERNEL_LOG_ERROR("A8C4 requires Q sequence length <= %u at batch %lld.", GBSA_A8C4_MAX_Q_SEQ_LEN,
+                                 batchIdx);
+                return false;
+            }
+            qSeqLens[static_cast<size_t>(batchIdx)] = actualQSeqLen;
+            qStorageBlockStarts[static_cast<size_t>(batchIdx)] = storageBlockBase;
+            const int64_t storageBlockNum = storageQSeqLen == 0 ? 0 : (storageQSeqLen - 1) / blockShapeX_ + 1;
+            if (storageBlockBase > std::numeric_limits<int64_t>::max() - storageBlockNum) {
+                return false;
+            }
+            storageBlockBase += storageBlockNum;
+            // Union mode: sparse dim1 is capacity; actual G is from seqused
+            // (may be smaller when graph over-allocates). Union size is
+            // blockShapeX_ (validated to the supported value in CheckInputs).
+            groupBase += (actualQSeqLen + blockShapeX_ - 1) / blockShapeX_;
+            if (!readKvSeqLen(batchIdx, kvSeqLens[static_cast<size_t>(batchIdx)])) {
+                return false;
+            }
+        }
+        if (maskType_ == 3) {
+            if (groupBase <= 0 || groupBase > qBlockStorageNum_) {
+                KERNEL_LOG_ERROR("Union sparse dim1=%lld must be >= actual group count %lld and G must be > 0.",
+                                 qBlockStorageNum_, groupBase);
+                return false;
+            }
+            return true;
+        }
+        return storageBlockBase == qBlockStorageNum_;
+    }
+
+    return false;
+}
+
+bool GenericBlockSparseAttentionMetadataAicpu::ParseValidBlockNums(const std::vector<int64_t>& qSeqLens,
+                                                                   const std::vector<int64_t>& kvSeqLens,
+                                                                   const std::vector<int64_t>& qStorageBlockStarts,
+                                                                   std::vector<int64_t>& validBlockNums,
+                                                                   uint64_t& residualPaddingTokens) const
+{
+    const auto* counts = static_cast<const int32_t*>(sparseBlockCount_->GetData());
+    validBlockNums.clear();
+    residualPaddingTokens = 0U;
+    if (maskType_ == 3) {
+        // Union mode: one count per (group, head); groups concatenated in batch order.
+        int64_t groupBase = 0;
+        for (int64_t batchIdx = 0; batchIdx < batchSize_; ++batchIdx) {
+            const int64_t groupNum = (qSeqLens[static_cast<size_t>(batchIdx)] + blockShapeX_ - 1) / blockShapeX_;
+            for (int64_t group = 0; group < groupNum; ++group) {
+                for (int64_t sparseHead = 0; sparseHead < sparseHeadNum_; ++sparseHead) {
+                    const int64_t offset = sparseHead * qBlockStorageNum_ + groupBase + group;
+                    const int64_t count = counts[offset];
+                    if (count < 0 || count > blockIndexStride_) {
+                        KERNEL_LOG_ERROR("union_sparse_count[%lld]=%lld exceeds capacity %lld.", offset, count,
+                                         blockIndexStride_);
+                        return false;
+                    }
+                    validBlockNums.push_back(count);
+                }
+            }
+            groupBase += groupNum;
+        }
+        return true;
+    }
+    for (int64_t batchIdx = 0; batchIdx < batchSize_; ++batchIdx) {
+        const int64_t qSeqLen = qSeqLens[static_cast<size_t>(batchIdx)];
+        const int64_t kvSeqLen = kvSeqLens[static_cast<size_t>(batchIdx)];
+        const int64_t qBlockNum = generic_block_sparse_attention_metadata::CeilDivQSeq(qSeqLen, blockShapeX_);
+        for (int64_t qBlock = 0; qBlock < qBlockNum; ++qBlock) {
+            const int64_t qToken = qBlock * blockShapeX_;
+            const int64_t visibleKvEnd = maskType_ == 1 ? kvSeqLen - qSeqLen + qToken + 1 : kvSeqLen;
+            const int64_t residual =
+                residualBlockMode_ == 1 && visibleKvEnd > 0 && visibleKvEnd % blockShapeY_ != 0 ? 1 : 0;
+            for (int64_t sparseHead = 0; sparseHead < sparseHeadNum_; ++sparseHead) {
+                const int64_t offset =
+                    sparseHead * qBlockStorageNum_ + qStorageBlockStarts[static_cast<size_t>(batchIdx)] + qBlock;
+                const int64_t count = counts[offset];
+                if (count < 0 || count > blockIndexStride_) {
+                    KERNEL_LOG_ERROR("sparse_block_count[%lld]=%lld exceeds capacity %lld.", offset, count,
+                                     blockIndexStride_);
+                    return false;
+                }
+                if (quantType_ == 6 && residualBlockMode_ == 1) {
+                    if (visibleKvEnd < 0 || count > visibleKvEnd / blockShapeY_) {
+                        KERNEL_LOG_ERROR("MXFP8 residual mode requires explicit count <= visible full blocks.");
+                        return false;
+                    }
+                    const uint64_t padding = residual != 0 ? blockShapeY_ - visibleKvEnd % blockShapeY_ : 0U;
+                    if (generic_block_sparse_attention_metadata::AddOverflow(residualPaddingTokens, padding,
+                                                                             residualPaddingTokens)) {
+                        return false;
+                    }
+                }
+                validBlockNums.push_back(count + residual);
+            }
+        }
+    }
+    return true;
+}
+
+bool GenericBlockSparseAttentionMetadataAicpu::GenerateMetadata(const std::vector<int64_t>& qSeqLens,
+                                                                const std::vector<int64_t>& validBlockNums,
+                                                                uint64_t residualPaddingTokens) const
+{
+    generic_block_sparse_attention_metadata::ScheduleInput input;
     input.batchSize = batchSize_;
     input.numQHeads = numQHeads_;
     input.numKvHeads = numKvHeads_;
+    input.maxQSeqLen = maxQSeqLen_;
     input.headDim = headDim_;
+    // Keep API blockShapeX_ in the schedule input so configSignature matches the
+    // main op (kernel hashes tilingData->blockShapeX). Scheduler math does not
+    // re-split by X; union mode converts token lengths into group counts below.
     input.blockShapeX = blockShapeX_;
     input.blockShapeY = blockShapeY_;
     input.blockIndexStride = blockIndexStride_;
@@ -226,42 +426,37 @@ bool GenericBlockSparseAttentionMetadataAicpu::GenerateMetadata(const CpuKernelC
     input.isPackedGQA = isPackedGQA_;
     input.residualBlockMode = residualBlockMode_;
     input.isConsistentTopk = isConsistentTopk_;
-    input.maskType = maskType_;
     input.quantType = quantType_;
-    input.softmaxPrecision = softmaxPrecision_;
     input.arch = scheduleArch_;
     input.isTnd = qInputLayout_ == "TND";
-    input.aicCoreNum = aicCoreNum_;
-    input.sparseBlockIdx = static_cast<const int32_t*>(sparseBlockIdx_->GetData());
-    input.parallelFor = [&ctx](int64_t total, int64_t grain, const RangeWork& work) {
-        return CpuKernelUtils::ParallelFor(ctx, total, grain, work) == 0U;
-    };
 
-    const bool tnd = qInputLayout_ == "TND";
-    const SequenceLengths lengths{
-        tnd ? static_cast<const int64_t*>(cuSeqLengths_->GetData()) : nullptr,
-        seqUsedQ_ != nullptr ? static_cast<const int32_t*>(seqUsedQ_->GetData()) : nullptr,
-        tnd && cuSeqLengthsKv_ != nullptr ? static_cast<const int64_t*>(cuSeqLengthsKv_->GetData()) : nullptr,
-        seqUsedKv_ != nullptr ? static_cast<const int32_t*>(seqUsedKv_->GetData()) : nullptr};
-    const int64_t maxQTokens =
-        quantType_ == GBSA_QUANT_TYPE_A8C4 && maxQSeqLen_ <= 0 ? GBSA_A8C4_MAX_Q_SEQ_LEN : maxQSeqLen_;
-    if (!BuildSequenceLayout(lengths, maxQTokens, input)) {
-        KERNEL_LOG_ERROR("Invalid Q or KV sequence lengths for layout %s, max_q_seq_len=%lld.", qInputLayout_.c_str(),
-                         maxQTokens);
-        return false;
+    input.aicCoreNum = aicCoreNum_;
+    input.validBlockNums = validBlockNums;
+    input.residualPaddingTokens = residualPaddingTokens;
+    if (maskType_ == 3) {
+        // Keep union distinct from ordinary non-causal attention so it cannot
+        // enter FD scheduling. The config signature keeps its non-causal tag.
+        input.maskType = 3;
+        input.qSeqLens.clear();
+        for (const int64_t qSeqLen : qSeqLens) {
+            input.qSeqLens.push_back((qSeqLen + blockShapeX_ - 1) / blockShapeX_);
+        }
+    } else {
+        input.maskType = maskType_;
+        input.qSeqLens = qSeqLens;
     }
 
-    ScheduleResult result;
-    const auto* counts = static_cast<const int32_t*>(sparseBlockCount_->GetData());
-    const auto scheduleStatus = BuildSchedule(input, counts, result);
-    if (scheduleStatus != BSAScheduleStatus::BSA_SUCCESS) {
+    generic_block_sparse_attention_metadata::ScheduleResult result;
+    const auto scheduleStatus = generic_block_sparse_attention_metadata::BuildSchedule(input, result);
+    if (scheduleStatus != generic_block_sparse_attention_metadata::BSAScheduleStatus::BSA_SUCCESS) {
         KERNEL_LOG_ERROR("Failed to build metadata schedule, status=%u.", static_cast<uint32_t>(scheduleStatus));
         return false;
     }
     auto* metadata =
         static_cast<optiling::generic_block_sparse_attention_metadata::MetadataType*>(metadata_->GetData());
-    const auto encodeStatus = EncodeMetadata(result, metadata, input.metadataCapacity);
-    if (encodeStatus != BSAScheduleStatus::BSA_SUCCESS) {
+    const auto encodeStatus = generic_block_sparse_attention_metadata::EncodeMetadata(
+        result, metadata, optiling::generic_block_sparse_attention_metadata::METADATA_TOTAL_SIZE);
+    if (encodeStatus != generic_block_sparse_attention_metadata::BSAScheduleStatus::BSA_SUCCESS) {
         KERNEL_LOG_ERROR("Failed to encode metadata, status=%u.", static_cast<uint32_t>(encodeStatus));
         return false;
     }

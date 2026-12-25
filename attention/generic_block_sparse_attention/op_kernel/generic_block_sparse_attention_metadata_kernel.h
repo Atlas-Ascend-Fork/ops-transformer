@@ -11,12 +11,13 @@
 #ifndef GENERIC_BLOCK_SPARSE_ATTENTION_METADATA_KERNEL_H
 #define GENERIC_BLOCK_SPARSE_ATTENTION_METADATA_KERNEL_H
 
-#include <cstdint>
 #include <cstddef>
+#include <cstdint>
 
 #include "gbsa_schedule_profile.h"
 
-// Wire layout shared by the AICPU encoder, Host tiling and attention kernels.
+// Kernel-side view of the INT32[1024] metadata protocol.
+// Keep layout / indices / used-size in sync with AICPU EncodeMetadata.
 namespace GbsaMetadata {
 
 using MetadataType = int32_t;
@@ -26,37 +27,26 @@ constexpr bool IsSupportedUnionSize(int64_t size)
     return size >= 2 && size <= 16 && size % 2 == 0;
 }
 
-constexpr uint32_t METADATA_TOTAL_SIZE = 1024U; // Legacy length and minimum output capacity, in INT32 slots.
-
-inline bool IsValidMetadataCapacity(int64_t slots)
-{
-    return slots >= METADATA_TOTAL_SIZE && slots <= INT64_MAX / static_cast<int64_t>(sizeof(MetadataType));
-}
-constexpr uint32_t MAX_AIC_CORE_NUM = GbsaSchedule::LEGACY_MAX_AIC_CORES;
-// Storage capacity is independent of the number of cores used for a launch.
+constexpr uint32_t METADATA_TOTAL_SIZE = 1024U;
+constexpr uint32_t MAX_AIC_CORE_NUM = 36U;
 constexpr uint32_t FD_SCHEDULE_SLOTS = 40U;
 constexpr uint32_t FD_PARTIAL_SLOTS = 2U * FD_SCHEDULE_SLOTS;
-constexpr uint32_t MAX_FD_ACTIVE_CORE_NUM = 32U; // Non-unified FD kernels.
-constexpr uint32_t MAX_FD_PARTIAL_PER_BASE_TASK = MAX_FD_ACTIVE_CORE_NUM;
+constexpr uint32_t MAX_DECODE_CORE_NUM = 32U;
+constexpr uint32_t MAX_COMBINE_TASK_NUM = 32U;
+// FD scheduling capacity is independent from sparseBlockIdx.shape[-1].
+constexpr uint32_t MAX_FD_ACTIVE_CORE_NUM = MAX_DECODE_CORE_NUM;
+constexpr uint32_t MAX_FD_PARTIAL_PER_BASE_TASK = MAX_DECODE_CORE_NUM;
 constexpr uint32_t ARCH92_MAX_DECODE_CORES = 64U;
 constexpr uint32_t ARCH92_MAX_COMBINE_TASKS = 32U;
-constexpr uint32_t UNIFIED_MAX_DECODE_CORES = GbsaSchedule::UNIFIED_MAX_CORES;
 constexpr MetadataType METADATA_MAGIC = 0x5341534D;
 constexpr MetadataType METADATA_VERSION = 11;
-// Optional packed-count hint in the reserved header. When the tag is absent,
-// the kernel uses the bounded worst-case plan.
+// Optional optimization hint in the reserved header. Older producers leave it
+// zero; the kernel then uses the bounded worst-case plan.
 constexpr MetadataType PACKED_COUNT_RANGE_TAG = 0x4D584343;
 
 enum FdScheduleFlag : uint32_t {
     FD_SCHEDULE_ENABLED = 1U << 0,
     FD_ACTUAL_BLOCK_PREFIX = 1U << 1,
-    MXFP8_CONTIGUOUS_SCHEDULE = 1U << 2,
-    MXFP8_HYBRID_SECTIONS = 1U << 6,
-};
-
-enum SectionLevel : int32_t {
-    LEVEL_L1 = 1,
-    LEVEL_L2 = 2,
 };
 
 enum HeaderIndex : uint32_t {
@@ -98,81 +88,7 @@ constexpr uint32_t DECODE_SCHEDULE_OFFSET = HEADER_SIZE;
 constexpr uint32_t COMBINE_SCHEDULE_OFFSET = DECODE_SCHEDULE_OFFSET + FD_SCHEDULE_SLOTS * DECODE_SCHEDULE_FIELD_NUM;
 constexpr uint32_t METADATA_USED_SIZE = COMBINE_SCHEDULE_OFFSET + FD_SCHEDULE_SLOTS * COMBINE_SCHEDULE_FIELD_NUM;
 
-// Unified section stream (bit 6) uses one compact section stream. Mix its revision into both ends' signature:
-// old hybrid tables used two words even for whole-row cuts.
-constexpr uint32_t UNIFIED_SECTION_REVISION = 1U;
-constexpr uint32_t S2_CUT_SIZE = 2U;
-
-enum L1SectionIndex : uint32_t {
-    L1_LEVEL = 0U,
-    L1_ROW_START = 1U,
-    L1_ROW_END = 2U,
-    L1_CORE_COUNT = 3U,
-    L1_GBEGIN = 4U,
-    L1_GEND = 5U,
-    L1_SPLIT_IDX = 6U,
-    L1_SPLIT_NUM = 7U,
-    L1_BATCH_IDX = 8U,
-    L1_KV_HEAD = 9U,
-    L1_HEADER_SIZE = 10U,
-};
-
-enum HybridS2SectionIndex : uint32_t {
-    HS2_LEVEL = 0U,
-    HS2_ROW_START = 1U,
-    HS2_ROW_END = 2U,
-    HS2_CORE_COUNT = 3U,
-    HS2_COMBINE_COUNT = 4U,
-    HS2_HEADER_SIZE = 5U,
-};
-
-inline constexpr uint32_t L1SectionSize(uint32_t cores)
-{
-    return L1_HEADER_SIZE + (cores > 0U ? cores - 1U : 0U);
-}
-
-#if defined(__CCE_AICORE__)
-__aicore__
-#endif
-    inline constexpr uint32_t
-    HybridS2SectionSize(uint32_t cores, uint32_t combines)
-{
-    const uint32_t stride = combines == 0U ? 1U : S2_CUT_SIZE;
-    return HS2_HEADER_SIZE + (cores > 0U ? cores - 1U : 0U) * stride + combines * COMBINE_SCHEDULE_FIELD_NUM;
-}
-
-constexpr uint32_t UNIFIED_MAX_L2_WHOLE_SECTION_SIZE = HybridS2SectionSize(UNIFIED_MAX_DECODE_CORES, 0U);
-constexpr uint32_t UNIFIED_MAX_L1_SPLIT = GbsaSchedule::UNIFIED_MAX_L1_SPLIT;
-constexpr uint32_t UNIFIED_MAX_L1_SECTION_SIZE = L1SectionSize(UNIFIED_MAX_DECODE_CORES);
-constexpr uint32_t UNIFIED_MAX_HYBRID_S2_SECTION_SIZE =
-    HybridS2SectionSize(UNIFIED_MAX_DECODE_CORES, UNIFIED_MAX_DECODE_CORES - 1U);
-constexpr uint32_t UNIFIED_MAX_HYBRID_HEAD_SLOTS =
-    UNIFIED_MAX_L1_SPLIT * UNIFIED_MAX_L1_SECTION_SIZE > UNIFIED_MAX_HYBRID_S2_SECTION_SIZE ?
-        UNIFIED_MAX_L1_SPLIT* UNIFIED_MAX_L1_SECTION_SIZE :
-        UNIFIED_MAX_HYBRID_S2_SECTION_SIZE;
-static_assert(UNIFIED_MAX_L2_WHOLE_SECTION_SIZE == 42U && UNIFIED_MAX_HYBRID_S2_SECTION_SIZE == 227U);
-static_assert(UNIFIED_MAX_HYBRID_S2_SECTION_SIZE <= METADATA_TOTAL_SIZE - METADATA_USED_SIZE);
-
-using GbsaSchedule::CalcPartialBudgetCapSlots;
-using GbsaSchedule::CalcPartialCapacity;
-using GbsaSchedule::UnifiedMinPartialSlots;
-
-// Equal tile weights: the remaining-average greedy gives shorter ranges to the first cores.
-// When rows run out, the unused cores have empty ranges at the end.
-#if defined(__CCE_AICORE__)
-__aicore__
-#endif
-    inline uint32_t
-    UniformHeadSectionBoundary(uint32_t rows, uint32_t cores, uint32_t boundary)
-{
-    if (rows <= cores) {
-        return boundary < rows ? boundary : rows;
-    }
-    const uint32_t firstLong = cores - rows % cores;
-    return boundary * (rows / cores) + (boundary > firstLong ? boundary - firstLong : 0U);
-}
-
-// Arch92 does not use unified sections. Its remaining producers follow the v11 fixed prefix.
+// Arch92 stores producers beyond FD_SCHEDULE_SLOTS immediately after the fixed prefix.
 constexpr uint32_t ARCH92_USED_SIZE =
     METADATA_USED_SIZE + (ARCH92_MAX_DECODE_CORES - FD_SCHEDULE_SLOTS) * DECODE_SCHEDULE_FIELD_NUM;
 static_assert(ARCH92_USED_SIZE <= METADATA_TOTAL_SIZE);
@@ -190,7 +106,7 @@ inline constexpr uint32_t GetCombineScheduleIndex(uint32_t combineTaskIdx, uint3
     return COMBINE_SCHEDULE_OFFSET + combineTaskIdx * COMBINE_SCHEDULE_FIELD_NUM + fieldIdx;
 }
 
-// Wire records in the fixed prefix of an AICPU metadata tensor.
+// Wire records in the fixed prefix of the AICPU INT32[1024] metadata buffer.
 struct DecodeSchedule {
     MetadataType baseTaskStart;
     MetadataType baseTaskEnd;
@@ -226,11 +142,11 @@ struct Metadata {
     CombineSchedule combineSchedules[FD_SCHEDULE_SLOTS];
 };
 
-static_assert(MAX_FD_ACTIVE_CORE_NUM <= FD_SCHEDULE_SLOTS && UNIFIED_MAX_DECODE_CORES <= FD_SCHEDULE_SLOTS);
+static_assert(MAX_DECODE_CORE_NUM <= FD_SCHEDULE_SLOTS && MAX_COMBINE_TASK_NUM <= FD_SCHEDULE_SLOTS);
 static_assert(METADATA_USED_SIZE == 336U && METADATA_USED_SIZE <= METADATA_TOTAL_SIZE);
 static_assert(offsetof(Metadata, decodeSchedules) == DECODE_SCHEDULE_OFFSET * sizeof(MetadataType));
 static_assert(offsetof(Metadata, combineSchedules) == COMBINE_SCHEDULE_OFFSET * sizeof(MetadataType));
-// The variable section table starts immediately after this fixed prefix.
+// Arch92 extended decode entries start immediately after this fixed prefix (meta + 1).
 static_assert(sizeof(Metadata) == METADATA_USED_SIZE * sizeof(MetadataType));
 static_assert(sizeof(DecodeSchedule) == DECODE_SCHEDULE_FIELD_NUM * sizeof(MetadataType),
               "DecodeSchedule layout mismatch");

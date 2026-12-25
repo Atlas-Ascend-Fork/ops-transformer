@@ -13,7 +13,6 @@
 
 #include <cstdint>
 #include <string>
-#include "../op_kernel/gbsa_schedule_profile.h"
 #include "../op_kernel/arch35/gbsa_layout_utils.hpp"
 #include "register/tilingdata_base.h"
 #include "tiling/platform/platform_ascendc.h"
@@ -149,7 +148,6 @@ TILING_DATA_FIELD_DEF(uint64_t, vScaleStride0);
 TILING_DATA_FIELD_DEF(float, log2Cx);
 TILING_DATA_FIELD_DEF(float, log2CxCeil);
 TILING_DATA_FIELD_DEF(uint32_t, returnSoftmaxLse);
-TILING_DATA_FIELD_DEF(uint64_t, metadataCapacity);
 END_TILING_DATA_DEF;
 REGISTER_TILING_DATA_CLASS(GenericBlockSparseAttention, GenericBlockSparseAttentionTilingData)
 
@@ -271,7 +269,6 @@ private:
     uint64_t arch92L1Capacity_ = 0;
     uint32_t socVer_ = 0;
     bool isArch92_ = false;
-    GbsaSchedule::ScheduleArch scheduleArch_ = GbsaSchedule::ScheduleArch::LEGACY;
 
     ge::DataType dataType_ = ge::DT_FLOAT16;
     ge::DataType attentionOutDtype_ = ge::DT_FLOAT16;

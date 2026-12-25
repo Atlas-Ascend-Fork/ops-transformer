@@ -15,7 +15,6 @@
 #include "../../../attn_infra/arch/gbsa_resource.hpp"
 #include "../../../attn_infra/epilogue/gbsa_epilogue_dispatch_policy.hpp"
 #include "../../../attn_infra/epilogue/block/gbsa_block_epilogue_arch35_utils.hpp"
-#include "../../../attn_infra/epilogue/block/gbsa_l1_merge_vf_arch35.hpp"
 #include "../../../attn_infra/epilogue/tile_common/gbsa_epilogue_tile_copy.hpp"
 #include "../../../attn_infra/gbsa_gemm_coord.hpp"
 #include "../../../attn_infra/gbsa_matrix_coord.hpp"
@@ -43,17 +42,10 @@ public:
     using CopyUbToGmO = typename TileCopy::CopyUbToGmO;
 
     static constexpr uint32_t UB_OTMP_BUF_STAGES = 2;
-    static constexpr uint32_t RESCALE_ROW_MAX_ELEM_NUM = UBufTileHelper::STATS_ROW_NUM;
+    static constexpr uint32_t RESCALE_ROW_MAX_ELEM_NUM = 64;
     static constexpr uint32_t RESCALE_COL_MAX_ELEM_NUM = 128;
     static constexpr uint32_t RESCALE_VREG_SIZE = 256 / sizeof(ElementOTmp);
     static constexpr float MAX_VALUE_RECIPROCAL_FP8 = 1.0f / 448.0f;
-    // SPLIT32 is Union. FP8 also has FP32 scores, so check KV storage as well.
-    static constexpr bool CROSS_TASK =
-        !DispatchPolicy::SPLIT32 && AscendC::IsSameType<SMDtype, float>::value &&
-        (AscendC::IsSameType<ElementKV, bfloat16_t>::value || AscendC::IsSameType<ElementKV, half>::value);
-    static constexpr bool PACK_FINAL_LSE =
-        DispatchPolicy::LSE_MODE == LseMode::OUT_ONLY &&
-        (DispatchPolicy::LSE_FORMAT == LseFormat::TN1 || DispatchPolicy::LSE_FORMAT == LseFormat::BSN1);
     static constexpr bool FULL_QUANT_FP8 = AscendC::IsSameType<ElementKV, fp8_e4m3fn_t>::value;
     __aicore__ inline BlockEpilogue(Arch::Resource<ArchTag>& resource, UBufTileHelper& uBufTileHelper)
     {
@@ -90,26 +82,6 @@ public:
     {
         gLo = workspace;
         loGmTileElems = tileElems;
-    }
-
-    // Rebind the consumer to the statistics saved by this task's producer.
-    __aicore__ inline void BindTaskStats(Arch::Resource<ArchTag>& resource, const UBufTileHelper& layout, uint32_t slot)
-    {
-        const uint32_t offset = slot * RESCALE_ROW_MAX_ELEM_NUM * sizeof(float);
-        glUbTensor32 = resource.ubBuf.template GetBufferByByte<float>(layout.glStartOffset + offset);
-        gmUbTensor32 = resource.ubBuf.template GetBufferByByte<float>(layout.gmStartOffset + offset);
-    }
-
-    __aicore__ inline void SetL1Buffers(Arch::Resource<ArchTag>& resource, uint32_t mergeOffset, uint32_t oOffset)
-    {
-        // The QK producer may already own every gm/dm slot. Never borrow them during a merge.
-        l1PrevLseUb = resource.ubBuf.template GetBufferByByte<float>(mergeOffset);
-        l1WAccUb = l1PrevLseUb[RESCALE_ROW_MAX_ELEM_NUM];
-        l1WCurUb = l1PrevLseUb[2U * RESCALE_ROW_MAX_ELEM_NUM];
-        prefetchPartial = oOffset != 0U;
-        if (prefetchPartial) {
-            previousO = resource.ubBuf.template GetBufferByByte<float>(oOffset);
-        }
     }
 
     __aicore__ inline void ComputeLoRows(uint32_t rowOffset, uint32_t rows, uint32_t colStride, uint32_t cols,
@@ -185,85 +157,13 @@ public:
         AscendC::DataCopyPad(gLseTensorTlaTile.data()[dstOffset], ubLseTensorTla.data()[srcOffset], repeatParams);
     }
 
-    template <class TensorO, class TensorLse>
-    __aicore__ inline void StoreMergedOutput(TensorO& gOTensorTlaTile, TensorLse& gLseTensorTlaTile,
-                                             AscendC::LocalTensor<float>& mergedLse, uint32_t rowNumCurSubCore,
-                                             uint32_t colNumCurSubCore, uint32_t colStrideCurSubCore)
-    {
-        if constexpr (DispatchPolicy::LSE_MODE == LseMode::OUT_ONLY) {
-            uint32_t colNumLseUb = 1U;
-            uint32_t colStrideLseUb = 1U;
-            if constexpr (PACK_FINAL_LSE) {
-                GbsaL1MergeVF::PackLseStride8CallVF(lseUbTensor32, mergedLse, rowNumCurSubCore);
-                colNumLseUb = 8U;
-                colStrideLseUb = 8U;
-            }
-            AscendC::SetFlag<AscendC::HardEvent::V_MTE3>(EVENT_ID1);
-            AscendC::WaitFlag<AscendC::HardEvent::V_MTE3>(EVENT_ID1);
-            auto ubLseLayoutTla = tla::MakeLayout(tla::MakeShape(rowNumCurSubCore, colNumLseUb),
-                                                  tla::MakeStride(colStrideLseUb, tla::Int<1>{}));
-            auto ubLseTensorTla = tla::MakeTensor(lseUbTensor32, ubLseLayoutTla, Arch::PositionUB{});
-            CopyUbToGmLse(gLseTensorTlaTile, ubLseTensorTla);
-        }
-        AscendC::PipeBarrier<PIPE_V>();
-        if constexpr (std::is_same<ElementO, bfloat16_t>::value) {
-            AscendC::Cast(goUbTensor16, goUbTensor32, AscendC::RoundMode::CAST_RINT,
-                          rowNumCurSubCore * colStrideCurSubCore);
-        } else {
-            AscendC::Cast(goUbTensor16, goUbTensor32, AscendC::RoundMode::CAST_NONE,
-                          rowNumCurSubCore * colStrideCurSubCore);
-        }
-        AscendC::SetFlag<AscendC::HardEvent::V_MTE3>(EVENT_ID0);
-        AscendC::WaitFlag<AscendC::HardEvent::V_MTE3>(EVENT_ID0);
-        auto ubOLayoutTla = tla::MakeLayout(tla::MakeShape(rowNumCurSubCore, colNumCurSubCore),
-                                            tla::MakeStride(colStrideCurSubCore, tla::Int<1>{}));
-        auto ubOTensorTla = tla::MakeTensor(goUbTensor16, ubOLayoutTla, Arch::PositionUB{});
-        copyUbToGmO(gOTensorTlaTile, ubOTensorTla);
-        AscendC::SetFlag<AscendC::HardEvent::MTE3_V>(EVENT_ID4);
-    }
-
-    __aicore__ inline void MergePartialRows(AscendC::GlobalTensor<float>& gPartialO, uint64_t oBase,
-                                            AscendC::LocalTensor<float>& wAccUb, AscendC::LocalTensor<float>& wCurUb,
-                                            uint32_t ubOTmpBufId, uint32_t rowNumCurSubCore, uint32_t colNumCurSubCore,
-                                            uint32_t colStrideCurSubCore)
-    {
-        for (uint32_t r = 0U; r < rowNumCurSubCore; r += loUbRowNum) {
-            const uint32_t rows = min(loUbRowNum, rowNumCurSubCore - r);
-            AscendC::SetFlag<AscendC::HardEvent::V_MTE2>(EVENT_ID4);
-            AscendC::WaitFlag<AscendC::HardEvent::V_MTE2>(EVENT_ID4);
-            AscendC::DataCopy(loUbTensor[ubOTmpBufId],
-                              gPartialO[oBase + static_cast<uint64_t>(r) * colStrideCurSubCore],
-                              rows * colStrideCurSubCore);
-            AscendC::SetFlag<AscendC::HardEvent::MTE2_V>(EVENT_ID4);
-            AscendC::WaitFlag<AscendC::HardEvent::MTE2_V>(EVENT_ID4);
-            GbsaL1MergeVF::MergeNormalizedCallVF(goUbTensor32[r * colStrideCurSubCore], loUbTensor[ubOTmpBufId],
-                                                 wAccUb[r], wCurUb[r], rows, colNumCurSubCore, colStrideCurSubCore);
-        }
-    }
-
-    __aicore__ inline void LoadPartial(AscendC::GlobalTensor<float>& gPartialO,
-                                       AscendC::GlobalTensor<float>& gPartialLse, uint64_t oBase, uint64_t lseOffset,
-                                       uint32_t rows, uint32_t stride)
-    {
-        AscendC::SetFlag<AscendC::HardEvent::V_MTE2>(EVENT_ID4);
-        AscendC::WaitFlag<AscendC::HardEvent::V_MTE2>(EVENT_ID4);
-        AscendC::DataCopyPad(l1PrevLseUb, gPartialLse[lseOffset],
-                             AscendC::DataCopyExtParams(1U, rows * sizeof(float), 0U, 0U, 0U),
-                             AscendC::DataCopyPadExtParams<float>(false, 0U, 0U, 0.0f));
-        if (prefetchPartial) {
-            AscendC::DataCopy(previousO, gPartialO[oBase], rows * stride);
-        }
-        AscendC::SetFlag<AscendC::HardEvent::MTE2_V>(EVENT_ID4);
-    }
-
-    template <bool IS_FD, bool IS_L1 = false, class TensorO, class TensorLse>
+    template <bool IS_FD, class TensorO, class TensorLse>
     __aicore__ inline void SubCoreCompute(TensorO& gOTensorTlaTile, TensorLse& gLseTensorTlaTile, uint32_t curTileMod,
                                           uint32_t ubOTmpBufId, bool isFirstKvSTile, bool isLastKvSTile,
                                           uint32_t colStrideCurSubCore, Arch::CrossCoreFlag mm2ToReFlag,
                                           AscendC::GlobalTensor<float>& gPartialO,
                                           AscendC::GlobalTensor<float>& gPartialLse, uint32_t fdTaskId,
-                                          uint32_t groupRowOffset, uint32_t groupSize, uint32_t fdLseSubStride,
-                                          bool l1WriteFinal = false)
+                                          uint32_t groupRowOffset, uint32_t groupSize, uint32_t fdLseSubStride)
     {
         uint32_t rowNumCurSubCore = tla::get<0>(gOTensorTlaTile.shape());
         uint32_t colNumCurSubCore = tla::get<1>(gOTensorTlaTile.shape());
@@ -282,16 +182,6 @@ public:
         __ubuf__ float* gmUb = (__ubuf__ float*)gmUbTensor32.GetPhyAddr();
         __ubuf__ float* lseUb = (__ubuf__ float*)lseUbTensor32.GetPhyAddr();
 
-        uint64_t oBase = 0U;
-        uint64_t l1LseOffset = 0U;
-        if constexpr (IS_L1 && CROSS_TASK) {
-            oBase = (static_cast<uint64_t>(fdTaskId) * groupSize + groupRowOffset) * colStrideCurSubCore;
-            l1LseOffset = (static_cast<uint64_t>(fdTaskId) * 2U + AscendC::GetSubBlockIdx()) * fdLseSubStride;
-            // Prefetch on the first *consumer* tile. The QK producer may already be two tasks ahead.
-            if (prefetchPartial && isFirstKvSTile) {
-                LoadPartial(gPartialO, gPartialLse, oBase, l1LseOffset, rowNumCurSubCore, colStrideCurSubCore);
-            }
-        }
         if (loGmTransit) {
             WaitCrossCoreSync<4, PIPE_MTE2>(mm2ToReFlag);
         } else {
@@ -334,92 +224,6 @@ public:
         } else {
             RescaleFuncLastNotFirst(goUb, loUb, dmUb, glUb, colStrideCurSubCore, colTail, vlElemNum, mLoop, nLoop,
                                     hasMTail, hasNTail);
-        }
-        if constexpr (IS_L1) {
-            if (!isLastKvSTile) {
-                SetCrossCoreSync<4, PIPE_V>(mm2ToReFlag);
-                AscendC::SetFlag<AscendC::HardEvent::MTE3_V>(EVENT_ID4);
-                return;
-            }
-            if constexpr (CROSS_TASK) {
-                // A dedicated previous-O buffer frees LO as soon as normalization has finished.
-                if (prefetchPartial) {
-                    SetCrossCoreSync<4, PIPE_V>(mm2ToReFlag);
-                }
-            }
-            const uint32_t rowCountAlign = RoundUp(rowNumCurSubCore, 8U);
-            AscendC::Ln(lseUbTensor32, glUbTensor32, rowCountAlign);
-            AscendC::PipeBarrier<PIPE_V>();
-            AscendC::Add(lseUbTensor32, lseUbTensor32, gmUbTensor32, rowCountAlign);
-            AscendC::PipeBarrier<PIPE_V>();
-            if constexpr (CROSS_TASK) {
-                if (!prefetchPartial) {
-                    LoadPartial(gPartialO, gPartialLse, oBase, l1LseOffset, rowNumCurSubCore, colStrideCurSubCore);
-                }
-                AscendC::WaitFlag<AscendC::HardEvent::MTE2_V>(EVENT_ID4);
-                const bool writePackedLse = l1WriteFinal && PACK_FINAL_LSE;
-                GbsaL1MergeVF::PrepareMergeWeightsCallVF(l1WAccUb, l1WCurUb,
-                                                         writePackedLse ? l1PrevLseUb : lseUbTensor32, l1PrevLseUb,
-                                                         lseUbTensor32, rowNumCurSubCore);
-                if (prefetchPartial) {
-                    GbsaL1MergeVF::MergeNormalizedCallVF(goUbTensor32, previousO, l1WAccUb, l1WCurUb, rowNumCurSubCore,
-                                                         colNumCurSubCore, colStrideCurSubCore);
-                } else {
-                    MergePartialRows(gPartialO, oBase, l1WAccUb, l1WCurUb, ubOTmpBufId, rowNumCurSubCore,
-                                     colNumCurSubCore, colStrideCurSubCore);
-                    // Release loUbTensor after all accumulator chunks finish merging.
-                    SetCrossCoreSync<4, PIPE_V>(mm2ToReFlag);
-                }
-                if (!l1WriteFinal) {
-                    AscendC::SetFlag<AscendC::HardEvent::V_MTE3>(EVENT_ID0);
-                    AscendC::WaitFlag<AscendC::HardEvent::V_MTE3>(EVENT_ID0);
-                    AscendC::DataCopy(gPartialO[oBase], goUbTensor32, rowNumCurSubCore * colStrideCurSubCore);
-                    AscendC::DataCopyPad(gPartialLse[l1LseOffset], lseUbTensor32,
-                                         AscendC::DataCopyExtParams(1U, rowNumCurSubCore * sizeof(float), 0U, 0U, 0U));
-                    AscendC::SetFlag<AscendC::HardEvent::MTE3_V>(EVENT_ID4);
-                    return;
-                }
-                StoreMergedOutput(gOTensorTlaTile, gLseTensorTlaTile, l1PrevLseUb, rowNumCurSubCore, colNumCurSubCore,
-                                  colStrideCurSubCore);
-                return;
-            } else {
-                // The task-local loop can reuse gm and dm until the next task begins.
-                AscendC::SetFlag<AscendC::HardEvent::V_MTE2>(EVENT_ID4);
-                AscendC::WaitFlag<AscendC::HardEvent::V_MTE2>(EVENT_ID4);
-                const uint32_t subBlockIdx = AscendC::GetSubBlockIdx();
-                const uint64_t lseOffset =
-                    static_cast<uint64_t>(fdTaskId) * 2U * fdLseSubStride + subBlockIdx * fdLseSubStride;
-                AscendC::DataCopyPad(gmUbTensor32, gPartialLse[lseOffset],
-                                     AscendC::DataCopyExtParams(1U, rowNumCurSubCore * sizeof(float), 0U, 0U, 0U),
-                                     AscendC::DataCopyPadExtParams<float>(false, 0U, 0U, 0.0f));
-                AscendC::SetFlag<AscendC::HardEvent::MTE2_V>(EVENT_ID4);
-                AscendC::WaitFlag<AscendC::HardEvent::MTE2_V>(EVENT_ID4);
-                auto wAccUb = dmUbTensor32;
-                auto wCurUb = dmUbTensor32[RESCALE_ROW_MAX_ELEM_NUM];
-                const bool writePackedLse = l1WriteFinal && PACK_FINAL_LSE;
-                GbsaL1MergeVF::PrepareMergeWeightsCallVF(wAccUb, wCurUb, writePackedLse ? gmUbTensor32 : lseUbTensor32,
-                                                         gmUbTensor32, lseUbTensor32, rowNumCurSubCore);
-                const uint64_t oBase = static_cast<uint64_t>(fdTaskId) * groupSize * colStrideCurSubCore +
-                                       static_cast<uint64_t>(groupRowOffset) * colStrideCurSubCore;
-                MergePartialRows(gPartialO, oBase, wAccUb, wCurUb, ubOTmpBufId, rowNumCurSubCore, colNumCurSubCore,
-                                 colStrideCurSubCore);
-                // Release loUbTensor after all accumulator chunks finish merging.
-                SetCrossCoreSync<4, PIPE_V>(mm2ToReFlag);
-                if (!l1WriteFinal) {
-                    AscendC::SetFlag<AscendC::HardEvent::V_MTE3>(EVENT_ID0);
-                    AscendC::WaitFlag<AscendC::HardEvent::V_MTE3>(EVENT_ID0);
-                    AscendC::DataCopy(gPartialO[oBase], goUbTensor32, rowNumCurSubCore * colStrideCurSubCore);
-                    AscendC::SetFlag<AscendC::HardEvent::V_MTE3>(EVENT_ID1);
-                    AscendC::WaitFlag<AscendC::HardEvent::V_MTE3>(EVENT_ID1);
-                    AscendC::DataCopyPad(gPartialLse[lseOffset], lseUbTensor32,
-                                         AscendC::DataCopyExtParams(1U, rowNumCurSubCore * sizeof(float), 0U, 0U, 0U));
-                    AscendC::SetFlag<AscendC::HardEvent::MTE3_V>(EVENT_ID4);
-                    return;
-                }
-                StoreMergedOutput(gOTensorTlaTile, gLseTensorTlaTile, gmUbTensor32, rowNumCurSubCore, colNumCurSubCore,
-                                  colStrideCurSubCore);
-                return;
-            }
         }
         // release lo buf
         SetCrossCoreSync<4, PIPE_V>(mm2ToReFlag);
@@ -851,118 +655,35 @@ public:
                                           bool isLastKvSTile, Arch::CrossCoreFlag mm2ToReFlag,
                                           AscendC::GlobalTensor<float>& gPartialO,
                                           AscendC::GlobalTensor<float>& gPartialLse, uint32_t fdTaskId,
-                                          uint32_t fdLseSubStride, uint32_t partialRowStride = 0U)
-    {
-        ProcessPartialTile<false>(gOTensor, gLseTensor, actualOriShape, curTileMod, gatheredKvSTileIdx, isFirstKvSTile,
-                                  isLastKvSTile, mm2ToReFlag, gPartialO, gPartialLse, fdTaskId, fdLseSubStride, false,
-                                  partialRowStride);
-    }
-
-    template <class TensorO, class TensorLse>
-    __aicore__ inline void ProcessL1(TensorO& gOTensor, TensorLse& gLseTensor, GemmCoord actualOriShape,
-                                     uint32_t curTileMod, uint32_t gatheredKvSTileIdx, bool isFirstKvSTile,
-                                     bool isLastKvSTile, Arch::CrossCoreFlag mm2ToReFlag,
-                                     AscendC::GlobalTensor<float>& gPartialO, AscendC::GlobalTensor<float>& gPartialLse,
-                                     uint32_t fdTaskId, uint32_t fdLseSubStride, bool writeFinal,
-                                     uint32_t partialRowStride = 0U)
-    {
-        ProcessPartialTile<true>(gOTensor, gLseTensor, actualOriShape, curTileMod, gatheredKvSTileIdx, isFirstKvSTile,
-                                 isLastKvSTile, mm2ToReFlag, gPartialO, gPartialLse, fdTaskId, fdLseSubStride,
-                                 writeFinal, partialRowStride);
-    }
-
-    __aicore__ inline void WriteNeutralL1Stats(AscendC::GlobalTensor<float>& gPartialLse, uint32_t fdTaskId,
-                                               uint32_t rowNumOri, uint32_t fdLseSubStride)
-    {
-        const uint32_t subBlockIdx = AscendC::GetSubBlockIdx();
-        uint32_t rowNumSplit = RowNumSplit(rowNumOri);
-        rowNumSplit = rowNumOri < rowNumSplit ? rowNumOri : rowNumSplit;
-        const uint32_t rowNum = subBlockIdx == 0 ? rowNumSplit : rowNumOri - rowNumSplit;
-        if (rowNum == 0U) {
-            return;
-        }
-        AscendC::WaitFlag<AscendC::HardEvent::MTE3_V>(EVENT_ID4);
-        GbsaL1MergeVF::FillNeutralStatsCallVF(lseUbTensor32, rowNum);
-        AscendC::SetFlag<AscendC::HardEvent::V_MTE3>(EVENT_ID1);
-        AscendC::WaitFlag<AscendC::HardEvent::V_MTE3>(EVENT_ID1);
-        const uint64_t lseOffset = static_cast<uint64_t>(fdTaskId) * 2U * fdLseSubStride + subBlockIdx * fdLseSubStride;
-        AscendC::DataCopyPad(gPartialLse[lseOffset], lseUbTensor32,
-                             AscendC::DataCopyExtParams(1U, rowNum * sizeof(float), 0U, 0U, 0U));
-        AscendC::SetFlag<AscendC::HardEvent::MTE3_V>(EVENT_ID4);
-    }
-
-    template <class TensorO, class TensorLse>
-    __aicore__ inline void StoreFromL1Partial(TensorO& gOTensor, TensorLse& gLseTensor, GemmCoord actualOriShape,
-                                              AscendC::GlobalTensor<float>& gPartialO,
-                                              AscendC::GlobalTensor<float>& gPartialLse, uint32_t fdTaskId,
-                                              uint32_t fdLseSubStride, uint32_t partialRowStride = 0U)
+                                          uint32_t fdLseSubStride)
     {
         const uint32_t rowNumOri = actualOriShape[0];
         const uint32_t colNumOri = actualOriShape[1];
-        const uint32_t slotRows = partialRowStride == 0U ? rowNumOri : partialRowStride;
         const uint32_t subBlockIdx = AscendC::GetSubBlockIdx();
         uint32_t rowNumSplit = RowNumSplit(rowNumOri);
-        rowNumSplit = rowNumOri < rowNumSplit ? rowNumOri : rowNumSplit;
-        const uint32_t rowNum = subBlockIdx == 0 ? rowNumSplit : rowNumOri - rowNumSplit;
-        const uint32_t rowOffset = rowNumSplit * subBlockIdx;
-        if (rowNum == 0U) {
-            return;
-        }
-        const uint32_t colStride = RoundUp(colNumOri, 16U);
-        auto gOTile = GetTile(gOTensor, tla::MakeCoord(rowOffset, 0), tla::MakeShape(rowNum, colNumOri));
-        auto gLseTile = GetTile(gLseTensor, tla::MakeCoord(rowOffset, 0), tla::MakeShape(rowNum, 1));
-        AscendC::WaitFlag<AscendC::HardEvent::MTE3_V>(EVENT_ID4);
-        AscendC::SetFlag<AscendC::HardEvent::V_MTE2>(EVENT_ID4);
-        AscendC::WaitFlag<AscendC::HardEvent::V_MTE2>(EVENT_ID4);
-        const uint64_t lseOffset = static_cast<uint64_t>(fdTaskId) * 2U * fdLseSubStride + subBlockIdx * fdLseSubStride;
-        auto& prevLse = CROSS_TASK ? l1PrevLseUb : gmUbTensor32;
-        AscendC::DataCopyPad(prevLse, gPartialLse[lseOffset],
-                             AscendC::DataCopyExtParams(1U, rowNum * sizeof(float), 0U, 0U, 0U),
-                             AscendC::DataCopyPadExtParams<float>(false, 0U, 0U, 0.0f));
-        const uint64_t oOffset =
-            static_cast<uint64_t>(fdTaskId) * slotRows * colStride + static_cast<uint64_t>(rowOffset) * colStride;
-        AscendC::DataCopy(goUbTensor32, gPartialO[oOffset], rowNum * colStride);
-        AscendC::SetFlag<AscendC::HardEvent::MTE2_V>(EVENT_ID4);
-        AscendC::WaitFlag<AscendC::HardEvent::MTE2_V>(EVENT_ID4);
-        GbsaL1MergeVF::ZeroEmptyPartialRowsCallVF(goUbTensor32, prevLse, rowNum, colNumOri, colStride);
-        if constexpr (DispatchPolicy::LSE_MODE == LseMode::OUT_ONLY) {
-            uint32_t colNumLseUb = 1U;
-            uint32_t colStrideLseUb = 1U;
-            if constexpr ((DispatchPolicy::LSE_FORMAT == LseFormat::TN1) ||
-                          (DispatchPolicy::LSE_FORMAT == LseFormat::BSN1)) {
-                GbsaL1MergeVF::PackLseStride8CallVF(lseUbTensor32, prevLse, rowNum);
-                colNumLseUb = 8U;
-                colStrideLseUb = 8U;
-            } else {
-                AscendC::DataCopy(lseUbTensor32, prevLse, RoundUp(rowNum, 8U));
-            }
-            AscendC::SetFlag<AscendC::HardEvent::V_MTE3>(EVENT_ID1);
-            AscendC::WaitFlag<AscendC::HardEvent::V_MTE3>(EVENT_ID1);
-            auto ubLseLayout =
-                tla::MakeLayout(tla::MakeShape(rowNum, colNumLseUb), tla::MakeStride(colStrideLseUb, tla::Int<1>{}));
-            auto ubLseTensor = tla::MakeTensor(lseUbTensor32, ubLseLayout, Arch::PositionUB{});
-            CopyUbToGmLse(gLseTile, ubLseTensor);
-        }
-        AscendC::PipeBarrier<PIPE_V>();
-        if constexpr (std::is_same<ElementO, bfloat16_t>::value) {
-            AscendC::Cast(goUbTensor16, goUbTensor32, AscendC::RoundMode::CAST_RINT, rowNum * colStride);
+        rowNumSplit = (rowNumOri < rowNumSplit) ? rowNumOri : rowNumSplit;
+        const uint32_t rowNumCurSubCore = subBlockIdx == 0 ? rowNumSplit : rowNumOri - rowNumSplit;
+        const uint32_t rowOffsetCurSubCore = rowNumSplit * subBlockIdx;
+        const uint32_t colStrideCurSubCore = RoundUp(colNumOri, 16);
+        auto gOTensorTlaTile =
+            GetTile(gOTensor, tla::MakeCoord(rowOffsetCurSubCore, 0), tla::MakeShape(rowNumCurSubCore, colNumOri));
+        auto gLseTensorTlaTile =
+            GetTile(gLseTensor, tla::MakeCoord(rowOffsetCurSubCore, 0), tla::MakeShape(rowNumCurSubCore, 1));
+        const uint32_t ubOTmpBufId = gatheredKvSTileIdx % loUbBufNum;
+        if (rowNumCurSubCore > 0) {
+            SubCoreCompute<true>(gOTensorTlaTile, gLseTensorTlaTile, curTileMod, ubOTmpBufId, isFirstKvSTile,
+                                 isLastKvSTile, colStrideCurSubCore, mm2ToReFlag, gPartialO, gPartialLse, fdTaskId,
+                                 rowOffsetCurSubCore, rowNumOri, fdLseSubStride);
         } else {
-            AscendC::Cast(goUbTensor16, goUbTensor32, AscendC::RoundMode::CAST_NONE, rowNum * colStride);
+            Arch::CrossCoreWaitFlag<4, PIPE_V>(mm2ToReFlag);
+            Arch::CrossCoreSetFlag<4, PIPE_V>(mm2ToReFlag);
         }
-        AscendC::SetFlag<AscendC::HardEvent::V_MTE3>(EVENT_ID0);
-        AscendC::WaitFlag<AscendC::HardEvent::V_MTE3>(EVENT_ID0);
-        auto ubOLayout = tla::MakeLayout(tla::MakeShape(rowNum, colNumOri), tla::MakeStride(colStride, tla::Int<1>{}));
-        auto ubOTensor = tla::MakeTensor(goUbTensor16, ubOLayout, Arch::PositionUB{});
-        copyUbToGmO(gOTile, ubOTensor);
-        AscendC::SetFlag<AscendC::HardEvent::MTE3_V>(EVENT_ID4);
     }
 
     __aicore__ inline void WriteNeutralPartial(AscendC::GlobalTensor<float>& gPartialO,
                                                AscendC::GlobalTensor<float>& gPartialLse, uint32_t fdTaskId,
-                                               uint32_t groupSize, uint32_t colNum, uint32_t fdLseSubStride,
-                                               uint32_t partialRowStride = 0U)
+                                               uint32_t groupSize, uint32_t colNum, uint32_t fdLseSubStride)
     {
-        const uint32_t slotRows = partialRowStride == 0U ? groupSize : partialRowStride;
         const uint32_t subBlockIdx = AscendC::GetSubBlockIdx();
         uint32_t rowNumSplit = RowNumSplit(groupSize);
         rowNumSplit = groupSize < rowNumSplit ? groupSize : rowNumSplit;
@@ -979,7 +700,7 @@ public:
         AscendC::SetFlag<AscendC::HardEvent::V_MTE3>(EVENT_ID0);
         AscendC::WaitFlag<AscendC::HardEvent::V_MTE3>(EVENT_ID0);
         const uint64_t oOffset =
-            static_cast<uint64_t>(fdTaskId) * slotRows * colStride + static_cast<uint64_t>(rowOffset) * colStride;
+            static_cast<uint64_t>(fdTaskId) * groupSize * colStride + static_cast<uint64_t>(rowOffset) * colStride;
         AscendC::DataCopy(gPartialO[oOffset], goUbTensor32, rowNum * colStride);
         const uint64_t lseOffset = static_cast<uint64_t>(fdTaskId) * 2 * fdLseSubStride + subBlockIdx * fdLseSubStride;
         AscendC::SetFlag<AscendC::HardEvent::V_MTE3>(EVENT_ID1);
@@ -1029,38 +750,6 @@ public:
     }
 
 private:
-    template <bool IS_L1, class TensorO, class TensorLse>
-    __aicore__ inline void ProcessPartialTile(TensorO& gOTensor, TensorLse& gLseTensor, GemmCoord actualOriShape,
-                                              uint32_t curTileMod, uint32_t gatheredKvSTileIdx, bool isFirstKvSTile,
-                                              bool isLastKvSTile, Arch::CrossCoreFlag mm2ToReFlag,
-                                              AscendC::GlobalTensor<float>& gPartialO,
-                                              AscendC::GlobalTensor<float>& gPartialLse, uint32_t fdTaskId,
-                                              uint32_t fdLseSubStride, bool writeFinal, uint32_t partialRowStride)
-    {
-        const uint32_t rowNumOri = actualOriShape[0];
-        const uint32_t colNumOri = actualOriShape[1];
-        const uint32_t slotRows = partialRowStride == 0U ? rowNumOri : partialRowStride;
-        const uint32_t subBlockIdx = AscendC::GetSubBlockIdx();
-        uint32_t rowNumSplit = RowNumSplit(rowNumOri);
-        rowNumSplit = (rowNumOri < rowNumSplit) ? rowNumOri : rowNumSplit;
-        const uint32_t rowNumCurSubCore = subBlockIdx == 0 ? rowNumSplit : rowNumOri - rowNumSplit;
-        const uint32_t rowOffsetCurSubCore = rowNumSplit * subBlockIdx;
-        const uint32_t colStrideCurSubCore = RoundUp(colNumOri, 16);
-        auto gOTensorTlaTile =
-            GetTile(gOTensor, tla::MakeCoord(rowOffsetCurSubCore, 0), tla::MakeShape(rowNumCurSubCore, colNumOri));
-        auto gLseTensorTlaTile =
-            GetTile(gLseTensor, tla::MakeCoord(rowOffsetCurSubCore, 0), tla::MakeShape(rowNumCurSubCore, 1));
-        const uint32_t ubOTmpBufId = gatheredKvSTileIdx % loUbBufNum;
-        if (rowNumCurSubCore > 0) {
-            SubCoreCompute<!IS_L1, IS_L1>(gOTensorTlaTile, gLseTensorTlaTile, curTileMod, ubOTmpBufId, isFirstKvSTile,
-                                          isLastKvSTile, colStrideCurSubCore, mm2ToReFlag, gPartialO, gPartialLse,
-                                          fdTaskId, rowOffsetCurSubCore, slotRows, fdLseSubStride, writeFinal);
-        } else {
-            Arch::CrossCoreWaitFlag<4, PIPE_V>(mm2ToReFlag);
-            Arch::CrossCoreSetFlag<4, PIPE_V>(mm2ToReFlag);
-        }
-    }
-
     uint32_t loUbBufNum;
     uint32_t loUbRowNum;
     bool loGmTransit;
@@ -1075,11 +764,6 @@ private:
     AscendC::LocalTensor<ElementO> goUbTensor16;
     AscendC::LocalTensor<ElementOTmp> goUbTensor32;
     AscendC::LocalTensor<float> lseUbTensor32;
-    bool prefetchPartial = false;
-    AscendC::LocalTensor<float> previousO;
-    AscendC::LocalTensor<float> l1PrevLseUb;
-    AscendC::LocalTensor<float> l1WAccUb;
-    AscendC::LocalTensor<float> l1WCurUb;
 
     CopyUbToGmO copyUbToGmO;
 };

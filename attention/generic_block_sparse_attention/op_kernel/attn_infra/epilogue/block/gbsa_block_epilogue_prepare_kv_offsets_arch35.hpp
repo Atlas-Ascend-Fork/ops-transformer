@@ -57,39 +57,10 @@ public:
         forbidReversePair_ = true;
     }
 
-    // A descriptor lives until PV consumes its V offsets, two steps behind QK.
-    // The fourth slot lets the producer prepare one future tile without waiting on itself.
-    __aicore__ inline void PrepareAhead(AscendC::GlobalTensor<uint64_t>& info, uint32_t tileWords,
-                                        const __gm__ int32_t* indices, const __gm__ int32_t* pages, uint32_t sequence,
-                                        uint32_t tileId, uint32_t tileCount, uint32_t tokens, uint32_t explicitCount,
-                                        uint32_t residualId)
-    {
-        constexpr uint32_t lookahead = GbsaKernelArch35::KV_OFFSET_STAGES - GbsaKernelArch35::SPAN_STAGES;
-        // At the task boundary include the current tile. Later steps only issue the new lookahead.
-        const uint32_t last = tileId + lookahead;
-        for (uint32_t next = tileId == 0U ? 0U : last; next <= last && next < tileCount; ++next) {
-            const uint32_t slot = (sequence + (next - tileId)) % GbsaKernelArch35::KV_OFFSET_STAGES;
-            const uint32_t flag = GbsaKernelArch35::KV_OFFSET_FLAG_BASE + slot;
-            AscendC::CrossCoreWaitFlag<4, PIPE_S>(flag);
-            Prepare(info[static_cast<uint64_t>(slot) * tileWords], indices, pages, next,
-                    min(tileSize_, tokens - next * tileSize_), explicitCount, residualId, slot);
-            AscendC::CrossCoreSetFlag<4, PIPE_MTE3>(flag);
-        }
-    }
-
     __aicore__ inline void operator()(AscendC::GlobalTensor<uint64_t> info,
                                       const __gm__ int32_t* __restrict__ sparseIdx,
                                       const __gm__ int32_t* __restrict__ blockTable, uint32_t tileIdx,
                                       uint32_t tileTokens, uint32_t explicitCount, uint32_t residualId)
-    {
-        Prepare(info, sparseIdx, blockTable, tileIdx, tileTokens, explicitCount, residualId,
-                tileIdx % GbsaKernelArch35::KV_OFFSET_STAGES);
-    }
-
-private:
-    __aicore__ inline void Prepare(AscendC::GlobalTensor<uint64_t> info, const __gm__ int32_t* __restrict__ sparseIdx,
-                                   const __gm__ int32_t* __restrict__ blockTable, uint32_t tileIdx, uint32_t tileTokens,
-                                   uint32_t explicitCount, uint32_t residualId, uint32_t slotId)
     {
         // Meta packs (sourceStride << 32) | (length << 1) | (ndNum - 1).
         // Dense records: [offset, meta]. PA records: [K offset, V offset, K meta, V meta].
@@ -213,14 +184,15 @@ private:
             if (groupNum > 2U && groupIdx < 2U) {
                 // Both AIVs publish round 0 after their first group copy.
                 // The caller publishes round 1 (or the only round for <= 2 groups).
-                // tileIdx indexes the task's sparse list. The descriptor ring can span multiple tasks.
-                AscendC::CrossCoreSetFlag<4, PIPE_MTE3>(GbsaKernelArch35::KV_OFFSET_FIRST_READY_FLAG_BASE + slotId);
+                AscendC::CrossCoreSetFlag<4, PIPE_MTE3>(GbsaKernelArch35::KV_OFFSET_FIRST_READY_FLAG_BASE +
+                                                        tileIdx % GbsaKernelArch35::KV_OFFSET_STAGES);
             }
             AscendC::SetFlag<AscendC::HardEvent::MTE3_S>(eventId);
             recordsBufIdx_ ^= recordsBufMask_;
         }
     }
 
+private:
     AscendC::LocalTensor<uint64_t> recordsBuf_[2];
     bool forbidReversePair_ = false;
     uint32_t recordsBufIdx_ = 0;

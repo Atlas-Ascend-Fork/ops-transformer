@@ -277,8 +277,7 @@ struct GbsaFullQuantVectorArch22<ElementO, singleRowTile, compactUb, fullPage>::
 
     template <bool withLse>
     __aicore__ inline void WriteEmptyOutput(AscendC::GlobalTensor<ElementO> gOutput, AscendC::GlobalTensor<float> gLse,
-                                            uint32_t groupSize, uint32_t embed, uint64_t oHeadStride = 0U,
-                                            uint32_t lseHeadStride = 1U)
+                                            uint32_t groupSize, uint32_t embed)
     {
         const uint32_t subBlockIdx = AscendC::GetSubBlockIdx();
         const uint32_t rowSplit = groupSize == 1U ? 0U : groupSize / AscendC::GetSubBlockNum();
@@ -288,7 +287,6 @@ struct GbsaFullQuantVectorArch22<ElementO, singleRowTile, compactUb, fullPage>::
             return;
         }
         const uint32_t colStride = (embed + 15U) / 16U * 16U;
-        const uint64_t strideO = oHeadStride == 0U ? embed : oHeadStride;
         auto dst = state.template Ub<ElementO>(BufferLayout::O_TEMP);
         // A previous task may still be copying from the shared output UB.
         state.template Sync<AscendC::HardEvent::MTE3_V>();
@@ -299,21 +297,13 @@ struct GbsaFullQuantVectorArch22<ElementO, singleRowTile, compactUb, fullPage>::
         AscendC::PipeBarrier<PIPE_V>();
         state.template Sync<AscendC::HardEvent::V_MTE3>();
         for (uint32_t r = 0U; r < rowNum; ++r) {
-            AscendC::DataCopyPad(gOutput[static_cast<uint64_t>(rowOffset + r) * strideO],
+            AscendC::DataCopyPad(gOutput[static_cast<uint64_t>(rowOffset + r) * embed],
                                  state.template Ub<ElementO>(BufferLayout::O_TEMP),
                                  AscendC::DataCopyExtParams(1, embed * sizeof(ElementO), 0, 0, 0));
         }
         if constexpr (withLse) {
-            if (lseHeadStride == 1U) {
-                AscendC::DataCopyPad(gLse[rowOffset], state.template Ub<float>(BufferLayout::REDUCE_MAX),
-                                     AscendC::DataCopyExtParams(1, rowNum * sizeof(float), 0, 0, 0));
-            } else {
-                for (uint32_t r = 0U; r < rowNum; ++r) {
-                    AscendC::DataCopyPad(gLse[static_cast<uint64_t>(rowOffset + r) * lseHeadStride],
-                                         state.template Ub<float>(BufferLayout::REDUCE_MAX),
-                                         AscendC::DataCopyExtParams(1, sizeof(float), 0, 0, 0));
-                }
-            }
+            AscendC::DataCopyPad(gLse[rowOffset], state.template Ub<float>(BufferLayout::REDUCE_MAX),
+                                 AscendC::DataCopyExtParams(1, rowNum * sizeof(float), 0, 0, 0));
         }
         state.template Sync<AscendC::HardEvent::MTE3_V>();
     }

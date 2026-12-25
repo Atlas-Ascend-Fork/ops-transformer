@@ -53,15 +53,8 @@ struct UBufTileHelper {
     uint32_t DESC_BYTES;
     uint32_t OUTPUT_SCRATCH_OFFSET;
     uint32_t OUTPUT_SCRATCH_BYTES;
-    static constexpr uint32_t PARTIAL_STAGES = 2U;
     uint32_t LSE_OFFSET;
     uint32_t PSCALE_OFFSET;
-    uint32_t PARTIAL_O_OFFSET;
-    uint32_t PARTIAL_O_SLOT_BYTES;
-    uint32_t PARTIAL_STATS_OFFSET;
-    uint32_t PARTIAL_STATS_SLOT_BYTES;
-    uint32_t PARTIAL_LSE_EXTRA_OFFSET;
-    uint32_t PARTIAL_LSE_PACKED_EXTRA_OFFSET;
     uint32_t TOTAL_BYTES;
 };
 

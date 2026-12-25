@@ -337,11 +337,12 @@ public:
     __aicore__ explicit GbsaFdCombineArch35(Resource& resource, Shape shape = {})
         : shape_(shape)
     {
-        constexpr uint32_t statsBytes = GbsaCombineLayout::MAX_ROWS * GbsaMetadata::FD_SCHEDULE_SLOTS * sizeof(float);
+        constexpr uint32_t statsBytes =
+            GbsaCombineLayout::MAX_ROWS * GbsaMetadata::MAX_FD_PARTIAL_PER_BASE_TASK * sizeof(float);
         constexpr uint32_t packedBytes = GbsaCombineLayout::MAX_ROWS * BLOCK_FLOATS * sizeof(float);
         constexpr uint32_t invSumBytes = GbsaCombineVF::LANES * sizeof(float);
         constexpr uint32_t accOffset = 2U * statsBytes + packedBytes + invSumBytes;
-        // Each tile has at most 8192 elements. Including a 256-byte tail load, the last stage ends within 192000 B.
+        // Each tile has at most 8192 elements. Including a 256-byte tail load, the last stage ends within 189952 B.
         const uint32_t elems = shape_.rowCap * shape_.colStride;
         const uint32_t outOffset = accOffset + elems * sizeof(float);
         const uint32_t stageOffset = outOffset + elems * sizeof(ElementO);
