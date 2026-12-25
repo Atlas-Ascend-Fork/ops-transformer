@@ -26,17 +26,6 @@ def tsoftmax(x):
     return res, x_max, x_sum
 
 
-def skip_invalid_row(b, n, sq, softmax_res, x_max, x_sum):
-    for i in range(b):
-        for j in range(n):
-            for k in range(sq):
-                if x_max[i, j, k, :] == -40000.0:
-                    softmax_res[i, j, k, :] = 0
-                    x_max[i, j, k, :] = torch.finfo(torch.float).min
-                    x_sum[i, j, k, :] = torch.finfo(torch.float).max
-    return softmax_res, x_max, x_sum
-
-
 def forward(
     q,
     k,
@@ -61,15 +50,19 @@ def forward(
             qk = qk.add(pse).mul(scale)
         else:
             qk = qk.mul(scale).add(pse)
+    fully_masked = None
     if atten_mask is not None:
-        qk = qk.masked_fill_(atten_mask.cpu().bool(), value=torch.tensor(-40000))
+        mask = atten_mask.cpu().bool()
+        fully_masked = mask.all(dim=-1, keepdim=True)
+        # Any finite fill can tie or exceed a visible score.
+        qk.masked_fill_(mask, -torch.inf)
+        # Only fully masked rows need a finite maximum to avoid -inf - (-inf).
+        qk.masked_fill_(fully_masked, torch.finfo(qk.dtype).min)
     softmax_res, x_max, x_sum = tsoftmax(qk)
 
-    if skip_invalid_row:
-        b, n, sq, _ = softmax_res.shape
-        softmax_res, x_max, x_sum = skip_invalid_row(
-            b, n, sq, softmax_res, x_max, x_sum
-        )
+    if skip_invalid_row and fully_masked is not None:
+        softmax_res.masked_fill_(fully_masked, 0.0)
+        x_sum.masked_fill_(fully_masked, torch.finfo(x_sum.dtype).max)
 
     if drop_mask is not None:
         drop_res = softmax_res * drop_mask * (1.0 / keep_prob)
@@ -272,6 +265,13 @@ def tforward_tnd(q, k, v, pse, **kwargs):
                 :, :, : seqlen_k_list[i]
             ]
 
+        batch_prefix = prefix
+        skip_invalid_row = False
+        if sparse_mode == 6:
+            # Each TND slice is passed to the mask generator as a batch of one.
+            batch_prefix = [prefix[i]]
+            skip_invalid_row = prefix[i] == 0 and seqlen_q_list[i] > seqlen_k_list[i]
+
         if sparse_mode is None:
             atten_maski = None
         else:
@@ -282,13 +282,22 @@ def tforward_tnd(q, k, v, pse, **kwargs):
                 sparse_mode,
                 pre_tokens,
                 next_tokens,
-                prefix,
+                batch_prefix,
                 i,
                 band_index,
             )
 
         outi, x_maxi, x_sumi = forward(
-            qi, ki, vi, drop_maski, atten_maski, pse_type, psei, scale, keep_prob
+            qi,
+            ki,
+            vi,
+            drop_maski,
+            atten_maski,
+            pse_type,
+            psei,
+            scale,
+            keep_prob,
+            skip_invalid_row=skip_invalid_row,
         )
         out_golden[:, :, actual_seq_qlen[i] : actual_seq_qlen[i + 1]] = outi
         x_max = torch.cat((x_max, x_maxi.contiguous().view(-1)))
