@@ -374,7 +374,7 @@ def _stage1_npu(
 
     K_decayed_beta = _to_bf16_to_fp32(beta * K_decayed_prepare)
     V_beta = _to_bf16_to_fp32(beta * V_i)
-    # Keep the FP32 Cube accumulator for the persistent recurrence.
+    # Stage 2 consumes a BF16 copy of the Cube result on both templates.
     U_pre = _to_bf16_to_fp32(inverse_out) @ V_beta
     workspace_w = _to_bf16_to_fp32(
         _to_bf16_to_fp32(inverse_out) @ _to_bf16_to_fp32(-K_decayed_beta)
@@ -424,14 +424,12 @@ def _stage2_cpu(stage1: _StageOneGolden, initial_state) -> _StageTwoGolden:
     return _StageTwoGolden(U=U, O_state=O_state, S=state, H=H)
 
 
-def _stage2_npu(
-    stage1: _StageOneGolden, initial_state, *, direct_u=False
-) -> _StageTwoGolden:
+def _stage2_npu(stage1: _StageOneGolden, initial_state) -> _StageTwoGolden:
     """Stage2 NPU-oriented golden：批量 head 维 + chunk 递推 + bf16 交接。"""
     batch, heads, chunks, _, _ = stage1.U_pre.shape
     U = torch.zeros_like(stage1.U_pre, dtype=torch.float32)
     O_state = torch.zeros_like(stage1.U_pre, dtype=torch.float32)
-    U_pre = stage1.U_pre if direct_u else _to_bf16_to_fp32(stage1.U_pre)
+    U_pre = _to_bf16_to_fp32(stage1.U_pre)
     W_neg = _to_bf16_to_fp32(-stage1.W)  # workspace 存负 W
     Q_decayed = _to_bf16_to_fp32(stage1.Q_decayed)
     K_restored = _to_bf16_to_fp32(stage1.K_restored)
@@ -500,7 +498,7 @@ def _chain_cpu(inputs: KdaInputs) -> _ChainGolden:
 
 
 def _chain_npu(
-    inputs: KdaInputs, *, safe_diagonal=True, direct_u=False, shared_references=False
+    inputs: KdaInputs, *, safe_diagonal=True, shared_references=False
 ) -> _ChainGolden:
     s1 = _stage1_npu(
         inputs.K,
@@ -512,7 +510,7 @@ def _chain_npu(
         safe_diagonal=safe_diagonal,
         shared_references=shared_references,
     )
-    s2 = _stage2_npu(s1, inputs.initial_state, direct_u=direct_u)
+    s2 = _stage2_npu(s1, inputs.initial_state)
     s3 = _stage3_npu(s1, s2)
     return _ChainGolden(stage1=s1, stage2=s2, stage3=s3)
 
@@ -552,7 +550,7 @@ PUBLIC_BATCH_CHUNK = 1024
 PUBLIC_HEAD_CHUNKS = 4096
 
 
-def _run_reference_chain(args, c, f, kind, *, persistent, direct_u):
+def _run_reference_chain(args, c, f, kind, *, arch92_persistent):
     if kind == "cpu_chunk":
         return _chain_cpu(args)
     # 按真实模板分支选择参考点；FP32 数学参考保持原计算路径。
@@ -563,8 +561,8 @@ def _run_reference_chain(args, c, f, kind, *, persistent, direct_u):
         and -0.125 <= args.scale_value <= 0.125
         and not f["allow_neg_eigval"]
     )
-    if persistent:
-        # persistent 仅在原融合推理契约下启用共享参考，训练不启用。
+    if arch92_persistent:
+        # arch92 persistent 仅在原融合推理契约下启用共享参考。
         shared_references = (
             shared_references
             and c["inference"]
@@ -575,10 +573,8 @@ def _run_reference_chain(args, c, f, kind, *, persistent, direct_u):
             and c["dt_bias_mode"] != "none"
         )
     return _chain_npu(
-        # persistent 推理与 staged 均在状态乘积相加前将 U_pre 舍入 BF16。
         args,
         safe_diagonal=not bounded_gate,
-        direct_u=direct_u and not c["inference"],
         shared_references=shared_references,
     )
 
@@ -615,9 +611,7 @@ def _public_slice(x, layout, batch, tokens):
     return x[batch, tokens].transpose(1, 2)
 
 
-def _reference_public(
-    inputs, c, f, kind, *, persistent, direct_u, selected_arch, device
-):
+def _reference_public(inputs, c, f, kind, *, arch92_persistent, selected_arch, device):
     """Stream public slots to the host without retaining training-only workspaces."""
     state, a, bias = inputs[6:9]
     heads, dim = c["nheads_v"], inputs[2].size(-1)
@@ -696,7 +690,7 @@ def _reference_public(
             dt_bias=bias,
         )
         chain = _run_reference_chain(
-            args, c, f, kind, persistent=persistent, direct_u=direct_u
+            args, c, f, kind, arch92_persistent=arch92_persistent
         )
         target = out[tokens].unsqueeze(0) if packed else out[batch, tokens]
         target.copy_(chain.stage3.output[:, :, :width].transpose(1, 2).cpu())
@@ -729,18 +723,20 @@ def reference(
         inputs_mod.validate_metadata(raw_metadata, arch=selected_arch)
     full_inputs = inputs_mod.materialize_optional_inputs(inputs, c, arch=selected_arch)
     f = effective(c)
-    persistent = False
-    if kind == "npu_chunk" and selected_arch in ("arch35", "arch92"):
+    arch92_persistent = False
+    # arch35 uses the same gate references for both templates. Only arch92
+    # still needs the template-specific inference condition.
+    if kind == "npu_chunk" and selected_arch == "arch92":
         template_word = inputs_mod.HEADER_FIELDS.index("template")
         if (
             not inputs_mod.is_placeholder_metadata(raw_metadata)
             and raw_metadata.numel() > template_word
         ):
-            persistent = raw_metadata[template_word].item() == PERSISTENT_TEMPLATE_ID
+            arch92_persistent = (
+                raw_metadata[template_word].item() == PERSISTENT_TEMPLATE_ID
+            )
         else:
-            persistent = _routed_persistent(c, inputs)
-    # A5 训练 persistent 保留 FP32 U。A6 两条模板都把 U 交接到 BF16。
-    direct_u = persistent and selected_arch == "arch35"
+            arch92_persistent = _routed_persistent(c, inputs)
     device = resolve_golden_device(
         device_mode=device_mode, backend=backend, tensor=full_inputs[0]
     )
@@ -750,8 +746,7 @@ def reference(
             c,
             f,
             kind,
-            persistent=persistent,
-            direct_u=direct_u,
+            arch92_persistent=arch92_persistent,
             selected_arch=selected_arch,
             device=device,
         )
@@ -814,7 +809,7 @@ def reference(
             dt_bias=bias,
         )
         chain = _run_reference_chain(
-            args, c, f, kind, persistent=persistent, direct_u=direct_u
+            args, c, f, kind, arch92_persistent=arch92_persistent
         )
         result[0].append(chain.stage3.output[:, :, :n].flatten())
         if f["output_final_state"]:
