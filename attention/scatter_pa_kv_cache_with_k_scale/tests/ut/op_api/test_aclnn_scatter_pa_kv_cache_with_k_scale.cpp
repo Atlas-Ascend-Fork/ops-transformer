@@ -481,6 +481,311 @@ TEST_F(scatter_pa_kv_cache_with_k_scale_opapi_ut, scatter_pa_kv_cache_with_k_sca
     EXPECT_EQ(aclRet, ACL_SUCCESS);
 }
 
+TEST_F(scatter_pa_kv_cache_with_k_scale_opapi_ut, scatter_pa_kv_cache_with_k_scale_aclnn_value_cache_nullptr)
+{
+    auto key = TensorDesc({2, 2, 64}, ACL_FLOAT8_E5M2, ACL_FORMAT_ND);
+    auto value = TensorDesc({2, 2, 64}, ACL_FLOAT8_E5M2, ACL_FORMAT_ND);
+    auto keyCacheRef = TensorDesc({4, 2, 16, 64}, ACL_FLOAT8_E5M2, ACL_FORMAT_ND);
+    auto slotMapping = TensorDesc({2}, ACL_INT32, ACL_FORMAT_ND);
+    auto keyScale = TensorDesc({2, 2}, ACL_FLOAT, ACL_FORMAT_ND);
+    auto keyScaleCacheRef = TensorDesc({4, 2, 16, 1}, ACL_FLOAT, ACL_FORMAT_ND);
+    char cacheLayout[] = "BNBD";
+
+    auto ut = OP_API_UT(aclnnScatterPaKvCacheWithKScale,
+                        INPUT(key, value, keyCacheRef, static_cast<aclTensor*>(nullptr), slotMapping, keyScale,
+                              keyScaleCacheRef, cacheLayout),
+                        OUTPUT());
+    uint64_t workspaceSize = 0;
+    EXPECT_EQ(ut.TestGetWorkspaceSize(&workspaceSize), ACLNN_ERR_PARAM_NULLPTR);
+}
+
+TEST_F(scatter_pa_kv_cache_with_k_scale_opapi_ut, scatter_pa_kv_cache_with_k_scale_aclnn_key_scale_cache_nullptr)
+{
+    auto key = TensorDesc({2, 2, 64}, ACL_FLOAT8_E5M2, ACL_FORMAT_ND);
+    auto value = TensorDesc({2, 2, 64}, ACL_FLOAT8_E5M2, ACL_FORMAT_ND);
+    auto keyCacheRef = TensorDesc({4, 2, 16, 64}, ACL_FLOAT8_E5M2, ACL_FORMAT_ND);
+    auto valueCacheRef = TensorDesc({4, 2, 16, 64}, ACL_FLOAT8_E5M2, ACL_FORMAT_ND);
+    auto slotMapping = TensorDesc({2}, ACL_INT32, ACL_FORMAT_ND);
+    auto keyScale = TensorDesc({2, 2}, ACL_FLOAT, ACL_FORMAT_ND);
+    char cacheLayout[] = "BNBD";
+
+    auto ut = OP_API_UT(aclnnScatterPaKvCacheWithKScale,
+                        INPUT(key, value, keyCacheRef, valueCacheRef, slotMapping, keyScale,
+                              static_cast<aclTensor*>(nullptr), cacheLayout),
+                        OUTPUT());
+    uint64_t workspaceSize = 0;
+    EXPECT_EQ(ut.TestGetWorkspaceSize(&workspaceSize), ACLNN_ERR_PARAM_NULLPTR);
+}
+
+TEST_F(scatter_pa_kv_cache_with_k_scale_opapi_ut, scatter_pa_kv_cache_with_k_scale_aclnn_invalid_cache_layout)
+{
+    auto key = TensorDesc({2, 2, 64}, ACL_FLOAT8_E5M2, ACL_FORMAT_ND);
+    auto value = TensorDesc({2, 2, 64}, ACL_FLOAT8_E5M2, ACL_FORMAT_ND);
+    auto keyCacheRef = TensorDesc({4, 2, 16, 64}, ACL_FLOAT8_E5M2, ACL_FORMAT_ND);
+    auto valueCacheRef = TensorDesc({4, 2, 16, 64}, ACL_FLOAT8_E5M2, ACL_FORMAT_ND);
+    auto slotMapping = TensorDesc({2}, ACL_INT32, ACL_FORMAT_ND);
+    auto keyScale = TensorDesc({2, 2}, ACL_FLOAT, ACL_FORMAT_ND);
+    auto keyScaleCacheRef = TensorDesc({4, 2, 16, 1}, ACL_FLOAT, ACL_FORMAT_ND);
+    char cacheLayout[] = "INVALID";
+
+    auto ut = OP_API_UT(
+        aclnnScatterPaKvCacheWithKScale,
+        INPUT(key, value, keyCacheRef, valueCacheRef, slotMapping, keyScale, keyScaleCacheRef, cacheLayout), OUTPUT());
+    uint64_t workspaceSize = 0;
+    EXPECT_EQ(ut.TestGetWorkspaceSize(&workspaceSize), ACLNN_ERR_PARAM_INVALID);
+}
+
+TEST_F(scatter_pa_kv_cache_with_k_scale_opapi_ut, scatter_pa_kv_cache_with_k_scale_aclnn_value_cache_dtype_mismatch)
+{
+    auto key = TensorDesc({2, 2, 64}, ACL_FLOAT8_E5M2, ACL_FORMAT_ND);
+    auto value = TensorDesc({2, 2, 64}, ACL_FLOAT8_E5M2, ACL_FORMAT_ND);
+    auto keyCacheRef = TensorDesc({4, 2, 16, 64}, ACL_FLOAT8_E5M2, ACL_FORMAT_ND);
+    auto valueCacheRef = TensorDesc({4, 2, 16, 64}, ACL_FLOAT8_E4M3FN, ACL_FORMAT_ND);
+    auto slotMapping = TensorDesc({2}, ACL_INT32, ACL_FORMAT_ND);
+    auto keyScale = TensorDesc({2, 2}, ACL_FLOAT, ACL_FORMAT_ND);
+    auto keyScaleCacheRef = TensorDesc({4, 2, 16, 1}, ACL_FLOAT, ACL_FORMAT_ND);
+    char cacheLayout[] = "BNBD";
+
+    auto ut = OP_API_UT(
+        aclnnScatterPaKvCacheWithKScale,
+        INPUT(key, value, keyCacheRef, valueCacheRef, slotMapping, keyScale, keyScaleCacheRef, cacheLayout), OUTPUT());
+    uint64_t workspaceSize = 0;
+    EXPECT_EQ(ut.TestGetWorkspaceSize(&workspaceSize), ACLNN_ERR_PARAM_INVALID);
+}
+
+TEST_F(scatter_pa_kv_cache_with_k_scale_opapi_ut, scatter_pa_kv_cache_with_k_scale_aclnn_key_scale_cache_dtype_mismatch)
+{
+    auto key = TensorDesc({2, 2, 64}, ACL_FLOAT8_E5M2, ACL_FORMAT_ND);
+    auto value = TensorDesc({2, 2, 64}, ACL_FLOAT8_E5M2, ACL_FORMAT_ND);
+    auto keyCacheRef = TensorDesc({4, 2, 16, 64}, ACL_FLOAT8_E5M2, ACL_FORMAT_ND);
+    auto valueCacheRef = TensorDesc({4, 2, 16, 64}, ACL_FLOAT8_E5M2, ACL_FORMAT_ND);
+    auto slotMapping = TensorDesc({2}, ACL_INT32, ACL_FORMAT_ND);
+    auto keyScale = TensorDesc({2, 2}, ACL_FLOAT, ACL_FORMAT_ND);
+    auto keyScaleCacheRef = TensorDesc({4, 2, 16, 1}, ACL_FLOAT16, ACL_FORMAT_ND);
+    char cacheLayout[] = "BNBD";
+
+    auto ut = OP_API_UT(
+        aclnnScatterPaKvCacheWithKScale,
+        INPUT(key, value, keyCacheRef, valueCacheRef, slotMapping, keyScale, keyScaleCacheRef, cacheLayout), OUTPUT());
+    uint64_t workspaceSize = 0;
+    EXPECT_EQ(ut.TestGetWorkspaceSize(&workspaceSize), ACLNN_ERR_PARAM_INVALID);
+}
+
+TEST_F(scatter_pa_kv_cache_with_k_scale_opapi_ut, scatter_pa_kv_cache_with_k_scale_aclnn_zero_key_head)
+{
+    auto key = TensorDesc({2, 2, 0}, ACL_FLOAT8_E5M2, ACL_FORMAT_ND);
+    auto value = TensorDesc({2, 2, 64}, ACL_FLOAT8_E5M2, ACL_FORMAT_ND);
+    auto keyCacheRef = TensorDesc({4, 2, 16, 64}, ACL_FLOAT8_E5M2, ACL_FORMAT_ND);
+    auto valueCacheRef = TensorDesc({4, 2, 16, 64}, ACL_FLOAT8_E5M2, ACL_FORMAT_ND);
+    auto slotMapping = TensorDesc({2}, ACL_INT32, ACL_FORMAT_ND);
+    auto keyScale = TensorDesc({2, 2}, ACL_FLOAT, ACL_FORMAT_ND);
+    auto keyScaleCacheRef = TensorDesc({4, 2, 16, 1}, ACL_FLOAT, ACL_FORMAT_ND);
+    char cacheLayout[] = "BNBD";
+
+    auto ut = OP_API_UT(
+        aclnnScatterPaKvCacheWithKScale,
+        INPUT(key, value, keyCacheRef, valueCacheRef, slotMapping, keyScale, keyScaleCacheRef, cacheLayout), OUTPUT());
+    uint64_t workspaceSize = 0;
+    EXPECT_EQ(ut.TestGetWorkspaceSize(&workspaceSize), ACLNN_ERR_PARAM_INVALID);
+}
+
+TEST_F(scatter_pa_kv_cache_with_k_scale_opapi_ut, scatter_pa_kv_cache_with_k_scale_aclnn_zero_value_head)
+{
+    auto key = TensorDesc({2, 2, 64}, ACL_FLOAT8_E5M2, ACL_FORMAT_ND);
+    auto value = TensorDesc({2, 2, 0}, ACL_FLOAT8_E5M2, ACL_FORMAT_ND);
+    auto keyCacheRef = TensorDesc({4, 2, 16, 64}, ACL_FLOAT8_E5M2, ACL_FORMAT_ND);
+    auto valueCacheRef = TensorDesc({4, 2, 16, 64}, ACL_FLOAT8_E5M2, ACL_FORMAT_ND);
+    auto slotMapping = TensorDesc({2}, ACL_INT32, ACL_FORMAT_ND);
+    auto keyScale = TensorDesc({2, 2}, ACL_FLOAT, ACL_FORMAT_ND);
+    auto keyScaleCacheRef = TensorDesc({4, 2, 16, 1}, ACL_FLOAT, ACL_FORMAT_ND);
+    char cacheLayout[] = "BNBD";
+
+    auto ut = OP_API_UT(
+        aclnnScatterPaKvCacheWithKScale,
+        INPUT(key, value, keyCacheRef, valueCacheRef, slotMapping, keyScale, keyScaleCacheRef, cacheLayout), OUTPUT());
+    uint64_t workspaceSize = 0;
+    EXPECT_EQ(ut.TestGetWorkspaceSize(&workspaceSize), ACLNN_ERR_PARAM_INVALID);
+}
+
+TEST_F(scatter_pa_kv_cache_with_k_scale_opapi_ut, scatter_pa_kv_cache_with_k_scale_aclnn_token_mismatch)
+{
+    auto key = TensorDesc({2, 2, 64}, ACL_FLOAT8_E5M2, ACL_FORMAT_ND);
+    auto value = TensorDesc({3, 2, 64}, ACL_FLOAT8_E5M2, ACL_FORMAT_ND);
+    auto keyCacheRef = TensorDesc({4, 2, 16, 64}, ACL_FLOAT8_E5M2, ACL_FORMAT_ND);
+    auto valueCacheRef = TensorDesc({4, 2, 16, 64}, ACL_FLOAT8_E5M2, ACL_FORMAT_ND);
+    auto slotMapping = TensorDesc({2}, ACL_INT32, ACL_FORMAT_ND);
+    auto keyScale = TensorDesc({2, 2}, ACL_FLOAT, ACL_FORMAT_ND);
+    auto keyScaleCacheRef = TensorDesc({4, 2, 16, 1}, ACL_FLOAT, ACL_FORMAT_ND);
+    char cacheLayout[] = "BNBD";
+
+    auto ut = OP_API_UT(
+        aclnnScatterPaKvCacheWithKScale,
+        INPUT(key, value, keyCacheRef, valueCacheRef, slotMapping, keyScale, keyScaleCacheRef, cacheLayout), OUTPUT());
+    uint64_t workspaceSize = 0;
+    EXPECT_EQ(ut.TestGetWorkspaceSize(&workspaceSize), ACLNN_ERR_PARAM_INVALID);
+}
+
+TEST_F(scatter_pa_kv_cache_with_k_scale_opapi_ut, scatter_pa_kv_cache_with_k_scale_aclnn_zero_cache_head)
+{
+    auto key = TensorDesc({2, 2, 64}, ACL_FLOAT8_E5M2, ACL_FORMAT_ND);
+    auto value = TensorDesc({2, 2, 64}, ACL_FLOAT8_E5M2, ACL_FORMAT_ND);
+    auto keyCacheRef = TensorDesc({4, 2, 16, 0}, ACL_FLOAT8_E5M2, ACL_FORMAT_ND);
+    auto valueCacheRef = TensorDesc({4, 2, 16, 0}, ACL_FLOAT8_E5M2, ACL_FORMAT_ND);
+    auto slotMapping = TensorDesc({2}, ACL_INT32, ACL_FORMAT_ND);
+    auto keyScale = TensorDesc({2, 2}, ACL_FLOAT, ACL_FORMAT_ND);
+    auto keyScaleCacheRef = TensorDesc({4, 2, 16, 1}, ACL_FLOAT, ACL_FORMAT_ND);
+    char cacheLayout[] = "BNBD";
+
+    auto ut = OP_API_UT(
+        aclnnScatterPaKvCacheWithKScale,
+        INPUT(key, value, keyCacheRef, valueCacheRef, slotMapping, keyScale, keyScaleCacheRef, cacheLayout), OUTPUT());
+    uint64_t workspaceSize = 0;
+    EXPECT_EQ(ut.TestGetWorkspaceSize(&workspaceSize), ACLNN_ERR_PARAM_INVALID);
+}
+
+TEST_F(scatter_pa_kv_cache_with_k_scale_opapi_ut, scatter_pa_kv_cache_with_k_scale_aclnn_bad_cache_dims)
+{
+    auto key = TensorDesc({2, 2, 64}, ACL_FLOAT8_E5M2, ACL_FORMAT_ND);
+    auto value = TensorDesc({2, 2, 64}, ACL_FLOAT8_E5M2, ACL_FORMAT_ND);
+    auto keyCacheRef = TensorDesc({4, 2, 16, 64}, ACL_FLOAT8_E5M2, ACL_FORMAT_ND);
+    auto valueCacheRef = TensorDesc({4, 2, 16}, ACL_FLOAT8_E5M2, ACL_FORMAT_ND);
+    auto slotMapping = TensorDesc({2}, ACL_INT32, ACL_FORMAT_ND);
+    auto keyScale = TensorDesc({2, 2}, ACL_FLOAT, ACL_FORMAT_ND);
+    auto keyScaleCacheRef = TensorDesc({4, 2, 16}, ACL_FLOAT, ACL_FORMAT_ND);
+    char cacheLayout[] = "BNBD";
+
+    auto ut = OP_API_UT(
+        aclnnScatterPaKvCacheWithKScale,
+        INPUT(key, value, keyCacheRef, valueCacheRef, slotMapping, keyScale, keyScaleCacheRef, cacheLayout), OUTPUT());
+    uint64_t workspaceSize = 0;
+    EXPECT_EQ(ut.TestGetWorkspaceSize(&workspaceSize), ACLNN_ERR_PARAM_INVALID);
+}
+
+TEST_F(scatter_pa_kv_cache_with_k_scale_opapi_ut, scatter_pa_kv_cache_with_k_scale_aclnn_non_contiguous_success)
+{
+    auto key = TensorDesc({2, 2, 64}, ACL_FLOAT8_E5M2, ACL_FORMAT_ND, {256, 64, 1}, 0, {4, 2, 64});
+    auto value = TensorDesc({2, 2, 64}, ACL_FLOAT8_E5M2, ACL_FORMAT_ND);
+    auto keyCacheRef = TensorDesc({4, 2, 16, 64}, ACL_FLOAT8_E5M2, ACL_FORMAT_ND);
+    auto valueCacheRef = TensorDesc({4, 2, 16, 64}, ACL_FLOAT8_E5M2, ACL_FORMAT_ND);
+    auto slotMapping = TensorDesc({2}, ACL_INT32, ACL_FORMAT_ND);
+    auto keyScale = TensorDesc({2, 2}, ACL_FLOAT, ACL_FORMAT_ND);
+    auto keyScaleCacheRef = TensorDesc({4, 2, 16, 1}, ACL_FLOAT, ACL_FORMAT_ND);
+    char cacheLayout[] = "BNBD";
+
+    auto ut = OP_API_UT(
+        aclnnScatterPaKvCacheWithKScale,
+        INPUT(key, value, keyCacheRef, valueCacheRef, slotMapping, keyScale, keyScaleCacheRef, cacheLayout), OUTPUT());
+    uint64_t workspaceSize = 0;
+    EXPECT_EQ(ut.TestGetWorkspaceSize(&workspaceSize), ACL_SUCCESS);
+}
+
+namespace {
+struct KScaleCacheTensors {
+    std::unique_ptr<aclTensor, void (*)(aclTensor*)> key;
+    std::unique_ptr<aclTensor, void (*)(aclTensor*)> value;
+    std::unique_ptr<aclTensor, void (*)(aclTensor*)> keyCacheRef;
+    std::unique_ptr<aclTensor, void (*)(aclTensor*)> valueCacheRef;
+    std::unique_ptr<aclTensor, void (*)(aclTensor*)> slotMapping;
+    std::unique_ptr<aclTensor, void (*)(aclTensor*)> keyScale;
+    std::unique_ptr<aclTensor, void (*)(aclTensor*)> keyScaleCacheRef;
+};
+
+KScaleCacheTensors MakeKScaleCacheTensors()
+{
+    return {
+        TensorDesc({2, 2, 64}, ACL_FLOAT8_E5M2, ACL_FORMAT_ND).ToAclType(),
+        TensorDesc({2, 2, 64}, ACL_FLOAT8_E5M2, ACL_FORMAT_ND).ToAclType(),
+        TensorDesc({4, 2, 16, 64}, ACL_FLOAT8_E5M2, ACL_FORMAT_ND).ToAclType(),
+        TensorDesc({4, 2, 16, 64}, ACL_FLOAT8_E5M2, ACL_FORMAT_ND).ToAclType(),
+        TensorDesc({2}, ACL_INT32, ACL_FORMAT_ND).ToAclType(),
+        TensorDesc({2, 2}, ACL_FLOAT, ACL_FORMAT_ND).ToAclType(),
+        TensorDesc({4, 2, 16, 1}, ACL_FLOAT, ACL_FORMAT_ND).ToAclType(),
+    };
+}
+} // namespace
+
+TEST_F(scatter_pa_kv_cache_with_k_scale_opapi_ut, scatter_pa_kv_cache_with_k_scale_aclnn_null_workspace_size)
+{
+    auto cacheTensors = MakeKScaleCacheTensors();
+    ASSERT_NE(cacheTensors.key.get(), nullptr);
+    ASSERT_NE(cacheTensors.value.get(), nullptr);
+    ASSERT_NE(cacheTensors.keyCacheRef.get(), nullptr);
+    ASSERT_NE(cacheTensors.valueCacheRef.get(), nullptr);
+    ASSERT_NE(cacheTensors.slotMapping.get(), nullptr);
+    ASSERT_NE(cacheTensors.keyScale.get(), nullptr);
+    ASSERT_NE(cacheTensors.keyScaleCacheRef.get(), nullptr);
+    aclOpExecutor* executor = nullptr;
+    char cacheLayout[] = "BNBD";
+    EXPECT_EQ(aclnnScatterPaKvCacheWithKScaleGetWorkspaceSize(
+                  cacheTensors.key.get(), cacheTensors.value.get(), cacheTensors.keyCacheRef.get(),
+                  cacheTensors.valueCacheRef.get(), cacheTensors.slotMapping.get(), cacheTensors.keyScale.get(),
+                  cacheTensors.keyScaleCacheRef.get(), cacheLayout, nullptr, &executor),
+              ACLNN_ERR_PARAM_NULLPTR);
+    if (executor != nullptr) {
+        aclDestroyAclOpExecutor(executor);
+    }
+}
+
+TEST_F(scatter_pa_kv_cache_with_k_scale_opapi_ut, scatter_pa_kv_cache_with_k_scale_aclnn_null_executor)
+{
+    auto cacheTensors = MakeKScaleCacheTensors();
+    ASSERT_NE(cacheTensors.key.get(), nullptr);
+    ASSERT_NE(cacheTensors.value.get(), nullptr);
+    ASSERT_NE(cacheTensors.keyCacheRef.get(), nullptr);
+    ASSERT_NE(cacheTensors.valueCacheRef.get(), nullptr);
+    ASSERT_NE(cacheTensors.slotMapping.get(), nullptr);
+    ASSERT_NE(cacheTensors.keyScale.get(), nullptr);
+    ASSERT_NE(cacheTensors.keyScaleCacheRef.get(), nullptr);
+    uint64_t workspaceSize = 0;
+    char cacheLayout[] = "BNBD";
+    EXPECT_EQ(aclnnScatterPaKvCacheWithKScaleGetWorkspaceSize(
+                  cacheTensors.key.get(), cacheTensors.value.get(), cacheTensors.keyCacheRef.get(),
+                  cacheTensors.valueCacheRef.get(), cacheTensors.slotMapping.get(), cacheTensors.keyScale.get(),
+                  cacheTensors.keyScaleCacheRef.get(), cacheLayout, &workspaceSize, nullptr),
+              ACLNN_ERR_PARAM_NULLPTR);
+}
+
+TEST_F(scatter_pa_kv_cache_with_k_scale_opapi_ut, scatter_pa_kv_cache_with_k_scale_aclnn_zero_value_cache_head)
+{
+    auto key = TensorDesc({2, 2, 64}, ACL_FLOAT8_E5M2, ACL_FORMAT_ND);
+    auto value = TensorDesc({2, 2, 64}, ACL_FLOAT8_E5M2, ACL_FORMAT_ND);
+    auto keyCacheRef = TensorDesc({4, 2, 16, 64}, ACL_FLOAT8_E5M2, ACL_FORMAT_ND);
+    auto valueCacheRef = TensorDesc({4, 2, 16, 0}, ACL_FLOAT8_E5M2, ACL_FORMAT_ND);
+    auto slotMapping = TensorDesc({2}, ACL_INT32, ACL_FORMAT_ND);
+    auto keyScale = TensorDesc({2, 2}, ACL_FLOAT, ACL_FORMAT_ND);
+    auto keyScaleCacheRef = TensorDesc({4, 2, 16, 1}, ACL_FLOAT, ACL_FORMAT_ND);
+    char cacheLayout[] = "BNBD";
+
+    auto ut = OP_API_UT(
+        aclnnScatterPaKvCacheWithKScale,
+        INPUT(key, value, keyCacheRef, valueCacheRef, slotMapping, keyScale, keyScaleCacheRef, cacheLayout), OUTPUT());
+    uint64_t workspaceSize = 0;
+    EXPECT_EQ(ut.TestGetWorkspaceSize(&workspaceSize), ACLNN_ERR_PARAM_INVALID);
+}
+
+TEST_F(scatter_pa_kv_cache_with_k_scale_opapi_ut, scatter_pa_kv_cache_with_k_scale_aclnn_bad_key_scale_cache_dim)
+{
+    auto key = TensorDesc({2, 2, 64}, ACL_FLOAT8_E5M2, ACL_FORMAT_ND);
+    auto value = TensorDesc({2, 2, 64}, ACL_FLOAT8_E5M2, ACL_FORMAT_ND);
+    auto keyCacheRef = TensorDesc({4, 2, 16, 64}, ACL_FLOAT8_E5M2, ACL_FORMAT_ND);
+    auto valueCacheRef = TensorDesc({4, 2, 16, 64}, ACL_FLOAT8_E5M2, ACL_FORMAT_ND);
+    auto slotMapping = TensorDesc({2}, ACL_INT32, ACL_FORMAT_ND);
+    auto keyScale = TensorDesc({2, 2}, ACL_FLOAT, ACL_FORMAT_ND);
+    auto keyScaleCacheRef = TensorDesc({4, 2, 16}, ACL_FLOAT, ACL_FORMAT_ND);
+    char cacheLayout[] = "BNBD";
+
+    auto ut = OP_API_UT(
+        aclnnScatterPaKvCacheWithKScale,
+        INPUT(key, value, keyCacheRef, valueCacheRef, slotMapping, keyScale, keyScaleCacheRef, cacheLayout), OUTPUT());
+    uint64_t workspaceSize = 0;
+    EXPECT_EQ(ut.TestGetWorkspaceSize(&workspaceSize), ACLNN_ERR_PARAM_INVALID);
+}
+
+TEST_F(scatter_pa_kv_cache_with_k_scale_opapi_ut, scatter_pa_kv_cache_with_k_scale_aclnn_launch_null_executor)
+{
+    EXPECT_NE(aclnnScatterPaKvCacheWithKScale(nullptr, 0, nullptr, nullptr), ACLNN_SUCCESS);
+}
+
 TEST_F(scatter_pa_kv_cache_with_k_scale_opapi_ut, scatter_pa_kv_cache_with_k_scale_aclnn_empty_value_cache_only)
 {
     auto key = TensorDesc({2, 2, 64}, ACL_FLOAT8_E5M2, ACL_FORMAT_ND);
