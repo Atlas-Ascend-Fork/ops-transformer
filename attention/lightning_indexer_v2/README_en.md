@@ -6,6 +6,7 @@ English | [简体中文](./README.md)
 
 | Product                                                         | Supported |
 | :----------------------------------------------------------- | :------: |
+| <term>Ascend 960DT products</term>                     |     √    |
 | <term>Ascend 950PR&950DT products</term>                     |     √    |
 | <term>Atlas A3 products</term>     |    √     |
 | <term>Atlas A2 products</term>    |    √     |
@@ -247,13 +248,14 @@ English | [简体中文](./README.md)
   - When K is BSND, do not pass cu_seqlens_k. seqused_k is optional. If it is not passed, S2 is used. If it is passed, the valid K length of each sample is used.
   - When K is TND, cu_seqlens_k must be passed. Cumulative lengths are used, and the difference between adjacent values is the sample length. seqused_k is not supported in this case; a non-empty value is rejected by host-side validation (the valid K length is determined by the difference of cu_seqlens_k, and seqused_k is not consumed).
   - When the passed parameter layout_k is PA_BBND, seqused_k must be passed.
-- <term>Ascend 950PR&950DT products</term>:
+- <term>Ascend 950PR&950DT products</term> and <term>Ascend 960DT products</term>:
+  - `topk` supports values in [1, 8192].
   - When the passed parameter layout_q is BSND, cu_seqlens_q cannot be passed; when layout_k is BSND or PA_BBND, cu_seqlens_k cannot be passed.
   - When output_idx_offset is passed, an index offset value greater than or equal to 0 is supported; the following constraint must be satisfied: after the passed index offset value is added, the obtained sparse_indices value does not exceed the maximum value of INT32.
   - When the passed parameter layout_q is TND, cu_seqlens_q must be passed. If seqused_q is also passed, ensure that the q length of each batch passed by seqused_q does not exceed the q sequence length of each batch calculated based on cu_seqlens_q. When the q sequence length seqlen1 of a batch passed by seqused_q is less than the q length seqlen2 calculated based on cu_seqlens_q, the TND Padding function is enabled, and the sparse_indices and sparse_values outputs of q for the difference of seqlen2 - seqlen1 of the batch are all set to invalid values. In some long sequence scenarios, if too much invalid data needs to be padded, the aicore execution may time out due to hardware limitations. You can calculate the amount of data to be padded by using (seqlen2 - seqlen1) * topk. It is recommended to keep this data volume within 400 million.
   - When the passed cmp_ratio > 1 and mask_mode = 3, cmp_residual_k must be passed; in other cases, it is not passed.
   - When layout_k is PA_BBND, seqused_k must be passed.
-  - The parameter metadata must be passed, and its shape is fixed to [2048].
+  - The parameter metadata must be passed, and its shape is `(ceil(8 * (aic_num + aiv_num) / 1024) * 1024,)`, where aic_num and aiv_num are the numbers of AIC and AIV cores on the current device, respectively.
 
 ## Invocation Description
 

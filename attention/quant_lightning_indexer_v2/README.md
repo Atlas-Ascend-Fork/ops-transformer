@@ -4,6 +4,7 @@
 
 | 产品                                                         | 是否支持 |
 | ------------------------------------------------------------ | :------: |
+|<term>Ascend 960DT系列产品</term>|      √     |
 |<term>Ascend 950PR&950DT系列产品</term>|      √     |
 |<term>Atlas A3系列产品</term>|      √     |
 |<term>Atlas A2系列产品</term>|      √     |
@@ -28,11 +29,11 @@
 
 | 参数名                     | 输入/输出/属性 | 描述  | 数据类型       | 数据格式   |
 |----------------------------|-----------|----------------------------------------------------------------------|----------------|------------|
-| q                     | 输入      | 公式中的$Q_{index}^{Quant}\in\R^{g\times d}$，表示输入Index Query，不支持非连续。`quant_mode`为7时为INT4打包存储（shape的D轴仍按逻辑值128填写）。| INT8、FLOAT8_e4m3fn、HIFLOAT8、FLOAT4_e2m1、INT4 | ND         |
-| k                   | 输入      | 公式中的$K_{index}^{Quant}\in\R^{S_{k}\times d}$，表示压缩后的输入Index Key，支持0轴非连续。`quant_mode`为7时为INT4打包存储（shape的D轴仍按逻辑值128填写）。| INT8、FLOAT8_e4m3fn、HIFLOAT8、FLOAT4_e2m1、INT4 | ND |
+| q                     | 输入      | 公式中的$Q_{index}^{Quant}\in\R^{g\times d}$，表示输入Index Query，不支持非连续。`quant_mode`为7时为INT4打包存储（shape的D轴仍按逻辑值128填写）。| INT8、FLOAT8_e4m3fn、HIFLOAT8、FLOAT4_e2m1、HIFLOAT4、INT4 | ND         |
+| k                   | 输入      | 公式中的$K_{index}^{Quant}\in\R^{S_{k}\times d}$，表示压缩后的输入Index Key，支持0轴非连续。`quant_mode`为7时为INT4打包存储（shape的D轴仍按逻辑值128填写）。| INT8、FLOAT8_e4m3fn、HIFLOAT8、FLOAT4_e2m1、HIFLOAT4、INT4 | ND |
 | w                 | 输入      | 公式中的$W$，表示权重系数，不支持非连续。 | FLOAT16、FLOAT32 | ND |
-| q_descale             | 输入      | 公式中的$Scale_Q$，表示Index Query的反量化系数，不支持非连续。`quant_mode`为3/5时，shape为将`q`的D轴替换为(D/64, 2)；`quant_mode`为4时，shape为(1,)；其他场景shape与w一致 | FLOAT16、FLOAT32、FLOAT8_e8m0     | ND         |
-| k_descale            | 输入      | 公式中的$Scale_K$，表示Index Key的反量化系数，支持0轴非连续。`quant_mode`为3/5时，shape为将`k`的D轴替换为(D/64, 2)；`quant_mode`为4时，shape为(1,)；其他场景shape为移除`k`的D轴 | FLOAT16、FLOAT32、FLOAT8_e8m0       | ND         |
+| q_descale             | 输入      | 公式中的$Scale_Q$，表示Index Query的反量化系数，不支持非连续。`quant_mode`为3/5时，shape为将`q`的D轴替换为(D/64, 2)；`quant_mode`为4时，shape为(1,)；`quant_mode`为6时，除末维为D/64外，其余维度与`q`一致。其他场景shape与w一致 | FLOAT16、FLOAT32、FLOAT8_e8m0     | ND         |
+| k_descale            | 输入      | 公式中的$Scale_K$，表示Index Key的反量化系数，支持0轴非连续。`quant_mode`为3/5时，shape为将`k`的D轴替换为(D/64, 2)；`quant_mode`为4时，shape为(1,)；`quant_mode`为6时，除末维为D/64外，其余维度与`k`一致。其他场景shape为移除`k`的D轴 | FLOAT16、FLOAT32、FLOAT8_e8m0       | ND         |
 | cu_seqlens_q                    | 可选输入      | layout_q为TND时必须传入，表示每个Batch中`q`的有效token数前缀和。；layout_q为BSND时不能传入。默认值为None。 | INT32       | ND         |
 | cu_seqlens_k                    | 可选输入      | layout_k为TND时必须传入，表示每个Batch中`k`的有效token数前缀和；layout_k为PA_BBND或BSND时不能传入。默认值为None。 | INT32       | ND         |
 | seqused_q                    | 可选输入      | layout_q为BSND时可选传入，表示每个Batch中`q`的有效token数。默认值为None。 | INT32       | ND         |
@@ -58,7 +59,7 @@
 
 ## 约束说明
 
-- <term>Ascend 950PR&950DT系列产品</term>：
+- <term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：
   - `q`、`k`在`quant_mode`为1/3时支持FLOAT8_e4m3fn，`quant_mode`为2时支持INT8，`quant_mode`为4时支持HIFLOAT8，`quant_mode`为5时支持FLOAT4_e2m1。
   - `q_descale`和`k_descale`在`quant_mode`为1/4时支持FLOAT32，`quant_mode`为2时支持FLOAT16，`quant_mode`为3/5时支持FLOAT8_e8m0。
   - `w`在`quant_mode`为2时支持FLOAT16，`quant_mode`为1/3/4/5时支持FLOAT32。
@@ -66,6 +67,9 @@
   - `q`的N支持[1, 64]，`k`的N仅支持1。
   - `topk`支持[1, 8192]。
   - 当传入的参数layout_q为TND时，必须传入cu_seqlens_q，如果也传入seqused_q，应保证由seqused_q传入的各个batch的q长度不超过根据cu_seqlens_q计算出的各个batch的q序列长度。当某个batch由seqused_q传入的q序列长度seqlen1小于由cu_seqlens_q计算出的q长度seqlen2时，会启用TND Padding功能，将该batch的seqlen2与seqlen1差值部分的q输出的sparse_indices和sparse_values全部置为无效值。部分长序列场景下，如果需要填充的无效数据过多，由于硬件限制可能会导致aicore执行超时，可以通过(seqlen2 - seqlen1) * topk来计算需要填充的数据量，建议将这个数据量控制在4亿以内。
+
+- <term>Ascend 960DT系列产品</term>：
+  - 额外支持`quant_mode=6`。`q`和`k`为HIFLOAT4，`w`、`q_descale`和`k_descale`为FLOAT32。每64个连续的D轴元素共用一个反量化系数。
 
 - <term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>：
   - `quant_mode`支持2（INT8）和7（INT4，W4A4全量化；torch侧以pack后的uint8上送，由`quant_mode=7`确认是int4载体；aclnn C++侧支持真实int4 tensor直传）。

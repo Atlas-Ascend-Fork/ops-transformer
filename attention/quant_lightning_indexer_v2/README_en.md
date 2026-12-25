@@ -6,6 +6,7 @@ English | [简体中文](./README.md)
 
 | Product                                                         | Support |
 | ------------------------------------------------------------ | :------: |
+|<term>Ascend 960DT products</term>|      √     |
 |<term>Ascend 950PR&950DT products</term>|      √     |
 |<term>Atlas A3 products</term>|      √     |
 |<term>Atlas A2 products</term>|      √     |
@@ -30,11 +31,11 @@ English | [简体中文](./README.md)
 
 | Parameter Name                     | Input/Output/Attribute | Description  | Data Type       | Data Format   |
 |----------------------------|-----------|----------------------------------------------------------------------|----------------|------------|
-| q                     | Input      | $Q_{index}^{Quant}\in\R^{g\times d}$ in the formula, representing input Index Query; non-contiguous is not supported. When `quant_mode` is 7, INT4 data is packed for storage, while the D axis of the shape remains the logical value 128.| INT8, FLOAT8_e4m3fn, HIFLOAT8, FLOAT4_e2m1, INT4 | ND         |
-| k                   | Input      | $K_{index}^{Quant}\in\R^{S_{k}\times d}$ in the formula, representing the compressed input Index Key; non-contiguity on axis 0 is supported. When `quant_mode` is 7, INT4 data is packed for storage, while the D axis of the shape remains the logical value 128.| INT8, FLOAT8_e4m3fn, HIFLOAT8, FLOAT4_e2m1, INT4 | ND |
+| q                     | Input      | $Q_{index}^{Quant}\in\R^{g\times d}$ in the formula, representing input Index Query; non-contiguous is not supported. When `quant_mode` is 7, INT4 data is packed for storage, while the D axis of the shape remains the logical value 128.| INT8, FLOAT8_e4m3fn, HIFLOAT8, FLOAT4_e2m1, HIFLOAT4, INT4 | ND         |
+| k                   | Input      | $K_{index}^{Quant}\in\R^{S_{k}\times d}$ in the formula, representing the compressed input Index Key; non-contiguity on axis 0 is supported. When `quant_mode` is 7, INT4 data is packed for storage, while the D axis of the shape remains the logical value 128.| INT8, FLOAT8_e4m3fn, HIFLOAT8, FLOAT4_e2m1, HIFLOAT4, INT4 | ND |
 | w                 | Input      | $W$ in the formula, representing the weight coefficient; non-contiguous is not supported. | FLOAT16, FLOAT32 | ND |
-| q_descale             | Input      | $Scale_Q$ in the formula, representing the dequantization coefficient of Index Query; non-contiguous is not supported. When `quant_mode` is 3/5, the shape is obtained by replacing the D axis of `q` with (D/64, 2); when `quant_mode` is 4, the shape is (1,); in other scenarios, the shape is consistent with w | FLOAT16, FLOAT32, FLOAT8_e8m0     | ND         |
-| k_descale            | Input      | $Scale_K$ in the formula, representing the dequantization coefficient of Index Key; non-contiguity on axis 0 is supported. When `quant_mode` is 3/5, the shape is obtained by replacing the D axis of `k` with (D/64, 2); when `quant_mode` is 4, the shape is (1,); in other scenarios, the shape is obtained by removing the D axis of `k` | FLOAT16, FLOAT32, FLOAT8_e8m0       | ND         |
+| q_descale             | Input      | $Scale_Q$ in the formula, representing the dequantization coefficient of Index Query; non-contiguous is not supported. When `quant_mode` is 3/5, the shape is obtained by replacing the D axis of `q` with (D/64, 2); when `quant_mode` is 4, the shape is (1,); when `quant_mode` is 6, replace the D axis of `q` with D/64. In other scenarios, the shape is consistent with w | FLOAT16, FLOAT32, FLOAT8_e8m0     | ND         |
+| k_descale            | Input      | $Scale_K$ in the formula, representing the dequantization coefficient of Index Key; non-contiguity on axis 0 is supported. When `quant_mode` is 3/5, the shape is obtained by replacing the D axis of `k` with (D/64, 2); when `quant_mode` is 4, the shape is (1,); when `quant_mode` is 6, replace the D axis of `k` with D/64. In other scenarios, the shape is obtained by removing the D axis of `k` | FLOAT16, FLOAT32, FLOAT8_e8m0       | ND         |
 | cu_seqlens_q                    | Optional input      | Must be passed in when layout_q is TND, representing the prefix sum of the number of valid tokens of `q` in each batch; it cannot be passed in when layout_q is BSND. The default value is None. | INT32       | ND         |
 | cu_seqlens_k                    | Optional input      | Must be passed in when layout_k is TND, representing the prefix sum of the number of valid tokens of `k` in each batch; it cannot be passed in when layout_k is PA_BBND or BSND. The default value is None. | INT32       | ND         |
 | seqused_q                    | Optional input      | Optionally passed in when layout_q is BSND, representing the number of valid tokens of `q` in each batch. The default value is None. | INT32       | ND         |
@@ -60,7 +61,7 @@ English | [简体中文](./README.md)
 
 ## Constraint Description
 
-- <term>Ascend 950PR&950DT products</term>:
+- <term>Ascend 950PR&950DT products</term> and <term>Ascend 960DT products</term>:
   - `q` and `k` support FLOAT8_e4m3fn when `quant_mode` is 1/3, INT8 when `quant_mode` is 2, HIFLOAT8 when `quant_mode` is 4, and FLOAT4_e2m1 when `quant_mode` is 5.
   - `q_descale` and `k_descale` support FLOAT32 when `quant_mode` is 1/4, FLOAT16 when `quant_mode` is 2, and FLOAT8_e8m0 when `quant_mode` is 3/5.
   - `w` supports FLOAT16 when `quant_mode` is 2 and FLOAT32 when `quant_mode` is 1/3/4/5.
@@ -68,6 +69,9 @@ English | [简体中文](./README.md)
   - N of `q` supports [1, 64], and N of `k` supports only 1.
   - `topk` supports [1, 8192].
   - When the passed-in parameter layout_q is TND, cu_seqlens_q must be passed in. If seqused_q is also passed in, ensure that the q length of each batch passed in by seqused_q does not exceed the q sequence length of each batch computed from cu_seqlens_q. When the q sequence length seqlen1 of a batch passed in by seqused_q is less than the q length seqlen2 computed from cu_seqlens_q, the TND Padding feature is enabled, and the sparse_indices and sparse_values of the q output for the difference between seqlen2 and seqlen1 of that batch are all set to invalid values. In some long-sequence scenarios, if too much invalid data needs to be padded, aicore execution may time out due to hardware limitations. You can compute the amount of data to pad through (seqlen2 - seqlen1) * topk, and it is recommended to keep this amount within 400 million.
+
+- <term>Ascend 960DT products</term>:
+  - Mode `quant_mode=6` uses HIFLOAT4 for `q` and `k` and FLOAT32 for `w`, `q_descale`, and `k_descale`. Each group of 64 consecutive elements along the D axis shares one dequantization scale.
 
 - <term>Atlas A3 products</term> and <term>Atlas A2 products</term>:
   - `quant_mode` supports 2 (INT8) and 7 (INT4, W4A4 full quantization). At the PyTorch layer, packed uint8 is passed with `quant_mode=7` identifying the INT4 payload; at the aclnn C++ layer, native INT4 tensors can be passed directly.

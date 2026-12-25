@@ -4,6 +4,7 @@
 
 | 产品                                                         | 是否支持 |
 | :----------------------------------------------------------- | :------: |
+|<term>Ascend 960DT系列产品</term>|      √     |
 |<term>Ascend 950PR&950DT系列产品</term>|      √     |
 |<term>Atlas A3系列产品</term>|      √     |
 |<term>Atlas A2系列产品</term>|      √     |
@@ -149,7 +150,7 @@
     <tr>
       <td>metadata</td>
       <td>输出</td>
-      <td>表示负载均衡结果输出，shape固定为(1024, )。</td>
+      <td>表示负载均衡结果输出，shape为(length,)，length为8 × (aic_num + aiv_num)向上对齐到1024的整数倍，aic_num和aiv_num分别为当前设备的AIC和AIV核数。</td>
       <td>INT32</td>
       <td>ND</td>
     </tr>

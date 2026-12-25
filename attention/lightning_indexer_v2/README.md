@@ -4,6 +4,7 @@
 
 | 产品                                                         | 是否支持 |
 | :----------------------------------------------------------- | :------: |
+| <term>Ascend 960DT系列产品</term>                     |     √    |
 | <term>Ascend 950PR&950DT系列产品</term>                     |     √    |
 | <term>Atlas A3系列产品</term>     |    √     |
 | <term>Atlas A2系列产品</term>    |    √     |
@@ -245,13 +246,14 @@
   - K为BSND时，cu_seqlens_k不传；seqused_k可选，不传使用S2，传入使用各样本有效K长度。
   - K为TND时，cu_seqlens_k必传，使用累计长度，相邻值之差为样本长度；seqused_k不支持传入，非空会被host侧校验拒绝（K有效长度由cu_seqlens_k差分决定，不消费seqused_k）。
   - 当传入的参数layout_k为PA_BBND时，必须传入seqused_k。
-- <term>Ascend 950PR&950DT系列产品</term>:
+- <term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：
+  - `topk`支持[1, 8192]。
   - 当传入的参数layout_q为BSND时，不支持传入cu_seqlens_q；当layout_k为BSND或PA_BBND时，不支持传入cu_seqlens_k。
   - 当传入参数output_idx_offset时，支持大于等于0的索引偏移值；且应满足约束：加上传入的索引偏移值后，得到的sparse_indices值不超过INT32的最大值。
   - 当传入的参数layout_q为TND时，必须传入cu_seqlens_q，如果也传入seqused_q，应保证由seqused_q传入的各个batch的q长度不超过根据cu_seqlens_q计算出的各个batch的q序列长度。当某个batch由seqused_q传入的q序列长度seqlen1小于由cu_seqlens_q计算出的q长度seqlen2时，会启用TND Padding功能，将该batch的seqlen2与seqlen1差值部分的q输出的sparse_indices和sparse_values全部置为无效值。部分长序列场景下，如果需要填充的无效数据过多，由于硬件限制可能会导致aicore执行超时，可以通过(seqlen2 - seqlen1) * topk来计算需要填充的数据量，建议将这个数据量控制在4亿以内。
   - 当传入的cmp_ratio > 1且mask_mode = 3时，必须传入cmp_residual_k，其余情况不传入。
   - 当layout_k为PA_BBND时，必须传入seqused_k。
-  - 参数metadata必须传入，且shape固定为[2048]。
+  - 参数metadata必须传入，且shape为`(ceil(8 * (aic_num + aiv_num) / 1024) * 1024,)`，其中aic_num和aiv_num分别为当前设备的AIC和AIV核数。
 
 ## 调用说明
 

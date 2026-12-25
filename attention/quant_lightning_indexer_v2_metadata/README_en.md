@@ -6,6 +6,7 @@ English | [简体中文](./README.md)
 
 | Product                                                         | Supported |
 | :----------------------------------------------------------- | :------: |
+|<term>Ascend 960DT products</term>|      √     |
 |<term>Ascend 950PR&950DT products</term>|      √     |
 |<term>Atlas A3 products</term>|      √     |
 |<term>Atlas A2 products</term>|      √     |
@@ -174,7 +175,7 @@ English | [简体中文](./README.md)
     <tr>
       <td>metadata</td>
       <td>Output</td>
-      <td>Output of the load balancing result. The shape is (8 * (1 + aic_num + aiv_num) + 256,) for the V2 interface, where the core counts are obtained from the current device, and (1024,) for the V3 interface. The PyTorch interface returns (1024,) when candidate selection is enabled; otherwise, its output shape follows the V2 interface.</td>
+      <td>Output of the load balancing result. The shape is (ceil(8 × (aic_num + aiv_num) / 1024) × 1024,) for the V2 interface, where the core counts are obtained from the current device, and (1024,) for the V3 interface. The PyTorch interface returns (1024,) when candidate selection is enabled; otherwise, its output shape follows the V2 interface.</td>
       <td>INT32</td>
       <td>ND</td>
     </tr>
@@ -182,6 +183,7 @@ English | [简体中文](./README.md)
   </table>
 
   <ul>
+    <li><term>Ascend 960DT products</term>: The V2 API also supports quant_mode = 6 (HIFLOAT4).</li>
     <li><term>Atlas A3 products</term>: num_heads_q supports 64, 32, and 24 (when num_heads_q is 24/32, layout_q must be TND, mask_mode must be 3, and cmp_ratio must be 1); quant_mode = 1/3/4/5 is not supported; topk supports only [1, 2048]; layout_k = BSND is not supported; not every value in [1, 128] is supported for cmp_ratio; only cmp_ratio = 1/2/4/8/16/32/64/128 is supported.</li>
     <li><term>Atlas A2 products</term>: num_heads_q supports 64, 32, and 24 (when num_heads_q is 24/32, layout_q must be TND, mask_mode must be 3, and cmp_ratio must be 1); quant_mode = 1/3/4/5 is not supported; topk supports only [1, 2048]; layout_k = BSND is not supported; not every value in [1, 128] is supported for cmp_ratio; only cmp_ratio = 1/2/4/8/16/32/64/128 is supported.</li>
   </ul>

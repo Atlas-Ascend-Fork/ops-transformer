@@ -6,6 +6,7 @@ English | [简体中文](./README.md)
 
 | Product                                                         | Supported |
 | :----------------------------------------------------------- | :------: |
+|<term>Ascend 960DT products</term>|      √     |
 |<term>Ascend 950PR&950DT products</term>|      √     |
 |<term>Atlas A3 products</term>|      √     |
 |<term>Atlas A2 products</term>|      √     |
@@ -151,7 +152,7 @@ English | [简体中文](./README.md)
     <tr>
       <td>metadata</td>
       <td>Output</td>
-      <td>Load balancing result output. The shape is fixed to (1024, ).</td>
+      <td>Load balancing result. The shape is (length,), where length is 8 × (aic_num + aiv_num) rounded up to a multiple of 1024. aic_num and aiv_num are the numbers of AIC and AIV cores on the current device, respectively.</td>
       <td>INT32</td>
       <td>ND</td>
     </tr>

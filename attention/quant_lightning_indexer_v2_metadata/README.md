@@ -4,6 +4,7 @@
 
 | 产品                                                         | 是否支持 |
 | :----------------------------------------------------------- | :------: |
+|<term>Ascend 960DT系列产品</term>|      √     |
 |<term>Ascend 950PR&950DT系列产品</term>|      √     |
 |<term>Atlas A3系列产品</term>|      √     |
 |<term>Atlas A2系列产品</term>|      √     |
@@ -172,7 +173,7 @@
     <tr>
       <td>metadata</td>
       <td>输出</td>
-      <td>表示负载均衡结果输出。V2接口的shape为(8 * (1 + aic_num + aiv_num) + 256,)，核数从当前设备获取；V3接口为(1024,)。PyTorch接口在开启候选选择时返回(1024,)，其余场景按V2接口计算。</td>
+      <td>表示负载均衡结果输出。V2接口的shape为(ceil(8 × (aic_num + aiv_num) / 1024) × 1024,)，核数从当前设备获取。V3接口为(1024,)。PyTorch接口在开启候选选择时返回(1024,)，其余场景按V2接口计算。</td>
       <td>INT32</td>
       <td>ND</td>
     </tr>
@@ -180,6 +181,7 @@
   </table>
 
   <ul>
+    <li><term>Ascend 960DT系列产品</term>：V2接口额外支持quant_mode = 6（HIFLOAT4）。</li>
     <li><term>Atlas A3系列产品</term> ：num_heads_q支持64、32、24（为24/32时要求layout_q=TND、mask_mode=3、cmp_ratio=1），不支持quant_mode = 1/3/4/5，topk仅支持[1, 2048]，不支持layout_k = BSND，不支持cmp_ratio在[1，128]任意取值，仅支持cmp_ratio = 1/2/4/8/16/32/64/128。</li>
     <li><term>Atlas A2系列产品</term> ：num_heads_q支持64、32、24（为24/32时要求layout_q=TND、mask_mode=3、cmp_ratio=1），不支持quant_mode = 1/3/4/5，topk仅支持[1, 2048]，不支持layout_k = BSND，不支持cmp_ratio在[1，128]任意取值，仅支持cmp_ratio = 1/2/4/8/16/32/64/128。</li>
   </ul>
