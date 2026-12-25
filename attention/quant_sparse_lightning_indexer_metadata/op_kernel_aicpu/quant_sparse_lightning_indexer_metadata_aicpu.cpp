@@ -16,6 +16,30 @@
 using namespace optiling;
 
 namespace aicpu {
+namespace {
+// 空张量与未传入语义等价（与主机侧 IsTensorExistQliV2 的判定保持一致）。
+// 在入口统一归一化为 nullptr，避免后续逻辑把 shape 中含 0 维的张量当成已传入
+// （例如 seqused_q 为空时 GetQueryBatchSize 返回 0，导致调度表退化为零任务）。
+void NormalizeOptionalTensor(Tensor*& tensor)
+{
+    if (tensor == nullptr) {
+        return;
+    }
+    const auto shape = tensor->GetTensorShape();
+    if (tensor->GetData() == nullptr || shape == nullptr) {
+        tensor = nullptr;
+        return;
+    }
+    int64_t numel = 1;
+    for (const int64_t dimSize : shape->GetDimSizes()) {
+        numel *= dimSize;
+    }
+    if (numel == 0) {
+        tensor = nullptr;
+    }
+}
+} // namespace
+
 uint32_t QuantSparseLightningIndexerMetadataCpuKernel::Compute(CpuKernelContext& ctx)
 {
     bool success = Prepare(ctx);
@@ -36,6 +60,13 @@ bool QuantSparseLightningIndexerMetadataCpuKernel::Prepare(CpuKernelContext& ctx
     sequsedK_ = ctx.Input(static_cast<uint32_t>(ParamId::seqUsedK));
     cmpResidualK_ = ctx.Input(static_cast<uint32_t>(ParamId::cmpResidualK));
     candidateBlockLength_ = ctx.Input(static_cast<uint32_t>(ParamId::candidateBlockLength));
+    // 可选输入：空张量按未传入处理
+    NormalizeOptionalTensor(cuSeqlensQ_);
+    NormalizeOptionalTensor(cuSeqlensK_);
+    NormalizeOptionalTensor(sequsedQ_);
+    NormalizeOptionalTensor(sequsedK_);
+    NormalizeOptionalTensor(cmpResidualK_);
+    NormalizeOptionalTensor(candidateBlockLength_);
     // output
     metadata_ = ctx.Output(static_cast<uint32_t>(ParamId::metadata));
 
