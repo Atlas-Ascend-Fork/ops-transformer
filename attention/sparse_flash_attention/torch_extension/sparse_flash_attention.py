@@ -17,6 +17,29 @@ SFA_TOKENS_DEFAULT = 9223372036854775807
 SFA_SUPPORTED_SOC_NAME = ["Ascend350", "Ascend950", "Ascend960"]
 
 
+def _query_soc_name(query):
+    device = getattr(query, "fake_device", query.device)
+    if device.type == "npu" or (device.type == "meta" and torch_npu.npu.is_available()):
+        # Plain Meta tensors have no index; use the current NPU for shape inference.
+        return torch_npu.npu.get_device_name(device.index)
+    return ""
+
+
+def _use_packed_dsl(query, query_rope, key_rope, soc_name=None):
+    packed_query = (
+        query.ndim >= 2
+        and query.shape[-2] in (64, 96, 128)
+        and query.shape[-1] == 576
+        and query_rope is None
+        and key_rope is None
+    )
+    if not packed_query:
+        return False
+    if soc_name is None:
+        soc_name = _query_soc_name(query)
+    return soc_name.startswith("Ascend950")
+
+
 class SparseFlashAttentionOpBuilder(OpBuilder):
     def __init__(self):
         super(SparseFlashAttentionOpBuilder, self).__init__(
@@ -48,27 +71,17 @@ class SparseFlashAttentionOpBuilder(OpBuilder):
 
         @impl(get_as_library(), self.name, "Meta")
         def sparse_flash_attention_meta(
-            query: torch.Tensor,
-            key: torch.Tensor,
-            value: Optional[torch.Tensor],
-            sparse_indices: torch.Tensor,
-            scale_value: float,
-            *,
+            query: torch.Tensor, key: torch.Tensor, value: Optional[torch.Tensor],
+            sparse_indices: torch.Tensor, scale_value: float, *,
             block_table: Optional[torch.Tensor] = None,
             actual_seq_lengths_query: Optional[torch.Tensor] = None,
             actual_seq_lengths_kv: Optional[torch.Tensor] = None,
-            query_rope: Optional[torch.Tensor] = None,
-            key_rope: Optional[torch.Tensor] = None,
-            sinks: Optional[torch.Tensor] = None,
-            sparse_block_size: int = 1,
-            layout_query: str = "BSND",
-            layout_kv: str = "BSND",
-            sparse_mode: int = 3,
-            pre_tokens: int = SFA_TOKENS_DEFAULT,
-            next_tokens: int = SFA_TOKENS_DEFAULT,
-            attention_mode: int = 0,
-            return_softmax_lse: bool = False,
-        ):
+            query_rope: Optional[torch.Tensor] = None, key_rope: Optional[torch.Tensor] = None,
+            sinks: Optional[torch.Tensor] = None, sparse_block_size: int = 1,
+            layout_query: str = "BSND", layout_kv: str = "BSND", sparse_mode: int = 3,
+            pre_tokens: int = SFA_TOKENS_DEFAULT, next_tokens: int = SFA_TOKENS_DEFAULT,
+            attention_mode: int = 0, return_softmax_lse: bool = False,
+        ):  # fmt: skip
             require_param = {
                 "query": query,
                 "key": key,
@@ -114,8 +127,14 @@ class SparseFlashAttentionOpBuilder(OpBuilder):
                         )
 
             key_head_num = key.shape[-2]
+            output_shape = query.shape
+            if _use_packed_dsl(query, query_rope, key_rope):
+                from .op_dsl.sparse_flash_attention_checks import _validate_dsl_contract
+
+                _validate_dsl_contract(query, key, value, layout_kv, attention_mode)
+                output_shape = (*query.shape[:-1], 512)
             attention_out = torch.empty(
-                query.shape, dtype=query.dtype, device=query.device
+                output_shape, dtype=query.dtype, device=query.device
             )
             if return_softmax_lse:
                 if layout_query == "BSND":
@@ -150,33 +169,17 @@ sparse_flash_attention_op_builder._ensure_initialized()
 
 @impl(get_as_library(), sparse_flash_attention_op_builder.name, "PrivateUse1")
 def sparse_flash_attention(
-    query: torch.Tensor,
-    key: torch.Tensor,
-    value: Optional[torch.Tensor],
-    sparse_indices: torch.Tensor,
-    scale_value: float,
-    *,
+    query: torch.Tensor, key: torch.Tensor, value: Optional[torch.Tensor],
+    sparse_indices: torch.Tensor, scale_value: float, *,
     block_table: Optional[torch.Tensor] = None,
     actual_seq_lengths_query: Optional[torch.Tensor] = None,
     actual_seq_lengths_kv: Optional[torch.Tensor] = None,
-    query_rope: Optional[torch.Tensor] = None,
-    key_rope: Optional[torch.Tensor] = None,
-    sinks: Optional[torch.Tensor] = None,
-    sparse_block_size: int = 1,
-    layout_query: str = "BSND",
-    layout_kv: str = "BSND",
-    sparse_mode: int = 3,
-    pre_tokens: int = SFA_TOKENS_DEFAULT,
-    next_tokens: int = SFA_TOKENS_DEFAULT,
-    attention_mode: int = 0,
+    query_rope: Optional[torch.Tensor] = None, key_rope: Optional[torch.Tensor] = None,
+    sinks: Optional[torch.Tensor] = None, sparse_block_size: int = 1, layout_query: str = "BSND",
+    layout_kv: str = "BSND", sparse_mode: int = 3, pre_tokens: int = SFA_TOKENS_DEFAULT,
+    next_tokens: int = SFA_TOKENS_DEFAULT, attention_mode: int = 0,
     return_softmax_lse: bool = False,
-):
-    current_device_name = torch_npu.npu.get_device_name()
-    if not any(keyword in current_device_name for keyword in SFA_SUPPORTED_SOC_NAME):
-        raise RuntimeError(
-            f"The current device is {current_device_name}, "
-            "cann_ops_transformer.sparse_flash_attention is not supported on this device. "
-        )
+):  # fmt: skip
     require_param = {
         "query": query,
         "key": key,
@@ -187,6 +190,38 @@ def sparse_flash_attention(
             raise ValueError(
                 f"{item_name} should not be None, but the actual value is None."
             )
+    soc_name = _query_soc_name(query)
+    if not any(keyword in soc_name for keyword in SFA_SUPPORTED_SOC_NAME):
+        raise RuntimeError(
+            f"The current device is {soc_name}, "
+            "cann_ops_transformer.sparse_flash_attention is not supported on this device. "
+        )
+    if _use_packed_dsl(query, query_rope, key_rope, soc_name):
+        from .op_dsl.sparse_flash_attention import sparse_flash_attention as run_dsl
+
+        with torch.npu.device(query.device):
+            return run_dsl(
+                query,
+                key,
+                value,
+                sparse_indices,
+                scale_value,
+                block_table=block_table,
+                actual_seq_lengths_query=actual_seq_lengths_query,
+                actual_seq_lengths_kv=actual_seq_lengths_kv,
+                query_rope=query_rope,
+                key_rope=key_rope,
+                sinks=sinks,
+                sparse_block_size=sparse_block_size,
+                layout_query=layout_query,
+                layout_kv=layout_kv,
+                sparse_mode=sparse_mode,
+                pre_tokens=pre_tokens,
+                next_tokens=next_tokens,
+                attention_mode=attention_mode,
+                return_softmax_lse=return_softmax_lse,
+            )
+
     op_module = sparse_flash_attention_op_builder.load()
     return op_module.sparse_flash_attention(
         query,

@@ -639,6 +639,13 @@ def output_contract(shapes, types, attributes):
     if heads <= 0 or q[-2] % heads:
         raise ValueError("query heads must be divisible by positive KV heads")
     output = tuple(q)
+    if (
+        q[-1] == 576
+        and q[-2] in (64, 96, 128)
+        and shapes[7] is None
+        and shapes[8] is None
+    ):
+        output = (*q[:-1], 512)
     if output[-1] <= 0:
         raise ValueError("query dimension must exceed rope_head_dim")
     lse = (

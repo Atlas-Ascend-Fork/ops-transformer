@@ -28,3 +28,7 @@ add_ops_compile_options(
 if (NOT BUILD_OPS_RTY_KERNEL)
     add_modules_sources(OPTYPE sparse_flash_attention ACLNNTYPE aclnn_inner)
 endif()
+
+if (NOT BUILD_OPS_RTY_KERNEL)
+    include("${CMAKE_CURRENT_LIST_DIR}/../op_dsl/CMakeLists.txt")
+endif()

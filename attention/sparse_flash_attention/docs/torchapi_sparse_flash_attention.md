@@ -135,7 +135,7 @@ cann_ops_transformer.sparse_flash_attention(
 
 | 参数名 | 参数类型 | 可选/必选 | 描述 | 数据类型 | 数据格式 | 维度 |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| attention_out | Tensor | 必选 | 代表公式中的输出 $O$，shape 与入参 query 保持一致，d 为 query 的 nope 维度，不包含 rope 部分。 | float16、bfloat16 | ND | `BSND`：(b, q_s, q_n, d)<br>`TND`：(q_t, q_n, d) |
+| attention_out | Tensor | 必选 | 注意力输出 $O$。ASC 路径下，shape 与 query 一致。DSL 合并 RoPE 输入路径下，shape 除末维外与 query 一致，末维为 512（nope 维度）。 | float16、bfloat16 | ND | `BSND`：(b, q_s, q_n, d)<br>`TND`：(q_t, q_n, d) |
 | softmax_max | Tensor | 可选 | Attention 算法对 query 乘 key 的结果取 max 得到 softmax_max。`return_softmax_lse=True` 时返回有效结果，否则返回 shape 为 [0] 的空 tensor。 | float32 | ND | `BSND`：(b, kv_n, q_s, q_n/kv_n)<br>`TND`：(kv_n, q_t, q_n/kv_n) |
 | softmax_sum | Tensor | 可选 | Attention 算法 query 乘 key 的结果减去 softmax_max 后取 exp 并求 sum 得到 softmax_sum。`return_softmax_lse=True` 时返回有效结果，否则返回 shape 为 [0] 的空 tensor。 | float32 | ND | `BSND`：(b, kv_n, q_s, q_n/kv_n)<br>`TND`：(kv_n, q_t, q_n/kv_n) |
 
@@ -147,7 +147,7 @@ cann_ops_transformer.sparse_flash_attention(
 - `layout_kv` 为 PA_BSND 时，`layout_query` 和 `layout_kv` 无需一致；`layout_kv` 为 BSND 或 TND 时，`layout_query` 和 `layout_kv` 需保持一致。
 - 仅在 `layout_kv` 为 PA_BSND 时，key、value 和 key_rope 支持 0 轴非连续。
 - `layout_kv` 为 PA_BSND 时，key、value 和传入的 key_rope 的首轴 stride 须为各自每个 token 元素数的整数倍，换算成 token 行数后的物理页间距不得小于逻辑页大小。
-- 当前只支持 query_rope 和 key_rope 传入，不支持 rope 为空。
+- `query_rope` 和 `key_rope` 须成对传入或同时为 `None`。成对传入时，两者均须为非空张量。DSL 合并 RoPE 输入时，两者均须为 `None`。
 
 ## 确定性计算
 - 默认支持确定性计算
@@ -263,3 +263,30 @@ cann_ops_transformer.sparse_flash_attention(
     print("softmax_max=", softmax_max,softmax_max.shape)
     print("softmax_sum=", softmax_sum, softmax_sum.shape)
     ```
+
+## 合并 Q/K 的 DSL 模式（自动路由）
+
+Torch 接口在 Query 所在设备为 Ascend950 系列、`n1`（query heads）为 64、96 或 128、`query` 最后一维为 576 且 `query_rope`、`key_rope` 均为 `None` 时选择 DSL 实现。其他受支持的设备沿用 ASC 实现。
+`attention_mode` 不参与路由。DSL 和 ASC 均要求 `attention_mode=2`。其余输入走原有实现。DSL 模式暂不支持直接 ACLNN 或 GE 调用。
+
+- `query` 每行存放 `[nope(512), rope(64)]`，最后一维为 576。
+- `key` 每行存放 `[nope(512), rope(64)]`，最后一维为 576，KV head 数为 1。
+- `value` 可省略，也可独立存储。传入时须与 `key` 的形状、dtype 和 device 一致，最后一维为 576。与 A5 ASC 一致，MM2 读取 packed `key` 的前 512 维。
+- `query_rope=None`、`key_rope=None`；输出最后一维为 512。
+- Query heads 支持 64、96、128；Q/K dtype 必须相同，支持 FP16/BF16。
+- 支持 BSND/PA_BSND、TND/PA_BSND、BSND/BSND、TND/TND 四种 Q/K layout 组合。
+- TND 的 actual lengths 是累计长度；PA 的 actualKV 是各 batch 的有效长度。
+- PA 必须传 block_table、actual_seq_lengths_kv；TND 必须传相应 actual lengths。
+- 连续 KV 必须连续存储。PA 页内连续，仅页间允许 padding，block size 为 16～1024，须为 16 的倍数。
+- `sparse_block_size=1`、`sparse_mode=0/3`，pre_tokens/next_tokens 保持 INT64_MAX。
+- `return_softmax_lse` 控制原接口的 softmax_max/softmax_sum 输出。
+- 命中自动路由后，packed 输入不符合上述约束时报错。
+- 使用此模式的安装包必须包含 DSL 产物，并安装匹配的 cannbotdsl/opkit 运行环境。
+
+```python
+out, softmax_max, softmax_sum = torch.ops.cann_ops_transformer.sparse_flash_attention(
+    query_packed, key_packed, None, sparse_indices, 576 ** -0.5,
+    layout_query="BSND", layout_kv="BSND",
+    query_rope=None, key_rope=None, attention_mode=2,
+)
+```

@@ -212,8 +212,8 @@ class SparseFlashAttentionPytestAdapter:
 
 
 def cpu_sparse_flash_attention(
-    query, key, value, sparse_indices, scale_value, *, testcase_name=None, **kwargs
-):
+    query, key, value, sparse_indices, scale_value, *, testcase_name=None, **kwargs,
+):  # fmt: skip
     arguments = dict(
         query=query,
         key=key,
@@ -316,29 +316,23 @@ def sequence_layout(tensor, layout, lengths, name, batch=None):
     return sizes, starts
 
 
+def is_packed_wo_rope(query, query_rope, key_rope):
+    return (
+        query_rope is None
+        and key_rope is None
+        and query.ndim >= 2
+        and query.shape[-1] == 576
+        and query.shape[-2] in (64, 96, 128)
+    )
+
+
 def prepare_reference(
-    query,
-    key,
-    value,
-    sparse_indices,
-    scale_value,
-    *,
-    promote=False,
-    block_table=None,
-    actual_seq_lengths_query=None,
-    actual_seq_lengths_kv=None,
-    query_rope=None,
-    key_rope=None,
-    sinks=None,
-    sparse_block_size=1,
-    layout_query="BSND",
-    layout_kv="BSND",
-    sparse_mode=3,
-    attention_mode=0,
-    pre_tokens=(1 << 63) - 1,
-    next_tokens=(1 << 63) - 1,
-    **kwargs,
-):
+    query, key, value, sparse_indices, scale_value, *, promote=False, block_table=None,
+    actual_seq_lengths_query=None, actual_seq_lengths_kv=None, query_rope=None,
+    key_rope=None, sinks=None, sparse_block_size=1, layout_query="BSND",
+    layout_kv="BSND", sparse_mode=3, attention_mode=0, pre_tokens=(1 << 63) - 1,
+    next_tokens=(1 << 63) - 1, **kwargs,
+):  # fmt: skip
     """Allocate output/stat buffers and expose the visible Q/K/V for each query and KV head.
 
     Both precision paths consume these rows. Sparse selection and layout addressing
@@ -413,20 +407,25 @@ def prepare_reference(
             raise ValueError("RoPE dtype mismatch")
     q = query.detach().cpu().float()
     k = key.detach().cpu().float()
-    v = (key if value is None else value).detach().cpu().float()
+    if is_packed_wo_rope(query, query_rope, key_rope):
+        # Packed MLA uses all 576 channels for QK and Key's NoPE part for PV,
+        # even when Value has independent storage.
+        v = k[..., :512]
+    else:
+        v = (key if value is None else value).detach().cpu().float()
     if query_rope is not None:
         q = torch.cat((q, query_rope.detach().cpu().float()), dim=-1)
         k = torch.cat((k, key_rope.detach().cpu().float()), dim=-1)
     q = q.reshape(-1, heads, q.shape[-1])
     k = k.reshape(-1, kv_heads, k.shape[-1])
-    v = v.reshape(-1, kv_heads, dim)
+    v = v.reshape(-1, kv_heads, v.shape[-1])
     indices = (
         sparse_indices.detach().cpu().reshape(-1, kv_heads, sparse_indices.shape[-1])
     )
     sink_values = None if sinks is None else sinks.detach().cpu().float()
     if sink_values is not None and sink_values.shape != (heads,):
         raise ValueError("sinks must have one value per query head")
-    output = torch.zeros(query.shape, dtype=torch.float32)
+    output = torch.zeros((*query.shape[:-1], v.shape[-1]), dtype=torch.float32)
     group = heads // kv_heads
     shape = (
         (batch, kv_heads, query.shape[1], group)
@@ -509,16 +508,9 @@ def prepare_reference(
 
 
 def reference_from_inputs(
-    query,
-    key,
-    value,
-    sparse_indices,
-    scale_value,
-    *,
-    promote=False,
-    testcase_name=None,
+    query, key, value, sparse_indices, scale_value, *, promote=False, testcase_name=None,
     **kwargs,
-):
+):  # fmt: skip
     """Address final API tensors once and pass each visible row to the operator's pytest golden."""
     if promote:
         if query.device.type != "cpu":

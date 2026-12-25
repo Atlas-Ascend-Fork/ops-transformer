@@ -75,16 +75,9 @@ class SparseFlashAttentionInputAdapter:
 
     @staticmethod
     def validate_api_attributes(
-        params,
-        scale_value,
-        sparse_block_size,
-        layout_query,
-        layout_kv,
-        sparse_mode,
-        attention_mode,
-        return_softmax_lse,
-        rope_head_dim,
-    ):
+        params, scale_value, sparse_block_size, layout_query, layout_kv, sparse_mode,
+        attention_mode, return_softmax_lse, rope_head_dim,
+    ):  # fmt: skip
         expected = {
             "scalevalue": scale_value,
             "sparse_blocksize": sparse_block_size,
@@ -107,29 +100,12 @@ class SparseFlashAttentionInputAdapter:
             )
 
     def generate(
-        self,
-        query,
-        key,
-        value,
-        sparse_indices,
-        scale_value,
-        *,
-        block_table=None,
-        actual_seq_lengths_query=None,
-        actual_seq_lengths_kv=None,
-        query_rope=None,
-        key_rope=None,
-        sinks=None,
-        sparse_block_size=1,
-        layout_query="BSND",
-        layout_kv="BSND",
-        sparse_mode=3,
-        attention_mode=0,
-        return_softmax_lse=False,
-        testcase_name=None,
-        input_ranges=None,
-        **kwargs,
-    ):
+        self, query, key, value, sparse_indices, scale_value, *, block_table=None,
+        actual_seq_lengths_query=None, actual_seq_lengths_kv=None, query_rope=None,
+        key_rope=None, sinks=None, sparse_block_size=1, layout_query="BSND",
+        layout_kv="BSND", sparse_mode=3, attention_mode=0, return_softmax_lse=False,
+        testcase_name=None, input_ranges=None, **kwargs,
+    ):  # fmt: skip
         """Generate final API tensors and the CPU golden through pytest."""
         del input_ranges
         golden_module = self.golden_module()
@@ -149,6 +125,9 @@ class SparseFlashAttentionInputAdapter:
             return_softmax_lse,
             int(kwargs["rope_head_dim"]),
         )
+        # Only the final API inputs distinguish omitted RoPE from a zero-width tensor.
+        if golden_module.is_packed_wo_rope(query, query_rope, key_rope):
+            params["packed_wo_rope"] = True
         # TTK seeds Python per case. Pytest also uses the CPU torch RNG for
         # RoPE and sinks, then for sparse indices and pages inside compute_cpu.
         with torch.random.fork_rng(devices=[]):
@@ -250,28 +229,12 @@ def expect_error(kwargs):
 
 
 def generate_sfa_inputs(
-    query,
-    key,
-    value,
-    sparse_indices,
-    scale_value,
-    *,
-    block_table=None,
-    actual_seq_lengths_query=None,
-    actual_seq_lengths_kv=None,
-    query_rope=None,
-    key_rope=None,
-    sinks=None,
-    sparse_block_size=1,
-    layout_query="BSND",
-    layout_kv="BSND",
-    sparse_mode=3,
-    attention_mode=0,
-    return_softmax_lse=False,
-    testcase_name=None,
-    input_ranges=None,
-    **kwargs,
-):
+    query, key, value, sparse_indices, scale_value, *, block_table=None,
+    actual_seq_lengths_query=None, actual_seq_lengths_kv=None, query_rope=None,
+    key_rope=None, sinks=None, sparse_block_size=1, layout_query="BSND",
+    layout_kv="BSND", sparse_mode=3, attention_mode=0, return_softmax_lse=False,
+    testcase_name=None, input_ranges=None, **kwargs,
+):  # fmt: skip
     if expect_error(kwargs):
         return None
     return INPUT_ADAPTER.generate(
@@ -355,31 +318,13 @@ def generate_sfa_inputs_aclnn_v2(
 
 
 def generate_sfa_inputs_aclnn(
-    query,
-    key,
-    value,
-    sparseIndices,
-    blockTable=None,
-    actualSeqLengthsQuery=None,
-    actualSeqLengthsKv=None,
-    queryRope=None,
-    keyRope=None,
-    scaleValue=None,
-    sparseBlockSizeOptional=None,
-    layoutQueryOptional=None,
-    layoutKvOptional=None,
-    sparseMode=None,
-    preTokens=None,
-    nextTokens=None,
-    attentionMode=None,
-    returnSoftmaxLse=False,
-    attentionOut=None,
-    softmaxMax=None,
-    softmaxSum=None,
-    testcase_name=None,
-    input_ranges=None,
-    **kwargs,
-):
+    query, key, value, sparseIndices, blockTable=None, actualSeqLengthsQuery=None,
+    actualSeqLengthsKv=None, queryRope=None, keyRope=None, scaleValue=None,
+    sparseBlockSizeOptional=None, layoutQueryOptional=None, layoutKvOptional=None,
+    sparseMode=None, preTokens=None, nextTokens=None, attentionMode=None,
+    returnSoftmaxLse=False, attentionOut=None, softmaxMax=None, softmaxSum=None,
+    testcase_name=None, input_ranges=None, **kwargs,
+):  # fmt: skip
     # V1（aclnnSparseFlashAttention）无 sinks：9 个输入 tensor → 9 个 others → 3 个输出 tensor。
     if expect_error(kwargs):
         return None

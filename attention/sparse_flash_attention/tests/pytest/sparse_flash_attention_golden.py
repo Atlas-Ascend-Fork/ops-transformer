@@ -202,6 +202,9 @@ def preprocessing(fa_param):
     fa_param["k_tensor_old"] = _clone(fa_param["k_tensor"])
     fa_param["k_shape_old"] = copy.deepcopy(fa_param["k_shape"])
 
+    if fa_param["packed_wo_rope"]:
+        return fa_param
+
     q_new_tensor, q_new_shape = concat_tensor(
         fa_param["q_tensor"],
         fa_param["q_shape"],
@@ -234,8 +237,8 @@ def preprocessing(fa_param):
 
 
 def _n_trans_shape_to_bnsd(
-    tensor, shape, layout, headnums=None, act_seq=None, tensor_name=None
-):
+    tensor, shape, layout, headnums=None, act_seq=None, tensor_name=None,
+):  # fmt: skip
     t = tensor
 
     if layout in ["BSH", "BSH_NBSD"]:
@@ -373,6 +376,10 @@ def get_param_fus(input_tensor_dict, params):
     fa_param["v_shape"] = fa_param["k_shape"]
     fa_param["v_dtype"] = fa_param["k_dtype"]
     fa_param["v_tensor"] = fa_param["k_tensor"]
+    fa_param["packed_wo_rope"] = params.get("packed_wo_rope", False)
+    if fa_param["packed_wo_rope"]:
+        fa_param["v_tensor"] = fa_param["k_tensor"][..., :512]
+        fa_param["v_shape"] = list(fa_param["v_tensor"].shape)
 
     fa_param["sparse_indices_shape"] = params["shape_input"]["sparse_indices"]
     fa_param["sparse_indices_dtype"] = trans_input_dtype(
@@ -436,14 +443,9 @@ def get_param_fus(input_tensor_dict, params):
 
 
 def generate_input_tensors(params):
-    tensor_keys = [
-        "query",
-        "key",
-        "sparse_indices",
-        "block_table",
-        "query_rope",
-        "key_rope",
-    ]
+    tensor_keys = ["query", "key", "sparse_indices", "block_table"]
+    if not params.get("packed_wo_rope", False):
+        tensor_keys.extend(("query_rope", "key_rope"))
     raw = {}
     for key in tensor_keys:
         raw[key] = generate_tensor_data.gen_tensor_data(params, key)
@@ -458,8 +460,8 @@ def generate_input_tensors(params):
         "value": raw["key"],
         "sparse_indices": raw["sparse_indices"],
         "block_table": raw["block_table"],
-        "query_rope": raw["query_rope"],
-        "key_rope": raw["key_rope"],
+        "query_rope": raw.get("query_rope"),
+        "key_rope": raw.get("key_rope"),
         "sinks": sinks,
         "scale_value": params["scalevalue"],
         "sparse_block_size": params["sparse_blocksize"],
@@ -600,8 +602,8 @@ def _prepare_fa_param(input_tensor_dict, params):
 
 
 def _generate_sparse_indices(
-    input_tensor_dict, fa_param, params, out_shape, layoutQuery
-):
+    input_tensor_dict, fa_param, params, out_shape, layoutQuery,
+):  # fmt: skip
     sparse_indices_bnsd_shape = fa_param["sparse_indices_bnsd_shape"]
     sparse_indices_tensor = torch.full(sparse_indices_bnsd_shape, -1, dtype=torch.int32)
 
@@ -647,8 +649,8 @@ def _generate_sparse_indices(
 
 
 def _generate_block_table_and_cache(
-    input_tensor_dict, fa_param, params, actualSeqLengths_kv, out_shape
-):
+    input_tensor_dict, fa_param, params, actualSeqLengths_kv, out_shape,
+):  # fmt: skip
     if fa_param["pa_flag"]:
         blockSize = fa_param["blocksize"]
         blockTableShape = fa_param["bt_shape"]
@@ -746,18 +748,9 @@ def compute_golden(input_tensor_dict, params, return_bench=False, *, promote=Fal
 
 
 def gatherKV(
-    k_tensor,
-    v_tensor,
-    sparse_indices_Indices,
-    sparse_blocksize,
-    sparse_blockcount,
-    batch,
-    n2Idx,
-    s1Idx,
-    curr_actualSeq,
-    curr_actualSeq_q,
-    sparse_mode,
-):
+    k_tensor, v_tensor, sparse_indices_Indices, sparse_blocksize, sparse_blockcount, batch,
+    n2Idx, s1Idx, curr_actualSeq, curr_actualSeq_q, sparse_mode,
+):  # fmt: skip
     s2_sparse = list()
     if sparse_mode == 0:
         threshold = curr_actualSeq
@@ -962,17 +955,8 @@ def _retry_overflow_dots(q, k, q_dtype, arch, original_dots):
 
 
 def compute_golden_row(
-    q,
-    k,
-    v,
-    scale,
-    sink,
-    q_dtype,
-    *,
-    promote=False,
-    quantize_exp=True,
-    reference_arch="",
-):
+    q, k, v, scale, sink, q_dtype, *, promote=False, quantize_exp=True, reference_arch="",
+):  # fmt: skip
     """Score the selected KV tokens for one query and its group of heads."""
     if promote:
         dots = torch.stack([torch.linalg.vecdot(k, head) for head in q])
@@ -1032,8 +1016,8 @@ def _t_increattention_bnsd(fa_param, quantize_exp=True, *, promote=False):
     arch = "" if promote else softmax_reference_arch()
 
     def set_softmax_lse(
-        batch_idx, n2_idx, s1_idx, q_last_prefill, max_value, sum_value
-    ):
+        batch_idx, n2_idx, s1_idx, q_last_prefill, max_value, sum_value,
+    ):  # fmt: skip
         if not fa_param["return_softmax_lse"]:
             return
         if fa_param["layout_query"] == "BSND":
@@ -1105,8 +1089,8 @@ def _t_increattention_bnsd(fa_param, quantize_exp=True, *, promote=False):
 
 
 def tensor_to_pa(
-    tensor, block_table, blockTableShape, B, blockNum, blockSize, N, D, tensor_dtype
-):
+    tensor, block_table, blockTableShape, B, blockNum, blockSize, N, D, tensor_dtype,
+):  # fmt: skip
     tensor_cache = torch.zeros([blockNum, blockSize, N, D], dtype=tensor_dtype)
     if tensor.shape[1] != blockTableShape[1] * blockSize:
         tensor_old = tensor
@@ -1152,18 +1136,10 @@ def kv_pa_preprocessing(input_tensor_dict, fa_param, params):
     k_dtype = _k_dtype_map.get(k_dtype_str)
 
     D = fa_param["k_shape_old"][-1]
-    rope_head_dim = fa_param["k_rope_shape"][-1]
 
     B = len(fa_param["actualSeqLengths_kv"])
 
     k_tensor_bsnd = fa_param["_raw_key"].contiguous()
-    k_rope_tensor_bsnd = fa_param["_raw_key_rope"].contiguous()
-    k_rope_bsnd = (
-        fa_param["_raw_key_rope"]
-        if fa_param.get("_raw_key_rope") is not None
-        else fa_param["k_rope_tensor"]
-    )
-    k_rope_bsnd = k_rope_bsnd.contiguous()
     blockTableShape = fa_param["bt_shape"]
     k_cache_base = tensor_to_pa(
         k_tensor_bsnd,
@@ -1176,25 +1152,11 @@ def kv_pa_preprocessing(input_tensor_dict, fa_param, params):
         D,
         k_dtype,
     )
-    k_cache_rope = tensor_to_pa(
-        k_rope_tensor_bsnd,
-        block_table,
-        blockTableShape,
-        B,
-        params["block_num"],
-        blockSize,
-        N,
-        rope_head_dim,
-        k_dtype,
-    )
-
     input_tensor_dict["key_cache"] = k_cache_base
     input_tensor_dict["value_cache"] = k_cache_base
-    input_tensor_dict["key_rope_cache"] = k_cache_rope
 
     # kv_cache 0轴非连续；key/value 与 key_rope 可分别指定页间距增量
     key_stride = params.get("key_stride", 0)
-    key_rope_stride = params.get("key_rope_stride", 0)
     block_num = params["block_num"]
     if key_stride != 0:
         blocksize_with_stride = blockSize + key_stride
@@ -1209,6 +1171,25 @@ def kv_pa_preprocessing(input_tensor_dict, fa_param, params):
         input_tensor_dict["key_cache"] = base_kv_nc
         input_tensor_dict["value_cache"] = base_kv_nc
 
+    if fa_param["packed_wo_rope"]:
+        input_tensor_dict["key_rope_cache"] = None
+        return
+
+    rope_head_dim = fa_param["k_rope_shape"][-1]
+    k_rope_tensor_bsnd = fa_param["_raw_key_rope"].contiguous()
+    k_cache_rope = tensor_to_pa(
+        k_rope_tensor_bsnd,
+        block_table,
+        blockTableShape,
+        B,
+        params["block_num"],
+        blockSize,
+        N,
+        rope_head_dim,
+        k_dtype,
+    )
+    input_tensor_dict["key_rope_cache"] = k_cache_rope
+    key_rope_stride = params.get("key_rope_stride", 0)
     if key_rope_stride != 0:
         blocksize_with_stride_rope = blockSize + key_rope_stride
         blockFusion_rope = torch.zeros(
