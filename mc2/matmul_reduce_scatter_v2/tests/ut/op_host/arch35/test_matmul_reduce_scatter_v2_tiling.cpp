@@ -13,17 +13,10 @@
 #include <gtest/gtest.h>
 #include "../matmul_reduce_scatter_v2_host_ut_param.h"
 #include "mc2_tiling_case_executor.h"
-// 通信算法表与选择器符号(GetTopoFlags/SelectAlgoName/CalcCommDataBytes等)对 UT executable 不可见
-// (arch35 源码按 SoC 条件编入), 同 hccl_utils 通过 #include 编入本 TU;
-// 选择器在本 TU 改名为 MRS UT 专用符号: 本 TU 不依赖其他算子(如 all_gather_matmul_v2)的 UT TU 在链接期提供符号
-// (PR_UT 仅编入 PR 涉及算子), 同时避免全量 UT 下与编入同一选择器源文件的其他算子 UT TU 重复定义
-#define Mc2CommAlgoSelector Mc2MrsV2UtCommAlgoSelector
-#define CalcCommDataBytes Mc2MrsV2UtCalcCommDataBytes
+// 通信算法表符号对 UT executable 不可见(arch35 源码按 SoC 条件编入), 同 hccl_utils 通过 #include 编入本 TU;
+// 选择器符号由本算子 host UT cmake 导出
 #include "mc2_tiling_utils.h"
-#include "../../../../../common/utils/mc2_comm_algo_selector.cpp"
 #include "../../../../op_host/op_tiling/arch35/reduce_scatter_comm_algo_table.cpp"
-#undef Mc2CommAlgoSelector
-#undef CalcCommDataBytes
 
 namespace matmul_reduce_scatter_v2_ut {
 

@@ -10,4 +10,8 @@
 
 if(UT_TEST_ALL OR OP_HOST_UT)
     add_modules_ut_sources(UT_NAME ${OP_TILING_MODULE_NAME} MODE PRIVATE DIR ${CMAKE_CURRENT_SOURCE_DIR})
+    if("arch35" IN_LIST ARCH_DIRECTORY)
+        set_property(GLOBAL APPEND PROPERTY MC2_HOST_UT_VISIBLE_SRCS
+            ${OPS_TRANSFORMER_DIR}/mc2/common/utils/mc2_comm_algo_selector.cpp)
+    endif()
 endif()

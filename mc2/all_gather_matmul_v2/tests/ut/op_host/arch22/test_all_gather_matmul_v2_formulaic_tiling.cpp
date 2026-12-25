@@ -11,11 +11,11 @@
 #include <gtest/gtest.h>
 #include "graph/types.h"
 
-// formulaic 路径在 arch35 被 GetTilingResult override 绕过，且符号对 executable 不可见；
-// 将依赖 TU 编入本用例对象以直接驱动 AllGatherPlusMMV2（与 op_kernel UT include .cpp 惯例一致）。
-#include "../../../../../common/op_host/op_tiling/hccl_performance.cpp"
-#include "../../../../../common/op_host/op_tiling/matmul_performance.cpp"
-#include "../../../../../common/op_host/op_tiling/hccl_formulaic_tiling.cpp"
+// formulaic 路径在 arch35 被 GetTilingResult override 绕过。
+// common host 符号由本算子 host UT cmake 导出；算子自身 formulaic 符号仍编入本 TU。
+#include "hccl_performance.h"
+#include "matmul_performance.h"
+#include "op_host/op_tiling/hccl_formulaic_tiling.h"
 #include "../../../../op_host/op_tiling/all_gather_matmul_v2_formulaic_tiling.cpp"
 
 namespace {

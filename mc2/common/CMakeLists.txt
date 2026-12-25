@@ -47,6 +47,15 @@ if (BUILD_OPEN_PROJECT)
     if(OPTILING_SRCS)
         add_tiling_modules()
         target_sources(${OPHOST_NAME}_tiling_obj PRIVATE ${OPTILING_SRCS})
+        if(UT_TEST_ALL OR OP_HOST_UT)
+            get_property(MC2_HOST_UT_VISIBLE_SRCS GLOBAL PROPERTY MC2_HOST_UT_VISIBLE_SRCS)
+            if(MC2_HOST_UT_VISIBLE_SRCS)
+                list(REMOVE_DUPLICATES MC2_HOST_UT_VISIBLE_SRCS)
+                set_property(SOURCE ${MC2_HOST_UT_VISIBLE_SRCS}
+                    TARGET_DIRECTORY ${OPHOST_NAME}_tiling_obj
+                    APPEND PROPERTY COMPILE_OPTIONS -fvisibility=default)
+            endif()
+        endif()
     endif()
     if(NOT ENABLE_BUILT_IN)
         set(MC2_INFER_SRCS

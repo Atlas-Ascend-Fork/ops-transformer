@@ -20,9 +20,9 @@
 #include "op_tiling_parse_context_builder.h"
 #include "base/registry/op_impl_space_registry_v2.h"
 
-// 960dt 通信拟合符号对 UT executable 不可见，与 formulaic UT 相同通过 #include 编入本 TU。
-#include "../../../../../common/op_host/op_tiling/hccl_performance.cpp"
-#include "../../../../../common/op_host/op_tiling/hccl_performance_arch35.cpp"
+// 960dt 通信拟合声明来自头文件，实现由本算子 host UT cmake 导出。
+#include "hccl_performance.h"
+#include "op_host/op_tiling/hccl_performance_arch35.h"
 
 namespace MatmulAllReduceUT {
 

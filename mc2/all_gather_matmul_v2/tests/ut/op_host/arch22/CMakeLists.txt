@@ -10,6 +10,13 @@
 
 if(UT_TEST_ALL OR OP_HOST_UT)
     add_modules_ut_sources(UT_NAME ${OP_TILING_MODULE_NAME} MODE PRIVATE DIR ${CMAKE_CURRENT_SOURCE_DIR})
+    if("arch22" IN_LIST ARCH_DIRECTORY)
+        set_property(GLOBAL APPEND PROPERTY MC2_HOST_UT_VISIBLE_SRCS
+            ${OPS_TRANSFORMER_DIR}/mc2/common/op_host/op_tiling/hccl_formulaic_tiling.cpp
+            ${OPS_TRANSFORMER_DIR}/mc2/common/op_host/op_tiling/hccl_performance.cpp
+            ${OPS_TRANSFORMER_DIR}/mc2/common/op_host/op_tiling/matmul_formulaic_tiling.cpp
+            ${OPS_TRANSFORMER_DIR}/mc2/common/op_host/op_tiling/matmul_performance.cpp)
+    endif()
 endif()
 
 if((UT_TEST_ALL OR OP_HOST_UT) AND TARGET ${OP_TILING_MODULE_NAME}_cases_obj)
