@@ -85,11 +85,6 @@ private:
     // candidate 新增向量 op 的 64 元素分块封装 (本版本 Level-2 count > 64 的 vmax 等指令会触发 aicore 异常)
     __aicore__ inline void VecMaxPair(const LocalTensor<float>& dst, const LocalTensor<float>& src0,
                                       const LocalTensor<float>& src1, int32_t n);
-    __aicore__ inline void VecMinPair(const LocalTensor<float>& dst, const LocalTensor<float>& src0,
-                                      const LocalTensor<float>& src1, int32_t n);
-    __aicore__ inline void VecAbs(const LocalTensor<float>& dst, const LocalTensor<float>& src, int32_t n);
-    __aicore__ inline void VecMinsScalar(const LocalTensor<float>& dst, const LocalTensor<float>& src, float v,
-                                         int32_t n);
     __aicore__ inline void VecMaxsScalar(const LocalTensor<float>& dst, const LocalTensor<float>& src, float v,
                                          int32_t n);
     __aicore__ inline void VecSubPair(const LocalTensor<float>& dst, const LocalTensor<float>& src0,
@@ -343,36 +338,6 @@ __aicore__ inline void QLIV2Vector<QLIV2T>::VecMaxPair(const LocalTensor<float>&
 }
 
 template <typename QLIV2T>
-__aicore__ inline void QLIV2Vector<QLIV2T>::VecMinPair(const LocalTensor<float>& dst, const LocalTensor<float>& src0,
-                                                       const LocalTensor<float>& src1, int32_t n)
-{
-    for (int32_t off = 0; off < n; off += 64) {
-        Min(dst[off], src0[off], src1[off], 64);
-    }
-    PipeBarrier<PIPE_V>();
-}
-
-template <typename QLIV2T>
-__aicore__ inline void QLIV2Vector<QLIV2T>::VecAbs(const LocalTensor<float>& dst, const LocalTensor<float>& src,
-                                                   int32_t n)
-{
-    for (int32_t off = 0; off < n; off += 64) {
-        Abs(dst[off], src[off], 64);
-    }
-    PipeBarrier<PIPE_V>();
-}
-
-template <typename QLIV2T>
-__aicore__ inline void QLIV2Vector<QLIV2T>::VecMinsScalar(const LocalTensor<float>& dst, const LocalTensor<float>& src,
-                                                          float v, int32_t n)
-{
-    for (int32_t off = 0; off < n; off += 64) {
-        Mins(dst[off], src[off], v, 64);
-    }
-    PipeBarrier<PIPE_V>();
-}
-
-template <typename QLIV2T>
 __aicore__ inline void QLIV2Vector<QLIV2T>::VecMaxsScalar(const LocalTensor<float>& dst, const LocalTensor<float>& src,
                                                           float v, int32_t n)
 {
@@ -430,7 +395,7 @@ __aicore__ inline int32_t QLIV2Vector<QLIV2T>::CountGE(const LocalTensor<float>&
 }
 
 // consumer (use_candidate): 加载/排序候选行 (每行首个S2分片), 判定 tile 内块归属,
-// 产出 position 级 isOut (fp32 0/1, 1=候选外) 与其 int32 形式
+// 产出 position 级 fp32 isOut (0=命中, 1=候选外)
 template <typename QLIV2T>
 __aicore__ inline void QLIV2Vector<QLIV2T>::BuildCandidateMask(const QLIV2Common::RunInfo& info, int32_t cuS1Idx,
                                                                int32_t cuBaseS2Idx, int32_t innerS1Idx)
@@ -444,7 +409,7 @@ __aicore__ inline void QLIV2Vector<QLIV2T>::BuildCandidateMask(const QLIV2Common
     LocalTensor<float> tmp = tmpBuf_.Get<float>();
     LocalTensor<float> candPairs = candBuf_.Get<float>()[innerS1Idx * candBlocks * 2];
     if (info.isFirstS2InnerLoop) {
-        // 加载候选行到 tmp 尾部, 转 fp32 后与有序索引组成 [values | idx] 对并降序排序
+        // 加载候选行 int32 块号到 tmp 尾部, 保留原始整数 payload 组成 [fp32_key | int32_id] 对并降序排序
         LocalTensor<int32_t> candInt = tmp[12288].template ReinterpretCast<int32_t>();
         AscendC::DataCopyExtParams copyInParams;
         copyInParams.blockCount = 1;
@@ -459,44 +424,54 @@ __aicore__ inline void QLIV2Vector<QLIV2T>::BuildCandidateMask(const QLIV2Common
                              copyInParams, padParams);
         SetWaitFlag<HardEvent::MTE2_V>(HardEvent::MTE2_V);
         PipeBarrier<PIPE_V>();
+        // payload 保存原始 int32 块号, 避免块号超过 fp32 24-bit 精确整数上限 (2^24) 后转回整数丢精度
         Cast(candPairs, candInt, RoundMode::CAST_NONE, candBlocks);
         PipeBarrier<PIPE_V>();
-        DataCopy(candPairs[candBlocks].template ReinterpretCast<int32_t>(), globalTopkIndice_, candBlocks);
+        DataCopy(candPairs[candBlocks].template ReinterpretCast<int32_t>(), candInt, candBlocks);
         PipeBarrier<PIPE_V>();
         LocalTensor<float> candSortTmp = tmp[4096];
         QLIV2ServiceVec::SortAll(candPairs, candSortTmp, candBlocks);
         PipeBarrier<PIPE_V>();
-        // V->S 围栏: 排序结果对后续标量 GetValue (CountGE 二分) 可见
+        // V->S 围栏: 排序结果对后续标量 GetValue (CountGE 二分与整数 payload 读取) 可见
         // (PipeBarrier<PIPE_V> 不足以保证标量读到 V 写数据; 参照 CANN topk_v200 的 SetFlag/WaitFlag<V_S> 模式)
         SetWaitFlag<HardEvent::V_S>(HardEvent::V_S);
     }
-    // 候选与 tile 块号 [tileBlockBase, tileBlockBase+tileBlkNum) 的最小距离, 0 即命中
+    // 候选与 tile 块号 [tileBlockBase, tileBlockBase+tileBlkNum) 命中掩码 (0 即命中, 1 即候选外)
     // (candBuf 按行分区, R6: 同核行间覆盖已修复)
     LocalTensor<float> candPairs2 = candBuf_.Get<float>()[innerS1Idx * candBlocks * 2];
-    int32_t lo = CountGE(candPairs2, candBlocks, static_cast<float>(tileBlockBase));
-    int32_t hi = CountGE(candPairs2, candBlocks, static_cast<float>(tileBlockBase + tileBlkNum));
-    LocalTensor<float> blkIdxF = tmp[4096]; // [tileBlkNum]
-    LocalTensor<float> acc = tmp[4352];     // [tileBlkNum]
-    LocalTensor<float> diff = tmp[4608];    // [tileBlkNum]
-    Cast(blkIdxF, globalTopkIndice_, RoundMode::CAST_NONE, tileBlkNum);
+    // 当块号超过 fp32 精确整数上限 2^24 时, 将 fp32 粗筛区间向两侧放宽 256 (>= max |int32->float| 舍入误差 128),
+    // 确保跨边界舍入的候选必落入 [hi, lo), 再按原始 int32 payload 精确判定与寻址
+    constexpr int64_t kFp32ExactIntLimit = 16777216;
+    constexpr int64_t kFp32SearchMargin = 256;
+    int64_t tileBaseI = static_cast<int64_t>(tileBlockBase);
+    int64_t tileEndI = tileBaseI + static_cast<int64_t>(tileBlkNum);
+    int64_t loSearchI = (tileBaseI > kFp32ExactIntLimit) ? (tileBaseI - kFp32SearchMargin) : tileBaseI;
+    int64_t hiSearchI = (tileEndI > kFp32ExactIntLimit) ? (tileEndI + kFp32SearchMargin) : tileEndI;
+    int32_t lo = CountGE(candPairs2, candBlocks, static_cast<float>(loSearchI));
+    int32_t hi = CountGE(candPairs2, candBlocks, static_cast<float>(hiSearchI));
+    LocalTensor<float> blockMask = tmp[4096]; // [tileBlkNum]
+    Duplicate(blockMask, 1.0f, tileBlkNum);
     PipeBarrier<PIPE_V>();
-    Adds(blkIdxF, blkIdxF, static_cast<float>(tileBlockBase), tileBlkNum);
-    PipeBarrier<PIPE_V>();
-    Duplicate(acc.ReinterpretCast<int32_t>(), QLIV2ServiceVec::POS_INF_F32, tileBlkNum);
-    PipeBarrier<PIPE_V>();
-    // 降序排序下: 值 >= base+tileBlkNum 占 [0, hi), 落在 tile 内的候选占 [hi, lo), < base (含 -1 pad) 占 [lo, ...)
-    for (int32_t j = hi; j < lo; j++) {
-        float v = candPairs2.GetValue(2 * j);
-        Adds(diff, blkIdxF, -v, tileBlkNum);
-        PipeBarrier<PIPE_V>();
-        VecAbs(diff, diff, tileBlkNum);
-        VecMinPair(acc, acc, diff, tileBlkNum);
+    // 降序排序下: >= hiSearch 的候选占 [0, hi), 当前 tile 候选超集占 [hi, lo), < loSearch (含 -1 pad) 占 [lo, ...)
+    if (hi < lo) {
+        // 显式 V->S 同步: 确保 Duplicate 初始化完成后再由标量写入候选块掩码
+        SetWaitFlag<HardEvent::V_S>(HardEvent::V_S);
+        LocalTensor<int32_t> candPairIdx = candPairs2.template ReinterpretCast<int32_t>();
+        for (int32_t j = hi; j < lo; j++) {
+            int32_t candBlk = candPairIdx.GetValue(2 * j + 1);
+            if (candBlk >= tileBlockBase) {
+                int32_t blkOffset = candBlk - tileBlockBase;
+                if (blkOffset < tileBlkNum) {
+                    blockMask.SetValue(blkOffset, 0.0f);
+                }
+            }
+        }
+        // 显式 S->V 同步: 确保标量写入对后续 Brcb 向量广播可见
+        SetWaitFlag<HardEvent::S_V>(HardEvent::S_V);
     }
-    // 距离 0 → 候选块; Brcb 展开到位置级; 距离 clamp 到 1 得 isOut (0/1)
+    // 0 -> 候选块, 1 -> 候选外; Brcb 按每块 8 位置广播展开为 0/1 掩码
     LocalTensor<float> posDist = tmp[12288]; // candInt 已释放, 可复用
-    Brcb(posDist, acc, tileBlkNum / 8, {1, 8});
-    PipeBarrier<PIPE_V>();
-    VecMinsScalar(posDist, posDist, 1.0f, s2BaseSize_);
+    Brcb(posDist, blockMask, tileBlkNum / 8, {1, 8});
     PipeBarrier<PIPE_V>();
     candIsOut_ = posDist;
     // R11 (leak 语义, §1.6): isOut 仅用于分数降级 (pen 链), 索引保留真实位置号 —
@@ -649,7 +624,7 @@ __aicore__ inline void QLIV2Vector<QLIV2T>::ProcessVec1(const QLIV2Common::RunIn
             // 恢复无条件 BuildCandidateMask+pen 链 (正确性优先)。
             BuildCandidateMask(info, cuS1Idx, cuBaseS2Idx, innerS1Idx);
             PipeBarrier<PIPE_V>();
-            LocalTensor<float> pen = tmpBuf_.Get<float>()[4096]; // blkIdxF/acc/d 已释放, 复用
+            LocalTensor<float> pen = tmpBuf_.Get<float>()[4096]; // blockMask 已释放, 复用
             Sub(pen, candNegHuge_, mmInUb, cuS2Len);
             PipeBarrier<PIPE_V>();
             Mul(pen, pen, candIsOut_, cuS2Len);
@@ -680,8 +655,12 @@ __aicore__ inline void QLIV2Vector<QLIV2T>::ProcessVec1(const QLIV2Common::RunIn
             LocalTensor<float> tmpSortBuf = sortBuff[2 * cuS2LenVecAlign];
             QLIV2ServiceVec::SortAll(sortBuff, tmpSortBuf, cuS2LenVecAlign);
             PipeBarrier<PIPE_V>();
-            QLIV2ServiceVec::MergeSort(globalTopkUb_[innerS1Idx * topkPairWidth_], topkWidth_, sortBuff,
-                                       cuS2LenVecAlign, tmpSortBuf); // P3
+            // topk == 512 时保留全量 tile 排序, 仅将 MergeSort 的 src1 输入裁剪为 min(cuS2LenVecAlign, 512)
+            int32_t mergeSrcLen = (constInfo_.sparseCount == static_cast<uint64_t>(512)) ?
+                                      QLIV2Common::Min(cuS2LenVecAlign, static_cast<int32_t>(512)) :
+                                      cuS2LenVecAlign;
+            QLIV2ServiceVec::MergeSort(globalTopkUb_[innerS1Idx * topkPairWidth_], topkWidth_, sortBuff, mergeSrcLen,
+                                       tmpSortBuf); // P3
             PipeBarrier<PIPE_V>();
             bool isS2End = cuBaseS2Idx + s2BaseSize_ >= cuRealAcSeq;
             bool needCopyOutGm = blockS2StartIdx_ == 0 && isS2End;
