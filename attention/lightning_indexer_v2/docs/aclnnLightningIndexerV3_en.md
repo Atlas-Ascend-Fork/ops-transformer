@@ -470,7 +470,9 @@ aclnnStatus aclnnLightningIndexerV3(
 - <term>Atlas A3 products</term>, <term>Atlas A2 products</term>:
   - For BSND, `cuSeqlensQOptional` is optional. If omitted, each sample uses S1. Otherwise, pass 0 followed by the valid Q length of each sample, with each length at most S1.
   - The value range of topk currently supports only [1, 2048], as well as 3072, 4096, 5120, 6144, 7168, and 8192.
-  - When layoutKOptional is PA_BBND, sequsedKOptional must be passed in; when layoutKOptional is BSND or TND, sequsedKOptional can be passed optionally.
+  - The sequsedQOptional, outputIdxOffsetOptional, and maxSeqlenQ functions are currently not supported: passing in a non-empty sequsedQOptional is rejected by host-side validation, and passing in outputIdxOffsetOptional or maxSeqlenQ is not recommended.
+  - When layoutKOptional is PA_BBND, sequsedKOptional must be passed in. When layoutKOptional is BSND, sequsedKOptional is optional and, if passed in, participates in the valid K length computation. When layoutKOptional is TND, passing in sequsedKOptional is not supported; a non-empty value is rejected by host-side validation (TND scores by the difference of cu_seqlens_k and does not consume seqused_k).
+  - The two-level TopK candidate source mode is supported only on this product series: candidateTopkBlocks is enabled when a value other than -1 is passed. When enabled, topk only supports [1, 2048], returnValue is released (value domain {0,1}; when rv=1, sparseValues outputs the position-level topk true score, and the shape is the same as sparseIndices), and the actual candidateBlockIndices output tensor must be passed in (the shape is [B, S1, N2, candidateTopkBlocks] or [T1, N2, candidateTopkBlocks]).
   - candidateBlockIndices contains relative block indices in each sample’s compressed K sequence. Treat the indices as an unordered set.
 <!-- end id7 -->
 <!-- npu="950,960" id8 -->

@@ -431,7 +431,8 @@ aclnnStatus aclnnLightningIndexerV2(
   - When Q is TND, cuSeqlensQOptional must be passed in, and the cumulative length is used. The difference between adjacent values is the sample length.
   - When K is BSND, cuSeqlensKOptional is not passed in; sequsedKOptional is optional. If not passed in, S2 is used; if passed in, the valid K length of each sample is used.
   - When K is TND, cuSeqlensKOptional must be passed in, and the cumulative length is used. The difference between adjacent values is the sample length.
-  - When layoutKOptional is PA_BBND, sequsedKOptional must be passed in; when layoutKOptional is BSND or TND, sequsedKOptional is optional.
+  - The sequsedQOptional, outputIdxOffsetOptional, and maxSeqlenQ functions are currently not supported: passing in a non-empty sequsedQOptional is rejected by host-side validation, and passing in outputIdxOffsetOptional or maxSeqlenQ is not recommended.
+  - When layoutKOptional is PA_BBND, sequsedKOptional must be passed in. When layoutKOptional is BSND, sequsedKOptional is optional and, if passed in, participates in the valid K length computation. When layoutKOptional is TND, passing in sequsedKOptional is not supported; a non-empty value is rejected by host-side validation (TND scores by the difference of cu_seqlens_k and does not consume seqused_k).
 <!-- end id7 -->
 <!-- npu="950,960" id8 -->
 - <term>Ascend 950PR&950DT products</term>, <term>Ascend 960DT products</term>:

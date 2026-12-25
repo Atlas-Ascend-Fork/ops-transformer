@@ -450,6 +450,15 @@ ge::graphStatus SparseLIInfoParser::GetAndCheckOptionalInput()
                     OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(opName_, "cu_seqlens_k",
                                                              "When layout_k is TND, cu_seqlens_k must not be null"),
                     return ge::GRAPH_FAILED);
+        // arch22 kernel TND 按 cu_seqlens_k 差分（物理段长）打分选点，不消费 seqused_k；
+        // 非空一律拒绝，避免静默忽略导致逻辑填充区键参与 Top-K 竞争（issue #9707）。
+        // 口径与 seqused_q / output_idx_offset 等 arch22 不消费入参的 host 硬拒绝一致
+        OP_CHECK_IF(opParamInfo_.sequsedK.tensor != nullptr,
+                    OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(opName_, "seqused_k",
+                                                             "seqused_k is not supported when layout_k is TND "
+                                                             "(not consumed by arch22 kernel, passing it is silently "
+                                                             "ignored and would let padding keys enter top-k)"),
+                    return ge::GRAPH_FAILED);
     } else {
         // BSND: cu_seqlens_k 不传, seqused_k 可选
         OP_CHECK_IF(opParamInfo_.cuSeqlensK.tensor != nullptr,

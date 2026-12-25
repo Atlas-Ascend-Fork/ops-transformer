@@ -468,7 +468,9 @@ aclnnStatus aclnnLightningIndexerV3(
 - <term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>：
   - Q为BSND时，`cuSeqlensQOptional`可选。不传时各样本的有效Q长度为S1。传入时，首元素为0，后续元素为各样本的有效Q长度，每个长度不超过S1。
   - topk取值范围当前仅支持[1, 2048]，以及3072、4096、5120、6144、7168、8192。
-  - 当layoutKOptional为PA_BBND时，必须传入sequsedKOptional；当layoutKOptional为BSND或TND时，sequsedKOptional可选传入。
+  - 当前不支持sequsedQOptional、outputIdxOffsetOptional、maxSeqlenQ功能：sequsedQOptional非空传入会被host侧校验拒绝，outputIdxOffsetOptional、maxSeqlenQ不建议传入。
+  - 当layoutKOptional为PA_BBND时，必须传入sequsedKOptional；BSND时sequsedKOptional可选传入，传入则参与k有效长度计算；TND时不支持传入，非空会被host侧校验拒绝（TND按cu_seqlens_k差分打分，不消费seqused_k）。
+  - 两级TopK候选源（source）模式仅在本系列产品上支持开启：candidateTopkBlocks传入非-1即开启；开启时topk仅支持[1, 2048]、returnValue已放开（值域{0,1}，rv=1时sparseValues输出位置级topk真实分数，shape与sparseIndices相同），且必须传入实际的candidateBlockIndices输出tensor（shape为[B, S1, N2, candidateTopkBlocks]或[T1, N2, candidateTopkBlocks]）。
   - candidateBlockIndices为各样本压缩K空间中的相对块号，下游按集合使用，不依赖槽位顺序。
 <!-- end id7 -->
 <!-- npu="950,960" id8 -->

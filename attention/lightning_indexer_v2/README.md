@@ -239,11 +239,11 @@
   - <term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>：batch一致性：通过aclrtSetSysParamOpt()配置ACL_OPT_DETERMINISTIC为3来开启batch一致性，开启后可以满足计算结果和所在批次大小、位置无关。也可通过`torch_npu.npu.set_deterministic_level(3)`设置。
 - <term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>:
   - topk取值范围当前仅支持[1, 2048]，以及3072、4096、5120、6144、7168、8192。
-  - 当前不支持seqused_q、output_idx_offset、max_seqlen_q功能，不建议传入这些参数。
+  - 当前不支持seqused_q、output_idx_offset、max_seqlen_q功能：seqused_q非空传入会被host侧校验拒绝，output_idx_offset、max_seqlen_q不建议传入。
   - Q为BSND时，cu_seqlens_q可选；不传使用S1，传入格式为[0, 各样本有效Q长度…]，长度各自不超过S1。
   - Q为TND时，cu_seqlens_q必传，使用累计长度，相邻值之差为样本长度。
   - K为BSND时，cu_seqlens_k不传；seqused_k可选，不传使用S2，传入使用各样本有效K长度。
-  - K为TND时，cu_seqlens_k必传，使用累计长度，相邻值之差为样本长度。
+  - K为TND时，cu_seqlens_k必传，使用累计长度，相邻值之差为样本长度；seqused_k不支持传入，非空会被host侧校验拒绝（K有效长度由cu_seqlens_k差分决定，不消费seqused_k）。
   - 当传入的参数layout_k为PA_BBND时，必须传入seqused_k。
 - <term>Ascend 950PR&950DT系列产品</term>:
   - 当传入的参数layout_q为BSND时，不支持传入cu_seqlens_q；当layout_k为BSND或PA_BBND时，不支持传入cu_seqlens_k。

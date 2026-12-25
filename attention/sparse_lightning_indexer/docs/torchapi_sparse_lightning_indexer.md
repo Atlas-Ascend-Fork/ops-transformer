@@ -110,7 +110,7 @@ cann_ops_transformer.sparse_lightning_indexer(
 |  cu_seqlens_q  |  Tensor  |  可选  |  q有效长度前缀和，第一个元素固定为0。layout_q为TND时必传。shape为(b+1,)。  |   INT32   |  1  |
 |  cu_seqlens_k  |  Tensor  |  可选  |  k有效长度前缀和，第一个元素固定为0。layout_k为TND时必传、BSND时传入报错、PA_BBND时不传。shape为(b+1,)。  |   INT32   |  1  |
 |  seqused_q  |  Tensor  |  可选  |  接口对齐保留位，本算子（arch22）不支持传入，非None即被host侧校验拒绝，保持None即可。  |   INT32   |  -  |
-|  seqused_k  |  Tensor  |  可选  |  k每batch实际（压缩后）长度。layout_k为PA_BBND时必传；BSND/TND可选传入，传入则参与k有效长度计算（actS2Orig = seqused_k×cmp_ratio + cmp_residual_k）。shape为(b,)。  |   INT32   |  1  |
+|  seqused_k  |  Tensor  |  可选  |  k每batch实际（压缩后）长度。layout_k为PA_BBND时必传；BSND可选传入，传入则参与k有效长度计算（actS2Orig = seqused_k×cmp_ratio + cmp_residual_k）；TND下不支持传入，非None即被host侧校验拒绝（TND按cu_seqlens_k差分打分，不消费seqused_k）。shape为(b,)。  |   INT32   |  1  |
 |  cmp_residual_k  |  Tensor  |  可选  |  k压缩前token数量除以cmp_ratio的余数。host侧不校验shape/dtype（跨算子约束）。shape为(b,)。  |   INT32   |  1  |
 |  block_table  |  Tensor  |  可选  |  PageAttention中KV存储使用的block映射表。layout_k为PA_BBND时必传（dim0必须等于b），非PA时传入报错。shape为(b, max_block_num_per_seq)。  |   INT32   |  2  |
 |  output_idx_offset  |  Tensor  |  可选  |  接口对齐保留位，本算子（arch22）不支持传入，非None即被host侧校验拒绝（输出索引不加偏移），保持None即可。  |   INT32   |  -  |
@@ -143,7 +143,7 @@ cann_ops_transformer.sparse_lightning_indexer(
   （"Return_value only supports 0 or 1"）。
 - `candidate_block_length` 预留，仅 None 或 numel==0 的空 tensor（非空报错）。
 - `cmp_ratio` 由本算子 host 强校验 (0, 128] 且 2 的幂；上游 source 算子 host 仅校验 (0, 128]，两侧配置需保持一致。
-- `seqused_q` / `output_idx_offset` / `metadata` / `max_seqlen_q`≠-1 由 arch22 host 侧校验拒绝（保持缺省即可）。
+- `seqused_q` / `output_idx_offset` / `metadata` / `max_seqlen_q`≠-1 由 arch22 host 侧校验拒绝（保持缺省即可）；layout_k为TND时`seqused_k`非None同样被host侧校验拒绝。
 - 其余约束（layout 组合、PA block_table、N2=1、head_dim=128 等）同上游算子 `lightning_indexer`，
   详见 aclnn 文档 [aclnnSparseLightningIndexer.md](aclnnSparseLightningIndexer.md)。
 

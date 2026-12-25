@@ -35,8 +35,12 @@ from atk.tasks.post_process import ACCURACY_REGISTRY
 from atk.tasks.post_process.cv_fused_double_benchmark_compare import (
     CvFusedDoubleBenchmarkAccuracyCompare,
 )
+import ctypes
+
 from atk.tasks.api_execute import register
 from atk.tasks.api_execute.base_api import BaseApi
+from atk.tasks.api_execute.aclnn_base_api import AclnnBaseApi
+from atk.tasks.backends.lib_interface.acl_wrapper import TensorPtr
 
 logging = Logger().get_logger()
 
@@ -718,6 +722,155 @@ class FunctionLightningIndexerV2UnifiedApi(BaseApi):
             if isinstance(val, torch.Tensor) and val.is_npu:
                 val = val.cpu()
         return [idx, val]
+
+
+# ---------------------------------------------------------------------------
+# aclnn 两段式 pyaclnn 适配器（镜像 sparse_lightning_indexer 的 SLIAclnnApi 模式）
+# ---------------------------------------------------------------------------
+
+
+def _aclnn_to_npu_tensor(backend, tensor, device_id):
+    if tensor is None:
+        return None
+    dev = f"npu:{device_id}"
+    t = (
+        tensor
+        if (tensor.device.type == "npu" and tensor.device.index == device_id)
+        else tensor.to(dev)
+    )
+    result = backend.convert_input_data(t, name="tensor")
+    if isinstance(result, list):
+        result = result[0]
+    return result
+
+
+class _AclnnDeviceGuardMixin:
+    def _get_device_id(self):
+        device_id = 0
+        if hasattr(self.backend, "device_id") and self.backend.device_id is not None:
+            device_id = self.backend.device_id
+        elif getattr(self.task_result, "device_id", None) is not None:
+            device_id = self.task_result.device_id
+        return int(device_id)
+
+    def __call__(self):
+        device_id = self._get_device_id()
+        torch.npu.set_device(device_id)
+        super().__call__()
+        torch.npu.synchronize()
+
+    def after_call(self, output_packages):
+        outputs = []
+        for output_pack in output_packages:
+            if hasattr(output_pack, "pytensor"):
+                outputs.append(output_pack.pytensor)
+        return outputs
+
+
+@register("aclnn_lightning_indexer_v2")
+class LIV2AclnnApi(_AclnnDeviceGuardMixin, AclnnBaseApi):
+    """aclnnLightningIndexerV2 两段式 pyaclnn 适配器。
+
+    签名与仓 op_api/include/aclnnop/aclnn_lightning_indexer_v2.h 逐位一致：
+    11 输入 tensor + 2 int64 + 2 char* + 3 int64 + 2 输出 tensor + ws/executor；
+    metadataOptional 与 function 路径同源（metadata torch op 产出后下发）。
+    """
+
+    @classmethod
+    def get_cpp_func_signature_type(cls):
+        return (
+            "aclnnStatus aclnnLightningIndexerV2GetWorkspaceSize("
+            "const aclTensor* q, const aclTensor* k, const aclTensor* w, "
+            "const aclTensor* cuSeqlensQOptional, const aclTensor* cuSeqlensKOptional, "
+            "const aclTensor* sequsedQOptional, const aclTensor* sequsedKOptional, "
+            "const aclTensor* cmpResidualKOptional, const aclTensor* blockTableOptional, "
+            "const aclTensor* outputIdxOffsetOptional, const aclTensor* metadataOptional, "
+            "int64_t topk, int64_t maxSeqlenQ, char* layoutQOptional, char* layoutKOptional, "
+            "int64_t maskMode, int64_t cmpRatio, int64_t returnValue, "
+            "const aclTensor* sparseIndicesOut, const aclTensor* sparseValuesOut, "
+            "uint64_t* workspaceSize, aclOpExecutor** executor)"
+        )
+
+    def init_by_input_data(self, input_data: InputDataset):
+        device_id = self._get_device_id()
+        torch.npu.set_device(device_id)
+        torch.npu.synchronize()
+        kw = dict(input_data.kwargs) if input_data.kwargs else {}
+        kw, q_lens, k_lens = _prepare_inputs(kw)
+        topk = int(kw.get("topk", 128))
+        layout_q = str(kw.get("layout_q", "BSND"))
+        layout_k = str(kw.get("layout_k", "BSND"))
+        mask_mode = int(kw.get("mask_mode", 0))
+        cmp_ratio = int(kw.get("cmp_ratio", 1))
+        return_value = int(kw.get("return_value", 0))
+
+        # metadata 与 function 路径同源：先调 metadata torch op 产出再下发
+        from cann_ops_transformer.ops import lightning_indexer_metadata
+
+        metadata = lightning_indexer_metadata(
+            kw["q"].shape[1] if layout_q == "TND" else kw["q"].shape[2],
+            1,
+            128,
+            topk,
+            cu_seqlens_q=_opt(kw.get("cu_seqlens_q"), device_id),
+            cu_seqlens_k=_opt(kw.get("cu_seqlens_k"), device_id),
+            seqused_q=None,
+            seqused_k=_opt(kw.get("seqused_k"), device_id),
+            cmp_residual_k=_opt(kw.get("cmp_residual_k"), device_id),
+            batch_size=len(q_lens),
+            max_seqlen_q=max(q_lens),
+            max_seqlen_k=max(k_lens),
+            layout_q=layout_q,
+            layout_k=layout_k,
+            mask_mode=mask_mode,
+            cmp_ratio=cmp_ratio,
+        )
+
+        input_args = []
+        for key in ("q", "k", "w"):
+            input_args.append(_aclnn_to_npu_tensor(self.backend, kw[key], device_id))
+        for key in (
+            "cu_seqlens_q",
+            "cu_seqlens_k",
+            "seqused_q",
+            "seqused_k",
+            "cmp_residual_k",
+            "block_table",
+            "output_idx_offset",
+        ):
+            value = kw.get(key)
+            if value is not None:
+                input_args.append(_aclnn_to_npu_tensor(self.backend, value, device_id))
+            else:
+                input_args.append(TensorPtr())
+        input_args.append(_aclnn_to_npu_tensor(self.backend, metadata, device_id))
+
+        input_args.append(ctypes.c_int64(topk))
+        input_args.append(ctypes.c_int64(-1))
+        input_args.append(ctypes.c_char_p(layout_q.encode("utf-8")))
+        input_args.append(ctypes.c_char_p(layout_k.encode("utf-8")))
+        input_args.append(ctypes.c_int64(mask_mode))
+        input_args.append(ctypes.c_int64(cmp_ratio))
+        input_args.append(ctypes.c_int64(return_value))
+
+        # 输出：sparse_indices(int32, 布局相关形状) + sparse_values(fp32, rv=1 同形状 / rv=0 空)
+        q = kw["q"]
+        if layout_q == "TND":
+            idx_shape = [q.shape[0], 1, topk]
+        else:
+            idx_shape = [q.shape[0], q.shape[1], 1, topk]
+        idx = torch.empty(idx_shape, dtype=torch.int32, device=f"npu:{device_id}")
+        if return_value == 1:
+            val = torch.empty(idx_shape, dtype=torch.float32, device=f"npu:{device_id}")
+        else:
+            val = torch.empty(0, dtype=torch.float32, device=f"npu:{device_id}")
+        self._saved_output_structs, output_packages = [], []
+        for pt in (idx, val):
+            acl_struct = self.backend.torch_tensor_to_acl(pt)
+            self._saved_output_structs.append(acl_struct)
+            output_packages.append(acl_struct)
+        input_args.extend(output_packages)
+        return input_args, output_packages
 
 
 @ACCURACY_REGISTRY.register("li_v2_unified_double_benchmark")

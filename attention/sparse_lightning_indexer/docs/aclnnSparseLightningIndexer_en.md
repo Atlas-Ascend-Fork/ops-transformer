@@ -197,7 +197,7 @@ aclnnStatus aclnnSparseLightningIndexer(
     <td>sequsedKOptional (const aclTensor*)</td>
     <td>Input</td>
     <td>The actual (compressed) length of k per batch.</td>
-    <td><ul><li>Mandatory when PA_BBND.</li><li>Optional when BSND/TND. If passed, it participates in the k valid length computation (actS2Orig = sequsedK×cmpRatio + cmpResidualK).</li><li>The shape is (B,).</li></ul></td>
+    <td><ul><li>Mandatory when PA_BBND.</li><li>Optional when BSND. If passed, it participates in the k valid length computation (actS2Orig = sequsedK×cmpRatio + cmpResidualK).</li><li>Not supported when TND. A non-empty value is rejected by host-side validation (TND scores by the cu_seqlens_k difference (physical segment length) and does not consume seqused_k).</li><li>The shape is (B,).</li></ul></td>
     <td>INT32</td>
     <td>ND</td>
     <td>1</td>
@@ -422,7 +422,7 @@ aclnnStatus aclnnSparseLightningIndexer(
       <td>The data type or shape constraints between the inputs and outputs are not satisfied, for example: the data types of q and k are inconsistent; the batch, S1, N2, and topk related dimensions of q, w, sparse_indices, and candidate_block_indices are inconsistent with k.</td>
       </tr>
       <tr>
-      <td>The attribute value is invalid, for example: topk is not within (0, 2048]; cmp_ratio is not within (0, 128] or is not a power of 2; mask_mode is not 0 or 3; return_value is not 0 or 1; max_seqlen_q is not -1; candidate_block_size is not a power of 2 within [2, 64]; candidate_block_length is a non-empty tensor; seqused_q/output_idx_offset/metadata is non-empty.</td>
+      <td>The attribute value is invalid, for example: topk is not within (0, 2048]; cmp_ratio is not within (0, 128] or is not a power of 2; mask_mode is not 0 or 3; return_value is not 0 or 1; max_seqlen_q is not -1; candidate_block_size is not a power of 2 within [2, 64]; candidate_block_length is a non-empty tensor; seqused_q/output_idx_offset/metadata is non-empty; seqused_k is non-empty when layout_k is TND.</td>
       </tr>
       </tbody>
     </table>
@@ -476,7 +476,7 @@ aclnnStatus aclnnSparseLightningIndexer(
 - Input shape constraints:
   - N1 of q supports [1, 64]. N2 of k only supports 1. headDim (D) only supports 128.
   - When layout_k is not PA_BBND, layout_q and layout_k must be consistent. When PA_BBND, block_table is mandatory and dim0 equals B, seqused_k is mandatory, and k only allows a non-contiguous axis 0.
-  - When layout_k is TND, cuSeqlensKOptional is mandatory. When layout_k is BSND, passing in cuSeqlensKOptional causes an error.
+  - When layout_k is TND, cuSeqlensKOptional is mandatory and sequsedKOptional is not supported (a non-empty value causes an error; TND scores by the cu_seqlens_k difference and does not consume seqused_k). When layout_k is BSND, passing in cuSeqlensKOptional causes an error.
 - Candidate constraints:
   - candidateBlockIndices is mandatory (REQUIRED, INT32). candBlocks (the last dimension of the shape) ∈ (0, 2048] and is a multiple of 64. This operator has no candidate_topk_blocks attribute (the width is inferred from the input shape).
   - candidateBlockSize is a power of 2 within [2, 64]. It must remain consistent with the candidateBlockSize of the upstream source operator (caller constraint; the framework layer cannot validate across operators).
@@ -487,7 +487,7 @@ aclnnStatus aclnnSparseLightningIndexer(
   - returnValue ∈ {0,1}. Other values are rejected with an error ("Return_value only supports 0 or 1").
   - maskMode only supports 0 or 3.
   - cmpRatio is strictly validated by this operator's host as (0, 128] and a power of 2. The upstream source operator (aclnnLightningIndexerV3) host only validates (0, 128]. The configurations on both sides must remain consistent.
-  - maxSeqlenQ only supports -1. seqused_q / output_idx_offset / metadata are rejected by arch22 host-side validation (reserved bits for API alignment; pass nullptr).
+  - maxSeqlenQ only supports -1. seqused_q / output_idx_offset / metadata are rejected by arch22 host-side validation (reserved bits for API alignment; pass nullptr). seqused_k with a non-empty value is also rejected by host-side validation when layout_k is TND.
 - The remaining constraints (layout combinations, PA block_table, N2=1, head_dim=128, etc.) are consistent with the upstream operator aclnnLightningIndexerV3.
 
 ## Cross-operator Constraints

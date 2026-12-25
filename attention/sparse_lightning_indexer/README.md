@@ -65,7 +65,7 @@
 | cu_seqlens_q | 输入 | 当前Batch及前序Batch中q的有效token数的累加和（前缀和）。layout_q为TND时必传；BSND时不建议传入。shape为[B+1, ]。 | INT32 | ND |
 | cu_seqlens_k | 输入 | 当前Batch及前序Batch中k的有效token数的累加和（前缀和）。layout_k为TND时必传；BSND时传入报错；PA_BBND时不传。shape为[B+1, ]。 | INT32 | ND |
 | seqused_q | 输入 | 接口对齐保留位，本算子（arch22）不支持传入，非空即被host侧校验拒绝，传空即可。 | INT32 | ND |
-| seqused_k | 输入 | 不同Batch中k的真实使用长度（压缩后）。layout_k为PA_BBND时必传；BSND/TND时可选传入，传入则参与k有效长度计算（actS2Orig = seqused_k×cmp_ratio + cmp_residual_k）。shape为[B, ]。 | INT32 | ND |
+| seqused_k | 输入 | 不同Batch中k的真实使用长度（压缩后）。layout_k为PA_BBND时必传；BSND时可选传入，传入则参与k有效长度计算（actS2Orig = seqused_k×cmp_ratio + cmp_residual_k）；TND下不支持传入，非空即被host侧校验拒绝（TND按cu_seqlens_k差分打分，不消费seqused_k）。shape为[B, ]。 | INT32 | ND |
 | cmp_residual_k | 输入 | 表示k压缩前token数量除以cmp_ratio的余数。host侧不校验shape/dtype（跨算子约束）。shape为[B, ]。 | INT32 | ND |
 | block_table | 输入 | 表示PageAttention中KV存储使用的block映射表。layout_k为PA_BBND时必传（dim0必须等于B），非PA时传入报错。shape为[B, maxBlockNumPerSeq]。 | INT32 | ND |
 | output_idx_offset | 输入 | 接口对齐保留位，本算子（arch22）不支持传入，非空即被host侧校验拒绝（输出索引不加偏移），传空即可。 | INT32 | ND |

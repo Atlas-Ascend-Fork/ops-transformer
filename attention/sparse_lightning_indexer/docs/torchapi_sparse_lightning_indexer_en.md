@@ -114,7 +114,7 @@ Returns `(sparse_indices, sparse_values)`:
 |  cu_seqlens_q  |  Tensor  |  Optional  |  Prefix sum of q valid lengths, the first element is fixed to 0. Mandatory when layout_q is TND. Shape is (b+1,).  |   int32   |  1  |
 |  cu_seqlens_k  |  Tensor  |  Optional  |  Prefix sum of k valid lengths, the first element is fixed to 0. Mandatory when layout_k is TND, reports an error when passed under BSND, and is not passed under PA_BBND. Shape is (b+1,).  |   int32   |  1  |
 |  seqused_q  |  Tensor  |  Optional  |  Reserved bit for API alignment. This operator (arch22) does not support passing it; any non-None value is rejected by host-side validation. Keep it None.  |   int32   |  -  |
-|  seqused_k  |  Tensor  |  Optional  |  Actual (compressed) length of k per batch. Mandatory when layout_k is PA_BBND; optional under BSND/TND, and when passed it participates in the k valid length computation (actS2Orig = seqused_k×cmp_ratio + cmp_residual_k). Shape is (b,).  |   int32   |  1  |
+|  seqused_k  |  Tensor  |  Optional  |  Actual (compressed) length of k per batch. Mandatory when layout_k is PA_BBND; optional under BSND, and when passed it participates in the k valid length computation (actS2Orig = seqused_k×cmp_ratio + cmp_residual_k). Not supported when layout_k is TND; any non-None value is rejected by host-side validation (TND scores by the cu_seqlens_k difference and does not consume seqused_k). Shape is (b,).  |   int32   |  1  |
 |  cmp_residual_k  |  Tensor  |  Optional  |  Remainder of the pre-compression token count of k divided by cmp_ratio. The host side does not validate shape/dtype (cross-operator constraint). Shape is (b,).  |   int32   |  1  |
 |  block_table  |  Tensor  |  Optional  |  Block mapping table used for KV storage in PageAttention. Mandatory when layout_k is PA_BBND (dim0 must equal b), reports an error when passed in non-PA mode. Shape is (b, max_block_num_per_seq).  |   int32   |  2  |
 |  output_idx_offset  |  Tensor  |  Optional  |  Reserved bit for API alignment. This operator (arch22) does not support passing it; any non-None value is rejected by host-side validation (output indices are not offset). Keep it None.  |   int32   |  -  |
@@ -147,7 +147,7 @@ Returns `(sparse_indices, sparse_values)`:
   ("Return_value only supports 0 or 1").
 - `candidate_block_length` is reserved, only None or an empty tensor with numel==0 (non-empty reports an error).
 - `cmp_ratio` is strictly validated by this operator's host as (0, 128] and a power of 2; the upstream source operator's host only validates (0, 128], and the configurations on both sides must remain consistent.
-- seqused_q / output_idx_offset / metadata / max_seqlen_q≠-1 are rejected by arch22 host-side validation (keep the default).
+- seqused_q / output_idx_offset / metadata / max_seqlen_q≠-1 are rejected by arch22 host-side validation (keep the default). seqused_k with a non-None value is also rejected by host-side validation when layout_k is TND.
 - Other constraints (layout combinations, PA block_table, N2=1, head_dim=128, etc.) are the same as the upstream operator `lightning_indexer`,
   see the aclnn document [aclnnSparseLightningIndexer.md](aclnnSparseLightningIndexer.md).
 

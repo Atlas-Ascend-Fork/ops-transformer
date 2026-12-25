@@ -849,6 +849,29 @@ TEST_F(SparseLightningIndexerTiling, SparseLightningIndexer_910b_tiling_bsnd_k_s
     ExecuteTestCase(para, ge::GRAPH_FAILED);
 }
 
+// TND + seqused_k 非空 → 拒绝（issue #9707）：arch22 kernel TND 按 cu_seqlens_k 差分
+// （物理段长）打分选点、不消费 seqused_k，静默忽略会让逻辑填充区键参与 Top-K 竞争；
+// 契约口径为 host 硬拒绝（与 seqused_q 等 arch22 不消费入参一致），合法 int32 (B,) 输入亦拒绝
+TEST_F(SparseLightningIndexerTiling, SparseLightningIndexer_910b_tiling_tnd_seqused_k_reject)
+{
+    SLIRejectFixture f;
+    int64_t cuSeqlensQList[] = {0, 64, 103};
+    int64_t cuSeqlensKList[] = {0, 64, 128};
+    int64_t sequsedKList[] = {39, 64};
+    f.inputs[0] = {{{103, 64, 128}, {103, 64, 128}}, ge::DT_BF16, ge::FORMAT_ND};  // q (TND)
+    f.inputs[1] = {{{128, 1, 128}, {128, 1, 128}}, ge::DT_BF16, ge::FORMAT_ND};    // k (TND)
+    f.inputs[2] = {{{103, 64}, {103, 64}}, ge::DT_FLOAT, ge::FORMAT_ND};           // w
+    f.inputs[3] = {{{3}, {3}}, ge::DT_INT32, ge::FORMAT_ND, true, cuSeqlensQList}; // cu_seqlens_q
+    f.inputs[4] = {{{3}, {3}}, ge::DT_INT32, ge::FORMAT_ND, true, cuSeqlensKList}; // cu_seqlens_k
+    f.inputs[6] = {{{2}, {2}}, ge::DT_INT32, ge::FORMAT_ND, true, sequsedKList};   // seqused_k（TND 非空）
+    f.inputs[11] = {{{103, 1, 64}, {103, 1, 64}}, ge::DT_INT32, ge::FORMAT_ND};    // candidate_block_indices
+    f.outputs[0] = {{{103, 1, 64}, {103, 1, 64}}, ge::DT_INT32, ge::FORMAT_ND};    // sparse_indices
+    f.SetAttr("topk", Ops::Transformer::AnyValue::CreateFrom<int64_t>(64));
+    f.SetAttr("layout_q", Ops::Transformer::AnyValue::CreateFrom<std::string>("TND"));
+    f.SetAttr("layout_k", Ops::Transformer::AnyValue::CreateFrom<std::string>("TND"));
+    ExecuteTestCase(f.Build(), ge::GRAPH_FAILED);
+}
+
 // Tiling data classes are registered for the op
 TEST_F(SparseLightningIndexerTiling, SparseLightningIndexer_tiling_data_class_registered)
 {

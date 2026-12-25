@@ -241,11 +241,11 @@ English | [简体中文](./README.md)
   - <term>Atlas A3 products</term> and <term>Atlas A2 products</term>: Batch consistency: set ACL_OPT_DETERMINISTIC to 3 by calling aclrtSetSysParamOpt() to enable batch consistency. After it is enabled, the computation result is independent of the batch size and position. You can also set it by calling `torch_npu.npu.set_deterministic_level(3)`.
 - <term>Atlas A3 products</term> and <term>Atlas A2 products</term>:
   - Currently, the value range of topk only supports [1, 2048], as well as 3072, 4096, 5120, 6144, 7168, and 8192.
-  - Currently, the seqused_q, output_idx_offset, and max_seqlen_q functions are not supported. Passing these parameters is not recommended.
+  - Currently, the seqused_q, output_idx_offset, and max_seqlen_q functions are not supported: passing in a non-empty seqused_q is rejected by host-side validation, and passing in output_idx_offset or max_seqlen_q is not recommended.
   - When Q is BSND, cu_seqlens_q is optional. If it is not passed, S1 is used. If it is passed, the format is [0, valid Q length of each sample...], and each length does not exceed S1.
   - When Q is TND, cu_seqlens_q must be passed. Cumulative lengths are used, and the difference between adjacent values is the sample length.
   - When K is BSND, do not pass cu_seqlens_k. seqused_k is optional. If it is not passed, S2 is used. If it is passed, the valid K length of each sample is used.
-  - When K is TND, cu_seqlens_k must be passed. Cumulative lengths are used, and the difference between adjacent values is the sample length.
+  - When K is TND, cu_seqlens_k must be passed. Cumulative lengths are used, and the difference between adjacent values is the sample length. seqused_k is not supported in this case; a non-empty value is rejected by host-side validation (the valid K length is determined by the difference of cu_seqlens_k, and seqused_k is not consumed).
   - When the passed parameter layout_k is PA_BBND, seqused_k must be passed.
 - <term>Ascend 950PR&950DT products</term>:
   - When the passed parameter layout_q is BSND, cu_seqlens_q cannot be passed; when layout_k is BSND or PA_BBND, cu_seqlens_k cannot be passed.

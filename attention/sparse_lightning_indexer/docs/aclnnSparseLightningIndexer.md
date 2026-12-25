@@ -195,7 +195,7 @@ aclnnStatus aclnnSparseLightningIndexer(
     <td>sequsedKOptional（const aclTensor*）</td>
     <td>输入</td>
     <td>k每batch实际（压缩后）长度。</td>
-    <td><ul><li>PA_BBND时必传。</li><li>BSND/TND时可选传入，传入则参与k有效长度计算（actS2Orig = sequsedK×cmpRatio + cmpResidualK）。</li><li>shape为(B,)。</li></ul></td>
+    <td><ul><li>PA_BBND时必传。</li><li>BSND时可选传入，传入则参与k有效长度计算（actS2Orig = seqused_k×cmpRatio + cmpResidualK）。</li><li>TND下不支持传入，非空被host侧校验拒绝（TND按cu_seqlens_k差分（物理段长）打分，不消费seqused_k）。</li><li>shape为(B,)。</li></ul></td>
     <td>INT32</td>
     <td>ND</td>
     <td>1</td>
@@ -420,7 +420,7 @@ aclnnStatus aclnnSparseLightningIndexer(
       <td>输入输出间的数据类型或shape约束不满足，如：q与k的数据类型不一致；q、w、sparse_indices、candidate_block_indices与k的batch、S1、N2、topk相关维度不一致。</td>
       </tr>
       <tr>
-      <td>属性取值非法，如：topk不在(0, 2048]内；cmp_ratio不在(0, 128]内或不是2的幂；mask_mode不为0或3；return_value不为0或1；max_seqlen_q不为-1；candidate_block_size不为[2, 64]内的2的幂；candidate_block_length非空tensor；seqused_q/output_idx_offset/metadata非空。</td>
+      <td>属性取值非法，如：topk不在(0, 2048]内；cmp_ratio不在(0, 128]内或不是2的幂；mask_mode不为0或3；return_value不为0或1；max_seqlen_q不为-1；candidate_block_size不为[2, 64]内的2的幂；candidate_block_length非空tensor；seqused_q/output_idx_offset/metadata非空；layout_k为TND时seqused_k非空。</td>
       </tr>
       </tbody>
     </table>
@@ -474,7 +474,7 @@ aclnnStatus aclnnSparseLightningIndexer(
 - 输入shape限制：
   - q的N1支持[1, 64]，k的N2仅支持1，headDim（D）仅支持128。
   - layout_k非PA_BBND时，layout_q与layout_k必须一致；PA_BBND时block_table必传且dim0等于B，seqused_k必传，k仅允许0轴非连续。
-  - layout_k为TND时cuSeqlensKOptional必传；layout_k为BSND时cuSeqlensKOptional传入报错。
+  - layout_k为TND时cuSeqlensKOptional必传、sequsedKOptional不支持传入（非空报错，TND按cu_seqlens_k差分打分、不消费seqused_k）；layout_k为BSND时cuSeqlensKOptional传入报错。
 - candidate约束：
   - candidateBlockIndices必传（REQUIRED，INT32）；candBlocks（shape末维）∈ (0, 2048] 且为64的倍数；本算子无candidate_topk_blocks属性（宽度由输入shape推导）。
   - candidateBlockSize ∈ [2, 64] 内的2的幂；与上游source算子的candidateBlockSize保持一致（调用方约束，框架层无法跨算子校验）。
@@ -485,7 +485,7 @@ aclnnStatus aclnnSparseLightningIndexer(
   - returnValue ∈ {0,1}，其它值报错拒绝（"Return_value only supports 0 or 1"）。
   - maskMode仅支持0或3。
   - cmpRatio由本算子host强校验 (0, 128] 且2的幂；上游source算子（aclnnLightningIndexerV3）host仅校验 (0, 128]，两侧配置需保持一致。
-  - maxSeqlenQ仅支持-1；seqused_q / output_idx_offset / metadata由arch22 host侧校验拒绝（接口对齐保留位，传nullptr即可）。
+  - maxSeqlenQ仅支持-1；seqused_q / output_idx_offset / metadata由arch22 host侧校验拒绝（接口对齐保留位，传nullptr即可）；layout_k为TND时seqused_k非空同样被host侧校验拒绝。
 - 其余约束（layout组合、PA block_table、N2=1、head_dim=128等）与上游算子aclnnLightningIndexerV3一致。
 
 ## 跨算子约束

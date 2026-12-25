@@ -517,6 +517,84 @@ TEST_F(LightningIndexerV2Tiling, LightningIndexerV2_910b_tiling_tnd_tnd_success)
     ExecuteTestCase(tilingContextPara, ge::GRAPH_SUCCESS, SKIP_TILING_KEY);
 }
 
+// TND + seqused_k 非空 → 拒绝（issue #9707 同源）：arch22 kernel TND 按 cu_seqlens_k 差分
+// （物理段长）打分选点、不消费 seqused_k（仅 arch35/950 系列内核消费），静默忽略会让逻辑
+// 填充区键参与 Top-K 竞争；契约口径为 host 硬拒绝（与 sparse_lightning_indexer arch22 一致）
+TEST_F(LightningIndexerV2Tiling, LightningIndexerV2_910b_tiling_tnd_seqused_k_reject)
+{
+    struct LIV2CompileInfo {
+    } compileInfo;
+    int64_t cuSeqlensQData[] = {0, 39, 78};
+    int64_t cuSeqlensKData[] = {0, 64, 128};
+    int64_t sequsedKData[] = {64, 64};
+    gert::TilingContextPara tilingContextPara(
+        "LightningIndexerV2",
+        {
+            {{{78, 64, 128}, {78, 64, 128}}, ge::DT_BF16, ge::FORMAT_ND},    // q            input0
+            {{{128, 1, 128}, {128, 1, 128}}, ge::DT_BF16, ge::FORMAT_ND},    // k            input1
+            {{{78, 64}, {78, 64}}, ge::DT_FLOAT, ge::FORMAT_ND},             // w            input2
+            {{{3}, {3}}, ge::DT_INT32, ge::FORMAT_ND, true, cuSeqlensQData}, // cu_seqlens_q input3
+            {{{3}, {3}}, ge::DT_INT32, ge::FORMAT_ND, true, cuSeqlensKData}, // cu_seqlens_k input4
+            {{{}, {}}, ge::DT_INT32, ge::FORMAT_ND},                         // seqused_q    input5
+            {{{2}, {2}}, ge::DT_INT32, ge::FORMAT_ND, true, sequsedKData},   // seqused_k    input6 (TND 非空)
+            {{{}, {}}, ge::DT_INT32, ge::FORMAT_ND},                         // cmp_residual_k input7
+            {{{}, {}}, ge::DT_INT32, ge::FORMAT_ND},                         // block_table  input8
+            {{{}, {}}, ge::DT_INT32, ge::FORMAT_ND},                         // output_idx_offset input9
+            {{{}, {}}, ge::DT_INT32, ge::FORMAT_ND}                          // metadata     input10
+        },
+        {
+            {{{78, 1, 2048}, {78, 1, 2048}}, ge::DT_INT32, ge::FORMAT_ND}, // sparse_indices
+            {{{0}, {0}}, ge::DT_FLOAT, ge::FORMAT_ND}                      // sparse_values
+        },
+        {{"topk", Ops::Transformer::AnyValue::CreateFrom<int64_t>(2048)},
+         {"max_seqlen_q", Ops::Transformer::AnyValue::CreateFrom<int64_t>(-1)},
+         {"layout_q", Ops::Transformer::AnyValue::CreateFrom<std::string>("TND")},
+         {"layout_k", Ops::Transformer::AnyValue::CreateFrom<std::string>("TND")},
+         {"mask_mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(3)},
+         {"cmp_ratio", Ops::Transformer::AnyValue::CreateFrom<int64_t>(1)},
+         {"return_value", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)}},
+        &compileInfo, "Ascend910B", 64, 262144, 16384);
+    ExecuteTestCase(tilingContextPara, ge::GRAPH_FAILED);
+}
+
+// BSND + seqused_q 非空 → 拒绝：arch22 kernel 不消费 seqused_q（TND Padding 输出无效化仅
+// arch35/950 系列内核实现），静默忽略会让尾部无效行继续产出 topk 候选；契约口径为 host
+// 硬拒绝（与 sparse_lightning_indexer arch22 一致）
+TEST_F(LightningIndexerV2Tiling, LightningIndexerV2_910b_tiling_bsnd_seqused_q_reject)
+{
+    struct LIV2CompileInfo {
+    } compileInfo;
+    int64_t sequsedQData[] = {39, 39};
+    gert::TilingContextPara tilingContextPara(
+        "LightningIndexerV2",
+        {
+            {{{2, 39, 64, 128}, {2, 39, 64, 128}}, ge::DT_BF16, ge::FORMAT_ND}, // q            input0
+            {{{2, 64, 1, 128}, {2, 64, 1, 128}}, ge::DT_BF16, ge::FORMAT_ND},   // k            input1
+            {{{2, 39, 64}, {2, 39, 64}}, ge::DT_FLOAT, ge::FORMAT_ND},          // w            input2
+            {{{}, {}}, ge::DT_INT32, ge::FORMAT_ND},                            // cu_seqlens_q input3
+            {{{}, {}}, ge::DT_INT32, ge::FORMAT_ND},                            // cu_seqlens_k input4
+            {{{2}, {2}}, ge::DT_INT32, ge::FORMAT_ND, true, sequsedQData},      // seqused_q    input5 (非空)
+            {{{}, {}}, ge::DT_INT32, ge::FORMAT_ND},                            // seqused_k    input6
+            {{{}, {}}, ge::DT_INT32, ge::FORMAT_ND},                            // cmp_residual_k input7
+            {{{}, {}}, ge::DT_INT32, ge::FORMAT_ND},                            // block_table  input8
+            {{{}, {}}, ge::DT_INT32, ge::FORMAT_ND},                            // output_idx_offset input9
+            {{{}, {}}, ge::DT_INT32, ge::FORMAT_ND}                             // metadata     input10
+        },
+        {
+            {{{2, 39, 1, 2048}, {2, 39, 1, 2048}}, ge::DT_INT32, ge::FORMAT_ND}, // sparse_indices
+            {{{0}, {0}}, ge::DT_FLOAT, ge::FORMAT_ND}                            // sparse_values
+        },
+        {{"topk", Ops::Transformer::AnyValue::CreateFrom<int64_t>(2048)},
+         {"max_seqlen_q", Ops::Transformer::AnyValue::CreateFrom<int64_t>(-1)},
+         {"layout_q", Ops::Transformer::AnyValue::CreateFrom<std::string>("BSND")},
+         {"layout_k", Ops::Transformer::AnyValue::CreateFrom<std::string>("BSND")},
+         {"mask_mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(3)},
+         {"cmp_ratio", Ops::Transformer::AnyValue::CreateFrom<int64_t>(1)},
+         {"return_value", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)}},
+        &compileInfo, "Ascend910B", 64, 262144, 16384);
+    ExecuteTestCase(tilingContextPara, ge::GRAPH_FAILED);
+}
+
 // TND on 910B: cu_seqlens_q is required, missing should fail
 TEST_F(LightningIndexerV2Tiling, LightningIndexerV2_910b_tiling_tnd_cu_seqlens_q_missing_failed)
 {

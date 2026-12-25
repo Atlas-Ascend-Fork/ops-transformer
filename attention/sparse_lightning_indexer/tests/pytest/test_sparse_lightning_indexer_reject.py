@@ -23,7 +23,8 @@
   C7  candidate_block_length 仅接受 None / numel==0
   C8  cmpRatio ∈ (0, 128] 且 2 的幂
   R18 arch22 不消费入参硬拒绝：seqused_q / output_idx_offset / metadata 非空、
-      max_seqlen_q != -1
+      max_seqlen_q != -1、TND 下 seqused_k 非空（issue #9707：TND 内核按 cu_seqlens_k
+      差分打分、不消费 seqused_k，静默忽略会让填充区键入选，契约口径为 host 硬拒绝）
 
 Run:
     python3 -m pytest -rA -s test_sparse_lightning_indexer_reject.py -v -m ci
@@ -272,6 +273,17 @@ def test_reject_r18_metadata_present():
         BSND_PARAMS,
         cand_blocks_shape=64,
         kwargs_override={"metadata": torch.zeros(1024, dtype=torch.int32)},
+    )
+
+
+@pytest.mark.ci
+def test_reject_r18_tnd_seqused_k_present():
+    """R18/#9707：TND 下 arch22 kernel 不消费 seqused_k（按 cu_seqlens_k 差分打分），
+    合法形态 int32 (B,) 非空输入亦必须被 host 拒绝，防止静默忽略让填充区键入选。"""
+    _reject_case(
+        TND_PARAMS,
+        cand_blocks_shape=64,
+        kwargs_override={"seqused_k": torch.tensor([64, 128], dtype=torch.int32)},
     )
 
 

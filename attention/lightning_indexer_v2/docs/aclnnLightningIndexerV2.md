@@ -437,7 +437,8 @@ aclnnStatus aclnnLightningIndexerV2(
   - Q为TND时，cuSeqlensQOptional必传，使用累计长度，相邻值之差为样本长度。
   - K为BSND时，cuSeqlensKOptional不传；sequsedKOptional可选，不传使用S2，传入使用各样本有效K长度。
   - K为TND时，cuSeqlensKOptional必传，使用累计长度，相邻值之差为样本长度。
-  - 当layoutKOptional为PA_BBND时，必须传入sequsedKOptional；当layoutKOptional为BSND或TND时，sequsedKOptional可选传入。
+  - 当前不支持sequsedQOptional、outputIdxOffsetOptional、maxSeqlenQ功能：sequsedQOptional非空传入会被host侧校验拒绝，outputIdxOffsetOptional、maxSeqlenQ不建议传入。
+  - 当layoutKOptional为PA_BBND时，必须传入sequsedKOptional；BSND时sequsedKOptional可选传入，传入则参与k有效长度计算；TND时不支持传入，非空会被host侧校验拒绝（TND按cu_seqlens_k差分打分，不消费seqused_k）。
 <!-- end id7 -->
 <!-- npu="950,960" id8 -->
 - <term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：

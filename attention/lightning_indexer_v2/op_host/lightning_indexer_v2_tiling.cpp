@@ -521,6 +521,18 @@ ge::graphStatus LIV2InfoParser::GetAndCheckOptionalInput()
                             return ge::GRAPH_FAILED);
             }
         }
+        if (npuArch_ == NpuArch::DAV_2201) {
+            // arch22 kernel 按 cu_seqlens_k 差分（物理段长）打分选点，不消费 seqused_k（仅 arch35/950
+            // 系列内核消费）；非空一律拒绝，避免静默忽略导致逻辑填充区键参与 Top-K 竞争（issue #9707
+            // 同源，与 sparse_lightning_indexer arch22 口径一致）
+            OP_CHECK_IF(liV2Params_.sequsedK.tensor != nullptr,
+                        OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
+                            opName_, "seqused_k",
+                            "seqused_k is not supported when layout_k is TND on ascend910b/ascend910_93 "
+                            "(not consumed by arch22 kernel, passing it is silently ignored and would let "
+                            "padding keys enter top-k)"),
+                        return ge::GRAPH_FAILED);
+        }
     } else {
         // BSND: cu_seqlens_k 不传, seqused_k 可选
         OP_CHECK_IF(liV2Params_.cuSeqlensK.tensor != nullptr,
@@ -535,6 +547,15 @@ ge::graphStatus LIV2InfoParser::GetAndCheckOptionalInput()
                     "The dtype of seqused_k only supports int32"),
                 return ge::GRAPH_FAILED);
         }
+    }
+    // arch22 kernel 不消费 seqused_q（TND Padding 输出无效化仅 arch35/950 系列内核实现）；
+    // 非空一律拒绝，避免静默忽略（与 sparse_lightning_indexer arch22 口径一致）
+    if (npuArch_ == NpuArch::DAV_2201) {
+        OP_CHECK_IF(liV2Params_.sequsedQ.tensor != nullptr,
+                    OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
+                        opName_, "seqused_q",
+                        "seqused_q is not supported on ascend910b/ascend910_93 (not consumed by arch22 kernel)"),
+                    return ge::GRAPH_FAILED);
     }
     // =============== cmpResidualK 校验 ===============
     // cmpRatio 不等于 1 且 maskMode 不等于 0 时 cmpResidualK 必传
