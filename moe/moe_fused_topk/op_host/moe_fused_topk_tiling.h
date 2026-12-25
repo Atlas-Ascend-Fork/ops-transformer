@@ -29,7 +29,7 @@ struct MoeFusedTopkCompileInfo {
 };
 
 BEGIN_TILING_DATA_DEF(MoeFusedTopkTilingData)
-TILING_DATA_FIELD_DEF(uint32_t, firstDimSize);
+TILING_DATA_FIELD_DEF(uint64_t, firstDimSize);
 TILING_DATA_FIELD_DEF(uint32_t, secondDimSize);
 TILING_DATA_FIELD_DEF(uint32_t, addNumDimSize);
 TILING_DATA_FIELD_DEF(uint32_t, groupNum);
@@ -43,7 +43,7 @@ TILING_DATA_FIELD_DEF(float, scale);
 TILING_DATA_FIELD_DEF(uint32_t, groupEles);
 TILING_DATA_FIELD_DEF(uint32_t, blockNum);
 TILING_DATA_FIELD_DEF(uint32_t, ubFactorElement);
-TILING_DATA_FIELD_DEF(uint32_t, batchPerCore);
+TILING_DATA_FIELD_DEF(uint64_t, batchPerCore);
 TILING_DATA_FIELD_DEF(uint32_t, tailBatch);
 
 TILING_DATA_FIELD_DEF(uint32_t, expertNum);

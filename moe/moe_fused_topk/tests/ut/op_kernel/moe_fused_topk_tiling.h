@@ -18,7 +18,7 @@
 
 #pragma pack(1)
 struct MoeFusedTopkTilingData {
-    uint32_t firstDimSize = 0;
+    uint64_t firstDimSize = 0;
     uint32_t secondDimSize = 0;
     uint32_t addNumDimSize = 0;
     uint32_t groupNum = 0;
@@ -32,7 +32,7 @@ struct MoeFusedTopkTilingData {
     uint32_t groupEles = 0;
     uint32_t blockNum = 0;
     uint32_t ubFactorElement = 0;
-    uint32_t batchPerCore = 0;
+    uint64_t batchPerCore = 0;
     uint32_t tailBatch = 0;
 
     uint32_t expertNum = 0;

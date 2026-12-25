@@ -80,7 +80,7 @@ protected:
     ge::graphStatus GetTopKTiling();
     void GetTmpBuffSize();
 
-    uint32_t firstDimSize_ = 0;
+    uint64_t firstDimSize_ = 0;
     uint32_t secondDimSize_ = 0;
     uint32_t addNumDimSize_ = 0;
     uint32_t groupNum_ = 0;
@@ -97,7 +97,7 @@ protected:
     uint32_t ubSize_ = 0;
     uint32_t usedCoreNum_ = 0;
     uint32_t coreNum_ = 0;
-    uint32_t batchPerCore_ = 1;
+    uint64_t batchPerCore_ = 1;
     uint32_t tailBatch_ = 0;
     uint32_t ubFactorElement_ = 0;
     uint32_t topkMaxValue_ = 0;
@@ -116,7 +116,11 @@ ge::graphStatus MoeFusedTopkTiling::Init()
     auto addNumShapePtr = tilingContext_->GetInputShape(ADD_NUM_INPUT_INDEX);
     OP_CHECK_NULL_WITH_CONTEXT(tilingContext_, addNumShapePtr);
     auto addNumShape = addNumShapePtr->GetStorageShape();
-    firstDimSize_ = xShape.GetDim(DIM_INDEX0);
+    int64_t firstDim = xShape.GetDim(DIM_INDEX0);
+    OP_CHECK_IF(firstDim < 0,
+                ReportTilingFailure(tilingContext_->GetNodeName(), "x first dim size must be non-negative"),
+                return ge::GRAPH_FAILED);
+    firstDimSize_ = static_cast<uint64_t>(firstDim);
     secondDimSize_ = xShape.GetDim(DIM_INDEX1);
     addNumDimSize_ = addNumShape.GetDim(DIM_INDEX0);
 
@@ -158,6 +162,10 @@ ge::graphStatus MoeFusedTopkTiling::Init()
     auto compileInfo = static_cast<const MoeFusedTopkCompileInfo*>(tilingContext_->GetCompileInfo());
     OP_CHECK_NULL_WITH_CONTEXT(tilingContext_, compileInfo);
     coreNum_ = compileInfo->coreNum;
+    OP_CHECK_IF(coreNum_ == 0,
+                OPS_REPORT_VECTOR_INNER_ERR(tilingContext_->GetNodeName(),
+                                            "MoeFusedTopk GetHardwareInfo Failed, vectorCoreNum: %u", coreNum_),
+                return ge::GRAPH_FAILED);
     ubSize_ = (compileInfo->ubSize - RESERVED_UB) / BYTE_BLOCK * BYTE_BLOCK;
 
     GetTilingKey();
@@ -178,16 +186,16 @@ void MoeFusedTopkTiling::GetTilingKey()
     }
 }
 
-void MoeFusedTopkTiling::GetUsedCore()
+__attribute__((noinline)) void MoeFusedTopkTiling::GetUsedCore()
 {
     if (firstDimSize_ <= coreNum_) {
         batchPerCore_ = 1;
-        usedCoreNum_ = firstDimSize_;
+        usedCoreNum_ = static_cast<uint32_t>(firstDimSize_);
         tailBatch_ = 0;
         return;
     }
     batchPerCore_ = firstDimSize_ / coreNum_;
-    tailBatch_ = firstDimSize_ % coreNum_;
+    tailBatch_ = static_cast<uint32_t>(firstDimSize_ % coreNum_);
     usedCoreNum_ = coreNum_;
     return;
 }
@@ -234,7 +242,7 @@ ge::graphStatus MoeFusedTopkTiling::SplitUb()
 
 ge::graphStatus MoeFusedTopkTiling::SetKernelTiling()
 {
-    workspacePerCore_ = secondDimSize_ * FP32_DTYPE_SIZE;
+    workspacePerCore_ = static_cast<uint64_t>(secondDimSize_) * FP32_DTYPE_SIZE;
     size_t usedWorkspaceSize = SYS_WORKSPACESIZE + usedCoreNum_ * workspacePerCore_;
 
     tilingContext_->SetTilingKey(tilingKey_);
@@ -276,7 +284,7 @@ void MoeFusedTopkTiling::TilingDataPrint()
 {
     OP_LOGD(tilingContext_->GetNodeName(), "tilingKey:                      %lu", tilingKey_);
     OP_LOGD(tilingContext_->GetNodeName(), "usedCoreNum:                    %u", usedCoreNum_);
-    OP_LOGD(tilingContext_->GetNodeName(), "firstDimSize:                   %u", tilingData_.get_firstDimSize());
+    OP_LOGD(tilingContext_->GetNodeName(), "firstDimSize:                   %lu", tilingData_.get_firstDimSize());
     OP_LOGD(tilingContext_->GetNodeName(), "secondDimSize:                  %u", tilingData_.get_secondDimSize());
     OP_LOGD(tilingContext_->GetNodeName(), "addNumDimSize:                  %u", tilingData_.get_addNumDimSize());
     OP_LOGD(tilingContext_->GetNodeName(), "groupNum:                       %u", tilingData_.get_groupNum());
@@ -289,7 +297,7 @@ void MoeFusedTopkTiling::TilingDataPrint()
     OP_LOGD(tilingContext_->GetNodeName(), "groupEles:                      %u", tilingData_.get_groupEles());
     OP_LOGD(tilingContext_->GetNodeName(), "blockNum:                       %u", tilingData_.get_blockNum());
     OP_LOGD(tilingContext_->GetNodeName(), "ubFactorElement:                %u", tilingData_.get_ubFactorElement());
-    OP_LOGD(tilingContext_->GetNodeName(), "batchPerCore:                   %u", tilingData_.get_batchPerCore());
+    OP_LOGD(tilingContext_->GetNodeName(), "batchPerCore:                   %lu", tilingData_.get_batchPerCore());
     OP_LOGD(tilingContext_->GetNodeName(), "tailBatch:                      %u", tilingData_.get_tailBatch());
     OP_LOGD(tilingContext_->GetNodeName(), "expertNum:                      %u", tilingData_.get_expertNum());
     OP_LOGD(tilingContext_->GetNodeName(), "tableDim:                       %u", tilingData_.get_tableDim());

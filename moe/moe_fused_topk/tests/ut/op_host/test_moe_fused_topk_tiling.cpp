@@ -13,6 +13,8 @@
  * \brief
  */
 #include <algorithm>
+#include <cstdint>
+#include <cstring>
 #include <iostream>
 #include <map>
 #include <vector>
@@ -130,7 +132,7 @@ TEST_F(MoeFusedTopkTiling, test_tiling_bf16)
          {"enable_expert_mapping", Ops::Transformer::AnyValue::CreateFrom<bool>(false)}},
         &compileInfo);
     uint64_t expectTilingKey = 0;
-    string expectTilingData = "549755814016 34359738496 8589934596 8 4575657221408423937 171798691856 12884907452 8 "
+    string expectTilingData = "128 549755814016 17179869192 34359738370 4294967296 69784829952 * 3 8 "
                               "4398046511104 1024 512 1099511627936 4294967360 34359738376 274877906960 34359738372 "
                               "17179869186 8589934598 4294967360 34359738496 0 0 0 0 0 ";
     std::vector<size_t> expectWorkspaces = {16 * 1024 * 1024 + 40 * 512};
@@ -398,7 +400,7 @@ TEST_F(MoeFusedTopkTiling, MoeFusedTopk_tiling_data_field_accessors)
     tilingData.set_topkMinValue(2048);
     tilingData.set_workspacePerCore(512);
 
-    EXPECT_EQ(tilingData.get_firstDimSize(), 16U);
+    EXPECT_EQ(tilingData.get_firstDimSize(), 16ULL);
     EXPECT_EQ(tilingData.get_secondDimSize(), 128U);
     EXPECT_EQ(tilingData.get_addNumDimSize(), 128U);
     EXPECT_EQ(tilingData.get_groupNum(), 8U);
@@ -411,13 +413,19 @@ TEST_F(MoeFusedTopkTiling, MoeFusedTopk_tiling_data_field_accessors)
     EXPECT_EQ(tilingData.get_groupEles(), 16U);
     EXPECT_EQ(tilingData.get_blockNum(), 16U);
     EXPECT_EQ(tilingData.get_ubFactorElement(), 512U);
-    EXPECT_EQ(tilingData.get_batchPerCore(), 1U);
+    EXPECT_EQ(tilingData.get_batchPerCore(), 1ULL);
     EXPECT_EQ(tilingData.get_tailBatch(), 0U);
     EXPECT_EQ(tilingData.get_expertNum(), 128U);
     EXPECT_EQ(tilingData.get_tableDim(), 64U);
     EXPECT_EQ(tilingData.get_topkMaxValue(), 4096U);
     EXPECT_EQ(tilingData.get_topkMinValue(), 2048U);
-    EXPECT_EQ(tilingData.get_workspacePerCore(), 512U);
+    EXPECT_EQ(tilingData.get_workspacePerCore(), 512ULL);
+
+    constexpr uint64_t kOverU32Batch = (1ULL << 32) + 16ULL;
+    tilingData.set_firstDimSize(kOverU32Batch);
+    tilingData.set_batchPerCore(kOverU32Batch);
+    EXPECT_EQ(tilingData.get_firstDimSize(), kOverU32Batch);
+    EXPECT_EQ(tilingData.get_batchPerCore(), kOverU32Batch);
 
     const size_t dataSize = tilingData.GetDataSize();
     ASSERT_GT(dataSize, 0U);
@@ -467,4 +475,143 @@ TEST_F(MoeFusedTopkTiling, TilingParse_Success)
     EXPECT_EQ(ret, ge::GRAPH_SUCCESS);
     EXPECT_GT(compileInfo.coreNum, 0);
     EXPECT_GT(compileInfo.ubSize, 0);
+}
+
+namespace {
+constexpr size_t kOffsetFirstDimSize = 0;
+constexpr size_t kOffsetBlockNum = 48;
+constexpr size_t kOffsetBatchPerCore = 56;
+constexpr size_t kOffsetTailBatch = 64;
+constexpr size_t kOffsetWorkspacePerCore = 88;
+
+template <typename T>
+T ReadTilingField(const TilingInfo& info, size_t byteOffset)
+{
+    T value{};
+    EXPECT_LE(byteOffset + sizeof(T), info.tilingDataSize);
+    if (byteOffset + sizeof(T) <= info.tilingDataSize) {
+        std::memcpy(&value, info.tilingData.get() + byteOffset, sizeof(T));
+    }
+    return value;
+}
+
+vector<gert::TilingContextPara::OpAttr> LargeBatchTopkAttrs()
+{
+    return {
+        {"group_num", Ops::Transformer::AnyValue::CreateFrom<int64_t>(1)},
+        {"group_topk", Ops::Transformer::AnyValue::CreateFrom<int64_t>(1)},
+        {"top_n", Ops::Transformer::AnyValue::CreateFrom<int64_t>(1)},
+        {"top_k", Ops::Transformer::AnyValue::CreateFrom<int64_t>(1)},
+        {"activate_type", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+        {"is_norm", Ops::Transformer::AnyValue::CreateFrom<bool>(false)},
+        {"scale", Ops::Transformer::AnyValue::CreateFrom<float>(1.0f)},
+        {"enable_expert_mapping", Ops::Transformer::AnyValue::CreateFrom<bool>(false)},
+    };
+}
+} // namespace
+
+TEST_F(MoeFusedTopkTiling, test_tiling_mainline_large_batch_over_u32)
+{
+    constexpr int64_t kBatch = (1LL << 32) + 16;
+    optiling::MoeFusedTopkCompileInfo compileInfo = {40, 192 * 1024};
+    gert::TilingContextPara tilingContextPara("MoeFusedTopk",
+                                              {
+                                                  {{{kBatch, 2}, {kBatch, 2}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                                  {{{2}, {2}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                              },
+                                              {
+                                                  {{{kBatch, 1}, {kBatch, 1}}, ge::DT_FLOAT, ge::FORMAT_ND},
+                                                  {{{kBatch, 1}, {kBatch, 1}}, ge::DT_INT32, ge::FORMAT_ND},
+                                              },
+                                              LargeBatchTopkAttrs(), &compileInfo);
+    TilingInfo info;
+    ASSERT_TRUE(ExecuteTiling(tilingContextPara, info));
+    EXPECT_EQ(info.blockNum, 40U);
+    ASSERT_EQ(info.workspaceSizes.size(), 1U);
+    EXPECT_EQ(info.workspaceSizes[0], static_cast<int64_t>(16 * 1024 * 1024 + 40 * 8));
+
+    const uint64_t firstDimSize = ReadTilingField<uint64_t>(info, kOffsetFirstDimSize);
+    const uint32_t blockNum = ReadTilingField<uint32_t>(info, kOffsetBlockNum);
+    const uint64_t batchPerCore = ReadTilingField<uint64_t>(info, kOffsetBatchPerCore);
+    const uint32_t tailBatch = ReadTilingField<uint32_t>(info, kOffsetTailBatch);
+    const uint64_t workspacePerCore = ReadTilingField<uint64_t>(info, kOffsetWorkspacePerCore);
+
+    EXPECT_EQ(firstDimSize, static_cast<uint64_t>(kBatch));
+    EXPECT_EQ(blockNum, 40U);
+    EXPECT_EQ(batchPerCore, 107374182ULL);
+    EXPECT_EQ(tailBatch, 32U);
+    EXPECT_EQ(batchPerCore * blockNum + tailBatch, firstDimSize);
+    EXPECT_EQ(workspacePerCore, 8ULL);
+}
+
+TEST_F(MoeFusedTopkTiling, test_tiling_mainline_single_core_large_batch)
+{
+    constexpr int64_t kBatch = (1LL << 32) + 16;
+    optiling::MoeFusedTopkCompileInfo compileInfo = {1, 192 * 1024};
+    gert::TilingContextPara tilingContextPara("MoeFusedTopk",
+                                              {
+                                                  {{{kBatch, 2}, {kBatch, 2}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                                  {{{2}, {2}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                              },
+                                              {
+                                                  {{{kBatch, 1}, {kBatch, 1}}, ge::DT_FLOAT, ge::FORMAT_ND},
+                                                  {{{kBatch, 1}, {kBatch, 1}}, ge::DT_INT32, ge::FORMAT_ND},
+                                              },
+                                              LargeBatchTopkAttrs(), &compileInfo);
+    TilingInfo info;
+    ASSERT_TRUE(ExecuteTiling(tilingContextPara, info));
+    EXPECT_EQ(info.blockNum, 1U);
+
+    EXPECT_EQ(ReadTilingField<uint64_t>(info, kOffsetFirstDimSize), static_cast<uint64_t>(kBatch));
+    EXPECT_EQ(ReadTilingField<uint32_t>(info, kOffsetBlockNum), 1U);
+    EXPECT_EQ(ReadTilingField<uint64_t>(info, kOffsetBatchPerCore), static_cast<uint64_t>(kBatch));
+    EXPECT_EQ(ReadTilingField<uint32_t>(info, kOffsetTailBatch), 0U);
+}
+
+TEST_F(MoeFusedTopkTiling, test_tiling_mainline_negative_first_dim_rejected)
+{
+    optiling::MoeFusedTopkCompileInfo compileInfo = {40, 192 * 1024};
+    gert::TilingContextPara tilingContextPara("MoeFusedTopk",
+                                              {
+                                                  {{{-1, 2}, {-1, 2}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                                  {{{2}, {2}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                              },
+                                              {
+                                                  {{{-1, 1}, {-1, 1}}, ge::DT_FLOAT, ge::FORMAT_ND},
+                                                  {{{-1, 1}, {-1, 1}}, ge::DT_INT32, ge::FORMAT_ND},
+                                              },
+                                              LargeBatchTopkAttrs(), &compileInfo);
+    ExecuteTestCase(tilingContextPara, ge::GRAPH_FAILED);
+}
+
+TEST_F(MoeFusedTopkTiling, test_tiling_mainline_zero_core_num_rejected)
+{
+    optiling::MoeFusedTopkCompileInfo compileInfo = {0, 192 * 1024};
+    gert::TilingContextPara tilingContextPara("MoeFusedTopk",
+                                              {
+                                                  {{{16, 2}, {16, 2}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                                  {{{2}, {2}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                              },
+                                              {
+                                                  {{{16, 1}, {16, 1}}, ge::DT_FLOAT, ge::FORMAT_ND},
+                                                  {{{16, 1}, {16, 1}}, ge::DT_INT32, ge::FORMAT_ND},
+                                              },
+                                              LargeBatchTopkAttrs(), &compileInfo);
+    ExecuteTestCase(tilingContextPara, ge::GRAPH_FAILED);
+}
+
+TEST_F(MoeFusedTopkTiling, test_tiling_ascend950_zero_core_num_rejected)
+{
+    optiling::MoeFusedTopkCompileInfo compileInfo = {0, 256 * 1024};
+    gert::TilingContextPara tilingContextPara("MoeFusedTopk",
+                                              {
+                                                  {{{16, 2}, {16, 2}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                                  {{{2}, {2}}, ge::DT_FLOAT16, ge::FORMAT_ND},
+                                              },
+                                              {
+                                                  {{{16, 1}, {16, 1}}, ge::DT_FLOAT, ge::FORMAT_ND},
+                                                  {{{16, 1}, {16, 1}}, ge::DT_INT32, ge::FORMAT_ND},
+                                              },
+                                              LargeBatchTopkAttrs(), &compileInfo, "Ascend950");
+    ExecuteTestCase(tilingContextPara, ge::GRAPH_FAILED);
 }
