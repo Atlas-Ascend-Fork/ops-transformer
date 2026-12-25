@@ -72,6 +72,7 @@ constexpr int64_t N_MIN_VAL = 256;
 constexpr int64_t N_MAX_VAL = 10240;
 
 constexpr uint32_t BATCH_MODE_SCHEDULE = 1; // batch mode：所有核同时启动
+constexpr uint32_t AIV_NUM_PER_AIC = 2U;    // kernel 声明 MIX_AIC_1_2，要求 AIV:AIC = 2:1（1:2）
 constexpr uint64_t C_TYPE_BYTES = 2UL;      // CType（bf16/fp16）元素字节宽
 constexpr uint64_t UB_ALIGN_UNIT = 32UL;    // UB/DMA 搬运 32 字节对齐单位
 constexpr uint64_t M_SPLIT_HALVES = 2UL;    // M 对半切分（L0C2UB DUAL_DST 双半区 / baseM 回退取半）
@@ -271,6 +272,24 @@ static ge::graphStatus CheckCommModeAttr(const gert::TilingContext* context)
     OP_TILING_CHECK(commModePtr == nullptr, OP_LOGE_WITH_INVALID_INPUT(nodeName, "comm_mode"), return ge::GRAPH_FAILED);
     OP_TILING_CHECK(std::string(commModePtr) != "aiv",
                     OP_LOGE_FOR_INVALID_VALUE(nodeName, "comm_mode", commModePtr, "aiv"), return ge::GRAPH_FAILED);
+    return ge::GRAPH_SUCCESS;
+}
+
+// 平台核数比约束：kernel 入口声明 KERNEL_TYPE_MIX_AIC_1_2，要求 AIV:AIC 核数比为 2:1（1:2）
+static ge::graphStatus CheckCoreRatio(gert::TilingContext* context)
+{
+    const char* nodeName = context->GetNodeName();
+    fe::PlatFormInfos* platformInfoPtr = context->GetPlatformInfo();
+    OP_TILING_CHECK(platformInfoPtr == nullptr, OP_LOGE(nodeName, "failed to get platform info for core ratio check."),
+                    return ge::GRAPH_FAILED);
+    platform_ascendc::PlatformAscendC ascendcPlatform(platformInfoPtr);
+    const uint32_t aicNum = ascendcPlatform.GetCoreNumAic();
+    const uint32_t aivNum = ascendcPlatform.GetCoreNumAiv();
+    OP_TILING_CHECK(
+        aicNum == 0 || aivNum != aicNum * AIV_NUM_PER_AIC,
+        OP_LOGE(nodeName, "AIC/AIV core ratio must be 1:2 (aivNum == 2 * aicNum), but got aicNum=%u, aivNum=%u.",
+                aicNum, aivNum),
+        return ge::GRAPH_FAILED);
     return ge::GRAPH_SUCCESS;
 }
 
@@ -669,6 +688,8 @@ static ge::graphStatus MatmulReduceScatterV3TilingFunc(gert::TilingContext* cont
     OP_TILING_CHECK(tilingData == nullptr, OP_LOGE(nodeName, "tilingData is nullptr in matmul_reduce_scatter_v3."),
                     return ge::GRAPH_FAILED);
 
+    OP_TILING_CHECK(CheckCoreRatio(context) != ge::GRAPH_SUCCESS,
+                    OP_LOGE(nodeName, "check core ratio failed in matmul_reduce_scatter_v3."), return ge::GRAPH_FAILED);
     OP_TILING_CHECK(CheckDtypeAndFormat(context) != ge::GRAPH_SUCCESS,
                     OP_LOGE(nodeName, "check dtype/format failed in matmul_reduce_scatter_v3."),
                     return ge::GRAPH_FAILED);

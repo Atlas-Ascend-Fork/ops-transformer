@@ -34,6 +34,11 @@ struct CommContext {
     CommUdmaContext udmaCtx;
     CommUbmemContext ubmemCtx;
 };
+
+struct CommUbmemContextPair {
+    CommUbmemContext dataCtx;
+    CommUbmemContext barrierCtx;
+};
 } // namespace AivComm
 } // namespace Apace
 

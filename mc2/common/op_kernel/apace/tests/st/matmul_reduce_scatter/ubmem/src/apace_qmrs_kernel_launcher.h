@@ -134,7 +134,10 @@ __global__ __aicore__ void QuantMatmulReduceScatterUbmemKernel(GM_ADDR context, 
         static_cast<uint64_t>(tilingData->baseM), static_cast<uint64_t>(tilingData->mTailTile),
         static_cast<uint64_t>(tilingData->mTailMain), static_cast<uint64_t>(tilingData->baseN),
         static_cast<uint64_t>(tilingData->nTailTile), static_cast<uint64_t>(tilingData->nTailMain));
-    params.matmulKernelParams.epilogueParams = typename BlockEpilogue::Params{M, N, 0, ubSlotMaxBytes, context};
+    __gm__ Apace::AivComm::CommUbmemContextPair* ctxPair =
+        reinterpret_cast<__gm__ Apace::AivComm::CommUbmemContextPair*>(context);
+    GM_ADDR dataCtx = reinterpret_cast<GM_ADDR>(&ctxPair->dataCtx);
+    params.matmulKernelParams.epilogueParams = typename BlockEpilogue::Params{M, N, 0, ubSlotMaxBytes, dataCtx};
     params.yGM = y;
     params.ubmemContext = context;
 

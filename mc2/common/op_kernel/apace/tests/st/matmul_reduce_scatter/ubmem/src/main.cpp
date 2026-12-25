@@ -36,17 +36,6 @@
 #include <unistd.h>
 #include <cstdlib>
 
-// tensor_api impl(3510 适配段)引用不带 asc_ 前缀的类型名, 此处补齐别名保持兼容
-#include "c_api/defs/enum.h"
-namespace asc {
-namespace te {
-using saturation_mode = asc_saturation_mode;
-using override_strategy = asc_override_strategy;
-using load_l2_cache_mode = asc_load_l2_cache_mode;
-using store_l2_cache_mode = asc_store_l2_cache_mode;
-} // namespace te
-} // namespace asc
-
 #include "kernel_basic_intf.h"
 #include "acl/acl.h"
 #include "hccl/hccl.h"
@@ -245,11 +234,10 @@ int CreateTilingDataAndContext(HcclComm comm, int m, int k, int n, int rankNum, 
               ERROR_LOG("Communication buffer too small: available=%lu, required=%lu", commBufferSize, requiredBytes);
               return -1);
 
-    // UBMEM builder exchanges directly accessible addresses and zeroes the buffer.
-    CommChannelBuilder<ChannelMode::UBMEM> builder(comm);
-    Apace::AivComm::CommUbmemContext hostContext{};
-    void* ubmemContext =
-        builder.CreateDeviceContext(&hostContext, sizeof(hostContext), "apace_qmrs_ubmem", &hostContext);
+    CommChannelBuilder<ChannelMode::UBMEM, ChannelMode::UBMEM> builder(comm);
+    Apace::AivComm::CommUbmemContextPair hostContext{};
+    void* ubmemContext = builder.CreateDeviceContext(&hostContext, sizeof(hostContext), "apace_qmrs_ubmem",
+                                                     &hostContext.dataCtx, &hostContext.barrierCtx);
     CHECK_RET(ubmemContext != nullptr, ERROR_LOG("CreateDeviceContext failed"); return -1);
 
     // gSetupCv ensures all ranks complete channel setup before launching the kernel.

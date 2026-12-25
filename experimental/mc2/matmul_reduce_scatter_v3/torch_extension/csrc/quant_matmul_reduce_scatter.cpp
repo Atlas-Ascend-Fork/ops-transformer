@@ -23,7 +23,13 @@
 
 namespace op_api {
 using ApaceCommUbmemContext = Apace::AivComm::CommUbmemContext;
-using UbmemCommChannelBuilder = CommChannelBuilder<ChannelMode::UBMEM>;
+using UbmemCommChannelBuilder = CommChannelBuilder<ChannelMode::UBMEM, ChannelMode::UBMEM>;
+
+// host 侧布局与 kernel CommUbmemContextPair 一致
+struct CommUbmemContextPair {
+    ApaceCommUbmemContext dataCtx;
+    ApaceCommUbmemContext barrierCtx;
+};
 const int DIM_TWO = 2;
 const int DIM_FOUR = 4;
 const size_t GROUP_DIM = 3;
@@ -32,13 +38,6 @@ const uint64_t OFFSET_32_BITS = 32;
 const uint64_t OFFSET_16_BITS = 16;
 const std::set<int> SUPPORT_RANK_SIZE_LIST{2, 4, 8};
 
-/*!
- * \brief 创建 UBMEM 模式 device context 并包装为 at::Tensor 返回
- * 内部流程：
- * 1. 从 group name 获取 HcclComm handle
- * 2. 调用 CommChannelBuilder<UBMEM>::CreateDeviceContext(hostCtx, size, tag, hostCtx) 填充 CommUbmemContext
- * 3. 用 at::from_blob 将返回的 device 指针包装为 at::Tensor
- */
 at::Tensor CreateUbmemContext(std::string group, std::string ctxTag)
 {
     InitHcclEngineCtxFunctions();
@@ -48,11 +47,10 @@ at::Tensor CreateUbmemContext(std::string group, std::string ctxTag)
     TORCH_CHECK(hcclRet == HCCL_SUCCESS, "Get HCCL handle failed, group: ", group, ", ret: ", hcclRet);
 
     UbmemCommChannelBuilder builder(comm);
-    ApaceCommUbmemContext hostCtx = {};
-    void* devCtx = builder.CreateDeviceContext(&hostCtx, sizeof(ApaceCommUbmemContext), ctxTag.c_str(), &hostCtx);
-    TORCH_CHECK(devCtx != nullptr, "CreateDeviceContext failed, ctxTag: ", ctxTag);
-
-    at::Tensor context = at::from_blob(devCtx, {sizeof(ApaceCommUbmemContext) / sizeof(int32_t)}, at::kInt);
+    CommUbmemContextPair hostCtx = {};
+    at::Tensor context = builder.CreateDeviceContextTensor(&hostCtx, sizeof(CommUbmemContextPair), ctxTag.c_str(),
+                                                           &hostCtx.dataCtx, &hostCtx.barrierCtx);
+    TORCH_CHECK(context.defined(), "CreateDeviceContext failed, ctxTag: ", ctxTag);
     return context;
 }
 

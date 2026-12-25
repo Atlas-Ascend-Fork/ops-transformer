@@ -20,16 +20,35 @@
 
 // func for cast
 
-// tensor_api 要求显式传入 cast_options 模板参数, 选项含义为最近偶舍入 (与 reduce_sum 语义一致)
-static constexpr asc::te::experimental::cast_options kDefaultCastOps{asc::te::experimental::cast_layout::zero,
-                                                                     asc::te::experimental::cast_round_mode::rint,
-                                                                     asc::te::experimental::cast_sat_mode::not_sat};
+// 按转换方向/位宽选择 cast_options
+static constexpr asc::te::experimental::cast_options kCastOpsWiden{asc::te::experimental::cast_layout::zero,
+                                                                   asc::te::experimental::cast_round_mode::unknown,
+                                                                   asc::te::experimental::cast_sat_mode::unknown};
+static constexpr asc::te::experimental::cast_options kCastOpsNarrow{asc::te::experimental::cast_layout::zero,
+                                                                    asc::te::experimental::cast_round_mode::rint,
+                                                                    asc::te::experimental::cast_sat_mode::not_sat};
+static constexpr asc::te::experimental::cast_options kCastOpsSameWidthSat{
+    asc::te::experimental::cast_layout::unknown, asc::te::experimental::cast_round_mode::rint,
+    asc::te::experimental::cast_sat_mode::not_sat};
+static constexpr asc::te::experimental::cast_options kCastOpsSameWidthNoSat{
+    asc::te::experimental::cast_layout::unknown, asc::te::experimental::cast_round_mode::rint,
+    asc::te::experimental::cast_sat_mode::unknown};
 
 template <typename DstT, typename SrcT>
 __simd_callee__ inline asc::te::experimental::reg_tensor<DstT> cast_register(
     asc::te::experimental::reg_tensor<SrcT> src)
 {
-    return asc::te::experimental::cast<DstT, kDefaultCastOps>(src);
+    if constexpr (std::is_same_v<DstT, SrcT>) {
+        return src;
+    } else if constexpr (sizeof(DstT) > sizeof(SrcT)) {
+        return asc::te::experimental::cast<DstT, kCastOpsWiden>(src);
+    } else if constexpr (sizeof(DstT) < sizeof(SrcT)) {
+        return asc::te::experimental::cast<DstT, kCastOpsNarrow>(src);
+    } else if constexpr (std::is_same_v<DstT, half>) {
+        return asc::te::experimental::cast<DstT, kCastOpsSameWidthSat>(src);
+    } else {
+        return asc::te::experimental::cast<DstT, kCastOpsSameWidthNoSat>(src);
+    }
 }
 
 template <typename SrcTensor, typename DstTensor>

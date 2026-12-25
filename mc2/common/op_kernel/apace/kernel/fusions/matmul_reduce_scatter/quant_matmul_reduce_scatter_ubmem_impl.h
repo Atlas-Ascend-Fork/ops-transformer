@@ -16,7 +16,9 @@
 #pragma once
 
 #include "apace/core/aiv_comm/collective_comm_context.h"
+#include "apace/core/aiv_comm/barrier/barrier_ubmem.h"
 #include "apace/utils/apace_constant.h"
+#include "quant_matmul_reduce_scatter_tiling_data.h"
 #include "../../matmul/quant_batch_matmul/mc2_kernel_qbmm_mx_mix.h"
 #include "tensor_api/experimental/vector_ops.h"
 #include "apace/core/aiv_compute/asc_tensor_api_vector_compute.h"
@@ -27,11 +29,14 @@ using namespace AscendC;
 using namespace Blaze::Gemm;
 
 constexpr static uint64_t UB_ALIGN_BYTES = 32UL;
-constexpr uint32_t FLOAT_UB_ALIGN_NUM = 8U;
 constexpr int32_t FLAG_ID_NUM_ONE = 1;
 constexpr uint32_t DOUBLE_BUFFER_NUM_TWO = 2;
-constexpr float STATUS_FLAG_VAL = -1.0f;
-constexpr float STATUS_FLAG_THREDSHOLD = 0.5f;
+// 避开 epilogue/ReduceAdd 的 UB 使用区
+constexpr uint32_t ENTRY_BARRIER_UB_OFFSET = 192U * 1024U;
+constexpr uint32_t ENTRY_EPOCH_UB_OFFSET = ENTRY_BARRIER_UB_OFFSET + UB_ALIGN_BYTES;
+// barrierBuf 前部为 TeamBarrier，64KB 起为状态握手槽
+constexpr uint64_t STATUS_WIN_OFFSET = 64UL * 1024UL;
+constexpr uint32_t BARRIER_FLAG_INT64_ELEMS = AivComm::BARRIER_FLAG_SIZE / sizeof(int64_t);
 
 template <typename ProblemShape, class BlockMmad, class BlockEpilogue, class BlockScheduler>
 class QuantMatmulReduceScatterImpl {
@@ -56,6 +61,10 @@ public:
 
     __aicore__ inline void operator()(Params& params)
     {
+        if ASCEND_IS_AIV {
+            InitCommContext(params);
+            EntryBarrier();
+        }
         KernelImpl kernel;
         kernel(params.matmulKernelParams);
 
@@ -66,6 +75,9 @@ public:
     }
 
 private:
+    __aicore__ inline void InitCommContext(const Params& params);
+    __aicore__ inline void EntryBarrier();
+    __aicore__ inline int64_t ReadBarrierEpoch();
     __aicore__ inline void ReduceAddInit(const Params& params);
     __aicore__ inline void ReduceAddProcess();
     __aicore__ inline void WriteStatusToWin();
@@ -75,7 +87,11 @@ private:
                                        uint32_t& startId, uint32_t& endId, uint32_t& sendNum);
 
 private:
+    __gm__ AivComm::CommUbmemContextPair* ctxPair_{nullptr};
     __gm__ AivComm::CommUbmemContext* winContext_{nullptr};
+    __gm__ AivComm::CommUbmemContext* barrierCtx_{nullptr};
+    AivComm::TeamBarrier teamBarrier_;
+    int64_t epoch_{0};
     uint32_t rankId_{0};
     uint32_t coreVid_{0};
     uint32_t tpWorldSize_{0};
@@ -89,12 +105,55 @@ private:
 
 template <typename ProblemShape, class BlockMmad, class BlockEpilogue, class BlockScheduler>
 __aicore__ inline void QuantMatmulReduceScatterImpl<ProblemShape, BlockMmad, BlockEpilogue,
-                                                    BlockScheduler>::ReduceAddInit(const Params& params)
+                                                    BlockScheduler>::InitCommContext(const Params& params)
 {
-    winContext_ = (__gm__ AivComm::CommUbmemContext*)params.ubmemContext;
+    ctxPair_ = (__gm__ AivComm::CommUbmemContextPair*)params.ubmemContext;
+    winContext_ = &(ctxPair_->dataCtx);
+    barrierCtx_ = &(ctxPair_->barrierCtx);
     rankId_ = winContext_->rankId;
     coreVid_ = AscendC::GetBlockIdx();
     tpWorldSize_ = winContext_->rankSize;
+}
+
+template <typename ProblemShape, class BlockMmad, class BlockEpilogue, class BlockScheduler>
+__aicore__ inline void
+QuantMatmulReduceScatterImpl<ProblemShape, BlockMmad, BlockEpilogue, BlockScheduler>::EntryBarrier()
+{
+    auto barrierUb = asc::te::make_mem_ptr<asc::te::location::ub, uint8_t>(ENTRY_BARRIER_UB_OFFSET);
+    teamBarrier_.Init(barrierUb.get(), barrierCtx_, tpWorldSize_, coreVid_);
+    teamBarrier_.CrossDevice();
+    if (coreVid_ < tpWorldSize_) {
+        epoch_ = ReadBarrierEpoch();
+    }
+    AscendC::SyncAll<true>();
+}
+
+template <typename ProblemShape, class BlockMmad, class BlockEpilogue, class BlockScheduler>
+__aicore__ inline int64_t
+QuantMatmulReduceScatterImpl<ProblemShape, BlockMmad, BlockEpilogue, BlockScheduler>::ReadBarrierEpoch()
+{
+    __gm__ int64_t* counterGm = reinterpret_cast<__gm__ int64_t*>(
+        barrierCtx_->commBufferAddrs[rankId_] + static_cast<uint64_t>(tpWorldSize_) * AivComm::BARRIER_FLAG_SIZE +
+        static_cast<uint64_t>(coreVid_) * AivComm::BARRIER_FLAG_SIZE);
+    auto layoutStatus = asc::te::frame_layout_format<LayoutStatus, int64_t>{}(1, BARRIER_FLAG_INT64_ELEMS);
+    auto ubEpochTensor = asc::te::make_tensor(
+        asc::te::make_mem_ptr<asc::te::location::ub, int64_t>(ENTRY_EPOCH_UB_OFFSET), layoutStatus);
+    auto gmEpochTensor = asc::te::make_tensor(asc::te::make_mem_ptr<asc::te::location::gm>(counterGm), layoutStatus);
+
+    AscendC::SetFlag<AscendC::HardEvent::S_MTE2>(FLAG_ID_NUM_ONE);
+    AscendC::WaitFlag<AscendC::HardEvent::S_MTE2>(FLAG_ID_NUM_ONE);
+    asc::te::copy(copyGM2UB_, ubEpochTensor, gmEpochTensor);
+    AscendC::SetFlag<AscendC::HardEvent::MTE2_S>(FLAG_ID_NUM_ONE);
+    AscendC::WaitFlag<AscendC::HardEvent::MTE2_S>(FLAG_ID_NUM_ONE);
+
+    auto epochUb = asc::te::make_mem_ptr<asc::te::location::ub, uint8_t>(ENTRY_EPOCH_UB_OFFSET);
+    return *reinterpret_cast<__ubuf__ int64_t*>(epochUb.get());
+}
+
+template <typename ProblemShape, class BlockMmad, class BlockEpilogue, class BlockScheduler>
+__aicore__ inline void QuantMatmulReduceScatterImpl<ProblemShape, BlockMmad, BlockEpilogue,
+                                                    BlockScheduler>::ReduceAddInit(const Params& params)
+{
     m_ = static_cast<uint64_t>(asc::te::get<MNK_M>(params.matmulKernelParams.problemShape));
     n_ = static_cast<uint64_t>(asc::te::get<MNK_N>(params.matmulKernelParams.problemShape));
     yGM_ = params.yGM;
@@ -290,15 +349,16 @@ QuantMatmulReduceScatterImpl<ProblemShape, BlockMmad, BlockEpilogue, BlockSchedu
     if (coreVid_ >= tpWorldSize_) {
         return;
     }
-    uint32_t curOffset = rankId_ * FLOAT_UB_ALIGN_NUM * sizeof(float);
-    auto layoutStatus = asc::te::frame_layout_format<LayoutStatus, float>{}(1, FLOAT_UB_ALIGN_NUM);
-    auto ubStatusTensor = asc::te::make_tensor(asc::te::make_mem_ptr<asc::te::location::ub, float>(0), layoutStatus);
+    auto layoutStatus = asc::te::frame_layout_format<LayoutStatus, int64_t>{}(1, BARRIER_FLAG_INT64_ELEMS);
+    auto ubStatusTensor = asc::te::make_tensor(asc::te::make_mem_ptr<asc::te::location::ub, int64_t>(0), layoutStatus);
     auto gmStatusTensor = asc::te::make_tensor(
         asc::te::make_mem_ptr<asc::te::location::gm>(
-            (__gm__ float*)(winContext_->commBufferAddrs[coreVid_] + coreVid_ * APACE_EP_RANK_OFFSET_STEP + curOffset)),
+            reinterpret_cast<__gm__ int64_t*>(barrierCtx_->commBufferAddrs[coreVid_] + STATUS_WIN_OFFSET +
+                                              static_cast<uint64_t>(rankId_) * AivComm::BARRIER_FLAG_SIZE)),
         layoutStatus);
 
-    ubStatusTensor[asc::te::make_coord(0, 0)] = (float)1;
+    auto statusUb = asc::te::make_mem_ptr<asc::te::location::ub, uint8_t>(0);
+    *reinterpret_cast<__ubuf__ int64_t*>(statusUb.get()) = epoch_;
     AscendC::SetFlag<AscendC::HardEvent::S_MTE3>(FLAG_ID_NUM_ONE);
     AscendC::WaitFlag<AscendC::HardEvent::S_MTE3>(FLAG_ID_NUM_ONE);
     asc::te::copy(copyUB2GM_, gmStatusTensor, ubStatusTensor);
@@ -313,37 +373,25 @@ QuantMatmulReduceScatterImpl<ProblemShape, BlockMmad, BlockEpilogue, BlockSchedu
     }
 
     uint32_t ubStatusOffset = UB_ALIGN_BYTES * 1;
-    uint32_t ubResetOffset = ubStatusOffset + UB_ALIGN_BYTES;
-    uint32_t gmStatusoffset = coreVid_ * FLOAT_UB_ALIGN_NUM * sizeof(float);
-    auto layoutStatus = asc::te::frame_layout_format<LayoutStatus, float>{}(1, FLOAT_UB_ALIGN_NUM);
+    auto layoutStatus = asc::te::frame_layout_format<LayoutStatus, int64_t>{}(1, BARRIER_FLAG_INT64_ELEMS);
     auto ubStatusTensor =
-        asc::te::make_tensor(asc::te::make_mem_ptr<asc::te::location::ub, float>(ubStatusOffset), layoutStatus);
-    auto ubResetTensor =
-        asc::te::make_tensor(asc::te::make_mem_ptr<asc::te::location::ub, float>(ubResetOffset), layoutStatus);
-    auto gmStatusTensor =
-        asc::te::make_tensor(asc::te::make_mem_ptr<asc::te::location::gm>(
-                                 (__gm__ float*)(winContext_->commBufferAddrs[rankId_] +
-                                                 rankId_ * APACE_EP_RANK_OFFSET_STEP + gmStatusoffset)),
-                             layoutStatus);
+        asc::te::make_tensor(asc::te::make_mem_ptr<asc::te::location::ub, int64_t>(ubStatusOffset), layoutStatus);
+    auto gmStatusTensor = asc::te::make_tensor(
+        asc::te::make_mem_ptr<asc::te::location::gm>(
+            reinterpret_cast<__gm__ int64_t*>(barrierCtx_->commBufferAddrs[rankId_] + STATUS_WIN_OFFSET +
+                                              static_cast<uint64_t>(coreVid_) * AivComm::BARRIER_FLAG_SIZE)),
+        layoutStatus);
+    auto statusUb = asc::te::make_mem_ptr<asc::te::location::ub, uint8_t>(ubStatusOffset);
 
-    float flag = STATUS_FLAG_VAL;
-    float minTarget = 1.0f - STATUS_FLAG_THREDSHOLD;
-    float maxTarget = 1.0f + STATUS_FLAG_THREDSHOLD;
-    while ((flag < minTarget) || (flag > maxTarget)) {
+    int64_t flag = -1;
+    while (flag != epoch_) {
         AscendC::SetFlag<AscendC::HardEvent::S_MTE2>(FLAG_ID_NUM_ONE);
         AscendC::WaitFlag<AscendC::HardEvent::S_MTE2>(FLAG_ID_NUM_ONE);
         asc::te::copy(copyGM2UB_, ubStatusTensor, gmStatusTensor);
         AscendC::SetFlag<AscendC::HardEvent::MTE2_S>(FLAG_ID_NUM_ONE);
         AscendC::WaitFlag<AscendC::HardEvent::MTE2_S>(FLAG_ID_NUM_ONE);
-        flag = ubStatusTensor[asc::te::make_coord(0, 0)];
+        flag = *reinterpret_cast<__ubuf__ int64_t*>(statusUb.get());
     }
-
-    AscendC::SetFlag<AscendC::HardEvent::MTE2_MTE3>(FLAG_ID_NUM_ONE);
-    AscendC::WaitFlag<AscendC::HardEvent::MTE2_MTE3>(FLAG_ID_NUM_ONE);
-    ubResetTensor[asc::te::make_coord(0, 0)] = 0.0f;
-    AscendC::SetFlag<AscendC::HardEvent::S_MTE3>(FLAG_ID_NUM_ONE);
-    AscendC::WaitFlag<AscendC::HardEvent::S_MTE3>(FLAG_ID_NUM_ONE);
-    asc::te::copy(copyUB2GM_, gmStatusTensor, ubResetTensor);
 }
 
 } // namespace Apace

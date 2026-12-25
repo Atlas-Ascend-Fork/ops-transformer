@@ -25,6 +25,13 @@
 #include "hccl/hccl_res.h"
 #include "apace/core/aiv_comm/collective_comm_context.h"
 
+#if defined(__has_include)
+#if __has_include("torch_npu/csrc/aten/common/from_blob.h")
+#define APACE_COMM_CHANNEL_BUILDER_HAS_NPU_TENSOR 1
+#include "torch_npu/csrc/aten/common/from_blob.h"
+#endif
+#endif
+
 constexpr uint8_t BUILDER_COMM_ENGINE_AIV = 4;
 constexpr uint32_t BUILDER_CHANNEL_NOTIFY_NUM = 3U;
 
@@ -34,6 +41,29 @@ constexpr uint32_t BUILDER_CHANNEL_NOTIFY_NUM = 3U;
             return false; \
         } \
     } while (0)
+
+/*!
+ * \brief 设备内存整段清零接口（capture-safe：临时切 RELAXED 后执行 aclrtMemset）
+ * \param [in] dst    设备内存起始地址
+ * \param [in] bytes  清零长度（字节）
+ * \return true 成功, false 失败
+ */
+inline bool MemResetZero(void* dst, size_t bytes)
+{
+    aclmdlRICaptureMode captureMode = ACL_MODEL_RI_CAPTURE_MODE_RELAXED;
+    aclError exchangeRet = aclmdlRICaptureThreadExchangeMode(&captureMode);
+    if (exchangeRet != ACL_SUCCESS && exchangeRet != ACL_ERROR_RT_FEATURE_NOT_SUPPORT) {
+        return false;
+    }
+    aclError memsetRet = aclrtMemset(dst, bytes, 0, bytes);
+    if (exchangeRet == ACL_SUCCESS) {
+        aclError restoreRet = aclmdlRICaptureThreadExchangeMode(&captureMode);
+        if (restoreRet != ACL_SUCCESS) {
+            return false;
+        }
+    }
+    return memsetRet == ACL_SUCCESS;
+}
 
 enum class ChannelMode {
     URMA,
@@ -107,9 +137,7 @@ public:
         if (HcclGetHcclBuffer(comm_, &buf, &hcclBufSize) != ::HCCL_SUCCESS || buf == nullptr) {
             return false;
         }
-        if (aclrtMemset(buf, hcclBufSize, 0, hcclBufSize) != ACL_SUCCESS) {
-            return false;
-        }
+        (void)hcclBufSize;
         remoteAddrs[rankId_] = reinterpret_cast<uint64_t>(buf);
 
         return BuildChannels(mode, true, protocol, nullptr, memTag, channels, remoteAddrs);
@@ -144,6 +172,14 @@ public:
 
         if (HcclEngineCtxCreate(comm_, ctxTag, engine, totalSize, &devCtx) != HCCL_SUCCESS) {
             return nullptr;
+        }
+        // 状态区仅在新建 engine ctx 时清零；后续命中复用需保留单调计数/epoch 状态
+        if (barrierCtx != nullptr) {
+            void* barrierBuf = reinterpret_cast<void*>(reinterpret_cast<uintptr_t>(devCtx) + ctxSize);
+            if (!MemResetZero(barrierBuf, BARRIER_BUF_SIZE)) {
+                HcclEngineCtxDestroy(comm_, ctxTag, engine);
+                return nullptr;
+            }
         }
 
         if (HcclGetRankId(comm_, &rankId_) != HCCL_SUCCESS) {
@@ -191,6 +227,23 @@ public:
         }
         return devCtx;
     }
+
+#if defined(APACE_COMM_CHANNEL_BUILDER_HAS_NPU_TENSOR)
+    /*!
+     * \brief 创建/复用引擎 context，并以 NPU tensor 非持有视图返回（不持有 devCtx 生命周期）
+     */
+    at::Tensor CreateDeviceContextTensor(void* hostCtx, uint64_t ctxSize, const char* ctxTag,
+                                         typename CommCtxTrait<DataChannelMode>::type* dataCtx,
+                                         typename CommCtxTrait<BarrierChannelMode>::type* barrierCtx = nullptr)
+    {
+        void* devCtx = CreateDeviceContext(hostCtx, ctxSize, ctxTag, dataCtx, barrierCtx);
+        if (devCtx == nullptr) {
+            return at::Tensor();
+        }
+        auto options = at::TensorOptions().dtype(at::kInt).device(c10::DeviceType::PrivateUse1);
+        return at_npu::native::from_blob(devCtx, {static_cast<int64_t>(ctxSize / sizeof(int32_t))}, options);
+    }
+#endif
 
 private:
     // 跨超节点/跨 server 场景下，HCCL 拓扑存在多个 net layer（层内 rank 可达、层间不可达）。

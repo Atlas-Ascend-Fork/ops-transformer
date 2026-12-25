@@ -17,6 +17,41 @@ from torch.library import impl
 
 _logger = logging.getLogger(__name__)
 
+# ubmem context 固定 tag 后缀（eager 与图模式共用）
+UBMEM_CONTEXT_TAG_SUFFIX = "quant_matmul_reduce_scatter_ubmem"
+
+# dtype 枚举: <256 为 torch ScalarType 枚举, >=256 为 ACL 枚举 + 256
+_DTYPE_ENUM_FP16 = 5
+_DTYPE_ENUM_BF16 = 15
+_DTYPE_ENUM_FP8_E5M2 = 23
+_DTYPE_ENUM_FP8_E4M3FN = 24
+_DTYPE_ENUM_FP4_E2M1 = 296  # ACL_FLOAT4_E2M1, 以 uint8 打包存储(2 元素/字节)
+_DTYPE_ENUM_ACL_FP16 = 257  # ACL_FLOAT16 + 256
+_DTYPE_ENUM_ACL_BF16 = 283  # ACL_BF16 + 256
+
+_ACL_DTYPE_TO_TORCH_DTYPE = {
+    _DTYPE_ENUM_FP16: torch.float16,
+    _DTYPE_ENUM_BF16: torch.bfloat16,
+    _DTYPE_ENUM_ACL_FP16: torch.float16,
+    _DTYPE_ENUM_ACL_BF16: torch.bfloat16,
+}
+
+_TORCH_DTYPE_TO_ENUM = {
+    torch.float16: _DTYPE_ENUM_FP16,
+    torch.bfloat16: _DTYPE_ENUM_BF16,
+}
+
+
+def _resolve_dtype_enum(dtype_enum, tensor_dtype, default=None):
+    # 把调用方三种可能形态的dtype参数，统一为枚举
+    if isinstance(dtype_enum, int):
+        return dtype_enum
+    if isinstance(dtype_enum, torch.dtype):
+        return _TORCH_DTYPE_TO_ENUM.get(dtype_enum)
+    if tensor_dtype is not None:
+        return _TORCH_DTYPE_TO_ENUM.get(tensor_dtype)
+    return default
+
 
 def _infer_n(x1, x2, x2_scale):
     """推导输出 N（契约：2D view 恒 [K,N]，转置 B 为 .t() 视图）。
@@ -87,8 +122,7 @@ class _QuantMatmulReduceScatterOpBuilder(OpBuilder):
 
     def schema(self) -> str:
         return (
-            "npu_quant_matmul_reduce_scatter(Tensor context, Tensor x1, Tensor x2, "
-            "int hccl_buffer_size, str group_name, int rank_size, *, "
+            "npu_quant_matmul_reduce_scatter(Tensor x1, Tensor x2, str group_key, int group_size, *, "
             "Tensor? bias=None, Tensor? x1_scale=None, Tensor? x2_scale=None, "
             "int[] group_sizes=[], "
             "int? x1_dtype=None, int? x2_dtype=None, "
@@ -100,12 +134,10 @@ class _QuantMatmulReduceScatterOpBuilder(OpBuilder):
     def register_meta(self):
         @impl(get_as_library(), self.name, "Meta")
         def npu_quant_matmul_reduce_scatter_meta(
-            context,
             x1,
             x2,
-            hccl_buffer_size,
-            group_name,
-            rank_size,
+            group_key,
+            group_size,
             bias=None,
             x1_scale=None,
             x2_scale=None,
@@ -117,10 +149,10 @@ class _QuantMatmulReduceScatterOpBuilder(OpBuilder):
             y_dtype=None,
             comm_mode=None,
         ):
-            if hccl_buffer_size <= 0:
-                raise ValueError("hccl_buffer_size should be greater than 0.")
-            if rank_size <= 0:
-                raise ValueError("rank_size should be greater than 0.")
+            if group_size <= 0:
+                raise ValueError(
+                    f"group_size should be greater than 0, but got {group_size}."
+                )
             if bias is not None:
                 raise ValueError("bias not supported in ubmem path")
             if comm_mode is not None and comm_mode != "aiv":
@@ -140,20 +172,20 @@ class _QuantMatmulReduceScatterOpBuilder(OpBuilder):
                     "x1_scale and x2_scale are required for MX quantization."
                 )
             m = x1.size(0)
-            if m % rank_size != 0:
+            # 图模式 M 可能是 SymInt，运行时 tiling 再校验
+            if not isinstance(m, torch.SymInt) and m % group_size != 0:
                 raise ValueError(
-                    f"x1.size(0) should be divisible by rank_size, but got {m} % {rank_size} != 0."
+                    f"x1.size(0) should be divisible by rank_size, but got {m} % {group_size} != 0."
                 )
             n = _infer_n(x1, x2, x2_scale)
-            if y_dtype is None or y_dtype == 283:
-                out_dtype = torch.bfloat16
-            elif y_dtype == 257:
-                out_dtype = torch.float16
-            else:
+            y_dtype = _resolve_dtype_enum(y_dtype, None, default=_DTYPE_ENUM_BF16)
+            if y_dtype not in _ACL_DTYPE_TO_TORCH_DTYPE:
                 raise ValueError(
-                    f"y_dtype only supports 283 (BF16) or 257 (FP16), but got {y_dtype}."
+                    f"y_dtype only supports 15 (BF16) / 5 (FP16) dtype enum, "
+                    f"but got {y_dtype}."
                 )
-            y = x1.new_empty(tuple([m // rank_size, n]), dtype=out_dtype)
+            out_dtype = _ACL_DTYPE_TO_TORCH_DTYPE[y_dtype]
+            y = x1.new_empty(tuple([m // group_size, n]), dtype=out_dtype)
             amax_out = x1.new_empty((0,), dtype=torch.float32)
             return (y, amax_out)
 
@@ -164,12 +196,10 @@ _quant_matmul_reduce_scatter_op_builder._ensure_initialized()
 
 @impl(get_as_library(), _quant_matmul_reduce_scatter_op_builder.name, "PrivateUse1")
 def _npu_quant_matmul_reduce_scatter(
-    context,
     x1,
     x2,
-    hccl_buffer_size,
-    group_name,
-    rank_size,
+    group_key,
+    group_size,
     bias=None,
     x1_scale=None,
     x2_scale=None,
@@ -181,13 +211,32 @@ def _npu_quant_matmul_reduce_scatter(
     y_dtype=None,
     comm_mode=None,
 ):
+    # Runs at capture phase for compiled graphs / eagerly otherwise. All
+    # ProcessGroup queries, pybind context creation and logging live here, outside
+    # Dynamo tracing.
+    if group_size <= 0:
+        raise ValueError(f"group_size should be greater than 0, but got {group_size}.")
+    group = _resolve_group(group_key, group_size)
+    rank_id, rank_size, comm_name = _comm_info(group)
     op_module = _quant_matmul_reduce_scatter_op_builder.load()
+    ctx_tag = comm_name + UBMEM_CONTEXT_TAG_SUFFIX
+    # Context creation is capture-safe: it builds the HCCL engine ctx and wraps the
+    # device ctx pointer directly (no D2H/H2D copy, no cache), so the same path runs
+    # both eagerly and during graph capture.
+    context = op_module.create_ubmem_context(comm_name, ctx_tag)
+    hccl_buffer_size = int(op_module.get_hccl_buffer_size(comm_name))
+    _check_hccl_buffer(x1, x2, x2_scale, rank_size, hccl_buffer_size)
+    _logger.info(
+        "rank=%s, rank_size=%s, calling npu_quant_matmul_reduce_scatter ...",
+        rank_id,
+        rank_size,
+    )
     return op_module.npu_quant_matmul_reduce_scatter(
         context,
         x1,
         x2,
         hccl_buffer_size,
-        group_name,
+        comm_name,
         rank_size,
         bias,
         x1_scale,
@@ -319,21 +368,30 @@ def _check_params(
         )
 
 
-def _prepare_comm_context(group):
-    """Create communication context, return context/buffer/rank info."""
+def _resolve_group(group_name, group_size):
+    """Resolve ProcessGroup by (group_name, size) inside the op implementation."""
+    # 此处引用distributed c10d模块为使用其中_world.pg_map的私有方法，仅import distributed 不够
+    import torch.distributed.distributed_c10d as c10d
+
+    for pg in list(c10d._world.pg_map.keys()):
+        if getattr(pg, "group_name", None) == group_name and pg.size() == group_size:
+            return pg
+    raise RuntimeError(
+        f"ProcessGroup not found for group_name={group_name!r}, size={group_size}."
+    )
+
+
+def _comm_info(group):
+    """Host-side query of rank/rank_size/hccl comm name (eager/capture impl only)."""
     rank_id = torch.distributed.get_rank(group)
     rank_size = torch.distributed.get_world_size(group)
     if rank_size <= 0:
         rank_size = torch.distributed.get_rank_size()
     group_name = group._get_backend(torch.device("npu")).get_hccl_comm_name(rank_id)
-    op_module = _quant_matmul_reduce_scatter_op_builder.load()
-    ctx_tag = group_name + "quant_matmul_reduce_scatter"
-    context = op_module.create_ubmem_context(group_name, ctx_tag)
-    hccl_buffer_size = op_module.get_hccl_buffer_size(group_name)
-    return context, hccl_buffer_size, rank_id, rank_size, group_name
+    return rank_id, rank_size, group_name
 
 
-def _check_hccl_buffer(x1, x2, x2_scale, rank_size, hccl_buffer_size):
+def _check_hccl_buffer(x1, x2, x2_scale, rank_size, hccl_buffer_size, log_info=True):
     """Check comm window bytes <= hccl_buffer_size.
 
     窗口布局与 kernel 侧 apace/utils/apace_constant.h 保持一致：
@@ -353,18 +411,19 @@ def _check_hccl_buffer(x1, x2, x2_scale, rank_size, hccl_buffer_size):
     need_bytes = (
         state_win_bytes + (rank_size - 1) * rank_offset_step_bytes + comm_data_bytes
     )
-    _logger.info(
-        "hccl_buffer_size=%s bytes (%.2f MB), comm_data_bytes=%s bytes (%.2f MB), "
-        "need (state win %s + rank offset %s + C %s)=%s",
-        hccl_buffer_size,
-        hccl_buffer_size / 1024 / 1024,
-        comm_data_bytes,
-        comm_data_bytes / 1024 / 1024,
-        state_win_bytes,
-        (rank_size - 1) * rank_offset_step_bytes,
-        comm_data_bytes,
-        need_bytes,
-    )
+    if log_info:
+        _logger.info(
+            "hccl_buffer_size=%s bytes (%.2f MB), comm_data_bytes=%s bytes (%.2f MB), "
+            "need (state win %s + rank offset %s + C %s)=%s",
+            hccl_buffer_size,
+            hccl_buffer_size / 1024 / 1024,
+            comm_data_bytes,
+            comm_data_bytes / 1024 / 1024,
+            state_win_bytes,
+            (rank_size - 1) * rank_offset_step_bytes,
+            comm_data_bytes,
+            need_bytes,
+        )
     if need_bytes > hccl_buffer_size:
         raise ValueError(
             f"Communication buffer required {need_bytes} bytes (state win "
@@ -432,7 +491,9 @@ def quant_matmul_reduce_scatter(
             292=fp8_e4m3fn.
         x1_scale_dtype (int, optional): x1_scale dtype enum for bitcast, None means use tensor dtype.
         x2_scale_dtype (int, optional): x2_scale dtype enum for bitcast, None means use tensor dtype.
-        y_dtype (int, optional): y dtype enum (ACL+256): 283=BF16（默认）、257=FP16.
+        y_dtype (int, optional): y dtype, BF16 by default. Accepts a torch.dtype, a torch
+            ScalarType enum (15=BF16, 5=FP16) or an ACL dtype enum with the +256 offset
+            (283=BF16, 257=FP16); None means BF16.
         comm_mode (str, optional): Communication mode; only ``"aiv"`` is
             supported in this experimental build (default).
 
@@ -456,22 +517,19 @@ def quant_matmul_reduce_scatter(
         group_sizes,
         comm_mode,
     )
-    context, hccl_buffer_size, rank_id, rank_size, group_name = _prepare_comm_context(
-        group
-    )
-    _check_hccl_buffer(x1, x2, x2_scale, rank_size, hccl_buffer_size)
-    _logger.info(
-        "rank=%s, rank_size=%s, calling npu_quant_matmul_reduce_scatter ...",
-        rank_id,
-        rank_size,
-    )
-    result = torch.ops.cann_ops_transformer.npu_quant_matmul_reduce_scatter(
-        context,
+    if (
+        y_dtype is not None
+        and _resolve_dtype_enum(y_dtype, None, default=_DTYPE_ENUM_BF16)
+        not in _ACL_DTYPE_TO_TORCH_DTYPE
+    ):
+        raise ValueError(
+            f"y_dtype only supports 15 (BF16) / 5 (FP16) dtype enum, but got {y_dtype}."
+        )
+    return torch.ops.cann_ops_transformer.npu_quant_matmul_reduce_scatter(
         x1,
         x2,
-        hccl_buffer_size,
-        group_name,
-        rank_size,
+        group.group_name,
+        group.size(),
         bias=bias,
         x1_scale=x1_scale,
         x2_scale=x2_scale,
@@ -483,5 +541,3 @@ def quant_matmul_reduce_scatter(
         y_dtype=y_dtype,
         comm_mode=comm_mode if comm_mode is not None else "aiv",
     )
-    _logger.info("rank=%s, npu_quant_matmul_reduce_scatter returned", rank_id)
-    return result
