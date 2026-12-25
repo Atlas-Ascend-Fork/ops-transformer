@@ -127,14 +127,45 @@ __simd_vf__ inline void ProcessVec1DnNoUpdateMxfp8VF(__ubuf__ T2* x_exp, __ubuf_
     mem_bar(VST_VLD);
 
     if constexpr (hasAtten) {
-        Arange(vreg_chunk0, (float)maskLine);
+        // Compute the three mask segments in the VF: fully visible prefix
+        // groups, partial boundary groups and fully masked suffix groups.
+        const int32_t maskFirst = static_cast<int32_t>(maskLine);
+        const int32_t maskEnd = maskFirst + 64;
+        const uint32_t maskVisible = maskEnd > 0 ? static_cast<uint32_t>(maskEnd) : 0U;
+        uint32_t maskFill = originN < maskVisible ? originN : maskVisible;
+        if (maskFill > uint32_t(ubN)) {
+            maskFill = uint32_t(ubN);
+        }
+        const uint32_t maskGroups32 = (maskFill + 3U) >> 2;
+        const uint32_t maskFull = maskFirst >= 3 ? static_cast<uint32_t>(maskFirst + 1) >> 2 : 0U;
+        const uint32_t maskPrefix32 = maskFull < maskGroups32 ? maskFull : maskGroups32;
+        const int32_t maskRelative = maskFirst - static_cast<int32_t>(maskPrefix32 * 4U);
+        const uint16_t maskPrefix = static_cast<uint16_t>(maskPrefix32);
+        const uint16_t maskBoundary = static_cast<uint16_t>(maskGroups32 - maskPrefix32);
+        const uint16_t maskSuffix = static_cast<uint16_t>(uint32_t(ubN / 4) - maskGroups32);
+        Arange(vreg_chunk0, (float)maskRelative);
         Duplicate(vreg_thresh, 0.0f);
 
-        for (uint16_t iter_m = 0; iter_m < uint16_t(ubN / 4); ++iter_m) {
-            LoadAlign(src0, src_ub0 + iter_m * m * 4);
-            LoadAlign(src1, src_ub1 + iter_m * m * 4);
-            LoadAlign(src2, src_ub2 + iter_m * m * 4);
-            LoadAlign(src3, src_ub3 + iter_m * m * 4);
+        // Prefix: every column in these groups is visible to all 64 rows.
+        // Values stay unchanged, so only load and reduce into the running max.
+        for (uint16_t iterPrefix = 0; iterPrefix < maskPrefix; ++iterPrefix) {
+            LoadAlign(src0, src_ub0 + iterPrefix * m * 4);
+            LoadAlign(src1, src_ub1 + iterPrefix * m * 4);
+            LoadAlign(src2, src_ub2 + iterPrefix * m * 4);
+            LoadAlign(src3, src_ub3 + iterPrefix * m * 4);
+            Max(max0, max0, src0, preg_108);
+            Max(max1, max1, src1, preg_108);
+            Max(max2, max2, src2, preg_108);
+            Max(max3, max3, src3, preg_108);
+        }
+
+        // Boundary: partially visible groups keep the full compare/select path.
+        for (uint16_t iterBoundary = 0; iterBoundary < maskBoundary; ++iterBoundary) {
+            const uint32_t boundaryOffset = (uint32_t(maskPrefix) + iterBoundary) * m * 4;
+            LoadAlign(src0, src_ub0 + boundaryOffset);
+            LoadAlign(src1, src_ub1 + boundaryOffset);
+            LoadAlign(src2, src_ub2 + boundaryOffset);
+            LoadAlign(src3, src_ub3 + boundaryOffset);
 
             Compare<T, CMPMODE::GE>(preg_compare0, vreg_chunk0, vreg_thresh, preg_135);
             Adds(vreg_thresh1, vreg_thresh, 1.0f, preg_135);
@@ -149,14 +180,24 @@ __simd_vf__ inline void ProcessVec1DnNoUpdateMxfp8VF(__ubuf__ T2* x_exp, __ubuf_
             Select(src1, src1, vreg_min, preg_compare1);
             Select(src2, src2, vreg_min, preg_compare2);
             Select(src3, src3, vreg_min, preg_compare3);
-            StoreAlign<T, MicroAPI::StoreDist::DIST_NORM_B32>(src_ub0 + iter_m * m * 4, src0, preg_108);
-            StoreAlign<T, MicroAPI::StoreDist::DIST_NORM_B32>(src_ub1 + iter_m * m * 4, src1, preg_108);
-            StoreAlign<T, MicroAPI::StoreDist::DIST_NORM_B32>(src_ub2 + iter_m * m * 4, src2, preg_108);
-            StoreAlign<T, MicroAPI::StoreDist::DIST_NORM_B32>(src_ub3 + iter_m * m * 4, src3, preg_108);
+            StoreAlign<T, MicroAPI::StoreDist::DIST_NORM_B32>(src_ub0 + boundaryOffset, src0, preg_108);
+            StoreAlign<T, MicroAPI::StoreDist::DIST_NORM_B32>(src_ub1 + boundaryOffset, src1, preg_108);
+            StoreAlign<T, MicroAPI::StoreDist::DIST_NORM_B32>(src_ub2 + boundaryOffset, src2, preg_108);
+            StoreAlign<T, MicroAPI::StoreDist::DIST_NORM_B32>(src_ub3 + boundaryOffset, src3, preg_108);
             Max(max0, max0, src0, preg_108);
             Max(max1, max1, src1, preg_108);
             Max(max2, max2, src2, preg_108);
             Max(max3, max3, src3, preg_108);
+        }
+
+        // Suffix: every column is masked for all rows, so write minValue
+        // directly without loading the score values.
+        for (uint16_t iterSuffix = 0; iterSuffix < maskSuffix; ++iterSuffix) {
+            const uint32_t suffixOffset = (uint32_t(maskPrefix) + uint32_t(maskBoundary) + iterSuffix) * m * 4;
+            StoreAlign<T, MicroAPI::StoreDist::DIST_NORM_B32>(src_ub0 + suffixOffset, vreg_min, preg_108);
+            StoreAlign<T, MicroAPI::StoreDist::DIST_NORM_B32>(src_ub1 + suffixOffset, vreg_min, preg_108);
+            StoreAlign<T, MicroAPI::StoreDist::DIST_NORM_B32>(src_ub2 + suffixOffset, vreg_min, preg_108);
+            StoreAlign<T, MicroAPI::StoreDist::DIST_NORM_B32>(src_ub3 + suffixOffset, vreg_min, preg_108);
         }
     } else {
         for (uint16_t iter_m = 0; iter_m < uint16_t(ubN / 4); ++iter_m) {
@@ -612,15 +653,10 @@ __aicore__ inline void ProcessVec1DnNoUpdateMxfp8(const LocalTensor<T2>& dstTens
 
     if constexpr (!hasAtten && (ubN == 128 || ubN == 256) && IsSameType<T, float>::value &&
                   IsSameType<T2, fp8_e4m3fn_t>::value) {
-        // 两段 VSSTB 每次迭代各写八个 32 字节块，需保证 x_exp 与 score 的 UB 区间不重叠。
-        constexpr uint32_t nzBytes = 32 + (ubN / 8 - 1) * 64 + 7 * ((ubN >> 2) | 1) * 32 + 32;
-        const auto inputBegin = reinterpret_cast<uint64_t>(input_x_local_UB);
-        const auto outputBegin = reinterpret_cast<uint64_t>(x_exp);
-        if (m == 64 && n == ubN && originN == ubN &&
-            (outputBegin + nzBytes <= inputBegin || inputBegin + 64 * ubN * sizeof(float) <= outputBegin)) {
-            ProcessVec1DnNoUpdateMxfp8VF<T, T2, hasAtten, ubN, true, 64>(
+        if (originN == ubN) {
+            ProcessVec1DnNoUpdateMxfp8VF<T, T2, hasAtten, ubN, true>(
                 x_exp, input_x_local_UB, exp_max_fp32, new_global_sum, new_global_max, indexesUb, pScaleSubLoop0Ub, m,
-                n, originN, scale, deScaleQK, pScale, minValue, keepProb, dScale, blockStride, repeatStride, subLoop,
+                n, ubN, scale, deScaleQK, pScale, minValue, keepProb, dScale, blockStride, repeatStride, subLoop,
                 maskLine);
             return;
         }
@@ -714,14 +750,45 @@ __simd_vf__ inline void ProcessVec1DnUpdateMxfp8VF(
     mem_bar(VST_VLD);
 
     if constexpr (hasAtten) {
-        Arange(vreg_chunk0, (float)maskLine);
+        // Compute the three mask segments in the VF: fully visible prefix
+        // groups, partial boundary groups and fully masked suffix groups.
+        const int32_t maskFirst = static_cast<int32_t>(maskLine);
+        const int32_t maskEnd = maskFirst + 64;
+        const uint32_t maskVisible = maskEnd > 0 ? static_cast<uint32_t>(maskEnd) : 0U;
+        uint32_t maskFill = originN < maskVisible ? originN : maskVisible;
+        if (maskFill > uint32_t(ubN)) {
+            maskFill = uint32_t(ubN);
+        }
+        const uint32_t maskGroups32 = (maskFill + 3U) >> 2;
+        const uint32_t maskFull = maskFirst >= 3 ? static_cast<uint32_t>(maskFirst + 1) >> 2 : 0U;
+        const uint32_t maskPrefix32 = maskFull < maskGroups32 ? maskFull : maskGroups32;
+        const int32_t maskRelative = maskFirst - static_cast<int32_t>(maskPrefix32 * 4U);
+        const uint16_t maskPrefix = static_cast<uint16_t>(maskPrefix32);
+        const uint16_t maskBoundary = static_cast<uint16_t>(maskGroups32 - maskPrefix32);
+        const uint16_t maskSuffix = static_cast<uint16_t>(uint32_t(ubN / 4) - maskGroups32);
+        Arange(vreg_chunk0, (float)maskRelative);
         Duplicate(vreg_thresh, 0.0f);
 
-        for (uint16_t iter_m = 0; iter_m < uint16_t(ubN / 4); ++iter_m) {
-            LoadAlign(src0, src_ub0 + iter_m * m * 4);
-            LoadAlign(src1, src_ub1 + iter_m * m * 4);
-            LoadAlign(src2, src_ub2 + iter_m * m * 4);
-            LoadAlign(src3, src_ub3 + iter_m * m * 4);
+        // Prefix: every column in these groups is visible to all 64 rows.
+        // Values stay unchanged, so only load and reduce into the running max.
+        for (uint16_t iterPrefix = 0; iterPrefix < maskPrefix; ++iterPrefix) {
+            LoadAlign(src0, src_ub0 + iterPrefix * m * 4);
+            LoadAlign(src1, src_ub1 + iterPrefix * m * 4);
+            LoadAlign(src2, src_ub2 + iterPrefix * m * 4);
+            LoadAlign(src3, src_ub3 + iterPrefix * m * 4);
+            Max(max0, max0, src0, preg_108);
+            Max(max1, max1, src1, preg_108);
+            Max(max2, max2, src2, preg_108);
+            Max(max3, max3, src3, preg_108);
+        }
+
+        // Boundary: partially visible groups keep the full compare/select path.
+        for (uint16_t iterBoundary = 0; iterBoundary < maskBoundary; ++iterBoundary) {
+            const uint32_t boundaryOffset = (uint32_t(maskPrefix) + iterBoundary) * m * 4;
+            LoadAlign(src0, src_ub0 + boundaryOffset);
+            LoadAlign(src1, src_ub1 + boundaryOffset);
+            LoadAlign(src2, src_ub2 + boundaryOffset);
+            LoadAlign(src3, src_ub3 + boundaryOffset);
 
             Compare<T, CMPMODE::GE>(preg_compare0, vreg_chunk0, vreg_thresh, preg_135);
             Adds(vreg_thresh1, vreg_thresh, 1.0f, preg_135);
@@ -736,14 +803,24 @@ __simd_vf__ inline void ProcessVec1DnUpdateMxfp8VF(
             Select(src1, src1, vreg_min, preg_compare1);
             Select(src2, src2, vreg_min, preg_compare2);
             Select(src3, src3, vreg_min, preg_compare3);
-            StoreAlign<T, MicroAPI::StoreDist::DIST_NORM_B32>(src_ub0 + iter_m * m * 4, src0, preg_108);
-            StoreAlign<T, MicroAPI::StoreDist::DIST_NORM_B32>(src_ub1 + iter_m * m * 4, src1, preg_108);
-            StoreAlign<T, MicroAPI::StoreDist::DIST_NORM_B32>(src_ub2 + iter_m * m * 4, src2, preg_108);
-            StoreAlign<T, MicroAPI::StoreDist::DIST_NORM_B32>(src_ub3 + iter_m * m * 4, src3, preg_108);
+            StoreAlign<T, MicroAPI::StoreDist::DIST_NORM_B32>(src_ub0 + boundaryOffset, src0, preg_108);
+            StoreAlign<T, MicroAPI::StoreDist::DIST_NORM_B32>(src_ub1 + boundaryOffset, src1, preg_108);
+            StoreAlign<T, MicroAPI::StoreDist::DIST_NORM_B32>(src_ub2 + boundaryOffset, src2, preg_108);
+            StoreAlign<T, MicroAPI::StoreDist::DIST_NORM_B32>(src_ub3 + boundaryOffset, src3, preg_108);
             Max(max0, max0, src0, preg_108);
             Max(max1, max1, src1, preg_108);
             Max(max2, max2, src2, preg_108);
             Max(max3, max3, src3, preg_108);
+        }
+
+        // Suffix: every column is masked for all rows, so write minValue
+        // directly without loading the score values.
+        for (uint16_t iterSuffix = 0; iterSuffix < maskSuffix; ++iterSuffix) {
+            const uint32_t suffixOffset = (uint32_t(maskPrefix) + uint32_t(maskBoundary) + iterSuffix) * m * 4;
+            StoreAlign<T, MicroAPI::StoreDist::DIST_NORM_B32>(src_ub0 + suffixOffset, vreg_min, preg_108);
+            StoreAlign<T, MicroAPI::StoreDist::DIST_NORM_B32>(src_ub1 + suffixOffset, vreg_min, preg_108);
+            StoreAlign<T, MicroAPI::StoreDist::DIST_NORM_B32>(src_ub2 + suffixOffset, vreg_min, preg_108);
+            StoreAlign<T, MicroAPI::StoreDist::DIST_NORM_B32>(src_ub3 + suffixOffset, vreg_min, preg_108);
         }
     } else {
         for (uint16_t iter_m = 0; iter_m < uint16_t(ubN / 4); ++iter_m) {
@@ -1216,16 +1293,11 @@ __aicore__ inline void ProcessVec1DnUpdateMxfp8(
 
     if constexpr (!hasAtten && (ubN == 128 || ubN == 256) && IsSameType<T, float>::value &&
                   IsSameType<T2, fp8_e4m3fn_t>::value) {
-        // Two VSSTB streams each write eight 32-byte blocks per iteration.
-        constexpr uint32_t nzBytes = 32 + (ubN / 8 - 1) * 64 + 7 * ((ubN >> 2) | 1) * 32 + 32;
-        const auto inputBegin = reinterpret_cast<uint64_t>(input_x_local_UB);
-        const auto outputBegin = reinterpret_cast<uint64_t>(x_exp);
-        if (m == 64 && n == ubN && originN == ubN && (subLoop == 0 || subLoop == 1) &&
-            (outputBegin + nzBytes <= inputBegin || inputBegin + 64 * ubN * sizeof(float) <= outputBegin)) {
-            ProcessVec1DnUpdateMxfp8VF<T, T2, hasAtten, ubN, true, 64>(
+        if (originN == ubN) {
+            ProcessVec1DnUpdateMxfp8VF<T, T2, hasAtten, ubN, true>(
                 x_exp, input_x_local_UB, exp_max_fp32, new_global_sum, new_global_max, indexesUb, pScaleSubLoop0Ub, m,
-                n, originN, scale, deScaleQK, pScale, minValue, keepProb, dScale, blockStride, repeatStride,
-                pre_loop_max, pre_loop_sum, first_loop_sum, subLoop, maskLine);
+                n, ubN, scale, deScaleQK, pScale, minValue, keepProb, dScale, blockStride, repeatStride, pre_loop_max,
+                pre_loop_sum, first_loop_sum, subLoop, maskLine);
             return;
         }
     }

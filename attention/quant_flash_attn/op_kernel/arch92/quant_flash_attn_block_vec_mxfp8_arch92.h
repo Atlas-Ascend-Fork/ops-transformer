@@ -376,6 +376,22 @@ public:
 
     // =================================Private Functions=================================
 
+    // 首轮 S2 前初始化 online-softmax 状态，使首块也统一走 Update VF。
+    // sum/max 槽按 mloop 三轮转，两个 mTile 共享同一槽，仅重置当前 tile 的 mBaseSize 行。
+    // max=negativeFloatScalar_、sum=0 使 Update 中 scale_old=exp(old_max-new_max) 下溢为 0、
+    // new_sum=old_sum*scale_old+cur，与 NoUpdate 的结果逐位一致（也避免向向量单元送入 inf）。
+    // preLoop/firstLoop 在 subLoop0 中先写后读。
+    __aicore__ inline void ResetSoftmaxBuffer(const RunInfoX& runInfo)
+    {
+        constexpr uint32_t softmaxElemCount = mBaseSize;
+        uint32_t slot = runInfo.mloop % (PRELOAD_N + 1);
+        uint32_t offset = stateOffset(runInfo);
+        LocalTensor<float> sumUb = this->softmaxSumBuf_[slot].template Get<float>()[offset];
+        LocalTensor<float> maxUb = this->softmaxMaxBuf_[slot].template Get<float>()[offset];
+        Duplicate<float>(sumUb, 0.0f, softmaxElemCount);
+        Duplicate<float>(maxUb, static_cast<float>(negativeFloatScalar_), softmaxElemCount);
+    }
+
     __aicore__ inline void ProcessVec1Dn(Buffer<BufferType::L1, SyncType::CROSS_CORE_SYNC_FORWARD>& outputBuf,
                                          Buffer<BufferType::UB, SyncType::CROSS_CORE_SYNC_BOTH>& bmm1ResBuf,
                                          RunInfoX runInfo, uint32_t subLoop)
@@ -408,38 +424,24 @@ public:
         }
         // 63/6: 向上对齐到 64（63 为掩码，6 为 log2(64)），与 64 元素寄存器的 LoadAlign/StoreAlign 粒度匹配
         const uint32_t mAlign64ForVf = (runInfo.actMSizeAlign32 + 63) >> 6 << 6;
-        if (unlikely(runInfo.isFirstS2Loop)) {
-            if (unlikely(!isSkipMask_)) {
-                FaVectorApi::ProcessVec1VfDnMxfp8<T, INPUT_T, false, hasAtten, s2BaseSizeCur>(
-                    stage1CastTensor, sumUb, maxUb, mmRes, expUb,
-                    this->vselrIndexesBuf_[static_cast<int>(VselrIndexEnum::DN_INDEX)].template Get<uint8_t>(),
-                    pScaleSubLoop0Tensor, mAlign64ForVf, runInfo.actSingleLoopS2SizeAlign / S2_SUB_LOOP_NUM, s2CalcSize,
-                    static_cast<T>(constInfo_.scaleValue), descaleQK, pScaleValue_, negativeFloatScalar_, 0.0F,
-                    preLoopMaxUb, preLoopSumUb, firstLoopSumUb, subLoop, maskLine);
-            } else {
-                FaVectorApi::ProcessVec1VfDnMxfp8<T, INPUT_T, false, false, s2BaseSizeCur>(
-                    stage1CastTensor, sumUb, maxUb, mmRes, expUb,
-                    this->vselrIndexesBuf_[static_cast<int>(VselrIndexEnum::DN_INDEX)].template Get<uint8_t>(),
-                    pScaleSubLoop0Tensor, mAlign64ForVf, runInfo.actSingleLoopS2SizeAlign / S2_SUB_LOOP_NUM, s2CalcSize,
-                    static_cast<T>(constInfo_.scaleValue), descaleQK, pScaleValue_, negativeFloatScalar_, 0.0F,
-                    preLoopMaxUb, preLoopSumUb, firstLoopSumUb, subLoop, maskLine);
-            }
+        if (unlikely(runInfo.isFirstS2Loop) && subLoop == 0) {
+            ResetSoftmaxBuffer(runInfo);
+            AscendC::PipeBarrier<PIPE_V>();
+        }
+        if (unlikely(!isSkipMask_)) {
+            FaVectorApi::ProcessVec1VfDnMxfp8<T, INPUT_T, true, hasAtten, s2BaseSizeCur>(
+                stage1CastTensor, sumUb, maxUb, mmRes, expUb,
+                this->vselrIndexesBuf_[static_cast<int>(VselrIndexEnum::DN_INDEX)].template Get<uint8_t>(),
+                pScaleSubLoop0Tensor, mAlign64ForVf, runInfo.actSingleLoopS2SizeAlign / S2_SUB_LOOP_NUM, s2CalcSize,
+                static_cast<T>(constInfo_.scaleValue), descaleQK, pScaleValue_, negativeFloatScalar_, 0.0F,
+                preLoopMaxUb, preLoopSumUb, firstLoopSumUb, subLoop, maskLine);
         } else {
-            if (unlikely(!isSkipMask_)) {
-                FaVectorApi::ProcessVec1VfDnMxfp8<T, INPUT_T, true, hasAtten, s2BaseSizeCur>(
-                    stage1CastTensor, sumUb, maxUb, mmRes, expUb,
-                    this->vselrIndexesBuf_[static_cast<int>(VselrIndexEnum::DN_INDEX)].template Get<uint8_t>(),
-                    pScaleSubLoop0Tensor, mAlign64ForVf, runInfo.actSingleLoopS2SizeAlign / S2_SUB_LOOP_NUM, s2CalcSize,
-                    static_cast<T>(constInfo_.scaleValue), descaleQK, pScaleValue_, negativeFloatScalar_, 0.0F,
-                    preLoopMaxUb, preLoopSumUb, firstLoopSumUb, subLoop, maskLine);
-            } else {
-                FaVectorApi::ProcessVec1VfDnMxfp8<T, INPUT_T, true, false, s2BaseSizeCur>(
-                    stage1CastTensor, sumUb, maxUb, mmRes, expUb,
-                    this->vselrIndexesBuf_[static_cast<int>(VselrIndexEnum::DN_INDEX)].template Get<uint8_t>(),
-                    pScaleSubLoop0Tensor, mAlign64ForVf, runInfo.actSingleLoopS2SizeAlign / S2_SUB_LOOP_NUM, s2CalcSize,
-                    static_cast<T>(constInfo_.scaleValue), descaleQK, pScaleValue_, negativeFloatScalar_, 0.0F,
-                    preLoopMaxUb, preLoopSumUb, firstLoopSumUb, subLoop, maskLine);
-            }
+            FaVectorApi::ProcessVec1VfDnMxfp8<T, INPUT_T, true, false, s2BaseSizeCur>(
+                stage1CastTensor, sumUb, maxUb, mmRes, expUb,
+                this->vselrIndexesBuf_[static_cast<int>(VselrIndexEnum::DN_INDEX)].template Get<uint8_t>(),
+                pScaleSubLoop0Tensor, mAlign64ForVf, runInfo.actSingleLoopS2SizeAlign / S2_SUB_LOOP_NUM, s2CalcSize,
+                static_cast<T>(constInfo_.scaleValue), descaleQK, pScaleValue_, negativeFloatScalar_, 0.0F,
+                preLoopMaxUb, preLoopSumUb, firstLoopSumUb, subLoop, maskLine);
         }
         bmm1ResBuf.SetCrossCore();
 
