@@ -2,6 +2,9 @@
 
 ## 产品支持情况
 
+<!-- npu="960" id24 -->
+- <term>Ascend 960DT系列产品</term>：支持
+<!-- end id24 -->
 <!-- npu="950" id1 -->
 - <term>Ascend 950DT系列产品</term>：支持
 <!-- end id1 -->
@@ -343,8 +346,8 @@ aclnnStatus aclnnGroupedMatMulAlltoAllv(
   - aclnnGroupedMatMulAlltoAllv默认确定性实现。
 - 通信引擎约束：
 
-  <!-- npu="950,A3" id7 -->
-  - <term>Atlas A3系列产品</term>、<term>Ascend 950DT系列产品</term>：支持AI CPU通信。
+  <!-- npu="950,960,A3" id7 -->
+  - <term>Atlas A3系列产品</term>、<term>Ascend 950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：支持AI CPU通信。
   <!-- end id7 -->
 
 - epWorldSize约束：
@@ -352,16 +355,25 @@ aclnnStatus aclnnGroupedMatMulAlltoAllv(
   <!-- npu="A3" id11 -->
   - <term>Atlas A3系列产品</term>：支持8、16、32、64、128。
   <!-- end id11 -->
-  <!-- npu="950" id12 -->
-  - <term>Ascend 950DT系列产品</term>：支持2、4、8、16、32、64、128、256。
+  <!-- npu="950,960" id12 -->
+  - <term>Ascend 950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：支持2、4、8、16、32、64、128、256。
 
   <!-- end id12 -->
+
+- e和e \* epWorldSize约束：
+
+  <!-- npu="A3" id27 -->
+  - <term>Atlas A3系列产品</term>：e <= 64且e \* epWorldSize <= 512。
+  <!-- end id27 -->
+  <!-- npu="950,960" id28 -->
+  - <term>Ascend 950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：e <= 32且e \* epWorldSize <= 256。
+  <!-- end id28 -->
 
 - 参数说明里shape使用的变量：
   - BSK：本卡接收的token数，是recvCounts参数累加之和，取值范围(0, 52428800)。
   - H1：表示路由专家hidden size隐藏层大小，取值范围(0, 65536)。
   - H2：表示共享专家hidden size隐藏层大小，取值范围(0, 12288]。
-  - e：表示单卡上专家个数。Atlas A3系列产品要求e <= 64且e \* epWorldSize <= 512。<term>Ascend 950PR&950DT系列产品</term>要求e <= 32且e \* epWorldSize <= 256。
+  - e：表示单卡上专家个数。e <= 64且e \* epWorldSize <= 512，具体芯片约束参考约束说明。
   - N1：表示路由专家的head_num，取值范围(0, 65536)。
   - N2：表示共享专家的head_num，取值范围(0, 65536)。
   - BS：batch sequence size。
@@ -380,8 +392,8 @@ aclnnStatus aclnnGroupedMatMulAlltoAllv(
 
 说明：本示例代码调用了部分HCCL集合通信库接口：HcclGetCommName、HcclCommInitAll、HcclCommDestroy，请参考《[HCCL API (C)](https://hiascend.com/document/redirect/CannCommunityHcclCppApi)》。
 
-<!-- npu="950,A3" id10 -->
-- <term>Atlas A3系列产品</term>、<term>Ascend 950DT系列产品</term>：
+<!-- npu="950,960,A3" id10 -->
+- <term>Atlas A3系列产品</term>、<term>Ascend 950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：
 
     ```cpp
     #include <thread>

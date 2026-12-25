@@ -4,6 +4,9 @@
 
 ## Applicable Products
 
+<!-- npu="960" id24 -->
+- <term>Ascend 960DT products</term>: Supported
+<!-- end id24 -->
 <!-- npu="950" id1 -->
 - <term>Ascend 950PR&950DT products</term>: Supported
 <!-- end id1 -->
@@ -513,8 +516,8 @@ aclnnStatus aclnnQuantGroupedMatMulAlltoAllv(
   - aclnnQuantGroupedMatMulAlltoAllv defaults to a deterministic implementation.
 - Communication engine constraints:
 
-  <!-- npu="950" id7 -->
-  - Ascend 950PR&950DT products: AI_CPU communication is supported.
+  <!-- npu="950,960" id7 -->
+  - <term>Ascend 950DT products</term> and <term>Ascend 960DT products</term>: AI_CPU communication is supported.
   <!-- end id7 -->
 
 - e * epWorldSize supports a maximum of 256, where e (number of experts per device) supports a maximum of 32, and epWorldSize supports 2/4/8/16/32/64/128/256;
@@ -573,10 +576,9 @@ aclnnStatus aclnnQuantGroupedMatMulAlltoAllv(
 
 The following is sample code for reference only. For details about compilation and execution, see Compile and Run Samples.
 
-NOTE: Because the quantization APIs support only Ascend 950PR&950DT products, the following example is implemented based on this product series. This sample code uses two devices as an example. Modify EP_WORLD_SIZE based on the actual number of devices in the environment.
-
-<!-- npu="950" id8 -->
-- <term>Ascend 950PR&950DT products</term>:
+<!-- npu="950,960" id8 -->
+- NOTE: Because the quantization APIs support only <term>Ascend 950DT products</term> and <term>Ascend 960DT products</term>, the following example is implemented based on this product series. This sample code uses two devices as an example. Modify EP_WORLD_SIZE based on the actual number of devices in the environment.
+- <term>Ascend 950PR&950DT products</term> and <term>Ascend 960DT products</term>:
 
 <!-- end id8 -->
 

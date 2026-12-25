@@ -2,6 +2,9 @@
 
 ## 产品支持情况
 
+<!-- npu="960" id24 -->
+- <term>Ascend 960DT系列产品</term>：支持
+<!-- end id24 -->
 <!-- npu="950" id1 -->
 - <term>Ascend 950DT系列产品</term>：支持
 <!-- end id1 -->
@@ -44,8 +47,8 @@
 
 - 新增`commMode`参数，用户根据该参数指定芯片使用的通信引擎。
 
-  <!-- npu="950" id7 -->
-  - <term>Ascend 950DT系列产品</term>：支持`ai_cpu`和`ccu`。
+  <!-- npu="950,960" id7 -->
+  - <term>Ascend 950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：支持`ai_cpu`和`ccu`。
 
   <!-- end id7 -->
 
@@ -532,13 +535,13 @@ aclnnStatus aclnnQuantGroupedMatMulAlltoAllvV2(
   - aclnnQuantGroupedMatMulAlltoAllvV2默认确定性实现。
 - 通信引擎约束：
 
-  <!-- npu="950" id8 -->
-  - Ascend 950DT系列产品：支持CCU通信和AI CPU通信，CCU仅支持单机UB域内互联，AI CPU可支持跨机UB域内互联。
+  <!-- npu="950,960" id8 -->
+  - <term>Ascend 950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：支持CCU通信和AI CPU通信，CCU仅支持单机UB域内互联，AI CPU可支持跨机UB域内互联。
   <!-- end id8 -->
 
 - CCU通信数据量约束：
 
-  <!-- npu="950" id10 -->
+  <!-- npu="950,960" id10 -->
   - 使用CCU通信引擎时，算子内部按专家数尽量均分、固定最多8轮通信（每批专家数为CeilDiv(e, 8)的均分份额，尾批吸收余数）。每轮AlltoAllv通信中，本卡与对端卡之间通信的发送数据量和接收数据量均不能超过256MB，超过时算子报错。单卡AlltoAllv(y)通信数据总量计算方式为：max(A, BSK) \* N1 \* sizeof(y_dtype)，不能超过 通信轮数 \* epWorldSize \* 256MB（通信轮数最多8轮）。由于token在各专家间分布不均，实际支持的总通信量可能小于该上限。
   <!-- end id10 -->
 
@@ -600,8 +603,8 @@ aclnnStatus aclnnQuantGroupedMatMulAlltoAllvV2(
 
 说明：本示例代码调用了部分HCCL集合通信库接口：HcclGetCommName、HcclCommInitAll、HcclCommDestroy，请参考[<<HCCL API (C)>>](https://hiascend.com/document/redirect/CannCommunityHcclCppApi)。
 
-<!-- npu="950" id9 -->
-- <term>Ascend 950DT系列产品</term>：
+<!-- npu="950,960" id9 -->
+- <term>Ascend 950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：
 
     ```cpp
     #include <thread>

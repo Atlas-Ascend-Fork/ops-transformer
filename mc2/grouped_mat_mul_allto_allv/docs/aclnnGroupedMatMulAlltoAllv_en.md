@@ -4,6 +4,9 @@
 
 ## Applicable Products
 
+<!-- npu="960" id24 -->
+- <term>Ascend 960DT products</term>: Supported
+<!-- end id24 -->
 <!-- npu="950" id1 -->
 - <term>Ascend 950PR&950DT products</term>: Supported
 <!-- end id1 -->
@@ -175,7 +178,7 @@ aclnnStatus aclnnGroupedMatMulAlltoAllv(
     <td>epWorldSize (int64_t)</td>
     <td>Input</td>
     <td>Size of the ep communicator.</td>
-    <td><ul><li><term>Atlas A3 products</term> supports 8, 16, 32, 64, and 128.</li><li><term>Ascend 950PR&950DT products</term> supports 2, 4, 8, 16, 32, 64, 128, and 256.</li></ul></td>
+    <td><ul><li><term>Atlas A3 products</term> supports 8, 16, 32, 64, and 128.</li><li><term>Ascend 950PR&950DT products</term> and <term>Ascend 960DT products</term> support 2, 4, 8, 16, 32, 64, 128, and 256.</li></ul></td>
     <td>INT64</td>
     <td>-</td>
     <td>-</td>
@@ -341,29 +344,34 @@ aclnnStatus aclnnGroupedMatMulAlltoAllv(
   - aclnnGroupedMatMulAlltoAllv defaults to a deterministic implementation.
 - Communication engine constraints:
 
-  <!-- npu="A3" id7 -->
-  - Atlas A3 products: Support AI_CPU communication.
+  <!-- npu="950,960,A3" id7 -->
+  - <term>Atlas A3 products</term>, <term>Ascend 950DT products</term>, and <term>Ascend 960DT products</term>: Support AI_CPU communication.
   <!-- end id7 -->
-  <!-- npu="950" id8 -->
-  - Ascend 950PR&950DT products: Supports AI_CPU communication.
-
-  <!-- end id8 -->
 
 - epWorldSize constraints:
 
   <!-- npu="A3" id11 -->
   - <term>Atlas A3 products</term>: Supports 8, 16, 32, 64, and 128.
   <!-- end id11 -->
-  <!-- npu="950" id12 -->
-  - <term>Ascend 950PR&950DT products</term>: Supports 2, 4, 8, 16, 32, 64, 128, and 256.
+  <!-- npu="950,960" id12 -->
+  - <term>Ascend 950DT products</term> and <term>Ascend 960DT products</term>: Supports 2, 4, 8, 16, 32, 64, 128, and 256.
 
   <!-- end id12 -->
+
+- e and e \* epWorldSize constraints:
+
+  <!-- npu="A3" id27 -->
+  - <term>Atlas A3 products</term>: e ≤ 64 and e \* epWorldSize ≤ 512.
+  <!-- end id27 -->
+  <!-- npu="950,960" id28 -->
+  - <term>Ascend 950DT products</term> and <term>Ascend 960DT products</term>: e ≤ 32 and e \* epWorldSize ≤ 256.
+  <!-- end id28 -->
 
 - Variables used in shape in the parameter description:
   - BSK: The number of tokens received by the current card, which is the cumulative sum of the recvCounts parameter. Value range: (0, 52428800].
   - H1: Indicates the hidden size of the routed expert. Value range: (0, 65536).
   - H2: Indicates the hidden size of the shared expert. Value range: (0, 12288].
-  - e: Indicates the number of experts on a single card. Atlas A3 products require e ≤ 64 and e \* epWorldSize ≤ 512. Other supported products require e ≤ 32 and e \* epWorldSize ≤ 256.
+  - e: number of experts per card. e ≤ 64 and e \* epWorldSize ≤ 512. For details about chip-specific constraints, see Constraints.
   - N1: Indicates the head_num of the routed expert. Value range: (0, 65536).
   - N2: Indicates the head_num of the shared expert. Value range: (0, 65536).
   - BS: batch sequence size.
@@ -382,8 +390,8 @@ The following sample code is for reference only. For details about compilation a
 
 NOTE: The sample code calls some HCCL collective communication library APIs: HcclGetCommName, HcclCommInitAll, and HcclCommDestroy. For details, see [<<HCCL API (C)>>](https://hiascend.com/en/document/redirect/CannCommunityHcclCppApi).
 
-<!-- npu="950,A3" id10 -->
-- <term>Atlas A3 products</term> and <term>Ascend 950PR&950DT products</term>:
+<!-- npu="950,960,A3" id10 -->
+- <term>Atlas A3 products</term>, <term>Ascend 950PR&950DT products</term>, and <term>Ascend 960DT products</term>:
 
     ```Cpp
     #include <thread>

@@ -4,6 +4,9 @@
 
 ## Applicable Products
 
+<!-- npu="960" id24 -->
+- <term>Ascend 960DT products</term>: Supported
+<!-- end id24 -->
 <!-- npu="950" id1 -->
 - <term>Ascend 950PR&950DT products</term>: Supported
 <!-- end id1 -->
@@ -46,8 +49,8 @@ Compared with the `aclnnQuantGroupedMatMulAlltoAllv` API, changes in this API ar
 
 - Adds the `commMode` parameter, which users can use to specify the communication engine used by the device.
 
-  <!-- npu="950" id7 -->
-  - <term>Ascend 950PR&950DT products</term>: supports `ai_cpu` and `ccu`.
+  <!-- npu="950,960" id7 -->
+  - <term>Ascend 950DT products</term> and <term>Ascend 960DT products</term>: supports `ai_cpu` and `ccu`.
 
   <!-- end id7 -->
 
@@ -534,13 +537,13 @@ aclnnStatus aclnnQuantGroupedMatMulAlltoAllvV2(
   - aclnnQuantGroupedMatMulAlltoAllvV2 defaults to a deterministic implementation.
 - Communication engine constraints:
 
-  <!-- npu="950" id8 -->
-  - Ascend 950PR&950DT products: supports CCU communication and AI_CPU communication. CCU supports only interconnection within the UB domain of a single node, while AI_CPU supports interconnection within the UB domain across nodes.
+  <!-- npu="950,960" id8 -->
+  - <term>Ascend 950DT products</term> and <term>Ascend 960DT products</term>: supports CCU communication and AI_CPU communication. CCU supports only interconnection within the UB domain of a single node, while AI_CPU supports interconnection within the UB domain across nodes.
   <!-- end id8 -->
 
 - CCU communication volume constraints:
 
-  <!-- npu="950" id10 -->
+  <!-- npu="950,960" id10 -->
   - When the CCU communication engine is used, the operator splits experts as evenly as possible into at most 8 fixed rounds of communication (each batch holds an even share of CeilDiv(e, 8) experts, with the tail batch absorbing the remainder). In each AlltoAllv round, the send and recv volumes between the current card and each peer card must not exceed 256MB; otherwise an error is reported. The total per-rank AllToAllv(y) volume is calculated as max(A, BSK) \* N1 \* sizeof(y_dtype) and must not exceed the number of communication rounds \* epWorldSize \* 256MB, where the number of communication rounds is at most 8. Due to uneven token distribution across experts, the actually supported total volume may be less than this limit.
   <!-- end id10 -->
 
@@ -602,8 +605,8 @@ The following is sample code for reference only. For details about compilation a
 
 NOTE: The sample code calls some HCCL collective communication library APIs, including HcclGetCommName, HcclCommInitAll, and HcclCommDestroy. For details, see [*HCCL API (C)*](https://hiascend.com/en/document/redirect/CannCommunityHcclCppApi).
 
-<!-- npu="950" id9 -->
-- <term>Ascend 950PR&950DT products</term>:
+<!-- npu="950,960" id9 -->
+- <term>Ascend 950PR&950DT products</term> and <term>Ascend 960DT products</term>:
 
     ```cpp
     #include <thread>

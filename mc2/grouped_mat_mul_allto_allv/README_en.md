@@ -6,6 +6,7 @@ English | [简体中文](./README.md)
 
 | Product                                                         | Supported |
 | :----------------------------------------------------------- | :------: |
+| <term>Ascend 960DT products</term>                             |    √     |
 | <term>Ascend 950DT products</term>                             |    √     |
 | <term>Atlas A3 products</term>     |    √     |
 | <term>Atlas A2 products</term> |    √     |
@@ -102,7 +103,7 @@ English | [简体中文](./README.md)
   <tr>
    <td>epWorldSize</td>
    <td>Input</td>
-   <td>Size of the EP communicator: <br><term>Atlas A2 products</term> support 2, 4, and 8; <br><term>Atlas A3 products</term> support 8, 16, 32, 64, and 128; <br><term>Ascend 950DT products</term> support 2, 4, 8, 16, 32, 64, 128, and 256.</td>
+   <td>Size of the EP communicator: <br><term>Atlas A2 products</term> support 2, 4, and 8; <br><term>Atlas A3 products</term> support 8, 16, 32, 64, and 128; <br><term>Ascend 950DT products</term> support 2, 4, 8, 16, 32, 64, 128, and 256; <br><term>Ascend 960DT products</term> support 2, 4, 8, 16, 32, 64, 128, and 256.</td>
    <td>INT64</td>
    <td>ND</td>
   </tr>
@@ -156,8 +157,9 @@ English | [简体中文](./README.md)
   - <term>Atlas A2 products</term>: Only AIV communication is supported
   - <term>Atlas A3 products</term>: AI CPU communication and AIV communication are supported.
   - <term>Ascend 950DT products</term>: CCU communication and AI_CPU communication are supported. CCU supports interconnection only within the UB domain of a single machine, and AI_CPU supports UB domain interconnection across machines.
+  - <term>Ascend 960DT products</term>: CCU communication and AI_CPU communication are supported. CCU supports interconnection only within the UB domain of a single machine, and AI_CPU supports UB domain interconnection across machines.
 
-- CCU communication volume constraints (<term>Ascend 950DT products</term>):
+- CCU communication volume constraints (<term>Ascend 950DT products</term>, <term>Ascend 960DT products</term>):
   - When the CCU communication engine is used, the operator splits experts as evenly as possible into at most 8 fixed rounds of communication (each batch holds an even share of CeilDiv(e, 8) experts, with the tail batch absorbing the remainder). In each AlltoAllv round, the send and recv volumes between the current card and each peer card must not exceed 256MB; otherwise an error is reported. The total per-rank AllToAllv(y) volume is calculated as max(A, BSK) * N1 * sizeof(y_dtype) and must not exceed the number of communication rounds * epWorldSize * 256MB, where the number of communication rounds is at most 8. Due to uneven token distribution across experts, the actually supported total volume may be less than this limit.
 
 - Variables used in shapes in the parameter description:
