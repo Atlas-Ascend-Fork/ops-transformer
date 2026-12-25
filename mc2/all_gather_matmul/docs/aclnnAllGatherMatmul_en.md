@@ -4,6 +4,9 @@
 
 ## Applicable Products
 
+<!-- npu="960" id16 -->
+- <term>Ascend 960DT products</term>: Supported
+<!-- end id16 -->
 <!-- npu="950" id1 -->
 - <term>Ascend 950PR&950DT products</term>: Supported
 <!-- end id1 -->
@@ -203,15 +206,14 @@ aclnnStatus aclnnAllGatherMatmul(
     </tr>
     </tbody></table>
 
-    <!-- npu="A3,910b" id7 -->
-    - <term>Atlas A2 products</term>, <term>Atlas A3 products</term>:
-        - bias: Currently does not support non-zero input scenarios.
-    <!-- end id7 -->
-    <!-- npu="950" id8 -->
-    - <term>Ascend 950PR&950DT products</term>:
-        - bias: Supports non-zero input scenarios.
-
+    <!-- npu="960,950" id8 -->
+    - <term>Ascend 960DT products</term> and <term>Ascend 950PR&950DT products</term>:
+        - bias: Supports non-zero input.
     <!-- end id8 -->
+    <!-- npu="A3,910b" id7 -->
+    - <term>Atlas A3 products</term>, <term>Atlas A2 products</term>:
+        - bias: Supports only zero input.
+    <!-- end id7 -->
 
 - **Return value**
 
@@ -303,20 +305,22 @@ aclnnStatus aclnnAllGatherMatmul(
     - m is null, k is not null, and n is null.
 - The output is 2-dimensional, with a shape of (m*rank_size, n), where rank_size is the number of cards.
 
-<!-- npu="910b" id9 -->
-- <term>Atlas A2 products</term>: Supports 2, 4, and 8 cards, and only supports HCCS link full mesh networking.
-<!-- end id9 -->
-<!-- npu="A3" id10 -->
-- <term>Atlas A3 products</term>: supports 2, 4, 8, 16, and 32 devices, and only supports double ring networking over HCCS links.
-<!-- end id10 -->
+<!-- npu="960" id15 -->
+- <term>Ascend 960DT products</term>:
+  - Only FLOAT16/BFLOAT16 is supported, commMode supports only "ai_cpu", groupSize is 0, and no quantization parameters are used.
+  - Supports 2, 4, 8, 16, 32, and 64 cards.
+<!-- end id15 -->
 <!-- npu="950" id11 -->
 - <term>Ascend 950PR&950DT products</term>:
   - Supports 2, 4, 8, 16, 32, and 64 cards, and only supports HCCS link full mesh networking.
 <!-- end id11 -->
-<!-- npu="910b" id12 -->
-- <term>Atlas A2 products</term>: The communication-computation fusion MC2 operators in a model only support the same communication domain.
-
-<!-- end id12 -->
+<!-- npu="A3" id10 -->
+- <term>Atlas A3 products</term>: supports 2, 4, 8, 16, and 32 devices, and only supports double ring networking over HCCS links.
+<!-- end id10 -->
+<!-- npu="910b" id9 -->
+- <term>Atlas A2 products</term>: Supports 2, 4, and 8 cards, and only supports HCCS link full mesh networking.
+- The communication-computation fusion MC2 operators in a model support only the same communication domain.
+<!-- end id9 -->
 
 ## Example
 
@@ -324,8 +328,8 @@ The following is sample code for reference only. For details about compilation a
 
 NOTE: This sample code calls some APIs of the HCCL collective communication library: HcclGetCommName, HcclCommInitAll, and HcclCommDestroy. For details, see [*HCCL API (C)*](https://hiascend.com/en/document/redirect/CannCommunityHcclCppApi).
 
-<!-- npu="950,A3,910b" id13 -->
-- <term>Atlas A2 products</term>, <term>Atlas A3 products</term>, <term>Ascend 950PR&950DT products</term>:
+<!-- npu="960,950,A3,910b" id13 -->
+- <term>Ascend 960DT products</term>, <term>Ascend 950PR&950DT products</term>, <term>Atlas A3 products</term>, and <term>Atlas A2 products</term>:
 
     ```Cpp
     #include <thread>

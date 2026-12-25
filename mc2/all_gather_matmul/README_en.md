@@ -6,6 +6,7 @@ English | [简体中文](./README.md)
 
 | Product | Supported |
 | ---- | :----: |
+| <term>Ascend 960DT products</term> | √ |
 | <term>Ascend 950PR&950DT products</term> | √ |
 | <term>Atlas A3 products</term>   | √ |
 | <term>Atlas A2 products</term> | √ |
@@ -136,15 +137,18 @@ English | [简体中文](./README.md)
     * m is empty, k is not empty, and n is empty.
 * The data types of the x1 computation input, x2 computation input, output computation output, and gather_out computation output must be consistent.
 * The x2 matrix supports both the transposed and non-transposed scenarios, the x2 matrix supports non-contiguous tensors constructed through transposition, and the x1 matrix supports only the non-transposed scenario.
-* bias is optional and can be empty. When it is not empty, the current version supports only 1D input, and the scenario where the bias input is non-0 is not yet supported.
+* bias is optional and can be empty. When it is not empty, the current version supports only 1D input, while Atlas A3 products and Atlas A2 products support only zero bias input.
 * The output is 2D with shape (m*rank_size, n), where rank_size is the number of cards.
 * gather_index supports only input 0 in the current version.
 * commTurn supports only input 0 in the current version.
+* <term>Ascend 960DT products</term>:
+    * Only FLOAT16/BFLOAT16 is supported, commMode supports only "ai_cpu", groupSize is 0, and no quantization parameters are used.
+    * Supports 2, 4, 8, 16, 32, and 64 cards.
+* <term>Atlas A3 products</term>:
+    * Supports 2, 4, 8, 16, and 32 cards, and supports only the double ring networking over HCCS links.
 * <term>Atlas A2 products</term>:
     * Supports 2, 4, and 8 cards, and supports only the all mesh networking over HCCS links.
     * The communication-computation fusion MC2 operators in one model support only the same communicator.
-* <term>Atlas A3 products</term>:
-    * Supports 2, 4, 8, 16, and 32 cards, and supports only the double ring networking over HCCS links.
 
 ## Invocation Description
 

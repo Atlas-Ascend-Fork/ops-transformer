@@ -6,6 +6,7 @@ English | [简体中文](./README.md)
 
 | Product | Supported |
 | ---- | :----: |
+| <term>Ascend 960DT products</term> | √ |
 | <term>Ascend 950PR&950DT products</term> | √ |
 | <term>Atlas A3 products</term>   | √ |
 | <term>Atlas A2 products</term> | √ |
@@ -18,9 +19,9 @@ English | [简体中文](./README.md)
 - **Operator function**:
   Fuses AllGather communication with MatMul computation. In addition to supporting FLOAT16/BFLOAT16 input types for x1 and x2, low-precision data types are also supported. In this case, the operator performs the corresponding dequantization computation after Matmul computation. The supported low-precision data types and quantization methods are as follows:
 
-  - <term>Ascend 950PR&950DT products</term>:
+  - <term>Ascend 960DT products</term> and <term>Ascend 950PR&950DT products</term>:
 
-    Adds support for the low-precision data types FLOAT8_E4M3FN/FLOAT8_E5M2/HIFLOAT8/FLOAT4_E2M1. The pertensor, perblock, and mx [quantization methods](../../docs/en/context/quant_mode_introduction.md) are supported.
+    Supports FLOAT16/BFLOAT16, FLOAT8_E4M3FN, FLOAT8_E5M2, HIFLOAT8, and FLOAT4_E2M1, as well as the pertensor, perblock, and mx [quantization methods](../../docs/en/context/quant_mode_introduction.md). <term>Ascend 960DT products</term> additionally support HIFLOAT4 (HiF4 quantization); in the HiF4 scenario, the output supports only FLOAT16/BFLOAT16, and bias supports only a null pointer.
 
   - <term>Atlas A3 products</term> and <term>Atlas A2 products</term>:
 
@@ -67,6 +68,16 @@ English | [简体中文](./README.md)
         gatherOut=AllGather(x1)
         $$
 
+    - Case 5: In the HiF4 quantization scenario where x1 and x2 are HIFLOAT4 (Ascend 960DT products only), x1 is (m, k), x2 is (k, n), x1Scale is (m, ceilDiv(k, 64), 1), x2Scale is (ceilDiv(k, 64), n, 1) in the non-transposed scenario and (n, ceilDiv(k, 64), 1) in the transposed scenario, and both x1Scale and x2Scale are HIFLOAT4_SCALE and must not be null. After AllGather is performed on x1 and x1Scale, HiF4 dequantized MatMul is performed on x1 and x2 in 64-element groups. bias supports only a null pointer, and the output supports only FLOAT16/BFLOAT16.
+
+        $$
+        output=\sum_{0}^{\left \lfloor \frac{k}{blockSize=64} \right \rfloor} (AllGather(x1)_{pr}@x2_{rq}*(AllGather(x1Scale)_{pr}*x2Scale_{rq}))
+        $$
+
+        $$
+        gatherOut=AllGather(x1)
+        $$
+
 ## Parameter Description
 
 <table style="undefined;table-layout: fixed; width: 1576px"><colgroup>
@@ -89,14 +100,14 @@ English | [简体中文](./README.md)
         <td>x1 </td>
         <td>Input</td>
         <td>Left matrix of MM, that is, x1 in the computation formula.</td>
-        <td>FLOAT16, BFLOAT16, FLOAT8_E4M3FN, FLOAT8_E5M2, HIFLOAT8, FLOAT4_E2M1, INT8, INT4</td>
+        <td>FLOAT16, BFLOAT16, FLOAT8_E4M3FN, FLOAT8_E5M2, HIFLOAT8, FLOAT4_E2M1, HIFLOAT4, INT8, INT4</td>
         <td>ND</td>
     </tr>
     <tr>
         <td>x2 </td>
         <td>Input</td>
         <td>Right matrix of MM, that is, x2 in the computation formula.</td>
-        <td>FLOAT16, BFLOAT16, FLOAT8_E4M3FN, FLOAT8_E5M2, HIFLOAT8, FLOAT4_E2M1, INT8, INT4</td>
+        <td>FLOAT16, BFLOAT16, FLOAT8_E4M3FN, FLOAT8_E5M2, HIFLOAT8, FLOAT4_E2M1, HIFLOAT4, INT8, INT4</td>
         <td>ND</td>
     </tr>
     <tr>
@@ -110,14 +121,14 @@ English | [简体中文](./README.md)
         <td>x1Scale </td>
         <td>Optional input</td>
         <td>Dequantization parameter of the mm left matrix.</td>
-        <td>FLOAT, FLOAT8_E8M0</td>
+        <td>FLOAT, FLOAT8_E8M0, HIFLOAT4_SCALE</td>
         <td>ND</td>
     </tr>
     <tr>
         <td>x2Scale </td>
         <td>Optional input</td>
         <td>Dequantization parameter of the mm right matrix.</td>
-        <td>FLOAT, INT64, FLOAT8_E8M0</td>
+        <td>FLOAT, INT64, FLOAT8_E8M0, HIFLOAT4_SCALE</td>
         <td>ND</td>
     </tr>
     <tr>
@@ -138,7 +149,7 @@ English | [简体中文](./README.md)
         <td>gatherOut </td>
         <td>Output</td>
         <td>Outputs only the result after all_gather communication, that is, gatherOut in the formula.</td>
-        <td>FLOAT16, BFLOAT16, FLOAT8_E4M3FN, FLOAT8_E5M2, HIFLOAT8, FLOAT4_E2M1, INT8, INT4</td>
+        <td>FLOAT16, BFLOAT16, FLOAT8_E4M3FN, FLOAT8_E5M2, HIFLOAT8, FLOAT4_E2M1, HIFLOAT4, INT8, INT4</td>
         <td>ND</td>
     </tr>
     <tr>
@@ -199,32 +210,31 @@ English | [简体中文](./README.md)
     </tr>
     </tbody></table>
 
+- HIFLOAT4 and HIFLOAT4_SCALE are supported only by <term>Ascend 960DT products</term>; in the HiF4 scenario, only FLOAT16/BFLOAT16 is supported for output.
+
 ## Constraints
 
 - Deterministic computation:
   - This operator is deterministic by default.
-- <term>Ascend 950PR&950DT products</term>:
-    - Input x1 is 2D with dimension \(m, k\). x2 must be 2D with dimension \(k, n\). The axes must satisfy the input requirements of the mm operator, the k axes must be equal, and the value range of the k axis is \[256, 65535\).
-    - bias is 1D with shape \(n,\).
-    - The output `output` is 2D with dimension \(m*rank\_size, n\), where rank\_size is the number of cards.
-    - The output gatherout is 2D with dimension \(m*rank\_size, k\), where rank\_size is the number of cards.
-    - When the data types of x1 and x2 are FLOAT16/BFLOAT16, the output computation output data type is consistent with x1 and x2.
-    - When the data types of x1 and x2 are FLOAT8_E4M3FN/FLOAT8_E5M2/HIFLOAT8, the output data type supports FLOAT16, BFLOAT16, and FLOAT.
-    - When the data types of x1 and x2 are FLOAT16/BFLOAT16/HIFLOAT8, the data types of x1 and x2 must be consistent.
-    - When the data types of x1 and x2 are FLOAT8_E4M3FN/FLOAT8_E5M2, the data types of x1 and x2 can be either of the two.
-    - When the data types of x1 and x2 are FLOAT16/BFLOAT16/HIFLOAT8/FLOAT8_E4M3FN/FLOAT8_E5M2, the x2 matrix supports both the transposed and non-transposed scenarios, and the x1 matrix supports only the non-transposed scenario.
-    - When the data types of x1 and x2 are FLOAT4_E2M1, the x2 matrix supports both the transposed and non-transposed scenarios, the x1 matrix supports only the non-transposed scenario, the k axis must be even, and when the x2 matrix is non-transposed, the n axis must also be even.
+- <term>Ascend 960DT products</term> and <term>Ascend 950PR&950DT products</term>:
+    - Input x1 is 2D with dimension (m, k). x2 must be 2D with dimension (k, n). The axes must satisfy the input requirements of the mm operator, the k axes must be equal, and the value range of the k axis is [256, 65535).
+    - bias is 1D with shape (n,).
+    - The output is 2D with dimension (m × rank_size, n), and gatherOut is 2D with dimension (m × rank_size, k), where rank_size is the number of cards.
+    - When x1 and x2 are FLOAT16/BFLOAT16, output has the same data type as x1 and x2. When x1 and x2 are FLOAT8_E4M3FN/FLOAT8_E5M2/HIFLOAT8, output supports FLOAT16, BFLOAT16, and FLOAT. When x1 and x2 are FLOAT4_E2M1, output supports FLOAT16, BFLOAT16, and FLOAT. When x1 and x2 are HIFLOAT4, output supports only FLOAT16 and BFLOAT16.
+    - When x1 and x2 are FLOAT16/BFLOAT16/HIFLOAT8/FLOAT4_E2M1/HIFLOAT4, the data types of x1 and x2 must be consistent. When x1 and x2 are FLOAT8_E4M3FN/FLOAT8_E5M2, the data types of x1 and x2 can be either of the two.
+    - When x1 and x2 are FLOAT16/BFLOAT16/HIFLOAT8/FLOAT8_E4M3FN/FLOAT8_E5M2/HIFLOAT4, the x2 matrix supports both the transposed and non-transposed scenarios, and the x1 matrix supports only the non-transposed scenario. When x1 and x2 are FLOAT4_E2M1, the x2 matrix supports both the transposed and non-transposed scenarios, the x1 matrix supports only the non-transposed scenario, the k axis must be even, and when the x2 matrix is non-transposed, the n axis must also be even.
     - When groupSize is 549764202624, bias must be empty.
     - Supports 2, 4, 8, 16, 32, and 64 cards.
     - Supports the CCU communication engine and the AICPU communication engine. CCU supports interconnection only within the UB domain of a single machine, and AICPU supports interconnection across machines within the UB domain.
-    - When the CCU communication engine is used, the transfer volume between any two cards in a single AllGather(x1) round cannot exceed 256MB. The per-round transfer volume is tileM* k *sizeof(x1_dtype), where tileM is the block size automatically split by the operator according to this constraint. Equivalently, the per-card x1 data volume m* k *sizeof(x1_dtype) cannot exceed 62*256MB, and the total number of communication rounds is limited to 62 (63 communication task slots, 1 reserved for x1Scale in MX quantization scenarios). When the AICPU communication engine is used, there is no per-round communication data volume limit. In MX quantization, PerBlock quantization, and HiFloat4 quantization scenarios, the x1Scale collective communication volume likewise cannot exceed 256MB (x1Scale is transferred in one shot; reduce m if exceeded). Because shapes differ, the internal implementation of the operator may vary, and the actual constraint boundary may differ slightly from the values above.
+    - When the CCU communication engine is used, the transfer volume between any two cards in a single AllGather(x1) round cannot exceed 256MB. The per-round transfer volume is tileM \* k \* sizeof(x1_dtype), where tileM is the block size automatically split by the operator according to this constraint. Equivalently, the per-card x1 data volume m \* k \* sizeof(x1_dtype) cannot exceed 62 \* 256MB, and the total number of communication rounds is limited to 62 (63 communication task slots, 1 reserved for x1Scale in MX quantization scenarios). When the AICPU communication engine is used, there is no per-round communication data volume limit. In MX quantization, PerBlock quantization, and HiF4 scenarios, the x1Scale collective communication volume likewise cannot exceed 256MB (x1Scale is transferred in one shot; reduce m if exceeded). Because shapes differ, the internal implementation of the operator may vary, and the actual constraint boundary may differ slightly from the values above.
+    - <term>Ascend 960DT products</term> HiF4 scenario: x1, x2, and gatherOut must all be HIFLOAT4, x1Scale and x2Scale must both be non-null 3D HIFLOAT4_SCALE, and mixing data and scale types is not allowed. x1 supports only the non-transposed scenario, while x2 supports both the transposed and non-transposed scenarios. When x2 is transposed, the k axis must be even; when x2 is non-transposed, both the k axis and the n axis must be even. k does not need to be a multiple of 64. x1Scale shape is (m, ceilDiv(k, 64), 1); x2Scale shape is (n, ceilDiv(k, 64), 1) in the transposed scenario and (ceilDiv(k, 64), n, 1) in the non-transposed scenario. x2 must be contiguous in the non-transposed scenario. bias supports only a null pointer. After groupSize is split into fields, only M/N values of 0 or 1 and K values of 0 or 64 are supported (after padding, the value is [1, 1, 64], with the full value 4295032896; all zeros are also accepted). Supports 2, 4, 8, and 16 cards.
 
 - <term>Atlas A3 products</term> and <term>Atlas A2 products</term>:
     - Only the transposed and non-transposed x2 matrix is supported, and the x1 matrix supports only the non-transposed scenario.
-    - Input x1 must be 2D with shape \(m, k\).
-    - Input x2 must be 2D with shape \(k, n\). The axes must satisfy the input requirements of the mm operator, the k axes must be equal, and the value range of the k axis is \[256, 65535\).
+    - Input x1 must be 2D with shape (m, k).
+    - Input x2 must be 2D with shape (k, n). The axes must satisfy the input requirements of the mm operator, the k axes must be equal, and the value range of the k axis is [256, 65535).
     - bias supports only nullptr input.
-    - The output is 2D with shape \(m*rank\_size, n\), where rank\_size is the number of cards.
+    - The output is 2D with shape (m × rank_size, n), where rank\_size is the number of cards.
     - Empty tensors are not supported.
     - The data types of x1 and x2 must be consistent.
     - When the data types of x1 and x2 are INT4 (A4W4), k and n must be even; x2 supports only the ND format and does not support the FRACTAL_NZ (NZ) format.

@@ -4,6 +4,7 @@
 
 | 产品 | 是否支持 |
 | ---- | :----: |
+| <term>Ascend 960DT系列产品</term> | √ |
 | <term>Ascend 950PR&950DT系列产品</term> | √ |
 | <term>Atlas A3系列产品</term>   | √ |
 | <term>Atlas A2系列产品</term> | √ |
@@ -134,15 +135,18 @@
     * m为空，k不为空，n为空。
 * x1计算输入、x2计算输入、output计算输出、gather_out计算输出的数据类型均需保持一致。
 * x2矩阵支持转置/不转置场景，x2矩阵支持通过转置构造的非连续的Tensor，x1矩阵只支持不转置场景。
-* bias可选可为空，非空时，当前版本仅支持一维输入，且暂不支持bias输入为非0的场景。
+* bias可选可为空，非空时，当前版本仅支持一维输入；Atlas A3系列产品、Atlas A2系列产品仅支持bias为0的场景。
 * 输出为2维，其shape为(m*rank_size, n), rank_size为卡数。
 * gather_index当前版本仅支持输入0。
 * commTurn当前版本仅支持输入0。
+* <term>Ascend 960DT系列产品</term>：
+    * 仅支持FLOAT16/BFLOAT16，通信模式仅支持“ai_cpu”，groupSize为0，无量化参数。
+    * 支持2、4、8、16、32、64卡。
+* <term>Atlas A3系列产品</term>  ：
+    * 支持2、4、8、16、32卡，并且仅支持HCCS链路double ring组网。
 * <term>Atlas A2系列产品</term>：
     * 支持2、4、8卡，并且仅支持HCCS链路Full Mesh（全互连）组网。
     * 一个模型中的通算融合MC2算子，仅支持相同通信域。
-* <term>Atlas A3系列产品</term>  ：
-    * 支持2、4、8、16、32卡，并且仅支持HCCS链路double ring组网。
 
 ## 调用说明
 
