@@ -21,6 +21,23 @@ namespace Catlass::Gemm::Kernel {
 using namespace AscendC;
 using namespace Mc2Tiling;
 
+template <typename Index>
+struct CompactIndexInt4InputRow {
+    AscendC::LocalTensor<int32_t> routes;
+    AscendC::LocalTensor<Index> slots;
+    uint32_t slotBase;
+    uint32_t rankBits;
+    uint32_t topK;
+
+    CATLASS_DEVICE uint32_t operator()(uint32_t row)
+    {
+        const uint32_t absoluteSlot = static_cast<uint32_t>(slots.GetValue(row));
+        const uint32_t slot = absoluteSlot - slotBase;
+        routes.SetValue(row, slot | rankBits);
+        return slot / topK;
+    }
+};
+
 // CompactIndex、计数与输入量化完成后，向各目标卡发布本卡输入已就绪的信号。
 template <class BlockMmad_, class BlockScheduler_, class ElementGroupList_, class BlockEpilogue1_,
           class BlockEpilogue2_, class BlockEpilogue3_, class SharedBf16Mmad_, class SharedBf16Epilogue_,
@@ -151,30 +168,40 @@ CATLASS_DEVICE void MegaMoeKernel<BlockMmad_, BlockScheduler_, ElementGroupList_
                              {1, static_cast<uint32_t>(length * sizeof(CompactIndex)), 0, 0, 0},
                              {}); // 1：连续读一段索引。
         SyncEvent<AscendC::HardEvent::MTE2_S, EVENT_ID2>();
-        for (uint32_t off = 0; off < length; off += rowBatch) {
-            uint32_t n = length - off < rowBatch ? length - off : rowBatch;
-            pingpong = !pingpong;
-            auto event = static_cast<AscendC::TEventID>(pingpong);
-            auto buffer = resource.ubBuf.template GetBufferByByte<int8_t>(pingpong * rowBatch * stride);
-            AscendC::WaitFlag<AscendC::HardEvent::MTE3_MTE2>(event);
-            for (uint32_t row = 0; row < n; ++row) {
-                uint32_t slot = static_cast<uint32_t>(inputIndices.GetValue(off + row));
-                slot -= compactSlotBase_;
-                uint32_t token = slot / p.topK;
-                // 将来源卡号和原路由槽位一起保存，供 Combine 定位结果写回位置。
-                indices.SetValue(off + row, slot | (srcRank << CompactIndexRoute::RANK_SHIFT));
-                AscendC::DataCopy(buffer[row * stride], remoteX[static_cast<uint64_t>(token) * stride],
-                                  hidden + BYTE_PER_BLK);
+        if constexpr (std::is_same_v<ElementB, AscendC::int4b_t>) {
+            const uint32_t rankBits = srcRank << CompactIndexRoute::RANK_SHIFT;
+            // Decode each source slot and save its return route while preprocessing that row.
+            Detail::FetchAndPreprocessInt8ToInt4Shared<ArchTag>(
+                resource, gmA1I4_I8, gmOffsetA + static_cast<uint64_t>(base) * hidden,
+                gmPerTokenScale1[savedRow + base], remoteX, length, hidden, hidden, ALIGN_512,
+                CompactIndexInt4InputRow<CompactIndex>{indices, inputIndices, compactSlotBase_, rankBits,
+                                                       static_cast<uint32_t>(p.topK)});
+        } else {
+            for (uint32_t off = 0; off < length; off += rowBatch) {
+                uint32_t n = length - off < rowBatch ? length - off : rowBatch;
+                pingpong = !pingpong;
+                auto event = static_cast<AscendC::TEventID>(pingpong);
+                auto buffer = resource.ubBuf.template GetBufferByByte<int8_t>(pingpong * rowBatch * stride);
+                AscendC::WaitFlag<AscendC::HardEvent::MTE3_MTE2>(event);
+                for (uint32_t row = 0; row < n; ++row) {
+                    uint32_t slot = static_cast<uint32_t>(inputIndices.GetValue(off + row));
+                    slot -= compactSlotBase_;
+                    uint32_t token = slot / p.topK;
+                    // 将来源卡号和原路由槽位一起保存，供 Combine 定位结果写回位置。
+                    indices.SetValue(off + row, slot | (srcRank << CompactIndexRoute::RANK_SHIFT));
+                    AscendC::DataCopy(buffer[row * stride], remoteX[static_cast<uint64_t>(token) * stride],
+                                      hidden + BYTE_PER_BLK);
+                }
+                AscendC::SetFlag<AscendC::HardEvent::MTE2_MTE3>(event);
+                AscendC::WaitFlag<AscendC::HardEvent::MTE2_MTE3>(event);
+                AscendC::DataCopyPad(gmA[gmOffsetA + static_cast<uint64_t>(base + off) * hidden], buffer,
+                                     {static_cast<uint16_t>(n), hidden, ALIGN_512 / BYTE_PER_BLK, 0, 0});
+                auto scales = buffer[hidden].template ReinterpretCast<float>();
+                AscendC::DataCopyPad(
+                    gmPerTokenScale1[savedRow + base + off], scales,
+                    {static_cast<uint16_t>(n), sizeof(float), stride / BYTE_PER_BLK - 1, 0, 0}); // 1：扣本块
+                AscendC::SetFlag<AscendC::HardEvent::MTE3_MTE2>(event);
             }
-            AscendC::SetFlag<AscendC::HardEvent::MTE2_MTE3>(event);
-            AscendC::WaitFlag<AscendC::HardEvent::MTE2_MTE3>(event);
-            AscendC::DataCopyPad(gmA[gmOffsetA + static_cast<uint64_t>(base + off) * hidden], buffer,
-                                 {static_cast<uint16_t>(n), hidden, ALIGN_512 / BYTE_PER_BLK, 0, 0});
-            auto scales = buffer[hidden].template ReinterpretCast<float>();
-            AscendC::DataCopyPad(
-                gmPerTokenScale1[savedRow + base + off], scales,
-                {static_cast<uint16_t>(n), sizeof(float), stride / BYTE_PER_BLK - 1, 0, 0}); // 1：扣本块
-            AscendC::SetFlag<AscendC::HardEvent::MTE3_MTE2>(event);
         }
         SyncEvent<AscendC::HardEvent::S_MTE3, EVENT_ID2>();
         AscendC::DataCopyPad(routeIndexGm[savedRow + base], indices,
@@ -249,8 +276,11 @@ MegaMoeKernel<BlockMmad_, BlockScheduler_, ElementGroupList_, BlockEpilogue1_, B
               BatchedDispatch>::CompactIndexWorkspaceInfo::CompactIndexWorkspaceInfo(const Params& params)
     : WorkspaceInfo(params)
 {
-    uint64_t workspaceOffset = reinterpret_cast<GM_ADDR>(this->ptrSoftFlagBase) - params.ptrWorkspace +
-                               params.EP * sizeof(int32_t) * FLAGSTRIDE;
+    uint64_t workspaceOffset =
+        this->ptrSumBeforeRank - params.ptrWorkspace + params.EP * AlignUp(params.expertPerRank, 16) * sizeof(int32_t);
+    if constexpr (!std::is_same_v<ElementB, AscendC::int4b_t>) {
+        workspaceOffset += params.EP * sizeof(int32_t) * FLAGSTRIDE;
+    }
     workspaceOffset = RoundUp<ALIGN_512>(workspaceOffset);
     ptrRouteIndex = params.ptrWorkspace + workspaceOffset;
 }

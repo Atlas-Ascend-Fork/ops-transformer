@@ -376,6 +376,9 @@ public:
         if ASCEND_IS_AIV {
             coreIdx = get_block_idx() + get_subblockid() * get_block_num();
             coreNum = get_block_num() * get_subblockdim();
+            if constexpr (std::is_same_v<ElementB, AscendC::int4b_t>) {
+                nextOddRowOwner_ = get_block_idx() & 1U;
+            }
         }
 
         initBuffer(params);
@@ -2380,9 +2383,13 @@ private:
                 int64_t gmOffsetA = static_cast<int64_t>(prevGroupSum1) * params.gmm1InputExpertSlotWidth +
                                     static_cast<int64_t>(rowStartInGroup) * params.problemShape.k();
                 if constexpr (std::is_same_v<ElementB, AscendC::int4b_t>) {
-                    int64_t gmOffsetPeer = rowSrc * (params.problemShape.k() + ALIGN_512);
-                    FetchAndPreprocessInt8ToInt4(static_cast<uint64_t>(gmOffsetA), gmPerTokenScale1[rowStart],
-                                                 gmRemoteA[gmOffsetPeer], rows, params.problemShape.k());
+                    if constexpr (COMPACT_INDEX_ROUTING) {
+                        CopyCompactIndexRows(params, dstEpIdx, groupIdx, rows, rowStart, gmOffsetA, pingpongIdx);
+                    } else {
+                        const int64_t gmOffsetPeer = rowSrc * (params.problemShape.k() + ALIGN_512);
+                        FetchAndPreprocessInt8ToInt4(static_cast<uint64_t>(gmOffsetA), gmPerTokenScale1[rowStart],
+                                                     gmRemoteA[gmOffsetPeer], rows, params.problemShape.k());
+                    }
                 } else if constexpr (std::is_same_v<ElementB, int8_t>) {
                     // quant 路径：远端行步长 k+512（行尾含 per-token scale）
                     int64_t gmOffsetPeer = rowSrc * (params.problemShape.k() + ALIGN_512);
@@ -2649,7 +2656,7 @@ private:
                                          CombineEpilogue& blockEpilogue3)
     {
         exceptionDump_.UpdateStage(MC2MegaMoeAdump::Stage::COMBINE);
-        if constexpr (COMPACT_INDEX_ROUTING) {
+        if constexpr (COMPACT_INDEX_ROUTING && !std::is_same_v<ElementB, AscendC::int4b_t>) {
             CombineSetFlag();
             CombineV2(params, blockEpilogue3);
         } else if constexpr (std::is_same_v<ElementB, AscendC::int4b_t>) {
@@ -3352,6 +3359,7 @@ private:
             !(UseA3SplitWindows(params) && !DedupOn_ && !COMPACT_INDEX_ROUTING && !params.decodeFastPath &&
               params.sharedExpertNum == 0 && std::is_same_v<ElementB, bfloat16_t>)) {
             shmem.InitStatusTargetSum();
+            constexpr bool fullCoreRouted = COMPACT_INDEX_ROUTING && std::is_same_v<ElementB, AscendC::int4b_t>;
             if (get_subblockid() == 0) {
                 AscendC::LocalTensor<int32_t> ctrBuffer = resource.ubBuf.template GetBufferByByte<int32_t>(0);
                 if (maskBufferAddr == nullptr) {
@@ -3359,24 +3367,19 @@ private:
                 } else {
                     shmem.CrossRankSyncV2SetWithMask(ctrBuffer, rankMaskLocal);
                 }
-                if constexpr (DedupOn_) {
-                    // 全核反排：s0 亦参与 token 分片（就绪确认 = V2Set 尾部 wait RECV_SYNC，
-                    // 48 核上报齐 ⇒ 全部 EP 状态字已被见证，协议零改动）。全核编号 =
-                    // block_idx + subblockid(0)·blockNum，核数 = coreNum；索引源 = prologue
-                    // 行索引表，反排复用基线 kernel
-                    UnpermuteDedupChunk(params, chunkTokens, n2, topK, tokenBase, hidden);
+                if constexpr (!DedupOn_ && !fullCoreRouted) {
+                    return;
                 }
             } else {
                 WaitRoutedChunkOutput(params);
-                exceptionDump_.UpdateStage(MC2MegaMoeAdump::Stage::UNPERMUTE);
-                if constexpr (DedupOn_) {
-                    // 与 s0 共用全核分片（编号 = block_idx + subblockid(1)·blockNum，核数 =
-                    // coreNum）；索引源 = prologue 行索引表，反排复用基线 kernel
-                    UnpermuteDedupChunk(params, chunkTokens, n2, topK, tokenBase, hidden);
-                } else {
-                    UnpermuteRoutedChunk(params, chunkTokens, n2, topK, tokenBase, hidden, bs, coreNum / AIV_PER_AIC,
-                                         false);
-                }
+            }
+            // V2Set 和 V2Wait 均等待 RECV_SYNC，返回后两组 AIV 可按全核编号分摊反排。
+            exceptionDump_.UpdateStage(MC2MegaMoeAdump::Stage::UNPERMUTE);
+            if constexpr (DedupOn_) {
+                UnpermuteDedupChunk(params, chunkTokens, n2, topK, tokenBase, hidden);
+            } else {
+                const uint32_t cores = fullCoreRouted ? coreNum : coreNum / AIV_PER_AIC;
+                UnpermuteRoutedChunk(params, chunkTokens, n2, topK, tokenBase, hidden, bs, cores, fullCoreRouted);
             }
         } else {
             {
@@ -3600,14 +3603,20 @@ private:
                                          uint32_t groupIdx, uint32_t preSrcExpertSum, uint32_t aivSubCoreIdx,
                                          int32_t m0, int32_t& syncLoopIdx)
     {
-        int32_t m_rows = (actualBlockShape.m() + m0 - 1) / m0;
-        int32_t aiv_m_rows = m_rows / SUBBLOCK_NUM_PER_AIC;
-        if (aivSubCoreIdx == 1 && aiv_m_rows * SUBBLOCK_NUM_PER_AIC < m_rows) {
-            aiv_m_rows += 1;
+        const int32_t m_rows = (actualBlockShape.m() + m0 - 1) / m0;
+        const int32_t halfRows = m_rows / SUBBLOCK_NUM_PER_AIC;
+        bool ownsTail = aivSubCoreIdx == 1;
+        if constexpr (std::is_same_v<ElementB, AscendC::int4b_t>) {
+            // Both AIVs visit the same tiles. Alternate the extra row only on odd splits.
+            if (m_rows % SUBBLOCK_NUM_PER_AIC != 0) {
+                ownsTail = aivSubCoreIdx == nextOddRowOwner_;
+                nextOddRowOwner_ ^= 1U;
+            }
         }
+        const int32_t aiv_m_rows = ownsTail ? m_rows - halfRows : halfRows;
         uint32_t m_offset = blockCoord.m() * L1TileShape::M;
-        if (aivSubCoreIdx == 1) {
-            m_offset += (m_rows / SUBBLOCK_NUM_PER_AIC) * m0;
+        if (ownsTail) {
+            m_offset += halfRows * m0;
         }
 
         for (; syncLoopIdx <= groupIdx; syncLoopIdx++) {
@@ -3615,7 +3624,7 @@ private:
             AscendC::CrossCoreWaitFlag<0x2>(flag_id);
         }
 
-        if constexpr (COMPACT_INDEX_ROUTING) {
+        if constexpr (COMPACT_INDEX_ROUTING && !std::is_same_v<ElementB, AscendC::int4b_t>) {
             WriteCompactIndexCombineRows(blockEpilogue, blockCoord, actualBlockShape, groupIdx, preSrcExpertSum,
                                          aivSubCoreIdx, m0, m_rows, aiv_m_rows, m_offset);
             return;
@@ -3623,8 +3632,8 @@ private:
         for (int32_t cur_row = 0; cur_row < aiv_m_rows; cur_row++) {
             GemmCoord realTileCoord{m_offset, blockCoord.n() * L1TileShape::N, 1};
             uint32_t actualm = m0;
-            if (aivSubCoreIdx == 1 && cur_row == aiv_m_rows - 1) {
-                actualm = actualBlockShape.m() - (m_rows / SUBBLOCK_NUM_PER_AIC) * m0 - cur_row * m0;
+            if (ownsTail && cur_row == aiv_m_rows - 1) {
+                actualm = actualBlockShape.m() - (halfRows + cur_row) * m0;
             }
             GemmCoord realTileShape{actualm, actualBlockShape.n(), 1};
             if constexpr (std::is_same_v<ElementB, AscendC::int4b_t>) {
@@ -3712,6 +3721,9 @@ private:
     }
 
 private:
+    static constexpr bool ALIGN_STANDARD_W4A8 =
+        !BatchedDispatch && !COMPACT_INDEX_ROUTING && !DedupOn_ && std::is_same_v<ElementB, AscendC::int4b_t>;
+
     struct WorkspaceInfo {
         GM_ADDR ptrA;
         GM_ADDR ptrPerTokenScale;
@@ -3809,7 +3821,8 @@ private:
                 workspaceOffset += params.maxOutputSize * sizeof(ElementPerTokenScale);
             }
 
-            if constexpr (COMPACT_INDEX_ROUTING) {
+            // 两段 Scale 的长度由接收预算决定，可能使后续 GMM 的读写基址偏离 512 B 边界。
+            if constexpr (COMPACT_INDEX_ROUTING || ALIGN_STANDARD_W4A8) {
                 workspaceOffset =
                     RoundUp<ALIGN_512>(reinterpret_cast<uint64_t>(params.ptrWorkspace + workspaceOffset)) -
                     reinterpret_cast<uint64_t>(params.ptrWorkspace);
@@ -3987,6 +4000,9 @@ private:
             // 这个flag在shmem中计算并使用
             const int64_t offsetFlag = shmem.SegmentSize() - shmem.TailReservedSize();
             offsetPeerTokenPerExpert = offsetFlag - tokenPerExpertSize;
+            if constexpr (ALIGN_STANDARD_W4A8) {
+                offsetD = MegaMoeConfig::A3W4A8CombineOffset(offsetD, DSize, offsetPeerTokenPerExpert);
+            }
         }
     };
 
@@ -4014,6 +4030,7 @@ private:
     uint32_t overlapGmm1Producers_{0};
     uint32_t coreIdx;
     uint32_t coreNum;
+    uint32_t nextOddRowOwner_{0};
     uint32_t nSyncSwiglu;
     // AIC 侧跨核 syncgmm flag 计数（与 AIV 侧 syncgmm1Idx 对齐；接收轮次切分后每轮归零，
     // flag 槽位按轮复用，见 AIC operator() 轮循环）

@@ -388,15 +388,22 @@ void WriteBatchedMsdRows(BatchedMsdBuffers& buffers, uint32_t stage, uint32_t fi
     SetFlag<HardEvent::MTE3_MTE2>(event);
 }
 
+struct SequentialInt4InputRow {
+    CATLASS_DEVICE uint32_t operator()(uint32_t row) const
+    {
+        return row;
+    }
+};
+
 // Defined below; declared here for the fallback in FetchAndPreprocessInt8ToInt4BatchedShared.
 // inputPadding has no default on purpose: every caller passes the padding of its own input layout.
-template <class ArchTag>
+template <class ArchTag, class InputRow = SequentialInt4InputRow>
 CATLASS_DEVICE void FetchAndPreprocessInt8ToInt4Shared(Arch::Resource<ArchTag>& resource,
                                                        AscendC::GlobalTensor<int8_t> gmA1I4_I8, uint64_t gmOffsetA,
                                                        AscendC::GlobalTensor<float> dstScale,
                                                        AscendC::GlobalTensor<int8_t> src, int32_t rows,
-                                                       int32_t hiddenSize, uint32_t outputStride,
-                                                       uint32_t inputPadding);
+                                                       int32_t hiddenSize, uint32_t outputStride, uint32_t inputPadding,
+                                                       InputRow inputRow = {});
 
 // Batch rows of the sender-MSD int8 -> int4 preprocess, picked from the UB budget.
 // InitBatchedMsdBuffers lays out 2 stages of [input(cap) + scaleSlab(32B/row) + compactScale(32B) +
@@ -595,11 +602,12 @@ void WriteInt4Nibbles(AscendC::GlobalTensor<int8_t>& gmA1I4_I8, uint64_t absStar
     // 低四位处理结束
 }
 
-CATLASS_DEVICE
-void PreprocessInt4Rows(AscendC::GlobalTensor<int8_t>& gmA1I4_I8, uint64_t gmOffsetA,
-                        AscendC::GlobalTensor<float>& dstScale, AscendC::GlobalTensor<int8_t>& src, int32_t rows,
-                        int32_t hiddenSize, uint32_t outputStride, uint32_t copyInNum, Int4PreprocessBuffers& buffers,
-                        half oneSixteenth, size_t maskElementNum, size_t lenVk, size_t lastLenVk)
+template <class InputRow>
+CATLASS_DEVICE void PreprocessInt4Rows(AscendC::GlobalTensor<int8_t>& gmA1I4_I8, uint64_t gmOffsetA,
+                                       AscendC::GlobalTensor<float>& dstScale, AscendC::GlobalTensor<int8_t>& src,
+                                       int32_t rows, int32_t hiddenSize, uint32_t outputStride, uint32_t copyInNum,
+                                       Int4PreprocessBuffers& buffers, half oneSixteenth, size_t maskElementNum,
+                                       size_t lenVk, size_t lastLenVk, InputRow inputRow)
 {
     constexpr int32_t BufferNum = 2;
     int pingpongId = 0;
@@ -610,7 +618,7 @@ void PreprocessInt4Rows(AscendC::GlobalTensor<int8_t>& gmA1I4_I8, uint64_t gmOff
         AscendC::LocalTensor<int8_t> buf = pingpongId == 0 ? buffers.tmpBuffer0 : buffers.tmpBuffer1;
         AscendC::LocalTensor<int8_t> xTensor = pingpongId == 0 ? buffers.xTensor0 : buffers.xTensor1;
         AscendC::LocalTensor<float> bufScale = buf[hiddenSize].template ReinterpretCast<float>();
-        auto inputOffset = processIndex * copyInNum;
+        const uint64_t inputOffset = static_cast<uint64_t>(inputRow(processIndex)) * copyInNum;
 
         AscendC::WaitFlag<AscendC::HardEvent::MTE3_MTE2>(eventId);
         AscendC::WaitFlag<AscendC::HardEvent::V_MTE2>(eventId);
@@ -628,12 +636,13 @@ void PreprocessInt4Rows(AscendC::GlobalTensor<int8_t>& gmA1I4_I8, uint64_t gmOff
     }
 }
 
-template <class ArchTag>
+template <class ArchTag, class InputRow>
 CATLASS_DEVICE void FetchAndPreprocessInt8ToInt4Shared(Arch::Resource<ArchTag>& resource,
                                                        AscendC::GlobalTensor<int8_t> gmA1I4_I8, uint64_t gmOffsetA,
                                                        AscendC::GlobalTensor<float> dstScale,
                                                        AscendC::GlobalTensor<int8_t> src, int32_t rows,
-                                                       int32_t hiddenSize, uint32_t outputStride, uint32_t inputPadding)
+                                                       int32_t hiddenSize, uint32_t outputStride, uint32_t inputPadding,
+                                                       InputRow inputRow)
 {
     auto buffers = InitInt4PreprocessBuffers(resource, hiddenSize, inputPadding);
 
@@ -656,7 +665,7 @@ CATLASS_DEVICE void FetchAndPreprocessInt8ToInt4Shared(Arch::Resource<ArchTag>& 
     uint32_t copyInNum = hiddenSize + inputPadding;
 
     PreprocessInt4Rows(gmA1I4_I8, gmOffsetA, dstScale, src, rows, hiddenSize, outputStride, copyInNum, buffers,
-                       oneSixteenth, INT4_MASK_ELEMENT_NUM, lenVk, lastLenVk);
+                       oneSixteenth, INT4_MASK_ELEMENT_NUM, lenVk, lastLenVk, inputRow);
     AscendC::WaitFlag<AscendC::HardEvent::MTE3_MTE2>(EVENT_ID6);
     AscendC::WaitFlag<AscendC::HardEvent::MTE3_MTE2>(EVENT_ID7);
     WaitFlag<HardEvent::V_MTE2>(EVENT_ID6);

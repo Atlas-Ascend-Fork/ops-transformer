@@ -49,17 +49,47 @@ struct W4CombineBufferState<true, Stages> {
 };
 } // namespace detail
 
-template <uint32_t UB_STAGES_, class CType_, class LayoutPerTokenScale_, class DType_, class TileCopy_, bool IS_A2_,
+template <class RouteTag>
+struct W4A8RouteOptions;
+
+template <bool IsA2>
+struct W4A8RouteOptions<IS_A2_T<IsA2>> {
+    using Index = int16_t;
+    static constexpr bool IS_A2 = IsA2;
+    static constexpr bool COMPACT_INDEX = false;
+    static constexpr bool BLOCKED_OUTPUT = false;
+};
+
+template <bool Blocked, typename Index_>
+struct W4A8RouteOptions<CompactIndexRouteTagT<Blocked, Index_>> {
+    using Index = Index_;
+    static constexpr bool IS_A2 = false;
+    static constexpr bool COMPACT_INDEX = true;
+    static constexpr bool BLOCKED_OUTPUT = Blocked;
+};
+
+template <uint32_t UB_STAGES_, class CType_, class LayoutPerTokenScale_, class DType_, class TileCopy_, class RouteTag,
           bool EnableBatched_>
 class BlockEpilogue<EpilogueAtlasA2W4A8PostPerTokenDequantV2<UB_STAGES_, EnableBatched_>, CType_,
-                    Gemm::GemmType<float, LayoutPerTokenScale_>, DType_, TileCopy_, IS_A2_T<IS_A2_>>
+                    Gemm::GemmType<float, LayoutPerTokenScale_>, DType_, TileCopy_, RouteTag>
     : private detail::W4CombineBufferState<EnableBatched_, UB_STAGES_> {
 public:
     using DispatchPolicy = EpilogueAtlasA2W4A8PostPerTokenDequantV2<UB_STAGES_, EnableBatched_>;
     using ArchTag = typename DispatchPolicy::ArchTag;
     static constexpr uint32_t UB_STAGES = UB_STAGES_;
-    static constexpr bool IS_A2 = IS_A2_T<IS_A2_>::Value;
+    using CompactIndex = typename W4A8RouteOptions<RouteTag>::Index;
+    static constexpr bool IS_A2 = W4A8RouteOptions<RouteTag>::IS_A2;
+    static constexpr bool COMPACT_INDEX_ROUTING = W4A8RouteOptions<RouteTag>::COMPACT_INDEX;
+    static constexpr bool COMPACT_INDEX_BLOCKED_OUTPUT = W4A8RouteOptions<RouteTag>::BLOCKED_OUTPUT;
     static constexpr uint32_t maxM = 128;
+    // Bound both regions by a full GEMM tile, even when Combine processes smaller slices.
+    static constexpr uint32_t MAX_TILE_TOKENS =
+        (::MegaMoeImpl::GEMM_TILE_M + MSD_ROWS_PER_TOKEN - 1) / MSD_ROWS_PER_TOKEN;
+    static constexpr uint32_t ROUTE_BUFFER_START = maxM / 2;
+    static_assert(MAX_TILE_TOKENS <= ROUTE_BUFFER_START, "Scale entries overlap route indices");
+    static_assert(ROUTE_BUFFER_START * sizeof(float) + MAX_TILE_TOKENS * sizeof(int32_t) <= maxM * sizeof(float),
+                  "Route indices exceed the scale UB buffer");
+    static constexpr auto ROUTE_READY_EVENT = EVENT_ID1;
 
     // Data infos
     using ElementC = typename CType_::Element;
@@ -92,6 +122,8 @@ public:
         HcclShmem<IS_A2> shmem;
         int64_t offsetD;
         int64_t offsetWinOutD;
+        GM_ADDR ptrRouteIndex{nullptr};
+        uint32_t blockedRows{0};
         Layout3D tokenPerExpertLayout;
         bool useUbRouteCache{false};
         int32_t ubRouteStride{0};
@@ -248,6 +280,15 @@ public:
         }
         AscendC::DataCopyPad(ubweighAux, gmWeighAux, copyParamsW, padParamsW);
         AscendC::SetFlag<AscendC::HardEvent::MTE2_V>(eventUbTileWMTE2VList[ubListId]);
+        if constexpr (COMPACT_INDEX_ROUTING) {
+            AscendC::GlobalTensor<int32_t> routes;
+            routes.SetGlobalBuffer(reinterpret_cast<__gm__ int32_t*>(params.ptrRouteIndex));
+            const int32_t firstRow = (preSrcExpertSum + blockCoord.m()) / MSD_ROWS_PER_TOKEN;
+            const uint32_t bytes = tokenRows * sizeof(int32_t);
+            auto routeUb = scaleUbList[ubListId][ROUTE_BUFFER_START].template ReinterpretCast<int32_t>();
+            AscendC::DataCopyPad(routeUb, routes[firstRow], {1, bytes, 0, 0, 0}, {});
+            AscendC::SetFlag<AscendC::HardEvent::MTE2_S>(ROUTE_READY_EVENT);
+        }
     }
 
     CATLASS_DEVICE
@@ -255,31 +296,43 @@ public:
                              AscendC::LocalTensor<ElementC>& ubCL, AscendC::LocalTensor<float>& ubFp32,
                              AscendC::LocalTensor<float>& ubFp32L, AscendC::LocalTensor<float>& ubweighAux)
     {
+        // Axpy accumulates high * 16 into low. Use the output buffer for low on A3.
+        auto& ubHigh = IS_A2 ? ubFp32 : ubFp32L;
+        auto& ubLow = IS_A2 ? ubFp32L : ubFp32;
         AscendC::PipeBarrier<PIPE_V>();
         if constexpr (EnableBatched_) {
-            AscendC::Cast(ubFp32, ubCH, AscendC::RoundMode::CAST_NONE, elements);
+            AscendC::Cast(ubHigh, ubCH, AscendC::RoundMode::CAST_NONE, elements);
         } else {
-            AscendC::Cast<float, ElementC, false>(ubFp32, ubCH, AscendC::RoundMode::CAST_NONE, -1, repeat,
+            AscendC::Cast<float, ElementC, false>(ubHigh, ubCH, AscendC::RoundMode::CAST_NONE, -1, repeat,
                                                   {1, 1, 8, 4});
         }
         PipeBarrier<PIPE_V>();
         if constexpr (EnableBatched_) {
-            AscendC::Cast(ubFp32L, ubCL, AscendC::RoundMode::CAST_NONE, elements);
+            AscendC::Cast(ubLow, ubCL, AscendC::RoundMode::CAST_NONE, elements);
         } else {
-            AscendC::Cast<float, ElementC, false>(ubFp32L, ubCL, AscendC::RoundMode::CAST_NONE, -1, repeat,
-                                                  {1, 1, 8, 4});
+            AscendC::Cast<float, ElementC, false>(ubLow, ubCL, AscendC::RoundMode::CAST_NONE, -1, repeat, {1, 1, 8, 4});
         }
         if constexpr (EnableBatched_) {
             AscendC::SetFlag<AscendC::HardEvent::V_MTE2>(eventUbTileCVMTE2List[ubListId]);
         }
         PipeBarrier<PIPE_V>();
-        const auto tokenRows = actualBlockShape.m() / MSD_ROWS_PER_TOKEN;
-        ReconstructMsd(tokenRows, actualBlockShape.n());
-        // Add W4A8 auxiliary matrix on UB
+        const uint32_t rows = actualBlockShape.m() / MSD_ROWS_PER_TOKEN;
+        const uint32_t columns = actualBlockShape.n();
+        if constexpr (!IS_A2) {
+            if (columns == static_cast<uint32_t>(n0)) {
+                AscendC::Axpy(ubFp32, ubHigh, 16.0F, elements);
+            } else {
+                for (uint32_t row = 0; row < rows; ++row) {
+                    AscendC::Axpy(ubFp32[row * n0], ubHigh[row * n0], 16.0F, columns);
+                }
+            }
+        } else {
+            ReconstructMsd(rows, columns);
+        }
         PipeBarrier<PIPE_V>();
         AscendC::WaitFlag<AscendC::HardEvent::MTE2_V>(eventUbTileWMTE2VList[ubListId]);
-        for (uint32_t i = 0; i < tokenRows; ++i) {
-            AscendC::Add(ubFp32[i * n0], ubFp32[i * n0], ubweighAux, actualBlockShape.n());
+        for (uint32_t i = 0; i < rows; ++i) {
+            AscendC::Add(ubFp32[i * n0], ubFp32[i * n0], ubweighAux, columns);
         }
         if constexpr (EnableBatched_) {
             AscendC::SetFlag<AscendC::HardEvent::V_MTE2>(this->eventUbAuxVMTE2List[ubListId]);
@@ -289,22 +342,31 @@ public:
         AscendC::PipeBarrier<PIPE_V>();
     }
 
+    CATLASS_DEVICE void LoadW4A8ScaleTile(AscendC::GlobalTensor<ElementPerTokenScale> const& gmPerTokenScale,
+                                          GemmCoord const& blockCoord, GemmCoord const& actualBlockShape,
+                                          int32_t preSrcExpertSum, AscendC::LocalTensor<float>& scaleUb)
+    {
+        const int32_t gmScaleOffset = (preSrcExpertSum + blockCoord.m()) / MSD_ROWS_PER_TOKEN;
+        AscendC::WaitFlag<AscendC::HardEvent::V_MTE2>(eventUbScaleVMTE2List[ubListId]);
+        if (source_scale_offset[ubListId] != gmScaleOffset) {
+            source_scale_offset[ubListId] = gmScaleOffset;
+            const layout::VectorLayout scaleLayout{actualBlockShape.m() / MSD_ROWS_PER_TOKEN};
+            copyScaleGmToUb(scaleUb, gmPerTokenScale[gmScaleOffset], scaleLayout, scaleLayout);
+        }
+        AscendC::SetFlag<AscendC::HardEvent::MTE2_S>(EVENT_ID0);
+    }
+
     CATLASS_DEVICE
     void ScaleAndCastW4A8Tile(AscendC::GlobalTensor<ElementPerTokenScale> const& gmPerTokenScale, GemmCoord& blockCoord,
                               GemmCoord& actualBlockShape, int32_t preSrcExpertSum, uint32_t elements,
                               AscendC::LocalTensor<float>& ubFp32, AscendC::LocalTensor<float>& scaleUb,
                               AscendC::LocalTensor<ElementD>& ubD)
     {
-        const auto tokenRows = actualBlockShape.m() / MSD_ROWS_PER_TOKEN;
-        int32_t gmScaleOffset = (preSrcExpertSum + blockCoord.m()) / MSD_ROWS_PER_TOKEN;
-        layout::VectorLayout scaleLayout{tokenRows};
-        AscendC::WaitFlag<AscendC::HardEvent::V_MTE2>(eventUbScaleVMTE2List[ubListId]);
-        if (source_scale_offset[ubListId] != gmScaleOffset) {
-            source_scale_offset[ubListId] = gmScaleOffset;
-            copyScaleGmToUb(scaleUb, gmPerTokenScale[gmScaleOffset], scaleLayout, scaleLayout);
+        if constexpr (IS_A2) {
+            LoadW4A8ScaleTile(gmPerTokenScale, blockCoord, actualBlockShape, preSrcExpertSum, scaleUb);
         }
-        AscendC::SetFlag<AscendC::HardEvent::MTE2_S>(0);
-        AscendC::WaitFlag<AscendC::HardEvent::MTE2_S>(0);
+        AscendC::WaitFlag<AscendC::HardEvent::MTE2_S>(EVENT_ID0);
+        const auto tokenRows = actualBlockShape.m() / MSD_ROWS_PER_TOKEN;
         const auto scaleRepeats = (actualBlockShape.n() + (SCALE_REPEAT_GROUP_ELEMENTS - 1)) /
                                   SCALE_REPEAT_GROUP_ELEMENTS * SCALE_REPEATS_PER_GROUP;
         for (int32_t row = 0; row < tokenRows; ++row) {
@@ -353,8 +415,45 @@ public:
                             int32_t preSrcExpertSum, AscendC::GlobalTensor<int32_t>& preSumBeforeRank,
                             AscendC::LocalTensor<ElementD>& ubD)
     {
-        int32_t lenTile = actualBlockShape.m() / MSD_ROWS_PER_TOKEN;
-        int32_t stTile = blockCoord.m() / MSD_ROWS_PER_TOKEN;
+        const int32_t lenTile = actualBlockShape.m() / MSD_ROWS_PER_TOKEN;
+        const int32_t stTile = blockCoord.m() / MSD_ROWS_PER_TOKEN;
+        if constexpr (COMPACT_INDEX_ROUTING) {
+            AscendC::WaitFlag<AscendC::HardEvent::MTE2_S>(ROUTE_READY_EVENT);
+            auto routeUb = scaleUbList[ubListId][ROUTE_BUFFER_START].template ReinterpretCast<int32_t>();
+            const uint32_t cols = actualBlockShape.n();
+            const uint32_t dstStride = COMPACT_INDEX_BLOCKED_OUTPUT ? n0 : params.n2;
+            const uint32_t srcGap = (n0 - cols) * sizeof(ElementD) / BYTE_PER_BLK;
+            const uint64_t columnOffset = COMPACT_INDEX_BLOCKED_OUTPUT ?
+                                              static_cast<uint64_t>(blockCoord.n()) * params.blockedRows :
+                                              blockCoord.n();
+            const LayoutC dstLayout{1, cols, dstStride};
+            const LayoutC srcLayout{1, cols, n0};
+            AscendC::GlobalTensor<ElementD> dst;
+            uint32_t previousPeer = params.EP;
+            for (int32_t row = 0; row < lenTile;) {
+                const uint32_t route = static_cast<uint32_t>(routeUb.GetValue(row));
+                const uint32_t peer = route >> RouteTag::RANK_SHIFT;
+                const uint32_t slot = route & RouteTag::SLOT_MASK;
+                if (peer != previousPeer) {
+                    dst.SetGlobalBuffer(reinterpret_cast<__gm__ ElementD*>(params.shmem(params.offsetD, peer)) +
+                                        columnOffset);
+                    previousPeer = peer;
+                }
+                if (row + 1 < lenTile) {
+                    const uint32_t next = static_cast<uint32_t>(routeUb.GetValue(row + 1));
+                    if ((next >> RouteTag::RANK_SHIFT) == peer &&
+                        CopyCompactIndexPair(dst, ubD[row * n0], slot, next & RouteTag::SLOT_MASK, cols, dstStride,
+                                             srcGap)) {
+                        row += COMPACT_INDEX_PAIR_ROWS;
+                        continue;
+                    }
+                }
+                copyUbToGmD(dst[static_cast<uint64_t>(slot) * dstStride], ubD[row * n0], dstLayout, srcLayout);
+                ++row;
+            }
+            AscendC::SetFlag<AscendC::HardEvent::MTE3_V>(eventUbTileDVMTE3List[ubListId]);
+            return;
+        }
         int32_t edTile = stTile + lenTile;
         int32_t preSumRankInExpert = 0;
         int32_t tileOffset = 0;
@@ -404,6 +503,9 @@ public:
         const uint32_t elements = actualBlockShape.m() / MSD_ROWS_PER_TOKEN * n0;
         LoadW4A8Tile(gmC, gmWeightAux, blockCoord, actualBlockShape, groupIdx, preSrcExpertSum, listLen, ubCH, ubCL,
                      ubweighAux);
+        if constexpr (!IS_A2) {
+            LoadW4A8ScaleTile(gmPerTokenScale, blockCoord, actualBlockShape, preSrcExpertSum, scaleUb);
+        }
         ReconstructW4A8Tile(actualBlockShape, elements, ubCH, ubCL, ubFp32, ubFp32L, ubweighAux);
         ScaleAndCastW4A8Tile(gmPerTokenScale, blockCoord, actualBlockShape, preSrcExpertSum, elements, ubFp32, scaleUb,
                              ubD);

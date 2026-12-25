@@ -188,8 +188,8 @@ static uint64_t CalcCompactIndexWorkspaceAddon(uint64_t recvBudget)
 }
 
 static int64_t CalcLeastCclBufferSize(int64_t maxRecvTokenNum, int64_t h, int64_t epWorldSize, int64_t expertPerRank,
-                                      bool isQuantRouting, bool isW4A8, bool isA3, int64_t bs, int64_t topK,
-                                      int64_t permuteChunk, bool useA3SplitWindows, int64_t compactIndexABytes = 0)
+                                      bool isQuantRouting, bool isA3, int64_t bs, int64_t topK, int64_t permuteChunk,
+                                      bool useA3SplitWindows, int64_t compactIndexABytes = 0)
 {
     // ccl buff的承载的数据块 1（winIn）：
     // TPE = epWorldSize × CeilAlign(epWorldSize × MAX_EXPERT_PER_RANK + 1, 128) × 4B；
@@ -274,7 +274,7 @@ static int64_t SelectA3NormalPermuteChunk(const MegaMoeA2A3TilingData& info, int
 {
     constexpr int64_t chunk = MegaMoeConfig::DEFAULT_PERMUTE_CHUNK_TOKENS;
     int64_t required = CalcLeastCclBufferSize(info.maxRecvTokenNum, info.K, info.epWorldSize, info.expertPerRank,
-                                              info.isQuantRouting, info.isW4A8, true, info.M, info.topK, chunk, false);
+                                              info.isQuantRouting, true, info.M, info.topK, chunk, false);
     if (requestDedup) {
         const int64_t tokens = std::min<int64_t>(info.M, chunk);
         const uint64_t rows =
@@ -292,9 +292,8 @@ static int64_t ConfigureA3CompactIndexWindow(MegaMoeA2A3TilingData& info, int64_
 {
     const bool batched = info.useBatchedDispatch != 0U;
     const int64_t maxTokens = info.numMaxTokensPerRank;
-    if (!info.isQuantRouting || info.isW4A8 ||
-        !MegaMoeConfig::SupportsA3CompactIndexShape(batched, maxTokens, info.moeExpertNum, info.topK,
-                                                    info.epWorldSize)) {
+    if (!info.isQuantRouting || !MegaMoeConfig::SupportsA3CompactIndexShape(batched, maxTokens, info.moeExpertNum,
+                                                                            info.topK, info.epWorldSize)) {
         return 0;
     }
     // The protocol and all peer offsets use the same token bound on every rank.
@@ -303,7 +302,7 @@ static int64_t ConfigureA3CompactIndexWindow(MegaMoeA2A3TilingData& info, int64_
                                                                      info.K, permuteChunk);
     const int64_t required =
         CalcLeastCclBufferSize(info.maxRecvTokenNum, info.K, info.epWorldSize, info.expertPerRank, info.isQuantRouting,
-                               info.isW4A8, true, maxTokens, info.topK, permuteChunk, batched, layout.aBytes);
+                               true, maxTokens, info.topK, permuteChunk, batched, layout.aBytes);
     const bool fits = availableWindowBytes >= required;
     if (fits) {
         info.compactIndexLayout = layout;
@@ -1899,15 +1898,18 @@ static ge::graphStatus MegaMoeA2A3CheckHcclBuffSize(const gert::TilingContext* c
     }
     info.useBatchedDispatch = useBatchedDispatch ? 1U : 0U;
     const bool useA3SplitWindows = isA3 && info.useBatchedDispatch;
+    // W4A8 Dedup 使用独立的通信窗口和工作区，预选和最终选路均跳过 CompactIndex。
+    const bool requestDedup = isA3 && isW4A8 && GetCombineCommMode(context) == 1;
     // A2 按内核的发送批长校验，A3 双窗口按独立的 2K 通信批长校验。
     info.permuteChunkTokens = isA3 ? static_cast<uint32_t>(MegaMoeConfig::GetA3PermuteChunk(useBatchedDispatch)) : 0U;
     int64_t permuteChunk = isA3 ? (useA3SplitWindows ? MegaMoeConfig::A3_COMM_CHUNK : MOE_PERMUTE_CHUNK) :
                                   MegaMoeConfig::GetPermuteChunk(useBatchedDispatch);
     if (isA3 && !useA3SplitWindows) {
         // 先按 2K 试 CompactIndex：2K + CI 能装下时保留 2K，避免仅因基础窗口不足就回退 1K。
-        ConfigureA3CompactIndexWindow(info, cclBufferSize);
+        if (!requestDedup) {
+            ConfigureA3CompactIndexWindow(info, cclBufferSize);
+        }
         if (info.compactIndexLayout.indexStride == 0U) {
-            const bool requestDedup = isW4A8 && GetCombineCommMode(context) == 1;
             permuteChunk = SelectA3NormalPermuteChunk(info, cclBufferSize, requestDedup);
         }
         info.permuteChunkTokens = static_cast<uint32_t>(permuteChunk);
@@ -1918,14 +1920,14 @@ static ge::graphStatus MegaMoeA2A3CheckHcclBuffSize(const gert::TilingContext* c
     }
     // 通信窗口按发送批长校验，接收 workspace 按单轮预算另算。
     int64_t leastCclBufferSize = CalcLeastCclBufferSize(
-        maxRecvTokenNum, h, epWorldSize, expertPerRank, isQuantRouting, isW4A8, isA3, static_cast<int64_t>(info.M),
+        maxRecvTokenNum, h, epWorldSize, expertPerRank, isQuantRouting, isA3, static_cast<int64_t>(info.M),
         static_cast<int64_t>(info.topK), permuteChunk, useA3SplitWindows);
     // A2 批量分发的发送批长更大，winOut 的 A 区随单 chunk token 数增大。通信缓冲区只够 legacy 批长时，
     // 自动退回 legacy 分发，而不是让原先能满足 legacy 要求的配置在 tiling 阶段失败。
     if (!isA3 && info.useBatchedDispatch != 0U && cclBufferSize < leastCclBufferSize) {
         const int64_t legacyPermuteChunk = MegaMoeConfig::GetPermuteChunk(false);
         const int64_t legacyLeastCclBufferSize = CalcLeastCclBufferSize(
-            maxRecvTokenNum, h, epWorldSize, expertPerRank, isQuantRouting, isW4A8, isA3, static_cast<int64_t>(info.M),
+            maxRecvTokenNum, h, epWorldSize, expertPerRank, isQuantRouting, isA3, static_cast<int64_t>(info.M),
             static_cast<int64_t>(info.topK), legacyPermuteChunk, useA3SplitWindows);
         if (cclBufferSize >= legacyLeastCclBufferSize) {
             OP_LOGI(K_INNER_DEBUG,
@@ -1938,7 +1940,7 @@ static ge::graphStatus MegaMoeA2A3CheckHcclBuffSize(const gert::TilingContext* c
         }
     }
 
-    if (isA3) {
+    if (isA3 && !requestDedup) {
         const int64_t compactIndexBufferSize = ConfigureA3CompactIndexWindow(info, cclBufferSize);
         // 双窗口已选中 CompactIndex 时，按该布局的实际容量校验。
         if (useA3SplitWindows && info.compactIndexLayout.indexStride != 0U) {
@@ -1946,13 +1948,8 @@ static ge::graphStatus MegaMoeA2A3CheckHcclBuffSize(const gert::TilingContext* c
         } else if (!useA3SplitWindows && compactIndexBufferSize > 0) {
             leastCclBufferSize = std::min(leastCclBufferSize, compactIndexBufferSize);
         }
-        const auto* recvCapacity = context->GetAttrs()->GetAttrPointer<int64_t>(ATTR_MAX_RECV_TOKEN_NUM_INDEX);
-        if (info.compactIndexLayout.indexStride != 0U && *recvCapacity == 0) {
-            info.maxRecvTokenNum = static_cast<uint64_t>(info.numMaxTokensPerRank) * epWorldSize *
-                                   std::min<int64_t>(info.topK, expertPerRank);
-        }
     }
-    // 普通路径先处理 CompactIndex 的自动接收上限，再计算单轮预算。
+    // 通信窗口按容量布局，普通路径按实际接收上限和最终选定的批长计算单轮预算。
     if (!useA3SplitWindows) {
         SetRecvRoundBudget(info, socVersion, permuteChunk);
     }
@@ -2606,6 +2603,10 @@ static ge::graphStatus MegaMoeA2A3TilingFuncImpl(gert::TilingContext* context)
             OP_LOGE_WITHOUT_REPORT(K_INNER_DEBUG, "Batched workspace exceeds standard workspace budget"),
             return ge::GRAPH_FAILED);
         megeMoeWorkspace = standardWorkspaceBytes;
+    } else if (archCode == SOC_ASCEND910_93 && info.isW4A8 && !info.dedupOn &&
+               info.compactIndexLayout.indexStride == 0U) {
+        // 普通 Dispatch 为 Scale 后的 GMM 基址对齐预留空间，CompactIndex 已单独预留。
+        megeMoeWorkspace += ALIGN_512;
     }
     info.sharedWorkspaceOffset = std::max(megeMoeWorkspace, static_cast<uint64_t>(initRoutingWorkspace));
     uint64_t sharedExpertWorkspace = 0UL;

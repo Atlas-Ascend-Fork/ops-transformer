@@ -1440,6 +1440,8 @@ TEST_F(MegaMoeArch22TilingTest, CombineCommModeDedupTilingEffect)
 
     EXPECT_EQ(onData->dedupOn, 1U);
     EXPECT_EQ(offData->dedupOn, 0U);
+    EXPECT_EQ(onData->compactIndexLayout.indexStride, 0U);
+    EXPECT_NE(offData->compactIndexLayout.indexStride, 0U);
     // 打包区基址 = 10MB 预留 + bs×(h+512) = 10862080；D 基址 = AlignUp(+pack, 128)。
     // pack（两平面 [slots|probs]，§14.10 rankOrdinal 内联）= EP·bs·topK·8B = 6272B，
     // 恰 128 倍数 → AlignUp 恒等
@@ -1457,7 +1459,8 @@ TEST_F(MegaMoeArch22TilingTest, CombineCommModeDedupTilingEffect)
     // workspace 增量 = FP + LP + rowMeta（含 R5 32B 对齐垫量）
     ASSERT_EQ(onInfo.workspaceSizes.size(), offInfo.workspaceSizes.size());
     for (size_t i = 0; i < onInfo.workspaceSizes.size(); ++i) {
-        EXPECT_EQ(onInfo.workspaceSizes[i] - offInfo.workspaceSizes[i], 25920) << "workspace idx " << i;
+        const auto compactBytes = 1024 + offData->recvRoundBudget * sizeof(int32_t);
+        EXPECT_EQ(onInfo.workspaceSizes[i] + compactBytes, offInfo.workspaceSizes[i] + 25920) << "workspace idx " << i;
     }
 
     // G 收益门控：同形状小 bs（G = 8·8·dup(2,8)·7168·3/8 ≈ 129KB < θ_G）时 ccm=1 被门
@@ -2936,7 +2939,118 @@ TEST_F(MegaMoeArch22TilingTest, BatchedDispatchCombineCommModeSelection)
     constexpr size_t rowMetaBytes = dedupChunkTokens * 8U * 10U * 32U;
     ASSERT_EQ(offInfo.workspaceSizes.size(), 1U);
     ASSERT_EQ(onInfo.workspaceSizes.size(), 1U);
+    EXPECT_EQ(offData->compactIndexLayout.indexBytes, sizeof(int32_t));
+    EXPECT_EQ(offInfo.tilingKey, 29764U);
+    EXPECT_EQ(onInfo.tilingKey, 1092U);
     EXPECT_EQ(onInfo.workspaceSizes[0], offInfo.workspaceSizes[0] + rankTableBytes + rowMetaBytes);
+}
+
+TEST_F(MegaMoeArch22TilingTest, A3W4A8CombineWindowAlignment)
+{
+    using MegaMoeConfig::A3W4A8CombineOffset;
+    constexpr int64_t rows = 1023 * 10; // BS=1023，TopK=10。
+    constexpr int64_t hidden = 2560;
+    constexpr int64_t alignment = 512;
+    constexpr int64_t scaleEnd = rows * (hidden + alignment + sizeof(float));
+    constexpr int64_t outputBytes = rows * hidden * sizeof(int16_t);
+    constexpr int64_t aligned = scaleEnd + 40; // Scale 末尾距离下一个 512 B 边界还有 40 B。
+    constexpr int64_t tail = aligned + outputBytes;
+    EXPECT_EQ(A3W4A8CombineOffset(scaleEnd, outputBytes, tail), aligned);
+    EXPECT_EQ(A3W4A8CombineOffset(scaleEnd, outputBytes, tail - 1), scaleEnd);
+    EXPECT_EQ(A3W4A8CombineOffset(scaleEnd, outputBytes, scaleEnd + outputBytes), scaleEnd);
+    EXPECT_EQ(A3W4A8CombineOffset(aligned, outputBytes, tail + alignment), aligned);
+}
+
+TEST_F(MegaMoeArch22TilingTest, W4A8CompactIndexTilingKey)
+{
+    const std::vector<float> params{std::numeric_limits<float>::max()};
+    for (const auto tokens : {50, 2560}) {
+        TilingInfo info;
+        ASSERT_TRUE(ExecuteW4A8Tiling(info, "Ascend910_93", 4096, 1024, 64, 8, 10, "swiglu", params, 0, tokens));
+        ASSERT_EQ(info.tilingDataSize, sizeof(MegaMoeA2A3TilingData));
+        const auto* data = reinterpret_cast<const MegaMoeA2A3TilingData*>(info.tilingData.get());
+        EXPECT_EQ(data->compactIndexLayout.indexBytes, sizeof(int16_t));
+        EXPECT_EQ(info.tilingKey, tokens == 50 ? 5188U : 13380U);
+    }
+}
+
+TEST_F(MegaMoeArch22TilingTest, W4A8CompactIndexSlotWidthBoundary)
+{
+    QuantSharedExpertCaseConfig config;
+    config.weightDtype = ge::DT_INT4;
+    config.sharedCount = 0;
+    config.provideSharedScales = false;
+    config.hiddenSize = 2048;
+    config.intermediate = 512;
+    config.ep = 2;
+    config.expertPerRank = 128;
+    config.topk = 8;
+    config.a3RecvBudget = 0;
+
+    // The slot domain spans the whole batch, but the communication window holds only one 2K chunk.
+    for (const int64_t tokens : {4096, 4097}) {
+        SCOPED_TRACE(tokens);
+        TilingInfo info;
+        config.kBs = tokens;
+        config.maxTokensPerRank = tokens;
+        config.tilingInfo = &info;
+        RunQuantSharedExpertCase(config);
+        ASSERT_EQ(info.tilingDataSize, sizeof(MegaMoeA2A3TilingData));
+        const auto* data = reinterpret_cast<const MegaMoeA2A3TilingData*>(info.tilingData.get());
+        EXPECT_EQ(data->useBatchedDispatch, 1U);
+        EXPECT_EQ(data->compactIndexLayout.indexStride, MegaMoeConfig::A3_COMM_CHUNK);
+        EXPECT_EQ(data->compactIndexLayout.indexBytes, tokens == 4096 ? sizeof(int16_t) : sizeof(int32_t));
+        EXPECT_EQ(info.tilingKey, tokens == 4096 ? 13380U : 29764U);
+    }
+}
+
+TEST_F(MegaMoeArch22TilingTest, CompactIndexAutoRecvUsesActualTokens)
+{
+    QuantSharedExpertCaseConfig config;
+    config.sharedCount = 0;
+    config.provideSharedScales = false;
+    config.kBs = 16;
+    config.maxTokensPerRank = 2048;
+    config.hiddenSize = 4096;
+    config.intermediate = 1024;
+    config.ep = 8;
+    config.expertPerRank = 64;
+
+    for (const auto dtype : {ge::DT_INT8, ge::DT_INT4}) {
+        config.weightDtype = dtype;
+        // TopK 2 走普通 Dispatch，TopK 10 走 Batched Dispatch。两者均按容量布局通信窗口。
+        for (const int64_t topK : {2, 10}) {
+            SCOPED_TRACE(testing::Message() << "weightDtype=" << dtype << " topK=" << topK);
+            config.topk = topK;
+            const int64_t rows = config.kBs * config.ep * topK;
+            TilingInfo automatic;
+            config.tilingInfo = &automatic;
+            config.a3RecvBudget = 0;
+            RunQuantSharedExpertCase(config);
+            ASSERT_EQ(automatic.tilingDataSize, sizeof(MegaMoeA2A3TilingData));
+            const auto* data = reinterpret_cast<const MegaMoeA2A3TilingData*>(automatic.tilingData.get());
+            EXPECT_EQ(data->useBatchedDispatch, topK == 10);
+            EXPECT_EQ(data->maxRecvTokenNum, rows);
+            EXPECT_EQ(data->recvRoundBudget, rows);
+            EXPECT_EQ(automatic.tilingKey, 5188U); // 单轮预算小于窗口槽位数，按行写回。
+            const auto& layout = data->compactIndexLayout;
+            EXPECT_EQ(layout.chunkTokens, config.maxTokensPerRank);
+            EXPECT_EQ(layout.indexStride, config.maxTokensPerRank);
+            EXPECT_EQ(layout.indexBytes, sizeof(int16_t));
+
+            TilingInfo explicitBudget;
+            config.tilingInfo = &explicitBudget;
+            config.a3RecvBudget = rows;
+            RunQuantSharedExpertCase(config);
+            ASSERT_EQ(explicitBudget.tilingDataSize, sizeof(MegaMoeA2A3TilingData));
+            const auto* ref = reinterpret_cast<const MegaMoeA2A3TilingData*>(explicitBudget.tilingData.get());
+            EXPECT_EQ(layout.indexOffset, ref->compactIndexLayout.indexOffset);
+            EXPECT_EQ(layout.aBytes, ref->compactIndexLayout.aBytes);
+            ASSERT_EQ(automatic.workspaceSizes.size(), 1U);
+            EXPECT_EQ(automatic.workspaceSizes, explicitBudget.workspaceSizes);
+            EXPECT_EQ(automatic.tilingKey, explicitBudget.tilingKey);
+        }
+    }
 }
 
 TEST_F(MegaMoeArch22TilingTest, W8A8CompactIndexTilingKeyAndWorkspace)

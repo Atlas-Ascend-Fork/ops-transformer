@@ -412,14 +412,9 @@ struct MegaMoe<MegaMoeFunc>::DispatchTypes {
         IS_A2_ && isW4A8,
         Epilogue::Block::BlockEpilogue<EpilogueDispatchPolicy2, CType, PerTokenScaleType, D2Type, TileCopy2, IS_A2>,
         Epilogue::Block::BlockEpilogue<EpilogueDispatchPolicy2, CType, PerTokenScaleType, D2Type, TileCopy2>>;
-    using BaseBlockEpilogue3 = std::conditional_t<
-        isW4A8,
-        Epilogue::Block::BlockEpilogue<EpilogueDispatchPolicy3, CType, PerTokenScaleType, D2Type, TileCopy2, IS_A2>,
-        std::conditional_t<COMPACT_INDEX_ROUTING_,
-                           Epilogue::Block::BlockEpilogue<EpilogueDispatchPolicy3, CType, PerTokenScaleType, D2Type,
-                                                          TileCopy2, CompactIndexRoute>,
-                           Epilogue::Block::BlockEpilogue<EpilogueDispatchPolicy3, CType, PerTokenScaleType, D2Type,
-                                                          TileCopy2, IS_A2>>>;
+    using CombineRoute = std::conditional_t<COMPACT_INDEX_ROUTING_, CompactIndexRoute, IS_A2>;
+    using BaseBlockEpilogue3 = Epilogue::Block::BlockEpilogue<EpilogueDispatchPolicy3, CType, PerTokenScaleType, D2Type,
+                                                              TileCopy2, CombineRoute>;
     // 普通 A3 W8A8 优化路径使用双缓冲 Combine；索引路由保留专用 Combine。
     using BlockEpilogue3 =
         std::conditional_t<!IS_A2_ && BatchedDispatch && isInt8 && !COMPACT_INDEX_ROUTING_,

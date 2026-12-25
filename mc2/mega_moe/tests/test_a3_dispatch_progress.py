@@ -49,6 +49,7 @@ HARNESS = r"""
 #include <condition_variable>
 #include <cstdint>
 #include <iostream>
+#include <limits>
 #include <mutex>
 #include <thread>
 #include <type_traits>
@@ -88,7 +89,10 @@ SignalBus bus;
 namespace AscendC {
 struct int4b_t {};
 enum class HardEvent { MTE3_S };
-template<class T> struct GlobalTensor {};
+template<class T> struct GlobalTensor {
+    T* data;
+    GlobalTensor operator[](uint64_t offset) const { return {data + offset}; }
+};
 template<int Mode> void CrossCoreWaitFlag(uint16_t flag) { bus.Wait(flag); }
 template<int Mode, int Pipe> void CrossCoreSetFlag(uint16_t flag) { bus.Set(flag); }
 template<bool Hard> void SyncAll() {}
@@ -120,7 +124,9 @@ struct BlockMmad {
 template<bool Compact = false> struct KernelHarness {
     static constexpr bool BatchedDispatch = true, DedupOn_ = false, COMPACT_INDEX_ROUTING = Compact;
     using ElementB = int8_t;
-    static constexpr uint32_t ACTIVATION_CREDIT_BATCH = @CREDIT_BATCH@;
+    @CREDIT_CONSTANTS@
+    static constexpr bool kSupportsAivBatchOverlap = false; // BF16 only.
+    uint32_t overlapGmm1Producers_ = 0;
     static constexpr uint16_t ACTIVATION_CREDIT_FLAG = SYNCFLAG_SHARED_GMM1_C2V;
     uint32_t coreIdx = 0, coreNum = 3, expertPerRankAligned = 4, nSyncSwiglu = 0;
     Table cumsumMM, ubTokenPerExpertCache, ubPreSumBeforeRankCache;
@@ -222,7 +228,7 @@ template<bool Compact> void dispatchRounds() {
                 assert(*test.DispatchProgressSlot(test.coreIdx) == 0);
                 uint32_t first = 0, tail = 0;
                 int32_t pingpong = 0;
-                test.DispatchBatchedRecvExperts(params, first, tail, pingpong);
+                test.DispatchBatchedRecvExperts(params, first, tail, pingpong, params.dispatchProducerCount);
                 dequant = {first, tail};
                 const uint32_t last = test.coreIdx == 2 ? 6 : 7 + test.coreIdx;
                 assert(*test.DispatchProgressSlot(test.coreIdx) == last);
@@ -260,7 +266,7 @@ template<bool Compact> void dispatchRounds() {
         test.StoreDispatchProgress(0);
         uint32_t first = 0, tail = 0;
         int32_t pingpong = 0;
-        test.DispatchBatchedRecvExperts(params, first, tail, pingpong);
+        test.DispatchBatchedRecvExperts(params, first, tail, pingpong, params.dispatchProducerCount);
         assert(first == 0 && tail == 0);
     }
     for (uint32_t group = 0; group < 4; ++group) test.WaitDispatchExpert(params, group);
@@ -323,10 +329,108 @@ void selector() {
     }
 }
 
+namespace AscendC {
+template<class T> struct LocalTensor {
+    T* data;
+    T GetValue(uint32_t i) const { return data[i]; }
+    void SetValue(uint32_t i, T value) { data[i] = value; }
+};
+struct CopyArgs { uint32_t rows, bytes, srcGap, dstGap, pad; };
+template<class T>
+void DataCopyPad(GlobalTensor<T> dst, LocalTensor<T> src, CopyArgs args) {
+    assert(args.rows == 2 && args.bytes == 16 && args.srcGap == 1);
+    for (uint32_t i = 0; i < args.rows; ++i) {
+        std::copy_n(src.data + i * (args.bytes + args.srcGap * 32) / sizeof(T), args.bytes / sizeof(T),
+                    dst.data + i * (args.bytes + args.dstGap) / sizeof(T));
+    }
+}
+}
+@INPUT_ROW@
+@PAIR_COPY@
+
+template<class Index>
+void checkRoutes(uint32_t base) {
+    Index slots[] = {static_cast<Index>(base + 15), static_cast<Index>(base + 1), static_cast<Index>(base + 8)};
+    int32_t routes[3] = {};
+    constexpr uint32_t rankBits = 7U << Mc2Tiling::MegaMoeCompactIndex::ROUTE_SLOT_BITS;
+    CompactIndexInt4InputRow<Index> gather{{routes}, {slots}, base, rankBits, 4};
+    assert(gather(0) == 3 && gather(1) == 0 && gather(2) == 2);
+    assert(routes[0] == (rankBits | 15) && routes[1] == (rankBits | 1) && routes[2] == (rankBits | 8));
+}
+
+void w4Routes() {
+    checkRoutes<int16_t>(32752);
+    checkRoutes<int32_t>(32768);
+    // A partial column tile leaves one 32-byte gap between the two source rows.
+    int16_t input[32] = {};
+    std::fill_n(input, 8, 11);
+    std::fill_n(input + 24, 8, 22);
+    for (uint32_t second : {3U, 5U}) {
+        int16_t output[64] = {};
+        AscendC::GlobalTensor<int16_t> dst{output};
+        AscendC::LocalTensor<int16_t> src{input};
+        assert(CopyCompactIndexPair(dst, src, 2, second, 8, 8, 1));
+        for (uint32_t i = 0; i < 64; ++i) {
+            assert(output[i] == (i / 8 == 2 ? 11 : i / 8 == second ? 22 : 0));
+        }
+        assert(!CopyCompactIndexPair(dst, src, 2, 2, 8, 8, 1));
+        assert(!CopyCompactIndexPair(dst, src, 2, 1, 8, 8, 1));
+        assert(!CopyCompactIndexPair(dst, src, 2, 3, 8, 4, 1));
+        assert(!CopyCompactIndexPair(dst, src, 0, 65537, 8, 32768, 1));
+    }
+}
+
+struct GemmCoord {
+    uint32_t rows, cols, depth;
+    uint32_t m() const { return rows; }
+    uint32_t n() const { return cols; }
+};
+struct W4CombineHarness {
+    using ElementB = AscendC::int4b_t;
+    static constexpr bool COMPACT_INDEX_ROUTING = true;
+    static constexpr int SUBBLOCK_NUM_PER_AIC = 2, CROSS_CORE_FLAG_MAX_SET_COUNT = 8, MSD_ROWS_PER_TOKEN = 4;
+    struct L1TileShape { static constexpr uint32_t M = 128, N = 256; };
+    struct Params { float* ptrBias2 = nullptr; int listLen = 0; };
+    int gmC2 = 0, gmPerTokenScale2 = 0, preSumBeforeRank = 0;
+    uint32_t nextOddRowOwner_ = 0;
+    template<class CombineEpilogue>
+    @WRITE_COMBINE@
+};
+
+void w4Tail() {
+    for (uint32_t initial : {0U, 1U}) {
+        W4CombineHarness aiv[2];
+        aiv[0].nextOddRowOwner_ = aiv[1].nextOddRowOwner_ = initial;
+        uint32_t owner = initial;
+        for (uint32_t rows : {4U, 64U, 68U, 128U, 100U, 96U, 32U}) {
+            std::vector<int> visits(rows);
+            uint32_t calls[2] = {};
+            for (uint32_t sub = 0; sub < 2; ++sub) {
+                auto record = [&](int, int, float*, GemmCoord coord, GemmCoord shape, uint32_t, uint32_t, int, int) {
+                    ++calls[sub];
+                    assert(shape.m() > 0 && shape.m() <= 32);
+                    for (uint32_t i = 0; i < shape.m(); ++i) ++visits.at(coord.m() - 128 + i);
+                };
+                int32_t sync = 1; // Group 0 is already ready.
+                aiv[sub].WriteCombineTile({}, record, {1, 0, 0}, {rows, 256, 1}, 0, 0, sub, 32, sync);
+            }
+            assert(std::all_of(visits.begin(), visits.end(), [](int n) { return n == 1; }));
+            if (((rows + 31) / 32) % 2) {
+                assert(calls[owner] == calls[1 - owner] + 1);
+                owner ^= 1U;
+            } else {
+                assert(calls[0] == calls[1]);
+            }
+        }
+    }
+}
+
 int main(int argc, char** argv) {
     assert(argc == 2);
     if (std::string(argv[1]) == "dispatch") dispatchRounds<false>();
     else if (std::string(argv[1]) == "compact") dispatchRounds<true>();
+    else if (std::string(argv[1]) == "w4_routes") w4Routes();
+    else if (std::string(argv[1]) == "w4_tail") w4Tail();
     else if (std::string(argv[1]) == "credit") creditRounds();
     else { assert(std::string(argv[1]) == "selector"); selector(); }
     std::cout << argv[1] << " regression passed\n";
@@ -368,7 +472,11 @@ class A3DispatchRegression(unittest.TestCase):
         drain = run_gmm[
             run_gmm.rindex("        while (issued - acknowledged") : run_gmm.rindex("}")
         ]
-        batch = re.search(r"ACTIVATION_CREDIT_BATCH\s*=\s*(\d+)", source).group(1)
+        start = source.index("static constexpr uint32_t ACTIVATION_CREDIT_BATCH")
+        stop = (
+            source.index(";", source.index("ACTIVATION_CREDIT_RETURN_STEP", start)) + 1
+        )
+        credit_constants = source[start:stop]
         policy = (ROOT / "op_kernel/arch22/mega_moe_tiling_a2a3.h").read_text(
             encoding="utf-8"
         )
@@ -384,8 +492,23 @@ class A3DispatchRegression(unittest.TestCase):
             f'#include "{tiling_header}"\n#define MEGA_MOE_POLICY_HOST_DEVICE\n'
             + policy[begin:end],
         )
+        compact = (KERNEL.parent / "mega_moe_kernel_a3_compact_index.hpp").read_text(
+            encoding="utf-8"
+        )
+        start = compact.index("struct CompactIndexInt4InputRow")
+        stop = compact.index("};", start) + 2
+        cpp = cpp.replace(
+            "@INPUT_ROW@", "template<class Index>\n" + compact[start:stop]
+        )
+        epilogue = (KERNEL.parent / "utils/block_epilogue_pertoken_v2.hpp").read_text(
+            encoding="utf-8"
+        )
+        start = epilogue.index("constexpr uint32_t COMPACT_INDEX_PAIR_ROWS")
+        stop = epilogue.index("namespace detail", start)
+        cpp = cpp.replace("@PAIR_COPY@", epilogue[start:stop])
+        cpp = cpp.replace("@WRITE_COMBINE@", method(source, "WriteCombineTile"))
         cpp = cpp.replace("@METHODS@", "\n".join(bodies)).replace("@DRAIN@", drain)
-        cpp = cpp.replace("@CREDIT_BATCH@", batch).replace(
+        cpp = cpp.replace("@CREDIT_CONSTANTS@", credit_constants).replace(
             "#include <mutex>", "#include <mutex>\n#include <numeric>"
         )
         work = ROOT.parents[1] / ".work/mega-moe-pr17607"
@@ -409,6 +532,12 @@ class A3DispatchRegression(unittest.TestCase):
             check=True,
             timeout=60,
         )
+
+    def test_w4a8_compact_slot_and_pair_copy(self):
+        subprocess.run([str(self.binary), "w4_routes"], check=True, timeout=10)
+
+    def test_w4a8_odd_tail_ownership(self):
+        subprocess.run([str(self.binary), "w4_tail"], check=True, timeout=10)
 
     def test_batched_dispatch_shape_by_platform(self):
         subprocess.run([str(self.binary), "selector"], check=True, timeout=10)

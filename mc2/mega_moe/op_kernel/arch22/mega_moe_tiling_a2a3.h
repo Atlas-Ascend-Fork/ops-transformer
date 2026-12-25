@@ -45,6 +45,15 @@ MEGA_MOE_POLICY_HOST_DEVICE constexpr bool UseSingleA3Histogram(uint64_t recvRou
 
 constexpr int64_t A3_COMM_CHUNK = 2048;
 
+// 普通 W4A8 的 D 区紧跟逐 token Scale。最小通信窗口可能没有填充空间，保留原偏移。
+MEGA_MOE_POLICY_HOST_DEVICE constexpr int64_t A3W4A8CombineOffset(int64_t scaleEnd, int64_t outputBytes,
+                                                                  int64_t windowTail)
+{
+    constexpr int64_t alignment = 512; // A3 GM 写回对齐字节数。
+    const int64_t aligned = (scaleEnd + alignment - 1) / alignment * alignment;
+    return aligned <= windowTail - outputBytes ? aligned : scaleEnd;
+}
+
 // GMM2 复用 H 列的输入区，GMM1 输出和激活结果另占 3I 列。
 MEGA_MOE_POLICY_HOST_DEVICE constexpr bool CompactBf16Rows(uint64_t hidden, uint64_t intermediate)
 {
