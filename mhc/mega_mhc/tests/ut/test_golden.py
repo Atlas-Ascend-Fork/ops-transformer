@@ -53,6 +53,32 @@ def test_vector_post_preserves_midpoint_rounding_after_cancellation():
     assert torch.equal(actual, torch.full((1, 4, 16), 2.0**-23, dtype=x.dtype))
 
 
+def test_streaming_post_keeps_third_bf16_term_after_cancellation():
+    x = -torch.ones((5, 16), dtype=torch.bfloat16)
+    residual = torch.ones((5, 4, 16), dtype=x.dtype)
+    # The leading two BF16 terms cancel between the residual and x groups.
+    post = torch.full((5, 4, 1), 1.0 + 2.0**-9)
+    comb = torch.zeros((5, 4, 4))
+    comb[:, 0, 1] = 1.0
+    comb[:, 1, 1] = 1.0 + 2.0**-9 + 2.0**-23
+    comb[:, 2, 1] = -1.0
+    actual = golden._streaming_post(x, residual, post, comb)
+    expected = -torch.ones_like(residual)
+    expected[:, 1] = 2.0**-23
+    assert torch.equal(actual, expected)
+
+
+def test_streaming_post_keeps_infinities_local_to_their_token():
+    x = torch.ones((2, 16), dtype=torch.bfloat16)
+    x[0] = -torch.inf
+    residual = torch.ones((2, 4, 16), dtype=x.dtype)
+    post = torch.ones((2, 4, 1))
+    comb = torch.eye(4).expand(2, 4, 4)
+    actual = golden._streaming_post(x, residual, post, comb)
+    assert torch.isneginf(actual[0]).all()
+    assert (actual[1] == 2).all()
+
+
 def test_inverse_rms_refines_the_last_fp32_bit():
     squares = torch.tensor([2432.0], dtype=torch.float32)
     actual = golden._inverse_rms(squares, 128, 1e-6, refine=True)
@@ -216,3 +242,161 @@ def test_sinkhorn_normalizes_only_the_res_branch(rows, epsilon):
     assert not np.allclose(actual[2], bypass[2])
     for index in (0, 1, 3, 4, 5, 6):
         np.testing.assert_array_equal(actual[index], bypass[index])
+
+
+@pytest.mark.parametrize(
+    "dtype,leading,mode",
+    [
+        (torch.float16, (3,), 0),
+        (torch.bfloat16, (1, 2), 1),
+    ],
+)
+@pytest.mark.parametrize(
+    "with_shifted,with_rms", [(False, False), (True, False), (True, True)]
+)
+@pytest.mark.parametrize("output_mode", [0, 1])
+def test_api_goldens_match_kernel_slots_and_bits(
+    dtype, leading, mode, with_shifted, with_rms, output_mode, monkeypatch
+):
+    # Catch accidental device probes even on a CPU-only build.
+    monkeypatch.setattr(torch, "npu", object(), raising=False)
+    generator = torch.Generator().manual_seed(7)
+
+    def rand(*shape):
+        return torch.randn(shape, generator=generator)
+
+    length = 80  # Three MX groups and one unused scale slot.
+    x = rand(*leading, length).to(dtype)
+    residual = rand(*leading, 4, length).to(dtype)
+    post = rand(*leading, 4, 1)
+    inputs = (
+        x,
+        residual,
+        post,
+        rand(24, 4 * length) * 0.01,
+        rand(3),
+        rand(24),
+        rand(length),
+    )
+    comb = rand(*leading, 4, 4)
+    shifted = rand(*post.shape) if with_shifted else None
+    gamma0 = rand(length) if with_rms else None
+    gamma_mid = rand(4 * length) if with_rms else None
+    optional = (comb, shifted, gamma0, gamma_mid)
+    attrs = {
+        "rms_norm_eps": 0.02,
+        "hc_norm_eps": 0.03,
+        "hc_pre_eps": 0.04,
+        "hc_post_scale": 1.5,
+        "sinkhorn_eps": 1e-4,
+        "num_sinkhorn_iters": 20 if with_rms else 0,
+        "output_mode": output_mode,
+    }
+    # Factories in the shared computation must follow the CPU inputs.
+    with torch.device("meta"):
+        expected = golden.MegaMhcTestSpec.golden(
+            *inputs, *optional, op_impl_mode=mode, **attrs
+        )
+    slots = (
+        torch.empty_like(residual),
+        torch.empty_like(post),
+        torch.empty_like(comb),
+        torch.empty_like(post) if with_shifted else None,
+        None if output_mode else torch.empty_like(x),
+        torch.empty_like(x, dtype=torch.float8_e4m3fn) if output_mode else None,
+        torch.empty((*leading, 2, 2), dtype=torch.float8_e8m0fnu)
+        if output_mode
+        else None,
+    )
+    # Promote changes ACLNN input metadata as well as the actual tensors.
+    # E2E retains the original tensor_dtypes. Both must round at the same points.
+    promoted = tuple(t.float() for t in inputs) if mode else inputs
+    aclnn = getattr(golden, golden.__spec__["aclnnMegaMhc"])
+    e2e = getattr(golden, golden.__spec__["torch.ops.cann_ops_transformer.mega_mhc"])
+    aclnn_attrs = (
+        0.02,
+        0.03,
+        0.04,
+        mode,
+        4,
+        1.5,
+        1e-4,
+        attrs["num_sinkhorn_iters"],
+        1.0,
+        output_mode,
+    )
+    aclnn_result = aclnn.golden(
+        *promoted,
+        *optional,
+        *aclnn_attrs,
+        *slots,
+        tensor_dtypes=tuple(t.dtype for t in promoted),
+    )
+    e2e_result = e2e.golden(
+        *promoted,
+        comb_res_mix=comb,
+        shifted_prev_mix=shifted,
+        rms_norm_0_weight=gamma0,
+        rms_norm_mid_weight=gamma_mid,
+        inner_precise=mode,
+        tensor_dtypes=tuple(t.dtype for t in inputs),
+        **attrs,
+    )
+    for actual in (aclnn_result, e2e_result):
+        assert len(actual) == len(expected) == 7
+        for result, ref, slot in zip(actual, expected, slots):
+            if slot is None:
+                assert result is None and ref.size == 0
+                continue
+            assert result.device.type == "cpu"
+            assert result.dtype == slot.dtype and result.shape == slot.shape
+            np.testing.assert_array_equal(
+                golden._numpy(result).view(np.uint8), ref.view(np.uint8)
+            )
+
+
+def test_aclnn_numpy_and_e2e_defaults():
+    x = torch.ones((1, 16), dtype=torch.bfloat16)
+    residual = torch.ones((1, 4, 16), dtype=x.dtype)
+    post = torch.ones((1, 4, 1))
+    comb = torch.eye(4).unsqueeze(0)
+    inputs = (
+        x,
+        residual,
+        post,
+        torch.zeros(24, 64),
+        torch.ones(3),
+        torch.zeros(24),
+        torch.ones(16),
+    )
+    expected = golden.TorchMegaMhcTestSpec.golden(*inputs, comb_res_mix=comb)
+    tensors = [golden._numpy(t) for t in (*inputs, comb)]
+    slots = [None if t is None else np.empty_like(golden._numpy(t)) for t in expected]
+    defaults = (1e-6, 1e-6, 1e-6, 0, 4, 2.0, 1e-6, 0, 1.0, 0)
+    result = golden.AclnnMegaMhcTestSpec.golden(
+        *tensors, None, None, None, *defaults, *slots, use_numpy=True
+    )
+    assert len(result) == 7
+    for actual, ref in zip(result, expected):
+        if ref is None:
+            assert actual is None
+        else:
+            assert isinstance(actual, np.ndarray)
+            np.testing.assert_array_equal(actual, golden._numpy(ref))
+
+
+@pytest.mark.parametrize(
+    "spec", [golden.AclnnMegaMhcTestSpec, golden.TorchMegaMhcTestSpec]
+)
+@pytest.mark.parametrize("kind", ["zero", "nan", "posinf", "neginf"])
+def test_api_boundary_inputs_match_kernel(spec, kind):
+    gamma = torch.full((16,), 2.0)
+    args = (None,) * 6
+    case = f"mx_boundary_{kind}_float16_d16_hf0_mode1"
+    expected = golden.MegaMhcTestSpec.customize_inputs(
+        *args, gamma.numpy(), testcase_name=case
+    )[6]
+    spec.customize_inputs(*args, gamma, testcase_name="ordinary")
+    assert torch.all(gamma == 2.0)
+    assert spec.customize_inputs(*args, gamma, testcase_name=case) is None
+    np.testing.assert_array_equal(gamma.numpy(), expected)

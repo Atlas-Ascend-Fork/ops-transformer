@@ -6,18 +6,23 @@
 # INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 # See LICENSE in the root of the software repository for the full text of the License.
 
-"""Torch reference preserving MegaMhc's arithmetic and activation rounding.
+"""CPU Torch reference for MegaMhc, with NumPy conversion at the TTK boundary."""
 
-The reference runs on CPU except for finite BF16 streaming Post on an available
-NPU. NumPy is used only at the TTK array boundary.
-"""
-
-import numpy as np
 import ml_dtypes
-from en_dtypes import float8_e8m0
+import numpy as np
 import torch
 
-__spec__ = {"mega_mhc": "MegaMhcTestSpec"}
+__spec__ = {
+    "mega_mhc": "MegaMhcTestSpec",
+    "aclnnMegaMhc": "AclnnMegaMhcTestSpec",
+    "torch.ops.cann_ops_transformer.mega_mhc": "TorchMegaMhcTestSpec",
+}
+
+_TOLERANCE = {
+    "float8_e4m3fn": {"standard": "stat_rel_err"},
+    "float8_e8m0": {"standard": "binary_equal"},
+    "float8_e8m0fnu": {"standard": "binary_equal"},
+}
 
 _HEADS = 4
 _LANES = 64
@@ -32,7 +37,6 @@ _FP8_MAX = 448.0
 _HF32_MANTISSA_BITS = 10
 _NEWTON_HALF = 0.5
 _NEWTON_THREE_HALVES = 1.5
-_POST_TOKENS = 4
 _POST_TERMS = 3
 
 
@@ -57,6 +61,12 @@ def _numpy(value):
     if value.dtype == torch.float8_e4m3fn:
         return value.view(torch.uint8).numpy().view(ml_dtypes.float8_e4m3fn)
     if value.dtype == torch.float8_e8m0fnu:
+        try:
+            from en_dtypes import float8_e8m0
+        except ImportError:
+            # Keep the raw scale bytes on CPU builds without en_dtypes.
+            from ml_dtypes import float8_e8m0fnu as float8_e8m0
+
         return value.view(torch.uint8).numpy().view(float8_e8m0)
     return value.numpy()
 
@@ -100,43 +110,25 @@ def _vector_post(x, residual, post_mix, comb):
     return (mapped + post_mix * x.float().unsqueeze(-2)).to(x.dtype)
 
 
-def _cube_post_block(x, residual, post_mix, comb):
-    """Pack four independent tokens per 16-row Cube tile."""
-    tokens, length = x.shape
-    tiles = (tokens + _POST_TOKENS - 1) // _POST_TOKENS
-    rows = _POST_TOKENS * _HEADS
-    # Each 32-wide K block holds 16 residual rows, four x rows and padding.
-    weights = torch.zeros((tiles, rows, 2 * rows), dtype=torch.float32)
-    values = torch.zeros((tiles, 2 * rows, length), dtype=torch.bfloat16)
-    for slot in range(min(tokens, _POST_TOKENS)):
-        src = slice(slot, None, _POST_TOKENS)
-        count = x[src].shape[0]
-        dst = slice(slot * _HEADS, (slot + 1) * _HEADS)
-        weights[:count, dst, dst] = comb[src].transpose(1, 2)
-        weights[:count, dst, rows + slot] = post_mix[src, :, 0]
-        values[:count, dst] = residual[src]
-        values[:count, rows + slot] = x[src]
-
-    # Split each FP32 coefficient into successive BF16 residuals. Contract
-    # all three terms in one BMM so partial outputs are not rounded to BF16.
-    terms = []
+def _streaming_post_block(x, residual, post_mix, comb):
+    """Accumulate the two K16 groups of each BF16 term in FP32 on CPU."""
+    # Each token has four nonzero residual rows in the first group and one
+    # x row in the second. Skip the padding and keep tokens independent.
+    weights = torch.cat((comb.transpose(1, 2), post_mix), dim=-1)
+    values = residual.float()
+    source = x.float().unsqueeze(1)
+    result = torch.zeros_like(values)
     for _ in range(_POST_TERMS):
-        term = weights.bfloat16()
-        terms.append(term)
-        weights = weights - term.float()
-    left = torch.cat(terms, dim=2).to("npu")
-    right = values.to("npu").repeat(1, _POST_TERMS, 1)
-    return torch.bmm(left, right).cpu().reshape(-1, _HEADS, length)[:tokens]
+        term = weights.bfloat16().float()
+        weights = weights - term
+        result.add_(torch.bmm(term[:, :, :_HEADS], values))
+        result.addcmul_(term[:, :, _HEADS:], source)
+    return result.bfloat16()
 
 
 def _streaming_post(x, residual, post_mix, comb):
-    # Zero padding can propagate 0 * Inf or 0 * NaN between unrelated tokens.
-    npu = getattr(torch, "npu", None)
-    if (
-        npu is None
-        or not npu.is_available()
-        or not all(torch.isfinite(t).all() for t in (x, residual, post_mix, comb))
-    ):
+    # Splitting nonfinite coefficients would introduce Inf - Inf or 0 * Inf.
+    if not all(torch.isfinite(t).all() for t in (x, residual, post_mix, comb)):
         return _vector_post(x, residual, post_mix, comb)
 
     length = x.shape[-1]
@@ -144,13 +136,14 @@ def _streaming_post(x, residual, post_mix, comb):
     res = residual.reshape(-1, _HEADS, length)
     post = post_mix.reshape(-1, _HEADS, 1)
     mix = comb.reshape(-1, _HEADS, _HEADS)
-    # Bound the expanded operands while keeping tile boundaries aligned.
-    tiles = max(1, (1 << 20) // (length * _POST_TOKENS))
-    step = min(32768, tiles * _POST_TOKENS)
+    # Bound the FP32 working set even for large token counts.
+    step = max(1, min(32768, (1 << 20) // length))
     result = torch.empty_like(res)
     for start in range(0, len(flat), step):
         part = slice(start, start + step)
-        result[part] = _cube_post_block(flat[part], res[part], post[part], mix[part])
+        result[part] = _streaming_post_block(
+            flat[part], res[part], post[part], mix[part]
+        )
     return result.reshape_as(residual)
 
 
@@ -166,7 +159,7 @@ def _squares(value, mode="rms"):
     source = value.float().reshape(-1, value.shape[-1])
     rows, length = source.shape
     padded = torch.nn.functional.pad(source, (0, (-length) % _PAIR_LANES))
-    even = torch.zeros((rows, _LANES), dtype=torch.float32)
+    even = source.new_zeros((rows, _LANES))
     odd = torch.zeros_like(even)
     paired = length // _PAIR_LANES
     if mode == "h_in":
@@ -189,7 +182,7 @@ def _post_squares(value):
     source = torch.nn.functional.pad(
         value.float().reshape(rows, _HEADS, length), (0, (-length) % _LANES)
     )
-    first = torch.zeros((rows, _LANES), dtype=torch.float32)
+    first = source.new_zeros((rows, _LANES))
     second = torch.zeros_like(first)
     for start in range(0, length, _LANES):
         part = source[..., start : start + _LANES]
@@ -201,9 +194,7 @@ def _post_squares(value):
 
 
 def _inverse_rms(squares, length, epsilon, refine=True):
-    mean = squares * torch.tensor(1.0 / length, dtype=torch.float32) + torch.tensor(
-        epsilon, dtype=torch.float32
-    )
+    mean = squares * squares.new_tensor(1.0 / length) + squares.new_tensor(epsilon)
     if not refine:
         return 1.0 / torch.sqrt(mean)
     # Match InverseRmsRegister<false> in rms_norm_common.h. Round the
@@ -236,7 +227,7 @@ def _rms_norm(value, weight, epsilon, squares=None, mode="rms"):
 def _projection_squares(value):
     rows, length = value.shape
     source = torch.nn.functional.pad(value.float(), (0, (-length) % _LANES))
-    partial = torch.zeros((rows, _LANES), dtype=torch.float32)
+    partial = source.new_zeros((rows, _LANES))
     for start in range(0, length, _LANES):
         part = source[:, start : start + _LANES]
         partial = torch.addcmul(partial, part, part)
@@ -280,12 +271,134 @@ def _mx_quant(value):
     return quantized, scale.view(torch.float8_e8m0fnu)
 
 
+def _mega_mhc_compute(
+    x,
+    residual,
+    post_mix,
+    fn,
+    mix_scales,
+    mix_bases,
+    rms_norm_1_weight,
+    *,
+    comb_res_mix=None,
+    shifted_prev_mix=None,
+    rms_norm_0_weight=None,
+    rms_norm_mid_weight=None,
+    rms_norm_eps=1e-6,
+    hc_norm_eps=1e-6,
+    hc_pre_eps=1e-6,
+    inner_precise=0,
+    hc_mult=4,
+    hc_post_scale=2.0,
+    sinkhorn_eps=1e-6,
+    num_sinkhorn_iters=0,
+    rms_norm_scale=1.0,
+    output_mode=0,
+    **kwargs,
+):
+    """Use the Torch schema and keep all seven output slots, including inactive ones."""
+    if hc_mult != _HEADS or rms_norm_scale != 1.0:
+        raise ValueError("MegaMhc requires hc_mult=4 and rms_norm_scale=1.0")
+    # TTK may promote x before calling the reference. Round at the original dtype.
+    dtypes = kwargs.get("tensor_dtypes") or kwargs.get("input_dtypes")
+    activation = kwargs.get("golden_activation_dtype") or (
+        dtypes[0] if dtypes else x.dtype
+    )
+    dtype = {
+        "float16": torch.float16,
+        "bfloat16": torch.bfloat16,
+        "float32": torch.float32,
+    }[str(activation).removeprefix("torch.")]
+    x = _tensor(x, dtype)
+    residual = _tensor(residual, dtype)
+    post_mix, fn, mix_scales, mix_bases, gamma1, comb = [
+        _tensor(v, torch.float32)
+        for v in (
+            post_mix,
+            fn,
+            mix_scales,
+            mix_bases,
+            rms_norm_1_weight,
+            comb_res_mix,
+        )
+    ]
+    gamma0 = _tensor(rms_norm_0_weight, torch.float32)
+    gamma_mid = _tensor(rms_norm_mid_weight, torch.float32)
+    external = _tensor(shifted_prev_mix, torch.float32)
+    leading, length = x.shape[:-1], x.shape[-1]
+    x1 = x if gamma0 is None else _rms_norm(x, gamma0, rms_norm_eps)
+    streaming = gamma0 is None and gamma_mid is None and external is not None
+    post_fn = _streaming_post if streaming and dtype == torch.bfloat16 else _vector_post
+    x2 = post_fn(x1, residual, post_mix, comb)
+    if gamma_mid is not None:
+        squares = _post_squares(x2)
+        x2 = _rms_norm(
+            x2.reshape(*leading, _HEADS * length), gamma_mid, rms_norm_eps, squares
+        ).reshape(x2.shape)
+    flat = x2.float().reshape(-1, _HEADS * length)
+    inverse = _inverse_rms(
+        _projection_squares(flat), flat.shape[-1], hc_norm_eps, refine=False
+    )
+    left, right = (_hf32(flat), _hf32(fn)) if inner_precise == 1 else (flat, fn)
+    # One dot product per token, with a shared view of the transposed weights.
+    weights_t = right.T.expand(left.shape[0], -1, -1)
+    projected = torch.bmm(left.unsqueeze(1), weights_t).squeeze(1) * inverse
+    scales = torch.repeat_interleave(
+        mix_scales, torch.tensor((_HEADS, _HEADS, _HEADS * _HEADS), device="cpu")
+    )
+    logits = projected * scales + mix_bases
+    gates = 1.0 / (1.0 + torch.exp(-logits[:, : 2 * _HEADS]))
+    pre = (gates[:, :_HEADS] + hc_pre_eps).reshape(*leading, _HEADS, 1)
+    post = (gates[:, _HEADS:] * hc_post_scale).reshape(*leading, _HEADS, 1)
+    comb_output = logits[:, 2 * _HEADS :].reshape(*leading, _HEADS, _HEADS)
+    if num_sinkhorn_iters > 0:
+        comb_output = torch.softmax(comb_output, dim=-1) + sinkhorn_eps
+        comb_output = comb_output / (
+            comb_output.sum(dim=-2, keepdim=True) + sinkhorn_eps
+        )
+        for _ in range(1, num_sinkhorn_iters):
+            comb_output = comb_output / (
+                comb_output.sum(dim=-1, keepdim=True) + sinkhorn_eps
+            )
+            comb_output = comb_output / (
+                comb_output.sum(dim=-2, keepdim=True) + sinkhorn_eps
+            )
+    weights = pre if external is None else external
+    h_in = weights[..., 0, :] * x2[..., 0, :].float()
+    for head in range(1, _HEADS):
+        h_in = _fp32_fma(h_in, weights[..., head, :], x2[..., head, :].float())
+    h_in = h_in.to(dtype)
+    y = _rms_norm(h_in, gamma1, rms_norm_eps, mode="h_in")
+    new_prev_mix = pre if external is not None else None
+    if output_mode == 1:
+        quantized, scale = _mx_quant(y)
+        return x2, post, comb_output, new_prev_mix, None, quantized, scale
+    return x2, post, comb_output, new_prev_mix, y, None, None
+
+
+def _set_boundary_weight(gamma, case):
+    """Inject MX boundary values into the input used by both the device and golden."""
+    kind = case.split("_")[2]
+    gamma[...] = 0.0 if kind == "zero" else 1.0
+    if kind in ("nan", "posinf", "neginf"):
+        gamma[0] = {"nan": np.nan, "posinf": np.inf, "neginf": -np.inf}[kind]
+    elif kind != "zero":
+        raise ValueError(f"Unknown MX boundary case: {case}")
+
+
+def _customize_api_inputs(
+    x, residual, post_mix, fn, mix_scales, mix_bases, rms_norm_1_weight, *args, **kwargs
+):
+    # ACLNN and E2E share the first seven tensors and support in-place updates.
+    case = kwargs.get("testcase_name", "")
+    if case.startswith("mx_boundary_"):
+        _set_boundary_weight(rms_norm_1_weight, case)
+
+
 class MegaMhcTestSpec:
-    tolerance = {
-        "float8_e4m3fn": {"standard": "stat_rel_err"},
-        "float8_e8m0": {"standard": "binary_equal"},
-        "float8_e8m0fnu": {"standard": "binary_equal"},
-    }
+    """Kernel: NumPy arrays with zero-length placeholders for inactive outputs."""
+
+    tolerance = _TOLERANCE
 
     @staticmethod
     def customize_inputs(
@@ -306,15 +419,8 @@ class MegaMhcTestSpec:
         case = kwargs.get("testcase_name", "")
         gamma = rms_norm_1_weight
         if case.startswith("mx_boundary_"):
-            kind = case.split("_")[2]
             gamma = gamma.copy()
-            gamma.fill(1.0)
-            if kind == "zero":
-                gamma.fill(0.0)
-            elif kind in ("nan", "posinf", "neginf"):
-                gamma[0] = {"nan": np.nan, "posinf": np.inf, "neginf": -np.inf}[kind]
-            else:
-                raise ValueError(f"Unknown MX boundary case: {case}")
+            _set_boundary_weight(gamma, case)
         return (
             x,
             residual,
@@ -343,92 +449,103 @@ class MegaMhcTestSpec:
         rms_norm_0_weight=None,
         rms_norm_mid_weight=None,
         *,
-        rms_norm_eps=1e-6,
-        hc_norm_eps=1e-6,
-        hc_pre_eps=1e-6,
-        hc_post_scale=2.0,
-        sinkhorn_eps=1e-6,
-        num_sinkhorn_iters=0,
-        output_mode=0,
         op_impl_mode=0,
-        golden_activation_dtype=None,
         **kwargs,
     ):
-        name = str(
-            golden_activation_dtype or kwargs.get("input_dtypes", (x.dtype,))[0]
-        ).replace("torch.", "")
-        dtype = {
-            "float16": torch.float16,
-            "bfloat16": torch.bfloat16,
-            "float32": torch.float32,
-        }[name]
-        x = _tensor(x, dtype)
-        residual = _tensor(residual, dtype)
-        post_mix, fn, mix_scales, mix_bases, gamma1, comb = [
-            _tensor(v, torch.float32)
-            for v in (
-                post_mix,
-                fn,
-                mix_scales,
-                mix_bases,
-                rms_norm_1_weight,
-                comb_res_mix,
-            )
+        outputs = _mega_mhc_compute(
+            x,
+            residual,
+            post_mix,
+            fn,
+            mix_scales,
+            mix_bases,
+            rms_norm_1_weight,
+            comb_res_mix=comb_res_mix,
+            shifted_prev_mix=shifted_prev_mix,
+            rms_norm_0_weight=rms_norm_0_weight,
+            rms_norm_mid_weight=rms_norm_mid_weight,
+            inner_precise=op_impl_mode,
+            **kwargs,
+        )
+        return [
+            _numpy(v) if v is not None else np.empty(0, dtype=np.float32)
+            for v in outputs
         ]
-        gamma0 = _tensor(rms_norm_0_weight, torch.float32)
-        gamma_mid = _tensor(rms_norm_mid_weight, torch.float32)
-        external = _tensor(shifted_prev_mix, torch.float32)
-        leading, length = x.shape[:-1], x.shape[-1]
-        x1 = x if gamma0 is None else _rms_norm(x, gamma0, rms_norm_eps)
-        streaming = gamma0 is None and gamma_mid is None and external is not None
-        post_fn = (
-            _streaming_post if streaming and dtype == torch.bfloat16 else _vector_post
+
+
+class AclnnMegaMhcTestSpec:
+    """Match aclnnMegaMhcGetWorkspaceSize up to and including yScaleOut."""
+
+    tolerance = _TOLERANCE
+    customize_inputs = staticmethod(_customize_api_inputs)
+
+    @staticmethod
+    def golden(
+        x,
+        residual,
+        postMix,
+        fn,
+        mixScales,
+        mixBases,
+        rmsNorm1Weight,
+        combResMixOptional,
+        shiftedPrevMixOptional,
+        rmsNorm0WeightOptional,
+        rmsNormMidWeightOptional,
+        rmsNormEps,
+        hcNormEps,
+        hcPreEps,
+        opImplMode,
+        hcMult,
+        hcPostScale,
+        sinkhornEps,
+        numSinkhornIters,
+        rmsNormScale,
+        outputMode,
+        newResidualOut,
+        newPostMixOut,
+        newCombResMixOut,
+        newPrevMixOut,
+        yOut,
+        yQuantOut,
+        yScaleOut,
+        **kwargs,
+    ):
+        # ACLNN promotes both inputs and their metadata, but leaves output slots intact.
+        if newResidualOut is not None:
+            kwargs.setdefault("golden_activation_dtype", newResidualOut.dtype)
+        outputs = _mega_mhc_compute(
+            x,
+            residual,
+            postMix,
+            fn,
+            mixScales,
+            mixBases,
+            rmsNorm1Weight,
+            comb_res_mix=combResMixOptional,
+            shifted_prev_mix=shiftedPrevMixOptional,
+            rms_norm_0_weight=rmsNorm0WeightOptional,
+            rms_norm_mid_weight=rmsNormMidWeightOptional,
+            rms_norm_eps=rmsNormEps,
+            hc_norm_eps=hcNormEps,
+            hc_pre_eps=hcPreEps,
+            inner_precise=opImplMode,
+            hc_mult=hcMult,
+            hc_post_scale=hcPostScale,
+            sinkhorn_eps=sinkhornEps,
+            num_sinkhorn_iters=numSinkhornIters,
+            rms_norm_scale=rmsNormScale,
+            output_mode=outputMode,
+            **kwargs,
         )
-        x2 = post_fn(x1, residual, post_mix, comb)
-        if gamma_mid is not None:
-            squares = _post_squares(x2)
-            x2 = _rms_norm(
-                x2.reshape(*leading, _HEADS * length), gamma_mid, rms_norm_eps, squares
-            ).reshape(x2.shape)
-        flat = x2.float().reshape(-1, _HEADS * length)
-        inverse = _inverse_rms(
-            _projection_squares(flat), flat.shape[-1], hc_norm_eps, refine=False
-        )
-        left, right = (_hf32(flat), _hf32(fn)) if op_impl_mode == 1 else (flat, fn)
-        # One dot product per token, with a shared view of the transposed weights.
-        weights_t = right.T.expand(left.shape[0], -1, -1)
-        projected = torch.bmm(left.unsqueeze(1), weights_t).squeeze(1) * inverse
-        scales = torch.repeat_interleave(
-            mix_scales, torch.tensor((_HEADS, _HEADS, _HEADS * _HEADS))
-        )
-        logits = projected * scales + mix_bases
-        gates = 1.0 / (1.0 + torch.exp(-logits[:, : 2 * _HEADS]))
-        pre = (gates[:, :_HEADS] + hc_pre_eps).reshape(*leading, _HEADS, 1)
-        post = (gates[:, _HEADS:] * hc_post_scale).reshape(*leading, _HEADS, 1)
-        comb_output = logits[:, 2 * _HEADS :].reshape(*leading, _HEADS, _HEADS)
-        if num_sinkhorn_iters > 0:
-            comb_output = torch.softmax(comb_output, dim=-1) + sinkhorn_eps
-            comb_output = comb_output / (
-                comb_output.sum(dim=-2, keepdim=True) + sinkhorn_eps
-            )
-            for _ in range(1, num_sinkhorn_iters):
-                comb_output = comb_output / (
-                    comb_output.sum(dim=-1, keepdim=True) + sinkhorn_eps
-                )
-                comb_output = comb_output / (
-                    comb_output.sum(dim=-2, keepdim=True) + sinkhorn_eps
-                )
-        weights = pre if external is None else external
-        h_in = weights[..., 0, :] * x2[..., 0, :].float()
-        for head in range(1, _HEADS):
-            h_in = _fp32_fma(h_in, weights[..., head, :], x2[..., head, :].float())
-        h_in = h_in.to(dtype)
-        y = _rms_norm(h_in, gamma1, rms_norm_eps, mode="h_in")
-        empty = torch.empty(0, dtype=torch.float32)
-        outputs = [x2, post, comb_output, pre if external is not None else empty]
-        if output_mode == 1:
-            quantized, scale = _mx_quant(y)
-            outputs.extend((empty, quantized, scale))
-        else:
-            outputs.extend((y, empty, empty))
-        return [_numpy(v) for v in outputs]
+        if kwargs.get("use_numpy", isinstance(x, np.ndarray)):
+            return tuple(None if v is None else _numpy(v) for v in outputs)
+        return outputs
+
+
+class TorchMegaMhcTestSpec:
+    """E2E: torch.ops.cann_ops_transformer.mega_mhc."""
+
+    tolerance = _TOLERANCE
+    customize_inputs = staticmethod(_customize_api_inputs)
+    golden = staticmethod(_mega_mhc_compute)
