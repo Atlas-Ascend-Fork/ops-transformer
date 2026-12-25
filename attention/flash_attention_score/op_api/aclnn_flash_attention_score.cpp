@@ -564,6 +564,14 @@ static aclnnStatus InputDtypeCheckQuant(const aclTensor* query, const aclTensor*
     return ACLNN_SUCCESS;
 }
 
+static std::string FormatToString(const char* name, const aclTensor* tensor)
+{
+    if (tensor == nullptr) {
+        return std::string(name) + "=nullptr";
+    }
+    return op::ToString(tensor->GetStorageFormat()).GetString();
+}
+
 static inline bool CheckFormat(const aclTensor* query, const aclTensor* queryRope, const aclTensor* key,
                                const aclTensor* keyRope, const aclTensor* value, const aclTensor* realShiftOptional,
                                const aclTensor* dropMaskOptional, const aclTensor* paddingMaskOptional,
@@ -611,13 +619,12 @@ static inline bool CheckFormat(const aclTensor* query, const aclTensor* queryRop
         formatValid = (formatValid && sinkOptional->GetStorageFormat() != op::Format::FORMAT_FRACTAL_NZ);
     }
     if (!formatValid) {
-        std::string formatMsg = op::ToString(queryRope->GetStorageFormat()).GetString() + std::string(", ") +
-                                op::ToString(keyRope->GetStorageFormat()).GetString() + std::string(", ") +
-                                op::ToString(realShiftOptional->GetStorageFormat()).GetString() + std::string(", ") +
-                                op::ToString(dropMaskOptional->GetStorageFormat()).GetString() + std::string(", ") +
-                                op::ToString(paddingMaskOptional->GetStorageFormat()).GetString() + std::string(", ") +
-                                op::ToString(attenMaskOptional->GetStorageFormat()).GetString() + std::string(", ") +
-                                op::ToString(sinkOptional->GetStorageFormat()).GetString();
+        std::string formatMsg =
+            FormatToString("query_rope", queryRope) + std::string(", ") + FormatToString("key_rope", keyRope) +
+            std::string(", ") + FormatToString("real_shift", realShiftOptional) + std::string(", ") +
+            FormatToString("drop_mask", dropMaskOptional) + std::string(", ") +
+            FormatToString("padding_mask", paddingMaskOptional) + std::string(", ") +
+            FormatToString("atten_mask", attenMaskOptional) + std::string(", ") + FormatToString("sink", sinkOptional);
         OP_LOGE_FOR_INVALID_FORMATS_WITH_REASON(
             "FlashAttentionScore", "query_rope, key_rope, real_shift, drop_mask, padding_mask, atten_mask and sink",
             formatMsg.c_str(), "The format of optional inputs should not be NZ");
