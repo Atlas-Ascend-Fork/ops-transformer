@@ -77,6 +77,7 @@ public:
         : GroupedNoQuantTilingBase(INDEX_GROUPLIST)
     {}
     bool SetTiling(gert::TilingContext* context);
+    ge::graphStatus SetSwigluTiling(gert::TilingContext* context, const GMMCompileInfo& info);
 
 protected:
     // L1 reservation for the bias table: reserved whenever a bias input is present.
@@ -108,6 +109,14 @@ protected:
                                  const gert::Shape& wShape, uint32_t wDimNum);
 
 private:
+    using SwigluTilingData = GroupedMatmulTilingData::GMMNoQuantSwigluTilingData;
+    bool ReadSwigluAttrs(const gert::TilingContext* context, SwigluTilingData& data);
+    bool InitSwiglu(const gert::TilingContext* context);
+    ge::graphStatus SaveSwigluTilingData(gert::TilingContext* context, const SwigluTilingData& data) const;
+
+    void BalanceSwigluRows(uint64_t cores);
+
+    bool isSwiglu_ = false;
     bool isSingleX_ = true;
     bool isSingleWeight_ = true;
     bool isSingleY_ = true;
@@ -121,6 +130,26 @@ private:
     TilingKeyBuilder tilingKeyBuilder_;
     GroupedMatmulTilingData::GMMNoQuantTilingData tilingData_;
 };
+
+// Activation supplies its registered CompileInfo type so GMM needs no dependency on the quantized operator.
+template <typename SwigluCompileInfo>
+ge::graphStatus SetGroupedNoQuantSwigluTiling(gert::TilingContext* context)
+{
+    OP_CHECK_NULL_WITH_CONTEXT(context, context);
+    const auto* swigluInfo = context->GetCompileInfo<SwigluCompileInfo>();
+    OP_CHECK_NULL_WITH_CONTEXT(context, swigluInfo);
+    GMMCompileInfo info{};
+    info.npuArch = static_cast<NpuArch>(swigluInfo->npuArch_);
+    info.aicNum = swigluInfo->aicNum_;
+    info.aivNum = swigluInfo->aivNum_;
+    info.ubSize = swigluInfo->ubSize_;
+    info.l1Size = swigluInfo->l1Size_;
+    info.l0ASize = swigluInfo->l0ASize_;
+    info.l0BSize = swigluInfo->l0BSize_;
+    info.l0CSize = swigluInfo->l0CSize_;
+    GroupedNoQuantMatmulTiling tiling;
+    return tiling.SetSwigluTiling(context, info);
+}
 } // namespace optiling
 
 #endif // GROUPED_WEIGHT_QUANT_BATCH_MATMUL_TILING_H

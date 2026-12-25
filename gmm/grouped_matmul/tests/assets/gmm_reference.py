@@ -256,6 +256,34 @@ def _hif4_grouped(
     return [np.concatenate(outputs)]
 
 
+def _promoted_nd_dtype(
+    xs, ws, output, split_item, group_type, group_list_type, weight_format, quant_params
+):
+    """Recover TTK's promoted precision before converting the CPU tensors."""
+    if (
+        group_type != 0
+        or group_list_type not in (0, 1)
+        or split_item != 3
+        or weight_format not in ("ND", "nd", "ACL_FORMAT_ND")
+        or len(xs) != 1
+        or len(ws) != 1
+        or xs[0].ndim != 2
+        or ws[0].ndim != 3
+        or any(t is not None and prod(t.shape) for t in map(_first, quant_params))
+    ):
+        return None
+    # ACLNN keeps the declared output slot. Kernel also promotes its output
+    # descriptor. Use the actual inputs to distinguish native BF16 from FP32.
+    dtype = _dtype(xs[0])
+    if dtype != _dtype(ws[0]):
+        return None
+    if dtype == "float32" and output in ("float16", "bfloat16"):
+        return dtype
+    if dtype == "float64" and output in ("float32", "float64"):
+        return dtype
+    return None
+
+
 def grouped_matmul_golden(
     x,
     weight,
@@ -392,7 +420,25 @@ def grouped_matmul_golden(
         # Single batched weight/scale/bias; scalar single-expert vector is not batched.
         return v[expert] if v.ndim > 1 else v
 
-    base_x = xs[0].astype(np.float32)
+    # ACLNN and Torch inspect the original tensors before their decoders
+    # convert native BF16 to NumPy FP32. Kernel tensors retain their dtype.
+    if "nd_promoted_dtype" in kwargs:
+        promoted = kwargs["nd_promoted_dtype"]
+    else:
+        promoted = _promoted_nd_dtype(
+            xs,
+            ws,
+            _kernel_dtype(output_types, 0),
+            split_item,
+            group_type,
+            group_list_type,
+            _kernel_dtype(formats, 1, "ND"),
+            (ss, os, aq, ao, ps),
+        )
+    if promoted:
+        output_types = (promoted,)
+    compute_dtype = np.float64 if promoted == "float64" else np.float32
+    base_x = xs[0].astype(compute_dtype)
     if transpose_x:
         base_x = base_x.T
     if groups is None:
@@ -439,7 +485,7 @@ def grouped_matmul_golden(
                 if ws[0].ndim == 3
                 else ws[0]
             )
-            b = raw.astype(np.float32)
+            b = raw.astype(compute_dtype)
             if transpose_weight:
                 b = b.T
         m, k = a.shape
@@ -1151,8 +1197,28 @@ def _run(
             # still need _hif4_grouped to swap their last two axes to (K, N).
             weight_is_logical=bool(nz),
         )
-    aa = cv(x, d[0])
-    bb = _weights(weight, d[1], trans, nz, carrier, meta["gmm_k"], meta["gmm_n"])
+    od = (
+        str(out[0].dtype).removeprefix("torch.")
+        if isinstance(out[0], torch.Tensor)
+        else out[0].dtype.name
+    )
+    promoted = _promoted_nd_dtype(
+        x,
+        weight,
+        od,
+        split,
+        group_type,
+        group_list_type,
+        "FRACTAL_NZ" if nz else _kernel_dtype(meta.get("tensor_formats", ()), 1, "ND"),
+        (scale, offset, anti, anti_offset, tokens),
+    )
+    if promoted:
+        # ND tensor strides already describe logical [E, K, N]. The generic
+        # numeric decoder would narrow promoted FP64 operands to FP32.
+        aa, bb = [_np(x[0])], [_np(weight[0])]
+    else:
+        aa = cv(x, d[0])
+        bb = _weights(weight, d[1], trans, nz, carrier, meta["gmm_k"], meta["gmm_n"])
     args = [
         aa,
         bb,
@@ -1191,11 +1257,6 @@ def _run(
         and args[3][0].shape[-1] == (meta["gmm_n"] + 127) // 128
     ):
         args[8] = [args[8][0].T]
-    od = (
-        str(out[0].dtype).removeprefix("torch.")
-        if isinstance(out[0], torch.Tensor)
-        else out[0].dtype.name
-    )
     if (
         d[0].startswith("float8")
         and d[1].startswith("float4")
@@ -1221,6 +1282,7 @@ def _run(
             input_dtypes=(d[0], d[1], d[2], d[3], d[4], d[5], d[6], "int64", d[7]),
             input_ori_shapes=_reference_shapes(args),
             output_dtypes=(od,),
+            nd_promoted_dtype=promoted,
         )
     if [tuple(v.shape) for v in outputs] != [tuple(t.shape) for t in out]:
         raise ValueError(
@@ -1872,6 +1934,22 @@ class TorchNpuGroupedMatmulTestSpec:
                 _legacy_helper_args(args), output_name, group_list_type
             )
         else:
+            weight_format = _kernel_dtype(kwargs.get("tensor_formats", ()), 1, "ND")
+            for source in (kwargs.get("csv_fields"), kwargs.get("gmm_graph_reference")):
+                if source and "weight_format" in source:
+                    weight_format = source["weight_format"]
+            promoted = _promoted_nd_dtype(
+                x,
+                weight,
+                output_name,
+                split_item,
+                group_type,
+                group_list_type,
+                weight_format,
+                (scale, offset, antiquant_scale, antiquant_offset, per_token_scale),
+            )
+            if promoted:
+                output_name = promoted
             if sd != "float8_e8m0":
                 # Preserve the ordinary quantization adapter's legacy layout.
                 if args[8] is not None:
@@ -1886,6 +1964,7 @@ class TorchNpuGroupedMatmulTestSpec:
                 input_dtypes=(xd, wd, bd, sd, "float32", ad, "float32", "int64", pd),
                 input_ori_shapes=_reference_shapes(args),
                 output_dtypes=(output_name,),
+                nd_promoted_dtype=promoted,
             )
         return [
             torch.from_numpy(np.asarray(v, dtype=np.float32)).to(od)

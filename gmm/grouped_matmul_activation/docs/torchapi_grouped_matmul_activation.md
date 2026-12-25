@@ -23,9 +23,9 @@
 
 ## 功能说明
 
-融合分组矩阵乘（Grouped Matrix Multiplication, GMM）和Swish门控线性单元（Swish-Gated Linear Unit, SwiGLU）激活，用于混合专家网络的专家前向计算，直接输出BF16结果。
+融合分组矩阵乘（Grouped Matrix Multiplication, GMM）和Swish门控线性单元（Swish-Gated Linear Unit, SwiGLU）激活，用于混合专家网络的专家前向计算。
 
-对`group_list`指定的每个专家执行矩阵乘，`x_scale`和`weight_scale`的每个float8_e8m0缩放因子作用于K轴上连续的32个元素。矩阵乘结果`C`的view shape为`(M,N)`。
+对`group_list`指定的每个专家执行矩阵乘。FP16和BF16的ND输入直接参与矩阵乘。MXFP4输入的每个float8_e8m0缩放因子作用于K轴上连续的32个元素。两条路径的矩阵乘结果`C`均为`(M,N)`。
 
 `swiglu_mode=2`表示沿N轴前后分半：前半作为激活分支，先做上限裁剪再激活；后半作为线性分支，对称裁剪后加偏置。计算公式为：
 
@@ -38,10 +38,10 @@ v = \operatorname{clip}(C[..., N/2:],-clamp\_limit,clamp\_limit)+glu\_bias
 $$
 
 $$
-y = \operatorname{Cast}_{BF16}\left(\frac{u}{1+\exp(-glu\_alpha\times u)}\times v\right)
+y = \operatorname{Cast}_{T}\left(\frac{u}{1+\exp(-glu\_alpha\times u)}\times v\right)
 $$
 
-`M`为输入token总数，`K`为输入特征维度，`N`为矩阵乘输出维度，`E`为专家个数。矩阵乘和SwiGLU采用FLOAT32中间结果，最终转换为BF16，不产生输出scale。
+`M`为输入token总数，`K`为输入特征维度，`N`为矩阵乘输出维度，`E`为专家个数。矩阵乘和SwiGLU的中间结果采用FP32。输出类型$T$在非量化ND路径与`x`相同，在MXFP4路径为BF16。两条路径均不产生输出scale。
 
 ## 函数原型
 
@@ -70,6 +70,10 @@ cann_ops_transformer.grouped_matmul_activation(
 
 ## 参数说明
 
+**FP16或BF16 ND输入**使用`grouped_matmul_activation(x, None, group_list, [w], None)`。`x[M,K]`、`w[E,K,N]`和`y[M,N/2]`均为ND格式，数据类型须同为`torch.float16`或同为`torch.bfloat16`。转置用例从连续的`[E,N,K]`权重构造`transpose(1, 2)`视图，传入的逻辑形状仍为`[E,K,N]`。`x_scale`也可用形状`(0,)`的空张量表示，`weight_scale`也可传空列表。四个dtype覆写参数均使用默认值`None`。
+
+下表的输入存储类型、形状和scale说明适用于**MXFP4 WeightNZ**。分组和SwiGLU参数适用于两条路径。
+
 | 参数名 | 参数类型 | 可选/必选 | 描述 | 数据类型 | 维度(shape) |
 | --- | --- | --- | --- | --- | --- |
 | x | Tensor | 必选 | 激活矩阵，view shape为`(M,K)`，ND格式，不支持空Tensor。 | torch_npu.float4_e2m1fn_x2（可用torch.int8、torch.uint8承载） | `(M,K/2)` |
@@ -92,7 +96,7 @@ cann_ops_transformer.grouped_matmul_activation(
 
 ### Tensor数据类型、shape与格式
 
-下表同时列出view shape和storage shape；每个字节承载两个float4_e2m1元素或一个float8_e8m0元素。
+下表列出MXFP4 WeightNZ路径的view shape和storage shape。每个字节承载两个float4_e2m1元素或一个float8_e8m0元素。
 
 | 参数名 | 逻辑数据类型 | view shape | storage shape | 数据格式 |
 | --- | --- | --- | --- | --- |
@@ -107,28 +111,51 @@ cann_ops_transformer.grouped_matmul_activation(
 
 | 参数名 | 参数类型 | 可选/必选 | 描述 | 数据类型 | 维度(shape) |
 | --- | --- | --- | --- | --- | --- |
-| y | Tensor | 必选 | SwiGLU计算结果，ND格式。 | torch.bfloat16 | `(M,N/2)` |
+| y | Tensor | 必选 | SwiGLU计算结果，ND格式。 | 非量化ND与`x`同类型（`torch.float16`或`torch.bfloat16`）。MXFP4输出`torch.bfloat16`。 | `(M,N/2)` |
 
 ## 约束说明
 
 - 当前仅支持单算子模式。
 - M须大于0，K、N须为正数且满足128对齐。
+- 非量化ND路径要求`M`、`K`、`N`均不超过`2147483647`，权重元素数`E × K × N`须能用有符号64位整数表示。
 - x和weight的逻辑K须一致。
 - 专家数E的取值范围为`[1,1024]`。`group_list_type=0`时，分组列表须非负、单调非递减，最后一个值不大于M；`group_list_type=1`时，各组token数须非负且总和不超过M。允许专家的token数为0。
-- weight和weightScale的构造方式如下：
+- 非量化ND路径中，设分组覆盖的行数为`S`。类型0取最后一个累计结束位置，类型1取各组数量之和。允许`0 ≤ S ≤ M`。输出按完整的`M`行分配，仅`y[:S]`有效，请勿使用剩余行。
+- MXFP4路径的`group_list`位于CPU时，须覆盖全部`M`行。
+- MXFP4的`weight`和`weight_scale`须同时转置或同时不转置。下表列出两种构造方式。
 
 | 场景 | weight构造方式 | weight_scale构造方式 |
 | --- | --- | --- |
 | 非转置 | 先按`(E,K,N/2)`构造打包的权重Tensor，再转换为FRACTAL_NZ。 | 按`(E,K/64,N,2)`构造。 |
 | 转置 | 先按`(E,N,K/2)`构造打包的权重Tensor并转换为FRACTAL_NZ，再用`transpose(1,2)`得到传入视图。 | 先按`(E,N,K/64,2)`构造，再用`permute(0,2,1,3)`得到匹配视图。 |
 
-- 不支持weight和weightScale转置状态不一致的输入。
-
 ## 确定性计算
 
 默认支持确定性计算。
 
 ## 调用示例
+
+### 非量化ND
+
+本例使用FP16输入，分组覆盖4行中的前3行。将`dtype`改为`torch.bfloat16`即可验证BF16路径。
+
+```python
+import torch
+import torch_npu
+import cann_ops_transformer
+
+dtype = torch.float16
+x = torch.ones((4, 128), dtype=dtype, device="npu")
+w = torch.ones((3, 128, 384), dtype=dtype, device="npu")
+group_list = torch.tensor([1, 0, 2], dtype=torch.int64)
+y = cann_ops_transformer.grouped_matmul_activation(
+    x, None, group_list, [w], None, group_list_type=1
+)
+assert y.shape == (4, 192) and y.dtype == dtype
+print(y[:3])
+```
+
+### MXFP4 WeightNZ
 
 以下为非转置权重的单算子调用示例，输入为随机float4_e2m1编码。
 

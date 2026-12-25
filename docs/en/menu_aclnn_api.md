@@ -88,6 +88,7 @@
 - [aclnnGroupedMatMulAlltoAllv](../../mc2/grouped_mat_mul_allto_allv/docs/aclnnGroupedMatMulAlltoAllv_en.md)
 - [aclnnGroupedMatMulAlltoAllvV2](../../mc2/grouped_mat_mul_allto_allv/docs/aclnnGroupedMatMulAlltoAllvV2_en.md)
 - [aclnnGroupedMatmul](../../gmm/grouped_matmul/docs/aclnnGroupedMatmul_en.md)
+- [aclnnGroupedMatmulActivation](../../gmm/grouped_matmul_activation/docs/aclnnGroupedMatmulActivation_en.md)
 - [aclnnGroupedMatmulActivationWeightNz](../../gmm/grouped_matmul_activation/docs/aclnnGroupedMatmulActivationWeightNz_en.md)
 - [aclnnGroupedMatmulActivationQuantWeightNz](../../gmm/grouped_matmul_activation_quant/docs/aclnnGroupedMatmulActivationQuantWeightNz_en.md)
 - [aclnnGroupedMatmulAdd](../../gmm/grouped_matmul_add/docs/aclnnGroupedMatmulAdd_en.md)

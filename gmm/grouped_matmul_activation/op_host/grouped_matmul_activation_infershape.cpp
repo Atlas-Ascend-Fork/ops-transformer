@@ -11,48 +11,75 @@
 #include "register/op_impl_registry.h"
 #include "log/log.h"
 #include <string>
+#include "../../grouped_matmul/op_host/grouped_matmul_host_util.h"
 #include "../../grouped_matmul_swiglu_quant_v2/op_host/grouped_matmul_swiglu_quant_v2_host_utils.h"
+
 namespace ops {
 namespace {
 constexpr size_t MATRIX_DIM_NUM = 2;
-constexpr size_t WEIGHT_SCALE_N_DIM = 2;
+constexpr size_t ND_WEIGHT_DIM_NUM = 3;
+constexpr size_t TRANSPOSED_N_DIM = 1;
+constexpr size_t N_DIM = 2;
 constexpr int64_t FEATURE_ALIGNMENT = 128L;
 constexpr int64_t SWIGLU_SPLIT_FACTOR = 2L;
-} // namespace
-static ge::graphStatus InferShape4GroupedMatmulActivation(gert::InferShapeContext* context)
+
+ge::graphStatus InferActivationOutputShape(gert::InferShapeContext* context, uint32_t inputIndex, size_t expectedRank,
+                                           const char* inputName, uint32_t transposeAttrIndex)
 {
     OP_CHECK_NULL_WITH_CONTEXT(context, context);
+    OP_CHECK_NULL_WITH_CONTEXT(context, context->GetNodeName());
     const auto* xShape = context->GetInputShape(0);
-    const auto* scaleShape = context->GetDynamicInputShape(GroupedMatmulSwigluQuantParamsV2::SCALE_INDEX, 0);
+    const auto* nShape = context->GetDynamicInputShape(inputIndex, 0);
     const auto* attrs = context->GetAttrs();
     auto* yShape = context->GetOutputShape(0);
     OP_CHECK_NULL_WITH_CONTEXT(context, xShape);
-    OP_CHECK_NULL_WITH_CONTEXT(context, scaleShape);
+    OP_CHECK_NULL_WITH_CONTEXT(context, nShape);
     OP_CHECK_NULL_WITH_CONTEXT(context, attrs);
     OP_CHECK_NULL_WITH_CONTEXT(context, yShape);
     OP_CHECK_IF(xShape->GetDimNum() != MATRIX_DIM_NUM,
                 OP_LOGE_FOR_INVALID_SHAPEDIM_WITH_REASON(context->GetNodeName(), "x",
                                                          std::to_string(xShape->GetDimNum()), "must be 2D"),
                 return ge::GRAPH_FAILED);
-    OP_CHECK_IF(scaleShape->GetDimNum() != GroupedMatmulSwigluQuantParamsV2::MX_WEIGHT_SCALE_DIM,
-                OP_LOGE_FOR_INVALID_SHAPEDIM_WITH_REASON(context->GetNodeName(), "weight_scale",
-                                                         std::to_string(scaleShape->GetDimNum()), "must be 4D"),
-                return ge::GRAPH_FAILED);
-    const auto* trans = attrs->GetBool(GroupedMatmulActivationParams::ATTR_INDEX_TRANSPOSE_WEIGHT);
-    const int64_t n = scaleShape->GetDim(trans != nullptr && *trans ? 1 : WEIGHT_SCALE_N_DIM);
+    OP_CHECK_IF(
+        nShape->GetDimNum() != expectedRank,
+        OP_LOGE_FOR_INVALID_SHAPEDIM_WITH_REASON(context->GetNodeName(), inputName, std::to_string(nShape->GetDimNum()),
+                                                 "must be " + std::to_string(expectedRank) + "D"),
+        return ge::GRAPH_FAILED);
+    const auto* trans = attrs->GetBool(transposeAttrIndex);
+    const int64_t n = nShape->GetDim(trans != nullptr && *trans ? TRANSPOSED_N_DIM : N_DIM);
     OP_CHECK_IF(n != -1 && (n <= 0 || n % FEATURE_ALIGNMENT != 0),
-                OP_LOGE(context->GetNodeName(), "N must be positive and divisible by 128, but got N=%ld", n),
+                OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(context->GetNodeName(), "N", std::to_string(n),
+                                                      "must be positive and divisible by 128"),
                 return ge::GRAPH_FAILED);
     yShape->SetDimNum(MATRIX_DIM_NUM);
     yShape->SetDim(0, xShape->GetDim(0));
     yShape->SetDim(1, n == -1 ? -1 : n / SWIGLU_SPLIT_FACTOR);
     return ge::GRAPH_SUCCESS;
 }
-static ge::graphStatus InferDataType4GroupedMatmulActivation(gert::InferDataTypeContext* context)
+
+ge::graphStatus InferShape4GroupedMatmulActivation(gert::InferShapeContext* context)
 {
     OP_CHECK_NULL_WITH_CONTEXT(context, context);
-    return context->SetOutputDataType(0, ge::DT_BF16);
+    const auto* xDesc = context->GetInputDesc(GroupedMatmulActivationNoQuantParams::X_INDEX);
+    OP_CHECK_NULL_WITH_CONTEXT(context, xDesc);
+    if (xDesc->GetDataType() == ge::DT_BF16 || xDesc->GetDataType() == ge::DT_FLOAT16) {
+        return InferActivationOutputShape(context, GroupedMatmulActivationNoQuantParams::WEIGHT_INDEX,
+                                          ND_WEIGHT_DIM_NUM, "weight",
+                                          GroupedMatmulActivationNoQuantParams::ATTR_INDEX_TRANSPOSE_WEIGHT);
+    }
+    return InferActivationOutputShape(context, GroupedMatmulSwigluQuantParamsV2::SCALE_INDEX,
+                                      GroupedMatmulSwigluQuantParamsV2::MX_WEIGHT_SCALE_DIM, "weight_scale",
+                                      GroupedMatmulActivationParams::ATTR_INDEX_TRANSPOSE_WEIGHT);
 }
+
+ge::graphStatus InferDataType4GroupedMatmulActivation(gert::InferDataTypeContext* context)
+{
+    OP_CHECK_NULL_WITH_CONTEXT(context, context);
+    const auto xType = context->GetInputDataType(GroupedMatmulActivationNoQuantParams::X_INDEX);
+    return context->SetOutputDataType(0, xType == ge::DT_FLOAT16 ? ge::DT_FLOAT16 : ge::DT_BF16);
+}
+} // namespace
+
 IMPL_OP_INFERSHAPE(GroupedMatmulActivation)
     .InferShape(InferShape4GroupedMatmulActivation)
     .InferDataType(InferDataType4GroupedMatmulActivation);

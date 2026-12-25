@@ -162,7 +162,8 @@ bool GroupedNoQuantTilingBase::CheckMKN(const gert::TilingContext* context) cons
     return true;
 }
 
-void GroupedNoQuantTilingBase::FormulateBasicBlock(const GMMCompileInfo* compileInfoPtr, uint32_t remainCoreNum)
+void GroupedNoQuantTilingBase::FormulateBasicBlock(const GMMCompileInfo* compileInfoPtr, uint32_t remainCoreNum,
+                                                   uint64_t nAlignment)
 {
     uint64_t mCnt = GroupedMatmul::CeilDiv(m_, baseM_);
     uint64_t nCnt = GroupedMatmul::CeilDiv(n_, baseN_);
@@ -198,6 +199,8 @@ void GroupedNoQuantTilingBase::FormulateBasicBlock(const GMMCompileInfo* compile
         mCnt = GroupedMatmul::CeilDiv(m_, baseM_);
         nCnt = GroupedMatmul::CeilDiv(n_, baseN_);
     }
+    // Finalize the physical N width before deriving the L0 K capacity and the number of active cores.
+    baseN_ = GroupedMatmul::CeilAlign(baseN_, nAlignment);
     mCnt = GroupedMatmul::CeilDiv(m_, baseM_);
     nCnt = GroupedMatmul::CeilDiv(n_, baseN_);
     uint64_t kValueAlign = std::max(GroupedMatmul::CeilAlign(k_, BASIC_BLOCK_SIZE_16), BASIC_BLOCK_SIZE_16);
@@ -255,12 +258,12 @@ void GroupedNoQuantTilingBase::CalcTailBasicBlock(const GMMCompileInfo* compileI
 }
 
 bool GroupedNoQuantTilingBase::CalSplitKBasicBlockTiling(const gert::TilingContext* context,
-                                                         const GMMCompileInfo* compileInfoPtr)
+                                                         const GMMCompileInfo* compileInfoPtr, uint64_t nAlignment)
 {
     OP_CHECK_IF(m_ == 0UL || n_ == 0UL,
                 OP_LOGE(context->GetNodeName(), "m_ or n_ cannot be 0, m_ is %lu, n_ is %lu.", m_, n_), return false);
     uint32_t remainCoreNum = std::max(1U, compileInfoPtr->aicNum / groupNum_);
-    FormulateBasicBlock(compileInfoPtr, remainCoreNum);
+    FormulateBasicBlock(compileInfoPtr, remainCoreNum, nAlignment);
     OP_CHECK_IF(baseM_ == 0UL || baseN_ == 0UL || baseK_ == 0UL,
                 OP_LOGE(context->GetNodeName(), "baseM_, baseN_, or baseK_ cannot be 0."), return false);
     if (groupNum_ == 1U) {

@@ -123,6 +123,56 @@ class ActivationMeta(unittest.TestCase):
             with self.subTest(parameter=removed), self.assertRaises(TypeError):
                 self.meta(*self.inputs(), **{removed: 0})
 
+    def test_bf16_shape_limits_before_output_allocation(self):
+        for m, e, k, n in (
+            (2**31, 1, 128, 128),
+            (1, 1, 2**31, 128),
+            (1, 1, 128, 2**31),
+            (1, 1025, 128, 128),
+            (1, 0, 128, 128),
+        ):
+            with self.subTest(shape=(m, e, k, n)), self.assertRaises(ValueError):
+                x = torch.empty((m, k), dtype=torch.bfloat16, device="meta")
+                groups = torch.empty(e, dtype=torch.int64, device="meta")
+                self.meta(x, None, groups, [x.new_empty((e, k, n))], None)
+
+    def test_nd_shapes_and_optional_scales(self):
+        for dtype in (torch.bfloat16, torch.float16):
+            with self.subTest(dtype=dtype):
+                self.check_nd_shapes_and_optional_scales(dtype)
+
+    def check_nd_shapes_and_optional_scales(self, dtype):
+        x = torch.empty(4, 128, dtype=dtype, device="meta")
+        other = torch.float16 if dtype == torch.bfloat16 else torch.bfloat16
+        g = torch.empty(3, dtype=torch.int64, device="meta")
+        w = x.new_empty((3, 128, 384))
+        for weight in (w, w.transpose(1, 2).contiguous().transpose(1, 2)):
+            for scales in (None, []):
+                result = self.meta(x, None, g, [weight], scales)
+                self.assertEqual(result.shape, (4, 192))
+                self.assertEqual(result.dtype, dtype)
+        empty = x.new_empty((0,))
+        self.meta(x, empty, g, [w], None)
+        extension = Mock()
+        with patch.object(
+            self.module._op_builder, "load", return_value=extension, create=True
+        ):
+            self.execute(x, empty, g, [w], None)
+        self.assertIsNone(extension.grouped_matmul_activation.call_args.args[1])
+        self.assertEqual(extension.grouped_matmul_activation.call_args.args[4], [])
+        for x_scale, weight, scales in (
+            (x[:0], w, None),
+            (None, w, [w]),
+            (None, w.float(), []),
+            (None, w.to(other), []),
+            (None, w[:, :, :-1], []),
+            (None, w[:, :-1], []),
+        ):
+            with self.assertRaises(ValueError):
+                self.meta(x, x_scale, g, [weight], scales)
+        with self.assertRaises(ValueError):
+            self.meta(x, None, g, [w], [], x_dtype=296)
+
     def test_activation_type(self):
         self.meta(*self.inputs(), activation_type="swiglu")
         with self.assertRaisesRegex(ValueError, "activation_type"):

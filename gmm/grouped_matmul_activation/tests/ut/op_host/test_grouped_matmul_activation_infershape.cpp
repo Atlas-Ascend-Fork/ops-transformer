@@ -38,22 +38,37 @@ std::vector<AttrT> MakeAttrs(bool transposeWeight)
     };
 }
 
+gert::InfershapeContextPara::TensorDescription MakeTensorDesc(const std::vector<int64_t>& shape, ge::DataType dtype,
+                                                              ge::Format format = ge::FORMAT_ND)
+{
+    return {ops::ut::MakeGertStorageShape(shape, shape), dtype, format};
+}
+
 gert::InfershapeContextPara MakeInferShapePara(const std::vector<int64_t>& xShape,
                                                const std::vector<int64_t>& weightScaleShape, bool transposeWeight)
 {
-    using Desc = gert::InfershapeContextPara::TensorDescription;
-    auto mk = [](const std::vector<int64_t>& shape, ge::DataType dtype, ge::Format fmt = ge::FORMAT_ND) {
-        return Desc(ops::ut::MakeGertStorageShape(shape, shape), dtype, fmt);
-    };
     const std::vector<int64_t> weightShape =
         transposeWeight ? std::vector<int64_t>{1, 256, 128} : std::vector<int64_t>{1, 128, 256};
     return gert::InfershapeContextPara(
         "GroupedMatmulActivation",
-        {mk(xShape, ge::DT_FLOAT4_E2M1), mk({xShape.empty() ? 32 : xShape[0], 2, 2}, ge::DT_FLOAT8_E8M0),
-         mk({1}, ge::DT_INT64), mk(weightShape, ge::DT_FLOAT4_E2M1, ge::FORMAT_FRACTAL_NZ),
-         mk(weightScaleShape, ge::DT_FLOAT8_E8M0), mk({0}, ge::DT_BF16)},
-        {mk({0, 0}, ge::DT_BF16)}, MakeAttrs<gert::InfershapeContextPara::OpAttr>(transposeWeight), {1, 1, 1, 1, 1, 1},
-        {1});
+        {MakeTensorDesc(xShape, ge::DT_FLOAT4_E2M1),
+         MakeTensorDesc({xShape.empty() ? 32 : xShape[0], 2, 2}, ge::DT_FLOAT8_E8M0), MakeTensorDesc({1}, ge::DT_INT64),
+         MakeTensorDesc(weightShape, ge::DT_FLOAT4_E2M1, ge::FORMAT_FRACTAL_NZ),
+         MakeTensorDesc(weightScaleShape, ge::DT_FLOAT8_E8M0), MakeTensorDesc({0}, ge::DT_BF16)},
+        {MakeTensorDesc({0, 0}, ge::DT_BF16)}, MakeAttrs<gert::InfershapeContextPara::OpAttr>(transposeWeight),
+        {1, 1, 1, 1, 1, 1}, {1});
+}
+
+gert::InfershapeContextPara MakeNdInferShapePara(ge::DataType dtype, const std::vector<int64_t>& xShape,
+                                                 const std::vector<int64_t>& weightShape, bool transposeWeight = false)
+{
+    // ND uses zero-length scale placeholders. Only the weight carries the logical N.
+    return gert::InfershapeContextPara(
+        "GroupedMatmulActivation",
+        {MakeTensorDesc(xShape, dtype), MakeTensorDesc({0}, ge::DT_FLOAT8_E8M0), MakeTensorDesc({3}, ge::DT_INT64),
+         MakeTensorDesc(weightShape, dtype), MakeTensorDesc({0}, ge::DT_FLOAT8_E8M0), MakeTensorDesc({0}, ge::DT_BF16)},
+        {MakeTensorDesc({0, 0}, dtype)}, MakeAttrs<gert::InfershapeContextPara::OpAttr>(transposeWeight),
+        {1, 1, 1, 1, 1, 1}, {1});
 }
 
 TEST(GroupedMatmulActivationInfershape, ValidNonTransposeAndTranspose)
@@ -86,7 +101,49 @@ TEST(GroupedMatmulActivationInfershape, InvalidInputDimsAndNAlignment)
     ExecuteTestCase(badNZero, ge::GRAPH_FAILED, {});
 }
 
-TEST(GroupedMatmulActivationInfershape, InferDataTypeSetsBf16)
+TEST(GroupedMatmulActivationInfershape, NdWeightLayouts)
+{
+    for (auto dtype : {ge::DT_FLOAT16, ge::DT_BF16}) {
+        SCOPED_TRACE(dtype);
+        auto normal = MakeNdInferShapePara(dtype, {17, 128}, {3, 128, 384});
+        ExecuteTestCase(normal, ge::GRAPH_SUCCESS, {{17, 192}});
+        auto transposed = MakeNdInferShapePara(dtype, {17, 128}, {3, 384, 128}, true);
+        ExecuteTestCase(transposed, ge::GRAPH_SUCCESS, {{17, 192}});
+    }
+}
+
+TEST(GroupedMatmulActivationInfershape, NdDynamicDimensions)
+{
+    auto dynamicM = MakeNdInferShapePara(ge::DT_FLOAT16, {-1, 128}, {3, 128, 384});
+    ExecuteTestCase(dynamicM, ge::GRAPH_SUCCESS, {{-1, 192}});
+    auto dynamicN = MakeNdInferShapePara(ge::DT_BF16, {17, 128}, {3, -1, 128}, true);
+    ExecuteTestCase(dynamicN, ge::GRAPH_SUCCESS, {{17, -1}});
+}
+
+TEST(GroupedMatmulActivationInfershape, NdInvalidShapes)
+{
+    auto badX = MakeNdInferShapePara(ge::DT_FLOAT16, {1, 17, 128}, {3, 128, 384});
+    ExecuteTestCase(badX, ge::GRAPH_FAILED, {});
+    auto badWeight = MakeNdInferShapePara(ge::DT_BF16, {17, 128}, {128, 384});
+    ExecuteTestCase(badWeight, ge::GRAPH_FAILED, {});
+    auto unknownRank = MakeNdInferShapePara(ge::DT_FLOAT16, {17, 128}, {-2});
+    ExecuteTestCase(unknownRank, ge::GRAPH_FAILED, {});
+    auto misalignedN = MakeNdInferShapePara(ge::DT_FLOAT16, {17, 128}, {3, 64, 128}, true);
+    ExecuteTestCase(misalignedN, ge::GRAPH_FAILED, {});
+    auto zeroN = MakeNdInferShapePara(ge::DT_BF16, {17, 128}, {3, 128, 0});
+    ExecuteTestCase(zeroN, ge::GRAPH_FAILED, {});
+}
+
+TEST(GroupedMatmulActivationInfershape, NdMissingWeight)
+{
+    auto para = MakeNdInferShapePara(ge::DT_BF16, {17, 128}, {3, 128, 384});
+    constexpr size_t WEIGHT_INDEX = 3;
+    para.inputInstanceNum_[WEIGHT_INDEX] = 0;
+    para.inputTensorDesc_.erase(para.inputTensorDesc_.begin() + WEIGHT_INDEX);
+    ExecuteTestCase(para, ge::GRAPH_FAILED, {});
+}
+
+void CheckInferDataType(ge::DataType inputType, ge::DataType expectedType)
 {
     auto reg = gert::DefaultOpImplSpaceRegistryV2::GetInstance().GetSpaceRegistry();
     ASSERT_NE(reg, nullptr);
@@ -94,8 +151,8 @@ TEST(GroupedMatmulActivationInfershape, InferDataTypeSetsBf16)
     ASSERT_NE(impl, nullptr);
     ASSERT_NE(impl->infer_datatype, nullptr);
 
-    ge::DataType inDtypes[6] = {ge::DT_FLOAT4_E2M1, ge::DT_FLOAT8_E8M0, ge::DT_INT64,
-                                ge::DT_FLOAT4_E2M1, ge::DT_FLOAT8_E8M0, ge::DT_BF16};
+    ge::DataType inDtypes[6] = {inputType, ge::DT_FLOAT8_E8M0, ge::DT_INT64,
+                                inputType, ge::DT_FLOAT8_E8M0, ge::DT_BF16};
     std::vector<void*> iv;
     for (auto& d : inDtypes) {
         iv.push_back(&d);
@@ -110,7 +167,18 @@ TEST(GroupedMatmulActivationInfershape, InferDataTypeSetsBf16)
     auto* ctx = holder.GetContext<gert::InferDataTypeContext>();
     ASSERT_NE(ctx, nullptr);
     EXPECT_EQ(impl->infer_datatype(ctx), ge::GRAPH_SUCCESS);
-    EXPECT_EQ(ctx->GetOutputDataType(0), ge::DT_BF16);
+    EXPECT_EQ(ctx->GetOutputDataType(0), expectedType);
+}
+
+TEST(GroupedMatmulActivationInfershape, InferDataTypeSetsBf16)
+{
+    CheckInferDataType(ge::DT_FLOAT4_E2M1, ge::DT_BF16);
+}
+
+TEST(GroupedMatmulActivationInfershape, NdInferDataTypeMatchesInput)
+{
+    CheckInferDataType(ge::DT_FLOAT16, ge::DT_FLOAT16);
+    CheckInferDataType(ge::DT_BF16, ge::DT_BF16);
 }
 
 } // namespace

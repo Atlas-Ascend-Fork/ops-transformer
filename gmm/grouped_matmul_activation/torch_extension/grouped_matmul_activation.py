@@ -29,7 +29,9 @@ WEIGHT_SCALE_RANK = 4
 PACKED_FP4_FACTOR = 2
 MX_GROUP_SIZE = 64
 MX_SCALE_PAIR = 2
-MX_ALIGNMENT = 128
+FEATURE_ALIGNMENT = 128
+ND_MAX_EXPERTS = 1024
+ND_MAX_DIM = 2**31 - 1
 WEIGHT_SCALE_N_DIM = 2
 WEIGHT_COLUMN_DIM = 2
 SCALE_PAIR_DIM = 3
@@ -84,7 +86,7 @@ class GroupedMatmulActivationOpBuilder(OpBuilder):
     def schema(self):
         return (
             "grouped_matmul_activation("
-            "Tensor x, Tensor x_scale, Tensor group_list, Tensor[] weight, Tensor[] weight_scale, "
+            "Tensor x, Tensor? x_scale, Tensor group_list, Tensor[] weight, Tensor[]? weight_scale, "
             "*, Tensor[]? bias=None, str activation_type='swiglu', "
             "int group_list_type=0, int[]? tuning_config=None, "
             "int swiglu_mode=2, float clamp_limit=7.0, float glu_alpha=1.702, float glu_bias=1.0, "
@@ -113,16 +115,12 @@ class GroupedMatmulActivationOpBuilder(OpBuilder):
             x_scale_dtype=None,
             weight_scale_dtype=None,
         ):
-            if len(weight) != 1 or len(weight_scale) != 1:
-                raise ValueError(
-                    "weight and weight_scale must each contain exactly one tensor."
-                )
+            if len(weight) != 1:
+                raise ValueError("weight must contain exactly one tensor.")
             if bias is not None:
                 _require_tensor_list(bias, "bias")
                 if len(bias) != 0:
-                    raise ValueError(
-                        "bias must be None or an empty TensorList for the current A4W4 path."
-                    )
+                    raise ValueError("bias must be None or an empty TensorList.")
             if activation_type != SWIGLU_ACT_TYPE:
                 raise ValueError("only activation_type='swiglu' is supported.")
             if group_list_type not in (0, 1):
@@ -147,6 +145,48 @@ class GroupedMatmulActivationOpBuilder(OpBuilder):
                 )
             if tuning_config is not None and len(tuning_config) != 0:
                 raise ValueError("tuning_config must be None or an empty list.")
+            if group_list.dtype != torch.int64 or group_list.dim() != 1:
+                raise ValueError("group_list must be a 1D torch.int64 tensor.")
+            if x.dtype in (torch.bfloat16, torch.float16):
+                if (x_scale is not None and x_scale.shape != (0,)) or weight_scale:
+                    raise ValueError("Non-quantized scales must be absent or empty.")
+                if any(
+                    v is not None
+                    for v in (x_dtype, weight_dtype, x_scale_dtype, weight_scale_dtype)
+                ):
+                    raise ValueError(
+                        "Non-quantized inputs use their native dtype without overrides."
+                    )
+                w = weight[0]
+                if (
+                    w.dtype != x.dtype
+                    or w.dim() != WEIGHT_RANK
+                    or x.dim() != MATRIX_RANK
+                ):
+                    raise ValueError(
+                        "ND x[M,K] and weight[0][E,K,N] must have the same dtype."
+                    )
+                e, k, n = w.shape
+                if (
+                    not 1 <= e <= ND_MAX_EXPERTS
+                    or e != group_list.numel()
+                    or not 1 <= x.shape[0] <= ND_MAX_DIM
+                    or k > ND_MAX_DIM
+                    or n > ND_MAX_DIM
+                    or x.shape[1] != k
+                ):
+                    raise ValueError(
+                        "Non-quantized x, weight and group_list shapes disagree."
+                    )
+                if min(k, n) <= 0 or k % FEATURE_ALIGNMENT or n % FEATURE_ALIGNMENT:
+                    raise ValueError(
+                        "Non-quantized requires positive K and N divisible by 128."
+                    )
+                return x.new_empty((x.shape[0], n // SWIGLU_SPLIT_FACTOR))
+            if x_scale is None or not weight_scale or len(weight_scale) != 1:
+                raise ValueError(
+                    "A4W4 requires x_scale and exactly one weight_scale tensor."
+                )
             if (
                 x.dim() != MATRIX_RANK
                 or weight[0].dim() != WEIGHT_RANK
@@ -167,15 +207,13 @@ class GroupedMatmulActivationOpBuilder(OpBuilder):
                 ),
             ):
                 _check_input_storage(tensor, dtype, expected, name)
-            if group_list.dtype != torch.int64 or group_list.dim() != 1:
-                raise ValueError("group_list must be a 1D torch.int64 tensor.")
             logical_k = x.shape[1] * PACKED_FP4_FACTOR
-            if logical_k <= 0 or logical_k % MX_ALIGNMENT != 0:
+            if logical_k <= 0 or logical_k % FEATURE_ALIGNMENT != 0:
                 raise ValueError(
                     "A4W4 requires logical K to be positive and divisible by 128."
                 )
             logical_n = weight_scale[0].shape[WEIGHT_SCALE_N_DIM]
-            if logical_n <= 0 or logical_n % MX_ALIGNMENT != 0:
+            if logical_n <= 0 or logical_n % FEATURE_ALIGNMENT != 0:
                 raise ValueError(
                     "A4W4 requires logical N to be positive and divisible by 128."
                 )
@@ -245,12 +283,19 @@ def _grouped_matmul_activation(
     x_scale_dtype=None,
     weight_scale_dtype=None,
 ):
+    # A typed empty Torch slot represents an omitted scale at the ACLNN boundary.
+    if (
+        x.dtype in (torch.bfloat16, torch.float16)
+        and x_scale is not None
+        and x_scale.shape == (0,)
+    ):
+        x_scale = None
     return _op_builder.load().grouped_matmul_activation(
         x,
         x_scale,
         group_list,
         weight,
-        weight_scale,
+        [] if weight_scale is None else weight_scale,
         bias,
         activation_type,
         group_list_type,
@@ -268,10 +313,10 @@ def _grouped_matmul_activation(
 
 def grouped_matmul_activation(
     x: torch.Tensor,
-    x_scale: torch.Tensor,
+    x_scale: Optional[torch.Tensor],
     group_list: torch.Tensor,
     weight: List[torch.Tensor],
-    weight_scale: List[torch.Tensor],
+    weight_scale: Optional[List[torch.Tensor]],
     *,
     bias: Optional[List[torch.Tensor]] = None,
     activation_type: str = SWIGLU_ACT_TYPE,
@@ -286,7 +331,7 @@ def grouped_matmul_activation(
     x_scale_dtype: Optional[Union[torch.dtype, int]] = None,
     weight_scale_dtype: Optional[Union[torch.dtype, int]] = None,
 ) -> torch.Tensor:
-    """A4W4 WeightNZ grouped matmul followed by SwiGLU, with direct BF16 output."""
+    """Grouped matmul and SwiGLU with matching FP16/BF16 ND tensors or MXFP4 WeightNZ and BF16 output."""
     bias_value = None if bias is None else _require_tensor_list(bias, "bias")
     x_dtype = _normalize_input_dtype(x_dtype, GE_DTYPE_FLOAT4_E2M1, "x_dtype")
     weight_dtype = _normalize_input_dtype(
@@ -303,7 +348,9 @@ def grouped_matmul_activation(
         x_scale,
         group_list,
         _require_tensor_list(weight, "weight"),
-        _require_tensor_list(weight_scale, "weight_scale"),
+        None
+        if weight_scale is None
+        else _require_tensor_list(weight_scale, "weight_scale"),
         bias=bias_value,
         activation_type=activation_type,
         group_list_type=group_list_type,

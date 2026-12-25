@@ -186,6 +186,17 @@ struct GMMNoQuantTilingData {
 #pragma pack(pop)
 
 #pragma pack(push, 8)
+struct GMMNoQuantSwigluTilingData {
+    uint32_t swigluMode = 0;
+    float clampLimit = 0;
+    float gluAlpha = 0;
+    float gluBias = 0;
+    // N is the full GMM width. SwiGLU consumes both halves at nL1 even when GMM halves baseN.
+    GMMNoQuantTilingData gmmTilingData;
+};
+#pragma pack(pop)
+
+#pragma pack(push, 8)
 struct GMMWeightQuantTilingData {
     GMMWeightQuantParam gmmWeightQuantParam;
     GMMArray gmmArray;

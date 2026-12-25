@@ -41,8 +41,8 @@ __aicore__ inline void GroupedMatMulKernel(GM_ADDR x, GM_ADDR weight, GM_ADDR bi
     constexpr bool enableRelu = (ActMode == GmmActMode::RELU);
     constexpr uint64_t fusedOpType = enableRelu ? Blaze::Gemm::OP_TYPE_RELU : Blaze::Gemm::OP_TYPE_EMPTY;
 
-    GET_TILING_DATA_MEMBER(GMMNoQuantTilingData, gmmNoQuantParam, gmmBaseParams, tiling);
-    GET_TILING_DATA_MEMBER(GMMNoQuantTilingData, mmTilingData, mmTilingData, tiling);
+    GET_TILING_DATA_MEMBER(GMMNoQuantTilingData, gmmNoQuantParam, gmm, tiling);
+    GET_TILING_DATA_MEMBER(GMMNoQuantTilingData, mmTilingData, mm, tiling);
 
     using AType = DTYPE_X;
     using BType = DTYPE_X;
@@ -73,67 +73,58 @@ __aicore__ inline void GroupedMatMulKernel(GM_ADDR x, GM_ADDR weight, GM_ADDR bi
     using GroupedMatmulKernel =
         Blaze::Gemm::Kernel::GemmUniversal<ProblemShape, BlockMmad, BlockEpilogue, BlockScheduler>;
     using Params = typename GroupedMatmulKernel::Params;
-    using GMMTiling = typename GroupedMatmulKernel::GMMTiling;
-    using BlockSchedulerParams = typename BlockScheduler::Params;
 
-    GMMTiling gmmParams{
-        static_cast<uint32_t>(gmmBaseParams.groupNum),      static_cast<int32_t>(gmmBaseParams.groupType),
-        static_cast<uint32_t>(gmmBaseParams.groupListType), static_cast<uint64_t>(gmmBaseParams.singleX),
-        static_cast<uint64_t>(gmmBaseParams.singleWeight),  static_cast<uint64_t>(gmmBaseParams.singleY),
-        static_cast<uint32_t>(gmmBaseParams.hasBias),       static_cast<uint32_t>(gmmBaseParams.weightNoL2Cache)};
     constexpr uint32_t nTailAlign =
         BlockMmad::WEIGHT_NZ_FORMAT ? static_cast<uint32_t>(asc::te::c0_element<BType>) : 1U;
-    // l0cdb判定全部在host侧：mL1/nL1为L1 tile；baseM/baseN为L0块（host使能l0cdb时baseN已减半），
-    // m分组/不分组场景由kernel层按组内真实m是否超baseM(mL1)分组使能
-    BlockSchedulerParams schedulerParams{static_cast<int32_t>(mmTilingData.mL1),
-                                         static_cast<int32_t>(mmTilingData.nL1),
-                                         static_cast<uint64_t>(gmmBaseParams.mTailCnt),
-                                         static_cast<uint64_t>(gmmBaseParams.nTailCnt),
-                                         1U, // mTailAlign
-                                         nTailAlign,
-                                         static_cast<int32_t>(gmmBaseParams.groupType),
-                                         static_cast<uint32_t>(gmmBaseParams.groupNum),
-                                         static_cast<int64_t>(mmTilingData.M),
-                                         gmmBaseParams.singleX == 1,
-                                         gmmBaseParams.singleWeight == 1,
-                                         gmmBaseParams.singleY == 1,
-                                         BlockMmad::TRANS_B,
-                                         BlockMmad::WEIGHT_NZ_FORMAT,
-                                         static_cast<uint32_t>(sizeof(BType)),
-                                         static_cast<uint32_t>(gmmBaseParams.groupListType)};
+    const ProblemShape problemShape{mm.M, mm.N, mm.Ka, 1};
+    const typename GroupedMatmulKernel::GMMTiling gmmParams{gmm.groupNum, gmm.groupType,      gmm.groupListType,
+                                                            gmm.singleX,  gmm.singleWeight,   gmm.singleY,
+                                                            gmm.hasBias,  gmm.weightNoL2Cache};
+    const BlockScheduler::Params schedulerParams{mm.mL1,
+                                                 mm.nL1,
+                                                 gmm.mTailCnt,
+                                                 gmm.nTailCnt,
+                                                 1U,
+                                                 nTailAlign,
+                                                 gmm.groupType,
+                                                 gmm.groupNum,
+                                                 mm.M,
+                                                 gmm.singleX == 1,
+                                                 gmm.singleWeight == 1,
+                                                 gmm.singleY == 1,
+                                                 BlockMmad::TRANS_B,
+                                                 BlockMmad::WEIGHT_NZ_FORMAT,
+                                                 sizeof(BType),
+                                                 gmm.groupListType};
 
-    typename BlockMmad::Params mmParams;
-    mmParams.aGmAddr = x;
-    mmParams.bGmAddr = weight;
-    mmParams.cGmAddr = y;
-    mmParams.biasGmAddr = gmmBaseParams.hasBias == 0 ? nullptr : bias;
-    mmParams.groupListGmAddr = groupList;
-    mmParams.workspaceGmAddr = nullptr;
-    mmParams.mL1 = static_cast<uint64_t>(mmTilingData.mL1);
-    mmParams.nL1 = static_cast<uint64_t>(mmTilingData.nL1);
-    mmParams.kL1 = static_cast<uint64_t>(mmTilingData.kL1);
-    mmParams.mL0 = static_cast<uint32_t>(mmTilingData.baseM);
-    mmParams.nL0 = static_cast<uint32_t>(mmTilingData.baseN);
-    mmParams.kL0 = static_cast<uint32_t>(mmTilingData.baseK);
-    mmParams.l1Stages = 2U;
-    mmParams.l0cStages = static_cast<uint16_t>(mmTilingData.dbL0C);
-    if constexpr (enableGelu) {
-        // Keep the current grouped GELU path on the single-L0C-stage configuration selected by tiling.
-        mmParams.l0cStages = 1U;
-        mmParams.nL0 = static_cast<uint32_t>(mmTilingData.nL1);
-        mmParams.oriK = static_cast<uint64_t>(mmTilingData.Ka);
-        mmParams.splitM = static_cast<uint64_t>(gmmBaseParams.splitM);
-        mmParams.ubDB = BlockEpilogue::UB_BUFFER_DEPTH;
-        mmParams.ubPitchGran = BlockEpilogue::ROW_PITCH_GRANULARITY;
-    } else {
-        mmParams.scaleGmAddr = nullptr;
-    }
-
-    ProblemShape problemShape{static_cast<int64_t>(mmTilingData.M), static_cast<int64_t>(mmTilingData.N),
-                              static_cast<int64_t>(mmTilingData.Ka), static_cast<int64_t>(1)};
-    Params params{problemShape, mmParams, {}, schedulerParams, gmmParams};
+    const auto biasAddr = gmm.hasBias == 0 ? nullptr : bias;
+    const auto mL1 = static_cast<uint64_t>(mm.mL1);
+    const auto nL1 = static_cast<uint64_t>(mm.nL1);
+    const auto kL1 = static_cast<uint64_t>(mm.kL1);
+    const auto baseM = static_cast<uint32_t>(mm.baseM);
+    const auto baseK = static_cast<uint32_t>(mm.baseK);
     GroupedMatmulKernel kernel;
-    kernel(params);
+    if constexpr (enableGelu) {
+        // GELU sends the full L1 width to Fixpipe using a single L0C stage.
+        const Params params{problemShape,
+                            {x, weight, y, biasAddr, groupList, nullptr, static_cast<uint64_t>(mm.Ka), mL1, nL1, kL1,
+                             baseM, static_cast<uint32_t>(mm.nL1), baseK, 2U, 1U, gmm.splitM,
+                             BlockEpilogue::UB_BUFFER_DEPTH, 0U, BlockEpilogue::ROW_PITCH_GRANULARITY}, // mmParams
+                            {},
+                            schedulerParams,
+                            gmmParams};
+        kernel(params);
+    } else {
+        // Basic GMM uses the host-selected L0 width and buffering depth.
+        const Params params{
+            problemShape,
+            {x, weight, y, biasAddr, groupList, nullptr, mL1, nL1, kL1, baseM, static_cast<uint32_t>(mm.baseN), baseK,
+             2U, static_cast<uint16_t>(mm.dbL0C), nullptr}, // mmParams
+            {},
+            schedulerParams,
+            gmmParams};
+        kernel(params);
+    }
 }
 
 } // namespace GROUPED_MATMUL

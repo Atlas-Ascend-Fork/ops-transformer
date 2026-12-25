@@ -15,14 +15,14 @@ English | [简体中文](./README.md)
 
 ## Function Description
 
-- Operator function: fuses matrix multiplication grouped along the M axis (Grouped Matrix Multiplication, GMM) and Swish-Gated Linear Unit (SwiGLU) activation for the expert forward computation of a Mixture of Experts (MoE) network. The input and weight use MXFP4 E2M1, the weight is in FRACTAL_NZ format, the output is BFLOAT16, and output quantization is not performed.
-- Computation formula: apply the corresponding E8M0 scale factors to the input and weight of each expert, and then perform matrix multiplication.
+- This operator fuses grouped matrix multiplication (GMM) along the M axis with Swish-Gated Linear Unit (SwiGLU) activation for the expert forward pass in a Mixture of Experts (MoE) network. The non-quantized ND path supports FP16 and BF16 and returns the same data type as the input. The MXFP4 E2M1 WeightNZ path returns BF16.
+- For non-quantized ND inputs, each expert computes $C_i=X_i W_i$ directly. For MXFP4 inputs, the operator applies E8M0 scale factors to the input and weight before matrix multiplication.
 
   $$
   C_i = \operatorname{DequantMX}(X_i,S_i^X) \times \operatorname{DequantMX}(W_i,S_i^W)
   $$
 
-  Each E8M0 scale factor applies to 32 consecutive elements along the K axis. When `swiglu_mode=2`, the matmul result is split into front and back halves along the N axis. The front half is the activation branch, and the back half is the linear branch:
+  Each E8M0 scale factor applies to 32 consecutive elements along the K axis. With `swiglu_mode=2`, both paths split the matrix multiplication result into two halves along the N axis. The first half feeds the activation branch and the second half feeds the linear branch.
 
   $$
   u_i = \min(C_i[..., :N/2], clamp\_limit)
@@ -33,15 +33,17 @@ English | [简体中文](./README.md)
   $$
 
   $$
-  y_i = \operatorname{Cast}_{BF16}\left(\frac{u_i}{1+\exp(-glu\_alpha\times u_i)}\times v_i\right)
+  y_i = \operatorname{Cast}_{T}\left(\frac{u_i}{1+\exp(-glu\_alpha\times u_i)}\times v_i\right)
   $$
 
-  `M` is the total number of input tokens, `K` is the input feature dimension, `N` is the matmul output dimension, `E` is the number of experts, and `i` is the expert index.
+  `M` is the total number of input tokens, `K` is the input feature dimension, `N` is the matmul output dimension, `E` is the number of experts, and `i` is the expert index. Matrix multiplication and SwiGLU use FP32 intermediate results. The output type $T$ matches the data type of `x` for non-quantized ND inputs and is BF16 for MXFP4 inputs.
 
 ## Parameter Description
 
-The following table uses the parameter names and order defined by the operator. For the parameter mappings of ACLNN and PyTorch, see the corresponding API documents.
-The transposed shapes of weight and weight_scale in the table are the shapes passed to the operator IR after channel normalization, not the view shapes passed in directly by ACLNN callers. For the difference between the two, see [ACLNN Constraints](docs/aclnnGroupedMatmulActivationWeightNz.md#约束说明).
+The non-quantized ND path takes `x[M,K]` and a single-element `weight` list containing a tensor with logical shape `[E,K,N]`. It returns `y[M,N/2]`. All three tensors must use ND format and share the same data type, either FP16 or BF16. This path uses no scale factors or matrix multiplication bias. It accepts both a contiguous weight and a view obtained by transposing the last two axes of a contiguous `[E,N,K]` tensor. See [Non-quantized ND constraints](docs/aclnnGroupedMatmulActivation_en.md#constraints).
+
+The following table describes the MXFP4 WeightNZ path using the parameter names and order defined by the operator. For ACLNN and PyTorch parameter mappings, see the respective API documents.
+The transposed shapes of `weight` and `weight_scale` in the table describe the tensors passed to the operator IR after normalization. For details on how they differ from the views supplied by ACLNN callers, see [ACLNN constraints](docs/aclnnGroupedMatmulActivationWeightNz_en.md#constraints).
 
 | Parameter | Input/Output/Attribute | Description | Data Type | Data Format |
 | :--- | :---: | :--- | :--- | :---: |
@@ -65,16 +67,19 @@ The transposed shapes of weight and weight_scale in the table are the shapes pas
 
 ## Constraints
 
-- Grouping is performed only along the M axis. M must be greater than 0. K and N must be positive numbers that satisfy 128 alignment. The number of experts E ranges from `[1,1024]`.
-- `weight` and `weight_scale` pass the data of all E experts through one tensor respectively. The data cannot be split into multiple TensorList elements by expert.
-- When `group_list_type=0`, the grouping list must be non-negative and monotonically non-decreasing, and the last value must not be greater than M. When `group_list_type=1`, the number of tokens in each group must be non-negative, and the total must not exceed M.
-- The PyTorch API uses `activation_type` and does not expose `dequant_mode`, `dequant_dtype`, or `transpose_weight`. For constraints on the CPU grouping list and input storage, see [PyTorch API document](docs/torchapi_grouped_matmul_activation.md).
+- Grouping is supported only along the M axis. `M` must be positive. `K` and `N` must be positive multiples of 128. The number of experts `E` must be in the range `[1,1024]`.
+- For non-quantized ND inputs, `M`, `K`, and `N` must each be at most `2147483647`. The weight element count `E × K × N` must fit in a signed 64-bit integer.
+- For MXFP4 inputs, each of the `weight` and `weight_scale` lists must contain a single tensor holding the data for all `E` experts.
+- When `group_list_type=0`, the cumulative end positions must be non-negative and non-decreasing, and the last position must not exceed `M`. When `group_list_type=1`, the token counts must be non-negative and their sum must not exceed `M`. Empty groups are allowed.
+- For non-quantized ND inputs, let `S` be the number of rows covered by the groups. The operator accepts `0 ≤ S ≤ M` and allocates all `M` output rows. Only `y[:S]` is valid. For MXFP4 inputs, a CPU `group_list` passed through the PyTorch API must cover all `M` rows.
+- The PyTorch API uses `activation_type` and does not expose `dequant_mode`, `dequant_dtype`, or `transpose_weight`. For constraints on the CPU grouping list and input storage, see the [PyTorch API documentation](docs/torchapi_grouped_matmul_activation_en.md).
 
 ## Invocation
 
 | Invocation Method | Invocation Sample | Description |
 | :--- | :--- | :--- |
-| aclnn API | [Runnable Example](examples/arch35/test_aclnn_grouped_matmul_activation_weight_nz.cpp) | Invoked through the two-stage APIs of [aclnnGroupedMatmulActivationWeightNz](docs/aclnnGroupedMatmulActivationWeightNz.md). See [Build and Run](examples/README_en.md). |
-| PyTorch API | [Invocation Example](docs/torchapi_grouped_matmul_activation.md#调用示例) | Invoked through the [grouped_matmul_activation](docs/torchapi_grouped_matmul_activation.md) API. |
+| aclnn API (FP16/BF16 ND) | [Invocation Example](docs/aclnnGroupedMatmulActivation_en.md#examples) | [aclnnGroupedMatmulActivation](docs/aclnnGroupedMatmulActivation_en.md) |
+| aclnn API (MXFP4) | [Runnable Example](examples/arch35/test_aclnn_grouped_matmul_activation_weight_nz.cpp) | Use the two-stage [aclnnGroupedMatmulActivationWeightNz](docs/aclnnGroupedMatmulActivationWeightNz_en.md) API. See [Build and Run](examples/README_en.md). |
+| PyTorch API | [Invocation Example](docs/torchapi_grouped_matmul_activation_en.md#examples) | Use the [grouped_matmul_activation](docs/torchapi_grouped_matmul_activation_en.md) API. |
 
-For the method of building the operator package, see [Build from Source](../../docs/zh/install/quick_install.md).
+To build the operator package, see [Build from Source](../../docs/en/install/quick_install.md).

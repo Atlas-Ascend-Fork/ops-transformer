@@ -11,4 +11,7 @@ from pathlib import Path
 from runpy import run_path
 
 AclnnSpec = run_path(str(Path(__file__).with_name("gmma_reference.py")))["AclnnSpec"]
-__spec__ = {"aclnnGroupedMatmulActivationWeightNz": "AclnnSpec"}
+__spec__ = {
+    "aclnnGroupedMatmulActivation": "AclnnSpec",
+    "aclnnGroupedMatmulActivationWeightNz": "AclnnSpec",
+}

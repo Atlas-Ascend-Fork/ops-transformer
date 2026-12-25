@@ -25,9 +25,9 @@
 
 ## Function
 
-Fuses grouped matrix multiplication (GMM) and Swish-gated linear unit (SwiGLU) activation for expert forward computation in mixture-of-experts networks, and directly outputs BF16 results.
+Fuses grouped matrix multiplication (GMM) and Swish-gated linear unit (SwiGLU) activation for expert forward computation in mixture-of-experts networks.
 
-Performs matrix multiplication for each expert specified by `group_list`. Each float8_e8m0 scaling factor in `x_scale` and `weight_scale` applies to 32 consecutive elements on the K axis. The view shape of the matrix multiplication result `C` is `(M,N)`.
+The operator multiplies the matrices for each expert specified by `group_list`. FP16 and BF16 ND inputs enter the matrix multiplication directly. For MXFP4 inputs each float8_e8m0 scale applies to 32 consecutive elements along K. Both paths produce a matrix product `C` of shape `(M,N)`.
 
 `swiglu_mode=2` indicates splitting in half (front and back) along the N axis: the front half serves as the activation branch, which is clipped at the upper limit first and then activated; the back half serves as the linear branch, which is symmetrically clipped and then has bias added. The formula is:
 
@@ -40,10 +40,10 @@ v = \operatorname{clip}(C[..., N/2:],-clamp\_limit,clamp\_limit)+glu\_bias
 $$
 
 $$
-y = \operatorname{Cast}_{BF16}\left(\frac{u}{1+\exp(-glu\_alpha\times u)}\times v\right)
+y = \operatorname{Cast}_{T}\left(\frac{u}{1+\exp(-glu\_alpha\times u)}\times v\right)
 $$
 
-`M` is the total number of input tokens, `K` is the input feature dimension, `N` is the matrix multiplication output dimension, and `E` is the number of experts. Matrix multiplication and SwiGLU use FP32 intermediate results, which are finally converted to BF16 without producing an output scale.
+`M` is the total number of input tokens, `K` is the input feature dimension, `N` is the matrix multiplication output dimension, and `E` is the number of experts. Matrix multiplication and SwiGLU use FP32 intermediate results. The output type $T$ matches `x` for non-quantized ND inputs and is BF16 for MXFP4 inputs. Neither path produces an output scale.
 
 ## Prototype
 
@@ -72,6 +72,10 @@ cann_ops_transformer.grouped_matmul_activation(
 
 ## Parameters
 
+For **FP16 or BF16 ND inputs**, call `grouped_matmul_activation(x, None, group_list, [w], None)`. The ND tensors `x[M,K]`, `w[E,K,N]` and `y[M,N/2]` must all have the same dtype, either `torch.float16` or `torch.bfloat16`. To use a transposed weight, apply `transpose(1, 2)` to contiguous `[E,N,K]` storage so that the logical shape passed to the operator is still `[E,K,N]`. A tensor of shape `(0,)` also represents an absent `x_scale`, and an empty list is accepted for `weight_scale`. Leave all four dtype overrides at their default value of `None`.
+
+The input storage types, shapes and scales in the following table apply to **MXFP4 WeightNZ**. The grouping and SwiGLU parameters apply to both paths.
+
 | Parameter | Type | Required/Optional | Description | Data Type | Dimension (Shape) |
 | --- | --- | --- | --- | --- | --- |
 | x | Tensor | Required | Activation matrix. View shape is `(M,K)`, ND format. Empty tensors are not supported. | torch_npu.float4_e2m1fn_x2 (can be carried by torch.int8 or torch.uint8) | `(M,K/2)` |
@@ -94,7 +98,7 @@ cann_ops_transformer.grouped_matmul_activation(
 
 ### Tensor Data Type, Shape, and Format
 
-The following table lists both the view shape and the storage shape. Each byte carries two float4_e2m1 elements or one float8_e8m0 element.
+The following table lists the view and storage shapes for MXFP4 WeightNZ. Each byte carries two float4_e2m1 elements or one float8_e8m0 element.
 
 | Parameter | Logical Data Type | View Shape | Storage Shape | Data Format |
 | --- | --- | --- | --- | --- |
@@ -109,28 +113,51 @@ The following table lists both the view shape and the storage shape. Each byte c
 
 | Parameter | Type | Required/Optional | Description | Data Type | Dimension (Shape) |
 | --- | --- | --- | --- | --- | --- |
-| y | Tensor | Required | SwiGLU computation result. ND format. | torch.bfloat16 | `(M,N/2)` |
+| y | Tensor | Required | SwiGLU result in ND format. | Same as `x` for ND inputs (`torch.float16` or `torch.bfloat16`). MXFP4 returns `torch.bfloat16`. | `(M,N/2)` |
 
 ## Constraints
 
 - Currently only the single operator mode is supported.
 - M must be greater than 0. K and N must be positive numbers and 128-aligned.
+- For non-quantized ND inputs, `M`, `K` and `N` must each be at most `2147483647`. The weight element count `E × K × N` must fit in a signed 64-bit integer.
 - The logical K of x and weight must be consistent.
-- The number of experts E ranges from `[1,1024]`. When `group_list_type=0`, the group list must be non-negative and monotonically non-decreasing, and the last value must not exceed M. When `group_list_type=1`, the token count of each group must be non-negative and the sum must not exceed M. A token count of 0 is allowed for an expert.
-- The construction methods of weight and weightScale are as follows:
+- The number of experts E ranges from `[1,1024]`. When `group_list_type=0`, the group list must be non-negative and monotonically non-decreasing, and the last value must not exceed M. When `group_list_type=1`, the token count of each group must be non-negative and the sum must not exceed M. An expert may have zero tokens.
+- For non-quantized ND inputs, let `S` be the final cumulative end position (type 0) or the sum of token counts (type 1). The operator accepts `0 ≤ S ≤ M` and allocates all `M` rows. Only `y[:S]` is valid. Do not use the remaining rows.
+- For MXFP4 inputs, a CPU `group_list` must cover all `M` rows.
+- For MXFP4, transpose both `weight` and `weight_scale` together or leave both untransposed. The table shows how to construct each layout.
 
 | Use Case | Weight Construction Method | weight_scale Construction Method |
 | --- | --- | --- |
 | Non-transpose | First construct the packed weight tensor as `(E,K,N/2)`, then convert it to FRACTAL_NZ. | Construct as `(E,K/64,N,2)`. |
 | Transpose | First construct the packed weight tensor as `(E,N,K/2)` and convert it to FRACTAL_NZ, then use `transpose(1,2)` to obtain the passed view. | First construct as `(E,N,K/64,2)`, then use `permute(0,2,1,3)` to obtain the matching view. |
 
-- Inputs with inconsistent transpose states of weight and weightScale are not supported.
-
 ## Deterministic Computation
 
 Defaults to a deterministic implementation.
 
 ## Examples
+
+### Non-quantized ND
+
+This example uses FP16 and covers three of the four rows. Set `dtype = torch.bfloat16` to run the BF16 path.
+
+```python
+import torch
+import torch_npu
+import cann_ops_transformer
+
+dtype = torch.float16
+x = torch.ones((4, 128), dtype=dtype, device="npu")
+w = torch.ones((3, 128, 384), dtype=dtype, device="npu")
+group_list = torch.tensor([1, 0, 2], dtype=torch.int64)
+y = cann_ops_transformer.grouped_matmul_activation(
+    x, None, group_list, [w], None, group_list_type=1
+)
+assert y.shape == (4, 192) and y.dtype == dtype
+print(y[:3])
+```
+
+### MXFP4 WeightNZ
 
 The following is a single operator call example with non-transpose weights. The input is random float4_e2m1 encoding.
 

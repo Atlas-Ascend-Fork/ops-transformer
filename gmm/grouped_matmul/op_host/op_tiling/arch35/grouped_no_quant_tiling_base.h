@@ -70,11 +70,12 @@ protected:
     bool CheckMKN(const gert::TilingContext* context) const;
 
     // ---- 公共切分算法 ----
-    void FormulateBasicBlock(const GMMCompileInfo* compileInfoPtr, uint32_t remainCoreNum);
+    void FormulateBasicBlock(const GMMCompileInfo* compileInfoPtr, uint32_t remainCoreNum, uint64_t nAlignment);
     void CalcTailBasicBlock(const GMMCompileInfo* compileInfoPtr);
     void CalAswtL1Tiling(const GMMCompileInfo* compileInfoPtr);
     // split-K 公共主流程：按组均分核数切 basic block；单组时追加 tail 块与 L1 depth 调整
-    bool CalSplitKBasicBlockTiling(const gert::TilingContext* context, const GMMCompileInfo* compileInfoPtr);
+    bool CalSplitKBasicBlockTiling(const gert::TilingContext* context, const GMMCompileInfo* compileInfoPtr,
+                                   uint64_t nAlignment = BASIC_BLOCK_SIZE_16);
     // weight 双页表准入（host 条件与 m分组一致）：输入输出总量超 L2 且 weight 内圈 128B 对齐才保留
     // weightNoL2Cache_；适用 split M s-s-s/s-m-s 与 split K s-s-s（GMM/GMM_ADD 共用）
     void SetDisableL2Cache(const gert::TilingContext* context, const GMMCompileInfo* compileInfoPtr);

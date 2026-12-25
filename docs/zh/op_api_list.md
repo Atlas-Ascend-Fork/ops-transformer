@@ -106,6 +106,7 @@
 |[aclnnGroupedMatmulV5](../../gmm/grouped_matmul/docs/aclnnGroupedMatmulV5.md)|实现分组矩阵乘计算，每组矩阵乘的维度大小可以不同。|默认确定性实现|默认确定性实现|默认确定性实现|-|
 |[aclnnGroupedMatmulAdd](../../gmm/grouped_matmul_add/docs/aclnnGroupedMatmulAdd.md)|实现分组矩阵乘计算，每组矩阵乘的维度大小可以不同。|默认确定性实现|默认确定性实现|默认确定性实现|-|
 |[aclnnGroupedMatmulAddV2](../../gmm/grouped_matmul_add/docs/aclnnGroupedMatmulAddV2.md)|实现分组矩阵乘计算后原地累加，每组矩阵乘的维度大小可以不同。|默认确定性实现|默认确定性实现|默认确定性实现|-|
+|[aclnnGroupedMatmulActivation](../../gmm/grouped_matmul_activation/docs/aclnnGroupedMatmulActivation.md)|融合非量化分组矩阵乘与SwiGLU激活，支持ND格式的FP16和BF16输入，输出与输入数据类型一致。|-|-|默认确定性实现|-|
 |[aclnnGroupedMatmulActivationWeightNz](../../gmm/grouped_matmul_activation/docs/aclnnGroupedMatmulActivationWeightNz.md)|融合A4W4 WeightNZ分组矩阵乘与前后分半SwiGLU，直接输出BFLOAT16结果。|-|-|默认确定性实现|-|
 |[aclnnGroupedMatmulActivationQuantWeightNz](../../gmm/grouped_matmul_activation_quant/docs/aclnnGroupedMatmulActivationQuantWeightNz.md)|融合GMM、激活函数和量化算子，完成分组矩阵乘、激活和量化计算，输出量化结果及量化因子。|-|-|默认确定性实现|-|
 |[aclnnGroupedMatMulAlltoAllv](../../mc2/grouped_mat_mul_allto_allv/docs/aclnnGroupedMatMulAlltoAllv.md)|完成路由专家GroupedMatMul、Unpermute、AlltoAllv融合并实现与共享专家MatMul并行融合。|-|默认确定性实现|默认确定性实现|-|

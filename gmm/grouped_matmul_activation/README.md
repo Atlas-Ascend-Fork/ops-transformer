@@ -13,8 +13,8 @@
 
 ## 功能说明
 
-- 算子功能：融合按M轴分组的矩阵乘（Grouped Matrix Multiplication，GMM）和Swish门控线性单元（Swish-Gated Linear Unit，SwiGLU）激活，用于混合专家（Mixture of Experts，MoE）网络的专家前向计算。输入和权重采用MXFP4 E2M1，权重为FRACTAL_NZ格式，输出为BFLOAT16，不进行输出量化。
-- 计算公式：对每个专家的输入和权重应用对应的E8M0缩放因子，再执行矩阵乘。
+- 算子功能：融合按M轴分组的矩阵乘（Grouped Matrix Multiplication，GMM）和Swish门控线性单元（Swish-Gated Linear Unit，SwiGLU）激活，用于混合专家（Mixture of Experts，MoE）网络的专家前向计算。非量化ND路径支持FP16和BF16，输出与输入同类型。MXFP4 E2M1 WeightNZ路径输出BF16。
+- 计算公式：非量化ND路径直接计算$C_i=X_i W_i$。MXFP4路径先应用E8M0缩放因子，再执行矩阵乘。
 
   $$
   C_i = \operatorname{DequantMX}(X_i,S_i^X) \times \operatorname{DequantMX}(W_i,S_i^W)
@@ -31,14 +31,16 @@
   $$
 
   $$
-  y_i = \operatorname{Cast}_{BF16}\left(\frac{u_i}{1+\exp(-glu\_alpha\times u_i)}\times v_i\right)
+  y_i = \operatorname{Cast}_{T}\left(\frac{u_i}{1+\exp(-glu\_alpha\times u_i)}\times v_i\right)
   $$
 
-  `M`为输入token总数，`K`为输入特征维度，`N`为矩阵乘输出维度，`E`为专家个数，`i`为专家索引。
+  `M`为输入token总数，`K`为输入特征维度，`N`为矩阵乘输出维度，`E`为专家个数，`i`为专家索引。矩阵乘和SwiGLU的中间结果采用FP32。输出类型$T$在非量化ND路径与`x`相同，在MXFP4路径为BF16。
 
 ## 参数说明
 
-下表使用算子定义的参数名和顺序。ACLNN和PyTorch的参数映射分别参见对应接口文档。
+非量化ND路径接收`x[M,K]`和单元素列表`weight`中的逻辑权重`[E,K,N]`，输出`y[M,N/2]`。三者均为ND格式，数据类型须同为FP16或同为BF16。该路径不使用缩放因子和矩阵乘偏置，支持普通权重和交换后两轴的转置视图。见[非量化ND接口约束](docs/aclnnGroupedMatmulActivation.md#约束说明)。
+
+下表说明MXFP4 WeightNZ路径，使用算子定义的参数名和顺序。ACLNN和PyTorch的参数映射分别参见对应接口文档。
 表中weight和weight_scale的转置shape是通路归一化后传给算子IR的shape，不是ACLNN调用方直接传入的视图shape；两者的区别见[ACLNN约束说明](docs/aclnnGroupedMatmulActivationWeightNz.md#约束说明)。
 
 | 参数名 | 输入/输出/属性 | 描述 | 数据类型 | 数据格式 |
@@ -64,15 +66,18 @@
 ## 约束说明
 
 - 仅沿M轴分组。M须大于0，K、N须为正数且满足128对齐，专家数E的取值范围为`[1,1024]`。
-- `weight`和`weight_scale`分别通过一个Tensor传入全部E个专家的数据，不能按专家拆成多个TensorList元素。
-- `group_list_type=0`时，分组列表须非负、单调非递减，最后一个值不大于M；`group_list_type=1`时，各组token数须非负且总和不超过M。
+- 非量化ND路径要求`M`、`K`、`N`均不超过`2147483647`，权重元素数`E × K × N`须能用有符号64位整数表示。
+- MXFP4路径的`weight`和`weight_scale`分别通过一个Tensor传入全部E个专家的数据，不能按专家拆成多个TensorList元素。
+- `group_list_type=0`时，分组列表须非负、单调非递减，最后一个值不大于M；`group_list_type=1`时，各组token数须非负且总和不超过M。允许空组。
+- 非量化ND路径中，设分组覆盖的行数为`S`，允许`0 ≤ S ≤ M`。输出按完整的`M`行分配，仅`y[:S]`有效。MXFP4路径通过PyTorch接口传入CPU分组列表时，须覆盖全部`M`行。
 - PyTorch接口使用`activation_type`，不暴露`dequant_mode`、`dequant_dtype`和`transpose_weight`。CPU分组列表及输入存储的约束以[PyTorch接口文档](docs/torchapi_grouped_matmul_activation.md)为准。
 
 ## 调用说明
 
 | 调用方式 | 调用样例 | 说明 |
 | :--- | :--- | :--- |
-| aclnn API | [可运行示例](examples/arch35/test_aclnn_grouped_matmul_activation_weight_nz.cpp) | 通过[aclnnGroupedMatmulActivationWeightNz](docs/aclnnGroupedMatmulActivationWeightNz.md)两段式接口调用；[编译运行说明](examples/README.md)。 |
+| aclnn API（FP16/BF16 ND） | [调用示例](docs/aclnnGroupedMatmulActivation.md#调用示例) | [aclnnGroupedMatmulActivation](docs/aclnnGroupedMatmulActivation.md) |
+| aclnn API（MXFP4） | [可运行示例](examples/arch35/test_aclnn_grouped_matmul_activation_weight_nz.cpp) | 通过[aclnnGroupedMatmulActivationWeightNz](docs/aclnnGroupedMatmulActivationWeightNz.md)两段式接口调用；[编译运行说明](examples/README.md)。 |
 | PyTorch API | [调用示例](docs/torchapi_grouped_matmul_activation.md#调用示例) | 通过[grouped_matmul_activation](docs/torchapi_grouped_matmul_activation.md)接口调用。 |
 
 构建算子包的方法参见[源码构建](../../docs/zh/install/quick_install.md)。

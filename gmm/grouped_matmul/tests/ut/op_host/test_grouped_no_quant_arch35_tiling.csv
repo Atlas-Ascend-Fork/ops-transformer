@@ -6,6 +6,7 @@ Ascend950,nosplit_mmm_weightNZ,true,nosplit_mmm_weightNZ,,256,1024,512,2,false,f
 Ascend950,split_m_sss_weightNZ,true,split_m_sss_weightNZ,,256,1024,512,2,false,false,0,3,NZ,FLOAT16,FLOAT16,FLOAT,FLOAT16,false,true,32,0,2 32 1 1 1 0 0 0 1 1 0 0 1 0 256 512 1024 256 256 256 256 256 64 4 4 1,,
 Ascend950,baseM_limit,true,baseM_limit,,1024,64,256,2,false,false,0,3,ND,FLOAT16,FLOAT16,FLOAT,FLOAT16,false,true,32,0,2 32 1 1 1 0 0 0 1 1 0 0 1 0 1024 256 64 256 256 256 256 256 64 4 4 1,,
 Ascend950,core_sufficient,true,core_sufficient,,32,1024,32,4,false,false,0,3,ND,FLOAT16,FLOAT16,FLOAT,FLOAT16,false,true,32,0,4 32 1 1 1 0 0 0 1 1 0 0 1 0 32 32 1024 256 256 256 256 256 64 4 4 1,,
+Ascend950,bf16_split_m_l0c_db,true,bf16_split_m_l0c_db,,23207,2048,1024,64,false,false,0,3,ND,BF16,BF16,FLOAT,BF16,false,true,32,0,64 32 1 1 1 0 0 0 1 1 1 0 1 0 23207 1024 2048 256 256 256 256 128 64 4 4 1,,
 Ascend950,l1_depth_adjust,true,l1_depth_adjust,,512,1024,512,2,false,false,0,3,ND,FLOAT16,FLOAT16,FLOAT,FLOAT16,false,true,32,0,2 32 1 1 1 0 0 0 1 1 0 0 1 0 512 512 1024 256 256 256 256 128 64 4 4 1,,
 Ascend950,stepKa_less_stepKb,true,stepKa_less_stepKb,,512,1024,128,2,false,false,0,3,ND,FLOAT16,FLOAT16,FLOAT,FLOAT16,false,true,32,0,2 32 1 1 1 0 0 0 1 1 0 0 1 0 512 128 1024 256 256 256 256 256 64 4 4 1,,
 Ascend950,tail_block_calc,true,tail_block_calc,,256,1024,512,4,false,false,0,3,ND,FLOAT16,FLOAT16,FLOAT,FLOAT16,false,true,32,0,4 32 1 1 1 0 0 0 1 1 0 0 1 0 256 512 1024 256 256 256 256 256 64 4 4 1,,
