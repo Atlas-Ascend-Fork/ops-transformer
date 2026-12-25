@@ -595,6 +595,9 @@ def cpu_qfa_mxfp8(
     layout_kv: str = "BSND",
     layout_out: str = "BSND",
     return_softmax_lse: bool = False,
+    dropout_p: float = 0.0,
+    seed: torch.Tensor = None,
+    offset: torch.Tensor = None,
     **kwargs,
 ):
     # —— op-schema 直调: 额外适配参数经 kwargs 传入 ——
@@ -1052,6 +1055,9 @@ def cpu_qfa_gqa_fp8(
     layout_kv: str = "BSND",
     layout_out: str = "BSND",
     return_softmax_lse: bool = False,
+    dropout_p: float = 0.0,
+    seed: torch.Tensor = None,
+    offset: torch.Tensor = None,
     **kwargs,
 ):
     # —— op-schema 直调: 额外适配参数经 kwargs 传入 ——
@@ -1684,6 +1690,9 @@ def qfa_sectioned_reference(
     layout_kv="BSND",
     layout_out="BSND",
     return_softmax_lse=False,
+    dropout_p=0.0,
+    seed=None,
+    offset=None,
     **kwargs,
 ):
     """XPU 三方参考入口: 按 quant_mode 走固定分段量化 golden.
@@ -1707,6 +1716,9 @@ def qfa_sectioned_reference(
             "layout_kv": layout_kv,
             "layout_out": layout_out,
             "return_softmax_lse": return_softmax_lse,
+            "dropout_p": dropout_p,
+            "seed": seed,
+            "offset": offset,
             "_reference": "sectioned",
         }
     )
@@ -1893,6 +1905,9 @@ def cpu_qfa_hifp4(
     layout_kv: str = "BSND",
     layout_out: str = "BSND",
     return_softmax_lse: bool = False,
+    dropout_p: float = 0.0,
+    seed: torch.Tensor = None,
+    offset: torch.Tensor = None,
     **kwargs,
 ):
     """HiFP4 CPU golden 插件 (quant_mode=10)。
@@ -2135,6 +2150,9 @@ def cpu_qfa_hifp4_decode(
     layout_kv: str = "BSND",
     layout_out: str = "BSND",
     return_softmax_lse: bool = False,
+    dropout_p: float = 0.0,
+    seed: torch.Tensor = None,
+    offset: torch.Tensor = None,
     **kwargs,
 ):
     """HiFP4 decode CPU golden 插件 (quant_mode=10 + layout_q_descale=N2TGD)。

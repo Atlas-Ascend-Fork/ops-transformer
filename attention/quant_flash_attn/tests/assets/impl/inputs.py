@@ -272,6 +272,9 @@ def generate_qfa_mxfp8_inputs(
     layout_kv: str = "BSND",
     layout_out: str = "BSND",
     return_softmax_lse: bool = False,
+    dropout_p: float = 0.0,
+    seed: torch.Tensor = None,
+    offset: torch.Tensor = None,
     **kwargs,
 ):
     # —— op-schema 直调: 额外适配参数与真实值 sidecar 经 kwargs 传入 ——
@@ -932,6 +935,9 @@ def generate_qfa_gqa_fp8_inputs(
     layout_kv: str = "BSND",
     layout_out: str = "BSND",
     return_softmax_lse: bool = False,
+    dropout_p: float = 0.0,
+    seed: torch.Tensor = None,
+    offset: torch.Tensor = None,
     **kwargs,
 ):
     # —— op-schema 直调: 额外适配参数与真实值 sidecar 经 kwargs 传入 ——
@@ -1698,6 +1704,9 @@ def generate_qfa_hifp4_inputs(
     layout_kv: str = "BSND",
     layout_out: str = "BSND",
     return_softmax_lse: bool = False,
+    dropout_p: float = 0.0,
+    seed: torch.Tensor = None,
+    offset: torch.Tensor = None,
     **kwargs,
 ):
     """HiFP4 输入生成插件 (quant_mode=10)。
@@ -1913,6 +1922,9 @@ def generate_qfa_hifp4_decode_inputs(
     layout_kv: str = "BSND",
     layout_out: str = "BSND",
     return_softmax_lse: bool = False,
+    dropout_p: float = 0.0,
+    seed: torch.Tensor = None,
+    offset: torch.Tensor = None,
     **kwargs,
 ):
     """HiFP4 decode 输入生成插件 (quant_mode=10, layout_q=TND, N2TGD descale)。

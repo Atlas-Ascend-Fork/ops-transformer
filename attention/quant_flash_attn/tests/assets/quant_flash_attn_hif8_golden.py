@@ -138,7 +138,7 @@ def hif8_cast_p(p_tensor):
         enc = torch.where(
             enc != enc_dn, enc_dn, torch.where(enc != enc_up, enc_up, enc)
         )
-    return hif8_codec.trans_hif8uint8_tensor_to_float(enc, over_mode=True)
+    return hif8_codec.trans_hifuint8_tensor_to_float(enc, over_mode=True)
 
 
 def _as_fp32_scale(value):

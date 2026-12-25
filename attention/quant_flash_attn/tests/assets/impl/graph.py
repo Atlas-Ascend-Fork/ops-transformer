@@ -117,6 +117,9 @@ class QuantFlashAttnAclGraph(torch.nn.Module):
         N_q: int = None,
         N_kv: int = None,
         D: int = None,
+        dropout_p: float = 0.0,
+        seed: torch.Tensor = None,
+        offset: torch.Tensor = None,
         **kwargs,
     ):
         super().__init__()
@@ -241,6 +244,11 @@ class QuantFlashAttnAclGraph(torch.nn.Module):
 
         attn_mask_shape = tuple(attn_mask_t.shape) if attn_mask_t is not None else None
 
+        def _rng_int(t):
+            if isinstance(t, torch.Tensor) and t.numel() > 0:
+                return int(t.detach().cpu().reshape(-1)[0].item())
+            return 0
+
         # ---- 2. 注入 golden 全局变量 (prepare_npu_inputs 依赖) ----
         _apply_golden_globals(
             {
@@ -279,6 +287,9 @@ class QuantFlashAttnAclGraph(torch.nn.Module):
                 "SEED_Q": kwargs.get("seed_q"),
                 "SEED_K": kwargs.get("seed_k"),
                 "SEED_V": kwargs.get("seed_v"),
+                "DROPOUT_P": float(dropout_p or 0.0),
+                "SEED": _rng_int(seed),
+                "OFFSET": _rng_int(offset),
                 "DATA_RANGE_Q": kwargs.get("data_range_q", 1.0),
                 "DATA_RANGE_K": kwargs.get("data_range_k", 1.0),
                 "DATA_RANGE_V": kwargs.get("data_range_v", 1.0),
@@ -499,6 +510,18 @@ class QuantFlashAttnAclGraph(torch.nn.Module):
         self.max_seqlen_q = int(inputs["max_seqlen_q"])
         self.max_seqlen_kv = int(inputs["max_seqlen_kv"])
         self.return_softmax_lse = bool(enable_lse)
+        self.dropout_p = float(dropout_p or 0.0)
+        op_device = inputs["q"].device
+        self.seed = (
+            seed.to(op_device)
+            if isinstance(seed, torch.Tensor) and seed.numel() > 0
+            else None
+        )
+        self.offset = (
+            offset.to(op_device)
+            if isinstance(offset, torch.Tensor) and offset.numel() > 0
+            else None
+        )
 
         logger.info(
             "[GRAPH] __init__ done: q=%s, k=%s, v=%s, layout_q=%s, layout_kv=%s, "
@@ -511,6 +534,15 @@ class QuantFlashAttnAclGraph(torch.nn.Module):
             self.metadata.shape,
             enable_pa,
         )
+
+    def _dropout_op_kwargs(self):
+        if self.dropout_p > 0.0 or self.seed is not None or self.offset is not None:
+            return {
+                "dropout_p": self.dropout_p,
+                "seed": self.seed,
+                "offset": self.offset,
+            }
+        return {}
 
     def forward(self):
         """只调 quant_flash_attn 主算子, 可被 npugraph_ex 捕获.
@@ -550,6 +582,7 @@ class QuantFlashAttnAclGraph(torch.nn.Module):
             max_seqlen_q=self.max_seqlen_q,
             max_seqlen_kv=self.max_seqlen_kv,
             return_softmax_lse=self.return_softmax_lse,
+            **self._dropout_op_kwargs(),
         )
 
         if not self.return_softmax_lse:

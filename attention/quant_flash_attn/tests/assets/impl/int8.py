@@ -67,6 +67,9 @@ def cpu_golden(
     layout_kv="BSND",
     layout_out="BSND",
     return_softmax_lse=False,
+    dropout_p=0.0,
+    seed=None,
+    offset=None,
     **kwargs,
 ):
     """Op-schema ordered CPU golden and ATK numerical benchmark, without NPU imports."""
