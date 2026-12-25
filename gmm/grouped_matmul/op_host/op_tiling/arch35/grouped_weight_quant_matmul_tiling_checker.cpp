@@ -188,8 +188,8 @@ bool GMMWeightQuantTilingChecker::CheckTensorListSize() const
                     inputNum_.numX, inputNum_.numWeight),
             return false);
     } else {
-        const bool separatedWeight = IsMxA8W4(inputParams_) && !inputParams_.isSingleW;
-        const auto expectedWeights = separatedWeight ? inputParams_.groupNum : 1U;
+        const bool isMultiTensorWeight = IsMxA8W4(inputParams_) && !inputParams_.isSingleW;
+        const auto expectedWeights = isMultiTensorWeight ? inputParams_.groupNum : 1U;
         OP_CHECK_IF(inputNum_.numX != 1 || inputNum_.numWeight == 0 || inputNum_.numWeight != expectedWeights,
                     OP_LOGE_FOR_INVALID_TENSORNUMS_WITH_REASON(
                         inputParams_.opName, "x, weight",

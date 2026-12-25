@@ -23,7 +23,7 @@ namespace GMMSQArch35Tiling {
 #pragma pack(push, 8)
 struct GMMSQWeightQuantAswParams {
     uint8_t groupListType = 0;
-    uint8_t separatedWeight = 0;
+    uint8_t isMultiTensorWeight = 0;
     // The two 1-byte fields above and 6 bytes of padding keep groupNum at byte offset 8.
     uint8_t reserved[6] = {0};
     uint32_t groupNum = 0;

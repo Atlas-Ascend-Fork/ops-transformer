@@ -154,6 +154,20 @@ inline bool HasMxC032NzBlockShape(const Shape& storage)
     return rank >= MIN_NZ_DIM && storage.GetDim(rank - 2) == MX_C032_NZ_N0 && storage.GetDim(rank - 1) == MX_C032_NZ_K0;
 }
 
+constexpr int64_t MX_UNKNOWN_DIM = -1;
+
+/**
+ * @brief Check MX scale axes in KN or NK order. Only shape inference may defer unknown axes.
+ */
+template <typename T>
+constexpr bool IsValidMxScaleAxes(T first, T second, T kGroups, T n, bool allowUnknown = false)
+{
+    const auto matches = [allowUnknown](T axis, T expected) {
+        return axis == expected || (allowUnknown && axis == static_cast<T>(MX_UNKNOWN_DIM));
+    };
+    return (matches(first, kGroups) && matches(second, n)) || (matches(first, n) && matches(second, kGroups));
+}
+
 constexpr uint32_t A3_AIC_NUM = 24;
 constexpr uint32_t OFFSET_DIM_A8W4 = 3;
 constexpr float INT4_DATA_TYPE_SIZE = 0.5;

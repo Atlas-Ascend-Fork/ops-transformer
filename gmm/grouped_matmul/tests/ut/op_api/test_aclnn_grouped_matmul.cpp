@@ -81,6 +81,24 @@ void SetupPlatformForCase(const string& socVersion)
     op::SetPlatformSocVersion(it == socMap.end() ? op::SocVersion::ASCEND910B : it->second);
 }
 
+TensorListDesc BuildExpertTensorList(const string& shapes, const string& dtype, const string& format)
+{
+    if (dtype.find(';') == string::npos && format.find(';') == string::npos) {
+        return BuildAclTensorListDesc(shapes, dtype, format);
+    }
+    const auto specs = ops::ut::ParseAclTensorListSpecs(shapes);
+    const auto dtypes = ops::ut::ParseAclTensorListSpecs(dtype);
+    const auto formats = ops::ut::ParseAclTensorListSpecs(format);
+    vector<TensorDesc> tensors;
+    for (size_t i = 0; i < specs.size(); ++i) {
+        auto tensor = ops::ut::BuildAclTensorDescFromSpec(specs[i], dtypes.at(dtypes.size() == 1 ? 0 : i),
+                                                          formats.at(formats.size() == 1 ? 0 : i));
+        tensor.ValueRange(-10, 10);
+        tensors.emplace_back(tensor);
+    }
+    return TensorListDesc(tensors);
+}
+
 struct GroupedMatmulOpApiCase {
     void Run() const
     {
@@ -99,7 +117,7 @@ struct GroupedMatmulOpApiCase {
             outDtype == "HIFLOAT8";
         SetupPlatformForCase(socVersion);
         TensorListDesc x = BuildAclTensorListDesc(xShape, xDtype, xFormat);
-        TensorListDesc weight = BuildAclTensorListDesc(weightShape, weightDtype, weightFormat);
+        TensorListDesc weight = BuildExpertTensorList(weightShape, weightDtype, weightFormat);
         TensorListDesc out = BuildAclTensorListDesc(outShape, outDtype, outFormat, false);
         TensorDesc groupList(ParseDims(groupListShape), ParseDtype(groupListDtype), ParseFormat(groupListFormat));
         vector<int64_t> groupListVal = ParseI64List(groupListValues);
@@ -107,7 +125,7 @@ struct GroupedMatmulOpApiCase {
         if (!groupListVal.empty()) {
             groupList.Value(groupListVal);
         }
-        TensorListDesc scale = BuildAclTensorListDesc(scaleShape, scaleDtype, scaleFormat);
+        TensorListDesc scale = BuildExpertTensorList(scaleShape, scaleDtype, scaleFormat);
         TensorListDesc bias = BuildAclTensorListDesc(biasShape, biasDtype, biasFormat);
         TensorListDesc perTokenScale =
             BuildAclTensorListDesc(perTokenScaleShape, perTokenScaleDtype, perTokenScaleFormat);

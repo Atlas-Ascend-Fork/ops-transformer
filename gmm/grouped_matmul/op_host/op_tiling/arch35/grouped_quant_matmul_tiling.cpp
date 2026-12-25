@@ -13,6 +13,7 @@
  * \brief
  */
 #include "grouped_quant_matmul_tiling.h"
+#include "../../grouped_matmul_host_util.h"
 #include "common/include/op_host/op_const_def_transformer.h"
 #include <sstream>
 
@@ -445,17 +446,7 @@ bool GroupedQmmTiling::AnalyzeDtype()
     if (scaleDesc != nullptr && inputParams_.cDtype != ge::DT_INT32) {
         inputParams_.scaleFormat = static_cast<ge::Format>(ge::GetPrimaryFormat(scaleDesc->GetStorageFormat()));
         const bool scaleNzFormat = inputParams_.scaleFormat == ge::FORMAT_FRACTAL_NZ;
-        auto scaleStorageShape = context_->GetDynamicInputShape(SCALE_INDEX, 0);
-        const bool singleScaleNzStorage =
-            scaleStorageShape != nullptr &&
-            scaleStorageShape->GetOriginShape().GetDimNum() == MXFP_TYPE_M_SCALE_DIM_NUM &&
-            scaleStorageShape->GetStorageShape().GetDimNum() == MXFP_SCALE_NZ_DIM_NUM;
-        const bool listScaleNzStorage =
-            scaleStorageShape != nullptr &&
-            scaleStorageShape->GetOriginShape().GetDimNum() == MXFP_TYPE_M_SCALE_DIM_NUM - 1 &&
-            scaleStorageShape->GetStorageShape().GetDimNum() == MXFP_SCALE_NZ_DIM_NUM - 1;
-        inputParams_.scaleNzFlag = IsMicroScaling() && scaleNzFormat && inputParams_.bFormat == ge::FORMAT_FRACTAL_NZ &&
-                                   (singleScaleNzStorage || listScaleNzStorage);
+        inputParams_.scaleNzFlag = IsMicroScaling() && scaleNzFormat && inputParams_.bFormat == ge::FORMAT_FRACTAL_NZ;
     }
     auto pertokenScaleDesc = context_->GetOptionalInputDesc(PER_TOKEN_SCALE_INDEX);
     inputParams_.perTokenScaleDtype =
@@ -511,21 +502,20 @@ actual is %zu",
                 xScaleDimNum),
         return false);
     const bool isMultiTensorWeight = IsWeightNzMultiTensorLayout();
-    auto expectedKDimValue = CeilDiv(inputParams_.kSize, MXFP_BASEK_FACTOR);
+    const uint64_t expectedKDimValue = CeilDiv(inputParams_.kSize, MXFP_BASEK_FACTOR);
     const uint64_t logicalNSize = expectedNSize == 0UL ? inputParams_.nSize : expectedNSize;
     auto wScaleLastDim = static_cast<uint64_t>(wScaleShape.GetDim(wScaleDimNum - 1));
     if (isMultiTensorWeight) {
         auto wScaleFirstDim = static_cast<uint64_t>(wScaleShape.GetDim(0));
         auto wScaleSecondDim = static_cast<uint64_t>(wScaleShape.GetDim(1));
-        const bool isNkLayout = wScaleFirstDim == logicalNSize && wScaleSecondDim == expectedKDimValue;
-        const bool isKnLayout = wScaleFirstDim == expectedKDimValue && wScaleSecondDim == logicalNSize;
-        const bool isBroadcastLayout = wScaleFirstDim == 1UL || wScaleSecondDim == 1UL;
-        OP_CHECK_IF((!isNkLayout && !isKnLayout && !isBroadcastLayout) || wScaleLastDim != MXFP_MULTI_BASE_SIZE,
-                    OP_LOGE_FOR_INVALID_SHAPE(
-                        inputParams_.opType, "scale", ShapeToString(wScaleShape),
-                        ShapeDimsToString(logicalNSize, expectedKDimValue, MXFP_MULTI_BASE_SIZE) + " or " +
-                            ShapeDimsToString(expectedKDimValue, logicalNSize, MXFP_MULTI_BASE_SIZE)),
-                    return false);
+        OP_CHECK_IF(
+            !GroupedMatmul::IsValidMxScaleAxes(wScaleFirstDim, wScaleSecondDim, expectedKDimValue, logicalNSize) ||
+                wScaleLastDim != MXFP_MULTI_BASE_SIZE,
+            OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
+                inputParams_.opType, "scale", ShapeToString(wScaleShape),
+                "the shape must be [" + ShapeDimsToString(logicalNSize, expectedKDimValue, MXFP_MULTI_BASE_SIZE) +
+                    "] or [" + ShapeDimsToString(expectedKDimValue, logicalNSize, MXFP_MULTI_BASE_SIZE) + "]"),
+            return false);
 
         auto xScaleMDim = static_cast<uint64_t>(inputParams_.transA ? xScaleShape.GetDim(1) : xScaleShape.GetDim(0));
         auto xScaleKDim = static_cast<uint64_t>(inputParams_.transA ? xScaleShape.GetDim(0) : xScaleShape.GetDim(1));
@@ -985,11 +975,10 @@ bool GroupedQmmTiling::CheckShapeForWeightNz(const gert::Shape& wShape, uint64_t
 bool GroupedQmmTiling::CheckWeightNzDimNum(const gert::Shape& wShape) const
 {
     const size_t dimNum = wShape.GetDimNum();
-    const bool valid = dimNum == WEIGHTNZ_DIM_NUM || (IsWeightNzMultiTensorLayout() && dimNum == WEIGHTNZ_DIM_NUM - 1);
-    const std::string expected = IsWeightNzMultiTensorLayout() ?
-                                     std::to_string(WEIGHTNZ_DIM_NUM - 1) + " or " + std::to_string(WEIGHTNZ_DIM_NUM) :
-                                     std::to_string(WEIGHTNZ_DIM_NUM);
-    OP_CHECK_IF(!valid, OP_LOGE_FOR_INVALID_SHAPEDIM(inputParams_.opType, "weight", std::to_string(dimNum), expected),
+    const size_t expectedDim = IsWeightNzMultiTensorLayout() ? WEIGHTNZ_DIM_NUM - 1 : WEIGHTNZ_DIM_NUM;
+    OP_CHECK_IF(dimNum != expectedDim,
+                OP_LOGE_FOR_INVALID_SHAPEDIM(inputParams_.opType, "weight", std::to_string(dimNum) + "D",
+                                             std::to_string(expectedDim) + "D"),
                 return false);
     return true;
 }
@@ -1063,16 +1052,39 @@ bool GroupedQmmTiling::CheckMultiWeightNzInputs(const gert::StorageShape* xScale
         return true;
     }
 
-    const uint16_t maxCount =
-        IsWeightNzMultiTensorLayout() && IsMicroScaling() ? GMM_MAX_GROUP_LIST_SIZE : GroupedMatmul::MAX_TENSOR_CONT;
+    const bool isMx = IsMicroScaling();
+    const uint16_t maxCount = isMx ? GMM_MAX_GROUP_LIST_SIZE : GroupedMatmul::MAX_TENSOR_CONT;
     const uint16_t weightTensorNum = GetTensorListSize(WEIGHT_INDEX, maxCount);
     const auto* firstWeightShape = context_->GetDynamicInputShape(WEIGHT_INDEX, FIRST_TENSOR_INDEX);
     OP_CHECK_IF(firstWeightShape == nullptr,
                 OP_LOGE(context_->GetNodeName(), "In WeightNz single-multi-single mode, current weight[0] is "
                                                  "nullptr; expected weight[0] to be non-null."),
                 return false);
-    const uint64_t firstNSize = GetWeightLogicalNSize(firstWeightShape->GetOriginShape());
+    const auto& firstWShape = firstWeightShape->GetOriginShape();
+    const int64_t expectedK = static_cast<int64_t>(inputParams_.kSize);
+    const int64_t expectedN = static_cast<int64_t>(inputParams_.nSize);
+    OP_CHECK_IF(firstWShape.GetDim(inputParams_.transB ? 1 : 0) != expectedK,
+                OP_LOGE_FOR_INVALID_SHAPE(inputParams_.opType, "weight[0]", ShapeToString(firstWShape),
+                                          inputParams_.transB ? ShapeDimsToString(expectedN, expectedK) :
+                                                                ShapeDimsToString(expectedK, expectedN)),
+                return false);
     for (uint16_t i = SECOND_TENSOR_INDEX; i < weightTensorNum; ++i) {
+        if (isMx) {
+            const auto* weightDesc = context_->GetDynamicInputDesc(WEIGHT_INDEX, i);
+            const auto* scaleDesc = context_->GetDynamicInputDesc(SCALE_INDEX, i);
+            OP_CHECK_IF(weightDesc == nullptr || weightDesc->GetDataType() != inputParams_.bDtype ||
+                            ge::GetPrimaryFormat(weightDesc->GetStorageFormat()) != inputParams_.bFormat,
+                        OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(inputParams_.opName,
+                                                                 ("weight[" + std::to_string(i) + "]").c_str(),
+                                                                 "dtype and storage format must match weight[0]"),
+                        return false);
+            OP_CHECK_IF(scaleDesc == nullptr || scaleDesc->GetDataType() != inputParams_.scaleDtype ||
+                            ge::GetPrimaryFormat(scaleDesc->GetStorageFormat()) != inputParams_.scaleFormat,
+                        OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(inputParams_.opName,
+                                                                 ("scale[" + std::to_string(i) + "]").c_str(),
+                                                                 "dtype and storage format must match scale[0]"),
+                        return false);
+        }
         auto curWStorageShape = context_->GetDynamicInputShape(WEIGHT_INDEX, i);
         auto curScaleStorageShape = context_->GetDynamicInputShape(SCALE_INDEX, i);
         OP_CHECK_IF(curWStorageShape == nullptr || curScaleStorageShape == nullptr,
@@ -1083,16 +1095,16 @@ bool GroupedQmmTiling::CheckMultiWeightNzInputs(const gert::StorageShape* xScale
                             curScaleStorageShape == nullptr ? "nullptr" : "non-null"),
                     return false);
         const gert::Shape& curWShape = curWStorageShape->GetOriginShape();
-        const uint64_t curNSize = GetWeightLogicalNSize(curWShape);
-        OP_CHECK_IF(curNSize != firstNSize,
-                    OP_LOGE(inputParams_.opName,
-                            "In WeightNz single-multi-single mode, current weight[%u] logical N is %lu; "
-                            "expected logical N %lu from weight[0].",
-                            i, curNSize, firstNSize),
+        OP_CHECK_IF(curWShape.GetDimNum() != firstWShape.GetDimNum() || curWShape.GetDim(0) != firstWShape.GetDim(0) ||
+                        curWShape.GetDim(1) != firstWShape.GetDim(1),
+                    OP_LOGE_FOR_INVALID_SHAPES_WITH_REASON(
+                        inputParams_.opType, ("weight[0], weight[" + std::to_string(i) + "]").c_str(),
+                        ShapesToString({ShapeToString(firstWShape), ShapeToString(curWShape)}),
+                        "all weight tensors must have the same logical shape"),
                     return false);
-        OP_CHECK_IF(!CheckQuantParams(xScaleStorageShape, curScaleStorageShape, curNSize),
+        OP_CHECK_IF(!CheckQuantParams(xScaleStorageShape, curScaleStorageShape, inputParams_.nSize),
                     OP_LOGE(inputParams_.opName, "CheckQuantParams failed for weight index %u.", i), return false);
-        OP_CHECK_IF(!CheckShapeForWeightNz(curWStorageShape->GetStorageShape(), curNSize),
+        OP_CHECK_IF(!CheckShapeForWeightNz(curWStorageShape->GetStorageShape(), inputParams_.nSize),
                     OP_LOGE(context_->GetNodeName(), "CheckShapeForWeightNz failed for index %u.", i), return false);
     }
     return true;

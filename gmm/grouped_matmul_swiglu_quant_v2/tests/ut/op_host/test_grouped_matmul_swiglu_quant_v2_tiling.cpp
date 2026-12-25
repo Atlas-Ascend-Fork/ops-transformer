@@ -410,7 +410,7 @@ void ConfigureAscend960Dt(GroupedMatmulSwigluQuantV2TilingCase& testCase)
     testCase.compileInfo.l0CSize_ = 256 * 1024;
 }
 
-TEST(TestGroupedMatmulSwigluQuantV2Tiling960Dt, MxA8W4AswWritesSeparatedWeight)
+TEST(TestGroupedMatmulSwigluQuantV2Tiling960Dt, MxA8W4AswWritesMultiTensorWeightFlag)
 {
     const auto* baseCase = FindAscend950Case("test_mxa8w4_sms_wb009_n256_y_half");
     ASSERT_NE(baseCase, nullptr);
@@ -429,13 +429,35 @@ TEST(TestGroupedMatmulSwigluQuantV2Tiling960Dt, MxA8W4AswWritesSeparatedWeight)
     ASSERT_EQ(tilingInfo.tilingDataSize, sizeof(AswTilingData));
     const auto* tilingData = reinterpret_cast<const AswTilingData*>(tilingInfo.tilingData.get());
     ASSERT_NE(tilingData, nullptr);
-    EXPECT_EQ(tilingData->gmmWeightQuantAswParam.separatedWeight, 1U);
+    EXPECT_EQ(tilingData->gmmWeightQuantAswParam.isMultiTensorWeight, 1U);
     EXPECT_EQ(tilingData->gmmWeightQuantAswParam.groupNum, 2U);
+
+    for (auto& scale : testCase.inputs[WEIGHT_SCALE_INDEX]) {
+        scale.format = ge::FORMAT_NCL;
+    }
+    TilingInfo nclInfo;
+    ASSERT_TRUE(ExecuteTiling(testCase.BuildContext(&compileInfo), nclInfo));
+    testCase.inputs[WEIGHT_SCALE_INDEX][1].format = ge::FORMAT_FRACTAL_NZ;
+    ExecuteTestCase(testCase.BuildContext(&compileInfo), ge::GRAPH_FAILED);
+
+    auto& weights = testCase.inputs[WEIGHT_INDEX];
+    weights.resize(1);
+    weights.front().originDims = {2, 256, 128};
+    weights.front().storageDims = {2, 2, 16, 16, 64};
+    auto& scales = testCase.inputs[WEIGHT_SCALE_INDEX];
+    scales.resize(1);
+    scales.front().originDims = {2, 256, 2, 2};
+    scales.front().storageDims = scales.front().originDims;
+    scales.front().format = ge::FORMAT_NCHW;
+    TilingInfo packedInfo;
+    ASSERT_TRUE(ExecuteTiling(testCase.BuildContext(&compileInfo), packedInfo));
+    scales.front().format = ge::FORMAT_NCL;
+    ExecuteTestCase(testCase.BuildContext(&compileInfo), ge::GRAPH_FAILED);
 }
 
-TEST(TestGroupedMatmulSwigluQuantV2Tiling960Dt, MxFp8ChecksEachSeparatedWeightAndScale)
+TEST(TestGroupedMatmulSwigluQuantV2Tiling960Dt, MxFp8ChecksEachMultiTensorWeightAndScale)
 {
-    const auto* baseCase = FindAscend950Case("mxfp8_weightnz_separated_storage_valid");
+    const auto* baseCase = FindAscend950Case("mxfp8_weightnz_multi_tensor_storage_valid");
     ASSERT_NE(baseCase, nullptr);
     auto validCase = *baseCase;
     ConfigureAscend960Dt(validCase);
@@ -474,7 +496,7 @@ TEST(TestGroupedMatmulSwigluQuantV2Tiling960Dt, MxFp8ChecksEachSeparatedWeightAn
 
 TEST(TestGroupedMatmulSwigluQuantV2Tiling960Dt, MxFp8RejectsMultiplePackedWeights)
 {
-    const auto* baseCase = FindAscend950Case("mxfp8_weightnz_separated_storage_valid");
+    const auto* baseCase = FindAscend950Case("mxfp8_weightnz_multi_tensor_storage_valid");
     ASSERT_NE(baseCase, nullptr);
     auto testCase = *baseCase;
     ConfigureAscend960Dt(testCase);

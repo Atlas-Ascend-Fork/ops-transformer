@@ -54,23 +54,24 @@ __aicore__ inline void QGmmInplaceAddTensorApi(GM_ADDR x1, GM_ADDR x2, GM_ADDR s
     params.problemShape = {static_cast<int64_t>(m), static_cast<int64_t>(n), static_cast<int64_t>(k), NO_BATCH};
     params.mmadParams = {x1, x2, y, nullptr, scale1, scale2};
     params.groupListGmAddr = groupList;
-    params.gmmParams = {groupParams.groupNum,
-                        static_cast<int64_t>(m),
-                        static_cast<int64_t>(n),
-                        static_cast<int64_t>(k),
-                        mmTiling.baseM,
-                        mmTiling.baseN,
-                        mmTiling.baseK,
-                        kAL1,
-                        kBL1,
-                        scaleKL1,
-                        scaleKL1,
-                        NO_BIAS,
-                        mmTiling.dbL0C,
-                        Blaze::Gemm::DOUBLE_BUFFER_COUNT,
-                        SPLIT_K,
-                        groupParams.groupListType,
-                        SINGLE_WEIGHT};
+    auto& gmmTiling = params.gmmParams;
+    gmmTiling.groupNum = groupParams.groupNum;
+    gmmTiling.m = static_cast<int64_t>(m);
+    gmmTiling.n = static_cast<int64_t>(n);
+    gmmTiling.k = static_cast<int64_t>(k);
+    gmmTiling.baseM = mmTiling.baseM;
+    gmmTiling.baseN = mmTiling.baseN;
+    gmmTiling.baseK = mmTiling.baseK;
+    gmmTiling.kAL1 = kAL1;
+    gmmTiling.kBL1 = kBL1;
+    gmmTiling.scaleKAL1 = scaleKL1;
+    gmmTiling.scaleKBL1 = scaleKL1;
+    gmmTiling.isBias = NO_BIAS;
+    gmmTiling.dbL0C = mmTiling.dbL0C;
+    gmmTiling.l1BufferStage = Blaze::Gemm::DOUBLE_BUFFER_COUNT;
+    gmmTiling.groupType = SPLIT_K;
+    gmmTiling.groupListType = groupParams.groupListType;
+    gmmTiling.singleW = SINGLE_WEIGHT;
     Kernel kernel;
     kernel(params);
 }

@@ -89,6 +89,25 @@ void AppendTensorDescs(vector<gert::InfershapeContextPara::TensorDescription>& d
     }
 }
 
+// A single dtype or format applies to the whole list. Use ";" to override individual entries.
+void AppendTensorListDescs(vector<gert::InfershapeContextPara::TensorDescription>& descs, const string& shapeSpec,
+                           const string& dtypeSpec, const string& formatSpec)
+{
+    if (dtypeSpec.find(';') == string::npos && formatSpec.find(';') == string::npos) {
+        AppendTensorDescs(descs, shapeSpec, ParseDtype(dtypeSpec), ParseFormat(formatSpec));
+        return;
+    }
+    const auto shapes = ParseTensorSpecs(shapeSpec);
+    const auto dtypes = ParseTensorSpecs(dtypeSpec);
+    const auto formats = ParseTensorSpecs(formatSpec);
+    ASSERT_TRUE(dtypes.size() == 1 || dtypes.size() == shapes.size());
+    ASSERT_TRUE(formats.size() == 1 || formats.size() == shapes.size());
+    for (size_t i = 0; i < shapes.size(); ++i) {
+        AppendTensorDescs(descs, shapes[i], ParseDtype(dtypes.size() == 1 ? dtypes.front() : dtypes[i]),
+                          ParseFormat(formats.size() == 1 ? formats.front() : formats[i]));
+    }
+}
+
 void SetupPlatformForCase(const string& socVersion)
 {
     fe::PlatformInfo platformInfo;
@@ -161,9 +180,9 @@ struct GroupedMatmulInfershapeCase {
         void* groupListValuePtr = groupListValues.empty() ? nullptr : static_cast<void*>(groupListValues.data());
         vector<gert::InfershapeContextPara::TensorDescription> inputTensorDescs;
         AppendTensorDescs(inputTensorDescs, xShape, ParseDtype(xDtype), ParseFormat(xFormat));
-        AppendTensorDescs(inputTensorDescs, weightShape, ParseDtype(weightDtype), ParseFormat(weightFormat));
+        AppendTensorListDescs(inputTensorDescs, weightShape, weightDtype, weightFormat);
         AppendTensorDescs(inputTensorDescs, biasShape, ParseDtype(biasDtype), ParseFormat(biasFormat));
-        AppendTensorDescs(inputTensorDescs, scaleShape, ParseDtype(scaleDtype), ParseFormat(scaleFormat));
+        AppendTensorListDescs(inputTensorDescs, scaleShape, scaleDtype, scaleFormat);
         AppendTensorDescs(inputTensorDescs, offsetShape, ParseDtype(offsetDtype), ParseFormat(offsetFormat));
         AppendTensorDescs(inputTensorDescs, antiquantScaleShape, ParseDtype(antiquantScaleDtype),
                           ParseFormat(antiquantScaleFormat));

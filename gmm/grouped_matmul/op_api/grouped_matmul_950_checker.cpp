@@ -8,6 +8,7 @@
  * See LICENSE in the root of the software repository for the full text of the License.
  */
 
+#include "../op_host/grouped_matmul_host_util.h"
 #include "common/include/op_host/op_const_def_transformer.h"
 #include "grouped_matmul_950_checker.h"
 #include "log/log.h"
@@ -349,15 +350,12 @@ aclnnStatus AclnnGroupedMatmulDAV3510Checker<T>::CheckWeightNzStorageDim(const a
 {
     auto weightStorage = weightTensor->GetStorageShape();
     auto weightStorageShapeDim = weightStorage.GetDimNum();
-    const bool validWeightNzStorageDim =
-        weightStorageShapeDim == QUANT_WEIGHTNZ_STORAGE_DIM ||
-        (IsWeightNzMultiTensorLayout() && weightStorageShapeDim == WEIGHTNZ_MULTI_TENSOR_STORAGE_DIM);
-    GMM_CHECK_REPORT(validWeightNzStorageDim,
-                     OP_LOGE_FOR_INVALID_SHAPEDIM(
-                         GetAclnnOpName(), weightName_.c_str(), std::to_string(weightStorageShapeDim),
-                         IsWeightNzMultiTensorLayout() ? std::to_string(WEIGHTNZ_MULTI_TENSOR_STORAGE_DIM) + " or " +
-                                                             std::to_string(QUANT_WEIGHTNZ_STORAGE_DIM) :
-                                                         std::to_string(QUANT_WEIGHTNZ_STORAGE_DIM)));
+    const size_t expectedDim =
+        IsWeightNzMultiTensorLayout() ? WEIGHTNZ_MULTI_TENSOR_STORAGE_DIM : QUANT_WEIGHTNZ_STORAGE_DIM;
+    GMM_CHECK_REPORT(
+        weightStorageShapeDim == expectedDim,
+        OP_LOGE_FOR_INVALID_SHAPEDIM(GetAclnnOpName(), weightName_.c_str(), std::to_string(weightStorageShapeDim) + "D",
+                                     std::to_string(expectedDim) + "D"));
     return ACLNN_SUCCESS;
 }
 
@@ -515,25 +513,41 @@ aclnnStatus AclnnGroupedMatmulDAV3510Checker<T>::CheckWeightNzMultiTensorElement
         return ACLNN_SUCCESS;
     }
     const size_t weightTensorNum = GetInputTensorSize(gmmParams_.weight);
+    const auto* firstWeight = GetInputTensor(gmmParams_.weight);
     for (size_t i = 0UL; i < weightTensorNum; ++i) {
-        if (GetInputTensor(gmmParams_.weight, i) == nullptr) {
+        const auto* weight = GetInputTensor(gmmParams_.weight, i);
+        if (weight == nullptr) {
             OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
                 GetAclnnOpName(), weightName_.c_str(), ("weight[" + std::to_string(i) + "]=nullptr").c_str(),
                 "in WeightNz single-multi-single mode, expected every weight tensor to be non-null");
             return ACLNN_ERR_PARAM_NULLPTR;
         }
+        GMM_CHECK_REPORT(weight->GetDataType() == firstWeight->GetDataType(),
+                         OP_LOGE_FOR_INVALID_DTYPE(GetAclnnOpName(), ("weight[" + std::to_string(i) + "]").c_str(),
+                                                   op::ToString(weight->GetDataType()).GetString(),
+                                                   op::ToString(firstWeight->GetDataType()).GetString()));
     }
     if (gmmParams_.scaleOptional == nullptr) {
         return ACLNN_SUCCESS;
     }
     const size_t scaleTensorNum = GetInputTensorSize(gmmParams_.scaleOptional);
+    const auto* firstScale = GetInputTensor(gmmParams_.scaleOptional);
     for (size_t i = 0UL; i < scaleTensorNum; ++i) {
-        if (GetInputTensor(gmmParams_.scaleOptional, i) == nullptr) {
+        const auto* scale = GetInputTensor(gmmParams_.scaleOptional, i);
+        if (scale == nullptr) {
             OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
                 GetAclnnOpName(), scaleName_.c_str(), ("scale[" + std::to_string(i) + "]=nullptr").c_str(),
                 "in WeightNz single-multi-single mode, expected every scale tensor to be non-null");
             return ACLNN_ERR_PARAM_NULLPTR;
         }
+        GMM_CHECK_REPORT(scale->GetDataType() == firstScale->GetDataType(),
+                         OP_LOGE_FOR_INVALID_DTYPE(GetAclnnOpName(), ("scale[" + std::to_string(i) + "]").c_str(),
+                                                   op::ToString(scale->GetDataType()).GetString(),
+                                                   op::ToString(firstScale->GetDataType()).GetString()));
+        GMM_CHECK_REPORT(scale->GetStorageFormat() == firstScale->GetStorageFormat(),
+                         OP_LOGE_FOR_INVALID_FORMAT(GetAclnnOpName(), ("scale[" + std::to_string(i) + "]").c_str(),
+                                                    op::ToString(scale->GetStorageFormat()).GetString(),
+                                                    op::ToString(firstScale->GetStorageFormat()).GetString()));
     }
     return ACLNN_SUCCESS;
 }
@@ -778,20 +792,13 @@ aclnnStatus AclnnGroupedMatmulDAV3510Checker<T>::CheckMxTypeMScaleShape(const Mx
         auto scaleFirstDimValue = GetInputTensor(gmmParams_.scaleOptional, tensorIndex.scale)->GetViewShape().GetDim(0);
         auto scaleSecondDimValue =
             GetInputTensor(gmmParams_.scaleOptional, tensorIndex.scale)->GetViewShape().GetDim(1);
-        const bool isNkLayout =
-            scaleFirstDimValue == dims.weightNDimValue && scaleSecondDimValue == dims.inferedScaleKDimValue;
-        const bool isKnLayout =
-            scaleFirstDimValue == dims.inferedScaleKDimValue && scaleSecondDimValue == dims.weightNDimValue;
-        const bool isBroadcastLayout = scaleFirstDimValue == 1L || scaleSecondDimValue == 1L;
-        GMM_CHECK_REPORT(
-            isNkLayout || isKnLayout || isBroadcastLayout,
-            OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
-                GetAclnnOpName(), scaleName_.c_str(),
-                ViewShapeToString(GetInputTensor(gmmParams_.scaleOptional, tensorIndex.scale)),
-                "the first two axes of scale must match axis N of weight and ceil(k/" +
-                    std::to_string(MXFP_DIVISOR_SIZE) + ") [" + std::to_string(dims.weightNDimValue) + ", " +
-                    std::to_string(dims.inferedScaleKDimValue) + "], but the current values are [" +
-                    std::to_string(scaleFirstDimValue) + ", " + std::to_string(scaleSecondDimValue) + "]"));
+        GMM_CHECK_REPORT(GroupedMatmul::IsValidMxScaleAxes(scaleFirstDimValue, scaleSecondDimValue,
+                                                           dims.inferedScaleKDimValue, dims.weightNDimValue),
+                         OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
+                             GetAclnnOpName(), scaleName_.c_str(),
+                             ViewShapeToString(GetInputTensor(gmmParams_.scaleOptional, tensorIndex.scale)),
+                             "the first two axes must match [" + std::to_string(dims.inferedScaleKDimValue) + ", " +
+                                 std::to_string(dims.weightNDimValue) + "] in either order"));
     } else {
         auto scaleNDimValue =
             GetInputTensor(gmmParams_.scaleOptional, tensorIndex.scale)->GetViewShape().GetDim(weightNIndex);

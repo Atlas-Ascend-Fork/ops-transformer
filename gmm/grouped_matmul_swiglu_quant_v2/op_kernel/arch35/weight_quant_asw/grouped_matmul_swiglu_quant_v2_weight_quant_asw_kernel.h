@@ -82,7 +82,7 @@ protected:
     uint32_t blockIdx_ = 0;
     uint32_t groupNum_ = 0;
     uint8_t groupListType_ = 0;
-    bool separatedWeight_ = false;
+    bool isMultiTensorWeight_ = false;
     uint64_t preOffset_ = 0;
     AscendC::GlobalTensor<int64_t> groupListGlobal_;
 };
@@ -96,7 +96,7 @@ __aicore__ inline void GMMSQWeightQuantASWKernel<GMMSQ_WQ_ASW_TEMPLATE_FUNC_PARA
     mmTilingData_ = tilingData;
     groupNum_ = params->groupNum;
     groupListType_ = params->groupListType;
-    separatedWeight_ = params->separatedWeight != 0;
+    isMultiTensorWeight_ = params->isMultiTensorWeight != 0;
 
     xGmAddr_ = reinterpret_cast<__gm__ xType*>(x);
     weightList_ = weight;
@@ -112,7 +112,7 @@ __aicore__ inline void GMMSQWeightQuantASWKernel<GMMSQ_WQ_ASW_TEMPLATE_FUNC_PARA
     yF32Buffer_ = LocalTensor<float>(AscendC::TPosition::LCM, UB_Y_F32_OFFSET, UB_Y_F32_SIZE);
 
     if ASCEND_IS_AIC {
-        if (!separatedWeight_) {
+        if (!isMultiTensorWeight_) {
             weightBase_ = GetTensorAddr<wType>(0, weightList_);
             weightScaleBase_ = GetTensorAddr<weightScaleType>(0, weightScaleList_);
         }
@@ -140,10 +140,10 @@ GMMSQ_WQ_ASW_TEMPLATE_CLASS_PARAMS
 __aicore__ inline void GMMSQWeightQuantASWKernel<GMMSQ_WQ_ASW_TEMPLATE_FUNC_PARAMS>::UpdateGlobalAddr(uint32_t groupIdx)
 {
     if ASCEND_IS_AIC {
-        auto* weightAddr = separatedWeight_ ? GetTensorAddr<wType>(groupIdx, weightList_) :
-                                              weightBase_ + block_.params_.wGroupAddrOffset;
-        auto* scaleAddr = separatedWeight_ ? GetTensorAddr<weightScaleType>(groupIdx, weightScaleList_) :
-                                             weightScaleBase_ + block_.params_.antiquantScaleGroupAddrOffset;
+        auto* weightAddr = isMultiTensorWeight_ ? GetTensorAddr<wType>(groupIdx, weightList_) :
+                                                  weightBase_ + block_.params_.wGroupAddrOffset;
+        auto* scaleAddr = isMultiTensorWeight_ ? GetTensorAddr<weightScaleType>(groupIdx, weightScaleList_) :
+                                                 weightScaleBase_ + block_.params_.antiquantScaleGroupAddrOffset;
         cubeCompute_.UpdateGlobalAddr(xGmAddr_ + block_.params_.xGroupAddrOffset, weightAddr,
                                       xScaleGmAddr_ + block_.params_.pertokenScaleGroupAddrOffset, scaleAddr);
     }

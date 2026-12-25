@@ -89,7 +89,7 @@ __aicore__ inline void GmmTensorApiMxA8W4Kernel(GM_ADDR x, GM_ADDR weight, GM_AD
                                Blaze::Gemm::DOUBLE_BUFFER_COUNT;
     tiling.groupType = gmmParams->groupType;
     tiling.groupListType = gmmParams->groupListType;
-    // Separated weights retain their TensorList descriptors for per-expert addressing.
+    // In multi-tensor mode, keep the TensorList descriptors for per-expert addressing.
     tiling.singleW = gmmParams->singleW;
     tiling.singleBias = static_cast<uint8_t>(singleWeight);
 

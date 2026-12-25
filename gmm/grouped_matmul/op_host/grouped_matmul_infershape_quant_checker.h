@@ -35,14 +35,14 @@ private:
     ge::graphStatus CheckFormatValid(const gert::InferShapeContext* context) const;
     ge::graphStatus CheckDtypeValid(const gert::InferDataTypeContext* context) const;
     ge::graphStatus CheckScenarioValidForShape(const gert::InferShapeContext* context, const GMMAttrs& gmmAttrs,
-                                               bool separatedMxWeight) const;
+                                               bool isMxMultiTensorWeight) const;
     ge::graphStatus CheckScenarioValidForDtype(const gert::InferDataTypeContext* context,
                                                const GMMAttrs& gmmAttrs) const;
     ge::graphStatus CheckShapeValid(const gert::InferShapeContext* context, const GMMAttrs& gmmAttrs,
-                                    bool separatedMxWeight) const;
-    bool IsSeparatedMxWeightNz(const gert::InferShapeContext* context, const GMMAttrs& gmmAttrs) const;
-    ge::graphStatus CheckSeparatedMxWeightShapes(const gert::InferShapeContext* context,
-                                                 const gert::Shape& firstWeight) const;
+                                    bool isMxMultiTensorWeight) const;
+    bool IsMxWeightNzMultiTensor(const gert::InferShapeContext* context, const GMMAttrs& gmmAttrs) const;
+    ge::graphStatus CheckMxMultiTensorWeightShapes(const gert::InferShapeContext* context,
+                                                   const gert::Shape& firstWeight) const;
     ge::graphStatus CheckShapeForBias(const gert::InferShapeContext* context) const;
     ge::graphStatus CheckShapeForQuantParam(const gert::InferShapeContext* context, const GMMAttrs& gmmAttrs) const;
     ge::graphStatus CheckNotZeroValueForNoneSplitAxis(const gert::InferShapeContext* context,
@@ -65,7 +65,8 @@ private:
     bool LogicXOR(bool cond1, bool cond2) const;
     bool CheckShapeContainsNegativeValue(const gert::Shape* shape) const;
     bool CheckDataContainsNegativeValue() const;
-    bool CheckNonDataInputContainsNegativeValue(const gert::InferShapeContext* context) const;
+    bool CheckNonDataInputContainsNegativeValue(const gert::InferShapeContext* context,
+                                                bool isMxMultiTensorWeight) const;
 
 private:
     int64_t groupNum_ = 0L;

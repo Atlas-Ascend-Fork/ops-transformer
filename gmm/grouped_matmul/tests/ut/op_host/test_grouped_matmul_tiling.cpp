@@ -22,6 +22,7 @@
 #include <fstream>
 #include <iostream>
 #include <map>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -375,12 +376,19 @@ vector<GroupedMatmulTilingCase> LoadCases(const string& socVersion)
                 if (originSpecs.empty()) {
                     tc.inputs[tensorIdx] = {};
                 } else {
+                    const auto dtypes = ParseTensorSpecs(rawInputs[tensorIdx].dtype);
+                    const auto formats = ParseTensorSpecs(rawInputs[tensorIdx].format);
+                    if ((dtypes.size() != 1 && dtypes.size() != originSpecs.size()) ||
+                        (formats.size() != 1 && formats.size() != originSpecs.size())) {
+                        throw std::invalid_argument("Expected one dtype and format or one per tensor");
+                    }
                     for (size_t specIdx = 0; specIdx < originSpecs.size(); ++specIdx) {
                         const string& originSpec = originSpecs[specIdx];
                         const string& storageSpec = specIdx < storageSpecs.size() ? storageSpecs[specIdx] : originSpec;
                         tc.inputs[tensorIdx].emplace_back(
                             ParseDims(originSpec, symbols), ParseDims(storageSpec, symbols),
-                            ParseDtype(rawInputs[tensorIdx].dtype), ParseFormat(rawInputs[tensorIdx].format));
+                            ParseDtype(dtypes.size() == 1 ? dtypes.front() : dtypes[specIdx]),
+                            ParseFormat(formats.size() == 1 ? formats.front() : formats[specIdx]));
                     }
                 }
             }

@@ -742,7 +742,7 @@ static bool IsMultiTensorWeight(const gmm::GroupedMatmulParams& gmmParams);
 
 static bool IsWeightNzMultiTensorCase(const gmm::GroupedMatmulParams& gmmParams)
 {
-    // Split-M WeightNz treats a 2D weight as separated even with one expert.
+    // Split-M WeightNz uses the multi-tensor layout for 2D weights even with one expert.
     // 量化 / 伪量化 dtype 组合已由 quant / weight-quant checker 提前分流；bias 仅在非量化场景放开
     // （量化 kernel 在该布局下不消费 bias）。
     const auto arch = op::GetCurrentPlatformInfo().GetCurNpuArch();
@@ -2878,10 +2878,9 @@ static aclnnStatus SetTransposedScaleTensorListContiguous(gmm::GroupedMatmulPara
         const bool isFourDimMxScale =
             antiScale->GetViewShape().GetDimNum() == ANTIQUANT_SCALE_4D_DIMS &&
             (antiScaleDtype == DataType::DT_FLOAT8_E8M0 || antiScaleDtype == Ops::Transformer::DT_HIFLOAT4_SCALE);
-        const bool isSeparatedMxA8W4Scale = (arch == NpuArch::DAV_9201 || arch == NpuArch::DAV_9202) &&
-                                            params.xDtype == DataType::DT_FLOAT8_E4M3FN &&
-                                            antiScaleDtype == DataType::DT_FLOAT8_E8M0 && IsMultiTensorWeight(params);
-        bool useMxScaleView = isFourDimMxScale || isSeparatedMxA8W4Scale;
+        const bool isMxA8W4MultiTensorScale = params.xDtype == DataType::DT_FLOAT8_E4M3FN &&
+                                              antiScaleDtype == DataType::DT_FLOAT8_E8M0 && IsMultiTensorWeight(params);
+        bool useMxScaleView = isFourDimMxScale || isMxA8W4MultiTensorScale;
         if (!useMxScaleView && antiScaleDtype == DataType::DT_FLOAT8_E8M0) {
             if (arch == NpuArch::DAV_3510) {
                 useMxScaleView = true;
@@ -2977,7 +2976,16 @@ static aclnnStatus ParamsDataContiguous(gmm::GroupedMatmulParams& params, aclOpE
         CHECK_RET_CODE(DataContiguous(params.weight, executorPtr), "Contiguous weight failed."); // make w contiguous
     }
     CHECK_RET_CODE(DataContiguous(params.biasOptional, executorPtr), "Contiguous biasOptional failed.");
+    const auto* originalScales = params.scaleOptional;
     CHECK_RET_CODE(DataContiguous(params.scaleOptional, executorPtr), "Contiguous scaleOptional failed.");
+    // Contiguous sets the logical MX scale shape. Keep the packed NZ storage shape for tiling.
+    for (size_t i = 0; i < originalScales->Size(); ++i) {
+        const auto* scale = (*originalScales)[i];
+        if (scale->GetDataType() == DataType::DT_FLOAT8_E8M0 &&
+            ge::GetPrimaryFormat(scale->GetStorageFormat()) == op::Format::FORMAT_FRACTAL_NZ) {
+            (*params.scaleOptional)[i]->SetStorageShape(scale->GetStorageShape());
+        }
+    }
     CHECK_RET_CODE(DataContiguous(params.offsetOptional, executorPtr), "Contiguous offsetOptional failed.");
     CHECK_RET_CODE(DataContiguous(params.antiquantScaleOptional, executorPtr),
                    "Contiguous antiquantScaleOptional failed.");

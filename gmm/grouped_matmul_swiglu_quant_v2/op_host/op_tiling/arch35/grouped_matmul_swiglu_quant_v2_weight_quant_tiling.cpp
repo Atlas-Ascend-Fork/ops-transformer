@@ -463,7 +463,8 @@ bool CheckInputFormats(const gert::TilingContext& context, const GMMSQWeightQuan
                             "expected FRACTAL_NZ (or FRACTAL_NZ_C0_32 on DAV_3510).",
                             ge::TypeUtils::FormatToSerialString(weightFormat).c_str()),
                     return false);
-        OP_CHECK_IF(scaleFormat != ge::FORMAT_ND && scaleFormat != ge::FORMAT_NCHW,
+        // Per-expert MX scales are 3D and may use NCL, already checked by CheckWeightScaleFormat.
+        OP_CHECK_IF(!params.isSingleMultiSingle && scaleFormat != ge::FORMAT_ND && scaleFormat != ge::FORMAT_NCHW,
                     OP_LOGE(OP_NAME,
                             "Unsupported weightScale storage format for the A8W4 SwiGLU weight (ASW) scenario: %s, "
                             "expected ND or NCHW.",

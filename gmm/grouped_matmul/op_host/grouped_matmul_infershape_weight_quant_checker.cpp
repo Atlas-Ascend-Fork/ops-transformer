@@ -955,11 +955,10 @@ ge::graphStatus GroupedMatmulWeightQuantChecker::CheckShapeValidSplitM(const ger
     OP_CHECK_IF(CheckShapeForXAndWeight(context) != ge::GRAPH_SUCCESS,
                 OP_LOGE(context->GetNodeName(), "CheckShapeForXAndWeight failed."), return ge::GRAPH_FAILED);
     if (isMultiTensorWeight_) {
-        const bool isSeparatedMx = IsMxA8W4NZ(xDtype_, weightDtype_);
-        const bool hasSeparatedBias =
-            isSeparatedMx && (IsNonEmpty(context->GetDynamicInputShape(GMM_INDEX_IN_BIAS, 0)) ||
-                              context->GetDynamicInputShape(GMM_INDEX_IN_BIAS, 1) != nullptr);
-        if (isSeparatedMx) {
+        const bool isMxA8W4 = IsMxA8W4NZ(xDtype_, weightDtype_);
+        const bool hasMultiTensorBias = isMxA8W4 && (IsNonEmpty(context->GetDynamicInputShape(GMM_INDEX_IN_BIAS, 0)) ||
+                                                     context->GetDynamicInputShape(GMM_INDEX_IN_BIAS, 1) != nullptr);
+        if (isMxA8W4) {
             OP_CHECK_IF(
                 numWeight_ != static_cast<size_t>(groupNum_) ||
                     context->GetDynamicInputShape(GMM_INDEX_IN_ANTIQUANT_SCALE, numWeight_) != nullptr ||
@@ -970,14 +969,14 @@ ge::graphStatus GroupedMatmulWeightQuantChecker::CheckShapeValidSplitM(const ger
                 return ge::GRAPH_FAILED);
         }
         for (size_t i = 0; i < numWeight_; i++) {
-            OP_CHECK_IF(isSeparatedMx &&
-                            (!IsNonEmpty(context->GetDynamicInputShape(GMM_INDEX_IN_ANTIQUANT_SCALE, i)) ||
-                             (hasSeparatedBias && !IsNonEmpty(context->GetDynamicInputShape(GMM_INDEX_IN_BIAS, i)))),
-                        OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
-                            context->GetNodeName(),
-                            Ops::Transformer::Gmm::FormatString("antiquantScale[%zu], bias[%zu]", i, i).c_str(),
-                            "each expert must have an antiquantScale and a bias when bias is provided"),
-                        return ge::GRAPH_FAILED);
+            OP_CHECK_IF(
+                isMxA8W4 && (!IsNonEmpty(context->GetDynamicInputShape(GMM_INDEX_IN_ANTIQUANT_SCALE, i)) ||
+                             (hasMultiTensorBias && !IsNonEmpty(context->GetDynamicInputShape(GMM_INDEX_IN_BIAS, i)))),
+                OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
+                    context->GetNodeName(),
+                    Ops::Transformer::Gmm::FormatString("antiquantScale[%zu], bias[%zu]", i, i).c_str(),
+                    "each expert must have an antiquantScale and a bias when bias is provided"),
+                return ge::GRAPH_FAILED);
             OP_CHECK_IF(CheckShapeForTensorListAtIndex(context, GMM_INDEX_IN_BIAS, "bias", i) != ge::GRAPH_SUCCESS,
                         OP_LOGE(context->GetNodeName(), "CheckShapeForBias at index [%zu] failed.", i),
                         return ge::GRAPH_FAILED);
@@ -1062,7 +1061,7 @@ ge::graphStatus GroupedMatmulWeightQuantChecker::CheckShape(const gert::InferSha
                     OP_LOGE_FOR_INVALID_ARGUMENT_WITH_REASON(
                         context->GetNodeName(), "weight",
                         ("weight must contain at most " + std::to_string(GMM_MAX_GROUP_LIST_SIZE_ARRAY) +
-                         " tensors for separated MXA8W4")
+                         " tensors for multi-tensor MXA8W4")
                             .c_str()),
                     return ge::GRAPH_FAILED);
         numWeight_ = 0;
