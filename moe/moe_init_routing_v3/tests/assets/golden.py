@@ -23,41 +23,52 @@ __spec__ = {
 
 import numpy
 
-try:
-    from ttk.utilities.dtypes import (
-        numpy_float8_e4m3fn,
-        numpy_float8_e5m2,
-        numpy_float8_e8m0,
-        numpy_float4_e2m1,
-        numpy_float4_e1m2,
-        numpy_hifloat8,
-    )
-except ImportError:
-    from ml_dtypes import float8_e4m3fn as _float8_e4m3fn, float8_e5m2 as _float8_e5m2
-    from en_dtypes import (
-        float4_e1m2 as _float4_e1m2,
-        float4_e2m1 as _float4_e2m1,
-        float8_e8m0 as _float8_e8m0,
-        hifloat8 as _hifloat8,
-    )
 
-    def numpy_float8_e4m3fn():
-        return _float8_e4m3fn
+def resolve_numpy_dtype(dtype_name):
+    try:
+        from ttk.utilities.dtypes import resolve_numpy_dtype as resolve
+    except ImportError:
+        # Standalone golden runs and older TTK versions lack the resolver.
+        if dtype_name in ("float8_e4m3fn", "float8_e5m2"):
+            import ml_dtypes
 
-    def numpy_float8_e5m2():
-        return _float8_e5m2
+            return getattr(ml_dtypes, dtype_name)
+        if dtype_name in ("float8_e8m0", "float4_e2m1", "float4_e1m2", "hifloat8"):
+            import en_dtypes
 
-    def numpy_float8_e8m0():
-        return _float8_e8m0
+            return getattr(en_dtypes, dtype_name)
+        raise
 
-    def numpy_float4_e2m1():
-        return _float4_e2m1
+    return resolve(dtype_name)
 
-    def numpy_float4_e1m2():
-        return _float4_e1m2
 
-    def numpy_hifloat8():
-        return _hifloat8
+def numpy_float8_e4m3fn():
+    return resolve_numpy_dtype("float8_e4m3fn")
+
+
+def numpy_float8_e5m2():
+    return resolve_numpy_dtype("float8_e5m2")
+
+
+def numpy_float8_e8m0():
+    return resolve_numpy_dtype("float8_e8m0")
+
+
+def numpy_float4_e2m1():
+    return resolve_numpy_dtype("float4_e2m1")
+
+
+def numpy_float4_e1m2():
+    return resolve_numpy_dtype("float4_e1m2")
+
+
+def numpy_hifloat8():
+    return resolve_numpy_dtype("hifloat8")
+
+
+# Golden-only marker for undefined SCATTER padding. GATHER's -1 is defined
+# output and must still be compared. This never changes the allocated shape.
+_UNDEFINED_SCATTER_ROW_IDX = -2
 
 
 def MoeInitRoutingV3_input(*input_arrays, **kwargs):
@@ -163,12 +174,22 @@ def _mxfp8_roundscale_quant_numpy(x, dst_type_str, clamp_amax=False, block_size=
         quant_f32[:, start:end] *= inv_scale[:, block_idx : block_idx + 1]
 
     quant_f32 = numpy.nan_to_num(quant_f32, nan=0.0, copy=False)
-    if dst_type_str == "float8_e5m2":
-        quant_x = quant_f32.astype(numpy_float8_e5m2(), copy=False)
-    else:
-        quant_x = quant_f32.astype(numpy_float8_e4m3fn(), copy=False)
-    quant_scale = scale_code.view(numpy_float8_e8m0())
+    quant_dtype = "float8_e5m2" if dst_type_str == "float8_e5m2" else "float8_e4m3fn"
+    quant_x = quant_f32.astype(resolve_numpy_dtype(quant_dtype), copy=False)
+    quant_scale = scale_code.view(resolve_numpy_dtype("float8_e8m0"))
     return quant_scale, quant_x
+
+
+def _mark_int8_passthrough(expanded_x):
+    # TTK selects standards by dtype and pre_compare receives no attributes.
+    # TTK copies online NumPy references with ndarray.copy(), which
+    # preserves this marker through pre_compare. A .npy round trip drops it,
+    # so replaying saved arrays can fall back to the INT8 quant tolerance.
+    if expanded_x.dtype == numpy.int8:
+        return expanded_x.view(
+            numpy.dtype(numpy.int8, metadata={"int8_passthrough": True})
+        )
+    return expanded_x
 
 
 def _moe_init_routing_v3_numpy(
@@ -187,7 +208,7 @@ def _moe_init_routing_v3_numpy(
     row_idx_type,
 ):
     # active_expert_range为空列表/None时表示未传入，与算子语义对齐，默认[0, expert_num)
-    if not active_expert_range:
+    if active_expert_range is None or len(active_expert_range) == 0:
         active_expert_range = [0, int(expert_num)]
     expert_start = active_expert_range[0]
     expert_end = active_expert_range[1]
@@ -256,7 +277,12 @@ def _moe_init_routing_v3_numpy(
             ].astype(numpy.int64)
         else:
             expert_tokens_count = numpy.array([], dtype=numpy.int64)
-        return expanded_x, expanded_row_idx, expert_tokens_count, expanded_scale
+        return (
+            _mark_int8_passthrough(expanded_x),
+            expanded_row_idx,
+            expert_tokens_count,
+            expanded_scale,
+        )
 
     expert_idx_in = expert_idx.copy().reshape(-1)
     actual_expert_total_num = numpy.sum(
@@ -296,6 +322,7 @@ def _moe_init_routing_v3_numpy(
                     sorted_expert_indices[:actual_expert_total_num] // k
                 ].flatten()
         expanded_x = x[sorted_expert_indices[:actual_expert_total_num] // k, :]
+        expanded_x = _mark_int8_passthrough(expanded_x)
 
     elif quant_mode == 0:
         expanded_scale = None
@@ -394,6 +421,7 @@ def _moe_init_routing_v3_numpy(
         expanded_x = numpy.nan_to_num(expanded_x, nan=0.0, copy=False)
 
         expanded_x = expanded_x.astype(numpy_hifloat8(), copy=False)
+        expanded_scale = expanded_scale.reshape(-1)
 
     elif quant_mode == 9:
         expanded_x = x[sorted_expert_indices // k, :]
@@ -501,10 +529,7 @@ def _moe_init_routing_v3_numpy(
         # Decimal rounding here can move midpoint values to another FP8 code.
         round_data = numpy.nan_to_num(out_f32, nan=0.0, copy=False)
 
-        if dst_type_str == "float8_e5m2":
-            round_data = round_data.astype(numpy_float8_e5m2(), copy=False)
-        elif dst_type_str == "float8_e4m3fn":
-            round_data = round_data.astype(numpy_float8_e4m3fn(), copy=False)
+        round_data = round_data.astype(resolve_numpy_dtype(dst_type_str), copy=False)
 
         if (
             expand_flag == True
@@ -515,7 +540,9 @@ def _moe_init_routing_v3_numpy(
             output_scale = numpy.squeeze(output_scale, axis=0)
 
         expanded_x = round_data
-        expanded_scale = output_scale
+        expanded_scale = output_scale.reshape(
+            output_scale.shape[0], output_scale.shape[1] // 2, 2
+        )
 
     elif quant_mode in (4, 5, 14, 15):
         expanded_x = x[sorted_expert_indices[:actual_expert_total_num] // k, :]
@@ -646,18 +673,16 @@ def _moe_init_routing_v3_numpy(
             sorted_expert_idx[:actual_expert_total_num], return_counts=True
         )
         expert_tokens_count = numpy.column_stack((expert_id, counts))
-        if expert_tokens_count.shape[0] < expert_num:
-            expert_tokens_count = numpy.concatenate(
-                (expert_tokens_count, [[0, 0]]), axis=0
-            )
-        expert_tokens_count = numpy.concatenate(
-            (
-                expert_tokens_count,
-                numpy.zeros((expert_num - expert_tokens_count.shape[0]) * 2)
-                .reshape(-1, 2)
-                .astype(numpy.int64),
-            )
+        # KEY_VALUE includes every zero-filled row up to expert_num.
+        expert_tokens_count = numpy.pad(
+            expert_tokens_count, ((0, expert_num - len(expert_id)), (0, 0))
         )
+    if row_idx_type == 1:
+        # The mode is known here, unlike in pre_compare. Preserve the full
+        # buffer shape but explicitly mark only the undefined suffix. Do not
+        # infer SCATTER from a permutation: GATHER can also be a permutation.
+        expanded_row_idx = expanded_row_idx.copy()
+        expanded_row_idx[expanded_x.shape[0] :] = _UNDEFINED_SCATTER_ROW_IDX
     return (
         expanded_x,
         expanded_row_idx.astype(numpy.int32),
@@ -680,8 +705,6 @@ def MoeInitRoutingV3(*input_arrays, **kwargs):
     expert_tokens_num_flag = kwargs.get("expert_tokens_num_flag", False)
     quant_mode = kwargs.get("quant_mode", -1)
     active_expert_range = kwargs.get("active_expert_range", [0, expert_num])
-    if not active_expert_range:
-        active_expert_range = [0, expert_num]
     row_idx_type = kwargs.get("row_idx_type", 1)
 
     expanded_x, expanded_row_idx, expert_tokens_count, expanded_scale = (
@@ -704,63 +727,20 @@ def MoeInitRoutingV3(*input_arrays, **kwargs):
     return expanded_x, expanded_row_idx, expert_tokens_count, expanded_scale
 
 
-def _drop_rowidx_tail_len(npu_arr, golden_arr, golden0_arr, min_len):
-    """SCATTER 模式下 expanded_row_idx 的 golden 返回完整 n*k 置换（含尾部无效区），
-    而 NPU 只写出前 actualExpertIdxNum 个有效条目。此函数计算 golden 的有效前缀长度，
-    使 compare 只比对该前缀，避免尾部无效数据导致误报。"""
-    if npu_arr is None or golden_arr is None or min_len <= 0:
-        return min_len
+def _rowidx_valid_len(golden_arr):
+    """Read explicit Golden-only SCATTER padding; never suppress GATHER -1."""
     golden_flat = numpy.asarray(golden_arr).reshape(-1)
-    npu_flat = numpy.asarray(npu_arr).reshape(-1)
-    golden_shape = getattr(golden_arr, "shape", ())
-    golden_dtype = getattr(golden_arr, "dtype", None)
-    if len(golden_shape) != 1 or getattr(golden_dtype, "kind", "?") not in ("i", "u"):
-        return min_len
-    if golden_flat.size != npu_flat.size or golden_flat.size <= 0:
-        return min_len
-    if int(golden_flat.min()) < 0 or int(golden_flat.max()) != golden_flat.size - 1:
-        return min_len
-    if numpy.unique(golden_flat).size != golden_flat.size:
-        return min_len
-    if golden0_arr is None:
-        return min_len
-    golden0 = numpy.asarray(_torch_to_numpy(golden0_arr))
-    if golden0.ndim < 1:
-        return min_len
-    prefix_len = int(golden0.shape[0])
-    if 0 <= prefix_len < golden_flat.size:
-        return prefix_len
-    return min_len
-
-
-def _required_output_error(npu_arr, golden_arr, output_idx, quant_mode):
-    """Require the valid golden prefix while allowing device output tails.
-
-    Four-bit tensors can use packed storage; their physical element count is
-    not directly comparable to a logical golden element count.
-    """
-    npu_arr = numpy.asarray(npu_arr)
-    golden_arr = numpy.asarray(golden_arr)
-    dtype_names = (str(npu_arr.dtype).lower(), str(golden_arr.dtype).lower())
-    packed = any(
-        part in name
-        for name in dtype_names
-        for part in ("float4", "e2m1", "e1m2", "int4")
-    )
-    if not packed and npu_arr.size < golden_arr.size:
-        return (
-            f"output[{output_idx}] has {npu_arr.size} elements; "
-            f"need {golden_arr.size} valid elements"
-        )
-    # FP8/FP4 passthrough has a three-dimensional logical scale. Rows beyond
-    # the valid prefix may be padded, but its trailing dimensions must match.
-    if output_idx == 3 and quant_mode == -1 and golden_arr.ndim == 3:
-        if npu_arr.ndim != 3 or npu_arr.shape[1:] != golden_arr.shape[1:]:
-            return (
-                f"output[{output_idx}] scale shape {npu_arr.shape} does not match "
-                f"valid golden shape {golden_arr.shape}"
-            )
-    return None
+    if golden_arr.ndim != 1 or golden_arr.dtype.kind != "i":
+        return golden_flat.size
+    markers = numpy.flatnonzero(golden_flat == _UNDEFINED_SCATTER_ROW_IDX)
+    if not markers.size:
+        return golden_flat.size
+    prefix_len = int(markers[0])
+    if (golden_flat[:prefix_len] < 0).any() or not numpy.all(
+        golden_flat[prefix_len:] == _UNDEFINED_SCATTER_ROW_IDX
+    ):
+        raise ValueError("Golden SCATTER padding must be a contiguous undefined suffix")
+    return prefix_len
 
 
 def _torch_to_numpy(tensor):
@@ -779,78 +759,31 @@ def _torch_to_numpy(tensor):
                 # Torch FP8 不能直接转为 NumPy 时保留原始 1-byte 编码；若先转
                 # float32，会破坏非量化透传场景的 dtype 及后续字节级比较语义。
                 dtype_map = {
-                    "e4m3": numpy_float8_e4m3fn,
-                    "e5m2": numpy_float8_e5m2,
-                    "e8m0": numpy_float8_e8m0,
+                    "e4m3": "float8_e4m3fn",
+                    "e5m2": "float8_e5m2",
+                    "e8m0": "float8_e8m0",
                 }
-                for name, dtype_fn in dtype_map.items():
+                for name, numpy_dtype_name in dtype_map.items():
                     if name in dtype_name:
                         raw = tensor.view(dtype=torch.uint8).numpy().copy()
-                        return raw.view(dtype_fn()).reshape(tuple(tensor.shape))
+                        return raw.view(resolve_numpy_dtype(numpy_dtype_name)).reshape(
+                            tuple(tensor.shape)
+                        )
             return tensor.to(torch.float32).numpy()
     return numpy.asarray(tensor)
 
 
-def _unpack_int4(raw_bytes):
-    """将 packed uint8（每字节存 2 个 int4 nibble）解包为有符号 int8 数组。
-    低 nibble 在前，高 nibble 在后；>=8 的 nibble 减 16 转为负数。"""
-    lo = (raw_bytes & 0x0F).astype(numpy.int8)
-    hi = ((raw_bytes >> 4) & 0x0F).astype(numpy.int8)
-    nibbles = numpy.empty(raw_bytes.size * 2, dtype=numpy.int8)
-    nibbles[0::2] = lo
-    nibbles[1::2] = hi
-    nibbles[nibbles >= 8] -= 16
-    return nibbles
-
-
-def _quant_ulp_result(npu_vals, golden_vals):
-    """量化输出 ULP 判据：绝对误差 <= 1 视为通过，错误占比超过 ptol(0.1%) 才判 FAIL。
-    用于量化输出，消除中间浮点计算精度导致的 off-by-1 误报。"""
-    min_len = min(npu_vals.size, golden_vals.size)
-    npu_vals = npu_vals[:min_len]
-    golden_vals = golden_vals[:min_len]
-    diff = numpy.abs(numpy.subtract(npu_vals, golden_vals))
-    total = diff.size
-    bad_count = int(numpy.sum(diff > 1))
-    precision = float(total - bad_count) / total * 100.0 if total > 0 else 100.0
-    return {
-        "pass": (1 - precision / 100.0) <= 0.001,
-        "precision": precision,
-        "error_info": None
-        if bad_count == 0
-        else f"quant ulp mismatch {bad_count}/{total}",
-    }
-
-
-def _fp8_quant_ulp_result(npu_arr, golden_arr):
-    """将 FP8 原始编码扩展为 int16 后计算编码差，避免 int8 减法回绕。"""
-
-    def _to_raw_int16(arr):
-        arr = numpy.asarray(arr)
-        if arr.dtype.kind in ("i", "u"):
-            raw = arr.reshape(-1).astype(numpy.uint8)
-        else:
-            try:
-                raw = arr.view(numpy.uint8).reshape(-1)
-            except (ValueError, TypeError):
-                raw = numpy.frombuffer(arr.tobytes(), dtype=numpy.uint8)
-        return raw.view(numpy.int8).astype(numpy.int16)
-
-    return _quant_ulp_result(_to_raw_int16(npu_arr), _to_raw_int16(golden_arr))
-
-
 def _restore_fp8_golden_dtype(npu_arr, golden_arr):
-    """将框架提升为 float32 的非量化 Golden 恢复为 NPU 输出的 FP8 dtype。
+    """将框架提升为 float32 的非量化 Golden 恢复为 NPU 输出的 8 位浮点类型。
 
     Kernel/GEIR 输出适配和 ACLNN Promote 可能使输出 0/3 的 Golden 以 float32 参与
-    自定义类型的 raw-byte 比较；仅当 NPU 输出确为 FP8 时才执行恢复。
+    自定义类型的 raw-byte 比较；仅当 NPU 输出确为对应的低比特类型时才执行恢复。
     """
     if getattr(golden_arr.dtype, "kind", "") != "f":
         return golden_arr
     npu_dtype_name = str(npu_arr.dtype).lower()
-    if not any(name in npu_dtype_name for name in ("e4m3", "e5m2", "e8m0")):
-        return golden_arr
     dtype_map = {
+        "hifloat8": numpy_hifloat8,
         "e4m3": numpy_float8_e4m3fn,
         "e5m2": numpy_float8_e5m2,
         "e8m0": numpy_float8_e8m0,
@@ -871,372 +804,456 @@ def _to_list(val):
     return list(val)
 
 
-def _numpy_to_torch(arr, template):
-    if arr is None or template is None:
-        return None
-    import torch
+# Default to local comparison; --compare cross_check selects the L2 preset.
+# Verified with TTK in both modes. resolve_tolerance defaults to
+# binary_equal for INT32/INT64 and bin for E8M0/FP4 E2M1. Native HiFloat8
+# uses requant (code distance > 1 counts as an error, default ptol 0.001).
+_TOLERANCE = {
+    "float16": {"standard": "stat_rel_err", "level": "L2"},
+    "bfloat16": {"standard": "stat_rel_err", "level": "L2"},
+    "float32": {"standard": "stat_rel_err", "level": "L2"},
+    # Preserve exact FP8 checks rather than silently relaxing them to mixed.
+    # Current FP8 coverage, including PerBlock, passes exact code comparison.
+    "float8_e4m3fn": {"standard": "binary_equal"},
+    "float8_e5m2": {"standard": "binary_equal"},
+    # Quantized values allow one LSB; legacy CSV ptol takes priority over this default.
+    "int4": {"standard": "quant", "ptol": 0.001},
+    "int8": {"standard": "quant", "ptol": 0.001},
+}
 
-    arr_np = numpy.asarray(arr)
-    if hasattr(template, "device"):
-        device = template.device
-    else:
-        device = None
-    if hasattr(template, "dtype"):
-        target_torch_dtype = template.dtype
-    else:
-        target_torch_dtype = None
 
-    arr_dtype_name = str(arr_np.dtype).lower()
-    target_dtype_name = (
-        str(target_torch_dtype).lower() if target_torch_dtype is not None else ""
-    )
-    custom_keywords = [
-        "e2m1",
-        "e1m2",
-        "float4",
-        "hifloat8",
-        "e4m3",
-        "e5m2",
-        "e8m0",
-        "hif8",
-        "float8",
-    ]
-    is_custom_dtype = arr_np.dtype.kind not in ("f", "i", "u", "b") or any(
-        x in arr_dtype_name or x in target_dtype_name for x in custom_keywords
-    )
-    if is_custom_dtype:
-        # golden 返回 float32 但目标 dtype 为 float8/float4/hifloat8 时，需先 astype 到
-        # 目标 numpy dtype（itemsize=1），再 view(uint8)。若直接对 float32（itemsize=4）
-        # 做 view(uint8)，元素数会放大 4 倍，导致 reshape 失败。
-        target_np_dtype_name = target_dtype_name.replace("torch.", "")
-        if arr_dtype_name not in target_np_dtype_name and arr_np.dtype.kind == "f":
-            dtype_map = {
-                "float8_e4m3fn": numpy_float8_e4m3fn,
-                "float8_e5m2": numpy_float8_e5m2,
-                "float8_e8m0": numpy_float8_e8m0,
-                "float8_e8m0fnu": numpy_float8_e8m0,
-                "float4_e2m1": numpy_float4_e2m1,
-                "float4_e1m2": numpy_float4_e1m2,
-                "hifloat8": numpy_hifloat8,
-                "hif8": numpy_hifloat8,
-            }
-            for key, dtype_fn in dtype_map.items():
-                if key in target_np_dtype_name:
-                    try:
-                        arr_np = arr_np.astype(dtype_fn())
-                    except (TypeError, ValueError):
-                        pass
-                    break
-        try:
-            raw_uint8 = numpy.asarray(arr_np.view(numpy.uint8).copy()).reshape(
-                arr_np.shape
+def _aclnn_outputs(results, output_dtypes):
+    """Keep the declared ACLNN output order, including explicit placeholders.
+
+    CPU receives tensor_dtypes for all API arguments, whereas the Torch
+    provider receives only the declared output dtypes. A three-output
+    declaration uses INT64 for counts or FP32/E8M0 for scales.
+    """
+    if not output_dtypes or len(output_dtypes) == 4:
+        return results
+    if len(output_dtypes) == 2:
+        return results[:2]
+    if len(output_dtypes) == 3:
+        return [*results[:2], results[2 if str(output_dtypes[2]) == "int64" else 3]]
+    raise ValueError(f"Unexpected ACLNN output dtypes: {output_dtypes}")
+
+
+def _cross_check_pre_compare(*outputs):
+    result = _prepare_routing_outputs(*outputs)
+    # TTK flattens tensors before comparison. Check the logical shapes after
+    # unpacking low-bit data and trimming unused routing capacity.
+    half = len(result) // 2
+    for slot, (actual, expected) in enumerate(zip(result[:half], result[half:])):
+        if actual is None or expected is None:
+            continue
+        if actual.shape != expected.shape:
+            raise ValueError(
+                f"Output[{slot}] shape mismatch: got {actual.shape}, expected {expected.shape}"
             )
-        except (ValueError, TypeError):
-            raw_uint8 = numpy.frombuffer(arr_np.tobytes(), dtype=numpy.uint8).reshape(
-                arr_np.shape
-            )
-        result = torch.from_numpy(raw_uint8)
-        if device is not None:
-            result = result.to(device=device)
-        if target_torch_dtype is not None:
-            try:
-                result = result.view(dtype=target_torch_dtype)
-            except (TypeError, RuntimeError, Exception):
-                pass
-        return result
-
-    try:
-        result = torch.from_numpy(arr_np.copy())
-    except (TypeError, RuntimeError):
-        result = torch.as_tensor(numpy.asarray(arr_np, dtype=numpy.float32))
-    if device is not None:
-        result = result.to(device=device)
-    if target_torch_dtype is not None:
-        try:
-            result = result.to(dtype=target_torch_dtype)
-        except (TypeError, RuntimeError):
-            pass
+    # Check only defined rows. Keep TTK's quant tolerance for actual quantization
+    # and its standard comparison (including third-party scale) for every slot.
+    if result:
+        expected = result[half]
+        metadata = getattr(getattr(expected, "dtype", None), "metadata", None)
+        if metadata and metadata.get("int8_passthrough"):
+            actual = _torch_to_numpy(result[0])
+            if (
+                actual is None
+                or actual.dtype != numpy.int8
+                or not numpy.array_equal(actual, expected)
+            ):
+                raise ValueError(
+                    "INT8 passthrough requires exact expandedX values and shape"
+                )
     return result
 
 
-class MoeInitRoutingV3KernelSpec:
-    """Kernel/GEIR spec — compare truncates NPU output to golden's size on shape mismatch.
+def _prepare_routing_outputs(*outputs):
+    """Restore promoted FP8 types and strip only proven unused capacity.
 
-    When all outputs have matching shapes (kernel mode), compare compares normally.
-    When any output has a shape mismatch (GEIR mode with padded outputs), compare
-    truncates both sides to min_len before comparing.
+    Keep all KEY_VALUE rows (including the zero-filled tail) and all GATHER
+    indices. Only SCATTER uses the golden-only -2 marker.
     """
+    if len(outputs) % 2:
+        raise ValueError("pre_compare expects paired NPU and golden output groups")
+    half = len(outputs) // 2
+    result = list(outputs)
 
-    tolerance = {
-        "float16": {"standard": "stat_rel_err"},
-        "bfloat16": {"standard": "stat_rel_err"},
-        "float32": {"standard": "stat_rel_err"},
-    }
+    # Without the optional INT64 count, scale moves to the third slot.
+    scale_slot = 3
+    if half == 3 and outputs[half + 2] is not None:
+        if numpy.asarray(_torch_to_numpy(outputs[half + 2])).dtype != numpy.int64:
+            scale_slot = 2
+    # Restore promoted FP8 before comparing even full-capacity outputs.
+    for slot in (0, scale_slot):
+        if slot >= half or outputs[slot] is None or outputs[half + slot] is None:
+            continue
+        actual = numpy.asarray(_torch_to_numpy(outputs[slot]))
+        expected = numpy.asarray(_torch_to_numpy(outputs[half + slot]))
+        restored = _restore_fp8_golden_dtype(actual, expected)
+        if restored is not expected:
+            result[half + slot] = restored
+        if (
+            slot == scale_slot
+            and expected.ndim == 3
+            and (actual.ndim != 3 or actual.shape[1:] != expected.shape[1:])
+        ):
+            raise ValueError(
+                f"Invalid expandedScale shape {actual.shape}, expected trailing dimensions {expected.shape[1:]}"
+            )
+    outputs = result
 
-    def compare(*outputs, compare_context=None, **kwargs):
-        results = []
-        half = len(outputs) // 2
-        attributes = (
-            getattr(compare_context, "attributes", {}) if compare_context else {}
+    if half <= 1 or outputs[1] is None or outputs[half + 1] is None:
+        return result
+
+    npu_row_idx = numpy.asarray(_torch_to_numpy(outputs[1]))
+    golden_row_idx = numpy.asarray(_torch_to_numpy(outputs[half + 1]))
+    valid_rows = _rowidx_valid_len(golden_row_idx)
+    has_scatter_marker = valid_rows < golden_row_idx.size
+    if npu_row_idx.ndim != 1:
+        return result
+
+    if has_scatter_marker:
+        if npu_row_idx.size < valid_rows:
+            # Leave the short buffer intact for the common shape check.
+            return result
+        result[1] = npu_row_idx[:valid_rows]
+        result[half + 1] = golden_row_idx[:valid_rows]
+        logical_rows = valid_rows
+    else:
+        # GATHER row indices are fully defined (including their -1 suffix), so
+        # they stay untouched.  A shorter expanded_x is nevertheless valid
+        # when both row-index outputs describe the same larger physical
+        # capacity.  Require that cross-output shape relation before trimming;
+        # a standalone shape mismatch must remain visible.
+        if outputs[0] is None or outputs[half] is None:
+            return result
+        npu_x = numpy.asarray(_torch_to_numpy(outputs[0]))
+        golden_x = numpy.asarray(_torch_to_numpy(outputs[half]))
+        if (
+            npu_x.ndim == 0
+            or npu_x.ndim != golden_x.ndim
+            or npu_x.shape[1:] != golden_x.shape[1:]
+            or npu_x.shape[0] != npu_row_idx.size
+            or golden_row_idx.size != npu_row_idx.size
+            or golden_x.shape[0] >= npu_x.shape[0]
+        ):
+            return result
+        logical_rows = golden_x.shape[0]
+
+    if outputs[0] is not None and outputs[half] is not None:
+        actual = numpy.asarray(_torch_to_numpy(outputs[0]))
+        expected = numpy.asarray(_torch_to_numpy(outputs[half]))
+        if (
+            actual.ndim > 0
+            and actual.shape[1:] == expected.shape[1:]
+            and expected.ndim == actual.ndim
+            and expected.shape[0] == logical_rows < actual.shape[0]
+        ):
+            result[0] = actual[:logical_rows]
+
+    # Trim only the unused routing rows. Never flatten away a bad scale
+    # layout or shorten a reference to fit a truncated device result.
+    if (
+        scale_slot < half
+        and outputs[scale_slot] is not None
+        and outputs[half + scale_slot] is not None
+    ):
+        actual = numpy.asarray(_torch_to_numpy(outputs[scale_slot]))
+        expected = numpy.asarray(_torch_to_numpy(outputs[half + scale_slot]))
+        if (
+            actual.ndim > 0
+            and actual.ndim == expected.ndim
+            and actual.shape[1:] == expected.shape[1:]
+            and expected.shape[0] == logical_rows < actual.shape[0]
+        ):
+            result[scale_slot] = actual[:logical_rows]
+    return result
+
+
+def _torch_moe_init_routing_v3_cross_check(
+    x,
+    expert_idx,
+    scale,
+    offset,
+    active_num,
+    expert_capacity,
+    expert_num,
+    drop_pad_mode,
+    expert_tokens_num_type,
+    expert_tokens_num_flag,
+    quant_mode,
+    active_expert_range,
+    row_idx_type,
+):
+    """PyTorch GPU reference for the outputs eligible for cross_check.
+
+    Integer and custom low-bit outputs return ``None`` because TTK routes those
+    outputs to binary/quantized standards; float16/bfloat16/float32 outputs are
+    produced on the XPU and participate in cross_check.
+    """
+    import torch
+
+    if active_expert_range is None or len(active_expert_range) == 0:
+        active_expert_range = [0, expert_num]
+    expert_start, expert_end = (int(v) for v in active_expert_range)
+
+    def row_amax(values):
+        if values.shape[-1] == 0:
+            return values.new_zeros((values.shape[0], 1))
+        return torch.amax(torch.abs(values), dim=-1, keepdim=True)
+
+    hidden = x.shape[1]
+    topk = expert_idx.shape[-1]
+    flat_idx = expert_idx.reshape(-1)
+    valid = (flat_idx >= expert_start) & (flat_idx < expert_end)
+    valid_positions = torch.nonzero(valid, as_tuple=False).reshape(-1)
+    order = torch.argsort(flat_idx[valid_positions], stable=True)
+    sorted_positions = valid_positions[order]
+    sorted_experts = flat_idx[sorted_positions]
+    row_ids = torch.div(sorted_positions, topk, rounding_mode="floor")
+
+    if drop_pad_mode == 1 and quant_mode == -1:
+        slots = expert_num * expert_capacity
+        offsets = torch.zeros(expert_num, dtype=torch.long, device=x.device)
+        slot_rows = torch.full((slots,), -1, dtype=torch.long, device=x.device)
+        for pos, expert in zip(sorted_positions, sorted_experts):
+            expert_id = int(expert)
+            slot = int(offsets[expert_id])
+            offsets[expert_id] += 1
+            if slot < expert_capacity:
+                slot_rows[expert_id * expert_capacity + slot] = pos
+        occupied = slot_rows >= 0
+        expanded_x = torch.zeros((slots, hidden), dtype=x.dtype, device=x.device)
+        expanded_x[occupied] = x[
+            torch.div(slot_rows[occupied], topk, rounding_mode="floor")
+        ]
+        expanded_x = expanded_x.reshape(expert_num, expert_capacity, hidden)
+        expanded_scale = None
+        if scale is not None:
+            scale_rows = torch.zeros(
+                (slots,) + tuple(scale.shape[1:]),
+                dtype=scale.dtype,
+                device=scale.device,
+            )
+            source = torch.div(slot_rows[occupied], topk, rounding_mode="floor")
+            scale_rows[occupied] = scale[0] if scale.shape[0] == 1 else scale[source]
+            expanded_scale = (
+                scale_rows.reshape(-1)
+                if scale_rows.ndim == 2 and scale_rows.shape[-1] == 1
+                else scale_rows
+            )
+        return [expanded_x, None, None, expanded_scale]
+
+    if quant_mode == -1:
+        # Only the native floating slots need a third-party reference.
+        # FP8/FP4 passthrough uses a 3-D E8M0 scale and binary comparison.
+        expanded_x = (
+            x[row_ids]
+            if x.dtype in (torch.float16, torch.bfloat16, torch.float32)
+            else None
         )
-        quant_mode = attributes.get("quant_mode", attributes.get("quantMode"))
-        is_non_quant = quant_mode == -1
-        for i in range(half):
-            npu_out = outputs[i]
-            golden_out = outputs[half + i]
-            if golden_out is None:
-                results.append({"pass": True, "precision": 100.0})
-                continue
-            if npu_out is None:
-                results.append(
-                    {
-                        "pass": False,
-                        "precision": 0.0,
-                        "error_info": f"output[{i}] npu is None",
-                    }
-                )
-                continue
-            npu_arr = _torch_to_numpy(npu_out)
-            golden_arr = _torch_to_numpy(golden_out)
-            if is_non_quant and i in (0, 3):
-                dtype_ref = npu_arr
-                inputs = getattr(compare_context, "input_tensors", None)
-                source_idx = 0 if i == 0 else 2
-                if inputs is not None and len(inputs) > source_idx:
-                    source = inputs[source_idx]
-                    if any(
-                        name in str(getattr(source, "dtype", "")).lower()
-                        for name in ("e4m3", "e5m2", "e8m0")
-                    ):
-                        dtype_ref = source
-                golden_arr = _restore_fp8_golden_dtype(dtype_ref, golden_arr)
-                if any(
-                    name in str(golden_arr.dtype).lower()
-                    for name in ("e4m3", "e5m2", "e8m0")
-                ):
-                    if npu_arr.dtype.itemsize == 1 and npu_arr.dtype.kind in (
-                        "i",
-                        "u",
-                        "V",
-                    ):
-                        npu_arr = npu_arr.view(golden_arr.dtype)
-                    else:
-                        npu_arr = npu_arr.astype(golden_arr.dtype, copy=False)
-            layout_error = _required_output_error(npu_arr, golden_arr, i, quant_mode)
-            if layout_error:
-                results.append(
-                    {"pass": False, "precision": 0.0, "error_info": layout_error}
-                )
-                continue
-            npu_flat = numpy.asarray(npu_arr).reshape(-1)
-            golden_flat = numpy.asarray(golden_arr).reshape(-1)
-            min_len = min(npu_flat.size, golden_flat.size)
-            # SCATTER 的 expanded_row_idx：golden 为完整置换，只比头部有效区
-            prefix_len = _drop_rowidx_tail_len(
-                npu_arr, golden_arr, outputs[half], min_len
-            )
-            if prefix_len < min_len:
-                npu_flat = npu_flat[:prefix_len]
-                golden_flat = golden_flat[:prefix_len]
-                min_len = prefix_len
-            npu_cmp = npu_flat[:min_len]
-            golden_cmp = golden_flat[:min_len]
-            dtype_name = str(golden_arr.dtype).lower()
-            all_custom_keywords = [
-                "e2m1",
-                "e1m2",
-                "float4",
-                "hifloat8",
-                "e4m3",
-                "e5m2",
-                "e8m0",
-                "hif8",
-                "int4",
-                "uint1",
-                "int2",
-                "uint2",
-            ]
-            is_custom_dtype = any(
-                x in dtype_name or x in str(npu_arr.dtype).lower()
-                for x in all_custom_keywords
-            )
-            if is_custom_dtype:
-                # 自定义 dtype（float4/float8/hifloat8/int4 等）走 raw uint8 字节级比对
+        expanded_scale = None
+        if scale is not None and scale.ndim != 3:
+            expanded_scale = scale[row_ids].reshape(-1)
+        return [expanded_x, None, None, expanded_scale]
 
-                if quant_mode in (11, 12) and i == 0:
-                    # FP8 requant comparison: a one-code rounding difference
-                    # is acceptable; at most 0.1% may differ by more than one.
-                    results.append(_fp8_quant_ulp_result(npu_cmp, golden_cmp))
-                    continue
+    gathered = x[row_ids]
+    expanded_x = None
+    expanded_scale = None
+    if quant_mode == 1:
+        work = gathered.float()
+        if scale is not None:
+            work = work * scale[sorted_experts - expert_start]
+        expanded_scale = row_amax(work).reshape(-1) / 127.0
+    elif quant_mode == 8:
+        expanded_scale = row_amax(gathered.float()).reshape(-1) / 32768.0
+    elif quant_mode in (4, 5, 14, 15):
+        work = gathered.float()
+        group_size = 128
+        pad = (-work.shape[-1]) % group_size
+        if pad:
+            work = torch.nn.functional.pad(work, (0, pad))
+        amax = torch.amax(
+            torch.abs(
+                work.reshape(work.shape[0], work.shape[1] // group_size, group_size)
+            ),
+            dim=-1,
+        )
+        if quant_mode in (14, 15):
+            amax = torch.clamp_min(amax, 0.0001)
+        fp8_max = 57344.0 if quant_mode in (4, 14) else 448.0
+        raw_scale = amax / fp8_max
+        raw_bits = raw_scale.contiguous().view(torch.int32)
+        exp_bits = (raw_bits >> 23) & 0xFF
+        mantissa = raw_bits & 0x007FFFFF
+        rounded_exp = exp_bits - 127 + (mantissa != 0).to(torch.int32)
+        rounded_bits = ((rounded_exp + 127) << 23).to(torch.int32)
+        expanded_scale = rounded_bits.view(torch.float32)
+        expanded_scale = torch.where(
+            raw_scale == 0, torch.zeros_like(expanded_scale), expanded_scale
+        )
+        expanded_scale = torch.where(
+            torch.isfinite(amax),
+            expanded_scale,
+            torch.full_like(expanded_scale, float("nan")),
+        )
+    elif quant_mode in (11, 12):
+        work = gathered.float()
+        block_size = 128
+        pad = (-work.shape[-1]) % block_size
+        if pad:
+            work = torch.nn.functional.pad(work, (0, pad))
+        amax = torch.amax(
+            torch.abs(
+                work.reshape(work.shape[0], work.shape[1] // block_size, block_size)
+            ),
+            dim=-1,
+        )
+        fp8_max = 57344.0 if quant_mode == 11 else 448.0
+        expanded_scale = amax / fp8_max
+        expanded_scale = torch.where(
+            expanded_scale < torch.finfo(torch.float32).tiny, 0.0, expanded_scale
+        )
+        if expanded_scale.shape[-1] % 2:
+            expanded_scale = torch.nn.functional.pad(expanded_scale, (0, 1))
+        expanded_scale = expanded_scale.reshape(
+            expanded_scale.shape[0], expanded_scale.shape[1] // 2, 2
+        )
+    elif quant_mode == 13:
+        work = gathered.float()
+        if scale is not None:
+            work = work * scale.float().reshape(1, -1)
+        expanded_scale = row_amax(work).reshape(-1) / 7.0
+        if active_num not in (0, -1):
+            expanded_scale = expanded_scale[:active_num]
 
-                is_4bit = any(
-                    name in dtype_name or name in str(npu_arr.dtype).lower()
-                    for name in ("float4", "e2m1", "e1m2", "int4")
-                )
+    # The third-party list must preserve all four output slots. Only floating
+    # slots consumed by cross_check need a GPU reference value.
+    return [expanded_x, None, None, expanded_scale]
 
-                def _to_raw_uint8(arr):
-                    if arr.dtype.kind in ("i", "u"):
-                        vals = arr.reshape(-1).astype(numpy.uint8)
-                        if is_4bit and vals.size > 0 and numpy.max(vals) <= 15:
-                            n = vals.size - vals.size % 2
-                            lo = vals[:n:2]
-                            hi = vals[1:n:2]
-                            return ((hi << 4) | lo).astype(numpy.uint8)
-                        return vals
-                    try:
-                        raw = arr.view(numpy.uint8).reshape(-1).astype(numpy.uint8)
-                    except (ValueError, TypeError):
-                        raw = numpy.frombuffer(arr.tobytes(), dtype=numpy.uint8)
-                    if is_4bit and raw.size > 0 and numpy.max(raw) <= 15:
-                        n = raw.size - raw.size % 2
-                        lo = raw[:n:2]
-                        hi = raw[1:n:2]
-                        return ((hi << 4) | lo).astype(numpy.uint8)
-                    return raw
 
-                # 使用形状裁剪后的视图，避免把 GEIR 补齐的无效尾部计入比较。
-                npu_raw = _to_raw_uint8(numpy.asarray(npu_cmp))
-                golden_raw = _to_raw_uint8(numpy.asarray(golden_cmp))
-                min_len_raw = min(npu_raw.size, golden_raw.size)
-                is_hifloat8 = (
-                    "hifloat8" in dtype_name
-                    or "hif8" in dtype_name
-                    or "hifloat8" in str(npu_arr.dtype).lower()
-                    or "hif8" in str(npu_arr.dtype).lower()
-                )
-                if is_hifloat8:
-                    # hifloat8: 按 int8 解释，ULP 差 > 1 计为错误，NaN 位置双方一致视为相等
-                    npu_i8 = numpy.asarray(npu_raw[:min_len_raw]).astype(numpy.int8)
-                    golden_i8 = numpy.asarray(golden_raw[:min_len_raw]).astype(
-                        numpy.int8
-                    )
-                    diff = numpy.abs(
-                        npu_i8.astype(numpy.int16) - golden_i8.astype(numpy.int16)
-                    )
-                    npu_nan = numpy.isnan(npu_flat[:min_len].astype(numpy.float32))
-                    golden_nan = numpy.isnan(
-                        golden_flat[:min_len].astype(numpy.float32)
-                    )
-                    both_nan = numpy.logical_and(npu_nan, golden_nan)
-                    diff[both_nan[: diff.size]] = 0
-                    diff_count = int(numpy.sum(diff > 1))
-                    precision = (
-                        float(min_len_raw - diff_count) / min_len_raw * 100.0
-                        if min_len_raw > 0
-                        else 100.0
-                    )
-                    results.append(
-                        {
-                            "pass": (1 - precision / 100.0) <= 0.001,
-                            "precision": precision,
-                            "error_info": None
-                            if diff_count == 0
-                            else f"ulp mismatch {diff_count}/{min_len_raw}",
-                        }
-                    )
-                else:
-                    is_int4_quant = (
-                        "int4" in dtype_name or "int4" in str(npu_arr.dtype).lower()
-                    )
-                    if is_int4_quant:
-                        # int4: 先解包 packed nibble，再用 ULP 判据（差 > 1 计为错误）
-                        npu_nib = _unpack_int4(npu_raw[:min_len_raw])
-                        golden_nib = _unpack_int4(golden_raw[:min_len_raw])
-                        results.append(_quant_ulp_result(npu_nib, golden_nib))
-                    else:
-                        diff_count = int(
-                            numpy.sum(npu_raw[:min_len_raw] != golden_raw[:min_len_raw])
-                        )
-                        precision = (
-                            float(min_len_raw - diff_count) / min_len_raw * 100.0
-                            if min_len_raw > 0
-                            else 100.0
-                        )
-                        results.append(
-                            {
-                                "pass": diff_count == 0,
-                                "precision": precision,
-                                "error_info": None
-                                if diff_count == 0
-                                else f"byte mismatch {diff_count}/{min_len_raw}",
-                            }
-                        )
-                continue
-            is_int = golden_arr.dtype.kind in ("i", "u")
-            is_float = golden_arr.dtype.kind == "f" or any(
-                x in dtype_name
-                for x in [
-                    "float",
-                    "bfloat",
-                    "hifloat",
-                    "e4m3",
-                    "e5m2",
-                    "e8m0",
-                    "e2m1",
-                    "e1m2",
-                ]
-            )
-            if is_int and not is_float:
-                # int8 量化输出用 ULP 判据（差 > 1 计为错误）；int32/int64 等精确匹配
-                is_quant_output = "int8" in dtype_name
-                if is_quant_output:
-                    npu_i = npu_cmp.astype(numpy.int32)
-                    golden_i = golden_cmp.astype(numpy.int32)
-                    results.append(_quant_ulp_result(npu_i, golden_i))
-                else:
-                    diff_count = int(numpy.sum(npu_cmp != golden_cmp))
-                    precision = (
-                        float(min_len - diff_count) / min_len * 100.0
-                        if min_len > 0
-                        else 100.0
-                    )
-                    results.append(
-                        {
-                            "pass": diff_count == 0,
-                            "precision": precision,
-                            "error_info": None
-                            if diff_count == 0
-                            else f"mismatch {diff_count}/{min_len}",
-                        }
-                    )
-            else:
-                if "bfloat16" in dtype_name or "bf16" in dtype_name:
-                    rtol, atol = 0.004, 0.004
-                elif "float32" in dtype_name:
-                    rtol, atol = 0.0001, 0.0001
-                elif "float16" in dtype_name:
-                    rtol, atol = 0.001, 0.001
-                else:
-                    rtol = kwargs.get("rtol", 0.001)
-                    atol = kwargs.get("atol", 0.001)
-                npu_cmp_f = npu_cmp.astype(numpy.float32)
-                golden_cmp_f = golden_cmp.astype(numpy.float32)
-                close = numpy.isclose(
-                    npu_cmp_f, golden_cmp_f, rtol=rtol, atol=atol, equal_nan=True
-                )
-                fulfill = (
-                    float(numpy.sum(close)) / min_len * 100.0 if min_len > 0 else 100.0
-                )
-                results.append(
-                    {
-                        "pass": fulfill >= 99.5,
-                        "precision": fulfill,
-                        "error_info": None
-                        if fulfill >= 99.5
-                        else f"fulfill={fulfill:.2f}%",
-                    }
-                )
-        return results[0] if len(results) == 1 else results
+class _MoeInitRoutingV3TorchImpl:
+    def __call__(
+        self,
+        x,
+        expert_idx,
+        *,
+        scale=None,
+        offset=None,
+        active_num=-1,
+        expert_capacity=-1,
+        expert_num=256,
+        drop_pad_mode=0,
+        expert_tokens_num_type=1,
+        expert_tokens_num_flag=False,
+        quant_mode=-1,
+        active_expert_range=None,
+        row_idx_type=1,
+        **kwargs,
+    ):
+        return _torch_moe_init_routing_v3_cross_check(
+            x,
+            expert_idx,
+            scale,
+            offset,
+            active_num,
+            expert_capacity,
+            expert_num,
+            drop_pad_mode,
+            expert_tokens_num_type,
+            expert_tokens_num_flag,
+            quant_mode,
+            active_expert_range,
+            row_idx_type,
+        )
+
+
+class _AclnnMoeInitRoutingV3TorchImpl:
+    def __call__(
+        self,
+        x,
+        expertIdx,
+        *,
+        scaleOptional=None,
+        offsetOptional=None,
+        activeNum=-1,
+        expertCapacity=-1,
+        expertNum=256,
+        dropPadMode=0,
+        expertTokensNumType=1,
+        expertTokensNumFlag=False,
+        quantMode=-1,
+        activeExpertRangeOptional=None,
+        rowIdxType=1,
+        **kwargs,
+    ):
+        results = _torch_moe_init_routing_v3_cross_check(
+            x,
+            expertIdx,
+            scaleOptional,
+            offsetOptional,
+            activeNum,
+            expertCapacity,
+            expertNum,
+            dropPadMode,
+            expertTokensNumType,
+            expertTokensNumFlag,
+            quantMode,
+            activeExpertRangeOptional,
+            rowIdxType,
+        )
+        return _aclnn_outputs(results, kwargs.get("output_dtypes"))
+
+
+class MoeInitRoutingV3KernelSpec:
+    """Kernel/GEIR: trim undefined tails, then use standard cross_check."""
+
+    third_party = {"torch": _MoeInitRoutingV3TorchImpl}
+    tolerance = _TOLERANCE
+    pre_compare = staticmethod(_cross_check_pre_compare)
 
 
 class E2eMoeInitRoutingV3Spec:
     """E2E spec for torch_npu.npu_moe_init_routing_v2 — same as ACLNN but with snake_case params."""
 
-    tolerance = {
-        "float16": {"standard": "stat_rel_err"},
-        "bfloat16": {"standard": "stat_rel_err"},
-        "float32": {"standard": "stat_rel_err"},
-    }
+    third_party = {"torch": _MoeInitRoutingV3TorchImpl}
+    tolerance = _TOLERANCE
+
+    @staticmethod
+    def pre_compare(*outputs):
+        # TTK unpacks 4-bit graph outputs into a flat array. Recover the
+        # physical row layout before the common valid-row check.
+        if len(outputs) == 8:
+            actual, row_idx, expected = outputs[0], outputs[1], outputs[4]
+            if (
+                isinstance(actual, numpy.ndarray)
+                and actual.ndim == 1
+                and str(actual.dtype) in ("float4_e2m1", "int4")
+                and isinstance(expected, numpy.ndarray)
+                and expected.dtype == actual.dtype
+                and expected.ndim == 2
+                and isinstance(row_idx, numpy.ndarray)
+                and row_idx.ndim == 1
+                and actual.size == row_idx.size * expected.shape[1]
+            ):
+                expanded_x = actual.reshape(row_idx.size, expected.shape[1])
+                outputs = (expanded_x, *outputs[1:])
+
+        result = _cross_check_pre_compare(*outputs)
+        # torch_npu may expose HiFloat8 data and E8M0 scales as bytes.
+        # Compare the original codes without a numeric conversion.
+        half = len(result) // 2
+        for slot, dtype in ((0, "hifloat8"), (3, "float8_e8m0")):
+            if slot >= half or result[slot] is None or result[half + slot] is None:
+                continue
+            expected = _torch_to_numpy(result[half + slot])
+            if (
+                str(expected.dtype) == dtype
+                and _torch_to_numpy(result[slot]).dtype == numpy.uint8
+            ):
+                result[half + slot] = expected.view(numpy.uint8)
+        return result
 
     @staticmethod
     def golden(
@@ -1283,270 +1300,19 @@ class E2eMoeInitRoutingV3Spec:
             active_expert_range,
             int(row_idx_type),
         )
-        return list(results)
-
-    @staticmethod
-    def compare(*outputs, compare_context=None, **kwargs):
-        results = []
-        half = len(outputs) // 2
-        attributes = (
-            getattr(compare_context, "attributes", {}) if compare_context else {}
-        )
-        quant_mode = attributes.get("quant_mode", attributes.get("quantMode"))
-        for i in range(half):
-            npu_out = outputs[i]
-            golden_out = outputs[half + i]
-            if golden_out is None:
-                results.append({"pass": True, "precision": 100.0})
-                continue
-            if npu_out is None:
-                results.append(
-                    {
-                        "pass": False,
-                        "precision": 0.0,
-                        "error_info": f"output[{i}] npu is None",
-                    }
-                )
-                continue
-            npu_arr = _torch_to_numpy(npu_out)
-            golden_arr = _torch_to_numpy(golden_out)
-            if quant_mode == -1 and i in (0, 3):
-                # Non-quantized outputs retain the input x/scale FP8 type,
-                # even when TTK supplies a uint8 carrier or promotes Golden.
-                dtype_ref = npu_arr
-                inputs = getattr(compare_context, "input_tensors", None)
-                source_idx = 0 if i == 0 else 2
-                if inputs is not None and len(inputs) > source_idx:
-                    source = inputs[source_idx]
-                    if any(
-                        name in str(getattr(source, "dtype", "")).lower()
-                        for name in ("e4m3", "e5m2", "e8m0")
-                    ):
-                        dtype_ref = source
-                golden_arr = _restore_fp8_golden_dtype(dtype_ref, golden_arr)
-                if any(
-                    name in str(golden_arr.dtype).lower()
-                    for name in ("e4m3", "e5m2", "e8m0")
-                ):
-                    if npu_arr.dtype.itemsize == 1 and npu_arr.dtype.kind in (
-                        "i",
-                        "u",
-                        "V",
-                    ):
-                        npu_arr = npu_arr.view(golden_arr.dtype)
-                    else:
-                        npu_arr = npu_arr.astype(golden_arr.dtype, copy=False)
-            layout_error = _required_output_error(npu_arr, golden_arr, i, quant_mode)
-            if layout_error:
-                results.append(
-                    {"pass": False, "precision": 0.0, "error_info": layout_error}
-                )
-                continue
-            npu_flat = numpy.asarray(npu_arr).reshape(-1)
-            golden_flat = numpy.asarray(golden_arr).reshape(-1)
-            min_len = min(npu_flat.size, golden_flat.size)
-            # SCATTER 的 expanded_row_idx：golden 为完整置换，只比头部有效区
-            prefix_len = _drop_rowidx_tail_len(
-                npu_arr, golden_arr, outputs[half], min_len
-            )
-            if prefix_len < min_len:
-                npu_flat = npu_flat[:prefix_len]
-                golden_flat = golden_flat[:prefix_len]
-                min_len = prefix_len
-            npu_cmp = npu_flat[:min_len]
-            golden_cmp = golden_flat[:min_len]
-            dtype_name = str(golden_arr.dtype).lower()
-            all_custom_keywords = [
-                "e2m1",
-                "e1m2",
-                "float4",
-                "hifloat8",
-                "e4m3",
-                "e5m2",
-                "e8m0",
-                "hif8",
-                "int4",
-                "uint1",
-                "int2",
-                "uint2",
-            ]
-            is_custom_dtype = any(
-                x in dtype_name or x in str(npu_arr.dtype).lower()
-                for x in all_custom_keywords
-            )
-            if is_custom_dtype:
-                if quant_mode in (11, 12) and i == 0:
-                    results.append(_fp8_quant_ulp_result(npu_cmp, golden_cmp))
-                    continue
-
-                is_hifloat8 = (
-                    "hifloat8" in dtype_name
-                    or "hif8" in dtype_name
-                    or "hifloat8" in str(npu_arr.dtype).lower()
-                    or "hif8" in str(npu_arr.dtype).lower()
-                )
-
-                is_4bit = any(
-                    name in dtype_name or name in str(npu_arr.dtype).lower()
-                    for name in ("float4", "e2m1", "e1m2", "int4")
-                )
-
-                def _to_raw_uint8(arr):
-                    if arr.dtype.kind in ("i", "u"):
-                        vals = arr.reshape(-1).astype(numpy.uint8)
-                        if is_4bit and vals.size > 0 and numpy.max(vals) <= 15:
-                            n = vals.size - vals.size % 2
-                            lo = vals[:n:2]
-                            hi = vals[1:n:2]
-                            return ((hi << 4) | lo).astype(numpy.uint8)
-                        return vals
-                    try:
-                        raw = arr.view(numpy.uint8).reshape(-1).astype(numpy.uint8)
-                    except (ValueError, TypeError):
-                        raw = numpy.frombuffer(arr.tobytes(), dtype=numpy.uint8)
-                    if is_4bit and raw.size > 0 and numpy.max(raw) <= 15:
-                        n = raw.size - raw.size % 2
-                        lo = raw[:n:2]
-                        hi = raw[1:n:2]
-                        return ((hi << 4) | lo).astype(numpy.uint8)
-                    return raw
-
-                npu_raw = _to_raw_uint8(numpy.asarray(npu_cmp))
-                golden_raw = _to_raw_uint8(numpy.asarray(golden_cmp))
-                min_len_raw = min(npu_raw.size, golden_raw.size)
-                if is_hifloat8:
-                    # hifloat8: 按 int8 解释，ULP 差 > 1 计为错误，NaN 位置双方一致视为相等
-                    npu_i8 = numpy.asarray(npu_raw[:min_len_raw]).astype(numpy.int8)
-                    golden_i8 = numpy.asarray(golden_raw[:min_len_raw]).astype(
-                        numpy.int8
-                    )
-                    diff = numpy.abs(
-                        npu_i8.astype(numpy.int16) - golden_i8.astype(numpy.int16)
-                    )
-                    npu_nan = numpy.isnan(npu_flat[:min_len].astype(numpy.float32))
-                    golden_nan = numpy.isnan(
-                        golden_flat[:min_len].astype(numpy.float32)
-                    )
-                    both_nan = numpy.logical_and(npu_nan, golden_nan)
-                    diff[both_nan[: diff.size]] = 0
-                    diff_count = int(numpy.sum(diff > 1))
-                    precision = (
-                        float(min_len_raw - diff_count) / min_len_raw * 100.0
-                        if min_len_raw > 0
-                        else 100.0
-                    )
-                    results.append(
-                        {
-                            "pass": (1 - precision / 100.0) <= 0.001,
-                            "precision": precision,
-                            "error_info": None
-                            if diff_count == 0
-                            else f"ulp mismatch {diff_count}/{min_len_raw}",
-                        }
-                    )
-                else:
-                    is_int4_quant = (
-                        "int4" in dtype_name or "int4" in str(npu_arr.dtype).lower()
-                    )
-                    if is_int4_quant:
-                        # int4: 先解包 packed nibble，再用 ULP 判据（差 > 1 计为错误）
-                        npu_nib = _unpack_int4(npu_raw[:min_len_raw])
-                        golden_nib = _unpack_int4(golden_raw[:min_len_raw])
-                        results.append(_quant_ulp_result(npu_nib, golden_nib))
-                    else:
-                        diff_count = int(
-                            numpy.sum(npu_raw[:min_len_raw] != golden_raw[:min_len_raw])
-                        )
-                        precision = (
-                            float(min_len_raw - diff_count) / min_len_raw * 100.0
-                            if min_len_raw > 0
-                            else 100.0
-                        )
-                        results.append(
-                            {
-                                "pass": diff_count == 0,
-                                "precision": precision,
-                                "error_info": None
-                                if diff_count == 0
-                                else f"byte mismatch {diff_count}/{min_len_raw}",
-                            }
-                        )
-                continue
-            is_int = golden_arr.dtype.kind in ("i", "u")
-            is_float = golden_arr.dtype.kind == "f" or any(
-                x in dtype_name
-                for x in [
-                    "float",
-                    "bfloat",
-                    "hifloat",
-                    "e4m3",
-                    "e5m2",
-                    "e8m0",
-                    "e2m1",
-                    "e1m2",
-                ]
-            )
-            if is_int and not is_float:
-                # int8 量化输出用 ULP 判据（差 > 1 计为错误）；int32/int64 等精确匹配
-                is_quant_output = "int8" in dtype_name
-                if is_quant_output:
-                    npu_i = npu_cmp.astype(numpy.int32)
-                    golden_i = golden_cmp.astype(numpy.int32)
-                    results.append(_quant_ulp_result(npu_i, golden_i))
-                else:
-                    diff_count = int(numpy.sum(npu_cmp != golden_cmp))
-                    precision = (
-                        float(min_len - diff_count) / min_len * 100.0
-                        if min_len > 0
-                        else 100.0
-                    )
-                    results.append(
-                        {
-                            "pass": diff_count == 0,
-                            "precision": precision,
-                            "error_info": None
-                            if diff_count == 0
-                            else f"mismatch {diff_count}/{min_len}",
-                        }
-                    )
-            else:
-                if "bfloat16" in dtype_name or "bf16" in dtype_name:
-                    rtol, atol = 0.004, 0.004
-                elif "float32" in dtype_name:
-                    rtol, atol = 0.0001, 0.0001
-                elif "float16" in dtype_name:
-                    rtol, atol = 0.001, 0.001
-                else:
-                    rtol = kwargs.get("rtol", 0.001)
-                    atol = kwargs.get("atol", 0.001)
-                npu_cmp_f = npu_cmp.astype(numpy.float32)
-                golden_cmp_f = golden_cmp.astype(numpy.float32)
-                close = numpy.isclose(
-                    npu_cmp_f, golden_cmp_f, rtol=rtol, atol=atol, equal_nan=True
-                )
-                fulfill = (
-                    float(numpy.sum(close)) / min_len * 100.0 if min_len > 0 else 100.0
-                )
-                results.append(
-                    {
-                        "pass": fulfill >= 99.5,
-                        "precision": fulfill,
-                        "error_info": None
-                        if fulfill >= 99.5
-                        else f"fulfill={fulfill:.2f}%",
-                    }
-                )
-        return results[0] if len(results) == 1 else results
+        results = list(results)
+        # The Torch tuple retains all four slots even when counts are disabled.
+        if not expert_tokens_num_flag:
+            results[2] = None
+        return results
 
 
 class AclnnMoeInitRoutingV3Spec:
-    """ACLNN spec — golden returns actual shape, compare truncates NPU output to golden's size."""
+    """ACLNN: return actual golden shapes and trim undefined tails before comparison."""
 
-    tolerance = {
-        "float16": {"standard": "stat_rel_err"},
-        "bfloat16": {"standard": "stat_rel_err"},
-        "float32": {"standard": "stat_rel_err"},
-    }
+    third_party = {"torch": _AclnnMoeInitRoutingV3TorchImpl}
+    tolerance = _TOLERANCE
+    pre_compare = staticmethod(_cross_check_pre_compare)
 
     @staticmethod
     def golden(
@@ -1596,262 +1362,20 @@ class AclnnMoeInitRoutingV3Spec:
             int(rowIdxType),
         )
 
-        templates = (
-            expandedXOut,
-            expandedRowIdxOut,
-            expertTokensCountOrCumsumOut,
-            expandedScaleOut,
-        )
-        return [_numpy_to_torch(arr, tpl) for arr, tpl in zip(results, templates)]
-
-    @staticmethod
-    def compare(*outputs, compare_context=None, **kwargs):
-        results = []
-        half = len(outputs) // 2
-        attributes = (
-            getattr(compare_context, "attributes", {}) if compare_context else {}
-        )
-        quant_mode = attributes.get("quant_mode", attributes.get("quantMode"))
-        is_non_quant = quant_mode == -1
-        for i in range(half):
-            npu_out = outputs[i]
-            golden_out = outputs[half + i]
-            if golden_out is None:
-                results.append({"pass": True, "precision": 100.0})
-                continue
-            if npu_out is None:
-                results.append(
-                    {
-                        "pass": False,
-                        "precision": 0.0,
-                        "error_info": f"output[{i}] npu is None",
-                    }
-                )
-                continue
-            npu_arr = _torch_to_numpy(npu_out)
-            golden_arr = _torch_to_numpy(golden_out)
-            if is_non_quant and i in (0, 3):
-                dtype_ref = npu_arr
-                inputs = getattr(compare_context, "input_tensors", None)
-                source_idx = 0 if i == 0 else 2
-                if inputs is not None and len(inputs) > source_idx:
-                    source = inputs[source_idx]
-                    if any(
-                        name in str(getattr(source, "dtype", "")).lower()
-                        for name in ("e4m3", "e5m2", "e8m0")
-                    ):
-                        dtype_ref = source
-                golden_arr = _restore_fp8_golden_dtype(dtype_ref, golden_arr)
-                if any(
-                    name in str(golden_arr.dtype).lower()
-                    for name in ("e4m3", "e5m2", "e8m0")
-                ):
-                    if npu_arr.dtype.itemsize == 1 and npu_arr.dtype.kind in (
-                        "i",
-                        "u",
-                        "V",
-                    ):
-                        npu_arr = npu_arr.view(golden_arr.dtype)
-                    else:
-                        npu_arr = npu_arr.astype(golden_arr.dtype, copy=False)
-            layout_error = _required_output_error(npu_arr, golden_arr, i, quant_mode)
-            if layout_error:
-                results.append(
-                    {"pass": False, "precision": 0.0, "error_info": layout_error}
-                )
-                continue
-            npu_flat = numpy.asarray(npu_arr).reshape(-1)
-            golden_flat = numpy.asarray(golden_arr).reshape(-1)
-            min_len = min(npu_flat.size, golden_flat.size)
-            # SCATTER 的 expanded_row_idx：golden 为完整置换，只比头部有效区
-            prefix_len = _drop_rowidx_tail_len(
-                npu_arr, golden_arr, outputs[half], min_len
-            )
-            if prefix_len < min_len:
-                npu_flat = npu_flat[:prefix_len]
-                golden_flat = golden_flat[:prefix_len]
-                min_len = prefix_len
-            npu_cmp = npu_flat[:min_len]
-            golden_cmp = golden_flat[:min_len]
-            dtype_name = str(golden_arr.dtype).lower()
-            all_custom_keywords = [
-                "e2m1",
-                "e1m2",
-                "float4",
-                "hifloat8",
-                "e4m3",
-                "e5m2",
-                "e8m0",
-                "hif8",
-                "int4",
-                "uint1",
-                "int2",
-                "uint2",
-            ]
-            is_custom_dtype = any(
-                x in dtype_name or x in str(npu_arr.dtype).lower()
-                for x in all_custom_keywords
-            )
-            if is_custom_dtype:
-                if quant_mode in (11, 12) and i == 0:
-                    results.append(_fp8_quant_ulp_result(npu_cmp, golden_cmp))
+        # ACLNN preserves the declared output dtypes even when Promote
+        # widens passthrough inputs before calling this golden.
+        tensor_dtypes = kwargs.get("tensor_dtypes") or ()
+        results = list(results)
+        if int(quantMode) == -1:
+            for slot in (0, 3):
+                index = 4 + slot
+                if results[slot] is None or len(tensor_dtypes) <= index:
                     continue
-
-                is_hifloat8 = (
-                    "hifloat8" in dtype_name
-                    or "hif8" in dtype_name
-                    or "hifloat8" in str(npu_arr.dtype).lower()
-                    or "hif8" in str(npu_arr.dtype).lower()
-                )
-
-                is_4bit = any(
-                    name in dtype_name or name in str(npu_arr.dtype).lower()
-                    for name in ("float4", "e2m1", "e1m2", "int4")
-                )
-
-                def _to_raw_uint8(arr):
-                    if arr.dtype.kind in ("i", "u"):
-                        vals = arr.reshape(-1).astype(numpy.uint8)
-                        if is_4bit and vals.size > 0 and numpy.max(vals) <= 15:
-                            n = vals.size - vals.size % 2
-                            lo = vals[:n:2]
-                            hi = vals[1:n:2]
-                            return ((hi << 4) | lo).astype(numpy.uint8)
-                        return vals
-                    try:
-                        raw = arr.view(numpy.uint8).reshape(-1).astype(numpy.uint8)
-                    except (ValueError, TypeError):
-                        raw = numpy.frombuffer(arr.tobytes(), dtype=numpy.uint8)
-                    if is_4bit and raw.size > 0 and numpy.max(raw) <= 15:
-                        n = raw.size - raw.size % 2
-                        lo = raw[:n:2]
-                        hi = raw[1:n:2]
-                        return ((hi << 4) | lo).astype(numpy.uint8)
-                    return raw
-
-                npu_raw = _to_raw_uint8(numpy.asarray(npu_arr))
-                golden_raw = _to_raw_uint8(numpy.asarray(golden_arr))
-                min_len_raw = min(npu_raw.size, golden_raw.size)
-                if is_hifloat8:
-                    # hifloat8: 按 int8 解释，ULP 差 > 1 计为错误，NaN 位置双方一致视为相等
-                    npu_i8 = numpy.asarray(npu_raw[:min_len_raw]).astype(numpy.int8)
-                    golden_i8 = numpy.asarray(golden_raw[:min_len_raw]).astype(
-                        numpy.int8
+                dtype = str(tensor_dtypes[index]).lower()
+                if dtype in ("hifloat8", "float8_e4m3fn", "float8_e5m2", "float8_e8m0"):
+                    results[slot] = results[slot].astype(
+                        resolve_numpy_dtype(dtype), copy=False
                     )
-                    diff = numpy.abs(
-                        npu_i8.astype(numpy.int16) - golden_i8.astype(numpy.int16)
-                    )
-                    npu_nan = numpy.isnan(npu_flat[:min_len].astype(numpy.float32))
-                    golden_nan = numpy.isnan(
-                        golden_flat[:min_len].astype(numpy.float32)
-                    )
-                    both_nan = numpy.logical_and(npu_nan, golden_nan)
-                    diff[both_nan[: diff.size]] = 0
-                    diff_count = int(numpy.sum(diff > 1))
-                    precision = (
-                        float(min_len_raw - diff_count) / min_len_raw * 100.0
-                        if min_len_raw > 0
-                        else 100.0
-                    )
-                    results.append(
-                        {
-                            "pass": (1 - precision / 100.0) <= 0.001,
-                            "precision": precision,
-                            "error_info": None
-                            if diff_count == 0
-                            else f"ulp mismatch {diff_count}/{min_len_raw}",
-                        }
-                    )
-                else:
-                    is_int4_quant = (
-                        "int4" in dtype_name or "int4" in str(npu_arr.dtype).lower()
-                    )
-                    if is_int4_quant:
-                        # int4: 先解包 packed nibble，再用 ULP 判据（差 > 1 计为错误）
-                        npu_nib = _unpack_int4(npu_raw[:min_len_raw])
-                        golden_nib = _unpack_int4(golden_raw[:min_len_raw])
-                        results.append(_quant_ulp_result(npu_nib, golden_nib))
-                    else:
-                        diff_count = int(
-                            numpy.sum(npu_raw[:min_len_raw] != golden_raw[:min_len_raw])
-                        )
-                        precision = (
-                            float(min_len_raw - diff_count) / min_len_raw * 100.0
-                            if min_len_raw > 0
-                            else 100.0
-                        )
-                        results.append(
-                            {
-                                "pass": diff_count == 0,
-                                "precision": precision,
-                                "error_info": None
-                                if diff_count == 0
-                                else f"byte mismatch {diff_count}/{min_len_raw}",
-                            }
-                        )
-                continue
-            is_int = golden_arr.dtype.kind in ("i", "u")
-            is_float = golden_arr.dtype.kind == "f" or any(
-                x in dtype_name
-                for x in [
-                    "float",
-                    "bfloat",
-                    "hifloat",
-                    "e4m3",
-                    "e5m2",
-                    "e8m0",
-                    "e2m1",
-                    "e1m2",
-                ]
-            )
-            if is_int and not is_float:
-                # int8 量化输出用 ULP 判据（差 > 1 计为错误）；int32/int64 等精确匹配
-                is_quant_output = "int8" in dtype_name
-                if is_quant_output:
-                    npu_i = npu_cmp.astype(numpy.int32)
-                    golden_i = golden_cmp.astype(numpy.int32)
-                    results.append(_quant_ulp_result(npu_i, golden_i))
-                else:
-                    diff_count = int(numpy.sum(npu_cmp != golden_cmp))
-                    precision = (
-                        float(min_len - diff_count) / min_len * 100.0
-                        if min_len > 0
-                        else 100.0
-                    )
-                    results.append(
-                        {
-                            "pass": diff_count == 0,
-                            "precision": precision,
-                            "error_info": None
-                            if diff_count == 0
-                            else f"mismatch {diff_count}/{min_len}",
-                        }
-                    )
-            else:
-                if "bfloat16" in dtype_name or "bf16" in dtype_name:
-                    rtol, atol = 0.004, 0.004
-                elif "float32" in dtype_name:
-                    rtol, atol = 0.0001, 0.0001
-                elif "float16" in dtype_name:
-                    rtol, atol = 0.001, 0.001
-                else:
-                    rtol = kwargs.get("rtol", 0.001)
-                    atol = kwargs.get("atol", 0.001)
-                npu_cmp_f = npu_cmp.astype(numpy.float32)
-                golden_cmp_f = golden_cmp.astype(numpy.float32)
-                close = numpy.isclose(
-                    npu_cmp_f, golden_cmp_f, rtol=rtol, atol=atol, equal_nan=True
-                )
-                fulfill = (
-                    float(numpy.sum(close)) / min_len * 100.0 if min_len > 0 else 100.0
-                )
-                results.append(
-                    {
-                        "pass": fulfill >= 99.5,
-                        "precision": fulfill,
-                        "error_info": None
-                        if fulfill >= 99.5
-                        else f"fulfill={fulfill:.2f}%",
-                    }
-                )
-        return results[0] if len(results) == 1 else results
+        # TTK supplies None dtype for absent optional output tensors.
+        declared = [dtype for dtype in tensor_dtypes[4:8] if dtype is not None]
+        return _aclnn_outputs(results, declared)
