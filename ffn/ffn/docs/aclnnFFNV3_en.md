@@ -8,7 +8,7 @@
 - <term>Ascend 950PR&950DT products</term>: Not supported
 <!-- end id1 -->
 <!-- npu="A3" id2 -->
-- <term>Atlas A3 products</term>: Not supported
+- <term>Atlas A3 products</term>: Supported
 <!-- end id2 -->
 <!-- npu="910b" id3 -->
 - <term>Atlas A2 products</term>: supports
@@ -399,7 +399,7 @@ aclnnStatus aclnnFFNV3(
     <tr>
       <td>ACLNN_ERR_PARAM_INVALID</td>
       <td>161002</td>
-      <td>The data types or data formats of x, weight1, weight2, activation, expertTokensOptional, bias1Optional, bias2Optional, and y are not within the supported range.</td>
+      <td>Invalid parameters, including but not limited to: data type, data format, shape, or attribute values that do not meet the constraints; see <a href="#constraints">Constraints</a> for details.</td>
     </tr>
   </tbody>
   </table>
@@ -472,7 +472,7 @@ aclnnStatus aclnnFFNV3(
     - y is FLOAT16, x is FLOAT16, biasOptional is FLOAT16, antiquantScaleOptional is FLOAT16, antiquantOffsetOptional is FLOAT16, and weight supports the INT8 and INT4 data types.
     - y is BFLOAT16, x is BFLOAT16, biasOptional is FLOAT32, antiquantScaleOptional is BFLOAT16, antiquantOffsetOptional is BFLOAT16, and weight supports INT8 and INT4 data types.
   - When the data type of weight1/weight2 is INT4, the last dimension of its shape must be an even number.
-  - In the pseudo-quantization scenario, under per-group mode, the number of groups G in antiquantScale1Optional and antiquantOffset1Optional must be divisible by K1, and the number of groups G in antiquantScale2Optional and antiquantOffset2Optional must be divisible by K2.
+  - In the pseudo-quantization scenario, under per-group mode, K1 in antiquantScale1Optional and antiquantOffset1Optional must be divisible by the number of groups G, and K2 in antiquantScale2Optional and antiquantOffset2Optional must be divisible by the number of groups G.
   - In the BFLOAT16 non-quantization scenario, the innerPrecise parameter can only be set to 0. In the FLOAT16 non-quantization scenario, it can be set to 0 or 1. In the quantization or pseudo-quantization scenario, both 0 and 1 can be configured, but the configuration does not take effect.
   - When tokensIndexFlag is true and there are experts (expertTokens is not empty), the values in expertTokens must satisfy the following condition: if i and j are both valid array indices in expertTokens and j is greater than i, then the value of the j-th element in expertTokens must be greater than or equal to the value of the i-th element in expertTokens.
 <!-- end id9 -->

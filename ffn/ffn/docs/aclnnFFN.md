@@ -6,7 +6,7 @@
 - <term>Ascend 950PR&950DT系列产品</term>：不支持
 <!-- end id1 -->
 <!-- npu="A3" id2 -->
-- <term>Atlas A3系列产品</term>：不支持
+- <term>Atlas A3系列产品</term>：支持
 <!-- end id2 -->
 <!-- npu="910b" id3 -->
 - <term>Atlas A2系列产品</term>：支持
@@ -376,7 +376,7 @@ aclnnStatus aclnnFFN(
       <td>FLOAT16、BFLOAT16</td>
       <td>ND</td>
       <td>与x维度一致</td>
-      <td>-</td>
+      <td>√</td>
     </tr>
     <tr>
       <td>workspaceSize（uint64_t*）</td>
@@ -437,7 +437,7 @@ aclnnStatus aclnnFFN(
     <tr>
       <td>ACLNN_ERR_PARAM_INVALID</td>
       <td>161002</td>
-      <td>x、weight1、weight2、activation、expertTokens、bias1、bias2、y的数据类型和数据格式不在支持的范围内。</td>
+      <td>参数不合法，包括但不限于：参数的数据类型、数据格式、shape或属性取值不满足约束，expertTokens总数与x的M不一致或索引非递减，以及在不支持的平台上调用；具体约束见<a href="#约束说明">约束说明</a>。</td>
     </tr>
   </tbody>
   </table>
@@ -506,7 +506,7 @@ aclnnStatus aclnnFFN(
   - y为FLOAT16、x为FLOAT16、bias为FLOAT16，antiquantScale为FLOAT16、antiquantOffset为FLOAT16，weight支持数据类型INT8和INT4。
   - y为BFLOAT16、x为BFLOAT16、bias为FLOAT32，antiquantScale为BFLOAT16、antiquantOffset为BFLOAT16，weight支持数据类型INT8和INT4。
 - 当weight1/weight2的数据类型为INT4时，其shape最后一维必须为偶数。
-- 伪量化场景，per-group下，antiquantScale1和antiquantOffset1中的K1需要能整除组数G，antiquantScale2和antiquantOffset2中的K2需要能整除组数G。
+- 伪量化场景，per-group下，antiquantScale1和antiquantOffset1中的K1需要能被组数G整除，antiquantScale2和antiquantOffset2中的K2需要能被组数G整除。
 - 伪量化场景，per-group下目前只支持weight是INT4数据类型的场景。
 - innerPrecise参数在BFLOAT16非量化场景，只能配置为0；FLOAT16非量化场景，可以配置为0或者1；量化或者伪量化场景，0和1都可配置，但是配置后不生效。
 

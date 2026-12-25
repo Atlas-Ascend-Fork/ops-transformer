@@ -8,12 +8,14 @@ English | [简体中文](./README.md)
 | :----------------------------------------------------------- | :------: |
 | <term>Ascend 950PR&950DT products</term>                             |    ×     |
 | <term>Atlas A3 products</term>     |    √     |
-| <term>Atlas A2 products</term> |    ×     |
+| <term>Atlas A2 products</term> |    √     |
 | <term>Atlas 200I/500 A2 inference products</term>                      |    ×     |
-| <term>Atlas inference products</term>                             |    ×     |
+| <term>Atlas inference products</term>                             |    √     |
 | <term>Atlas training products</term>                              |    ×     |
 | <term>Kirin X90 processor series products</term> | √ |
 | <term>Kirin 9030 processor series products</term> | √ |
+
+> Note: Atlas inference products (310P) are supported only through [aclnnFFNV2](docs/aclnnFFNV2.md) and [aclnnFFNV3](docs/aclnnFFNV3.md); aclnnFFN is not supported.
 
 ## Function Description
 
@@ -176,7 +178,7 @@ English | [简体中文](./README.md)
   - y is FLOAT16, x is FLOAT16, bias is FLOAT16, antiquantScale is FLOAT16, and antiquantOffset is FLOAT16. weight supports the data types INT8 and INT4.
   - y is BFLOAT16, x is BFLOAT16, bias is FLOAT32, antiquantScale is BFLOAT16, and antiquantOffset is BFLOAT16. weight supports the data types INT8 and INT4.
 - When the data type of weight1/weight2 is INT4, the last dimension of its shape must be an even number.
-- In the pseudo-quantized scenario and per-group mode, the number of groups G in antiquantScale1 and antiquantOffset1 must be divisible by K1, and the number of groups G in antiquantScale2 and antiquantOffset2 must be divisible by K2.
+- In the pseudo-quantized scenario and per-group mode, K1 in antiquantScale1 and antiquantOffset1 must be divisible by the number of groups G, and K2 in antiquantScale2 and antiquantOffset2 must be divisible by the number of groups G.
 - In the pseudo-quantized scenario, the per-group mode currently only supports the scenario where weight is of the INT4 data type.
 - In the BFLOAT16 non-quantized scenario, the innerPrecise parameter can only be set to 0. In the FLOAT16 non-quantized scenario, it can be set to 0 or 1. In the quantized or pseudo-quantized scenario, both 0 and 1 can be set, but the setting does not take effect.
 

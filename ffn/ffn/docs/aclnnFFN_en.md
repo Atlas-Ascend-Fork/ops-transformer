@@ -8,7 +8,7 @@
 - <term>Ascend 950PR&950DT products</term>: Not supported
 <!-- end id1 -->
 <!-- npu="A3" id2 -->
-- <term>Atlas A3 products</term>: Not supported
+- <term>Atlas A3 products</term>: Supported
 <!-- end id2 -->
 <!-- npu="910b" id3 -->
 - <term>Atlas A2 products</term>: Supported
@@ -360,7 +360,7 @@ aclnnStatus aclnnFFN(
       <td>FLOAT16, BFLOAT16</td>
       <td>ND</td>
       <td>Same dimensions as x</td>
-      <td>-</td>
+      <td>√</td>
     </tr>
     <tr>
       <td>workspaceSize (uint64_t*)</td>
@@ -419,7 +419,7 @@ aclnnStatus aclnnFFN(
     <tr>
       <td>ACLNN_ERR_PARAM_INVALID</td>
       <td>161002</td>
-      <td>The data types and data formats of x, weight1, weight2, activation, expertTokens, bias1, bias2, and y are not within the supported range.</td>
+      <td>Invalid parameters, including but not limited to: data type, data format, shape, or attribute values that do not meet the constraints, expertTokens whose total is not equal to M or whose indices are not non-decreasing, and calls on unsupported platforms; see <a href="#constraints">Constraints</a> for details.</td>
     </tr>
   </tbody>
   </table>

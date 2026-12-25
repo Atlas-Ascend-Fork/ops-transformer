@@ -6,12 +6,14 @@
 | :----------------------------------------------------------- | :------: |
 | <term>Ascend 950PR&950DT系列产品</term>                             |    ×     |
 | <term>Atlas A3系列产品</term>     |    √     |
-| <term>Atlas A2系列产品</term> |    ×     |
+| <term>Atlas A2系列产品</term> |    √     |
 | <term>Atlas 200I/500 A2推理产品</term>                      |    ×     |
-| <term>Atlas推理系列产品</term>                             |    ×     |
+| <term>Atlas推理系列产品</term>                             |    √     |
 | <term>Atlas训练系列产品</term>                              |    ×     |
 | <term>Kirin X90处理器系列产品</term> | √ |
 | <term>Kirin 9030处理器系列产品</term> | √ |
+
+> 说明：Atlas推理系列产品（310P）仅支持通过[aclnnFFNV2](docs/aclnnFFNV2.md)和[aclnnFFNV3](docs/aclnnFFNV3.md)调用，aclnnFFN不支持。
 
 ## 功能说明
 
@@ -174,7 +176,7 @@
   - y为FLOAT16、x为FLOAT16、bias为FLOAT16，antiquantScale为FLOAT16、antiquantOffset为FLOAT16，weight支持数据类型INT8和INT4。
   - y为BFLOAT16、x为BFLOAT16、bias为FLOAT32，antiquantScale为BFLOAT16、antiquantOffset为BFLOAT16，weight支持数据类型INT8和INT4。
 - 当weight1/weight2的数据类型为INT4时，其shape最后一维必须为偶数。
-- 伪量化场景，per-group下，antiquantScale1和antiquantOffset1中的K1需要能整除组数G，antiquantScale2和antiquantOffset2中的K2需要能整除组数G。
+- 伪量化场景，per-group下，antiquantScale1和antiquantOffset1中的K1需要能被组数G整除，antiquantScale2和antiquantOffset2中的K2需要能被组数G整除。
 - 伪量化场景，per-group下目前只支持weight是INT4数据类型的场景。
 - innerPrecise参数在BFLOAT16非量化场景，只能配置为0；FLOAT16非量化场景，可以配置为0或者1；量化或者伪量化场景，0和1都可配置，但是配置后不生效。
 
