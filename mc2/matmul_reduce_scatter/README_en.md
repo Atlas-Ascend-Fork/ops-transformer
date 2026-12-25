@@ -6,6 +6,7 @@ English | [简体中文](./README.md)
 
 | Product | Supported |
 | :-- | :------: |
+| <term>Ascend 960DT products</term> |    √     |
 | <term>Ascend 950PR&950DT products</term> |    √     |
 | <term>Atlas A3 products</term> |    √     |
 | <term>Atlas A2 products</term> |    √     |
@@ -123,7 +124,7 @@ aclnnStatus aclnnMatmulReduceScatter(
                 <li>The shape is (n).</li>
                 <li>Passing a null pointer is supported.</li>
                 <li><term>Atlas A2 products</term> and <term>Atlas A3 products</term>: Passing a non-zero value is currently not supported.</li>
-                <li><term>Ascend 950PR&950DT products</term>: Passing a non-zero value is supported.</li>
+                <li><term>Ascend 950PR&950DT products</term>, <term>Ascend 960DT products</term>: Passing a non-zero value is supported.</li>
             </ul>
         </td>
         <td>FLOAT16, BFLOAT16</td>
@@ -293,7 +294,7 @@ aclnnStatus aclnnMatmulReduceScatter(
 - Communication engine constraints:
   - <term>Atlas A2 products</term>: Supports only AICPU communication.
   - <term>Atlas A3 products</term>: Supports only AICPU communication.
-  - <term>Ascend 950PR&950DT products</term>: Supports only AICPU communication.
+  - <term>Ascend 950PR&950DT products</term>, <term>Ascend 960DT products</term>: Supports only AICPU communication.
 
 - Description of variables involved in the shapes in the parameter description:
   - m is an integer multiple of the number of chips rank_size.
@@ -311,6 +312,7 @@ aclnnStatus aclnnMatmulReduceScatter(
 - <term>Atlas A3 products</term>:
   - Supports 2, 4, 8, 16, and 32 chips, and only the double ring networking over hccs links.
 - <term>Ascend 950PR&950DT products</term>: Supports 2, 4, 8, 16, 32, and 64 chips, and only the all mesh networking over hccs links.
+- <term>Ascend 960DT products</term>: Supports 2, 4, 8, 16, 32, and 64 chips.
   - The total data volume of ReduceScatter collective communication cannot exceed 16*256MB. The total data volume is calculated as m* n * sizeof(output_dtype). Because shapes differ, the internal implementation of the operator may vary, and the actually supported total communication volume may be slightly smaller than this value.
   - aclnnMatmulReduceScatter is deterministic by default.
 

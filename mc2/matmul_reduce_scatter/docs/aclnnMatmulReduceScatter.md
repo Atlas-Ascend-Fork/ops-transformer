@@ -2,6 +2,9 @@
 
 ## 产品支持情况
 
+<!-- npu="960" id16 -->
+- <term>Ascend 960DT系列产品</term>：支持
+<!-- end id16 -->
 <!-- npu="950" id1 -->
 - <term>Ascend 950PR&950DT系列产品</term>：支持
 <!-- end id1 -->
@@ -221,8 +224,8 @@ aclnnStatus aclnnMatmulReduceScatter(
     - <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：
       - bias：暂不支持输入为非0的场景。
     <!-- end id14 -->
-    <!-- npu="950" id15 -->
-    - <term>Ascend 950PR&950DT系列产品</term>：
+    <!-- npu="950,960" id15 -->
+    - <term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：
       - bias：支持输入为非0的场景。
     <!-- end id15 -->
 
@@ -313,8 +316,8 @@ aclnnStatus aclnnMatmulReduceScatter(
   <!-- npu="A3" id8 -->
   - <term>Atlas A3系列产品</term>：仅支持AI CPU通信。
   <!-- end id8 -->
-  <!-- npu="950" id9 -->
-  - <term>Ascend 950PR&950DT系列产品</term>：仅支持AI CPU通信。
+  <!-- npu="950,960" id9 -->
+  - <term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：仅支持AI CPU通信。
 
   <!-- end id9 -->
 
@@ -345,6 +348,11 @@ aclnnStatus aclnnMatmulReduceScatter(
   - aclnnMatmulReduceScatter默认确定性实现。
 
 <!-- end id12 -->
+<!-- npu="960" id17 -->
+- <term>Ascend 960DT系列产品</term>：支持2、4、8、16、32、64卡。
+  - aclnnMatmulReduceScatter默认确定性实现。
+
+<!-- end id17 -->
 
 ## 调用示例
 
@@ -352,8 +360,8 @@ aclnnStatus aclnnMatmulReduceScatter(
 
 说明：本示例代码调用了部分HCCL集合通信库接口：HcclGetCommName、HcclCommInitAll、HcclCommDestroy，请参考《[HCCL API (C)](https://hiascend.com/document/redirect/CannCommunityHcclCppApi)》。
 
-<!-- npu="950,A3,910b" id13 -->
-- <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>、<term>Ascend 950PR&950DT系列产品</term>：
+<!-- npu="950,960,A3,910b" id13 -->
+- <term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>、<term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：
 
     ```cpp
     #include <thread>

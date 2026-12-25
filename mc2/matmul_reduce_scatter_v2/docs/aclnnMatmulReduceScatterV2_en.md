@@ -4,6 +4,9 @@
 
 ## Applicable Products
 
+<!-- npu="960" id18 -->
+- <term>Ascend 960DT products</term>: Supported
+<!-- end id18 -->
 <!-- npu="950" id1 -->
 - <term>Ascend 950PR&950DT products</term>: Supported
 <!-- end id1 -->
@@ -28,6 +31,11 @@
 - Description:
     The aclnnMatmulReduceScatterV2 API is a functional extension of the aclnnMatmulReduceScatter API. In addition to supporting x1 and x2 inputs of type FLOAT16/BFLOAT16,
 
+    <!-- npu="960" id19 -->
+    - <term>Ascend 960DT products</term>:
+        - Adds support for the low-precision data types FLOAT8_E4M3FN/FLOAT8_E5M2/HIFLOAT8/FLOAT4_E2M1. Supports pertensor, perblock, and mx [quantization modes](../../../docs/en/context/quant_mode_introduction.md). mx quantization supports the MXFP8 and MXFP4 quantization scenarios.
+        - On top of the preceding functions, adds support for the HIFLOAT4 input and the HIFLOAT4_SCALE dequantization parameter for the HiF4 quantization scenario.
+    <!-- end id19 -->
     <!-- npu="950" id7 -->
     - <term>Ascend 950PR&950DT products</term>:
         - Adds support for the low-precision data types FLOAT8_E4M3FN/FLOAT8_E5M2/HIFLOAT8/FLOAT4_E2M1. Supports pertensor, perblock, and mx [quantization modes](../../../docs/en/context/quant_mode_introduction.md). mx quantization supports the MXFP8 and MXFP4 quantization scenarios.
@@ -62,6 +70,15 @@
         $$
         output=ReduceScatter(\sum_{0}^{\left \lfloor \frac{k}{blockSize=32} \right \rfloor} (x1_{pr}@x2_{rq}*(x1Scale_{pr}*x2Scale_{rq})))
         $$
+
+    <!-- npu="960" id23 -->
+    - Case 5: If the data types of x1 and x2 are HIFLOAT4 in the HiF4 quantization scenario, and amaxOut is not output, when the shape of x1 is (m, k) and the shape of x1Scale is (m, ceildiv(k, 64), 1), the inputs x1 and x2 undergo matmul calculation and dequant calculation, and then ReduceScatter communication is performed. x2 supports the transposed/non-transposed scenarios: when x2 is transposed, the shape of x2 is (n, k) and the shape of x2Scale is (n, ceildiv(k, 64), 1); when x2 is not transposed, the shape of x2 is (k, n) and the shape of x2Scale is (ceildiv(k, 64), n, 1).
+
+        $$
+        output=ReduceScatter(\sum_{0}^{\left \lfloor \frac{k}{blockSize=64} \right \rfloor} (x1_{pr}@x2_{rq}*(x1Scale_{pr}*x2Scale_{rq})))
+        $$
+
+<!-- end id23 -->
 
 ## Function Prototype
 
@@ -126,7 +143,7 @@ aclnnStatus aclnnMatmulReduceScatterV2(
         <td>Input</td>
         <td>MM left matrix, namely x1 in the Formula.</td>
         <td>The current version only supports two-dimensional input with shape [m, k] and only supports the non-transpose use case.</td>
-        <td>FLOAT16, BFLOAT16, FLOAT8_E4M3FN, FLOAT8_E5M2, HIFLOAT8, FLOAT4_E2M1, INT8</td>
+        <td>FLOAT16, BFLOAT16, FLOAT8_E4M3FN, FLOAT8_E5M2, HIFLOAT8, FLOAT4_E2M1, HIFLOAT4, INT8</td>
         <td>ND</td>
         <td>2</td>
         <td>×</td>
@@ -136,7 +153,7 @@ aclnnStatus aclnnMatmulReduceScatterV2(
         <td>Input</td>
         <td>MM right matrix, namely x2 in the Formula.</td>
         <td><ul><li>The current version supports only two-dimensional input, in transpose/non-transpose scenarios. When transposed, the shape is [n, k]; when not transposed, the shape is [k, n].</li><li>Only non-contiguous tensors with both axes transposed are supported; <a href="../../../docs/en/context/non_contiguous_tensor.md">[Non-contiguous Tensor]</a> in other scenarios is not supported.</li></ul></td>
-        <td>FLOAT16, BFLOAT16, FLOAT8_E4M3FN, FLOAT8_E5M2, HIFLOAT8, FLOAT4_E2M1, INT8</td>
+        <td>FLOAT16, BFLOAT16, FLOAT8_E4M3FN, FLOAT8_E5M2, HIFLOAT8, FLOAT4_E2M1, HIFLOAT4, INT8</td>
         <td>ND, FRACTAL_NZ</td>
         <td>2</td>
         <td>√ (only applicable to transpose scenarios)</td>
@@ -156,7 +173,7 @@ aclnnStatus aclnnMatmulReduceScatterV2(
         <td>Input</td>
         <td>Dequantization parameter of the left matrix of mm.</td>
         <td>Supports passing in a null pointer in the scenario.</td>
-        <td>FLOAT16, BFLOAT16, FLOAT, FLOAT8_E8M0</td>
+        <td>FLOAT16, BFLOAT16, FLOAT, FLOAT8_E8M0, HIFLOAT4_SCALE</td>
         <td>ND</td>
         <td>1-3</td>
         <td>×</td>
@@ -166,7 +183,7 @@ aclnnStatus aclnnMatmulReduceScatterV2(
         <td>Input</td>
         <td>Dequantization parameter of the right matrix in mm.</td>
         <td>Supports passing in a null pointer. In the MX quantization scenario, x2Scale supports transposed or non-transposed input.</td>
-        <td>FLOAT16, BFLOAT16, FLOAT, INT64, FLOAT8_E8M0</td>
+        <td>FLOAT16, BFLOAT16, FLOAT, INT64, FLOAT8_E8M0, HIFLOAT4_SCALE</td>
         <td>ND</td>
         <td>1-3</td>
         <td>√ (applicable only in the transpose scenario)</td>
@@ -324,6 +341,25 @@ aclnnStatus aclnnMatmulReduceScatterV2(
             $$
 
     <!-- end id10 -->
+    <!-- npu="960" id27 -->
+    - <term>Ascend 960DT products</term>:
+        - x1 and x2: The supported data types are FLOAT16, BFLOAT16, FLOAT8_E4M3FN, FLOAT8_E5M2, HIFLOAT8, and FLOAT4_E2M1; only ND is supported for the data format. In the HiF4 scenario, the data type of both must be HIFLOAT4. Every two 4-bit elements along the contiguous axis are packed into one byte. The shape and stride of aclTensor are described in logical HIFLOAT4 elements.
+        - bias: If the data type of x1 is FLOAT16 or BFLOAT16, the data type of bias must be FLOAT16 or BFLOAT16. If the data type of x1 is FLOAT8_E4M3FN, FLOAT8_E5M2, HIFLOAT8, or FLOAT4_E2M1, the data type of bias must be FLOAT in the pertensor and mx quantization scenarios. In the perblock scenario, only nullptr is supported as the input. In the HiF4 scenario, A non-empty tensor is not supported. Passing in nullptr or an empty tensor indicates that bias is not enabled.
+        - x1Scale: When the data types of x1 and x2 are FLOAT16 or BFLOAT16, only nullptr is supported as the input. In the pertensor scenario, the shape is [1]. In the perblock scenario, the shape is [ceildiv(m, 128), ceildiv(k, 128)]. In the pertensor and perblock scenarios, the supported data type is FLOAT. In the mx quantization scenario (MXFP8 and MXFP4), the data type is FLOAT8_E8M0 and the shape is (m, ceilDiv(k, 64), 2). In the HiF4 scenario, A non-empty 3D tensor must be passed in. The data type is HIFLOAT4_SCALE, the data format is ND, and the shape is (m, ceilDiv(k, 64), 1). Every 64 elements along the K axis correspond to 32-bit scaling information, which is not interpreted as a FLOAT value.
+        - x2Scale: When the data types of x1 and x2 are FLOAT16 or BFLOAT16, only nullptr is supported as the input. In the pertensor scenario, the shape is [1]. In the perblock scenario, the shape is [ceildiv(k, 128), ceildiv(n, 128)]. In the pertensor and perblock scenarios, the supported data type is FLOAT. In the mx scenario (MXFP8 and MXFP4), the data type is FLOAT8_E8M0, the shape is (n, ceilDiv(k, 64), 2) when x2 is transposed, and (ceilDiv(k, 64), n, 2) when x2 is not transposed. In the HiF4 scenario, A non-empty 3D tensor must be passed in. The data type is HIFLOAT4_SCALE and the data format is ND. When x2 is transposed, the storage shape is (n, ceilDiv(k, 64), 1); when x2 is not transposed, the shape is (ceilDiv(k, 64), n, 1), and x2Scale must not be transposed.
+            - In the HiF4 scenario, when x2 is not transposed, x2Scale must be stored in the order of "the low 16-bit fields of all N columns, then the high 16-bit fields of all N columns" within each K group, and must still be passed in as the HIFLOAT4_SCALE type with the preceding shape. The API does not perform this data rearrangement. You cannot simply transpose the original 32-bit scaling information matrix or change its shape.
+        - groupSize:
+            - The groupSize value is valid only when both x1Scale and x2Scale inputs are 2-dimensional or higher. In other scenarios, pass 0.
+            - The groupSize value supports formula derivation: the passed-in groupSize is internally decomposed into groupSizeM, groupSizeN, and groupSizeK by the following formula. If 1 or more of them is 0, groupSizeM, groupSizeN, and groupSizeK are reset based on the input shapes of x1/x2/x1Scale/x2Scale for calculation. Setting principle: if groupSizeM=0, the quantization group value in the m direction is determined by interface derivation, and the derivation formula is groupSizeM = m / scaleM (must ensure that m is divisible by scaleM), where m is the same as m in the shape of x1, and scaleM is the same as m in the shape of x1Scale; if groupSizeK=0, the quantization group value in the k direction is determined by interface derivation, and the derivation formula is groupSizeK = k / scaleK (must ensure that k is divisible by scaleK), where k is the same as k in the shape of x1, and scaleK is the same as k in the shape of x1Scale; if groupSizeN=0, the quantization group value in the n direction is determined by interface derivation, and the derivation formula is groupSizeN = n / scaleN (must ensure that n is divisible by scaleN), where n is the same as n in the shape of x2, and scaleN is the same as n in the shape of x2Scale.
+            $$
+            groupSize = groupSizeK | groupSizeN << 16 | groupSizeM << 32
+            $$
+            - If the reset condition is met, in general, when both the x1Scale and x2Scale inputs are 2-dimensional and the data type is FLOAT, the value combination of [groupSizeM, groupSizeN, groupSizeK] is derived as [128, 128, 128], and the corresponding groupSize value is 549764202624; when both the x1Scale and x2Scale inputs are 3-dimensional and the data type is FLOAT8_E8M0, the value combination of [groupSizeM, groupSizeN, groupSizeK] is derived as [1, 1, 32], and the corresponding groupSize value is 4295032864.
+            - In the HiF4 scenario, [groupSizeM, groupSizeN, groupSizeK] is [1, 1, 64], and the corresponding groupSize value is 4295032896. If each field is 0, the field is padded to 1, 1, or 64 accordingly. Therefore, groupSize=0 is also supported; other group sizes are not supported.
+        - commMode: The current version supports "ai_cpu" or "ccu" as the input.
+        - output: If the type of x1 is FLOAT16 or BFLOAT16, the type of output is the same as that of x1. If the type of x1 is FLOAT8_E4M3FN, FLOAT8_E5M2, HIFLOAT8, or FLOAT4_E2M1, the supported data types are FLOAT16, BFLOAT16, and FLOAT. In the HiF4 scenario, only FLOAT16 and BFLOAT16 are supported.
+        - quantScale and amaxOutOptional: In the HiF4 scenario, only nullptr is supported; blockSize must be 0.
+    <!-- end id27 -->
 
 - **Return Value**
 
@@ -412,10 +448,33 @@ aclnnStatus aclnnMatmulReduceScatterV2(
   - <term>Ascend 950PR&950DT products</term>: The current version only supports passing in commMode as "ai_cpu" or "ccu".
 
   <!-- end id13 -->
+  <!-- npu="960" id21 -->
+  - <term>Ascend 960DT products</term>: Supports passing in commMode as "ai_cpu" or "ccu".
+  <!-- end id21 -->
 
 - Deterministic computation:
   - `aclnnMatmulReduceScatterV2` defaults to a deterministic implementation.
 
+<!-- npu="960" id25 -->
+- <term>Ascend 960DT products</term>:
+    - Only supports transposed or non-transposed x2 matrix. The x1 matrix only supports the non-transposed scenario.
+    - Input x1 is 2-dimensional with shape \(m, k\), where m must be an integer multiple of the number of cards rank\_size.
+    - Input x2 is 2-dimensional, and its viewShape must be \(k, n\). The axes must meet the input requirements of the mm operator, the k axes must be equal, and the value range of the k axis is \[256, 65535\).
+    - bias is 1-dimensional, with shape \(n,\).
+    - The output is 2-dimensional, with shape \(m/rank\_size, n\), where rank\_size is the number of cards.
+    - When the data types of x1 and x2 are FLOAT16/BFLOAT16, x1/x2 support the empty tensor scenario, where m and n can be empty, k cannot be empty, and the following conditions must be met:
+        - m is empty, k is not empty, and n is not empty.
+        - m is not empty, k is not empty, and n is empty.
+        - m is empty, k is not empty, and n is empty.
+    - When the data types of x1 and x2 are FLOAT8_E4M3FN/FLOAT8_E5M2/HIFLOAT8/FLOAT4_E2M1, empty tensors are not supported.
+    - When the data types of x1 and x2 are FLOAT16/BFLOAT16/HIFLOAT8/FLOAT4_E2M1, the data types of x1 and x2 must be consistent.
+    - When the data types of x1 and x2 are FLOAT8_E4M3FN/FLOAT8_E5M2, the data types of x1 and x2 can be either of them.
+    - In the mx quantization scenario, x2/x2Scale supports transposed/non-transposed input.
+    - In the mx quantization scenario, when x1 and x2 are FLOAT4_E2M1 (MXFP4 quantization) inputs, k must be an even number. When x2 is a non-transpose input, n must also be an even number.
+    - In the HiF4 scenario, the data types of x1 and x2 must both be HIFLOAT4 and empty tensors are not supported; k must be an even number, and n must also be an even number when x2 is not transposed; k is not required to be an integer multiple of 64, the number of K groups of the scale is calculated using ceilDiv(k, 64), and only the actual existing K elements are valid for the last group.
+    - Supports 2, 4, 8, 16, 32, and 64 cards. Supports CCU communication and AI CPU communication. CCU only supports interconnection within the UB domain of a single machine, and AI CPU supports interconnection across machines within the UB domain.
+    - The communication data volume is calculated based on the data type of output, and the communication slice after operator splitting must not exceed 256 MiB.
+<!-- end id25 -->
 <!-- npu="950" id14 -->
 - <term>Ascend 950PR&950DT products</term>:
     - Only supports transposed or non-transposed x2 matrix. The x1 matrix only supports the non-transposed scenario.
@@ -969,3 +1028,275 @@ NOTE: The sample code calls some HCCL collective communication library APIs: Hcc
     ```
 
 <!-- end id17 -->
+
+<!-- npu="960" id26 -->
+- <term>Ascend 960DT products</term>:
+
+    ```c++
+    #include <iostream>
+    #include <vector>
+    #include <thread>
+    #include <cstdlib>
+    #include <cstring>
+    #include "hccl/hccl.h"
+    #include "aclnnop/aclnn_matmul_reduce_scatter_v2.h"
+
+    #define CHECK_RET(cond, return_expr) \
+        do {                             \
+            if (!(cond)) {               \
+                return_expr;             \
+            }                            \
+        } while (0)
+
+    #define LOG_PRINT(message, ...)         \
+        do {                                \
+            printf(message, ##__VA_ARGS__); \
+        } while (0)
+
+    constexpr int DEV_NUM = 2;
+    constexpr const char *COMM_MODE = "ccu";
+
+    int64_t GetShapeSize(const std::vector<int64_t> &shape)
+    {
+        int64_t shape_size = 1;
+        for (auto i : shape) {
+            shape_size *= i;
+        }
+        return shape_size;
+    }
+
+    template<typename T>
+    int CreateAclTensor(const std::vector<T> &hostData, const std::vector<int64_t> &shape, void **deviceAddr,
+        aclDataType dataType, aclTensor **tensor)
+    {
+        auto size = GetShapeSize(shape) * sizeof(T);
+        auto ret = aclrtMalloc(deviceAddr, size, ACL_MEM_MALLOC_HUGE_FIRST);
+        CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("[ERROR] aclrtMalloc failed. ret: %d\n", ret); return ret);
+        ret = aclrtMemcpy(*deviceAddr, size, hostData.data(), size, ACL_MEMCPY_HOST_TO_DEVICE);
+        CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("[ERROR] aclrtMemcpy failed. ret: %d\n", ret); return ret);
+        std::vector<int64_t> strides(shape.size(), 1);
+        for (int64_t i = shape.size() - 2; i >= 0; i--) {
+            strides[i] = shape[i + 1] * strides[i + 1];
+        }
+        *tensor = aclCreateTensor(shape.data(), shape.size(), dataType, strides.data(), 0, aclFormat::ACL_FORMAT_ND,
+            shape.data(), shape.size(), *deviceAddr);
+        return 0;
+    }
+
+    struct Args {
+        int rankId;
+        HcclComm hcclComm;
+        aclrtStream stream;
+        aclrtContext context;
+    };
+
+    int LaunchOneThreadMmReduceScatterV2(Args &args)
+    {
+        int ret = aclrtSetCurrentContext(args.context);
+        CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("[ERROR] aclrtSetCurrentContext failed. ret = %d\n", ret); return ret);
+
+        char hcomName[128] = {0};
+        ret = HcclGetCommName(args.hcclComm, hcomName);
+        CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("[ERROR] HcclGetCommName failed. ret = %d\n", ret); return -1);
+        LOG_PRINT("[INFO] rank = %d, hcomName = %s, stream = %p\n", args.rankId, hcomName, args.stream);
+        std::vector<int64_t> x1Shape = {1024, 256};
+        std::vector<int64_t> x2Shape = {256, 512};
+        std::vector<int64_t> biasShape = {512};
+        std::vector<int64_t> x1ScaleShape = {1};
+        std::vector<int64_t> x2ScaleShape = {1};
+        std::vector<int64_t> outShape = {1024 / DEV_NUM, 512};
+        void *x1DeviceAddr = nullptr;
+        void *x2DeviceAddr = nullptr;
+        void *biasDeviceAddr = nullptr;
+        void *x1ScaleDeviceAddr = nullptr;
+        void *x2ScaleDeviceAddr = nullptr;
+        void *outDeviceAddr = nullptr;
+
+        aclTensor *x1 = nullptr;
+        aclTensor *x2 = nullptr;
+        aclTensor *bias = nullptr;
+        aclTensor *x1Scale = nullptr;
+        aclTensor *x2Scale = nullptr;
+        aclTensor *quantScale = nullptr;
+        aclTensor *out = nullptr;
+        aclTensor *amaxOut = nullptr;
+
+        int32_t commTurn = 0;
+        int32_t streamMode = 1;
+        int32_t blockSize = 0;
+        int32_t groupSize = 0;
+        uint64_t workspaceSize = 0;
+        aclOpExecutor *executor = nullptr;
+        void *workspaceAddr = nullptr;
+
+        long long x1ShapeSize = GetShapeSize(x1Shape);
+        long long x2ShapeSize = GetShapeSize(x2Shape);
+        long long biasShapeSize = GetShapeSize(biasShape);
+        long long x1ScaleShapeSize = GetShapeSize(x1ScaleShape);
+        long long x2ScaleShapeSize = GetShapeSize(x2ScaleShape);
+        long long outShapeSize = GetShapeSize(outShape);
+
+        std::vector<int8_t> x1HostData(x1ShapeSize, 0);
+        std::vector<int8_t> x2HostData(x2ShapeSize, 0);
+        std::vector<int32_t> biasHostData(biasShapeSize, 0);
+        std::vector<int32_t> x1ScaleHostData(x1ScaleShapeSize, 0);
+        std::vector<int32_t> x2ScaleHostData(x2ScaleShapeSize, 0);
+        std::vector<int16_t> outHostData(outShapeSize, 0);
+        // Create tensors.
+        ret = CreateAclTensor(x1HostData, x1Shape, &x1DeviceAddr, aclDataType::ACL_FLOAT8_E4M3FN, &x1);
+        CHECK_RET(ret == ACL_SUCCESS, return ret);
+        ret = CreateAclTensor(x2HostData, x2Shape, &x2DeviceAddr, aclDataType::ACL_FLOAT8_E4M3FN, &x2);
+        CHECK_RET(ret == ACL_SUCCESS, return ret);
+        ret = CreateAclTensor(x1ScaleHostData, x1ScaleShape, &x1ScaleDeviceAddr, aclDataType::ACL_FLOAT, &x1Scale);
+        CHECK_RET(ret == ACL_SUCCESS, return ret);
+        ret = CreateAclTensor(x2ScaleHostData, x2ScaleShape, &x2ScaleDeviceAddr, aclDataType::ACL_FLOAT, &x2Scale);
+        CHECK_RET(ret == ACL_SUCCESS, return ret);
+        ret = CreateAclTensor(outHostData, outShape, &outDeviceAddr, aclDataType::ACL_FLOAT16, &out);
+        CHECK_RET(ret == ACL_SUCCESS, return ret);
+
+        // Call the first-phase API.
+        ret = aclnnMatmulReduceScatterV2GetWorkspaceSize(
+            x1, x2, bias, x1Scale, x2Scale, quantScale, blockSize, hcomName, "sum", commTurn, streamMode, groupSize, COMM_MODE,
+            out, amaxOut, &workspaceSize, &executor);
+        CHECK_RET(ret == ACL_SUCCESS,
+            LOG_PRINT("[ERROR] aclnnMatmulReduceScatterV2GetWorkspaceSize failed. ret = %d \n", ret); return ret);
+        // Allocate device memory based on the workspaceSize calculated by the first-phase API.
+        if (workspaceSize > 0) {
+            ret = aclrtMalloc(&workspaceAddr, workspaceSize, ACL_MEM_MALLOC_HUGE_FIRST);
+            CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("[ERROR] aclrtMalloc workspace failed. ret = %d \n", ret); return ret);
+        }
+        // Call the second-phase API.
+        ret = aclnnMatmulReduceScatterV2(workspaceAddr, workspaceSize, executor, args.stream);
+        CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("[ERROR] aclnnMatmulReduceScatterV2 failed. ret = %d \n", ret); return ret);
+        // (Boilerplate) Synchronously wait for the task execution to complete.
+        ret = aclrtSynchronizeStreamWithTimeout(args.stream, 10000);
+        CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("[ERROR] aclrtSynchronizeStreamWithTimeout failed. ret = %d \n", ret);
+            return ret);
+        LOG_PRINT("[INFO] device_%d aclnnMatmulReduceScatterV2 execute successfully.\n", args.rankId);
+        // Release device resources, which need to be modified based on the specific API definition.
+        if (x1 != nullptr) {
+            aclDestroyTensor(x1);
+        }
+        if (x2 != nullptr) {
+            aclDestroyTensor(x2);
+        }
+        if (bias != nullptr) {
+            aclDestroyTensor(bias);
+        }
+        if (x1Scale != nullptr) {
+            aclDestroyTensor(x1Scale);
+        }
+        if (x2Scale != nullptr) {
+            aclDestroyTensor(x2Scale);
+        }
+        if (quantScale != nullptr) {
+            aclDestroyTensor(quantScale);
+        }
+        if (out != nullptr) {
+            aclDestroyTensor(out);
+        }
+        if (amaxOut != nullptr) {
+            aclDestroyTensor(amaxOut);
+        }
+        if (x1DeviceAddr != nullptr) {
+            aclrtFree(x1DeviceAddr);
+        }
+        if (x2DeviceAddr != nullptr) {
+            aclrtFree(x2DeviceAddr);
+        }
+        if (biasDeviceAddr != nullptr) {
+            aclrtFree(biasDeviceAddr);
+        }
+        if (x1ScaleDeviceAddr != nullptr) {
+            aclrtFree(x1ScaleDeviceAddr);
+        }
+        if (x2ScaleDeviceAddr != nullptr) {
+            aclrtFree(x2ScaleDeviceAddr);
+        }
+        if (outDeviceAddr != nullptr) {
+            aclrtFree(outDeviceAddr);
+        }
+        if (workspaceSize > 0) {
+            aclrtFree(workspaceAddr);
+        }
+        ret = HcclCommDestroy(args.hcclComm);
+        CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("[ERROR] HcclCommDestroy failed. ret = %d \n", ret); return ret);
+        ret = aclrtDestroyStream(args.stream);
+        CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("[ERROR] aclrtDestroyStream failed. ret = %d \n", ret); return ret);
+        ret = aclrtResetDevice(args.rankId);
+        CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("[ERROR] aclrtResetDevice failed. ret = %d \n", ret); return ret);
+        ret = aclrtDestroyContext(args.context);
+        CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("[ERROR] aclrtDestroyContext failed. ret = %d \n", ret); return ret);
+        return 0;
+    }
+
+    int main(int argc, char *argv[])
+    {
+        class EnvGuard {
+        public:
+            EnvGuard(const char *key, const char *val, bool enable = true)
+                : key_(enable ? key : nullptr)
+            {
+                if (!enable) return;
+                const char *old = getenv(key);
+                if (old != nullptr) {
+                    strncpy(saved_, old, sizeof(saved_) - 1);
+                }
+                setenv(key, val, 1);
+            }
+            ~EnvGuard()
+            {
+                if (key_ == nullptr) return;
+                if (saved_[0] != '\0') {
+                    setenv(key_, saved_, 1);
+                } else {
+                    unsetenv(key_);
+                }
+            }
+        private:
+            const char *key_;
+            char saved_[256] = {0};
+        };
+
+        EnvGuard envGuard("HCCL_OP_EXPANSION_MODE", "CCU_SCHED", strcmp(COMM_MODE, "ccu") == 0);
+
+        int ret = aclInit(nullptr);
+        CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("[ERROR] aclInit failed. ret = %d \n", ret); return ret);
+        aclrtStream stream[DEV_NUM];
+        aclrtContext context[DEV_NUM];
+        for (uint32_t rankId = 0; rankId < DEV_NUM; rankId++) {
+            ret = aclrtSetDevice(rankId);
+            CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("[ERROR] aclrtSetDevice failed. ret = %d \n", ret); return ret);
+            ret = aclrtCreateContext(&context[rankId], rankId);
+            CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("aclrtCreateContext failed. ERROR: %d\n", ret); return ret);
+            ret = aclrtCreateStream(&stream[rankId]);
+            CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("[ERROR] aclrtCreateStream failed. ret = %d \n", ret); return ret);
+        }
+        int32_t devices[DEV_NUM];
+        for (int i = 0; i < DEV_NUM; i++) {
+            devices[i] = i;
+        }
+        // Initialize the collective communication domain.
+        HcclComm comms[DEV_NUM];
+        ret = HcclCommInitAll(DEV_NUM, devices, comms);
+        CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("[ERROR] HcclCommInitAll failed. ret = %d \n", ret); return ret);
+
+        Args args[DEV_NUM];
+        // Start multiple threads
+        std::vector<std::unique_ptr<std::thread>> threads(DEV_NUM);
+        for (uint32_t rankId = 0; rankId < DEV_NUM; rankId++) {
+            args[rankId].rankId = rankId;
+            args[rankId].hcclComm = comms[rankId];
+            args[rankId].context = context[rankId];
+            args[rankId].stream = stream[rankId];
+            threads[rankId].reset(new(std::nothrow) std::thread(&LaunchOneThreadMmReduceScatterV2, std::ref(args[rankId])));
+        }
+        for (uint32_t rankId = 0; rankId < DEV_NUM; rankId++) {
+            threads[rankId]->join();
+        }
+        aclFinalize();
+        return 0;
+    }
+    ```
+
+<!-- end id26 -->

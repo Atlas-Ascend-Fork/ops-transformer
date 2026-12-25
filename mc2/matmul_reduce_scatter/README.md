@@ -4,6 +4,7 @@
 
 | 产品                                                         | 是否支持 |
 | :----------------------------------------------------------- | :------: |
+| <term>Ascend 960DT系列产品</term>                             |    √     |
 | <term>Ascend 950PR&950DT系列产品</term>                             |    √     |
 | <term>Atlas A3系列产品</term>       |    √     |
 | <term>Atlas A2系列产品</term> |    √     |
@@ -121,7 +122,7 @@ aclnnStatus aclnnMatmulReduceScatter(
                 <li>shape为（n）。</li>
                 <li>支持传入空指针场景。</li>
                 <li><term>Atlas A2系列产品</term>、<term>Atlas A3系列产品</term>：暂不支持输入为非0的场景。</li>
-                <li><term>Ascend 950PR&950DT系列产品</term>：支持输入为非0的场景。</li>
+                <li><term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：支持输入为非0的场景。</li>
             </ul>
         </td>
         <td>FLOAT16、BFLOAT16</td>
@@ -291,7 +292,7 @@ aclnnStatus aclnnMatmulReduceScatter(
 - 通信引擎约束：
   - <term>Atlas A2系列产品</term>：仅支持AICPU通信。
   - <term>Atlas A3系列产品</term>：仅支持AICPU通信。
-  - <term>Ascend 950PR&950DT系列产品</term>：仅支持AICPU通信。
+  - <term>Ascend 950PR&950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：仅支持AICPU通信。
 
 - 参数说明中shape涉及的变量说明：
   - m为卡数rank_size的整数倍。
@@ -309,6 +310,7 @@ aclnnStatus aclnnMatmulReduceScatter(
 - <term>Atlas A3系列产品</term>：
   - 支持2、4、8、16、32卡，并且仅支持hccs链路double ring组网。
 - <term>Ascend 950PR&950DT系列产品</term>：支持2、4、8、16、32、64卡，并且仅支持hccs链路all mesh组网。
+- <term>Ascend 960DT系列产品</term>：支持2、4、8、16、32、64卡。
   - ReduceScatter集合通信数据总量不能超过16*256MB，集合通信数据总量计算方式为：m* n * sizeof(output_dtype)。由于shape不同，算子内部实现可能存在差异，实际支持的总通信量可能略小于该值。
   - aclnnMatmulReduceScatter默认为确定性实现。
 

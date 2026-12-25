@@ -4,6 +4,7 @@
 
 | 产品                                                         | 是否支持 |
 | :----------------------------------------------------------- | :------:|
+| <term>Ascend 960DT系列产品</term>                             |    √     |
 | <term>Ascend 950PR&950DT系列产品</term>                             |    √     |
 | <term>Atlas A3系列产品</term>       |    √     |
 | <term>Atlas A2系列产品</term> |    √     |
@@ -15,6 +16,9 @@
 
 - **接口功能**:
     aclnnMatmulReduceScatterV2接口是对aclnnMatmulReduceScatter接口的功能扩展，在支持x1和x2输入类型为FLOAT16/BFLOAT16的基础上，
+    - <term>Ascend 960DT系列产品</term>：
+        - 新增了对低精度数据类型FLOAT8_E4M3FN/FLOAT8_E5M2/HIFLOAT8/FLOAT4_E2M1的支持。支持pertensor、perblock、mx[量化方式](../../docs/zh/context/quant_mode_introduction.md)。
+        - 在上述功能基础上，新增HIFLOAT4输入和HIFLOAT4_SCALE反量化参数的支持，对应HiF4量化场景。
     - <term>Ascend 950PR&950DT系列产品</term>：
         - 新增了对低精度数据类型FLOAT8_E4M3FN/FLOAT8_E5M2/HIFLOAT8/FLOAT4_E2M1的支持。支持pertensor、perblock、mx[量化方式](../../docs/zh/context/quant_mode_introduction.md)。
     - <term>Atlas A3系列产品</term>、<term>Atlas A2系列产品</term>：
@@ -108,7 +112,7 @@ aclnnStatus aclnnMatmulReduceScatterV2(
         <td>输入</td>
         <td>MM左矩阵，即计算公式中的x1。</td>
         <td>当前版本仅支持两维输入，shape为[m, k]，且仅支持不转置场景。</td>
-        <td>FLOAT16、BFLOAT16、FLOAT8_E4M3FN、FLOAT8_E5M2、HIFLOAT8、FLOAT4_E2M1、INT8</td>
+        <td>FLOAT16、BFLOAT16、FLOAT8_E4M3FN、FLOAT8_E5M2、HIFLOAT8、FLOAT4_E2M1、HIFLOAT4、INT8</td>
         <td>ND</td>
         <td>2</td>
         <td>×</td>
@@ -119,7 +123,7 @@ aclnnStatus aclnnMatmulReduceScatterV2(
         <td>MM右矩阵，即计算公式中的x2。</td>
         <td><ul><li>当前版本仅支持二维输入，支持转置/不转置场景，转置时shape为[n, k]，不转置时shape为[k, n]。</li><li>仅支持两根轴转置情况下的
         非连续Tensor，其他场景的<a href="../../docs/zh/context/non_contiguous_tensor.md">[非连续的Tensor]</a>不支持。</li></ul></td>
-        <td>FLOAT16、BFLOAT16、FLOAT8_E4M3FN、FLOAT8_E5M2、HIFLOAT8、FLOAT4_E2M1、INT8</td>
+        <td>FLOAT16、BFLOAT16、FLOAT8_E4M3FN、FLOAT8_E5M2、HIFLOAT8、FLOAT4_E2M1、HIFLOAT4、INT8</td>
         <td>ND、FRACTAL_NZ</td>
         <td>2</td>
         <td>√（仅适用转置场景）</td>
@@ -139,7 +143,7 @@ aclnnStatus aclnnMatmulReduceScatterV2(
         <td>输入</td>
         <td>mm左矩阵反量化参数。</td>
         <td>支持传入空指针场景。</td>
-        <td>FLOAT16、BFLOAT16、FLOAT、FLOAT8_E8M0</td>
+        <td>FLOAT16、BFLOAT16、FLOAT、FLOAT8_E8M0、HIFLOAT4_SCALE</td>
         <td>ND</td>
         <td>1-3</td>
         <td>×</td>
@@ -149,7 +153,7 @@ aclnnStatus aclnnMatmulReduceScatterV2(
         <td>输入</td>
         <td>mm右矩阵反量化参数。</td>
         <td>支持传入空指针场景。MX量化场景下x2Scale支持转置/不转置输入。</td>
-        <td>FLOAT16、BFLOAT16、FLOAT、INT64、FLOAT8_E8M0</td>
+        <td>FLOAT16、BFLOAT16、FLOAT、INT64、FLOAT8_E8M0、HIFLOAT4_SCALE</td>
         <td>ND</td>
         <td>1-3</td>
         <td>√（仅适用转置场景）</td>
@@ -303,6 +307,23 @@ aclnnStatus aclnnMatmulReduceScatterV2(
             groupSize = groupSizeK | groupSizeN << 16 | groupSizeM << 32
             $$
 
+    - <term>Ascend 960DT系列产品</term>：
+        - x1、x2：数据类型支持FLOAT16、BFLOAT16、FLOAT8_E4M3FN、FLOAT8_E5M2、HIFLOAT8、FLOAT4_E2M1，数据格式仅支持ND。在HiF4场景下，数据类型必须均为HIFLOAT4，沿连续轴每两个4位元素打包为一个字节，aclTensor的shape和stride按HIFLOAT4逻辑元素描述。
+        - bias：如果x1的数据类型是FLOAT16、BFLOAT16，则bias的数据类型必须为FLOAT16、BFLOAT16。如果x1的数据类型是FLOAT8_E4M3FN、FLOAT8_E5M2、HIFLOAT8、FLOAT4_E2M1时，在pertensor和mx量化场景下，bias的数据类型必须为FLOAT。在perblock场景下，仅支持输入为nullptr。在HiF4场景下，不支持非空Tensor，传入nullptr或空Tensor表示不启用bias。
+        - x1Scale：当x1和x2数据类型为FLOAT16、BFLOAT16时，仅支持输入为nullptr。在pertensor场景下，shape为[1]。在perblock场景下，shape为[ceildiv(m, 128), ceildiv(k, 128)]。在pertensor和perblock场景下，数据类型支持FLOAT。在mx量化场景下（MXFP8和MXFP4），数据类型为FLOAT8_E8M0，shape为(m, ceilDiv(k, 64), 2)。在HiF4场景下，必须传入非空三维Tensor，数据类型为HIFLOAT4_SCALE，数据格式为ND，shape为(m, ceilDiv(k, 64), 1)，沿K轴每64个元素对应32位缩放信息，不按FLOAT数值解释。
+        - x2Scale：当x1和x2数据类型为FLOAT16、BFLOAT16时，仅支持输入为nullptr。在pertensor场景下，shape为[1]。在perblock场景下，shape为[ceildiv(k, 128), ceildiv(n, 128)]。在pertensor和perblock场景下，数据类型支持FLOAT。在mx场景下（MXFP8和MXFP4），数据类型为FLOAT8_E8M0，当x2转置时shape为(n, ceilDiv(k, 64), 2)，当x2不转置时shape为(ceilDiv(k, 64), n, 2)。在HiF4场景下，必须传入非空三维Tensor，数据类型为HIFLOAT4_SCALE，数据格式为ND；当x2转置时，存储shape为(n, ceilDiv(k, 64), 1)；当x2不转置时，shape为(ceilDiv(k, 64), n, 1)，且x2Scale必须不转置。
+            - HiF4场景下，x2不转置时，x2Scale需按每个K分组内“所有N列的低16位字段、所有N列的高16位字段”顺序存放，仍以HIFLOAT4_SCALE类型和上述shape传入。接口不执行该数据重排，不能仅对原始32位缩放信息矩阵做转置或修改shape。
+        - groupSize：
+            - 仅当x1Scale和x2Scale输入都是2维及以上数据时，groupSize取值有效，其他场景需传入0。
+            - groupSize值支持公式推导：传入的groupSize内部会按如下公式分解得到groupSizeM、groupSizeN、groupSizeK，当其中有1个或多个为0，会根据x1/x2/x1Scale/x2Scale输入shape重新设置groupSizeM、groupSizeN、groupSizeK用于计算。设置原理：如果groupSizeM=0，表示m方向量化分组值由接口推导，推导公式为groupSizeM = m / scaleM（需保证m能被scaleM整除），其中m与x1 shape中的m一致，scaleM与x1Scale shape中的m一致；如果groupSizeK=0，表示k方向量化分组值由接口推导，推导公式为groupSizeK = k / scaleK（需保证k能被scaleK整除），其中k与x1 shape中的k一致，scaleK与x1Scale shape中的k一致；如果groupSizeN=0，表示n方向量化分组值由接口推导，推导公式为groupSizeN = n / scaleN（需保证n能被scaleN整除），其中n与x2 shape中的n一致，scaleN与x2Scale shape中的n一致。
+            $$
+            groupSize = groupSizeK | groupSizeN << 16 | groupSizeM << 32
+            $$
+            - 如果满足重新设置条件，一般情况下，当x1Scale、x2Scale输入都是2维，且数据类型都为FLOAT时，[groupSizeM, groupSizeN, groupSizeK]取值组合会推导为[128, 128, 128]，对应groupSize的值为549764202624；当x1Scale、x2Scale输入都是3维，且数据类型都为FLOAT8_E8M0时，[groupSizeM, groupSizeN, groupSizeK]取值组合会推导为[1, 1, 32]，对应groupSize的值为4295032864。
+            - 在HiF4场景下，[groupSizeM, groupSizeN, groupSizeK]为[1, 1, 64]，对应groupSize为4295032896。各字段传0时分别按1、1、64补齐，因此也支持传入groupSize=0；不支持其他分组大小。
+        - commMode：支持输入“ai_cpu”或“ccu”。
+        - output：如果x1类型为FLOAT16、BFLOAT16，则output类型与x1保持一致。如果x1类型为FLOAT8_E4M3FN、FLOAT8_E5M2、HIFLOAT8、FLOAT4_E2M1，则数据类型支持FLOAT16、BFLOAT16、FLOAT。在HiF4场景下，仅支持FLOAT16、BFLOAT16。
+        - quantScale、amaxOutOptional：在HiF4场景下仅支持nullptr，且blockSize必须为0。
 - **返回值**
 
     返回aclnnStatus状态码，具体参见[aclnn返回码](../../docs/zh/context/aclnn_return_code.md)。
@@ -382,9 +403,29 @@ aclnnStatus aclnnMatmulReduceScatterV2(
   - <term>Atlas A2系列产品</term>：仅支持commMode为"aiv"。
   - <term>Atlas A3系列产品</term>：仅支持commMode为"aiv"。
   - <term>Ascend 950PR&950DT系列产品</term>：当前版本支持输入commMode为“ai_cpu” 或 “ccu”。
+  - <term>Ascend 960DT系列产品</term>：当前版本支持输入commMode为“ai_cpu”或“ccu”。
 
 - 确定性计算：
   - `aclnnMatmulReduceScatterV2`默认采用确定性计算实现。
+
+- <term>Ascend 960DT系列产品</term>：
+    - 只支持x2矩阵转置/不转置，x1矩阵仅支持不转置场景。
+    - 输入x1为2维，其shape为\(m, k\)，m须为卡数rank\_size的整数倍。
+    - 输入x2为2维，其viewShape必须为\(k, n\)，轴满足mm算子入参要求，k轴相等，且k轴取值范围为\[256, 65535\)。
+    - bias为1维，shape为\(n,\)。
+    - 输出为2维，其shape为\(m/rank\_size, n\)，rank\_size为卡数。
+    - 当x1、x2的数据类型为FLOAT16/BFLOAT16时，x1/x2支持的空Tensor场景，m和n可以为空，k不可为空，且需满足以下条件：
+        - m为空，k不为空，n不为空。
+        - m不为空，k不为空，n为空。
+        - m为空，k不为空，n为空。
+    - 当x1、x2的数据类型为FLOAT8_E4M3FN/FLOAT8_E5M2/HIFLOAT8/FLOAT4_E2M1时，不支持空Tensor。
+    - 当x1、x2的数据类型为FLOAT16/BFLOAT16/HIFLOAT8/FLOAT4_E2M1时，x1和x2的数据类型需要保持一致。
+    - 当x1、x2的数据类型为FLOAT8_E4M3FN/FLOAT8_E5M2时，x1和x2的数据类型可以为其中任意一种。
+    - mx量化场景下，x2/x2Scale支持转置/不转置输入。
+    - mx量化场景下，且x1和x2输入为FLOAT4_E2M1（MXFP4量化）时，k必须是偶数，当x2不转置输入时，n必须也是偶数。
+    - HiF4场景下，x1、x2的数据类型必须均为HIFLOAT4，不支持空Tensor；k必须是偶数，当x2不转置时，n也必须是偶数；k不要求是64的整数倍，scale的K分组数按ceilDiv(k, 64)计算，最后一组仅对实际存在的K元素生效。
+    - 支持2、4、8、16、32、64卡。支持CCU通信和AI CPU通信，CCU仅支持单机UB域内互联，AI CPU可支持跨机UB域内互联。
+    - 通信数据量按output的数据类型计算，算子切分后的单次通信分片不能超过256MiB。
 - <term>Ascend 950PR&950DT系列产品</term>：
     - 只支持x2矩阵转置/不转置，x1矩阵仅支持不转置场景。
     - 输入x1为2维，其shape为\(m, k\)，m须为卡数rank\_size的整数倍。

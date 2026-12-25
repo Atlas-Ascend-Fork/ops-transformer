@@ -4,6 +4,9 @@
 
 ## Applicable Products
 
+<!-- npu="960" id16 -->
+- <term>Ascend 960DT products</term>: Supported
+<!-- end id16 -->
 <!-- npu="950" id1 -->
 - <term>Ascend 950PR&950DT products</term>: Supported
 <!-- end id1 -->
@@ -130,7 +133,7 @@ aclnnStatus aclnnMatmulReduceScatter(
                 <li>The shape is (n).</li>
                 <li>Null pointer input is supported.</li>
                 <li><term>Atlas A2 products</term>, <term>Atlas A3 products</term>: non-zero input is not supported yet.</li>
-                <li><term>Ascend 950PR&950DT products</term>: non-zero input is supported.</li>
+                <li><term>Ascend 950PR&950DT products</term>, <term>Ascend 960DT products</term>: non-zero input is supported.</li>
             </ul>
         </td>
         <td>FLOAT16, BFLOAT16</td>
@@ -304,8 +307,8 @@ aclnnStatus aclnnMatmulReduceScatter(
   <!-- npu="A3" id8 -->
   - <term>Atlas A3 products</term>: Only AICPU communication is supported.
   <!-- end id8 -->
-  <!-- npu="950" id9 -->
-  - <term>Ascend 950PR&950DT products</term>: Only AICPU communication is supported.
+  <!-- npu="950,960" id9 -->
+  - <term>Ascend 950PR&950DT products</term>, <term>Ascend 960DT products</term>: Only AICPU communication is supported.
 
   <!-- end id9 -->
 
@@ -336,6 +339,11 @@ aclnnStatus aclnnMatmulReduceScatter(
   - aclnnMatmulReduceScatter defaults to a deterministic implementation.
 
 <!-- end id12 -->
+<!-- npu="960" id17 -->
+- <term>Ascend 960DT products</term>: Supports 2, 4, 8, 16, 32, and 64 cards.
+  - aclnnMatmulReduceScatter defaults to a deterministic implementation.
+
+<!-- end id17 -->
 
 ## Example
 
@@ -343,8 +351,8 @@ The following sample code is for reference only. For details about compilation a
 
 NOTE: This sample code calls some HCCL collective communication library APIs: HcclGetCommName, HcclCommInitAll, and HcclCommDestroy. For details, see [<<HCCL API (C)>>](https://hiascend.com/en/document/redirect/CannCommunityHcclCppApi).
 
-<!-- npu="950,A3,910b" id13 -->
-- <term>Atlas A2 products</term>, <term>Atlas A3 products</term>, <term>Ascend 950PR&950DT products</term>:
+<!-- npu="950,960,A3,910b" id13 -->
+- <term>Atlas A2 products</term>, <term>Atlas A3 products</term>, <term>Ascend 950PR&950DT products</term>, <term>Ascend 960DT products</term>:
 
     ```cpp
     #include <thread>

@@ -6,6 +6,7 @@ English | [简体中文](./README.md)
 
 | Product                                                      | Supported |
 | :----------------------------------------------------------- | :------:|
+| <term>Ascend 960DT products</term>                             |    √     |
 | <term>Ascend 950PR&950DT products</term>                             |    √     |
 | <term>Atlas A3 products</term>       |    √     |
 | <term>Atlas A2 products</term> |    √     |
@@ -17,6 +18,9 @@ English | [简体中文](./README.md)
 
 - **Interface Function**:
     The aclnnMatmulReduceScatterV2 API is a functional extension of the aclnnMatmulReduceScatter API. On the basis of supporting the input types FLOAT16/BFLOAT16 for x1 and x2,
+    - <term>Ascend 960DT products</term>:
+        - Adds support for the low-precision data types FLOAT8_E4M3FN/FLOAT8_E5M2/HIFLOAT8/FLOAT4_E2M1. The pertensor, perblock, and mx [quantization modes](../../docs/en/context/quant_mode_introduction.md) are supported.
+        - On top of the preceding functions, adds support for the HIFLOAT4 input and the HIFLOAT4_SCALE dequantization parameter for the HiF4 quantization scenario.
     - <term>Ascend 950PR&950DT products</term>:
         - Adds support for the low-precision data types FLOAT8_E4M3FN/FLOAT8_E5M2/HIFLOAT8/FLOAT4_E2M1. The pertensor, perblock, and mx [quantization modes](../../docs/en/context/quant_mode_introduction.md) are supported.
     - <term>Atlas A3 products</term> and <term>Atlas A2 products</term>:
@@ -110,7 +114,7 @@ aclnnStatus aclnnMatmulReduceScatterV2(
         <td>Input</td>
         <td>Left matrix of the MM computation, that is, x1 in the computation formula.</td>
         <td>The current version supports only two-dimensional input with the shape [m, k], and supports only the non-transpose scenario.</td>
-        <td>FLOAT16, BFLOAT16, FLOAT8_E4M3FN, FLOAT8_E5M2, HIFLOAT8, FLOAT4_E2M1, INT8</td>
+        <td>FLOAT16, BFLOAT16, FLOAT8_E4M3FN, FLOAT8_E5M2, HIFLOAT8, FLOAT4_E2M1, HIFLOAT4, INT8</td>
         <td>ND</td>
         <td>2</td>
         <td>×</td>
@@ -121,7 +125,7 @@ aclnnStatus aclnnMatmulReduceScatterV2(
         <td>Right matrix of the MM computation, that is, x2 in the computation formula.</td>
         <td><ul><li>The current version supports only two-dimensional input and supports the transpose and non-transpose scenarios. The shape is [n, k] in the transpose scenario and [k, n] in the non-transpose scenario.</li><li>Only
         <a href="../../docs/en/context/non_contiguous_tensor.md">[non-contiguous tensors]</a> in the two-axis transpose case are supported; non-contiguous tensors in other scenarios are not supported.</li></ul></td>
-        <td>FLOAT16, BFLOAT16, FLOAT8_E4M3FN, FLOAT8_E5M2, HIFLOAT8, FLOAT4_E2M1, INT8</td>
+        <td>FLOAT16, BFLOAT16, FLOAT8_E4M3FN, FLOAT8_E5M2, HIFLOAT8, FLOAT4_E2M1, HIFLOAT4, INT8</td>
         <td>ND, FRACTAL_NZ</td>
         <td>2</td>
         <td>√ (applicable only in the transpose scenario)</td>
@@ -141,7 +145,7 @@ aclnnStatus aclnnMatmulReduceScatterV2(
         <td>Input</td>
         <td>Dequantization parameter of the left MM matrix.</td>
         <td>Passing a null pointer is supported.</td>
-        <td>FLOAT16, BFLOAT16, FLOAT, FLOAT8_E8M0</td>
+        <td>FLOAT16, BFLOAT16, FLOAT, FLOAT8_E8M0, HIFLOAT4_SCALE</td>
         <td>ND</td>
         <td>1-3</td>
         <td>×</td>
@@ -151,7 +155,7 @@ aclnnStatus aclnnMatmulReduceScatterV2(
         <td>Input</td>
         <td>Dequantization parameter of the right MM matrix.</td>
         <td>Passing a null pointer is supported. In the MX quantization scenario, x2Scale supports transposed and non-transposed input.</td>
-        <td>FLOAT16, BFLOAT16, FLOAT, INT64, FLOAT8_E8M0</td>
+        <td>FLOAT16, BFLOAT16, FLOAT, INT64, FLOAT8_E8M0, HIFLOAT4_SCALE</td>
         <td>ND</td>
         <td>1-3</td>
         <td>√ (applicable only in the transpose scenario)</td>
@@ -305,6 +309,24 @@ aclnnStatus aclnnMatmulReduceScatterV2(
             groupSize = groupSizeK | groupSizeN << 16 | groupSizeM << 32
             $$
 
+    - <term>Ascend 960DT products</term>:
+        - x1 and x2: The supported data types are FLOAT16, BFLOAT16, FLOAT8_E4M3FN, FLOAT8_E5M2, HIFLOAT8, and FLOAT4_E2M1; only ND is supported for the data format. In the HiF4 scenario, the data type of both must be HIFLOAT4. Every two 4-bit elements along the contiguous axis are packed into one byte. The shape and stride of aclTensor are described in logical HIFLOAT4 elements.
+        - bias: If the data type of x1 is FLOAT16 or BFLOAT16, the data type of bias must be FLOAT16 or BFLOAT16. If the data type of x1 is FLOAT8_E4M3FN, FLOAT8_E5M2, HIFLOAT8, or FLOAT4_E2M1, the data type of bias must be FLOAT in the pertensor and mx quantization scenarios. In the perblock scenario, only nullptr is supported as the input. In the HiF4 scenario, A non-empty tensor is not supported. Passing in nullptr or an empty tensor indicates that bias is not enabled.
+        - x1Scale: When the data types of x1 and x2 are FLOAT16 or BFLOAT16, only nullptr is supported as the input. In the pertensor scenario, the shape is [1]. In the perblock scenario, the shape is [ceildiv(m, 128), ceildiv(k, 128)]. In the pertensor and perblock scenarios, the supported data type is FLOAT. In the mx quantization scenario (MXFP8 and MXFP4), the data type is FLOAT8_E8M0 and the shape is (m, ceilDiv(k, 64), 2). In the HiF4 scenario, A non-empty 3D tensor must be passed in. The data type is HIFLOAT4_SCALE, the data format is ND, and the shape is (m, ceilDiv(k, 64), 1). Every 64 elements along the K axis correspond to 32-bit scaling information, which is not interpreted as a FLOAT value.
+        - x2Scale: When the data types of x1 and x2 are FLOAT16 or BFLOAT16, only nullptr is supported as the input. In the pertensor scenario, the shape is [1]. In the perblock scenario, the shape is [ceildiv(k, 128), ceildiv(n, 128)]. In the pertensor and perblock scenarios, the supported data type is FLOAT. In the mx scenario (MXFP8 and MXFP4), the data type is FLOAT8_E8M0, the shape is (n, ceilDiv(k, 64), 2) when x2 is transposed, and (ceilDiv(k, 64), n, 2) when x2 is not transposed. In the HiF4 scenario, A non-empty 3D tensor must be passed in. The data type is HIFLOAT4_SCALE and the data format is ND. When x2 is transposed, the storage shape is (n, ceilDiv(k, 64), 1); when x2 is not transposed, the shape is (ceilDiv(k, 64), n, 1), and x2Scale must not be transposed.
+            - In the HiF4 scenario, when x2 is not transposed, x2Scale must be stored in the order of "the low 16-bit fields of all N columns, then the high 16-bit fields of all N columns" within each K group, and must still be passed in as the HIFLOAT4_SCALE type with the preceding shape. The API does not perform this data rearrangement. You cannot simply transpose the original 32-bit scaling information matrix or change its shape.
+        - groupSize:
+            - The groupSize value is valid only when both x1Scale and x2Scale inputs are 2-dimensional or higher. In other scenarios, pass 0.
+            - The groupSize value supports formula derivation: the passed-in groupSize is internally decomposed into groupSizeM, groupSizeN, and groupSizeK by the following formula. If 1 or more of them is 0, groupSizeM, groupSizeN, and groupSizeK are reset based on the input shapes of x1/x2/x1Scale/x2Scale for calculation. Setting principle: if groupSizeM=0, the quantization group value in the m direction is determined by interface derivation, and the derivation formula is groupSizeM = m / scaleM (must ensure that m is divisible by scaleM), where m is the same as m in the shape of x1, and scaleM is the same as m in the shape of x1Scale; if groupSizeK=0, the quantization group value in the k direction is determined by interface derivation, and the derivation formula is groupSizeK = k / scaleK (must ensure that k is divisible by scaleK), where k is the same as k in the shape of x1, and scaleK is the same as k in the shape of x1Scale; if groupSizeN=0, the quantization group value in the n direction is determined by interface derivation, and the derivation formula is groupSizeN = n / scaleN (must ensure that n is divisible by scaleN), where n is the same as n in the shape of x2, and scaleN is the same as n in the shape of x2Scale.
+            $$
+            groupSize = groupSizeK | groupSizeN << 16 | groupSizeM << 32
+            $$
+            - If the reset condition is met, in general, when both the x1Scale and x2Scale inputs are 2-dimensional and the data type is FLOAT, the value combination of [groupSizeM, groupSizeN, groupSizeK] is derived as [128, 128, 128], and the corresponding groupSize value is 549764202624; when both the x1Scale and x2Scale inputs are 3-dimensional and the data type is FLOAT8_E8M0, the value combination of [groupSizeM, groupSizeN, groupSizeK] is derived as [1, 1, 32], and the corresponding groupSize value is 4295032864.
+            - In the HiF4 scenario, [groupSizeM, groupSizeN, groupSizeK] is [1, 1, 64], and the corresponding groupSize value is 4295032896. If each field is 0, the field is padded to 1, 1, or 64 accordingly. Therefore, groupSize=0 is also supported; other group sizes are not supported.
+        - commMode: The current version supports "ai_cpu" or "ccu" as the input.
+        - output: If the type of x1 is FLOAT16 or BFLOAT16, the type of output is the same as that of x1. If the type of x1 is FLOAT8_E4M3FN, FLOAT8_E5M2, HIFLOAT8, or FLOAT4_E2M1, the supported data types are FLOAT16, BFLOAT16, and FLOAT. In the HiF4 scenario, only FLOAT16 and BFLOAT16 are supported.
+        - quantScale and amaxOutOptional: In the HiF4 scenario, only nullptr is supported; blockSize must be 0.
+
 - **Return Values**
 
     Returns the aclnnStatus status code. For details, see [aclnn Return Codes](../../docs/en/context/aclnn_return_code.md).
@@ -384,9 +406,28 @@ aclnnStatus aclnnMatmulReduceScatterV2(
   - <term>Atlas A2 products</term>: Only the commMode value "aiv" is supported.
   - <term>Atlas A3 products</term>: Only the commMode value "aiv" is supported.
   - <term>Ascend 950PR&950DT products</term>: The current version supports the commMode input values "ai_cpu" or "ccu".
+  - <term>Ascend 960DT products</term>: The current version supports the commMode input values "ai_cpu" or "ccu".
 
 - Deterministic computation:
   - `aclnnMatmulReduceScatterV2` uses a deterministic computation implementation by default.
+- <term>Ascend 960DT products</term>:
+    - Only supports transposed or non-transposed x2 matrix. The x1 matrix only supports the non-transposed scenario.
+    - Input x1 is 2-dimensional with shape \(m, k\), where m must be an integer multiple of the number of cards rank\_size.
+    - Input x2 is 2-dimensional, and its viewShape must be \(k, n\). The axes must meet the input requirements of the mm operator, the k axes must be equal, and the value range of the k axis is \[256, 65535\).
+    - bias is 1-dimensional, with shape \(n,\).
+    - The output is 2-dimensional, with shape \(m/rank\_size, n\), where rank\_size is the number of cards.
+    - When the data types of x1 and x2 are FLOAT16/BFLOAT16, x1/x2 support the empty tensor scenario, where m and n can be empty, k cannot be empty, and the following conditions must be met:
+        - m is empty, k is not empty, and n is not empty.
+        - m is not empty, k is not empty, and n is empty.
+        - m is empty, k is not empty, and n is empty.
+    - When the data types of x1 and x2 are FLOAT8_E4M3FN/FLOAT8_E5M2/HIFLOAT8/FLOAT4_E2M1, empty tensors are not supported.
+    - When the data types of x1 and x2 are FLOAT16/BFLOAT16/HIFLOAT8/FLOAT4_E2M1, the data types of x1 and x2 must be consistent.
+    - When the data types of x1 and x2 are FLOAT8_E4M3FN/FLOAT8_E5M2, the data types of x1 and x2 can be either of them.
+    - In the mx quantization scenario, x2/x2Scale supports transposed/non-transposed input.
+    - In the mx quantization scenario, when x1 and x2 are FLOAT4_E2M1 (MXFP4 quantization) inputs, k must be an even number. When x2 is a non-transpose input, n must also be an even number.
+    - In the HiF4 scenario, the data types of x1 and x2 must both be HIFLOAT4 and empty tensors are not supported; k must be an even number, and n must also be an even number when x2 is not transposed; k is not required to be an integer multiple of 64, the number of K groups of the scale is calculated using ceilDiv(k, 64), and only the actual existing K elements are valid for the last group.
+    - Supports 2, 4, 8, 16, 32, and 64 cards. Supports CCU communication and AI CPU communication. CCU only supports interconnection within the UB domain of a single machine, and AI CPU supports interconnection across machines within the UB domain.
+    - The communication data volume is calculated based on the data type of output, and the communication slice after operator splitting must not exceed 256 MiB.
 - <term>Ascend 950PR&950DT products</term>:
     - Only the x2 matrix supports the transpose and non-transpose scenarios, and the x1 matrix supports only the non-transpose scenario.
     - The input x1 is two-dimensional, its shape is \(m, k\), and m must be an integer multiple of rank\_size (the number of cards).
