@@ -105,7 +105,10 @@ template <typename INPUT_T, typename OUTPUT_T, bool PAGE_ATTENTION, FA_LAYOUT LA
           regbaseutil::DTemplateType ORIGINAL_DV = regbaseutil::DTemplateType::Aligned128, bool HAS_MASK = false,
           uint32_t ubMm1ResBufcnt = 0, uint32_t ubMm2ResBufcnt = 0, uint32_t ubVec1ResBufcnt = 0,
           uint32_t ubMaskBufcnt = 0, uint32_t l1PBufcnt = 0, uint32_t l1QBufcnt = 0, uint32_t l1KvBufcnt = 0,
-          bool HAS_DROP = false, uint32_t preloadN = 2>
+          bool HAS_DROP = false, uint32_t preloadN = 2, uint32_t baseMSize = static_cast<uint32_t>(s1TemplateType),
+          uint32_t baseS2Size = static_cast<uint32_t>(s2TemplateType),
+          uint32_t baseDSize = static_cast<uint32_t>(dTemplateType),
+          uint32_t baseDvSize = static_cast<uint32_t>(dVTemplateType)>
 struct FAType {
     using inputType = INPUT_T;
     using outputType = OUTPUT_T;
@@ -114,9 +117,13 @@ struct FAType {
     static constexpr FA_LAYOUT kvLayout = LAYOUT_KV;
     static constexpr FA_LAYOUT attnOutLayout = LAYOUT_OUT;
     static constexpr regbaseutil::S1TemplateType mBaseSize = s1TemplateType;
+    static constexpr uint32_t baseM = baseMSize;
     static constexpr regbaseutil::S2TemplateType s2BaseSize = s2TemplateType;
+    static constexpr uint32_t baseS2 = baseS2Size;
     static constexpr regbaseutil::DTemplateType dBaseSize = dTemplateType;
+    static constexpr uint32_t baseD = baseDSize;
     static constexpr regbaseutil::DTemplateType dVBaseSize = dVTemplateType;
+    static constexpr uint32_t baseDv = baseDvSize;
     // 原始 V/输出 head dim，由 cfg.originalDV 传入；dVBaseSize 是模板宽度。
     // ROW_PAD 按 originalDV 是否为 16 的倍数决定：非 16 对齐时为 true，例如 DV=72。
     static constexpr regbaseutil::DTemplateType originalDV = ORIGINAL_DV;

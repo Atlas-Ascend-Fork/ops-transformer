@@ -22,7 +22,8 @@
 // A6: keep host config indices and instantiate only combinations used by this architecture.
 // config=0 reserved; ND uses 1/2/4/5/6/11, old DN(templateId=2) uses 1/3,
 // arch92 DN unmerged(templateId=3) uses 7/8/9, D192 dedicated(templateId=4) uses 10.
-// Fields: S1/S2/D/DV/originalDV, UB mm1/mm2/vec1/mask, L1 P/Q/KV, preloadN.
+// Fields: S1/S2/D/DV/originalDV, UB mm1/mm2/vec1/mask, L1 P/Q/KV, preloadN,
+//         baseM/baseS2/baseD/baseDv (default to S1/S2/D/DV).
 static constexpr ConfigParams ConfigValue[] = {
     {inferS1TemplateType::Aligned128, inferS2TemplateType::Aligned128, inferDTemplateType::Aligned64,
      inferDTemplateType::Aligned64, inferDTemplateType::Aligned64, 2, 1, 2, 1, 3, 2, 4, 2}, // config=0
@@ -32,13 +33,16 @@ static constexpr ConfigParams ConfigValue[] = {
      inferDTemplateType::Aligned128, inferDTemplateType::Aligned128, 2, 1, 2, 2, 3, 2, 4, 2}, // config=2
     {inferS1TemplateType::Aligned128, inferS2TemplateType::Aligned256, inferDTemplateType::Aligned128,
      inferDTemplateType::Aligned128, inferDTemplateType::Aligned128, 1, 1, 1, 1, 3, 2, 4, 2}, // config=3
-    {inferS1TemplateType::Aligned96, inferS2TemplateType::Aligned256, inferDTemplateType::Aligned256,
-     inferDTemplateType::Aligned256, inferDTemplateType::Aligned256, 1, 1, 1, 1, 3, 2, 2, 2}, // config=4
+    // config=4: MM1 (M, S2, D) and MM2 (M, Dv, S2) both use 64 x 128 x 128.
+    // Two P groups, each with two 64 x 256 NZ buffers. MM2 shares the three MM1 CV slots.
+    {inferS1TemplateType::Aligned128, inferS2TemplateType::Aligned256, inferDTemplateType::Aligned256,
+     inferDTemplateType::Aligned256, inferDTemplateType::Aligned256, 3, 0, 1, 1, 4, 2, 4, 1, 64, 128, 128, 128},
     {inferS1TemplateType::Aligned64, inferS2TemplateType::Aligned256, inferDTemplateType::Aligned256,
-     inferDTemplateType::Aligned256, inferDTemplateType::Aligned256, 2, 1, 2, 2, 3, 2, 2, 2}, // config=5
+     inferDTemplateType::Aligned256, inferDTemplateType::Aligned256, 2, 1, 2, 2, 3, 2, 4, 2, 64, 128, 128,
+     128}, // config=5: BAND, four 128-row KV slots
     {inferS1TemplateType::Aligned128, inferS2TemplateType::Aligned128, inferDTemplateType::Aligned192,
-     inferDTemplateType::Aligned128, inferDTemplateType::Aligned128, 2, 1, 2, 2, 3, 2, 4,
-     2}, // config=6: ND (M=128, S2=128, D=192, DV=128)
+     inferDTemplateType::Aligned128, inferDTemplateType::Aligned128, 2, 1, 2, 2, 3, 2, 4, 2, 128, 128, 96,
+     128}, // config=6: ND (M=128, S2=128, D=192, DV=128)
     // templateId=3: arch92 DN unmerged Q-block task (2 x s1=64)：D64 S2 base=384，D72/D128 S2 base=256。
     // D72 的模板宽度取 128，originalDV 保留真实 72（输出行距按 ROW_PAD 处理）。
     // templateId=4: D192/DV128 专用模板，config=10（D=192、DV=128、KV 2 槽）。

@@ -155,7 +155,8 @@ __global__ __aicore__ void flash_attn(__gm__ uint8_t* query, __gm__ uint8_t* key
     using FA_T = FlashAttnKernel::FAType<INPUT_T, OUT_T, pageAttention, qLayout, kvLayout, outLayout, s1TemplateType,
                                          s2TemplateType, dTemplateType, dVTemplateType, originalDVType, hasAttenMask,
                                          cfg.ubMm1ResBufcnt, cfg.ubMm2ResBufcnt, cfg.ubVec1ResBufcnt, cfg.ubMaskBufcnt,
-                                         cfg.l1PBufcnt, cfg.l1QBufcnt, cfg.l1KvBufcnt, hasDrop, cfg.preloadN>;
+                                         cfg.l1PBufcnt, cfg.l1QBufcnt, cfg.l1KvBufcnt, hasDrop, cfg.preloadN, cfg.baseM,
+                                         cfg.baseS2, cfg.baseD, cfg.baseDv>;
 
     if constexpr (templateId == FA_Template_DN_Unmerged_Arch92) {
 #if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 9201 || __NPU_ARCH__ == 9202)

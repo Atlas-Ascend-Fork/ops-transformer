@@ -46,8 +46,7 @@ inline void SetMBaseSize(uint32_t vHeadDim, FAMaskMode maskMode, uint32_t& mBase
     if (vHeadDim == V_HEAD_DIM_128) {
         mBaseSize = 128;
     } else if (vHeadDim == V_HEAD_DIM_256) {
-        // mask_mode=BAND 继续使用基线 64 行切块，其余 D=256 走 M=96 新方案
-        mBaseSize = (maskMode == FAMaskMode::BAND) ? 64U : 96U;
+        mBaseSize = (maskMode == FAMaskMode::BAND) ? 64U : 128U;
     } else {
         mBaseSize = 64;
     }

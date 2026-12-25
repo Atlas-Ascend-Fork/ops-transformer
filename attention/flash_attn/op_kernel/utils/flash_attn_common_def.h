@@ -30,6 +30,7 @@ static constexpr uint32_t BUFFER_SIZE_BYTE_8K = 8192;
 static constexpr uint32_t BUFFER_SIZE_BYTE_16K = 16384;
 static constexpr uint32_t BUFFER_SIZE_BYTE_32K = 32768;
 static constexpr uint32_t BUFFER_SIZE_BYTE_64K = 65536;
+static constexpr uint32_t BUFFER_SIZE_BYTE_256K = 262144;
 
 // V/输出 head dim
 static constexpr uint32_t V_HEAD_DIM_64 = 64;
@@ -133,6 +134,12 @@ struct ConfigParams {
     uint32_t l1KvBufcnt;
     // 任务流水预取深度：C1/V1 之后延迟多少个任务再执行其 C2/V2，决定在飞任务数与任务环容量。
     uint32_t preloadN;
+    // Arch92 ND 的 M 方向计算粒度和 KV 搬入 L1 的 S2 分片大小，默认均取任务块大小。
+    uint32_t baseM = static_cast<uint32_t>(s1);
+    uint32_t baseS2 = static_cast<uint32_t>(s2);
+    // MM1 沿 D 归约，MM2 沿 Dv 输出。未分片时使用完整模板宽度。
+    uint32_t baseD = static_cast<uint32_t>(d);
+    uint32_t baseDv = static_cast<uint32_t>(dv);
 };
 
 // bool
