@@ -16,6 +16,8 @@
 #ifndef ALLTO_ALL_KC_QUANT_MATMUL_ARCH35_H
 #define ALLTO_ALL_KC_QUANT_MATMUL_ARCH35_H
 
+#include "../allto_all_matmul_kernel_base.h"
+
 namespace Mc2Kernel {
 template <typename SchedulerType, typename SchedulerContextType, typename AlltoAllMatmulTilingDataType>
 class AlltoAllKcQuantMatmulArch35 {
@@ -46,8 +48,8 @@ private:
     GM_ADDR quantOutGM_;
 
 private:
-    __aicore__ inline void ProcessTile(uint32_t taskCnt);
-    __aicore__ inline void ProcessTail(uint32_t taskCnt);
+    __aicore__ inline void ProcessTile(uint32_t taskCnt, bool prefetchTail);
+    __aicore__ inline void ProcessTail(uint32_t taskCnt, uint32_t commIndexOffset);
 };
 
 template <typename SchedulerType, typename SchedulerContextType, typename AlltoAllMatmulTilingDataType>
@@ -84,14 +86,20 @@ __aicore__ inline void
 AlltoAllKcQuantMatmulArch35<SchedulerType, SchedulerContextType, AlltoAllMatmulTilingDataType>::Process()
 {
     auto&& mc2Tiling_ = tilingData_->alltoAllQuantMatmulTilingInfo;
+#if defined(__NPU_ARCH__) && (__NPU_ARCH__ == 9201)
+    // A6 在首次等待前提交主尾两组通信，让尾组通信与主组量化和计算重叠。
+    const bool prefetchTail = mc2Tiling_.tailCnt > 0;
+#else
+    constexpr bool prefetchTail = false;
+#endif
     // 启动主块流水
     if (mc2Tiling_.tileCnt > 0) {
-        ProcessTile(mc2Tiling_.tileCnt);
+        ProcessTile(mc2Tiling_.tileCnt, prefetchTail);
     }
 
     // 启动尾块流水
     if (mc2Tiling_.tailCnt > 0) {
-        ProcessTail(mc2Tiling_.tailCnt);
+        ProcessTail(mc2Tiling_.tailCnt, prefetchTail ? mc2Tiling_.tileCnt : 0);
     }
 
     // 结束流水线
@@ -100,7 +108,8 @@ AlltoAllKcQuantMatmulArch35<SchedulerType, SchedulerContextType, AlltoAllMatmulT
 
 template <typename SchedulerType, typename SchedulerContextType, typename AlltoAllMatmulTilingDataType>
 __aicore__ inline void AlltoAllKcQuantMatmulArch35<SchedulerType, SchedulerContextType,
-                                                   AlltoAllMatmulTilingDataType>::ProcessTile(uint32_t taskCnt)
+                                                   AlltoAllMatmulTilingDataType>::ProcessTile(uint32_t taskCnt,
+                                                                                              bool prefetchTail)
 {
     auto&& mc2Tiling_ = tilingData_->alltoAllQuantMatmulTilingInfo;
     // 复用的变量
@@ -150,12 +159,19 @@ __aicore__ inline void AlltoAllKcQuantMatmulArch35<SchedulerType, SchedulerConte
     pipeLineContext_.computationContext->additionalData.x2Offset = x2Offset_;
     pipeLineContext_.computationContext->tilingDataPtr = &(tilingData_->mc2QuantMmTileTilingData);
 
+    if (prefetchTail) {
+        auto tailComm = *pipeLineContext_.communicationContext;
+        SetTailCommContext(tailComm, mc2Tiling_, x1_, commOutGM_);
+        pipeLine_->Process(taskCnt, &tailComm);
+        return;
+    }
     pipeLine_->Process(taskCnt);
 }
 
 template <typename SchedulerType, typename SchedulerContextType, typename AlltoAllMatmulTilingDataType>
 __aicore__ inline void AlltoAllKcQuantMatmulArch35<SchedulerType, SchedulerContextType,
-                                                   AlltoAllMatmulTilingDataType>::ProcessTail(uint32_t taskCnt)
+                                                   AlltoAllMatmulTilingDataType>::ProcessTail(uint32_t taskCnt,
+                                                                                              uint32_t commIndexOffset)
 {
     auto&& mc2Tiling_ = tilingData_->alltoAllQuantMatmulTilingInfo;
     uint64_t tailMMultiRankK = (uint64_t)mc2Tiling_.tailM * (uint64_t)mc2Tiling_.rankK;
@@ -163,12 +179,7 @@ __aicore__ inline void AlltoAllKcQuantMatmulArch35<SchedulerType, SchedulerConte
         (uint64_t)mc2Tiling_.tileCnt * (uint64_t)mc2Tiling_.tileM * (uint64_t)mc2Tiling_.rankK;
 
     // 通信相关地址和偏移
-    pipeLineContext_.communicationContext->taskCnt = mc2Tiling_.tailCnt;
-    pipeLineContext_.communicationContext->sendBuffer = x1_ + tileCntMultitileMMultiRankK * sizeof(DTYPE_X1);
-    pipeLineContext_.communicationContext->recvBuffer = commOutGM_ + tileCntMultitileMMultiRankK * sizeof(DTYPE_X1);
-    pipeLineContext_.communicationContext->sendOffset = tailMMultiRankK * sizeof(DTYPE_X1);
-    pipeLineContext_.communicationContext->recvOffset = pipeLineContext_.communicationContext->sendOffset;
-    pipeLineContext_.communicationContext->sendCount = tailMMultiRankK;
+    SetTailCommContext(*pipeLineContext_.communicationContext, mc2Tiling_, x1_, commOutGM_);
 
     // 动态量化相关地址和偏移
     pipeLineContext_.quantizationContext->quantOutputScaleAddr =
@@ -205,7 +216,7 @@ __aicore__ inline void AlltoAllKcQuantMatmulArch35<SchedulerType, SchedulerConte
     pipeLineContext_.computationContext->additionalData.x2Offset = x2Offset_;
     pipeLineContext_.computationContext->tilingDataPtr = &(tilingData_->mc2QuantMmTailTilingData);
 
-    pipeLine_->Process(taskCnt);
+    pipeLine_->Process(taskCnt, nullptr, commIndexOffset);
 }
 } // namespace Mc2Kernel
 #endif

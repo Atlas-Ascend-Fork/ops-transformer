@@ -33,7 +33,7 @@ constexpr double LOCAL_REDUCE_FACTOR = 0.4; // 确定性Local ReduceScatter额�
 class HCCLPerformanceModel {
 public:
     HCCLFittingParameters commEstimatePar_;
-    HCCLInfo commTypeInfo_;
+    HCCLInfo commTypeInfo_{};
     double commTimeFactor_ = 1.0; // allreduce time is 2.0x allgather or reducescatter
     uint64_t lookUpTileNum_ = 1;  // 数据拟合查表参数
     std::string keyToFittingMap_ = DEFAULT_KEY_FOR_FITTING_MAP;

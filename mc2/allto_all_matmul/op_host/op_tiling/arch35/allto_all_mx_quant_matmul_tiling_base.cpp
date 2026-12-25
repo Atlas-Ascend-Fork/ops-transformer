@@ -524,9 +524,10 @@ ge::graphStatus AllToAllMxQuantMatmulTilingBase::SetMxDataTypeInfo(const gert::T
     contextInfo.args_.geBiasType = biasType;
     contextInfo.args_.geAType = aType;
     contextInfo.args_.geBType = bType;
-    contextInfo.args_.aType = mc2tiling::ConvertGeTypeToMmType(opName, aType);
+    // 仅在估时模型中将 HiF4 映射为 MXFP4，geAType 和 geBType 保留真实类型。
+    contextInfo.args_.aType = mc2tiling::ConvertGeTypeToMmType(opName, isHiF4_ ? ge::DT_FLOAT4_E2M1 : aType);
     contextInfo.args_.cType = mc2tiling::ConvertGeTypeToMmType(opName, cType);
-    contextInfo.args_.bType = mc2tiling::ConvertGeTypeToMmType(opName, bType);
+    contextInfo.args_.bType = mc2tiling::ConvertGeTypeToMmType(opName, isHiF4_ ? ge::DT_FLOAT4_E2M1 : bType);
     contextInfo.args_.biasType = mc2tiling::ConvertGeTypeToMmType(opName, biasType);
     return ge::GRAPH_SUCCESS;
 }
@@ -569,11 +570,12 @@ CutResult AllToAllMxQuantMatmulTilingBase::GetCutResOfCommAndCompute()
                                                         commMode) != ge::GRAPH_SUCCESS) {
         OP_LOGD(opName_, "GetAndConvertCommMode failed, use default commMode AICPU for tiling.");
     }
-    CutResult cutRes;
-    OP_LOGD(opName_, "Using formulaic tiling for arch35 tiling");
-    AlltoAllMM alltoallMatmulTileFormulate(contextInfo_.args_, contextInfo_.args_.rankDim, KernelType::ALL_TO_ALL,
-                                           Ops::Base::DAV_3510, true);
-    if (npuArch_ == Ops::Base::DAV_3510 && isMxFp4_) {
+    OP_LOGD(opName_, "Using formulaic tiling");
+    auto alltoallMatmulTileFormulate = CreateFormulaTiling(commMode, QuantMode::MX_QUANT);
+    if (alltoallMatmulTileFormulate.npuArch_ == Ops::Base::DAV_9201) {
+        alltoallMatmulTileFormulate.SetMxScaleBytesPerRow(GetScaleRowBytesPerPeer() * contextInfo_.args_.rankDim);
+    }
+    if (alltoallMatmulTileFormulate.npuArch_ == Ops::Base::DAV_3510 && isMxFp4_) {
         alltoallMatmulTileFormulate.matmulPerf_.GetMachineParameters(contextInfo_.args_.geAType,
                                                                      contextInfo_.args_.geBType);
     }
@@ -582,10 +584,11 @@ CutResult AllToAllMxQuantMatmulTilingBase::GetCutResOfCommAndCompute()
         alltoallMatmulTileFormulate.tilingM_.SetMaxTileCnt(MX_AICPU_TILING_MAX_NUM);
     }
     alltoallMatmulTileFormulate.GetTiling();
-    cutRes = alltoallMatmulTileFormulate.tilingM_.cutRes;
+    auto& cutRes = alltoallMatmulTileFormulate.tilingM_.cutRes;
     if (usingApaceImpl_) {
         AlignCutResForKernel(cutRes, contextInfo_.args_.mValue);
     }
+    AdjustShortTile(alltoallMatmulTileFormulate, commMode);
     return cutRes;
 }
 
@@ -618,6 +621,13 @@ void AllToAllMxQuantMatmulTilingBase::AlignCutResForKernel(CutResult& cutRes, ui
             cutRes.longTileLen, cutRes.numLongTile, cutRes.shortTileLen, cutRes.numShortTile, cutRes.shortTileAtBack);
 }
 
+uint64_t AllToAllMxQuantMatmulTilingBase::GetScaleRowBytesPerPeer() const
+{
+    // 每 64 个 K 元素对应两个 E8M0 或一个 4 字节 HiF4 Scale。
+    const uint64_t scaleUnitBytes = isHiF4_ ? HIF4_SCALE_UNIT_BYTES : DIM_TWO;
+    return Ops::Base::CeilDiv(contextInfo_.args_.orgKValue, MX_SCALE_ALIGN) * scaleUnitBytes;
+}
+
 ge::graphStatus AllToAllMxQuantMatmulTilingBase::CheckScaleCommSize() const
 {
     // CCU 单次通信量约束适用于 A5/A6（DAV_3510/DAV_9201/DAV_9202）
@@ -631,10 +641,7 @@ ge::graphStatus AllToAllMxQuantMatmulTilingBase::CheckScaleCommSize() const
         return ge::GRAPH_SUCCESS;
     }
 
-    const uint64_t scaleUnitBytes = isHiF4_ ? HIF4_SCALE_UNIT_BYTES : DIM_TWO;
-    // x1Scale per-peer buffer: (BS/rank) * ceil(H/64) * unitBytes
-    const uint64_t scaleRowBytes = Ops::Base::CeilDiv(contextInfo_.args_.orgKValue, MX_SCALE_ALIGN) * scaleUnitBytes;
-    const uint64_t scaleCommBytes = contextInfo_.args_.mValue * scaleRowBytes;
+    const uint64_t scaleCommBytes = contextInfo_.args_.mValue * GetScaleRowBytesPerPeer();
     if (scaleCommBytes > HCCL_MEM_LIMIT) {
         OP_LOGE_FOR_INVALID_VALUE_WITH_REASON(
             opName_, "x1Scale AllToAll size", std::to_string(scaleCommBytes).c_str(),
@@ -1352,7 +1359,6 @@ ge::graphStatus AllToAllMxQuantMatmulTilingBase::GetWorkspaceSize()
 void AllToAllMxQuantMatmulTilingBase::SetUserWorkSpace()
 {
     constexpr uint64_t alignAddrLen = 512;
-    constexpr uint64_t mxGroupSize = 64;
     // AlltoAllMatmul先进行通信，需要有对应的空间先存放结果，假设x1(m,k),假设原始rank上X1的第0维为M，这里的m就是M/ranksize,
     // m已经在前面获取输入参数的时候进行过处理
     if (isMxFp4_ || isHiF4_) {
@@ -1369,12 +1375,8 @@ void AllToAllMxQuantMatmulTilingBase::SetUserWorkSpace()
     if (!contextInfo_.allToAllOutFlag) {
         inferredInfo_.permuteLen = inferredInfo_.commLen;
     }
-    // scale 通信空间: MX 每 64 元素 2 字节(E8M0); HiF4 每 64 元素 1 个 4-byte hif4_scale 元素
-    const uint64_t scaleUnitBytes = isHiF4_ ? HIF4_SCALE_UNIT_BYTES : DIM_TWO;
     inferredInfo_.commScaleLen = mc2tiling::AlignUp(
-        contextInfo_.args_.mValue * contextInfo_.args_.rankDim *
-            Ops::Base::CeilDiv((contextInfo_.args_.kValue / contextInfo_.args_.rankDim), mxGroupSize) * scaleUnitBytes,
-        alignAddrLen);
+        contextInfo_.args_.mValue * contextInfo_.args_.rankDim * GetScaleRowBytesPerPeer(), alignAddrLen);
     inferredInfo_.permuteScaleLen = inferredInfo_.commScaleLen;
 }
 

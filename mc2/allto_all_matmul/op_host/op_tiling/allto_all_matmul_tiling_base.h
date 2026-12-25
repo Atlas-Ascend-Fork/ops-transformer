@@ -46,6 +46,8 @@ protected:
         return ge::GRAPH_SUCCESS;
     }
     virtual CutResult GetCutResOfCommAndCompute();
+    AlltoAllMM CreateFormulaTiling(uint8_t commMode, QuantMode quantMode) const;
+    void AdjustShortTile(AlltoAllMM& tiling, uint8_t commMode) const;
     ge::graphStatus TileCommAndCompute();
     // CCU 单次通信量约束下允许的 HCCL 任务数上限；AllToAllMatmul MX 会多一次 x1Scale AllToAll，需预留 1 个
     virtual uint64_t GetHcclMaxCommTasks() const

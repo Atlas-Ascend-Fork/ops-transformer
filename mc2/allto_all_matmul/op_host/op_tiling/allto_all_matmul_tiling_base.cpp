@@ -14,6 +14,9 @@
  */
 #include "allto_all_matmul_tiling_base.h"
 
+#include <cmath>
+#include <cstdlib>
+
 #include "mc2_log.h"
 
 #include "mc2/matmul_allto_all/op_host/op_tiling/common/matmul_allto_all_error.h"
@@ -150,6 +153,96 @@ void AllToAllMatmulTilingBase::SetUserWorkSpace()
         inferredInfo_.biasLen =
             mc2tiling::AlignUp(contextInfo_.args_.nValue, mc2tiling::SHAPE_ALIGN_SIZE) * sizeof(float);
     }
+}
+
+AlltoAllMM AllToAllMatmulTilingBase::CreateFormulaTiling(uint8_t commMode, QuantMode quantMode) const
+{
+    const auto& args = contextInfo_.args_;
+    AlltoAllMM tiling(args, args.rankDim, KernelType::ALL_TO_ALL, npuArch_, true, SocVersion_2201::SOC910_B,
+                      quantMode == QuantMode::KC_QUANT, commMode);
+    if (npuArch_ != Ops::Base::DAV_9201) {
+        return tiling;
+    }
+
+    auto& mm = tiling.matmulPerf_.mmShapeInfo_;
+    auto* platformInfo = context_->GetPlatformInfo();
+    std::string freq;
+    if (platformInfo != nullptr && platformInfo->GetPlatformRes("AICoreSpec", "cube_freq", freq)) {
+        char* end = nullptr;
+        const double mhz = std::strtod(freq.c_str(), &end);
+        if (end == freq.c_str() + freq.size() && std::isfinite(mhz) && mhz > 0.0) {
+            mm.cyclePerMicroSec = mhz;
+        }
+    }
+
+    // KC 按量化后的 FP8 估算 Matmul，通信仍按原始 FP16/BF16 计量。
+    if (quantMode == QuantMode::MX_QUANT || quantMode == QuantMode::KC_QUANT) {
+        constexpr double FP4_COMPUTES_PER_CYCLE = 16384;
+        constexpr double FP8_COMPUTES_PER_CYCLE = 8192;
+        // HiF4 峰值算力尚未确认，估时暂用 MXFP4 的每周期算力。
+        mm.computesPerCycle = AlltoAllMM::IsMxFp4OrHiF4(args.geAType) ? FP4_COMPUTES_PER_CYCLE : FP8_COMPUTES_PER_CYCLE;
+    }
+    return tiling;
+}
+
+static uint64_t FindBalancedLongLen(AlltoAllMM& tiling, uint64_t maxLongLen)
+{
+    // 固定块数，二分查找短块仍能掩盖相邻长块的最大对齐长度。
+    const auto& tilingM = tiling.tilingM_;
+    const auto& cut = tilingM.cutRes;
+    const bool atBack = cut.shortTileAtBack;
+    uint64_t low = cut.longTileLen / mc2tiling::ALIGN_256;
+    uint64_t high = maxLongLen / mc2tiling::ALIGN_256;
+    while (low < high) {
+        const uint64_t mid = low + (high - low + ONE) / TWO;
+        const uint64_t longLen = mid * mc2tiling::ALIGN_256;
+        const uint64_t shortLen = tilingM.totalLen - longLen * cut.numLongTile;
+        // 通信受限时用尾块通信覆盖长块计算，计算受限时用首块计算覆盖长块通信。
+        const double commTime = tiling.commPerf_.CommTime(atBack ? shortLen : longLen);
+        const double calcTime = tiling.EstimateTileComputeTime(atBack ? longLen : shortLen);
+        const bool covered = atBack ? commTime >= calcTime : calcTime >= commTime;
+        if (covered) {
+            low = mid;
+        } else {
+            high = mid - ONE;
+        }
+    }
+    return low * mc2tiling::ALIGN_256;
+}
+
+void AllToAllMatmulTilingBase::AdjustShortTile(AlltoAllMM& tiling, uint8_t commMode) const
+{
+    auto& cut = tiling.tilingM_.cutRes;
+    if (tiling.npuArch_ != Ops::Base::DAV_9201) {
+        return;
+    }
+
+    // 保持块数不变，短块至少保留平均块长的一半。MX 使用对齐后的实际块数。
+    const uint64_t m = tiling.tilingM_.totalLen;
+    const uint64_t halfAvg = (m - ONE) / (cut.numLongTile + ONE) / TWO + ONE;
+    const uint64_t minShort = std::max(tiling.tilingM_.GetMinLen(), halfAvg);
+    if (cut.shortTileLen <= minShort) {
+        return;
+    }
+
+    uint64_t maxLong = tiling.tilingM_.tileArgs.maxTileLen;
+    if (commMode == mc2tiling::A5_CCU_ENGINE) {
+        const uint64_t maxTileM = CalcMaxTileMFromHcclLimit(GetHcclCommSizeInfo());
+        maxLong = std::min(maxLong, maxTileM);
+    }
+    const uint64_t candidate = (m - minShort) / cut.numLongTile;
+    const uint64_t longLen = FindBalancedLongLen(tiling, std::min(candidate, maxLong));
+    if (longLen <= cut.longTileLen) {
+        return;
+    }
+
+    const uint64_t shortLen = m - longLen * cut.numLongTile;
+    // 首块短于后续块时，首块计算能覆盖通信，后续长块也能覆盖。
+    if (!cut.shortTileAtBack && shortLen >= longLen) {
+        return;
+    }
+    cut.longTileLen = longLen;
+    cut.shortTileLen = shortLen;
 }
 
 CutResult AllToAllMatmulTilingBase::GetCutResOfCommAndCompute()

@@ -79,12 +79,6 @@ bool IfExceedCcuLimit(const CutResult& cutRes, const CommSizeInfo& commSize, con
     return originalCommSize > HCCL_MEM_LIMIT;
 }
 
-// 前置总量检查已保证 perPeerRowBytes > 0；此处只做计算，能否按 256 对齐由调用方校验。
-uint64_t CalcMaxTileMFromHcclLimit(const CommSizeInfo& commSize)
-{
-    return HCCL_MEM_LIMIT / (commSize.innerDim * commSize.dtypeSize);
-}
-
 // 按 tileM 重切 M 轴：主块为 tileM，尾块为余数，并置 shortTileAtBack。
 void ApplyTileSplit(CutResult& cutRes, uint64_t mValue, uint64_t tileM, const CommSizeInfo& commSize,
                     const std::string& opName)

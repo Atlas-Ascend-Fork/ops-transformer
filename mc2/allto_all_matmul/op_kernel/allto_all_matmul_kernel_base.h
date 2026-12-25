@@ -17,6 +17,19 @@
 #define ALLTO_ALL_MATMUL_KERNEL_BASE_H
 
 namespace Mc2Kernel {
+// 提前提交和正常处理尾组时，收发地址都从主组数据之后开始。
+template <typename CommContext, typename TilingInfo>
+__aicore__ inline void SetTailCommContext(CommContext& comm, const TilingInfo& tiling, GM_ADDR x1, GM_ADDR commOut)
+{
+    const uint64_t offset = static_cast<uint64_t>(tiling.tileCnt) * tiling.tileM * tiling.rankK * sizeof(DTYPE_X1);
+    comm.taskCnt = tiling.tailCnt;
+    comm.sendBuffer = x1 + offset;
+    comm.recvBuffer = commOut + offset;
+    comm.sendCount = static_cast<uint64_t>(tiling.tailM) * tiling.rankK;
+    comm.sendOffset = comm.sendCount * sizeof(DTYPE_X1);
+    comm.recvOffset = comm.sendOffset;
+}
+
 // SEP_BIAS: 是否将 bias 从 matmul 中独立出来由 add_bias 节点完成 (arch35 FP 场景)
 template <typename SchedulerType, typename SchedulerContextType, typename AlltoAllMatmulTilingDataType,
           bool SEP_BIAS = false>
@@ -26,7 +39,7 @@ public:
         : pipeLine_(pipeLine){};
     __aicore__ inline void Init(GM_ADDR x1, GM_ADDR x2, GM_ADDR bias, GM_ADDR y, GM_ADDR all2all_out,
                                 GM_ADDR workspaceGM, AlltoAllMatmulTilingDataType* tilingData, AscendC::TPipe* tPipe);
-    __aicore__ inline void Process();
+    __aicore__ inline void Process(bool enableTailPrefetch = false);
 
 private:
     SchedulerType* pipeLine_;
@@ -42,7 +55,7 @@ private:
     GM_ADDR transOutGM_;
 
 private:
-    __aicore__ inline bool ProcessTile(uint32_t taskCnt);
+    __aicore__ inline void ProcessTile(uint32_t taskCnt, bool prefetchTail);
     __aicore__ inline void ProcessTail(uint32_t taskCnt, uint32_t commIndexOffset);
 };
 
@@ -79,19 +92,20 @@ __aicore__ inline void AlltoAllMatmulKernelBase<SchedulerType, SchedulerContextT
 }
 
 template <typename SchedulerType, typename SchedulerContextType, typename AlltoAllMatmulTilingDataType, bool SEP_BIAS>
-__aicore__ inline void
-AlltoAllMatmulKernelBase<SchedulerType, SchedulerContextType, AlltoAllMatmulTilingDataType, SEP_BIAS>::Process()
+__aicore__ inline void AlltoAllMatmulKernelBase<SchedulerType, SchedulerContextType, AlltoAllMatmulTilingDataType,
+                                                SEP_BIAS>::Process(bool enableTailPrefetch)
 {
     auto&& mc2Tiling_ = tilingData_->alltoAllMatmulTilingInfo;
+    // 仅 AICPU 独立 bias 入口启用尾组提前提交。
+    const bool prefetchTail = enableTailPrefetch && mc2Tiling_.tailCnt > 0;
     // 启动主块流水
-    bool tailPrepared = false;
     if (mc2Tiling_.tileCnt > 0) {
-        tailPrepared = ProcessTile(mc2Tiling_.tileCnt);
+        ProcessTile(mc2Tiling_.tileCnt, prefetchTail);
     }
 
     // 启动尾块流水
     if (mc2Tiling_.tailCnt > 0) {
-        ProcessTail(mc2Tiling_.tailCnt, tailPrepared ? mc2Tiling_.tileCnt : 0);
+        ProcessTail(mc2Tiling_.tailCnt, prefetchTail ? mc2Tiling_.tileCnt : 0);
     }
 
     // 结束流水线
@@ -99,8 +113,8 @@ AlltoAllMatmulKernelBase<SchedulerType, SchedulerContextType, AlltoAllMatmulTili
 }
 
 template <typename SchedulerType, typename SchedulerContextType, typename AlltoAllMatmulTilingDataType, bool SEP_BIAS>
-__aicore__ inline bool AlltoAllMatmulKernelBase<SchedulerType, SchedulerContextType, AlltoAllMatmulTilingDataType,
-                                                SEP_BIAS>::ProcessTile(uint32_t taskCnt)
+__aicore__ inline void AlltoAllMatmulKernelBase<SchedulerType, SchedulerContextType, AlltoAllMatmulTilingDataType,
+                                                SEP_BIAS>::ProcessTile(uint32_t taskCnt, bool prefetchTail)
 {
     auto&& mc2Tiling_ = tilingData_->alltoAllMatmulTilingInfo;
     // 复用的变量
@@ -152,20 +166,14 @@ __aicore__ inline bool AlltoAllMatmulKernelBase<SchedulerType, SchedulerContextT
     pipeLineContext_.communicationContext->hcclDataType = mc2Tiling_.hcclDataType;
 
     if constexpr (SEP_BIAS) {
-        if (mc2Tiling_.tailCnt > 0) {
+        if (prefetchTail) {
             auto tailComm = *pipeLineContext_.communicationContext;
-            const uint64_t tailOffset = static_cast<uint64_t>(taskCnt) * tailComm.sendOffset;
-            tailComm.taskCnt = mc2Tiling_.tailCnt;
-            tailComm.sendBuffer += tailOffset;
-            tailComm.recvBuffer += tailOffset;
-            tailComm.sendCount = static_cast<uint64_t>(mc2Tiling_.tailM) * mc2Tiling_.rankK;
-            tailComm.sendOffset = tailComm.sendCount * sizeof(DTYPE_X1);
-            tailComm.recvOffset = tailComm.sendOffset;
-            return pipeLine_->Process(taskCnt, &tailComm);
+            SetTailCommContext(tailComm, mc2Tiling_, x1_, commOutGM_);
+            pipeLine_->Process(taskCnt, &tailComm);
+            return;
         }
     }
     pipeLine_->Process(taskCnt);
-    return false;
 }
 
 template <typename SchedulerType, typename SchedulerContextType, typename AlltoAllMatmulTilingDataType, bool SEP_BIAS>
@@ -208,12 +216,7 @@ __aicore__ inline void AlltoAllMatmulKernelBase<SchedulerType, SchedulerContextT
         tailMMultiRankK * (uint64_t)mc2Tiling_.rankDim * sizeof(DTYPE_X1);
     pipeLineContext_.transposeContext->transM = (uint64_t)mc2Tiling_.tailM;
 
-    pipeLineContext_.communicationContext->taskCnt = mc2Tiling_.tailCnt;
-    pipeLineContext_.communicationContext->sendBuffer = x1_ + tileCntMultitileMMultiRankK * sizeof(DTYPE_X1);
-    pipeLineContext_.communicationContext->recvBuffer = commOutGM_ + tileCntMultitileMMultiRankK * sizeof(DTYPE_X1);
-    pipeLineContext_.communicationContext->sendOffset = tailMMultiRankK * sizeof(DTYPE_X1);
-    pipeLineContext_.communicationContext->recvOffset = pipeLineContext_.communicationContext->sendOffset;
-    pipeLineContext_.communicationContext->sendCount = tailMMultiRankK;
+    SetTailCommContext(*pipeLineContext_.communicationContext, mc2Tiling_, x1_, commOutGM_);
 
     if constexpr (SEP_BIAS) {
         pipeLine_->Process(taskCnt, nullptr, commIndexOffset);

@@ -78,6 +78,7 @@ protected:
         return AllToAllMatmulTilingBase::GetHcclCommSizeInfo();
     }
     void AlignCutResForKernel(CutResult& cutRes, uint64_t mValue) const;
+    uint64_t GetScaleRowBytesPerPeer() const;
     ge::graphStatus CheckScaleCommSize() const;
     ge::graphStatus CheckHcommTileInfo() const;
     ge::graphStatus CheckMxQuantTensorDataType(const gert::TilingContext* context, const char* opName);

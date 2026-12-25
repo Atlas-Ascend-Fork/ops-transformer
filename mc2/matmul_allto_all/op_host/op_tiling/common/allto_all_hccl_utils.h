@@ -34,6 +34,12 @@ struct CommSizeInfo {
     uint64_t dtypeSize;
 };
 
+inline uint64_t CalcMaxTileMFromHcclLimit(const CommSizeInfo& commSize)
+{
+    const uint64_t rowBytes = commSize.innerDim * commSize.dtypeSize;
+    return rowBytes == 0 ? 0 : HCCL_MEM_LIMIT / rowBytes;
+}
+
 /*!
  * \brief CCU 总量可行性前置检查：总通信量超过 maxTotalTiles × 256MB 时提前失败
  *

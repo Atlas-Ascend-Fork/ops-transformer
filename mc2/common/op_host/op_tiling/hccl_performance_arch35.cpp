@@ -93,6 +93,17 @@ constexpr uint64_t NPUARCH_9201_FITTING_CODE = 5;
 // 参数由 FP16 实测拟合；BF16 按相同的 2 字节通信量复用；其余 rankDim 走 GetComm960dtParameters 的缺项保留原配置。
 // X 为各 rank 接收量之和（MiB），T 为单次通信耗时（μs）。
 const std::map<std::string, HCCLFittingParameters> HCCL_960DT_FITTING_PARAMETER_MAP = {
+    // AllToAll 的键在卡数后追加通信引擎（2 为 AICPU，6 为 CCU），X 为单卡输入总量（MiB）。
+    {"5_3_0_2_2",
+     HCCLFittingParameters{2.0, 8.0, 10.822332, 7.407874, 0.31485541666666667, 6.7058675, 20.188843333333335, 34.86,
+                           93.98653, 3.176060969784, 15.516957287499, -10.649122017646}},
+    {"5_3_0_2_6", HCCLFittingParameters{0.5, 2.0, 10.567657, 5.445747, 1.067374, 1.088939, 20.133687, 20.945, 26.581061,
+                                        0.936878732291, -19.855952076318, -0.510101894931}},
+    {"5_3_0_4_2",
+     HCCLFittingParameters{0.0625, 4.0, 5.795289, 12.987908, -0.62074155, 7.922413721478174, 14.411273914087301, 14.904,
+                           36.169064, -1.610976420057591, -39.689362344878525, 6.381410847621022}},
+    {"5_3_0_4_6", HCCLFittingParameters{1.0, 4.0, 5.578356, 4.667083, 0.2550845, 3.7247465, 8.000169, 11.98, 26.980507,
+                                        3.920269557735, 5.597027702722, -7.301005157115}},
     {"5_1_0_2", HCCLFittingParameters{0.0078125, 32, 5.49045011445352, 11.4003457546524, 0.00050722240215114,
                                       5.55673747054181, 8.75975462002455, 8.80316666247156, 187.094749417165,
                                       1971.52175408456, 15210.0728450306, -5477.614402455}},
@@ -124,7 +135,16 @@ std::string HCCLPerformance960dt::GetCommInfoString() const
 
 bool HCCLPerformance960dt::GetComm960dtParameters()
 {
-    const auto key = GetCommInfoString();
+    return LoadCommParameters(GetCommInfoString());
+}
+
+bool HCCLPerformance960dt::GetComm960dtParameters(uint8_t commMode)
+{
+    return LoadCommParameters(GetCommInfoString() + "_" + std::to_string(commMode));
+}
+
+bool HCCLPerformance960dt::LoadCommParameters(const std::string& key)
+{
     const auto row = HCCL_960DT_FITTING_PARAMETER_MAP.find(key);
     if (row == HCCL_960DT_FITTING_PARAMETER_MAP.end()) {
         return false;

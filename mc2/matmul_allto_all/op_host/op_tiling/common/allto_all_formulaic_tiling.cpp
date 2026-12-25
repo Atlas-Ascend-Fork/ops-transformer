@@ -17,20 +17,39 @@
 
 constexpr uint64_t FULL_K_MATMUL_MULTIPLIER = 1U;
 
+double AlltoAllMM::EstimateMxScaleCommTime() const
+{
+    if (scaleBytesPerRow_ == 0) {
+        return 0.0;
+    }
+    // scale 单独传输，不能沿用 FP4 数据的半字节打包比例。
+    auto scaleComm = commPerf_;
+    scaleComm.SetCommShapeLen(scaleBytesPerRow_);
+    scaleComm.SetCommDTypeSize(1);
+    scaleComm.SetCommDtypeSizeExpansionFraction(1);
+    return scaleComm.CommTime(clusterInfo_.mValue);
+}
+
 /**
  * @brief 时间估算
  *
  */
 void AlltoAllMM::EstimateKernelTime()
 {
-    SetCommTimeFactor(); // 设置通信的时间因子
+    // A6 AllToAll 查表命中时直接使用标定曲线估时，未命中时沿用 A5 的 2 倍时间因子。
+    if (!hasCalibratedComm_) {
+        SetCommTimeFactor(); // 设置通信的时间因子
+    }
     double totalMatmulTime = useFullKMatmul_ ? matmulPerf_.MatmulTime(clusterInfo_.mValue, FULL_K_MATMUL_MULTIPLIER) :
                                                EstimateTotalMatmulTime();
-    if (socVersion_2201 != SocVersion_2201::SOC910_93) {
+    if (isCommunicationBefore_ && npuArch_ == Ops::Base::DAV_9201) {
+        totalMatmulTime *= tileComputeFactor_;
+    } else if (socVersion_2201 != SocVersion_2201::SOC910_93) {
         // 计算侧耗时计入重排开销。
         totalMatmulTime *= COMPUTE_TIME_SCALE_FACTOR;
     }
-    const double totalTpTime = EstimateTotalCommTime();
+    // x1Scale 整体提交一次，逐块配平仍只估算 x1。
+    const double totalTpTime = EstimateTotalCommTime() + EstimateMxScaleCommTime();
     ratioCalcComm_ =
         (std::max(totalTpTime, totalMatmulTime) /
          std::min(totalTpTime, totalMatmulTime)); // ratio=1时，通算平衡，完美掩盖；越大，计算或者通信的瓶颈越严重
@@ -77,7 +96,7 @@ void AlltoAllMM::SetCommTimeFactor()
         OP_LOGD("AlltoAllMatmul", "Current commTimeFactor is %f", CommTimeFactor);
         commPerf_.ChangeCommTimeFactorByDivision(CommTimeFactor);
     } else {
-        OP_LOGD("AlltoAllMatmul, Current platform is A5 (DAV_3510).");
+        OP_LOGD("AlltoAllMatmul", "Using the A5 AllToAll communication time factor.");
         // A5上的时间因子AlltoAll暂时定义为2
         commPerf_.ChangeCommTimeFactorByDivision(TWO); // 2x time of factor
     }
@@ -110,13 +129,13 @@ void AlltoAllMM::SelectTilingMethod()
         return;
     }
     // 流水配平，找到理论切分长度。配平公式由 bound 类型决定，头尾位置由流水顺序决定。
-    const uint64_t matmulTileMultiplier = GetMatmulEstimationMultiplier();
+    const uint64_t shortLen = tilingM_.cutRes.shortTileLen;
+    // A6 KC 逐块计入动态量化耗时，反推 M 时先还原纯 Matmul 的时间预算。
     if (isCalcBound_) {
-        const double targetTime = matmulPerf_.MatmulTime(tilingM_.cutRes.shortTileLen, matmulTileMultiplier);
-        tilingM_.cutRes.longTileLen = commPerf_.InverseCommTime(targetTime);
+        tilingM_.cutRes.longTileLen = commPerf_.InverseCommTime(EstimateTileComputeTime(shortLen));
     } else {
-        const double targetTime = commPerf_.CommTime(tilingM_.cutRes.shortTileLen);
-        tilingM_.cutRes.longTileLen = matmulPerf_.InverseMatmulTime(targetTime, matmulTileMultiplier);
+        const double targetTime = commPerf_.CommTime(shortLen) / tileComputeFactor_;
+        tilingM_.cutRes.longTileLen = matmulPerf_.InverseMatmulTime(targetTime, GetMatmulEstimationMultiplier());
     }
 
     // 生成切分

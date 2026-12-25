@@ -80,7 +80,7 @@ using MC2KernelTemplate::MC2AlltoAllPrimitives;
         Mc2Kernel::AlltoAllMatmulKernelBase<SchedulerType, SchedulerContextType, AlltoAllMatmulTilingData, true> op( \
             &SchedulerImpl); \
         op.Init(x1, x2, bias, y, all2all_out, workspaceGM, &tilingData, &pipe); \
-        op.Process(); \
+        op.Process(hcclServerType == HcclServerType::HCCL_SERVER_TYPE_AICPU); \
     } while (0)
 #endif
 

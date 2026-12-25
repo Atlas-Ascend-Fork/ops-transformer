@@ -56,6 +56,10 @@ public:
     std::string GetCommInfoString() const;
     // 调用方确认引擎、通信类型和算法满足标定条件后加载；缺少表项时保留原配置。
     bool GetComm960dtParameters();
+    bool GetComm960dtParameters(uint8_t commMode);
+
+private:
+    bool LoadCommParameters(const std::string& key);
 };
 
 #endif // __HCCL_PERFORMANCE_ARCH35_H__

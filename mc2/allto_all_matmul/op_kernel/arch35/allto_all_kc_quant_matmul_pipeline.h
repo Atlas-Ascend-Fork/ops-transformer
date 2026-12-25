@@ -46,7 +46,8 @@ public:
 
     __aicore__ inline void GetContext(ContextType* context);
 
-    __aicore__ inline void Process(uint32_t taskCnt);
+    __aicore__ inline void Process(uint32_t taskCnt, MC2KernelTemplate::MC2AlltoAllContext* tailComm = nullptr,
+                                   uint32_t commIndexOffset = 0);
 
     __aicore__ inline void End();
 
@@ -74,14 +75,18 @@ __aicore__ inline void AlltoAllKCQuantMatmulPipeLine<CommunicationType, Transpos
 }
 
 template <typename CommunicationType, typename TransposeAndQuantizeType, typename ComputationType, typename ContextType>
-__aicore__ inline void AlltoAllKCQuantMatmulPipeLine<CommunicationType, TransposeAndQuantizeType, ComputationType,
-                                                     ContextType>::Process(uint32_t taskCnt)
+__aicore__ inline void
+AlltoAllKCQuantMatmulPipeLine<CommunicationType, TransposeAndQuantizeType, ComputationType, ContextType>::Process(
+    uint32_t taskCnt, MC2KernelTemplate::MC2AlltoAllContext* tailComm, uint32_t commIndexOffset)
 {
-    commStage_->PrepareAll(taskCnt);
+    // 偏移非零时，尾组已随主组提交，直接从该偏移开始等待。
+    if (commIndexOffset == 0) {
+        commStage_->PrepareAll(taskCnt, tailComm);
+    }
     uint32_t index;
     for (index = 0; index < taskCnt; index++) {
         if ASCEND_IS_AIV {
-            commStage_->Process(index);
+            commStage_->Process(commIndexOffset + index);
             AscendC::SyncAll<true>();
             transAndQuantStage_->Process(index);
         }

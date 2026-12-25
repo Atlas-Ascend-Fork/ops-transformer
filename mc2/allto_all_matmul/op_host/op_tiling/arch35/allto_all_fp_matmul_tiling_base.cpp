@@ -167,14 +167,14 @@ CutResult AllToAllFpMatmulTilingBase::GetCutResOfCommAndCompute()
         AlltoAllMatmulFitBalanceTiling tiling(matmulQuantType_, contextInfo_.args_, topoType, commMode);
         return tiling.GetTiling();
     } else {
-        OP_LOGD(opName_, "Falling back to formulaic tiling for arch35 tiling");
-        AlltoAllMM alltoallMatmulTileFormulate(contextInfo_.args_, contextInfo_.args_.rankDim, KernelType::ALL_TO_ALL,
-                                               Ops::Base::DAV_3510, true);
+        OP_LOGD(opName_, "Falling back to formulaic tiling");
+        auto alltoallMatmulTileFormulate = CreateFormulaTiling(commMode, QuantMode::NON_QUANT);
         if (commMode == mc2tiling::A5_AICPU_TS_ENGINE) {
             constexpr uint64_t FP_AICPU_TILING_MAX_NUM = 5;
             alltoallMatmulTileFormulate.tilingM_.SetMaxTileCnt(FP_AICPU_TILING_MAX_NUM);
         }
         alltoallMatmulTileFormulate.GetTiling();
+        AdjustShortTile(alltoallMatmulTileFormulate, commMode);
         return alltoallMatmulTileFormulate.tilingM_.cutRes;
     }
 }
