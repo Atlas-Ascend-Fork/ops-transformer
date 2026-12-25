@@ -4,6 +4,7 @@
 
 | 产品                                                         | 是否支持 |
 | :----------------------------------------------------------- | :------: |
+| <term>Ascend 960DT系列产品</term>                             |    √     |
 | <term>Ascend 950DT系列产品</term>                             |    √     |
 | <term>Atlas A3系列产品</term>     |    √     |
 | <term>Atlas A2系列产品</term> |    ×     |
@@ -165,11 +166,15 @@
 ## 约束说明
 
 - 通信引擎约束：
-  - <term>Atlas A3系列产品</term>：支持AICPU通信。
-  - <term>Ascend 950DT系列产品</term>：支持CCU通信和AICPU通信，CCU仅支持单机UB域内互联，AI CPU可支持跨机UB域内互联。
+  - `aclnnAlltoAllvGroupedMatMul`（V1）：
+    - <term>Atlas A3系列产品</term>、<term>Ascend 950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：支持AICPU通信。
+  - `aclnnAlltoAllvGroupedMatMulV2`（V2）：
+    - <term>Atlas A3系列产品</term>：支持AIV和AICPU通信。
+    - <term>Ascend 950DT系列产品</term>：支持CCU通信和AICPU通信，CCU仅支持单机UB域内互联，AI CPU可支持跨机UB域内互联。
+    - <term>Ascend 960DT系列产品</term>：支持CCU通信和AICPU通信，且都支持单机及跨机UB域内互联。
 
-- CCU通信数据量约束（<term>Ascend 950DT系列产品</term>）：
-  - 使用CCU通信引擎时，算子内部按专家数尽量均分、固定最多8轮通信。每轮AlltoAllv通信中，本卡与对端卡之间通信的发送数据量和接收数据量均不能超过256MB，超过时算子报错。单卡AlltoAllv(gmmX)通信数据总量计算方式为：max(A, BSK) * H1 * sizeof(gmmX_dtype)，不能超过8 * 256MB。由于token在各专家间分布不均，实际支持的总通信量可能小于8 * 256MB。
+- CCU通信数据量约束（仅`aclnnAlltoAllvGroupedMatMulV2`接口的<term>Ascend 950DT系列产品</term>、<term>Ascend 960DT系列产品</term>）：
+  - 使用CCU通信引擎时，算子内部按专家数尽量均分、固定最多8轮通信。每轮AlltoAllv通信中，本卡与对端卡之间通信的发送数据量和接收数据量均不能超过256MB，超过时算子报错。单卡AlltoAllv(gmmX)通信数据总量计算方式为：max(A, BSK) \* H1 \* sizeof(gmmX_dtype)，不能超过8 \* 256MB。由于token在各专家间分布不均，实际支持的总通信量可能小于8 \* 256MB。
 
 - 确定性计算：
   - aclnnAlltoAllvGroupedMatMul默认确定性实现。
@@ -178,7 +183,7 @@
   - BSK：本卡发送的token数，是sendCounts参数累加之和，取值范围(0, 52428800)。
   - H1：表示路由专家hidden size隐藏层大小，取值范围(0, 65536)。
   - H2：表示共享专家hidden size隐藏层大小，取值范围(0, 12288]。
-  - e：表示单卡上专家个数。e<=32，e * epWorldSize最大支持256。AIV模式除外，详情见下方AIV附加约束。
+  - e：表示单卡上专家个数。e<=512，e \* epWorldSize最大支持1024，具体接口、芯片及通信模式约束参考约束说明。
   - N1：表示路由专家的head_num，取值范围(0, 65536)。
   - N2：表示共享专家的head_num，取值范围(0, 65536)。
   - BS：batch sequence size。
@@ -186,7 +191,7 @@
   - A：本卡收到的token数，是recvCounts参数累加之和。
   - ep通信域内所有卡的A参数的累加和等于所有卡上的BSK参数的累加和。
 
-- AIV模式的当前保留实现：
+- AIV模式的当前保留实现（仅`aclnnAlltoAllvGroupedMatMulV2`接口）：
   - Atlas A2的epWorldSize支持2、4、8；Atlas A3支持2、4、8、16、32、64、128。gmmX、gmmWeight、gmmY必须为相同的FLOAT16或BFLOAT16类型且为ND格式。
   - AIV模式下BSK/A取值范围为[1, 5000000]，H1/N1取值范围为[1, 65535]；本卡专家数e不超过512，`epWorldSize * e`不超过1024。
   - sendCounts和recvCounts接口属性仍为INT64直接计数数组，布局为`[rank][localExpert]`。Host侧校验每项非负且不超过对应本卡输入/输出M，并校验sendCounts之和等于BSK、recvCounts之和等于A。
@@ -201,7 +206,7 @@
 | :--------: | :----------------------------------------: | :-------------------------------------------------------: |
 | aclnn接口 | [test_aclnn_allto_allv_grouped_mat_mul.cpp](./examples/test_aclnn_allto_allv_grouped_mat_mul.cpp)。 | 通过[aclnnAlltoAllvGroupedMatMul](./docs/aclnnAlltoAllvGroupedMatMul.md)接口方式调用allto_allv_grouped_mat_mul算子。 |
 
-- <term>Ascend 950DT系列产品</term>:
+- <term>Ascend 950DT系列产品</term>、<term>Ascend 960DT系列产品</term>:
 
 | 调用方式  | 样例代码                                  | 说明                                                     |
 | :--------: | :----------------------------------------: | :-------------------------------------------------------: |

@@ -6,6 +6,7 @@ English | [简体中文](./README.md)
 
 | Product                                        | Supported |
 | :------------------------------------------ | :------: |
+| <term>Ascend 960DT products</term>               |    √     |
 | <term>Ascend 950DT products</term>               |    √     |
 | <term>Atlas A3 products</term>  |    ×     |
 | <term>Atlas A2 products</term>  |    ×     |
@@ -234,10 +235,14 @@ Assume that the total number of cards in the communicator is epWorldSize, the nu
 
 ## Constraints
 
-- Communication engine constraints: CCU communication and AI_CPU communication are supported. CCU supports only intra-node interconnection within the UB domain, and AI_CPU supports inter-node interconnection within the UB domain.
+- Communication engine constraints:
+  - `aclnnAlltoAllvQuantGroupedMatMul` (V1): Only AI CPU communication is supported.
+  - `aclnnAlltoAllvQuantGroupedMatMulV2` (V2):
+    - <term>Ascend 950DT products</term>: Supports CCU communication and AI_CPU communication. CCU supports only intra-node interconnection within the UB domain, and AI_CPU supports inter-node interconnection within the UB domain.
+    - <term>Ascend 960DT products</term>: Supports CCU communication and AI_CPU communication, and both support intra-node and inter-node interconnection within the UB domain.
 
-- CCU communication volume constraints (<term>Ascend 950DT products</term>):
-  - When the CCU communication engine is used, the operator splits experts as evenly as possible into at most 8 fixed rounds of communication. In each AlltoAllv round, the send and recv volumes between the current card and each peer card must not exceed 256MB; otherwise an error is reported. The total per-rank AlltoAllv(gmmX) volume is calculated as max(A, BSK) * H1 * sizeof(gmmX_dtype) and must not exceed 8 * 256MB. Due to uneven token distribution across experts, the actually supported total volume may be less than 8 * 256MB.
+- CCU communication volume constraints (only for <term>Ascend 950DT products</term> and <term>Ascend 960DT products</term> of the `aclnnAlltoAllvQuantGroupedMatMulV2` API):
+  - When the CCU communication engine is used, the operator splits experts as evenly as possible into at most 8 fixed rounds of communication. In each AlltoAllv round, the send and recv volumes between the current card and each peer card must not exceed 256MB; otherwise an error is reported. The total per-rank AlltoAllv(gmmX) volume is calculated as max(A, BSK) \* H1 \* sizeof(gmmX_dtype) and must not exceed 8 \* 256MB. Due to uneven token distribution across experts, the actually supported total volume may be less than 8 \* 256MB.
 
 - Deterministic computation:
   - `aclnnAlltoAllvQuantGroupedMatMul` is deterministic by default.

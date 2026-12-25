@@ -2,6 +2,9 @@
 
 ## 产品支持情况
 
+<!-- npu="960" id11 -->
+- <term>Ascend 960DT系列产品</term>：支持
+<!-- end id11 -->
 <!-- npu="950" id1 -->
 - <term>Ascend 950DT系列产品</term>：支持
 <!-- end id1 -->
@@ -49,9 +52,8 @@
 
 - 新增`commMode`参数，用户根据该参数指定芯片使用的通信引擎。
 
-  <!-- npu="950" id7 -->
-  - <term>Ascend 950DT系列产品</term>：支持`ai_cpu`和`ccu`
-
+  <!-- npu="950,960" id7 -->
+  - <term>Ascend 950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：支持`ai_cpu`和`ccu`
   <!-- end id7 -->
 
 ## 函数原型
@@ -302,7 +304,7 @@ aclnnStatus aclnnAlltoAllvQuantGroupedMatMulV2(
         <td>epWorldSize</td>
         <td>输入</td>
         <td>ep通信域大小。</td>
-        <td>具体产品差异见下方说明。</td>
+        <td>支持2、4、8、16、32、64、128、256。</td>
         <td>INT64</td>
         <td>-</td>
         <td>-</td>
@@ -422,8 +424,8 @@ aclnnStatus aclnnAlltoAllvQuantGroupedMatMulV2(
 
     各产品差异说明如下：
 
-    <!-- npu="950" id9 -->
-    - <term>Ascend 950DT系列产品</term>：
+    <!-- npu="950,960" id9 -->
+    - <term>Ascend 950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：
       - epWorldSize：支持2、4、8、16、32、64、128、256。
     <!-- end id9 -->
 
@@ -509,13 +511,19 @@ aclnnStatus aclnnAlltoAllvQuantGroupedMatMulV2(
 
 ## 约束说明
 
-- 通信引擎约束：支持CCU通信和AI CPU通信，CCU仅支持单机UB域内互联，AI CPU可支持跨机UB域内互联。
+- 通信引擎约束：
+
+  <!-- npu="950" id12 -->
+  - <term>Ascend 950DT系列产品</term>：支持CCU通信和AI CPU通信，CCU仅支持单机UB域内互联，AI CPU可支持跨机UB域内互联。
+  <!-- end id12 -->
+  <!-- npu="960" id14 -->
+  - <term>Ascend 960DT系列产品</term>：支持CCU通信和AI CPU通信，且都支持单机及跨机UB域内互联。
+  <!-- end id14 -->
 
 - CCU通信数据量约束：
 
-  <!-- npu="950" id10 -->
-  - <term>Ascend 950DT系列产品</term>：使用CCU通信引擎时，算子内部按专家数尽量均分、固定最多8轮通信。每轮AlltoAllv通信中，本卡与对端卡之间通信的发送数据量和接收数据量均不能超过256MB，超过时算子报错。单卡AlltoAllv(gmmX)通信数据总量计算方式为：max(A, BSK) * H1 * sizeof(gmmX_dtype)，不能超过8 * 256MB。由于token在各专家间分布不均，实际支持的总通信量可能小于8 * 256MB。
-
+  <!-- npu="950,960" id10 -->
+  - <term>Ascend 950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：使用CCU通信引擎时，算子内部按专家数尽量均分、固定最多8轮通信。每轮AlltoAllv通信中，本卡与对端卡之间通信的发送数据量和接收数据量均不能超过256MB，超过时算子报错。单卡AlltoAllv(gmmX)通信数据总量计算方式为：max(A, BSK) \* H1 \* sizeof(gmmX_dtype)，不能超过8 \* 256MB。由于token在各专家间分布不均，实际支持的总通信量可能小于8 \* 256MB。
   <!-- end id10 -->
 
 - 确定性计算：
@@ -566,8 +574,8 @@ aclnnStatus aclnnAlltoAllvQuantGroupedMatMulV2(
 
 示例代码如下，仅供参考，具体编译和执行过程请参考编译与运行样例。
 
-<!-- npu="950" id8 -->
-注意：由于量化接口仅支持<term>Ascend 950DT系列产品</term>，以下示例基于该系列实现。本示例代码以2卡为例，请根据实际环境卡数修改 `EP_WORLD_SIZE`。
+<!-- npu="950,960" id8 -->
+注意：由于量化接口仅支持<term>Ascend 950DT系列产品</term>、<term>Ascend 960DT系列产品</term>，以下示例基于该系列实现。本示例代码以2卡为例，请根据实际环境卡数修改 `EP_WORLD_SIZE`。
 <!-- end id8 -->
 
 ```cpp

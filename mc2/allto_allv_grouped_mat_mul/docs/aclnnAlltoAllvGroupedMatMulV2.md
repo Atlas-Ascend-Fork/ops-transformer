@@ -2,6 +2,9 @@
 
 ## 产品支持情况
 
+<!-- npu="960" id23 -->
+- <term>Ascend 960DT系列产品</term>：支持
+<!-- end id23 -->
 <!-- npu="950" id1 -->
 - <term>Ascend 950DT系列产品</term>：支持
 <!-- end id1 -->
@@ -50,9 +53,8 @@
   <!-- npu="A3" id13 -->
   - <term>Atlas A3系列产品</term>：支持`aiv`和`ai_cpu`。
   <!-- end id13 -->
-  <!-- npu="950" id7 -->
-  - <term>Ascend 950DT系列产品</term>：支持`ai_cpu`和`ccu`。
-
+  <!-- npu="950,960" id7 -->
+  - <term>Ascend 950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：支持`ai_cpu`和`ccu`。
   <!-- end id7 -->
 
 ## 函数原型
@@ -316,8 +318,8 @@ aclnnStatus aclnnAlltoAllvGroupedMatMulV2(
     - <term>Atlas A3系列产品</term>：
       - commMode：支持输入"aiv"和"ai_cpu"。
     <!-- end id20 -->
-    <!-- npu="950" id21 -->
-    - <term>Ascend 950DT系列产品</term>：
+    <!-- npu="950,960" id21 -->
+    - <term>Ascend 950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：
       - commMode：支持输入"ai_cpu"和"ccu"。
     <!-- end id21 -->
 
@@ -409,15 +411,16 @@ aclnnStatus aclnnAlltoAllvGroupedMatMulV2(
   - <term>Atlas A3系列产品</term>：支持AIV和AI CPU通信。
   <!-- end id8 -->
   <!-- npu="950" id9 -->
-  - <term>Ascend 950PR&950DT系列产品</term>：支持CCU通信和AI CPU通信，CCU仅支持单机UB域内互联，AI CPU可支持跨机UB域内互联。
-
+  - <term>Ascend 950DT系列产品</term>：支持CCU通信和AI CPU通信，CCU仅支持单机UB域内互联，AI CPU可支持跨机UB域内互联。
   <!-- end id9 -->
+  <!-- npu="960" id29 -->
+  - <term>Ascend 960DT系列产品</term>：支持CCU通信和AI CPU通信，且都支持单机及跨机UB域内互联。
+  <!-- end id29 -->
 
 - CCU通信数据量约束：
 
-  <!-- npu="950" id22 -->
-- <term>Ascend 950DT系列产品</term>：使用CCU通信引擎时，算子内部按专家数尽量均分、固定最多8轮通信。每轮AlltoAllv通信中，本卡与对端卡之间通信的发送数据量和接收数据量均不能超过256MB，超过时算子报错。单卡AlltoAllv(gmmX)通信数据总量计算方式为：max(A, BSK) \* H1 \* sizeof(gmmX_dtype)，不能超过8 \* 256MB。由于token在各专家间分布不均，实际支持的总通信量可能小于8 \* 256MB。
-
+  <!-- npu="950,960" id22 -->
+- <term>Ascend 950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：使用CCU通信引擎时，算子内部按专家数尽量均分、固定最多8轮通信。每轮AlltoAllv通信中，本卡与对端卡之间通信的发送数据量和接收数据量均不能超过256MB，超过时算子报错。单卡AlltoAllv(gmmX)通信数据总量计算方式为：max(A, BSK) \* H1 \* sizeof(gmmX_dtype)，不能超过8 \* 256MB。由于token在各专家间分布不均，实际支持的总通信量可能小于8 \* 256MB。
   <!-- end id22 -->
 
 - epWorldSize约束：
@@ -428,10 +431,21 @@ aclnnStatus aclnnAlltoAllvGroupedMatMulV2(
   <!-- npu="A3" id16 -->
   - <term>Atlas A3系列产品</term>：支持2、4、8、16、32、64、128。
   <!-- end id16 -->
-  <!-- npu="950" id17 -->
-  - <term>Ascend 950DT系列产品</term>：支持2、4、8、16、32、64、128、256。
-
+  <!-- npu="950,960" id17 -->
+  - <term>Ascend 950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：支持2、4、8、16、32、64、128、256。
   <!-- end id17 -->
+
+- e和e \* epWorldSize约束：
+
+  <!-- npu="910b" id32 -->
+  - <term>Atlas A2系列产品</term>：AIV通信要求e > 0且e \* epWorldSize最大支持1024。
+  <!-- end id32 -->
+  <!-- npu="A3" id33 -->
+  - <term>Atlas A3系列产品</term>：AIV通信要求e > 0且e \* epWorldSize最大支持1024；非AIV通信要求e <= 64且e \* epWorldSize <= 512。
+  <!-- end id33 -->
+  <!-- npu="950,960" id34 -->
+  - <term>Ascend 950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：e <= 32且e \* epWorldSize <= 256。
+  <!-- end id34 -->
 
 - 确定性计算：
   - aclnnAlltoAllvGroupedMatMulV2默认确定性实现。
@@ -440,7 +454,7 @@ aclnnStatus aclnnAlltoAllvGroupedMatMulV2(
   - BSK：本卡发送的token数，是sendCounts参数累加之和，取值范围(0, 52428800)。
   - H1：表示路由专家的hidden size，取值范围(0, 65536)。
   - H2：表示共享专家的hidden size，取值范围(0, 12288]。
-  - e：AIV通信要求 e > 0 且 e \* epWorldSize 最大支持1024。<term>Atlas A3系列产品</term>的非AIV通信要求 e <= 64 且 e \* epWorldSize <= 512。<term>Ascend 950PR&950DT系列产品</term>要求 e <= 48 且 e \* epWorldSize <= 256。
+  - e：表示单卡上专家个数。e <= 512且e \* epWorldSize <= 1024，具体芯片及通信模式约束参考约束说明。
   - N1：表示路由专家的head_num，取值范围(0, 65536)。
   - N2：表示共享专家的head_num，取值范围(0, 65536)。
   - BS：batch sequence size。
@@ -470,8 +484,8 @@ aclnnStatus aclnnAlltoAllvGroupedMatMulV2(
 - 本示例代码调用了部分HCCL集合通信库接口：HcclGetCommName、HcclCommInitAll、HcclCommDestroy等，请参考[<<HCCL API (C)>>](https://hiascend.com/document/redirect/CannCommunityHcclCppApi)。
 - 本示例代码以8卡为例，请根据实际环境卡数修改`EP_WORLD_SIZE`。
 
-<!-- npu="950" id11 -->
-- <term>Ascend 950DT系列产品</term>：
+<!-- npu="950,960" id11 -->
+- <term>Ascend 950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：
 
     ```cpp
     #include <thread>

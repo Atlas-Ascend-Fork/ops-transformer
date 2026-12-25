@@ -4,8 +4,11 @@
 
 ## Applicable Products
 
+<!-- npu="960" id23 -->
+- <term>Ascend 960DT products</term>: Supported
+<!-- end id23 -->
 <!-- npu="950" id1 -->
-- <term>Ascend 950PR&950DT products</term>: Supported
+- <term>Ascend 950DT products</term>: Supported
 <!-- end id1 -->
 <!-- npu="A3" id2 -->
 - <term>Atlas A3 products</term>: Supported
@@ -52,9 +55,8 @@ Compared with the `aclnnAlltoAllvGroupedMatMul` API, this API has the following 
   <!-- npu="A3" id13 -->
   - <term>Atlas A3 products</term>: `aiv` and `ai_cpu` are supported.
   <!-- end id13 -->
-  <!-- npu="950" id7 -->
-  - <term>Ascend 950PR&950DT products</term>: `ai_cpu` and `ccu` are supported.
-
+  <!-- npu="950,960" id7 -->
+  - <term>Ascend 950DT products</term> and <term>Ascend 960DT products</term>: `ai_cpu` and `ccu` are supported.
   <!-- end id7 -->
 
 ## Function Prototype
@@ -192,7 +194,7 @@ aclnnStatus aclnnAlltoAllvGroupedMatMulV2(
         <td>commMode(char*)</td>
         <td>Input</td>
         <td>Specifies the current communication type.</td>
-        <td><term>Atlas A2 products</term> support input of "aiv";<br><term>Atlas A3 products</term> support input of "aiv" and "ai_cpu";<br><term>Ascend 950PR&950DT products</term> supports input of "ai_cpu" and "ccu".</td>
+        <td>For product-specific differences, see the description below.</td>
         <td>STRING</td>
         <td>-</td>
         <td>-</td>
@@ -202,7 +204,7 @@ aclnnStatus aclnnAlltoAllvGroupedMatMulV2(
         <td>epWorldSize (int64_t)</td>
         <td>Input</td>
         <td>Size of the EP communicator.</td>
-        <td><term>Atlas A2 products</term> support 2, 4, and 8 when commMode is "aiv";<br><term>Atlas A3 products</term> support 2, 4, 8, 16, 32, 64, and 128;<br><term>Ascend 950PR&950DT products</term> supports 2, 4, 8, 16, 32, and 64.</td>
+        <td>Supports 2, 4, 8, 16, 32, 64, 128, and 256.</td>
         <td>INT64</td>
         <td>-</td>
         <td>-</td>
@@ -318,8 +320,8 @@ aclnnStatus aclnnAlltoAllvGroupedMatMulV2(
     - <term>Atlas A3 products</term>:
       - commMode: supports input of "aiv" and "ai_cpu".
     <!-- end id20 -->
-    <!-- npu="950" id21 -->
-    - <term>Ascend 950PR&950DT products</term>:
+    <!-- npu="950,960" id21 -->
+    - <term>Ascend 950DT products</term> and <term>Ascend 960DT products</term>:
       - commMode: supports input of "ai_cpu" and "ccu".
     <!-- end id21 -->
 
@@ -411,15 +413,16 @@ aclnnStatus aclnnAlltoAllvGroupedMatMulV2(
   - <term>Atlas A3 products</term>: Supports AIV and AICPU communication.
   <!-- end id8 -->
   <!-- npu="950" id9 -->
-  - <term>Ascend 950PR&950DT products</term>: Supports CCU communication and AICPU communication. CCU supports only interconnection within the UB domain of a single node, and AI_CPU supports cross-node interconnection within the UB domain.
-
+  - <term>Ascend 950DT products</term>: Supports CCU communication and AICPU communication. CCU supports only interconnection within the UB domain of a single node, and AI_CPU supports cross-node interconnection within the UB domain.
   <!-- end id9 -->
+  <!-- npu="960" id29 -->
+  - <term>Ascend 960DT products</term>: Supports CCU communication and AICPU communication, and both support intra-node and cross-node interconnection within the UB domain.
+  <!-- end id29 -->
 
 - CCU communication volume constraints:
 
-  <!-- npu="950" id22 -->
-  - <term>Ascend 950PR&950DT products</term>: When the CCU communication engine is used, the operator splits experts as evenly as possible into at most 8 fixed rounds of communication. In each AlltoAllv round, the send and recv volumes between the current card and each peer card must not exceed 256MB; otherwise an error is reported. The total per-rank AlltoAllv(gmmX) volume is calculated as max(A, BSK) * H1 * sizeof(gmmX_dtype) and must not exceed 8 * 256MB. Due to uneven token distribution across experts, the actually supported total volume may be less than 8 * 256MB.
-
+  <!-- npu="950,960" id22 -->
+  - <term>Ascend 950DT products</term> and <term>Ascend 960DT products</term>: When the CCU communication engine is used, the operator splits experts as evenly as possible into at most 8 fixed rounds of communication. In each AlltoAllv round, the send and recv volumes between the current card and each peer card must not exceed 256MB; otherwise an error is reported. The total per-rank AlltoAllv(gmmX) volume is calculated as max(A, BSK) \* H1 \* sizeof(gmmX_dtype) and must not exceed 8 \* 256MB. Due to uneven token distribution across experts, the actually supported total volume may be less than 8 \* 256MB.
   <!-- end id22 -->
 
 - epWorldSize constraints:
@@ -430,10 +433,21 @@ aclnnStatus aclnnAlltoAllvGroupedMatMulV2(
   <!-- npu="A3" id16 -->
   - <term>Atlas A3 products</term>: supports 2, 4, 8, 16, 32, 64, and 128.
   <!-- end id16 -->
-  <!-- npu="950" id17 -->
-  - <term>Ascend 950PR&950DT products</term>: supports 2, 4, 8, 16, 32, 64, 128, and 256.
-
+  <!-- npu="950,960" id17 -->
+  - <term>Ascend 950DT products</term> and <term>Ascend 960DT products</term>: supports 2, 4, 8, 16, 32, 64, 128, and 256.
   <!-- end id17 -->
+
+- e and e \* epWorldSize constraints:
+
+  <!-- npu="910b" id32 -->
+  - <term>Atlas A2 products</term>: AIV communication requires e > 0 and supports a maximum e \* epWorldSize of 1024.
+  <!-- end id32 -->
+  <!-- npu="A3" id33 -->
+  - <term>Atlas A3 products</term>: AIV communication requires e > 0 and supports a maximum e \* epWorldSize of 1024; non-AIV communication requires e <= 64 and e \* epWorldSize <= 512.
+  <!-- end id33 -->
+  <!-- npu="950,960" id34 -->
+  - <term>Ascend 950DT products</term> and <term>Ascend 960DT products</term>: e <= 32 and e \* epWorldSize <= 256.
+  <!-- end id34 -->
 
 - Deterministic computation:
   - aclnnAlltoAllvGroupedMatMulV2 defaults to a deterministic implementation.
@@ -442,7 +456,7 @@ aclnnStatus aclnnAlltoAllvGroupedMatMulV2(
   - BSK: the number of tokens sent by the current card, which is the cumulative sum of the sendCounts parameter. Value range: (0, 52428800).
   - H1: Indicates the hidden size of the routed expert. Value range: (0, 65536).
   - H2: Indicates the hidden size of the shared expert. Value range: (0, 12288].
-  - e: AIV communication requires e > 0 and supports a maximum e \* epWorldSize of 1024. <term>Atlas A3 products</term> require e <= 64 and e \* epWorldSize <= 512 for non-AIV communication. <term>Ascend 950PR&950DT products</term> require e <= 48 and e \* epWorldSize <= 256.
+  - e: number of experts per card. e <= 512 and e \* epWorldSize <= 1024. For details about product- and communication-mode-specific constraints, see Constraints.
   - N1: Indicates the head_num of the routed expert. Value range: (0, 65536).
   - N2: Indicates the head_num of the shared expert. Value range: (0, 65536).
   - BS: batch sequence size.
@@ -472,8 +486,8 @@ Description:
 - The sample code calls some HCCL collective communication library APIs, such as HcclGetCommName, HcclCommInitAll, and HcclCommDestroy. For details, see [<<HCCL API (C)>>](https://hiascend.com/en/document/redirect/CannCommunityHcclCppApi).
 - The sample code uses 8 devices as an example. Modify `EP_WORLD_SIZE` based on the actual number of devices.
 
-<!-- npu="950" id11 -->
-- <term>Ascend 950PR&950DT products</term>:
+<!-- npu="950,960" id11 -->
+- <term>Ascend 950DT products</term>, <term>Ascend 960DT products</term>:
 
     ```cpp
     #include <thread>

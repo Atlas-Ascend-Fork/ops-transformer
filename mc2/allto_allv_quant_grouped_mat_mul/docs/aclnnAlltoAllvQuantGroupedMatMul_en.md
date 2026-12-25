@@ -4,8 +4,11 @@
 
 ## Applicable Products
 
+<!-- npu="960" id9 -->
+- <term>Ascend 960DT products</term>: Supported
+<!-- end id9 -->
 <!-- npu="950" id1 -->
-- <term>Ascend 950PR&950DT products</term>: Supported
+- <term>Ascend 950DT products</term>: Supported
 <!-- end id1 -->
 <!-- npu="A3" id2 -->
 - <term>Atlas A3 products</term>: Not supported
@@ -404,8 +407,8 @@ aclnnStatus aclnnAlltoAllvQuantGroupedMatMul(
 
     Product-specific differences are described as follows:
 
-    <!-- npu="950" id8 -->
-    - <term>Ascend 950PR&950DT products</term>:
+    <!-- npu="950,960" id8 -->
+    - <term>Ascend 950DT products</term> and <term>Ascend 960DT products</term>:
       - epWorldSize: Supports 2, 4, 8, 16, 32, 64, 128, and 256.
     <!-- end id8 -->
 
@@ -541,7 +544,7 @@ aclnnStatus aclnnAlltoAllvQuantGroupedMatMul(
 
 The following is sample code for reference only. For details about compilation and execution, see Compile and Run Samples.
 
-NOTE: Because the quantization API supports only <term>Ascend 950PR&950DT products</term>, the following examples are implemented based on this product series. This sample code uses two devices as an example. Modify `EP_WORLD_SIZE` based on the actual number of devices in your environment.
+NOTE: Because the quantization API supports only <term>Ascend 950DT products</term> and <term>Ascend 960DT products</term>, the following examples are implemented based on this product series. This sample code uses two devices as an example. Modify `EP_WORLD_SIZE` based on the actual number of devices in your environment.
 
 ```cpp
 #include <thread>
@@ -798,7 +801,7 @@ int LaunchOneThreadAlltoAllvQuantGroupedMatMul(Args &args)
 
 int main(int argc, char *argv[])
 {
-    // This sample is implemented based on Ascend 950PR&950DT products.
+    // This sample is implemented based on Ascend 950DT products.
     int ret = aclInit(nullptr);
     CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("[ERROR] aclInit failed. ret = %d \n", ret); return ret);
 

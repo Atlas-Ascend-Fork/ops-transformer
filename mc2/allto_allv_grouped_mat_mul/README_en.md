@@ -6,6 +6,7 @@ English | [简体中文](./README.md)
 
 | Product                                                         | Supported |
 | :----------------------------------------------------------- | :------: |
+| <term>Ascend 960DT products</term>                             |    √     |
 | <term>Ascend 950DT products</term>                             |    √     |
 | <term>Atlas A3 products</term>     |    √     |
 | <term>Atlas A2 products</term> |    ×     |
@@ -167,11 +168,15 @@ English | [简体中文](./README.md)
 ## Constraints
 
 - Communication engine constraints:
-  - <term>Atlas A3 products</term>: Support AICPU communication.
-  - <term>Ascend 950DT products</term>: Support CCU communication and AICPU communication. CCU supports interconnection only within the UB domain of a single machine, while AI CPU supports cross-machine interconnection within the UB domain.
+  - `aclnnAlltoAllvGroupedMatMul` (V1):
+    - <term>Atlas A3 products</term>, <term>Ascend 950DT products</term>, and <term>Ascend 960DT products</term>: Support AICPU communication.
+  - `aclnnAlltoAllvGroupedMatMulV2` (V2):
+    - <term>Atlas A3 products</term>: Support AIV and AICPU communication.
+    - <term>Ascend 950DT products</term>: Support CCU communication and AICPU communication. CCU supports interconnection only within the UB domain of a single machine, while AI CPU supports cross-machine interconnection within the UB domain.
+    - <term>Ascend 960DT products</term>: Support CCU communication and AICPU communication, and both support interconnection within a single machine and across machines in the UB domain.
 
-- CCU communication volume constraints (<term>Ascend 950DT products</term>):
-  - When the CCU communication engine is used, the operator splits experts as evenly as possible into at most 8 fixed rounds of communication. In each AlltoAllv round, the send and recv volumes between the current card and each peer card must not exceed 256MB; otherwise an error is reported. The total per-rank AlltoAllv(gmmX) volume is calculated as max(A, BSK) * H1 * sizeof(gmmX_dtype) and must not exceed 8 * 256MB. Due to uneven token distribution across experts, the actually supported total volume may be less than 8 * 256MB.
+- CCU communication volume constraints (only for <term>Ascend 950DT products</term> and <term>Ascend 960DT products</term> of the `aclnnAlltoAllvGroupedMatMulV2` API):
+  - When the CCU communication engine is used, the operator splits experts as evenly as possible into at most 8 fixed rounds of communication. In each AlltoAllv round, the send and recv volumes between the current card and each peer card must not exceed 256MB; otherwise an error is reported. The total per-rank AlltoAllv(gmmX) volume is calculated as max(A, BSK) \* H1 \* sizeof(gmmX_dtype) and must not exceed 8 \* 256MB. Due to uneven token distribution across experts, the actually supported total volume may be less than 8 \* 256MB.
 
 - Deterministic computation:
   - aclnnAlltoAllvGroupedMatMul uses a deterministic implementation by default.
@@ -180,7 +185,7 @@ English | [简体中文](./README.md)
   - BSK: Number of tokens sent by the local card. It is the sum of the sendCounts parameter. The value range is (0, 52428800).
   - H1: Hidden layer size (hidden size) of the routed experts. The value range is (0, 65536).
   - H2: Hidden layer size (hidden size) of the shared experts. The value range is (0, 12288].
-  - e: Number of experts on a single card. e<=32, and e * epWorldSize supports a maximum of 256. This does not apply to the AIV mode. For details, see the additional AIV constraints below.
+  - e: Number of experts on a single card. e<=512, and e \* epWorldSize supports a maximum of 1024. For details about interface-, product-, and communication-mode-specific constraints, see Constraints.
   - N1: head_num of the routed experts. The value range is (0, 65536).
   - N2: head_num of the shared experts. The value range is (0, 65536).
   - BS: batch sequence size.
@@ -188,7 +193,7 @@ English | [简体中文](./README.md)
   - A: Number of tokens received by the local card. It is the sum of the recvCounts parameter.
   - The sum of the A parameter of all cards in the ep communicator equals the sum of the BSK parameter of all cards.
 
-- Current reserved implementation of the AIV mode:
+- Current reserved implementation of the AIV mode (only for the `aclnnAlltoAllvGroupedMatMulV2` API):
   - For Atlas A2, epWorldSize supports 2, 4, and 8; for Atlas A3, epWorldSize supports 2, 4, 8, 16, 32, 64, and 128. gmmX, gmmWeight, and gmmY must be of the same FLOAT16 or BFLOAT16 type and in ND format.
   - In the AIV mode, the value range of BSK/A is [1, 5000000], and the value range of H1/N1 is [1, 65535]. The number of local experts e does not exceed 512, and `epWorldSize * e` does not exceed 1024.
   - The interface attributes of sendCounts and recvCounts are still INT64 direct count arrays, laid out as `[rank][localExpert]`. The Host side verifies that each item is non-negative and does not exceed the corresponding local card input/output M, and verifies that the sum of sendCounts equals BSK and the sum of recvCounts equals A.
@@ -203,7 +208,7 @@ English | [简体中文](./README.md)
 | :--------: | :----------------------------------------: | :-------------------------------------------------------: |
 | aclnn API | [test_aclnn_allto_allv_grouped_mat_mul.cpp](./examples/test_aclnn_allto_allv_grouped_mat_mul.cpp). | Invokes the allto_allv_grouped_mat_mul operator through the [aclnnAlltoAllvGroupedMatMul](docs/aclnnAlltoAllvGroupedMatMul_en.md) API. |
 
-- <term>Ascend 950DT products</term>:
+- <term>Ascend 950DT products</term>, <term>Ascend 960DT products</term>:
 
 | Invocation Method | Sample Code                                  | Description                                                     |
 | :--------: | :----------------------------------------: | :-------------------------------------------------------: |

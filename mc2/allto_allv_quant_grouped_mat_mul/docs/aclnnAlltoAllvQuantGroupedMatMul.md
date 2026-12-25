@@ -2,6 +2,9 @@
 
 ## 产品支持情况
 
+<!-- npu="960" id9 -->
+- <term>Ascend 960DT系列产品</term>：支持
+<!-- end id9 -->
 <!-- npu="950" id1 -->
 - <term>Ascend 950DT系列产品</term>：支持
 <!-- end id1 -->
@@ -402,8 +405,8 @@ aclnnStatus aclnnAlltoAllvQuantGroupedMatMul(
 
     各产品差异说明如下：
 
-    <!-- npu="950" id8 -->
-    - <term>Ascend 950DT系列产品</term>：
+    <!-- npu="950,960" id8 -->
+    - <term>Ascend 950DT系列产品</term>、<term>Ascend 960DT系列产品</term>：
       - epWorldSize：支持2、4、8、16、32、64、128、256。
     <!-- end id8 -->
 
@@ -539,8 +542,8 @@ aclnnStatus aclnnAlltoAllvQuantGroupedMatMul(
 
 示例代码如下，仅供参考，具体编译和执行过程请参考编译与运行样例。
 
-<!-- npu="950" id7 -->
-注意：由于量化接口仅支持<term>Ascend 950DT系列产品</term>，以下示例基于该系列实现。本示例代码以2张卡为例，请根据实际环境卡数修改 `EP_WORLD_SIZE`。
+<!-- npu="950,960" id7 -->
+注意：由于量化接口仅支持<term>Ascend 950DT系列产品</term>、<term>Ascend 960DT系列产品</term>，以下示例基于该系列实现。本示例代码以2张卡为例，请根据实际环境卡数修改 `EP_WORLD_SIZE`。
 <!-- end id7 -->
 
 ```cpp

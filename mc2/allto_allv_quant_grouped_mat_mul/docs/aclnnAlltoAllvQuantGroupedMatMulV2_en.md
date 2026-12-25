@@ -4,8 +4,11 @@
 
 ## Applicable Products
 
+<!-- npu="960" id11 -->
+- <term>Ascend 960DT products</term>: Supported
+<!-- end id11 -->
 <!-- npu="950" id1 -->
-- <term>Ascend 950PR&950DT products</term>: Supported
+- <term>Ascend 950DT products</term>: Supported
 <!-- end id1 -->
 <!-- npu="A3" id2 -->
 - <term>Atlas A3 products</term>: Not supported
@@ -51,9 +54,8 @@ Compared with the `aclnnAlltoAllvQuantGroupedMatMul` API, this API has the follo
 
 - A new `commMode` parameter is added for users to specify the communication engine used by the chip.
 
-  <!-- npu="950" id7 -->
-  - <term>Ascend 950PR&950DT products</term>: supports `ai_cpu` and `ccu`.
-
+  <!-- npu="950,960" id7 -->
+  - <term>Ascend 950DT products</term> and <term>Ascend 960DT products</term>: supports `ai_cpu` and `ccu`.
   <!-- end id7 -->
 
 ## Function Prototype
@@ -304,7 +306,7 @@ aclnnStatus aclnnAlltoAllvQuantGroupedMatMulV2(
         <td>epWorldSize</td>
         <td>Input</td>
         <td>Size of the ep communicator.</td>
-        <td><term>Ascend 950PR&950DT products</term> supports 2, 4, 8, 16, 32, 64, 128, 256.</td>
+        <td>Supports 2, 4, 8, 16, 32, 64, 128, and 256.</td>
         <td>INT64</td>
         <td>-</td>
         <td>-</td>
@@ -424,8 +426,8 @@ aclnnStatus aclnnAlltoAllvQuantGroupedMatMulV2(
 
     The product differences are described as follows:
 
-    <!-- npu="950" id9 -->
-    - <term>Ascend 950PR&950DT products</term>:
+    <!-- npu="950,960" id9 -->
+    - <term>Ascend 950DT products</term> and <term>Ascend 960DT products</term>:
       - epWorldSize: supports 2, 4, 8, 16, 32, 64, 128, 256.
     <!-- end id9 -->
 
@@ -511,13 +513,19 @@ aclnnStatus aclnnAlltoAllvQuantGroupedMatMulV2(
 
 ## Constraints
 
-- Communication engine constraints: Supports CCU communication and AI_CPU communication. CCU supports intra-machine UB domain interconnection only, while AI_CPU supports inter-machine UB domain interconnection.
+- Communication engine constraints:
+
+  <!-- npu="950" id12 -->
+  - <term>Ascend 950DT products</term>: Supports CCU communication and AI_CPU communication. CCU supports intra-machine UB domain interconnection only, while AI_CPU supports inter-machine UB domain interconnection.
+  <!-- end id12 -->
+  <!-- npu="960" id14 -->
+  - <term>Ascend 960DT products</term>: Supports CCU communication and AI_CPU communication, and both support intra-machine and inter-machine UB domain interconnection.
+  <!-- end id14 -->
 
 - CCU communication volume constraints:
 
-  <!-- npu="950" id8 -->
-  - <term>Ascend 950PR&950DT products</term>: When the CCU communication engine is used, the operator splits experts as evenly as possible into at most 8 fixed rounds of communication. In each AlltoAllv round, the send and recv volumes between the current card and each peer card must not exceed 256MB; otherwise an error is reported. The total per-rank AlltoAllv(gmmX) volume is calculated as max(A, BSK) * H1 * sizeof(gmmX_dtype) and must not exceed 8 * 256MB. Due to uneven token distribution across experts, the actually supported total volume may be less than 8 * 256MB.
-
+  <!-- npu="950,960" id8 -->
+  - <term>Ascend 950DT products</term> and <term>Ascend 960DT products</term>: When the CCU communication engine is used, the operator splits experts as evenly as possible into at most 8 fixed rounds of communication. In each AlltoAllv round, the send and recv volumes between the current card and each peer card must not exceed 256MB; otherwise an error is reported. The total per-rank AlltoAllv(gmmX) volume is calculated as max(A, BSK) \* H1 \* sizeof(gmmX_dtype) and must not exceed 8 \* 256MB. Due to uneven token distribution across experts, the actually supported total volume may be less than 8 \* 256MB.
   <!-- end id8 -->
 
 - Deterministic computation:
@@ -568,8 +576,8 @@ aclnnStatus aclnnAlltoAllvQuantGroupedMatMulV2(
 
 The following is sample code for reference only. For details about compilation and execution, see Compile and Run Samples.
 
-<!-- npu="950" id10 -->
-Note: The quantization API supports only <term>Ascend 950PR&950DT products</term>. The following example is implemented based on this series. The sample code uses 2 devices as an example. Modify `EP_WORLD_SIZE` according to the actual number of devices in the environment.
+<!-- npu="950,960" id10 -->
+Note: The quantization API supports only <term>Ascend 950DT products</term> and <term>Ascend 960DT products</term>. The following example is implemented based on this series. The sample code uses 2 devices as an example. Modify `EP_WORLD_SIZE` according to the actual number of devices in the environment.
 <!-- end id10 -->
 
 ```cpp
@@ -828,7 +836,7 @@ int LaunchOneThreadAlltoAllvQuantGroupedMatMul(Args &args)
 
 int main(int argc, char *argv[])
 {
-    // This sample is implemented based on Ascend 950PR&950DT products.
+    // This sample is implemented based on Ascend 950DT products.
     int ret = aclInit(nullptr);
     CHECK_RET(ret == ACL_SUCCESS, LOG_PRINT("[ERROR] aclInit failed. ret = %d \n", ret); return ret);
 

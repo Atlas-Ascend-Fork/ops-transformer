@@ -4,8 +4,11 @@
 
 ## Applicable Products
 
+<!-- npu="960" id13 -->
+- <term>Ascend 960DT products</term>: Supported
+<!-- end id13 -->
 <!-- npu="950" id1 -->
-- <term>Ascend 950PR&950DT products</term>: Supported
+- <term>Ascend 950DT products</term>: Supported
 <!-- end id1 -->
 <!-- npu="A3" id2 -->
 - <term>Atlas A3 products</term>: Supported
@@ -360,23 +363,27 @@ aclnnStatus aclnnAlltoAllvGroupedMatMul(
 
 - Communication engine constraints:
 
-  <!-- npu="A3" id7 -->
-  - <term>Atlas A3 products</term>: AI CPU communication is supported.
+  <!-- npu="950,960,A3" id7 -->
+  - <term>Atlas A3 products</term>, <term>Ascend 950DT products</term>, and <term>Ascend 960DT products</term>: AI CPU communication is supported.
   <!-- end id7 -->
-  <!-- npu="950" id8 -->
-  - <term>Ascend 950PR&950DT products</term>: AI CPU communication is supported.
-
-  <!-- end id8 -->
 
 - epWorldSize constraint:
 
   <!-- npu="A3" id11 -->
   - <term>Atlas A3 products</term>: Supports 8, 16, 32, 64, and 128.
   <!-- end id11 -->
-  <!-- npu="950" id12 -->
-  - <term>Ascend 950PR&950DT products</term>: Supports 2, 4, 8, 16, 32, 64, 128, and 256.
-
+  <!-- npu="950,960" id12 -->
+  - <term>Ascend 950DT products</term> and <term>Ascend 960DT products</term>: Supports 2, 4, 8, 16, 32, 64, 128, and 256.
   <!-- end id12 -->
+
+- e and e \* epWorldSize constraints:
+
+  <!-- npu="A3" id18 -->
+  - <term>Atlas A3 products</term>: e ≤ 64 and e \* epWorldSize ≤ 512.
+  <!-- end id18 -->
+  <!-- npu="950,960" id19 -->
+  - <term>Ascend 950DT products</term> and <term>Ascend 960DT products</term>: e ≤ 32 and e \* epWorldSize ≤ 256.
+  <!-- end id19 -->
 
 - Deterministic computation:
   - aclnnAlltoAllvGroupedMatMul defaults to a deterministic implementation.
@@ -385,7 +392,7 @@ aclnnStatus aclnnAlltoAllvGroupedMatMul(
   - BSK: the number of tokens sent by the current card, which is the cumulative sum of the sendCounts parameter. Value range: (0, 52428800).
   - H1: Indicates the hidden size of the routed expert. Value range: (0, 65536).
   - H2: Indicates the hidden size of the shared expert. Value range: (0, 12288].
-  - e: number of experts per card. Atlas A3 products require e ≤ 64 and e \* epWorldSize ≤ 512. Other supported products require e ≤ 48 and e \* epWorldSize ≤ 256.
+  - e: number of experts per card. e ≤ 64 and e \* epWorldSize ≤ 512. For details about chip-specific constraints, see Constraints.
   - N1: Indicates the head_num of the routed expert. Value range: (0, 65536).
   - N2: Indicates the head_num of the shared expert. Value range: (0, 65536).
   - BS: batch sequence size.
@@ -407,8 +414,8 @@ Description:
 - This sample code calls some HCCL APIs, such as HcclGetCommName, HcclCommInitAll, and HcclCommDestroy. For details, see [<<HCCL API (C)>>](https://hiascend.com/en/document/redirect/CannCommunityHcclCppApi).
 - This sample code uses 8 devices as an example. Modify `EP_WORLD_SIZE` based on the actual number of devices.
 
-<!-- npu="950,A3" id10 -->
-- <term>Atlas A3 products</term> and <term>Ascend 950PR&950DT products</term>:
+<!-- npu="950,960,A3" id10 -->
+- <term>Atlas A3 products</term>, <term>Ascend 950DT products</term>, and <term>Ascend 960DT products</term>:
 
     ```cpp
     #include <thread>

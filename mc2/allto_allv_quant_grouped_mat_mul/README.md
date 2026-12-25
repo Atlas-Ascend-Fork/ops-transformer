@@ -4,6 +4,7 @@
 
 | 产品                                        | 是否支持 |
 | :------------------------------------------ | :------: |
+| <term>Ascend 960DT系列产品</term>               |    √     |
 | <term>Ascend 950DT系列产品</term>               |    √     |
 | <term>Atlas A3系列产品</term>  |    ×     |
 | <term>Atlas A2系列产品</term>  |    ×     |
@@ -232,10 +233,14 @@
 
 ## 约束说明
 
-- 通信引擎约束：支持CCU通信和AI_CPU通信，CCU仅支持单机UB域内互联，AI_CPU可支持跨机UB域内互联。
+- 通信引擎约束：
+  - `aclnnAlltoAllvQuantGroupedMatMul`（V1）：仅支持AI CPU通信。
+  - `aclnnAlltoAllvQuantGroupedMatMulV2`（V2）：
+    - <term>Ascend 950DT系列产品</term>：支持CCU通信和AI_CPU通信，CCU仅支持单机UB域内互联，AI_CPU可支持跨机UB域内互联。
+    - <term>Ascend 960DT系列产品</term>：支持CCU通信和AI_CPU通信，且都支持单机及跨机UB域内互联。
 
-- CCU通信数据量约束（<term>Ascend 950DT系列产品</term>）：
-  - 使用CCU通信引擎时，算子内部按专家数尽量均分、固定最多8轮通信。每轮AlltoAllv通信中，本卡与对端卡之间通信的发送数据量和接收数据量均不能超过256MB，超过时算子报错。单卡AlltoAllv(gmmX)通信数据总量计算方式为：max(A, BSK) * H1 * sizeof(gmmX_dtype)，不能超过8 * 256MB。由于token在各专家间分布不均，实际支持的总通信量可能小于8 * 256MB。
+- CCU通信数据量约束（仅`aclnnAlltoAllvQuantGroupedMatMulV2`接口的<term>Ascend 950DT系列产品</term>、<term>Ascend 960DT系列产品</term>）：
+  - 使用CCU通信引擎时，算子内部按专家数尽量均分、固定最多8轮通信。每轮AlltoAllv通信中，本卡与对端卡之间通信的发送数据量和接收数据量均不能超过256MB，超过时算子报错。单卡AlltoAllv(gmmX)通信数据总量计算方式为：max(A, BSK) \* H1 \* sizeof(gmmX_dtype)，不能超过8 \* 256MB。由于token在各专家间分布不均，实际支持的总通信量可能小于8 \* 256MB。
 
 - 确定性计算：
   - `aclnnAlltoAllvQuantGroupedMatMul`默认确定性实现。
