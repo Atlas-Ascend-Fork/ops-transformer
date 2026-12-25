@@ -980,10 +980,10 @@ gmm:
       - gmm/grouped_matmul_activation_quant/docs
       - gmm/grouped_matmul_activation_quant/README.md
     ut_cov_exclude:
-      - gmm/grouped_matmul_activation_quant
+      - gmm/grouped_matmul_activation_quant/op_kernel
     test:
       examples: False
-      ut: False
+      ut: True
     options:
       - grouped_matmul_activation_quant
 
@@ -995,7 +995,7 @@ gmm:
       - gmm/grouped_matmul_swiglu_quant/docs
       - gmm/grouped_matmul_swiglu_quant/README.md
     ut_cov_exclude:
-      - gmm/grouped_matmul_swiglu_quant
+      - gmm/grouped_matmul_swiglu_quant/op_kernel
     options:
       - grouped_matmul_swiglu_quant
     test:
@@ -1023,7 +1023,7 @@ gmm:
       - gmm/grouped_matmul_add/docs
       - gmm/grouped_matmul_add/README.md
     ut_cov_exclude:
-      - gmm/grouped_matmul_add
+      - gmm/grouped_matmul_add/op_kernel
     options:
       - grouped_matmul_add
     test:

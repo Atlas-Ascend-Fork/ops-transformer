@@ -18,11 +18,14 @@
 #include <cstdint>
 #include <fstream>
 #include <iostream>
+#include <map>
 #include <string>
 #include <vector>
 
 #include "../../../op_host/op_tiling/arch35/grouped_matmul_activation_quant_tiling.h"
+#include "base/registry/op_impl_space_registry_v2.h"
 #include "gmm_csv_ge_parse_utils.h"
+#include "op_tiling_parse_context_builder.h"
 #include "platform/platform_infos_def.h"
 #include "tiling_case_executor.h"
 
@@ -61,6 +64,9 @@ constexpr uint64_t MX_EPILOGUE_AIV_COUNT = 2UL;
 struct GroupedMatmulActivationQuantTilingCase {
     void Run() const
     {
+        if (loadError) {
+            FAIL() << loadErrorMsg;
+        }
         if (!enable) {
             return;
         }
@@ -124,6 +130,8 @@ struct GroupedMatmulActivationQuantTilingCase {
     string activationType;
     vector<TensorDescParam> inputs;
     vector<TensorDescParam> outputs;
+    bool loadError = false;
+    string loadErrorMsg;
 
 private:
     optiling::GMMCompileInfo BuildCompileInfo() const
@@ -161,7 +169,11 @@ vector<GroupedMatmulActivationQuantTilingCase> LoadCases(const string& socVersio
                                                    "gmm/grouped_matmul_activation_quant/tests/ut/op_host", __FILE__);
     ifstream csvData(csvPath, ios::in);
     if (!csvData.is_open()) {
-        cout << "cannot open case file " << csvPath << endl;
+        GroupedMatmulActivationQuantTilingCase tc;
+        tc.caseName = "csv_load_error";
+        tc.loadError = true;
+        tc.loadErrorMsg = "Failed to open CSV: " + csvPath;
+        cases.push_back(tc);
         return cases;
     }
 
@@ -174,7 +186,16 @@ vector<GroupedMatmulActivationQuantTilingCase> LoadCases(const string& socVersio
         }
         vector<string> items;
         SplitStr2Vec(line, ",", items);
-        if (items.empty() || items[0] == "socVersion" || items.size() < CSV_COLUMN_COUNT) {
+        if (items.empty() || items[0] == "socVersion") {
+            continue;
+        }
+        if (items.size() != CSV_COLUMN_COUNT) {
+            GroupedMatmulActivationQuantTilingCase tc;
+            tc.caseName = "csv_parse_error_line_" + to_string(lineNo);
+            tc.loadError = true;
+            tc.loadErrorMsg = "Invalid CSV line " + to_string(lineNo) + ": expected " + to_string(CSV_COLUMN_COUNT) +
+                              " columns, got " + to_string(items.size());
+            cases.push_back(tc);
             continue;
         }
 
@@ -219,8 +240,19 @@ vector<GroupedMatmulActivationQuantTilingCase> LoadCases(const string& socVersio
             }
             cases.push_back(tc);
         } catch (const std::exception& error) {
-            ADD_FAILURE() << ops::ut::BuildCsvParseErrorMessage(csvPath, lineNo, caseName, error);
+            GroupedMatmulActivationQuantTilingCase tc;
+            tc.caseName = "csv_parse_error_line_" + to_string(lineNo);
+            tc.loadError = true;
+            tc.loadErrorMsg = ops::ut::BuildCsvParseErrorMessage(csvPath, lineNo, caseName, error);
+            cases.push_back(tc);
         }
+    }
+    if (cases.empty()) {
+        GroupedMatmulActivationQuantTilingCase tc;
+        tc.caseName = "csv_empty_error";
+        tc.loadError = true;
+        tc.loadErrorMsg = "No test cases in CSV: " + csvPath;
+        cases.push_back(tc);
     }
     return cases;
 }
@@ -254,3 +286,42 @@ INSTANTIATE_TEST_SUITE_P(GMM_ACTIVATION_QUANT_TILING_950, TestGroupedMatmulActiv
                          testing::ValuesIn(GetAscend950Cases()), MakeParamName);
 
 } // namespace GroupedMatmulActivationQuantTilingUT
+
+namespace {
+TEST(GroupedMatmulActivationQuantTilingParse, InitializesCompileInfo)
+{
+    optiling::GMMCompileInfo compileInfo{};
+    fe::PlatFormInfos platformInfo;
+    platformInfo.Init();
+    std::map<std::string, std::string> socInfos = {
+        {"ai_core_cnt", "32"}, {"l2_size", "134217728"}, {"core_type_list", "AICore"}};
+    std::map<std::string, std::string> aicoreSpec = {{"ub_size", "262144"},
+                                                     {"l1_size", "524288"},
+                                                     {"l0_a_size", "65536"},
+                                                     {"l0_b_size", "65536"},
+                                                     {"l0_c_size", "262144"}};
+    std::map<std::string, std::string> versions = {{"NpuArch", "3510"}, {"Short_SoC_version", "Ascend950"}};
+    platformInfo.SetPlatformRes("SoCInfo", socInfos);
+    platformInfo.SetPlatformRes("AICoreSpec", aicoreSpec);
+    platformInfo.SetPlatformRes("version", versions);
+    const char* compileJsonStr = "{}";
+    gert::OpTilingParseContextBuilder builder;
+    builder.OpType("GroupedMatmulActivationQuant")
+        .OpName("GroupedMatmulActivationQuant")
+        .IONum(6, 2)
+        .CompiledJson(compileJsonStr)
+        .CompiledInfo(reinterpret_cast<void*>(&compileInfo))
+        .PlatformInfo(reinterpret_cast<void*>(&platformInfo));
+    auto holder = builder.Build();
+    auto parseContext = holder.GetContext();
+    auto spaceRegistry = gert::DefaultOpImplSpaceRegistryV2::GetInstance().GetSpaceRegistry();
+    ASSERT_NE(spaceRegistry, nullptr);
+    auto opImpl = spaceRegistry->GetOpImpl("GroupedMatmulActivationQuant");
+    ASSERT_NE(opImpl, nullptr);
+    ASSERT_NE(opImpl->tiling_parse, nullptr);
+    auto ret = opImpl->tiling_parse(reinterpret_cast<gert::KernelContext*>(parseContext));
+    EXPECT_EQ(ret, ge::GRAPH_SUCCESS);
+    EXPECT_EQ(compileInfo.aicNum, 32U);
+    EXPECT_EQ(compileInfo.npuArch, NpuArch::DAV_3510);
+}
+} // namespace

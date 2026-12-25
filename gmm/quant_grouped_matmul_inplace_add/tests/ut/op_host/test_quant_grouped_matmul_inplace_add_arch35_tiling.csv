@@ -114,3 +114,5 @@ Ascend960DT,a6_mixed_hif4_weight_negative_invalid,true,a6_mixed_hif4_weight_nega
 Ascend960DT,a6_mixed_hif4_n_unaligned_invalid,true,a6_mixed_hif4_n_unaligned_invalid,4,3,129,64,FLOAT8_E4M3FN,HIFLOAT4,HIFLOAT4_SCALE,FLOAT8-E8M0,FLOAT,0,false,NONE,6:64:1,6:3:2,0,129:3,129:66
 Ascend960DT,a6_mixed_hif4_weight_rank_invalid,true,a6_mixed_hif4_weight_rank_invalid,4,3,129,64,FLOAT8_E4M3FN,HIFLOAT4,HIFLOAT4_SCALE,FLOAT8-E8M0,FLOAT,0,false,NONE,6:64:1,6:3:2,0,129:3,1:129:64
 Ascend960DT,a6_mixed_hif4_groups_over_limit_invalid,true,a6_mixed_hif4_groups_over_limit_invalid,1025,3,129,64,FLOAT8_E4M3FN,HIFLOAT4,HIFLOAT4_SCALE,FLOAT8-E8M0,FLOAT,0,false,NONE,1027:64:1,1027:3:2,0,129:3,129:64
+Ascend950,hif8_tt_empty_k_normalize_1d,true,hif8_tt_empty_k_normalize_1d,2,128,0,256,HIFLOAT8,HIFLOAT8,FLOAT,FLOAT,FLOAT,0,true,4,2,2,0,128:0,0:256
+Ascend950,mxfp8_empty_k_normalize_scale1,true,mxfp8_empty_k_normalize_scale1,2,128,0,256,FLOAT8-E5M2,FLOAT8-E5M2,FLOAT8-E8M0,FLOAT8-E8M0,FLOAT,0,true,4,2:256:2,128:2:2,0,128:0,0:256

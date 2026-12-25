@@ -21,6 +21,7 @@
 #include <exception>
 #include <fstream>
 #include <iostream>
+#include <map>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -30,6 +31,9 @@
 #include "../../../op_kernel/arch35/quant_grouped_matmul_inplace_add_tiling_data.h"
 #include "tiling_case_executor.h"
 #include "gmm_csv_ge_parse_utils.h"
+#include "base/registry/op_impl_space_registry_v2.h"
+#include "op_tiling_parse_context_builder.h"
+#include "platform/platform_infos_def.h"
 
 using namespace std;
 using namespace ge;
@@ -96,10 +100,15 @@ struct QGmmInplaceAddArch35Param {
     uint64_t tilingDataSize = 0;
     vector<int64_t> xShapeOverride;
     vector<int64_t> weightShapeOverride;
+    bool loadError = false;
+    string loadErrorMsg;
 
     void CheckMxL1(const BasicTilingData& data, uint64_t l1Size) const
     {
         const auto& mm = data.mmTilingData;
+        if (k == 0) {
+            return;
+        }
         ASSERT_GT(mm.kAL1, 0U);
         ASSERT_GT(mm.kBL1, 0U);
         ASSERT_GT(mm.scaleKAL1, 0U);
@@ -162,6 +171,9 @@ struct QGmmInplaceAddArch35Param {
     void Test() const
     {
         SCOPED_TRACE(caseName);
+        if (loadError) {
+            FAIL() << loadErrorMsg;
+        }
         const bool isAscend950 = socVersion == ASCEND_950;
         const NpuArch npuArch = isAscend950 ? NpuArch::DAV_3510 : NpuArch::DAV_9201;
         constexpr uint32_t aicNum = 32;
@@ -284,7 +296,12 @@ vector<QGmmInplaceAddArch35Param> GetParams(const string& socVersion)
                                              "gmm/quant_grouped_matmul_inplace_add/tests/ut/op_host", __FILE__);
     ifstream csvData(csvPath, ios::in);
     if (!csvData.is_open()) {
-        cout << "cannot open case file " << csvPath << ", maybe not exist" << endl;
+        QGmmInplaceAddArch35Param p;
+        p.caseName = "csv_load_error";
+        p.prefix = "csv_load_error";
+        p.loadError = true;
+        p.loadErrorMsg = "Failed to open CSV: " + csvPath;
+        params.push_back(p);
         return params;
     }
 
@@ -351,8 +368,21 @@ vector<QGmmInplaceAddArch35Param> GetParams(const string& socVersion)
             }
             params.push_back(p);
         } catch (const std::exception& error) {
-            ADD_FAILURE() << ops::ut::BuildCsvParseErrorMessage(csvPath, lineNo, caseName, error);
+            QGmmInplaceAddArch35Param p;
+            p.caseName = caseName;
+            p.prefix = "csv_parse_error_line_" + to_string(lineNo);
+            p.loadError = true;
+            p.loadErrorMsg = ops::ut::BuildCsvParseErrorMessage(csvPath, lineNo, caseName, error);
+            params.push_back(p);
         }
+    }
+    if (params.empty()) {
+        QGmmInplaceAddArch35Param p;
+        p.caseName = "csv_empty_error";
+        p.prefix = "csv_empty_error";
+        p.loadError = true;
+        p.loadErrorMsg = "No test cases in CSV: " + csvPath;
+        params.push_back(p);
     }
     return params;
 }
@@ -389,3 +419,49 @@ INSTANTIATE_TEST_SUITE_P(QUANT_GROUPED_MATMUL_INPLACE_ADD_950, TestQuantGroupedM
 INSTANTIATE_TEST_SUITE_P(QUANT_GROUPED_MATMUL_INPLACE_ADD_960DT, TestQuantGroupedMatmulInplaceAddArch35Tiling,
                          testing::ValuesIn(GetAscend960DTParams()), MakeParamName);
 } // namespace QuantGroupedMatmulInplaceAddArch35TilingUT
+
+namespace {
+TEST(TestTilingParseForQuantGroupedMatmulInplaceAdd, TilingParseInitializesCompileInfo)
+{
+    optiling::GMMCompileInfo compileInfo = {};
+    fe::PlatFormInfos platformInfo;
+    platformInfo.Init();
+    std::map<std::string, std::string> socInfos = {
+        {"ai_core_cnt", "32"}, {"vector_core_cnt", "64"}, {"l2_size", "134217728"}, {"core_type_list", "AICore"}};
+    std::map<std::string, std::string> aicoreSpec = {{"ub_size", "262144"},
+                                                     {"l1_size", "524288"},
+                                                     {"l0_a_size", "65536"},
+                                                     {"l0_b_size", "65536"},
+                                                     {"l0_c_size", "262144"}};
+    std::map<std::string, std::string> intrinsics = {{"Intrinsic_mmad", "float16;f16s8"}};
+    platformInfo.SetPlatformRes("SoCInfo", socInfos);
+    platformInfo.SetPlatformRes("AICoreSpec", aicoreSpec);
+    platformInfo.SetPlatformRes("AICoreintrinsicDtypeMap", intrinsics);
+    const char* compileJsonStr = "{}";
+    gert::OpTilingParseContextBuilder builder;
+    builder.OpType("QuantGroupedMatmulInplaceAdd")
+        .OpName("QuantGroupedMatmulInplaceAdd")
+        .IONum(6, 1)
+        .CompiledJson(compileJsonStr)
+        .CompiledInfo(reinterpret_cast<void*>(&compileInfo))
+        .PlatformInfo(reinterpret_cast<void*>(&platformInfo));
+    auto holder = builder.Build();
+    auto parseContext = holder.GetContext();
+    auto spaceRegistry = gert::DefaultOpImplSpaceRegistryV2::GetInstance().GetSpaceRegistry();
+    ASSERT_NE(spaceRegistry, nullptr);
+    auto opImpl = spaceRegistry->GetOpImpl("QuantGroupedMatmulInplaceAdd");
+    ASSERT_NE(opImpl, nullptr);
+    ASSERT_NE(opImpl->tiling_parse, nullptr);
+    auto ret = opImpl->tiling_parse(reinterpret_cast<gert::KernelContext*>(parseContext));
+    EXPECT_EQ(ret, ge::GRAPH_SUCCESS);
+    EXPECT_EQ(compileInfo.aicNum, 32U);
+    EXPECT_GT(compileInfo.aivNum, 0U);
+    EXPECT_EQ(compileInfo.ubSize, 262144UL);
+    EXPECT_EQ(compileInfo.l1Size, 524288UL);
+    EXPECT_EQ(compileInfo.l0ASize, 65536UL);
+    EXPECT_EQ(compileInfo.l0BSize, 65536UL);
+    EXPECT_EQ(compileInfo.l0CSize, 262144UL);
+    EXPECT_EQ(compileInfo.l2Size, 134217728UL);
+    EXPECT_TRUE(compileInfo.supportMmadF16S8);
+}
+} // namespace

@@ -1,5 +1,9 @@
-case_name,mx_mode,transpose_scale,reshape_x,valid_reshape,expected_status,expected_transpose_count,expected_reshape_count
-FuseNormalX1Transpose,0,0,0,0,SUCCESS,0,0
-FuseMxX1AndScale1Atomically,1,1,0,0,SUCCESS,0,0
-KeepMxGraphWhenScale1TransposeIsMissing,1,0,0,0,GRAPH_NOT_CHANGED,1,0
-RejectNonEquivalentReshape,0,0,1,0,GRAPH_NOT_CHANGED,0,1
+case_name,mx_mode,transpose_scale,reshape_x,valid_reshape,expected_status,expected_transpose_count,expected_reshape_count,x_dtype,op_kind,bitcast
+FuseNormalX1Transpose,0,0,0,0,SUCCESS,0,0,HIFLOAT8,D,0
+FuseMxX1AndScale1Atomically,1,1,0,0,SUCCESS,0,0,HIFLOAT8,D,0
+KeepMxGraphWhenScale1TransposeIsMissing,1,0,0,0,GRAPH_NOT_CHANGED,1,0,HIFLOAT8,D,0
+RejectNonEquivalentReshape,0,0,1,0,GRAPH_NOT_CHANGED,0,1,HIFLOAT8,D,0
+UnsupportedXDtype,0,0,0,0,GRAPH_NOT_CHANGED,1,0,FLOAT16,D,0
+TransposeInt64,0,0,0,0,SUCCESS,0,0,HIFLOAT8,T64,0
+TransposeInt32,0,0,0,0,SUCCESS,0,0,HIFLOAT8,T32,0
+BitcastTransposeD,0,0,0,0,SUCCESS,0,0,HIFLOAT8,D,1

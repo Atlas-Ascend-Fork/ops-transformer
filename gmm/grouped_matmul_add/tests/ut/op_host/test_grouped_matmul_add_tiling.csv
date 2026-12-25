@@ -1,0 +1,13 @@
+caseName,enable,expectSuccess,expectTilingKey,aicNum,xShape,wShape,groupShape,yShape,xDtype,yDtype,wFormat,attrsMode,expectGroupNum,expectTail
+advanced_valid_tail_group,true,true,0,8,64:768,64:768,1,1:768:768,FLOAT16,FLOAT,ND,default,1,true
+advanced_valid_multi_group,true,true,0,32,256:512,256:128,2,2:512:128,FLOAT16,FLOAT,ND,default,2,false
+advanced_invalid_group_type,true,false,0,8,64:768,64:768,1,1:768:768,FLOAT16,FLOAT,ND,groupType0,0,false
+advanced_invalid_transpose_x,true,false,0,8,64:768,64:768,1,1:768:768,FLOAT16,FLOAT,ND,transposeXFalse,0,false
+advanced_invalid_transpose_weight,true,false,0,8,64:768,64:768,1,1:768:768,FLOAT16,FLOAT,ND,transposeWeightTrue,0,false
+advanced_invalid_missing_attrs,true,false,0,8,64:768,64:768,1,1:768:768,FLOAT16,FLOAT,ND,noAttrs,0,false
+advanced_invalid_weight_format,true,false,0,8,64:768,64:768,1,1:768:768,FLOAT16,FLOAT,FRACTAL_NZ,default,0,false
+advanced_invalid_x_dim,true,false,0,8,256,64:768,1,1:768:768,FLOAT16,FLOAT,ND,default,0,false
+advanced_invalid_weight_dim,true,false,0,8,64:768,64:768:1,1,1:768:768,FLOAT16,FLOAT,ND,default,0,false
+advanced_invalid_group_zero,true,false,0,8,64:768,64:768,0,1:768:768,FLOAT16,FLOAT,ND,default,0,false
+advanced_invalid_group_too_many,true,false,0,8,64:768,64:768,1025,1:768:768,FLOAT16,FLOAT,ND,default,0,false
+advanced_invalid_k_overflow,true,false,0,8,2147483648:128,2147483648:256,2,2:128:256,FLOAT16,FLOAT,ND,default,0,false

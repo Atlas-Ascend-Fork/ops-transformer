@@ -34,6 +34,7 @@ using namespace optiling;
 namespace optiling {
 extern void DisablePatternCache();
 extern void EnablePatternCache();
+
 } // namespace optiling
 
 // Standard compile info for Ascend 950
@@ -271,6 +272,7 @@ protected:
         ge::DataType biasDtype = StringToDataType(tc.biasDtype);
         ge::DataType pertokenScaleDtype = StringToDataType(tc.pertokenScaleDtype);
 
+        ge::Format wFormat = ge::FORMAT_FRACTAL_NZ;
         // Handle special cases from CSV
         if (tc.testName.find("NullScale") != string::npos) {
             scaleShape = {{}, {}};
@@ -293,7 +295,10 @@ protected:
         if (tc.testName.find("WrongXShape") != string::npos) {
             xShape = {{m, k, 1}, {m, k, 1}};
         }
-        if (tc.testName.find("WrongWShape") != string::npos) {
+        if (tc.testName.find("WrongWShapeNd") != string::npos) {
+            wShape = {{e, n}, {e, n}};
+            wFormat = ge::FORMAT_ND;
+        } else if (tc.testName.find("WrongWShape") != string::npos) {
             wShape = {{e, n}, {e, n}};
         }
         if (tc.testName.find("EMismatch") != string::npos) {
@@ -302,14 +307,65 @@ protected:
         if (tc.testName.find("KMismatch") != string::npos) {
             scaleShape = {{e, n, (k + 63) / 64 + 1, 2}, {e, n, (k + 63) / 64 + 1, 2}};
         }
+        // The CSV rows for BadRowIndexDim/Shape share base fields; the test name selects the injected row_index shape.
+        if (tc.testName.find("BadRowIndexDim") != string::npos) {
+            rowindexShape = {{m, 1}, {m, 1}};
+        }
+        if (tc.testName.find("BadRowIndexShape") != string::npos) {
+            rowindexShape = {{m + 1}, {m + 1}};
+        }
+        if (tc.testName.find("BadLogitDim") != string::npos) {
+            logitShape = {{m, 1}, {m, 1}};
+        }
+        if (tc.testName.find("BadLogitShape") != string::npos) {
+            logitShape = {{m + 1}, {m + 1}};
+        }
+        if (tc.testName.find("BadBiasDim") != string::npos) {
+            biasShape = {{e, n, 1}, {e, n, 1}};
+        }
+        if (tc.testName.find("BadBiasE") != string::npos) {
+            biasShape = {{e + 1, n}, {e + 1, n}};
+        }
+        if (tc.testName.find("BadBiasN") != string::npos) {
+            biasShape = {{e, n + 1}, {e, n + 1}};
+        }
+        if (tc.testName.find("BadScaleDim") != string::npos) {
+            scaleShape = {{e, n, (k + 63) / 64}, {e, n, (k + 63) / 64}};
+        }
+        if (tc.testName.find("BadScaleE") != string::npos) {
+            scaleShape = {{e + 1, n, (k + 63) / 64, 2}, {e + 1, n, (k + 63) / 64, 2}};
+        }
+        if (tc.testName.find("BadScaleN") != string::npos) {
+            scaleShape = {{e, n + 1, (k + 63) / 64, 2}, {e, n + 1, (k + 63) / 64, 2}};
+        }
+        if (tc.testName.find("BadScaleInner") != string::npos) {
+            scaleShape = {{e, n, (k + 63) / 64, 1}, {e, n, (k + 63) / 64, 1}};
+        }
+        if (tc.testName.find("BadPertokenDim") != string::npos) {
+            pertokenScaleShape = {{m, (k + 63) / 64}, {m, (k + 63) / 64}};
+        }
+        if (tc.testName.find("BadPertokenM") != string::npos) {
+            pertokenScaleShape = {{m + 1, (k + 63) / 64, 2}, {m + 1, (k + 63) / 64, 2}};
+        }
+        if (tc.testName.find("BadPertokenK") != string::npos) {
+            pertokenScaleShape = {{m, (k + 63) / 64 + 1, 2}, {m, (k + 63) / 64 + 1, 2}};
+        }
+        if (tc.testName.find("BadPertokenInner") != string::npos) {
+            pertokenScaleShape = {{m, (k + 63) / 64, 1}, {m, (k + 63) / 64, 1}};
+        }
+        if (tc.testName.find("XWKMiss") != string::npos) {
+            xShape = {{m, k + 1}, {m, k + 1}};
+        }
 
         // Build attributes - MUST be in correct index order:
         // 0:dtype, 1:shared_input_weight, 2:shared_input_offset, 3:transpose_x
         // 4:transpose_w, 5:output_bs, 6:group_list_type, 7:tuning_config
         vector<gert::TilingContextPara::OpAttr> attrs;
-        attrs.push_back({"dtype", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)});                // index 0
-        attrs.push_back({"shared_input_weight", Ops::Transformer::AnyValue::CreateFrom<float>(1.0)});  // index 1
-        attrs.push_back({"shared_input_offset", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)});  // index 2
+        attrs.push_back({"dtype", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)});               // index 0
+        attrs.push_back({"shared_input_weight", Ops::Transformer::AnyValue::CreateFrom<float>(1.0)}); // index 1
+        const int64_t shareOffset = tc.testName.find("BadShareOffsetNegative") != string::npos ? -1 : 0;
+        attrs.push_back(
+            {"shared_input_offset", Ops::Transformer::AnyValue::CreateFrom<int64_t>(shareOffset)});    // index 2
         attrs.push_back({"transpose_x", Ops::Transformer::AnyValue::CreateFrom<bool>(false)});         // index 3
         attrs.push_back({"transpose_w", Ops::Transformer::AnyValue::CreateFrom<bool>(tc.transposeW)}); // index 4
         // output_bs must be index 5
@@ -326,7 +382,7 @@ protected:
 
         gert::TilingContextPara tilingContextPara("GroupedMatmulFinalizeRouting",
                                                   {{xShape, xDtype, ge::FORMAT_ND},
-                                                   {wShape, wDtype, ge::FORMAT_FRACTAL_NZ},
+                                                   {wShape, wDtype, wFormat},
                                                    {scaleShape, scaleDtype, ge::FORMAT_ND},
                                                    {biasShape, biasDtype, ge::FORMAT_ND},
                                                    {pertokenScaleShape, pertokenScaleDtype, ge::FORMAT_ND},
@@ -489,7 +545,7 @@ TEST_F(GroupedMatmulFinalizeRoutingWeightQuantTiling, TestMXA8W4WeightNzEZeroWit
 TEST_F(GroupedMatmulFinalizeRoutingWeightQuantTiling, TestCsvFileLoaded)
 {
     auto& cases = GetCsvTestCases();
-    EXPECT_EQ(cases.size(), 32) << "Expected 32 test cases in CSV file";
+    EXPECT_GE(cases.size(), 32U) << "Expected at least 32 test cases in CSV file";
 
     cout << "Successfully loaded " << cases.size() << " test cases from CSV" << endl;
     for (const auto& pair : cases) {
@@ -551,4 +607,38 @@ TEST_F(GroupedMatmulFinalizeRoutingWeightQuantTiling, TestMXA8W4WeightNzInvalidA
                                               "Ascend950");
 
     ExecuteTestCase(tilingContextPara, ge::GRAPH_FAILED);
+}
+
+TEST_F(GroupedMatmulFinalizeRoutingWeightQuantTiling, TestAdditionalCsvCases)
+{
+    const char* names[] = {
+        "TestMXA8W4WeightNzNoSharedInput",
+        "TestMXA8W4WeightNzSmallSharedInput",
+        "TestMXA8W4WeightNzFullSharedInput",
+        "TestMXA8W4WeightNzKBelowMinAligned",
+        "TestMXA8W4WeightNzNBelowMinAligned",
+        "TestMXA8W4WeightNzWrongWShapeNd",
+        "TestMXA8W4WeightNzBadRowIndexDim",
+        "TestMXA8W4WeightNzBadRowIndexShape",
+        "TestMXA8W4WeightNzBadLogitDim",
+        "TestMXA8W4WeightNzBadLogitShape",
+        "TestMXA8W4WeightNzBadBiasDim",
+        "TestMXA8W4WeightNzBadBiasE",
+        "TestMXA8W4WeightNzBadBiasN",
+        "TestMXA8W4WeightNzBadScaleDim",
+        "TestMXA8W4WeightNzBadScaleE",
+        "TestMXA8W4WeightNzBadScaleN",
+        "TestMXA8W4WeightNzBadScaleInner",
+        "TestMXA8W4WeightNzBadPertokenDim",
+        "TestMXA8W4WeightNzBadPertokenM",
+        "TestMXA8W4WeightNzBadPertokenK",
+        "TestMXA8W4WeightNzBadPertokenInner",
+        "TestMXA8W4WeightNzXWKMiss",
+        "TestMXA8W4WeightNzBadOutputBsNegative",
+        "TestMXA8W4WeightNzBadShareOffsetNegative",
+    };
+    for (const char* name : names) {
+        SCOPED_TRACE(name);
+        ExecuteCsvTest(name);
+    }
 }

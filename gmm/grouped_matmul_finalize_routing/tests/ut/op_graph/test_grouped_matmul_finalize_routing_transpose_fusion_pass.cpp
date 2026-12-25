@@ -63,13 +63,15 @@ struct FusionCase {
     bool validScalePerm = true;
     bool validScaleShape = true;
     bool scaleBitcast = false;
+    std::string transposeOpKind = "D";
+    std::string shapeCase = "normal";
 };
 
 static FusionCase ParseCase(const std::vector<std::string>& fields)
 {
-    constexpr size_t kColumnCount = 20;
+    constexpr size_t kColumnCount = 22;
     if (fields.size() != kColumnCount) {
-        throw std::runtime_error("Expected 20 CSV columns, got " + std::to_string(fields.size()));
+        throw std::runtime_error("Expected 22 CSV columns, got " + std::to_string(fields.size()));
     }
     FusionCase param{};
     param.caseName = ops::ut::Trim(fields[0]);
@@ -116,6 +118,15 @@ static FusionCase ParseCase(const std::vector<std::string>& fields)
     param.validScalePerm = parseBool(fields[17]);
     param.validScaleShape = parseBool(fields[18]);
     param.scaleBitcast = parseBool(fields[19]);
+    param.transposeOpKind = ops::ut::Trim(fields[20]);
+    if (param.transposeOpKind != "D" && param.transposeOpKind != "T64" && param.transposeOpKind != "T32" &&
+        param.transposeOpKind != "TBAD") {
+        throw std::runtime_error("Unsupported transpose_op_kind: " + param.transposeOpKind);
+    }
+    param.shapeCase = ops::ut::Trim(fields[21]);
+    if (param.shapeCase != "normal" && param.shapeCase != "x_rank1") {
+        throw std::runtime_error("Unsupported shape_case: " + param.shapeCase);
+    }
     if (param.socVersion != "Ascend950" && param.socVersion != "Ascend350") {
         throw std::runtime_error("Unsupported CSV platform: " + param.socVersion);
     }
@@ -235,7 +246,7 @@ static void LinkUnaryNode(Graph* graph, ge::es::EsGraphBuilder& graphBuilder, Te
 }
 
 static void AddTranspose(Graph* graph, ge::es::EsGraphBuilder& graphBuilder, TensorWithDesc& input,
-                         const char* nodeName, bool validPerm = true)
+                         const char* nodeName, bool validPerm = true, const std::string& opKind = "D")
 {
     auto outputDims = input.desc.GetShape().GetDims();
     std::vector<int64_t> perm;
@@ -247,12 +258,54 @@ static void AddTranspose(Graph* graph, ge::es::EsGraphBuilder& graphBuilder, Ten
         perm = {0, 2, 1};
     }
     auto outputDesc = MakeTensorDesc(outputDims, input.desc.GetDataType());
-    auto transposeNode = BuildUnaryNode(graph, "TransposeD", nodeName, outputDesc);
-    if (!validPerm) {
-        perm = {0, 1, 2};
+    if (opKind == "D") {
+        auto transposeNode = BuildUnaryNode(graph, "TransposeD", nodeName, outputDesc);
+        if (!validPerm) {
+            perm = {0, 1, 2};
+        }
+        transposeNode.SetAttr("perm", perm);
+        LinkUnaryNode(graph, graphBuilder, input, transposeNode, outputDesc);
+        return;
     }
-    transposeNode.SetAttr("perm", perm);
+    auto transposeNode = ge::es::CompliantNodeBuilder(graph)
+                             .OpType("Transpose")
+                             .Name(nodeName)
+                             .IrDefInputs({{"x", ge::es::CompliantNodeBuilder::kEsIrInputRequired, ""},
+                                           {"perm", ge::es::CompliantNodeBuilder::kEsIrInputRequired, ""}})
+                             .IrDefOutputs({{"y", ge::es::CompliantNodeBuilder::kEsIrOutputRequired, ""}})
+                             .InstanceOutputDataType("y", outputDesc.GetDataType())
+                             .InstanceOutputShape("y", outputDims)
+                             .InstanceOutputFormat("y", FORMAT_ND)
+                             .Build();
+    DataType permDtype = opKind == "T32" ? DT_INT32 : (opKind == "TBAD" ? DT_FLOAT : DT_INT64);
+    auto permDesc = MakeTensorDesc({static_cast<int64_t>(perm.size())}, permDtype);
+    auto constNode = ge::es::CompliantNodeBuilder(graph)
+                         .OpType("Const")
+                         .Name((std::string(nodeName) + "_perm").c_str())
+                         .IrDefOutputs({{"y", ge::es::CompliantNodeBuilder::kEsIrOutputRequired, ""}})
+                         .Build();
+    constNode.UpdateOutputDesc(0, permDesc);
+    // ge::Tensor copies the buffer supplied to this constructor; the pass only
+    // accepts INT32/INT64 Const perm and rejects the FLOAT TBAD control case.
+    if (opKind == "T32") {
+        std::vector<int32_t> perm32(perm.begin(), perm.end());
+        Tensor permTensor(permDesc, reinterpret_cast<const uint8_t*>(perm32.data()), perm32.size() * sizeof(int32_t));
+        constNode.SetAttr("value", permTensor);
+    } else if (opKind == "TBAD") {
+        std::vector<float> permFloat(perm.size(), 0.0F);
+        if (!permFloat.empty()) {
+            permFloat[0] = 1.0F;
+        }
+        Tensor permTensor(permDesc, reinterpret_cast<const uint8_t*>(permFloat.data()),
+                          permFloat.size() * sizeof(float));
+        constNode.SetAttr("value", permTensor);
+    } else {
+        Tensor permTensor(permDesc, reinterpret_cast<const uint8_t*>(perm.data()), perm.size() * sizeof(int64_t));
+        constNode.SetAttr("value", permTensor);
+    }
     LinkUnaryNode(graph, graphBuilder, input, transposeNode, outputDesc);
+    ge::es::AddEdgeAndUpdatePeerDesc(*graph, constNode, 0, transposeNode, 1);
+    transposeNode.UpdateInputDesc(1, permDesc);
 }
 
 static void AddReshape(Graph* graph, ge::es::EsGraphBuilder& graphBuilder, TensorWithDesc& input, const char* nodeName,
@@ -363,7 +416,8 @@ static GraphPtr BuildGraph(const FusionCase& param)
     auto graphBuilder = ge::es::EsGraphBuilder(param.caseName.c_str());
     auto* graph = graphBuilder.GetCGraphBuilder()->GetGraph();
 
-    auto xDesc = MakeTensorDesc({4, 64}, param.xDtype);
+    auto xDesc =
+        param.shapeCase == "x_rank1" ? MakeTensorDesc({4}, param.xDtype) : MakeTensorDesc({4, 64}, param.xDtype);
     const auto weightShape = param.specialFp4StaticChain ?
                                  std::vector<int64_t>{1, 7168, 1024} :
                                  (param.useWeightReshape && param.validWeightPattern && !param.nonUnitWeightReshape ?
@@ -395,7 +449,8 @@ static GraphPtr BuildGraph(const FusionCase& param)
     } else if (param.useWeightReshape) {
         AddReshape(graph, graphBuilder, weightInput, "reshape_weight", param.validWeightPattern);
     } else {
-        AddTranspose(graph, graphBuilder, weightInput, "transpose_weight", param.validWeightPattern);
+        AddTranspose(graph, graphBuilder, weightInput, "transpose_weight", param.validWeightPattern,
+                     param.transposeOpKind);
     }
     if (param.hasBitcast) {
         AddBitcast(graph, graphBuilder, weightInput, "bitcast_weight");
@@ -403,7 +458,7 @@ static GraphPtr BuildGraph(const FusionCase& param)
     if (param.scaleTwoReshapes) {
         AddScaleReshapeChain(graph, graphBuilder, weightScaleInput, param.validScalePerm, param.validScaleShape);
     } else if (param.hasMxWeightScaleTranspose) {
-        AddTranspose(graph, graphBuilder, weightScaleInput, "transpose_weight_scale");
+        AddTranspose(graph, graphBuilder, weightScaleInput, "transpose_weight_scale", true, param.transposeOpKind);
     }
     if (param.scaleBitcast) {
         auto desc = weightScaleInput.desc;
@@ -439,6 +494,11 @@ static int CountNodes(const GraphPtr& graph, const char* nodeType)
     return count;
 }
 
+static int CountTransposeNodes(const GraphPtr& graph)
+{
+    return CountNodes(graph, "TransposeD") + CountNodes(graph, "Transpose");
+}
+
 static GNode FindGmmNode(const GraphPtr& graph)
 {
     for (auto node : graph->GetAllNodes()) {
@@ -465,7 +525,7 @@ TEST_P(GroupedMatmulFinalizeRoutingTransposeFusionPassTest, RunFusionPass)
     ClearPlatformSupport();
 
     EXPECT_EQ(status, param.expectedStatus);
-    EXPECT_EQ(CountNodes(graph, "TransposeD"), param.expectedTransposeCount);
+    EXPECT_EQ(CountTransposeNodes(graph), param.expectedTransposeCount);
     EXPECT_EQ(CountNodes(graph, "Reshape"), param.expectedReshapeCount);
     EXPECT_EQ(CountNodes(graph, "Bitcast"), param.expectedBitcastCount);
 
@@ -493,6 +553,20 @@ TEST_P(GroupedMatmulFinalizeRoutingTransposeFusionPassTest, RunFusionPass)
 std::string TestName(const testing::TestParamInfo<FusionCase>& info)
 {
     return ops::ut::MakeSafeParamName(info.param.caseName);
+}
+
+TEST(GroupedMatmulFinalizeRoutingTransposeFusionPassExtra, NullAndEmptyGraph)
+{
+    CustomPassContext passContext;
+    TestGroupedMatmulFinalizeRoutingTransposeFusionPass pass;
+    GraphPtr nullGraph;
+    EXPECT_EQ(pass.RunForTest(nullGraph, passContext), GRAPH_NOT_CHANGED);
+
+    ge::es::EsGraphBuilder builder("emptyGraph");
+    auto input = builder.CreateInput(0, "x", DT_FLOAT, FORMAT_ND, {4, 4});
+    GraphPtr emptyGraph = builder.BuildAndReset({input});
+    ASSERT_NE(emptyGraph, nullptr);
+    EXPECT_EQ(pass.RunForTest(emptyGraph, passContext), GRAPH_NOT_CHANGED);
 }
 
 INSTANTIATE_TEST_CASE_P(GroupedMatmulFinalizeRoutingTransposeFusionPass,

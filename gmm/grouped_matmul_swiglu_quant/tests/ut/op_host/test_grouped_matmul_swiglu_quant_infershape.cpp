@@ -17,6 +17,8 @@
 #include <iostream>
 #include "infer_shape_context_faker.h"
 #include "infer_shape_case_executor.h"
+#include "base/registry/op_impl_space_registry_v2.h"
+#include "infer_datatype_context_faker.h"
 
 class GroupedMatmulSwigluQuantInferShape_TEST : public testing::Test {
 protected:
@@ -95,4 +97,30 @@ TEST_F(GroupedMatmulSwigluQuantInferShape_TEST, grouped_matmul_swiglu_quant_infe
          {"dequant_mod", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)}});
     std::vector<std::vector<int64_t>> expectOutputShape = {{1024, 2048}, {1024}};
     ExecuteTestCase(infershapeContextPara, ge::GRAPH_SUCCESS, expectOutputShape);
+}
+
+TEST_F(GroupedMatmulSwigluQuantInferShape_TEST, infer_datatype_sets_int8_and_float)
+{
+    auto reg = gert::DefaultOpImplSpaceRegistryV2::GetInstance().GetSpaceRegistry();
+    ASSERT_NE(reg, nullptr);
+    auto impl = reg->GetOpImpl("GroupedMatmulSwigluQuant");
+    ASSERT_NE(impl, nullptr);
+    ASSERT_NE(impl->infer_datatype, nullptr);
+    ge::DataType dtypes[6] = {ge::DT_INT8, ge::DT_INT8, ge::DT_FLOAT, ge::DT_FLOAT, ge::DT_FLOAT, ge::DT_INT64};
+    std::vector<void*> inputDtypes;
+    for (auto& dtype : dtypes) {
+        inputDtypes.push_back(&dtype);
+    }
+    auto holder = gert::InferDataTypeContextFaker()
+                      .SetOpType("GroupedMatmulSwigluQuant")
+                      .NodeIoNum(6, 2)
+                      .NodeOutputTd(0, ge::FORMAT_ND, ge::FORMAT_ND)
+                      .NodeOutputTd(1, ge::FORMAT_ND, ge::FORMAT_ND)
+                      .InputDataTypes(inputDtypes)
+                      .Build();
+    auto* context = holder.GetContext<gert::InferDataTypeContext>();
+    ASSERT_NE(context, nullptr);
+    EXPECT_EQ(impl->infer_datatype(context), ge::GRAPH_SUCCESS);
+    EXPECT_EQ(context->GetOutputDataType(0), ge::DT_INT8);
+    EXPECT_EQ(context->GetOutputDataType(1), ge::DT_FLOAT);
 }

@@ -170,6 +170,9 @@ struct GroupedMatmulSwigluQuantV2InfershapeCase {
 
     void Run() const
     {
+        if (loadError) {
+            FAIL() << loadErrorMsg;
+        }
         if (ShouldRunInferShape()) {
             RunInferShape();
         }
@@ -224,6 +227,8 @@ struct GroupedMatmulSwigluQuantV2InfershapeCase {
     int64_t quantDtype = 0;
     bool transposeWeight = false;
     int64_t groupListType = 0;
+    bool loadError = false;
+    string loadErrorMsg;
 };
 
 vector<GroupedMatmulSwigluQuantV2InfershapeCase> LoadCases(const string& socVersion)
@@ -233,7 +238,12 @@ vector<GroupedMatmulSwigluQuantV2InfershapeCase> LoadCases(const string& socVers
                                              "gmm/grouped_matmul_swiglu_quant_v2/tests/ut/op_host", __FILE__);
     ifstream csvData(csvPath, ios::in);
     if (!csvData.is_open()) {
-        cout << "cannot open case file " << csvPath << endl;
+        GroupedMatmulSwigluQuantV2InfershapeCase tc;
+        tc.caseName = "csv_load_error";
+        tc.prefix = "csv_load_error";
+        tc.loadError = true;
+        tc.loadErrorMsg = "Failed to open CSV: " + csvPath;
+        cases.push_back(tc);
         return cases;
     }
 
@@ -246,11 +256,20 @@ vector<GroupedMatmulSwigluQuantV2InfershapeCase> LoadCases(const string& socVers
         }
         vector<string> items;
         SplitStr2Vec(line, ",", items);
-        if (items.empty() || items[0] == "socVersion" || items.size() < 42U) {
+        if (items.empty() || items[0] == "socVersion") {
             continue;
         }
-
         const string caseName = items.size() > 1U ? Trim(items[1]) : "";
+        if (items.size() != 42U) {
+            GroupedMatmulSwigluQuantV2InfershapeCase tc;
+            tc.caseName = caseName;
+            tc.prefix = "csv_parse_error_line_" + to_string(lineNo);
+            tc.loadError = true;
+            tc.loadErrorMsg =
+                "Invalid CSV line " + to_string(lineNo) + ": expected 42 columns, got " + to_string(items.size());
+            cases.push_back(tc);
+            continue;
+        }
         try {
             size_t idx = 0;
             GroupedMatmulSwigluQuantV2InfershapeCase tc;
@@ -308,8 +327,21 @@ vector<GroupedMatmulSwigluQuantV2InfershapeCase> LoadCases(const string& socVers
             tc.groupListType = stoll(Trim(items[idx++]));
             cases.push_back(tc);
         } catch (const std::exception& error) {
-            ADD_FAILURE() << ops::ut::BuildCsvParseErrorMessage(csvPath, lineNo, caseName, error);
+            GroupedMatmulSwigluQuantV2InfershapeCase tc;
+            tc.caseName = caseName;
+            tc.prefix = "csv_parse_error_line_" + to_string(lineNo);
+            tc.loadError = true;
+            tc.loadErrorMsg = ops::ut::BuildCsvParseErrorMessage(csvPath, lineNo, caseName, error);
+            cases.push_back(tc);
         }
+    }
+    if (cases.empty()) {
+        GroupedMatmulSwigluQuantV2InfershapeCase tc;
+        tc.caseName = "csv_empty_error";
+        tc.prefix = "csv_empty_error";
+        tc.loadError = true;
+        tc.loadErrorMsg = "No test cases in CSV: " + csvPath;
+        cases.push_back(tc);
     }
     return cases;
 }
@@ -327,6 +359,8 @@ const vector<GroupedMatmulSwigluQuantV2InfershapeCase>& GetSwigluQuantV2Infersha
         vector<GroupedMatmulSwigluQuantV2InfershapeCase> merged = LoadCases("Ascend950");
         vector<GroupedMatmulSwigluQuantV2InfershapeCase> ascend910b = LoadCases("Ascend910B");
         merged.insert(merged.end(), ascend910b.begin(), ascend910b.end());
+        vector<GroupedMatmulSwigluQuantV2InfershapeCase> ascend960dt = LoadCases("Ascend960DT");
+        merged.insert(merged.end(), ascend960dt.begin(), ascend960dt.end());
         return merged;
     }();
     return cases;

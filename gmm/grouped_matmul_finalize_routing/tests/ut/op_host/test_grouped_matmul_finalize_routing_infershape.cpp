@@ -296,4 +296,63 @@ TEST_F(TestInferdtype, W4A8WithOffset)
     EXPECT_EQ(RunInferDtype(d, false), ge::GRAPH_SUCCESS);
 }
 
+TEST_F(TestInferdtype, W4A8BadGroupListDtype)
+{
+    ge::DataType d[] = {ge::DT_INT8,  ge::DT_INT4,      ge::DT_INT64, ge::DT_FLOAT, ge::DT_UNDEFINED,
+                        ge::DT_INT32, ge::DT_UNDEFINED, ge::DT_FLOAT, ge::DT_INT64};
+    EXPECT_EQ(RunInferDtype(d, false), ge::GRAPH_FAILED);
+}
+
+TEST_F(TestInferdtype, W4A8BadRowIndexDtype)
+{
+    ge::DataType d[] = {ge::DT_INT8,  ge::DT_INT4,      ge::DT_INT64, ge::DT_FLOAT, ge::DT_UNDEFINED,
+                        ge::DT_INT64, ge::DT_UNDEFINED, ge::DT_FLOAT, ge::DT_INT32};
+    EXPECT_EQ(RunInferDtype(d, false), ge::GRAPH_FAILED);
+}
+
+TEST_F(TestInferdtype, W4A8BadLogitDtype)
+{
+    ge::DataType d[] = {ge::DT_INT8,  ge::DT_INT4,      ge::DT_INT64, ge::DT_FLOAT, ge::DT_UNDEFINED,
+                        ge::DT_INT64, ge::DT_UNDEFINED, ge::DT_BF16,  ge::DT_INT64};
+    EXPECT_EQ(RunInferDtype(d, false), ge::GRAPH_FAILED);
+}
+
+TEST_F(TestInferdtype, MxBadScaleDtype)
+{
+    ge::DataType d[] = {ge::DT_FLOAT4_E2M1, ge::DT_FLOAT4_E2M1, ge::DT_FLOAT, ge::DT_UNDEFINED, ge::DT_FLOAT8_E8M0,
+                        ge::DT_INT64,       ge::DT_UNDEFINED,   ge::DT_FLOAT, ge::DT_INT64};
+    EXPECT_EQ(RunInferDtype(d, false), ge::GRAPH_FAILED);
+}
+
+TEST_F(TestInferdtype, MxBadGroupListDtype)
+{
+    ge::DataType d[] = {ge::DT_FLOAT8_E4M3FN, ge::DT_FLOAT8_E4M3FN, ge::DT_FLOAT8_E8M0,
+                        ge::DT_UNDEFINED,     ge::DT_FLOAT8_E8M0,   ge::DT_INT32,
+                        ge::DT_UNDEFINED,     ge::DT_FLOAT,         ge::DT_INT64};
+    EXPECT_EQ(RunInferDtype(d, false), ge::GRAPH_FAILED);
+}
+
+TEST_F(TestInferdtype, MxBadRowIndexDtype)
+{
+    ge::DataType d[] = {ge::DT_FLOAT8_E4M3FN, ge::DT_FLOAT8_E4M3FN, ge::DT_FLOAT8_E8M0,
+                        ge::DT_UNDEFINED,     ge::DT_FLOAT8_E8M0,   ge::DT_INT64,
+                        ge::DT_UNDEFINED,     ge::DT_FLOAT,         ge::DT_INT32};
+    EXPECT_EQ(RunInferDtype(d, false), ge::GRAPH_FAILED);
+}
+
+TEST_F(TestInferdtype, MxBadLogitDtype)
+{
+    ge::DataType d[] = {ge::DT_FLOAT8_E4M3FN, ge::DT_FLOAT8_E4M3FN, ge::DT_FLOAT8_E8M0,
+                        ge::DT_UNDEFINED,     ge::DT_FLOAT8_E8M0,   ge::DT_INT64,
+                        ge::DT_UNDEFINED,     ge::DT_BF16,          ge::DT_INT64};
+    EXPECT_EQ(RunInferDtype(d, false), ge::GRAPH_FAILED);
+}
+
+TEST_F(TestInferdtype, MxBadPertokenDtype)
+{
+    ge::DataType d[] = {ge::DT_FLOAT8_E4M3FN, ge::DT_FLOAT8_E4M3FN, ge::DT_FLOAT8_E8M0, ge::DT_UNDEFINED, ge::DT_FLOAT,
+                        ge::DT_INT64,         ge::DT_UNDEFINED,     ge::DT_FLOAT,       ge::DT_INT64};
+    EXPECT_EQ(RunInferDtype(d, false), ge::GRAPH_FAILED);
+}
+
 } // namespace GroupedMatmulFinalizeRoutingInfershapeUT

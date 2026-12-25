@@ -1,0 +1,9 @@
+caseName,enable,expectSuccess,expectTilingKey,xShape,weightShape,weightStorageShape,weightDtype,weightFormat,weightScaleShape,weightScaleDtype,xScaleShape,groupListShape,yShape,yScaleShape
+nz_weight_pergroup_scale,true,true,-1,16:256,4:256:512,4:16:16:16:32,INT8,FRACTAL_NZ,4:2:512,FLOAT,16,4,16:256,16
+split_workspace,true,true,1,100000:256,4:256:256,NONE,INT8,ND,4:256,FLOAT,100000,4,100000:128,100000
+a8w4_large_n,true,true,-1,16:256,4:256:20000,NONE,INT4,ND,4:20000,FLOAT,16,4,16:10000,16
+large_n_non_a8w4,true,true,-1,16:256,4:256:10340,NONE,INT8,ND,4:10340,FLOAT,16,4,16:5170,16
+a8w4_n32_row_loop,true,true,-1,16:256,4:256:32,NONE,INT4,ND,4:32,FLOAT,16,4,16:16,16
+non_a8w4_curub_adjust,true,true,-1,16:256,4:256:40,NONE,INT8,ND,4:40,FLOAT,16,4,16:20,16
+non_a8w4_mlimit_zero,true,false,-1,16:256,4:256:8388610,NONE,INT8,ND,4:8388610,FLOAT,16,4,16:4194305,16
+a8w4_mlimit_zero,true,false,-1,16:33554432,4:33554432:32,NONE,INT4,ND,4:32,FLOAT,16,4,16:16,16

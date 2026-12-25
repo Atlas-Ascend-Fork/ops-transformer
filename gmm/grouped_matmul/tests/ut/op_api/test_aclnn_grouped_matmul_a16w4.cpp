@@ -17,6 +17,7 @@
 #include "../../../op_api/grouped_matmul_weight_quant_950_checker.h"
 #include "../../../op_api/aclnn_grouped_matmul_v4.h"
 #include "../../../op_api/aclnn_grouped_matmul_v5.h"
+#include "gmm_api_version_test_utils.h"
 #include "gmm_csv_acl_parse_utils.h"
 #include "op_api_csv_case_loader.h"
 #include "opdev/platform.h"
@@ -47,15 +48,6 @@ TensorListPtr MakeTensorList(const csv_map& values, const std::string& name)
             .ToAclType();
     EXPECT_NE(tensors.get(), nullptr);
     return tensors;
-}
-
-gmm::GMMApiVersion ParseApiVersion(const std::string& api)
-{
-    static const std::map<std::string, gmm::GMMApiVersion> apiVersions = {{"V2", gmm::GMMApiVersion::V2},
-                                                                          {"V3", gmm::GMMApiVersion::V3},
-                                                                          {"V4", gmm::GMMApiVersion::V4},
-                                                                          {"V5", gmm::GMMApiVersion::V5}};
-    return apiVersions.at(api);
 }
 
 struct A16W4OpApiCase {
@@ -99,7 +91,7 @@ struct A16W4OpApiCase {
         // Match the public API's stride-based transpose detection.
         params.transposeWeight = gmm::IsTransposeLastTwoDims((*weight)[0]);
         params.transposeX = ops::ut::ParseBool(ReadMap(values, "transposeX"));
-        params.apiVersion = ParseApiVersion(ReadMap(values, "api"));
+        params.apiVersion = gmm_test::ParseApiVersion(ReadMap(values, "api"));
         params.groupType = std::stoll(ReadMap(values, "groupType"));
         params.splitItem = std::stoll(ReadMap(values, "splitItem"));
         params.groupListType = std::stoll(ReadMap(values, "groupListType"));
@@ -114,14 +106,19 @@ struct A16W4OpApiCase {
 
 std::vector<A16W4OpApiCase> LoadCases(const std::string& csvPath)
 {
-    auto cases = GetCasesFromCsv<A16W4OpApiCase>(csvPath);
-    EXPECT_FALSE(cases.empty()) << "No valid cases parsed from CSV: " << csvPath;
-    return cases;
+    return GetCasesFromCsv<A16W4OpApiCase>(csvPath);
 }
 
 std::string MakeCaseName(const testing::TestParamInfo<A16W4OpApiCase>& info)
 {
     return ops::ut::MakeSafeParamName(info.param.caseName);
+}
+
+TEST(GroupedMatmulA16W4CsvLoad, CsvHasCases)
+{
+    const auto cases = LoadCases(
+        ops::ut::ResolveCsvPath("test_aclnn_grouped_matmul_a16w4.csv", "gmm/grouped_matmul/tests/ut/op_api", __FILE__));
+    EXPECT_FALSE(cases.empty());
 }
 
 class GroupedMatmulA16W4OpApiTest : public testing::TestWithParam<A16W4OpApiCase> {
@@ -131,7 +128,15 @@ protected:
         previousSoc_ = op::GetCurrentPlatformInfo().GetSocVersion();
         previousArch_ = op::GetCurrentPlatformInfo().GetCurNpuArch();
         const auto& values = GetParam().values;
-        const auto expectedArch = ReadMap(values, "socVersion") == "DAV_9202" ? NpuArch::DAV_9202 : NpuArch::DAV_9201;
+        const auto socToken = ReadMap(values, "socVersion");
+        static const std::map<std::string, NpuArch> archMap = {
+            {"DAV_9201", NpuArch::DAV_9201}, {"DAV_9202", NpuArch::DAV_9202}, {"DAV_3510", NpuArch::DAV_3510}};
+        auto archIt = archMap.find(socToken);
+        if (archIt == archMap.end()) {
+            ADD_FAILURE() << "Unsupported socVersion in CSV: " << socToken;
+            archIt = archMap.find("DAV_9201");
+        }
+        const auto expectedArch = archIt->second;
         op::SetPlatformSocVersion(expectedArch == NpuArch::DAV_9202 ? op::SocVersion::ASCEND960DT :
                                                                       GetCaseSocVersion(values, "socVersion"));
         if (expectedArch == NpuArch::DAV_9202) {

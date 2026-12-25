@@ -18,6 +18,8 @@
 
 #include "infer_shape_case_executor.h"
 #include "gmm_csv_ge_parse_utils.h"
+#include "base/registry/op_impl_space_registry_v2.h"
+#include "infer_datatype_context_faker.h"
 
 using namespace std;
 
@@ -50,6 +52,8 @@ struct QGmmInplaceAddInfershapeCase {
     string scale1Dtype;
     int64_t groupListType = 0;
     int64_t groupSize = 0;
+    bool loadError = false;
+    string loadErrorMsg;
 
     gert::InfershapeContextPara BuildContext() const
     {
@@ -85,6 +89,9 @@ struct QGmmInplaceAddInfershapeCase {
 
     void Run() const
     {
+        if (loadError) {
+            FAIL() << loadErrorMsg;
+        }
         if (!enable) {
             GTEST_SKIP() << "Skip disabled case: " << caseName;
         }
@@ -101,7 +108,12 @@ vector<QGmmInplaceAddInfershapeCase> LoadCases(const string& socVersion)
                                              "gmm/quant_grouped_matmul_inplace_add/tests/ut/op_host", __FILE__);
     ifstream csvData(csvPath, ios::in);
     if (!csvData.is_open()) {
-        cout << "cannot open case file " << csvPath << ", maybe not exist" << endl;
+        QGmmInplaceAddInfershapeCase tc;
+        tc.caseName = "csv_load_error";
+        tc.prefix = "csv_load_error";
+        tc.loadError = true;
+        tc.loadErrorMsg = "Failed to open CSV: " + csvPath;
+        cases.push_back(tc);
         return cases;
     }
 
@@ -114,11 +126,20 @@ vector<QGmmInplaceAddInfershapeCase> LoadCases(const string& socVersion)
         }
         vector<string> items;
         SplitStr2Vec(line, ",", items);
-        if (items.empty() || items[0] == "socVersion" || items.size() < kCsvColumnCount) {
+        if (items.empty() || items[0] == "socVersion") {
             continue;
         }
-
         const string caseName = items.size() > 1U ? Trim(items[1]) : "";
+        if (items.size() != kCsvColumnCount) {
+            QGmmInplaceAddInfershapeCase tc;
+            tc.caseName = caseName;
+            tc.prefix = "csv_parse_error_line_" + to_string(lineNo);
+            tc.loadError = true;
+            tc.loadErrorMsg = "Invalid CSV line " + to_string(lineNo) + ": expected " + to_string(kCsvColumnCount) +
+                              " columns, got " + to_string(items.size());
+            cases.push_back(tc);
+            continue;
+        }
         try {
             size_t idx = 0;
             QGmmInplaceAddInfershapeCase tc;
@@ -150,10 +171,22 @@ vector<QGmmInplaceAddInfershapeCase> LoadCases(const string& socVersion)
             tc.groupSize = stoll(Trim(items[idx++]));
             cases.push_back(tc);
         } catch (const std::exception& error) {
-            ADD_FAILURE() << ops::ut::BuildCsvParseErrorMessage(csvPath, lineNo, caseName, error);
+            QGmmInplaceAddInfershapeCase tc;
+            tc.caseName = caseName;
+            tc.prefix = "csv_parse_error_line_" + to_string(lineNo);
+            tc.loadError = true;
+            tc.loadErrorMsg = ops::ut::BuildCsvParseErrorMessage(csvPath, lineNo, caseName, error);
+            cases.push_back(tc);
         }
     }
-    EXPECT_FALSE(cases.empty()) << "No valid cases parsed from CSV: " << csvPath;
+    if (cases.empty()) {
+        QGmmInplaceAddInfershapeCase tc;
+        tc.caseName = "csv_empty_error";
+        tc.prefix = "csv_empty_error";
+        tc.loadError = true;
+        tc.loadErrorMsg = "No valid cases parsed from CSV: " + csvPath;
+        cases.push_back(tc);
+    }
     return cases;
 }
 
@@ -183,3 +216,28 @@ INSTANTIATE_TEST_SUITE_P(QUANT_GROUPED_MATMUL_INPLACE_ADD_INFERSHAPE_CSV, TestQu
                          testing::ValuesIn(GetAscend950Params()), MakeParamName);
 
 } // namespace QuantGroupedMatmulInplaceAddInfershapeUT
+
+TEST(QuantGroupedMatmulInplaceAddInferDataType, SetsFloatOutput)
+{
+    auto reg = gert::DefaultOpImplSpaceRegistryV2::GetInstance().GetSpaceRegistry();
+    ASSERT_NE(reg, nullptr);
+    auto impl = reg->GetOpImpl("QuantGroupedMatmulInplaceAdd");
+    ASSERT_NE(impl, nullptr);
+    ASSERT_NE(impl->infer_datatype, nullptr);
+    ge::DataType dtypes[6] = {ge::DT_FLOAT8_E5M2, ge::DT_FLOAT8_E5M2, ge::DT_FLOAT8_E8M0,
+                              ge::DT_INT64,       ge::DT_FLOAT,       ge::DT_FLOAT8_E8M0};
+    std::vector<void*> inputDtypes;
+    for (auto& dtype : dtypes) {
+        inputDtypes.push_back(&dtype);
+    }
+    auto holder = gert::InferDataTypeContextFaker()
+                      .SetOpType("QuantGroupedMatmulInplaceAdd")
+                      .NodeIoNum(6, 1)
+                      .NodeOutputTd(0, ge::FORMAT_ND, ge::FORMAT_ND)
+                      .InputDataTypes(inputDtypes)
+                      .Build();
+    auto* context = holder.GetContext<gert::InferDataTypeContext>();
+    ASSERT_NE(context, nullptr);
+    EXPECT_EQ(impl->infer_datatype(context), ge::GRAPH_SUCCESS);
+    EXPECT_EQ(context->GetOutputDataType(0), ge::DT_FLOAT);
+}

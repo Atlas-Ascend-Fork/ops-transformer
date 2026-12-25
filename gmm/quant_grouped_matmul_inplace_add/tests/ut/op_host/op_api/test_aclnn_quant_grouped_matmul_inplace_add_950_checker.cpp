@@ -212,6 +212,14 @@ TEST(aclnn_qgmm_inplace_add_950_checker, invalid_per_token_shape_dim2_fail)
     EXPECT_NE(RunChecker(pack.params), ACLNN_SUCCESS);
 }
 
+TEST(aclnn_qgmm_inplace_add_950_checker, invalid_per_token_shape_dim3_fail)
+{
+    auto pack = BuildBasePack();
+    pack.perTokenScale.reset(DescToAclContainer(TensorDesc({4, 1, 1}, ACL_FLOAT, ACL_FORMAT_ND)));
+    pack.params.perTokenScaleOptional = pack.perTokenScale.get();
+    EXPECT_NE(RunChecker(pack.params), ACLNN_SUCCESS);
+}
+
 TEST(aclnn_qgmm_inplace_add_950_checker, unsupported_dtype_pair_fail)
 {
     auto pack = BuildBasePack();

@@ -56,8 +56,10 @@ struct AswCaseConfig {
     NpuArch npuArch = NpuArch::DAV_9201;
 
     // Optional overrides to test invalid shapes
+    std::vector<int64_t> overrideXShape;
     std::vector<int64_t> overrideWOrigin;
     std::vector<int64_t> overrideWStorage;
+    std::vector<int64_t> overrideGroupListShape;
     std::vector<int64_t> overrideScaleShape;
     std::vector<int64_t> overridePertokenScaleShape;
     std::vector<int64_t> overrideBiasShape;
@@ -125,11 +127,19 @@ gert::TilingContextPara BuildAswPara(const AswCaseConfig& cfg,
     const std::vector<int64_t> yShape =
         !cfg.overrideYShape.empty() ? cfg.overrideYShape : std::vector<int64_t>{cfg.outputBs, cfg.n};
 
+    const std::vector<int64_t> xShape =
+        !cfg.overrideXShape.empty() ? cfg.overrideXShape : std::vector<int64_t>{cfg.m, cfg.k};
+    const std::vector<int64_t> groupListShape =
+        !cfg.overrideGroupListShape.empty() ? cfg.overrideGroupListShape : std::vector<int64_t>{cfg.e};
     std::vector<Desc> inputs = {
-        mkNd({cfg.m, cfg.k}, cfg.xDtype),        mk(wOri, wSto, cfg.wDtype, cfg.wFormat),
-        mkNd(scaleShape, cfg.scaleDtype),        mkNd(biasShape, cfg.biasDtype),
-        mkNd(ptsShape, cfg.pertokenScaleDtype),  mkNd({cfg.e}, cfg.groupListDtype),
-        mkNd(sharedShape, cfg.sharedInputDtype), mkNd(logitShape, cfg.logitDtype),
+        mkNd(xShape, cfg.xDtype),
+        mk(wOri, wSto, cfg.wDtype, cfg.wFormat),
+        mkNd(scaleShape, cfg.scaleDtype),
+        mkNd(biasShape, cfg.biasDtype),
+        mkNd(ptsShape, cfg.pertokenScaleDtype),
+        mkNd(groupListShape, cfg.groupListDtype),
+        mkNd(sharedShape, cfg.sharedInputDtype),
+        mkNd(logitShape, cfg.logitDtype),
         mkNd(rowIdxShape, cfg.rowIndexDtype),
     };
     std::vector<Desc> outputs = {mkNd(yShape, cfg.yDtype)};
@@ -388,6 +398,43 @@ TEST(GMMFRWeightQuantAswTilingUT, InvalidShapesSharedInputAndCoreNumCases)
         AswCaseConfig cfg;
         cfg.hasSharedInput = true;
         cfg.overrideSharedInputShape = {16, 64}; // N mismatch
+        ExpectAswTiling(cfg, false);
+    }
+    // Invalid x/weight/group_list dims and group count limit
+    {
+        AswCaseConfig cfg;
+        cfg.overrideXShape = {64};
+        ExpectAswTiling(cfg, false);
+    }
+    {
+        AswCaseConfig cfg;
+        cfg.overrideWOrigin = {2, 128};
+        ExpectAswTiling(cfg, false);
+    }
+    {
+        AswCaseConfig cfg;
+        cfg.overrideGroupListShape = {2, 1};
+        ExpectAswTiling(cfg, false);
+    }
+    {
+        AswCaseConfig cfg;
+        cfg.e = 1025;
+        ExpectAswTiling(cfg, false);
+    }
+    // row_index rank mismatch, negative output_bs
+    {
+        AswCaseConfig cfg;
+        cfg.overrideRowIndexShape = {64, 1};
+        ExpectAswTiling(cfg, false);
+    }
+    {
+        AswCaseConfig cfg;
+        cfg.overrideLogitShape = {64, 1};
+        ExpectAswTiling(cfg, false);
+    }
+    {
+        AswCaseConfig cfg;
+        cfg.outputBs = -1;
         ExpectAswTiling(cfg, false);
     }
     // Invalid core num (0 or wrong aic:aiv ratio)

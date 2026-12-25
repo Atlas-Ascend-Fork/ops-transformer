@@ -45,13 +45,16 @@ struct FusionCase {
     ge::Status expectedStatus = ge::GRAPH_NOT_CHANGED;
     int expectedTransposeCount = 0;
     int expectedReshapeCount = 0;
+    ge::DataType xDtype = ge::DT_HIFLOAT8;
+    std::string opKind = "D";
+    bool bitcast = false;
 };
 
 FusionCase ParseCase(const std::vector<std::string>& fields)
 {
-    constexpr size_t kColumnCount = 8;
+    constexpr size_t kColumnCount = 11;
     if (fields.size() != kColumnCount) {
-        throw std::runtime_error("Expected 8 CSV columns, got " + std::to_string(fields.size()));
+        throw std::runtime_error("Expected 11 CSV columns, got " + std::to_string(fields.size()));
     }
     FusionCase param;
     param.caseName = ops::ut::Trim(fields[0]);
@@ -77,6 +80,19 @@ FusionCase ParseCase(const std::vector<std::string>& fields)
     }
     param.expectedTransposeCount = std::stoi(fields[6]);
     param.expectedReshapeCount = std::stoi(fields[7]);
+    const auto xDtypeToken = ops::ut::Trim(fields[8]);
+    if (xDtypeToken == "HIFLOAT8") {
+        param.xDtype = ge::DT_HIFLOAT8;
+    } else if (xDtypeToken == "FLOAT16") {
+        param.xDtype = ge::DT_FLOAT16;
+    } else {
+        throw std::runtime_error("Unsupported x_dtype: " + xDtypeToken);
+    }
+    param.opKind = ops::ut::Trim(fields[9]);
+    if (param.opKind != "D" && param.opKind != "T64" && param.opKind != "T32") {
+        throw std::runtime_error("Unsupported op_kind: " + param.opKind);
+    }
+    param.bitcast = parseBool(fields[10]);
     return param;
 }
 
@@ -167,8 +183,53 @@ void AddUnary(Graph* graph, ge::es::EsGraphBuilder& builder, TensorWithDesc& inp
     input.desc = outputDesc;
 }
 
-GraphPtr BuildGraph(bool mxMode, bool transposeScale, bool reshapeX, bool validReshape)
+void AddTransposeOp(Graph* graph, ge::es::EsGraphBuilder& builder, TensorWithDesc& input, const char* name,
+                    const std::vector<int64_t>& outputShape, const std::vector<int64_t>& perm, bool useInt32)
 {
+    auto outputDesc = MakeDesc(outputShape, input.desc.GetDataType());
+    auto nodeBuilder = ge::es::CompliantNodeBuilder(graph);
+    nodeBuilder.OpType("Transpose")
+        .Name(name)
+        .IrDefInputs({{"x", ge::es::CompliantNodeBuilder::kEsIrInputRequired, ""},
+                      {"perm", ge::es::CompliantNodeBuilder::kEsIrInputRequired, ""}})
+        .IrDefOutputs({{"y", ge::es::CompliantNodeBuilder::kEsIrOutputRequired, ""}})
+        .InstanceOutputDataType("y", outputDesc.GetDataType())
+        .InstanceOutputShape("y", outputShape)
+        .InstanceOutputFormat("y", ge::FORMAT_ND);
+    auto node = nodeBuilder.Build();
+    DataType permDtype = useInt32 ? ge::DT_INT32 : ge::DT_INT64;
+    TensorDesc permDesc(Shape({static_cast<int64_t>(perm.size())}), ge::FORMAT_ND, permDtype);
+    permDesc.SetOriginShape(Shape({static_cast<int64_t>(perm.size())}));
+    permDesc.SetOriginFormat(ge::FORMAT_ND);
+    auto constNode = ge::es::CompliantNodeBuilder(graph)
+                         .OpType("Const")
+                         .Name((std::string(name) + "_perm").c_str())
+                         .IrDefOutputs({{"y", ge::es::CompliantNodeBuilder::kEsIrOutputRequired, ""}})
+                         .Build();
+    constNode.UpdateOutputDesc(0, permDesc);
+    if (useInt32) {
+        std::vector<int32_t> perm32(perm.begin(), perm.end());
+        ge::Tensor permTensor(permDesc, reinterpret_cast<const uint8_t*>(perm32.data()),
+                              perm32.size() * sizeof(int32_t));
+        constNode.SetAttr("value", permTensor);
+    } else {
+        ge::Tensor permTensor(permDesc, reinterpret_cast<const uint8_t*>(perm.data()), perm.size() * sizeof(int64_t));
+        constNode.SetAttr("value", permTensor);
+    }
+    ge::es::AddEdgeAndUpdatePeerDesc(*graph, constNode, 0, node, 1);
+    node.UpdateInputDesc(1, permDesc);
+    Link(graph, input, node, 0);
+    node.UpdateOutputDesc(0, outputDesc);
+    input.tensor = ge::es::EsTensorHolder(builder.GetCGraphBuilder()->GetTensorHolderFromNode(node, 0));
+    input.desc = outputDesc;
+}
+
+GraphPtr BuildGraph(const FusionCase& param)
+{
+    const bool mxMode = param.mxMode;
+    const bool transposeScale = param.transposeScale;
+    const bool reshapeX = param.reshapeX;
+    const bool validReshape = param.validReshape;
     ge::es::EsGraphBuilder builder("qgmmInplaceAddTransposePass");
     auto* graph = builder.GetCGraphBuilder()->GetGraph();
     int64_t inputIndex = 0;
@@ -179,8 +240,8 @@ GraphPtr BuildGraph(bool mxMode, bool transposeScale, bool reshapeX, bool validR
         return TensorWithDesc{tensor, desc};
     };
 
-    auto x1 = createInput("x1", {64, 32}, ge::DT_HIFLOAT8);
-    auto x2 = createInput("x2", {2, 32, 48}, ge::DT_HIFLOAT8);
+    auto x1 = createInput("x1", {64, 32}, param.xDtype);
+    auto x2 = createInput("x2", {2, 32, 48}, param.xDtype);
     auto scale2 = createInput("scale2", {2, 1}, ge::DT_FLOAT);
     auto groupList = createInput("groupList", {2}, ge::DT_INT64);
     auto y = createInput("y", {64, 48}, ge::DT_FLOAT);
@@ -189,8 +250,13 @@ GraphPtr BuildGraph(bool mxMode, bool transposeScale, bool reshapeX, bool validR
     if (reshapeX) {
         AddUnary(graph, builder, x1, kReshapeType, "reshapeX1",
                  validReshape ? std::vector<int64_t>{32, 64} : std::vector<int64_t>{16, 128});
+    } else if (param.opKind == "T64" || param.opKind == "T32") {
+        AddTransposeOp(graph, builder, x1, "transposeX1", {32, 64}, {1, 0}, param.opKind == "T32");
     } else {
         AddUnary(graph, builder, x1, kTransposeDType, "transposeX1", {32, 64}, {1, 0});
+    }
+    if (param.bitcast) {
+        AddUnary(graph, builder, x1, "Bitcast", "bitcastX1", {32, 64});
     }
     if (mxMode && transposeScale) {
         AddUnary(graph, builder, scale1, kTransposeDType, "transposeScale1", {64, 4, 2}, {1, 0, 2});
@@ -248,7 +314,7 @@ class QuantGroupedMatmulInplaceAddTransposeFusionPassTest : public testing::Test
 TEST_P(QuantGroupedMatmulInplaceAddTransposeFusionPassTest, RunFusionPass)
 {
     const auto& param = GetParam();
-    auto graph = BuildGraph(param.mxMode, param.transposeScale, param.reshapeX, param.validReshape);
+    auto graph = BuildGraph(param);
     ASSERT_NE(graph, nullptr);
     ASSERT_EQ(RunPass(graph), param.expectedStatus);
     EXPECT_EQ(CountType(graph, kTransposeDType), param.expectedTransposeCount);

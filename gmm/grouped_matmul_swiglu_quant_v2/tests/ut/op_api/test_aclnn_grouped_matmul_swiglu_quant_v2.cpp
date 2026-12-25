@@ -143,9 +143,14 @@ struct SwigluOpApiCase {
     string out2Shape;
     string out2Dtype;
     string out2Format;
+    bool loadError = false;
+    string loadErrorMsg;
 
     void Run() const
     {
+        if (loadError) {
+            FAIL() << loadErrorMsg;
+        }
         SetupPlatformForCase(socVersion);
         // Same tensor style as grouped_matmul_swiglu_quant_v2_opapi_csv_test hand-written UT:
         // TensorDesc(...).ValueRange(-10, 10) and TensorListDesc(vector<TensorDesc>).
@@ -368,9 +373,7 @@ struct SwigluOpApiCase {
             }
         }
 
-        if (tuningConfigArr != nullptr) {
-            aclDestroyIntArray(tuningConfigArr);
-        }
+        // OpApiUt releases aclIntArray arguments through ReleaseAclTypes; do not destroy here.
         if (ParseBool(checkRet)) {
             EXPECT_EQ(ret, static_cast<aclnnStatus>(expectRet));
         }
@@ -385,8 +388,15 @@ struct SwigluOpApiCase {
 vector<SwigluOpApiCase> LoadCases(const string& csvFilePath)
 {
     ifstream in(csvFilePath);
-    EXPECT_TRUE(in.is_open()) << "Failed to open CSV file: " << csvFilePath;
     vector<SwigluOpApiCase> cases;
+    if (!in.is_open()) {
+        SwigluOpApiCase c;
+        c.caseName = "csv_load_error";
+        c.loadError = true;
+        c.loadErrorMsg = "Failed to open CSV file: " + csvFilePath;
+        cases.emplace_back(c);
+        return cases;
+    }
     string line;
     bool headerSkipped = false;
     size_t lineNo = 0U;
@@ -402,6 +412,12 @@ vector<SwigluOpApiCase> LoadCases(const string& csvFilePath)
         vector<string> cols;
         SplitStr2Vec(line, ",", cols);
         if (cols.size() != kSwigluCsvColumnCount) {
+            SwigluOpApiCase c;
+            c.caseName = "csv_parse_error_line_" + to_string(lineNo);
+            c.loadError = true;
+            c.loadErrorMsg = "Invalid CSV line " + to_string(lineNo) + ": expected " +
+                             to_string(kSwigluCsvColumnCount) + " columns, got " + to_string(cols.size());
+            cases.emplace_back(c);
             continue;
         }
         const string caseName = cols.size() > 1U ? Trim(cols[1]) : "";
@@ -457,10 +473,20 @@ vector<SwigluOpApiCase> LoadCases(const string& csvFilePath)
                 cases.emplace_back(c);
             }
         } catch (const std::exception& error) {
-            ADD_FAILURE() << ops::ut::BuildCsvParseErrorMessage(csvFilePath, lineNo, caseName, error);
+            SwigluOpApiCase c;
+            c.caseName = "csv_parse_error_line_" + to_string(lineNo);
+            c.loadError = true;
+            c.loadErrorMsg = ops::ut::BuildCsvParseErrorMessage(csvFilePath, lineNo, caseName, error);
+            cases.emplace_back(c);
         }
     }
-    EXPECT_FALSE(cases.empty()) << "No valid cases parsed from CSV: " << csvFilePath;
+    if (cases.empty()) {
+        SwigluOpApiCase c;
+        c.caseName = "csv_empty_error";
+        c.loadError = true;
+        c.loadErrorMsg = "No valid cases parsed from CSV: " + csvFilePath;
+        cases.emplace_back(c);
+    }
     return cases;
 }
 

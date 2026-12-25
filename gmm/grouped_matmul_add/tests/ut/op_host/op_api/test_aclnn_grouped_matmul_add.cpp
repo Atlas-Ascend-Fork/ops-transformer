@@ -21,6 +21,31 @@
 
 using namespace std;
 
+class ScopedPlatformSoc {
+public:
+    explicit ScopedPlatformSoc(op::SocVersion target)
+        : previousSoc_(op::GetCurrentPlatformInfo().GetSocVersion()),
+          previousArch_(op::GetCurrentPlatformInfo().GetCurNpuArch())
+    {
+        op::SetPlatformSocVersion(target);
+    }
+
+    ~ScopedPlatformSoc()
+    {
+        op::SetPlatformSocVersion(previousSoc_);
+        if (op::GetCurrentPlatformInfo().GetCurNpuArch() != previousArch_) {
+            op::SetPlatformNpuArch(previousArch_);
+        }
+    }
+
+    ScopedPlatformSoc(const ScopedPlatformSoc&) = delete;
+    ScopedPlatformSoc& operator=(const ScopedPlatformSoc&) = delete;
+
+private:
+    op::SocVersion previousSoc_;
+    NpuArch previousArch_;
+};
+
 class l2_grouped_matmul_add_test : public testing::Test {
 protected:
     static void SetUpTestCase()
@@ -120,8 +145,7 @@ TEST_F(l2_grouped_matmul_add_test, Ascend910B2_expanded_path_rejects_invalid_met
 
 TEST_F(l2_grouped_matmul_add_test, Ascend950_nontransposed_x_fp32_output)
 {
-    const auto previousSoc = op::GetCurrentPlatformInfo().GetSocVersion();
-    op::SetPlatformSocVersion(op::SocVersion::ASCEND950);
+    ScopedPlatformSoc socGuard(op::SocVersion::ASCEND950);
     auto x = TensorDesc({3, 8}, ACL_FLOAT16, ACL_FORMAT_ND);
     auto weight = TensorDesc({8, 4}, ACL_FLOAT16, ACL_FORMAT_ND);
     auto groupList = TensorDesc({2}, ACL_INT64, ACL_FORMAT_ND).Value(std::vector<int64_t>{3, 8});
@@ -129,5 +153,21 @@ TEST_F(l2_grouped_matmul_add_test, Ascend950_nontransposed_x_fp32_output)
     uint64_t workspaceSize = 0;
     auto ut = OP_API_UT(aclnnGroupedMatmulAdd, INPUT(x, weight, groupList, y, false, false, int64_t{2}), OUTPUT());
     EXPECT_EQ(ut.TestGetWorkspaceSize(&workspaceSize), ACLNN_SUCCESS);
-    op::SetPlatformSocVersion(previousSoc);
+}
+
+TEST_F(l2_grouped_matmul_add_test, Ascend950_zero_shape_returns_empty_and_phase2_checks)
+{
+    ScopedPlatformSoc socGuard(op::SocVersion::ASCEND950);
+    auto x = TensorDesc({8, 0}, ACL_FLOAT16, ACL_FORMAT_ND);
+    auto weight = TensorDesc({8, 16}, ACL_FLOAT16, ACL_FORMAT_ND);
+    auto groupList = TensorDesc({1}, ACL_INT64, ACL_FORMAT_ND).Value(std::vector<int64_t>{0});
+    auto y = TensorDesc({1, 0, 16}, ACL_FLOAT, ACL_FORMAT_ND);
+    uint64_t workspaceSize = 123UL;
+    // aclnnGroupedMatmulAdd signature is (x, weight, groupList, yRef, transposeX, transposeWeight, groupType).
+    auto ut = OP_API_UT(aclnnGroupedMatmulAdd, INPUT(x, weight, groupList, y, true, false, int64_t{2}), OUTPUT());
+    EXPECT_EQ(ut.TestGetWorkspaceSize(&workspaceSize), ACLNN_SUCCESS);
+    EXPECT_EQ(workspaceSize, 0UL);
+
+    EXPECT_EQ(aclnnGroupedMatmulAdd(nullptr, 0UL, nullptr, nullptr), ACLNN_ERR_INNER);
+    EXPECT_EQ(aclnnGroupedMatmulAddV2(nullptr, 0UL, nullptr, nullptr), ACLNN_ERR_INNER);
 }
