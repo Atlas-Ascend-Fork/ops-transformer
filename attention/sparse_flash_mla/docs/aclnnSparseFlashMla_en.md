@@ -562,6 +562,11 @@ aclnnStatus aclnnSparseFlashMla(
         <td>The passed-in parameter is a required input, output, or required attribute, and is a null pointer.</td>
       </tr>
       <tr>
+        <td>ACLNN_ERR_INNER_TILING_ERROR</td>
+        <td>561002</td>
+        <td>Tiling-stage validation failed, for example a scenario-required OPTIONAL parameter is null or a scenario attribute is out of range.</td>
+      </tr>
+      <tr>
         <td rowspan="7">ACLNN_ERR_PARAM_INVALID</td>
         <td rowspan="7">161002</td>
         <td>The data type or data format of the input variable is not in the supported range.</td>
@@ -608,6 +613,11 @@ aclnnStatus aclnnSparseFlashMla(
         <td>ACLNN_ERR_PARAM_NULLPTR</td>
         <td>161001</td>
         <td>The passed-in parameter is a required input, output, or required attribute, and is a null pointer.</td>
+      </tr>
+      <tr>
+        <td>ACLNN_ERR_INNER_TILING_ERROR</td>
+        <td>561002</td>
+        <td>Tiling-stage validation failed, for example a scenario-required OPTIONAL parameter is null or a scenario attribute is out of range.</td>
       </tr>
       <tr>
         <td rowspan="7">ACLNN_ERR_PARAM_INVALID</td>

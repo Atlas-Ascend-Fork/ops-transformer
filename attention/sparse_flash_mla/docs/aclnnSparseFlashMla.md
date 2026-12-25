@@ -566,6 +566,11 @@ aclnnStatus aclnnSparseFlashMla(
         <td>传入参数是必选输入、输出或者必选属性，且是空指针。</td>
       </tr>
       <tr>
+        <td>ACLNN_ERR_INNER_TILING_ERROR</td>
+        <td>561002</td>
+        <td>tiling阶段校验失败，例如场景必传的OPTIONAL参数为空指针或场景属性取值超出范围。</td>
+      </tr>
+      <tr>
         <td rowspan="7">ACLNN_ERR_PARAM_INVALID</td>
         <td rowspan="7">161002</td>
         <td>输入变量的数据类型和数据格式不在支持的范围内。</td>
@@ -612,6 +617,11 @@ aclnnStatus aclnnSparseFlashMla(
         <td>ACLNN_ERR_PARAM_NULLPTR</td>
         <td>161001</td>
         <td>传入参数是必选输入、输出或者必选属性，且是空指针。</td>
+      </tr>
+      <tr>
+        <td>ACLNN_ERR_INNER_TILING_ERROR</td>
+        <td>561002</td>
+        <td>tiling阶段校验失败，例如场景必传的OPTIONAL参数为空指针或场景属性取值超出范围。</td>
       </tr>
       <tr>
         <td rowspan="7">ACLNN_ERR_PARAM_INVALID</td>
