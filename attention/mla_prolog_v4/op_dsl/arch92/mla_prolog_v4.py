@@ -3258,9 +3258,94 @@ class SplitKRowReader:
         return self.output.next_read()
 
 
+# A single BF16 extreme times a unit-bounded operand needs up to 13 extra
+# exponent bits for K <= 8192. Scale epsilon by the square for RMSNorm.
+_REPLAY_DOWN = 2.0**-16
+_REPLAY_DOWN_SQ = _REPLAY_DOWN * _REPLAY_DOWN
+
+
+@jit
+def _replay_projection(x, source, token, columns, parts, row, nz, max_parts):
+    # One K16 panel for 64 outputs, either four NZ planes or 64 ND rows.
+    pack = 16 if const_expr(nz) else 1
+    tile = (VECTOR_SEG // pack, 16 * pack)
+    if const_expr(nz):
+        planes = make_tensor(
+            make_pointer(dtypes.bfloat16, source, MemLoc.GM),
+            make_layout((columns // pack, x.shape[1] * pack)),
+        )
+    else:
+        planes = source
+    inputs = Buffer(MemLoc.UB, dtypes.bfloat16, make_layout((1, 16)))
+    weights = Buffer(MemLoc.UB, dtypes.bfloat16, make_layout(tile))
+    partials = Buffer(MemLoc.UB, dtypes.float32, make_layout((max_parts, VECTOR_SEG)))
+    panels = x.shape[1] // (parts * 16)
+    for column in cannbotdsl.range(0, columns // VECTOR_SEG):
+        for part in cannbotdsl.range(0, parts):
+            with vf(mode="simd"):
+                mask = full_mask()
+                vstore(
+                    partials,
+                    part * VECTOR_SEG,
+                    vdups(0.0, dtypes.float32, mask=mask),
+                    mask,
+                )
+                vmem_bar(mode="vst_vld")
+            for panel in cannbotdsl.range(part * panels, (part + 1) * panels):
+                mem_copy(inputs, tile_slice(x, (1, 16), (token, panel)))
+                mem_copy(weights, tile_slice(planes, tile, (column, panel)))
+                with vf(mode="simd"):
+                    mask = full_mask()
+                    lane = varange(0, dtypes.uint32)
+                    plane = vshr(lane, 4, mask=mask) if const_expr(nz) else lane
+                    index = vadd(lane, vmuls(plane, 15 * pack, mask=mask), mask=mask)
+                    # Keep small terms when large products cancel within a K16
+                    # update. Fold the error into FP32 before the next panel.
+                    acc = vload(partials, part * VECTOR_SEG)
+                    error = vdups(0.0, dtypes.float32, mask=mask)
+                    for k in cannbotdsl.range(0, 16):
+                        a = vcast(vload_broadcast(inputs, k), dtypes.float32, mask=mask)
+                        b = vcast(
+                            vgather(weights, index, mask=mask),
+                            dtypes.float32,
+                            mask=mask,
+                        )
+                        product = vmul(vmuls(a, _REPLAY_DOWN, mask=mask), b, mask=mask)
+                        updated = vadd(acc, product, mask=mask)
+                        error = vadd(
+                            error, _sum_residual(acc, product, updated), mask=mask
+                        )
+                        acc = updated
+                        index = vadds(index, pack, mask=mask)
+                    vstore(
+                        partials, part * VECTOR_SEG, vadd(acc, error, mask=mask), mask
+                    )
+                    vmem_bar(mode="vst_vld")
+        with vf(mode="simd"):
+            mask = full_mask()
+            value = vdups(0.0, dtypes.float32, mask=mask)
+            for pair in cannbotdsl.range(0, parts // 2):
+                a = vload(partials, 2 * pair * VECTOR_SEG)
+                b = vload(partials, (2 * pair + 1) * VECTOR_SEG)
+                value = vadd(value, vadd(a, b, mask=mask), mask=mask)
+            if parts % 2 != 0:
+                value = vadd(
+                    value, vload(partials, (parts - 1) * VECTOR_SEG), mask=mask
+                )
+            rounded = vcast(value, dtypes.bfloat16, mask=mask, rounding=RoundingMode.RN)
+            vstore(
+                row,
+                column * VECTOR_SEG,
+                vcast(rounded, dtypes.float32, mask=mask),
+                mask,
+            )
+            vmem_bar(mode="vst_vld")
+
+
 class QaRmsNorm:
     def __init__(self, split=False, parts=1, wide=False):
         self.wide = wide
+        self.parts = parts
         self.row = (
             SplitKRowReader(Q_LORA_MAX, parts, wide)
             if split
@@ -3291,6 +3376,47 @@ class QaRmsNorm:
             )
 
     @jit
+    def _root(self, row_read, q_lora, inv_q_lora, norm_eps, slot=0):
+        with vf(mode="simd"):
+            one = update_mask(1, elem_bits=32)[0]
+            total = vdups(0.0, dtypes.float32, mask=one)
+            scaled = vdups(0.0, dtypes.float32, mask=one)
+            for offset in cannbotdsl.range(0, q_lora, VECTOR_SEG):
+                value = vload(row_read, offset)
+                total = _rms_square_sum(total, value, one)
+                scaled = _rms_square_sum(
+                    scaled, vmuls(value, RMS_DOWN, mask=full_mask()), one
+                )
+            root = _rms_root(total, scaled, inv_q_lora, norm_eps, one)
+            vstore_first(self.scalar, slot, root)
+            vmem_bar(mode="vst_vld")
+
+    @jit
+    def _write_qr(self, row_read, gamma_read, out_write, q_lora, qr_scale):
+        with vf(mode="simd"):
+            divisor = vload_broadcast(self.scalar, 0)
+            for segment in cannbotdsl.range(0, q_lora, VECTOR_SEG):
+                value = vload(row_read, segment)
+                normalized = vdiv(value, divisor, mask=full_mask(), precision_mode=True)
+                normalized = vmul(
+                    normalized, vload(gamma_read, segment), mask=full_mask()
+                )
+                normalized = vmuls(normalized, qr_scale, mask=full_mask())
+                vstore_pack(
+                    out_write,
+                    segment,
+                    vcast(
+                        normalized,
+                        dtypes.bfloat16,
+                        mask=full_mask(),
+                        rounding=RoundingMode.RN,
+                    ),
+                    full_mask(),
+                    pack_mode=PackMode.B32_TO_B16,
+                )
+            vmem_bar(mode="vst_vld")
+
+    @jit
     def process_rows_bf16(
         self,
         ws_raw,
@@ -3303,6 +3429,8 @@ class QaRmsNorm:
         stride,
         rows,
         fuse_split_rms=False,
+        replay_x=None,
+        qa_address=0,
     ):
         row_tiler = make_tiler((1, q_lora), alignment=(1, VECTOR_SEG))
         inv_q_lora = 1.0 / dtypes.float32(q_lora)
@@ -3318,44 +3446,50 @@ class QaRmsNorm:
                     row_read = self.row.read_wide(ws_raw, q_lora, token)
                 else:
                     row_read = self.row.read(ws_raw, q_lora, token)
-                with vf(mode="simd"):
-                    one = update_mask(1, elem_bits=32)[0]
-                    total = vdups(0.0, dtypes.float32, mask=one)
-                    scaled = vdups(0.0, dtypes.float32, mask=one)
-                    for offset in cannbotdsl.range(0, q_lora, VECTOR_SEG):
-                        value = vload(row_read, offset)
-                        total = _rms_square_sum(total, value, one)
-                        scaled = _rms_square_sum(
-                            scaled, vmuls(value, RMS_DOWN, mask=full_mask()), one
+                self._root(row_read, q_lora, inv_q_lora, norm_eps)
+            if const_expr(replay_x is not None):
+                # Reuse the divisor already computed for this token. No extra
+                # reduction, host-side tensor read or launch on the normal path.
+                bits = from_tensor(self.scalar, dtype=dtypes.int32)
+                if is_aiv():
+                    if qa_address != 0 and (bits[0, 0] & 0x7FFFFFFF) >= FP32_INF_BITS:
+                        retry = Buffer(
+                            MemLoc.UB, dtypes.float32, make_layout((1, Q_LORA_MAX))
                         )
-                    root = _rms_root(total, scaled, inv_q_lora, norm_eps, one)
-                    vstore_first(self.scalar, 0, root)
-                    vmem_bar(mode="vst_vld")
+                        _replay_projection(
+                            replay_x,
+                            qa_address,
+                            token,
+                            q_lora,
+                            self.parts,
+                            retry,
+                            nz=True,
+                            max_parts=_QA_MAX_PARTS,
+                        )
+                        # Preserve the original UB row and divisor on a failed retry.
+                        self._root(
+                            retry,
+                            q_lora,
+                            inv_q_lora,
+                            norm_eps * _REPLAY_DOWN_SQ,
+                            slot=1,
+                        )
+                        if bits[0, 1] > 0 and bits[0, 1] < FP32_INF_BITS:
+                            with vf(mode="simd"):
+                                for offset in cannbotdsl.range(0, q_lora, VECTOR_SEG):
+                                    vstore(
+                                        row_read,
+                                        offset,
+                                        vload(retry, offset),
+                                        full_mask(),
+                                    )
+                                vstore_first(
+                                    self.scalar, 0, vload_broadcast(self.scalar, 1)
+                                )
+                                vmem_bar(mode="vst_vld")
+            # One producer and one publication of each QR row, including retries.
             out_write = self.out_bf16.next_write()
-            with vf(mode="simd"):
-                divisor = vload_broadcast(self.scalar, 0)
-                for segment in cannbotdsl.range(0, q_lora, VECTOR_SEG):
-                    value = vload(row_read, segment)
-                    normalized = vdiv(
-                        value, divisor, mask=full_mask(), precision_mode=True
-                    )
-                    normalized = vmul(
-                        normalized, vload(gamma_read, segment), mask=full_mask()
-                    )
-                    normalized = vmuls(normalized, qr_scale, mask=full_mask())
-                    vstore_pack(
-                        out_write,
-                        segment,
-                        vcast(
-                            normalized,
-                            dtypes.bfloat16,
-                            mask=full_mask(),
-                            rounding=RoundingMode.RN,
-                        ),
-                        full_mask(),
-                        pack_mode=PackMode.B32_TO_B16,
-                    )
-                vmem_bar(mode="vst_vld")
+            self._write_qr(row_read, gamma_read, out_write, q_lora, qr_scale)
             mem_copy(
                 tile_slice(out_gm, row_tiler, (token, 0)),
                 from_tensor(self.out_bf16.next_read(), layout=make_layout((1, q_lora))),
@@ -3472,6 +3606,7 @@ KR_EXTREME_BITS = 0x7E800000  # 2**126
 
 class KvChain:
     def __init__(self, rope_active, split=False, parts=1):
+        self.parts = parts
         self.row = SplitKRowReader(KVR_MAX, parts) if split else Bf16RowReader(KVR_MAX)
         self.gamma = RingBuffer(
             MemLoc.UB, dtypes.float32, make_layout((1, KV_LORA)), depth=1
@@ -3494,7 +3629,7 @@ class KvChain:
             self.rope = Rope()
 
     @jit
-    def _latent_root(self, row_read, norm_eps, kr_peak=None):
+    def _latent_root(self, row_read, norm_eps, kr_peak=None, slot=0):
         with vf(mode="simd"):
             one = update_mask(1, elem_bits=32)[0]
             total = vdups(0.0, dtypes.float32, mask=one)
@@ -3506,7 +3641,7 @@ class KvChain:
                     scaled, vmuls(value, RMS_DOWN, mask=full_mask()), one
                 )
             root = _rms_root(total, scaled, 1.0 / KV_LORA, norm_eps, one)
-            vstore_first(self.scalar, 0, root)
+            vstore_first(self.scalar, slot, root)
             if const_expr(kr_peak is not None):
                 # Integer max of |FP32| bits catches both Inf and NaN before RoPE.
                 bits = vreinterpret(
@@ -3514,6 +3649,31 @@ class KvChain:
                 )
                 vstore_first(kr_peak, 0, vreduce_max(bits, mask=full_mask()))
             vmem_bar(mode="vst_vld")
+
+    @jit
+    def _recover_ckv(self, x, source, token, nz, row, norm_eps, cores):
+        # The MIX64 BF16 reference retries overflowing finite projections.
+        # Keep KR, its pre-RoPE peak and the original denominator on failure.
+        bits = from_tensor(self.scalar, dtype=dtypes.int32)
+        if is_aiv():
+            if cores == 64 and (bits[0, 0] & 0x7FFFFFFF) >= FP32_INF_BITS:
+                retry = Buffer(MemLoc.UB, dtypes.float32, make_layout((1, KV_LORA)))
+                if const_expr(nz):
+                    # NZ source is the byte address immediately after the CKV planes.
+                    weight = source - dtypes.int64(x.shape[1]) * (KV_LORA * ITEM_A16)
+                else:
+                    weight = source
+                _replay_projection(
+                    x, weight, token, KV_LORA, self.parts, retry, nz, _CKV_MAX_PARTS
+                )
+                self._latent_root(retry, norm_eps * _REPLAY_DOWN_SQ, slot=1)
+                retry_bits = bits[0, 1]
+                if retry_bits > 0 and retry_bits < FP32_INF_BITS:
+                    with vf(mode="simd"):
+                        for offset in range_constexpr(0, KV_LORA, VECTOR_SEG):
+                            vstore(row, offset, vload(retry, offset), full_mask())
+                        vstore_first(self.scalar, 0, vload_broadcast(self.scalar, 1))
+                        vmem_bar(mode="vst_vld")
 
     @jit
     def _recover_kr(
@@ -3883,6 +4043,9 @@ class KvChain:
         stride,
         rows,
         cache_mode,
+        x,
+        wkva_source,
+        nz,
     ):
         row_tiler = make_tiler((1, kvr), alignment=(1, VECTOR_SEG))
         rope_dim = kvr - KV_LORA
@@ -3901,6 +4064,8 @@ class KvChain:
         for token in cannbotdsl.range(start, rows, stride):
             row_read = self.row.read(ws_raw, kvr, token)
             self._latent_root(row_read, norm_eps)
+            if const_expr(cache.dtype == dtypes.bfloat16):
+                self._recover_ckv(x, wkva_source, token, nz, row_read, norm_eps, stride)
             if is_hif8_quant:
                 payload_write = self.payload_m3.next_write()
                 self._scale_pack_payload(
@@ -4010,6 +4175,8 @@ class KvChain:
         for token in cannbotdsl.range(start, rows, stride):
             row_read = self.row.read(ws_raw, kvr, token)
             self._latent_root(row_read, norm_eps, kr_peak)
+            if const_expr(cache.dtype == dtypes.bfloat16):
+                self._recover_ckv(x, kr_source, token, nz, row_read, norm_eps, stride)
             sin_read = self.rope.load_table(rope_sin, token)
             cos_read = self.rope.load_table(rope_cos, token)
             self.rope.rotate(row_read, KV_LORA, sin_read, cos_read, rope_mode)
@@ -4967,6 +5134,7 @@ _ARGUMENT_FIELDS = (
     _ArgumentField("qb_load_hint", dtypes.int32),
     _ArgumentField("wkb_load_hint", dtypes.int32),
     _ArgumentField("kr_address", dtypes.int64, (0, 1)),
+    _ArgumentField("qa_address", dtypes.int64, (3,)),
 )
 _HOST_CORE_FIELD = _ArgumentField("core_num", dtypes.int64)
 _KERNEL_FIELDS = tuple(
@@ -5066,6 +5234,7 @@ class _WindowOptions:
     fp8: bool
     hif8: bool
     kr_address: object = 0
+    qa_address: object = 0
 
 
 @jit
@@ -5404,6 +5573,10 @@ def _normalize_qa_rows(
             grid.block,
             grid.blocks,
             grid.tokens,
+            replay_x=inputs.x
+            if const_expr(options.nz and options.hif8 and bm <= 8)
+            else None,
+            qa_address=options.qa_address,
         )
     if const_expr(bm != PREFILL_ROWS):
         if pad_tail:
@@ -5458,6 +5631,9 @@ def _process_kv(raw, inputs, options, grid, split, rope_active, rewind=True):
                 grid.blocks,
                 grid.tokens,
                 options.cache_mode,
+                inputs.x,
+                options.kr_address if const_expr(options.nz) else inputs.wkva,
+                options.nz,
             )
 
 
@@ -6432,10 +6608,11 @@ class MlaPrologKernel:
         options = _WindowOptions(
             *args[23:_HIF8_WIDTH_ARG],
             width,
-            *args[_HIF8_WIDTH_ARG + 1 :],
+            *args[_HIF8_WIDTH_ARG + 1 : -1],
             self.nz,
             False,
             True,
+            qa_address=args[-1],
         )
         _run_phases(
             _WindowInputs(*args[:9], *args[10:12], args[9]),
@@ -6611,6 +6788,8 @@ ITEM_A16 = 2
 ITEM_F32 = 4
 FRONT_BASE_N = 128
 FRONT_PARTIAL_BYTES = 64 * 1024
+_QA_MAX_PARTS = FRONT_PARTIAL_BYTES // (min(Q_LORA_VALUES) * ITEM_F32)
+_CKV_MAX_PARTS = FRONT_PARTIAL_BYTES // (KV_LORA * ITEM_F32)
 FRONT_INPUT_BYTES = 2 * FRONT_PARTIAL_BYTES
 # Host scheduling limit for a full row of K panels, before UB striping.
 QA_WIDE_PARTIAL_BYTES = 144 * 1024
@@ -7036,6 +7215,9 @@ def assert_resource_budget(bm):
         + Q_LORA_MAX * ITEM_A16 * 2
         + SCALE_ROW_FLOATS * ITEM_F32
     )
+    if bm <= 8:
+        qa_ub += Q_LORA_MAX * ITEM_F32 + _QA_MAX_PARTS * VECTOR_SEG * ITEM_F32
+        qa_ub += (VECTOR_SEG + 1) * 16 * ITEM_A16
     rope_ub = (
         VECTOR_SEG * ITEM_A16 * 2
         + 2 * VECTOR_SEG * ITEM_F32 * 2
@@ -7052,6 +7234,9 @@ def assert_resource_budget(bm):
         + (64 + 8) * ITEM_F32  # KvChain.scalar and scale_ub.
         + (VECTOR_SEG + 1) * VECTOR_SEG * ITEM_A16
         + 2 * VECTOR_SEG * ITEM_F32  # KR recovery.
+        + KV_LORA * ITEM_F32
+        + _CKV_MAX_PARTS * VECTOR_SEG * ITEM_F32
+        + (VECTOR_SEG + 1) * 16 * ITEM_A16  # CKV retry row, partials and K16 panel.
         + rope_ub
     )
     tail_ub = (
@@ -8601,14 +8786,18 @@ def _launch_on_device(meta, inputs, attributes):
         launch_values["ws_q_fp"] = ws_q_fp
     else:
         # Validated BF16 NZ weights are root allocations with both axes 16-aligned.
-        # Keep WKVA as the formatted Cube input and pass only the KR tail address to Vector.
+        # The KR boundary also locates the preceding CKV planes. Without RoPE
+        # only CKV uses this address, after subtracting the entire CKV span.
         launch_values["kr_address"] = (
             inputs.wkva.data_ptr() + KV_LORA * meta.dim * ITEM_A16
-            if nz and meta.rope_active
+            if nz and (meta.rope_active or (mode == 0 and core_num == 64))
             else 0
         )
     if mode == 3:
         launch_values["ws_amax"] = ws_amax
+        launch_values["qa_address"] = (
+            inputs.wqa.data_ptr() if nz and core_num == 64 and bm <= 8 else 0
+        )
     program(*(launch_values[field.name] for field in _HOST_FIELDS[mode]))
     return q, descale, qr
 

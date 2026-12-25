@@ -188,7 +188,7 @@ python3 -m ttk e2e -i "$ASSETS/mla_prolog_v4.csv" \
     -o mla_prolog_v4_manual_result.csv
 ```
 
-已有匹配的输入和Golden时，可将准备命令中的`--dump in,golden,xpu`改为`--dump xpu`，只更新XPU槽。旧版七槽数据及模式3中已解码为浮点数的CKV、KR均需重新生成。请同步更新两端插件，在新目录生成六槽Golden和XPU数据。模式3的槽0、3、4文件名中应含`hifloat8`。
+已有匹配的输入和Golden时，可将准备命令中的`--dump in,golden,xpu`改为`--dump xpu`，只更新XPU槽。旧版七槽数据及模式3中已解码为浮点数的CKV、KR均需重新生成。请同步更新两端插件，首次切换版本时使用新目录。模式3的Golden槽0、3、4文件名中应含`hifloat8`。arch92的64对MIX核插件对这三个`requant`槽返回XPU占位`None`，不生成对应XPU文件。仍按六槽顺序读取，槽1为`descale_q`，槽2为可选QR，槽5为空张量。
 
 加载数据时保持默认`--golden-mode Enable`，不与`--validate`或`--backend cpu`同用。
 数据准备只指定一个输出目录；加载时按CSV的shape和dtype校验文件。
@@ -197,7 +197,11 @@ python3 -m ttk e2e -i "$ASSETS/mla_prolog_v4.csv" \
 
 ## 精度判据
 
-`spec.py`为非空BF16和FP32输出指定`cross_check/L2`，分别比较NPU和XPU相对CPU Golden的误差。仅在被测设备为ascend950且XPU为CPU时，XPU参考的QA和KVA投影沿归约维每16项更新一次FP32累加值。
+`spec.py`为非空BF16和FP32输出指定`cross_check/L2`，分别比较NPU和XPU相对CPU Golden的误差。被测设备为ascend950且XPU为CPU时，XPU参考的QA和KVA投影沿归约维每16项更新一次FP32累加值。
+
+arch92 使用64对MIX核时，CPU XPU对模式0的WKVA和模式3的WQA按完整序列长度确定分段，每16项更新FP32累加值，分段合并后舍入到BF16，再按64个元素一组计算RMSNorm。对有限输入造成的投影溢出，只对归一化涉及的异常行按2的幂缩放重算，同步调整epsilon。模式3只遍历一次Q投影，按整条序列的峰值计算`descale_q`，跳过HiF8编码和Cache计算。四种模式均读取`MLA_PROLOG_CPU_THREADS`（默认8），隔离CPU自动混合精度和次正规数清零，返回时恢复原设置。
+
+仅在CPU主机为该目标离线准备数据时，在`--no-prof`命令中加上`--platform Ascend960DT --core-limit 64,64`。CPU后端无法自行探测目标核数。确认日志选中`MlaPrologV2Arch92Mix64Spec`，同步两端插件并重启XPU服务，每个seed使用独立的新目录生成输入、Golden和XPU。
 
 | 输出 | 判据 |
 |---|---|

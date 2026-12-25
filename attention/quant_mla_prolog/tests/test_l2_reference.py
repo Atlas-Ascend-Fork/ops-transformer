@@ -589,6 +589,34 @@ class QuantL2Tests(unittest.TestCase):
             config.short_soc_version = "Ascend950"
             self.assertIs(self.plugin._target_spec(), self.spec)
 
+    def test_offline_arch92_target(self):
+        config = SimpleNamespace(
+            short_soc_version="cpu", dev_plat="Ascend960DT", core_limit=None
+        )
+        mix = self.plugin.QuantMlaPrologArch92Mix64Spec
+        with (
+            patch("ttk.switches.get_global_storage", return_value=config),
+            patch("ttk.core_modules.common.device.get_npu_hw_info") as info,
+        ):
+            info.return_value = dict(cube_core_cnt=64, vector_core_cnt=128)
+            self.assertIs(self.plugin._target_spec(), mix)
+            config.core_limit = (32, 64)
+            self.assertIs(self.plugin._target_spec(), self.spec)
+            info.side_effect = FileNotFoundError
+            config.core_limit = None
+            self.assertIs(self.plugin._target_spec(), self.spec)
+            config.core_limit = (64, 64)
+            self.assertIs(self.plugin._target_spec(), mix)
+            config.dev_plat = "AUTO"
+            self.assertIs(self.plugin._target_spec(), self.spec)
+
+        args, kw = _tensors(2, 3)
+        args[5].fill_(torch.finfo(torch.float32).tiny)
+        args[6].fill_(1.0e-6)
+        online = mix.golden(*args, **kw, short_soc_version="dav-9201")
+        self.assert_slots(mix.golden(*args, **kw, short_soc_version="cpu"), online)
+        self.assert_slots(mix.golden(*args, **kw), online)
+
     def test_mx_nd_kv_split(self):
         parts = self.ref._mx_kv_parts
         self.assertEqual(parts(128, 4, (7168, 1536, 128, 64), nz=False), 7)

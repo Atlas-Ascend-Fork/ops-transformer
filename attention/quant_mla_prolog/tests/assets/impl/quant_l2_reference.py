@@ -1247,7 +1247,11 @@ def reference(
     table = hif8_table().to(device) if weight_mode == 2 else None
     scales = (sx, *sw)
     soc = str(context.get("short_soc_version", "")).lower()
-    arch92 = soc.startswith(("ascend960", "dav-9201", "arch92", "9201"))
+    # Only the resolved arch92 MIX64 Spec provides this quota. Remote workers
+    # may receive the class name without the DUT's short_soc_version.
+    arch92 = _mx_qb_cores == 64 or soc.startswith(
+        ("ascend960", "dav-9201", "arch92", "9201")
+    )
     arch35 = _arch35 and not arch92
     opts = (*scalars, rope, return_qr, qb_parts, arch35 and weight_mode == 2)
     return _assemble(

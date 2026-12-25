@@ -506,6 +506,7 @@ def golden_mla_prolog(
     rope_mode=1,
     return_qr=False,
     action_type="bm_output",
+    math_dot=None,
 ):
     """返回 (q, descale_q, qr)，并原地更新 kv_cache。
 
@@ -633,7 +634,8 @@ def golden_mla_prolog(
         sys.byteorder == "little", "packed Cache golden requires little-endian CPU"
     )
     if high_precision:
-        cq_raw = x.to(cache_dtype) @ qa.to(cache_dtype).T
+        dot = torch.matmul if math_dot is None else math_dot
+        cq_raw = dot(x.to(cache_dtype), qa.to(cache_dtype).T)
     else:
         cq_raw = (x.float() @ qa.float().T).to(torch.bfloat16).float()
     if action_type == "bm_output_gold":
@@ -643,7 +645,7 @@ def golden_mla_prolog(
             torch.bfloat16
         )
     if high_precision:
-        q_projected = cq @ qb.to(cache_dtype).T
+        q_projected = dot(cq, qb.to(cache_dtype).T)
     else:
         qb_fp32 = qb.float()
         cq_fp32 = cq.float()
@@ -651,7 +653,10 @@ def golden_mla_prolog(
         q_projected = _preserve_bf16_cube_overflow(cq_fp32, qb_fp32, q_projected)
     q_projected = q_projected.reshape(t, n, dn + dr)
     q_nope_input, wkb_math = q_projected[..., :dn], wkb.to(q_projected.dtype)
-    q_nope = torch.einsum("tnd,ndk->tnk", q_nope_input, wkb_math)
+    if high_precision and math_dot is not None:
+        q_nope = dot(q_nope_input.transpose(0, 1), wkb_math).transpose(0, 1)
+    else:
+        q_nope = torch.einsum("tnd,ndk->tnk", q_nope_input, wkb_math)
     if not high_precision:
         q_nope = _wkb_projection(q_nope_input, wkb_math, q_nope)
     q_rope = _rope(q_projected[..., dn:], rope_sin, rope_cos, rope_mode)
@@ -660,7 +665,9 @@ def golden_mla_prolog(
         qkv_quant_mode,
         high_precision=high_precision,
     )
-    if action_type == "bm_output_gold":
+    if high_precision and math_dot is not None:
+        kva_raw = dot(x.to(cache_dtype), kva.to(cache_dtype).T)
+    elif action_type == "bm_output_gold":
         kva_raw = high_precision_projection(x, kva, dtype=cache_dtype)
     else:
         kva_raw = (x.float() @ kva.float().T).to(torch.bfloat16).float()

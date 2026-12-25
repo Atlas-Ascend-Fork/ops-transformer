@@ -235,11 +235,15 @@ def _target_spec():
     family = soc if device in ("", "auto") else device
     if family.startswith(("ascend950", "dav-3510", "arch35", "3510", "a5")):
         return QuantMlaPrologArch35Spec
-    if not soc.startswith(("ascend960", "dav-9201", "arch92", "9201")):
+    # An offline TTK worker reports "cpu" even with an explicit target platform.
+    offline = soc in ("", "none", "cpu")
+    target = device if offline else soc
+    if not target.startswith(("ascend960", "dav-9201", "arch92", "9201")):
         return QuantMlaPrologTorchSpec
+    limits = getattr(config, "core_limit", None) or ()
     npu = getattr(sys.modules.get("torch"), "npu", None)
     try:
-        if npu is not None and npu.is_initialized():
+        if not offline and npu is not None and npu.is_initialized():
             props = npu.get_device_properties(npu.current_device())
             quota = npu.get_stream_limit(npu.current_stream())
             cores = min(
@@ -262,8 +266,10 @@ def _target_spec():
         RuntimeError,
         ValueError,
     ):
+        # A CPU-only installation may lack CANN platform_config.
+        if offline and tuple(limits) == (64, 64):
+            return QuantMlaPrologArch92Mix64Spec
         return QuantMlaPrologTorchSpec
-    limits = getattr(config, "core_limit", None) or ()
     if min([cores] + [limit for limit in limits if limit is not None]) == 64:
         return QuantMlaPrologArch92Mix64Spec
     return QuantMlaPrologTorchSpec

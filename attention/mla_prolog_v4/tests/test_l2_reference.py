@@ -189,18 +189,35 @@ class L2ReferenceTests(unittest.TestCase):
         wkva[512, 0], wkva[512, 512] = 2.0, -2.0
         options = dict(norm_eps=1e-5, kvr_scale=1.0, rope_mode=0)
         args = self.ref, x, wkva, torch.ones(512), torch.ones(1), None, None, options
-        kernel = SimpleNamespace(PREFILL_ROWS=128)
-        with (
-            patch.object(self.golden, "_arch92_front", return_value=(kernel, 64)),
-            patch.object(
-                kernel, "_select_front_kn", create=True, return_value=(64, 2)
-            ) as plan,
-        ):
+        with patch.object(self.golden, "_arch92_cores", return_value=64):
             a5 = self.golden._hif8_cache(*args, arch92=False, tokens=512)
             arch92 = self.golden._hif8_cache(*args, arch92=True, tokens=512)
-        plan.assert_called_once_with(576, 1024, 128, 2, False, 64)
         self.assertEqual(a5[0, 512].item(), 110)  # Positive saturation.
         self.assertEqual(arch92[0, 512].item(), 0)  # Inf + (-Inf) maps to zero.
+
+    def test_arch92_kr_overflow_is_local(self):
+        x = torch.ones(1, 1024, dtype=torch.bfloat16)
+        wkva = torch.zeros(576, 1024)
+        wkva[512, 0] = 1
+        wkva[514, :2] = 2.0**127
+        opts = dict(norm_eps=1e-5, kvr_scale=1.0, rope_mode=0)
+        # Force replay to disagree with the finite dot in the other RoPE pair.
+        with patch.object(self.golden, "_cube_ftz", return_value=torch.zeros(1, 64)):
+            codes = self.golden._hif8_cache(
+                self.ref,
+                x,
+                wkva,
+                torch.ones(512),
+                torch.ones(1),
+                None,
+                None,
+                opts,
+                arch92=True,
+                tokens=1,
+                mix64=True,
+            )
+        self.assertEqual(codes[0, 512].item(), 8)
+        self.assertEqual(codes[0, 514].item(), 0)
 
     def test_cache_slot_contract(self):
         cache = torch.zeros(1, 16, 1, 512)
@@ -302,11 +319,120 @@ class L2ReferenceTests(unittest.TestCase):
         )
         with patch.object(self.golden, "_MATH_CHUNK_BYTES", 8192):
             q, _, _, cache = self.golden.mla_prolog_v4_golden(*args, **opts)
+        whole = self.golden.mla_prolog_v4_golden(*args, **opts)[0]
+        torch.testing.assert_close(q, whole, atol=0, rtol=0)
         self.assertTrue(q.isfinite().all())
         self.assertEqual(q.dtype, torch.float64)
         self.assertAlmostEqual(q[0, 0, 512].item(), 2 / (1 + 1 / 640) ** 0.5, places=6)
         self.assertGreater(q[1, 0, 512].item(), torch.finfo(torch.float32).max)
         self.assertEqual(cache.dtype, torch.float32)
+
+    @staticmethod
+    def _golden_inputs():
+        x = torch.zeros(2, 1024, dtype=torch.bfloat16)
+        x[:, 0] = 1
+        wa, wb = x.new_zeros(640, 1024), x.new_zeros(256, 640)
+        wk = x.new_zeros(1, 256, 512)
+        wa[0, 0] = wb[0, 0] = wk[0, 0, 0] = 1
+        return dict(
+            x=x,
+            wqa=wa,
+            wqb=wb,
+            wkva=x.new_zeros(512, 1024),
+            wkb=wk,
+            norm_weight_qa=torch.ones(640),
+            norm_weight_kva=torch.ones(512),
+            kv_cache=torch.zeros(1, 16, 1, 512, dtype=torch.uint8),
+            cache_index=torch.arange(2),
+            quant_scale_kv=torch.ones(1),
+            qkv_quant_mode=3,
+            weight_format="ND",
+            rope_mode=0,
+        )
+
+    def test_arch92_golden_validates_original_inputs(self):
+        golden = self.spec.MlaPrologV2Arch92Mix64Spec.golden
+        args = self._golden_inputs()
+        cache = args["kv_cache"]
+        for name, value in (
+            ("norm_weight_qa", torch.ones(640, dtype=torch.int32)),
+            ("norm_weight_kva", torch.ones(512, dtype=torch.bfloat16)),
+            ("cache_index", torch.tensor([-1])),
+            ("cache_index", torch.arange(2, dtype=torch.int32)),
+            ("cache_index", torch.arange(2).reshape(2, 1)),
+            ("kv_cache", cache[..., :-1]),
+            ("kv_cache", cache[:, :15]),
+            ("kv_cache", cache.to(torch.int32)),
+            ("kv_cache", cache.expand(2, -1, -1, -1)),
+            ("rope_sin", torch.empty(2, 0, dtype=torch.bfloat16)),
+        ):
+            with (
+                self.subTest(name=name, shape=value.shape),
+                self.assertRaisesRegex(ValueError, name),
+            ):
+                golden(**dict(args, **{name: value}), short_soc_version="cpu")
+        # TTK may promote the cache, and the public ABI permits gaps between pages.
+        padded = torch.zeros(4, 16, 1, 512)[::2]
+        golden(**dict(args, kv_cache=padded), short_soc_version="dav-9201")
+
+    def test_arch92_golden_ignores_outer_cpu_autocast(self):
+        golden = self.spec.MlaPrologV2Arch92Mix64Spec.golden
+        args = dict(self._golden_inputs(), short_soc_version="cpu")
+        rng = torch.Generator().manual_seed(9201)
+        for name in ("x", "wqa", "wqb", "wkva", "wkb"):
+            args[name].copy_(torch.randn(args[name].shape, generator=rng) * 0.2)
+        expected = golden(**args)
+        with torch.autocast("cpu", dtype=torch.bfloat16):
+            actual = golden(**args)
+            self.assertTrue(torch.is_autocast_enabled("cpu"))
+        for slot in (0, 3, 4):
+            self.assertTrue(torch.equal(expected[slot].codes, actual[slot].codes))
+
+    def test_arch92_golden_restores_environment(self):
+        golden = self.spec.MlaPrologV2Arch92Mix64Spec.golden
+        args = dict(self._golden_inputs(), short_soc_version="cpu")
+        tiny = torch.tensor(1, dtype=torch.int32).view(torch.float32)
+        flushed = (tiny + tiny).view(torch.int32).item() == 0
+        threads = torch.get_num_threads()
+        precision = torch.get_float32_matmul_precision()
+        if not torch.set_flush_denormal(False):
+            self.skipTest("CPU does not support changing denormal handling")
+        try:
+            args["norm_weight_qa"][0] = 2.0**-130
+            expected = golden(**args)[1]
+            self.assertGreater(expected.item(), 0)
+            torch.set_flush_denormal(True)
+            torch.set_float32_matmul_precision("medium")
+            with patch.dict(
+                os.environ, MLA_PROLOG_CPU_THREADS="1" if threads != 1 else "2"
+            ):
+                self.assertTrue(torch.equal(golden(**args)[1], expected))
+                with self.assertRaisesRegex(ValueError, "cache_index"):
+                    golden(**dict(args, cache_index=torch.tensor([-1])))
+            self.assertEqual((tiny + tiny).view(torch.int32).item(), 0)
+            self.assertEqual(torch.get_num_threads(), threads)
+            self.assertEqual(torch.get_float32_matmul_precision(), "medium")
+        finally:
+            torch.set_flush_denormal(flushed)
+            torch.set_float32_matmul_precision(precision)
+            torch.set_num_threads(threads)
+
+    def test_a5_bypasses_arch92_golden_guards(self):
+        with (
+            patch.object(
+                self.golden, "_validate_arch92_inputs", side_effect=AssertionError
+            ),
+            patch.object(self.golden, "_qa_partitions", side_effect=AssertionError),
+            patch.object(self.golden, "_recover_hif8_qa", side_effect=AssertionError),
+            patch.object(torch, "autocast", side_effect=AssertionError),
+            patch.object(torch, "set_flush_denormal", side_effect=AssertionError),
+            patch.object(
+                torch, "set_float32_matmul_precision", side_effect=AssertionError
+            ),
+        ):
+            self.spec.MlaPrologV2A5TorchSpec.golden(
+                **self._golden_inputs(), short_soc_version="Ascend950PR"
+            )
 
     def test_fp8_subnormal_descale(self):
         value = torch.tensor([[[2.0**-119, 2.0**-122], [0.0, 0.0]]])
@@ -317,19 +443,15 @@ class L2ReferenceTests(unittest.TestCase):
         )
 
     def test_arch92_hif8_decode_partition_scope(self):
-        def select(*args, max_partial_k):
-            return (128, 4) if max_partial_k == 512 else (64, 2)
-
-        kernel = SimpleNamespace(
-            PREFILL_ROWS=128, QR_MAX_PARTIAL_K=512, _select_front_kn=select
-        )
         info = SimpleNamespace(available=True, cube_core_num=64, vector_core_num=64)
         modules = {
             "cannbotdsl": SimpleNamespace(get_platform_info=lambda **kwargs: info),
-            "mla_prolog_v4_ttk_ops": SimpleNamespace(_load_under_test=lambda: kernel),
         }
         with (
             patch.dict(sys.modules, modules),
+            patch.object(
+                self.peer.adapter, "_load_under_test", side_effect=AssertionError
+            ),
             patch.object(
                 torch, "npu", SimpleNamespace(current_stream=lambda: None), create=True
             ),
@@ -343,7 +465,7 @@ class L2ReferenceTests(unittest.TestCase):
                 parts(2, 1536, 2048, dict(opts, weight_format="ND"), 128), 2
             )
             info.vector_core_num = 32
-            self.assertEqual(parts(2, 1536, 2048, opts, 128), 2)
+            self.assertEqual(parts(2, 1536, 2048, opts, 128), 1)
 
     def test_arch92_hif8_qa_rounding(self):
         # Each trailing segment adds half an FP32 ULP at 1.0.
@@ -364,14 +486,26 @@ class L2ReferenceTests(unittest.TestCase):
         wb, wk = torch.zeros(256, 640), torch.zeros(1, 256, 512)
         wb[0, 0] = wk[0, 0, 0] = 1.0
         opts = dict(norm_eps=eps, qr_scale=1.0, rope_mode=0, weight_format="ND")
-        args = self.ref, x, (wa, wb, wk), gamma, None, None, opts
-        with patch.object(self.golden, "_qa_partitions", side_effect=[2, 1]) as plan:
-            split = self.golden._ordinary_query(*args, arch92=True, tokens=1)
-            single = self.golden._ordinary_query(*args, arch92=True, tokens=1)
-            self.golden._ordinary_query(*args, arch92=False, tokens=1)
-            self.golden._ordinary_query(*args, arch92=True, tokens=129)
-        self.assertEqual(plan.call_count, 2)
+
+        def codes(tokens):
+            return self.golden._hif8_query(
+                self.ref,
+                x.expand(tokens, -1),
+                wa,
+                wb,
+                wk,
+                gamma,
+                None,
+                None,
+                opts,
+                arch92=True,
+            )
+
+        with patch.object(self.golden, "_qa_partitions", side_effect=[2, 1, 2]):
+            split, single, long_q = codes(128), codes(1), codes(129)
+        self.assertTrue(torch.equal(split, long_q[:128]))
         self.assertFalse(split.any())
+        self.assertFalse(long_q.any())
         self.assertGreater(single[0, 0, 0].item(), 0)
 
     def test_hif8_unrelated_token_across_chunks(self):
@@ -387,7 +521,7 @@ class L2ReferenceTests(unittest.TestCase):
         opts = dict(
             weight_format="ND", return_qr=False, norm_eps=1.0, qr_scale=1.0, rope_mode=0
         )
-        with patch.object(self.golden, "_qa_partitions", return_value=8):
+        with patch.object(self.golden, "_qa_partitions", return_value=8) as plan:
             for pos in (8, 1024):
                 x[:, 1] = 0.0
                 x[pos, 1] = 1.0
@@ -404,6 +538,8 @@ class L2ReferenceTests(unittest.TestCase):
                     arch92=True,
                 )
                 self.assertFalse(codes.any())
+        self.assertEqual(plan.call_count, 2)
+        self.assertEqual(plan.call_args.args[0], len(x))
 
     def test_cache_physical_guard_and_zero_scale(self):
         # One token per chunk. The negative row must never exempt slot 0.
@@ -756,7 +892,10 @@ class L2ReferenceTests(unittest.TestCase):
         # Peak / 32768 is subnormal. Its smaller neighbour must not saturate.
         q = torch.zeros(1, 1, 512)
         q[0, 0, :2] = torch.tensor([2.0**-117, -(2.0**-120)])
-        with patch.object(self.golden, "_ordinary_query", return_value=q):
+        with (
+            patch.object(self.golden, "_qa_partitions", return_value=1),
+            patch.object(self.golden, "_ordinary_query", return_value=q),
+        ):
             codes = self.golden._hif8_query(
                 self.ref,
                 torch.zeros(1, 32),
@@ -831,6 +970,314 @@ class L2ReferenceTests(unittest.TestCase):
                     fn, self.spec._a5_xpu_views if a5 else self.spec._xpu_views
                 )
 
+    def test_arch92_mix64_target(self):
+        detect = self.spec._arch92_mix64
+        cfg = SimpleNamespace(dev_plat="Ascend960DT", core_limit=(64, 64))
+        self.assertTrue(detect(cfg, "cpu"))
+        self.assertFalse(detect(cfg, "ascend950"))
+        cfg.core_limit = (64, 32)
+        self.assertFalse(detect(cfg, "cpu"))
+        cfg.core_limit = None
+        self.assertFalse(detect(cfg, "cpu"))
+        npu = SimpleNamespace(
+            is_initialized=lambda: True,
+            current_device=lambda: 0,
+            current_stream=lambda: None,
+            get_device_properties=lambda _: SimpleNamespace(
+                cube_core_num=64, vector_core_num=64
+            ),
+            get_stream_limit=lambda _: dict(cube_core_num=64, vector_core_num=64),
+        )
+        with patch.object(torch, "npu", npu, create=True):
+            self.assertTrue(detect(cfg, "dav-9201"))
+            cfg.core_limit = (32, 64)
+            self.assertFalse(detect(cfg, "dav-9201"))
+
+    def test_arch92_offline_hif8_qa(self):
+        numerics = self.spec._load_impl_module("numerics")
+        self.assertEqual(numerics.front_parts_64(1536, 2048, 2), 2)
+        self.assertEqual(numerics.front_parts_64(1536, 576, 2), 6)
+        self.assertEqual(numerics.front_parts_64(7680, 1536, 52), 5)
+        # The unit in the second K group is lost before the two groups cancel.
+        x = torch.ones(2, 1536, dtype=torch.bfloat16)
+        wa = x.new_zeros(1536, 2048)
+        wa[0, 0], wa[768, 0], wa[784, 0] = 2.0**30, -(2.0**30), 1.0
+        wb, wk = x.new_zeros(2048, 256), x.new_zeros(1, 256, 512)
+        wb[0, 0] = wk[0, 0, 0] = 1
+        args = (
+            x,
+            wa,
+            wb,
+            x.new_zeros(1536, 512),
+            wk,
+            torch.ones(2048),
+            torch.ones(512),
+            torch.zeros(1, 16, 1, 512, dtype=torch.uint8),
+            torch.arange(2),
+        )
+        opts = dict(qkv_quant_mode=3, quant_scale_kv=torch.ones(1), rope_mode=0)
+        target = self.spec.MlaPrologV2Arch92Mix64Spec
+        with patch.object(self.golden, "_arch92_cores", side_effect=AssertionError):
+            high = target.golden(
+                *args, **opts, weight_format="NZ", short_soc_version="cpu"
+            )
+            online = target.golden(
+                *args, **opts, weight_format="NZ", short_soc_version="dav-9201"
+            )
+        self.assertTrue(torch.equal(high[0].codes, online[0].codes))
+        self.assertGreater(
+            high[1].item(), 0
+        )  # Independent FP64 projection retains the unit.
+        self.assertFalse(high[0].codes.any())
+        before = torch.get_num_threads()
+        with patch.dict(os.environ, MLA_PROLOG_CPU_THREADS="1"):
+            out = target.third_party["torch"](*args, **opts)
+        self.assertEqual(torch.get_num_threads(), before)
+        self.assertEqual(out[1].item(), 0)
+        self.assertEqual(len(out), 6)
+        for slot in (0, 3, 4):
+            self.assertIsNone(out[slot])
+
+    def test_mix64_nz_hif8_qa_recovery(self):
+        target = self.spec.MlaPrologV2Arch92Mix64Spec
+        args = self._golden_inputs()
+        for name in ("wqa", "wqb", "wkva"):
+            args[name] = args[name].T.contiguous()
+        args.update(weight_format="NZ", short_soc_version="cpu")
+        x, wa, wb = args["x"], args["wqa"], args["wqb"]
+        wa[1, 0] = 1
+        baseline = target.golden(**args)
+        self.assertTrue(baseline[0].codes.any())
+        for sign in (1, -1):
+            x[0, :2] = sign * torch.finfo(x.dtype).max
+            out = target.golden(**args)
+            self.assertTrue(torch.isfinite(out[1]).all())
+            self.assertTrue(torch.equal(out[0].codes[1], baseline[0].codes[1]))
+            self.assertEqual(out[0].codes[0, 0, 0].item(), 110 if sign > 0 else 238)
+        # Two overflowing partials cancel. The unit residual must retain
+        # its scale relative to the normal token, including epsilon.
+        x.zero_()
+        x[0, 0] = x[0, 512] = 2.0**127
+        x[:, 900] = 1
+        wa[0, 0], wa[512, 0], wa[900, 2] = 4, -4, 1
+        wb[2, 0] = 1
+        out = target.golden(**args)
+        self.assertTrue(torch.equal(out[0].codes, baseline[0].codes))
+        # Do not invent a finite peak for genuinely non-finite input.
+        x[0, 0] = torch.nan
+        self.assertFalse(target.golden(**args)[0].codes.any())
+        # Two maximal operands still overflow after the bounded retry.
+        x[0, 0] = wa[0, 0] = torch.finfo(x.dtype).max
+        self.assertFalse(target.golden(**args)[0].codes.any())
+
+    def test_arch92_xpu_hif8_one_pass(self):
+        peer = self.spec.MlaPrologV2Arch92Mix64Spec.third_party["torch"]
+        args = dict(self._golden_inputs(), return_qr=True, norm_eps=1.0)
+        # Two different peaks in two chunks, the maximum is in the first.
+        args["x"][1, 0] = 0
+        with (
+            patch.object(self.peer, "_CHUNK_ELEMENTS", 1024),
+            patch.object(self.peer, "_query", wraps=self.peer._query) as project,
+            patch.object(self.peer, "quantize_q", side_effect=AssertionError),
+            patch.object(self.peer, "_payload", side_effect=AssertionError),
+            patch.object(self.peer, "_cache_views", side_effect=AssertionError),
+        ):
+            out = peer(**args)
+        self.assertEqual(project.call_count, 2)
+        self.assertEqual(out[1].item(), 1 / 32768)
+        self.assertEqual(out[2][:, 0].tolist(), [1, 0])
+        self.assertEqual(out[5].numel(), 0)
+        for slot in (0, 3, 4):
+            self.assertIsNone(out[slot])
+
+    def test_arch92_xpu_qa_boundary_and_kva_split(self):
+        peer = self.spec.MlaPrologV2Arch92Mix64Spec.third_party["torch"]
+        args = self._golden_inputs()
+        # Eight QA groups. The second K group loses the unit before cancellation.
+        wa = args["wqa"]
+        wa[0, 0], wa[0, 128], wa[0, 144] = 2.0**30, -(2.0**30), 1
+        for t in (128, 129):
+            args["x"] = torch.ones(t, 1024, dtype=torch.bfloat16)
+            args["cache_index"] = torch.arange(t)
+            args["kv_cache"] = torch.zeros(9, 16, 1, 512, dtype=torch.uint8)
+            self.assertEqual(peer(**args)[1].item(), 0)
+        args.update(
+            qkv_quant_mode=0, quant_scale_kv=None, kv_cache=args["kv_cache"].bfloat16()
+        )
+        args["wkva"][0] = args["wqa"][0]
+        with patch.object(self.peer, "_cube_ftz", wraps=self.peer._cube_ftz) as dot:
+            cache = peer(**args)[3]
+        self.assertGreater(dot.call_args.args[2], 1)
+        self.assertFalse(cache.any())
+
+    def test_arch92_math_and_ordinary_singleton_tail(self):
+        target = self.spec.MlaPrologV2Arch92Mix64Spec
+        # Placing the residual between the large terms also defeats naive FP64
+        # accumulation. The mathematical path must not use the Cube reduction.
+        x = torch.ones(3, 16, dtype=torch.float64)
+        w = torch.zeros(16, 1, dtype=torch.float64)
+        w[0], w[1], w[2] = 2.0**60, 1, -(2.0**60)
+        with patch.object(self.golden, "_cube_ftz", side_effect=AssertionError):
+            self.assertTrue((self.golden._math_dot(x, w) == 1).all())
+        args = dict(self._golden_inputs(), return_qr=True)
+        args["x"] = torch.ones(3, 1024, dtype=torch.bfloat16)
+        args["cache_index"] = torch.arange(3)
+        args["wqa"][0, [0, 2, 3]] = args["x"].new_tensor([2**60, -(2**60), 1])
+        args["wkva"][0] = args["wqa"][0]
+        # Same row on either side of a 2 + 1 split. The exact dot is one.
+        with (
+            patch.object(self.golden, "_MATH_CHUNK_BYTES", 2 * 1024 * 8),
+            patch.object(self.peer, "_CHUNK_ELEMENTS", 2 * 1024),
+        ):
+            for mode in (3, 0):
+                if mode == 0:
+                    args.update(
+                        qkv_quant_mode=0,
+                        quant_scale_kv=None,
+                        kv_cache=args["kv_cache"].bfloat16(),
+                    )
+                high = target.golden(**args, short_soc_version="cpu")
+                out = target.third_party["torch"](**args)
+                self.assertTrue((high[2][:, 0] > 25).all())
+                self.assertTrue((out[2][:, 0] == 25.25).all())
+                if mode == 0:
+                    self.assertTrue((high[3][0, :3, 0, 0] > 22).all())
+                    self.assertTrue((out[3][0, :3, 0, 0] == 22.625).all())
+
+    def test_arch92_query_cancellation_and_masked_tiny_dot(self):
+        target = self.spec.MlaPrologV2Arch92Mix64Spec
+        args = self._golden_inputs()
+        args["wqa"][:, 0] = 1
+        wb, wk = args["wqb"], args["wkb"]
+        wb[0, 2], wb[0, 3], wk[0, 0, 0] = -1, 2.0**-26, 2.0**29
+        # WQB residual survives, including a single token processed by itself.
+        args["x"][0, 0] = 0
+        with patch.object(self.peer, "_CHUNK_ELEMENTS", 1024):
+            self.assertEqual(target.third_party["torch"](**args)[1].item(), 2.0**-12)
+        args["wqa"][1:] = 0
+        args["norm_weight_qa"].fill_((1 / 640 + 1e-5) ** 0.5)
+        wb.zero_()
+        wb[:8, 0], wk[0, :8, :] = 2.0**-127, 2.0**127
+        for unused in (0, 1):
+            wb[:8, 1] = unused
+            high = target.golden(**args, short_soc_version="cpu")
+            self.assertGreater(high[1].item(), 0)
+            self.assertFalse(high[0].codes.any())
+            self.assertEqual(target.third_party["torch"](**args)[1].item(), 0)
+
+    def test_arch92_xpu_overflow_preserves_residual(self):
+        peer = self.spec.MlaPrologV2Arch92Mix64Spec.third_party["torch"]
+        args = dict(self._golden_inputs(), return_qr=True)
+        args["x"][0, 0] = args["x"][0, 512] = 2.0**127
+        args["wqb"][0, 2] = 1
+        for mode, weight in ((3, args["wqa"]), (0, args["wkva"])):
+            if mode == 0:
+                args.update(
+                    qkv_quant_mode=0,
+                    quant_scale_kv=None,
+                    kv_cache=args["kv_cache"].bfloat16(),
+                )
+            weight[0, 0], weight[0, 512], weight[2, 900] = 4, -4, 1
+            for residual in (1, 2.0**30):
+                args["x"][0, 900] = residual
+                for unused in (0, 2.0**127):
+                    weight[1, 1] = unused  # x[:, 1] is always zero.
+                    out = peer(**args)
+                    row = out[2][0] if mode == 3 else out[3][0, 0, 0]
+                    self.assertTrue(row.isfinite().all())
+                    self.assertEqual(row[2].item(), 25.25 if mode == 3 else 22.625)
+
+    def test_arch92_xpu_norm_overflow(self):
+        peer = self.spec.MlaPrologV2Arch92Mix64Spec.third_party["torch"]
+        args = dict(self._golden_inputs(), return_qr=True)
+        args["x"][0, :2] = torch.finfo(torch.bfloat16).max
+        args["wqa"][0, :2] = 1
+        original = args["x"].clone()
+        out = peer(**args)
+        self.assertTrue(out[1].isfinite().all())
+        self.assertGreater(out[1].item(), 0)
+        self.assertEqual(out[2][0, 0], torch.tensor(640**0.5).bfloat16())
+        self.assertTrue(torch.equal(original, args["x"]))
+        args["x"][0, 0] = torch.nan
+        self.assertTrue(peer(**args)[1].isnan().all())
+
+    def test_arch92_xpu_cache_overflow(self):
+        # RoPE scales an overflowing KR projection back into the BF16 range.
+        x = torch.zeros(2, 1024, dtype=torch.bfloat16)
+        x[:, 0] = torch.finfo(x.dtype).max
+        w = torch.zeros(576, 1024)
+        w[0, 0], w[512, 0], w[513, 0] = 2.0, 2.0, 0.25
+        sin = x.new_zeros(2, 64)
+        cos = x.new_full((2, 64), 0.25)
+        cache = self.peer._payload(
+            self.ref,
+            x,
+            w,
+            torch.ones(512),
+            1e-5,
+            1.0,
+            sin,
+            cos,
+            1,
+            0,
+            None,
+            kva_parts=8,
+        )
+        self.assertTrue(cache.isfinite().all())
+        self.assertTrue(torch.equal(cache[:, 512], x[:, 0] / 2))
+        self.assertTrue(torch.equal(cache[:, 544], x[:, 0] / 16))
+        self.assertEqual(cache[0, 0], torch.tensor(512**0.5).bfloat16())
+
+    def test_arch92_xpu_environment(self):
+        peer = self.spec.MlaPrologV2Arch92Mix64Spec.third_party["torch"]
+        args = self._golden_inputs()
+        threads = torch.get_num_threads()
+        precision = torch.get_float32_matmul_precision()
+        tiny = torch.tensor(1, dtype=torch.int32).view(torch.float32)
+        flushed = (tiny + tiny).view(torch.int32).item() == 0
+        worker_threads = 1 if threads != 1 else 2
+
+        def probe(*values, **kwargs):
+            self.assertEqual(torch.get_num_threads(), worker_threads)
+            self.assertEqual(torch.get_float32_matmul_precision(), "highest")
+            self.assertFalse(torch.is_autocast_enabled("cpu"))
+            self.assertEqual((tiny + tiny).view(torch.int32).item(), 2)
+            raise RuntimeError("probe")
+
+        try:
+            torch.set_float32_matmul_precision("medium")
+            supported = torch.set_flush_denormal(True)
+            with (
+                patch.dict(os.environ, MLA_PROLOG_CPU_THREADS=str(worker_threads)),
+                patch.object(self.peer, "_query", side_effect=probe),
+                torch.autocast("cpu", dtype=torch.bfloat16),
+            ):
+                for mode in range(4):
+                    dtype = (
+                        torch.bfloat16,
+                        torch.float8_e4m3fn,
+                        torch.float8_e4m3fn,
+                        torch.uint8,
+                    )[mode]
+                    args.update(
+                        qkv_quant_mode=mode,
+                        quant_scale_kv=torch.ones(1) if mode >= 2 else None,
+                        kv_cache=torch.zeros(
+                            1, 16, 1, 528 if mode == 1 else 512, dtype=dtype
+                        ),
+                    )
+                    with self.assertRaisesRegex(RuntimeError, "probe"):
+                        peer(**args)
+                    self.assertEqual(torch.get_num_threads(), threads)
+                    self.assertEqual(torch.get_float32_matmul_precision(), "medium")
+                    self.assertTrue(torch.is_autocast_enabled("cpu"))
+                    if supported:
+                        self.assertEqual((tiny + tiny).view(torch.int32).item(), 0)
+        finally:
+            torch.set_num_threads(threads)
+            torch.set_float32_matmul_precision(precision)
+            torch.set_flush_denormal(flushed)
+
     def test_a5_cpu_front_and_hif8_qr_reuse(self):
         rng = torch.Generator().manual_seed(42)
 
@@ -853,6 +1300,9 @@ class L2ReferenceTests(unittest.TestCase):
         a5 = self.spec.MlaPrologV2A5TorchSpec.third_party["torch"]
         with (
             patch.object(self.peer, "_CHUNK_ELEMENTS", 2048),
+            patch.object(
+                self.peer, "arch92_cpu_environment", side_effect=AssertionError
+            ),
             patch.object(self.golden, "_cube_ftz", wraps=self.golden._cube_ftz) as cube,
         ):
             before = regular(*args, return_qr=True, **opts)
@@ -990,11 +1440,110 @@ class Arch92DeviceTests(unittest.TestCase):
         )
         return tuple(t.cpu() for t in (*outputs, args[7]))
 
+    def test_nd_bf16_prefill_kva_windows(self):
+        # Exercise ordinary and >64 KiB KVA partials, including a tail window.
+        for dim in (4096, 7680):
+            x = torch.ones(129, dim, dtype=torch.bfloat16)
+            wkva = x.new_zeros(576, dim)
+            wkva[:, 0] = 1
+            wkva[:, -1] = 2
+            cache = x.new_zeros(9, 16, 1, 576)
+            args = (
+                x,
+                x.new_zeros(640, dim),
+                x.new_zeros(256, 640),
+                wkva,
+                x.new_zeros(1, 192, 512),
+                torch.ones(640),
+                torch.ones(512),
+                cache,
+                torch.arange(len(x)),
+            )
+            values = [v.to(self.device) for v in args]
+            torch.ops.cann_ops_transformer.mla_prolog_v2(
+                *values,
+                0,
+                rope_mode=2,
+                rope_sin=x.new_zeros(129, 64).to(self.device),
+                rope_cos=x.new_ones(129, 64).to(self.device),
+            )
+            rows = values[7].cpu().reshape(-1, 576)
+            self.assertTrue((rows[:129, :512] == 1).all())
+            self.assertTrue((rows[:129, 512:] == 3).all())
+            self.assertFalse(rows[129:].any())
+
     def test_large_finite_projection(self):
         for power in (59, 60):
             q, _, qr, cache = self.run_projection(0, power)
             for value in (q, qr, cache):
                 self.assertTrue(value.numel() and (value == 1.0).all())
+
+    def test_mix64_nz_hif8_qa_overflow(self):
+        import torch_npu
+
+        props = torch.npu.get_device_properties(torch.npu.current_device())
+        quota = torch.npu.get_stream_limit(torch.npu.current_stream())
+        cores = min(
+            props.cube_core_num,
+            props.vector_core_num,
+            quota["cube_core_num"],
+            quota["vector_core_num"],
+        )
+        if cores != 64:
+            self.skipTest("requires 64 MIX cores")
+        x = torch.zeros(3, 1536, dtype=torch.bfloat16)
+        peak = torch.finfo(x.dtype).max
+        x[0, :2], x[1, :2], x[2, :2] = peak, -peak, 1
+        wa, wb = x.new_zeros(1536, 2048), x.new_zeros(2048, 256)
+        wa[:2], wb[0, 0] = 1, 1
+        wk = x.new_zeros(1, 256, 512)
+        wk[0, 0] = 1
+
+        def project(tokens, gamma):
+            nz = [
+                torch_npu.npu_format_cast(w.to(self.device), 29)
+                for w in (wa, wb, x.new_zeros(1536, 512))
+            ]
+            cache = torch.zeros(1, 16, 1, 512, dtype=torch.uint8, device=self.device)
+            indices = torch.arange(len(tokens), device=self.device)
+            return torch.ops.cann_ops_transformer.mla_prolog_v2(
+                tokens.to(self.device),
+                *nz,
+                wk.to(self.device),
+                gamma.to(self.device),
+                torch.ones(512, device=self.device),
+                cache,
+                indices,
+                3,
+                quant_scale_kv=torch.ones(1, device=self.device),
+                rope_mode=0,
+                return_qr=True,
+            )
+
+        gamma = torch.ones(2048)
+        q, scale, qr = project(x, gamma)
+        self.assertEqual(scale.item(), 2.0**-15)
+        signs = torch.tensor([1, -1, 1])[:, None]
+        self.assertTrue((qr.cpu() == signs).all())
+        codes = torch.tensor([110, 238, 110], dtype=torch.uint8)[:, None]
+        self.assertTrue((q.cpu().view(torch.uint8).reshape(3, -1) == codes).all())
+
+        # The two K16 panels contain the same three products in different orders.
+        # Column 1 overflows. Column 0 must retain F * 2^-26 in both rows.
+        x.zero_()
+        wa.zero_()
+        x[0, :2] = x[0, 8] = peak
+        x[1, 16:18] = x[1, 24] = peak
+        wa[:2, 1] = wa[16:18, 1] = 1
+        wa[0, 0] = wa[16, 0] = 1
+        wa[1, 0] = wa[24, 0] = -1
+        wa[8, 0] = wa[17, 0] = 2.0**-26
+        gamma[0] = 2.0**30
+        q, scale, qr = project(x[:2], gamma)
+        # BF16 rounding of sqrt(2048) * 2^-27 * 2^30.
+        self.assertTrue((qr.cpu()[:, 0] == 362.0).all())
+        self.assertEqual(scale.item(), 362.0 * 2.0**-15)
+        self.assertTrue((q.cpu().view(torch.uint8) == 110).all())
 
     def test_subnormal_fp8_descale(self):
         for tokens in (1, 16):

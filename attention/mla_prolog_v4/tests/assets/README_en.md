@@ -187,7 +187,7 @@ python3 -m ttk e2e -i "$ASSETS/mla_prolog_v4.csv" \
     -o mla_prolog_v4_manual_result.csv
 ```
 
-With matching saved inputs and Golden data, replace `--dump in,golden,xpu` in the preparation command with `--dump xpu` to refresh only XPU outputs. Regenerate older seven-slot datasets and mode 3 datasets containing decoded floating-point CKV and KR. Use matching plugins on both hosts and save six-slot Golden and XPU data in a fresh directory. In mode 3, filenames for slots 0, 3 and 4 should contain `hifloat8`.
+With matching saved inputs and Golden data, replace `--dump in,golden,xpu` in the preparation command with `--dump xpu` to refresh only XPU outputs. Regenerate older seven-slot datasets and mode 3 datasets containing decoded floating-point CKV and KR. Use matching plugins on both hosts and a fresh directory when upgrading. Mode 3 Golden filenames for slots 0, 3 and 4 should contain `hifloat8`. The arch92 MIX64 plugin returns `None` for these three `requant` slots on the XPU, so they have no XPU files. The six positions are preserved. Slot 1 holds `descale_q`, slot 2 holds optional QR and slot 5 is empty.
 
 Keep the default `--golden-mode Enable` when loading data. Do not combine this workflow with `--validate` or `--backend cpu`.
 Specify a single output directory for data preparation. When loading, the CSV shapes and data types are checked against the saved files.
@@ -196,7 +196,11 @@ Use a new data directory after changing the case input definitions or reference 
 
 ## Precision criteria
 
-`spec.py` selects `cross_check/L2` for nonempty BF16 and FP32 outputs. TTK compares the NPU and XPU errors against CPU Golden. Only when testing ascend950 with a CPU XPU does the XPU reference update the FP32 accumulator every 16 terms along the reduction dimension for QA and KVA.
+`spec.py` selects `cross_check/L2` for nonempty BF16 and FP32 outputs. TTK compares the NPU and XPU errors against CPU Golden. When testing ascend950 with a CPU XPU, the XPU reference updates the FP32 accumulator every 16 terms along the reduction dimension for QA and KVA.
+
+On arch92 with 64 MIX pairs, the CPU XPU plans split-K from the full token count for mode 0 WKVA and mode 3 WQA. It updates the FP32 accumulator every 16 terms, merges the partitions, rounds to BF16 and reduces RMSNorm in groups of 64. If finite inputs overflow before normalization, it replays the affected rows with power-of-two scaling and adjusts epsilon accordingly. Mode 3 computes `descale_q` from the global peak in a single pass and skips HiF8 encoding and cache computation. All four modes use `MLA_PROLOG_CPU_THREADS` (default 8), disable CPU autocast and preserve subnormals. The plugin restores the caller's settings on exit.
+
+On a CPU-only host, add `--platform Ascend960DT --core-limit 64,64` to the `--no-prof` preparation command for this target. Check that TTK selects `MlaPrologV2Arch92Mix64Spec`. Update the plugin on both hosts and restart the XPU service. Generate inputs, Golden and XPU results in a fresh directory for each seed.
 
 | Output | Criterion |
 |---|---|

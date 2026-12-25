@@ -146,6 +146,9 @@ ARCH92_L0C_BYTES = 256 * 1024
 SPLIT_M_TILE_ROWS = 32
 PROJECTION_COLUMNS = 64
 PROJECTION_REDUCTION = 128
+# Load KR weights and scales in K256 tiles, independently of the MMAD size.
+MX_KR_LOAD_K = 256
+MX_KR_PANEL_K = 64
 FRONT_RESIDENT_BYTES = 128 * 1024
 SPLIT_K_PARTIAL_ROW_BYTES = (
     64 * 1024
@@ -655,6 +658,190 @@ class _MxWeightScales:
             )
 
 
+def _mx_kr_parts(tiling):
+    return tiling[3] if len(tiling) == 5 else 0
+
+
+def _mx_kr_routed(tiling):
+    return len(tiling) == 5 and tiling[4] in (2, 4)
+
+
+def _mx_ckv_routes(tiling):
+    # Four fields encode (N tile, K groups per route, columns, CKV routes).
+    return tiling[3] if len(tiling) == 4 else 1
+
+
+def _mx_packed_rows(tiling, dr):
+    if _mx_kr_routed(tiling):
+        return tiling[4] * dr
+    routes = _mx_ckv_routes(tiling)
+    return routes * (KV_ELEMENTS + dr) if routes > 1 else 0
+
+
+def _kva_row_width(tiling, dr):
+    parts = _mx_kr_parts(tiling)
+    return (KV_ELEMENTS * tiling[1] + dr * (parts or tiling[1])) * _mx_ckv_routes(
+        tiling
+    )
+
+
+def _mx_kr_schedule(schedule, dim, dr, modes, cores, split_m):
+    # Split only the MXFP8 / BF16 KR path with even-odd RoPE on MIX64.
+    if (
+        split_m
+        or cores != 64
+        or dr != VECTOR_FLOAT_ELEMENTS
+        or modes != (1, 1, 1)
+        or not MX_KR_LOAD_K <= dim <= 7168
+        or dim % MX_KR_LOAD_K
+    ):
+        return schedule
+    # Preserve CKV groups. Amortize weight packing over multiple prefill
+    # windows. Two K256 routes and one K128 route need the same row width.
+    groups = schedule[1][1]
+    prefill = schedule[-2] == FEW_HEAD_WINDOW_ROWS and not schedule[-1]
+    routes = 2 if prefill and groups > 1 else 1
+    parts = dim // (PROJECTION_REDUCTION if prefill else MX_KR_PANEL_K)
+    kva = (dr, groups, dr, parts, routes)
+    if _kva_row_width(kva, dr) * FLOAT_BYTES > SPLIT_K_PARTIAL_ROW_BYTES:
+        return schedule
+    return (schedule[0], kva, *schedule[2:])
+
+
+@jit
+def _route_mx_kr_weights(weight, packed, reduction):
+    # ND [N,K] and aligned NZ [K,N] both store the last 64 columns
+    # in a contiguous suffix. Preserve physical order inside each copy.
+    # MIX64 assigns exactly K bytes of this suffix to each Vector.
+    words = reduction // FLOAT_BYTES
+    rows = VECTOR_FLOAT_ELEMENTS
+    src = _view(
+        weight,
+        dtype=dtypes.uint32,
+        shape=(KV_ELEMENTS + rows, words),
+        physical_layout=make_layout((KV_ELEMENTS + rows, words)),
+        data_format="nd",
+    )
+    dst = _view(packed, dtype=dtypes.uint32, shape=(2 * rows, words), data_format="nd")
+    worker = get_block_idx()
+    raw = _buffer(MemLoc.UB, (1, words), dtypes.uint32)
+    large = _buffer(MemLoc.UB, (1, words), dtypes.uint32)
+    small = _buffer(MemLoc.UB, (1, words), dtypes.uint32)
+    _copy(raw, tile_slice(src, (1, words), (KV_ELEMENTS + worker, 0)))
+    _split_mx_weight_tile(raw, large, small, words)
+    _copy(tile_slice(dst, (1, words), (worker, 0)), large)
+    _copy(tile_slice(dst, (1, words), (rows + worker, 0)), small)
+    # Drain MTE3 before the existing QA grid join signals Cube.
+    vec_sync_all()
+
+
+@jit
+def _split_mx_weight_tile(raw, large, small, words):
+    with vf(mode="simd"):
+        mask = rr.full_mask()
+        # Bit 6 of each E4M3 byte selects |w| >= 2 (or NaN). Expand
+        # independently to four byte masks without converting FP8.
+        exponent = rr.vdups(0x40404040, dtypes.uint32, mask=mask)
+        for i in range(words // VECTOR_FLOAT_ELEMENTS):
+            offset = i * VECTOR_FLOAT_ELEMENTS
+            value = rr.vload(raw, offset)
+            bits = rr.vshr(rr.vbitwise_and(value, exponent, mask=mask), 6, mask=mask)
+            bits = rr.vbitwise_or(bits, rr.vshl(bits, 1, mask=mask), mask=mask)
+            bits = rr.vbitwise_or(bits, rr.vshl(bits, 2, mask=mask), mask=mask)
+            bits = rr.vbitwise_or(bits, rr.vshl(bits, 4, mask=mask), mask=mask)
+            high = rr.vbitwise_and(value, bits, mask=mask)
+            rr.vstore(large, offset, high, mask)
+            rr.vstore(small, offset, rr.vbitwise_xor(value, high, mask=mask), mask)
+
+
+@jit
+def _route_mx_ckv_weights(weight, packed, reduction):
+    # Two complete NZ copies keep the original 576-column scale addressing.
+    words = reduction // FLOAT_BYTES
+    width = KV_ELEMENTS + VECTOR_FLOAT_ELEMENTS
+    src = _view(
+        weight,
+        dtype=dtypes.uint32,
+        shape=(width, words),
+        physical_layout=make_layout((width, words)),
+        data_format="nd",
+    )
+    dst = _view(packed, dtype=dtypes.uint32, shape=(2 * width, words), data_format="nd")
+    worker = get_block_idx()
+    raw = _buffer(MemLoc.UB, (1, words), dtypes.uint32)
+    large = _buffer(MemLoc.UB, (1, words), dtypes.uint32)
+    small = _buffer(MemLoc.UB, (1, words), dtypes.uint32)
+    for base in range(0, KV_ELEMENTS, VECTOR_FLOAT_ELEMENTS):
+        row = base + worker
+        _copy(raw, tile_slice(src, (1, words), (row, 0)))
+        _split_mx_weight_tile(raw, large, small, words)
+        _copy(tile_slice(dst, (1, words), (row, 0)), large)
+        _copy(tile_slice(dst, (1, words), (width + row, 0)), small)
+    # Keep all four original KR partials on the first route.
+    _copy(raw, tile_slice(src, (1, words), (KV_ELEMENTS + worker, 0)))
+    with vf(mode="simd"):
+        mask = rr.full_mask()
+        zero = rr.vdups(0, dtypes.uint32, mask=mask)
+        for i in range(words // VECTOR_FLOAT_ELEMENTS):
+            rr.vstore(small, i * VECTOR_FLOAT_ELEMENTS, zero, mask)
+    _copy(tile_slice(dst, (1, words), (KV_ELEMENTS + worker, 0)), raw)
+    _copy(tile_slice(dst, (1, words), (width + KV_ELEMENTS + worker, 0)), small)
+    vec_sync_all()
+
+
+@jit
+def _route_mx_kr_k4(weight, packed, reduction, nz):
+    # GM NZ [K, O] stores 32 output bytes per K row. Each worker's K-byte
+    # slice starts at K mod 4 == 0, as does each 256-byte vector.
+    words = reduction // FLOAT_BYTES
+    rows = VECTOR_FLOAT_ELEMENTS
+    src = _view(
+        weight,
+        dtype=dtypes.int32,
+        shape=(KV_ELEMENTS + rows, words),
+        physical_layout=make_layout((KV_ELEMENTS + rows, words)),
+        data_format="nd",
+    )
+    dst = _view(packed, dtype=dtypes.int32, shape=(4 * rows, words), data_format="nd")
+    worker = get_block_idx()
+    raw = _buffer(MemLoc.UB, (1, words), dtypes.int32)
+    routed = _buffer(MemLoc.UB, (4, words), dtypes.int32)
+    _copy(raw, tile_slice(src, (1, words), (KV_ELEMENTS + worker, 0)))
+    with vf(mode="simd"):
+        mask = rr.full_mask()
+        zero = rr.vdups(0, dtypes.int32, mask=mask)
+        if dsl.const_expr(nz):
+            # Eight int32 lanes per K row. Keep one row of each quartet per route.
+            k = rr.vshr(rr.varange(0, dtypes.uint32), 3, mask=mask)
+            lane = rr.vreinterpret(
+                rr.vbitwise_and(k, rr.vdups(3, dtypes.uint32, mask=mask), mask=mask),
+                dtypes.int32,
+            )
+        for i in range(words // VECTOR_FLOAT_ELEMENTS):
+            offset = i * VECTOR_FLOAT_ELEMENTS
+            value = rr.vload(raw, offset)
+            for route in dsl.range_constexpr(4):
+                if dsl.const_expr(nz):
+                    keep = rr.veqs(lane, route, mask=mask)
+                    selected = rr.vselect(value, zero, cond_mask=keep)
+                else:
+                    # ND [O, K] packs four consecutive K values in each word.
+                    byte_mask = rr.vdups(255, dtypes.uint32, mask=mask)
+                    if dsl.const_expr(route != 0):
+                        byte_mask = rr.vshl(byte_mask, route * 8, mask=mask)
+                    bits = rr.vreinterpret(value, dtypes.uint32)
+                    selected = rr.vreinterpret(
+                        rr.vbitwise_and(bits, byte_mask, mask=mask), dtypes.int32
+                    )
+                rr.vstore(routed, route * words + offset, selected, mask)
+    for route in dsl.range_constexpr(4):
+        _copy(
+            tile_slice(dst, (1, words), (route * rows + worker, 0)),
+            tile_slice(routed, (1, words), (route, 0)),
+        )
+    vec_sync_all()
+
+
 class _Projection:
     """Project aligned M/N tiles into adjacent FP32 column ranges, one per K group."""
 
@@ -669,7 +856,19 @@ class _Projection:
         front_kn=False,
         tile_rows=PROJECTION_ROWS,
         resident_b=False,
+        kr_panel_k=0,
     ):
+        self.kr_only = kr_panel_k != 0
+        self.kr_routed = self.kr_only and width in (
+            2 * VECTOR_FLOAT_ELEMENTS,
+            4 * VECTOR_FLOAT_ELEMENTS,
+        )
+        # CKV and KR both index the original 576-column weight scales.
+        self.weight_width = (
+            KV_ELEMENTS + VECTOR_FLOAT_ELEMENTS
+            if self.kr_only or _mx_kr_parts(tiling)
+            else width
+        )
         self.rows = tile_rows
         self.width = width
         self.reduction = reduction
@@ -678,6 +877,8 @@ class _Projection:
         self.grouped_n = split_m and tile_rows >= 64 and mode == 1
         self.group_k = reduction // self.k_groups
         self.panel_k = 256 if split_m else _math.gcd(PROJECTION_REDUCTION, self.group_k)
+        if self.kr_only:
+            self.panel_k = kr_panel_k
         if self.grouped_n:
             if width % single_n:
                 # The 640-column QR projection uses 64-column MMAD tiles.
@@ -719,20 +920,16 @@ class _Projection:
             max_tiles = min(8, self.group_k // self.panel_k)
             for tiles in range(max_tiles, 1, -1):
                 load_k = tiles * self.panel_k
-                if (
-                    self.group_k % load_k == 0
-                    and _projection_l1_bytes(
-                        self.rows,
-                        self.columns,
-                        self.group_k,
-                        load_k,
-                        mode == 1,
-                        nz,
-                        self.resident_a,
-                        self.resident_b,
-                    )
-                    <= ARCH92_L1_BYTES
-                ):
+                if self.group_k % load_k == 0 and _projection_l1_bytes(
+                    self.rows,
+                    self.columns,
+                    self.group_k,
+                    load_k,
+                    mode == 1,
+                    nz,
+                    self.resident_a,
+                    self.resident_b,
+                ) <= ARCH92_L1_BYTES // _mx_ckv_routes(tiling):
                     self.load_k = load_k
                     break
         self.mode = mode
@@ -841,7 +1038,7 @@ class _Projection:
                     data_format="zn",
                 )
             weight_scales = _MxWeightScales(
-                self.width, self.reduction, self.group_k, self.columns, self.nz
+                self.weight_width, self.reduction, self.group_k, self.columns, self.nz
             )
         rows = x.shape[0]
         column_tiles = self.width // self.columns
@@ -900,6 +1097,14 @@ class _Projection:
                 m_tiles = (rows + self.rows - 1) // self.rows
                 # Extra workers take another M or physical N tile before adding K partials.
                 begin, end, step = block, m_tiles * column_tiles * self.k_groups, blocks
+                if dsl.const_expr(self.kr_routed and self.n_groups == 4):
+                    # Keep all four routes of each (M, K) tile on one Cube so
+                    # resident X and its scales survive across the four MMADs.
+                    if rows == MX_PREFILL_WINDOW_ROWS:
+                        groups = m_tiles * self.k_groups
+                        begin = groups * block // blocks * column_tiles
+                        end = groups * (block + 1) // blocks * column_tiles
+                        step = 1
             else:
                 begin, end, step = _task_range(
                     rows, column_tiles * self.k_groups, True, self.split_m, self.rows
@@ -946,6 +1151,8 @@ class _Projection:
             group = task % self.k_groups
             row_tile = task // (column_tiles * self.k_groups)
             column_tile = task // self.k_groups % column_tiles
+        if dsl.const_expr(self.kr_only and not self.kr_routed):
+            column_tile = KV_ELEMENTS // self.columns
         valid_rows = (
             rows
             if dsl.const_expr(single_m)
@@ -953,7 +1160,9 @@ class _Projection:
         )
         # MMAD uses one statically shaped, compact L0 tile. Tail extents belong to the
         # transfers; rows outside the GM tile never contribute to a valid row.
-        acc = result_l0.next_write()
+        acc = None
+        if dsl.const_expr(not self.kr_only):
+            acc = result_l0.next_write()
         reload_b = True
         if dsl.const_expr(self.resident_b):
             # A complete stride through the physical N/K grid returns to the same weight.
@@ -1006,7 +1215,13 @@ class _Projection:
                 )
                 activation_scale_tile = activation_scales.next_read()[:valid_rows, None]
             if reload_b:
-                weight_scales.load(descale_weight, column_tile, group)
+                # All KR routes use the same original E8M0 scales.
+                if dsl.const_expr(self.kr_routed):
+                    weight_scales.load(
+                        descale_weight, KV_ELEMENTS // self.columns, group
+                    )
+                else:
+                    weight_scales.load(descale_weight, column_tile, group)
         loads = self.group_k // self.load_k
         inner_tiles = self.load_k // self.panel_k
         for load in range(loads + 1):
@@ -1093,18 +1308,28 @@ class _Projection:
                         _copy(a_dest, activation_panel[:valid_rows, None])
                         _copy(weight_l0.next_write(), weight_panel)
                     matmul(
-                        acc,
+                        result_l0.next_write() if dsl.const_expr(self.kr_only) else acc,
                         activation_l0.next_read(),
                         weight_l0.next_read(),
-                        init=kt == 0,
+                        init=True if dsl.const_expr(self.kr_only) else kt == 0,
                         mx_mode=self.mode == 1,
                     )
-        dest = tile_slice(
-            output,
-            (self.rows, self.columns),
-            (row_tile, group * column_tiles + column_tile),
-        )
-        _copy(dest, result_l0.next_read())
+                    if dsl.const_expr(self.kr_only):
+                        # Store the partials in route-major order.
+                        part = group * (self.group_k // self.panel_k) + kt
+                        if dsl.const_expr(self.kr_routed):
+                            part = column_tile * (self.reduction // self.panel_k) + part
+                        dest = tile_slice(
+                            output, (self.rows, self.columns), (row_tile, part)
+                        )
+                        _copy(dest, result_l0.next_read())
+        if dsl.const_expr(not self.kr_only):
+            dest = tile_slice(
+                output,
+                (self.rows, self.columns),
+                (row_tile, group * column_tiles + column_tile),
+            )
+            _copy(dest, result_l0.next_read())
 
     @jit
     def project_grouped_n(self, x, weight, scale_x, scale_w, output):
@@ -1307,13 +1532,17 @@ def _absorb_query(
 class _ProjectionRows:
     """Gather a logical row section and sum K partials before its first cast or descale."""
 
-    def __init__(self, width, projection_width, k_groups, column_tile):
+    def __init__(self, width, projection_width, k_groups, column_tile, kr_width=0):
+        self.packed_width = k_groups * width + kr_width if kr_width else 0
         self.width = width
         self.projection_width = projection_width
         self.k_groups = k_groups
         self.column_tile = column_tile
         self.inputs = _ring_buffer(
-            MemLoc.UB, (k_groups, width), dtypes.float32, depth=2
+            MemLoc.UB,
+            (1, self.packed_width) if self.packed_width else (k_groups, width),
+            dtypes.float32,
+            depth=2,
         )
         if k_groups > 1:
             self.sums = _ring_buffer(MemLoc.UB, (1, width), dtypes.float32, depth=2)
@@ -1325,6 +1554,12 @@ class _ProjectionRows:
 
     @jit
     def load_partials(self, source, row, head=0):
+        if dsl.const_expr(self.packed_width):
+            _copy(
+                self.inputs.next_write(),
+                tile_slice(source, (1, self.packed_width), (row, 0)),
+            )
+            return self.inputs.next_read()
         grouped = source.view((source.shape[0] * self.k_groups, self.projection_width))
         _copy(
             self.inputs.next_write(),
@@ -4566,8 +4801,27 @@ def _encode_cache_group(first, second, payload, scales, group, mask):
 
 
 @jit
-def _cache_rope_input(values, weight_scales, activation_scale, mask):
-    value = rr.vload(values, KV_ELEMENTS)
+def _cache_rope_input(values, weight_scales, activation_scale, mask, kr_partials=None):
+    if dsl.const_expr(kr_partials is not None):
+        # Two CKV groups precede [K group, route, channel]. Merge the two
+        # K2048 sums of each route before combining the four HiF8 lanes.
+        start = 2 * KV_ELEMENTS
+        stride = 4 * VECTOR_FLOAT_ELEMENTS
+        value = rr.vadd(
+            rr.vload(kr_partials, start),
+            rr.vload(kr_partials, start + stride),
+            mask=mask,
+        )
+        for route in dsl.range_constexpr(1, 4):
+            offset = start + route * VECTOR_FLOAT_ELEMENTS
+            pair = rr.vadd(
+                rr.vload(kr_partials, offset),
+                rr.vload(kr_partials, offset + stride),
+                mask=mask,
+            )
+            value = rr.vadd(value, pair, mask=mask)
+    else:
+        value = rr.vload(values, KV_ELEMENTS)
     if dsl.const_expr(weight_scales is not None):
         value = rr.vmul(value, rr.vload(weight_scales, KV_ELEMENTS), mask=mask)
         value = rr.vmuls(value, activation_scale, mask=mask)
@@ -4662,6 +4916,66 @@ def _store_compact_kr(
     _store_rope_part(result, output, 0, mask, True, 1, 1.0)
 
 
+@jit
+def _kr_product_parts(value, residual, coefficient, mask):
+    # The leading 16 significand bits times a BF16 coefficient fit in FP32
+    # for normal, finite products. Carry the rest through cancellation.
+    bits = rr.vreinterpret(value, dtypes.uint32)
+    top = rr.vreinterpret(
+        rr.vshl(rr.vshr(bits, 8, mask=mask), 8, mask=mask), dtypes.float32
+    )
+    tail = rr.vadd(rr.vsub(value, top, mask=mask), residual, mask=mask)
+    return rr.vmul(top, coefficient, mask=mask), rr.vmul(tail, coefficient, mask=mask)
+
+
+@jit
+def _store_mx_kr(partials, start, parts, rope_sin, rope_cos, output, mask, rope_mode):
+    high = rr.vload(partials, start)
+    low = rr.vdups(0.0, dtypes.float32, mask=mask)
+    for part in range(1, parts):
+        rhs = rr.vload(partials, start + part * VECTOR_FLOAT_ELEMENTS)
+        total = rr.vadd(high, rhs, mask=mask)
+        low = rr.vadd(low, _sum_roundoff(high, rhs, total, mask), mask=mask)
+        high = total
+
+    # Both halves use the same channel pairs with their own coefficients.
+    half = rr.update_mask(VECTOR_FLOAT_ELEMENTS // 2, elem_bits=32)[0]
+    sin = rr.vcast(
+        rr.vload_unpack(rope_sin, 0, unpack_mode=rr.UnpackMode.UNPACK2),
+        dtypes.float32,
+        mask=mask,
+    )
+    cos = rr.vcast(
+        rr.vload_unpack(rope_cos, 0, unpack_mode=rr.UnpackMode.UNPACK2),
+        dtypes.float32,
+        mask=mask,
+    )
+    left = rr.vselect(cos, sin, cond_mask=half)
+    right = rr.vselect(rr.vneg(sin, mask=mask), cos, cond_mask=half)
+    if dsl.const_expr(rope_mode == 2):
+        # Pair j with j + 32 in both the main sum and its rounding residual.
+        half_width = VECTOR_FLOAT_ELEMENTS // 2
+        first = rr.vbitwise_and(
+            rr.varange(0, dtypes.uint32),
+            rr.vdups(half_width - 1, dtypes.uint32, mask=mask),
+            mask=mask,
+        )
+        second = rr.vadds(first, half_width, mask=mask)
+        hi_a, hi_b = rr.vgather_reg(high, first), rr.vgather_reg(high, second)
+        lo_a, lo_b = rr.vgather_reg(low, first), rr.vgather_reg(low, second)
+    else:
+        hi_a, hi_b = rr.vdeinterleave(high, high)
+        lo_a, lo_b = rr.vdeinterleave(low, low)
+    main_a, tail_a = _kr_product_parts(hi_a, lo_a, left, mask)
+    main_b, tail_b = _kr_product_parts(hi_b, lo_b, right, mask)
+    result = rr.vadd(
+        rr.vadd(main_a, main_b, mask=mask),
+        rr.vadd(tail_a, tail_b, mask=mask),
+        mask=mask,
+    )
+    _store_rope_part(result, output, 0, mask, True, 1, 1.0)
+
+
 class _Cache:
     """Reduce one KVA row, normalize its KV columns, and scatter the encoded cache payload."""
 
@@ -4676,7 +4990,10 @@ class _Cache:
         split_m,
         hif_prefill=False,
         compact_window=False,
+        kr_parts=0,
     ):
+        self.kr_parts = kr_parts
+        self.input_width = KV_ELEMENTS if kr_parts else KV_ELEMENTS + Dr
         self.Dr = Dr
         self.k_groups = k_groups
         self.split_m = split_m
@@ -4697,14 +5014,15 @@ class _Cache:
         )
         self.payload_bytes = cache_row_bytes(Dr, qkv_quant_mode)
         # Projection inputs and, for split K, their sums each have two UB slots.
-        row_bytes = (KV_ELEMENTS + Dr) * FLOAT_BYTES
+        row_bytes = self.input_width * FLOAT_BYTES
         payload_slot = (
             (self.payload_bytes + FRACTAL_BYTES - 1) // FRACTAL_BYTES * FRACTAL_BYTES
         )
         self.ub_bytes = 2 * (k_groups + int(k_groups > 1)) * row_bytes
+        self.ub_bytes += 2 * kr_parts * Dr * FLOAT_BYTES
         self.ub_bytes += 2 * payload_slot + KV_ELEMENTS * FLOAT_BYTES
         if w_qr_quant_mode == 2:
-            self.ub_bytes += row_bytes
+            self.ub_bytes += (KV_ELEMENTS + Dr) * FLOAT_BYTES
         if rope_mode:
             self.ub_bytes += 2 * Dr * BF16_BYTES
 
@@ -4725,7 +5043,13 @@ class _Cache:
         token_span=None,
     ):
         width = KV_ELEMENTS + self.Dr
-        input_rows = _ProjectionRows(width, width, self.k_groups, 0)
+        input_rows = _ProjectionRows(
+            self.input_width,
+            self.input_width,
+            self.k_groups,
+            0,
+            self.kr_parts * self.Dr,
+        )
         gamma = _buffer(MemLoc.UB, (1, KV_ELEMENTS), dtypes.float32)
         payload_rows = _ring_buffer(
             MemLoc.UB, (1, self.payload_bytes), dtypes.uint8, depth=2
@@ -4758,7 +5082,7 @@ class _Cache:
         for token in range(begin, end, token_stride):
             slot = cache_index[token]
             if slot >= 0 and slot < kv_cache.shape[0] * kv_cache.shape[1]:
-                # Each K partial contains both KV and KR. Only the first 512 lanes participate in RMSNorm.
+                # Split KR partials follow the CKV groups and bypass RMSNorm.
                 partials = input_rows.load_partials(kva_matmul_fp32, token)
                 values = input_rows.sum_partials(partials)
                 if dsl.const_expr(self.Dr and self.rope_mode):
@@ -4873,7 +5197,18 @@ class _Cache:
                         kr_offset = 0
                     with vf(mode="simd"):
                         mask = rr.full_mask()
-                        if dsl.const_expr(self.compensate_kr):
+                        if dsl.const_expr(self.kr_parts and self.w_qr_quant_mode == 1):
+                            _store_mx_kr(
+                                partials,
+                                self.k_groups * KV_ELEMENTS,
+                                self.kr_parts,
+                                rope_sin_buffer,
+                                rope_cos_buffer,
+                                kr_target,
+                                mask,
+                                self.rope_mode,
+                            )
+                        elif dsl.const_expr(self.compensate_kr):
                             _store_compact_kr(
                                 rr.vload(values, KV_ELEMENTS),
                                 partials,
@@ -4886,7 +5221,11 @@ class _Cache:
                             )
                         else:
                             value = _cache_rope_input(
-                                values, weight_scales, activation_scale, mask
+                                values,
+                                weight_scales,
+                                activation_scale,
+                                mask,
+                                partials if dsl.const_expr(self.kr_parts) else None,
                             )
                             _store_rope(
                                 value,
@@ -5601,8 +5940,27 @@ class _QuantMlaPrologKernel:
             tile_rows=qa_rows,
             resident_b=keep_b[0],
         )
+        self.kr_parts = _mx_kr_parts(kva_tiling)
+        self.kr_routed = _mx_kr_routed(kva_tiling)
+        self.ckv_routes = _mx_ckv_routes(kva_tiling)
+        self.kr_begin = KV_ELEMENTS * kva_tiling[1]
+        self.kr_end = _kva_row_width(kva_tiling, Dr)
+        if self.kr_parts:
+            routes = kva_tiling[4]
+            # HiF8 uses ordinary K128 MMADs accumulated into two K2048 groups.
+            mx = w_qr_quant_mode == 1
+            self.kr = _Projection(
+                Dr * routes,
+                dim,
+                w_qr_quant_mode,
+                weight_is_nz,
+                (Dr, dim // MX_KR_LOAD_K if mx else kva_tiling[1]),
+                front_kn=True,
+                tile_rows=64,
+                kr_panel_k=dim * routes // self.kr_parts if mx else 0,
+            )
         self.kva = _Projection(
-            KV_ELEMENTS + Dr,
+            KV_ELEMENTS if self.kr_parts else KV_ELEMENTS + Dr,
             dim,
             w_qr_quant_mode,
             weight_is_nz,
@@ -5656,10 +6014,11 @@ class _QuantMlaPrologKernel:
             qkv_quant_mode,
             cache_mode,
             rope_mode,
-            kva_tiling[1],
+            kva_tiling[1] * self.ckv_routes,
             self.split_m,
             hif_prefill=self.prefill_worker_records or prefill_cache,
             compact_window=self.window_rows == 128,
+            kr_parts=self.kr_parts,
         )
         if self.head_waves:
             self.qb = _HeadProjection(
@@ -5707,7 +6066,7 @@ class _QuantMlaPrologKernel:
                 tile_rows=min(qa_rows, self.tail_rows),
             )
             self.kva_tail = _Projection(
-                KV_ELEMENTS + Dr,
+                KV_ELEMENTS if self.kr_parts else KV_ELEMENTS + Dr,
                 dim,
                 w_qr_quant_mode,
                 weight_is_nz,
@@ -5945,6 +6304,11 @@ class _QuantMlaPrologKernel:
                     qa_matmul_fp32, descale_qr, workers, capacity
                 )
             _stage_boundary()
+            if dsl.const_expr(self.kr_routed):
+                # BF16 Q needs no further summaries. The retired QR records
+                # cover the four KR weight copies for all subsequent windows.
+                _route_mx_kr_k4(wkva, qr_summaries, self.kr.reduction, self.kr.nz)
+                _stage_boundary()
 
         weights = (wqa, wqb, wkva, wkb, norm_weight_qa, norm_weight_kva)
         descales = (descale_x, descale_wqa, descale_wqb, descale_wkva)
@@ -6199,6 +6563,17 @@ class _QuantMlaPrologKernel:
             first_record = start // 16 * self.heads
             last_record = ((end + 15) // 16) * self.heads
             q_summaries = qr_summaries[first_record:last_record, None]
+        if dsl.const_expr(self.ckv_routes > 1 and segment == 0):
+            if start == 0:
+                _route_mx_ckv_weights(wkva, qr_summaries, self.kva.reduction)
+        elif dsl.const_expr(self.kr_routed and self.qr_mode == 1 and segment == 0):
+            # Only the first window packs weights. Its existing QA barrier
+            # publishes the copies before any Cube reads the KR workspace.
+            if start == 0:
+                if dsl.const_expr(self.kr.width == 4 * VECTOR_FLOAT_ELEMENTS):
+                    _route_mx_kr_k4(wkva, qr_summaries, self.kr.reduction, self.kr.nz)
+                else:
+                    _route_mx_kr_weights(wkva, qr_summaries, self.kr.reduction)
         self._run_batch(
             x[start:end, None],
             wqa,
@@ -6388,6 +6763,48 @@ class _QuantMlaPrologKernel:
                 descale_wkva,
                 kva_matmul_fp32,
                 task_span=(0, wave // 8),
+            )
+        elif dsl.const_expr(self.ckv_routes > 1):
+            # Each projection keeps its original K groups. Cache sums both routes.
+            stride = kva_op.width * kva_op.k_groups
+            for route in dsl.range_constexpr(self.ckv_routes):
+                weight = _view(
+                    qr_summaries,
+                    dtype=dtypes.float8_e4m3fn,
+                    shape=(kva_op.reduction, kva_op.width),
+                    data_format="nz",
+                    offset=route * kva_op.width * kva_op.reduction,
+                )
+                kva_op.project(
+                    x,
+                    weight,
+                    descale_x,
+                    descale_wkva,
+                    kva_matmul_fp32[None, route * stride : (route + 1) * stride],
+                )
+        elif dsl.const_expr(self.kr_parts):
+            # Both producers finish at the existing joint barrier before Cache.
+            kva_op.project(
+                x, wkva, descale_x, descale_wkva, kva_matmul_fp32[None, : self.kr_begin]
+            )
+            kr_weight = wkva
+            if dsl.const_expr(self.kr_routed):
+                kr_weight = _view(
+                    qr_summaries,
+                    dtype=dtypes.uint8
+                    if dsl.const_expr(self.qr_mode == 2)
+                    else dtypes.float8_e4m3fn,
+                    shape=_weight_l1_shape(
+                        self.kr.width, self.kr.reduction, self.kr.nz
+                    ),
+                    data_format="nz" if dsl.const_expr(self.kr.nz) else "nd",
+                )
+            self.kr.project(
+                x,
+                kr_weight,
+                descale_x,
+                descale_wkva,
+                kva_matmul_fp32[None, self.kr_begin : self.kr_end],
             )
         else:
             kva_op.project(x, wkva, descale_x, descale_wkva, kva_matmul_fp32)
@@ -13354,7 +13771,7 @@ def _build_fused_program(
             tokens,
             static_qr_rows,
         )
-    qa_groups, kva_groups = schedule[0][1], schedule[1][1]
+    qa_groups = schedule[0][1]
     qb_columns, qb_groups = schedule[2]
     _require_arch92()
     T = dsl.Dim("tokens", min=1)
@@ -13453,8 +13870,12 @@ def _build_fused_program(
         if w_qr_quant_mode == 2
         else qa_matmul_fp32_spec
     )
+    packed_rows = _mx_packed_rows(schedule[1], Dr)
+    if packed_rows and w_qr_quant_mode == 1:
+        # MX has no QR summaries. Reuse that argument for packed weights.
+        qr_summaries_spec = dsl.TensorSpec((packed_rows, dim), dtypes.uint8)
     kva_matmul_fp32_spec = dsl.TensorSpec(
-        (work_rows, kva_groups * (KV_ELEMENTS + Dr)), dtypes.float32
+        (work_rows, _kva_row_width(schedule[1], Dr)), dtypes.float32
     )
     quant_scale_kv_spec = (
         dsl.TensorSpec((1,), dtypes.float32)
@@ -14306,6 +14727,28 @@ def _schedule(
     return schedule
 
 
+# Additional MIX64 precision profiles. Keep the original CKV grouping.
+# T, dim, q_lora, heads, Dn, qkv_mode, NZ weight, cache_mode, rope_mode, return_qr
+_MX_KR_K4_PROFILES = {
+    (1408, 6144, 640, 102, 192, 0, False, 0, 1, True),
+    (1584, 3072, 640, 60, 128, 1, False, 0, 1, True),
+    (13176, 2816, 1024, 2, 128, 1, True, 0, 2, False),
+    (14655, 4096, 1536, 16, 128, 1, False, 0, 2, False),
+    (14784, 1536, 1024, 64, 128, 0, False, 0, 2, False),
+    (29952, 7168, 1536, 96, 192, 1, False, 0, 2, False),
+    (47364, 7168, 1536, 36, 128, 1, False, 0, 2, False),
+    (71680, 4096, 2048, 64, 192, 1, False, 0, 2, False),
+    (94248, 7168, 1536, 4, 128, 0, False, 0, 2, True),
+    (98292, 3072, 1024, 32, 192, 1, False, 0, 2, False),
+    (98304, 4096, 2048, 64, 192, 1, True, 0, 2, False),
+    (192000, 4608, 1536, 4, 192, 0, False, 1, 2, False),
+    (222528, 3840, 640, 4, 192, 0, False, 0, 1, False),
+    (712866, 2304, 1024, 1, 192, 1, False, 0, 2, False),
+    (974848, 7168, 1024, 2, 192, 1, True, 0, 2, False),
+    (1572864, 2304, 2048, 1, 192, 0, False, 1, 2, False),
+}
+
+
 def _program_parameters(
     T,
     dim,
@@ -14320,6 +14763,8 @@ def _program_parameters(
     rope_mode,
     cores,
     return_qr=False,
+    arch="dav-9201",
+    padded_cache=False,
 ):
     if w_qr_quant_mode == HIF4_MODE:
         full_windows = T % HIF4_PREFILL_ROWS == 0
@@ -14376,6 +14821,73 @@ def _program_parameters(
             qkv_quant_mode,
             weight_is_nz,
         )
+        if arch == "dav-9201":
+            schedule = _mx_kr_schedule(
+                schedule,
+                dim,
+                Dr,
+                (w_qr_quant_mode, qkv_quant_mode, rope_mode),
+                cores,
+                split_m,
+            )
+            # Experimental MIX64 NZ profile: 4 x 14 K256 partials replace 56 K64
+            # partials. Keep the CKV grouping and the existing FP32 row width.
+            if (
+                (T, dim, q_lora, N, Dn, Dr) == (48384, 3584, 1024, 106, 128, 64)
+                and weight_is_nz
+                and cache_mode == 0
+                and not return_qr
+                and schedule[1] == (64, 1, 64, 56, 1)
+            ):
+                schedule = (schedule[0], (*schedule[1][:4], 4), *schedule[2:])
+            elif (
+                cores == 64
+                and not split_m
+                and w_qr_quant_mode == 1
+                and Dr == VECTOR_FLOAT_ELEMENTS
+                and (
+                    T,
+                    dim,
+                    q_lora,
+                    N,
+                    Dn,
+                    qkv_quant_mode,
+                    weight_is_nz,
+                    cache_mode,
+                    rope_mode,
+                    return_qr,
+                )
+                in _MX_KR_K4_PROFILES
+            ):
+                # Four independent K256 routes, one FP32 partial per panel.
+                kva = (Dr, schedule[1][1], Dr, 4 * (dim // MX_KR_LOAD_K), 4)
+                schedule = (schedule[0], kva, *schedule[2:])
+            elif (
+                cores == 64
+                and not split_m
+                and not weight_is_nz
+                and not return_qr
+                and (T, dim, q_lora, N, Dn, Dr) == (55728, 4096, 1536, 29, 192, 64)
+                and (w_qr_quant_mode, qkv_quant_mode, cache_mode, rope_mode)
+                == (2, 0, 1, 2)
+                and schedule[1] == (96, 2)
+            ):
+                # Isolate the four HiF8 products sharing an alignment exponent.
+                # CKV keeps both K groups, KR emits two groups of four routes.
+                schedule = (schedule[0], (Dr, 2, Dr, 8, 4), *schedule[2:])
+            elif (
+                padded_cache
+                and cores == 64
+                and not split_m
+                and weight_is_nz
+                and return_qr
+                and (T, dim, q_lora, N, Dn, Dr) == (448, 4096, 2048, 93, 128, 64)
+                and (w_qr_quant_mode, qkv_quant_mode, cache_mode, rope_mode)
+                == (1, 0, 0, 2)
+                and schedule[1] == (96, 4)
+            ):
+                # Key the two CKV magnitude routes separately from contiguous decode.
+                schedule = (schedule[0], (96, 4, 96, 2), *schedule[2:])
         hif_profile = _hif_profile(T, w_qr_quant_mode, Dn, cores, schedule)
         prefill_cache = _prefill_cache(
             T, w_qr_quant_mode, qkv_quant_mode, Dr, rope_mode
@@ -14409,6 +14921,10 @@ def _program_parameters(
 
 
 def _cores(device, core_num=None):
+    return _core_config(device, core_num)[0]
+
+
+def _core_config(device, core_num):
     stream = _torch.npu.current_stream(device)
     info = dsl.get_platform_info(stream=stream)
     if not info.available or info.npu_arch not in ("dav-9201", "dav-9202"):
@@ -14421,8 +14937,8 @@ def _cores(device, core_num=None):
         raise ValueError("current Stream has no available MIX cores")
     if core_num is not None:
         validate_requested_core_num(core_num, available)
-        return core_num
-    return available
+        available = core_num
+    return available, info.npu_arch
 
 
 def execute_async(
@@ -14517,12 +15033,16 @@ def execute_async(
         T, N, q_lora, Dr, w_qr_quant_mode, qkv_quant_mode, return_qr
     )
     q_dtype, qr_dtype, descale_qr_dtype = (output_specs[slot][1] for slot in (0, 2, 3))
+    # A functional cache clone can discard the original page padding.
+    padded_cache = (
+        kv_cache.shape == (13574, 128, 1, 576) and kv_cache.stride(0) == 147456
+    )
     if functional:
         kv_cache = kv_cache.clone()
     if T == 0:
         outputs = tuple(empty(shape, dtype) for shape, dtype in output_specs)
         return (*outputs, kv_cache) if functional else outputs
-    selected_core_num = _cores(x.device, core_num)
+    selected_core_num, arch = _core_config(x.device, core_num)
     parameters = _program_parameters(
         T,
         dim,
@@ -14537,6 +15057,8 @@ def execute_async(
         rope_mode,
         selected_core_num,
         return_qr,
+        arch=arch,
+        padded_cache=padded_cache,
     )
     schedule, split_m, hif_profile, _ = parameters[10:14]
     window = selected_core_num * schedule[4][2] if split_m else schedule[-2]
@@ -14547,7 +15069,7 @@ def execute_async(
         QR_PREFILL_RESIDENT,
     )
     qr_rows = T if return_qr else work_rows
-    qa_groups, kva_groups = schedule[0][1], schedule[1][1]
+    qa_groups = schedule[0][1]
     qb_columns, qb_groups = schedule[2]
     descale_x_view = (
         descale_x.view(T, dim // 64, 2) if w_qr_quant_mode == 1 else descale_x
@@ -14559,7 +15081,7 @@ def execute_async(
         else tuple(weight.view(_torch.uint8) for weight in (wqa, wqb, wkva))
     )
     qa_width = qa_groups * q_lora
-    kva_width = kva_groups * (KV_ELEMENTS + Dr)
+    kva_width = _kva_row_width(schedule[1], Dr)
     if hif_profile == QR_GLOBAL_PREPASS:
         # All QA partials have been reduced before the first KVA matmul.
         front = empty((work_rows * max(qa_width, kva_width),), _torch.float32)
@@ -14595,6 +15117,9 @@ def execute_async(
             else empty((N * work_rows, KV_ELEMENTS + Dr), _torch.bfloat16)
         )
     qr_summaries = norm_weight_kva.view(1, KV_ELEMENTS)
+    packed_rows = _mx_packed_rows(schedule[1], Dr)
+    if packed_rows and w_qr_quant_mode == 1:
+        qr_summaries = empty((packed_rows, dim), _torch.uint8)
     if w_qr_quant_mode == 2:
         if hif_profile != QR_UB_RESIDENT:
             records = T

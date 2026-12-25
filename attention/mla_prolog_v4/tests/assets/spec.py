@@ -88,6 +88,12 @@ def _a5_xpu_views(*args, **kwargs):
     )
 
 
+def _arch92_xpu_views(*args, **kwargs):
+    return _xpu(
+        *args, numeric_views=_quantized(args, kwargs), _arch92_mix64=True, **kwargs
+    )
+
+
 class MlaPrologV2RawSpec:
     """Four physical outputs for ABI regression and profiling."""
 
@@ -153,32 +159,82 @@ class MlaPrologV2TorchSpec(MlaPrologV2RawSpec):
         )
 
 
+class MlaPrologV2Arch92Mix64Spec(MlaPrologV2TorchSpec):
+    """Carry the target to the CPU peer even when the server has no NPU."""
+
+    third_party = {"torch": _arch92_xpu_views}
+
+    @staticmethod
+    def golden(*args, **kwargs):
+        return MlaPrologV2TorchSpec.golden(*args, _arch92_mix64=True, **kwargs)
+
+
+def _arch92_mix64(config, soc):
+    platform = getattr(config, "dev_plat", None)
+    cpu = soc in ("", "none", "cpu")
+    target = str(platform).strip().lower() if cpu else soc
+    if not target.startswith(("ascend960", "dav-9201", "arch92", "9201")):
+        return False
+    limits = getattr(config, "core_limit", None) or ()
+    if cpu:
+        # Offline data preparation must explicitly identify both quotas.
+        return tuple(limits) == (64, 64)
+    npu = getattr(sys.modules.get("torch"), "npu", None)
+    try:
+        if npu is not None and npu.is_initialized():
+            props = npu.get_device_properties(npu.current_device())
+            quota = npu.get_stream_limit(npu.current_stream())
+            cores = min(
+                props.cube_core_num,
+                props.vector_core_num,
+                quota["cube_core_num"],
+                quota["vector_core_num"],
+            )
+        elif platform:
+            from ttk.core_modules.common.device import get_npu_hw_info
+
+            info = get_npu_hw_info(platform)
+            cores = min(info["cube_core_cnt"], info["vector_core_cnt"])
+        else:
+            return False
+    except (
+        AttributeError,
+        ImportError,
+        LookupError,
+        OSError,
+        RuntimeError,
+        ValueError,
+    ):
+        return False
+    return min([cores] + [limit for limit in limits if limit is not None]) == 64
+
+
 class MlaPrologV2A5TorchSpec(MlaPrologV2TorchSpec):
-    """The device hooks, Golden and tolerances are shared with arch92."""
+    """Keep the resolved A5 target for both references during offline preparation."""
 
     third_party = {"torch": _a5_xpu_views}
+
+    @staticmethod
+    def golden(*args, **kwargs):
+        soc = str(kwargs.get("short_soc_version", "")).lower()
+        if not soc.startswith(("ascend960", "dav-9201", "arch92", "9201")):
+            kwargs["short_soc_version"] = "arch35"
+        return MlaPrologV2TorchSpec.golden(*args, **kwargs)
 
 
 def _target_spec():
     # TTK detects the DUT before loading the plugin. It sends the concrete
     # class name to the XPU, but does not forward short_soc_version in attrs.
     switches = sys.modules.get("ttk.switches")
-    soc = (
-        getattr(switches.get_global_storage(), "short_soc_version", None)
-        if switches
-        else None
-    )
+    config = switches.get_global_storage() if switches else None
+    soc = getattr(config, "short_soc_version", None)
     family = str(soc).strip().lower().split("_", 1)[0]
-    if family in (
-        "ascend950",
-        "ascend950pr",
-        "ascend950dt",
-        "dav-3510",
-        "arch35",
-        "3510",
-        "a5",
-    ):
+    device = str(getattr(config, "dev_plat", "") or "").lower()
+    target = family if device in ("", "auto") else device
+    if target.startswith(("ascend950", "dav-3510", "arch35", "3510", "a5")):
         return MlaPrologV2A5TorchSpec
+    if _arch92_mix64(config, family):
+        return MlaPrologV2Arch92Mix64Spec
     return MlaPrologV2TorchSpec
 
 
