@@ -62,11 +62,11 @@ private:
     uint32_t dSplitSize_ = 0;
     int64_t bsBlockCount_ = 0;
     int64_t nBlockCount_ = 0;
-    int64_t dAlign_ = 0;
-    int64_t dAlignNope_ = 0;
-    int64_t dAlignH8_ = 0;
-    int64_t dAlignH8Nope_ = 0;
-    int64_t sliceAlign_ = 0;
+    uint32_t dAlign_ = 0;
+    uint32_t dAlignNope_ = 0;
+    uint32_t dAlignH8_ = 0;
+    uint32_t dAlignH8Nope_ = 0;
+    uint32_t sliceAlign_ = 0;
     TBuf<TPosition::VECCALC> scaleBuffer_;
     float scale_ = 1.0f;
 };
@@ -94,16 +94,19 @@ __aicore__ inline void RotaryPositionEmbeddingAB<T, roundMode>::Init(GM_ADDR x, 
     this->xGm_.SetGlobalBuffer((__gm__ T*)x + xOffset);
     this->yGm_.SetGlobalBuffer((__gm__ uint8_t*)y + xOffset);
 
-    dAlign_ = ops::CeilAlign<int64_t>(tilingData_->D, GetUbBlockSize() / sizeof(T));
-    dAlignNope_ = ops::CeilAlign<int64_t>(tilingData_->sliceStart == 0 ? 1 : tilingData_->sliceStart,
-                                          GetUbBlockSize() / sizeof(T));
-    dAlignH8_ = ops::CeilAlign<int64_t>(tilingData_->sliceLength / tilingData_->dSplitCoef, GetUbBlockSize()) *
-                tilingData_->dSplitCoef;
-    dAlignH8Nope_ = ops::CeilAlign<int64_t>(tilingData_->sliceStart == 0 ? 1 : tilingData_->sliceStart,
-                                            GetUbBlockSize() / sizeof(uint8_t));
-    sliceAlign_ =
-        ops::CeilAlign<int64_t>(tilingData_->sliceLength / tilingData_->dSplitCoef, GetUbBlockSize() / sizeof(T)) *
-        tilingData_->dSplitCoef;
+    dAlign_ = ops::CeilAlign<uint32_t>(static_cast<uint32_t>(tilingData_->D), GetUbBlockSize() / sizeof(T));
+    dAlignNope_ =
+        ops::CeilAlign<uint32_t>(static_cast<uint32_t>(tilingData_->sliceStart == 0 ? 1 : tilingData_->sliceStart),
+                                 GetUbBlockSize() / sizeof(T));
+    dAlignH8_ = ops::CeilAlign<uint32_t>(static_cast<uint32_t>(tilingData_->sliceLength / tilingData_->dSplitCoef),
+                                         GetUbBlockSize()) *
+                static_cast<uint32_t>(tilingData_->dSplitCoef);
+    dAlignH8Nope_ =
+        ops::CeilAlign<uint32_t>(static_cast<uint32_t>(tilingData_->sliceStart == 0 ? 1 : tilingData_->sliceStart),
+                                 GetUbBlockSize() / sizeof(uint8_t));
+    sliceAlign_ = ops::CeilAlign<uint32_t>(static_cast<uint32_t>(tilingData_->sliceLength / tilingData_->dSplitCoef),
+                                           GetUbBlockSize() / sizeof(T)) *
+                  static_cast<uint32_t>(tilingData_->dSplitCoef);
     int64_t nopeInSize = dAlignNope_ * sizeof(T) * tilingData_->ubFactorBS;
     int64_t ropeInSize = sliceAlign_ * sizeof(T) * tilingData_->ubFactorBS;
     int64_t nopeOutSize = dAlignH8Nope_ * sizeof(uint8_t) * tilingData_->ubFactorBS;

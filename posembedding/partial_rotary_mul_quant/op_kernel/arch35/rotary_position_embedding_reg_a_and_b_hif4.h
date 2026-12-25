@@ -72,11 +72,11 @@ private:
     const QuantRopeRegbaseTilingData* tilingData_;
     int64_t ubFactorB_ = 0;
     int64_t D_ = 0;
-    int64_t dAlign_ = 0;
-    int64_t dAlignNope_ = 0;
-    int64_t dAlignH8_ = 0;
-    int64_t dAlignH8Nope_ = 0;
-    int64_t sliceAlign_ = 0;
+    uint32_t dAlign_ = 0;
+    uint32_t dAlignNope_ = 0;
+    uint32_t dAlignH8_ = 0;
+    uint32_t dAlignH8Nope_ = 0;
+    uint32_t sliceAlign_ = 0;
     float scale_ = 1.0f;
 
     uint8_t dSplitCoef_ = 1;
@@ -123,12 +123,16 @@ __aicore__ inline void RotaryPositionEmbeddingAAndB<T, IsBoardCast>::InitAllBuff
         this->dSplitCoef_ = QUARTER_MODE_COEF;
     }
     this->copyInQSplitCoef_ = 1;
-    this->dAlign_ = ops::CeilAlign<int64_t>(D_, BLOCK_TYPE_SIZE / sizeof(T));
-    this->dAlignNope_ = ops::CeilAlign<int64_t>(tilingData_->sliceStart, BLOCK_TYPE_SIZE / sizeof(T));
-    this->dAlignH8_ = ops::CeilAlign<int64_t>(tilingData_->sliceLength, BLOCK_TYPE_SIZE / sizeof(uint8_t));
-    this->dAlignH8Nope_ = ops::CeilAlign<int64_t>(tilingData_->sliceStart, BLOCK_TYPE_SIZE / sizeof(uint8_t));
-    this->sliceAlign_ =
-        ops::CeilAlign<int64_t>(tilingData_->sliceLength / dSplitCoef_, BLOCK_TYPE_SIZE / sizeof(T)) * dSplitCoef_;
+    this->dAlign_ = ops::CeilAlign<uint32_t>(static_cast<uint32_t>(D_), BLOCK_TYPE_SIZE / sizeof(T));
+    this->dAlignNope_ =
+        ops::CeilAlign<uint32_t>(static_cast<uint32_t>(tilingData_->sliceStart), BLOCK_TYPE_SIZE / sizeof(T));
+    this->dAlignH8_ =
+        ops::CeilAlign<uint32_t>(static_cast<uint32_t>(tilingData_->sliceLength), BLOCK_TYPE_SIZE / sizeof(uint8_t));
+    this->dAlignH8Nope_ =
+        ops::CeilAlign<uint32_t>(static_cast<uint32_t>(tilingData_->sliceStart), BLOCK_TYPE_SIZE / sizeof(uint8_t));
+    this->sliceAlign_ = ops::CeilAlign<uint32_t>(static_cast<uint32_t>(tilingData_->sliceLength / dSplitCoef_),
+                                                 BLOCK_TYPE_SIZE / sizeof(T)) *
+                        dSplitCoef_;
     this->scale_ = tilingData_->scale;
 
     this->pipe_->InitBuffer(this->inQueue_, DOUBLE_BUFFER, ubFactorB_ * dAlign_ * sizeof(T));

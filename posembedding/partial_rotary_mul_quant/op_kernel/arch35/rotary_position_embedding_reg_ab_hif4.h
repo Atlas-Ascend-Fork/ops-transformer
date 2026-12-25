@@ -64,9 +64,9 @@ private:
     uint32_t dSplitSize_ = 0;
     int64_t bsBlockCount_ = 0;
     int64_t nBlockCount_ = 0;
-    int64_t dAlign_ = 0;
-    int64_t dAlignH8_ = 0;
-    int64_t sliceAlign_ = 0;
+    uint32_t dAlign_ = 0;
+    uint32_t dAlignH8_ = 0;
+    uint32_t sliceAlign_ = 0;
 };
 
 template <typename T>
@@ -91,11 +91,12 @@ __aicore__ inline void RotaryPositionEmbeddingAB<T>::Init(GM_ADDR x, GM_ADDR cos
     this->yGm_.SetGlobalBuffer((__gm__ uint8_t*)y + xOffset / 2);
     this->scaleGm_.SetGlobalBuffer((__gm__ float*)y_scale + xOffset / 64);
 
-    dAlign_ = ops::CeilAlign<int64_t>(tilingData_->D, GetUbBlockSize() / sizeof(T));
-    dAlignH8_ = ops::CeilAlign<int64_t>(tilingData_->sliceLength, GetUbBlockSize() / sizeof(uint8_t));
-    sliceAlign_ =
-        ops::CeilAlign<int64_t>(tilingData_->sliceLength / tilingData_->dSplitCoef, GetUbBlockSize() / sizeof(T)) *
-        tilingData_->dSplitCoef;
+    dAlign_ = ops::CeilAlign<uint32_t>(static_cast<uint32_t>(tilingData_->D), GetUbBlockSize() / sizeof(T));
+    dAlignH8_ =
+        ops::CeilAlign<uint32_t>(static_cast<uint32_t>(tilingData_->sliceLength), GetUbBlockSize() / sizeof(uint8_t));
+    sliceAlign_ = ops::CeilAlign<uint32_t>(static_cast<uint32_t>(tilingData_->sliceLength / tilingData_->dSplitCoef),
+                                           GetUbBlockSize() / sizeof(T)) *
+                  static_cast<uint32_t>(tilingData_->dSplitCoef);
     pipe_->InitBuffer(inQueue_, DB_FLAG, dAlign_ * sizeof(T) * tilingData_->ubFactorBS * tilingData_->ubFactorN);
     if constexpr (IsSameType<T, float>::value) {
         this->pipe_->InitBuffer(this->ropeBuf_,

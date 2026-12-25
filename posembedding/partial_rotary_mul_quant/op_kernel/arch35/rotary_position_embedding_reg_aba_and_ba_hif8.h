@@ -93,11 +93,11 @@ private:
     int64_t ubFactorS_ = 0;
     int64_t ubFactorN_ = 0;
     int64_t D_ = 0;
-    int64_t dAlign_ = 0;
-    int64_t dAlignNope_ = 0;
-    int64_t dAlignH8_ = 0;
-    int64_t dAlignH8Nope_ = 0;
-    int64_t sliceAlign_ = 0;
+    uint32_t dAlign_ = 0;
+    uint32_t dAlignNope_ = 0;
+    uint32_t dAlignH8_ = 0;
+    uint32_t dAlignH8Nope_ = 0;
+    uint32_t sliceAlign_ = 0;
     TBuf<TPosition::VECCALC> scaleBuffer_;
     float scale_ = 1.0f;
 
@@ -147,14 +147,18 @@ __aicore__ inline void RotaryPositionEmbeddingABAAndBA<T, IsBBoardcast, roundMod
         this->dSplitCoef_ = QUARTER_MODE_COEF;
     }
     this->copyInQSplitCoef_ = 1;
-    this->dAlign_ = ops::CeilAlign<int64_t>(D_, BLOCK_TYPE_SIZE / sizeof(T));
-    this->dAlignNope_ = ops::CeilAlign<int64_t>(tilingData_->sliceStart == 0 ? 1 : tilingData_->sliceStart,
-                                                BLOCK_TYPE_SIZE / sizeof(T));
-    this->dAlignH8_ = ops::CeilAlign<int64_t>(tilingData_->sliceLength / dSplitCoef_, BLOCK_TYPE_SIZE) * dSplitCoef_;
-    this->dAlignH8Nope_ = ops::CeilAlign<int64_t>(tilingData_->sliceStart == 0 ? 1 : tilingData_->sliceStart,
-                                                  BLOCK_TYPE_SIZE / sizeof(uint8_t));
-    this->sliceAlign_ =
-        ops::CeilAlign<int64_t>(tilingData_->sliceLength / dSplitCoef_, BLOCK_TYPE_SIZE / sizeof(T)) * dSplitCoef_;
+    this->dAlign_ = ops::CeilAlign<uint32_t>(static_cast<uint32_t>(D_), BLOCK_TYPE_SIZE / sizeof(T));
+    this->dAlignNope_ = ops::CeilAlign<uint32_t>(
+        static_cast<uint32_t>(tilingData_->sliceStart == 0 ? 1 : tilingData_->sliceStart), BLOCK_TYPE_SIZE / sizeof(T));
+    this->dAlignH8_ =
+        ops::CeilAlign<uint32_t>(static_cast<uint32_t>(tilingData_->sliceLength / dSplitCoef_), BLOCK_TYPE_SIZE) *
+        dSplitCoef_;
+    this->dAlignH8Nope_ =
+        ops::CeilAlign<uint32_t>(static_cast<uint32_t>(tilingData_->sliceStart == 0 ? 1 : tilingData_->sliceStart),
+                                 BLOCK_TYPE_SIZE / sizeof(uint8_t));
+    this->sliceAlign_ = ops::CeilAlign<uint32_t>(static_cast<uint32_t>(tilingData_->sliceLength / dSplitCoef_),
+                                                 BLOCK_TYPE_SIZE / sizeof(T)) *
+                        dSplitCoef_;
     this->pipe_->InitBuffer(this->nopeInQueue_, DOUBLE_BUFFER,
                             ubFactorB_ * ubFactorS_ * ubFactorN_ * dAlignNope_ * sizeof(T));
     this->pipe_->InitBuffer(this->ropeInQueue_, DOUBLE_BUFFER,
