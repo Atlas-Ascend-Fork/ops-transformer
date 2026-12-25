@@ -36,6 +36,43 @@ class TestMegaMoeA3Validation(unittest.TestCase):
         cls.mega_moe = torch.ops.cann_ops_transformer.npu_mega_moe
         cls.query_buffer = staticmethod(_get_mega_moe_ccl_buffer_size)
 
+    def test_routed_weight_inputs_are_checked_before_acl_conversion(self):
+        torch = self.torch
+        w1 = torch.empty((1024, 1024), dtype=torch.bfloat16, device="npu")
+        w2 = torch.empty((512, 1024), dtype=torch.bfloat16, device="npu")
+        half_w1 = torch.empty_like(w1, dtype=torch.float16)
+        half_w2 = torch.empty_like(w2, dtype=torch.float16)
+        context = torch.zeros((1, 1), dtype=torch.int32, device="npu")
+        x = torch.empty((1, 1024), dtype=torch.bfloat16, device="npu")
+        ids = torch.zeros((1, 1), dtype=torch.int32, device="npu")
+        scores = torch.ones((1, 1), dtype=torch.float32, device="npu")
+        cases = (
+            ([], [w2, w2], None, r"l1_weights must not be empty"),
+            ([w1, w1], [], None, r"l2_weights must not be empty"),
+            ([w1, half_w1], [w2, w2], None, r"l1_weights\[1\] dtype"),
+            ([w1, w1], [w2, half_w2], None, r"l2_weights\[1\] dtype"),
+            (
+                [half_w1, half_w1],
+                [w2, w2],
+                self.bf16_dtype_value,
+                r"l1_weights\[0\] dtype",
+            ),
+        )
+        for weights1, weights2, w1_type, error in cases:
+            with self.subTest(error=error), self.assertRaisesRegex(RuntimeError, error):
+                self.mega_moe(
+                    context,
+                    x,
+                    ids,
+                    scores,
+                    weights1,
+                    weights2,
+                    4,
+                    2,
+                    32 * 1024 * 1024,
+                    weight1_type=w1_type,
+                )
+
     def test_shared_weight_inputs_are_checked_before_acl_conversion(self):
         torch = self.torch
         w1 = torch.empty((1024, 1024), dtype=torch.bfloat16, device="npu")

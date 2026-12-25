@@ -3273,4 +3273,140 @@ TEST_F(MegaMoeArch22TilingTest, W8A8CompactIndexAndFallbackWithSharedExperts)
     }
 }
 
+static bool ExecuteBf16WeightCase(TilingInfo& info, const char* socVersion, const QuantCaseTensors& inputs,
+                                  uint32_t expertsPerRank)
+{
+    struct MegaMoeCompileInfo {};
+    MegaMoeCompileInfo compileInfo;
+    constexpr int64_t bs = 32;
+    constexpr int64_t hidden = 7168;
+    constexpr int64_t ep = 8;
+    constexpr uint64_t ubSize = 196608;
+    const uint64_t coreNum = std::string(socVersion) == "Ascend910B" ? 20U : 24U;
+    const int64_t maxRecvTokens = std::string(socVersion) == "Ascend910B" ? 0 : 64;
+
+    gert::TilingContextPara tilingContextPara(
+        "MegaMoe", inputs,
+        {
+            {{{bs, hidden}, {bs, hidden}}, ge::DT_BF16, ge::FORMAT_ND},
+            {{{expertsPerRank}, {expertsPerRank}}, ge::DT_INT32, ge::FORMAT_ND},
+        },
+        {{"moe_expert_num", Ops::Transformer::AnyValue::CreateFrom<int64_t>(expertsPerRank * ep)},
+         {"ep_world_size", Ops::Transformer::AnyValue::CreateFrom<int64_t>(ep)},
+         {"ccl_buffer_size", Ops::Transformer::AnyValue::CreateFrom<int64_t>(2LL * 1024 * 1024 * 1024)},
+         {"max_recv_token_num", Ops::Transformer::AnyValue::CreateFrom<int64_t>(maxRecvTokens)},
+         {"dispatch_quant_mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+         {"dispatch_quant_out_dtype",
+          Ops::Transformer::AnyValue::CreateFrom<int64_t>(static_cast<int64_t>(ge::DT_UNDEFINED))},
+         {"shared_expert_quant_out_dtype", Ops::Transformer::AnyValue::CreateFrom<int64_t>(-1)},
+         {"combine_quant_mode", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+         {"comm_alg", Ops::Transformer::AnyValue::CreateFrom<std::string>("")},
+         {"num_max_tokens_per_rank", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)},
+         {"activation", Ops::Transformer::AnyValue::CreateFrom<std::string>("swiglu")},
+         {"activation_params", Ops::Transformer::AnyValue::CreateFrom<std::vector<float>>({})},
+         {"activation_out_dtype",
+          Ops::Transformer::AnyValue::CreateFrom<int64_t>(static_cast<int64_t>(ge::DT_UNDEFINED))},
+         {"transpose_weight1", Ops::Transformer::AnyValue::CreateFrom<bool>(false)},
+         {"transpose_weight2", Ops::Transformer::AnyValue::CreateFrom<bool>(false)},
+         {"weight1_interleave", Ops::Transformer::AnyValue::CreateFrom<int64_t>(0)}},
+        {1, 1, 1, 1, expertsPerRank, expertsPerRank, 1, 1, 1, 1, 0, 0, 1, 1, 1, 1, 1, 1}, {1, 1}, &compileInfo,
+        socVersion, coreNum, ubSize);
+
+    auto& topology = Mc2Hcom::MC2HcomTopologyMocker::GetInstance();
+    topology.SetValues({{"rankNum", ep}});
+    const bool success = ExecuteTiling(tilingContextPara, info);
+    topology.Reset();
+    return success;
+}
+
+static bool ExecuteBf16Weight1ShapeCase(TilingInfo& info, const char* socVersion,
+                                        const std::vector<int64_t>& weight1Cols, int64_t weight2Dim0)
+{
+    constexpr int64_t hidden = 7168;
+    const uint32_t expertsPerRank = static_cast<uint32_t>(weight1Cols.size());
+    auto inputs = BuildBf16Inputs(32, hidden, weight2Dim0, expertsPerRank);
+    for (uint32_t i = 0; i < expertsPerRank; ++i) {
+        inputs[4U + i] = {{{hidden, weight1Cols[i]}, {hidden, weight1Cols[i]}}, ge::DT_BF16, ge::FORMAT_ND};
+    }
+    return ExecuteBf16WeightCase(info, socVersion, inputs, expertsPerRank);
+}
+
+TEST_F(MegaMoeArch22TilingTest, Weight1ColumnWidthValidationRejectsOddAndInvalidWidths)
+{
+    constexpr uint32_t expertsPerRank = 8U;
+    for (const char* socVersion : {"Ascend910B", "Ascend910_93"}) {
+        SCOPED_TRACE(socVersion);
+        // 768 is aligned to 256 but not 512. Also exercise both inclusive bounds.
+        for (uint32_t n : {512U, 768U, 6144U, 8192U}) {
+            SCOPED_TRACE(n);
+            TilingInfo info;
+            ASSERT_TRUE(ExecuteBf16Weight1ShapeCase(info, socVersion, std::vector<int64_t>(expertsPerRank, n), n / 2));
+            ASSERT_GE(info.tilingDataSize, sizeof(MegaMoeA2A3TilingData));
+            ASSERT_NE(info.tilingData.get(), nullptr);
+            const auto* common = reinterpret_cast<const MegaMoeA2A3TilingData*>(info.tilingData.get());
+            EXPECT_EQ(common->N, n);
+        }
+
+        TilingInfo info;
+        // Odd column width whose integer half (3072) still satisfies 128 alignment must be rejected.
+        EXPECT_FALSE(ExecuteBf16Weight1ShapeCase(info, socVersion, std::vector<int64_t>(expertsPerRank, 6145), 3072));
+        EXPECT_FALSE(ExecuteBf16Weight1ShapeCase(info, socVersion, std::vector<int64_t>(expertsPerRank, 6147), 3073));
+        // Out-of-range or non-256-aligned column widths must be rejected.
+        EXPECT_FALSE(ExecuteBf16Weight1ShapeCase(info, socVersion, std::vector<int64_t>(expertsPerRank, 256), 128));
+        EXPECT_FALSE(ExecuteBf16Weight1ShapeCase(info, socVersion, std::vector<int64_t>(expertsPerRank, 8448), 4224));
+        EXPECT_FALSE(ExecuteBf16Weight1ShapeCase(info, socVersion, std::vector<int64_t>(expertsPerRank, 640), 320));
+    }
+}
+
+TEST_F(MegaMoeArch22TilingTest, Weight1PerExpertColumnWidthConsistencyValidation)
+{
+    constexpr uint32_t expertsPerRank = 8U;
+    for (const char* socVersion : {"Ascend910B", "Ascend910_93"}) {
+        SCOPED_TRACE(socVersion);
+        TilingInfo info;
+        std::vector<int64_t> consistentCols(expertsPerRank, 6144);
+        EXPECT_TRUE(ExecuteBf16Weight1ShapeCase(info, socVersion, consistentCols, 3072));
+
+        std::vector<int64_t> narrowerCols = consistentCols;
+        narrowerCols[1] = 4096;
+        EXPECT_FALSE(ExecuteBf16Weight1ShapeCase(info, socVersion, narrowerCols, 3072));
+
+        std::vector<int64_t> widerCols = consistentCols;
+        widerCols[1] = 8192;
+        EXPECT_FALSE(ExecuteBf16Weight1ShapeCase(info, socVersion, widerCols, 3072));
+    }
+}
+
+TEST_F(MegaMoeArch22TilingTest, RoutedWeightsRejectInconsistentExpertDescriptors)
+{
+    constexpr uint32_t expertsPerRank = 8U;
+    constexpr uint32_t w1Index = 4U;
+    constexpr uint32_t w2Index = w1Index + expertsPerRank;
+    const auto inputs = BuildBf16Inputs(32, 7168, 3072, expertsPerRank);
+    for (const char* socVersion : {"Ascend910B", "Ascend910_93"}) {
+        SCOPED_TRACE(socVersion);
+        TilingInfo info;
+        ASSERT_TRUE(ExecuteBf16WeightCase(info, socVersion, inputs, expertsPerRank));
+        const auto checkFailure = [&](const QuantCaseTensors& invalid, const char* code, const char* name) {
+            (void)ErrorManager::GetInstance().GetRawErrorMessages();
+            EXPECT_FALSE(ExecuteBf16WeightCase(info, socVersion, invalid, expertsPerRank));
+            CheckFormalReport(ErrorManager::GetInstance().GetRawErrorMessages(), code, {{"param_name", name}});
+        };
+        for (uint32_t index : {w1Index, w2Index}) {
+            const char* name = index == w1Index ? "weight1[1]" : "weight2[1]";
+            SCOPED_TRACE(name);
+            auto mixedDtype = inputs;
+            mixedDtype[index + 1].dtype_ = ge::DT_FLOAT16;
+            checkFailure(mixedDtype, "EZ0020", name);
+            auto mixedFormat = inputs;
+            mixedFormat[index + 1].format_ = ge::FORMAT_FRACTAL_NZ;
+            checkFailure(mixedFormat, "EZ0017", name);
+        }
+        // 2048 is legal in isolation, but the actual W2 rows must equal W1 columns / 2.
+        auto wrongRows = inputs;
+        wrongRows[w2Index + 1] = {{{2048, 7168}, {2048, 7168}}, ge::DT_BF16, ge::FORMAT_ND};
+        checkFailure(wrongRows, "EZ0009", "weight2[1]");
+    }
+}
+
 } // namespace MegaMoeUT

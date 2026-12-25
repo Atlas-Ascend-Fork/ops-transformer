@@ -87,7 +87,7 @@ static MegaMoeWeightList MakeWeightList(at::TensorList tensors, aclDataType dtyp
     return {tensors, packedInt4 ? ACL_INT4 : dtype, packedInt4};
 }
 
-static void CheckA3SharedWeightDtype(const MegaMoeWeightList& weights, const char* name)
+static void CheckArch22WeightDtype(const MegaMoeWeightList& weights, const char* name)
 {
     const aclDataType expectedStorageDtype = weights.packedInt4 ? ACL_INT32 : weights.dtype;
     for (size_t i = 0; i < weights.tensors.size(); ++i) {
@@ -337,6 +337,10 @@ std::tuple<at::Tensor, at::Tensor> NpuMegaMoe(
 
     at::TensorList weight1Ref = weight1;
     at::TensorList weight2Ref = weight2;
+    if (isArch22) {
+        TORCH_CHECK(!weight1Ref.empty(), "l1_weights must not be empty on ", socName, ".");
+        TORCH_CHECK(!weight2Ref.empty(), "l2_weights must not be empty on ", socName, ".");
+    }
 
     auto toTensorList = [](const c10::optional<std::vector<at::Tensor>>& opt) -> at::TensorList {
         return opt.has_value() ? at::TensorList(opt.value()) : at::TensorList();
@@ -456,8 +460,10 @@ std::tuple<at::Tensor, at::Tensor> NpuMegaMoe(
     MegaMoeWeightList sharedWeight2Wrapper = MakeWeightList(sharedWeight2Ref, sharedWeight2RefDtype, isArch22);
     if (isArch22) {
         // The ACL list conversion applies one dtype to every entry.
-        CheckA3SharedWeightDtype(sharedWeight1Wrapper, "shared_l1_weights");
-        CheckA3SharedWeightDtype(sharedWeight2Wrapper, "shared_l2_weights");
+        CheckArch22WeightDtype(weight1Wrapper, "l1_weights");
+        CheckArch22WeightDtype(weight2Wrapper, "l2_weights");
+        CheckArch22WeightDtype(sharedWeight1Wrapper, "shared_l1_weights");
+        CheckArch22WeightDtype(sharedWeight2Wrapper, "shared_l2_weights");
     }
     TensorListWrapper sharedBias1Wrapper = {sharedBias1Ref, aclDataType::ACL_FLOAT};
     TensorListWrapper sharedBias2Wrapper = {sharedBias2Ref, aclDataType::ACL_FLOAT};

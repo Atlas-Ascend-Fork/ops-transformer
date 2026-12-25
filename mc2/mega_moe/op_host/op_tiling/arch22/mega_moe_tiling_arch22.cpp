@@ -140,6 +140,10 @@ constexpr int64_t MIN_EXPERT_PER_RANK = 1;
 constexpr int64_t MAX_EXPERT_PER_RANK = 128;
 constexpr int64_t HIDDEN_SIZE_ALIGN = 512;
 constexpr int64_t INTERMEDIATE_HIDDEN_ALIGN = 128;
+constexpr int64_t WEIGHT1_GATE_UP_FACTOR = 2;
+constexpr int64_t MIN_WEIGHT1_N = WEIGHT1_GATE_UP_FACTOR * MIN_INTERMEDIATE_HIDDEN;
+constexpr int64_t MAX_WEIGHT1_N = WEIGHT1_GATE_UP_FACTOR * MAX_INTERMEDIATE_HIDDEN;
+constexpr int64_t WEIGHT1_N_ALIGN = WEIGHT1_GATE_UP_FACTOR * INTERMEDIATE_HIDDEN_ALIGN;
 // The host copy of the winOut routing layout limits must match the values shared with the kernels.
 static_assert(MegaMoeConfig::A2_MAX_EXPERTS_PER_RANK == MAX_EXPERT_PER_RANK,
               "host MAX_EXPERT_PER_RANK differs from MegaMoeConfig::A2_MAX_EXPERTS_PER_RANK");
@@ -1108,6 +1112,43 @@ static ge::graphStatus CheckXActiveMaskInput(gert::TilingContext* context, int64
     return ge::GRAPH_SUCCESS;
 }
 
+static ge::graphStatus CheckRoutedWeightList(gert::TilingContext* context, uint32_t inputIndex, uint32_t expertPerRank,
+                                             ge::DataType expectedDataType, ge::Format expectedFormat,
+                                             int64_t expectedDim0, int64_t expectedDim1)
+{
+    const std::string inputName = inputIndex == WEIGHT1_INDEX ? "weight1" : "weight2";
+    for (uint32_t i = 0; i < expertPerRank; i++) {
+        const std::string tensorName = inputName + "[" + std::to_string(i) + "]";
+        const auto* tensor = context->GetDynamicInputTensor(inputIndex, i);
+        const auto* desc = context->GetDynamicInputDesc(inputIndex, i);
+        OP_TILING_CHECK(tensor == nullptr || desc == nullptr, OP_LOGE_WITH_INVALID_INPUT(K_OP_NAME, tensorName.c_str()),
+                        return GRAPH_FAILED);
+        OP_TILING_CHECK(
+            desc->GetDataType() != expectedDataType,
+            OP_LOGE_FOR_INVALID_DTYPE_WITH_REASON(
+                K_OP_NAME, tensorName.c_str(), Ops::Base::ToString(desc->GetDataType()).c_str(),
+                ("dtype must match " + inputName + "[0] (" + Ops::Base::ToString(expectedDataType) + ")").c_str()),
+            return GRAPH_FAILED);
+        const auto format = static_cast<ge::Format>(ge::GetPrimaryFormat(desc->GetStorageFormat()));
+        OP_TILING_CHECK(format != expectedFormat,
+                        OP_LOGE_FOR_INVALID_FORMAT(K_OP_NAME, tensorName.c_str(), Ops::Base::ToString(format).c_str(),
+                                                   Ops::Base::ToString(expectedFormat).c_str()),
+                        return GRAPH_FAILED);
+        const auto& shape = tensor->GetOriginShape();
+        OP_TILING_CHECK(shape.GetDimNum() != TWO_DIMS,
+                        OP_LOGE_FOR_INVALID_SHAPEDIM(K_OP_NAME, tensorName.c_str(),
+                                                     std::to_string(shape.GetDimNum()).c_str(), "2D"),
+                        return GRAPH_FAILED);
+        OP_TILING_CHECK(
+            shape.GetDim(0) != expectedDim0 || shape.GetDim(1) != expectedDim1,
+            OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
+                K_OP_NAME, tensorName.c_str(), Ops::Base::ToString(shape).c_str(),
+                ("shape must be [" + std::to_string(expectedDim0) + ", " + std::to_string(expectedDim1) + "]").c_str()),
+            return GRAPH_FAILED);
+    }
+    return ge::GRAPH_SUCCESS;
+}
+
 // 校验 weight1 动态输入，返回 N / expertPerRank / w1DataType / w1Format
 static ge::graphStatus CheckWeight1Input(gert::TilingContext* context, int64_t hiddenSize, uint32_t& outN,
                                          uint32_t& outExpertPerRank, ge::DataType& outW1DataType,
@@ -1132,61 +1173,30 @@ static ge::graphStatus CheckWeight1Input(gert::TilingContext* context, int64_t h
         return GRAPH_FAILED);
 
     const auto& w1OriginShape = w1Tensor->GetOriginShape();
-    uint32_t w1TensorDims = w1OriginShape.GetDimNum();
-    uint32_t N = static_cast<uint32_t>(w1OriginShape.GetDim(w1TensorDims - 1));
+    OP_TILING_CHECK(
+        w1OriginShape.GetDimNum() != TWO_DIMS,
+        OP_LOGE_FOR_INVALID_SHAPEDIM(K_OP_NAME, "weight1[0]", std::to_string(w1OriginShape.GetDimNum()).c_str(), "2D"),
+        return GRAPH_FAILED);
+    int64_t w1Dim1 = w1OriginShape.GetDim(1);
+    OP_TILING_CHECK(w1Dim1 < MIN_WEIGHT1_N || w1Dim1 > MAX_WEIGHT1_N || w1Dim1 % WEIGHT1_N_ALIGN != 0,
+                    OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
+                        K_OP_NAME, "weight1[0]", Ops::Base::ToString(w1OriginShape).c_str(),
+                        ("dim1 must be in [" + std::to_string(MIN_WEIGHT1_N) + ", " + std::to_string(MAX_WEIGHT1_N) +
+                         "] and aligned to " + std::to_string(WEIGHT1_N_ALIGN))
+                            .c_str()),
+                    return GRAPH_FAILED);
 
     uint32_t expertPerRank = GetDynamicInputTensorListLen(context, WEIGHT1_INDEX);
-    for (uint32_t i = 0; i < expertPerRank; i++) {
-        std::string tensorName = "weight1[" + std::to_string(i) + "]";
-        auto wTensorI = context->GetDynamicInputTensor(WEIGHT1_INDEX, i);
-        OP_TILING_CHECK(wTensorI == nullptr, OP_LOGE_WITH_INVALID_INPUT(K_OP_NAME, tensorName.c_str()),
-                        return GRAPH_FAILED);
-        const auto& originShapeI = wTensorI->GetOriginShape();
-        OP_TILING_CHECK(originShapeI.GetDimNum() != TWO_DIMS,
-                        OP_LOGE_FOR_INVALID_SHAPEDIM(K_OP_NAME, tensorName.c_str(),
-                                                     std::to_string(originShapeI.GetDimNum()).c_str(), "2D"),
-                        return GRAPH_FAILED);
-        int64_t w1IDim0 = originShapeI.GetDim(0);
-        OP_TILING_CHECK(w1IDim0 != hiddenSize,
-                        OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
-                            K_OP_NAME, tensorName.c_str(), Ops::Base::ToString(originShapeI).c_str(),
-                            ("dim0 must equal hidden_size (" + std::to_string(hiddenSize) + ")").c_str()),
-                        return GRAPH_FAILED);
+    auto status =
+        CheckRoutedWeightList(context, WEIGHT1_INDEX, expertPerRank, w1DataType, w1Format, hiddenSize, w1Dim1);
+    if (status != ge::GRAPH_SUCCESS) {
+        return status;
     }
 
-    outN = N;
+    outN = static_cast<uint32_t>(w1Dim1);
     outExpertPerRank = expertPerRank;
     outW1DataType = w1DataType;
     outW1Format = w1Format;
-    return ge::GRAPH_SUCCESS;
-}
-
-static ge::graphStatus CheckWeight2TensorShapes(gert::TilingContext* context, int64_t hiddenSize, uint32_t n2,
-                                                uint32_t expertPerRank)
-{
-    for (uint32_t i = 0; i < expertPerRank; i++) {
-        std::string tensorName = "weight2[" + std::to_string(i) + "]";
-        auto wTensorI = context->GetDynamicInputTensor(WEIGHT2_INDEX, i);
-        OP_TILING_CHECK(wTensorI == nullptr, OP_LOGE_WITH_INVALID_INPUT(K_OP_NAME, tensorName.c_str()),
-                        return GRAPH_FAILED);
-        const auto& originShapeI = wTensorI->GetOriginShape();
-        OP_TILING_CHECK(originShapeI.GetDimNum() != TWO_DIMS,
-                        OP_LOGE_FOR_INVALID_SHAPEDIM(K_OP_NAME, tensorName.c_str(),
-                                                     std::to_string(originShapeI.GetDimNum()).c_str(), "2D"),
-                        return GRAPH_FAILED);
-        int64_t w2IDim0 = originShapeI.GetDim(0);
-        int64_t w2IDim1 = originShapeI.GetDim(1);
-        OP_TILING_CHECK(w2IDim0 != n2,
-                        OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
-                            K_OP_NAME, tensorName.c_str(), Ops::Base::ToString(originShapeI).c_str(),
-                            ("dim0 must equal intermediate_hidden (" + std::to_string(n2) + ")").c_str()),
-                        return GRAPH_FAILED);
-        OP_TILING_CHECK(w2IDim1 != hiddenSize,
-                        OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(
-                            K_OP_NAME, tensorName.c_str(), Ops::Base::ToString(originShapeI).c_str(),
-                            ("dim1 must equal hidden_size (" + std::to_string(hiddenSize) + ")").c_str()),
-                        return GRAPH_FAILED);
-    }
     return ge::GRAPH_SUCCESS;
 }
 
@@ -1244,20 +1254,9 @@ static ge::graphStatus CheckWeight2Input(gert::TilingContext* context, int64_t h
                         "The tensor list lengths of weight1 and weight2 must be the same."),
                     return GRAPH_FAILED);
 
-    uint32_t n2 = N / 2;
-    OP_TILING_CHECK(n2 % INTERMEDIATE_HIDDEN_ALIGN != 0,
-                    OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(K_OP_NAME, "weight2",
-                                                          Ops::Base::ToString(w2Tensor->GetOriginShape()).c_str(),
-                                                          "dim0 (intermediate_hidden) must be aligned to 128"),
-                    return GRAPH_FAILED);
-
-    OP_TILING_CHECK(n2 < MIN_INTERMEDIATE_HIDDEN || n2 > MAX_INTERMEDIATE_HIDDEN,
-                    OP_LOGE_FOR_INVALID_SHAPE_WITH_REASON(K_OP_NAME, "weight2",
-                                                          Ops::Base::ToString(w2Tensor->GetOriginShape()).c_str(),
-                                                          "dim0 (intermediate_hidden) must be in [256, 4096]"),
-                    return GRAPH_FAILED);
-
-    status = CheckWeight2TensorShapes(context, hiddenSize, n2, expertPerRank);
+    // CheckWeight1Input already validated the range and alignment of both gate and up.
+    const int64_t n2 = N / WEIGHT1_GATE_UP_FACTOR;
+    status = CheckRoutedWeightList(context, WEIGHT2_INDEX, expertPerRank, w2DataType, w1Format, n2, hiddenSize);
     if (status != ge::GRAPH_SUCCESS) {
         return status;
     }
