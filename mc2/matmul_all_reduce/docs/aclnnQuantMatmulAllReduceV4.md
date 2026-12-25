@@ -241,7 +241,7 @@ aclnnStatus aclnnQuantMatmulAllReduceV4(
           <td>x3Optional</td>
           <td>可选输入</td>
           <td>MatMul计算后的add计算，即计算公式中的x3Optional。</td>
-          <td><ul><li>可传入<code>nullptr</code>。传入Tensor时，Tensor必须非空，且数据类型和shape均须与output一致。</li><li>INT8低比特通信支持FLOAT16或BFLOAT16输出，具体组合参见对应产品的数据类型组合表。</li></ul></td>
+          <td><ul><li>可传入<code>nullptr</code>。传入Tensor时，Tensor必须非空，且数据类型和shape均须与output一致。</li><li>INT8低比特通信支持FLOAT16或BFLOAT16输入，具体组合参见对应产品的数据类型组合表。</li></ul></td>
           <td>FLOAT16、BFLOAT16、FLOAT32</td>
           <td>ND</td>
           <td>2-3</td>

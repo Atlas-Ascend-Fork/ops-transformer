@@ -243,7 +243,7 @@ aclnnStatus aclnnQuantMatmulAllReduceV4(
           <td>x3Optional</td>
           <td>Optional input</td>
           <td>Add computation after the MatMul computation, that is, x3Optional in the formula.</td>
-          <td><ul><li>You can pass <code>nullptr</code>. If you provide a Tensor, it must be non-empty and have the same data type and shape as output.</li><li>INT8 low-bit communication supports FLOAT16 or BFLOAT16 output. See the data type combinations for the corresponding product.</li></ul></td>
+          <td><ul><li>You can pass <code>nullptr</code>. If you provide a Tensor, it must be non-empty and have the same data type and shape as output.</li><li>INT8 low-bit communication supports FLOAT16 or BFLOAT16 input. See the data type combinations for the corresponding product.</li></ul></td>
           <td>FLOAT16, BFLOAT16, FLOAT32</td>
           <td>ND</td>
           <td>2-3</td>

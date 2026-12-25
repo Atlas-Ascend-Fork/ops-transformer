@@ -154,7 +154,7 @@ aclnnStatus aclnnMatmulAllReduceV3(
           <td>commMode</td>
           <td>Input</td>
           <td>Communication Engine parameter.</td>
-          <td>Specifies the communication engine. Input restrictions vary with the chip model. For a brief introduction to the communication engine and input constraints, see <a href="#constraints">Constraints</a>.</td>
+          <td><ul><li>Specifies the communication engine. Input restrictions vary with the chip model. For a brief introduction to the communication engine and input constraints, see <a href="#constraints">Constraints</a>.</li></ul></td>
           <td>String</td>
           <td>-</td>
           <td>-</td>

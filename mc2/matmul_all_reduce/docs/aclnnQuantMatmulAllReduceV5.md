@@ -122,7 +122,7 @@ aclnnStatus aclnnQuantMatmulAllReduceV5(
           <td>x3Optional</td>
           <td>可选输入</td>
           <td>MatMul计算后的add计算，即计算公式中的x3Optional。</td>
-          <td><ul><li>可传入<code>nullptr</code>。传入Tensor时，Tensor必须非空，且数据类型和shape均须与output一致。</li><li>INT8低比特通信支持FLOAT16或BFLOAT16输出，具体组合参见对应产品的数据类型组合表。</li></ul></td>
+          <td><ul><li>可传入<code>nullptr</code>。传入Tensor时，Tensor必须非空，且数据类型和shape均须与output一致。</li><li>INT8低比特通信支持FLOAT16或BFLOAT16输入，具体组合参见对应产品的数据类型组合表。</li></ul></td>
           <td>FLOAT16、BFLOAT16、FLOAT32</td>
           <td>ND</td>
           <td>2-3</td>
@@ -192,7 +192,7 @@ aclnnStatus aclnnQuantMatmulAllReduceV5(
           <td>commMode</td>
           <td>输入</td>
           <td>通信引擎参数。</td>
-          <td>用于指定通信引擎，根据芯片型号有不同输入限制。通信引擎简单介绍和输入约束详见<a href="#约束说明">约束说明</a>。</td>
+          <td><ul><li>用于指定通信引擎，根据芯片型号有不同输入限制。通信引擎简单介绍和输入约束详见<a href="#约束说明">约束说明</a>。</li></ul></td>
           <td>String</td>
           <td>-</td>
           <td>-</td>

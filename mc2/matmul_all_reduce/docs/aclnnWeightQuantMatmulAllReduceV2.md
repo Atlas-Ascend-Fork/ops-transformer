@@ -176,7 +176,7 @@ aclnnStatus aclnnWeightQuantMatmulAllReduceV2(
           <td>commMode</td>
           <td>输入</td>
           <td>通信引擎参数。</td>
-          <td>用于指定通信引擎，根据芯片型号有不同输入限制。通信引擎简单介绍和输入约束详见<a href="#约束说明">约束说明</a>。</td>
+          <td><ul><li>用于指定通信引擎，根据芯片型号有不同输入限制。通信引擎简单介绍和输入约束详见<a href="#约束说明">约束说明</a>。</li></ul></td>
           <td>String</td>
           <td>-</td>
           <td>-</td>

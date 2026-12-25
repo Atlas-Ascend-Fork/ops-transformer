@@ -124,7 +124,7 @@ aclnnStatus aclnnQuantMatmulAllReduceV5(
           <td>x3Optional</td>
           <td>Optional input</td>
           <td>The add computation after the MatMul computation, that is, x3Optional in the Formula.</td>
-          <td><ul><li>You can pass <code>nullptr</code>. If you provide a Tensor, it must be non-empty and have the same data type and shape as output.</li><li>INT8 low-bit communication supports FLOAT16 or BFLOAT16 output. See the data type combinations for the corresponding product.</li></ul></td>
+          <td><ul><li>You can pass <code>nullptr</code>. If you provide a Tensor, it must be non-empty and have the same data type and shape as output.</li><li>INT8 low-bit communication supports FLOAT16 or BFLOAT16 input. See the data type combinations for the corresponding product.</li></ul></td>
           <td>FLOAT16, BFLOAT16, FLOAT32</td>
           <td>ND</td>
           <td>2-3</td>
@@ -194,7 +194,7 @@ aclnnStatus aclnnQuantMatmulAllReduceV5(
           <td>commMode</td>
           <td>Input</td>
           <td>Communication engine parameter.</td>
-          <td>Specifies the communication engine. Input restrictions vary by chip model. For a brief introduction to the communication engine and input constraints, see <a href="#constraints">Constraints</a>.</td>
+          <td><ul><li>Specifies the communication engine. Input restrictions vary by chip model. For a brief introduction to the communication engine and input constraints, see <a href="#constraints">Constraints</a>.</li></ul></td>
           <td>String</td>
           <td>-</td>
           <td>-</td>
