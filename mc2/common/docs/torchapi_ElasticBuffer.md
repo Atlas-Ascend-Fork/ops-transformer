@@ -154,8 +154,8 @@ class ElasticBuffer:
 
 - **推理**（`with_grad=False`）：按 `zero_copy` 区分行为——`zero_copy=False` 时将 `storage` 数据拷贝到内部host pinned共享内存段，`group=None` 且未显式指定容量时，内部按 `storage.nbytes()` 向上2MB对齐；`zero_copy=True` 时原地注册 `storage` 主机内存，注册或映射失败直接报错，不隐式回退到拷贝。当 `storage` 为FP8量化类型时，须同时传入SF量化表 `sf`。
 - **训练**（`with_grad=True`）：将 `storage` 的锁页内存直接映射为Engram storage（零拷贝，无数据搬运），`storage` 的原地更新对后续 [engram_fetch](#engram_fetch) 可见。当 `storage` 为FP8量化类型时，须同时传入SF量化表 `sf`。
-- **分轨推理**（`allow_hybrid_mode=1`，`with_grad=False`）：将 `storage` 数据拷贝到内部host pinned共享内存段（分轨模式下该共享段为本rank在机器内共享内存中的分片，本卡NPU与同机各rank的NPU均可直接访问）。分轨模式不支持 `zero_copy=True` 零拷贝外部存储（传入直接报错）。当 `storage` 为FP8量化类型时，须同时传入SF量化表 `sf`。
-- **分轨训练**（`allow_hybrid_mode=1`，`with_grad=True`）：存储行为与训练模式一致，`storage`、`sf` 的锁页内存直接映射为Engram storage（零拷贝，无数据搬运），构造时的 `num_cpu_bytes` 不生效；建链走分轨拓扑，`storage` 的原地更新对后续 [engram_fetch](#engram_fetch) 可见。当 `storage` 为FP8量化类型时，须同时传入SF量化表 `sf`。
+- **分轨推理**（`allow_hybrid_mode=1`，`with_grad=False`）：将 `storage` 数据拷贝到内部host pinned共享内存段（分轨模式下该共享段为本rank在机器内共享内存中的分片，本卡NPU与同机各rank的NPU均可直接访问）。分轨模式不支持 `zero_copy=True` 零拷贝外部存储（传入直接报错）。当 `storage` 为FP8量化类型时，须同时传入SF量化表 `sf`，不支持960DT系列产品。
+- **分轨训练**（`allow_hybrid_mode=1`，`with_grad=True`）：存储行为与训练模式一致，`storage`、`sf` 的锁页内存直接映射为Engram storage（零拷贝，无数据搬运），构造时的 `num_cpu_bytes` 不生效；建链走分轨拓扑，`storage` 的原地更新对后续 [engram_fetch](#engram_fetch) 可见。当 `storage` 为FP8量化类型时，须同时传入SF量化表 `sf`，不支持960DT系列产品。
 
 写入完成后，内部都会获取通信上下文tensor、本地storage地址和rank数等信息，供后续 [engram_fetch](#engram_fetch) 使用。
 > **推理模式内存说明**：Engram storage的内存形态由 `zero_copy` 参数决定。`zero_copy=False` 时，使用内部host pinned共享内存段，即通过 `aclrtMallocHost` 分配的页锁定（pinned）主机内存，经 `aclrtHostRegisterV2` 映射后获得设备可访问地址，`storage` 数据拷贝写入其中，其大小由构造函数的 `num_cpu_bytes` 参数指定；`zero_copy=True` 时，不经过内部拷贝，直接将调用方提供的 `storage` 主机内存经 `aclrtHostRegisterV2` 注册并映射到设备地址，即调用方内存原地成为本rank的Engram storage，注册或映射失败直接报错，不隐式回退到拷贝路径，注册后 `storage` 的原地更新对后续 [engram_fetch](#engram_fetch) 可见，且在本ElasticBuffer生命周期内必须保持存活且地址不变。两种方式的内存均既可被本卡NPU直接访问，也可被远端rank的NPU通过URMA读取，从而实现跨rank的零拷贝数据共享。
@@ -200,9 +200,9 @@ ElasticBuffer.engram_write(storage, sf=None, *, zero_copy=None) -> None
 **功能**：根据输入的全局索引，从对应rank抓取Engram数据。推理和训练的行为由构造时的 `with_grad` 决定：
 
 - **推理**（`with_grad=False`）：通过URMA one-sided read从远端rank的Engram storage抓取数据，可读取远端 [engram_write](#engram_write) 写入内部host pinned共享内存段的数据，也可读取远端以 `zero_copy=True` 原地注册的调用方内存，两种注册方式对抓取侧透明。接口采用异步设计：调用后立即返回一个callable，执行该callable时阻塞等待URMA传输完成并返回结果tensor。[engram_write](#engram_write) 传入过 `sf` 时，callable额外返回每token对应的SF数据 `fetched_sf`，即返回 `(fetched, fetched_sf)`。
-- **分轨推理**（`allow_hybrid_mode=1`，`with_grad=False`）：通过分轨拓扑建链后抓取数据：同机器内各rank（含本rank）的数据直接从共享内存读取，不经过URMA；跨机器的远端rank数据通过URMA one-sided read从远端共享内存抓取，其中本超节点内各远端rank使用独立链路、跨超节点的每个远端机器使用一条共享链路。接口采用异步设计，索引映射与返回值规格均与推理模式一致。
+- **分轨推理**（`allow_hybrid_mode=1`，`with_grad=False`）：通过分轨拓扑建链后抓取数据：同机器内各rank（含本rank）的数据直接从共享内存读取，不经过URMA；跨机器的远端rank数据通过URMA one-sided read从远端共享内存抓取，其中本超节点内各远端rank使用独立链路、跨超节点的每个远端机器使用一条共享链路。接口采用异步设计，索引映射与返回值规格均与推理模式一致，不支持960DT系列产品。
 - **训练**（`with_grad=True`）：通过all-to-all通信从远端rank抓取数据（桶排序 → a2a交换indices → 本地gather → a2a交换data → 还原），返回一个callable，执行该callable时等待传输完成并返回 `(fetched, fetch_ctx)` 二元组，其中 `fetch_ctx` 为save-for-backward上下文 [EngramFetchCtx](#engramfetchctx)。[engram_write](#engram_write) 传入过 `sf` 时，callable额外返回每token对应的SF数据 `fetched_sf`，即返回 `(fetched, fetched_sf, fetch_ctx)`；SF数据与hidden数据同行存放、随token一起交换，反向无SF梯度。
-- **分轨训练**（`allow_hybrid_mode=1`，`with_grad=True`）：建链走分轨拓扑，a2a交换经由分轨链路执行（超节点内对端直连、跨超节点仅同号卡轨道）；桶排序、索引映射、SF同行存放与返回值规格均与训练模式一致。单超节点拓扑自动回退训练模式路径。
+- **分轨训练**（`allow_hybrid_mode=1`，`with_grad=True`）：建链走分轨拓扑，a2a交换经由分轨链路执行（超节点内对端直连、跨超节点仅同号卡轨道）；桶排序、索引映射、SF同行存放与返回值规格均与训练模式一致。单超节点拓扑自动回退训练模式路径，不支持960DT系列产品。
 
 **计算公式**：
 
@@ -586,6 +586,7 @@ ElasticBuffer.get_moe_ep_ccl_buffer_size(world_size, num_max_tokens_per_rank, hi
   - 分轨推理不支持零拷贝外部存储：[engram_write](#engram_write) 传入 `zero_copy=True` 直接报错；分轨训练沿用训练模式的存储约束（`storage`、`sf` 锁页内存零拷贝直接映射）。
   - 同通信域所有rank必须使用相同的 `allow_hybrid_mode` 取值，否则建链行为不一致。
   - 机内对端不建链，数据经机内共享内存直接读取；跨机链路按 [init](#init) 的 `netlayer` 参数自指定分层起探测建链（`auto` 自首个网络分层起），指定分层不存在时建链报错。
+  - 不支持960DT系列产品。
 
 - **Dispatch/Combine配套约束**：
   - [dispatch](#dispatch) 和 [combine](#combine) 必须配套使用。
