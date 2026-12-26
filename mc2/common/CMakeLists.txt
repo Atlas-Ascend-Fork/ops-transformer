@@ -10,27 +10,27 @@
 set(CONDITION_UNIT_COMMON ${ASCEND_COMPUTE_UNIT})
 if (BUILD_OPEN_PROJECT)
     file(GLOB OPTILING_SRCS
-        utils/context_transfer.cpp
-        op_host/op_tiling/hccl_formulaic_tiling.cpp
-        op_host/op_tiling/hccl_performance.cpp
-        op_host/op_tiling/hccl_performance_arch35.cpp
-        op_host/op_tiling/matmul_formulaic_tiling.cpp
-        op_host/op_tiling/matmul_performance.cpp
-        op_host/op_tiling/mc2_matmul_aiv_mode_common.cpp
-        op_host/op_tiling/mc2_fit_based_balance_tiling.cpp
+        matmul/utils/matmul_context_transfer.cpp
+        matmul/op_host/op_tiling/matmul_hccl_formulaic_tiling.cpp
+        matmul/op_host/op_tiling/matmul_hccl_performance.cpp
+        matmul/op_host/op_tiling/matmul_hccl_performance_arch35.cpp
+        matmul/op_host/op_tiling/matmul_formulaic_tiling.cpp
+        matmul/op_host/op_tiling/matmul_performance.cpp
+        matmul/op_host/op_tiling/matmul_aiv_mode.cpp
+        matmul/op_host/op_tiling/matmul_fit_based_balance_tiling.cpp
         utils/mc2_hcom_topo_info.cpp
-        utils/mc2_comm_algo_selector.cpp
+        matmul/utils/matmul_comm_algo_selector.cpp
         utils/mc2_log.cpp
-        op_host/op_tiling/mc2_matmul_tiling_cfg.cpp
-        utils/mc2_moe_utils.cpp
+        matmul/op_host/op_tiling/matmul_op_tiling_cfg.cpp
+        matmul/utils/matmul_moe_utils.cpp
         op_host/op_tiling/mc2_tiling_utils.cpp
-        op_host/op_tiling/moe_ep_window_layout.cpp
-        op_host/op_tiling/moe_tiling_base.cpp
-        op_host/op_tiling/one_calc_two_comm_tiling.cpp
+        moe/op_host/op_tiling/moe_ep_window_layout.cpp
+        moe/op_host/op_tiling/moe_tiling_base.cpp
+        matmul/op_host/op_tiling/matmul_one_calc_two_comm_tiling.cpp
     )
 
     if(ENABLE_BUILT_IN)
-        list(APPEND OPTILING_SRCS op_host/mc2_common_infershape.cpp)
+        list(APPEND OPTILING_SRCS matmul/op_host/matmul_infershape.cpp)
     endif()
 
     if(UT_TEST_ALL OR OP_HOST_UT)
@@ -59,7 +59,7 @@ if (BUILD_OPEN_PROJECT)
     endif()
     if(NOT ENABLE_BUILT_IN)
         set(MC2_INFER_SRCS
-            op_host/mc2_common_infershape.cpp
+            matmul/op_host/matmul_infershape.cpp
         )
         if(MC2_INFER_SRCS)
             add_infer_modules()
@@ -71,15 +71,15 @@ if (BUILD_OPEN_PROJECT)
     )
     file(GLOB GENTASK_SRCS
         op_graph/mc2_gen_task_ops_utils.cpp
-        op_graph/matmul_all_reduce_gen_task_ops_utils.cpp
-        op_graph/mc2_moe_gen_task_ops_utils.cpp
+        matmul/op_graph/matmul_all_reduce_gen_task_ops_utils.cpp
+        op_graph/mc2_gen_task_utils.cpp
     )
     if("${CONDITION_UNIT_COMMON}" STREQUAL "ascend950" OR
        "${CONDITION_UNIT_COMMON}" STREQUAL "ascend960dt" OR
        "${CONDITION_UNIT_COMMON}" STREQUAL "ascend960pr")
-        list(APPEND GENTASK_SRCS ${CMAKE_CURRENT_SOURCE_DIR}/op_graph/mc2_gen_task_ops_utils_arch35.cpp)
+        list(APPEND GENTASK_SRCS ${CMAKE_CURRENT_SOURCE_DIR}/matmul/op_graph/matmul_gen_task_ops_utils_arch35.cpp)
     else()
-        list(APPEND GENTASK_SRCS ${CMAKE_CURRENT_SOURCE_DIR}/op_graph/mc2_gen_task_ops_utils_arch35_stub.cpp)
+        list(APPEND GENTASK_SRCS ${CMAKE_CURRENT_SOURCE_DIR}/matmul/op_graph/matmul_gen_task_ops_utils_arch35_stub.cpp)
     endif()
     if(GENTASK_SRCS)
         add_gentask_modules()
@@ -102,7 +102,7 @@ if (BUILD_OPEN_PROJECT)
     endif()
 endif()
 
-file(GLOB NEW_MC2_MM_SRC op_host/op_tiling/new_mc2_*.cpp)
+file(GLOB NEW_MC2_MM_SRC matmul/op_host/op_tiling/matmul_new_*.cpp)
 
 # MC2_COMPILE used to avoid tefusion_llt
 # when blue use SUB_MC2_COMPILE when rty use MC2_COMPILE
@@ -112,7 +112,7 @@ if(MC2_COMPILE OR SUB_MC2_COMPILE OR UT_TEST OR OP_HOST_UT)
 endif()
 
 file(GLOB OPAPI_SRC
-    op_api/mc2_aclnn_util.cpp
+    matmul/op_api/matmul_aclnn_util.cpp
     op_api/mc2_context.cpp
 )
 if(OPAPI_SRC)

@@ -12,7 +12,7 @@
  * \file fallback_allto_all_matmul.cpp
  * \brief 动态shape图回调aclnn
  */
-#include "common/utils/op_mc2.h"
+#include "common/utils/mc2_op.h"
 #include "fallback/fallback.h"
 #include "mc2_common_log.h"
 

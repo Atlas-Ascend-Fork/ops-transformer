@@ -15,7 +15,7 @@
 #ifndef ALLTO_ALL_MATMUL_FIT_BALANCE_TILING_H
 #define ALLTO_ALL_MATMUL_FIT_BALANCE_TILING_H
 
-#include "mc2/common/op_host/op_tiling/mc2_fit_based_balance_tiling.h"
+#include "mc2/common/matmul/op_host/op_tiling/matmul_fit_based_balance_tiling.h"
 #include "mc2/common/op_host/op_tiling/mc2_tiling_utils.h"
 
 namespace MC2Tiling {

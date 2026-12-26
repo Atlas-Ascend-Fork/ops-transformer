@@ -15,9 +15,9 @@
 
 #include <register/op_impl_registry.h>
 
-#include "common/utils/op_mc2.h"
+#include "common/utils/mc2_op.h"
 #include "mc2_log.h"
-#include "op_host/mc2_common_infershape.h"
+#include "matmul/op_host/matmul_infershape.h"
 #include "util/math_util.h"
 
 namespace ops {

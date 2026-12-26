@@ -26,7 +26,7 @@
 #include "../../../op_api/aclnn_distribute_barrier_v2.h"
 #include "../../../op_api/distribute_barrier_base.h"
 #include "aclnnInner_distribute_barrier_extend.h"
-#include "../../../../common/utils/op_mc2_def.h"
+#include "../../../../common/utils/mc2_op_def.h"
 #include "op_api_ut_common/tensor_desc.h"
 #include "op_api_ut_common/op_api_ut.h"
 #include "opdev/platform.h"

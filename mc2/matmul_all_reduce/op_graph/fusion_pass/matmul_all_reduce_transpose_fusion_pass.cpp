@@ -15,9 +15,9 @@
 #include "es_MatmulAllReduceAddRmsNorm.h"
 #include "es_InplaceMatmulAllReduceAddRmsNorm.h"
 #include "es_math_ops.h"
-#include "common/utils/op_mc2.h"
+#include "common/utils/mc2_op.h"
 #include "mc2_platform_info.h"
-#include "../../../common/matmul/utils/mc2_fusion_pass_utils.h"
+#include "../../../common/matmul/utils/matmul_fusion_pass_utils.h"
 #include "mc2_common_log.h"
 #include "ge/ge_utils.h"
 #include <dlfcn.h> // dlopen 动态加载

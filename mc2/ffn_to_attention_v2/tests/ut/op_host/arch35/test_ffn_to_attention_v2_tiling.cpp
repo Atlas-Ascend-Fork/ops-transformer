@@ -13,7 +13,7 @@
 #include <string>
 #include <vector>
 #include <gtest/gtest.h>
-#include "../../../../../common/moe/op_kernel/attention_ffn_context.h"
+#include "../../../../../common/moe/op_kernel/moe_attention_ffn_context.h"
 #include "../../../../op_kernel/ffn_to_attention_v2_tiling.h"
 #include "../../../../op_kernel/ffn_to_attention_v2_tilling_key.h"
 #include "mc2_tiling_case_executor.h"

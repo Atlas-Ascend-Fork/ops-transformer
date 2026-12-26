@@ -18,7 +18,7 @@
 
 #include <cstdint>
 #include <string>
-#include "op_host/op_tiling/formulaic_tiling_datatype.h"
+#include "op_host/op_tiling/mc2_formulaic_tiling_datatype.h"
 #include "op_host/op_tiling/mc2_tiling_utils.h"
 
 namespace optiling {

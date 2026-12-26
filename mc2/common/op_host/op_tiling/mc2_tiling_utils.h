@@ -22,10 +22,10 @@
 #include <string>
 
 #include "exe_graph/runtime/tiling_context.h"
-#include "formulaic_tiling_datatype.h"
+#include "mc2_formulaic_tiling_datatype.h"
 #include "graph/utils/type_utils.h"
 #include "mc2_hcom_topo_info.h"
-#include "matmul_formulaic_tiling.h"
+#include "mc2_formulaic_tiling.h"
 #include "platform/platform_ascendc.h"
 #include "tiling/tiling_api.h"
 #include "op_host/tiling_type.h"

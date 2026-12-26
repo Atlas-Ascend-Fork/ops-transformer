@@ -15,12 +15,12 @@
 #ifndef _QUANT_MATMUL_ALL_REDUCE_TILING_A5_CC_
 #define _QUANT_MATMUL_ALL_REDUCE_TILING_A5_CC_
 #include "quant_matmul_all_reduce_tiling_a5.h"
-#include "common/utils/op_mc2.h"
+#include "common/utils/mc2_op.h"
 #include "mc2_log.h"
 #include "util/math_util.h"
 #include "mc2/matmul_all_reduce/op_kernel/arch35/matmul_all_reduce_apt_tiling_key.h"
 #include "all_reduce_fit_balance_tiling.h"
-#include "../../../../common/matmul/utils/mc2_comm_utils.h"
+#include "../../../../common/matmul/utils/matmul_comm_utils.h"
 
 using namespace Mc2Log;
 using namespace Mc2Tiling;

@@ -11,8 +11,8 @@
 #include "matmul_allto_all_util.h"
 #include "securec.h"
 #include "acl/acl.h"
-#include "common/utils/op_mc2.h"
-#include "common/utils/op_mc2_def.h"
+#include "common/utils/mc2_op.h"
+#include "common/utils/mc2_op_def.h"
 #include "aclnn_kernels/common/op_error_check.h"
 #include "opdev/common_types.h"
 #include "opdev/make_op_executor.h"
@@ -20,11 +20,11 @@
 #include "opdev/op_executor.h"
 #include "opdev/op_log.h"
 #include "mc2_log_compat.h"
-#include "common/op_api/mc2_aclnn_util.h"
+#include "common/matmul/op_api/matmul_aclnn_util.h"
 #include "opdev/platform.h"
 #include "op_host/util/op_const_def.h"
-#include "common/utils/hccl_util.h"
-#include "../../common/matmul/utils/mc2_comm_utils.h"
+#include "common/utils/mc2_hccl_util.h"
+#include "../../common/matmul/utils/matmul_comm_utils.h"
 
 // 量化与非量化共用的方法和常量、枚举值
 namespace matmul_allto_all_check {

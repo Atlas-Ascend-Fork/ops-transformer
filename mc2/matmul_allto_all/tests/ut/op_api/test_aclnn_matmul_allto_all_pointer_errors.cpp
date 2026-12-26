@@ -13,7 +13,7 @@
 #include "../../../op_api/aclnn_matmul_allto_all_v2.h"
 #include "../../../op_api/aclnn_quant_matmul_allto_all.h"
 #include "../../../op_api/aclnn_quant_matmul_allto_all_v2.h"
-#include "../../../../common/matmul/tests/ut/api_pointer_error_assertions.h"
+#include "../../../../common/matmul/tests/ut/matmul_api_pointer_error_assertions.h"
 #include "op_api_ut_common/tensor_desc.h"
 #include "op_api_ut_common/op_api_ut.h"
 #include "opdev/platform.h"

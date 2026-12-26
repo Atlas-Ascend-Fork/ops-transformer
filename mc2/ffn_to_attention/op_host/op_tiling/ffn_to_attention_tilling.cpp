@@ -38,7 +38,7 @@
 #include "../../op_kernel/ffn_to_attention_tilling_key.h"
 #include "platform/platform_infos_def.h"
 #include "mc2_hcom_topo_info.h"
-#include "../../../common/moe/op_kernel/attention_ffn_context.h"
+#include "../../../common/moe/op_kernel/moe_attention_ffn_context.h"
 
 using namespace AscendC;
 using namespace ge;

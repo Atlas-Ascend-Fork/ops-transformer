@@ -18,7 +18,7 @@
 #include <map>
 #include <string>
 #include <vector>
-#include "op_host/op_tiling/matmul_formulaic_tiling.h"
+#include "op_host/op_tiling/mc2_formulaic_tiling.h"
 #include "all_gather_formulaic_tiling.h"
 #include "graph/utils/type_utils.h"
 #include "register/op_def_registry.h"

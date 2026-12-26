@@ -25,9 +25,9 @@
 #include "adv_api/hcomm/hcomm.h"
 #endif
 
-#include "../../common/op_kernel/engram_checks.h"
-#include "../../common/op_kernel/engram_oom.h"
-#include "../../common/op_kernel/engram_window.h"
+#include "../../common/moe/op_kernel/moe_engram_checks.h"
+#include "../../common/moe/op_kernel/moe_engram_oom.h"
+#include "../../common/moe/op_kernel/moe_engram_window.h"
 
 namespace Mc2Kernel {
 constexpr uint32_t HCCL_MAX_RANK_SIZE = 1024U;

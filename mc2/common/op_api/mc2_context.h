@@ -32,7 +32,7 @@
 #include "aclnn/aclnn_base.h"
 #include "mc2_log_compat.h"
 #include "opdev/common_types.h"
-#include "mc2_moe_context.h"
+#include "mc2_kernel_context.h"
 
 namespace Mc2Aclnn {
 

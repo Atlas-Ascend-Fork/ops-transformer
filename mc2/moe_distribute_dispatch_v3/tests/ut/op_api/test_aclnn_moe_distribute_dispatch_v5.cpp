@@ -18,7 +18,7 @@
 #include "op_api_ut_common/tensor_desc.h"
 #include "op_api_ut_common/op_api_ut.h"
 #include "opdev/platform.h"
-#include "../../../../common/op_kernel/mc2_moe_context.h"
+#include "../../../../common/op_kernel/mc2_kernel_context.h"
 
 namespace MoeDistributeDispatchV3 {
 namespace {

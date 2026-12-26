@@ -18,7 +18,7 @@
 
 #include "adv_api/hccl/hccl.h"
 #include "adv_api/reduce/sum.h"
-#include "../../common/op_kernel/moe_distribute_base.h"
+#include "../../common/op_kernel/mc2_distribute_base.h"
 #include "quant_reduce_scatter_context.h"
 #include "quant_reduce_scatter_tiling_data.h"
 

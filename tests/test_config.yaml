@@ -1903,8 +1903,7 @@ mc2:
         - mc2/grouped_mat_mul_all_reduce/docs
         - mc2/grouped_mat_mul_all_reduce/README.md
       ut_cov_exclude:
-        - mc2/grouped_mat_mul_all_reduce/op_graph
-        - mc2/grouped_mat_mul_all_reduce/op_kernel
+        - mc2/grouped_mat_mul_all_reduce
       test:
         examples: False
         ut: False

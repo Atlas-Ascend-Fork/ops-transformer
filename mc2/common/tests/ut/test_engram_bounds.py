@@ -19,7 +19,7 @@ import unittest
 class EngramBoundsTest(unittest.TestCase):
     def test_kernel_guards_and_oom_registration(self):
         fixtures = Path(__file__).resolve().parent / "engram"
-        headers = fixtures.parents[2] / "op_kernel"
+        headers = fixtures.parents[2] / "moe" / "op_kernel"
         with tempfile.TemporaryDirectory() as work:
             shutil.copyfile(
                 fixtures / "engram_kernel_operator_stub.h",

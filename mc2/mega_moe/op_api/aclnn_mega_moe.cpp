@@ -12,8 +12,8 @@
 // Keep helpers and variables used only in this file at internal linkage.
 
 #include <string>
-#include "common/utils/op_mc2.h"
-#include "common/utils/op_mc2_def.h"
+#include "common/utils/mc2_op.h"
+#include "common/utils/mc2_op_def.h"
 #include "opdev/op_log.h"
 #include "opdev/common_types.h"
 #include "opdev/make_op_executor.h"

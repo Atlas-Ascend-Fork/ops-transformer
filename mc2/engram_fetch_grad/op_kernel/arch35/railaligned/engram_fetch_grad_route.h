@@ -10,7 +10,7 @@
 
 /*!
  * \file engram_fetch_grad_route.h
- * \brief 兼容转发头（旧路径）。分轨路由契约常量与纯函数已迁至 mc2/common/op_kernel/engram_rail_route.h，
+ * \brief 兼容转发头（旧路径）。分轨路由契约常量与纯函数已迁至 mc2/common/moe/op_kernel/moe_engram_rail_route.h，
  *        train/grad kernel、host tiling 与 UT 共用一份定义。本头仅保证旧的 include 路径仍可编译，
  *        新代码请直接 include engram_rail_route.h。
  */
@@ -18,6 +18,6 @@
 #ifndef ENGRAM_FETCH_GRAD_ROUTE_H
 #define ENGRAM_FETCH_GRAD_ROUTE_H
 
-#include "../../../../common/op_kernel/engram_rail_route.h"
+#include "../../../../common/moe/op_kernel/moe_engram_rail_route.h"
 
 #endif // ENGRAM_FETCH_GRAD_ROUTE_H

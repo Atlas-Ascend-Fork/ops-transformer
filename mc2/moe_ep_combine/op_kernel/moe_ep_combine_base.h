@@ -17,7 +17,7 @@
 #define MOE_EP_COMBINE_BASE_H
 #include <cstdint>
 
-#include "../../common/op_kernel/mc2_moe_context.h"
+#include "../../common/op_kernel/mc2_kernel_context.h"
 
 namespace MoeEpCombineLayout {
 

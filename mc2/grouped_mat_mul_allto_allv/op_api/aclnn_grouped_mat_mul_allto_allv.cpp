@@ -8,7 +8,7 @@
  * See LICENSE in the root of the software repository for the full text of the License.
  */
 #include <algorithm>
-#include "common/utils/op_mc2_def.h"
+#include "common/utils/mc2_op_def.h"
 #include "aclnn_kernels/common/op_error_check.h"
 #include "opdev/op_log.h"
 #include "opdev/platform.h"
@@ -17,7 +17,7 @@
 #include "opdev/common_types.h"
 #include "aclnn_grouped_mat_mul_allto_allv.h"
 #include "aclnnInner_grouped_mat_mul_allto_allv.h"
-#include "../../common/matmul/utils/mc2_comm_utils.h"
+#include "../../common/matmul/utils/matmul_comm_utils.h"
 
 using namespace op;
 

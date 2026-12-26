@@ -18,9 +18,9 @@
 
 #include "lib/hccl/hccl.h"
 #include "../common_def.h"
-#include "../../../common/matmul/op_kernel/mc2_common_def.h"
-#include "../../../common/op_kernel/mc2_mat_mul_asw_kernel.h"
-#include "../../../common/op_kernel/mc2_mat_mul_asw_block.h"
+#include "../../../common/matmul/op_kernel/matmul_def.h"
+#include "../../../common/matmul/op_kernel/matmul_asw_kernel.h"
+#include "../../../common/matmul/op_kernel/matmul_asw_block.h"
 #include "../../../3rd/mat_mul_v3/op_kernel/mat_mul_v3_common.h"
 #include "../../../3rd/mat_mul_v3/op_kernel/arch35/mat_mul_asw_kernel.h"
 #include "../../../3rd/mat_mul_v3/op_kernel/arch35/mat_mul_tiling_data.h"

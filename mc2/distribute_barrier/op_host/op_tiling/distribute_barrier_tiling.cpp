@@ -30,7 +30,7 @@
 #include "register/op_def_registry.h"
 #include "op_host/op_tiling/mc2_tiling_utils.h"
 #include "distribute_barrier_tiling_helper.h"
-#include "../../../common/op_kernel/mc2_moe_context.h"
+#include "../../../common/op_kernel/mc2_kernel_context.h"
 
 using namespace AscendC;
 using namespace ge;

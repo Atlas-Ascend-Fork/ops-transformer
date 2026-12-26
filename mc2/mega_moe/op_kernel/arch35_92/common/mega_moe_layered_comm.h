@@ -17,7 +17,7 @@
 #include "adv_api/hcomm/hcomm.h"
 #include "mega_moe_arch_policy.h"
 #include "mega_moe_constants.h"
-#include "../../../../common/op_kernel/mc2_moe_context.h"
+#include "../../../../common/op_kernel/mc2_kernel_context.h"
 
 namespace MegaMoeImpl {
 

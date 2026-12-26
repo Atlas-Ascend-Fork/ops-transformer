@@ -13,7 +13,7 @@
  */
 
 #include "grouped_mat_mul_allto_allv_tiling_a5.h"
-#include "op_mc2.h"
+#include "mc2_op.h"
 #include "op_host/tiling_templates_registry.h"
 #include "mc2_log.h"
 #include "mc2_common_log.h"

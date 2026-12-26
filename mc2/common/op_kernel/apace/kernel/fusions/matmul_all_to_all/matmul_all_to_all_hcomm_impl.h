@@ -32,8 +32,8 @@
 #include "blaze/gemm/block/block_mmad_matmul_basic.h"
 #include "blaze/gemm/block/block_scheduler_matmul_basic.h"
 #include "../../matmul/batch_matmul/matmul_all_to_all_mm_kernel.h"
-#include "../../../../mc2_templates/communication/communicator/hccl_communicator.h"
-#include "../../../../mc2_templates/communication/primitives/hccl_primitives.h"
+#include "../../../../../op_kernel/mc2_templates/communication/communicator/hccl_communicator.h"
+#include "../../../../../op_kernel/mc2_templates/communication/primitives/hccl_primitives.h"
 #include "matmul_all_to_all_tiling_data.h"
 
 namespace Apace {

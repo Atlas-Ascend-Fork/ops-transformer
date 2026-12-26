@@ -10,7 +10,7 @@
 #include "aclnn_allto_allv_grouped_mat_mul_v2.h"
 #include <algorithm>
 #include <cstring>
-#include "common/utils/op_mc2_def.h"
+#include "common/utils/mc2_op_def.h"
 #include "aclnn_kernels/common/op_error_check.h"
 #include "opdev/op_log.h"
 #include "opdev/format_utils.h"
@@ -19,7 +19,7 @@
 #include "op_host/util/op_const_def.h"
 #include "opdev/common_types.h"
 #include "aclnnInner_allto_allv_grouped_mat_mul.h"
-#include "../../common/matmul/utils/mc2_comm_utils.h"
+#include "../../common/matmul/utils/matmul_comm_utils.h"
 
 using namespace op;
 

@@ -17,8 +17,8 @@
 
 #include <algorithm>
 #include <limits>
-#include "../../../../common/matmul/utils/mc2_comm_utils.h"
-#include "common/utils/op_mc2.h"
+#include "../../../../common/matmul/utils/matmul_comm_utils.h"
+#include "common/utils/mc2_op.h"
 #include "mc2/matmul_allto_all/op_host/op_tiling/common/allto_all_comm_algo_table.h"
 #include "mc2_log.h"
 

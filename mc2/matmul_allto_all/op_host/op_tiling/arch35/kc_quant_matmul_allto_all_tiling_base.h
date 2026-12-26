@@ -17,8 +17,8 @@
 
 #pragma once
 #include "securec.h"
-#include "mc2_matmul_tiling_cfg.h"
-#include "op_host/op_tiling/new_mc2_tiling_utils.h"
+#include "matmul/op_host/op_tiling/matmul_op_tiling_cfg.h"
+#include "matmul/op_host/op_tiling/matmul_new_tiling_utils.h"
 #include "../common/matmul_allto_all_util_tiling.h"
 #include "mat_mul_v3/op_host/op_tiling/arch35/matmul_v3_tiling_strategy.h"
 #include "mat_mul_v3/op_host/op_tiling/arch35/matmul_v3_common_advanced.h"

@@ -12,9 +12,9 @@
 #include "acl/acl.h"
 #include "aclnn_kernels/common/op_error_check.h"
 #include "aclnn_kernels/transdata.h"
-#include "common/utils/hccl_util.h"
-#include "common/utils/op_mc2.h"
-#include "common/utils/op_mc2_def.h"
+#include "common/utils/mc2_hccl_util.h"
+#include "common/utils/mc2_op.h"
+#include "common/utils/mc2_op_def.h"
 #include "opdev/common_types.h"
 #include "opdev/format_utils.h"
 #include "opdev/make_op_executor.h"
@@ -31,7 +31,7 @@
 namespace {
 using namespace op;
 
-#include "../../common/matmul/utils/mc2_comm_utils.h"
+#include "../../common/matmul/utils/matmul_comm_utils.h"
 
 enum class QuantModeType : int64_t {
     NO_QUANT = 0,

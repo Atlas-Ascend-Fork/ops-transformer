@@ -10,7 +10,7 @@
 
 #include "../../../op_api/aclnn_moe_distribute_combine_v2.h"
 #include "../../../op_api/moe_distribute_combine_v2_base.h"
-#include "../../../../common/utils/op_mc2_def.h"
+#include "../../../../common/utils/mc2_op_def.h"
 
 #include <array>
 #include <cstdlib>

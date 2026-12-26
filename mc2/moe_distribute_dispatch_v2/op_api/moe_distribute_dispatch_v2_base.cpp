@@ -14,8 +14,8 @@
  */
 
 #include <algorithm>
-#include "common/utils/op_mc2.h"
-#include "common/utils/op_mc2_def.h"
+#include "common/utils/mc2_op.h"
+#include "common/utils/mc2_op_def.h"
 #include "opdev/op_log.h"
 #include "opdev/common_types.h"
 #include "op_host/util/op_const_def.h"

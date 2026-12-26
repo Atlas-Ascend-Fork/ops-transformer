@@ -14,7 +14,7 @@
  */
 #include <vector>
 
-#include "common/utils/op_mc2.h"
+#include "common/utils/mc2_op.h"
 #include "platform/platform_info.h"
 
 #include "op_graph/mc2_gen_task_ops_utils.h"

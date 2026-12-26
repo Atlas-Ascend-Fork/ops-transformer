@@ -15,11 +15,11 @@
 #include <vector>
 
 #include "op_graph/mc2_gen_task_ops_utils.h"
-#include "op_graph/mc2_gen_task_ops_utils_arch35.h"
+#include "matmul/op_graph/matmul_gen_task_ops_utils_arch35.h"
 #include "register/op_impl_registry.h"
 #include "mc2_log.h"
 #include "mc2_platform_info.h"
-#include "../../common/matmul/utils/mc2_comm_utils.h"
+#include "../../common/matmul/utils/matmul_comm_utils.h"
 
 namespace ops {
 static constexpr int64_t COMM_MODE_RANKSIZE = 8;

@@ -17,7 +17,7 @@
 
 #include "kernel_operator.h"
 #include "catlass/arch/cross_core_sync.hpp"
-#include "../../../common/op_kernel/moe_distribute_base.h"
+#include "../../../common/op_kernel/mc2_distribute_base.h"
 #include "grouped_mat_mul_allto_allv_mte_tiling.h"
 
 namespace MC2KernelTemplate {

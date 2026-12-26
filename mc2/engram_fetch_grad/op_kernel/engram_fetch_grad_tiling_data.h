@@ -17,7 +17,7 @@
 #define ASCENDC_ENGRAM_FETCH_GRAD_TILING_H
 
 #include <cstdint>
-#include "../../common/op_kernel/engram_rail_route.h"
+#include "../../common/moe/op_kernel/moe_engram_rail_route.h"
 
 namespace Mc2Kernel {
 

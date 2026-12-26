@@ -16,8 +16,8 @@
 #include "matmul_reduce_scatter_v2/op_api/aclnn_matmul_reduce_scatter_v2.h"
 #include "securec.h"
 #include "acl/acl.h"
-#include "common/utils/op_mc2.h"
-#include "common/utils/op_mc2_def.h"
+#include "common/utils/mc2_op.h"
+#include "common/utils/mc2_op_def.h"
 #include "aclnn_kernels/common/op_error_check.h"
 #include "opdev/make_op_executor.h"
 #include "opdev/op_dfx.h"
@@ -28,9 +28,9 @@
 #include "mc2_log_compat.h"
 #include "opdev/common_types.h"
 #include "common/op_host/op_api/mc2_3rd_matmul_util.h"
-#include "common/utils/hccl_util.h"
+#include "common/utils/mc2_hccl_util.h"
 #include "common/op_api/mc2_context.h"
-#include "common/op_api/mc2_aclnn_util.h"
+#include "common/matmul/op_api/matmul_aclnn_util.h"
 #include "aclnnInner_matmul_reduce_scatter.h"
 
 using namespace op;

@@ -148,7 +148,7 @@ done
 
 # ---------- 头文件 ----------
 # 1) 优先使用已安装的算子包头（aclnnop/aclnn_bandwidth_test.h）
-# 2) 源码中的 __has_include 会自动回退到源码头（op_api/aclnn_bandwidth_test.h + common/utils/aclnn_util.h）
+# 2) 源码中的 __has_include 会自动回退到源码头（op_api/aclnn_bandwidth_test.h + common/include/external/aclnn_util.h）
 INC_FLAGS="-I${ASCEND_HOME_PATH}/include -I${ASCEND_HOME_PATH}/include/aclnn"
 ACLNNOP_INC=""
 for d in "${ASCEND_HOME_PATH}"/*-linux/include/aclnnop "${ASCEND_HOME_PATH}"/include/aclnnop; do

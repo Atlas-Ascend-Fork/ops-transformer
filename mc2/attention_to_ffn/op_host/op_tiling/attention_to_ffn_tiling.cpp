@@ -36,7 +36,7 @@
 #include "mc2_hcom_topo_info.h"
 #include "attention_to_ffn_tiling_base.h"
 #include "attention_to_ffn_tiling_checks.h"
-#include "../../../common/moe/op_kernel/attention_ffn_context.h"
+#include "../../../common/moe/op_kernel/moe_attention_ffn_context.h"
 #include "../../op_kernel/attention_to_ffn_tiling.h"
 #include "../../op_kernel/attention_to_ffn_tiling_key.h"
 

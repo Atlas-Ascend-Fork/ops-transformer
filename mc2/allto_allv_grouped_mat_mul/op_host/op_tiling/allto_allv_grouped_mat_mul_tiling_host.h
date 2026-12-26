@@ -18,11 +18,11 @@
 #include <string>
 #include <numeric>
 #include <climits>
-#include "op_host/op_tiling/matmul_formulaic_tiling.h"
-#include "../../../common/matmul/op_host/op_tiling/hccl_formulaic_tiling.h"
+#include "op_host/op_tiling/mc2_formulaic_tiling.h"
+#include "../../../common/matmul/op_host/op_tiling/matmul_hccl_formulaic_tiling.h"
 #include "mc2_hcom_topo_info.h"
 #include "mc2_log.h"
-#include "../../../common/matmul/op_host/op_tiling/mc2_calc_num_blocks.h"
+#include "../../../common/matmul/op_host/op_tiling/matmul_calc_num_blocks.h"
 #include "graph/utils/type_utils.h"
 #include "register/op_def_registry.h"
 #include "op_host/op_tiling/mc2_tiling_utils.h"

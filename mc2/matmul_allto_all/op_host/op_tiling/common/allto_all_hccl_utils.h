@@ -20,7 +20,7 @@
 #include <string>
 
 #include "graph/ge_error_codes.h"
-#include "op_host/op_tiling/formulaic_tiling_datatype.h"
+#include "op_host/op_tiling/mc2_formulaic_tiling_datatype.h"
 
 namespace MC2Tiling {
 

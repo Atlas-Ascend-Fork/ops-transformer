@@ -12,11 +12,11 @@
  * \file matmul_reduce_scatter_v2_infershape.cc
  * \brief
  */
-#include "../../common/matmul/utils/ops_utils.h"
+#include "../../common/matmul/utils/matmul_ops_utils.h"
 #include "mc2_log.h"
 #include "register/op_impl_registry.h"
 #include "mc2_hcom_topo_info.h"
-#include "op_host/mc2_common_infershape.h"
+#include "matmul/op_host/matmul_infershape.h"
 #include "common/include/op_host/op_const_def_transformer.h"
 
 using namespace ge;

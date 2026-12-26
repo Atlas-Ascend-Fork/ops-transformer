@@ -22,7 +22,7 @@
 #include "kernel_operator.h"
 #endif
 #include "adv_api/reduce/sum.h"
-#include "../../common/op_kernel/moe_distribute_base.h"
+#include "../../common/op_kernel/mc2_distribute_base.h"
 #include "../../common/op_kernel/mc2_kernel_utils.h"
 #include "../../moe_distribute_dispatch_v2/op_kernel/moe_distribute_dispatch_tiling.h"
 

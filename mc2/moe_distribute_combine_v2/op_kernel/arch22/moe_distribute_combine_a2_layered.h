@@ -20,15 +20,15 @@
 #include "kernel_operator.h"
 #endif
 #include "../moe_distribute_combine_tiling.h"
-#include "../../../common/op_kernel/moe_distribute_base.h"
+#include "../../../common/op_kernel/mc2_distribute_base.h"
 #include "../../../common/op_kernel/mc2_kernel_utils.h"
 #include "../../../moe_distribute_dispatch_v2/op_kernel/arch22/moe_distribute_a2_base.h"
 #include "../../../moe_distribute_dispatch_v2/op_kernel/arch22/moe_distribute_a2_adump.h"
 #include "../../../moe_distribute_dispatch_v2/op_kernel/arch22/moe_distribute_a2_constant.h"
 
-#include "../../../common/moe/op_kernel/mc2_combine_math.h"
+#include "../../../common/moe/op_kernel/moe_combine_math.h"
 
-#include "../../../common/moe/op_kernel/mc2_combine_type_traits.h"
+#include "../../../common/moe/op_kernel/moe_combine_type_traits.h"
 
 namespace MoeDistributeCombineA2Impl {
 

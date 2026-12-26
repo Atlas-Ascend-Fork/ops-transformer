@@ -23,8 +23,7 @@
 
 #include "check_winsize.h"
 #include "moe_distribute_v2_constant.h"
-#include "../../common/op_kernel/moe_distribute_base.h"
-
+#include "../../common/op_kernel/mc2_distribute_base.h"
 namespace Mc2Kernel {
 
 using namespace AscendC;

@@ -13,9 +13,9 @@
 
 // formulaic 路径在 arch35 被 GetTilingResult override 绕过。
 // common host 符号由本算子 host UT cmake 导出；算子自身 formulaic 符号仍编入本 TU。
-#include "hccl_performance.h"
-#include "matmul_performance.h"
-#include "op_host/op_tiling/hccl_formulaic_tiling.h"
+#include "op_host/op_tiling/matmul_hccl_performance.h"
+#include "op_host/op_tiling/matmul_performance.h"
+#include "op_host/op_tiling/matmul_hccl_formulaic_tiling.h"
 #include "../../../../op_host/op_tiling/all_gather_matmul_v2_formulaic_tiling.cpp"
 
 namespace {

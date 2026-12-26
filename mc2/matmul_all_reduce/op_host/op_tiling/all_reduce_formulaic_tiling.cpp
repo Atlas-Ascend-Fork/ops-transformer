@@ -16,7 +16,7 @@
 #include <cmath>
 #include "mc2_log.h"
 #include "arch35/all_reduce_fit_balance_tiling.h"
-#include "../../../common/matmul/op_host/op_tiling/hccl_performance_arch35.h"
+#include "../../../common/matmul/op_host/op_tiling/matmul_hccl_performance_arch35.h"
 using namespace std;
 
 void MMPlusAllReduce::ConfigureA6FormulaModel(const std::string& opName)

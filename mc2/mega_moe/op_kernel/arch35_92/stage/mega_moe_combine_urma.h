@@ -17,7 +17,7 @@
 #include "adv_api/hcomm/hcomm.h"
 #include "../common/mega_moe_constants.h"
 #include "../common/mega_moe_sync.h"
-#include "../../../../common/op_kernel/mc2_moe_context.h"
+#include "../../../../common/op_kernel/mc2_kernel_context.h"
 
 namespace MegaMoeImpl::GmmKernel {
 

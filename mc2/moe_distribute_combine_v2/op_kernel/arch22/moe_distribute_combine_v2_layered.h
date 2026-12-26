@@ -16,12 +16,12 @@
 #define MOE_DISTRIBUTE_COMBINE_V2_LAYERED_H
 #include "kernel_operator.h"
 #include "../moe_distribute_combine_v2_tiling.h"
-#include "../../../common/op_kernel/moe_distribute_base.h"
+#include "../../../common/op_kernel/mc2_distribute_base.h"
 #include "../../../moe_distribute_dispatch_v2/op_kernel/moe_distribute_v2_base.h"
 
-#include "../../../common/moe/op_kernel/mc2_combine_math.h"
+#include "../../../common/moe/op_kernel/moe_combine_math.h"
 
-#include "../../../common/moe/op_kernel/mc2_combine_type_traits.h"
+#include "../../../common/moe/op_kernel/moe_combine_type_traits.h"
 
 namespace Mc2Kernel {
 constexpr uint32_t UB_ALIGN_SIZE = 32;

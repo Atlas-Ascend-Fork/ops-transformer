@@ -20,8 +20,8 @@
 #include "blaze/gemm/block/block_mmad_qbmm_mx.h"
 #include "blaze/gemm/block/block_scheduler_qbmm.h"
 #include "../../matmul/quant_batch_matmul/qbmm_kernel_slice_n.h"
-#include "../../../../mc2_templates/communication/communicator/hccl_communicator.h"
-#include "../../../../mc2_templates/communication/primitives/hccl_primitives.h"
+#include "../../../../../op_kernel/mc2_templates/communication/communicator/hccl_communicator.h"
+#include "../../../../../op_kernel/mc2_templates/communication/primitives/hccl_primitives.h"
 #include "../../../tiling/matmul_tiling/quant_matmul_tiling_data.h"
 
 namespace Apace {

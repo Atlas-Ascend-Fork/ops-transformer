@@ -14,7 +14,7 @@
  */
 #include "mc2_common_log.h"
 #include "fallback/fallback.h"
-#include "common/utils/op_mc2.h"
+#include "common/utils/mc2_op.h"
 #include <cstring>
 namespace fallback {
 constexpr size_t K_COMM_MODE = 6;

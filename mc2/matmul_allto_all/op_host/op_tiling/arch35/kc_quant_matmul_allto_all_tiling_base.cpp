@@ -12,7 +12,7 @@
  * \file kc_quant_matmul_allto_all_tiling_base.cpp
  * \brief
  */
-#include "common/utils/op_mc2.h"
+#include "common/utils/mc2_op.h"
 #include "mc2/matmul_allto_all/op_host/op_tiling/common/allto_all_comm_algo_table.h"
 #include "mc2_log.h"
 #include "kc_quant_matmul_allto_all_tiling_base.h"

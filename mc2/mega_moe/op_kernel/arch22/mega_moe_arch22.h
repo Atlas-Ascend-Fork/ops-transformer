@@ -35,8 +35,7 @@ using namespace AscendC;
 #include "kernel_operator.h"
 #endif
 
-#include "../../../common/op_kernel/moe_distribute_base.h"
-
+#include "../../../common/op_kernel/mc2_distribute_base.h"
 #include "mega_moe_tiling_a2a3.h"
 
 #include "catlass/catlass.hpp"
@@ -56,7 +55,7 @@ using namespace AscendC;
 #include "utils/select_helper.hpp"
 #include "utils/const_args.hpp"
 #include "utils/dispatch_policy_custom.hpp"
-#include "mc2_moe_context.h"
+#include "mc2_kernel_context.h"
 #include "utils/block_epilogue_pertoken_v2.hpp"
 #include "utils/block_epilogue_pertoken_swiglu.hpp"
 #include "utils/block_epilogue_w4a8post_pertoken_v2.hpp"

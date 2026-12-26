@@ -16,7 +16,7 @@
 #define __REDUCE_SCATTER_FIT_BALANCE_TILING_H__
 
 #pragma once
-#include "op_host/op_tiling/mc2_fit_based_balance_tiling.h"
+#include "matmul/op_host/op_tiling/matmul_fit_based_balance_tiling.h"
 
 constexpr double RS_FP4_COMPUTE_PER_CYCLE_RATIO = 1; // 调整mxfp4的computesPerCycle和mxfp8一致
 

@@ -18,7 +18,7 @@
 #include "tiling/tiling_api.h"
 #include "op_host/tiling_base.h"
 #include "op_host/op_tiling/mc2_tiling_struct.h"
-#include "op_host/op_tiling/matmul_formulaic_tiling.h"
+#include "op_host/op_tiling/mc2_formulaic_tiling.h"
 #include "op_host/op_tiling/mc2_tiling_utils.h"
 #include "../../op_kernel/allto_allv_quant_grouped_mat_mul_tiling.h"
 

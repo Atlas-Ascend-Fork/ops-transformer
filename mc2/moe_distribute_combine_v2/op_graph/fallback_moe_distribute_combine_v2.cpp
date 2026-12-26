@@ -10,7 +10,7 @@
 
 #include "fallback/fallback_comm.h"
 #include "fallback/fallback.h"
-#include "common/utils/op_mc2.h"
+#include "common/utils/mc2_op.h"
 #include "mc2_common_log.h"
 
 namespace fallback {

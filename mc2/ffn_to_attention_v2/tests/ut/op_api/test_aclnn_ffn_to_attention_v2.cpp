@@ -12,7 +12,7 @@
 
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
-#include "../../../../common/moe/op_kernel/attention_ffn_context.h"
+#include "../../../../common/moe/op_kernel/moe_attention_ffn_context.h"
 #include "test_aclnn_ffn_to_attention_v2_helper.h"
 #include "op_api_ut_common/op_api_ut.h"
 #include "op_api_ut_common/tensor_desc.h"

@@ -18,8 +18,8 @@
 
 #include "kernel_operator.h"
 #include "adv_api/hccl/hccl.h"
-#include "../../../common/op_kernel/engram_checks.h"
-#include "../../../common/op_kernel/engram_window.h"
+#include "../../../common/moe/op_kernel/moe_engram_checks.h"
+#include "../../../common/moe/op_kernel/moe_engram_window.h"
 
 namespace Mc2Kernel {
 

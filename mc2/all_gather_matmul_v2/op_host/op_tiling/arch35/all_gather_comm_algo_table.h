@@ -18,7 +18,7 @@
 
 #include <cstdint>
 #include <string>
-#include "../../../../common/matmul/utils/mc2_comm_algo_selector.h"
+#include "../../../../common/matmul/utils/matmul_comm_algo_selector.h"
 
 namespace Mc2Tiling {
 

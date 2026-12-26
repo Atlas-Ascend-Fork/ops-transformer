@@ -17,7 +17,7 @@
 #include <string>
 #include <vector>
 
-#include "common/utils/op_mc2.h"
+#include "common/utils/mc2_op.h"
 #include "hccl/hccl_types.h"
 #include "mc2_log.h"
 #include "op_host/op_tiling/mc2_tiling_utils.h"

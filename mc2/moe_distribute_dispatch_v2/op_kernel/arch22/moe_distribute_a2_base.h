@@ -22,7 +22,7 @@
 #endif
 #include "kernel_tiling/kernel_tiling.h"
 
-#include "../../../common/op_kernel/moe_distribute_base.h"
+#include "../../../common/op_kernel/mc2_distribute_base.h"
 #include "moe_distribute_a2_constant.h"
 namespace MoeDistributeA2Base {
 class MoeDistributeA2Context {

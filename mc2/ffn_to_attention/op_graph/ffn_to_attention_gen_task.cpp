@@ -14,11 +14,11 @@
  */
 #include <vector>
 
-#include "common/utils/op_mc2.h"
+#include "common/utils/mc2_op.h"
 #include "platform/platform_info.h"
 
 #include "op_graph/mc2_gen_task_ops_utils.h"
-#include "op_graph/mc2_moe_gen_task_ops_utils.h"
+#include "op_graph/mc2_gen_task_utils.h"
 #include "mc2_log.h"
 #include "graph/arg_desc_info.h"
 #include "graph/kernel_launch_info.h"

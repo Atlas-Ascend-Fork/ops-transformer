@@ -17,7 +17,7 @@
 // 通信算法表符号对 UT executable 不可见(arch35 源码按 SoC 条件编入), 同 hccl_utils 通过 #include 编入本 TU;
 // 选择器符号由本算子 host UT cmake 导出
 #include "op_host/util/op_const_def.h"
-#include "utils/mc2_comm_algo_selector.h"
+#include "utils/matmul_comm_algo_selector.h"
 #include "../../../../op_host/op_tiling/arch35/all_gather_comm_algo_table.cpp"
 
 namespace {

@@ -25,13 +25,13 @@
 #include <cstdint>
 
 #include "mc2_log.h"
-#include "common/utils/op_mc2.h"
+#include "common/utils/mc2_op.h"
 #include "all_reduce_formulaic_tiling.h"
 #include "util/math_util.h"
 
 #include "op_host/tiling_type.h"
-#include "../../../common/matmul/utils/mc2_comm_utils.h"
-#include "../../../common/matmul/utils/mc2_comm_algo_selector.h"
+#include "../../../common/matmul/utils/matmul_comm_utils.h"
+#include "../../../common/matmul/utils/matmul_comm_algo_selector.h"
 
 using namespace AscendC;
 using namespace ge;

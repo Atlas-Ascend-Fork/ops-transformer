@@ -31,8 +31,8 @@
 #include "moe_distribute_elastic.h"
 
 #include "check_winsize.h"
-#include "../../common/op_kernel/mc2_moe_context.h"
-#include "../../common/op_kernel/moe_distribute_base.h"
+#include "../../common/op_kernel/mc2_kernel_context.h"
+#include "../../common/op_kernel/mc2_distribute_base.h"
 #include "hccl_context_holder.h"
 #include "mc2_moe_context_holder.h"
 

@@ -12,14 +12,14 @@
  * \file quant_matmul_allto_all_base.cpp
  * \brief
  */
-#include "../../common/matmul/op_api/mc2_api_error.h"
+#include "../../common/matmul/op_api/matmul_api_error.h"
 #include "quant_matmul_allto_all_base.h"
 #include "securec.h"
 #include "matmul_allto_all_util.h"
-#include "common/utils/op_mc2.h"
+#include "common/utils/mc2_op.h"
 #include "acl/acl.h"
-#include "common/utils/op_mc2_def.h"
-#include "common/op_api/mc2_aclnn_util.h"
+#include "common/utils/mc2_op_def.h"
+#include "common/matmul/op_api/matmul_aclnn_util.h"
 #include "opdev/common_types.h"
 #include "opdev/make_op_executor.h"
 #include "aclnn_kernels/common/op_error_check.h"
@@ -31,8 +31,8 @@
 #include "mc2_log_compat.h"
 #include "opdev/format_utils.h"
 #include "aclnn_kernels/transdata.h"
-#include "common/utils/hccl_util.h"
-#include "../../common/matmul/utils/mc2_comm_utils.h"
+#include "common/utils/mc2_hccl_util.h"
+#include "../../common/matmul/utils/matmul_comm_utils.h"
 #include "common/include/op_host/op_const_def_transformer.h"
 
 namespace {

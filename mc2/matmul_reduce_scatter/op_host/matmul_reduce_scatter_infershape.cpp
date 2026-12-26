@@ -14,7 +14,7 @@
  */
 #include "mc2_log.h"
 #include "mc2_infer_failure_report.h"
-#include "op_host/mc2_common_infershape.h"
+#include "matmul/op_host/matmul_infershape.h"
 #include "context_util.h"
 #include "mc2_hcom_topo_info.h"
 #include "register/op_impl_registry.h"

@@ -24,7 +24,7 @@
 #include "mat_mul_v3/op_host/op_tiling/matmul_v3_compile_info.h"
 #include "mat_mul_v3/op_host/op_tiling/arch35/matmul_v3_common_advanced.h"
 #include "mat_mul_v3/op_host/op_tiling/arch35/matmul_tiling_registry.h"
-#include "mc2_matmul_tiling_cfg.h"
+#include "matmul/op_host/op_tiling/matmul_op_tiling_cfg.h"
 #include "mat_mul_v3/op_host/op_tiling/arch35/matmul_v3_tiling_strategy.h"
 #include "../../../op_kernel/all_gather_matmul_tiling_data.h"
 #include "apace/kernel/fusions/all_gather_quant_matmul/all_gather_mx_matmul_tiling_data.h"

@@ -14,7 +14,7 @@
 #include "securec.h"
 #include "version/asc_devkit_version.h"
 #include "basic_api/kernel_basic_intf.h"
-#include "../../../../common/op_kernel/mc2_moe_context.h"
+#include "../../../../common/op_kernel/mc2_kernel_context.h"
 #if ASC_DEVKIT_VERSION_NUM >= MC2_BARRIER_HCOMM_MIN_VERSION
 #include "adv_api/hcomm/hcomm.h"
 #endif

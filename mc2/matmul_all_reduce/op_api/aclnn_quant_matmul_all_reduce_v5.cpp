@@ -15,9 +15,9 @@
 #include "aclnn_quant_matmul_all_reduce_v5.h"
 #include "op_host/util/op_const_def.h"
 #include "aclnnInner_matmul_all_reduce.h"
-#include "common/op_api/mc2_aclnn_util.h"
+#include "common/matmul/op_api/matmul_aclnn_util.h"
 #include "matmul_all_reduce_util.h"
-#include "../../common/matmul/utils/mc2_comm_utils.h"
+#include "../../common/matmul/utils/matmul_comm_utils.h"
 #include "mc2_log_compat.h"
 
 using namespace op;

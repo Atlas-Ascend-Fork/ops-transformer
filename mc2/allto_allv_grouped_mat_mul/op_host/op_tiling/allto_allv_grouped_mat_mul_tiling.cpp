@@ -22,7 +22,7 @@
 #include "../../../allto_allv_quant_grouped_mat_mul/op_host/op_tiling/allto_allv_quant_grouped_mat_mul_tiling_base.h"
 #include "../../op_kernel/allto_allv_grouped_mat_mul_tiling_key.h"
 #include "../../../common/op_kernel/apace/tiling/grouped_matmul_tiling/gmm_no_quant_tiling.h"
-#include "../../../common/matmul/utils/mc2_comm_utils.h"
+#include "../../../common/matmul/utils/matmul_comm_utils.h"
 
 namespace optiling {
 constexpr uint32_t SINGLE_GROUP_NUM = 1;

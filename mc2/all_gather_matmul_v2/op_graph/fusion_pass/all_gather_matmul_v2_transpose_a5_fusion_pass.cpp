@@ -13,9 +13,9 @@
 #if GE_COMPILER_VERSION_NUM >= GRAPH_FUSION_SUPPORT_VERSION
 #include "es_AllGatherMatmulV2.h" // es autogen header
 #include "es_math_ops.h"          // math ops stub
-#include "common/utils/op_mc2.h"
+#include "common/utils/mc2_op.h"
 #include "mc2_platform_info.h"
-#include "../../../common/matmul/utils/mc2_fusion_pass_utils.h"
+#include "../../../common/matmul/utils/matmul_fusion_pass_utils.h"
 #include "mc2_common_log.h"
 #include "ge/ge_utils.h"
 #include <dlfcn.h>      // dlopen 动态加载

@@ -18,7 +18,7 @@
 
 #include "moe_distribute_v2_constant.h"
 
-#include "../../common/op_kernel/moe_distribute_base.h"
+#include "../../common/op_kernel/mc2_distribute_base.h"
 #include "../../common/op_kernel/mc2_kernel_utils.h"
 
 namespace MoeDistributeV2Base {

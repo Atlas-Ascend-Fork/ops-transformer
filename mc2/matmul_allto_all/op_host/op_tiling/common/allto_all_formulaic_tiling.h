@@ -15,8 +15,8 @@
 #ifndef ALLTO_ALL_FORMULAIC_TILING_H
 #define ALLTO_ALL_FORMULAIC_TILING_H
 
-#include "../../../../common/matmul/op_host/op_tiling/hccl_formulaic_tiling.h"
-#include "../../../../common/matmul/op_host/op_tiling/hccl_performance_arch35.h"
+#include "../../../../common/matmul/op_host/op_tiling/matmul_hccl_formulaic_tiling.h"
+#include "../../../../common/matmul/op_host/op_tiling/matmul_hccl_performance_arch35.h"
 #include "common/include/op_host/op_const_def_transformer.h"
 #include "mc2_log_compat.h"
 

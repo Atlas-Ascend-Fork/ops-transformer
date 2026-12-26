@@ -32,7 +32,7 @@
 #include "kernel_operator.h"
 #endif
 
-#include "../../common/op_kernel/mc2_moe_context.h"
+#include "../../common/op_kernel/mc2_kernel_context.h"
 #include "../../common/op_kernel/mc2_kernel_utils.h"
 #include "moe_ep_dispatch_tiling.h"
 

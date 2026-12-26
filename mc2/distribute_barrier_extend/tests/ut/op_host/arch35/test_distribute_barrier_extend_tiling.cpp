@@ -8,7 +8,7 @@
  * See LICENSE in the root of the software repository for the full text of the License.
  */
 
-#include "../../../../../common/op_kernel/mc2_moe_context.h"
+#include "../../../../../common/op_kernel/mc2_kernel_context.h"
 #include "../../../../../distribute_barrier/op_kernel/distribute_barrier_tiling.h"
 #include <algorithm>
 #include <iostream>

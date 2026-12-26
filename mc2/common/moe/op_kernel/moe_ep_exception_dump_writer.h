@@ -17,7 +17,7 @@
 #include "kernel_operator.h"
 #endif
 
-#include "../../op_kernel/mc2_moe_context.h"
+#include "../../op_kernel/mc2_kernel_context.h"
 #include "moe_ep_exception_dump_defs.h"
 
 namespace MoeEpExceptionDump {

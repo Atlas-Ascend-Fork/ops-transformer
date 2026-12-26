@@ -23,7 +23,7 @@
 #endif
 #include "kernel_tiling/kernel_tiling.h"
 #include "ffn_to_attention_tiling.h"
-#include "../../common/op_kernel/moe_distribute_base.h"
+#include "../../common/op_kernel/mc2_distribute_base.h"
 #include "../../common/op_kernel/mc2_kernel_utils.h"
 
 namespace FFNToAttentionImpl {

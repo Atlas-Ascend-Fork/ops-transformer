@@ -21,7 +21,7 @@
 #else
 #include "kernel_operator.h"
 #endif
-#include "../../common/op_kernel/moe_distribute_base.h"
+#include "../../common/op_kernel/mc2_distribute_base.h"
 #include "matmul_reduce_scatter_aiv_mode_util.h"
 #include "../../3rd/template_linear_algebra/op_kernel/template_linear_algebra/tla_catlass.hpp"
 #include "../../3rd/template_linear_algebra/op_kernel/template_linear_algebra/arch/tla_arch_arch.hpp"

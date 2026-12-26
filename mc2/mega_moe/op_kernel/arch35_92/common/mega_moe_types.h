@@ -20,7 +20,7 @@
 #include "mega_moe_constants.h"
 #include "mega_moe_gmm_epilogue_sync.h"
 #include "mega_moe_gm_layout.h"
-#include "../../../../common/op_kernel/mc2_moe_context.h"
+#include "../../../../common/op_kernel/mc2_kernel_context.h"
 
 namespace MegaMoeImpl {
 

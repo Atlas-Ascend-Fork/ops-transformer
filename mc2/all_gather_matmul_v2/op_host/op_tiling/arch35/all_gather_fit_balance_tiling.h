@@ -22,7 +22,7 @@
 #include "common/include/op_host/op_const_def_transformer.h"
 #include "all_gather_hccl_utils.h"
 #include "mc2_log.h"
-#include "op_host/op_tiling/mc2_fit_based_balance_tiling.h"
+#include "matmul/op_host/op_tiling/matmul_fit_based_balance_tiling.h"
 
 constexpr uint64_t FP4_EXPANSION_RATIO = 2;
 constexpr double FP4_COMPUTE_PER_CYCLE_RATIO = 4;

@@ -24,7 +24,7 @@
 #ifndef ENGRAM_FETCH_TRAIN_RAILALIGNED_ARCH35_H
 #define ENGRAM_FETCH_TRAIN_RAILALIGNED_ARCH35_H
 
-#include "../../../../common/op_kernel/engram_oom.h"
+#include "../../../../common/moe/op_kernel/moe_engram_oom.h"
 #include "../../engram_fetch_tiling_data.h"
 #ifndef ASCENDC_ENGRAM_FETCH_GRAD_TILING_H
 #define ASCENDC_ENGRAM_FETCH_GRAD_TILING_H
@@ -32,8 +32,8 @@
 #if __has_include("adv_api/hcomm/hcomm.h")
 #include "adv_api/hcomm/hcomm.h"
 #endif
-#include "../../../../common/op_kernel/engram_rail_route.h"
-#include "../../../../common/op_kernel/engram_rail_win.h"
+#include "../../../../common/moe/op_kernel/moe_engram_rail_route.h"
+#include "../../../../common/moe/op_kernel/moe_engram_rail_win.h"
 #include "../../../../engram_fetch_grad/op_kernel/arch35/sort/sort_lib.h"
 #include "adv_api/hccl/hccl.h"
 

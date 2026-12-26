@@ -21,8 +21,8 @@
 #include "base/registry/op_impl_space_registry_v2.h"
 
 // 960dt 通信拟合声明来自头文件，实现由本算子 host UT cmake 导出。
-#include "hccl_performance.h"
-#include "op_host/op_tiling/hccl_performance_arch35.h"
+#include "op_host/op_tiling/matmul_hccl_performance.h"
+#include "op_host/op_tiling/matmul_hccl_performance_arch35.h"
 
 namespace MatmulAllReduceUT {
 

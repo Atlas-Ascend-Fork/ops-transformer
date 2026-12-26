@@ -19,8 +19,8 @@
 #include "util/math_util.h"
 #include "mc2_log.h"
 #include "mc2_infer_failure_report.h"
-#include "common/utils/op_mc2.h"
-#include "op_host/mc2_common_infershape.h"
+#include "common/utils/mc2_op.h"
+#include "matmul/op_host/matmul_infershape.h"
 
 namespace ops {
 

@@ -21,7 +21,7 @@
 #include "graph/utils/type_utils.h"
 #include "op_host/tiling_base.h"
 #include "register/tilingdata_base.h"
-#include "../../../common/op_kernel/mc2_moe_context.h"
+#include "../../../common/op_kernel/mc2_kernel_context.h"
 
 namespace optiling {
 constexpr uint64_t INIT_TILINGKEY = 10000UL;

@@ -17,9 +17,9 @@
 
 #pragma once
 #include "mc2_log.h"
-#include "op_host/op_tiling/mc2_fit_based_balance_tiling.h"
-#include "op_host/op_tiling/matmul_performance_arch35.h"
-#include "../../../../common/matmul/utils/mc2_comm_utils.h"
+#include "matmul/op_host/op_tiling/matmul_fit_based_balance_tiling.h"
+#include "matmul/op_host/op_tiling/matmul_performance_arch35.h"
+#include "../../../../common/matmul/utils/matmul_comm_utils.h"
 
 // 9201 cube核频率1.8GHz（1.8×1024=1843.2）；4bit一拍读4倍k数据，MAC数=4×4096
 constexpr double CYCLE_PER_MICRO_SEC_9201 = 1.8 * ONE_KBYTE;

@@ -48,9 +48,9 @@
 #include "moe_ep_dispatch_base.h"
 #include "moe_ep_dispatch_vf.h"
 
-#include "../../common/op_kernel/moe_distribute_base.h"
+#include "../../common/op_kernel/mc2_distribute_base.h"
 #include "../../common/op_kernel/mc2_kernel_utils.h"
-#include "../../common/op_kernel/mc2_moe_context.h"
+#include "../../common/op_kernel/mc2_kernel_context.h"
 #include "../../common/moe/op_kernel/moe_ep_exception_dump_writer.h"
 
 namespace MoeEpDispatchImpl {

@@ -12,7 +12,7 @@
 #define MOE_EP_SEND_COMPLETION_H
 
 #include "adv_api/hcomm/hcomm.h"
-#include "../../op_kernel/mc2_moe_context.h"
+#include "../../op_kernel/mc2_kernel_context.h"
 #include "moe_shared_jetty_context.h"
 
 namespace MoeEpCompletion {

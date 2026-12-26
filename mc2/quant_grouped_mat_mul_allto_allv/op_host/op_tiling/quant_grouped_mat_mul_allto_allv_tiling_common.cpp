@@ -13,14 +13,14 @@
  * \brief
  */
 
-#include "op_mc2.h"
+#include "mc2_op.h"
 #include "mc2_log.h"
 #include "mc2_tiling_failure_report.h"
 #include "quant_grouped_mat_mul_allto_allv_tiling_common.h"
 #include "quant_grouped_mat_mul_allto_allv_tiling_adapter.h"
 #include "op_host/op_tiling/mc2_tiling_utils.h"
 #include <tiling/tiling_api.h>
-#include "../../../common/matmul/utils/mc2_comm_utils.h"
+#include "../../../common/matmul/utils/matmul_comm_utils.h"
 #include <limits>
 #include <numeric>
 #include <vector>

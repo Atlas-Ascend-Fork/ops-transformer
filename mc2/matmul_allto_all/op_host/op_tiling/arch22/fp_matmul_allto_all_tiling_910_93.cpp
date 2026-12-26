@@ -15,7 +15,7 @@
 #include "fp_matmul_allto_all_tiling_910_93.h"
 #include <string>
 #include <vector>
-#include "common/utils/op_mc2.h"
+#include "common/utils/mc2_op.h"
 #include "mc2_log.h"
 #include "op_host/op_tiling/mc2_tiling_utils.h"
 #include "platform/platform_infos_def.h"

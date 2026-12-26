@@ -15,9 +15,9 @@
 #include "acl/acl_base.h"
 #include "acl/acl_rt.h"
 #include "acl/acl_dump.h"
-#include "../op_kernel/moe_distribute_comm_ctx.h"
-#include "../op_kernel/mc2_moe_context.h"
-#include "urma_comm_ctx_dump.h"
+#include "../op_kernel/mc2_distribute_comm_ctx.h"
+#include "../op_kernel/mc2_kernel_context.h"
+#include "mc2_urma_comm_ctx_dump.h"
 #include "mc2_log.h"
 #include "mc2_tiling_utils.h"
 #include <chrono>

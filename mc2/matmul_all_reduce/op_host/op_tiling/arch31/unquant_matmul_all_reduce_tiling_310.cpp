@@ -15,7 +15,7 @@
 #include "unquant_matmul_all_reduce_tiling_310.h"
 #include "../../../op_kernel/matmul_all_reduce_tiling_key.h"
 #include "mc2_log.h"
-#include "common/utils/op_mc2.h"
+#include "common/utils/mc2_op.h"
 using namespace Mc2Log;
 using namespace Mc2Tiling;
 

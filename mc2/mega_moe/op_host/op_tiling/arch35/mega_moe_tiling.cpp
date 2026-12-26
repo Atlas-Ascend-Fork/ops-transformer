@@ -11,7 +11,7 @@
 #include "../../../op_kernel/arch35_92/common/mega_moe_gm_layout.h"
 #include "../arch35_92/mega_moe_tiling_check.h"
 #include "../arch35_92/mega_moe_tiling_print.h"
-#include "../../../../common/op_kernel/mc2_moe_context.h"
+#include "../../../../common/op_kernel/mc2_kernel_context.h"
 
 namespace optiling {
 namespace {

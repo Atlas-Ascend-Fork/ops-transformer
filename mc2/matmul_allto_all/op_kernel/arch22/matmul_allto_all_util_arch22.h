@@ -15,8 +15,8 @@
 #ifndef MATMUL_ALLTO_ALL_UTIL_ARCH22
 #define MATMUL_ALLTO_ALL_UTIL_ARCH22
 
-#include "../../../common/matmul/op_kernel/mc2_aiv_data_copy_common.h"
-#include "../../../common/matmul/op_kernel/mc2_aiv_sync_common.h"
+#include "../../../common/matmul/op_kernel/matmul_aiv_data_copy.h"
+#include "../../../common/matmul/op_kernel/matmul_aiv_sync.h"
 #include "matmul_allto_all_tiling.h"
 
 namespace {

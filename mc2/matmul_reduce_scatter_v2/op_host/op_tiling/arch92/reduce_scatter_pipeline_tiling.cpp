@@ -19,10 +19,10 @@
 #include "../arch35/quant_bmm_reduce_scatter_tiling.h"
 #include "mat_mul_v3/op_host/op_tiling/arch35/matmul_v3_tiling_helper.h"
 #include "mat_mul_v3/op_host/op_tiling/arch35/matmul_v3_tiling_strategy.h"
-#include "op_host/op_tiling/new_mc2_tiling_utils.h"
+#include "matmul/op_host/op_tiling/matmul_new_tiling_utils.h"
 #include "op_host/tiling_templates_registry.h"
 #include "../../../op_kernel/matmul_reduce_scatter_v2_apt_tiling_key.h"
-#include "../../../../common/matmul/op_host/op_tiling/hccl_performance_arch35.h"
+#include "../../../../common/matmul/op_host/op_tiling/matmul_hccl_performance_arch35.h"
 #include "mc2_log.h"
 #include "util/math_util.h"
 

@@ -36,12 +36,12 @@
 #include "../check_winsize.h"
 #include "../hccl_context_holder.h"
 #include "../mc2_moe_context_holder.h"
-#if __has_include("../../common/mc2_moe_context.h")
-#include "../../common/mc2_moe_context.h"
-#include "../../common/moe_distribute_base.h"
+#if __has_include("../../common/mc2_kernel_context.h")
+#include "../../common/mc2_kernel_context.h"
+#include "../../common/mc2_distribute_base.h"
 #else
-#include "../../../common/op_kernel/mc2_moe_context.h"
-#include "../../../common/op_kernel/moe_distribute_base.h"
+#include "../../../common/op_kernel/mc2_kernel_context.h"
+#include "../../../common/op_kernel/mc2_distribute_base.h"
 #endif
 
 namespace Mc2Kernel {

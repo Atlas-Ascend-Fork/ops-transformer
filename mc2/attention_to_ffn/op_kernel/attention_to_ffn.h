@@ -25,7 +25,7 @@
 #include "adv_api/reduce/reduce.h"
 #include "kernel_tiling/kernel_tiling.h"
 #include "attention_to_ffn_tiling.h"
-#include "../../common/op_kernel/moe_distribute_base.h"
+#include "../../common/op_kernel/mc2_distribute_base.h"
 #include "../../common/op_kernel/mc2_kernel_utils.h"
 
 namespace AttentionToFFNImpl {

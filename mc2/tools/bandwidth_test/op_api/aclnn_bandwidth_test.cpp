@@ -11,7 +11,7 @@
 #include <cstdint>
 #include <cstring>
 #include "aclnn_kernels/common/op_error_check.h"
-#include "common/utils/op_mc2_def.h"
+#include "common/utils/mc2_op_def.h"
 #include "opdev/op_log.h"
 #include "opdev/common_types.h"
 #include "aclnnInner_bandwidth_test.h"

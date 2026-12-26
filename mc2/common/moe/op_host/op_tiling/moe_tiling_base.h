@@ -22,7 +22,7 @@
 #include "../../../utils/mc2_log.h"
 #include "op_host/tiling_base.h"
 #include "../../../op_host/op_tiling/mc2_tiling_struct.h"
-#include "../../../op_host/op_tiling/matmul_formulaic_tiling.h"
+#include "../../../op_host/op_tiling/mc2_formulaic_tiling.h"
 #include "../../../op_host/op_tiling/mc2_tiling_utils.h"
 #include "platform/platform_infos_def.h"
 
