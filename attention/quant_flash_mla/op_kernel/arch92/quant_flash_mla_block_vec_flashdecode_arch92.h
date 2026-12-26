@@ -90,6 +90,20 @@ private:
     static constexpr uint32_t FD_BASE = mm2ResSize * 1U + mm1ResSize;
     // FD终点 = FD_BASE + 5*6144 + 4*16K + 4*256 = 261120B < 262144B(256K UB)
     static constexpr uint32_t LSE_STRIDE = BUFFER_SIZE_BYTE_4K + BUFFER_SIZE_BYTE_2K; // 6144
+
+    static __aicore__ inline constexpr uint32_t GetFdBatchRows(uint32_t splits)
+    {
+        if (splits == 0U) {
+            return 0U;
+        }
+        if (splits <= LSE_STRIDE / REPEAT_BLOCK_BYTE) {
+            return REPEAT_BLOCK_BYTE / BYTE_BLOCK;
+        }
+        // The VF loads a full 256 bytes from the last split, even for a partial batch.
+        constexpr uint32_t availableBlocks = (LSE_STRIDE - REPEAT_BLOCK_BYTE) / BYTE_BLOCK;
+        return availableBlocks / (splits - 1U);
+    }
+
     static constexpr uint32_t OFF_FD_SUM1 = FD_BASE;
     static constexpr uint32_t OFF_FD_SUM2 = FD_BASE + LSE_STRIDE;
     static constexpr uint32_t OFF_FD_MAX1 = FD_BASE + 2U * LSE_STRIDE;
@@ -451,19 +465,17 @@ protected:
 public:
     __aicore__ inline void FlashDecode(FDparamsX& fd)
     {
-        if (!fd.fdCoreEnable) {
+        if (!fd.fdCoreEnable || fd.mLen == 0U) {
             return;
         }
-        uint32_t fdBalanceMBaseSize = 8U;
-        uint32_t fdBalanceMSplitNum = (fd.mLen + fdBalanceMBaseSize - 1) / fdBalanceMBaseSize;
-        uint32_t fdBalanceMTailSize =
-            (fd.mLen % fdBalanceMBaseSize == 0) ? fdBalanceMBaseSize : fd.mLen % fdBalanceMBaseSize;
+        const uint32_t rowsPerBatch = GetFdBatchRows(fd.fdS2SplitNum);
+        if (rowsPerBatch == 0U) {
+            return;
+        }
 
         uint32_t mm2BatchLoop = 0; // accumOut 双缓冲按批轮转
         uint32_t reduceMLoop = 0;
 
-        uint32_t tmpFdS1gOuterMStart = 0;
-        uint32_t tmpFdS1gOuterMEnd = fdBalanceMSplitNum - 1;
         // MLA: realN2Size = n2Size = 1, bIdx即fdBN2Idx
         taskInfo_.bIdx = fd.fdBN2Idx / constInfo_.realN2Size;
         taskInfo_.n2Idx = fd.fdBN2Idx % constInfo_.realN2Size;
@@ -472,13 +484,9 @@ public:
         uint64_t combineTaskPrefixSum = fd.fdWorkspaceIdx;
         uint64_t taskOffset = combineTaskPrefixSum * s1BaseSize;
 
-        for (uint32_t fdS1gOuterMIdx = tmpFdS1gOuterMStart; fdS1gOuterMIdx <= tmpFdS1gOuterMEnd;
-             ++fdS1gOuterMIdx) { // 左闭右闭
-            uint32_t actualGSplitSize = fdBalanceMBaseSize;
-            if (fdS1gOuterMIdx == fdBalanceMSplitNum - 1) {
-                actualGSplitSize = fdBalanceMTailSize;
-            }
-            uint32_t startRow = fd.mStart + fdS1gOuterMIdx * fdBalanceMBaseSize;
+        for (uint32_t rowOffset = 0; rowOffset < fd.mLen; rowOffset += rowsPerBatch) {
+            const uint32_t actualGSplitSize = AttentionCommon::Min(rowsPerBatch, fd.mLen - rowOffset);
+            const uint32_t startRow = fd.mStart + rowOffset;
 
             LocalTensor<T> lseExp = fdLseExpBuf_;
             LocalTensor<T> reduceOut = fdReduceBuf_;
